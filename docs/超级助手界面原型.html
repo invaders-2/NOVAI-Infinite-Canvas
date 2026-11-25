@@ -1,0 +1,1502 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>超级助手界面原型</title>
+<!--
+  超级助手（Codex 引擎）界面原型 —— 纯假数据，不连后端。
+  UI 硬规则（AGENTS.md）：不画描边/发丝线；容器一律磨砂玻璃（半透明底 + backdrop-filter + 柔和投影，
+  模糊失效时底色仍保证可读）；选中态 = 半透明软底 + 文字提亮 + 字重；图标一律线性描边（lucide 风格）。
+  动画曲线/时长取自 animate 技能表：入场 ease-out，屏上形变 ease-in-out，UI 时长 150–300ms，引擎切换 520ms。
+-->
+<style>
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --e-std: cubic-bezier(.2, 0, 0, 1);
+  --d-quick: 160ms;
+  --d-std: 220ms;
+  --d-switch: 520ms;
+  --canvas-bg: #f2f2f4;
+  --dot: rgba(0, 0, 0, .09);
+  --edge: rgba(0, 0, 0, .22);
+  --edge-live: #7b6cf6;
+  --panel-w: 400px;
+}
+
+/* 内置助手 = 现有画布助手浅色 token（canvas-next.css 的 light 主题） */
+.t-light {
+  --panel: #fbfbfc;
+  --card: #ffffff;
+  --sunken: rgba(0, 0, 0, .05);
+  --hover: rgba(0, 0, 0, .06);
+  --glide: rgba(0, 0, 0, .07);
+  --fg: #1d1d1f;
+  --fg2: #6e6e73;
+  --fg3: #8e8e93;
+  --solid: #1d1d1f;
+  --on-solid: #ffffff;
+  --pop-bg: rgba(255, 255, 255, .96);
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 12px 26px rgba(15, 23, 42, .1);
+  color: var(--fg);
+}
+/* 超级助手 = 深色磨砂 + 专属强调色（淡紫） */
+.t-dark {
+  --panel: #0e0e0f;
+  --card: #1c1c1e;
+  --sunken: rgba(255, 255, 255, .06);
+  --hover: rgba(255, 255, 255, .09);
+  --glide: rgba(255, 255, 255, .11);
+  --fg: #f5f5f7;
+  --fg2: #98989d;
+  --fg3: #6e6e73;
+  --solid: #f5f5f7;
+  --on-solid: #000000;
+  --acc: #a594ff;
+  --acc-strong: #8f7bff;
+  --acc-soft: rgba(165, 148, 255, .14);
+  --acc-soft-2: rgba(165, 148, 255, .22);
+  --ok: #30d158;
+  --warn: #ffb340;
+  --warn-soft: rgba(255, 179, 64, .14);
+  --bad: #ff6b61;
+  --pop-bg: rgba(24, 24, 24, .97);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .18), 0 12px 26px rgba(0, 0, 0, .18);
+  color: var(--fg);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: var(--font);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  background: var(--canvas-bg);
+  overflow: hidden;
+  color: #1d1d1f;
+}
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+button:disabled { cursor: default; }
+textarea, input { font: inherit; color: inherit; border: 0; outline: 0; background: none; }
+:focus-visible { outline: 2px solid var(--edge-live); outline-offset: 2px; }
+.ic { width: 16px; height: 16px; flex: none; display: block; }
+.ic-14 { width: 14px; height: 14px; }
+.ic-18 { width: 18px; height: 18px; }
+.spin { animation: spin 900ms linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 通用按压反馈：所有可点控件 :active 轻微缩放 */
+.press { transition: transform var(--d-quick) var(--ease-out), background-color var(--d-quick) ease, color var(--d-quick) ease, opacity var(--d-quick) ease; }
+.press:active:not(:disabled) { transform: scale(.97); }
+
+/* ── 示意画布 ─────────────────────────────────────────────── */
+#board {
+  position: fixed;
+  inset: 0 calc(var(--panel-w) + 24px) 0 0;
+  background-color: var(--canvas-bg);
+  background-image: radial-gradient(var(--dot) 1.1px, transparent 1.2px);
+  background-size: 20px 20px;
+  overflow: hidden;
+}
+#edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+#edges path { fill: none; stroke: var(--edge); stroke-width: 1.6; stroke-linecap: round; transition: stroke-dashoffset 480ms var(--ease-out), stroke 400ms ease; }
+#edges path.live { stroke: var(--edge-live); }
+#edges circle { fill: #fff; stroke: var(--edge); stroke-width: 1.4; }
+
+.glass-light {
+  background: color-mix(in srgb, #fbfbfc 78%, transparent);
+  -webkit-backdrop-filter: blur(44px) saturate(190%);
+  backdrop-filter: blur(44px) saturate(190%);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 10px 28px rgba(15, 23, 42, .09);
+}
+.board-chip {
+  position: absolute; left: 16px; top: 16px;
+  display: flex; align-items: center; gap: 8px;
+  height: 34px; padding: 0 12px 0 10px; border-radius: 999px;
+  font-size: 12.5px; color: #1d1d1f; font-weight: 600;
+}
+.board-chip span { color: #6e6e73; font-weight: 500; }
+.board-zoom {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+  height: 30px; padding: 0 12px; border-radius: 999px;
+  display: flex; align-items: center; gap: 10px; font-size: 12px; color: #6e6e73;
+}
+
+.node {
+  position: absolute;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 10px 26px rgba(15, 23, 42, .09);
+  color: #1d1d1f;
+}
+.node-h { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font-size: 11.5px; font-weight: 600; color: #6e6e73; }
+.node-h .tag { margin-left: auto; font-weight: 500; color: #8e8e93; }
+.node.sel { box-shadow: 0 0 0 0 transparent, 0 1px 2px rgba(15, 23, 42, .06), 0 14px 34px rgba(123, 108, 246, .22); }
+.node.sel .node-h { color: #5b4ee0; }
+.node-txt { padding: 0 12px 12px; font-size: 12px; line-height: 1.7; color: #3a3a3c; }
+.node-foot { padding: 8px 12px 12px; font-size: 12px; font-weight: 600; }
+.node-foot small { display: block; font-weight: 400; color: #8e8e93; margin-top: 2px; }
+
+.node.gen { width: 236px; display: flex; gap: 10px; padding: 10px; align-items: center; animation: nodeIn 340ms var(--ease-out) both; }
+.node.gen .art { width: 88px; height: 88px; border-radius: 10px; flex: none; }
+.node.gen .g-t { font-size: 12.5px; font-weight: 600; }
+.node.gen .g-m { margin-top: 3px; font-size: 11px; color: #8e8e93; line-height: 1.5; }
+.node.gen.loading .g-t::after { content: "生成中…"; display: block; margin-top: 2px; font-weight: 500; color: #7b6cf6; }
+.node.gen.halted .g-t::after { content: "已中止"; display: block; margin-top: 2px; font-weight: 500; color: #8e8e93; }
+@keyframes nodeIn { from { opacity: 0; transform: scale(.94); } }
+
+/* 示意商品图：用渐变画一瓶精华，不依赖外部图片 */
+.art { position: relative; overflow: hidden; background: linear-gradient(160deg, #f6efe6, #eadfce); }
+.bottle {
+  position: absolute; left: 50%; bottom: 14%;
+  width: 30%; height: 54%;
+  transform: translateX(-50%) scale(var(--bs, 1));
+  transform-origin: 50% 100%;
+  border-radius: 22% 22% 16% 16% / 12% 12% 10% 10%;
+  background: linear-gradient(90deg, #cfe6f2 0%, #f4fbff 38%, #b8d7e8 100%);
+  box-shadow: 0 10px 18px rgba(60, 80, 100, .18);
+}
+.bottle::before { /* 瓶盖 */
+  content: ""; position: absolute; left: 22%; right: 22%; top: -26%; height: 28%;
+  border-radius: 30% 30% 8% 8%; background: linear-gradient(90deg, #2b2b30, #55555c 45%, #26262a);
+}
+.bottle::after { /* 标签 */
+  content: ""; position: absolute; left: 14%; right: 14%; top: 36%; height: 26%;
+  border-radius: 4px; background: rgba(255, 255, 255, .85);
+}
+.art.v1 { background: linear-gradient(180deg, #ffffff, #f2f2f4); }
+.art.v2 { background: linear-gradient(165deg, #d9eef0 0%, #b6dbe0 55%, #e8f3f1 100%); }
+.art.v2::before { content: ""; position: absolute; left: -10%; right: -10%; bottom: 0; height: 22%; background: rgba(255, 255, 255, .7); }
+.art.v3 { background: linear-gradient(160deg, #ffe3ea, #ffc8d6); }
+.art.v3::before { content: ""; position: absolute; right: 9%; top: 9%; width: 26%; height: 26%; border-radius: 50%; background: #ff5c8a; opacity: .85; }
+.art.v4 { background: radial-gradient(circle at 40% 30%, #f4fbff, #cfe3ee 70%); --bs: 1.7; }
+.art.v5 { background: linear-gradient(160deg, #efe7ff, #dccfff); }
+.art.v5::before { content: ""; position: absolute; left: 14%; right: 14%; bottom: 10%; height: 40%; border-radius: 6px; background: rgba(255, 255, 255, .7); }
+.art.loading > * { opacity: 0; }
+.art.loading::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, .7) 50%, transparent 80%);
+  animation: shimmer 1100ms linear infinite;
+}
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+/* ── 助手面板外壳（玻璃卡，margin 12 + 18 圆角 + 四层柔影，同 agent-panel-v2.css） ── */
+.shell {
+  position: fixed; top: 12px; right: 12px; bottom: 12px;
+  width: var(--panel-w);
+  border-radius: 18px;
+  overflow: hidden;
+  isolation: isolate;
+  background: color-mix(in srgb, #fbfbfc 78%, transparent);
+  -webkit-backdrop-filter: blur(44px) saturate(190%);
+  backdrop-filter: blur(44px) saturate(190%);
+  box-shadow:
+    0 3px 10px rgba(0, 0, 0, .014),
+    0 10px 34px rgba(0, 0, 0, .012),
+    0 24px 80px rgba(0, 0, 0, .010),
+    0 42px 140px rgba(0, 0, 0, .090);
+  transform-origin: 100% 50%;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .shell { background: #fbfbfc; }
+  .glass-light { background: #fbfbfc; }
+}
+.shell.morph { animation: morph var(--d-switch) var(--ease-in-out); }
+@keyframes morph { 0% { transform: scale(1); } 45% { transform: scale(.985, .992); } 100% { transform: scale(1); } }
+
+/* 深色层：从引擎开关处圆形展开（只用 transform），切回时反向收起 */
+.reveal {
+  position: absolute; z-index: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, #0e0e0f 93%, transparent);
+  transform: scale(.001);
+  transition: transform var(--d-switch) var(--ease-in-out);
+  pointer-events: none;
+}
+.shell[data-engine=codex] .reveal { transform: scale(1); }
+
+.face {
+  position: absolute; inset: 0; z-index: 1;
+  display: flex; flex-direction: column;
+  opacity: 0; visibility: hidden;
+}
+.face.on { opacity: 1; visibility: visible; }
+.face.leaving { opacity: 0; transform: translateY(-4px); filter: blur(3px); transition: opacity 150ms ease-out, transform 150ms ease-out, filter 150ms ease-out; }
+.face.enter .st { animation: stIn 280ms var(--ease-out) backwards; animation-delay: calc(170ms + var(--i, 0) * 36ms); }
+@keyframes stIn { from { opacity: 0; transform: translateY(8px); filter: blur(4px); } }
+
+/* 减少动态：只淡入淡出（系统设置或说明面板里的开关都会给 html 加 .rm） */
+.rm .shell.morph { animation: none; }
+.rm .reveal { transform: scale(1) !important; opacity: 0; transition: opacity 240ms ease; }
+.rm .shell[data-engine=codex] .reveal { opacity: 1; }
+.rm .face.leaving { transform: none; filter: none; }
+.rm .face.enter .st { animation: fadeIn 200ms ease backwards; animation-delay: 0ms; }
+.rm .node.gen, .rm .msg-in { animation-name: fadeIn !important; }
+@keyframes fadeIn { from { opacity: 0; } }
+
+/* ── 面板通用部件 ─────────────────────────────────────────── */
+.hdr { position: relative; z-index: 5; flex: none; padding: 11px 14px 6px; display: flex; flex-direction: column; gap: 8px; }
+.row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sp { flex: 1; }
+.logo {
+  width: 28px; height: 28px; border-radius: 9px; flex: none;
+  display: grid; place-items: center;
+  background: var(--sunken); color: var(--fg);
+}
+.conv {
+  height: 34px; padding: 0 10px 0 12px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 4px;
+  background: var(--sunken); font-size: 13px; font-weight: 600; letter-spacing: -.01em;
+}
+.conv:hover { background: var(--hover); }
+.conv .ic { color: var(--fg3); }
+
+/* 引擎切换：滑块高亮（同 .nv-glide-pill 做法：软底 + 提亮 + 字重） */
+.eng {
+  position: relative; display: inline-grid; grid-template-columns: 1fr 1fr;
+  padding: 3px; border-radius: 999px; background: var(--sunken); flex: none;
+}
+.eng .pill {
+  position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
+  border-radius: 999px; background: var(--glide);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 4px 10px rgba(0, 0, 0, .06);
+  transition: transform 260ms var(--ease-in-out);
+}
+.shell[data-engine=codex] .eng .pill { transform: translateX(100%); }
+.eng button {
+  position: relative; z-index: 1;
+  height: 28px; padding: 0 12px; border-radius: 999px;
+  font-size: 12.5px; color: var(--fg2); font-weight: 500; white-space: nowrap;
+}
+.eng button:hover { color: var(--fg); }
+.shell[data-engine=builtin] .eng [data-eng=builtin],
+.shell[data-engine=codex] .eng [data-eng=codex] { color: var(--fg); font-weight: 600; }
+.t-dark .eng .pill { background: var(--acc-soft-2); box-shadow: none; }
+.shell[data-engine=codex] .t-dark .eng [data-eng=codex] { color: #fff; }
+
+.ib {
+  width: 32px; height: 32px; border-radius: 999px; flex: none;
+  display: grid; place-items: center; color: var(--fg2);
+}
+.ib:hover { background: var(--hover); color: var(--fg); }
+.ib[aria-expanded=true] { background: var(--glide); color: var(--fg); }
+
+#cxScroll { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px); mask-image: linear-gradient(to bottom, transparent 0, #000 14px); }
+.scroll {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: 6px 16px 14px;
+  scrollbar-width: thin; scrollbar-color: rgba(128, 128, 128, .3) transparent;
+}
+
+.hello { display: flex; flex-direction: column; gap: 14px; padding-top: 22px; }
+.hi { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg2); }
+.hello h2 { margin: 0; font-size: 27px; line-height: 1.25; font-weight: 600; letter-spacing: -.022em; }
+.hello .sub { margin: -4px 0 2px; font-size: 13px; line-height: 1.6; color: var(--fg2); }
+.sugs { display: flex; flex-direction: column; gap: 9px; }
+.sug {
+  display: flex; width: 100%; align-items: center; gap: 11px; padding: 13px;
+  text-align: left; border-radius: 18px; background: var(--card); box-shadow: var(--card-shadow);
+  transition: transform var(--d-quick) var(--ease-out), box-shadow var(--d-quick) var(--e-std);
+}
+.sug:hover { transform: translateY(-1px); }
+.sug:active { transform: scale(.985); }
+.sug-ic { width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 12px; background: var(--sunken); color: var(--fg); }
+.sug-b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sug-t { font-size: 13px; line-height: 18px; font-weight: 600; }
+.sug-d { font-size: 11.5px; line-height: 16px; color: var(--fg2); }
+.sug-ar { color: var(--fg3); transition: transform var(--d-quick) var(--e-std); }
+.sug:hover .sug-ar { transform: translateX(2px); color: var(--fg2); }
+
+/* 输入区 */
+.foot { flex: none; padding: 0 14px 12px; }
+.cmp { border-radius: 18px; background: var(--card); box-shadow: var(--card-shadow); padding: 10px 10px 8px 12px; }
+.t-dark .cmp { background: color-mix(in srgb, #ffffff 7%, #121214); }
+.ctx { display: flex; gap: 6px; margin-bottom: 6px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
+  border-radius: 999px; background: var(--sunken); color: var(--fg2); font-size: 11.5px; white-space: nowrap;
+}
+.cmp textarea { width: 100%; resize: none; font-size: 13.5px; line-height: 1.55; min-height: 42px; max-height: 120px; }
+.cmp textarea::placeholder { color: var(--fg3); }
+.cmp textarea:disabled { opacity: .55; }
+.cmp-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.hint { font-size: 11px; color: var(--fg3); }
+.send {
+  margin-left: auto; height: 32px; min-width: 32px; padding: 0 9px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: var(--solid); color: var(--on-solid); font-size: 12.5px; font-weight: 600;
+}
+.send:disabled { opacity: .3; }
+.t-dark .send { background: var(--acc); color: #120b2e; }
+.t-dark .send[data-state=stop] { background: var(--sunken); color: var(--fg); padding: 0 12px 0 10px; }
+.t-dark .send[data-state=stop]:hover { background: var(--hover); }
+.runbar { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 6px 4px 0; font-size: 11.5px; color: var(--fg2); }
+.runbar .st-txt { display: inline-flex; align-items: center; gap: 6px; }
+.runbar .st-txt[data-s=run] { color: var(--acc); }
+.runbar .st-txt[data-s=done] { color: var(--ok); }
+.runbar .st-txt[data-s=stop] { color: var(--fg2); }
+.txt-btn {
+  height: 26px; padding: 0 10px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 5px; color: var(--fg2); font-size: 11.5px;
+}
+.txt-btn:hover { background: var(--hover); color: var(--fg); }
+
+/* ── 超级助手头部 ─────────────────────────────────────────── */
+.brand { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.brand b { font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
+.brand small { font-size: 11px; color: var(--fg2); margin-top: 2px; }
+.logo-cx { background: var(--acc-soft); color: var(--acc); }
+.ctl { position: relative; min-width: 0; }
+.ctl-btn {
+  height: 32px; max-width: 100%; padding: 0 10px; border-radius: 10px;
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--sunken); font-size: 12px; color: var(--fg); white-space: nowrap; overflow: hidden;
+}
+.ctl-btn:hover { background: var(--hover); }
+.ctl-btn[aria-expanded=true] { background: var(--glide); }
+.ctl-btn .ic { color: var(--fg2); }
+.ctl-btn .lbl { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ctl-model { flex: 1; }
+.ctl-model .ctl-btn { width: 100%; }
+.ctl-model .ctl-btn .chev { margin-left: auto; }
+.ctl-folder { flex: 0 1 132px; }
+.ctl-folder .ctl-btn { width: 100%; }
+
+.fa-wrap { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--d-std) var(--ease-out); }
+.fa-wrap.on { grid-template-rows: 1fr; }
+.fa-wrap > div { overflow: hidden; }
+.fa-bar {
+  display: flex; align-items: center; gap: 8px; margin-top: 2px;
+  padding: 8px 6px 8px 10px; border-radius: 12px;
+  background: var(--warn-soft); color: var(--warn); font-size: 11.5px; line-height: 1.45;
+}
+.fa-bar span { flex: 1; }
+.fa-bar button { height: 24px; padding: 0 9px; border-radius: 999px; background: rgba(255, 179, 64, .16); color: var(--warn); font-weight: 600; font-size: 11.5px; }
+.fa-bar button:hover { background: rgba(255, 179, 64, .26); }
+
+/* 弹层：加厚底 + 仍保留模糊 + 柔影，从触发处展开 */
+.pop {
+  position: absolute; z-index: 20; top: calc(100% + 6px); left: 0;
+  min-width: 100%; padding: 6px; border-radius: 14px;
+  background: var(--pop-bg);
+  -webkit-backdrop-filter: blur(44px) saturate(190%);
+  backdrop-filter: blur(44px) saturate(190%);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .32), 0 8px 20px rgba(0, 0, 0, .18);
+  transform-origin: top left;
+  opacity: 0; transform: scale(.96) translateY(-2px); pointer-events: none;
+  transition: opacity var(--d-quick) var(--ease-out), transform var(--d-quick) var(--ease-out);
+}
+#modelPop { width: 340px; }
+.pop.right { left: auto; right: 0; transform-origin: top right; }
+.pop.open { opacity: 1; transform: none; pointer-events: auto; }
+.pop-h { padding: 6px 8px 4px; font-size: 11px; color: var(--fg3); }
+.opt {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 9px;
+  text-align: left; font-size: 12.5px; color: var(--fg2);
+}
+.opt:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.opt .d { display: block; font-size: 11px; color: var(--fg3); margin-top: 1px; font-weight: 400; }
+.opt .ck { margin-left: auto; color: var(--acc); opacity: 0; }
+.opt[aria-checked=true] { background: var(--acc-soft); color: #fff; font-weight: 600; }
+.opt[aria-checked=true] .ck { opacity: 1; }
+.opt:disabled { opacity: .4; }
+.badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-left: 6px; border-radius: 999px; background: var(--acc-soft); color: var(--acc); font-size: 10.5px; font-weight: 600; vertical-align: 1px; }
+.pop-folder { width: 300px; padding: 10px; }
+.pop-folder p { margin: 0 0 8px; font-size: 11.5px; color: var(--fg2); line-height: 1.5; }
+.field { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border-radius: 10px; background: var(--sunken); }
+.field input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; }
+.pop-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 10px; }
+.btn {
+  height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px; background: var(--sunken); color: var(--fg);
+}
+.btn:hover:not(:disabled) { background: var(--hover); }
+.btn.pri { background: var(--acc); color: #120b2e; }
+.btn.pri:hover:not(:disabled) { background: #b6a8ff; }
+.btn.warn { background: var(--warn); color: #2a1700; }
+.btn.warn:hover { background: #ffc266; }
+.btn:disabled { opacity: .4; }
+.pop-gear { width: 296px; }
+.set { display: flex; align-items: center; gap: 10px; padding: 9px 8px; border-radius: 10px; }
+.set:hover { background: var(--hover); }
+.set-b { flex: 1; min-width: 0; }
+.set-b b { display: block; font-size: 12.5px; font-weight: 600; }
+.set-b span { display: block; font-size: 11px; color: var(--fg2); line-height: 1.45; margin-top: 2px; }
+.gap { height: 4px; }
+
+/* 开关（轨道 + 圆钮，无描边） */
+.tog { position: relative; width: 34px; height: 20px; border-radius: 999px; background: rgba(128, 128, 128, .32); flex: none; transition: background-color 200ms ease; }
+.tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transition: transform 200ms var(--ease-out); }
+.tog[aria-checked=true] { background: var(--acc, #7b6cf6); }
+.tog[aria-checked=true]::after { transform: translateX(14px); }
+.tog.warnc[aria-checked=true] { background: var(--warn); }
+
+/* ── 超级助手空状态 / 未检测到 ─────────────────────────────── */
+.caps { display: flex; flex-direction: column; gap: 8px; }
+.cap { display: flex; gap: 11px; align-items: center; padding: 11px 12px; border-radius: 14px; background: var(--sunken); }
+.cap-ic { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--acc-soft); color: var(--acc); }
+.cap b { display: block; font-size: 12.5px; font-weight: 600; }
+.cap span { display: block; font-size: 11.5px; color: var(--fg2); margin-top: 1px; }
+.try { align-self: flex-start; }
+
+.nodet { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; padding: 64px 14px 0; }
+.nodet[hidden], .hello[hidden] { display: none; }
+.nodet .big { width: 56px; height: 56px; border-radius: 18px; display: grid; place-items: center; background: var(--acc-soft); color: var(--acc); }
+.nodet h3 { margin: 4px 0 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.nodet p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--fg2); max-width: 300px; }
+.nodet .acts { display: flex; gap: 8px; margin-top: 6px; }
+.prog { width: 100%; max-width: 280px; margin-top: 8px; }
+.prog[hidden] { display: none; }
+.prog-track { height: 6px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
+.prog-fill { height: 100%; width: 100%; border-radius: inherit; background: var(--acc); transform-origin: left; transform: scaleX(0); }
+.prog-meta { display: flex; justify-content: space-between; margin-top: 8px; font-size: 11.5px; color: var(--fg2); font-variant-numeric: tabular-nums; }
+
+/* ── 消息与卡片 ──────────────────────────────────────────── */
+.msgs { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.msg-in { animation: msgIn 260ms var(--ease-out) both; }
+@keyframes msgIn { from { opacity: 0; transform: translateY(6px); } }
+.bub-u {
+  align-self: flex-end; max-width: 88%;
+  padding: 9px 13px; border-radius: 18px 18px 6px 18px;
+  background: var(--solid); color: var(--on-solid); font-size: 13px; line-height: 1.65;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, .16); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.reply { font-size: 13px; line-height: 1.75; color: var(--fg); white-space: pre-wrap; }
+.reply code { font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 5px; background: var(--sunken); }
+.caret::after { content: ""; display: inline-block; width: 6px; height: 13px; margin-left: 2px; vertical-align: -2px; border-radius: 1px; background: var(--acc); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.card { border-radius: 14px; background: var(--sunken); }
+.c-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 11px; }
+.c-head[role=button] { cursor: pointer; border-radius: 14px; }
+.c-head[role=button]:hover { background: rgba(255, 255, 255, .03); }
+.c-ic { color: var(--fg2); display: grid; place-items: center; }
+.c-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.c-meta { font-family: var(--mono); font-size: 11px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.c-stat { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--fg2); white-space: nowrap; }
+.c-stat[data-s=run] { color: var(--acc); }
+.c-stat[data-s=ok] { color: var(--ok); }
+.c-stat[data-s=wait] { color: var(--acc); }
+.c-stat[data-s=auto] { color: var(--warn); }
+.c-stat[data-s=err] { color: var(--bad); }
+.c-chev { color: var(--fg3); transition: transform var(--d-std) var(--ease-out); }
+.card.open .c-chev { transform: rotate(180deg); }
+.c-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--d-std) var(--ease-out); }
+.card.open .c-body { grid-template-rows: 1fr; }
+.c-inner { overflow: hidden; min-height: 0; }
+.c-pad { padding: 0 12px 12px; }
+.c-pad:empty { display: none; }
+.k-think { background: transparent; }
+.k-think .c-head { padding-left: 2px; min-height: 30px; }
+.k-think .c-pad { padding-left: 26px; }
+.think-txt { margin: 0; font-size: 12px; line-height: 1.7; color: var(--fg2); }
+.k-ask { background: var(--acc-soft); }
+.k-ask .c-ic, .k-ask .c-title { color: #fff; }
+.k-ask .c-ic { color: var(--acc); }
+.ask-txt { font-size: 12.5px; line-height: 1.6; color: var(--fg); }
+.ask-sub { margin-top: 4px; font-size: 11.5px; color: var(--fg2); }
+.ask-acts { display: flex; gap: 6px; justify-content: flex-end; margin-top: 10px; }
+.k-auto { background: var(--warn-soft); }
+.k-auto .c-ic { color: var(--warn); }
+
+.plan { list-style: none; margin: 0; padding: 0 12px 10px; display: flex; flex-direction: column; gap: 2px; }
+.plan li { display: flex; align-items: center; gap: 9px; min-height: 26px; font-size: 12.5px; color: var(--fg3); transition: color var(--d-std) ease; }
+.plan li .pi { color: var(--fg3); display: grid; place-items: center; }
+.plan li[data-s=run] { color: var(--fg); font-weight: 600; }
+.plan li[data-s=run] .pi { color: var(--acc); }
+.plan li[data-s=ok] { color: var(--fg2); }
+.plan li[data-s=ok] .pi { color: var(--ok); }
+.plan li[data-s=skip] { color: var(--fg3); text-decoration: line-through; text-decoration-color: rgba(128, 128, 128, .5); }
+.pi .ok-mark { animation: pop 260ms var(--ease-out); }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } }
+
+.kv { display: flex; flex-wrap: wrap; gap: 6px; }
+.kv .chip { background: rgba(255, 255, 255, .06); color: var(--fg); }
+.kv .chip i { font-style: normal; color: var(--fg3); }
+.line { font-size: 12px; color: var(--fg2); line-height: 1.6; }
+.mini-prog { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.mini-prog .prog-track { flex: 1; height: 4px; }
+.mini-prog .prog-fill { transition: transform 360ms var(--ease-out); }
+.mini-prog span { font-size: 11px; color: var(--fg2); font-variant-numeric: tabular-nums; }
+.nodes-out { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.nodes-out .chip { background: var(--acc-soft); color: var(--acc); }
+
+.cmd { font-family: var(--mono); font-size: 11.5px; line-height: 1.55; padding: 9px 10px; border-radius: 10px; background: rgba(0, 0, 0, .35); color: #e6e6e8; overflow-x: auto; white-space: pre; }
+.cmd .p { color: var(--acc); user-select: none; }
+.out { margin-top: 6px; color: #a8a8ad; }
+.cmd-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; font-size: 11px; color: var(--fg2); }
+.cmd-foot .code0 { color: var(--ok); font-family: var(--mono); }
+.files { display: flex; flex-direction: column; gap: 2px; }
+.file { display: flex; align-items: center; gap: 8px; min-height: 26px; font-family: var(--mono); font-size: 11.5px; color: var(--fg); }
+.file .plus { color: var(--ok); width: 12px; text-align: center; }
+.file .sz { margin-left: auto; color: var(--fg3); }
+.sys { align-self: center; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 999px; background: var(--sunken); color: var(--fg2); font-size: 11.5px; }
+
+/* ── 风险确认弹窗（面板内居中） ────────────────────────────── */
+.modal { position: absolute; inset: 0; z-index: 30; display: grid; place-items: center; padding: 20px; visibility: hidden; }
+.modal.open { visibility: visible; }
+.modal-dim { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); opacity: 0; transition: opacity 200ms ease-out; }
+.modal.open .modal-dim { opacity: 1; }
+.dialog {
+  position: relative; width: 100%; padding: 18px; border-radius: 18px;
+  background: rgba(28, 28, 30, .96);
+  -webkit-backdrop-filter: blur(44px) saturate(190%);
+  backdrop-filter: blur(44px) saturate(190%);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .45), 0 8px 20px rgba(0, 0, 0, .25);
+  opacity: 0; transform: scale(.96);
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+.modal.open .dialog { opacity: 1; transform: none; }
+.dialog .dic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--warn-soft); color: var(--warn); }
+.dialog h3 { margin: 12px 0 8px; font-size: 16px; font-weight: 650; }
+.dialog ul { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.7; color: var(--fg2); }
+.dialog ul b { color: var(--fg); font-weight: 600; }
+.dialog .tip { margin: 10px 0 0; font-size: 11.5px; color: var(--fg3); }
+.dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+/* ── 原型说明面板（左下角，可收起） ─────────────────────────── */
+.notes {
+  position: fixed; left: 16px; bottom: 16px; z-index: 50;
+  width: 330px; border-radius: 16px; color: #1d1d1f; font-size: 12px;
+  transform-origin: bottom left;
+}
+.notes-h { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 12px; font-weight: 650; }
+.notes-h .ib { width: 28px; height: 28px; color: #6e6e73; }
+.notes-h .ib:hover { background: rgba(0, 0, 0, .06); color: #1d1d1f; }
+.notes-b { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--d-std) var(--ease-out); }
+.notes.closed .notes-b { grid-template-rows: 0fr; }
+.notes.closed .notes-h .ib .ic { transform: rotate(180deg); }
+.notes-h .ib .ic { transition: transform var(--d-std) var(--ease-out); }
+.notes-b > div { overflow: hidden; min-height: 0; }
+.notes ol { margin: 0; padding: 0 14px 4px 30px; line-height: 1.65; color: #3a3a3c; max-height: 42vh; overflow-y: auto; }
+.notes ol li { margin-bottom: 4px; }
+.notes ol b { color: #1d1d1f; }
+.sim { margin: 8px 8px 8px; padding: 4px; border-radius: 12px; background: rgba(0, 0, 0, .04); }
+.sim .set { padding: 7px 8px; }
+.sim .set:hover { background: rgba(0, 0, 0, .04); }
+.sim .set-b span { color: #6e6e73; }
+.sim .tog[aria-checked=true] { background: #7b6cf6; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 60px; z-index: 60; transform: translate(-50%, 8px);
+  padding: 9px 14px; border-radius: 12px; font-size: 12px; color: #1d1d1f;
+  opacity: 0; pointer-events: none;
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+
+<!-- 示意画布 -->
+<main id="board" aria-label="示意画布">
+  <svg id="edges" aria-hidden="true"></svg>
+  <div class="board-chip glass-light"><span data-ic="layers"></span>玻尿酸精华 · 主图项目 <span>画布</span></div>
+
+  <div class="node" id="nText" style="left:380px; top:96px; width:220px">
+    <div class="node-h"><span data-ic="type" data-sz="14"></span>卖点文字<span class="tag">文本</span></div>
+    <div class="node-txt">· 5% 玻尿酸，深层补水<br>· 无酒精，敏感肌可用<br>· 30ml 便携装，清爽不黏</div>
+  </div>
+
+  <div class="node sel" id="nProduct" style="left:380px; top:262px; width:220px">
+    <div class="node-h"><span data-ic="image" data-sz="14"></span>商品图<span class="tag">已选中</span></div>
+    <div class="art" style="height:200px; margin:0 10px; border-radius:12px"><div class="bottle"></div></div>
+    <div class="node-foot">玻尿酸保湿精华 30ml<small>上传图 · 1200 × 1200</small></div>
+  </div>
+
+  <div class="board-zoom glass-light"><span data-ic="minus" data-sz="14"></span>100%<span data-ic="plus" data-sz="14"></span></div>
+</main>
+
+<!-- 助手面板 -->
+<aside class="shell" id="shell" data-engine="builtin" aria-label="画布助手">
+  <div class="reveal" id="reveal"></div>
+
+  <!-- ① NOVAI 内置（现有画布助手样式） -->
+  <section class="face t-light on" id="faceB" aria-label="NOVAI 内置助手">
+    <header class="hdr">
+      <div class="row st">
+        <span class="logo"><span data-ic="sparkles"></span></span>
+        <button class="conv press">新对话<span data-ic="chevronDown" data-sz="14"></span></button>
+        <span class="sp"></span>
+        <div class="eng" role="tablist" aria-label="引擎">
+          <span class="pill"></span>
+          <button class="press" role="tab" data-eng="builtin">NOVAI 内置</button>
+          <button class="press" role="tab" data-eng="codex" id="engCodexB">Codex</button>
+        </div>
+      </div>
+    </header>
+    <div class="scroll">
+      <section class="hello">
+        <div class="hi st"><span class="logo" style="width:22px;height:22px;border-radius:7px"><span data-ic="sparkles" data-sz="14"></span></span>画布助手</div>
+        <h2 class="st">今天想在画布上<br>做点什么？</h2>
+        <p class="sub st">选中节点后告诉我你的想法，我来生图、写文案、整理画布。</p>
+        <div class="sugs">
+          <button class="sug st"><span class="sug-ic"><span data-ic="image"></span></span><span class="sug-b"><span class="sug-t">一键出主图</span><span class="sug-d">选中商品图，生成一组电商主图</span></span><span class="sug-ar" data-ic="chevronRight"></span></button>
+          <button class="sug st"><span class="sug-ic"><span data-ic="type"></span></span><span class="sug-b"><span class="sug-t">写详情页文案</span><span class="sug-d">按卖点分屏写好每一屏的文字</span></span><span class="sug-ar" data-ic="chevronRight"></span></button>
+          <button class="sug st"><span class="sug-ic"><span data-ic="grid"></span></span><span class="sug-b"><span class="sug-t">整理画布</span><span class="sug-d">按商品分组，加标题、排整齐</span></span><span class="sug-ar" data-ic="chevronRight"></span></button>
+        </div>
+      </section>
+    </div>
+    <footer class="foot st">
+      <div class="cmp">
+        <div class="ctx"><span class="chip"><span data-ic="image" data-sz="14"></span>已选中：商品图</span></div>
+        <textarea id="inB" rows="2" placeholder="描述你想做的事…"></textarea>
+        <div class="cmp-row"><span class="hint">Enter 发送 · Shift+Enter 换行</span><button class="send press" id="sendB" aria-label="发送"><span data-ic="arrowUp"></span></button></div>
+      </div>
+    </footer>
+  </section>
+
+  <!-- ② 超级助手（Codex 引擎） -->
+  <section class="face t-dark" id="faceC" aria-label="超级助手">
+    <header class="hdr">
+      <div class="row st">
+        <span class="logo logo-cx"><span data-ic="superLogo" data-sz="18"></span></span>
+        <div class="brand"><b>超级助手</b><small>Codex 引擎</small></div>
+        <span class="sp"></span>
+        <div class="eng" role="tablist" aria-label="引擎">
+          <span class="pill"></span>
+          <button class="press" role="tab" data-eng="builtin">NOVAI 内置</button>
+          <button class="press" role="tab" data-eng="codex">Codex</button>
+        </div>
+      </div>
+      <div class="row st" id="ctlRow">
+        <div class="ctl ctl-model">
+          <button class="ctl-btn press" id="modelBtn" aria-haspopup="listbox" aria-expanded="false"><span data-ic="cpu" data-sz="14"></span><span class="lbl" id="modelLbl"></span><span class="chev" data-ic="chevronDown" data-sz="14"></span></button>
+          <div class="pop" id="modelPop" role="listbox" aria-label="模型"></div>
+        </div>
+        <div class="ctl ctl-folder">
+          <button class="ctl-btn press" id="folderBtn" aria-expanded="false" title="授权文件夹"><span data-ic="folder" data-sz="14"></span><span class="lbl" id="folderLbl"></span></button>
+          <div class="pop right pop-folder" id="folderPop">
+            <p id="folderNote">Codex 只能读写这个文件夹，默认是当前画布的项目文件夹。</p>
+            <div class="field"><span data-ic="folder" data-sz="14"></span><input id="folderInput" spellcheck="false" aria-label="授权文件夹路径"></div>
+            <div class="pop-actions">
+              <button class="btn press" id="folderPick">选择文件夹…</button>
+              <button class="btn pri press" id="folderSave">保存</button>
+            </div>
+          </div>
+        </div>
+        <div class="ctl">
+          <button class="ib press" id="gearBtn" aria-label="设置" aria-expanded="false"><span data-ic="settings"></span></button>
+          <div class="pop right pop-gear" id="gearPop">
+            <div class="set">
+              <div class="set-b"><b>完全访问</b><span>可读写整台电脑，写文件、跑命令不再逐次确认</span></div>
+              <button class="tog warnc" id="faTog" role="switch" aria-checked="false" aria-label="完全访问"></button>
+            </div>
+            <div class="set">
+              <div class="set-b"><b>终端视图</b><span>在命令卡里显示 Codex 原始输出</span></div>
+              <button class="tog" id="termTog" role="switch" aria-checked="false" aria-label="终端视图"></button>
+            </div>
+            <div class="gap"></div>
+            <button class="opt press" data-eng-go="builtin"><span data-ic="rotateCcw" data-sz="14"></span>切回 NOVAI 内置引擎</button>
+          </div>
+        </div>
+      </div>
+      <div class="fa-wrap" id="faWrap"><div>
+        <div class="fa-bar"><span data-ic="lockOpen" data-sz="14"></span><span>完全访问已开启：可读写整台电脑，不再逐次确认</span><button class="press" id="faOff">关闭</button></div>
+      </div></div>
+    </header>
+
+    <div class="scroll st" id="cxScroll">
+      <section class="hello" id="cxHello">
+        <div class="hi"><span class="logo logo-cx" style="width:22px;height:22px;border-radius:7px"><span data-ic="superLogo" data-sz="14"></span></span>超级助手已就绪</div>
+        <h2>说一句，<br>它把整件事做完</h2>
+        <p class="sub">能拆步骤、跑命令、读写授权文件夹，也能用画布的全部能力，成品直接落回画布。</p>
+        <div class="caps">
+          <div class="cap"><span class="cap-ic"><span data-ic="grid"></span></span><div><b>画布全套能力</b><span>生图、生视频、建节点、连线、整理</span></div></div>
+          <div class="cap"><span class="cap-ic"><span data-ic="terminal"></span></span><div><b>命令与脚本</b><span>批量压缩、改名、转格式</span></div></div>
+          <div class="cap"><span class="cap-ic"><span data-ic="folder"></span></span><div><b>授权文件夹读写</b><span>写入文件、跑命令前先问你</span></div></div>
+        </div>
+      </section>
+      <section class="nodet" id="cxNodet" hidden>
+        <div class="big"><span data-ic="package" data-sz="18"></span></div>
+        <h3 id="ndTitle">未检测到 Codex 组件</h3>
+        <p id="ndDesc">需要下载 Codex 组件（约 38.6 MB），只放在 NOVAI 自己的目录里，不影响你电脑上原有的 Codex。</p>
+        <div class="prog" id="ndProg" hidden>
+          <div class="prog-track"><div class="prog-fill" id="ndFill"></div></div>
+          <div class="prog-meta"><span id="ndPct">0%</span><span id="ndMb">0 / 38.6 MB</span></div>
+        </div>
+        <div class="acts" id="ndActs">
+          <button class="btn pri press" id="ndDl"><span data-ic="download" data-sz="14"></span>下载组件</button>
+          <button class="btn press" data-eng-go="builtin">切回 NOVAI 内置</button>
+        </div>
+      </section>
+      <div class="msgs" id="cxMsgs"></div>
+    </div>
+
+    <footer class="foot st" id="cxFoot">
+      <div class="cmp">
+        <div class="ctx"><span class="chip"><span data-ic="image" data-sz="14"></span>已选中：商品图</span></div>
+        <textarea id="inC" rows="2" placeholder="说说要做的事，Codex 会拆成步骤去完成…"></textarea>
+        <div class="cmp-row"><span class="hint">Enter 发送 · Shift+Enter 换行</span><button class="send press" id="sendC" data-state="send" aria-label="发送"></button></div>
+      </div>
+      <div class="runbar">
+        <span class="st-txt" id="runSt">就绪</span>
+        <span class="sp"></span>
+        <button class="txt-btn press" id="rerun"><span data-ic="rotateCcw" data-sz="14"></span>重新演示</button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- 完全访问风险确认 -->
+  <div class="modal t-dark" id="faModal" role="dialog" aria-modal="true" aria-labelledby="faTitle">
+    <div class="modal-dim" data-close></div>
+    <div class="dialog">
+      <div class="dic"><span data-ic="shieldAlert" data-sz="18"></span></div>
+      <h3 id="faTitle">开启完全访问？</h3>
+      <ul>
+        <li>可以读写<b>整台电脑</b>上的文件，不再限于授权文件夹</li>
+        <li>写文件、跑命令<b>不再逐次询问</b>，Codex 理解错了也会直接执行</li>
+        <li>局域网、社区和分享链接仍然碰不到它</li>
+      </ul>
+      <p class="tip">建议做完就关掉。</p>
+      <div class="acts">
+        <button class="btn press" data-close>取消</button>
+        <button class="btn warn press" id="faConfirm">我了解风险，开启</button>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- 原型说明 -->
+<aside class="notes glass-light" id="notes" aria-label="原型说明">
+  <div class="notes-h"><span data-ic="info" data-sz="14"></span>原型说明<span class="sp"></span><button class="ib press" id="notesTog" aria-label="收起说明"><span data-ic="chevronDown" data-sz="14"></span></button></div>
+  <div class="notes-b"><div>
+    <ol>
+      <li><b>引擎切换</b>：顶部滑块「NOVAI 内置 / Codex」。切到 Codex：面板轻微形变 + 深色层从开关处圆形展开 + 内容交错入场（520ms，只动 transform/opacity/filter）；切回反向收起。减少动态时只淡入淡出。</li>
+      <li><b>头部</b>：「超级助手 · Codex 引擎」标识（自绘图标）；模型下拉（不支持工具调用的模型置灰）；授权文件夹路径条（点开可改）；齿轮里有「完全访问」「终端视图」「切回内置」。</li>
+      <li><b>完全访问</b>：打开先弹风险确认 → 顶部常驻状态条 → 演示里写文件那步显示「已自动执行」；状态条或齿轮里可关闭。</li>
+      <li><b>演示</b>：点发送 → 思考摘要（可折叠）→ 执行计划逐条打勾 → 读取画布 / 分析商品 → <b>超过 4 张图确认</b> → 生成中（左侧画布长出 5 个节点并连线）→ 命令卡（可折叠输出、退出码 0）→ <b>写文件确认</b> → 文件改动卡 → 回复流式输出 → 完成。</li>
+      <li><b>停止 / 重新演示</b>：运行中发送键变「停止」，点了立刻中止并显示「已停止」；底部「重新演示」清空重来。确认卡点取消/拒绝也有对应分支。</li>
+      <li><b>未检测到组件</b>：关掉下面第一个开关后切到 Codex，显示空状态和「下载组件」，点了播放下载进度，完成后进入就绪态。</li>
+    </ol>
+    <div class="sim">
+      <div class="set"><div class="set-b"><b>已安装 Codex 组件</b><span>关掉可看「未检测到」状态</span></div><button class="tog" id="simInstalled" role="switch" aria-checked="true" aria-label="已安装 Codex 组件"></button></div>
+      <div class="set"><div class="set-b"><b>减少动态效果</b><span>模拟系统「减弱动态效果」</span></div><button class="tog" id="simRm" role="switch" aria-checked="false" aria-label="减少动态效果"></button></div>
+      <div class="set"><div class="set-b"><b>快速演示（2×）</b><span>时间轴加速，方便反复看</span></div><button class="tog" id="simFast" role="switch" aria-checked="false" aria-label="快速演示"></button></div>
+    </div>
+  </div></div>
+</aside>
+
+<div class="toast glass-light" id="toast" role="status"></div>
+
+<script>
+"use strict";
+
+/* ── 线性图标（lucide 路径，描边 currentColor） ───────────────── */
+const ICONS = {
+  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+  superLogo: '<path d="M12 2.6 20.2 7.3v9.4L12 21.4 3.8 16.7V7.3Z"/><path d="m8.6 9.6 2.6 2.4-2.6 2.4"/><path d="M12.8 15h3"/>',
+  arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  square: '<rect x="6" y="6" width="12" height="12" rx="2.5"/>',
+  settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  chevronRight: '<path d="m9 18 6-6-6-6"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+  filePlus: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  lightbulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  listChecks: '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/><path d="m16 16-1.9-1.9"/>',
+  shieldAlert: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  rotateCcw: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  minus: '<path d="M5 12h14"/>',
+  package: '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  lockOpen: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+  type: '<path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/>',
+  circle: '<circle cx="12" cy="12" r="8.5"/>',
+  circleCheck: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  fileCheck: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m9 15 2 2 4-4"/>',
+};
+function ic(name, size = 16, extra = '') {
+  const cls = size === 14 ? 'ic ic-14' : size === 18 ? 'ic ic-18' : 'ic';
+  return `<svg class="${cls} ${extra}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+function hydrateIcons(root = document) {
+  root.querySelectorAll('[data-ic]').forEach(el => {
+    el.outerHTML = ic(el.dataset.ic, Number(el.dataset.sz) || 16, el.className || '');
+  });
+}
+
+/* ── 假数据 ─────────────────────────────────────────────── */
+const MODELS = [
+  { id: 'doubao', name: '豆包 Seed 2.0 Pro（NOVAI 配置）', desc: '支持工具调用', rec: true },
+  { id: 'gemini', name: 'Gemini 2.5 Flash（NOVAI 配置）', desc: '支持工具调用' },
+  { id: 'deepseek', name: 'DeepSeek V3.2（NOVAI 配置）', desc: '支持工具调用 · 未实测' },
+  { id: 'lite', name: '豆包 Seed 1.6 Lite（NOVAI 配置）', desc: '不支持工具调用，不能用于 Codex', disabled: true },
+  { id: 'openai', name: '使用我自己的 OpenAI 账号', desc: '需要登录 OpenAI' },
+];
+const DEFAULT_PROMPT = '做 5 张淘宝主图，再把成品导出到项目文件夹';
+const THINK = '用户要 5 张淘宝主图并导出。画布上选中的是「玻尿酸保湿精华 30ml」商品图，旁边有一个卖点文字节点。先读画布拿到商品信息和卖点，再按白底 1、场景 2、卖点 2 分配 5 张；生成后压缩到 800×800 导出到授权文件夹的 export/主图。一次要生成超过 4 张，需要先请用户确认。';
+const PLAN = ['读取画布与选中商品', '分析商品卖点', '生成 5 张主图', '压缩并导出到项目文件夹', '汇报结果'];
+const GEN = [
+  { t: '主图 1 · 白底', v: 'v1', f: '主图_1_白底.jpg', kb: 186 },
+  { t: '主图 2 · 浴室场景', v: 'v2', f: '主图_2_场景.jpg', kb: 241 },
+  { t: '主图 3 · 补水卖点', v: 'v3', f: '主图_3_卖点.jpg', kb: 228 },
+  { t: '主图 4 · 质地特写', v: 'v4', f: '主图_4_特写.jpg', kb: 203 },
+  { t: '主图 5 · 礼盒组合', v: 'v5', f: '主图_5_礼盒.jpg', kb: 219 },
+];
+const REPLY = '做好了。画布上新增了 5 张主图（白底 1 张、场景 2 张、卖点 2 张），都连到了商品图节点；压缩成 800×800 的 JPG 后导出到了 `export/主图`，共 5 个文件、约 1.1 MB。\n想调整哪一张，直接说「第 3 张再亮一点」就行。';
+
+/* ── 状态 ───────────────────────────────────────────────── */
+const S = {
+  engine: 'builtin',
+  switching: false,
+  installed: true,
+  downloading: null,
+  fullAccess: false,
+  terminal: false,
+  model: 'doubao',
+  folder: '~/NOVAI/项目/玻尿酸精华-主图',
+  speed: 1,
+  run: null,
+};
+
+const $ = sel => document.querySelector(sel);
+const shell = $('#shell'), faceB = $('#faceB'), faceC = $('#faceC');
+const msgs = $('#cxMsgs'), scroller = $('#cxScroll');
+const inC = $('#inC'), sendC = $('#sendC'), runSt = $('#runSt');
+const isRM = () => document.documentElement.classList.contains('rm');
+const escapeHtml = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* ── 引擎切换与过渡 ─────────────────────────────────────── */
+function placeReveal() {
+  const sh = shell.getBoundingClientRect();
+  const b = $('#engCodexB').getBoundingClientRect();
+  const cx = b.left + b.width / 2 - sh.left;
+  const cy = b.top + b.height / 2 - sh.top;
+  const r = Math.hypot(Math.max(cx, sh.width - cx), Math.max(cy, sh.height - cy));
+  const rv = $('#reveal');
+  Object.assign(rv.style, { width: `${r * 2}px`, height: `${r * 2}px`, left: `${cx - r}px`, top: `${cy - r}px` });
+}
+function indexStagger(face) {
+  face.querySelectorAll('.st').forEach((el, i) => el.style.setProperty('--i', i));
+}
+function setEngine(next) {
+  if (next === S.engine || S.switching) return;
+  S.switching = true;
+  closePops();
+  const from = next === 'codex' ? faceB : faceC;
+  const to = next === 'codex' ? faceC : faceB;
+  S.engine = next;
+  shell.dataset.engine = next;
+  shell.classList.remove('morph');
+  void shell.offsetWidth;
+  shell.classList.add('morph');
+  from.classList.add('leaving');
+  if (next === 'codex') renderCodexBody();
+  setTimeout(() => {
+    from.classList.remove('on', 'leaving', 'enter');
+    to.classList.remove('enter');
+    void to.offsetWidth;
+    to.classList.add('on', 'enter');
+  }, isRM() ? 60 : 150);
+  setTimeout(() => { S.switching = false; }, isRM() ? 260 : 560);
+}
+document.querySelectorAll('[data-eng]').forEach(b => b.addEventListener('click', () => setEngine(b.dataset.eng)));
+document.querySelectorAll('[data-eng-go]').forEach(b => b.addEventListener('click', () => setEngine(b.dataset.engGo)));
+
+/* ── 弹层 ───────────────────────────────────────────────── */
+const POPS = [['#modelBtn', '#modelPop'], ['#folderBtn', '#folderPop'], ['#gearBtn', '#gearPop']];
+function closePops(except) {
+  POPS.forEach(([b, p]) => {
+    if (p === except) return;
+    $(p).classList.remove('open');
+    $(b).setAttribute('aria-expanded', 'false');
+  });
+}
+POPS.forEach(([b, p]) => {
+  $(b).addEventListener('click', e => {
+    e.stopPropagation();
+    const open = !$(p).classList.contains('open');
+    closePops(p);
+    $(p).classList.toggle('open', open);
+    $(b).setAttribute('aria-expanded', String(open));
+    if (open && p === '#folderPop') { $('#folderInput').value = S.folder; $('#folderInput').focus(); }
+  });
+  $(p).addEventListener('click', e => e.stopPropagation());
+});
+document.addEventListener('click', () => closePops());
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  closePops();
+  closeModal();
+});
+
+function renderModels() {
+  const m = MODELS.find(x => x.id === S.model);
+  $('#modelLbl').textContent = m.name;
+  $('#modelPop').innerHTML = '<div class="pop-h">Codex 用哪个模型（默认用 NOVAI 里配好的）</div>' + MODELS.map(x => `
+    <button class="opt press" role="option" data-id="${x.id}" aria-checked="${x.id === S.model}" ${x.disabled ? 'disabled' : ''}>
+      <span>${x.name}${x.rec ? '<span class="badge">推荐</span>' : ''}<span class="d">${x.desc}</span></span>${ic('check', 14, 'ck')}
+    </button>`).join('');
+  $('#modelPop').querySelectorAll('.opt').forEach(o => o.addEventListener('click', () => {
+    S.model = o.dataset.id;
+    renderModels();
+    closePops();
+    if (S.model === 'openai') toast('原型：这里会跳转到 OpenAI 登录');
+  }));
+}
+function renderFolder() {
+  $('#folderLbl').textContent = S.fullAccess ? '整台电脑' : S.folder.split('/').pop();
+  $('#folderBtn').title = S.fullAccess ? '完全访问：整台电脑' : `授权文件夹：${S.folder}`;
+  $('#folderNote').textContent = S.fullAccess
+    ? '完全访问已开启，当前不受这个文件夹限制；关闭后恢复。'
+    : 'Codex 只能读写这个文件夹，默认是当前画布的项目文件夹。';
+}
+$('#folderPick').addEventListener('click', () => { $('#folderInput').value = '~/Desktop/店铺素材/精华液-618'; });
+$('#folderSave').addEventListener('click', () => {
+  const v = $('#folderInput').value.trim();
+  if (v) S.folder = v;
+  renderFolder();
+  closePops();
+  toast('授权文件夹已更新');
+});
+$('#folderInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#folderSave').click(); });
+
+/* ── 完全访问 ───────────────────────────────────────────── */
+function setFullAccess(on) {
+  S.fullAccess = on;
+  $('#faTog').setAttribute('aria-checked', String(on));
+  $('#faWrap').classList.toggle('on', on);
+  renderFolder();
+}
+function openModal() { $('#faModal').classList.add('open'); setTimeout(() => $('#faConfirm').focus(), 50); }
+function closeModal() { $('#faModal').classList.remove('open'); }
+$('#faTog').addEventListener('click', () => {
+  if (S.fullAccess) { setFullAccess(false); return; }
+  closePops();
+  openModal();
+});
+$('#faConfirm').addEventListener('click', () => { closeModal(); setFullAccess(true); });
+$('#faModal').querySelectorAll('[data-close]').forEach(el => el.addEventListener('click', closeModal));
+$('#faOff').addEventListener('click', () => setFullAccess(false));
+$('#termTog').addEventListener('click', () => {
+  S.terminal = !S.terminal;
+  $('#termTog').setAttribute('aria-checked', String(S.terminal));
+  msgs.querySelectorAll('.k-cmd').forEach(c => c.classList.toggle('open', S.terminal));
+});
+
+/* ── Codex 主体：就绪 / 未检测到 / 下载 ───────────────────── */
+function renderCodexBody() {
+  const hasMsgs = msgs.children.length > 0;
+  $('#cxNodet').hidden = S.installed;
+  $('#cxHello').hidden = !S.installed || hasMsgs;
+  $('#cxFoot').style.opacity = S.installed ? '' : '.45';
+  $('#cxFoot').style.pointerEvents = S.installed ? '' : 'none';
+  $('#ctlRow').style.opacity = S.installed ? '' : '.45';
+  $('#ctlRow').style.pointerEvents = S.installed ? '' : 'none';
+  if (!S.installed && !S.downloading) {
+    $('#ndTitle').textContent = '未检测到 Codex 组件';
+    $('#ndDesc').textContent = '需要下载 Codex 组件（约 38.6 MB），只放在 NOVAI 自己的目录里，不影响你电脑上原有的 Codex。';
+    $('#ndProg').hidden = true;
+    $('#ndActs').hidden = false;
+  }
+  updateSend();
+}
+function startDownload() {
+  const total = 38.6;
+  const t0 = performance.now(), dur = 3400 * S.speed;
+  $('#ndActs').hidden = true;
+  $('#ndProg').hidden = false;
+  $('#ndTitle').textContent = '正在下载 Codex 组件';
+  $('#ndDesc').textContent = '走 NOVAI 升级镜像，下载完自动校验并设置好权限。';
+  const tick = now => {
+    const p = Math.min(1, (now - t0) / dur);
+    const eased = 1 - Math.pow(1 - p, 2);
+    $('#ndFill').style.transform = `scaleX(${eased})`;
+    $('#ndPct').textContent = `${Math.round(eased * 100)}%`;
+    $('#ndMb').textContent = `${(eased * total).toFixed(1)} / ${total} MB`;
+    if (p < 1) { S.downloading = requestAnimationFrame(tick); return; }
+    $('#ndTitle').textContent = '组件已就绪';
+    $('#ndDesc').textContent = 'Codex 组件 v0.139.0 已装好，正在进入超级助手…';
+    setTimeout(() => {
+      S.downloading = null;
+      S.installed = true;
+      $('#simInstalled').setAttribute('aria-checked', 'true');
+      renderCodexBody();
+    }, 800 * S.speed);
+  };
+  S.downloading = requestAnimationFrame(tick);
+}
+$('#ndDl').addEventListener('click', startDownload);
+
+/* ── 演示引擎：可中止的等待 / 确认 ──────────────────────── */
+class Stopped extends Error {}
+function wait(ms) {
+  const run = S.run;
+  return new Promise((resolve, reject) => {
+    if (run.stopped) return reject(new Stopped());
+    const cancel = () => { clearTimeout(t); reject(new Stopped()); };
+    const t = setTimeout(() => { run.waiters.delete(cancel); resolve(); }, ms * S.speed);
+    run.waiters.add(cancel);
+  });
+}
+function askChoice(buttons) {
+  const run = S.run;
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(new Stopped());
+    run.waiters.add(cancel);
+    buttons.forEach(([btn, value]) => btn.addEventListener('click', () => {
+      run.waiters.delete(cancel);
+      resolve(value);
+    }, { once: true }));
+  });
+}
+function stopRun() {
+  const run = S.run;
+  if (!run || run.stopped || run.finished) return;
+  run.stopped = true;
+  [...run.waiters].forEach(f => f());
+  run.waiters.clear();
+}
+
+function scrollEnd() {
+  requestAnimationFrame(() => scroller.scrollTo({ top: scroller.scrollHeight, behavior: isRM() ? 'auto' : 'smooth' }));
+}
+function push(el) {
+  el.classList.add('msg-in');
+  msgs.appendChild(el);
+  scrollEnd();
+  return el;
+}
+
+const STATUS = {
+  run: s => `${ic('loader', 14, 'spin')}${s || '进行中'}`,
+  wait: s => `${ic('circle', 14)}${s || '等待确认'}`,
+  ok: s => `${ic('check', 14)}${s || '完成'}`,
+  auto: s => `${ic('check', 14)}${s || '已自动执行'}`,
+  stop: s => `${ic('square', 14)}${s || '已停止'}`,
+  skip: s => s || '已跳过',
+  err: s => `${ic('x', 14)}${s || '失败'}`,
+};
+function mkCard({ kind = 'op', icon, title, meta = '', collapsible = false, open = true }) {
+  const el = document.createElement('div');
+  el.className = `card k-${kind}${open ? ' open' : ''}`;
+  el.innerHTML = `
+    <div class="c-head"${collapsible ? ' role="button" tabindex="0" aria-expanded="' + open + '"' : ''}>
+      <span class="c-ic">${ic(icon, 16)}</span><span class="c-title"></span><span class="c-meta"></span>
+      <span class="c-stat"></span>${collapsible ? `<span class="c-chev">${ic('chevronDown', 14)}</span>` : ''}
+    </div>
+    <div class="c-body"><div class="c-inner"><div class="c-pad"></div></div></div>`;
+  const head = el.querySelector('.c-head'), stat = el.querySelector('.c-stat');
+  const api = {
+    el,
+    body: el.querySelector('.c-pad'),
+    title(t) { el.querySelector('.c-title').textContent = t; return api; },
+    meta(t) { el.querySelector('.c-meta').textContent = t; return api; },
+    toggle(force) {
+      const o = el.classList.toggle('open', force);
+      if (collapsible) head.setAttribute('aria-expanded', String(o));
+      return api;
+    },
+    status(s, label) {
+      stat.dataset.s = s;
+      stat.innerHTML = STATUS[s](label);
+      const active = S.run && S.run.active;
+      if (active) (s === 'run' || s === 'wait') ? active.add(api) : active.delete(api);
+      return api;
+    },
+  };
+  if (collapsible) {
+    head.addEventListener('click', () => api.toggle());
+    head.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); api.toggle(); } });
+  }
+  api.title(title).meta(meta);
+  return api;
+}
+function mkPlan(items) {
+  const card = mkCard({ kind: 'plan', icon: 'listChecks', title: '执行计划', meta: `0/${items.length}` });
+  const ul = document.createElement('ul');
+  ul.className = 'plan';
+  ul.innerHTML = items.map(t => `<li data-s="todo"><span class="pi">${ic('circle', 14)}</span>${t}</li>`).join('');
+  card.body.replaceWith(ul);
+  const lis = [...ul.children];
+  let done = 0;
+  const set = (i, s) => {
+    lis[i].dataset.s = s;
+    lis[i].querySelector('.pi').innerHTML =
+      s === 'run' ? ic('loader', 14, 'spin') :
+      s === 'ok' ? ic('check', 14, 'ok-mark') :
+      s === 'stop' ? ic('square', 14) : ic('circle', 14);
+  };
+  card.status('run', '');
+  return {
+    card,
+    start: i => set(i, 'run'),
+    done: i => { set(i, 'ok'); done++; card.meta(`${done}/${items.length}`); if (done === items.length) card.status('ok'); },
+    skip: i => set(i, 'skip'),
+    halt: () => lis.forEach((li, i) => { if (li.dataset.s === 'run') set(i, 'stop'); }),
+    each: fn => lis.forEach((li, i) => fn(li.dataset.s, i)),
+  };
+}
+async function stream(el, text, perChar = 16) {
+  el.classList.add('caret');
+  for (let i = 0; i < text.length; i += 2) {
+    el.textContent = text.slice(0, i + 2);
+    if (i % 24 === 0) scrollEnd();
+    await wait(perChar);
+  }
+  el.classList.remove('caret');
+}
+function renderReply(el, text) {
+  el.innerHTML = escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+/* ── 示意画布：长出节点 + 连线 ───────────────────────────── */
+const edgesSvg = $('#edges');
+const NS = 'http://www.w3.org/2000/svg';
+function portOf(el, side) {
+  return { x: el.offsetLeft + (side === 'r' ? el.offsetWidth : 0), y: el.offsetTop + el.offsetHeight / 2 };
+}
+function addEdge(fromEl, toEl) {
+  const a = portOf(fromEl, 'r'), b = portOf(toEl, 'l');
+  const dx = Math.max(60, (b.x - a.x) * .5);
+  const p = document.createElementNS(NS, 'path');
+  p.setAttribute('d', `M${a.x} ${a.y} C${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`);
+  p.classList.add('live');
+  edgesSvg.appendChild(p);
+  const len = p.getTotalLength();
+  p.style.strokeDasharray = len;
+  p.style.strokeDashoffset = isRM() ? 0 : len;
+  requestAnimationFrame(() => requestAnimationFrame(() => { p.style.strokeDashoffset = 0; }));
+  [a, b].forEach(pt => {
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', pt.x); c.setAttribute('cy', pt.y); c.setAttribute('r', 3.5);
+    edgesSvg.appendChild(c);
+  });
+  return p;
+}
+function addGenNode(i) {
+  const g = GEN[i];
+  const n = document.createElement('div');
+  n.className = 'node gen loading';
+  n.style.left = '720px';
+  n.style.top = `${96 + i * 122}px`;
+  n.innerHTML = `<div class="art ${g.v} loading"><div class="bottle"></div></div>
+    <div><div class="g-t">${g.t}</div><div class="g-m">1:1 · 1024 px<br>Seedream 5.0</div></div>`;
+  $('#board').appendChild(n);
+  const edge = addEdge($('#nProduct'), n);
+  return { n, edge };
+}
+function clearGenerated() {
+  document.querySelectorAll('.node.gen').forEach(n => n.remove());
+  edgesSvg.innerHTML = '';
+}
+
+/* ── 演示脚本时间轴 ─────────────────────────────────────── */
+function setRunStatus(s, text) {
+  runSt.dataset.s = s;
+  runSt.innerHTML = (s === 'run' ? ic('loader', 14, 'spin') : s === 'done' ? ic('circleCheck', 14) : s === 'stop' ? ic('square', 14) : '') + text;
+}
+function updateSend() {
+  const running = S.run && !S.run.finished;
+  sendC.dataset.state = running ? 'stop' : 'send';
+  sendC.innerHTML = running ? `${ic('square', 14)}停止` : ic('arrowUp');
+  sendC.setAttribute('aria-label', running ? '停止' : '发送');
+  sendC.disabled = !running && !inC.value.trim();
+  inC.disabled = !!running;
+}
+let elapsedTimer = 0;
+function startElapsed(run) {
+  clearInterval(elapsedTimer);
+  const tick = () => setRunStatus('run', `运行中 · ${Math.round((performance.now() - run.t0) / 1000)} 秒`);
+  tick();
+  elapsedTimer = setInterval(tick, 1000);
+}
+
+async function runDemo(text) {
+  const run = S.run = { stopped: false, finished: false, waiters: new Set(), active: new Set(), t0: performance.now(), plan: null, gen: [] };
+  inC.value = '';
+  updateSend();
+  startElapsed(run);
+  $('#cxHello').hidden = true;
+  const u = document.createElement('div');
+  u.className = 'bub-u';
+  u.textContent = text;
+  push(u);
+
+  try {
+    await wait(450);
+
+    const th = mkCard({ kind: 'think', icon: 'lightbulb', title: '思考中', collapsible: true, open: true }).status('run', '');
+    push(th.el);
+    const p = document.createElement('p');
+    p.className = 'think-txt';
+    th.body.appendChild(p);
+    await stream(p, THINK, 12);
+    th.title('思考摘要').status('ok', '3 秒');
+    await wait(350);
+    th.toggle(false);
+
+    const plan = run.plan = mkPlan(PLAN);
+    push(plan.card.el);
+    await wait(300);
+
+    plan.start(0);
+    const rd = mkCard({ icon: 'grid', title: '读取画布', meta: 'canvas.read' }).status('run');
+    push(rd.el);
+    await wait(900);
+    rd.body.innerHTML = '<div class="kv"><span class="chip"><i>节点</i> 2 个</span><span class="chip"><i>选中</i> 商品图</span><span class="chip"><i>关联</i> 卖点文字</span></div>';
+    rd.status('ok');
+    plan.done(0);
+
+    plan.start(1);
+    const an = mkCard({ icon: 'scan', title: '分析商品', meta: 'canvas.analyze_image' }).status('run');
+    push(an.el);
+    await wait(1300);
+    an.body.innerHTML = '<div class="kv"><span class="chip"><i>品类</i> 面部精华</span><span class="chip"><i>卖点</i> 深层补水 · 无酒精 · 便携</span><span class="chip"><i>风格</i> 清透、干净</span></div>';
+    an.status('ok');
+    plan.done(1);
+    scrollEnd();
+
+    plan.start(2);
+    await wait(400);
+    const ask = mkCard({ kind: 'ask', icon: 'image', title: '开跑前确认' }).status('wait');
+    ask.body.innerHTML = `
+      <div class="ask-txt">预计生成 <b>5 张图</b>，将使用 NOVAI 配置的生图模型</div>
+      <div class="ask-sub">Seedream 5.0 · 1:1 · 1024 px · 约 5 次调用</div>
+      <div class="ask-acts"><button class="btn press" data-v="no">取消</button><button class="btn pri press" data-v="yes">确认生成</button></div>`;
+    push(ask.el);
+    run.askEl = ask;
+    const okGen = await askChoice([...ask.body.querySelectorAll('[data-v]')].map(b => [b, b.dataset.v === 'yes']));
+    ask.body.querySelector('.ask-acts').remove();
+    run.askEl = null;
+    if (!okGen) {
+      ask.status('skip', '已取消');
+      plan.skip(2); plan.skip(3); plan.skip(4);
+      plan.card.status('stop', '已取消');
+      await replyAndFinish(run, '好的，已取消，没有生成图片。需要时再叫我。', 'cancel');
+      return;
+    }
+    ask.status('ok', '已确认');
+
+    const gen = mkCard({ icon: 'image', title: '生成主图', meta: 'canvas.generate_image ×5' }).status('run', '0/5');
+    gen.body.innerHTML = '<div class="line">在商品图右侧逐个生成，并连到商品图节点</div><div class="mini-prog"><div class="prog-track"><div class="prog-fill"></div></div><span>0/5</span></div>';
+    push(gen.el);
+    const fill = gen.body.querySelector('.prog-fill'), cnt = gen.body.querySelector('.mini-prog span');
+    for (let i = 0; i < GEN.length; i++) {
+      run.gen.push(addGenNode(i));
+      await wait(380);
+    }
+    for (let i = 0; i < GEN.length; i++) {
+      await wait(620);
+      const { n, edge } = run.gen[i];
+      n.classList.remove('loading');
+      n.querySelector('.art').classList.remove('loading');
+      edge.classList.remove('live');
+      fill.style.transform = `scaleX(${(i + 1) / GEN.length})`;
+      cnt.textContent = `${i + 1}/5`;
+      gen.status('run', `${i + 1}/5`);
+    }
+    gen.status('ok', '5/5');
+    gen.body.innerHTML = `<div class="line">已在画布上新增 5 个节点</div><div class="nodes-out">${GEN.map(g => `<span class="chip">${ic('image', 14)}${g.t.split(' · ')[0]}</span>`).join('')}</div>`;
+    plan.done(2);
+    scrollEnd();
+
+    plan.start(3);
+    await wait(400);
+    const cmd = mkCard({ kind: 'cmd', icon: 'terminal', title: '执行命令', meta: 'magick mogrify', collapsible: true, open: S.terminal }).status('run');
+    cmd.body.innerHTML = `
+      <div class="cmd"><span class="p">$ </span>magick mogrify -path .novai/tmp -resize 800x800 -quality 85 -format jpg 主图_*.png<div class="out"></div></div>
+      <div class="cmd-foot"><span>工作目录 ${escapeHtml(S.folder)}</span><span class="code0"></span></div>`;
+    push(cmd.el);
+    const out = cmd.body.querySelector('.out');
+    const lines = GEN.map(g => `${g.f.replace('.jpg', '.png')} → ${g.f}  800×800  ${g.kb} KB`).concat(['完成：5 个文件，共 1.08 MB']);
+    for (const l of lines) {
+      await wait(260);
+      out.textContent += (out.textContent ? '\n' : '') + l;
+    }
+    cmd.body.querySelector('.code0').textContent = '退出码 0 · 1.4 秒';
+    cmd.status('ok', '退出码 0');
+    scrollEnd();
+
+    await wait(450);
+    const paths = GEN.map(g => `export/主图/${g.f}`);
+    const fileList = `<div class="files">${paths.map(p => `<div class="file"><span class="plus">+</span>${p}</div>`).join('')}</div>`;
+    let allowed = true;
+    if (S.fullAccess) {
+      const auto = mkCard({ kind: 'auto', icon: 'fileCheck', title: '写入 5 个文件', meta: '完全访问' }).status('auto');
+      auto.body.innerHTML = `<div class="ask-sub" style="margin:0 0 6px">完全访问已开启，未逐次确认，直接写入</div>${fileList}`;
+      push(auto.el);
+      await wait(500);
+    } else {
+      const wr = mkCard({ kind: 'ask', icon: 'filePlus', title: '写文件前确认' }).status('wait');
+      wr.body.innerHTML = `
+        <div class="ask-txt">要在授权文件夹里写入 <b>5 个文件</b></div>
+        <div class="ask-sub" style="margin-bottom:8px">${escapeHtml(S.folder)}</div>
+        ${fileList}
+        <div class="ask-acts"><button class="btn press" data-v="no">拒绝</button><button class="btn pri press" data-v="yes">允许写入</button></div>`;
+      push(wr.el);
+      run.askEl = wr;
+      allowed = await askChoice([...wr.body.querySelectorAll('[data-v]')].map(b => [b, b.dataset.v === 'yes']));
+      wr.body.querySelector('.ask-acts').remove();
+      run.askEl = null;
+      wr.status(allowed ? 'ok' : 'skip', allowed ? '已允许' : '已拒绝');
+    }
+
+    if (!allowed) {
+      plan.skip(3);
+      plan.start(4);
+      await wait(300);
+      plan.done(4);
+      await replyAndFinish(run, '好的，没有写入任何文件。5 张主图还在画布上，需要导出时再叫我。', 'done');
+      return;
+    }
+
+    const fc = mkCard({ kind: 'file', icon: 'filePlus', title: '文件改动', meta: '新增 5' }).status('ok', '+5');
+    fc.body.innerHTML = `<div class="files">${GEN.map(g => `<div class="file"><span class="plus">+</span>export/主图/${g.f}<span class="sz">${g.kb} KB</span></div>`).join('')}</div>`;
+    push(fc.el);
+    plan.done(3);
+
+    plan.start(4);
+    await wait(400);
+    await replyAndFinish(run, REPLY, 'done', () => plan.done(4));
+  } catch (err) {
+    if (!(err instanceof Stopped)) { console.error(err); }
+    onStopped(run);
+  }
+}
+
+async function replyAndFinish(run, text, kind, beforeDone) {
+  const r = document.createElement('div');
+  r.className = 'reply';
+  push(r);
+  await stream(r, text, 16);
+  renderReply(r, text);
+  if (beforeDone) beforeDone();
+  finish(run, kind);
+}
+function finish(run, kind) {
+  run.finished = true;
+  clearInterval(elapsedTimer);
+  const secs = Math.max(1, Math.round((performance.now() - run.t0) / 1000));
+  if (kind === 'done') setRunStatus('done', `已完成 · 用时 ${secs} 秒`);
+  else if (kind === 'cancel') setRunStatus('stop', '已取消');
+  else setRunStatus('stop', '已停止');
+  updateSend();
+  scrollEnd();
+}
+function onStopped(run) {
+  run.active.forEach(c => c.status('stop'));
+  if (run.askEl) {
+    run.askEl.body.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  }
+  if (run.plan) run.plan.halt();
+  run.gen.forEach(({ n, edge }) => {
+    if (!n.classList.contains('loading')) return;
+    n.classList.replace('loading', 'halted');
+    n.querySelector('.art').classList.remove('loading');
+    edge.classList.remove('live');
+  });
+  msgs.querySelectorAll('.caret').forEach(el => el.classList.remove('caret'));
+  const s = document.createElement('div');
+  s.className = 'sys';
+  s.innerHTML = `${ic('square', 14)}已停止`;
+  push(s);
+  finish(run, 'stop');
+}
+
+function resetDemo() {
+  if (S.run && !S.run.finished) {
+    S.run.stopped = true;
+    [...S.run.waiters].forEach(f => f());
+  }
+  setTimeout(() => {
+    S.run = null;
+    clearInterval(elapsedTimer);
+    msgs.innerHTML = '';
+    clearGenerated();
+    inC.value = DEFAULT_PROMPT;
+    setRunStatus('', '就绪');
+    renderCodexBody();
+    scroller.scrollTop = 0;
+  }, 0);
+}
+
+function sendFromCodex() {
+  if (S.run && !S.run.finished) { stopRun(); return; }
+  const text = inC.value.trim();
+  if (!text) return;
+  if (msgs.children.length) {   // 再次发送 = 清场后重播一遍脚本
+    msgs.innerHTML = '';
+    clearGenerated();
+  }
+  runDemo(text);
+}
+sendC.addEventListener('click', sendFromCodex);
+inC.addEventListener('input', updateSend);
+inC.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendFromCodex(); }
+});
+$('#rerun').addEventListener('click', resetDemo);
+
+/* 内置助手只做样式展示 */
+function builtinSend() { toast('原型里内置助手只展示样式，切到 Codex 看完整演示'); }
+$('#sendB').addEventListener('click', builtinSend);
+$('#inB').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); builtinSend(); } });
+faceB.querySelectorAll('.sug').forEach(s => s.addEventListener('click', builtinSend));
+
+/* ── 说明面板与模拟开关 ─────────────────────────────────── */
+$('#notesTog').addEventListener('click', () => {
+  const closed = $('#notes').classList.toggle('closed');
+  $('#notesTog').setAttribute('aria-label', closed ? '展开说明' : '收起说明');
+});
+function bindSim(id, fn) {
+  $(id).addEventListener('click', () => {
+    const on = $(id).getAttribute('aria-checked') !== 'true';
+    $(id).setAttribute('aria-checked', String(on));
+    fn(on);
+  });
+}
+bindSim('#simInstalled', on => {
+  if (S.downloading) { cancelAnimationFrame(S.downloading); S.downloading = null; }
+  S.installed = on;
+  if (!on) resetDemo();
+  renderCodexBody();
+});
+const mq = matchMedia('(prefers-reduced-motion: reduce)');
+const applyRM = () => document.documentElement.classList.toggle('rm', mq.matches || $('#simRm').getAttribute('aria-checked') === 'true');
+bindSim('#simRm', applyRM);
+mq.addEventListener('change', applyRM);
+bindSim('#simFast', on => { S.speed = on ? .5 : 1; });
+
+let toastTimer = 0;
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+/* ── 启动 ───────────────────────────────────────────────── */
+hydrateIcons();
+indexStagger(faceB);
+indexStagger(faceC);
+renderModels();
+renderFolder();
+inC.value = DEFAULT_PROMPT;
+updateSend();
+applyRM();
+placeReveal();
+addEventListener('resize', placeReveal);
+
+/* 供开发/自动化截图用的钩子（不是产品功能） */
+window.__proto = { S, setEngine, stopRun, resetDemo };
+</script>
+</body>
+</html>
