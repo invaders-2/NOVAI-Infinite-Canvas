@@ -450,6 +450,41 @@ textarea, input { font: inherit; color: inherit; border: 0; outline: 0; backgrou
 .cl-row .note { margin-left: auto; font-size: 11.5px; color: var(--fg3); font-weight: 400; }
 @keyframes pop { from { transform: scale(.6); opacity: 0; } }
 
+/* 单行进度条（照真实 checklist-bar 折叠态，贴在输入框上方） */
+.pbar { margin: 0 0 8px; border-radius: 14px; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--card-shadow); overflow: hidden; }
+.pbar-h { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 0 12px; text-align: left; transition: background-color var(--d-quick) ease; }
+.pbar-h:hover { background: var(--hover); }
+.pring { width: 18px; height: 18px; flex: none; display: grid; place-items: center; color: var(--fg); }
+.pring > svg { width: 18px; height: 18px; transform: rotate(-90deg); }
+.pring .trk { stroke: color-mix(in srgb, var(--fg) 16%, transparent); }
+.pring .val { transition: stroke-dashoffset 300ms var(--ease-out); }
+.pring .solidck { width: 18px; height: 18px; border-radius: 50%; background: var(--fg); color: var(--on-solid); display: grid; place-items: center; animation: pop 260ms var(--ease-out); }
+.pring .solidck .ic { width: 13px; height: 13px; stroke-width: 2.4; }
+.pbar-t { min-width: 0; font-size: 13px; font-weight: 560; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pbar-c { flex: none; font-size: 11.5px; color: var(--fg2); font-variant-numeric: tabular-nums; }
+.pbar-h .chev { margin-left: auto; color: var(--fg3); transition: transform var(--d-quick) var(--ease); }
+.pbar.open .pbar-h .chev { transform: rotate(180deg); }
+.pbar-b { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--d-std) var(--ease-out); }
+.pbar.open .pbar-b { grid-template-rows: 1fr; }
+.pbar-b > div { overflow: hidden; min-height: 0; }
+.pbar .cl-list { padding: 0 8px 8px; }
+.pbar .cl-row { min-height: 30px; gap: 10px; font-size: 12.5px; }
+.pbar .cl-mark, .pbar .cl-mark .ic { width: 18px; height: 18px; }
+
+/* 需要操作时的小确认条：一行说明 + 两个按钮 */
+.ask-mini { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; border-radius: 14px; background: var(--card); box-shadow: var(--card-shadow); }
+.ask-mini .t { flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--fg); }
+.ask-mini .t small { display: block; font-size: 11px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ask-mini .btn { height: 28px; padding: 0 11px; font-size: 12px; }
+.ask-mini .btn:disabled { opacity: .35; }
+
+.step-h .sx { display: inline-flex; gap: 3px; margin-left: 2px; }
+.step-h .sx .t { display: block; width: 16px; height: 16px; border-radius: 4px; overflow: hidden; }
+.step.flat .step-h { cursor: default; }
+.step.flat .step-h:hover { background: none; color: var(--fg2); }
+.step.flat .chev { display: none; }
+.step-txt .cmd { margin-top: 2px; }
+.step-txt .files { margin-top: 0; }
 .thumbs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 2px; }
 .thumbs .t { display: block; aspect-ratio: 1; border-radius: 10px; overflow: hidden; }
 .bar { height: 4px; border-radius: 999px; background: var(--sunken); overflow: hidden; margin-top: 10px; }
@@ -739,6 +774,10 @@ textarea, input { font: inherit; color: inherit; border: 0; outline: 0; backgrou
     </div>
 
     <footer class="foot st" id="cxFoot">
+      <div class="pbar" id="planBar" hidden>
+        <button class="pbar-h press" id="planHead" aria-expanded="false"><span class="pring" id="planRing"></span><span class="pbar-t" id="planTitle"></span><span class="pbar-c" id="planCount"></span><span class="chev" data-ic="chevronDown" data-sz="14"></span></button>
+        <div class="pbar-b"><div><ul class="cl-list" id="planList"></ul></div></div>
+      </div>
       <div class="cmp">
         <div class="ctx"><span class="chip"><span class="thumb"><span class="art"><span class="bottle"></span></span></span>商品图</span></div>
         <textarea id="inC" rows="2" placeholder="说说要做的事，Codex 会拆成步骤去完成"></textarea>
@@ -789,7 +828,7 @@ textarea, input { font: inherit; color: inherit; border: 0; outline: 0; backgrou
       <li><b>超级助手标识</b>：头像换成线性六边形 + 缓慢旋转的单色光晕，面板顶部一层漂移柔光，标题胶囊带「Codex」标签。</li>
       <li><b>头部</b>：文件夹按钮 / 路径条都能改授权文件夹；模型下拉（不支持工具调用的置灰）；齿轮里有完全访问、终端视图、切回内置。</li>
       <li><b>完全访问</b>：开 → 风险确认 → 顶部反色状态条常驻 → 写文件那步「已自动执行」；状态条或齿轮里关闭。</li>
-      <li><b>演示</b>：发送 → 正在思考 → 任务清单逐条打勾 → 读取画布 / 分析商品（工具名展开才显示）→ <b>超过 4 张图确认</b> → 画布逐个长出 5 个节点并连线 → 命令卡（可折叠，退出码 0）→ <b>写文件确认</b> → 文件改动 → 回复逐字出现 → 完成。</li>
+      <li><b>演示</b>：发送 → 正在思考 → 输入框上方单行进度（点开看全部步骤）→ 读取画布 / 分析商品等都是单行状态，点 › 展开细节→ <b>超过 4 张图确认</b>（小确认条，处理完收成一行灰字）→ 画布逐个长出 5 个节点并连线 → 压缩命令（展开看输出）→ <b>写文件确认</b> → 已写入 5 个文件 → 回复逐字出现 → 完成。</li>
       <li><b>停止 / 重新演示</b>：运行中发送键变停止；底部「重新演示」清空重来。确认卡的取消 / 拒绝也有分支。</li>
       <li><b>未检测到组件</b>：关掉下面第一个开关再切到 Codex。</li>
     </ol>
@@ -819,6 +858,7 @@ const ICONS = {
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
   folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  tick: '<path d="M5 12.5 10 17.5 19 7.5"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   filePlus: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/>',
@@ -1004,7 +1044,7 @@ $('#faOff').addEventListener('click', () => setFullAccess(false));
 $('#termTog').addEventListener('click', () => {
   S.terminal = !S.terminal;
   $('#termTog').setAttribute('aria-checked', String(S.terminal));
-  msgs.querySelectorAll('.mcard.k-cmd').forEach(c => c.classList.toggle('open', S.terminal));
+  msgs.querySelectorAll('.step.k-cmd').forEach(c => c.classList.toggle('open', S.terminal));
 });
 
 /* ── Codex 主体：就绪 / 未检测到 / 下载 ───────────────────── */
@@ -1081,12 +1121,13 @@ function track(api, active) { const a = S.run && S.run.active; if (a) active ? a
 function mkStep(icon, text) {
   const el = document.createElement('div');
   el.className = 'step';
-  el.innerHTML = `<div class="step-h" role="button" tabindex="0"><span class="si"></span><span class="tx"></span><span class="chev">${ic('chevronRight', 14)}</span></div><div class="step-b"><div><div class="step-txt"></div></div></div>`;
+  el.innerHTML = `<div class="step-h" role="button" tabindex="0"><span class="si"></span><span class="tx"></span><span class="sx"></span><span class="chev">${ic('chevronRight', 14)}</span></div><div class="step-b"><div><div class="step-txt"></div></div></div>`;
   const h = el.querySelector('.step-h');
-  h.addEventListener('click', () => el.classList.toggle('open'));
-  h.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.classList.toggle('open'); } });
+  const flip = () => { if (!el.classList.contains('flat')) el.classList.toggle('open'); };
+  h.addEventListener('click', flip);
+  h.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } });
   const api = {
-    el, body: el.querySelector('.step-txt'),
+    el, body: el.querySelector('.step-txt'), extra: el.querySelector('.sx'),
     set(text2, state) {
       el.querySelector('.tx').innerHTML = text2 + (state === 'run' ? ' <span class="dots">•••</span>' : '');
       el.querySelector('.si').innerHTML = state === 'run' ? ic('burst', 14, 'spin') : state === 'stop' ? ic('ringStop', 14) : icon ? ic(icon, 14) : '';
@@ -1099,66 +1140,63 @@ function mkStep(icon, text) {
   return api.set(text, 'run');
 }
 
-/* 通用卡 */
-const BADGE = { live: (t) => t || '进行中', wait: t => t || '待确认', done: t => t || '完成', bad: t => t || '失败', mute: t => t };
-function mkCard({ icon, title, meta = '', collapsible = false, open = true, kind = '' }) {
-  const el = document.createElement('div');
-  el.className = `mcard ${kind}${open ? ' open' : ''}`;
-  el.innerHTML = `
-    <div class="mc-head"${collapsible ? ` role="button" tabindex="0" aria-expanded="${open}"` : ''}>
-      <span class="mc-glyph">${ic(icon, 14)}</span><span class="mc-title"></span><span class="mc-meta"></span>
-      <span class="mc-state"></span>${collapsible ? `<span class="mc-chev">${ic('chevronDown', 14)}</span>` : ''}
-    </div>
-    <div class="mc-body"><div class="mc-inner"><div class="mc-pad"></div></div></div>`;
-  const head = el.querySelector('.mc-head'), st = el.querySelector('.mc-state');
-  const api = {
-    el, body: el.querySelector('.mc-pad'),
-    title(t) { el.querySelector('.mc-title').textContent = t; return api; },
-    meta(t) { el.querySelector('.mc-meta').textContent = t; return api; },
-    toggle(f) { const o = el.classList.toggle('open', f); if (collapsible) head.setAttribute('aria-expanded', String(o)); return api; },
-    status(s, label) {
-      const tone = { run: 'live', wait: 'live', ok: 'done', auto: 'done', stop: 'mute', skip: 'mute', err: 'bad' }[s];
-      const text = label || { run: '进行中', wait: '待确认', ok: '完成', auto: '已自动执行', stop: '已停止', skip: '已跳过', err: '失败' }[s];
-      st.innerHTML = (s === 'run' ? ic('burst', 14, 'spin') : '') + `<span class="badge" data-tone="${tone}">${text}</span>`;
-      track(api, s === 'run' || s === 'wait');
-      return api;
-    },
-  };
-  if (collapsible) {
-    head.addEventListener('click', () => api.toggle());
-    head.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); api.toggle(); } });
-  }
-  return api.title(title).meta(meta);
+/* 任务清单：输入框上方的单行进度，点开看全部步骤 */
+const planBar = $('#planBar');
+$('#planHead').addEventListener('click', () => {
+  const o = planBar.classList.toggle('open');
+  $('#planHead').setAttribute('aria-expanded', String(o));
+});
+function ringSvg(frac) {
+  const c = 2 * Math.PI * 7;
+  return `<svg viewBox="0 0 18 18" fill="none" stroke-width="2" aria-hidden="true"><circle class="trk" cx="9" cy="9" r="7"/><circle class="val" cx="9" cy="9" r="7" stroke="currentColor" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - frac)}"/></svg>`;
 }
-
-/* 任务清单卡 */
 function mkChecklist(items) {
-  const el = document.createElement('div');
-  el.className = 'mcard';
-  el.innerHTML = `<div class="cl-head"><span class="cl-glyph">${ic('burst', 18, 'spin')}</span><span class="cl-title">任务清单</span><span class="cl-count">0/${items.length}</span><span class="cl-hint"></span></div>
-    <ul class="cl-list">${items.map(t => `<li class="cl-row" data-s="todo"><span class="cl-mark">${ic('ring', 20)}</span><span class="cl-lbl">${t}</span></li>`).join('')}</ul>`;
-  const rows = [...el.querySelectorAll('.cl-row')];
-  const count = el.querySelector('.cl-count'), hint = el.querySelector('.cl-hint'), glyph = el.querySelector('.cl-glyph');
+  planBar.hidden = false;
+  planBar.classList.remove('open');
+  $('#planHead').setAttribute('aria-expanded', 'false');
+  const list = $('#planList'), title = $('#planTitle'), count = $('#planCount'), ring = $('#planRing');
+  list.innerHTML = items.map(t => `<li class="cl-row" data-s="todo"><span class="cl-mark">${ic('ring', 18)}</span><span class="cl-lbl">${t}</span></li>`).join('');
+  const rows = [...list.children];
   let done = 0;
+  const paint = (t, extra = '') => { title.textContent = t; count.textContent = `${done}/${items.length}${extra}`; ring.innerHTML = ringSvg(done / items.length); };
   const set = (i, s, note) => {
     rows[i].dataset.s = s;
-    rows[i].querySelector('.cl-mark').innerHTML = s === 'run' ? ic('burst', 20, 'spin') : s === 'ok' ? ic('ringCheck', 20) : s === 'stop' ? ic('ringStop', 20) : ic('ring', 20);
+    rows[i].querySelector('.cl-mark').innerHTML = s === 'run' ? ic('burst', 18, 'spin') : s === 'ok' ? ic('ringCheck', 18) : s === 'stop' ? ic('ringStop', 18) : ic('ring', 18);
     rows[i].querySelector('.note')?.remove();
     if (note) rows[i].insertAdjacentHTML('beforeend', `<span class="note">${note}</span>`);
   };
-  const finishHead = (txt, complete) => {
-    glyph.innerHTML = complete ? `<span class="solidck">${ic('check', 14)}</span>` : ic('ringStop', 20);
-    count.dataset.complete = complete ? '1' : '0';
-    hint.textContent = txt;
-  };
+  paint('准备开始');
   return {
-    el,
-    start: i => { set(i, 'run'); hint.textContent = `· 正在做：${items[i]}`; },
-    done: i => { set(i, 'ok'); done++; count.textContent = `${done}/${items.length}`; if (done === items.length) finishHead('· 全部完成', true); },
+    start: i => { set(i, 'run'); paint(items[i]); },
+    done: i => {
+      set(i, 'ok'); done++;
+      if (done === items.length) { title.textContent = '全部完成'; count.textContent = `${done}/${items.length}`; ring.innerHTML = `<span class="solidck">${ic('tick', 14)}</span>`; }
+      else paint(title.textContent);
+    },
     skip: (i, note) => set(i, 'skip', note),
-    halt: (txt = '· 已停止') => { rows.forEach((r, i) => { if (r.dataset.s === 'run') set(i, 'stop', '已停止'); }); finishHead(txt, false); },
-    end: txt => finishHead(txt, false),
+    halt: (txt = '已停止') => { rows.forEach((r, i) => { if (r.dataset.s === 'run') set(i, 'stop', '已停止'); }); paint(txt); },
+    end: txt => paint(txt),
   };
+}
+
+/* 需要用户操作时的小确认条；处理完收成一行灰字 */
+async function askInline(icon, html, sub, noLabel, yesLabel) {
+  const el = document.createElement('div');
+  el.className = 'ask-mini';
+  el.innerHTML = `<div class="t">${html}${sub ? `<small>${sub}</small>` : ''}</div><button class="btn press" data-v="no">${noLabel}</button><button class="btn pri press" data-v="yes">${yesLabel}</button>`;
+  push(el);
+  S.run.askEl = el;
+  try {
+    return await askChoice([...el.querySelectorAll('[data-v]')].map(b => [b, b.dataset.v === 'yes']));
+  } finally {
+    S.run.askEl = null;
+  }
+}
+function collapseAsk(el, icon, text, body) {
+  const line = mkStep(icon, text).set(text, 'ok');
+  if (body) line.body.innerHTML = body; else line.el.classList.add('flat');
+  el.replaceWith(line.el);
+  return line;
 }
 
 async function stream(el, text, perChar = 16) {
@@ -1264,7 +1302,6 @@ async function runDemo(text) {
     think.el.classList.remove('open');
 
     const plan = run.plan = mkChecklist(PLAN);
-    push(plan.el);
     await wait(300);
 
     plan.start(0);
@@ -1285,45 +1322,38 @@ async function runDemo(text) {
 
     plan.start(2);
     await wait(400);
-    const ask = mkCard({ icon: 'image', title: '开跑前确认', kind: 'ask' }).status('wait');
-    ask.body.innerHTML = `
-      <div class="mc-txt">预计生成 <b>5 张图</b>，将使用 NOVAI 配置的生图模型</div>
-      <div class="mc-box">Seedream 5.0 · 1:1 · 1024 px · 约 <b>5</b> 次调用</div>
-      <div class="mc-acts"><button class="btn press" data-v="no">取消</button><button class="btn pri press" data-v="yes">确认生成</button></div>`;
-    push(ask.el);
-    run.askEl = ask;
-    const okGen = await askChoice([...ask.body.querySelectorAll('[data-v]')].map(b => [b, b.dataset.v === 'yes']));
-    ask.body.querySelector('.mc-acts').remove();
-    run.askEl = null;
-    if (!okGen) {
-      ask.status('skip', '已取消');
+    const askG = await askInline('image', '预计生成 <b>5 张图</b>，用 NOVAI 配置的生图模型', 'Seedream 5.0 · 1:1 · 约 5 次调用', '取消', '确认生成');
+    const askGEl = msgs.lastElementChild.classList.contains('ask-mini') ? msgs.lastElementChild : null;
+    if (!askG) {
+      collapseAsk(askGEl, 'x', '已取消 · 未生成图片');
       plan.skip(2, '已取消'); plan.skip(3); plan.skip(4);
-      plan.end('· 已取消');
+      plan.end('已取消');
       await replyAndFinish(run, '好的，已取消，没有生成图片。需要时再叫我。', 'cancel');
       return;
     }
-    ask.status('ok', '已确认');
+    collapseAsk(askGEl, 'check', '已确认 · 生成 5 张');
 
-    const gen = mkCard({ icon: 'image', title: '生成主图', meta: '0/5' }).status('run');
-    gen.body.innerHTML = `<div class="thumbs">${GEN.map(g => `<span class="t">${art(g.v).replace('class="art', 'class="art loading')}</span>`).join('')}</div><div class="bar"><i></i></div>`;
+    const gen = mkStep('image', '正在生成主图 0/5');
+    gen.extra.innerHTML = GEN.map(g => `<span class="t">${art(g.v).replace('class="art', 'class="art loading')}</span>`).join('');
+    gen.body.innerHTML = '在商品图右侧逐个生成，并连到商品图节点。<span class="tool">canvas.generate_image ×5 · Seedream 5.0</span>';
     push(gen.el);
-    const fill = gen.body.querySelector('.bar i'), thumbs = gen.body.querySelectorAll('.t .art');
+    const thumbs = gen.extra.querySelectorAll('.art');
     for (let i = 0; i < GEN.length; i++) { run.gen.push(addGenNode(i)); await wait(380); }
     for (let i = 0; i < GEN.length; i++) {
       await wait(620);
       settleGenNode(run.gen[i]);
       thumbs[i].classList.remove('loading');
-      fill.style.transform = `scaleX(${(i + 1) / GEN.length})`;
-      gen.meta(`${i + 1}/5`);
+      gen.set(`正在生成主图 ${i + 1}/5`, 'run');
     }
-    gen.status('ok').meta('已在画布上新增 5 个节点');
-    gen.body.querySelector('.bar').remove();
+    gen.set('生成了 5 张主图，已放到画布', 'ok');
     plan.done(2);
     scrollEnd();
 
     plan.start(3);
     await wait(400);
-    const cmd = mkCard({ icon: 'terminal', title: '执行命令', meta: '压缩 5 张图片', collapsible: true, open: S.terminal, kind: 'k-cmd' }).status('run');
+    const cmd = mkStep('terminal', '正在压缩 5 张图片');
+    cmd.el.classList.add('k-cmd');
+    if (S.terminal) cmd.el.classList.add('open');
     cmd.body.innerHTML = `<div class="cmd"><span class="p">$ </span>magick mogrify -path .novai/tmp -resize 800x800 -quality 85 -format jpg 主图_*.png<div class="out"></div></div><div class="cmd-foot"><span>${escapeHtml(S.folder)}</span><span class="code"></span></div>`;
     push(cmd.el);
     const out = cmd.body.querySelector('.out');
@@ -1331,44 +1361,30 @@ async function runDemo(text) {
       await wait(260);
       out.textContent += (out.textContent ? '\n' : '') + l;
     }
-    cmd.body.querySelector('.code').textContent = '1.4 秒';
-    cmd.status('ok', '退出码 0');
+    cmd.body.querySelector('.code').textContent = '退出码 0 · 1.4 秒';
+    cmd.set('压缩了 5 张图片 · 退出码 0', 'ok');
     scrollEnd();
 
     await wait(450);
-    const fileRows = GEN.map(g => `<div class="file">${ic('file', 14)}<span><span class="dir">export/主图/</span>${g.f}</span></div>`).join('');
-    let allowed = true;
+    const fileList = `<div class="files">${GEN.map(g => `<div class="file">${ic('file', 14)}<span><span class="dir">export/主图/</span>${g.f}</span><span class="sz">${g.kb} KB</span></div>`).join('')}</div>`;
     if (S.fullAccess) {
-      const auto = mkCard({ icon: 'lockOpen', title: '写入 5 个文件' }).status('auto');
-      auto.body.innerHTML = `<div class="mc-sub" style="margin:0 0 4px">完全访问已开启，未逐次确认，直接写入</div><div class="files">${fileRows}</div>`;
-      push(auto.el);
-      await wait(500);
+      const w = mkStep('lockOpen', '已写入 5 个文件 · 完全访问').set('已写入 5 个文件 · 完全访问', 'ok');
+      w.body.innerHTML = fileList;
+      push(w.el);
+      await wait(400);
     } else {
-      const wr = mkCard({ icon: 'filePlus', title: '写文件前确认', kind: 'ask' }).status('wait');
-      wr.body.innerHTML = `
-        <div class="mc-txt">要在授权文件夹里写入 <b>5 个文件</b></div>
-        <div class="mc-sub">${escapeHtml(S.folder)}</div>
-        <div class="files" style="margin-top:6px">${fileRows}</div>
-        <div class="mc-acts"><button class="btn press" data-v="no">拒绝</button><button class="btn pri press" data-v="yes">允许写入</button></div>`;
-      push(wr.el);
-      run.askEl = wr;
-      allowed = await askChoice([...wr.body.querySelectorAll('[data-v]')].map(b => [b, b.dataset.v === 'yes']));
-      wr.body.querySelector('.mc-acts').remove();
-      run.askEl = null;
-      wr.status(allowed ? 'ok' : 'skip', allowed ? '已允许' : '已拒绝');
+      const allowed = await askInline('filePlus', `写入 <b>5 个文件</b> 到 export/主图`, escapeHtml(S.folder), '拒绝', '允许写入');
+      const askWEl = msgs.lastElementChild;
+      if (!allowed) {
+        collapseAsk(askWEl, 'x', '已拒绝 · 没有写入文件');
+        plan.skip(3, '已拒绝');
+        plan.start(4);
+        await wait(300);
+        await replyAndFinish(run, '好的，没有写入任何文件。5 张主图还在画布上，需要导出时再叫我。', 'done', () => { plan.done(4); plan.end('导出已跳过'); });
+        return;
+      }
+      collapseAsk(askWEl, 'filePlus', '已写入 5 个文件到 export/主图', fileList);
     }
-
-    if (!allowed) {
-      plan.skip(3, '已拒绝');
-      plan.start(4);
-      await wait(300);
-      await replyAndFinish(run, '好的，没有写入任何文件。5 张主图还在画布上，需要导出时再叫我。', 'done', () => { plan.done(4); plan.end('· 导出已跳过'); });
-      return;
-    }
-
-    const fc = mkCard({ icon: 'filePlus', title: '文件改动', meta: '新增 5 个文件' }).status('ok', '+5');
-    fc.body.innerHTML = `<div class="files">${GEN.map(g => `<div class="file">${ic('file', 14)}<span><span class="dir">export/主图/</span>${g.f}</span><span class="sz">${g.kb} KB</span></div>`).join('')}</div>`;
-    push(fc.el);
     plan.done(3);
 
     plan.start(4);
@@ -1403,7 +1419,7 @@ function finish(run, kind) {
 }
 function onStopped(run) {
   run.active.forEach(c => c.status('stop'));
-  if (run.askEl) run.askEl.body.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  if (run.askEl) run.askEl.querySelectorAll('button').forEach(b => { b.disabled = true; });
   if (run.plan) run.plan.halt();
   run.gen.forEach(g => {
     if (!g.n.querySelector('.art.loading')) return;
@@ -1425,6 +1441,7 @@ function resetDemo() {
     clearInterval(elapsedTimer);
     msgs.innerHTML = '';
     clearGenerated();
+    planBar.hidden = true;
     inC.value = DEFAULT_PROMPT;
     setRunStatus('', '就绪');
     renderCodexBody();
@@ -1435,7 +1452,7 @@ function sendFromCodex() {
   if (S.run && !S.run.finished) { stopRun(); return; }
   const text = inC.value.trim();
   if (!text) return;
-  if (msgs.children.length) { msgs.innerHTML = ''; clearGenerated(); }  // 再次发送 = 清场重播
+  if (msgs.children.length) { msgs.innerHTML = ''; clearGenerated(); planBar.hidden = true; }  // 再次发送 = 清场重播
   runDemo(text);
 }
 sendC.addEventListener('click', sendFromCodex);
