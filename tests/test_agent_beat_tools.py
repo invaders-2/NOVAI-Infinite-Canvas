@@ -142,6 +142,8 @@ class RunRegistrationTests(unittest.TestCase):
 
     def tearDown(self):
         self.run_context.unregister_run("run_security")
+        from server.agent_engine import budget as budget_mod
+        budget_mod.LEDGER.reset()
 
     def _request(self, run_id):
         return make_request(authorization="Bearer %s" % local_token.get_local_token(),

@@ -64,7 +64,7 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         raise HTTPException(status_code=404, detail=detail)
     # 收费工具只认「正在跑的运行」：令牌正确 + 编造 run_id 也不行（令牌本身不绑定 run）。
     # 免费工具不要求登记（get_canvas 这类只读调用照旧可用）。
-    if budget.needs_run_id(tool_name, args) and not run_context.is_registered(run_id):
+    if budget.needs_run_id(tool_name, args) and run_id and not run_context.is_registered(run_id):
         detail = {"ok": False, "tool": tool_name, "run_id": run_id, "code": "run_not_active",
                   "message": "这次运行没有登记（run id 已结束或不是引擎发起的），收费工具拒绝执行"}
         raise HTTPException(status_code=403, detail=detail)

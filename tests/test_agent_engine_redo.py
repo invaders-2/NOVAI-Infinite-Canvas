@@ -81,6 +81,8 @@ class RedoGuardRouteTests(unittest.TestCase):
         self._patch.stop()
         run_context.unregister_run("run_redo")
         redo_guard.clear("run_redo")
+        from server.agent_engine import budget as budget_mod
+        budget_mod.LEDGER.reset()
 
     def _request(self):
         scope = {"type": "http", "method": "POST", "path": "/api/agent/beat-tools/run_generation",

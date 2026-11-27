@@ -27,6 +27,7 @@ if not _TMP:
 
 import main  # noqa: E402
 from server.routes.agent_beat_tools import agent_beat_tools_execute  # noqa: E402
+from server.super_assistant import run_context  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 from server.agent_engine import budget  # noqa: E402
@@ -206,9 +207,14 @@ class RouteGateTests(unittest.TestCase):
         }
         budget.PAID_TOOL_UNITS[PROBE_TOOL] = "image"
         budget.PAID_TOOL_UNITS[PROBE_TOOL + "_fail"] = "image"
+        # 收费工具要求 run 已登记（交付三-2 安全项）：预算测试也要像真实引擎一样先登记
+        for rid in ("run-a", "run-b", "run-budget-test", "run-refund"):
+            run_context.register_run(rid, [tempfile.mkdtemp(prefix="budget-run-")])
         self.cid = new_canvas()
 
     def tearDown(self):
+        for rid in ("run-a", "run-b", "run-budget-test", "run-refund"):
+            run_context.unregister_run(rid)
         main.AGENT_TOOLS.pop(PROBE_TOOL, None)
         main.AGENT_TOOLS.pop(PROBE_TOOL + "_fail", None)
         budget.PAID_TOOL_UNITS.pop(PROBE_TOOL, None)
