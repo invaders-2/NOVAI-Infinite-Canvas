@@ -55,6 +55,7 @@ class UndoTests(unittest.TestCase):
         from server.routes.agent_beat_tools import agent_beat_tools_execute
         self.execute = agent_beat_tools_execute
         self.folder = tempfile.mkdtemp(prefix="undo-folder-")
+        self._task_ids = []
         run_context.register_run("run_undo", [self.folder])
         undo.reset_for_tests()
         self._saved_steps = deps.get("AGENT_EXECUTE_STEP")
@@ -68,6 +69,8 @@ class UndoTests(unittest.TestCase):
 
     def tearDown(self):
         run_context.unregister_run("run_undo")
+        for task_id in self._task_ids:
+            main.TASK_STORE.pop(task_id, None)
         for name, _ in PHONE_TOOLS:
             main.AGENT_TOOLS.pop(name, None)
         deps.bind(AGENT_EXECUTE_STEP=self._saved_steps)
@@ -168,6 +171,186 @@ class UndoTests(unittest.TestCase):
         self.assertEqual(log.get("created"), [result["result"]["node_id"]])
         print("[undo] 500 节点画布单次 create_node 额外耗时 %.1f ms" % elapsed_ms)
         self.assertLess(elapsed_ms, 5000.0)
+
+    # ---- 批量（run_batch / batch_generate）撤销：行节点是画布异步建的，工具结果里没有 id ----
+
+    def _fake_task(self, cid, node_id, status="queued"):
+        task = main.task_create("online-image",
+                                {"canvas_id": cid, "node_id": node_id, "prompt": "x"},
+                                "run_canvas_image_task")
+        main.task_set_status(task["id"], status)
+        self._task_ids.append(task["id"])
+        return task["id"]
+
+    def _batch_node(self, batch_id, rows):
+        return {"id": batch_id, "kind": "image", "type": "image", "x": 620, "y": 0, "w": 240, "h": 240,
+                "text": "批量",
+                "data": {"batch": {"settings": {"concurrency": 3, "startRow": 1, "manual": False,
+                                                "selected": [], "failure": "continue"},
+                                   "journal": {"runId": "b-" + batch_id, "rows": rows}}}}
+
+    def _row_node(self, row_id, batch_id, row):
+        return {"id": row_id, "kind": "image", "type": "image", "x": 900, "y": 0, "w": 240, "h": 240,
+                "data": {"batchOf": batch_id, "tableRow": row,
+                         "gen": {"title": row_id, "prompt": "x", "hist": [], "hi": 0, "order": []}}}
+
+    def _undo_run(self):
+        return asyncio.run(main.agent_undo_run(main.AgentUndoRequest(run_id="run_undo")))
+
+    def test_run_batch_undo_expands_journal_rows_nodes_and_tasks(self):
+        cid = new_canvas([node("user0", "运行前")])
+        undo.start("run_undo", cid)
+        capture = undo.capture("run_undo")
+        rows = []
+        for row, row_id in enumerate(("row-1", "row-2", "row-3"), start=1):
+            rows.append({"row": row, "status": "running", "nodeId": row_id,
+                         "taskId": self._fake_task(cid, row_id, "running")})
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(self._batch_node("batch-1", rows))
+        main.save_canvas(canvas)
+        self.assertTrue(undo.record("run_undo", capture, ["batch-1"]))
+        # 行节点是工具返回之后画布才异步建的：记录时还没有，所以 undo_log.created 里没有它们
+        canvas = main.load_canvas(cid)
+        for row, row_id in enumerate(("row-1", "row-2", "row-3"), start=1):
+            canvas["nodes"].append(self._row_node(row_id, "batch-1", row))
+            canvas.setdefault("connections", []).append({"from": "batch-1", "to": row_id, "kind": "input"})
+        main.save_canvas(canvas)
+        undo.end("run_undo", "finished")
+
+        result = self._undo_run()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["batch_rows"], 3)
+        self.assertEqual(result["cancelled_tasks"], 3)
+        self.assertEqual(result["removed_nodes"], 4)
+        self.assertEqual({n.get("id") for n in main.load_canvas(cid).get("nodes") or []}, {"user0"})
+        log = (main._agent_session_by_run("run_undo") or {}).get("undo_log") or {}
+        self.assertEqual(set(log.get("created") or []), {"batch-1", "row-1", "row-2", "row-3"})
+        self.assertEqual(set(log.get("task_ids") or []), {item["taskId"] for item in rows})
+        for item in rows:
+            self.assertEqual(main.task_get(item["taskId"]).get("status"), "cancel_requested",
+                             "批量行任务必须真的取消，不能留后台继续花钱")
+
+    def test_run_batch_undo_keeps_user_nodes_and_other_batch_rows(self):
+        cid = new_canvas([node("user0", "运行前")])
+        undo.start("run_undo", cid)
+        capture = undo.capture("run_undo")
+        rows = [{"row": 1, "status": "completed", "nodeId": "row-1",
+                 "taskId": self._fake_task(cid, "row-1")}]
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(self._batch_node("batch-1", rows))
+        canvas["nodes"].append(self._batch_node("batch-other", [
+            {"row": 1, "status": "completed", "nodeId": "row-other"}]))
+        main.save_canvas(canvas)
+        self.assertTrue(undo.record("run_undo", capture, ["batch-1"]))
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(self._row_node("row-1", "batch-1", 1))
+        canvas["nodes"].append(self._row_node("row-other", "batch-other", 1))
+        canvas["nodes"].append(node("user-linked", "用户后来连到批量的节点"))
+        canvas["connections"] = [{"from": "batch-1", "to": "row-1", "kind": "input"},
+                                 {"from": "batch-1", "to": "user-linked", "kind": "input"}]
+        main.save_canvas(canvas)
+        undo.end("run_undo", "finished")
+
+        result = self._undo_run()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["batch_rows"], 1)
+        ids = {n.get("id") for n in main.load_canvas(cid).get("nodes") or []}
+        self.assertEqual(ids, {"user0", "batch-other", "row-other", "user-linked"},
+                         "用户节点 / 其它运行的行节点 / 用户后连的节点都不能删")
+
+    def test_run_batch_on_existing_batch_keeps_reused_rows(self):
+        cid = new_canvas([node("user0", "运行前")])
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(self._batch_node("batch-old", [
+            {"row": 1, "status": "completed", "nodeId": "row-old"}]))
+        old_row = self._row_node("row-old", "batch-old", 1)
+        old_row["data"]["gen"]["hist"] = [{"text": "上一轮已经出图"}]
+        canvas["nodes"].append(old_row)
+        main.save_canvas(canvas)
+
+        undo.start("run_undo", cid)
+        capture = undo.capture("run_undo")
+        new_task = self._fake_task(cid, "row-new", "running")
+        canvas = main.load_canvas(cid)
+        batch = next(n for n in canvas["nodes"] if n["id"] == "batch-old")
+        batch["data"]["batch"]["journal"]["rows"] = [
+            {"row": 1, "status": "completed", "nodeId": "row-old"},
+            {"row": 2, "status": "running", "nodeId": "row-new", "taskId": new_task},
+        ]
+        batch["data"]["agentRun"] = {"model": "x"}
+        canvas["nodes"].append(self._row_node("row-new", "batch-old", 2))
+        canvas["connections"] = [{"from": "batch-old", "to": "row-old", "kind": "input"},
+                                 {"from": "batch-old", "to": "row-new", "kind": "input"}]
+        main.save_canvas(canvas)
+        # run_batch 只改已有批量节点：进 undo_log 的是 modified（不是 created）
+        self.assertTrue(undo.record("run_undo", capture, ["batch-old"]))
+        undo.end("run_undo", "finished")
+
+        result = self._undo_run()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["batch_rows"], 1, "只删这次运行新建的行")
+        self.assertEqual(result["cancelled_tasks"], 1)
+        self.assertEqual({n.get("id") for n in main.load_canvas(cid).get("nodes") or []},
+                         {"user0", "batch-old", "row-old"}, "复用的老结果节点和批量节点本身要留着")
+        self.assertEqual(main.task_get(new_task).get("status"), "cancel_requested")
+
+    def test_batch_without_journal_does_not_crash_or_delete_user_nodes(self):
+        cid = new_canvas([node("user0", "运行前")])
+        undo.start("run_undo", cid)
+        capture = undo.capture("run_undo")
+        batch = self._batch_node("batch-nojournal", [])
+        batch["data"]["batch"].pop("journal")
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(batch)
+        main.save_canvas(canvas)
+        self.assertTrue(undo.record("run_undo", capture, ["batch-nojournal"]))
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(node("user1", "用户自己的节点"))
+        main.save_canvas(canvas)
+        undo.end("run_undo", "finished")
+
+        result = self._undo_run()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["batch_rows"], 0)
+        self.assertEqual(result["removed_nodes"], 1)
+        self.assertEqual({n.get("id") for n in main.load_canvas(cid).get("nodes") or []},
+                         {"user0", "user1"})
+        self.assertTrue(result["unknown"], "没有 journal 要如实记录 unknown，不能静默")
+
+    def test_batch_without_journal_falls_back_to_batch_rows(self):
+        cid = new_canvas([node("user0", "运行前")])
+        undo.start("run_undo", cid)
+        capture = undo.capture("run_undo")
+        batch = self._batch_node("batch-fallback", [])
+        batch["data"]["batch"].pop("journal")
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(batch)
+        main.save_canvas(canvas)
+        self.assertTrue(undo.record("run_undo", capture, ["batch-fallback"]))
+        canvas = main.load_canvas(cid)
+        canvas["nodes"].append(self._row_node("row-pending", "batch-fallback", 1))
+        done_row = self._row_node("row-done", "batch-fallback", 2)
+        done_row["data"]["gen"]["hist"] = [{"text": "已经出图了"}]
+        canvas["nodes"].append(done_row)
+        canvas["nodes"].append(node("user2", "用户自己的节点"))
+        canvas["connections"] = [{"from": "batch-fallback", "to": "row-pending", "kind": "input"},
+                                 {"from": "batch-fallback", "to": "row-done", "kind": "input"}]
+        main.save_canvas(canvas)
+        undo.end("run_undo", "finished")
+
+        result = self._undo_run()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["batch_rows"], 1, "兜底只收还没产物、明确属于这个批量的行")
+        self.assertEqual({n.get("id") for n in main.load_canvas(cid).get("nodes") or []},
+                         {"user0", "row-done", "user2"})
+        self.assertTrue(any(item.get("node_id") == "row-done" for item in result["unknown"]),
+                        "有产物的行无法确认归属，必须记 unknown 不删")
+
+    def test_batch_generate_result_records_table_and_batch_ids(self):
+        ids = undo.changed_ids_from_result({"node_id": "b1", "table_node_id": "t1",
+                                            "batch_node_id": "b1", "prompt_node_id": "p1",
+                                            "rows": 11})
+        self.assertEqual(set(ids), {"b1", "t1", "p1"})
 
     def test_no_ids_means_no_undo_record(self):
         cid = new_canvas([])

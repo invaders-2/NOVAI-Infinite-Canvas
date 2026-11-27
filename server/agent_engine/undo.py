@@ -25,7 +25,8 @@ _lock = threading.RLock()
 _runs = {}  # type: Dict[str, Dict[str, Any]]
 _deps = {"load_canvas": None, "save_session": None, "snapshot_canvas": None}  # type: Dict[str, Any]
 
-_CHANGE_KEYS = ("node_id", "node_ids", "nodeIds", "created", "deleted", "updated", "nodes", "node")
+_CHANGE_KEYS = ("node_id", "node_ids", "nodeIds", "table_node_id", "batch_node_id",
+                "prompt_node_id", "created", "deleted", "updated", "nodes", "node")
 
 
 def configure(load_canvas: Any = None, save_session: Any = None, snapshot_canvas: Any = None) -> None:
@@ -104,6 +105,157 @@ def changed_ids_from_result(result: Any) -> List[str]:
 
     walk(result, 0)
     return found
+
+
+_BATCH_ROW_OUTPUT_KEYS = ("out", "outUrl", "url", "frame", "video", "thumb")
+
+
+def _node_data(node: Any) -> Dict[str, Any]:
+    data = node.get("data") if isinstance(node, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _batch_journal_rows(node: Dict[str, Any]) -> List[Dict[str, Any]]:
+    batch = _node_data(node).get("batch")
+    if not isinstance(batch, dict):
+        return []
+    journal = batch.get("journal")
+    rows = journal.get("rows") if isinstance(journal, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _batch_row_belongs(node: Dict[str, Any], batch_id: str, edges: Set[Any],
+                       strict: bool = False) -> bool:
+    """行节点是不是这个批量建的：前端写 data.batchOf，并把它从批量节点连出来。"""
+    data = _node_data(node)
+    if str(data.get("batchOf") or "") == batch_id:
+        return True
+    if (batch_id, str(node.get("id") or "")) not in edges:
+        return False
+    # 没有 batchOf 时只认「连出来且带 tableRow」的，避免把用户自己连到批量的节点当行删掉
+    return (not strict) or ("tableRow" in data)
+
+
+def _batch_row_has_output(node: Dict[str, Any]) -> bool:
+    data = _node_data(node)
+    gen = data.get("gen") if isinstance(data.get("gen"), dict) else {}
+    if gen.get("hist"):
+        return True
+    return any(gen.get(key) or data.get(key) or node.get(key) for key in _BATCH_ROW_OUTPUT_KEYS)
+
+
+def _journal_node_ids(rows: List[Dict[str, Any]]) -> Set[str]:
+    return {str(row.get("nodeId") or "").strip() for row in rows
+            if str(row.get("nodeId") or "").strip()}
+
+
+def _is_batch_node(node: Any) -> bool:
+    return isinstance(_node_data(node).get("batch"), dict)
+
+
+def _batch_fallback_rows(nodes: Dict[str, Any], edges: Set[Any], batch_id: str,
+                         created: List[str], seen: Set[str],
+                         result: Dict[str, Any]) -> List[str]:
+    """没有 journal 时按 batchOf / 从批量节点连出兜底，只收还没产物的行。"""
+    fallback = []
+    for row_id, candidate in nodes.items():
+        if row_id in created or row_id in seen:
+            continue
+        if not _batch_row_belongs(candidate, batch_id, edges, strict=True):
+            continue
+        if _batch_row_has_output(candidate):
+            result["unknown"].append({"batch_node_id": batch_id, "node_id": row_id,
+                                      "reason": "批量节点没有运行记录，这一行已经有产物，不能确认是这次运行建的，跳过不删"})
+            continue
+        fallback.append(row_id)
+    if not fallback:
+        result["unknown"].append({"batch_node_id": batch_id,
+                                  "reason": "批量节点没有运行记录（journal 为空），也没找到属于它的行节点"})
+    return fallback
+
+
+def expand_batch_rows(canvas: Any, log: Any) -> Dict[str, Any]:
+    """撤销时展开批量节点 journal 的行节点 / task_id。
+
+    run_batch 的行节点是画布异步建的，工具结果里没有 id，undo_log.created 里也就没有；
+    撤销时按 batch 节点上的 journal 找回来。created 里的批量节点是这次运行新建的，它下面的
+    行都归这次运行；modified 里的批量节点是运行前就有的（run_batch 只改了 agentRun / journal），
+    只收这次 journal 里新出现、跑之前 journal 没有的行，复用的老结果节点不删。
+    对不上的记进 unknown，绝不误删用户节点。
+    """
+    result = {"row_ids": [], "task_ids": [], "unknown": []}  # type: Dict[str, Any]
+    if not isinstance(canvas, dict) or not isinstance(log, dict):
+        return result
+    created = [str(item) for item in (log.get("created") or []) if str(item or "").strip()]
+    modified = log.get("modified") if isinstance(log.get("modified"), dict) else {}
+    targets = [(batch_id, None, True) for batch_id in created]  # type: List[Any]
+    for batch_id, entry in modified.items():
+        if batch_id not in created and isinstance(entry, dict):
+            targets.append((str(batch_id), entry.get("before"), False))
+    nodes = _node_map(canvas)
+    edges = {(str(conn.get("from") or ""), str(conn.get("to") or ""))
+             for conn in (canvas.get("connections") or []) if isinstance(conn, dict)}
+    seen = set()
+    for batch_id, old_node, by_run in targets:
+        node = nodes.get(batch_id)
+        if node is None or not _is_batch_node(node):
+            continue
+        old_rows = _batch_journal_rows(old_node) if isinstance(old_node, dict) else []
+        journal_rows = _batch_journal_rows(node)
+        for row in journal_rows:
+            task_id = str(row.get("taskId") or "").strip()
+            if task_id and task_id not in result["task_ids"]:
+                result["task_ids"].append(task_id)
+        journaled = [row for row in journal_rows if str(row.get("nodeId") or "").strip()]
+        if not journaled:
+            if not by_run:
+                if _journal_node_ids(old_rows):
+                    result["unknown"].append({"batch_node_id": batch_id,
+                                              "reason": "批量节点上的运行记录在撤销前被清空了，无法确认它这次新建的行节点"})
+                continue
+            # 老数据 / 执行中：journal 还没写。按 batchOf / 从批量节点连出兜底；已经有产物的行
+            # 说明本该留下 journal，丢了就不能证明是这次运行建的，宁可记 unknown 也不删。
+            for row_id in _batch_fallback_rows(nodes, edges, batch_id, created, seen, result):
+                seen.add(row_id)
+                result["row_ids"].append(row_id)
+            continue
+        old_ids = _journal_node_ids(old_rows)
+        for row in journaled:
+            row_id = str(row.get("nodeId") or "").strip()
+            if not row_id or row_id in seen or row_id in created:
+                continue
+            target = nodes.get(row_id)
+            if target is None:
+                continue
+            if not _batch_row_belongs(target, batch_id, edges):
+                result["unknown"].append({"batch_node_id": batch_id, "node_id": row_id,
+                                          "reason": "运行记录里的行节点和这个批量对不上（batchOf / 连线），跳过不删"})
+                continue
+            if not by_run and row_id in old_ids:
+                continue
+            seen.add(row_id)
+            result["row_ids"].append(row_id)
+    return result
+
+
+def merge_batch_expansion(log: Dict[str, Any], canvas: Any) -> Dict[str, Any]:
+    """把批量行展开结果并进 undo_log（created + task_ids）并返回展开统计。"""
+    expansion = expand_batch_rows(canvas, log)
+    if not isinstance(log, dict):
+        return expansion
+    created = log.setdefault("created", [])
+    for row_id in expansion["row_ids"]:
+        if row_id not in created:
+            created.append(row_id)
+    task_ids = log.setdefault("task_ids", [])
+    for task_id in expansion["task_ids"]:
+        if task_id not in task_ids:
+            task_ids.append(task_id)
+    unknown = log.setdefault("unknown", [])
+    for item in expansion["unknown"]:
+        if item not in unknown:
+            unknown.append(item)
+    return expansion
 
 
 def start(run_id: str, canvas_id: str, instruction: str = "") -> Dict[str, Any]:

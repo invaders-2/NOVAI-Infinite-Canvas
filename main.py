@@ -56751,6 +56751,13 @@ async def agent_undo_run(payload: AgentUndoRequest):
     if session.get("undone_at"):
         raise HTTPException(status_code=400, detail="这次运行已经撤销过了")
     canvas_id = session.get("canvas_id") or ""
+    # run_batch 的行节点是画布异步建的，工具结果里没有 id：撤销时从批量节点的 journal 展开，
+    # 补进 undo_log.created + task_ids（老数据没有 journal 时按 batchOf / 连线兜底，找不到记 unknown）。
+    try:
+        canvas_now = load_canvas(canvas_id)
+    except Exception:
+        canvas_now = {}
+    expansion = _agent_codex_undo.merge_batch_expansion(log, canvas_now)
     cancelled = []
     for task_id in (log.get("task_ids") or []):
         task = task_get(task_id)
@@ -56769,10 +56776,15 @@ async def agent_undo_run(payload: AgentUndoRequest):
     except Exception:
         pass
     stats["cancelled_tasks"] = len(cancelled)
+    stats["batch_rows"] = len(expansion.get("row_ids") or [])
+    stats["unknown"] = expansion.get("unknown") or []
     return {"ok": True, "canvas_id": canvas_id, "session_id": session.get("session_id"), **stats,
-            "message": f"已撤销这次助手的改动：移除 {stats['removed_nodes']} 个节点，还原 {stats['restored_fields']} 处字段、"
+            "message": f"已撤销这次助手的改动：移除 {stats['removed_nodes']} 个节点"
+                       + (f"（含 {stats['batch_rows']} 个批量行节点）" if stats["batch_rows"] else "")
+                       + f"，还原 {stats['restored_fields']} 处字段、"
                        f"{stats['restored_nodes']} 个被删节点，{stats['connections']} 条连线"
-                       + (f"，取消 {len(cancelled)} 个还没完成的生成任务" if cancelled else "")}
+                       + (f"，取消 {len(cancelled)} 个还没完成的生成任务" if cancelled else "")
+                       + (f"；{len(stats['unknown'])} 处无法确认归属，没有删除" if stats["unknown"] else "")}
 
 
 # ---------------------------------------------------------------------------
