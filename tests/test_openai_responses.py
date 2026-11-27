@@ -12,7 +12,8 @@ provider 解析也打桩，不读用户配置、不连真网。
 - 单个与并行函数调用 -> function_call item 与 arguments 拼接；
 - function_call_output 回灌 -> 上游 chat messages 里出现 role=tool + tool_call_id；
 - input_image -> 上游 content 出现 image_url；
-- 鉴权：非本机 403、本机错令牌 401、本机正确令牌通过、NOVAI_MODEL_API_KEY 仍可用；
+- 鉴权：只接受本机来源（非本机一律 403，包括带 NOVAI_MODEL_API_KEY 的局域网请求）；
+  本机错令牌 401、本机正确令牌 / 本机模型密钥通过；
 - 能力标注：工具/视觉纯函数、模型清单过滤、Gemini 不暴露；
 - 错误处理：上游非 2xx / 超时 -> JSON error 或 response.failed，不抛裸栈。
 """
@@ -671,13 +672,27 @@ def test_local_correct_token_passes(upstream):
     assert result["status"] == "completed"
 
 
-def test_model_api_key_still_works(upstream, monkeypatch):
+def test_local_model_api_key_still_works(upstream, monkeypatch):
     monkeypatch.setenv("NOVAI_MODEL_API_KEY", "model-key")
     upstream.set_json(_completion("好"))
     local = call_create(TEXT_PAYLOAD, token="model-key")
     assert local["status"] == "completed"
-    remote = call_create(TEXT_PAYLOAD, host="10.0.0.9", token="model-key")
-    assert remote["status"] == "completed"
+
+
+def test_remote_client_with_api_key_is_forbidden(upstream, monkeypatch):
+    """/v1/responses 只给本机 Codex 子进程用：局域网 + 模型密钥不再放行。"""
+    monkeypatch.setenv("NOVAI_MODEL_API_KEY", "model-key")
+    with pytest.raises(HTTPException) as exc:
+        call_create(TEXT_PAYLOAD, host="10.0.0.9", token="model-key")
+    assert exc.value.status_code == 403
+
+
+def test_remote_models_endpoint_with_api_key_is_forbidden(monkeypatch, upstream):
+    monkeypatch.setenv("NOVAI_MODEL_API_KEY", "model-key")
+    request = FakeRequest({}, "10.0.0.9")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(responses.list_response_models(request, "Bearer model-key"))
+    assert exc.value.status_code == 403
 
 
 def test_models_endpoint_requires_auth(upstream):

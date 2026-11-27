@@ -10,11 +10,12 @@
 2. chat/completions 响应（或 SSE 分片）翻译成 Responses 的 response 对象 / 事件序列；
 3. 鉴权与错误包装（上游错误转 response.failed 事件或 JSON error，不抛裸栈）。
 
-鉴权（两个口子）：
-- 本机来源 + 超级助手本机令牌（server/super_assistant/token.py，随机生成、只存内存、不下发前端）；
-- NOVAI_MODEL_API_KEY（沿用 /v1/chat/completions 的原语义：配置了就必须 Bearer 匹配，
-  任意来源都可以用这把模型密钥；未配置时本机来源仍可用本机令牌）。
-外网来源且令牌不是模型密钥 -> 403；本机来源但令牌不对 -> 401。
+鉴权（只对本机来源开放）：
+- 先要求本机来源（127.0.0.1 / ::1 / localhost），局域网与外网一律 403；
+- 本机来源上再验两个口子之一：超级助手本机令牌（server/super_assistant/token.py，随机生成、
+  只存内存、不下发前端），或 NOVAI_MODEL_API_KEY（配置了就必须 Bearer 匹配）。
+- 令牌不对 -> 401。这里刻意不接受「局域网 + 模型密钥」：/v1/responses 是给本机 Codex 子进程用的，
+  不对外提供模型代理；/v1/chat/completions 的既有行为不受影响。
 
 已知限制（本机能力范围内，不假装支持）：
 - Gemini 平台不暴露：openai_compat 里 gemini 协议的 base_url 是 /v1beta，走的是 Google 原生
@@ -126,17 +127,15 @@ def catalog_models(providers: List[Dict[str, Any]], require_tools: bool = False,
 
 
 def _check_auth(request: Request, authorization: str) -> None:
-    """本机令牌或 NOVAI_MODEL_API_KEY 二选一；外网来源只认模型密钥。"""
+    """只对本机来源开放；本机来源上再验本机令牌或 NOVAI_MODEL_API_KEY。"""
+    if not local_token.is_local_request(request):
+        raise HTTPException(status_code=403, detail="该接口只允许本机访问")
     token = local_token.bearer_token(authorization)
     if token and local_token.matches_local_token(token):
-        if not local_token.is_local_request(request):
-            raise HTTPException(status_code=403, detail="该接口只允许本机访问")
         return
     api_key = compat._api_key()
     if api_key and token and hmac.compare_digest(token, api_key):
         return
-    if not local_token.is_local_request(request):
-        raise HTTPException(status_code=403, detail="该接口只允许本机访问")
     if not api_key:
         raise HTTPException(status_code=401, detail="Invalid local token",
                             headers={"WWW-Authenticate": "Bearer"})
