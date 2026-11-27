@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import time
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -38,6 +39,7 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from server.agent_engine import redact as engine_redact
 from server.routes import openai_compat as compat
 from server.routes.deps import deps
 from server.super_assistant import token as local_token
@@ -141,6 +143,21 @@ def _check_auth(request: Request, authorization: str) -> None:
                             headers={"WWW-Authenticate": "Bearer"})
     raise HTTPException(status_code=401, detail="Invalid API key",
                         headers={"WWW-Authenticate": "Bearer"})
+
+
+def request_secrets() -> List[str]:
+    """本次请求要打码的密钥：与引擎发布事件用的是同一份 collect()。
+
+    数据根由 main 注入（deps.NOVAI_DATA_ROOT）；没注入时退回环境变量，再不行只用本机令牌。
+    """
+    root = ""
+    try:
+        root = str(deps.get("NOVAI_DATA_ROOT") or "").strip()
+    except Exception:
+        root = ""
+    if not root:
+        root = str(os.environ.get("NOVAI_DATA_DIR") or "").strip()
+    return engine_redact.collect(root, extra=[local_token.get_local_token()])
 
 
 def _new_id(prefix: str) -> str:
@@ -785,6 +802,10 @@ async def create_response(request: Request, authorization: str = Header(default=
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
 
     body = responses_to_chat(payload)
+    # 上游模型不该看到 API Key / 令牌：消息、function_call_output、工具参数与工具定义统一打码
+    _secrets = request_secrets()
+    if _secrets:
+        body = engine_redact.redact_value(body, _secrets)
     provider_id, requested_model = compat._resolve_target(payload.get("model"))
     base, headers, model = compat._resolve_upstream(provider_id, requested_model)
     body["model"] = model

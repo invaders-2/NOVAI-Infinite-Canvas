@@ -19,7 +19,9 @@ provider 解析也打桩，不读用户配置、不连真网。
 """
 import asyncio
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server.routes import openai_compat as compat  # noqa: E402
 from server.routes import openai_responses as responses  # noqa: E402
+from server.routes.deps import deps  # noqa: E402
 from server.super_assistant import token as local_token  # noqa: E402
 
 UPSTREAM_URL = "https://upstream.invalid/v1"
@@ -703,6 +706,34 @@ def test_catalog_models_dedupes_and_annotates():
     assert by_id["plain/mystery-llm"]["supports_vision"] is False
     assert by_id["plain/mystery-llm"]["provider"] == "plain"
     assert by_id["plain/mystery-llm"]["model"] == "mystery-llm"
+
+
+def test_upstream_body_is_redacted(upstream, monkeypatch):
+    SECRET = "sk-upstream-secret-123456"
+    root = tempfile.mkdtemp(prefix="responses-redact-")
+    os.makedirs(os.path.join(root, "API"), exist_ok=True)
+    with open(os.path.join(root, "API", ".env"), "w", encoding="utf-8") as handle:
+        handle.write("DEMO_KEY=%s\n" % SECRET)
+    monkeypatch.setattr(deps, "_bound", dict(deps._bound, NOVAI_DATA_ROOT=root))
+    upstream.set_json(_completion("ok"))
+    payload = {
+        "model": "test-provider/test-model", "stream": False,
+        "input": [
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "密钥是 %s" % SECRET}]},
+            {"type": "function_call", "call_id": "c1", "name": "echo",
+             "arguments": json.dumps({"token": SECRET})},
+            {"type": "function_call_output", "call_id": "c1", "output": "DEMO_KEY=%s" % SECRET},
+        ],
+        "tools": [{"type": "function", "name": "echo", "description": "密钥 %s" % SECRET,
+                   "parameters": {"type": "object", "properties": {
+                       "token": {"type": "string", "description": SECRET}}}}],
+    }
+    call_create(payload)
+    body = upstream.calls[-1]["body"]
+    dumped = json.dumps(body, ensure_ascii=False)
+    assert SECRET not in dumped
+    assert "***" in dumped
 
 
 def test_convert_tools_flattens_codex_mcp_namespace():

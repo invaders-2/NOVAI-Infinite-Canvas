@@ -32,6 +32,10 @@ class RenderConfigTests(unittest.TestCase):
         self.assertIn("env_vars =", text)
         self.assertIn("default_tools_enabled = true", text)
         self.assertIn("default_tools_approval_mode = \"approve\"", text)
+        self.assertIn("[shell_environment_policy]", text)
+        self.assertIn('inherit = "all"', text)
+        for pattern in ("NOVAI_*", "*KEY*", "*TOKEN*", "*SECRET*"):
+            self.assertIn('"%s"' % pattern, text)
         self.assertIn("model_provider = \"novai\"", text)
 
     def test_token_never_written_to_config(self):

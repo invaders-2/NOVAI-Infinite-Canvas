@@ -64331,6 +64331,8 @@ app.include_router(_openclaw_setup_router)
 
 # --- OpenAI 兼容模型端点（/v1/models、/v1/chat/completions）：让 OpenClaw 把 NOVAI 当供应商 ---
 _deps.bind(
+    # /v1/responses 转发前要用数据目录里的 API/.env 做密钥打码（server/agent_engine/redact.py）
+    NOVAI_DATA_ROOT=_DATA_ROOT,
     sse_event=sse_event,
     load_api_providers=load_api_providers,
     get_primary_provider_id=get_primary_provider_id,

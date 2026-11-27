@@ -238,9 +238,20 @@ class CodexDriveTests(ManagerCase):
             self.assertEqual(starts[0]["env"]["NOVAI_CANVAS_ID"], canvas)
         self.assertTrue(bus_a.get("done") and bus_b.get("done"))
 
+    def test_default_folder_is_outside_data_root(self):
+        folder = manager.resolve_folder({"run_id": "run_default_folder"})
+        base = os.path.realpath(os.path.join(tempfile.gettempdir(), "novai-agent-workspace"))
+        self.assertTrue(folder.startswith(base), folder)
+        self.assertIn("run_default_folder", folder)
+        self.assertFalse(folder.startswith(os.path.realpath(self.root)),
+                         "默认工作目录不能放在数据目录（旁边就是 API/.env）")
+        self.assertTrue(os.path.isdir(folder))
+
     def test_bad_folder_fails_without_legacy(self):
         req = self.req(folder="/definitely/not/here")
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}):
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
+                mock.patch.object(config, "codex_argv",
+                                  return_value=["/tmp/fake-codex", "app-server"]):
             self.run_drive(req)
         names = self.names()
         self.assertIn("error", names)

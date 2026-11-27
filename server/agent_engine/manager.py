@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -53,6 +55,8 @@ DEFAULT_APPROVAL = "on-request"
 SANDBOX_DEFAULT = "workspace-write"
 SANDBOX_FULL = "danger-full-access"
 SWEEP_INTERVAL_SECONDS = 5.0
+ENV_APPROVAL_TIMEOUT = "NOVAI_AGENT_APPROVAL_SECONDS"
+DEFAULT_APPROVAL_TIMEOUT = 600.0
 
 _RUNTIME = {}  # type: Dict[str, Any]
 ACTIVE = {}  # type: Dict[str, Dict[str, Any]]
@@ -376,7 +380,12 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
     # Codex 能读整台机器（workspace-write 只限制写）：命令输出里可能带 API Key / 令牌，
     # 发布事件前统一打码，避免泄漏进 SSE 与线程记录。
     secrets = engine_redact.collect(spec.data_root, extra=[spec.token])
-    engine = CodexEngine(spec, argv=list(avail.get("argv") or []), log=_log)
+    try:
+        approval_timeout = float(os.environ.get(ENV_APPROVAL_TIMEOUT) or DEFAULT_APPROVAL_TIMEOUT)
+    except (TypeError, ValueError):
+        approval_timeout = DEFAULT_APPROVAL_TIMEOUT
+    engine = CodexEngine(spec, argv=list(avail.get("argv") or []), log=_log,
+                         approval_timeout=approval_timeout)
     registered = False
     sent = False
     finished = False

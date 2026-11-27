@@ -106,6 +106,12 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "tool_timeout_sec = 960",
         "default_tools_enabled = true",
         "default_tools_approval_mode = \"approve\"",
+        "",
+        "# 命令（shell）里不能看到 NOVAI_* / 各类密钥；不依赖 Codex 默认策略。",
+        "# 注意：这只影响 Codex 给命令的环境，app-server 自身仍要拿到 NOVAI_* 给 MCP env_vars 转发。",
+        "[shell_environment_policy]",
+        "inherit = \"all\"",
+        "exclude = [\"NOVAI_*\", \"*KEY*\", \"*TOKEN*\", \"*SECRET*\", \"*PASSWORD*\"]",
     ]
     if model:
         lines.insert(2, "model = %s" % _toml_string(model))
