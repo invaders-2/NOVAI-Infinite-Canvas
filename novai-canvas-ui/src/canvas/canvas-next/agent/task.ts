@@ -313,7 +313,17 @@ export function taskApproval(snapshot: AgentTaskSnapshot): AgentApproval | null 
     const id = String(payload?.id || "").trim();
     if (!id) continue;
     const kind = String(payload?.kind || "").trim();
-    return { id, kind: kind === "command" || kind === "file" || kind === "budget" ? kind : "command", summary: String(payload?.summary || "").trim(), status: "pending" };
+    // 额度确认卡：后端带上 amount / limit 才显示「放宽到 X」；没带就保持原文案
+    const amount = Number(payload?.amount);
+    const limit = Number(payload?.limit);
+    return {
+      id,
+      kind: kind === "command" || kind === "file" || kind === "budget" ? kind : "command",
+      summary: String(payload?.summary || "").trim(),
+      status: "pending",
+      ...(Number.isFinite(amount) && amount > 0 ? { amount } : {}),
+      ...(Number.isFinite(limit) && limit > 0 ? { limit } : {}),
+    };
   }
   return null;
 }

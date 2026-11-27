@@ -163,6 +163,8 @@ import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
 import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
+import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
+import { toolStepLabel } from "../canvas-next/agent/toolLabel";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
 import { TaskChecklistBar } from "../canvas-next/agent/TaskChecklistBar";
 import { SlashPalette, type SlashCommand } from "../canvas-next/agent/SlashPalette";
@@ -394,6 +396,11 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 验收口：?debugChecklist=run|done|fail 注入一张「任务清单」卡（事件按后端快照的形状造，走同一个 taskChecklist 解析）
       const debugChecklist = new URLSearchParams(location.search).get("debugChecklist");
       if (debugChecklist) a.msgs = [...a.msgs, debugChecklistMessage(debugChecklist)];
+      // 验收口：?debugToolSteps=raw 注入一组上游原始工具名（mcp:novai/… / novai_… / mcp__novai__…）的步骤行，验中文动作名
+      if (new URLSearchParams(location.search).get("debugToolSteps") === "raw") a.msgs = [...a.msgs, debugRawToolStepsMessage()];
+      // 验收口：?debugApproval=budget|budget-nolimit|command 注入一张确认卡（只在前端内存；点同意会 POST 到假 run）
+      const debugApproval = new URLSearchParams(location.search).get("debugApproval");
+      if (debugApproval) a.msgs = [...a.msgs, debugApprovalMessage(debugApproval)];
       // 验收口：?debugHeartbeat=1 前端内存模拟心跳（思考 → 工具 → 审查 → 结束消失），不请求后端
       if (new URLSearchParams(location.search).get("debugHeartbeat") === "1") {
         const hbMsg: AgentMsg = { id: mid(), role: "a", at: Date.now(), text: "", heartbeat: { stage: "decide", elapsedMs: 0 } };
@@ -478,7 +485,16 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     return () => { live = false; };
   }, [store.backend, models]);
   const frozenModelId = [...a.msgs].reverse().find((m) => m.task?.modelConfigId)?.task?.modelConfigId || null;
-  const chatModels = models.filter((m) => m.kind === "text");
+  /* 助手模型能力（GET /api/agent/engine/models）：只给能调工具的模型，vision 标出能不能看图。
+     在面板加载时取一次；模型清单刷新（增删平台 / 模型）后重新取一次，不跟着每次 render 请求。
+     接口失败或返回空时保持 null，chatModels 退回原来的列表，不能把面板变空。 */
+  const [engineCaps, setEngineCaps] = useState<EngineModelCaps | null>(null);
+  useEffect(() => {
+    let live = true;
+    void fetchEngineModelCaps().then((caps) => { if (live && caps) setEngineCaps(caps); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [models]);
+  const chatModels = useMemo(() => withEngineCaps(models.filter((m) => m.kind === "text"), engineCaps), [models, engineCaps]);
   const selectedModel = chatModels.find((m) => m.id === selectedModelId);
   // 不默认：只用用户自己选过的模型（面板里选的 / 服务端记住的那次选择），不拿列表第一个兜底
   const activeModelId = selectedModel?.id || (chatModels.some((m) => m.id === defaultModelId) ? defaultModelId : null);
@@ -1094,8 +1110,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       for (let i = 0; i < 24 && !store.state.models.length; i += 1) {
         await new Promise((resolve) => window.setTimeout(resolve, 125));
       }
-      const chatNow = store.state.models.filter((m) => m.kind === "text");
-      const fallbackModel = selectedModelId
+      // 只用面板里还能选的模型（已按 /api/agent/engine/models 收窄到能调工具的那批）：老选择落到不能调工具的模型上要跳过
+      const chatNow = chatModels;
+      const keepSelection = !!selectedModelId && chatNow.some((m) => m.id === selectedModelId);
+      const fallbackModel = (keepSelection ? selectedModelId : null)
         || (chatNow.some((m) => m.id === defaultModelId) ? defaultModelId : null)
         || chatNow[0]?.id || null;
       if (!fallbackModel) {
@@ -1858,7 +1876,7 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, thinkLevels, 
           label={(m) => m.name}
           onEscape={hide}
           onPick={(m) => { close(); onChoose(m.id); }}
-          renderItem={(m) => <><VendorLogo name={m.vendor} model={m.name} size={14} /><span className="nm">{m.name}</span></>}
+          renderItem={(m) => <><VendorLogo name={m.vendor} model={m.name} size={14} /><span className="nm">{m.name}</span>{m.vision ? <span className="d" data-vision-tag title="这个模型能看图">看图</span> : null}</>}
           resetKey={active.vendor}
           searchPlaceholder="搜索模型"
           searchable={optionsOf(active.vendor).length > 8}
@@ -1954,7 +1972,10 @@ function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Part
   const approval = m.approval;
   const [busy, setBusy] = useState(false);
   if (!approval) return null;
-  const title = approval.kind === "file" ? "要写入文件" : approval.kind === "budget" ? "要花生成额度" : "要在这台电脑上跑命令";
+  /* 额度确认卡：后端给了 amount / limit 才显示「放宽到 X」，没给就保持原来的「要花生成额度」（不编数字） */
+  const askedAmount = Number(approval.amount) > 0 ? Number(approval.amount) : Number(approval.limit) > 0 ? Number(approval.limit) : 0;
+  const amount = askedAmount > 0 ? Math.round(askedAmount) : 0;
+  const title = approval.kind === "file" ? "要写入文件" : approval.kind === "budget" ? (amount ? "要放宽生成额度" : "要花生成额度") : "要在这台电脑上跑命令";
   const settled = approval.status === "allowed" || approval.status === "denied";
   const respond = async (allow: boolean) => {
     if (busy || settled) return;
@@ -1967,7 +1988,10 @@ function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Part
     setBusy(true);
     patch({ approval: { ...approval, status: "sending" } });
     try {
-      const res = await fetch("/api/agent/runs/" + encodeURIComponent(runId) + "/approval", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: approval.id, allow }) });
+      const body: Record<string, unknown> = { id: approval.id, allow };
+      // 额度确认：同意的同时把「放宽到多少」带回后端（没有 amount 的旧后端保持原来的请求体）
+      if (approval.kind === "budget" && amount) body.amount = amount;
+      const res = await fetch("/api/agent/runs/" + encodeURIComponent(runId) + "/approval", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (!res.ok) {
         const detail = await res.json().catch(() => null) as { detail?: unknown } | null;
         throw new Error(typeof detail?.detail === "string" ? detail.detail : "HTTP " + res.status);
@@ -1981,6 +2005,7 @@ function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Part
   };
   return <div className="ap2-confirm" data-approval data-status={approval.status || "pending"}>
     <div className="ap2-cf-t">{title}</div>
+    {amount ? <div className="ap2-cf-d" data-approval-amount>{"放宽到 " + amount}</div> : null}
     <div className="ap2-cf-d" title={approval.summary}>{approval.summary || "助手需要你的确认才能继续"}</div>
     {settled
       ? <div className="ap2-cf-state">{approval.status === "allowed" ? "已同意，继续执行" : "已拒绝"}</div>
@@ -2285,19 +2310,6 @@ function SelfCheckLine({ check }: { check: SelfCheckResult }) {
   </div>;
 }
 
-/** 工具名 → 人话（收起态那行只给用户看「它在做什么」，不暴露内部工具名） */
-const STEP_LABEL: Record<string, string> = {
-  read_node: "读取节点", search_canvas: "查找节点", read_table: "读取表格", canvas_diff: "对比画布改动",
-  view_image: "查看图片", recall_step: "取回步骤结果", create_node: "新建节点", update_node: "修改节点",
-  delete_node: "删除节点", connect_nodes: "连接节点", disconnect_nodes: "断开连线", move_nodes: "移动节点",
-  analyze_video: "分析视频", depth_capture: "深度动作捕捉", generate_image: "生成图片", generate_video: "生成视频",
-  batch_generate: "批量生成", run_generation: "执行生成", lipsync_video: "视频对口型", query_models: "查询可用模型",
-  activate_skill: "启用技能", install_skill: "安装技能", run_skill_script: "运行技能脚本", list_skills: "查看技能", edit_timeline: "剪辑时间线", write_html_report: "生成网页报告", write_xlsx: "生成表格文件",
-  annotate_node: "标注节点", crop_image: "裁剪图片", edit_image: "编辑图片", upscale_image: "放大图片",
-};
-/** 已知的内部工具名集合：label 恰好等于工具名时不当作人话 */
-const TOOL_NAMES = new Set(Object.keys(STEP_LABEL));
-
 /** 这一条思考是不是「反思」：后端 thought 事件的 kind=reflect（老数据没有 kinds 就一律不标） */
 const isReflect = (th: AgentMsg["think"], index: number) => String(th?.kinds?.[index] || "") === "reflect";
 
@@ -2320,7 +2332,7 @@ function Proc({ m }: { m: AgentMsg }) {
     return () => window.clearInterval(timer);
   }, [live]);
   const reviewMiss = (t: (typeof tools)[number]) => t.state === "error" && /审查|自检|review/i.test(String(t.label || "") + " " + String(t.tool || ""));
-  const labelOf = (t: (typeof tools)[number]) => { const l = String(t.label || "").trim(); return TOOL_NAMES.has(l) ? STEP_LABEL[l] : (l || STEP_LABEL[String(t.tool || "")] || "步骤"); };
+  const labelOf = (t: (typeof tools)[number]) => toolStepLabel(t.tool, t.label);
   const done = tools.filter((t) => t.state === "done" || reviewMiss(t)).length;
   const fmtDur = (s: number) => { const n = Math.max(0, Math.round(s)); return n >= 60 ? Math.floor(n / 60) + " 分 " + (n % 60) + " 秒" : n + " 秒"; };
   /** 思考时长：历史记录没存、secs 是 0 时不要显示「思考了 0 秒」 */
@@ -2330,12 +2342,12 @@ function Proc({ m }: { m: AgentMsg }) {
   const runningLabel = (() => {
     const hit = [...tools].reverse().find((t) => t.state === "run");
     if (!hit) return "";
-    const label = String(hit.label || "").trim().replace(/^正在准备：/, "");
-    if (label && !TOOL_NAMES.has(label)) return label;
-    const zh = STEP_LABEL[String(hit.tool || "")];
-    if (zh) return zh;
+    const raw = String(hit.label || "").trim().replace(/^正在准备：/, "");
+    // 描述是人话就直接用；描述里带原始工具名时换成中文动作（不把 mcp:novai/... 摆出来）
+    const zh = toolStepLabel(hit.tool, raw);
+    if (zh && zh !== "步骤") return zh;
     if (hit.cmd) return String(hit.cmd).slice(0, 60);
-    return "";
+    return zh;
   })();
   /* 没有真正的思考内容（后端只建了个空 think）就不占一行 */
   const hasThink = !!reasoning || (!!th && (th.live || th.lines.length > 0 || (Number(th.secs) || 0) >= 1));
@@ -2906,6 +2918,48 @@ function debugRunChecklist() {
   const finish = (index: number) => { fire(index, "started"); fire(index, "succeeded"); };
   finish(0); finish(1); finish(2); fire(3, "started");
   return taskChecklist({ taskId: "debug-run", status: "RUNNING", steps: [], events, calls: [], artifacts: [], verifications: [] });
+}
+
+/** 验收口：?debugToolSteps=raw —— 上游原始工具名（三种写法混着来）的步骤行，验面板显示中文动作名。 */
+function debugRawToolStepsMessage(): AgentMsg {
+  const names = [
+    "mcp:novai/novai_create_node",
+    "novai_node_update",
+    "mcp__novai__novai_node_delete",
+    "mcp:novai/novai_connect_nodes",
+    "mcp__novai__novai_image_generate",
+    "mcp__novai__novai_generate_video",
+    "mcp__novai__novai_analyze_video",
+    "novai_canvas_action",
+    "mcp__novai__novai_view_media",
+    "mcp__novai__novai_task_wait",
+    "mcp__novai__novai_export_nodes",
+    "mcp__novai__novai_import_files",
+    "mcp__novai__novai_canvas_get",
+  ];
+  const tools: AgentMsg["tools"] = names.map((name) => ({ label: name, tool: name, state: "done", secs: "0.4" }));
+  // server 端 step_start 的 description 也带原名（「调用画布工具 novai_xxx」）：同样不能漏出来
+  tools.push({ label: "调用画布工具 novai_node_create", tool: "mcp:novai/novai_node_create", state: "done", secs: "0.4" });
+  tools.push({ label: "调用工具 novai_node_update", tool: "novai_node_update", state: "done", secs: "0.4" });
+  return { id: mid(), role: "a", at: Date.now(), took: 12, text: "步骤动作名演示（原始工具名应显示成中文）。", procOpen: true, tools };
+}
+
+/** 验收口：?debugApproval=budget|budget-nolimit|command —— 额度确认卡（amount 用于验「放宽到 X」与 POST body）。 */
+function debugApprovalMessage(mode: string): AgentMsg {
+  const budget = mode.startsWith("budget");
+  const amount = mode === "budget-nolimit" ? 0 : 50;
+  const summary = budget ? "这一轮还要再出 3 张主图，超过当前单次上限。" : "助手要运行一段本机命令来整理导出的文件。";
+  return {
+    id: mid(), role: "a", at: Date.now(), text: "",
+    task: { taskId: "uitest-budget-run", status: "WAITING_APPROVAL" },
+    approval: {
+      id: "debug-approval-1",
+      kind: budget ? "budget" : "command",
+      summary,
+      status: "pending",
+      ...(amount ? { amount } : {}),
+    },
+  };
 }
 
 function debugAgentUi(mode: string): { msgs: AgentMsg[]; busy?: boolean; queue?: QueuedMsg[]; budget?: AutonomyBudget } {

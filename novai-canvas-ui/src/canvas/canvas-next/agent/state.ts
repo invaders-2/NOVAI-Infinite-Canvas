@@ -19,6 +19,10 @@ export type AgentApproval = {
   kind: "command" | "file" | "budget" | string;
   summary: string;
   status?: "pending" | "sending" | "allowed" | "denied" | "error";
+  /** kind=budget：后端建议放宽到的额度（有才显示「放宽到 X」，没有就不编数字） */
+  amount?: number;
+  /** kind=budget：后端给的单次上限（旧字段名；没有 amount 时用它当放宽数） */
+  limit?: number;
 };
 export type ToolStep = {
     label: string;
