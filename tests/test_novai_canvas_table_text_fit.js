@@ -59,8 +59,8 @@ ok(/Math\.max\(1, \.\.\.cells\.map\(\(c\) => \(isMediaRef\(c\) \? 1 : estimateLi
 ok(/export function inputCellHeight\(count: number\): number/.test(tableSrc), '输入通道缩略图高度逻辑还在');
 ok(/Math\.ceil\(shown \/ TABLE_INPUT_PER_LINE\) \* \(TABLE_INPUT_THUMB \+ 4\) \+ 12/.test(tableSrc), '输入格高度 = 行数 × (40+4) + 12（2 张 / 5 张按实际张数算）');
 ok(/TABLE_INPUT_PER_LINE = 2, TABLE_INPUT_MAX_SHOWN = 9/.test(tableSrc), '每行 2 张、最多显示 9 张');
-ok(/style=\{\{ height: Math\.max\(rowHeight\(row, channels\.length > 0\), inputCellHeight\(mostItems\)\) \}\}/.test(nodeSrc),
-    '行高 = max(文字行高, 输入缩略图高度)（图片多时不会撑破行）');
+ok(/style=\{\{ height: Math\.max\(rowHeight\(row, channels\.length > 0\), inputCellHeight\(mostItems\)\), \["--i" as string\]: r \}\}/.test(nodeSrc),
+    '行高 = max(文字行高, 输入缩略图高度)（图片多时不会撑破行；行上只额外带行号变量 --i）');
 
 console.log('[4] 构建产物');
 const builtCss = read('static/novai-canvas/canvas.css');

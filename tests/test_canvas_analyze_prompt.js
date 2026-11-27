@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* 画布「解析」按钮（图片 / 视频节点）：
-   视频 = 只建「解析 · 分镜表」表格节点（连到视频、选中、先占位 12 列 + 1 行空行），6 帧 + table_only；
+   视频 = 只建「解析 · 分镜表」表格节点（连到视频、选中、先按模板列占位 + 1 行空行），6 帧 + table_only；
           成功用响应里的列 / 行整表替换，失败把原因写进第一行「画面描述」，表格保留。
    图片 = 只建文本节点（四段正文 + 骨架 + 源 → 文本边），不建表格。
    「更多 › 解析当前帧」= 单帧 + 文本节点，不建表。
@@ -35,10 +35,10 @@ assert(!imageLine.includes('parseMediaFrame'), '图片节点没有「解析当�
 const videoStart = panel.indexOf('else if (node.kind === "video" && out) items = [');
 assert(videoStart > 0, '找得到视频工具条');
 const video = panel.slice(videoStart, panel.indexOf('];', videoStart));
-assert(video.includes('B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析"'), '视频按钮的标签 / 提示文案');
+assert(video.includes('B("parse", "wand", "解析：把视频拆成分镜表（每镜首帧、景别、运镜…），放在右边并连线", "解析"'), '视频按钮的标签 / 提示文案');
 assert(video.indexOf('B("frame"') < video.indexOf('B("parse"'), '视频：解析在「截帧」之后');
 assert(video.indexOf('B("parse"') < video.indexOf('"data-tb": "vmore"'), '视频：解析在「更多」之前');
-assert(panel.includes('import { parseMedia, parseMediaFrame } from "./parseMedia";'), '工具条走 parseMedia，更多菜单走 parseMediaFrame');
+assert(/import \{[^}]*\bparseMedia\b[^}]*\bparseMediaFrame\b[^}]*\} from "\.\/parseMedia";/.test(panel), '工具条走 parseMedia，更多菜单走 parseMediaFrame');
 
 const moreStart = panel.indexOf('function videoMore(');
 const moreBlock = panel.slice(moreStart, panel.indexOf('function UnrefWarn(', moreStart));
@@ -92,10 +92,10 @@ assert(/if \(bytes > MAX_BYTES\) throw new Error\(.画面约/.test(media), '图�
 // ---- 3. 接口 body：视频多帧 images + kind + table_only；图片 / 单帧仍 image + is_video_frame ----
 assert(/const ENDPOINT = "\/api\/canvas-analyze-media";/.test(media), '请求打 /api/canvas-analyze-media');
 assert(/method: "POST"/.test(media) && /"Content-Type": "application\/json"/.test(media), 'POST + Content-Type: application/json');
-assert(/type ParseBody =\s*\| \{ image: string; is_video_frame: boolean \}\s*\| \{ video_url: string; kind: "video"; duration\?: number; table_only: true \}\s*\| \{ images: string\[\]; kind: "video"; duration\?: number; table_only: true \};/.test(media), '请求体三种形状：单图 image / 视频 video_url / 视频本地帧 images');
+assert(/type ParseBody =\s*\| \{ image: string; is_video_frame: boolean \}\s*\| \{ video_url: string; kind: "video"; duration\?: number; table_only: true; template\?: ParseTemplate \}\s*\| \{ images: string\[\]; kind: "video"; duration\?: number; table_only: true; template\?: ParseTemplate \};/.test(media), '请求体三种形状：单图 image / 视频 video_url / 视频本地帧 images');
 assert(/function backendReadableVideoUrl\(url: string\): boolean/.test(media) && /\^\\\/\(\?:assets\|output\)/.test(media) && /\^https\?:/.test(media), '只有 /assets、/output、http(s) 才交给后端自己抽帧');
-assert(media.includes('return { video_url: videoUrl, kind: "video", table_only: true, ...(duration > 0 ? { duration } : {}) };'), '可读地址：发 video_url + kind + table_only（不带 images）');
-assert(media.includes('const { images } = await videoFrames(store, node);') && media.includes('return { images, kind: "video", table_only: true, ...(duration > 0 ? { duration } : {}) };'), '读不到的地址才退回本地 8 帧 images');
+assert(media.includes('return { video_url: videoUrl, kind: "video", table_only: true, ...(duration > 0 ? { duration } : {}), ...(template ? { template } : {}) };'), '可读地址：发 video_url + kind + table_only（不带 images）');
+assert(media.includes('const { images } = await videoFrames(store, node);') && media.includes('return { images, kind: "video", table_only: true, ...(duration > 0 ? { duration } : {}), ...(template ? { template } : {}) };'), '读不到的地址才退回本地 8 帧 images');
 assert(/const videoUrl = o\?\.url \? await fetchable\(store, o\.url\) : "";/.test(media), 'video_url 取视频节点当前结果地址（素材引用先解析）');
 assert(media.indexOf('if (videoUrl && backendReadableVideoUrl(videoUrl))') < media.indexOf('const { images } = await videoFrames(store, node);'), '先判断后端能不能读地址，读不到才本地抽帧');
 assert(/if \(!\('images' in body\)\) return;/.test(media) || /if \(!\("images" in body\)\) return;/.test(media), '体积闸门跳过 video_url 形态（没有本地帧要卡）');
@@ -120,7 +120,7 @@ assert(/console\.warn\("\[canvas\] 解析失败", error\)/.test(media), '异常�
 assert(/if \(!response\.ok\) throw new Error\(reasonOf\(data\) \|\| .接口返回 \$\{response\.status\}.\);/.test(media), 'HTTP 4xx/5xx 的 detail（含「HTTP 502」这类文案）原样抛出，没 detail 才退回「接口返回 <status>」');
 assert(/store\.toast\(.解析失败：\$\{reason\}\$\{hint\}., 5000\)/.test(media), '失败 toast 直接用 reason 原文（不吞状态码）');
 
-// ---- 4. 视频解析：只建「解析 · 分镜表」表格节点（连到视频、选中、12 列占位 + 1 空行），不建文本节点 ----
+// ---- 4. 视频解析：只建「解析 · 分镜表」表格节点（连到视频、选中、按模板占位 + 1 空行），不建文本节点 ----
 const videoFlowStart = media.indexOf('async function runVideoParse');
 const videoFlow = media.slice(videoFlowStart, media.indexOf('/** 点「解析」', videoFlowStart));
 assert(videoFlowStart > 0 && videoFlow.length > 0, '找得到视频解析专用流程 runVideoParse');
@@ -130,14 +130,15 @@ assert(/const TABLE_COLUMNS = \["镜号", "时长", "画面描述", "角色", "�
 const columnNames = ['镜号', '时长', '画面描述', '角色', '角色描述', '景别', '情绪', '光影氛围', '音效', '对白', '分镜提示词', '视频运动提示词'];
 assert.strictEqual(columnNames.length, 12, '列名常量是 12 列');
 assert(media.includes('const TABLE_COLUMNS = ["' + columnNames.join('", "') + '"];'), '12 列顺序与产品要求一致');
-assert(/function emptyStoryboard\(\): TableData \{/.test(media), '建表占位函数 emptyStoryboard');
-assert(/columns: \[\.\.\.TABLE_COLUMNS\], rows: \[TABLE_COLUMNS\.map\(\(\) => ""\)\]/.test(media), '占位是 12 列表头 + 1 行空行');
-assert(/function createVideoTable\(store: CanvasStore, src: CanvasNode\): CanvasNode/.test(media), '视频建表函数 createVideoTable');
+assert(/function emptyStoryboard\(template: ParseTemplate\): TableData \{/.test(media), '建表占位函数 emptyStoryboard（按模板选列）');
+assert(/const columns = \[\.\.\.templateColumns\(template\)\];[\s\S]{0,200}?rows: \[columns\.map\(\(\) => ""\)\]/.test(media), '占位是模板列（默认「完整分镜」）+ 1 行空行');
+assert(/function createVideoTable\(store: CanvasStore, src: CanvasNode, template: ParseTemplate\): CanvasNode/.test(media), '视频建表函数 createVideoTable');
 assert(/const x = src\.x \+ src\.w \+ GAP_X;/.test(media), '表格落在视频节点右侧（x = 源 x + w + 140）');
 assert(/freeY\(store, src, x, src\.y, TABLE_W, TABLE_H\)/.test(media), 'y 对齐源节点，撞了按 60 往下让');
 assert(media.includes('{ id: uid("t"), kind: "table", x, y: freeY(store, src, x, src.y, TABLE_W, TABLE_H), w: TABLE_W, h: TABLE_H, text: TABLE_TITLE }'), '表格标题「解析 · 分镜表」、尺寸 1240×360');
 assert(/store\.addNodes\(\[node\], \[\{ id: uid\("e"\), from: src\.id, to: node\.id \}\], \{ select: true \}\);/.test(media), '建表同时连「视频 → 表格」的边并选中表格');
-assert.strictEqual(media.split('store.toast("解析中…（约 1–3 分钟）", 180000);').length - 1, 1, '视频解析 toast「约 1–3 分钟」只发一次');
+assert.strictEqual(media.split('store.setUI({ parsing: new Set([...store.state.ui.parsing, table.id]) });').length - 1, 1, '视频解析的「解析中」挂在表格节点上（只置位一次）');
+assert(!media.includes('store.toast("解析中…（约 1–3 分钟）"'), '视频解析不再挂 3 分钟长 toast（进度显示在表格标题旁）');
 assert(/requestParse\(payload, \{ requireText: false, timeoutMs: VIDEO_TIMEOUT_MS, timeoutText: VIDEO_TIMEOUT_TEXT \}\)/.test(media), '视频请求允许空正文、300 秒超时、超时用人话');
 assert(/const data = tableDataOf\(parsed\.table\);/.test(videoFlow), '成功时取响应里的 table');
 assert(/if \(!data\) throw new Error\("模型没有返回分镜表"\);/.test(videoFlow), '响应没有表格按失败处理（写原因，不留空表）');
@@ -147,9 +148,9 @@ assert(/writeTableFailure\(store, table\.id, reason\);/.test(videoFlow), '失败
 assert(!/removeNodes\(/.test(media), '失败不删节点（视频表格保留）');
 assert(/const found = columns\.indexOf\("画面描述"\);/.test(media), '失败写进「画面描述」列');
 assert(/解析失败：\$\{reason\}/.test(media), '表格 / 文本失败正文都带「解析失败：<原因>」');
-assert(videoFlow.indexOf('createVideoTable(store, src)') < videoFlow.indexOf('store.toast("解析中…（约 1–3 分钟）"'), '先建表再 toast');
-assert(videoFlow.indexOf('store.toast("解析中…（约 1–3 分钟）"') < videoFlow.indexOf('await collect(store, node, false)'), 'toast 在取画面 / 发地址之前');
-assert(videoFlow.indexOf('await collect(store, node, false)') < videoFlow.indexOf('await requestParse(payload, { requireText: false'), '取完帧再打接口');
+assert(videoFlow.indexOf('createVideoTable(store, src, template)') < videoFlow.indexOf('store.setUI({ parsing: new Set([...store.state.ui.parsing, table.id]) })'), '先建表再置「解析中」');
+assert(videoFlow.indexOf('store.setUI({ parsing: new Set([...store.state.ui.parsing, table.id]) })') < videoFlow.indexOf('await collect(store, node, false, template)'), '「解析中」在取画面 / 发地址之前');
+assert(videoFlow.indexOf('await collect(store, node, false, template)') < videoFlow.indexOf('await requestParse(payload, { requireText: false'), '取完帧再打接口');
 
 // ---- 5. 图片解析：只建文本节点（四段 + 骨架），不建表格；单帧入口同样只建文本 ----
 const textFlowStart = media.indexOf('async function runParse');
@@ -206,11 +207,12 @@ assert(/if \(!complete\) return text;/.test(media), '四段没齐就原文照写
 assert(/sectionOf\(mark\[1\]\)/.test(media), '标记行标签映射到四段');
 
 // ---- 7. 构建产物 ----
-assert.strictEqual(built.split('解析：反推画面的提示词').length - 1, 2, '构建产物里图片 / 视频工具条各一颗「解析」');
+assert.strictEqual(built.split('解析：反推画面的提示词').length - 1, 1, '构建产物里图片工具条一颗「解析」');
+assert.strictEqual(built.split('解析：把视频拆成分镜表').length - 1, 1, '构建产物里视频工具条一颗「解析」');
 assert(built.includes('canvas-analyze-media'), '构建产物里带接口地址');
 assert(built.includes('已生成解析提示词'), '构建产物里带图片 / 单帧成功文案');
 assert(built.includes('已生成分镜表'), '构建产物里带视频成功文案「已生成分镜表」');
-assert(built.includes('解析中…（约 1–3 分钟）'), '构建产物里带视频「解析中…（约 1–3 分钟）」');
+assert(built.includes('约 1–3 分钟'), '构建产物里带视频解析进度「约 1–3 分钟」（表格标题旁）');
 assert(built.includes('等待超时（这次用了 5 分钟）'), '构建产物里带超时的人话文案');
 assert(built.includes('解析中…（约 10–40 秒）'), '构建产物里带图片 / 单帧「解析中…（约 10–40 秒）」');
 assert(built.includes('解析当前帧'), '构建产物里带「更多 › 解析当前帧」');
@@ -223,4 +225,4 @@ assert(built.includes('【English · Negative】'), '构建产物里带四段标
 assert(built.includes('asset_manager_local_caption_settings_v1'), '构建产物里读素材库反推设置');
 assert(built.includes('可在 设置 › API 设置 里配一个能看图的模型'), '构建产物里带失败指路文案');
 
-console.log('[analyze-prompt] 全部通过（视频：可读地址发 video_url + table_only、读不到退回本地 6 帧 896/0.85；只建分镜表 + 源→表边 + 12 列占位/响应替换/失败写原因 / 图片只建文本、无表格 / 解析当前帧只建文本 / 体积闸门 / 四段式 / 构建产物）');
+console.log('[analyze-prompt] 全部通过（视频：可读地址发 video_url + table_only、读不到退回本地 6 帧 896/0.85；只建分镜表 + 源→表边 + 按模板占位/响应替换/失败写原因 / 图片只建文本、无表格 / 解析当前帧只建文本 / 体积闸门 / 四段式 / 构建产物）');
