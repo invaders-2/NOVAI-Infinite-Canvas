@@ -149,21 +149,6 @@
   padding: 10px 16px 6px;
 }
 .cn-root #agent.ap2-agent .ap2-item { min-width: 0; flex: none; }
-.cn-root #agent.ap2-agent .ap2-jump {
-  position: absolute;
-  bottom: 10px;
-  left: 50%;
-  z-index: 6;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--fg);
-  font-size: 11.5px;
-  box-shadow: var(--glass-shadow);
-}
-
 /* ── 空态：logo chip + 大标题 + 建议卡 ─────────────────────────────── */
 .cn-root #agent.ap2-agent .ap2-hello {
   display: flex;
@@ -445,34 +430,72 @@
   background: color-mix(in srgb, var(--fg) 5%, #fff);
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05), 0 18px 40px rgba(15, 23, 42, 0.12);
 }
-/* ── 待发送消息队列：输入区上方，助手忙碌时 Enter 入队（软底，不画描边） ──
-   用绝对定位浮在输入区上方：以前它在文档流里，每加/发走一条排队消息，整块输入区就长高/变矮，
-   消息区跟着被压缩，看起来就是上下抽动。 */
+/* ── 待发送队列：默认一行「排队 N 条：第一条」，悬停出这条的操作，点开才铺开全部 ──
+   浮在输入区上方（.ap2-composer-float），不参与文档流，输入区高度不变。 */
 .cn-root #agent.ap2-agent .ap2-queue {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: calc(100% + 8px);
-  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   width: auto;
   min-width: 0;
-  padding: 6px 8px;
+  padding: 4px 5px;
   border: 0;
   border-radius: 14px;
   background: var(--card);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3);
 }
-.cn-root #agent.ap2-agent .ap2-queue-hd {
+.cn-root[data-theme=light] #agent.ap2-agent .ap2-queue { box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12); }
+.cn-root #agent.ap2-agent .ap2-queue-head { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.cn-root #agent.ap2-agent .ap2-queue-line {
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
-  gap: 6px;
-  padding: 0 2px 3px;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--fg3);
+  gap: 5px;
+  height: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg2);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--d-quick) var(--e-std), color var(--d-quick) var(--e-std);
 }
-.cn-root #agent.ap2-agent .ap2-queue-count { font-variant-numeric: tabular-nums; }
-.cn-root #agent.ap2-agent .ap2-queue-hint { margin-left: auto; font-size: 10.5px; color: var(--fg3); white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-queue-line:hover { background: var(--hover); color: var(--fg); }
+.cn-root #agent.ap2-agent .ap2-queue-line > svg { flex: none; color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-queue-lead { flex: none; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.cn-root #agent.ap2-agent .ap2-queue-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+.cn-root #agent.ap2-agent .ap2-queue-more { flex: none; color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-queue-caret {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  color: var(--fg3);
+  transition: transform 160ms var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-queue.is-open .ap2-queue-caret { transform: rotate(180deg); }
+.cn-root #agent.ap2-agent .ap2-queue-quick {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 160ms var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-queue:hover .ap2-queue-quick,
+.cn-root #agent.ap2-agent .ap2-queue:focus-within .ap2-queue-quick { opacity: 1; }
 .cn-root #agent.ap2-agent .ap2-queue-list {
   display: flex;
   flex-direction: column;
@@ -480,6 +503,9 @@
   max-height: 140px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  padding: 2px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
 .cn-root #agent.ap2-agent .ap2-queue-row {
   display: flex;
@@ -499,16 +525,7 @@
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.cn-root #agent.ap2-agent .ap2-queue-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--fg2);
-}
+.cn-root #agent.ap2-agent .ap2-queue-row .ap2-queue-text { flex: 1 1 auto; color: var(--fg2); }
 .cn-root #agent.ap2-agent .ap2-queue-acts {
   flex: 0 0 auto;
   display: flex;
@@ -535,26 +552,6 @@
 .cn-root #agent.ap2-agent .ap2-queue-btn[aria-label="立即发送"] { color: var(--fg); }
 
 .cn-root #agent.ap2-agent .ap2-ctxrow { gap: 5px; padding: 2px 2px 0; }
-/* 以图搜图：Boss 不要外面那层白色圆角胶囊底（.ap2-ctxrow 的卡片底），改成输入区里的一行纯文字 / 图标按钮。
-   无底色、无边框、无胶囊，hover 只变字色；只在选中图片节点时出现，空态不占一行。 */
-.cn-root #agent.ap2-agent .ap2-revlink {
-  display: inline-flex;
-  align-self: flex-start;
-  align-items: center;
-  gap: 5px;
-  margin: 0 0 0 8px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  color: var(--fg2);
-  font-size: 12px;
-  line-height: 18px;
-  cursor: pointer;
-  transition: color var(--d-quick) var(--e-std);
-}
-.cn-root #agent.ap2-agent .ap2-revlink:hover { color: var(--hi); }
-.cn-root #agent.ap2-agent .ap2-revlink svg { width: 12px; height: 12px; opacity: 0.85; }
 .cn-root #agent.ap2-agent .ap2-input {
   border: 0;
   border-radius: 18px;
@@ -744,22 +741,16 @@
   transition: background var(--d-quick) var(--e-std), color var(--d-quick) var(--e-std);
 }
 .cn-root #agent.ap2-agent .ap2-voice-x:hover { background: var(--hover); color: var(--fg); }
-/* 让位：只有右侧参数与上下文环收起，左侧 + / 文件夹 / 截图保持不动 */
+/* 录音 / 转写时右侧让位：底栏只剩「＋、语音、发送」 */
 .cn-root #agent.ap2-agent .ap2-foot #aMode,
-.cn-root #agent.ap2-agent .ap2-foot #aThink,
-.cn-root #agent.ap2-agent .ap2-foot #aThinkLevel,
 .cn-root #agent.ap2-agent .ap2-foot #aModel,
 .cn-root #agent.ap2-agent .ap2-foot #aRing {
   transition: opacity .18s var(--e-std), width .18s var(--e-std), flex-basis .18s var(--e-std), padding .18s var(--e-std), background-color var(--d-quick) var(--e-std), color var(--d-quick) var(--e-std);
 }
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aMode,
-.cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aThink,
-.cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aThinkLevel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aModel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aRing,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aMode,
-.cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aThink,
-.cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aThinkLevel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aModel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aRing {
   opacity: 0;
@@ -784,9 +775,11 @@
 }
 .cn-root #agent.ap2-agent .ap2-pill:hover { background: var(--sunken); color: var(--fg); }
 .cn-root #agent.ap2-agent .ap2-pill.icon { padding: 0; width: 30px; justify-content: center; }
-/* 模型强度：档位文案（Max / 极高）不参与底栏挤压，窄面板也完整显示 */
-.cn-root #agent.ap2-agent .ap2-pill#aThinkLevel { flex: 0 0 auto; white-space: nowrap; }
-.cn-root #agent.ap2-agent .ap2-amodel { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 底栏模型按钮：「模型名 · 强度」，窄面板时从中间收窄，不把用量环 / 语音 / 发送挤出去 */
+.cn-root #agent.ap2-agent .ap2-foot #aPlus { flex: 0 0 auto; }
+.cn-root #agent.ap2-agent .ap2-foot #aMode { flex: 0 0 auto; }
+.cn-root #agent.ap2-agent .ap2-foot #aModel { flex: 0 1 auto; min-width: 0; }
+.cn-root #agent.ap2-agent .ap2-amodel { min-width: 0; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cn-root #agent.ap2-agent .ap2-send {
   display: inline-flex;
   width: 34px;
@@ -1687,14 +1680,8 @@
 
 /* ── 阶段三流式：原生推理（reasoning_delta）逐字区 + 很轻的 shimmer ──────────
    shimmer 只作用在「正在思考」和运行中的推理文字上：浅到不抢正文，prefers-reduced-motion 关掉。 */
-.cn-root #agent.ap2-agent .ap2-shimmer {
-  background-image: linear-gradient(100deg, currentColor 0%, currentColor 36%, color-mix(in srgb, currentColor 42%, transparent) 50%, currentColor 64%, currentColor 100%);
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: ap2-shimmer 2s linear infinite;
-}
+/* 运行中那行的呼吸：只动 opacity（不改背景位置，避免每帧重绘文字） */
+.cn-root #agent.ap2-agent .ap2-shimmer { animation: ap2-shimmer 1.8s ease-in-out infinite; }
 .cn-root #agent.ap2-agent .ap2-think-reason {
   max-height: 168px;
   overflow: auto;
@@ -1707,24 +1694,19 @@
 }
 .cn-root #agent.ap2-agent .ap2-think-reason.is-live {
   color: var(--fg3);
-  background-image: linear-gradient(100deg, currentColor 0%, currentColor 36%, color-mix(in srgb, currentColor 42%, transparent) 50%, currentColor 64%, currentColor 100%);
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: ap2-shimmer 2.2s linear infinite;
+  animation: ap2-think-pulse 2.2s ease-in-out infinite;
 }
 @keyframes ap2-shimmer {
-  from { background-position: 120% 0; }
-  to { background-position: -120% 0; }
+  0%, 100% { opacity: .62; }
+  50% { opacity: 1; }
+}
+@keyframes ap2-think-pulse {
+  0%, 100% { opacity: .7; }
+  50% { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cn-root #agent.ap2-agent .ap2-shimmer,
-  .cn-root #agent.ap2-agent .ap2-think-reason.is-live {
-    animation: none;
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
-  }
+  .cn-root #agent.ap2-agent .ap2-think-reason.is-live { animation: none; opacity: 1; }
 }
 
 /* ── 阶段三·3：完成前自检一行 + 反思徽标 + 方案卡验收标准 ─────────────── */
@@ -2526,3 +2508,452 @@
 /* 参数里常有很长的提示词：代码块里自动换行，不用横向拖 */
 .cn-root #agent.ap2-agent .ap2-step-code pre,
 .cn-root #agent.ap2-agent .ap2-step-code pre code { white-space: pre-wrap; word-break: break-word; }
+
+/* ── / 命令面板：命令 + 技能两组，复用 @ 面板的搜索与列表（.mention-palette / .ap2-mp-*） ──
+   底部只留一行联网搜索开关，不再单独占一块大卡。 */
+.cn-root #pop .ap2-slash { display: flex; flex-direction: column; gap: 2px; }
+.cn-root #pop .ap2-slash .ap2-mp-copy { display: flex; flex-direction: column; align-items: flex-start; }
+.cn-root #pop .ap2-slash .ap2-mp-desc { display: block; font-size: 11.5px; color: var(--fg3); font-weight: 400; }
+.cn-root #pop .ap2-slash .ap2-mp-th.is-skill { color: var(--fg); }
+.cn-root #pop .ap2-slash .ap2-mp-th > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cn-root #pop .ap2-slash .ap2-mp-item.on { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.cn-root #pop .ap2-slash .ap2-mp-item.active,
+.cn-root #pop .ap2-slash .ap2-mp-item:hover { background: var(--hover); }
+.cn-root #pop .ap2-slash-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  padding: 6px 7px 2px;
+  color: var(--fg3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cn-root #pop .ap2-slash-web {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color var(--d-quick) var(--e-std);
+}
+.cn-root #pop .ap2-slash-web:hover { color: var(--fg); }
+.cn-root #pop .ap2-slash-web:focus-visible { color: var(--fg); }
+.cn-root #pop .ap2-slash-web[data-available="0"] { color: var(--fg3); }
+.cn-root #pop .ap2-slash-web > svg { flex: none; }
+.cn-root #pop .ap2-slash-switch {
+  position: relative;
+  display: block;
+  width: 26px;
+  height: 15px;
+  flex: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
+  transition: background var(--d-quick) var(--e-std);
+}
+.cn-root #pop .ap2-slash-switch::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 160ms var(--e-std);
+}
+.cn-root #pop .ap2-slash-web[data-on="1"] .ap2-slash-switch { background: var(--solid); }
+.cn-root #pop .ap2-slash-web[data-on="1"] .ap2-slash-switch::after { transform: translateX(11px); }
+.cn-root #pop .ap2-slash-hint { margin-left: auto; color: var(--fg3); white-space: nowrap; }
+.cn-root #pop .ap2-slash-hint kbd {
+  display: inline-flex;
+  height: 16px;
+  min-width: 16px;
+  align-items: center;
+  justify-content: center;
+  margin: 0 1px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--sunken);
+  color: var(--fg2);
+  font-family: var(--font);
+  font-size: 10px;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cn-root #agent.ap2-agent .ap2-queue-caret,
+  .cn-root #agent.ap2-agent .ap2-queue-quick,
+  .cn-root #agent.ap2-agent .ap2-queue-btn { transition: none; }
+  .cn-root #pop .ap2-slash-switch,
+  .cn-root #pop .ap2-slash-switch::after { transition: none; }
+}
+
+
+/* ══════════════════════════════════════════════════════════════════════════
+   第二阶段 · 消息区（用户引用缩略图 / 思考与步骤行 / 生成缩略图 / worker /
+   紧凑确认 / 紧凑问答 / 完成行 / 悬停操作与时间戳）
+   只用填充、软底、间距、字重表达层级；不画 border / 发丝线。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── 用户消息：上方引用缩略图（右对齐，最多 6 个） ────────────────────── */
+.cn-root #agent.ap2-agent .ap2-refs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 88%;
+  align-self: flex-end;
+  margin: 0 0 1px;
+}
+.cn-root #agent.ap2-agent .ap2-ref {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 9px;
+  background: var(--sunken);
+  color: var(--fg3);
+  cursor: pointer;
+  transition: transform .14s var(--e-std), opacity .14s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-ref img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cn-root #agent.ap2-agent .ap2-ref:hover { opacity: .86; }
+.cn-root #agent.ap2-agent .ap2-ref:active { transform: scale(.96); }
+.cn-root #agent.ap2-agent .ap2-ref.is-icon svg { width: 15px; height: 15px; opacity: .8; }
+
+/* ── 生成结果：一排缩略图（58px，圆角 12） ──────────────────────────── */
+.cn-root #agent.ap2-agent .ap2-gens { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.cn-root #agent.ap2-agent .ap2-gen {
+  position: relative;
+  display: block;
+  width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 12px;
+  background: var(--sunken);
+  cursor: pointer;
+  transition: transform .14s var(--e-std), opacity .14s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-gen img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cn-root #agent.ap2-agent .ap2-gen:hover { opacity: .9; }
+.cn-root #agent.ap2-agent .ap2-gen:active { transform: scale(.97); }
+.cn-root #agent.ap2-agent .ap2-gen-ph { display: grid; width: 100%; height: 100%; place-items: center; color: var(--fg3); background: rgba(var(--ink), .05); }
+.cn-root #agent.ap2-agent .ap2-gen.bad img { opacity: .35; }
+.cn-root #agent.ap2-agent .ap2-gen.bad::before {
+  content: "重做";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 4px;
+  z-index: 2;
+  color: var(--fg);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+}
+/* 生成中扫光：只动 transform（不跑 background-position） */
+.cn-root #agent.ap2-agent .ap2-gen.run::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .45) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: ap2GenSweep 1.4s linear infinite;
+  pointer-events: none;
+}
+@keyframes ap2GenSweep { to { transform: translateX(100%); } }
+
+.cn-root #agent.ap2-agent .ap2-gens-meta { margin: 2px 0 0; font-size: 11.5px; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg3);
+  font: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--fg3) 45%, transparent);
+  cursor: pointer;
+}
+.cn-root #agent.ap2-agent .ap2-link:hover { color: var(--fg2); }
+.cn-root #agent.ap2-agent .ap2-revdetail { margin-top: 8px; }
+
+/* ── 多 agent：一行一个（名字 / 在做什么 / 右侧状态）+ 3px 细进度条 ───── */
+.cn-root #agent.ap2-agent .ap2-workers { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; }
+.cn-root #agent.ap2-agent .ap2-worker { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cn-root #agent.ap2-agent .ap2-worker-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--fg2); font-size: 12.5px; line-height: 17px; }
+.cn-root #agent.ap2-agent .ap2-worker-name { flex: 0 1 auto; max-width: 42%; overflow: hidden; color: var(--fg); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-worker-line { min-width: 0; flex: 1; overflow: hidden; color: var(--fg2); text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-worker-state { flex: none; color: var(--fg3); font-size: 11.5px; }
+.cn-root #agent.ap2-agent .ap2-worker-bar { display: block; height: 3px; overflow: hidden; border-radius: 2px; background: var(--sunken); }
+.cn-root #agent.ap2-agent .ap2-worker-bar b { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--fg2); transform-origin: left center; transition: transform .3s var(--e-std); }
+.cn-root #agent.ap2-agent .ap2-worker-bar.is-idle b { width: 32%; animation: ap2WorkerIdle 1.5s ease-in-out infinite; transform: none; }
+@keyframes ap2WorkerIdle { 0%, 100% { opacity: .3; } 50% { opacity: .9; } }
+
+/* ── 紧凑确认卡（预算 / 写文件 / 跑命令） ────────────────────────────── */
+.cn-root #agent.ap2-agent .ap2-confirm {
+  margin: 10px 0 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 8px 20px rgba(15, 23, 42, .06);
+}
+.cn-root[data-theme=dark] #agent.ap2-agent .ap2-confirm { box-shadow: 0 1px 2px rgba(0, 0, 0, .18), 0 10px 24px rgba(0, 0, 0, .22); }
+.cn-root #agent.ap2-agent .ap2-cf-t { color: var(--fg); font-size: 13.5px; font-weight: 600; line-height: 20px; }
+.cn-root #agent.ap2-agent .ap2-cf-d { margin-top: 2px; color: var(--fg2); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.cn-root #agent.ap2-agent .ap2-cf-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.cn-root #agent.ap2-agent .ap2-cf-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--sunken);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: transform .14s var(--e-std), background .14s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-cf-btn:hover { background: var(--hover); }
+.cn-root #agent.ap2-agent .ap2-cf-btn:active { transform: scale(.97); }
+.cn-root #agent.ap2-agent .ap2-cf-btn.is-solid { background: var(--solid); color: var(--on-solid, #fff); font-weight: 600; }
+.cn-root #agent.ap2-agent .ap2-cf-btn.is-solid:hover { background: var(--hi, var(--solid)); }
+.cn-root #agent.ap2-agent .ap2-cf-btn:disabled { opacity: .55; cursor: default; transform: none; }
+.cn-root #agent.ap2-agent .ap2-cf-state { margin-top: 8px; color: var(--fg3); font-size: 12px; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-budget { margin: 0; }
+.cn-root #agent.ap2-agent .ap2-budget .ap2-cf-acts { margin-top: 9px; }
+
+/* ── 完成行 / 停止行 ────────────────────────────────────────────────── */
+.cn-root #agent.ap2-agent .ap2-done { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 0; color: var(--fg3); font-size: 12px; line-height: 17px; }
+.cn-root #agent.ap2-agent .ap2-done > * + *::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--fg3);
+  vertical-align: middle;
+  opacity: .8;
+}
+.cn-root #agent.ap2-agent .ap2-done-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.cn-root #agent.ap2-agent .ap2-done-link:hover { color: var(--fg2); }
+.cn-root #agent.ap2-agent .ap2-done.is-stop { color: var(--fg3); }
+
+/* ── 一行摘要 + 展开（搜索 / 参考图 / 方案 / 待生成） ─────────────────── */
+.cn-root #agent.ap2-agent .ap2-foldrow { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 4px 0 2px; }
+.cn-root #agent.ap2-agent .ap2-fold {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  margin-left: -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s var(--e-std), color .15s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-fold:hover { background: var(--sunken); color: var(--fg); }
+.cn-root #agent.ap2-agent .ap2-fold > svg { flex: none; color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-fold > span:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-fold-hint { flex: none; margin-left: auto; color: var(--fg3); font-size: 11px; }
+.cn-root #agent.ap2-agent .ap2-fold-caret { display: inline-flex; flex: none; color: var(--fg3); transition: transform .15s var(--e-std); }
+.cn-root #agent.ap2-agent .ap2-fold[aria-expanded="true"] .ap2-fold-caret { transform: rotate(90deg); }
+
+/* ── 记住了：… 撤销 ─────────────────────────────────────────────────── */
+.cn-root #agent.ap2-agent .ap2-memrow { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 2px 0; color: var(--fg2); font-size: 12px; line-height: 17px; }
+.cn-root #agent.ap2-agent .ap2-memrow > svg { flex: none; color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-memrow-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-memrow .ap2-link { margin-left: auto; flex: none; }
+
+/* ── 紧凑问答：逐题走（单选点了进下一题，多选勾完点继续 / 提交回答） ───── */
+.cn-root #agent.ap2-agent .ap2-qa { display: flex; flex-direction: column; gap: 6px; max-width: 100%; margin: 8px 0 2px; }
+.cn-root #agent.ap2-agent .ap2-qa-head { display: flex; align-items: center; gap: 6px; color: var(--fg3); font-size: 11px; line-height: 15px; }
+.cn-root #agent.ap2-agent .ap2-qa-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.cn-root #agent.ap2-agent .ap2-qa-q { color: var(--fg); font-size: 13px; font-weight: 500; line-height: 1.55; }
+.cn-root #agent.ap2-agent .ap2-qa-opts { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; }
+.cn-root #agent.ap2-agent .ap2-qa-opt {
+  position: relative;
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 8px 26px 8px 11px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--sunken);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s var(--e-std), transform .14s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-qa-opt:hover { background: var(--hover); }
+/* 选中态：半透明软底 + 文字提亮加重 + 一颗对勾，不画描边 */
+.cn-root #agent.ap2-agent .ap2-qa-opt[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.cn-root #agent.ap2-agent .ap2-qa-opt:active { transform: scale(.995); }
+.cn-root #agent.ap2-agent .ap2-qa-opt:disabled { opacity: .55; cursor: default; transform: none; }
+.cn-root #agent.ap2-agent .ap2-qa-opt-t { font-size: 12.5px; font-weight: 500; line-height: 18px; }
+.cn-root #agent.ap2-agent .ap2-qa-opt[aria-pressed="true"] .ap2-qa-opt-t { font-weight: 600; }
+.cn-root #agent.ap2-agent .ap2-qa-opt-d { color: var(--fg3); font-size: 11.5px; font-weight: 400; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-qa-opt-ck { position: absolute; top: 50%; right: 10px; display: inline-flex; color: var(--fg2); transform: translateY(-50%); }
+.cn-root #agent.ap2-agent .ap2-qa-more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 16px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color .15s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-qa-more:hover { color: var(--fg); }
+.cn-root #agent.ap2-agent .ap2-qa-more:disabled { opacity: .55; cursor: default; }
+.cn-root #agent.ap2-agent .ap2-qa-other {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--sunken);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  outline: none;
+  transition: background .15s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-qa-other::placeholder { color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-qa-other:focus { background: var(--hover); }
+.cn-root #agent.ap2-agent .ap2-qa-other:disabled { opacity: .55; }
+.cn-root #agent.ap2-agent .ap2-qa-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--fg3); font-size: 11.5px; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-qa-next {
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--solid);
+  color: var(--on-solid, #fff);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform .14s var(--e-std), background .14s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-qa-next:hover { background: var(--hi, var(--solid)); }
+.cn-root #agent.ap2-agent .ap2-qa-next:active { transform: scale(.97); }
+.cn-root #agent.ap2-agent .ap2-qa-next:disabled { opacity: .55; cursor: default; transform: none; }
+.cn-root #agent.ap2-agent .ap2-qa-skip {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg3);
+  font: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.cn-root #agent.ap2-agent .ap2-qa-skip:hover { color: var(--fg2); }
+.cn-root #agent.ap2-agent .ap2-qa-skip:disabled { opacity: .55; cursor: default; }
+.cn-root #agent.ap2-agent .ap2-qa-done { display: flex; align-items: flex-start; gap: 5px; color: var(--fg3); font-size: 11.5px; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-qa-done > svg { flex: none; margin-top: 2px; opacity: .75; }
+
+/* ── 时间戳 / 操作：悬停才出现；最后一条助手消息的操作常驻 ───────────── */
+.cn-root #agent.ap2-agent .msg .mtime { opacity: 0; transition: opacity .16s var(--e-std); }
+.cn-root #agent.ap2-agent .msg:hover .mtime,
+.cn-root #agent.ap2-agent .msg:focus-within .mtime { opacity: 1; }
+.cn-root #agent.ap2-agent .msg .ap2-mact-u { opacity: 0; transition: opacity .16s var(--e-std); }
+.cn-root #agent.ap2-agent .msg:hover .ap2-mact-u,
+.cn-root #agent.ap2-agent .msg:focus-within .ap2-mact-u { opacity: 1; }
+.cn-root #agent.ap2-agent .msg.a:not(.is-last) > .ap2-mact { opacity: 0; transition: opacity .16s var(--e-std); }
+.cn-root #agent.ap2-agent .msg.a:not(.is-last):hover > .ap2-mact,
+.cn-root #agent.ap2-agent .msg.a:not(.is-last):focus-within > .ap2-mact { opacity: 1; }
+
+/* ── 模型 pill：380px 下「未配置模型 · 标准」完整显示，长名字才省略 ────── */
+.cn-root #agent.ap2-agent .ap2-foot #aModel { flex: 0 0 auto; max-width: 160px; min-width: 0; padding: 0 5px; gap: 2px; }
+.cn-root #agent.ap2-agent .ap2-amodel { max-width: 150px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cn-root #agent.ap2-agent .ap2-gen.run::after { animation: none; opacity: 0; }
+  .cn-root #agent.ap2-agent .ap2-worker-bar b { transition: none; }
+  .cn-root #agent.ap2-agent .ap2-worker-bar.is-idle b { animation: none; opacity: .6; }
+  .cn-root #agent.ap2-agent .ap2-ref,
+  .cn-root #agent.ap2-agent .ap2-gen,
+  .cn-root #agent.ap2-agent .ap2-cf-btn,
+  .cn-root #agent.ap2-agent .ap2-qa-opt,
+  .cn-root #agent.ap2-agent .ap2-qa-next,
+  .cn-root #agent.ap2-agent .ap2-qa-more,
+  .cn-root #agent.ap2-agent .ap2-qa-other,
+  .cn-root #agent.ap2-agent .ap2-fold,
+  .cn-root #agent.ap2-agent .ap2-fold-caret,
+  .cn-root #agent.ap2-agent .msg .mtime,
+  .cn-root #agent.ap2-agent .msg .ap2-mact-u,
+  .cn-root #agent.ap2-agent .msg.a > .ap2-mact { transition: none; }
+}
+
+
+/* 思考行的灰色摘要（默认收起，点开才看） */
+.cn-root #agent.ap2-agent .ap2-proc-think .ap2-think-text { color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-proc-think .ap2-think-text p { margin: 0 0 4px; }
+
+/* 排队单行：不再浮在输入区上，改成正常文档流的一块（顺序：消息 → 清单 → 排队 → 输入框；预算确认卡已移进消息流末尾） */
+.cn-root #agent.ap2-agent .ap2-queue.is-flow {
+  margin: 0 12px 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 8px 20px rgba(0, 0, 0, .14);
+}
+.cn-root[data-theme=light] #agent.ap2-agent .ap2-queue.is-flow { box-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 8px 20px rgba(15, 23, 42, .08); }
+.cn-root #agent.ap2-agent.full .ap2-queue.is-flow { margin-left: auto; margin-right: auto; width: min(760px, calc(100% - 32px)); }
+.cn-root #agent.ap2-agent .ap2-content { padding-top: 12px; }
+
+/* 心跳行保留渲染（测试断言），但有实时思考 / 步骤折叠行时不再重复一行「运行中 · 已 N 秒」 */
+.cn-root #agent.ap2-agent .msg:has(.ap2-proc.is-live) .ap2-hb-line { display: none; }
+
+/* / 命令面板：命令 + 技能 + 底部联网行比消息区卡片更高，不吃 agent-pop 的 420 上限 */
+.cn-root #pop.agent-pop.agent-pop.ap2-slash-pop { max-height: min(560px, calc(100vh - 24px)); }
+
+/* / 命令面板：技能列表不再被 .mention-results 的 360px 高度截断；面板宽度收进 #pop 内容宽，右侧说明不越界 */
+.cn-root #pop .ap2-slash .ap2-mp-list { max-height: none; }
+.cn-root #pop .ap2-slash { max-width: 100%; }
+.cn-root #pop .ap2-slash .ap2-mp-copy { align-items: stretch; width: 100%; }

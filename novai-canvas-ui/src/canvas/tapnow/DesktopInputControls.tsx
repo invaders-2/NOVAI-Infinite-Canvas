@@ -58,6 +58,22 @@ export function CaptureButton({ ctl, a }: { ctl: Ctl; a: AgentState }) {
   </>;
 }
 
+/** ＋ 菜单的「截取画布」/ 更多菜单的「录屏」：不挂底栏按钮，采集弹层与导入逻辑沿用上面这套 */
+export function openCaptureSources(ctl: Ctl, a: AgentState, mode: "screenshot" | "recording") {
+  const recorder: React.MutableRefObject<MediaRecorder | null> = { current: null };
+  const stream: React.MutableRefObject<MediaStream | null> = { current: null };
+  const chunks: React.MutableRefObject<Blob[]> = { current: [] };
+  captureSource(ctl, a, mode, recorder, stream, chunks, (on) => {
+    if (on) ctl.store.toast("录屏已开始，结束时点系统的停止共享，录好的视频会放到画布上");
+  });
+}
+
+/** 更多菜单里的本地文件夹：授权 / 撤销 / 读取文件沿用 FolderMenu，不再占底栏按钮 */
+export function openFolderGrants(ctl: Ctl, a: AgentState, anchor: Element) {
+  const choose = (grantId: string) => openModal(() => <FolderFiles ctl={ctl} a={a} grantId={grantId} onName={() => undefined} />);
+  openPop(anchor, (close) => <FolderMenu ctl={ctl} a={a} close={close} onChoose={choose} onName={() => undefined} />, "up");
+}
+
 function captureSource(ctl: Ctl, a: AgentState, mode: "screenshot" | "recording", recorder?: React.MutableRefObject<MediaRecorder | null>, stream?: React.MutableRefObject<MediaStream | null>, chunks?: React.MutableRefObject<Blob[]>, setRecording?: (v: boolean) => void) {
   const cmd = command(); if (!cmd) return ctl.store.toast("截图与录屏只在桌面版可用");
   openModal(() => <CaptureSources ctl={ctl} a={a} mode={mode} recorder={recorder} stream={stream} chunks={chunks} setRecording={setRecording} />);

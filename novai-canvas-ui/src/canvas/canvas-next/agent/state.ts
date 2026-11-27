@@ -2,6 +2,24 @@ import { hostRoot } from "../../../novaiBridgeRoot";
 import { useSyncExternalStore } from "react";
 import { newCard, parseQuestions } from "./qa";
 
+/** 多 agent（worker 事件）：每个工作 agent 一行状态；没有事件就不显示 */
+export type AgentWorker = {
+  id: string;
+  title: string;
+  /** 后端给的原始状态（running / done / failed…），面板只按它显示文字 */
+  status: string;
+  /** 当前在做什么 */
+  line: string;
+  /** 0–100，没给就画不确定态 */
+  progress?: number;
+};
+/** 等你确认的写文件 / 跑命令（approval_request 事件） */
+export type AgentApproval = {
+  id: string;
+  kind: "command" | "file" | "budget" | string;
+  summary: string;
+  status?: "pending" | "sending" | "allowed" | "denied" | "error";
+};
 export type ToolStep = {
     label: string;
     state: "wait" | "run" | "done" | "skip" | "error";
@@ -66,6 +84,16 @@ export type AgentMsg = {
   compactions?: import("./contextUsage").ContextCompaction[];
   /** 阶段三流式：原生推理全文（reasoning_delta 逐字累加），显示在思考折叠区里 */
   reasoning?: string;
+  /** 多 agent（worker 事件）：每个工作 agent 一行（名字 / 在做什么 / 进度条） */
+  workers?: AgentWorker[];
+  /** 等待你确认的写文件 / 跑命令（approval_request 事件）；没有事件就不渲染 */
+  approval?: AgentApproval;
+  /** 完成行：这次运行消耗的积分（后端聚合后才会有；没有就不显示） */
+  credits?: number;
+  /** 完成行：显示「撤销这次的全部改动」（有任务快照即可撤销；debug 数据不真发） */
+  undo?: boolean;
+  /** 停止标记：任务被停止时补齐，完成行改成「已停止」 */
+  stopped?: boolean;
 };
 export type ThinkingLevel = "off" | "light" | "standard" | "heavy";
 export const THINKING: Array<[ThinkingLevel, string, string]> = [

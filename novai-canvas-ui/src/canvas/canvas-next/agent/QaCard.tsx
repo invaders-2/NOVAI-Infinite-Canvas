@@ -1,133 +1,115 @@
-/** 问答卡：最多 4 个问题，单选 / 多选 + 自己填；提交后拼成一条消息继续对话（逻辑见 ./qa.ts） */
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/hexta/card";
-import {
-  Questionnaire,
-  QuestionnaireChoice,
-  QuestionnaireChoices,
-  QuestionnaireInput,
-  QuestionnaireItem,
-  QuestionnaireNext,
-  QuestionnairePrevious,
-  QuestionnaireSkip,
-  QuestionnaireTitle,
-} from "@/components/hexta/questionnaire";
+/**
+ * 问答卡（紧凑版）：卡片内部按题号逐题走，切题不提交。
+ *   · 单选：点选项 = 选中该题；不是最后一题就进下一题，最后一题直接提交；
+ *   · 多选（q.multi）：点选项只 toggle，底部「继续」进下一题、最后一题是「提交回答」；
+ *   · 选项超过 4 个先铺 4 个，底部「更多 N 个」展开全部（后端最多给 6 个），展开后可再收起；
+ *   · 「其他（可不填）」输入框按回车同样进下一题 / 提交；
+ *   · 已答 / 已跳过收成一行摘要。
+ * 选项小字只认数据里的 q.descs（没有就不显示，不再按文案猜）。
+ * 数据结构仍走 ./qa.ts（QaCard / answerText / togglePick），不改协议。
+ */
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../ui/Icon";
-import { answerOf, answeredCount, togglePick, type QaCard } from "./qa";
+import { answerOf, togglePick, type QaCard } from "./qa";
 import "./message-cards.css";
 
-/** 提交后表单收起成一行摘要的时长；和 message-cards.css 里 .qa-form-slot 的过渡对齐 */
-const COLLAPSE_MS = 200;
+/** 默认先铺 4 个选项，多的收进「更多 N 个」 */
+const OPTION_FOLD = 4;
 
-export function QaCardView({ card, busy, onChange, onSubmit, onSkip }: { card: QaCard; busy: boolean; onChange: (c: QaCard) => void; onSubmit: () => void; onSkip: () => void }) {
-  const open = card.status === "open"; const n = answeredCount(card);
-  const total = card.questions.length;
+export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip }: {
+  card: QaCard;
+  busy: boolean;
+  /** 正文里已经写过第一题（老消息）时不再重复一遍：只挡第 1 题的题面，后面几题照常显示 */
+  hideQuestion?: boolean;
+  /** 只改卡片（选中 / 其他输入框），不提交 */
+  onChange: (card: QaCard) => void;
+  /** 提交这一轮回答（最后一题选完 / 多选点「提交回答」/ 输入框回车） */
+  onDone: (card: QaCard) => void;
+  onSkip: () => void;
+}) {
+  const open = card.status === "open";
   const confirm = card.kind === "confirm";
-  /** 有没有不合格项要重做：决定 skip 按钮是「先不重做，继续」还是「满意，继续」 */
-  const regenBad = !!card.regen?.items.some((it) => it.ok === false);
-  /** HextaUI questionnaire 是分步表单：一题一步，active 记当前这一题 */
-  const [active, setActive] = useState("q0");
-  const items = useMemo(() => card.questions.map((q, qi) => ({ name: "q" + qi, choices: q.options.map((value) => ({ value })) })), [card.questions]);
-  useEffect(() => { setActive("q0"); }, [card.goal]);
-  const step = Math.max(0, card.questions.findIndex((_, qi) => "q" + qi === active));
-  const last = step >= total - 1;
+  const total = card.questions.length;
+  const [active, setActive] = useState(0);
+  const [more, setMore] = useState(false);
+  /* 卡片对象每选一次都是新引用，不能拿它当重置条件；只有整套问题换了（重新出题）才回到第一题 */
+  const qKey = card.questions.map((item) => item.q).join("\u0001");
+  useEffect(() => { setActive(0); setMore(false); }, [qKey]);
+  /* 主列表按签名跳过重渲时 props 可能落后一拍（输入框只换了几个字签名就不变）：
+     改动先写进 ref，提交读 ref，不读可能过期的 props */
+  const latest = useRef(card);
+  latest.current = card;
 
-  /** 提交后状态立刻变成 answered、表单本该当场卸载：多留 200ms 让它原地收起再摘。
-      这一步必须在 render 阶段补（不是 effect）：effect 跑之前的那一帧已经把表单摘掉了，收起动画就没了。 */
-  const [collapsing, setCollapsing] = useState(false);
-  const wasOpen = useRef(open);
-  if (wasOpen.current !== open) {
-    wasOpen.current = open;
-    setCollapsing(!open);
+  const qi = Math.min(active, Math.max(0, total - 1));
+  const q = card.questions[qi];
+  const options = q?.options || [];
+  const other = card.other || [];
+  const picked = card.picks?.[qi] || [];
+  const multi = q?.multi === true;
+  const last = qi >= total - 1;
+  const shown = more ? options : options.slice(0, OPTION_FOLD);
+
+  const put = (next: QaCard) => { latest.current = next; onChange(next); };
+  const nextQuestion = () => { setMore(false); setActive(qi + 1); };
+  const pick = (option: string) => {
+    if (busy) return;
+    const next = togglePick(latest.current, qi, option);
+    if (multi) { put(next); return; }
+    if (last) { onDone(next); return; }
+    put(next);
+    nextQuestion();
+  };
+  const goOn = () => { if (busy) return; if (last) onDone(latest.current); else nextQuestion(); };
+  const setOther = (value: string) => {
+    const base = latest.current;
+    put({ ...base, other: (base.other || []).map((text, index) => (index === qi ? value : text)) });
+  };
+  const onOtherKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    goOn();
+  };
+
+  if (!open) {
+    const answers = card.questions.map((_, index) => answerOf(card, index)).filter(Boolean);
+    const label = card.status === "answered" ? (confirm ? "已反馈" : "已回答") : "已跳过";
+    return <div className="ap2-qa qa-questionnaire is-done" data-qa={card.status} data-kind={confirm ? "confirm" : "ask"}>
+      <div className="ap2-qa-done"><Icon name={card.status === "answered" ? "check" : "right"} size="xs" />
+        <span>{label}{answers.length ? "：" + answers.join("；") : card.status === "skipped" ? "：交给助手决定" : ""}</span>
+      </div>
+    </div>;
   }
-  useEffect(() => {
-    if (!collapsing) return;
-    const timer = setTimeout(() => setCollapsing(false), COLLAPSE_MS);
-    return () => clearTimeout(timer);
-  }, [collapsing]);
 
-  const cardTitle = confirm ? "结果确认" : "先确认几个问题";
-  /** 已答 / 已跳过的标题沿用原来那句（跳过的两种情况文案不同），进行中就是卡片标题 */
-  const title = open || card.status === "answered" ? cardTitle
-    : (confirm ? (regenBad ? "先不重做，继续" : "满意，继续下一步") : "已跳过，交给 Agent 决定");
-  const resultHead = card.status === "answered" ? (confirm ? "已反馈" : "已回答") : "已跳过";
-  const answers = card.questions.map((_, qi) => answerOf(card, qi)).filter(Boolean);
-  /* 角标已经写了「已回答 / 已反馈 / 已跳过」，这行不再重复；只写答了什么。
-     历史记录里的问答卡没存选项（答案在下一条用户消息里），这时不写「交给 Agent 决定」——那是错的 */
-  const result = answers.length ? answers.join("；") : (card.status === "skipped" ? "交给 Agent 决定" : "");
-
-  return <Card className={"message-card qa-card" + (open ? "" : " is-done")} data-qa={card.status} size="sm">
-    <CardHeader className="mc-head">
-      <div className="mc-head-row">
-        <span className="mc-glyph" data-tone={!open ? (card.status === "answered" ? "ok" : "mute") : "ask"}>
-          <Icon name={!open ? "check" : confirm ? "msg" : "help"} />
-        </span>
-        <CardTitle className="mc-title">{title}</CardTitle>
-        <span className="qa-badge tnum" data-tone={open ? "live" : card.status === "answered" ? "ok" : "mute"}>{open ? n + "/" + total : resultHead}</span>
-      </div>
-    </CardHeader>
-    <CardContent className="mc-body">
-      <div className="qa-stack">
-        <div className="qa-form-slot" data-leaving={collapsing ? "" : undefined}>
-          <div className="qa-form-inner" inert={collapsing || undefined} aria-hidden={collapsing || undefined}>
-            {open || collapsing ? <Questionnaire
-              className="qa-questionnaire"
-              item={active}
-              items={items}
-              onItemChange={setActive}
-              // Hexta 的问卷根节点是原生 <form>：跳过最后一题 / 末题回车都会 requestSubmit，
-              // 不拦的话整页会按 GET 提交，画布地址里的 ?canvas= / ?id= 被冲掉 → 变成「没有指定要打开的画布」。
-              // 这里统一接住，交给卡片的提交逻辑。
-              onSubmit={(e) => { e.preventDefault(); onSubmit(); }}
-              // Hexta 在根节点的捕获阶段就吃掉了回车（在输入框里按回车会被它拿去「下一题」，
-              // 且 stopPropagation 后输入框自己的 onKeyDown 根本不跑）。最后一题要在它之前接住，直接提交。
-              onKeyDownCapture={(e) => {
-                if (e.key !== "Enter" || e.nativeEvent.isComposing || !last) return;
-                if (!(e.target as HTMLElement).matches('[data-slot="questionnaire-input"]')) return;
-                e.preventDefault();
-                e.stopPropagation();
-                onSubmit();
-              }}
-              shortcuts="numbers"
-              transition="slide"
-            >
-              {card.questions.map((q, qi) => <QuestionnaireItem className="mc-qa-q" key={qi} multiple={q.multi} name={"q" + qi}>
-                <QuestionnaireTitle className="mc-qa-title"><span className="tnum">{qi + 1}</span>{q.q}{q.multi ? <em>可多选</em> : null}</QuestionnaireTitle>
-                {q.options.length ? <QuestionnaireChoices>
-                  {q.options.map((o) => <QuestionnaireChoice
-                    checked={(card.picks[qi] || []).includes(o)}
-                    key={o}
-                    onChange={() => onChange(togglePick(card, qi, o))}
-                    value={o}
-                  >{o}</QuestionnaireChoice>)}
-                </QuestionnaireChoices> : null}
-                <QuestionnaireInput
-                  onChange={(e) => onChange({ ...card, other: card.other.map((x, i) => (i === qi ? e.target.value : x)) })}
-                  placeholder={q.options.length ? "其他（可不填）" : "你的回答"}
-                  value={card.other[qi] || ""}
-                />
-              </QuestionnaireItem>)}
-              <div className="qa-nav">
-                <QuestionnairePrevious className="qa-prev" aria-label="上一题" title="上一题"><Icon name="arrowleft" size="s" /></QuestionnairePrevious>
-                <span aria-hidden="true" className="qa-dots">
-                  {card.questions.map((_, qi) => <span className="qa-dot" data-current={qi === step ? "" : undefined} data-on={qi <= step ? "" : undefined} key={qi} />)}
-                </span>
-                <span aria-hidden="true" className="qa-steps tnum">{step + 1}/{total}</span>
-                <span className="sr-only">第 {step + 1} 题，共 {total} 题</span>
-                <span className="sp" />
-                <QuestionnaireSkip className="qa-skip-q">跳过这题</QuestionnaireSkip>
-                {last
-                  ? <button className="qa-primary" data-qa-go disabled={busy} onClick={onSubmit} type="button">{confirm ? "提交反馈" : n ? "提交回答" : "直接继续"}<Icon name="right" size="xs" /></button>
-                  : <QuestionnaireNext className="qa-primary" aria-label="下一题" title="下一题"><Icon name="right" size="s" /></QuestionnaireNext>}
-              </div>
-            </Questionnaire> : null}
-          </div>
-        </div>
-        {open || !result || (card.status === "skipped" && !answers.length) ? null : <p className="qa-result">{result}</p>}
-      </div>
-    </CardContent>
-    {open ? <CardFooter className="mc-foot">
-      <button className="qa-skip" data-qa-skip disabled={busy} onClick={onSkip} type="button">{confirm ? (regenBad ? "先不重做，继续" : "满意，继续") : "跳过，你来决定"}</button>
-    </CardFooter> : null}
-  </Card>;
+  return <div className="ap2-qa qa-questionnaire" data-qa={card.status} data-kind={confirm ? "confirm" : "ask"} data-qa-active={qi}>
+    {/* 头部一直显示：hideQuestion 只挡掉「正文已经写过的那句问题」，标签和题号留着 */}
+    <div className="ap2-qa-head">
+      <span>{confirm ? "结果确认" : "先确认一下"}</span>
+      {total > 1 ? <span className="ap2-qa-count tnum">{qi + 1 + "/" + total}</span> : null}
+    </div>
+    {/* 正文只写过第一题：只在第 1 题藏题面，active 到第 2 题及以后照常显示 */}
+    {hideQuestion && qi === 0 ? null : <div className="ap2-qa-q">{q?.q || "选一个继续"}</div>}
+    <div className="ap2-qa-opts" role="group" aria-label="回答选项">
+      {shown.map((option) => {
+        const on = picked.includes(option);
+        const desc = q?.descs?.[option];
+        return <button key={option} type="button" className="ap2-qa-opt" disabled={busy}
+          data-qa-option={option} aria-pressed={on ? "true" : undefined}
+          onClick={() => pick(option)}>
+          <span className="ap2-qa-opt-t">{option}</span>
+          {desc ? <small className="ap2-qa-opt-d">{desc}</small> : null}
+          {on ? <span className="ap2-qa-opt-ck" aria-hidden="true"><Icon name="check" size="xs" /></span> : null}
+        </button>;
+      })}
+    </div>
+    {options.length > OPTION_FOLD ? <button className="ap2-qa-more" type="button" disabled={busy} onClick={() => setMore((value) => !value)}>
+      {more ? "收起" : "更多 " + (options.length - OPTION_FOLD) + " 个"}
+    </button> : null}
+    <input className="ap2-qa-other" type="text" value={other[qi] || ""} placeholder="其他（可不填）"
+      aria-label="其他（可不填）" disabled={busy}
+      onChange={(event) => setOther(event.target.value)} onKeyDown={onOtherKey} />
+    <div className="ap2-qa-foot">
+      {multi ? <button className="ap2-qa-next" type="button" disabled={busy} onClick={goOn}>{last ? "提交回答" : "继续"}</button> : null}
+      <button className="ap2-qa-skip" type="button" disabled={busy} onClick={onSkip}>{confirm ? "先不重做，继续" : "跳过，你来决定"}</button>
+    </div>
+  </div>;
 }

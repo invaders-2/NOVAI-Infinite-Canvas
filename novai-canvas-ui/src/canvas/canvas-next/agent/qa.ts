@@ -3,14 +3,22 @@
  *
  * 运行时约定：Agent 回复里放一个 ```novai-questions 代码块，内容是 JSON 数组
  * （升级前会话里存的是 ```openarc-questions，解析两种都认；历史对话不迁移）
- *   [{ "question": "用在哪里？", "options": ["小红书封面", "电商主图"], "multi": false }]
+ *   [{ "question": "用在哪里？", "options": ["小红书封面", "电商主图"], "multi": false,
+ *      "descs": { "电商主图": "1:1 主图" } }]
+ * descs 是选项小字（可选）：后端给哪个选项才显示哪个，没给就不占一行。
  * 面板把它渲染成问答卡，代码块本身不显示。用户回答后，问答拼成一条新消息继续对话。
  * 运行时那边的提示词见 electron/task-harness-orchestrator.cjs（thinking / 问答协议）。
  * 没有任务运行时（浏览器预览）时，clarifyQuestions 用规则给常见的模糊需求补问题。
  */
 import type { ThinkingLevel } from "./state";
 
-export type QaQuestion = { q: string; options: string[]; multi?: boolean };
+export type QaQuestion = {
+  q: string;
+  options: string[];
+  multi?: boolean;
+  /** 选项小字：键是选项文案，值是一句说明；只有给了的选项才显示 */
+  descs?: Record<string, string>;
+};
 /** kind：ask = 动手前先问清楚（默认）；confirm = 结果出来后问「是否符合要求 / 哪里不满意」 */
 export type QaKind = "ask" | "confirm";
 /** 审查后一键重生成的一项：后端给修订提示词 / 问题清单；ok=false 的才是要重做的 */
@@ -51,6 +59,17 @@ function parseRegen(raw: unknown): QaRegen | undefined {
   return items.length ? { items } : undefined;
 }
 
+/** 选项小字：只收选项里真有的键（对不上的当作没给），值截 40 字 */
+function parseDescs(raw: unknown, options: string[]): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const option of options) {
+    const text = clean((raw as Record<string, unknown>)[option], 40);
+    if (text) out[option] = text;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** 从回复里取出问题块；没有或格式不对返回 null（原文照常显示） */
 export function parseQuestions(text: string): { rest: string; questions: QaQuestion[]; kind: QaKind; regen?: QaRegen } | null {
   const m = BLOCK.exec(String(text || "")); if (!m) return null;
@@ -60,10 +79,11 @@ export function parseQuestions(text: string): { rest: string; questions: QaQuest
   const questions: QaQuestion[] = [];
   for (const it of list) {
     if (questions.length >= QA_MAX) break;
-    const o = (it && typeof it === "object" ? it : { question: it }) as { question?: unknown; q?: unknown; options?: unknown; multi?: unknown };
+    const o = (it && typeof it === "object" ? it : { question: it }) as { question?: unknown; q?: unknown; options?: unknown; multi?: unknown; descs?: unknown };
     const q = clean(o.question ?? o.q, 120); if (!q) continue;
     const options = Array.isArray(o.options) ? [...new Set(o.options.map((x) => clean(x, 40)).filter(Boolean))].slice(0, 6) : [];
-    questions.push({ q, options, ...(o.multi === true ? { multi: true } : {}) });
+    const descs = parseDescs(o.descs, options);
+    questions.push({ q, options, ...(o.multi === true ? { multi: true } : {}), ...(descs ? { descs } : {}) });
   }
   if (!questions.length) return null;
   const marked = raw && typeof raw === "object" && !Array.isArray(raw) ? String((raw as { kind?: unknown }).kind || "") : "";
