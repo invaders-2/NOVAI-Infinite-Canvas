@@ -3,9 +3,10 @@
 """合并三个来源的清单，按 SKU 输出最终 photos.json（manual > commons > openverse）。"""
 import json, os, sys
 
-out_path = sys.argv[1]
+EVIDENCE_DIR = os.environ.get("NOVAI_EVIDENCE", "./evidence")
+out_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(EVIDENCE_DIR, "photos.json")
 sources = [("/tmp/manual-photos.json", 0), ("/tmp/commons-filled.json", 1),
-           ("/Users/wepingli/Desktop/NOVAI-Infinite-Canvas-main/_dev-super-assistant/evidence/交付三-2-收尾-1128/rerun/photos.json", 2)]
+           (os.path.join(EVIDENCE_DIR, "photos.json"), 2)]
 by_sku, prio = {}, {}
 for path, p in sources:
     if not os.path.exists(path):
