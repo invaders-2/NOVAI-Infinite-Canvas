@@ -27,8 +27,6 @@ import { retryBlockedReason } from "../errorText";
 export type NodeViewProps = {
   node: CanvasNode;
   sel: boolean;
-  /** 指针正按着它、选中态还没显示：只给一层轻量按压反馈 */
-  pressing?: boolean;
   /** 选中态外观开关（框选拖动期间为 false）：白框 / 端口 / 缩放手柄等选中外观都等松手再出 */
   chrome?: boolean;
   run?: RunState;
@@ -66,7 +64,7 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
   // 「解析」中的节点：纯界面态（store.ui.parsing），只借文本生成中的骨架 / 脉冲点，不动运行时
   const parsing = useS((s) => s.ui.parsing.has(node.id));
   useEffect(() => { const t = setTimeout(() => { enterRef.current = false; setEntering(false); }, 200); return () => clearTimeout(t); }, []);
-  const cls = ["node", entering ? "enter" : "", p.sel ? "sel" : "", p.chrome ? "chrome" : "", p.pressing ? "pressing" : "", run ? "running" : "", p.drop ? "drop" : "", p.noconn ? "noconn" : "", p.hl ? "hl" : "", p.queued && !run ? "queued" : ""].filter(Boolean).join(" ");
+  const cls = ["node", entering ? "enter" : "", p.sel ? "sel" : "", p.chrome ? "chrome" : "", run ? "running" : "", p.drop ? "drop" : "", p.noconn ? "noconn" : "", p.hl ? "hl" : "", p.queued && !run ? "queued" : ""].filter(Boolean).join(" ");
   const style = { left: node.x, top: node.y, width: node.w };
   const flyOut = useFlyOut(node.id, node.x, node.y, node.w, node.h);
   const rootEl = useRef<HTMLDivElement | null>(null);

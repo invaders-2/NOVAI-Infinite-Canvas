@@ -318,11 +318,9 @@ export function Viewport() {
       if (t.closest("textarea:not([readonly]),input:not([readonly])")) return;
       // ⌥ / Alt 拖动 = 复制一份（再按住 ⇧ 时保留输入连线），与旧画布一致
       if (e.altKey) {
-        // 按下要把选择换成它时先只给按压反馈，松手（副本落位）再亮选中态
-        const taking = !st.ui.sel.has(id);
         let sel = st.ui.sel;
         if (!sel.has(id)) sel = new Set([id]);
-        store.setUI({ sel, edge: null, pressing: taking ? id : null });
+        store.setUI({ sel, edge: null });
         // 拖分组 / 堆叠时成员一起复制
         const picked = new Set(sel);
         // 嵌套分组要递归带上所有层级的成员，否则内层组的成员会被留在原地
@@ -330,12 +328,10 @@ export function Viewport() {
         drag.current = { kind: "node", start: ctl.toWorld(e.clientX, e.clientY), moved: false, copy: e.shiftKey ? "edges" : "plain", orig: [...picked].map((sid) => { const n = store.node(sid)!; return { id: sid, x: n.x, y: n.y }; }) };
         vp.setPointerCapture(e.pointerId); return;
       }
-      // 这一下会把整份选择换成它（不是 ⇧/⌘ 追加、也不是按已选中的节点）：选中态先不亮，松手再一起出来
-      const taking = !e.shiftKey && !e.metaKey && !st.ui.sel.has(id);
       let sel = st.ui.sel;
       if (e.shiftKey || e.metaKey) { sel = new Set(sel); sel.has(id) ? sel.delete(id) : sel.add(id); }
       else if (!sel.has(id)) sel = new Set([id]);
-      store.setUI({ sel, edge: null, pressing: taking ? id : null });
+      store.setUI({ sel, edge: null });
       // 拖分组 = 连同组内节点一起移动（嵌套分组递归到所有层级）
       const moving = new Set(sel); memberIdsDeep(st.doc, sel).forEach((c) => { if (store.node(c)) moving.add(c); });
       drag.current = { kind: "node", start: ctl.toWorld(e.clientX, e.clientY), moved: false, orig: [...moving].map((sid) => { const n = store.node(sid)!; return { id: sid, x: n.x, y: n.y }; }) };
@@ -350,7 +346,7 @@ export function Viewport() {
     const additive = e.shiftKey || e.metaKey || e.ctrlKey;
     if (additive || (st.ui.leftDrag === "select" && e.pointerType !== "touch")) {
       drag.current = { kind: "marq", sx: e.clientX, sy: e.clientY, base: additive ? new Set(st.ui.sel) : new Set(), moved: false };
-      // 框选拖动期间先不亮选中态：白框 / 工具条 / 生成面板 / 加号 / 多选条都等松手
+      // 框选拖动期间先不亮选中态：选中描边 / 工具条 / 生成面板 / 加号 / 多选条都等松手
       store.setUI({ marquee: true });
       if (st.ui.editText) (document.getElementById("txtEdit") as HTMLTextAreaElement | null)?.blur();
       vp.setPointerCapture(e.pointerId); return;
@@ -426,9 +422,9 @@ export function Viewport() {
   }, [store, ctl]);
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
-    // 松手 / pointercancel：按压态与框选态一律复位 —— 放在 drag 早退之前，任何松手路径都不能把它们卡住，
-    // 否则选中态（工具条 / 面板 / 白框 / 加号 / 多选条）会一直不出来
-    if (store.state.ui.pressing || store.state.ui.marquee) store.setUI({ pressing: null, marquee: false });
+    // 松手 / pointercancel：框选态一律复位 —— 放在 drag 早退之前，任何松手路径都不能把它卡住，
+    // 否则选中态（工具条 / 面板 / 选中描边 / 加号 / 多选条）会一直不出来
+    if (store.state.ui.marquee) store.setUI({ marquee: false });
     const d = drag.current; if (!d) return; drag.current = null; setPanning(false); const st = store.state;
     if (d.kind === "asset") {
       const over = d.moved && assetOverRef.current;
@@ -636,7 +632,7 @@ export function Viewport() {
             const queued = queuedIds.has(n.id);
             const bj = run ? null : batchOf(n).journal;
             const batchInfo = bj && n.kind !== "table" ? `${bj.rows.filter((r) => r.status === "completed").length}/${bj.rows.length} 行` : undefined;
-            return <NodeView key={n.id} node={n} sel={ui.sel.has(n.id)} pressing={ui.pressing === n.id} chrome modelName={(store.modelOf(n) || {}).name} run={run} editing={ui.editText === n.id} drop={conn?.over === n.id || dropStack === n.id} noconn={noconnOf(n.id)} hl={ui.hlNode === n.id} batchInfo={batchInfo} queued={queued}
+            return <NodeView key={n.id} node={n} sel={ui.sel.has(n.id)} chrome modelName={(store.modelOf(n) || {}).name} run={run} editing={ui.editText === n.id} drop={conn?.over === n.id || dropStack === n.id} noconn={noconnOf(n.id)} hl={ui.hlNode === n.id} batchInfo={batchInfo} queued={queued}
               onAct={handleAct} onTextCommit={handleTextCommit} />;
           })}
         </div>

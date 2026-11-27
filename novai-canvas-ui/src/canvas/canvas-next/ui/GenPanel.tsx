@@ -52,7 +52,7 @@ function canSource(n: CanvasNode) { return n.kind === "group" || n.kind === "tab
 export function SelectionUI() {
   const ctl = useCtl(); const ui = useS((s) => s.ui); const doc = useS((s) => s.doc); useS((s) => s.view); const runtime = useS((s) => s.runtime);
   const editing = useEditorState();
-  // 选中态（白框 / 工具条 / 生成面板 / 加号 / 多选条）同一时刻出现：按压、拖节点、框选拖动期间都不出
+  // 选中态（选中描边 / 工具条 / 生成面板 / 加号 / 多选条）同一时刻出现：拖节点、框选拖动期间都不出
   const chromeOn = !ui.dragging && !editing && !ui.marquee;
   const id = chromeOn && ui.sel.size === 1 ? [...ui.sel][0] : null;
   const node = id ? doc.nodes.find((n) => n.id === id) : undefined;

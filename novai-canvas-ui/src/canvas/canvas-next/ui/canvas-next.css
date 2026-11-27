@@ -86,11 +86,9 @@
 .cn-root .nhead .runsig{width:6px;height:6px;border-radius:50%;background:rgba(var(--ink),.5);animation:runPulse 1.7s ease-in-out infinite alternate}
 @keyframes runPulse{0%{opacity:.35}to{opacity:.9}}
 .cn-root .nhead .pinmark{color:var(--fg);font-size:11px;padding:0 6px;border-radius:6px;background:var(--hover)}
-.cn-root .nbody{position:relative;border-radius:14px;background:var(--card);outline:1px solid rgba(var(--ink),.12);overflow:hidden;transition:outline-color .15s,transform .12s var(--ease)}
+.cn-root .nbody{position:relative;border-radius:14px;background:var(--card);outline:1px solid rgba(var(--ink),.12);overflow:hidden;transition:outline-color .15s}
 .cn-root .node:hover .nbody{outline-color:rgba(var(--ink),.24)}
-/* 按住节点、选中态还没显示：只把卡片压进去一点点，松手回弹（reduced motion 时不位移） */
-.cn-root .node.pressing .nbody{transform:scale(.99)}
-/* 单选选中态 = 原工程单击选择那套：1.5px 主色描边（暗色白 / 亮色黑）。按压与框选拖动期间没有 .chrome，所以不出 */
+/* 单选选中态 = 原工程单击选择那套：1.5px 主色描边（暗色白 / 亮色黑） */
 .cn-root .node.sel.chrome .nbody{outline:1.5px solid var(--hi)}
 .cn-root[data-theme=light] .node.sel.chrome .nbody{outline-color:#000}
 /* 多选：整选区由灰框表达，单节点描边压回普通卡片的 1px 底色描边（#vp[data-multi] 权重更高；分组自己的内联 outline:none 不受影响） */
@@ -219,7 +217,6 @@
 @media (prefers-reduced-motion:reduce){
   .cn-root .float.enter,.cn-root .cn-fm.enter{animation:none}
   .cn-root .node .nbody,.cn-root .cn-add{transition:none}
-  .cn-root .node.pressing .nbody{transform:none}
 }
 .cn-root .cap{background:var(--raised);border-radius:12px;box-shadow:0 1px rgba(var(--ink),.06) inset,0 8px 24px #00000059}
 .cn-root .ib{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;color:var(--fgd);position:relative}
