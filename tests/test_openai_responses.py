@@ -339,6 +339,27 @@ def test_non_stream_function_calls(upstream):
     assert first["arguments"] == json.dumps({"cmd": "ls"})
     assert second["call_id"] == "call_2"
     assert second["name"] == "read"
+    # 非 namespace 的普通 function 不能凭空多出 namespace 字段
+    assert "namespace" not in first
+    assert "namespace" not in second
+
+
+def test_non_stream_namespaced_function_call_splits_namespace(upstream):
+    # 上游 chat 只认全名；回给 Codex 的 FunctionCall 必须拆成 namespace + name 两段，
+    # 否则 Codex 按 namespace 路由时找不到工具（真机判 unsupported）。
+    tool_calls = [{
+        "id": "call_1", "type": "function",
+        "function": {"name": "mcp__novai__novai_create_node",
+                     "arguments": json.dumps({"type": "text"})},
+    }]
+    upstream.set_json(_completion("", tool_calls))
+    result = call_create({"model": "test-provider/test-model", "input": "建节点", "stream": False})
+    item = result["output"][0]
+    assert item["type"] == "function_call"
+    assert item["namespace"] == "mcp__novai"
+    assert item["name"] == "novai_create_node"
+    assert item["call_id"] == "call_1"
+    assert item["arguments"] == json.dumps({"type": "text"})
 
 
 def test_non_stream_text_plus_function_call(upstream):
@@ -369,6 +390,7 @@ def test_stream_single_function_call(upstream):
     assert len(added) == 1
     assert added[0]["data"]["item"]["type"] == "function_call"
     assert added[0]["data"]["item"]["name"] == "shell"
+    assert "namespace" not in added[0]["data"]["item"]
     assert "response.function_call_arguments.delta" in types
     deltas = "".join(event["data"]["delta"] for event in events
                      if event["type"] == "response.function_call_arguments.delta")
@@ -383,6 +405,43 @@ def test_stream_single_function_call(upstream):
     assert item["call_id"] == "call_1"
     assert item["name"] == "shell"
     assert item["arguments"] == '{"cmd": "ls"}'
+    assert "namespace" not in item
+
+
+def test_stream_namespaced_function_call_splits_namespace(upstream):
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": "call_1", "type": "function",
+             "function": {"name": "mcp__novai__novai_task_wait", "arguments": ""}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": '{"task_id":'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": ' "t1"}'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        "data: [DONE]",
+    ])
+    response = call_create({"model": "test-provider/test-model", "input": "等任务", "stream": True})
+    events = parse_sse(collect_stream(response))
+
+    added = next(event for event in events if event["type"] == "response.output_item.added")
+    added_item = added["data"]["item"]
+    assert added_item["type"] == "function_call"
+    assert added_item["namespace"] == "mcp__novai"
+    assert added_item["name"] == "novai_task_wait"
+
+    done_item = next(event for event in events if event["type"] == "response.output_item.done")["data"]["item"]
+    assert done_item["namespace"] == "mcp__novai"
+    assert done_item["name"] == "novai_task_wait"
+    assert done_item["arguments"] == '{"task_id": "t1"}'
+
+    args_done = next(event for event in events if event["type"] == "response.function_call_arguments.done")
+    assert args_done["data"]["name"] == "novai_task_wait"
+
+    completed = events[-1]["data"]["response"]
+    item = completed["output"][0]
+    assert item["namespace"] == "mcp__novai"
+    assert item["name"] == "novai_task_wait"
+    assert item["call_id"] == "call_1"
 
 
 def test_stream_parallel_function_calls(upstream):
@@ -445,6 +504,26 @@ def test_function_call_output_backfill(upstream):
     assert messages[1]["tool_calls"][0]["function"]["arguments"] == json.dumps({"cmd": "ls"})
     assert messages[2] == {"role": "tool", "tool_call_id": "call_1", "content": "a.txt"}
     assert messages[3] == {"role": "tool", "tool_call_id": "call_2", "content": "第二段输出"}
+
+
+def test_function_call_output_backfill_joins_namespace(upstream):
+    # Codex 回灌历史时给的是 namespace + name 两段；chat 上游只认全名，必须合回去
+    upstream.set_json(_completion("收到"))
+    payload = {
+        "model": "test-provider/test-model",
+        "stream": False,
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "建节点"}]},
+            {"type": "function_call", "call_id": "call_1", "namespace": "mcp__novai",
+             "name": "novai_create_node", "arguments": json.dumps({"type": "text"})},
+            {"type": "function_call_output", "call_id": "call_1", "output": "ok"},
+        ],
+    }
+    call_create(payload)
+    messages = upstream.calls[0]["body"]["messages"]
+    assert messages[1]["tool_calls"][0]["function"]["name"] == "mcp__novai__novai_create_node"
+    assert messages[1]["tool_calls"][0]["function"]["arguments"] == json.dumps({"type": "text"})
+    assert messages[2] == {"role": "tool", "tool_call_id": "call_1", "content": "ok"}
 
 
 def test_consecutive_function_calls_share_assistant_message(upstream):
@@ -534,6 +613,30 @@ def test_tool_choice_strings_and_legacy_layout():
     assert responses.convert_tool_choice({"type": "web_search"}) is None
     legacy = responses.convert_tools([{"type": "function", "function": {"name": "f"}}])
     assert legacy == [{"type": "function", "function": {"name": "f"}}]
+    # tool_choice 的 namespace 形式也要合成 chat 全名
+    assert responses.convert_tool_choice(
+        {"type": "function", "namespace": "mcp__novai", "name": "novai_create_node"}) == \
+        {"type": "function", "function": {"name": "mcp__novai__novai_create_node"}}
+    assert responses.convert_tool_choice(
+        {"type": "function", "function": {"namespace": "mcp__novai", "name": "novai_task_wait"}}) == \
+        {"type": "function", "function": {"name": "mcp__novai__novai_task_wait"}}
+
+
+def test_split_and_join_function_name():
+    assert responses.split_function_name("mcp__novai__novai_create_node") == \
+        ("mcp__novai", "novai_create_node")
+    assert responses.split_function_name("mcp__novai__novai_task_wait") == \
+        ("mcp__novai", "novai_task_wait")
+    assert responses.split_function_name("mcp__my_server__tool_name") == \
+        ("mcp__my_server", "tool_name")
+    # 不是 mcp__ 前缀、或拆不出三段，都按普通函数名处理
+    assert responses.split_function_name("exec_command") == ("", "exec_command")
+    assert responses.split_function_name("mcp__novai") == ("", "mcp__novai")
+    assert responses.split_function_name("") == ("", "")
+    assert responses.join_function_name("novai_create_node", "mcp__novai") == \
+        "mcp__novai__novai_create_node"
+    assert responses.join_function_name("exec_command", "") == "exec_command"
+    assert responses.join_function_name("exec_command", None) == "exec_command"
 
 
 def test_developer_role_maps_to_system():

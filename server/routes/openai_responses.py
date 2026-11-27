@@ -32,7 +32,7 @@ import hmac
 import json
 import time
 import uuid
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -225,6 +225,29 @@ def _chat_role(role: Any) -> str:
     return value if value in ("system", "user", "assistant", "tool") else "user"
 
 
+def split_function_name(name: Any) -> Tuple[str, str]:
+    """chat 全名 -> (namespace, 内部名)。
+
+    Codex 的 MCP 工具在 chat/completions 里是一个全名（mcp__novai__novai_create_node），
+    但回给 Codex 的 ResponseItem::FunctionCall 要拆成 namespace + name 两段（Codex 按
+    namespace 路由），拼在 name 里会被判 unsupported。普通 function 没有 namespace，
+    原样返回（namespace 为空串）。
+    """
+    raw = str(name or "").strip()
+    if raw.startswith("mcp__"):
+        parts = raw.split("__", 2)
+        if len(parts) == 3 and parts[1] and parts[2]:
+            return "mcp__" + parts[1], parts[2]
+    return "", raw
+
+
+def join_function_name(name: Any, namespace: Any) -> str:
+    """namespace + 内部名 -> chat 全名（回灌历史工具调用 / tool_choice 用）。"""
+    inner = str(name or "").strip()
+    space = str(namespace or "").strip()
+    return "%s__%s" % (space, inner) if space else inner
+
+
 def input_to_messages(items: Any) -> List[Dict[str, Any]]:
     """Responses 的 input 列表转成 chat messages。
 
@@ -251,7 +274,8 @@ def input_to_messages(items: Any) -> List[Dict[str, Any]]:
             call = {
                 "id": str(item.get("call_id") or item.get("id") or _new_id("call")),
                 "type": "function",
-                "function": {"name": str(item.get("name") or ""),
+                # 回灌历史时 namespace 要合回 chat 的唯一全名，否则上游不认识这个工具名
+                "function": {"name": join_function_name(item.get("name"), item.get("namespace")),
                              "arguments": str(item.get("arguments") or "")},
             }
             last = messages[-1] if messages else None
@@ -330,9 +354,13 @@ def convert_tool_choice(choice: Any) -> Any:
     if isinstance(choice, str) and choice in ("auto", "none", "required"):
         return choice
     if isinstance(choice, dict) and str(choice.get("type") or "") == "function":
-        name = choice.get("name") or (choice.get("function") or {}).get("name")
-        if name:
-            return {"type": "function", "function": {"name": name}}
+        nested = choice.get("function") if isinstance(choice.get("function"), dict) else {}
+        name = choice.get("name") or nested.get("name")
+        namespace = choice.get("namespace") or nested.get("namespace")
+        # Codex 可能按 namespace + name 指定工具；chat 只认全名，这里合成回全名
+        full_name = join_function_name(name, namespace)
+        if full_name:
+            return {"type": "function", "function": {"name": full_name}}
     return None
 
 
@@ -394,9 +422,12 @@ def message_item(item_id: str, text: str, status: str = "completed") -> Dict[str
 
 
 def function_item(item_id: str, call_id: str, name: str, arguments: str,
-                  status: str = "completed") -> Dict[str, Any]:
-    return {"id": item_id, "type": "function_call", "status": status,
-            "call_id": call_id, "name": name, "arguments": arguments}
+                  status: str = "completed", namespace: str = "") -> Dict[str, Any]:
+    item: Dict[str, Any] = {"id": item_id, "type": "function_call", "status": status,
+                            "call_id": call_id, "name": name, "arguments": arguments}
+    if namespace:
+        item["namespace"] = namespace
+    return item
 
 
 def response_object(response_id: str, created_at: int, model: str, status: str,
@@ -456,10 +487,12 @@ def output_items_from_chat(raw: Any) -> List[Dict[str, Any]]:
         arguments = function.get("arguments")
         if not isinstance(arguments, str):
             arguments = json.dumps(arguments if arguments is not None else {}, ensure_ascii=False)
+        namespace, name = split_function_name(function.get("name"))
         output.append(function_item(_new_id("fc"),
                                     str(call.get("id") or _new_id("call")),
-                                    str(function.get("name") or ""),
-                                    arguments))
+                                    name,
+                                    arguments,
+                                    namespace=namespace))
     return output
 
 
@@ -531,13 +564,22 @@ class StreamTranslator(object):
             self._emit("response.output_item.done", output_index=msg["index"], item=item),
         ]
 
+    def _call_item(self, call: Dict[str, Any], status: str,
+                   arguments: Optional[str] = None) -> Dict[str, Any]:
+        # 上游给的是 chat 全名，Codex 的 FunctionCall item 要 namespace + name 两段
+        namespace, name = split_function_name(call["name"])
+        return function_item(call["item_id"], call["call_id"], name,
+                             call["arguments"] if arguments is None else arguments,
+                             status, namespace)
+
     def _open_call(self, call: Dict[str, Any]) -> List[str]:
         events = self._close_message()
         call["index"] = len(self.output)
         self.output.append(None)
+        # added 与 done 的 call_id 必须是同一个：上游偶尔不给 id，这里先落定
+        call["call_id"] = call["call_id"] or _new_id("call")
         events.append(self._emit("response.output_item.added", output_index=call["index"],
-                                 item=function_item(call["item_id"], call["call_id"], call["name"],
-                                                    "", "in_progress")))
+                                 item=self._call_item(call, "in_progress", arguments="")))
         if call["pending"]:
             events.extend(self._append_arguments(call, call["pending"]))
             call["pending"] = ""
@@ -587,10 +629,10 @@ class StreamTranslator(object):
                 continue
             if not call["call_id"]:
                 call["call_id"] = _new_id("call")
-            item = function_item(call["item_id"], call["call_id"], call["name"], call["arguments"])
+            item = self._call_item(call, "completed")
             self.output[call["index"]] = item
             events.append(self._emit("response.function_call_arguments.done", item_id=call["item_id"],
-                                     output_index=call["index"], name=call["name"],
+                                     output_index=call["index"], name=item["name"],
                                      arguments=call["arguments"]))
             events.append(self._emit("response.output_item.done", output_index=call["index"], item=item))
         self.call_order = []
