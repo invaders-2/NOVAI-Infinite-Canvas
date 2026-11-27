@@ -712,6 +712,13 @@ export function pinMissingModelIds(doc: CanvasDoc, pick: (kind: GenKind, current
     if (!isGenKind(n.kind)) return n;
     // 画布助手建好、等用户在待生成卡片里选模型的节点：不补默认模型
     if (n.data && typeof n.data === "object" && (n.data as { agentPending?: unknown }).agentPending) return n;
+    // 助手已经排好、等画布执行（agentRun / agentRunQueue）的节点：模型由 autorun 统一决定
+    // （用户画布默认 > 后端随标记给的默认 > 列表第一个）。在这里补会把后端给的默认模型冲掉，
+    // 直接落成列表第一个（ModelScope 社区免费档），批量并发时最先被限流。
+    if (n.data && typeof n.data === "object") {
+      const data = n.data as { agentRun?: unknown; agentRunQueue?: unknown };
+      if (data.agentRun || (Array.isArray(data.agentRunQueue) && data.agentRunQueue.length)) return n;
+    }
     const params = genOf(n).params as { model?: string };
     const current = String(params.model || "");
     const next = pick(n.kind, current);

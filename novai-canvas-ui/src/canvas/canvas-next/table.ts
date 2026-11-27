@@ -917,7 +917,7 @@ export type BatchSettings = {
   chain?: boolean;
 };
 export const DEFAULT_BATCH: BatchSettings = { concurrency: 3, startRow: 1, manual: false, selected: [], failure: "continue" };
-export type BatchJournal = { runId: string; rows: Array<{ row: number; status: "pending" | "running" | "completed" | "failed"; nodeId?: string; error?: string; /** 开跑前算出的这一行提醒（截断 / 降级等），批量面板可复查 */ warn?: string }> };
+export type BatchJournal = { runId: string; rows: Array<{ row: number; status: "pending" | "running" | "completed" | "failed"; nodeId?: string; error?: string; /** 开跑前算出的这一行提醒（截断 / 降级等），批量面板可复查 */ warn?: string; /** 这一行提交给后端的任务 id（限流重试时只留最后一次），助手 / 排查都靠它定位 */ taskId?: string; /** 这一行因为上游限流重试过几次（0 / 缺省 = 没重试） */ retry?: number }> };
 export function batchOf(node: CanvasNode): { settings: BatchSettings; journal: BatchJournal | null } {
   const raw = node.data && typeof node.data === "object" ? (node.data as { batch?: any }).batch : undefined;
   const s = { ...DEFAULT_BATCH, ...(raw?.settings || {}) } as BatchSettings;

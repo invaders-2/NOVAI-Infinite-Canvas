@@ -6,20 +6,20 @@
  *   · 上游也在排队的节点等上游跑完再跑（先出图、再拿图做视频这类串联）
  *   · 每个节点跑完写 data.agentDone = { at, ok, url?, dur?, err?, node_id? }：助手那一轮在等它，读到就知道结果接着做
  */
-import { genOf, inputsOf, isGenKind, outOf, type GenKind } from "../model";
+import { genOf, inputsOf, isGenKind, outOf, type GenKind, type ModelSpec } from "../model";
 import { regenAsNew, runNode, runTableBatch } from "../engine";
 import { excludeSelfRefsFlag } from "./selfRefs";
 import { runQueueSequentially, type QueueItem } from "./runQueue";
 import { pendingCountQueueNodeIds, takeCountQueue } from "./countQueue";
 import { hasBatchData, smartBatchMediaKind } from "./runTarget";
 import { defaultParams } from "../model";
-import { normalizeModelParams } from "./modelResolve";
+import { normalizeModelParams, resolveModelForParams } from "./modelResolve";
 import { batchOf } from "../table";
 import type { CanvasStore } from "../store";
 import { exportTimelineNode } from "../timelineAuto";
 
 const running = new WeakMap<CanvasStore, Set<string>>();
-type Flag = { at?: number; export?: boolean; params?: Record<string, unknown>; /** 这次生成不拿节点自己的产物当参考图 */ excludeSelfRefs?: boolean; /** 「在这张基础上改」：后端指定要带上的参考图地址 */ referenceImages?: unknown; /** 节点已有结果：右侧新建节点再跑，不在原节点追加版本（审查自动重跑不带它） */ regenAsNew?: boolean };
+type Flag = { at?: number; export?: boolean; params?: Record<string, unknown>; /** 这次生成不拿节点自己的产物当参考图 */ excludeSelfRefs?: boolean; /** 「在这张基础上改」：后端指定要带上的参考图地址 */ referenceImages?: unknown; /** 节点已有结果：右侧新建节点再跑，不在原节点追加版本（审查自动重跑不带它） */ regenAsNew?: boolean; /** 后端解析好的批量默认模型（平台id::模型名）：节点没写死模型时用它，别回落到模型列表第一个 */ model?: string; /** 这个默认模型的来源（settings / primary / keyed），只是说明，画布不据此做判断 */ modelSource?: string };
 const flagOf = (n: { data?: unknown }) => (n.data && typeof n.data === "object" ? (n.data as { agentRun?: Flag }).agentRun : undefined);
 /**
  * 画布助手「在这张基础上改」的参考图（后端契约，名字固定）：
@@ -32,6 +32,10 @@ function referenceImagesOf(data: unknown): string[] {
   const list = row.agentRun && Array.isArray(row.agentRun.referenceImages) ? row.agentRun.referenceImages : row.agentPendingReferenceImages;
   return Array.isArray(list) ? list.map((u) => String(u || "").trim()).filter(Boolean) : [];
 }
+/** 批量 journal 的一行（batchOf().journal.rows 的结构；这里只取助手要看的字段） */
+type JournalRow = { row: number; status: string; nodeId?: string; error?: string; taskId?: string; warn?: string };
+/** 交给后端 agentDone.rows：每行的状态 / task_id / 失败原因，助手据此说明「第几行、哪个任务、为什么」 */
+const rowDetail = (rows: JournalRow[]) => rows.map((r) => ({ row: r.row, status: r.status, error: r.error || "", taskId: r.taskId || "", nodeId: r.nodeId || "", warn: r.warn || "" }));
 /** 同节点多组：待生成卡片批准时写进 data.agentRunQueue 的按序任务（按 countGroup 标记建的队列） */
 const queueOf = (n: { data?: unknown }): QueueItem[] => (n.data && typeof n.data === "object" && Array.isArray((n.data as { agentRunQueue?: unknown }).agentRunQueue) ? (n.data as { agentRunQueue: QueueItem[] }).agentRunQueue : []);
 const queuedOf = (store: CanvasStore) => {
@@ -41,6 +45,31 @@ const queuedOf = (store: CanvasStore) => {
   // 按能力识别：gen / timeline / smart-batch，或带 data.batch 的旧类型节点
   return store.state.doc.nodes.filter((n) => (isGenKind(n.kind) || n.kind === "timeline" || n.kind === "smart-batch" || hasBatchData(n.data)) && (!!flagOf(n) || queueOf(n).length > 0 || memory.has(n.id)));
 };
+
+/**
+ * 助手交来的生成节点没有可用模型时补一个具体 id（单节点 / 批量共用，取值顺序固定）：
+ *   1. 用户在这张画布上显式选过的默认模型（localStorage 里记住的那一个）
+ *   2. 后端随 agentRun 标记给的默认模型（设置里配置的 / 平台主用 / 有 key 的第一个）
+ *   3. 模型列表第一个（最后兜底，可能是 ModelScope 社区免费档）
+ * 第 3 档以前是唯一的取值，批量 11 行并发打免费模型最容易整批被限流。
+ */
+function agentModelFor(store: CanvasStore, kind: GenKind, flagModel: string): { spec?: ModelSpec; source: string } {
+  const explicitId = store.defaultModelId(kind);
+  if (explicitId) return { spec: store.defaultModel(kind), source: "canvas-default" };
+  const flagged = flagModel ? resolveModelForParams(store.modelsOf(kind), kind, { model: flagModel }) : undefined;
+  if (flagged) return { spec: flagged, source: "agent-flag" };
+  return { spec: store.defaultModel(kind), source: "list-first" };
+}
+
+function ensureAgentModel(store: CanvasStore, id: string, flag: Flag | undefined): void {
+  const node = store.node(id);
+  if (!node || !isGenKind(node.kind) || store.modelOf(node)) return;
+  const flagModel = typeof flag?.model === "string" ? String(flag.model).trim() : "";
+  const pick = agentModelFor(store, node.kind, flagModel);
+  autorunLog({ stage: "model-fill", nodeId: id, kind: node.kind, explicit: store.defaultModelId(node.kind),
+               flagged: flagModel, picked: pick.spec?.id || "", source: pick.source });
+  if (pick.spec) store.patchGen(id, (g) => ({ params: { ...g.params, model: pick.spec!.id } as typeof g.params }));
+}
 
 function markDone(store: CanvasStore, id: string, done: Record<string, unknown>) {
   if (!store.node(id)) return;
@@ -97,6 +126,8 @@ export function runAgentQueued(store: CanvasStore): number {
   const references = new Map<string, string[]>();
   /** 助手重跑已有结果的节点：改成右侧新建节点再跑（后端契约 agentRun.regenAsNew），清标记前先读下来 */
   const regenNew = new Set<string>();
+  /** 整个标记留一份：清掉 agentRun 之后还要用它的 model（批量默认模型）/ modelSource */
+  const flags = new Map<string, Flag>();
   // 先清标记（不进撤销历史），避免保存 / 刷新后被重复执行；
   // agentPendingExcludeSelfRefs 也在这里一起清掉，避免残留影响之后的手动重跑
   for (const n of queued) {
@@ -104,6 +135,7 @@ export function runAgentQueued(store: CanvasStore): number {
     const flag = flagOf(n);
     excludeSelf.set(n.id, flag?.excludeSelfRefs === true || excludeSelfRefsFlag(n.data));
     references.set(n.id, referenceImagesOf(n.data));
+    flags.set(n.id, flag || {});
     if (flag?.regenAsNew === true) regenNew.add(n.id);
     // 内存队列优先（approve 时放的，刷新不会丢）；没有就回落到节点 data.agentRunQueue
     const memory = takeCountQueue(store.state.canvasId, n.id);
@@ -152,6 +184,8 @@ export function runAgentQueued(store: CanvasStore): number {
             markDone(store, id, { ok: r.ok, url: r.url, node_id: r.nodeId, dur: r.dur, err: r.err });
             return r.ok;
           }
+          // 生成节点没有可用模型：统一按「用户画布默认 > 后端给的默认 > 列表第一个」补一个（批量 / 单节点都走这里）
+          ensureAgentModel(store, id, flags.get(id));
           // 同节点多组（countGroup 队列）：按顺序一组一组跑，每组套用自己的参数；不按节点去重吞掉
           const group = (queues.get(id) || []).slice().sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
           if (group.length && n0 && isGenKind(n0.kind)) {
@@ -180,10 +214,10 @@ export function runAgentQueued(store: CanvasStore): number {
           const hasTable = inputsOf(store.state.doc, id).some((x) => x.node.kind === "table");
           autorunLog({ stage: "branch", nodeId: id, branch: hasTable ? "batch" : String(n0?.kind) === "timeline" ? "timeline" : group.length ? "countGroup" : "single" });
           if (hasTable) {
-            // 按能力补默认模型：节点 params.model 可能不在前端模型清单（或只有短 id），不补会让每行「无法组装请求」
+            // 模型已经在上面 ensureAgentModel 里补好（取值顺序见那里的注释），这里只兜一次「还是没模型」的异常情况
             if (n0 && isGenKind(n0.kind) && !store.modelOf(store.node(id)!)) {
-              const fallback = store.defaultModel(n0.kind);
-              if (fallback) store.patchGen(id, (g) => ({ params: { ...g.params, model: fallback.id } as typeof g.params }));
+              markDone(store, id, { ok: false, err: "批量节点没有可用的图片模型，先在设置里添加模型再跑" });
+              return false;
             }
             // 表格批量：逐行生成用的是表格行素材，不涉及「这一行自己的产物」，保持原有调用（标记只影响单节点生成）
             await runTableBatch(store, id);
@@ -191,27 +225,29 @@ export function runAgentQueued(store: CanvasStore): number {
             const rows = journal?.rows || [];
             const failed = rows.filter((r) => r.status === "failed");
             const completed = rows.filter((r) => r.status === "completed").sort((a, b) => a.row - b.row);
+            const curNode = store.node(id);
+            const modelId = curNode ? String((genOf(curNode).params as { model?: unknown })?.model || "") : "";
             if (failed.length) {
-              const detail = failed.slice(0, 3).map((r) => `第 ${r.row} 行${r.error ? `（${r.error}）` : ""}`).join("；");
-              markDone(store, id, { ok: false, err: `批量生成有 ${failed.length} 行失败：${detail}`, failed_rows: failed.map((r) => r.row) });
+              const detail = failed.slice(0, 3).map((r) => `第 ${r.row} 行${r.error ? `（${r.error}）` : ""}${r.taskId ? ` task_id=${r.taskId}` : ""}`).join("；");
+              markDone(store, id, { ok: false, err: `批量生成有 ${failed.length} 行失败：${detail}`, failed_rows: failed.map((r) => r.row), model: modelId, rows: rowDetail(rows) });
               return false;
             }
             if (!rows.length || !completed.length) {
-              markDone(store, id, { ok: false, err: "表格没有可执行的行（空表，或起始行之后没有内容）" });
+              markDone(store, id, { ok: false, err: "表格没有可执行的行（空表，或起始行之后没有内容）", model: modelId, rows: rowDetail(rows) });
               return false;
             }
             if (completed.length < rows.length) {
-              markDone(store, id, { ok: false, err: `批量没有跑完：${completed.length}/${rows.length} 行完成`, pending_rows: rows.filter((r) => r.status !== "completed").map((r) => r.row) });
+              markDone(store, id, { ok: false, err: `批量没有跑完：${completed.length}/${rows.length} 行完成`, pending_rows: rows.filter((r) => r.status !== "completed").map((r) => r.row), model: modelId, rows: rowDetail(rows) });
               return false;
             }
             const first = completed[0];
             const result = first.nodeId ? store.node(first.nodeId) : undefined;
             const out = result ? outOf(result) : null;
             if (!out?.url) {
-              markDone(store, id, { ok: false, err: "批量全部完成，但第一行结果没有拿到地址", node_id: first.nodeId });
+              markDone(store, id, { ok: false, err: "批量全部完成，但第一行结果没有拿到地址", node_id: first.nodeId, model: modelId, rows: rowDetail(rows) });
               return false;
             }
-            markDone(store, id, { ok: true, node_id: first.nodeId, url: out.url, dur: out.dur });
+            markDone(store, id, { ok: true, node_id: first.nodeId, url: out.url, dur: out.dur, model: modelId, rows: rowDetail(rows) });
             return true;
           }
           // 助手重跑一个已经有结果的节点：不在原节点追加版本（会把这一版当参考越改越偏），

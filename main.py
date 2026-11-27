@@ -12452,6 +12452,29 @@ def convert_output_to_jpg(url, quality=88):
         print(f"转换 JPG 失败: {e}")
         return url
 
+def missing_local_reference_detail(image_refs):
+    """本地参考图（/assets/… /output/…）在服务端解析不到真实文件时，给出能排查的错误文案。
+
+    批量行把素材地址原样带过来，文件不在 <数据根>/assets 下（放错目录 / 换过数据根 / 旧画布引用）
+    时以前会**把相对路径直接发给上游**：ModelScope 等链路最后只回一句看不懂的上游错误，用户
+    不知道是「本机找不到这张图」。这里统一在出网前拦下，并把解析到的素材根目录写出来。
+    """
+    broken = []
+    for index, ref in enumerate(image_refs or []):
+        url = str((ref or {}).get("url") or "").strip()
+        if not url.startswith(("/assets/", "/output/")):
+            continue
+        if output_file_from_url(url):
+            continue
+        broken.append((index + 1, url))
+    if not broken:
+        return ""
+    index, url = broken[0]
+    return (f"第 {index} 张参考图（来源 {apimart_image_url_preview(url, 120)}）在本机素材目录里找不到。"
+            f"素材根目录：{ASSETS_DIR}（/assets/… 映射到 <数据根>/assets/…）；"
+            "请确认这张图在这个目录下，或重新上传后再试。")
+
+
 def reference_to_data_url(ref, max_size=None):
     """把本地输出文件转为 data URL（base64）。max_size 限制最长边像素，避免 payload 过大。"""
     path = output_file_from_url(ref.get("url", ""))
@@ -19151,6 +19174,10 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
     if reference_images:
         # 私网素材（对方电脑 / 旧克隆漏网的局域网地址）先落本机，绝不把 http://192.168.x.x 发给上游
         reference_images = await _localize_private_reference_urls(reference_images)
+        # 本机路径的参考图必须真的找得到：解析不了就别出网（否则上游只会回一句看不懂的错误）
+        missing_detail = missing_local_reference_detail(reference_images)
+        if missing_detail:
+            raise HTTPException(status_code=400, detail=missing_detail)
     if str(model or "").strip().lower().startswith("pixverse-image"):
         # 拍我AI 的图片模版生成要 template_id + 参考图 id（专属接口 /openapi/v2/image/template/generate），
         # 画布没有模版选择项，列在模型里也跑不了，直接说清楚而不是发出去撞运气。
@@ -41338,6 +41365,85 @@ def _agent_beat_model_id(provider, model, field="image_models"):
     return f"{provider}::{model}" if provider else model
 
 
+_AGENT_BEAT_DEFAULT_MODEL_SETTINGS = {
+    "image_models": ("agent_image_model", "default_image_model"),
+    "video_models": ("agent_video_model", "default_video_model"),
+}
+
+
+def _agent_configured_default_media_model(field):
+    """设置里显式配置的默认生图 / 生视频模型（形如 平台id::模型名）；没配返回空串。"""
+    try:
+        cfg = load_settings()
+    except Exception:
+        return ""
+    if not isinstance(cfg, dict):
+        return ""
+    for key in _AGENT_BEAT_DEFAULT_MODEL_SETTINGS.get(field, ()):
+        value = str(cfg.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _agent_provider_ready(provider):
+    """这个平台现在能不能直接生图：有 key（或本机 CLI 协议）才算，没 key 的平台不参与默认值。"""
+    try:
+        return bool(public_provider(provider).get("has_key"))
+    except Exception:
+        return False
+
+
+def _agent_beat_default_media_model(field="image_models"):
+    """助手没指定模型时，批量节点用哪个模型：返回 (模型id, 来源)。
+
+    顺序 = 设置里显式配置的默认 → 用户标成主用（primary）的平台声明第一个 →
+    其它已启用、有 key 的平台声明第一个。**不按平台顺序取第一个**：那会落到
+    ModelScope 的社区免费模型（平台清单第一项），并发批量时最先被上游限流（429）。
+    """
+    configured = _agent_configured_default_media_model(field)
+    if configured:
+        return configured, "settings"
+    try:
+        providers = [p for p in load_api_providers()
+                     if isinstance(p, dict) and p.get("enabled") is not False]
+    except Exception:
+        return "", ""
+
+    def declared(provider):
+        return [str(m or "").strip() for m in (provider.get(field) or []) if str(m or "").strip()]
+
+    for provider in providers:
+        pid = str(provider.get("id") or "").strip()
+        if pid and provider.get("primary") and declared(provider):
+            return f"{pid}::{declared(provider)[0]}", "primary"
+    for provider in providers:
+        pid = str(provider.get("id") or "").strip()
+        if not pid or not declared(provider) or not _agent_provider_ready(provider):
+            continue
+        return f"{pid}::{declared(provider)[0]}", "keyed"
+    return "", ""
+
+
+def _agent_beat_batch_default_model(media):
+    return _agent_beat_default_media_model("video_models" if media == "video" else "image_models")
+
+
+def _agent_beat_batch_run_flag(media, params):
+    """批量节点的 agentRun 标记：参数里没写死模型时，把助手侧的默认模型随标记带给画布。
+
+    画布侧优先用用户在这张画布上显式选过的默认模型，其次用这里给的（平台主用 / 有 key 的第一个），
+    最后才回落到模型列表第一个 —— 不再让「列表第一个 = 免费社区模型」当默认值。
+    """
+    flag = {"at": now_ms()}
+    if not str((params or {}).get("model") or "").strip():
+        model_id, source = _agent_beat_batch_default_model(media)
+        if model_id:
+            flag["model"] = model_id
+            flag["modelSource"] = source
+    return flag
+
+
 def _agent_beat_ratio(ratio, size=""):
     text = _agent_classic_ratio(ratio)
     if text in _AGENT_BEAT_RATIOS:
@@ -42293,6 +42399,24 @@ def _agent_beat_batch_journal_rows(node):
     return [row for row in (journal.get("rows") or []) if isinstance(row, dict)]
 
 
+def _agent_beat_done_row_lines(done):
+    """批量 agentDone.rows → 每行一句（行号 + 状态 + task_id + 失败原因），缺字段就不写。"""
+    rows = done.get("rows") if isinstance(done, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return ""
+    lines = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        bits = [f"第 {row.get('row')} 行", str(row.get("status") or "")]
+        if row.get("taskId") or row.get("task_id"):
+            bits.append("task_id=" + str(row.get("taskId") or row.get("task_id")))
+        if row.get("error"):
+            bits.append("原因：" + str(row.get("error"))[:180])
+        lines.append("；".join(b for b in bits if b))
+    return "\n".join(lines)
+
+
 def _agent_beat_new_table_node(title, columns, rows, x=0, y=0):
     """按 canvas-next 的 table 节点口径造一张多维表格（数据在 data.table，入边顺序在 data.gen.order）。"""
     table_title = str(title or "多维表格")[:60]
@@ -42462,11 +42586,14 @@ def _agent_beat_create_table_batch_run(args):
         elif deferred_run:
             node["data"]["agentPending"] = True
         elif requested_run:
-            node["data"]["agentRun"] = {"at": now_ms()}
+            node["data"]["agentRun"] = _agent_beat_batch_run_flag(args["media"], params)
         table_data = ((table.get("data") or {}).get("table") or {}) if isinstance(table.get("data"), dict) else {}
+        flag = node["data"].get("agentRun") if isinstance(node["data"].get("agentRun"), dict) else {}
         state.update({"node": node, "run": requested_run and not deferred and not blocked, "blocked": blocked,
                       "review": review, "rows": len(table_data.get("rows") or []),
-                      "linked_materials": linked})
+                      "linked_materials": linked,
+                      "model": str(params.get("model") or flag.get("model") or ""),
+                      "model_source": str(flag.get("modelSource") or ("explicit" if params.get("model") else ""))})
         return None
 
     canvas, _ = _agent_mutate_canvas(args["canvas_id"], _mutate)
@@ -42504,10 +42631,14 @@ def _agent_beat_create_table_batch_run(args):
     modes = dict(args.get("input_modes") or {})
     if modes:
         message += "；通道模式：" + _agent_beat_modes_text(modes)
+    model = str(state.get("model") or "")
+    if model and run:
+        message += f"；模型 {model}"
     result = {"node": _agent_beat_node_summary(node, canvas), "node_id": node["id"],
               "table_id": args["table_id"], "table_node_id": args["table_id"],
               "rows": rows, "kind": args["media"], "status": status,
               "generation_units": rows if run else 0, "title": title, "message": message,
+              "model": model, "model_source": str(state.get("model_source") or ""),
               "input_modes": modes, "linked_materials": list(state.get("linked_materials") or []),
               "blocked_by_review": blocked}
     return _agent_beat_with_review(result, review)
@@ -42567,10 +42698,13 @@ def _agent_beat_batch_generate_run(args):
         elif deferred_run:
             batch["data"]["agentPending"] = True
         elif requested_run:
-            batch["data"]["agentRun"] = {"at": now_ms()}
+            batch["data"]["agentRun"] = _agent_beat_batch_run_flag(args["media"], params)
+        flag = batch["data"].get("agentRun") if isinstance(batch["data"].get("agentRun"), dict) else {}
         state.update({"table": table, "batch": batch,
                       "run": requested_run and not deferred and not blocked,
-                      "blocked": blocked, "review": review})
+                      "blocked": blocked, "review": review,
+                      "model": str(params.get("model") or flag.get("model") or ""),
+                      "model_source": str(flag.get("modelSource") or ("explicit" if params.get("model") else ""))})
         return None
 
     canvas, _ = _agent_mutate_canvas(args["canvas_id"], _mutate)
@@ -42594,10 +42728,14 @@ def _agent_beat_batch_generate_run(args):
     modes = dict(args.get("input_modes") or {})
     if modes:
         message += "；通道模式：" + _agent_beat_modes_text(modes)
+    model = str(state.get("model") or "")
+    if model and run:
+        message += f"；模型 {model}"
     result = {"node_id": batch["id"], "table_node_id": table["id"], "batch_node_id": batch["id"],
               "rows": rows, "kind": args["media"], "generation_units": rows if run else 0,
               "status": "needs_fix" if blocked else ("queued_on_canvas" if run else "ready_to_generate"),
               "blocked_by_review": blocked, "title": title,
+              "model": model, "model_source": str(state.get("model_source") or ""),
               "input_modes": modes, "message": message}
     return _agent_beat_with_review(result, review)
 
@@ -42669,7 +42807,10 @@ def _agent_beat_run_batch_run(args):
             state["deferred"] = True
         else:
             data.pop("agentPending", None)
-            data["agentRun"] = {"at": now_ms()}
+            media = "video" if str(node.get("kind") or "") == "video" else "image"
+            data["agentRun"] = _agent_beat_batch_run_flag(media, _agent_beat_gen(node).get("params") or {})
+            state["model"] = str((data["agentRun"] or {}).get("model") or "")
+            state["model_source"] = str((data["agentRun"] or {}).get("modelSource") or "")
         state["node"] = node
         return None
 
@@ -42688,10 +42829,13 @@ def _agent_beat_run_batch_run(args):
             {"node_id": node["id"], "title": title, "rows": rows, "status": "ready_to_generate",
              "generation_units": 0,
              "message": f"「{title}」已准备好跑 {rows} 行，等用户在待生成卡片里确认模型后执行"}, review)
+    model = str(state.get("model") or "")
     return _agent_beat_with_review(
         {"node_id": node["id"], "title": title, "rows": rows, "status": "queued_on_canvas",
-         "generation_units": rows,
-         "message": f"已让画布开始跑「{title}」的 {rows} 行，结果会逐行出现在节点右侧"}, review)
+         "generation_units": rows, "model": model,
+         "model_source": str(state.get("model_source") or ""),
+         "message": f"已让画布开始跑「{title}」的 {rows} 行，结果会逐行出现在节点右侧"
+                    + (f"；模型 {model}" if model else "")}, review)
 
 
 def _agent_beat_mark_run(canvas_id, node_id, settings=None, settings_kind="image", exclude_self_refs=False,
@@ -60198,6 +60342,7 @@ class _CanvasRunContext(_AgentRunContext):
                 if run is None:
                     picked.add(nid)
                 if done and (run is None):
+                    row_lines = _agent_beat_done_row_lines(done)
                     if done.get("ok"):
                         bits = [f"{name} 生成成功"]
                         if done.get("url"):
@@ -60206,11 +60351,14 @@ class _CanvasRunContext(_AgentRunContext):
                             bits.append(f"成片节点 {done['node_id']}")
                         if done.get("dur"):
                             bits.append(f"时长 {done['dur']} 秒")
-                        outcomes[nid] = {"ok": True, "text": "，".join(bits), "node_id": nid, "kind": kind,
+                        outcomes[nid] = {"ok": True, "text": "，".join(bits) + (("\n" + row_lines) if row_lines else ""),
+                                         "node_id": nid, "kind": kind, "rows": done.get("rows") or [],
                                          "name": name, "url": str(done.get("url") or _agent_beat_url(node) or ""),
                                          "prompt": _agent_beat_prompt(node, by_id)[:1200]}
                     else:
-                        outcomes[nid] = {"ok": False, "text": f"{name} 生成失败：{str(done.get('err') or '未知原因')[:300]}"}
+                        outcomes[nid] = {"ok": False, "rows": done.get("rows") or [],
+                                         "text": f"{name} 生成失败：{str(done.get('err') or '未知原因')[:300]}"
+                                                 + (("\n" + row_lines) if row_lines else "")}
                     pending.pop(nid)
                 elif run is not None and elapsed > 90 and nid not in picked:
                     outcomes[nid] = {"ok": False, "text": f"{name} 还在等画布接手（画布页面可能没打开）：打开画布后会自动开始生成"}

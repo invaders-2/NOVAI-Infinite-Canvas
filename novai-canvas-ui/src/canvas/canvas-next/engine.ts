@@ -386,7 +386,8 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
 }
 
 /** 执行一次请求并写回（单节点 / 批量行共用） */
-async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, label?: string): Promise<boolean> {
+async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, label?: string,
+  opts: { onStart?: (taskId: string) => void } = {}): Promise<boolean> {
   const id = node.id; const abort = new AbortController(); const t0 = performance.now();
   // 表格批量行由 journal 续跑，不把 taskId 记到行节点上（否则回来接结果和 journal 会各写一遍）
   const batchRow = !!(node.data as { batchOf?: unknown } | undefined)?.batchOf;
@@ -406,6 +407,8 @@ async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, la
         store.patchRun(id, { runId: e.runId });
         // 任务 id 落进文档：离开画布 / 切到别的画布后回来靠它接上（完成 / 失败后清掉）
         if (e.runId && !batchRow) store.patchGen(id, { taskId: e.runId });
+        // 表格批量行不把 taskId 记在节点上，但要交给批量 journal（每行出问题能定位到具体任务）
+        if (e.runId && batchRow) opts.onStart?.(e.runId);
       } else if (e.type === "text") store.patchRun(id, { stream: e.text });
     }, abort.signal);
     // 生成期间节点被删除 / 撤销掉：结果无处可写，按「已停止」记录，不当成报错
@@ -965,9 +968,25 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   store.setRun(id, { status: "running", progress: .02, abort, startedAt: Date.now(), batch: { done: 0, total: pending.length } });
   const setRow = (row: number, patch: Partial<BatchJournal["rows"][number]>) => { jr.rows = jr.rows.map((x) => (x.row === row ? { ...x, ...patch } : x)); store.updateNode(id, (n) => withBatch(n, { journal: { ...jr } })); };
   let cursor = 0;
+  /**
+   * 上游限流（429）的处理：这一行退避重试最多 2 次，并把后面每一行的开跑时间往后推（批量自动限并发）。
+   * 以前一行撞 429 直接就判失败，11 行并发 3 打免费模型时最容易「8 行图 + 3 行限流」整批废掉。
+   */
+  const RATE_LIMIT_RETRIES = 2;
+  const RATE_LIMIT_PACE_MS = 6000;
+  const rateLimited = (node: CanvasNode | undefined) => {
+    const gg = node ? genOf(node) : null;
+    return String(gg?.errCode || "") === "RATE_LIMITED" || /429|限流|rate.?limit/i.test(String(gg?.err || ""));
+  };
+  let nextStartAt = 0;
+  const pace = async () => {
+    const left = nextStartAt - Date.now();
+    if (left > 0) await new Promise((r) => setTimeout(r, left));
+  };
   const worker = async () => {
     while (cursor < pending.length && !stop && !abort.signal.aborted) {
       const jrow = pending[cursor++]; let row = todo.find((t) => t.row === jrow.row) as BatchRow; const target = store.node(jrow.nodeId)!;
+      await pace();
       setRow(jrow.row, { status: "running" });
       // 镜头串联：这一行没有首帧时，接上一行（已完成）视频的最后一帧
       if (chain && !rowHasFirst(row)) { const tail = await chainFrame(store, jr, todo, row.row); if (tail) row = { ...row, media: [...row.media, tail] }; }
@@ -981,7 +1000,18 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
       const rowReq = { ...req, nodeId: target.id };
       store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), frozen: rowReq } }));
       const onParentAbort = () => store.stopRun(target.id); abort.signal.addEventListener("abort", onParentAbort);
-      const ok = await execute(store, store.node(target.id)!, rowReq, `${g.title} · ${row.label || "行" + jrow.row}`);
+      const runOne = () => execute(store, store.node(target.id)!, rowReq, `${g.title} · ${row.label || "行" + jrow.row}`,
+        { onStart: (taskId) => setRow(jrow.row, { taskId }) });
+      let ok = await runOne(); let attempts = 0;
+      const waitMs = () => RATE_LIMIT_PACE_MS * Math.max(1, attempts);
+      while (!ok && attempts < RATE_LIMIT_RETRIES && !abort.signal.aborted && rateLimited(store.node(target.id))) {
+        attempts += 1;
+        setRow(jrow.row, { status: "running", retry: attempts, error: undefined });
+        nextStartAt = Math.max(nextStartAt, Date.now() + waitMs());
+        store.toast(`第 ${jrow.row} 行被上游限流，${Math.round(waitMs() / 1000)} 秒后重试（${attempts}/${RATE_LIMIT_RETRIES}），后面的行也放慢`, 3600);
+        await new Promise((r) => setTimeout(r, waitMs()));
+        ok = await runOne();
+      }
       abort.signal.removeEventListener("abort", onParentAbort);
       done++; store.patchRun(id, { progress: done / pending.length, batch: { done, total: pending.length } });
       if (ok) { setRow(jrow.row, { status: "completed" }); if (fill) fillBack(store, fill, jrow.row, target.id); }
