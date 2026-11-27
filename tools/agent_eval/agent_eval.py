@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -155,23 +156,44 @@ ASSET_MAKERS = {"product": _img_product, "grid3": _img_grid3, "scene": _img_scen
                 "video": None}
 
 
+def _write_placeholder_video(path):
+    """写一段真正可解码的 2 秒 MP4（优先 ffmpeg；cv2 只在没有 ffmpeg 时兜底）。
+    以前直接用 cv2 的 mp4v，缺 codec 时会落成 0 字节，legacy 读视频会报 moov atom not found，
+    把「模型选错工具」误判成「视频素材坏了」。"""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        try:
+            subprocess.run([ffmpeg, "-y", "-loglevel", "error",
+                            "-f", "lavfi", "-i", "color=c=0x5a6e96:s=640x360:d=2:r=12",
+                            "-vf", "drawbox=x=60+18*t:y=200:w=120:h=80:color=black:t=fill",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if os.path.getsize(path) > 0:
+                return True
+        except Exception:
+            pass
+    try:
+        import cv2
+        import numpy as np
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 12, (640, 360))
+        for i in range(24):
+            frame = np.full((360, 640, 3), (90, 110, 150), dtype=np.uint8)
+            cv2.rectangle(frame, (60 + i * 18, 200), (180 + i * 18, 280), (30, 30, 30), -1)
+            writer.write(frame)
+        writer.release()
+        return os.path.getsize(path) > 0
+    except Exception:
+        Path(path).write_bytes(b"")
+        return False
+
+
 def make_asset(main, kind):
     """画一张占位图 / 写一段 2 秒占位视频，存进（临时数据目录的）output，返回 url。"""
     from PIL import Image, ImageDraw
     if kind == "video":
         name = f"eval_video_{uuid.uuid4().hex[:8]}.mp4"
         path = main.output_path_for(name, "output")
-        try:
-            import cv2
-            import numpy as np
-            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 12, (640, 360))
-            for i in range(24):
-                frame = np.full((360, 640, 3), (90, 110, 150), dtype=np.uint8)
-                cv2.rectangle(frame, (60 + i * 18, 200), (180 + i * 18, 280), (30, 30, 30), -1)
-                writer.write(frame)
-            writer.release()
-        except Exception:
-            Path(path).write_bytes(b"")
+        _write_placeholder_video(path)
         return main.output_url_for(name, "output")
     img = ASSET_MAKERS[kind](Image, ImageDraw)
     name = f"eval_{kind}_{uuid.uuid4().hex[:8]}.png"
@@ -187,18 +209,7 @@ def make_asset_file(data_dir, kind):
     output.mkdir(parents=True, exist_ok=True)
     if kind == "video":
         name = f"eval_video_{uuid.uuid4().hex[:8]}.mp4"
-        path = str(output / name)
-        try:
-            import cv2
-            import numpy as np
-            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 12, (640, 360))
-            for i in range(24):
-                frame = np.full((360, 640, 3), (90, 110, 150), dtype=np.uint8)
-                cv2.rectangle(frame, (60 + i * 18, 200), (180 + i * 18, 280), (30, 30, 30), -1)
-                writer.write(frame)
-            writer.release()
-        except Exception:
-            Path(path).write_bytes(b"")
+        _write_placeholder_video(output / name)
         return "/output/" + name
     img = ASSET_MAKERS[kind](Image, ImageDraw)
     name = f"eval_{kind}_{uuid.uuid4().hex[:8]}.png"
@@ -582,6 +593,7 @@ def estimate_credits_from_events(events):
 def summarize_run(run, main=None):
     events = run.get("events") or []
     steps = [e.get("data") or {} for e in events if e.get("event") == "step_start"]
+    step_results = [e.get("data") or {} for e in events if e.get("event") == "step_result"]
     done = next((e.get("data") or {} for e in reversed(events) if e.get("event") == "done"), {})
     run_start = next((e.get("data") or {} for e in events if e.get("event") == "run_start"), {})
     budget = done.get("budget_usage") if isinstance(done.get("budget_usage"), dict) else {}
@@ -612,7 +624,7 @@ def summarize_run(run, main=None):
                       or (e.get("data") or {}).get("requires_confirmation"))
                      for e in events)
     plan = bool(plan_event or any(_node_is_pending(n) for n in new_nodes)
-                or any(_step_mentions_ready(step) for step in steps))
+                or any(_step_mentions_ready(step) for step in step_results))
 
     changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
     generations = int(changes.get("generations") or 0) if isinstance(changes.get("generations"), int) else 0

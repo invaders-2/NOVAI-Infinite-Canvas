@@ -3,6 +3,8 @@
 import asyncio
 import importlib.util
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -188,6 +190,17 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(s["generations"], 1)
         self.assertEqual(s["total_ms"], 5200)
 
+    def test_codex_plan_queued_on_canvas_is_not_plan(self):
+        # queued_on_canvas 是直接排队生成（会花钱），不是「待生成卡片」；不能算 plan 通过。
+        events = [
+            {"event": "step_result", "data": {"tool": "mcp:novai/novai_canvas_action",
+                                              "result": {"status": "queued_on_canvas", "node_id": "n1"}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "建好待生成节点"}},
+        ]
+        run = {"events": events, "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
+               "seconds": 1.0, "error": "", "engine_hint": "codex"}
+        self.assertFalse(agent_eval.summarize_run(run)["plan"])
+
     def test_legacy_run_start_without_engine_uses_hint(self):
         run = {"events": [{"event": "done", "data": {"status": "ok", "rounds": 1, "message": "好了"}}],
                "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
@@ -275,6 +288,20 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertIn("平均工具调用 4.0", md)
         self.assertIn("平均积分 2.0", md)
         self.assertIn("引擎：codex", md)
+
+
+class AssetTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "需要 ffmpeg / ffprobe")
+    def test_placeholder_video_is_valid_mp4(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "v.mp4"
+            self.assertTrue(agent_eval._write_placeholder_video(path))
+            self.assertGreater(path.stat().st_size, 0)
+            probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "default=nw=1:nk=1", str(path)],
+                                   capture_output=True, text=True)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            self.assertGreater(float(probe.stdout.strip()), 0)
 
 
 class LiveHttpTests(unittest.TestCase):
