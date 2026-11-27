@@ -35,16 +35,19 @@ from server.super_assistant import token as local_token  # noqa: E402
 PROBE_TOOL = "__budget_probe__"
 
 
-def make_request(host="127.0.0.1"):
+def make_request(host="127.0.0.1", run_id=""):
+    headers = [(b"authorization", ("Bearer %s" % local_token.get_local_token()).encode())]
+    if run_id:
+        headers.append((b"x-novai-run-id", run_id.encode("utf-8")))
     scope = {"type": "http", "method": "POST", "path": "/api/agent/beat-tools/x",
-             "headers": [(b"authorization", ("Bearer %s" % local_token.get_local_token()).encode())],
+             "headers": headers,
              "client": (host, 51234), "query_string": b"",
              "server": ("127.0.0.1", 3948), "scheme": "http"}
     return Request(scope)
 
 
-def beat_call(tool_name, args):
-    return asyncio.run(agent_beat_tools_execute(tool_name, make_request(), {"args": args}))
+def beat_call(tool_name, args, run_id="run-budget-test"):
+    return asyncio.run(agent_beat_tools_execute(tool_name, make_request(run_id=run_id), {"args": args}))
 
 
 def new_canvas():
@@ -95,16 +98,31 @@ class EstimateTests(unittest.TestCase):
         self.assertEqual(blocked["remaining"], 0)
         self.assertTrue(budget.decide(0, 0, 20)["allowed"])
 
-    def test_resolve_run_id(self):
-        os.environ.pop(budget.ENV_RUN_ID, None)
-        self.assertEqual(budget.resolve_run_id({"run_id": "r1"}), "r1")
-        os.environ[budget.ENV_RUN_ID] = "env-run"
+    def test_normalize_run_id(self):
+        self.assertEqual(budget.normalize_run_id("  run-1  "), "run-1")
+        self.assertEqual(budget.normalize_run_id("a b/c"), "a-b-c")
+        self.assertEqual(budget.normalize_run_id(None), "")
+        self.assertEqual(budget.normalize_run_id(""), "")
+        self.assertEqual(len(budget.normalize_run_id("x" * 500)), budget.MAX_RUN_ID_CHARS)
+
+    def test_paid_tool_without_run_id_is_rejected(self):
+        decision = budget.charge_run("", "generate_image", {"count": 1})
+        self.assertFalse(decision["allowed"])
+        self.assertEqual(decision["code"], budget.CODE_RUN_REQUIRED)
+        self.assertEqual(budget.LEDGER.snapshot(), {}, "没有运行 id 不能记账")
+
+    def test_server_does_not_read_env_run_id(self):
+        os.environ[budget.ENV_RUN_ID] = "env-run-should-be-ignored"
         try:
-            self.assertEqual(budget.resolve_run_id({}), "env-run")
-            self.assertEqual(budget.resolve_run_id({"run_id": "r2"}), "r2")
+            decision = budget.charge_run("", "generate_image", {"count": 1})
+            self.assertFalse(decision["allowed"], "服务端只认请求头，不读 env")
+            self.assertEqual(decision["code"], budget.CODE_RUN_REQUIRED)
         finally:
             os.environ.pop(budget.ENV_RUN_ID, None)
-        self.assertEqual(budget.resolve_run_id({}), budget.LOCAL_RUN_ID)
+
+    def test_free_tool_without_run_id_is_allowed(self):
+        decision = budget.charge_run("", "get_canvas", {})
+        self.assertTrue(decision["allowed"])
 
 
 class LedgerTests(unittest.TestCase):
@@ -198,26 +216,62 @@ class RouteGateTests(unittest.TestCase):
         budget.LEDGER.reset()
 
     def test_route_blocks_after_limit(self):
-        for _ in range(4):
-            res = beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 5})
+        for index in range(5):
+            res = beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 4}, run_id="run-a")
             self.assertTrue(res["ok"], res)
-        stats = budget.describe_ledger()
-        self.assertEqual(stats["spent"][budget.LOCAL_RUN_ID], budget.DEFAULT_LIMIT_CREDITS)
+            self.assertEqual(res["run_id"], "run-a")
+        self.assertEqual(budget.LEDGER.spent("run-a"), budget.DEFAULT_LIMIT_CREDITS)
         with self.assertRaises(HTTPException) as ctx:
-            beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 5})
+            beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 4}, run_id="run-a")
         self.assertEqual(ctx.exception.status_code, 429)
         self.assertEqual(ctx.exception.detail["code"], "budget_exceeded")
         self.assertEqual(ctx.exception.detail["budget"]["limit"], budget.DEFAULT_LIMIT_CREDITS)
         self.assertIn("额度", ctx.exception.detail["message"])
 
-    def test_route_isolates_run_id(self):
-        self.assertTrue(beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 20})["ok"])
+    def test_args_run_id_cannot_reset_budget(self):
+        for _ in range(5):
+            self.assertTrue(beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 4},
+                                      run_id="run-a")["ok"])
         with self.assertRaises(HTTPException) as ctx:
-            beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 1})
+            # 同一次运行（同一个头）里塞一个假的 run_id，服务端必须照样拦
+            beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 4, "run_id": "run-spoofed"},
+                      run_id="run-a")
         self.assertEqual(ctx.exception.status_code, 429)
-        other = beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 1, "run_id": "another-run"})
+        self.assertEqual(ctx.exception.detail["code"], "budget_exceeded")
+        self.assertEqual(budget.LEDGER.spent("run-a"), budget.DEFAULT_LIMIT_CREDITS)
+        self.assertEqual(budget.LEDGER.spent("run-spoofed"), 0, "参数里的 run_id 不能建桶")
+
+    def test_two_header_runs_count_separately(self):
+        self.assertTrue(beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 20},
+                                  run_id="run-a")["ok"])
+        with self.assertRaises(HTTPException) as ctx:
+            beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 1}, run_id="run-a")
+        self.assertEqual(ctx.exception.status_code, 429)
+        other = beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 1}, run_id="run-b")
         self.assertTrue(other["ok"], other)
-        self.assertEqual(other["run_id"], "another-run")
+        self.assertEqual(other["run_id"], "run-b")
+        self.assertEqual(budget.LEDGER.spent("run-a"), budget.DEFAULT_LIMIT_CREDITS)
+        self.assertEqual(budget.LEDGER.spent("run-b"), budget.IMAGE_CREDITS)
+
+    def test_paid_tool_without_header_is_forbidden(self):
+        with self.assertRaises(HTTPException) as ctx:
+            beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 1}, run_id="")
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(ctx.exception.detail["code"], "run_id_required")
+        self.assertIn("运行 id", ctx.exception.detail["message"])
+        self.assertEqual(budget.LEDGER.snapshot(), {})
+
+    def test_paid_tool_without_header_cannot_use_args_run_id(self):
+        with self.assertRaises(HTTPException) as ctx:
+            beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 1, "run_id": "only-in-args"},
+                      run_id="")
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(ctx.exception.detail["code"], "run_id_required")
+
+    def test_free_tool_without_header_is_allowed(self):
+        for _ in range(5):
+            self.assertTrue(beat_call("get_canvas", {"canvas_id": self.cid}, run_id="")["ok"])
+        self.assertEqual(budget.describe_ledger()["spent"], {})
 
     def test_free_tool_never_charges(self):
         for _ in range(30):
@@ -226,9 +280,9 @@ class RouteGateTests(unittest.TestCase):
 
     def test_failed_paid_call_refunds(self):
         with self.assertRaises(HTTPException) as ctx:
-            beat_call(PROBE_TOOL + "_fail", {"canvas_id": self.cid, "count": 3})
+            beat_call(PROBE_TOOL + "_fail", {"canvas_id": self.cid, "count": 3}, run_id="run-refund")
         self.assertEqual(ctx.exception.status_code, 400)
-        self.assertEqual(budget.LEDGER.spent(budget.LOCAL_RUN_ID), 0, "失败要退积分")
+        self.assertEqual(budget.LEDGER.spent("run-refund"), 0, "失败要退积分")
 
 
 if __name__ == "__main__":

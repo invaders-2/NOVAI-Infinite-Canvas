@@ -54,18 +54,20 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
     if not isinstance(raw_args, dict):
         raise HTTPException(status_code=400, detail={"ok": False, "tool": tool_name,
                                                      "message": "args 必须是对象", "code": "invalid_args"})
-    run_id = budget.resolve_run_id(raw_args)
+    # 运行 id 只认引擎下发的请求头；工具参数里的 run_id 一律丢弃（模型换它不能重置额度）
+    run_id = budget.normalize_run_id(request.headers.get(budget.RUN_ID_HEADER))
     args = {key: value for key, value in raw_args.items() if key != "run_id"}
     if tool_name not in agent_tools:
         detail = {"ok": False, "tool": tool_name, "message": f"未知工具：{tool_name}", "code": "unknown_tool"}
         raise HTTPException(status_code=404, detail=detail)
     gate = budget.charge_run(run_id, tool_name, args)
     if not gate["allowed"]:
-        detail = {"ok": False, "tool": tool_name,
-                  "message": budget.exceeded_message(gate, tool_name),
-                  "code": budget.CODE_EXCEEDED,
+        code = str(gate.get("code") or budget.CODE_EXCEEDED)
+        message = (budget.missing_run_id_message(tool_name) if code == budget.CODE_RUN_REQUIRED
+                   else budget.exceeded_message(gate, tool_name))
+        detail = {"ok": False, "tool": tool_name, "message": message, "code": code,
                   "budget": {key: gate.get(key) for key in ("run_id", "spent", "needed", "limit")}}
-        raise HTTPException(status_code=429, detail=detail)
+        raise HTTPException(status_code=403 if code == budget.CODE_RUN_REQUIRED else 429, detail=detail)
     beat_token = beat_run.set(True)
     try:
         result = await execute_step(tool_name, args)

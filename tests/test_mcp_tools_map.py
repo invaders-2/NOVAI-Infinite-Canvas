@@ -27,6 +27,7 @@ from server.mcp import protocol, server_tools  # noqa: E402
 
 CODEX_TOKEN = "tk-test-codex-123"
 CANVAS_ID = "c-env-default"
+RUN_ID = "run-map-test"
 
 CATALOG = {"total": 3, "tools": [
     {"name": "get_canvas",
@@ -106,17 +107,18 @@ class CatalogMapTests(unittest.TestCase):
     def setUp(self):
         self.httpd.requests = []
         server_tools.reset_catalog_cache()
-        for key in (server_tools.ENV_CODEX_TOKEN, server_tools.ENV_CANVAS_ID):
+        for key in (server_tools.ENV_CODEX_TOKEN, server_tools.ENV_CANVAS_ID, server_tools.ENV_RUN_ID):
             os.environ.pop(key, None)
 
     def tearDown(self):
-        for key in (server_tools.ENV_CODEX_TOKEN, server_tools.ENV_CANVAS_ID):
+        for key in (server_tools.ENV_CODEX_TOKEN, server_tools.ENV_CANVAS_ID, server_tools.ENV_RUN_ID):
             os.environ.pop(key, None)
         server_tools.reset_catalog_cache()
 
-    def with_token(self):
+    def with_token(self, run_id=RUN_ID):
         os.environ[server_tools.ENV_CODEX_TOKEN] = CODEX_TOKEN
         os.environ[server_tools.ENV_CANVAS_ID] = CANVAS_ID
+        os.environ[server_tools.ENV_RUN_ID] = run_id
         server_tools.reset_catalog_cache()
 
     def test_without_token_keeps_static_tool_table(self):
@@ -165,6 +167,8 @@ class CatalogMapTests(unittest.TestCase):
         self.assertEqual(len(posts), 1)
         self.assertEqual(posts[0]["path"], "/api/agent/beat-tools/get_canvas")
         self.assertEqual(posts[0]["headers"].get("Authorization"), "Bearer %s" % CODEX_TOKEN)
+        self.assertEqual(posts[0]["headers"].get(server_tools.RUN_ID_HEADER), RUN_ID,
+                         "运行 id 只走请求头")
         self.assertEqual(posts[0]["body"]["args"]["canvas_id"], "c1")
         self.assertEqual(outcome["data"]["echo"]["canvas_id"], "c1")
 
@@ -175,6 +179,28 @@ class CatalogMapTests(unittest.TestCase):
         posts = [item for item in self.httpd.requests if item["method"] == "POST"]
         self.assertEqual(posts[0]["body"]["args"]["canvas_id"], CANVAS_ID)
         self.assertEqual(posts[0]["body"]["args"]["prompt"], "一只猫")
+
+    def test_args_run_id_is_not_forwarded(self):
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_get_canvas",
+                                        {"canvas_id": "c1", "run_id": "spoofed-run"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        self.assertNotIn("run_id", posts[0]["body"]["args"], "参数里的 run_id 不能转发")
+        self.assertEqual(posts[0]["headers"].get(server_tools.RUN_ID_HEADER), RUN_ID)
+
+    def test_legacy_image_generate_with_token_uses_gated_beat_path(self):
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_image_generate",
+                                        {"canvas_id": "c1", "prompt": "一只白猫"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        paths = [item["path"] for item in posts]
+        self.assertIn("/api/agent/beat-tools/generate_image", paths,
+                      "旧 novai_image_generate 也必须走已过预算闸门的 beat-tools")
+        for item in posts:
+            self.assertEqual(item["headers"].get(server_tools.RUN_ID_HEADER), RUN_ID)
+            self.assertNotIn("run_id", item["body"].get("args") or {})
 
     def test_old_tool_without_token_uses_legacy_path(self):
         outcome = server_tools.dispatch(self.base_url, "", "novai_node_create",
@@ -227,6 +253,8 @@ class CatalogMapTests(unittest.TestCase):
         for item in agent_items:
             self.assertIn(item["cost"], ("generation", "free"), item["name"])
             self.assertEqual(item["source"], "agent")
+            properties = (item.get("schema") or {}).get("properties") or {}
+            self.assertNotIn("run_id", properties, "运行 id 不能暴露在工具 schema 里：%s" % item["name"])
 
 
 if __name__ == "__main__":

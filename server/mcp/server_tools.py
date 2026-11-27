@@ -45,6 +45,8 @@ USER_AGENT = "novai-mcp-server/1.0"
 # 本机超级助手（Codex）用它回调 beat-tools：有它就走 BEAT 通道，没有就退回旧的 /api/agent/tools
 ENV_CODEX_TOKEN = "NOVAI_CODEX_TOKEN"
 ENV_CANVAS_ID = "NOVAI_CANVAS_ID"
+ENV_RUN_ID = "NOVAI_AGENT_RUN_ID"
+RUN_ID_HEADER = "X-Novai-Run-Id"
 AGENT_TOOL_PREFIX = "novai_"
 AGENT_CATALOG_PATH = "/api/agent/tools"
 AGENT_BEAT_PATH = "/api/agent/beat-tools/%s"
@@ -81,6 +83,11 @@ def default_canvas_id() -> str:
     return str(os.environ.get(ENV_CANVAS_ID) or "").strip()
 
 
+def run_id_header() -> str:
+    """运行 id 由引擎写进 MCP 子进程 env（NOVAI_AGENT_RUN_ID），这里只转发成请求头。"""
+    return str(os.environ.get(ENV_RUN_ID) or "").strip()
+
+
 def _result(ok: bool, text: str, data: Any = None) -> Dict[str, Any]:
     return {"ok": bool(ok), "text": str(text), "data": data}
 
@@ -91,10 +98,14 @@ def _base(base_url: str) -> str:
 
 def _http(method: str, base_url: str, path: str, token: str = "",
           payload: Optional[Dict[str, Any]] = None,
-          timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
+          timeout: float = DEFAULT_TIMEOUT,
+          extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """发一次 JSON 请求，返回 {ok, status, body, error}；错误也当数据返回，不抛。"""
     url = _base(base_url) + path
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    for key, value in (extra_headers or {}).items():
+        if value:
+            headers[str(key)] = str(value)
     data = None
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -244,15 +255,20 @@ def _agent_tool(base_url: str, token: str, tool_name: str, args: Dict[str, Any],
     有 NOVAI_CODEX_TOKEN（超级助手里的 MCP 子进程）时一律走 /api/agent/beat-tools/{tool}：
     那条通道会带上本机令牌、按 BEAT 节点格式写画布、并过生成额度闸门。
     """
+    args = dict(args or {})
+    args.pop("run_id", None)          # 运行 id 只走请求头；参数里的 run_id 不转发（服务端也不认）
     beat_token = codex_token()
+    extra = {}  # type: Dict[str, str]
     if beat_token:
         path = AGENT_BEAT_PATH % urllib.parse.quote(tool_name)
         headers_token = beat_token
         timeout = max(float(timeout or 0), AGENT_CALL_TIMEOUT)
+        extra[RUN_ID_HEADER] = run_id_header()
     else:
         path = "/api/agent/tools/%s" % urllib.parse.quote(tool_name)
         headers_token = token
-    response = _http("POST", base_url, path, headers_token, {"args": args}, timeout=timeout)
+    response = _http("POST", base_url, path, headers_token, {"args": args}, timeout=timeout,
+                     extra_headers=extra)
     if not response.get("ok"):
         return {"ok": False, "error": _error_from(response), "status": int(response.get("status") or 0)}
     payload, snippet = _decode(response)
@@ -570,11 +586,13 @@ def call_agent_tool(base_url: str, token: str, agent_name: str, arguments: Optio
                     timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """novai_<原名> → POST /api/agent/beat-tools/<原名>（带本机令牌）。"""
     args = dict(arguments or {})
+    args.pop("run_id", None)          # 运行 id 只走请求头（服务端不认参数里的 run_id）
     canvas_id = default_canvas_id()
     if canvas_id and not str(args.get("canvas_id") or "").strip():
         args["canvas_id"] = canvas_id
     response = _http("POST", base_url, AGENT_BEAT_PATH % urllib.parse.quote(agent_name),
-                     codex_token(), {"args": args}, timeout=max(float(timeout or 0), AGENT_CALL_TIMEOUT))
+                     codex_token(), {"args": args}, timeout=max(float(timeout or 0), AGENT_CALL_TIMEOUT),
+                     extra_headers={RUN_ID_HEADER: run_id_header()})
     if not response.get("ok"):
         return _result(False, _error_from(response), {"code": "beat_tool_failed",
                                                       "status": int(response.get("status") or 0)})

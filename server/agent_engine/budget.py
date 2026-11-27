@@ -14,6 +14,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 from __future__ import annotations
 
 import os
+import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
@@ -22,10 +23,13 @@ VIDEO_CREDITS = 10
 DEFAULT_LIMIT_CREDITS = 20          # 等价 20 张图或 2 条视频
 MAX_COUNT_PER_CALL = 50
 ENV_LIMIT = "NOVAI_AGENT_BUDGET_CREDITS"
+# MCP 子进程从自己的 env 读运行 id 再发请求头；服务端只认请求头，不读 env、不读工具参数
 ENV_RUN_ID = "NOVAI_AGENT_RUN_ID"
+RUN_ID_HEADER = "X-Novai-Run-Id"
+MAX_RUN_ID_CHARS = 128
 SETTINGS_KEY = "agent_run_budget_credits"
-LOCAL_RUN_ID = "local"
 CODE_EXCEEDED = "budget_exceeded"
+CODE_RUN_REQUIRED = "run_id_required"
 
 # 花额度的工具 → 计价口径；不在这张表里的工具一律免费
 # image = 按 count 张数计价；video = 按 count 条视频计价；media = 看参数判断图还是视频；action = 看 canvas_action 动作
@@ -62,12 +66,27 @@ def tool_cost(tool_name: str) -> str:
     return "generation" if is_paid_tool(tool_name) else "free"
 
 
-def resolve_run_id(args: Optional[Dict[str, Any]] = None) -> str:
-    """args.run_id 优先，其次环境变量 NOVAI_AGENT_RUN_ID，都没有就是一个进程级「local」桶。"""
-    value = str((args or {}).get("run_id") or "").strip()
-    if value:
-        return value
-    return str(os.environ.get(ENV_RUN_ID) or "").strip() or LOCAL_RUN_ID
+def normalize_run_id(raw: Any) -> str:
+    """运行 id 只允许安全字符、限长；空串表示「这次请求没有运行 id」。
+
+    运行 id 的唯一来源是 HTTP 头 X-Novai-Run-Id（由引擎下发、MCP 从 env 取出转发），
+    绝不从工具参数或服务端 env 取——否则模型换个 run_id 就能重置额度。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return re.sub(r"[^A-Za-z0-9._:-]", "-", text)[:MAX_RUN_ID_CHARS]
+
+
+def needs_run_id(tool_name: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """这次调用要不要带运行 id：花额度就要。"""
+    return estimate_credits(tool_name, args) > 0
+
+
+def missing_run_id_message(tool_name: str = "") -> str:
+    return ("花钱工具必须由引擎带上运行 id（请求头 %s），当前请求没有。"
+            "这不是能靠工具参数补的：额度按运行独立计数，换 run_id 不会重置额度。"
+            % RUN_ID_HEADER)
 
 
 def _count(args: Dict[str, Any]) -> int:
@@ -139,7 +158,7 @@ def decide(spent: int, needed: int, limit: int) -> Dict[str, Any]:
 
 def exceeded_message(decision: Dict[str, Any], tool_name: str = "") -> str:
     return ("已超出本次运行的可生成额度：上限 %d 积分（约 %d 张图 / %d 条视频），已用 %d，本次 %s 还需要 %d。"
-            "先缩小数量、换一次运行（run_id），或到 设置 里调高「助手单次运行额度」再试。"
+            "先缩小数量，或到 设置 里调高「助手单次运行额度」再试（换 run_id 不会重置额度）。"
             % (int(decision.get("limit") or 0),
                int(decision.get("limit") or 0) // max(IMAGE_CREDITS, 1),
                int(decision.get("limit") or 0) // max(VIDEO_CREDITS, 1),
@@ -178,8 +197,11 @@ class Ledger(object):
         self._spent = {}  # type: Dict[str, int]
 
     def spent(self, run_id: str) -> int:
+        key = normalize_run_id(run_id)
+        if not key:
+            return 0
         with self._lock:
-            return int(self._spent.get(str(run_id or LOCAL_RUN_ID), 0))
+            return int(self._spent.get(key, 0))
 
     def snapshot(self) -> Dict[str, int]:
         with self._lock:
@@ -194,7 +216,9 @@ class Ledger(object):
 
     def refund(self, run_id: str, amount: int) -> None:
         """工具没真正执行成功（参数错 / 上游报错）时把预扣的积分退回去。"""
-        key = str(run_id or LOCAL_RUN_ID)
+        key = normalize_run_id(run_id)
+        if not key:
+            return
         with self._lock:
             spent = int(self._spent.get(key, 0))
             left = max(0, spent - max(0, int(amount)))
@@ -204,10 +228,15 @@ class Ledger(object):
                 self._spent.pop(key, None)
 
     def charge(self, run_id: str, needed: int, limit: Optional[int] = None) -> Dict[str, Any]:
-        key = str(run_id or LOCAL_RUN_ID)
+        key = normalize_run_id(run_id)
         limit_value = limit_credits() if limit is None else int(limit)
+        if int(needed) > 0 and not key:
+            # 没有运行 id 就不记账、也不放行：不存在「local 共用桶」这种兜底
+            return {"allowed": False, "code": CODE_RUN_REQUIRED, "spent": 0,
+                    "needed": int(needed), "limit": limit_value,
+                    "remaining": max(0, limit_value)}
         with self._lock:
-            spent = int(self._spent.get(key, 0))
+            spent = int(self._spent.get(key, 0)) if key else 0
             decision = decide(spent, needed, limit_value)
             if decision["allowed"] and int(needed) > 0:
                 self._spent[key] = spent + int(needed)
@@ -219,11 +248,11 @@ LEDGER = Ledger()
 
 def charge_run(run_id: str, tool_name: str, args: Optional[Dict[str, Any]] = None,
                limit: Optional[int] = None) -> Dict[str, Any]:
-    """入口：算这次要花多少 → 累计；超限时不动账本，返回 allowed=False。"""
+    """入口：算这次要花多少 → 累计；超限 / 没有运行 id 时不动账本，返回 allowed=False。"""
     needed = estimate_credits(tool_name, args)
-    decision = LEDGER.charge(run_id, needed, limit)
+    decision = LEDGER.charge(normalize_run_id(run_id), needed, limit)
     decision["tool"] = str(tool_name or "")
-    decision["run_id"] = str(run_id or LOCAL_RUN_ID)
+    decision["run_id"] = normalize_run_id(run_id)
     return decision
 
 
