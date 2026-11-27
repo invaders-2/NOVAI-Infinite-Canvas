@@ -1,0 +1,14 @@
+NOVAI Codex component
+=====================
+
+This distribution may include the Codex CLI (codex app-server), developed by
+OpenAI and licensed under the Apache License, Version 2.0.
+
+Upstream project: https://github.com/openai/codex
+License text:     server/agent_engine/components/LICENSE
+
+Copyright notices of the upstream project are retained in its source
+distribution; this NOTICE applies to the component bundle downloaded by
+NOVAI at runtime, not to NOVAI itself.
+
+NOVAI does not modify the Codex binary.

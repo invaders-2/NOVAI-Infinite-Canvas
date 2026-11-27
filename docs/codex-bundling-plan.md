@@ -57,7 +57,24 @@
 - 组件路径通过 `NOVAI_CODEX_BIN` 注入；测试/开发仍可用 `NOVAI_AGENT_CODEX_CMD` 指向 fake app-server。
 - 组件与引擎版本不匹配时，引擎握手失败同样回落 legacy，不阻塞用户。
 
-## 5. 待确认
+## 5. 已实现的代码（三-2 返工）
+
+- `server/agent_engine/bundle.py`：
+  - `parse_manifest` / `download_manifest`：锁定版本、逐文件 `platform/url/sha256/size` 校验；
+  - `ensure_component`：从调用方给的 URL（本地文件服务测试）下载到临时文件，校验 size +
+    SHA-256，原子替换并 chmod；已有可执行组件直接复用，不重复下载；
+  - 失败抛 `BundleError{code}`：`manifest_invalid/platform_unsupported/download_failed/
+    size_mismatch/sha256_mismatch/signature_invalid`，调用方按现有 `engine_fallback` 回落；
+  - 本模块不内置任何公网地址、不上传数据，URL 由桌面壳/更新源传入。
+- 测试：`tests/test_agent_engine_bundle.py` 用本地 HTTP 服务覆盖下载/校验/复用/sha 不符/
+  404 回落/平台缺失/manifest 非法/签名失败。
+- Apache LICENSE/NOTICE：`server/agent_engine/components/LICENSE`、`NOTICE`（随组件分发）。
+- macOS 签名：`verify_macos_signature(path, require=False)` 调用
+  `codesign --verify --strict --verbose=2`；默认只记录不拦截（是否要求签名取决于发布流程），
+  `require=True` 时校验失败返回 `signature_invalid`。**注意**：下载的二进制是否被公证、
+  quarantine 属性如何处理，仍需在打包阶段确认；当前测试用假文件，不验证真实签名。
+
+## 6. 待确认
 
 - 三份二进制的许可证/再分发条款（需法务确认后再随包/下载）。
 - macOS 公证与 quarantine 处理方式。
