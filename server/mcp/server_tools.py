@@ -53,6 +53,24 @@ AGENT_BEAT_PATH = "/api/agent/beat-tools/%s"
 AGENT_IMPORT_PATH = "/api/agent/import-files"
 CATALOG_CACHE_TTL = 60.0
 AGENT_CALL_TIMEOUT = 120.0
+# 本地重活要单独放宽：产品抠图（canvas_action action=cutout）实测单张冷启动 138.6s
+# （RMBG-2.0 349MB 模型加载 + 1024 推理 + 边缘精修），120s 会把 MCP 调用判成超时，
+# 后端其实还在跑、节点后面才出现。其它工具保持 120s，避免掩盖真正的卡死。
+AGENT_LONG_ACTION_TIMEOUT = 300.0
+AGENT_LONG_ACTIONS = ("cutout",)
+
+
+def agent_call_timeout(tool_name: str, args: Optional[Dict[str, Any]] = None,
+                       base: float = 0.0) -> float:
+    """按工具 / 动作挑 HTTP 超时：cutout 300s，其余至少 120s；调用方给了更大值就取更大。"""
+    timeout = max(float(base or 0), AGENT_CALL_TIMEOUT)
+    tool = str(tool_name or "").strip()
+    action = ""
+    if isinstance(args, dict):
+        action = str(args.get("action") or "").strip().lower()
+    if tool == "canvas_action" and action in AGENT_LONG_ACTIONS:
+        timeout = max(timeout, AGENT_LONG_ACTION_TIMEOUT)
+    return timeout
 DEFAULT_VIEW_EDGE = 1024
 MAX_VIEW_EDGE = 2048
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
@@ -266,7 +284,7 @@ def _agent_tool(base_url: str, token: str, tool_name: str, args: Dict[str, Any],
     if beat_token:
         path = AGENT_BEAT_PATH % urllib.parse.quote(tool_name)
         headers_token = beat_token
-        timeout = max(float(timeout or 0), AGENT_CALL_TIMEOUT)
+        timeout = agent_call_timeout(tool_name, args, timeout)
         extra[RUN_ID_HEADER] = run_id_header()
     else:
         path = "/api/agent/tools/%s" % urllib.parse.quote(tool_name)
@@ -595,7 +613,7 @@ def call_agent_tool(base_url: str, token: str, agent_name: str, arguments: Optio
     if canvas_id and not str(args.get("canvas_id") or "").strip():
         args["canvas_id"] = canvas_id
     response = _http("POST", base_url, AGENT_BEAT_PATH % urllib.parse.quote(agent_name),
-                     codex_token(), {"args": args}, timeout=max(float(timeout or 0), AGENT_CALL_TIMEOUT),
+                     codex_token(), {"args": args}, timeout=agent_call_timeout(agent_name, args, timeout),
                      extra_headers={RUN_ID_HEADER: run_id_header()})
     if not response.get("ok"):
         return _result(False, _error_from(response), {"code": "beat_tool_failed",

@@ -45,6 +45,19 @@ UNDO_READONLY_TOOLS = {
 }
 
 
+def _defer_gen_contextvar() -> Any:
+    """取 main 里的 _AGENT_BEAT_DEFER_GEN（懒 import，本模块顶层仍不 import main）。
+
+    legacy producer 在 step 循环里置这个开关，MCP 通道没有——不补的话 Codex 调
+    canvas_action(angle/video_replace/...) 会直接排队/花钱，而不是出待生成卡片。
+    """
+    try:
+        import main as main_module
+    except Exception:
+        return None
+    return getattr(main_module, "_AGENT_BEAT_DEFER_GEN", None)
+
+
 class AgentImportFilesPayload(BaseModel):
     paths: List[str] = []
 
@@ -102,6 +115,11 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         # 每次调用自己的 before 快照；并发工具调用不会互相覆盖
         capture = undo_capture(run_id, call_id)
     result = None
+    # 引擎发起的运行（请求头带 run_id）走 MCP 通道时，和 legacy producer 一样只产出待生成节点：
+    # 生成类工具读 _AGENT_BEAT_DEFER_GEN 决定「只建节点」还是「直接开跑」。普通直调没有 run_id，
+    # 保持原行为（不 defer）。异常 / 取消都要恢复，否则会把 defer 泄漏给同一上下文的后续调用。
+    defer_gen = _defer_gen_contextvar() if run_id else None
+    defer_token = defer_gen.set(True) if defer_gen is not None else None
     beat_token = beat_run.set(True)
     try:
         result = await execute_step(tool_name, args)
@@ -110,6 +128,8 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         raise
     finally:
         beat_run.reset(beat_token)
+        if defer_token is not None:
+            defer_gen.reset(defer_token)
         if capture and run_id and callable(undo_record):
             from server.agent_engine import undo as undo_mod
             undo_record(run_id, capture,
