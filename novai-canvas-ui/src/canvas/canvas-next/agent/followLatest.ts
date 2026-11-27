@@ -10,7 +10,7 @@ import { useEffect, useRef } from "react";
 
 type Msg = { id: string; role: string };
 
-export function useFollowLatest(rootRef: { current: HTMLElement | null }, msgs: readonly Msg[], threadId?: string | null) {
+export function useFollowLatest(rootRef: { current: HTMLElement | null }, msgs: readonly Msg[], threadId?: string | null, /** 验收口 / 截图用：首次载入停在顶部，保证第一条消息完整可见 */ startAtTop = false) {
   const follow = useRef(false);
   /** 新回答停开头（默认）还是贴底（用户点过「回到最新」）：两种期望不能同时满足，按最近一次意图来 */
   const sticky = useRef<"top" | "bottom">("top");
@@ -37,6 +37,7 @@ export function useFollowLatest(rootRef: { current: HTMLElement | null }, msgs: 
     const content = rootRef.current?.querySelector<HTMLElement>(".ap2-content");
     if (!vp || !content) return;
     firstLoad.current = true;
+    if (startAtTop) { vp.scrollTop = 0; return; }
     let alive = true;
     const stick = () => { if (alive && !follow.current && !userScrolled.current) vp.scrollTop = vp.scrollHeight; };
     stick();
@@ -45,7 +46,7 @@ export function useFollowLatest(rootRef: { current: HTMLElement | null }, msgs: 
     const timer = window.setInterval(() => { if (performance.now() - started > 2500) cleanup(); else stick(); }, 80);
     function cleanup() { alive = false; ro.disconnect(); window.clearInterval(timer); }
     return cleanup;
-  }, [empty, threadId]);
+  }, [empty, threadId, startAtTop]);
 
   // 手动发送（队列自动发送不发 cn:agent-send）：立刻贴底并恢复跟随。
   // 之后如果用户上滚看历史，就停止跟随；助手回答完也不再自动回到底部。

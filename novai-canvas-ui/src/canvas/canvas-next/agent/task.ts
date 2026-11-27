@@ -1,5 +1,5 @@
 import type { AgentTaskPlan, AgentTaskSnapshot, CanvasBackend } from "../backend/types";
-import type { ToolStep } from "./state";
+import type { AgentApproval, AgentWorker, ToolStep } from "./state";
 
 export const TASK_PERSISTENT_TERMINAL = new Set(["SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED", "STOPPED"]);
 export const TASK_UI_SETTLED = new Set([...TASK_PERSISTENT_TERMINAL, "BLOCKED"]);
@@ -274,6 +274,48 @@ export function taskReviews(snapshot: AgentTaskSnapshot): AgentReview[] {
     const p = (e.safePayload && typeof e.safePayload === "object" ? e.safePayload : {}) as Record<string, any>;
     return { summary: String(p.summary || ""), model: String(p.model || ""), skipped: !!p.skipped, items: Array.isArray(p.items) ? p.items : [] };
   });
+}
+
+/** 多 agent（worker 事件）：按 id 归并，同一 agent 后来的行覆盖前面的；没有事件返回空数组 */
+export function taskWorkers(snapshot: AgentTaskSnapshot): AgentWorker[] {
+  const out: AgentWorker[] = [];
+  const byId = new Map<string, AgentWorker>();
+  for (const event of snapshot.events) {
+    if (String(event.eventType || "") !== "worker") continue;
+    const safe = event.safePayload;
+    const raw = safe && typeof safe === "object" && Object.keys(safe).length ? safe : (event as { payload?: Record<string, unknown> }).payload;
+    const payload = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    const id = String(payload.id || payload.worker_id || "").trim() || "worker:" + out.length;
+    const progressRaw = Number(payload.progress);
+    const progress = Number.isFinite(progressRaw) ? Math.max(0, Math.min(100, progressRaw <= 1 ? progressRaw * 100 : progressRaw)) : undefined;
+    const row: AgentWorker = {
+      id,
+      title: String(payload.title || payload.name || "").trim() || "工作 agent",
+      status: String(payload.status || "").trim(),
+      line: String(payload.line || "").trim(),
+      ...(progress === undefined ? {} : { progress }),
+    };
+    const hit = byId.get(id);
+    if (hit) { Object.assign(hit, row); continue; }
+    byId.set(id, row);
+    out.push(row);
+  }
+  return out;
+}
+
+/** 等你确认的写文件 / 跑命令（approval_request 事件）：取最后一条，没有就 null */
+export function taskApproval(snapshot: AgentTaskSnapshot): AgentApproval | null {
+  for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
+    const event = snapshot.events[index];
+    if (String(event.eventType || "") !== "approval_request") continue;
+    const safe = event.safePayload;
+    const payload = (safe && typeof safe === "object" && Object.keys(safe).length ? safe : (event as { payload?: Record<string, unknown> }).payload) as Record<string, unknown> | undefined;
+    const id = String(payload?.id || "").trim();
+    if (!id) continue;
+    const kind = String(payload?.kind || "").trim();
+    return { id, kind: kind === "command" || kind === "file" || kind === "budget" ? kind : "command", summary: String(payload?.summary || "").trim(), status: "pending" };
+  }
+  return null;
 }
 
 export type ThoughtRow = { text: string; /** thought / roadmap / reflect / self_check（后端的 kind） */ kind: string };

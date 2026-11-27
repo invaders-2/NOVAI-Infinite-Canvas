@@ -4,13 +4,13 @@
  */
 import { hostRoot } from "../../novaiBridgeRoot";
 import { isAssetRef } from "../canvasAssetRefs";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../react-canvas/reactCanvasStore";
 import { addFiles, title } from "../canvas-next/actions";
-import { clampThinkLevel, genOf, isGenKind, srcOf, thinkLevelsFor, TYPE_ICON, type GenKind, type ModelSpec } from "../canvas-next/model";
+import { clampThinkLevel, genOf, isGenKind, srcOf, thinkLevelLabel, thinkLevelsFor, TYPE_ICON, type GenKind, type ModelSpec } from "../canvas-next/model";
 import { useCtl, useS, type Ctl } from "../canvas-next/ui/ctx";
-import { ComboMenu, prefersReduced } from "../canvas-next/ui/combo";
+import { ComboMenu } from "../canvas-next/ui/combo";
 import { BeatAvatar } from "../canvas-next/ui/BeatAvatar";
 import { useBeatActivity } from "../canvas-next/ui/useBeatActivity";
 import { publishAgentBeat } from "../canvas-next/ui/useOrbActivity";
@@ -126,7 +126,7 @@ import { displaySrc } from "../canvas-next/stack";
 import { agentAssetsVersion, cachedAgentAssets, listAgentReferences, subscribeAgentAssets } from "../canvas-next/agent/references";
 import { matchSkillRef } from "../canvas-next/agent/skillRef";
 import { QueryLocator } from "../canvas-next/agent/QueryLocator";
-import { AgentState, THINKING, useAgent, type AgentMsg, type Skill, type ToolStep } from "../canvas-next/agent/state";
+import { AgentState, useAgent, type AgentMsg, type Skill, type ToolStep } from "../canvas-next/agent/state";
 import { QUEUE_MAX, enqueue as enqueueQueued, prependUrgent, removeQueued, snapshotForText, takeFirst, type QueuedMsg } from "../canvas-next/agent/queue";
 import { useFollowLatest } from "../canvas-next/agent/followLatest";
 import { WebImageCard } from "../canvas-next/agent/WebImageCard";
@@ -134,7 +134,7 @@ import { ReviewCard } from "../canvas-next/agent/ReviewCard";
 import { WebSearchCard } from "../canvas-next/agent/WebSearchCard";
 import { importWebImages, isWebAccessDisabled, reverseWebImages, webAccessEnabled, webImageCards, type WebImageCardData, type WebImageItem } from "../canvas-next/agent/webImages";
 import { webSearchCards, type WebSearchCardData } from "../canvas-next/agent/webSearch";
-import { answerText, clarifyQuestions, newCard, parseQuestions, regenTargets, type QaCard } from "../canvas-next/agent/qa";
+import { answerText, clarifyQuestions, newCard, parseQuestions, regenTargets, togglePick, type QaCard } from "../canvas-next/agent/qa";
 import { QaCardView } from "../canvas-next/agent/QaCard";
 import { contextCompactionsOf, contextUsageOf, latestContextUsage } from "../canvas-next/agent/contextUsage";
 import { ContextMeter, CompactNotice } from "../canvas-next/agent/ContextMeter";
@@ -142,24 +142,27 @@ import { openRecallSearch } from "../canvas-next/agent/RecallPanel";
 import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
-import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
+import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
 import { TaskChecklistBar } from "../canvas-next/agent/TaskChecklistBar";
-import { AutonomyCard, type AutonomyBudget } from "../canvas-next/agent/AutonomyCard";
+import { SlashPalette, type SlashCommand } from "../canvas-next/agent/SlashPalette";
+import { suggestionsForKind } from "../canvas-next/agent/suggestions";
+import type { AutonomyBudget } from "../canvas-next/agent/AutonomyCard";
 import { countGroupQueue } from "../canvas-next/agent/planParams";
 import { GenerationCard } from "../canvas-next/agent/GenerationCard";
+import { GenerationThumbs } from "../canvas-next/agent/GenerationThumbs";
 import type { AgentRegenerateItem, AgentTaskPlan, AgentTaskSnapshot } from "../canvas-next/backend/types";
 import { skillInstallIntent } from "../canvas-next/agent/skillInstallIntent";
 import { inspectSkillRepository, installSkillPreview } from "../canvas-next/agent/skillInstallClient";
 import { SkillInstallCard } from "../canvas-next/agent/SkillInstallCard";
 import { ChipLabel, MentionInput, mentionTokenOf, parseMentionTokens, plainMentionText, removeMentionTokens, type MentionChip, type MentionInputHandle, type MentionKind } from "../canvas-next/agent/MentionInput";
 import { ChipPreviewHost, hoverChip, leaveChip } from "../canvas-next/agent/ChipPreview";
-import { CaptureButton, FolderButton } from "./DesktopInputControls";
+import { openCaptureSources, openFolderGrants } from "./DesktopInputControls";
 import "./agent-webimg.css";
 import { Bubble, BubbleContent } from "@/components/hexta/bubble";
 import { InputGroup } from "@/components/hexta/input-group";
 import { Marker, MarkerContent, MarkerTime } from "@/components/hexta/marker";
-import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/hexta/message-scroller";
+import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/hexta/message-scroller";
 import "./agent-panel-v2.css";
 import { IconWorld } from "@tabler/icons-react";
 import { Alert, AlertClose, AlertTitle } from "@/components/hexta/alert";
@@ -180,8 +183,6 @@ const SUGS: Array<[Parameters<typeof Icon>[0]["name"], string, string, string]> 
   ["video", "把两张图做成短片", "用首尾帧生成 10 秒视频", "把选中的两张图做成一条 10 秒短片"],
   ["search", "这张画布现在什么状态", "列出还没生成和缺输入的节点", "检查一下这张画布还缺什么"],
 ];
-/** 空状态建议卡自动轮播间隔（Boss：5 秒换一批） */
-const SUG_ROTATE_MS = 5000;
 /** 粘贴图片单张上限：和「上传附件」共用 addFiles，超过这个尺寸先挡掉，避免读进内存才失败 */
 const PASTE_IMAGE_LIMIT = 20 * 1024 * 1024;
 /** 草稿最前面插技能胶囊（已经有同名胶囊就不重复插） */
@@ -248,6 +249,12 @@ function inferCtxFromText(store: CanvasStore, text: string): NonNullable<AgentMs
   return out;
 }
 
+/** 弹层内容只在 openPop 时渲染一次：这里订阅 AgentState，技能异步加载 / 启停后列表才会补上 */
+function SlashPaletteLive(props: Parameters<typeof SlashPalette>[0]) {
+  useAgent(props.a);
+  return <SlashPalette {...props} />;
+}
+
 export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const ctl = useCtl(); const store = ctl.store;
   const a = useMemo(() => new AgentState(store.state.canvasId), [store]);
@@ -259,20 +266,11 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   /* 收起对话时面板还在挂载，所以由它把「助手在干什么」广播给右下角的悬浮球，不用为球再建一套 AgentState */
   useEffect(() => { publishAgentBeat(beat.state, beat.progress); }, [beat.state, beat.progress]);
   const edRef = useRef<MentionInputHandle | null>(null); const scrollRef = useRef<HTMLDivElement>(null); const boxRef = useRef<HTMLDivElement>(null);
-  /** / 技能面板是当前打开的弹层：删掉触发字符时只关它，不误关别的弹层 */
+  /** / 命令面板是当前打开的弹层：删掉触发字符时只关它，不误关别的弹层 */
   const slashPaletteOpen = useRef(false);
-  const [sugPage, setSugPage] = useState(0);
-  /* 空状态建议卡轮播：悬停 / 键盘聚焦 / 面板收起 / 已有对话都停；没暂停时每 5 秒自动换一批 */
-  const [sugHover, setSugHover] = useState(false);
-  const [sugFocus, setSugFocus] = useState(false);
-  const sugNext = () => setSugPage((page) => page + 1);
-  const sugPaused = sugHover || sugFocus;
-  useEffect(() => {
-    // 收起 / 已有对话 / 被悬停或聚焦 → 不轮播，定时器一起清掉
-    if (!ui.agentOpen || a.msgs.length || sugPaused) return;
-    const timer = window.setInterval(sugNext, SUG_ROTATE_MS);
-    return () => window.clearInterval(timer);
-  }, [ui.agentOpen, a.msgs.length, sugPaused]);
+  /** 排队消息默认只占一行，点开才铺开每条的编辑 / 立即发送 / 删除 */
+  const [queueOpen, setQueueOpen] = useState(false);
+  useEffect(() => { if (!a.queue.length && queueOpen) setQueueOpen(false); }, [a.queue.length, queueOpen]);
   const [webPlugin, setWebPlugin] = useState(false);
   /** 全屏查看器里「添加到对话」带过来的图片标注：随下一条消息一起发给助手 */
   const [annChat, setAnnChat] = useState<AnnotationPayload[]>([]);
@@ -283,6 +281,9 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     if (a.msgs.some((m) => m.role === "u" && !m.ctx?.length && (m.text || "").includes("@"))) void listAgentReferences().catch(() => undefined);
   }, [a.msgs.length, a.activeThreadId]);
   const sendLatest = useRef<(() => void) | null>(null);
+  /** 消息行是 memo 的：回调里必须走最新的 send（否则换模型后点旧消息的重试会用旧模型） */
+  const sendRef = useRef<((fromQa?: boolean) => void) | null>(null);
+  const retryRef = useRef<(index: number) => void>(() => undefined);
   /** 建议芯片 / 快捷动作的直传文本：调用 send 前同步放进来，send 开头取走（不依赖 draft 状态 / React flush） */
   const directSendText = useRef<string | null>(null);
   /* 「立即发送」还在忙时先记在 AgentState.pendingUrgent 上：它随线程走，切对话 / 新建对话会和队列一起清空 */
@@ -310,6 +311,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   useEffect(() => { void a.loadSkills(); }, [a]);
   // 首次挂载还原这张画布的历史对话：离开画布再回来 / 刷新页面都还在
   useEffect(() => {
+    /** debugAgentUi=run 打开的忙碌态：卸载 / 切画布时收掉，不把「运行中」留给下一条对话 */
+    let debugBusyThread = "";
     void (async () => {
       await a.restoreHistory();
       // 验收口：?debugWebimg=1 / loading / failed / web-off 注入模拟参考图卡（正常用户不会触发）
@@ -365,12 +368,22 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       if (debugCtx && debugCtx !== "0") a.msgs = [...a.msgs, ...debugContextMessages(debugCtx === "unknown" ? "unknown" : "known", new URLSearchParams(location.search).get("debugCompact") === "1")];
       // 验收口：?debugQueue=1 注入 2 条待发送队列消息（只在前端内存，不发请求、不写服务端）
       if (new URLSearchParams(location.search).get("debugQueue") === "1") a.queue = debugQueueItems();
+      // 验收口：?debugAgentUi=run|ask|done|empty 注入整套消息区状态（run 自带忙碌 / 排队 / 清单 / 预算确认）
+      const agentUiMode = new URLSearchParams(location.search).get("debugAgentUi") || "";
+      if (agentUiMode && agentUiMode !== "0") {
+        const seed = debugAgentUi(agentUiMode);
+        if (seed.msgs.length) a.msgs = [...a.msgs, ...seed.msgs];
+        if (seed.busy) { debugBusyThread = a.activeThreadId || "__new__"; a.setThreadBusy(debugBusyThread, true); }
+        if (seed.queue?.length) a.queue = seed.queue;
+        if (seed.budget) setAuthCard({ runId: "debug-budget", reason: "budget_required", initial: seed.budget, key: "debug:budget" });
+      }
       // 验收口：?debugBusy=<毫秒>（默认 1500）模拟助手忙碌，只在前端内存，绝不请求后端
       const busyMs = debugBusyMs();
       if (busyMs > 0) { const tid = a.activeThreadId || "__new__"; a.setThreadBusy(tid, true); window.setTimeout(() => { a.setThreadBusy(tid, false); a.emit(); scheduleFlush(tid); }, busyMs); }
       seen.current = a.msgs.length;
       a.emit();
     })();
+    return () => { if (debugBusyThread) a.setThreadBusy(debugBusyThread, false); };
   }, [a]);
   /* 宿主技能事件：bridge 在保存 / 启停 / 导入成功、以及正文补齐后广播（novaiBridge 的 skill.onEvent）。
      订阅要在卸载时摘掉；别的页面 / 应用市场装的技能跨 iframe 收不到事件，下面 focus / visibilitychange 兜底。 */
@@ -408,13 +421,16 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     const extra: ModelSpec[] = debugBatch > 0 ? [{ id: "debug::批量调试模型", name: "批量调试模型", vendor: "调试", kind: "image", tags: [], secs: 5, batch: Array.from({ length: debugBatch }, (_, i) => i + 1) }] : [];
     return [...models, ...extra, ...(debugCaps ? debugCapModels() : [])];
   }, [models, debugBatch, debugCaps]);
-  const modelLabel = selectedModel?.name || (frozenModelId ? chatModels.find((m) => m.id === frozenModelId)?.name || "任务冻结模型" : chatModels.find((m) => m.id === activeModelId)?.name || (chatModels.length ? "选择对话模型" : "未配置对话模型"));
-  const modelHint = "画布助手模型：" + modelLabel + "，点击切换";
+  const modelLabel = selectedModel?.name || (frozenModelId ? chatModels.find((m) => m.id === frozenModelId)?.name || "任务冻结模型" : chatModels.find((m) => m.id === activeModelId)?.name || (chatModels.length ? "选择对话模型" : "未配置模型"));
   /* 模型强度：档位真值源是后端 /api/config 的 provider.model_caps[模型].think，没下发 = 不支持 = 不给入口。
-     注意和下面「思考强度」(#aThink，a.thinking) 区分：那个是助手任务规划深度，这个传给上游模型。 */
+     底栏按钮直接显示「模型名 · 强度」，强度在模型菜单的 EffortSlider 里选。 */
   const activeModel = chatModels.find((model) => model.id === activeModelId);
   const thinkLevels = thinkLevelsFor(activeModel);
   const thinkLevelsKey = thinkLevels.join(",");
+  /** 底栏模型按钮上的强度：只有一档 / 没有档位时写「标准」，不编造档位 */
+  const effortLabel = thinkLevels.length > 1 ? (thinkLevel ? thinkLevelLabel(thinkLevel) : "标准") : thinkLevels.length === 1 ? thinkLevelLabel(thinkLevels[0]) : "标准";
+  const modelButtonLabel = modelLabel + " · " + effortLabel;
+  const modelHint = "画布助手模型：" + modelButtonLabel + "，点击切换";
     // 换模型 / 模型列表刷新后收敛：新模型不支持就清空，档位不在新列表里就收到第一个合法档位
   useEffect(() => {
     // 模型列表 / 默认模型都解析完再收敛：否则会拿「列表第一个」把用户存的档位误清掉
@@ -648,7 +664,13 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       }
     }
     patch(m, { qa: { ...card, status: skip ? "skipped" : "answered" } });
-    a.draft = skip ? (card.kind === "confirm" ? (hasRegen ? "先用这批结果继续。" : "结果符合要求，继续下一步。") : `不用再问了，按你的理解直接做：${card.goal}`) : answerText(card); void send(true);
+    a.draft = skip ? (card.kind === "confirm" ? (hasRegen ? "先用这批结果继续。" : "结果符合要求，继续下一步。") : `不用再问了，按你的理解直接做：${card.goal}`) : answerText(card); sendRef.current?.(true);
+  };
+
+  /** 紧凑问答：点选项就立即答（先把选择写进卡片，再走同一条 answerQa，避免读到旧的 picks） */
+  const answerQaPick = (m: AgentMsg, card: QaCard, option: string, qi: number) => {
+    if (a.busy) return;
+    answerQa(m, togglePick(card, qi, option), false);
   };
 
   /** 没有一键重生成接口（旧桌面后端 / 浏览器预览）：把要求放进输入框，走原来的「发一条指令让 Agent 自己改」 */
@@ -657,7 +679,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     a.draft = description ? `按我的描述重新生成这些结果：${names}（${description}）` : `重新生成这些结果：${names}`;
     store.toast("当前后端不支持一键重新生成，已把要求放进输入框");
     a.emit();
-    void send(true);
+    sendRef.current?.(true);
   }
 
   /** 审查不合格 → 让后端改提示词并立刻重跑（跑完自动复审再问）；旧后端不支持时退回成一段指令发给 Agent */
@@ -751,12 +773,17 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 阶段三流式：原生推理逐字（reasoning_delta）+ 回复逐字（message_delta）；开关关闭时两者都是空串，行为与之前一致
       const reasoning = taskReasoning(snapshot);
       const streamed = taskMessageStream(snapshot);
+      // 多 agent：每个 worker 一行；没有事件就保持原值（空 = 不渲染）
+      const workers = taskWorkers(snapshot);
+      // 写文件 / 跑命令的确认：同一条事件重放时保留已经点过的状态，不被翻回 pending
+      const approvalEvent = taskApproval(snapshot);
+      const approval = approvalEvent ? (m.approval && m.approval.id === approvalEvent.id ? { ...approvalEvent, status: m.approval.status || "pending" } : approvalEvent) : m.approval;
       // 上下文事件（NOVAI_AGENT_V2_CONTEXT 开启才有）：真实分层占用 + 「已整理上下文」提示；没有就保持 null / 原样
       const usage = contextUsageOf(snapshot.events);
       const compactions = contextCompactionsOf(snapshot.events);
       // 收尾：有流式正文就用它（平台一次性给整段时也是同一条路径，不会「闪一下再重画」）；方案卡 / 兜底文案仍走 answer
       const nextText = settled ? (plan || !streamed ? (answer || m.text) : streamed) : (streamed || m.text);
-      patch(m, { heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
+      patch(m, { heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
       // 只有「当前线程最后一条」的 watcher 能改 busy：旧任务的 watcher 在宽限轮询里还会回来，
       // 它会和正在跑的任务互相把 busy 翻成 true/false，面板跟着反复重排（上下抽动的真凶之一）。
       const threadList = a.threadMessages(threadId);
@@ -1075,8 +1102,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
         const submitted = await store.backend.runAgentTask({ goal, context: { schemaVersion: 1, canvasId: store.state.canvasId, threadId: threadId || undefined, selectedNodeIds: ctx.map((n) => n.id).slice(0, 32), threadText: text, resourceRefs, completionConditions: ["完成用户目标；画布写入必须经受控工具批准并读回验证"], modelConfigId: sendModelId || undefined, thinkLevel: thinkLevel || undefined, imageProvider, imageModel, skillName: skill?.name || undefined, skillPrompt: skill ? (skill.md || skill.desc) : undefined, apps: apps.length ? apps : undefined, thinking: fromQa && a.thinking !== "off" ? "light" : a.thinking, autonomy: a.mode === "auto" ? "auto" : a.mode === "managed" ? "managed" : "collab", mode: a.mode === "manual" ? "plan" : "run" } });
         if (!submitted.ok || !submitted.taskId) throw new Error(submitted.error || "任务提交失败");
         patch(m, { task: { taskId: submitted.taskId, status: submitted.status || "PENDING" }, think: { live: true, open: false, secs: "0", lines: [] }, text: "" });
-        // 托管：开跑前先弹授权卡（预算 + 平台/模型），确认后再让后端按预算推进
-        if (a.mode === "managed") setAuthCard({ runId: submitted.taskId, reason: "start", key: "start:" + submitted.taskId });
+        // 托管开跑不再弹「开始托管」授权卡：只在后端真报 budget_required 时出紧凑确认
         watchTask(m, submitted.taskId, t0, tId); return;
       }
       // 没有任务运行时：模糊的出图 / 出视频需求先用问答卡问清楚（思考强度关闭 / 轻度时不问）
@@ -1103,10 +1129,13 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   }
 
   sendLatest.current = () => { void send(); };
+  sendRef.current = (fromQa?: boolean) => { void send(fromQa); };
+  retryRef.current = (index: number) => { const u = a.msgs.slice(0, index).reverse().find((x) => x.role === "u"); if (!u) return; a.draft = u.text; void send(); };
 
   /** 托管授权确认：把平台 / 模型 / 次数上限提交给后端（POST /api/agent/runs/{run_id}/budget） */
   const confirmBudget = async (draft: AutonomyBudget) => {
     if (!authCard) return;
+    if (authCard.runId.startsWith("debug")) { setAuthCard(null); store.toast("调试数据：已按新的额度继续"); return; }
     const body = { image: draft.image, video: draft.video, audio: draft.audio, limit: draft.limit };
     setAuthBusy(true);
     try {
@@ -1360,10 +1389,15 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   };
   /** 选文件 / 粘贴进来的 .zip 交给技能包安装，其余文件照旧 */
   const isZip = (f: File) => /\.zip$/i.test(f.name || "") || /zip/i.test(f.type || "");
-  const pickSkillZip = () => {
-    const fi = document.createElement("input"); fi.type = "file"; fi.accept = ".zip,application/zip,application/x-zip-compressed";
-    fi.onchange = () => { const f = fi.files?.[0]; if (f) void installSkillZip(f); };
-    fi.click();
+  /** / 里的命令：四条只把一句可编辑的指令填进输入框（聚焦，不直接发），清空上下文开新话题、画布不动 */
+  const runSlashCommand = (command: SlashCommand) => {
+    if (command.id === "clear-context") {
+      edRef.current?.dropTrigger();
+      a.draft = ""; a.emit();
+      void startNewThread(store, a);
+      return;
+    }
+    setDraft(command.instruction);
   };
   const slashPalette = () => {
     const box = boxRef.current!;
@@ -1371,7 +1405,17 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     // 先用旧列表渲染再后台刷新：弹层不等网络，新装的技能回来就自动补上
     void a.refreshSkills();
     slashPaletteOpen.current = true;
-    openPop(box, (close) => <Palette a={a} onClose={() => { slashPaletteOpen.current = false; close(); }} onPick={(s) => { slashPaletteOpen.current = false; close(); pickSkill(s); }} onPlugin={(on) => { slashPaletteOpen.current = false; close(); setWebPlugin(on); edRef.current?.dropTrigger(); }} webOn={webOn} webPlugin={webPlugin} width={box.offsetWidth} />, "up", "left", "palette");
+    openPop(box, (close) => <SlashPaletteLive
+      a={a}
+      onClose={() => { slashPaletteOpen.current = false; close(); }}
+      onCommand={(command) => { slashPaletteOpen.current = false; close(); runSlashCommand(command); }}
+      onPickSkill={(name) => { slashPaletteOpen.current = false; close(); pickSkill(name); }}
+      onWeb={(on) => { setWebPlugin(on); edRef.current?.dropTrigger(); }}
+      skillIcon={(k) => <SkillIcon className="ap2-mp-th" skill={k} />}
+      webOn={webOn}
+      webPlugin={webPlugin}
+      width={box.offsetWidth}
+    />, "up", "left", "palette ap2-slash-pop", 560);
   };
   /** 输入框里的 / 或 @ 被删掉 / 替换：对应的选择面板跟着关（@ 面板不再赖着不走） */
   const onTriggerGone = () => {
@@ -1405,10 +1449,15 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     window.addEventListener("cn:agent-drop-nodes", on);
     return () => window.removeEventListener("cn:agent-drop-nodes", on);
   }, [store]);
+  /** 验收口：debugAgentUi 截图时首次停在顶部，保证第一条消息（含引用缩略图）完整可见 */
+  const debugUiMode = new URLSearchParams(location.search).get("debugAgentUi") || "";
   // 发出消息后跟随助手的最新回答（回答 / 卡片长出来就滚进视野；用户主动往上翻就停）
-  useFollowLatest(scrollRef, a.msgs, a.activeThreadId);
+  useFollowLatest(scrollRef, a.msgs, a.activeThreadId, !!debugUiMode && debugUiMode !== "0");
   const full = ui.agentFull;
   const ctxItems = ctxNodes();
+  /* 建议卡跟着选中内容走：选中图片 / 视频 / 文本 / 表格给对应的 4 条，没有就用面板自带的 SUGS（一屏 4 条，不铺长） */
+  const sugKind = ctxItems.find(({ n }) => suggestionsForKind(n.kind))?.n.kind || null;
+  const sugCards = suggestionsForKind(sugKind) || SUGS.slice(0, 4);
   /** 输入列里的 ×：这条消息不再带上它；输入框里 @ 过的话，对应的行内记号一起删掉，两边不打架 */
   const dropDraftTokens = (kind: MentionKind, id: string) => {
     const next = removeMentionTokens(a.draft, kind, id);
@@ -1421,7 +1470,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   };
   /* 任务清单条：只认当前线程最后一条「带 task 的消息」——新任务替换旧清单，丢弃方案后清空就不再出，避免旧清单复活 */
   const lastTaskMsg = [...a.msgs].reverse().find((m) => !!m.task);
-  const checklistTask = lastTaskMsg?.task && lastTaskMsg.task.checklist?.length && !lastTaskMsg.task.plan ? lastTaskMsg.task : null;
+  /* 最后一条助手消息的操作条常驻显示，其它行悬停再出（见 CSS） */
+  const lastAssistantId = [...a.msgs].reverse().find((m) => m.role === "a")?.id || "";
+  /* 已结束（完成 / 停止 / 失败 / 阻塞）的清单不再挂在输入框上方 */
+  const checklistTask = lastTaskMsg?.task && lastTaskMsg.task.checklist?.length && !lastTaskMsg.task.plan && !TASK_UI_SETTLED.has(String(lastTaskMsg.task.status || "")) ? lastTaskMsg.task : null;
   const [checklistOpen, setChecklistOpen] = useState(false);
   const checklistBarKey = useRef("");
   // 默认收起：新任务开跑 / 切线程都回到收起；同一条任务内保留用户手动展开的状态
@@ -1466,9 +1518,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
           </div>
           <h2>今天一起创作点什么？</h2>
           <p className="ap2-sub">挑一张卡片开始，或者直接说你想画的画面。</p>
-          <div className="ap2-sugs" aria-live="off" onPointerEnter={() => setSugHover(true)} onPointerLeave={() => setSugHover(false)}
-            onFocus={() => setSugFocus(true)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSugFocus(false); }}>
-            {SUGS.slice((sugPage % 3) * 2, (sugPage % 3) * 2 + 2).map(([ic, t, d, q]) => <button key={t} className="ap2-sug" data-q={q} onClick={() => setDraft(q)}><span className="ap2-sug-ic"><Icon name={ic} size="s" /></span><span className="ap2-sug-b"><b className="ap2-sug-t">{t}</b><small className="ap2-sug-d">{d}</small></span><span className="ap2-sug-arrow"><Icon name="right" size="s" /></span></button>)}
+          <div className="ap2-sugs" aria-live="off">
+            {sugCards.map(([ic, t, d, q]) => <button key={t} className="ap2-sug" data-q={q} onClick={() => setDraft(q)}><span className="ap2-sug-ic"><Icon name={ic} size="s" /></span><span className="ap2-sug-b"><b className="ap2-sug-t">{t}</b><small className="ap2-sug-d">{d}</small></span><span className="ap2-sug-arrow"><Icon name="right" size="s" /></span></button>)}
           </div>
         </div>
           : <>{a.historyHasMore ? <MessageScrollerItem animated={false} className="ap2-item ap2-earlier-row" key="earlier">
@@ -1477,7 +1528,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
             ? <MessageScrollerItem animated={false} className="ap2-item" key={row.key}><Marker className="ap2-day" sticky variant="separator"><MarkerContent><MarkerTime date={row.at} locale="zh-CN" /></MarkerContent></Marker></MessageScrollerItem>
             : (() => { const m = row.m; const i = row.i; return (
               <MessageScrollerItem className="ap2-item" data-msg-id={m.id} key={row.key} messageId={m.id}>
-                <Msg m={m} i={i} isNew={i >= seen.current} a={a} ctl={ctl} onRetry={() => { const u = a.msgs.slice(0, i).reverse().find((x) => x.role === "u"); if (u) { a.draft = u.text; void send(); } }} onBranch={() => branch(i)} onQ={setDraft} onSkillInstallConfirm={() => void confirmRepositoryInstall(m)} onSkillInstallCancel={() => cancelRepositoryInstall(m)} onQa={(card, skip) => answerQa(m, card, skip)} models={cardModels} onApprovePlan={(steps) => void approvePlan(m, steps)} onRegenerate={(items) => void regenerate(m, items, "")} />
+                <Msg m={m} i={i} isNew={i >= seen.current} isLastAssistant={m.id === lastAssistantId} sig={agentMsgSig(m, m.id === lastAssistantId, a.busy)} a={a} ctl={ctl} onRetry={() => retryRef.current(i)} onQ={setDraft} onSkillInstallConfirm={() => void confirmRepositoryInstall(m)} onSkillInstallCancel={() => cancelRepositoryInstall(m)} onQa={(card, skip) => answerQa(m, card, skip)} onQaPick={(card, option, qi) => answerQaPick(m, card, option, qi)} models={cardModels} onApprovePlan={(steps) => void approvePlan(m, steps)} onRegenerate={(items) => void regenerate(m, items, "")} />
                 {memCand && memCand.threadId === (a.activeThreadId || "") && memCand.msgId === m.id
                   ? <MemoryCandidateCard busy={memBusy} items={memCand.items} onConfirm={(ids) => void confirmMemory(ids)} onDismiss={() => void dismissMemory()} /> : null}
               </MessageScrollerItem>
@@ -1487,33 +1538,44 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
             </MessageScrollerContent>
           </MessageScrollerViewport>
           <AgentQueryLocator msgs={a.msgs} />
-          <MessageScrollerButton className="ap2-jump" unseenLabel={(n) => "回到最新 · " + n + " 条新消息"} />
         </MessageScroller>
       </MessageScrollerProvider>
-      {/* 任务清单条：钉在输入框上方，默认收起，点整条展开（不占消息流） */}
+      {/* 预算确认 / 任务清单 / 排队：都在输入框上方的正常文档流里，不叠浮层
+          （顺序：消息 → 预算 → 任务清单 → 排队 → 输入框） */}
+      {authCard?.reason === "budget_required" ? <BudgetConfirm busy={authBusy} initial={authCard.initial} onContinue={(draft) => void confirmBudget(draft)} onPartial={(draft) => void confirmBudget(draft)} onStop={() => void endAutonomy()} /> : null}
       {checklistTask?.checklist?.length ? <TaskChecklistBar items={checklistTask.checklist} onToggle={() => setChecklistOpen((value) => !value)} open={checklistOpen} status={checklistTask.status} /> : null}
-      <div className="ai ap2-composer" id="aiBox" ref={boxRef}>
-        {/* 待发送队列 / 标注 / 上下文芯片统一浮在输入区上方：它们原来占正常布局，
-            一出现就把输入区顶高、消息区压矮（助手新建节点自动选中时最明显），看起来就是上下跳。 */}
-        <div className="ap2-composer-float">
-        {a.queue.length ? <div className="ap2-queue" id="aQueue" aria-label="待发送消息队列">
-          <div className="ap2-queue-hd">
-            <span className="ap2-queue-title">待发送</span>
-            <span className="ap2-queue-count">{a.queue.length}/{QUEUE_MAX}</span>
-            <span className="ap2-queue-hint">助手结束后自动发送</span>
-          </div>
-          <div className="ap2-queue-list">
-            {a.queue.map((item, index) => <div className="ap2-queue-row" key={item.id} data-queue-id={item.id}>
-              <span className="ap2-queue-idx">{index + 1}</span>
-              <span className="ap2-queue-text" title={item.label}>{item.label}</span>
-              <span className="ap2-queue-acts">
-                <button className="ap2-queue-btn" type="button" aria-label="编辑排队消息" title="编辑" onClick={() => editQueued(item)}><Icon name="pencil" size="xs" /></button>
-                <button className="ap2-queue-btn" type="button" aria-label="立即发送" title="立即发送" onClick={() => sendQueuedNow(item)}><AnimatedSendIcon size={16} /></button>
-                <button className="ap2-queue-btn" type="button" aria-label="删除排队消息" title="删除" onClick={() => deleteQueued(item)}><Icon name="x" size="xs" /></button>
-              </span>
-            </div>)}
-          </div>
+      {a.queue.length ? <div className={"ap2-queue is-flow" + (queueOpen ? " is-open" : "")} id="aQueue" aria-label="待发送消息队列">
+        <div className="ap2-queue-head">
+          <button aria-expanded={queueOpen} className="ap2-queue-line" type="button" onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setQueueOpen((value) => !value)}
+            aria-label={"排队 " + a.queue.length + " 条：" + a.queue[0].label + "，点开看全部"}>
+            <Icon name="list" size="xs" />
+            <span className="ap2-queue-lead">排队 {a.queue.length} 条：</span>
+            <span className="ap2-queue-text" title={a.queue[0].label}>{a.queue[0].label}</span>
+            {a.queue.length > 1 ? <span className="ap2-queue-more">等 {a.queue.length} 条</span> : null}
+            <span className="ap2-queue-caret"><Icon name="down" size="xs" /></span>
+          </button>
+          <span className="ap2-queue-quick">
+            <button className="ap2-queue-btn" type="button" aria-label="编辑排队消息" title="编辑" onClick={() => editQueued(a.queue[0])}><Icon name="pencil" size="xs" /></button>
+            <button className="ap2-queue-btn" type="button" aria-label="立即发送" title="立即发送" onClick={() => sendQueuedNow(a.queue[0])}><AnimatedSendIcon size={16} /></button>
+            <button className="ap2-queue-btn" type="button" aria-label="删除排队消息" title="删除" onClick={() => deleteQueued(a.queue[0])}><Icon name="x" size="xs" /></button>
+          </span>
+        </div>
+        {queueOpen ? <div className="ap2-queue-list">
+          {a.queue.map((item, index) => <div className="ap2-queue-row" key={item.id} data-queue-id={item.id}>
+            <span className="ap2-queue-idx">{index + 1}</span>
+            <span className="ap2-queue-text" title={item.label}>{item.label}</span>
+            <span className="ap2-queue-acts">
+              <button className="ap2-queue-btn" type="button" aria-label="编辑排队消息" title="编辑" onClick={() => editQueued(item)}><Icon name="pencil" size="xs" /></button>
+              <button className="ap2-queue-btn" type="button" aria-label="立即发送" title="立即发送" onClick={() => sendQueuedNow(item)}><AnimatedSendIcon size={16} /></button>
+              <button className="ap2-queue-btn" type="button" aria-label="删除排队消息" title="删除" onClick={() => deleteQueued(item)}><Icon name="x" size="xs" /></button>
+            </span>
+          </div>)}
         </div> : null}
+      </div> : null}
+      <div className="ai ap2-composer" id="aiBox" ref={boxRef}>
+        {/* 标注 / 上下文芯片仍浮在输入区上方：它们只在粘贴 / 点选时短暂出现，不占输入区高度 */}
+        <div className="ap2-composer-float">
         {annChat.length ? <div className="ap2-annrow" id="aAnn">
           {annChat.map((g) => <span className="ap2-ann" key={g.nodeId} title={g.nodeTitle + " · " + g.annotations.length + " 条标注"}>
             <span className="ap2-ann-n">{g.annotations.length}</span>
@@ -1534,8 +1596,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
           {ui.agentPick ? <span className="cchip">点画布上的节点加入上下文 · Esc 结束</span> : null}
         </div>
         </div>
-        {/* 输入列：跟节点生成面板同一套（.gp-in .sq / .chip-in）——第一个是「从画布点选」，中间是这条消息会带上的
-            画布节点 / 素材（正方形缩略图 + 序号，悬停出 ×），最后是「+」（原来底栏那颗，菜单不变）。
+        {/* 输入列：跟节点生成面板同一套（.gp-in .sq / .chip-in）——第一个是「从画布点选」，后面是这条消息会带上的
+            画布节点 / 素材（正方形缩略图 + 序号，悬停出 ×）；「＋」已经移到下方底栏第一位。
             选中、点选加入、在输入框里 @ 的节点都会随消息发出去，这里全部看得见、能去掉。 */}
         <div className="gp-in ap2-in" id="aIns">
           <button className={"sq tipT" + (ui.agentPick ? " on" : "")} data-p="agent-pick" data-tip="从画布点选节点加入对话" aria-label="从画布点选节点加入对话" type="button"
@@ -1560,26 +1622,18 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
               <span className="x" role="button" aria-label={"不发送 " + ref.title} onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); a.refs = a.refs.filter((x) => x.id !== ref.id); dropDraftTokens("ref", ref.id); a.emit(); }}><Icon name="x" size="xs" /></span>
             </button>;
           })}
-          <button className="sq tipT" id="aPlus" data-tip="添加" aria-label="添加" type="button" onClick={(e) => plusMenu(ctl, a, e.currentTarget, pickSkill, { pickZip: pickSkillZip, installZip: (f) => { void installSkillZip(f); } })}><Icon name="plus" size="s" /></button>
         </div>
-        {/* 以图搜图：Boss 不要外面那层白色圆角胶囊底（.ap2-ctxrow 的卡片底），改成输入区里的一行
-            纯文字 / 图标按钮——无底色、无边框、无胶囊，hover 只变字色。只在选中图片节点时出现，不占空行。 */}
-        {ctxItems.some(({ n }) => n.kind === "image" && srcOf(n)) ? <button className="ap2-revlink" id="aReverse" title="用这张（或这几张里的第一张）找相似参考图" onClick={() => void reverseSearch(ctl, a)} type="button"><Icon name="search" size="xs" />以图搜图</button> : null}
-        {authCard ? <AutonomyCard busy={authBusy} initial={authCard.initial} models={models} reason={authCard.reason} onCancel={endAutonomy} onConfirm={confirmBudget} /> : null}
         <InputGroup className="ap2-input"><MentionInput id="aiInput" ref={edRef} value={a.draft}
-          placeholder={a.busy ? (full ? "助手执行中 · 按 Enter 加入队列" : "Enter 加入队列") : voicePhase === "recording" ? "正在聆听…" : voicePhase === "transcribing" ? "正在转写…" : (full ? "描述创意或需求，/ 使用技能，@ 引用参考或使用应用" : "随心输入")}
+          placeholder={voicePhase === "recording" ? "正在聆听…" : voicePhase === "transcribing" ? "正在转写…" : "交代一件事，@ 引用节点或素材，/ 用命令"}
           onChange={onDraftInput} onEnter={() => { if (a.busy) enqueueDraft(); else void send(); }} onTrigger={onMentionTrigger} onTriggerGone={onTriggerGone}
           resolve={resolveChip} onRemove={dropMention} onPasteFiles={pasteImages}
-          onChipHover={(chip, rect) => { if (chip && rect) hoverChip(chip, rect); else leaveChip(); }}
-          onFocus={() => setSugFocus(true)} onBlur={() => setSugFocus(false)} /></InputGroup>
+          onChipHover={(chip, rect) => { if (chip && rect) hoverChip(chip, rect); else leaveChip(); }} /></InputGroup>
         <div className="foot ap2-foot" data-voice={voicePhase}>
-          <FolderButton ctl={ctl} a={a} />
-          <CaptureButton ctl={ctl} a={a} />
+          <button className="ib tipT ap2-btn" id="aPlus" data-tip="添加" aria-label="添加" type="button" onClick={(e) => plusMenu(ctl, a, e.currentTarget, { installZip: (f) => { void installSkillZip(f); } })}><Icon name="plus" size="s" /></button>
           <button className="pill ghost ap2-pill" id="aMode" data-autonomy={a.mode} onClick={(e) => openPop(e.currentTarget, (close) => <>{AUTONOMY_MODES.map(([k, ic, t, d]) => <button key={k} className={"mi" + (a.mode === k ? " on" : "")} data-m={k} onClick={() => { close(); a.setMode(k); }}><span className="ic"><Icon name={ic} size="s" /></span><span>{t}<span className="d">{d}</span></span>{a.mode === k ? <span className="k"><Icon name="check" size="s" /></span> : null}</button>)}</>, "up")}><Icon name={AUTONOMY_MODES.find(([k]) => k === a.mode)?.[1] || "cursor"} size="s" />{a.mode === "auto" ? (full ? "自动推进" : "自动") : a.mode === "managed" ? (full ? "托管" : "托管") : (full ? "协作" : "协作")}<Icon name="down" size="xs" /></button>
-          <button className={"pill ghost tipT ap2-pill" + (full ? "" : " icon")} id="aThink" data-thinking={a.thinking} aria-label={"思考强度：" + THINKING.find(([k]) => k === a.thinking)?.[1]} data-tip={"思考强度：" + THINKING.find(([k]) => k === a.thinking)?.[1]} onClick={(e) => openPop(e.currentTarget, (close) => <><div className="mh">思考强度</div>{THINKING.map(([k, t, d]) => <button key={k} className={"mi" + (a.thinking === k ? " on" : "")} data-t={k} onClick={() => { close(); a.setThinking(k); }}><span className="ic"><Icon name="brain" size="s" /></span><span>{t}<span className="d">{d}</span></span>{a.thinking === k ? <span className="k"><Icon name="check" size="s" /></span> : null}</button>)}</>, "up")}><Icon name="brain" size="s" />{full ? THINKING.find(([k]) => k === a.thinking)?.[1] : null}{a.thinking === "off" ? null : <i className={"thk l" + THINKING.findIndex(([k]) => k === a.thinking)} />}</button>
           <span className="sp" />
+          <button className="pill ghost tipT ap2-pill" id="aModel" aria-label={modelHint} data-tip={modelHint} onClick={(e) => modelMenu(e.currentTarget, e.detail === 0)}><Icon name="sparkle" size="s" /><span className="amodel-name ap2-amodel">{modelButtonLabel}</span></button>
           <ContextMeter model={a.model} usage={liveUsage} estimate={ctxBreak()} memOn={a.memOn} onCompact={() => compact(ctl, a)} onMemory={() => memoryModal(a)} />
-          <button className="pill ghost tipT ap2-pill" id="aModel" aria-label={modelHint} data-tip={modelHint} onClick={(e) => modelMenu(e.currentTarget, e.detail === 0)}><Icon name="sparkle" size="s" /><span className="amodel-name ap2-amodel">{modelLabel}</span></button>
           {/* 录音/转写时 #aMic 原位变身成胶囊（方案 7）：红点 + 计时；不额外占一行，其它按钮位置保持 */}
           <button className={"ib ap2-btn" + (voicePhase === "idle" ? "" : " voice-live") + (voicePhase === "recording" ? " rec" : "")} id="aMic" aria-label={voicePhase === "recording" ? "结束语音输入" : voicePhase === "transcribing" ? "正在转写" : "语音输入"} aria-pressed={voicePhase === "recording"} data-voice-phase={voicePhase} disabled={voicePhase === "transcribing"} onClick={() => void toggleVoice()}>
             {voicePhase === "recording"
@@ -1760,20 +1814,175 @@ function settleGenText(text: string, executed: boolean): string {
   return text.replace(PENDING_GEN_RE, executed ? "已确认并开始生成。" : "这张待生成卡片已经失效，需要的话让我重新整理一次。");
 }
 
-function Msg({ m, i, isNew, a, ctl, models, onRetry, onBranch, onQ, onSkillInstallConfirm, onSkillInstallCancel, onQa, onApprovePlan, onRegenerate }: { m: AgentMsg; i: number; isNew: boolean; a: AgentState; ctl: Ctl; models: ModelSpec[]; onRetry: () => void; onBranch: () => void; onQ: (q: string) => void; onSkillInstallConfirm: () => void; onSkillInstallCancel: () => void; onQa: (card: QaCard, skip: boolean) => void; onApprovePlan: (steps: AgentTaskPlan["steps"]) => void; onRegenerate: (items: AgentRegenerateItem[]) => void }) {
+/** 完成行 / 步骤行的时长：6 分 12 秒 */
+const fmtSpan = (s: number) => { const n = Math.max(0, Math.round(s)); return n >= 60 ? Math.floor(n / 60) + " 分 " + (n % 60) + " 秒" : n + " 秒"; };
+
+/** 多 agent：每个 agent 一行（名字 / 在做什么 / 右侧状态或百分比），下面一条 3px 细进度条 */
+function WorkerRows({ workers }: { workers: NonNullable<AgentMsg["workers"]> }) {
+  const statusOf = (status: string, progress?: number) => {
+    if (status === "done" || status === "completed" || status === "succeeded") return "完成";
+    if (status === "failed" || status === "error") return "失败";
+    if (progress !== undefined) return Math.round(progress) + "%";
+    return "运行中";
+  };
+  return <div className="ap2-workers" data-workers>
+    {workers.map((w) => <div className="ap2-worker" key={w.id} data-worker-id={w.id} data-worker-status={w.status}>
+      <div className="ap2-worker-row">
+        <b className="ap2-worker-name" title={w.title}>{w.title}</b>
+        <span className="ap2-worker-line" title={w.line || w.title}>{w.line || (w.status === "running" ? "正在执行" : "")}</span>
+        <span className="ap2-worker-state tnum">{statusOf(w.status, w.progress)}</span>
+      </div>
+      <i className={"ap2-worker-bar" + (w.progress === undefined ? " is-idle" : "")} aria-hidden="true">
+        <b style={w.progress === undefined ? undefined : { transform: "scaleX(" + Math.max(0.02, Math.min(1, w.progress / 100)) + ")" }} />
+      </i>
+    </div>)}
+  </div>;
+}
+
+/** 写文件 / 跑命令的紧凑确认：一行说明 + 同意 / 拒绝（POST /api/agent/runs/{runId}/approve） */
+function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Partial<AgentMsg>) => void }) {
+  const approval = m.approval;
+  const [busy, setBusy] = useState(false);
+  if (!approval) return null;
+  const title = approval.kind === "file" ? "要写入文件" : approval.kind === "budget" ? "要花生成额度" : "要在这台电脑上跑命令";
+  const settled = approval.status === "allowed" || approval.status === "denied";
+  const respond = async (allow: boolean) => {
+    if (busy || settled) return;
+    const runId = m.task?.taskId || "";
+    if (!runId || runId.startsWith("debug")) {
+      patch({ approval: { ...approval, status: allow ? "allowed" : "denied" } });
+      ctl.store.toast(allow ? "已同意（调试数据未发送）" : "已拒绝（调试数据未发送）");
+      return;
+    }
+    setBusy(true);
+    patch({ approval: { ...approval, status: "sending" } });
+    try {
+      const res = await fetch("/api/agent/runs/" + encodeURIComponent(runId) + "/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: approval.id, allow }) });
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null) as { detail?: unknown } | null;
+        throw new Error(typeof detail?.detail === "string" ? detail.detail : "HTTP " + res.status);
+      }
+      patch({ approval: { ...approval, status: allow ? "allowed" : "denied" } });
+      ctl.store.toast(allow ? "已同意，继续执行" : "已拒绝，助手会换一种做法");
+    } catch (error) {
+      patch({ approval: { ...approval, status: "error" } });
+      ctl.store.toast("确认失败：" + (error instanceof Error ? error.message : "未知错误"));
+    } finally { setBusy(false); }
+  };
+  return <div className="ap2-confirm" data-approval data-status={approval.status || "pending"}>
+    <div className="ap2-cf-t">{title}</div>
+    <div className="ap2-cf-d" title={approval.summary}>{approval.summary || "助手需要你的确认才能继续"}</div>
+    {settled
+      ? <div className="ap2-cf-state">{approval.status === "allowed" ? "已同意，继续执行" : "已拒绝"}</div>
+      : <div className="ap2-cf-acts">
+        <button className="ap2-cf-btn" type="button" disabled={busy} onClick={() => void respond(false)}>拒绝</button>
+        <button className="ap2-cf-btn is-solid" type="button" disabled={busy} onClick={() => void respond(true)}>{busy || approval.status === "sending" ? "提交中…" : "同意"}</button>
+      </div>}
+  </div>;
+}
+
+/** 紧凑预算确认（budget_required）：还要再出 N 张 / 预计多少积分 / 三个选择；不再铺大授权卡 */
+function BudgetConfirm({ initial, busy, onContinue, onPartial, onStop }: {
+  initial?: AutonomyBudget;
+  busy?: boolean;
+  onContinue: (draft: AutonomyBudget) => void;
+  onPartial: (draft: AutonomyBudget) => void;
+  onStop: () => void;
+}) {
+  const kinds = ["image", "video", "audio"] as const;
+  type Kind = (typeof kinds)[number];
+  const unit: Record<Kind, string> = { image: "张图", video: "条视频", audio: "段配音" };
+  const needOf = (kind: Kind) => Math.max(0, Math.round(Number(initial?.needs?.[kind] || 0)));
+  const requestedOf = (kind: Kind) => Math.max(0, Math.round(Number(initial?.requested?.[kind] || 0)));
+  const budgetOf = (kind: Kind) => Math.max(0, Math.round(Number(initial?.budget?.[kind] || initial?.[kind]?.max || initial?.limit || 0)));
+  const usedOf = (kind: Kind) => Math.max(0, Math.round(Number(initial?.used?.[kind] || 0)));
+  const kind: Kind = kinds.find((k) => needOf(k) > 0) || kinds.find((k) => requestedOf(k) > 0) || "image";
+  const need = needOf(kind) || Math.max(1, budgetOf(kind) - usedOf(kind)) || 1;
+  const estimated = requestedOf(kind);
+  const limit = budgetOf(kind);
+  const remaining = Math.max(1, limit - usedOf(kind));
+  const partial = Math.max(1, Math.min(need, remaining));
+  const nextLimit = Math.max(limit * 2, Math.ceil((estimated || need * 8) / 10) * 10, need);
+  const draftFor = (max: number, cap: number): AutonomyBudget => {
+    const draft: AutonomyBudget = { limit: cap };
+    for (const k of kinds) draft[k] = { max: k === kind ? max : Math.max(1, budgetOf(k) || needOf(k) || 1) };
+    return draft;
+  };
+  return <div className="ap2-confirm ap2-budget" data-budget-confirm data-budget-need={need} data-budget-est={estimated} data-budget-limit={limit}>
+    <div className="ap2-cf-t">还要再出 {need} {unit[kind]}</div>
+    <div className="ap2-cf-d">{estimated && limit ? "预计 " + estimated + " 积分，超过单次 " + limit + " 积分的上限。" : "超过单次 " + (limit || "?") + " " + (estimated ? "积分" : unit[kind]) + " 的上限，要先放宽额度才能继续。"}</div>
+    <div className="ap2-cf-acts">
+      <button className="ap2-cf-btn is-solid" type="button" disabled={busy} onClick={() => onContinue(draftFor(nextLimit, nextLimit))}>继续，这次放宽到 {nextLimit}</button>
+      <button className="ap2-cf-btn" type="button" disabled={busy} onClick={() => onPartial(draftFor(partial, partial))}>只出前 {partial} {unit[kind]}</button>
+      <button className="ap2-cf-btn" type="button" disabled={busy} onClick={onStop}>先停下</button>
+    </div>
+  </div>;
+}
+
+/** 便宜的渲染签名：patchMessage 会原地改对象再换数组，只比 m 引用会漏更新，所以主列表按它跳过没变化的行 */
+function agentMsgSig(m: AgentMsg, isLastAssistant: boolean, busy: boolean): string {
+  const tools = (m.tools || []).map((t) => t.state[0] + "|" + String(t.label || "").length + "|" + (t.secs || "")).join(",");
+  const reviews = (m.reviews || []).map((r) => r.items.map((it) => (it.ok ? "1" : "0") + (it.url ? "u" : "-") + String(it.label || "").length).join("+") + ":" + String(r.summary || "").length).join(",");
+  const workers = (m.workers || []).map((w) => w.id + ":" + w.status + ":" + w.line.length + ":" + (w.progress ?? "")).join(",");
+  const task = m.task ? [m.task.taskId, m.task.status, m.task.plan ? String(m.task.plan.kind || "") + ":" + ((m.task.plan.nodes || []).length) + ":" + ((m.task.plan.steps || []).length) + ":" + String(m.task.plan.summary || "").length : "", (m.task.checklist || []).map((it) => it.state).join("")].join("|") : "";
+  const qa = m.qa ? m.qa.status + ":" + m.qa.goal.length + ":" + m.qa.picks.map((p) => p.length).join("") : "";
+  return [
+    m.role, m.text.length, m.streaming ? 1 : 0, isLastAssistant ? 1 : 0, busy ? 1 : 0, isLastAssistant ? 1 : 0,
+    m.think ? (m.think.live ? 1 : 0) + m.think.secs + (m.think.lines || []).join("|") : "0",
+    m.reasoning?.length || 0, m.procOpen ? 1 : 0, tools,
+    m.selfCheck ? (m.selfCheck.passed ? 1 : 0) + ":" + m.selfCheck.items.map((it) => it.text + (it.ok ? 1 : 0)).join("|") : "",
+    reviews, workers, m.approval ? m.approval.id + ":" + (m.approval.status || "") + ":" + m.approval.summary.length : "",
+    m.results?.length || 0, (m.ctx || []).length,
+    (m.webSearch || []).map((c) => c.key + ":" + c.status + ":" + c.sources.length + ":" + c.query.length + ":" + c.error.length).join("|"),
+    (m.webImages || []).map((c) => c.key + c.status + c.items.length).join("|"),
+    m.suggestions?.length || 0, (m.suggestions || []).join("|"), m.acts?.length || 0,
+    m.memSaved ? m.memSaved.text : "", m.compactions?.length || 0, m.skillInstall ? m.skillInstall.status : "",
+    m.error || "", m.credits ?? "", m.undo ? 1 : 0, m.stopped ? 1 : 0, task, qa, m.at || 0, m.origin || "",
+    m.skill || "",
+  ].join("\u0001");
+}
+
+type MsgProps = {
+  m: AgentMsg; i: number; isNew: boolean; isLastAssistant: boolean; sig: string;
+  a: AgentState; ctl: Ctl; models: ModelSpec[];
+  onRetry: () => void; onQ: (q: string) => void;
+  onSkillInstallConfirm: () => void; onSkillInstallCancel: () => void;
+  onQa: (card: QaCard, skip: boolean) => void;
+  onQaPick: (card: QaCard, option: string, qi: number) => void;
+  onApprovePlan: (steps: AgentTaskPlan["steps"]) => void;
+  onRegenerate: (items: AgentRegenerateItem[]) => void;
+};
+
+function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, onSkillInstallConfirm, onSkillInstallCancel, onQa, onQaPick, onApprovePlan, onRegenerate }: MsgProps) {
   const nw = isNew ? " new" : "";
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [imagesOpen, setImagesOpen] = useState(false);
+  const focus = (id: string) => { if (ctl.store.state.ui.agentFull) ctl.store.setUI({ agentFull: false }); setTimeout(() => ctl.focusNode(id), 60); };
   const copy = async () => { try { await navigator.clipboard.writeText(copyableText(m.text || "")); ctl.store.toast("已复制"); } catch { ctl.store.toast("剪贴板不可用"); } };
   if (m.role === "u") {
     // 发送时已经带 ctx；历史消息（后端只存文本）按 @标题 反查当前画布，补出上下文。
-    // @ 的节点 / 素材在正文里内联成缩略图胶囊（点一下定位到画布），技能是行内技能胶囊（有封面显示封面）；
-    // 不再在气泡上方单独挂一排。
     const shown = displayUserText(m.text || "");
     // 老数据里技能只写在「本轮按技能「X」来做。」这句里：剥掉文字的同时把它还原成技能胶囊
     const legacySkill = m.skill || (String(m.text || "").match(LEGACY_SKILL_RE)?.[1] ?? undefined);
     const ctx = m.ctx?.length ? m.ctx : inferCtxFromText(ctl.store, shown);
     const copyUser = async () => { try { await navigator.clipboard.writeText(copyableText(shown)); ctl.store.toast("已复制"); } catch { ctl.store.toast("剪贴板不可用"); } };
+    /* 引用缩略图：右对齐、最多 6 个；没有图用线性图标；ctx 为空整排不渲染 */
+    const refs = ctx.filter((c) => c.kind !== "app").slice(0, 6);
     return <div className={"msg u" + nw} data-i={i} data-msg-id={m.id}>
-      <Bubble className="ap2-bub-u" variant="secondary"><BubbleContent className="ap2-bub-body"><MessageText text={shown} ctx={ctx} ctl={ctl} skill={legacySkill} own={!!m.ctx?.length} skills={a.skills} /></BubbleContent></Bubble><MessageTime at={m.at} /><div className="mact"><button title="复制" onClick={copyUser}><Icon name="copy" size="xs" /></button></div></div>;
+      {refs.length ? <div className="ap2-refs" aria-label="这条消息引用的节点">
+        {refs.map((c, index) => <button key={(c.id || c.title) + ":" + index} type="button" className={"ap2-ref" + (c.src ? "" : " is-icon")} title={c.title}
+          onClick={() => { if (c.id) focus(c.id); }}>
+          {c.src ? <ThumbImg src={c.src} width={68} fallback={<Icon name={c.kind === "video" ? "video" : c.kind === "table" ? "grid" : "image"} size="s" />} />
+            : <Icon name={c.kind === "video" ? "video" : c.kind === "table" ? "grid" : c.kind === "text" ? "msg" : "image"} size="s" />}
+        </button>)}
+      </div> : null}
+      <Bubble className="ap2-bub-u" variant="secondary"><BubbleContent className="ap2-bub-body">{/* 上方已有引用缩略图：正文只做 @ 命中的行内胶囊，不再把没匹配到的引用补到末尾（否则同一条消息出现两遍） */}
+        <MessageText text={shown} ctx={ctx} ctl={ctl} skill={legacySkill} own={false} skills={a.skills} /></BubbleContent></Bubble>
+      <MessageTime at={m.at} />
+      <div className="mact ap2-mact-u"><button title="复制" aria-label="复制" onClick={copyUser}><Icon name="copy" size="xs" /></button></div>
+    </div>;
   }
   const patch = (p: Partial<AgentMsg>) => a.patchMessage(m, p);
   /* 方案卡「跟随助手默认」：卡片里凡是没写模型的步骤，都按「这一类排第一个模型」的能力列比例 / 分辨率等选项，
@@ -1797,45 +2006,120 @@ function Msg({ m, i, isNew, a, ctl, models, onRetry, onBranch, onQ, onSkillInsta
     }
     return [...byTitle.values()].slice(0, 8);
   })();
-  return <div className={"msg a" + nw} data-i={i} data-msg-id={m.id}>
-    <Proc m={m} patch={patch} />
-    {m.webSearch?.length ? <div className="websearch-cards">{m.webSearch.map((card) => <WebSearchCard card={card} key={card.key} />)}</div> : null}
-    {m.memSaved ? <div className="memrow"><Icon name="check" size="xs" />已写入{m.memSaved.scope}记忆：{m.memSaved.text}<button className="linkbtn" onClick={() => memoryModal(a)}>管理</button></div> : null}
-    {m.compactions?.length ? <CompactNotice key={m.compactions[m.compactions.length - 1].id} notice={m.compactions[m.compactions.length - 1]} times={m.compactions.length} /> : null}
+  const live = !!m.think?.live || !!m.streaming || (m.tools || []).some((t) => t.state === "run");
+  const taskStatus = String(m.task?.status || "");
+  const taskSettled = !m.task || TASK_UI_SETTLED.has(taskStatus);
+  const stopped = !!m.stopped || taskStatus === "STOPPED" || taskStatus === "CANCELLED";
+  const showStop = !live && stopped;
+  /* 问答卡还开着 = 这一轮没结束，不显示完成行 */
+  const waitingQa = !!m.qa && m.qa.status === "open";
+  const pendingPlan = !!m.task?.plan && TASK_UI_SETTLED.has(taskStatus);
+  const showDone = isLastAssistant && taskSettled && !live && !stopped && !waitingQa && !pendingPlan
+    && ((m.took || 0) >= 0.5 || m.credits != null || taskStatus === "COMPLETED" || taskStatus === "SUCCEEDED");
+  const canUndo = !stopped && !pendingPlan && m.undo !== false && (m.undo === true || taskStatus === "COMPLETED" || taskStatus === "SUCCEEDED");
+  const undoRun = async () => {
+    const runId = m.task?.taskId || "";
+    if (!runId) return;
+    if (runId.startsWith("debug")) { ctl.store.toast("调试数据不执行撤销"); return; }
+    try {
+      const res = await fetch("/api/agent/undo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run_id: runId }) });
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null) as { detail?: unknown } | null;
+        throw new Error(typeof detail?.detail === "string" ? detail.detail : "HTTP " + res.status);
+      }
+      await ctl.store.refreshAuthoritative();
+      ctl.store.toast("已撤销这次助手的全部改动");
+    } catch (error) {
+      ctl.store.toast("撤销失败：" + (error instanceof Error ? error.message : "未知错误"));
+    }
+  };
+  const undoMemSaved = async () => {
+    const text = m.memSaved?.text || "";
+    const record = [...a.memUser, ...a.memCanvas].find((row) => row.text === text) || [...a.memUser, ...a.memCanvas].find((row) => !!text && (row.text.includes(text) || text.includes(row.text)));
+    if (!record) { ctl.store.toast("这条记忆还没同步回来，稍后在记忆里删"); return; }
+    try { await a.deleteMemory(record); patch({ memSaved: undefined }); ctl.store.toast("已撤销这条记忆"); }
+    catch (error) { ctl.store.toast("撤销失败：" + (error instanceof Error ? error.message : "未知错误")); }
+  };
+  const reviews = m.reviews || [];
+  const reviewTotal = reviews.reduce((n, r) => n + r.items.length, 0);
+  const reviewBad = reviews.reduce((n, r) => n + r.items.filter((it) => !it.ok).length, 0);
+  const searchCards = m.webSearch || [];
+  const searching = searchCards.some((card) => card.status === "searching");
+  const searchSources = searchCards.reduce((n, card) => n + card.sources.length, 0);
+  return <div className={"msg a" + nw + (isLastAssistant ? " is-last" : "")} data-i={i} data-msg-id={m.id}>
+    <Proc m={m} />
     {m.heartbeat && !m.streaming ? <HeartbeatLine hb={m.heartbeat} /> : null}
+    {searchCards.length ? <div className="ap2-foldrow">
+      <button className="ap2-fold" type="button" aria-expanded={searchOpen} onClick={() => setSearchOpen((v) => !v)}>
+        <Icon name="search" size="xs" />
+        <span>{searching ? "正在搜索网页…" : "搜索了 " + searchSources + " 条来源"}</span>
+        <span className="ap2-fold-hint">{searchOpen ? "收起" : "可展开"}</span>
+        <span className="ap2-fold-caret"><Icon name="right" size="xs" /></span>
+      </button>
+      {searchOpen ? <div className="websearch-cards">{searchCards.map((card) => <WebSearchCard card={card} key={card.key} />)}</div> : null}
+    </div> : null}
+    {m.memSaved ? <div className="ap2-memrow"><Icon name="brain" size="xs" /><span className="ap2-memrow-text" title={m.memSaved.text}>记住了：{m.memSaved.text}</span><button className="ap2-link" type="button" onClick={() => void undoMemSaved()}>撤销</button></div> : null}
+    {m.compactions?.length ? <CompactNotice key={m.compactions[m.compactions.length - 1].id} notice={m.compactions[m.compactions.length - 1]} times={m.compactions.length} /> : null}
     {m.origin === "agent" ? <div className="ap2-proactive" data-origin="agent"><Icon name="sparkle" size="xs" /><span>助手主动发来</span></div> : null}
-    {m.selfCheck ? <SelfCheckLine check={m.selfCheck} /> : null}
     {m.streaming && !m.text ? <div aria-hidden="true" className="ap2-skeleton"><Skeleton className="ap2-skeleton-line" /><Skeleton className="ap2-skeleton-line is-short" /><Skeleton className="ap2-skeleton-line" /></div> : null}
     {m.text ? <Message align="start" className="ap2-msg-a"><MessageContent className="ap2-mc"><div className="md-chat ap2-bub-a"><Markdown streaming={m.streaming} text={aText} /></div></MessageContent></Message> : null}
-    {/* 下一步建议：只当文字给，不做成按钮（用户 2026-11 明确）；要采纳直接照着说一句即可 */}
-    {m.suggestions?.length ? <div className="ap2-sugs ap2-sugs-text" data-suggestions>
-      <span className="ap2-sugs-hd">下一步建议</span>
-      {m.suggestions.map((text, index) => <p className="ap2-sug-text" key={index}>{text}</p>)}
+    {m.webImages?.length ? <div className="ap2-foldrow">
+      <button className="ap2-fold" type="button" aria-expanded={imagesOpen} onClick={() => setImagesOpen((v) => !v)}>
+        <Icon name="image" size="xs" />
+        <span>参考图 {m.webImages.reduce((n, card) => n + card.items.length, 0)} 张</span>
+        <span className="ap2-fold-hint">{imagesOpen ? "收起" : "可展开"}</span>
+        <span className="ap2-fold-caret"><Icon name="right" size="xs" /></span>
+      </button>
+      {imagesOpen ? <div className="webimgs">{m.webImages.map((card) => <WebImageCard key={card.key} card={card} ctl={ctl} />)}</div> : null}
     </div> : null}
+    <GenerationThumbs m={m} ctl={ctl} extraIds={resultIds} />
+    {reviews.length ? <div className="ap2-gens-meta">
+      <button className="ap2-link" type="button" aria-expanded={reviewOpen} data-review-toggle onClick={() => setReviewOpen((v) => !v)}>
+        {reviewOpen ? "收起审查详情" : reviewTotal ? reviewTotal + " 张" + (reviewBad ? " · " + reviewBad + " 张不合格" : " · 全部合格") : "审查详情"}
+      </button>
+    </div> : null}
+    {reviewOpen && reviews.length ? <div className="ap2-revdetail">{reviews.map((r, k) => <ReviewCard key={k} review={r} ctl={ctl} round={m.reviews!.length > 1 ? k + 1 : 0} onRegenerate={onRegenerate} />)}</div> : null}
+    {m.workers?.length ? <WorkerRows workers={m.workers} /> : null}
+    <ApprovalRow m={m} ctl={ctl} patch={patch} />
     {m.error ? <Alert className="ap2-alert"><Icon name="alert" size="s" /><AlertTitle>{m.error}</AlertTitle><AlertClose aria-label="关闭错误提示" onClick={() => patch({ error: undefined })} /></Alert> : null}
     <div className="ap2-cards">
-      {m.webImages?.length ? <div className="webimgs">{m.webImages.map((card) => <WebImageCard key={card.key} card={card} ctl={ctl} />)}</div> : null}
-      {m.reviews?.length ? m.reviews.map((r, k) => <ReviewCard key={k} review={r} ctl={ctl} round={m.reviews!.length > 1 ? k + 1 : 0} onRegenerate={onRegenerate} />) : null}
-      {!m.reviews?.length && resultIds.length ? <div className="results ap2-results" data-results>{resultIds.map((id) => <ResultCard key={id} id={id} ctl={ctl} />)}</div> : null}
-      {m.task?.plan && TASK_UI_SETTLED.has(m.task.status) && m.task.plan.kind === "generation" ? <GenerationCard plan={m.task.plan} models={models} busy={a.busy} onApprove={onApprovePlan} onFocusNode={(id) => ctl.focusNode(id)} onDiscard={() => patch({ task: m.task ? { ...m.task, plan: null, checklist: undefined } : undefined })} /> : null}
-      {m.task?.plan && TASK_UI_SETTLED.has(m.task.status) && m.task.plan.kind !== "generation" ? <TaskPlanCard plan={m.task.plan} models={planModels} busy={a.busy} onApprove={onApprovePlan} onDiscard={() => patch({ task: m.task ? { ...m.task, plan: null, checklist: undefined } : undefined })} /> : null}
-      {m.qa ? <QaCardView card={m.qa} busy={a.busy} onChange={(qa) => patch({ qa })} onSubmit={() => onQa(m.qa!, false)} onSkip={() => onQa(m.qa!, true)} /> : null}
+      {m.qa ? <QaCardView card={m.qa} busy={a.busy} hideQuestion={!!m.text && !!m.qa.questions[0]?.q && m.text.includes(m.qa.questions[0].q)} onChange={(qa) => patch({ qa })} onSubmit={() => onQa(m.qa!, false)} onSkip={() => onQa(m.qa!, true)} onPick={(option, qi) => onQaPick(m.qa!, option, qi)} /> : null}
       {m.skillInstall ? <SkillInstallCard value={m.skillInstall} onConfirm={onSkillInstallConfirm} onCancel={onSkillInstallCancel} onManage={() => skillsModal(a)} /> : null}
     </div>
-    {m.results?.length ? <div className="mentions">{m.results.map((id) => <NodeMention key={id} id={id} ctl={ctl} />)}</div> : null}
+    {m.task?.plan && TASK_UI_SETTLED.has(m.task.status) ? <div className="ap2-foldrow">
+      <button className="ap2-fold" type="button" aria-expanded={planOpen} data-plan-toggle onClick={() => setPlanOpen((v) => !v)}>
+        <Icon name={m.task.plan.kind === "generation" ? "sparkle" : "layers"} size="xs" />
+        <span title={m.task.plan.summary || undefined}>{m.task.plan.kind === "generation" ? "待生成 " + ((m.task.plan.nodes || []).filter((n) => n.kind === "image" || n.kind === "video").length || (m.task.plan.steps || []).length) + " 张 · 设置并执行" : "方案 · " + (m.task.plan.steps || []).length + " 步"}</span>
+        <span className="ap2-fold-hint">{planOpen ? "收起" : "展开"}</span>
+        <span className="ap2-fold-caret"><Icon name="right" size="xs" /></span>
+      </button>
+      {planOpen && m.task.plan.kind === "generation" ? <GenerationCard plan={m.task.plan} models={models} busy={a.busy} onApprove={onApprovePlan} onFocusNode={(id) => ctl.focusNode(id)} onDiscard={() => patch({ task: m.task ? { ...m.task, plan: null, checklist: undefined } : undefined })} /> : null}
+      {planOpen && m.task.plan.kind !== "generation" ? <TaskPlanCard plan={m.task.plan} models={planModels} busy={a.busy} onApprove={onApprovePlan} onDiscard={() => patch({ task: m.task ? { ...m.task, plan: null, checklist: undefined } : undefined })} /> : null}
+    </div> : null}
     {m.acts ? <ButtonGroup className="ap2-qacts">{m.acts.map((q) => <Button className="ap2-qbtn" key={q} onClick={() => onQ(q)} size="sm" variant="outline">{q}</Button>)}</ButtonGroup> : null}
+    {showStop ? <div className="ap2-done is-stop" data-done="stop"><span>已停止 · 已完成的结果保留在画布上</span></div> : null}
+    {showDone ? <div className="ap2-done" data-done="">
+      {m.took && m.took >= 0.5 ? <span>用时 {fmtSpan(m.took)}</span> : null}
+      {typeof m.credits === "number" ? <span>消耗 {Math.round(m.credits)} 积分</span> : null}
+      {canUndo ? <button className="ap2-done-link" type="button" onClick={() => void undoRun()}>撤销这次的全部改动</button> : null}
+    </div> : null}
+    {isLastAssistant && m.suggestions?.length ? <div className="ap2-sugs ap2-sugs-btns" data-suggestions>
+      {m.suggestions.slice(0, 3).map((text, index) => <button className="ap2-qbtn" key={index} type="button" title={text} onClick={() => onQ(text)}>{text}</button>)}
+    </div> : null}
     <MessageTime at={m.at} />
     {/* 操作条常驻占位：忙碌/流式时只隐藏不卸载。以前是条件渲染，a.busy 每翻一次，所有助手消息就矮 31px，
         整列消息跟着上下跳（实测 750ms 轮询与旧 watcher 抢 busy 时最明显）。 */}
-    <TooltipProvider><ButtonGroup className={"ap2-mact" + (m.think?.live || m.streaming || a.busy ? " is-ghost" : "")}>
+    <TooltipProvider><ButtonGroup className={"ap2-mact" + (live || a.busy ? " is-ghost" : "")}>
       <Tooltip><TooltipTrigger render={<Button aria-label="复制" className="ap2-act" onClick={copy} size="icon-sm" variant="ghost"><Icon name="copy" size="xs" /></Button>} /><TooltipContent>复制</TooltipContent></Tooltip>
-      <Tooltip><TooltipTrigger render={<Button aria-label="好评" aria-pressed={m.fb === "up"} className={"ap2-act" + (m.fb === "up" ? " on" : "")} onClick={() => { patch({ fb: m.fb === "up" ? undefined : "up" }); ctl.store.toast("感谢反馈"); }} size="icon-sm" variant="ghost"><Icon name="thumbup" size="xs" /></Button>} /><TooltipContent>好评</TooltipContent></Tooltip>
-      <Tooltip><TooltipTrigger render={<Button aria-label="差评" aria-pressed={m.fb === "down"} className={"ap2-act" + (m.fb === "down" ? " on" : "")} onClick={() => { patch({ fb: m.fb === "down" ? undefined : "down" }); ctl.store.toast("已记录，会用来改进回答"); }} size="icon-sm" variant="ghost"><Icon name="thumbdown" size="xs" /></Button>} /><TooltipContent>差评</TooltipContent></Tooltip>
-      <Tooltip><TooltipTrigger render={<Button aria-label="分支对话" className="ap2-act" onClick={onBranch} size="icon-sm" variant="ghost"><Icon name="branch" size="xs" /></Button>} /><TooltipContent>分支对话</TooltipContent></Tooltip>
       <Tooltip><TooltipTrigger render={<Button aria-label="重新生成" className="ap2-act" onClick={onRetry} size="icon-sm" variant="ghost"><Icon name="redo" size="xs" /></Button>} /><TooltipContent>重新生成</TooltipContent></Tooltip>
     </ButtonGroup></TooltipProvider>
   </div>;
 }
+
+const Msg = memo(MsgInner, (prev, next) =>
+  prev.sig === next.sig && prev.i === next.i && prev.isNew === next.isNew
+  && prev.a === next.a && prev.models === next.models && prev.ctl === next.ctl
+);
 
 
 function MessageTime({ at }: { at?: number }) {
@@ -1891,92 +2175,83 @@ const TOOL_NAMES = new Set(Object.keys(STEP_LABEL));
 /** 这一条思考是不是「反思」：后端 thought 事件的 kind=reflect（老数据没有 kinds 就一律不标） */
 const isReflect = (th: AgentMsg["think"], index: number) => String(th?.kinds?.[index] || "") === "reflect";
 
-function Proc({ m, patch }: { m: AgentMsg; patch: (p: Partial<AgentMsg>) => void }) {
+function Proc({ m }: { m: AgentMsg }) {
   const tools = m.tools || []; const th = m.think;
   const reasoning = m.reasoning || "";
   /** 展开了「代码」的步骤（按下标）：参数 / 返回用代码块显示，带复制 */
   const [codeOpen, setCodeOpen] = useState<Set<number>>(() => new Set());
-  const live = !!th?.live || tools.some((t) => t.state === "run") || !!m.streaming && !m.took;
-  /** 运行中每秒走一格：没有推理原文时，过一会儿要告诉用户模型在后台想（不是卡住了） */
+  /* 思考 / 步骤各收成一行：默认收起，点开才看灰色摘要与每步的真实参数 */
+  const [thinkOpen, setThinkOpen] = useState(() => m.procOpen === true);
+  const [stepsOpen, setStepsOpen] = useState(() => m.procOpen === true);
+  const live = !!th?.live || tools.some((t) => t.state === "run") || (!!m.streaming && !m.took);
+  /** 思考行只认 think.live：工具已经在跑时思考早就结束了，不能再显示「思考中」 */
+  const thinkLive = !!th?.live;
+  /** 运行中每秒走一格：思考时长要跟着走，不能停在 0 秒 */
   const [, tick] = useState(0);
   useEffect(() => {
     if (!live) return;
     const timer = window.setInterval(() => tick((n) => n + 1), 1000);
     return () => window.clearInterval(timer);
   }, [live]);
-  if (!th && !tools.length && !reasoning) return null;
-  /** 「结果审查」判定不合格不是步骤失败：审查本身做完了，只是结论是「这张不行」。用中性样式，也不算进失败 */
   const reviewMiss = (t: (typeof tools)[number]) => t.state === "error" && /审查|自检|review/i.test(String(t.label || "") + " " + String(t.tool || ""));
-  /** 历史记录里 label 就是内部工具名（run_generation 这种）：翻成中文；没收录的英文名原样留着 */
   const labelOf = (t: (typeof tools)[number]) => { const l = String(t.label || "").trim(); return TOOL_NAMES.has(l) ? STEP_LABEL[l] : (l || STEP_LABEL[String(t.tool || "")] || "步骤"); };
   const done = tools.filter((t) => t.state === "done" || reviewMiss(t)).length;
-  /** 思考时长：历史记录没存、步骤耗时也都是 0 时拿到的是 0，别显示成「思考了 0.0s」 */
-  const secs = m.took || Number(th?.secs) || 0;
-  const fmt = (s: number) => (s >= 60 ? Math.floor(s / 60) + "m " + Math.round(s % 60) + "s" : (s < 10 ? s.toFixed(1) : Math.round(s)) + "s");
-  /** 默认收起：收起态给一条「现在在跑什么」的实时命令行，点开才看完整思考与每步的真实参数 */
-  const open = m.procOpen === true;
-  /** 运行中、还没有任何推理原文、也没有工具在跑：超过 6 秒就提示模型在后台思考 */
-  const waitingSilently = live && !reasoning && !tools.some((t) => t.state === "run") && !!m.at && Date.now() - m.at > 6000;
-  const thinking = !!th && !!m.procOpen && !!th.lines.length;
-  /* 收起态那行显示什么：正在跑的那一步在做什么 → 最近一步 → 推理最后一行（还没开始动工具时） */
-  const runningCmd = (() => {
-    const rows = [...tools].reverse();
-    const hit = rows.find((t) => t.state === "run") || rows[0];
-    if (hit) {
-      // 占位行的 label 是「正在准备：xxx」，主语已经是「正在思考」，前缀要去掉
-      const label = String(hit.label || "").trim().replace(/^正在准备：/, "");
-      // label 是后端给的这步在干什么；拿不到就按工具名翻成中文，别再显示 read_node 这种内部名
-      if (label && !TOOL_NAMES.has(label)) return label;
-      const zh = STEP_LABEL[String(hit.tool || "")];
-      if (zh) return zh;
-      if (hit.cmd) return String(hit.cmd).slice(0, 60);
-    }
-    // 还没开始动工具时不给内容：推理原文多半是英文/半句话，塞在这行既难看也没信息量
+  const fmtDur = (s: number) => { const n = Math.max(0, Math.round(s)); return n >= 60 ? Math.floor(n / 60) + " 分 " + (n % 60) + " 秒" : n + " 秒"; };
+  /** 思考时长：历史记录没存、secs 是 0 时不要显示「思考了 0 秒」 */
+  const secs = Number(th?.secs) || 0;
+  const elapsed = thinkLive && m.at ? Math.max(secs, Math.floor((Date.now() - m.at) / 1000)) : secs;
+  /** 进行中那行跟一句「在做什么」：只认 state=run 的那一步，没有就让调用方写「正在准备」 */
+  const runningLabel = (() => {
+    const hit = [...tools].reverse().find((t) => t.state === "run");
+    if (!hit) return "";
+    const label = String(hit.label || "").trim().replace(/^正在准备：/, "");
+    if (label && !TOOL_NAMES.has(label)) return label;
+    const zh = STEP_LABEL[String(hit.tool || "")];
+    if (zh) return zh;
+    if (hit.cmd) return String(hit.cmd).slice(0, 60);
     return "";
   })();
-  return (
-    <Collapsible className={"ap2-proc" + (live ? " is-live" : "")} onOpenChange={(v) => patch({ procOpen: v })} open={open}>
-      {live ? (
-        /* 收起态也在干活：左边转圈 +「正在思考」，右边跟一条真实命令（随事件跳动），点整行展开 */
-        <CollapsibleTrigger aria-live="polite" className="ap2-proc-live">
-          <Spinner className="ap2-spin" size="sm" />
-          <span className="ap2-proc-live-text ap2-shimmer">正在思考</span>
-          {runningCmd
-            ? <span className="ap2-proc-cmd" title={runningCmd}>{runningCmd}</span>
-            : <i aria-hidden="true" className="ap2-dots"><b /><b /><b /></i>}
-          <span className="ap2-proc-caret"><Icon name="right" size="xs" /></span>
-        </CollapsibleTrigger>
-      ) : (
-        <CollapsibleTrigger className="ap2-proc-hd">
-          <span>{secs >= 0.05 ? "思考了 " + fmt(secs) : "执行过程"}</span>
-          {tools.length ? <span className="ap2-proc-count"> · {done}/{tools.length} 步</span> : null}
-          <span className="ap2-proc-caret"><Icon name="right" size="xs" /></span>
-        </CollapsibleTrigger>
-      )}
-      {/* 收起态也看得到推理：模型吐了推理原文就滚动显示最后几行；一直没有（APIMART 的 gpt 系列不返回推理）
-          就过几秒说清楚「在后台想、不是卡了」（模型自己决定这次想不想、给不给推理原文），免得用户以为面板死了 */}
-      {live && !open ? (reasoning
-        ? <ReasonPeek text={reasoning} />
-        : waitingSilently ? <div className="ap2-reason-hint"><Icon name="brain" size="xs" /><span>模型正在后台思考，这次没有返回思考内容，想完会直接给出回复</span></div> : null) : null}
+  /* 没有真正的思考内容（后端只建了个空 think）就不占一行 */
+  const hasThink = !!reasoning || (!!th && (th.live || th.lines.length > 0 || (Number(th.secs) || 0) >= 1));
+  const showSteps = tools.length > 0;
+  /** 步骤行只把「真的有步骤在跑」当进行中；正文流式时步骤已经做完了 */
+  const stepLive = tools.some((t) => t.state === "run");
+  if (!hasThink && !showSteps && !m.selfCheck) return null;
+  return <>
+    {hasThink ? <Collapsible className={"ap2-proc ap2-proc-think" + (thinkLive ? " is-live" : "")} onOpenChange={setThinkOpen} open={thinkOpen}>
+      <CollapsibleTrigger aria-live={thinkLive ? "polite" : undefined} className="ap2-proc-hd">
+        {thinkLive ? <Spinner className="ap2-spin" size="sm" /> : null}
+        <span className={thinkLive ? "ap2-shimmer" : undefined}>{thinkLive ? "思考中 · " + fmtDur(elapsed) : (elapsed >= 0.5 ? "思考了 " + fmtDur(elapsed) : "思考过")}</span>
+        {thinkLive && runningLabel ? <span className="ap2-proc-cmd" title={runningLabel}>{runningLabel}</span> : null}
+        {thinkLive && !runningLabel ? <i aria-hidden="true" className="ap2-dots"><b /><b /><b /></i> : null}
+        <span className="ap2-proc-caret"><Icon name="right" size="xs" /></span>
+      </CollapsibleTrigger>
       <CollapsibleContent className="ap2-proc-body">
-        {/* 阶段三：原生推理（reasoning_delta）逐字追加；运行中带一层很轻的 shimmer，结束后就是普通正文 */}
-        {/* 运行中：原生推理逐字追加、直接可见；结束后折成一行「模型推理原文」，默认收起——
-            原文多是模型自言自语（还常有「作为 API 助手无法访问画布」这类误导的话），先给人看步骤和结论 */}
-        {reasoning && th?.live ? <div className="ap2-think-reason is-live" data-think-reason aria-live="polite">{reasoning}</div> : null}
-        {reasoning && !th?.live ? <details className="ap2-reason-fold" data-think-reason-fold>
+        {thinkLive && reasoning ? <ReasonPeek text={reasoning} /> : null}
+        {th?.lines.length ? <div className="ap2-think-text">{th.lines.map((l, k) => <p key={k}>{isReflect(th, k) ? <span className="ap2-reflect">反思</span> : null}{l}</p>)}</div> : null}
+        {!thinkLive && reasoning ? <details className="ap2-reason-fold" data-think-reason-fold>
           <summary><Icon name="brain" size="xs" /><span>模型推理原文</span><Icon name="right" size="xs" /></summary>
           <div className="ap2-think-reason" data-think-reason>{reasoning}</div>
         </details> : null}
-        {th && !th.live && th.lines[0] && !thinking ? <div className="ap2-think-sum"><Icon name="brain" size="xs" /><span>{th.lines[0]}</span></div> : null}
-        {thinking ? <div className="ap2-think-text">{th!.lines.map((l, k) => <p key={k}>{isReflect(th, k) ? <span className="ap2-reflect">反思</span> : null}{l}</p>)}</div> : null}
-        {tools.length ? <div className="ap2-steps">{tools.map((t, k) => (
+        {!th?.lines.length && !reasoning ? <div className="ap2-think-text"><p>这次没有返回思考内容。</p></div> : null}
+      </CollapsibleContent>
+    </Collapsible> : null}
+    {showSteps ? <Collapsible className="ap2-proc ap2-proc-steps" onOpenChange={setStepsOpen} open={stepsOpen}>
+      <CollapsibleTrigger className="ap2-proc-hd">
+        <span>{stepLive ? "执行了 " + done + "/" + tools.length + " 步" : "执行了 " + tools.length + " 步"}
+          {!stepLive && m.took && m.took >= 1 ? <span className="ap2-proc-count"> · 用时 {fmtDur(m.took)}</span> : null}</span>
+        {stepLive && runningLabel ? <span className="ap2-proc-cmd" title={runningLabel}>{runningLabel}</span> : null}
+        {stepLive && !runningLabel ? <span className="ap2-proc-cmd">正在准备</span> : null}
+        <span className="ap2-proc-caret"><Icon name="right" size="xs" /></span>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="ap2-proc-body">
+        <div className="ap2-steps">{tools.map((t, k) => (
           <Item className={"ap2-step " + (reviewMiss(t) ? "miss" : t.state)} key={k}>
             <ItemMedia className="ap2-step-chip">
               {t.state === "run" ? <Spinner size="sm" /> : <Icon name={reviewMiss(t) ? "eye" : t.state === "error" ? "alert" : t.state === "skip" ? "right" : toolIcon(labelOf(t))} size="xs" />}
             </ItemMedia>
             <ItemContent>
-              <ItemTitle className="ap2-step-text">{labelOf(t)}</ItemTitle>
-              {t.cmd ? <div className="ap2-step-cmd" title={t.cmd}>{t.cmd}</div> : null}
+              <ItemTitle className="ap2-step-text" title={t.cmd || undefined}>{labelOf(t)}</ItemTitle>
               {codeOpen.has(k) ? <StepCode step={t} /> : null}
             </ItemContent>
             {stepHasCode(t) ? <button type="button" className={"ap2-step-code-btn" + (codeOpen.has(k) ? " on" : "")} aria-expanded={codeOpen.has(k)} aria-label={codeOpen.has(k) ? "收起代码" : "查看代码"} title={codeOpen.has(k) ? "收起代码" : "查看参数与返回"}
@@ -1987,10 +2262,11 @@ function Proc({ m, patch }: { m: AgentMsg; patch: (p: Partial<AgentMsg>) => void
                 : t.state === "skip" || t.state === "error" || t.state === "wait" ? <Badge className="ap2-step-badge">{t.state === "skip" ? "跳过" : t.state === "error" ? "失败" : "待执行"}</Badge> : null}
             </ItemActions>
           </Item>
-        ))}</div> : null}
+        ))}</div>
       </CollapsibleContent>
-    </Collapsible>
-  );
+    </Collapsible> : null}
+    {m.selfCheck ? <SelfCheckLine check={m.selfCheck} /> : null}
+  </>;
 }
 /** 推理原文的「窥视窗」：收起态只露最后几行，新内容进来自动滚到底；点上面那行展开看全文 */
 function ReasonPeek({ text }: { text: string }) {
@@ -2026,8 +2302,8 @@ function StepCode({ step }: { step: ToolStep }) {
   const blocks: string[] = [];
   const args = stepArgsForCode(step.args);
   const hasArgs = !!args && typeof args === "object" && Object.keys(args as object).length > 0;
+  if (step.cmd) blocks.push("**命令**\n\n" + fence("bash", step.cmd));
   if (hasArgs) blocks.push("**参数**\n\n" + fence("json", stepJson(args)));
-  else if (step.cmd) blocks.push("**命令**\n\n" + fence("bash", step.cmd));
   const result = step.result as Record<string, unknown> | undefined;
   if (step.tool === "run_skill_script" && result && typeof result === "object") {
     if (result.stdout) blocks.push("**输出**\n\n" + fence("text", stepJson(String(result.stdout))));
@@ -2156,99 +2432,21 @@ function SkillIcon({ skill, className }: { skill: { id?: string; name?: string; 
 }
 
 /* ---------- 菜单 / 面板 ---------- */
-/** 输入 / 的弹窗：插件（联网搜索）+ 技能两组，↑↓ 选、回车用、Esc 关；选中后输入区出现胶囊 */
-function Palette({ a, onPick, onPlugin, webOn, webPlugin, onClose, width }: { a: AgentState; onPick: (s: string) => void; onPlugin: (on: boolean) => void; webOn: boolean; webPlugin: boolean; onClose: () => void; width: number }) {
-  // 弹层是 openPop 里一次性渲染的：订阅 AgentState，技能列表在打开后才回来时也要跟着更新
-  useAgent(a);
-  const [q, setQ] = useState("");
-  const [hi, setHi] = useState(0);
-  const list = a.skillsOn().filter((k) => !q || (k.name + k.desc).includes(q));
-  const rows = 1 + list.length;
-  const pick = (index: number) => { if (index === 0) { onPlugin(!webPlugin); return; } const k = list[index - 1]; if (k) onPick(k.name); };
-  return <div className="ap2-pal" data-slash-palette="1" style={{ width }}>
-    <div className="pal-s ap2-pal-search"><Icon name="search" size="s" /><input autoFocus placeholder="搜索技能或插件" value={q} onChange={(e) => { setQ(e.target.value); setHi(0); }} onKeyDown={(e) => {
-      e.stopPropagation();
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setHi((h) => (h + (e.key === "ArrowDown" ? 1 : -1) + rows) % Math.max(1, rows)); return; }
-      if (e.key === "Enter") { e.preventDefault(); pick(Math.min(hi, rows - 1)); return; }
-      if (e.key === "Escape") { e.preventDefault(); onClose(); }
-    }} /></div>
-    <div className="ap2-pal-group">
-      <div className="mh">插件</div>
-      <button className={"mi ap2-pal-row" + (hi === 0 ? " active" : "") + (webPlugin ? " on" : "")} data-plugin="websearch" onMouseEnter={() => setHi(0)} onClick={() => pick(0)} type="button">
-        <span className="ap2-pal-ic is-plugin"><IconWorld size={15} stroke={1.7} /></span>
-        <span className="ap2-pal-copy"><b>联网搜索</b><small>{webOn ? "已开启 · 搜索公开网页、读取正文" : "未开启 · 先在 设置 → 通用 打开画布助手联网"}</small></span>
-        <span className="ap2-pal-tag">{webPlugin ? "已选" : webOn ? "已开启" : "未开启"}</span>
-      </button>
-    </div>
-    <div className="ap2-pal-group">
-      <div className="mh">技能</div>
-      {list.map((k, i) => <button className={"mi ap2-pal-row" + (hi === i + 1 ? " active" : "") + (a.skill === k.name ? " on" : "")} key={k.name} onMouseEnter={() => setHi(i + 1)} onClick={() => onPick(k.name)} type="button">
-        <SkillIcon className="ap2-pal-ic" skill={k} />
-        <span className="ap2-pal-copy"><b title={k.desc}>{k.name}</b></span>
-        <span className="ap2-pal-tag">{k.src}</span>
-      </button>)}
-      {!list.length ? <div className="row ap2-pal-empty"><span>{a.skills.length ? "没有匹配的技能" : a.skillsLoaded ? "还没有技能 · 去设置里添加" : "正在加载技能…"}</span></div> : null}
-    </div>
-    <div className="ap2-pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>回车</kbd> 使用</span><span><kbd>Esc</kbd> 关闭</span></div>
-  </div>;
-}
-function plusMenu(ctl: Ctl, a: AgentState, anchor: Element, pickSkill: (name: string) => void, zip: { pickZip: () => void; installZip: (f: File) => void }) {
+
+function plusMenu(ctl: Ctl, a: AgentState, anchor: Element, zip: { installZip: (f: File) => void }) {
   const store = ctl.store;
-  // 进 + 菜单（含「我的技能」二级）先刷新：不等网络，旧列表先渲染，回来再补
-  void a.refreshSkills();
-  const Root = ({ close, go }: { close: () => void; go: (v: string) => void }) => <>
-    <button className="mi" onClick={() => { close(); store.setUI({ agentPick: true }); store.toast("点画布上的节点加入 Agent 上下文，Esc 结束"); }}><Icon name="cursor" size="s" />从画布添加</button>
+  const Root = ({ close }: { close: () => void }) => <>
     <button className="mi" onClick={() => { close(); const fi = document.createElement("input"); fi.type = "file"; fi.multiple = true; fi.accept = "image/*,video/*,audio/*,.zip,application/zip"; fi.onchange = () => {
-      // .zip 当技能包安装；图片 / 视频 / 音频照旧放到画布并加入本次对话
+      // .zip 仍然当技能包安装（保留能力，不做成菜单项）；图片 / 视频 / 音频照旧放到画布并加入本次对话
       const all = [...(fi.files || [])]; const zips = all.filter((f) => /\.zip$/i.test(f.name || "") || /zip/i.test(f.type || "")); const media = all.filter((f) => !zips.includes(f));
       zips.forEach((f) => zip.installZip(f));
       if (media.length) void addFiles(store, media, ctl.center()).then(() => { [...store.state.ui.sel].forEach((id) => a.pinned.push(id)); a.emit(); });
-    }; fi.click(); }}><Icon name="upload" size="s" />上传附件<span className="k">图片 / 视频 / 音频 / 技能包 .zip</span></button>
-    <button className="mi" data-act="skill-zip" onClick={() => { close(); zip.pickZip(); }}><Icon name="sparkle" size="s" />安装技能包<span className="k">.zip</span></button>
+    }; fi.click(); }}><Icon name="upload" size="s" />上传<span className="k">图片 / 视频 / 音频 / 技能包 .zip</span></button>
+    <button className="mi" data-act="assets" onClick={() => { close(); store.setUI({ drawer: "assets" }); }}><Icon name="folder" size="s" />素材库<span className="k">画布素材与应用</span></button>
+    <button className="mi" data-act="capture" onClick={() => { close(); openCaptureSources(ctl, a, "screenshot"); }}><Icon name="camera" size="s" />截取画布<span className="k">截图后放到画布</span></button>
     <button className="mi" onClick={() => { close(); void reverseSearch(ctl, a); }}><Icon name="search" size="s" />以图搜图<span className="k">选中图 / 上传</span></button>
-    <button className="mi" onClick={() => { close(); (document.getElementById("aFolder") as HTMLButtonElement | null)?.click(); }}><Icon name="folder" size="s" />添加本地文件夹并记住授权</button>
-    {/* 技能入口常驻：一个技能都没有时也要能进去上传 / 创建 / 管理 */}
-    <button className="mi" onClick={() => go("skill")}><Icon name="sparkle" size="s" />我的技能<span className="k">{a.skillsOn().length ? a.skillsOn().length + " 个启用" : "管理技能"}<Icon name="right" size="xs" /></span></button>
   </>;
-  function Menu({ close }: { close: () => void }) {
-    // 和 Palette 一样：弹层内容只在打开时渲染一次，订阅 AgentState 让技能列表/启用数同步更新
-    useAgent(a);
-    const [v, setV] = useState("root");
-    const viewRef = useRef<HTMLDivElement>(null);
-    /* 视图切换（一级 ↔ 技能二级）也当一次进入：220ms 淡入 + 4px 位移 */
-    useLayoutEffect(() => {
-      const el = viewRef.current;
-      if (!el || prefersReduced()) return;
-      const anim = el.animate([{ opacity: 0, transform: "translate3d(0,4px,0)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.215,.61,.355,1)" });
-      return () => anim.cancel();
-    }, [v]);
-    return <div className="combo-view" ref={viewRef}>
-      {v === "skill" ? <ComboMenu
-        autoFocus
-        empty={<span>{a.skillsLoaded ? "没有匹配的技能" : "正在加载技能…"}</span>}
-        filterText={(k) => k.name + " " + k.desc}
-        footer={<>
-          <button className="mi" onClick={() => { close(); uploadSkill(a); }}><Icon name="upload" size="s" />上传技能文件<span className="k">.md</span></button>
-          <button className="mi" onClick={() => { close(); zip.pickZip(); }}><Icon name="upload" size="s" />安装技能包<span className="k">.zip</span></button>
-          <button className="mi" onClick={() => { close(); skillEditor(a); }}><Icon name="plus" size="s" />创建技能</button>
-          <button className="mi" onClick={() => { close(); skillsModal(a); }}><Icon name="settings" size="s" />管理技能</button>
-        </>}
-        header={<><button className="mi" onClick={() => setV("root")}><Icon name="left" size="s" /><b>技能</b></button><div className="msep" /></>}
-        itemClassName="mi combo-item"
-        items={a.skillsOn()}
-        label={(k) => k.name}
-        onPick={(k) => { close(); pickSkill(k.name); }}
-        renderItem={(k) => <>
-          <SkillIcon className="ic" skill={k} />
-          <span className="ap2-skill-name" title={k.desc}>{k.name}</span>
-          {k.src === "我的" ? <span className="k">我的</span> : null}
-        </>}
-        searchPlaceholder="搜索技能"
-        searchable
-      /> : <Root close={close} go={setV} />}
-    </div>;
-  }
-  openPop(anchor, (close) => <Menu close={close} />, "up", "left", "combo-pop");
+  openPop(anchor, (close) => <Root close={close} />, "up", "left", "combo-pop");
 }
 /**
  * 以图搜图：画布选中的图片（没有选中就先选一张本地图）→ 拿本地 url → POST /api/agent/images/reverse
@@ -2367,6 +2565,10 @@ function moreMenu(ctl: Ctl, a: AgentState, anchor: Element) {
     <button className="mi" onClick={() => { close(); memoryModal(a); }}><Icon name="brain" size="s" />记忆<span className="k">{a.memOn ? a.memory().length + " 条" : "已关闭"}</span></button>
     <button className="mi" onClick={() => { close(); skillsModal(a); }}><Icon name="sparkle" size="s" />管理技能<span className="k">{a.skillsOn().length} 个启用</span></button>
     <button className="mi" onClick={() => { close(); compact(ctl, a); }}><Icon name="layers" size="s" />压缩对话</button>
+    {ctl.host.features?.desktopInputs === false ? null : <>
+      <button className="mi" data-act="folder" onClick={(event) => { const at = event.currentTarget; close(); openFolderGrants(ctl, a, at); }}><Icon name="folder" size="s" />本地文件夹<span className="k">授权后可直接读取</span></button>
+      <button className="mi" data-act="record" onClick={() => { close(); openCaptureSources(ctl, a, "recording"); }}><Icon name="camera" size="s" />录制屏幕<span className="k">录完放到画布</span></button>
+    </>}
     <div className="msep" />
     <button className="mi" onClick={() => { close(); ctl.store.setUI({ agentOpen: false, agentFull: false }); }}><Icon name="right" size="s" />收起对话</button>
   </>, "down", "right");
@@ -2560,6 +2762,98 @@ function debugQueueItems(): QueuedMsg[] {
     make("把刚才那版封面调成 3:4 竖版，主标题挪到左上留白，整体配色再冷一点，杯子上的水珠保留"),
     make("再出 2 张备选，一张白底一张生活场景"),
   ];
+}
+
+/** 验收口：?debugAgentUi=run|ask|done|empty —— 消息区整套状态的纯前端注入（不发请求、不写服务端）。
+ *  run 自成一套：忙碌态 + 1 条排队 + 任务清单 + 预算确认，只加这一个参数就能拍运行中。 */
+function debugRunChecklist() {
+  const steps = [
+    { index: 0, tool: "read_node", description: "分析商品和卖点" },
+    { index: 1, tool: "write_xlsx", description: "写 6 屏文案" },
+    { index: 2, tool: "generate_image", description: "出 5 张主图" },
+    { index: 3, tool: "generate_image", description: "出详情页 6 屏" },
+    { index: 4, tool: "review_table", description: "自查并重做不合格的" },
+    { index: 5, tool: "connect_nodes", description: "排版到画布分组" },
+  ];
+  const events: Array<Record<string, any>> = [{ eventType: "harness.tool_proposed", safePayload: { callId: "plan:1", plan: { steps } } }];
+  const fire = (index: number, state: "started" | "succeeded") => events.push({ eventType: "tool.execution." + state, safePayload: { callId: "step:" + index, toolId: steps[index].tool } });
+  const finish = (index: number) => { fire(index, "started"); fire(index, "succeeded"); };
+  finish(0); finish(1); finish(2); fire(3, "started");
+  return taskChecklist({ taskId: "debug-run", status: "RUNNING", steps: [], events, calls: [], artifacts: [], verifications: [] });
+}
+
+function debugAgentUi(mode: string): { msgs: AgentMsg[]; busy?: boolean; queue?: QueuedMsg[]; budget?: AutonomyBudget } {
+  const covers = ["01187c87648aee74", "0389e5954f8908c1", "0455ac4ee5a0a96c", "055dcc637a4f328d", "056fd55d32343985"];
+  const url = (index: number) => "/static/store/covers/" + covers[index % covers.length] + "-sq.webp";
+  const makeReviews = () => [{
+    summary: "画面整体氛围不错，但第 4 张耳机仓的比例不对，已经安排重做。",
+    model: "gemini-3.1-flash-lite-preview",
+    items: [
+      { label: "主图 01｜白底 · 降噪", node_id: "debug-node-1", kind: "image", url: url(0), ok: true, issues: [], revised_prompt: "" },
+      { label: "主图 02｜场景 · 通勤", node_id: "debug-node-2", kind: "image", url: url(1), ok: true, issues: [], revised_prompt: "" },
+      { label: "主图 03｜卖点 · 续航", node_id: "debug-node-3", kind: "image", url: url(2), ok: true, issues: [], revised_prompt: "" },
+      { label: "主图 04｜产品特写", node_id: "debug-node-4", kind: "image", url: url(3), ok: false, issues: ["耳机仓比例不对，像是被拉长过"], revised_prompt: "产品特写，耳机仓与耳机按真实比例摆放，冷白光。" },
+      { label: "主图 05｜卖点 · 轻盈", node_id: "debug-node-5", kind: "image", url: url(4), ok: true, issues: [], revised_prompt: "" },
+    ],
+  }];
+  const userRun: AgentMsg = {
+    id: mid(), role: "u", at: Date.now(), text: "做一套淘宝主图 5 张 + 详情页 6 屏，主打降噪和续航，白底和场景都要",
+    ctx: [
+      { id: "debug-ctx-1", title: "模特图", kind: "image", src: url(0) },
+      { id: "debug-ctx-2", title: "产品白底图", kind: "image", src: url(1) },
+    ],
+  };
+  if (mode === "run") {
+    const tools: AgentMsg["tools"] = [
+      { label: "读取画布与选中节点", state: "done", secs: "0.4" },
+      { label: "看图 #1 #2", state: "done", secs: "2.1" },
+      { label: "搜索同类爆款卖点", state: "done", secs: "5.6" },
+      { label: "写详情页文案", state: "done", secs: "9.8" },
+      { label: "生成主图 ×5", state: "run" },
+    ];
+    return {
+      busy: true,
+      queue: debugQueueItems().slice(0, 1),
+      budget: { needs: { image: 6 }, budget: { image: 40 }, used: { image: 0 }, requested: { image: 48 }, modality: "image" },
+      msgs: [userRun, {
+        id: mid(), role: "a", at: Date.now(),
+        text: "主图 5 张出好了。第 4 张耳机仓的比例不对，我已经让它重做。",
+        think: { live: false, open: false, secs: "8.2", lines: ["主卖点：-45dB 降噪、30 小时续航、单耳 4.1g。主图 1 张白底、2 张场景、2 张卖点特写；详情页按 痛点 → 卖点 ×3 → 细节 → 参数 排。先查同类爆款怎么写卖点。"] },
+        tools, reviews: makeReviews(),
+        workers: [
+          { id: "debug-w1", title: "详情页", status: "running", line: "正在出第 4 屏", progress: 55 },
+          { id: "debug-w2", title: "主图重做", status: "running", line: "第 4 张 · 生成中", progress: 30 },
+        ],
+        task: { taskId: "debug-run", status: "RUNNING", checklist: debugRunChecklist() },
+      }],
+    };
+  }
+  if (mode === "ask") {
+    return {
+      msgs: [{ id: mid(), role: "u", at: Date.now(), text: "出详情页", ctx: [{ id: "debug-ctx-1", title: "模特图", kind: "image", src: url(0) }] }, {
+        id: mid(), role: "a", at: Date.now(), took: 4.2,
+        text: "详情页想按哪种顺序讲？",
+        think: { live: false, open: false, secs: "4.2", lines: ["详情页先定叙事顺序，再逐屏写文案。"] },
+        tools: [{ label: "读取画布与选中节点", state: "done", secs: "0.4" }, { label: "拆详情页叙事顺序", state: "done", secs: "3.1" }],
+        qa: newCard("出详情页", [{ q: "详情页想按哪种顺序讲？", options: ["痛点 → 卖点 → 细节 → 参数", "按使用场景讲故事", "你来说"] }]),
+      }],
+    };
+  }
+  if (mode === "done") {
+    const labels = ["读取画布", "看图 #1 #2", "搜索同类爆款卖点", "写详情页文案", "生成主图 ×5", "生成详情页 6 屏", "自评画面氛围", "重做第 4 张主图", "复审不合格项", "写详情页文案", "排版主图分组", "排版详情页分组", "校验节点参数", "整理最终回复"];
+    const tools: AgentMsg["tools"] = labels.map((label, index) => ({ label, state: "done", secs: (index === 4 ? 42 : 1 + index * 0.6).toFixed(1) }));
+    return {
+      msgs: [userRun, {
+        id: mid(), role: "a", at: Date.now(), took: 372, credits: 86, undo: true,
+        text: "全部做完了，放在画布右侧「主图」「详情页」两个分组里：\n\n- 主图 5 张（第 4 张重做过 1 次）\n- 详情页 6 屏，文案在「详情页文案」节点",
+        think: { live: false, open: false, secs: "8", lines: ["主卖点：-45dB 降噪、30 小时续航、单耳 4.1g。主图 1 张白底、2 张场景、2 张卖点特写；详情页按 痛点 → 卖点 ×3 → 细节 → 参数 排。"] },
+        tools, reviews: makeReviews(),
+        task: { taskId: "debug-done", status: "COMPLETED" },
+        suggestions: ["再出一版小红书 3:4 竖图", "把详情页拼成长图导出", "用这套主图做一条 15 秒视频"],
+      }],
+    };
+  }
+  return { msgs: [] };
 }
 
 /** 验收口：?debugGenCaps=1 的全能力 / 基础能力调试模型（只在前端内存；用来验收卡片参数覆盖与「不支持就隐藏」） */

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * 画布助手「待发送」消息队列：queue.ts 纯逻辑 + AgentPanel / agent-panel-v2.css 源码字面量。
- * 队列是纯前端内存结构（切线程清空），所以这里不碰后端。
+ * 画布助手「排队消息」：queue.ts 纯逻辑 + AgentPanel / agent-panel-v2.css 源码字面量。
+ * 排队区现在默认只占一行（排队 N 条：第一条 + 悬停操作），点开才铺开每行；
+ * 单行已移出 .ap2-composer，在正常文档流里排在输入区之前。
+ * 队列是纯前端内存结构（按对话存，切线程保留），所以这里不碰后端。
  */
 const fs = require('fs');
 const path = require('path');
@@ -84,30 +86,54 @@ const at = (needle) => {
     return i;
 };
 
-// 队列容器在 .ap2-composer 内、输入框与 ctxrow 之前
-const composerAt = at('className="ai ap2-composer"');
+// 排队单行已移出 .ap2-composer：正常文档流里排在输入区之前
 const queueAt = at('id="aQueue"');
+const composerAt = at('className="ai ap2-composer"');
 const ctxAt = at('id="aCtx"');
 const inputAt = at('id="aiInput"');
-assert.ok(composerAt < queueAt, '队列必须放在 .ap2-composer 内');
-assert.ok(queueAt < ctxAt, '队列必须在 .ctxrow 之前');
-assert.ok(queueAt < inputAt, '队列必须在输入框之前');
-assert.ok(panel.includes('className="ap2-queue"'), '队列容器 class 用 ap2-queue');
-assert.ok(panel.includes('待发送'), '队列头部文案「待发送」');
-assert.ok(panel.includes('助手结束后自动发送'), '队列头部小字');
-assert.ok(panel.includes('{a.queue.length}/{QUEUE_MAX}'), '计数 n/5');
+assert.ok(queueAt < composerAt, '排队必须在 .ap2-composer 之前（不再放在输入区里）');
+assert.ok(queueAt < inputAt, '排队必须在输入框之前');
+assert.ok(queueAt < ctxAt, '排队必须在 .ctxrow 之前');
 
-// 每行三个动作：编辑 / 立即发送 / 删除
+// 默认只占一行：排队 N 条 + 第一条 + 悬停操作，点开才铺开每行
+assert.ok(panel.includes('{a.queue.length ? <div className={"ap2-queue is-flow" + (queueOpen ? " is-open" : "")} id="aQueue"'), '队列容器 class 用 ap2-queue is-flow（文档流，展开时加 is-open）');
+assert.ok(panel.includes('const [queueOpen, setQueueOpen] = useState(false);'), '排队区默认收起成一行');
+const headAt = at('className="ap2-queue-head"');
+const lineAt = at('aria-expanded={queueOpen} className="ap2-queue-line"');
+assert.ok(headAt < lineAt, '单行按钮在 ap2-queue-head 里');
+assert.ok(panel.includes('<span className="ap2-queue-lead">排队 {a.queue.length} 条：</span>'), '单行文案「排队 N 条」');
+assert.ok(panel.includes('aria-label={"排队 " + a.queue.length + " 条：" + a.queue[0].label + "，点开看全部"}'), '单行说明点开看全部');
+assert.ok(panel.includes('<span className="ap2-queue-text" title={a.queue[0].label}>{a.queue[0].label}</span>'), '单行只显示第一条');
+assert.ok(panel.includes('{a.queue.length > 1 ? <span className="ap2-queue-more">等 {a.queue.length} 条</span> : null}'), '还有更多条时提示条数');
+
+// 悬停操作：编辑 / 立即发送 / 删除（顺序固定），只作用于第一条
+const quickAt = at('<span className="ap2-queue-quick">');
 const editAt = at('aria-label="编辑排队消息"');
 const sendAt = at('aria-label="立即发送"');
 const deleteAt = at('aria-label="删除排队消息"');
+assert.ok(quickAt < editAt, '悬停操作区 ap2-queue-quick 在单行头部');
 assert.ok(editAt < sendAt && sendAt < deleteAt, '三个动作顺序：编辑 / 立即发送 / 删除');
 for (const icon of ['name="pencil"', 'name="x"']) {
     assert.ok(panel.includes(icon), '队列按钮缺少线性图标：' + icon);
 }
 // 「立即发送」换成会动的发送箭头（Hugeicons Animated arrow-up-02 的 WAAPI 复刻）
 assert.ok(panel.slice(sendAt, deleteAt).includes('<AnimatedSendIcon size={16} />'), '队列「立即发送」用 AnimatedSendIcon');
+assert.ok(panel.includes('onClick={() => editQueued(a.queue[0])}') && panel.includes('onClick={() => sendQueuedNow(a.queue[0])}') && panel.includes('onClick={() => deleteQueued(a.queue[0])}'), '单行的三个动作只作用于第一条');
+assert.strictEqual(panel.split('className="ap2-queue-btn"').length - 1, 6, '动作按钮：单行 3 个 + 展开后每行 3 个');
+assert.strictEqual(panel.split('aria-label="编辑排队消息"').length - 1, 2, '编辑按钮单行 / 展开行各一处');
+assert.strictEqual(panel.split('aria-label="删除排队消息"').length - 1, 2, '删除按钮单行 / 展开行各一处');
 assert.ok(panel.includes('title={item.label}'), '文本 title 显示全文');
+
+// 点开才铺开列表：默认不渲染，展开后逐条一行
+const toggleAt = at('onClick={() => setQueueOpen((value) => !value)}');
+const listAt = at('{queueOpen ? <div className="ap2-queue-list">');
+assert.ok(toggleAt < listAt, '点单行才展开 ap2-queue-list');
+assert.ok(panel.includes('{a.queue.map((item, index) => <div className="ap2-queue-row" key={item.id} data-queue-id={item.id}>'), '展开后逐条渲染 ap2-queue-row');
+assert.ok(panel.includes('<span className="ap2-queue-idx">{index + 1}</span>'), '展开行带序号');
+assert.ok(panel.includes('<span className="ap2-queue-acts">'), '展开行动作区 ap2-queue-acts');
+assert.ok(panel.includes('onClick={() => editQueued(item)}') && panel.includes('onClick={() => sendQueuedNow(item)}') && panel.includes('onClick={() => deleteQueued(item)}'), '展开行的三个动作作用于对应条目');
+// 队列清空自动收起
+assert.ok(panel.includes('useEffect(() => { if (!a.queue.length && queueOpen) setQueueOpen(false); }, [a.queue.length, queueOpen]);'), '队列清空自动收起');
 
 // 上限 + 不丢输入
 assert.ok(panel.includes('队列最多 " + QUEUE_MAX + " 条，等前面的发完再加'), '队列满的提示');
@@ -121,8 +147,9 @@ assert.ok(enqueueBody.includes('webPlugin'), '快照带本轮联网开关');
 
 // 忙碌时 Enter 入队，空闲时照旧发送
 assert.ok(panel.includes('onEnter={() => { if (a.busy) enqueueDraft(); else void send(); }}'), 'Enter 分支：忙入队 / 闲发送');
-assert.ok(panel.includes('助手执行中 · 按 Enter 加入队列'), '全屏忙碌 placeholder');
-assert.ok(panel.includes('"Enter 加入队列"'), '窄面板忙碌 placeholder');
+// placeholder 不再区分忙碌 / 空闲，始终同一句；只有录音 / 转写临时替换
+assert.ok(panel.includes('placeholder={voicePhase === "recording" ? "正在聆听…" : voicePhase === "transcribing" ? "正在转写…" : "交代一件事，@ 引用节点或素材，/ 用命令"}'), 'placeholder 始终是「交代一件事，@ 引用节点或素材，/ 用命令」（录音 / 转写除外）');
+assert.ok(!panel.includes('Enter 加入队列') && !panel.includes('助手执行中'), '不再出现「Enter 加入队列」这类忙碌 placeholder');
 
 // 自动发送：空闲 + 260ms + takeFirst（按对话：后台对话结束也能自己发）
 const flushBody = panel.slice(at('async function flushThreadQueue(threadId: string) {'), at('// 当前对话刚由忙转闲'));
@@ -165,7 +192,7 @@ const newBody = state.slice(state.indexOf('async newThread'), state.indexOf('asy
 assert.ok(newBody.includes('value.queue = []; value.pendingUrgent = null; value.draft = "";'), '新建对话只初始化新会话的空队列 / 立即发送 / 草稿');
 
 assert.ok(panel.includes('send(fromQa = false, outgoing?: QueuedMsg["snap"], targetThreadId?: string)'), 'send 增加 outgoing 快照 + 目标对话参数');
-assert.ok(panel.includes('{a.queue.length ? <div className="ap2-queue"'), '队列 UI 只渲染当前对话的队列');
+assert.ok(panel.includes('{a.queue.length ? <div className={"ap2-queue is-flow"'), '队列 UI 只渲染当前对话的队列（空队列不占位）');
 assert.ok(panel.includes('a.queue.map((item, index)'), '队列行取当前对话');
 assert.ok(panel.includes('ctxNodes(outgoing ? { pinned: outgoing.pinned, selected: outgoing.selected } : undefined)'), 'ctxNodes 支持快照覆盖');
 assert.ok(panel.includes('if (!outgoing) { a.draft = "";'), '发排队消息不清空当前草稿');
@@ -174,22 +201,28 @@ assert.ok(panel.includes('if (!outgoing) { a.draft = "";'), '发排队消息不�
 assert.ok(panel.includes('debugQueue') && panel.includes('debugBusy'), '调试口 debugQueue / debugBusy');
 assert.ok(panel.includes('function debugQueueItems'), '调试队列注入');
 
-// ── 样式：软底、无描边、窄面板不横向溢出 ─────────────────────────────
-const cssStart = cssFile.indexOf('/* ── 待发送消息队列');
+// ── 样式：卡片实底 / 圆角 / 单行省略 / 列表限高 / 无描边 ──────────────
+const cssStart = cssFile.indexOf('/* ── 待发送队列');
 const cssEnd = cssFile.indexOf('.cn-root #agent.ap2-agent .ap2-ctxrow');
 assert.ok(cssStart >= 0 && cssEnd > cssStart, 'agent-panel-v2.css 缺少队列样式段');
 const queueCss = cssFile.slice(cssStart, cssEnd);
 assert.ok(/\.ap2-queue\s*\{[^}]*border-radius:\s*14px/.test(queueCss), '队列圆角 14px');
 assert.ok(/\.ap2-queue\s*\{[^}]*background:\s*var\(--card\)/.test(queueCss), '队列浮层用卡片实底（不透明的浮层，避免背后消息透出来）');
+assert.ok(/\.ap2-queue\s*\{[^}]*border:\s*0/.test(queueCss), '队列容器无描边');
 assert.ok(!/border:\s*1px/.test(queueCss), '队列样式不允许 1px 描边');
 assert.ok(!/inset 0 0 0 1px/.test(queueCss), '队列样式不允许 inset 发丝线');
-assert.ok(/\.ap2-queue-list\s*\{[^}]*max-height:\s*140px[^}]*overflow-y:\s*auto/.test(queueCss), '列表最大高度 + 内部滚动');
+assert.ok(/\.ap2-queue-head\s*\{[^}]*display:\s*flex[^}]*min-width:\s*0/.test(queueCss), '头部一行 flex，窄面板可压缩');
+assert.ok(/\.ap2-queue-line\s*\{[^}]*height:\s*26px[^}]*border:\s*0/.test(queueCss), '单行按钮 26px 高、无描边');
+assert.ok(/\.ap2-queue-line:hover\s*\{\s*background:\s*var\(--hover\)/.test(queueCss), '单行 hover 软底');
+assert.ok(/\.ap2-queue-text\s*\{[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/.test(queueCss), '文本单行省略');
+assert.ok(/\.ap2-queue-quick\s*\{[^}]*opacity:\s*0[;}]/.test(queueCss), '悬停操作默认隐藏');
+assert.ok(/\.ap2-queue:hover \.ap2-queue-quick,[\s\S]*?\.ap2-queue:focus-within \.ap2-queue-quick\s*\{\s*opacity:\s*1/.test(queueCss), '悬停 / 聚焦才出操作');
+assert.ok(/\.ap2-queue-list\s*\{[^}]*max-height:\s*140px[^}]*overflow-y:\s*auto/.test(queueCss), '列表最大高度 140px + 内部滚动');
 assert.ok(/\.ap2-queue-row\s*\{[^}]*min-height:\s*27px/.test(queueCss), '行高 27px');
 assert.ok(/\.ap2-queue-row:hover\s*\{\s*background:\s*var\(--hover\)/.test(queueCss), '行 hover 软底');
-assert.ok(/\.ap2-queue-text\s*\{[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/.test(queueCss), '文本单行省略');
-assert.ok(/\.ap2-queue-acts\s*\{[^}]*opacity:\s*0\.55/.test(queueCss), '按钮默认半透明');
-assert.ok(/\.ap2-queue-row:focus-within \.ap2-queue-acts\s*\{\s*opacity:\s*1/.test(queueCss), 'focus-within 恢复不透明');
+assert.ok(/\.ap2-queue-acts\s*\{[^}]*opacity:\s*0\.55/.test(queueCss), '行内动作默认半透明');
+assert.ok(/\.ap2-queue-row:hover \.ap2-queue-acts,[\s\S]*?\.ap2-queue-row:focus-within \.ap2-queue-acts\s*\{\s*opacity:\s*1/.test(queueCss), 'hover / focus-within 恢复不透明');
 assert.ok(/\.ap2-queue-btn\s*\{[^}]*width:\s*23px[^}]*border-radius:\s*8px/.test(queueCss), '按钮 23px / 8px 圆角');
-assert.ok(/\.ap2-queue-hd\s*\{[^}]*font-size:\s*11px/.test(queueCss), '头部 11px');
+assert.ok(!/\.ap2-queue-hd\s*\{/.test(queueCss), '旧的 ap2-queue-hd 已移除');
 
 console.log('test_novai_canvas_agent_queue: 全部断言通过（' + QUEUE_MAX + ' 条上限 / FIFO / 编辑 / 立即发送 / 自动发送（按对话）/ 切换保留 / 样式）');
