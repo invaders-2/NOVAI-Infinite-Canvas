@@ -49,6 +49,10 @@ PAID_TOOL_UNITS = {
 PAID_CANVAS_ACTIONS = {"model": IMAGE_CREDITS, "video": VIDEO_CREDITS, "parse_storyboard": IMAGE_CREDITS}
 
 _settings_reader = None  # type: Optional[Callable[[], Dict[str, Any]]]
+# 运行级临时放宽（Codex 引擎在用户同意「增加额度」后调用）：run_id -> 额外积分。
+# 只在本进程内存里，unregister_run / 运行结束由引擎清掉，不写盘。
+_grant_lock = threading.Lock()
+_grants = {}  # type: Dict[str, int]
 
 
 def set_settings_reader(reader: Optional[Callable[[], Dict[str, Any]]]) -> None:
@@ -189,6 +193,44 @@ def limit_credits() -> int:
     return DEFAULT_LIMIT_CREDITS
 
 
+def grant_extra(run_id: Any, credits: int) -> int:
+    """给本次运行放宽额度（用户同意后由引擎调用），返回放宽后的额外积分总量。"""
+    key = normalize_run_id(run_id)
+    try:
+        amount = int(credits)
+    except (TypeError, ValueError):
+        amount = 0
+    if not key or amount <= 0:
+        return 0
+    with _grant_lock:
+        total = int(_grants.get(key, 0)) + amount
+        _grants[key] = total
+        return total
+
+
+def granted_extra(run_id: Any) -> int:
+    key = normalize_run_id(run_id)
+    if not key:
+        return 0
+    with _grant_lock:
+        return int(_grants.get(key, 0))
+
+
+def clear_grant(run_id: Any = None) -> None:
+    with _grant_lock:
+        if run_id is None:
+            _grants.clear()
+        else:
+            _grants.pop(normalize_run_id(run_id), None)
+
+
+def limit_for(run_id: Any) -> int:
+    """本次运行实际可用上限 = 基础上限 + 本次运行临时放宽的积分。"""
+    base = limit_credits()
+    extra = granted_extra(run_id)
+    return base + extra if extra > 0 else base
+
+
 class Ledger(object):
     """进程内按 run_id 累计；线程安全（beat-tools 与 MCP 可能并发进来）。"""
 
@@ -229,7 +271,7 @@ class Ledger(object):
 
     def charge(self, run_id: str, needed: int, limit: Optional[int] = None) -> Dict[str, Any]:
         key = normalize_run_id(run_id)
-        limit_value = limit_credits() if limit is None else int(limit)
+        limit_value = limit_for(key) if limit is None else int(limit)
         if int(needed) > 0 and not key:
             # 没有运行 id 就不记账、也不放行：不存在「local 共用桶」这种兜底
             return {"allowed": False, "code": CODE_RUN_REQUIRED, "spent": 0,
@@ -265,5 +307,7 @@ def refund_run(run_id: str, tool_name: str, args: Optional[Dict[str, Any]] = Non
 
 
 def describe_ledger() -> Dict[str, Any]:
-    return {"limit": limit_credits(), "spent": LEDGER.snapshot(),
+    with _grant_lock:
+        grants = dict(_grants)
+    return {"limit": limit_credits(), "spent": LEDGER.snapshot(), "grants": grants,
             "image_credits": IMAGE_CREDITS, "video_credits": VIDEO_CREDITS}

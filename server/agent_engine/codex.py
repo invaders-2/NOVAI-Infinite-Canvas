@@ -1,0 +1,632 @@
+# -*- coding: utf-8 -*-
+"""Codex app-server 引擎：一个运行一个 app-server 进程，一次 thread，逐条翻译事件。
+
+进程与线程：
+- 每个运行单独起 `codex app-server`（stdio JSON-RPC 一行一条），进程 env 里带本次运行的
+  NOVAI_AGENT_RUN_ID / NOVAI_CANVAS_ID / NOVAI_AUTHORIZED_FOLDERS / 令牌；config.toml 用
+  mcp_servers.novai.env_vars 把这些值转给 MCP 子进程 —— 这是「run id 不串」的硬保证。
+- CODEX_HOME 共享，所以下次运行可以 thread/resume 同一个 Codex thread；resume 失败
+  （协议文档里的 no rollout found 等）就退回 thread/start，并在事件里说明。
+
+事件：所有 Codex 通知都走 events.py 的纯函数翻译成现有任务事件；本文件只管进程、握手、
+请求/响应匹配、审批回包、崩溃重启。engines 的 events() 产出 EngineEvent，调用方 publish 进 bus。
+
+Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from typing import Any, Dict, List, Optional
+
+from server.agent_engine import config as engine_config
+from server.agent_engine import events as engine_events
+from server.agent_engine import process as engine_process
+from server.agent_engine import prompt as engine_prompt
+from server.agent_engine.base import (
+    DONE, ERROR, ENGINE_CODEX, EngineEvent, AgentEngine, EngineUnavailable, ThreadSpec,
+    THOUGHT, WORKER, APPROVAL_REQUEST,
+)
+
+CLIENT_NAME = "novai"
+CLIENT_VERSION = "0.1.0"
+HANDSHAKE_TIMEOUT = 20.0
+REQUEST_TIMEOUT = 60.0
+TURN_INTERRUPT_TIMEOUT = 15.0
+APPROVAL_TIMEOUT_SECONDS = 600.0
+MAX_RESTARTS = 3
+RESTART_DELAY = 0.5
+
+
+class CodexRpcError(RuntimeError):
+    def __init__(self, method: str, error: Any) -> None:
+        self.method = method
+        self.error = error if isinstance(error, dict) else {"message": str(error)}
+        super().__init__("%s 失败：%s" % (method, self.error.get("message") or self.error))
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def sandbox_policy(spec: ThreadSpec) -> Dict[str, Any]:
+    """turn/start 的沙箱对象（thread/start 用的是字符串枚举，两者不能混）。"""
+    if spec.sandbox == "danger-full-access":
+        return {"type": "dangerFullAccess"}
+    if spec.sandbox == "read-only":
+        return {"type": "readOnly", "networkAccess": False}
+    return {"type": "workspaceWrite",
+            "writableRoots": list(spec.folders_or_cwd()),
+            "networkAccess": False,
+            "excludeTmpdirEnvVar": False,
+            "excludeSlashTmp": False}
+
+
+def _budget_extra(summary: str) -> int:
+    """从额度超限文案里估一个放宽量：本次还需要的积分 + 10 的余量。"""
+    text = str(summary or "")
+    needed = 0
+    match = re.search(r"还需要\s*(\d+)", text)
+    if match:
+        needed = int(match.group(1))
+    if needed <= 0:
+        match = re.search(r"needed[\"=:\s]+(\d+)", text)
+        if match:
+            needed = int(match.group(1))
+    return max(needed, 10) + 10
+
+
+class CodexEngine(AgentEngine):
+    name = ENGINE_CODEX
+
+    def __init__(self, spec: ThreadSpec, argv: Optional[List[str]] = None,
+                 env: Optional[Dict[str, str]] = None,
+                 grace: float = engine_process.DEFAULT_GRACE_SECONDS,
+                 approval_timeout: float = APPROVAL_TIMEOUT_SECONDS,
+                 max_restarts: int = MAX_RESTARTS,
+                 log: Optional[Any] = None) -> None:
+        self.spec = spec
+        self.argv = list(argv or [])
+        self._env_override = dict(env or {})
+        self._grace = float(grace)
+        self._approval_timeout = float(approval_timeout)
+        self._max_restarts = int(max_restarts)
+        self._log_cb = log or spec.log
+        self._proc = None  # type: Optional[engine_process.ManagedProcess]
+        self._reader_task = None
+        self._stderr_task = None
+        self._watch_task = None
+        self._restart_task = None
+        self._queue = asyncio.Queue()  # type: asyncio.Queue
+        self._pending = {}  # type: Dict[Any, asyncio.Future]
+        self._next_id = 1
+        self._server_requests = {}  # type: Dict[str, Dict[str, Any]]
+        self._pending_budget = {}  # type: Dict[str, Dict[str, Any]]
+        self._approval_tasks = {}  # type: Dict[str, asyncio.Task]
+        self._state = engine_events.TranslationState(run_id=spec.run_id)
+        self.thread_id = str(spec.resume_thread_id or "")
+        self.turn_id = ""
+        self.turn_active = False
+        self.last_activity = _now()
+        self.started_at = _now()
+        self.start_count = 0
+        self.pids = []  # type: List[int]
+        self.restarts = 0
+        self._closing = False
+        self._closed = False
+        self._startup_complete = False
+        self._turn_completed = asyncio.Event()
+        self._stderr_tail = []  # type: List[str]
+        self._restart_lock = asyncio.Lock()
+        self.codex_home = engine_config.codex_home(spec.data_root)
+
+    # ── 基础 ──────────────────────────────────────────────────────────────
+    def _log(self, text: str) -> None:
+        if callable(self._log_cb):
+            try:
+                self._log_cb(text)
+                return
+            except Exception:
+                pass
+        try:
+            sys.stderr.write("[agent-engine] %s\n" % text)
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+    def _proc_env(self) -> Dict[str, str]:
+        extra = dict(self._env_override)
+        extra.update({
+            "CODEX_HOME": self.codex_home,
+            "NOVAI_CODEX_TOKEN": self.spec.token,
+            "NOVAI_AGENT_RUN_ID": self.spec.run_id,
+            "NOVAI_CANVAS_ID": self.spec.canvas_id,
+            "NOVAI_AUTHORIZED_FOLDERS": os.pathsep.join(self.spec.folders_or_cwd()),
+            "NOVAI_BASE_URL": self.spec.base_url,
+            "NOVAI_PORT": str(self.spec.port),
+        })
+        return engine_process.child_env(extra)
+
+    def _push(self, items: List[EngineEvent]) -> None:
+        for item in items or []:
+            self._queue.put_nowait(item)
+
+    def _push_done(self, status: str, message: str) -> None:
+        self._push([EngineEvent(DONE, {
+            "run_id": self.spec.run_id, "status": status,
+            "steps_executed": self._state.steps_executed, "rounds": 1,
+            "message": message, "failures": [], "changes": {},
+        })])
+
+    # ── 进程 ──────────────────────────────────────────────────────────────
+    async def _spawn(self) -> None:
+        self._startup_complete = False
+        if not self.argv:
+            raise EngineUnavailable("codex_not_found", "找不到 codex 可执行文件（可用 NOVAI_CODEX_BIN 指定）")
+        try:
+            # 每次启动前确保隔离配置就绪：config.toml 是静态的（模型由 thread/start 覆盖），
+            # 令牌/运行 id 只走进程 env，不写盘；AGENTS.md 带版本号，变版本才重写。
+            engine_config.ensure_home(self.spec.data_root, self.spec.base_url,
+                                      self.spec.mcp_python, self.spec.mcp_main)
+        except OSError as exc:
+            raise EngineUnavailable("codex_home_failed",
+                                    "准备 CODEX_HOME 失败（%s）：%s" % (self.codex_home, exc))
+        os.makedirs(self.codex_home, exist_ok=True)
+        managed = engine_process.ManagedProcess(self.argv, self._proc_env(), cwd=self.spec.cwd,
+                                                log=self._log)
+        try:
+            pid = await managed.start()
+        except FileNotFoundError as exc:
+            raise EngineUnavailable("codex_not_found", "启动 codex app-server 失败：%s" % exc)
+        except Exception as exc:
+            raise EngineUnavailable("codex_spawn_failed", "启动 codex app-server 失败：%s" % exc)
+        self._proc = managed
+        self.pids.append(pid)
+        self.start_count += 1
+        self._reader_task = asyncio.ensure_future(self._read_loop(managed))
+        self._stderr_task = asyncio.ensure_future(self._stderr_loop(managed))
+        self._watch_task = asyncio.ensure_future(self._watch_exit(managed))
+        self.last_activity = _now()
+
+    async def _watch_exit(self, managed: engine_process.ManagedProcess) -> None:
+        try:
+            code = await managed.wait()
+        except Exception:
+            code = -1
+        if managed is not self._proc or self._closing:
+            return
+        self._log("[engine] codex app-server 退出，code=%s，stderr 末尾：%s"
+                  % (code, " | ".join(self._stderr_tail[-3:])))
+        if self._closed:
+            return
+        if not self._startup_complete:
+            # 握手还没完成就退出：不是「运行中崩溃」，不要把启动失败拖成 20 秒超时 + 反复重启
+            for future in list(self._pending.values()):
+                if not future.done():
+                    future.set_exception(EngineUnavailable(
+                        "codex_spawn_failed",
+                        "codex app-server 启动后立即退出（code=%s）：%s"
+                        % (code, " | ".join(self._stderr_tail[-3:]) or "无 stderr")))
+            return
+        if self.restarts >= self._max_restarts:
+            self._push([EngineEvent(ERROR, {
+                "message": "Codex 进程反复退出（已重启 %d 次），本次运行结束。stderr：%s"
+                           % (self.restarts, " | ".join(self._stderr_tail[-3:])),
+                "code": "codex_crashed"}),
+                EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
+                                   "steps_executed": self._state.steps_executed, "rounds": 1,
+                                   "message": "Codex 进程反复退出，本次运行没有完成。",
+                                   "failures": ["codex_crashed"], "changes": {}})])
+            return
+        self.restarts += 1
+        self._restart_task = asyncio.ensure_future(self._restart_after_crash())
+
+    async def _stderr_loop(self, managed: engine_process.ManagedProcess) -> None:
+        try:
+            async for line in managed.stderr_lines():
+                text = line.strip()
+                if not text:
+                    continue
+                self._stderr_tail.append(text)
+                del self._stderr_tail[:-40]
+                self._log("[codex] " + text)
+        except Exception:
+            pass
+
+    async def _read_loop(self, managed: engine_process.ManagedProcess) -> None:
+        try:
+            async for line in managed.stdout_lines():
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except ValueError:
+                    self._log("[engine] 忽略非 JSON 行：%s" % text[:200])
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                try:
+                    await self._dispatch(msg)
+                except Exception as exc:
+                    self._log("[engine] 处理消息失败：%r" % exc)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._log("[engine] 读 stdout 失败：%r" % exc)
+
+    async def _write(self, message: Dict[str, Any]) -> None:
+        proc = self._proc
+        if proc is None or proc.proc is None or proc.proc.stdin is None:
+            raise EngineUnavailable("codex_spawn_failed", "codex app-server 没有运行")
+        if proc.proc.stdin.is_closing():
+            raise EngineUnavailable("codex_spawn_failed", "codex app-server 的 stdin 已关闭")
+        data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
+        proc.proc.stdin.write(data)
+        try:
+            await proc.proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            raise EngineUnavailable("codex_spawn_failed", "写入 codex app-server 失败：%s" % exc)
+
+    async def _request(self, method: str, params: Optional[Dict[str, Any]] = None,
+                       timeout: float = REQUEST_TIMEOUT) -> Dict[str, Any]:
+        request_id = self._next_id
+        self._next_id += 1
+        future = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        try:
+            await self._write({"id": request_id, "method": method, "params": params or {}})
+            try:
+                response = await asyncio.wait_for(future, timeout=timeout)
+            except asyncio.TimeoutError:
+                raise EngineUnavailable("codex_handshake_failed" if method == "initialize"
+                                        else "codex_request_timeout",
+                                        "%s 超时（%.0fs）" % (method, timeout))
+        finally:
+            self._pending.pop(request_id, None)
+        if isinstance(response, dict) and "error" in response:
+            raise CodexRpcError(method, response.get("error"))
+        return response.get("result") if isinstance(response, dict) else {}
+
+    async def _notify(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
+        await self._write({"method": method, "params": params or {}})
+
+    async def _dispatch(self, msg: Dict[str, Any]) -> None:
+        self.last_activity = _now()
+        method = str(msg.get("method") or "")
+        if method and "id" in msg:
+            await self._handle_server_request(msg)
+            return
+        if "id" in msg and ("result" in msg or "error" in msg):
+            request_id = msg.get("id")
+            future = self._pending.get(request_id)
+            if future is not None and not future.done():
+                future.set_result(msg)
+            return
+        if not method:
+            return
+        translated = engine_events.translate_notification(msg, self._state)
+        if translated:
+            for item in translated:
+                if item.name == APPROVAL_REQUEST and item.data.get("_budget"):
+                    key = str(item.data.get("id") or "")
+                    self._pending_budget[key] = {"summary": item.data.get("summary") or ""}
+                    self._schedule_approval_timeout(key)
+            self._push(translated)
+        if method == "turn/started":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            if turn.get("id"):
+                self.turn_id = str(turn["id"])
+            self.turn_active = True
+            self._turn_completed.clear()
+        if method == "turn/completed":
+            self.turn_active = False
+            self._turn_completed.set()
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            if turn.get("id"):
+                self.turn_id = str(turn["id"])
+
+    async def _handle_server_request(self, msg: Dict[str, Any]) -> None:
+        method = str(msg.get("method") or "")
+        request_id = msg.get("id")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method in engine_events.APPROVAL_METHODS:
+            key = str(request_id)
+            self._server_requests[key] = {"id": request_id, "method": method, "params": params}
+            event = engine_events.approval_event(msg)
+            if event is not None:
+                self._push([event])
+                self._schedule_approval_timeout(key)
+            return
+        if method == "item/tool/requestUserInput":
+            await self._write({"id": request_id, "result": {"answers": {}}})
+            return
+        if method == "mcpServer/elicitation/request":
+            await self._write({"id": request_id, "result": {"action": "decline"}})
+            return
+        self._push([EngineEvent(THOUGHT, {
+            "text": "Codex 请求了暂不支持的处理（%s），已拒绝。" % method, "kind": "warning"})])
+        await self._write({"id": request_id, "error": {"code": -32601, "message": "method not supported"}})
+
+    def _schedule_approval_timeout(self, key: str) -> None:
+        if self._approval_timeout <= 0:
+            return
+
+        async def _timeout() -> None:
+            try:
+                await asyncio.sleep(self._approval_timeout)
+                if key in self._server_requests and not self._closing:
+                    self._push([EngineEvent(THOUGHT, {
+                        "text": "确认等了太久没有回应，已自动拒绝。", "kind": "warning"})])
+                    await self.respond_approval(key, False)
+
+            except asyncio.CancelledError:
+                return
+
+        self._approval_tasks[key] = asyncio.ensure_future(_timeout())
+
+    # ── 握手 / 线程 / 轮次 ────────────────────────────────────────────────
+    async def _handshake(self) -> None:
+        await self._request("initialize", {
+            "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
+            "capabilities": {},
+        }, timeout=HANDSHAKE_TIMEOUT)
+        await self._notify("initialized")
+
+    def _thread_params(self) -> Dict[str, Any]:
+        # Codex 默认的 baseInstructions 是「编码代理」口吻，模型会去翻仓库、只描述不动手；
+        # NOVAI 的场景是画布助手，用同一份 AGENTS.md 覆盖 base instructions，工具直接调。
+        instructions = engine_prompt.render_agents_md()
+        return {
+            "cwd": self.spec.cwd,
+            "model": self.spec.model,
+            "modelProvider": "novai",
+            "approvalPolicy": self.spec.approval_policy,
+            "sandbox": self.spec.sandbox,
+            "baseInstructions": instructions,
+            "developerInstructions": ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
+                                      "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
+                                      "不要只描述打算怎么做。"),
+        }
+
+    async def _thread_start(self) -> str:
+        result = await self._request("thread/start", self._thread_params(), timeout=HANDSHAKE_TIMEOUT)
+        thread = result.get("thread") if isinstance(result, dict) else {}
+        thread_id = str((thread or {}).get("id") or "").strip()
+        if not thread_id:
+            raise EngineUnavailable("codex_handshake_failed", "thread/start 没有返回 thread id")
+        self.thread_id = thread_id
+        return thread_id
+
+    async def _thread_resume(self, thread_id: str) -> str:
+        params = self._thread_params()
+        params["threadId"] = thread_id
+        result = await self._request("thread/resume", params, timeout=HANDSHAKE_TIMEOUT)
+        thread = result.get("thread") if isinstance(result, dict) else {}
+        resolved = str((thread or {}).get("id") or thread_id).strip()
+        self.thread_id = resolved
+        return resolved
+
+    async def start_thread(self, spec: ThreadSpec) -> str:
+        self.spec = spec or self.spec
+        self._state = engine_events.TranslationState(run_id=self.spec.run_id)
+        self.codex_home = engine_config.codex_home(self.spec.data_root)
+        await self._spawn()
+        try:
+            await self._handshake()
+        except Exception as exc:
+            await self._shutdown_process()
+            raise EngineUnavailable("codex_handshake_failed",
+                                    "Codex app-server 握手失败：%s" % (exc,))
+        try:
+            thread_id = ""
+            if self.thread_id:
+                try:
+                    thread_id = await self._thread_resume(self.thread_id)
+                except Exception as exc:
+                    self._log("[engine] thread/resume 失败（改用新 thread）：%r" % (exc,))
+                    self._push([EngineEvent(THOUGHT, {
+                        "text": "上次的 Codex 会话没能恢复（%s），已开一个新会话继续。" % exc,
+                        "kind": "warning"})])
+            if not thread_id:
+                thread_id = await self._thread_start()
+            self._startup_complete = True
+            return thread_id
+        except EngineUnavailable:
+            await self._shutdown_process()
+            raise
+        except Exception as exc:
+            await self._shutdown_process()
+            raise EngineUnavailable("codex_thread_failed", "创建 Codex 会话失败：%s" % (exc,))
+
+    async def resume_thread(self, spec: ThreadSpec, thread_id: str) -> str:
+        self.spec = spec or self.spec
+        self.thread_id = str(thread_id or "")
+        return await self.start_thread(self.spec)
+
+    async def send(self, text: str, thread_id: str = "") -> str:
+        if thread_id:
+            self.thread_id = str(thread_id)
+        if not self.thread_id:
+            raise EngineUnavailable("codex_thread_failed", "没有可用的 Codex thread")
+        params = {
+            "threadId": self.thread_id,
+            "input": [{"type": "text", "text": str(text or "")}],
+            "cwd": self.spec.cwd,
+            "model": self.spec.model,
+            "approvalPolicy": self.spec.approval_policy,
+            "sandboxPolicy": sandbox_policy(self.spec),
+        }
+        if self.spec.effort:
+            params["effort"] = self.spec.effort
+        result = await self._request("turn/start", params, timeout=REQUEST_TIMEOUT)
+        turn = result.get("turn") if isinstance(result, dict) else {}
+        self.turn_id = str((turn or {}).get("id") or "")
+        self.turn_active = True
+        self._turn_completed.clear()
+        self.last_activity = _now()
+        return self.turn_id
+
+    async def interrupt(self, thread_id: str = "", message: str = "") -> None:
+        if thread_id:
+            self.thread_id = str(thread_id)
+        had_turn = self.turn_active and bool(self.turn_id)
+        if had_turn:
+            try:
+                await self._request("turn/interrupt",
+                                    {"threadId": self.thread_id, "turnId": self.turn_id},
+                                    timeout=15.0)
+            except Exception as exc:
+                self._log("[engine] turn/interrupt 失败：%r" % (exc,))
+            try:
+                await asyncio.wait_for(self._turn_completed.wait(), timeout=TURN_INTERRUPT_TIMEOUT)
+            except asyncio.TimeoutError:
+                self.turn_active = False
+                self._push_done("stopped", "已停止（Codex 没有在 15 秒内确认中断）。")
+        elif not message:
+            self._push_done("stopped", "已停止。")
+        if message and not self._closing:
+            await self.send(message)
+
+    async def events(self):
+        while True:
+            item = await self._queue.get()
+            if item is None:
+                return
+            yield item
+
+    # ── 审批 / 额度 ───────────────────────────────────────────────────────
+    async def respond_approval(self, approval_id: str, allow: bool, scope: str = "") -> bool:
+        key = str(approval_id or "")
+        self.last_activity = _now()
+        task = self._approval_tasks.pop(key, None)
+        if task is not None and not task.done():
+            task.cancel()
+        pending = self._server_requests.pop(key, None)
+        if pending is not None:
+            result = engine_events.approval_result(pending["method"], bool(allow), pending.get("params"))
+            await self._write({"id": pending.get("id", _raw_id(key)), "result": result})
+            return True
+        budget = self._pending_budget.pop(key, None)
+        if budget is not None:
+            if allow:
+                from server.agent_engine import budget as budget_mod
+                extra = _budget_extra(str(budget.get("summary") or ""))
+                budget_mod.grant_extra(self.spec.run_id, extra)
+                self._push([EngineEvent(THOUGHT, {
+                    "text": "已同意放宽本次运行额度（+%d 积分），继续。" % extra, "kind": "thought"})])
+                if not self.turn_active:
+                    await self.send("用户同意了增加生成额度。请继续完成刚才被额度拦下的生成。")
+            else:
+                await self.interrupt(message="用户拒绝了增加生成额度：不要再调用花钱的生成工具，"
+                                             "改用不花钱的做法，或停下来说明还需要什么。")
+            return True
+        return False
+
+    async def _shutdown_process(self) -> None:
+        proc = self._proc
+        self._proc = None
+        for task in (self._watch_task, self._reader_task, self._stderr_task):
+            if task is not None and not task.done():
+                task.cancel()
+        if proc is not None:
+            try:
+                await proc.terminate(self._grace)
+            except Exception as exc:
+                self._log("[engine] 关闭进程失败：%r" % (exc,))
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closing = True
+        self._closed = True
+        if self._restart_task is not None and not self._restart_task.done():
+            self._restart_task.cancel()
+        for task in list(self._approval_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._approval_tasks.clear()
+        for future in list(self._pending.values()):
+            if not future.done():
+                future.set_exception(EngineUnavailable("codex_closed", "Codex 会话已关闭"))
+        self._pending.clear()
+        await self._shutdown_process()
+        self._queue.put_nowait(None)
+
+    # ── 崩溃恢复 ──────────────────────────────────────────────────────────
+    async def _restart_after_crash(self) -> None:
+        async with self._restart_lock:
+            if self._closing or self._closed:
+                return
+            self._push([EngineEvent(THOUGHT, {
+                "text": "Codex 进程异常退出，正在自动重启…", "kind": "warning"})])
+            try:
+                await asyncio.sleep(RESTART_DELAY)
+                await self._shutdown_process()
+                await self._spawn()
+                await self._handshake()
+                resumed = False
+                if self.thread_id:
+                    try:
+                        await self._thread_resume(self.thread_id)
+                        resumed = True
+                    except Exception as exc:
+                        self._log("[engine] 崩溃重启后 thread/resume 失败：%r" % (exc,))
+                if not resumed:
+                    await self._thread_start()
+                self._startup_complete = True
+                self._push([EngineEvent(WORKER, {
+                    "id": "codex-engine", "title": "Codex 引擎", "status": "running",
+                    "line": "进程已重启，会话已恢复"})])
+            except Exception as exc:
+                self._push([EngineEvent(ERROR, {
+                    "message": "Codex 进程重启失败：%s" % exc, "code": "codex_restart_failed"}),
+                    EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
+                                       "steps_executed": self._state.steps_executed, "rounds": 1,
+                                       "message": "Codex 进程重启失败，本次运行没有完成。",
+                                       "failures": ["codex_restart_failed"], "changes": {}})])
+                return
+            if self.turn_active:
+                self.turn_active = False
+                self._push([EngineEvent(ERROR, {
+                    "message": "Codex 进程异常退出，当前这一轮已中断；会话已恢复，"
+                               "可以重新发一条消息继续。", "code": "engine_restarted"}),
+                    EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
+                                       "steps_executed": self._state.steps_executed, "rounds": 1,
+                                       "message": "Codex 进程异常退出，已自动重启并恢复会话；这一轮没有完成。",
+                                       "failures": ["engine_restarted"], "changes": {}})])
+
+    # ── 状态 ──────────────────────────────────────────────────────────────
+    @property
+    def steps_executed(self) -> int:
+        return int(self._state.steps_executed)
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "engine": self.name,
+            "pid": self._proc.pid if self._proc is not None else 0,
+            "thread_id": self.thread_id,
+            "turn_id": self.turn_id,
+            "turn_active": self.turn_active,
+            "restarts": self.restarts,
+            "start_count": self.start_count,
+            "codex_home": self.codex_home,
+            "approval_policy": self.spec.approval_policy,
+            "sandbox": self.spec.sandbox,
+            "model": self.spec.model,
+            "cwd": self.spec.cwd,
+            "idle_seconds": round(_now() - self.last_activity, 1),
+        }
+
+
+def _raw_id(key: str) -> Any:
+    """审批 id 原样回给 Codex：JSON-RPC id 可能是数字或字符串。"""
+    text = str(key)
+    return int(text) if text.isdigit() else text
