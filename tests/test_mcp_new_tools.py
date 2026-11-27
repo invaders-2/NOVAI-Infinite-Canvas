@@ -53,6 +53,10 @@ CANVAS = {"canvas": {
          "data": {"gen": {"title": "短片", "hist": [{"url": "/output/clip.mp4"}], "hi": 0}}},
         {"id": "n-empty", "kind": "image", "x": 700, "y": 0, "w": 240, "h": 240,
          "data": {"gen": {"title": "空节点", "hist": [], "hi": 0}}},
+        {"id": "n-titled", "kind": "image", "x": 1000, "y": 0, "w": 240, "h": 240,
+         "data": {"gen": {"title": "local-2000x1000.png", "hist": [{"url": "/output/pic.png"}], "hi": 0}}},
+        {"id": "n-video-titled", "kind": "video", "x": 1300, "y": 0, "w": 320, "h": 180,
+         "data": {"gen": {"title": "片子.MP4", "hist": [{"url": "/output/clip.mp4"}], "hi": 0}}},
     ],
     "connections": [],
 }}
@@ -195,6 +199,28 @@ class ExportTests(BaseNewTools):
             self.assertEqual(handle.read(), SMALL_PNG)
         self.assertEqual(files[0]["node_id"], "n-img")
         self.assertIn("已导出", outcome["text"])
+
+    def test_title_with_extension_is_not_doubled(self):
+        outcome = server_tools.export_nodes(self.base_url, "", canvas_id=CANVAS_ID, node_ids=["n-titled"])
+        self.assertTrue(outcome["ok"], outcome)
+        path = outcome["data"]["files"][0]["path"]
+        self.assertEqual(os.path.basename(path), "local-2000x1000.png")
+        self.assertFalse(path.endswith(".png.png"))
+
+    def test_video_title_extension_is_replaced_by_real_extension(self):
+        outcome = server_tools.export_nodes(self.base_url, "", canvas_id=CANVAS_ID,
+                                            node_ids=["n-video-titled"])
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertEqual(os.path.basename(outcome["data"]["files"][0]["path"]), "片子.mp4")
+
+    def test_export_stem_rules(self):
+        self.assertEqual(server_tools._export_stem("主图", "node"), "主图")
+        self.assertEqual(server_tools._export_stem("a.png", "node"), "a")
+        self.assertEqual(server_tools._export_stem("a.JPEG", "node"), "a")
+        self.assertEqual(server_tools._export_stem("a.mp4", "node"), "a")
+        self.assertEqual(server_tools._export_stem("v1.2 说明", "node"), "v1.2-说明")
+        self.assertEqual(server_tools._export_stem(".png", "node"), "png")   # _safe_filename 会剥掉首尾的点
+        self.assertEqual(server_tools._export_stem("", "node"), "node")
 
     def test_skips_node_without_result(self):
         outcome = server_tools.export_nodes(self.base_url, "", canvas_id=CANVAS_ID, node_ids=["n-empty"])

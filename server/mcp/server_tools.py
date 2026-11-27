@@ -938,6 +938,15 @@ def _safe_filename(text: str, fallback: str) -> str:
     return (raw or fallback)[:80]
 
 
+def _export_stem(title: str, fallback: str) -> str:
+    """文件名主干：标题本身带媒体扩展名时先去掉，补真实扩展名时不重复（不出 x.png.png）。"""
+    stem = _safe_filename(title, fallback)
+    root, ext = os.path.splitext(stem)
+    if ext and ext.lower() in IMAGE_EXTS + VIDEO_EXTS and root.strip("-."):
+        return root
+    return stem
+
+
 def _unique_path(folder: str, stem: str, ext: str) -> str:
     candidate = os.path.join(folder, stem + ext)
     index = 2
@@ -983,7 +992,7 @@ def export_nodes(base_url: str, token: str = "", canvas_id: str = "", node_ids: 
         ext = _url_ext(url)
         if ext not in IMAGE_EXTS + VIDEO_EXTS:
             ext = ".mp4" if _media_kind(url, _node_kind(node)) == "video" else ".png"
-        stem = _safe_filename(_node_title(node) or str(node.get("id") or ""), "node")
+        stem = _export_stem(_node_title(node) or str(node.get("id") or ""), "node")
         target = _unique_path(dest, stem, ext)
         try:
             with open(target, "wb") as handle:
