@@ -1876,7 +1876,7 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, thinkLevels, 
           label={(m) => m.name}
           onEscape={hide}
           onPick={(m) => { close(); onChoose(m.id); }}
-          renderItem={(m) => <><VendorLogo name={m.vendor} model={m.name} size={14} /><span className="nm">{m.name}</span>{m.vision ? <span className="d" data-vision-tag title="这个模型能看图">看图</span> : null}</>}
+          renderItem={(m) => <><VendorLogo name={m.vendor} model={m.name} size={14} /><span className="nm">{m.name}</span>{m.vision ? <span data-vision-tag title="这个模型能看图" style={{ color: "var(--fg3)", fontSize: 11, lineHeight: 1.2, flex: "none", whiteSpace: "nowrap" }}>看图</span> : null}</>}
           resetKey={active.vendor}
           searchPlaceholder="搜索模型"
           searchable={optionsOf(active.vendor).length > 8}
