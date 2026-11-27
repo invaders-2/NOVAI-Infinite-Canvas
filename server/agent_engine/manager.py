@@ -536,6 +536,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
             _dep_call("unregister_run", run_id)
         from server.agent_engine import budget as budget_mod
         budget_mod.clear_grant(run_id)
+        from server.agent_engine import redo_guard
+        redo_guard.clear(run_id)
         if started and spec.data_root:
             engine_store.remember_run(spec.data_root, {
                 "run_id": run_id, "engine": ENGINE_CODEX, "canvas_id": spec.canvas_id,

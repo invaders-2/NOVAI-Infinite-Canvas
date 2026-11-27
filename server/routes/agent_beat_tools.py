@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from server.agent_engine import redo_guard
 from server.routes.deps import deps
 from server.super_assistant import run_context
 
@@ -67,8 +68,16 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         detail = {"ok": False, "tool": tool_name, "run_id": run_id, "code": "run_not_active",
                   "message": "这次运行没有登记（run id 已结束或不是引擎发起的），收费工具拒绝执行"}
         raise HTTPException(status_code=403, detail=detail)
+    # 同一组产出最多重做 2 次（首次 + 2 次）；第 4 次明确拒绝，不静默重试。
+    # 放在额度扣费之前：避免被额度先挡住，计数也照常释放。
+    redo_ok, redo_used, redo_reason = redo_guard.check_and_record(run_id, tool_name, args)
+    if not redo_ok:
+        raise HTTPException(status_code=409, detail={
+            "ok": False, "tool": tool_name, "run_id": run_id, "code": "redo_limit",
+            "used": redo_used, "max_redos": redo_guard.MAX_REDOS, "message": redo_reason})
     gate = budget.charge_run(run_id, tool_name, args)
     if not gate["allowed"]:
+        redo_guard.release(run_id, tool_name, args)
         code = str(gate.get("code") or budget.CODE_EXCEEDED)
         message = (budget.missing_run_id_message(tool_name) if code == budget.CODE_RUN_REQUIRED
                    else budget.exceeded_message(gate, tool_name))
@@ -78,6 +87,9 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
     beat_token = beat_run.set(True)
     try:
         result = await execute_step(tool_name, args)
+    except Exception:
+        redo_guard.release(run_id, tool_name, args)
+        raise
     finally:
         beat_run.reset(beat_token)
     if result["ok"]:
@@ -85,6 +97,7 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
                 "message": result.get("message"), "run_id": run_id}
     # 没真正产出（参数错 / 上游报错）就把预扣的积分退回去，别让一次失败吃掉额度
     budget.refund_run(run_id, tool_name, args)
+    redo_guard.release(run_id, tool_name, args)
     detail = {"ok": False, "tool": tool_name, "message": result.get("error"),
               "code": result.get("code"), "warnings": result.get("warnings") or []}
     status = 409 if result.get("requires_force") else (result.get("status_code") or 400)
