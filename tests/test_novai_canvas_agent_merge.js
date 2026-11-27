@@ -4,6 +4,7 @@
  * 交付一·任务 1：助手改完画布按节点合并，不再强刷。
  *  1) 纯函数 mergeDocByNode / changedCount 的三方合并：
  *     本端改 A、服务端改 B → A 用本端、B 用服务端；单边新增保留；单边删除生效；两边都改本端胜。
+ *     节点内按字段合并：本端只拖位置、服务端改 gen/output 结果 → 两边都保留；只有同一字段两边都改才本端胜。
  *  2) store：baseDoc 三方合并（自动保存撞冲突也会合并重存）、mergeAndSave / loadLatestDiscarding / localChangeCount，
  *     合并后不丢本端改动，也不弹「刷新会载入最新」那类强刷提示。
  *  3) 源码断言：AgentPanel 的 refreshForAgent / syncBeforeAgentWrite 不再 force: true；
@@ -85,6 +86,57 @@ test('本端删 A 保留删除；远端删 B 本端没动 → 也删', () => {
 test('两边都改 A → 本端胜', () => {
     const merged = merge.mergeDocByNode(doc([node('A')]), doc([node('A', { text: 'A1' })]), doc([node('A', { text: 'A9' })]));
     assert.strictEqual(textOf(merged.nodes, 'A'), 'A1');
+});
+
+test('字段级：本端只移动 A、服务端改了 A 的结果地址 → 新位置 + 新结果', () => {
+    const baseData = { gen: { url: 'base.png', title: '老图' }, output: { url: 'out-0.png' } };
+    const oursData = clone(baseData);
+    const remoteData = clone(baseData);
+    remoteData.gen.url = 'gen-1.png';
+    remoteData.output.url = 'out-1.png';
+    const base = doc([node('A', { data: clone(baseData) })]);
+    const ours = doc([node('A', { x: 120, y: 80, data: oursData })]);
+    const remote = doc([node('A', { data: remoteData })]);
+    const merged = merge.mergeDocByNode(base, ours, remote);
+    const a = merged.nodes[0];
+    assert.strictEqual(a.x, 120, '本端拖出来的位置保留');
+    assert.strictEqual(a.y, 80);
+    assert.strictEqual(a.data.gen.url, 'gen-1.png', '助手写入的生成结果保留');
+    assert.strictEqual(a.data.output.url, 'out-1.png', '助手写入的结果地址保留');
+    assert.strictEqual(a.data.gen.title, '老图', '两边都没动的字段沿用 base');
+});
+
+test('字段级：两边都改 text → 本端胜，服务端改的其它字段仍在', () => {
+    const data = { gen: { url: 'g0.png' }, params: { seed: 1, steps: 8 } };
+    const remoteData = { gen: { url: 'g9.png' }, params: { seed: 42, steps: 8 } };
+    const base = doc([node('A', { text: 'A', data: clone(data) })]);
+    const ours = doc([node('A', { text: 'A-本端', data: clone(data) })]);
+    const remote = doc([node('A', { text: 'A-服务端', data: remoteData })]);
+    const a = merge.mergeDocByNode(base, ours, remote).nodes[0];
+    assert.strictEqual(a.text, 'A-本端', '同一个字段两边都改 → 本端胜');
+    assert.strictEqual(a.data.gen.url, 'g9.png', '服务端改的 gen.url 保留');
+    assert.strictEqual(a.data.params.seed, 42, '服务端改的 params.seed 保留');
+    assert.strictEqual(a.data.params.steps, 8, '没动过的字段沿用 base');
+});
+
+test('字段级：本端改了 A 位置、服务端删了 A → A 保留并带本端位置', () => {
+    const base = doc([node('A'), node('B')]);
+    const ours = doc([node('A', { x: 40, y: 60 }), node('B')]);
+    const remote = doc([node('B')]);
+    const merged = merge.mergeDocByNode(base, ours, remote);
+    assert.deepStrictEqual(ids(merged.nodes), ['A', 'B']);
+    const a = merged.nodes.find((item) => item.id === 'A');
+    assert.strictEqual(a.x, 40, '本端改过、服务端删掉 → 保留本端改动');
+    assert.strictEqual(a.y, 60);
+});
+
+test('字段级：嵌套对象不同 key → 本端改的和服务端改的都保留', () => {
+    const base = doc([node('A', { data: { gen: { url: 'u0', title: 't0' } } })]);
+    const ours = doc([node('A', { data: { gen: { url: 'u1', title: 't0' } } })]);
+    const remote = doc([node('A', { data: { gen: { url: 'u0', title: 't1' } } })]);
+    const a = merge.mergeDocByNode(base, ours, remote).nodes[0];
+    assert.strictEqual(a.data.gen.url, 'u1', '本端改的 data.gen.url 保留');
+    assert.strictEqual(a.data.gen.title, 't1', '服务端改的 data.gen.title 保留');
 });
 
 test('远端新增节点 + 本端本地编辑同时存在', () => {
