@@ -27,6 +27,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from server.routes.deps import deps
+from server.super_assistant import run_context
 
 router = APIRouter()
 
@@ -144,6 +145,15 @@ async def agent_import_files(payload: AgentImportFilesPayload, request: Request)
     if not requested:
         raise HTTPException(status_code=400, detail={"ok": False, "message": "paths 不能为空",
                                                      "code": "invalid_args"})
+    # 授权目录只来自「这次运行」的登记（引擎登记），不从请求体收；路径与目录都 realpath，软链越界一样拒
+    budget = deps.AGENT_BUDGET
+    run_id = budget.normalize_run_id(request.headers.get(budget.RUN_ID_HEADER))
+    checked = run_context.check_paths(run_id, requested)
+    if not checked["ok"]:
+        raise HTTPException(status_code=403, detail={"ok": False, "code": checked["code"],
+                                                     "message": checked["reason"],
+                                                     "run_id": run_id})
+    requested = checked["paths"]
     if len(requested) > AGENT_IMPORT_MAX_FILES:
         raise HTTPException(status_code=400, detail={"ok": False,
                                                      "message": f"一次最多导入 {AGENT_IMPORT_MAX_FILES} 个文件",

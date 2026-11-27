@@ -30,6 +30,7 @@ from server.mcp import server_tools  # noqa: E402
 
 CODEX_TOKEN = "tk-new-tools-123"
 CANVAS_ID = "c-new-tools"
+RUN_ID = "run-new-tools"
 
 
 def _png_bytes(width, height, color=(200, 60, 40)):
@@ -146,6 +147,7 @@ class BaseNewTools(unittest.TestCase):
         self.env = patch.dict(os.environ, {
             server_tools.ENV_CODEX_TOKEN: CODEX_TOKEN,
             server_tools.ENV_CANVAS_ID: CANVAS_ID,
+            server_tools.ENV_RUN_ID: RUN_ID,
             "NOVAI_AUTHORIZED_FOLDERS": self.authorized,
         })
         self.env.start()
@@ -255,6 +257,7 @@ class ImportTests(BaseNewTools):
         imports = [item for item in self.httpd.requests if item["path"] == "/api/agent/import-files"]
         self.assertEqual(len(imports), 1)
         self.assertEqual(imports[0]["headers"].get("Authorization"), "Bearer %s" % CODEX_TOKEN)
+        self.assertEqual(imports[0]["headers"].get(server_tools.RUN_ID_HEADER), RUN_ID)
         self.assertEqual(imports[0]["body"]["paths"], [os.path.realpath(path)])
         self.assertEqual(len(outcome["data"]["files"]), 1)
         self.assertEqual(len(outcome["data"]["nodes"]), 1)
@@ -277,6 +280,15 @@ class ImportTests(BaseNewTools):
         outcome = server_tools.import_files(self.base_url, "", canvas_id=CANVAS_ID, files=[path])
         self.assertFalse(outcome["ok"])
         self.assertIn("NOVAI_CODEX_TOKEN", outcome["text"])
+
+    def test_requires_run_id(self):
+        os.environ.pop(server_tools.ENV_RUN_ID, None)
+        path = self.write_local("shot.png", SMALL_PNG)
+        outcome = server_tools.import_files(self.base_url, "", canvas_id=CANVAS_ID, files=[path])
+        self.assertFalse(outcome["ok"])
+        self.assertIn("NOVAI_AGENT_RUN_ID", outcome["text"])
+        self.assertEqual(outcome["data"]["code"], "run_id_required")
+        self.assertFalse([item for item in self.httpd.requests if item["path"] == "/api/agent/import-files"])
 
 
 class ViewMediaTests(BaseNewTools):

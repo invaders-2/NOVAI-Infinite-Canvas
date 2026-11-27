@@ -1078,8 +1078,13 @@ def import_files(base_url: str, token: str = "", canvas_id: str = "", folder: st
         return _result(False, ("导入文件需要走本机令牌通道：当前 MCP 进程没有 NOVAI_CODEX_TOKEN，"
                                "只能由超级助手（Codex 引擎）里启动的 MCP 调用"),
                        {"code": "token_required", "rejected": rejected})
+    if not run_id_header():
+        return _result(False, ("导入文件需要运行 id：当前 MCP 进程没有 NOVAI_AGENT_RUN_ID，"
+                               "服务端找不到这次运行的授权文件夹，会直接拒绝"),
+                       {"code": "run_id_required", "rejected": rejected})
     response = _http("POST", base_url, AGENT_IMPORT_PATH, beat_token, {"paths": accepted},
-                     timeout=max(float(timeout or 0), 120.0))
+                     timeout=max(float(timeout or 0), 120.0),
+                     extra_headers={RUN_ID_HEADER: run_id_header()})
     if not response.get("ok"):
         return _result(False, "导入失败：%s" % _error_from(response),
                        {"code": "import_failed", "rejected": rejected})
