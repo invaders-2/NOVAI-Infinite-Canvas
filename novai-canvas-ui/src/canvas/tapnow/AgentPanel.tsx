@@ -398,7 +398,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       if (debugChecklist) a.msgs = [...a.msgs, debugChecklistMessage(debugChecklist)];
       // 验收口：?debugToolSteps=raw 注入一组上游原始工具名（mcp:novai/… / novai_… / mcp__novai__…）的步骤行，验中文动作名
       if (new URLSearchParams(location.search).get("debugToolSteps") === "raw") a.msgs = [...a.msgs, debugRawToolStepsMessage()];
-      // 验收口：?debugApproval=budget|budget-nolimit|command 注入一张确认卡（只在前端内存；点同意会 POST 到假 run）
+      // 验收口：?debugApproval=budget|budget-nolimit|limit|command 注入一张确认卡（只在前端内存；点同意会 POST 到假 run）
       const debugApproval = new URLSearchParams(location.search).get("debugApproval");
       if (debugApproval) a.msgs = [...a.msgs, debugApprovalMessage(debugApproval)];
       // 验收口：?debugHeartbeat=1 前端内存模拟心跳（思考 → 工具 → 审查 → 结束消失），不请求后端
@@ -1972,10 +1972,15 @@ function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Part
   const approval = m.approval;
   const [busy, setBusy] = useState(false);
   if (!approval) return null;
-  /* 额度确认卡：后端给了 amount / limit 才显示「放宽到 X」，没给就保持原来的「要花生成额度」（不编数字） */
-  const askedAmount = Number(approval.amount) > 0 ? Number(approval.amount) : Number(approval.limit) > 0 ? Number(approval.limit) : 0;
+  /* 额度确认卡：只有 kind=budget 才显示「放宽到 X」（后端给了 amount / limit 才显示，没给保持原文案，不编数字）；
+     kind=limit 是「本次运行到边界」的确认，summary 原样，没有放宽数 */
+  const budget = approval.kind === "budget";
+  const askedAmount = !budget ? 0 : Number(approval.amount) > 0 ? Number(approval.amount) : Number(approval.limit) > 0 ? Number(approval.limit) : 0;
   const amount = askedAmount > 0 ? Math.round(askedAmount) : 0;
-  const title = approval.kind === "file" ? "要写入文件" : approval.kind === "budget" ? (amount ? "要放宽生成额度" : "要花生成额度") : "要在这台电脑上跑命令";
+  const title = approval.kind === "file" ? "要写入文件"
+    : budget ? (amount ? "要放宽生成额度" : "要花生成额度")
+    : approval.kind === "limit" ? "本次运行已到边界"
+    : "要在这台电脑上跑命令";
   const settled = approval.status === "allowed" || approval.status === "denied";
   const respond = async (allow: boolean) => {
     if (busy || settled) return;
@@ -2006,7 +2011,7 @@ function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Part
   return <div className="ap2-confirm" data-approval data-status={approval.status || "pending"}>
     <div className="ap2-cf-t">{title}</div>
     {amount ? <div className="ap2-cf-d" data-approval-amount>{"放宽到 " + amount}</div> : null}
-    <div className="ap2-cf-d" title={approval.summary}>{approval.summary || "助手需要你的确认才能继续"}</div>
+    <div className="ap2-cf-d" title={approval.summary}>{approval.summary || (approval.kind === "limit" ? "同意后会再放宽一轮继续这次运行，拒绝就停下。" : "助手需要你的确认才能继续")}</div>
     {settled
       ? <div className="ap2-cf-state">{approval.status === "allowed" ? "已同意，继续执行" : "已拒绝"}</div>
       : <div className="ap2-cf-acts">
@@ -2944,17 +2949,20 @@ function debugRawToolStepsMessage(): AgentMsg {
   return { id: mid(), role: "a", at: Date.now(), took: 12, text: "步骤动作名演示（原始工具名应显示成中文）。", procOpen: true, tools };
 }
 
-/** 验收口：?debugApproval=budget|budget-nolimit|command —— 额度确认卡（amount 用于验「放宽到 X」与 POST body）。 */
+/** 验收口：?debugApproval=budget|budget-nolimit|limit|command —— 确认卡（amount 用于验「放宽到 X」与 POST body）。 */
 function debugApprovalMessage(mode: string): AgentMsg {
   const budget = mode.startsWith("budget");
-  const amount = mode === "budget-nolimit" ? 0 : 50;
-  const summary = budget ? "这一轮还要再出 3 张主图，超过当前单次上限。" : "助手要运行一段本机命令来整理导出的文件。";
+  const limit = mode === "limit";
+  const amount = budget && mode !== "budget-nolimit" ? 50 : 0;
+  const summary = limit ? "本次运行已到单轮边界（演示数据），同意会再放宽一轮继续。"
+    : budget ? "这一轮还要再出 3 张主图，超过当前单次上限。"
+    : "助手要运行一段本机命令来整理导出的文件。";
   return {
     id: mid(), role: "a", at: Date.now(), text: "",
     task: { taskId: "uitest-budget-run", status: "WAITING_APPROVAL" },
     approval: {
       id: "debug-approval-1",
-      kind: budget ? "budget" : "command",
+      kind: budget ? "budget" : limit ? "limit" : "command",
       summary,
       status: "pending",
       ...(amount ? { amount } : {}),

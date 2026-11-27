@@ -314,11 +314,12 @@ export function taskApproval(snapshot: AgentTaskSnapshot): AgentApproval | null 
     if (!id) continue;
     const kind = String(payload?.kind || "").trim();
     // 额度确认卡：后端带上 amount / limit 才显示「放宽到 X」；没带就保持原文案
+    // kind=limit 是运行到边界的确认（后端会发），别退化成「要在这台电脑上跑命令」
     const amount = Number(payload?.amount);
     const limit = Number(payload?.limit);
     return {
       id,
-      kind: kind === "command" || kind === "file" || kind === "budget" ? kind : "command",
+      kind: kind === "command" || kind === "file" || kind === "budget" || kind === "limit" ? kind : "command",
       summary: String(payload?.summary || "").trim(),
       status: "pending",
       ...(Number.isFinite(amount) && amount > 0 ? { amount } : {}),
