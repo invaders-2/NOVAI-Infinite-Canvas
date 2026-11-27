@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* 直传文本 / 排队 / 输入框三条发送路径不能互相串（不真生成）
-   —— 「下一步建议」按用户新要求改成最多 3 个按钮，点击把文案填回输入框；
-      只保留 pickSendText / 队列快照这些发送层逻辑，外加建议按钮的源码接线。
+   —— 「下一步建议」按用户新要求回到纯文字：最多 3 条、不可点、不接 onQ；
+      只保留 pickSendText / 队列快照这些发送层逻辑，外加建议区的源码接线。
    跑法：node tests/test_novai_canvas_send_text.js */
 'use strict';
 const path = require('path');
@@ -41,15 +41,16 @@ assert.strictEqual(added.list[0].snap.text, '再出一版暖光对比', '队列�
 const taken = queue.takeFirst(added.list);
 assert.strictEqual(pickSendText(undefined, taken.first.snap, OLD_DRAFT2), '再出一版暖光对比', '队列自动发送用入队文本，不是当前旧 draft');
 
-/* 5) 源码接线：send 用 pickSendText，发送后清 draft；「下一步建议」渲染成最多 3 个按钮，点击填回输入框 */
+/* 5) 源码接线：send 用 pickSendText，发送后清 draft；「下一步建议」是纯文字（最多 3 条、不可点） */
 const panel = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/tapnow/AgentPanel.tsx'), 'utf8');
 assert.ok(panel.includes('const rawText = pickSendText(direct, outgoing, a.draft);'), 'send 用 pickSendText（直传 > 队列 > draft）');
 assert.ok(panel.includes('const direct = directSendText.current ?? undefined;') && panel.includes('directSendText.current = null;'), '直传文本同步取走，不依赖 React 状态');
 assert.ok(panel.includes('if (!outgoing) { a.draft = "";'), '发送后清空 draft，避免上一次输入残留');
-assert.ok(panel.includes('{m.suggestions.slice(0, 3).map((text, index) => <button className="ap2-qbtn"'), '建议最多渲染 3 个 ap2-qbtn 按钮');
-assert.ok(panel.includes('className="ap2-sugs ap2-sugs-btns"'), '建议容器 class 是 ap2-sugs-btns');
-assert.ok(panel.includes('onQ={setDraft}'), '点击建议把文案填回输入框（onQ = setDraft）');
-assert.ok(panel.includes('onClick={() => onQ(text)}'), '建议按钮点击走 onQ(text)');
-assert.ok(!panel.includes('ap2-sug-text'), '旧的「下一步建议」纯文字样式已移除');
+assert.ok(panel.includes('className="ap2-sugs ap2-sugs-text"'), '建议容器 class 是 ap2-sugs ap2-sugs-text（纯文字，不是按钮）');
+assert.ok(panel.includes('<span className="ap2-sugs-hd">下一步建议</span>'), '建议区上方有一行「下一步建议」小标题');
+assert.ok(panel.includes('{m.suggestions.slice(0, 3).map((text, index) => <p className="ap2-sug-text" key={index}>{text}</p>)}'), '建议最多 3 条，渲染成纯文字 ap2-sug-text');
+assert.ok(!panel.includes('ap2-sugs-btns'), '旧的建议按钮容器 ap2-sugs-btns 已移除');
+assert.ok(!panel.includes('onClick={() => onQ(text)}'), '建议不接点击（不调 onQ），不做「点一下填回输入框」');
+assert.ok(!panel.includes('{m.suggestions.slice(0, 3).map((text, index) => <button'), '建议不再渲染成按钮');
 
-console.log('[PASS] 发送文本：直传优先 3 条 + 输入框/队列 4 条 + busy 入队 4 条 + 接线 8 条 全部通过');
+console.log('[PASS] 发送文本：直传优先 3 条 + 输入框/队列 4 条 + busy 入队 4 条 + 接线 9 条 全部通过');

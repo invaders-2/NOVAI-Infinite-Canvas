@@ -2738,7 +2738,7 @@
 .cn-root #agent.ap2-agent .ap2-cf-btn.is-solid:hover { background: var(--hi, var(--solid)); }
 .cn-root #agent.ap2-agent .ap2-cf-btn:disabled { opacity: .55; cursor: default; transform: none; }
 .cn-root #agent.ap2-agent .ap2-cf-state { margin-top: 8px; color: var(--fg3); font-size: 12px; line-height: 16px; }
-.cn-root #agent.ap2-agent .ap2-budget { margin: 0 2px 6px; }
+.cn-root #agent.ap2-agent .ap2-budget { margin: 0; }
 .cn-root #agent.ap2-agent .ap2-budget .ap2-cf-acts { margin-top: 9px; }
 
 /* ── 完成行 / 停止行 ────────────────────────────────────────────────── */
@@ -2767,11 +2767,6 @@
 }
 .cn-root #agent.ap2-agent .ap2-done-link:hover { color: var(--fg2); }
 .cn-root #agent.ap2-agent .ap2-done.is-stop { color: var(--fg3); }
-
-/* ── 建议按钮：点一下填进输入框 ─────────────────────────────────────── */
-.cn-root #agent.ap2-agent .ap2-sugs.ap2-sugs-btns { display: flex; flex-flow: row wrap; align-items: flex-start; gap: 6px; margin: 8px 0 0; }
-.cn-root #agent.ap2-agent .ap2-sugs-btns .ap2-qbtn { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: transform .14s var(--e-std), background .14s var(--e-std); }
-.cn-root #agent.ap2-agent .ap2-sugs-btns .ap2-qbtn:active { transform: scale(.97); }
 
 /* ── 一行摘要 + 展开（搜索 / 参考图 / 方案 / 待生成） ─────────────────── */
 .cn-root #agent.ap2-agent .ap2-foldrow { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 4px 0 2px; }
@@ -2806,19 +2801,20 @@
 .cn-root #agent.ap2-agent .ap2-memrow-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cn-root #agent.ap2-agent .ap2-memrow .ap2-link { margin-left: auto; flex: none; }
 
-/* ── 紧凑问答：选项纵向排列，点了立即继续 ────────────────────────────── */
+/* ── 紧凑问答：逐题走（单选点了进下一题，多选勾完点继续 / 提交回答） ───── */
 .cn-root #agent.ap2-agent .ap2-qa { display: flex; flex-direction: column; gap: 6px; max-width: 100%; margin: 8px 0 2px; }
 .cn-root #agent.ap2-agent .ap2-qa-head { display: flex; align-items: center; gap: 6px; color: var(--fg3); font-size: 11px; line-height: 15px; }
-.cn-root #agent.ap2-agent .ap2-qa-count { font-variant-numeric: tabular-nums; }
+.cn-root #agent.ap2-agent .ap2-qa-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 .cn-root #agent.ap2-agent .ap2-qa-q { color: var(--fg); font-size: 13px; font-weight: 500; line-height: 1.55; }
 .cn-root #agent.ap2-agent .ap2-qa-opts { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; }
 .cn-root #agent.ap2-agent .ap2-qa-opt {
+  position: relative;
   display: flex;
   width: 100%;
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  padding: 8px 11px;
+  padding: 8px 26px 8px 11px;
   border: 0;
   border-radius: 11px;
   background: var(--sunken);
@@ -2829,12 +2825,64 @@
   transition: background .15s var(--e-std), transform .14s var(--e-std);
 }
 .cn-root #agent.ap2-agent .ap2-qa-opt:hover { background: var(--hover); }
+/* 选中态：半透明软底 + 文字提亮加重 + 一颗对勾，不画描边 */
+.cn-root #agent.ap2-agent .ap2-qa-opt[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
 .cn-root #agent.ap2-agent .ap2-qa-opt:active { transform: scale(.995); }
 .cn-root #agent.ap2-agent .ap2-qa-opt:disabled { opacity: .55; cursor: default; transform: none; }
 .cn-root #agent.ap2-agent .ap2-qa-opt-t { font-size: 12.5px; font-weight: 500; line-height: 18px; }
+.cn-root #agent.ap2-agent .ap2-qa-opt[aria-pressed="true"] .ap2-qa-opt-t { font-weight: 600; }
 .cn-root #agent.ap2-agent .ap2-qa-opt-d { color: var(--fg3); font-size: 11.5px; font-weight: 400; line-height: 16px; }
-.cn-root #agent.ap2-agent .ap2-qa-more { color: var(--fg3); font-size: 11.5px; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-qa-opt-ck { position: absolute; top: 50%; right: 10px; display: inline-flex; color: var(--fg2); transform: translateY(-50%); }
+.cn-root #agent.ap2-agent .ap2-qa-more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 16px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color .15s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-qa-more:hover { color: var(--fg); }
+.cn-root #agent.ap2-agent .ap2-qa-more:disabled { opacity: .55; cursor: default; }
+.cn-root #agent.ap2-agent .ap2-qa-other {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--sunken);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  outline: none;
+  transition: background .15s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-qa-other::placeholder { color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-qa-other:focus { background: var(--hover); }
+.cn-root #agent.ap2-agent .ap2-qa-other:disabled { opacity: .55; }
 .cn-root #agent.ap2-agent .ap2-qa-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--fg3); font-size: 11.5px; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-qa-next {
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--solid);
+  color: var(--on-solid, #fff);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform .14s var(--e-std), background .14s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-qa-next:hover { background: var(--hi, var(--solid)); }
+.cn-root #agent.ap2-agent .ap2-qa-next:active { transform: scale(.97); }
+.cn-root #agent.ap2-agent .ap2-qa-next:disabled { opacity: .55; cursor: default; transform: none; }
 .cn-root #agent.ap2-agent .ap2-qa-skip {
   margin-left: auto;
   padding: 0;
@@ -2848,6 +2896,7 @@
   cursor: pointer;
 }
 .cn-root #agent.ap2-agent .ap2-qa-skip:hover { color: var(--fg2); }
+.cn-root #agent.ap2-agent .ap2-qa-skip:disabled { opacity: .55; cursor: default; }
 .cn-root #agent.ap2-agent .ap2-qa-done { display: flex; align-items: flex-start; gap: 5px; color: var(--fg3); font-size: 11.5px; line-height: 16px; }
 .cn-root #agent.ap2-agent .ap2-qa-done > svg { flex: none; margin-top: 2px; opacity: .75; }
 
@@ -2874,7 +2923,9 @@
   .cn-root #agent.ap2-agent .ap2-gen,
   .cn-root #agent.ap2-agent .ap2-cf-btn,
   .cn-root #agent.ap2-agent .ap2-qa-opt,
-  .cn-root #agent.ap2-agent .ap2-sugs-btns .ap2-qbtn,
+  .cn-root #agent.ap2-agent .ap2-qa-next,
+  .cn-root #agent.ap2-agent .ap2-qa-more,
+  .cn-root #agent.ap2-agent .ap2-qa-other,
   .cn-root #agent.ap2-agent .ap2-fold,
   .cn-root #agent.ap2-agent .ap2-fold-caret,
   .cn-root #agent.ap2-agent .msg .mtime,
@@ -2887,15 +2938,13 @@
 .cn-root #agent.ap2-agent .ap2-proc-think .ap2-think-text { color: var(--fg3); }
 .cn-root #agent.ap2-agent .ap2-proc-think .ap2-think-text p { margin: 0 0 4px; }
 
-/* 排队单行 / 预算确认：不再浮在输入区上，改成正常文档流的一块（顺序：消息 → 预算 → 清单 → 排队 → 输入框） */
+/* 排队单行：不再浮在输入区上，改成正常文档流的一块（顺序：消息 → 清单 → 排队 → 输入框；预算确认卡已移进消息流末尾） */
 .cn-root #agent.ap2-agent .ap2-queue.is-flow {
   margin: 0 12px 8px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 8px 20px rgba(0, 0, 0, .14);
 }
 .cn-root[data-theme=light] #agent.ap2-agent .ap2-queue.is-flow { box-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 8px 20px rgba(15, 23, 42, .08); }
 .cn-root #agent.ap2-agent.full .ap2-queue.is-flow { margin-left: auto; margin-right: auto; width: min(760px, calc(100% - 32px)); }
-.cn-root #agent.ap2-agent .ap2-budget { margin: 0 12px 8px; }
-.cn-root #agent.ap2-agent.full .ap2-budget { margin-left: auto; margin-right: auto; width: min(760px, calc(100% - 32px)); }
 .cn-root #agent.ap2-agent .ap2-content { padding-top: 12px; }
 
 /* 心跳行保留渲染（测试断言），但有实时思考 / 步骤折叠行时不再重复一行「运行中 · 已 N 秒」 */

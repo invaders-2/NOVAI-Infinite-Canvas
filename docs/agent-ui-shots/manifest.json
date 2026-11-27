@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-11-27T04:48:13.714Z",
+  "generatedAt": "2026-11-27T05:57:07.070Z",
   "out": "docs/agent-ui-shots",
   "bundle": {
     "before": {
       "file": "/Users/wepingli/Desktop/NOVAI-Infinite-Canvas-main/_dev-super-assistant/static/novai-canvas/canvas.js",
-      "size": 2817488,
-      "mtime": "2026-11-27T04:46:36.376Z"
+      "size": 2819512,
+      "mtime": "2026-11-27T05:55:52.216Z"
     },
     "after": {
       "file": "/Users/wepingli/Desktop/NOVAI-Infinite-Canvas-main/_dev-super-assistant/static/novai-canvas/canvas.js",
-      "size": 2817488,
-      "mtime": "2026-11-27T04:46:36.376Z"
+      "size": 2819512,
+      "mtime": "2026-11-27T05:55:52.216Z"
     },
     "stable": true
   },
@@ -34,13 +34,13 @@
       "source": "product",
       "state": "run",
       "theme": "light",
-      "bytes": 149151,
+      "bytes": 144302,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 1977,
-        "meanLuma": 238.3,
-        "nearWhiteFrac": 0.097
+        "uniqueColors": 2035,
+        "meanLuma": 239.9,
+        "nearWhiteFrac": 0.103
       },
       "problems": [],
       "status": "ok",
@@ -95,12 +95,50 @@
           "title": "停止"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [],
+        "flow": {
+          "budgetInViewport": true,
+          "budgetInComposer": false,
+          "budgetParents": [
+            ".ap2-item.ap2-budget-row",
+            "#aBody.flex.h-max.min-h-full",
+            ".size-full.min-h-0.min-w-0",
+            "#aScroll.group/message-scroller.relative.flex"
+          ],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "做一套淘宝主图 5 张 +"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "今天做一套淘宝主图 5 张 + 详情页 6 屏，主打降噪和续航，"
+            },
+            {
+              "cls": "checklist-bar",
+              "text": "任务清单3/6·正在做：出详情页 6 屏分析商品和卖点写 6 屏"
+            },
+            {
+              "cls": "ap2-queue is-flow",
+              "text": "排队 1 条：把刚才那版封面调成 3:4 竖版，主标题挪到左上留"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",
@@ -112,16 +150,16 @@
         "scroll": {
           "found": true,
           "overflow": true,
-          "scrollTopBefore": 0,
-          "scrollHeight": 538,
-          "clientHeight": 424,
+          "scrollTopBefore": 154,
+          "scrollHeight": 690,
+          "clientHeight": 536,
           "panelBefore": {
             "x": 1060,
             "y": 12,
             "width": 380,
             "height": 876
           },
-          "scrollTop": 114,
+          "scrollTop": 154,
           "atBottom": true,
           "panelAfter": {
             "x": 1060,
@@ -165,9 +203,19 @@
           "detail": "停止"
         },
         {
+          "name": "预算卡在消息流内",
+          "ok": true,
+          "detail": "inViewport=true inComposer=false parents=[\".ap2-item.ap2-budget-row\",\"#aBody.flex.h-max.min-h-full\",\".size-full.min-h-0."
+        },
+        {
+          "name": "输入框上方只有清单+排队",
+          "ok": true,
+          "detail": "[{\"cls\":\"ah ap2-ah\",\"text\":\"做一套淘宝主图 5 张 +\"},{\"cls\":\"group/message-scroller relative flex size-full m\",\"text\":\"今天做一套淘宝主图 "
+        },
+        {
           "name": "消息区滚到底",
           "ok": true,
-          "detail": "{\"found\":true,\"overflow\":true,\"scrollTopBefore\":0,\"scrollHeight\":538,\"clientHeight\":424,\"panelBefore\":{\"x\":1060,\"y\":12,\""
+          "detail": "{\"found\":true,\"overflow\":true,\"scrollTopBefore\":154,\"scrollHeight\":690,\"clientHeight\":536,\"panelBefore\":{\"x\":1060,\"y\":12"
         }
       ],
       "warnings": []
@@ -177,12 +225,12 @@
       "source": "product",
       "state": "ask",
       "theme": "light",
-      "bytes": 100399,
+      "bytes": 100946,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 902,
-        "meanLuma": 240.9,
+        "uniqueColors": 895,
+        "meanLuma": 240.8,
         "nearWhiteFrac": 0.059
       },
       "problems": [],
@@ -236,12 +284,41 @@
           "按使用场景讲故事通勤、运动、出差各一屏",
           "你来说直接在下面打字"
         ],
+        "qaDescs": [
+          "推荐，转化型详情页常用顺序",
+          "通勤、运动、出差各一屏",
+          "直接在下面打字"
+        ],
+        "qaOther": {
+          "present": true,
+          "placeholder": "其他（可不填）"
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "出详情页"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "今天出详情页11/27 13:56思考了 4 秒详情页先定叙事顺"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",
@@ -259,9 +336,19 @@
           "detail": "痛点 → 卖点 → 细节 → 参数推荐，转化型详情页常用顺序 | 按使用场景讲故事通勤、运动、出差各一屏 | 你来说直接在下面打字"
         },
         {
-          "name": "选项说明",
+          "name": "选项小字",
           "ok": true,
-          "detail": "痛点 → 卖点 → 细节 → 参数推荐，转化型详情页常用顺序 | 按使用场景讲故事通勤、运动、出差各一屏 | 你来说直接在下面打字"
+          "detail": "推荐，转化型详情页常用顺序 | 通勤、运动、出差各一屏 | 直接在下面打字"
+        },
+        {
+          "name": "其他（可不填）输入框",
+          "ok": true,
+          "detail": "其他（可不填）"
+        },
+        {
+          "name": "无「或者直接在下面打字」",
+          "ok": true,
+          "detail": "hasLegacyQaHint=false"
         }
       ],
       "warnings": []
@@ -271,12 +358,12 @@
       "source": "product",
       "state": "done",
       "theme": "light",
-      "bytes": 150538,
+      "bytes": 151412,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 2310,
-        "meanLuma": 237.4,
+        "uniqueColors": 2302,
+        "meanLuma": 237.6,
         "nearWhiteFrac": 0.059
       },
       "problems": [],
@@ -326,16 +413,41 @@
           "title": "发送 ↵"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "用时 6 分 12 秒消耗 86 积分撤销这次的全部改动",
           "link": "撤销这次的全部改动"
         },
+        "suggestTitle": "下一步建议",
         "suggestions": [
           "再出一版小红书 3:4 竖图",
           "把详情页拼成长图导出",
           "用这套主图做一条 15 秒视频"
         ],
         "emptySuggestions": [],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "做一套淘宝主图 5 张 +"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "今天做一套淘宝主图 5 张 + 详情页 6 屏，主打降噪和续航，"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",
@@ -346,9 +458,9 @@
         "openedVia": "click #orb",
         "scroll": {
           "found": true,
-          "overflow": false,
+          "overflow": true,
           "scrollTopBefore": 0,
-          "scrollHeight": 630,
+          "scrollHeight": 651,
           "clientHeight": 630,
           "panelBefore": {
             "x": 1060,
@@ -356,7 +468,7 @@
             "width": 380,
             "height": 876
           },
-          "scrollTop": 0,
+          "scrollTop": 21,
           "atBottom": true,
           "panelAfter": {
             "x": 1060,
@@ -364,7 +476,7 @@
             "width": 380,
             "height": 876
           },
-          "scrolled": false,
+          "scrolled": true,
           "panelMoved": false
         }
       },
@@ -385,14 +497,19 @@
           "detail": "撤销这次的全部改动"
         },
         {
-          "name": "3 条建议",
+          "name": "下一步建议标题",
+          "ok": true,
+          "detail": "下一步建议"
+        },
+        {
+          "name": "3 条纯文字建议",
           "ok": true,
           "detail": "再出一版小红书 3:4 竖图 | 把详情页拼成长图导出 | 用这套主图做一条 15 秒视频"
         },
         {
           "name": "消息区滚到底",
           "ok": true,
-          "detail": "{\"found\":true,\"overflow\":false,\"scrollTopBefore\":0,\"scrollHeight\":630,\"clientHeight\":630,\"panelBefore\":{\"x\":1060,\"y\":12,"
+          "detail": "{\"found\":true,\"overflow\":true,\"scrollTopBefore\":0,\"scrollHeight\":651,\"clientHeight\":630,\"panelBefore\":{\"x\":1060,\"y\":12,\""
         }
       ],
       "warnings": []
@@ -402,11 +519,11 @@
       "source": "product",
       "state": "slash",
       "theme": "light",
-      "bytes": 118786,
+      "bytes": 118810,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 903,
+        "uniqueColors": 905,
         "meanLuma": 241.1,
         "nearWhiteFrac": 0.135
       },
@@ -457,10 +574,17 @@
           "title": "发送 ↵"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [
           "帮我延续这个项目的记忆保留已经确定的设定、风格和方向。",
@@ -468,6 +592,24 @@
           "拆成表格批量出图需求 → 多维表格 → 逐行出图",
           "把两张图做成短片用首尾帧生成 10 秒视频"
         ],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "新建对话"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "Hi 本机用户！今天一起创作点什么？挑一张卡片开始，或者直接说你"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "命令解析分镜把选中的视频拆成分镜表/做主图按平台出一套主图/详情页文案 + 逐屏出图/整理画布按流程自动排版/清空上下文开始新话题，画布不动/技能Photoshop 一键去背Photoshop 一键去背：说去背/抠图/白底/透明背景时，只调一次 remove_background 配方再看预览，禁止栅格化或手动建蒙版。官方动作复刻换产品照着参考视频的动作、运镜和节奏重拍一条，把产品换成你的。先比对新旧产品的结构：形状相近的镜头直接锁原片动作，形状不同的产品镜头改用按新产品生成的首尾帧重做，避免成片里的产品还是原产品的轮廓；接缝自动选在原片画面最看不清的时刻，前后用尾帧接首帧保证连贯。官方联网搜索↑↓ 选择 · 回车 使用 · Esc 关闭",
         "slashLayout": {
           "popRect": {
@@ -569,12 +711,12 @@
       "source": "product",
       "state": "empty",
       "theme": "light",
-      "bytes": 119310,
+      "bytes": 119304,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 831,
-        "meanLuma": 240.8,
+        "uniqueColors": 825,
+        "meanLuma": 240.9,
         "nearWhiteFrac": 0.059
       },
       "problems": [],
@@ -624,10 +766,17 @@
           "title": "发送 ↵"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [
           "帮我延续这个项目的记忆保留已经确定的设定、风格和方向。",
@@ -635,6 +784,24 @@
           "拆成表格批量出图需求 → 多维表格 → 逐行出图",
           "把两张图做成短片用首尾帧生成 10 秒视频"
         ],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "新建对话"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "Hi 本机用户！今天一起创作点什么？挑一张卡片开始，或者直接说你"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",
@@ -659,12 +826,12 @@
       "source": "product",
       "state": "run",
       "theme": "dark",
-      "bytes": 131266,
+      "bytes": 127519,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 2084,
-        "meanLuma": 11.5,
+        "uniqueColors": 2124,
+        "meanLuma": 10,
         "nearWhiteFrac": 0
       },
       "problems": [],
@@ -720,12 +887,50 @@
           "title": "停止"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [],
+        "flow": {
+          "budgetInViewport": true,
+          "budgetInComposer": false,
+          "budgetParents": [
+            ".ap2-item.ap2-budget-row",
+            "#aBody.flex.h-max.min-h-full",
+            ".size-full.min-h-0.min-w-0",
+            "#aScroll.group/message-scroller.relative.flex"
+          ],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "做一套淘宝主图 5 张 +"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "今天做一套淘宝主图 5 张 + 详情页 6 屏，主打降噪和续航，"
+            },
+            {
+              "cls": "checklist-bar",
+              "text": "任务清单3/6·正在做：出详情页 6 屏分析商品和卖点写 6 屏"
+            },
+            {
+              "cls": "ap2-queue is-flow",
+              "text": "排队 1 条：把刚才那版封面调成 3:4 竖版，主标题挪到左上留"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",
@@ -737,16 +942,16 @@
         "scroll": {
           "found": true,
           "overflow": true,
-          "scrollTopBefore": 0,
-          "scrollHeight": 538,
-          "clientHeight": 424,
+          "scrollTopBefore": 154,
+          "scrollHeight": 690,
+          "clientHeight": 536,
           "panelBefore": {
             "x": 1060,
             "y": 12,
             "width": 380,
             "height": 876
           },
-          "scrollTop": 114,
+          "scrollTop": 154,
           "atBottom": true,
           "panelAfter": {
             "x": 1060,
@@ -790,9 +995,19 @@
           "detail": "停止"
         },
         {
+          "name": "预算卡在消息流内",
+          "ok": true,
+          "detail": "inViewport=true inComposer=false parents=[\".ap2-item.ap2-budget-row\",\"#aBody.flex.h-max.min-h-full\",\".size-full.min-h-0."
+        },
+        {
+          "name": "输入框上方只有清单+排队",
+          "ok": true,
+          "detail": "[{\"cls\":\"ah ap2-ah\",\"text\":\"做一套淘宝主图 5 张 +\"},{\"cls\":\"group/message-scroller relative flex size-full m\",\"text\":\"今天做一套淘宝主图 "
+        },
+        {
           "name": "消息区滚到底",
           "ok": true,
-          "detail": "{\"found\":true,\"overflow\":true,\"scrollTopBefore\":0,\"scrollHeight\":538,\"clientHeight\":424,\"panelBefore\":{\"x\":1060,\"y\":12,\""
+          "detail": "{\"found\":true,\"overflow\":true,\"scrollTopBefore\":154,\"scrollHeight\":690,\"clientHeight\":536,\"panelBefore\":{\"x\":1060,\"y\":12"
         }
       ],
       "warnings": []
@@ -802,12 +1017,12 @@
       "source": "product",
       "state": "ask",
       "theme": "dark",
-      "bytes": 85259,
+      "bytes": 85905,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 862,
-        "meanLuma": 7.7,
+        "uniqueColors": 876,
+        "meanLuma": 7.8,
         "nearWhiteFrac": 0
       },
       "problems": [],
@@ -861,12 +1076,41 @@
           "按使用场景讲故事通勤、运动、出差各一屏",
           "你来说直接在下面打字"
         ],
+        "qaDescs": [
+          "推荐，转化型详情页常用顺序",
+          "通勤、运动、出差各一屏",
+          "直接在下面打字"
+        ],
+        "qaOther": {
+          "present": true,
+          "placeholder": "其他（可不填）"
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "出详情页"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "今天出详情页11/27 13:56思考了 4 秒详情页先定叙事顺"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",
@@ -884,9 +1128,19 @@
           "detail": "痛点 → 卖点 → 细节 → 参数推荐，转化型详情页常用顺序 | 按使用场景讲故事通勤、运动、出差各一屏 | 你来说直接在下面打字"
         },
         {
-          "name": "选项说明",
+          "name": "选项小字",
           "ok": true,
-          "detail": "痛点 → 卖点 → 细节 → 参数推荐，转化型详情页常用顺序 | 按使用场景讲故事通勤、运动、出差各一屏 | 你来说直接在下面打字"
+          "detail": "推荐，转化型详情页常用顺序 | 通勤、运动、出差各一屏 | 直接在下面打字"
+        },
+        {
+          "name": "其他（可不填）输入框",
+          "ok": true,
+          "detail": "其他（可不填）"
+        },
+        {
+          "name": "无「或者直接在下面打字」",
+          "ok": true,
+          "detail": "hasLegacyQaHint=false"
         }
       ],
       "warnings": []
@@ -896,12 +1150,12 @@
       "source": "product",
       "state": "done",
       "theme": "dark",
-      "bytes": 135527,
+      "bytes": 136313,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 2344,
-        "meanLuma": 11.6,
+        "uniqueColors": 2343,
+        "meanLuma": 11.4,
         "nearWhiteFrac": 0
       },
       "problems": [],
@@ -951,16 +1205,41 @@
           "title": "发送 ↵"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "用时 6 分 12 秒消耗 86 积分撤销这次的全部改动",
           "link": "撤销这次的全部改动"
         },
+        "suggestTitle": "下一步建议",
         "suggestions": [
           "再出一版小红书 3:4 竖图",
           "把详情页拼成长图导出",
           "用这套主图做一条 15 秒视频"
         ],
         "emptySuggestions": [],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "做一套淘宝主图 5 张 +"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "今天做一套淘宝主图 5 张 + 详情页 6 屏，主打降噪和续航，"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",
@@ -971,9 +1250,9 @@
         "openedVia": "click #orb",
         "scroll": {
           "found": true,
-          "overflow": false,
+          "overflow": true,
           "scrollTopBefore": 0,
-          "scrollHeight": 630,
+          "scrollHeight": 651,
           "clientHeight": 630,
           "panelBefore": {
             "x": 1060,
@@ -981,7 +1260,7 @@
             "width": 380,
             "height": 876
           },
-          "scrollTop": 0,
+          "scrollTop": 21,
           "atBottom": true,
           "panelAfter": {
             "x": 1060,
@@ -989,7 +1268,7 @@
             "width": 380,
             "height": 876
           },
-          "scrolled": false,
+          "scrolled": true,
           "panelMoved": false
         }
       },
@@ -1010,14 +1289,19 @@
           "detail": "撤销这次的全部改动"
         },
         {
-          "name": "3 条建议",
+          "name": "下一步建议标题",
+          "ok": true,
+          "detail": "下一步建议"
+        },
+        {
+          "name": "3 条纯文字建议",
           "ok": true,
           "detail": "再出一版小红书 3:4 竖图 | 把详情页拼成长图导出 | 用这套主图做一条 15 秒视频"
         },
         {
           "name": "消息区滚到底",
           "ok": true,
-          "detail": "{\"found\":true,\"overflow\":false,\"scrollTopBefore\":0,\"scrollHeight\":630,\"clientHeight\":630,\"panelBefore\":{\"x\":1060,\"y\":12,"
+          "detail": "{\"found\":true,\"overflow\":true,\"scrollTopBefore\":0,\"scrollHeight\":651,\"clientHeight\":630,\"panelBefore\":{\"x\":1060,\"y\":12,\""
         }
       ],
       "warnings": []
@@ -1027,11 +1311,11 @@
       "source": "product",
       "state": "slash",
       "theme": "dark",
-      "bytes": 101023,
+      "bytes": 101164,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 916,
+        "uniqueColors": 914,
         "meanLuma": 8.5,
         "nearWhiteFrac": 0
       },
@@ -1082,10 +1366,17 @@
           "title": "发送 ↵"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [
           "帮我延续这个项目的记忆保留已经确定的设定、风格和方向。",
@@ -1093,6 +1384,24 @@
           "拆成表格批量出图需求 → 多维表格 → 逐行出图",
           "把两张图做成短片用首尾帧生成 10 秒视频"
         ],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "新建对话"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "Hi 本机用户！今天一起创作点什么？挑一张卡片开始，或者直接说你"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "命令解析分镜把选中的视频拆成分镜表/做主图按平台出一套主图/详情页文案 + 逐屏出图/整理画布按流程自动排版/清空上下文开始新话题，画布不动/技能Photoshop 一键去背Photoshop 一键去背：说去背/抠图/白底/透明背景时，只调一次 remove_background 配方再看预览，禁止栅格化或手动建蒙版。官方动作复刻换产品照着参考视频的动作、运镜和节奏重拍一条，把产品换成你的。先比对新旧产品的结构：形状相近的镜头直接锁原片动作，形状不同的产品镜头改用按新产品生成的首尾帧重做，避免成片里的产品还是原产品的轮廓；接缝自动选在原片画面最看不清的时刻，前后用尾帧接首帧保证连贯。官方联网搜索↑↓ 选择 · 回车 使用 · Esc 关闭",
         "slashLayout": {
           "popRect": {
@@ -1194,11 +1503,11 @@
       "source": "product",
       "state": "empty",
       "theme": "dark",
-      "bytes": 100671,
+      "bytes": 100704,
       "stats": {
         "width": 1440,
         "height": 900,
-        "uniqueColors": 810,
+        "uniqueColors": 812,
         "meanLuma": 7.7,
         "nearWhiteFrac": 0
       },
@@ -1249,10 +1558,17 @@
           "title": "发送 ↵"
         },
         "qaOptions": [],
+        "qaDescs": [],
+        "qaOther": {
+          "present": false,
+          "placeholder": ""
+        },
+        "hasLegacyQaHint": false,
         "done": {
           "text": "",
           "link": ""
         },
+        "suggestTitle": "",
         "suggestions": [],
         "emptySuggestions": [
           "帮我延续这个项目的记忆保留已经确定的设定、风格和方向。",
@@ -1260,6 +1576,24 @@
           "拆成表格批量出图需求 → 多维表格 → 逐行出图",
           "把两张图做成短片用首尾帧生成 10 秒视频"
         ],
+        "flow": {
+          "budgetInViewport": false,
+          "budgetInComposer": false,
+          "budgetParents": [],
+          "aboveInput": [
+            {
+              "cls": "ah ap2-ah",
+              "text": "新建对话"
+            },
+            {
+              "cls": "group/message-scroller relative flex size-full m",
+              "text": "Hi 本机用户！今天一起创作点什么？挑一张卡片开始，或者直接说你"
+            }
+          ],
+          "composerFloat": [
+            "ctxrow ap2-ctxrow"
+          ]
+        },
         "paletteText": "",
         "slashLayout": null,
         "draft": "",

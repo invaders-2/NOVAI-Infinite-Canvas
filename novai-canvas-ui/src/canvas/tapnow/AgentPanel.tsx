@@ -134,7 +134,7 @@ import { ReviewCard } from "../canvas-next/agent/ReviewCard";
 import { WebSearchCard } from "../canvas-next/agent/WebSearchCard";
 import { importWebImages, isWebAccessDisabled, reverseWebImages, webAccessEnabled, webImageCards, type WebImageCardData, type WebImageItem } from "../canvas-next/agent/webImages";
 import { webSearchCards, type WebSearchCardData } from "../canvas-next/agent/webSearch";
-import { answerText, clarifyQuestions, newCard, parseQuestions, regenTargets, togglePick, type QaCard } from "../canvas-next/agent/qa";
+import { answerText, clarifyQuestions, newCard, parseQuestions, regenTargets, type QaCard } from "../canvas-next/agent/qa";
 import { QaCardView } from "../canvas-next/agent/QaCard";
 import { contextCompactionsOf, contextUsageOf, latestContextUsage } from "../canvas-next/agent/contextUsage";
 import { ContextMeter, CompactNotice } from "../canvas-next/agent/ContextMeter";
@@ -665,12 +665,6 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     }
     patch(m, { qa: { ...card, status: skip ? "skipped" : "answered" } });
     a.draft = skip ? (card.kind === "confirm" ? (hasRegen ? "先用这批结果继续。" : "结果符合要求，继续下一步。") : `不用再问了，按你的理解直接做：${card.goal}`) : answerText(card); sendRef.current?.(true);
-  };
-
-  /** 紧凑问答：点选项就立即答（先把选择写进卡片，再走同一条 answerQa，避免读到旧的 picks） */
-  const answerQaPick = (m: AgentMsg, card: QaCard, option: string, qi: number) => {
-    if (a.busy) return;
-    answerQa(m, togglePick(card, qi, option), false);
   };
 
   /** 没有一键重生成接口（旧桌面后端 / 浏览器预览）：把要求放进输入框，走原来的「发一条指令让 Agent 自己改」 */
@@ -1453,6 +1447,17 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const debugUiMode = new URLSearchParams(location.search).get("debugAgentUi") || "";
   // 发出消息后跟随助手的最新回答（回答 / 卡片长出来就滚进视野；用户主动往上翻就停）
   useFollowLatest(scrollRef, a.msgs, a.activeThreadId, !!debugUiMode && debugUiMode !== "0");
+  /* 预算确认卡在消息流末尾：它出现时把它带进视野（useFollowLatest 只跟 msgs，卡片不在其中） */
+  const budgetKey = authCard?.reason === "budget_required" ? authCard.key : "";
+  useEffect(() => {
+    if (!budgetKey) return;
+    const vp = scrollRef.current?.querySelector<HTMLElement>(".ap2-viewport");
+    if (!vp) return;
+    const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const toEnd = () => vp.scrollTo({ top: vp.scrollHeight, behavior: reduce ? "auto" : "smooth" });
+    const raf = requestAnimationFrame(toEnd);
+    return () => cancelAnimationFrame(raf);
+  }, [budgetKey]);
   const full = ui.agentFull;
   const ctxItems = ctxNodes();
   /* 建议卡跟着选中内容走：选中图片 / 视频 / 文本 / 表格给对应的 4 条，没有就用面板自带的 SUGS（一屏 4 条，不铺长） */
@@ -1528,21 +1533,24 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
             ? <MessageScrollerItem animated={false} className="ap2-item" key={row.key}><Marker className="ap2-day" sticky variant="separator"><MarkerContent><MarkerTime date={row.at} locale="zh-CN" /></MarkerContent></Marker></MessageScrollerItem>
             : (() => { const m = row.m; const i = row.i; return (
               <MessageScrollerItem className="ap2-item" data-msg-id={m.id} key={row.key} messageId={m.id}>
-                <Msg m={m} i={i} isNew={i >= seen.current} isLastAssistant={m.id === lastAssistantId} sig={agentMsgSig(m, m.id === lastAssistantId, a.busy)} a={a} ctl={ctl} onRetry={() => retryRef.current(i)} onQ={setDraft} onSkillInstallConfirm={() => void confirmRepositoryInstall(m)} onSkillInstallCancel={() => cancelRepositoryInstall(m)} onQa={(card, skip) => answerQa(m, card, skip)} onQaPick={(card, option, qi) => answerQaPick(m, card, option, qi)} models={cardModels} onApprovePlan={(steps) => void approvePlan(m, steps)} onRegenerate={(items) => void regenerate(m, items, "")} />
+                <Msg m={m} i={i} isNew={i >= seen.current} isLastAssistant={m.id === lastAssistantId} sig={agentMsgSig(m, m.id === lastAssistantId, a.busy)} a={a} ctl={ctl} onRetry={() => retryRef.current(i)} onQ={setDraft} onSkillInstallConfirm={() => void confirmRepositoryInstall(m)} onSkillInstallCancel={() => cancelRepositoryInstall(m)} onQa={(card, skip) => answerQa(m, card, skip)} models={cardModels} onApprovePlan={(steps) => void approvePlan(m, steps)} onRegenerate={(items) => void regenerate(m, items, "")} />
                 {memCand && memCand.threadId === (a.activeThreadId || "") && memCand.msgId === m.id
                   ? <MemoryCandidateCard busy={memBusy} items={memCand.items} onConfirm={(ids) => void confirmMemory(ids)} onDismiss={() => void dismissMemory()} /> : null}
               </MessageScrollerItem>
             ); })())}
             </>}
+        {/* 预算确认卡跟着消息走：放在消息流末尾（原先是输入框上方，运行中会和消息之间空出一大块） */}
+        {authCard?.reason === "budget_required" ? <div className="ap2-item ap2-budget-row" key="budget-confirm">
+          <BudgetConfirm busy={authBusy} initial={authCard.initial} onContinue={(draft) => void confirmBudget(draft)} onPartial={(draft) => void confirmBudget(draft)} onStop={() => void endAutonomy()} />
+        </div> : null}
         <SeenMark onSeen={() => (seen.current = a.msgs.length)} />
             </MessageScrollerContent>
           </MessageScrollerViewport>
           <AgentQueryLocator msgs={a.msgs} />
         </MessageScroller>
       </MessageScrollerProvider>
-      {/* 预算确认 / 任务清单 / 排队：都在输入框上方的正常文档流里，不叠浮层
-          （顺序：消息 → 预算 → 任务清单 → 排队 → 输入框） */}
-      {authCard?.reason === "budget_required" ? <BudgetConfirm busy={authBusy} initial={authCard.initial} onContinue={(draft) => void confirmBudget(draft)} onPartial={(draft) => void confirmBudget(draft)} onStop={() => void endAutonomy()} /> : null}
+      {/* 任务清单 / 排队：还在输入框上方的正常文档流里，不叠浮层（预算确认卡已移进消息流末尾）
+          （顺序：消息 → 任务清单 → 排队 → 输入框） */}
       {checklistTask?.checklist?.length ? <TaskChecklistBar items={checklistTask.checklist} onToggle={() => setChecklistOpen((value) => !value)} open={checklistOpen} status={checklistTask.status} /> : null}
       {a.queue.length ? <div className={"ap2-queue is-flow" + (queueOpen ? " is-open" : "")} id="aQueue" aria-label="待发送消息队列">
         <div className="ap2-queue-head">
@@ -1839,7 +1847,8 @@ function WorkerRows({ workers }: { workers: NonNullable<AgentMsg["workers"]> }) 
   </div>;
 }
 
-/** 写文件 / 跑命令的紧凑确认：一行说明 + 同意 / 拒绝（POST /api/agent/runs/{runId}/approve） */
+/** 写文件 / 跑命令的紧凑确认：一行说明 + 同意 / 拒绝（POST /api/agent/runs/{runId}/approval）
+ *  地址必须带 approval 后缀：/approve 在 main.py 里是「方案卡执行」，会真的开跑。 */
 function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Partial<AgentMsg>) => void }) {
   const approval = m.approval;
   const [busy, setBusy] = useState(false);
@@ -1857,7 +1866,7 @@ function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Part
     setBusy(true);
     patch({ approval: { ...approval, status: "sending" } });
     try {
-      const res = await fetch("/api/agent/runs/" + encodeURIComponent(runId) + "/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: approval.id, allow }) });
+      const res = await fetch("/api/agent/runs/" + encodeURIComponent(runId) + "/approval", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: approval.id, allow }) });
       if (!res.ok) {
         const detail = await res.json().catch(() => null) as { detail?: unknown } | null;
         throw new Error(typeof detail?.detail === "string" ? detail.detail : "HTTP " + res.status);
@@ -1925,7 +1934,8 @@ function agentMsgSig(m: AgentMsg, isLastAssistant: boolean, busy: boolean): stri
   const reviews = (m.reviews || []).map((r) => r.items.map((it) => (it.ok ? "1" : "0") + (it.url ? "u" : "-") + String(it.label || "").length).join("+") + ":" + String(r.summary || "").length).join(",");
   const workers = (m.workers || []).map((w) => w.id + ":" + w.status + ":" + w.line.length + ":" + (w.progress ?? "")).join(",");
   const task = m.task ? [m.task.taskId, m.task.status, m.task.plan ? String(m.task.plan.kind || "") + ":" + ((m.task.plan.nodes || []).length) + ":" + ((m.task.plan.steps || []).length) + ":" + String(m.task.plan.summary || "").length : "", (m.task.checklist || []).map((it) => it.state).join("")].join("|") : "";
-  const qa = m.qa ? m.qa.status + ":" + m.qa.goal.length + ":" + m.qa.picks.map((p) => p.length).join("") : "";
+  // 选中 / 「其他」都可能等长替换（换选项、改一个字），只比长度会漏更新：带上内容
+  const qa = m.qa ? m.qa.status + ":" + m.qa.goal.length + ":" + (m.qa.picks || []).map((p) => p.join("/")).join("|") + ":" + (m.qa.other || []).map((text) => text.length).join("|") : "";
   return [
     m.role, m.text.length, m.streaming ? 1 : 0, isLastAssistant ? 1 : 0, busy ? 1 : 0, isLastAssistant ? 1 : 0,
     m.think ? (m.think.live ? 1 : 0) + m.think.secs + (m.think.lines || []).join("|") : "0",
@@ -1948,12 +1958,11 @@ type MsgProps = {
   onRetry: () => void; onQ: (q: string) => void;
   onSkillInstallConfirm: () => void; onSkillInstallCancel: () => void;
   onQa: (card: QaCard, skip: boolean) => void;
-  onQaPick: (card: QaCard, option: string, qi: number) => void;
   onApprovePlan: (steps: AgentTaskPlan["steps"]) => void;
   onRegenerate: (items: AgentRegenerateItem[]) => void;
 };
 
-function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, onSkillInstallConfirm, onSkillInstallCancel, onQa, onQaPick, onApprovePlan, onRegenerate }: MsgProps) {
+function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, onSkillInstallConfirm, onSkillInstallCancel, onQa, onApprovePlan, onRegenerate }: MsgProps) {
   const nw = isNew ? " new" : "";
   const [reviewOpen, setReviewOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
@@ -2083,7 +2092,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     <ApprovalRow m={m} ctl={ctl} patch={patch} />
     {m.error ? <Alert className="ap2-alert"><Icon name="alert" size="s" /><AlertTitle>{m.error}</AlertTitle><AlertClose aria-label="关闭错误提示" onClick={() => patch({ error: undefined })} /></Alert> : null}
     <div className="ap2-cards">
-      {m.qa ? <QaCardView card={m.qa} busy={a.busy} hideQuestion={!!m.text && !!m.qa.questions[0]?.q && m.text.includes(m.qa.questions[0].q)} onChange={(qa) => patch({ qa })} onSubmit={() => onQa(m.qa!, false)} onSkip={() => onQa(m.qa!, true)} onPick={(option, qi) => onQaPick(m.qa!, option, qi)} /> : null}
+      {m.qa ? <QaCardView card={m.qa} busy={a.busy} hideQuestion={!!m.text && !!m.qa.questions[0]?.q && m.text.includes(m.qa.questions[0].q)} onChange={(qa) => patch({ qa })} onDone={(qa) => onQa(qa, false)} onSkip={() => onQa(m.qa!, true)} /> : null}
       {m.skillInstall ? <SkillInstallCard value={m.skillInstall} onConfirm={onSkillInstallConfirm} onCancel={onSkillInstallCancel} onManage={() => skillsModal(a)} /> : null}
     </div>
     {m.task?.plan && TASK_UI_SETTLED.has(m.task.status) ? <div className="ap2-foldrow">
@@ -2103,8 +2112,9 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
       {typeof m.credits === "number" ? <span>消耗 {Math.round(m.credits)} 积分</span> : null}
       {canUndo ? <button className="ap2-done-link" type="button" onClick={() => void undoRun()}>撤销这次的全部改动</button> : null}
     </div> : null}
-    {isLastAssistant && m.suggestions?.length ? <div className="ap2-sugs ap2-sugs-btns" data-suggestions>
-      {m.suggestions.slice(0, 3).map((text, index) => <button className="ap2-qbtn" key={index} type="button" title={text} onClick={() => onQ(text)}>{text}</button>)}
+    {isLastAssistant && m.suggestions?.length ? <div className="ap2-sugs ap2-sugs-text" data-suggestions>
+      <span className="ap2-sugs-hd">下一步建议</span>
+      {m.suggestions.slice(0, 3).map((text, index) => <p className="ap2-sug-text" key={index}>{text}</p>)}
     </div> : null}
     <MessageTime at={m.at} />
     {/* 操作条常驻占位：忙碌/流式时只隐藏不卸载。以前是条件渲染，a.busy 每翻一次，所有助手消息就矮 31px，
@@ -2835,7 +2845,11 @@ function debugAgentUi(mode: string): { msgs: AgentMsg[]; busy?: boolean; queue?:
         text: "详情页想按哪种顺序讲？",
         think: { live: false, open: false, secs: "4.2", lines: ["详情页先定叙事顺序，再逐屏写文案。"] },
         tools: [{ label: "读取画布与选中节点", state: "done", secs: "0.4" }, { label: "拆详情页叙事顺序", state: "done", secs: "3.1" }],
-        qa: newCard("出详情页", [{ q: "详情页想按哪种顺序讲？", options: ["痛点 → 卖点 → 细节 → 参数", "按使用场景讲故事", "你来说"] }]),
+        qa: newCard("出详情页", [{
+          q: "详情页想按哪种顺序讲？",
+          options: ["痛点 → 卖点 → 细节 → 参数", "按使用场景讲故事", "你来说"],
+          descs: { "痛点 → 卖点 → 细节 → 参数": "推荐，转化型详情页常用顺序", "按使用场景讲故事": "通勤、运动、出差各一屏", "你来说": "直接在下面打字" },
+        }]),
       }],
     };
   }

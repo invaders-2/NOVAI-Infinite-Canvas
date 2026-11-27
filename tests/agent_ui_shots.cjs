@@ -364,9 +364,43 @@ function collectProductDom(page) {
                 return { present: !!button, busy: !!button && button.classList.contains('busy'), title: button ? (button.getAttribute('title') || '') : '' };
             })(),
             qaOptions: [...document.querySelectorAll('#agent [data-qa-option]')].map(value),
+            qaDescs: [...document.querySelectorAll('#agent .ap2-qa-opt-d')].map(value),
+            qaOther: (() => {
+                const input = document.querySelector('#agent input.ap2-qa-other');
+                return { present: !!input, placeholder: input ? (input.getAttribute('placeholder') || '') : '' };
+            })(),
+            hasLegacyQaHint: /或者直接在下面打字/.test(document.getElementById('agent')?.textContent || ''),
             done: { text: value(document.querySelector('#agent .ap2-done')), link: value(document.querySelector('#agent .ap2-done-link')) },
-            suggestions: [...document.querySelectorAll('#agent [data-suggestions] .ap2-qbtn')].map(value),
+            suggestTitle: value(document.querySelector('#agent [data-suggestions] .ap2-sugs-hd')),
+            suggestions: [...document.querySelectorAll('#agent [data-suggestions] .ap2-sug-text')].map(value),
             emptySuggestions: [...document.querySelectorAll('#agent .ap2-sug')].map(value),
+            flow: {
+                budgetInViewport: !!document.querySelector('.ap2-viewport .ap2-budget, .ap2-viewport .ap2-budget-row'),
+                budgetInComposer: !!document.querySelector('.ap2-composer .ap2-budget, .ap2-composer-float .ap2-budget, #aiBox .ap2-budget'),
+                budgetParents: (() => {
+                    const budget = document.querySelector('#agent .ap2-budget');
+                    if (!budget) return [];
+                    const chain = [];
+                    let node = budget.parentElement;
+                    while (node && node.id !== 'agent' && chain.length < 5) {
+                        chain.push((node.id ? '#' + node.id : '') + '.' + String(node.className || '').split(' ').slice(0, 3).join('.'));
+                        node = node.parentElement;
+                    }
+                    return chain;
+                })(),
+                aboveInput: (() => {
+                    const box = document.getElementById('aiBox');
+                    if (!box) return [];
+                    const blocks = [];
+                    let node = box.previousElementSibling;
+                    while (node && blocks.length < 6) {
+                        blocks.unshift({ cls: String(node.className || '').slice(0, 48), text: value(node).slice(0, 32) });
+                        node = node.previousElementSibling;
+                    }
+                    return blocks;
+                })(),
+                composerFloat: [...document.querySelectorAll('#agent .ap2-composer-float > *')].map((el) => String(el.className || '').slice(0, 48)),
+            },
             paletteText: value(document.querySelector(slashSelector)),
             slashLayout: (() => {
                 const pop = document.getElementById('pop');
@@ -414,17 +448,28 @@ function stateChecks(dom, state) {
         add('任务清单', dom.checklist.count >= 1 && /任务清单/.test(dom.checklist.text), dom.checklist.text);
         add('排队行', dom.queue.present && /排队 1 条/.test(dom.queue.lead) && !!dom.queue.text, dom.queue.lead + dom.queue.text);
         add('停止键', dom.stop.present && dom.stop.busy && /停止/.test(dom.stop.title), dom.stop.title);
+        add('预算卡在消息流内', dom.flow.budgetInViewport && !dom.flow.budgetInComposer,
+            'inViewport=' + dom.flow.budgetInViewport + ' inComposer=' + dom.flow.budgetInComposer + ' parents=' + JSON.stringify(dom.flow.budgetParents));
+        const above = dom.flow.aboveInput || [];
+        const aboveHasChecklist = above.some((block) => /checklist-bar/.test(block.cls));
+        const aboveHasQueue = above.some((block) => /ap2-queue/.test(block.cls));
+        const aboveHasBudget = above.some((block) => /budget|ap2-confirm/.test(block.cls));
+        add('输入框上方只有清单+排队', aboveHasChecklist && aboveHasQueue && !aboveHasBudget && !dom.flow.budgetInComposer,
+            JSON.stringify(above));
         add('消息区滚到底', !!dom.scroll && dom.scroll.scrolled && dom.scroll.atBottom, dom.scroll ? JSON.stringify(dom.scroll) : '没有滚动信息');
     }
     if (state === 'ask') {
         add('问答 3 个选项', dom.qaOptions.length === 3, dom.qaOptions.join(' | '));
-        add('选项说明', dom.qaOptions.every((option) => option.length > 8), dom.qaOptions.join(' | '));
+        add('选项小字', dom.qaDescs.length === 3 && dom.qaDescs.every(Boolean), dom.qaDescs.join(' | '));
+        add('其他（可不填）输入框', dom.qaOther.present && /其他（可不填）/.test(dom.qaOther.placeholder), dom.qaOther.placeholder);
+        add('无「或者直接在下面打字」', dom.hasLegacyQaHint === false, 'hasLegacyQaHint=' + dom.hasLegacyQaHint);
     }
     if (state === 'done') {
         add('用时', /用时 \d+ 分/.test(dom.done.text), dom.done.text);
         add('积分', /消耗 86 积分/.test(dom.done.text), dom.done.text);
         add('撤销入口', /撤销这次的全部改动/.test(dom.done.link), dom.done.link);
-        add('3 条建议', dom.suggestions.length === 3, dom.suggestions.join(' | '));
+        add('下一步建议标题', /下一步建议/.test(dom.suggestTitle), dom.suggestTitle);
+        add('3 条纯文字建议', dom.suggestions.length === 3, dom.suggestions.join(' | '));
         add('消息区滚到底', !dom.scroll || !dom.scroll.overflow || (dom.scroll.scrolled && dom.scroll.atBottom), dom.scroll ? JSON.stringify(dom.scroll) : '没有滚动信息');
     }
     if (state === 'slash') {
