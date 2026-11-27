@@ -50,6 +50,17 @@ DEFAULT_MAX_RUN_SECONDS = 1800.0
 LIMIT_APPROVAL_KIND = "limit"
 _TOOL_ITEM_TYPES = ("commandExecution", "mcpToolCall", "fileChange", "dynamicToolCall",
                     "webSearch", "imageView", "imageGeneration")
+# Codex 会把 CODEX_HOME/skills 与 ~/.agents/skills 的全量清单塞进 developer 消息；
+# gpt-5.4-mini 在这份长提示下只回计划、不发 function_call（实测 0 工具调用，见
+# _dev-super-assistant/evidence/交付三-2-收尾-1128/model-filter）。这些模型在 thread/start
+# 时通过 config 覆盖关掉 skills 块：同一请求删掉 skills 块后 mini 正常调工具并完成。
+# 名单只放实测确认的模型；要追加先复现 0 工具调用，别按名字猜。
+NO_SKILLS_MODEL_PATTERNS = ("gpt-5.4-mini",)
+# 同一批模型还要补一句「工具契约」：skills 关掉后 mini 仍会把工具参数当正文输出，
+# 或用「我先直接去做什么」结束回合（实测写节点任务 0 工具调用）。这句只对名单内模型加，
+# gpt-5.2 原文不动。
+TOOL_CONTRACT_TEXT = ("如果你打算对画布做操作或读取，本轮的回复必须以工具调用提交，"
+                      "不能用文字宣告打算做什么；工具参数（JSON）绝不能写进回复正文。")
 
 
 class CodexRpcError(RuntimeError):
@@ -77,6 +88,12 @@ def _env_float(name: str, fallback: float) -> float:
     except (TypeError, ValueError):
         return fallback
     return value if value > 0 else fallback
+
+
+def skills_disabled_for(model: Any) -> bool:
+    """该模型是否要关掉 Codex 的 skills 注入（见 NO_SKILLS_MODEL_PATTERNS）。"""
+    name = str(model or "").strip().lower()
+    return any(pattern in name for pattern in NO_SKILLS_MODEL_PATTERNS)
 
 
 def sandbox_policy(spec: ThreadSpec) -> Dict[str, Any]:
@@ -542,21 +559,27 @@ class CodexEngine(AgentEngine):
         # Codex 默认的 baseInstructions 是「编码代理」口吻，模型会去翻仓库、只描述不动手；
         # NOVAI 的场景是画布助手，用同一份 AGENTS.md 覆盖 base instructions，工具直接调。
         instructions = engine_prompt.render_agents_md()
-        return {
+        developer = ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
+                     "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
+                     "不要只描述打算怎么做。\n"
+                     "本次运行的第一条用户消息开头有一段「授权文件夹清单」"
+                     "（系统注入，不是用户说的话），里面是授权文件夹的目录、"
+                     "文件总数和每个文件的相对路径 + 类型；用户提到的图片 / 文件"
+                     "先按清单找，不要先反问路径。")
+        if skills_disabled_for(self.spec.model):
+            developer = developer + "\n" + TOOL_CONTRACT_TEXT
+        params = {
             "cwd": self.spec.cwd,
             "model": self.spec.model,
             "modelProvider": "novai",
             "approvalPolicy": self.spec.approval_policy,
             "sandbox": self.spec.sandbox,
             "baseInstructions": instructions,
-            "developerInstructions": ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
-                                      "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
-                                      "不要只描述打算怎么做。\n"
-                                      "本次运行的第一条用户消息开头有一段「授权文件夹清单」"
-                                      "（系统注入，不是用户说的话），里面是授权文件夹的目录、"
-                                      "文件总数和每个文件的相对路径 + 类型；用户提到的图片 / 文件"
-                                      "先按清单找，不要先反问路径。"),
+            "developerInstructions": developer,
         }
+        if skills_disabled_for(self.spec.model):
+            params["config"] = {"skills": {"include_instructions": False}}
+        return params
 
     def _build_manifest_block(self) -> str:
         try:
