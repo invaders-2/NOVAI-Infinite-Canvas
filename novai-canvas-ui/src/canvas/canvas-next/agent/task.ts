@@ -26,6 +26,40 @@ export function taskPendingPlan(snapshot: AgentTaskSnapshot): AgentTaskPlan | nu
   return null;
 }
 
+/** Codex 的执行计划（turn/plan）：只读记录，不是等你点「执行」的方案，不占方案卡 */
+export type TaskRuntimePlan = {
+  summary: string;
+  readonly: true;
+  steps: Array<{ tool: string; description: string; args?: unknown }>;
+};
+
+/**
+ * 后端把 Codex 的 turn/plan 翻成 eventType=plan、requires_confirmation=false：它只说「打算怎么做」，
+ * 一步都还没执行，也没有同意 / 执行 / 丢弃的入口。取最后一条；待确认方案（requires_confirmation=true）
+ * 仍归 taskPendingPlan，不能被这里抢走。readonly===true 是同一件事的显式标记。
+ */
+export function taskRuntimePlan(snapshot: AgentTaskSnapshot): TaskRuntimePlan | null {
+  for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
+    const event = snapshot.events[index];
+    if (String(event.eventType || "") !== "plan") continue;
+    const safe = event.safePayload && typeof event.safePayload === "object" ? event.safePayload as Record<string, unknown> : {};
+    // 兼容两种打包：整条 plan 直接当 safePayload，或包在 safePayload.plan 里
+    const raw = safe.plan && typeof safe.plan === "object" && !Array.isArray(safe.plan) ? safe.plan as Record<string, unknown> : safe;
+    const confirm = raw.requires_confirmation ?? safe.requires_confirmation;
+    const readonly = raw.readonly === true || safe.readonly === true;
+    if (confirm === true) continue;
+    if (confirm !== false && !readonly) continue;
+    const summary = textOf(raw.summary).trim();
+    const steps = (Array.isArray(raw.steps) ? raw.steps : []).map((row: any) => {
+      const tool = textOf(row?.tool).trim();
+      return { tool, description: textOf(row?.description).trim() || tool, ...(row?.args && typeof row.args === "object" ? { args: row.args } : {}) };
+    }).filter((row) => !!row.description);
+    if (!steps.length && !summary) continue;
+    return { summary, readonly: true, steps };
+  }
+  return null;
+}
+
 const textOf = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
 
 /**

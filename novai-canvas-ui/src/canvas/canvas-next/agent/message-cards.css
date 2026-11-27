@@ -260,6 +260,35 @@
   line-height: 1.5;
 }
 
+/* 只读执行计划（Codex turn/plan）：一行一步，没有勾选 / 参数 / 按钮 */
+.cn-root .plan-card[class] .plan-steps-readonly[class] {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cn-root .plan-card[class] .plan-step-readonly[class] {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 10px;
+}
+.cn-root .plan-card[class] .plan-step-readonly[class] .plan-step-text[class] {
+  flex: 1;
+  min-width: 0;
+  color: var(--hi);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+}
+.cn-root .plan-card[class] .plan-step-readonly[class] .plan-step-tool[class] {
+  flex: 0 0 auto;
+  color: var(--fg3);
+  font-size: 10.5px;
+  line-height: 14px;
+}
+
 /* ══ 问答卡 · 选择卡片（卡头 + 选项行 + 其他输入 + 底部：上一题 / 圆点 / 主按钮） ══ */
 .cn-root .qa-card[class] .mc-body[class] { padding-bottom: 8px; }
 

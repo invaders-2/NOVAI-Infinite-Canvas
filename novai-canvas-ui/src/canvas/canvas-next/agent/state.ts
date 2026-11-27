@@ -64,7 +64,7 @@ export type AgentMsg = {
   tools?: ToolStep[];
   toolsOpen?: boolean;
   /** checklist = 执行进度清单（plan 步骤 + 工具事件对账的结果）：每次任务都有，方案卡之外的进展卡 */
-  task?: { taskId: string; status: string; modelConfigId?: string | null; stopRequested?: boolean; plan?: import("../backend/types").AgentTaskPlan | null; checklist?: import("./task").TaskChecklistItem[] };
+  task?: { taskId: string; status: string; modelConfigId?: string | null; stopRequested?: boolean; plan?: import("../backend/types").AgentTaskPlan | null; /** 只读执行计划（Codex turn/plan，不会抢 plan 方案卡） */ runtimePlan?: import("./task").TaskRuntimePlan | null; checklist?: import("./task").TaskChecklistItem[] };
   results?: string[];
   acts?: string[];
   memSaved?: { scope: string; text: string };

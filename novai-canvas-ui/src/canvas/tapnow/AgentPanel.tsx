@@ -162,10 +162,11 @@ import { openRecallSearch } from "../canvas-next/agent/RecallPanel";
 import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
-import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
+import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
 import { toolStepLabel } from "../canvas-next/agent/toolLabel";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
+import { RuntimePlanCard } from "../canvas-next/agent/RuntimePlanCard";
 import { TaskChecklistBar } from "../canvas-next/agent/TaskChecklistBar";
 import { SlashPalette, type SlashCommand } from "../canvas-next/agent/SlashPalette";
 import { suggestionsForKind } from "../canvas-next/agent/suggestions";
@@ -392,7 +393,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       if (new URLSearchParams(location.search).get("debugThinking") === "1") a.msgs = [...a.msgs, debugThinkingMessage()];
       // 验收口：?debugWebsearch=1 注入「搜索中」+「已完成 6 条来源」两条模拟消息（只在前端内存，不发请求）
       if (new URLSearchParams(location.search).get("debugWebsearch") === "1") a.msgs = [...a.msgs, ...debugWebSearchMessages()];
-      if (new URLSearchParams(location.search).get("debugPlan") === "1") a.msgs = [...a.msgs, debugPlanMessage()];
+      const debugPlanMode = new URLSearchParams(location.search).get("debugPlan");
+      if (debugPlanMode === "1") a.msgs = [...a.msgs, debugPlanMessage()];
+      // 验收口：?debugPlan=readonly 注入只读执行计划（事件按后端 plan 快照的形状造，走同一个 taskRuntimePlan 解析）
+      if (debugPlanMode === "readonly") a.msgs = [...a.msgs, debugRuntimePlanMessage()];
       // 验收口：?debugChecklist=run|done|fail 注入一张「任务清单」卡（事件按后端快照的形状造，走同一个 taskChecklist 解析）
       const debugChecklist = new URLSearchParams(location.search).get("debugChecklist");
       if (debugChecklist) a.msgs = [...a.msgs, debugChecklistMessage(debugChecklist)];
@@ -804,6 +808,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       if (effect && effect !== refreshed && (snapshot.status === "SUCCEEDED" || snapshot.status === "COMPLETED")) refreshOutcome = "pending";
       // 待确认的方案：状态是「跑完了」但一步都没执行，必须说清「还没动画布」并给出执行入口
       const plan = taskPendingPlan(snapshot);
+      // Codex 的只读执行计划：有待确认方案时不长（方案卡才是要你点头的那张）
+      const runtimePlan = taskRuntimePlan(snapshot);
       const answer = plan
         ? (plan.kind === "generation" ? plan.summary || "节点已经放到画布上了，选好模型后点「执行生成」。" : "方案已生成（" + plan.steps.length + " 步），点下面的「执行」才会真的在画布上执行；" + (plan.summary || ""))
         : withQuestions(m, taskAnswer(snapshot, refreshOutcome));
@@ -853,7 +859,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       const compactions = contextCompactionsOf(snapshot.events);
       // 收尾：有流式正文就用它（平台一次性给整段时也是同一条路径，不会「闪一下再重画」）；方案卡 / 兜底文案仍走 answer
       const nextText = settled ? (plan || !streamed ? (answer || m.text) : streamed) : (streamed || m.text);
-      patch(m, { heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
+      patch(m, { heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
       // 只有「当前线程最后一条」的 watcher 能改 busy：旧任务的 watcher 在宽限轮询里还会回来，
       // 它会和正在跑的任务互相把 busy 翻成 true/false，面板跟着反复重排（上下抽动的真凶之一）。
       const threadList = a.threadMessages(threadId);
@@ -2251,6 +2257,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
       {planOpen && m.task.plan.kind === "generation" ? <GenerationCard plan={m.task.plan} models={models} busy={a.busy} onApprove={onApprovePlan} onFocusNode={(id) => ctl.focusNode(id)} onDiscard={() => patch({ task: m.task ? { ...m.task, plan: null, checklist: undefined } : undefined })} /> : null}
       {planOpen && m.task.plan.kind !== "generation" ? <TaskPlanCard plan={m.task.plan} models={planModels} busy={a.busy} onApprove={onApprovePlan} onDiscard={() => patch({ task: m.task ? { ...m.task, plan: null, checklist: undefined } : undefined })} /> : null}
     </div> : null}
+    {!m.task?.plan && m.task?.runtimePlan ? <RuntimePlanCard plan={m.task.runtimePlan} /> : null}
     {m.acts ? <ButtonGroup className="ap2-qacts">{m.acts.map((q) => <Button className="ap2-qbtn" key={q} onClick={() => onQ(q)} size="sm" variant="outline">{q}</Button>)}</ButtonGroup> : null}
     {showStop ? <div className="ap2-done is-stop" data-done="stop"><span>已停止 · 已完成的结果保留在画布上</span></div> : null}
     {showDone ? <div className="ap2-done" data-done="">
@@ -3157,6 +3164,33 @@ function debugPlanMessage(): AgentMsg {
     think: { live: false, open: false, secs: "2.4", lines: ["先确认画布上的主体素材，再决定提示词与比例"] },
     tools: [{ label: "读取画布与选中节点", state: "done", secs: "0.6" }, { label: "拆解方案与参数", state: "done", secs: "1.2" }],
     task: { taskId: "debug-plan", status: "COMPLETED", plan },
+  };
+}
+/** 验收口：?debugPlan=readonly 的只读执行计划消息 —— 事件按后端 plan 快照造，再走 taskRuntimePlan 同一套解析，
+ *  所以截图看到的就是真实链路的结果；没有同意 / 执行 / 丢弃入口。 */
+function debugRuntimePlanMessage(): AgentMsg {
+  const snapshot: AgentTaskSnapshot = {
+    taskId: "debug-plan-readonly", status: "RUNNING", steps: [], calls: [], artifacts: [], verifications: [],
+    events: [{
+      eventType: "plan", eventId: "plan:debug:1",
+      safePayload: {
+        requires_confirmation: false,
+        summary: "先把画布和选中的节点读一遍，再补齐 3 个场景的提示词，最后各出 1 张 3:4 竖版封面",
+        steps: [
+          { tool: "read_node", description: "读取画布与选中的 3 个节点" },
+          { tool: "update_node", description: "补齐 3 个场景的提示词" },
+          { tool: "generate_image", args: { ratio: "3:4", count: 1 }, description: "每个场景各生成 1 张竖版封面" },
+        ],
+      },
+    }],
+  };
+  const runtimePlan = taskRuntimePlan(snapshot);
+  return {
+    id: mid(), role: "a", at: Date.now(), took: 1.2,
+    text: "已经按这个顺序往下做了。",
+    think: { live: false, open: false, secs: "1.2", lines: ["先确认画布上的主体素材，再拆场景"] },
+    tools: [{ label: "读取画布与选中节点", state: "done", secs: "0.5" }],
+    task: { taskId: "debug-plan-readonly", status: "RUNNING", runtimePlan },
   };
 }
 /** 验收口：?debugChecklist=run|done|fail|info 的任务清单消息：事件按后端快照的形状造出来，再走 taskChecklist 同一套解析，
