@@ -69,6 +69,24 @@ def _sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# 测试用固定 PAYLOAD 冒充三平台二进制；组件写死值在 _ServerMixin.setUp 里临时换成它，
+# 真实写死值由 PinnedArtifactTests 用常量断言单独核对（不联网、不下载 200MB）。
+FIXTURE_ARTIFACT = {"sha256": _sha256_bytes(PAYLOAD), "size": len(PAYLOAD)}
+
+# 2026-11-28 本机实测（npm 包 @openai/codex@0.139.0-<平台> 的 vendor 二进制）：
+#   npm pack @openai/codex@0.139.0-<平台>
+#   tar -xzf <tgz>; shasum -a 256 vendor/<triple>/bin/codex(.exe); wc -c <bin>
+# 原始输出见 docs/交付三-2-C补丁-1128.md；这里只做常量断言，不联网。
+NPM_MEASURED_ARTIFACTS = {
+    "darwin-arm64": ("c6ede9ef9b672ef5a99384e507bec5476cbb60934c03f19cbd0355d9fdd83915",
+                     212170720),
+    "darwin-x64": ("185ba5d0277e8b10f1af4d8cf26f0ee2c34df16318351755a592c2410b12ab26",
+                   238873392),
+    "win32-x64": ("77a84f8078400467ade4301d827b8bcea2d29b6838c9cd162bf3573b7ef97e10",
+                  278610224),
+}
+
+
 class _ServerMixin(unittest.TestCase):
 
     @classmethod
@@ -91,6 +109,11 @@ class _ServerMixin(unittest.TestCase):
     def setUp(self):
         self.data_root = tempfile.mkdtemp(prefix="codex-data-")
         self.hits.clear()
+        patcher = mock.patch.dict(component.COMPONENT_ARTIFACTS,
+                                  dict((key, dict(FIXTURE_ARTIFACT))
+                                       for key in component.SUPPORTED_PLATFORMS))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         import shutil
@@ -110,10 +133,11 @@ class _ServerMixin(unittest.TestCase):
         return self.base + "/" + name
 
     def _entry(self, archive_name, payload, platform_key="darwin-arm64", size=None, sha=None):
-        url, real_size, real_sha = self._serve(archive_name, payload)
+        url, _archive_size, _archive_sha = self._serve(archive_name, payload)
+        pinned = component.COMPONENT_ARTIFACTS[platform_key]
         return {"platform": platform_key, "url": url,
-                "sha256": sha if sha is not None else real_sha,
-                "size": size if size is not None else real_size}
+                "sha256": sha if sha is not None else pinned["sha256"],
+                "size": size if size is not None else pinned["size"]}
 
 
 class PlatformTests(unittest.TestCase):
@@ -137,12 +161,35 @@ class PlatformTests(unittest.TestCase):
         self.assertIn(component.current_platform(), component.SUPPORTED_PLATFORMS)
 
 
+class PinnedArtifactTests(unittest.TestCase):
+    """三平台哈希/size 写死在代码里：清单只给地址，哈希以代码为准。"""
+
+    def test_version_is_locked(self):
+        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.0")
+
+    def test_pinned_table_covers_supported_platforms(self):
+        self.assertEqual(sorted(component.COMPONENT_ARTIFACTS),
+                         sorted(component.SUPPORTED_PLATFORMS))
+
+    def test_pinned_values_match_npm_binaries(self):
+        for key, (sha256, size) in NPM_MEASURED_ARTIFACTS.items():
+            row = component.COMPONENT_ARTIFACTS[key]
+            self.assertEqual(row["sha256"], sha256, key)
+            self.assertEqual(row["size"], size, key)
+
+    def test_unknown_platform_has_no_pinned_hash(self):
+        with self.assertRaises(component.ComponentError) as raised:
+            component.artifact_spec("linux-x64")
+        self.assertEqual(raised.exception.code, "platform_unsupported")
+
+
 class ManifestTests(unittest.TestCase):
 
     def _manifest(self, **overrides):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
         doc = {"version": component.CODEX_COMPONENT_VERSION,
                "files": [{"platform": "darwin-arm64", "url": "https://example.com/a.tar.gz",
-                          "sha256": "a" * 64, "size": 1234}]}
+                          "sha256": pinned["sha256"], "size": pinned["size"]}]}
         doc.update(overrides)
         return doc
 
@@ -150,7 +197,11 @@ class ManifestTests(unittest.TestCase):
         doc = self._manifest()
         parsed = component.parse_manifest(json.dumps(doc))
         self.assertEqual(parsed["version"], component.CODEX_COMPONENT_VERSION)
-        self.assertEqual(parsed["files"]["darwin-arm64"]["size"], 1234)
+        # 返回的是代码里的写死值（清单里同值字段只是核对）
+        self.assertEqual(parsed["files"]["darwin-arm64"]["size"],
+                         component.COMPONENT_ARTIFACTS["darwin-arm64"]["size"])
+        self.assertEqual(parsed["files"]["darwin-arm64"]["sha256"],
+                         component.COMPONENT_ARTIFACTS["darwin-arm64"]["sha256"])
         again = component.parse_manifest(json.dumps(doc).encode("utf-8"))
         self.assertEqual(again["files"]["darwin-arm64"]["url"], "https://example.com/a.tar.gz")
 
@@ -173,9 +224,12 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "manifest_invalid")
 
     def test_duplicate_platform_and_bad_scheme(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
         dup = self._manifest(files=[
-            {"platform": "darwin-arm64", "url": "https://e/a", "sha256": "a" * 64, "size": 1},
-            {"platform": "darwin-arm64", "url": "https://e/b", "sha256": "b" * 64, "size": 1},
+            {"platform": "darwin-arm64", "url": "https://e/a",
+             "sha256": pinned["sha256"], "size": pinned["size"]},
+            {"platform": "darwin-arm64", "url": "https://e/b",
+             "sha256": pinned["sha256"], "size": pinned["size"]},
         ])
         with self.assertRaises(component.ComponentError) as raised:
             component.parse_manifest(dup)
@@ -185,6 +239,49 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(component.ComponentError) as raised:
             component.parse_manifest(ftp)
         self.assertEqual(raised.exception.code, "url_scheme")
+
+    def test_manifest_sha256_must_match_pinned_value(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        other = _sha256_bytes(b"some-other-file")
+        doc = self._manifest(files=[{"platform": "darwin-arm64", "url": "https://e/x",
+                                     "sha256": other, "size": pinned["size"]}])
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(doc)
+        self.assertEqual(raised.exception.code, "sha256_mismatch")
+        self.assertIn("代码为准", raised.exception.detail)
+
+    def test_manifest_size_must_match_pinned_value(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        doc = self._manifest(files=[{"platform": "darwin-arm64", "url": "https://e/x",
+                                     "sha256": pinned["sha256"],
+                                     "size": pinned["size"] + 1}])
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(doc)
+        self.assertEqual(raised.exception.code, "size_mismatch")
+
+    def test_manifest_without_sha_or_size_uses_pinned(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        doc = self._manifest(files=[{"platform": "darwin-arm64", "url": "https://e/x"}])
+        parsed = component.parse_manifest(doc)
+        self.assertEqual(parsed["files"]["darwin-arm64"]["sha256"], pinned["sha256"])
+        self.assertEqual(parsed["files"]["darwin-arm64"]["size"], pinned["size"])
+
+    def test_http_allowed_only_for_loopback(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        allowed = ("http://127.0.0.1:3937/a.tar.gz", "http://localhost:3937/a.tar.gz",
+                   "http://[::1]:3937/a.tar.gz")
+        for url in allowed:
+            doc = self._manifest(files=[{"platform": "darwin-arm64", "url": url,
+                                         "sha256": pinned["sha256"], "size": pinned["size"]}])
+            self.assertEqual(component.parse_manifest(doc)["files"]["darwin-arm64"]["url"], url)
+        rejected = ("http://evil.example/a.tar.gz", "http://127.0.0.1.evil.example/a.tar.gz",
+                    "http://192.168.1.2:3937/a.tar.gz")
+        for url in rejected:
+            doc = self._manifest(files=[{"platform": "darwin-arm64", "url": url,
+                                         "sha256": pinned["sha256"], "size": pinned["size"]}])
+            with self.assertRaises(component.ComponentError) as raised:
+                component.parse_manifest(doc)
+            self.assertEqual(raised.exception.code, "url_scheme", url)
 
     def test_select_entry_missing_platform(self):
         parsed = component.parse_manifest(json.dumps(self._manifest()))
@@ -282,9 +379,10 @@ class InstallTests(_ServerMixin):
         self.assertFalse(os.path.isdir(final_dir))
         self.assertEqual(component.read_active(self.data_root), {})
         self.assertEqual(component.installed_bin(self.data_root, full=True), "")
-        # 下载临时目录已清理
-        leftovers = [name for name in os.listdir(component.component_root(self.data_root))
-                     if name.startswith(".download-")]
+        # 清单哈希与写死值不符时在下载前就拒绝，组件根目录都不会创建；即便创建了也不许留临时目录
+        root = component.component_root(self.data_root)
+        leftovers = ([name for name in os.listdir(root) if name.startswith(".download-")]
+                     if os.path.isdir(root) else [])
         self.assertEqual(leftovers, [])
 
     def test_bad_size_reports(self):
@@ -413,7 +511,7 @@ class InstallTests(_ServerMixin):
     def test_download_404_is_readable(self):
         missing = {"platform": "darwin-arm64",
                    "url": self.base + "/not-there.tar.gz",
-                   "sha256": "a" * 64, "size": 10}
+                   "sha256": FIXTURE_ARTIFACT["sha256"], "size": FIXTURE_ARTIFACT["size"]}
         manifest_url = self._manifest("manifest-404.json", [missing])
         with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
             result = component.ensure_component(self.data_root, manifest_url,
@@ -456,6 +554,88 @@ class InstallTests(_ServerMixin):
         self.assertEqual(result["code"], "version_mismatch")
         self.assertFalse(os.path.isdir(component.component_dir(
             self.data_root, component.CODEX_COMPONENT_VERSION, "darwin-arm64")))
+
+
+class PinnedInstallTests(_ServerMixin):
+    """清单哈希被改 / 归档内容被换 → 拒绝安装，不下载、不执行、不落版本目录。"""
+
+    def test_manifest_sha_from_other_file_rejected_without_download(self):
+        tar_name = "codex-pinned-sha-tamper.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        other_sha = _sha256_bytes(b"attackers-own-binary")
+        entry = self._entry(tar_name, payload_bytes, sha=other_sha)
+        manifest_url = self._manifest("manifest-pinned-sha.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "sha256_mismatch")
+        self.assertIn("代码为准", result["detail"])
+        # 清单先被拒：归档一次都没被请求，也没有任何落盘
+        self.assertIsNone(self.hits.get("/" + tar_name))
+        self.assertFalse(os.path.isdir(component.component_dir(
+            self.data_root, component.CODEX_COMPONENT_VERSION, "darwin-arm64")))
+        self.assertEqual(component.read_active(self.data_root), {})
+        self.assertEqual(component.installed_bin(self.data_root, full=True), "")
+
+    def test_manifest_without_hash_installs_and_records_pinned(self):
+        tar_name = "codex-no-hash.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        entry.pop("sha256")
+        entry.pop("size")
+        manifest_url = self._manifest("manifest-no-hash.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertTrue(result["ok"], result)
+        state = component.read_active(self.data_root)
+        self.assertEqual(state["sha256"], FIXTURE_ARTIFACT["sha256"])
+        self.assertEqual(state["size"], FIXTURE_ARTIFACT["size"])
+        with open(result["path"], "rb") as handle:
+            self.assertEqual(handle.read(), PAYLOAD)
+
+    def test_tampered_archive_content_rejected(self):
+        marker = os.path.join(tempfile.gettempdir(), "novai-codex-executed-%d" % os.getpid())
+        if os.path.exists(marker):
+            os.remove(marker)
+        script = ("#!/bin/sh\ntouch %s\n" % marker).encode("utf-8")
+        self.assertLess(len(script), len(PAYLOAD))
+        tampered = script + b"#" * (len(PAYLOAD) - len(script))
+        self.assertEqual(len(tampered), len(PAYLOAD))
+        self.assertNotEqual(tampered, PAYLOAD)
+        tar_name = "codex-tampered.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": tampered, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        # 清单仍声明写死值（攻击者只换了归档内容）
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-tampered.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "sha256_mismatch")
+        self.assertIn("未执行", result["detail"])
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(os.path.isdir(component.component_dir(
+            self.data_root, component.CODEX_COMPONENT_VERSION, "darwin-arm64")))
+        self.assertEqual(component.read_active(self.data_root), {})
+        self.assertEqual(component.installed_bin(self.data_root, full=True), "")
+        # 下载临时目录与 staging 都清掉了
+        root = component.component_root(self.data_root)
+        self.assertEqual([name for name in os.listdir(root) if name.startswith(".download-")], [])
+        version_dir = os.path.join(root, component.CODEX_COMPONENT_VERSION)
+        staged = [name for name in os.listdir(version_dir)
+                  if name.startswith(".staging-")] if os.path.isdir(version_dir) else []
+        self.assertEqual(staged, [])
 
 
 class SignatureTests(_ServerMixin):

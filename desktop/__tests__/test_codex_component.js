@@ -64,16 +64,18 @@ test('落点路径与文件名', () => {
 });
 
 test('清单解析：成功、版本锁、平台缺失、重复、url/sha/size 非法', () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
     const good = {
         version: component.CODEX_COMPONENT_VERSION,
         files: [{
             platform: 'darwin-arm64', url: 'https://example.com/a.tar.gz',
-            sha256: 'b'.repeat(64), size: 1024,
+            sha256: pinned.sha256, size: pinned.size,
         }],
     };
     const parsed = component.parseManifest(JSON.stringify(good));
     assert.strictEqual(parsed.version, component.CODEX_COMPONENT_VERSION);
-    assert.strictEqual(parsed.files['darwin-arm64'].size, 1024);
+    assert.strictEqual(parsed.files['darwin-arm64'].size, pinned.size);
+    assert.strictEqual(parsed.files['darwin-arm64'].sha256, pinned.sha256);
 
     assert.throws(() => component.parseManifest(Object.assign({}, good, { version: '0.1.0' })),
         (err) => err.code === 'version_mismatch');
@@ -81,6 +83,12 @@ test('清单解析：成功、版本锁、平台缺失、重复、url/sha/size �
         (err) => err.code === 'platform_unavailable' && /darwin-arm64/.test(err.message));
     const dup = { version: good.version, files: [good.files[0], good.files[0]] };
     assert.throws(() => component.parseManifest(dup), (err) => err.code === 'duplicate_platform');
+    const shaTampered = { version: good.version, files: [Object.assign({}, good.files[0], { sha256: 'c'.repeat(64) })] };
+    assert.throws(() => component.parseManifest(shaTampered), (err) => err.code === 'sha256_mismatch');
+    const noHash = { version: good.version, files: [{ platform: 'darwin-arm64', url: 'https://example.com/a.tar.gz' }] };
+    const parsedNoHash = component.parseManifest(noHash);
+    assert.strictEqual(parsedNoHash.files['darwin-arm64'].sha256, pinned.sha256);
+    assert.strictEqual(parsedNoHash.files['darwin-arm64'].size, pinned.size);
     const ftp = { version: good.version, files: [{ platform: 'darwin-arm64', url: 'ftp://e/a', sha256: 'b'.repeat(64), size: 1 }] };
     assert.throws(() => component.parseManifest(ftp), (err) => err.code === 'url_scheme');
     const badSha = { version: good.version, files: [{ platform: 'darwin-arm64', url: 'https://e/a', sha256: 'zz', size: 1 }] };
@@ -133,6 +141,46 @@ test('已装组件：缺 active.json / 缺文件 / 路径穿越都不注入', ()
     } finally {
         fs.rmSync(dataDir, { recursive: true, force: true });
     }
+});
+
+test('清单 url：只允许 https；http 仅限 127.0.0.1 / localhost / ::1', () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
+    const base = {
+        version: component.CODEX_COMPONENT_VERSION,
+        files: [{
+            platform: 'darwin-arm64', url: 'http://127.0.0.1:3937/a.tar.gz',
+            sha256: pinned.sha256, size: pinned.size,
+        }],
+    };
+    assert.ok(component.parseManifest(JSON.stringify(base)).files['darwin-arm64'].url);
+    ['http://localhost:9/a', 'http://[::1]:9/a'].forEach((url) => {
+        const doc = JSON.parse(JSON.stringify(base));
+        doc.files[0].url = url;
+        assert.doesNotThrow(() => component.parseManifest(doc), url);
+    });
+    ['http://evil.example/a', 'http://127.0.0.1.evil.example/a', 'http://192.168.1.2/a'].forEach((url) => {
+        const doc = JSON.parse(JSON.stringify(base));
+        doc.files[0].url = url;
+        assert.throws(() => component.parseManifest(doc), (err) => err.code === 'url_scheme', url);
+    });
+});
+
+test('三平台写死哈希/size 与 Python COMPONENT_ARTIFACTS 一致', () => {
+    const pyPath = path.join(REPO_ROOT, 'server', 'agent_engine', 'component.py');
+    const pyText = fs.readFileSync(pyPath, 'utf8');
+    const block = pyText.match(/COMPONENT_ARTIFACTS\s*=\s*\{([\s\S]*?)\n\}/);
+    assert.ok(block, 'component.py 里找不到 COMPONENT_ARTIFACTS');
+    const rows = {};
+    const re = /"([a-z0-9-]+)"\s*:\s*\{\s*"sha256"\s*:\s*"([0-9a-f]{64})"\s*,\s*"size"\s*:\s*(\d+)/g;
+    let hit = null;
+    while ((hit = re.exec(block[1])) !== null) {
+        rows[hit[1]] = { sha256: hit[2], size: Number(hit[3]) };
+    }
+    component.SUPPORTED_PLATFORMS.forEach((key) => {
+        assert.ok(rows[key], 'component.py 缺少平台 ' + key);
+        assert.deepStrictEqual(component.COMPONENT_ARTIFACTS[key], rows[key],
+            '桌面壳与 Python 的 ' + key + ' 哈希/size 不一致，改版本时两边一起改');
+    });
 });
 
 test('JS 版本号必须等于 Python 的 CODEX_COMPONENT_VERSION', () => {

@@ -5,7 +5,9 @@
 // 把已装好的二进制注入 NOVAI_CODEX_BIN（没装就什么都不做，引擎继续沿用原顺序）。
 //
 // 这里不做哈希：启动路径上别为 200MB 二进制做 sha256，省下的时间给启动动画。
-// 版本号必须与 Python 的 CODEX_COMPONENT_VERSION 一致（tests 里读了 .py 对比，漂了就红）。
+// 版本号与三个平台的 sha256/size 必须与 Python 的 CODEX_COMPONENT_VERSION /
+// COMPONENT_ARTIFACTS 一致（tests 里读了 .py 对比，漂了就红）。
+// 清单只给下载地址；清单里带的 sha256/size 只用来跟写死值核对，不一致直接拒绝。
 'use strict';
 
 const fs = require('fs');
@@ -17,6 +19,17 @@ const COMPONENT_NAME = 'codex';
 const ACTIVE_NAME = 'active.json';
 const SUPPORTED_PLATFORMS = ['darwin-arm64', 'darwin-x64', 'win32-x64'];
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
+
+// 与 server/agent_engine/component.py 的 COMPONENT_ARTIFACTS 逐项一致（二进制口径）。
+// 来源：npm 包 @openai/codex@0.139.0-<平台> 的 vendor 目录，换版本时两边一起重算。
+const COMPONENT_ARTIFACTS = {
+    'darwin-arm64': { sha256: 'c6ede9ef9b672ef5a99384e507bec5476cbb60934c03f19cbd0355d9fdd83915', size: 212170720 },
+    'darwin-x64': { sha256: '185ba5d0277e8b10f1af4d8cf26f0ee2c34df16318351755a592c2410b12ab26', size: 238873392 },
+    'win32-x64': { sha256: '77a84f8078400467ade4301d827b8bcea2d29b6838c9cd162bf3573b7ef97e10', size: 278610224 },
+};
+// http 仅限本机回环（本地测试）；file 只给本机测试用。
+const LOCAL_HTTP_HOSTS = ['127.0.0.1', 'localhost', '::1'];
 
 function componentError(code, message) {
     const err = new Error(message);
@@ -73,7 +86,43 @@ function readActiveState(dataDir) {
     }
 }
 
-// 清单解析：字段口径与 Python parse_manifest 相同（版本锁定、平台白名单、sha256、size）。
+function normalizeHost(hostname) {
+    return String(hostname || '').replace(/^\[/, '').replace(/\]$/, '').toLowerCase();
+}
+
+// URL 口径与 Python _check_url 一致：https 之外只放行本机 http；file 只给本机测试。
+function checkUrl(rawUrl, field) {
+    const url = String(rawUrl === undefined || rawUrl === null ? '' : rawUrl).trim();
+    if (!url) throw componentError('manifest_invalid', '清单里的 ' + field + ' 为空');
+    let parsed = null;
+    try {
+        parsed = new URL(url);
+    } catch (_) {
+        throw componentError('manifest_invalid', field + ' 不是完整 URL：' + url);
+    }
+    const scheme = String(parsed.protocol || '').replace(/:$/, '').toLowerCase();
+    if (['https', 'http', 'file'].indexOf(scheme) < 0) {
+        throw componentError('url_scheme', field + ' 只允许 https/http(仅本机)/file，收到 ' + url);
+    }
+    if (scheme === 'http' && LOCAL_HTTP_HOSTS.indexOf(normalizeHost(parsed.hostname)) < 0) {
+        throw componentError('url_scheme',
+            field + ' 只允许 https；http 仅限本机测试（127.0.0.1/localhost/::1），收到 ' + url);
+    }
+    return url;
+}
+
+function artifactSpec(platformKey) {
+    const key = String(platformKey || '').trim();
+    const row = COMPONENT_ARTIFACTS[key];
+    if (!row) {
+        throw componentError('platform_unsupported', '没有 ' + (key || '?') + ' 的内置哈希（只支持 '
+            + SUPPORTED_PLATFORMS.join('、') + '）');
+    }
+    return { sha256: row.sha256, size: row.size };
+}
+
+// 清单解析：字段口径与 Python parse_manifest 相同（版本锁定、平台白名单、url、
+// 可选的 sha256/size 只能与写死值一致）。
 function parseManifest(payload, expectedVersion) {
     let doc = payload;
     if (typeof doc === 'string' || Buffer.isBuffer(doc)) {
@@ -105,13 +154,39 @@ function parseManifest(payload, expectedVersion) {
             throw componentError('platform_unsupported', '清单声明了不支持的平台 ' + platformKey);
         }
         if (table[platformKey]) throw componentError('duplicate_platform', '清单里 ' + platformKey + ' 出现了多次');
-        const url = String(item.url || '').trim();
-        if (!/^https?:\/\/./i.test(url)) throw componentError('url_scheme', platformKey + ' 的 url 只允许 http(s)');
-        const sha256 = String(item.sha256 || '').trim().toLowerCase();
-        if (!SHA256_RE.test(sha256)) throw componentError('manifest_invalid', platformKey + ' 的 sha256 必须是 64 位十六进制');
-        const size = Number(item.size);
-        if (!Number.isInteger(size) || size <= 0) throw componentError('manifest_invalid', platformKey + ' 的 size 必须是正整数');
-        table[platformKey] = { platform: platformKey, url: url, sha256: sha256, size: size };
+        const url = checkUrl(item.url, platformKey + '.url');
+        const pinned = artifactSpec(platformKey);
+        // sha256/size 可选：只用于核对写死值，校验与下载一律用 pinned。
+        const declaredSha = item.sha256;
+        const hasSha = declaredSha !== undefined && declaredSha !== null && String(declaredSha).trim() !== '';
+        let sha256 = '';
+        if (hasSha) {
+            sha256 = String(declaredSha).trim().toLowerCase();
+            if (!SHA256_RE.test(sha256)) {
+                throw componentError('manifest_invalid', platformKey + ' 的 sha256 必须是 64 位十六进制');
+            }
+        }
+        const declaredSize = item.size;
+        const hasSize = declaredSize !== undefined && declaredSize !== null;
+        if (hasSize) {
+            if (typeof declaredSize !== 'number' || !Number.isInteger(declaredSize) || declaredSize <= 0) {
+                throw componentError('manifest_invalid', platformKey + ' 的 size 必须是正整数');
+            }
+            if (declaredSize > MAX_ARCHIVE_BYTES) {
+                throw componentError('archive_too_large', platformKey + ' 的 size 超过上限');
+            }
+        }
+        // 先做格式校验再比对，和 Python 保持同一错误口径。
+        if (hasSha && sha256 !== pinned.sha256) {
+            throw componentError('sha256_mismatch', platformKey
+                + ' 的清单 sha256 与程序锁定值不一致（清单只给地址，哈希以代码为准，已拒绝安装）');
+        }
+        if (hasSize && declaredSize !== pinned.size) {
+            throw componentError('size_mismatch', platformKey
+                + ' 的清单 size 与程序锁定值不一致（清单 ' + declaredSize + ' 字节，锁定 '
+                + pinned.size + ' 字节，已拒绝安装）');
+        }
+        table[platformKey] = { platform: platformKey, url: url, sha256: pinned.sha256, size: pinned.size };
     });
     return { version: version, files: table };
 }
@@ -165,6 +240,10 @@ module.exports = {
     COMPONENT_NAME,
     ACTIVE_NAME,
     SUPPORTED_PLATFORMS,
+    COMPONENT_ARTIFACTS,
+    LOCAL_HTTP_HOSTS,
+    checkUrl,
+    artifactSpec,
     componentPlatformKey,
     componentRoot,
     componentDir,

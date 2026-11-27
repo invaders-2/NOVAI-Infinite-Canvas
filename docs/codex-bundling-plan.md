@@ -29,11 +29,18 @@
       ]
     }
     ```
+    `sha256` / `size` 可以省略；如果写了，必须等于主程序里写死的值（二进制口径），
+    否则直接按校验失败处理——清单只负责给下载地址，哈希以代码为准。
   - 落点：`<NOVAI_DATA_DIR>/components/codex/<version>/<platform>/codex(.exe)`，
     与用户数据同根，卸载数据时可一并清掉；不写 Program Files / .app。
 - 版本锁：主程序内置 `CODEX_COMPONENT_VERSION = "0.139.0"`（与已知协议/配置字段绑定），
-  只在发版时人工 bump；manifest 只用于校验下载，不自动跟最新。
-- 校验：下载后必须算 SHA-256 与 manifest 比对；不匹配删除并报错，不执行。
+  只在发版时人工 bump；manifest 只提供下载地址，不自动跟最新。
+- 哈希锁：三个平台的 sha256/size 写死在 `COMPONENT_ARTIFACTS` 里（与版本号放在一起，
+  二进制口径）。解压出的 `codex` 二进制按写死值复算 SHA-256 与字节数；不匹配删除
+  staging、报错、不执行、不落版本目录。清单里带的 sha256/size 只能用来核对写死值，
+  不一致按校验失败处理，绝不拿清单的值当真。
+- 下载地址：只允许 https；`http://` 仅限 `127.0.0.1` / `localhost` / `::1`（本地测试与
+  自建下载源），`file://` 只留给本机测试。
 - 完整性：Windows 走 Authenticode/安装包签名；macOS 需在扩展属性/公证范围内（若二进制
   未随包，需 `com.apple.quarantine` 处理与签名策略确认）。
 
@@ -72,7 +79,7 @@
 
 | 位置 | 内容 |
 | --- | --- |
-| `server/agent_engine/component.py` | 版本锁 `CODEX_COMPONENT_VERSION = "0.139.0"`；平台映射 `current_platform()`（darwin-arm64 / darwin-x64 / win32-x64）；清单解析与校验；流式下载 + sha256/size 校验；tar.gz/zip 解压（只取 codex 可执行文件）；原子落盘；active.json；`resolve_codex_bin(data_root)`；CLI |
+| `server/agent_engine/component.py` | 版本锁 `CODEX_COMPONENT_VERSION = "0.139.0"`；三平台 sha256/size 写死在 `COMPONENT_ARTIFACTS`；平台映射 `current_platform()`（darwin-arm64 / darwin-x64 / win32-x64）；清单解析（只给 address，sha/size 只能核对写死值）；https / 本机 http 地址规则；流式下载 + 解压后按写死值校验二进制；tar.gz/zip 解压（只取 codex 可执行文件）；原子落盘；active.json；`resolve_codex_bin(data_root)`；CLI |
 | `server/agent_engine/config.py` | `resolve_codex_bin(env, data_root)` 顺序改为 `NOVAI_AGENT_CODEX_CMD > NOVAI_CODEX_BIN > 组件 > PATH > 常见路径`；`codex_argv(env, data_root)` 透传数据目录 |
 | `server/agent_engine/manager.py` | 新增 `codex_argv()`（把注入的 `data_root` 传给 config），`codex_binary()` / `availability()` 都走它 |
 | `server/routes/agent_engine.py` | `/api/agent/engine/status` 的 `--version` 探测改走 `engine_manager.codex_argv()`，版本号取自组件真实二进制 |
@@ -80,8 +87,8 @@
 | `desktop/main.js` | 启动后端前：`active.json` 校验通过才注入 `NOVAI_CODEX_BIN`（原本有该变量则不覆盖）；失败只写日志，不影响启动 |
 | `desktop/package.json` | `files` 增加 `codex-component.js`（打包必需）、新增 `test:codex` 脚本 |
 | `server/agent_engine/components/LICENSE`、`NOTICE` | Apache-2.0 原文与上游 NOTICE 资产；安装时复制成组件目录的 `LICENSE.txt`，NOTICE 追加版本/来源/签名等安装信息 |
-| `tests/test_agent_engine_component.py` | 32 例：平台映射、清单校验、tar.gz/zip 安装、复用、坏 sha/坏 size、平台缺失、路径穿越、绝对路径、符号链接、只取 codex、损坏重装、404、清单缺失/版本不符、env > 组件 > PATH、macOS 签名（默认记录 / require 拦截）、CLI |
-| `desktop/__tests__/test_codex_component.js` | 6 例：平台、落点、清单、注入校验、穿越、JS/Python 版本号一致性 |
+| `tests/test_agent_engine_component.py` | 43 例：平台映射、三平台写死哈希常量断言、清单校验（sha/size 必须与写死值一致、可省略）、本机 http 规则、tar.gz/zip 安装、复用、坏 sha/坏 size、篡改归档拒绝且不执行、平台缺失、路径穿越、绝对路径、符号链接、只取 codex、损坏重装、404、清单缺失/版本不符、env > 组件 > PATH、macOS 签名（默认记录 / require 拦截）、CLI |
+| `desktop/__tests__/test_codex_component.js` | 8 例：平台、落点、清单、注入校验、穿越、url 规则、写死哈希与 Python 一致、JS/Python 版本号一致性 |
 
 落点与状态：
 
@@ -172,6 +179,18 @@ codesign --verify --deep --strict --verbose=2 <codex>
 spctl -a -vv -t exec <codex>
 xattr -l <codex>
 ```
+
+同法实测的另两份二进制（2026-11-28，本机 `npm pack @openai/codex@0.139.0-<平台>`）：
+
+```
+darwin-x64  vendor/x86_64-apple-darwin/bin/codex         238873392 字节
+            sha256 185ba5d0277e8b10f1af4d8cf26f0ee2c34df16318351755a592c2410b12ab26
+win32-x64   vendor/x86_64-pc-windows-msvc/bin/codex.exe  278610224 字节
+            sha256 77a84f8078400467ade4301d827b8bcea2d29b6838c9cd162bf3573b7ef97e10
+```
+
+三份值都已写死进 `COMPONENT_ARTIFACTS`（见 §2 哈希锁）；获取命令与原始输出见
+`docs/交付三-2-C补丁-1128.md`。
 
 ### 5.3 合并说明：为什么删掉 `bundle.py`
 

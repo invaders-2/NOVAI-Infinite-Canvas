@@ -3,6 +3,9 @@
 
 设计（与 docs/codex-bundling-plan.md 对齐）：
 - 版本锁定：CODEX_COMPONENT_VERSION 只在发版时人工 bump；manifest 的 version 必须等于它。
+- 哈希锁定：三个平台的 sha256/size 写死在 COMPONENT_ARTIFACTS 里，与版本号放在一起。
+  manifest 只负责给下载地址；清单里若也写了 sha256/size，只拿来跟写死值核对，不一致
+  直接按校验失败处理——绝不拿清单的值当真。解压出的 codex 二进制再按写死值复算一次。
 - 落点：<NOVAI_DATA_DIR>/components/codex/<version>/<platform>/codex(.exe)，
   与用户数据同根；不写 Program Files / .app 内，也不碰 ~/.codex。
 - 状态：<NOVAI_DATA_DIR>/components/codex/active.json（原子写），记录版本/平台/二进制相对路径/
@@ -43,7 +46,29 @@ DISABLE_ENV = "NOVAI_CODEX_COMPONENT"
 
 # 只认这三个平台：与 docs/codex-bundling-plan.md 的三份二进制一致
 SUPPORTED_PLATFORMS = ("darwin-arm64", "darwin-x64", "win32-x64")
+
+# 下载校验的信任锚点（二进制口径，不是 .tgz/.tar.gz 压缩包口径）。
+# 来源：npm 包 @openai/codex@0.139.0-<平台> 的 vendor/<目标三元组>/bin/codex(.exe)，
+# 用 shasum -a 256 + wc -c 实测。换组件版本时这里必须连同 CODEX_COMPONENT_VERSION 一起重算。
+COMPONENT_ARTIFACTS = {
+    "darwin-arm64": {
+        "sha256": "c6ede9ef9b672ef5a99384e507bec5476cbb60934c03f19cbd0355d9fdd83915",
+        "size": 212170720,
+    },
+    "darwin-x64": {
+        "sha256": "185ba5d0277e8b10f1af4d8cf26f0ee2c34df16318351755a592c2410b12ab26",
+        "size": 238873392,
+    },
+    "win32-x64": {
+        "sha256": "77a84f8078400467ade4301d827b8bcea2d29b6838c9cd162bf3573b7ef97e10",
+        "size": 278610224,
+    },
+}
+
+# https 之外只放行本机 http（127.0.0.1/localhost/::1，本地测试与自建下载源用）；
+# file 只给本机测试用，不接收入口传入的外部清单。
 ALLOWED_URL_SCHEMES = ("https", "http", "file")
+LOCAL_HTTP_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
@@ -111,12 +136,31 @@ def _check_url(url: str, field: str) -> str:
     if not raw:
         raise ComponentError("manifest_invalid", "清单里的 %s 为空" % field)
     parsed = urlparse(raw)
-    if parsed.scheme.lower() not in ALLOWED_URL_SCHEMES:
+    scheme = parsed.scheme.lower()
+    if scheme not in ALLOWED_URL_SCHEMES:
         raise ComponentError("url_scheme",
                              "%s 只允许 %s，收到 %r" % (field, "/".join(ALLOWED_URL_SCHEMES), raw))
-    if parsed.scheme.lower() in ("http", "https") and not parsed.netloc:
+    if scheme in ("http", "https") and not parsed.netloc:
         raise ComponentError("manifest_invalid", "%s 不是完整 URL：%r" % (field, raw))
+    if scheme == "http":
+        # 明文 http 只允许本机回环：清单地址能被篡改时，远程 http 等于把下载源交给中间人。
+        host = str(parsed.hostname or "").strip().lower()
+        if host not in LOCAL_HTTP_HOSTS:
+            raise ComponentError(
+                "url_scheme",
+                "%s 只允许 https；http 仅限本机测试（%s），收到 %r"
+                % (field, "/".join(LOCAL_HTTP_HOSTS), raw))
     return raw
+
+
+def artifact_spec(platform_key: str) -> Dict[str, Any]:
+    """返回代码里写死的二进制 sha256/size（清单只给地址，哈希以这里为准）。"""
+    row = COMPONENT_ARTIFACTS.get(str(platform_key or "").strip())
+    if not isinstance(row, dict):
+        raise ComponentError("platform_unsupported",
+                             "没有 %r 的内置哈希（只支持 %s）"
+                             % (platform_key, "、".join(SUPPORTED_PLATFORMS)))
+    return {"sha256": str(row["sha256"]), "size": int(row["size"])}
 
 
 def parse_manifest(payload: Any) -> Dict[str, Any]:
@@ -161,19 +205,40 @@ def parse_manifest(payload: Any) -> Dict[str, Any]:
         if platform_key in table:
             raise ComponentError("duplicate_platform", "清单里 %s 出现了多次" % platform_key)
         url = _check_url(item.get("url"), "%s.url" % platform_key)
-        sha256 = str(item.get("sha256") or "").strip().lower()
-        if not _SHA256_RE.match(sha256):
-            raise ComponentError("manifest_invalid",
-                                 "%s 的 sha256 必须是 64 位十六进制（收到 %r）"
-                                 % (platform_key, sha256))
-        size = item.get("size")
-        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
-            raise ComponentError("manifest_invalid", "%s 的 size 必须是正整数" % platform_key)
-        if size > MAX_ARCHIVE_BYTES:
-            raise ComponentError("archive_too_large",
-                                 "%s 的 size %d 超过上限 %d 字节"
-                                 % (platform_key, size, MAX_ARCHIVE_BYTES))
-        table[platform_key] = {"url": url, "sha256": sha256, "size": size}
+        pinned = artifact_spec(platform_key)
+        # 清单里的 sha256/size 是可选字段，只用于核对；真正的下载校验一律用 pinned。
+        declared_sha = item.get("sha256")
+        has_sha = declared_sha not in (None, "")
+        sha256 = ""
+        if has_sha:
+            sha256 = str(declared_sha).strip().lower()
+            if not _SHA256_RE.match(sha256):
+                raise ComponentError("manifest_invalid",
+                                     "%s 的 sha256 必须是 64 位十六进制（收到 %r）"
+                                     % (platform_key, sha256))
+        declared_size = item.get("size")
+        has_size = declared_size is not None
+        if has_size:
+            if (isinstance(declared_size, bool) or not isinstance(declared_size, int)
+                    or declared_size <= 0):
+                raise ComponentError("manifest_invalid",
+                                     "%s 的 size 必须是正整数" % platform_key)
+            if declared_size > MAX_ARCHIVE_BYTES:
+                raise ComponentError("archive_too_large",
+                                     "%s 的 size %d 超过上限 %d 字节"
+                                     % (platform_key, declared_size, MAX_ARCHIVE_BYTES))
+        # 先做格式校验再比对，保证「格式非法」和「与写死值不一致」不会混成同一个错误。
+        if has_sha and sha256 != pinned["sha256"]:
+            raise ComponentError(
+                "sha256_mismatch",
+                "%s 的清单 sha256 与程序锁定值不一致（清单只给地址，哈希以代码为准，已拒绝安装）"
+                % platform_key)
+        if has_size and declared_size != pinned["size"]:
+            raise ComponentError(
+                "size_mismatch",
+                "%s 的清单 size 与程序锁定值不一致（清单 %d 字节，锁定 %d 字节，已拒绝安装）"
+                % (platform_key, declared_size, pinned["size"]))
+        table[platform_key] = {"url": url, "sha256": pinned["sha256"], "size": pinned["size"]}
     return {"version": version, "files": table}
 
 
@@ -236,7 +301,11 @@ def download_archive(url: str, dest_path: str, expected_size: int, expected_sha2
                      timeout: float = DOWNLOAD_TIMEOUT,
                      opener: Optional[Callable[..., Any]] = None,
                      log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
-    """流式下载到 dest_path；size/sha256 不符删文件并抛错。绝不执行下载内容。"""
+    """流式下载到 dest_path；size/sha256 不符删文件并抛错。绝不执行下载内容。
+
+    expected_size=0 / expected_sha256="" 表示不按压缩包校验（组件清单锚定的是解压后的
+    二进制，压缩包字节没有可信哈希可对；调用方随后用写死值核对二进制）。
+    """
     target = _check_url(url, "archive url")
     expected = int(expected_size or 0)
     digest_expected = str(expected_sha256 or "").strip().lower()
@@ -664,6 +733,19 @@ def install_from_archive(data_root: str, archive_path: str, platform_key: str,
         except OSError as exc:
             raise ComponentError("install_failed", "设置可执行权限失败：%s" % exc)
         digest, size = sha256_file(binary_path)
+        # 信任锚点：解压出的二进制必须等于代码里写死的 sha256/size；清单里的值不能作数。
+        pinned = COMPONENT_ARTIFACTS.get(str(platform_key))
+        if isinstance(pinned, dict):
+            if size != int(pinned["size"]):
+                raise ComponentError(
+                    "size_mismatch",
+                    "解压出的 codex 大小不符：锁定 %d 字节，实际 %d 字节（已清理 staging，未执行）"
+                    % (int(pinned["size"]), size))
+            if digest != str(pinned["sha256"]):
+                raise ComponentError(
+                    "sha256_mismatch",
+                    "解压出的 codex sha256 不符：锁定 %s，实际 %s（已清理 staging，未执行）"
+                    % (str(pinned["sha256"]), digest))
         signature = macos_signature_report(binary_path)
         if require_signature and signature["checked"] and not signature["ok"]:
             raise ComponentError("signature_invalid",
@@ -674,7 +756,7 @@ def install_from_archive(data_root: str, archive_path: str, platform_key: str,
             "platform": str(platform_key),
             "bin": bin_rel,
             "binary_name": extracted["binary_name"],
-            "sha256": digest,
+            "sha256": str(pinned["sha256"]) if isinstance(pinned, dict) else digest,
             "size": size,
             "archive_sha256": str(archive_sha256 or ""),
             "archive_size": int(archive_size or 0),
@@ -749,13 +831,15 @@ def ensure_component(data_root: str, manifest_url: str = "",
         archive_path = os.path.join(work, "component.archive")
         if log:
             log("校验 Codex 组件清单通过：版本 %s，平台 %s" % (manifest["version"], key))
-        download_archive(entry["url"], archive_path, entry["size"], entry["sha256"],
-                         opener=opener, log=log)
+        # 清单里的 sha256/size 是二进制口径，不能拿来校验收到的压缩包；压缩包本身只受
+        # MAX_ARCHIVE_BYTES 上限约束，真正的锚点在解压后用写死的二进制哈希核对。
+        downloaded = download_archive(entry["url"], archive_path, 0, "",
+                                      opener=opener, log=log)
         state = install_from_archive(data_root, archive_path, key,
                                      version=CODEX_COMPONENT_VERSION,
                                      source_url=entry["url"],
-                                     archive_sha256=entry["sha256"],
-                                     archive_size=entry["size"],
+                                     archive_sha256=downloaded["sha256"],
+                                     archive_size=downloaded["size"],
                                      require_signature=bool(require_signature), log=log)
         result.update({"ok": True,
                        "path": os.path.realpath(os.path.join(component_root(data_root),
