@@ -22,6 +22,7 @@ if not _TMP:
     os.environ["NOVAI_DATA_DIR"] = _TMP
 
 import main  # noqa: E402
+from server.routes.agent_beat_tools import agent_beat_tools_execute  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 from server.super_assistant import token as local_token  # noqa: E402
@@ -51,7 +52,7 @@ def call(tool_name, args=None, host="127.0.0.1", token=None, payload=None):
     auth = "Bearer %s" % (local_token.get_local_token() if token is None else token)
     request = make_request(host=host, authorization=auth)
     body = {"args": args or {}} if payload is None else payload
-    return asyncio.run(main.agent_beat_tools_execute(tool_name, request, body))
+    return asyncio.run(agent_beat_tools_execute(tool_name, request, body))
 
 
 class AuthTests(unittest.TestCase):
@@ -73,7 +74,7 @@ class AuthTests(unittest.TestCase):
         cid = new_canvas([])
         request = make_request()
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(main.agent_beat_tools_execute("get_canvas", request, {"args": {"canvas_id": cid}}))
+            asyncio.run(agent_beat_tools_execute("get_canvas", request, {"args": {"canvas_id": cid}}))
         self.assertEqual(ctx.exception.status_code, 401)
 
     def test_unknown_tool_is_404(self):

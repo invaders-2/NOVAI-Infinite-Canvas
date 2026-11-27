@@ -26,6 +26,7 @@ if not _TMP:
     os.environ["NOVAI_DATA_DIR"] = _TMP
 
 import main  # noqa: E402
+from server.routes.agent_beat_tools import agent_beat_tools_execute  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 from server.agent_engine import budget  # noqa: E402
@@ -43,7 +44,7 @@ def make_request(host="127.0.0.1"):
 
 
 def beat_call(tool_name, args):
-    return asyncio.run(main.agent_beat_tools_execute(tool_name, make_request(), {"args": args}))
+    return asyncio.run(agent_beat_tools_execute(tool_name, make_request(), {"args": args}))
 
 
 def new_canvas():

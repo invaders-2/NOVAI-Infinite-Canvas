@@ -54074,127 +54074,6 @@ async def agent_tools_execute(tool_name: str, payload: dict = None):
     raise HTTPException(status_code=status, detail=detail)
 
 
-AGENT_IMPORT_MAX_FILES = 50
-AGENT_IMPORT_VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
-AGENT_IMPORT_VIDEO_MAX_BYTES = 500 * 1024 * 1024
-
-
-class AgentImportFilesPayload(BaseModel):
-    paths: List[str] = []
-
-
-@app.post("/api/agent/beat-tools/{tool_name}")
-async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Optional[Dict[str, Any]] = None):
-    """本机 Codex 子进程专用：一律按 BEAT 节点格式写画布，并在花钱工具前过生成额度闸门。
-
-    鉴权：只接受本机来源 + Authorization: Bearer <本机令牌>（令牌只在进程内存里）。
-    返回结构与 /api/agent/tools/{tool} 一致；错误走同一个 detail 结构（400/404/409/429）。
-    """
-    _super_token.check_local(request, request.headers.get("authorization"))
-    payload = payload or {}
-    raw_args = payload.get("args") or {}
-    if not isinstance(raw_args, dict):
-        raise HTTPException(status_code=400, detail={"ok": False, "tool": tool_name,
-                                                     "message": "args 必须是对象", "code": "invalid_args"})
-    run_id = _agent_budget.resolve_run_id(raw_args)
-    args = {key: value for key, value in raw_args.items() if key != "run_id"}
-    if tool_name not in AGENT_TOOLS:
-        detail = {"ok": False, "tool": tool_name, "message": f"未知工具：{tool_name}", "code": "unknown_tool"}
-        raise HTTPException(status_code=404, detail=detail)
-    gate = _agent_budget.charge_run(run_id, tool_name, args)
-    if not gate["allowed"]:
-        detail = {"ok": False, "tool": tool_name,
-                  "message": _agent_budget.exceeded_message(gate, tool_name),
-                  "code": _agent_budget.CODE_EXCEEDED,
-                  "budget": {key: gate.get(key) for key in ("run_id", "spent", "needed", "limit")}}
-        raise HTTPException(status_code=429, detail=detail)
-    beat_token = _AGENT_BEAT_RUN.set(True)
-    try:
-        result = await agent_execute_step(tool_name, args)
-    finally:
-        _AGENT_BEAT_RUN.reset(beat_token)
-    if result["ok"]:
-        return {"ok": True, "tool": tool_name, "result": result.get("result"),
-                "message": result.get("message"), "run_id": run_id}
-    # 没真正产出（参数错 / 上游报错）就把预扣的积分退回去，别让一次失败吃掉额度
-    _agent_budget.refund_run(run_id, tool_name, args)
-    detail = {"ok": False, "tool": tool_name, "message": result.get("error"),
-              "code": result.get("code"), "warnings": result.get("warnings") or []}
-    status = 409 if result.get("requires_force") else (result.get("status_code") or 400)
-    raise HTTPException(status_code=status, detail=detail)
-
-
-def _agent_import_local_files(paths_in):
-    """本地文件 → 素材库：图片走现成的导入校验，视频按字节落库；不支持的扩展名明确报错。"""
-    files, errors = [], []
-    for raw in paths_in:
-        text = str(raw or "").strip()
-        if not text:
-            continue
-        if not os.path.isabs(text):
-            errors.append({"path": text, "reason": "必须是绝对路径"})
-            continue
-        path = os.path.abspath(text)
-        if not os.path.isfile(path):
-            errors.append({"path": path, "reason": "文件不存在或无法读取"})
-            continue
-        ext = os.path.splitext(path)[1].lower()
-        if ext in LOCAL_IMAGE_IMPORT_EXTS:
-            try:
-                files.append(import_local_image_file(path))
-            except HTTPException as exc:
-                errors.append({"path": path, "reason": str(exc.detail)})
-            except Exception as exc:
-                errors.append({"path": path, "reason": f"导入图片失败：{exc}"})
-            continue
-        if ext in AGENT_IMPORT_VIDEO_EXTS:
-            try:
-                size = os.path.getsize(path)
-            except OSError as exc:
-                errors.append({"path": path, "reason": f"读不了文件大小：{exc}"})
-                continue
-            if size <= 0:
-                errors.append({"path": path, "reason": "文件是空的"})
-                continue
-            if size > AGENT_IMPORT_VIDEO_MAX_BYTES:
-                errors.append({"path": path, "reason": "视频超过 500MB，先压缩再导入"})
-                continue
-            try:
-                with open(path, "rb") as handle:
-                    content = handle.read()
-            except OSError as exc:
-                errors.append({"path": path, "reason": f"读文件失败：{exc}"})
-                continue
-            name = f"import_{uuid.uuid4().hex[:12]}{ext}"
-            url = store_uploaded_bytes(content, name, "input", os.path.basename(path) or name)
-            files.append({"url": url, "name": os.path.basename(path) or name, "kind": "video"})
-            continue
-        errors.append({"path": path, "reason": "只支持图片（png/jpg/jpeg/webp/gif）或视频（mp4/mov/webm/m4v/mkv）"})
-    return files, errors
-
-
-@app.post("/api/agent/import-files")
-async def agent_import_files(payload: AgentImportFilesPayload, request: Request):
-    """超级助手 MCP 专用：把授权文件夹里的本地图片 / 视频落进素材库，返回可直接建节点的 url。
-
-    只接受本机来源 + 本机令牌（MCP 子进程自己已经校验过授权文件夹是否越界）。
-    """
-    _super_token.check_local(request, request.headers.get("authorization"))
-    requested = [str(item or "").strip() for item in (payload.paths or []) if str(item or "").strip()]
-    if not requested:
-        raise HTTPException(status_code=400, detail={"ok": False, "message": "paths 不能为空",
-                                                     "code": "invalid_args"})
-    if len(requested) > AGENT_IMPORT_MAX_FILES:
-        raise HTTPException(status_code=400, detail={"ok": False,
-                                                     "message": f"一次最多导入 {AGENT_IMPORT_MAX_FILES} 个文件",
-                                                     "code": "too_many_files"})
-    files, errors = _agent_import_local_files(requested)
-    if not files:
-        detail = {"ok": False, "message": "没有导入任何文件", "code": "import_failed", "errors": errors}
-        raise HTTPException(status_code=400, detail=detail)
-    return {"ok": True, "files": files, "errors": errors}
-
-
 @app.post("/api/agent/plan")
 async def agent_plan(payload: AgentPlanRequest):
     """接收 {canvas_id, instruction, context?} → 对话模型生成结构化计划并存为会话。"""
@@ -64450,6 +64329,23 @@ AGENT_TOOLS.update(_ps_bridge.agent_tool_entries())
 AGENT_PLAN_WRITE_TOOLS.update({"photoshop_open_node", "photoshop_fetch_node"})
 # CONFIRM_TOOLS 是上面两个集合的副本，只更新 WRITE_TOOLS 不会进确认闸门
 AGENT_PLAN_CONFIRM_TOOLS.update({"photoshop_open_node", "photoshop_fetch_node"})
+
+
+# --- 本机超级助手（Codex）：BEAT 工具通道 + 授权文件夹导入 ---
+# 路由在 server/routes/agent_beat_tools.py，main 只注入依赖并挂载（口径与 /api/agent/tools/{tool} 一致，
+# 额外置 _AGENT_BEAT_RUN=True 写 BEAT 节点、并过生成额度闸门）
+_deps.bind(
+    AGENT_TOOLS=AGENT_TOOLS,
+    AGENT_EXECUTE_STEP=agent_execute_step,
+    AGENT_BEAT_RUN=_AGENT_BEAT_RUN,
+    AGENT_BUDGET=_agent_budget,
+    SUPER_LOCAL_TOKEN=_super_token,
+    AGENT_IMPORT_LOCAL_IMAGE=import_local_image_file,
+    AGENT_STORE_UPLOADED_BYTES=store_uploaded_bytes,
+    AGENT_LOCAL_IMAGE_EXTS=LOCAL_IMAGE_IMPORT_EXTS,
+)
+from server.routes.agent_beat_tools import router as _agent_beat_tools_router
+app.include_router(_agent_beat_tools_router)
 
 
 @app.post("/api/native-save")
