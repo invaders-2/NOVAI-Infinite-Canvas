@@ -36,6 +36,14 @@ AGENT_IMPORT_MAX_FILES = 50
 AGENT_IMPORT_VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
 AGENT_IMPORT_VIDEO_MAX_BYTES = 500 * 1024 * 1024
 
+# 撤销只记录会改画布的工具；这些即使工具表标了 mutates_canvas 也一律跳过
+UNDO_READONLY_TOOLS = {
+    "get_canvas", "canvas_get", "canvas_diff", "canvas_list", "list_canvases",
+    "read_node", "search_canvas", "read_table", "view_image", "view_media",
+    "check_task", "task_wait", "search_images", "find_similar_images", "web_search",
+    "fetch_url", "analyze_video", "recall", "get_goal",
+}
+
 
 class AgentImportFilesPayload(BaseModel):
     paths: List[str] = []
@@ -86,8 +94,14 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         raise HTTPException(status_code=403 if code == budget.CODE_RUN_REQUIRED else 429, detail=detail)
     undo_capture = deps.get("AGENT_UNDO_CAPTURE")
     undo_record = deps.get("AGENT_UNDO_RECORD")
-    if run_id and callable(undo_capture):
-        undo_capture(run_id)
+    tool_meta = agent_tools.get(tool_name) or {}
+    mutates_canvas = bool(tool_meta.get("mutates_canvas")) and tool_name not in UNDO_READONLY_TOOLS
+    call_id = uuid.uuid4().hex
+    capture = None
+    if run_id and mutates_canvas and callable(undo_capture):
+        # 每次调用自己的 before 快照；并发工具调用不会互相覆盖
+        capture = undo_capture(run_id, call_id)
+    result = None
     beat_token = beat_run.set(True)
     try:
         result = await execute_step(tool_name, args)
@@ -96,8 +110,10 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         raise
     finally:
         beat_run.reset(beat_token)
-        if run_id and callable(undo_record):
-            undo_record(run_id)
+        if capture and run_id and callable(undo_record):
+            from server.agent_engine import undo as undo_mod
+            undo_record(run_id, capture,
+                        undo_mod.changed_ids_from_result((result or {}).get("result") if isinstance(result, dict) else None))
     if result["ok"]:
         return {"ok": True, "tool": tool_name, "result": result.get("result"),
                 "message": result.get("message"), "run_id": run_id}
