@@ -56597,6 +56597,16 @@ def _agent_session_by_run(run_id):
 _CODEX_UNDO_STATE = {}
 
 
+def agent_codex_thread_append(canvas_id, records, thread_id=""):
+    """Codex 运行的用户消息 / 最终回复写进 NOVAI 线程（thread_id 精确写；空 = 当前线程）。"""
+    try:
+        agent_thread_append(canvas_id, records, thread_id=str(thread_id or ""))
+        return True
+    except Exception as exc:
+        print(f"[Agent] Codex 运行写线程失败（不影响运行）: {exc}", flush=True)
+        return False
+
+
 def agent_codex_undo_start(run_id, canvas_id, instruction=""):
     """运行开始前存画布快照 + 建一条带空 undo_log 的会话记录。失败不阻断运行。"""
     run_id = str(run_id or "").strip()
@@ -63606,6 +63616,7 @@ _agent_engine_manager.bind(
     mcp_python=sys.executable,
     undo_start=agent_codex_undo_start,
     undo_end=agent_codex_undo_end,
+    thread_append=agent_codex_thread_append,
     log=lambda text: print(text, flush=True),
 )
 

@@ -222,6 +222,22 @@ class AgentRunWiringTests(unittest.TestCase):
         self.assertIsNotNone(session.get("version"), "运行前必须落一版快照")
         self.assertEqual(session.get("status"), "finished")
         self.assertIn("undo_log", session)
+        # 用户消息 + 最终回复写进 NOVAI 线程，刷新后还在
+        thread_doc = main._agent_thread_doc_load(self.canvas)
+        messages = []
+        for thread in thread_doc.get("threads") or []:
+            messages.extend(thread.get("messages") or [])
+        self.assertTrue(any(m.get("role") == "user" and "建一个写着" in str(m.get("text"))
+                            for m in messages), messages)
+        self.assertTrue(any(m.get("role") == "assistant" and m.get("run_id") == run_id
+                            for m in messages), messages)
+        # 「点发送到第一个事件」耗时：run_start 带 request_started_at/first_event_ms，done 带 total_ms
+        start = [data for name, data in frames if name == "run_start"][-1]
+        self.assertIn("request_started_at", start)
+        self.assertIn("first_event_ms", start)
+        done_frame = [data for name, data in frames if name == "done"][-1]
+        self.assertIn("total_ms", done_frame)
+        self.assertIn("first_event_ms", done_frame)
 
     def test_startup_failure_falls_back_to_legacy(self):
         bus_events = []

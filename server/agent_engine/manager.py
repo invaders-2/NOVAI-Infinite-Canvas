@@ -38,7 +38,7 @@ from server.agent_engine import config as engine_config
 from server.agent_engine import redact as engine_redact
 from server.agent_engine import store as engine_store
 from server.agent_engine.base import (
-    DONE, ENGINE_CODEX, ENGINE_FALLBACK, ENGINE_LEGACY, ERROR, EngineEvent,
+    DONE, ENGINE_CODEX, ENGINE_FALLBACK, ENGINE_LEGACY, ERROR, MESSAGE, EngineEvent,
     EngineUnavailable, ThreadSpec, ENV_ENGINE, ENV_FULL_ACCESS, ENV_IDLE_SECONDS,
     DEFAULT_IDLE_SECONDS,
 )
@@ -473,6 +473,12 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
         _publish(bus, "run_start", start_payload)
         _publish(bus, "budget_usage", dict(_budget_usage(run_id, engine), stage="start",
                                            limits=start_payload["limits"]))
+        # 用户消息先写 NOVAI 线程：刷新页面后这一轮还在
+        runner["thread_user_appended"] = bool(_dep_call(
+            "thread_append", spec.canvas_id,
+            [{"role": "user", "text": spec.instruction, "run_id": run_id}], spec.thread_id))
+        runner["last_message"] = ""
+        runner["assistant_appended"] = False
         _ensure_sweeper()
         try:
             await engine.send(spec.instruction)
@@ -493,6 +499,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
         async for event in engine.events():
             payload = engine_redact.redact_value(_public_payload(event.data), secrets)
             if event.name != DONE:
+                if event.name == MESSAGE and payload.get("text"):
+                    runner["last_message"] = str(payload.get("text") or "")
                 _publish(bus, event.name, payload)
                 continue
             payload.setdefault("run_id", run_id)
@@ -516,6 +524,12 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
             payload["budget_usage"] = _budget_usage(run_id, engine)
             _publish(bus, "budget_usage", dict(_budget_usage(run_id, engine), stage="done",
                                                limits=payload["limits"]))
+            reply_text = str(payload.get("message") or runner.get("last_message") or "")
+            if reply_text:
+                _dep_call("thread_append", spec.canvas_id,
+                          [{"role": "assistant", "text": reply_text, "run_id": run_id,
+                            "took": max(0.0, (time.time() - began))}], spec.thread_id)
+                runner["assistant_appended"] = bool(reply_text)
             _publish(bus, DONE, payload)
             break
         if not finished and not (runner or {}).get("reclaimed"):
@@ -549,6 +563,14 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
                 "finished_at": time.time()})
         if runner is not None:
             _dep_call("undo_end", run_id, str(runner.get("final_status") or "finished"))
+            if started and not runner.get("assistant_appended"):
+                reply = str(runner.get("last_message") or "")
+                if not reply:
+                    status = str(runner.get("final_status") or "")
+                    reply = {"stopped": "已停止。", "failed": "这次运行没有完成。"}.get(
+                        status, "这次运行没有完成。")
+                _dep_call("thread_append", spec.canvas_id,
+                          [{"role": "assistant", "text": reply, "run_id": run_id}], spec.thread_id)
         try:
             await engine.close()
         finally:
