@@ -12,7 +12,7 @@
 | commandExecution / mcpToolCall / fileChange / webSearch / imageView / imageGeneration / dynamicToolCall item/started | step_start | 一步开始（index 连续） |
 | 同上 item/completed | step_result | 一步的终态/结果/错误 |
 | item/mcpToolCall/progress | worker | MCP 工具进度行 |
-| turn/plan/updated、plan item/completed | thought {kind:"plan"} | 计划文本 |
+| turn/plan/updated、plan item/completed | plan {requires_confirmation:false, summary, steps} | 只读计划，不做闸门 |
 | warning | thought {kind:"warning"} | 非致命告警 |
 | error（willRetry=false） | error | 致命错误 |
 | error（willRetry=true） | thought {kind:"warning"} | 会自动重试，不当失败 |
@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from server.agent_engine.base import (
-    APPROVAL_REQUEST, EngineEvent, MESSAGE, MESSAGE_DELTA, REASONING_DELTA,
+    APPROVAL_REQUEST, EngineEvent, MESSAGE, MESSAGE_DELTA, PLAN, REASONING_DELTA,
     STEP_RESULT, STEP_START, THOUGHT, WORKER, DONE, ERROR,
 )
 
@@ -245,15 +245,20 @@ def translate_notification(msg: Dict[str, Any], state: TranslationState) -> List
             state.turn_id = str(turn["id"])
         return events
     if method == "turn/plan/updated":
-        rows = []
+        steps = []
         for step in params.get("plan") or []:
             if isinstance(step, dict):
                 text = str(step.get("step") or step.get("text") or step.get("title") or "").strip()
                 if text:
-                    rows.append(("- " if step.get("status") == "completed" else "· ") + text)
-        if rows:
-            state.plan_text = "\n".join(rows)
-            events.append(EngineEvent(THOUGHT, {"text": "计划：\n" + state.plan_text, "kind": "plan"}))
+                    steps.append({"text": text, "status": str(step.get("status") or "")})
+        if steps:
+            state.plan_text = "\n".join(step["text"] for step in steps)
+            events.append(EngineEvent(PLAN, {
+                "requires_confirmation": False,
+                "summary": str(params.get("explanation") or "Codex 计划"),
+                "steps": steps,
+                "source": "codex",
+            }))
         return events
     if method == "warning":
         message = str(params.get("message") or "").strip()
@@ -322,7 +327,13 @@ def translate_notification(msg: Dict[str, Any], state: TranslationState) -> List
             text = str(item.get("text") or "").strip()
             if text:
                 state.plan_text = text
-                events.append(EngineEvent(THOUGHT, {"text": "计划：\n" + text, "kind": "plan"}))
+                events.append(EngineEvent(PLAN, {
+                    "requires_confirmation": False,
+                    "summary": text,
+                    "steps": [{"text": line.strip(), "status": ""}
+                              for line in text.splitlines() if line.strip()],
+                    "source": "codex",
+                }))
             return events
         if kind in ("commandExecution", "mcpToolCall", "fileChange", "webSearch", "imageView",
                     "imageGeneration", "dynamicToolCall", "exitedReviewMode", "contextCompaction"):

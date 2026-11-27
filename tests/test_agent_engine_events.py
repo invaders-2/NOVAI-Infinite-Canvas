@@ -152,12 +152,25 @@ class TurnTests(unittest.TestCase):
         rows = tr(state, "error", error={"message": "bad"}, willRetry=False)
         self.assertEqual(names(rows), ["error"])
 
-    def test_plan_becomes_thought(self):
+    def test_plan_becomes_readonly_plan_event(self):
         state = events.TranslationState(run_id="r1")
-        rows = tr(state, "turn/plan/updated", plan=[
+        rows = tr(state, "turn/plan/updated", explanation="先看后建", plan=[
             {"step": "看画布", "status": "completed"}, {"step": "建节点", "status": "pending"}])
-        self.assertEqual(names(rows), ["thought"])
-        self.assertEqual(rows[0].data["kind"], "plan")
+        self.assertEqual(names(rows), ["plan"])
+        data = rows[0].data
+        self.assertFalse(data["requires_confirmation"], "Codex plan 只展示，不做闸门")
+        self.assertEqual(data["source"], "codex")
+        self.assertEqual(data["summary"], "先看后建")
+        self.assertEqual([step["text"] for step in data["steps"]], ["看画布", "建节点"])
+        self.assertEqual(data["steps"][0]["status"], "completed")
+
+    def test_plan_item_completed_is_also_readonly_plan(self):
+        state = events.TranslationState(run_id="r1")
+        rows = tr(state, "item/completed", item={
+            "id": "p1", "type": "plan", "text": "1. 看画布\n2. 建节点"})
+        self.assertEqual(names(rows), ["plan"])
+        self.assertFalse(rows[0].data["requires_confirmation"])
+        self.assertEqual(len(rows[0].data["steps"]), 2)
 
     def test_unknown_notification_ignored(self):
         state = events.TranslationState(run_id="r1")

@@ -37,6 +37,7 @@ MESSAGE_DELTA = "message_delta"
 STEP_START = "step_start"
 STEP_RESULT = "step_result"
 WORKER = "worker"
+PLAN = "plan"
 APPROVAL_REQUEST = "approval_request"
 ENGINE_FALLBACK = "engine_fallback"
 DONE = "done"
@@ -44,7 +45,7 @@ ERROR = "error"
 
 ENGINE_EVENT_NAMES = frozenset({
     THOUGHT, REASONING_DELTA, MESSAGE, MESSAGE_DELTA, STEP_START, STEP_RESULT,
-    WORKER, APPROVAL_REQUEST, ENGINE_FALLBACK, DONE, ERROR,
+    WORKER, PLAN, APPROVAL_REQUEST, ENGINE_FALLBACK, DONE, ERROR,
 })
 
 # 运行级默认值
