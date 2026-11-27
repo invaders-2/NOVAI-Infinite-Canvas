@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 
 from server.agent_engine import config as engine_config
 from server.agent_engine import events as engine_events
+from server.agent_engine import folder_manifest as engine_folders
 from server.agent_engine import process as engine_process
 from server.agent_engine import prompt as engine_prompt
 from server.agent_engine.base import (
@@ -161,6 +162,9 @@ class CodexEngine(AgentEngine):
         self._restart_lock = asyncio.Lock()
         self.codex_home = engine_config.codex_home(spec.data_root)
         self._mcp_env_path = ""
+        # 授权文件夹清单：start_thread 时扫一次，只拼到这次运行第一条 user input 前面。
+        self._manifest_block = ""
+        self._manifest_injected = False
 
     # ── 基础 ──────────────────────────────────────────────────────────────
     def _log(self, text: str) -> None:
@@ -547,8 +551,19 @@ class CodexEngine(AgentEngine):
             "baseInstructions": instructions,
             "developerInstructions": ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
                                       "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
-                                      "不要只描述打算怎么做。"),
+                                      "不要只描述打算怎么做。\n"
+                                      "本次运行的第一条用户消息开头有一段「授权文件夹清单」"
+                                      "（系统注入，不是用户说的话），里面是授权文件夹的目录、"
+                                      "文件总数和每个文件的相对路径 + 类型；用户提到的图片 / 文件"
+                                      "先按清单找，不要先反问路径。"),
         }
+
+    def _build_manifest_block(self) -> str:
+        try:
+            return engine_folders.build_prompt_block(self.spec.folders_or_cwd())
+        except Exception as exc:  # 扫描失败不能拖垮运行：不带清单也要能跑
+            self._log("[engine] 授权文件夹清单生成失败（本次运行不带清单）：%r" % (exc,))
+            return ""
 
     async def _thread_start(self) -> str:
         result = await self._request("thread/start", self._thread_params(), timeout=HANDSHAKE_TIMEOUT)
@@ -577,6 +592,8 @@ class CodexEngine(AgentEngine):
         self._run_started_at = _now()
         self._deadline = self._run_started_at + self._max_run_seconds
         self._pending_limit = None
+        self._manifest_block = self._build_manifest_block()
+        self._manifest_injected = False
         await self._spawn()
         try:
             await self._handshake()
@@ -617,9 +634,15 @@ class CodexEngine(AgentEngine):
             self.thread_id = str(thread_id)
         if not self.thread_id:
             raise EngineUnavailable("codex_thread_failed", "没有可用的 Codex thread")
+        body = str(text or "")
+        injected = False
+        if not self._manifest_injected and self._manifest_block:
+            # 只拼这次运行的第一条 user input：后面插话 / 续跑不再重复，也不改 NOVAI 线程里存的用户原话。
+            body = self._manifest_block + "\n\n" + body
+            injected = True
         params = {
             "threadId": self.thread_id,
-            "input": [{"type": "text", "text": str(text or "")}],
+            "input": [{"type": "text", "text": body}],
             "cwd": self.spec.cwd,
             "model": self.spec.model,
             "approvalPolicy": self.spec.approval_policy,
@@ -628,6 +651,8 @@ class CodexEngine(AgentEngine):
         if self.spec.effort:
             params["effort"] = self.spec.effort
         result = await self._request("turn/start", params, timeout=REQUEST_TIMEOUT)
+        if injected:
+            self._manifest_injected = True
         turn = result.get("turn") if isinstance(result, dict) else {}
         self.turn_id = str((turn or {}).get("id") or "")
         self.turn_active = True
@@ -788,6 +813,8 @@ class CodexEngine(AgentEngine):
                         self._log("[engine] 崩溃重启后 thread/resume 失败：%r" % (exc,))
                 if not resumed:
                     await self._thread_start()
+                    # 换了新 thread，模型上下文是空的：下一轮要重新带上授权文件夹清单。
+                    self._manifest_injected = False
                 self._startup_complete = True
                 self._push([EngineEvent(WORKER, {
                     "id": "codex-engine", "title": "Codex 引擎", "status": "running",

@@ -310,6 +310,60 @@ class ScenarioTests(EngineHarness):
         self.assertIn("thread/resume", requests)
         self.assertIn("thread/start", requests)
 
+    def test_first_turn_carries_folder_manifest_and_second_does_not(self):
+        async def scenario():
+            with open(os.path.join(self.root, "SKU-001.jpg"), "w", encoding="utf-8") as handle:
+                handle.write("x")
+            engine = self.make_engine("basic")
+            await engine.start_thread(self.spec())
+            await engine.send("逐张抠图换白底，按货号命名导出")
+            await collect_until_done(engine)
+            await engine.send("再导出一份")
+            await collect_until_done(engine)
+            await engine.close()
+
+        self.run_async(scenario())
+        turns = [row for row in self.read_log()
+                 if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertEqual(len(turns), 2)
+        first = turns[0]["params"]["input"][0]["text"]
+        second = turns[1]["params"]["input"][0]["text"]
+        self.assertIn("授权文件夹清单", first)
+        self.assertIn("SKU-001.jpg [image]", first)
+        # 清单在前、用户原话一字不改地在最后
+        self.assertTrue(first.endswith("逐张抠图换白底，按货号命名导出"))
+        self.assertEqual(second, "再导出一份")
+        self.assertNotIn("授权文件夹清单", second)
+
+    def test_resumed_thread_gets_a_fresh_manifest(self):
+        async def scenario():
+            with open(os.path.join(self.root, "SKU-A.jpg"), "w", encoding="utf-8") as handle:
+                handle.write("x")
+            first = self.make_engine("basic")
+            thread = await first.start_thread(self.spec())
+            await first.send("hi")
+            await collect_until_done(first, limit=20)
+            await first.close()
+            with open(os.path.join(self.root, "SKU-B.jpg"), "w", encoding="utf-8") as handle:
+                handle.write("x")
+            self.log = os.path.join(self.root, "resume.log")
+            second = self.make_engine("basic", spec=self.spec(resume=thread))
+            await second.start_thread(self.spec(resume=thread))
+            await second.send("继续")
+            await collect_until_done(second, limit=20)
+            await second.close()
+
+        self.run_async(scenario())
+        rows = self.read_log()
+        methods = [row.get("method") for row in rows if row.get("event") == "request"]
+        self.assertIn("thread/resume", methods)
+        turns = [row for row in rows
+                 if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertEqual(len(turns), 1)
+        text = turns[0]["params"]["input"][0]["text"]
+        self.assertIn("授权文件夹清单", text)
+        self.assertIn("SKU-B.jpg [image]", text)
+
     def test_two_runs_do_not_share_run_id(self):
         async def scenario():
             log_a = os.path.join(self.root, "a.log")
