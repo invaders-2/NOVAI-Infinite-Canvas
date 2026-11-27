@@ -31,6 +31,11 @@ _pending_approvals = {}
 _approval_lock = threading.Lock()
 _threads = {}
 _turn_counter = {"n": 0}
+_turn_stop = {}
+
+
+def stop_event(turn_id):
+    return _turn_stop.setdefault(str(turn_id), threading.Event())
 
 
 def log(entry):
@@ -128,6 +133,7 @@ def ask_approval(approval_id, params):
 
 
 def turn_worker(thread_id, turn_id, text):
+    stopper = stop_event(turn_id)
     try:
         turn_no = int(str(turn_id).rsplit("-", 1)[-1])
     except ValueError:
@@ -181,6 +187,25 @@ def turn_worker(thread_id, turn_id, text):
         notify("turn/completed", {"threadId": thread_id,
                                   "turn": {"id": turn_id, "status": "completed", "items": []}})
         return
+    if SCENARIO == "many_steps" and first_turn:
+        for index in range(5):
+            if stopper.is_set():
+                return
+            notify("item/started", {"threadId": thread_id, "turnId": turn_id,
+                                    "startedAtMs": int(time.time() * 1000),
+                                    "item": {"id": "item-step-%d" % index, "type": "commandExecution",
+                                             "command": "echo %d" % index, "cwd": os.getcwd(),
+                                             "commandActions": [], "status": "inProgress"}})
+            time.sleep(DELAY)
+            if stopper.is_set():
+                return
+            notify("item/completed", {"threadId": thread_id, "turnId": turn_id,
+                                      "completedAtMs": int(time.time() * 1000),
+                                      "item": {"id": "item-step-%d" % index, "type": "commandExecution",
+                                               "command": "echo %d" % index, "cwd": os.getcwd(),
+                                               "commandActions": [], "status": "completed",
+                                               "exitCode": 0, "aggregatedOutput": str(index)}})
+            time.sleep(DELAY)
     followup_budget = SCENARIO == "budget" and not first_turn
     if SCENARIO in ("steps", "approval", "budget"):
         if followup_budget:
@@ -263,6 +288,8 @@ def turn_worker(thread_id, turn_id, text):
                               "item": {"id": "item-msg-1", "type": "agentMessage",
                                        "text": "好的，我处理完了。"}})
     time.sleep(DELAY)
+    if stopper.is_set():
+        return
     notify("turn/completed", {"threadId": thread_id,
                               "turn": {"id": turn_id, "status": "completed", "items": [],
                                        "completedAt": int(time.time())}})
@@ -309,6 +336,7 @@ def handle(message):
     if method == "turn/interrupt":
         thread_id = str(params.get("threadId") or "")
         turn_id = str(params.get("turnId") or "")
+        stop_event(turn_id).set()
         respond(message.get("id"), {})
         notify("turn/completed", {"threadId": thread_id,
                                   "turn": {"id": turn_id, "status": "interrupted", "items": []}})

@@ -63609,6 +63609,8 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     # 每个 run 一条可寻址的总线：事件带 id 序号、留缓冲；客户端断流后可以用 run_id + after 续传
     run_id = f"run_{uuid.uuid4().hex[:16]}"
     req["run_id"] = run_id
+    # 「点发送到第一个事件」耗时从路由入口开始算（引擎在后台启动进程/握手也要计入）
+    req["request_started_at"] = time.time()
     bus = _agent_run_bus_new(run_id, canvas_id)
     bus["goal"] = instruction
     bus["model_config_id"] = f"{chat.get('provider')}::{chat.get('model')}" if chat.get("model") else None

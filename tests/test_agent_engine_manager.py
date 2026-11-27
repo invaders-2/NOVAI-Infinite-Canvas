@@ -176,6 +176,15 @@ class CodexDriveTests(ManagerCase):
         names = self.names()
         self.assertIn("run_start", names)
         self.assertIn("done", names)
+        self.assertIn("budget_usage", names)
+        start = [data for event, data in self.events if event == "run_start"][-1]
+        self.assertIn("first_event_ms", start)
+        self.assertIn("request_started_at", start)
+        self.assertIn("limits", start)
+        self.assertEqual(start["limits"]["max_tool_calls"], 60)
+        usage = [data for event, data in self.events if event == "budget_usage"][-1]
+        self.assertIn("used", usage)
+        self.assertIn("limit", usage)
         done = [data for event, data in self.events if event == "done"][-1]
         self.assertEqual(done["status"], "ok")
         self.assertEqual(len([1 for event, _data in self.events if event == "done"]), 1,
@@ -455,6 +464,111 @@ class ContinuationTests(ManagerCase):
         self.assertEqual(len(self._done_events()), 1)
         self.assertTrue(bus.get("done"))
         self.assertNotIn("run_timeout", manager.ACTIVE)
+
+
+class BoundaryTests(ManagerCase):
+    """单次运行边界：到 60 次工具 / 30 分钟先 interrupt 再问用户，不硬杀。"""
+
+    def _done_events(self):
+        return [data for event, data in self.events if event == "done"]
+
+    def _wait_limit(self, run_id, timeout=15):
+        async def wait():
+            for _ in range(int(timeout / 0.05)):
+                await asyncio.sleep(0.05)
+                ids = [data.get("id") for event, data in self.events
+                       if event == "approval_request" and data.get("kind") == "limit"]
+                if ids:
+                    return ids[0]
+            return ""
+        return wait()
+
+    def test_tool_call_limit_asks_and_allow_continues(self):
+        wrapper = make_wrapper(self.root, "many_steps", "many_steps",
+                               os.path.join(self.root, "many_steps.log"))
+        req = self.req(run_id="run_limit", canvas="canvas_limit", thread="th_limit")
+        bus = {"run_id": "run_limit", "done": False}
+        self.buses.append(bus)
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper,
+                                              "NOVAI_AGENT_MAX_TOOL_CALLS": "3",
+                                              "NOVAI_AGENT_APPROVAL_SECONDS": "5"}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                limit_id = ""
+                for _ in range(200):
+                    await asyncio.sleep(0.05)
+                    ids = [data.get("id") for event, data in self.events
+                           if event == "approval_request" and data.get("kind") == "limit"]
+                    if ids:
+                        limit_id = ids[0]
+                        break
+                self.assertTrue(limit_id, "达到 3 次工具调用后应询问用户")
+                self.assertFalse(self._done_events(), "询问期间不能提前结束运行")
+                starts = [1 for event, _ in self.events if event == "step_start"]
+                self.assertLessEqual(len(starts), 4, "到边界后不能继续刷工具")
+                result = await manager.approval("run_limit", limit_id, True)
+                self.assertTrue(result["ok"])
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        self.assertEqual(len([1 for event, _ in self.events if event == "done"]), 1)
+        self.assertNotIn("run_limit", manager.ACTIVE)
+        self.assertIn("已同意继续", " ".join(str(data.get("text") or "")
+                                          for event, data in self.events if event == "thought"))
+
+    def test_time_limit_asks_and_deny_stops(self):
+        wrapper = make_wrapper(self.root, "time_limit", "hang",
+                               os.path.join(self.root, "time_limit.log"))
+        req = self.req(run_id="run_time_limit", canvas="canvas_tl", thread="th_tl")
+        bus = {"run_id": "run_time_limit", "done": False}
+        self.buses.append(bus)
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper,
+                                              "NOVAI_AGENT_MAX_RUN_SECONDS": "0.4",
+                                              "NOVAI_AGENT_APPROVAL_SECONDS": "5"}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                limit_id = ""
+                for _ in range(200):
+                    await asyncio.sleep(0.05)
+                    ids = [data.get("id") for event, data in self.events
+                           if event == "approval_request" and data.get("kind") == "limit"]
+                    if ids:
+                        limit_id = ids[0]
+                        break
+                self.assertTrue(limit_id, "超过 0.4 秒应询问用户")
+                result = await manager.approval("run_time_limit", limit_id, False)
+                self.assertTrue(result["ok"])
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        done = self._done_events()
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0]["status"], "stopped")
+        self.assertNotIn("run_time_limit", manager.ACTIVE)
+
+    def test_limit_approval_timeout_stops_gracefully(self):
+        wrapper = make_wrapper(self.root, "limit_timeout", "hang",
+                               os.path.join(self.root, "limit_timeout.log"))
+        req = self.req(run_id="run_limit_timeout", canvas="canvas_lt", thread="th_lt")
+        bus = {"run_id": "run_limit_timeout", "done": False}
+        self.buses.append(bus)
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper,
+                                              "NOVAI_AGENT_MAX_RUN_SECONDS": "0.3",
+                                              "NOVAI_AGENT_APPROVAL_SECONDS": "0.3"}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        done = self._done_events()
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0]["status"], "stopped")
 
 
 class BudgetGrantTests(unittest.TestCase):

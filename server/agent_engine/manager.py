@@ -310,6 +310,45 @@ def _engine_fallback(bus: Any, reason: str, detail: str) -> None:
                                     "reason": reason, "detail": detail or ""})
 
 
+def _limits_payload(engine: Any, spec: Optional[ThreadSpec]) -> Dict[str, Any]:
+    if spec is None or engine is None:
+        return {}
+    try:
+        return {"tool_calls_limit": int(getattr(engine, "_calls_cap", 0) or 0),
+                "max_tool_calls": int(getattr(engine, "_max_tool_calls", 0) or 0),
+                "max_run_seconds": int(getattr(engine, "_max_run_seconds", 0) or 0)}
+    except Exception:
+        return {}
+
+
+def _budget_usage(run_id: str, engine: Any = None) -> Dict[str, Any]:
+    from server.agent_engine import budget as budget_mod
+    limit = budget_mod.limit_for(run_id)
+    used = budget_mod.LEDGER.spent(run_id)
+    data = {"run_id": run_id, "used": used, "limit": limit,
+            "remaining": max(0, limit - used), "unit": "credits"}
+    if engine is not None:
+        data["tool_calls"] = int(getattr(engine, "tool_calls", 0) or 0)
+        try:
+            data["elapsed_ms"] = int(max(0.0, engine.elapsed_seconds()) * 1000)
+        except Exception:
+            data["elapsed_ms"] = 0
+    return data
+
+
+def _timing_payload(req: Dict[str, Any], started_at: float) -> Dict[str, Any]:
+    try:
+        began = float(req.get("request_started_at") or 0)
+    except (TypeError, ValueError):
+        began = 0.0
+    now = time.time()
+    if began <= 0:
+        return {}
+    return {"request_started_at": int(began * 1000),
+            "first_event_ms": int(max(0.0, (now - began) * 1000)),
+            "total_ms": int(max(0.0, (now - began) * 1000))}
+
+
 def _run_start_payload(req: Dict[str, Any], spec: Optional[ThreadSpec]) -> Dict[str, Any]:
     chat = req.get("chat") if isinstance(req.get("chat"), dict) else {}
     return {"run_id": str(req.get("run_id") or ""), "canvas_id": str(req.get("canvas_id") or ""),
@@ -419,7 +458,19 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
                 "thread_id": spec.thread_id, "codex_thread_id": thread_id,
                 "model": spec.model, "cwd": folder, "status": "running",
                 "started_at": time.time()})
-        _publish(bus, "run_start", _run_start_payload(req, spec))
+        began = float(req.get("request_started_at") or time.time())
+        first_event_ms = int(max(0.0, (time.time() - began) * 1000))
+        start_payload = _run_start_payload(req, spec)
+        start_payload.update({"request_started_at": int(began * 1000),
+                              "first_event_ms": first_event_ms,
+                              "limits": _limits_payload(engine, spec),
+                              "budget_usage": _budget_usage(run_id, engine)})
+        runner["request_started_at"] = began
+        runner["first_event_ms"] = first_event_ms
+        bus["engine"]["limits"] = start_payload["limits"]
+        _publish(bus, "run_start", start_payload)
+        _publish(bus, "budget_usage", dict(_budget_usage(run_id, engine), stage="start",
+                                           limits=start_payload["limits"]))
         _ensure_sweeper()
         try:
             await engine.send(spec.instruction)
@@ -448,12 +499,20 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
             if runner.pop("continuation_pending", False):
                 engine.consume_pending_continuation()
                 continue
-            if engine.has_pending_budget():
+            if engine.has_pending_budget() or engine.has_pending_limit():
                 continue
             if engine.consume_pending_continuation():
                 continue
             finished = True
             runner["done_count"] = int(runner.get("done_count") or 0) + 1
+            began = float((runner or {}).get("request_started_at") or time.time())
+            payload["first_event_ms"] = int((runner or {}).get("first_event_ms") or 0)
+            payload["request_started_at"] = int(began * 1000)
+            payload["total_ms"] = int(max(0.0, (time.time() - began) * 1000))
+            payload["limits"] = _limits_payload(engine, spec)
+            payload["budget_usage"] = _budget_usage(run_id, engine)
+            _publish(bus, "budget_usage", dict(_budget_usage(run_id, engine), stage="done",
+                                               limits=payload["limits"]))
             _publish(bus, DONE, payload)
             break
         if not finished and not (runner or {}).get("reclaimed"):

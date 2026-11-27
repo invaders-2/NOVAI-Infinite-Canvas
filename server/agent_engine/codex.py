@@ -41,6 +41,14 @@ TURN_INTERRUPT_TIMEOUT = 15.0
 APPROVAL_TIMEOUT_SECONDS = 600.0
 MAX_RESTARTS = 3
 RESTART_DELAY = 0.5
+# 单次运行边界：工具调用次数 / 运行时长。到边界不硬杀，先 interrupt 再问用户。
+ENV_MAX_TOOL_CALLS = "NOVAI_AGENT_MAX_TOOL_CALLS"
+ENV_MAX_RUN_SECONDS = "NOVAI_AGENT_MAX_RUN_SECONDS"
+DEFAULT_MAX_TOOL_CALLS = 60
+DEFAULT_MAX_RUN_SECONDS = 1800.0
+LIMIT_APPROVAL_KIND = "limit"
+_TOOL_ITEM_TYPES = ("commandExecution", "mcpToolCall", "fileChange", "dynamicToolCall",
+                    "webSearch", "imageView", "imageGeneration")
 
 
 class CodexRpcError(RuntimeError):
@@ -52,6 +60,22 @@ class CodexRpcError(RuntimeError):
 
 def _now() -> float:
     return time.monotonic()
+
+
+def _env_int(name: str, fallback: int) -> int:
+    try:
+        value = int(str(os.environ.get(name) or "").strip())
+    except (TypeError, ValueError):
+        return fallback
+    return value if value > 0 else fallback
+
+
+def _env_float(name: str, fallback: float) -> float:
+    try:
+        value = float(str(os.environ.get(name) or "").strip())
+    except (TypeError, ValueError):
+        return fallback
+    return value if value > 0 else fallback
 
 
 def sandbox_policy(spec: ThreadSpec) -> Dict[str, Any]:
@@ -110,6 +134,15 @@ class CodexEngine(AgentEngine):
         # 被中断的旧 turn 还会来一条 turn/completed；这一次 done 不是整次运行的结束。
         # 由 manager 消费（manager 自己发起的 interrupt 有 runner 标志，超时/拒绝走这里）。
         self._pending_continuation_dones = 0
+        self.tool_calls = 0
+        self._max_tool_calls = _env_int(ENV_MAX_TOOL_CALLS, DEFAULT_MAX_TOOL_CALLS)
+        self._max_run_seconds = _env_float(ENV_MAX_RUN_SECONDS, DEFAULT_MAX_RUN_SECONDS)
+        self._calls_cap = self._max_tool_calls
+        self._run_started_at = _now()
+        self._deadline = self._run_started_at + self._max_run_seconds
+        self._pending_limit = None  # type: Optional[Dict[str, Any]]
+        self._limit_seq = 0
+        self._limit_watch_task = None
         self._approval_tasks = {}  # type: Dict[str, asyncio.Task]
         self._state = engine_events.TranslationState(run_id=spec.run_id)
         self.thread_id = str(spec.resume_thread_id or "")
@@ -195,6 +228,68 @@ class CodexEngine(AgentEngine):
     def _push(self, items: List[EngineEvent]) -> None:
         for item in items or []:
             self._queue.put_nowait(item)
+
+    # ── 单次运行边界（工具次数 / 时长）────────────────────────────────────
+    def has_pending_limit(self) -> bool:
+        return bool(self._pending_limit)
+
+    def pending_limit_ids(self) -> List[str]:
+        if not self._pending_limit:
+            return []
+        return [str(self._pending_limit.get("id") or "")]
+
+    def elapsed_seconds(self) -> float:
+        return max(0.0, _now() - self._run_started_at)
+
+    def _limit_summary(self, reason: str) -> str:
+        return ("本次运行达到边界：已调用 %d 次工具（上限 %d），已运行 %d 秒（上限 %d 秒）。"
+                "是否继续？继续会再放宽一轮。" %
+                (self.tool_calls, self._calls_cap, int(self.elapsed_seconds()), int(self._max_run_seconds)))
+
+    def _begin_limit(self, reason: str) -> Optional[str]:
+        if self._pending_limit is not None or self._closing:
+            return None
+        self._limit_seq += 1
+        limit_id = "limit:%s:%d" % (self.spec.run_id, self._limit_seq)
+        summary = self._limit_summary(reason)
+        self._pending_limit = {"id": limit_id, "kind": LIMIT_APPROVAL_KIND, "summary": summary}
+        self._push([EngineEvent(APPROVAL_REQUEST, dict(self._pending_limit))])
+        self._schedule_approval_timeout(limit_id)
+        if self.turn_active:
+            # 被 interrupt 的旧 turn 会来一条 done；随后按用户选择续跑/停止
+            self._pending_continuation_dones += 1
+        return limit_id
+
+    async def _trigger_limit(self, reason: str) -> None:
+        limit_id = self._begin_limit(reason)
+        if not limit_id:
+            return
+        if self.turn_active and self.turn_id:
+            try:
+                await self._request("turn/interrupt",
+                                    {"threadId": self.thread_id, "turnId": self.turn_id},
+                                    timeout=15.0)
+            except Exception as exc:
+                self._log("[engine] 达到边界后 interrupt 失败：%r" % (exc,))
+
+    def _check_limits(self) -> None:
+        if self._closing or self._pending_limit is not None:
+            return
+        if not self.turn_active:
+            return
+        if self.tool_calls >= self._calls_cap or _now() > self._deadline:
+            asyncio.ensure_future(self._trigger_limit("tool_calls" if self.tool_calls >= self._calls_cap
+                                                      else "time"))
+
+    async def _limit_watch_loop(self) -> None:
+        while not self._closing and not self._closed:
+            try:
+                await asyncio.sleep(0.5)
+                self._check_limits()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                self._log("[engine] 边界检查异常：%r" % (exc,))
 
     def _push_done(self, status: str, message: str) -> None:
         self._push([EngineEvent(DONE, {
@@ -355,6 +450,12 @@ class CodexEngine(AgentEngine):
             return
         if not method:
             return
+        if method == "item/started":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            item = params.get("item") if isinstance(params.get("item"), dict) else {}
+            if str(item.get("type") or "") in _TOOL_ITEM_TYPES:
+                self.tool_calls += 1
+                self._check_limits()
         translated = engine_events.translate_notification(msg, self._state)
         if translated:
             for item in translated:
@@ -407,7 +508,9 @@ class CodexEngine(AgentEngine):
         async def _timeout() -> None:
             try:
                 await asyncio.sleep(self._approval_timeout)
-                if (key in self._server_requests or key in self._pending_budget) and not self._closing:
+                if (key in self._server_requests or key in self._pending_budget
+                        or (self._pending_limit and str(self._pending_limit.get("id")) == key)) \
+                        and not self._closing:
                     self._push([EngineEvent(THOUGHT, {
                         "text": "确认等了太久没有回应，已自动拒绝。", "kind": "warning"})])
                     await self.respond_approval(key, False)
@@ -463,6 +566,11 @@ class CodexEngine(AgentEngine):
         self.spec = spec or self.spec
         self._state = engine_events.TranslationState(run_id=self.spec.run_id)
         self.codex_home = engine_config.codex_home(self.spec.data_root)
+        self.tool_calls = 0
+        self._calls_cap = self._max_tool_calls
+        self._run_started_at = _now()
+        self._deadline = self._run_started_at + self._max_run_seconds
+        self._pending_limit = None
         await self._spawn()
         try:
             await self._handshake()
@@ -483,6 +591,8 @@ class CodexEngine(AgentEngine):
             if not thread_id:
                 thread_id = await self._thread_start()
             self._startup_complete = True
+            if self._limit_watch_task is None or self._limit_watch_task.done():
+                self._limit_watch_task = asyncio.ensure_future(self._limit_watch_loop())
             return thread_id
         except EngineUnavailable:
             await self._shutdown_process()
@@ -578,6 +688,28 @@ class CodexEngine(AgentEngine):
             result = engine_events.approval_result(pending["method"], bool(allow), pending.get("params"))
             await self._write({"id": pending.get("id", _raw_id(key)), "result": result})
             return True
+        limit = self._pending_limit
+        if limit is not None and str(limit.get("id") or "") == key:
+            self._pending_limit = None
+            # 被中断 turn 的 done 在「等待额度/边界确认」期间已经被 manager 按
+            # has_pending_* 吞掉了；这里的 continuation 计数不能再吞后续 done。
+            self._pending_continuation_dones = 0
+            if allow:
+                self._calls_cap = self.tool_calls + DEFAULT_MAX_TOOL_CALLS
+                self._deadline = _now() + DEFAULT_MAX_RUN_SECONDS
+                self._push([EngineEvent(THOUGHT, {
+                    "text": "已同意继续：工具调用上限放宽到 %d 次，运行时长再放宽 %d 分钟。"
+                            % (self._calls_cap, int(DEFAULT_MAX_RUN_SECONDS // 60)),
+                    "kind": "thought"})])
+                if not self.turn_active and not self._closing:
+                    await self.send("用户同意继续。请继续完成当前任务。")
+            else:
+                self._push([EngineEvent(DONE, {
+                    "run_id": self.spec.run_id, "status": "stopped",
+                    "steps_executed": self._state.steps_executed, "rounds": 1,
+                    "message": "已达到本次运行边界，用户选择停止。",
+                    "failures": [], "changes": {}})])
+            return True
         budget = self._pending_budget.pop(key, None)
         if budget is not None:
             if allow:
@@ -617,6 +749,8 @@ class CodexEngine(AgentEngine):
             if not task.done():
                 task.cancel()
         self._approval_tasks.clear()
+        if self._limit_watch_task is not None and not self._limit_watch_task.done():
+            self._limit_watch_task.cancel()
         for future in list(self._pending.values()):
             if not future.done():
                 future.set_exception(EngineUnavailable("codex_closed", "Codex 会话已关闭"))
@@ -687,6 +821,11 @@ class CodexEngine(AgentEngine):
             "sandbox": self.spec.sandbox,
             "model": self.spec.model,
             "cwd": self.spec.cwd,
+            "tool_calls": self.tool_calls,
+            "tool_calls_limit": self._calls_cap,
+            "elapsed_seconds": round(self.elapsed_seconds(), 1),
+            "max_run_seconds": self._max_run_seconds,
+            "pending_limit": str((self._pending_limit or {}).get("id") or ""),
             "idle_seconds": round(_now() - self.last_activity, 1),
         }
 
