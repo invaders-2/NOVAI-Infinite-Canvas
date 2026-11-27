@@ -54069,6 +54069,13 @@ async def agent_tools_execute(tool_name: str, request: Request, payload: dict = 
     _engine_manager = globals().get("_agent_engine_manager")
     if _engine_manager is not None and request is not None and _engine_manager.codex_active():
         _super_token.check_local(request, request.headers.get("authorization"))
+        # 有 Codex 运行在跑时，旧工具接口的收费工具一律拒绝：即使带正确本机令牌，
+        # 也不能绕过 beat-tools 的 BEAT 格式 / 运行登记 / 额度闸门。
+        _args = (payload or {}).get("args") or {}
+        if isinstance(_args, dict) and _agent_budget.needs_run_id(tool_name, _args):
+            raise HTTPException(status_code=403, detail={
+                "ok": False, "tool": tool_name, "code": "codex_tool_blocked",
+                "message": "Codex 运行期间不能从旧工具接口调用收费工具，请走 beat-tools 通道"})
     payload = payload or {}
     args = payload.get("args") or {}
     result = await agent_execute_step(tool_name, args)

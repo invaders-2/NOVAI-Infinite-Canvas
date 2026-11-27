@@ -120,6 +120,26 @@ class LegacyEndpointLockTests(unittest.TestCase):
             manager.ACTIVE.pop("run_lock", None)
             asyncio.run(engine.close())
 
+    def test_legacy_paid_tool_is_blocked_during_codex_run(self):
+        engine = CodexEngine(ThreadSpec(run_id="run_lock"))
+        manager.ACTIVE["run_lock"] = {"run_id": "run_lock", "engine": engine, "bus": None}
+        token = local_token.get_local_token()
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(main.agent_tools_execute(
+                    "generate_image", make_request(authorization="Bearer %s" % token),
+                    {"args": {"count": 1}}))
+            self.assertEqual(ctx.exception.status_code, 403)
+            self.assertEqual(ctx.exception.detail["code"], "codex_tool_blocked")
+            # 免费工具仍可用（同样的令牌）
+            result = asyncio.run(main.agent_tools_execute(
+                "get_canvas", make_request(authorization="Bearer %s" % token),
+                {"args": {"canvas_id": self.canvas}}))
+            self.assertTrue(result["ok"])
+        finally:
+            manager.ACTIVE.pop("run_lock", None)
+            asyncio.run(engine.close())
+
     def test_beat_tools_still_accept_token_during_codex_run(self):
         from server.routes.agent_beat_tools import agent_beat_tools_execute
         engine = CodexEngine(ThreadSpec(run_id="run_lock"))

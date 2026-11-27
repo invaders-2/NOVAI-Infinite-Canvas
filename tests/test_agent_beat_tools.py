@@ -11,6 +11,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -30,10 +31,12 @@ from server.super_assistant import token as local_token  # noqa: E402
 BEAT_KINDS = set(main._AGENT_BEAT_KINDS)
 
 
-def make_request(host="127.0.0.1", authorization=""):
+def make_request(host="127.0.0.1", authorization="", run_id=""):
     headers = []
     if authorization:
         headers.append((b"authorization", authorization.encode("utf-8")))
+    if run_id:
+        headers.append((b"x-novai-run-id", run_id.encode("utf-8")))
     scope = {"type": "http", "method": "POST", "path": "/api/agent/beat-tools/x",
              "headers": headers, "client": (host, 51234), "query_string": b"",
              "server": ("127.0.0.1", 3948), "scheme": "http"}
@@ -125,6 +128,51 @@ class ExecuteTests(unittest.TestCase):
         self.assertIn(ctx.exception.status_code, (400, 404))
         self.assertEqual(ctx.exception.detail["tool"], "get_canvas")
         self.assertTrue(ctx.exception.detail["code"])
+
+
+class RunRegistrationTests(unittest.TestCase):
+    """收费工具要求 run_id 已在 run_context 登记（令牌正确也不够）。"""
+
+    def setUp(self):
+        from server.super_assistant import run_context
+        from server.routes.deps import deps
+        self.run_context = run_context
+        self.deps = deps
+        self.root = tempfile.mkdtemp(prefix="beat-reg-")
+
+    def tearDown(self):
+        self.run_context.unregister_run("run_security")
+
+    def _request(self, run_id):
+        return make_request(authorization="Bearer %s" % local_token.get_local_token(),
+                            run_id=run_id)
+
+    def test_paid_tool_with_unregistered_run_is_403(self):
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(agent_beat_tools_execute(
+                "generate_image", self._request("run_fake"), {"args": {"count": 1}}))
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(ctx.exception.detail["code"], "run_not_active")
+
+    def test_registered_run_can_call_paid_tool(self):
+        async def fake_step(tool_name, args):
+            return {"ok": True, "result": {"node_id": "n_fake"}, "message": "ok"}
+
+        with mock.patch.object(self.deps, "_bound", dict(self.deps._bound, AGENT_EXECUTE_STEP=fake_step)):
+            self.run_context.register_run("run_security", [self.root])
+            request = make_request(authorization="Bearer %s" % local_token.get_local_token(),
+                                   run_id="run_security")
+            result = asyncio.run(agent_beat_tools_execute(
+                "generate_image", request, {"args": {"count": 1}}))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["run_id"], "run_security")
+
+    def test_free_tool_does_not_require_registration(self):
+        cid = new_canvas([])
+        result = asyncio.run(agent_beat_tools_execute(
+            "get_canvas", self._request("run_fake"), {"args": {"canvas_id": cid}}))
+        self.assertTrue(result["ok"])
 
 
 class TokenLeakTests(unittest.TestCase):

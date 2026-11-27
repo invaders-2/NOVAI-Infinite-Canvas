@@ -35,6 +35,8 @@ Codex 仍可能读到 `<NOVAI_DATA_DIR>/API/.env`。
 「磁盘上有令牌副本」，0600 权限 + 数据目录本身即可读权限是边界。MCP 的 env 文件同样 0600
 且会在 `close()` 时删除。
 
+**交付三-2 评审确认：保留 0600 方案，不再改回内存/环境变量方案。**
+
 ## 3. 一个运行一个 app-server 进程
 
 MCP 的 `NOVAI_AGENT_RUN_ID` 等是进程级 env，只有「一个运行一个 app-server 进程」才能保证
