@@ -128,11 +128,16 @@ def ask_approval(approval_id, params):
 
 
 def turn_worker(thread_id, turn_id, text):
+    try:
+        turn_no = int(str(turn_id).rsplit("-", 1)[-1])
+    except ValueError:
+        turn_no = 1
+    first_turn = turn_no <= 1
     time.sleep(DELAY)
     notify("turn/started", {"threadId": thread_id,
                             "turn": {"id": turn_id, "status": "inProgress", "items": [],
                                      "startedAt": int(time.time())}})
-    if SCENARIO == "hang":
+    if SCENARIO == "hang" and first_turn:
         return
     if SCENARIO == "crash":
         emit({"event": "crash", "turn": turn_id})
@@ -176,7 +181,22 @@ def turn_worker(thread_id, turn_id, text):
         notify("turn/completed", {"threadId": thread_id,
                                   "turn": {"id": turn_id, "status": "completed", "items": []}})
         return
+    followup_budget = SCENARIO == "budget" and not first_turn
     if SCENARIO in ("steps", "approval", "budget"):
+        if followup_budget:
+            notify("item/started", {"threadId": thread_id, "turnId": turn_id,
+                                    "startedAtMs": int(time.time() * 1000),
+                                    "item": {"id": "item-msg-f", "type": "agentMessage", "text": ""}})
+            notify("item/agentMessage/delta", {"threadId": thread_id, "turnId": turn_id,
+                                               "itemId": "item-msg-f", "delta": "继续处理。"})
+            notify("item/completed", {"threadId": thread_id, "turnId": turn_id,
+                                      "completedAtMs": int(time.time() * 1000),
+                                      "item": {"id": "item-msg-f", "type": "agentMessage",
+                                               "text": "继续处理。"}})
+            time.sleep(DELAY)
+            notify("turn/completed", {"threadId": thread_id,
+                                      "turn": {"id": turn_id, "status": "completed", "items": []}})
+            return
         notify("item/started", {"threadId": thread_id, "turnId": turn_id, "startedAtMs": int(time.time() * 1000),
                                 "item": {"id": "item-cmd-1", "type": "commandExecution",
                                          "command": "ls -la", "cwd": os.getcwd(),
@@ -218,7 +238,7 @@ def turn_worker(thread_id, turn_id, text):
                                            "status": "completed" if accepted else "declined",
                                            "exitCode": 0 if accepted else None,
                                            "aggregatedOutput": "" if accepted else None}})
-    if SCENARIO == "budget":
+    if SCENARIO == "budget" and first_turn:
         notify("item/started", {"threadId": thread_id, "turnId": turn_id, "startedAtMs": int(time.time() * 1000),
                                 "item": {"id": "item-mcp-2", "type": "mcpToolCall", "server": "novai",
                                          "tool": "generate_image", "status": "inProgress",

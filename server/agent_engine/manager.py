@@ -195,8 +195,11 @@ def resolve_folder(req: Dict[str, Any]) -> str:
         if not os.path.isdir(path):
             raise ValueError("授权文件夹不存在：%s" % path)
         return path
-    root = str(_dep("data_root") or "").strip() or os.path.expanduser("~")
-    path = os.path.join(root, "agent_workspace")
+    # 默认工作目录不能放在数据目录下：旁边就是 API/.env（Codex 读权限不受 sandbox 限制）。
+    # 放系统临时目录，并按 run_id 分目录，运行之间互不串文件。
+    run_key = re.sub(r"[^A-Za-z0-9._-]", "-", str((req or {}).get("run_id") or ""))[:80] or "run"
+    base = os.path.join(tempfile.gettempdir(), "novai-agent-workspace")
+    path = os.path.join(base, run_key)
     os.makedirs(path, exist_ok=True)
     return os.path.realpath(path)
 
@@ -392,7 +395,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
         registered = True
         runner = {"run_id": run_id, "canvas_id": spec.canvas_id, "engine": engine,
                   "bus": bus, "started_at": time.time(), "thread_id": thread_id,
-                  "interrupt_task": None, "reclaimed": False, "secrets": secrets}
+                  "interrupt_task": None, "reclaimed": False, "secrets": secrets,
+                  # 被中断的旧 turn 的 done 要吞一次，等插话/额度续跑的新 turn
+                  "continuation_pending": False, "done_count": 0}
         ACTIVE[run_id] = runner
         bus["engine"] = {"name": ENGINE_CODEX, "thread_id": thread_id, "model": spec.model,
                          "approval_policy": spec.approval_policy, "sandbox": spec.sandbox,
@@ -425,12 +430,23 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
             raise
         async for event in engine.events():
             payload = engine_redact.redact_value(_public_payload(event.data), secrets)
-            if event.name == DONE:
-                finished = True
-                payload.setdefault("run_id", run_id)
-            _publish(bus, event.name, payload)
-            if event.name == DONE:
-                break
+            if event.name != DONE:
+                _publish(bus, event.name, payload)
+                continue
+            payload.setdefault("run_id", run_id)
+            # turn done ≠ run done：被中断的旧 turn、等额度确认、超时自动拒绝后的续跑，
+            # 都不能把整次运行收掉（否则插话的新 turn 丢失、grant 被提前清）。
+            if runner.pop("continuation_pending", False):
+                engine.consume_pending_continuation()
+                continue
+            if engine.has_pending_budget():
+                continue
+            if engine.consume_pending_continuation():
+                continue
+            finished = True
+            runner["done_count"] = int(runner.get("done_count") or 0) + 1
+            _publish(bus, DONE, payload)
+            break
         if not finished and not (runner or {}).get("reclaimed"):
             _publish(bus, ERROR, {"message": "Codex 会话没有给出完成事件就结束了",
                                   "code": "codex_no_done"})
@@ -483,6 +499,10 @@ async def approval(run_id: str, approval_id: str, allow: bool) -> Dict[str, Any]
     engine = runner.get("engine")
     if not _is_codex_engine(engine):
         return {"ok": False, "code": "not_codex"}
+    # 额度确认：拒绝且正在跑 turn 时会 interrupt + 新 turn，旧 turn 的 done 要吞一次；
+    # 同意时 grant 由引擎写进本次运行，运行结束前不清理。
+    if (not allow) and approval_id in engine.pending_budget_ids() and engine.turn_active:
+        runner["continuation_pending"] = True
     handled = await engine.respond_approval(approval_id, allow)
     return {"ok": bool(handled), "code": "" if handled else "approval_not_found"}
 
@@ -494,6 +514,9 @@ async def interrupt(run_id: str, message: str = "") -> Dict[str, Any]:
     engine = runner.get("engine")
     if not _is_codex_engine(engine):
         return {"ok": False, "code": "not_codex"}
+    # 插话 = interrupt(message)：被中断旧 turn 的 done 不能当整次运行结束，先吞一次
+    if message and getattr(engine, "turn_active", False):
+        runner["continuation_pending"] = True
     task = asyncio.ensure_future(engine.interrupt(message=message))
     runner["interrupt_task"] = task
     return {"ok": True, "thread_id": engine.thread_id, "turn_id": engine.turn_id}
@@ -509,6 +532,8 @@ async def sweep_once() -> List[str]:
         if not _is_codex_engine(engine) or runner.get("reclaimed"):
             continue
         if engine.turn_active:
+            continue
+        if engine.has_pending_budget() or engine.has_pending_continuation():
             continue
         if float(engine.status().get("idle_seconds") or 0) < limit:
             continue

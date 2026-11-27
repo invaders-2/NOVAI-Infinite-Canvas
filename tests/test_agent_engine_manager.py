@@ -174,6 +174,8 @@ class CodexDriveTests(ManagerCase):
         self.assertIn("done", names)
         done = [data for event, data in self.events if event == "done"][-1]
         self.assertEqual(done["status"], "ok")
+        self.assertEqual(len([1 for event, _data in self.events if event == "done"]), 1,
+                         "普通运行只能有一个 done")
         self.assertEqual(self.registered[0][0], "run_mgr")
         self.assertEqual(self.registered[0][1], [os.path.realpath(self.root)])
         self.assertIn("run_mgr", self.unregistered)
@@ -260,6 +262,12 @@ class FakeIdleEngine(object):
     def status(self):
         return dict(self._status)
 
+    def has_pending_budget(self):
+        return False
+
+    def has_pending_continuation(self):
+        return False
+
     async def close(self):
         self.closed = True
 
@@ -286,6 +294,151 @@ class SweepTests(ManagerCase):
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_IDLE_SECONDS": "1"}):
             self.assertEqual(asyncio.run(manager.sweep_once()), [])
         self.assertFalse(engine.closed)
+
+
+class ContinuationTests(ManagerCase):
+    """turn done 与 run done 分离：插话 / 额度确认 / 超时都不能提前收掉整次运行。"""
+
+    def _wrapper(self, name, scenario, log_name):
+        log = os.path.join(self.root, log_name + ".log")
+        return make_wrapper(self.root, name, scenario, log), log
+
+    def _done_events(self):
+        return [data for event, data in self.events if event == "done"]
+
+    def _messages(self):
+        return [data.get("text") or "" for event, data in self.events if event == "message"]
+
+    def test_steer_keeps_run_alive_until_second_turn(self):
+        wrapper, log = self._wrapper("steer", "hang", "steer")
+        req = self.req(run_id="run_steer", canvas="canvas_steer", thread="th_steer")
+        bus = {"run_id": "run_steer", "done": False}
+        self.buses.append(bus)
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                runner = None
+                for _ in range(100):
+                    await asyncio.sleep(0.05)
+                    runner = manager.ACTIVE.get("run_steer")
+                    if runner is not None and runner["engine"].turn_active:
+                        break
+                self.assertIsNotNone(runner, "first turn 没有开始")
+                self.assertFalse(self._done_events(), "turn1 还没结束就应该没有 done")
+                result = await manager.interrupt("run_steer", "改成蓝色")
+                self.assertTrue(result["ok"])
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        self.assertEqual(len(self._done_events()), 1, "插话后只能有一个整次运行的 done")
+        self.assertTrue(bus.get("done"))
+        self.assertIn("好的，我处理完了。", " ".join(self._messages()))
+        self.assertNotIn("run_steer", manager.ACTIVE)
+        self.assertIn("run_steer", self.unregistered)
+        turn_starts = [row for row in map(json.loads, open(log))
+                       if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertEqual(len(turn_starts), 2, "插话必须真的开第二轮 turn")
+
+    def test_budget_allow_keeps_run_alive_and_grants_extra(self):
+        wrapper, _log = self._wrapper("budget_allow", "budget", "budget_allow")
+        req = self.req(run_id="run_budget", canvas="canvas_budget", thread="th_budget")
+        bus = {"run_id": "run_budget", "done": False}
+        self.buses.append(bus)
+        calls = []
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper,
+                                              "NOVAI_AGENT_APPROVAL_SECONDS": "5"}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                approval_id = ""
+                for _ in range(100):
+                    await asyncio.sleep(0.05)
+                    ids = [data.get("id") for event, data in self.events
+                           if event == "approval_request" and data.get("kind") == "budget"]
+                    if ids:
+                        approval_id = ids[0]
+                        break
+                self.assertTrue(approval_id, "没有收到额度确认请求")
+                # 等 turn1 的 done：应该被吞掉，运行仍然 ACTIVE
+                await asyncio.sleep(0.5)
+                self.assertFalse(self._done_events(), "等额度确认时不能提前 done")
+                self.assertIn("run_budget", manager.ACTIVE)
+                orig = budget.grant_extra
+
+                def record(run_id, credits):
+                    calls.append((run_id, credits))
+                    return orig(run_id, credits)
+
+                with mock.patch.object(budget, "grant_extra", side_effect=record):
+                    result = await manager.approval("run_budget", approval_id, True)
+                self.assertTrue(result["ok"])
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        self.assertEqual(len(self._done_events()), 1)
+        self.assertTrue(bus.get("done"))
+        self.assertTrue(calls, "同意后必须调用 grant_extra")
+        self.assertEqual(calls[0][0], "run_budget")
+        self.assertGreater(calls[0][1], 0)
+        self.assertIn("继续处理。", " ".join(self._messages()))
+        self.assertNotIn("run_budget", manager.ACTIVE)
+
+    def test_budget_deny_continues_without_paid_tools(self):
+        wrapper, _log = self._wrapper("budget_deny", "budget", "budget_deny")
+        req = self.req(run_id="run_deny", canvas="canvas_deny", thread="th_deny")
+        bus = {"run_id": "run_deny", "done": False}
+        self.buses.append(bus)
+        grants = []
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper,
+                                              "NOVAI_AGENT_APPROVAL_SECONDS": "5"}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                approval_id = ""
+                for _ in range(100):
+                    await asyncio.sleep(0.05)
+                    ids = [data.get("id") for event, data in self.events
+                           if event == "approval_request" and data.get("kind") == "budget"]
+                    if ids:
+                        approval_id = ids[0]
+                        break
+                self.assertTrue(approval_id)
+                await asyncio.sleep(0.5)
+                with mock.patch.object(budget, "grant_extra",
+                                       side_effect=lambda run_id, credits: grants.append(credits)):
+                    result = await manager.approval("run_deny", approval_id, False)
+                self.assertTrue(result["ok"])
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        self.assertEqual(len(self._done_events()), 1)
+        self.assertFalse(grants, "拒绝不能放宽额度")
+        paid = [data for event, data in self.events
+                if event == "step_result" and "generate_image" in str(data.get("tool"))]
+        self.assertEqual(len(paid), 1, "拒绝后不能再次调用花钱工具")
+        self.assertIn("继续处理。", " ".join(self._messages()))
+
+    def test_approval_timeout_auto_denies_and_finishes_once(self):
+        wrapper, _log = self._wrapper("budget_timeout", "budget", "budget_timeout")
+        req = self.req(run_id="run_timeout", canvas="canvas_timeout", thread="th_timeout")
+        bus = {"run_id": "run_timeout", "done": False}
+        self.buses.append(bus)
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper,
+                                              "NOVAI_AGENT_APPROVAL_SECONDS": "0.3"}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        self.assertEqual(len(self._done_events()), 1)
+        self.assertTrue(bus.get("done"))
+        self.assertNotIn("run_timeout", manager.ACTIVE)
 
 
 class BudgetGrantTests(unittest.TestCase):

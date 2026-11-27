@@ -107,6 +107,9 @@ class CodexEngine(AgentEngine):
         self._next_id = 1
         self._server_requests = {}  # type: Dict[str, Dict[str, Any]]
         self._pending_budget = {}  # type: Dict[str, Dict[str, Any]]
+        # 被中断的旧 turn 还会来一条 turn/completed；这一次 done 不是整次运行的结束。
+        # 由 manager 消费（manager 自己发起的 interrupt 有 runner 标志，超时/拒绝走这里）。
+        self._pending_continuation_dones = 0
         self._approval_tasks = {}  # type: Dict[str, asyncio.Task]
         self._state = engine_events.TranslationState(run_id=spec.run_id)
         self.thread_id = str(spec.resume_thread_id or "")
@@ -362,7 +365,7 @@ class CodexEngine(AgentEngine):
         async def _timeout() -> None:
             try:
                 await asyncio.sleep(self._approval_timeout)
-                if key in self._server_requests and not self._closing:
+                if (key in self._server_requests or key in self._pending_budget) and not self._closing:
                     self._push([EngineEvent(THOUGHT, {
                         "text": "确认等了太久没有回应，已自动拒绝。", "kind": "warning"})])
                     await self.respond_approval(key, False)
@@ -478,6 +481,9 @@ class CodexEngine(AgentEngine):
         if thread_id:
             self.thread_id = str(thread_id)
         had_turn = self.turn_active and bool(self.turn_id)
+        if had_turn and message:
+            # 旧 turn 的 done 要吞掉一次：随后 send(message) 会开新 turn，新 turn 的 done 才是运行结束
+            self._pending_continuation_dones += 1
         if had_turn:
             try:
                 await self._request("turn/interrupt",
@@ -503,11 +509,27 @@ class CodexEngine(AgentEngine):
             yield item
 
     # ── 审批 / 额度 ───────────────────────────────────────────────────────
+    def has_pending_budget(self) -> bool:
+        return bool(self._pending_budget)
+
+    def pending_budget_ids(self) -> List[str]:
+        return list(self._pending_budget.keys())
+
+    def has_pending_continuation(self) -> bool:
+        return int(self._pending_continuation_dones) > 0
+
+    def consume_pending_continuation(self) -> bool:
+        if int(self._pending_continuation_dones) <= 0:
+            return False
+        self._pending_continuation_dones -= 1
+        return True
+
     async def respond_approval(self, approval_id: str, allow: bool, scope: str = "") -> bool:
         key = str(approval_id or "")
         self.last_activity = _now()
         task = self._approval_tasks.pop(key, None)
-        if task is not None and not task.done():
+        # 超时任务会自己调到这里：不能 cancel 自己，否则后面开新 turn 的 await 直接被取消
+        if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
         pending = self._server_requests.pop(key, None)
         if pending is not None:
