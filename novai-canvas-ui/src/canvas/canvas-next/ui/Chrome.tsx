@@ -57,10 +57,12 @@ import "./workflow-dialog.css";
 
 export function Chrome() {
   const ctl = useCtl(); const store = ctl.store;
-  const ui = useS((s) => s.ui); const name = useS((s) => s.name); const runs = useS((s) => s.runs); const nodes = useS((s) => s.doc.nodes); const view = useS((s) => s.view); const saving = useS((s) => s.saving); const peers = useS((s) => s.collab.peers);
+  const ui = useS((s) => s.ui); const name = useS((s) => s.name); const runs = useS((s) => s.runs); const nodes = useS((s) => s.doc.nodes); const saving = useS((s) => s.saving); const peers = useS((s) => s.collab.peers);
   const [renaming, setRenaming] = useState(false);
-  const zoomPct = Math.round(view.k * 100);
-  const showMini = minimapVisible(ui.mini, view.k);
+  // 这层浮层只用到 view 的两个结果：缩放百分比、小地图要不要浮出。订阅整个 view 会让每次平移都把
+  // 工具栏 / 小地图 / 抽屉整片重渲（值根本没变），所以只订阅结果；按钮里要用 k 时直接读 store。
+  const zoomPct = useS((s) => Math.round(s.view.k * 100));
+  const showMini = useS((s) => minimapVisible(s.ui.mini, s.view.k));
   return <>
     <div id="tl" className="float cap">
       <span className="logo"><img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} /></span><span className="sep" />
@@ -99,9 +101,9 @@ export function Chrome() {
         <button className={"ib tipT" + (ui.hideEdges ? " on" : "")} id="edgeBtn" data-tip={ui.hideEdges ? "显示连线" : "隐藏连线"} onClick={() => { store.setUI({ hideEdges: !ui.hideEdges }); store.toast(!ui.hideEdges ? "已隐藏连线，输入关系仍然生效" : "已显示连线"); }}><Icon name={ui.hideEdges ? "eye" : "eyeoff"} /></button>
         <button className={"ib tipT" + (ui.snap ? " on" : "")} id="snapBtn" data-tip="网格吸附" onClick={() => { store.setUI({ snap: !ui.snap }); store.toast(!ui.snap ? "拖动节点时吸附到 20px 网格" : "已关闭网格吸附"); }}><Icon name="grid" /></button>
         <AnimateIcon asChild animation="pop"><button className="ib tipT" id="fitBtn" data-tip={"适应画布 " + keyHint("fit")} onClick={() => ctl.fitTo(store.state.doc.nodes)}><Icon name="fit" /></button></AnimateIcon>
-        <button className="ib tipT" id="zoomOut" data-tip="缩小" aria-label="缩小画布" onClick={() => { const r = ctl.rect(); ctl.zoomAt(view.k / 1.2, r.left + r.width / 2, r.top + r.height / 2); }}>−</button>
+        <button className="ib tipT" id="zoomOut" data-tip="缩小" aria-label="缩小画布" onClick={() => { const r = ctl.rect(); ctl.zoomAt(store.state.view.k / 1.2, r.left + r.width / 2, r.top + r.height / 2); }}>−</button>
         <span id="zoomV" className="tnum">{zoomPct}%</span>
-        <button className="ib tipT" id="zoomIn" data-tip="放大" aria-label="放大画布" onClick={() => { const r = ctl.rect(); ctl.zoomAt(view.k * 1.2, r.left + r.width / 2, r.top + r.height / 2); }}>+</button>
+        <button className="ib tipT" id="zoomIn" data-tip="放大" aria-label="放大画布" onClick={() => { const r = ctl.rect(); ctl.zoomAt(store.state.view.k * 1.2, r.left + r.width / 2, r.top + r.height / 2); }}>+</button>
       </div>
       <button className="ib cap tipT" id="help" data-tip="帮助" onClick={(e) => openPop(e.currentTarget, (close) => <><div className="mh">帮助</div><button className="mi" onClick={() => { close(); canvasSettings(ctl); }}><Icon name="settings" size="s" />画布设置</button><button className="mi" onClick={() => { close(); showKeys(ctl.store); }}><Icon name="grid" size="s" />快捷键<span className="k">?</span></button></>, "up")}><Icon name="help" /></button>
     </div>

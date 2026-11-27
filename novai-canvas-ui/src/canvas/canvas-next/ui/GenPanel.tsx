@@ -49,48 +49,72 @@ import type { CanvasStore } from "../store";
 /** 能作为「源」的节点：分组 / 堆叠、多维表格、生成类（拆分窗口除外）；分组 / 堆叠的成员由引擎展开 */
 function canSource(n: CanvasNode) { return n.kind === "group" || n.kind === "table" || (isGenKind(n.kind) && !isSplitNode(n)); }
 
+/** 浮层的初始位置：先放在屏幕外，真实位置由 applyPos 命令式写入（不经过 React state） */
+const OFFSCREEN: React.CSSProperties = { left: -9999, top: -9999 };
+/** 只写真的变了的样式，避免每帧都触发一次样式重算 */
+function setBox(el: HTMLElement | null, box: { left: number; top: number; width?: number } | null) {
+  if (!el) return;
+  const left = (box ? box.left : -9999) + "px", top = (box ? box.top : -9999) + "px";
+  if (el.style.left !== left) el.style.left = left;
+  if (el.style.top !== top) el.style.top = top;
+  const width = box && box.width != null ? box.width + "px" : "";
+  if (el.style.width !== width) el.style.width = width;
+}
+
 export function SelectionUI() {
-  const ctl = useCtl(); const ui = useS((s) => s.ui); const doc = useS((s) => s.doc); useS((s) => s.view); const runtime = useS((s) => s.runtime);
+  const ctl = useCtl(); const store = ctl.store;
+  // 只订阅这一层真正用到的 ui 字段；view 一律不订阅（定位走下面的命令式写入）。
+  // runtime 也只订阅「当前选中节点」那一条：别的节点吐字 / 批量进度不该带动工具条与生成面板。
+  const sel = useS((s) => s.ui.sel); const dragging = useS((s) => s.ui.dragging); const marquee = useS((s) => s.ui.marquee);
+  const doc = useS((s) => s.doc);
   const editing = useEditorState();
   // 选中态（选中描边 / 工具条 / 生成面板 / 加号 / 多选条）同一时刻出现：拖节点、框选拖动期间都不出
-  const chromeOn = !ui.dragging && !editing && !ui.marquee;
-  const id = chromeOn && ui.sel.size === 1 ? [...ui.sel][0] : null;
+  const chromeOn = !dragging && !editing && !marquee;
+  const id = chromeOn && sel.size === 1 ? [...sel][0] : null;
   const node = id ? doc.nodes.find((n) => n.id === id) : undefined;
+  const run = useS((s) => (id ? s.runtime[id] : undefined));
   const tbRef = useRef<HTMLDivElement>(null); const gpRef = useRef<HTMLDivElement>(null);
   /** 片段重拍节点：节点和生成面板之间多一条胶片条（选片段） */
   const srRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ tb: { left: number; top: number } | null; gp: { left: number; top: number } | null; sr?: { left: number; top: number; width: number } | null }>({ tb: null, gp: null });
   const [enterKey, setEnterKey] = useState(id);
   useEffect(() => { if (id !== enterKey) setEnterKey(id); }, [id, enterKey]);
-  useLayoutEffect(() => {
-    if (!node) return; const sr = ctl.rect(); const a = ctl.toScreen(node.x, node.y), b = ctl.toScreen(node.x + node.w, node.y + 24 + node.h);
-    const cx = (a.x + b.x) / 2 - sr.left; let tb = null, gp = null;
+  /**
+   * 定位：照 Viewport 的 viewBridge，直接在 layout effect / store 订阅里量尺寸并写 DOM（不 setState）。
+   * 每次渲染后量一次（面板高度会随参数变化），平移 / 缩放由 store 订阅按帧合并补一次位置；
+   * 这样拖动画布时工具条和生成面板一个字节的 React 都不用跑。
+   */
+  const applyRef = useRef<() => void>(() => undefined);
+  applyRef.current = () => {
+    const tbEl = tbRef.current, gpEl = gpRef.current, srEl = srRef.current;
+    if (!node || (!tbEl && !gpEl)) return;
+    const sr = ctl.rect(); const a = ctl.toScreen(node.x, node.y), b = ctl.toScreen(node.x + node.w, node.y + 24 + node.h);
+    const cx = (a.x + b.x) / 2 - sr.left; let tb: { left: number; top: number } | null = null, gp: { left: number; top: number } | null = null;
     // 左侧竖排工具栏（#lb）所在的高度范围内，浮层不压到它上面：左边界让到工具栏右侧
-    const lb = (tbRef.current || gpRef.current)?.closest(".cn-root")?.querySelector("#lb")?.getBoundingClientRect();
+    const lb = (tbEl || gpEl)?.closest(".cn-root")?.querySelector("#lb")?.getBoundingClientRect();
     const minLeft = (top: number, h: number) => (lb && lb.width && top < lb.bottom - sr.top && top + h > lb.top - sr.top ? Math.max(8, lb.right - sr.left + 8) : 8);
-    if (tbRef.current) { const tw = tbRef.current.offsetWidth, th = tbRef.current.offsetHeight; const ty = a.y - sr.top - 60; const top = Math.max(8, ty); tb = ty > sr.height - 60 || b.y < sr.top ? { left: -9999, top: -9999 } : { left: clamp(cx - tw / 2, minLeft(top, th), sr.width - tw - 8), top }; }
-    const srH = srRef.current ? srRef.current.offsetHeight + 10 : 0; let strip: { left: number; top: number; width: number } | null = null;
-    if (gpRef.current) { const gw = gpRef.current.offsetWidth, gh = gpRef.current.offsetHeight; let top = b.y - sr.top + 14 + srH; const safeB = gpRef.current.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */ if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB); gp = { left: clamp(cx - gw / 2, minLeft(top, gh), sr.width - gw - 8), top }; if (srRef.current) strip = { left: gp.left, top: gp.top - srH, width: gw }; }
-    if (JSON.stringify(tb) !== JSON.stringify(pos.tb) || JSON.stringify(gp) !== JSON.stringify(pos.gp) || JSON.stringify(strip) !== JSON.stringify(pos.sr || null)) setPos({ tb, gp, sr: strip });
-  });
+    if (tbEl) { const tw = tbEl.offsetWidth, th = tbEl.offsetHeight; const ty = a.y - sr.top - 60; const top = Math.max(8, ty); tb = ty > sr.height - 60 || b.y < sr.top ? { left: -9999, top: -9999 } : { left: clamp(cx - tw / 2, minLeft(top, th), sr.width - tw - 8), top }; }
+    const srH = srEl ? srEl.offsetHeight + 10 : 0; let strip: { left: number; top: number; width: number } | null = null;
+    if (gpEl) { const gw = gpEl.offsetWidth, gh = gpEl.offsetHeight; let top = b.y - sr.top + 14 + srH; const safeB = gpEl.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */ if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB); gp = { left: clamp(cx - gw / 2, minLeft(top, gh), sr.width - gw - 8), top }; if (srEl) strip = { left: gp.left, top: gp.top - srH, width: gw }; }
+    setBox(tbEl, tb); setBox(gpEl, gp); setBox(srEl, strip);
+  };
+  useLayoutEffect(() => { applyRef.current(); });
+  useLayoutEffect(() => {
+    let raf = 0;
+    const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; applyRef.current(); }); });
+    return () => { off(); if (raf) cancelAnimationFrame(raf); };
+  }, [store]);
   // 选区级加号：只在多选（框选 / ⇧ 多选）时出现，位置是选中节点包围盒（含标题 24px）的右边 +64px、垂直居中。
   // 单选走原工程那套单击选中态（描边 + 工具条 + 面板），右侧不再挂这颗加号。
-  const selNodes = chromeOn ? [...ui.sel].map((x) => doc.nodes.find((n) => n.id === x)).filter((n): n is CanvasNode => !!n) : [];
+  const selNodes = chromeOn ? [...sel].map((x) => doc.nodes.find((n) => n.id === x)).filter((n): n is CanvasNode => !!n) : [];
   // 分组 / 堆叠 / 多维表格 / 生成类都能当源（拆分窗口除外）；选区里有不能当源的节点时整颗加号不出
   const targets = selNodes.filter(canSource);
-  const sr = ctl.rect();
-  const plus = targets.length >= 2 && targets.length === selNodes.length ? (() => {
-    const box = targets.reduce((a, n) => ({ x1: Math.min(a.x1, n.x), x2: Math.max(a.x2, n.x + n.w), y1: Math.min(a.y1, n.y + 24), y2: Math.max(a.y2, n.y + 24 + n.h) }), { x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity });
-    const a = ctl.toScreen(box.x1, box.y1), b = ctl.toScreen(box.x2, box.y2);
-    return { left: clamp(b.x - sr.left + 12, 8, Math.max(8, sr.width - 28)), top: clamp((a.y + b.y) / 2 - sr.top - 10, 8, Math.max(8, sr.height - 28)) };
-  })() : null;
-  const plusEl = plus ? <AddInput key={"a" + targets.map((n) => n.id).join(",")} nodes={targets} at={plus} /> : null;
+  const plus = targets.length >= 2 && targets.length === selNodes.length;
+  const plusEl = plus ? <AddInput key={"a" + targets.map((n) => n.id).join(",")} nodes={targets} /> : null;
   if (!node) return plusEl;
-  const run = runtime[node.id];
   return <>
-    <Toolbar key={"t" + node.id} refEl={tbRef} node={node} running={!!run} progress={run?.progress || 0} style={pos.tb || { left: -9999, top: -9999 }} />
-    {segRetakeOf(node) ? <div className="segr-strip float enter" key={"r" + node.id} ref={srRef} style={pos.sr || { left: -9999, top: -9999 }} onPointerDown={(e) => e.stopPropagation()}><SegRetakeStrip node={node} /></div> : null}
-    {isGenKind(node.kind) && !isSplitNode(node) ? <div id="gp" key={"g" + node.id} ref={gpRef} className={"float enter" + (node.kind === "video" ? " gp-video" : "")} style={pos.gp || { left: -9999, top: -9999 }} onPointerDown={(e) => e.stopPropagation()}><GenPanel node={node} /></div> : null}
+    <Toolbar key={"t" + node.id} refEl={tbRef} node={node} running={!!run} progress={run?.progress || 0} style={OFFSCREEN} />
+    {segRetakeOf(node) ? <div className="segr-strip float enter" key={"r" + node.id} ref={srRef} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><SegRetakeStrip node={node} /></div> : null}
+    {isGenKind(node.kind) && !isSplitNode(node) ? <div id="gp" key={"g" + node.id} ref={gpRef} className={"float enter" + (node.kind === "video" ? " gp-video" : "")} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><GenPanel node={node} /></div> : null}
     {plusEl}
   </>;
 }
@@ -100,7 +124,7 @@ export function SelectionUI() {
  * 点一下打开和 portMenu(out) 同一套「继续生成」菜单：新建文本 / 图片 / 视频 / 音频 / 多维表格节点，五个都接在选区下游。
  * 预览线复用 ui.conn（Edges 的临时路径），松手前不往文档里写任何东西。
  */
-function AddInput({ nodes, at }: { nodes: CanvasNode[]; at: { left: number; top: number } }) {
+function AddInput({ nodes }: { nodes: CanvasNode[] }) {
   const ctl = useCtl(); const store = ctl.store;
   const [live, setLive] = useState(false);
   /** 拖动中的镜像状态：磁吸监听要在每帧同步判断，不能等 React state 重渲染 */
@@ -130,8 +154,34 @@ function AddInput({ nodes, at }: { nodes: CanvasNode[]; at: { left: number; top:
   const hasGroup = nodes.some((n) => n.kind === "group");
   // 分组只能连到生成节点：有分组源时隐藏「多维表格」
   const menuItems = ITEMS.filter(([t]) => !(hasGroup && t === "table"));
-  // at 是 #layer 相对坐标；ctl.toWorld 要的是 client 坐标（内部会再减 rect.left/top），嵌在带标题栏的窗口里 rect 不为 0
+  // 加号位置是 #layer 相对坐标；ctl.toWorld 要的是 client 坐标（内部会再减 rect.left/top），嵌在带标题栏的窗口里 rect 不为 0
   const sr = ctl.rect();
+  /**
+   * 位置命令式写 DOM：平移 / 缩放都只换 view，加号该跟着走，但不必让这层重渲染。
+   * atRef 同时是锚点来源：菜单 / 预览线 / 磁吸都读它。
+   */
+  const atRef = useRef<{ left: number; top: number } | null>(null);
+  const atOf = () => {
+    const box = nodes.reduce((a, n) => ({ x1: Math.min(a.x1, n.x), x2: Math.max(a.x2, n.x + n.w), y1: Math.min(a.y1, n.y + 24), y2: Math.max(a.y2, n.y + 24 + n.h) }), { x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity });
+    const a = ctl.toScreen(box.x1, box.y1), b = ctl.toScreen(box.x2, box.y2);
+    const r = ctl.rect();
+    return { left: clamp(b.x - r.left + 12, 8, Math.max(8, r.width - 28)), top: clamp((a.y + b.y) / 2 - r.top - 10, 8, Math.max(8, r.height - 28)) };
+  };
+  if (!atRef.current) atRef.current = atOf();
+  const placeRef = useRef(() => undefined);
+  placeRef.current = () => {
+    const el = addRef.current; if (!el) return;
+    const next = atOf(); atRef.current = next;
+    const left = next.left + "px", top = next.top + "px";
+    if (el.style.left !== left) el.style.left = left;
+    if (el.style.top !== top) el.style.top = top;
+  };
+  useLayoutEffect(() => { placeRef.current(); });
+  useLayoutEffect(() => {
+    let raf = 0;
+    const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; placeRef.current(); }); });
+    return () => { off(); if (raf) cancelAnimationFrame(raf); };
+  }, [store]);
   // 磁吸：指针进入加号中心 60px 内，加号朝指针方向轻微偏移（最多 4px，按 20px 的尺寸收小）。
   // 直接写 el.style.translate，不走 React state；触屏、拖动中、prefers-reduced-motion 都不做。
   useEffect(() => {
@@ -140,7 +190,7 @@ function AddInput({ nodes, at }: { nodes: CanvasNode[]; at: { left: number; top:
     const R = 60, MAX = 4;
     const onMove = (e: PointerEvent) => {
       if (e.pointerType !== "mouse" || liveRef.current) return;
-      const r = ctl.rect();
+      const r = ctl.rect(); const at = atRef.current!;
       const dx = e.clientX - (r.left + at.left + 10), dy = e.clientY - (r.top + at.top + 10);
       const d = Math.hypot(dx, dy);
       if (d > R || d < 0.5) { el.style.removeProperty("translate"); return; }
@@ -149,7 +199,7 @@ function AddInput({ nodes, at }: { nodes: CanvasNode[]; at: { left: number; top:
     };
     window.addEventListener("pointermove", onMove, { passive: true });
     return () => { window.removeEventListener("pointermove", onMove); el.style.removeProperty("translate"); };
-  }, [ctl, at.left, at.top]);
+  }, [ctl]);
   /** 新节点接在这批选中节点的下游（选中节点 -> 新节点），然后选中它 */
   const attach = (newId: string) => {
     effIds.forEach((id) => connect(store, id, newId, { quiet: true, select: false }));
@@ -160,6 +210,7 @@ function AddInput({ nodes, at }: { nodes: CanvasNode[]; at: { left: number; top:
    * 拖到空白处松手 = 和出线端口一样的「添加节点 · 自动连到选中的 N 个节点」（在落点附近建下游）。
    */
   const openMenu = (screenX: number, screenY: number, dropAt?: { x: number; y: number }) => {
+    const at = atRef.current!;
     const anchor = dropAt || ctl.toWorld(sr.left + at.left + 10, sr.top + at.top + 10);
     openPop({ x: screenX + 14, y: screenY - 20 }, (close) => <>
       <div className="mh">{dropAt ? `添加节点 · 自动连到选中的 ${effIds.length} 个节点` : `用选中的 ${effIds.length} 个节点继续生成`}</div>
@@ -189,6 +240,7 @@ function AddInput({ nodes, at }: { nodes: CanvasNode[]; at: { left: number; top:
     el.style.removeProperty("translate");
     const sx = e.clientX, sy = e.clientY;
     // 预览线从加号自己出发（多选没有单一节点可当起点）
+    const at = atRef.current!;
     const anchor = ctl.toWorld(sr.left + at.left + 10, sr.top + at.top + 10);
     let moved = false;
     try { el.setPointerCapture(pid); } catch { /* 指针已经没了 */ }
@@ -240,7 +292,7 @@ function AddInput({ nodes, at }: { nodes: CanvasNode[]; at: { left: number; top:
     addEventListener("pointercancel", cancel); addEventListener("keydown", esc, true);
   };
   return <button ref={addRef} type="button" className={"cn-add float" + (live ? " drag" : "")} title="拖出：拖到节点上连接 / 拖到空白处新建下游 / 点击：选择生成类型" aria-label="拖动连线或新建下游节点"
-    style={{ left: at.left, top: at.top, scale: 1 }} onPointerDown={onPointerDown}><Icon name="plus" animateOnHover={false} /></button>;
+    style={{ left: atRef.current!.left, top: atRef.current!.top, scale: 1 }} onPointerDown={onPointerDown}><Icon name="plus" animateOnHover={false} /></button>;
 }
 
 function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; running: boolean; progress: number; style: React.CSSProperties; refEl: React.RefObject<HTMLDivElement | null> }) {

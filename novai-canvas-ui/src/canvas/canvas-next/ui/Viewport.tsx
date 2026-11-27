@@ -1,7 +1,7 @@
 /**
  * 视口：平移 / 缩放 / 拖动节点 / 框选 / 调整大小 / 从 ⊕ 拉线（磁吸）/ 右键 / 双击 / 拖放文件。
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addFiles, commitText, connect, replaceNodeMedia, title } from "../actions";
 import type { CanvasStore } from "../store";
@@ -27,7 +27,7 @@ type Drag =
   | { kind: "node"; start: { x: number; y: number }; moved: boolean; orig: Array<{ id: string; x: number; y: number }>; pos?: Map<string, { x: number; y: number }>; /** 指针进了助手面板：节点冻结回原位，只留跟随指针的 ghost */ frozen?: boolean; /** ⌥ / Alt 拖动：松手把副本落到拖到的位置，原节点不动 */ copy?: "plain" | "edges" }
   | { kind: "resize"; id: string; sx: number; sy: number; w: number; h: number; ar: number; keepRatio: boolean; /** 拖动时允许的最小宽高（普通分组 = 成员包围盒 + GROUP_PAD） */ minW: number; minH: number }
   | { kind: "conn" }
-  | { kind: "marq"; sx: number; sy: number; base: Set<string>; moved: boolean }
+  | { kind: "marq"; sx: number; sy: number; base: Set<string>; moved: boolean; /** 上一次的命中集合签名（节点顺序稳定，拼串即可）：没变就不再写 store */ hitKey?: string }
   | { kind: "asset"; id: string; sx: number; sy: number; orig: { x: number; y: number }; moved: boolean };
 
 /** 按几何重写受影响的边（pos 传拖动态；不传则用文档里的位置还原） */
@@ -95,6 +95,14 @@ export function Viewport() {
   // 刻意不订阅 view：平移/缩放只改 #world 的 transform 与网格背景（命令式，见下面的 viewBridge），
   // 否则每个 pointermove 都要重渲整棵节点树 + 写 --zinv 触发子树样式重算。
   const doc = useS((s) => s.doc); const ui = useS((s) => s.ui); const runtime = useS((s) => s.runtime); const batches = useS((s) => s.batches);
+  // 模型名按 doc + models 缓存：同一份文档 / 模型清单里，每个节点的模型名不会变，
+  // 不必每次渲染都对整棵树重跑 store.modelOf（内部要过滤清单、解析短 id）。
+  const models = useS((s) => s.models);
+  const modelNames = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    for (const n of doc.nodes) map.set(n.id, store.modelOf(n)?.name);
+    return map;
+  }, [doc, models, store]);
   const vpRef = useRef<HTMLDivElement>(null); const worldRef = useRef<HTMLDivElement>(null); const drag = useRef<Drag | null>(null); const space = useRef(false);
   const [marq, setMarq] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [panning, setPanning] = useState(false);
@@ -417,7 +425,10 @@ export function Viewport() {
       const hidden = hiddenIds(st.doc.nodes);
       // 分组框只有被完整框住才选中（框住组里几个节点时不把整个组拖着走）
       const hit = st.doc.nodes.filter((n) => !hidden.has(n.id) && (n.kind === "group" && !isStack(n) ? n.x >= a.x && n.x + n.w <= b.x && n.y >= a.y && n.y + n.h + 24 <= b.y : n.x < b.x && n.x + n.w > a.x && n.y < b.y && n.y + n.h + 24 > a.y)).map((n) => n.id);
-      store.setUI({ sel: new Set([...d.base, ...hit]), edge: null });
+      // 命中集合没变就别写 store：框选时指针每动一下都会走到这里，而 sel 一变，
+      // 工具条 / 生成面板 / 连线层 / 每个节点全要重渲一次（选区其实一像素都没变）。
+      const key = hit.join("\u0000");
+      if (key !== d.hitKey) { d.hitKey = key; store.setUI({ sel: new Set([...d.base, ...hit]), edge: null }); }
     }
   }, [store, ctl]);
 
@@ -632,7 +643,7 @@ export function Viewport() {
             const queued = queuedIds.has(n.id);
             const bj = run ? null : batchOf(n).journal;
             const batchInfo = bj && n.kind !== "table" ? `${bj.rows.filter((r) => r.status === "completed").length}/${bj.rows.length} 行` : undefined;
-            return <NodeView key={n.id} node={n} sel={ui.sel.has(n.id)} chrome modelName={(store.modelOf(n) || {}).name} run={run} editing={ui.editText === n.id} drop={conn?.over === n.id || dropStack === n.id} noconn={noconnOf(n.id)} hl={ui.hlNode === n.id} batchInfo={batchInfo} queued={queued}
+            return <NodeView key={n.id} node={n} sel={ui.sel.has(n.id)} chrome modelName={modelNames.get(n.id)} run={run} editing={ui.editText === n.id} drop={conn?.over === n.id || dropStack === n.id} noconn={noconnOf(n.id)} hl={ui.hlNode === n.id} batchInfo={batchInfo} queued={queued}
               onAct={handleAct} onTextCommit={handleTextCommit} />;
           })}
         </div>
