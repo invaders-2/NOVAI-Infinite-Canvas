@@ -461,7 +461,13 @@ class CodexEngine(AgentEngine):
             for item in translated:
                 if item.name == APPROVAL_REQUEST and item.data.get("_budget"):
                     key = str(item.data.get("id") or "")
-                    self._pending_budget[key] = {"summary": item.data.get("summary") or ""}
+                    summary = item.data.get("summary") or ""
+                    self._pending_budget[key] = {"summary": summary}
+                    # 卡片要显示「放宽多少 / 放宽后上限」；amount 与同意时不带 amount 的回退值一致
+                    from server.agent_engine import budget as budget_mod
+                    _amount = _budget_extra(str(summary))
+                    item.data["amount"] = _amount
+                    item.data["limit"] = budget_mod.limit_for(self.spec.run_id) + _amount
                     self._schedule_approval_timeout(key)
             self._push(translated)
         if method == "turn/started":
@@ -676,7 +682,8 @@ class CodexEngine(AgentEngine):
         self._pending_continuation_dones -= 1
         return True
 
-    async def respond_approval(self, approval_id: str, allow: bool, scope: str = "") -> bool:
+    async def respond_approval(self, approval_id: str, allow: bool, scope: str = "",
+                               amount: int = 0) -> bool:
         key = str(approval_id or "")
         self.last_activity = _now()
         task = self._approval_tasks.pop(key, None)
@@ -714,7 +721,8 @@ class CodexEngine(AgentEngine):
         if budget is not None:
             if allow:
                 from server.agent_engine import budget as budget_mod
-                extra = _budget_extra(str(budget.get("summary") or ""))
+                requested = int(amount or 0)
+                extra = requested if requested > 0 else _budget_extra(str(budget.get("summary") or ""))
                 budget_mod.grant_extra(self.spec.run_id, extra)
                 self._push([EngineEvent(THOUGHT, {
                     "text": "已同意放宽本次运行额度（+%d 积分），继续。" % extra, "kind": "thought"})])

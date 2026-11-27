@@ -129,7 +129,8 @@ class AgentEngine(object):
     async def close(self) -> None:
         raise NotImplementedError
 
-    async def respond_approval(self, approval_id: str, allow: bool, scope: str = "") -> bool:
+    async def respond_approval(self, approval_id: str, allow: bool, scope: str = "",
+                               amount: int = 0) -> bool:
         """回答一个 approval_request；返回是否真的回给了引擎。"""
         raise NotImplementedError
 

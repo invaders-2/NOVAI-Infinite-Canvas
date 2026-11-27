@@ -47,8 +47,8 @@ class FakeEngine(object):
                         "approval_policy": "on-request", "sandbox": "workspace-write",
                         "model": "p/m", "cwd": "/tmp", "idle_seconds": 1.0}
 
-    async def respond_approval(self, approval_id, allow, scope=""):
-        self.approvals.append((approval_id, allow))
+    async def respond_approval(self, approval_id, allow, scope="", amount=0):
+        self.approvals.append((approval_id, allow, int(amount or 0)))
         return approval_id != "missing"
 
     async def interrupt(self, thread_id="", message=""):
@@ -107,7 +107,18 @@ class ApprovalRouteTests(RouteCase):
         result = asyncio.run(route.agent_run_approval(
             "run_ok", route.ApprovalPayload(id="a1", allow=True), make_request()))
         self.assertTrue(result["ok"])
-        self.assertEqual(self.engine.approvals, [("a1", True)])
+        self.assertEqual(self.engine.approvals, [("a1", True, 0)])
+
+    def test_amount_is_passed_to_engine(self):
+        result = asyncio.run(route.agent_run_approval(
+            "run_ok", route.ApprovalPayload(id="a1", allow=True, amount=50), make_request()))
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.engine.approvals[-1], ("a1", True, 50))
+
+    def test_negative_amount_is_rejected(self):
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):
+            route.ApprovalPayload(id="a1", allow=True, amount=-1)
 
     def test_unknown_approval_is_404(self):
         with self.assertRaises(HTTPException) as ctx:

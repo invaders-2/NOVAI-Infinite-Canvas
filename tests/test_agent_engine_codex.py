@@ -204,6 +204,9 @@ class ScenarioTests(EngineHarness):
                 if event.name == "approval_request":
                     self.assertEqual(event.data["kind"], "budget")
                     self.assertTrue(event.data.get("_budget"))
+                    # 卡片需要 amount / limit
+                    self.assertGreater(int(event.data.get("amount") or 0), 0)
+                    self.assertGreaterEqual(int(event.data.get("limit") or 0), 20)
                     await engine.respond_approval(event.data["id"], True)
                 if event.name == "done":
                     break
@@ -214,8 +217,29 @@ class ScenarioTests(EngineHarness):
         approvals = [row for row in events if row.name == "approval_request"]
         self.assertEqual(len(approvals), 1)
         self.assertEqual(approvals[0].data["kind"], "budget")
-        self.assertGreater(budget.granted_extra("run_case"), 0)
+        expected = int(approvals[0].data.get("amount") or 0)
+        self.assertGreater(expected, 0)
+        self.assertEqual(budget.granted_extra("run_case"), expected,
+                         "不带 amount 时按 summary 估算，并与事件里的 amount 一致")
         self.assertGreaterEqual(budget.limit_for("run_case"), 30)
+        budget.clear_grant("run_case")
+
+    def test_budget_approval_uses_amount_from_card(self):
+        async def scenario():
+            engine = self.make_engine("budget")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            while True:
+                event = await next_event(engine)
+                if event.name == "approval_request":
+                    await engine.respond_approval(event.data["id"], True, amount=50)
+                if event.name == "done":
+                    break
+            await engine.close()
+
+        self.run_async(scenario())
+        self.assertEqual(budget.granted_extra("run_case"), 50,
+                         "卡片填 50 时应按 50 放宽，而不是按 summary 估算")
         budget.clear_grant("run_case")
 
     def test_interrupt_stops_turn(self):

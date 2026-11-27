@@ -589,7 +589,7 @@ def _dep_call(name: str, *args: Any) -> Any:
 
 
 # ── 审批 / 中断 ───────────────────────────────────────────────────────────
-async def approval(run_id: str, approval_id: str, allow: bool) -> Dict[str, Any]:
+async def approval(run_id: str, approval_id: str, allow: bool, amount: int = 0) -> Dict[str, Any]:
     runner = ACTIVE.get(str(run_id or "").strip())
     if runner is None:
         return {"ok": False, "code": "run_not_active"}
@@ -600,7 +600,7 @@ async def approval(run_id: str, approval_id: str, allow: bool) -> Dict[str, Any]
     # 同意时 grant 由引擎写进本次运行，运行结束前不清理。
     if (not allow) and approval_id in engine.pending_budget_ids() and engine.turn_active:
         runner["continuation_pending"] = True
-    handled = await engine.respond_approval(approval_id, allow)
+    handled = await engine.respond_approval(approval_id, allow, amount=int(amount or 0))
     return {"ok": bool(handled), "code": "" if handled else "approval_not_found"}
 
 

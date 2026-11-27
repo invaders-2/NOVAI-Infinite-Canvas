@@ -25,7 +25,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from server.agent_engine import config as engine_config
 from server.agent_engine import manager as engine_manager
@@ -42,6 +42,8 @@ _version_cache = {"at": 0.0, "value": ""}
 class ApprovalPayload(BaseModel):
     id: str
     allow: bool = False
+    # 额度确认卡上填的「放宽多少积分」；0/缺省时引擎回退到按超限文案估算
+    amount: Optional[int] = Field(0, ge=0)
 
 
 class InterruptPayload(BaseModel):
@@ -70,7 +72,8 @@ async def agent_run_approval(run_id: str, payload: ApprovalPayload, request: Req
     approval_id = str(payload.id or "").strip()
     if not approval_id:
         raise HTTPException(status_code=400, detail="id 不能为空")
-    result = await engine_manager.approval(run_id, approval_id, bool(payload.allow))
+    result = await engine_manager.approval(run_id, approval_id, bool(payload.allow),
+                                            int(payload.amount or 0))
     if not result.get("ok"):
         code = str(result.get("code") or "")
         if code == "run_not_active":
