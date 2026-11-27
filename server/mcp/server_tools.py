@@ -155,17 +155,21 @@ def _error_from(response: Dict[str, Any]) -> str:
     payload, snippet = _decode(response)
     status = int(response.get("status") or 0)
     detail = ""
+    code = ""
     if isinstance(payload, dict):
         raw_detail = payload.get("detail")
         if isinstance(raw_detail, dict):
             detail = str(raw_detail.get("message") or raw_detail.get("error") or "")
+            code = str(raw_detail.get("code") or "").strip()
         elif raw_detail is not None:
             detail = str(raw_detail)
         if not detail:
             detail = str(payload.get("error") or "")
     if not detail:
         detail = snippet or "无响应体"
-    return "NOVAI 返回 HTTP %d：%s" % (status, detail[:BODY_CHARS])
+    # 带错误码：引擎据此识别 budget_exceeded（额度）等需要用户介入的失败，用户看到的文案不变
+    suffix = ("（code=%s）" % code) if code else ""
+    return "NOVAI 返回 HTTP %d：%s%s" % (status, detail[:BODY_CHARS], suffix)
 
 
 def _ok_text(payload: Any, fallback: str) -> Tuple[str, Any]:

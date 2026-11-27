@@ -29,7 +29,9 @@ from server.super_assistant import token as local_token
 router = APIRouter()
 
 # 只有这几种协议的 provider 下游也是 OpenAI /chat/completions 形状，可直接当供应商暴露
-EXPOSABLE_PROTOCOLS = ("", "openai", "volcengine", "gemini")
+# apimart 也是 OpenAI 兼容的 chat 网关（/api/chat 走的就是它），暴露给 /v1/responses 才能让
+# Codex 引擎用上 claude / gpt 系列；Gemini 原生协议转换层还没做，继续排除。
+EXPOSABLE_PROTOCOLS = ("", "openai", "apimart", "volcengine", "gemini")
 
 
 def _api_key() -> str:

@@ -54061,8 +54061,14 @@ async def agent_tools_list():
 
 
 @app.post("/api/agent/tools/{tool_name}")
-async def agent_tools_execute(tool_name: str, payload: dict = None):
-    """直接执行单个工具（调试/前端直调）。统一返回 {ok, result, message} 或 4xx 错误详情。"""
+async def agent_tools_execute(tool_name: str, request: Request, payload: dict = None):
+    """直接执行单个工具（调试/前端直调）。统一返回 {ok, result, message} 或 4xx 错误详情。
+
+    有 Codex 运行在跑时，这条旧接口要求本机令牌：Codex 会话里的命令不能借它绕过
+    beat-tools 的 BEAT 格式 / 额度闸门（MCP 子进程有令牌，走 beat-tools，不受影响）。"""
+    _engine_manager = globals().get("_agent_engine_manager")
+    if _engine_manager is not None and request is not None and _engine_manager.codex_active():
+        _super_token.check_local(request, request.headers.get("authorization"))
     payload = payload or {}
     args = payload.get("args") or {}
     result = await agent_execute_step(tool_name, args)
@@ -54582,6 +54588,8 @@ class AgentRunRequest(BaseModel):
     skill_name: str = Field("", max_length=120)
     # 用户 @ 点名的应用（工具）：[{name, title, description}]，系统提示里要求本轮用它
     apps: List[Dict[str, Any]] = []
+    # Codex 引擎的授权文件夹（绝对路径）：空 = 数据目录下的 agent_workspace（引擎自动建）
+    folder: str = Field("", max_length=4096)
 
     @field_validator("history", mode="before")
     @classmethod
@@ -63484,6 +63492,29 @@ async def _agent_run_producer(req, queue, bus=None):
             queue.put_nowait(None)
 
 
+# --- Codex 常驻引擎接线：/api/agent/run 默认走 Codex，找不到程序 / 启动失败 / 握手失败回落内置 ---
+# 引擎模块不 import main：这里把总线、运行登记、令牌与设置一次性注入；运行相关的
+# 审批 / 中断路由在 server/routes/agent_engine.py，启动时 include_router。
+from server.agent_engine import manager as _agent_engine_manager
+from server.super_assistant import run_context as _agent_run_context
+
+_agent_engine_manager.bind(
+    publish=_agent_run_bus_publish,
+    close_bus=_agent_run_bus_close,
+    legacy_drive=_agent_run_bus_drive,
+    register_run=_agent_run_context.register_run,
+    unregister_run=_agent_run_context.unregister_run,
+    local_token=_super_token.get_local_token,
+    load_settings=load_settings,
+    data_root=_DATA_ROOT,
+    # 端口要现读：/api/agent/run 首次执行发生在 uvicorn 起来之后，--port 这时才回写到环境变量
+    port=lambda: int(os.environ.get("NOVAI_PORT") or 3000),
+    main_py=os.path.join(BASE_DIR, "main.py"),
+    mcp_python=sys.executable,
+    log=lambda text: print(text, flush=True),
+)
+
+
 @app.post("/api/agent/run")
 async def agent_run(payload: AgentRunRequest, request: Request):
     """真·agent 循环：服务端多轮执行 + 结果回灌模型 + SSE 流式返回（契约 v1）。
@@ -63529,6 +63560,12 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     approved_steps = [step.model_dump() for step in payload.approved_steps]
     # 带着 approved_steps 就是用户在方案卡片上点了「执行」：忽略 mode，直接执行这些步骤
     mode = "run" if approved_steps else (payload.mode or "plan")
+    # Codex 引擎的授权文件夹：显式给了就必须是已存在的目录（400 而不是开流后才报错）
+    engine_folder = str(payload.folder or "").strip()
+    if engine_folder:
+        engine_folder = os.path.realpath(os.path.abspath(os.path.expanduser(engine_folder)))
+        if not os.path.isdir(engine_folder):
+            raise HTTPException(status_code=400, detail="授权文件夹不存在：%s" % engine_folder)
     req = {
         "canvas_id": canvas_id,
         "skill_id": skill_id,
@@ -63559,6 +63596,8 @@ async def agent_run(payload: AgentRunRequest, request: Request):
         "allowed_canvases": allowed_canvases,
         # 兼容旧调用保留；闸门已在 producer 里默认强开，这个字段不再能关闭闸门
         "enforce_write_confirmation": True,
+        # Codex 引擎的授权文件夹（空 = 引擎用数据目录下的 agent_workspace）
+        "folder": engine_folder,
     }
     # 每个 run 一条可寻址的总线：事件带 id 序号、留缓冲；客户端断流后可以用 run_id + after 续传
     run_id = f"run_{uuid.uuid4().hex[:16]}"
@@ -63575,8 +63614,9 @@ async def agent_run(payload: AgentRunRequest, request: Request):
                                         "autonomy": bus["autonomy"],
                                         "budget": req.get("budget") or {},
                                         "updated_at": time.time()})
-    # producer 放到后台任务里跑：连接断开不取消它，否则断流恢复根本等不到后续事件
-    bus["task"] = asyncio.create_task(_agent_run_bus_drive(req, bus))
+    # 驱动放到后台任务里跑：连接断开不取消它，否则断流恢复根本等不到后续事件。
+    # 默认 Codex（常驻 app-server），不可用 / 启动失败时引擎自己发 engine_fallback 并回落内置循环。
+    bus["task"] = asyncio.create_task(_agent_engine_manager.drive_run(req, bus))
     headers = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no",
                # 连接还没收到 run_start 就断了时，前端也能拿到 run_id 去续传
                "X-NOVAI-Run-Id": run_id}
@@ -63753,7 +63793,14 @@ async def agent_run_steer(run_id: str, payload: AgentRunSteerRequest, request: R
         raise HTTPException(status_code=400,
                             detail="message 长度必须在 1..%d 字之间" % AGENT_RUN_STEER_TEXT_MAX)
     # 插话会改变这一轮的方向 → 需要可编辑权限；同样必须在入队之前抛
-    _agent_require_run_access(_agent_run_bus_get(run_id), request, "edit")
+    bus = _agent_run_bus_get(run_id)
+    _agent_require_run_access(bus, request, "edit")
+    # Codex 引擎没有「下一轮」：插话 = 中断当前 turn，再把它作为新一轮 turn/start
+    if str(((bus or {}).get("engine") or {}).get("name") or "") == "codex":
+        interrupted = await _agent_engine_manager.interrupt(run_id, message)
+        if not interrupted.get("ok"):
+            return JSONResponse(status_code=409, content={"error": "Codex 运行已结束，无法插话"})
+        return {"accepted": True, "pending": 0, "engine": "codex"}
     result = _agent_run_bus_push_steer(run_id, message)
     if not result["ok"]:
         if result["reason"] == "not_found":
@@ -64346,6 +64393,16 @@ _deps.bind(
 )
 from server.routes.agent_beat_tools import router as _agent_beat_tools_router
 app.include_router(_agent_beat_tools_router)
+
+# --- Codex 引擎的运行级路由：/approval、/interrupt、引擎状态、可用模型 ---
+# 只注入「取 bus / 画布编辑权限 / 本机令牌」三样，路由自己不 import main
+_deps.bind(
+    GET_RUN_BUS=_agent_run_bus_get,
+    REQUIRE_RUN_ACCESS=_agent_require_run_access,
+    LOCAL_TOKEN=_super_token,
+)
+from server.routes.agent_engine import router as _agent_engine_router
+app.include_router(_agent_engine_router)
 
 
 @app.post("/api/native-save")

@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""Codex 引擎的运行级路由：审批回传、中断/插话、引擎状态、可用模型列表。
+
+只接受本机来源；审批与中断还要求「能编辑这张画布的人」——沿用 main 注入的
+_agent_require_run_access（它按 bus 上记的 canvas_id 做画布权限校验）。
+
+    POST /api/agent/runs/{run_id}/approval  {id, allow}
+    POST /api/agent/runs/{run_id}/interrupt {message?}
+    GET  /api/agent/engine/status
+    GET  /api/agent/engine/models   只列能调工具的模型，并标注能不能看图
+
+依赖由 main 注入（deps.bind）：get_bus / require_run_access / LOCAL_TOKEN。
+本模块不 import main。
+
+Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shlex
+import subprocess
+import time
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+
+from server.agent_engine import config as engine_config
+from server.agent_engine import manager as engine_manager
+from server.agent_engine import process as engine_process
+from server.routes.deps import deps
+
+router = APIRouter()
+
+INTERRUPT_TEXT_MAX = 2000
+VERSION_CACHE_TTL = 30.0
+_version_cache = {"at": 0.0, "value": ""}
+
+
+class ApprovalPayload(BaseModel):
+    id: str
+    allow: bool = False
+
+
+class InterruptPayload(BaseModel):
+    message: str = ""
+
+
+def _local(request: Request) -> None:
+    local_token = deps.LOCAL_TOKEN
+    if not local_token.is_local_request(request):
+        raise HTTPException(status_code=403, detail="该接口只允许本机访问")
+
+
+def _require_edit(run_id: str, request: Request) -> str:
+    local_token = deps.LOCAL_TOKEN
+    if not local_token.is_local_request(request):
+        raise HTTPException(status_code=403, detail="该接口只允许本机访问")
+    bus = deps.GET_RUN_BUS(run_id)
+    deps.REQUIRE_RUN_ACCESS(bus, request, "edit")
+    return str(run_id or "")
+
+
+@router.post("/api/agent/runs/{run_id}/approval")
+async def agent_run_approval(run_id: str, payload: ApprovalPayload, request: Request):
+    """面板 ApprovalRow 的同意 / 拒绝：id 必须来自 approval_request 事件。"""
+    _require_edit(run_id, request)
+    approval_id = str(payload.id or "").strip()
+    if not approval_id:
+        raise HTTPException(status_code=400, detail="id 不能为空")
+    result = await engine_manager.approval(run_id, approval_id, bool(payload.allow))
+    if not result.get("ok"):
+        code = str(result.get("code") or "")
+        if code == "run_not_active":
+            raise HTTPException(status_code=409, detail="该运行已结束，无法确认")
+        if code == "approval_not_found":
+            raise HTTPException(status_code=404, detail="没有这条待确认请求（可能已处理或已超时）")
+        raise HTTPException(status_code=409, detail="该运行不是 Codex 引擎，不需要逐条确认")
+    return {"ok": True, "id": approval_id, "allow": bool(payload.allow)}
+
+
+@router.post("/api/agent/runs/{run_id}/interrupt")
+async def agent_run_interrupt(run_id: str, payload: InterruptPayload, request: Request):
+    """停止 = turn/interrupt；带 message = 中断后把新消息作为新一轮 turn/start（插话）。"""
+    _require_edit(run_id, request)
+    message = str(payload.message or "").strip()
+    if len(message) > INTERRUPT_TEXT_MAX:
+        raise HTTPException(status_code=400, detail="message 不能超过 %d 字" % INTERRUPT_TEXT_MAX)
+    result = await engine_manager.interrupt(run_id, message)
+    if not result.get("ok"):
+        code = str(result.get("code") or "")
+        if code == "run_not_active":
+            raise HTTPException(status_code=409, detail="该运行已结束，无法中断")
+        raise HTTPException(status_code=409, detail="该运行不是 Codex 引擎，请用 /cancel 停止")
+    return {"ok": True, "threadId": result.get("thread_id") or "",
+            "turnId": result.get("turn_id") or "", "message": bool(message)}
+
+
+def _codex_version() -> str:
+    now = time.time()
+    if now - float(_version_cache.get("at") or 0) < VERSION_CACHE_TTL:
+        return str(_version_cache.get("value") or "")
+    argv = engine_config.codex_argv()
+    value = ""
+    if argv:
+        try:
+            parts = list(argv)
+            if parts and parts[-1] == "app-server":
+                parts = parts[:-1]
+            parts.append("--version")
+            completed = subprocess.run(parts, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       timeout=5, env=engine_process.child_env())
+            value = (completed.stdout or b"").decode("utf-8", "replace").strip()[:200]
+        except Exception:
+            value = ""
+    _version_cache["at"] = now
+    _version_cache["value"] = value
+    return value
+
+
+@router.get("/api/agent/engine/status")
+async def agent_engine_status(request: Request):
+    _local(request)
+    data = engine_manager.status()
+    data["codex"]["version"] = _codex_version()
+    return data
+
+
+@router.get("/api/agent/engine/models")
+async def agent_engine_models(request: Request):
+    """助手模型列表：只列能调工具的模型；supports_vision 标出能不能看图。
+
+    与 GET /v1/responses/models 同源（同一份 catalog_models），不是另抄一份规则。
+    Gemini 原生协议暂时转换不了，所以不会出现在这里（已知问题，见交付说明）。
+    """
+    _local(request)
+    from server.routes import openai_compat as compat
+    from server.routes import openai_responses as responses
+    try:
+        providers = compat._usable_providers()
+    except HTTPException:
+        providers = []
+    rows = responses.catalog_models(providers, require_tools=True)
+    items = [{"id": row.get("id"), "provider": row.get("provider"), "model": row.get("model"),
+              "supports_tools": bool(row.get("supports_tools")),
+              "supports_vision": bool(row.get("supports_vision"))}
+             for row in rows]
+    return {"object": "list", "total": len(items), "data": items}

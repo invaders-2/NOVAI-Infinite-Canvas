@@ -269,26 +269,47 @@ def input_to_messages(items: Any) -> List[Dict[str, Any]]:
     return messages
 
 
+def _flat_function_tool(tool: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if isinstance(tool.get("function"), dict):
+        return {"type": "function", "function": dict(tool["function"])}
+    name = str(tool.get("name") or "").strip()
+    if not name:
+        return None
+    function: Dict[str, Any] = {"name": name}
+    if tool.get("description"):
+        function["description"] = tool.get("description")
+    function["parameters"] = tool.get("parameters") or {"type": "object", "properties": {}}
+    if tool.get("strict") is not None:
+        function["strict"] = tool.get("strict")
+    return {"type": "function", "function": function}
+
+
 def convert_tools(tools: Any) -> List[Dict[str, Any]]:
+    """Responses tools -> chat tools。
+
+    Codex 0.139 把每个 MCP server 的所有工具打包成一个 **namespace** 工具
+    （{"type":"namespace","name":"mcp__novai","tools":[...]}）。chat/completions 没有
+    namespace 概念，必须摊平成普通 function 工具，否则 MCP 工具（novai_*）在模型眼里整个消失。
+    """
     result: List[Dict[str, Any]] = []
     if not isinstance(tools, list):
         return result
     for tool in tools:
-        if not isinstance(tool, dict) or str(tool.get("type") or "") != "function":
+        if not isinstance(tool, dict):
             continue
-        if isinstance(tool.get("function"), dict):
-            result.append({"type": "function", "function": tool["function"]})
+        kind = str(tool.get("type") or "")
+        if kind == "namespace":
+            for inner in tool.get("tools") or []:
+                if isinstance(inner, dict):
+                    flat = _flat_function_tool(inner)
+                    if flat is not None:
+                        result.append(flat)
             continue
-        name = str(tool.get("name") or "").strip()
-        if not name:
+        if kind != "function":
             continue
-        function: Dict[str, Any] = {"name": name}
-        if tool.get("description"):
-            function["description"] = tool.get("description")
-        function["parameters"] = tool.get("parameters") or {"type": "object", "properties": {}}
-        if tool.get("strict") is not None:
-            function["strict"] = tool.get("strict")
-        result.append({"type": "function", "function": function})
+        flat = _flat_function_tool(tool)
+        if flat is not None:
+            result.append(flat)
     return result
 
 
