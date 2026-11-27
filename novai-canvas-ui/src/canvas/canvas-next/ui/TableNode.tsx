@@ -20,29 +20,44 @@ import { useCtl, useS } from "./ctx";
 import { Icon } from "./Icon";
 import { PreviewImg } from "./thumb";
 import { colTypeOf, COL_TYPE_LABEL } from "../table";
+import { parseElapsedSeconds, parseJobState, type ParseJob, type ParseJobState } from "../parseJob";
+import { reparseTable, stopTableParse, tableParseJob, tableParseStopped } from "./parseMedia";
+import type { ParseTemplate } from "../storyboardTable";
 import { CardWall, DetailDrawer, makeViewCtl, sourceVideoOf, ViewMenuButton, ViewTabs, ViewTools } from "./TableViews";
 
 /** 解析中的进度：转圈 + 已用秒数（视频解析一般 1–3 分钟，给个盼头，不靠长时间挂着的 toast） */
-/** 解析开始时间（按表节点记）：标题里的计时和节点里的四步进度用同一个起点，切视图 / 重渲不归零 */
-const parseStarted = new Map<string, number>();
-function useParseSeconds(id: string): number {
-  if (!parseStarted.has(id)) parseStarted.set(id, Date.now());
-  const t0 = parseStarted.get(id)!;
-  const [sec, setSec] = useState(() => Math.floor((Date.now() - t0) / 1000));
-  useEffect(() => { const tick = setInterval(() => setSec(Math.floor((Date.now() - t0) / 1000)), 500); return () => clearInterval(tick); }, [t0]);
+/** 起点来自表格 data.parseJob.startedAt：切视图 / 重渲 / 重开页面都不会把计时清零 */
+function useParseSeconds(startedAt: number): number {
+  const [sec, setSec] = useState(() => parseElapsedSeconds(startedAt));
+  useEffect(() => {
+    const tick = () => setSec(parseElapsedSeconds(startedAt));
+    tick();
+    const timer = setInterval(tick, 500);
+    return () => clearInterval(timer);
+  }, [startedAt]);
   return sec;
 }
-function ParseStatus({ id }: { id: string }) {
-  const sec = useParseSeconds(id);
+function ParseStatus({ startedAt }: { startedAt: number }) {
+  const sec = useParseSeconds(startedAt);
   return <span className="st tnum" data-parse-status style={{ color: "var(--fg2)", fontSize: 11 }}>解析中 · {sec}s<span style={{ color: "var(--fg3)", marginLeft: 4 }}>约 1–3 分钟</span></span>;
+}
+/** 标题旁的状态：解析中（进度 + 停止）/ 已停止 / 中断（原表重新解析）。只对带 parseJob 的视频解析表出现 */
+function ParseActions({ nodeId, job, state }: { nodeId: string; job: ParseJob<ParseTemplate> | null; state: ParseJobState }) {
+  const ctl = useCtl();
+  if (state === "running" && job) return <>
+    <ParseStatus startedAt={job.startedAt} />
+    <button className="tparse-stop" data-parse-stop title="停止这次解析（表格保留，可以再解析）" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); stopTableParse(ctl.store, nodeId); }}>停止</button>
+  </>;
+  if (state === "stopped" || state === "interrupted") return <button className="tparse-retry" data-parse-retry={state} title="按同一模板重新解析这段视频" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); void reparseTable(ctl, nodeId); }}>{state === "stopped" ? "解析已停止 · 重新解析" : "解析中断 · 重新解析"}</button>;
+  return null;
 }
 /**
  * 解析中（原型 v3）：四步进度条（抽帧 → 切镜 → 识别镜头 → 写表）+ 两张骨架卡片。
  * 后端是一次请求，前两步按经验时长推进，「识别镜头」一直亮到结果回来；不给假百分比，当前步只做呼吸。
  */
 const PARSE_STEPS = ["抽帧", "切镜", "识别镜头", "写表"];
-function ParseProgress({ id }: { id: string }) {
-  const sec = useParseSeconds(id);
+function ParseProgress({ startedAt }: { startedAt: number }) {
+  const sec = useParseSeconds(startedAt);
   const cur = sec < 2 ? 0 : sec < 5 ? 1 : 2;
   return <div className="tparse" data-parse-progress>
     <div className="tp-steps">{PARSE_STEPS.map((s, i) => <div key={s} className={"tp-step" + (i < cur ? " done" : i === cur ? " cur" : "")}><span>{s}</span><span className="tp-bar"><i /></span></div>)}</div>
@@ -181,10 +196,13 @@ export function TableNodeBody({ node, sel, full = false }: { node: CanvasNode; s
   const hasFirst = roles.some((r) => r.role === "first");
   // 视频「解析」正在给这张表出分镜：纯界面态（同文本节点的 ui.parsing），标题旁显示转圈和已用时间
   const parsing = useS((s) => s.ui.parsing.has(node.id));
+  // 残留的 parseJob + 这次会话没在跑 = 上次解析中断；刚点过停止的另算一种状态
+  const parseJob = tableParseJob(node);
+  const parseState = parseJobState(parseJob, parsing, tableParseStopped(node.id));
   // 解析结果落表的那一下：卡片 / 行从下方 8px 依次淡入、首帧由模糊变清晰（原型 v3），2.4s 后撤掉动效类
   const wasParsing = useRef(parsing); const [reveal, setReveal] = useState(false);
   useEffect(() => {
-    if (wasParsing.current && !parsing) { parseStarted.delete(node.id); setReveal(true); const t = setTimeout(() => setReveal(false), 2400); wasParsing.current = parsing; return () => clearTimeout(t); }
+    if (wasParsing.current && !parsing) { setReveal(true); const t = setTimeout(() => setReveal(false), 2400); wasParsing.current = parsing; return () => clearTimeout(t); }
     wasParsing.current = parsing; return undefined;
   }, [parsing, node.id]);
   // ── 视图：当前视图决定显示哪些列、哪些行、怎么排序分组；编辑始终写回原始行号 ──
@@ -199,11 +217,11 @@ export function TableNodeBody({ node, sel, full = false }: { node: CanvasNode; s
   useEffect(() => { if (detail !== null && detail >= t.rows.length) setDetail(null); }, [detail, t.rows.length]);
   return (
     <>
-      {full ? null : <div className="nhead"><span className="nhead-in">{parsing ? <i className="runsig" role="status" aria-label="解析中" /> : <Icon name="grid" size="xs" />}<span className="t">{t.title}</span>{parsing ? <ParseStatus id={node.id} /> : <span className="tnum" style={{ color: "var(--fg3)", fontSize: 11 }}>{t.rows.length} × {t.columns.length}{channels.length ? ` · ${channels.length} 个输入` : ""}</span>}<ViewMenuButton ctl={viewCtl} /></span></div>}
+      {full ? null : <div className="nhead"><span className="nhead-in">{parsing ? <i className="runsig" role="status" aria-label="解析中" /> : <Icon name="grid" size="xs" />}<span className="t">{t.title}</span>{parseState === "idle" ? <span className="tnum" style={{ color: "var(--fg3)", fontSize: 11 }}>{t.rows.length} × {t.columns.length}{channels.length ? ` · ${channels.length} 个输入` : ""}</span> : <ParseActions nodeId={node.id} job={parseJob} state={parseState} />}<ViewMenuButton ctl={viewCtl} /></span></div>}
       <div className={full ? "td-table" : "nbody"} style={full ? undefined : { height: node.h }} ref={rootRef}>
         <div className="tnode">
           {full ? <div className="tv-bar"><ViewTabs ctl={viewCtl} /><ViewTools ctl={viewCtl} shown={shown} total={t.rows.length} hint={view.type === "card" ? "点卡片看详情" : "点行尾 ⤢ 看详情 · ↑↓ 切换镜头"} /></div> : null}
-          {parsing && !full ? <ParseProgress id={node.id} /> : null}
+          {parsing && !full && parseJob ? <ParseProgress startedAt={parseJob.startedAt} /> : null}
           {parsing && !full ? null : view.type === "card" ? <CardWall reveal={reveal} t={t} roles={roles} cols={cols} groups={groups} groupCol={view.group} sel={sel} full={full} active={detail} onRow={setDetail} onOpenFull={() => window.dispatchEvent(new CustomEvent("cn:tabledoc", { detail: node.id }))} /> : null}
           <div className={"tgrid" + (reveal ? " reveal" : "")} ref={gridRef} hidden={view.type === "card" || (parsing && !full)} onWheel={(e) => { if (sel || editCell) e.stopPropagation(); }}>
             <table style={{ width: channels.length * TABLE_INPUT_COL_W + cols.length * 132 + 30 }}>
@@ -309,13 +327,16 @@ export function TableDocLayer() {
     document.addEventListener("keydown", onKey, true); return () => document.removeEventListener("keydown", onKey, true);
   });
   const n = useS((s) => id ? s.doc.nodes.find((x) => x.id === id) : undefined);
+  const parsing = useS((s) => (id ? s.ui.parsing.has(id) : false));
   if (!n || n.kind !== "table") return null;
   const td = tableOf(n); const title = td.title;
   const src = sourceVideoOf(store, n.id);
   const meta = [`${td.rows.length} ${td.columns.includes("首帧") ? "个镜头" : "行"}`, src ? `来自 ${genOf(src).title || "视频"}` : ""].filter(Boolean).join(" · ");
+  const parseJob = tableParseJob(n);
+  const parseState = parseJobState(parseJob, parsing, tableParseStopped(n.id));
   return <div className="textdoc wide" data-tabledoc style={closing ? { animation: "fadeOut 140ms var(--e-exit) forwards" } : undefined} onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) close(); }} onWheel={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
     <div className="td-panel" role="dialog" aria-label={title + " · 全屏编辑"} onPointerDown={(e) => e.stopPropagation()}>
-      <div className="td-top"><button className="td-back" aria-label="返回" data-tip="返回画布" onClick={close}><Icon name="left" /></button><span className="td-title"><b>{title}</b><span className="tnum">{meta}</span></span><span className="sp" />
+      <div className="td-top"><button className="td-back" aria-label="返回" data-tip="返回画布" onClick={close}><Icon name="left" /></button><span className="td-title"><b>{title}</b><span className="tnum">{meta}</span>{parseState === "idle" ? null : <ParseActions nodeId={n.id} job={parseJob} state={parseState} />}</span><span className="sp" />
         <button className="btn" data-act="storyboard-flow-top" onClick={() => { close(); storyboardPipeline(store, n.id); }}><Icon name="video" size="xs" />分镜出片</button></div>
       <TableNodeBody node={n} sel full />
     </div>

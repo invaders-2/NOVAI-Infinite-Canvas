@@ -2,6 +2,7 @@
 """canvas_action 的 parse_storyboard：助手一句话把视频拆成分镜表（和视频工具条「解析」同一个接口）。"""
 import asyncio
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ import main  # noqa: E402
 from tests.test_agent_canvas_action import image_node, make_png, new_canvas, run  # noqa: E402
 
 COLUMNS = ["镜号", "首帧", "起止", "时长", "画面描述", "景别", "机位", "运镜"]
+FRONTEND_STORYBOARD_TABLE = ROOT / "novai-canvas-ui/src/canvas/canvas-next/storyboardTable.ts"
 ROWS = [["1", "/output/storyboard_frames/a_01.jpg", "0.0–2.0s", "2.0s", "产品居中", "全景", "正面", "固定"],
         ["2", "/output/storyboard_frames/a_02.jpg", "2.0–4.0s", "2.0s", "特写按键", "特写", "俯拍", "推"]]
 
@@ -58,6 +60,9 @@ class RunTests(unittest.TestCase):
     def _fake(self, table):
         async def fake(payload):
             self.payload = payload
+            # 模型调用发生时读一次画布：验证占位表已经先落盘（rows 还是空的）
+            self.tables_during_call = [n for n in main.load_canvas(self.cid)["nodes"]
+                                       if str(n.get("kind")) == "table"]
             return {"ok": True, "text": "", "table": table, "template": payload.template, "model": "m", "prompt": ""}
         return mock.patch.object(main, "canvas_analyze_media", fake)
 
@@ -68,6 +73,18 @@ class RunTests(unittest.TestCase):
                          ("video", "/output/clip.mp4", "ecom", True))
         self.assertEqual((res["status"], res["shots"], res["generation_units"]), ("done", 2, 0))
         canvas = main.load_canvas(self.cid)
+        # 调模型前先落占位表：模板列、空 rows、同一套标题 / roles / view
+        self.assertEqual(len(self.tables_during_call), 1, "调模型前先落占位表")
+        placeholder = self.tables_during_call[0]
+        placeholder_table = placeholder["data"]["table"]
+        expected_columns = [name for name, _ in main.CANVAS_ANALYZE_TEMPLATES["ecom"]]
+        self.assertEqual(res["node_id"], placeholder["id"], "模型返回后填回同一张占位表")
+        self.assertEqual(placeholder_table["columns"], expected_columns)
+        self.assertEqual(placeholder_table["rows"], [], "占位表是空 rows")
+        self.assertEqual(placeholder_table["title"], main.CANVAS_ANALYZE_STORYBOARD_TITLE)
+        self.assertEqual(placeholder_table["roles"],
+                         ["skip" if c == "起止" else "" for c in expected_columns])
+        self.assertEqual(placeholder_table["view"], "card")
         node = main._agent_find_node(canvas, res["node_id"])
         t = node["data"]["table"]
         self.assertEqual((node["kind"], t["title"], t["columns"], t["rows"]), ("table", "解析 · 分镜表", COLUMNS, ROWS))
@@ -96,7 +113,42 @@ class RunTests(unittest.TestCase):
             run({"canvas_id": self.cid, "action": "parse_storyboard", "node_id": "v"})
         self.assertIn("调用视觉模型出错", str(ctx.exception))
         nodes = main.load_canvas(self.cid)["nodes"]
-        self.assertEqual(len(nodes), 2, "失败时不落空表")
+        tables = [n for n in nodes if str(n.get("kind")) == "table"]
+        # 第一次（模型没返回表）与第三次（接口报错）都先落过占位表；无效节点那次在调模型前就失败了
+        self.assertEqual(len(tables), 2, "开始解析就落占位表，失败时保留空 rows")
+        self.assertTrue(all(t["data"]["table"]["rows"] == [] for t in tables))
+
+
+class ContractTests(unittest.TestCase):
+    """建表口径对照：后端 helper 与前端 storyboardTable.ts 用同一套标题 / 列 / roles / view。"""
+
+    def test_meta_matches_template_columns(self):
+        for name, spec in main.CANVAS_ANALYZE_TEMPLATES.items():
+            columns = [column for column, _ in spec]
+            meta = main.canvas_analyze_storyboard_meta(columns)
+            self.assertEqual(meta["title"], main.CANVAS_ANALYZE_STORYBOARD_TITLE, name)
+            self.assertEqual(meta["roles"], ["skip" if c == "起止" else "" for c in columns], name)
+            self.assertEqual(meta["view"], "card", name)
+
+        # 老 12 列没有首帧 / 起止：不写 roles / view，留在表格视图
+        plain = main.canvas_analyze_storyboard_meta(["镜号", "时长", "画面描述"])
+        self.assertEqual(plain, {"title": main.CANVAS_ANALYZE_STORYBOARD_TITLE,
+                                 "roles": None, "view": None})
+        # 有起止没首帧：只写 roles
+        no_first = main.canvas_analyze_storyboard_meta(["镜号", "起止", "画面描述"])
+        self.assertEqual(no_first["roles"], ["", "skip", ""])
+        self.assertIsNone(no_first["view"])
+
+    def test_frontend_storyboard_contract_matches_backend(self):
+        src = FRONTEND_STORYBOARD_TABLE.read_text(encoding="utf-8")
+        self.assertIn(f'export const TABLE_TITLE = "{main.CANVAS_ANALYZE_STORYBOARD_TITLE}";', src)
+        for name, spec in main.CANVAS_ANALYZE_TEMPLATES.items():
+            match = re.search(r'\{ id: "%s".*?columns: \[(.*?)\] \}' % re.escape(name), src, re.S)
+            self.assertIsNotNone(match, f"前端缺少模板 {name}")
+            frontend_columns = re.findall(r'"([^"]+)"', match.group(1))
+            self.assertEqual(frontend_columns, [column for column, _ in spec], name)
+        self.assertIn('c === "起止" ? "skip"', src)
+        self.assertIn('columns.includes("首帧") ? "card"', src)
 
 
 if __name__ == "__main__":

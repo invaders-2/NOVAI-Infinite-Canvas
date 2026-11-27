@@ -34412,6 +34412,34 @@ CANVAS_ANALYZE_KEY_HINTS = {
     "motion": "视频运动提示词（这一镜的运镜与主体运动，如 \"Slow Dolly in + 顶部聚光跟随\"，中英混排可接受）",
 }
 
+# 分镜表的建表口径（标题 / 起止列跳过 / 带首帧默认创意视图）：后端唯一一份，
+# 与前端 novai-canvas-ui/src/canvas/canvas-next/storyboardTable.ts 对照（tests/test_agent_parse_storyboard.py）。
+CANVAS_ANALYZE_STORYBOARD_TITLE = "解析 · 分镜表"
+CANVAS_ANALYZE_STORYBOARD_SKIP_COLUMNS = ("起止",)
+
+
+def canvas_analyze_storyboard_meta(columns, title=None):
+    """按列名给分镜表的标题 / roles / view；没有对应列时 roles / view 不写。"""
+    header = [str(c) for c in (columns or [])]
+    roles = ["skip" if c in CANVAS_ANALYZE_STORYBOARD_SKIP_COLUMNS else "" for c in header]
+    return {"title": str(title or CANVAS_ANALYZE_STORYBOARD_TITLE)[:60],
+            "roles": roles if any(roles) else None,
+            "view": "card" if "首帧" in header else None}
+
+
+def canvas_analyze_storyboard_table(columns, rows, title=None):
+    """分镜表的 data.table：占位与模型返回填表都走这里，口径只此一处。"""
+    header = [str(c) for c in (columns or [])]
+    meta = canvas_analyze_storyboard_meta(header, title)
+    table = {"kind": "table", "version": 1, "title": meta["title"], "columns": header,
+             "rows": [[str(v) for v in (row or [])] for row in (rows or [])]}
+    if meta["roles"]:
+        table["roles"] = meta["roles"]
+    if meta["view"]:
+        table["view"] = meta["view"]
+    return table
+
+
 def canvas_analyze_template_name(value):
     name = str(value or "").strip().lower()
     return name if name in CANVAS_ANALYZE_TEMPLATES else ""
@@ -51446,7 +51474,7 @@ _CANVAS_ACTION_VIDEO = ("video_replace", "video_remove", "video_extend", "video_
 _CANVAS_ACTION_PARSE = ("parse_storyboard",)
 _CANVAS_ACTION_PARSE_TEMPLATES = {"storyboard": "storyboard", "完整": "storyboard", "完整分镜": "storyboard", "影视": "storyboard",
                                   "ecom": "ecom", "电商": "ecom", "电商短视频": "ecom", "lite": "lite", "精简": "lite"}
-_CANVAS_ACTION_PARSE_TITLE = "解析 · 分镜表"      # 与前端 parseMedia.ts 的 TABLE_TITLE 一致
+_CANVAS_ACTION_PARSE_TITLE = CANVAS_ANALYZE_STORYBOARD_TITLE  # 与前端 storyboardTable.ts 的 TABLE_TITLE 同一份口径
 _CANVAS_ACTION_PARSE_SIZE = (1240, 360)          # 与前端 TABLE_W / TABLE_H 一致
 _CANVAS_ACTION_VIDEO_MODE = {"video_replace": "video_edit", "video_remove": "video_edit",
                              "video_extend": "video_extend", "video_retake": "video_edit"}
@@ -52025,7 +52053,8 @@ async def _canvas_action_video(args):
 
 async def _canvas_action_parse(args):
     """解析分镜：视频节点 → 右边一张「解析 · 分镜表」（每镜首帧、起止、镜头语言），并从视频连线过来。
-    走和视频工具条「解析」同一个接口与模板；表的口径照前端 parseMedia.ts（起止列不当生成输入、带首帧默认卡片视图）。"""
+    走和视频工具条「解析」同一个接口与模板；先落空 rows 占位表再调模型，模型返回后填回同一张表。
+    建表口径只走 canvas_analyze_storyboard_table（与前端 storyboardTable.ts 对照）。"""
     canvas = load_canvas(args["canvas_id"])
     source = _agent_find_node(canvas, args["node_id"])
     if source is None:
@@ -52034,6 +52063,29 @@ async def _canvas_action_parse(args):
     if str(source.get("kind") or "") != "video" or not url:
         raise AgentToolError(f"{_agent_node_ref(source)} 不是有结果的视频节点：解析分镜只处理视频", code="invalid_args")
     template = (args.get("params") or {}).get("template") or "storyboard"
+    columns = [name for name, _ in CANVAS_ANALYZE_TEMPLATES[template]]
+    title = args.get("title") or _CANVAS_ACTION_PARSE_TITLE
+    w, h = _CANVAS_ACTION_PARSE_SIZE
+    state = {}
+
+    def _add_table(canvas, table_columns, rows, x, y):
+        node = _agent_beat_new_table_node(title, table_columns, rows, x, y)
+        node["w"], node["h"] = w, h
+        node["data"]["table"] = canvas_analyze_storyboard_table(table_columns, rows, title)
+        canvas.setdefault("nodes", []).append(node)
+        canvas.setdefault("connections", []).append(_agent_beat_edge(args["node_id"], node["id"]))
+        return node
+
+    def _place(canvas):
+        if _agent_find_node(canvas, args["node_id"]) is None:
+            raise AgentToolError(f"节点 {args['node_id']} 不存在", code="node_not_found", status_code=404)
+        x, y = _agent_beat_place(canvas, [args["node_id"]], w, h)
+        node = _add_table(canvas, columns, [], x, y)
+        state.update({"node_id": node["id"], "x": x, "y": y})
+        return None
+
+    # 先落占位表（空 rows）再调模型：解析失败时画布上也能看到这次尝试过的表
+    _agent_mutate_canvas(args["canvas_id"], _place)
     try:
         res = await canvas_analyze_media(CanvasAnalyzeMediaRequest(kind="video", video_url=url, template=template,
                                                                    table_only=True))
@@ -52043,26 +52095,19 @@ async def _canvas_action_parse(args):
     if not isinstance(table, dict) or not table.get("columns") or not table.get("rows"):
         raise AgentToolError("模型没有返回分镜表，换一个视觉模型（设置 › 反推设置）再试", code="upstream_error")
     columns = [str(c) for c in table["columns"]]
-    w, h = _CANVAS_ACTION_PARSE_SIZE
-    state = {}
+    rows = table["rows"]
 
-    def _mutate(canvas):
-        if _agent_find_node(canvas, args["node_id"]) is None:
-            raise AgentToolError(f"节点 {args['node_id']} 不存在", code="node_not_found", status_code=404)
-        x, y = _agent_beat_place(canvas, [args["node_id"]], w, h)
-        node = _agent_beat_new_table_node(args.get("title") or _CANVAS_ACTION_PARSE_TITLE, columns, table["rows"], x, y)
-        node["w"], node["h"] = w, h
-        data_table = node["data"]["table"]
-        if "起止" in columns:
-            data_table["roles"] = ["skip" if c == "起止" else "" for c in columns]
-        if "首帧" in columns:
-            data_table["view"] = "card"
-        canvas.setdefault("nodes", []).append(node)
-        canvas.setdefault("connections", []).append(_agent_beat_edge(args["node_id"], node["id"]))
+    def _fill(canvas):
+        node = _agent_find_node(canvas, state["node_id"])
+        if node is None:
+            node = _add_table(canvas, columns, rows, state["x"], state["y"])
+        else:
+            node["data"]["table"] = canvas_analyze_storyboard_table(columns, rows, title)
+            node["text"] = title
         state["node"] = node
         return None
 
-    _agent_mutate_canvas(args["canvas_id"], _mutate)
+    _agent_mutate_canvas(args["canvas_id"], _fill)
     node = state["node"]
     shots = len(node["data"]["table"]["rows"])
     return {"node_id": node["id"], "title": node["data"]["table"]["title"], "status": "done", "kind": "table",

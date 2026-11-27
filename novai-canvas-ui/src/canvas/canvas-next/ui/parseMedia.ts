@@ -15,11 +15,16 @@
 import { isAssetRef } from "../../canvasAssetRefs";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { bounds, clampTrim, genOf, outOf, uid } from "../model";
+import { PARSE_TEMPLATES, PARSE_TEMPLATE_IDS, TABLE_COLUMNS, TABLE_H, TABLE_TITLE, TABLE_W, storyboardTableData, templateColumns, type ParseTemplate } from "../storyboardTable";
+import { makeParseJob, parseJobOf, parseJobTemplate, withParseJob, type ParseJob } from "../parseJob";
 import { normalizeTable, tableOf, withTable, type TableData } from "../table";
 import type { CanvasStore } from "../store";
 import { toDataUrl } from "./editors/sourceToDataUrl";
 import { grabVideoFrame, grabVideoFrameAt } from "./editors/registry";
 import type { Ctl } from "./ctx";
+
+export { PARSE_TEMPLATES } from "../storyboardTable";
+export type { ParseTemplate } from "../storyboardTable";
 
 const ENDPOINT = "/api/canvas-analyze-media";
 /** 长边上限与 JPEG 质量：视觉模型够看，又能把体积压到 8MB 以内 */
@@ -33,26 +38,6 @@ const FALLBACK_EDGE = 896;
 const FALLBACK_QUALITY = 0.85;
 const MAX_FRAMES = 8;
 const TIMEOUT_MS = 90 * 1000;
-/** 分镜表：视频节点右侧 / 文本节点正下方 80px，宽 1240 高 360 */
-const TABLE_TITLE = "解析 · 分镜表";
-const TABLE_W = 1240;
-const TABLE_H = 360;
-/** 建表占位用的 12 列表头（和后端契约一致）；响应里的 columns 会整列替换它 */
-const TABLE_COLUMNS = ["镜号", "时长", "画面描述", "角色", "角色描述", "景别", "情绪", "光影氛围", "音效", "对白", "分镜提示词", "视频运动提示词"];
-
-/**
- * 分镜模板（「更多 › 解析设置」）：列与后端 CANVAS_ANALYZE_TEMPLATES 一致。
- * 首帧由后端按每镜开始时间截图，起止由后端按模型给的 start/end 算。
- */
-export type ParseTemplate = "storyboard" | "ecom" | "lite";
-export const PARSE_TEMPLATES: Array<{ id: ParseTemplate; label: string; desc: string; columns: string[] }> = [
-  { id: "storyboard", label: "完整分镜", desc: "16 列，含首帧、起止、机位、运镜",
-    columns: ["镜号", "首帧", "起止", "时长", "画面描述", "角色", "角色描述", "景别", "机位", "运镜", "情绪", "光影氛围", "音效", "对白", "分镜提示词", "视频运动提示词"] },
-  { id: "ecom", label: "电商短视频", desc: "多出卖点、字幕文案、音乐",
-    columns: ["镜号", "首帧", "起止", "时长", "画面描述", "景别", "机位", "运镜", "卖点", "字幕文案", "音乐", "分镜提示词", "视频运动提示词"] },
-  { id: "lite", label: "精简", desc: "7 列，只留出图要用的",
-    columns: ["镜号", "首帧", "起止", "画面描述", "景别", "运镜", "分镜提示词"] },
-];
 const PARSE_SETTINGS_KEY = "novai_canvas_parse_settings_v1";
 export type ParseSettings = { template: ParseTemplate };
 /** 本机记住上次的解析设置；读不到 / 不认识就用「完整分镜」 */
@@ -66,12 +51,6 @@ export function getParseSettings(): ParseSettings {
 }
 export function setParseSettings(next: ParseSettings): void {
   try { localStorage.setItem(PARSE_SETTINGS_KEY, JSON.stringify(next)); } catch { /* 存不了就只这次生效 */ }
-}
-const templateColumns = (id: ParseTemplate) => PARSE_TEMPLATES.find((x) => x.id === id)?.columns || TABLE_COLUMNS;
-/** 「起止」只是给人看的时间码，不该拼进出图提示词：列用途固定为「不使用」 */
-function storyboardRoles(columns: string[]): string[] | undefined {
-  const roles = columns.map((c) => (c === "起止" ? "skip" : ""));
-  return roles.some(Boolean) ? roles : undefined;
 }
 /** 长视频后端可能「首次 100 秒 + 降级重试一次」，最坏 200 秒上下；视频接口超时按 300 秒给 */
 const VIDEO_TIMEOUT_MS = 300 * 1000;
@@ -87,6 +66,44 @@ const VISIBLE_MARGIN = 24;
 
 /** 按节点 id 防重复点击：同一节点解析中再点直接忽略，不并发打接口 */
 const inFlight = new Set<string>();
+
+/** 正在跑的视频解析（按表格节点记）：停止按钮用它掐断 fetch；canceled 用来把「用户停」和真失败分开 */
+const parseJobs = new Map<string, { controller: AbortController; canceled: boolean; template: ParseTemplate }>();
+/** 本次会话里刚被用户停掉的表 → 停止时的模板（parseJob 按约定要清，模板留在这里供「重新解析」沿用） */
+const stoppedTables = new Map<string, ParseTemplate>();
+export const tableParseJob = (node: CanvasNode): ParseJob<ParseTemplate> | null => parseJobOf(node.data, PARSE_TEMPLATE_IDS, "storyboard");
+export const tableParseStopped = (tableId: string): boolean => stoppedTables.has(tableId);
+function writeParseJob(store: CanvasStore, tableId: string, job: ParseJob<ParseTemplate> | null): void {
+  store.updateNode(tableId, (n) => ({ ...n, data: withParseJob(n.data, job) }), { history: false });
+}
+/** 停止：先 abort 再清 parseJob；表格和已经落下的内容都保留 */
+export function stopTableParse(store: CanvasStore, tableId: string): boolean {
+  const running = parseJobs.get(tableId);
+  if (!running) return false;
+  running.canceled = true;
+  running.controller.abort();
+  parseJobs.delete(tableId);
+  stoppedTables.set(tableId, running.template);
+  writeParseJob(store, tableId, null);
+  store.setUI({ parsing: new Set([...store.state.ui.parsing].filter((id) => id !== tableId)) });
+  store.toast("已停止解析");
+  return true;
+}
+/** 重新解析：按残留 / 上一次的模板，把结果写回同一张表（不再新建一张） */
+export async function reparseTable(ctl: Ctl, tableId: string): Promise<void> {
+  const store = ctl.store;
+  const table = store.node(tableId);
+  if (!table || table.kind !== "table") return;
+  const job = parseJobOf(table.data, PARSE_TEMPLATE_IDS, "storyboard");
+  const template = parseJobTemplate(job, stoppedTables.get(tableId), getParseSettings().template);
+  const src = store.state.doc.edges
+    .filter((e) => e.to === tableId)
+    .map((e) => store.node(e.from))
+    .find((n): n is CanvasNode => !!n && n.kind === "video");
+  if (!src) { store.toast("找不到这张分镜表对应的原视频"); return; }
+  stoppedTables.delete(tableId);
+  await runVideoParse(ctl, src, { table, template });
+}
 
 /** 素材库页「反推设置」的本机记忆（web/src/pages/assets/lib/state.js 的 LOCAL_CAPTION_SETTINGS_KEY） */
 const CAPTION_SETTINGS_KEY = "asset_manager_local_caption_settings_v1";
@@ -339,11 +356,17 @@ function captionModel(): { provider: string; model: string } {
  * 成功返回正文、实际用的模型（可能为空）和后端顺带给的分镜表（table 可能是 null）。
  * 视频 table_only 这条只认表格，text 允许为空；图片 / 单帧仍要求有正文。
  */
-async function requestParse(body: ParseBody, opts: { requireText?: boolean; timeoutMs?: number; timeoutText?: string } = {}): Promise<{ text: string; model: string; table: unknown }> {
+async function requestParse(body: ParseBody, opts: { requireText?: boolean; timeoutMs?: number; timeoutText?: string; signal?: AbortSignal } = {}): Promise<{ text: string; model: string; table: unknown }> {
   const requireText = opts.requireText !== false;
   const caption = captionModel();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? TIMEOUT_MS);
+  // 停止按钮的 AbortSignal 接进同一条 fetch：外部 abort 与超时共用 controller，finally 里解绑
+  const onAbort = () => controller.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     const response = await fetch(ENDPOINT, {
       method: "POST",
@@ -369,6 +392,7 @@ async function requestParse(body: ParseBody, opts: { requireText?: boolean; time
     throw error;
   } finally {
     clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -398,15 +422,14 @@ function revealIfOffscreen(ctl: Ctl, nodes: CanvasNode[]): void {
 /** 建表占位：按模板列出表头 + 1 行空行，让用户点完立刻看到表格（成功后再用响应整表替换） */
 function emptyStoryboard(template: ParseTemplate): TableData {
   const columns = [...templateColumns(template)];
-  return { kind: "table", version: 1, title: TABLE_TITLE, columns, rows: [columns.map(() => "")], roles: storyboardRoles(columns), view: "card" };
+  return storyboardTableData(columns, [columns.map(() => "")]);
 }
 
 /** 响应里的 table → 可落库的 TableData；null / 形状不对 / 空表都当「这次没有表」 */
 function tableDataOf(raw: unknown): TableData | null {
   const t = normalizeTable(raw, false);
   if (!t || !t.columns.length || !t.rows.length) return null;
-  // 带首帧的分镜表默认打开创意视图（卡片墙）；老 12 列没有图，留在表格视图
-  return { kind: "table", version: 1, title: TABLE_TITLE, columns: t.columns, rows: t.rows, roles: storyboardRoles(t.columns), ...(t.columns.includes("首帧") ? { view: "card" as const } : {}) };
+  return storyboardTableData(t.columns, t.rows);
 }
 
 /**
@@ -516,17 +539,26 @@ async function runParse(ctl: Ctl, node: CanvasNode, singleFrame: boolean): Promi
 /**
  * 视频解析专用流程（table_only）：不建文本节点，先在视频右侧建表格 + 连边 + 选中，
  * 再取 6 帧打接口；成功用响应整表替换占位，失败把原因写进第一行「画面描述」列，表格保留。
+ * 表格 data.parseJob 记开始时间 / 模板：标题旁显示进度和「停止」，页面重开后靠残留记录认中断、原表重跑。
  */
-async function runVideoParse(ctl: Ctl, node: CanvasNode): Promise<void> {
+async function runVideoParse(ctl: Ctl, node: CanvasNode, opts: { table?: CanvasNode; template?: ParseTemplate } = {}): Promise<void> {
   const store = ctl.store;
   if (inFlight.has(node.id)) { store.toast("正在解析…"); return; }
   inFlight.add(node.id);
+  const template = opts.template || getParseSettings().template;
   let table: CanvasNode;
-  const { template } = getParseSettings();
   try {
     const src = store.node(node.id);
     if (!src) throw new Error("节点已经不在画布上");
-    table = createVideoTable(store, src, template);
+    if (opts.table) {
+      const fresh = store.node(opts.table.id);
+      if (!fresh) throw new Error("分镜表已经不在画布上");
+      // 重新解析：清掉上次的失败原因 / 残留结果，按同一模板重新占位
+      store.updateNode(fresh.id, (n) => withTable(n, emptyStoryboard(template)), { history: false });
+      table = fresh;
+    } else {
+      table = createVideoTable(store, src, template);
+    }
   } catch (error) {
     // 建表这一步就失败：没有节点可写，只 toast
     const { reason, hint } = failureOf(error);
@@ -535,26 +567,37 @@ async function runVideoParse(ctl: Ctl, node: CanvasNode): Promise<void> {
     inFlight.delete(node.id);
     return;
   }
+  const running = { controller: new AbortController(), canceled: false, template };
+  parseJobs.set(table.id, running);
+  stoppedTables.delete(table.id);
+  // 先记 parseJob（标题旁的进度按 startedAt 算，重开后靠它认中断），再置「解析中」
+  writeParseJob(store, table.id, makeParseJob(template));
   revealIfOffscreen(ctl, [table]);
   // 进度直接显示在表格节点上（标题旁转圈 + 已用时间），不再挂一个 3 分钟的 toast
   store.setUI({ parsing: new Set([...store.state.ui.parsing, table.id]) });
   try {
     const payload = await collect(store, node, false, template);
     assertPayloadSize(payload);
+    if (running.canceled) return;
     // table_only 这条只认表格，正文允许为空
-    const parsed = await requestParse(payload, { requireText: false, timeoutMs: VIDEO_TIMEOUT_MS, timeoutText: VIDEO_TIMEOUT_TEXT });
+    const parsed = await requestParse(payload, { requireText: false, timeoutMs: VIDEO_TIMEOUT_MS, timeoutText: VIDEO_TIMEOUT_TEXT, signal: running.controller.signal });
+    if (running.canceled) return;
     const data = tableDataOf(parsed.table);
     if (!data) throw new Error("模型没有返回分镜表");
     if (store.node(table.id)) fillTable(store, table.id, data);
     store.toast(parsed.model ? `已生成分镜表（${parsed.model}）` : "已生成分镜表");
   } catch (error) {
+    // 用户点停止：stopTableParse 已经清 job / 提示，别再把 abort 写成「解析失败」
+    if (running.canceled) return;
     const { reason, hint } = failureOf(error);
     // 表格保留不删（用户已经看到它了）：把原因写进第一行「画面描述」
     writeTableFailure(store, table.id, reason);
     store.toast(`解析失败：${reason}${hint}`, 5000);
     console.warn("[canvas] 解析失败", error);
   } finally {
+    writeParseJob(store, table.id, null);
     store.setUI({ parsing: new Set([...store.state.ui.parsing].filter((id) => id !== table.id)) });
+    if (parseJobs.get(table.id) === running) parseJobs.delete(table.id);
     inFlight.delete(node.id);
   }
 }

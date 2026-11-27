@@ -3583,6 +3583,11 @@ body:has([data-tabledoc]) #pop{z-index:90}
 @keyframes tpRowIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes tpUnblur{from{filter:blur(8px)}to{filter:none}}
 @media (prefers-reduced-motion:reduce){.cn-root .tp-step.cur .tp-bar i,.cn-root .tp-shim::after,.cn-root .tp-fill,.cn-root .tcards.reveal .tcard,.cn-root .tgrid.reveal tbody tr,.cn-root .tcards.reveal .tc-cover img,.cn-root .tgrid.reveal tbody tr img{animation:none}}
+/* 解析任务可停：标题旁的「停止 / 已停止 · 重新解析」（软底，不画描边） */
+.cn-root .tparse-stop,.cn-root .tparse-retry{height:20px;padding:0 8px;border-radius:6px;background:rgba(var(--ink),.10);color:var(--fg2);font-size:11px;line-height:20px;flex:none;transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std)}
+.cn-root .tparse-stop:hover,.cn-root .tparse-retry:hover{background:rgba(var(--ink),.16);color:var(--hi)}
+.cn-root .tparse-retry{color:var(--fg)}
+.cn-root .textdoc .td-title .tparse-stop,.cn-root .textdoc .td-title .tparse-retry{align-self:center}
 
 /* 首帧按图片原比例显示（竖版视频的分镜就是竖图）：有图时不再锁 16:9、不裁切；没图 / 骨架仍按 16:9 占位 */
 .cn-root .tdd-cover:has(img){aspect-ratio:auto}
