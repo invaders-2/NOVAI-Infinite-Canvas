@@ -23,7 +23,10 @@ if str(ROOT) not in sys.path:
 SERVER_ENTRY = str(ROOT / "novai_mcp_server.py")
 EXPECTED_TOOLS = ["novai_canvas_list", "novai_canvas_get", "novai_node_create",
                   "novai_node_update", "novai_image_generate", "novai_canvas_create",
-                  "novai_node_delete"]
+                  "novai_node_delete",
+                  # 4 个新增工具（等任务 / 看图 / 导出到授权文件夹 / 从授权文件夹导入）
+                  "novai_task_wait", "novai_view_media", "novai_export_nodes",
+                  "novai_import_files"]
 
 
 class _FakeNovai(BaseHTTPRequestHandler):

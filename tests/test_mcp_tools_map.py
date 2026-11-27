@@ -1,0 +1,233 @@
+# -*- coding: utf-8 -*-
+"""A2：MCP 动态工具目录（GET /api/agent/tools → novai_<原名>）。
+
+覆盖：
+- 没有 NOVAI_CODEX_TOKEN 时工具表与原来一致（旧 7 个 + 新增 4 个，不拉动态目录）；
+- 有令牌时把后端目录（source=agent）全部映射成 novai_<原名>，web / mcp__ 两类不进这条通道；
+- inputSchema 直接用后端 schema（不手抄第二份），canvas_id 缺省值来自 NOVAI_CANVAS_ID；
+- 工具说明 = 后端 description 首句 + 一行「花/不花生成额度」；
+- 调用 novai_<原名> 打到 POST /api/agent/beat-tools/<原名>（带 Bearer 令牌、补 canvas_id）；
+- 真实工具目录与 AGENT_TOOLS 一一对应。
+"""
+import json
+import os
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from server.mcp import protocol, server_tools  # noqa: E402
+
+CODEX_TOKEN = "tk-test-codex-123"
+CANVAS_ID = "c-env-default"
+
+CATALOG = {"total": 3, "tools": [
+    {"name": "get_canvas",
+     "description": "读取画布快照摘要（节点列表/连线/视口），了解当前画布状态。这句不该进 MCP 说明。",
+     "schema": {"type": "object", "properties": {"canvas_id": {"type": "string"}},
+                "required": ["canvas_id"]},
+     "cost": "free", "source": "agent"},
+    {"name": "generate_image",
+     "description": "一句话出图：在画布创建「提示词节点 → 图片节点」完整工作流并连线。",
+     "schema": {"type": "object", "properties": {"canvas_id": {"type": "string"},
+                                                 "prompt": {"type": "string"}},
+                "required": ["canvas_id", "prompt"]},
+     "cost": "generation", "source": "agent"},
+    {"name": "web_search", "description": "联网搜索", "schema": {"type": "object"},
+     "cost": "free", "source": "web"},
+]}
+
+BASE_NAMES = ["novai_canvas_list", "novai_canvas_get", "novai_node_create", "novai_node_update",
+              "novai_image_generate", "novai_canvas_create", "novai_node_delete",
+              "novai_task_wait", "novai_view_media", "novai_export_nodes", "novai_import_files"]
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        return
+
+    def _send(self, status, payload, content_type="application/json"):
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        self.server.requests.append({"method": "GET", "path": path, "headers": dict(self.headers),
+                                     "body": None})
+        if path == "/api/agent/tools":
+            return self._send(200, CATALOG)
+        if path.startswith("/api/canvases/"):
+            return self._send(200, {"canvas": {"id": path.rsplit("/", 1)[-1], "title": "画布",
+                                               "nodes": [], "connections": []}})
+        return self._send(404, {"detail": "not found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            body = {}
+        path = urlsplit(self.path).path
+        self.server.requests.append({"method": "POST", "path": path, "headers": dict(self.headers),
+                                     "body": body})
+        tool = path.rsplit("/", 1)[-1]
+        return self._send(200, {"ok": True, "tool": tool, "result": {"echo": body.get("args")},
+                                "message": "执行成功"})
+
+
+class CatalogMapTests(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base_url = "http://127.0.0.1:%d" % cls.httpd.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def setUp(self):
+        self.httpd.requests = []
+        server_tools.reset_catalog_cache()
+        for key in (server_tools.ENV_CODEX_TOKEN, server_tools.ENV_CANVAS_ID):
+            os.environ.pop(key, None)
+
+    def tearDown(self):
+        for key in (server_tools.ENV_CODEX_TOKEN, server_tools.ENV_CANVAS_ID):
+            os.environ.pop(key, None)
+        server_tools.reset_catalog_cache()
+
+    def with_token(self):
+        os.environ[server_tools.ENV_CODEX_TOKEN] = CODEX_TOKEN
+        os.environ[server_tools.ENV_CANVAS_ID] = CANVAS_ID
+        server_tools.reset_catalog_cache()
+
+    def test_without_token_keeps_static_tool_table(self):
+        names = [tool["name"] for tool in server_tools.tools_list(self.base_url)]
+        self.assertEqual(names, BASE_NAMES)
+        self.assertEqual(names, list(server_tools.TOOL_NAMES))
+        self.assertEqual(self.httpd.requests, [], "没令牌不该去拉后端目录")
+
+    def test_with_token_maps_agent_tools_only(self):
+        self.with_token()
+        names = [tool["name"] for tool in server_tools.tools_list(self.base_url)]
+        self.assertEqual(len(names), len(BASE_NAMES) + 2)
+        self.assertIn("novai_get_canvas", names)
+        self.assertIn("novai_generate_image", names)
+        self.assertNotIn("novai_web_search", names, "source=web 的工具不进这条通道")
+        for name in BASE_NAMES:
+            self.assertIn(name, names, "旧工具与新增工具一个都不能少")
+
+    def test_schema_comes_from_backend_catalog(self):
+        self.with_token()
+        tools = {tool["name"]: tool for tool in server_tools.tools_list(self.base_url)}
+        schema = tools["novai_get_canvas"]["inputSchema"]
+        self.assertEqual(schema["properties"]["canvas_id"]["default"], CANVAS_ID)
+        self.assertEqual(schema["required"], [], "有默认画布时 canvas_id 不再是必填")
+        self.assertEqual(schema["properties"]["canvas_id"]["type"], "string")
+        image_schema = tools["novai_generate_image"]["inputSchema"]
+        self.assertIn("prompt", image_schema["properties"])
+        self.assertEqual(image_schema["required"], ["prompt"])
+
+    def test_description_first_sentence_and_cost_line(self):
+        self.with_token()
+        tools = {tool["name"]: tool for tool in server_tools.tools_list(self.base_url)}
+        free = tools["novai_get_canvas"]["description"]
+        self.assertTrue(free.startswith("读取画布快照摘要"), free)
+        self.assertNotIn("这句不该进 MCP 说明", free)
+        self.assertIn("不花生成额度", free)
+        paid = tools["novai_generate_image"]["description"]
+        self.assertIn("花生成额度", paid)
+        self.assertEqual(len(paid.splitlines()), 2, "首句一行 + 额度一行")
+
+    def test_dynamic_call_goes_to_beat_tools(self):
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_get_canvas", {"canvas_id": "c1"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["path"], "/api/agent/beat-tools/get_canvas")
+        self.assertEqual(posts[0]["headers"].get("Authorization"), "Bearer %s" % CODEX_TOKEN)
+        self.assertEqual(posts[0]["body"]["args"]["canvas_id"], "c1")
+        self.assertEqual(outcome["data"]["echo"]["canvas_id"], "c1")
+
+    def test_default_canvas_id_is_injected(self):
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_generate_image", {"prompt": "一只猫"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        self.assertEqual(posts[0]["body"]["args"]["canvas_id"], CANVAS_ID)
+        self.assertEqual(posts[0]["body"]["args"]["prompt"], "一只猫")
+
+    def test_old_tool_without_token_uses_legacy_path(self):
+        outcome = server_tools.dispatch(self.base_url, "", "novai_node_create",
+                                        {"canvas_id": "c1", "type": "text", "text": "hi"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        self.assertEqual(posts[0]["path"], "/api/agent/tools/create_node")
+        self.assertFalse(posts[0]["headers"].get("Authorization"), "旧通道不带 Codex 令牌")
+
+    def test_old_tool_gets_default_canvas_id(self):
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_canvas_get", {})
+        self.assertTrue(outcome["ok"], outcome)
+        paths = [item["path"] for item in self.httpd.requests if item["method"] == "GET"]
+        self.assertEqual(paths, ["/api/canvases/%s" % CANVAS_ID])
+
+    def test_old_tools_with_token_use_beat_path(self):
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_node_create",
+                                        {"canvas_id": "c1", "type": "text", "text": "hi"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        self.assertEqual(posts[0]["path"], "/api/agent/beat-tools/create_node")
+        self.assertEqual(posts[0]["headers"].get("Authorization"), "Bearer %s" % CODEX_TOKEN)
+
+    def test_protocol_tools_list_is_dynamic(self):
+        self.with_token()
+        response = protocol.build_response({"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                                           self.base_url, "", 5.0)
+        names = [tool["name"] for tool in response["result"]["tools"]]
+        self.assertIn("novai_get_canvas", names)
+        self.assertIn("novai_node_create", names)
+
+    def test_unknown_dynamic_name_is_rejected(self):
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_no_such_agent_tool", {})
+        self.assertFalse(outcome["ok"])
+        self.assertIn("未知工具", outcome["text"])
+
+    def test_real_catalog_maps_one_to_one_with_agent_tools(self):
+        import main
+        catalog = main._agent_build_tools_catalog()
+        agent_items = [item for item in catalog if server_tools._is_agent_entry(item)]
+        mapped = {server_tools.build_agent_tool(item)["name"] for item in agent_items}
+        expected = {server_tools.agent_tool_name(item["name"]) for item in agent_items}
+        self.assertEqual(mapped, expected)
+        self.assertEqual(len(mapped), len(agent_items))
+        names = {item["name"] for item in agent_items}
+        self.assertEqual(names, set(main.AGENT_TOOLS), "动态目录必须覆盖 AGENT_TOOLS 全部工具")
+        for item in agent_items:
+            self.assertIn(item["cost"], ("generation", "free"), item["name"])
+            self.assertEqual(item["source"], "agent")
+
+
+if __name__ == "__main__":
+    unittest.main()

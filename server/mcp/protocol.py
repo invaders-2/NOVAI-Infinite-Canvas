@@ -52,6 +52,13 @@ def _tool_result(outcome: Dict[str, Any]) -> Dict[str, Any]:
     ok = bool(outcome.get("ok"))
     text = str(outcome.get("text") or ("" if ok else "工具执行失败"))
     result: Dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": not ok}
+    # 看图类工具（novai_view_media）：MCP image content，text 块在前当摘要 / 降级说明
+    for image in (outcome.get("images") or []):
+        if not isinstance(image, dict) or not image.get("data"):
+            continue
+        result["content"].append({"type": "image",
+                                  "data": str(image.get("data")),
+                                  "mimeType": str(image.get("mimeType") or "image/png")})
     data = outcome.get("data")
     if ok and isinstance(data, dict):
         result["structuredContent"] = data
@@ -81,7 +88,8 @@ def build_response(message: Any, base_url: str, token: str,
     if method == "ping":
         return _ok(request_id, {})
     if method == "tools/list":
-        return _ok(request_id, {"tools": server_tools.TOOLS})
+        # 有 NOVAI_CODEX_TOKEN 时动态追加全部 novai_ 工具（目录来自后端 /api/agent/tools）
+        return _ok(request_id, {"tools": server_tools.tools_list(base_url, token, timeout)})
     if method == "tools/call":
         name = str(params.get("name") or "").strip()
         arguments = params.get("arguments")

@@ -115,8 +115,59 @@ class RunTests(unittest.TestCase):
         nodes = main.load_canvas(self.cid)["nodes"]
         tables = [n for n in nodes if str(n.get("kind")) == "table"]
         # 第一次（模型没返回表）与第三次（接口报错）都先落过占位表；无效节点那次在调模型前就失败了
-        self.assertEqual(len(tables), 2, "开始解析就落占位表，失败时保留空 rows")
-        self.assertTrue(all(t["data"]["table"]["rows"] == [] for t in tables))
+        self.assertEqual(len(tables), 2, "开始解析就落占位表，失败时表格保留不删")
+        reasons = []
+        for table in tables:
+            meta = table["data"]["table"]
+            rows = meta["rows"]
+            self.assertEqual(len(rows), 1, "失败原因写进第一行，不留空表")
+            at = meta["columns"].index("画面描述")
+            self.assertTrue(rows[0][at].startswith("解析失败："), rows[0][at])
+            self.assertEqual([value for index, value in enumerate(rows[0]) if index != at],
+                             [""] * (len(rows[0]) - 1), "只有「画面描述」有字")
+            reasons.append(rows[0][at])
+        self.assertTrue(any("模型没有返回分镜表" in reason for reason in reasons), reasons)
+        self.assertTrue(any("调用视觉模型出错" in reason for reason in reasons), reasons)
+
+    def test_failure_reason_is_replaced_when_retry_succeeds(self):
+        with self._fake(None), self.assertRaises(main.AgentToolError):
+            run({"canvas_id": self.cid, "action": "parse_storyboard", "node_id": "v"})
+        tables = [n for n in main.load_canvas(self.cid)["nodes"] if str(n.get("kind")) == "table"]
+        failed_node = tables[0]
+        with self._fake({"columns": COLUMNS, "rows": ROWS}):
+            res = run({"canvas_id": self.cid, "action": "parse_storyboard", "node_id": "v"})
+        node = main._agent_find_node(main.load_canvas(self.cid), res["node_id"])
+        self.assertEqual(node["data"]["table"]["rows"], ROWS, "重新解析成功时新表是模型结果，不带失败行")
+        old = main._agent_find_node(main.load_canvas(self.cid), failed_node["id"])
+        self.assertIsNotNone(old, "上次失败的表格保留（用户能看出那次为什么没成）")
+        self.assertIn("解析失败：", old["data"]["table"]["rows"][0][COLUMNS.index("画面描述")])
+
+
+class FailureRowTests(unittest.TestCase):
+    """失败行口径：和前端 parseMedia.writeTableFailure 一致（原因进首行「画面描述」，其余列留空）。"""
+
+    def test_reason_goes_to_description_column(self):
+        row = main.canvas_analyze_storyboard_failure_row(COLUMNS, "调用视觉模型出错")
+        self.assertEqual(len(row), len(COLUMNS))
+        self.assertEqual(row[COLUMNS.index("画面描述")], "解析失败：调用视觉模型出错")
+        self.assertEqual([value for value in row if value], ["解析失败：调用视觉模型出错"])
+
+    def test_existing_prefix_is_not_doubled(self):
+        row = main.canvas_analyze_storyboard_failure_row(COLUMNS, "解析失败：模型没返回内容")
+        self.assertEqual(row[COLUMNS.index("画面描述")], "解析失败：模型没返回内容")
+
+    def test_falls_back_to_third_column_without_description(self):
+        row = main.canvas_analyze_storyboard_failure_row(["镜号", "时长", "备注", "其他"], "网络异常")
+        self.assertEqual(row[2], "解析失败：网络异常")
+        self.assertEqual(row[0], "")
+        self.assertEqual(row[3], "")
+
+    def test_empty_reason_uses_generic_text(self):
+        row = main.canvas_analyze_storyboard_failure_row(["画面描述"], "")
+        self.assertEqual(row[0], "解析失败：未知错误，请稍后再试")
+
+    def test_empty_columns_returns_empty_row(self):
+        self.assertEqual(main.canvas_analyze_storyboard_failure_row([], "网络异常"), [])
 
 
 class ContractTests(unittest.TestCase):

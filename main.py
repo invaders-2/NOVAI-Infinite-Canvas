@@ -34440,6 +34440,23 @@ def canvas_analyze_storyboard_table(columns, rows, title=None):
     return table
 
 
+def canvas_analyze_storyboard_failure_row(columns, reason):
+    """解析失败时写进分镜表第一行的那一行：原因放「画面描述」列，其余列留空。
+
+    和画布「解析」按钮（novai-canvas-ui/src/canvas/canvas-next/ui/parseMedia.ts 的 writeTableFailure）
+    同一口径：占位表不删、原因写在首行，用户一眼能看出这次为什么没成。"""
+    header = [str(column) for column in (columns or [])]
+    text = str(reason or "").strip() or "未知错误，请稍后再试"
+    if text.startswith("解析失败："):
+        text = text[len("解析失败："):].strip()
+    row = ["" for _ in header]
+    if not header:
+        return row
+    at = header.index("画面描述") if "画面描述" in header else min(2, len(header) - 1)
+    row[at] = "解析失败：" + text
+    return row
+
+
 def canvas_analyze_template_name(value):
     name = str(value or "").strip().lower()
     return name if name in CANVAS_ANALYZE_TEMPLATES else ""
@@ -52084,15 +52101,34 @@ async def _canvas_action_parse(args):
         state.update({"node_id": node["id"], "x": x, "y": y})
         return None
 
+    def _fill_failure(reason):
+        """失败原因写进首行「画面描述」：空占位表说不清为什么没出结果（和画布「解析」按钮一致）。"""
+        def _mutate_failure(canvas):
+            node = _agent_find_node(canvas, state.get("node_id") or "")
+            if node is None:
+                return None
+            current = (node.get("data") or {}).get("table") or {}
+            failed_columns = [str(column) for column in (current.get("columns") or columns)]
+            node["data"]["table"] = canvas_analyze_storyboard_table(
+                failed_columns, [canvas_analyze_storyboard_failure_row(failed_columns, reason)], title)
+            node["text"] = title
+            return None
+        try:
+            _agent_mutate_canvas(args["canvas_id"], _mutate_failure)
+        except Exception as exc:
+            print(f"[agent] 解析失败原因写表失败（不影响报错）：{exc}", flush=True)
+
     # 先落占位表（空 rows）再调模型：解析失败时画布上也能看到这次尝试过的表
     _agent_mutate_canvas(args["canvas_id"], _place)
     try:
         res = await canvas_analyze_media(CanvasAnalyzeMediaRequest(kind="video", video_url=url, template=template,
                                                                    table_only=True))
     except HTTPException as exc:
+        _fill_failure(str(exc.detail))
         raise AgentToolError(f"解析失败：{exc.detail}", code="upstream_error")
     table = res.get("table") if isinstance(res, dict) else None
     if not isinstance(table, dict) or not table.get("columns") or not table.get("rows"):
+        _fill_failure("模型没有返回分镜表，换一个视觉模型（设置 › 反推设置）再试")
         raise AgentToolError("模型没有返回分镜表，换一个视觉模型（设置 › 反推设置）再试", code="upstream_error")
     columns = [str(c) for c in table["columns"]]
     rows = table["rows"]
@@ -53422,18 +53458,33 @@ def _agent_web_tool_entries():
     }
 
 
+# 生成额度闸门（按 run_id 累计，beat-tools 花钱工具调用前过闸）与超级助手的本机令牌。
+# 令牌启动即生成、只存内存：不写盘、不打日志、不返回给前端，只给本机的 Codex 子进程用。
+from server.agent_engine import budget as _agent_budget
+from server.super_assistant import token as _super_token
+
+_agent_budget.set_settings_reader(load_settings)
+_super_token.get_local_token()
+
+
 def _agent_build_tools_catalog():
     # 读取工具在 import 时按默认值注册进 AGENT_TOOLS；运行时显式 NOVAI_AGENT_V2_READ_TOOLS=0 也要从目录里拿掉
     hidden = set()
     if _agent_read_tools is not None and not _agent_v2_read_tools_enabled():
         hidden = set(getattr(_agent_read_tools, "READ_TOOL_NAMES", ()) or ())
-    catalog = [{"name": name, "description": entry["description"], "schema": entry["schema"]}
+    # cost：这个工具花不花生成额度（MCP 侧直接翻译成一句「花/不花生成额度」，不再手抄工具清单）
+    # source：目录条目来自哪一层（agent = 画布助手工具 / web = 联网工具 / mcp = 外部 MCP），
+    #         MCP 只把 source=agent 的那批映射成 novai_ 工具
+    catalog = [{"name": name, "description": entry["description"], "schema": entry["schema"],
+                "cost": _agent_budget.tool_cost(name), "source": "agent"}
                for name, entry in AGENT_TOOLS.items() if name not in hidden]
     if agent_web_enabled():
-        catalog.extend({"name": name, "description": entry["description"], "schema": entry["schema"]}
+        catalog.extend({"name": name, "description": entry["description"], "schema": entry["schema"],
+                        "cost": "free", "source": "web"}
                        for name, entry in _agent_web_tool_entries().items())
     # MCP 工具（mcp__<server>__<tool>）：未启用时 registry 返回空列表，目录与原来逐字一致
-    catalog.extend({"name": item["name"], "description": item["description"], "schema": item["schema"]}
+    catalog.extend({"name": item["name"], "description": item["description"], "schema": item["schema"],
+                    "cost": "unknown", "source": "mcp"}
                    for item in _mcp_registry.agent_tool_entries())
     return catalog
 
@@ -54021,6 +54072,127 @@ async def agent_tools_execute(tool_name: str, payload: dict = None):
               "code": result.get("code"), "warnings": result.get("warnings") or []}
     status = 409 if result.get("requires_force") else (result.get("status_code") or 400)
     raise HTTPException(status_code=status, detail=detail)
+
+
+AGENT_IMPORT_MAX_FILES = 50
+AGENT_IMPORT_VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
+AGENT_IMPORT_VIDEO_MAX_BYTES = 500 * 1024 * 1024
+
+
+class AgentImportFilesPayload(BaseModel):
+    paths: List[str] = []
+
+
+@app.post("/api/agent/beat-tools/{tool_name}")
+async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Optional[Dict[str, Any]] = None):
+    """本机 Codex 子进程专用：一律按 BEAT 节点格式写画布，并在花钱工具前过生成额度闸门。
+
+    鉴权：只接受本机来源 + Authorization: Bearer <本机令牌>（令牌只在进程内存里）。
+    返回结构与 /api/agent/tools/{tool} 一致；错误走同一个 detail 结构（400/404/409/429）。
+    """
+    _super_token.check_local(request, request.headers.get("authorization"))
+    payload = payload or {}
+    raw_args = payload.get("args") or {}
+    if not isinstance(raw_args, dict):
+        raise HTTPException(status_code=400, detail={"ok": False, "tool": tool_name,
+                                                     "message": "args 必须是对象", "code": "invalid_args"})
+    run_id = _agent_budget.resolve_run_id(raw_args)
+    args = {key: value for key, value in raw_args.items() if key != "run_id"}
+    if tool_name not in AGENT_TOOLS:
+        detail = {"ok": False, "tool": tool_name, "message": f"未知工具：{tool_name}", "code": "unknown_tool"}
+        raise HTTPException(status_code=404, detail=detail)
+    gate = _agent_budget.charge_run(run_id, tool_name, args)
+    if not gate["allowed"]:
+        detail = {"ok": False, "tool": tool_name,
+                  "message": _agent_budget.exceeded_message(gate, tool_name),
+                  "code": _agent_budget.CODE_EXCEEDED,
+                  "budget": {key: gate.get(key) for key in ("run_id", "spent", "needed", "limit")}}
+        raise HTTPException(status_code=429, detail=detail)
+    beat_token = _AGENT_BEAT_RUN.set(True)
+    try:
+        result = await agent_execute_step(tool_name, args)
+    finally:
+        _AGENT_BEAT_RUN.reset(beat_token)
+    if result["ok"]:
+        return {"ok": True, "tool": tool_name, "result": result.get("result"),
+                "message": result.get("message"), "run_id": run_id}
+    # 没真正产出（参数错 / 上游报错）就把预扣的积分退回去，别让一次失败吃掉额度
+    _agent_budget.refund_run(run_id, tool_name, args)
+    detail = {"ok": False, "tool": tool_name, "message": result.get("error"),
+              "code": result.get("code"), "warnings": result.get("warnings") or []}
+    status = 409 if result.get("requires_force") else (result.get("status_code") or 400)
+    raise HTTPException(status_code=status, detail=detail)
+
+
+def _agent_import_local_files(paths_in):
+    """本地文件 → 素材库：图片走现成的导入校验，视频按字节落库；不支持的扩展名明确报错。"""
+    files, errors = [], []
+    for raw in paths_in:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if not os.path.isabs(text):
+            errors.append({"path": text, "reason": "必须是绝对路径"})
+            continue
+        path = os.path.abspath(text)
+        if not os.path.isfile(path):
+            errors.append({"path": path, "reason": "文件不存在或无法读取"})
+            continue
+        ext = os.path.splitext(path)[1].lower()
+        if ext in LOCAL_IMAGE_IMPORT_EXTS:
+            try:
+                files.append(import_local_image_file(path))
+            except HTTPException as exc:
+                errors.append({"path": path, "reason": str(exc.detail)})
+            except Exception as exc:
+                errors.append({"path": path, "reason": f"导入图片失败：{exc}"})
+            continue
+        if ext in AGENT_IMPORT_VIDEO_EXTS:
+            try:
+                size = os.path.getsize(path)
+            except OSError as exc:
+                errors.append({"path": path, "reason": f"读不了文件大小：{exc}"})
+                continue
+            if size <= 0:
+                errors.append({"path": path, "reason": "文件是空的"})
+                continue
+            if size > AGENT_IMPORT_VIDEO_MAX_BYTES:
+                errors.append({"path": path, "reason": "视频超过 500MB，先压缩再导入"})
+                continue
+            try:
+                with open(path, "rb") as handle:
+                    content = handle.read()
+            except OSError as exc:
+                errors.append({"path": path, "reason": f"读文件失败：{exc}"})
+                continue
+            name = f"import_{uuid.uuid4().hex[:12]}{ext}"
+            url = store_uploaded_bytes(content, name, "input", os.path.basename(path) or name)
+            files.append({"url": url, "name": os.path.basename(path) or name, "kind": "video"})
+            continue
+        errors.append({"path": path, "reason": "只支持图片（png/jpg/jpeg/webp/gif）或视频（mp4/mov/webm/m4v/mkv）"})
+    return files, errors
+
+
+@app.post("/api/agent/import-files")
+async def agent_import_files(payload: AgentImportFilesPayload, request: Request):
+    """超级助手 MCP 专用：把授权文件夹里的本地图片 / 视频落进素材库，返回可直接建节点的 url。
+
+    只接受本机来源 + 本机令牌（MCP 子进程自己已经校验过授权文件夹是否越界）。
+    """
+    _super_token.check_local(request, request.headers.get("authorization"))
+    requested = [str(item or "").strip() for item in (payload.paths or []) if str(item or "").strip()]
+    if not requested:
+        raise HTTPException(status_code=400, detail={"ok": False, "message": "paths 不能为空",
+                                                     "code": "invalid_args"})
+    if len(requested) > AGENT_IMPORT_MAX_FILES:
+        raise HTTPException(status_code=400, detail={"ok": False,
+                                                     "message": f"一次最多导入 {AGENT_IMPORT_MAX_FILES} 个文件",
+                                                     "code": "too_many_files"})
+    files, errors = _agent_import_local_files(requested)
+    if not files:
+        detail = {"ok": False, "message": "没有导入任何文件", "code": "import_failed", "errors": errors}
+        raise HTTPException(status_code=400, detail=detail)
+    return {"ok": True, "files": files, "errors": errors}
 
 
 @app.post("/api/agent/plan")

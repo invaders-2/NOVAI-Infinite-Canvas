@@ -121,7 +121,7 @@ class ServerToolsTests(unittest.TestCase):
 
     def test_tool_catalog_shape(self):
         names = [tool["name"] for tool in server_tools.TOOLS]
-        self.assertEqual(len(names), 7)
+        self.assertEqual(len(names), 11)          # 旧 7 个 + 新增 4 个（等任务 / 看图 / 导出 / 导入）
         for tool in server_tools.TOOLS:
             with self.subTest(tool=tool["name"]):
                 self.assertTrue(tool["description"])
