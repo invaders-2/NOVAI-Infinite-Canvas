@@ -315,6 +315,18 @@ class ScenarioTests(EngineHarness):
         self.assertEqual(exc.reason, "codex_not_found")
 
 
+def _live_group_members(pgid):
+    """进程组里还存活（非僵尸）的 pid；SIGKILL 后短暂的 Z 状态不算残留。"""
+    output = subprocess.run(["ps", "-o", "pid=,stat=", "-g", str(pgid)],
+                            stdout=subprocess.PIPE, text=True).stdout
+    members = []
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and not parts[1].startswith("Z"):
+            members.append(parts[0])
+    return members
+
+
 class ProcessGroupTests(unittest.TestCase):
 
     def test_terminate_kills_whole_group(self):
@@ -328,20 +340,18 @@ class ProcessGroupTests(unittest.TestCase):
             pid = await managed.start()
             pgid = os.getpgid(pid)
             await asyncio.sleep(0.4)   # 子进程也起来
-            members = subprocess.run(["ps", "-o", "pid=", "-g", str(pgid)],
-                                     stdout=subprocess.PIPE, text=True).stdout.split()
+            members = _live_group_members(pgid)
             self.assertGreaterEqual(len(members), 2)
             started = time.monotonic()
             ok = await managed.terminate(grace=0.5)
             elapsed = time.monotonic() - started
             await asyncio.sleep(0.2)
-            left = subprocess.run(["ps", "-o", "pid=", "-g", str(pgid)],
-                                  stdout=subprocess.PIPE, text=True).stdout.strip()
+            left = _live_group_members(pgid)
             return ok, elapsed, left
 
         ok, elapsed, left = asyncio.run(scenario())
         self.assertTrue(ok)
-        self.assertEqual(left, "", "关闭后进程组里不能有残留：%r" % left)
+        self.assertEqual(left, [], "关闭后进程组里不能有残留：%r" % left)
         self.assertLess(elapsed, 6.0)
 
     def test_stubborn_group_is_sigkilled(self):
@@ -359,12 +369,11 @@ class ProcessGroupTests(unittest.TestCase):
             await managed.terminate(grace=0.3)
             elapsed = time.monotonic() - started
             await asyncio.sleep(0.2)
-            left = subprocess.run(["ps", "-o", "pid=", "-g", str(pgid)],
-                                  stdout=subprocess.PIPE, text=True).stdout.strip()
+            left = _live_group_members(pgid)
             return elapsed, left
 
         elapsed, left = asyncio.run(scenario())
-        self.assertEqual(left, "")
+        self.assertEqual(left, [])
         self.assertGreaterEqual(elapsed, 0.2)
         self.assertLess(elapsed, 8.0)
 

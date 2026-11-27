@@ -34,6 +34,10 @@ class FakeEngine(object):
     name = "codex"
     thread_id = "t1"
     turn_id = "turn1"
+    turn_active = False
+
+    def pending_budget_ids(self):
+        return []
 
     def __init__(self):
         self.approvals = []

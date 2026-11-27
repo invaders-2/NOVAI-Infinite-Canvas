@@ -150,13 +150,17 @@ class SelectionTests(ManagerCase):
     def test_no_model_falls_back(self):
         req = self.req()
         req["chat"] = {}
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}):
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+                mock.patch.object(config, "codex_argv",
+                                  return_value=["/tmp/fake-codex", "app-server"]):
             avail = manager.availability(req)
         self.assertEqual(avail["reason"], "no_model")
 
     def test_no_token_falls_back(self):
         manager.bind(local_token=lambda: "")
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}):
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+                mock.patch.object(config, "codex_argv",
+                                  return_value=["/tmp/fake-codex", "app-server"]):
             avail = manager.availability(self.req())
         self.assertEqual(avail["reason"], "local_token_missing")
 
