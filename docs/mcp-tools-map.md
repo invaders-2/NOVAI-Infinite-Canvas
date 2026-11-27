@@ -1,7 +1,7 @@
 # NOVAI AGENT_TOOLS → MCP 工具对照表
 
 > 基线：**feat/codex-assistant @ 2fd91a1d**。
-> 工具注册表：[main.py](../main.py#L49996)（静态核对 **34** 个）；旧 MCP 工具：[server/mcp/server_tools.py](../server/mcp/server_tools.py#L353)（**7** 个）；工具目录接口：[main.py](../main.py#L54006)（GET /api/agent/tools）。
+> 工具注册表：[main.py](../main.py#L50013)（AGENT_TOOLS 实测 **43**：基础 34 + 运行时注册 9）；旧 MCP 工具：[server/mcp/server_tools.py](../server/mcp/server_tools.py#L1098)（**7** 个）；工具目录接口：[main.py](../main.py#L54057)（GET /api/agent/tools）。
 > 本文只描述映射与预算口径，不复制第二份 schema。落地时 tools/list 的 inputSchema 必须从 /api/agent/tools 动态取。
 
 ## 0. 图例
@@ -29,24 +29,29 @@
 - **G**：生成；W + 建生成节点 / 发任务。直调 API 会立即发起；BEAT 面板内的助手在多数步骤只建节点并返回 status=ready_to_generate，等用户在待生成卡片点执行
 - **A**：写资产库 / 项目记忆 / 技能文件，不动画布
 - **S**：只写时间线建议（node.data.tlSugs），用户在建议轨点 ✓ 才应用
-- **C**：需要额外确认（删除 / force / 技能脚本），运行时会发 confirm_required
+- **C**：需要额外确认（删除 / force / 技能脚本 / Photoshop 写回），运行时会发 confirm_required
 
 ## 1. 暴露规则
 
-1. **34 个 AGENT_TOOLS**：MCP 名统一为 **novai_<原名>**，例如 list_canvases → novai_list_canvases。
+1. **43 个 AGENT_TOOLS**（MCP 动态工具）：MCP 名统一为 **novai_<原名>**，例如 list_canvases → novai_list_canvases。43 = 34 个基础工具 + 9 个运行时注册：canvas_cli、read_node、search_canvas、read_table、canvas_diff、view_image、recall_step、photoshop_open_node、photoshop_fetch_node。
 2. **旧 7 个 MCP 工具保持原名**（它们本来就有 novai_ 前缀）：novai_canvas_list / novai_canvas_get / novai_canvas_create / novai_node_create / novai_node_update / novai_node_delete / novai_image_generate。不要再加一层前缀。
-3. **新增 4 个**：novai_task_wait / novai_view_media / novai_export_nodes / novai_import_files。
-4. **不映射**：
-   - 6 个内部读工具：read_node、search_canvas、read_table、canvas_diff、view_image、recall_step（运行时由 main.py 注入 AGENT_TOOLS；不在 34 个交付清单里）。
-   - 联网工具（启用时）：web_search、fetch_url、search_images、find_similar_images。
-   - Photoshop bridge 等运行时追加工具。
-   - 外部 MCP 工具 **mcp__***：见 §6。
-5. 旧 7 个与新 34 个没有完全同名冲突：novai_image_generate（旧）与 novai_generate_image（新）是两个工具，语义相似但预算行为不同，见 §4。
-6. tools/list 的 **name / description / inputSchema 从 GET /api/agent/tools 动态生成**，只对名称做前缀、对旧 7/新 4 用本地静态定义；不要手抄 34 份 schema。工具被 feature flag 隐藏时跳过，不要让整个列表失败。
-7. 工具描述直接复用后端 description（可截断展示，但不要改写语义），避免两处漂移。
-8. 建议在 MCP tool annotations 里标 readOnlyHint / destructiveHint，来源就是下表的 R/W/G/C。
+3. **新增 4 个固定工具**：novai_task_wait / novai_view_media / novai_export_nodes / novai_import_files。
+4. **合计**：MCP tools/list = **11 个固定**（旧 7 + 新 4）+ **43 个动态** = **54 个**（读工具开关关闭时为 11 + 37 = 48）。11 个固定工具不要再算进 43。
+5. **不映射**：联网工具（启用时）web_search、fetch_url、search_images、find_similar_images；外部 MCP 工具 **mcp__***（见 §6）。读工具与 Photoshop 工具已纳入 43，不再排除。
+6. 旧 7 个与新 43 个没有完全同名冲突：novai_image_generate（旧）与 novai_generate_image（新）是两个工具，语义相似但预算行为不同，见 §4。
+7. tools/list 的 **name / description / inputSchema 从 GET /api/agent/tools 动态生成**，只对名称做前缀、对旧 7/新 4 用本地静态定义；不要手抄 43 份 schema。工具被 feature flag 隐藏时跳过，不要让整个列表失败。
+8. 工具描述直接复用后端 description（可截断展示，但不要改写语义），避免两处漂移。
+9. 建议在 MCP tool annotations 里标 readOnlyHint / destructiveHint，来源就是下表的 R/W/G/C。
 
-## 2. 34 个 AGENT_TOOLS 总表
+**9 个运行时工具的来源**
+
+- **canvas_cli**：字面量注册表之后追加（[main.py](../main.py#L50469) 调 _agent_canvas_cli.build_tool_entry(AGENT_TOOLS)）。
+- **6 个读工具**（read_node / search_canvas / read_table / canvas_diff / view_image / recall_step）：运行时调用 _agent_v2_read_tool_entries() 注入（[main.py](../main.py#L52666)），受 _agent_v2_read_tools_enabled() 开关控制。
+- **2 个 Photoshop 工具**（photoshop_open_node / photoshop_fetch_node）：运行时用 _ps_bridge.agent_tool_entries() 追加（[main.py](../main.py#L64449)）。
+
+这 9 个不属于 34 个基础条目，所以静态数 34、运行时实测 43；读工具关闭时是 37。
+
+## 2. 43 个 AGENT_TOOLS 总表
 
 | # | 原工具 | MCP 工具名 | 一句话用途 | 花额度 | 预算闸门 | BEAT / 画布 |
 |---|---|---|---|---|---|---|
@@ -84,6 +89,15 @@
 | 32 | mux_audio | novai_mux_audio | 本机把原声贴回成片 | — | — | R（产物文件） |
 | 33 | edit_timeline | novai_edit_timeline | 查看时间线并算剪辑建议，不直接改片 | — | — | S |
 | 34 | canvas_action | novai_canvas_action | 画布组件统一入口（20 个动作，见 §3） | 按动作：模型编辑算图，视频编辑算视频 | 是（仅模型/视频动作） | W + G（本机动作只 W） |
+| 35 | canvas_cli | novai_canvas_cli | 元工具：一条命令路由到内层真实工具（command + args） | 随命令（命令表含图片/视频/批量生成） | 随内层 | 随内层（W/G/C 由展开后的工具决定） |
+| 36 | read_node | novai_read_node | 读节点全文/提示词/参数/上下游/结果地址/版本数 | — | — | R |
+| 37 | search_canvas | novai_search_canvas | 按标题/正文/提示词搜节点，可按类型与状态过滤 | — | — | R |
+| 38 | read_table | novai_read_table | 读多维表格列/行/输入通道，也可读上传的 xlsx/csv | — | — | R |
+| 39 | canvas_diff | novai_canvas_diff | 比较两份画布快照，说明上次对话以来改了什么 | — | — | R |
+| 40 | view_image | novai_view_image | 登记一张图片/视频封面，下一轮交给模型看 | — | — | R（下一轮看图，不改画布） |
+| 41 | recall_step | novai_recall_step | 取回本次运行中被折叠的某步工具结果原文 | — | — | R |
+| 42 | photoshop_open_node | novai_photoshop_open_node | 把画布图片副本送入 Photoshop 打开，返回 doc_id | — | — | C（要确认；不改画布，写 PS 桥状态） |
+| 43 | photoshop_fetch_node | novai_photoshop_fetch_node | 把 Photoshop 改好的图导出成新节点放回画布，原节点不动 | — | — | W + C（写画布，要确认） |
 
 脚注：
 
@@ -92,6 +106,9 @@
 - **edit_timeline** 的“写”只是建议；MCP 调用后画布不会变，必须由用户在建议轨确认。
 - **create_node** 的 type=image/video 只建节点，不自动生成（直调与 BEAT 都是）；要生成用 generate_image / generate_video / run_generation。
 - **apply_template / run_downstream / run_batch** 的 units 由后端 validate 计算，不是简单 1；MCP 预检要读返回或按同一套规则估算。
+- **canvas_cli** 是元工具：运行循环会先按 server/agents/cli_spec.py 把它展开成内层真实工具，再走预算/确认/undo 闸门；它的 run() 被直接调用会报 canvas_cli_not_expanded。MCP 若暴露 novai_canvas_cli，必须在适配层展开，不能直接 POST /api/agent/tools/canvas_cli。
+- **read_node / search_canvas / read_table / canvas_diff / view_image / recall_step** 由 _agent_v2_read_tool_entries() 在运行时注入，受 _agent_v2_read_tools_enabled() 开关控制；目标运行时实测为 43，关闭读工具时是 37。
+- **photoshop_open_node / photoshop_fetch_node** 需要 Photoshop 桥接可用；两者都在 AGENT_PLAN_CONFIRM_TOOLS 里，需要用户确认；open 只写 PS 桥状态与副本，fetch 才把新图写成画布新节点。
 
 ## 3. canvas_action 的 20 个动作
 
@@ -143,7 +160,7 @@
 | novai_export_nodes | 把选中节点的结果导出到指定目录/压缩包 | — | — | 写文件系统，不改画布；必须限制根目录、拒绝路径穿越、限制单文件与总量 |
 | novai_import_files | 把本地文件导入画布/素材库 | — | — | W/A；限制扩展名、大小、数量；导入后是否触发生成由参数决定，默认不触发 |
 
-- 这 4 个不在 AGENT_TOOLS 里，schema 用本地定义；其余 34 个不要手写 schema。
+- 这 4 个不在 AGENT_TOOLS 里，schema 用本地定义；其余 43 个不要手写 schema。
 - 命名与旧 7 个不冲突；实现时不要复用 novai_image_generate 这种“旧接口直调”路径来绕过预算。
 
 ## 6. mcp__* 不映射
@@ -152,8 +169,8 @@
 
 - **不映射成 novai_* 再导出**：会造成同名/递归代理、凭据扩散和工具列表爆炸。
 - 由 Codex 自己配置的 MCP 服务器直接提供；NOVAI 侧只把它们当内部工具用。
-- tools/list 过滤器要显式排除 **name.startsWith("mcp__")**；同时排除 §1 列出的 6 个读工具、联网工具、PS bridge 工具。
-- 不要用“总数=34”来过滤，因为运行时目录会因 feature flag 变化；用 allowlist。
+- tools/list 过滤器要显式排除 **name.startsWith("mcp__")** 与联网工具；读工具和 Photoshop 工具已纳入 43，不要排除。
+- 不要用“总数=43”来过滤，因为运行时目录还会因 feature flag 变化；用 allowlist。
 
 ## 7. 预算分类与闸门
 
@@ -178,7 +195,8 @@
 | 嘴唇 | lipsync_video | 视频 1 次；当前不在 step_units，需 MCP 补 |
 | 技能脚本 | run_skill_script | 当前不计数；脚本可能自行调付费接口，必须人工确认 |
 | 解析/理解 | analyze_video、parse_storyboard | 不花生成额度，花模型 token/ASR |
-| 纯画布读写 | list/get/connect/disconnect/update/delete/arrange/refine/use_asset/save_asset/save_product/remember/forget/check_task/review_table/edit_timeline | 不计 |
+| 元工具 | canvas_cli | 按展开后的内层命令计；可能图/视频/批量，也可能完全不花 |
+| 纯画布读写/理解 | list/get/connect/disconnect/update/delete/arrange/refine/use_asset/save_asset/save_product/remember/forget/check_task/review_table/edit_timeline、read_node/search_canvas/read_table/canvas_diff/view_image/recall_step、photoshop_open_node/photoshop_fetch_node | 不计 |
 
 ### 7.3 MCP 默认额度口径
 
@@ -212,6 +230,7 @@
 - 直接 POST /api/agent/tools/{tool} 只返回 {ok, tool, result, message}；**没有 canvas_ops**（那是运行 SSE 的字段）。
 - 直调不设置 BEAT defer，生成工具会立即发起任务；不要把它当“只建节点”。
 - 直调也不经过 run 级 budget_grant；MCP 要自己按 §7 预检/计数。
+- canvas_cli 不能直调：agent_execute_step 会直接执行它的 run()，而 run() 固定抛 canvas_cli_not_expanded；MCP 必须按 server/agents/cli_spec.py 先展开成内层工具再调用。
 - 需要画布 diff：调用后 GET 画布快照自行对比，或在 MCP 层另外封装运行 API；不要伪造 canvas_ops。
 
 ### 8.3 特殊写入
@@ -220,6 +239,7 @@
 - refine_prompt：只返回 candidates，不写节点；要落库得再调 update_node。
 - arrange_canvas：只改坐标；虽然 mutates_canvas=false，直调仍会改画布。
 - save_template / save_asset / save_product / remember / forget / install_skill：写资产库/记忆/技能目录，不产生 canvas_ops。
+- photoshop_open_node：只写 PS 桥状态与图片副本，不改画布；photoshop_fetch_node：把 PS 导出图写成画布新节点，原节点不动。
 - run_skill_script：产物以 URL/artifact 返回；可能写文件系统，不能当只读。
 
 ## 9. 待确认事项
@@ -231,7 +251,8 @@
 5. **run_skill_script 的预算缺口**：当前 step_units 不计，脚本可能外部付费；MCP 是否强制每次确认、是否给单独 skill 额度。
 6. **lipsync_video 的预算缺口**：当前 step_units 返回 0，但方案阶段会计入；需要在后端补 units 或在 MCP 层单独计数。
 7. **旧 7 个是否继续暴露**：旧接口直调不过预算；保留兼容时要在工具描述里明示，避免模型优先选旧工具。
-8. **读工具是否暴露**：read_node/search_canvas/read_table/canvas_diff/view_image/recall_step 目前是内部工具；novai_view_media 只覆盖看图，是否还需要暴露读节点/搜画布。
+8. **canvas_cli 的暴露方式**：已纳入 43，但直调 /api/agent/tools/canvas_cli 必然报 canvas_cli_not_expanded；MCP 适配层要按 server/agents/cli_spec.py 展开成内层工具再调用，或只暴露内层工具、不暴露这个元工具。
 9. **错误码映射**：NOVAI 的 code（invalid_args / node_not_found / image_budget_exhausted / budget_required …）如何映射到 MCP isError + structuredContent。
 10. **计数持久化**：MCP 会话重启后 used 是否保留；建议按 canvas 落盘，避免重启清零绕过。
-11. **运行时目录差异**：AGENT_TOOLS 启动后还会追加读工具/联网工具/mcp__*/PS bridge；数量不等于 34，过滤必须用 allowlist。
+11. **运行时目录差异**：43 = 34 基础 + canvas_cli + 6 个读工具（受 _agent_v2_read_tools_enabled() 开关控制）+ 2 个 Photoshop 工具；读工具关闭时是 37。目录还可能追加联网工具与 mcp__*，数量不恒等于 43，过滤必须用 allowlist。
+12. **Photoshop 桥接可用性**：photoshop_open_node / photoshop_fetch_node 需要本机 Photoshop 桥接就绪；MCP 是否默认暴露、失败时如何降级，待定。
