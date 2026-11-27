@@ -20,6 +20,42 @@ python tools/agent_eval/agent_eval.py --source-data "<数据目录>" --cases ang
 - **不花生成额度**：BEAT 的生成一律停在「待生成卡片」，评测不点执行；花的只是对话模型（和看图模型）的调用。
 - **不碰正式数据**：每次在临时目录建独立数据目录，只复制 `data/settings.json`、`data/api_providers.json`、`API/.env` 三个配置文件，跑完删掉（`--keep` 保留）。不连 3000 端口的正式后端。
 
+## 真后端模式（Codex / legacy 对比）
+
+进程内模式是 `import main` 直接调 `_agent_run_producer`，永远只走 legacy 循环，测不到 Codex。
+要比较两个引擎，先各自用独立端口 + 独立数据目录起后端，再用 `--base-url` 走真实 HTTP：
+
+```bash
+# Codex：不设 NOVAI_AGENT_ENGINE（默认引擎）
+NOVAI_PORT=3921 NOVAI_DATA_DIR=/tmp/novai-eval-codex python3 main.py
+
+# legacy：强制内置引擎
+NOVAI_PORT=3922 NOVAI_DATA_DIR=/tmp/novai-eval-legacy NOVAI_AGENT_ENGINE=legacy python3 main.py
+
+python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3921 \
+    --data-dir /tmp/novai-eval-codex --provider apimart --model gpt-5.4-mini \
+    --timeout 600 --out tools/agent_eval/reports/<时间>-codex --dump-events
+
+python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
+    --data-dir /tmp/novai-eval-legacy --provider apimart --model gpt-5.4-mini \
+    --timeout 600 --out tools/agent_eval/reports/<时间>-legacy --dump-events
+```
+
+- **占位素材**：真后端模式把 `product / grid3 / scene / person / video` 直接写进 `<data-dir>/output`，画布用
+  `POST /api/canvases` + `PUT /api/canvases/{id}` 建，跑完用 `GET` 读回。
+- **引擎标注**：Codex 的 `run_start` 带 `engine: "codex"`；legacy 的 `run_start` 没有 `engine` 字段，
+  评测用 `GET /api/agent/engine/status` 的 `forced` / `codex.available` 兜底标注 `legacy`。
+- **积分口径**：Codex 的 `budget_usage.used` 是引擎额度账本（不是对话 token 成本）；legacy 不发
+  `budget_usage`，报告里记 `—`，不用 `changes.generations` 冒充积分。
+- **事件快照**：加 `--dump-events` 会把每条用例的原始 SSE 事件、summary、评分写到
+  `<out>/events/<用例>-<次数>.json`，用于核对工具名 / plan / 积分。
+- **legacy 积分离线补算**：legacy 不发 `budget_usage`，但 `step_start` 里有工具名和参数。用
+  `--credits-from-events <报告目录>` 读 `events/*.json`，按
+  `server/agent_engine/budget.py:estimate_credits` 累加，补 `credits_estimated` / `credits` /
+  `credits_source` 字段并重写 `report.json` / `report.md`；不跑模型、不改原始事件。
+  注意 `PAID_CANVAS_ACTIONS` 目前只认 `model` / `video` / `parse_storyboard`，`canvas_action` 的
+  实际动作名（angle / whitemodel / …）按该函数会估为 0，这是引擎函数现有映射，不是评测漏算。
+
 ## 用例格式（cases.json）
 
 ```json
@@ -49,3 +85,14 @@ python tools/agent_eval/agent_eval.py --source-data "<数据目录>" --cases ang
 | `generations_min` | 计划的生成次数至少多少（批量用例用） |
 
 加用例后跑 `python -m pytest tests/test_agent_eval.py`，会校验用例文件（检查名写错、素材名写错、focus 指向不存在的节点都会报出来）。
+
+## 两份报告合成对比
+
+```bash
+python tools/agent_eval/compare_engines.py \
+    --codex tools/agent_eval/reports/<时间>-codex/report.json \
+    --legacy tools/agent_eval/reports/<时间>-legacy/report.json \
+    --out docs/交付三-2-B-评测-1128.md
+```
+
+只读报告，生成「引擎 × 通过率 / 平均工具调用 / 平均耗时 / 积分」总表、逐条明细、失败检查与口径说明。

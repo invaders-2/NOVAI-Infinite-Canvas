@@ -146,5 +146,220 @@ class EndToEndMockTests(unittest.TestCase):
         self.assertTrue(res["passed"], res["checks"])
 
 
+class CodexAdapterTests(unittest.TestCase):
+    """Codex 事件流适配：工具名归一、plan 判定、生成次数 / 积分口径。"""
+
+    def test_normalize_tool_name(self):
+        self.assertEqual(agent_eval.normalize_tool_name("mcp:novai/novai_canvas_action"), "canvas_action")
+        self.assertEqual(agent_eval.normalize_tool_name("mcp:novai/novai_node_create"), "create_node")
+        self.assertEqual(agent_eval.normalize_tool_name("mcp:novai/novai_generate_image"), "generate_image")
+        self.assertEqual(agent_eval.normalize_tool_name("canvas_action"), "canvas_action")
+        self.assertEqual(agent_eval.normalize_tool_name("novai_batch_generate"), "batch_generate")
+
+    def test_codex_summary_plan_actions_and_credits(self):
+        events = [
+            {"event": "run_start", "data": {"engine": "codex", "model": "apimart/gpt-5.4-mini"}},
+            {"event": "step_start", "data": {"tool": "mcp:novai/novai_canvas_action",
+                                             "args": {"action": "angle", "node_id": "shoe", "params": {"yaw": 45}}}},
+            {"event": "step_result", "data": {"tool": "mcp:novai/novai_canvas_action",
+                                              "result": {"status": "ready_to_generate", "node_id": "n1"}}},
+            {"event": "message", "data": {"text": "三个角度已经放到画布上了"}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "三个角度已经放到画布上了",
+                                       "budget_usage": {"used": 2, "limit": 20, "tool_calls": 1},
+                                       "total_ms": 5200}},
+        ]
+        run = {"events": events, "seconds": 5.2, "error": "",
+               "before": {"nodes": [{"id": "shoe", "kind": "image"}]},
+               "after": {"nodes": [{"id": "shoe", "kind": "image"},
+                                   {"id": "n1", "kind": "image", "data": {"agentPending": True,
+                                                                          "gen": {"prompt": "鞋", "hist": []}}}],
+                         "connections": [{"from": "shoe", "to": "n1"}]}}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["engine"], "codex")
+        self.assertEqual(s["tools"], ["canvas_action"])
+        self.assertEqual(s["actions"], [{"yaw": 45, "action": "angle"}])
+        self.assertTrue(s["plan"])
+        self.assertTrue(s["plan"], "待生成节点 / ready_to_generate 都应算待生成卡片")
+        self.assertEqual(s["tool_calls"], 1)
+        self.assertEqual(s["credits"], 2)
+        self.assertEqual(s["credits_runtime"], 2)
+        self.assertEqual(s["credits_source"], "budget_usage")
+        self.assertEqual(s["credits_limit"], 20)
+        self.assertEqual(s["generations"], 1)
+        self.assertEqual(s["total_ms"], 5200)
+
+    def test_legacy_run_start_without_engine_uses_hint(self):
+        run = {"events": [{"event": "done", "data": {"status": "ok", "rounds": 1, "message": "好了"}}],
+               "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
+               "seconds": 1.0, "error": "", "engine_hint": "legacy"}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["engine"], "legacy")
+        self.assertEqual(s["run_start_engine"], "")
+        self.assertEqual(s["credits"], 0)
+        self.assertEqual(s["credits_source"], "estimated_from_events")
+        self.assertIsNone(s["credits_runtime"])
+
+    def test_engine_fallback_labels_legacy(self):
+        run = {"events": [
+            {"event": "engine_fallback", "data": {"reason": "codex_not_found"}},
+            {"event": "run_start", "data": {"run_id": "r1"}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "好了"}},
+        ], "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
+            "seconds": 1.0, "error": "", "engine_hint": "codex"}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["engine"], "legacy(fallback)")
+        self.assertTrue(s["engine_fallback"])
+
+    def test_estimated_credits_match_budget(self):
+        from server.agent_engine import budget as agent_budget
+        events = [
+            {"event": "step_start", "data": {"tool": "mcp:novai/novai_generate_image", "args": {"count": 3}}},
+            {"event": "step_start", "data": {"tool": "generate_video", "args": {}}},
+            {"event": "step_start", "data": {"tool": "canvas_action", "args": {"action": "model"}}},
+            {"event": "step_start", "data": {"tool": "canvas_action", "args": {"action": "angle"}}},
+            {"event": "step_start", "data": {"tool": "batch_generate", "args": {"media": "image", "count": 2}}},
+        ]
+        expected = 0
+        for event in events:
+            data = event["data"]
+            expected += agent_budget.estimate_credits(agent_eval.normalize_tool_name(data["tool"]), data["args"])
+        self.assertEqual(agent_eval.estimate_credits_from_events(events), expected)
+        self.assertEqual(expected, 16)
+
+    def test_backfill_report_credits_fills_legacy(self):
+        import json as _json
+        report = {"meta": {"engine": "legacy", "credits_label": "积分"},
+                  "runs": [{"id": "x", "attempt": 1, "engine": "legacy", "credits": None,
+                            "title": "X", "category": "x", "passed": True, "score": 1.0,
+                            "rounds": 1, "seconds": 1.0, "tool_calls": 1, "checks": []}],
+                  "cases": [], "summary": {}}
+        events = [{"event": "step_start", "data": {"tool": "generate_image", "args": {"count": 2}}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "events"))
+            Path(tmp, "events", "x-1.json").write_text(_json.dumps({"run": {"events": events}}), encoding="utf-8")
+            updated = agent_eval.backfill_report_credits(report, os.path.join(tmp, "events"))
+        self.assertEqual(updated["runs"][0]["credits"], 2)
+        self.assertEqual(updated["runs"][0]["credits_source"], "estimated_from_events")
+        self.assertEqual(updated["summary"]["avg_credits"], 2.0)
+        self.assertIn("估算", updated["summary"]["credits_label"])
+
+    def test_generation_units_both_engines(self):
+        self.assertEqual(agent_eval.generation_units("generate_image", {"count": 3}), 3)
+        self.assertEqual(agent_eval.generation_units("mcp:novai/novai_generate_video", {}), 1)
+        self.assertEqual(agent_eval.generation_units("batch_generate", {"rows": [{}, {}, {}, {}, {}]}), 5)
+        self.assertEqual(agent_eval.generation_units("canvas_action", {"action": "angle"}), 1)
+        self.assertEqual(agent_eval.generation_units("canvas_action", {"action": "split"}), 0)
+        self.assertEqual(agent_eval.generation_units("run_generation", {"settings": {"count": 2}}), 2)
+
+    def test_parse_sse_lines_skips_deltas(self):
+        lines = [
+            "event: run_start", 'data: {"engine": "codex"}', "",
+            "event: message_delta", 'data: {"text": "你"}', "",
+            "event: step_start", 'data: {"tool": "mcp:novai/novai_canvas_action"}', "",
+            "event: done", 'data: {"status": "ok"}', "",
+        ]
+        events = agent_eval.parse_sse_lines(lines)
+        self.assertEqual([e["event"] for e in events], ["run_start", "step_start", "done"])
+        self.assertEqual(events[0]["data"]["engine"], "codex")
+
+    def test_report_metrics_and_markdown(self):
+        runs = [{"id": "a", "title": "A", "category": "x", "passed": True, "score": 1.0, "rounds": 1,
+                 "seconds": 2.0, "tool_calls": 3, "credits": 1, "checks": [], "engine": "codex"},
+                {"id": "a", "title": "A", "category": "x", "passed": False, "score": 0.5, "rounds": 1,
+                 "seconds": 4.0, "tool_calls": 5, "credits": 3, "checks": [], "engine": "codex"}]
+        report = agent_eval.build_report(runs, {"provider": "p", "model": "m", "engine": "codex"})
+        self.assertEqual(report["summary"]["avg_tool_calls"], 4.0)
+        self.assertEqual(report["summary"]["avg_seconds"], 3.0)
+        self.assertEqual(report["summary"]["avg_credits"], 2.0)
+        md = agent_eval.render_markdown(report)
+        self.assertIn("平均工具调用 4.0", md)
+        self.assertIn("平均积分 2.0", md)
+        self.assertIn("引擎：codex", md)
+
+
+class LiveHttpTests(unittest.TestCase):
+    """真后端模式：用假 HTTP 服务验证 POST /api/agent/run + SSE、建画布、读回画布、打分整条链路。"""
+
+    def test_run_case_live_against_fake_backend(self):
+        import http.server
+        import json as _json
+        import threading
+
+        canvas_after = {"id": "c1", "kind": "beat", "nodes": [
+            {"id": "n1", "kind": "image", "data": {"agentPending": True,
+                                                   "gen": {"prompt": "小白鞋", "hist": []}}}
+        ], "connections": []}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body, code=200, ctype="application/json"):
+                raw = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/agent/engine/status":
+                    self._send(_json.dumps({"forced": "", "codex": {"available": True}}))
+                elif self.path == "/api/canvases/c1":
+                    self._send(_json.dumps({"canvas": canvas_after}))
+                else:
+                    self._send("{}", 404)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                if self.path == "/api/canvases":
+                    self._send(_json.dumps({"canvas": {"id": "c1"}}))
+                elif self.path == "/api/agent/run":
+                    events = [
+                        ("run_start", {"engine": "codex", "model": "apimart/gpt-5.4-mini"}),
+                        ("step_start", {"tool": "mcp:novai/novai_generate_image",
+                                        "args": {"prompt": "小白鞋", "count": 1}}),
+                        ("step_result", {"tool": "mcp:novai/novai_generate_image",
+                                         "result": {"status": "ready_to_generate", "node_id": "n1"}}),
+                        ("message", {"text": "已经建好待生成节点"}),
+                        ("done", {"status": "ok", "rounds": 1, "message": "已经建好待生成节点",
+                                  "budget_usage": {"used": 1, "limit": 20, "tool_calls": 1}}),
+                    ]
+                    body = "".join("event: %s\ndata: %s\n\n" % (name, _json.dumps(data, ensure_ascii=False))
+                                   for name, data in events)
+                    self._send(body, ctype="text/event-stream")
+                else:
+                    self._send("{}", 404)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self._send(_json.dumps({"canvas": {"id": "c1"}}))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = "http://127.0.0.1:%d" % server.server_address[1]
+            case = agent_eval.load_cases(only=["split-grid"])[0]
+            with tempfile.TemporaryDirectory() as tmp:
+                run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.4-mini", timeout=30,
+                                               engine_hint="codex")
+            self.assertEqual(run["error"], "")
+            self.assertEqual(run["engine_hint"], "codex")
+            summary = agent_eval.summarize_run(run)
+            self.assertEqual(summary["engine"], "codex")
+            self.assertTrue(summary["plan"])
+            self.assertEqual(summary["credits"], 1)
+            self.assertEqual(summary["tools"], ["generate_image"])
+            scored = agent_eval.score_case(case, summary, run["error"])
+            self.assertFalse(scored["passed"], "假后端没有按用例拆九张，应该判失败")
+            self.assertTrue(any(str(c["check"]).startswith("组件 split") for c in scored["checks"] if not c["ok"]))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
