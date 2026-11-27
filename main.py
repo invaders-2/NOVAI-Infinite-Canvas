@@ -63733,6 +63733,9 @@ async def agent_run(payload: AgentRunRequest, request: Request):
             thread_doc["active_id"] = thread["id"]
             _agent_thread_doc_save(canvas_id, thread_doc)
     chat = _agent_run_resolve_chat(payload.provider, payload.model, payload.ms_model)
+    # 助手模型黑名单（Codex 下实测 0 次工具调用）：硬选时直接 400，不开流
+    from server.routes.agent_engine import reject_unsupported_assistant_model
+    reject_unsupported_assistant_model(chat.get("model"))
     # 思考强度跟着本轮对话模型走：_agent_run_chat / _agent_run_chat_raw 统一从 chat 里取，
     # plan 轮与执行轮都自动带上（用户的「执行」复用 bus 里这份 chat，不会丢档位）。
     chat["think_level"] = _thinking.normalize_think_level(payload.think_level)

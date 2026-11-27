@@ -37,6 +37,29 @@ INTERRUPT_TEXT_MAX = 2000
 VERSION_CACHE_TTL = 30.0
 _version_cache = {"at": 0.0, "value": ""}
 
+# 助手模型黑名单：Codex 引擎下实测 0 次工具调用（评测 0/5），保留线以下。
+# 按 model 名匹配（provider 前缀不参与）；只影响画布助手：列表里剔除并在 unsupported 里说明，
+# 硬选时 /api/agent/run 直接 400。/v1/responses/models 与普通 OpenAI 兼容调用不受影响。
+ASSISTANT_UNSUPPORTED_MODELS = (
+    ("gpt-5.4-mini", "该模型不支持画布助手工具调用，请换 gpt-5.2 及以上。"),
+)
+
+
+def assistant_unsupported_reason(model: Any) -> str:
+    """模型若在助手黑名单里，返回给用户看的拒绝原因；否则空串。"""
+    name = str(model or "").strip().lower()
+    for pattern, reason in ASSISTANT_UNSUPPORTED_MODELS:
+        if pattern in name:
+            return reason
+    return ""
+
+
+def reject_unsupported_assistant_model(model: Any) -> None:
+    """/api/agent/run 的硬选拦截：黑名单模型直接 400，不开流。"""
+    reason = assistant_unsupported_reason(model)
+    if reason:
+        raise HTTPException(status_code=400, detail=reason)
+
 
 class ApprovalPayload(BaseModel):
     id: str
@@ -145,8 +168,15 @@ async def agent_engine_models(request: Request):
     except HTTPException:
         providers = []
     rows = responses.catalog_models(providers, require_tools=True)
-    items = [{"id": row.get("id"), "provider": row.get("provider"), "model": row.get("model"),
-              "supports_tools": bool(row.get("supports_tools")),
-              "supports_vision": bool(row.get("supports_vision"))}
-             for row in rows]
-    return {"object": "list", "total": len(items), "data": items}
+    items = []
+    unsupported = []
+    for row in rows:
+        reason = assistant_unsupported_reason(row.get("model"))
+        if reason:
+            unsupported.append({"id": row.get("id"), "provider": row.get("provider"),
+                                "model": row.get("model"), "reason": reason})
+            continue
+        items.append({"id": row.get("id"), "provider": row.get("provider"), "model": row.get("model"),
+                      "supports_tools": bool(row.get("supports_tools")),
+                      "supports_vision": bool(row.get("supports_vision"))})
+    return {"object": "list", "total": len(items), "data": items, "unsupported": unsupported}
