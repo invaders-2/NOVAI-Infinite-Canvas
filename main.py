@@ -56589,6 +56589,92 @@ def _agent_session_by_run(run_id):
     return None
 
 
+# ---------------------------------------------------------------------------
+# Codex 运行的快照 / 撤销：每个工具调用前后各取一次画布，按现有 _agent_undo_log_record
+# 只记录助手那一步的真实差异；用户同期手动改的节点不会被记进来，撤销时保留。
+# 会话记录落 data/agent_sessions/，/api/agent/undo 按 run_id 就能找到。
+# ---------------------------------------------------------------------------
+_CODEX_UNDO_STATE = {}
+
+
+def agent_codex_undo_start(run_id, canvas_id, instruction=""):
+    """运行开始前存画布快照 + 建一条带空 undo_log 的会话记录。失败不阻断运行。"""
+    run_id = str(run_id or "").strip()
+    canvas_id = str(canvas_id or "").strip()
+    if not run_id or not canvas_id:
+        return {}
+    try:
+        canvas = load_canvas(canvas_id)
+        snapshot_version = _agent_snapshot(canvas, note="agent run %s 开始前" % run_id)
+        session = {
+            "session_id": "codex_%s" % run_id,
+            "run_id": run_id,
+            "canvas_id": canvas_id,
+            "instruction": str(instruction or "")[:2000],
+            "status": "running",
+            "created_at": time.time(),
+            "updated_at": time.time(),
+            "version": snapshot_version,
+            "undo_log": _agent_undo_log_new(),
+        }
+        agent_session_save(session)
+        _CODEX_UNDO_STATE[run_id] = {"canvas_id": canvas_id, "session": session,
+                                     "log": session["undo_log"], "pending": None}
+        return {"session_id": session["session_id"], "snapshot_version": snapshot_version}
+    except Exception as exc:
+        print(f"[Agent] Codex 运行快照失败（不影响运行）: {exc}", flush=True)
+        return {}
+
+
+def agent_codex_undo_capture(run_id):
+    """工具执行前：记住这一步之前的画布。返回是否成功。"""
+    state = _CODEX_UNDO_STATE.get(str(run_id or ""))
+    if not state:
+        return False
+    try:
+        state["pending"] = json.loads(json.dumps(load_canvas(state["canvas_id"]), default=str))
+        return True
+    except Exception as exc:
+        print(f"[Agent] Codex 撤销快照（before）失败: {exc}", flush=True)
+        return False
+
+
+def agent_codex_undo_record(run_id):
+    """工具执行后：与 before 求差异记进 undo_log，并立刻落盘（撤销随时可查）。"""
+    state = _CODEX_UNDO_STATE.get(str(run_id or ""))
+    if not state:
+        return False
+    before = state.pop("pending", None)
+    if not isinstance(before, dict):
+        return False
+    try:
+        after = load_canvas(state["canvas_id"])
+        _agent_undo_log_record(state["log"], before, after)
+        session = state["session"]
+        session["undo_log"] = state["log"]
+        session["updated_at"] = time.time()
+        agent_session_save(session)
+        return True
+    except Exception as exc:
+        print(f"[Agent] Codex 撤销记录失败: {exc}", flush=True)
+        return False
+
+
+def agent_codex_undo_end(run_id, status="finished"):
+    state = _CODEX_UNDO_STATE.get(str(run_id or ""))
+    if not state:
+        return
+    try:
+        session = state["session"]
+        final_status = str(status or "finished")
+        session["status"] = "finished" if final_status in ("ok", "finished", "") else final_status
+        session["updated_at"] = time.time()
+        session["undo_log"] = state["log"]
+        agent_session_save(session)
+    except Exception as exc:
+        print(f"[Agent] Codex 撤销会话收尾失败: {exc}", flush=True)
+
+
 @app.post("/api/agent/undo")
 async def agent_undo_run(payload: AgentUndoRequest):
     """撤销一次助手运行对画布的改动（只撤助手改的部分，用户同期的修改保留）；
@@ -63518,6 +63604,8 @@ _agent_engine_manager.bind(
     port=lambda: int(os.environ.get("NOVAI_PORT") or 3000),
     main_py=os.path.join(BASE_DIR, "main.py"),
     mcp_python=sys.executable,
+    undo_start=agent_codex_undo_start,
+    undo_end=agent_codex_undo_end,
     log=lambda text: print(text, flush=True),
 )
 
@@ -64411,6 +64499,8 @@ _deps.bind(
     GET_RUN_BUS=_agent_run_bus_get,
     REQUIRE_RUN_ACCESS=_agent_require_run_access,
     LOCAL_TOKEN=_super_token,
+    AGENT_UNDO_CAPTURE=agent_codex_undo_capture,
+    AGENT_UNDO_RECORD=agent_codex_undo_record,
 )
 from server.routes.agent_engine import router as _agent_engine_router
 app.include_router(_agent_engine_router)

@@ -84,6 +84,10 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         detail = {"ok": False, "tool": tool_name, "message": message, "code": code,
                   "budget": {key: gate.get(key) for key in ("run_id", "spent", "needed", "limit")}}
         raise HTTPException(status_code=403 if code == budget.CODE_RUN_REQUIRED else 429, detail=detail)
+    undo_capture = deps.get("AGENT_UNDO_CAPTURE")
+    undo_record = deps.get("AGENT_UNDO_RECORD")
+    if run_id and callable(undo_capture):
+        undo_capture(run_id)
     beat_token = beat_run.set(True)
     try:
         result = await execute_step(tool_name, args)
@@ -92,6 +96,8 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         raise
     finally:
         beat_run.reset(beat_token)
+        if run_id and callable(undo_record):
+            undo_record(run_id)
     if result["ok"]:
         return {"ok": True, "tool": tool_name, "result": result.get("result"),
                 "message": result.get("message"), "run_id": run_id}

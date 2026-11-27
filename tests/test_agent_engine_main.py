@@ -216,6 +216,12 @@ class AgentRunWiringTests(unittest.TestCase):
         self.assertFalse(manager.codex_active())
         thread = store.codex_thread(main._DATA_ROOT, self.canvas, "")
         self.assertTrue(thread, "thread id 要按画布+话题落盘，重开画布才能 resume")
+        # 运行前快照 + 可撤销的会话记录
+        session = main._agent_session_by_run(run_id)
+        self.assertIsNotNone(session, "Codex 运行要建撤销会话")
+        self.assertIsNotNone(session.get("version"), "运行前必须落一版快照")
+        self.assertEqual(session.get("status"), "finished")
+        self.assertIn("undo_log", session)
 
     def test_startup_failure_falls_back_to_legacy(self):
         bus_events = []

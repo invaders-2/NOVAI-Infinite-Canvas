@@ -447,9 +447,11 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
                   # 被中断的旧 turn 的 done 要吞一次，等插话/额度续跑的新 turn
                   "continuation_pending": False, "done_count": 0}
         ACTIVE[run_id] = runner
+        undo_info = _dep_call("undo_start", run_id, spec.canvas_id, spec.instruction) or {}
+        runner["undo_session_id"] = str((undo_info or {}).get("session_id") or "")
         bus["engine"] = {"name": ENGINE_CODEX, "thread_id": thread_id, "model": spec.model,
                          "approval_policy": spec.approval_policy, "sandbox": spec.sandbox,
-                         "cwd": folder}
+                         "cwd": folder, "undo_session_id": runner["undo_session_id"]}
         if spec.data_root:
             engine_store.remember_codex_thread(spec.data_root, spec.canvas_id, spec.thread_id,
                                                thread_id, run_id=run_id)
@@ -504,6 +506,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
             if engine.consume_pending_continuation():
                 continue
             finished = True
+            runner["final_status"] = str(payload.get("status") or "finished")
             runner["done_count"] = int(runner.get("done_count") or 0) + 1
             began = float((runner or {}).get("request_started_at") or time.time())
             payload["first_event_ms"] = int((runner or {}).get("first_event_ms") or 0)
@@ -544,6 +547,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
                 "thread_id": spec.thread_id, "codex_thread_id": engine.thread_id,
                 "model": spec.model, "cwd": folder, "status": "finished",
                 "finished_at": time.time()})
+        if runner is not None:
+            _dep_call("undo_end", run_id, str(runner.get("final_status") or "finished"))
         try:
             await engine.close()
         finally:
