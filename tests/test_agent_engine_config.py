@@ -27,31 +27,46 @@ class RenderConfigTests(unittest.TestCase):
         self.assertIn('command = "/usr/bin/python3"', text)
         self.assertIn(str(ROOT / "main.py"), text)
         self.assertIn('"--mcp"', text)
+        self.assertIn("mcp_launcher.py", text)
+        self.assertIn('env_vars = ["MCP_ENV_FILE"]', text)
+        # env_key 只是 Codex 读令牌的变量名；运行值本身不能在 config 里
         for name in engine_config.MCP_ENV_NAMES:
-            self.assertIn('"%s"' % name, text)
-        self.assertIn("env_vars =", text)
+            if name == "NOVAI_CODEX_TOKEN":
+                continue
+            self.assertNotIn('"%s"' % name, text, "NOVAI_* 运行值只能进 0600 env 文件")
         self.assertIn("default_tools_enabled = true", text)
         self.assertIn("default_tools_approval_mode = \"approve\"", text)
         self.assertIn("[shell_environment_policy]", text)
-        self.assertIn('inherit = "all"', text)
+        self.assertIn('inherit = "core"', text)
         for pattern in ("NOVAI_*", "*KEY*", "*TOKEN*", "*SECRET*"):
             self.assertIn('"%s"' % pattern, text)
         self.assertIn("model_provider = \"novai\"", text)
 
-    def test_token_never_written_to_config(self):
+    def test_token_only_in_authorization_header(self):
+        # 令牌必须放 0600 config 的静态 http_headers，不能靠 env_key（命令 env 会继承）
         text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
-                                           str(ROOT / "main.py"))
-        self.assertNotIn("Bearer", text)
-        self.assertNotIn("secret-token-value", text)
+                                           str(ROOT / "main.py"), token="secret-token-value")
+        self.assertIn('http_headers = { Authorization = "Bearer secret-token-value" }', text)
+        self.assertNotIn("env_key", text)
+        plain = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
+                                            str(ROOT / "main.py"))
+        self.assertNotIn("secret-token-value", plain)
+        self.assertIn('env_key = "NOVAI_CODEX_TOKEN"', plain)
 
-    def test_packaged_args_only_mcp(self):
-        self.assertEqual(engine_config.mcp_argv_tail(""), ["--mcp"])
-        self.assertEqual(engine_config.mcp_argv_tail("/no/such/main.py"), ["--mcp"])
+    def test_mcp_args_go_through_launcher(self):
+        packaged = engine_config.mcp_argv_tail("")
+        self.assertEqual(len(packaged), 3)
+        self.assertTrue(packaged[0].endswith("mcp_launcher.py"))
+        self.assertEqual(packaged[1], "")
+        self.assertEqual(packaged[2], "--mcp")
+        source = engine_config.mcp_argv_tail(str(ROOT / "main.py"), "/l.py")
+        self.assertEqual(source, ["/l.py", str(ROOT / "main.py"), "--mcp"])
 
     def test_toml_escaping(self):
         self.assertEqual(engine_config._toml_string('a"b\\c'), '"a\\"b\\\\c"')
         text = engine_config.render_config("http://127.0.0.1:1", "py", "", mcp_env_names=["A"])
-        self.assertIn('args = ["--mcp"]', text)
+        self.assertIn('"A"', text)
+        self.assertIn('""', text)
 
 
 class HomeTests(unittest.TestCase):
@@ -71,6 +86,12 @@ class HomeTests(unittest.TestCase):
                                           sys.executable, str(ROOT / "main.py"))
         self.assertFalse(again["config_changed"])
         self.assertFalse(again["agents_changed"])
+        secured = engine_config.ensure_home(root, "http://127.0.0.1:3931",
+                                            sys.executable, str(ROOT / "main.py"),
+                                            token="secret-token-value")
+        self.assertEqual(os.stat(secured["config"]).st_mode & 0o777, 0o600)
+        config_text = open(secured["config"], encoding="utf-8").read()
+        self.assertIn("Authorization", config_text)
 
     def test_agents_md_keeps_the_contract(self):
         text = engine_prompt.render_agents_md()

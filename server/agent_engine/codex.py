@@ -127,6 +127,7 @@ class CodexEngine(AgentEngine):
         self._stderr_tail = []  # type: List[str]
         self._restart_lock = asyncio.Lock()
         self.codex_home = engine_config.codex_home(spec.data_root)
+        self._mcp_env_path = ""
 
     # ── 基础 ──────────────────────────────────────────────────────────────
     def _log(self, text: str) -> None:
@@ -142,16 +143,52 @@ class CodexEngine(AgentEngine):
         except Exception:
             pass
 
-    def _proc_env(self) -> Dict[str, str]:
-        extra = dict(self._env_override)
-        extra.update({
-            "CODEX_HOME": self.codex_home,
+    def _mcp_env_payload(self) -> Dict[str, str]:
+        return {
             "NOVAI_CODEX_TOKEN": self.spec.token,
             "NOVAI_AGENT_RUN_ID": self.spec.run_id,
             "NOVAI_CANVAS_ID": self.spec.canvas_id,
             "NOVAI_AUTHORIZED_FOLDERS": os.pathsep.join(self.spec.folders_or_cwd()),
             "NOVAI_BASE_URL": self.spec.base_url,
             "NOVAI_PORT": str(self.spec.port),
+        }
+
+    def _write_mcp_env(self) -> str:
+        """把 NOVAI_* 写进 0600 env 文件；app-server 只拿文件路径，命令 env 里看不到这些值。"""
+        directory = os.path.join(self.codex_home, "run_env")
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        run_key = re.sub(r"[^A-Za-z0-9._-]", "-", str(self.spec.run_id or ""))[:80] or "run"
+        path = os.path.join(directory, "%s.json" % run_key)
+        payload = json.dumps(self._mcp_env_payload(), ensure_ascii=False).encode("utf-8")
+        tmp = path + ".tmp-%d" % os.getpid()
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        self._mcp_env_path = path
+        return path
+
+    def _cleanup_mcp_env(self) -> None:
+        path, self._mcp_env_path = self._mcp_env_path, ""
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def _proc_env(self) -> Dict[str, str]:
+        extra = dict(self._env_override)
+        extra.update({
+            "CODEX_HOME": self.codex_home,
+            # 只留非 NOVAI_* 的路径：模型令牌在 0600 config 的 Authorization 头里，
+            # MCP 的 NOVAI_* 在 0600 env 文件里，命令 env 两者都看不到。
+            engine_config.MCP_ENV_VAR: self._mcp_env_path,
         })
         return engine_process.child_env(extra)
 
@@ -175,11 +212,16 @@ class CodexEngine(AgentEngine):
             # 每次启动前确保隔离配置就绪：config.toml 是静态的（模型由 thread/start 覆盖），
             # 令牌/运行 id 只走进程 env，不写盘；AGENTS.md 带版本号，变版本才重写。
             engine_config.ensure_home(self.spec.data_root, self.spec.base_url,
-                                      self.spec.mcp_python, self.spec.mcp_main)
+                                      self.spec.mcp_python, self.spec.mcp_main,
+                                      token=self.spec.token)
         except OSError as exc:
             raise EngineUnavailable("codex_home_failed",
                                     "准备 CODEX_HOME 失败（%s）：%s" % (self.codex_home, exc))
         os.makedirs(self.codex_home, exist_ok=True)
+        try:
+            self._write_mcp_env()
+        except OSError as exc:
+            raise EngineUnavailable("codex_home_failed", "写 MCP env 文件失败：%s" % exc)
         managed = engine_process.ManagedProcess(self.argv, self._proc_env(), cwd=self.spec.cwd,
                                                 log=self._log)
         try:
@@ -580,6 +622,7 @@ class CodexEngine(AgentEngine):
                 future.set_exception(EngineUnavailable("codex_closed", "Codex 会话已关闭"))
         self._pending.clear()
         await self._shutdown_process()
+        self._cleanup_mcp_env()
         self._queue.put_nowait(None)
 
     # ── 崩溃恢复 ──────────────────────────────────────────────────────────

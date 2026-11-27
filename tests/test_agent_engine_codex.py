@@ -97,12 +97,14 @@ class ScenarioTests(EngineHarness):
             engine = self.make_engine("steps")
             thread = await engine.start_thread(self.spec())
             self.assertTrue(thread)
+            mcp_path = engine._mcp_env_path
+            mode = os.stat(mcp_path).st_mode & 0o777
             await engine.send("hi")
             rows = await collect_until_done(engine)
             await engine.close()
-            return thread, rows
+            return thread, rows, mcp_path, mode, os.path.exists(mcp_path)
 
-        thread, rows = self.run_async(scenario())
+        thread, rows, mcp_path, mcp_mode, mcp_exists = self.run_async(scenario())
         names = [row.name for row in rows]
         self.assertIn("step_start", names)
         self.assertIn("step_result", names)
@@ -117,17 +119,29 @@ class ScenarioTests(EngineHarness):
         startups = [row for row in self.read_log() if row.get("event") == "startup"]
         self.assertEqual(len(startups), 1)
         env = startups[0]["env"]
-        self.assertEqual(env["NOVAI_AGENT_RUN_ID"], "run_case")
-        self.assertEqual(env["NOVAI_CANVAS_ID"], "cv_case")
-        self.assertEqual(env["NOVAI_CODEX_TOKEN"], "tok")
-        self.assertEqual(env["NOVAI_AUTHORIZED_FOLDERS"], self.root)
+        for key in ("NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID", "NOVAI_CODEX_TOKEN",
+                    "NOVAI_AUTHORIZED_FOLDERS", "NOVAI_BASE_URL", "NOVAI_PORT"):
+            self.assertIsNone(env.get(key), "命令 env 里不能出现 %s" % key)
+        self.assertTrue(str(env.get("MCP_ENV_FILE") or "").endswith(".json"))
         self.assertEqual(env["CODEX_HOME"], os.path.join(self.root, "codex_home"))
-        self.assertEqual(env["NOVAI_BASE_URL"], "http://127.0.0.1:3939")
-        self.assertEqual(env["NOVAI_PORT"], "3939")
-        # config 里不能出现令牌原文
-        config_text = open(os.path.join(self.root, "codex_home", "config.toml")).read()
-        self.assertNotIn("tok", config_text)
-        self.assertIn("env_vars", config_text)
+        # 值只能在 0600 的 MCP env 文件里，MCP launcher 读它注入
+        mcp_env = startups[0]["mcp_env"]
+        self.assertEqual(mcp_env["NOVAI_AGENT_RUN_ID"], "run_case")
+        self.assertEqual(mcp_env["NOVAI_CANVAS_ID"], "cv_case")
+        self.assertEqual(mcp_env["NOVAI_CODEX_TOKEN"], "tok")
+        self.assertEqual(mcp_env["NOVAI_AUTHORIZED_FOLDERS"], self.root)
+        self.assertEqual(mcp_env["NOVAI_BASE_URL"], "http://127.0.0.1:3939")
+        self.assertEqual(mcp_env["NOVAI_PORT"], "3939")
+        self.assertEqual(mcp_mode, 0o600)
+        self.assertFalse(mcp_exists, "运行结束后 MCP env 文件要删掉")
+        # 令牌只以 Authorization 头存在于 0600 config，不再走 env_key
+        config_path = os.path.join(self.root, "codex_home", "config.toml")
+        config_text = open(config_path, encoding="utf-8").read()
+        self.assertIn('Authorization = "Bearer tok"', config_text)
+        self.assertNotIn("env_key", config_text)
+        self.assertEqual(os.stat(config_path).st_mode & 0o777, 0o600)
+        self.assertIn('env_vars = ["MCP_ENV_FILE"]', config_text)
+        self.assertIn("mcp_launcher.py", config_text)
 
     def test_approval_accept_continues_turn(self):
         async def scenario():
@@ -300,8 +314,8 @@ class ScenarioTests(EngineHarness):
             startups = [json.loads(line) for line in open(path) if line.strip()]
             starts = [row for row in startups if row.get("event") == "startup"]
             self.assertEqual(len(starts), 1)
-            self.assertEqual(starts[0]["env"]["NOVAI_AGENT_RUN_ID"], run_id)
-            self.assertEqual(starts[0]["env"]["NOVAI_CANVAS_ID"], canvas)
+            self.assertEqual(starts[0]["mcp_env"]["NOVAI_AGENT_RUN_ID"], run_id)
+            self.assertEqual(starts[0]["mcp_env"]["NOVAI_CANVAS_ID"], canvas)
 
     def test_missing_binary_is_engine_unavailable(self):
         async def scenario():

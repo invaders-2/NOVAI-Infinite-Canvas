@@ -26,7 +26,7 @@ CODEX_HOME_DIRNAME = "codex_home"
 CONFIG_NAME = "config.toml"
 AGENTS_NAME = "AGENTS.md"
 
-# MCP 子进程要从 app-server 的进程 env 里继承的变量（值每运行一份，绝不写进 config.toml）
+# MCP 子进程需要的 NOVAI_* 值（写进每运行的 0600 env 文件，由 mcp_launcher.py 读取后 exec MCP）
 MCP_ENV_NAMES = (
     "NOVAI_CODEX_TOKEN",
     "NOVAI_AGENT_RUN_ID",
@@ -36,6 +36,9 @@ MCP_ENV_NAMES = (
     "NOVAI_PORT",
 )
 
+# app-server 只拿这一个变量：MCP launcher 用它找到每运行的 env 文件。
+# 名字刻意不含 NOVAI / KEY / TOKEN / SECRET，避免 shell_environment_policy 失效时把配置名带进命令。
+MCP_ENV_VAR = "MCP_ENV_FILE"
 # 走 PATH 找不到时再看这些常见位置（与文档里的安装位置一致）
 COMMON_CODEX_PATHS = (
     "~/.npm-global/bin/codex",
@@ -77,13 +80,15 @@ def _toml_string(value: Any) -> str:
 
 
 def render_config(base_url: str, mcp_python: str, mcp_main: str,
-                  model: str = "", mcp_env_names: Optional[List[str]] = None) -> str:
+                  model: str = "", mcp_env_names: Optional[List[str]] = None,
+                  token: str = "") -> str:
     """生成 config.toml 文本（纯函数，测试直接断言内容）。"""
     base = str(base_url or "").rstrip("/") or "http://127.0.0.1:3000"
     python = str(mcp_python or sys.executable)
     main_py = str(mcp_main or "").strip()
-    args_toml = "[" + ", ".join(_toml_string(item) for item in mcp_argv_tail(main_py)) + "]"
-    env_names = list(mcp_env_names or MCP_ENV_NAMES)
+    launcher = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_launcher.py")
+    args_toml = "[" + ", ".join(_toml_string(item) for item in mcp_argv_tail(main_py, launcher)) + "]"
+    env_names = list(mcp_env_names or [MCP_ENV_VAR])
     env_toml = "[" + ", ".join(_toml_string(item) for item in env_names) + "]"
     lines = [
         "# NOVAI 超级助手专用 Codex 配置（自动生成，请勿手改）",
@@ -95,7 +100,11 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "name = \"NOVAI\"",
         "base_url = %s" % _toml_string(base + "/v1"),
         "wire_api = \"responses\"",
-        "env_key = \"NOVAI_CODEX_TOKEN\"",
+        # 令牌放 0600 config 的静态 Authorization 头，不放 app-server env：
+        # Codex 0.139 跑命令时会继承 app-server env 且忽略 shell_environment_policy，
+        # env_key 方案会让命令 env 里出现 NOVAI_CODEX_TOKEN。
+        "env_key = \"NOVAI_CODEX_TOKEN\"" if not token else
+        "http_headers = { Authorization = %s }" % _toml_string("Bearer " + str(token)),
         "requires_openai_auth = false",
         "",
         "[mcp_servers.novai]",
@@ -107,10 +116,10 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "default_tools_enabled = true",
         "default_tools_approval_mode = \"approve\"",
         "",
-        "# 命令（shell）里不能看到 NOVAI_* / 各类密钥；不依赖 Codex 默认策略。",
-        "# 注意：这只影响 Codex 给命令的环境，app-server 自身仍要拿到 NOVAI_* 给 MCP env_vars 转发。",
+        "# 命令（shell）里不能看到 NOVAI_* / 各类密钥。即使 Codex 0.139 的 exec 路径",
+        "# 忽略本策略，app-server env 里也不放 NOVAI_*（MCP 走 MCP_ENV_FILE launcher）。",
         "[shell_environment_policy]",
-        "inherit = \"all\"",
+        "inherit = \"core\"",
         "exclude = [\"NOVAI_*\", \"*KEY*\", \"*TOKEN*\", \"*SECRET*\", \"*PASSWORD*\"]",
     ]
     if model:
@@ -118,41 +127,59 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
     return "\n".join(lines) + "\n"
 
 
-def mcp_argv_tail(main_py: str) -> List[str]:
-    """MCP 子进程参数：源码跑 <main.py> --mcp；打包后主程序自己认 --mcp。"""
-    if main_py and os.path.isfile(main_py):
-        return [main_py, "--mcp"]
-    return ["--mcp"]
+def mcp_argv_tail(main_py: str, launcher: str = "") -> List[str]:
+    """MCP 子进程参数：先过 mcp_launcher.py（读 MCP_ENV_FILE 注入 NOVAI_*），再 exec 主程序。
+
+    源码跑 <launcher> <main.py> --mcp；打包后 <launcher> "" --mcp，由 launcher 调 <python> --mcp。
+    """
+    launcher_path = str(launcher or "").strip() or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "mcp_launcher.py")
+    target = main_py if main_py and os.path.isfile(main_py) else ""
+    return [launcher_path, target, "--mcp"]
 
 
-def _atomic_write(path: str, content: str) -> bool:
+def _atomic_write(path: str, content: str, mode: Optional[int] = None) -> bool:
     """内容没变就不写；变了用同目录临时文件 + replace 原子替换。返回是否真的写了。"""
     try:
         with open(path, "r", encoding="utf-8") as handle:
             if handle.read() == content:
+                if mode is not None:
+                    try:
+                        os.chmod(path, mode)
+                    except OSError:
+                        pass
                 return False
     except (OSError, UnicodeDecodeError):
         pass
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp-%d" % os.getpid()
-    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(tmp, flags, mode if mode is not None else 0o644)
+    try:
+        os.write(fd, content.encode("utf-8"))
+    finally:
+        os.close(fd)
+    if mode is not None:
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
     os.replace(tmp, path)
     return True
 
 
 def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
-                model: str = "") -> Dict[str, Any]:
+                model: str = "", token: str = "") -> Dict[str, Any]:
     """确保 CODEX_HOME / config.toml / AGENTS.md 就绪；返回路径与是否发生写入。"""
     home = codex_home(data_root)
     os.makedirs(home, exist_ok=True)
     os.makedirs(os.path.join(home, "sessions"), exist_ok=True)
     config_path = os.path.join(home, CONFIG_NAME)
     agents_path = os.path.join(home, AGENTS_NAME)
-    config_text = render_config(base_url, mcp_python, mcp_main, model=model)
+    config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token)
     agents_text = engine_prompt.render_agents_md()
     with _write_lock:
-        config_changed = _atomic_write(config_path, config_text)
+        config_changed = _atomic_write(config_path, config_text, mode=0o600 if token else None)
         agents_changed = _atomic_write(agents_path, agents_text)
     return {"home": home, "config": config_path, "agents": agents_path,
             "config_changed": config_changed, "agents_changed": agents_changed}

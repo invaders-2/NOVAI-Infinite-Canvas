@@ -335,11 +335,22 @@ def handle_client_response(message):
 def main():
     count = startup_count()
     remember_startup(count)
+    mcp_env = {}
+    env_path = str(os.environ.get("MCP_ENV_FILE") or "").strip()
+    if env_path:
+        try:
+            with open(env_path, "r", encoding="utf-8") as env_handle:
+                loaded = json.load(env_handle)
+            if isinstance(loaded, dict):
+                mcp_env = loaded
+        except (OSError, ValueError):
+            mcp_env = {}
     log({"event": "startup", "pid": os.getpid(), "argv": sys.argv, "scenario": SCENARIO,
          "count": count,
          "env": {key: os.environ.get(key) for key in
-                 ("CODEX_HOME", "NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID", "NOVAI_AUTHORIZED_FOLDERS",
-                  "NOVAI_CODEX_TOKEN", "NOVAI_BASE_URL", "NOVAI_PORT")}})
+                 ("CODEX_HOME", "MCP_ENV_FILE", "NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID",
+                  "NOVAI_AUTHORIZED_FOLDERS", "NOVAI_CODEX_TOKEN", "NOVAI_BASE_URL", "NOVAI_PORT")},
+         "mcp_env": mcp_env})
     for line in sys.stdin:
         text = line.strip()
         if not text:

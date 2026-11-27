@@ -192,7 +192,8 @@ class CodexDriveTests(ManagerCase):
         self.assertEqual(record.get("status"), "finished")
         starts = [row for row in map(json.loads, open(os.path.join(self.root, "a.log")))
                   if row.get("event") == "startup"]
-        self.assertEqual(starts[0]["env"]["NOVAI_AGENT_RUN_ID"], "run_mgr")
+        self.assertIsNone(starts[0]["env"].get("NOVAI_AGENT_RUN_ID"))
+        self.assertEqual(starts[0]["mcp_env"]["NOVAI_AGENT_RUN_ID"], "run_mgr")
 
     def test_second_run_resumes_same_thread(self):
         log = os.path.join(self.root, "b.log")
@@ -238,13 +239,13 @@ class CodexDriveTests(ManagerCase):
             rows = [json.loads(line) for line in open(path) if line.strip()]
             starts = [row for row in rows if row.get("event") == "startup"]
             self.assertEqual(len(starts), 1)
-            self.assertEqual(starts[0]["env"]["NOVAI_AGENT_RUN_ID"], run_id)
-            self.assertEqual(starts[0]["env"]["NOVAI_CANVAS_ID"], canvas)
+            self.assertEqual(starts[0]["mcp_env"]["NOVAI_AGENT_RUN_ID"], run_id)
+            self.assertEqual(starts[0]["mcp_env"]["NOVAI_CANVAS_ID"], canvas)
         self.assertTrue(bus_a.get("done") and bus_b.get("done"))
 
     def test_default_folder_is_outside_data_root(self):
         folder = manager.resolve_folder({"run_id": "run_default_folder"})
-        base = os.path.realpath(os.path.join(tempfile.gettempdir(), "novai-agent-workspace"))
+        base = os.path.realpath(os.path.join(tempfile.gettempdir(), "agent-workspace"))
         self.assertTrue(folder.startswith(base), folder)
         self.assertIn("run_default_folder", folder)
         self.assertFalse(folder.startswith(os.path.realpath(self.root)),

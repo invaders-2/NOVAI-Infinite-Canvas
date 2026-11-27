@@ -202,7 +202,7 @@ def resolve_folder(req: Dict[str, Any]) -> str:
     # 默认工作目录不能放在数据目录下：旁边就是 API/.env（Codex 读权限不受 sandbox 限制）。
     # 放系统临时目录，并按 run_id 分目录，运行之间互不串文件。
     run_key = re.sub(r"[^A-Za-z0-9._-]", "-", str((req or {}).get("run_id") or ""))[:80] or "run"
-    base = os.path.join(tempfile.gettempdir(), "novai-agent-workspace")
+    base = os.path.join(tempfile.gettempdir(), "agent-workspace")
     path = os.path.join(base, run_key)
     os.makedirs(path, exist_ok=True)
     return os.path.realpath(path)
