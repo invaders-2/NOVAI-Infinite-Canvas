@@ -1,0 +1,373 @@
+# -*- coding: utf-8 -*-
+"""Codex 引擎（假 app-server）：事件翻译、审批、额度、中断、崩溃重启、resume、进程组清理。"""
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from server.agent_engine import budget, config, process  # noqa: E402
+from server.agent_engine.base import EngineUnavailable, ThreadSpec  # noqa: E402
+from server.agent_engine.codex import CodexEngine  # noqa: E402
+
+FAKE = str(ROOT / "tests" / "fixtures" / "fake_codex_app_server.py")
+
+
+def py_argv(script):
+    return [sys.executable, script]
+
+
+class EngineHarness(unittest.TestCase):
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="engine-codex-")
+        # 故意不预先生成 config：引擎启动时必须自己准备 CODEX_HOME / config.toml / AGENTS.md
+        self.log = os.path.join(self.root, "fake.log")
+        self.engine = None
+
+    def tearDown(self):
+        engine, self.engine = self.engine, None
+        if engine is not None and not getattr(engine, "_closed", False):
+            try:
+                asyncio.run(engine.close())
+            except Exception:
+                pass
+        budget.clear_grant()
+
+    def spec(self, resume=""):
+        return ThreadSpec(run_id="run_case", canvas_id="cv_case", instruction="hi",
+                          cwd=self.root, folders=[self.root], model="p/m",
+                          base_url="http://127.0.0.1:3939", port=3939, data_root=self.root,
+                          token="tok", mcp_python=sys.executable,
+                          mcp_main=str(ROOT / "main.py"), resume_thread_id=resume)
+
+    def make_engine(self, scenario="basic", spec=None, env=None, **kwargs):
+        merged = {"FAKE_SCENARIO": scenario, "FAKE_LOG": self.log}
+        merged.update(env or {})
+        self.engine = CodexEngine(spec or self.spec(), argv=py_argv(FAKE), env=merged, **kwargs)
+        return self.engine
+
+    def run_async(self, coro):
+        return asyncio.run(coro)
+
+    def read_log(self):
+        rows = []
+        if not os.path.exists(self.log):
+            return rows
+        with open(self.log, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if line:
+                    rows.append(json.loads(line))
+        return rows
+
+
+async def next_event(engine, timeout=20.0):
+    return await asyncio.wait_for(engine.events().__anext__(), timeout=timeout)
+
+
+async def collect_until_done(engine, limit=60, timeout=30.0):
+    rows = []
+    deadline = time.monotonic() + timeout
+    while len(rows) < limit:
+        remaining = max(0.1, deadline - time.monotonic())
+        try:
+            event = await asyncio.wait_for(engine.events().__anext__(), timeout=remaining)
+        except asyncio.TimeoutError:
+            break
+        rows.append(event)
+        if event.name == "done":
+            break
+    return rows
+
+
+class ScenarioTests(EngineHarness):
+
+    def test_steps_are_translated_and_env_is_per_run(self):
+        async def scenario():
+            engine = self.make_engine("steps")
+            thread = await engine.start_thread(self.spec())
+            self.assertTrue(thread)
+            await engine.send("hi")
+            rows = await collect_until_done(engine)
+            await engine.close()
+            return thread, rows
+
+        thread, rows = self.run_async(scenario())
+        names = [row.name for row in rows]
+        self.assertIn("step_start", names)
+        self.assertIn("step_result", names)
+        self.assertIn("worker", names)
+        self.assertIn("message_delta", names)
+        self.assertIn("done", names)
+        done = [row for row in rows if row.name == "done"][-1]
+        self.assertEqual(done.data["status"], "ok")
+        self.assertEqual(done.data["steps_executed"], 2)
+        self.assertEqual(rows[0].name, "reasoning_delta")
+        # 进程 env 是这次运行专属的，run id 不串
+        startups = [row for row in self.read_log() if row.get("event") == "startup"]
+        self.assertEqual(len(startups), 1)
+        env = startups[0]["env"]
+        self.assertEqual(env["NOVAI_AGENT_RUN_ID"], "run_case")
+        self.assertEqual(env["NOVAI_CANVAS_ID"], "cv_case")
+        self.assertEqual(env["NOVAI_CODEX_TOKEN"], "tok")
+        self.assertEqual(env["NOVAI_AUTHORIZED_FOLDERS"], self.root)
+        self.assertEqual(env["CODEX_HOME"], os.path.join(self.root, "codex_home"))
+        self.assertEqual(env["NOVAI_BASE_URL"], "http://127.0.0.1:3939")
+        self.assertEqual(env["NOVAI_PORT"], "3939")
+        # config 里不能出现令牌原文
+        config_text = open(os.path.join(self.root, "codex_home", "config.toml")).read()
+        self.assertNotIn("tok", config_text)
+        self.assertIn("env_vars", config_text)
+
+    def test_approval_accept_continues_turn(self):
+        async def scenario():
+            engine = self.make_engine("approval")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            events = []
+            approval_id = ""
+            while True:
+                event = await next_event(engine)
+                events.append(event)
+                if event.name == "approval_request":
+                    approval_id = event.data["id"]
+                    self.assertTrue(await engine.respond_approval(approval_id, True))
+                if event.name == "done":
+                    break
+            await engine.close()
+            return events, approval_id
+
+        events, approval_id = self.run_async(scenario())
+        self.assertTrue(approval_id)
+        result = [row for row in events if row.name == "step_result"][-1]
+        self.assertTrue(result.data["ok"])
+        responses = [row for row in self.read_log() if row.get("event") == "client_response"]
+        self.assertEqual(responses[-1]["result"]["decision"], "accept")
+
+    def test_approval_deny_marks_step_failed(self):
+        async def scenario():
+            engine = self.make_engine("approval")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            events = []
+            while True:
+                event = await next_event(engine)
+                events.append(event)
+                if event.name == "approval_request":
+                    await engine.respond_approval(event.data["id"], False)
+                if event.name == "done":
+                    break
+            await engine.close()
+            return events
+
+        events = self.run_async(scenario())
+        rows = [row for row in events if row.name == "step_result" and row.data.get("tool") == "command"]
+        self.assertTrue(rows)
+        self.assertFalse(rows[-1].data["ok"])
+        self.assertIn("拒绝", rows[-1].data["error"] or "")
+        responses = [row for row in self.read_log() if row.get("event") == "client_response"]
+        self.assertEqual(responses[-1]["result"]["decision"], "decline")
+
+    def test_budget_approval_grants_extra(self):
+        async def scenario():
+            engine = self.make_engine("budget")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            events = []
+            while True:
+                event = await next_event(engine)
+                events.append(event)
+                if event.name == "approval_request":
+                    self.assertEqual(event.data["kind"], "budget")
+                    self.assertTrue(event.data.get("_budget"))
+                    await engine.respond_approval(event.data["id"], True)
+                if event.name == "done":
+                    break
+            await engine.close()
+            return events
+
+        events = self.run_async(scenario())
+        approvals = [row for row in events if row.name == "approval_request"]
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(approvals[0].data["kind"], "budget")
+        self.assertGreater(budget.granted_extra("run_case"), 0)
+        self.assertGreaterEqual(budget.limit_for("run_case"), 30)
+        budget.clear_grant("run_case")
+
+    def test_interrupt_stops_turn(self):
+        async def scenario():
+            engine = self.make_engine("hang")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            await asyncio.sleep(0.3)
+            task = asyncio.ensure_future(collect_until_done(engine, limit=10, timeout=15))
+            await asyncio.sleep(0.2)
+            await engine.interrupt()
+            rows = await task
+            await engine.close()
+            return rows
+
+        rows = self.run_async(scenario())
+        done = [row for row in rows if row.name == "done"]
+        self.assertTrue(done)
+        self.assertEqual(done[-1].data["status"], "stopped")
+
+    def test_crash_restarts_and_resumes(self):
+        async def scenario():
+            engine = self.make_engine("crash")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            rows = await collect_until_done(engine, limit=20, timeout=30)
+            status = engine.status()
+            await engine.close()
+            return rows, status
+
+        rows, status = self.run_async(scenario())
+        self.assertEqual(status["start_count"], 2)
+        self.assertGreaterEqual(status["restarts"], 1)
+        names = [row.name for row in rows]
+        self.assertIn("error", names)
+        done = [row for row in rows if row.name == "done"][-1]
+        self.assertEqual(done.data["status"], "failed")
+        requests = [row.get("method") for row in self.read_log() if row.get("event") == "request"]
+        self.assertIn("thread/resume", requests)
+        self.assertEqual(len([row for row in self.read_log() if row.get("event") == "startup"]), 2)
+
+    def test_resume_failure_falls_back_to_new_thread(self):
+        async def scenario():
+            first = self.make_engine("basic")
+            thread = await first.start_thread(self.spec())
+            await first.send("hi")
+            await collect_until_done(first, limit=20, timeout=20)
+            await first.close()
+            self.log = os.path.join(self.root, "fake2.log")
+            second = self.make_engine("basic", spec=self.spec(resume=thread),
+                                      env={"FAKE_FAIL_RESUME": "1"})
+            new_thread = await second.start_thread(self.spec(resume=thread))
+            await second.send("hi")
+            rows = []
+            while True:
+                event = await next_event(second)
+                rows.append(event)
+                if event.name == "done":
+                    break
+            await second.close()
+            return thread, new_thread, rows
+
+        thread, new_thread, rows = self.run_async(scenario())
+        self.assertNotEqual(thread, new_thread)
+        self.assertTrue(any(row.name == "thought" and "没能恢复" in row.data.get("text", "")
+                            for row in rows))
+        requests = [row.get("method") for row in self.read_log() if row.get("event") == "request"]
+        self.assertIn("thread/resume", requests)
+        self.assertIn("thread/start", requests)
+
+    def test_two_runs_do_not_share_run_id(self):
+        async def scenario():
+            log_a = os.path.join(self.root, "a.log")
+            log_b = os.path.join(self.root, "b.log")
+            engine_a = CodexEngine(self.spec(), argv=py_argv(FAKE),
+                                   env={"FAKE_SCENARIO": "steps", "FAKE_LOG": log_a})
+            spec_b = self.spec()
+            spec_b.run_id = "run_other"
+            spec_b.canvas_id = "cv_other"
+            engine_b = CodexEngine(spec_b, argv=py_argv(FAKE),
+                                   env={"FAKE_SCENARIO": "steps", "FAKE_LOG": log_b})
+            await engine_a.start_thread(self.spec())
+            await engine_b.start_thread(spec_b)
+            await engine_a.send("hi")
+            await engine_b.send("hi")
+            rows_a, rows_b = await asyncio.gather(collect_until_done(engine_a, timeout=30),
+                                                  collect_until_done(engine_b, timeout=30))
+            await engine_a.close()
+            await engine_b.close()
+            return log_a, log_b, rows_a, rows_b
+
+        log_a, log_b, rows_a, rows_b = self.run_async(scenario())
+        self.assertTrue(any(row.name == "done" for row in rows_a))
+        self.assertTrue(any(row.name == "done" for row in rows_b))
+        for path, run_id, canvas in ((log_a, "run_case", "cv_case"), (log_b, "run_other", "cv_other")):
+            startups = [json.loads(line) for line in open(path) if line.strip()]
+            starts = [row for row in startups if row.get("event") == "startup"]
+            self.assertEqual(len(starts), 1)
+            self.assertEqual(starts[0]["env"]["NOVAI_AGENT_RUN_ID"], run_id)
+            self.assertEqual(starts[0]["env"]["NOVAI_CANVAS_ID"], canvas)
+
+    def test_missing_binary_is_engine_unavailable(self):
+        async def scenario():
+            engine = CodexEngine(self.spec(), argv=[], env={})
+            with self.assertRaises(EngineUnavailable) as ctx:
+                await engine.start_thread(self.spec())
+            await engine.close()
+            return ctx.exception
+
+        exc = self.run_async(scenario())
+        self.assertEqual(exc.reason, "codex_not_found")
+
+
+class ProcessGroupTests(unittest.TestCase):
+
+    def test_terminate_kills_whole_group(self):
+        async def scenario():
+            temp = tempfile.mkdtemp(prefix="engine-pgroup-")
+            script = ("import os, subprocess, sys, time\n"
+                      "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                      "print(os.getpid(), flush=True)\n"
+                      "time.sleep(60)\n")
+            managed = process.ManagedProcess([sys.executable, "-c", script], process.child_env(), cwd=temp)
+            pid = await managed.start()
+            pgid = os.getpgid(pid)
+            await asyncio.sleep(0.4)   # 子进程也起来
+            members = subprocess.run(["ps", "-o", "pid=", "-g", str(pgid)],
+                                     stdout=subprocess.PIPE, text=True).stdout.split()
+            self.assertGreaterEqual(len(members), 2)
+            started = time.monotonic()
+            ok = await managed.terminate(grace=0.5)
+            elapsed = time.monotonic() - started
+            await asyncio.sleep(0.2)
+            left = subprocess.run(["ps", "-o", "pid=", "-g", str(pgid)],
+                                  stdout=subprocess.PIPE, text=True).stdout.strip()
+            return ok, elapsed, left
+
+        ok, elapsed, left = asyncio.run(scenario())
+        self.assertTrue(ok)
+        self.assertEqual(left, "", "关闭后进程组里不能有残留：%r" % left)
+        self.assertLess(elapsed, 6.0)
+
+    def test_stubborn_group_is_sigkilled(self):
+        async def scenario():
+            temp = tempfile.mkdtemp(prefix="engine-pgroup2-")
+            script = ("import signal, sys, time\n"
+                      "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                      "print('ready', flush=True)\n"
+                      "time.sleep(60)\n")
+            managed = process.ManagedProcess([sys.executable, "-c", script], process.child_env(), cwd=temp)
+            pid = await managed.start()
+            pgid = os.getpgid(pid)
+            await asyncio.sleep(0.3)
+            started = time.monotonic()
+            await managed.terminate(grace=0.3)
+            elapsed = time.monotonic() - started
+            await asyncio.sleep(0.2)
+            left = subprocess.run(["ps", "-o", "pid=", "-g", str(pgid)],
+                                  stdout=subprocess.PIPE, text=True).stdout.strip()
+            return elapsed, left
+
+        elapsed, left = asyncio.run(scenario())
+        self.assertEqual(left, "")
+        self.assertGreaterEqual(elapsed, 0.2)
+        self.assertLess(elapsed, 8.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

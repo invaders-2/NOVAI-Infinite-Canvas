@@ -602,6 +602,28 @@ def test_catalog_models_dedupes_and_annotates():
     assert by_id["plain/mystery-llm"]["model"] == "mystery-llm"
 
 
+def test_convert_tools_flattens_codex_mcp_namespace():
+    # Codex 0.139 把每个 MCP server 打包成一个 namespace 工具；chat/completions 没有 namespace，
+    # 必须摊平成普通 function，否则模型完全看不到 novai_* 工具。
+    tools = [
+        {"type": "namespace", "name": "mcp__novai", "description": "Tools in the mcp__novai namespace.",
+         "tools": [
+             {"type": "function", "name": "novai_create_node",
+              "parameters": {"type": "object", "properties": {"type": {"type": "string"}}}},
+             {"type": "function", "name": "novai_task_wait", "description": "等任务",
+              "parameters": {"type": "object", "properties": {}}},
+         ]},
+        {"type": "function", "name": "exec_command",
+         "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}},
+        {"type": "custom", "name": "web_search"},
+    ]
+    converted = responses.convert_tools(tools)
+    names = [item["function"]["name"] for item in converted]
+    assert names == ["novai_create_node", "novai_task_wait", "exec_command"]
+    assert converted[0]["function"]["parameters"]["properties"]["type"]["type"] == "string"
+    assert converted[1]["function"]["description"] == "等任务"
+
+
 def test_catalog_models_filters():
     tools_only = responses.catalog_models(PROVIDERS, require_tools=True)
     assert "openai/o1-mini" not in [item["id"] for item in tools_only]
@@ -624,6 +646,21 @@ def test_gemini_provider_is_not_exposed(monkeypatch):
     listed = responses.catalog_models(usable)
     assert "gemini/gemini-2.5-flash" not in [item["id"] for item in listed]
     assert "openai/gpt-4o" in [item["id"] for item in listed]
+
+
+def test_apimart_provider_is_exposed_for_the_codex_engine(monkeypatch):
+    # APIMART 也是 OpenAI 兼容 chat 网关：Codex 引擎要用 claude / gpt 系列，必须能被
+    # /v1/responses 解析成 apimart/<model>（Gemini 仍排除，原生协议没转换层）。
+    providers = [
+        {"id": "apimart", "protocol": "apimart", "chat_models": ["gpt-5.4"], "enabled": True},
+        {"id": "gemini", "protocol": "gemini", "chat_models": ["gemini-2.5-flash"], "enabled": True},
+    ]
+    monkeypatch.setattr(compat, "_load_providers", lambda: providers)
+    usable = compat._usable_providers()
+    assert [provider["id"] for provider in usable] == ["apimart"]
+    listed = responses.catalog_models(usable)
+    assert "apimart/gpt-5.4" in [item["id"] for item in listed]
+    assert "gemini/gemini-2.5-flash" not in [item["id"] for item in listed]
 
 
 def test_models_endpoint_returns_capability_list(monkeypatch, upstream):
