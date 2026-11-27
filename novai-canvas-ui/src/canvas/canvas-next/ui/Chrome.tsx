@@ -211,14 +211,35 @@ function AgentOrb() {
 }
 
 /* ---------- 画布菜单 / 设置 ---------- */
-/** 画布保存状态（TapNow 标题旁的保存提示）：保存中 / 已保存 / 保存失败（可重试）/ 版本冲突 */
+/** 画布保存状态（TapNow 标题旁的保存提示）：保存中 / 已保存 / 保存失败（可重试）/ 版本冲突（合并后保存 · 载入最新） */
 function SaveStatus({ saving }: { saving: "idle" | "saving" | "saved" | "error" | "conflict" }) {
-  const store = useCtl().store; const [at, setAt] = useState(0);
+  const store = useCtl().store; const [at, setAt] = useState(0); const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (saving === "saved") setAt(Date.now()); }, [saving]);
   if (saving === "idle") return null;
-  const tip = saving === "saved" ? `已自动保存${at ? " · " + new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : ""}` : saving === "saving" ? "正在保存到本机画布库" : saving === "error" ? "保存失败，点击重试" : "画布在别处被修改过，已停止自动保存；刷新后载入最新版本";
+  const tip = saving === "saved" ? `已自动保存${at ? " · " + new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : ""}` : saving === "saving" ? "正在保存到本机画布库" : saving === "error" ? "保存失败，点击重试" : "画布在别处被修改过，已停止自动保存：可以合并后保存，或载入最新版本";
   const label = saving === "saved" ? "已保存" : saving === "saving" ? "保存中…" : saving === "error" ? "保存失败 · 重试" : "版本冲突";
-  return <button className={"savest tipB " + saving} id="saveStatus" data-save={saving} data-tip={tip} aria-label={tip} disabled={saving !== "error"} onClick={() => { void store.saveNow(); }}>
+  /** 冲突：给两条出路 —— 合并本端改动后保存，或丢掉本端改动载入最新（按钮上写清楚会丢几处） */
+  const openConflict = () => {
+    const anchor = ref.current; if (!anchor) return;
+    const dropped = store.localChangeCount();
+    openPop(anchor, (close) => <>
+      <div className="mh">保存冲突</div>
+      <button className="mi" data-save-act="merge" onClick={() => { close(); void store.mergeAndSave().then((outcome) => {
+        if (outcome === "saved") store.toast("已合并并保存");
+        else if (outcome === "conflict") store.toast("还是冲突：你的改动都留着，可以再点一次", 4200);
+        else store.toast("合并保存失败：你的改动都留着，可以重试", 4200);
+      }); }}><Icon name="layers" size="s" />合并后保存</button>
+      <button className="mi" data-save-act="latest" onClick={() => { close(); void store.loadLatestDiscarding().then((lost) => {
+        if (!lost) { store.toast("载入最新版本失败：可以再点一次重试", 4200); return; }
+        const n = lost.nodes + lost.edges;
+        store.toast(n ? `已载入最新版本（丢弃 ${n} 处本地改动）` : "已载入最新版本");
+      }); }}><Icon name="refresh" size="s" />载入最新（会丢弃 {dropped} 处改动）</button>
+    </>, "down");
+  };
+  return <button ref={ref} className={"savest tipB " + saving} id="saveStatus" data-save={saving} data-tip={tip} aria-label={tip} disabled={saving !== "error" && saving !== "conflict"} onClick={() => {
+    if (saving === "error") { void store.saveNow(); return; }
+    if (saving === "conflict") openConflict();
+  }}>
     <i className="dot" />{label}
   </button>;
 }

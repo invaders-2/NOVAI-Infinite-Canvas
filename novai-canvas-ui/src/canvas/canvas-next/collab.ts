@@ -3,7 +3,7 @@
  *
  * 新画布的 store 是整份文档替换式（mutate），协作层用「比对前后文档 → 生成 CanvasOp」的方式发出本地改动；
  * 收到远端 op 用 applyOp 套到当前文档上（不进撤销栈、不回发）。光标 / 在线成员走 presence。
- * 保存冲突时（另一端先存了）不再停掉自动保存：以当前文档为准，补上远端新增的节点后按远端版本号重存。
+ * 保存冲突时（另一端先存了）不再停掉自动保存：按节点三方合并（本端改过的保留、远端改过的取远端）后按远端版本号重存。
  */
 import { applyOp, type CanvasDoc, type CanvasEdge, type CanvasNode, type CanvasOp } from "../react-canvas/reactCanvasStore";
 import { createCollab, type Collab, type CollabHandlers, type PeerCursor } from "../react-canvas/reactCanvasCollab";
@@ -73,13 +73,16 @@ export function attachCollab(store: CanvasStore, opts: { forceLocal?: boolean } 
   });
   const addTransport = (c: Collab) => { transports.push(c); store.setCollab({ clientId: transports[0].clientId, transport: transports.map((t) => t.transport).join("+") }); c.requestSnapshot(); c.sendPresence(null); };
   try { addTransport(createCollab(store.state.canvasId, handlers(), { forceLocal: !!opts.forceLocal })); } catch { /* 没有可用通道：单机使用 */ }
-  store.rebase = (ours, remote) => {
-    // 冲突重存：当前文档为准，补上对方新增、我们从没见过的节点 / 连线
-    const mine = new Set(ours.nodes.map((n) => n.id)); const extra: CanvasNode[] = remote.nodes.filter((n) => !mine.has(n.id) && !seen.has(n.id));
-    const myE = new Set(ours.edges.map((e) => e.id)); const ids = new Set([...mine, ...extra.map((n) => n.id)]);
+  /** 冲突重存：先按节点三方合并（本端改过的保留、对方改过的取对方），再补上对方新增、我们从没见过的节点 / 连线 */
+  const rebaseCollab = (ours: CanvasDoc, remote: CanvasDoc): CanvasDoc => {
+    const merged = store.mergeRemote(ours, remote);
+    const mine = new Set(merged.nodes.map((n) => n.id)); const extra: CanvasNode[] = remote.nodes.filter((n) => !mine.has(n.id) && !seen.has(n.id));
+    if (!extra.length) return merged;
+    const myE = new Set(merged.edges.map((e) => e.id)); const ids = new Set([...mine, ...extra.map((n) => n.id)]);
     const extraE = remote.edges.filter((e) => !myE.has(e.id) && ids.has(e.from) && ids.has(e.to));
-    return extra.length || extraE.length ? { ...ours, nodes: [...ours.nodes, ...extra], edges: [...ours.edges, ...extraE] } : ours;
+    return { ...merged, nodes: [...merged.nodes, ...extra], edges: [...merged.edges, ...extraE] };
   };
+  store.rebase = rebaseCollab;
   const off = store.subscribe(() => {
     if (applying || !transports.length) return;
     if (store.state.doc !== last && !timer) timer = setTimeout(flush, 60);
@@ -91,6 +94,6 @@ export function attachCollab(store: CanvasStore, opts: { forceLocal?: boolean } 
   const onMove = (e: Event) => { const d = (e as CustomEvent).detail as PeerCursor | null; cur = d; const now = Date.now(); if (d && now - lastCur < 80) return; lastCur = now; send(d); };
   window.addEventListener("cn:cursor", onMove);
   const beat = setInterval(() => send(cur), 3000);
-  const detach = () => { if (timer) { clearTimeout(timer); flush(); } off(); clearInterval(prune); clearInterval(beat); window.removeEventListener("cn:cursor", onMove); transports.forEach((t) => { try { t.close(); } catch { /* ignore */ } }); transports.length = 0; store.rebase = null; store.setCollab({ peers: [], transport: null, clientId: null }); };
+  const detach = () => { if (timer) { clearTimeout(timer); flush(); } off(); clearInterval(prune); clearInterval(beat); window.removeEventListener("cn:cursor", onMove); transports.forEach((t) => { try { t.close(); } catch { /* ignore */ } }); transports.length = 0; store.rebase = rebaseCollab; store.setCollab({ peers: [], transport: null, clientId: null }); };
   return { handlers, addTransport, detach };
 }

@@ -100,26 +100,46 @@ function thumbUrl(skill: { id?: string; name?: string; src?: string }): string {
   return sid ? `/static/store/covers/gen-${sid}-sq.webp` : "";
 }
 
-/** 助手改完画布后拉权威版本：本端还有没存完的编辑时先存掉再拉一次，别让助手建的节点因为「跳过刷新」而看不见 */
 /** 保存状态（读最新值；运行中会变，别让 TS 按上一次比较收窄） */
 const saveState = (store: CanvasStore) => store.state.saving as string;
+/**
+ * 助手改完画布后拉权威版本：本端还有没存完的编辑时先存掉再拉一次，别让助手建的节点因为「跳过刷新」而看不见。
+ * 撞上保存冲突时不再强刷（那会把用户本端改过的节点丢掉）：改成按节点合并后保存，
+ * 本端改过的保留、服务端新增 / 改过的补进来，再拉一次。
+ */
 async function refreshForAgent(store: CanvasStore): Promise<"refreshed" | "skipped" | "failed"> {
   const first = await store.refreshAuthoritative();
   if (first === "refreshed" || first === "failed") return first;
-  // 和助手的改动冲突（本端自动保存已停）：强制载入服务端版本，否则助手交来的生成任务永远到不了画布
-  if (saveState(store) === "conflict" || saveState(store) === "error") { const r = await store.refreshAuthoritative({ force: true }); if (r === "refreshed") store.toast("已载入画布助手的最新改动"); return r; }
+  // 和助手的改动撞了（本端自动保存已停）：合并后保存，绝不覆盖本端
+  if (saveState(store) === "conflict" || saveState(store) === "error") {
+    if (await store.mergeAndSave() === "saved") { store.toast("已合并画布助手的最新改动"); return "refreshed"; }
+    store.toast("画布助手的最新改动没能合并进来：你的改动都留着，点「版本冲突」可重试", 4200);
+    return "failed";
+  }
   await new Promise((r) => setTimeout(r, 900));
   await store.saveNow();
   const again = await store.refreshAuthoritative();
-  if (again === "skipped" && (saveState(store) === "conflict" || saveState(store) === "error")) return store.refreshAuthoritative({ force: true });
-  return again;
+  if (again !== "skipped") return again;
+  if (saveState(store) !== "conflict" && saveState(store) !== "error") return again;
+  // 存完还被判冲突：合并重存再算一次（合并结果里已经带着服务端最新，直接当刷新成功）
+  if (await store.mergeAndSave() === "saved") { store.toast("已合并画布助手的最新改动"); return "refreshed"; }
+  store.toast("画布助手的最新改动没能合并进来：你的改动都留着，点「版本冲突」可重试", 4200);
+  return "failed";
 }
 
 /** 执行待生成卡片前：先把画布本地的改动存好（和服务端对齐），后端再改节点参数时就不会撞版本冲突 */
-async function syncBeforeAgentWrite(store: CanvasStore) {
-  if (saveState(store) === "conflict" || saveState(store) === "error") { await store.refreshAuthoritative({ force: true }); return; }
+async function syncBeforeAgentWrite(store: CanvasStore): Promise<boolean> {
+  if (saveState(store) === "conflict" || saveState(store) === "error") return mergeBeforeAgentWrite(store);
   await store.saveNow();
-  if (saveState(store) === "conflict" || saveState(store) === "error") await store.refreshAuthoritative({ force: true });
+  if (saveState(store) === "conflict" || saveState(store) === "error") return mergeBeforeAgentWrite(store);
+  return true;
+}
+
+/** 冲突时先把本端改动合并进服务端再让助手写画布；合不上就不动，交给用户处理冲突 */
+async function mergeBeforeAgentWrite(store: CanvasStore): Promise<boolean> {
+  if (await store.mergeAndSave() === "saved") return true;
+  store.toast("画布本端改动还没存上：点「版本冲突」合并保存后再让助手改画布", 4200);
+  return false;
 }
 import { MentionPalette } from "../canvas-next/agent/MentionPalette";
 import { displaySrc } from "../canvas-next/stack";
@@ -733,8 +753,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     a.setThreadBusy(threadId, true); a.setThreadStop(threadId, false); a.emit();
     const t0 = performance.now();
     try {
-      // 后端要改画布节点参数：先把本地没存完的改动存掉 / 对齐（否则改完 refreshAuthoritative 会撞版本或冲掉用户的拖动）
-      await syncBeforeAgentWrite(store);
+      // 后端要改画布节点参数：先把本地没存完的改动存掉 / 合并对齐（否则改完 refreshAuthoritative 会撞版本或冲掉用户的拖动）
+      if (!(await syncBeforeAgentWrite(store))) throw new Error("画布本端改动还没存上，已暂停这次重新生成");
       const res = await store.backend.regenerateAgentResults({ canvasId: store.state.canvasId, threadId: threadId || undefined, description: desc || undefined, items: list });
       if (!res.ok || !res.taskId) throw new Error(res.error || "重新生成失败");
       patch(m2, { task: { taskId: res.taskId, status: res.status || "RUNNING" }, text: "" });
@@ -990,7 +1010,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
           store.updateNode(nodeId, (x) => ({ ...x, data: { ...((x.data as Record<string, unknown>) || {}), agentRunQueue: rows } }), { history: false });
         }
       }
-      if (isGen) await syncBeforeAgentWrite(store);
+      if (isGen && !(await syncBeforeAgentWrite(store))) {
+        patch(m, { task: { ...task, status: task.status }, error: "画布本端改动还没存上：点「版本冲突」合并保存后再执行" });
+        return;
+      }
       const res = await store.backend.approveAgentTask(task.taskId, steps);
       if (!res.ok || !res.taskId) {
         patch(m, { task: { ...task, status: task.status }, error: res.error || "方案执行失败" });

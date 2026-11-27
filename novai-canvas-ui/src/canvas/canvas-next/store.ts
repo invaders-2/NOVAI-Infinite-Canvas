@@ -11,6 +11,7 @@ import { useSyncExternalStore } from "react";
 import type { CanvasDoc, CanvasEdge, CanvasNode } from "../react-canvas/reactCanvasStore";
 import type { CanvasBackend } from "./backend/types";
 import { resolveModelForParams } from "./agent/modelResolve";
+import { changedCount, mergeDocByNode } from "./docMerge";
 import { genOf, isGenKind, newNode, outOf, pinMissingModelIds, uid, withGen, type AnyParams, type GenData, type GenKind, type ModelSpec } from "./model";
 import { resumeCanvasTasks } from "./engine";
 import { refitNodeBox } from "./mediaFit";
@@ -25,6 +26,8 @@ export type RunLog = {
   /** 跨项目历史用：记录时间、所在画布、结果（资源库引用 / 远程地址；大的 data URL 不存）、提示词 */
   at?: number; canvasId?: string; canvasName?: string; out?: { url?: string; frame?: string; text?: string; w?: number; h?: number; dur?: number }; prompt?: string;
 };
+/** baseDoc 必须和 state.doc 分开：后续编辑换新对象，基准不能被一起改掉 */
+const cloneDoc = (doc: CanvasDoc): CanvasDoc => { try { return JSON.parse(JSON.stringify(doc)) as CanvasDoc; } catch { return doc; } };
 /** 存本机前去掉大的 data URL（结果本身在资源库里，历史只留引用） */
 const small = (u?: string) => (u && (!u.startsWith("data:") || u.length < 4000) ? u : undefined);
 export const compactRun = (x: RunLog): RunLog => ({ ...x, thumb: small(x.thumb), out: x.out ? { ...x.out, url: small(x.out.url), frame: small(x.out.frame), text: x.out.text?.slice(0, 2000) } : undefined, prompt: x.prompt?.slice(0, 500) });
@@ -138,6 +141,8 @@ export class CanvasStore {
   private saveFlight: Promise<void> | null = null;
   /** 保存进行中又有新的保存请求（期间有编辑）：这次保存结束后要再存一次 */
   private saveAgain = false;
+  /** 最近一次和服务端对齐的文档（载入 / 刷新 / 保存成功后更新）：保存冲突时按它做三方合并 */
+  private baseDoc: CanvasDoc | null = null;
   private disposeFlight: Promise<void> | null = null;
   private disposed = false;
   private toastTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -157,12 +162,17 @@ export class CanvasStore {
       collab: { clientId: null, transport: null, peers: [] },
     };
     try { const r = localStorage.getItem("canvas-next:runs:" + canvasId); if (r) this.state.runs = JSON.parse(r); } catch { /* 忽略 */ }
+    // 不开协作也要有默认合并：保存冲突时按节点合并，而不是把本端改动当成「只能强刷丢掉」
+    this.rebase = (ours, remote) => this.mergeRemote(ours, remote);
   }
 
   subscribe = (l: Listener) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
   getState = () => this.state;
   private emit() { for (const l of [...this.listeners]) l(); }
-  /** 保存冲突时的合并函数（协作层设置）：返回要重存的文档 */
+  /**
+   * 保存冲突时的合并函数：默认按 baseDoc 三方合并（协作层可以覆盖，在结果上再补「没见过的节点」）。
+   * 不能丢本端改动 —— 冲突只合并重存，不清空。
+   */
   rebase: ((ours: CanvasDoc, remote: CanvasDoc) => CanvasDoc) | null = null;
   setCollab(patch: Partial<CanvasState["collab"]>) { if (this.disposed) return; this.state = { ...this.state, collab: { ...this.state.collab, ...patch } }; this.emit(); }
   /** 远端改动：不进撤销栈，也不由本端保存（发起方负责落盘） */
@@ -191,6 +201,7 @@ export class CanvasStore {
     const [loaded, models] = await Promise.all([this.backend.loadDoc(this.state.canvasId), this.backend.listModels().catch(() => [] as ModelSpec[])]);
     if (this.disposed) return;
     this.set({ doc: loaded.doc, version: loaded.version, loaded: true, models });
+    this.markBase(loaded.doc);
     this.watchModelDirectory();
     // 旧画布：模型列表到了之后，把缺 model / model 失效的节点一次性写死（不提示、不进撤销）
     this.migrateMissingModelIds();
@@ -234,11 +245,13 @@ export class CanvasStore {
   async refreshAuthoritative(opts: { force?: boolean } = {}): Promise<"refreshed" | "skipped" | "failed"> {
     if (!this.backend.readAuthoritativeDoc) return "failed";
     if (opts.force) {
-      // 已经和服务端冲突（自动保存停了）：放弃本端未保存的少量改动，直接载入服务端最新版本
+      // 「载入最新」：放弃本端未保存的改动，直接载入服务端版本（冲突弹层里写明会丢几处）
+      if (this.saveFlight) { try { await this.saveFlight; } catch { /* 失败已由 saveNow 自己提示 */ } }
       if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
       try {
         const loaded = await this.backend.readAuthoritativeDoc(this.state.canvasId);
         this.set({ doc: loaded.doc, version: loaded.version, saving: "saved" });
+        this.markBase(loaded.doc);
         this.migrateMissingModelIds();
         return "refreshed";
       } catch (error) {
@@ -246,13 +259,14 @@ export class CanvasStore {
       }
     }
     if (this.saveTimer || this.state.saving === "saving" || this.state.saving === "conflict" || this.state.saving === "error") {
-      this.toast("本端还有未保存编辑：已保留你的内容，请先处理保存冲突"); return "skipped";
+      this.toast("本端还有未保存编辑：已保留你的内容，点「版本冲突」可合并保存或载入最新"); return "skipped";
     }
     const before = this.state.doc;
     try {
       const loaded = await this.backend.readAuthoritativeDoc(this.state.canvasId);
       if (this.state.doc !== before || this.saveTimer) { this.toast("你在任务期间的新编辑已保留；请保存后再刷新画布"); return "skipped"; }
       this.set({ doc: loaded.doc, version: loaded.version, saving: "saved" });
+      this.markBase(loaded.doc);
       this.migrateMissingModelIds();
       return "refreshed";
     } catch (error) {
@@ -271,22 +285,68 @@ export class CanvasStore {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     this.set({ saving: "saving" });
     const flight = (async () => {
-      const r = await this.backend.saveDoc(this.state.canvasId, this.state.doc, this.state.version);
-      if (r.ok) this.set({ saving: "saved", version: r.version });
+      const sent = this.state.doc;
+      const r = await this.backend.saveDoc(this.state.canvasId, sent, this.state.version);
+      if (r.ok) { this.markBase(sent); this.set({ saving: "saved", version: r.version }); }
       else if (this.disposed) return;
       else if (r.conflict && this.rebase && r.remote && r.remoteVersion) {
-        // 协作中：以当前文档为准合并远端新增后，按远端版本号重存一次
+        // 冲突：按节点三方合并（本端改过的保留、远端新增的补进来），再按远端版本号重存一次
         const merged = this.rebase(this.state.doc, r.remote); if (merged !== this.state.doc) this.applyRemote(() => merged);
-        const again = await this.backend.saveDoc(this.state.canvasId, this.state.doc, r.remoteVersion);
-        if (again.ok) this.set({ saving: "saved", version: again.version }); else { this.set({ saving: "conflict" }); this.toast("和协作者的改动冲突：已停止自动保存，刷新后会载入最新版本"); }
+        const retry = this.state.doc;
+        const again = await this.backend.saveDoc(this.state.canvasId, retry, r.remoteVersion);
+        if (again.ok) { this.markBase(retry); this.set({ saving: "saved", version: again.version }); }
+        else { this.set({ saving: "conflict" }); this.toast("合并后仍然冲突：已停止自动保存，点「版本冲突」可合并后保存或载入最新", 4200); }
       }
-      else if (r.conflict) { this.set({ saving: "conflict" }); this.toast("画布在别处被修改过：已停止自动保存，刷新后会载入最新版本"); }
+      else if (r.conflict) { this.set({ saving: "conflict" }); this.toast("画布在别处被修改过：已停止自动保存，点「版本冲突」可合并后保存或载入最新", 4200); }
       else this.set({ saving: "error" });
     })();
     this.saveFlight = flight;
     try { await flight; } finally { if (this.saveFlight === flight) this.saveFlight = null; }
     // 保存途中的编辑：上一次请求带的是旧文档，结束后补存一次（冲突 / 失败时不自动重试，交给原有提示）
     if (this.saveAgain && !this.saveTimer && this.state.saving === "saved" && (!this.disposed || force)) await this.saveNow(force);
+  }
+
+  /** 记下和服务端对齐的文档（克隆保存：后续编辑换新对象，基准不能被改掉） */
+  private markBase(doc: CanvasDoc) { this.baseDoc = cloneDoc(doc); }
+  /** 保存冲突时的三方合并：默认实现，协作层在它上面再补「没见过的节点」 */
+  mergeRemote(ours: CanvasDoc, remote: CanvasDoc): CanvasDoc { return mergeDocByNode(this.baseDoc, ours, remote); }
+  /** 本端相对最后一次服务端版本改了多少处（节点 + 连线，含删除）：冲突时告诉用户会丢掉多少 */
+  localChangeCount(): number { const changed = changedCount(this.baseDoc, this.state.doc); return changed.nodes + changed.edges; }
+  /**
+   * 冲突时「合并后保存」：读服务端最新 → 按节点三方合并 → 用远端版本号重存。
+   * 本端改过的节点保留、服务端新增的补进来；合不上就停在冲突态，绝不清空本端。
+   */
+  async mergeAndSave(): Promise<"saved" | "conflict" | "failed"> {
+    const read = this.backend.readAuthoritativeDoc;
+    if (!read) { this.toast("当前后端不支持合并保存"); return "failed"; }
+    // 上一轮保存还在飞：等它落定再读服务端版本，否则按旧版本号重存又会撞一次
+    if (this.saveFlight) { try { await this.saveFlight; } catch { /* 失败已由 saveNow 自己提示 */ } }
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    let loaded: { doc: CanvasDoc; version: number | null };
+    try { loaded = await read(this.state.canvasId); }
+    catch (error) { this.toast("读取服务端最新版本失败：" + (error instanceof Error ? error.message : "未知错误"), 4200); return "failed"; }
+    if (this.disposed) return "failed";
+    const merged = this.mergeRemote(this.state.doc, loaded.doc);
+    if (merged !== this.state.doc) this.applyRemote(() => merged);
+    this.set({ saving: "saving" });
+    const sent = this.state.doc;
+    try {
+      const r = await this.backend.saveDoc(this.state.canvasId, sent, loaded.version);
+      if (r.ok) { this.markBase(sent); this.set({ saving: "saved", version: r.version }); return "saved"; }
+      if (r.conflict) { this.set({ saving: "conflict" }); return "conflict"; }
+    } catch (error) {
+      this.set({ saving: "error" });
+      this.toast("合并保存失败：" + (error instanceof Error ? error.message : "未知错误"), 4200);
+      return "failed";
+    }
+    this.set({ saving: "error" });
+    return "failed";
+  }
+  /** 「载入最新（会丢弃 N 处改动）」：读服务端覆盖当前文档，返回丢掉的节点 / 连线数 */
+  async loadLatestDiscarding(): Promise<{ nodes: number; edges: number } | null> {
+    const dropped = changedCount(this.baseDoc, this.state.doc);
+    const outcome = await this.refreshAuthoritative({ force: true });
+    return outcome === "refreshed" ? dropped : null;
   }
 
   dispose(): Promise<void> {
