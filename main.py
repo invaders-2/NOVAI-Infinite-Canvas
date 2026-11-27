@@ -64419,6 +64419,10 @@ _deps.bind(
 from server.routes.openai_compat import router as _openai_compat_router
 app.include_router(_openai_compat_router)
 
+# --- OpenAI Responses 端点（/v1/responses、/v1/responses/models）：给 Codex CLI 用，上游仍走 chat/completions ---
+from server.routes.openai_responses import router as _openai_responses_router
+app.include_router(_openai_responses_router)
+
 # 登录 / 注册成功后把仍无归属的画布认领给该账号（画布存储在 main，auth 模块通过钩子回调）
 def _claim_on_login(user):
     """登录/注册后：先认领无主画布，再认领无主素材库（同一时机，各自幂等）。"""

@@ -24,6 +24,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from server.routes.deps import deps
+from server.super_assistant import token as local_token
 
 router = APIRouter()
 
@@ -35,7 +36,12 @@ def _api_key() -> str:
     return (os.environ.get("NOVAI_MODEL_API_KEY") or "").strip()
 
 
-def _check_auth(authorization: str) -> None:
+def _check_auth(authorization: str, request: Optional[Request] = None) -> None:
+    # 本机来源 + 超级助手本机令牌放行：/v1/responses 复用本端点做上游时不必再要模型密钥。
+    # 其余语义完全不变：NOVAI_MODEL_API_KEY 未配置 -> 503，令牌不匹配 -> 401。
+    if request is not None and local_token.is_local_request(request) \
+            and local_token.matches_local_token(local_token.bearer_token(authorization)):
+        return
     expected = _api_key()
     if not expected:
         raise HTTPException(status_code=503, detail="未配置 NOVAI_MODEL_API_KEY，OpenAI 兼容端点不可用")
@@ -240,8 +246,8 @@ def _chunk(model: str, delta: Dict[str, Any], finish_reason: Optional[str] = Non
 
 
 @router.get("/v1/models")
-async def list_models(authorization: str = Header(default="")) -> Dict[str, Any]:
-    _check_auth(authorization)
+async def list_models(request: Request, authorization: str = Header(default="")) -> Dict[str, Any]:
+    _check_auth(authorization, request)
     created = int(time.time())
     data: List[Dict[str, Any]] = []
     for provider in _usable_providers():
@@ -259,7 +265,7 @@ async def list_models(authorization: str = Header(default="")) -> Dict[str, Any]
 
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request, authorization: str = Header(default="")):
-    _check_auth(authorization)
+    _check_auth(authorization, request)
     try:
         payload = await request.json()
     except Exception as exc:

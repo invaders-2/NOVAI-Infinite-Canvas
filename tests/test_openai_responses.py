@@ -1,0 +1,868 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""OpenAI Responses 端点（/v1/responses、/v1/responses/models）的行为约定。
+
+全部打桩：上游 /chat/completions 用 FakeUpstream 替换（openai_compat._upstream_client），
+provider 解析也打桩，不读用户配置、不连真网。
+
+覆盖点与交付要求一一对应：
+- 非流式纯文本 -> Responses JSON（object/status/output/message/output_text/usage）；
+- 流式纯文本 -> created / output_item.added / content_part.added / output_text.delta /
+  output_item.done / completed 的顺序与内容；
+- 单个与并行函数调用 -> function_call item 与 arguments 拼接；
+- function_call_output 回灌 -> 上游 chat messages 里出现 role=tool + tool_call_id；
+- input_image -> 上游 content 出现 image_url；
+- 鉴权：非本机 403、本机错令牌 401、本机正确令牌通过、NOVAI_MODEL_API_KEY 仍可用；
+- 能力标注：工具/视觉纯函数、模型清单过滤、Gemini 不暴露；
+- 错误处理：上游非 2xx / 超时 -> JSON error 或 response.failed，不抛裸栈。
+"""
+import asyncio
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+from starlette.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from server.routes import openai_compat as compat  # noqa: E402
+from server.routes import openai_responses as responses  # noqa: E402
+from server.super_assistant import token as local_token  # noqa: E402
+
+UPSTREAM_URL = "https://upstream.invalid/v1"
+
+
+# ── 打桩：本机请求 / 上游 / SSE ────────────────────────────────────────────
+
+class FakeRequest(object):
+    def __init__(self, payload=None, host="127.0.0.1"):
+        self._payload = payload
+        self.client = SimpleNamespace(host=host)
+
+    async def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+class FakeResponse(object):
+    def __init__(self, status_code=200, payload=None, text="", lines=None):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+        self._lines = lines or []
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("上游没有返回 JSON")
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            request = httpx.Request("POST", UPSTREAM_URL + "/chat/completions")
+            raise httpx.HTTPStatusError(
+                "upstream %s" % self.status_code,
+                request=request,
+                response=httpx.Response(self.status_code, request=request, text=self.text),
+            )
+
+    async def aread(self):
+        return self.text.encode("utf-8")
+
+    async def aiter_lines(self):
+        for line in self._lines:
+            yield line
+
+
+class _StreamContext(object):
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeUpstream(object):
+    def __init__(self):
+        self.calls = []
+        self.status_code = 200
+        self.payload = None
+        self.text = ""
+        self.lines = []
+        self.error = None
+
+    def set_json(self, payload, status_code=200):
+        self.payload = payload
+        self.status_code = status_code
+
+    def set_stream(self, lines, status_code=200, text=""):
+        self.lines = list(lines)
+        self.status_code = status_code
+        self.text = text
+
+    def set_error(self, error):
+        self.error = error
+
+
+class FakeClient(object):
+    def __init__(self, upstream):
+        self.upstream = upstream
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def _record(self, url, body):
+        self.upstream.calls.append({"url": url, "body": body})
+
+    async def post(self, url, headers=None, json=None):
+        self._record(url, json)
+        if self.upstream.error is not None:
+            raise self.upstream.error
+        return FakeResponse(status_code=self.upstream.status_code,
+                            payload=self.upstream.payload,
+                            text=self.upstream.text)
+
+    def stream(self, method, url, headers=None, json=None):
+        self._record(url, json)
+        if self.upstream.error is not None:
+            raise self.upstream.error
+        return _StreamContext(FakeResponse(status_code=self.upstream.status_code,
+                                           payload=self.upstream.payload,
+                                           text=self.upstream.text,
+                                           lines=self.upstream.lines))
+
+
+@pytest.fixture
+def upstream(monkeypatch):
+    fake = FakeUpstream()
+    monkeypatch.setattr(compat, "_upstream_client", lambda: FakeClient(fake))
+    monkeypatch.setattr(compat, "_resolve_target", lambda model: ("test-provider", "test-model"))
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "resolved-model"))
+    monkeypatch.delenv("NOVAI_MODEL_API_KEY", raising=False)
+    return fake
+
+
+# ── 小工具 ────────────────────────────────────────────────────────────────
+
+def _completion(text=None, tool_calls=None, usage=None):
+    message = {"role": "assistant", "content": text if text is not None else ""}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return {
+        "choices": [{"index": 0, "message": message,
+                     "finish_reason": "tool_calls" if tool_calls else "stop"}],
+        "usage": usage or {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+    }
+
+
+def _sse_line(obj):
+    return "data: " + json.dumps(obj, ensure_ascii=False)
+
+
+def parse_sse(text):
+    events = []
+    for block in text.split("\n\n"):
+        block = block.strip()
+        if not block:
+            continue
+        event_type = None
+        data_line = None
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event_type = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                data_line = line[len("data:"):].strip()
+        if event_type is None:
+            continue
+        events.append({"type": event_type, "data": json.loads(data_line) if data_line else None})
+    return events
+
+
+def _bearer(token=None):
+    return "Bearer " + (token if token is not None else local_token.get_local_token())
+
+
+def call_create(payload, host="127.0.0.1", token=None):
+    return asyncio.run(responses.create_response(FakeRequest(payload, host), _bearer(token)))
+
+
+def collect_stream(response):
+    async def _drain():
+        chunks = []
+        async for chunk in response.body_iterator:
+            chunks.append(chunk if isinstance(chunk, str) else chunk.decode("utf-8"))
+        return "".join(chunks)
+
+    return asyncio.run(_drain())
+
+
+TEXT_PAYLOAD = {"model": "test-provider/test-model", "input": "你好", "stream": False}
+
+
+# ── 非流式纯文本 ──────────────────────────────────────────────────────────
+
+def test_non_stream_text_shape(upstream):
+    upstream.set_json(_completion("世界"))
+    result = call_create(TEXT_PAYLOAD)
+
+    assert result["object"] == "response"
+    assert result["status"] == "completed"
+    assert result.get("error") is None
+    assert result["id"].startswith("resp_")
+    assert result["model"] == "resolved-model"
+    assert result["parallel_tool_calls"] is True
+    item = result["output"][0]
+    assert item["type"] == "message"
+    assert item["role"] == "assistant"
+    assert item["status"] == "completed"
+    assert item["content"] == [{"type": "output_text", "text": "世界", "annotations": []}]
+    assert result["usage"]["input_tokens"] == 3
+    assert result["usage"]["output_tokens"] == 2
+    assert result["usage"]["total_tokens"] == 5
+
+
+def test_non_stream_upstream_chat_body(upstream):
+    upstream.set_json(_completion("ok"))
+    payload = {
+        "model": "test-provider/test-model",
+        "input": "hi",
+        "stream": False,
+        "instructions": "你是助手",
+        "max_output_tokens": 128,
+        "temperature": 0.2,
+        "top_p": 0.9,
+    }
+    call_create(payload)
+    assert upstream.calls[0]["url"] == UPSTREAM_URL + "/chat/completions"
+    body = upstream.calls[0]["body"]
+    assert body["model"] == "resolved-model"
+    assert body["messages"][0] == {"role": "system", "content": "你是助手"}
+    assert body["messages"][1] == {"role": "user", "content": "hi"}
+    assert body["max_tokens"] == 128
+    assert body["temperature"] == 0.2
+    assert body["top_p"] == 0.9
+    assert "stream" not in body
+
+
+def test_empty_input_is_rejected(upstream):
+    with pytest.raises(HTTPException) as exc:
+        call_create({"model": "test-provider/test-model", "input": []})
+    assert exc.value.status_code == 400
+
+
+def test_bad_json_body_is_rejected(upstream):
+    with pytest.raises(HTTPException) as exc:
+        call_create(ValueError("bad json"))
+    assert exc.value.status_code == 400
+
+
+# ── 流式纯文本 ────────────────────────────────────────────────────────────
+
+def test_stream_text_event_order(upstream):
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "你"}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"content": "好"}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                   "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}}),
+        "data: [DONE]",
+    ])
+    response = call_create({"model": "test-provider/test-model", "input": "hi", "stream": True})
+    text = collect_stream(response)
+    events = parse_sse(text)
+    types = [event["type"] for event in events]
+
+    assert types[0] == "response.created"
+    assert types[1] == "response.in_progress"
+    assert events[0]["data"]["response"]["status"] == "in_progress"
+    order = [
+        "response.created",
+        "response.output_item.added",
+        "response.content_part.added",
+        "response.output_text.delta",
+        "response.output_item.done",
+        "response.completed",
+    ]
+    positions = [types.index(name) for name in order]
+    assert positions == sorted(positions), types
+    assert types[-1] == "response.completed"
+
+    deltas = "".join(event["data"]["delta"] for event in events
+                     if event["type"] == "response.output_text.delta")
+    assert deltas == "你好"
+    added = next(event for event in events if event["type"] == "response.output_item.added")
+    assert added["data"]["item"]["type"] == "message"
+    assert added["data"]["item"]["status"] == "in_progress"
+    completed = events[-1]["data"]["response"]
+    assert completed["status"] == "completed"
+    assert completed["output"][0]["content"][0]["text"] == "你好"
+    assert completed["usage"]["input_tokens"] == 4
+    assert [event["data"]["sequence_number"] for event in events] == list(range(len(events)))
+
+
+def test_stream_empty_upstream_still_completes(upstream):
+    upstream.set_stream(["data: [DONE]"])
+    response = call_create({"model": "test-provider/test-model", "input": "hi", "stream": True})
+    events = parse_sse(collect_stream(response))
+    assert [event["type"] for event in events][-1] == "response.completed"
+    assert events[-1]["data"]["response"]["output"] == []
+
+
+# ── 函数调用 ──────────────────────────────────────────────────────────────
+
+def test_non_stream_function_calls(upstream):
+    tool_calls = [
+        {"id": "call_1", "type": "function",
+         "function": {"name": "shell", "arguments": json.dumps({"cmd": "ls"})}},
+        {"id": "call_2", "type": "function",
+         "function": {"name": "read", "arguments": json.dumps({"path": "a.txt"})}},
+    ]
+    upstream.set_json(_completion("", tool_calls))
+    result = call_create({"model": "test-provider/test-model", "input": "跑两个工具", "stream": False})
+
+    assert len(result["output"]) == 2
+    first, second = result["output"]
+    assert first["type"] == "function_call"
+    assert first["call_id"] == "call_1"
+    assert first["name"] == "shell"
+    assert first["arguments"] == json.dumps({"cmd": "ls"})
+    assert second["call_id"] == "call_2"
+    assert second["name"] == "read"
+
+
+def test_non_stream_text_plus_function_call(upstream):
+    tool_calls = [{"id": "call_1", "type": "function",
+                   "function": {"name": "shell", "arguments": "{}"}}]
+    upstream.set_json(_completion("先看目录", tool_calls))
+    result = call_create({"model": "test-provider/test-model", "input": "hi", "stream": False})
+    assert [item["type"] for item in result["output"]] == ["message", "function_call"]
+
+
+def test_stream_single_function_call(upstream):
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": "call_1", "type": "function",
+             "function": {"name": "shell", "arguments": ""}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": '{"cmd":'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": ' "ls"}'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        "data: [DONE]",
+    ])
+    response = call_create({"model": "test-provider/test-model", "input": "hi", "stream": True})
+    events = parse_sse(collect_stream(response))
+    types = [event["type"] for event in events]
+
+    added = [event for event in events if event["type"] == "response.output_item.added"]
+    assert len(added) == 1
+    assert added[0]["data"]["item"]["type"] == "function_call"
+    assert added[0]["data"]["item"]["name"] == "shell"
+    assert "response.function_call_arguments.delta" in types
+    deltas = "".join(event["data"]["delta"] for event in events
+                     if event["type"] == "response.function_call_arguments.delta")
+    assert deltas == '{"cmd": "ls"}'
+    done = next(event for event in events if event["type"] == "response.function_call_arguments.done")
+    assert done["data"]["arguments"] == '{"cmd": "ls"}'
+    assert done["data"]["name"] == "shell"
+    completed = events[-1]["data"]["response"]
+    assert completed["status"] == "completed"
+    item = completed["output"][0]
+    assert item["type"] == "function_call"
+    assert item["call_id"] == "call_1"
+    assert item["name"] == "shell"
+    assert item["arguments"] == '{"cmd": "ls"}'
+
+
+def test_stream_parallel_function_calls(upstream):
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": "call_a", "type": "function",
+             "function": {"name": "shell", "arguments": ""}},
+            {"index": 1, "id": "call_b", "type": "function",
+             "function": {"name": "read", "arguments": ""}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": '{"cmd":'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 1, "function": {"arguments": '{"path":'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": ' "ls"}'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 1, "function": {"arguments": ' "a.txt"}'}}]}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        "data: [DONE]",
+    ])
+    response = call_create({"model": "test-provider/test-model", "input": "并行", "stream": True})
+    events = parse_sse(collect_stream(response))
+    completed = events[-1]["data"]["response"]
+    items = completed["output"]
+    assert [item["type"] for item in items] == ["function_call", "function_call"]
+    assert [item["call_id"] for item in items] == ["call_a", "call_b"]
+    assert items[0]["arguments"] == '{"cmd": "ls"}'
+    assert items[1]["arguments"] == '{"path": "a.txt"}'
+    deltas_by_index = {}
+    for event in events:
+        if event["type"] == "response.function_call_arguments.delta":
+            deltas_by_index.setdefault(event["data"]["output_index"], []).append(event["data"]["delta"])
+    assert "".join(deltas_by_index[0]) == '{"cmd": "ls"}'
+    assert "".join(deltas_by_index[1]) == '{"path": "a.txt"}'
+    assert [event["data"]["sequence_number"] for event in events] == list(range(len(events)))
+
+
+def test_function_call_output_backfill(upstream):
+    upstream.set_json(_completion("看完了"))
+    payload = {
+        "model": "test-provider/test-model",
+        "stream": False,
+        "input": [
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "列目录"}]},
+            {"type": "function_call", "call_id": "call_1", "name": "shell",
+             "arguments": json.dumps({"cmd": "ls"})},
+            {"type": "function_call_output", "call_id": "call_1", "output": "a.txt"},
+            {"type": "function_call_output", "call_id": "call_2",
+             "output": [{"type": "input_text", "text": "第二段输出"}]},
+        ],
+    }
+    call_create(payload)
+    messages = upstream.calls[0]["body"]["messages"]
+    assert messages[0] == {"role": "user", "content": "列目录"}
+    assert messages[1]["role"] == "assistant"
+    assert messages[1]["content"] is None
+    assert messages[1]["tool_calls"][0]["id"] == "call_1"
+    assert messages[1]["tool_calls"][0]["function"]["name"] == "shell"
+    assert messages[1]["tool_calls"][0]["function"]["arguments"] == json.dumps({"cmd": "ls"})
+    assert messages[2] == {"role": "tool", "tool_call_id": "call_1", "content": "a.txt"}
+    assert messages[3] == {"role": "tool", "tool_call_id": "call_2", "content": "第二段输出"}
+
+
+def test_consecutive_function_calls_share_assistant_message(upstream):
+    upstream.set_json(_completion("ok"))
+    payload = {
+        "model": "test-provider/test-model",
+        "input": [
+            {"type": "function_call", "call_id": "call_1", "name": "a", "arguments": "{}"},
+            {"type": "function_call", "call_id": "call_2", "name": "b", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "1"},
+            {"type": "function_call_output", "call_id": "call_2", "output": "2"},
+        ],
+    }
+    call_create(payload)
+    messages = upstream.calls[0]["body"]["messages"]
+    assert [message["role"] for message in messages] == ["assistant", "tool", "tool"]
+    assert [call["id"] for call in messages[0]["tool_calls"]] == ["call_1", "call_2"]
+
+
+# ── 图像输入 ──────────────────────────────────────────────────────────────
+
+def test_input_image_becomes_image_url(upstream):
+    upstream.set_json(_completion("图里是猫"))
+    payload = {
+        "model": "test-provider/test-model",
+        "stream": False,
+        "input": [{
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "看图"},
+                {"type": "input_image", "image_url": "https://example.invalid/a.png", "detail": "high"},
+                {"type": "input_image", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            ],
+        }],
+    }
+    call_create(payload)
+    content = upstream.calls[0]["body"]["messages"][0]["content"]
+    assert content == [
+        {"type": "text", "text": "看图"},
+        {"type": "image_url", "image_url": {"url": "https://example.invalid/a.png", "detail": "high"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]
+
+
+def test_text_only_content_collapses_to_string():
+    converted = responses.content_to_chat([
+        {"type": "input_text", "text": "第一行"},
+        {"type": "input_text", "text": "第二行"},
+    ])
+    assert converted == "第一行\n第二行"
+
+
+# ── 工具/参数转换 ─────────────────────────────────────────────────────────
+
+def test_tools_flat_format_is_converted_to_chat():
+    payload = {
+        "model": "x",
+        "input": "hi",
+        "tools": [
+            {"type": "function", "name": "shell", "description": "跑命令",
+             "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+             "strict": True},
+            {"type": "web_search"},
+        ],
+        "tool_choice": {"type": "function", "name": "shell"},
+        "parallel_tool_calls": False,
+    }
+    body = responses.responses_to_chat(payload)
+    assert body["tools"] == [{
+        "type": "function",
+        "function": {
+            "name": "shell",
+            "description": "跑命令",
+            "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+            "strict": True,
+        },
+    }]
+    assert body["tool_choice"] == {"type": "function", "function": {"name": "shell"}}
+    assert body["parallel_tool_calls"] is False
+
+
+def test_tool_choice_strings_and_legacy_layout():
+    assert responses.convert_tool_choice("required") == "required"
+    assert responses.convert_tool_choice("none") == "none"
+    assert responses.convert_tool_choice({"type": "function", "function": {"name": "f"}}) ==         {"type": "function", "function": {"name": "f"}}
+    assert responses.convert_tool_choice({"type": "web_search"}) is None
+    legacy = responses.convert_tools([{"type": "function", "function": {"name": "f"}}])
+    assert legacy == [{"type": "function", "function": {"name": "f"}}]
+
+
+def test_developer_role_maps_to_system():
+    messages = responses.input_to_messages([
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "规则"}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "问题"}]},
+    ])
+    assert [message["role"] for message in messages] == ["system", "user"]
+
+
+# ── 能力标注 ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("model,expected", [
+    ("o1-mini", False),
+    ("o1-preview-2024-09-12", False),
+    ("deepseek-reasoner", False),
+    ("gpt-4-vision-preview", False),
+    ("gpt-4o", True),
+    ("qwen2.5-72b-instruct", True),
+    ("doubao-seed-1.6", True),
+    ("text-embedding-3-large", False),
+    ("", False),
+])
+def test_model_supports_tools(model, expected):
+    assert responses.model_supports_tools(model) is expected
+
+
+@pytest.mark.parametrize("model,expected", [
+    ("gpt-4o", True),
+    ("gpt-4.1-mini", True),
+    ("qwen2.5-vl-72b-instruct", True),
+    ("doubao-seed-2.0-pro", True),
+    ("glm-4.6v", True),
+    ("claude-3-5-sonnet", True),
+    ("mystery-llm", False),
+    ("gpt-image-1", False),
+    ("", False),
+])
+def test_model_supports_vision(model, expected):
+    assert responses.model_supports_vision(model) is expected
+
+
+def test_model_capabilities_shape():
+    assert responses.model_capabilities("gpt-4o") == {"tools": True, "vision": True}
+    assert responses.model_capabilities("o1-mini") == {"tools": False, "vision": False}
+
+
+PROVIDERS = [
+    {"id": "openai", "chat_models": ["gpt-4o", "o1-mini", "gpt-4o"]},
+    {"id": "plain", "chat_models": ["mystery-llm"]},
+    {"id": "", "chat_models": ["ignored-model"]},
+    {"id": "bad", "chat_models": [None, "", "gpt-4.1"]},
+]
+
+
+def test_catalog_models_dedupes_and_annotates():
+    data = responses.catalog_models(PROVIDERS)
+    assert [item["id"] for item in data] == ["openai/gpt-4o", "openai/o1-mini",
+                                             "plain/mystery-llm", "bad/gpt-4.1"]
+    by_id = {item["id"]: item for item in data}
+    assert by_id["openai/gpt-4o"]["supports_tools"] is True
+    assert by_id["openai/gpt-4o"]["supports_vision"] is True
+    assert by_id["openai/o1-mini"]["supports_tools"] is False
+    assert by_id["plain/mystery-llm"]["supports_vision"] is False
+    assert by_id["plain/mystery-llm"]["provider"] == "plain"
+    assert by_id["plain/mystery-llm"]["model"] == "mystery-llm"
+
+
+def test_catalog_models_filters():
+    tools_only = responses.catalog_models(PROVIDERS, require_tools=True)
+    assert "openai/o1-mini" not in [item["id"] for item in tools_only]
+    assert "openai/gpt-4o" in [item["id"] for item in tools_only]
+    vision_only = responses.catalog_models(PROVIDERS, require_vision=True)
+    assert [item["id"] for item in vision_only] == ["openai/gpt-4o", "bad/gpt-4.1"]
+
+
+def test_gemini_provider_is_not_exposed(monkeypatch):
+    providers = [
+        {"id": "openai", "protocol": "openai", "chat_models": ["gpt-4o"], "enabled": True},
+        {"id": "volcengine", "protocol": "volcengine", "chat_models": ["doubao-seed-1.6"], "enabled": True},
+        {"id": "gemini", "protocol": "gemini", "chat_models": ["gemini-2.5-flash"], "enabled": True},
+        {"id": "disabled", "protocol": "openai", "chat_models": ["gpt-4o"], "enabled": False},
+        {"id": "nochat", "protocol": "openai", "chat_models": [], "enabled": True},
+    ]
+    monkeypatch.setattr(compat, "_load_providers", lambda: providers)
+    usable = compat._usable_providers()
+    assert [provider["id"] for provider in usable] == ["openai", "volcengine"]
+    listed = responses.catalog_models(usable)
+    assert "gemini/gemini-2.5-flash" not in [item["id"] for item in listed]
+    assert "openai/gpt-4o" in [item["id"] for item in listed]
+
+
+def test_models_endpoint_returns_capability_list(monkeypatch, upstream):
+    monkeypatch.setattr(compat, "_load_providers", lambda: [
+        {"id": "openai", "protocol": "openai", "chat_models": ["gpt-4o", "o1-mini"], "enabled": True},
+    ])
+    request = FakeRequest({}, "127.0.0.1")
+    result = asyncio.run(responses.list_response_models(request, _bearer()))
+    assert result["object"] == "list"
+    assert [item["id"] for item in result["data"]] == ["openai/gpt-4o", "openai/o1-mini"]
+
+    filtered = asyncio.run(responses.list_response_models(request, _bearer(), tools=True))
+    assert [item["id"] for item in filtered["data"]] == ["openai/gpt-4o"]
+
+
+# ── 鉴权 ──────────────────────────────────────────────────────────────────
+
+def test_remote_client_is_forbidden(upstream):
+    with pytest.raises(HTTPException) as exc:
+        call_create(TEXT_PAYLOAD, host="10.0.0.9")
+    assert exc.value.status_code == 403
+
+
+def test_remote_client_with_local_token_is_forbidden(upstream):
+    with pytest.raises(HTTPException) as exc:
+        call_create(TEXT_PAYLOAD, host="10.0.0.9", token=local_token.get_local_token())
+    assert exc.value.status_code == 403
+
+
+def test_local_wrong_token_is_unauthorized(upstream):
+    with pytest.raises(HTTPException) as exc:
+        call_create(TEXT_PAYLOAD, token="not-the-token")
+    assert exc.value.status_code == 401
+
+
+def test_local_wrong_token_with_api_key_configured_is_unauthorized(upstream, monkeypatch):
+    monkeypatch.setenv("NOVAI_MODEL_API_KEY", "model-key")
+    with pytest.raises(HTTPException) as exc:
+        call_create(TEXT_PAYLOAD, token="not-the-token")
+    assert exc.value.status_code == 401
+
+
+def test_local_correct_token_passes(upstream):
+    upstream.set_json(_completion("好"))
+    result = call_create(TEXT_PAYLOAD)
+    assert result["status"] == "completed"
+
+
+def test_model_api_key_still_works(upstream, monkeypatch):
+    monkeypatch.setenv("NOVAI_MODEL_API_KEY", "model-key")
+    upstream.set_json(_completion("好"))
+    local = call_create(TEXT_PAYLOAD, token="model-key")
+    assert local["status"] == "completed"
+    remote = call_create(TEXT_PAYLOAD, host="10.0.0.9", token="model-key")
+    assert remote["status"] == "completed"
+
+
+def test_models_endpoint_requires_auth(upstream):
+    request = FakeRequest({}, "10.0.0.9")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(responses.list_response_models(request, "Bearer nope"))
+    assert exc.value.status_code == 403
+
+
+def test_compat_check_auth_semantics_unchanged(monkeypatch):
+    monkeypatch.setenv("NOVAI_MODEL_API_KEY", "k")
+    compat._check_auth("Bearer k")
+    with pytest.raises(HTTPException) as wrong:
+        compat._check_auth("Bearer nope")
+    assert wrong.value.status_code == 401
+    monkeypatch.delenv("NOVAI_MODEL_API_KEY")
+    with pytest.raises(HTTPException) as missing:
+        compat._check_auth("Bearer k")
+    assert missing.value.status_code == 503
+
+
+def test_compat_check_auth_allows_local_token(monkeypatch):
+    monkeypatch.delenv("NOVAI_MODEL_API_KEY", raising=False)
+    token = local_token.get_local_token()
+    compat._check_auth(_bearer(token), FakeRequest({}, "127.0.0.1"))
+    with pytest.raises(HTTPException) as exc:
+        compat._check_auth(_bearer(token), FakeRequest({}, "10.0.0.9"))
+    assert exc.value.status_code == 503
+
+
+# ── 错误处理 ──────────────────────────────────────────────────────────────
+
+def test_upstream_http_error_non_stream(upstream):
+    upstream.status_code = 500
+    upstream.text = "upstream boom"
+    result = call_create(TEXT_PAYLOAD)
+    assert isinstance(result, responses.JSONResponse)
+    assert result.status_code == 500
+    body = json.loads(result.body)
+    assert body["error"]["code"] == "upstream_http_error"
+    assert "upstream boom" in body["error"]["message"]
+
+
+def test_upstream_timeout_non_stream(upstream):
+    upstream.set_error(httpx.ConnectTimeout("connect timeout"))
+    result = call_create(TEXT_PAYLOAD)
+    assert isinstance(result, responses.JSONResponse)
+    assert result.status_code == 504
+    assert json.loads(result.body)["error"]["code"] == "upstream_timeout"
+
+
+def test_upstream_connection_error_non_stream(upstream):
+    upstream.set_error(httpx.ConnectError("refused"))
+    result = call_create(TEXT_PAYLOAD)
+    assert isinstance(result, responses.JSONResponse)
+    assert result.status_code == 502
+    assert json.loads(result.body)["error"]["code"] == "upstream_error"
+
+
+def test_upstream_http_error_stream_yields_failed_event(upstream):
+    upstream.set_stream([], status_code=502, text="bad gateway")
+    response = call_create({"model": "test-provider/test-model", "input": "hi", "stream": True})
+    events = parse_sse(collect_stream(response))
+    types = [event["type"] for event in events]
+    assert types[-1] == "response.failed"
+    assert "response.completed" not in types
+    failed = events[-1]["data"]["response"]
+    assert failed["status"] == "failed"
+    assert failed["error"]["code"] == "upstream_http_error"
+
+
+def test_upstream_timeout_stream_yields_failed_event(upstream):
+    upstream.set_error(httpx.ReadTimeout("read timeout"))
+    response = call_create({"model": "test-provider/test-model", "input": "hi", "stream": True})
+    events = parse_sse(collect_stream(response))
+    assert events[-1]["type"] == "response.failed"
+    assert events[-1]["data"]["response"]["error"]["code"] == "upstream_timeout"
+
+
+def test_inline_error_chunk_yields_failed_event(upstream):
+    upstream.set_stream([
+        _sse_line({"error": {"message": "模型不存在"}}),
+        "data: [DONE]",
+    ])
+    response = call_create({"model": "test-provider/test-model", "input": "hi", "stream": True})
+    events = parse_sse(collect_stream(response))
+    assert events[-1]["type"] == "response.failed"
+    assert "模型不存在" in events[-1]["data"]["response"]["error"]["message"]
+
+
+def test_tools_on_unsupported_model_returns_400(upstream, monkeypatch):
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (UPSTREAM_URL, {}, "o1-mini"))
+    result = call_create({"model": "x", "input": "hi", "stream": False,
+                          "tools": [{"type": "function", "name": "shell"}]})
+    assert isinstance(result, responses.JSONResponse)
+    assert result.status_code == 400
+    assert json.loads(result.body)["error"]["code"] == "model_does_not_support_tools"
+    assert upstream.calls == []
+
+
+# ── HTTP 层（真实 ASGI + 客户端来源改写）──────────────────────────────────
+
+class _HostRewriteApp(object):
+    """把 ASGI scope 里的 client.host 改成本机/外网，模拟真实来源。"""
+
+    def __init__(self, app, host):
+        self.app = app
+        self.host = host
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            scope = dict(scope)
+            scope["client"] = (self.host, 50000)
+        await self.app(scope, receive, send)
+
+
+def _http_client(host):
+    app = FastAPI()
+    app.include_router(responses.router)
+    return TestClient(_HostRewriteApp(app, host))
+
+
+def test_http_remote_403(upstream):
+    client = _http_client("10.1.2.3")
+    response = client.post("/v1/responses", json=TEXT_PAYLOAD,
+                           headers={"Authorization": "Bearer anything"})
+    assert response.status_code == 403
+
+
+def test_http_local_wrong_token_401(upstream):
+    client = _http_client("127.0.0.1")
+    response = client.post("/v1/responses", json=TEXT_PAYLOAD,
+                           headers={"Authorization": "Bearer wrong"})
+    assert response.status_code == 401
+
+
+def test_http_non_stream_ok(upstream):
+    upstream.set_json(_completion("世界"))
+    client = _http_client("127.0.0.1")
+    response = client.post("/v1/responses", json=TEXT_PAYLOAD,
+                           headers={"Authorization": _bearer()})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "response"
+    assert body["status"] == "completed"
+    assert body["output"][0]["content"][0]["text"] == "世界"
+
+
+def test_http_stream_ok(upstream):
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"content": "hi"}}]}),
+        "data: [DONE]",
+    ])
+    client = _http_client("127.0.0.1")
+    payload = {"model": "test-provider/test-model", "input": "hi", "stream": True}
+    with client.stream("POST", "/v1/responses", json=payload,
+                       headers={"Authorization": _bearer()}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        text = "".join(response.iter_text())
+    events = parse_sse(text)
+    assert events[0]["type"] == "response.created"
+    assert events[-1]["type"] == "response.completed"
+
+
+def test_http_models_endpoint(upstream, monkeypatch):
+    monkeypatch.setattr(compat, "_load_providers", lambda: [
+        {"id": "openai", "protocol": "openai", "chat_models": ["gpt-4o"], "enabled": True},
+    ])
+    client = _http_client("127.0.0.1")
+    response = client.get("/v1/responses/models", headers={"Authorization": _bearer()})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data"][0]["id"] == "openai/gpt-4o"
+    assert body["data"][0]["supports_vision"] is True
+
+
+# ── 生产挂载 ──────────────────────────────────────────────────────────────
+
+def test_router_is_mounted_in_main(monkeypatch):
+    monkeypatch.setenv("NOVAI_DATA_DIR", "/tmp/novai-resp-tests")
+    import main  # 延迟导入：只为验证 include_router 落地
+
+    paths = [getattr(route, "path", "") for route in main.app.routes]
+    assert "/v1/responses" in paths
+    assert "/v1/responses/models" in paths
+    assert "/v1/chat/completions" in paths

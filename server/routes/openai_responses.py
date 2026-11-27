@@ -1,0 +1,726 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""OpenAI Responses 兼容端点：让 Codex CLI（wire_api="responses"）使用 NOVAI 已配置的聊天模型。
+
+    GET  /v1/responses/models   能力清单（带 supports_tools / supports_vision 标注）
+    POST /v1/responses          流式与非流式
+
+上游只有一条路：OpenAI 兼容的 /chat/completions。本模块负责三件事：
+1. Responses 请求体（input/instructions/tools/...）转成 chat/completions 请求体；
+2. chat/completions 响应（或 SSE 分片）翻译成 Responses 的 response 对象 / 事件序列；
+3. 鉴权与错误包装（上游错误转 response.failed 事件或 JSON error，不抛裸栈）。
+
+鉴权（两个口子）：
+- 本机来源 + 超级助手本机令牌（server/super_assistant/token.py，随机生成、只存内存、不下发前端）；
+- NOVAI_MODEL_API_KEY（沿用 /v1/chat/completions 的原语义：配置了就必须 Bearer 匹配，
+  任意来源都可以用这把模型密钥；未配置时本机来源仍可用本机令牌）。
+外网来源且令牌不是模型密钥 -> 403；本机来源但令牌不对 -> 401。
+
+已知限制（本机能力范围内，不假装支持）：
+- Gemini 平台不暴露：openai_compat 里 gemini 协议的 base_url 是 /v1beta，走的是 Google 原生
+  generateContent，不是 OpenAI chat 路径，强行暴露只会拿到 404。所以 Gemini 模型既不进
+  /v1/models 也不进 /v1/responses/models，不会「列成可用」；要支持得另做一条 generateContent 转换层。
+- previous_response_id / store：Responses 的服务端会话状态在本机不落地，请求里的历史必须由客户端
+  在 input 里带全（Codex 就是这么用的）。
+- reasoning 摘要、include、text.format（结构化输出）没有 chat 等价物，当前忽略。
+- custom / web_search 等非 function 类型工具没有 chat 等价物，当前忽略。
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import time
+import uuid
+from typing import Any, AsyncIterator, Dict, List, Optional
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from server.routes import openai_compat as compat
+from server.routes.deps import deps
+from server.super_assistant import token as local_token
+
+router = APIRouter()
+
+_TEXT_BLOCKS = ("input_text", "output_text", "text", "summary_text", "refusal")
+
+# 能力标注：上游没有统一能力表，这里只写「确定」的规则，其余按保守默认值 ——
+# tools 默认 True（绝大多数 chat 模型都能调工具，标 False 会把可用模型误过滤掉）；
+# vision 默认 False（不认识的模型不吹能看图，客户端据此决定要不要发图）。
+_NO_TOOLS_PATTERNS = (
+    "o1-mini", "o1-preview",             # OpenAI 官方：不支持 function calling
+    "deepseek-reasoner", "deepseek-r1",  # DeepSeek 官方：reasoner 不支持 function calling
+    "gpt-4-vision-preview",              # 旧视觉预览模型没有 tools
+    "gpt-3.5-turbo-instruct", "text-davinci", "davinci", "babbage",  # 补全模型，没有 chat tools
+)
+_NON_CHAT_PATTERNS = ("embedding", "tts", "whisper", "rerank", "dall-e", "gpt-image", "imagen", "seedream", "flux")
+_VISION_HINTS = (
+    "gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-5", "chatgpt-4o",
+    "claude", "gemini", "vision", "qvq", "internvl", "minicpm-v",
+    "glm-4v", "glm-4.5v", "glm-4.6v", "pixtral", "llava", "step-1v", "yi-vl",
+    "doubao-seed", "doubao-vision", "doubao-1.5-vision", "seed-1.6", "seed-2.0",
+    "qwen-vl", "qwen2.5-vl", "qwen3-vl", "kimi-vl", "grok-4", "gemma-3", "-vl", "vl-",
+)
+
+
+def _model_name(model: Any) -> str:
+    return str(model or "").strip().lower()
+
+
+def model_supports_tools(model: Any) -> bool:
+    """模型是否支持 chat tools（保守规则：只排除确定不支持的模型族）。"""
+    name = _model_name(model)
+    if not name:
+        return False
+    if any(bad in name for bad in _NON_CHAT_PATTERNS):
+        return False
+    return not any(bad in name for bad in _NO_TOOLS_PATTERNS)
+
+
+def model_supports_vision(model: Any) -> bool:
+    """模型是否可能接受图像输入（启发式；不认识的模型一律 False）。"""
+    name = _model_name(model)
+    if not name or any(bad in name for bad in _NON_CHAT_PATTERNS):
+        return False
+    return any(hint in name for hint in _VISION_HINTS)
+
+
+def model_capabilities(model: Any) -> Dict[str, bool]:
+    return {"tools": model_supports_tools(model), "vision": model_supports_vision(model)}
+
+
+def catalog_models(providers: List[Dict[str, Any]], require_tools: bool = False,
+                   require_vision: bool = False) -> List[Dict[str, Any]]:
+    """把平台配置展开成带能力标注的模型清单（纯函数，测试直接打桩 providers）。"""
+    created = int(time.time())
+    data: List[Dict[str, Any]] = []
+    for provider in providers or []:
+        if not isinstance(provider, dict):
+            continue
+        provider_id = str(provider.get("id") or "").strip()
+        if not provider_id:
+            continue
+        seen = set()
+        for raw_model in provider.get("chat_models") or []:
+            model = str(raw_model or "").strip()
+            if not model or model in seen:
+                continue
+            seen.add(model)
+            caps = model_capabilities(model)
+            if require_tools and not caps["tools"]:
+                continue
+            if require_vision and not caps["vision"]:
+                continue
+            data.append({
+                "id": "%s/%s" % (provider_id, model),
+                "object": "model",
+                "created": created,
+                "owned_by": "novai",
+                "provider": provider_id,
+                "model": model,
+                "supports_tools": caps["tools"],
+                "supports_vision": caps["vision"],
+            })
+    return data
+
+
+def _check_auth(request: Request, authorization: str) -> None:
+    """本机令牌或 NOVAI_MODEL_API_KEY 二选一；外网来源只认模型密钥。"""
+    token = local_token.bearer_token(authorization)
+    if token and local_token.matches_local_token(token):
+        if not local_token.is_local_request(request):
+            raise HTTPException(status_code=403, detail="该接口只允许本机访问")
+        return
+    api_key = compat._api_key()
+    if api_key and token and hmac.compare_digest(token, api_key):
+        return
+    if not local_token.is_local_request(request):
+        raise HTTPException(status_code=403, detail="该接口只允许本机访问")
+    if not api_key:
+        raise HTTPException(status_code=401, detail="Invalid local token",
+                            headers={"WWW-Authenticate": "Bearer"})
+    raise HTTPException(status_code=401, detail="Invalid API key",
+                        headers={"WWW-Authenticate": "Bearer"})
+
+
+def _new_id(prefix: str) -> str:
+    return "%s_%s" % (prefix, uuid.uuid4().hex)
+
+
+def _sse(event: Dict[str, Any]) -> str:
+    return "event: %s\ndata: %s\n\n" % (event["type"], json.dumps(event, ensure_ascii=False))
+
+
+def _error_json(status_code: int, message: str, code: str, err_type: str = "upstream_error") -> JSONResponse:
+    return JSONResponse(status_code=status_code,
+                        content={"error": {"message": message, "type": err_type, "code": code}})
+
+
+# ── Responses -> chat 请求转换 ─────────────────────────────────────────────
+
+def _image_part(block: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    url = block.get("image_url")
+    if isinstance(url, dict):
+        url = url.get("url")
+    if not url:
+        return None
+    image: Dict[str, Any] = {"url": str(url)}
+    if block.get("detail"):
+        image["detail"] = block.get("detail")
+    return {"type": "image_url", "image_url": image}
+
+
+def content_to_chat(content: Any) -> Any:
+    """Responses 的 content（字符串或 block 数组）转成 chat 的 content。
+
+    只有文本 -> 拼成一个字符串（上游兼容性最好）；带图 -> OpenAI 的 parts 数组。
+    """
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return str(content)
+    texts: List[str] = []
+    parts: List[Dict[str, Any]] = []
+    has_image = False
+    for block in content:
+        if isinstance(block, str):
+            texts.append(block)
+            parts.append({"type": "text", "text": block})
+            continue
+        if not isinstance(block, dict):
+            continue
+        kind = str(block.get("type") or "")
+        if kind in _TEXT_BLOCKS:
+            text = str(block.get("text") or block.get("refusal") or "")
+            texts.append(text)
+            parts.append({"type": "text", "text": text})
+        elif kind == "input_image":
+            image = _image_part(block)
+            if image is not None:
+                has_image = True
+                parts.append(image)
+    if has_image:
+        return parts
+    return "\n".join(t for t in texts if t)
+
+
+def _output_to_text(output: Any) -> str:
+    if isinstance(output, str):
+        return output
+    if isinstance(output, list):
+        converted = content_to_chat(output)
+        if isinstance(converted, str):
+            return converted
+    if output is None:
+        return ""
+    return json.dumps(output, ensure_ascii=False)
+
+
+def _chat_role(role: Any) -> str:
+    value = str(role or "user").strip().lower()
+    if value == "developer":
+        return "system"
+    return value if value in ("system", "user", "assistant", "tool") else "user"
+
+
+def input_to_messages(items: Any) -> List[Dict[str, Any]]:
+    """Responses 的 input 列表转成 chat messages。
+
+    连续的 function_call 合并进同一条 assistant 消息（上游普遍不接受连续 assistant）；
+    function_call_output 转成 role=tool + tool_call_id，这是工具结果回灌的关键。
+    """
+    if isinstance(items, str):
+        return [{"role": "user", "content": items}] if items else []
+    if not isinstance(items, list):
+        return []
+    messages: List[Dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, str):
+            if item:
+                messages.append({"role": "user", "content": item})
+            continue
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or ("message" if item.get("role") else ""))
+        if kind == "message":
+            messages.append({"role": _chat_role(item.get("role")),
+                             "content": content_to_chat(item.get("content"))})
+        elif kind == "function_call":
+            call = {
+                "id": str(item.get("call_id") or item.get("id") or _new_id("call")),
+                "type": "function",
+                "function": {"name": str(item.get("name") or ""),
+                             "arguments": str(item.get("arguments") or "")},
+            }
+            last = messages[-1] if messages else None
+            if last is not None and last.get("role") == "assistant" and last.get("tool_calls"):
+                last["tool_calls"].append(call)
+            else:
+                messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
+        elif kind == "function_call_output":
+            messages.append({
+                "role": "tool",
+                "tool_call_id": str(item.get("call_id") or ""),
+                "content": _output_to_text(item.get("output")),
+            })
+        # 其它类型（reasoning 等）在 chat 里没有等价物，丢弃
+    return messages
+
+
+def convert_tools(tools: Any) -> List[Dict[str, Any]]:
+    result: List[Dict[str, Any]] = []
+    if not isinstance(tools, list):
+        return result
+    for tool in tools:
+        if not isinstance(tool, dict) or str(tool.get("type") or "") != "function":
+            continue
+        if isinstance(tool.get("function"), dict):
+            result.append({"type": "function", "function": tool["function"]})
+            continue
+        name = str(tool.get("name") or "").strip()
+        if not name:
+            continue
+        function: Dict[str, Any] = {"name": name}
+        if tool.get("description"):
+            function["description"] = tool.get("description")
+        function["parameters"] = tool.get("parameters") or {"type": "object", "properties": {}}
+        if tool.get("strict") is not None:
+            function["strict"] = tool.get("strict")
+        result.append({"type": "function", "function": function})
+    return result
+
+
+def convert_tool_choice(choice: Any) -> Any:
+    if isinstance(choice, str) and choice in ("auto", "none", "required"):
+        return choice
+    if isinstance(choice, dict) and str(choice.get("type") or "") == "function":
+        name = choice.get("name") or (choice.get("function") or {}).get("name")
+        if name:
+            return {"type": "function", "function": {"name": name}}
+    return None
+
+
+def responses_to_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Responses 请求体转成 chat/completions 请求体（model 由调用方解析后填）。"""
+    messages: List[Dict[str, Any]] = []
+    instructions = payload.get("instructions")
+    if isinstance(instructions, str) and instructions.strip():
+        messages.append({"role": "system", "content": instructions})
+    messages.extend(input_to_messages(payload.get("input")))
+    if not messages:
+        raise HTTPException(status_code=400, detail="input 不能为空")
+    body: Dict[str, Any] = {"model": payload.get("model"), "messages": messages}
+    tools = convert_tools(payload.get("tools"))
+    if tools:
+        body["tools"] = tools
+        choice = convert_tool_choice(payload.get("tool_choice"))
+        if choice is not None:
+            body["tool_choice"] = choice
+        if payload.get("parallel_tool_calls") is not None:
+            body["parallel_tool_calls"] = bool(payload.get("parallel_tool_calls"))
+    if payload.get("max_output_tokens") is not None:
+        body["max_tokens"] = payload.get("max_output_tokens")
+    if payload.get("temperature") is not None:
+        body["temperature"] = payload.get("temperature")
+    if payload.get("top_p") is not None:
+        body["top_p"] = payload.get("top_p")
+    return body
+
+
+# ── chat 响应 -> Responses 对象 ────────────────────────────────────────────
+
+def usage_from_chat(usage: Any) -> Dict[str, Any]:
+    usage = usage if isinstance(usage, dict) else {}
+    input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+    output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+    total = int(usage.get("total_tokens") or (input_tokens + output_tokens))
+    prompt_details = usage.get("prompt_tokens_details")
+    completion_details = usage.get("completion_tokens_details")
+    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
+    completion_details = completion_details if isinstance(completion_details, dict) else {}
+    return {
+        "input_tokens": input_tokens,
+        "input_tokens_details": {"cached_tokens": int(prompt_details.get("cached_tokens") or 0)},
+        "output_tokens": output_tokens,
+        "output_tokens_details": {"reasoning_tokens": int(completion_details.get("reasoning_tokens") or 0)},
+        "total_tokens": total,
+    }
+
+
+def message_item(item_id: str, text: str, status: str = "completed") -> Dict[str, Any]:
+    return {
+        "id": item_id,
+        "type": "message",
+        "status": status,
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text, "annotations": []}] if status == "completed" else [],
+    }
+
+
+def function_item(item_id: str, call_id: str, name: str, arguments: str,
+                  status: str = "completed") -> Dict[str, Any]:
+    return {"id": item_id, "type": "function_call", "status": status,
+            "call_id": call_id, "name": name, "arguments": arguments}
+
+
+def response_object(response_id: str, created_at: int, model: str, status: str,
+                    payload: Dict[str, Any], output: List[Dict[str, Any]],
+                    usage: Optional[Dict[str, Any]] = None,
+                    error: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return {
+        "id": response_id,
+        "object": "response",
+        "created_at": created_at,
+        "status": status,
+        "error": error,
+        "incomplete_details": None,
+        "instructions": payload.get("instructions"),
+        "max_output_tokens": payload.get("max_output_tokens"),
+        "model": model,
+        "output": output,
+        "parallel_tool_calls": bool(payload.get("parallel_tool_calls", True)),
+        "previous_response_id": payload.get("previous_response_id"),
+        "store": bool(payload.get("store", False)),
+        "temperature": payload.get("temperature"),
+        "tool_choice": payload.get("tool_choice", "auto"),
+        "tools": payload.get("tools") or [],
+        "top_p": payload.get("top_p"),
+        "truncation": payload.get("truncation", "disabled"),
+        "usage": usage,
+        "metadata": payload.get("metadata") or {},
+    }
+
+
+def _completion_text(raw: Any) -> str:
+    """优先用 main 绑定到 deps 的提取函数（与 /v1/chat/completions 完全一致）；
+    未绑定时退回本地实现，保证本模块可独立测试、也避免以后绑定漏项直接丢正文。"""
+    extractor = deps.get("text_from_chat_response")
+    if extractor is not None:
+        try:
+            return str(extractor(raw) or "")
+        except Exception:
+            return ""
+    choice = compat._first_choice(compat._unwrap(raw))
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return ""
+
+
+def output_items_from_chat(raw: Any) -> List[Dict[str, Any]]:
+    output: List[Dict[str, Any]] = []
+    text = _completion_text(raw)
+    if text:
+        output.append(message_item(_new_id("msg"), text))
+    for call in compat._completion_tool_calls(raw):
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        arguments = function.get("arguments")
+        if not isinstance(arguments, str):
+            arguments = json.dumps(arguments if arguments is not None else {}, ensure_ascii=False)
+        output.append(function_item(_new_id("fc"),
+                                    str(call.get("id") or _new_id("call")),
+                                    str(function.get("name") or ""),
+                                    arguments))
+    return output
+
+
+# ── 流式翻译：chat SSE 分片 -> Responses 事件 ─────────────────────────────
+
+class StreamTranslator(object):
+    """维护 output 顺序、item 生命周期与 sequence_number；一个请求一个实例。"""
+
+    def __init__(self, payload: Dict[str, Any], model: str) -> None:
+        self.payload = payload
+        self.model = model
+        self.response_id = _new_id("resp")
+        self.created_at = int(time.time())
+        self.seq = 0
+        self.output: List[Optional[Dict[str, Any]]] = []
+        self.message: Optional[Dict[str, Any]] = None
+        self.calls: Dict[int, Dict[str, Any]] = {}
+        self.call_order: List[int] = []
+        self.usage: Dict[str, Any] = {}
+
+    def _emit(self, event_type: str, **fields: Any) -> str:
+        event: Dict[str, Any] = {"type": event_type}
+        event.update(fields)
+        event["sequence_number"] = self.seq
+        self.seq += 1
+        return _sse(event)
+
+    def response(self, status: str, error: Optional[Dict[str, Any]] = None,
+                 usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return response_object(self.response_id, self.created_at, self.model, status, self.payload,
+                               [item for item in self.output if item is not None], usage, error)
+
+    def start(self) -> List[str]:
+        return [
+            self._emit("response.created", response=self.response("in_progress")),
+            self._emit("response.in_progress", response=self.response("in_progress")),
+        ]
+
+    def text(self, delta: str) -> List[str]:
+        events: List[str] = []
+        if self.message is None:
+            item_id = _new_id("msg")
+            index = len(self.output)
+            self.output.append(None)
+            self.message = {"id": item_id, "index": index, "text": ""}
+            events.append(self._emit("response.output_item.added", output_index=index,
+                                     item=message_item(item_id, "", "in_progress")))
+            events.append(self._emit("response.content_part.added", item_id=item_id, output_index=index,
+                                     content_index=0,
+                                     part={"type": "output_text", "text": "", "annotations": []}))
+        self.message["text"] += delta
+        events.append(self._emit("response.output_text.delta", item_id=self.message["id"],
+                                 output_index=self.message["index"], content_index=0,
+                                 delta=delta, logprobs=[]))
+        return events
+
+    def _close_message(self) -> List[str]:
+        if self.message is None:
+            return []
+        msg = self.message
+        self.message = None
+        item = message_item(msg["id"], msg["text"])
+        self.output[msg["index"]] = item
+        return [
+            self._emit("response.output_text.done", item_id=msg["id"], output_index=msg["index"],
+                       content_index=0, text=msg["text"], logprobs=[]),
+            self._emit("response.content_part.done", item_id=msg["id"], output_index=msg["index"],
+                       content_index=0, part=item["content"][0]),
+            self._emit("response.output_item.done", output_index=msg["index"], item=item),
+        ]
+
+    def _open_call(self, call: Dict[str, Any]) -> List[str]:
+        events = self._close_message()
+        call["index"] = len(self.output)
+        self.output.append(None)
+        events.append(self._emit("response.output_item.added", output_index=call["index"],
+                                 item=function_item(call["item_id"], call["call_id"], call["name"],
+                                                    "", "in_progress")))
+        if call["pending"]:
+            events.extend(self._append_arguments(call, call["pending"]))
+            call["pending"] = ""
+        return events
+
+    def _append_arguments(self, call: Dict[str, Any], piece: str) -> List[str]:
+        call["arguments"] += piece
+        return [self._emit("response.function_call_arguments.delta", item_id=call["item_id"],
+                           output_index=call["index"], delta=piece)]
+
+    def tool_call(self, delta: Dict[str, Any]) -> List[str]:
+        raw_index = delta.get("index")
+        try:
+            key = int(raw_index) if raw_index is not None else len(self.call_order)
+        except (TypeError, ValueError):
+            key = len(self.call_order)
+        call = self.calls.get(key)
+        if call is None:
+            call = {"item_id": _new_id("fc"), "call_id": "", "name": "", "arguments": "",
+                    "index": None, "pending": ""}
+            self.calls[key] = call
+            self.call_order.append(key)
+        if delta.get("id") and not call["call_id"]:
+            call["call_id"] = str(delta.get("id"))
+        function = delta.get("function") if isinstance(delta.get("function"), dict) else {}
+        if function.get("name") and not call["name"]:
+            call["name"] = str(function.get("name"))
+        piece = function.get("arguments")
+        if piece is None:
+            piece = ""
+        elif not isinstance(piece, str):
+            piece = json.dumps(piece, ensure_ascii=False)
+        if call["index"] is None:
+            call["pending"] += piece
+            if not call["name"]:
+                return []
+            return self._open_call(call)
+        if piece:
+            return self._append_arguments(call, piece)
+        return []
+
+    def _close_calls(self) -> List[str]:
+        events: List[str] = []
+        for key in self.call_order:
+            call = self.calls[key]
+            if call["index"] is None:
+                continue
+            if not call["call_id"]:
+                call["call_id"] = _new_id("call")
+            item = function_item(call["item_id"], call["call_id"], call["name"], call["arguments"])
+            self.output[call["index"]] = item
+            events.append(self._emit("response.function_call_arguments.done", item_id=call["item_id"],
+                                     output_index=call["index"], name=call["name"],
+                                     arguments=call["arguments"]))
+            events.append(self._emit("response.output_item.done", output_index=call["index"], item=item))
+        self.call_order = []
+        return events
+
+    def finish(self) -> List[str]:
+        events = self._close_message() + self._close_calls()
+        events.append(self._emit("response.completed",
+                                 response=self.response("completed", usage=usage_from_chat(self.usage))))
+        return events
+
+    def fail(self, message: str, code: str = "upstream_error") -> List[str]:
+        error = {"code": code, "message": message}
+        return [self._emit("response.failed", response=self.response("failed", error=error))]
+
+
+def _text_delta(chunk: Any) -> str:
+    extractor = deps.get("text_delta_from_chat_chunk")
+    if extractor is not None:
+        try:
+            return str(extractor(chunk) or "")
+        except Exception:
+            return ""
+    choice = compat._first_choice(chunk)
+    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+    content = delta.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return ""
+
+
+def _tool_call_deltas(chunk: Any) -> List[Dict[str, Any]]:
+    choice = compat._first_choice(chunk)
+    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+    tool_calls = delta.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return []
+    return [call for call in tool_calls if isinstance(call, dict)]
+
+
+async def stream_responses(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
+                           payload: Dict[str, Any]) -> AsyncIterator[str]:
+    translator = StreamTranslator(payload, model)
+    for event in translator.start():
+        yield event
+    try:
+        async with compat._upstream_client() as client:
+            async with client.stream("POST", "%s/chat/completions" % base, headers=headers, json=body) as response:
+                if response.status_code >= 400:
+                    raw = await response.aread()
+                    detail = raw.decode("utf-8", errors="ignore")[:500]
+                    for event in translator.fail("上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
+                                                 code="upstream_http_error"):
+                        yield event
+                    return
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        line = line[5:].strip()
+                    if line == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    error = chunk.get("error")
+                    if isinstance(error, dict):
+                        message = str(error.get("message") or error)
+                        for event in translator.fail("上游接口错误：%s" % message):
+                            yield event
+                        return
+                    if isinstance(chunk.get("usage"), dict):
+                        translator.usage = chunk["usage"]
+                    content = _text_delta(chunk)
+                    if content:
+                        for event in translator.text(content):
+                            yield event
+                    for delta in _tool_call_deltas(chunk):
+                        for event in translator.tool_call(delta):
+                            yield event
+    except httpx.TimeoutException as exc:
+        for event in translator.fail("请求上游接口超时：%s" % exc, code="upstream_timeout"):
+            yield event
+        return
+    except httpx.HTTPError as exc:
+        for event in translator.fail("请求上游接口失败：%s" % exc, code="upstream_error"):
+            yield event
+        return
+    for event in translator.finish():
+        yield event
+
+
+# ── 非流式 ────────────────────────────────────────────────────────────────
+
+async def complete_responses(provider_id: str, base: str, headers: Dict[str, str], model: str,
+                             body: Dict[str, Any], payload: Dict[str, Any]) -> Any:
+    is_apimart = deps.get("is_apimart_provider")
+    if is_apimart is not None:
+        try:
+            lookup = deps.get("get_api_provider", lambda _x: {})
+            if is_apimart(lookup(provider_id)):
+                body["stream"] = False
+        except Exception:
+            pass
+    try:
+        async with compat._upstream_client() as client:
+            response = await client.post("%s/chat/completions" % base, headers=headers, json=body)
+            response.raise_for_status()
+            raw = response.json()
+    except httpx.HTTPStatusError as exc:
+        detail = (exc.response.text or "")[:500]
+        return _error_json(exc.response.status_code, "上游接口错误：%s" % detail, "upstream_http_error")
+    except httpx.TimeoutException as exc:
+        return _error_json(504, "请求上游接口超时：%s" % exc, "upstream_timeout")
+    except httpx.HTTPError as exc:
+        return _error_json(502, "请求上游接口失败：%s" % exc, "upstream_error")
+    except ValueError as exc:
+        return _error_json(502, "上游返回的不是合法 JSON：%s" % exc, "upstream_bad_json")
+
+    output = output_items_from_chat(raw)
+    unwrapped = compat._unwrap(raw)
+    usage = unwrapped.get("usage") if isinstance(unwrapped, dict) else None
+    return response_object(_new_id("resp"), int(time.time()), model, "completed", payload, output,
+                           usage_from_chat(usage))
+
+
+# ── 路由 ──────────────────────────────────────────────────────────────────
+
+@router.get("/v1/responses/models")
+async def list_response_models(request: Request, authorization: str = Header(default=""),
+                               tools: bool = False, vision: bool = False) -> Dict[str, Any]:
+    _check_auth(request, authorization)
+    return {"object": "list", "data": catalog_models(compat._usable_providers(),
+                                                     require_tools=tools, require_vision=vision)}
+
+
+@router.post("/v1/responses")
+async def create_response(request: Request, authorization: str = Header(default="")):
+    _check_auth(request, authorization)
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="请求体不是合法 JSON：%s" % exc) from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+    body = responses_to_chat(payload)
+    provider_id, requested_model = compat._resolve_target(payload.get("model"))
+    base, headers, model = compat._resolve_upstream(provider_id, requested_model)
+    body["model"] = model
+
+    if body.get("tools") and not model_supports_tools(model):
+        return _error_json(400, "模型「%s」不支持工具调用（tools），请换一个模型或去掉 tools" % model,
+                           "model_does_not_support_tools", err_type="invalid_request_error")
+
+    if bool(payload.get("stream")):
+        body["stream"] = True
+        return StreamingResponse(stream_responses(base, headers, model, body, payload),
+                                 media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return await complete_responses(provider_id, base, headers, model, body, payload)
