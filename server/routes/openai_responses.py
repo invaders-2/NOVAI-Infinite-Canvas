@@ -284,12 +284,21 @@ def _flat_function_tool(tool: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"type": "function", "function": function}
 
 
+def _namespace_prefix(namespace: Dict[str, Any]) -> str:
+    name = str(namespace.get("name") or "").strip()
+    return "%s__" % name if name else ""
+
+
 def convert_tools(tools: Any) -> List[Dict[str, Any]]:
     """Responses tools -> chat tools。
 
     Codex 0.139 把每个 MCP server 的所有工具打包成一个 **namespace** 工具
     （{"type":"namespace","name":"mcp__novai","tools":[...]}）。chat/completions 没有
     namespace 概念，必须摊平成普通 function 工具，否则 MCP 工具（novai_*）在模型眼里整个消失。
+
+    摊平后的函数名必须是 Codex 路由表里的全名（namespace + "__" + 原始名，例如
+    mcp__novai__novai_create_node）：只摊平不拼前缀的话，模型会调用裸名 novai_create_node，
+    Codex 找不到对应路由，直接判 unsupported。
     """
     result: List[Dict[str, Any]] = []
     if not isinstance(tools, list):
@@ -299,11 +308,15 @@ def convert_tools(tools: Any) -> List[Dict[str, Any]]:
             continue
         kind = str(tool.get("type") or "")
         if kind == "namespace":
+            prefix = _namespace_prefix(tool)
             for inner in tool.get("tools") or []:
-                if isinstance(inner, dict):
-                    flat = _flat_function_tool(inner)
-                    if flat is not None:
-                        result.append(flat)
+                if not isinstance(inner, dict):
+                    continue
+                flat = _flat_function_tool(inner)
+                if flat is None:
+                    continue
+                flat["function"]["name"] = prefix + str(flat["function"].get("name") or "")
+                result.append(flat)
             continue
         if kind != "function":
             continue

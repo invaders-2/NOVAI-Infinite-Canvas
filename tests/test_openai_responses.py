@@ -604,7 +604,8 @@ def test_catalog_models_dedupes_and_annotates():
 
 def test_convert_tools_flattens_codex_mcp_namespace():
     # Codex 0.139 把每个 MCP server 打包成一个 namespace 工具；chat/completions 没有 namespace，
-    # 必须摊平成普通 function，否则模型完全看不到 novai_* 工具。
+    # 必须摊平成普通 function，否则模型完全看不到 novai_* 工具。摊平后的名字还必须是 Codex
+    # 路由表里的全名（mcp__novai__<原始名>），否则模型调用裸名会被判 unsupported。
     tools = [
         {"type": "namespace", "name": "mcp__novai", "description": "Tools in the mcp__novai namespace.",
          "tools": [
@@ -619,9 +620,24 @@ def test_convert_tools_flattens_codex_mcp_namespace():
     ]
     converted = responses.convert_tools(tools)
     names = [item["function"]["name"] for item in converted]
-    assert names == ["novai_create_node", "novai_task_wait", "exec_command"]
+    assert names == ["mcp__novai__novai_create_node", "mcp__novai__novai_task_wait", "exec_command"]
     assert converted[0]["function"]["parameters"]["properties"]["type"]["type"] == "string"
     assert converted[1]["function"]["description"] == "等任务"
+
+
+def test_convert_tools_namespace_handles_legacy_layout_and_empty_name():
+    # 兼容旧式 {"type":"function","function":{...}} 的内层工具：同样要拼 Codex 全名。
+    legacy = responses.convert_tools([{
+        "type": "namespace", "name": "mcp__novai",
+        "tools": [{"type": "function", "function": {"name": "novai_read_doc", "parameters": {}}}],
+    }])
+    assert [item["function"]["name"] for item in legacy] == ["mcp__novai__novai_read_doc"]
+    # namespace 自身没名字时不能拼出 "__" 前缀，保留内层原名（避免造出 "___foo"）。
+    unnamed = responses.convert_tools([{
+        "type": "namespace", "name": "",
+        "tools": [{"type": "function", "name": "plain_tool", "parameters": {}}],
+    }])
+    assert [item["function"]["name"] for item in unnamed] == ["plain_tool"]
 
 
 def test_catalog_models_filters():
