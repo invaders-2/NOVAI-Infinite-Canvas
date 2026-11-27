@@ -57,7 +57,10 @@ import "./workflow-dialog.css";
 
 export function Chrome() {
   const ctl = useCtl(); const store = ctl.store;
-  const ui = useS((s) => s.ui); const name = useS((s) => s.name); const runs = useS((s) => s.runs); const nodes = useS((s) => s.doc.nodes); const saving = useS((s) => s.saving); const peers = useS((s) => s.collab.peers);
+  const ui = useS((s) => s.ui); const name = useS((s) => s.name); const runs = useS((s) => s.runs); const saving = useS((s) => s.saving); const peers = useS((s) => s.collab.peers);
+  // 这层只用节点数量判断「空画布提示」出不出（适配画布直接读 store）：订阅整个 nodes 数组会让每次
+  // 文档改动（拖节点、改参数、助手写正文）都把整片浮层重渲一遍。
+  const hasNodes = useS((s) => s.doc.nodes.length > 0);
   const [renaming, setRenaming] = useState(false);
   // 这层浮层只用到 view 的两个结果：缩放百分比、小地图要不要浮出。订阅整个 view 会让每次平移都把
   // 工具栏 / 小地图 / 抽屉整片重渲（值根本没变），所以只订阅结果；按钮里要用 k 时直接读 store。
@@ -114,7 +117,7 @@ export function Chrome() {
     {/* Agent 展开后画布区变窄，提示会压到左下工具栏上：此时不显示 */}
     {ui.agentOpen ? null : <div id="hint" className="float">{"中键 / 空格拖动平移 · 触控板双指平移 · 鼠标滚轮 / 捏合缩放 · " + (ui.leftDrag === "select" ? "拖动空白框选" : "拖动空白平移 · Shift 拖动框选") + " · 双击空白添加节点"}</div>}
     <BackToNodes />
-    {!nodes.length ? <div id="empty" className="float">
+    {!hasNodes ? <div id="empty" className="float">
       <div className="l1"><span className="kbd"><Icon name="cursor" size="s" />双击</span>画布自由生成，或从下面开始一条工作流</div>
       <div className="chips">
         {([["t2v", "video", "文字生视频"], ["bg", "image", "图片换背景"], ["i2v", "frame", "首帧生成视频"], ["table", "grid", "表格批量出图"], ["tpl", "layout", "模板"]] as const).map(([k, ic, l]) => <button key={k} data-flow={k} onClick={() => startFlow(ctl, k)}><Icon name={ic} size="s" />{l}</button>)}
