@@ -4,13 +4,16 @@
 
 无人干预流程：
   1) 建画布 + 放 2 个「与助手无关」的用户文本节点（任务进行中我要手动改它们）
-  2) 建一条对话线程（面板可见），/api/agent/run 带 folder=/tmp/novai-real/folder-30 +
+  2) 建一条对话线程（面板可见），/api/agent/run 带 folder=REAL_ROOT/folder-30 +
      thread_id：浏览器模式没有桌面桥，面板的「本地文件夹」按钮不可用，引擎的授权文件夹
      入口就是 run 请求的 folder 字段（见 docs 里的说明）
   3) run 期间用 Playwright 在画布 UI 上真实拖动 / 改字，落截图
   4) 跑完刷新面板截图（线程消息在面板里可见），再校验导出目录
 """
 from __future__ import annotations
+
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
 
 import json
 import os
@@ -22,9 +25,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import novai_client as nc
 from ui_runner import CanvasUI
 
-FOLDER = "/tmp/novai-real/folder-30"
-OUT_DIR = "/tmp/novai-real/shots"
-EVID = "/tmp/novai-real/evidence"
+FOLDER = "REAL_ROOT/folder-30"
+OUT_DIR = "REAL_ROOT/shots"
+EVID = "REAL_ROOT/evidence"
 INSTRUCTION = "30 张商品图都在当前授权文件夹里，文件名就是货号。逐张抠图换白底，按货号命名导出。"
 
 

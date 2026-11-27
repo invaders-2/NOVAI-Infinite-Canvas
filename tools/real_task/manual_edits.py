@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import json
 import os
 import sys
@@ -71,7 +74,7 @@ def modify_undo(ui, cid):
     ui.shot("task1_modify_02_after_undo.png")
     restored = {nid: [before[nid], after_undo.get(nid), before[nid] == after_undo.get(nid)] for nid, _ in targets}
     session = {}
-    path = "/tmp/novai-real/data/agent_sessions/codex_%s.json" % rid
+    path = "REAL_ROOT/data/agent_sessions/codex_%s.json" % rid
     if os.path.exists(path):
         session = json.load(open(path))
     log = session.get("undo_log") or {}

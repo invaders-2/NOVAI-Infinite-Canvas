@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import json
 import os
 import time
@@ -14,7 +17,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get("NOVAI_BASE", "http://127.0.0.1:3942")
-SHOTS = os.environ.get("NOVAI_SHOTS", "/tmp/novai-real/shots")
+SHOTS = os.environ.get("NOVAI_SHOTS", "REAL_ROOT/shots")
 
 
 class CanvasUI:

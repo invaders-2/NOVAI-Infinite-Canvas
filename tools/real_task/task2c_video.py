@@ -6,6 +6,9 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import json
 import os
 import subprocess
@@ -21,7 +24,7 @@ from ui_runner import CanvasUI
 
 INSTRUCTION = "解析分镜，换成我的产品出一条 15 秒视频"
 VIDEO_MODEL = "apimart::seedance-2.0-mini"
-ASSETS = "/tmp/novai-real/assets"
+ASSETS = "REAL_ROOT/assets"
 PRICE_PER_SECOND = 2.15  # seedance-2.0-mini 480P（/api/credits/price）
 
 

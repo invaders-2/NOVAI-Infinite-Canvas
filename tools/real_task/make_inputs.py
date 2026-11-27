@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import os
 import shutil
 import subprocess
@@ -14,10 +17,10 @@ import sys
 
 from PIL import Image
 
-ASSETS = "/tmp/novai-real/assets"
-SRC = "/tmp/novai-real/folder-30"
+ASSETS = "REAL_ROOT/assets"
+SRC = "REAL_ROOT/folder-30"
 UP = os.path.join(ASSETS, "uploads")
-OUT = "/tmp/novai-real/inputs"
+OUT = "REAL_ROOT/inputs"
 
 
 def prep():

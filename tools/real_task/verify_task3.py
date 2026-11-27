@@ -6,14 +6,17 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import json
 import os
 import sys
 
 from PIL import Image
 
-SRC = "/tmp/novai-real/folder-30"
-DOCS = "/tmp/novai-real/verify"
+SRC = "REAL_ROOT/folder-30"
+DOCS = "REAL_ROOT/verify"
 
 
 def corner_stats(path):

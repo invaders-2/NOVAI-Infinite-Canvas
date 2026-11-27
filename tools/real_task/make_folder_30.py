@@ -7,13 +7,16 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import colorsys
 import os
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/tmp/novai-real/folder-30"
+OUT = sys.argv[1] if len(sys.argv) > 1 else "REAL_ROOT/folder-30"
 SIZE = 900
 SHAPES = ("bottle", "box", "bag", "mug", "tube", "jar")
 

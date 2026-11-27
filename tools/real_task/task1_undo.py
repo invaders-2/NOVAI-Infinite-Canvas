@@ -6,6 +6,9 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import json
 import os
 import sys
@@ -78,7 +81,7 @@ def main():
     still_there = sorted(ids_after & set(created))
     user_nodes = {"n-product", "n-user-a", "n-user-b"}
     session = {}
-    path = "/tmp/novai-real/data/agent_sessions/codex_%s.json" % rid
+    path = "REAL_ROOT/data/agent_sessions/codex_%s.json" % rid
     if os.path.exists(path):
         session = json.load(open(path))
     log = session.get("undo_log") or {}

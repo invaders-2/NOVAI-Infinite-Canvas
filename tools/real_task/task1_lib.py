@@ -11,6 +11,9 @@
 """
 from __future__ import annotations
 
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
+
 import json
 import os
 import sys
@@ -21,8 +24,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import novai_client as nc
 from ui_runner import CanvasUI
 
-EVID = "/tmp/novai-real/evidence"
-SHOTS = "/tmp/novai-real/shots"
+EVID = "REAL_ROOT/evidence"
+SHOTS = "REAL_ROOT/shots"
 INSTRUCTION = "做一套淘宝主图 5 张 + 详情页 6 屏"
 CHEAP = "apimart::gpt-image-2.6-ext"
 OFFICIAL = "apimart::seedream-5-5"
