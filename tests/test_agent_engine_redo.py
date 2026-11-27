@@ -38,6 +38,18 @@ class RedoGuardUnitTests(unittest.TestCase):
         self.assertIn("最多重做", reason)
         self.assertEqual(redo_guard.usage("run_redo", "run_generation", args), 3)
 
+    def test_same_inputs_different_prompts_still_counts(self):
+        inputs = {"inputs": ["img-a", "img-b"]}
+        for index in range(3):
+            args = dict(inputs, prompt="第%d版提示词" % index)
+            ok, _used, _reason = redo_guard.check_and_record("run_redo", "generate_image", args)
+            self.assertTrue(ok)
+        fourth = dict(inputs, prompt="第 4 版完全不同的提示词")
+        ok, used, reason = redo_guard.check_and_record("run_redo", "generate_image", fourth)
+        self.assertFalse(ok, "换提示词不能绕过重做上限")
+        self.assertEqual(used, 3)
+        self.assertIn("最多重做", reason)
+
     def test_different_node_is_independent(self):
         allowed = [redo_guard.check_and_record("run_redo", "run_generation", {"node_id": node})[0]
                    for node in ("a", "b", "c")]

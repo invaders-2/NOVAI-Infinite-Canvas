@@ -37,17 +37,28 @@ def _first_id(*values: Any) -> str:
 
 
 def target_key(tool_name: str, args: Dict[str, Any]) -> str:
+    """产出粒度：显式 slot/output/group/parent > 节点 id > 输入素材集合 > 工具级。
+
+    刻意不含 prompt/text：同一组输入换提示词仍然是「重做同一个产出」，必须计数；
+    之前把 prompt 放进哈希，换 4 个提示词就能绕过上限。
+    """
     args = args if isinstance(args, dict) else {}
+    slot = _first_id(args.get("slot_id"), args.get("output_key"), args.get("group_id"),
+                     args.get("parent_id"), args.get("group"))
+    if slot:
+        return "slot:" + slot
     node_id = _first_id(args.get("node_id"), args.get("table_id"), args.get("batch_id"))
     if node_id:
         return "node:" + node_id
-    inputs = args.get("inputs") or args.get("input_ids") or args.get("reference_images") or []
+    inputs = (args.get("inputs") or args.get("input_ids") or args.get("reference_images")
+              or args.get("reference_urls") or args.get("source_ids") or [])
     if isinstance(inputs, str):
         inputs = [inputs]
     ids = sorted(str(item) for item in inputs if isinstance(item, str)) if isinstance(inputs, list) else []
-    prompt = str(args.get("prompt") or args.get("text") or "")
-    raw = json.dumps({"tool": tool_name, "inputs": ids, "prompt": prompt}, ensure_ascii=False, sort_keys=True)
-    return "batch:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+    if not ids:
+        return "tool:" + str(tool_name or "").strip()
+    raw = json.dumps({"tool": tool_name, "inputs": ids}, ensure_ascii=False, sort_keys=True)
+    return "inputs:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def check_and_record(run_id: Any, tool_name: str, args: Dict[str, Any]) -> Tuple[bool, int, str]:
