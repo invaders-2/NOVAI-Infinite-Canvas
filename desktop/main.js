@@ -487,6 +487,21 @@ function startBackend(port) {
     if (app.isPackaged && process.platform !== 'darwin') {
       backendEnv.NOVAI_INSTALL_DIR = path.dirname(process.execPath);
     }
+    // Codex 组件（下载/校验/解压都在 server/agent_engine/component.py）：已经装好且版本、平台、
+    // 大小都对得上才注入 NOVAI_CODEX_BIN；没装就什么都不做，引擎照旧按 环境变量 > PATH > 常见路径 找。
+    // 这里只读 active.json，不联网、不哈希 200MB 二进制，也不改升级流程。
+    if (!backendEnv.NOVAI_CODEX_BIN) {
+      try {
+        const codexComponent = require('./codex-component');
+        const codexComponentBin = codexComponent.resolveInstalledBin(backendEnv.NOVAI_DATA_DIR);
+        if (codexComponentBin) {
+          backendEnv.NOVAI_CODEX_BIN = codexComponentBin;
+          clog('boot', 'Codex 组件: ' + codexComponentBin);
+        }
+      } catch (err) {
+        clog('boot', 'Codex 组件检查失败（不影响启动）: ' + ((err && err.message) || err));
+      }
+    }
     // Windows 安装包自带 ffmpeg/ffprobe（resources/bin/win）：注入给后端，不依赖用户机器预装。
     // macOS/Linux 不设置，后端继续用系统 PATH 里的 ffmpeg，行为不变。
     const bundledFfmpeg = applyBundledFfmpegEnv(backendEnv, process.platform, process.resourcesPath);

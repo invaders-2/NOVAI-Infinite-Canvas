@@ -154,8 +154,13 @@ def _model_id(provider: str, model: str) -> str:
     return ("%s/%s" % (provider, model)) if provider else model
 
 
+def codex_argv() -> List[str]:
+    """本进程看到的 codex argv：把数据目录传下去，组件才会排在 PATH 之前。"""
+    return engine_config.codex_argv(None, str(_dep("data_root") or ""))
+
+
 def codex_binary() -> str:
-    argv = engine_config.codex_argv()
+    argv = codex_argv()
     return argv[0] if argv else ""
 
 
@@ -163,7 +168,7 @@ def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Codex 能不能接：程序、模型、本机令牌三样都要有。"""
     if forced_engine() == ENGINE_LEGACY:
         return {"available": False, "forced": ENGINE_LEGACY, "reason": "forced_legacy", "detail": ""}
-    argv = engine_config.codex_argv()
+    argv = codex_argv()
     if not argv:
         return {"available": False, "reason": "codex_not_found",
                 "detail": "找不到 codex 可执行文件（可用 NOVAI_CODEX_BIN 指定）"}

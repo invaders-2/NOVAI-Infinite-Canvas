@@ -20,6 +20,7 @@ import sys
 import threading
 from typing import Any, Dict, List, Optional
 
+from server.agent_engine import component as engine_component
 from server.agent_engine import prompt as engine_prompt
 
 CODEX_HOME_DIRNAME = "codex_home"
@@ -185,10 +186,18 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
             "config_changed": config_changed, "agents_changed": agents_changed}
 
 
-def resolve_codex_bin(env: Optional[Dict[str, str]] = None) -> str:
-    """找 codex 可执行文件：NOVAI_AGENT_CODEX_CMD > NOVAI_CODEX_BIN > PATH > 常见路径。
+def data_root_from_env(env: Optional[Dict[str, str]] = None) -> str:
+    """数据目录：没有显式传 data_root 时按 NOVAI_DATA_DIR 找（组件落点在同根下）。"""
+    source = env if isinstance(env, dict) else os.environ
+    return str(source.get("NOVAI_DATA_DIR") or "").strip()
+
+
+def resolve_codex_bin(env: Optional[Dict[str, str]] = None,
+                      data_root: Optional[str] = None) -> str:
+    """找 codex 可执行文件：NOVAI_AGENT_CODEX_CMD > NOVAI_CODEX_BIN > 组件 > PATH > 常见路径。
 
     NOVAI_AGENT_CODEX_CMD 是测试 / 自定义后端的入口（可以是带参数的一整行，按 shell 规则拆）。
+    组件 = <NOVAI_DATA_DIR>/components/codex 下已安装且校验通过的那份（component.py 负责下载）。
     """
     env = env if isinstance(env, dict) else os.environ
     override = str(env.get("NOVAI_AGENT_CODEX_CMD") or "").strip()
@@ -197,6 +206,10 @@ def resolve_codex_bin(env: Optional[Dict[str, str]] = None) -> str:
     configured = str(env.get("NOVAI_CODEX_BIN") or "").strip()
     if configured:
         return configured
+    root = str(data_root or "").strip() or data_root_from_env(env)
+    component_bin = engine_component.resolve_codex_bin(root, env)
+    if component_bin:
+        return component_bin
     found = shutil.which("codex")
     if found:
         return found
@@ -207,9 +220,10 @@ def resolve_codex_bin(env: Optional[Dict[str, str]] = None) -> str:
     return ""
 
 
-def codex_argv(env: Optional[Dict[str, str]] = None) -> List[str]:
+def codex_argv(env: Optional[Dict[str, str]] = None,
+               data_root: Optional[str] = None) -> List[str]:
     """启动 app-server 的完整 argv；找不到程序返回空列表。"""
-    raw = resolve_codex_bin(env)
+    raw = resolve_codex_bin(env, data_root)
     if not raw:
         return []
     try:

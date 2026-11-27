@@ -27,7 +27,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.agent_engine import config as engine_config
 from server.agent_engine import manager as engine_manager
 from server.agent_engine import process as engine_process
 from server.routes.deps import deps
@@ -105,7 +104,7 @@ def _codex_version() -> str:
     now = time.time()
     if now - float(_version_cache.get("at") or 0) < VERSION_CACHE_TTL:
         return str(_version_cache.get("value") or "")
-    argv = engine_config.codex_argv()
+    argv = engine_manager.codex_argv()
     value = ""
     if argv:
         try:

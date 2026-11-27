@@ -1,0 +1,646 @@
+# -*- coding: utf-8 -*-
+"""Codex 组件按需下载：清单解析、下载校验、安全解压、复用与回落。
+
+全部走本机 HTTP 服务（127.0.0.1:0），不联网、不执行任何下载内容。
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import stat
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+import zipfile
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from server.agent_engine import component  # noqa: E402
+from server.agent_engine import config as engine_config  # noqa: E402
+
+PAYLOAD = b"\xcf\xfa\xed\xfe-fake-codex-binary-for-tests\n" * 4
+
+
+class _QuietHandler(SimpleHTTPRequestHandler):
+
+    def log_message(self, *args):  # 测试输出不要被访问日志淹没
+        pass
+
+    def do_GET(self):
+        self.server.hits[self.path] = self.server.hits.get(self.path, 0) + 1
+        return SimpleHTTPRequestHandler.do_GET(self)
+
+
+def _build_tar_gz(path, members):
+    """members: [{'name','data','mode','type':'file'|'symlink','linkname'}]"""
+    with tarfile.open(path, "w:gz") as tar:
+        for item in members:
+            info = tarfile.TarInfo(item["name"])
+            if item.get("type") == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = item.get("linkname") or "/etc/passwd"
+                info.mode = 0o777
+                tar.addfile(info)
+                continue
+            data = item.get("data") or b""
+            info.size = len(data)
+            info.mode = int(item.get("mode", 0o644))
+            tar.addfile(info, io.BytesIO(data))
+
+
+def _build_zip(path, members):
+    with zipfile.ZipFile(path, "w") as archive:
+        for item in members:
+            info = zipfile.ZipInfo(item["name"])
+            info.external_attr = int(item.get("mode", 0o644)) << 16
+            archive.writestr(info, item.get("data") or b"")
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class _ServerMixin(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.www = tempfile.mkdtemp(prefix="codex-www-")
+        cls.hits = {}
+        handler = partial(_QuietHandler, directory=cls.www)
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        cls.httpd.hits = cls.hits
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = "http://127.0.0.1:%d" % cls.httpd.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+
+    def setUp(self):
+        self.data_root = tempfile.mkdtemp(prefix="codex-data-")
+        self.hits.clear()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.data_root, ignore_errors=True)
+
+    def _serve(self, name, content):
+        path = os.path.join(self.www, name)
+        with open(path, "wb") as handle:
+            handle.write(content)
+        return self.base + "/" + name, len(content), _sha256_bytes(content)
+
+    def _manifest(self, name, files, version=None):
+        doc = {"version": version or component.CODEX_COMPONENT_VERSION, "files": files}
+        path = os.path.join(self.www, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+        return self.base + "/" + name
+
+    def _entry(self, archive_name, payload, platform_key="darwin-arm64", size=None, sha=None):
+        url, real_size, real_sha = self._serve(archive_name, payload)
+        return {"platform": platform_key, "url": url,
+                "sha256": sha if sha is not None else real_sha,
+                "size": size if size is not None else real_size}
+
+
+class PlatformTests(unittest.TestCase):
+
+    def test_supported_platforms(self):
+        self.assertEqual(component.current_platform("darwin", "arm64"), "darwin-arm64")
+        self.assertEqual(component.current_platform("darwin", "aarch64"), "darwin-arm64")
+        self.assertEqual(component.current_platform("darwin", "x86_64"), "darwin-x64")
+        self.assertEqual(component.current_platform("win32", "AMD64"), "win32-x64")
+        self.assertEqual(component.current_platform("linux", "x86_64"), "")
+        self.assertEqual(component.current_platform("win32", "arm64"), "")
+
+    def test_binary_names(self):
+        self.assertEqual(component.codex_binary_name("darwin-arm64"), "codex")
+        self.assertEqual(component.codex_binary_name("win32-x64"), "codex.exe")
+
+    def test_local_machine_is_supported(self):
+        # Linux 等不在支持范围的机器跳过（CI 是 ubuntu-latest，不能因此判红）
+        if not component.current_platform():
+            self.skipTest("当前系统不在组件支持范围")
+        self.assertIn(component.current_platform(), component.SUPPORTED_PLATFORMS)
+
+
+class ManifestTests(unittest.TestCase):
+
+    def _manifest(self, **overrides):
+        doc = {"version": component.CODEX_COMPONENT_VERSION,
+               "files": [{"platform": "darwin-arm64", "url": "https://example.com/a.tar.gz",
+                          "sha256": "a" * 64, "size": 1234}]}
+        doc.update(overrides)
+        return doc
+
+    def test_parse_ok_from_str_and_bytes(self):
+        doc = self._manifest()
+        parsed = component.parse_manifest(json.dumps(doc))
+        self.assertEqual(parsed["version"], component.CODEX_COMPONENT_VERSION)
+        self.assertEqual(parsed["files"]["darwin-arm64"]["size"], 1234)
+        again = component.parse_manifest(json.dumps(doc).encode("utf-8"))
+        self.assertEqual(again["files"]["darwin-arm64"]["url"], "https://example.com/a.tar.gz")
+
+    def test_version_mismatch(self):
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(self._manifest(version="0.100.0"))
+        self.assertEqual(raised.exception.code, "version_mismatch")
+        self.assertIn("0.100.0", raised.exception.detail)
+
+    def test_bad_sha256_and_size(self):
+        bad = self._manifest(files=[{"platform": "darwin-arm64", "url": "https://e/x",
+                                     "sha256": "xyz", "size": 1}])
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(bad)
+        self.assertEqual(raised.exception.code, "manifest_invalid")
+        zero = self._manifest(files=[{"platform": "darwin-arm64", "url": "https://e/x",
+                                      "sha256": "a" * 64, "size": 0}])
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(zero)
+        self.assertEqual(raised.exception.code, "manifest_invalid")
+
+    def test_duplicate_platform_and_bad_scheme(self):
+        dup = self._manifest(files=[
+            {"platform": "darwin-arm64", "url": "https://e/a", "sha256": "a" * 64, "size": 1},
+            {"platform": "darwin-arm64", "url": "https://e/b", "sha256": "b" * 64, "size": 1},
+        ])
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(dup)
+        self.assertEqual(raised.exception.code, "duplicate_platform")
+        ftp = self._manifest(files=[{"platform": "darwin-arm64", "url": "ftp://e/a",
+                                     "sha256": "a" * 64, "size": 1}])
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(ftp)
+        self.assertEqual(raised.exception.code, "url_scheme")
+
+    def test_select_entry_missing_platform(self):
+        parsed = component.parse_manifest(json.dumps(self._manifest()))
+        with self.assertRaises(component.ComponentError) as raised:
+            component.select_entry(parsed, "darwin-x64")
+        self.assertEqual(raised.exception.code, "platform_unavailable")
+        self.assertIn("darwin-arm64", raised.exception.detail)
+
+
+class InstallTests(_ServerMixin):
+
+    def test_install_tar_gz_and_reuse(self):
+        tar_name = "codex-darwin-arm64.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "vendor/aarch64-apple-darwin/bin/codex",
+                                  "data": PAYLOAD, "mode": 0o644}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-ok.json", [entry])
+
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+            self.assertTrue(result["ok"], result)
+            self.assertFalse(result["reused"])
+            binary = result["path"]
+            self.assertTrue(os.path.isfile(binary), binary)
+            with open(binary, "rb") as handle:
+                self.assertEqual(handle.read(), PAYLOAD)
+            self.assertEqual(os.stat(binary).st_mode & 0o777, 0o755)
+            target_dir = os.path.dirname(binary)
+            self.assertTrue(os.path.isfile(os.path.join(target_dir, "NOTICE.txt")))
+            notice = open(os.path.join(target_dir, "NOTICE.txt"), encoding="utf-8").read()
+            self.assertIn("Apache", notice)
+            self.assertIn("安装信息", notice)
+            self.assertIn(component.CODEX_COMPONENT_VERSION, notice)
+            license_text = open(os.path.join(target_dir, "LICENSE.txt"), encoding="utf-8").read()
+            self.assertIn("Apache License", license_text)
+            self.assertIn("Version 2.0", license_text)
+            state = component.read_active(self.data_root)
+            self.assertEqual(state["version"], component.CODEX_COMPONENT_VERSION)
+            self.assertEqual(state["platform"], "darwin-arm64")
+            self.assertEqual(state["sha256"], _sha256_bytes(PAYLOAD))
+            self.assertEqual(state["size"], len(PAYLOAD))
+            self.assertEqual(component.installed_bin(self.data_root, full=True),
+                             os.path.realpath(binary))
+            # 归档只下载一次
+            self.assertEqual(self.hits.get("/" + tar_name), 1)
+            again = component.ensure_component(self.data_root, manifest_url,
+                                              platform_key="darwin-arm64")
+            self.assertTrue(again["ok"], again)
+            self.assertTrue(again["reused"])
+            self.assertEqual(again["path"], binary)
+            self.assertEqual(self.hits.get("/" + tar_name), 1)
+
+    def test_install_zip_for_windows(self):
+        zip_name = "codex-win32-x64.zip"
+        zip_path = os.path.join(self.www, zip_name)
+        _build_zip(zip_path, [{"name": "codex.exe", "data": PAYLOAD, "mode": 0o644},
+                              {"name": "README.txt", "data": b"ignored", "mode": 0o644}])
+        with open(zip_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(zip_name, payload_bytes, platform_key="win32-x64")
+        manifest_url = self._manifest("manifest-win.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="win32-x64")
+        self.assertTrue(result["ok"], result)
+        target_dir = component.component_dir(self.data_root, component.CODEX_COMPONENT_VERSION,
+                                             "win32-x64")
+        binary = os.path.join(target_dir, "codex.exe")
+        self.assertTrue(os.path.isfile(binary))
+        with open(binary, "rb") as handle:
+            self.assertEqual(handle.read(), PAYLOAD)
+        self.assertFalse(os.path.exists(os.path.join(target_dir, "README.txt")))
+        self.assertEqual(component.read_active(self.data_root)["platform"], "win32-x64")
+
+    def test_bad_sha_deletes_and_reports(self):
+        tar_name = "codex-badsha.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes, sha="0" * 64)
+        manifest_url = self._manifest("manifest-badsha.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "sha256_mismatch")
+        self.assertIn("sha256", result["detail"])
+        final_dir = component.component_dir(self.data_root, component.CODEX_COMPONENT_VERSION,
+                                            "darwin-arm64")
+        self.assertFalse(os.path.isdir(final_dir))
+        self.assertEqual(component.read_active(self.data_root), {})
+        self.assertEqual(component.installed_bin(self.data_root, full=True), "")
+        # 下载临时目录已清理
+        leftovers = [name for name in os.listdir(component.component_root(self.data_root))
+                     if name.startswith(".download-")]
+        self.assertEqual(leftovers, [])
+
+    def test_bad_size_reports(self):
+        tar_name = "codex-badsize.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes, size=len(payload_bytes) + 999)
+        manifest_url = self._manifest("manifest-badsize.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "size_mismatch")
+
+    def test_platform_unavailable(self):
+        tar_name = "codex-x64.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes, platform_key="darwin-x64")
+        manifest_url = self._manifest("manifest-x64.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "platform_unavailable")
+
+    def test_path_traversal_rejected(self):
+        tar_name = "codex-traversal.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [
+            {"name": "bin/codex", "data": PAYLOAD, "mode": 0o755},
+            {"name": "../../../escape-codex.txt", "data": b"evil", "mode": 0o644},
+        ])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-traversal.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "unsafe_archive_path")
+        self.assertFalse(os.path.exists(os.path.join(self.data_root, "escape-codex.txt")))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.data_root),
+                                                     "escape-codex.txt")))
+
+    def test_absolute_path_and_symlink_rejected(self):
+        abs_name = "codex-abs.tar.gz"
+        abs_path = os.path.join(self.www, abs_name)
+        _build_tar_gz(abs_path, [{"name": "/tmp/novai-codex-evil.txt", "data": b"x"}])
+        with open(abs_path, "rb") as handle:
+            abs_bytes = handle.read()
+        link_name = "codex-link.tar.gz"
+        link_path = os.path.join(self.www, link_name)
+        _build_tar_gz(link_path, [{"name": "bin/codex", "type": "symlink",
+                                   "linkname": "/etc/passwd"}])
+        with open(link_path, "rb") as handle:
+            link_bytes = handle.read()
+        manifest_url = self._manifest("manifest-unsafe.json", [
+            self._entry(abs_name, abs_bytes, platform_key="darwin-arm64")])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+            self.assertEqual(result["code"], "unsafe_archive_path")
+            self.assertFalse(os.path.exists("/tmp/novai-codex-evil.txt"))
+            link_manifest = self._manifest("manifest-link.json", [
+                self._entry(link_name, link_bytes, platform_key="darwin-arm64")])
+            second = component.ensure_component(self.data_root, link_manifest,
+                                               platform_key="darwin-arm64")
+            self.assertEqual(second["code"], "unsafe_archive_entry")
+
+    def test_only_codex_binary_extracted(self):
+        tar_name = "codex-extra.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [
+            {"name": "bin/codex", "data": PAYLOAD, "mode": 0o755},
+            {"name": "bin/evil.sh", "data": b"#!/bin/sh\necho evil\n", "mode": 0o755},
+            {"name": "docs/readme.txt", "data": b"docs", "mode": 0o644},
+            {"name": "LICENSE", "data": b"Apache License 2.0 (fixture)", "mode": 0o644},
+        ])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-extra.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertTrue(result["ok"], result)
+        target_dir = os.path.dirname(result["path"])
+        names = sorted(os.listdir(target_dir))
+        self.assertEqual(names, ["LICENSE.txt", "NOTICE.txt", "codex"])
+        license_text = open(os.path.join(target_dir, "LICENSE.txt"), encoding="utf-8").read()
+        # 仓库里的 Apache-2.0 原文优先，压缩包里的 fixture 许可证不应覆盖它
+        self.assertIn("Apache License", license_text)
+        self.assertIn("Version 2.0", license_text)
+        self.assertNotIn("fixture", license_text)
+
+    def test_corrupt_install_is_replaced(self):
+        tar_name = "codex-corrupt.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-corrupt.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            first = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+            self.assertTrue(first["ok"], first)
+            with open(first["path"], "wb") as handle:
+                handle.write(b"broken")
+            self.assertEqual(component.installed_bin(self.data_root, full=False), "")
+            self.assertEqual(component.installed_bin(self.data_root, full=True), "")
+            second = component.ensure_component(self.data_root, manifest_url,
+                                                platform_key="darwin-arm64")
+        self.assertTrue(second["ok"], second)
+        self.assertFalse(second["reused"])
+        with open(second["path"], "rb") as handle:
+            self.assertEqual(handle.read(), PAYLOAD)
+        self.assertEqual(self.hits.get("/" + tar_name), 2)
+
+    def test_download_404_is_readable(self):
+        missing = {"platform": "darwin-arm64",
+                   "url": self.base + "/not-there.tar.gz",
+                   "sha256": "a" * 64, "size": 10}
+        manifest_url = self._manifest("manifest-404.json", [missing])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "download_failed")
+        self.assertTrue(result["detail"])
+
+    def test_missing_manifest_url(self):
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, "", platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "manifest_missing")
+        self.assertIn(component.MANIFEST_ENV, result["detail"])
+
+    def test_manifest_env_fallback(self):
+        tar_name = "codex-env.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-env.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: manifest_url}):
+            result = component.ensure_component(self.data_root, platform_key="darwin-arm64")
+        self.assertTrue(result["ok"], result)
+
+    def test_version_mismatch_blocks_install(self):
+        tar_name = "codex-old.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-old.json", [entry], version="0.100.0")
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "version_mismatch")
+        self.assertFalse(os.path.isdir(component.component_dir(
+            self.data_root, component.CODEX_COMPONENT_VERSION, "darwin-arm64")))
+
+
+class SignatureTests(_ServerMixin):
+    """macOS 签名：默认只记录，require_signature=True 才拦截（不签、不公证）。"""
+
+    def test_non_macos_is_skipped(self):
+        report = component.macos_signature_report("/tmp/whatever", platform_name="linux")
+        self.assertFalse(report["checked"])
+        self.assertTrue(report["ok"])
+
+    def test_codesign_success_and_failure_are_recorded(self):
+        ok = component.macos_signature_report(
+            "/tmp/x", runner=lambda path, timeout: (0, "valid on disk"), platform_name="darwin")
+        self.assertTrue(ok["checked"])
+        self.assertTrue(ok["ok"])
+        self.assertIn("valid on disk", ok["detail"])
+        bad = component.macos_signature_report(
+            "/tmp/x", runner=lambda path, timeout: (1, "code object is not signed at all"),
+            platform_name="darwin")
+        self.assertTrue(bad["checked"])
+        self.assertFalse(bad["ok"])
+        self.assertIn("not signed", bad["detail"])
+
+    def test_missing_codesign_is_a_failure_not_crash(self):
+        def runner(path, timeout):
+            raise FileNotFoundError("codesign")
+        report = component.macos_signature_report("/tmp/x", runner=runner, platform_name="darwin")
+        self.assertTrue(report["checked"])
+        self.assertFalse(report["ok"])
+        self.assertIn("codesign", report["detail"])
+
+    def test_install_requires_signature_only_when_asked(self):
+        tar_name = "codex-signature.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        manifest_url = self._manifest("manifest-signature.json", [entry])
+        fresh_root = tempfile.mkdtemp(prefix="codex-signature-")
+        try:
+            with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+                # 默认不要求签名：假二进制（不是 Mach-O）也能装，结果记在 active.json
+                result = component.ensure_component(self.data_root, manifest_url,
+                                                   platform_key="darwin-arm64")
+                self.assertTrue(result["ok"], result)
+                signature = component.read_active(self.data_root).get("signature") or {}
+                self.assertIn("checked", signature)
+                self.assertIn("ok", signature)
+                if sys.platform.startswith("darwin"):
+                    self.assertTrue(signature["checked"])
+                    self.assertFalse(signature["ok"])
+                before = component.read_active(self.data_root)
+                # 要求签名：同一份假二进制必须被拒
+                rejected = component.ensure_component(self.data_root, manifest_url,
+                                                     platform_key="darwin-arm64",
+                                                     force=True, require_signature=True)
+                # 强制重装失败不能毁掉已经装好的组件，也不改 active.json
+                self.assertEqual(component.read_active(self.data_root), before)
+                self.assertEqual(component.installed_bin(self.data_root, full=True),
+                                 os.path.realpath(result["path"]))
+                # 空目录 + 要求签名：直接失败，不留版本目录
+                fresh_rejected = component.ensure_component(fresh_root, manifest_url,
+                                                            platform_key="darwin-arm64",
+                                                            require_signature=True)
+            if sys.platform.startswith("darwin"):
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["code"], "signature_invalid")
+                self.assertFalse(fresh_rejected["ok"])
+                self.assertEqual(fresh_rejected["code"], "signature_invalid")
+                self.assertFalse(os.path.isdir(component.component_dir(
+                    fresh_root, component.CODEX_COMPONENT_VERSION, "darwin-arm64")))
+                self.assertEqual(component.read_active(fresh_root), {})
+            else:
+                self.assertTrue(rejected["ok"], rejected)
+                self.assertTrue(fresh_rejected["ok"], fresh_rejected)
+        finally:
+            import shutil
+            shutil.rmtree(fresh_root, ignore_errors=True)
+
+
+class ResolveOrderTests(_ServerMixin):
+    """env > 组件 > PATH（与 config.codex_argv 的顺序对齐）。"""
+
+    def _install(self):
+        if not component.current_platform():
+            self.skipTest("当前系统不在组件支持范围")
+        platform_key = component.current_platform()
+        if platform_key.startswith("win32"):
+            name = "codex.win.zip"
+            path = os.path.join(self.www, name)
+            _build_zip(path, [{"name": "codex.exe", "data": PAYLOAD, "mode": 0o755}])
+        else:
+            name = "codex.local.tar.gz"
+            path = os.path.join(self.www, name)
+            _build_tar_gz(path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(name, payload_bytes, platform_key=platform_key)
+        manifest_url = self._manifest("manifest-local.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key=platform_key)
+        self.assertTrue(result["ok"], result)
+        return result["path"]
+
+    def test_component_between_env_and_path(self):
+        binary = os.path.realpath(self._install())
+        env = {"PATH": "/nonexistent"}
+        self.assertEqual(component.resolve_codex_bin(self.data_root, env), binary)
+        self.assertEqual(engine_config.resolve_codex_bin(env, self.data_root), binary)
+        self.assertEqual(engine_config.codex_argv(env, self.data_root), [binary, "app-server"])
+
+    def test_env_bin_wins_over_component(self):
+        binary = self._install()
+        env = {"NOVAI_CODEX_BIN": "/tmp/fake-codex", "PATH": "/nonexistent"}
+        self.assertEqual(engine_config.resolve_codex_bin(env, self.data_root), "/tmp/fake-codex")
+        env_cmd = {"NOVAI_AGENT_CODEX_CMD": "/tmp/fake.py --flag", "PATH": "/nonexistent"}
+        self.assertEqual(engine_config.resolve_codex_bin(env_cmd, self.data_root),
+                         "/tmp/fake.py --flag")
+
+    def test_component_can_be_disabled(self):
+        binary = self._install()
+        self.assertTrue(binary)
+        self.assertEqual(component.resolve_codex_bin(self.data_root,
+                                                     {"NOVAI_CODEX_COMPONENT": "off"}), "")
+
+    def test_falls_back_to_path_without_component(self):
+        bin_dir = tempfile.mkdtemp(prefix="codex-path-")
+        try:
+            fake = os.path.join(bin_dir, "codex")
+            with open(fake, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\nexit 0\n")
+            os.chmod(fake, 0o755)
+            env = {"PATH": bin_dir}
+            # config 里 PATH 查找沿用 shutil.which（读进程 env），所以这里同时 patch os.environ
+            with mock.patch.dict(os.environ, {"PATH": bin_dir, "NOVAI_CODEX_BIN": ""}):
+                self.assertEqual(component.resolve_codex_bin(self.data_root, env), "")
+                self.assertEqual(engine_config.resolve_codex_bin(env, self.data_root), fake)
+        finally:
+            import shutil
+            shutil.rmtree(bin_dir, ignore_errors=True)
+
+    def test_data_root_env_fallback(self):
+        binary = os.path.realpath(self._install())
+        env = {"PATH": "/nonexistent", "NOVAI_DATA_DIR": self.data_root}
+        self.assertEqual(engine_config.resolve_codex_bin(env), binary)
+        self.assertEqual(engine_config.codex_argv(env), [binary, "app-server"])
+
+
+class CliTests(_ServerMixin):
+
+    def test_status_cli_returns_nonzero_when_missing(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = component.main(["--status", "--data-dir", self.data_root])
+        self.assertEqual(code, 1)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["installed"], "")
+        self.assertIn("version", payload)
+
+    def test_status_cli_after_install(self):
+        name = "codex-cli.tar.gz"
+        path = os.path.join(self.www, name)
+        _build_tar_gz(path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(path, "rb") as handle:
+            payload_bytes = handle.read()
+        platform_key = component.current_platform() or "darwin-arm64"
+        if platform_key.startswith("win32"):
+            self.skipTest("status 只认本机平台，Windows 用例由安装用例覆盖")
+        entry = self._entry(name, payload_bytes, platform_key=platform_key)
+        manifest_url = self._manifest("manifest-cli.json", [entry])
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = component.main(["--manifest", manifest_url, "--data-dir", self.data_root,
+                                   "--platform", platform_key])
+        self.assertEqual(code, 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = component.main(["--status", "--data-dir", self.data_root])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["installed"],
+                         os.path.realpath(os.path.join(component.component_root(self.data_root),
+                                                       payload["state"]["bin"])))
+
+
+if __name__ == "__main__":
+    unittest.main()

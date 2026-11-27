@@ -19,7 +19,8 @@
     "dist:win": "node scripts/sync-version.js && electron-builder --win",
     "dist:linux": "node scripts/sync-version.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
-    "test:update": "node --test __tests__/test_update_state.js"
+    "test:update": "node --test __tests__/test_update_state.js",
+    "test:codex": "node --test __tests__/test_codex_component.js"
   },
   "dependencies": {
     "electron-updater": "^6.8.9"
@@ -35,6 +36,7 @@
       "mac-updater.js",
       "tray-icon.js",
       "cloud-config.js",
+      "codex-component.js",
       "preload.js",
       "source-drag-preload.js",
       "update-state.js",
