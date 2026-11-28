@@ -57,7 +57,9 @@ AGENT_CALL_TIMEOUT = 120.0
 # （RMBG-2.0 349MB 模型加载 + 1024 推理 + 边缘精修），120s 会把 MCP 调用判成超时，
 # 后端其实还在跑、节点后面才出现。cutout_batch 是 30 张 3 并发（实测约 3.5–5 分钟），给 600s。
 # 其它工具保持 120s，避免掩盖真正的卡死。
-AGENT_LONG_ACTION_TIMEOUTS = {"cutout": 300.0, "cutout_batch": 600.0}
+# cutout_batch 一次最多 30 张：CoreML 串行实测 22s/张（30 张约 11–14 分钟），600s 不够，给 1800s
+# （一次工具调用必须覆盖整批，不能中途判超时；后端仍在跑的情况会变成「节点晚到」而不是失败）。
+AGENT_LONG_ACTION_TIMEOUTS = {"cutout": 300.0, "cutout_batch": 1800.0}
 AGENT_LONG_ACTION_TIMEOUT = max(AGENT_LONG_ACTION_TIMEOUTS.values())
 AGENT_LONG_ACTIONS = tuple(AGENT_LONG_ACTION_TIMEOUTS)
 
