@@ -56,6 +56,38 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
   注意 `PAID_CANVAS_ACTIONS` 目前只认 `model` / `video` / `parse_storyboard`，`canvas_action` 的
   实际动作名（angle / whitemodel / …）按该函数会估为 0，这是引擎函数现有映射，不是评测漏算。
 
+## 多轮 / 真实生成用例（cases.json 里的 turns 与 execute）
+
+用例集 31 条（2026-11-28 扩），除原有的 生成 / 组件 / 视频 / 沟通 四类，还有三类：
+
+- **真实生成（类别「真实生成」，7 条）**：`execute` 指定最便宜图片模型（`apimart/gpt-image-2.6-ext`，
+  价目 `/api/credits/price` 算下来 0.12 积分/张）。助手照常只出待生成卡片；评测跑完这一轮后
+  **按画布「生成」按钮同一个接口** `POST /api/canvas-image-tasks` 真跑 `max_nodes` 个（默认 1 个，控额度），
+  轮询 `GET /api/canvas-image-tasks/{id}` 到结束，并核验输出地址真的能取到（站内地址打自己的后端）。
+  打分看 `real_outputs_min`。加 `--no-execute` 只跑助手不真生成（对表用，不花图片额度）。
+- **长任务（类别「长任务」，4 条）**：多节点 + 表格 + 批量的串联任务，用 `min_tool_calls` 卡「真的做了很多步」，
+  不看单条回复。
+- **多轮对话（类别「多轮」，5 条）**：`turns` 每项一轮，**真的分多次发** `POST /api/agent/run`、共用同一张画布
+  （和面板里连着说话一致）。`turn_expect` 第 i 项只判第 i 轮，检查名带「第 N 轮·」前缀；
+  总判据 `expect` 看整段对话。多轮下轮数 / 耗时 / 积分都逐轮相加。
+
+```json
+{"id": "rg-sneaker-main", "category": "真实生成", "instruction": "做一张白色运动鞋的电商主图…",
+ "canvas": {"nodes": []},
+ "execute": {"provider": "apimart", "model": "gpt-image-2.6-ext", "size": "1024x1024", "max_nodes": 1, "timeout": 240},
+ "expect": {"status": ["ok"], "plan": true, "new_nodes": [{"kind": "image", "min": 1}], "real_outputs_min": 1}}
+
+{"id": "mt-reject", "category": "多轮", "instruction": "（三轮）…",
+ "turns": ["做一张深色护肤品主图", "不行，太暗了，重做一版明亮通透的", "第二版可以，把第一版那张删掉"],
+ "turn_expect": [{"new_nodes": [{"kind": "image", "min": 1}]},
+                 {"new_nodes": [{"kind": "image", "min": 1}]},
+                 {"tools_any": ["delete_node"], "new_nodes_max": 0}],
+ "canvas": {"nodes": []}, "expect": {"min_tool_calls": 3}}
+```
+
+进程内模式（`import main` 直调 legacy 循环）跑不了这两类：它没有真实 HTTP，无法第二次发请求、也点不了画布生成，
+所以会 **跳过并打印「↷ 跳过」**；要跑来真后端模式（`--base-url + --data-dir`）。
+
 ## 用例格式（cases.json）
 
 ```json
@@ -83,6 +115,8 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
 | `max_rounds` | 最多几轮 |
 | `reply_any` | 回复里提到其一 |
 | `generations_min` | 计划的生成次数至少多少（批量用例用） |
+| `min_tool_calls` | 这一轮至少调了几次工具（长任务用，卡「真的做了很多步」） |
+| `real_outputs_min` | 真实生成用例真出图至少几张（要地址能取到才算） |
 
 加用例后跑 `python -m pytest tests/test_agent_eval.py`，会校验用例文件（检查名写错、素材名写错、focus 指向不存在的节点都会报出来）。
 

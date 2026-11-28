@@ -493,5 +493,321 @@ class AutonomyPayloadTests(unittest.TestCase):
             agent_eval.parse_budget_spec("image=abc")
 
 
+
+class MultiTurnLiveTests(unittest.TestCase):
+    """多轮用例：同一张画布上按轮次发多次 /api/agent/run，逐轮事件与画布快照都要留证据。"""
+
+    def _fake_backend(self):
+        import http.server
+        import json as _json
+        import threading
+
+        seen = {"instructions": [], "canvas_ids": []}
+        counter = {"round": 0}
+
+        def canvas_payload():
+            nodes = [{"id": "n%d" % i, "kind": "image",
+                      "data": {"agentPending": True, "gen": {"prompt": "第%d轮" % i, "hist": []}}}
+                     for i in range(1, counter["round"] + 1)]
+            return {"id": "c1", "kind": "beat", "nodes": nodes, "connections": []}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body, code=200, ctype="application/json"):
+                raw = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/agent/engine/status":
+                    self._send(_json.dumps({"forced": "", "codex": {"available": True}}))
+                elif self.path.startswith("/api/canvases/"):
+                    self._send(_json.dumps({"canvas": canvas_payload()}))
+                else:
+                    self._send("{}", 404)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length)
+                if self.path == "/api/canvases":
+                    self._send(_json.dumps({"canvas": {"id": "c1"}}))
+                elif self.path == "/api/agent/run":
+                    body = _json.loads(raw.decode("utf-8"))
+                    seen["instructions"].append(body.get("instruction"))
+                    seen["canvas_ids"].append(body.get("canvas_id"))
+                    counter["round"] += 1
+                    events = [("run_start", {"engine": "codex", "run_id": "r%d" % counter["round"]}),
+                              ("done", {"status": "ok", "rounds": 1,
+                                        "budget_usage": {"used": 1, "limit": 20, "tool_calls": 1}})]
+                    payload = "".join("event: %s\ndata: %s\n\n" % (name, _json.dumps(data))
+                                      for name, data in events)
+                    self._send(payload, ctype="text/event-stream")
+                else:
+                    self._send("{}", 404)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self._send(_json.dumps({"canvas": {"id": "c1"}}))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1], seen
+
+    def test_turns_are_sent_one_request_per_turn(self):
+        base, seen = self._fake_backend()
+        case = {"id": "mt-probe", "instruction": "三轮", "turns": ["第一轮", "第二轮", "第三轮"],
+                "canvas": {"nodes": []},
+                "turn_expect": [{"new_nodes_max": 1}] * 3, "expect": {"min_tool_calls": 0}}
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.2", timeout=30, engine_hint="codex")
+        self.assertEqual(seen["instructions"], ["第一轮", "第二轮", "第三轮"])
+        self.assertEqual(set(seen["canvas_ids"]), {"c1"}, "多轮必须共用同一张画布")
+        self.assertEqual(len(run["turns"]), 3)
+        self.assertEqual([e.get("turn") for e in run["events"] if e["event"] == "run_start"], [1, 2, 3])
+        summary = agent_eval.summarize_run(run)
+        self.assertEqual(len(summary["turns"]), 3)
+        self.assertEqual([t["instruction"] for t in summary["turns"]], ["第一轮", "第二轮", "第三轮"])
+        self.assertEqual(summary["rounds"], 3, "多轮轮数要逐轮相加")
+        self.assertEqual(summary["credits_runtime"], 3, "多轮积分要逐轮相加")
+        scored = agent_eval.score_case(case, summary, run["error"])
+        self.assertTrue(scored["passed"], scored["checks"])
+        self.assertEqual([c["check"] for c in scored["checks"]],
+                         ["工具调用 ≥0 次", "第 1 轮·新节点 ≤1", "第 2 轮·新节点 ≤1", "第 3 轮·新节点 ≤1"])
+
+    def test_turn_expect_failure_is_labelled_with_round(self):
+        summary = {"tools": [], "actions": [], "plan": True, "status": "ok", "rounds": 2,
+                   "message": "", "failures": [], "new_nodes": [], "connections": [], "generations": 0,
+                   "tool_calls": 2, "real_outputs": [],
+                   "turns": [{"status": "ok", "new_nodes": [{"id": "a", "kind": "image"}], "tools": [],
+                              "actions": [], "message": "", "connections": [], "generations": 0},
+                             {"status": "ok", "new_nodes": [], "tools": [], "actions": [],
+                              "message": "", "connections": [], "generations": 0}]}
+        case = {"expect": {}, "turn_expect": [{"new_nodes": [{"kind": "image", "min": 1}]},
+                                              {"new_nodes": [{"kind": "image", "min": 1}]}]}
+        scored = agent_eval.score_case(case, summary)
+        bad = [c["check"] for c in scored["checks"] if not c["ok"]]
+        self.assertEqual(bad, ["第 2 轮·新节点 ≥1：image"])
+        self.assertFalse(scored["passed"])
+
+
+class RealGenerationTests(unittest.TestCase):
+    """真实生成用例：按画布「生成」按钮同一接口真跑一次，并核对输出地址真的能取到。"""
+
+    def _fake_backend(self, pending=True, task_ok=True):
+        import http.server
+        import json as _json
+        import threading
+
+        seen = {"tasks": []}
+        pending_node = {"id": "p1", "kind": "image",
+                        "data": {"agentPending": True,
+                                 "gen": {"prompt": "白色运动鞋，浅灰背景", "hist": []}}}
+        canvas = {"id": "c1", "kind": "beat", "connections": [],
+                  "nodes": [pending_node] if pending else []}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body, code=200, ctype="application/json"):
+                raw = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/agent/engine/status":
+                    self._send(_json.dumps({"forced": "", "codex": {"available": True}}))
+                elif self.path.startswith("/api/canvases/"):
+                    self._send(_json.dumps({"canvas": canvas}))
+                elif self.path.startswith("/api/canvas-image-tasks/"):
+                    body = {"task_id": "t1", "status": "succeeded" if task_ok else "failed",
+                            "result": {"images": [{"url": "/output/eval-real.png", "width": 1024,
+                                                   "height": 1024}]} if task_ok else {},
+                            "error": "" if task_ok else "上游返回 500"}
+                    self._send(_json.dumps(body))
+                elif self.path.startswith("/output/"):
+                    self._send("PNG", ctype="image/png")
+                else:
+                    self._send("{}", 404)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length)
+                if self.path == "/api/canvases":
+                    self._send(_json.dumps({"canvas": {"id": "c1"}}))
+                elif self.path == "/api/agent/run":
+                    events = [("run_start", {"engine": "codex", "run_id": "r1"}),
+                              ("done", {"status": "ok", "rounds": 1})]
+                    payload = "".join("event: %s\ndata: %s\n\n" % (name, _json.dumps(data))
+                                      for name, data in events)
+                    self._send(payload, ctype="text/event-stream")
+                elif self.path == "/api/canvas-image-tasks":
+                    seen["tasks"].append(_json.loads(raw.decode("utf-8")))
+                    self._send(_json.dumps({"task_id": "t1", "status": "queued"}))
+                else:
+                    self._send("{}", 404)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self._send(_json.dumps({"canvas": {"id": "c1"}}))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1], seen
+
+    def _case(self):
+        return {"id": "rg-probe", "instruction": "做一张白鞋主图", "canvas": {"nodes": []},
+                "execute": {"provider": "apimart", "model": "gpt-image-2.6-ext",
+                            "size": "1024x1024", "max_nodes": 1, "timeout": 20},
+                "expect": {"new_nodes": [{"kind": "image", "min": 1}], "real_outputs_min": 1}}
+
+    def test_execute_runs_generation_and_verifies_output(self):
+        base, seen = self._fake_backend()
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, self._case(), "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex")
+        self.assertEqual(len(seen["tasks"]), 1, "待生成节点要被真跑一次")
+        body = seen["tasks"][0]
+        self.assertEqual(body["provider_id"], "apimart")
+        self.assertEqual(body["model"], "gpt-image-2.6-ext")
+        self.assertEqual(body["node_id"], "p1")
+        self.assertEqual(body["prompt"], "白色运动鞋，浅灰背景")
+        summary = agent_eval.summarize_run(run)
+        self.assertEqual(len(summary["real_outputs"]), 1)
+        self.assertEqual(summary["real_outputs"][0]["url"], "/output/eval-real.png")
+        self.assertEqual(summary["real"]["attempts"][0]["status"], "succeeded")
+        scored = agent_eval.score_case(self._case(), summary, run["error"])
+        self.assertTrue(scored["passed"], scored["checks"])
+
+    def test_execute_failure_is_readable(self):
+        base, _seen = self._fake_backend(task_ok=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, self._case(), "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex")
+        summary = agent_eval.summarize_run(run)
+        self.assertEqual(summary["real_outputs"], [])
+        scored = agent_eval.score_case(self._case(), summary, run["error"])
+        failed = [c for c in scored["checks"] if not c["ok"] and c["check"].startswith("真出图")]
+        self.assertEqual(len(failed), 1)
+        self.assertIn("上游返回 500", failed[0]["detail"], "失败原因要是人话，不是只有异常栈")
+
+    def test_execute_without_pending_node_says_so(self):
+        base, seen = self._fake_backend(pending=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, self._case(), "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex")
+        self.assertEqual(seen["tasks"], [], "没有待生成节点就不该花钱调生成")
+        summary = agent_eval.summarize_run(run)
+        self.assertEqual(summary["real_outputs"], [])
+        self.assertIn("没有可执行的待生成节点", summary["real"]["error"])
+
+    def test_no_execute_flag_skips_generation(self):
+        base, seen = self._fake_backend()
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, self._case(), "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex", execute=False)
+        self.assertEqual(seen["tasks"], [])
+        self.assertNotIn("real", run)
+
+
+class CaseSchemaTests(unittest.TestCase):
+    def test_new_case_families_are_covered(self):
+        cases = agent_eval.load_cases()
+        self.assertGreaterEqual(len(cases), 30)
+        real = [c for c in cases if c.get("execute")]
+        long_tasks = [c for c in cases if c.get("category") == "长任务"]
+        turns = [c for c in cases if c.get("turns")]
+        self.assertGreaterEqual(len(real), 6, "真实生成至少要 6 条")
+        self.assertGreaterEqual(len(long_tasks), 4, "长任务至少要 4 条")
+        self.assertGreaterEqual(len(turns), 5, "多轮至少要 5 条")
+        for case in real:
+            self.assertTrue(case["execute"].get("model"), "真实生成用例必须钉死模型")
+            self.assertIn("real_outputs_min", case["expect"])
+        for case in turns:
+            self.assertTrue(len(case["turn_expect"]) >= 2, "多轮用例要逐轮判")
+            self.assertFalse(case["turn_expect"][0].get("new_nodes") is None
+                             and case["turn_expect"][0].get("asks") is None, "第一轮要有可判的期望")
+
+    def test_validator_catches_bad_turn_expect_and_execute(self):
+        bad = [{"id": "x", "instruction": "多轮", "turns": ["一", "二"], "canvas": {"nodes": []},
+                "turn_expect": [{"nope": 1}], "execute": {"provider": "apimart"}, "expect": {"status": ["ok"]}}]
+        problems = "\n".join(agent_eval.validate_cases(bad))
+        self.assertIn("不认识的检查", problems)
+        self.assertIn("execute.model", problems)
+
+    def test_generation_units_batch_respects_run(self):
+        self.assertEqual(agent_eval.generation_units("batch_generate", {"rows": [{}, {}, {}], "run": False}), 0)
+        self.assertEqual(agent_eval.generation_units("batch_generate", {"rows": [{}, {}, {}], "run": True}), 3)
+        self.assertEqual(agent_eval.generation_units("batch_generate", {"rows": [{}, {}, {}]}), 3)
+        # 与 main._agent_step_generation_units 同口径：run=False 不花额度
+        self.assertEqual(agent_eval.generation_units("mcp:novai/novai_batch_generate",
+                                                     {"rows": [{}], "run": False}), 0)
+
+class PendingScaffoldTests(unittest.TestCase):
+    """经典引擎会先建「提示词节点 + 空图片节点」，这也算待生成卡片，提示词取上游节点文本。"""
+
+    def _run(self):
+        return {"events": [{"event": "done", "data": {"status": "ok", "rounds": 1, "message": "搭好了"}}],
+                "before": {"nodes": [], "connections": []},
+                "after": {"nodes": [
+                    {"id": "t1", "kind": "text",
+                     "data": {"gen": {"prompt": "", "hist": [{"text": "白色运动鞋，浅灰背景，1:1"}]}}},
+                    {"id": "i1", "kind": "image", "data": {"gen": {"prompt": "", "hist": []}}}],
+                    "connections": [{"from": "t1", "to": "i1"}]},
+                "seconds": 1.0, "error": ""}
+
+    def test_scaffold_counts_as_pending(self):
+        summary = agent_eval.summarize_run(self._run())
+        self.assertTrue(summary["plan"], "空图片节点 + 上游提示词节点也是待生成卡片")
+
+    def test_pending_target_prompt_comes_from_upstream(self):
+        run = self._run()
+        targets = agent_eval._pending_targets(run, 1)
+        self.assertEqual([n["id"] for n in targets], ["i1"])
+        nodes, conns = agent_eval._run_nodes(run)
+        self.assertEqual(agent_eval._node_generation_prompt(targets[0], nodes, conns),
+                         "白色运动鞋，浅灰背景，1:1")
+
+    def test_node_without_prompt_is_not_pending(self):
+        run = self._run()
+        run["after"]["nodes"] = [run["after"]["nodes"][1]]
+        run["after"]["connections"] = []
+        summary = agent_eval.summarize_run(run)
+        self.assertFalse(summary["plan"])
+        self.assertEqual(agent_eval._pending_targets(run, 1), [])
+
+class ReferencePayloadTests(unittest.TestCase):
+    """参考图必须是对象数组（后端 OnlineImageRequest.reference_images: List[AIReference]）。"""
+
+    def test_reference_urls_are_objects(self):
+        run = {"before": {"nodes": [{"id": "shoe", "kind": "image",
+                                     "data": {"gen": {"hist": [{"url": "/output/eval_product.png"}]}}}]},
+               "after": {"nodes": [{"id": "shoe", "kind": "image",
+                                    "data": {"gen": {"hist": [{"url": "/output/eval_product.png"}]}}},
+                                   {"id": "i1", "kind": "image", "data": {"gen": {"prompt": "换背景", "hist": []}}}],
+                         "connections": [{"from": "shoe", "to": "i1"}]}}
+        refs = agent_eval._node_reference_urls(run, "i1")
+        self.assertEqual(refs, [{"url": "/output/eval_product.png", "kind": "image"}])
+
+    def test_task_output_urls_accepts_strings(self):
+        # ModelScope / 内置 runner 的 result.images 是字符串数组，不是对象数组
+        task = {"result": {"images": ["/assets/output/a.png"],
+                           "image_items": [{"url": "/assets/output/a.png"}]}}
+        self.assertEqual(agent_eval._task_output_urls(task), ["/assets/output/a.png"])
+
 if __name__ == "__main__":
     unittest.main()

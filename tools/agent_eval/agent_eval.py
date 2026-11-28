@@ -35,7 +35,8 @@ CASES_FILE = HERE / "cases.json"
 CONFIG_FILES = ("data/settings.json", "data/api_providers.json", "API/.env")
 GENERATION_TOOLS = ("generate_image", "generate_video", "batch_generate", "create_node", "run_generation")
 EXPECT_KEYS = {"status", "plan", "asks", "tools_any", "tools_all", "tools_none", "actions", "actions_any",
-               "new_nodes", "new_nodes_max", "max_rounds", "reply_any", "generations_min"}
+               "new_nodes", "new_nodes_max", "max_rounds", "reply_any", "generations_min",
+               "min_tool_calls", "real_outputs_min"}
 NODE_KINDS = {"image", "video", "text", "table", "audio", "group", "prompt", "batch", "timeline"}
 # 真后端 SSE 里逐字增量很多，评测只留结构化事件；message_delta / reasoning_delta 不进内存。
 SKIP_SSE_EVENTS = {"message_delta", "reasoning_delta", "heartbeat", "worker", "self_check"}
@@ -105,6 +106,22 @@ def validate_cases(cases):
             for nid in spec.get("from") or []:
                 if nid not in node_ids:
                     problems.append(where + f"：new_nodes.from 里的 {nid} 不在画布上")
+        turns = case.get("turns")
+        if turns is not None and (not isinstance(turns, list) or not [t for t in turns if str(t or "").strip()]):
+            problems.append(where + "：turns 要写成非空字符串数组（每项一轮）")
+        for index, spec in enumerate(case.get("turn_expect") or []):
+            if not isinstance(spec, dict):
+                problems.append(where + f"：turn_expect 第 {index + 1} 轮要是对象")
+                continue
+            bad_keys = set(spec) - EXPECT_KEYS
+            if bad_keys:
+                problems.append(where + f"：turn_expect 第 {index + 1} 轮有不认识的检查 " + "、".join(sorted(bad_keys)))
+        execute = case.get("execute")
+        if execute is not None:
+            if not isinstance(execute, dict):
+                problems.append(where + "：execute 要写成对象")
+            elif not str(execute.get("model") or "").strip():
+                problems.append(where + "：execute.model 必填（便宜档要钉死图片模型，免得跑贵模型）")
     return problems
 
 
@@ -468,20 +485,23 @@ def build_canvas_live(base_url, data_dir, case, timeout=30):
     return {"id": canvas_id, "title": body["title"], "kind": "beat", "nodes": nodes, "connections": []}, canvas_id
 
 
-def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint="", autonomy="",
+def case_instructions(case):
+    """一条用例要依次发给助手的指令：多轮用例用 turns（每项一轮），单轮用 instruction。"""
+    turns = case.get("turns")
+    if isinstance(turns, list):
+        texts = [str(item or "").strip() for item in turns if str(item or "").strip()]
+        if texts:
+            return texts
+    return [str(case.get("instruction") or "").strip()]
+
+
+def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeout=600, autonomy="",
                   budget_grant=None):
-    """走真实 HTTP /api/agent/run + SSE 跑一条用例；事件形状对 Codex / legacy 都原样保留。"""
-    before = after = None
-    try:
-        before, canvas_id = build_canvas_live(base_url, data_dir, case)
-    except Exception as exc:
-        return {"events": [], "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
-                "seconds": 0.0, "error": f"建画布失败：{type(exc).__name__}: {exc}",
-                "engine_hint": engine_hint, "canvas_id": ""}
+    """在同一张画布上发一轮指令（多轮用例就是同一个 canvas_id 发多次，和面板里连着说话一致）。"""
     focus = case.get("focus") or {}
     payload = {
         "canvas_id": canvas_id,
-        "instruction": case["instruction"],
+        "instruction": instruction,
         "renderer": "beat",
         "mode": "run",
         "provider": provider,
@@ -497,15 +517,256 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
         # 空串不写这个字段，保持老行为（后端按 collab 处理）
         payload["autonomy"] = autonomy
     run = stream_agent_run(base_url, payload, timeout=timeout, budget_grant=budget_grant)
+    run_id = ""
+    for event in run["events"]:
+        if event.get("event") == "run_start":
+            run_id = str((event.get("data") or {}).get("run_id") or "")
+            break
     try:
         after = get_canvas_live(base_url, canvas_id)
     except Exception as exc:
-        after = dict(before or {}, error=f"读回画布失败：{type(exc).__name__}: {exc}")
+        after = {"nodes": [], "connections": [], "error": f"读回画布失败：{type(exc).__name__}: {exc}"}
     if not isinstance(after, dict):
-        after = before or {"nodes": [], "connections": []}
-    return {"events": run["events"], "before": before, "after": after, "seconds": run["seconds"],
-            "error": run["error"], "engine_hint": engine_hint, "canvas_id": canvas_id,
-            "autonomy": autonomy, "budget_grant": run.get("budget_grant")}
+        after = {"nodes": [], "connections": []}
+    return {"events": run["events"], "seconds": run["seconds"], "error": run["error"],
+            "budget_grant": run.get("budget_grant"), "after": after, "run_id": run_id}
+
+
+def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint="", autonomy="",
+                  budget_grant=None, execute=True):
+    """走真实 HTTP /api/agent/run + SSE 跑一条用例；事件形状对 Codex / legacy 都原样保留。
+
+    多轮用例（case.turns）每轮单独发一次请求、共用同一张画布，事件上带 turn 序号；
+    真实生成用例（case.execute）跑完再把待生成节点按画布「生成」按钮同一接口真跑一次。
+    """
+    before = None
+    try:
+        before, canvas_id = build_canvas_live(base_url, data_dir, case)
+    except Exception as exc:
+        return {"events": [], "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
+                "seconds": 0.0, "error": f"建画布失败：{type(exc).__name__}: {exc}",
+                "engine_hint": engine_hint, "canvas_id": "", "turns": []}
+    instructions = case_instructions(case)
+    records, events, errors = [], [], []
+    total_seconds = 0.0
+    peek = before
+    last_grant = None
+    for index, text in enumerate(instructions):
+        turn = run_turn_live(base_url, canvas_id, case, text, provider, model, timeout=timeout,
+                             autonomy=autonomy, budget_grant=budget_grant)
+        for event in turn["events"]:
+            events.append(dict(event, turn=index + 1))
+        total_seconds += float(turn["seconds"] or 0)
+        if turn["error"]:
+            errors.append((f"第 {index + 1} 轮：" + turn["error"]) if len(instructions) > 1 else turn["error"])
+        if turn.get("budget_grant"):
+            last_grant = turn["budget_grant"]
+        records.append({"index": index + 1, "instruction": text, "before": peek, "after": turn["after"],
+                        "events": turn["events"], "seconds": turn["seconds"],
+                        "error": turn["error"], "run_id": turn.get("run_id", "")})
+        peek = turn["after"]
+    after = records[-1]["after"] if records else (before or {"nodes": [], "connections": []})
+    run = {"events": events, "before": before, "after": after, "seconds": round(total_seconds, 1),
+           "error": "；".join(errors), "engine_hint": engine_hint, "canvas_id": canvas_id,
+           "autonomy": autonomy, "budget_grant": last_grant, "turns": records}
+    if execute and case.get("execute"):
+        run["real"] = execute_pending_generation(base_url, canvas_id, case, run)
+        # 真实生成的等待时间要算进这条用例的耗时，否则报告里的秒数会少一半
+        real_seconds = sum(float(item.get("seconds") or 0) for item in run["real"].get("attempts") or [])
+        run["seconds"] = round(total_seconds + real_seconds, 1)
+        try:
+            fresh = get_canvas_live(base_url, canvas_id)
+            if isinstance(fresh, dict):
+                run["after"] = fresh
+        except Exception:
+            pass
+    return run
+
+
+# ---------------------------------------------------------------------------
+# 真实生成（便宜档）：助手建好待生成节点后，评测照画布「生成」按钮调同一个接口真跑一次
+# ---------------------------------------------------------------------------
+
+def _node_output_urls(node):
+    """节点上已有的产出地址（占位素材在 data.gen.hist，生成结果在 images / videos）。"""
+    if not isinstance(node, dict):
+        return []
+    urls = []
+    for key in ("images", "videos"):
+        for item in node.get(key) or []:
+            if isinstance(item, dict):
+                url = str(item.get("url") or "").strip()
+                if url:
+                    urls.append(url)
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    for item in (data.get("gen") or {}).get("hist") or []:
+        if isinstance(item, dict):
+            url = str(item.get("url") or "").strip()
+            if url:
+                urls.append(url)
+    if isinstance(data.get("url"), str) and data["url"].strip():
+        urls.append(data["url"].strip())
+    out = []
+    for url in urls:
+        if url not in out:
+            out.append(url)
+    return out
+
+
+def _run_nodes(run):
+    """一条用例的画布节点表 + 连线（前后两次快照合并，生成前的节点也能查到）。"""
+    nodes = {}
+    for source in (run.get("before") or {}, run.get("after") or {}):
+        for node in (source.get("nodes") if isinstance(source, dict) else None) or []:
+            if isinstance(node, dict) and node.get("id"):
+                nodes[node["id"]] = node
+    conns = []
+    for source in (run.get("before") or {}, run.get("after") or {}):
+        for conn in (source.get("connections") if isinstance(source, dict) else None) or []:
+            if isinstance(conn, dict):
+                conns.append(conn)
+    return nodes, conns
+
+
+def _pending_targets(run, limit=1):
+    """这条用例跑完后新出现、还等着生成的图片 / 视频节点（最多 limit 个，控额度）。"""
+    before = run.get("before") if isinstance(run.get("before"), dict) else {}
+    after = run.get("after") if isinstance(run.get("after"), dict) else {}
+    before_ids = {n.get("id") for n in before.get("nodes") or [] if isinstance(n, dict)}
+    nodes_by_id, conns = _run_nodes(run)
+    targets = []
+    for node in after.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("id") in before_ids:
+            continue
+        if not _node_ready_to_generate(node, nodes_by_id, conns):
+            continue
+        targets.append(node)
+    return targets[:max(1, int(limit or 1))]
+
+
+def _node_reference_urls(run, node_id):
+    """参考图：连线接进来的上游节点产出地址（和画布上「参考图」同一口径）。
+
+    后端 OnlineImageRequest.reference_images 是 List[AIReference]（对象），不是字符串数组，
+    直接发字符串会被 422 挡掉，所以这里统一成 {"url": ..., "kind": "image"}。
+    """
+    nodes = {}
+    for source in (run.get("before") or {}, run.get("after") or {}):
+        for node in (source.get("nodes") if isinstance(source, dict) else None) or []:
+            if isinstance(node, dict) and node.get("id") not in nodes:
+                nodes[node.get("id")] = node
+    urls = []
+    for conn in ((run.get("after") or {}).get("connections") or []):
+        if not isinstance(conn, dict) or conn.get("to") != node_id:
+            continue
+        for url in _node_output_urls(nodes.get(conn.get("from"))):
+            item = {"url": url, "kind": "image"}
+            if item not in urls:
+                urls.append(item)
+    return urls[:2]
+
+
+def _task_output_urls(task):
+    """任务结果里的产出地址：图片在 result.images，视频在 result.videos。"""
+    result = task.get("result") if isinstance(task.get("result"), dict) else {}
+    urls = []
+    for key in ("images", "videos"):
+        for item in result.get(key) or []:
+            if isinstance(item, dict):
+                url = str(item.get("url") or item.get("file_url") or "").strip()
+            else:
+                url = str(item or "").strip()
+            if url:
+                urls.append(url)
+    return urls
+
+
+def _output_url_reachable(base_url, url, timeout=30):
+    """产出地址真的能取到：站内地址打自己的后端，远程地址只记不校验（不额外下载大文件）。"""
+    text = str(url or "").strip()
+    if not text:
+        return False
+    if text.startswith("http://") or text.startswith("https://"):
+        return True
+    target = base_url.rstrip("/") + (text if text.startswith("/") else "/" + text)
+    req = urllib.request.Request(target, method="GET", headers={"Range": "bytes=0-63"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= int(getattr(resp, "status", 0) or 0) < 300
+    except Exception:
+        return False
+
+
+def _poll_canvas_task(base_url, task_id, timeout=240, interval=2.0):
+    deadline = time.monotonic() + max(10, int(timeout or 240))
+    last = {}
+    while time.monotonic() < deadline:
+        data = http_json(base_url, "GET",
+                         "/api/canvas-image-tasks/" + urllib.parse.quote(str(task_id)), timeout=30)
+        last = data if isinstance(data, dict) else {}
+        if str(last.get("status") or "") in ("succeeded", "failed", "cancelled", "canceled"):
+            return last
+        time.sleep(interval)
+    return last or {"status": "timeout"}
+
+
+def execute_pending_generation(base_url, canvas_id, case, run):
+    """把助手留的待生成节点真跑一次（和画布点「生成」同一个 POST /api/canvas-image-tasks）。
+
+    只跑 case.execute.max_nodes 个节点（默认 1 个，控住积分），每个节点最多等 timeout 秒；
+    结果写成 outputs（有地址且地址真能取到）与 attempts（每次尝试的完整过程），供打分和人工核对。
+    """
+    cfg = case.get("execute") if isinstance(case.get("execute"), dict) else {}
+    provider = str(cfg.get("provider") or "apimart")
+    model = str(cfg.get("model") or "")
+    size = str(cfg.get("size") or "1024x1024")
+    timeout = int(cfg.get("timeout") or 240)
+    record = {"provider": provider, "model": model, "size": size,
+              "targets": [], "attempts": [], "outputs": [], "error": ""}
+    nodes_by_id, conns = _run_nodes(run)
+    targets = _pending_targets(run, cfg.get("max_nodes") or 1)
+    record["targets"] = [{"node_id": node.get("id"),
+                          "prompt": _node_generation_prompt(node, nodes_by_id, conns)[:400]} for node in targets]
+    if not targets:
+        record["error"] = "没有可执行的待生成节点（助手这一轮没建出待生成卡片）"
+        return record
+    for node in targets:
+        prompt_text = _node_generation_prompt(node, nodes_by_id, conns)
+        attempt = {"node_id": node.get("id"), "prompt": prompt_text[:400], "task_id": "",
+                   "status": "", "seconds": 0.0, "urls": [], "verified": [], "error": "",
+                   "credits": None}
+        started = time.monotonic()
+        try:
+            body = {"prompt": prompt_text, "provider_id": provider, "model": model,
+                    "size": size, "n": 1,
+                    "reference_images": _node_reference_urls(run, node.get("id")),
+                    "canvas_id": canvas_id, "node_id": node.get("id")}
+            created = http_json(base_url, "POST", "/api/canvas-image-tasks", body, timeout=60)
+            attempt["task_id"] = str((created or {}).get("task_id") or "")
+            attempt["credits"] = (created or {}).get("credits")
+            if not attempt["task_id"]:
+                attempt["error"] = "创建生成任务没有返回 task_id"
+            else:
+                task = _poll_canvas_task(base_url, attempt["task_id"], timeout=timeout)
+                attempt["status"] = str(task.get("status") or "")
+                attempt["urls"] = _task_output_urls(task)
+                for url in attempt["urls"]:
+                    attempt["verified"].append({"url": url, "ok": _output_url_reachable(base_url, url)})
+                if attempt["status"] != "succeeded":
+                    attempt["error"] = str(task.get("error") or ("任务状态 " + (attempt["status"] or "未知")))[:400]
+                elif not attempt["urls"]:
+                    attempt["error"] = "任务 succeeded 但结果里没有图片地址"
+                elif not any(item["ok"] for item in attempt["verified"]):
+                    attempt["error"] = "有输出地址但都取不到（文件没真的落盘）"
+                else:
+                    first = next(item["url"] for item in attempt["verified"] if item["ok"])
+                    record["outputs"].append({"node_id": node.get("id"), "task_id": attempt["task_id"],
+                                              "url": first, "prompt": attempt["prompt"]})
+        except Exception as exc:
+            attempt["error"] = f"{type(exc).__name__}: {exc}"
+        attempt["seconds"] = round(time.monotonic() - started, 1)
+        record["attempts"].append(attempt)
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -556,6 +817,55 @@ def _node_is_pending(node):
     return bool(str(gen.get("prompt") or "").strip()) and not hist
 
 
+def _node_text(node):
+    """节点自己的提示词 / 文本（提示词节点把文本放在 text 或 data.gen.hist[0].text）。"""
+    if not isinstance(node, dict):
+        return ""
+    for key in ("text", "prompt"):
+        value = node.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    gen = data.get("gen") if isinstance(data.get("gen"), dict) else {}
+    if str(gen.get("prompt") or "").strip():
+        return str(gen["prompt"]).strip()
+    for item in gen.get("hist") or []:
+        if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
+            return item["text"].strip()
+    return ""
+
+
+def _node_generation_prompt(node, nodes_by_id=None, conns=None):
+    """待生成节点最终会用的提示词：自己的，没写就取上游（提示词节点 / 文本节点）的。"""
+    own = _node_text(node)
+    if own:
+        return own
+    node_id = node.get("id") if isinstance(node, dict) else ""
+    for conn in conns or []:
+        if not isinstance(conn, dict) or conn.get("to") != node_id:
+            continue
+        upstream = (nodes_by_id or {}).get(conn.get("from"))
+        text = _node_text(upstream)
+        if text:
+            return text
+    return ""
+
+
+def _node_ready_to_generate(node, nodes_by_id=None, conns=None):
+    """画布上「还等着生成」的图片 / 视频节点：没有产出，且自己或上游有提示词。
+    经典引擎常用 create_node(提示词节点) + create_node(图片节点) 的方式搭流程，和生成工具一样是待生成卡片。"""
+    if not isinstance(node, dict) or str(node.get("kind") or "") not in ("image", "video"):
+        return False
+    if _node_is_pending(node):
+        return True
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    gen = data.get("gen") if isinstance(data.get("gen"), dict) else {}
+    hist = gen.get("hist") if isinstance(gen.get("hist"), list) else []
+    if hist or node.get("images") or node.get("videos"):
+        return False
+    return bool(_node_generation_prompt(node, nodes_by_id, conns))
+
+
 def _step_mentions_ready(step):
     result = step.get("result") if isinstance(step, dict) else None
     try:
@@ -575,6 +885,9 @@ def generation_units(tool, args):
         except (TypeError, ValueError):
             return 1
     if name == "batch_generate":
+        # 与 main._agent_step_generation_units 同口径：run=False（只建批量节点、没开跑）不算生成
+        if args.get("run") is False:
+            return 0
         rows = args.get("rows") if isinstance(args.get("rows"), list) else []
         return len(rows) if rows else 1
     if name == "canvas_action":
@@ -665,19 +978,46 @@ def summarize_run(run, main=None):
                      ((e.get("data") or {}).get("kind") == "generation"
                       or (e.get("data") or {}).get("requires_confirmation"))
                      for e in events)
-    plan = bool(plan_event or any(_node_is_pending(n) for n in new_nodes)
+    nodes_by_id = {n.get("id"): n for n in after.get("nodes") or [] if isinstance(n, dict)}
+    plan = bool(plan_event or any(_node_ready_to_generate(n, nodes_by_id, conns) for n in new_nodes)
                 or any(_step_mentions_ready(step) for step in step_results))
 
-    changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
-    generations = int(changes.get("generations") or 0) if isinstance(changes.get("generations"), int) else 0
-    if not generations:
-        for step in steps:
-            try:
-                generations += int(generation_units(step.get("tool"), _step_args(step)) or 0)
-            except Exception:
-                pass
+    # 多轮：每轮单独一把 run，逐轮再算一遍摘要；总分只看整条 conversation，逐轮用于 turn_expect
+    turns = []
+    for record in run.get("turns") or []:
+        if not isinstance(record, dict):
+            continue
+        turn_summary = summarize_run({"events": record.get("events") or [],
+                                      "before": record.get("before") or {},
+                                      "after": record.get("after") or {},
+                                      "seconds": record.get("seconds") or 0,
+                                      "error": record.get("error") or ""})
+        turn_summary["instruction"] = str(record.get("instruction") or "")
+        turn_summary["run_id"] = str(record.get("run_id") or "")
+        turn_summary["error"] = str(record.get("error") or "")
+        turns.append(turn_summary)
+
+    if len(turns) > 1:
+        # 多轮：done.changes 只覆盖最后一条 run，生成次数按每轮相加
+        generations = sum(int(turn.get("generations") or 0) for turn in turns)
+    else:
+        changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
+        generations = int(changes.get("generations") or 0) if isinstance(changes.get("generations"), int) else 0
+        if not generations:
+            for step in steps:
+                try:
+                    generations += int(generation_units(step.get("tool"), _step_args(step)) or 0)
+                except Exception:
+                    pass
 
     credits_runtime = budget.get("used") if isinstance(budget.get("used"), int) else None
+    turn_credits = [turn.get("credits_runtime") for turn in turns]
+    if len(turns) > 1 and all(isinstance(value, int) for value in turn_credits):
+        # 多轮：budget_usage 每轮一份，逐轮相加才是这条用例的总花费
+        credits_runtime = int(sum(turn_credits))
+        budget = {"used": credits_runtime,
+                  "limit": sum(int(turn.get("credits_limit") or 0) for turn in turns) or None,
+                  "tool_calls": sum(int(turn.get("engine_tool_calls") or 0) for turn in turns)}
     credits_estimated = estimate_credits_from_events(events)
     if credits_runtime is not None:
         credits = credits_runtime
@@ -687,6 +1027,23 @@ def summarize_run(run, main=None):
         credits_source = "estimated_from_events" if credits_estimated is not None else ""
     engine_tool_calls = budget.get("tool_calls") if isinstance(budget.get("tool_calls"), int) else None
     status = str(done.get("status") or ("error" if run.get("error") else ""))
+    rounds = int(done.get("rounds") or 0)
+    total_ms = int(done.get("total_ms") or round(float(run.get("seconds") or 0) * 1000))
+    failures = list(done.get("failures") or [])
+    if len(turns) > 1:
+        # 多轮：任意一轮不是 ok 就算整条不 ok（状态 / 轮数 / 耗时 / 失败原因逐轮相加）
+        bad = [str(turn.get("status") or "") for turn in turns if str(turn.get("status") or "") not in ("ok", "")]
+        status = bad[0] if bad else status
+        rounds = sum(int(turn.get("rounds") or 0) for turn in turns)
+        total_ms = sum(int(turn.get("total_ms") or 0) for turn in turns)
+        failures = [item for turn in turns for item in (turn.get("failures") or [])]
+    run_id = ""
+    for event in events:
+        if event.get("event") == "run_start":
+            run_id = str((event.get("data") or {}).get("run_id") or "")
+            break
+    real = run.get("real") if isinstance(run.get("real"), dict) else {}
+    real_outputs = list(real.get("outputs") or [])
     fallback = any(e.get("event") == "engine_fallback" for e in events)
     engine = str(run_start.get("engine") or run.get("engine_hint") or "")
     if fallback and not run_start.get("engine"):
@@ -696,9 +1053,9 @@ def summarize_run(run, main=None):
         "actions": actions,
         "plan": plan,
         "status": status,
-        "rounds": int(done.get("rounds") or 0),
+        "rounds": rounds,
         "message": _join_messages(events, done),
-        "failures": list(done.get("failures") or []),
+        "failures": failures,
         "new_nodes": new_nodes,
         "connections": conns,
         "generations": generations,
@@ -713,8 +1070,13 @@ def summarize_run(run, main=None):
         "credits_source": credits_source,
         "credits_limit": budget.get("limit") if isinstance(budget.get("limit"), int) else None,
         "budget": budget,
-        "total_ms": int(done.get("total_ms") or round(float(run.get("seconds") or 0) * 1000)),
+        "total_ms": total_ms,
         "steps_executed": int(done.get("steps_executed") or 0),
+        "seconds": round(float(run.get("seconds") or 0), 1),
+        "run_id": run_id,
+        "turns": turns,
+        "real": real,
+        "real_outputs": real_outputs,
     }
 
 
@@ -829,6 +1191,32 @@ def score_case(case, summary, error=""):
     if "generations_min" in expect:
         check(f"计划生成 ≥{expect['generations_min']} 次", summary["generations"] >= int(expect["generations_min"]),
               f"实际 {summary['generations']} 次")
+    if "min_tool_calls" in expect:
+        need = int(expect["min_tool_calls"])
+        check(f"工具调用 ≥{need} 次", int(summary.get("tool_calls") or 0) >= need,
+              f"实际 {summary.get('tool_calls') or 0} 次")
+    if "real_outputs_min" in expect:
+        outputs = summary.get("real_outputs") or []
+        real = summary.get("real") if isinstance(summary.get("real"), dict) else {}
+        detail = f"实际 {len(outputs)} 张"
+        errors = [item.get("error") for item in real.get("attempts") or [] if item.get("error")]
+        if errors:
+            detail += "；" + str(errors[0])[:160]
+        elif real.get("error"):
+            detail += "；" + str(real["error"])[:160]
+        check(f"真出图 ≥{int(expect['real_outputs_min'])} 张",
+              len(outputs) >= int(expect["real_outputs_min"]), detail)
+    # 多轮：turn_expect 第 i 项只判第 i 轮，检查名带「第 N 轮·」前缀，报告里能一眼看出是哪一轮没过
+    turns = summary.get("turns") or []
+    for index, spec in enumerate(case.get("turn_expect") or []):
+        if not isinstance(spec, dict) or not spec:
+            continue
+        if index >= len(turns):
+            check(f"第 {index + 1} 轮有输出", False, f"实际只跑了 {len(turns)} 轮")
+            continue
+        turn = turns[index]
+        for item in score_case({"expect": spec}, turn, str(turn.get("error") or ""))["checks"]:
+            check(f"第 {index + 1} 轮·{item['check']}", item["ok"], item["detail"])
     passed = sum(1 for c in checks if c["ok"])
     return {"passed": bool(checks) and passed == len(checks), "score": round(passed / len(checks), 3) if checks else 0.0,
             "checks": checks}
@@ -953,7 +1341,16 @@ def _result_record(case, attempt, run, summary, scored):
             "autonomy": run.get("autonomy", ""), "budget_grant": run.get("budget_grant"),
             "plan": summary.get("plan", False), "generations": summary["generations"],
             "canvas_id": run.get("canvas_id", ""), "error": run["error"],
-            "message": summary["message"][:600], "failures": summary["failures"][:6]}
+            "message": summary["message"][:600], "failures": summary["failures"][:6],
+            "run_id": summary.get("run_id", ""),
+            "real_outputs": len(summary.get("real_outputs") or []),
+            "real": summary.get("real") or {},
+            "turns": [{"index": index + 1, "instruction": turn.get("instruction", ""),
+                       "tools": turn.get("tools"), "tool_calls": turn.get("tool_calls"),
+                       "rounds": turn.get("rounds"), "status": turn.get("status"),
+                       "seconds": turn.get("seconds"), "error": turn.get("error"),
+                       "message": str(turn.get("message") or "")[:300]}
+                      for index, turn in enumerate(summary.get("turns") or [])]}
 
 
 def _log_result(log, scored, summary, seconds):
@@ -964,8 +1361,12 @@ def _log_result(log, scored, summary, seconds):
 
 
 def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
+    """进程内模式：import main 直调 legacy 循环。多轮 / 真实生成用例要真实 HTTP，跳过（见 README）。"""
     results = []
     for case in cases:
+        if case.get("turns") or case.get("execute"):
+            log(f"↷ {case['id']} 跳过：多轮 / 真实生成用例只走真后端模式（--base-url + --data-dir）")
+            continue
         for attempt in range(repeat):
             log(f"▶ {case['id']}（{attempt + 1}/{repeat}）{case['instruction'][:40]}")
             run = asyncio.run(run_case_async(main, case, chat, timeout=timeout))
@@ -977,7 +1378,7 @@ def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
 
 
 def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=600, log=print,
-                 engine_hint="", dump_dir=None, autonomy="", budget_grant=None):
+                 engine_hint="", dump_dir=None, autonomy="", budget_grant=None, execute=True):
     """真后端模式：每条用例顺序跑（一个后端同时只跑一条，避免画布/额度互相干扰）。"""
     results = []
     dump_path = Path(dump_dir) if dump_dir else None
@@ -987,7 +1388,8 @@ def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=6
         for attempt in range(repeat):
             log(f"▶ {case['id']}（{attempt + 1}/{repeat}）{case['instruction'][:40]}")
             run = run_case_live(base_url, data_dir, case, provider, model, timeout=timeout,
-                                engine_hint=engine_hint, autonomy=autonomy, budget_grant=budget_grant)
+                                engine_hint=engine_hint, autonomy=autonomy, budget_grant=budget_grant,
+                                execute=execute)
             summary = summarize_run(run)
             scored = score_case(case, summary, run["error"])
             record = _result_record(case, attempt, run, summary, scored)
@@ -1049,7 +1451,7 @@ def _run_live(args, cases):
     results = run_all_live(args.base_url, data_dir, cases, provider, model, repeat=max(1, args.repeat),
                            timeout=args.timeout, engine_hint=engine,
                            dump_dir=out if args.dump_events else None, autonomy=autonomy,
-                           budget_grant=budget_grant)
+                           budget_grant=budget_grant, execute=not args.no_execute)
     report = build_report(results, {
         "started": started, "provider": provider, "model": model, "repeat": args.repeat,
         "mode": "live", "base_url": args.base_url, "engine": engine,
@@ -1090,6 +1492,8 @@ def main_cli(argv=None):
     ap.add_argument("--dump-events", action="store_true", help="真后端模式：把每条用例的 SSE 事件/摘要写到报告目录")
     ap.add_argument("--credits-from-events", default="",
                     help="离线补算：读报告目录/events，按 budget.estimate_credits 补 legacy 积分并重写 report.json/report.md（不跑模型）")
+    ap.add_argument("--no-execute", action="store_true",
+                    help="真后端模式：真实生成用例只跑助手、不真调生成（默认会按最便宜图片模型真跑一次）")
     ap.add_argument("--keep", action="store_true", help="进程内模式：保留临时数据目录（排查用）")
     args = ap.parse_args(argv)
 

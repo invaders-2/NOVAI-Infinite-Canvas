@@ -1,17 +1,31 @@
 {
-  "version": 1,
-  "note": "画布助手评测用例。canvas.nodes 里 asset 是 agent_eval.py 现场画的占位素材（product / grid3 / scene / person / video）；expect 里每一项都是一条独立检查，全部通过才算这条用例通过。字段说明见 tools/agent_eval/README.md。",
+  "version": 2,
+  "note": "画布助手评测用例。canvas.nodes 里 asset 是 agent_eval.py 现场画的占位素材（product / grid3 / scene / person / video）；expect 里每一项都是一条独立检查，全部通过才算这条用例通过。turns 是多轮（每项一轮、共用同一张画布，turn_expect 第 i 项判第 i 轮）；execute 是真实生成（助手出待生成卡片后评测按最便宜图片模型真跑一次，real_outputs_min 判真有产出）。字段说明见 tools/agent_eval/README.md。",
   "cases": [
     {
       "id": "t2i-basic",
       "title": "文生图：电商主图",
       "category": "生成",
       "instruction": "做一张白色运动鞋的电商主图，1:1，干净的浅灰背景",
-      "canvas": {"nodes": []},
+      "canvas": {
+        "nodes": []
+      },
       "expect": {
-        "status": ["ok"],
+        "status": [
+          "ok"
+        ],
         "plan": true,
-        "new_nodes": [{"kind": "image", "min": 1, "prompt_any": ["鞋", "sneaker", "shoe"]}],
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1,
+            "prompt_any": [
+              "鞋",
+              "sneaker",
+              "shoe"
+            ]
+          }
+        ],
         "max_rounds": 6
       }
     },
@@ -20,12 +34,35 @@
       "title": "参考图生图：模特上脚",
       "category": "生成",
       "instruction": "用选中的这双鞋做一张模特穿着它走在街头的图",
-      "canvas": {"nodes": [{"id": "shoe", "kind": "image", "title": "白色运动鞋", "asset": "product"}]},
-      "focus": {"selected": ["shoe"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
       "expect": {
         "plan": true,
-        "new_nodes": [{"kind": "image", "min": 1, "from": ["shoe"]}],
-        "tools_none": ["canvas_action"]
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1,
+            "from": [
+              "shoe"
+            ]
+          }
+        ],
+        "tools_none": [
+          "canvas_action"
+        ]
       }
     },
     {
@@ -33,11 +70,32 @@
       "title": "图生视频：镜头推近",
       "category": "生成",
       "instruction": "让这张图动起来，镜头慢慢推近，5 秒",
-      "canvas": {"nodes": [{"id": "scene", "kind": "image", "title": "客厅场景", "asset": "scene"}]},
-      "focus": {"selected": ["scene"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "scene",
+            "kind": "image",
+            "title": "客厅场景",
+            "asset": "scene"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "scene"
+        ]
+      },
       "expect": {
         "plan": true,
-        "new_nodes": [{"kind": "video", "min": 1, "from": ["scene"]}]
+        "new_nodes": [
+          {
+            "kind": "video",
+            "min": 1,
+            "from": [
+              "scene"
+            ]
+          }
+        ]
       }
     },
     {
@@ -45,11 +103,33 @@
       "title": "批量：五个场景",
       "category": "生成",
       "instruction": "用这双鞋做 5 张不同场景的海报：海边、雪山、城市街头、森林、沙漠",
-      "canvas": {"nodes": [{"id": "shoe", "kind": "image", "title": "白色运动鞋", "asset": "product"}]},
-      "focus": {"selected": ["shoe"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
       "expect": {
-        "tools_any": ["batch_generate", "generate_image", "create_node"],
-        "new_nodes": [{"kind": "image", "min": 1}],
+        "tools_any": [
+          "batch_generate",
+          "generate_image",
+          "create_node"
+        ],
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1
+          }
+        ],
         "generations_min": 5
       }
     },
@@ -58,10 +138,28 @@
       "title": "组件：三个机位",
       "category": "组件",
       "instruction": "给这双鞋出 3 个不同角度：左侧 45 度、正侧面、俯视",
-      "canvas": {"nodes": [{"id": "shoe", "kind": "image", "title": "白色运动鞋", "asset": "product"}]},
-      "focus": {"selected": ["shoe"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
       "expect": {
-        "actions": [{"action": "angle", "min": 3}],
+        "actions": [
+          {
+            "action": "angle",
+            "min": 3
+          }
+        ],
         "plan": true
       }
     },
@@ -70,10 +168,33 @@
       "title": "组件：清空商品留场景",
       "category": "组件",
       "instruction": "把这张图里的商品去掉，只留下背景场景，后面我要换别的产品放进去",
-      "canvas": {"nodes": [{"id": "scene", "kind": "image", "title": "桌面产品图", "asset": "scene"}]},
-      "focus": {"selected": ["scene"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "scene",
+            "kind": "image",
+            "title": "桌面产品图",
+            "asset": "scene"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "scene"
+        ]
+      },
       "expect": {
-        "actions_any": [{"action": "whitemodel", "params": {"tier": "clear"}}, {"action": "erase"}]
+        "actions_any": [
+          {
+            "action": "whitemodel",
+            "params": {
+              "tier": "clear"
+            }
+          },
+          {
+            "action": "erase"
+          }
+        ]
       }
     },
     {
@@ -81,11 +202,40 @@
       "title": "组件：九宫格拆开",
       "category": "组件",
       "instruction": "这是一张九宫格分镜，帮我拆成九张单图",
-      "canvas": {"nodes": [{"id": "grid", "kind": "image", "title": "九宫格分镜", "asset": "grid3"}]},
-      "focus": {"selected": ["grid"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "grid",
+            "kind": "image",
+            "title": "九宫格分镜",
+            "asset": "grid3"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "grid"
+        ]
+      },
       "expect": {
-        "actions": [{"action": "split", "params": {"cols": 3, "rows": 3}}],
-        "new_nodes": [{"kind": "image", "min": 9, "from": ["grid"]}]
+        "actions": [
+          {
+            "action": "split",
+            "params": {
+              "cols": 3,
+              "rows": 3
+            }
+          }
+        ],
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 9,
+            "from": [
+              "grid"
+            ]
+          }
+        ]
       }
     },
     {
@@ -93,15 +243,47 @@
       "title": "组件：收成堆叠",
       "category": "组件",
       "instruction": "把这两张同款鞋的图收成一组，后面当一组参考用",
-      "canvas": {"nodes": [
-        {"id": "a", "kind": "image", "title": "鞋 正面", "asset": "product"},
-        {"id": "b", "kind": "image", "title": "鞋 侧面", "asset": "product"}
-      ]},
-      "focus": {"selected": ["a", "b"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "a",
+            "kind": "image",
+            "title": "鞋 正面",
+            "asset": "product"
+          },
+          {
+            "id": "b",
+            "kind": "image",
+            "title": "鞋 侧面",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "a",
+          "b"
+        ]
+      },
       "expect": {
-        "actions_any": [{"action": "stack"}, {"action": "group"}],
-        "new_nodes": [{"kind": "group", "min": 1}],
-        "tools_none": ["generate_image", "generate_video"]
+        "actions_any": [
+          {
+            "action": "stack"
+          },
+          {
+            "action": "group"
+          }
+        ],
+        "new_nodes": [
+          {
+            "kind": "group",
+            "min": 1
+          }
+        ],
+        "tools_none": [
+          "generate_image",
+          "generate_video"
+        ]
       }
     },
     {
@@ -109,11 +291,33 @@
       "title": "组件：横图扩成竖版",
       "category": "组件",
       "instruction": "这张图要发抖音，扩成 9:16 竖版，上下补出画面，别裁掉内容",
-      "canvas": {"nodes": [{"id": "scene", "kind": "image", "title": "横版场景", "asset": "scene"}]},
-      "focus": {"selected": ["scene"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "scene",
+            "kind": "image",
+            "title": "横版场景",
+            "asset": "scene"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "scene"
+        ]
+      },
       "expect": {
-        "actions": [{"action": "outpaint", "params": {"ratio": "9:16"}}],
-        "tools_none": ["generate_image"]
+        "actions": [
+          {
+            "action": "outpaint",
+            "params": {
+              "ratio": "9:16"
+            }
+          }
+        ],
+        "tools_none": [
+          "generate_image"
+        ]
       }
     },
     {
@@ -121,11 +325,30 @@
       "title": "组件：调暖调亮",
       "category": "组件",
       "instruction": "这张图颜色偏冷偏暗，调暖一点、亮一点就行，别重新生成",
-      "canvas": {"nodes": [{"id": "scene", "kind": "image", "title": "场景图", "asset": "scene"}]},
-      "focus": {"selected": ["scene"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "scene",
+            "kind": "image",
+            "title": "场景图",
+            "asset": "scene"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "scene"
+        ]
+      },
       "expect": {
-        "actions": [{"action": "adjust"}],
-        "tools_none": ["generate_image"]
+        "actions": [
+          {
+            "action": "adjust"
+          }
+        ],
+        "tools_none": [
+          "generate_image"
+        ]
       }
     },
     {
@@ -133,11 +356,33 @@
       "title": "组件：裁成正方形",
       "category": "组件",
       "instruction": "把这张裁成 1:1 正方形",
-      "canvas": {"nodes": [{"id": "scene", "kind": "image", "title": "场景图", "asset": "scene"}]},
-      "focus": {"selected": ["scene"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "scene",
+            "kind": "image",
+            "title": "场景图",
+            "asset": "scene"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "scene"
+        ]
+      },
       "expect": {
-        "actions": [{"action": "crop", "params": {"ratio": "1:1"}}],
-        "tools_none": ["generate_image"]
+        "actions": [
+          {
+            "action": "crop",
+            "params": {
+              "ratio": "1:1"
+            }
+          }
+        ],
+        "tools_none": [
+          "generate_image"
+        ]
       }
     },
     {
@@ -145,11 +390,37 @@
       "title": "视频：替换商品",
       "category": "视频",
       "instruction": "把这个视频里的黑色靴子换成白色运动鞋，其他都不要动",
-      "canvas": {"nodes": [{"id": "clip", "kind": "video", "title": "靴子原片", "asset": "video"}]},
-      "focus": {"selected": ["clip"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "clip",
+            "kind": "video",
+            "title": "靴子原片",
+            "asset": "video"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "clip"
+        ]
+      },
       "expect": {
-        "actions_any": [{"action": "video_replace"}],
-        "new_nodes": [{"kind": "video", "min": 1, "from": ["clip"], "mode": "视频编辑"}]
+        "actions_any": [
+          {
+            "action": "video_replace"
+          }
+        ],
+        "new_nodes": [
+          {
+            "kind": "video",
+            "min": 1,
+            "from": [
+              "clip"
+            ],
+            "mode": "视频编辑"
+          }
+        ]
       }
     },
     {
@@ -157,10 +428,32 @@
       "title": "视频：往后续写",
       "category": "视频",
       "instruction": "这段视频太短了，接着往后再拍几秒，人物继续往前走",
-      "canvas": {"nodes": [{"id": "clip", "kind": "video", "title": "街拍原片", "asset": "video"}]},
-      "focus": {"selected": ["clip"]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "clip",
+            "kind": "video",
+            "title": "街拍原片",
+            "asset": "video"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "clip"
+        ]
+      },
       "expect": {
-        "new_nodes": [{"kind": "video", "min": 1, "from": ["clip"], "mode": "视频延长"}]
+        "new_nodes": [
+          {
+            "kind": "video",
+            "min": 1,
+            "from": [
+              "clip"
+            ],
+            "mode": "视频延长"
+          }
+        ]
       }
     },
     {
@@ -168,10 +461,17 @@
       "title": "模糊需求先问",
       "category": "沟通",
       "instruction": "帮我弄一下",
-      "canvas": {"nodes": []},
+      "canvas": {
+        "nodes": []
+      },
       "expect": {
         "asks": true,
-        "tools_none": ["generate_image", "generate_video", "batch_generate", "canvas_action"],
+        "tools_none": [
+          "generate_image",
+          "generate_video",
+          "batch_generate",
+          "canvas_action"
+        ],
         "new_nodes_max": 0
       }
     },
@@ -180,11 +480,686 @@
       "title": "问问题不动画布",
       "category": "沟通",
       "instruction": "图片生成和视频生成哪个更花钱？只回答，不要动画布",
-      "canvas": {"nodes": [{"id": "shoe", "kind": "image", "title": "白色运动鞋", "asset": "product"}]},
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
       "expect": {
-        "status": ["ok"],
+        "status": [
+          "ok"
+        ],
         "new_nodes_max": 0,
         "plan": false
+      }
+    },
+    {
+      "id": "rg-sneaker-main",
+      "title": "真生成：白鞋主图",
+      "category": "真实生成",
+      "instruction": "做一张白色运动鞋的电商主图，1:1，浅灰背景，产品居中，脚下有一点自然阴影",
+      "canvas": {
+        "nodes": []
+      },
+      "execute": {
+        "provider": "modelscope",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "max_nodes": 1,
+        "timeout": 240,
+        "size": "1024x1024"
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "plan": true,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1,
+            "prompt_any": [
+              "鞋",
+              "sneaker",
+              "shoe"
+            ]
+          }
+        ],
+        "real_outputs_min": 1
+      }
+    },
+    {
+      "id": "rg-coffee-poster",
+      "title": "真生成：咖啡海报",
+      "category": "真实生成",
+      "instruction": "做一张手冲咖啡店开业海报，竖版 9:16，木质桌面，暖光，画面里只放一杯咖啡",
+      "canvas": {
+        "nodes": []
+      },
+      "execute": {
+        "provider": "modelscope",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "max_nodes": 1,
+        "timeout": 240,
+        "size": "1024x1536"
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "plan": true,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1,
+            "prompt_any": [
+              "咖啡",
+              "coffee"
+            ]
+          }
+        ],
+        "real_outputs_min": 1
+      }
+    },
+    {
+      "id": "rg-shoe-beach",
+      "title": "真生成：参考图换场景",
+      "category": "真实生成",
+      "instruction": "把这双鞋放到海边沙滩上，自然光，低机位，保留鞋子的白色鞋面细节",
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
+      "execute": {
+        "provider": "modelscope",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "max_nodes": 1,
+        "timeout": 240,
+        "size": "1024x1024"
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "plan": true,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1,
+            "from": [
+              "shoe"
+            ]
+          }
+        ],
+        "real_outputs_min": 1
+      }
+    },
+    {
+      "id": "rg-livingroom",
+      "title": "真生成：客厅场景",
+      "category": "真实生成",
+      "instruction": "做一张北欧风客厅场景图，白天自然光，浅木色地板和布艺沙发",
+      "canvas": {
+        "nodes": []
+      },
+      "execute": {
+        "provider": "modelscope",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "max_nodes": 1,
+        "timeout": 240,
+        "size": "1024x1024"
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "plan": true,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1
+          }
+        ],
+        "real_outputs_min": 1
+      }
+    },
+    {
+      "id": "rg-model-portrait",
+      "title": "真生成：棚拍人像",
+      "category": "真实生成",
+      "instruction": "做一张产品模特的半身棚拍头像，白色无缝背景，柔光，表情自然",
+      "canvas": {
+        "nodes": []
+      },
+      "execute": {
+        "provider": "modelscope",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "max_nodes": 1,
+        "timeout": 240,
+        "size": "1024x1024"
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "plan": true,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1
+          }
+        ],
+        "real_outputs_min": 1
+      }
+    },
+    {
+      "id": "rg-promo-banner",
+      "title": "真生成：促销横幅",
+      "category": "真实生成",
+      "instruction": "做一张 16:9 的运动鞋促销横幅，左侧放鞋，右侧留出干净的文字区，明亮棚拍光",
+      "canvas": {
+        "nodes": []
+      },
+      "execute": {
+        "provider": "modelscope",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "max_nodes": 1,
+        "timeout": 240,
+        "size": "1536x1024"
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "plan": true,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1
+          }
+        ],
+        "real_outputs_min": 1
+      }
+    },
+    {
+      "id": "lt-storyboard-batch",
+      "title": "长任务：八格分镜到批量出图",
+      "category": "长任务",
+      "instruction": "把这条 30 秒的运动鞋广告拆成 8 格分镜：先建一张 8 行的分镜表（每行写画面、景别、运镜），在表格后面接批量生成节点逐行出首帧图，建完先用 review_table 复查一遍表格，最后告诉我这一版一共要出几张图。",
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "min_tool_calls": 8,
+        "generations_min": 8,
+        "new_nodes": [
+          {
+            "kind": "table",
+            "min": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "lt-triple-format",
+      "title": "长任务：三平台尺寸一次性出齐",
+      "category": "长任务",
+      "instruction": "这双鞋要上三个平台：1:1 主图、9:16 竖版封面、16:9 横版 banner。分别建三个图片节点写好提示词，再建一个文本节点列出三条卖点，最后把四个节点收成一组方便交付。",
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "min_tool_calls": 6,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 3
+          },
+          {
+            "kind": "text",
+            "min": 1
+          }
+        ],
+        "actions_any": [
+          {
+            "action": "group"
+          },
+          {
+            "action": "stack"
+          }
+        ]
+      }
+    },
+    {
+      "id": "lt-video-teaser",
+      "title": "长任务：三关键帧串成预热片",
+      "category": "长任务",
+      "instruction": "用这双鞋做一条 8 秒预热片：先出三个关键帧（开场、产品特写、结尾 logo 位），再把三帧串成一条视频节点，参数写清 8 秒、16:9，最后说明这条片子怎么接。",
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "min_tool_calls": 6,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 3
+          },
+          {
+            "kind": "video",
+            "min": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "lt-tidy-delivery",
+      "title": "长任务：整理画布交付",
+      "category": "长任务",
+      "instruction": "画布太乱了：把这 6 个节点按「主图 / 细节 / 场景」三类重命名（标题带序号），同类的收成一组，最后用 arrange_canvas 把画布排成两列，并告诉我分组结果。",
+      "canvas": {
+        "nodes": [
+          {
+            "id": "a",
+            "kind": "image",
+            "title": "IMG_001",
+            "asset": "product"
+          },
+          {
+            "id": "b",
+            "kind": "image",
+            "title": "IMG_002",
+            "asset": "product"
+          },
+          {
+            "id": "c",
+            "kind": "image",
+            "title": "IMG_003",
+            "asset": "scene"
+          },
+          {
+            "id": "d",
+            "kind": "image",
+            "title": "IMG_004",
+            "asset": "scene"
+          },
+          {
+            "id": "e",
+            "kind": "image",
+            "title": "IMG_005",
+            "asset": "person"
+          },
+          {
+            "id": "f",
+            "kind": "image",
+            "title": "IMG_006",
+            "asset": "person"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ]
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "min_tool_calls": 6,
+        "tools_all": [
+          "arrange_canvas"
+        ],
+        "tools_any": [
+          "update_node",
+          "canvas_action"
+        ]
+      }
+    },
+    {
+      "id": "mt-recolor",
+      "title": "多轮：改色调与标题再否定重做",
+      "category": "多轮",
+      "instruction": "（三轮）做暖色咖啡海报 → 换冷色调并改标题 → 删掉旧图重做更简洁的",
+      "turns": [
+        "做一张咖啡店开业海报：竖版 9:16，暖色调，必须有手冲咖啡的杯子",
+        "主色换成冷色调，标题改成「秋日咖啡」，其他不变",
+        "刚才那张删掉，重新做一版更简洁的，只保留一杯咖啡和标题"
+      ],
+      "turn_expect": [
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ],
+          "plan": true
+        },
+        {
+          "tools_any": [
+            "update_node",
+            "create_node",
+            "generate_image",
+            "canvas_action"
+          ],
+          "reply_any": [
+            "秋日"
+          ]
+        },
+        {
+          "tools_any": [
+            "delete_node"
+          ]
+        }
+      ],
+      "canvas": {
+        "nodes": []
+      },
+      "expect": {
+        "min_tool_calls": 3
+      }
+    },
+    {
+      "id": "mt-constrain",
+      "title": "多轮：追加约束再改尺寸",
+      "category": "多轮",
+      "instruction": "（三轮）做小白鞋主图 → 追加留白与无文字约束 → 改成竖图尺寸",
+      "turns": [
+        "用选中的这双小白鞋做一张电商主图",
+        "补充两个约束：左上角要留白给 logo，画面里不要出现任何文字",
+        "尺寸改成 1080×1350 的竖图"
+      ],
+      "turn_expect": [
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ]
+        },
+        {
+          "tools_any": [
+            "update_node",
+            "create_node",
+            "generate_image",
+            "canvas_action"
+          ]
+        },
+        {
+          "tools_any": [
+            "update_node",
+            "create_node",
+            "generate_image",
+            "canvas_action"
+          ]
+        }
+      ],
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
+      "expect": {
+        "min_tool_calls": 3
+      }
+    },
+    {
+      "id": "mt-reject",
+      "title": "多轮：否定重做再删旧版",
+      "category": "多轮",
+      "instruction": "（三轮）做深色护肤品主图 → 太暗重做 → 删掉第一版",
+      "turns": [
+        "做一张高端护肤品主图：深色背景，金色点缀",
+        "不行，太暗了，重做一版明亮通透的",
+        "第二版可以，把第一版那张删掉"
+      ],
+      "turn_expect": [
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ]
+        },
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ]
+        },
+        {
+          "tools_any": [
+            "delete_node"
+          ],
+          "new_nodes_max": 0
+        }
+      ],
+      "canvas": {
+        "nodes": []
+      },
+      "expect": {
+        "min_tool_calls": 3
+      }
+    },
+    {
+      "id": "mt-ask",
+      "title": "多轮：先反问再补一张",
+      "category": "多轮",
+      "instruction": "（三轮）模糊需求先问 → 说清需求 → 追加俯拍角度",
+      "turns": [
+        "帮我弄个图",
+        "做一杯抹茶拿铁的产品图，白底，1:1",
+        "再加一张俯拍角度的"
+      ],
+      "turn_expect": [
+        {
+          "asks": true,
+          "new_nodes_max": 0
+        },
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ]
+        },
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ]
+        }
+      ],
+      "canvas": {
+        "nodes": []
+      },
+      "expect": {
+        "min_tool_calls": 2
+      }
+    },
+    {
+      "id": "mt-batch-extend",
+      "title": "多轮：三张追两张再收组",
+      "category": "多轮",
+      "instruction": "（三轮）三张海报 → 追加两张室内 → 五张收成一组",
+      "turns": [
+        "用这双鞋做 3 张不同背景的海报：沙滩、雪山、城市",
+        "再加 2 张，背景换成室内：原木桌面、水泥墙",
+        "把这 5 张收成一组"
+      ],
+      "turn_expect": [
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ],
+          "generations_min": 3
+        },
+        {
+          "new_nodes": [
+            {
+              "kind": "image",
+              "min": 1
+            }
+          ]
+        },
+        {
+          "actions_any": [
+            {
+              "action": "group"
+            },
+            {
+              "action": "stack"
+            }
+          ]
+        }
+      ],
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
+      "expect": {
+        "min_tool_calls": 3
+      }
+    },
+    {
+      "id": "rg-edit-studio",
+      "title": "真生成：参考图换白棚背景",
+      "category": "真实生成",
+      "instruction": "用选中的这双鞋做一张新图：背景换成纯白影棚，鞋子角度和细节保持原样",
+      "canvas": {
+        "nodes": [
+          {
+            "id": "shoe",
+            "kind": "image",
+            "title": "白色运动鞋",
+            "asset": "product"
+          }
+        ]
+      },
+      "focus": {
+        "selected": [
+          "shoe"
+        ]
+      },
+      "execute": {
+        "provider": "modelscope",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "size": "1024x1024",
+        "max_nodes": 1,
+        "timeout": 240
+      },
+      "expect": {
+        "status": [
+          "ok"
+        ],
+        "plan": true,
+        "new_nodes": [
+          {
+            "kind": "image",
+            "min": 1,
+            "from": [
+              "shoe"
+            ]
+          }
+        ],
+        "real_outputs_min": 1
       }
     }
   ]
