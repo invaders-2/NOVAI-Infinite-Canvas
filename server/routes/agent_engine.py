@@ -9,8 +9,11 @@ _agent_require_run_access（它按 bus 上记的 canvas_id 做画布权限校验
     GET  /api/agent/engine/status
     GET  /api/agent/engine/stats    只读统计（按引擎 / 回退原因计数，跨重启保留）
     GET  /api/agent/engine/models   只列能调工具的模型，并标注能不能看图
+    GET  /api/agent/model-route     自动档 / 强模型 / 对话模型设置（给设置页）
+    PUT  /api/agent/model-route     保存自动档与强模型（只改写 settings.json）
 
 依赖由 main 注入（deps.bind）：get_bus / require_run_access / LOCAL_TOKEN。
+设置页接口读 deps.load_settings（注入后优先），没注入时直接读 settings.json。
 本模块不 import main。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
@@ -38,9 +41,15 @@ from server.routes.deps import deps
 
 router = APIRouter()
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 INTERRUPT_TEXT_MAX = 2000
 VERSION_CACHE_TTL = 30.0
 _version_cache = {"at": 0.0, "value": ""}
+
+SETTING_AUTO_MODEL = "agent_auto_model"
+SETTING_STRONG_MODEL = "agent_strong_model"
+SETTING_CHAT_MODEL = "agent_chat_model"
 
 # 助手模型黑名单：Codex 引擎下实测 0 次工具调用（评测 0/5），保留线以下。
 # 按 model 名匹配（provider 前缀不参与）；只影响画布助手：列表里剔除并在 unsupported 里说明，
@@ -75,6 +84,12 @@ class ApprovalPayload(BaseModel):
 
 class InterruptPayload(BaseModel):
     message: str = ""
+
+
+class ModelRoutePayload(BaseModel):
+    # 设置页保存：auto 严格 true / false；strong 空串 = 清掉强模型
+    auto: bool = False
+    strong: str = Field("", max_length=200)
 
 
 class TaskUndoPayload(BaseModel):
@@ -387,3 +402,136 @@ async def agent_engine_models(request: Request):
                       "context_window_estimated": bool(row.get("context_window_estimated")),
                       "context_window_note": str(row.get("context_window_note") or "")})
     return {"object": "list", "total": len(items), "data": items, "unsupported": unsupported}
+
+
+# ── 模型设置页：自动档 / 强模型 / 对话模型（只读写 settings.json）───────────────
+def _settings_dir() -> str:
+    """settings.json 所在目录（<数据目录>/data）。
+
+    口径与 main.py 的 DATA_DIR 一致：显式 data_root 优先，其次 NOVAI_DATA_DIR，再退
+    main 注入的 _DATA_ROOT / DATA_DIR；都没有才用仓库根下的 data。
+    """
+    root = str(deps.get("data_root") or "").strip()
+    if not root:
+        root = str(os.environ.get("NOVAI_DATA_DIR") or "").strip()
+    if not root:
+        root = str(deps.get("_DATA_ROOT") or "").strip()
+    if root:
+        return os.path.join(root, "data")
+    data_dir = str(deps.get("DATA_DIR") or "").strip()
+    if data_dir:
+        return data_dir
+    return os.path.join(ROOT, "data")
+
+
+def _settings_path() -> str:
+    return os.path.join(_settings_dir(), "settings.json")
+
+
+def _read_settings_file() -> Dict[str, Any]:
+    """settings.json 缺失 / 损坏一律当空配置：设置页不能因为坏文件 500。"""
+    try:
+        with open(_settings_path(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _settings_data() -> Dict[str, Any]:
+    """优先用 main 注入的 load_settings（运行时的唯一读取口径），没注入时读文件。"""
+    loader = deps.get("load_settings")
+    if callable(loader):
+        try:
+            data = loader() or {}
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return _read_settings_file()
+
+
+def _save_settings_file(settings: Dict[str, Any]) -> None:
+    """原子写：同目录临时文件 + os.replace；保留原文件权限（新建 0644）。"""
+    path = _settings_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    mode = 0o644
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except OSError:
+        pass
+    tmp = path + ".tmp-%d" % os.getpid()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.write(fd, json.dumps(settings, ensure_ascii=False, indent=2).encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def _model_route_models() -> List[Dict[str, Any]]:
+    """与 /api/agent/engine/models 同一份清单，但 id 统一成 provider::model。
+
+    settings.json 里的 strong / chat 都是 provider::model，前端不该自己猜分隔符。
+    """
+    from server.routes import openai_compat as compat
+    from server.routes import openai_responses as responses
+    try:
+        providers = compat._usable_providers()
+    except HTTPException:
+        providers = []
+    rows = responses.catalog_models(providers, require_tools=True)
+    items = []  # type: List[Dict[str, Any]]
+    for row in rows:
+        if assistant_unsupported_reason(row.get("model")):
+            continue
+        provider = str(row.get("provider") or "")
+        model = str(row.get("model") or "")
+        if not model:
+            continue
+        items.append({"id": ("%s::%s" % (provider, model)) if provider else model,
+                      "provider": provider, "model": model,
+                      "supports_vision": bool(row.get("supports_vision"))})
+    return items
+
+
+def _model_route_view(settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    data = settings if isinstance(settings, dict) else _settings_data()
+    return {"auto": data.get(SETTING_AUTO_MODEL) is True,
+            "strong": str(data.get(SETTING_STRONG_MODEL) or "").strip(),
+            "chat": str(data.get(SETTING_CHAT_MODEL) or "").strip(),
+            "models": _model_route_models()}
+
+
+@router.get("/api/agent/model-route")
+async def agent_model_route_get(request: Request):
+    """设置页初始值：自动档开关（严格 true）、强模型、默认对话模型 + 可选模型清单。"""
+    _local(request)
+    return _model_route_view()
+
+
+@router.put("/api/agent/model-route")
+async def agent_model_route_put(payload: ModelRoutePayload, request: Request):
+    """保存自动档与强模型：只改这两个键，其它设置原样保留。
+
+    auto=false 时删除键（默认关，不写 false 污染配置）；strong="" 时删除键。
+    strong 必须是清单里的 provider::model，否则 400 invalid_strong_model。
+    """
+    _local(request)
+    strong = str(payload.strong or "").strip()
+    valid_ids = [row["id"] for row in _model_route_models()]
+    if strong and strong not in valid_ids:
+        raise HTTPException(status_code=400, detail={
+            "ok": False, "code": "invalid_strong_model",
+            "message": "强模型必须是 provider::model 且在该模型清单里：%s" % strong[:200]})
+    settings = dict(_settings_data())
+    if payload.auto is True:
+        settings[SETTING_AUTO_MODEL] = True
+    else:
+        settings.pop(SETTING_AUTO_MODEL, None)
+    if strong:
+        settings[SETTING_STRONG_MODEL] = strong
+    else:
+        settings.pop(SETTING_STRONG_MODEL, None)
+    _save_settings_file(settings)
+    return _model_route_view(settings)
