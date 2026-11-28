@@ -40,6 +40,7 @@ CLIENT_VERSION = "0.1.0"
 HANDSHAKE_TIMEOUT = 20.0
 REQUEST_TIMEOUT = 60.0
 TURN_INTERRUPT_TIMEOUT = 15.0
+TURN_STEER_TIMEOUT = 10.0
 APPROVAL_TIMEOUT_SECONDS = 600.0
 MAX_RESTARTS = 3
 RESTART_DELAY = 0.5
@@ -209,8 +210,7 @@ class CodexEngine(AgentEngine):
         # 由 manager 消费（manager 自己发起的 interrupt 有 runner 标志，超时/拒绝走这里）。
         self._pending_continuation_dones = 0
         self.tool_calls = 0
-        self._max_tool_calls = _env_int(ENV_MAX_TOOL_CALLS, DEFAULT_MAX_TOOL_CALLS)
-        self._max_run_seconds = _env_float(ENV_MAX_RUN_SECONDS, DEFAULT_MAX_RUN_SECONDS)
+        self._apply_limits()
         self._calls_cap = self._max_tool_calls
         self._run_started_at = _now()
         self._deadline = self._run_started_at + self._max_run_seconds
@@ -248,6 +248,14 @@ class CodexEngine(AgentEngine):
         self._rebuild_pending = False
 
     # ── 基础 ──────────────────────────────────────────────────────────────
+    def _apply_limits(self) -> None:
+        """D6：档位值来自 ThreadSpec（强模型更高）；env 显式设置优先，spec 为空回到默认。"""
+        spec_calls = int(self.spec.max_tool_calls or 0)
+        spec_seconds = float(self.spec.max_run_seconds or 0)
+        self._max_tool_calls = _env_int(ENV_MAX_TOOL_CALLS, spec_calls or DEFAULT_MAX_TOOL_CALLS)
+        self._max_run_seconds = _env_float(ENV_MAX_RUN_SECONDS,
+                                           spec_seconds or DEFAULT_MAX_RUN_SECONDS)
+
     def _log(self, text: str) -> None:
         if callable(self._log_cb):
             try:
@@ -646,7 +654,8 @@ class CodexEngine(AgentEngine):
     def _thread_params(self) -> Dict[str, Any]:
         # Codex 默认的 baseInstructions 是「编码代理」口吻，模型会去翻仓库、只描述不动手；
         # NOVAI 的场景是画布助手，用同一份 AGENTS.md 覆盖 base instructions，工具直接调。
-        instructions = engine_prompt.render_agents_md()
+        # D6：弱模型多加载一层补丁（别偷懒 / 别只交计划），强模型只有基础规则
+        instructions = engine_prompt.render_agents_md(strong=self.spec.model_tier == "strong")
         developer = ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
                      "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
                      "不要只描述打算怎么做。\n"
@@ -867,6 +876,23 @@ class CodexEngine(AgentEngine):
         self._turn_completed.clear()
         self.last_activity = _now()
         return self.turn_id
+
+    async def steer(self, message: str) -> bool:
+        """运行中补充：turn 还在跑时塞进当前 turn（下一步生效），失败返回 False 由调用方回落。"""
+        text = str(message or "").strip()
+        if not text or not self.turn_active or not self.turn_id or not self.thread_id:
+            return False
+        try:
+            await self._request("turn/steer", {
+                "threadId": self.thread_id,
+                "expectedTurnId": self.turn_id,
+                "input": [{"type": "text", "text": text}],
+            }, timeout=TURN_STEER_TIMEOUT)
+        except Exception as exc:
+            self._log("[engine] turn/steer 失败，回落 interrupt + 新 turn：%r" % (exc,))
+            return False
+        self.last_activity = _now()
+        return True
 
     async def interrupt(self, thread_id: str = "", message: str = "") -> None:
         if thread_id:

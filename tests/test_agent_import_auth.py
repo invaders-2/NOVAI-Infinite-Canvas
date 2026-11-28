@@ -86,7 +86,7 @@ class RunContextTests(unittest.TestCase):
         path = write_png(os.path.join(self.folder_b, "evil.png"))
         checked = run_context.check_paths(self.run_id, [path])
         self.assertFalse(checked["ok"])
-        self.assertEqual(checked["code"], "path_not_authorized")
+        self.assertEqual(checked["code"], "folder_forbidden")
         self.assertEqual(checked["outside"], [os.path.realpath(path)])
 
     def test_symlink_escaping_folder_is_rejected(self):
@@ -147,7 +147,7 @@ class ImportRouteTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             import_call([path], run_id=self.run_id)
         self.assertEqual(ctx.exception.status_code, 403)
-        self.assertEqual(ctx.exception.detail["code"], "path_not_authorized")
+        self.assertEqual(ctx.exception.detail["code"], "folder_forbidden")
 
     def test_symlink_outside_is_rejected(self):
         target = write_png(os.path.join(self.folder_b, "real.png"))
@@ -156,7 +156,7 @@ class ImportRouteTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             import_call([link], run_id=self.run_id)
         self.assertEqual(ctx.exception.status_code, 403)
-        self.assertEqual(ctx.exception.detail["code"], "path_not_authorized")
+        self.assertEqual(ctx.exception.detail["code"], "folder_forbidden")
 
     def test_missing_run_header_is_rejected(self):
         path = write_png(os.path.join(self.folder_a, "inside.png"))
@@ -178,7 +178,7 @@ class ImportRouteTests(unittest.TestCase):
             import_call([path], run_id=self.run_id,
                         extra={"folders": [self.folder_b], "authorized_folders": [self.folder_b]})
         self.assertEqual(ctx.exception.status_code, 403)
-        self.assertEqual(ctx.exception.detail["code"], "path_not_authorized")
+        self.assertEqual(ctx.exception.detail["code"], "folder_forbidden")
 
     def test_non_local_source_is_forbidden_before_folder_check(self):
         path = write_png(os.path.join(self.folder_a, "inside.png"))

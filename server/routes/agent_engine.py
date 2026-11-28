@@ -23,13 +23,17 @@ import os
 import shlex
 import subprocess
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from server.agent_engine import locks as lock_store
 from server.agent_engine import manager as engine_manager
+from server.agent_engine import multi_agent
 from server.agent_engine import process as engine_process
+from server.agent_engine import task_budget
+from server.agent_engine import undo as undo_store
 from server.routes.deps import deps
 
 router = APIRouter()
@@ -73,6 +77,12 @@ class InterruptPayload(BaseModel):
     message: str = ""
 
 
+class TaskUndoPayload(BaseModel):
+    # 幂等令牌：同一个 session 重复提交会被拒（第二次撤销一律 400）
+    session: str = ""
+    canvas_id: str = ""
+
+
 def _local(request: Request) -> None:
     local_token = deps.LOCAL_TOKEN
     if not local_token.is_local_request(request):
@@ -109,7 +119,7 @@ async def agent_run_approval(run_id: str, payload: ApprovalPayload, request: Req
 
 @router.post("/api/agent/runs/{run_id}/interrupt")
 async def agent_run_interrupt(run_id: str, payload: InterruptPayload, request: Request):
-    """停止 = turn/interrupt；带 message = 中断后把新消息作为新一轮 turn/start（插话）。"""
+    """停止 = turn/interrupt；带 message = 先 turn/steer 塞进当前 turn，失败再 interrupt + 新一轮。"""
     _require_edit(run_id, request)
     message = str(payload.message or "").strip()
     if len(message) > INTERRUPT_TEXT_MAX:
@@ -121,7 +131,8 @@ async def agent_run_interrupt(run_id: str, payload: InterruptPayload, request: R
             raise HTTPException(status_code=409, detail="该运行已结束，无法中断")
         raise HTTPException(status_code=409, detail="该运行不是 Codex 引擎，请用 /cancel 停止")
     return {"ok": True, "threadId": result.get("thread_id") or "",
-            "turnId": result.get("turn_id") or "", "message": bool(message)}
+            "turnId": result.get("turn_id") or "", "message": bool(message),
+            "mode": str(result.get("mode") or "")}
 
 
 def _codex_version() -> str:
@@ -154,6 +165,168 @@ def _codex_version() -> str:
     _version_cache["at"] = now
     _version_cache["value"] = value
     return value
+
+
+def _task_undo_dep(name: str) -> Any:
+    value = deps.get(name)
+    if not callable(value):
+        raise HTTPException(status_code=500, detail="多 agent 任务撤销依赖未注入：%s" % name)
+    return value
+
+
+def _task_undo_sessions(task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """这个任务的 run session（工人 + 主脑），只认 session.task_id 与任务一致的那几份。"""
+    loader = _task_undo_dep("AGENT_SESSION_LOAD")
+    task_id = str(task.get("task_id") or "")
+    run_ids = [str(task.get("brain_run_id") or "")]
+    for worker in (task.get("workers") or {}).values():
+        run_ids.append(str(worker.get("run_id") or ""))
+    rows = []  # type: List[Dict[str, Any]]
+    seen = set()
+    for run_id in run_ids:
+        if not run_id or run_id in seen:
+            continue
+        seen.add(run_id)
+        try:
+            session = loader(undo_store.session_id_for_run(run_id))
+        except Exception:
+            session = None
+        if isinstance(session, dict) and str(session.get("task_id") or "") == task_id:
+            rows.append(session)
+    return rows
+
+
+def _lock_conflict_detail(result: Dict[str, Any]) -> Dict[str, Any]:
+    blockers = []  # type: List[Dict[str, Any]]
+    for item in (result.get("conflicts") or []):
+        holder = item.get("holder") or {}
+        scope = item.get("scope") or {}
+        blockers.append({"node_id": scope.get("node_id") or scope.get("key") or "",
+                         "reason": item.get("reason") or "",
+                         "task_id": holder.get("task_id") or "",
+                         "worker_id": holder.get("worker_id") or "",
+                         "run_id": holder.get("run_id") or "",
+                         "expires_at": holder.get("expires_at") or 0})
+    first = blockers[0] if blockers else {}
+    return {"ok": False, "code": "undo_blocked_by_lock",
+            "message": "撤销要先拿节点锁，%s 正在被任务 %s 的工人 %s 占用；先停掉该工人再撤销"
+                       % (first.get("node_id") or "节点", first.get("task_id") or "?",
+                          first.get("worker_id") or "?"),
+            "conflicts": blockers, "blocked_nodes": [row["node_id"] for row in blockers]}
+
+
+async def _cancel_undo_tasks(task_ids: Iterable[Any]) -> List[str]:
+    getter = deps.get("AGENT_TASK_GET")
+    canceller = deps.get("AGENT_TASK_CANCEL")
+    terminal = deps.get("AGENT_TASK_TERMINAL") or ()
+    cancelled = []  # type: List[str]
+    if not callable(getter) or not callable(canceller):
+        return cancelled
+    for task_id in (task_ids or []):
+        try:
+            row = getter(task_id)
+        except Exception:
+            row = None
+        if not isinstance(row, dict) or row.get("status") in set(terminal):
+            continue
+        try:
+            await canceller(task_id)
+            cancelled.append(str(task_id))
+        except Exception:
+            continue
+    return cancelled
+
+
+@router.post("/api/agent/tasks/{task_id}/undo")
+async def agent_task_undo(task_id: str, request: Request,
+                          payload: Optional[TaskUndoPayload] = None):
+    """整任务撤销：把同 task 的所有工人 run 按结束时间逆序合并，一次原子写 + 一次版本快照。
+
+    撤销前逐个拿节点锁；任何一个被在跑工人占着就整体拒绝（undo_blocked_by_lock，带占用者）。
+    撤销不写新的 undo 栈；第二次撤销 400。
+    """
+    _local(request)
+    if not multi_agent.enabled():
+        raise HTTPException(status_code=404,
+                            detail={"ok": False, "code": "multi_agent_disabled",
+                                    "message": "多 agent 未启用（NOVAI_AGENT_MULTI_AGENT=0）"})
+    payload = payload if payload is not None else TaskUndoPayload()
+    tid = task_budget.safe_id(task_id)
+    task = task_budget.load_task(tid) if tid else None
+    if task is None:
+        raise HTTPException(status_code=404, detail={"ok": False, "code": "task_not_found",
+                                                     "message": "找不到这个任务的账本"})
+    canvas_id = str(task.get("canvas_id") or payload.canvas_id or "").strip()
+    if not canvas_id:
+        raise HTTPException(status_code=400, detail={"ok": False, "code": "canvas_required",
+                                                     "message": "这个任务没有绑定画布"})
+    # 画布权限沿用 run 级访问控制（按 bus 上的 canvas_id 判 owner / editor / viewer）
+    rer = deps.get("REQUIRE_RUN_ACCESS")
+    if callable(rer):
+        rer({"canvas_id": canvas_id}, request, "edit")
+    if task.get("undone_at"):
+        raise HTTPException(status_code=400, detail={"ok": False, "code": "undo_already_applied",
+                                                     "message": "这个任务已经撤销过了"})
+    if payload.session and str(task.get("last_undo_session") or "") == payload.session:
+        raise HTTPException(status_code=400, detail={"ok": False, "code": "undo_already_applied",
+                                                     "message": "这次撤销请求已经执行过了"})
+    sessions = _task_undo_sessions(task)
+    if not sessions:
+        raise HTTPException(status_code=400, detail={
+            "ok": False, "code": "undo_nothing", "message": "这个任务没有可撤销的改动"})
+    loader = _task_undo_dep("LOAD_CANVAS")
+    try:
+        canvas_now = loader(canvas_id) or {}
+    except Exception:
+        canvas_now = {}
+    merged = undo_store.task_merge(sessions, canvas_now, tid)
+    scopes = [("node", node_id) for node_id in (merged.get("node_ids") or [])]
+    lock_task_id = "undo:%s" % tid
+    if scopes:
+        acquired = lock_store.acquire(canvas_id, scopes, lock_task_id, "undo", lock_task_id,
+                                      ttl=lock_store.UNDO_TTL, canvas=canvas_now)
+        if not acquired.get("ok"):
+            raise HTTPException(status_code=409, detail=_lock_conflict_detail(acquired))
+    try:
+        cancelled = await _cancel_undo_tasks(merged.get("task_ids") or [])
+        mutate = _task_undo_dep("AGENT_MUTATE_CANVAS")
+        applier = _task_undo_dep("AGENT_UNDO_APPLY")
+        snapshot = _task_undo_dep("AGENT_CANVAS_SNAPSHOT")
+        session_save = _task_undo_dep("AGENT_SESSION_SAVE")
+        canvas, stats = mutate(canvas_id, lambda current: undo_store.apply_task_logs(
+            current, merged, applier))
+        try:
+            snapshot(canvas, note="agent task undo %s" % tid)
+        except Exception:
+            pass
+        task["undone_at"] = time.time()
+        task["last_undo_session"] = str(payload.session or "")
+        task_budget.save_task(task)
+        for session in sessions:
+            session["undone_at"] = task["undone_at"]
+            try:
+                session_save(session)
+            except Exception:
+                continue
+    finally:
+        if scopes:
+            lock_store.release(canvas_id, scopes, task_id=lock_task_id, worker_id="undo",
+                               run_id=lock_task_id)
+    unknown = stats.get("unknown") or []
+    return {"ok": True, "task_id": tid, "canvas_id": canvas_id,
+            "run_ids": merged.get("run_ids") or [],
+            "removed_nodes": int(stats.get("removed_nodes") or 0),
+            "restored_fields": int(stats.get("restored_fields") or 0),
+            "restored_nodes": int(stats.get("restored_nodes") or 0),
+            "connections": int(stats.get("connections") or 0),
+            "cancelled_tasks": len(cancelled), "batch_rows": int(merged.get("batch_rows") or 0),
+            "unknown": unknown, "workers": stats.get("workers") or [],
+            "message": "已撤销整个任务：移除 %d 个节点，还原 %d 处字段、%d 个被删节点，%d 条连线"
+                       % (int(stats.get("removed_nodes") or 0),
+                          int(stats.get("restored_fields") or 0),
+                          int(stats.get("restored_nodes") or 0),
+                          int(stats.get("connections") or 0))
+                       + ("；%d 处无法确认归属，没有改动" % len(unknown) if unknown else "")}
 
 
 @router.get("/api/agent/engine/status")

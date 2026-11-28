@@ -521,6 +521,30 @@ class AutonomyPayloadTests(unittest.TestCase):
         self.assertEqual(run["error"], "")
         self.assertNotIn("autonomy", runs[0], "不填 --autonomy 时不能改请求体，老基线要能复现")
 
+    def test_payload_carries_think_level(self):
+        """D7 强模型按档位跑：--think-level 要原样写进 /api/agent/run 请求体。"""
+        base, runs, _budgets = self._fake_backend()
+        case = agent_eval.load_cases(only=["split-grid"])[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex", think_level="xhigh")
+        self.assertEqual(run["error"], "")
+        self.assertEqual(run["think_level"], "xhigh")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["think_level"], "xhigh")
+
+    def test_payload_sends_empty_think_level_when_not_set(self):
+        """不传 --think-level 时请求体里的 think_level 就是空串（后端按模型默认档位处理）。"""
+        base, runs, _budgets = self._fake_backend()
+        case = agent_eval.load_cases(only=["split-grid"])[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex")
+        self.assertEqual(run["error"], "")
+        self.assertEqual(runs[0].get("think_level", ""), "",
+                         "不带 --think-level 时 think_level 为空串")
+        self.assertIn("think_level", runs[0])
+
     def test_managed_budget_grant_posts_like_ui(self):
         base, _runs, budgets = self._fake_backend()
         case = agent_eval.load_cases(only=["split-grid"])[0]

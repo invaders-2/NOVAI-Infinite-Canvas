@@ -22,11 +22,12 @@ from server.agent_engine.codex import CodexEngine  # noqa: E402
 FAKE = str(ROOT / "tests" / "fixtures" / "fake_codex_app_server.py")
 
 
-def make_wrapper(root, name, scenario, log):
+def make_wrapper(root, name, scenario, log, **env):
+    pairs = " ".join("%s=%s" % (key, value) for key, value in env.items())
     path = os.path.join(root, name + ".sh")
     with open(path, "w", encoding="utf-8") as handle:
-        handle.write("#!/bin/sh\nFAKE_SCENARIO=%s FAKE_LOG=%s exec %s %s\n"
-                     % (scenario, log, sys.executable, FAKE))
+        handle.write("#!/bin/sh\nFAKE_SCENARIO=%s FAKE_LOG=%s %s exec %s %s\n"
+                     % (scenario, log, pairs, sys.executable, FAKE))
     os.chmod(path, 0o755)
     return path
 
@@ -129,6 +130,41 @@ class PermissionMappingTests(ManagerCase):
         finally:
             if old is not None:
                 os.environ["NOVAI_AGENT_FULL_ACCESS"] = old
+
+
+class FolderRejectEventTests(ManagerCase):
+    """R1 被拒：越界 / 数据目录 → error code=folder_forbidden；文件夹不存在仍是 folder_not_found。"""
+
+    def _codes(self):
+        return [data.get("code") for event, data in self.events if event == "error"]
+
+    def _drive_offline(self, req):
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+                mock.patch.object(config, "codex_argv",
+                                  return_value=["/tmp/fake-codex", "app-server"]):
+            return self.run_drive(req)
+
+    def test_data_root_folder_emits_folder_forbidden(self):
+        req = self.req(run_id="run_forbid")
+        req["folder"] = self.root          # 数据目录本身：R1 必须拒绝
+        bus = self._drive_offline(req)
+        self.assertEqual(self._codes(), ["folder_forbidden"])
+        done = [data for event, data in self.events if event == "done"][-1]
+        self.assertEqual(done["status"], "failed")
+        self.assertIn("授权文件夹不能是 NOVAI 数据目录", done["message"])
+        self.assertTrue(bus.get("done"))
+        self.assertFalse(self.legacy_calls, "被拒不能回落内置引擎")
+
+    def test_missing_folder_keeps_folder_not_found(self):
+        req = self.req(run_id="run_missing")
+        req["folder"] = os.path.join(self.work, "no-such-folder")
+        self._drive_offline(req)
+        self.assertEqual(self._codes(), ["folder_not_found"])
+
+    def test_folder_forbidden_is_a_value_error(self):
+        with self.assertRaises(manager.FolderForbidden):
+            manager.resolve_folder({"folder": self.root})
+        self.assertTrue(issubclass(manager.FolderForbidden, ValueError))
 
 
 class SelectionTests(ManagerCase):
@@ -329,9 +365,9 @@ class SweepTests(ManagerCase):
 class ContinuationTests(ManagerCase):
     """turn done 与 run done 分离：插话 / 额度确认 / 超时都不能提前收掉整次运行。"""
 
-    def _wrapper(self, name, scenario, log_name):
+    def _wrapper(self, name, scenario, log_name, **env):
         log = os.path.join(self.root, log_name + ".log")
-        return make_wrapper(self.root, name, scenario, log), log
+        return make_wrapper(self.root, name, scenario, log, **env), log
 
     def _done_events(self):
         return [data for event, data in self.events if event == "done"]
@@ -339,8 +375,50 @@ class ContinuationTests(ManagerCase):
     def _messages(self):
         return [data.get("text") or "" for event, data in self.events if event == "message"]
 
-    def test_steer_keeps_run_alive_until_second_turn(self):
-        wrapper, log = self._wrapper("steer", "hang", "steer")
+    def test_steer_goes_into_the_current_turn(self):
+        """turn/steer 成功：不开第二个 turn、不 interrupt，后续事件照旧接得上。"""
+        wrapper, log = self._wrapper("steer_ok", "steps", "steer_ok", FAKE_DELAY="0.25")
+        req = self.req(run_id="run_steer_ok", canvas="canvas_steer_ok", thread="th_steer_ok")
+        bus = {"run_id": "run_steer_ok", "done": False}
+        self.buses.append(bus)
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                              "NOVAI_AGENT_CODEX_CMD": wrapper}):
+                task = asyncio.ensure_future(manager.drive_run(req, bus))
+                runner = None
+                for _ in range(100):
+                    await asyncio.sleep(0.05)
+                    runner = manager.ACTIVE.get("run_steer_ok")
+                    if runner is not None and runner["engine"].turn_active:
+                        break
+                self.assertIsNotNone(runner, "first turn 没有开始")
+                result = await manager.interrupt("run_steer_ok", "改成蓝色")
+                self.assertTrue(result["ok"])
+                self.assertEqual(result.get("mode"), "steer")
+                await asyncio.wait_for(task, timeout=30)
+
+        asyncio.run(scenario())
+        rows = [row for row in map(json.loads, open(log)) if row.get("event") == "request"]
+        methods = [row.get("method") for row in rows]
+        self.assertEqual(methods.count("turn/start"), 1, "steer 成功后不能再开第二个 turn")
+        self.assertNotIn("turn/interrupt", methods, "steer 成功时不能中断当前 turn")
+        steers = [row for row in rows if row.get("method") == "turn/steer"]
+        self.assertEqual(len(steers), 1)
+        self.assertEqual(steers[0]["params"]["expectedTurnId"], "fake-turn-1")
+        self.assertEqual(steers[0]["params"]["input"], [{"type": "text", "text": "改成蓝色"}])
+        # 后续事件连续：同一个 turn 的步骤、正文、done 都在，且只收一次尾
+        names = [event for event, _data in self.events]
+        self.assertIn("step_start", names)
+        self.assertIn("step_result", names)
+        self.assertEqual(len(self._done_events()), 1)
+        self.assertIn("好的，我处理完了。", " ".join(self._messages()))
+        self.assertTrue(bus.get("done"))
+        self.assertNotIn("run_steer_ok", manager.ACTIVE)
+
+    def test_steer_failure_falls_back_to_interrupt_and_new_turn(self):
+        """turn/steer 失败（旧版 Codex / 方法不可用）：回落原来的 interrupt + 新 turn。"""
+        wrapper, log = self._wrapper("steer_fail", "hang", "steer_fail", FAKE_STEER="fail")
         req = self.req(run_id="run_steer", canvas="canvas_steer", thread="th_steer")
         bus = {"run_id": "run_steer", "done": False}
         self.buses.append(bus)
@@ -359,6 +437,7 @@ class ContinuationTests(ManagerCase):
                 self.assertFalse(self._done_events(), "turn1 还没结束就应该没有 done")
                 result = await manager.interrupt("run_steer", "改成蓝色")
                 self.assertTrue(result["ok"])
+                self.assertEqual(result.get("mode"), "interrupt")
                 await asyncio.wait_for(task, timeout=30)
 
         asyncio.run(scenario())
@@ -367,8 +446,11 @@ class ContinuationTests(ManagerCase):
         self.assertIn("好的，我处理完了。", " ".join(self._messages()))
         self.assertNotIn("run_steer", manager.ACTIVE)
         self.assertIn("run_steer", self.unregistered)
-        turn_starts = [row for row in map(json.loads, open(log))
-                       if row.get("event") == "request" and row.get("method") == "turn/start"]
+        rows = [row for row in map(json.loads, open(log)) if row.get("event") == "request"]
+        methods = [row.get("method") for row in rows]
+        self.assertEqual(methods.count("turn/steer"), 1, "先试 steer")
+        self.assertEqual(methods.count("turn/interrupt"), 1, "steer 失败才 interrupt")
+        turn_starts = [row for row in rows if row.get("method") == "turn/start"]
         self.assertEqual(len(turn_starts), 2, "插话必须真的开第二轮 turn")
 
     def test_budget_allow_keeps_run_alive_and_grants_extra(self):

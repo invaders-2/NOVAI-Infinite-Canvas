@@ -116,10 +116,14 @@ class PromptContractTests(unittest.TestCase):
         for needle in ("run=true", "run_generation", "run_batch", "run_downstream", "apply_template",
                        "delete_node", "remove_*", "覆盖", "授权文件夹以外"):
             self.assertIn(needle, text)
-        # 不许用提问代替动手；只回文字不建卡片也算失败
+        # 不许用提问代替动手；方向没定先问、这一轮不建卡
         self.assertIn("不要用提问代替动手", text)
         self.assertIn("先建卡片", text)
+        self.assertIn("方向还没定", text)
+        self.assertIn("这一轮不建卡", text)
+        # 方向已定时才要求第一轮有工具调用
         self.assertIn("只回一段文字、一张卡片都没建", text)
+        self.assertIn("方向已定", text)
         self.assertIn("第一轮就要有工具调用", text)
         self.assertNotIn("batch 不要传 run=false", text)
 
@@ -137,8 +141,32 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("不要用提问代替动手", text)
         self.assertIn("要不要我帮你建卡片？", text)
         self.assertIn("只回一段文字、一张卡片都没建", text)
+        self.assertIn("方向已定却只回一段文字", text)
         self.assertIn("第一轮就必须有工具调用", text)
         self.assertIn("协作（collab）档", text)
+        # mt-ask：方向没定这一轮只发问答卡、不建卡；方向已定只差细节先做后问
+        self.assertIn("## 先问还是先做（方向没定 / 方向已定）", text)
+        self.assertIn("方向没定 → 先问，这一轮不建卡、不调工具", text)
+        self.assertIn("方向已定、只差细节 → 先做后问", text)
+        self.assertIn("这一轮只发问答卡", text)
+
+    def test_agents_md_layers_base_and_weak_patch(self):
+        """D6：基础规则所有模型都有；弱模型补丁层只在弱模型上加载，强模型不加载。"""
+        weak = engine_prompt.render_agents_md()
+        strong = engine_prompt.render_agents_md(strong=True)
+        self.assertIn(engine_prompt.WEAK_MODEL_PATCH_MARKER, weak)
+        self.assertIn("## 弱模型补丁", weak)
+        self.assertIn("别偷懒", weak)
+        self.assertIn("别只交计划", weak)
+        self.assertNotIn(engine_prompt.WEAK_MODEL_PATCH_MARKER, strong)
+        self.assertNotIn("## 弱模型补丁", strong)
+        for needle in ("## 怎么工作", "## 先问还是先做", "## 直接做 vs 必须确认（协作档口径）",
+                       "## 画布知识（BEAT）", "## 文件与授权文件夹", "novai_task_wait",
+                       "不要用提问代替动手"):
+            self.assertIn(needle, weak)
+            self.assertIn(needle, strong)
+        # 默认参数保持旧行为（弱模型），现有调用 render_agents_md() 不需要改
+        self.assertEqual(weak, engine_prompt.render_agents_md(strong=False))
 
     def test_managed_and_auto_blocks_are_byte_identical_to_the_old_contract(self):
         """托管 / 自动推进档的注入文案逐字不变（这次只改协作档语义）。"""

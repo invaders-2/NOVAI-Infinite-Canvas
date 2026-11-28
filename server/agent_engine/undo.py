@@ -9,6 +9,11 @@
   没有 id 就不记；用户同期手动改的节点永远不会被记进 undo_log。
 - 会话记录仍落在 data/agent_sessions/，/api/agent/undo 按 run_id 找得到。
 
+多 agent P0 增两样东西（不改上面的求差算法）：
+- session 归属字段 task_id / worker_id / parent_run_id / batch_id（start 的可选参数，旧调用不传也照旧）；
+- 任务级合并：task_merge 把同 task 的多个 run session 按 ended_at 逆序拼成一次可应用的合并 log，
+  apply_task_logs 复用调用方注入的 applier 在同一个画布对象上依次应用（一次原子写 + 一次快照）。
+
 依赖由 main 注入：load_canvas / save_session / snapshot_canvas。本模块不 import main。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
@@ -258,7 +263,8 @@ def merge_batch_expansion(log: Dict[str, Any], canvas: Any) -> Dict[str, Any]:
     return expansion
 
 
-def start(run_id: str, canvas_id: str, instruction: str = "") -> Dict[str, Any]:
+def start(run_id: str, canvas_id: str, instruction: str = "", task_id: str = "",
+          worker_id: str = "", parent_run_id: str = "", batch_id: str = "") -> Dict[str, Any]:
     run_id = str(run_id or "").strip()
     canvas_id = str(canvas_id or "").strip()
     if not run_id or not canvas_id:
@@ -279,8 +285,15 @@ def start(run_id: str, canvas_id: str, instruction: str = "") -> Dict[str, Any]:
         "status": "running",
         "created_at": time.time(),
         "updated_at": time.time(),
+        "started_at": time.time(),
+        "ended_at": 0.0,
         "version": version,
         "undo_log": _empty_log(),
+        # 多 agent 归属：P0 只是记下来，任务级撤销按 task_id 聚合（旧调用不传 = 空串）
+        "task_id": str(task_id or "").strip(),
+        "worker_id": str(worker_id or "").strip(),
+        "parent_run_id": str(parent_run_id or "").strip(),
+        "batch_id": str(batch_id or "").strip(),
     }
     _save(session)
     with _lock:
@@ -328,7 +341,8 @@ def _diff_for_ids(before: Dict[str, Any], after: Dict[str, Any],
             keys = sorted({key for key in set(old) | set(new)
                            if old.get(key) != new.get(key) or (key in old) != (key in new)})
             if keys:
-                modified[node_id] = {"before": copy.deepcopy(old), "keys": keys}
+                modified[node_id] = {"before": copy.deepcopy(old), "keys": keys,
+                                     "after": copy.deepcopy(new)}
     bconn, aconn = _conn_map(before), _conn_map(after)
     added, removed = [], []
     for key, conn in aconn.items():
@@ -357,6 +371,8 @@ def _merge_log(log: Dict[str, Any], diff: Dict[str, Any]) -> None:
             continue
         current = log["modified"].setdefault(node_id, {"before": entry["before"], "keys": []})
         current["keys"] = sorted(set(current.get("keys") or []) | set(entry["keys"]))
+        if isinstance(entry.get("after"), dict):
+            current["after"] = copy.deepcopy(entry["after"])
     for node_id, old in diff["deleted"].items():
         if node_id in log["created"]:
             log["created"].remove(node_id)
@@ -416,8 +432,189 @@ def end(run_id: str, status: str = "finished") -> None:
     final_status = str(status or "finished")
     session["status"] = "finished" if final_status in ("ok", "finished", "") else final_status
     session["updated_at"] = time.time()
+    session["ended_at"] = time.time()
     session["undo_log"] = state["log"]
     _save(session)
+
+
+def session_id_for_run(run_id: Any) -> str:
+    key = str(run_id or "").strip()
+    return ("codex_%s" % key) if key else ""
+
+
+def _ended_at(session: Dict[str, Any]) -> float:
+    for key in ("ended_at", "updated_at", "created_at"):
+        try:
+            value = float(session.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            return value
+    return 0.0
+
+
+def _log_node_ids(log: Dict[str, Any]) -> List[str]:
+    ids = []  # type: List[str]
+    seen = set()
+    for node_id in (log.get("created") or []):
+        text = str(node_id or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            ids.append(text)
+    for key in ("modified", "deleted"):
+        section = log.get(key)
+        if not isinstance(section, dict):
+            continue
+        for node_id in section.keys():
+            text = str(node_id or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                ids.append(text)
+    return ids
+
+
+def task_merge(sessions: Iterable[Dict[str, Any]], canvas: Any = None,
+               task_id: str = "") -> Dict[str, Any]:
+    """把同 task 的多个 run session 合并成「一次可应用」的撤销计划。
+
+    顺序：ended_at 逆序（后做的先撤），同刻按 run_id 升序（稳定）；每个 run 的 log 先做
+    批量行节点展开（merge_batch_expansion），再合并 task_ids / unknown / 节点集合。
+    返回里的 logs 就是应用顺序，调用方拿它 + apply_task_logs 一次性应用。
+    """
+    rows = []  # type: List[Dict[str, Any]]
+    for session in sessions or []:
+        if not isinstance(session, dict):
+            continue
+        if not isinstance(session.get("undo_log"), dict):
+            continue
+        rows.append(session)
+    rows.sort(key=lambda item: (-_ended_at(item), str(item.get("run_id") or "")))
+    merged = {
+        "task_id": str(task_id or ""),
+        "canvas_id": "",
+        "run_ids": [],
+        "session_ids": [],
+        "logs": [],
+        "created": [],
+        "modified": {},
+        "deleted": {},
+        "conn_added": [],
+        "conn_removed": [],
+        "task_ids": [],
+        "node_ids": [],
+        "unknown": [],
+        "batch_rows": 0,
+    }  # type: Dict[str, Any]
+    seen_nodes = set()
+    for session in rows:
+        log = copy.deepcopy(session.get("undo_log") or {})
+        if isinstance(canvas, dict):
+            expansion = merge_batch_expansion(log, canvas)
+            merged["batch_rows"] += len(expansion.get("row_ids") or [])
+        run_id = str(session.get("run_id") or "").strip()
+        merged["run_ids"].append(run_id)
+        merged["session_ids"].append(str(session.get("session_id") or session_id_for_run(run_id)))
+        if not merged["canvas_id"]:
+            merged["canvas_id"] = str(session.get("canvas_id") or "")
+        if not merged["task_id"]:
+            merged["task_id"] = str(session.get("task_id") or "")
+        merged["logs"].append({"run_id": run_id,
+                               "worker_id": str(session.get("worker_id") or ""),
+                               "session_id": str(session.get("session_id") or session_id_for_run(run_id)),
+                               "ended_at": _ended_at(session),
+                               "log": log})
+        for node_id in _log_node_ids(log):
+            if node_id not in seen_nodes:
+                seen_nodes.add(node_id)
+                merged["node_ids"].append(node_id)
+        for node_id in (log.get("created") or []):
+            if node_id not in merged["created"]:
+                merged["created"].append(node_id)
+        if isinstance(log.get("modified"), dict):
+            for node_id, entry in log["modified"].items():
+                merged["modified"].setdefault(node_id, entry)
+        if isinstance(log.get("deleted"), dict):
+            for node_id, entry in log["deleted"].items():
+                merged["deleted"].setdefault(node_id, entry)
+        for key in ("conn_added", "conn_removed"):
+            for item in (log.get(key) or []):
+                row = list(item) if isinstance(item, (list, tuple)) else [item]
+                if row not in merged[key]:
+                    merged[key].append(row)
+        for item in (log.get("task_ids") or []):
+            if item not in merged["task_ids"]:
+                merged["task_ids"].append(item)
+        for item in (log.get("unknown") or []):
+            if item not in merged["unknown"]:
+                merged["unknown"].append(item)
+    merged["node_ids"].sort()
+    return merged
+
+
+def _node_matches(node: Dict[str, Any], expected: Dict[str, Any],
+                  keys: Iterable[str]) -> bool:
+    for key in keys:
+        if (key in expected) != (key in node):
+            return False
+        if key in expected and expected.get(key) != node.get(key):
+            return False
+    return True
+
+
+def _skip_user_changed(canvas: Dict[str, Any], log: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """撤销前先看「当前值是否还是这次运行之后的值」：不是就说明用户中途改过，跳过并记 unknown。"""
+    modified = log.get("modified")
+    if not isinstance(modified, dict) or not isinstance(canvas, dict):
+        return []
+    nodes = _node_map(canvas)
+    skipped = []  # type: List[Dict[str, Any]]
+    for node_id in list(modified.keys()):
+        entry = modified.get(node_id)
+        if not isinstance(entry, dict):
+            continue
+        expected = entry.get("after")
+        node = nodes.get(node_id)
+        if not isinstance(expected, dict) or node is None:
+            continue
+        if _node_matches(node, expected, entry.get("keys") or []):
+            continue
+        skipped.append({"node_id": node_id,
+                        "reason": "撤销前这个节点已经被改过（当前值和这次运行后的值不一致），跳过不覆盖"})
+        modified.pop(node_id, None)
+    return skipped
+
+
+def apply_task_logs(canvas: Dict[str, Any], merged: Dict[str, Any],
+                    applier: Any) -> Dict[str, Any]:
+    """在同一个画布对象上按 task_merge 的顺序应用每个 run 的 log（一次原子写）。
+
+    applier 由调用方注入（main._agent_undo_apply），本模块不改求差 / 逆向算法；
+    用户中途改过的节点在应用前剔掉并记 unknown，绝不覆盖。
+    """
+    stats = {"removed_nodes": 0, "restored_fields": 0, "restored_nodes": 0,
+             "connections": 0, "unknown": [], "workers": []}  # type: Dict[str, Any]
+    if not isinstance(canvas, dict) or not isinstance(merged, dict) or not callable(applier):
+        return stats
+    for item in (merged.get("unknown") or []):
+        stats["unknown"].append(item)
+    for row in (merged.get("logs") or []):
+        log = row.get("log") if isinstance(row, dict) else None
+        if not isinstance(log, dict):
+            continue
+        skipped = _skip_user_changed(canvas, log)
+        part = applier(canvas, log) or {}
+        worker_stats = {"run_id": str(row.get("run_id") or ""),
+                        "worker_id": str(row.get("worker_id") or ""),
+                        "removed_nodes": int(part.get("removed_nodes") or 0),
+                        "restored_fields": int(part.get("restored_fields") or 0),
+                        "restored_nodes": int(part.get("restored_nodes") or 0),
+                        "connections": int(part.get("connections") or 0),
+                        "unknown": skipped}
+        stats["workers"].append(worker_stats)
+        for key in ("removed_nodes", "restored_fields", "restored_nodes", "connections"):
+            stats[key] += worker_stats[key]
+        stats["unknown"].extend(skipped)
+    return stats
 
 
 def reset_for_tests() -> None:

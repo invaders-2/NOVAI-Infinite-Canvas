@@ -266,7 +266,8 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
     config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token,
                                 model_context_window=model_context_window,
                                 model_auto_compact_token_limit=model_auto_compact_token_limit)
-    agents_text = engine_prompt.render_agents_md()
+    # 落盘只放基础规则：弱模型补丁按 thread 的 baseInstructions 追加，强模型不该看到它
+    agents_text = engine_prompt.render_agents_md(strong=True)
     with _write_lock:
         config_changed = _atomic_write(config_path, config_text, mode=0o600 if token else None)
         agents_changed = _atomic_write(agents_path, agents_text)

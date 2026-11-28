@@ -181,7 +181,7 @@ class AuthorizationTests(CutoutBatchBase):
         with self.assertRaises(main.AgentToolError) as ctx:
             self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"],
                              "folder": outside})
-        self.assertEqual(ctx.exception.code, "path_not_authorized")
+        self.assertEqual(ctx.exception.code, "folder_forbidden")
         self.assertEqual(ctx.exception.status_code, 403)
         self.assertEqual(os.listdir(outside), [], "越界目录不许写任何东西")
 
@@ -190,14 +190,14 @@ class AuthorizationTests(CutoutBatchBase):
         with self.assertRaises(main.AgentToolError) as ctx:
             self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"],
                              "folder": os.path.join(self.root, "..", "cb-escape")})
-        self.assertEqual(ctx.exception.code, "path_not_authorized")
+        self.assertEqual(ctx.exception.code, "folder_forbidden")
 
     def test_no_run_registration_rejected(self):
         cid = self.make_canvas(1)
         main._AGENT_BEAT_RUN_ID.set("")
         with self.assertRaises(main.AgentToolError) as ctx:
             self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"]})
-        self.assertEqual(ctx.exception.code, "path_not_authorized")
+        self.assertEqual(ctx.exception.code, "folder_forbidden")
 
     def test_default_folder_is_baidi_daochu_and_created(self):
         cid = self.make_canvas(2)
@@ -227,7 +227,7 @@ class AuthorizationTests(CutoutBatchBase):
             with self.assertRaises(main.AgentToolError) as ctx:
                 self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"],
                                  "folder": os.path.join(link, "nested")})
-        self.assertEqual(ctx.exception.code, "path_not_authorized")
+        self.assertEqual(ctx.exception.code, "folder_forbidden")
         self.assertEqual(os.listdir(outside), [], "不能顺着符号链接在授权目录外建目录")
 
 

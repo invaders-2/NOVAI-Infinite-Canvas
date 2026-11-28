@@ -9,6 +9,9 @@
        python tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3921 --data-dir /tmp/novai-eval-codex \
            --provider apimart --model gpt-5.4-mini --out tools/agent_eval/reports/<时间>-codex --dump-events
 
+--think-level low/mid/high/xhigh/max 只对真后端模式生效（写进 /api/agent/run 请求体的 think_level）；
+不填 = 空串（后端按默认档位处理）。进程内模式不支持该参数，传了会忽略并在报告 meta 里注明。
+
 只花对话模型的钱，不花生成额度：智能画布 BEAT 的生成一律停在「待生成卡片」，评测不点执行。
 进程内模式每次在临时目录建独立数据目录，只从 --source-data 复制 API 配置；真后端模式由调用方
 用独立端口 + 独立 NOVAI_DATA_DIR 起后端，占位素材只写 <data-dir>/output，不碰正式数据。
@@ -621,8 +624,11 @@ def case_instructions(case):
     return [str(case.get("instruction") or "").strip()]
 
 
+THINK_LEVELS = ("low", "mid", "high", "xhigh", "max")
+
+
 def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeout=600, autonomy="",
-                  budget_grant=None):
+                  budget_grant=None, think_level=""):
     """在同一张画布上发一轮指令（多轮用例就是同一个 canvas_id 发多次，和面板里连着说话一致）。"""
     focus = case.get("focus") or {}
     payload = {
@@ -634,6 +640,8 @@ def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeo
         "model": model,
         "max_steps": 0,
         "approved_steps": [],
+        # --think-level 的原样值；不填就是空串（AgentRunRequest 默认按空处理，后端用模型默认档位）
+        "think_level": str(think_level or "").strip().lower(),
         "focus": {
             "selected_node_ids": list(focus.get("selected") or []),
             "references": [{"id": nid, "source": "node"} for nid in focus.get("references") or []],
@@ -660,7 +668,7 @@ def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeo
 
 
 def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint="", autonomy="",
-                  budget_grant=None, execute=True):
+                  budget_grant=None, execute=True, think_level=""):
     """走真实 HTTP /api/agent/run + SSE 跑一条用例；事件形状对 Codex / legacy 都原样保留。
 
     多轮用例（case.turns）每轮单独发一次请求、共用同一张画布，事件上带 turn 序号；
@@ -682,7 +690,7 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
     limit_stop = ""
     for index, text in enumerate(instructions):
         turn = run_turn_live(base_url, canvas_id, case, text, provider, model, timeout=timeout,
-                             autonomy=autonomy, budget_grant=budget_grant)
+                             autonomy=autonomy, budget_grant=budget_grant, think_level=think_level)
         for event in turn["events"]:
             events.append(dict(event, turn=index + 1))
         total_seconds += float(turn["seconds"] or 0)
@@ -704,7 +712,8 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
     after = records[-1]["after"] if records else (before or {"nodes": [], "connections": []})
     run = {"events": events, "before": before, "after": after, "seconds": round(total_seconds, 1),
            "error": "；".join(errors), "engine_hint": engine_hint, "canvas_id": canvas_id,
-           "autonomy": autonomy, "budget_grant": last_grant, "turns": records,
+           "autonomy": autonomy, "think_level": str(think_level or "").strip().lower(),
+           "budget_grant": last_grant, "turns": records,
            "limit_hit": limit_hit, "limit_stop": limit_stop}
     if execute and case.get("execute"):
         run["real"] = execute_pending_generation(base_url, canvas_id, case, run)
@@ -1920,7 +1929,8 @@ def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
 
 
 def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=600, log=print,
-                 engine_hint="", dump_dir=None, autonomy="", budget_grant=None, execute=True):
+                 engine_hint="", dump_dir=None, autonomy="", budget_grant=None, execute=True,
+                 think_level=""):
     """真后端模式：每条用例顺序跑（一个后端同时只跑一条，避免画布/额度互相干扰）。"""
     results = []
     dump_path = Path(dump_dir) if dump_dir else None
@@ -1931,7 +1941,7 @@ def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=6
             log(f"▶ {case['id']}（{attempt + 1}/{repeat}）{case['instruction'][:40]}")
             run = run_case_live(base_url, data_dir, case, provider, model, timeout=timeout,
                                 engine_hint=engine_hint, autonomy=autonomy, budget_grant=budget_grant,
-                                execute=execute)
+                                execute=execute, think_level=think_level)
             summary = summarize_run(run)
             scored = score_case(case, summary, run["error"])
             record = _result_record(case, attempt, run, summary, scored)
@@ -1989,16 +1999,18 @@ def _run_live(args, cases):
     started = time.strftime("%Y-%m-%d %H:%M")
     out = Path(args.out) if args.out else HERE / "reports" / (time.strftime("%Y%m%d-%H%M%S") + "-" + engine)
     autonomy = str(args.autonomy or "").strip().lower()
+    think_level = str(args.think_level or "").strip().lower()
     budget_grant = parse_budget_spec(args.managed_budget)
     results = run_all_live(args.base_url, data_dir, cases, provider, model, repeat=max(1, args.repeat),
                            timeout=args.timeout, engine_hint=engine,
                            dump_dir=out if args.dump_events else None, autonomy=autonomy,
-                           budget_grant=budget_grant, execute=not args.no_execute)
+                           budget_grant=budget_grant, execute=not args.no_execute,
+                           think_level=think_level)
     report = build_report(results, {
         "started": started, "provider": provider, "model": model, "repeat": args.repeat,
         "mode": "live", "base_url": args.base_url, "engine": engine,
         "engine_status": status, "timeout": args.timeout, "autonomy": autonomy or "collab",
-        "managed_budget": budget_grant,
+        "think_level": think_level, "managed_budget": budget_grant,
     })
     diff = None
     if args.baseline:
@@ -2023,6 +2035,9 @@ def main_cli(argv=None):
     ap.add_argument("--model", default="", help="对话模型（进程内不填=设置默认；真后端默认 gpt-5.4-mini）")
     ap.add_argument("--autonomy", default="",
                     help="真后端模式：自治档位 collab/auto/managed，写进 /api/agent/run 请求体；不填=不带该字段（保持老行为）")
+    ap.add_argument("--think-level", default="",
+                    help="真后端模式：思考档位 low/mid/high/xhigh/max，写进 /api/agent/run 请求体；"
+                         "不填=空串（后端用模型默认档位）；进程内模式不支持，会忽略并注明")
     ap.add_argument("--managed-budget", default="",
                     help="托管档额度授权（和面板点授权同一个接口），形如 image=24,video=8；"
                          "不填=不授权（托管档会在第一个生成步骤前停在 budget_required）")
@@ -2050,6 +2065,8 @@ def main_cli(argv=None):
 
     if str(args.autonomy or "").strip().lower() not in ("", "collab", "auto", "managed"):
         ap.error("--autonomy 只能是 collab / auto / managed（或留空）")
+    if str(args.think_level or "").strip().lower() not in ("",) + THINK_LEVELS:
+        ap.error("--think-level 只能是 low / mid / high / xhigh / max（或留空）")
     try:
         parse_budget_spec(args.managed_budget)
     except ValueError as exc:
@@ -2059,6 +2076,11 @@ def main_cli(argv=None):
         return _run_live(args, cases)
     if not args.source_data:
         ap.error("进程内模式需要 --source-data；要跑 Codex / 真后端请用 --base-url + --data-dir")
+    think_note = ""
+    if str(args.think_level or "").strip():
+        think_note = ("进程内模式不支持 --think-level，已忽略：只有 --base-url 真后端模式会把 "
+                      "think_level 带进 /api/agent/run")
+        print("! " + think_note, file=sys.stderr)
     tmp = tempfile.mkdtemp(prefix="novai-agent-eval-")
     copied = prepare_data_dir(args.source_data, tmp)
     if not copied:
@@ -2076,9 +2098,12 @@ def main_cli(argv=None):
             return 2
         started = time.strftime("%Y-%m-%d %H:%M")
         results = run_all(novai_main, cases, chat, repeat=max(1, args.repeat), timeout=args.timeout)
-        report = build_report(results, {"started": started, "provider": chat.get("provider"),
-                                        "model": chat.get("model"), "repeat": args.repeat,
-                                        "mode": "in-process", "engine": "legacy(in-process)"})
+        meta = {"started": started, "provider": chat.get("provider"),
+                "model": chat.get("model"), "repeat": args.repeat,
+                "mode": "in-process", "engine": "legacy(in-process)"}
+        if think_note:
+            meta["think_level_note"] = think_note
+        report = build_report(results, meta)
         diff = None
         if args.baseline:
             with open(args.baseline, "r", encoding="utf-8") as fh:

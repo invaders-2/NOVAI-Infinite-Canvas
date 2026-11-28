@@ -26,7 +26,7 @@ _runs = {}  # type: Dict[str, List[str]]
 CODE_RUN_REQUIRED = "run_id_required"
 CODE_NOT_REGISTERED = "run_not_registered"
 CODE_NO_FOLDERS = "no_authorized_folders"
-CODE_OUTSIDE = "path_not_authorized"
+CODE_OUTSIDE = "folder_forbidden"
 
 
 def real_path(path: Any) -> str:

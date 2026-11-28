@@ -31,15 +31,17 @@ import re
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from server.agent_engine import base as engine_base
 from server.agent_engine import config as engine_config
+from server.agent_engine import model_route as engine_model_route
 from server.agent_engine import redact as engine_redact
 from server.agent_engine import stats as engine_stats_store
 from server.agent_engine import store as engine_store
 from server.agent_engine.base import (
-    DONE, ENGINE_CODEX, ENGINE_FALLBACK, ENGINE_LEGACY, ERROR, MESSAGE, EngineEvent,
+    DONE, ENGINE_CODEX, ENGINE_FALLBACK, ENGINE_LEGACY, ERROR, MESSAGE, MESSAGE_DELTA,
+    REASONING_DELTA, THOUGHT, EngineEvent,
     EngineUnavailable, ThreadSpec, ENV_ENGINE, ENV_FULL_ACCESS, ENV_IDLE_SECONDS,
     DEFAULT_IDLE_SECONDS,
 )
@@ -54,6 +56,8 @@ AUTONOMY_APPROVAL = {
     "managed": "never",
 }
 DEFAULT_APPROVAL = "on-request"
+# 多 agent 锁扫描：沿用空闲回收的定时器，每 10s 扫一次过期 / 孤儿锁（开关关时整段跳过）
+LOCK_SCAN_INTERVAL_SECONDS = 10.0
 SANDBOX_DEFAULT = "workspace-write"
 SANDBOX_FULL = "danger-full-access"
 SWEEP_INTERVAL_SECONDS = 5.0
@@ -63,6 +67,7 @@ DEFAULT_APPROVAL_TIMEOUT = 600.0
 _RUNTIME = {}  # type: Dict[str, Any]
 ACTIVE = {}  # type: Dict[str, Dict[str, Any]]
 _sweeper_task = None  # type: Optional[asyncio.Task]
+_last_lock_scan_at = 0.0
 
 
 # ── 依赖注入 ──────────────────────────────────────────────────────────────
@@ -213,6 +218,10 @@ FOLDER_DATA_ROOT_REJECTED = ("授权文件夹不能是 NOVAI 数据目录、不�
                             "%s（数据目录：%s）")
 
 
+class FolderForbidden(ValueError):
+    """授权文件夹被拒（数据目录 / 越界）：事件 code 用 folder_forbidden，与「找不到」区分开。"""
+
+
 def _within(child: str, parent: str) -> bool:
     """child 是否等于 parent 或在 parent 之下（两边都必须已 realpath）。"""
     try:
@@ -232,7 +241,7 @@ def _reject_data_root_folder(path: str) -> str:
     root = os.path.realpath(os.path.abspath(os.path.expanduser(data_root)))
     target = os.path.realpath(path)
     if _within(target, root) or _within(root, target):
-        raise ValueError(FOLDER_DATA_ROOT_REJECTED % (target, root))
+        raise FolderForbidden(FOLDER_DATA_ROOT_REJECTED % (target, root))
     return target
 
 
@@ -298,8 +307,24 @@ def think_level_of(req: Dict[str, Any]) -> str:
     return str((chat or {}).get("think_level") or "").strip() if isinstance(chat, dict) else ""
 
 
+def _settings_snapshot() -> Dict[str, Any]:
+    loader = _dep("load_settings")
+    if not callable(loader):
+        return {}
+    try:
+        data = loader() or {}
+    except Exception as exc:
+        _log("[engine] 读取设置失败（按空设置处理）：%r" % (exc,))
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
     provider, model = _model_of(req)
+    settings = _settings_snapshot()
+    _strong_provider, strong_model = engine_model_route.strong_model_ref(settings)
+    tier = engine_model_route.model_tier(model, strong_model)
+    max_tool_calls, max_run_seconds = engine_model_route.limits_for_tier(tier)
     port = runtime_port()
     token_getter = _dep("local_token")
     token = str(token_getter() or "") if callable(token_getter) else ""
@@ -344,6 +369,10 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         # A5：每轮拼在用户输入前面的焦点 / 技能段
         focus_brief=str((req or {}).get("focus_brief") or ""),
         skill_brief=str((req or {}).get("skill_brief") or ""),
+        # D6：模型档位与运行边界（强模型更高；None = 沿用 codex 的 env / 默认值）
+        model_tier=tier,
+        max_tool_calls=max_tool_calls,
+        max_run_seconds=max_run_seconds,
     )
 
 
@@ -362,6 +391,19 @@ def codex_active() -> bool:
 
 def active_run(run_id: str) -> Optional[Dict[str, Any]]:
     return ACTIVE.get(str(run_id or "").strip())
+
+
+def workers_summary() -> List[Dict[str, Any]]:
+    """多 agent 的工人摘要（/api/agent/engine/status 的 workers[]）；没有工人 / 开关关时为空数组。"""
+    from server.agent_engine import multi_agent
+    if not multi_agent.enabled():
+        return []
+    try:
+        from server.agent_engine import task_budget
+        return task_budget.active_workers()
+    except Exception as exc:
+        _log("[engine] 工人摘要读取失败：%r" % exc)
+        return []
 
 
 def status() -> Dict[str, Any]:
@@ -395,6 +437,7 @@ def status() -> Dict[str, Any]:
         "sandbox": sandbox_mode(),
         "idle_seconds": idle_seconds(),
         "active_runs": rows,
+        "workers": workers_summary(),
     }
 
 
@@ -469,10 +512,15 @@ def _timing_payload(req: Dict[str, Any], started_at: float) -> Dict[str, Any]:
 
 def _run_start_payload(req: Dict[str, Any], spec: Optional[ThreadSpec]) -> Dict[str, Any]:
     chat = req.get("chat") if isinstance(req.get("chat"), dict) else {}
-    return {"run_id": str(req.get("run_id") or ""), "canvas_id": str(req.get("canvas_id") or ""),
-            "model": (spec.model if spec is not None else str(chat.get("model") or "")),
-            "max_steps": req.get("max_steps") or 0,
-            "engine": ENGINE_CODEX if spec is not None else ENGINE_LEGACY}
+    payload = {"run_id": str(req.get("run_id") or ""), "canvas_id": str(req.get("canvas_id") or ""),
+               "model": (spec.model if spec is not None else str(chat.get("model") or "")),
+               "max_steps": req.get("max_steps") or 0,
+               "engine": ENGINE_CODEX if spec is not None else ENGINE_LEGACY}
+    if spec is not None and spec.model_tier == engine_model_route.TIER_STRONG:
+        payload["model_tier"] = spec.model_tier
+    if isinstance(req.get("model_route"), dict):
+        payload["model_route"] = dict(req.get("model_route") or {})
+    return payload
 
 
 def _done_payload(req: Dict[str, Any], status: str, message: str, steps: int = 0) -> Dict[str, Any]:
@@ -546,7 +594,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         folder = resolve_folder(req)
     except ValueError as exc:
         outcome["detail"] = str(exc)
-        _publish(bus, ERROR, {"message": str(exc), "code": "folder_not_found"})
+        code = "folder_forbidden" if isinstance(exc, FolderForbidden) else "folder_not_found"
+        _publish(bus, ERROR, {"message": str(exc), "code": code})
         _publish(bus, DONE, _done_payload(req, "failed", str(exc)))
         _close_bus(bus)
         return
@@ -633,8 +682,37 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 await _drive_legacy(req, bus)
                 return
             raise
+        streams = {}  # type: Dict[str, Any]
+
+        def flush_stream(name: str) -> None:
+            redactor = streams.pop(name, None)
+            if redactor is None:
+                return
+            text = redactor.flush()
+            if text:
+                _publish(bus, name, {"text": text})
+
         async for event in engine.events():
-            payload = engine_redact.redact_value(_public_payload(event.data), secrets)
+            payload = _public_payload(event.data)
+            if event.name in (MESSAGE_DELTA, REASONING_DELTA):
+                # 推理 / 正文是增量流：按累计文本打码，密钥被切在两块之间也不会漏
+                redactor = streams.get(event.name)
+                if redactor is None:
+                    redactor = engine_redact.StreamRedactor(secrets)
+                    streams[event.name] = redactor
+                text = redactor.feed(payload.get("text") or "")
+                if not text:
+                    continue
+                payload["text"] = text
+            else:
+                if event.name == MESSAGE:
+                    flush_stream(MESSAGE_DELTA)
+                elif event.name == THOUGHT:
+                    flush_stream(REASONING_DELTA)
+                elif event.name in (DONE, ERROR):
+                    flush_stream(MESSAGE_DELTA)
+                    flush_stream(REASONING_DELTA)
+                payload = engine_redact.redact_value(payload, secrets)
             if event.name != DONE:
                 if event.name == MESSAGE and payload.get("text"):
                     runner["last_message"] = str(payload.get("text") or "")
@@ -669,6 +747,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 runner["assistant_appended"] = bool(reply_text)
             _publish(bus, DONE, payload)
             break
+        flush_stream(MESSAGE_DELTA)
+        flush_stream(REASONING_DELTA)
         if not finished and not (runner or {}).get("reclaimed"):
             _publish(bus, ERROR, {"message": "Codex 会话没有给出完成事件就结束了",
                                   "code": "codex_no_done"})
@@ -700,6 +780,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 "finished_at": time.time()})
         if runner is not None:
             _dep_call("undo_end", run_id, str(runner.get("final_status") or "finished"))
+            _release_multi_agent_run(run_id)
             if started and not runner.get("assistant_appended"):
                 reply = str(runner.get("last_message") or "")
                 if not reply:
@@ -753,12 +834,25 @@ async def interrupt(run_id: str, message: str = "") -> Dict[str, Any]:
     engine = runner.get("engine")
     if not _is_codex_engine(engine):
         return {"ok": False, "code": "not_codex"}
+    text = str(message or "").strip()
+    # 运行中补充：turn 还在跑时先 turn/steer（当前 turn 的下一步生效），失败才回落 interrupt + 新 turn
+    steer = getattr(engine, "steer", None)
+    if text and callable(steer) and getattr(engine, "turn_active", False) and getattr(engine, "turn_id", ""):
+        try:
+            steered = bool(await steer(text))
+        except Exception as exc:
+            _log("[engine] turn/steer 异常，回落 interrupt：%r" % (exc,))
+            steered = False
+        if steered:
+            return {"ok": True, "thread_id": engine.thread_id, "turn_id": engine.turn_id,
+                    "mode": "steer"}
     # 插话 = interrupt(message)：被中断旧 turn 的 done 不能当整次运行结束，先吞一次
     if message and getattr(engine, "turn_active", False):
         runner["continuation_pending"] = True
     task = asyncio.ensure_future(engine.interrupt(message=message))
     runner["interrupt_task"] = task
-    return {"ok": True, "thread_id": engine.thread_id, "turn_id": engine.turn_id}
+    return {"ok": True, "thread_id": engine.thread_id, "turn_id": engine.turn_id,
+            "mode": "interrupt" if message else "stop"}
 
 
 # ── 空闲回收 ──────────────────────────────────────────────────────────────
@@ -787,11 +881,48 @@ async def sweep_once() -> List[str]:
     return reclaimed
 
 
+def _release_multi_agent_run(run_id: str) -> None:
+    """运行结束 / 取消 / 超时统一释放该 run 的锁并回收剩余切片（开关关时什么都不做）。"""
+    from server.agent_engine import multi_agent
+    if not multi_agent.enabled():
+        return
+    try:
+        from server.agent_engine import locks
+        locks.release_run(run_id)
+    except Exception as exc:
+        _log("[engine] 释放节点锁失败：%r" % exc)
+    try:
+        from server.agent_engine import task_budget
+        task_budget.recycle_run(run_id)
+    except Exception as exc:
+        _log("[engine] 回收剩余切片失败：%r" % exc)
+
+
+def scan_locks_once(active_run_ids: Optional[Iterable[str]] = None) -> List[str]:
+    """把过期 / owner 已不在 ACTIVE 的锁置 expired（空闲回收循环每 10s 调一次）。"""
+    from server.agent_engine import multi_agent
+    if not multi_agent.enabled():
+        return []
+    active = set(ACTIVE.keys()) if active_run_ids is None else set(active_run_ids)
+    try:
+        from server.agent_engine import locks
+        expired = locks.scan_once(active_run_ids=active)
+    except Exception as exc:
+        _log("[engine] 锁扫描失败：%r" % exc)
+        return []
+    return [str(row.get("scope_key") or "") for row in expired if row.get("scope_key")]
+
+
 async def _sweeper_loop() -> None:
+    global _last_lock_scan_at
     while True:
         try:
             await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
             await sweep_once()
+            now = time.time()
+            if now - _last_lock_scan_at >= LOCK_SCAN_INTERVAL_SECONDS:
+                _last_lock_scan_at = now
+                await asyncio.to_thread(scan_locks_once)
         except asyncio.CancelledError:
             return
         except Exception as exc:

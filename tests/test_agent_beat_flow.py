@@ -102,17 +102,44 @@ class HelperTests(unittest.TestCase):
         self.assertIn("必须是 options", item["recommended"]["description"])
         self.assertIn("recommended", main._AGENT_ASK_TOOL_DEF["function"]["description"])
 
-    def test_questions_keep_recommended_and_unknown_keys(self):
+    def test_questions_keep_recommended_and_descs_but_drop_unknown_keys(self):
         qs = main._agent_questions_clean([{
             "question": "用在哪里？", "options": ["小红书封面", "电商主图"],
             "recommended": "电商主图", "descs": {"电商主图": "1:1 主图"}, "future_key": {"a": 1},
+            "confirm": True,
         }])
         self.assertEqual(qs[0]["recommended"], "电商主图")
         self.assertEqual(qs[0]["descs"], {"电商主图": "1:1 主图"})
-        self.assertEqual(qs[0]["future_key"], {"a": 1}, "协议字段归前端，后端不做过滤器")
+        self.assertEqual(qs[0]["confirm"], True)
+        self.assertNotIn("future_key", qs[0], "任意键必须被丢弃，只留白名单")
+        self.assertEqual([k for k in qs[0] if k not in ("question", "options")],
+                         [k for k in main._AGENT_QUESTION_KEYS if k in qs[0]],
+                         "除了 question / options 只允许白名单键")
         message = main._agent_message_with_questions("先确认：", qs)
         block = json.loads(message.split("```novai-questions\n", 1)[1].split("\n```", 1)[0])
         self.assertEqual(block[0]["recommended"], "电商主图")
+
+    def test_question_values_are_type_and_length_checked(self):
+        long_desc = "描" * 60
+        qs = main._agent_questions_clean([{
+            "question": "选一个", "options": ["A", "B", "C", "D", "E", "F", "G"],
+            "multi": "yes",
+            "descs": {"A": long_desc, "B": 2, "Z": "不在选项里"},
+            "recommended": "G",
+            "confirm": "需要你确认一下这句话确实已经超过二十个字了吗",
+            "extra": [1, 2, 3],
+        }])
+        row = qs[0]
+        self.assertEqual(row["options"], ["A", "B", "C", "D", "E", "F"], "选项最多 6 个")
+        self.assertNotIn("multi", row, "multi 不是 bool 就丢")
+        self.assertEqual(row["descs"], {"A": long_desc[:40]}, "descs 只留选项内、字符串裁到 40 字")
+        self.assertNotIn("recommended", row, "推荐值必须是 options 里的一个")
+        self.assertEqual(len(row["confirm"]), 20, "confirm 字符串最多 20 字")
+        self.assertNotIn("extra", row)
+        ok = main._agent_questions_clean([{"question": "多选", "options": ["A"], "multi": True,
+                                           "confirm": False}])
+        self.assertIs(ok[0]["multi"], True)
+        self.assertIs(ok[0]["confirm"], False)
 
     def test_questions_without_recommended_do_not_emit_the_key(self):
         qs = main._agent_questions_clean([{"question": "篇幅？", "options": ["一页", "三页"]}])

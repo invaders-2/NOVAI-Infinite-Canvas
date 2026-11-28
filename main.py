@@ -53219,7 +53219,7 @@ def _canvas_action_cutout_ensure_folder(dest, folders):
                      resolved.startswith(item.rstrip(os.sep) + os.sep)), "")
         if not root:
             raise AgentToolError("导出目录不在本次运行的授权文件夹内：%s" % dest,
-                                 code="path_not_authorized", status_code=403)
+                                 code="folder_forbidden", status_code=403)
         lexical = resolved
     if not os.path.isdir(root):
         try:
@@ -53233,7 +53233,7 @@ def _canvas_action_cutout_ensure_folder(dest, folders):
             continue
         if part == "..":
             raise AgentToolError("导出目录不能跳出授权文件夹：%s" % dest,
-                                 code="path_not_authorized", status_code=403)
+                                 code="folder_forbidden", status_code=403)
         current = os.path.join(current, part)
         try:
             info = os.lstat(current)
@@ -53250,13 +53250,13 @@ def _canvas_action_cutout_ensure_folder(dest, folders):
                 raise AgentToolError("检查导出目录失败：%s" % exc, code="tool_failed")
         if stat.S_ISLNK(info.st_mode):
             raise AgentToolError("导出目录不能是符号链接：%s" % current,
-                                 code="path_not_authorized", status_code=403)
+                                 code="folder_forbidden", status_code=403)
         if not stat.S_ISDIR(info.st_mode):
             raise AgentToolError("导出路径不是目录：%s" % current, code="tool_failed")
     resolved = os.path.realpath(lexical)
     if not _canvas_action_cutout_within(resolved, folders):
         raise AgentToolError("导出目录不在本次运行的授权文件夹内：%s" % dest,
-                             code="path_not_authorized", status_code=403)
+                             code="folder_forbidden", status_code=403)
     return resolved
 
 
@@ -53267,12 +53267,12 @@ def _canvas_action_cutout_folder(folder):
     folders = run_context.authorized_folders(run_id)
     if not folders:
         raise AgentToolError("没有授权文件夹，不能导出：请先在超级助手里选一个授权文件夹再让我导出",
-                             code="path_not_authorized", status_code=403)
+                             code="folder_forbidden", status_code=403)
     if folder:
         checked = run_context.check_paths(run_id, [folder])
         if not checked["ok"]:
             raise AgentToolError(checked.get("reason") or "导出目录不在本次运行的授权文件夹内",
-                                 code="path_not_authorized", status_code=403)
+                                 code="folder_forbidden", status_code=403)
         dest = os.path.abspath(os.path.expanduser(str(folder)))
     else:
         dest = os.path.join(folders[0], _CUTOUT_EXPORT_SUBDIR)
@@ -57784,37 +57784,60 @@ def _agent_step_target_key(tool, args):
     return f"{tool}:{node_id}" if node_id else ""
 
 
-# questions 里由后端归一化 / 不往下传的键；其余键（multi / descs / recommended / 面板以后
-# 新增的字段）原样带过去——协议归前端，后端不要当过滤器，否则新字段永远到不了面板。
-_AGENT_QUESTION_RESERVED_KEYS = ("question", "q", "options")
+# questions 里允许面板消费的键（question / options 是基础字段）；其它键一律丢弃，
+# 值也必须过类型与限长，模型胡写的内容不会原样进前端。
+_AGENT_QUESTION_KEYS = ("multi", "descs", "recommended", "confirm")
+_AGENT_QUESTION_OPTION_MAX = 6
+_AGENT_QUESTION_OPTION_CHARS = 40
+_AGENT_QUESTION_DESC_CHARS = 40
+_AGENT_QUESTION_CONFIRM_CHARS = 20
+_AGENT_QUESTION_TEXT_CHARS = 120
+
+
+def _agent_question_descs(raw, options):
+    """选项小字：{选项: 说明}，只留 options 里有的选项，字符串裁到 40 字，最多 6 条。"""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for name in options:
+        value = raw.get(name)
+        if isinstance(value, str) and value.strip():
+            out[name] = value.strip()[:_AGENT_QUESTION_DESC_CHARS]
+        if len(out) >= _AGENT_QUESTION_OPTION_MAX:
+            break
+    return out
 
 
 def _agent_questions_clean(raw):
-    """模型要问用户的问题：每题 {question, options[], ...}，最多 4 题、每题最多 6 个选项。
-
-    除 question / options 外的键原样透传；recommended 必须是 options 里的一个，对不上就当没给。"""
+    """模型要问用户的问题：每题 {question, options[], multi/descs/recommended/confirm}，
+    最多 4 题、每题最多 6 个选项。只保留白名单键，类型不对就丢。"""
     out = []
     for item in (raw if isinstance(raw, list) else []):
         if isinstance(item, str):
             item = {"question": item}
         if not isinstance(item, dict):
             continue
-        q = str(item.get("question") or item.get("q") or "").strip()[:120]
+        q = str(item.get("question") or item.get("q") or "").strip()[:_AGENT_QUESTION_TEXT_CHARS]
         if not q:
             continue
-        opts = [str(x).strip()[:40] for x in (item.get("options") or []) if str(x).strip()][:6]
-        row = {"question": q, "options": list(dict.fromkeys(opts))}
-        for key, value in item.items():
-            if key not in _AGENT_QUESTION_RESERVED_KEYS:
-                row[key] = value
-        if row.get("multi") is not True:
-            row.pop("multi", None)
-        recommended = row.get("recommended")
-        recommended = str(recommended).strip() if isinstance(recommended, str) else ""
-        if recommended and recommended in row["options"]:
+        opts = [str(x).strip()[:_AGENT_QUESTION_OPTION_CHARS] for x in (item.get("options") or [])
+                if str(x).strip()][:_AGENT_QUESTION_OPTION_MAX]
+        options = list(dict.fromkeys(opts))
+        row = {"question": q, "options": options}
+        if item.get("multi") is True:
+            row["multi"] = True
+        descs = _agent_question_descs(item.get("descs"), options)
+        if descs:
+            row["descs"] = descs
+        recommended = item.get("recommended")
+        recommended = recommended.strip()[:_AGENT_QUESTION_OPTION_CHARS] if isinstance(recommended, str) else ""
+        if recommended and recommended in options:
             row["recommended"] = recommended
-        else:
-            row.pop("recommended", None)
+        confirm = item.get("confirm")
+        if isinstance(confirm, bool):
+            row["confirm"] = confirm
+        elif isinstance(confirm, str) and confirm.strip():
+            row["confirm"] = confirm.strip()[:_AGENT_QUESTION_CONFIRM_CHARS]
         out.append(row)
         if len(out) >= 4:
             break
@@ -60531,6 +60554,31 @@ def _agent_run_resolve_chat(provider, model, ms_model):
         error_prefix="无法运行 Agent（对话模型不可用）")
 
 
+def _agent_run_auto_model(chat, payload, instruction, history, thread_row):
+    """D5 自动档：按任务复杂度在便宜模型 / 强模型之间选；关着时原样返回，行为与没有这套规则时一致。"""
+    from server.agent_engine import model_route
+    focus = _agent_run_focus_dict(getattr(payload, "focus", None))
+    signals = {
+        "skill": bool(str(getattr(payload, "skill_id", "") or "").strip()
+                      or str(getattr(payload, "skill_ref", "") or "").strip()
+                      or str(getattr(payload, "skill_prompt", "") or "").strip()),
+        "memory": bool(_agent_v2_memory_enabled()),
+        "history": len(history or []),
+        "vision": bool(focus.get("selected_node_ids") or focus.get("reference_images")
+                       or focus.get("reference_videos") or focus.get("references")),
+    }
+
+    def resolve(provider, model):
+        from server.routes.agent_engine import assistant_unsupported_reason
+        reason = assistant_unsupported_reason(model)
+        if reason:
+            raise ValueError(reason)
+        return _agent_run_resolve_chat(provider, model, "")
+
+    return model_route.route_chat(chat, instruction, signals, resolve=resolve,
+                                  settings=load_settings())
+
+
 def _agent_auto_chat_model(provider_id):
     """智能体自动挑模型的唯一来源：该 provider 自己声明的 chat_models（modelscope 用它自己的列表）。
     解析不出返回空串，由调用方跳过——绝不把全局 CHAT_MODEL 塞给别的供应商，避免必然失败。"""
@@ -62029,6 +62077,7 @@ _AGENT_BEAT_SYSTEM_PROMPT = (
     '   - 用户给了风格参考图 + 产品图时：风格参考图决定氛围和构图语言，产品图决定主体，两张都放进 reference_urls，提示词里说清谁是风格、谁是产品。\n'
     '5. 什么时候先问用户（用 questions，面板会显示成带选项、也能自己填写的问答卡；问完这一轮就结束，等用户回答）：\n'
     '   - 用户要策划方案 / 脚本 / 分镜 / 文案 / 调研这类文字方案时，**不要直接写**，先问清：目标与用途、产品或主题信息、目标人群、风格调性、篇幅 / 数量、有没有必须包含的内容（2-4 题，每题给 3-6 个常见选项）。用户的消息以「补充信息（回答你的问题）」开头就说明已经答完了，这时才在画布上用文本节点写方案。\n'
+    '   - 方向没定（往哪个方向做、整条还是分段、给谁看、什么基调）时这一轮只发问答卡：不建卡片、不调工具；方向已定只差细节（比例、张数、参数）就直接做，不要用提问代替动手。\n'
     '   - 文字方案写完后，对照用户的回答自查一遍（漏了什么、哪里不符合），然后在 message 里简要说明并用 questions 问「这份方案符合你的要求吗？」（选项：符合，继续下一步 / 需要调整 / 方向不对，重写；再加一题「哪里需要改？」多选：卖点 / 人群 / 风格调性 / 结构篇幅 / 其它）。\n'
     '   - 用户说不满意但没说哪里时，先用 questions 问清楚，再动手改。\n'
     '   - 其它信息不全的小事（比例、张数等）自己按最合理的默认定，写进 assumptions，不要为小事提问。\n'
@@ -65618,8 +65667,14 @@ async def _agent_run_producer(req, queue, bus=None):
 # --- Codex 常驻引擎接线：/api/agent/run 默认走 Codex，找不到程序 / 启动失败 / 握手失败回落内置 ---
 # 引擎模块不 import main：这里把总线、运行登记、令牌与设置一次性注入；运行相关的
 # 审批 / 中断路由在 server/routes/agent_engine.py，启动时 include_router。
+from server.agent_engine import locks as _agent_locks
 from server.agent_engine import manager as _agent_engine_manager
+from server.agent_engine import task_budget as _agent_task_budget
 from server.super_assistant import run_context as _agent_run_context
+
+# 多 agent P0：锁表与任务账本落在 DATA_DIR（agent_sessions 同级），开关关时不建库 / 不落账
+_agent_locks.set_data_dir(DATA_DIR)
+_agent_task_budget.set_data_dir(DATA_DIR)
 
 # 引擎侧撤销 / 线程写入用 main 的存储函数（实现都在 server/agent_engine/）
 _agent_codex_undo.configure(load_canvas=load_canvas, save_session=agent_session_save,
@@ -65691,6 +65746,12 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     # 助手模型黑名单（Codex 下实测 0 次工具调用）：硬选时直接 400，不开流
     from server.routes.agent_engine import reject_unsupported_assistant_model
     reject_unsupported_assistant_model(chat.get("model"))
+    # D5：自动档（默认关）按任务复杂度在便宜模型 / 强模型之间选；关着时什么都不改
+    chat, auto_model = _agent_run_auto_model(chat, payload, instruction, history, thread_row)
+    if auto_model.get("enabled"):
+        print("[Agent] 自动档选型 tier=%s score=%s reason=%s model=%s"
+              % (auto_model.get("tier"), auto_model.get("score"), auto_model.get("reason"),
+                 chat.get("model")), flush=True)
     # 思考强度跟着本轮对话模型走：_agent_run_chat / _agent_run_chat_raw 统一从 chat 里取，
     # plan 轮与执行轮都自动带上（用户的「执行」复用 bus 里这份 chat，不会丢档位）。
     chat["think_level"] = _thinking.normalize_think_level(payload.think_level)
@@ -65787,6 +65848,8 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     req["run_id"] = run_id
     # 「点发送到第一个事件」耗时从路由入口开始算（引擎在后台启动进程/握手也要计入）
     req["request_started_at"] = time.time()
+    if auto_model.get("enabled"):
+        req["model_route"] = auto_model
     bus = _agent_run_bus_new(run_id, canvas_id)
     bus["goal"] = instruction
     bus["model_config_id"] = f"{chat.get('provider')}::{chat.get('model')}" if chat.get("model") else None
@@ -66611,6 +66674,15 @@ _deps.bind(
     LOCAL_TOKEN=_super_token,
     AGENT_UNDO_CAPTURE=_agent_codex_undo.capture,
     AGENT_UNDO_RECORD=_agent_codex_undo.record,
+    # 多 agent P0：整任务撤销要一次原子写 + 一次版本快照，并取消没跑完的生成任务
+    AGENT_UNDO_APPLY=_agent_undo_apply,
+    AGENT_MUTATE_CANVAS=_agent_mutate_canvas,
+    AGENT_CANVAS_SNAPSHOT=snapshot_canvas_version,
+    AGENT_SESSION_LOAD=agent_session_load,
+    AGENT_SESSION_SAVE=agent_session_save,
+    AGENT_TASK_GET=task_get,
+    AGENT_TASK_CANCEL=task_cancel,
+    AGENT_TASK_TERMINAL=TASK_TERMINAL_STATUSES,
 )
 from server.routes.agent_engine import router as _agent_engine_router
 app.include_router(_agent_engine_router)

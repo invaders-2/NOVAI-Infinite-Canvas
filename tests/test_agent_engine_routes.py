@@ -148,6 +148,23 @@ class InterruptRouteTests(RouteCase):
         self.assertTrue(result["ok"])
         self.assertTrue(result["message"])
         self.assertEqual(self.engine.interrupts, ["改成蓝色"])
+        self.assertEqual(result["mode"], "interrupt", "没有活动 turn / 不支持 steer 时走 interrupt")
+
+    def test_steer_mode_is_reported(self):
+        self.engine.turn_active = True
+        self.engine.steers = []
+
+        async def steer(text):
+            self.engine.steers.append(text)
+            return True
+
+        self.engine.steer = steer
+        result = asyncio.run(route.agent_run_interrupt(
+            "run_ok", route.InterruptPayload(message="改成蓝色"), make_request()))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mode"], "steer")
+        self.assertEqual(self.engine.steers, ["改成蓝色"])
+        self.assertEqual(self.engine.interrupts, [], "steer 成功不能再走 interrupt")
 
     def test_too_long_message_is_400(self):
         with self.assertRaises(HTTPException) as ctx:

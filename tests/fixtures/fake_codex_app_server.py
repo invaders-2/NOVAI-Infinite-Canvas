@@ -6,6 +6,7 @@
     FAKE_LOG        收到的每条请求 / 发出的通知按 JSON 行追加到这里（断言用）
     FAKE_STATE_FILE 启动次数计数文件（crash 场景用：第一次 turn/start 后直接退出）
     FAKE_FAIL_RESUME 1 = thread/resume 回 -32600（模拟 no rollout found）
+    FAKE_STEER       fail / 0 / false / off = turn/steer 回错（模拟旧版 Codex 没有这个方法）
     FAKE_DELAY      每条通知之间的间隔（秒，默认 0.02）
 
 它只用于测试，不进产品代码。真实 Codex 的协议以 docs/codex-app-server-protocol.md 为准。
@@ -161,6 +162,35 @@ def turn_worker(thread_id, turn_id, text):
                                        "content": [{"type": "reasoning_text", "text": "先看一下画布，再决定怎么做。"}],
                                        "summary": []}})
     time.sleep(DELAY)
+    if SCENARIO == "secret_split":
+        secret = str(os.environ.get("FAKE_SECRET") or "super-secret-value-123")
+        mid = len(secret) // 2
+        full = "读到 DEMO_KEY=" + secret
+        notify("item/started", {"threadId": thread_id, "turnId": turn_id,
+                                "startedAtMs": int(time.time() * 1000),
+                                "item": {"id": "item-msg-ss", "type": "agentMessage", "text": ""}})
+        for piece in ("读到 DEMO_KEY=", secret[:mid], secret[mid:]):
+            notify("item/agentMessage/delta", {"threadId": thread_id, "turnId": turn_id,
+                                               "itemId": "item-msg-ss", "delta": piece})
+            time.sleep(DELAY)
+        notify("item/completed", {"threadId": thread_id, "turnId": turn_id,
+                                  "completedAtMs": int(time.time() * 1000),
+                                  "item": {"id": "item-msg-ss", "type": "agentMessage", "text": full}})
+        notify("item/started", {"threadId": thread_id, "turnId": turn_id,
+                                "startedAtMs": int(time.time() * 1000),
+                                "item": {"id": "item-cmd-ss", "type": "commandExecution",
+                                         "command": "cat API/.env", "cwd": os.getcwd(),
+                                         "commandActions": [], "status": "inProgress"}})
+        notify("item/completed", {"threadId": thread_id, "turnId": turn_id,
+                                  "completedAtMs": int(time.time() * 1000),
+                                  "item": {"id": "item-cmd-ss", "type": "commandExecution",
+                                           "command": "cat API/.env", "cwd": os.getcwd(),
+                                           "commandActions": [], "status": "completed",
+                                           "exitCode": 0, "aggregatedOutput": "DEMO_KEY=" + secret}})
+        time.sleep(DELAY)
+        notify("turn/completed", {"threadId": thread_id,
+                                  "turn": {"id": turn_id, "status": "completed", "items": []}})
+        return
     if SCENARIO == "secret":
         secret = str(os.environ.get("FAKE_SECRET") or "super-secret-value-123")
         notify("item/started", {"threadId": thread_id, "turnId": turn_id,
@@ -363,6 +393,17 @@ def handle(message):
         thread_id = str(params.get("threadId") or "")
         respond(message.get("id"), {"turn": {"id": turn_id, "status": "inProgress", "items": []}})
         threading.Thread(target=turn_worker, args=(thread_id, turn_id, ""), daemon=True).start()
+        return
+    if method == "turn/steer":
+        expected = str(params.get("expectedTurnId") or "")
+        fail = str(os.environ.get("FAKE_STEER") or "").strip().lower()
+        if fail in ("fail", "0", "false", "off"):
+            respond_error(message.get("id"), -32602, "turn/steer not supported")
+            return
+        if not expected:
+            respond_error(message.get("id"), -32602, "expectedTurnId is required")
+            return
+        respond(message.get("id"), {})
         return
     if method == "turn/interrupt":
         thread_id = str(params.get("threadId") or "")

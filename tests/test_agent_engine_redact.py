@@ -38,6 +38,65 @@ class RedactUnitTests(unittest.TestCase):
         self.assertEqual(cleaned["a"][1], "ok")
 
 
+class StreamRedactorTests(unittest.TestCase):
+    """D：按累计文本打码——密钥跨块不漏，正常文本不吞，flush 后完整。"""
+
+    def _drain(self, chunks, secrets):
+        redactor = redact.StreamRedactor(secrets)
+        out = [redactor.feed(chunk) for chunk in chunks]
+        out.append(redactor.flush())
+        return "".join(out)
+
+    def test_secret_split_across_two_blocks_is_masked(self):
+        chunk_a, chunk_b = "读到 DEMO_KEY=sk-super-", "secret-value-123456 结束"
+        text = self._drain([chunk_a, chunk_b], [SECRET])
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(text, "读到 DEMO_KEY=" + redact.MASK + " 结束")
+
+    def test_secret_split_across_three_blocks_is_masked(self):
+        chunks = ["前缀 sk-", "super-secret-va", "lue-123456 后缀"]
+        text = self._drain(chunks, [SECRET])
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(text, "前缀 " + redact.MASK + " 后缀")
+
+    def test_normal_text_is_not_swallowed(self):
+        redactor = redact.StreamRedactor([SECRET])
+        sent = []
+        for chunk in ("你好，", "这张图", "再亮一点"):
+            sent.append(redactor.feed(chunk))
+        sent.append(redactor.flush())
+        self.assertEqual("".join(sent), "你好，这张图再亮一点")
+        self.assertEqual(sent[0], "你好，", "普通文本第一块就应下发，不攒尾巴")
+
+    def test_flush_emits_the_complete_remainder_once(self):
+        redactor = redact.StreamRedactor([SECRET])
+        first = redactor.feed("短文本 sk-")
+        self.assertEqual(first, "短文本 ", "只留可能是密钥前缀的尾巴")
+        rest = redactor.flush()
+        self.assertEqual(rest, "sk-")
+        self.assertEqual(redactor.flush(), "", "flush 之后不能重复发")
+
+    def test_secret_lengths_are_all_covered(self):
+        for length in (8, 12, 32, 64):
+            secret = "k" * length
+            chunks = ["a" * 5, secret[: length // 2], secret[length // 2:], "b" * 5]
+            text = self._drain(chunks, [secret])
+            self.assertNotIn(secret, text)
+            self.assertEqual(text, "a" * 5 + redact.MASK + "b" * 5)
+            self.assertEqual(text.count(redact.MASK), 1, "不能重复打码")
+
+    def test_command_output_chunks_are_covered(self):
+        chunks = ["DEMO_KEY=sk-sup", "er-secret-value-", "123456\n其他输出"]
+        text = self._drain(chunks, [SECRET])
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(text, "DEMO_KEY=" + redact.MASK + "\n其他输出")
+
+    def test_no_secrets_passthrough(self):
+        redactor = redact.StreamRedactor([])
+        self.assertEqual(redactor.feed("直接发"), "直接发")
+        self.assertEqual(redactor.flush(), "")
+
+
 class ManagerRedactTests(unittest.TestCase):
 
     def setUp(self):
@@ -48,13 +107,7 @@ class ManagerRedactTests(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "API"))
         with open(os.path.join(self.root, "API", ".env"), "w", encoding="utf-8") as handle:
             handle.write("DEMO_KEY=%s\n" % SECRET)
-        log = os.path.join(self.root, "fake.log")
-        wrapper = os.path.join(self.root, "w.sh")
-        with open(wrapper, "w", encoding="utf-8") as handle:
-            handle.write("#!/bin/sh\nFAKE_SCENARIO=secret FAKE_SECRET=%s FAKE_LOG=%s exec %s %s\n"
-                         % (SECRET, log, sys.executable, FAKE))
-        os.chmod(wrapper, 0o755)
-        self.wrapper = wrapper
+        self.wrapper = self.make_wrapper("secret")
         self.events = []
         manager.bind(
             publish=lambda bus, event, data: self.events.append((event, data)),
@@ -70,6 +123,15 @@ class ManagerRedactTests(unittest.TestCase):
             mcp_python=sys.executable,
             log=lambda text: None,
         )
+
+    def make_wrapper(self, scenario):
+        log = os.path.join(self.root, "fake-%s.log" % scenario)
+        wrapper = os.path.join(self.root, "w-%s.sh" % scenario)
+        with open(wrapper, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\nFAKE_SCENARIO=%s FAKE_SECRET=%s FAKE_LOG=%s exec %s %s\n"
+                         % (scenario, SECRET, log, sys.executable, FAKE))
+        os.chmod(wrapper, 0o755)
+        return wrapper
 
     async def _legacy(self, req, bus):
         manager._publish(bus, "done", {"status": "ok", "message": "legacy"})
@@ -103,6 +165,39 @@ class ManagerRedactTests(unittest.TestCase):
         self.assertIn("***", dumped)
         done = [data for name, data in self.events if name == "done"][-1]
         self.assertEqual(done["status"], "ok")
+
+    def test_secret_split_across_message_blocks_is_masked_end_to_end(self):
+        req = {"run_id": "run_split", "canvas_id": "c1", "thread_id": "",
+               "instruction": "hi", "chat": {"provider": "p", "model": "m"},
+               "autonomy": "collab", "folder": self.work}
+        bus = {"run_id": "run_split", "done": False}
+        wrapper = self.make_wrapper("secret_split")
+        old = os.environ.get("NOVAI_AGENT_CODEX_CMD")
+        os.environ["NOVAI_AGENT_ENGINE"] = "codex"
+        os.environ["NOVAI_AGENT_CODEX_CMD"] = wrapper
+
+        async def scenario():
+            await manager.drive_run(req, bus)
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            if old is None:
+                os.environ.pop("NOVAI_AGENT_CODEX_CMD", None)
+            else:
+                os.environ["NOVAI_AGENT_CODEX_CMD"] = old
+            os.environ["NOVAI_AGENT_ENGINE"] = ""
+        import json
+        dumped = json.dumps(self.events, ensure_ascii=False)
+        self.assertNotIn(SECRET, dumped, "密钥跨块也不能出现在任何事件里")
+        deltas = [str(data.get("text") or "") for name, data in self.events
+                  if name == "message_delta"]
+        self.assertEqual("".join(deltas), "读到 DEMO_KEY=" + redact.MASK,
+                         "增量拼起来就是打码后的完整正文，不丢字不重复")
+        outputs = [str((data.get("result") or {}).get("output") or "")
+                   for name, data in self.events if name == "step_result"]
+        self.assertTrue(any(redact.MASK in text for text in outputs),
+                        "命令输出里的密钥也要打码")
 
 
 if __name__ == "__main__":

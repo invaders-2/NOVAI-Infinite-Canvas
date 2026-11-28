@@ -27,7 +27,11 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from server.agent_engine import budget as budget_mod
+from server.agent_engine import locks as lock_store
+from server.agent_engine import multi_agent
 from server.agent_engine import redo_guard
+from server.agent_engine import task_budget
 from server.routes.deps import deps
 from server.super_assistant import run_context
 
@@ -37,6 +41,10 @@ AGENT_IMPORT_MAX_FILES = 50
 AGENT_IMPORT_VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
 AGENT_IMPORT_VIDEO_MAX_BYTES = 500 * 1024 * 1024
 
+# 写工具参数里可能出现的节点 id 键：多 agent 打开时按这些 id 校验节点锁
+LOCK_TARGET_KEYS = ("node_id", "node_ids", "nodeId", "nodeIds", "table_node_id", "batch_node_id")
+CODE_CANVAS_REQUIRED = "canvas_id_required"
+
 # 撤销只记录会改画布的工具；这些即使工具表标了 mutates_canvas 也一律跳过
 UNDO_READONLY_TOOLS = {
     "get_canvas", "canvas_get", "canvas_diff", "canvas_list", "list_canvases",
@@ -44,6 +52,113 @@ UNDO_READONLY_TOOLS = {
     "check_task", "task_wait", "search_images", "find_similar_images", "web_search",
     "fetch_url", "analyze_video", "recall", "get_goal",
 }
+
+
+def _lock_node_ids(args: Dict[str, Any]) -> List[str]:
+    found = []  # type: List[str]
+    seen = set()
+    for key in LOCK_TARGET_KEYS:
+        value = (args or {}).get(key)
+        items = value if isinstance(value, (list, tuple)) else [value]
+        for item in items:
+            text = str(item or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                found.append(text)
+    return found
+
+
+def _spend_meta(tool_name: str, args: Dict[str, Any]) -> tuple:
+    unit = str(budget_mod.PAID_TOOL_UNITS.get(str(tool_name or "").strip()) or "")
+    counter = getattr(budget_mod, "_count", None)
+    units = counter(args) if callable(counter) else 1
+    if unit == "image":
+        return "image", units
+    if unit == "video":
+        return "video", units
+    if unit == "action":
+        return "canvas_action", 1
+    if unit == "media":
+        detector = getattr(budget_mod, "_looks_like_video", None)
+        kind = "video" if callable(detector) and detector(args) else "image"
+        return kind, units
+    return "", 0
+
+
+def _slice_limit(allowance: Optional[Dict[str, Any]]) -> Optional[int]:
+    if not allowance or allowance.get("role") != "worker":
+        return None
+    try:
+        return int(allowance.get("limit") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _slice_charge(allowance: Optional[Dict[str, Any]], run_id: str, tool_name: str,
+                  args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if not allowance or allowance.get("role") != "worker":
+        return None
+    needed = budget_mod.estimate_credits(tool_name, args)
+    if needed <= 0:
+        return None
+    modality, units = _spend_meta(tool_name, args)
+    result = task_budget.spend(allowance.get("task_id"), allowance.get("worker_id"), needed,
+                               tool=tool_name, modality=modality, units=units)
+    if result.get("ok"):
+        return result
+    budget_mod.refund_run(run_id, tool_name, args)
+    redo_guard.release(run_id, tool_name, args)
+    detail = {"ok": False, "tool": tool_name, "run_id": run_id}
+    for key in ("code", "message", "slice", "spent", "left", "needed", "tool"):
+        if key in result:
+            detail[key] = result.get(key)
+    raise HTTPException(status_code=429, detail=detail)
+
+
+def _slice_refund(allowance: Optional[Dict[str, Any]], tool_name: str,
+                  args: Dict[str, Any]) -> None:
+    if not allowance or allowance.get("role") != "worker":
+        return
+    needed = budget_mod.estimate_credits(tool_name, args)
+    if needed > 0:
+        task_budget.refund_spend(allowance.get("task_id"), allowance.get("worker_id"), needed)
+
+
+def _multi_agent_precheck(allowance: Dict[str, Any], run_id: str, tool_name: str,
+                          args: Dict[str, Any], mutates_canvas: bool) -> None:
+    """多 agent 打开时的两个硬拦：主脑不能花钱、工人改别人节点必须先持锁。"""
+    if allowance.get("role") == "brain":
+        needed = budget_mod.estimate_credits(tool_name, args)
+        if needed > 0:
+            raise HTTPException(status_code=429, detail={
+                "ok": False, "tool": tool_name, "run_id": run_id,
+                "code": budget_mod.CODE_EXCEEDED,
+                "message": "主脑 run 不能花生成积分（切片恒为 0），要生成请派工人。",
+                "budget": {"run_id": run_id, "spent": 0, "needed": needed, "limit": 0},
+                "slice": {"total": 0, "spent": 0, "left": 0}})
+        return
+    if not mutates_canvas:
+        return
+    node_ids = _lock_node_ids(args)
+    if not node_ids:
+        return
+    # Codex 工具通常不传 canvas_id（缺省 = 当前画布），退回到任务账本上的画布；
+    # 两处都没有就无法判定该查哪张画布的锁，写工具按拒绝处理（不静默放过）。
+    canvas_id = str((args or {}).get("canvas_id") or allowance.get("canvas_id") or "").strip()
+    if not canvas_id:
+        raise HTTPException(status_code=403, detail={
+            "ok": False, "tool": tool_name, "run_id": run_id,
+            "code": CODE_CANVAS_REQUIRED,
+            "message": "写工具没有 canvas_id、任务账本也没有绑定画布，无法校验节点锁"})
+    check = lock_store.verify_writes(canvas_id, node_ids,
+                                     allowance.get("task_id"), allowance.get("worker_id"))
+    if check.get("ok"):
+        return
+    raise HTTPException(status_code=403, detail={
+        "ok": False, "tool": tool_name, "run_id": run_id,
+        "code": lock_store.CODE_REQUIRED, "nodes": check.get("missing") or [],
+        "message": "这些节点没有本工人的节点锁，不能写：%s"
+                   % "、".join((check.get("missing") or [])[:3])})
 
 
 def _defer_gen_contextvar() -> Any:
@@ -112,7 +227,15 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         raise HTTPException(status_code=409, detail={
             "ok": False, "tool": tool_name, "run_id": run_id, "code": "redo_limit",
             "used": redo_used, "max_redos": redo_guard.MAX_REDOS, "message": redo_reason})
-    gate = budget.charge_run(run_id, tool_name, args)
+    tool_meta = agent_tools.get(tool_name) or {}
+    mutates_canvas = bool(tool_meta.get("mutates_canvas")) and tool_name not in UNDO_READONLY_TOOLS
+    # 多 agent 打开时：主脑不能花钱、工人改别人节点必须先持锁（关闭时这一整块不执行）
+    allowance = None  # type: Optional[Dict[str, Any]]
+    if multi_agent.enabled() and run_id:
+        allowance = task_budget.allowance_for_run(run_id)
+        if allowance is not None:
+            _multi_agent_precheck(allowance, run_id, tool_name, args, mutates_canvas)
+    gate = budget.charge_run(run_id, tool_name, args, limit=_slice_limit(allowance))
     if not gate["allowed"]:
         redo_guard.release(run_id, tool_name, args)
         code = str(gate.get("code") or budget.CODE_EXCEEDED)
@@ -120,11 +243,16 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
                    else budget.exceeded_message(gate, tool_name))
         detail = {"ok": False, "tool": tool_name, "message": message, "code": code,
                   "budget": {key: gate.get(key) for key in ("run_id", "spent", "needed", "limit")}}
+        if allowance is not None and allowance.get("role") == "worker" \
+                and code == budget.CODE_EXCEEDED:
+            task = task_budget.load_task(allowance.get("task_id"))
+            if task is not None:
+                detail.update(task_budget.exceeded_detail(
+                    task, allowance.get("worker_id"), gate.get("needed"), tool_name))
         raise HTTPException(status_code=403 if code == budget.CODE_RUN_REQUIRED else 429, detail=detail)
+    _slice_charge(allowance, run_id, tool_name, args)
     undo_capture = deps.get("AGENT_UNDO_CAPTURE")
     undo_record = deps.get("AGENT_UNDO_RECORD")
-    tool_meta = agent_tools.get(tool_name) or {}
-    mutates_canvas = bool(tool_meta.get("mutates_canvas")) and tool_name not in UNDO_READONLY_TOOLS
     call_id = uuid.uuid4().hex
     capture = None
     if run_id and mutates_canvas and callable(undo_capture):
@@ -166,6 +294,7 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
                 "message": result.get("message"), "run_id": run_id}
     # 没真正产出（参数错 / 上游报错）就把预扣的积分退回去，别让一次失败吃掉额度
     budget.refund_run(run_id, tool_name, args)
+    _slice_refund(allowance, tool_name, args)
     redo_guard.release(run_id, tool_name, args)
     detail = {"ok": False, "tool": tool_name, "message": result.get("error"),
               "code": result.get("code"), "warnings": result.get("warnings") or []}

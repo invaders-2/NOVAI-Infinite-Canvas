@@ -103,6 +103,10 @@ class ThreadSpec:
     # A5：每轮拼进用户输入前面的「本轮焦点」与「指定技能」段（只有 id / 标题 / 尺寸，不塞 base64 / 技能全文）
     focus_brief: str = ""
     skill_brief: str = ""
+    # D6：模型档位（strong / cheap）与按档位给的运行边界；None = 沿用 codex 的 env / 默认值
+    model_tier: str = ""
+    max_tool_calls: Optional[int] = None
+    max_run_seconds: Optional[float] = None
     log: Optional[Any] = None
 
     def folders_or_cwd(self) -> List[str]:

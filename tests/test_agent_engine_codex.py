@@ -152,6 +152,39 @@ class ScenarioTests(EngineHarness):
         self.assertTrue(os.path.isdir(expected_home))
         self.assertTrue(os.path.isdir(os.path.join(expected_home, ".agents", "skills")))
 
+    def test_limits_follow_spec_tier_and_env_still_wins(self):
+        strong = ThreadSpec(run_id="run_s", model="p/gpt-5.4", model_tier="strong",
+                            max_tool_calls=120, max_run_seconds=3600.0)
+        weak = ThreadSpec(run_id="run_w", model="p/gpt-5.4-mini", model_tier="cheap")
+        clean = {key: value for key, value in os.environ.items()
+                 if key not in ("NOVAI_AGENT_MAX_TOOL_CALLS", "NOVAI_AGENT_MAX_RUN_SECONDS")}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            strong_engine = CodexEngine(strong, argv=["x"])
+            weak_engine = CodexEngine(weak, argv=["x"])
+            self.assertEqual(strong_engine._max_tool_calls, 120)
+            self.assertEqual(strong_engine._max_run_seconds, 3600.0)
+            self.assertEqual(weak_engine._max_tool_calls, 60, "弱模型保持现状")
+            self.assertEqual(weak_engine._max_run_seconds, 1800.0)
+            env_engine = CodexEngine(strong, argv=["x"])
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_MAX_TOOL_CALLS": "7",
+                                          "NOVAI_AGENT_MAX_RUN_SECONDS": "90"}):
+            env_engine = CodexEngine(strong, argv=["x"])
+            self.assertEqual(env_engine._max_tool_calls, 7, "env 覆盖仍优先于档位值")
+            self.assertEqual(env_engine._max_run_seconds, 90.0)
+
+    def test_thread_params_load_the_weak_model_patch_only_for_weak_models(self):
+        strong_spec = self.spec()
+        strong_spec.model_tier = "strong"
+        weak_params = CodexEngine(self.spec(), argv=["x"])._thread_params()
+        strong_params = CodexEngine(strong_spec, argv=["x"])._thread_params()
+        self.assertIn("## 弱模型补丁", weak_params["baseInstructions"])
+        self.assertNotIn("## 弱模型补丁", strong_params["baseInstructions"])
+        self.assertNotIn("weak-model-patch", strong_params["baseInstructions"])
+        for params in (weak_params, strong_params):
+            self.assertIn("## 画布知识（BEAT）", params["baseInstructions"])
+            self.assertIn("## 先问还是先做", params["baseInstructions"])
+            self.assertIn("novai_task_wait", params["baseInstructions"])
+
     def test_sandbox_policy_blocks_tmp_but_keeps_authorized_roots(self):
         root = tempfile.mkdtemp(prefix="engine-sandbox-")
         spec = ThreadSpec(run_id="run_sb", cwd=root, folders=[root])
@@ -443,6 +476,65 @@ class ScenarioTests(EngineHarness):
         done = [row for row in rows if row.name == "done"]
         self.assertTrue(done)
         self.assertEqual(done[-1].data["status"], "stopped")
+
+    def test_steer_without_active_turn_returns_false(self):
+        async def scenario():
+            engine = self.make_engine("basic")
+            await engine.start_thread(self.spec())
+            ok = await engine.steer("改成蓝色")
+            await engine.close()
+            return ok
+
+        self.assertFalse(self.run_async(scenario()))
+        methods = [row.get("method") for row in self.read_log() if row.get("event") == "request"]
+        self.assertNotIn("turn/steer", methods, "没有活动 turn 时不该发 turn/steer")
+
+    def test_steer_injects_into_current_turn(self):
+        async def scenario():
+            engine = self.make_engine("hang")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            ok = await engine.steer("改成蓝色")
+            await engine.interrupt()
+            await engine.close()
+            return ok
+
+        self.assertTrue(self.run_async(scenario()))
+        rows = [row for row in self.read_log() if row.get("event") == "request"]
+        steers = [row for row in rows if row.get("method") == "turn/steer"]
+        self.assertEqual(len(steers), 1)
+        self.assertEqual(steers[0]["params"]["expectedTurnId"], "fake-turn-1")
+        self.assertEqual(steers[0]["params"]["input"], [{"type": "text", "text": "改成蓝色"}])
+        self.assertNotIn("turn/interrupt", [row.get("method") for row in rows[:-1]],
+                         "steer 本身不中断当前 turn")
+
+    def test_steer_failure_returns_false(self):
+        async def scenario():
+            engine = self.make_engine("hang", env={"FAKE_STEER": "fail"})
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            ok = await engine.steer("改成蓝色")
+            await engine.interrupt()
+            await engine.close()
+            return ok
+
+        self.assertFalse(self.run_async(scenario()), "steer 失败要返回 False 让调用方回落")
+
+    def test_interrupt_with_message_without_active_turn_sends_normally(self):
+        async def scenario():
+            engine = self.make_engine("basic")
+            await engine.start_thread(self.spec())
+            await engine.interrupt(message="继续")
+            rows = await collect_until_done(engine)
+            await engine.close()
+            return rows
+
+        rows = self.run_async(scenario())
+        methods = [row.get("method") for row in self.read_log() if row.get("event") == "request"]
+        self.assertNotIn("turn/interrupt", methods)
+        self.assertNotIn("turn/steer", methods)
+        self.assertEqual(methods.count("turn/start"), 1, "没有活动 turn 时就是普通 send")
+        self.assertTrue(any(row.name == "done" for row in rows))
 
     def test_crash_restarts_and_resumes(self):
         async def scenario():
