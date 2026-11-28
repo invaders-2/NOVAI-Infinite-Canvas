@@ -351,8 +351,32 @@ def parse_sse_lines(lines):
     return events
 
 
-def stream_agent_run(base_url, payload, timeout=600):
-    """POST /api/agent/run 并读完 SSE；超时 / HTTP 错误都记成这条用例的 error，不中断整轮。"""
+def parse_budget_spec(text):
+    """把 --managed-budget 的 "image=24,video=8" 折成 POST /budget 的授权体。"""
+    grant = {}
+    for part in str(text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        key, _, raw = part.partition("=")
+        key = key.strip().lower()
+        if key not in ("image", "video", "audio"):
+            raise ValueError("--managed-budget 只认 image / video / audio：" + part)
+        try:
+            value = int(str(raw).strip() or 0)
+        except ValueError:
+            raise ValueError("--managed-budget 的次数要是整数：" + part)
+        grant[key] = {"max": max(0, value)}
+    return grant
+
+
+def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
+    """POST /api/agent/run 并读完 SSE；超时 / HTTP 错误都记成这条用例的 error，不中断整轮。
+
+    budget_grant：托管档授权（和面板上点「授权」同一个 POST /api/agent/runs/{run_id}/budget）。
+    托管档没授权时后端会在第一个生成步骤前发 budget_required 并挂起（0 步跑完），
+    要跑通托管档就得像用户一样把额度授权下去。
+    """
     url = base_url.rstrip("/") + "/api/agent/run"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST",
@@ -361,6 +385,7 @@ def stream_agent_run(base_url, payload, timeout=600):
     events = []
     error = ""
     event_name = None
+    grant_result = None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             for raw in resp:
@@ -379,6 +404,18 @@ def stream_agent_run(base_url, payload, timeout=600):
                         parsed = None
                     if event_name and event_name not in SKIP_SSE_EVENTS:
                         events.append({"event": event_name, "data": parsed if isinstance(parsed, dict) else {}})
+                    # run_start 一到就授权：producer 还要先跑模型，赶在第一个生成步骤的预算闸门之前
+                    if event_name == "run_start" and budget_grant and isinstance(parsed, dict):
+                        run_id = str(parsed.get("run_id") or "")
+                        if run_id:
+                            try:
+                                grant_result = http_json(
+                                    base_url, "POST",
+                                    "/api/agent/runs/" + urllib.parse.quote(run_id) + "/budget",
+                                    budget_grant, timeout=15)
+                            except Exception as exc:
+                                grant_result = {"ok": False,
+                                                "error": f"{type(exc).__name__}: {exc}"}
                     continue
                 if not line:
                     event_name = None
@@ -393,7 +430,7 @@ def stream_agent_run(base_url, payload, timeout=600):
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
     seconds = round(time.monotonic() - started, 1)
-    return {"events": events, "seconds": seconds, "error": error}
+    return {"events": events, "seconds": seconds, "error": error, "budget_grant": grant_result}
 
 
 def get_canvas_live(base_url, canvas_id, timeout=30):
@@ -431,7 +468,8 @@ def build_canvas_live(base_url, data_dir, case, timeout=30):
     return {"id": canvas_id, "title": body["title"], "kind": "beat", "nodes": nodes, "connections": []}, canvas_id
 
 
-def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint=""):
+def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint="", autonomy="",
+                  budget_grant=None):
     """走真实 HTTP /api/agent/run + SSE 跑一条用例；事件形状对 Codex / legacy 都原样保留。"""
     before = after = None
     try:
@@ -455,7 +493,10 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
             "references": [{"id": nid, "source": "node"} for nid in focus.get("references") or []],
         },
     }
-    run = stream_agent_run(base_url, payload, timeout=timeout)
+    if autonomy:
+        # 空串不写这个字段，保持老行为（后端按 collab 处理）
+        payload["autonomy"] = autonomy
+    run = stream_agent_run(base_url, payload, timeout=timeout, budget_grant=budget_grant)
     try:
         after = get_canvas_live(base_url, canvas_id)
     except Exception as exc:
@@ -463,7 +504,8 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
     if not isinstance(after, dict):
         after = before or {"nodes": [], "connections": []}
     return {"events": run["events"], "before": before, "after": after, "seconds": run["seconds"],
-            "error": run["error"], "engine_hint": engine_hint, "canvas_id": canvas_id}
+            "error": run["error"], "engine_hint": engine_hint, "canvas_id": canvas_id,
+            "autonomy": autonomy, "budget_grant": run.get("budget_grant")}
 
 
 # ---------------------------------------------------------------------------
@@ -908,6 +950,7 @@ def _result_record(case, attempt, run, summary, scored):
             "credits_source": summary.get("credits_source"),
             "credits_limit": summary.get("credits_limit"),
             "total_ms": summary.get("total_ms", 0), "steps_executed": summary.get("steps_executed", 0),
+            "autonomy": run.get("autonomy", ""), "budget_grant": run.get("budget_grant"),
             "plan": summary.get("plan", False), "generations": summary["generations"],
             "canvas_id": run.get("canvas_id", ""), "error": run["error"],
             "message": summary["message"][:600], "failures": summary["failures"][:6]}
@@ -934,7 +977,7 @@ def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
 
 
 def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=600, log=print,
-                 engine_hint="", dump_dir=None):
+                 engine_hint="", dump_dir=None, autonomy="", budget_grant=None):
     """真后端模式：每条用例顺序跑（一个后端同时只跑一条，避免画布/额度互相干扰）。"""
     results = []
     dump_path = Path(dump_dir) if dump_dir else None
@@ -944,7 +987,7 @@ def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=6
         for attempt in range(repeat):
             log(f"▶ {case['id']}（{attempt + 1}/{repeat}）{case['instruction'][:40]}")
             run = run_case_live(base_url, data_dir, case, provider, model, timeout=timeout,
-                                engine_hint=engine_hint)
+                                engine_hint=engine_hint, autonomy=autonomy, budget_grant=budget_grant)
             summary = summarize_run(run)
             scored = score_case(case, summary, run["error"])
             record = _result_record(case, attempt, run, summary, scored)
@@ -1001,13 +1044,17 @@ def _run_live(args, cases):
     model = args.model or "gpt-5.4-mini"
     started = time.strftime("%Y-%m-%d %H:%M")
     out = Path(args.out) if args.out else HERE / "reports" / (time.strftime("%Y%m%d-%H%M%S") + "-" + engine)
+    autonomy = str(args.autonomy or "").strip().lower()
+    budget_grant = parse_budget_spec(args.managed_budget)
     results = run_all_live(args.base_url, data_dir, cases, provider, model, repeat=max(1, args.repeat),
                            timeout=args.timeout, engine_hint=engine,
-                           dump_dir=out if args.dump_events else None)
+                           dump_dir=out if args.dump_events else None, autonomy=autonomy,
+                           budget_grant=budget_grant)
     report = build_report(results, {
         "started": started, "provider": provider, "model": model, "repeat": args.repeat,
         "mode": "live", "base_url": args.base_url, "engine": engine,
-        "engine_status": status, "timeout": args.timeout,
+        "engine_status": status, "timeout": args.timeout, "autonomy": autonomy or "collab",
+        "managed_budget": budget_grant,
     })
     diff = None
     if args.baseline:
@@ -1030,6 +1077,11 @@ def main_cli(argv=None):
     ap.add_argument("--engine", default="", help="报告里的引擎标签（默认从 /api/agent/engine/status 判断）")
     ap.add_argument("--provider", default="", help="对话平台 id（进程内不填=设置默认；真后端默认 apimart）")
     ap.add_argument("--model", default="", help="对话模型（进程内不填=设置默认；真后端默认 gpt-5.4-mini）")
+    ap.add_argument("--autonomy", default="",
+                    help="真后端模式：自治档位 collab/auto/managed，写进 /api/agent/run 请求体；不填=不带该字段（保持老行为）")
+    ap.add_argument("--managed-budget", default="",
+                    help="托管档额度授权（和面板点授权同一个接口），形如 image=24,video=8；"
+                         "不填=不授权（托管档会在第一个生成步骤前停在 budget_required）")
     ap.add_argument("--cases", default="", help="只跑这些用例，逗号分隔")
     ap.add_argument("--repeat", type=int, default=1, help="每条跑几次（模型有随机性，3 次更稳）")
     ap.add_argument("--timeout", type=int, default=600, help="单次运行超时秒数")
@@ -1044,6 +1096,12 @@ def main_cli(argv=None):
     if args.credits_from_events:
         return _backfill_cli(args.credits_from_events)
 
+    if str(args.autonomy or "").strip().lower() not in ("", "collab", "auto", "managed"):
+        ap.error("--autonomy 只能是 collab / auto / managed（或留空）")
+    try:
+        parse_budget_spec(args.managed_budget)
+    except ValueError as exc:
+        ap.error(str(exc))
     cases = load_cases(only=args.cases.split(",") if args.cases else None)
     if args.base_url:
         return _run_live(args, cases)

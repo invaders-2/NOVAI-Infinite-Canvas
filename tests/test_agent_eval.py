@@ -388,5 +388,110 @@ class LiveHttpTests(unittest.TestCase):
             server.server_close()
 
 
+class AutonomyPayloadTests(unittest.TestCase):
+    """托管档评测要真的把 autonomy=managed 发出去；不填时不能凭空加字段（保持老行为）。"""
+
+    def _fake_backend(self):
+        import http.server
+        import json as _json
+        import threading
+
+        seen = {"run": [], "budget": []}
+        canvas_after = {"id": "c1", "kind": "beat", "nodes": [], "connections": []}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body, code=200, ctype="application/json"):
+                raw = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/agent/engine/status":
+                    self._send(_json.dumps({"forced": "", "codex": {"available": True}}))
+                elif self.path.startswith("/api/canvases/"):
+                    self._send(_json.dumps({"canvas": canvas_after}))
+                else:
+                    self._send("{}", 404)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length)
+                if self.path == "/api/canvases":
+                    self._send(_json.dumps({"canvas": {"id": "c1"}}))
+                elif self.path == "/api/agent/run":
+                    seen["run"].append(_json.loads(raw.decode("utf-8")))
+                    body = "".join([
+                        "event: run_start\ndata: %s\n\n" % _json.dumps({"engine": "codex", "run_id": "r1"}),
+                        "event: done\ndata: %s\n\n" % _json.dumps({"status": "ok", "rounds": 1}),
+                    ])
+                    self._send(body, ctype="text/event-stream")
+                elif self.path == "/api/agent/runs/r1/budget":
+                    seen["budget"].append(_json.loads(raw.decode("utf-8")))
+                    self._send(_json.dumps({"ok": True, "run_id": "r1", "budget": seen["budget"][-1]}))
+                else:
+                    self._send("{}", 404)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self._send(_json.dumps({"canvas": {"id": "c1"}}))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1], seen["run"], seen["budget"]
+
+    def test_payload_carries_managed_autonomy(self):
+        base, runs, _budgets = self._fake_backend()
+        case = agent_eval.load_cases(only=["split-grid"])[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex", autonomy="managed")
+        self.assertEqual(run["error"], "")
+        self.assertEqual(run["autonomy"], "managed")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["autonomy"], "managed")
+        self.assertEqual(runs[0]["provider"], "apimart")
+        self.assertEqual(runs[0]["model"], "gpt-5.2")
+
+    def test_payload_omits_autonomy_when_not_set(self):
+        base, runs, _budgets = self._fake_backend()
+        case = agent_eval.load_cases(only=["split-grid"])[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex")
+        self.assertEqual(run["error"], "")
+        self.assertNotIn("autonomy", runs[0], "不填 --autonomy 时不能改请求体，老基线要能复现")
+
+    def test_managed_budget_grant_posts_like_ui(self):
+        base, _runs, budgets = self._fake_backend()
+        case = agent_eval.load_cases(only=["split-grid"])[0]
+        grant = agent_eval.parse_budget_spec("image=24,video=8")
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex", autonomy="managed", budget_grant=grant)
+        self.assertEqual(run["error"], "")
+        self.assertEqual(len(budgets), 1, "托管档 run_start 之后要像面板一样授权一次")
+        self.assertEqual(budgets[0]["image"]["max"], 24)
+        self.assertEqual(budgets[0]["video"]["max"], 8)
+        self.assertTrue(run["budget_grant"]["ok"])
+
+    def test_parse_budget_spec(self):
+        self.assertEqual(agent_eval.parse_budget_spec("image=24, video=8 ,audio=0"),
+                         {"image": {"max": 24}, "video": {"max": 8}, "audio": {"max": 0}})
+        self.assertEqual(agent_eval.parse_budget_spec(""), {})
+        with self.assertRaises(ValueError):
+            agent_eval.parse_budget_spec("images=3")
+        with self.assertRaises(ValueError):
+            agent_eval.parse_budget_spec("image=abc")
+
+
 if __name__ == "__main__":
     unittest.main()
