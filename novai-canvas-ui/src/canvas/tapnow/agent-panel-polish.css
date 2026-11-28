@@ -218,6 +218,35 @@
   line-height: 17px;
 }
 
+/* ── 底栏：模型名自己省略，档位「标准」独立且始终可见；380 下不横向溢出 ── */
+.cn-root #agent.ap2-agent .ap2-foot {
+  min-width: 0;
+  max-width: 100%;
+}
+.cn-root #agent.ap2-agent .ap2-foot #aModel {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+}
+.cn-root #agent.ap2-agent .ap2-foot #aModel .ap2-amodel {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cn-root #agent.ap2-agent .ap2-foot #aModel .ap2-effort {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--fg3);
+  white-space: nowrap;
+}
+.cn-root #agent.ap2-agent .ap2-foot #aModel .ap2-effort-sep { opacity: .72; }
+
 /* ── 系统通知（调试口可见的一行，正常运行时只在系统通知里出现） ───────── */
 .cn-root #agent.ap2-agent .ap-pol-notify {
   display: flex;

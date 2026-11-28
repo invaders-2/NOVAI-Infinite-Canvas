@@ -585,6 +585,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const effortLabel = thinkLevels.length > 1 ? (thinkLevel ? thinkLevelLabel(thinkLevel) : "标准") : thinkLevels.length === 1 ? thinkLevelLabel(thinkLevels[0]) : "";
   const modelButtonLabel = effortLabel ? modelLabel + " · " + effortLabel : modelLabel;
   const modelHint = "画布助手模型：" + modelButtonLabel + "，点击切换";
+  /** 验收口：?debugLongModel=1 用超长模型名 + 标准档位量 380 底栏（只改显示，不影响请求） */
+  const debugLongModel = new URLSearchParams(location.search).get("debugLongModel") === "1";
+  const modelButtonName = debugLongModel ? "deepseek-ai/DeepSeek-V4.1-Flash-1017" : modelLabel;
+  const modelButtonEffort = debugLongModel ? "标准" : effortLabel;
     // 换模型 / 模型列表刷新后收敛：新模型不支持就清空，档位不在新列表里就收到第一个合法档位
   useEffect(() => {
     // 模型列表 / 默认模型都解析完再收敛：否则会拿「列表第一个」把用户存的档位误清掉
@@ -1984,7 +1988,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
           <button className="ib tipT ap2-btn" id="aPlus" data-tip="添加" aria-label="添加" type="button" onClick={(e) => plusMenu(ctl, a, e.currentTarget, { installZip: (f) => { void installSkillZip(f); } })}><Icon name="plus" size="s" /></button>
           <button className="pill ghost ap2-pill" id="aMode" data-autonomy={a.mode} onClick={(e) => openPop(e.currentTarget, (close) => <>{AUTONOMY_MODES.map(([k, ic, t, d]) => <button key={k} className={"mi" + (a.mode === k ? " on" : "")} data-m={k} onClick={() => { close(); a.setMode(k); }}><span className="ic"><Icon name={ic} size="s" /></span><span>{t}<span className="d">{d}</span></span>{a.mode === k ? <span className="k"><Icon name="check" size="s" /></span> : null}</button>)}</>, "up")}><Icon name={AUTONOMY_MODES.find(([k]) => k === a.mode)?.[1] || "cursor"} size="s" />{a.mode === "auto" ? (full ? "自动推进" : "自动") : a.mode === "managed" ? (full ? "托管" : "托管") : (full ? "协作" : "协作")}<Icon name="down" size="xs" /></button>
           <span className="sp" />
-          <button className="pill ghost tipT ap2-pill" id="aModel" aria-label={modelHint} data-tip={modelHint} onClick={(e) => modelMenu(e.currentTarget, e.detail === 0)}><Icon name="sparkle" size="s" /><span className="amodel-name ap2-amodel">{modelButtonLabel}</span></button>
+          <button className="pill ghost tipT ap2-pill" id="aModel" aria-label={modelHint} data-tip={modelHint} onClick={(e) => modelMenu(e.currentTarget, e.detail === 0)}><Icon name="sparkle" size="s" /><span className="amodel-name ap2-amodel" title={modelButtonName}>{modelButtonName}</span>{modelButtonEffort ? <span className="ap2-effort"><span className="ap2-effort-sep" aria-hidden="true">·</span>{modelButtonEffort}</span> : null}</button>
           <ContextMeter model={a.model} usage={meterUsage} estimate={ctxBreak()} memOn={a.memOn} onCompact={() => compact(ctl, a)} onMemory={() => memoryModal(a)} />
           {/* 录音/转写时 #aMic 原位变身成胶囊（方案 7）：红点 + 计时；不额外占一行，其它按钮位置保持 */}
           <button className={"ib ap2-btn" + (voicePhase === "idle" ? "" : " voice-live") + (voicePhase === "recording" ? " rec" : "")} id="aMic" aria-label={voicePhase === "recording" ? "结束语音输入" : voicePhase === "transcribing" ? "正在转写" : "语音输入"} aria-pressed={voicePhase === "recording"} data-voice-phase={voicePhase} disabled={voicePhase === "transcribing"} onClick={() => void toggleVoice()}>
