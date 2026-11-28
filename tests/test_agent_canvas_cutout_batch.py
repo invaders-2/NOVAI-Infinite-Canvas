@@ -243,14 +243,26 @@ class BatchRunTests(CutoutBatchBase):
         original = main._agent_find_node(canvas, "src1")
         self.assertEqual(main._agent_beat_title(original), "SKU-A001.jpg", "原节点标题不动")
 
-    def test_concurrency_capped_at_three(self):
+    def test_concurrency_capped_at_three_on_cpu(self):
         cid = self.make_canvas(7)
         counter = {"lock": threading.Lock(), "active": 0, "max": 0}
-        with patch.object(main, "run_image_matting", side_effect=fake_matting_factory(counter, delay=0.15)):
+        with patch.object(main, "_matting_provider_choice", return_value="cpu"), \
+                patch.object(main, "run_image_matting", side_effect=fake_matting_factory(counter, delay=0.15)):
             res = self.run_action({"canvas_id": cid, "action": "cutout_batch",
                                    "node_ids": [f"src{i}" for i in range(1, 8)]})
         self.assertEqual(res["count"], 7)
-        self.assertEqual(counter["max"], 3, "最多 3 张并发（第 4 张起排队）")
+        self.assertEqual(counter["max"], 3, "CPU 执行器最多 3 张并发（第 4 张起排队）")
+
+    def test_coreml_runs_serial_to_avoid_session_hang(self):
+        """实测 CoreML 同一 session 并发会 >90s 卡死；批量在 CoreML 下只能串行。"""
+        cid = self.make_canvas(4)
+        counter = {"lock": threading.Lock(), "active": 0, "max": 0}
+        with patch.object(main, "_matting_provider_choice", return_value="coreml"), \
+                patch.object(main, "run_image_matting", side_effect=fake_matting_factory(counter, delay=0.1)):
+            res = self.run_action({"canvas_id": cid, "action": "cutout_batch",
+                                   "node_ids": [f"src{i}" for i in range(1, 5)]})
+        self.assertEqual(res["count"], 4)
+        self.assertEqual(counter["max"], 1, "CoreML 下串行，避免 90s 超时回落 CPU")
 
     def test_partial_failure_returns_failed_items(self):
         cid = self.make_canvas(3)

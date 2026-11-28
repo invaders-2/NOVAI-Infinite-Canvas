@@ -52469,7 +52469,12 @@ async def _canvas_action_cutout_batch(args):
     if preflight and preflight != "本地抠图模型未下载":
         raise AgentToolError(preflight, code="tool_unavailable")
 
-    sem = asyncio.Semaphore(_CUTOUT_BATCH_CONCURRENCY)
+    provider_hint = str(_MATTING_ACTIVE.get("provider") or _matting_provider_choice())
+    # 实测（M3 Pro / ORT 1.19.2 / RMBG-2.0 fp16）：同一 CoreML session 并发 3 张会 >90s 卡死并回落 CPU；
+    # 3 个独立 CoreML session 并发也要 96–104s/张（串行 22s/张）。CoreML 下只开 1 个槽位，
+    # 避免整批被判超时；CPU 等其它执行器仍按 _CUTOUT_BATCH_CONCURRENCY（3）并发。
+    limit = 1 if provider_hint == "coreml" else _CUTOUT_BATCH_CONCURRENCY
+    sem = asyncio.Semaphore(limit)
 
     async def _one(item):
         filename = f"matting_{uuid.uuid4().hex}.png"
