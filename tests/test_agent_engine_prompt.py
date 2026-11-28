@@ -86,6 +86,56 @@ class PromptContractTests(unittest.TestCase):
         self.assertNotIn("不要先反问", text)
         self.assertNotIn("不要只交策划", text)
 
+    def test_collab_block_has_do_and_confirm_lists(self):
+        """协作档「直接做 vs 必须确认」两张清单：不花钱可撤销的直接做，花钱 / 删除 / 覆盖才确认。"""
+        text = engine_prompt.autonomy_notice("collab")
+        self.assertIn("直接做（不用问", text)
+        self.assertIn("必须停下来确认", text)
+        # 直接做：读画布、建文本 / 提示词节点、建待生成卡片、连线、整理分组
+        for needle in ("读画布", "get_canvas", "view_image", "analyze_video",
+                       "建文本 / 提示词节点", "create_node",
+                       "建待生成卡片", "batch_generate", "generate_image", "generate_video",
+                       "canvas_action", "agentPending", "连线", "connect_nodes",
+                       "整理 / 重命名 / 分组"):
+            self.assertIn(needle, text)
+        # 必须确认：run=true / 执行生成 / 删除 / 覆盖 / 权限外
+        for needle in ("run=true", "run_generation", "run_batch", "run_downstream", "apply_template",
+                       "delete_node", "remove_*", "覆盖", "授权文件夹以外"):
+            self.assertIn(needle, text)
+        # 不许用提问代替动手；只回文字不建卡片也算失败
+        self.assertIn("不要用提问代替动手", text)
+        self.assertIn("先建卡片", text)
+        self.assertIn("只回一段文字、一张卡片都没建", text)
+        self.assertIn("第一轮就要有工具调用", text)
+        self.assertNotIn("batch 不要传 run=false", text)
+
+    def test_agents_md_has_the_same_two_lists(self):
+        text = self.text
+        self.assertIn("## 直接做 vs 必须确认（协作档口径）", text)
+        self.assertIn("**直接做（不用问，做完在回复里说一句改了什么）**", text)
+        self.assertIn("**必须停下来确认（先说清要花几次钱、动哪些已有内容，等用户点头再调工具）**", text)
+        for needle in ("读画布", "建待生成卡片（只建不跑）", "agentPending", "连线：connect_nodes",
+                       "整理 / 重命名 / 分组",
+                       "run=true", "run_generation / run_batch / run_downstream / apply_template",
+                       "delete_node", "force=true 的强制覆盖", "授权文件夹以外的路径"):
+            self.assertIn(needle, text)
+        # 「不要用提问代替动手」要在 AGENTS.md 里明说，且不许把建卡片写成要确认
+        self.assertIn("不要用提问代替动手", text)
+        self.assertIn("要不要我帮你建卡片？", text)
+        self.assertIn("只回一段文字、一张卡片都没建", text)
+        self.assertIn("第一轮就必须有工具调用", text)
+        self.assertIn("协作（collab）档", text)
+
+    def test_managed_and_auto_blocks_are_byte_identical_to_the_old_contract(self):
+        """托管 / 自动推进档的注入文案逐字不变（这次只改协作档语义）。"""
+        managed = ("本次自治档：managed（托管）。这个档位不要先反问、不要只交策划：用户给出数量"
+                   "（例如「主图 5 张 + 详情页 6 屏」）时，直接一步 batch_generate（rows 一次给 N+M 行，"
+                   "inputs 接商品图），让节点以待生成（agentPending）停在画布上等用户点执行；商品信息不足"
+                   "就按画布上已有的图片 + 文本节点合理假设，并在回复第一句说明假设。")
+        auto = managed.replace("managed（托管）", "auto（自动推进）", 1)
+        self.assertEqual(engine_prompt.autonomy_notice("managed"), managed)
+        self.assertEqual(engine_prompt.autonomy_notice("auto"), auto)
+
     def test_main_image_and_detail_rule_builds_table_then_batch(self):
         for needle in ("主图 5 张 + 详情页 6 屏", "create_node(type=table",
                        "create_node(type=batch", "batch_generate", "不要先反问",

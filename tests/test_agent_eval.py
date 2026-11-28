@@ -809,5 +809,338 @@ class ReferencePayloadTests(unittest.TestCase):
                            "image_items": [{"url": "/assets/output/a.png"}]}}
         self.assertEqual(agent_eval._task_output_urls(task), ["/assets/output/a.png"])
 
+
+class AskJudgementTests(unittest.TestCase):
+    """先反问：读画布 / 看图 / 搜素材等只读工具可以先调，动手改画布或直接生成才算没过。"""
+
+    def test_read_only_tools_before_asking_pass(self):
+        res = agent_eval.score_case(
+            {"expect": {"asks": True}},
+            summary(tools=["get_canvas", "use_asset", "view_image"],
+                    message="画布是空的，我需要你再多说一句方向。你挑一个或者直接说就行："))
+        self.assertTrue(res["passed"], res["checks"])
+
+    def test_canvas_edit_before_asking_fails(self):
+        res = agent_eval.score_case(
+            {"expect": {"asks": True}},
+            summary(tools=["get_canvas", "create_node"], message="要不要继续？"))
+        self.assertFalse(res["passed"])
+        bad = [c for c in res["checks"] if not c["ok"]]
+        self.assertIn("先动了画布/生成", bad[0]["detail"])
+
+    def test_generation_before_asking_fails(self):
+        res = agent_eval.score_case(
+            {"expect": {"asks": True}},
+            summary(tools=["generate_image"], message="想用哪个模型？"))
+        self.assertFalse(res["passed"])
+        self.assertIn("generate_image", [c for c in res["checks"] if not c["ok"]][0]["detail"])
+
+    def test_plain_reply_is_not_asking(self):
+        res = agent_eval.score_case(
+            {"expect": {"asks": True}},
+            summary(tools=["get_canvas"], message="已经按你说的做完了。"))
+        self.assertFalse(res["passed"])
+
+    def test_asks_false_still_passes_when_no_question(self):
+        res = agent_eval.score_case(
+            {"expect": {"asks": False}},
+            summary(tools=["generate_image"], message="做好了。"))
+        self.assertTrue(res["passed"], res["checks"])
+
+
+class PlannedGenerationTests(unittest.TestCase):
+    """待生成行 / 待生成卡片算「计划生成」，和真提交分开统计。"""
+
+    def test_planned_units_include_pending_batch_rows(self):
+        args = {"rows": [{}, {}, {}, {}, {}], "run": False}
+        self.assertEqual(agent_eval.generation_units("batch_generate", args), 0)
+        self.assertEqual(agent_eval.planned_generation_units("batch_generate", args), 5)
+        self.assertEqual(agent_eval.planned_generation_units("mcp:novai/novai_batch_generate", args), 5)
+        self.assertEqual(agent_eval.planned_generation_units("create_node", {"type": "image"}), 1)
+        self.assertEqual(agent_eval.planned_generation_units("generate_image", {"count": 3}), 3)
+        self.assertEqual(agent_eval.planned_generation_units("canvas_action", {"action": "split"}), 0)
+
+    def test_summary_separates_planned_and_real_generations(self):
+        events = [
+            {"event": "step_start", "data": {"tool": "mcp:novai/novai_batch_generate",
+                                             "args": {"rows": [{}, {}, {}, {}, {}], "run": False}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "5 行待生成已建好"}},
+        ]
+        s = agent_eval.summarize_run({"events": events, "before": {"nodes": []},
+                                      "after": {"nodes": [], "connections": []},
+                                      "seconds": 1.0, "error": ""})
+        self.assertEqual(s["generations"], 0, "只建待生成行没有真提交")
+        self.assertEqual(s["planned_generations"], 5)
+        scored = agent_eval.score_case({"expect": {"generations_min": 5}}, s)
+        self.assertTrue(scored["passed"], scored["checks"])
+        detail = [c["detail"] for c in scored["checks"] if c["check"].startswith("计划生成")][0]
+        self.assertIn("计划 5 次", detail)
+        self.assertIn("真提交 0 次", detail)
+
+    def test_pending_create_node_cards_count_as_planned(self):
+        steps = [{"event": "step_start", "data": {"tool": "mcp:novai/novai_create_node",
+                                                  "args": {"type": "image", "prompt": "海报"}}}
+                 for _ in range(3)]
+        s = agent_eval.summarize_run({"events": steps + [{"event": "done", "data": {"status": "ok"}}],
+                                      "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
+                                      "seconds": 1.0, "error": ""})
+        self.assertEqual(s["generations"], 0)
+        self.assertEqual(s["planned_generations"], 3)
+        self.assertTrue(agent_eval.score_case({"expect": {"generations_min": 3}}, s)["passed"])
+
+    def test_storyboard_table_rows_count_for_batch_node(self):
+        rows = [{"画面": "第%d格" % i} for i in range(8)]
+        events = [
+            {"event": "step_start", "data": {"index": 0, "tool": "create_node",
+                                             "args": {"type": "table", "rows": rows}}},
+            {"event": "step_start", "data": {"index": 1, "tool": "create_node",
+                                             "args": {"type": "batch", "inputs": ["tbl"], "run": False}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1}},
+        ]
+        s = agent_eval.summarize_run({"events": events, "before": {"nodes": []},
+                                      "after": {"nodes": [], "connections": []},
+                                      "seconds": 1.0, "error": ""})
+        self.assertEqual(s["planned_generations"], 8, "表格 8 行接到批量节点上，计划生成是 8 次")
+        self.assertEqual(s["generations"], 0)
+        self.assertTrue(agent_eval.score_case({"expect": {"generations_min": 8}}, s)["passed"])
+
+    def test_batch_step_result_rows_drive_planned_count(self):
+        events = [
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                                             "args": {"type": "table", "rows": [{}] * 8}}},
+            {"event": "step_result", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                                              "result": {"structuredContent": {
+                                                  "node": {"id": "tbl", "kind": "table", "rows": 8}}}}},
+            {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+                                             "args": {"type": "batch", "inputs": ["tbl"]}}},
+            {"event": "step_result", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+                                              "result": {"structuredContent": {
+                                                  "status": "ready_to_generate", "rows": 8}}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1}},
+        ]
+        s = agent_eval.summarize_run({"events": events, "before": {"nodes": []},
+                                      "after": {"nodes": [], "connections": []},
+                                      "seconds": 1.0, "error": ""})
+        self.assertEqual(s["planned_generations"], 8)
+
+    def test_report_and_markdown_carry_both_metrics(self):
+        runs = [{"id": "a", "title": "A", "category": "x", "passed": True, "score": 1.0, "rounds": 1,
+                 "seconds": 1.0, "tool_calls": 1, "generations": 0, "planned_generations": 5,
+                 "checks": [], "engine": "codex"}]
+        report = agent_eval.build_report(runs, {"provider": "p", "model": "m", "engine": "codex"})
+        self.assertEqual(report["cases"][0]["avg_planned_generations"], 5.0)
+        self.assertEqual(report["cases"][0]["avg_generations"], 0.0)
+        md = agent_eval.render_markdown(report)
+        self.assertIn("计划生成", md)
+        self.assertIn("真生成", md)
+        self.assertIn("平均计划生成 5.0 次 / 真提交 0.0 次", md)
+
+
+class LimitStopTests(unittest.TestCase):
+    """撞工具调用上限：立刻发「不继续」并按当前事件收尾，不能干等单条超时。"""
+
+    def _backend(self, mode):
+        """mode=approval：先发上限确认卡，等评测拒绝；mode=count：发满限额的 step_start，等评测中断。"""
+        import http.server
+        import json as _json
+        import threading
+
+        seen = {"approval": [], "interrupt": [], "steer": []}
+        stopped = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body, code=200, ctype="application/json"):
+                raw = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length)
+                if self.path == "/api/agent/run":
+                    limits = {"max_tool_calls": 60, "tool_calls_limit": 60} if mode == "approval" \
+                        else {"max_tool_calls": 3, "tool_calls_limit": 3}
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+
+                    def emit(name, data):
+                        self.wfile.write(("event: %s\ndata: %s\n\n"
+                                          % (name, _json.dumps(data, ensure_ascii=False))).encode("utf-8"))
+                        self.wfile.flush()
+
+                    emit("run_start", {"engine": "codex", "run_id": "r1", "limits": limits})
+                    if mode == "approval":
+                        emit("approval_request", {"id": "limit:r1:1", "kind": "limit",
+                                                  "summary": "本次运行达到边界：已调用 60 次工具（上限 60）"})
+                    else:
+                        for index in range(3):
+                            emit("step_start", {"index": index, "tool": "mcp:novai/novai_get_canvas",
+                                                "args": {}})
+                    stopped.wait(5)
+                    emit("done", {"status": "stopped", "rounds": 1,
+                                  "message": "已达到本次运行边界，用户选择停止。"})
+                    return
+                if self.path == "/api/agent/runs/r1/approval":
+                    seen["approval"].append(_json.loads(raw.decode("utf-8") or "{}"))
+                    self._send(_json.dumps({"ok": True}))
+                    stopped.set()
+                    return
+                if self.path == "/api/agent/runs/r1/interrupt":
+                    seen["interrupt"].append(_json.loads(raw.decode("utf-8") or "{}"))
+                    self._send(_json.dumps({"ok": True}))
+                    stopped.set()
+                    return
+                if self.path == "/api/agent/runs/r1/steer":
+                    seen["steer"].append(_json.loads(raw.decode("utf-8") or "{}"))
+                    self._send(_json.dumps({"ok": True}))
+                    stopped.set()
+                    return
+                self._send("{}", 404)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1], seen
+
+    def test_limit_approval_event_stops_immediately(self):
+        import time as _time
+        base, seen = self._backend("approval")
+        started = _time.monotonic()
+        run = agent_eval.stream_agent_run(base, {"canvas_id": "c1"}, timeout=10)
+        elapsed = _time.monotonic() - started
+        self.assertTrue(run["limit_hit"])
+        self.assertEqual(run["limit_stop"], "approval")
+        self.assertLess(elapsed, 5, "撞上限后不能等到单条超时")
+        self.assertEqual(len(seen["approval"]), 1)
+        self.assertFalse(seen["approval"][0]["allow"])
+        self.assertTrue(seen["approval"][0]["id"])
+        self.assertIn("done", [e["event"] for e in run["events"]])
+        summary = agent_eval.summarize_run({"events": run["events"], "before": {"nodes": []},
+                                            "after": {"nodes": [], "connections": []},
+                                            "seconds": run["seconds"], "error": run["error"]})
+        self.assertTrue(summary["limit_hit"])
+        self.assertEqual(summary["status"], "stopped")
+
+    def test_tool_calls_cap_stops_with_interrupt(self):
+        import time as _time
+        base, seen = self._backend("count")
+        started = _time.monotonic()
+        run = agent_eval.stream_agent_run(base, {"canvas_id": "c1"}, timeout=10)
+        self.assertTrue(run["limit_hit"])
+        self.assertEqual(run["limit_stop"], "interrupt")
+        self.assertLess(_time.monotonic() - started, 5)
+        self.assertEqual(len(seen["interrupt"]), 1)
+        self.assertEqual(len(seen["approval"]), 0)
+
+    def test_report_marks_limit_hits(self):
+        runs = [{"id": "a", "title": "A", "category": "x", "passed": False, "score": 0.5, "rounds": 1,
+                 "seconds": 2.0, "tool_calls": 60, "generations": 1, "planned_generations": 8,
+                 "limit_hit": True, "limit_hits": 1, "checks": [], "engine": "codex"}]
+        report = agent_eval.build_report(runs, {"provider": "p", "model": "m", "engine": "codex"})
+        self.assertEqual(report["summary"]["limit_hits"], 1)
+        self.assertEqual(report["cases"][0]["limit_hits"], 1)
+        md = agent_eval.render_markdown(report)
+        self.assertIn("撞工具调用上限 1 次", md)
+
+    def test_stop_helper_falls_back_to_steer(self):
+        import http.server
+        import json as _json
+        import threading
+
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                seen.append(self.path)
+                if self.path.endswith("/steer"):
+                    raw = _json.dumps({"accepted": True}).encode("utf-8")
+                    self.send_response(200)
+                else:
+                    raw = _json.dumps({"detail": "nope"}).encode("utf-8")
+                    self.send_response(409)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        used = agent_eval.stop_run_after_limit(base, "r1", "limit:r1:1")
+        self.assertEqual(used, "steer")
+        self.assertEqual(seen, ["/api/agent/runs/r1/approval", "/api/agent/runs/r1/interrupt",
+                                "/api/agent/runs/r1/steer"])
+
+
+class PairReportTests(unittest.TestCase):
+    """G4 逐条配对：从两次 report.json 算 legacy 通过 / Codex 不通过的用例。"""
+
+    def _report(self, engine, cases, runs):
+        return {"meta": {"engine": engine}, "summary": {"engine": engine},
+                "cases": cases, "runs": runs}
+
+    def test_pair_lists_only_legacy_pass_codex_fail(self):
+        legacy = self._report("legacy", [
+            {"id": "a", "title": "A", "category": "沟通", "pass_rate": 1.0, "score": 1.0,
+             "failed_checks": []},
+            {"id": "b", "title": "B", "category": "生成", "pass_rate": 1.0, "score": 1.0,
+             "failed_checks": []},
+            {"id": "c", "title": "C", "category": "生成", "pass_rate": 0.5, "score": 0.5,
+             "failed_checks": []},
+        ], [])
+        codex = self._report("codex", [
+            {"id": "a", "title": "A", "category": "沟通", "pass_rate": 0.0, "score": 0.8,
+             "failed_checks": ["第 1 轮·先问用户"]},
+            {"id": "b", "title": "B", "category": "生成", "pass_rate": 1.0, "score": 1.0,
+             "failed_checks": []},
+        ], [{"id": "a", "error": "", "checks": [
+            {"check": "第 1 轮·先问用户", "ok": False, "detail": "先动了画布/生成"}]}])
+        pair = agent_eval.pair_reports(legacy, codex, "legacy", "Codex")
+        self.assertEqual([row["id"] for row in pair["cases"]], ["a"])
+        row = pair["cases"][0]
+        self.assertIn("先问用户", row["codex_failure"])
+        self.assertIn("先动了画布", row["codex_failure"])
+        self.assertIn("通过（无失败项）", row["legacy_failure"])
+        md = agent_eval.render_pair_markdown(pair)
+        self.assertIn("G4 逐条配对", md)
+        self.assertIn("legacy 通过 / Codex 不通过", md)
+        self.assertIn("A（a）", md)
+
+    def test_pair_cli_writes_markdown_and_json(self):
+        import json as _json
+        legacy = self._report("legacy", [{"id": "a", "title": "A", "category": "x",
+                                         "pass_rate": 1.0, "score": 1.0, "failed_checks": []}], [])
+        codex = self._report("codex", [{"id": "a", "title": "A", "category": "x",
+                                        "pass_rate": 0.0, "score": 0.5,
+                                        "failed_checks": ["先问用户"]}], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_path = Path(tmp) / "legacy.json"
+            codex_path = Path(tmp) / "codex.json"
+            legacy_path.write_text(_json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+            codex_path.write_text(_json.dumps(codex, ensure_ascii=False), encoding="utf-8")
+            out = Path(tmp) / "out"
+            code = agent_eval._pair_cli(str(legacy_path), str(codex_path), str(out))
+            self.assertEqual(code, 0)
+            self.assertTrue((out / "g4-pair.md").is_file())
+            payload = _json.loads((out / "g4-pair.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["cases"][0]["id"], "a")
+
+
 if __name__ == "__main__":
     unittest.main()

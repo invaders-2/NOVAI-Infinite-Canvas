@@ -49,6 +49,11 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
   `budget_usage`，报告里记 `—`，不用 `changes.generations` 冒充积分。
 - **事件快照**：加 `--dump-events` 会把每条用例的原始 SSE 事件、summary、评分写到
   `<out>/events/<用例>-<次数>.json`，用于核对工具名 / plan / 积分。
+- **撞工具调用上限**：Codex 到 60 次工具调用时会发 `approval_request(kind=limit)` 并挂起等确认。
+  评测收到这张卡（或 `step_start` 次数到 `run_start.limits` 的上限）就向运行发「不继续」：
+  先 `POST /api/agent/runs/{id}/approval {allow:false}` 拒绝续跑（这是唯一能解开 pending limit 的接口），
+  没有卡时退回 `/interrupt`、`/steer`；最多再等 20 秒拿 `done`，然后按当前事件记分，不再干等单条超时。
+  报告里会标 `limit_hits`。
 - **legacy 积分离线补算**：legacy 不发 `budget_usage`，但 `step_start` 里有工具名和参数。用
   `--credits-from-events <报告目录>` 读 `events/*.json`，按
   `server/agent_engine/budget.py:estimate_credits` 累加，补 `credits_estimated` / `credits` /
@@ -106,7 +111,7 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
 |---|---|
 | `status` | 结束状态在列表里（通常 `["ok"]`） |
 | `plan` | 有没有出待生成卡片（true / false） |
-| `asks` | 有没有先反问用户（回复里有问答卡或问号） |
+| `asks` | 有没有先反问用户（回复里有问答卡 / 问号 / 「告诉我」「你挑一个」这类请求补充信息的话）。先调读画布 / 看图 / 搜素材等只读工具不算没先问；先改画布或直接生成就算没过 |
 | `tools_any` / `tools_all` / `tools_none` | 用了其中之一 / 全部用了 / 一个都没用 |
 | `actions` | `canvas_action` 的组件，`params` 是子集匹配，`min` 是至少几次 |
 | `actions_any` | 组件里命中其一即可 |
@@ -114,7 +119,7 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
 | `new_nodes_max` | 新节点最多几个（问答类用例写 0） |
 | `max_rounds` | 最多几轮 |
 | `reply_any` | 回复里提到其一 |
-| `generations_min` | 计划的生成次数至少多少（批量用例用） |
+| `generations_min` | 计划生成次数至少多少（批量用例用）。待生成行 / 待生成卡片算计划生成（`batch_generate(run=false)` 的 rows、`create_node` 的待生成节点都算）；报告里同时写「计划生成」和「真生成」两个口径 |
 | `min_tool_calls` | 这一轮至少调了几次工具（长任务用，卡「真的做了很多步」） |
 | `real_outputs_min` | 真实生成用例真出图至少几张（要地址能取到才算） |
 
@@ -130,3 +135,13 @@ python tools/agent_eval/compare_engines.py \
 ```
 
 只读报告，生成「引擎 × 通过率 / 平均工具调用 / 平均耗时 / 积分」总表、逐条明细、失败检查与口径说明。
+
+## G4 逐条配对（legacy 通过 / Codex 不通过）
+
+```bash
+python tools/agent_eval/agent_eval.py --pair <legacy 报告目录或 report.json> <codex 报告目录或 report.json> --pair-out <输出目录>
+```
+
+只读两份 `report.json`，不跑模型：按 case 的 `pass_rate = 100%` 判通过，列「legacy 通过、Codex 不通过」的用例，
+逐条带 Codex 的失败检查 / 运行错误摘要和 legacy 侧说明；同时写 `g4-pair.md`（能直接贴交付报告）和
+`g4-pair.json`。不传 `--pair-out` 时直接打印 markdown。

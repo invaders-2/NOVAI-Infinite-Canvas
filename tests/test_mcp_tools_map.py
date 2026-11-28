@@ -5,7 +5,7 @@
 - 没有 NOVAI_CODEX_TOKEN 时工具表与原来一致（旧 7 个 + 新增 4 个，不拉动态目录）；
 - 有令牌时把后端目录（source=agent）全部映射成 novai_<原名>，web / mcp__ 两类不进这条通道；
 - inputSchema 直接用后端 schema（不手抄第二份），canvas_id 缺省值来自 NOVAI_CANVAS_ID；
-- 工具说明 = 后端 description 首句 + 一行「花/不花生成额度」；
+- 工具说明 = 后端 description 全文 + 一行「花/不花生成额度」（不截断）；
 - 调用 novai_<原名> 打到 POST /api/agent/beat-tools/<原名>（带 Bearer 令牌、补 canvas_id）；
 - 真实工具目录与 AGENT_TOOLS 一一对应。
 """
@@ -31,7 +31,7 @@ RUN_ID = "run-map-test"
 
 CATALOG = {"total": 3, "tools": [
     {"name": "get_canvas",
-     "description": "读取画布快照摘要（节点列表/连线/视口），了解当前画布状态。这句不该进 MCP 说明。",
+     "description": "读取画布快照摘要（节点列表/连线/视口），了解当前画布状态。这句也要进 MCP 说明。",
      "schema": {"type": "object", "properties": {"canvas_id": {"type": "string"}},
                 "required": ["canvas_id"]},
      "cost": "free", "source": "agent"},
@@ -148,16 +148,18 @@ class CatalogMapTests(unittest.TestCase):
         self.assertIn("prompt", image_schema["properties"])
         self.assertEqual(image_schema["required"], ["prompt"])
 
-    def test_description_first_sentence_and_cost_line(self):
+    def test_description_is_full_text_plus_cost_line(self):
         self.with_token()
         tools = {tool["name"]: tool for tool in server_tools.tools_list(self.base_url)}
         free = tools["novai_get_canvas"]["description"]
         self.assertTrue(free.startswith("读取画布快照摘要"), free)
-        self.assertNotIn("这句不该进 MCP 说明", free)
+        self.assertIn("这句也要进 MCP 说明", free, "后端描述的后续句子不能被丢掉")
         self.assertIn("不花生成额度", free)
+        self.assertEqual(free, CATALOG["tools"][0]["description"] + "\n" + "（不花生成额度）")
         paid = tools["novai_generate_image"]["description"]
         self.assertIn("花生成额度", paid)
-        self.assertEqual(len(paid.splitlines()), 2, "首句一行 + 额度一行")
+        self.assertEqual(paid, CATALOG["tools"][1]["description"] + "\n"
+                         + "（花生成额度：调用会计入本次运行的生成额度）")
 
     def test_dynamic_call_goes_to_beat_tools(self):
         self.with_token()

@@ -2,10 +2,10 @@
 """canvas_action 视频替换 / 续写在 Codex（MCP 通道）下的契约。
 
 背景（交付四-2）：评测 2026-11-28-0420 里 Codex 走 novai_canvas_action(action=video_replace)
-只传了 action、params 传成 {}，服务端 400（invalid_args）；模型根本不知道参数名。原因是
-MCP 侧把工具描述截到第一句（server/mcp/server_tools._first_sentence），而 params 当时是个
+只传了 action、params 传成 {}，服务端 400（invalid_args）；模型根本不知道参数名。当时
+MCP 侧把工具描述截到第一句（server/mcp/server_tools._first_sentence，已删），而 params 是个
 空壳 schema（只有一句「见上面说明」）。这条测试锁四件事：
-1. Codex 实际可见的那句描述必须自带视频参数口径；
+1. Codex 实际可见的整份描述必须自带视频参数口径（MCP 现在转发后端全文，不再截断）；
 2. params 的 schema 要列出 target / replacement / direction / note / camera / duration；
 3. 校验层认「参数摊在顶层 / params 是 JSON 字符串」，但缺参数、坏参数照样拒绝；
 4. Codex 走的 beat-tools 通道带 run_id 时只出待生成卡片（agentPending），不提交上游。
@@ -84,11 +84,14 @@ def make_request(run_id):
 
 
 class CodexToolContractTests(unittest.TestCase):
-    """Codex 只看得到 MCP 那一份工具定义：截断后的描述 + inputSchema。"""
+    """Codex 只看得到 MCP 那一份工具定义：完整描述 + inputSchema。"""
 
-    def test_truncated_description_still_names_video_params(self):
-        seen = server_tools._first_sentence(ENTRY["description"])
-        self.assertLessEqual(len(seen), 160)
+    def test_full_description_still_names_video_params(self):
+        tool = server_tools.build_agent_tool({"name": "canvas_action", "description": ENTRY["description"],
+                                              "schema": ENTRY["schema"], "cost": "generation"})
+        seen = tool["description"]
+        self.assertGreater(len(seen), 160, "描述不能再被截到 160 字以内")
+        self.assertTrue(seen.startswith(ENTRY["description"]), "MCP 描述必须是后端全文")
         for needle in ("params", "video_replace", "target", "replacement", "video_extend", "direction", "note"):
             self.assertIn(needle, seen, "Codex 看不到参数名就会只传 action、params 留空")
 

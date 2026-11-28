@@ -53036,7 +53036,7 @@ def _agent_tool_canvas_action_preview(args, canvas=None):
 AGENT_TOOLS["canvas_action"] = {
     "description": (
         "使用画布上的组件（智能画布 BEAT）：action 必填、参数全放 params；video_replace 要 params.target+replacement，video_extend 要 params.direction+note，空 params 直接拒绝。"
-        # 上面第一句必须自带参数口径：MCP 只把工具描述截到第一句（server/mcp/server_tools._first_sentence），后面的参数说明 Codex 看不到
+        # 第一句仍写全参数口径：MCP 现在转发完整描述，但模型先扫第一句，关键参数名放最前面更稳
         "结果落成新节点并从原图连线，原节点不动。action：\n"
         "· 本机处理，不花额度、立刻完成：group（把 node_ids 收成分组）/ stack（收成堆叠：同产品多角度、同一批素材）；"
         "rotate（params.direction=cw/ccw/flip_h/flip_v）；crop（params.ratio=\"1:1\" 居中裁，或 params.box={x,y,w,h} 0–1 比例）；"
@@ -53074,7 +53074,7 @@ AGENT_TOOLS["canvas_action"] = {
         "canvas_id": {"type": "string", "description": "不填就用当前画布"},
         "action": {"type": "string", "enum": list(_CANVAS_ACTION_LOCAL + _CANVAS_ACTION_MODEL + _CANVAS_ACTION_VIDEO
                                                   + _CANVAS_ACTION_PARSE),
-                   # MCP 只把描述截到第一句，动作口径必须落在 schema 里模型才看得到
+                   # 动作口径必须落在 schema 里：模型是按 schema 填参数的
                    "description": "要做的动作。视频 AI 编辑（node_id 是视频节点）：video_replace 换掉画面里的东西"
                                   "（params.target 换掉什么 + params.replacement 换成什么）/ video_remove 移除"
                                   "（params.target）/ video_extend 往后接或补开头（params.direction=after/before，"
@@ -55995,28 +55995,73 @@ def agent_plan_confirmation_needed(steps, confirmed=False):
 
 
 _AGENT_BEAT_TABLE_APPROVAL_TOOLS = ("batch_generate", "run_batch")
+# 显式 run=false 时执行路径确认不提交上游（口径同 _AGENT_RUN_FALSE_HONORED）：只落可撤销的待生成卡片。
+_AGENT_BEAT_ONLY_BUILD_TOOLS = ("create_node", "batch_generate")
 
 
-def _agent_beat_table_approval_needed(steps):
-    """BEAT 里建表 / 建批量这条线必须先出方案卡：用户点了执行（approved_steps/auto_execute）才落盘。"""
+def _agent_beat_step_only_builds(step):
+    """这一步是不是显式「只建不跑」：create_node(type=batch|table) / batch_generate 带 run=false。
+    协作档这类步骤不花钱、可撤销，直接做，不进确认闸门。"""
+    tool = str((step or {}).get("tool") or "")
+    if tool not in _AGENT_BEAT_ONLY_BUILD_TOOLS:
+        return False
+    args = step.get("args") if isinstance(step.get("args"), dict) else {}
+    return args.get("run") is False
+
+
+# defer 也拦不住的生成步骤（step_will_spend 认它们一定会真提交上游）：协作档也要先确认。
+_AGENT_BEAT_ALWAYS_SPEND_TOOLS = ("run_downstream", "apply_template", "lipsync_video")
+
+
+def _agent_beat_steps_need_confirm(steps):
+    """除建表 / 批量外，defer 也拦不住的花钱步骤是否在这批里（apply_template run=false 除外）。"""
     for step in (steps or []):
         if not isinstance(step, dict):
             continue
         tool = str(step.get("tool") or "")
+        if tool not in _AGENT_BEAT_ALWAYS_SPEND_TOOLS:
+            continue
+        args = step.get("args") if isinstance(step.get("args"), dict) else {}
+        if args.get("run") is False and tool == "apply_template":
+            continue      # 只建不跑：apply_template 认 run=false
+        return True
+    return False
+
+
+def _agent_beat_table_approval_needed(steps):
+    """BEAT 里建表 / 建批量这条线必须先出方案卡：用户点了执行（approved_steps/auto_execute）才落盘。
+    显式 run=false 的建表 / 批量只是建节点，不算这条线（协作档直接建卡片，不能先问一遍）。"""
+    for step in (steps or []):
+        if not isinstance(step, dict):
+            continue
+        tool = str(step.get("tool") or "")
+        args = step.get("args") if isinstance(step.get("args"), dict) else {}
+        if _agent_beat_step_only_builds(step):
+            continue
         if tool in _AGENT_BEAT_TABLE_APPROVAL_TOOLS:
             return True
         if tool == "create_node":
-            args = step.get("args") if isinstance(step.get("args"), dict) else {}
             if str(args.get("type") or "").strip().lower() in ("table", "batch"):
                 return True
     return False
 
 
-def _agent_beat_gate_confirmed(steps, approved=False, auto_execute=False, beat_flow=False):
-    """BEAT 确认闸门：表格 / 批量步骤只认 approved_steps 或 auto_execute；其它 BEAT 步骤照旧放行。"""
+def _agent_beat_gate_confirmed(steps, approved=False, auto_execute=False, beat_flow=False,
+                               autonomy="collab"):
+    """BEAT 确认闸门：表格 / 批量步骤只认 approved_steps 或 auto_execute；其它 BEAT 步骤照旧放行。
+    协作档再补一条：defer 也拦不住、一定会真提交上游的步骤（run_downstream / apply_template /
+    lipsync_video）也要先确认——「建卡片直接做」的捷径不能顺带把它们放过去。
+    自动推进 / 托管档按各自口径（前者照旧自动推进，后者靠授权预算），这里不额外加闸。"""
     if approved or auto_execute:
         return True
-    return bool(beat_flow) and not _agent_beat_table_approval_needed(steps)
+    if not beat_flow:
+        return False
+    if _agent_beat_table_approval_needed(steps):
+        return False
+    tier = str(autonomy or "").strip().lower()
+    if tier not in ("auto", "managed") and _agent_beat_steps_need_confirm(steps):
+        return False
+    return True
 
 
 def agent_plan_impact(steps):
@@ -63867,7 +63912,7 @@ async def _agent_run_producer(req, queue, bus=None):
                 steps, confirmed=_agent_beat_gate_confirmed(
                     steps, approved=bool(approved_steps),
                     auto_execute=bool(req.get("auto_execute")) or autonomy == "managed",
-                    beat_flow=beat_flow))
+                    beat_flow=beat_flow, autonomy=autonomy))
             # 技能脚本单独一道闸：托管 / auto_execute 也不放行，只认本轮用户刚批准过的同一脚本 + 同一参数
             if _agent_skill_script_unapproved(steps, approved_steps if rounds == 1 else []):
                 gate = {"needed": True,

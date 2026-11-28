@@ -458,7 +458,7 @@ def node_delete(base_url: str, token: str = "", canvas_id: str = "", node_id: st
 # ---------------------------------------------------------------------------
 # 动态工具目录：把 NOVAI 画布助手的全部工具（GET /api/agent/tools）映射成 MCP 工具
 #   名字 = novai_<原名>；inputSchema 直接用后端 schema（不在 MCP 侧手抄第二份）；
-#   工具说明 = 后端 description 首句 + 一行「花/不花生成额度」；
+#   工具说明 = 后端 description 全文 + 一行「花/不花生成额度」（不截断）；
 #   canvas_id 缺省时用 env NOVAI_CANVAS_ID 注入（schema 的默认值 + 调用时补参）。
 # 只有带 NOVAI_CODEX_TOKEN 的进程（超级助手里的 MCP 子进程）才拉动态目录，
 # 其它客户端看到的工具表与原来逐字一致。
@@ -525,19 +525,6 @@ def agent_name_of(tool_name: str) -> str:
     return text[len(AGENT_TOOL_PREFIX):] if text.startswith(AGENT_TOOL_PREFIX) else ""
 
 
-def _first_sentence(text: Any, limit: int = 160) -> str:
-    raw = str(text or "").strip()
-    if not raw:
-        return ""
-    cut = len(raw)
-    for mark in ("。", ". ", "\n"):
-        at = raw.find(mark)
-        if at > 0:
-            cut = min(cut, at + (1 if mark == "。" else 0))
-    line = raw[:cut].strip()
-    return line[:limit]
-
-
 def _cost_line(cost: str) -> str:
     if str(cost or "") == "generation":
         return "（花生成额度：调用会计入本次运行的生成额度）"
@@ -573,11 +560,18 @@ def _schema_with_canvas(schema: Any, canvas_id: str) -> Dict[str, Any]:
 
 
 def build_agent_tool(item: Dict[str, Any], canvas_id: str = "") -> Dict[str, Any]:
-    """一条后端目录项 → 一条 MCP 工具定义。"""
+    """一条后端目录项 → 一条 MCP 工具定义。
+
+    描述原样转发后端全文：Codex 只拿得到这一份，截断会丢参数口径（交付四-2 踩过）。
+    这里不做任何长度限制——要限制就该报错，不能静默截。
+    """
     cost = str(item.get("cost") or "").strip()
     if not cost:
         cost = _fallback_cost(str(item.get("name") or ""))
-    description = _first_sentence(item.get("description")) or "NOVAI 画布工具"
+    raw = item.get("description")
+    description = str(raw) if raw is not None else ""
+    if not description.strip():
+        description = "NOVAI 画布工具"
     return {
         "name": agent_tool_name(item.get("name")),
         "description": description + "\n" + _cost_line(cost),

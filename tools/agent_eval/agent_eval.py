@@ -34,6 +34,18 @@ ROOT = HERE.parents[1]
 CASES_FILE = HERE / "cases.json"
 CONFIG_FILES = ("data/settings.json", "data/api_providers.json", "API/.env")
 GENERATION_TOOLS = ("generate_image", "generate_video", "batch_generate", "create_node", "run_generation")
+# 「先反问」判定：读画布 / 看图 / 搜素材 / 查任务这些只读动作不花钱、不改画布，允许出现在反问之前；
+# 只有下面这些会动手改画布或直接花生成额度的工具出现，才算没按要求先问用户。
+CANVAS_WRITE_TOOLS = {
+    "create_node", "update_node", "delete_node", "create_canvas", "update_canvas", "delete_canvas",
+    "connect_nodes", "disconnect_nodes", "arrange_canvas", "canvas_action",
+}
+GENERATION_TOOLS_SET = set(GENERATION_TOOLS)
+# 反问不只看问号：模型常用「告诉我 / 你挑一个 / 再多说一句」这类中文请对方补充信息。
+ASK_PHRASES = ("告诉我", "多说", "补充一下", "你挑", "选一个", "哪个", "哪种", "要不要",
+               "你希望", "请确认", "确认一下", "你说一句", "你直接说")
+# 撞工具调用上限后最多再等多久收尾（引擎收到「不继续」后会补一条 done，不能干等 600 秒超时）
+LIMIT_STOP_GRACE_SECONDS = 20.0
 EXPECT_KEYS = {"status", "plan", "asks", "tools_any", "tools_all", "tools_none", "actions", "actions_any",
                "new_nodes", "new_nodes_max", "max_rounds", "reply_any", "generations_min",
                "min_tool_calls", "real_outputs_min"}
@@ -387,12 +399,54 @@ def parse_budget_spec(text):
     return grant
 
 
+LIMIT_STOP_TEXT = "不继续：评测检测到本次运行已到工具调用上限，按当前状态收尾，不要再调工具。"
+
+
+def _is_limit_event(data):
+    """这条事件是不是「工具调用 / 时长到边界」的提示或确认卡。"""
+    data = data if isinstance(data, dict) else {}
+    if str(data.get("kind") or "") == "limit":
+        return True
+    text = str(data.get("summary") or data.get("message") or "")
+    return bool(("工具" in text or "边界" in text) and ("上限" in text or "达到" in text))
+
+
+def stop_run_after_limit(base_url, run_id, limit_id=""):
+    """撞工具上限后让运行马上收尾，返回实际用的接口名（写进证据，方便核对）。
+
+    先拒绝引擎的边界确认卡 POST /api/agent/runs/{run_id}/approval（allow=false）：这是唯一能
+    解开 pending limit 的接口；只发 /interrupt 或 /steer 的话，引擎还会继续等这张卡（默认 600 秒），
+    这正是之前会拖到单条超时的原因。没有可拒绝的卡时退回 /interrupt，再退回 /steer。
+    """
+    rid = str(run_id or "").strip()
+    if not rid:
+        return ""
+    quoted = urllib.parse.quote(rid)
+    if limit_id:
+        try:
+            http_json(base_url, "POST", "/api/agent/runs/" + quoted + "/approval",
+                      {"id": str(limit_id), "allow": False}, timeout=15)
+            return "approval"
+        except Exception:
+            pass
+    for path, body in (("/interrupt", {"message": ""}), ("/steer", {"message": LIMIT_STOP_TEXT})):
+        try:
+            http_json(base_url, "POST", "/api/agent/runs/" + quoted + path, body, timeout=15)
+            return path.strip("/")
+        except Exception:
+            continue
+    return ""
+
+
 def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
     """POST /api/agent/run 并读完 SSE；超时 / HTTP 错误都记成这条用例的 error，不中断整轮。
 
     budget_grant：托管档授权（和面板上点「授权」同一个 POST /api/agent/runs/{run_id}/budget）。
     托管档没授权时后端会在第一个生成步骤前发 budget_required 并挂起（0 步跑完），
     要跑通托管档就得像用户一样把额度授权下去。
+
+    撞到工具调用上限时不能干等：检测到 step_start 次数到引擎上限、或收到 approval_request(kind=limit)
+    就向运行发「不继续」，再按当前事件记分收尾（最多再等 LIMIT_STOP_GRACE_SECONDS 秒拿 done）。
     """
     url = base_url.rstrip("/") + "/api/agent/run"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -403,6 +457,13 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
     error = ""
     event_name = None
     grant_result = None
+    run_id = ""
+    step_starts = 0
+    limit_cap = 0
+    limit_hit = False
+    limit_stop = ""
+    limit_ids_sent = set()
+    stop_deadline = None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             for raw in resp:
@@ -419,20 +480,55 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
                         parsed = json.loads(raw_data)
                     except ValueError:
                         parsed = None
+                    payload_data = parsed if isinstance(parsed, dict) else {}
                     if event_name and event_name not in SKIP_SSE_EVENTS:
-                        events.append({"event": event_name, "data": parsed if isinstance(parsed, dict) else {}})
+                        events.append({"event": event_name, "data": payload_data})
+                    triggered, trigger_id = False, ""
                     # run_start 一到就授权：producer 还要先跑模型，赶在第一个生成步骤的预算闸门之前
-                    if event_name == "run_start" and budget_grant and isinstance(parsed, dict):
-                        run_id = str(parsed.get("run_id") or "")
-                        if run_id:
+                    if event_name == "run_start":
+                        run_id = str(payload_data.get("run_id") or run_id)
+                        limits = payload_data.get("limits") if isinstance(payload_data.get("limits"), dict) else {}
+                        for key in ("max_tool_calls", "tool_calls_limit"):
                             try:
-                                grant_result = http_json(
-                                    base_url, "POST",
-                                    "/api/agent/runs/" + urllib.parse.quote(run_id) + "/budget",
-                                    budget_grant, timeout=15)
-                            except Exception as exc:
-                                grant_result = {"ok": False,
-                                                "error": f"{type(exc).__name__}: {exc}"}
+                                limit_cap = max(limit_cap, int(limits.get(key) or 0))
+                            except (TypeError, ValueError):
+                                pass
+                        if budget_grant:
+                            if run_id:
+                                try:
+                                    grant_result = http_json(
+                                        base_url, "POST",
+                                        "/api/agent/runs/" + urllib.parse.quote(run_id) + "/budget",
+                                        budget_grant, timeout=15)
+                                except Exception as exc:
+                                    grant_result = {"ok": False,
+                                                    "error": f"{type(exc).__name__}: {exc}"}
+                    elif event_name == "step_start":
+                        step_starts += 1
+                        if limit_cap and step_starts >= limit_cap and not limit_hit:
+                            limit_hit, triggered = True, True
+                    elif event_name == "approval_request" and _is_limit_event(payload_data):
+                        limit_hit = True
+                        trigger_id = str(payload_data.get("id") or "")
+                        triggered = bool(trigger_id and trigger_id not in limit_ids_sent)
+                    elif event_name in ("error", "done") and _is_limit_event(payload_data):
+                        # 事件里明说到了工具调用上限：即使还没收到确认卡也按上限处理
+                        limit_hit = True
+                        triggered = not limit_stop
+                    if triggered and run_id:
+                        used = stop_run_after_limit(base_url, run_id, trigger_id)
+                        if trigger_id:
+                            limit_ids_sent.add(trigger_id)
+                        if used:
+                            limit_stop = used
+                        else:
+                            # 没有任何停止接口可用：不再等，直接按当前事件记分
+                            break
+                        stop_deadline = time.monotonic() + LIMIT_STOP_GRACE_SECONDS
+                    if limit_hit and stop_deadline is not None and time.monotonic() > stop_deadline:
+                        break
+                    if event_name == "done" and limit_hit:
+                        break
                     continue
                 if not line:
                     event_name = None
@@ -447,7 +543,8 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
     seconds = round(time.monotonic() - started, 1)
-    return {"events": events, "seconds": seconds, "error": error, "budget_grant": grant_result}
+    return {"events": events, "seconds": seconds, "error": error, "budget_grant": grant_result,
+            "limit_hit": limit_hit, "limit_stop": limit_stop}
 
 
 def get_canvas_live(base_url, canvas_id, timeout=30):
@@ -529,7 +626,8 @@ def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeo
     if not isinstance(after, dict):
         after = {"nodes": [], "connections": []}
     return {"events": run["events"], "seconds": run["seconds"], "error": run["error"],
-            "budget_grant": run.get("budget_grant"), "after": after, "run_id": run_id}
+            "budget_grant": run.get("budget_grant"), "after": after, "run_id": run_id,
+            "limit_hit": bool(run.get("limit_hit")), "limit_stop": str(run.get("limit_stop") or "")}
 
 
 def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint="", autonomy="",
@@ -551,6 +649,8 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
     total_seconds = 0.0
     peek = before
     last_grant = None
+    limit_hit = False
+    limit_stop = ""
     for index, text in enumerate(instructions):
         turn = run_turn_live(base_url, canvas_id, case, text, provider, model, timeout=timeout,
                              autonomy=autonomy, budget_grant=budget_grant)
@@ -561,14 +661,22 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
             errors.append((f"第 {index + 1} 轮：" + turn["error"]) if len(instructions) > 1 else turn["error"])
         if turn.get("budget_grant"):
             last_grant = turn["budget_grant"]
+        limit_hit = bool(limit_hit or turn.get("limit_hit"))
+        limit_stop = str(limit_stop or turn.get("limit_stop") or "")
         records.append({"index": index + 1, "instruction": text, "before": peek, "after": turn["after"],
                         "events": turn["events"], "seconds": turn["seconds"],
-                        "error": turn["error"], "run_id": turn.get("run_id", "")})
+                        "error": turn["error"], "run_id": turn.get("run_id", ""),
+                        "limit_hit": bool(turn.get("limit_hit")),
+                        "limit_stop": str(turn.get("limit_stop") or "")})
         peek = turn["after"]
+        if turn.get("limit_hit"):
+            # 撞工具上限已经按「不继续」收尾：后面的轮次不再发请求，直接按当前状态记分
+            break
     after = records[-1]["after"] if records else (before or {"nodes": [], "connections": []})
     run = {"events": events, "before": before, "after": after, "seconds": round(total_seconds, 1),
            "error": "；".join(errors), "engine_hint": engine_hint, "canvas_id": canvas_id,
-           "autonomy": autonomy, "budget_grant": last_grant, "turns": records}
+           "autonomy": autonomy, "budget_grant": last_grant, "turns": records,
+           "limit_hit": limit_hit, "limit_stop": limit_stop}
     if execute and case.get("execute"):
         run["real"] = execute_pending_generation(base_url, canvas_id, case, run)
         # 真实生成的等待时间要算进这条用例的耗时，否则报告里的秒数会少一半
@@ -903,6 +1011,105 @@ def generation_units(tool, args):
     return 0
 
 
+def planned_generation_units(tool, args):
+    """「计划生成」次数：待生成行 / 待生成卡片也算，和真提交分开统计。
+
+    batch_generate(run=False) 只建批量待生成节点（rows 行等着跑），真提交是 0 次；
+    create_node(image/video) 只建一张待生成卡片，真提交也是 0 次。用例要判的是
+    「助手有没有规划出这么多张」，所以计划口径要把这些算上，真提交口径仍按
+    generation_units（会花额度）统计，报告里两个数都写。
+    """
+    name = normalize_tool_name(tool)
+    args = args if isinstance(args, dict) else {}
+    if name == "batch_generate":
+        rows = args.get("rows") if isinstance(args.get("rows"), list) else []
+        return len(rows) if rows else 1
+    if name == "create_node":
+        node_type = str(args.get("type") or "")
+        if node_type in ("image", "video", "batch", "audio"):
+            rows = args.get("rows") if isinstance(args.get("rows"), list) else []
+            if node_type == "batch" and rows:
+                return len(rows)
+            return 1
+        return 0
+    return generation_units(tool, args)
+
+
+def _planned_generation_units_from_run(steps, step_results):
+    """整条 run 的「计划生成」次数：优先用 step_result 里引擎自己报的待生成行数。
+
+    Codex 的批量节点把行数放在表格节点上，create_node(type=batch, inputs=[表格]) 的 args 里没有
+    rows；只有 step_result 的 structuredContent 会带 status=ready_to_generate + rows=N。
+    legacy 的结果里没有 structuredContent，只能从建表格时的 args.rows 数推断。
+    这里按 step index 顺序走：先记表格行数，再把它算到紧随其后的批量节点上；都对不上时退回
+    tool+args 估算（create_node image/video = 1 张，batch_generate = rows 行）。
+    """
+    rows_by_index = {}
+    table_rows_by_index = {}
+    table_rows_by_node = {}
+    for result in step_results:
+        if not isinstance(result, dict):
+            continue
+        if normalize_tool_name(result.get("tool")) in ("run_batch", "run_generation"):
+            # 执行已有批量 / 真提交不算「又计划了一批」；再算一次会把同一批行数重复计进报告
+            continue
+        payload = result.get("result")
+        structured = payload.get("structuredContent") if isinstance(payload, dict) else None
+        if not isinstance(structured, dict):
+            continue
+        try:
+            index = int(result.get("index"))
+        except (TypeError, ValueError):
+            index = -1
+        node = structured.get("node") if isinstance(structured.get("node"), dict) else {}
+        rows = 0
+        for candidate in (structured.get("rows"), node.get("rows")):
+            try:
+                rows = max(rows, int(candidate or 0))
+            except (TypeError, ValueError):
+                pass
+        if str(node.get("kind") or "") == "table" and rows > 0:
+            if index >= 0:
+                table_rows_by_index[index] = max(table_rows_by_index.get(index, 0), rows)
+            table_rows_by_node[str(node.get("id") or "")] = max(
+                table_rows_by_node.get(str(node.get("id") or ""), 0), rows)
+            continue
+        if str(structured.get("status") or "") != "ready_to_generate" or rows <= 0:
+            continue
+        if index >= 0:
+            rows_by_index[index] = max(rows_by_index.get(index, 0), rows)
+    total = 0
+    last_table_rows = 0
+    for position, step in enumerate(steps):
+        try:
+            index = int(step.get("index"))
+        except (TypeError, ValueError):
+            index = position
+        if index in rows_by_index:
+            total += rows_by_index[index]
+            continue
+        name = normalize_tool_name(step.get("tool"))
+        args = _step_args(step)
+        node_type = str(args.get("type") or "")
+        if name == "create_node" and node_type == "table":
+            rows = table_rows_by_index.get(index, 0)
+            if not rows:
+                raw_rows = args.get("rows") if isinstance(args.get("rows"), list) else []
+                rows = len(raw_rows)
+            if rows:
+                last_table_rows = int(rows)
+            continue
+        if name == "create_node" and node_type == "batch":
+            rows = 0
+            for item in args.get("inputs") or []:
+                if isinstance(item, str):
+                    rows = max(rows, table_rows_by_node.get(item, 0))
+            total += rows or last_table_rows or 1
+            continue
+        total += int(planned_generation_units(step.get("tool"), args) or 0)
+    return total
+
+
 def _join_messages(events, done):
     parts = []
     for event in events:
@@ -982,6 +1189,19 @@ def summarize_run(run, main=None):
     plan = bool(plan_event or any(_node_ready_to_generate(n, nodes_by_id, conns) for n in new_nodes)
                 or any(_step_mentions_ready(step) for step in step_results))
 
+    # 撞工具调用上限：Codex 发 approval_request(kind=limit) 后会挂起等确认；评测按「不继续」收尾后
+    # 这条卡留在事件里，摘要要标出来，报告才能区分「跑完没过」和「撞上限收尾」。
+    limit_hits = 0
+    for event in events:
+        if event.get("event") != "approval_request":
+            continue
+        data = event.get("data") or {}
+        text = str(data.get("summary") or data.get("message") or "")
+        if str(data.get("kind") or "") == "limit" or ("工具" in text and ("上限" in text or "边界" in text)):
+            limit_hits += 1
+    if run.get("limit_hit"):
+        limit_hits = max(1, limit_hits)
+
     # 多轮：每轮单独一把 run，逐轮再算一遍摘要；总分只看整条 conversation，逐轮用于 turn_expect
     turns = []
     for record in run.get("turns") or []:
@@ -991,15 +1211,20 @@ def summarize_run(run, main=None):
                                       "before": record.get("before") or {},
                                       "after": record.get("after") or {},
                                       "seconds": record.get("seconds") or 0,
-                                      "error": record.get("error") or ""})
+                                      "error": record.get("error") or "",
+                                      "limit_hit": record.get("limit_hit") or False})
         turn_summary["instruction"] = str(record.get("instruction") or "")
         turn_summary["run_id"] = str(record.get("run_id") or "")
         turn_summary["error"] = str(record.get("error") or "")
         turns.append(turn_summary)
 
+    planned_units = _planned_generation_units_from_run(steps, step_results)
     if len(turns) > 1:
         # 多轮：done.changes 只覆盖最后一条 run，生成次数按每轮相加
         generations = sum(int(turn.get("generations") or 0) for turn in turns)
+        planned_generations = sum(int(turn.get("planned_generations") or turn.get("generations") or 0)
+                                  for turn in turns)
+        limit_hits = sum(int(turn.get("limit_hits") or 0) for turn in turns) or limit_hits
     else:
         changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
         generations = int(changes.get("generations") or 0) if isinstance(changes.get("generations"), int) else 0
@@ -1009,6 +1234,8 @@ def summarize_run(run, main=None):
                     generations += int(generation_units(step.get("tool"), _step_args(step)) or 0)
                 except Exception:
                     pass
+        planned_generations = max(planned_units, generations)
+    planned_generations = max(int(planned_generations or 0), int(generations or 0))
 
     credits_runtime = budget.get("used") if isinstance(budget.get("used"), int) else None
     turn_credits = [turn.get("credits_runtime") for turn in turns]
@@ -1059,6 +1286,9 @@ def summarize_run(run, main=None):
         "new_nodes": new_nodes,
         "connections": conns,
         "generations": generations,
+        "planned_generations": planned_generations,
+        "limit_hit": bool(limit_hits),
+        "limit_hits": limit_hits,
         "engine": engine,
         "run_start_engine": str(run_start.get("engine") or ""),
         "engine_fallback": fallback,
@@ -1127,6 +1357,26 @@ def backfill_report_credits(report, events_dir):
     return rebuilt
 
 
+def _asks_judgement(summary):
+    """先反问的判定：读画布 / 看图 / 搜素材等只读工具可以先调，只有改画布或直接生成才算没先问。
+
+    返回 (asked_text, blocked, detail)：asked_text 只看回复里有没有请用户补充信息的意思；
+    blocked 是回复之前已经动手改画布 / 调生成工具的清单（有它就不算「先问用户」）。
+    """
+    msg = str(summary.get("message") or "")
+    used = [str(tool) for tool in summary.get("tools") or []]
+    blocked = []
+    for tool in used:
+        if (tool in CANVAS_WRITE_TOOLS or tool in GENERATION_TOOLS_SET) and tool not in blocked:
+            blocked.append(tool)
+    asked_text = ("novai-questions" in msg or "？" in msg or "?" in msg
+                  or any(piece in msg for piece in ASK_PHRASES))
+    detail = msg[:80]
+    if blocked:
+        detail = "先动了画布/生成（用了 " + "、".join(blocked) + "）；" + msg[:60]
+    return asked_text, blocked, detail
+
+
 def score_case(case, summary, error=""):
     expect = case.get("expect") or {}
     checks = []
@@ -1141,9 +1391,9 @@ def score_case(case, summary, error=""):
     if "plan" in expect:
         check("出待生成卡片" if expect["plan"] else "不出待生成卡片", summary["plan"] == bool(expect["plan"]))
     if "asks" in expect:
-        msg = summary["message"]
-        asked = "novai-questions" in msg or "？" in msg or "?" in msg
-        check("先问用户" if expect["asks"] else "不反问", asked == bool(expect["asks"]), msg[:80])
+        asked_text, blocked, ask_detail = _asks_judgement(summary)
+        ok = (asked_text and not blocked) if expect["asks"] else (not asked_text)
+        check("先问用户" if expect["asks"] else "不反问", ok, ask_detail)
     used = summary["tools"]
     if expect.get("tools_any"):
         check("用了其中一个工具：" + "/".join(expect["tools_any"]), any(t in used for t in expect["tools_any"]),
@@ -1189,8 +1439,10 @@ def score_case(case, summary, error=""):
         check("回复提到：" + "/".join(expect["reply_any"]),
               any(k in summary["message"] for k in expect["reply_any"]), summary["message"][:80])
     if "generations_min" in expect:
-        check(f"计划生成 ≥{expect['generations_min']} 次", summary["generations"] >= int(expect["generations_min"]),
-              f"实际 {summary['generations']} 次")
+        need = int(expect["generations_min"])
+        planned = int(summary.get("planned_generations", summary.get("generations", 0)) or 0)
+        real = int(summary.get("generations") or 0)
+        check(f"计划生成 ≥{need} 次", planned >= need, f"计划 {planned} 次，真提交 {real} 次")
     if "min_tool_calls" in expect:
         need = int(expect["min_tool_calls"])
         check(f"工具调用 ≥{need} 次", int(summary.get("tool_calls") or 0) >= need,
@@ -1244,6 +1496,10 @@ def build_report(results, meta):
                      "avg_rounds": _avg([r.get("rounds") for r in runs], 1) or 0.0,
                      "avg_tool_calls": _avg([r.get("tool_calls") for r in runs], 1) or 0.0,
                      "avg_seconds": _avg([r.get("seconds") for r in runs], 1) or 0.0,
+                     "avg_generations": _avg([r.get("generations") for r in runs], 1) or 0.0,
+                     "avg_planned_generations": _avg([
+                         r.get("planned_generations", r.get("generations")) for r in runs], 1) or 0.0,
+                     "limit_hits": sum(1 for r in runs if r.get("limit_hit")),
                      "avg_credits": _avg([r.get("credits") for r in runs if r.get("credits") is not None], 1),
                      "failed_checks": sorted({c["check"] for r in runs for c in r["checks"] if not c["ok"]})})
     total = len(results)
@@ -1256,6 +1512,10 @@ def build_report(results, meta):
         "avg_tool_calls": _avg([r.get("tool_calls") for r in results], 1) or 0.0,
         "avg_seconds": _avg([r.get("seconds") for r in results], 1) or 0.0,
         "avg_rounds": _avg([r.get("rounds") for r in results], 1) or 0.0,
+        "avg_generations": _avg([r.get("generations") for r in results], 1) or 0.0,
+        "avg_planned_generations": _avg([
+            r.get("planned_generations", r.get("generations")) for r in results], 1) or 0.0,
+        "limit_hits": sum(1 for r in results if r.get("limit_hit")),
         "avg_credits": _avg(credits, 1) if credits else None,
         "credits_label": meta.get("credits_label") or "积分",
         "credits_note": meta.get("credits_note") or CREDITS_NOTE},
@@ -1275,6 +1535,151 @@ def compare(report, baseline):
     return sorted(out, key=lambda x: x["delta"])
 
 
+def _case_passed(case):
+    """报告里单条用例是否算「通过」：这个组合所有尝试都过（pass_rate = 100%）才算。"""
+    try:
+        return float(case.get("pass_rate") or 0) >= 1.0
+    except (TypeError, ValueError):
+        return False
+
+
+def _one_line(text, limit=160):
+    """markdown 表格单元格里不能有换行：把空白压成空格并截断。"""
+    return " ".join(str(text or "").split())[:max(1, int(limit or 1))]
+
+
+def _case_failure_text(report, case_id, limit=3):
+    """从报告 runs 里挑这条用例没过的检查 / 运行错误，压成一句人话；通过的用例返回「通过（无失败项）」。"""
+    bits = []
+    for run in report.get("runs") or []:
+        if not isinstance(run, dict) or run.get("id") != case_id:
+            continue
+        if run.get("error"):
+            bits.append("运行错误：" + _one_line(run["error"], 160))
+        for check in run.get("checks") or []:
+            if not isinstance(check, dict) or check.get("ok"):
+                continue
+            text = _one_line(check.get("check"), 80)
+            detail = _one_line(check.get("detail"), 120)
+            bits.append(text + ("：" + detail if detail else ""))
+    seen = []
+    for bit in bits:
+        if bit and bit not in seen:
+            seen.append(bit)
+    if not seen:
+        return "通过（无失败项）"
+    return "；".join(seen[:max(1, int(limit or 1))])
+
+
+def pair_reports(legacy_report, codex_report, legacy_label="legacy", codex_label="Codex"):
+    """G4 逐条配对：算「legacy 通过、Codex 不通过」的用例，逐条带两边失败原因摘要。
+
+    只看 cases 里的 pass_rate（100% = 通过），从 runs 里摘没过的检查与运行错误；
+    不重跑模型、不读 events，直接吃两次 report.json。
+    """
+    legacy_cases = {str(c.get("id")): c for c in (legacy_report or {}).get("cases") or []
+                    if isinstance(c, dict) and c.get("id")}
+    codex_cases = {str(c.get("id")): c for c in (codex_report or {}).get("cases") or []
+                   if isinstance(c, dict) and c.get("id")}
+    rows, missing = [], []
+    for case_id, legacy_case in legacy_cases.items():
+        if not _case_passed(legacy_case):
+            continue
+        codex_case = codex_cases.get(case_id)
+        if codex_case is None:
+            missing.append(case_id)
+            rows.append({"id": case_id, "title": legacy_case.get("title") or case_id,
+                         "category": legacy_case.get("category") or "",
+                         "legacy_score": legacy_case.get("score"),
+                         "codex_score": None,
+                         "codex_failed_checks": ["Codex 报告里没有这条用例"],
+                         "codex_failure": "Codex 报告里没有这条用例",
+                         "legacy_failure": _case_failure_text(legacy_report, case_id)})
+            continue
+        if _case_passed(codex_case):
+            continue
+        rows.append({"id": case_id, "title": codex_case.get("title") or legacy_case.get("title") or case_id,
+                     "category": codex_case.get("category") or legacy_case.get("category") or "",
+                     "legacy_score": legacy_case.get("score"),
+                     "codex_score": codex_case.get("score"),
+                     "codex_failed_checks": list(codex_case.get("failed_checks") or []),
+                     "codex_failure": _case_failure_text(codex_report, case_id),
+                     "legacy_failure": _case_failure_text(legacy_report, case_id)})
+    return {"legacy": legacy_label, "codex": codex_label, "count": len(rows),
+            "missing_in_codex": missing, "cases": rows}
+
+
+def render_pair_markdown(pair):
+    """G4 配对结果落成 markdown，能直接贴进交付报告。"""
+    legacy = pair.get("legacy") or "legacy"
+    codex = pair.get("codex") or "Codex"
+    rows = pair.get("cases") or []
+    lines = [f"# G4 逐条配对：{legacy} 通过 / {codex} 不通过", "",
+             "判定：单条用例在该组合里 pass_rate = 100% 记通过；下表只列 "
+             f"{legacy} 通过而 {codex} 没过的用例，失败原因从各自 report.json 的 runs 里摘。", "",
+             f"共 {len(rows)} 条。", ""]
+    if not rows:
+        lines.append("没有这种用例。")
+        return "\n".join(lines) + "\n"
+    lines += [f"| 用例 | 类别 | {legacy} 得分 | {codex} 得分 | {codex} 失败原因 | {legacy} 说明 |",
+              "|---|---|---|---|---|---|"]
+    for row in rows:
+        codex_score = "—" if row.get("codex_score") is None else f"{float(row['codex_score']) * 100:.0f}"
+        legacy_score = "—" if row.get("legacy_score") is None else f"{float(row['legacy_score']) * 100:.0f}"
+        lines.append(f"| {row.get('title')}（{row.get('id')}） | {row.get('category') or '—'} | "
+                     f"{legacy_score} | {codex_score} | {row.get('codex_failure') or '—'} | "
+                     f"{row.get('legacy_failure') or '—'} |")
+    failed = sorted({name for row in rows for name in row.get("codex_failed_checks") or []})
+    if failed:
+        lines += ["", f"{codex} 侧没过的检查（去重）：" + "；".join(failed)]
+    return "\n".join(lines) + "\n"
+
+
+def _engine_label(value, fallback):
+    """报告 meta.engine 的展示名：codex 统一写成 Codex，legacy / legacy(fallback) 保留。"""
+    text = str(value or "").strip()
+    if not text:
+        return fallback
+    if text.lower() == "codex":
+        return "Codex"
+    if text.lower().startswith("legacy"):
+        return "legacy"
+    return text
+
+
+def _pair_cli(legacy_path, codex_path, out_dir=""):
+    """--pair 的入口：读两份 report.json（传目录就找里面的 report.json）并输出 G4 配对结果。"""
+    reports = []
+    for label, target in (("legacy", legacy_path), ("codex", codex_path)):
+        path = Path(target)
+        if path.is_dir():
+            path = path / "report.json"
+        if not path.is_file():
+            print(f"找不到 {label} 的 report.json：{path}", file=sys.stderr)
+            return 2
+        try:
+            reports.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            print(f"读不懂 {label} 的 report.json：{exc}", file=sys.stderr)
+            return 2
+    legacy_report, codex_report = reports
+    legacy_label = _engine_label((legacy_report.get("meta") or {}).get("engine")
+                                 or (legacy_report.get("summary") or {}).get("engine"), "legacy")
+    codex_label = _engine_label((codex_report.get("meta") or {}).get("engine")
+                                or (codex_report.get("summary") or {}).get("engine"), "Codex")
+    pair = pair_reports(legacy_report, codex_report, legacy_label, codex_label)
+    markdown = render_pair_markdown(pair)
+    if out_dir:
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "g4-pair.json").write_text(json.dumps(pair, ensure_ascii=False, indent=2), encoding="utf-8")
+        (out / "g4-pair.md").write_text(markdown, encoding="utf-8")
+        print(f"G4 配对 {pair['count']} 条；已写 {out / 'g4-pair.md'}")
+    else:
+        print(markdown)
+    return 0
+
+
 def _fmt(value, suffix=""):
     return "—" if value is None else f"{value}{suffix}"
 
@@ -1288,8 +1693,13 @@ def render_markdown(report, diff=None):
              f"用例 {s['cases']} 条，共跑 {s['runs']} 次", "",
              f"**通过率 {s['pass_rate'] * 100:.0f}%　平均得分 {s['score'] * 100:.0f}**", "",
              f"平均工具调用 {_fmt(s.get('avg_tool_calls'))} 次　平均耗时 {_fmt(s.get('avg_seconds'))} 秒　"
+             f"平均计划生成 {_fmt(s.get('avg_planned_generations'))} 次 / 真提交 "
+             f"{_fmt(s.get('avg_generations'))} 次　"
              f"平均{s.get('credits_label') or '积分'} {_fmt(s.get('avg_credits'))}"
              f"（{s.get('credits_note') or CREDITS_NOTE}）", ""]
+    limit_hits = int(s.get("limit_hits") or 0)
+    if limit_hits:
+        lines += [f"撞工具调用上限 {limit_hits} 次：已按「不继续」立即收尾记分，不再等单条超时。", ""]
     if diff is not None:
         lines += ["## 和上次比", ""]
         if not diff:
@@ -1298,11 +1708,13 @@ def render_markdown(report, diff=None):
             lines.append(f"- {'↓' if d['delta'] < 0 else '↑'} {d['title']}（{d['id']}）：{d['before'] * 100:.0f} → {d['after'] * 100:.0f}")
         lines.append("")
     lines += ["## 各用例", "",
-              f"| 用例 | 类别 | 通过率 | 得分 | 工具调用 | 轮数 | 耗时(秒) | {s.get('credits_label') or '积分'} | 没过的检查 |",
-              "|---|---|---|---|---|---|---|---|---|"]
+              f"| 用例 | 类别 | 通过率 | 得分 | 工具调用 | 轮数 | 耗时(秒) | 计划生成 | 真生成 | "
+              f"{s.get('credits_label') or '积分'} | 没过的检查 |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for c in report["cases"]:
         lines.append(f"| {c['title']}（{c['id']}） | {c['category']} | {c['pass_rate'] * 100:.0f}% | {c['score'] * 100:.0f} | "
                      f"{_fmt(c.get('avg_tool_calls'))} | {_fmt(c.get('avg_rounds'))} | {_fmt(c.get('avg_seconds'))} | "
+                     f"{_fmt(c.get('avg_planned_generations'))} | {_fmt(c.get('avg_generations'))} | "
                      f"{_fmt(c.get('avg_credits'))} | {'；'.join(c['failed_checks']) or '—'} |")
     return "\n".join(lines) + "\n"
 
@@ -1340,6 +1752,10 @@ def _result_record(case, attempt, run, summary, scored):
             "total_ms": summary.get("total_ms", 0), "steps_executed": summary.get("steps_executed", 0),
             "autonomy": run.get("autonomy", ""), "budget_grant": run.get("budget_grant"),
             "plan": summary.get("plan", False), "generations": summary["generations"],
+            "planned_generations": summary.get("planned_generations", summary["generations"]),
+            "limit_hit": bool(summary.get("limit_hit")),
+            "limit_hits": int(summary.get("limit_hits") or 0),
+            "limit_stop": run.get("limit_stop", ""),
             "canvas_id": run.get("canvas_id", ""), "error": run["error"],
             "message": summary["message"][:600], "failures": summary["failures"][:6],
             "run_id": summary.get("run_id", ""),
@@ -1356,8 +1772,10 @@ def _result_record(case, attempt, run, summary, scored):
 def _log_result(log, scored, summary, seconds):
     bad = [c["check"] for c in scored["checks"] if not c["ok"]]
     credits = "—" if summary.get("credits") is None else summary.get("credits")
+    limit = "，撞工具调用上限已收尾" if summary.get("limit_hit") else ""
     log(("  ✓ 通过" if scored["passed"] else "  ✗ 没过：" + "；".join(bad))
-        + f"（工具 {summary.get('tool_calls', 0)}，{summary.get('rounds', 0)} 轮，{seconds} 秒，积分 {credits}）")
+        + f"（工具 {summary.get('tool_calls', 0)}，{summary.get('rounds', 0)} 轮，{seconds} 秒，"
+          f"积分 {credits}{limit}）")
 
 
 def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
@@ -1492,10 +1910,16 @@ def main_cli(argv=None):
     ap.add_argument("--dump-events", action="store_true", help="真后端模式：把每条用例的 SSE 事件/摘要写到报告目录")
     ap.add_argument("--credits-from-events", default="",
                     help="离线补算：读报告目录/events，按 budget.estimate_credits 补 legacy 积分并重写 report.json/report.md（不跑模型）")
+    ap.add_argument("--pair", nargs=2, default=None, metavar=("LEGACY_REPORT", "CODEX_REPORT"),
+                    help="只做 G4 逐条配对：读两份 report.json（或目录），列 legacy 通过但 Codex 不通过的用例（不跑模型）")
+    ap.add_argument("--pair-out", default="", help="--pair 的输出目录（写 g4-pair.md/json；不填直接打印）")
     ap.add_argument("--no-execute", action="store_true",
                     help="真后端模式：真实生成用例只跑助手、不真调生成（默认会按最便宜图片模型真跑一次）")
     ap.add_argument("--keep", action="store_true", help="进程内模式：保留临时数据目录（排查用）")
     args = ap.parse_args(argv)
+
+    if args.pair:
+        return _pair_cli(args.pair[0], args.pair[1], args.pair_out)
 
     if args.credits_from_events:
         return _backfill_cli(args.credits_from_events)
