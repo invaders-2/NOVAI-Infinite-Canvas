@@ -42,7 +42,7 @@ class AgentDepthCaptureToolTests(unittest.TestCase):
         with mock.patch.object(main, "_agent_depth_capture_module", return_value=(None, "没有安装")):
             result = run({"check_only": True})
             self.assertFalse(result["ready"])
-            self.assertIn("没有安装", result["message"])
+            self.assertIn("本机深度动作捕捉不可用", result["message"])
             # 不可用时即使给了视频也不报错，只返回原因，技能走备选来源
             self.assertFalse(run({"url": "/output/x.mp4"})["ready"])
 
@@ -51,12 +51,12 @@ class AgentDepthCaptureToolTests(unittest.TestCase):
         Path(src).write_bytes(b"x")
         calls = {}
 
-        def capture_video(ffmpeg, s, dst, *, max_seconds=30.0, keep_audio=True):
+        def capture_video(ffmpeg, s, dst, *, max_seconds=30.0, keep_audio=True, ffprobe=""):
             calls.update(src=s, max_seconds=max_seconds, keep_audio=keep_audio)
             Path(dst).write_bytes(b"d")
             return {"path": dst, "frames": 48, "duration": 2.0, "width": 720, "height": 1280}, ""
 
-        fake = types.SimpleNamespace(available=lambda ffmpeg: (True, ""), capture_video=capture_video)
+        fake = types.SimpleNamespace(available=lambda ffmpeg, ffprobe: (True, ""), capture_video=capture_video)
         with mock.patch.object(main, "_agent_depth_capture_module", return_value=(fake, "")):
             self.assertTrue(run({"check_only": True})["ready"])
             result = run({"url": main.output_url_for("depth_src_test.mp4", "output")})
@@ -72,19 +72,19 @@ class AgentDepthCaptureToolTests(unittest.TestCase):
         Path(src).write_bytes(b"x")
         calls = {}
 
-        def capture_video(ffmpeg, s, dst, *, max_seconds=0.0, keep_audio=True):
+        def capture_video(ffmpeg, s, dst, *, max_seconds=0.0, keep_audio=True, ffprobe=""):
             calls.update(src=s, max_seconds=max_seconds, keep_audio=keep_audio)
             Path(dst).write_bytes(b"d")
             return {"path": dst, "frames": 24, "duration": 1.0, "width": 720, "height": 1280}, ""
 
-        fake = types.SimpleNamespace(available=lambda ffmpeg: (True, ""), capture_video=capture_video)
+        fake = types.SimpleNamespace(available=lambda ffmpeg, ffprobe: (True, ""), capture_video=capture_video)
         with mock.patch.object(main, "_agent_depth_capture_module", return_value=(fake, "")):
             result = run({"url": main.output_url_for("depth_src_silent.mp4", "output"), "keep_audio": False})
         self.assertTrue(result["ready"])
         self.assertFalse(calls["keep_audio"])
 
     def test_rejects_remote_url(self):
-        fake = types.SimpleNamespace(available=lambda ffmpeg: (True, ""), capture_video=None)
+        fake = types.SimpleNamespace(available=lambda ffmpeg, ffprobe: (True, ""), capture_video=None)
         with mock.patch.object(main, "_agent_depth_capture_module", return_value=(fake, "")):
             with self.assertRaises(main.AgentToolError):
                 run({"url": "https://example.com/a.mp4"})

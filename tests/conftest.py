@@ -12,6 +12,8 @@
 
 后端默认值本身由 tests/test_sse_not_gzipped.py 守，不靠这里。
 """
+import sys
+
 import pytest
 
 
@@ -26,3 +28,23 @@ def _non_stream_for_legacy_snapshots(monkeypatch):
 @pytest.fixture(autouse=True)
 def _legacy_engine_for_producer_snapshots(monkeypatch):
     monkeypatch.setenv("NOVAI_AGENT_ENGINE", "legacy")
+
+
+# 全量单进程跑时，server.agent_engine.manager 的注入依赖是进程级全局（manager.bind 直接 update
+# _RUNTIME，没有还原接口）。tests/test_agent_engine_*.py 会 bind 自己的假 legacy_drive / publish /
+# close_bus 却从不还原，排在后面的用例（如 tests/test_agent_plan_guard.py 的 /api/agent/run 整链路）
+# 于是拿上一份用例的假依赖跑：假 close_bus 只把 bus["done"] 置 True，不往订阅队列塞 None，
+# SSE 消费者就永远停在 asyncio 等待（0% CPU、栈在 select/kevent），一条命令跑不完。
+# 这里每个用例前后快照 / 还原一次，保证依赖不外溢；模块没被导入时不做事。
+@pytest.fixture(autouse=True)
+def _isolate_engine_manager_runtime():
+    manager = sys.modules.get("server.agent_engine.manager")
+    snapshot = dict(manager._RUNTIME) if manager is not None else None
+    try:
+        yield
+    finally:
+        if snapshot is not None:
+            manager = sys.modules.get("server.agent_engine.manager")
+            if manager is not None:
+                manager._RUNTIME.clear()
+                manager._RUNTIME.update(snapshot)
