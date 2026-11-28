@@ -636,6 +636,8 @@ export async function resumeCanvasTasks(store: CanvasStore): Promise<void> {
   const byId = new Map(tasks.map((task) => [task.taskId, task]));
   for (const node of [...store.state.doc.nodes]) {
     if (!isGenKind(node.kind) || store.state.runtime[node.id]) continue;
+    // 表格批量的行由 journal 管（runTableBatch 续跑时对账接任务）：这里跳过，同一个任务不会被两边各写一遍结果
+    if ((node.data as { batchOf?: unknown } | undefined)?.batchOf) continue;
     const taskId = genOf(node).taskId;
     // 没记 taskId 时按 node_id 认领：节点还没有结果、任务不是失败态（成功也要认，结果可能是在离开期间跑完的）
     const task = taskId ? byId.get(taskId) : tasks.find((t) => t.nodeId === node.id && t.status !== "failed" && !outOf(node));
@@ -917,6 +919,27 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
 }
 
 /* ---------- 表格 → 逐行批量生成 ---------- */
+/**
+ * 续跑前对账 journal 里带 taskId 的行：上次已经建过后端任务的行不能再生成一遍（重复扣费）。
+ * succeeded / running / queued → 交给 adopt（写回 / 接上，不新建任务）；failed 或后端查不到 → 清掉 taskId 重跑。
+ * 批量行不往节点上写 taskId，resumeCanvasTasks 认不到它们，所以同一个任务只会在这一处被接。
+ */
+async function adoptableRows(store: CanvasStore, jr: BatchJournal, scope: BatchRow[]): Promise<Map<number, CanvasTask>> {
+  const adopt = new Map<number, CanvasTask>();
+  const rows = jr.rows.filter((r) => r.taskId && r.status !== "completed" && scope.some((t) => t.row === r.row));
+  if (!rows.length) return adopt;
+  const backend = store.backend;
+  if (!backend.listCanvasTasks || !backend.resumeTask) return adopt;   // 老后端查不到任务：照旧重跑
+  const tasks = await backend.listCanvasTasks(store.state.canvasId).catch(() => undefined);
+  if (!tasks) return adopt;
+  for (const r of rows) {
+    const task = tasks.find((t) => t.taskId === r.taskId);
+    if (task && task.status !== "failed") { adopt.set(r.row, task); continue; }
+    r.taskId = undefined;
+  }
+  return adopt;
+}
+
 export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpts = {}): Promise<boolean> {
   const gen = store.node(id)!; const g = genOf(gen); const m = store.modelOf(gen)!;
   const { settings, journal } = batchOf(gen);
@@ -929,7 +952,13 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   const chain = gen.kind === "video" && !!settings.chain;
   // 续跑：上次 journal 里没完成的行（且仍在本次范围内）
   const resumable = journal && journal.rows.some((r) => r.status !== "completed") ? journal : null;
-  const jr: BatchJournal = resumable ? { ...resumable, rows: resumable.rows.map((r) => (r.status === "running" ? { ...r, status: "pending" } : r)) } : { runId: uid("b"), rows: todo.map((r) => ({ row: r.row, status: "pending" })) };
+  // 每行复制一份再改：下面按 taskId 对账要改 status / taskId，不能改到文档里那份 journal
+  const jr: BatchJournal = resumable
+    ? { ...resumable, rows: resumable.rows.map((r) => ({ ...r, status: r.status === "running" ? "pending" : r.status })) }
+    : { runId: uid("b"), rows: todo.map((r) => ({ row: r.row, status: "pending" })) };
+  // 续跑对账：带 taskId 的行上次已经建过后端任务——成功的直接写回、还在跑的接上，失败的才重跑。
+  // 不新建任务就不会重复扣费（以前重进画布会把这些行整行重新生成一遍）。
+  const adopt = await adoptableRows(store, jr, todo);
   const pending = jr.rows.filter((r) => r.status !== "completed" && todo.some((t) => t.row === r.row)).sort((a, b) => a.row - b.row);
   if (!pending.length) { store.updateNode(id, (n) => withBatch(n, { journal: null })); return runTableBatch(store, id); }
   const conc = chain ? 1 : Math.min(settings.concurrency, pending.length);
@@ -983,23 +1012,61 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     const left = nextStartAt - Date.now();
     if (left > 0) await new Promise((r) => setTimeout(r, left));
   };
-  const worker = async () => {
-    while (cursor < pending.length && !stop && !abort.signal.aborted) {
-      const jrow = pending[cursor++]; let row = todo.find((t) => t.row === jrow.row) as BatchRow; const target = store.node(jrow.nodeId)!;
-      await pace();
-      setRow(jrow.row, { status: "running" });
-      // 镜头串联：这一行没有首帧时，接上一行（已完成）视频的最后一帧
-      if (chain && !rowHasFirst(row)) { const tail = await chainFrame(store, jr, todo, row.row); if (tail) row = { ...row, media: [...row.media, tail] }; }
-      // 原图比例但这一行没有可量尺寸的图：在 journal 里留一句提醒（不静默按 1:1 生成）
-      if (gen.kind === "image" && isAdaptiveRatio((plans.get(row.row)?.params as { ratio?: string; }).ratio)) {
-        const rowImage = (row.media || []).find((x) => x.kind === "image");
-        const upstreamBox = sourceBoxInDoc(store.state.doc, gen, gen.kind);
-        if (!rowImage && !upstreamBox) setRow(jrow.row, { warn: "这一行没有参考图，原图比例按 1:1 生成" });
-      }
-      const req = buildRequest(store, gen, row, { excludeSelfRefs: opts.excludeSelfRefs }); if (!req) { setRow(jrow.row, { status: "failed", error: "无法组装请求" }); continue; }
-      const rowReq = { ...req, nodeId: target.id };
-      store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), frozen: rowReq } }));
-      const onParentAbort = () => store.stopRun(target.id); abort.signal.addEventListener("abort", onParentAbort);
+  /** 接上这一行上次的后端任务（不新建任务）：结果已经在文档里就只补状态 */
+  const adoptRow = async (target: CanvasNode, task: CanvasTask): Promise<string | undefined> => {
+    if (genOf(target).hist.some((out) => out.meta?.runId === task.taskId)) return undefined;
+    const resumeTask = store.backend.resumeTask;
+    if (!resumeTask) return "当前后端不支持接任务，请重新生成";
+    const rowAbort = new AbortController();
+    const onParentAbort = () => rowAbort.abort();
+    abort.signal.addEventListener("abort", onParentAbort);
+    store.setRun(target.id, { status: "running", progress: .02, abort: rowAbort, startedAt: Date.now(), runId: task.taskId });
+    try {
+      const outputs = await resumeTask(task, (e) => {
+        if (e.type === "progress") store.patchRun(target.id, { progress: clamp(e.progress, .02, .99) });
+      }, rowAbort.signal);
+      const cur = store.node(target.id); if (!cur) return "这一行的结果节点已被删除";
+      const draft = cur.kind === "video" && draftActive(genOf(cur).params as VideoParams, store.modelOf(cur));
+      await applyRunResult(store, target.id, cur.kind as GenKind, outputs, { draft, prompt: genOf(cur).prompt });
+      store.patchGen(target.id, { taskId: undefined });
+      return undefined;
+    } catch (err) {
+      // 任务失败 / 写回失败：错误记在这一行；taskId 留着，下次进来先对账，不会白花一次生成
+      const { err: msg, errCode } = nodeError(err);
+      return msg || errCode || "接上次的任务失败";
+    } finally {
+      abort.signal.removeEventListener("abort", onParentAbort);
+      store.setRun(target.id, null);
+    }
+  };
+  /**
+   * 跑一行：成功返回 undefined，失败返回人话错误。绝不往外抛——一行出错不能拖垮整批
+   * （以前 Promise.all 直接 reject，收尾的 setRun(null) 与 journal 落盘全被跳过，
+   * 这一行永远停在 running，重进画布又按 running 重新生成一遍＝白花积分）。
+   */
+  const runRow = async (jrow: BatchJournal["rows"][number]): Promise<string | undefined> => {
+    const found = todo.find((t) => t.row === jrow.row);
+    const target = jrow.nodeId ? store.node(jrow.nodeId) : undefined;
+    if (!found || !target) return "这一行的结果节点已被删除";
+    let row: BatchRow = found;
+    await pace();
+    setRow(jrow.row, { status: "running" });
+    // 续跑：这一行上次已经建过后端任务 → 先接任务，绝不重新生成
+    const next = adopt.get(jrow.row);
+    if (next) return adoptRow(target, next);
+    // 镜头串联：这一行没有首帧时，接上一行（已完成）视频的最后一帧
+    if (chain && !rowHasFirst(row)) { const tail = await chainFrame(store, jr, todo, row.row); if (tail) row = { ...row, media: [...row.media, tail] }; }
+    // 原图比例但这一行没有可量尺寸的图：在 journal 里留一句提醒（不静默按 1:1 生成）
+    if (gen.kind === "image" && isAdaptiveRatio((plans.get(row.row)?.params as { ratio?: string; }).ratio)) {
+      const rowImage = (row.media || []).find((x) => x.kind === "image");
+      const upstreamBox = sourceBoxInDoc(store.state.doc, gen, gen.kind);
+      if (!rowImage && !upstreamBox) setRow(jrow.row, { warn: "这一行没有参考图，原图比例按 1:1 生成" });
+    }
+    const req = buildRequest(store, gen, row, { excludeSelfRefs: opts.excludeSelfRefs }); if (!req) return "无法组装请求";
+    const rowReq = { ...req, nodeId: target.id };
+    store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), frozen: rowReq } }));
+    const onParentAbort = () => store.stopRun(target.id); abort.signal.addEventListener("abort", onParentAbort);
+    try {
       const runOne = () => execute(store, store.node(target.id)!, rowReq, `${g.title} · ${row.label || "行" + jrow.row}`,
         { onStart: (taskId) => setRow(jrow.row, { taskId }) });
       let ok = await runOne(); let attempts = 0;
@@ -1012,16 +1079,39 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
         await new Promise((r) => setTimeout(r, waitMs()));
         ok = await runOne();
       }
+      if (ok) return undefined;
+      const after = store.node(target.id);
+      return (after ? genOf(after).err : "") || "生成失败";
+    } finally {
       abort.signal.removeEventListener("abort", onParentAbort);
-      done++; store.patchRun(id, { progress: done / pending.length, batch: { done, total: pending.length } });
-      if (ok) { setRow(jrow.row, { status: "completed" }); if (fill) fillBack(store, fill, jrow.row, target.id); }
-      else { failed.push(jrow.row); setRow(jrow.row, { status: "failed", error: genOf(store.node(target.id)!).err }); if (settings.failure === "stop") stop = true; }
     }
   };
-  await Promise.all(Array.from({ length: conc }, () => worker()));
-  store.setRun(id, null);
-  const left = jr.rows.filter((r) => r.status !== "completed").length;
-  if (!left) store.updateNode(id, (n) => withBatch(n, { journal: { ...jr } }));
+  const worker = async () => {
+    while (cursor < pending.length && !stop && !abort.signal.aborted) {
+      const jrow = pending[cursor++];
+      // 单行异常只判这一行失败：记录进 journal 后继续跑别的行
+      let rowError: string | undefined;
+      try { rowError = await runRow(jrow); }
+      catch (err) { rowError = nodeError(err).err || "生成失败"; }
+      done += 1; store.patchRun(id, { progress: done / pending.length, batch: { done, total: pending.length } });
+      if (!rowError) {
+        setRow(jrow.row, { status: "completed", error: undefined });
+        if (fill && jrow.nodeId) fillBack(store, fill, jrow.row, jrow.nodeId);
+      } else {
+        failed.push(jrow.row);
+        setRow(jrow.row, { status: "failed", error: rowError });
+        if (settings.failure === "stop") stop = true;
+      }
+    }
+  };
+  try {
+    // 兜一层：worker 万一还是抛了，也不能让 Promise.all 把后面的收尾全跳过
+    await Promise.all(Array.from({ length: conc }, () => worker().catch(() => undefined)));
+  } finally {
+    // 正常跑完 / 用户停止 / 中途异常：运行态一定收干净，journal 一定落盘
+    store.setRun(id, null);
+    store.updateNode(id, (n) => withBatch(n, { journal: { ...jr } }));
+  }
   store.toast(abort.signal.aborted ? `已停止：完成 ${done - failed.length} 行，剩下的行再点生成会接着跑` : failed.length ? `批量生成未全部完成：计划 ${pending.length}，成功 ${pending.length - failed.length}，失败 ${failed.length}（第 ${failed.join("、")} 行）。再点生成只重跑失败的行` : `批量生成完成：${pending.length} 行` + (fill ? "，已填回表格" : ""), 4200);
   return !failed.length;
 }

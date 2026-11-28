@@ -231,10 +231,18 @@ export function historyMessage(raw: Record<string, any>, index: number): AgentMs
     if (reviews.length) msg.reviews = reviews;
   }
   const savedPlan = raw.plan && typeof raw.plan === "object" ? raw.plan as Record<string, any> : null;
-  if (savedPlan && Array.isArray(savedPlan.steps) && savedPlan.steps.length && String(raw.run_id || "").trim()) {
+  const savedRunId = String(raw.run_id || "").trim();
+  // 助手这一轮的 run 记录：不依赖 plan 重建。普通 run（没有方案卡）以前不会长回 task，
+  // 刷新后「撤销这次的全部改动」入口就消失了 —— 有 run_id 就还原成已结束的任务，撤销入口照常挂上。
+  if (savedRunId && role === "a") {
     // 已批准 / 已执行的方案不再给「执行」入口（后端批准时会把 plan 摘掉并记 plan_status）
     const approved = String(raw.plan_status || "") === "approved";
-    msg.task = { taskId: String(raw.run_id), status: approved ? "COMPLETED" : "SUCCEEDED", plan: approved ? null : savedPlan as any };
+    const plan = savedPlan && Array.isArray(savedPlan.steps) && savedPlan.steps.length ? savedPlan : null;
+    msg.task = plan
+      ? { taskId: savedRunId, status: approved ? "COMPLETED" : "SUCCEEDED", plan: approved ? null : plan as any }
+      : { taskId: savedRunId, status: "COMPLETED" };
+    // 历史 run 允许尝试撤销：后端已经没有这条 run 记录时，点一下 toast 失败即可
+    msg.undo = true;
   }
   return msg;
 }
