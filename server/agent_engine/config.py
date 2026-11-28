@@ -7,6 +7,9 @@
   MCP 服务器 novai 用 `env_vars` 把每个运行的 NOVAI_* 环境变量转给子进程。
   这样 config 里不会出现令牌，多个运行并发也不需要抢写同一份配置；
   CODEX_HOME 仍然共享，thread/resume 才能在下次运行接上同一个 Codex thread。
+- 子进程的 HOME 也隔离到 <CODEX_HOME>/home（Windows 还有 USERPROFILE），里面放一个空的
+  .agents/skills：Codex 0.139 会扫用户 home 下的 ~/.agents/skills，隔离后只可能看到我们自己的
+  技能目录（本来就是空的——NOVAI 技能只走 MCP）；thread/resume 靠 CODEX_HOME，不受 HOME 影响。
 - AGENTS.md 由 prompt.py 生成，带版本号；版本变了才重写。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
@@ -29,6 +32,9 @@ from server.agent_engine import process as engine_process
 from server.agent_engine import prompt as engine_prompt
 
 CODEX_HOME_DIRNAME = "codex_home"
+# 子进程 HOME 的落点（相对 CODEX_HOME）：Codex 会扫 $HOME/.agents/skills，隔离后只看到这一个空目录
+CODEX_OS_HOME_DIRNAME = "home"
+CODEX_OS_SKILLS_REL = (".agents", "skills")
 CONFIG_NAME = "config.toml"
 AGENTS_NAME = "AGENTS.md"
 
@@ -93,6 +99,15 @@ def codex_home(data_root: str) -> str:
 
 def sessions_dir(data_root: str) -> str:
     return os.path.join(codex_home(data_root), "sessions")
+
+
+def codex_os_home(data_root: str) -> str:
+    """Codex 子进程的 HOME：<NOVAI_DATA_DIR>/codex_home/home（不再指向真实用户 home）。"""
+    return os.path.join(codex_home(data_root), CODEX_OS_HOME_DIRNAME)
+
+
+def codex_os_skills_dir(data_root: str) -> str:
+    return os.path.join(codex_os_home(data_root), *CODEX_OS_SKILLS_REL)
 
 
 def _toml_string(value: Any) -> str:
@@ -238,6 +253,10 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
     home = codex_home(data_root)
     os.makedirs(home, exist_ok=True)
     os.makedirs(os.path.join(home, "sessions"), exist_ok=True)
+    # HOME 隔离的落点：空 home + 只有我们自己技能的空 .agents/skills（Codex 不再扫真实 ~/.agents/skills）
+    os_home = codex_os_home(data_root)
+    os.makedirs(os_home, exist_ok=True)
+    os.makedirs(os.path.join(os_home, *CODEX_OS_SKILLS_REL), exist_ok=True)
     config_path = os.path.join(home, CONFIG_NAME)
     agents_path = os.path.join(home, AGENTS_NAME)
     config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token,
@@ -247,7 +266,7 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
     with _write_lock:
         config_changed = _atomic_write(config_path, config_text, mode=0o600 if token else None)
         agents_changed = _atomic_write(agents_path, agents_text)
-    return {"home": home, "config": config_path, "agents": agents_path,
+    return {"home": home, "os_home": os_home, "config": config_path, "agents": agents_path,
             "config_changed": config_changed, "agents_changed": agents_changed}
 
 

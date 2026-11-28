@@ -154,6 +154,27 @@ class LegacyEndpointLockTests(unittest.TestCase):
             asyncio.run(engine.close())
 
 
+class ToolDescriptionTests(unittest.TestCase):
+    """画布工具描述里的硬口径：MCP 侧原样转发后端 description，所以后端写了就等于 Codex 看得到。"""
+
+    def test_arrange_and_update_say_no_shell(self):
+        from server.mcp import server_tools
+        for name in ("arrange_canvas", "update_node"):
+            entry = main.AGENT_TOOLS[name]
+            self.assertIn("不要用 shell", entry["description"])
+            built = server_tools.build_agent_tool(
+                {"name": name, "description": entry["description"], "schema": entry["schema"],
+                 "cost": "none"}, "cv-desc")
+            self.assertEqual(built["name"], "novai_" + name)
+            self.assertIn("不要用 shell", built["description"])
+            # 描述保持完整：原来的口径不能被截断
+            self.assertIn(entry["description"].strip(), built["description"])
+        arrange = main.AGENT_TOOLS["arrange_canvas"]["description"]
+        self.assertIn("整理、排版", arrange)
+        update = main.AGENT_TOOLS["update_node"]["description"]
+        self.assertIn("整理、重命名、改节点", update)
+
+
 class AgentRunWiringTests(unittest.TestCase):
 
     def setUp(self):

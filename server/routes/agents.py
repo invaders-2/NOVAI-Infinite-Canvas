@@ -751,10 +751,10 @@ async def skills_import(data: Dict[str, Any] = Body(...)):
 
 @router.post("/skills/import-github")
 async def skills_import_github(data: Dict[str, Any] = Body(...)):
-    """只下载并校验 GitHub 中的 SKILL.md，不执行仓库内容。"""
+    """下载并校验 GitHub 技能整包（SKILL.md + 同目录 references/scripts/assets），不执行仓库内容。"""
     try:
         fetched = await asyncio.to_thread(
-            github_install.fetch_skill_markdown,
+            github_install.fetch_skill_bundle,
             str(data.get("url") or ""),
             path=str(data.get("path") or ""),
             ref=str(data.get("ref") or ""),
@@ -762,6 +762,18 @@ async def skills_import_github(data: Dict[str, Any] = Body(...)):
     except github_install.GitHubSkillError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
     installed = _import_skill_md(fetched["markdown"], bool(data.get("overwrite")))
+    files: List[str] = []
+    scripts: List[str] = []
+    errors: List[Dict[str, Any]] = []
+    try:
+        package = await asyncio.to_thread(script_runner.save_package, installed["skill"]["id"],
+                                          fetched.get("files") or {}, fetched.get("path") or "",
+                                          str(fetched.get("source_url") or ""))
+        files = list(package.get("files") or [])
+        scripts = list(package.get("scripts") or [])
+    except Exception as exc:                 # 技能本身已装好；包文件落盘失败只影响 references / 脚本
+        errors.append({"path": str(fetched.get("path") or ""),
+                       "error": "技能已安装，但包内文件保存失败：%s" % exc})
     return {
         "ok": True,
         "skill": installed["skill"],
@@ -770,6 +782,11 @@ async def skills_import_github(data: Dict[str, Any] = Body(...)):
         "ref": fetched["ref"],
         "path": fetched["path"],
         "source_url": fetched["source_url"],
+        "files": files,
+        "scripts": scripts,
+        "total_bytes": int(fetched.get("total_bytes") or 0),
+        "files_error": str(fetched.get("files_error") or ""),
+        "errors": errors,
     }
 
 

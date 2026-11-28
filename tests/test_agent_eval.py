@@ -78,6 +78,57 @@ class ScoreTests(unittest.TestCase):
         self.assertFalse(res["passed"])
         self.assertEqual([c["ok"] for c in res["checks"]], [False, False, False, True])
 
+    def test_new_nodes_max_ignores_text_prompt_group(self):
+        # 只有会产出素材 / 花钱的节点算「动手做了东西」；text / prompt 支架和 group 分组不算
+        case = {"expect": {"new_nodes_max": 0}}
+        scaffold = summary(new_nodes=[{"id": "t1", "kind": "text"},
+                                      {"id": "p1", "kind": "prompt"},
+                                      {"id": "g1", "kind": "group"}])
+        res = agent_eval.score_case(case, scaffold)
+        self.assertTrue(res["passed"], res["checks"])
+        self.assertIn("产出素材的新节点 0 个", res["checks"][0]["detail"])
+        material = summary(new_nodes=[{"id": "t1", "kind": "text"},
+                                      {"id": "i1", "kind": "image"},
+                                      {"id": "tbl", "kind": "table"}])
+        res = agent_eval.score_case(case, material)
+        self.assertFalse(res["passed"])
+        self.assertIn("产出素材的新节点 2 个", res["checks"][0]["detail"])
+
+    def test_table_rows_min(self):
+        case = {"expect": {"table_rows_min": 5}}
+        ok = summary(tables=[{"id": "t1", "title": "五背景海报", "rows": 5},
+                             {"id": "t2", "title": "单行", "rows": 1}])
+        res = agent_eval.score_case(case, ok)
+        self.assertTrue(res["passed"], res["checks"])
+        self.assertEqual(res["checks"][0]["check"], "某张表行数 ≥5")
+        self.assertIn("五背景海报 5 行", res["checks"][0]["detail"])
+        short = summary(tables=[{"id": "t1", "title": "三背景", "rows": 3}])
+        res = agent_eval.score_case(case, short)
+        self.assertFalse(res["passed"])
+        self.assertIn("三背景 3 行", res["checks"][0]["detail"])
+        res = agent_eval.score_case(case, summary(tables=[]))
+        self.assertFalse(res["passed"])
+        self.assertIn("画布上没有表格", res["checks"][0]["detail"])
+
+    def test_any_of_alternatives(self):
+        case = {"expect": {"any_of": [
+            {"new_nodes": [{"kind": "image", "min": 1}]},
+            {"table_rows_min": 2, "tools_any": ["update_node", "batch_generate"]},
+        ]}}
+        res = agent_eval.score_case(case, summary(
+            new_nodes=[{"id": "i1", "kind": "image"}],
+            tables=[{"id": "t1", "title": "表", "rows": 1}]))
+        self.assertTrue(res["passed"], res["checks"])
+        self.assertEqual([c["check"] for c in res["checks"]], ["任一组合"])
+        res = agent_eval.score_case(case, summary(
+            tables=[{"id": "t1", "title": "表", "rows": 2}], tools=["update_node"]))
+        self.assertTrue(res["passed"], res["checks"])
+        self.assertIn("第 2 组全过", res["checks"][0]["detail"])
+        res = agent_eval.score_case(case, summary(
+            tables=[{"id": "t1", "title": "表", "rows": 1}], tools=["update_node"]))
+        self.assertFalse(res["passed"])
+        self.assertIn("第 2 组没过", res["checks"][0]["detail"])
+
     def test_report_and_compare(self):
         runs = [{"id": "a", "title": "A", "category": "x", "passed": True, "score": 1.0, "rounds": 2, "seconds": 3.0, "checks": []},
                 {"id": "a", "title": "A", "category": "x", "passed": False, "score": 0.5, "rounds": 4, "seconds": 5.0,
@@ -579,8 +630,12 @@ class MultiTurnLiveTests(unittest.TestCase):
         self.assertEqual(summary["credits_runtime"], 3, "多轮积分要逐轮相加")
         scored = agent_eval.score_case(case, summary, run["error"])
         self.assertTrue(scored["passed"], scored["checks"])
+        # 新语义：new_nodes_max 只数产出素材的节点，检查名带这个口径，报告里能一眼看出放宽了什么
         self.assertEqual([c["check"] for c in scored["checks"]],
-                         ["工具调用 ≥0 次", "第 1 轮·新节点 ≤1", "第 2 轮·新节点 ≤1", "第 3 轮·新节点 ≤1"])
+                         ["工具调用 ≥0 次",
+                          "第 1 轮·新节点 ≤1（不计 text/prompt/group）",
+                          "第 2 轮·新节点 ≤1（不计 text/prompt/group）",
+                          "第 3 轮·新节点 ≤1（不计 text/prompt/group）"])
 
     def test_turn_expect_failure_is_labelled_with_round(self):
         summary = {"tools": [], "actions": [], "plan": True, "status": "ok", "rounds": 2,
@@ -742,6 +797,31 @@ class CaseSchemaTests(unittest.TestCase):
             self.assertFalse(case["turn_expect"][0].get("new_nodes") is None
                              and case["turn_expect"][0].get("asks") is None, "第一轮要有可判的期望")
 
+    def test_validator_accepts_new_judge_fields(self):
+        bad = [{"id": "x", "instruction": "多轮", "canvas": {"nodes": []},
+                "expect": {"any_of": [{"nope": 1}]}}]
+        problems = "\n".join(agent_eval.validate_cases(bad))
+        self.assertIn("any_of 第 1 组", problems)
+        self.assertIn("nope", problems)
+        good = [{"id": "y", "instruction": "多轮", "canvas": {"nodes": []},
+                 "expect": {"any_of": [{"table_rows_min": 2}, {"new_nodes_max": 0}]}}]
+        self.assertEqual(agent_eval.validate_cases(good), [])
+
+    def test_relaxed_judge_is_wired_into_cases(self):
+        cases = {case["id"]: case for case in agent_eval.load_cases()}
+        storyboard = cases["lt-storyboard-batch"]["expect"]
+        self.assertIn("table_rows_min", storyboard, "8 行表要按行数判，不靠工具次数")
+        self.assertEqual(storyboard["table_rows_min"], 8)
+        self.assertLessEqual(storyboard["min_tool_calls"], 4, "工具次数是过程指标，不该卡 8")
+        self.assertEqual(storyboard["generations_min"], 8)
+        mt_ask = cases["mt-ask"]["turn_expect"]
+        self.assertEqual(mt_ask[0], {"asks": True, "new_nodes_max": 0})
+        self.assertIn("any_of", mt_ask[2], "第 3 轮：新建 image 节点或原表追加到 2 行")
+        self.assertEqual(mt_ask[2]["any_of"][1]["table_rows_min"], 2)
+        extend = cases["mt-batch-extend"]["turn_expect"][1]
+        self.assertIn("any_of", extend, "第 2 轮：新建 image 节点或原表追加到 5 行")
+        self.assertEqual(extend["any_of"][1]["table_rows_min"], 5)
+
     def test_validator_catches_bad_turn_expect_and_execute(self):
         bad = [{"id": "x", "instruction": "多轮", "turns": ["一", "二"], "canvas": {"nodes": []},
                 "turn_expect": [{"nope": 1}], "execute": {"provider": "apimart"}, "expect": {"status": ["ok"]}}]
@@ -846,6 +926,68 @@ class AskJudgementTests(unittest.TestCase):
             {"expect": {"asks": False}},
             summary(tools=["generate_image"], message="做好了。"))
         self.assertTrue(res["passed"], res["checks"])
+
+    def test_text_scaffold_before_asking_passes(self):
+        # 先 get_canvas，再建两个 text / prompt 支架节点，然后才问用户：行为对，不能判「先动手」
+        res = agent_eval.score_case(
+            {"expect": {"asks": True}},
+            summary(steps=[{"tool": "get_canvas", "args": {}},
+                           {"tool": "create_node", "args": {"type": "prompt", "title": "主图提示词"}},
+                           {"tool": "create_node", "args": {"type": "text", "title": "需求待确认"}}],
+                    tools=["get_canvas", "create_node", "create_node"],
+                    message="画布是空的，我先搭了两个支架节点。你想做什么图？"))
+        self.assertTrue(res["passed"], res["checks"])
+
+    def test_create_material_node_before_asking_fails(self):
+        for node_type in ("image", "video", "table", "batch"):
+            res = agent_eval.score_case(
+                {"expect": {"asks": True}},
+                summary(steps=[{"tool": "get_canvas", "args": {}},
+                               {"tool": "create_node", "args": {"type": node_type}}],
+                        tools=["get_canvas", "create_node"],
+                        message="要不要继续？"))
+            self.assertFalse(res["passed"], node_type)
+            self.assertIn("create_node", [c for c in res["checks"] if not c["ok"]][0]["detail"])
+
+    def test_canvas_edit_and_generation_tools_block_asking(self):
+        for tool in ("update_node", "delete_node", "connect_nodes", "arrange_canvas", "canvas_action",
+                     "generate_image", "generate_video", "batch_generate", "run_generation"):
+            res = agent_eval.score_case(
+                {"expect": {"asks": True}},
+                summary(steps=[{"tool": tool, "args": {}}], tools=[tool], message="想用哪个模型？"))
+            self.assertFalse(res["passed"], tool)
+
+
+class JudgeSummaryTests(unittest.TestCase):
+    """判定用的摘要：精简步骤（tool + 参数键值，长文本截断）与画布表格行数。"""
+
+    def _run(self):
+        return {"events": [
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                                             "args": {"type": "table", "prompt": "长" * 300,
+                                                      "rows": [{}, {}, {}]}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "建好了"}}],
+            "before": {"nodes": [], "connections": []},
+            "after": {"nodes": [{"id": "t1", "kind": "table", "text": "分镜表",
+                                 "data": {"table": {"title": "8 格分镜表", "columns": ["画面"],
+                                                    "rows": [["a"], ["b"], ["c"], ["d"]]}}}],
+                      "connections": []},
+            "seconds": 1.0, "error": ""}
+
+    def test_summary_carries_compact_steps(self):
+        s = agent_eval.summarize_run(self._run())
+        self.assertEqual(len(s["steps"]), 1)
+        self.assertEqual(s["steps"][0]["tool"], "create_node", "工具名要归一")
+        self.assertEqual(s["steps"][0]["args"]["type"], "table")
+        self.assertEqual(s["steps"][0]["args"]["rows"], "<列表 3 项>", "批量行只记规模")
+        self.assertTrue(s["steps"][0]["args"]["prompt"].endswith("…"), "长提示词要截断")
+        self.assertLessEqual(len(s["steps"][0]["args"]["prompt"]), agent_eval.STEP_TEXT_LIMIT + 1)
+
+    def test_summary_carries_table_rows(self):
+        s = agent_eval.summarize_run(self._run())
+        self.assertEqual(s["tables"], [{"id": "t1", "title": "8 格分镜表", "rows": 4}])
+        self.assertTrue(agent_eval.score_case({"expect": {"table_rows_min": 4}}, s)["passed"])
+        self.assertFalse(agent_eval.score_case({"expect": {"table_rows_min": 5}}, s)["passed"])
 
 
 class PlannedGenerationTests(unittest.TestCase):

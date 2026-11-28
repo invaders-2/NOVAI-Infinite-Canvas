@@ -62,6 +62,20 @@ class PromptContractTests(unittest.TestCase):
         self.assertNotIn("并发发起 3 个 cutout 调用", text)
         self.assertNotIn('title="SKU-A001"', text)
 
+    def test_shell_must_not_touch_canvas_data(self):
+        """整理 / 排版 / 改节点一律走画布工具；shell 不许读画布数据、找素材、分析图片。"""
+        text = self.text
+        self.assertIn("## 整理 / 排版 / 改节点只用画布工具（不要用 shell）", text)
+        for needle in ("novai_arrange_canvas", "novai_update_node", "novai_canvas_action",
+                       "novai_view_media", "novai_view_image",
+                       "禁止用 shell", "读画布数据", "找画布素材", "分析图片",
+                       "不得写入 NOVAI 的数据目录"):
+            self.assertIn(needle, text)
+        # 协作档「直接做」清单里的整理一行也要同口径，不然协作档会去用 shell
+        confirm = engine_prompt.autonomy_notice("collab")
+        self.assertIn("整理 / 重命名 / 分组", confirm)
+        self.assertIn("不要用 shell", confirm)
+
     def test_prompt_version_bumped_and_rendered(self):
         self.assertNotEqual(engine_prompt.PROMPT_VERSION, "2026-11-27-1")
         self.assertRegex(engine_prompt.PROMPT_VERSION, r"^\d{4}-\d{2}-\d{2}-\d+$")

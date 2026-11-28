@@ -196,9 +196,11 @@ class SkillMdImportTests(unittest.TestCase):
                 self.assertTrue(resp.json()["detail"])
 
     def test_body_too_large_is_400(self):
-        resp = self._import(skill_md_text(name="big-body-skill", body="x" * (200 * 1024 + 10)))
+        # C1 已把正文上限从 200KB 提到 skill_md.MAX_MARKDOWN_BYTES（1MB），断言跟着上限走，行为不变
+        limit = skill_md.MAX_MARKDOWN_BYTES
+        resp = self._import(skill_md_text(name="big-body-skill", body="x" * (limit + 10)))
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("200KB", resp.json()["detail"])
+        self.assertIn("1MB", resp.json()["detail"])
 
     def test_bad_frontmatter_is_readable_400(self):
         cases = [

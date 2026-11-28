@@ -47720,29 +47720,31 @@ async def _agent_tool_install_skill_run(args):
                 "bundle_files": fetched["bundle_files"],
                 "source_url": fetched["source_url"],
             }
-            markdown = str(fetched.get("markdown") or "")
-            # 包里带脚本：正文末尾附上脚本清单，模型才知道能用 run_skill_script 跑（运行前用户确认）
-            if bundle_files:
-                prefix = bundle_skill_path.rsplit("/", 1)[0] + "/" if "/" in bundle_skill_path else ""
-                scripts = sorted(
-                    name[len(prefix):] for name in bundle_files
-                    if name.startswith(prefix) and not name[len(prefix):].startswith("__MACOSX/")
-                    and os.path.splitext(name)[1].lower() in script_runner.SCRIPT_EXTS)
-                appendix = script_runner.scripts_appendix({
-                    "scripts": scripts,
-                    "requirements": "requirements.txt" if (prefix + "requirements.txt") in bundle_files else ""})
-                if appendix:
-                    markdown = markdown.rstrip() + appendix + "\n"
-            fetched["markdown"] = markdown
         else:
             fetched = await asyncio.to_thread(
-                github_install.fetch_skill_markdown,
+                github_install.fetch_skill_bundle,
                 args["url"],
                 path=args.get("path") or "",
                 ref=args.get("ref") or "",
             )
             source = {"repository": fetched["repository"], "ref": fetched["ref"],
                       "path": fetched["path"]}
+            # GitHub 整包和 RedSkill 一样落盘 references / scripts / assets
+            bundle_files = fetched.get("files") or {}
+            bundle_skill_path = str(fetched.get("path") or "SKILL.md")
+            bundle_source_url = str(fetched.get("source_url") or "")
+        # 包里带脚本：正文末尾附上脚本清单，模型才知道能用 run_skill_script 跑（运行前用户确认）
+        if bundle_files:
+            prefix = bundle_skill_path.rsplit("/", 1)[0] + "/" if "/" in bundle_skill_path else ""
+            scripts = sorted(
+                name[len(prefix):] for name in bundle_files
+                if name.startswith(prefix) and not name[len(prefix):].startswith("__MACOSX/")
+                and os.path.splitext(name)[1].lower() in script_runner.SCRIPT_EXTS)
+            appendix = script_runner.scripts_appendix({
+                "scripts": scripts,
+                "requirements": "requirements.txt" if (prefix + "requirements.txt") in bundle_files else ""})
+            if appendix:
+                fetched["markdown"] = str(fetched.get("markdown") or "").rstrip() + appendix + "\n"
         installed = _import_skill_md(fetched["markdown"], bool(args.get("overwrite")))
     except redskill_install.RedSkillError as exc:
         raise AgentToolError(str(exc), code="redskill_install_failed", status_code=exc.status_code)
@@ -51187,7 +51189,9 @@ AGENT_TOOLS = {
     "update_node": {
         "description": "修改已有节点，改完画布上立刻可见：prompt=整段替换节点提示词（写完整的新提示词）；"
                        "prompt_append=在原提示词后追加一句；settings=只改给出的生成参数（其余不动）；title；x/y。"
-                       "提示词节点改的是正文，图片/视频节点改的是节点自身的提示词。",
+                       "提示词节点改的是正文，图片/视频节点改的是节点自身的提示词。"
+                       "整理、重命名、改节点（标题 / 提示词 / 坐标 / 分组）一律用本工具，不要用 shell 或命令改画布；"
+                       "画布数据在后端数据目录里，shell 动不到也读不对。",
         "schema": {"type": "object", "properties": {
             "canvas_id": {"type": "string"}, "node_id": {"type": "string"},
             "title": {"type": "string"}, "prompt": {"type": "string", "description": "新的完整提示词"},
@@ -51400,7 +51404,9 @@ AGENT_TOOLS = {
     "arrange_canvas": {
         "description": "整理画布布局：每一串连在一起的流程按连线从左到右排成一行，一串一串自上而下排，散节点放最后一行；"
                        "只挪位置不改内容、不花钱，用户可以一键撤销。node_ids 不填=整张画布；填了就整理这些节点所在的整串。"
-                       "用户说「整理一下 / 太乱了 / 排整齐」时用。",
+                       "用户说「整理一下 / 太乱了 / 排整齐」时用。"
+                       "整理、排版一律用本工具，不要用 shell（ls / find / python 脚本）去找画布或改坐标；"
+                       "要重命名 / 改标题 / 改分组用 update_node / canvas_action。",
         "schema": {"type": "object", "properties": {
             "canvas_id": {"type": "string"}, "node_ids": {"type": "array", "items": {"type": "string"}}},
             "required": ["canvas_id"]},

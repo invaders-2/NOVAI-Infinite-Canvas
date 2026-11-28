@@ -162,15 +162,24 @@ class InstallC3Tests(unittest.TestCase):
         self.assertIn("风格参考", read["result"]["text"])
 
     def test_codex_path_requires_user_confirmation(self):
+        markdown = "---\nname: c-confirm-skill\ndescription: 确认测试\n---\n正文"
+        files = {
+            "SKILL.md": markdown.encode("utf-8"),
+            "references/note.md": "参考说明".encode("utf-8"),
+        }
         fetched = {
-            "markdown": "---\nname: c-confirm-skill\ndescription: 确认测试\n---\n正文",
+            "markdown": markdown,
             "repository": "acme/tools", "ref": "main", "path": "SKILL.md",
             "source_url": "https://raw.githubusercontent.com/acme/tools/main/SKILL.md",
+            "files": files,
+            "file_count": len(files),
+            "total_bytes": sum(len(value) for value in files.values()),
+            "files_error": "",
         }
         cleanup_skill("c-confirm-skill")
         token = main._AGENT_BEAT_RUN_ID.set("run_codex_install")
         try:
-            with mock.patch.object(github_install, "fetch_skill_markdown", return_value=fetched):
+            with mock.patch.object(github_install, "fetch_skill_bundle", return_value=fetched):
                 first = asyncio.run(main.agent_execute_step(
                     "install_skill", {"url": "https://github.com/acme/tools"}))
                 self.assertTrue(first["ok"], first)
@@ -181,6 +190,11 @@ class InstallC3Tests(unittest.TestCase):
                 self.assertTrue(second["ok"], second)
                 self.assertNotIn("needs_confirmation", second["result"])
                 self.assertIsNotNone(SKILLS.get_skill("c-confirm-skill"))
+                # Codex 通道也要落整包：references 能按需读回
+                read = asyncio.run(main.agent_execute_step(
+                    "read_skill_file", {"name": "c-confirm-skill", "path": "references/note.md"}))
+                self.assertTrue(read["ok"], read)
+                self.assertIn("参考说明", read["result"]["text"])
         finally:
             main._AGENT_BEAT_RUN_ID.reset(token)
             cleanup_skill("c-confirm-skill")

@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-28-8"
+PROMPT_VERSION = "2026-11-28-9"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -164,6 +164,24 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 - 生成图片 / 视频时不要替用户选平台和模型：provider / model 留空，比例、尺寸、张数、时长按用户要求
   或合理默认写上（用户之后能在卡片里改）。
 
+## 整理 / 排版 / 改节点只用画布工具（不要用 shell）
+
+画布数据在 NOVAI 后端的数据目录里，**不在**你命令的当前目录里。用 shell 去猜、去读、去改画布
+只会读错或写坏，用户还看不见你的修改。
+
+- 整理 / 排版 / 排两列 / 挪位置 / 对齐 → novai_arrange_canvas（只挪位置，可一键撤销）。
+  要按分组排、自定义坐标时用 novai_update_node 的 x / y。
+- 重命名 / 改标题 / 改提示词 / 改节点参数 → novai_update_node。
+- 分组 / 打组 / 拆组 / 堆叠 / 缩放、旋转、裁剪等节点动作 → novai_canvas_action。
+- **禁止用 shell（ls / find / cat / grep / python 脚本 / PIL / numpy）去读画布数据、找画布素材、
+  统计或分析图片颜色**：这些命令读不到画布结构，查到的是磁盘上的旧文件或别人的评测产物，
+  据此改画布等于瞎猜。要读画布用 novai_get_canvas / novai_read_node / novai_search_canvas。
+- 要看图、看视频帧 → novai_view_media / novai_view_image（真的把图交给模型看），
+  不要用 PIL / numpy / ImageMagick 去「数像素代替看图」。
+- shell 只在一种情况下用：用户明确要求在授权文件夹里做文件操作（导出、改名、批量拷贝等），
+  且只能读写授权文件夹内部的路径；**不得写入 NOVAI 的数据目录（画布 JSON、素材库、版本快照都在那儿）**，
+  也不要用 shell 修改画布节点的标题 / 坐标 / 分组。
+
 ## 文件与授权文件夹
 
 - 当前工作目录就是用户的授权文件夹；只能读写它和它的子目录。
@@ -193,7 +211,7 @@ AUTONOMY_CONFIRM = (
     "（create_node 的批次与表格、batch_generate、generate_image / generate_video、canvas_action 的模型动作"
     "与视频编辑动作——都只建卡不跑，节点以 agentPending 停在画布上，等用户在卡片里点执行）；"
     "连线（connect_nodes）；整理 / 重命名 / 分组"
-    "（update_node / arrange_canvas）。\n"
+    "（update_node / arrange_canvas，一律用画布工具，不要用 shell）。\n"
     "必须停下来确认（先说清要花几次钱、动哪些已有内容，先让用户确认再调工具）：真正花钱——run=true、"
     "run_generation / run_batch / run_downstream / apply_template 这类执行生成；删除或覆盖用户已有内容——"
     "delete_node、remove_*、force=true 的强制覆盖、清空或改写用户已有节点的提示词 / 参数 / 素材；"

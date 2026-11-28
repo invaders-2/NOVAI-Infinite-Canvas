@@ -100,11 +100,69 @@ def sandbox_policy(spec: ThreadSpec) -> Dict[str, Any]:
         return {"type": "dangerFullAccess"}
     if spec.sandbox == "read-only":
         return {"type": "readOnly", "networkAccess": False}
+    # /tmp 与 TMPDIR 常被用来放独立数据目录（评测 / 预览数据目录都在 /tmp 下，画布 JSON 也在里面），
+    # 放开写就等于给 shell 一条绕过画布工具直接改画布数据的路；写权限只留显式 writableRoots。
     return {"type": "workspaceWrite",
             "writableRoots": list(spec.folders_or_cwd()),
             "networkAccess": False,
-            "excludeTmpdirEnvVar": False,
-            "excludeSlashTmp": False}
+            "excludeTmpdirEnvVar": True,
+            "excludeSlashTmp": True}
+
+
+# thread/tokenUsage/updated 的 params.tokenUsage → 我们自己的 snake_case（缓存命中要看得出省了多少）。
+# 真机 codex 0.139 是嵌套结构（见 evidence/交付四-2-第二轮-1128/receipts/codex-raw-tokenusage.jsonl）：
+#   {"total": {totalTokens/inputTokens/cachedInputTokens/outputTokens/reasoningOutputTokens},
+#    "last":  {...同名字段...}, "modelContextWindow": 121600}
+# total = 本次运行累计，last = 最近一次模型调用；字段同名，last 加 last_ 前缀区分。
+# 早期/测试用的平铺结构（字段直接在根上）继续兼容。
+_USAGE_KEYS = {
+    "inputTokens": "input_tokens",
+    "cachedInputTokens": "cached_input_tokens",
+    "outputTokens": "output_tokens",
+    "reasoningOutputTokens": "reasoning_output_tokens",
+    "totalTokens": "total_tokens",
+}
+_USAGE_WINDOW_KEYS = ("modelContextWindow", "model_context_window")
+_USAGE_NESTED_KEYS = ("total", "last") + _USAGE_WINDOW_KEYS
+
+
+def _usage_field_name(key: Any) -> str:
+    name = _USAGE_KEYS.get(str(key))
+    if name:
+        return name
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", str(key)).lower()
+
+
+def _usage_fields(payload: Any, prefix: str = "") -> Dict[str, Any]:
+    """一层计数对象 -> snake_case（只收数字；不认识的驼峰键也转一层，不丢上游新加的计数）。"""
+    usage = {}  # type: Dict[str, Any]
+    if not isinstance(payload, dict):
+        return usage
+    for key, value in payload.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        usage[prefix + _usage_field_name(key)] = value
+    return usage
+
+
+def _usage_snake(payload: Any) -> Dict[str, Any]:
+    """tokenUsage -> 拍平后的 snake_case：嵌套（total / last / modelContextWindow）优先，平铺也认。"""
+    if not isinstance(payload, dict):
+        return {}
+    usage = _usage_fields(payload.get("total"))
+    for key, value in _usage_fields(payload.get("last"), prefix="last_").items():
+        usage[key] = value
+    for key in _USAGE_WINDOW_KEYS:
+        window = payload.get(key)
+        if isinstance(window, (int, float)) and not isinstance(window, bool):
+            usage["context_window"] = window
+    # 平铺兼容：根上直接给 inputTokens / cachedInputTokens ...（嵌套里已有的不覆盖；
+    # total / last / modelContextWindow 这几把键单独处理，不能当成计数再算一遍）
+    flat = dict((key, value) for key, value in payload.items()
+                if str(key) not in _USAGE_NESTED_KEYS)
+    for name, value in _usage_fields(flat).items():
+        usage.setdefault(name, value)
+    return usage
 
 
 def _budget_extra(summary: str) -> int:
@@ -161,6 +219,8 @@ class CodexEngine(AgentEngine):
         self._limit_watch_task = None
         self._approval_tasks = {}  # type: Dict[str, asyncio.Task]
         self._state = engine_events.TranslationState(run_id=spec.run_id)
+        # 上游 token / 缓存命中用量：thread/tokenUsage/updated 是「不产事件」的通知，只在这里留底
+        self.token_usage = {}  # type: Dict[str, Any]
         self.thread_id = str(spec.resume_thread_id or "")
         self.turn_id = ""
         self.turn_active = False
@@ -176,6 +236,7 @@ class CodexEngine(AgentEngine):
         self._stderr_tail = []  # type: List[str]
         self._restart_lock = asyncio.Lock()
         self.codex_home = engine_config.codex_home(spec.data_root)
+        self.codex_os_home = engine_config.codex_os_home(spec.data_root)
         self._mcp_env_path = ""
         # 授权文件夹清单 / 自治档：start_thread 时算一次，只拼到这次运行第一条 user input 前面。
         self._manifest_block = ""
@@ -243,10 +304,15 @@ class CodexEngine(AgentEngine):
         extra = dict(self._env_override)
         extra.update({
             "CODEX_HOME": self.codex_home,
+            # HOME 一起隔离：Codex 0.139 会扫 $HOME/.agents/skills（与 CODEX_HOME 无关），
+            # 不改 HOME 就会把真实用户 home 里 200+ 条技能塞进 developer 消息。
+            "HOME": self.codex_os_home,
             # 只留非 NOVAI_* 的路径：模型令牌在 0600 config 的 Authorization 头里，
             # MCP 的 NOVAI_* 在 0600 env 文件里，命令 env 两者都看不到。
             engine_config.MCP_ENV_VAR: self._mcp_env_path,
         })
+        if os.name == "nt":
+            extra["USERPROFILE"] = self.codex_os_home
         return engine_process.child_env(extra)
 
     def _push(self, items: List[EngineEvent]) -> None:
@@ -316,11 +382,12 @@ class CodexEngine(AgentEngine):
                 self._log("[engine] 边界检查异常：%r" % (exc,))
 
     def _push_done(self, status: str, message: str) -> None:
-        self._push([EngineEvent(DONE, {
-            "run_id": self.spec.run_id, "status": status,
-            "steps_executed": self._state.steps_executed, "rounds": 1,
-            "message": message, "failures": [], "changes": {},
-        })])
+        data = {"run_id": self.spec.run_id, "status": status,
+                "steps_executed": self._state.steps_executed, "rounds": 1,
+                "message": message, "failures": [], "changes": {}}  # type: Dict[str, Any]
+        if self.token_usage:
+            data["usage"] = dict(self.token_usage)
+        self._push([EngineEvent(DONE, data)])
 
     # ── 进程 ──────────────────────────────────────────────────────────────
     async def _spawn(self) -> None:
@@ -482,9 +549,25 @@ class CodexEngine(AgentEngine):
             if str(item.get("type") or "") in _TOOL_ITEM_TYPES:
                 self.tool_calls += 1
                 self._check_limits()
+        if method == "thread/tokenUsage/updated":
+            # 上游每次模型调用后报一次：inputTokens / cachedInputTokens / outputTokens /
+            # reasoningOutputTokens / totalTokens。它不产任务事件，只留底给 done 与 status()。
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            usage = _usage_snake(params.get("tokenUsage"))
+            if usage:
+                self.token_usage = usage
+        if method == "turn/completed":
+            # 真机 0.139 有时只在 turn/completed 里带一份用量（turn.usage），一并并进来
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            usage = _usage_snake(turn.get("usage") or params.get("usage"))
+            if usage:
+                self.token_usage.update(usage)
         translated = engine_events.translate_notification(msg, self._state)
         if translated:
             for item in translated:
+                if item.name == DONE and self.token_usage:
+                    item.data["usage"] = dict(self.token_usage)
                 if item.name == APPROVAL_REQUEST and item.data.get("_budget"):
                     key = str(item.data.get("id") or "")
                     summary = item.data.get("summary") or ""
@@ -664,6 +747,7 @@ class CodexEngine(AgentEngine):
         self.spec = spec or self.spec
         self._state = engine_events.TranslationState(run_id=self.spec.run_id)
         self.codex_home = engine_config.codex_home(self.spec.data_root)
+        self.codex_os_home = engine_config.codex_os_home(self.spec.data_root)
         self.tool_calls = 0
         self._calls_cap = self._max_tool_calls
         self._run_started_at = _now()
@@ -850,11 +934,8 @@ class CodexEngine(AgentEngine):
                 if not self.turn_active and not self._closing:
                     await self.send("用户同意继续。请继续完成当前任务。")
             else:
-                self._push([EngineEvent(DONE, {
-                    "run_id": self.spec.run_id, "status": "stopped",
-                    "steps_executed": self._state.steps_executed, "rounds": 1,
-                    "message": "已达到本次运行边界，用户选择停止。",
-                    "failures": [], "changes": {}})])
+                # 和 _push_done 同一份 dict：这条收尾也要带 token_usage，否则 done 里连 usage 键都没有
+                self._push_done("stopped", "已达到本次运行边界，用户选择停止。")
             return True
         budget = self._pending_budget.pop(key, None)
         if budget is not None:
@@ -975,6 +1056,7 @@ class CodexEngine(AgentEngine):
             "sandbox": self.spec.sandbox,
             "model": self.spec.model,
             "cwd": self.spec.cwd,
+            "token_usage": dict(self.token_usage),
             "tool_calls": self.tool_calls,
             "tool_calls_limit": self._calls_cap,
             "elapsed_seconds": round(self.elapsed_seconds(), 1),

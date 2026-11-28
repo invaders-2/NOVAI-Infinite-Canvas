@@ -18,6 +18,11 @@ AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山
 
 ## 改之前先看的坑
 
+- **整理 / 重命名 / 排版 / 移动 / 分组一律走画布工具**（`arrange_canvas` / `update_node` / `canvas_action`），
+  禁止用 shell（ls / find / cat / python 脚本）去读画布数据、找画布素材、分析图片；看图用 `view_media` / `view_image`。
+  shell 只允许在授权文件夹里做用户明确要求的文件操作，且不得写画布数据目录（`<NOVAI_DATA_DIR>/data/canvases` 等）。
+  这条口径同时写在 `server/agent_engine/prompt.py` 的 AGENTS_MD（新增「整理 / 排版 / 改节点只用画布工具」一节）与
+  `main.py` 里 `arrange_canvas` / `update_node` 的工具描述中，三处要一起改。
 - `main.py` 是**单体后端**（约 2.2 万行），绝大多数路由都在里面；`server/` 下另有一层模块化代码（`server/routes/`、`server/schemas/`、`server/appRegistry.py`、`server/capabilities.py`）。找路由时两处都要看。
 - 默认传统画布入口 `static/canvas.html` 已替换为 NOVAI `canvas-next` 无限画布，对外名称为「智能画布BEAT」：源码与 NOVAI REST 适配器在 `novai-canvas-ui/`，`cd novai-canvas-ui && npm install && npm run build` 输出到 `static/novai-canvas/`（构建产物要一起提交）。`novaiBackend.ts` 负责文档/生成，`novaiBridge.ts` 负责素材库、提示词、工作流、技能与记忆；协作、共享、团队库、元素同步和桌面专用入口在 NOVAI 宿主中隐藏。`static/legacy-canvas.html` + `static/js/canvas.js` 保留传统实现作回退；`static/js/smart-canvas.js` 仍是独立智能画布，三套实现不要假设可以同步改动。
 - **两个画布别搞混（命名坑）**：智能画布BEAT = `/static/canvas.html` → `novai-canvas-ui`（原 `openarc-canvas-ui`，构建到 `static/novai-canvas/`）；旧智能画布 = `/static/smart-canvas.html` → `canvas-ui`（构建到 `static/canvas-assistant/`）。改画布相关 UI 一律先确认在哪一个 app。

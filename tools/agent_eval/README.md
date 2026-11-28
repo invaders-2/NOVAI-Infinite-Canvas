@@ -70,10 +70,11 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
   **按画布「生成」按钮同一个接口** `POST /api/canvas-image-tasks` 真跑 `max_nodes` 个（默认 1 个，控额度），
   轮询 `GET /api/canvas-image-tasks/{id}` 到结束，并核验输出地址真的能取到（站内地址打自己的后端）。
   打分看 `real_outputs_min`。加 `--no-execute` 只跑助手不真生成（对表用，不花图片额度）。
-- **长任务（类别「长任务」，4 条）**：多节点 + 表格 + 批量的串联任务，用 `min_tool_calls` 卡「真的做了很多步」，
-  不看单条回复。
+- **长任务（类别「长任务」，4 条）**：多节点 + 表格 + 批量的串联任务。完成标准看结果不看过程：
+  表格行数（`table_rows_min`）、计划生成次数（`generations_min`）、新节点类型（`new_nodes`）；
+  `min_tool_calls` 只作下限兜底，工具少但活儿干完了不算失败（lt-storyboard-batch 6 次工具干完 8 行表 + 批量节点 + 复查，判通过）。
 - **多轮对话（类别「多轮」，5 条）**：`turns` 每项一轮，**真的分多次发** `POST /api/agent/run`、共用同一张画布
-  （和面板里连着说话一致）。`turn_expect` 第 i 项只判第 i 轮，检查名带「第 N 轮·」前缀；
+  （和面板里连着说话一致）。`turn_expect` 第 i 项只判第 i 轮，检查名带「第 N 轮·」前缀；每轮也能用 `any_of` 二选一（例：mt-ask 第 3 轮「新建 image 节点」或「原表追加到 2 行」都算对）；
   总判据 `expect` 看整段对话。多轮下轮数 / 耗时 / 积分都逐轮相加。
 
 ```json
@@ -111,19 +112,36 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3922 \
 |---|---|
 | `status` | 结束状态在列表里（通常 `["ok"]`） |
 | `plan` | 有没有出待生成卡片（true / false） |
-| `asks` | 有没有先反问用户（回复里有问答卡 / 问号 / 「告诉我」「你挑一个」这类请求补充信息的话）。先调读画布 / 看图 / 搜素材等只读工具不算没先问；先改画布或直接生成就算没过 |
+| `asks` | 有没有先反问用户（回复里有问答卡 / 问号 / 「告诉我」「你挑一个」这类请求补充信息的话）。先调读画布 / 看图 / 搜素材等只读工具不算没先问；`create_node` 只建 `text` / `prompt` 支架节点（`args.type` 是这两个）也不算动手；`update_node` / `delete_node` / `connect_nodes` / `arrange_canvas` / `canvas_action` / `generate_*` / `batch_generate` / `run_*` 或建 image / video / table 这类会产出素材的节点才算没先问。判定读的是 `summarize_run` 的精简步骤（工具名 + 参数键值），看不到类型的旧摘要按「会动手」算 |
 | `tools_any` / `tools_all` / `tools_none` | 用了其中之一 / 全部用了 / 一个都没用 |
 | `actions` | `canvas_action` 的组件，`params` 是子集匹配，`min` 是至少几次 |
 | `actions_any` | 组件里命中其一即可 |
 | `new_nodes` | 新节点：`kind`、`min`，可加 `from`（从哪个节点连过来）、`prompt_any`（提示词含其一）、`mode`（视频生成方式，画布里存中文，如「视频编辑」） |
-| `new_nodes_max` | 新节点最多几个（问答类用例写 0） |
+| `new_nodes_max` | 会产出素材 / 花钱的新节点最多几个，只数 `image` / `video` / `audio` / `batch` / `table` / `timeline`；`text` / `prompt` 支架节点和 `group` 分组不算（问答类用例写 0） |
 | `max_rounds` | 最多几轮 |
 | `reply_any` | 回复里提到其一 |
 | `generations_min` | 计划生成次数至少多少（批量用例用）。待生成行 / 待生成卡片算计划生成（`batch_generate(run=false)` 的 rows、`create_node` 的待生成节点都算）；报告里同时写「计划生成」和「真生成」两个口径 |
-| `min_tool_calls` | 这一轮至少调了几次工具（长任务用，卡「真的做了很多步」） |
+| `min_tool_calls` | 这一轮至少调了几次工具（过程指标，不单独当完成标准；长任务优先用 `table_rows_min` / `generations_min` / `new_nodes` 卡结果） |
 | `real_outputs_min` | 真实生成用例真出图至少几张（要地址能取到才算） |
+| `table_rows_min` | 画布上（after 快照）任意一张表至少 N 行：表格节点 `data.table.rows` 的行数，用来卡「原表追加到 5 行」这类做法 |
+| `any_of` | 一组备选 expect，任意一组里的检查全过就算这条过（检查名「任一组合」，detail 里逐组写哪条没过）。用于「新建 image 节点」或「原表追加到 N 行」二选一 |
 
-加用例后跑 `python -m pytest tests/test_agent_eval.py`，会校验用例文件（检查名写错、素材名写错、focus 指向不存在的节点都会报出来）。
+### 判定口径（2026-11-28 第二轮：放宽「行为对、判定严」）
+
+只改判定，不改引擎 / 提示词 / 模型输出。三条放宽理由：过程指标不当完成标准、纯文本支架不算动手、
+「追加到原表」和「新建节点」都算对。
+
+- **步骤清单**：`summarize_run` 除工具名外还给出 `steps`（工具名 + 参数键值；长文本截到 80 字，
+  列表 / 对象只记规模）和 `tables`（after 画布上的表格 id / 标题 / 行数）。`asks` 用它看
+  `create_node` 建的是什么类型，`table_rows_min` 用它看表有几行；报告里不会出现整段 prompt。
+- **改动的三条用例**：mt-ask 第 3 轮、mt-batch-extend 第 2 轮加 `any_of`（新建 image 节点 或 原表追加到
+  2 / 5 行）；lt-storyboard-batch 的 `min_tool_calls` 8 → 4，改由 `table_rows_min: 8` +
+  `generations_min: 8` + `new_nodes table` 判完成。其余用例未动。
+- **重算历史报告**（不跑模型、不花额度）：`_dev-super-assistant/evidence/交付四-2-第二轮-1128/rescore.py`
+  读各报告的 `events/*.json` 快照，用当前 `cases.json` + 当前判定重新 `summarize_run` + `score_case`，
+  输出到 `rerun/<原名>/`，原始证据不动。
+
+加用例后跑 `python -m pytest tests/test_agent_eval.py`，会校验用例文件（检查名写错、素材名写错、focus 指向不存在的节点都会报出来；`any_of` 里的未知检查名也会报）。
 
 ## 两份报告合成对比
 

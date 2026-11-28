@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 
 from server.agent_engine import budget, config, process  # noqa: E402
 from server.agent_engine.base import EngineUnavailable, ThreadSpec  # noqa: E402
-from server.agent_engine.codex import CodexEngine  # noqa: E402
+from server.agent_engine.codex import CodexEngine, sandbox_policy  # noqa: E402
 
 FAKE = str(ROOT / "tests" / "fixtures" / "fake_codex_app_server.py")
 
@@ -143,6 +143,130 @@ class ScenarioTests(EngineHarness):
         self.assertEqual(os.stat(config_path).st_mode & 0o777, 0o600)
         self.assertIn('env_vars = ["MCP_ENV_FILE"]', config_text)
         self.assertIn("mcp_launcher.py", config_text)
+        # HOME 隔离：Codex 的 $HOME 指向 <data_root>/codex_home/home，不再指向真实用户 home，
+        # 也就扫不到 ~/.agents/skills；目录（含空 .agents/skills）在启动前就建好。
+        expected_home = os.path.join(self.root, "codex_home", "home")
+        self.assertEqual(env.get("HOME"), expected_home)
+        self.assertNotEqual(env.get("HOME"), os.path.expanduser("~"))
+        self.assertTrue(os.path.isdir(expected_home))
+        self.assertTrue(os.path.isdir(os.path.join(expected_home, ".agents", "skills")))
+
+    def test_sandbox_policy_blocks_tmp_but_keeps_authorized_roots(self):
+        root = tempfile.mkdtemp(prefix="engine-sandbox-")
+        spec = ThreadSpec(run_id="run_sb", cwd=root, folders=[root])
+        policy = sandbox_policy(spec)
+        self.assertEqual(policy["type"], "workspaceWrite")
+        # /tmp 与 TMPDIR 不能自动可写：评测 / 预览的数据目录（含画布 JSON）都在 /tmp 下
+        self.assertTrue(policy["excludeTmpdirEnvVar"])
+        self.assertTrue(policy["excludeSlashTmp"])
+        self.assertEqual(policy["writableRoots"], [root])
+        self.assertFalse(policy["networkAccess"])
+        # 显式授权文件夹仍然可写；危险档不受影响
+        other = tempfile.mkdtemp(prefix="engine-sandbox-ok-")
+        both = sandbox_policy(ThreadSpec(run_id="run_sb", cwd=root, folders=[root, other]))
+        self.assertEqual(both["writableRoots"], [root, other])
+        self.assertEqual(sandbox_policy(ThreadSpec(run_id="run_sb", sandbox="danger-full-access")),
+                         {"type": "dangerFullAccess"})
+        self.assertEqual(sandbox_policy(ThreadSpec(run_id="run_sb", sandbox="read-only")),
+                         {"type": "readOnly", "networkAccess": False})
+
+    def test_token_usage_is_captured_from_the_real_nested_notification(self):
+        """真机 0.139 的 tokenUsage 是 {total, last, modelContextWindow}，不是平铺。"""
+        async def scenario():
+            engine = self.make_engine("usage")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            rows = await collect_until_done(engine)
+            usage = engine.status().get("token_usage")
+            await engine.close()
+            return rows, usage
+
+        rows, usage = self.run_async(scenario())
+        done = [row for row in rows if row.name == "done"][-1]
+        self.assertEqual(done.data["status"], "ok")
+        reported = done.data["usage"]
+        # total：本次运行累计
+        self.assertEqual(reported["input_tokens"], 72193)
+        self.assertEqual(reported["cached_input_tokens"], 35072)
+        self.assertEqual(reported["reasoning_output_tokens"], 572)
+        # last：最近一次调用，单独加 last_ 前缀
+        self.assertEqual(reported["last_input_tokens"], 37105)
+        self.assertEqual(reported["last_cached_input_tokens"], 35072)
+        self.assertEqual(reported["last_output_tokens"], 328)
+        self.assertEqual(reported["last_reasoning_output_tokens"], 249)
+        self.assertEqual(reported["last_total_tokens"], 37433)
+        # modelContextWindow 单独放 context_window，不能混进 token 计数
+        self.assertEqual(reported["context_window"], 121600)
+        self.assertNotIn("model_context_window", reported)
+        # turn/completed 自带的嵌套用量合并进来（覆盖同名键，其余保留）
+        self.assertEqual(reported["output_tokens"], 725)
+        self.assertEqual(reported["total_tokens"], 72918)
+        self.assertEqual(usage["cached_input_tokens"], 35072)
+        self.assertEqual(usage["last_cached_input_tokens"], 35072)
+        self.assertEqual(usage["context_window"], 121600)
+        # 不允许新增总线事件名：这条通知依旧不产 step/message 之外的东西
+        names = [row.name for row in rows]
+        self.assertNotIn("token_usage", names)
+        self.assertNotIn("usage", names)
+
+    def test_limit_deny_done_carries_token_usage(self):
+        """撞边界后按 allow=false 收尾的 done 也要带 usage（lt-tidy 那轮就是这条路径）。"""
+        usage = {"input_tokens": 72193, "cached_input_tokens": 35072,
+                 "output_tokens": 725, "reasoning_output_tokens": 572, "total_tokens": 72918,
+                 "last_cached_input_tokens": 35072, "context_window": 121600}
+
+        async def scenario():
+            engine = self.make_engine("hang")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            engine.token_usage = dict(usage)
+            engine._pending_limit = {"id": "limit:run_case:1", "kind": "limit",
+                                     "summary": "本次运行达到边界"}
+            handled = await engine.respond_approval("limit:run_case:1", False)
+            rows = []
+            for _ in range(10):
+                try:
+                    event = await next_event(engine, timeout=5.0)
+                except asyncio.TimeoutError:
+                    break
+                rows.append(event)
+                if event.name == "done":
+                    break
+            status_usage = engine.status().get("token_usage")
+            await engine.close()
+            return handled, rows, status_usage
+
+        handled, rows, status_usage = self.run_async(scenario())
+        self.assertTrue(handled)
+        done = [row for row in rows if row.name == "done"][-1]
+        self.assertEqual(done.data["status"], "stopped")
+        self.assertEqual(done.data["usage"]["cached_input_tokens"], 35072)
+        self.assertEqual(done.data["usage"]["last_cached_input_tokens"], 35072)
+        self.assertEqual(done.data["usage"]["context_window"], 121600)
+        self.assertEqual(done.data["usage"], usage)
+        self.assertEqual(status_usage, usage)
+
+    def test_token_usage_flat_shape_still_works(self):
+        """平铺结构（字段直接在 tokenUsage 根上）继续兼容，turn/completed 平铺用量也能合并。"""
+        async def scenario():
+            engine = self.make_engine("usage_flat")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            rows = await collect_until_done(engine)
+            usage = engine.status().get("token_usage")
+            await engine.close()
+            return rows, usage
+
+        rows, usage = self.run_async(scenario())
+        done = [row for row in rows if row.name == "done"][-1]
+        reported = done.data["usage"]
+        self.assertEqual(reported["input_tokens"], 1200)
+        self.assertEqual(reported["cached_input_tokens"], 1024)
+        self.assertEqual(reported["reasoning_output_tokens"], 60)
+        self.assertEqual(reported["output_tokens"], 200)
+        self.assertEqual(reported["total_tokens"], 1700)
+        self.assertNotIn("context_window", reported)
+        self.assertEqual(usage["total_tokens"], 1700)
 
     def test_approval_accept_continues_turn(self):
         async def scenario():

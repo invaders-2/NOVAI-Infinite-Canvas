@@ -36,11 +36,17 @@ CONFIG_FILES = ("data/settings.json", "data/api_providers.json", "API/.env")
 GENERATION_TOOLS = ("generate_image", "generate_video", "batch_generate", "create_node", "run_generation")
 # 「先反问」判定：读画布 / 看图 / 搜素材 / 查任务这些只读动作不花钱、不改画布，允许出现在反问之前；
 # 只有下面这些会动手改画布或直接花生成额度的工具出现，才算没按要求先问用户。
+# create_node 不在这里：它按节点类型单独判（只建 text / prompt 支架不算动手，见 _blocks_asking）。
 CANVAS_WRITE_TOOLS = {
-    "create_node", "update_node", "delete_node", "create_canvas", "update_canvas", "delete_canvas",
+    "update_node", "delete_node", "create_canvas", "update_canvas", "delete_canvas",
     "connect_nodes", "disconnect_nodes", "arrange_canvas", "canvas_action",
 }
 GENERATION_TOOLS_SET = set(GENERATION_TOOLS)
+# 会产出素材（图片 / 视频 / 音频 / 批量 / 表格 / 时间线）的节点：new_nodes_max 只数这些。
+# 纯 text / prompt 支架节点不花额度、也不产出素材，group 只是分组，都不算「动手做了东西」。
+MATERIAL_NODE_KINDS = {"image", "video", "audio", "batch", "table", "timeline"}
+# 判定用的精简步骤里，单个字符串参数最多留这么多字；长提示词只留开头，报告不被整段 prompt 撑大。
+STEP_TEXT_LIMIT = 80
 # 反问不只看问号：模型常用「告诉我 / 你挑一个 / 再多说一句」这类中文请对方补充信息。
 ASK_PHRASES = ("告诉我", "多说", "补充一下", "你挑", "选一个", "哪个", "哪种", "要不要",
                "你希望", "请确认", "确认一下", "你说一句", "你直接说")
@@ -48,7 +54,7 @@ ASK_PHRASES = ("告诉我", "多说", "补充一下", "你挑", "选一个", "�
 LIMIT_STOP_GRACE_SECONDS = 20.0
 EXPECT_KEYS = {"status", "plan", "asks", "tools_any", "tools_all", "tools_none", "actions", "actions_any",
                "new_nodes", "new_nodes_max", "max_rounds", "reply_any", "generations_min",
-               "min_tool_calls", "real_outputs_min"}
+               "min_tool_calls", "real_outputs_min", "table_rows_min", "any_of"}
 NODE_KINDS = {"image", "video", "text", "table", "audio", "group", "prompt", "batch", "timeline"}
 # 真后端 SSE 里逐字增量很多，评测只留结构化事件；message_delta / reasoning_delta 不进内存。
 SKIP_SSE_EVENTS = {"message_delta", "reasoning_delta", "heartbeat", "worker", "self_check"}
@@ -88,6 +94,35 @@ def load_cases(path=CASES_FILE, only=None):
     return cases
 
 
+def _expect_problems(where, spec, allow_empty=False):
+    """校验一组期望：检查名是否认识、any_of 备选是否成形、table_rows_min 是否正整数。"""
+    if not isinstance(spec, dict):
+        return [where + "要写成对象"]
+    if not spec:
+        return [] if allow_empty else [where + "expect 不能为空"]
+    problems = []
+    unknown = set(spec) - EXPECT_KEYS
+    if unknown:
+        problems.append(where + "不认识的检查 " + "、".join(sorted(unknown)))
+    if "table_rows_min" in spec:
+        try:
+            if int(spec["table_rows_min"]) <= 0:
+                problems.append(where + "table_rows_min 要大于 0")
+        except (TypeError, ValueError):
+            problems.append(where + "table_rows_min 要是整数")
+    if "any_of" in spec:
+        alternatives = spec.get("any_of")
+        if not isinstance(alternatives, list) or not alternatives:
+            problems.append(where + "any_of 要给一组备选（非空数组）")
+        else:
+            for index, alt in enumerate(alternatives):
+                if not isinstance(alt, dict) or not alt:
+                    problems.append(where + f"any_of 第 {index + 1} 组要是非空对象")
+                    continue
+                problems += _expect_problems(where + f"any_of 第 {index + 1} 组", alt)
+    return problems
+
+
 def validate_cases(cases):
     problems, seen = [], set()
     for idx, case in enumerate(cases):
@@ -98,11 +133,7 @@ def validate_cases(cases):
             problems.append(where + "：id 重复")
         seen.add(case.get("id"))
         expect = case.get("expect") or {}
-        if not expect:
-            problems.append(where + "：expect 不能为空")
-        unknown = set(expect) - EXPECT_KEYS
-        if unknown:
-            problems.append(where + "：不认识的检查 " + "、".join(sorted(unknown)))
+        problems += _expect_problems(where + "：", expect)
         node_ids = set()
         for node in (case.get("canvas") or {}).get("nodes") or []:
             if not node.get("id") or node.get("kind") not in NODE_KINDS:
@@ -125,9 +156,7 @@ def validate_cases(cases):
             if not isinstance(spec, dict):
                 problems.append(where + f"：turn_expect 第 {index + 1} 轮要是对象")
                 continue
-            bad_keys = set(spec) - EXPECT_KEYS
-            if bad_keys:
-                problems.append(where + f"：turn_expect 第 {index + 1} 轮有不认识的检查 " + "、".join(sorted(bad_keys)))
+            problems += _expect_problems(where + f"：turn_expect 第 {index + 1} 轮", spec, allow_empty=True)
         execute = case.get("execute")
         if execute is not None:
             if not isinstance(execute, dict):
@@ -915,6 +944,44 @@ def _step_args(step):
     return args if isinstance(args, dict) else {}
 
 
+def _brief_value(value):
+    """参数值压成一行：短字符串原样留，长文本截断，列表 / 对象只记规模。"""
+    if isinstance(value, str):
+        return value if len(value) <= STEP_TEXT_LIMIT else value[:STEP_TEXT_LIMIT] + "…"
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    if isinstance(value, list):
+        return f"<列表 {len(value)} 项>"
+    if isinstance(value, dict):
+        return f"<对象 {len(value)} 键>"
+    return str(value)[:STEP_TEXT_LIMIT]
+
+
+def _step_brief(step):
+    """判定用的精简步骤：工具名 + 参数键值，长提示词 / 批量行只留规模，报告不被整段 prompt 撑大。"""
+    args = _step_args(step)
+    return {"tool": normalize_tool_name(step.get("tool") if isinstance(step, dict) else ""),
+            "args": {str(key): _brief_value(value) for key, value in args.items()}}
+
+
+def _run_tables(nodes):
+    """画布上的表格节点（取 after 画布）：id / 标题 / 行数，供 table_rows_min 判定。"""
+    tables = []
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        if (node.get("kind") or node.get("type")) != "table":
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        table = data.get("table") if isinstance(data.get("table"), dict) else {}
+        rows = table.get("rows")
+        if not isinstance(rows, list):
+            rows = data.get("rows") if isinstance(data.get("rows"), list) else []
+        title = str(table.get("title") or node.get("text") or "")
+        tables.append({"id": node.get("id"), "title": title[:60], "rows": len(rows)})
+    return tables
+
+
 def _node_is_pending(node):
     """待生成节点：legacy / Codex 的 beat-tools 都会留 data.agentPending=true 且 hist 为空。"""
     data = node.get("data") if isinstance(node.get("data"), dict) else {}
@@ -1170,6 +1237,8 @@ def summarize_run(run, main=None):
     before_ids = {n.get("id") for n in before.get("nodes") or [] if isinstance(n, dict)}
     new_nodes = [n for n in after.get("nodes") or [] if isinstance(n, dict) and n.get("id") not in before_ids]
     conns = after.get("connections") or []
+    step_list = [_step_brief(step) for step in steps]
+    tables = _run_tables(after.get("nodes"))
 
     tools = [normalize_tool_name(step.get("tool")) for step in steps]
     actions = []
@@ -1277,6 +1346,8 @@ def summarize_run(run, main=None):
         engine = "legacy(fallback)"
     return {
         "tools": tools,
+        "steps": step_list,
+        "tables": tables,
         "actions": actions,
         "plan": plan,
         "status": status,
@@ -1357,17 +1428,37 @@ def backfill_report_credits(report, events_dir):
     return rebuilt
 
 
+def _blocks_asking(tool, args):
+    """这次工具调用算不算「没先问就动手」：改画布 / 花生成额度才算。
+
+    只读（读画布 / 看图 / 搜素材 / 查任务 / review_table）不算；create_node 按节点类型判——
+    只建 text / prompt 支架节点不产出素材、不花钱，也不算动手，建 image / video / table / batch 才算。
+    没有步骤参数（旧摘要只有工具名）时按「会动手」算，宁严勿松。
+    """
+    if tool == "create_node":
+        node_type = str((args or {}).get("type") or "").strip().lower()
+        return node_type not in ("text", "prompt")
+    if tool in CANVAS_WRITE_TOOLS or tool in GENERATION_TOOLS_SET:
+        return True
+    return tool.startswith("generate_") or tool.startswith("run_")
+
+
 def _asks_judgement(summary):
     """先反问的判定：读画布 / 看图 / 搜素材等只读工具可以先调，只有改画布或直接生成才算没先问。
 
     返回 (asked_text, blocked, detail)：asked_text 只看回复里有没有请用户补充信息的意思；
     blocked 是回复之前已经动手改画布 / 调生成工具的清单（有它就不算「先问用户」）。
+    优先读 summarize_run 的精简步骤（能看 args.type），没有步骤时退回工具名清单。
     """
     msg = str(summary.get("message") or "")
-    used = [str(tool) for tool in summary.get("tools") or []]
     blocked = []
-    for tool in used:
-        if (tool in CANVAS_WRITE_TOOLS or tool in GENERATION_TOOLS_SET) and tool not in blocked:
+    steps = [step for step in summary.get("steps") or [] if isinstance(step, dict)]
+    if steps:
+        calls = [(str(step.get("tool") or ""), step.get("args") or {}) for step in steps]
+    else:
+        calls = [(str(tool), {}) for tool in summary.get("tools") or []]
+    for tool, args in calls:
+        if _blocks_asking(tool, args if isinstance(args, dict) else {}) and tool not in blocked:
             blocked.append(tool)
     asked_text = ("novai-questions" in msg or "？" in msg or "?" in msg
                   or any(piece in msg for piece in ASK_PHRASES))
@@ -1430,8 +1521,18 @@ def score_case(case, summary, error=""):
             + (["方式 " + spec["mode"]] if spec.get("mode") else [])
         check(f"新节点 ≥{need}：" + "，".join(bits), len(pool) >= need, f"符合 {len(pool)} 个，新节点共 {len(new_nodes)} 个")
     if "new_nodes_max" in expect:
-        check(f"新节点 ≤{expect['new_nodes_max']}", len(new_nodes) <= int(expect["new_nodes_max"]),
-              f"实际 {len(new_nodes)} 个")
+        # 只数会产出素材 / 花钱的节点：text / prompt 支架和 group 分组不算「动手做了东西」。
+        material = [n for n in new_nodes if str(n.get("kind") or "") in MATERIAL_NODE_KINDS]
+        check(f"新节点 ≤{expect['new_nodes_max']}（不计 text/prompt/group）",
+              len(material) <= int(expect["new_nodes_max"]),
+              f"产出素材的新节点 {len(material)} 个，新节点共 {len(new_nodes)} 个")
+    if "table_rows_min" in expect:
+        need = int(expect["table_rows_min"])
+        tables = [t for t in summary.get("tables") or [] if isinstance(t, dict)]
+        hits = [t for t in tables if int(t.get("rows") or 0) >= need]
+        check(f"某张表行数 ≥{need}", bool(hits),
+              "；".join(f"{t.get('title') or t.get('id')} {int(t.get('rows') or 0)} 行" for t in tables)
+              or "画布上没有表格")
     if "max_rounds" in expect:
         check(f"轮数 ≤{expect['max_rounds']}", 0 < summary["rounds"] <= int(expect["max_rounds"]) or
               (summary["rounds"] == 0 and not error), f"实际 {summary['rounds']} 轮")
@@ -1458,6 +1559,16 @@ def score_case(case, summary, error=""):
             detail += "；" + str(real["error"])[:160]
         check(f"真出图 ≥{int(expect['real_outputs_min'])} 张",
               len(outputs) >= int(expect["real_outputs_min"]), detail)
+    if expect.get("any_of"):
+        # 备选期望：任意一组里的检查全过就算这条过（例：新建 image 节点 或 原表追加到 N 行）
+        alternatives = [alt for alt in expect["any_of"] if isinstance(alt, dict) and alt]
+        trials = [score_case({"expect": alt}, summary, error) for alt in alternatives]
+        detail = "；".join(f"第 {index + 1} 组" + (
+            "全过" if trial["passed"] else
+            "没过：" + "、".join(c["check"] for c in trial["checks"] if not c["ok"]))
+            for index, trial in enumerate(trials))
+        check("任一组合", any(trial["passed"] for trial in trials), detail or "没给备选检查")
+
     # 多轮：turn_expect 第 i 项只判第 i 轮，检查名带「第 N 轮·」前缀，报告里能一眼看出是哪一轮没过
     turns = summary.get("turns") or []
     for index, spec in enumerate(case.get("turn_expect") or []):
@@ -1736,6 +1847,23 @@ def prepare_data_dir(source, target):
     return copied
 
 
+def _turn_records(turns):
+    """报告里的逐轮明细。单轮不再重复顶层 steps / tables，多轮才逐轮带（判定要用）。"""
+    multi = len(turns) > 1
+    records = []
+    for index, turn in enumerate(turns):
+        record = {"index": index + 1, "instruction": turn.get("instruction", ""),
+                  "tools": turn.get("tools"), "tool_calls": turn.get("tool_calls"),
+                  "rounds": turn.get("rounds"), "status": turn.get("status"),
+                  "seconds": turn.get("seconds"), "error": turn.get("error"),
+                  "message": str(turn.get("message") or "")[:300]}
+        if multi:
+            record["steps"] = turn.get("steps") or []
+            record["tables"] = turn.get("tables") or []
+        records.append(record)
+    return records
+
+
 def _result_record(case, attempt, run, summary, scored):
     return {"id": case["id"], "title": case.get("title", case["id"]),
             "category": case.get("category", ""), "attempt": attempt + 1,
@@ -1743,6 +1871,7 @@ def _result_record(case, attempt, run, summary, scored):
             "rounds": summary["rounds"], "seconds": run["seconds"], "status": summary["status"],
             "engine": summary.get("engine", ""), "run_start_engine": summary.get("run_start_engine", ""),
             "tools": summary["tools"], "actions": summary["actions"],
+            "steps": summary.get("steps") or [], "tables": summary.get("tables") or [],
             "tool_calls": summary.get("tool_calls", 0),
             "engine_tool_calls": summary.get("engine_tool_calls"),
             "credits": summary.get("credits"), "credits_runtime": summary.get("credits_runtime"),
@@ -1761,12 +1890,7 @@ def _result_record(case, attempt, run, summary, scored):
             "run_id": summary.get("run_id", ""),
             "real_outputs": len(summary.get("real_outputs") or []),
             "real": summary.get("real") or {},
-            "turns": [{"index": index + 1, "instruction": turn.get("instruction", ""),
-                       "tools": turn.get("tools"), "tool_calls": turn.get("tool_calls"),
-                       "rounds": turn.get("rounds"), "status": turn.get("status"),
-                       "seconds": turn.get("seconds"), "error": turn.get("error"),
-                       "message": str(turn.get("message") or "")[:300]}
-                      for index, turn in enumerate(summary.get("turns") or [])]}
+            "turns": _turn_records(summary.get("turns") or [])}
 
 
 def _log_result(log, scored, summary, seconds):

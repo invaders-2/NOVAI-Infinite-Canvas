@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 import certifi
 
+from server.skills import redskill_install
 from server.skills import token_store
 
 # 安全上限（不是内容上限）：单文件 1MB。可用 NOVAI_SKILL_MAX_MARKDOWN_BYTES 调整；
@@ -60,6 +61,13 @@ _PROXY_HINT = "请检查网络或代理（TLS 被拦截时也会这样）"
 _TOKEN_HINT = "或配置环境变量 NOVAI_GITHUB_TOKEN 提高配额"
 _ADDRESS_HINT = "或改用带分支和目录的地址（例如 https://github.com/owner/repo/tree/main/skills/xxx，这种地址不消耗 API 次数）"
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+
+# 整包（SKILL.md + references/ + scripts/ + assets/）的安全上限：整包大小复用
+# redskill_install.max_bundle_bytes()（同一个 NOVAI_SKILL_MAX_BUNDLE_BYTES），
+# 单文件上限复用 max_markdown_bytes()；文件数上限用 NOVAI_SKILL_MAX_BUNDLE_FILES 调整。
+MAX_BUNDLE_FILES = 200
+ENV_MAX_BUNDLE_FILES = "NOVAI_SKILL_MAX_BUNDLE_FILES"
+_MAX_BUNDLE_DIRS = 50       # contents 兜底最多列这么多层目录，防止恶意深目录
 
 _SYSTEM_PROXY = None        # None=未探测，""=直连
 _SSL_CONTEXT = None
@@ -983,6 +991,256 @@ def _fetch_direct_markdown(url):
         "ref": "",
         "path": "",
         "source_url": target,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 整包：SKILL.md 明确后再取它所在目录下的全部文件（references / scripts / assets）
+# ---------------------------------------------------------------------------
+
+def max_bundle_files() -> int:
+    """技能包文件数上限：环境变量优先（1–5000 之间才认），否则用默认 200。"""
+    try:
+        value = int(str(os.environ.get(ENV_MAX_BUNDLE_FILES) or "").strip())
+    except (TypeError, ValueError):
+        return MAX_BUNDLE_FILES
+    return value if 1 <= value <= 5000 else MAX_BUNDLE_FILES
+
+
+def max_bundle_bytes() -> int:
+    """整个技能包上限，和 .zip 安装共用 redskill_install 的同一套环境变量。"""
+    return redskill_install.max_bundle_bytes()
+
+
+def _bundle_count_error(count):
+    limit = max_bundle_files()
+    return ("技能目录里有 %d 个文件，超过文件数上限 %d 个（这是安全上限，不是内容上限；"
+            "可用环境变量 %s 调整），已拒绝安装"
+            % (int(count), limit, ENV_MAX_BUNDLE_FILES))
+
+
+def _bundle_total_error(total, last_path=""):
+    limit = max_bundle_bytes()
+    detail = "；最后一个是 %s" % last_path if last_path else ""
+    return ("技能包累计 %d 字节（%s），超过整包上限 %d 字节（%s；这是安全上限，不是内容上限；"
+            "可用环境变量 %s 调整）%s，已拒绝安装"
+            % (int(total), _human_size(total), limit, _human_size(limit),
+               redskill_install.ENV_MAX_BUNDLE_BYTES, detail))
+
+
+_ABSOLUTE_PATH_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _safe_bundle_path(raw, scope=""):
+    """仓库内相对路径校验：绝对路径 / .. / 反斜杠 / 空段一律不认（返回空串表示忽略）。"""
+    path = str(raw or "").strip()
+    if (not path or "\\" in path or "\x00" in path
+            or path.startswith("/") or _ABSOLUTE_PATH_RE.match(path)):
+        return ""
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return ""
+    if parts[0] == ".git":
+        return ""
+    scope = str(scope or "").strip("/")
+    if scope and path != scope and not path.startswith(scope + "/"):
+        return ""
+    return path
+
+
+def _tree_bundle_entries(source, ref, scope, token):
+    """git/trees?recursive=1 一次拿到整棵树（只认 blob，符号链接 mode=120000 不要）。"""
+    tree_url = "https://api.github.com/repos/%s/%s/git/trees/%s?recursive=1" % (
+        source.owner, source.repo, urllib.parse.quote(ref, safe=""))
+    tree = _json(tree_url, token)
+    if not isinstance(tree, dict):
+        raise GitHubSkillError("GitHub 目录树返回格式不对", 502)
+    if tree.get("truncated"):
+        # 树被截断宁可换 contents 接口，也不装一个缺文件的技能包
+        raise GitHubSkillError("仓库目录树太大被截断", 502)
+    entries = []
+    for item in tree.get("tree") or []:
+        if not isinstance(item, dict) or item.get("type") != "blob":
+            continue
+        if str(item.get("mode") or "") == "120000":
+            continue            # 符号链接不是普通文件
+        path = _safe_bundle_path(item.get("path"), scope)
+        if not path:
+            continue
+        entries.append((path, int(item.get("size") or 0)))
+    return entries
+
+
+def _contents_bundle_entries(source, ref, scope, token):
+    """目录树不可用时的兜底：contents 接口逐层列目录（只认 type=file）。"""
+    base = "https://api.github.com/repos/%s/%s/contents" % (source.owner, source.repo)
+    pending = [scope]
+    visited = set()
+    entries = []
+    while pending:
+        current = pending.pop(0)
+        if current in visited:
+            continue
+        visited.add(current)
+        if len(visited) > _MAX_BUNDLE_DIRS:
+            raise GitHubSkillError("技能目录层数太多，已停止列出文件", 502)
+        url = base + ("/" + urllib.parse.quote(current, safe="/") if current else "")
+        url += "?ref=" + urllib.parse.quote(ref, safe="")
+        data = _json(url, token)
+        if not isinstance(data, list):
+            raise GitHubSkillError("GitHub contents 接口返回格式不对", 502)
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("type") or "")
+            path = _safe_bundle_path(item.get("path"), scope)
+            if kind == "dir":
+                if path:
+                    pending.append(path)
+                continue
+            if kind != "file":
+                continue        # symlink / submodule 不是普通文件
+            if path:
+                entries.append((path, int(item.get("size") or 0)))
+    return entries
+
+
+def _jsdelivr_bundle_entries(source, ref, scope, token):
+    """jsDelivr Data API 清单兜底（不消耗 GitHub 配额）；flat 清单的 name 带前导 /。"""
+    names = _jsdelivr_files(source, ref, token)
+    if names is None:
+        raise _repo_not_found_error(source, ref_missing=bool(source.ref))
+    entries = []
+    for name in names:
+        path = _safe_bundle_path(str(name or "").lstrip("/"), scope)
+        if path:
+            entries.append((path, 0))
+    return entries
+
+
+def _bundle_listing(source, ref, scope, token):
+    """列技能目录下的文件：目录树 → contents → jsDelivr；三家都失败才抛错。"""
+    failures = []
+    for label, lister in (("api.github.com 目录树", _tree_bundle_entries),
+                          ("api.github.com contents", _contents_bundle_entries),
+                          ("data.jsdelivr.com 清单", _jsdelivr_bundle_entries)):
+        try:
+            return lister(source, ref, scope, token)
+        except (HostUnavailable, JsdelivrUnavailable) as exc:
+            failures.append((label, str(exc)))
+        except GitHubSkillError as exc:
+            # 清单接口自己出错（限流 / 响应过大 / 树被截断）都换下一家，不打断安装
+            failures.append((label, str(exc)))
+    detail = "；".join("%s：%s" % (label, reason) for label, reason in failures) or "未知错误"
+    raise GitHubSkillError("无法列出技能目录里的文件（本次只安装 SKILL.md）：%s" % detail, 502)
+
+
+def _download_bundle_bytes(source, ref, path, token, relay_url="", secret=""):
+    """取单个文件的原始字节：中转优先；否则 raw → jsDelivr，令牌只发给 GitHub 主机。"""
+    if relay_url:
+        status, body, _target = _relay_request(relay_url, secret, "/v1/raw",
+                                               {"owner": source.owner, "repo": source.repo,
+                                                "ref": ref, "path": path})
+        if status == 200:
+            return body
+        if status == 401:
+            raise _relay_auth_error()
+        if status == 404:
+            raise GitHubSkillError("技能包里的文件不存在：%s" % path, 404)
+        raise _relay_error(status, body)
+    failures = []
+    for build in _PROBE_SOURCES:
+        target, accept = build(source.owner, source.repo, ref, path)
+        try:
+            return _request_bytes(target, token, accept)
+        except HostUnavailable as exc:
+            failures.append("%s：%s" % (exc.host, exc.reason))
+        except GitHubSkillError as exc:
+            if exc.status_code == 404:
+                failures.append("%s：文件不存在" % _host_of(target))
+                continue
+            raise
+    raise GitHubSkillError("无法下载技能包文件 %s：已尝试 %s"
+                           % (path, "、".join(failures) or "无"), 502)
+
+
+def fetch_skill_bundle(url, path="", ref=""):
+    """取 SKILL.md 和它所在目录下的全部文件（references / scripts / assets）。
+
+    files 的键是仓库内相对路径（和 zip 包内路径同口径），save_package 按 SKILL.md
+    所在目录剥前缀后落盘。目录清单 api.github.com 与 jsDelivr 都拿不到时只返回
+    SKILL.md，并把原因写进 files_error，不让整个安装失败。
+    安全口径：单文件 max_markdown_bytes()、整包 max_bundle_bytes()、文件数
+    max_bundle_files()；绝对路径 / .. / 反斜杠 / 符号链接一律忽略；仓库内容绝不执行。
+    """
+    result = fetch_skill_markdown(url, path=path, ref=ref)
+    markdown = str(result.get("markdown") or "")
+    skill_path = str(result.get("path") or "").strip("/") or "SKILL.md"
+    resolved_ref = str(result.get("ref") or "")
+    scope = skill_path.rsplit("/", 1)[0] if "/" in skill_path else ""
+    files = {skill_path: markdown.encode("utf-8")}
+    total_bytes = len(files[skill_path])
+    files_error = ""
+    source = parse_github_url(url, path=path, ref=ref) if is_github_url(url) else None
+    if source is None:
+        # 任意 HTTPS 直链只有一份 SKILL.md，没有仓库目录可列
+        files_error = "不是 GitHub 地址：只能安装 SKILL.md，同目录的其它文件拿不到"
+    else:
+        relay_url = token_store.relay_url()
+        secret = token_store.relay_secret() if relay_url else ""
+        token = "" if relay_url else _github_token()
+        try:
+            if relay_url:
+                names = _relay_list(source, resolved_ref, relay_url, secret)
+                listed = [(name, 0) for name in
+                          (_safe_bundle_path(raw, scope) for raw in names) if name]
+            else:
+                listed = _bundle_listing(source, resolved_ref, scope, token)
+        except GitHubSkillError as exc:
+            listed = []
+            files_error = str(exc)
+        extra = []
+        seen = set(files)
+        for item_path, declared_size in listed:
+            if item_path in seen:
+                continue
+            seen.add(item_path)
+            extra.append((item_path, declared_size))
+        extra.sort(key=lambda item: item[0])
+        if len(extra) + 1 > max_bundle_files():
+            raise GitHubSkillError(_bundle_count_error(len(extra) + 1), 413)
+        declared_total = total_bytes + sum(size for _path, size in extra if size > 0)
+        if declared_total > max_bundle_bytes():
+            raise GitHubSkillError(_bundle_total_error(declared_total), 413)
+        for item_path, declared_size in extra:
+            if declared_size > max_markdown_bytes():
+                raise GitHubSkillError(_size_error(item_path, declared_size), 413)
+            try:
+                data = _download_bundle_bytes(source, resolved_ref, item_path, token,
+                                              relay_url=relay_url, secret=secret)
+            except GitHubSkillError as exc:
+                if exc.status_code == 413:
+                    raise
+                # 单个文件取不到：跳过并把原因写进 files_error，技能本体仍可安装
+                note = "%s 没下载成功：%s" % (item_path, exc)
+                files_error = (files_error + "；" if files_error else "") + note
+                continue
+            if len(data) > max_markdown_bytes():
+                raise GitHubSkillError(_size_error(item_path, len(data)), 413)
+            total_bytes += len(data)
+            if total_bytes > max_bundle_bytes():
+                raise GitHubSkillError(_bundle_total_error(total_bytes, item_path), 413)
+            files[item_path] = data
+    return {
+        "markdown": markdown,
+        "files": files,
+        "repository": str(result.get("repository") or ""),
+        "ref": resolved_ref,
+        "path": skill_path,
+        "source_url": str(result.get("source_url") or ""),
+        "file_count": len(files),
+        "total_bytes": total_bytes,
+        "files_error": files_error,
     }
 
 

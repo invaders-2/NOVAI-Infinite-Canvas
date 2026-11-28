@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """测试用的假 codex app-server：实现三-1 需要的那部分协议，行为由环境变量控制。
 
-    FAKE_SCENARIO   basic（默认）| steps | approval | budget | crash | hang
+    FAKE_SCENARIO   basic（默认）| steps | approval | budget | crash | hang | secret | usage
     FAKE_LOG        收到的每条请求 / 发出的通知按 JSON 行追加到这里（断言用）
     FAKE_STATE_FILE 启动次数计数文件（crash 场景用：第一次 turn/start 后直接退出）
     FAKE_FAIL_RESUME 1 = thread/resume 回 -32600（模拟 no rollout found）
@@ -206,6 +206,32 @@ def turn_worker(thread_id, turn_id, text):
                                                "commandActions": [], "status": "completed",
                                                "exitCode": 0, "aggregatedOutput": str(index)}})
             time.sleep(DELAY)
+    if SCENARIO == "usage":
+        # 结构照抄真机 codex 0.139（evidence/交付四-2-第二轮-1128/receipts/codex-raw-tokenusage.jsonl
+        # 第 6 行）：tokenUsage 是嵌套的 total / last + modelContextWindow，不是平铺。
+        notify("thread/tokenUsage/updated", {"threadId": thread_id, "turnId": turn_id,
+                                             "tokenUsage": {
+                                                 "total": {"totalTokens": 72918,
+                                                           "inputTokens": 72193,
+                                                           "cachedInputTokens": 35072,
+                                                           "outputTokens": 725,
+                                                           "reasoningOutputTokens": 572},
+                                                 "last": {"totalTokens": 37433,
+                                                          "inputTokens": 37105,
+                                                          "cachedInputTokens": 35072,
+                                                          "outputTokens": 328,
+                                                          "reasoningOutputTokens": 249},
+                                                 "modelContextWindow": 121600}})
+        time.sleep(DELAY)
+    if SCENARIO == "usage_flat":
+        # 平铺结构兼容用例：字段直接在根上（早期 / 别的客户端）
+        notify("thread/tokenUsage/updated", {"threadId": thread_id, "turnId": turn_id,
+                                             "tokenUsage": {"inputTokens": 1200,
+                                                            "cachedInputTokens": 1024,
+                                                            "outputTokens": 180,
+                                                            "reasoningOutputTokens": 60,
+                                                            "totalTokens": 1380}})
+        time.sleep(DELAY)
     followup_budget = SCENARIO == "budget" and not first_turn
     if SCENARIO in ("steps", "approval", "budget"):
         if followup_budget:
@@ -290,9 +316,14 @@ def turn_worker(thread_id, turn_id, text):
     time.sleep(DELAY)
     if stopper.is_set():
         return
-    notify("turn/completed", {"threadId": thread_id,
-                              "turn": {"id": turn_id, "status": "completed", "items": [],
-                                       "completedAt": int(time.time())}})
+    turn_payload = {"id": turn_id, "status": "completed", "items": [],
+                    "completedAt": int(time.time())}
+    if SCENARIO == "usage":
+        # turn/completed 也可能自带用量（嵌套 total）；只给两个字段，验证会和上面那条通知合并
+        turn_payload["usage"] = {"total": {"outputTokens": 725, "totalTokens": 72918}}
+    elif SCENARIO == "usage_flat":
+        turn_payload["usage"] = {"outputTokens": 200, "totalTokens": 1700}
+    notify("turn/completed", {"threadId": thread_id, "turn": turn_payload})
 
 
 def handle(message):
@@ -376,8 +407,9 @@ def main():
     log({"event": "startup", "pid": os.getpid(), "argv": sys.argv, "scenario": SCENARIO,
          "count": count,
          "env": {key: os.environ.get(key) for key in
-                 ("CODEX_HOME", "MCP_ENV_FILE", "NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID",
-                  "NOVAI_AUTHORIZED_FOLDERS", "NOVAI_CODEX_TOKEN", "NOVAI_BASE_URL", "NOVAI_PORT")},
+                 ("CODEX_HOME", "HOME", "USERPROFILE", "MCP_ENV_FILE", "NOVAI_AGENT_RUN_ID",
+                  "NOVAI_CANVAS_ID", "NOVAI_AUTHORIZED_FOLDERS", "NOVAI_CODEX_TOKEN",
+                  "NOVAI_BASE_URL", "NOVAI_PORT")},
          "mcp_env": mcp_env})
     for line in sys.stdin:
         text = line.strip()
