@@ -43,9 +43,10 @@ class EngineHarness(unittest.TestCase):
                 pass
         budget.clear_grant()
 
-    def spec(self, resume=""):
+    def spec(self, resume="", autonomy="collab"):
         return ThreadSpec(run_id="run_case", canvas_id="cv_case", instruction="hi",
                           cwd=self.root, folders=[self.root], model="p/m",
+                          autonomy=autonomy,
                           base_url="http://127.0.0.1:3939", port=3939, data_root=self.root,
                           token="tok", mcp_python=sys.executable,
                           mcp_main=str(ROOT / "main.py"), resume_thread_id=resume)
@@ -334,6 +335,61 @@ class ScenarioTests(EngineHarness):
         self.assertTrue(first.endswith("逐张抠图换白底，按货号命名导出"))
         self.assertEqual(second, "再导出一份")
         self.assertNotIn("授权文件夹清单", second)
+
+    def test_managed_autonomy_is_injected_into_developer_and_first_turn(self):
+        async def scenario():
+            spec = self.spec(autonomy="managed")
+            engine = self.make_engine("basic", spec=spec)
+            await engine.start_thread(spec)
+            await engine.send("做一套淘宝主图 5 张 + 详情页 6 屏")
+            await collect_until_done(engine)
+            await engine.send("继续")
+            await collect_until_done(engine)
+            await engine.close()
+
+        self.run_async(scenario())
+        rows = self.read_log()
+        starts = [row for row in rows
+                  if row.get("event") == "request" and row.get("method") == "thread/start"]
+        self.assertEqual(len(starts), 1)
+        developer = starts[0]["params"]["developerInstructions"]
+        self.assertIn("本次自治档：managed（托管）", developer)
+        self.assertIn("不要先反问", developer)
+        self.assertIn("一步 batch_generate", developer)
+        turns = [row for row in rows
+                 if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertEqual(len(turns), 2)
+        first = turns[0]["params"]["input"][0]["text"]
+        self.assertIn("本次运行自治档", first)
+        self.assertIn("managed（托管）", first)
+        self.assertTrue(first.endswith("做一套淘宝主图 5 张 + 详情页 6 屏"))
+        # 只注入这次运行的首条 user input，插话不再重复，也不改用户原话
+        self.assertEqual(turns[1]["params"]["input"][0]["text"], "继续")
+
+    def test_collab_autonomy_keeps_confirmation_and_no_managed_rule(self):
+        async def scenario():
+            spec = self.spec(autonomy="collab")
+            engine = self.make_engine("basic", spec=spec)
+            await engine.start_thread(spec)
+            await engine.send("做一套淘宝主图 5 张 + 详情页 6 屏")
+            await collect_until_done(engine)
+            await engine.close()
+
+        self.run_async(scenario())
+        rows = self.read_log()
+        starts = [row for row in rows
+                  if row.get("event") == "request" and row.get("method") == "thread/start"]
+        developer = starts[0]["params"]["developerInstructions"]
+        self.assertIn("collab（协作）", developer)
+        self.assertIn("先让用户确认", developer)
+        # 托管口径不能串到协作档（"不要先反问路径" 是清单条款，不算自治口径）
+        self.assertNotIn("不要只交策划", developer)
+        self.assertNotIn("managed（托管）", developer)
+        turns = [row for row in rows
+                 if row.get("event") == "request" and row.get("method") == "turn/start"]
+        text = turns[0]["params"]["input"][0]["text"]
+        self.assertIn("collab（协作）", text)
+        self.assertNotIn("managed（托管）", text)
 
     def test_resumed_thread_gets_a_fresh_manifest(self):
         async def scenario():

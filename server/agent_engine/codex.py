@@ -179,9 +179,10 @@ class CodexEngine(AgentEngine):
         self._restart_lock = asyncio.Lock()
         self.codex_home = engine_config.codex_home(spec.data_root)
         self._mcp_env_path = ""
-        # 授权文件夹清单：start_thread 时扫一次，只拼到这次运行第一条 user input 前面。
+        # 授权文件夹清单 / 自治档：start_thread 时算一次，只拼到这次运行第一条 user input 前面。
         self._manifest_block = ""
         self._manifest_injected = False
+        self._autonomy_injected = False
 
     # ── 基础 ──────────────────────────────────────────────────────────────
     def _log(self, text: str) -> None:
@@ -565,7 +566,8 @@ class CodexEngine(AgentEngine):
                      "本次运行的第一条用户消息开头有一段「授权文件夹清单」"
                      "（系统注入，不是用户说的话），里面是授权文件夹的目录、"
                      "文件总数和每个文件的相对路径 + 类型；用户提到的图片 / 文件"
-                     "先按清单找，不要先反问路径。")
+                     "先按清单找，不要先反问路径。"
+                     "\n" + engine_prompt.autonomy_notice(self.spec.autonomy))
         if skills_disabled_for(self.spec.model):
             developer = developer + "\n" + TOOL_CONTRACT_TEXT
         params = {
@@ -580,6 +582,11 @@ class CodexEngine(AgentEngine):
         if skills_disabled_for(self.spec.model):
             params["config"] = {"skills": {"include_instructions": False}}
         return params
+
+    def _autonomy_block(self) -> str:
+        return ("###### 系统注入 · 本次运行自治档（不是用户消息，由 NOVAI 在本次运行开始时写入）\n"
+                + engine_prompt.autonomy_notice(self.spec.autonomy) + "\n"
+                "###### 系统注入结束")
 
     def _build_manifest_block(self) -> str:
         try:
@@ -617,6 +624,7 @@ class CodexEngine(AgentEngine):
         self._pending_limit = None
         self._manifest_block = self._build_manifest_block()
         self._manifest_injected = False
+        self._autonomy_injected = False
         await self._spawn()
         try:
             await self._handshake()
@@ -658,11 +666,15 @@ class CodexEngine(AgentEngine):
         if not self.thread_id:
             raise EngineUnavailable("codex_thread_failed", "没有可用的 Codex thread")
         body = str(text or "")
-        injected = False
-        if not self._manifest_injected and self._manifest_block:
+        prefix = []
+        if not self._autonomy_injected:
+            prefix.append(self._autonomy_block())
+        inject_manifest = bool(self._manifest_block) and not self._manifest_injected
+        if inject_manifest:
+            prefix.append(self._manifest_block)
+        if prefix:
             # 只拼这次运行的第一条 user input：后面插话 / 续跑不再重复，也不改 NOVAI 线程里存的用户原话。
-            body = self._manifest_block + "\n\n" + body
-            injected = True
+            body = "\n\n".join(prefix + [body])
         params = {
             "threadId": self.thread_id,
             "input": [{"type": "text", "text": body}],
@@ -674,7 +686,8 @@ class CodexEngine(AgentEngine):
         if self.spec.effort:
             params["effort"] = self.spec.effort
         result = await self._request("turn/start", params, timeout=REQUEST_TIMEOUT)
-        if injected:
+        self._autonomy_injected = True
+        if inject_manifest:
             self._manifest_injected = True
         turn = result.get("turn") if isinstance(result, dict) else {}
         self.turn_id = str((turn or {}).get("id") or "")
@@ -836,8 +849,9 @@ class CodexEngine(AgentEngine):
                         self._log("[engine] 崩溃重启后 thread/resume 失败：%r" % (exc,))
                 if not resumed:
                     await self._thread_start()
-                    # 换了新 thread，模型上下文是空的：下一轮要重新带上授权文件夹清单。
+                    # 换了新 thread，模型上下文是空的：下一轮要重新带上授权文件夹清单与自治档。
                     self._manifest_injected = False
+                    self._autonomy_injected = False
                 self._startup_complete = True
                 self._push([EngineEvent(WORKER, {
                     "id": "codex-engine", "title": "Codex 引擎", "status": "running",

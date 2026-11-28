@@ -46,6 +46,30 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("prompt-version: " + engine_prompt.PROMPT_VERSION, self.text)
         self.assertNotIn("{version}", self.text)
 
+    def test_managed_autonomy_forbids_asking_and_demands_table_and_batch(self):
+        text = engine_prompt.autonomy_notice("managed")
+        for needle in ("managed（托管）", "不要先反问", "不要只交策划", "batch_generate",
+                       "rows 一次给 N+M 行", "agentPending", "合理假设"):
+            self.assertIn(needle, text)
+        auto = engine_prompt.autonomy_notice("auto")
+        self.assertIn("auto（自动推进）", auto)
+        self.assertIn("不要先反问", auto)
+        # 没传档位按协作处理，绝不能把「不反问」口径套到协作档
+        self.assertIn("collab（协作）", engine_prompt.autonomy_notice(""))
+
+    def test_collab_autonomy_keeps_confirmation(self):
+        text = engine_prompt.autonomy_notice("collab")
+        self.assertIn("collab（协作）", text)
+        self.assertIn("先让用户确认", text)
+        self.assertNotIn("不要先反问", text)
+        self.assertNotIn("不要只交策划", text)
+
+    def test_main_image_and_detail_rule_builds_table_then_batch(self):
+        for needle in ("主图 5 张 + 详情页 6 屏", "create_node(type=table",
+                       "create_node(type=batch", "batch_generate", "不要先反问",
+                       "合理假设", "协作（collab）档"):
+            self.assertIn(needle, self.text)
+
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",
                        "花钱先估算", "技能照旧", "授权文件夹"):

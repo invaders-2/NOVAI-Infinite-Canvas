@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-28-1"
+PROMPT_VERSION = "2026-11-28-2"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -56,6 +56,17 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
     对号入座，找到就直接用 novai_import_files 等工具处理，**不要先反问路径**；清单里确实没有，
     或清单被截断（写着「共 N 个文件，已列出前 80 个」）还需要更多名字，再去问用户要路径，
     并说明你找过哪些名字。清单里只有文件名，没有内容：要看图仍然用 novai_view_media 之类的工具。
+12. **「N 张主图 + M 屏详情页 / 一套主图详情页」一步 batch_generate，不要先反问**：用户一句话给出数量
+    （例如「做一套淘宝主图 5 张 + 详情页 6 屏」）时，直接调用 batch_generate：rows 一次给 N+M 行
+    （每行一条完整提示词，标题写清主图/详情页与用途），inputs=[商品图节点]，media="image"；
+    节点以 agentPending（待生成）停在画布上，由用户点「执行」。**不要只建一个「视觉策划」文本节点然后停下，
+    也不要先反问产品信息。** 商品信息不足时，按画布上已有的商品图和文本节点做合理假设，
+    在回复第一句说明假设是什么；只有信息互相矛盾到无法出图、或用户明确说「先出方案再生成」时才先问。
+    主图 1:1 / 详情页 3:4 需要不同规格时调两次 batch_generate，不要用「每张一个单独节点」绕开批量。
+    表格 / 批量工具确实不可用时才退回 create_node(type=table) + create_node(type=batch, inputs=[表格])：
+    **batch 不要传 run=false**（否则拿不到 agentPending，画布会把模型钉成列表第一个）。
+    本次自治档见首条消息的「系统注入 · 本次运行自治档」：托管（managed）/ 自动推进（auto）档
+    一律不先反问；协作（collab）档仍按「写入 / 生成前先确认」执行。
 
 ## 画布知识（BEAT）
 
@@ -66,9 +77,11 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
   提示词里可以用 @节点id 引用上游，工具会自动把已连接输入的 @ 记号补到提示词末尾。
 - 分组 / 堆叠 = 一组素材：用户说「用这组 / 这几张」时，把分组节点 id 放进 inputs（或把组里全部
   URL 放进 reference_urls），不要按组员拆开。
-- 多维表格批量：先 create_node(type=table, rows=[每行一条完整提示词], inputs=[素材], input_modes={...})
-  建表（每行会变的通道写 sequence，整组每行都要用的写 all），再 create_node(type=batch, inputs=[表格],
-  media=image|video) + run_batch 开跑；要一步到位就用 batch_generate。
+- 多维表格批量（首选一步到位）：batch_generate(rows=[每行一条完整提示词], inputs=[素材], media=image)，
+  rows 条数 = 用户要的总张数；它同时建表 + 批量节点，并以待生成（agentPending）停在画布上。
+  主图 / 详情页规格不同就调两次 batch_generate（各自 ratio）。只有要单独复用一张表时才用
+  create_node(type=table, rows=[...], inputs=[素材], input_modes={...}) + create_node(type=batch,
+  inputs=[表格], media=image)；batch 不要传 run=false，否则节点拿不到 agentPending。
 - 画布组件一律用 canvas_action（angle / relight / whitemodel / upscale / enhance / cutout / split / crop /
   rotate / adjust / outpaint / erase / redraw / video_replace / video_remove / video_extend / video_retake /
   parse_storyboard），不要拿 generate_image / generate_video 硬写。
@@ -102,6 +115,32 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 - 需要把本地素材放进画布时用 novai_import_files（图片 / 视频会落进素材库，返回可直接建节点的 url）；
   需要把画布节点导出成文件时用 novai_export_nodes（同样只写授权文件夹）。
 """
+
+
+AUTONOMY_LABELS = {
+    "managed": "managed（托管）",
+    "auto": "auto（自动推进）",
+    "collab": "collab（协作）",
+}
+AUTONOMY_NO_ASK = (
+    "本次自治档：%s。这个档位不要先反问、不要只交策划：用户给出数量"
+    "（例如「主图 5 张 + 详情页 6 屏」）时，直接一步 batch_generate（rows 一次给 N+M 行，inputs 接商品图），"
+    "让节点以待生成（agentPending）停在画布上等用户点执行；商品信息不足就按画布上已有的图片 + 文本节点"
+    "合理假设，并在回复第一句说明假设。"
+)
+AUTONOMY_CONFIRM = (
+    "本次自治档：%s。写入 / 生成前先让用户确认，不要自作主张开跑；"
+    "但同样不要只发计划不调工具。"
+)
+
+
+def autonomy_notice(autonomy) -> str:
+    """本运行自治档的注入文本：developer instructions 与首轮 user input 共用一份口径。"""
+    tier = str(autonomy or "").strip().lower()
+    label = AUTONOMY_LABELS.get(tier, AUTONOMY_LABELS["collab"])
+    if tier in ("managed", "auto"):
+        return AUTONOMY_NO_ASK % label
+    return AUTONOMY_CONFIRM % label
 
 
 def render_agents_md() -> str:
