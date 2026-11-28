@@ -48,7 +48,7 @@ import html
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional, Tuple, Callable
 from types import SimpleNamespace
-from threading import Lock, RLock, Thread
+from threading import Lock, RLock, Semaphore, Thread
 import httpx
 import ssl
 from PIL import Image, ImageOps, ImageStat
@@ -21646,6 +21646,10 @@ _MATTING_ACTIVE = {"provider": "", "model": "", "threads": 0}
 # 所以用子线程 join 超时兜底：超时就永久关掉 CoreML 回 CPU，宁可慢也不能把请求卡死。
 _MATTING_COREML_TIMEOUT = 90.0
 _MATTING_COREML_DISABLED = {"flag": False}
+# 最多 3 张同时推理：InferenceSession.run 本身线程安全，但 CoreML/CPU 一起跑 4 张以上
+# 内存和调度都吃亏（M3 Pro 18GB 实测 3 张稳定、再多掉速），用信号量卡住上限。
+_MATTING_CONCURRENCY = 3
+_MATTING_INFER_SLOTS = Semaphore(_MATTING_CONCURRENCY)
 _MATTING_LOAD_ERROR = {"msg": ""}
 _MODEL_DOWNLOAD_TASKS = {}
 
@@ -21806,11 +21810,12 @@ def _create_matting_session(onnxruntime, plan):
 
 
 def _matting_infer(sess, arr):
-    """跑一次推理。CoreML 下带超时兜底：卡死就关掉 CoreML、换 CPU 会话重跑一次。"""
+    """跑一次推理（最多 3 张并发）。CoreML 下带超时兜底：卡死就关掉 CoreML、换 CPU 会话重跑一次。"""
     name = sess.get_inputs()[0].name
-    if _MATTING_ACTIVE.get("provider") != "coreml":
-        return sess.run(None, {name: arr})[-1]
-    value, error = _run_with_timeout(lambda: sess.run(None, {name: arr})[-1], _MATTING_COREML_TIMEOUT)
+    with _MATTING_INFER_SLOTS:
+        if _MATTING_ACTIVE.get("provider") != "coreml":
+            return sess.run(None, {name: arr})[-1]
+        value, error = _run_with_timeout(lambda: sess.run(None, {name: arr})[-1], _MATTING_COREML_TIMEOUT)
     if error is None:
         return value
     global _MATTING_SESSION
@@ -22677,7 +22682,8 @@ def _local_subject_alpha(img_bgr):
         small = cv2.resize(rgb, (1024, 1024), interpolation=cv2.INTER_LINEAR)
         arr = small.astype(np.float32) / 255.0
         arr = (arr - np.array([0.485, 0.456, 0.406], np.float32)) / np.array([0.229, 0.224, 0.225], np.float32)
-        out = sess.run(None, {sess.get_inputs()[0].name: arr.transpose(2, 0, 1)[None]})[-1]
+        # 走统一的推理入口：CoreML 卡死时这里也会自动回落 CPU，不会把选区识别卡死
+        out = _matting_infer(sess, arr.transpose(2, 0, 1)[None])
         alpha = out[0, 0]
         h, w = img_bgr.shape[:2]
         alpha_img = Image.fromarray((alpha * 255).astype(np.uint8)).resize((w, h), Image.LANCZOS)

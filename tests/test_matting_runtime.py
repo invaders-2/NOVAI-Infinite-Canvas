@@ -246,6 +246,37 @@ class TestInferFallback:
         assert main._MATTING_COREML_DISABLED["flag"] is True
 
 
+class TestConcurrency:
+    def test_at_most_three_concurrent_inference(self, models_dir, monkeypatch):
+        # 3 张并发是产品上限：再多内存/调度都吃亏，用信号量卡住
+        import threading
+        import numpy as np
+        state = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        class FakeSess:
+            def get_inputs(self):
+                return [types.SimpleNamespace(name="pixel_values")]
+
+            def run(self, _none, feed):
+                with lock:
+                    state["now"] += 1
+                    state["max"] = max(state["max"], state["now"])
+                time.sleep(0.08)
+                with lock:
+                    state["now"] -= 1
+                return [np.zeros((1, 1, 2, 2), np.float32)]
+
+        monkeypatch.setitem(main._MATTING_ACTIVE, "provider", "cpu")
+        workers = [threading.Thread(target=lambda: main._matting_infer(FakeSess(), np.zeros((1, 3, 2, 2), np.float32)))
+                   for _ in range(6)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+        assert 1 <= state["max"] <= main._MATTING_CONCURRENCY
+
+
 class TestPreflight:
     def test_missing_model_message(self, models_dir):
         assert main._matting_preflight_error() == "本地抠图模型未下载"
