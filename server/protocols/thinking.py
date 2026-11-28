@@ -199,7 +199,16 @@ THINK_ANTHROPIC_MODEL_PATTERNS: Tuple["re.Pattern[str]", ...] = (re.compile(r"^c
 
 
 def _model_key(name: Any) -> str:
-    return str(name or "").strip().lower()
+    """模型 / 协议键：小写，并去掉 vendor / provider 前缀。
+
+    模型 id 可能带命名空间（modelscope 的 deepseek-ai/DeepSeek-V4.1-Flash-1017），Codex 侧还可能
+    再套一层 provider 前缀（modelscope/deepseek-ai/...）。真值源与族规则按「不带前缀的模型名」写，
+    所以匹配前取最后一个 "/" 之后的片段；协议名不带 "/"，行为不变。
+    """
+    text = str(name or "").strip().lower()
+    if "/" in text:
+        text = text.rsplit("/", 1)[-1].strip()
+    return text
 
 
 def normalize_think_level(value: Any) -> str:
@@ -353,6 +362,28 @@ def think_request_fields(protocol: Any, model: Any, think_level: Any,
         return {"thinking": {"type": "enabled",
                              "budget_tokens": ANTHROPIC_THINKING_BUDGET_BY_LEVEL[level]}}
     return {}
+
+
+# Codex app-server 的 ReasoningEffort（0.139 枚举 minimal/low/medium/high/xhigh）。
+# NOVAI 的 max 没有对应档，收敛到 xhigh；不发明枚举里没有的取值。
+CODEX_EFFORT_WIRE: Dict[str, str] = {
+    "low": "low", "mid": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh",
+}
+
+
+def codex_effort(model: Any, think_level: Any) -> str:
+    """NOVAI 档位 -> Codex turn/start 的 effort；模型在真值源里没有档位时返回空串。
+
+    Codex 的 app-server 只认 minimal/low/medium/high/xhigh（没有 max / 五档里的极高之外的值）。
+    档位不在该模型支持集合里时先收敛（与 chat 侧同一套 _clamp_level_to_model），再映射。
+    """
+    level = normalize_think_level(think_level)
+    if not level:
+        return ""
+    if not think_levels_for_model(model):
+        return ""
+    clamped = _clamp_level_to_model(model, level)
+    return CODEX_EFFORT_WIRE.get(clamped, "")
 
 
 # 上游 400 时用来判断「是不是这几个推理字段被拒」的关键词；命中才不带参重试，

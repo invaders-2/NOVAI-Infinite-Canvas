@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -267,6 +268,64 @@ class ScenarioTests(EngineHarness):
         self.assertEqual(reported["total_tokens"], 1700)
         self.assertNotIn("context_window", reported)
         self.assertEqual(usage["total_tokens"], 1700)
+
+    def test_turn_start_carries_effort_only_when_set(self):
+        async def scenario(effort):
+            spec = self.spec()
+            spec.effort = effort
+            engine = self.make_engine("basic", spec=spec)
+            await engine.start_thread(spec)
+            await engine.send("hi")
+            await collect_until_done(engine)
+            await engine.close()
+
+        self.run_async(scenario("high"))
+        starts = [row for row in self.read_log()
+                  if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertEqual(starts[-1]["params"]["effort"], "high")
+
+        os.remove(self.log)
+        self.run_async(scenario(""))
+        starts = [row for row in self.read_log()
+                  if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertNotIn("effort", starts[-1]["params"])
+
+    def test_limit_allow_uses_configured_limits_not_module_defaults(self):
+        """用户同意继续时按本实例配置放宽（NOVAI_AGENT_MAX_*），不能写死模块默认 60 / 1800。"""
+
+        async def scenario():
+            with mock.patch.dict(os.environ, {"NOVAI_AGENT_MAX_TOOL_CALLS": "7",
+                                              "NOVAI_AGENT_MAX_RUN_SECONDS": "120"}):
+                engine = self.make_engine("hang")
+            await engine.start_thread(self.spec())
+            await engine.send("hi")
+            engine.tool_calls = 5
+            engine._pending_limit = {"id": "limit:run_case:1", "kind": "limit",
+                                     "summary": "本次运行达到边界"}
+            handled = await engine.respond_approval("limit:run_case:1", True)
+            events = []
+            for _ in range(3):
+                try:
+                    events.append(await next_event(engine, timeout=5.0))
+                except asyncio.TimeoutError:
+                    break
+            await engine.close()
+            return handled, engine, events
+
+        handled, engine, events = self.run_async(scenario())
+        self.assertTrue(handled)
+        self.assertEqual(engine._max_tool_calls, 7)
+        self.assertEqual(engine._max_run_seconds, 120.0)
+        self.assertEqual(engine._calls_cap, 12, "5 次已用 + 配置的 7 次")
+        # _deadline 用的是 time.monotonic（引擎内部 _now），不能用 time.time 相减
+        self.assertLess(engine._deadline - time.monotonic(), 121.0,
+                        "放宽时长必须用配置的 120 秒，不是默认 1800 秒")
+        self.assertGreater(engine._deadline - time.monotonic(), 110.0)
+        text = " ".join(str(event.data.get("text") or "") for event in events
+                        if event.name == "thought")
+        self.assertIn("上限放宽到 12 次", text)
+        self.assertIn("2 分钟", text)
+        self.assertNotIn("60 次", text)
 
     def test_approval_accept_continues_turn(self):
         async def scenario():

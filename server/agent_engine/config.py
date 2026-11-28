@@ -151,6 +151,10 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "# 只影响 <NOVAI_DATA_DIR>/codex_home，不读写 ~/.codex。",
         "model_provider = \"novai\"",
         "check_for_update_on_startup = false",
+        # D1：自定义 provider 的模型不在 Codex 内置目录里，显式声明「能出推理摘要」并让 Codex
+        # 请求 auto 摘要；否则 reasoning summary 只会在上游白给时才出现，甚至完全不下发。
+        "model_reasoning_summary = \"auto\"",
+        "model_supports_reasoning_summaries = true",
         "",
         "# Codex 自带的技能一律不注入（NOVAI 技能只走 MCP）：0.139 会把 skills 清单写进",
         "# developer 消息，来源含 CODEX_HOME/skills、用户 home 的 ~/.agents/skills 和工作区",

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -36,6 +37,10 @@ class ManagerCase(unittest.TestCase):
         manager.reset_for_tests()
         budget.clear_grant()
         self.root = tempfile.mkdtemp(prefix="engine-manager-")
+        # 授权文件夹必须是数据目录之外的独立目录（R1：数据目录 / 其父 / 其子都会被拒）
+        self.work = tempfile.mkdtemp(prefix="engine-manager-work-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(shutil.rmtree, self.work, True)
         self.events = []
         self.legacy_calls = []
         self.registered = []
@@ -81,7 +86,7 @@ class ManagerCase(unittest.TestCase):
         payload = {"run_id": run_id, "canvas_id": canvas, "thread_id": thread,
                    "instruction": "建一个写着好的文本节点",
                    "chat": {"provider": "p", "model": "m"},
-                   "autonomy": "collab", "folder": self.root}
+                   "autonomy": "collab", "folder": self.work}
         payload.update(extra)
         return payload
 
@@ -190,7 +195,7 @@ class CodexDriveTests(ManagerCase):
         self.assertEqual(len([1 for event, _data in self.events if event == "done"]), 1,
                          "普通运行只能有一个 done")
         self.assertEqual(self.registered[0][0], "run_mgr")
-        self.assertEqual(self.registered[0][1], [os.path.realpath(self.root)])
+        self.assertEqual(self.registered[0][1], [os.path.realpath(self.work)])
         self.assertIn("run_mgr", self.unregistered)
         self.assertFalse(manager.codex_active())
         self.assertEqual(bus["engine"]["name"], "codex")
@@ -569,6 +574,99 @@ class BoundaryTests(ManagerCase):
         done = self._done_events()
         self.assertEqual(len(done), 1)
         self.assertEqual(done[0]["status"], "stopped")
+
+
+class FolderGuardTests(unittest.TestCase):
+    """R1：授权文件夹不能是数据目录、不能包含数据目录、也不能在数据目录里面。"""
+
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="engine-folder-guard-")
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.data_root = os.path.join(self.base, "data-root")
+        os.makedirs(os.path.join(self.data_root, "canvases"))
+        manager.bind(data_root=self.data_root)
+        self.addCleanup(manager.reset_for_tests)
+
+    def _assert_rejected(self, req):
+        with self.assertRaises(ValueError) as ctx:
+            manager.resolve_folder(req)
+        message = str(ctx.exception)
+        self.assertIn("授权文件夹不能是 NOVAI 数据目录、不能包含数据目录、也不能在数据目录里面", message)
+        self.assertIn(os.path.realpath(self.data_root), message)
+        return message
+
+    def test_explicit_folder_equal_to_data_root(self):
+        self._assert_rejected({"run_id": "r_eq", "folder": self.data_root})
+
+    def test_explicit_folder_inside_data_root(self):
+        self._assert_rejected({"run_id": "r_in", "folder": os.path.join(self.data_root, "canvases")})
+
+    def test_explicit_folder_is_parent_of_data_root(self):
+        self._assert_rejected({"run_id": "r_up", "folder": self.base})
+
+    def test_folders_list_equal_inside_and_parent(self):
+        for folder in (self.data_root,
+                       os.path.join(self.data_root, "canvases"),
+                       self.base):
+            self._assert_rejected({"run_id": "r_list", "folders": [folder]})
+
+    def test_symlink_to_data_root_is_rejected(self):
+        link = os.path.join(self.base, "data-link")
+        os.symlink(self.data_root, link)
+        try:
+            self._assert_rejected({"run_id": "r_link", "folder": link})
+            self._assert_rejected({"run_id": "r_link_list", "folders": [link]})
+        finally:
+            os.remove(link)
+
+    def test_normal_sibling_folder_is_accepted(self):
+        work = tempfile.mkdtemp(prefix="engine-folder-ok-")
+        self.addCleanup(shutil.rmtree, work, True)
+        self.assertEqual(manager.resolve_folder({"run_id": "r_ok", "folder": work}),
+                         os.path.realpath(work))
+        self.assertEqual(manager.resolve_folder({"run_id": "r_ok_list", "folders": [work]}),
+                         os.path.realpath(work))
+
+    def test_default_workspace_is_still_allowed(self):
+        folder = manager.resolve_folder({"run_id": "run_default_guard"})
+        self.assertIn("run_default_guard", folder)
+        self.assertFalse(folder.startswith(os.path.realpath(self.data_root)))
+
+
+class ThinkEffortTests(ManagerCase):
+    """D1：think_level 映射成 Codex turn/start 的 effort；不支持的模型留空。"""
+
+    def spec_for(self, model, level, provider="apimart"):
+        req = {"chat": {"provider": provider, "model": model}, "think_level": level,
+               "run_id": "run_effort", "canvas_id": "canvas_e", "thread_id": "th_e"}
+        return manager.build_spec(req, self.work)
+
+    def test_effort_mapping(self):
+        cases = {"low": "low", "mid": "medium", "high": "high",
+                 "xhigh": "xhigh", "max": "xhigh"}
+        for level, effort in cases.items():
+            self.assertEqual(self.spec_for("gpt-5.4", level).effort, effort, level)
+
+    def test_supported_level_is_clamped_before_wire_mapping(self):
+        # gpt-5.4 只有 low/mid/high/xhigh：mid -> medium，xhigh -> xhigh
+        self.assertEqual(self.spec_for("gpt-5.4", "mid").effort, "medium")
+        # Gemini 三档：xhigh / max 都没有独立档 -> high（不发明 xhigh 之外的值）
+        self.assertEqual(self.spec_for("gemini-3-flash-preview", "max", provider="apimart").effort,
+                         "high")
+
+    def test_no_think_level_keeps_effort_empty(self):
+        self.assertEqual(self.spec_for("gpt-5.4", "").effort, "")
+
+    def test_vendor_prefixed_model_still_gets_effort(self):
+        # modelscope 的 id 带 vendor 前缀：剥前缀后 deepseek-v4 是 low/high/max，high -> high
+        spec = self.spec_for("deepseek-ai/DeepSeek-V4.1-Flash-1017", "high", provider="modelscope")
+        self.assertEqual(spec.effort, "high")
+        self.assertEqual(spec.model, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017")
+
+    def test_unknown_model_keeps_effort_empty(self):
+        spec = self.spec_for("MedAIBase/AntAngelMed", "high", provider="modelscope")
+        self.assertEqual(spec.effort, "", "真值源不认的模型（协议/档位不支持）不能瞎发 effort")
+        self.assertEqual(self.spec_for("gpt-4o", "high").effort, "")
 
 
 class BudgetGrantTests(unittest.TestCase):

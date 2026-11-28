@@ -130,6 +130,33 @@ def _resolve_target(model: str) -> Tuple[str, str]:
     return provider_id, model_id
 
 
+def _provider_config(provider_id: str) -> Dict[str, Any]:
+    """按 id 找平台配置；provider 模块未初始化 / 找不到都返回空 dict（不抛）。"""
+    try:
+        providers = _load_providers()
+    except Exception:
+        return {}
+    wanted = str(provider_id or "").strip()
+    for provider in providers:
+        if str(provider.get("id") or "").strip() == wanted:
+            return provider
+    return {}
+
+
+def _resolve_protocol(provider_id: str, model_id: str = "") -> str:
+    """该平台 + 模型实际生效的协议（复用 main.effective_protocol 的判定；未注入时退回平台字段）。"""
+    provider = _provider_config(provider_id)
+    resolver = deps.get("effective_protocol")
+    if resolver is not None:
+        try:
+            resolved = str(resolver(provider, model_id) or "").strip().lower()
+            if resolved:
+                return resolved
+        except Exception:
+            pass
+    return str(provider.get("protocol") or "openai").strip().lower() or "openai"
+
+
 def _resolve_upstream(provider_id: str, model_id: str) -> Tuple[str, Dict[str, str], str]:
     resolver = deps.get("resolve_chat_provider")
     if resolver is None:

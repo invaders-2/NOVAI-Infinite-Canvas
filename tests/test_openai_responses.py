@@ -1058,6 +1058,203 @@ def test_http_models_endpoint(upstream, monkeypatch):
     assert body["data"][0]["supports_vision"] is True
 
 
+# ── 推理（reasoning）透传 ────────────────────────────────────────────────
+
+def test_responses_to_chat_maps_reasoning_effort_openai():
+    body = responses.responses_to_chat(
+        {"model": "x", "input": "hi", "reasoning": {"effort": "high"}},
+        protocol="openai", model="gpt-5.4")
+    assert body["reasoning_effort"] == "high"
+
+
+def test_responses_to_chat_clamps_unsupported_effort():
+    # gpt-5.4 只有 low/mid/high/xhigh：max 收敛到 xhigh，不发上游枚举里没有的 max
+    body = responses.responses_to_chat(
+        {"model": "x", "input": "hi", "reasoning": {"effort": "max"}},
+        protocol="openai", model="gpt-5.4")
+    assert body["reasoning_effort"] == "xhigh"
+
+
+def test_responses_to_chat_reasoning_other_protocols_send_nothing():
+    # Claude 在 OpenAI 兼容体里没有可生效字段（见 thinking.py 模块头）；codex 协议同理
+    for protocol, model in (("anthropic", "claude-opus-5"), ("codex", "gpt-5.4")):
+        body = responses.responses_to_chat(
+            {"model": "x", "input": "hi", "reasoning": {"effort": "high"}},
+            protocol=protocol, model=model)
+        assert "reasoning_effort" not in body, protocol
+        assert "thinking" not in body, protocol
+
+
+def test_responses_to_chat_without_reasoning_sends_no_fields():
+    body = responses.responses_to_chat({"model": "x", "input": "hi"},
+                                       protocol="openai", model="gpt-5.4")
+    assert "reasoning_effort" not in body
+    assert "thinking" not in body
+
+
+def test_reasoning_effort_reaches_upstream_body(upstream, monkeypatch):
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "gpt-5.4"))
+    upstream.set_json(_completion("ok"))
+    call_create({"model": "test-provider/gpt-5.4", "input": "hi", "stream": False,
+                 "reasoning": {"effort": "high"}})
+    assert upstream.calls[0]["body"]["reasoning_effort"] == "high"
+
+
+def test_stream_reasoning_content_becomes_reasoning_item(upstream):
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"role": "assistant",
+                                                      "reasoning_content": "先想一下"}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"reasoning_content": "，再回答"}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"content": "答案"}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+        "data: [DONE]",
+    ])
+    events = parse_sse(collect_stream(call_create(
+        {"model": "test-provider/test-model", "input": "hi", "stream": True})))
+    types = [event["type"] for event in events]
+    assert "response.reasoning_summary_part.added" in types
+    assert "response.reasoning_summary_text.delta" in types
+    assert "response.reasoning_summary_text.done" in types
+    assert "response.reasoning_summary_part.done" in types
+
+    delta = "".join(event["data"]["delta"] for event in events
+                   if event["type"] == "response.reasoning_summary_text.delta")
+    assert delta == "先想一下，再回答"
+
+    added = [event for event in events if event["type"] == "response.output_item.added"]
+    assert added[0]["data"]["item"]["type"] == "reasoning"
+    # reasoning 一定排在正文前面（Codex 按 output 顺序渲染思考）
+    assert types.index("response.reasoning_summary_text.delta") < \
+        types.index("response.output_text.delta")
+    completed = events[-1]["data"]["response"]
+    assert [item["type"] for item in completed["output"]] == ["reasoning", "message"]
+    assert completed["output"][0]["summary"] == [{"type": "summary_text", "text": "先想一下，再回答"}]
+    assert [event["data"]["sequence_number"] for event in events] == list(range(len(events)))
+
+
+def test_stream_reasoning_field_alias_is_accepted(upstream):
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"reasoning": "想了想"}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"content": "好"}}]}),
+        "data: [DONE]",
+    ])
+    events = parse_sse(collect_stream(call_create(
+        {"model": "test-provider/test-model", "input": "hi", "stream": True})))
+    delta = "".join(event["data"]["delta"] for event in events
+                   if event["type"] == "response.reasoning_summary_text.delta")
+    assert delta == "想了想"
+
+
+def test_non_stream_reasoning_content_reasoning_item(upstream):
+    completion = _completion("结论")
+    completion["choices"][0]["message"]["reasoning_content"] = "先想一下"
+    upstream.set_json(completion)
+    result = call_create({"model": "test-provider/test-model", "input": "hi", "stream": False})
+    assert [item["type"] for item in result["output"]] == ["reasoning", "message"]
+    assert result["output"][0]["summary"] == [{"type": "summary_text", "text": "先想一下"}]
+    assert result["output"][1]["content"][0]["text"] == "结论"
+
+
+def test_no_reasoning_means_no_reasoning_output(upstream):
+    upstream.set_json(_completion("只有正文"))
+    result = call_create({"model": "test-provider/test-model", "input": "hi", "stream": False})
+    assert [item["type"] for item in result["output"]] == ["message"]
+
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {"content": "只有正文"}}]}),
+        "data: [DONE]",
+    ])
+    events = parse_sse(collect_stream(call_create(
+        {"model": "test-provider/test-model", "input": "hi", "stream": True})))
+    assert not [event for event in events if event["type"].startswith("response.reasoning")]
+    assert all(item["type"] != "reasoning"
+               for item in events[-1]["data"]["response"]["output"])
+
+
+def test_reasoning_history_is_kept_as_assistant_reasoning_content(upstream):
+    upstream.set_json(_completion("ok"))
+    call_create({
+        "model": "test-provider/test-model", "stream": False,
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "问"}]},
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "先想一下"}]},
+            {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": "结论"}]},
+        ],
+    })
+    messages = upstream.calls[0]["body"]["messages"]
+    assert [message["role"] for message in messages] == ["user", "assistant"]
+    assert messages[1]["reasoning_content"] == "先想一下"
+    assert messages[1]["content"] == "结论"
+
+
+def test_reasoning_history_merges_into_function_call_assistant(upstream):
+    upstream.set_json(_completion("ok"))
+    call_create({
+        "model": "test-provider/test-model", "stream": False,
+        "input": [
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "要查目录"}]},
+            {"type": "function_call", "call_id": "c1", "name": "shell", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "a.txt"},
+        ],
+    })
+    messages = upstream.calls[0]["body"]["messages"]
+    assert [message["role"] for message in messages] == ["assistant", "tool"]
+    assert messages[0]["reasoning_content"] == "要查目录"
+    assert messages[0]["tool_calls"][0]["id"] == "c1"
+
+
+def test_reasoning_history_without_text_is_still_dropped(upstream):
+    # 空摘要 / 只有 encrypted_content 的 reasoning 项没有可回灌内容，不能凭空造
+    upstream.set_json(_completion("ok"))
+    call_create({
+        "model": "test-provider/test-model", "stream": False,
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "问"}]},
+            {"type": "reasoning", "summary": [], "encrypted_content": "abc"},
+        ],
+    })
+    messages = upstream.calls[0]["body"]["messages"]
+    assert [message["role"] for message in messages] == ["user"]
+    assert "reasoning_content" not in messages[0]
+
+
+def test_stream_reasoning_is_redacted(upstream, monkeypatch):
+    SECRET = "sk-reasoning-secret-654321"
+    root = tempfile.mkdtemp(prefix="responses-reasoning-redact-")
+    os.makedirs(os.path.join(root, "API"), exist_ok=True)
+    with open(os.path.join(root, "API", ".env"), "w", encoding="utf-8") as handle:
+        handle.write("DEMO_KEY=%s\n" % SECRET)
+    monkeypatch.setattr(deps, "_bound", dict(deps._bound, NOVAI_DATA_ROOT=root))
+    upstream.set_stream([
+        _sse_line({"choices": [{"index": 0, "delta": {
+            "reasoning_content": "我看到密钥是 %s" % SECRET}}]}),
+        _sse_line({"choices": [{"index": 0, "delta": {"content": "好"}}]}),
+        "data: [DONE]",
+    ])
+    text = collect_stream(call_create(
+        {"model": "test-provider/test-model", "input": "hi", "stream": True}))
+    assert SECRET not in text
+    assert "***" in text
+
+
+def test_non_stream_reasoning_is_redacted(upstream, monkeypatch):
+    SECRET = "sk-reasoning-secret-123abc"
+    root = tempfile.mkdtemp(prefix="responses-reasoning-redact-ns-")
+    os.makedirs(os.path.join(root, "API"), exist_ok=True)
+    with open(os.path.join(root, "API", ".env"), "w", encoding="utf-8") as handle:
+        handle.write("DEMO_KEY=%s\n" % SECRET)
+    monkeypatch.setattr(deps, "_bound", dict(deps._bound, NOVAI_DATA_ROOT=root))
+    completion = _completion("结论")
+    completion["choices"][0]["message"]["reasoning_content"] = "密钥 %s" % SECRET
+    upstream.set_json(completion)
+    result = call_create({"model": "test-provider/test-model", "input": "hi", "stream": False})
+    dumped = json.dumps(result, ensure_ascii=False)
+    assert SECRET not in dumped
+    assert "***" in dumped
+
+
 # ── 生产挂载 ──────────────────────────────────────────────────────────────
 
 def test_router_is_mounted_in_main(monkeypatch):

@@ -57784,8 +57784,15 @@ def _agent_step_target_key(tool, args):
     return f"{tool}:{node_id}" if node_id else ""
 
 
+# questions 里由后端归一化 / 不往下传的键；其余键（multi / descs / recommended / 面板以后
+# 新增的字段）原样带过去——协议归前端，后端不要当过滤器，否则新字段永远到不了面板。
+_AGENT_QUESTION_RESERVED_KEYS = ("question", "q", "options")
+
+
 def _agent_questions_clean(raw):
-    """模型要问用户的问题：[{question, options[], multi}]，最多 4 题、每题最多 6 个选项（用户也能自己填写）。"""
+    """模型要问用户的问题：每题 {question, options[], ...}，最多 4 题、每题最多 6 个选项。
+
+    除 question / options 外的键原样透传；recommended 必须是 options 里的一个，对不上就当没给。"""
     out = []
     for item in (raw if isinstance(raw, list) else []):
         if isinstance(item, str):
@@ -57797,8 +57804,17 @@ def _agent_questions_clean(raw):
             continue
         opts = [str(x).strip()[:40] for x in (item.get("options") or []) if str(x).strip()][:6]
         row = {"question": q, "options": list(dict.fromkeys(opts))}
-        if item.get("multi") is True:
-            row["multi"] = True
+        for key, value in item.items():
+            if key not in _AGENT_QUESTION_RESERVED_KEYS:
+                row[key] = value
+        if row.get("multi") is not True:
+            row.pop("multi", None)
+        recommended = row.get("recommended")
+        recommended = str(recommended).strip() if isinstance(recommended, str) else ""
+        if recommended and recommended in row["options"]:
+            row["recommended"] = recommended
+        else:
+            row.pop("recommended", None)
         out.append(row)
         if len(out) >= 4:
             break
@@ -60699,12 +60715,16 @@ _AGENT_ASK_TOOL = "ask_user"
 _AGENT_ASK_TOOL_DEF = {"type": "function", "function": {
     "name": _AGENT_ASK_TOOL,
     "description": ("向用户提问（面板里显示成带选项的问答卡，用户也能自己填写）。需要用户先说清楚再动手时调用："
-                    "例如用户要策划方案 / 脚本 / 文案，先问目标、受众、风格、篇幅等；调用后本轮结束，等用户回答。"),
+                    "例如用户要策划方案 / 脚本 / 文案，先问目标、受众、风格、篇幅等；调用后本轮结束，等用户回答。"
+                    "每题可以给一个推荐选项（recommended，必须是 options 里的一个）；有把握才填，没把握就不填，不要编。"),
     "parameters": {"type": "object", "properties": {
         "message": {"type": "string", "description": "问之前的一两句话（人话）"},
         "questions": {"type": "array", "description": "最多 4 题", "items": {"type": "object", "properties": {
             "question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
-            "multi": {"type": "boolean"}}, "required": ["question"]}}},
+            "multi": {"type": "boolean"},
+            "recommended": {"type": "string",
+                            "description": "推荐选项：必须是 options 里的一个；没有把握就不填，不要编"}},
+            "required": ["question"]}}},
         "required": ["questions"]}}}
 
 
@@ -61953,7 +61973,8 @@ _AGENT_OUTPUT_JSON_BLOCK = (
     '- 还要继续操作：{"thought": "这一轮你的判断（人话）", "intent": "一句话目标", "reason": "为什么这么安排", "assumptions": ["你替用户定的默认"], "roadmap": [{"stage": "阶段名", "detail": "做什么、产出什么", "generations": 0}], "expected_output": "最终交付什么", "steps": [{"tool": "工具名", "args": {...}, "description": "这一步对哪个节点做什么（给用户看的短句）"}], "done": false}\n'
     '  （roadmap 第一轮必填；之后照旧推进可以省略，要调整路线时再给完整的新 roadmap）\n'
     '- 已全部完成或只是回答问题：{"thought": "...", "done": true, "message": "给用户的回复"}\n'
-    '- 要先问用户：{"thought": "...", "done": true, "message": "问之前的一两句话", "questions": [{"question": "问题", "options": ["选项1", "选项2"], "multi": false}]}（最多 4 题；问的是「做出来的东西是否符合要求」时加 "confirm": true）\n'
+    '- 要先问用户：{"thought": "...", "done": true, "message": "问之前的一两句话", "questions": [{"question": "问题", "options": ["选项1", "选项2"], "multi": false, "recommended": "选项1"}]}（最多 4 题；问的是「做出来的东西是否符合要求」时加 "confirm": true）\n'
+    '  recommended 是推荐选项（可选），必须是 options 里的一个；有把握才填，没把握就不填，不要编。\n'
     '- plan 模式（用户消息会注明）：第一轮只出方案不执行——返回 intent / reason / assumptions / roadmap / expected_output / steps（第一阶段的具体步骤，每个生成步骤写清平台 / 模型 / 比例或尺寸 / 张数 / 参考图）；纯问答直接 done=true。\n'
     '- 回复用户（message）像懂行的搭档说话：先一句结论，再 1-3 条有用信息（用了什么模型 / 比例、为什么、可以怎么继续）；纯问答要给具体可直接用的内容（比如直接写出提示词、分镜），不要泛泛而谈，不要客套，不出现工具名 / 参数名 / 节点 ID / JSON。\n'
 )
@@ -65741,6 +65762,8 @@ async def agent_run(payload: AgentRunRequest, request: Request):
         "history": history,
         "thread_id": thread_id,
         "chat": chat,
+        # D1：思考档位同时挂到 req 上（manager.build_spec 映射成 Codex turn/start 的 effort）
+        "think_level": str(chat.get("think_level") or ""),
         "max_steps": max_steps,
         "mode": mode,
         "approved_steps": approved_steps,
@@ -66516,6 +66539,8 @@ _deps.bind(
     load_api_providers=load_api_providers,
     get_primary_provider_id=get_primary_provider_id,
     resolve_chat_provider=resolve_chat_provider,
+    # /v1/responses 的推理参数要按「平台 + 单模型覆盖」判定实际协议，复用同一份解析
+    effective_protocol=effective_protocol,
     is_apimart_provider=is_apimart_provider,
     text_delta_from_chat_chunk=text_delta_from_chat_chunk,
     reasoning_delta_from_chat_chunk=reasoning_delta_from_chat_chunk,

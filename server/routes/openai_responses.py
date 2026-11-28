@@ -23,7 +23,9 @@
   /v1/models 也不进 /v1/responses/models，不会「列成可用」；要支持得另做一条 generateContent 转换层。
 - previous_response_id / store：Responses 的服务端会话状态在本机不落地，请求里的历史必须由客户端
   在 input 里带全（Codex 就是这么用的）。
-- reasoning 摘要、include、text.format（结构化输出）没有 chat 等价物，当前忽略。
+- reasoning：请求侧 payload.reasoning.effort 经 server/protocols/thinking.py 映射成上游字段；
+  响应侧只透传模型真的给了的 reasoning_content / reasoning（摘要），没给就不产出、不编内容。
+  include / text.format（结构化输出）没有 chat 等价物，当前忽略。
 - custom / web_search 等非 function 类型工具没有 chat 等价物，当前忽略。
 """
 from __future__ import annotations
@@ -40,6 +42,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from server.agent_engine import redact as engine_redact
+from server.protocols import thinking as engine_thinking
 from server.routes import openai_compat as compat
 from server.routes.deps import deps
 from server.super_assistant import token as local_token
@@ -288,11 +291,52 @@ def join_function_name(name: Any, namespace: Any) -> str:
     return "%s__%s" % (space, inner) if space else inner
 
 
+def reasoning_effort(payload: Dict[str, Any]) -> str:
+    """Responses 请求里的 reasoning.effort（缺省 / 形状不对都返回空串）。"""
+    reasoning = payload.get("reasoning") if isinstance(payload, dict) else None
+    if not isinstance(reasoning, dict):
+        return ""
+    return str(reasoning.get("effort") or "").strip()
+
+
+def reasoning_text_from_item(item: Dict[str, Any]) -> str:
+    """Responses reasoning 项里的摘要文本：summary / content 两种形状都认；没给返回空串。"""
+    for field in ("summary", "content"):
+        value = item.get(field)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, list):
+            parts = []
+            for block in value:
+                if isinstance(block, str):
+                    parts.append(block)
+                elif isinstance(block, dict):
+                    parts.append(str(block.get("text") or block.get("content") or ""))
+            text = "".join(parts)
+            if text:
+                return text
+    text = item.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def _join_reasoning(previous: Any, text: str) -> str:
+    old = previous if isinstance(previous, str) else ""
+    return (old + "\n" + text) if old else text
+
+
+def _reasoning_only(message: Dict[str, Any]) -> bool:
+    """只承载了 reasoning 的 assistant 消息（还没正文、没有工具调用）。"""
+    return bool(message.get("role") == "assistant" and message.get("reasoning_content")
+                and not message.get("content") and not message.get("tool_calls"))
+
+
 def input_to_messages(items: Any) -> List[Dict[str, Any]]:
     """Responses 的 input 列表转成 chat messages。
 
     连续的 function_call 合并进同一条 assistant 消息（上游普遍不接受连续 assistant）；
     function_call_output 转成 role=tool + tool_call_id，这是工具结果回灌的关键。
+    reasoning 项不再静默丢弃：摘要以 assistant.reasoning_content 回灌（上游常见的等价字段），
+    紧跟着的正文 / 工具调用合并进同一条 assistant，避免制造连续 assistant。
     """
     if isinstance(items, str):
         return [{"role": "user", "content": items}] if items else []
@@ -308,8 +352,24 @@ def input_to_messages(items: Any) -> List[Dict[str, Any]]:
             continue
         kind = str(item.get("type") or ("message" if item.get("role") else ""))
         if kind == "message":
-            messages.append({"role": _chat_role(item.get("role")),
-                             "content": content_to_chat(item.get("content"))})
+            message = {"role": _chat_role(item.get("role")),
+                       "content": content_to_chat(item.get("content"))}
+            last = messages[-1] if messages else None
+            # reasoning 先到、正文后到：并进同一条 assistant，不制造连续 assistant
+            if (message["role"] == "assistant" and last is not None and _reasoning_only(last)):
+                last["content"] = message["content"]
+            else:
+                messages.append(message)
+        elif kind == "reasoning":
+            text = reasoning_text_from_item(item)
+            if not text:
+                continue
+            last = messages[-1] if messages else None
+            if last is not None and last.get("role") == "assistant" and not last.get("tool_calls"):
+                last["reasoning_content"] = _join_reasoning(last.get("reasoning_content"), text)
+            else:
+                messages.append({"role": "assistant", "content": "",
+                                 "reasoning_content": text})
         elif kind == "function_call":
             call = {
                 "id": str(item.get("call_id") or item.get("id") or _new_id("call")),
@@ -319,8 +379,12 @@ def input_to_messages(items: Any) -> List[Dict[str, Any]]:
                              "arguments": str(item.get("arguments") or "")},
             }
             last = messages[-1] if messages else None
-            if last is not None and last.get("role") == "assistant" and last.get("tool_calls"):
-                last["tool_calls"].append(call)
+            if last is not None and last.get("role") == "assistant" and (
+                    last.get("tool_calls") or _reasoning_only(last)):
+                if last.get("tool_calls") is None:
+                    last["tool_calls"] = [call]
+                else:
+                    last["tool_calls"].append(call)
             else:
                 messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
         elif kind == "function_call_output":
@@ -329,7 +393,7 @@ def input_to_messages(items: Any) -> List[Dict[str, Any]]:
                 "tool_call_id": str(item.get("call_id") or ""),
                 "content": _output_to_text(item.get("output")),
             })
-        # 其它类型（reasoning 等）在 chat 里没有等价物，丢弃
+        # 其它类型在 chat 里没有等价物（图片生成项等），丢弃
     return messages
 
 
@@ -404,8 +468,12 @@ def convert_tool_choice(choice: Any) -> Any:
     return None
 
 
-def responses_to_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Responses 请求体转成 chat/completions 请求体（model 由调用方解析后填）。"""
+def responses_to_chat(payload: Dict[str, Any], protocol: str = "",
+                     model: str = "") -> Dict[str, Any]:
+    """Responses 请求体转成 chat/completions 请求体（model 由调用方解析后填）。
+
+    protocol / model 是解析后的上游事实：reasoning.effort 按它们映射成上游推理字段
+    （reasoning_effort / thinking），映射规则只放在 server/protocols/thinking.py。"""
     messages: List[Dict[str, Any]] = []
     instructions = payload.get("instructions")
     if isinstance(instructions, str) and instructions.strip():
@@ -428,6 +496,10 @@ def responses_to_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
         body["temperature"] = payload.get("temperature")
     if payload.get("top_p") is not None:
         body["top_p"] = payload.get("top_p")
+    effort = reasoning_effort(payload)
+    if effort:
+        body.update(engine_thinking.think_request_fields(
+            protocol or "openai", model or payload.get("model"), effort))
     return body
 
 
@@ -468,6 +540,12 @@ def function_item(item_id: str, call_id: str, name: str, arguments: str,
     if namespace:
         item["namespace"] = namespace
     return item
+
+
+def reasoning_item(item_id: str, text: str, status: str = "completed") -> Dict[str, Any]:
+    """Responses 的 reasoning 输出项：只装模型真的给出的摘要，没摘要时 summary 为空。"""
+    summary = [{"type": "summary_text", "text": text}] if text else []
+    return {"id": item_id, "type": "reasoning", "status": status, "summary": summary}
 
 
 def response_object(response_id: str, created_at: int, model: str, status: str,
@@ -517,8 +595,32 @@ def _completion_text(raw: Any) -> str:
     return ""
 
 
-def output_items_from_chat(raw: Any) -> List[Dict[str, Any]]:
+def _reasoning_text_from_chat(raw: Any) -> str:
+    """非流式思考内容：优先用 main 绑定的提取函数，未绑定时退回本地实现。"""
+    extractor = deps.get("reasoning_from_chat_response")
+    if extractor is not None:
+        try:
+            return str(extractor(raw) or "")
+        except Exception:
+            return ""
+    choice = compat._first_choice(compat._unwrap(raw))
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    for field in ("reasoning_content", "reasoning"):
+        value = message.get(field)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, list):
+            text = "".join(str(part.get("text") or "") for part in value if isinstance(part, dict))
+            if text:
+                return text
+    return ""
+
+
+def output_items_from_chat(raw: Any, secrets: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     output: List[Dict[str, Any]] = []
+    reasoning = engine_redact.redact_text(_reasoning_text_from_chat(raw), secrets or [])
+    if reasoning:
+        output.append(reasoning_item(_new_id("rs"), reasoning))
     text = _completion_text(raw)
     if text:
         output.append(message_item(_new_id("msg"), text))
@@ -541,14 +643,17 @@ def output_items_from_chat(raw: Any) -> List[Dict[str, Any]]:
 class StreamTranslator(object):
     """维护 output 顺序、item 生命周期与 sequence_number；一个请求一个实例。"""
 
-    def __init__(self, payload: Dict[str, Any], model: str) -> None:
+    def __init__(self, payload: Dict[str, Any], model: str,
+                 secrets: Optional[List[str]] = None) -> None:
         self.payload = payload
         self.model = model
+        self.secrets = list(secrets or [])
         self.response_id = _new_id("resp")
         self.created_at = int(time.time())
         self.seq = 0
         self.output: List[Optional[Dict[str, Any]]] = []
         self.message: Optional[Dict[str, Any]] = None
+        self.reasoning: Optional[Dict[str, Any]] = None
         self.calls: Dict[int, Dict[str, Any]] = {}
         self.call_order: List[int] = []
         self.usage: Dict[str, Any] = {}
@@ -571,8 +676,51 @@ class StreamTranslator(object):
             self._emit("response.in_progress", response=self.response("in_progress")),
         ]
 
-    def text(self, delta: str) -> List[str]:
+    def reasoning_delta(self, delta: str) -> List[str]:
+        """上游 thinking 增量 -> Responses reasoning 输出项 + reasoning_summary_text.delta。
+
+        只透传模型给出的内容（且先过打码）；没给就不调用这里，绝不自己编摘要。
+        """
+        if not delta:
+            return []
+        delta = engine_redact.redact_text(delta, self.secrets)
+        if not delta:
+            return []
         events: List[str] = []
+        if self.reasoning is None:
+            item_id = _new_id("rs")
+            index = len(self.output)
+            self.output.append(None)
+            self.reasoning = {"id": item_id, "index": index, "text": ""}
+            events.append(self._emit("response.output_item.added", output_index=index,
+                                     item=reasoning_item(item_id, "", "in_progress")))
+            events.append(self._emit("response.reasoning_summary_part.added", item_id=item_id,
+                                     output_index=index, summary_index=0,
+                                     part={"type": "summary_text", "text": ""}))
+        state = self.reasoning
+        state["text"] += delta
+        events.append(self._emit("response.reasoning_summary_text.delta", item_id=state["id"],
+                                 output_index=state["index"], summary_index=0, delta=delta))
+        return events
+
+    def _close_reasoning(self) -> List[str]:
+        if self.reasoning is None:
+            return []
+        state = self.reasoning
+        self.reasoning = None
+        item = reasoning_item(state["id"], state["text"])
+        self.output[state["index"]] = item
+        return [
+            self._emit("response.reasoning_summary_text.done", item_id=state["id"],
+                       output_index=state["index"], summary_index=0, text=state["text"]),
+            self._emit("response.reasoning_summary_part.done", item_id=state["id"],
+                       output_index=state["index"], summary_index=0,
+                       part={"type": "summary_text", "text": state["text"]}),
+            self._emit("response.output_item.done", output_index=state["index"], item=item),
+        ]
+
+    def text(self, delta: str) -> List[str]:
+        events: List[str] = self._close_reasoning()
         if self.message is None:
             item_id = _new_id("msg")
             index = len(self.output)
@@ -613,7 +761,7 @@ class StreamTranslator(object):
                              status, namespace)
 
     def _open_call(self, call: Dict[str, Any]) -> List[str]:
-        events = self._close_message()
+        events = self._close_reasoning() + self._close_message()
         call["index"] = len(self.output)
         self.output.append(None)
         # added 与 done 的 call_id 必须是同一个：上游偶尔不给 id，这里先落定
@@ -679,7 +827,7 @@ class StreamTranslator(object):
         return events
 
     def finish(self) -> List[str]:
-        events = self._close_message() + self._close_calls()
+        events = self._close_reasoning() + self._close_message() + self._close_calls()
         events.append(self._emit("response.completed",
                                  response=self.response("completed", usage=usage_from_chat(self.usage))))
         return events
@@ -706,6 +854,31 @@ def _text_delta(chunk: Any) -> str:
     return ""
 
 
+def _reasoning_delta(chunk: Any) -> str:
+    """流式思考增量：优先用 main 绑定的提取函数（reasoning_content 优先、兼容 reasoning）。"""
+    extractor = deps.get("reasoning_delta_from_chat_chunk")
+    if extractor is not None:
+        try:
+            return str(extractor(chunk) or "")
+        except Exception:
+            return ""
+    choice = compat._first_choice(chunk)
+    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+    for field in ("reasoning_content", "reasoning"):
+        value = delta.get(field)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, list):
+            text = "".join(str(part.get("text") or "") for part in value if isinstance(part, dict))
+            if text:
+                return text
+        if isinstance(value, dict):
+            text = str(value.get("text") or value.get("content") or "")
+            if text:
+                return text
+    return ""
+
+
 def _tool_call_deltas(chunk: Any) -> List[Dict[str, Any]]:
     choice = compat._first_choice(chunk)
     delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
@@ -716,8 +889,9 @@ def _tool_call_deltas(chunk: Any) -> List[Dict[str, Any]]:
 
 
 async def stream_responses(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
-                           payload: Dict[str, Any]) -> AsyncIterator[str]:
-    translator = StreamTranslator(payload, model)
+                           payload: Dict[str, Any],
+                           secrets: Optional[List[str]] = None) -> AsyncIterator[str]:
+    translator = StreamTranslator(payload, model, secrets)
     for event in translator.start():
         yield event
     try:
@@ -751,6 +925,10 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
                         return
                     if isinstance(chunk.get("usage"), dict):
                         translator.usage = chunk["usage"]
+                    reasoning_piece = _reasoning_delta(chunk)
+                    if reasoning_piece:
+                        for event in translator.reasoning_delta(reasoning_piece):
+                            yield event
                     content = _text_delta(chunk)
                     if content:
                         for event in translator.text(content):
@@ -773,7 +951,8 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
 # ── 非流式 ────────────────────────────────────────────────────────────────
 
 async def complete_responses(provider_id: str, base: str, headers: Dict[str, str], model: str,
-                             body: Dict[str, Any], payload: Dict[str, Any]) -> Any:
+                             body: Dict[str, Any], payload: Dict[str, Any],
+                             secrets: Optional[List[str]] = None) -> Any:
     is_apimart = deps.get("is_apimart_provider")
     if is_apimart is not None:
         try:
@@ -797,7 +976,7 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
     except ValueError as exc:
         return _error_json(502, "上游返回的不是合法 JSON：%s" % exc, "upstream_bad_json")
 
-    output = output_items_from_chat(raw)
+    output = output_items_from_chat(raw, secrets)
     unwrapped = compat._unwrap(raw)
     usage = unwrapped.get("usage") if isinstance(unwrapped, dict) else None
     return response_object(_new_id("resp"), int(time.time()), model, "completed", payload, output,
@@ -824,14 +1003,16 @@ async def create_response(request: Request, authorization: str = Header(default=
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
 
-    body = responses_to_chat(payload)
+    # 先解析上游（协议 / 模型决定 reasoning.effort 映射成哪个字段），再转换请求体
+    provider_id, requested_model = compat._resolve_target(payload.get("model"))
+    base, headers, model = compat._resolve_upstream(provider_id, requested_model)
+    protocol = compat._resolve_protocol(provider_id, requested_model)
+    body = responses_to_chat(payload, protocol=protocol, model=model)
+    body["model"] = model
     # 上游模型不该看到 API Key / 令牌：消息、function_call_output、工具参数与工具定义统一打码
     _secrets = request_secrets()
     if _secrets:
         body = engine_redact.redact_value(body, _secrets)
-    provider_id, requested_model = compat._resolve_target(payload.get("model"))
-    base, headers, model = compat._resolve_upstream(provider_id, requested_model)
-    body["model"] = model
 
     if body.get("tools") and not model_supports_tools(model):
         return _error_json(400, "模型「%s」不支持工具调用（tools），请换一个模型或去掉 tools" % model,
@@ -839,7 +1020,7 @@ async def create_response(request: Request, authorization: str = Header(default=
 
     if bool(payload.get("stream")):
         body["stream"] = True
-        return StreamingResponse(stream_responses(base, headers, model, body, payload),
+        return StreamingResponse(stream_responses(base, headers, model, body, payload, _secrets),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-    return await complete_responses(provider_id, base, headers, model, body, payload)
+    return await complete_responses(provider_id, base, headers, model, body, payload, _secrets)

@@ -43,6 +43,8 @@ class ManagerRedactTests(unittest.TestCase):
     def setUp(self):
         manager.reset_for_tests()
         self.root = tempfile.mkdtemp(prefix="engine-redact-run-")
+        # 授权文件夹不能是数据目录本身（R1），这里给一个独立目录
+        self.work = tempfile.mkdtemp(prefix="engine-redact-work-")
         os.makedirs(os.path.join(self.root, "API"))
         with open(os.path.join(self.root, "API", ".env"), "w", encoding="utf-8") as handle:
             handle.write("DEMO_KEY=%s\n" % SECRET)
@@ -78,7 +80,7 @@ class ManagerRedactTests(unittest.TestCase):
     def test_secret_in_step_output_and_message_is_masked(self):
         req = {"run_id": "run_secret", "canvas_id": "c1", "thread_id": "",
                "instruction": "hi", "chat": {"provider": "p", "model": "m"},
-               "autonomy": "collab", "folder": self.root}
+               "autonomy": "collab", "folder": self.work}
         bus = {"run_id": "run_secret", "done": False}
         old = os.environ.get("NOVAI_AGENT_CODEX_CMD")
         os.environ["NOVAI_AGENT_ENGINE"] = "codex"

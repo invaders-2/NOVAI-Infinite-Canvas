@@ -95,6 +95,32 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(qs[0]["options"], ["x", "y"])
         self.assertEqual(main._agent_message_with_questions("hi", []), "hi")
 
+    def test_ask_schema_has_recommended(self):
+        props = main._AGENT_ASK_TOOL_DEF["function"]["parameters"]["properties"]
+        item = props["questions"]["items"]["properties"]
+        self.assertEqual(item["recommended"]["type"], "string")
+        self.assertIn("必须是 options", item["recommended"]["description"])
+        self.assertIn("recommended", main._AGENT_ASK_TOOL_DEF["function"]["description"])
+
+    def test_questions_keep_recommended_and_unknown_keys(self):
+        qs = main._agent_questions_clean([{
+            "question": "用在哪里？", "options": ["小红书封面", "电商主图"],
+            "recommended": "电商主图", "descs": {"电商主图": "1:1 主图"}, "future_key": {"a": 1},
+        }])
+        self.assertEqual(qs[0]["recommended"], "电商主图")
+        self.assertEqual(qs[0]["descs"], {"电商主图": "1:1 主图"})
+        self.assertEqual(qs[0]["future_key"], {"a": 1}, "协议字段归前端，后端不做过滤器")
+        message = main._agent_message_with_questions("先确认：", qs)
+        block = json.loads(message.split("```novai-questions\n", 1)[1].split("\n```", 1)[0])
+        self.assertEqual(block[0]["recommended"], "电商主图")
+
+    def test_questions_without_recommended_do_not_emit_the_key(self):
+        qs = main._agent_questions_clean([{"question": "篇幅？", "options": ["一页", "三页"]}])
+        self.assertNotIn("recommended", qs[0])
+        # 推荐值对不上任何选项 = 没有推荐，同样不下发（面板按「没给」处理）
+        bad = main._agent_questions_clean([{"question": "篇幅？", "options": ["一页"], "recommended": "三页"}])
+        self.assertNotIn("recommended", bad[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,16 @@ class RenderConfigTests(unittest.TestCase):
             self.assertIn('"%s"' % pattern, text)
         self.assertIn("model_provider = \"novai\"", text)
 
+    def test_reasoning_summary_keys_are_root_level(self):
+        # D1：自定义 provider 的模型查不到 Codex 内置目录，必须显式声明「能出摘要」+ 请求 auto 摘要
+        text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
+                                           str(ROOT / "main.py"))
+        self.assertIn('model_reasoning_summary = "auto"', text)
+        self.assertIn("model_supports_reasoning_summaries = true", text)
+        root = text.split("[model_providers.novai]")[0]
+        self.assertIn('model_reasoning_summary = "auto"', root)
+        self.assertIn("model_supports_reasoning_summaries = true", root)
+
     def test_token_only_in_authorization_header(self):
         # 令牌必须放 0600 config 的静态 http_headers，不能靠 env_key（命令 env 会继承）
         text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,

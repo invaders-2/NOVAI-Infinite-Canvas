@@ -45,6 +45,7 @@ from server.agent_engine.base import (
 )
 from server.agent_engine.codex import CodexEngine, CodexRpcError
 from server.agent_engine.legacy import LegacyEngine
+from server.protocols import thinking as engine_thinking
 
 # 自治档位 -> Codex approvalPolicy（交付说明里的三档映射表）
 AUTONOMY_APPROVAL = {
@@ -208,20 +209,47 @@ def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return {"available": True, "reason": "", "detail": "", "argv": argv}
 
 
+FOLDER_DATA_ROOT_REJECTED = ("授权文件夹不能是 NOVAI 数据目录、不能包含数据目录、也不能在数据目录里面："
+                            "%s（数据目录：%s）")
+
+
+def _within(child: str, parent: str) -> bool:
+    """child 是否等于 parent 或在 parent 之下（两边都必须已 realpath）。"""
+    try:
+        return os.path.commonpath([child, parent]) == parent
+    except Exception:
+        return False
+
+
+def _reject_data_root_folder(path: str) -> str:
+    """授权文件夹不能与数据目录互相包含：数据目录旁边就是 API/.env，Codex 读权限不受 sandbox 限制。
+
+    三个方向都拦：相等、在数据目录里、是数据目录的父目录。
+    """
+    data_root = str(_dep("data_root") or "").strip()
+    if not data_root:
+        return path
+    root = os.path.realpath(os.path.abspath(os.path.expanduser(data_root)))
+    target = os.path.realpath(path)
+    if _within(target, root) or _within(root, target):
+        raise ValueError(FOLDER_DATA_ROOT_REJECTED % (target, root))
+    return target
+
+
 def resolve_folder(req: Dict[str, Any]) -> str:
-    """授权文件夹：请求显式 folder > folders 第一个 > 数据目录下的 agent_workspace。"""
+    """授权文件夹：请求显式 folder > folders 第一个 > 系统临时目录下的 agent-workspace/<run_id>。"""
     raw = str((req or {}).get("folder") or "").strip()
     folders = [str(item or "").strip() for item in ((req or {}).get("folders") or []) if str(item or "").strip()]
     if raw:
         path = os.path.realpath(os.path.abspath(os.path.expanduser(raw)))
         if not os.path.isdir(path):
             raise ValueError("授权文件夹不存在：%s" % path)
-        return path
+        return _reject_data_root_folder(path)
     for item in folders:
         path = os.path.realpath(os.path.abspath(os.path.expanduser(item)))
         if not os.path.isdir(path):
             raise ValueError("授权文件夹不存在：%s" % path)
-        return path
+        return _reject_data_root_folder(path)
     # 默认工作目录不能放在数据目录下：旁边就是 API/.env（Codex 读权限不受 sandbox 限制）。
     # 放系统临时目录，并按 run_id 分目录，运行之间互不串文件。
     run_key = re.sub(r"[^A-Za-z0-9._-]", "-", str((req or {}).get("run_id") or ""))[:80] or "run"
@@ -261,6 +289,15 @@ def _int_of(value: Any) -> int:
     return number if number > 0 else 0
 
 
+def think_level_of(req: Dict[str, Any]) -> str:
+    """/api/agent/run 的思考档位（req.think_level 优先，兼容只塞在 chat 里的旧调用）。"""
+    explicit = str((req or {}).get("think_level") or "").strip()
+    if explicit:
+        return explicit
+    chat = (req or {}).get("chat")
+    return str((chat or {}).get("think_level") or "").strip() if isinstance(chat, dict) else ""
+
+
 def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
     provider, model = _model_of(req)
     port = runtime_port()
@@ -282,6 +319,8 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         folders=[folder],
         model=_model_id(provider, model),
         provider=provider,
+        # D1：NOVAI 档位 -> Codex ReasoningEffort（模型在真值源里没有档位时留空，不发字段）
+        effort=engine_thinking.codex_effort(model, think_level_of(req)),
         autonomy=str(req.get("autonomy") or ("auto" if req.get("auto_execute") else "collab")),
         approval_policy=approval_policy_for(req),
         sandbox=sandbox_mode(),

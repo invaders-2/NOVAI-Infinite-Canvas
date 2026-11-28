@@ -925,11 +925,13 @@ class CodexEngine(AgentEngine):
             # has_pending_* 吞掉了；这里的 continuation 计数不能再吞后续 done。
             self._pending_continuation_dones = 0
             if allow:
-                self._calls_cap = self.tool_calls + DEFAULT_MAX_TOOL_CALLS
-                self._deadline = _now() + DEFAULT_MAX_RUN_SECONDS
+                # 放宽值必须跟本实例实际生效的边界一致（环境变量 / 测试改过的配置值），
+                # 不能写死模块默认：否则 NOVAI_AGENT_MAX_TOOL_CALLS=3 的运行一同意就跳到 60。
+                self._calls_cap = self.tool_calls + self._max_tool_calls
+                self._deadline = _now() + self._max_run_seconds
                 self._push([EngineEvent(THOUGHT, {
                     "text": "已同意继续：工具调用上限放宽到 %d 次，运行时长再放宽 %d 分钟。"
-                            % (self._calls_cap, int(DEFAULT_MAX_RUN_SECONDS // 60)),
+                            % (self._calls_cap, int(self._max_run_seconds // 60)),
                     "kind": "thought"})])
                 if not self.turn_active and not self._closing:
                     await self.send("用户同意继续。请继续完成当前任务。")

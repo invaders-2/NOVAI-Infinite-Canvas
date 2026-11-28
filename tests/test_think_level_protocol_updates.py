@@ -579,6 +579,11 @@ class ThinkPassthroughTests(unittest.TestCase):
         self.assertEqual(self._last_body().get("reasoning_effort"), "xhigh")
 
     def test_agent_run_endpoint_carries_think_level(self) -> None:
+        """路由 -> 引擎驱动的 req.think_level -> build_spec.effort 全链路。
+
+        原先 patch 的是 main._agent_run_bus_drive，但引擎的 legacy_drive 在 import 时就
+        注入成了函数对象，patch 不会生效（captured 永远 0）——这里直接 patch 引擎驱动。
+        """
         captured = []
 
         async def fake_drive(req, bus):
@@ -589,16 +594,45 @@ class ThinkPassthroughTests(unittest.TestCase):
                 "model": "gpt-5.5", "provider_cfg": main.get_api_provider("apimart")}
         canvas = {"id": "c1", "kind": "smart", "title": "t", "nodes": [], "connections": [],
                   "updated_at": 0}
+        folder = tempfile.mkdtemp(prefix="novai-think-run-folder-")
+        self.addCleanup(shutil.rmtree, folder, True)
         with patch.object(main, "_agent_run_resolve_chat", return_value=dict(chat)), \
-                patch.object(main, "_agent_run_bus_drive", new=fake_drive), \
+                patch.object(main._agent_engine_manager, "drive_run", new=fake_drive), \
                 patch.object(main, "load_canvas", return_value=canvas), \
                 patch.object(main, "require_canvas_access", return_value=None):
             response = fresh_client().post("/api/agent/run", json={
                 "canvas_id": "c1", "instruction": "来张海报", "provider": "apimart",
-                "model": "gpt-5.5", "think_level": "xhigh", "mode": "plan"})
+                "model": "gpt-5.5", "think_level": "xhigh", "mode": "plan",
+                "folder": folder})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(len(captured), 1)
         self.assertEqual(captured[0]["chat"]["think_level"], "xhigh")
+        # D1：同一个 req 交给 build_spec，必须映射成 Codex turn/start 的 effort
+        self.assertEqual(captured[0]["think_level"], "xhigh")
+        spec = main._agent_engine_manager.build_spec(captured[0], folder)
+        self.assertEqual(spec.effort, "xhigh")
+        self.assertEqual(spec.model, "apimart/gpt-5.5")
+
+    def test_build_spec_maps_all_five_levels_and_skips_unknown_models(self) -> None:
+        folder = tempfile.mkdtemp(prefix="novai-think-spec-folder-")
+        self.addCleanup(shutil.rmtree, folder, True)
+
+        def spec_for(model, level):
+            req = {"run_id": "run_spec", "canvas_id": "c1", "thread_id": "",
+                   "instruction": "hi", "chat": {"provider": "apimart", "model": model},
+                   "think_level": level}
+            return main._agent_engine_manager.build_spec(req, folder)
+
+        for level, effort in (("low", "low"), ("mid", "medium"), ("high", "high"),
+                              ("xhigh", "xhigh"), ("max", "xhigh")):
+            self.assertEqual(spec_for("gpt-5.5", level).effort, effort, level)
+        # vendor / provider 前缀要能匹配（modelscope 的 id 带 deepseek-ai/ 前缀 -> deepseek-v4 三档）
+        self.assertEqual(spec_for("deepseek-ai/DeepSeek-V4.1-Flash-1017", "high").effort, "high")
+        self.assertEqual(
+            spec_for("modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017", "low").effort, "low")
+        # 真值源不认的模型 / 没有档位：不发 effort（不发明取值）
+        self.assertEqual(spec_for("gpt-4o", "high").effort, "")
+        self.assertEqual(spec_for("gpt-5.5", "").effort, "")
 
     def test_upstream_rejects_think_param_then_degrades(self) -> None:
         self.server.reject_think = True

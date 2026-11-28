@@ -53,7 +53,10 @@ class StatsCase(unittest.TestCase):
         manager.reset_for_tests()
         budget.clear_grant()
         self.root = tempfile.mkdtemp(prefix="engine-stats-")
+        # 授权文件夹不能是数据目录本身（R1），这里给一个独立目录
+        self.work = tempfile.mkdtemp(prefix="engine-stats-work-")
         self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(shutil.rmtree, self.work, True)
         self.events = []
         self.legacy_calls = []
 
@@ -95,7 +98,7 @@ class StatsCase(unittest.TestCase):
     def req(self, run_id="run_stats", **extra):
         payload = {"run_id": run_id, "canvas_id": "canvas_1", "thread_id": "th_1",
                    "instruction": "画一个红色圆", "chat": {"provider": "p", "model": "m"},
-                   "autonomy": "collab", "folder": self.root}
+                   "autonomy": "collab", "folder": self.work}
         payload.update(extra)
         return payload
 
