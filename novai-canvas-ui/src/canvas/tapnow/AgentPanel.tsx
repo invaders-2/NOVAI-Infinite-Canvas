@@ -163,7 +163,7 @@ import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
-import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
+import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
 import { RuntimePlanCard } from "../canvas-next/agent/RuntimePlanCard";
@@ -974,7 +974,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 收尾：有流式正文就用它（平台一次性给整段时也是同一条路径，不会「闪一下再重画」）；方案卡 / 兜底文案仍走 answer
       const nextText = settled ? (plan || !streamed ? (answer || m.text) : streamed) : (streamed || m.text);
       // 流式快照合并到下一帧（requestAnimationFrame）；终态立刻落地，收尾的最后一帧不能等
-      framePatch(m, { heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
+      framePatch(m, { modelUsed: taskModelUsed(snapshot) || m.modelUsed, heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
       if (settled) flushFramePatch(m.id);
       // 只有「当前线程最后一条」的 watcher 能改 busy：旧任务的 watcher 在宽限轮询里还会回来，
       // 它会和正在跑的任务互相把 busy 翻成 true/false，面板跟着反复重排（上下抽动的真凶之一）。
@@ -2502,6 +2502,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     {showDone ? <div className="ap2-done" data-done="">
       {m.took && m.took >= 0.5 ? <span>用时 {fmtSpan(m.took)}</span> : null}
       {typeof m.credits === "number" ? <span>消耗 {Math.round(m.credits)} 积分</span> : null}
+      {m.modelUsed?.auto ? <span title={m.modelUsed.model}>自动选模型 · {modelShortName(m.modelUsed.model)}{m.modelUsed.tier === "strong" ? "（强）" : ""}</span> : null}
       {canUndo ? <button className="ap2-done-link" type="button" onClick={() => void undoRun()}>撤销这次的全部改动</button> : null}
     </div> : null}
     {isLastAssistant && m.suggestions?.length ? <div className="ap2-sugs ap2-sugs-text" data-suggestions>

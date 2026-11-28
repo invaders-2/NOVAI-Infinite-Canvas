@@ -461,6 +461,31 @@ export function taskSelfCheck(snapshot: AgentTaskSnapshot): SelfCheckResult | nu
   return null;
 }
 
+/** 这次任务实际用的模型：done 事件带上 model / model_route 才有；前端不按模型名猜 */
+export type TaskModelUsed = { model: string; auto: boolean; tier: string };
+export function taskModelUsed(snapshot: AgentTaskSnapshot): TaskModelUsed | null {
+  for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
+    const event = snapshot.events[index];
+    if (String(event.eventType || "") !== "done") continue;
+    const safe = event.safePayload;
+    const raw = safe && typeof safe === "object" && Object.keys(safe).length ? safe : (event as { payload?: Record<string, unknown> }).payload;
+    const payload = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    const route = payload.model_route && typeof payload.model_route === "object" && !Array.isArray(payload.model_route) ? payload.model_route as Record<string, unknown> : null;
+    const model = textOf(payload.model).trim() || textOf(route?.model).trim();
+    if (!model && !route) return null;
+    return { model, auto: route?.enabled === true, tier: textOf(route?.tier).trim() };
+  }
+  return null;
+}
+
+/** 模型短名：provider::model 只留 model 段（再取 / 之后最后一段）；过长截断，完成行才放得下 */
+export function modelShortName(ref: string): string {
+  const text = String(ref || "").trim();
+  const tail = text.split("::").pop() || text;
+  const name = tail.split("/").pop() || tail;
+  return name.length > 24 ? name.slice(0, 23) + "…" : name;
+}
+
 export function subscribeAgentTask(backend: Pick<CanvasBackend, "watchAgentTask">, taskId: string, onSnapshot: (snapshot: AgentTaskSnapshot) => void, onSettled: () => void) {
   let cleanup: (() => void) | null = null;
   let stopped = false;

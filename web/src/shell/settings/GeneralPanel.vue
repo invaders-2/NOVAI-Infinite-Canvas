@@ -315,6 +315,59 @@ async function saveWebAccess(value) {
     refreshWebAccess();
 }
 
+/* 画布助手 · 模型：自动选模型（按任务复杂度在便宜 / 强档之间挑）与强模型指定。
+   存后端 settings、所有客户端共用；改了立即 PUT，失败回滚显示。 */
+const MODEL_ROUTE = '/api/agent/model-route';
+const route = reactive({ auto: false, strong: '', ready: false, loading: true });
+const routeModels = ref([]);
+const routeSaving = ref(false);
+const routeHint = computed(() => route.ready ? '' : route.loading ? '读取中…' : '当前后端未提供');
+function applyModelRoute(d) {
+    const v = d || {};
+    route.auto = v.auto === true;
+    route.strong = String(v.strong || '');
+    routeModels.value = (Array.isArray(v.models) ? v.models : [])
+        .map(m => ({ id: String((m && m.id) || ''), model: String((m && (m.model || m.id)) || ''), provider: String((m && m.provider) || '') }))
+        .filter(m => m.id);
+    route.ready = true;
+    route.loading = false;
+}
+async function refreshModelRoute() {
+    try {
+        const r = await fetch(MODEL_ROUTE, { headers: { Accept: 'application/json' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        applyModelRoute(await r.json());
+    } catch (e) {
+        route.ready = false;
+        route.loading = false;
+    }
+}
+async function commitModelRoute(next, okText) {
+    if (routeSaving.value) return;
+    const prev = { auto: route.auto, strong: route.strong };
+    route.auto = next.auto === true;
+    route.strong = String(next.strong || '');
+    routeSaving.value = true;
+    try {
+        const r = await fetch(MODEL_ROUTE, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto: next.auto === true, strong: String(next.strong || '') }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error((d && (d.message || d.detail)) || 'HTTP ' + r.status);
+        applyModelRoute(d);
+        toast(okText, { icon: 'check' });
+    } catch (e) {
+        route.auto = prev.auto;
+        route.strong = prev.strong;
+        toast('保存模型设置失败' + (e && e.message ? '：' + e.message : ''), { danger: true, icon: 'alert' });
+    }
+    routeSaving.value = false;
+}
+function toggleAutoRoute(value) {
+    commitModelRoute({ auto: value, strong: route.strong }, value ? '已开启自动选模型' : '已关闭自动选模型');
+}
+function pickStrongModel(id) {
+    commitModelRoute({ auto: route.auto, strong: id }, id ? '已设置强模型' : '已取消指定强模型');
+}
+
 /* 联网代理：画布助手的 web_search / fetch_url 走哪条线路。auto = 由后端读系统代理，
    direct = 不走代理，url = 自定义地址（存后端 settings.json，所有客户端共用）。
    老后端没有这个接口时 GET 404，这里静默降级成只读的「跟随系统」，不弹任何错。 */
@@ -419,6 +472,7 @@ onMounted(() => {
     refreshProxy();
     refreshNetwork();
     refreshAsr();
+    refreshModelRoute();
     loadPromptOptimize();
     refreshPromptOptimize();
     const a = pyApi();
@@ -488,6 +542,21 @@ onMounted(() => {
                     <button type="button" class="nv-btn sm ghost" :disabled="!storage" @click="openOutput"><NvIcon name="folder" />打开</button>
                     <button type="button" class="nv-btn sm ghost" :disabled="!storage" @click="resetOutput"><NvIcon name="refresh" />恢复默认</button>
                 </div>
+            </SetRow>
+        </SetCard>
+        <SetCard title="画布助手 · 模型" desc="自动选模型按任务复杂度在便宜模型和强模型之间挑；关着时用当前默认模型。">
+            <SetRow label="自动选模型" desc="按任务复杂度在便宜模型和强模型之间自动选，默认关；关着时用当前默认模型">
+                <span v-if="routeHint" class="muted">{{ routeHint }}</span>
+                <NvSwitch v-else :model-value="route.auto" :disabled="routeSaving" label="自动选模型" @update:model-value="toggleAutoRoute" />
+            </SetRow>
+            <SetRow label="强模型" desc="自动判定任务复杂时用它；不指定就用默认模型，自动关着也能先选好">
+                <span class="asr-sel">
+                    <select :value="route.strong" :disabled="!route.ready || routeSaving" aria-label="强模型" @change="pickStrongModel($event.target.value)">
+                        <option value="">不指定（用默认模型）</option>
+                        <option v-for="m in routeModels" :key="m.id" :value="m.id">{{ m.model }}{{ m.provider ? ' · ' + m.provider : '' }}</option>
+                    </select>
+                    <NvIcon name="chev" />
+                </span>
             </SetRow>
         </SetCard>
         <SetCard title="画布助手联网" desc="默认关闭。开启后仅允许搜索公开网页和读取网页正文，不允许访问内网或执行代码。">

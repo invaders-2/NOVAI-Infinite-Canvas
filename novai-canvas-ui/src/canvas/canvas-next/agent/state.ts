@@ -55,6 +55,8 @@ export type AgentMsg = {
   origin?: "agent" | string;
   /** 下一步建议（done 事件 / 结论 message 带的 suggestions）：渲染成可点芯片 */
   suggestions?: string[];
+  /** 这次任务实际用的模型（done 事件带的 model / model_route）：自动档挑的模型要说出来，否则用户只能猜 */
+  modelUsed?: import("./task").TaskModelUsed;
   ctx?: Array<{ id: string; title: string; kind: string; src?: string }>;
   think?: { live: boolean; open: boolean; secs: string; lines: string[]; /** 与 lines 一一对应的 kind（reflect 会标「反思」） */ kinds?: string[] };
   /** 长任务心跳（heartbeat 事件）：运行中的一行轻量阶段提示；done/error 或开始逐字输出后不显示 */

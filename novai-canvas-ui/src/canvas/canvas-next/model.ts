@@ -459,14 +459,26 @@ export function thinkLevelLabel(level: unknown): string {
   const key = String(level ?? "").trim();
   return THINK_LEVEL_LABEL[key] || key;
 }
+const THINK_LEVEL_RANK = new Map<string, number>(THINK_LEVEL_KEYS.map((key, index) => [key, index]));
 /**
- * 换模型时收敛当前档位：新模型不支持 → 清空；当前档位不在新列表里 → 收到第一个合法档位；
- * 没选过（空 = 默认）保持空，不替用户做决定。
+ * 换模型时收敛当前档位：必须和后端 `_clamp_level_to_model` 同一套算法，
+ * 否则面板上看到的档位和后端真正发出去的档位对不上（后端按距离最近取，距离相同取更低档，不偷偷加价）。
  */
 export function clampThinkLevel(levels: string[], current: unknown): string {
   const cur = String(current ?? "").trim();
   if (!levels.length || !cur) return "";
-  return levels.includes(cur) ? cur : levels[0];
+  if (levels.includes(cur)) return cur;
+  const target = THINK_LEVEL_RANK.get(cur);
+  if (target === undefined) return "";
+  let best: { distance: number; above: number; level: string } | null = null;
+  for (const level of levels) {
+    const rank = THINK_LEVEL_RANK.get(level);
+    if (rank === undefined) continue;
+    const distance = Math.abs(rank - target);
+    const above = rank <= target ? 0 : 1;
+    if (!best || distance < best.distance || (distance === best.distance && above < best.above)) best = { distance, above, level };
+  }
+  return best ? best.level : "";
 }
 /** 面板要不要给「模型强度」入口：多于 1 档才给（只有一档等于没有选择） */
 export function thinkEntryAvailable(model: ModelSpec | null | undefined): boolean {
