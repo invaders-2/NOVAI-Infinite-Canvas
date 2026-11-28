@@ -41,12 +41,19 @@ export function splitReason(text: string): { title: string; body: string } {
 }
 
 const COMMAND_TOOL = /(^|_)(run_command|run_script|run_shell|shell|bash|exec|command|run_skill_script|skill_script)(_|$)/;
-/** 只有真跑了命令 / 脚本才出 Terminal 行：工具名是命令类，或返回里带 stdout / stderr */
+/** 只有真跑了命令 / 脚本才出 Terminal 行：工具名是命令类，或返回里带 stdout / stderr / output + exit_code */
 export function isCommandStep(step: ToolStep): boolean {
   const tool = String(step.tool || "").toLowerCase().replace(/[^a-z0-9_]/g, "_");
   if (COMMAND_TOOL.test(tool)) return true;
   const result = step.result as Record<string, unknown> | null | undefined;
-  return !!result && typeof result === "object" && ("stdout" in result || "stderr" in result);
+  if (!result || typeof result !== "object") return false;
+  if ("stdout" in result || "stderr" in result) return true;
+  // Codex 的命令结果是 {output, exit_code}，MCP 工具把 stdout 放在 structuredContent：
+  // 只有 output（字符串）或 exit_code 出现时才往命令步靠，普通生成结果不误判
+  const hasOutput = typeof result.output === "string" && result.output.trim() !== "";
+  const hasExit = "exit_code" in result || "exitCode" in result;
+  if (!String(step.cmd || "").trim()) return hasOutput && hasExit;
+  return hasOutput || hasExit;
 }
 
 /** 客户端兜底打码：事件在服务端已经过 redact（manager.py），这里只再挡一层常见密钥形状 */
@@ -62,6 +69,19 @@ export const formatSecs = (secs?: number): string => {
   const n = Math.max(1, Math.round(secs));
   return n >= 60 ? Math.floor(n / 60) + " 分 " + (n % 60) + " 秒" : n + " 秒";
 };
+
+/** 命令输出可能同时出现在 stdout / structuredContent.stdout / stderr / output：按顺序拼，被前面整段包含的丢掉 */
+function joinOutput(parts: string[]): string {
+  const kept: string[] = [];
+  for (const part of parts) {
+    const text = String(part || "").trim();
+    if (!text) continue;
+    if (kept.some((prev) => prev.includes(text))) continue;
+    for (let i = kept.length - 1; i >= 0; i -= 1) if (text.includes(kept[i])) kept.splice(i, 1);
+    kept.push(text);
+  }
+  return kept.join("\n");
+}
 
 /** 一段工具步骤能给出的执行层信息（节点 / 提示词 / 模型 / 尺寸 / 数量 / 用时 / 缩略图 / 失败原因） */
 export type StepMeta = { rows: Array<[string, string]>; thumb?: string; error?: string; command?: string; output?: string };
@@ -105,9 +125,14 @@ export function stepMeta(step: ToolStep): StepMeta {
   if (step.secs && Number(step.secs) >= 0.05) rows.push(["用时", step.secs + " 秒"]);
   const thumb = urlOf(result) || urlOf(args);
   const command = String(step.cmd || "").trim();
-  const stdout = typeof result.stdout === "string" ? result.stdout : "";
-  const stderr = typeof result.stderr === "string" ? result.stderr : "";
-  const output = [stdout, stderr].filter(Boolean).join("\n").trim();
+  const structured = result.structuredContent && typeof result.structuredContent === "object" && !Array.isArray(result.structuredContent)
+    ? result.structuredContent as Record<string, unknown> : {};
+  const output = joinOutput([
+    typeof result.stdout === "string" ? result.stdout : "",
+    typeof structured.stdout === "string" ? structured.stdout : "",
+    typeof result.stderr === "string" ? result.stderr : "",
+    typeof result.output === "string" ? result.output : "",
+  ]);
   return { rows, thumb: thumb || undefined, error: step.error ? redactText(step.error) : undefined, command, output };
 }
 

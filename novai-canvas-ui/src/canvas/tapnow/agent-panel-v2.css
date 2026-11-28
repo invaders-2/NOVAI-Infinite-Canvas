@@ -2962,7 +2962,7 @@
 
 /* ═══════════════════════════════════════════════════════════════════════
    思考组件（Trace / CodeBlock）
-   AgentTrace（thinking/TraceList.tsx）把思考 / 操作 / 命令分行渲染：
+   AgentTraceV2 把思考 / 操作 / 命令分行渲染：
    骨架来自 thinking/trace.tsx（.ap2-trc-*），等宽块来自 thinking/code-block.tsx（.ap2-code-*）。
    · 行 11px；标题 11.5px --fg2；推理正文 11.5 / 1.65 --fg2；说明 11px --fg3
    · 失败用项目现有红 --bad，错误块淡红底；不画 border / 发丝线，分组只靠间距

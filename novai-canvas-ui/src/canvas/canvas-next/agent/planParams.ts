@@ -737,7 +737,7 @@ export function readTextRowParams(step: PlanStep, models: ModelSpec[] = []): Tex
 }
 
 /** 音频行的默认值：步骤 settings → 模型能力第一档 */
-export type AudioRowParams = { kind: string; dur: string };
+export type AudioRowParams = { kind: string; dur: string; kindSource: string; voice: string; durSource: string };
 export function readAudioRowParams(step: PlanStep, models: ModelSpec[] = []): AudioRowParams {
   const source = readSource(step);
   const spec = models.find((m) => m.kind === "audio");
@@ -748,6 +748,9 @@ export function readAudioRowParams(step: PlanStep, models: ModelSpec[] = []): Au
   return {
     kind: kinds.includes(kind) ? kind : (kinds[0] || kind || ""),
     dur: durs.includes(dur) ? dur : (durs[0] || dur || ""),
+    kindSource: kind,
+    voice: String(source.voice || "").trim(),
+    durSource: dur,
   };
 }
 

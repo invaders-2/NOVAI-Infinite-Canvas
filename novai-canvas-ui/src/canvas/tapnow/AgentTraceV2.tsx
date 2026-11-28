@@ -1,12 +1,12 @@
 
 /**
- * 过程记录（Trace）v2：在上一岗 thinking/TraceList 的 DOM 契约上做「视觉提速 + v6 交互」。
+ * 过程记录（Trace）v2：在 v6 那一版过程行的 DOM 契约上做「视觉提速 + v6 交互」。
  *
  * 为什么另起一个文件而不是改 thinking/**：按第三轮分工，thinking/** 与 .ap2-trc-* 样式由别的岗维护，
  * 本岗只动 tapnow/ 目录。这里复用 thinking/ 的数据层与展示原语（trace.tsx / traceData.ts），
  * 输出同一套 .ap2-trc-* 结构，样式仍由 agent-panel-v2.css 负责；本文件只补 .ap-pol-* 的新行为。
  *
- * 与 TraceList 的差别（第三轮 7/8 条）：
+ * 与旧版过程行列表的差别（第三轮 7/8 条）：
  *   1. 不本地逐字打字：思考正文按标点 / 词组切块，每块 CSS 120ms 淡入；计时 0.1 秒刷新。
  *   2. 一发出就有反馈：没有内容时先出「思考中」+ 标题位 skeleton；推理一有**标题**就先上标题。
  *   3. 工具行先说「正在…」，结果到了原地翻「已…」，不等上一行动画。
@@ -148,7 +148,7 @@ function Code({ title, body, tone = "default" }: { title: string; body: string; 
 }
 
 /** 执行层明细：节点 / 提示词 / 模型 / 尺寸 / 数量 / 用时 / 缩略图 / 失败原因；原始参数与返回只在开发者详情里 */
-function StepDetail({ step, dev, onHoverNode, onFocusNode }: { step: ToolStep; dev: boolean; onHoverNode?: (id: string | null) => void; onFocusNode?: (id: string) => void }) {
+function StepDetail({ step, dev, hideError, hideIO, onHoverNode, onFocusNode }: { step: ToolStep; dev: boolean; hideError?: boolean; hideIO?: boolean; onHoverNode?: (id: string | null) => void; onFocusNode?: (id: string) => void }) {
     const meta = stepMeta(step);
     const nodeId = nodeIdOf(step);
     return <div className="ap2-trc-detail">
@@ -164,19 +164,21 @@ function StepDetail({ step, dev, onHoverNode, onFocusNode }: { step: ToolStep; d
             onClick={() => nodeId && onFocusNode?.(nodeId)}>
             <ThumbImg src={meta.thumb} width={84} fallback={<Icon name="image" size="s" />} />
         </div> : null}
-        {meta.command ? <Code title="命令" body={meta.command} /> : null}
-        {meta.output ? <Code title="输出" body={meta.output} /> : null}
-        {meta.error ? <div className="ap2-trc-err" data-trace-error>{meta.error}</div> : null}
+        {!hideIO && meta.command ? <Code title="命令" body={meta.command} /> : null}
+        {!hideIO && meta.output ? <Code title="输出" body={meta.output} /> : null}
+        {meta.error && !hideError ? <div className="ap2-trc-err" data-trace-error>{meta.error}</div> : null}
         {dev && step.args && typeof step.args === "object" ? <Code title="参数" body={trimJson(step.args)} /> : null}
         {dev && step.result !== undefined && step.result !== null ? <Code title="返回" body={trimJson(step.result)} tone={meta.error ? "error" : "default"} /> : null}
     </div>;
 }
 
 /** 失败步骤的三个出口：重试 / 换模型重试 / 跳过（跳过只改本地显示，不再发请求） */
-function RetryBar({ step, skipped, onSkip, onRetryStep }: { step: ToolStep; skipped: boolean; onSkip: () => void; onRetryStep?: (step: ToolStep, mode: StepRetryMode) => void }) {
+function RetryBar({ step, error, skipped, onSkip, onRetryStep }: { step: ToolStep; error?: string; skipped: boolean; onSkip: () => void; onRetryStep?: (step: ToolStep, mode: StepRetryMode) => void }) {
     if (skipped) return <div className="ap-pol-skipped"><Icon name="right" size="xs" /><span>已跳过这一步（只改显示，不重跑）</span></div>;
+    const reason = String(error || "").trim();
     return <div className="ap-pol-retry" data-step-retry>
         <span className="ap-pol-retry-hd"><Icon name="alert" size="xs" /><span>{step.error ? "这一步失败了" : "这一步没有完成"}</span></span>
+        {reason ? <div className="ap-pol-retry-why" data-step-error data-trace-error>{reason}</div> : null}
         <span className="ap-pol-retry-acts">
             <button className="ap-pol-rbtn is-key" type="button" data-retry="same" onClick={() => onRetryStep?.(step, "same")} disabled={!onRetryStep}>重试这一步</button>
             <button className="ap-pol-rbtn" type="button" data-retry="model" onClick={() => onRetryStep?.(step, "model")} disabled={!onRetryStep}>换模型重试</button>
@@ -186,21 +188,23 @@ function RetryBar({ step, skipped, onSkip, onRetryStep }: { step: ToolStep; skip
 }
 
 /** 思考行：运行中先「思考中 + 标题位 skeleton」，标题一到立刻换成标题；正文按块淡入；完成后只留摘要 */
-function ReasonRow({ item, open, onToggle, dev, now, startedAt }: { item: Extract<TraceItem, { kind: "reason" }>; open: boolean; onToggle: (open: boolean) => void; dev: boolean; now: number; startedAt: number }) {
+function ReasonRow({ item, open, onToggle, dev, now, startedAt, secsFallback }: { item: Extract<TraceItem, { kind: "reason" }>; open: boolean; onToggle: (open: boolean) => void; dev: boolean; now: number; startedAt: number; secsFallback: number }) {
     const ref = useRef<HTMLDivElement>(null);
     const body = String(item.body || "");
     const live = !!item.live;
-    const secs = live ? Math.max(Number(item.secs) || 0, (now - startedAt) / 1000) : Number(item.secs) || 0;
+    const secs = live ? Math.max(Number(item.secs) || 0, (now - startedAt) / 1000) : Number(item.secs) || secsFallback || 0;
     const title = item.title || (item.reflect ? "反思" : "");
     useEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [body]);
     // 没有摘要标题时标题位就是「思考中」，右侧只放秒数，避免「思考中 思考中 · 2.9 秒」
-    const desc = live ? (title ? (item.reflect ? "反思中 · " : "思考中 · ") : "") + liveSecsText(secs) : secs >= 0.5 ? "想了 " + formatSecs(secs) : item.reflect ? "反思过" : "想过";
-    const summary = item.title || firstSentence(body) || (item.reflect ? "反思过一句话" : "想过一轮");
+    const settledTitle = item.title || firstSentence(body);
+    const thoughtSecs = secs >= 0.5 ? "想了 " + formatSecs(secs) : "";
+    const desc = live ? (title ? (item.reflect ? "反思中 · " : "思考中 · ") : "") + liveSecsText(secs) : settledTitle ? thoughtSecs : "";
+    const settled = settledTitle || thoughtSecs || "思考";
     // 完成后：默认只有摘要行；原始推理正文只在开发者详情里出现
     const expandable = live || dev;
     const line = <TraceLine status={live ? "running" : item.reflect ? "pending" : undefined}>
         <TraceIcon>{live ? <Spinner size="sm" /> : <Icon name={item.reflect ? "history" : "brain"} size="xs" />}</TraceIcon>
-        <TraceTitle className={live ? "ap-pol-shimmer" : undefined}>{live ? (title || "思考中") : (item.title || summary)}</TraceTitle>
+        <TraceTitle className={live ? "ap-pol-shimmer" : undefined}>{live ? (title || "思考中") : settled}</TraceTitle>
         {live && !title ? <span className="ap-pol-skel" aria-hidden="true" data-pol-skeleton /> : null}
         <TraceDescription className={live ? "ap-pol-timer" : undefined}>{desc}</TraceDescription>
     </TraceLine>;
@@ -227,6 +231,7 @@ function firstSentence(text: string): string {
 function ToolRow({ item, open, onToggle, dev, live, now, startedAt, onRetryStep, onHoverNode, onFocusNode }: { item: Extract<TraceItem, { kind: "tool" }>; open: boolean; onToggle: (open: boolean) => void; dev: boolean; live: boolean; now: number; startedAt: number; onRetryStep?: (step: ToolStep, mode: StepRetryMode) => void; onHoverNode?: (id: string | null) => void; onFocusNode?: (id: string) => void }) {
     const first = item.steps[0];
     const failed = item.steps.some((step) => step.state === "error");
+    const failStep = failed ? item.steps.find((step) => step.state === "error") || first : null;
     const running = item.steps.some((step) => step.state === "run");
     const state: ToolStep["state"] = failed ? "error" : running ? "run" : first.state;
     const meta = metaLine(first);
@@ -259,9 +264,9 @@ function ToolRow({ item, open, onToggle, dev, live, now, startedAt, onRetryStep,
             <div className="ap2-trc-steps">
                 {item.steps.map((step, index) => <div className="ap2-trc-step" key={(step.callId || "") + index}>
                     {count > 1 ? <div className="ap2-trc-subhd"><span>{stepTitle(step)}</span><span>{[stateText(step), secsText(step)].filter(Boolean).join(" · ")}</span></div> : null}
-                    <StepDetail step={step} dev={dev} onHoverNode={onHoverNode} onFocusNode={onFocusNode} />
+                    <StepDetail step={step} dev={dev} hideError={!skipped && step === failStep} onHoverNode={onHoverNode} onFocusNode={onFocusNode} />
                 </div>)}
-                {failed ? <RetryBar step={item.steps.find((step) => step.state === "error") || first} skipped={skipped} onSkip={skip} onRetryStep={onRetryStep} /> : null}
+                {failStep ? <RetryBar step={failStep} error={failStep.error ? stepMeta(failStep).error : ""} skipped={skipped} onSkip={skip} onRetryStep={onRetryStep} /> : null}
             </div>
         </TraceCollapsibleContent>
     </TraceCollapsible>;
@@ -289,10 +294,10 @@ function TerminalRow({ item, open, onToggle, dev, onHoverNode, onFocusNode, onRe
             <div className="ap2-trc-termbody">
                 {meta.command ? <Code title="命令" body={meta.command} /> : null}
                 {meta.output ? <Code title="输出" body={meta.output} tone={failed ? "error" : "default"} /> : null}
-                {failed ? <div className="ap2-trc-err" data-trace-error>{meta.error || "命令执行失败"}</div> : null}
+                {failed && skipped ? <div className="ap2-trc-err" data-trace-error>{meta.error || "命令执行失败"}</div> : null}
                 {!failed && !meta.output ? <div className="ap2-trc-empty">没有输出</div> : null}
-                {failed ? <RetryBar step={step} skipped={skipped} onSkip={skip} onRetryStep={onRetryStep} /> : null}
-                {dev ? <StepDetail step={step} dev onHoverNode={onHoverNode} onFocusNode={onFocusNode} /> : null}
+                {failed ? <RetryBar step={step} error={meta.error || "命令执行失败"} skipped={skipped} onSkip={skip} onRetryStep={onRetryStep} /> : null}
+                {dev ? <StepDetail step={step} dev hideError={failed} hideIO onHoverNode={onHoverNode} onFocusNode={onFocusNode} /> : null}
             </div>
         </TraceCollapsibleContent>
     </TraceCollapsible>;
@@ -349,6 +354,7 @@ export function AgentTraceV2({ m, onRetryStep, onHoverNode, onFocusNode }: Props
             const open = user ?? !!item.live;
             return <ReasonRow key={key} item={item} open={open} dev={dev} now={now}
                 startedAt={startedAtOf(key)}
+                secsFallback={Number(view.think?.secs) || 0}
                 onToggle={(value) => setRows((cur) => ({ ...cur, [key]: value }))} />;
         }
         if (item.kind === "terminal") {

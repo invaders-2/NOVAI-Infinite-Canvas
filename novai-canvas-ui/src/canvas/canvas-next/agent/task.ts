@@ -187,7 +187,7 @@ export function taskToolSteps(snapshot: AgentTaskSnapshot): ToolStep[] {
         step.provisional = false;
         byCall.set(callId, step);
       } else {
-        step = { label: name, state: "wait", callId };
+        step = { label: name, state: "wait", callId, tool };
         byCall.set(callId, step);
         steps.push(step);
       }

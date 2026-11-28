@@ -22,9 +22,10 @@ import {
   countOptions, countPlan, durationOptions, findExplicitPlanModel, generationReady, groupPlanSteps, imageRatioOptions, imageResolutionOptions, maxBatchOf,
   mjWithVersion, pruneUnifiedValues, readAudioRowParams, readPlanParams, readTextRowParams, rowFromNodeParams,
   splitModelId, stepCardKind, unifiedValueCount, videoModeOptions, videoRatioOptions, videoResOptions,
-  type ApproveRow, type CardKind, type PlanStep, type StepKindGroup, type TriState, type UnifiedGroup, type UnifiedItem,
+  type ApproveRow, type AudioRowParams, type CardKind, type PlanStep, type StepKindGroup, type TriState, type UnifiedGroup, type UnifiedItem,
   type UnifiedPlan,
 } from "./planParams";
+import { toolLabel } from "./toolLabel";
 import "./message-cards.css";
 
 /**
@@ -608,12 +609,19 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
   /** 拆卡：图片 → 视频 → 文本 → 配音，只出现有行的类型（认不出类型的步骤挂最后一张，不丢行） */
   const typeGroups = groupPlanSteps(steps);
 
-  /** 收起时那一行摘要：图片 / 视频是「模型 · 比例 · 分辨率 · 张数或时长」，文本 / 配音按各自类型 */
-  const summaryOf = (k: CardKind | null, r: Row, spec: ModelSpec | undefined): string => {
+  /** 收起时那一行摘要：图片 / 视频是「模型 · 比例 · 分辨率 · 张数或时长」，文本取正文摘要，配音取音色 + 时长 */
+  const summaryOf = (k: CardKind | null, r: Row, spec: ModelSpec | undefined, audio: AudioRowParams | null, step: PlanStep): string => {
     if (k === "image") return [spec?.name, ratioDisplayLabel(r.ratio), r.resolution, Math.max(1, Math.round(Number(r.count) || 1)) + " 张"].filter(Boolean).join(" · ");
     if (k === "video") return [spec?.name, ratioDisplayLabel(r.ratio), r.resolution, Math.max(1, Math.round(Number(r.duration) || 1)) + "s"].filter(Boolean).join(" · ");
-    if (k === "text") return [TEXT_OUTPUT_MODES.find(([value]) => value === (r.output || "text"))?.[1] || "文本", r.search ? "联网" : ""].filter(Boolean).join(" · ");
-    if (k === "audio") return [r.audioKind || spec?.kinds?.[0], r.audioDur || spec?.adurs?.[0]].filter(Boolean).join(" · ");
+    if (k === "text") {
+      const body = String(r.prompt || "").replace(/\s+/g, " ").trim();
+      if (!body) return [TEXT_OUTPUT_MODES.find(([value]) => value === (r.output || "text"))?.[1] || "文本", r.search ? "联网" : ""].filter(Boolean).join(" · ");
+      const head = body.length > 20 ? body.slice(0, 20) + "…" : body;
+      return [head, body.length + " 字", r.search ? "联网" : ""].filter(Boolean).join(" · ");
+    }
+    if (k === "audio") return [audio?.voice, audio?.durSource].filter(Boolean).join(" · ")
+      || [audio?.kindSource, audio?.durSource].filter(Boolean).join(" · ")
+      || toolLabel(step.tool, step.description);
     return "";
   };
 
@@ -626,6 +634,7 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     /** 这一行的默认值（节点当前参数 / 步骤默认）：折叠入口的计数拿它比 */
     const defaults = initRow(step, k, models, info?.prompt || "", nodeParamsOf(step), presetOf(k));
     const params = paramsOf(i, k, r, defaults, spec);
+    const audio = k === "audio" ? readAudioRowParams(step, models) : null;
     const moreTitle = "更多设置 · " + (spec ? spec.name : KIND_LABEL[k || ""] || "节点");
     const edited = !!info && r.prompt.trim() !== (info.prompt || "").trim();
     const moreItems = params.more.flatMap((group) => group.items);
@@ -638,7 +647,7 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     ].slice(0, 2).map((entry) => entry.label + " " + entry.text).join(" · ");
     const splitPlan = k === "image" ? countPlan(spec, r.count) : null;
     const open = r.open || autoOpen(i);
-    const folded = summaryOf(k, r, spec);
+    const folded = summaryOf(k, r, spec, audio, step);
     return <Item className={"gen-row" + (!r.on ? " is-off" : needModel[i] && !r.modelId ? " is-pending" : "")} key={i} size="xs">
       <ItemContent className="gen-row-body">
         <div className="gen-row-head">

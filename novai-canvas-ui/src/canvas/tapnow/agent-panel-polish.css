@@ -39,11 +39,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform .1s var(--e-std);
+  rotate: 0deg;
+  transition: rotate .1s var(--e-std);
 }
 .cn-root #agent.ap2-agent .ap2-trc-trigger[data-panel-open] .ap2-trc-caret,
 .cn-root #agent.ap2-agent .ap2-trc-trigger[aria-expanded="true"] .ap2-trc-caret {
-  transform: rotate(90deg);
+  rotate: 90deg;
 }
 
 /* ── 状态行：shimmer 1.1s（正在思考 / 正在…） ─────────────────────────── */
@@ -125,6 +126,13 @@
   font-size: 11.5px;
 }
 .cn-root #agent.ap2-agent .ap-pol-retry-hd > svg { color: var(--bad); flex: none; }
+.cn-root #agent.ap2-agent .ap-pol-retry-why {
+  color: var(--bad);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .cn-root #agent.ap2-agent .ap-pol-retry-acts {
   display: flex;
   flex-wrap: wrap;
