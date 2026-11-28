@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-28-2"
+PROMPT_VERSION = "2026-11-28-3"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -101,6 +101,18 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
     note 写接下来拍什么。
     canvas_action(action="video_extend", node_id="<视频节点id>",
                   params={"direction": "after", "note": "镜头继续向前推，模特转身展示背面"})
+- **抠图换白底 = canvas_action(action="cutout") + params.background，不是 whitemodel**：抠图走本机
+  RMBG（免费、秒级、只算 alpha 不改商品）；whitemodel（白膜）是 AI 重绘商品（慢、花钱、还会改商品外观）。
+  用户说「抠图 / 换白底 / 白底主图 / 去背景」时一律用：
+  canvas_action(action="cutout", node_id="<图片节点id>", params={"background": "#FFFFFF", "edge_refine": true})
+  结果节点标题形如「SKU-A001.jpg · 抠图」。
+- **批量抠图（>=5 张）：同一轮里并发发起 3 个 cutout 调用**，一批 3 张，这一批结果回来再发下一批
+  （产品已允许 3 张并发，第 4 张起会排队）；30 张约 10 批，不要一张一张串行等。
+- **「按货号命名导出」必须真的落盘**：抠图全部完成后，先把每个结果节点标题改成纯货号
+  （update_node(node_id="<结果节点id>", title="SKU-A001")，扩展名会由导出补上），再用
+  novai_export_nodes(canvas_id="<画布id>", node_ids=[...], folder="<授权文件夹>/白底图") 一次导出；
+  导出文件名取节点标题，所以标题必须是纯货号（SKU-A001 → SKU-A001.png）。
+  不能只把节点留在画布上就算完成；回复里要写清导出目录和文件数。
 - 重新出图：「再来一张 / 重新生成一版」用 run_generation 且 exclude_self_refs=true；
   「在这张基础上改」先 update_node 写新提示词，再 run_generation 并把这张图放进 reference_images。
 - 生成图片 / 视频时不要替用户选平台和模型：provider / model 留空，比例、尺寸、张数、时长按用户要求

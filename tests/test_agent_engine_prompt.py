@@ -40,6 +40,23 @@ class PromptContractTests(unittest.TestCase):
         self.assertGreaterEqual(self.text.count('action="angle"'), 3)
         self.assertIn('"yaw"', self.text)
 
+
+    def test_cutout_white_background_batches_and_export_are_spelled_out(self):
+        text = self.text
+        # 抠图换白底 = cutout + background，明确禁止用 whitemodel 顶替
+        self.assertIn('action="cutout"', text)
+        self.assertIn('"background": "#FFFFFF"', text)
+        self.assertIn("不是 whitemodel", text)
+        self.assertIn("whitemodel（白膜）是 AI 重绘商品", text)
+        # 批量抠图要同轮并发 3 个，且写明超过 3 张会排队
+        self.assertIn("并发发起 3 个 cutout 调用", text)
+        self.assertIn("一批 3 张", text)
+        # 按货号命名导出必须落盘：改标题 + export_nodes + 纯货号命名
+        self.assertIn("novai_export_nodes", text)
+        self.assertIn('title="SKU-A001"', text)
+        self.assertIn("SKU-A001.png", text)
+        self.assertIn("不能只把节点留在画布上就算完成", text)
+
     def test_prompt_version_bumped_and_rendered(self):
         self.assertNotEqual(engine_prompt.PROMPT_VERSION, "2026-11-27-1")
         self.assertRegex(engine_prompt.PROMPT_VERSION, r"^\d{4}-\d{2}-\d{2}-\d+$")
