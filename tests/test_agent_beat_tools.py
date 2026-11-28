@@ -176,6 +176,22 @@ class RunRegistrationTests(unittest.TestCase):
             "get_canvas", self._request("run_fake"), {"args": {"canvas_id": cid}}))
         self.assertTrue(result["ok"])
 
+    def test_run_id_is_injected_into_context_for_local_actions(self):
+        """cutout_batch 要从上下文取 run_id 才能查授权文件夹；执行期间必须有、结束必须复位。"""
+        seen = {}
+
+        async def fake_step(tool_name, args):
+            seen["run_id"] = main._AGENT_BEAT_RUN_ID.get()
+            return {"ok": True, "result": {}, "message": "ok"}
+
+        request = make_request(authorization="Bearer %s" % local_token.get_local_token(),
+                               run_id="run_ctx")
+        with mock.patch.object(self.deps, "_bound", dict(self.deps._bound, AGENT_EXECUTE_STEP=fake_step)):
+            result = asyncio.run(agent_beat_tools_execute("get_canvas", request, {"args": {}}))
+        self.assertTrue(result["ok"])
+        self.assertEqual(seen["run_id"], "run_ctx")
+        self.assertEqual(main._AGENT_BEAT_RUN_ID.get(), "", "执行结束要把 run id 上下文复位")
+
 
 class TokenLeakTests(unittest.TestCase):
 

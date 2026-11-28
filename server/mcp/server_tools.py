@@ -55,21 +55,23 @@ CATALOG_CACHE_TTL = 60.0
 AGENT_CALL_TIMEOUT = 120.0
 # 本地重活要单独放宽：产品抠图（canvas_action action=cutout）实测单张冷启动 138.6s
 # （RMBG-2.0 349MB 模型加载 + 1024 推理 + 边缘精修），120s 会把 MCP 调用判成超时，
-# 后端其实还在跑、节点后面才出现。其它工具保持 120s，避免掩盖真正的卡死。
-AGENT_LONG_ACTION_TIMEOUT = 300.0
-AGENT_LONG_ACTIONS = ("cutout",)
+# 后端其实还在跑、节点后面才出现。cutout_batch 是 30 张 3 并发（实测约 3.5–5 分钟），给 600s。
+# 其它工具保持 120s，避免掩盖真正的卡死。
+AGENT_LONG_ACTION_TIMEOUTS = {"cutout": 300.0, "cutout_batch": 600.0}
+AGENT_LONG_ACTION_TIMEOUT = max(AGENT_LONG_ACTION_TIMEOUTS.values())
+AGENT_LONG_ACTIONS = tuple(AGENT_LONG_ACTION_TIMEOUTS)
 
 
 def agent_call_timeout(tool_name: str, args: Optional[Dict[str, Any]] = None,
                        base: float = 0.0) -> float:
-    """按工具 / 动作挑 HTTP 超时：cutout 300s，其余至少 120s；调用方给了更大值就取更大。"""
+    """按工具 / 动作挑 HTTP 超时：cutout 300s、cutout_batch 600s，其余至少 120s；调用方给了更大值就取更大。"""
     timeout = max(float(base or 0), AGENT_CALL_TIMEOUT)
     tool = str(tool_name or "").strip()
     action = ""
     if isinstance(args, dict):
         action = str(args.get("action") or "").strip().lower()
-    if tool == "canvas_action" and action in AGENT_LONG_ACTIONS:
-        timeout = max(timeout, AGENT_LONG_ACTION_TIMEOUT)
+    if tool == "canvas_action" and action in AGENT_LONG_ACTION_TIMEOUTS:
+        timeout = max(timeout, AGENT_LONG_ACTION_TIMEOUTS[action])
     return timeout
 DEFAULT_VIEW_EDGE = 1024
 MAX_VIEW_EDGE = 2048

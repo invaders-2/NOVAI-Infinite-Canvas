@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-28-3"
+PROMPT_VERSION = "2026-11-28-4"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -82,9 +82,9 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
   主图 / 详情页规格不同就调两次 batch_generate（各自 ratio）。只有要单独复用一张表时才用
   create_node(type=table, rows=[...], inputs=[素材], input_modes={...}) + create_node(type=batch,
   inputs=[表格], media=image)；batch 不要传 run=false，否则节点拿不到 agentPending。
-- 画布组件一律用 canvas_action（angle / relight / whitemodel / upscale / enhance / cutout / split / crop /
-  rotate / adjust / outpaint / erase / redraw / video_replace / video_remove / video_extend / video_retake /
-  parse_storyboard），不要拿 generate_image / generate_video 硬写。
+- 画布组件一律用 canvas_action（angle / relight / whitemodel / upscale / enhance / cutout / cutout_batch /
+  split / crop / rotate / adjust / outpaint / erase / redraw / video_replace / video_remove / video_extend /
+  video_retake / parse_storyboard），不要拿 generate_image / generate_video 硬写。
 - **三个角度 / 三视角 = canvas_action(action="angle")，一个角度一次调用**（params.yaw -180~180、
   pitch -90~90、zoom 0.5~2、wide），不要退化成 batch_generate 批量生成，也不要只用 generate_image
   在提示词里写「换个角度」：
@@ -101,18 +101,22 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
     note 写接下来拍什么。
     canvas_action(action="video_extend", node_id="<视频节点id>",
                   params={"direction": "after", "note": "镜头继续向前推，模特转身展示背面"})
-- **抠图换白底 = canvas_action(action="cutout") + params.background，不是 whitemodel**：抠图走本机
-  RMBG（免费、秒级、只算 alpha 不改商品）；whitemodel（白膜）是 AI 重绘商品（慢、花钱、还会改商品外观）。
-  用户说「抠图 / 换白底 / 白底主图 / 去背景」时一律用：
+- **抠图换白底走本机，不是 whitemodel**：RMBG（免费、只算 alpha 不改商品）；whitemodel（白膜）是
+  AI 重绘商品（慢、花钱、还会改商品外观）。用户说「抠图 / 换白底 / 白底主图 / 去背景」时不要用 whitemodel。
+- **一张 / 少量（<5 张）用 cutout**：
   canvas_action(action="cutout", node_id="<图片节点id>", params={"background": "#FFFFFF", "edge_refine": true})
   结果节点标题形如「SKU-A001.jpg · 抠图」。
-- **批量抠图（>=5 张）：同一轮里并发发起 3 个 cutout 调用**，一批 3 张，这一批结果回来再发下一批
-  （产品已允许 3 张并发，第 4 张起会排队）；30 张约 10 批，不要一张一张串行等。
-- **「按货号命名导出」必须真的落盘**：抠图全部完成后，先把每个结果节点标题改成纯货号
-  （update_node(node_id="<结果节点id>", title="SKU-A001")，扩展名会由导出补上），再用
-  novai_export_nodes(canvas_id="<画布id>", node_ids=[...], folder="<授权文件夹>/白底图") 一次导出；
-  导出文件名取节点标题，所以标题必须是纯货号（SKU-A001 → SKU-A001.png）。
-  不能只把节点留在画布上就算完成；回复里要写清导出目录和文件数。
+- **一次 5 张以上（含 30 张）必须只调一次 cutout_batch，不要一张张 cutout**：
+  canvas_action(action="cutout_batch",
+                node_ids=["<图片节点id1>", "<图片节点id2>", "…"],
+                folder="<授权文件夹>/白底图",
+                params={"background": "#FFFFFF",
+                        "names": {"<图片节点id1>": "SKU-A001", "<图片节点id2>": "SKU-A002"}})
+  node_ids 一次给全（1–50 张）；names 可选，不给就从节点标题推（去掉扩展名和「 · xxx」后缀）。
+  这个调用自己做完抠图 + 白底 + 按货号写 PNG（授权目录下「货号.png」）+ 每张落结果节点（连到原图），
+  **完成后不要再调 novai_export_nodes**，也不要先 update_node 改标题再导出：导出是 cutout_batch 自己做的。
+  folder 必须是本次运行授权文件夹里的目录（不传就用第一个授权文件夹）；目录不存在会自动建。
+  回复里写清导出目录和文件数（工具返回里有 files / count / elapsed_s）。
 - 重新出图：「再来一张 / 重新生成一版」用 run_generation 且 exclude_self_refs=true；
   「在这张基础上改」先 update_node 写新提示词，再 run_generation 并把这张图放进 reference_images。
 - 生成图片 / 视频时不要替用户选平台和模型：provider / model 留空，比例、尺寸、张数、时长按用户要求

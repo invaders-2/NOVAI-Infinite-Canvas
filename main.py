@@ -41172,6 +41172,9 @@ def _agent_is_smart_canvas(canvas):
 _AGENT_BEAT_RUN = contextvars.ContextVar("novai_agent_beat_run", default=False)
 # BEAT：助手只建节点、写提示词、连线，生成留给用户在「待生成卡片」里选好模型后执行（True = 这一步不真正开跑）
 _AGENT_BEAT_DEFER_GEN = contextvars.ContextVar("novai_agent_beat_defer_gen", default=False)
+# MCP（beat-tools）没有 legacy producer 的 _AGENT_RUN_ID：请求头 X-Novai-Run-Id 由路由放进这个上下文，
+# 本机动作（cutout_batch 导出目录）据此取 run_context.authorized_folders，绝不收模型自带的任意路径。
+_AGENT_BEAT_RUN_ID = contextvars.ContextVar("novai_agent_beat_run_id", default="")
 _AGENT_BEAT_KINDS = ("image", "video", "audio", "text", "table", "timeline", "group", "note",
                      "model3d", "scene3d", "smart-batch", "smart-loop")
 _AGENT_BEAT_DOMAIN_TYPE = {"image": "smart-image", "video": "smart-video", "audio": "smart-audio",
@@ -51829,7 +51832,7 @@ AGENT_TOOLS["edit_timeline"] = {
 # 结果一律落成新节点并从原图连线过来，原节点不动。
 # ---------------------------------------------------------------------------
 
-_CANVAS_ACTION_LOCAL = ("group", "stack", "rotate", "crop", "split", "upscale", "cutout", "adjust")
+_CANVAS_ACTION_LOCAL = ("group", "stack", "rotate", "crop", "split", "upscale", "cutout", "cutout_batch", "adjust")
 _CANVAS_ACTION_MODEL = ("angle", "relight", "whitemodel", "enhance", "outpaint", "erase", "redraw")
 # 视频 AI 编辑（与视频工具栏 videoTools.ts 同一套提示词）：落成「视频编辑 / 视频延长」方式的视频节点，走正常生成
 _CANVAS_ACTION_VIDEO = ("video_replace", "video_remove", "video_extend", "video_retake")
@@ -51842,7 +51845,8 @@ _CANVAS_ACTION_PARSE_SIZE = (1240, 360)          # 与前端 TABLE_W / TABLE_H �
 _CANVAS_ACTION_VIDEO_MODE = {"video_replace": "video_edit", "video_remove": "video_edit",
                              "video_extend": "video_extend", "video_retake": "video_edit"}
 _CANVAS_ACTION_LABEL = {"group": "分组", "stack": "堆叠", "rotate": "旋转", "crop": "裁剪", "split": "切分",
-                        "upscale": "高清放大", "cutout": "抠图", "adjust": "调色", "angle": "多角度",
+                        "upscale": "高清放大", "cutout": "抠图", "cutout_batch": "批量抠图", "adjust": "调色",
+                        "angle": "多角度",
                         "relight": "重打光", "whitemodel": "白膜", "enhance": "AI 增强", "outpaint": "扩图",
                         "erase": "擦除", "redraw": "局部重绘", "video_replace": "视频替换",
                         "video_remove": "视频移除", "video_extend": "视频续写", "video_retake": "视频重拍",
@@ -51853,6 +51857,13 @@ _CANVAS_ACTION_ROTATE = {"cw": "向右旋转", "ccw": "向左旋转", "flip_h": 
 _CANVAS_ACTION_WHITE_TIERS = ("blockout", "mannequin", "clear")
 _CANVAS_ACTION_GROUP_PAD = 28          # 与前端 groupFit.ts 的 GROUP_PAD 一致
 _CANVAS_ACTION_SPLIT_MAX = 8
+_CUTOUT_BATCH_MAX = 50                 # 一次 cutout_batch 最多几张（与组操作上限一致）
+_CUTOUT_BATCH_CONCURRENCY = 3          # 与 _MATTING_CONCURRENCY 一致：3 张并发，再多排队
+_CANVAS_ACTION_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".heic")
+_CANVAS_ACTION_NAME_BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_CANVAS_ACTION_BG_NAMES = {"white": "#FFFFFF", "白色": "#FFFFFF", "白": "#FFFFFF",
+                           "black": "#000000", "黑色": "#000000",
+                           "transparent": "transparent", "透明": "transparent", "none": "transparent"}
 
 
 def _canvas_action_num(value, name, low, high, default=None):
@@ -51877,6 +51888,63 @@ def _canvas_action_light_dir(direction):
     return table.get(text)
 
 
+def _canvas_action_color(value, default):
+    """背景色参数：十六进制（#RGB / #RRGGBB）/ 白黑别名 / transparent。"""
+    text = str(value or "").strip() or default
+    mapped = _CANVAS_ACTION_BG_NAMES.get(text.lower()) or _CANVAS_ACTION_BG_NAMES.get(text)
+    if mapped:
+        return mapped
+    code = text.lstrip("#")
+    if len(code) == 3 and re.fullmatch(r"[0-9a-fA-F]{3}", code):
+        code = "".join(ch * 2 for ch in code)
+    if re.fullmatch(r"[0-9a-fA-F]{6}", code):
+        return "#" + code.upper()
+    raise AgentToolError("background 只能是 #RRGGBB / #RGB 的十六进制颜色（默认 #FFFFFF），或 transparent",
+                         code="invalid_args")
+
+
+def _canvas_action_flag(value, default=True):
+    """布尔参数：接受 true/false、1/0 与中文开/关；不给用默认值。"""
+    if value in (None, ""):
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "是", "开"):
+        return True
+    if text in ("0", "false", "no", "off", "否", "不", "关"):
+        return False
+    raise AgentToolError("edge_refine 只能是 true / false", code="invalid_args")
+
+
+def _canvas_action_cutout_name(value, explicit=False):
+    """节点标题 / names 给的货号 → 文件名主干（不含扩展名）。
+
+    缺省推导：去掉「 · xxx」后缀和图片扩展名；显式给的货号原样用（只去扩展名）。
+    文件名会在授权目录下拼成「货号.png」，所以路径分隔符一律拒绝 / 替换，不允许穿越。
+    """
+    text = str(value or "").strip()
+    if not text:
+        raise AgentToolError("货号不能为空", code="invalid_args")
+    root, ext = os.path.splitext(text)
+    if ext.lower() in _CANVAS_ACTION_IMAGE_EXTS and root.strip():
+        text = root.strip()
+    if not explicit:
+        text = re.sub(r"\s*·.*$", "", text).strip()
+        root, ext = os.path.splitext(text)
+        if ext.lower() in _CANVAS_ACTION_IMAGE_EXTS and root.strip():
+            text = root.strip()
+    if explicit and _CANVAS_ACTION_NAME_BAD.search(text):
+        raise AgentToolError("货号不能带路径分隔符或 : * ? \" < > | 这些字符：%s" % text[:60],
+                             code="invalid_args")
+    text = _CANVAS_ACTION_NAME_BAD.sub("-", text)
+    text = re.sub(r"\s+", " ", text).strip(" .")[:80].strip(" .")
+    if not text or text in (".", ".."):
+        raise AgentToolError("从标题里推不出货号（%s）：请在 params.names 里按 node_id 给货号"
+                             % str(value or "")[:60], code="invalid_args")
+    return text
+
+
 def _agent_tool_canvas_action_validate(args):
     args = dict(args or {})
     action = str(args.get("action") or "").strip().lower()
@@ -51889,6 +51957,41 @@ def _agent_tool_canvas_action_validate(args):
         raise AgentToolError("canvas_id 必填", code="invalid_args")
     params = args.get("params") if isinstance(args.get("params"), dict) else {}
     out = {"canvas_id": canvas_id, "action": action, "title": str(args.get("title") or "").strip()[:60]}
+    if action == "cutout_batch":
+        raw = args.get("node_ids") if isinstance(args.get("node_ids"), list) else params.get("node_ids")
+        ids = []
+        for item in raw if isinstance(raw, list) else []:
+            nid = str(item or "").strip()
+            if nid and nid not in ids:
+                ids.append(nid)
+        if not ids:
+            raise AgentToolError("cutout_batch 要给 node_ids（要一起抠图的图片节点，一次 1–%d 个）"
+                                 % _CUTOUT_BATCH_MAX, code="invalid_args")
+        if len(ids) > _CUTOUT_BATCH_MAX:
+            raise AgentToolError("cutout_batch 一次最多 %d 张，多出来的请再调一次" % _CUTOUT_BATCH_MAX,
+                                 code="invalid_args")
+        clean = {"background": _canvas_action_color(params.get("background"), "#FFFFFF"),
+                 "edge_refine": _canvas_action_flag(params.get("edge_refine"), True)}
+        given = args.get("names") if isinstance(args.get("names"), dict) else params.get("names")
+        if isinstance(given, dict) and given:
+            picked = {}
+            for key, value in given.items():
+                nid = str(key or "").strip()
+                if nid not in ids:
+                    raise AgentToolError("params.names 里的 %s 不在 node_ids 里" % (nid or "（空 key）"),
+                                         code="invalid_args")
+                picked[nid] = _canvas_action_cutout_name(value, explicit=True)
+            clean["names"] = picked
+        folder = args.get("folder") if args.get("folder") not in (None, "") else params.get("folder")
+        folder = str(folder or "").strip()
+        if folder:
+            if not os.path.isabs(os.path.expanduser(folder)):
+                raise AgentToolError("folder 必须是绝对路径，并且落在本次运行的授权文件夹内",
+                                     code="invalid_args")
+            out["folder"] = folder
+        out["node_ids"] = ids
+        out["params"] = clean
+        return out
     if action in ("group", "stack"):
         raw = args.get("node_ids") if isinstance(args.get("node_ids"), list) else params.get("node_ids")
         ids = []
@@ -52027,6 +52130,11 @@ def _agent_tool_canvas_action_validate(args):
             raise AgentToolError("parse_storyboard 的 template 只能是 storyboard（完整分镜）/ ecom（电商短视频）/ lite（精简）",
                                  code="invalid_args")
         clean["template"] = tpl
+    elif action == "cutout":
+        if params.get("background") not in (None, ""):
+            clean["background"] = _canvas_action_color(params.get("background"), "transparent")
+        if params.get("edge_refine") not in (None, ""):
+            clean["edge_refine"] = _canvas_action_flag(params.get("edge_refine"), True)
     elif action == "whitemodel":
         tier = str(params.get("tier") or "blockout").strip().lower()
         tier = {"product": "blockout", "产品": "blockout", "person": "mannequin", "人物": "mannequin",
@@ -52246,6 +52354,9 @@ async def _canvas_action_local(args):
             await asyncio.to_thread(run_image_matting, path, out_path)
         except Exception as exc:
             raise AgentToolError(f"抠图失败：{exc}", code="tool_failed")
+        if params.get("background"):
+            await asyncio.to_thread(_canvas_action_cutout_compose, out_path, params["background"],
+                                    params.get("edge_refine", True))
         items.append({"url": output_url_for(filename, "output"), "title": f"{title} · 抠图"})
     if args.get("title") and len(items) == 1:
         items[0]["title"] = args["title"]
@@ -52256,6 +52367,183 @@ async def _canvas_action_local(args):
               "message": (f"已对「{title}」做{label}，结果是 {len(ids)} 个新图片节点（原图不动，已连线）")}
     result.update({k: v for k, v in extra.items() if v})
     return result
+
+def _canvas_action_cutout_run_id():
+    return str(_AGENT_BEAT_RUN_ID.get() or _AGENT_RUN_ID.get() or "").strip()
+
+
+def _canvas_action_cutout_folder(folder):
+    """导出目录只认这次运行的授权文件夹（run_id 来自 beat-tools 请求头，不认模型自带的路径）。"""
+    from server.super_assistant import run_context
+    run_id = _canvas_action_cutout_run_id()
+    folders = run_context.authorized_folders(run_id)
+    if not folders:
+        raise AgentToolError("没有授权文件夹，不能导出：请先在超级助手里选一个授权文件夹再让我导出",
+                             code="path_not_authorized", status_code=403)
+    if folder:
+        checked = run_context.check_paths(run_id, [folder])
+        if not checked["ok"]:
+            raise AgentToolError(checked.get("reason") or "导出目录不在本次运行的授权文件夹内",
+                                 code="path_not_authorized", status_code=403)
+        dest = checked["paths"][0]
+    else:
+        dest = folders[0]
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError as exc:
+        raise AgentToolError("建导出目录失败：%s" % exc, code="tool_failed")
+    resolved = os.path.realpath(dest)
+    if not any(resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep) for root in folders):
+        raise AgentToolError("导出目录不在本次运行的授权文件夹内：%s" % dest,
+                             code="path_not_authorized", status_code=403)
+    return resolved, folders
+
+
+def _canvas_action_cutout_rgba(background):
+    text = str(background or "").strip()
+    if not text:
+        return None
+    mapped = _CANVAS_ACTION_BG_NAMES.get(text.lower()) or _CANVAS_ACTION_BG_NAMES.get(text)
+    text = mapped or text
+    if text.lower() == "transparent":
+        return None
+    code = text.lstrip("#")
+    if len(code) == 3:
+        code = "".join(ch * 2 for ch in code)
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", code):
+        raise AgentToolError("背景色只能是 #RRGGBB / #RGB 或 transparent", code="invalid_args")
+    return tuple(int(code[i:i + 2], 16) for i in (0, 2, 4)) + (255,)
+
+
+def _canvas_action_cutout_compose(path, background, edge_refine=True):
+    """透明 PNG → 指定底色 PNG（就地覆盖）：白底商品图在本地合成，不靠模型重绘。"""
+    from PIL import Image as _PILImage
+    with _PILImage.open(path) as raw:
+        img = raw.copy()
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    if edge_refine:
+        # 把 alpha 里 <1.5% 的碎边压成 0：白底上不留一圈淡灰，边界更干净
+        img.putalpha(img.getchannel("A").point(
+            lambda value: 0 if value <= 3 else (255 if value >= 252 else value)))
+    rgba = _canvas_action_cutout_rgba(background)
+    if rgba is None:
+        img.save(path, "PNG")
+        return path
+    canvas_img = _PILImage.new("RGBA", img.size, rgba)
+    canvas_img.alpha_composite(img)
+    canvas_img.convert("RGB").save(path, "PNG")
+    return path
+
+
+def _canvas_action_cutout_one(src_path, out_path, background, edge_refine):
+    run_image_matting(src_path, out_path)
+    return _canvas_action_cutout_compose(out_path, background, edge_refine)
+
+
+async def _canvas_action_cutout_batch(args):
+    """一次调用处理多张：3 张并发本地抠图 → 白底合成 → 按货号写进授权目录 → 每张落一个结果节点。"""
+    started = time.monotonic()
+    params = args.get("params") or {}
+    background = params.get("background") or "#FFFFFF"
+    edge_refine = bool(params.get("edge_refine", True))
+    names = params.get("names") if isinstance(params.get("names"), dict) else {}
+    folder, _folders = _canvas_action_cutout_folder(args.get("folder"))
+    canvas = load_canvas(args["canvas_id"])
+    items = []
+    for nid in args["node_ids"]:
+        source, url = _canvas_action_source(canvas, nid)
+        path = _canvas_action_local_path(url, "批量抠图")
+        name = names.get(nid) or _canvas_action_cutout_name(_agent_beat_title(source) or nid)
+        items.append({"node_id": nid, "path": path, "name": name})
+    seen = {}
+    for item in items:
+        if item["name"] in seen:
+            raise AgentToolError("货号重复：%s（%s 和 %s 都推成这个货号），请用 params.names 给不同的货号"
+                                 % (item["name"], seen[item["name"]], item["node_id"]), code="invalid_args")
+        seen[item["name"]] = item["node_id"]
+    if not _matting_model_downloaded():
+        raise AgentToolError("本地抠图模型还没下载：打开图片节点「更多 → 抠图」下载（约 170MB，免费离线）后再试",
+                             code="tool_unavailable")
+    preflight = _matting_preflight_error()
+    if preflight and preflight != "本地抠图模型未下载":
+        raise AgentToolError(preflight, code="tool_unavailable")
+
+    sem = asyncio.Semaphore(_CUTOUT_BATCH_CONCURRENCY)
+
+    async def _one(item):
+        filename = f"matting_{uuid.uuid4().hex}.png"
+        out_path = os.path.join(ASSETS_DIR, "output", filename)
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        async with sem:
+            try:
+                await asyncio.to_thread(_canvas_action_cutout_one, item["path"], out_path,
+                                        background, edge_refine)
+            except Exception as exc:  # noqa: BLE001 - 单张失败只记这一张，不中断整批
+                return {"node_id": item["node_id"], "name": item["name"],
+                        "error": "抠图失败：%s: %s" % (type(exc).__name__, str(exc)[:200])}
+        return {"node_id": item["node_id"], "name": item["name"], "out_path": out_path,
+                "url": output_url_for(filename, "output")}
+
+    results = await asyncio.gather(*(_one(item) for item in items))
+    failed = [{"node_id": item["node_id"], "name": item["name"], "error": item["error"]}
+              for item in results if item.get("error")]
+    done = [item for item in results if not item.get("error")]
+    if not done:
+        raise AgentToolError("批量抠图全部失败：" + "；".join("%s（%s）" % (item["name"], item["error"])
+                                                          for item in failed[:5]),
+                             code="tool_failed")
+    files = []
+    exported = []
+    for item in done:
+        target = os.path.join(folder, item["name"] + ".png")
+        try:
+            shutil.copyfile(item["out_path"], target)
+            size = os.path.getsize(target)
+        except OSError as exc:
+            failed.append({"node_id": item["node_id"], "name": item["name"],
+                           "error": "写文件失败：%s" % exc})
+            continue
+        files.append({"node_id": item["node_id"], "name": item["name"], "path": target,
+                      "relative_path": os.path.relpath(target, folder), "bytes": size})
+        exported.append(item)
+    if not exported:
+        raise AgentToolError("抠图完成但一个文件都没写出去：" + "；".join(item["error"] for item in failed[:5]),
+                             code="tool_failed")
+
+    state = {}
+
+    def _mutate(canvas):
+        nodes = canvas.setdefault("nodes", [])
+        conns = canvas.setdefault("connections", [])
+        ids = []
+        for item in exported:
+            node = _agent_beat_new_node("image", 0, 0, title=item["name"], url=item["url"], manual=True)
+            w, h = int(node.get("w") or 240), int(node.get("h") or 240)
+            x, y = _agent_beat_place(canvas, [item["node_id"]], w, h)
+            node["x"], node["y"] = x, y
+            nodes.append(node)
+            conns.append(_agent_beat_edge(item["node_id"], node["id"]))
+            item["result_node_id"] = node["id"]
+            ids.append(node["id"])
+        state["ids"] = ids
+        return None
+
+    _agent_mutate_canvas(args["canvas_id"], _mutate)
+    provider = str(_MATTING_ACTIVE.get("provider") or _matting_provider_choice())
+    model = str(_MATTING_ACTIVE.get("model") or "")
+    message = ("已一次批量抠图 %d/%d 张（%d 张失败），白底 PNG 已按货号写进 %s；"
+               "每张结果都落成新图片节点并连到各自原图（原图不动）。"
+               % (len(exported), len(items), len(failed), folder))
+    if failed:
+        message += " 失败：" + "；".join("%s（%s）" % (item["name"], item["error"]) for item in failed[:5])
+    return {"node_id": state["ids"][0] if len(state["ids"]) == 1 else "",
+            "node_ids": state["ids"], "source_node_ids": [item["node_id"] for item in exported],
+            "status": "partial" if failed else "done", "action": "cutout_batch",
+            "files": files, "count": len(exported), "failed": failed, "folder": folder,
+            "background": background, "edge_refine": edge_refine,
+            "elapsed_s": round(time.monotonic() - started, 1),
+            "provider": provider, "model": model, "message": message}
 
 
 def _canvas_action_adjust_image(img, params):
@@ -52509,6 +52797,8 @@ async def _agent_tool_canvas_action_run(args):
         return _canvas_action_group(args)
     if args["action"] in _CANVAS_ACTION_MODEL:
         return _canvas_action_model(args)
+    if args["action"] == "cutout_batch":
+        return await _canvas_action_cutout_batch(args)
     return await _canvas_action_local(args)
 
 
@@ -52518,6 +52808,9 @@ def _agent_tool_canvas_action_preview(args, canvas=None):
         return {"summary": f"把 {len(args.get('node_ids') or [])} 个节点收成{label}"}
     if args.get("action") in _CANVAS_ACTION_PARSE:
         return {"summary": f"把视频节点 {args.get('node_id')} 解析成分镜表", "generation": False}
+    if args.get("action") == "cutout_batch":
+        return {"summary": f"一次批量抠图 {len(args.get('node_ids') or [])} 张并导出到 {args.get('folder') or '授权文件夹'}",
+                "generation": False}
     return {"summary": f"对节点 {args.get('node_id')} 做{label}",
             "generation": args.get("action") in _CANVAS_ACTION_MODEL + _CANVAS_ACTION_VIDEO}
 
@@ -52528,7 +52821,12 @@ AGENT_TOOLS["canvas_action"] = {
         "· 本机处理，不花额度、立刻完成：group（把 node_ids 收成分组）/ stack（收成堆叠：同产品多角度、同一批素材）；"
         "rotate（params.direction=cw/ccw/flip_h/flip_v）；crop（params.ratio=\"1:1\" 居中裁，或 params.box={x,y,w,h} 0–1 比例）；"
         "split（宫格切分，params.cols/rows 1–8，九宫格就是 3×3）；upscale（本地高清放大，params.target=2k/4k）；"
-        "cutout（本地抠图成透明 PNG）；adjust（调色，params.brightness / contrast / saturation / warmth 冷暖 / "
+        "cutout（单张本地抠图，params.background 给 #RRGGBB 就换底色，不给自己就是透明 PNG）；"
+        "cutout_batch（一次多张抠图 + 直接按货号导出：node_ids 给 1–50 张，folder 是导出目录（必须落在本次运行的"
+        "授权文件夹内，不传用第一个授权文件夹），params.background 默认 #FFFFFF、edge_refine 默认 true、"
+        "names={node_id: 货号} 可选（缺省从节点标题推：去掉扩展名和「 · xxx」后缀）。3 张并发，"
+        "结果 PNG 直接写进货号.png、每张落一个结果节点并连到原图，一次调用做完，不需要再调 export_nodes）；"
+        "adjust（调色，params.brightness / contrast / saturation / warmth 冷暖 / "
         "sharpness，各 -100~100，0 不变）。\n"
         "· 模型编辑，进待生成卡片由用户选图片模型后画布执行：angle（多角度换机位，params.yaw -180~180 / pitch -90~90 / "
         "zoom 0.5~2 / wide）；relight（重打光，params.direction=左上/右/正前…，或 lx/ly 0–1，intensity 10–100，"
@@ -52545,7 +52843,8 @@ AGENT_TOOLS["canvas_action"] = {
         "（每镜首帧、起止、时长、画面、景别、机位、运镜…），表放在视频右边并连线。params.template=storyboard 完整分镜（默认）/ "
         "ecom 电商短视频（多卖点、字幕、口播）/ lite 精简。用户说「拆一下这条视频 / 解析成分镜 / 拉个分镜表」就用它，"
         "不要用 analyze_video 再手写表格。\n"
-        "什么时候用：同一商品要多个机位→angle（每个角度一次），不要用 generate_image 硬写「换个角度」；"
+        "什么时候用：**一次抠 5 张以上必须只调一次 cutout_batch（node_ids 一次给全、folder 指定导出目录），"
+        "不要一张张 cutout，也不要抠完再调 export_nodes**；同一商品要多个机位→angle（每个角度一次），不要用 generate_image 硬写「换个角度」；"
         "换背景 / 换品前先 whitemodel(tier=clear) 清掉旧商品；画面里局部换一件商品→redraw+ref_node_id；"
         "横图改竖版 / 竖图改横版→outpaint(ratio)；九宫格分镜图拆开当参考→split；"
         "一组参考图要整体喂给下游→stack 后把堆叠节点当 inputs。视频截帧不用这个：用 analyze_video 的 frames / "
@@ -52555,7 +52854,9 @@ AGENT_TOOLS["canvas_action"] = {
         "action": {"type": "string", "enum": list(_CANVAS_ACTION_LOCAL + _CANVAS_ACTION_MODEL + _CANVAS_ACTION_VIDEO
                                                   + _CANVAS_ACTION_PARSE)},
         "node_id": {"type": "string", "description": "要处理的图片节点 id（group / stack 不用填）"},
-        "node_ids": {"type": "array", "items": {"type": "string"}, "description": "group / stack：要收进去的节点 id"},
+        "node_ids": {"type": "array", "items": {"type": "string"},
+                     "description": "group / stack：要收进去的节点 id；cutout_batch：要一起抠图的图片节点（1–50 个，一次给全）"},
+        "folder": {"type": "string", "description": "cutout_batch：导出目录（必须落在本次运行的授权文件夹内；不传用第一个授权文件夹）"},
         "params": {"type": "object", "description": "该 action 的参数，见上面说明"},
         "title": {"type": "string", "description": "可选：新节点 / 分组的标题"}},
         "required": ["action"]},
@@ -60423,7 +60724,8 @@ _AGENT_BEAT_SYSTEM_PROMPT = (
     '- 新建节点要接上游时用 create_node 的 inputs 一步连好；连线一律「上游 → 下游」。\n'
     '- **画布组件用 canvas_action**，别拿 generate_image 硬写：同一商品换机位 → angle（每个角度一次）；改光线 → relight；'
     '产品白模 / 人物人台 / 清掉旧商品只留场景 → whitemodel（tier=blockout / mannequin / clear）；要更清晰 → upscale（本地免费）或 enhance（在线模型）；'
-    '抠透明底 → cutout；九宫格 / 宫格图拆开 → split；改比例 → crop；旋转翻转 → rotate；一组素材要整体当参考 → stack（或 group）后把它当 inputs。'
+    '抠透明底 → cutout；多张（≥5 张）一次 cutout_batch（node_ids 一次给全 + folder 导出目录，按货号直接写 PNG，不要再调 export_nodes）；'
+    '九宫格 / 宫格图拆开 → split；改比例 → crop；旋转翻转 → rotate；一组素材要整体当参考 → stack（或 group）后把它当 inputs。'
     '本机处理当场完成；模型编辑和生成一样进待生成卡片，由用户选模型。视频截帧用 analyze_video 的帧地址再 create_node(type=image, url=…)。\n'
     '- 用户说「记住 / 以后都 / 默认」时用 remember；上下文里有项目记忆时默认照做。\n'
     '- 多阶段任务每个阶段做完都会停下来等用户确认，下一条消息里用户确认满意后再推进下一阶段（整体方案会一直带着）。\n'
@@ -64776,6 +65078,7 @@ _deps.bind(
     AGENT_TOOLS=AGENT_TOOLS,
     AGENT_EXECUTE_STEP=agent_execute_step,
     AGENT_BEAT_RUN=_AGENT_BEAT_RUN,
+    AGENT_BEAT_RUN_ID=_AGENT_BEAT_RUN_ID,
     AGENT_BUDGET=_agent_budget,
     SUPER_LOCAL_TOKEN=_super_token,
     AGENT_IMPORT_LOCAL_IMAGE=import_local_image_file,

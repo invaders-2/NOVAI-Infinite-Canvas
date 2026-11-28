@@ -12,8 +12,8 @@
         只接受本机来源 + 本机令牌（授权文件夹越界由 MCP 侧先校验）。
 
 依赖由 main 启动时 deps.bind(...) 注入（AGENT_TOOLS / AGENT_EXECUTE_STEP / AGENT_BEAT_RUN /
-AGENT_BUDGET / SUPER_LOCAL_TOKEN / AGENT_IMPORT_LOCAL_IMAGE / AGENT_STORE_UPLOADED_BYTES /
-AGENT_LOCAL_IMAGE_EXTS）；本模块不 import main，避免主程序继续膨胀与循环依赖。
+AGENT_BEAT_RUN_ID / AGENT_BUDGET / SUPER_LOCAL_TOKEN / AGENT_IMPORT_LOCAL_IMAGE /
+AGENT_STORE_UPLOADED_BYTES / AGENT_LOCAL_IMAGE_EXTS）；本模块不 import main，避免主程序继续膨胀与循环依赖。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
@@ -120,6 +120,15 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
     # 保持原行为（不 defer）。异常 / 取消都要恢复，否则会把 defer 泄漏给同一上下文的后续调用。
     defer_gen = _defer_gen_contextvar() if run_id else None
     defer_token = defer_gen.set(True) if defer_gen is not None else None
+    # 运行 id 也放进上下文：本机动作（canvas_action cutout_batch）要按这次运行取授权文件夹，
+    # 模型自己传的路径不作数。放在 finally 复位，避免串到同一任务里的后续调用。
+    run_id_ctx = deps.get("AGENT_BEAT_RUN_ID")
+    run_id_token = None
+    if run_id_ctx is not None and run_id:
+        try:
+            run_id_token = run_id_ctx.set(run_id)
+        except Exception:
+            run_id_token = None
     beat_token = beat_run.set(True)
     try:
         result = await execute_step(tool_name, args)
@@ -130,6 +139,8 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         beat_run.reset(beat_token)
         if defer_token is not None:
             defer_gen.reset(defer_token)
+        if run_id_token is not None:
+            run_id_ctx.reset(run_id_token)
         if capture and run_id and callable(undo_record):
             from server.agent_engine import undo as undo_mod
             undo_record(run_id, capture,

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MCP 通道按工具/动作给超时：cutout 300s，其余 120s（交付三-2 收尾）。"""
+"""MCP 通道按工具/动作给超时：cutout 300s、cutout_batch 600s，其余 120s。"""
 import os
 import sys
 import unittest
@@ -18,6 +18,11 @@ class AgentCallTimeoutTests(unittest.TestCase):
     def test_cutout_gets_long_timeout(self):
         self.assertEqual(st.agent_call_timeout("canvas_action", {"action": "cutout"}), 300.0)
         self.assertEqual(st.agent_call_timeout("canvas_action", {"action": "CUTOUT"}), 300.0)
+
+    def test_cutout_batch_gets_600s(self):
+        self.assertEqual(st.agent_call_timeout("canvas_action", {"action": "cutout_batch"}), 600.0)
+        self.assertEqual(st.agent_call_timeout("canvas_action", {"action": "CUTOUT_BATCH"}), 600.0)
+        self.assertEqual(st.agent_call_timeout("canvas_action", {"action": "cutout_batch", "node_ids": ["a"]}), 600.0)
 
     def test_canvas_action_other_actions_keep_default(self):
         for action in ("angle", "adjust", "crop", "outpaint", "video_replace", ""):
@@ -54,6 +59,10 @@ class CallAgentToolTimeoutTests(unittest.TestCase):
         seen = self._capture("canvas_action", {"action": "cutout", "node_id": "n1"})
         self.assertEqual(seen["timeout"], 300.0)
         self.assertIn("/api/agent/beat-tools/canvas_action", seen["path"])
+
+    def test_cutout_batch_call_uses_600(self):
+        seen = self._capture("canvas_action", {"action": "cutout_batch", "node_ids": ["n1", "n2"]})
+        self.assertEqual(seen["timeout"], 600.0)
 
     def test_angle_call_uses_120(self):
         seen = self._capture("canvas_action", {"action": "angle", "node_id": "n1"})
