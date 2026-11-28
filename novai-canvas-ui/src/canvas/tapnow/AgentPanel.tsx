@@ -162,6 +162,7 @@ import { openRecallSearch } from "../canvas-next/agent/RecallPanel";
 import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
+import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
 import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
 import { toolStepLabel } from "../canvas-next/agent/toolLabel";
@@ -2172,14 +2173,14 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
   const taskSettled = !m.task || TASK_UI_SETTLED.has(taskStatus);
   const stopped = !!m.stopped || taskStatus === "STOPPED" || taskStatus === "CANCELLED";
   const showStop = !live && stopped;
-  /* 问答卡还开着 = 这一轮没结束，不显示完成行 */
+  /* 问答卡还开着 = 这一轮没结束，不显示完成行（但这一轮可能已经建过节点：单独挂一条撤销） */
   const waitingQa = !!m.qa && m.qa.status === "open";
   const pendingPlan = !!m.task?.plan && TASK_UI_SETTLED.has(taskStatus);
-  const showDone = isLastAssistant && taskSettled && !live && !stopped && !waitingQa && !pendingPlan
-    && ((m.took || 0) >= 0.5 || m.credits != null || taskStatus === "COMPLETED" || taskStatus === "SUCCEEDED");
-  const canUndo = !stopped && !pendingPlan && m.undo !== false && (m.undo === true || taskStatus === "COMPLETED" || taskStatus === "SUCCEEDED");
+  const showDone = showDoneLine({ isLastAssistant, taskSettled, live, stopped, waitingQa, pendingPlan, took: m.took, credits: m.credits, taskStatus });
+  const canUndo = canUndoRun({ stopped, pendingPlan, undo: m.undo, taskStatus });
+  const runId = m.task?.taskId || "";
+  const showQaUndo = showQaUndoRow({ waitingQa, isLastAssistant, taskSettled, live, stopped, pendingPlan, undo: m.undo, taskStatus, hasRunId: !!runId });
   const undoRun = async () => {
-    const runId = m.task?.taskId || "";
     if (!runId) return;
     if (runId.startsWith("debug")) { ctl.store.toast("调试数据不执行撤销"); return; }
     try {
@@ -2247,6 +2248,10 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
       {m.qa ? <QaCardView card={m.qa} busy={a.busy} hideQuestion={!!m.text && !!m.qa.questions[0]?.q && m.text.includes(m.qa.questions[0].q)} onChange={(qa) => patch({ qa })} onDone={(qa) => onQa(qa, false)} onSkip={() => onQa(m.qa!, true)} /> : null}
       {m.skillInstall ? <SkillInstallCard value={m.skillInstall} onConfirm={onSkillInstallConfirm} onCancel={onSkillInstallCancel} onManage={() => skillsModal(a)} /> : null}
     </div>
+    {/* 问答卡收尾的一轮：完成行不显示（这一轮在等用户回答），但本轮建过节点，撤销入口单独挂在卡下面 */}
+    {showQaUndo ? <div className="ap2-done is-qa" data-done="qa">
+      <button className="ap2-done-link" type="button" onClick={() => void undoRun()}>撤销这次的全部改动</button>
+    </div> : null}
     {m.task?.plan && TASK_UI_SETTLED.has(m.task.status) ? <div className="ap2-foldrow">
       <button className="ap2-fold" type="button" aria-expanded={planOpen} data-plan-toggle onClick={() => setPlanOpen((v) => !v)}>
         <Icon name={m.task.plan.kind === "generation" ? "sparkle" : "layers"} size="xs" />
@@ -3022,6 +3027,16 @@ function debugAgentUi(mode: string): { msgs: AgentMsg[]; busy?: boolean; queue?:
         task: { taskId: "debug-run", status: "RUNNING", checklist: debugRunChecklist() },
       }],
     };
+  }
+  if (mode === "ask_done") {
+    // 以问答卡收尾的一轮：任务已 COMPLETED、问答卡还开着、本轮建过节点可撤销
+    const ask = debugAgentUi("ask");
+    const msg = ask.msgs[1];
+    if (msg) {
+      msg.task = { taskId: "debug-ask-done", status: "COMPLETED" };
+      msg.undo = true;
+    }
+    return ask;
   }
   if (mode === "ask") {
     return {

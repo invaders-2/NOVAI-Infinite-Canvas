@@ -17,7 +17,7 @@
  *   --proto <file>       原型文件，默认 docs/助手界面原型-v2.html
  *   --theme <light|dark|both>
  *   --source <product|proto|both>
- *   --product <状态,…>   产品状态：run/ask/done/slash/empty，默认 empty,slash
+ *   --product <状态,…>   产品状态：run/ask/ask_done/done/slash/empty，默认 empty,slash
  *   --proto-states <状态,…>  原型状态，默认 run,ask,done,slash,empty
  *   --debug-param <名>   产品 debug 参数名，默认 debugAgentUi（拼到画布 URL 上）
  *   --keep-proto-bar     保留原型的状态切换条（默认隐藏，免得进交付图）
@@ -77,7 +77,7 @@ const DEFAULTS = {
     chrome: process.env.AGENT_UI_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     timeout: Number(process.env.AGENT_UI_TIMEOUT || 60000),
 };
-const PRODUCT_STATES = ['run', 'ask', 'done', 'slash', 'empty'];
+const PRODUCT_STATES = ['run', 'ask', 'ask_done', 'done', 'slash', 'empty'];
 const PROTO_STATES = ['run', 'ask', 'done', 'slash', 'empty'];
 const VIEWPORT = { width: 1440, height: 900 };
 const SLASH_SELECTOR = '#pop [data-slash-palette]';
@@ -96,7 +96,7 @@ function log(line) {
 const HELP = [
     '用法：node tests/agent_ui_shots.cjs [--out DIR] [--url URL] [--proto FILE]',
     '       [--theme light|dark|both] [--source product|proto|both]',
-    '       [--product empty,slash,run,ask,done] [--proto-states run,ask,done,slash,empty]',
+    '       [--product empty,slash,run,ask,ask_done,done] [--proto-states run,ask,done,slash,empty]',
     '       [--debug-param debugAgentUi] [--keep-proto-bar] [--headed] [--timeout MS]',
     '       [--strict-product] [--log FILE]',
 ].join('\n');
@@ -316,6 +316,7 @@ function assertProduct(dom, state, theme) {
     if (state === 'run' && !dom.busy) problems.push('运行中状态没有 data-busy 证据');
     if (state === 'ask' && !dom.qaCard) problems.push('问答状态没有问答卡');
     if (state === 'done' && (dom.msgCount === 0 || dom.busy)) problems.push('完成状态没有消息或仍在运行');
+    if (state === 'ask_done' && !dom.qaCard) problems.push('问答结束态没有问答卡');
     return problems;
 }
 
@@ -370,7 +371,12 @@ function collectProductDom(page) {
                 return { present: !!input, placeholder: input ? (input.getAttribute('placeholder') || '') : '' };
             })(),
             hasLegacyQaHint: /或者直接在下面打字/.test(document.getElementById('agent')?.textContent || ''),
-            done: { text: value(document.querySelector('#agent .ap2-done')), link: value(document.querySelector('#agent .ap2-done-link')) },
+            done: {
+                text: value(document.querySelector('#agent .ap2-done')),
+                link: value(document.querySelector('#agent .ap2-done-link')),
+                attr: (() => { const el = document.querySelector('#agent .ap2-done'); return el ? (el.getAttribute('data-done') || '') : null; })(),
+                qaRow: !!document.querySelector('#agent .ap2-done[data-done="qa"] .ap2-done-link'),
+            },
             suggestTitle: value(document.querySelector('#agent [data-suggestions] .ap2-sugs-hd')),
             suggestions: [...document.querySelectorAll('#agent [data-suggestions] .ap2-sug-text')].map(value),
             emptySuggestions: [...document.querySelectorAll('#agent .ap2-sug')].map(value),
@@ -463,6 +469,12 @@ function stateChecks(dom, state) {
         add('选项小字', dom.qaDescs.length === 3 && dom.qaDescs.every(Boolean), dom.qaDescs.join(' | '));
         add('其他（可不填）输入框', dom.qaOther.present && /其他（可不填）/.test(dom.qaOther.placeholder), dom.qaOther.placeholder);
         add('无「或者直接在下面打字」', dom.hasLegacyQaHint === false, 'hasLegacyQaHint=' + dom.hasLegacyQaHint);
+    }
+    if (state === 'ask_done') {
+        add('问答卡仍在', dom.qaCard, dom.qaCard ? '有' : '无');
+        add('撤销入口', /撤销这次的全部改动/.test(dom.done.link), dom.done.link);
+        add('撤销行独立于完成行', dom.done.qaRow === true && dom.done.attr === 'qa', 'data-done=' + dom.done.attr);
+        add('消息区滚到底', !dom.scroll || !dom.scroll.overflow || (dom.scroll.scrolled && dom.scroll.atBottom), dom.scroll ? JSON.stringify(dom.scroll) : '没有滚动信息');
     }
     if (state === 'done') {
         add('用时', /用时 \d+ 分/.test(dom.done.text), dom.done.text);
@@ -561,9 +573,37 @@ function productEvidence(dom, state) {
         case 'slash': return dom.slashOpen;
         case 'run': return dom.busy;
         case 'ask': return dom.msgCount > 0 && dom.qaCard;
+        case 'ask_done': return dom.msgCount > 0 && dom.qaCard;
         case 'done': return dom.msgCount > 0 && !dom.busy;
         default: return false;
     }
+}
+
+/** ask_done 的撤销入口挂的是 debug 数据：点一下必须只弹提示、不发 /api/agent/undo
+ *  （真发就撤到别的画布去了）。截图之后再点，免得提示条混进交付图。 */
+async function checkDebugUndoClick(page) {
+    const posts = [];
+    const listener = (request) => {
+        if (request.method() === 'POST' && request.url().includes('/api/agent/undo')) posts.push(request.url());
+    };
+    page.on('request', listener);
+    let text = '';
+    let error = '';
+    try {
+        await page.locator('#agent .ap2-done[data-done="qa"] .ap2-done-link').click({ timeout: 5000 });
+        await page.waitForTimeout(700);
+        text = await page.evaluate(() => document.body.innerText || '');
+    } catch (err) {
+        error = err.message;
+    } finally {
+        page.off('request', listener);
+    }
+    const toast = /调试数据不执行撤销/.test(text);
+    return {
+        name: 'debug 撤销不真发',
+        ok: !error && posts.length === 0 && toast,
+        detail: 'posts=' + posts.length + ' toast=' + (toast ? '有' : '无') + (error ? ' error=' + error : ''),
+    };
 }
 
 async function waitPaletteStable(page, timeoutMs = 6000) {
@@ -669,7 +709,7 @@ async function runProductStates(context, opts, theme, states, records) {
             }
 
             let scrollInfo = null;
-            if (state === 'run' || state === 'done') {
+            if (state === 'run' || state === 'done' || state === 'ask_done') {
                 scrollInfo = await scrollMessagesToBottom(page);
                 if (!scrollInfo.found) log('product/' + state + '/' + theme + '：找不到消息滚动容器');
                 else log('scroll ' + state + '/' + theme + ' overflow=' + scrollInfo.overflow + ' scrollTop=' + scrollInfo.scrollTop
@@ -700,6 +740,15 @@ async function runProductStates(context, opts, theme, states, records) {
             record.dom = dom;
             record.checks = checks;
             record.warnings = warnings;
+            if (state === 'ask_done') {
+                const click = await checkDebugUndoClick(page);
+                record.checks.push(click);
+                if (!click.ok) {
+                    record.problems.push('关键内容缺失：' + click.name + '（' + click.detail + '）');
+                    record.status = 'failed';
+                }
+                record.log = 'debug click → ' + click.detail;
+            }
             records.push(record);
             log('SHOT ' + path.basename(record.file) + ' ' + record.stats.width + '×' + record.stats.height
                 + ' ' + record.bytes + 'B colors=' + record.stats.uniqueColors
