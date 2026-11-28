@@ -1,0 +1,322 @@
+# -*- coding: utf-8 -*-
+"""转换层健壮性：历史推理裁剪、上游 400 降级重试、流式 usage 请求。
+
+三件事都发生在「已经决定走上游」之后，用同一个可编排的 fake 上游覆盖。和
+test_openai_responses.py 的请求/响应形状断言分开写，回归时更容易定位是哪一层坏了。
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from server.protocols import thinking  # noqa: E402
+from server.routes import openai_compat as compat  # noqa: E402
+from server.routes import openai_responses as responses  # noqa: E402
+from tests.test_openai_responses import (  # noqa: E402
+    FakeResponse, _completion, _sse_line, call_create, collect_stream, parse_sse,
+)
+
+UPSTREAM_URL = "https://upstream.invalid/v1"
+
+
+def _msg(role, text):
+    kind = "output_text" if role == "assistant" else "input_text"
+    return {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}
+
+
+def _reasoning(text):
+    return {"type": "reasoning", "summary": [{"type": "summary_text", "text": text}]}
+
+
+def _call(call_id="c1", name="shell", arguments="{}"):
+    return {"type": "function_call", "call_id": call_id, "name": name, "arguments": arguments}
+
+
+def _call_output(call_id="c1", output="ok"):
+    return {"type": "function_call_output", "call_id": call_id, "output": output}
+
+
+# ── 可编排的假上游：按顺序返回预设响应，并记录每次请求体 ────────────────────
+
+class _StreamContext(object):
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _ScriptedClient(object):
+    def __init__(self, state):
+        self.state = state
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def _next(self):
+        script = self.state["script"]
+        return script.pop(0) if len(script) > 1 else script[0]
+
+    def _response(self, step):
+        return FakeResponse(status_code=step.get("status_code", 200),
+                            payload=step.get("payload"),
+                            text=step.get("text", ""),
+                            lines=step.get("lines") or [])
+
+    async def post(self, url, headers=None, json=None):
+        self.state["calls"].append({"kind": "post", "url": url, "body": json})
+        return self._response(self._next())
+
+    def stream(self, method, url, headers=None, json=None):
+        self.state["calls"].append({"kind": "stream", "url": url, "body": json})
+        return _StreamContext(self._response(self._next()))
+
+
+@pytest.fixture
+def upstream(monkeypatch):
+    state = {"script": [], "calls": []}
+    monkeypatch.setattr(compat, "_upstream_client", lambda: _ScriptedClient(state))
+    monkeypatch.setattr(compat, "_resolve_target", lambda model: ("test-provider", "test-model"))
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "resolved-model"))
+    monkeypatch.delenv("NOVAI_MODEL_API_KEY", raising=False)
+    return state
+
+
+def _stream_lines(*chunks):
+    lines = [_sse_line(chunk) for chunk in chunks]
+    lines.append("data: [DONE]")
+    return lines
+
+
+def _stream_text(text="ok", usage=None):
+    chunks = [{"choices": [{"index": 0, "delta": {"content": text}}]}]
+    if usage is not None:
+        chunks.append({"choices": [], "usage": usage})
+    return _stream_lines(*chunks)
+
+
+# ── 1) 历史推理裁剪 ──────────────────────────────────────────────────────
+
+def test_reasoning_before_last_user_is_dropped():
+    messages = responses.input_to_messages([
+        _msg("user", "第一问"),
+        _reasoning("旧思考"),
+        _msg("assistant", "旧答"),
+        _msg("user", "第二问"),
+    ])
+    assert [message["role"] for message in messages] == ["user", "assistant", "user"]
+    assert "reasoning_content" not in messages[1]
+    assert messages[1]["content"] == "旧答"
+
+
+def test_reasoning_after_last_user_is_kept():
+    messages = responses.input_to_messages([
+        _msg("user", "第一问"),
+        _reasoning("旧思考"),
+        _msg("assistant", "旧答"),
+        _msg("user", "第二问"),
+        _reasoning("本轮思考"),
+        _msg("assistant", "本轮先想过的答"),
+    ])
+    assert [message["role"] for message in messages] == ["user", "assistant", "user", "assistant"]
+    assert "reasoning_content" not in messages[1]
+    assert messages[3]["reasoning_content"] == "本轮思考"
+
+
+def test_reasoning_only_assistant_before_last_user_is_dropped_entirely():
+    messages = responses.input_to_messages([
+        _msg("user", "第一问"),
+        _reasoning("没有正文的思考"),
+        _msg("user", "第二问"),
+    ])
+    # 只剩 reasoning 的 assistant 在裁剪后没有内容，整条丢弃（不留空 assistant）
+    assert [message["role"] for message in messages] == ["user", "user"]
+
+
+def test_reasoning_only_assistant_after_last_user_is_kept():
+    messages = responses.input_to_messages([
+        _msg("user", "问"),
+        _reasoning("正在想"),
+    ])
+    assert [message["role"] for message in messages] == ["user", "assistant"]
+    assert messages[1]["reasoning_content"] == "正在想"
+
+
+def test_tool_history_stays_legal_after_pruning():
+    messages = responses.input_to_messages([
+        _msg("user", "建节点"),
+        _reasoning("要调工具"),
+        _call("c1"),
+        _call_output("c1", "已创建"),
+        _msg("user", "再改一下"),
+    ])
+    assert [message["role"] for message in messages] == ["user", "assistant", "tool", "user"]
+    assistant = messages[1]
+    assert "reasoning_content" not in assistant
+    assert assistant["tool_calls"][0]["id"] == "c1"
+    assert messages[2]["tool_call_id"] == "c1"
+
+
+def test_multi_turn_tool_history_keeps_only_current_turn_reasoning():
+    messages = responses.input_to_messages([
+        _msg("user", "第一轮"),
+        _reasoning("第一轮思考"),
+        _call("c1"),
+        _call_output("c1", "结果1"),
+        _msg("assistant", "第一轮答"),
+        _msg("user", "第二轮"),
+        _reasoning("第二轮思考"),
+        _call("c2"),
+        _call_output("c2", "结果2"),
+    ])
+    assert [message["role"] for message in messages] == \
+        ["user", "assistant", "tool", "assistant", "user", "assistant", "tool"]
+    assert all("reasoning_content" not in message
+               for message in messages[:5]), "最后一条 user 之前的思考必须清掉"
+    assert messages[5]["reasoning_content"] == "第二轮思考"
+
+
+def test_strip_reasoning_content_turns_none_when_nothing_to_strip():
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    assert responses.strip_reasoning_content(body) is None
+
+
+# ── 2) 400 降级重试 ──────────────────────────────────────────────────────
+
+REASONING_400 = '{"error": {"message": "messages[1].reasoning_content is not supported"}}'
+STREAM_OPTIONS_400 = '{"error": {"message": "Unrecognized request argument: stream_options"}}'
+
+
+def _reasoning_payload(stream=False):
+    return {
+        "model": "test-provider/test-model", "stream": stream,
+        "input": [_msg("user", "问"), _reasoning("想过"), _msg("assistant", "答")],
+    }
+
+
+def test_reasoning_rejection_hints_are_specific():
+    assert thinking.reasoning_history_rejected(400, REASONING_400) is True
+    assert thinking.reasoning_history_rejected(400, "input.reasoning not allowed") is True
+    assert thinking.reasoning_history_rejected(400, "model not found") is False
+    assert thinking.reasoning_history_rejected(500, REASONING_400) is False
+    assert thinking.stream_options_rejected(400, STREAM_OPTIONS_400) is True
+    assert thinking.stream_options_rejected(400, "include_usage unsupported") is True
+    assert thinking.stream_options_rejected(400, "bad api key") is False
+
+
+def test_non_stream_retries_once_without_reasoning_content(upstream):
+    upstream["script"] = [
+        {"status_code": 400, "text": REASONING_400},
+        {"status_code": 200, "payload": _completion("ok")},
+    ]
+    result = call_create(_reasoning_payload())
+    assert result["status"] == "completed"
+    assert len(upstream["calls"]) == 2, "命中关键词只能重试一次"
+    first, second = upstream["calls"][0]["body"], upstream["calls"][1]["body"]
+    assert first["messages"][1]["reasoning_content"] == "想过"
+    assert "reasoning_content" not in second["messages"][1]
+    assert second["messages"][1]["content"] == "答"
+
+
+def test_non_stream_second_400_is_reported(upstream):
+    upstream["script"] = [{"status_code": 400, "text": REASONING_400}]
+    result = call_create(_reasoning_payload())
+    assert isinstance(result, responses.JSONResponse)
+    assert result.status_code == 400
+    assert len(upstream["calls"]) == 2, "字段已经去过，不能再无限重试"
+
+
+def test_non_stream_non_reasoning_400_is_not_retried(upstream):
+    upstream["script"] = [{"status_code": 400, "text": '{"error": "model gpt-nope not found"}'}]
+    result = call_create(_reasoning_payload())
+    assert isinstance(result, responses.JSONResponse)
+    assert result.status_code == 400
+    assert len(upstream["calls"]) == 1, "非推理 400 必须原样报错，不能被吞成重试"
+
+
+def test_stream_retries_once_without_reasoning_content(upstream):
+    upstream["script"] = [
+        {"status_code": 400, "text": REASONING_400},
+        {"status_code": 200, "lines": _stream_text("好")},
+    ]
+    events = parse_sse(collect_stream(call_create(_reasoning_payload(stream=True))))
+    assert events[-1]["type"] == "response.completed"
+    assert len(upstream["calls"]) == 2
+    assert "reasoning_content" not in upstream["calls"][1]["body"]["messages"][1]
+
+
+def test_stream_400_after_retry_reports_failed(upstream):
+    upstream["script"] = [{"status_code": 400, "text": REASONING_400}]
+    events = parse_sse(collect_stream(call_create(_reasoning_payload(stream=True))))
+    assert events[-1]["type"] == "response.failed"
+    assert "reasoning_content" in events[-1]["data"]["response"]["error"]["message"]
+    assert len(upstream["calls"]) == 2
+
+
+def test_stream_non_reasoning_400_is_not_retried(upstream):
+    upstream["script"] = [{"status_code": 400, "text": '{"error": "invalid api key"}'}]
+    events = parse_sse(collect_stream(call_create(_reasoning_payload(stream=True))))
+    assert events[-1]["type"] == "response.failed"
+    assert len(upstream["calls"]) == 1
+
+
+# ── 3) 流式 usage ────────────────────────────────────────────────────────
+
+def test_stream_request_asks_for_usage(upstream):
+    upstream["script"] = [{"lines": _stream_text("好")}]
+    collect_stream(call_create({"model": "test-provider/test-model", "input": "hi", "stream": True}))
+    body = upstream["calls"][0]["body"]
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+def test_stream_usage_chunk_reaches_completed_response(upstream):
+    usage = {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}
+    upstream["script"] = [{"lines": _stream_text("好", usage=usage)}]
+    events = parse_sse(collect_stream(call_create({"model": "test-provider/test-model",
+                                                   "input": "hi", "stream": True})))
+    assert events[-1]["type"] == "response.completed"
+    usage_out = events[-1]["data"]["response"]["usage"]
+    assert usage_out["input_tokens"] == 11
+    assert usage_out["output_tokens"] == 4
+    assert usage_out["total_tokens"] == 15
+
+
+def test_stream_without_usage_chunk_reports_zeros(upstream):
+    upstream["script"] = [{"lines": _stream_text("好")}]
+    events = parse_sse(collect_stream(call_create({"model": "test-provider/test-model",
+                                                   "input": "hi", "stream": True})))
+    usage_out = events[-1]["data"]["response"]["usage"]
+    assert usage_out["input_tokens"] == 0
+    assert usage_out["total_tokens"] == 0
+
+
+def test_stream_retries_without_stream_options_on_400(upstream):
+    upstream["script"] = [
+        {"status_code": 400, "text": STREAM_OPTIONS_400},
+        {"status_code": 200, "lines": _stream_text("好")},
+    ]
+    events = parse_sse(collect_stream(call_create({"model": "test-provider/test-model",
+                                                   "input": "hi", "stream": True})))
+    assert events[-1]["type"] == "response.completed"
+    assert len(upstream["calls"]) == 2
+    assert "stream_options" not in upstream["calls"][1]["body"]
+    assert upstream["calls"][1]["body"]["stream"] is True
+
+
+def test_non_stream_body_has_no_stream_options(upstream):
+    upstream["script"] = [{"status_code": 200, "payload": _completion("ok")}]
+    call_create({"model": "test-provider/test-model", "input": "hi", "stream": False})
+    assert "stream_options" not in upstream["calls"][0]["body"]

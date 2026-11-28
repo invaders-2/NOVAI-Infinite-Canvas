@@ -81,6 +81,10 @@ class FakeResponse(object):
         for line in self._lines:
             yield line
 
+    async def aiter_bytes(self):
+        for chunk in getattr(self, "chunks", []) or []:
+            yield chunk
+
 
 class _StreamContext(object):
     def __init__(self, response):
@@ -197,8 +201,9 @@ def _bearer(token=None):
     return "Bearer " + (token if token is not None else local_token.get_local_token())
 
 
-def call_create(payload, host="127.0.0.1", token=None):
-    return asyncio.run(responses.create_response(FakeRequest(payload, host), _bearer(token)))
+def call_create(payload, host="127.0.0.1", token=None, think_level=""):
+    return asyncio.run(responses.create_response(FakeRequest(payload, host), _bearer(token),
+                                                 think_level))
 
 
 def collect_stream(response):

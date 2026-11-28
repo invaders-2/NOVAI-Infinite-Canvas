@@ -436,8 +436,20 @@ _THINK_REJECT_HINTS = (
 )
 
 
-def think_fields_rejected(status_code: Any, body_text: Any) -> bool:
-    """上游 400 且报错文本指向推理参数 -> True（调用方应去掉这些字段重试一次）。"""
+# 历史推理被上游拒：Codex 回灌的 reasoning_content 在部分上游不认（400）。命中才去历史重试。
+_REASONING_HISTORY_HINTS = (
+    "reasoning_content", "reasoning content", "input.reasoning",
+    "reasoning item", "encrypted_content",
+)
+
+# 流式 usage 开关被上游拒：个别网关不认 stream_options / include_usage（400）。
+_STREAM_OPTION_HINTS = (
+    "stream_options", "stream options", "include_usage", "include usage",
+)
+
+
+def _rejected_with(status_code: Any, body_text: Any, hints: Tuple[str, ...]) -> bool:
+    """400 且报错文本命中给定关键词 -> True（调用方据去掉对应字段重试一次）。"""
     try:
         code = int(status_code)
     except (TypeError, ValueError):
@@ -447,7 +459,22 @@ def think_fields_rejected(status_code: Any, body_text: Any) -> bool:
     text = str(body_text or "").lower()
     if not text:
         return False
-    return any(hint in text for hint in _THINK_REJECT_HINTS)
+    return any(hint in text for hint in hints)
+
+
+def think_fields_rejected(status_code: Any, body_text: Any) -> bool:
+    """上游 400 且报错文本指向推理参数 -> True（调用方应去掉这些字段重试一次）。"""
+    return _rejected_with(status_code, body_text, _THINK_REJECT_HINTS)
+
+
+def reasoning_history_rejected(status_code: Any, body_text: Any) -> bool:
+    """上游 400 且报错文本指向回灌的历史推理 -> True（调用方应去掉 reasoning_content 重试一次）。"""
+    return _rejected_with(status_code, body_text, _REASONING_HISTORY_HINTS)
+
+
+def stream_options_rejected(status_code: Any, body_text: Any) -> bool:
+    """上游 400 且报错文本指向 stream_options / include_usage -> True（去掉该字段重试一次）。"""
+    return _rejected_with(status_code, body_text, _STREAM_OPTION_HINTS)
 
 
 def strip_think_fields(body: Dict[str, Any], think_fields: Dict[str, Any]) -> Dict[str, Any]:

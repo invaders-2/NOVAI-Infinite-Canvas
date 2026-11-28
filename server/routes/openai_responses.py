@@ -44,7 +44,10 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from server.agent_engine import redact as engine_redact
+from server.protocols import anthropic_messages as engine_messages
+from server.protocols import responses_passthrough as engine_passthrough
 from server.protocols import thinking as engine_thinking
+from server.protocols import upstream_formats as engine_formats
 from server.routes import openai_compat as compat
 from server.routes.deps import deps
 from server.super_assistant import token as local_token
@@ -332,6 +335,33 @@ def _reasoning_only(message: Dict[str, Any]) -> bool:
                 and not message.get("content") and not message.get("tool_calls"))
 
 
+def prune_stale_reasoning(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """只保留最后一条 user 消息之后的 assistant.reasoning_content。
+
+    历史里更早的思考对本轮没有作用，全量回灌既白花 prompt tokens，也会让不认 reasoning_content
+    的上游直接 400（长任务尤其明显）。只剩 reasoning、既没正文也没工具调用的 assistant 在裁剪
+    后就没有内容了，整条丢弃，避免留下一条空 assistant 打乱消息序列。
+    """
+    last_user = -1
+    for index, message in enumerate(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            last_user = index
+    kept: List[Dict[str, Any]] = []
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict) or message.get("role") != "assistant" \
+                or not message.get("reasoning_content"):
+            kept.append(message)
+            continue
+        if index > last_user:
+            kept.append(message)
+            continue
+        trimmed = {key: value for key, value in message.items() if key != "reasoning_content"}
+        if not trimmed.get("content") and not trimmed.get("tool_calls"):
+            continue
+        kept.append(trimmed)
+    return kept
+
+
 def input_to_messages(items: Any) -> List[Dict[str, Any]]:
     """Responses 的 input 列表转成 chat messages。
 
@@ -396,7 +426,7 @@ def input_to_messages(items: Any) -> List[Dict[str, Any]]:
                 "content": _output_to_text(item.get("output")),
             })
         # 其它类型在 chat 里没有等价物（图片生成项等），丢弃
-    return messages
+    return prune_stale_reasoning(messages)
 
 
 def _flat_function_tool(tool: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -550,10 +580,19 @@ def function_item(item_id: str, call_id: str, name: str, arguments: str,
     return item
 
 
-def reasoning_item(item_id: str, text: str, status: str = "completed") -> Dict[str, Any]:
-    """Responses 的 reasoning 输出项：只装模型真的给出的摘要，没摘要时 summary 为空。"""
+def reasoning_item(item_id: str, text: str, status: str = "completed",
+                  encrypted_content: str = "") -> Dict[str, Any]:
+    """Responses 的 reasoning 输出项：只装模型真的给出的摘要，没摘要时 summary 为空。
+
+    encrypted_content 装上游给的签名（Claude 的 thinking signature）：Codex 会原样带回，
+    历史回灌时按模型格式还原（D4）。chat 路径没有签名，字段不出现。
+    """
     summary = [{"type": "summary_text", "text": text}] if text else []
-    return {"id": item_id, "type": "reasoning", "status": status, "summary": summary}
+    item: Dict[str, Any] = {"id": item_id, "type": "reasoning", "status": status,
+                            "summary": summary}
+    if encrypted_content:
+        item["encrypted_content"] = encrypted_content
+    return item
 
 
 def response_object(response_id: str, created_at: int, model: str, status: str,
@@ -662,6 +701,7 @@ class StreamTranslator(object):
         self.output: List[Optional[Dict[str, Any]]] = []
         self.message: Optional[Dict[str, Any]] = None
         self.reasoning: Optional[Dict[str, Any]] = None
+        self.signature = ""
         self.calls: Dict[int, Dict[str, Any]] = {}
         self.call_order: List[int] = []
         self.usage: Dict[str, Any] = {}
@@ -699,6 +739,7 @@ class StreamTranslator(object):
             item_id = _new_id("rs")
             index = len(self.output)
             self.output.append(None)
+            self.signature = ""
             self.reasoning = {"id": item_id, "index": index, "text": ""}
             events.append(self._emit("response.output_item.added", output_index=index,
                                      item=reasoning_item(item_id, "", "in_progress")))
@@ -711,12 +752,20 @@ class StreamTranslator(object):
                                  output_index=state["index"], summary_index=0, delta=delta))
         return events
 
+    def reasoning_signature(self, signature: str) -> List[str]:
+        """Claude 的 thinking signature：落在这一条 reasoning 项的 encrypted_content 上。"""
+        if not signature or self.reasoning is None:
+            return []
+        self.signature = signature
+        return []
+
     def _close_reasoning(self) -> List[str]:
         if self.reasoning is None:
             return []
         state = self.reasoning
         self.reasoning = None
-        item = reasoning_item(state["id"], state["text"])
+        item = reasoning_item(state["id"], state["text"],
+                              encrypted_content=self.signature)
         self.output[state["index"]] = item
         return [
             self._emit("response.reasoning_summary_text.done", item_id=state["id"],
@@ -896,21 +945,81 @@ def _tool_call_deltas(chunk: Any) -> List[Dict[str, Any]]:
     return [call for call in tool_calls if isinstance(call, dict)]
 
 
-async def stream_responses(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
-                           payload: Dict[str, Any],
-                           secrets: Optional[List[str]] = None) -> AsyncIterator[str]:
-    translator = StreamTranslator(payload, model, secrets)
-    for event in translator.start():
-        yield event
+# 上游 400 的降级重试次数：历史推理、stream_options 各可能被拒一次，多留一次余量。
+MAX_UPSTREAM_RETRIES = 2
+
+# 这些协议不是 OpenAI 兼容的 chat 体，别塞 stream_options。
+_NO_STREAM_OPTION_PROTOCOLS = ("anthropic",)
+
+
+def with_stream_usage(body: Dict[str, Any], protocol: str = "") -> Dict[str, Any]:
+    """流式请求带上 stream_options.include_usage。
+
+    上游默认不在流式最后一块返回 usage，转换层拿不到就只能报 0（ContextMeter 会一直停在 0）。
+    协议拿不准时按 OpenAI 兼容处理（默认加），400 再按 stream_options 关键词去掉重试。
+    """
+    if str(protocol or "").strip().lower() in _NO_STREAM_OPTION_PROTOCOLS:
+        return body
+    enriched = dict(body)
+    enriched["stream_options"] = {"include_usage": True}
+    return enriched
+
+
+def strip_reasoning_content(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """去掉所有消息上的 reasoning_content；顺手丢掉因此变空的 assistant。没有可去的返回 None。"""
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return None
+    changed = False
+    cleaned: List[Dict[str, Any]] = []
+    for message in messages:
+        if isinstance(message, dict) and "reasoning_content" in message:
+            changed = True
+            trimmed = {key: value for key, value in message.items() if key != "reasoning_content"}
+            if trimmed.get("role") == "assistant" and not trimmed.get("content") \
+                    and not trimmed.get("tool_calls"):
+                continue
+            cleaned.append(trimmed)
+        else:
+            cleaned.append(message)
+    if not changed:
+        return None
+    out = dict(body)
+    out["messages"] = cleaned
+    return out
+
+
+def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
+                        detail: str) -> Optional[Dict[str, Any]]:
+    """上游 400 且错误文本指向可降级字段 -> 去掉该字段的新请求体；没命中返回 None（照常报错）。"""
+    if engine_thinking.reasoning_history_rejected(status_code, detail):
+        cleaned = strip_reasoning_content(body)
+        if cleaned is not None:
+            return cleaned
+    if engine_thinking.stream_options_rejected(status_code, detail):
+        without_options = dict(body)
+        if without_options.pop("stream_options", None) is not None:
+            return without_options
+    return None
+
+
+async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[str, Any],
+                               translator: "StreamTranslator",
+                               outcome: Dict[str, Any]) -> AsyncIterator[str]:
+    """跑一次 chat 流式请求。正常读完 outcome 不动；400 且可降级时把重试体放进 outcome["retry"]。"""
     try:
         async with compat._upstream_client() as client:
             async with client.stream("POST", "%s/chat/completions" % base, headers=headers, json=body) as response:
                 if response.status_code >= 400:
                     raw = await response.aread()
                     detail = raw.decode("utf-8", errors="ignore")[:500]
-                    for event in translator.fail("上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
-                                                 code="upstream_http_error"):
-                        yield event
+                    outcome["retry"] = _retry_body_for_400(body, response.status_code, detail)
+                    if outcome["retry"] is None:
+                        outcome["failed"] = True
+                        for event in translator.fail(
+                                "上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
+                                code="upstream_http_error"):
+                            yield event
                     return
                 async for line in response.aiter_lines():
                     if not line:
@@ -927,6 +1036,7 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
                         continue
                     error = chunk.get("error")
                     if isinstance(error, dict):
+                        outcome["failed"] = True
                         message = str(error.get("message") or error)
                         for event in translator.fail("上游接口错误：%s" % message):
                             yield event
@@ -945,13 +1055,31 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
                         for event in translator.tool_call(delta):
                             yield event
     except httpx.TimeoutException as exc:
+        outcome["failed"] = True
         for event in translator.fail("请求上游接口超时：%s" % exc, code="upstream_timeout"):
             yield event
-        return
     except httpx.HTTPError as exc:
+        outcome["failed"] = True
         for event in translator.fail("请求上游接口失败：%s" % exc, code="upstream_error"):
             yield event
-        return
+
+
+async def stream_responses(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
+                           payload: Dict[str, Any],
+                           secrets: Optional[List[str]] = None) -> AsyncIterator[str]:
+    translator = StreamTranslator(payload, model, secrets)
+    for event in translator.start():
+        yield event
+    request_body = body
+    for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
+        outcome: Dict[str, Any] = {"retry": None, "failed": False}
+        async for event in _stream_chat_attempt(base, headers, request_body, translator, outcome):
+            yield event
+        if outcome["failed"]:
+            return
+        if outcome["retry"] is None:
+            break
+        request_body = outcome["retry"]
     for event in translator.finish():
         yield event
 
@@ -969,11 +1097,96 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
                 body["stream"] = False
         except Exception:
             pass
+    request_body = body
+    raw: Any = None
+    for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
+        retry_body: Optional[Dict[str, Any]] = None
+        try:
+            async with compat._upstream_client() as client:
+                response = await client.post("%s/chat/completions" % base, headers=headers, json=request_body)
+                if response.status_code >= 400:
+                    detail = str(getattr(response, "text", "") or "")[:500]
+                    retry_body = _retry_body_for_400(request_body, response.status_code, detail)
+                    if retry_body is None:
+                        return _error_json(response.status_code, "上游接口错误：%s" % detail,
+                                           "upstream_http_error")
+                else:
+                    raw = response.json()
+        except httpx.HTTPStatusError as exc:
+            detail = (exc.response.text or "")[:500]
+            return _error_json(exc.response.status_code, "上游接口错误：%s" % detail, "upstream_http_error")
+        except httpx.TimeoutException as exc:
+            return _error_json(504, "请求上游接口超时：%s" % exc, "upstream_timeout")
+        except httpx.HTTPError as exc:
+            return _error_json(502, "请求上游接口失败：%s" % exc, "upstream_error")
+        except ValueError as exc:
+            return _error_json(502, "上游返回的不是合法 JSON：%s" % exc, "upstream_bad_json")
+        if retry_body is None:
+            break
+        request_body = retry_body
+
+    output = output_items_from_chat(raw, secrets)
+    unwrapped = compat._unwrap(raw)
+    usage = unwrapped.get("usage") if isinstance(unwrapped, dict) else None
+    return response_object(_new_id("resp"), int(time.time()), model, "completed", payload, output,
+                           usage_from_chat(usage))
+
+
+# ── D3：Responses 透传（平台声明 responses_api，或 NOVAI_RESPONSES_PASSTHROUGH=on）────
+
+def _passthrough_failed_event(message: str, code: str) -> str:
+    """透传路径的错误也走 SSE：Codex 只解析事件流，给 JSON error 它看不懂。"""
+    response = {"id": _new_id("resp"), "object": "response", "created_at": int(time.time()),
+                "status": "failed", "model": "", "output": [],
+                "error": {"code": code, "message": message}}
+    return _sse({"type": "response.failed", "response": response})
+
+
+async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
+                                    body: Dict[str, Any]) -> AsyncIterator[Any]:
+    """上游 Responses 的 SSE 原样回传（字节不改写）；HTTP 错误转成 response.failed。"""
     try:
         async with compat._upstream_client() as client:
-            response = await client.post("%s/chat/completions" % base, headers=headers, json=body)
+            async with client.stream("POST", "%s/responses" % base, headers=headers,
+                                     json=body) as response:
+                if response.status_code >= 400:
+                    raw = await response.aread()
+                    detail = raw.decode("utf-8", errors="ignore")[:500]
+                    yield _passthrough_failed_event(
+                        "上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
+                        "upstream_http_error")
+                    return
+                async for chunk in response.aiter_bytes():
+                    yield chunk
+    except httpx.TimeoutException as exc:
+        yield _passthrough_failed_event("请求上游接口超时：%s" % exc, "upstream_timeout")
+    except httpx.HTTPError as exc:
+        yield _passthrough_failed_event("请求上游接口失败：%s" % exc, "upstream_error")
+
+
+async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
+                                payload: Dict[str, Any], provider_config: Dict[str, Any],
+                                secrets: Optional[List[str]] = None) -> Any:
+    """D3：请求体原样转发给上游自己的 /responses。
+
+    与 chat 转换层的区别：reasoning items / encrypted_content / include / text.format 都原样带走，
+    本机的 X-Novai-Think-Level 头不带（上游只认 payload.reasoning.effort）；
+    本地 web_search 函数工具按平台声明换成上游原生 {"type":"web_search"}（D6）。
+    """
+    native_search = engine_formats.native_web_search_enabled(provider_config, passthrough=True)
+    body = engine_passthrough.build_request(payload, model, native_search)
+    outgoing = engine_formats.strip_local_headers(headers)
+    if secrets:
+        body = engine_redact.redact_value(body, secrets)
+    if bool(payload.get("stream")):
+        return StreamingResponse(_proxy_passthrough_stream(base, outgoing, body),
+                                 media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    try:
+        async with compat._upstream_client() as client:
+            response = await client.post("%s/responses" % base, headers=outgoing, json=body)
             response.raise_for_status()
-            raw = response.json()
+            return JSONResponse(content=response.json())
     except httpx.HTTPStatusError as exc:
         detail = (exc.response.text or "")[:500]
         return _error_json(exc.response.status_code, "上游接口错误：%s" % detail, "upstream_http_error")
@@ -984,11 +1197,137 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
     except ValueError as exc:
         return _error_json(502, "上游返回的不是合法 JSON：%s" % exc, "upstream_bad_json")
 
-    output = output_items_from_chat(raw, secrets)
-    unwrapped = compat._unwrap(raw)
-    usage = unwrapped.get("usage") if isinstance(unwrapped, dict) else None
-    return response_object(_new_id("resp"), int(time.time()), model, "completed", payload, output,
-                           usage_from_chat(usage))
+
+# ── D4：Claude 系模型走 Anthropic /v1/messages（平台声明 messages_api）──────────────
+
+def _messages_retry_body(body: Dict[str, Any], status_code: Any,
+                         detail: str) -> Optional[Dict[str, Any]]:
+    """thinking 预算 / 参数字段被上游 400 拒时去掉 thinking 再试一次（沿用 thinking.py 的关键词）。"""
+    if "thinking" not in body:
+        return None
+    if engine_thinking.think_fields_rejected(status_code, detail):
+        return {key: value for key, value in body.items() if key != "thinking"}
+    return None
+
+
+async def _stream_messages_attempt(base: str, headers: Dict[str, str], request_body: Dict[str, Any],
+                                   translator: "StreamTranslator", state: Dict[str, Any]) -> AsyncIterator[str]:
+    """/v1/messages 的流式请求一次尝试；400 可降级时把重试体放进 state["retry"]。"""
+    stream = engine_messages.MessagesStream(translator)
+    try:
+        async with compat._upstream_client() as client:
+            async with client.stream("POST", "%s/messages" % base, headers=headers,
+                                     json=request_body) as response:
+                if response.status_code >= 400:
+                    raw = await response.aread()
+                    detail = raw.decode("utf-8", errors="ignore")[:500]
+                    state["retry"] = _messages_retry_body(request_body, response.status_code, detail)
+                    if state["retry"] is None:
+                        state["failed"] = True
+                        for event in translator.fail(
+                                "上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
+                                code=engine_messages.error_code_for_status(response.status_code)):
+                            yield event
+                    return
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        line = line[5:].strip()
+                    if line == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if str(chunk.get("type") or "") == "message_stop":
+                        break
+                    for piece in stream.feed(chunk):
+                        yield piece
+                state["usage"] = dict(stream.usage)
+    except httpx.TimeoutException as exc:
+        state["failed"] = True
+        for event in translator.fail("请求上游接口超时：%s" % exc, code="upstream_timeout"):
+            yield event
+    except httpx.HTTPError as exc:
+        state["failed"] = True
+        for event in translator.fail("请求上游接口失败：%s" % exc, code="upstream_error"):
+            yield event
+
+
+async def stream_messages(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
+                          payload: Dict[str, Any],
+                          secrets: Optional[List[str]] = None) -> AsyncIterator[str]:
+    translator = StreamTranslator(payload, model, secrets)
+    for event in translator.start():
+        yield event
+    request_body = body
+    usage: Dict[str, Any] = {}
+    for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
+        state: Dict[str, Any] = {"retry": None, "failed": False, "usage": {}}
+        async for event in _stream_messages_attempt(base, headers, request_body, translator, state):
+            yield event
+        if state.get("failed"):
+            return
+        if state.get("usage"):
+            usage = state["usage"]
+        if state.get("retry") is None:
+            break
+        request_body = state["retry"]
+    translator.usage = engine_messages.usage_from_message({"usage": usage})
+    for event in translator.finish():
+        yield event
+
+
+async def messages_responses(base: str, headers: Dict[str, str], model: str,
+                             payload: Dict[str, Any], think_level: str = "",
+                             secrets: Optional[List[str]] = None) -> Any:
+    """D4：Responses 请求 -> /v1/messages，回程再译回 Responses 输出项 / SSE。"""
+    body = engine_messages.responses_to_messages(payload, model=model, think_level=think_level)
+    if not body.get("messages"):
+        raise HTTPException(status_code=400, detail="input 不能为空")
+    outgoing = dict(headers or {})
+    outgoing["anthropic-version"] = engine_messages.API_VERSION
+    if secrets:
+        body = engine_redact.redact_value(body, secrets)
+    if bool(payload.get("stream")):
+        body["stream"] = True
+        return StreamingResponse(stream_messages(base, outgoing, model, body, payload, secrets),
+                                 media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    request_body = body
+    raw: Any = None
+    for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
+        retry_body: Optional[Dict[str, Any]] = None
+        try:
+            async with compat._upstream_client() as client:
+                response = await client.post("%s/messages" % base, headers=outgoing, json=request_body)
+                if response.status_code >= 400:
+                    detail = str(getattr(response, "text", "") or "")[:500]
+                    retry_body = _messages_retry_body(request_body, response.status_code, detail)
+                    if retry_body is None:
+                        return _error_json(response.status_code, "上游接口错误：%s" % detail,
+                                           engine_messages.error_code_for_status(response.status_code))
+                else:
+                    raw = response.json()
+        except httpx.HTTPStatusError as exc:
+            detail = (exc.response.text or "")[:500]
+            return _error_json(exc.response.status_code, "上游接口错误：%s" % detail,
+                               engine_messages.error_code_for_status(exc.response.status_code))
+        except httpx.TimeoutException as exc:
+            return _error_json(504, "请求上游接口超时：%s" % exc, "upstream_timeout")
+        except httpx.HTTPError as exc:
+            return _error_json(502, "请求上游接口失败：%s" % exc, "upstream_error")
+        except ValueError as exc:
+            return _error_json(502, "上游返回的不是合法 JSON：%s" % exc, "upstream_bad_json")
+        if retry_body is None:
+            break
+        request_body = retry_body
+    return response_object(_new_id("resp"), int(time.time()), model, "completed", payload,
+                           engine_messages.output_items_from_message(raw),
+                           usage_from_chat(engine_messages.usage_from_message(raw)))
 
 
 # ── 路由 ──────────────────────────────────────────────────────────────────
@@ -1016,10 +1355,17 @@ async def create_response(request: Request, authorization: str = Header(default=
     provider_id, requested_model = compat._resolve_target(payload.get("model"))
     base, headers, model = compat._resolve_upstream(provider_id, requested_model)
     protocol = compat._resolve_protocol(provider_id, requested_model)
+    provider_config = compat._provider_config(provider_id)
+    _secrets = request_secrets()
+    # D3：上游本身就是 Responses 接口（平台声明 responses_api）时原样透传，不再转 chat
+    if engine_formats.responses_passthrough_enabled(provider_config):
+        return await passthrough_responses(base, headers, model, payload, provider_config, _secrets)
+    # D4：Claude 系模型 + 平台声明 messages_api 时走 Anthropic /v1/messages
+    if engine_formats.claude_messages_model(model) and engine_formats.messages_api_enabled(provider_config):
+        return await messages_responses(base, headers, model, payload, think_level, _secrets)
     body = responses_to_chat(payload, protocol=protocol, model=model, think_level=think_level)
     body["model"] = model
     # 上游模型不该看到 API Key / 令牌：消息、function_call_output、工具参数与工具定义统一打码
-    _secrets = request_secrets()
     if _secrets:
         body = engine_redact.redact_value(body, _secrets)
 
@@ -1029,6 +1375,7 @@ async def create_response(request: Request, authorization: str = Header(default=
 
     if bool(payload.get("stream")):
         body["stream"] = True
+        body = with_stream_usage(body, protocol)
         return StreamingResponse(stream_responses(base, headers, model, body, payload, _secrets),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
