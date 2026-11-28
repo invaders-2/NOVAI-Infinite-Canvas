@@ -80,14 +80,29 @@ class K1CanvasMemoryTests(unittest.TestCase):
     def tearDown(self):
         self._memory.__exit__(None, None, None)
 
-    def _remember(self, text):
+    def _remember(self, text, confirm=True):
+        """A3：remember 只提交待确认候选；这里补上「用户在记忆面板确认」那一步（= POST /api/agent/memory/confirm）。"""
         args = main._agent_tool_remember_validate({"canvas_id": self.canvas_id,
                                                    "items": [text], "scope": "canvas"})
-        return main._agent_tool_remember_run(args)
+        result = main._agent_tool_remember_run(args)
+        if confirm:
+            doc = main._agent_thread_doc_load(self.canvas_id)
+            thread = main._agent_thread_find(doc, str(doc.get("active_id") or ""))
+            for row in STORE.thread_candidates(thread):
+                if row.get("status") != "pending":
+                    continue
+                main.agent_memory_add(self.canvas_id, row["scope"], [row["text"]],
+                                      source="memory_candidate")
+                row["status"] = "confirmed"
+                row["confirmed_at"] = main.time.time()
+            main._agent_thread_doc_save(self.canvas_id, doc)
+        return result
 
     def test_remember_lands_in_memory_profile_and_index(self):
         result = self._remember("主色是墨绿色")
-        self.assertEqual(len(result["memory"]["items"]), 1)
+        # A3：remember 只回待确认候选；确认那一步由 _remember 补上，长期记忆在下面校验
+        self.assertEqual(result["memory"]["items"], [])
+        self.assertEqual(result["memory"]["pending"], 1)
         items = main.agent_memory_load(self.canvas_id, "canvas")
         self.assertEqual([item["text"] for item in items], ["主色是墨绿色"])
         profile = STORE.load_profile(main.AGENT_MEMORY_DIR, self.canvas_id)
@@ -101,12 +116,22 @@ class K1CanvasMemoryTests(unittest.TestCase):
     def test_same_sentence_twice_stores_one(self):
         self._remember("主色是墨绿色")
         again = self._remember("主色是墨绿色")
-        self.assertEqual(again["memory"]["items"], [], "同一句重复发送不能再存一条")
+        self.assertEqual(again["memory"]["items"], [], "同一句重复确认不能再存一条")
         prefixed = self._remember("记住：主色是墨绿色")
         self.assertEqual(prefixed["memory"]["items"], [], "带「记住：」前缀的同一句也算重复")
         self.assertEqual(len(main.agent_memory_load(self.canvas_id, "canvas")), 1)
         profile = STORE.load_profile(main.AGENT_MEMORY_DIR, self.canvas_id)
         self.assertEqual([item for item in profile["prefs"] if item == "主色是墨绿色"], ["主色是墨绿色"])
+
+    def test_remember_alone_creates_pending_candidate_only(self):
+        """A3：模型说「记住」只生成 pending 候选；用户没确认前长期记忆 / 档案里一个字都不能有。"""
+        result = self._remember("口播每秒 4 个字", confirm=False)
+        self.assertEqual(result["memory"]["items"], [], "remember 不再直接写长期记忆")
+        self.assertEqual(result["memory"]["pending"], 1)
+        self.assertIn("口播每秒 4 个字", result["memory"]["candidates"])
+        self.assertEqual(main.agent_memory_load(self.canvas_id, "canvas"), [])
+        profile = STORE.load_profile(main.AGENT_MEMORY_DIR, self.canvas_id)
+        self.assertNotIn("口播每秒 4 个字", profile["prefs"], "没确认就不该进档案")
 
     def test_new_conversation_opening_injects_canvas_memory(self):
         self._remember("主色是墨绿色")

@@ -489,18 +489,24 @@ def fetch_agent_catalog(base_url: str, timeout: float = DEFAULT_TIMEOUT,
     base = _base(base_url)
     if not token:
         return [], ""
+    run_id = run_id_header()
     now = time.monotonic()
     with _catalog_lock:
         if (not force and _catalog_cache["tools"]
                 and _catalog_cache["token"] == token and _catalog_cache["base"] == base
+                and _catalog_cache.get("run_id", "") == run_id
                 and now - float(_catalog_cache["at"] or 0) < CATALOG_CACHE_TTL):
             return list(_catalog_cache["tools"]), str(_catalog_cache["error"] or "")
-    response = _http("GET", base_url, AGENT_CATALOG_PATH, token, timeout=timeout)
+    # C2：带 run id 拉目录，后端会在 activate_skill 的说明里附上「技能总数 + 与本次指令最相关的若干个」，
+    # Codex 首轮就能看到技能索引（不需要改 agent_engine 的提示词注入点）。
+    response = _http("GET", base_url, AGENT_CATALOG_PATH, token, timeout=timeout,
+                     extra_headers={RUN_ID_HEADER: run_id})
     if not response.get("ok"):
         error = _error_from(response)
         _log("拉工具目录失败（退回旧工具表）：%s" % error)
         with _catalog_lock:
-            _catalog_cache.update({"at": now, "token": token, "base": base, "tools": [], "error": error})
+            _catalog_cache.update({"at": now, "token": token, "base": base, "tools": [], "error": error,
+                                   "run_id": run_id})
         return [], error
     payload, snippet = _decode(response)
     tools = payload.get("tools") if isinstance(payload, dict) else None
@@ -508,11 +514,13 @@ def fetch_agent_catalog(base_url: str, timeout: float = DEFAULT_TIMEOUT,
         error = "工具目录不是 JSON：%s" % (snippet or "空响应")
         _log(error)
         with _catalog_lock:
-            _catalog_cache.update({"at": now, "token": token, "base": base, "tools": [], "error": error})
+            _catalog_cache.update({"at": now, "token": token, "base": base, "tools": [], "error": error,
+                                   "run_id": run_id})
         return [], error
     entries = [item for item in tools if _is_agent_entry(item)]
     with _catalog_lock:
-        _catalog_cache.update({"at": now, "token": token, "base": base, "tools": entries, "error": ""})
+        _catalog_cache.update({"at": now, "token": token, "base": base, "tools": entries, "error": "",
+                               "run_id": run_id})
     return entries, ""
 
 

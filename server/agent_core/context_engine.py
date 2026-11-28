@@ -16,6 +16,7 @@ Python 3.9 约束：注解用 Optional/Dict/List。
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from server.agent_core.transcript import Transcript
@@ -32,6 +33,19 @@ FOLD_MIN_CHARS = 240        # 比存根还短的结果折叠没意义
 RESULT_RENDER_MAX_CHARS = 6000  # 单条工具结果进提示词的上限：再长的原文用 recall_step index=N 取回
 HISTORY_ITEM_MAX_CHARS = 4000
 STUB_PREVIEW_CHARS = 80
+# 对话历史条数的可选硬上限（旧版写死的 30 条）：环境变量没设 / 非法 / ≤0 = 不限条数。
+ENV_MAX_HISTORY_MESSAGES = "MAX_HISTORY_MESSAGES"
+# 模型窗口（A2）：官方模型用公开可核实的值，查不到的自定义供应商按 128k 保守估。
+# 只收能写出来源的值；新增一条要在这里写明出处，别按「大概是」猜。
+KNOWN_MODEL_WINDOWS = (
+    ("claude", 200000),        # Anthropic 公开的 Claude 3 / 4 / 5 全系上下文窗口
+    ("gpt-5", 400000),         # OpenAI 公开的 GPT-5 系列上下文窗口
+    ("gpt-4.1", 1047576),      # OpenAI 公开的 GPT-4.1 上下文窗口
+    ("gemini-2.5", 1048576),   # Google 公开的 Gemini 2.5 上下文窗口
+    ("gemini-3", 1048576),     # Google 公开的 Gemini 3 上下文窗口
+)
+CONTEXT_ESTIMATE_DEFAULT = 128000     # 没填窗口的自定义供应商：保守估 128k
+AUTO_COMPACT_RATIO = 0.8              # 自动压缩阈值 = 窗口的 80%
 
 _CJK_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0x3000, 0x303F), (0xFF00, 0xFFEF),
                (0x3040, 0x30FF), (0xAC00, 0xD7AF), (0x20000, 0x2A6DF))
@@ -117,6 +131,159 @@ def select_history(messages: List[Dict[str, Any]], cap_tokens: int, summary: str
     recent.reverse()
     dropped = len([x for x in clean[start:index + 1] if x is not None])
     return {"summary": summary, "recent": recent, "dropped": dropped, "tokens": used}
+
+
+# ---------------------------------------------------------------------------
+# 对话历史改按 token 预算取（取代「最近 N 条」硬截断）：这两个纯函数给各条链路共用
+# ---------------------------------------------------------------------------
+
+def history_item_text(item: Any) -> str:
+    """一条历史消息的正文：认 text（NOVAI 线程）和 content（OpenAI 兼容记录，可能是分段数组）。"""
+    if not isinstance(item, dict):
+        return ""
+    text = item.get("text")
+    if text is None:
+        text = item.get("content")
+    if isinstance(text, (list, tuple)):
+        # OpenAI 多模态 content：[{"type": "text", "text": ...}, {"type": "image_url", ...}]
+        # 只算文字；图片本身不进历史预算（base64 会瞬间吃光预算）
+        text = "\n".join(str(part.get("text") or "") for part in text if isinstance(part, dict))
+    return str(text or "").strip()
+
+
+def max_history_messages(env: Optional[Dict[str, Any]] = None) -> int:
+    """旧版 MAX_HISTORY_MESSAGES（写死 30 条）现在只是**可选**硬上限。
+
+    没有这个环境变量 / 非法 / ≤0 → 0 = 不限条数，历史只受 token 预算约束。"""
+    source = env if isinstance(env, dict) else os.environ
+    raw = str(source.get(ENV_MAX_HISTORY_MESSAGES) or "").strip()
+    if not raw:
+        return 0
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
+def select_history_window(messages: List[Dict[str, Any]], context_max: int = 0, cap_tokens: int = 0,
+                          hard_limit: int = 0, min_keep: int = 1) -> Dict[str, Any]:
+    """按 token 预算从新往旧取对话历史原文（返回原始条目，含 type / image_url 等字段）。
+
+    context_max 是当前模型的窗口（0 = 不知道，按保守默认）；cap_tokens > 0 时直接用它当预算
+    （= Budget(context_max).cap("history")）。hard_limit > 0 是条数硬上限（见 max_history_messages）。
+    至少保留最近 min_keep 条：一条都放不下时也截短它，别让模型完全看不到上一句话。
+    返回 {"items"（从旧到新）, "dropped", "tokens", "cap"}：dropped > 0 = 有原文没进来，
+    调用方应把这些内容整理进会话摘要（memory_store 的线程摘要）。"""
+    budget = Budget(context_max)
+    cap = int(cap_tokens or 0) or budget.cap("history")
+    rows = [item for item in (messages or []) if isinstance(item, dict)]
+    limit = int(hard_limit or 0)
+    if limit > 0:
+        rows = rows[-limit:]
+    kept: List[Dict[str, Any]] = []
+    used = 0
+    index = len(rows) - 1
+
+    def _clipped(item: Dict[str, Any], keep: int) -> Dict[str, Any]:
+        """单条按上限截短（保留原始条目其它字段）：超长消息整条塞进去会顶掉整个预算。"""
+        body = history_item_text(item)
+        if len(body) <= keep:
+            return item
+        clipped = dict(item)
+        key = "text" if isinstance(item.get("text"), str) or not isinstance(item.get("content"), str) else "content"
+        clipped[key] = body[:keep] + "…（单条超过 %d 字已截短）" % keep
+        return clipped
+
+    while index >= 0:
+        item = rows[index]
+        text = history_item_text(item)
+        item = _clipped(item, HISTORY_ITEM_MAX_CHARS)
+        cost = estimate_tokens(history_item_text(item)) + 2
+        if kept and used + cost > cap:
+            break
+        if not kept and used + cost > cap and text:
+            # 连最近一条都放不下：截短到预算内（预算再小也留一小段，别让模型完全看不到上一句）
+            keep = max(120, cap - used)
+            item = _clipped(item, keep)
+            cost = estimate_tokens(history_item_text(item)) + 2
+            while cost > max(0, cap - used) and keep > 60:
+                keep = max(60, int(keep * 0.7))
+                item = _clipped(rows[index], keep)
+                cost = estimate_tokens(history_item_text(item)) + 2
+        kept.append(item)
+        used += cost
+        index -= 1
+    kept.reverse()
+    return {"items": kept, "dropped": max(0, index + 1), "tokens": used, "cap": cap}
+
+
+# ---------------------------------------------------------------------------
+# 模型窗口与自动压缩阈值（A2）：模型目录 / Codex config.toml 共用一份口径
+# ---------------------------------------------------------------------------
+
+def known_context_window(model: Any) -> int:
+    """内置已知窗口表按前缀查（不区分大小写）；查不到返回 0。"""
+    name = str(model or "").strip().lower()
+    if not name:
+        return 0
+    for prefix, window in KNOWN_MODEL_WINDOWS:
+        if name.startswith(prefix):
+            return int(window)
+    return 0
+
+
+def auto_compact_tokens(window: Any) -> int:
+    """自动压缩阈值 = 窗口的 80%（A2）；窗口非法 / ≤0 时按 128k 估。"""
+    try:
+        value = int(window or 0)
+    except (TypeError, ValueError):
+        value = 0
+    if value <= 0:
+        value = CONTEXT_ESTIMATE_DEFAULT
+    return max(1, int(value * AUTO_COMPACT_RATIO))
+
+
+def resolve_context_window(model: Any = "", provider_cfg: Optional[Dict[str, Any]] = None,
+                           explicit: Any = 0) -> Dict[str, Any]:
+    """当前模型的窗口与压缩阈值（A2）：显式 > 供应商 context_max > 供应商 context_windows[模型]
+    > 已知模型表 > 128k 保守估。estimated=True 表示窗口不是填的 / 查到的，而是估的。
+
+    模型目录（/api/agent/engine/models）、运行预算、Codex config.toml 都走这一份，
+    避免三处各算一个值。"""
+    cfg = provider_cfg if isinstance(provider_cfg, dict) else {}
+    try:
+        value = int(explicit or 0)
+    except (TypeError, ValueError):
+        value = 0
+    if value > 0:
+        return {"context_window": value, "auto_compact_tokens": auto_compact_tokens(value),
+                "estimated": False, "source": "explicit"}
+    try:
+        value = int(cfg.get("context_max") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    if value > 0:
+        return {"context_window": value, "auto_compact_tokens": auto_compact_tokens(value),
+                "estimated": False, "source": "provider"}
+    windows = cfg.get("context_windows")
+    name = str(model or "").strip()
+    if name and isinstance(windows, dict):
+        raw = windows.get(name)
+        try:
+            value = int(raw or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            return {"context_window": value, "auto_compact_tokens": auto_compact_tokens(value),
+                    "estimated": False, "source": "provider_windows"}
+    known = known_context_window(name)
+    if known > 0:
+        return {"context_window": known, "auto_compact_tokens": auto_compact_tokens(known),
+                "estimated": False, "source": "known"}
+    return {"context_window": CONTEXT_ESTIMATE_DEFAULT,
+            "auto_compact_tokens": auto_compact_tokens(CONTEXT_ESTIMATE_DEFAULT),
+            "estimated": True, "source": "estimate"}
 
 
 # ---------------------------------------------------------------------------

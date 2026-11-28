@@ -31,7 +31,8 @@ from typing import Any, Dict, List, Optional
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 MAX_DESCRIPTION = 1024
-MAX_BODY_BYTES = 200 * 1024
+# C1：正文不再有 200KB 内容上限（存多长就存多长）；1MB 是整个 SKILL.md 文本的传输安全上限，
+# 不是截断——超过会明确报错（带实际大小），不会静默切掉正文。
 MAX_MARKDOWN_BYTES = 1024 * 1024
 FRONTMATTER_RE = re.compile(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?(.*)$", re.S)
 
@@ -178,8 +179,6 @@ def _validate(parsed: Dict[str, Any], body: str) -> Dict[str, Any]:
         allowed = []
     if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
         raise SkillMdError("allowed-tools 必须是字符串数组")
-    if len(body.encode("utf-8")) > MAX_BODY_BYTES:
-        raise SkillMdError("正文超过 200KB 上限（当前 %.1f KB）" % (len(body.encode("utf-8")) / 1024.0))
     return {
         "name": name,
         "description": description,

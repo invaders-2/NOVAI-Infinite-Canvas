@@ -6,7 +6,7 @@
 
 覆盖：
   1. skill_ref 命中：系统提示末尾出现【技能执行手册】与正文；instruction 本身不塞正文；
-  2. 超长正文（> 30000 字）截断到 30000 并标注「（已截断）」；
+  2. C1：超长正文不再截断——详情 / 手册保存全文，系统提示按模型窗口预算给第一页 + 接续说明；
   3. 未知 / 畸形 ref 一律忽略（不报错），系统提示与不带 ref 时逐字相同；
   4. name / activation_skill 两种 id 都能找到正文；
   5. 请求模型：instruction 仍是 4000 上限，skill_ref 上限 128；
@@ -45,7 +45,7 @@ LEGACY_PREFIX = "tap" + "now:"
 
 # 技能正文夹具：不读写 server/store_data 的真实市场条目，改用 tests/fixtures/skill_store/
 FIXTURE_STORE = Path(__file__).resolve().parent / "fixtures" / "skill_store"
-LONG_SKILL = "fixture-long-skill"                 # 正文超过 SKILL_BODY_MAX_CHARS
+LONG_SKILL = "fixture-long-skill"                 # 正文 3 万字（超过旧的 30000 截断线）
 SHORT_SKILL = "fixture-short-skill"
 ALIAS_SKILL = "fixture-alias-skill"               # catalog 里 activation_skill = ALIAS_ACTIVATION
 ALIAS_ACTIVATION = "fixture-alias-activation"
@@ -93,20 +93,23 @@ class SkillRefPromptTests(unittest.TestCase):
         self.assertGreater(len(with_manual), len(baseline))
         self.assertIn(LONG_MARKER, with_manual)                       # 正文真的进来了
 
-    def test_long_body_is_truncated(self):
+    def test_long_body_saved_in_full_and_paged_in_prompt(self):
+        body = store.skill_body_by_id(LONG_SKILL)
+        self.assertEqual(len(body), 30046)                 # C1：正文完整保存，不再截到 30000
         prompt = build_prompt("store:%s" % LONG_SKILL)
         manual = prompt.split("【技能执行手册】", 1)[1]
-        self.assertIn(store.SKILL_BODY_TRUNCATED_NOTE, manual)
-        body = manual.split("\n", 1)[1].strip()
-        self.assertEqual(len(body), store.SKILL_BODY_MAX_CHARS + len(store.SKILL_BODY_TRUNCATED_NOTE))
+        self.assertNotIn("已截断", manual)
+        self.assertIn("技能正文共 30046 字", manual)      # 明确说还有多少、用哪个工具继续读
+        self.assertIn("read_skill(name=", manual)
+        self.assertIn(LONG_MARKER, manual)                  # 第一页从正文开头开始
+        self.assertLess(len(manual), len(body))             # 一次只给预算内的一页
 
     def test_short_body_not_truncated(self):
         body = store.skill_body_by_id(SHORT_SKILL)
         self.assertTrue(body)
-        self.assertLessEqual(len(body), store.SKILL_BODY_MAX_CHARS)
         prompt = build_prompt("store:%s" % SHORT_SKILL)
         self.assertIn("【技能执行手册】", prompt)
-        self.assertNotIn(store.SKILL_BODY_TRUNCATED_NOTE, prompt)
+        self.assertNotIn("已截断", prompt)
         self.assertIn(body.strip()[:60], prompt)
 
     def test_unknown_and_malformed_refs_are_ignored(self):
@@ -212,7 +215,8 @@ class SkillRefProducerTests(unittest.TestCase):
     def test_system_prompt_contains_manual_when_ref_present(self):
         system = self._run("store:%s" % LONG_SKILL)
         self.assertIn("【技能执行手册】", system)
-        self.assertIn("（已截断）", system)          # 夹具长正文 > 30000
+        self.assertNotIn("已截断", system)          # C1：不再截断，改成第一页 + 接续说明
+        self.assertIn("技能正文共 30046 字", system)
         self.assertIn(LONG_MARKER, system)
 
     def test_system_prompt_clean_without_ref(self):

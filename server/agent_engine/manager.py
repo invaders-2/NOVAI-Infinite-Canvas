@@ -253,6 +253,14 @@ def runtime_port() -> int:
         return 3000
 
 
+def _int_of(value: Any) -> int:
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
 def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
     provider, model = _model_of(req)
     port = runtime_port()
@@ -283,6 +291,17 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         token=token,
         mcp_python=str(_dep("mcp_python") or sys.executable),
         mcp_main=str(_dep("main_py") or ""),
+        # A2：模型窗口 / 自动压缩阈值（写进 Codex config.toml，并在 thread 参数里再覆盖一次）
+        model_context_window=_int_of((req or {}).get("context_window")),
+        model_auto_compact_token_limit=_int_of((req or {}).get("auto_compact_tokens")),
+        # A3：新会话第一轮要注入的画布记忆（空串 = 不注入，含「智能记忆」关闭）
+        memory_block=str((req or {}).get("memory_block") or ""),
+        # A4：resume 失败时按 NOVAI 自己的线程记录重建上下文
+        thread_summary=str((req or {}).get("thread_summary") or ""),
+        summary_upto=_int_of((req or {}).get("summary_upto")),
+        # A5：每轮拼在用户输入前面的焦点 / 技能段
+        focus_brief=str((req or {}).get("focus_brief") or ""),
+        skill_brief=str((req or {}).get("skill_brief") or ""),
     )
 
 
@@ -647,6 +666,11 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                         status, "这次运行没有完成。")
                 _dep_call("thread_append", spec.canvas_id,
                           [{"role": "assistant", "text": reply, "run_id": run_id}], spec.thread_id)
+            # A3 / A1：运行结束补索引 + 按冷却更新线程摘要与画布档案；A1 的历史有原文没进预算时
+            # 强制摘要一次（不静默丢）。走的还是 main 里那一套（费用记进 stats，不扣生成额度）。
+            _dep_call("memory_after_run", spec.canvas_id, spec.thread_id,
+                      dict((req or {}).get("chat") or {}),
+                      bool(int((req or {}).get("history_dropped") or 0)))
         try:
             await engine.close()
         finally:

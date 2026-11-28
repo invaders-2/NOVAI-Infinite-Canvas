@@ -56,8 +56,8 @@ SKILL_REF_PREFIX = "store:"
 SKILL_INSTRUCTIONS_DIRNAME = "skill_instructions"
 SKILL_GENERATED_DIRNAME = "generated"      # 没有原始正文的条目：由公开元数据整理的等价手册
 SKILL_INDEX_FILE = "_index.json"
-SKILL_BODY_MAX_CHARS = 30000          # 正文超过 3 万字截断（原始最大 61627 字）
-SKILL_BODY_TRUNCATED_NOTE = "（已截断）"
+# C1：技能正文不再截断（原先 3 万字会把 61627 字的正文截掉）。存多长就存多长，
+# 助手侧按模型窗口预算分段读（server/skills/reading.py + activate_skill/read_skill）。
 # 注册表里的系统 / 内置技能并进市场时用的默认分类与列表副标题长度
 BUILTIN_CATEGORY_FALLBACK = "官方技能"
 MARKETING_LINE_MAX_CHARS = 90
@@ -653,11 +653,8 @@ def _read_md(path: str) -> str:
 
 
 def truncate_skill_body(body: Any) -> str:
-    """正文统一按 30000 字截断并标注（系统提示与详情展示共用同一口径）。"""
-    text = str(body or "")
-    if len(text) > SKILL_BODY_MAX_CHARS:
-        return text[:SKILL_BODY_MAX_CHARS] + SKILL_BODY_TRUNCATED_NOTE
-    return text
+    """正文原样返回（保留函数名兼容调用方）：C1 起不再按字数截断。"""
+    return str(body or "")
 
 
 def skill_manual_text(body: Any) -> str:

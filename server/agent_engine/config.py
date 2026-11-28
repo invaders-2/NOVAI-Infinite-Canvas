@@ -116,8 +116,14 @@ def _toml_string(value: Any) -> str:
 
 def render_config(base_url: str, mcp_python: str, mcp_main: str,
                   model: str = "", mcp_env_names: Optional[List[str]] = None,
-                  token: str = "") -> str:
-    """生成 config.toml 文本（纯函数，测试直接断言内容）。"""
+                  token: str = "", model_context_window: int = 0,
+                  model_auto_compact_token_limit: int = 0) -> str:
+    """生成 config.toml 文本（纯函数，测试直接断言内容）。
+
+    A2：Codex 0.139 的窗口 / 压缩阈值键名（在 0.139.0 的二进制里核过）是根上的
+    model_context_window 与 model_auto_compact_token_limit。不写这两项时，自定义供应商的
+    模型查不到元数据，Codex 日志会打「Model metadata for `X` not found. Defaulting to
+    fallback metadata」，也就不知道该在多少 token 时自动压缩。两个值由调用方按模型算好传进来。"""
     base = str(base_url or "").rstrip("/") or "http://127.0.0.1:3000"
     python = str(mcp_python or sys.executable)
     main_py = str(mcp_main or "").strip()
@@ -165,6 +171,21 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
     ]
     if model:
         lines.insert(2, "model = %s" % _toml_string(model))
+    # A2：窗口 + 自动压缩阈值（0 / 非法 = 不写，交给 Codex 自己的元数据）
+    try:
+        window = int(model_context_window or 0)
+    except (TypeError, ValueError):
+        window = 0
+    try:
+        compact_at = int(model_auto_compact_token_limit or 0)
+    except (TypeError, ValueError):
+        compact_at = 0
+    if window > 0:
+        lines.insert(3, "model_context_window = %d" % window)
+        if compact_at > 0:
+            lines.insert(4, "model_auto_compact_token_limit = %d" % compact_at)
+    elif compact_at > 0:
+        lines.insert(3, "model_auto_compact_token_limit = %d" % compact_at)
     return "\n".join(lines) + "\n"
 
 
@@ -211,14 +232,17 @@ def _atomic_write(path: str, content: str, mode: Optional[int] = None) -> bool:
 
 
 def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
-                model: str = "", token: str = "") -> Dict[str, Any]:
+                model: str = "", token: str = "", model_context_window: int = 0,
+                model_auto_compact_token_limit: int = 0) -> Dict[str, Any]:
     """确保 CODEX_HOME / config.toml / AGENTS.md 就绪；返回路径与是否发生写入。"""
     home = codex_home(data_root)
     os.makedirs(home, exist_ok=True)
     os.makedirs(os.path.join(home, "sessions"), exist_ok=True)
     config_path = os.path.join(home, CONFIG_NAME)
     agents_path = os.path.join(home, AGENTS_NAME)
-    config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token)
+    config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token,
+                                model_context_window=model_context_window,
+                                model_auto_compact_token_limit=model_auto_compact_token_limit)
     agents_text = engine_prompt.render_agents_md()
     with _write_lock:
         config_changed = _atomic_write(config_path, config_text, mode=0o600 if token else None)

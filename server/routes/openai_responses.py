@@ -93,6 +93,26 @@ def model_capabilities(model: Any) -> Dict[str, bool]:
     return {"tools": model_supports_tools(model), "vision": model_supports_vision(model)}
 
 
+def model_window(model: Any, provider: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A2：模型的 context_window / auto_compact_tokens（默认窗口的 80%）。
+
+    口径与运行预算、Codex config.toml 同一份（server.agent_core.context_engine.resolve_context_window）：
+    供应商 context_max > 供应商 context_windows[模型] > 已知模型表 > 128k 保守估。"""
+    from server.agent_core import context_engine as engine_context
+
+    try:
+        info = engine_context.resolve_context_window(str(model or ""), provider or {})
+    except Exception:
+        info = {"context_window": 128000, "auto_compact_tokens": 102400,
+                "estimated": True, "source": "estimate"}
+    note = "未填窗口，按 128k 估算" if info.get("estimated") else ""
+    return {"context_window": int(info.get("context_window") or 0),
+            "auto_compact_tokens": int(info.get("auto_compact_tokens") or 0),
+            "context_window_estimated": bool(info.get("estimated")),
+            "context_window_source": str(info.get("source") or ""),
+            "context_window_note": note}
+
+
 def catalog_models(providers: List[Dict[str, Any]], require_tools: bool = False,
                    require_vision: bool = False) -> List[Dict[str, Any]]:
     """把平台配置展开成带能力标注的模型清单（纯函数，测试直接打桩 providers）。"""
@@ -115,7 +135,7 @@ def catalog_models(providers: List[Dict[str, Any]], require_tools: bool = False,
                 continue
             if require_vision and not caps["vision"]:
                 continue
-            data.append({
+            row = {
                 "id": "%s/%s" % (provider_id, model),
                 "object": "model",
                 "created": created,
@@ -124,7 +144,10 @@ def catalog_models(providers: List[Dict[str, Any]], require_tools: bool = False,
                 "model": model,
                 "supports_tools": caps["tools"],
                 "supports_vision": caps["vision"],
-            })
+            }
+            # A2：每个模型带上窗口与自动压缩阈值（没填窗口的自定义供应商按 128k 估，带估算标记）
+            row.update(model_window(model, provider))
+            data.append(row)
     return data
 
 

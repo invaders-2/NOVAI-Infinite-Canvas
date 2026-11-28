@@ -25,6 +25,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from server.agent_engine import config as engine_config
+from server.agent_core import context_engine as engine_context
 from server.agent_engine import events as engine_events
 from server.agent_engine import folder_manifest as engine_folders
 from server.agent_engine import process as engine_process
@@ -180,6 +181,10 @@ class CodexEngine(AgentEngine):
         self._manifest_block = ""
         self._manifest_injected = False
         self._autonomy_injected = False
+        # A3/A4：新会话第一轮 / resume 失败重建的第一轮要注入「画布记忆」；续上旧线程就不注入。
+        self._new_thread = not bool(self.thread_id)
+        self._memory_injected = bool(self.thread_id)
+        self._rebuild_pending = False
 
     # ── 基础 ──────────────────────────────────────────────────────────────
     def _log(self, text: str) -> None:
@@ -327,7 +332,9 @@ class CodexEngine(AgentEngine):
             # 令牌/运行 id 只走进程 env，不写盘；AGENTS.md 带版本号，变版本才重写。
             engine_config.ensure_home(self.spec.data_root, self.spec.base_url,
                                       self.spec.mcp_python, self.spec.mcp_main,
-                                      token=self.spec.token)
+                                      model=self.spec.model, token=self.spec.token,
+                                      model_context_window=int(self.spec.model_context_window or 0),
+                                      model_auto_compact_token_limit=int(self.spec.model_auto_compact_token_limit or 0))
         except OSError as exc:
             raise EngineUnavailable("codex_home_failed",
                                     "准备 CODEX_HOME 失败（%s）：%s" % (self.codex_home, exc))
@@ -566,6 +573,18 @@ class CodexEngine(AgentEngine):
                      "先按清单找，不要先反问路径。"
                      "\n" + engine_prompt.autonomy_notice(self.spec.autonomy))
         developer = developer + "\n" + TOOL_CONTRACT_TEXT
+        # 所有模型统一关 skills（不按模型名特判）；dict 每次新建，避免被复用改写。
+        overrides = {"skills": {"include_instructions": False}}
+        # A2：窗口 / 自动压缩阈值也在 thread 参数里再覆盖一次——config.toml 是共享的（多个运行
+        # 同时跑时会被彼此改写），按 thread 覆盖才是每个运行自己的值。键名与 config.toml 一致。
+        window = int(self.spec.model_context_window or 0)
+        if window > 0:
+            overrides["model_context_window"] = window
+        compact_at = int(self.spec.model_auto_compact_token_limit or 0)
+        if compact_at <= 0 and window > 0:
+            compact_at = engine_context.auto_compact_tokens(window)
+        if compact_at > 0:
+            overrides["model_auto_compact_token_limit"] = compact_at
         params = {
             "cwd": self.spec.cwd,
             "model": self.spec.model,
@@ -574,8 +593,7 @@ class CodexEngine(AgentEngine):
             "sandbox": self.spec.sandbox,
             "baseInstructions": instructions,
             "developerInstructions": developer,
-            # 所有模型统一关 skills（不按模型名特判）；dict 每次新建，避免被复用改写。
-            "config": {"skills": {"include_instructions": False}},
+            "config": overrides,
         }
         return params
 
@@ -609,6 +627,39 @@ class CodexEngine(AgentEngine):
         self.thread_id = resolved
         return resolved
 
+    def _rebuild_block(self) -> str:
+        """A4：thread/resume 失败时，用 NOVAI 自己存的线程记录重建上下文（新线程的第一轮带上）。
+
+        会话摘要 + 摘要之后按预算选的最近消息（超出预算的条数如实说明，可用 recall 工具检索）；
+        画布记忆由 _memory_prefix 单独加在后面。"""
+        summary = str(self.spec.thread_summary or "").strip()
+        picked = engine_context.select_history(list(self.spec.history or []),
+                                               engine_context.Budget(self.spec.model_context_window or 0).cap("history"),
+                                               summary, int(self.spec.summary_upto or 0))
+        recent = list(picked.get("recent") or [])
+        if not summary and not recent:
+            return ""
+        lines = ["###### 系统注入 · 原会话无法恢复，已按 NOVAI 记录重建上下文（不是用户消息）"]
+        if summary:
+            lines.append("【这段对话之前的摘要】\n" + summary)
+        if recent:
+            lines.append("【最近对话（从旧到新）】")
+            for item in recent:
+                lines.append(("用户：" if item.get("role") == "user" else "助手：") + str(item.get("text") or ""))
+        dropped = int(picked.get("dropped") or 0)
+        if dropped > 0:
+            lines.append("（还有 %d 条更早的对话没放进来；要翻旧事用 novai_recall_memory 检索）" % dropped)
+        lines.append("###### 系统注入结束")
+        return "\n".join(lines)
+
+    def _memory_prefix(self) -> str:
+        """A3：画布记忆段的包装（内容由 main 侧按档案 + 全局偏好 + 相关旧会话算好）。"""
+        text = str(self.spec.memory_block or "").strip()
+        if not text:
+            return ""
+        return ("###### 系统注入 · 新会话背景（画布记忆 / 技能索引，不是用户消息；"
+                "之后一切以当前画布和用户这次的话为准）\n" + text + "\n###### 系统注入结束")
+
     async def start_thread(self, spec: ThreadSpec) -> str:
         self.spec = spec or self.spec
         self._state = engine_events.TranslationState(run_id=self.spec.run_id)
@@ -621,6 +672,10 @@ class CodexEngine(AgentEngine):
         self._manifest_block = self._build_manifest_block()
         self._manifest_injected = False
         self._autonomy_injected = False
+        # A3/A4：续上旧线程就不用注入画布记忆；开新线程 / resume 失败重建时才注入第一轮。
+        self._new_thread = not bool(self.thread_id)
+        self._memory_injected = bool(self.thread_id)
+        self._rebuild_pending = False
         await self._spawn()
         try:
             await self._handshake()
@@ -633,10 +688,17 @@ class CodexEngine(AgentEngine):
             if self.thread_id:
                 try:
                     thread_id = await self._thread_resume(self.thread_id)
+                    self._new_thread = False
+                    self._memory_injected = True
                 except Exception as exc:
-                    self._log("[engine] thread/resume 失败（改用新 thread）：%r" % (exc,))
+                    # A4：resume 失败不静默开新线程——用 NOVAI 自己存的会话记录重建上下文，
+                    # 作为新线程的第一轮注入（manager 之后会把新的 codex thread id 写回 store）。
+                    self._log("[engine] thread/resume 失败，按 NOVAI 记录重建：%r" % (exc,))
+                    self._new_thread = True
+                    self._memory_injected = False
+                    self._rebuild_pending = True
                     self._push([EngineEvent(THOUGHT, {
-                        "text": "上次的 Codex 会话没能恢复（%s），已开一个新会话继续。" % exc,
+                        "text": "原会话无法恢复，已按记录重建（%s）。" % exc,
                         "kind": "warning"})])
             if not thread_id:
                 thread_id = await self._thread_start()
@@ -668,6 +730,26 @@ class CodexEngine(AgentEngine):
         inject_manifest = bool(self._manifest_block) and not self._manifest_injected
         if inject_manifest:
             prefix.append(self._manifest_block)
+        # A3/A4：新会话第一轮、或 resume 失败重建的第一轮，在文件夹清单之后带上画布记忆；
+        # resume 失败时先用 NOVAI 记录重建「摘要 + 最近对话」，再补画布记忆。
+        if not self._memory_injected:
+            rebuild = self._rebuild_block() if self._rebuild_pending else ""
+            if rebuild:
+                prefix.append(rebuild)
+            memory_text = self._memory_prefix()
+            if memory_text:
+                prefix.append(memory_text)
+                # 验收口：日志里能确认这一轮确实注入了记忆（只记长度，不记内容）
+                self._log("[engine] 首轮注入记忆段 %d 字（new_thread=%s rebuild=%s）"
+                          % (len(memory_text), self._new_thread, bool(rebuild)))
+            if rebuild or memory_text or self._new_thread:
+                self._memory_injected = True
+            self._rebuild_pending = False
+        # A5：焦点 / 指定技能每轮都拼（Codex 压缩后可能忘；只给 id / 标题 / 尺寸，图让模型用工具读）
+        if self.spec.focus_brief:
+            prefix.append(str(self.spec.focus_brief))
+        if self.spec.skill_brief:
+            prefix.append(str(self.spec.skill_brief))
         if prefix:
             # 只拼这次运行的第一条 user input：后面插话 / 续跑不再重复，也不改 NOVAI 线程里存的用户原话。
             body = "\n\n".join(prefix + [body])
@@ -845,9 +927,13 @@ class CodexEngine(AgentEngine):
                         self._log("[engine] 崩溃重启后 thread/resume 失败：%r" % (exc,))
                 if not resumed:
                     await self._thread_start()
-                    # 换了新 thread，模型上下文是空的：下一轮要重新带上授权文件夹清单与自治档。
+                    # 换了新 thread，模型上下文是空的：下一轮要重新带上授权文件夹清单与自治档，
+                    # 并按 NOVAI 记录重建上下文（A4）。
                     self._manifest_injected = False
                     self._autonomy_injected = False
+                    self._new_thread = True
+                    self._memory_injected = False
+                    self._rebuild_pending = True
                 self._startup_complete = True
                 self._push([EngineEvent(WORKER, {
                     "id": "codex-engine", "title": "Codex 引擎", "status": "running",

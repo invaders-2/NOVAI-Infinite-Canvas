@@ -305,7 +305,8 @@ class ScenarioTests(EngineHarness):
 
         thread, new_thread, rows = self.run_async(scenario())
         self.assertNotEqual(thread, new_thread)
-        self.assertTrue(any(row.name == "thought" and "没能恢复" in row.data.get("text", "")
+        # A4：resume 失败不再静默开新线程，而是「按记录重建」，界面给一行明确提示
+        self.assertTrue(any(row.name == "thought" and "原会话无法恢复，已按记录重建" in row.data.get("text", "")
                             for row in rows))
         requests = [row.get("method") for row in self.read_log() if row.get("event") == "request"]
         self.assertIn("thread/resume", requests)

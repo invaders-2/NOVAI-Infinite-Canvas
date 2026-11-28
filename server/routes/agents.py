@@ -773,7 +773,7 @@ async def skills_import_github(data: Dict[str, Any] = Body(...)):
     }
 
 
-MAX_SKILL_ZIP_BYTES = 10 * 1024 * 1024
+MAX_SKILL_ZIP_BYTES = 10 * 1024 * 1024      # 默认值；实际用 redskill_install.max_bundle_bytes()（可配）
 MAX_SKILLS_PER_ZIP = 20
 
 
@@ -788,9 +788,13 @@ async def skills_import_zip(file: UploadFile = File(...), overwrite: str = Form(
     已有同名技能且没带 overwrite 时不覆盖，放进 conflicts 让前端问用户。"""
     from server.skills import redskill_install as rs
 
-    raw = await file.read(MAX_SKILL_ZIP_BYTES + 1)
-    if len(raw) > MAX_SKILL_ZIP_BYTES:
-        raise HTTPException(status_code=413, detail="技能包超过 10MB 上限")
+    zip_limit = rs.max_bundle_bytes()
+    raw = await file.read(zip_limit + 1)
+    if len(raw) > zip_limit:
+        raise HTTPException(status_code=413, detail=(
+            "技能包 %d 字节（%s），超过上限 %d 字节（%s；这是安全上限，不是内容上限；"
+            "可用环境变量 NOVAI_SKILL_MAX_BUNDLE_BYTES 调整）"
+            % (len(raw), rs._human_size(len(raw)), zip_limit, rs._human_size(zip_limit))))
     if not raw:
         raise HTTPException(status_code=400, detail="上传的技能包是空文件")
     try:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""技能按需加载：系统提示只给索引；activate_skill 返回全文、截断、幂等、未知技能不崩。
+"""技能分段读取（C1）：正文不截断，按模型窗口预算分页，拼回来必须和原文一致。
 
 用真实技能注册表（临时数据目录，会 seed 内置技能）。
 """
@@ -22,8 +22,6 @@ os.environ.setdefault("NOVAI_DATA_DIR", _TMP)
 import main  # noqa: E402
 
 SKILLS = main._skills_registry
-MAX_CHARS = main.AGENT_SKILL_PROMPT_MAX_CHARS
-TRUNC_NOTE = main.AGENT_SKILL_TRUNCATED_NOTE
 
 
 def setUpModule():
@@ -45,18 +43,33 @@ def build_prompt(skill_id=""):
     return main._CanvasRunContext(req).build_system_prompt(snapshot(), "[]", "")
 
 
-def write_custom_skill(skill_id, prompt_text, enabled=True):
+def write_custom_skill(skill_id, prompt_text, enabled=True, description="测试用技能"):
     folder = SKILLS.skills_dir()
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "%s.json" % skill_id)
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"id": skill_id, "name": "自定义技能", "description": "测试用技能",
+        json.dump({"id": skill_id, "name": "自定义技能", "description": description,
                    "skill_prompt": prompt_text, "enabled": enabled, "available": True}, fh, ensure_ascii=False)
     return path
 
 
+def write_package_file(skill_id, rel, text):
+    folder = os.path.join(SKILLS.skills_dir(), skill_id)
+    path = os.path.join(folder, *rel.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+def set_model_window(window):
+    """给 _agent_skill_read_budget_chars / 索引预算一个确定的窗口（等价于 A2 的模型窗口）。"""
+    return main._AGENT_RUN_CHAT.set({"provider": "p", "model": "gpt-5.4-mini",
+                                     "context_max": window, "provider_cfg": {}})
+
+
 class SkillIndexPromptTests(unittest.TestCase):
-    # 内置技能 2026-11 已全部下线：索引 / 全文注入改用两条自定义技能来测
+    # 内置技能 2026-11 已全部下线：索引 / 全文注入改用自定义技能来测
 
     def setUp(self):
         self._paths = [write_custom_skill("index-skill-a", "技能 A 的执行手册：" + "甲" * 300),
@@ -69,21 +82,47 @@ class SkillIndexPromptTests(unittest.TestCase):
             except OSError:
                 pass
 
-    def test_index_mode_lists_enabled_skills_and_instruction(self):
-        skills = [s for s in SKILLS.load_skills() if s.get("enabled")]
+    def test_index_lists_total_and_no_hard_caps(self):
         prompt = build_prompt("")
         self.assertIn("【技能索引】", prompt)
-        self.assertIn("activate_skill(name)", prompt)
+        self.assertIn("activate_skill(name, offset=…)", prompt)
+        self.assertIn("list_skills(query, offset, limit)", prompt)
+        self.assertIn("当前共", prompt)
         # 只数技能索引行（「- id | 名称 | 描述」）：提示词里还有按本机配置列出的可用模型行，也以「- 」开头
         listed = [line for line in prompt.splitlines() if line.startswith("- ") and " | " in line]
-        self.assertEqual(len(listed), min(len(skills), main.AGENT_SKILL_INDEX_MAX))
         self.assertGreaterEqual(len(listed), 2)
+        self.assertFalse(hasattr(main, "AGENT_SKILL_INDEX_MAX"))     # C2：写死的 60 已经删掉
 
-    def test_single_skill_keeps_full_injection(self):
-        skill = next(s for s in SKILLS.load_skills() if s.get("enabled") and s.get("skill_prompt"))
-        prompt = build_prompt(skill["id"])
-        self.assertNotIn("【技能索引】", prompt)
-        self.assertIn(skill["skill_prompt"][:200], prompt)
+    def test_long_description_not_cut_at_80(self):
+        long_desc = "描述" * 100
+        write_custom_skill("index-skill-long-desc", "正文", description=long_desc)
+        try:
+            prompt = build_prompt("")
+            self.assertIn(long_desc, prompt)
+        finally:
+            os.remove(os.path.join(SKILLS.skills_dir(), "index-skill-long-desc.json"))
+
+    def test_index_is_relevance_ranked(self):
+        prompt = main._agent_skill_index_block("我要做一组服装大片 poster", 20000)
+        self.assertIn("index-skill-a", prompt)          # 没有命中也要按注册表顺序给
+        self.assertLessEqual(len(prompt), 20000)
+
+    def test_single_skill_pages_instead_of_truncating(self):
+        body = "技能正文：" + "甲" * 30000
+        write_custom_skill("page-skill", body)
+        try:
+            token = set_model_window(32000)              # 预算 = 6400 字
+            try:
+                prompt = build_prompt("page-skill")
+            finally:
+                main._AGENT_RUN_CHAT.reset(token)
+            self.assertIn("【本次运行的技能】", prompt)
+            self.assertNotIn("（技能说明过长，已截断）", prompt)
+            self.assertIn("技能正文共", prompt)           # 明确告诉模型还有多少、怎么继续读
+            self.assertIn(body[:200], prompt)
+            self.assertNotIn(body, prompt)                # 第一页放不下整段，但不是截断，有接续说明
+        finally:
+            os.remove(os.path.join(SKILLS.skills_dir(), "page-skill.json"))
 
     def test_disabled_skill_not_indexed(self):
         write_custom_skill("disabled-index-skill", "不会被列出来", enabled=False)
@@ -97,35 +136,59 @@ class SkillIndexPromptTests(unittest.TestCase):
 class ActivateSkillToolTests(unittest.TestCase):
 
     def test_tool_registered_and_read_only(self):
-        entry = main.AGENT_TOOLS.get("activate_skill")
-        self.assertIsNotNone(entry)
-        self.assertIs(entry["mutates_canvas"], False)
-        self.assertIn("activate_skill", main.AGENT_FREE_TOOLS)
+        for name in ("activate_skill", "read_skill", "read_skill_file", "list_skills", "read_skill_output"):
+            entry = main.AGENT_TOOLS.get(name)
+            self.assertIsNotNone(entry, name)
+            self.assertIs(entry["mutates_canvas"], False)
+            self.assertIn(name, main.AGENT_FREE_TOOLS)
         catalog = {item["name"]: item for item in main._agent_build_tools_catalog()}
         self.assertIn("activate_skill", catalog)
         self.assertEqual(catalog["activate_skill"]["schema"]["required"], ["name"])
         gate = main.agent_plan_confirmation_needed([{"tool": "activate_skill", "args": {"name": "x"}}])
         self.assertFalse(gate["needed"])
 
-    def test_returns_full_prompt_with_truncation(self):
-        long_prompt = "技" * (MAX_CHARS + 5000)
-        path = write_custom_skill("trunc-skill", long_prompt)
+    def test_100k_skill_can_be_read_back_identical(self):
+        body = "# 总览\n\n" + "技" * 100000 + "\n\n## 细节\n\n" + "乙" * 5000
+        path = write_custom_skill("huge-skill", body)
         try:
-            async def go():
-                return await main.agent_execute_step("activate_skill", {"name": "trunc-skill"})
-            result = asyncio.run(go())
-            self.assertTrue(result["ok"], result)
-            payload = result["result"]
-            self.assertTrue(payload["truncated"])
-            self.assertEqual(payload["characters"], MAX_CHARS + len(TRUNC_NOTE))
-            self.assertEqual(len(payload["text"]), MAX_CHARS + len(TRUNC_NOTE))
-            self.assertTrue(payload["text"].endswith(TRUNC_NOTE))
-            self.assertFalse(payload["already_loaded"])
+            async def read_all():
+                token = set_model_window(400000)         # 预算 = 80000 字 → 2 页
+                try:
+                    first = await main.agent_execute_step("activate_skill", {"name": "huge-skill"})
+                    self.assertTrue(first["ok"], first)
+                    page = first["result"]
+                    self.assertEqual(page["total_chars"], len(body))
+                    self.assertFalse(page["truncated"])
+                    self.assertEqual(page["sections"][0]["title"], "总览")
+                    self.assertIn("细节", [s["title"] for s in page["sections"]])
+                    parts = [page["text"]]
+                    offset = page["next_offset"]
+                    pages = 1
+                    while offset is not None:
+                        nxt = await main.agent_execute_step("activate_skill", {"name": "huge-skill", "offset": offset})
+                        self.assertTrue(nxt["ok"], nxt)
+                        parts.append(nxt["result"]["text"])
+                        offset = nxt["result"]["next_offset"]
+                        pages += 1
+                    return "".join(parts), pages
+                finally:
+                    main._AGENT_RUN_CHAT.reset(token)
+            joined, pages = asyncio.run(read_all())
+            self.assertEqual(joined, body)                # 断言：拼回来和原文一致
+            self.assertEqual(pages, 2)
         finally:
             os.remove(path)
 
-    def test_repeat_call_is_idempotent_in_same_run(self):
-        path = write_custom_skill("idem-skill", "短正文")
+    def test_page_size_follows_model_window(self):
+        token = set_model_window(100000)
+        try:
+            self.assertEqual(main._agent_skill_read_budget_chars(), 20000)
+        finally:
+            main._AGENT_RUN_CHAT.reset(token)
+        self.assertEqual(main._agent_skill_read_budget_chars(), 6400)   # 窗口未知 → 32K 保守预算
+
+    def test_repeat_call_allows_reading_again(self):
+        path = write_custom_skill("idem-skill", "短正文甲乙丙")
         try:
             async def go():
                 first = await main.agent_execute_step("activate_skill", {"name": "idem-skill"})
@@ -136,8 +199,8 @@ class ActivateSkillToolTests(unittest.TestCase):
             self.assertTrue(second["ok"])
             self.assertFalse(first["result"]["already_loaded"])
             self.assertTrue(second["result"]["already_loaded"])
-            self.assertEqual(second["result"]["characters"], 0)
-            self.assertIn("已加载", second["result"]["text"])
+            self.assertEqual(second["result"]["text"], "短正文甲乙丙")   # 不再只回「已加载」
+            self.assertIn("已读过", second["result"]["note"])
         finally:
             os.remove(path)
 
@@ -153,6 +216,72 @@ class ActivateSkillToolTests(unittest.TestCase):
         finally:
             os.remove(path)
 
+    def test_read_skill_by_section(self):
+        body = "# 总览\n\n开头\n\n## 配色\n\n红黄蓝\n\n## 构图\n\n三分法"
+        path = write_custom_skill("section-skill", body)
+        try:
+            async def go():
+                return await main.agent_execute_step("read_skill", {"name": "section-skill", "section": "配色"})
+            result = asyncio.run(go())
+            self.assertTrue(result["ok"], result)
+            page = result["result"]
+            self.assertEqual(page["section"], "配色")
+            self.assertIn("红黄蓝", page["text"])
+            self.assertNotIn("三分法", page["text"])
+        finally:
+            os.remove(path)
+
+    def test_read_skill_unknown_section_reports_choices(self):
+        path = write_custom_skill("section-miss", "# 一\nA")
+        try:
+            async def go():
+                return await main.agent_execute_step("read_skill", {"name": "section-miss", "section": "不存在"})
+            result = asyncio.run(go())
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["code"], "skill_section_not_found")
+            self.assertIn("可用章节", result["error"])
+        finally:
+            os.remove(path)
+
+    def test_read_skill_file_and_traversal_guard(self):
+        path = write_custom_skill("file-skill", "正文")
+        write_package_file("file-skill", "references/style.md", "风格参考" * 1000)
+        outside = os.path.join(tempfile.mkdtemp(prefix="outside-"), "secret.txt")
+        with open(outside, "w", encoding="utf-8") as fh:
+            fh.write("不该被读到")
+        link = os.path.join(SKILLS.skills_dir(), "file-skill", "references", "leak.md")
+        try:
+            os.symlink(outside, link)
+        except OSError:
+            link = ""
+        try:
+            async def go():
+                ok = await main.agent_execute_step("read_skill_file",
+                                                   {"name": "file-skill", "path": "references/style.md"})
+                dotdot = await main.agent_execute_step("read_skill_file",
+                                                         {"name": "file-skill", "path": "../file-skill.json"})
+                absolute = await main.agent_execute_step("read_skill_file",
+                                                           {"name": "file-skill", "path": "/etc/passwd"})
+                symlink = (await main.agent_execute_step("read_skill_file",
+                                                           {"name": "file-skill", "path": "references/leak.md"})
+                           if link else {"ok": False, "code": "skipped"})
+                return ok, dotdot, absolute, symlink
+            ok, dotdot, absolute, symlink = asyncio.run(go())
+            self.assertTrue(ok["ok"], ok)
+            self.assertEqual(ok["result"]["total_chars"], 4000)
+            self.assertIn("风格参考", ok["result"]["text"])
+            self.assertFalse(dotdot["ok"])
+            self.assertEqual(dotdot["code"], "invalid_args")
+            self.assertFalse(absolute["ok"])
+            self.assertFalse(symlink["ok"])
+            self.assertIn(symlink["code"], ("skill_file_outside", "skipped"))
+        finally:
+            if link:
+                os.remove(link)
+            os.remove(path)
+            shutil.rmtree(os.path.join(SKILLS.skills_dir(), "file-skill"), ignore_errors=True)
+            shutil.rmtree(os.path.dirname(outside), ignore_errors=True)
+
     def test_unknown_skill_reports_error_without_raising(self):
         async def go():
             return await main.agent_execute_step("activate_skill", {"name": "no-such-skill"})
@@ -167,6 +296,46 @@ class ActivateSkillToolTests(unittest.TestCase):
         result = asyncio.run(go())
         self.assertFalse(result["ok"])
         self.assertEqual(result["code"], "invalid_args")
+
+
+class ListSkillsTests(unittest.TestCase):
+    """C2：装 100 个技能时能搜到第 99 个；描述完整、支持翻页。"""
+
+    def setUp(self):
+        folder = SKILLS.skills_dir()
+        self.paths = []
+        for index in range(100):
+            sid = "bulk-skill-%02d" % index
+            self.paths.append(write_custom_skill(
+                sid, "正文 %d" % index,
+                description="这是一个编号 %d 的批量技能，用来验证不写死 60 个也能搜到" % index))
+
+    def tearDown(self):
+        for path in self.paths:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def test_find_99th_skill(self):
+        async def go():
+            return await main.agent_execute_step("list_skills", {"query": "bulk-skill-99"})
+        result = asyncio.run(go())
+        self.assertTrue(result["ok"], result)
+        ids = [item["id"] for item in result["result"]["items"]]
+        self.assertIn("bulk-skill-99", ids)
+
+    def test_description_is_complete_and_paging_works(self):
+        async def go():
+            return (await main.agent_execute_step("list_skills", {"query": "bulk-skill-99"})
+                    , await main.agent_execute_step("list_skills", {"offset": 0, "limit": 10})
+                    , await main.agent_execute_step("list_skills", {"offset": 10, "limit": 10}))
+        one, first, second = asyncio.run(go())
+        self.assertEqual(len(one["result"]["items"][0]["description"]), len("这是一个编号 99 的批量技能，用来验证不写死 60 个也能搜到"))
+        self.assertEqual(len(first["result"]["items"]), 10)
+        self.assertEqual(first["result"]["next_offset"], 10)
+        self.assertEqual(second["result"]["offset"], 10)
+        self.assertGreaterEqual(one["result"]["total"], 1)
 
 
 if __name__ == "__main__":

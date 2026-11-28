@@ -5,7 +5,7 @@
   - 请求顶层可选 skill_id（str，缺省 ""，最长 64）
   - 只有 registry 里查得到且 enabled=true 才应用；否则 HTTP 400「技能不存在或未启用：<id>」
   - 应用方式：把技能段落追加到 system prompt 末尾，不动既有提示词结构
-  - skill_prompt 超过 AGENT_SKILL_PROMPT_MAX_CHARS 字符截断并标注
+  - C1 起 skill_prompt 不再截断：超长正文按模型窗口预算给第一页 + 接续说明
 
 技能都写在临时数据目录里，不碰仓库 data/；不调模型、不起服务。
 """
@@ -135,17 +135,19 @@ class SkillPromptTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 400)
         self.assertIn(sid, str(caught.exception.detail))
 
-    def test_long_prompt_is_truncated(self):
-        too_long = "字" * (main.AGENT_SKILL_PROMPT_MAX_CHARS + 10000)
+    def test_long_prompt_pages_without_truncation(self):
+        too_long = "字" * 30000
         sid = write_skill("novai-test-skill-long", prompt=too_long)
         text = build_prompt(sid)
-        self.assertIn(main.AGENT_SKILL_TRUNCATED_NOTE, text)
+        # C1：不再出现截断标记；第一页按预算给，并告诉模型怎么继续读
+        self.assertNotIn("已截断", text)
         self.assertNotIn(too_long, text)
+        self.assertIn("技能正文共 30000 字", text)
+        self.assertIn("read_skill(name=", text)
         body = text.split("—— 以下技能说明必须遵守 ——\n", 1)[1]
-        body = body[:body.index(main.AGENT_SKILL_TRUNCATED_NOTE)]
-        self.assertEqual(len(body), main.AGENT_SKILL_PROMPT_MAX_CHARS)
-        # 长度受控：基线 + 标题/说明 + 上限 + 截断标记
-        self.assertLess(len(text), len(build_prompt("")) + main.AGENT_SKILL_PROMPT_MAX_CHARS + 1000)
+        self.assertTrue(body.startswith("字" * 100))
+        # 长度受控：基线 + 标题/说明 + 一页预算 + 接续说明
+        self.assertLess(len(text), len(build_prompt("")) + main._agent_skill_read_budget_chars() + 1500)
 
     def test_endpoint_rejects_unknown_skill_before_streaming(self):
         """坏技能必须在开流之前就 400，而不是让前端先收到 200 再吃一个 error 事件。"""

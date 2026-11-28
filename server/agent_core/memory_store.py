@@ -973,6 +973,66 @@ def opening_text(profile: Any, progress_text: str = "", thread_summary: str = ""
     return (PROGRESS_RULE + "\n\n" + "\n\n".join(parts))[:max_chars]
 
 
+def related_lines(rows: Sequence[Any], limit: int = RELATED_LIMIT) -> List[str]:
+    """select_related 的结果 → 「- 来源会话标题：一句话（日期）」（最多 limit 条）。
+
+    rows 里的 text 已经是「标题：一句话」这种展示行（见 thread_lines）；有 origin / title 就带上出处，
+    没有就只给正文——序号和分值不给模型看。"""
+    out: List[str] = []
+    for row in list(rows or [])[:max(0, int(limit or 0))]:
+        if not isinstance(row, dict):
+            body = _one_line(row)
+        else:
+            body = _one_line(row.get("text") or row.get("summary") or "")
+            origin = _one_line(row.get("origin") or row.get("thread_title") or "")
+            body = ("%s（%s）" % (body, origin)) if (origin and origin not in body) else body
+        if body and body not in out:
+            out.append(body)
+    return out
+
+
+def opening_bundle(profile: Any, progress_text: str = "", thread_summary: str = "",
+                   global_prefs: Any = None, related: Any = None,
+                   budget_tokens: int = 0, max_chars: int = OPENING_MAX_CHARS) -> str:
+    """A3：Codex 新会话第一轮注入的「画布记忆」段（纯函数，调用方负责读盘 / 判断开关）。
+
+    组成（顺序固定，最相关的在前，超预算按行从后往前砍）：
+      1) 档案 + 上次整体方案进度 + 本对话摘要（opening_text，本身已压到 800 字以内）
+      2) 已确认的 global 长期偏好（所有画布通用）
+      3) select_related 选出的最相关旧会话片段（≤ 5 条，每条带来源标题）
+    budget_tokens = 记忆层预算（窗口的 8%）；0 = 不限，只用 max_chars 兜底。
+    全空返回空串——「智能记忆」关掉时调用方根本不调这里，一个字都不注入。"""
+    parts: List[str] = []
+    base = opening_text(profile, progress_text=progress_text, thread_summary=thread_summary,
+                        lines=[], max_chars=max_chars)
+    if base:
+        parts.append(base)
+    prefs = [_one_line(item)[:PROFILE_PREF_MAX] for item in (global_prefs or [])]
+    prefs = [text for text in prefs if text]
+    if prefs:
+        parts.append("【所有画布通用的长期偏好】（用户确认过的，做方案时默认照做）\n"
+                     + "\n".join("- " + text for text in prefs[:PROFILE_PREFS_MAX]))
+    rows = related_lines(related)
+    if rows:
+        parts.append("【之前会话里最相关的记录】（只作参考，细节以当前画布和这次指令为准）\n"
+                     + "\n".join("- " + row for row in rows))
+    if not parts:
+        return ""
+    text = "\n\n".join(parts)
+    if int(budget_tokens or 0) <= 0:
+        return text
+    # 超预算：按行从前往后保留（档案与偏好在前，相关的旧会话在后，先丢后者）
+    kept: List[str] = []
+    spent = 0
+    for row in text.splitlines():
+        cost = estimate_tokens(row) + 1
+        if kept and spent + cost > int(budget_tokens):
+            break
+        kept.append(row)
+        spent += cost
+    return "\n".join(kept).strip()
+
+
 # ---------------------------------------------------------------------------
 # 落盘：data/agent_memory/{画布}.profile.json（目录由调用方传）
 # ---------------------------------------------------------------------------

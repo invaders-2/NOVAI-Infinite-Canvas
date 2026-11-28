@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import ssl
 import urllib.error
@@ -30,10 +31,15 @@ import zipfile
 
 API_URL = "https://edith.xiaohongshu.com/api/sns/v1/creator/red_skill/get_skill_bundle"
 CDN_HOST_SUFFIX = ".xhscdn.com"
+# 安全上限（不是内容上限）：单文件 1MB、包 10MB、解压后 20MB。都可用环境变量调整；
+# 超限错误写清是哪个文件、多大、上限多少，不静默截断。
 MAX_MARKDOWN_BYTES = 1024 * 1024
 MAX_BUNDLE_BYTES = 10 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
+ENV_MAX_MARKDOWN_BYTES = "NOVAI_SKILL_MAX_MARKDOWN_BYTES"
+ENV_MAX_BUNDLE_BYTES = "NOVAI_SKILL_MAX_BUNDLE_BYTES"
+ENV_MAX_UNCOMPRESSED_BYTES = "NOVAI_SKILL_MAX_UNCOMPRESSED_BYTES"
 MAX_SKILL_DEPTH = 3
 TIMEOUT_SECONDS = 20
 _MAX_REDIRECTS = 3
@@ -45,6 +51,42 @@ _PREFIX_RE = re.compile(r"^redskill:(?://)?", re.IGNORECASE)
 _NETWORK_ERRORS = (urllib.error.URLError, OSError, ssl.SSLError)
 
 _SSL_CONTEXT = None
+
+
+def _env_size(name, default, maximum):
+    """读环境变量里的字节上限：1024–maximum 之间才认，脏值 / 越界回默认。"""
+    try:
+        value = int(str(os.environ.get(name) or "").strip())
+    except (TypeError, ValueError):
+        return default
+    return value if 1024 <= value <= maximum else default
+
+
+def max_markdown_bytes():
+    return _env_size(ENV_MAX_MARKDOWN_BYTES, MAX_MARKDOWN_BYTES, 512 * 1024 * 1024)
+
+
+def max_bundle_bytes():
+    return _env_size(ENV_MAX_BUNDLE_BYTES, MAX_BUNDLE_BYTES, 2 * 1024 * 1024 * 1024)
+
+
+def max_uncompressed_bytes():
+    return _env_size(ENV_MAX_UNCOMPRESSED_BYTES, MAX_UNCOMPRESSED_BYTES, 4 * 1024 * 1024 * 1024)
+
+
+def _human_size(value):
+    value = int(value or 0)
+    if value and value % (1024 * 1024) == 0:
+        return "%dMB" % (value // (1024 * 1024))
+    if value and value % 1024 == 0:
+        return "%dKB" % (value // 1024)
+    return "%d 字节" % value
+
+
+def _limit_error(label, size, limit, env_name):
+    return ("%s %d 字节（%s），超过上限 %d 字节（%s；这是安全上限，不是内容上限；"
+            "可用环境变量 %s 调整），已拒绝安装"
+            % (label, int(size or 0), _human_size(size), int(limit or 0), _human_size(limit), env_name))
 
 
 class RedSkillError(ValueError):
@@ -194,7 +236,7 @@ def _download_bundle(zip_url):
         })
         try:
             with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-                raw = response.read(MAX_BUNDLE_BYTES + 1)
+                raw = response.read(max_bundle_bytes() + 1)
                 break
         except urllib.error.HTTPError as exc:
             code = exc.code
@@ -218,9 +260,8 @@ def _download_bundle(zip_url):
                 "无法下载 RedSkill 技能包：%s；请检查网络或代理后重试" % _describe_network_error(exc), 502)
     else:
         raise RedSkillError("技能包下载重定向超过 %d 跳，已停止" % _MAX_REDIRECTS, 502)
-    if len(raw) > MAX_BUNDLE_BYTES:
-        raise RedSkillError(
-            "RedSkill 技能包超过 10MB 上限（已读取 %d 字节），已拒绝安装" % len(raw), 413)
+    if len(raw) > max_bundle_bytes():
+        raise RedSkillError(_limit_error("RedSkill 技能包", len(raw), max_bundle_bytes(), ENV_MAX_BUNDLE_BYTES), 413)
     return raw
 
 
@@ -268,11 +309,16 @@ def _read_bundle(raw):
     with archive:
         entries = _archive_entries(archive)
         total = 0
-        for info in entries.values():
-            total += int(info.file_size or 0)
-            if total > MAX_UNCOMPRESSED_BYTES:
+        limit = max_uncompressed_bytes()
+        for name, info in entries.items():
+            size = int(info.file_size or 0)
+            total += size
+            if total > limit:
                 raise RedSkillError(
-                    "技能包解压后超过 20MB 上限（疑似异常压缩包），已拒绝安装", 413)
+                    "技能包解压后超过上限：%s 有 %d 字节（%s），累计 %d 字节（%s）> 上限 %d 字节（%s）；"
+                    "这是安全上限，不是内容上限（可用环境变量 %s 调整），已拒绝安装"
+                    % (name, size, _human_size(size), total, _human_size(total),
+                       limit, _human_size(limit), ENV_MAX_UNCOMPRESSED_BYTES), 413)
         files = {}
         for name, info in entries.items():
             try:
@@ -302,8 +348,8 @@ def _find_skill_md(files):
 
 
 def _decode_text(raw, label):
-    if len(raw) > MAX_MARKDOWN_BYTES:
-        raise RedSkillError("%s 超过 1MB 上限" % label, 413)
+    if len(raw) > max_markdown_bytes():
+        raise RedSkillError(_limit_error(label, len(raw), max_markdown_bytes(), ENV_MAX_MARKDOWN_BYTES), 413)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -326,8 +372,10 @@ def _build_markdown(files, skill_path):
         parts.append("\n\n---\n\n## 附录：%s（随技能包内联）\n\n%s"
                      % (name[len(base):], content.strip("\n")))
     combined = "\n".join(parts) + "\n"
-    if len(combined.encode("utf-8")) > MAX_MARKDOWN_BYTES:
-        raise RedSkillError("技能正文（含 references 附录）超过 1MB 上限，已拒绝安装", 413)
+    combined_bytes = len(combined.encode("utf-8"))
+    if combined_bytes > max_markdown_bytes():
+        raise RedSkillError(_limit_error("技能正文（含 references 附录）", combined_bytes,
+                                         max_markdown_bytes(), ENV_MAX_MARKDOWN_BYTES), 413)
     return combined
 
 
@@ -357,4 +405,8 @@ def fetch_skill_bundle(identifier):
         "sha256": digest,
         "bundle_files": sorted(files),
         "source_url": zip_url,
+        # 完整包文件（name -> bytes）与 SKILL.md 在包内的路径：安装时落盘，
+        # read_skill_file 才能按需读 references / examples；调用方可按需忽略。
+        "files": files,
+        "skill_path": skill_path,
     }

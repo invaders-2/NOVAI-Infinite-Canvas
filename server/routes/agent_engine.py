@@ -206,5 +206,11 @@ async def agent_engine_models(request: Request):
             continue
         items.append({"id": row.get("id"), "provider": row.get("provider"), "model": row.get("model"),
                       "supports_tools": bool(row.get("supports_tools")),
-                      "supports_vision": bool(row.get("supports_vision"))})
+                      "supports_vision": bool(row.get("supports_vision")),
+                      # A2：窗口与自动压缩阈值（没填窗口的自定义供应商按 128k 估，estimated=true，
+                      # 界面据此在这些模型下面加一行灰字「未填窗口，按 128k 估算」，位置见模型菜单）
+                      "context_window": int(row.get("context_window") or 0),
+                      "auto_compact_tokens": int(row.get("auto_compact_tokens") or 0),
+                      "context_window_estimated": bool(row.get("context_window_estimated")),
+                      "context_window_note": str(row.get("context_window_note") or "")})
     return {"object": "list", "total": len(items), "data": items, "unsupported": unsupported}

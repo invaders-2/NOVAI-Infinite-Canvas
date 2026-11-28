@@ -35,7 +35,10 @@ import certifi
 
 from server.skills import token_store
 
+# 安全上限（不是内容上限）：单文件 1MB。可用 NOVAI_SKILL_MAX_MARKDOWN_BYTES 调整；
+# 超过时错误里写清「是哪个文件、多大、上限多少」，不静默截断。
 MAX_MARKDOWN_BYTES = 1024 * 1024
+ENV_MAX_MARKDOWN_BYTES = "NOVAI_SKILL_MAX_MARKDOWN_BYTES"
 TIMEOUT_SECONDS = 15
 VERIFY_TIMEOUT_SECONDS = 5
 RATE_LIMIT_URL = "https://api.github.com/rate_limit"
@@ -60,6 +63,34 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 
 _SYSTEM_PROXY = None        # None=未探测，""=直连
 _SSL_CONTEXT = None
+
+
+def max_markdown_bytes() -> int:
+    """单文件下载上限：环境变量优先（1KB–512MB 之间才认），否则用默认 1MB。"""
+    try:
+        value = int(str(os.environ.get(ENV_MAX_MARKDOWN_BYTES) or "").strip())
+    except (TypeError, ValueError):
+        return MAX_MARKDOWN_BYTES
+    if 1024 <= value <= 512 * 1024 * 1024:
+        return value
+    return MAX_MARKDOWN_BYTES
+
+
+def _human_size(value: int) -> str:
+    value = int(value or 0)
+    if value and value % (1024 * 1024) == 0:
+        return "%dMB" % (value // (1024 * 1024))
+    if value and value % 1024 == 0:
+        return "%dKB" % (value // 1024)
+    return "%d 字节" % value
+
+
+def _size_error(label: str, size: int) -> str:
+    limit = max_markdown_bytes()
+    return ("%s %d 字节（%s），超过单文件上限 %d 字节（%s；这是安全上限，不是内容上限；"
+            "可用环境变量 %s 调整），已拒绝安装"
+            % (label, int(size or 0), _human_size(size), limit, _human_size(limit),
+               ENV_MAX_MARKDOWN_BYTES))
 
 
 class GitHubSkillError(ValueError):
@@ -377,7 +408,7 @@ def _request_once(url, token, accept):
     request = urllib.request.Request(url, headers=_request_headers(url, token, accept))
     try:
         with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.read(MAX_MARKDOWN_BYTES + 1)
+            return response.read(max_markdown_bytes() + 1)
     except GitHubSkillError:
         raise
     except urllib.error.HTTPError as exc:
@@ -428,8 +459,8 @@ def _github_api_bytes(url, token, accept=_JSON_ACCEPT):
 
 
 def _parse_json(raw, label):
-    if len(raw) > MAX_MARKDOWN_BYTES:
-        raise GitHubSkillError("%s 响应超过 1MB 上限" % label, 413)
+    if len(raw) > max_markdown_bytes():
+        raise GitHubSkillError(_size_error("%s 响应" % label, len(raw)), 413)
     try:
         return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -481,8 +512,8 @@ def _skill_path_candidates(path):
 
 
 def _decode_markdown(raw):
-    if len(raw) > MAX_MARKDOWN_BYTES:
-        raise GitHubSkillError("SKILL.md 超过 1MB 上限", 413)
+    if len(raw) > max_markdown_bytes():
+        raise GitHubSkillError(_size_error("SKILL.md", len(raw)), 413)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -599,7 +630,7 @@ def check_token(token, timeout=VERIFY_TIMEOUT_SECONDS):
     request = urllib.request.Request(RATE_LIMIT_URL, headers=headers)
     try:
         with urlopen(request, timeout=timeout) as response:
-            raw = response.read(MAX_MARKDOWN_BYTES)
+            raw = response.read(max_markdown_bytes())
     except urllib.error.HTTPError as exc:
         status = exc.code
         try:
@@ -742,11 +773,11 @@ def _relay_request(relay_url, secret, path, params):
     request = urllib.request.Request(target, headers=headers)
     try:
         with urlopen(request, timeout=RELAY_TIMEOUT_SECONDS) as response:
-            return response.status, response.read(MAX_MARKDOWN_BYTES + 1), target
+            return response.status, response.read(max_markdown_bytes() + 1), target
     except urllib.error.HTTPError as exc:
         body = b""
         try:
-            body = exc.read(MAX_MARKDOWN_BYTES)
+            body = exc.read(max_markdown_bytes())
         except Exception:
             pass
         try:
@@ -917,7 +948,7 @@ def _fetch_direct_markdown(url):
             raise GitHubSkillError("地址不合法：%s（%s）" % (target, exc), 400)
         try:
             with urlopen(request, timeout=TIMEOUT_SECONDS, follow_redirects=False) as response:
-                raw = response.read(MAX_MARKDOWN_BYTES + 1)
+                raw = response.read(max_markdown_bytes() + 1)
                 break
         except urllib.error.HTTPError as exc:
             code = exc.code

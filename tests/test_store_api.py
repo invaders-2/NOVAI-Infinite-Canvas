@@ -459,13 +459,11 @@ class StoreLaunchTests(unittest.TestCase):
         self.assertEqual(legacy["skill_ref"], plain["skill_ref"])
         self.assertNotIn("【技能执行手册】", legacy["prompt"])
 
-    def test_skill_manual_text_truncates_at_30000(self):
+    def test_skill_manual_text_keeps_full_body(self):
+        """C1：正文不再截断，40k 字原样进手册（分段读取由助手侧按预算做）。"""
         manual = store.skill_manual_text("字" * 40000)
         self.assertTrue(manual.startswith("【技能执行手册】"))
-        self.assertIn(store.SKILL_BODY_TRUNCATED_NOTE, manual)
-        body_text = manual.split("\n", 1)[1].strip()
-        self.assertEqual(len(body_text),
-                         store.SKILL_BODY_MAX_CHARS + len(store.SKILL_BODY_TRUNCATED_NOTE))
+        self.assertEqual(manual, "【技能执行手册】\n" + "字" * 40000)
         short = store.skill_manual_text("短正文")
         self.assertEqual(short, "【技能执行手册】\n短正文")
 

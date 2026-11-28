@@ -192,7 +192,8 @@ def describe_item(item: Dict[str, Any]) -> Dict[str, Any]:
     elif kind in ("enteredReviewMode", "exitedReviewMode"):
         data.update({"tool": "review_mode", "description": "代码审查模式"})
     elif kind == "contextCompaction":
-        data.update({"tool": "compact_context", "description": "整理上下文"})
+        # Codex 自动压缩较早的对话：界面上就是一行提示，不弹卡片（tool 名保持 compact_context）
+        data.update({"tool": "compact_context", "description": "已压缩较早的对话"})
     else:
         data.update({"tool": kind or "tool", "description": "执行 " + (kind or "步骤")})
     return data

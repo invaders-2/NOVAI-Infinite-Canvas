@@ -2217,7 +2217,10 @@ MODELSCOPE_DEFAULTS_VERSION = 4
 CHAT_MODEL = os.getenv("CHAT_MODEL", "")
 IMAGE_MODEL = os.getenv("IMAGE_MODEL", "")
 SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
-MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "30"))
+# A1：旧的「最近 30 条」写死上限已取消——历史改按当前模型窗口的 token 预算取
+# （_agent_history_select / server.agent_core.context_engine.select_history_window）。
+# 环境变量 MAX_HISTORY_MESSAGES 只是可选硬上限（没设 = 不限条数），由 context_engine 在调用时读，
+# 模块里不再保留一个写死的数字。
 AI_REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "1800"))
 IMAGE_POLL_INTERVAL = float(os.getenv("IMAGE_POLL_INTERVAL", "2"))
 IMAGE_TASK_TIMEOUT = float(os.getenv("IMAGE_TASK_TIMEOUT", str(AI_REQUEST_TIMEOUT)))
@@ -8971,7 +8974,7 @@ def codex_chat_prompt(payload, history_messages=None):
         if mem:
             block = (block + "\n\n" + mem).strip() if block else mem
         parts.append(f"系统要求：\n{block}")
-    for item in (history_messages or [])[-MAX_HISTORY_MESSAGES:]:
+    for item in _agent_history_select(history_messages, model=getattr(payload, "model", "")):
         role = str(item.get("role") or "").strip()
         content = item.get("content")
         if role in {"user", "assistant"} and content:
@@ -9257,7 +9260,7 @@ def gemini_cli_chat_prompt(payload, history_messages=None):
     system_prompt = str(getattr(payload, "system_prompt", "") or "").strip()
     if system_prompt:
         parts.append(f"系统要求：\n{system_prompt}")
-    for item in (history_messages or [])[-MAX_HISTORY_MESSAGES:]:
+    for item in _agent_history_select(history_messages, model=getattr(payload, "model", "")):
         role = str(item.get("role") or "").strip()
         content = item.get("content")
         if role in {"user", "assistant"} and content:
@@ -17807,7 +17810,7 @@ def lovart_chat_prompt(payload, history_messages=None):
         if mem:
             block = (block + "\n\n" + mem).strip() if block else mem
         parts.append(f"系统要求：\n{block}")
-    history = (history_messages or [])[-MAX_HISTORY_MESSAGES:]
+    history = _agent_history_select(history_messages, model=getattr(payload, "model", ""))
     for item in history:
         role = str(item.get("role") or "").strip()
         content = item.get("content")
@@ -19744,7 +19747,7 @@ def parse_agent_decision(raw_text, message, refs, has_previous_image):
 
 def chat_agent_router_messages(payload, conversation, refs, has_previous_image):
     """意图路由的上游 messages（流式与非流式共用，保证提示词一字不差）。"""
-    history = conversation["messages"][-MAX_HISTORY_MESSAGES:]
+    history = _agent_history_select(conversation["messages"], cap_tokens=AGENT_ROUTER_HISTORY_TOKENS)
     custom_system_prompt = str(getattr(payload, "system_prompt", "") or "").strip()
     mem = memory_block(getattr(payload, "conversation_id", "") or "")
     system = (
@@ -19757,7 +19760,7 @@ def chat_agent_router_messages(payload, conversation, refs, has_previous_image):
         "reply 是可选的短状态文本。"
     )
     upstream_messages = [{"role": "system", "content": system}]
-    for item in history[-10:]:
+    for item in history:
         msg = upstream_message_from_record(item)
         if msg:
             upstream_messages.append(msg)
@@ -19892,7 +19895,7 @@ async def build_chat_text_reply(payload, conversation):
     if is_codex_provider(provider_cfg):
         model = selected_model(payload.model, (provider_cfg.get("chat_models") or CODEX_DEFAULT_CHAT_MODELS)[0])
         payload.model = model
-        text, raw = await codex_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+        text, raw = await codex_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
         return {
             "id": uuid.uuid4().hex,
             "role": "assistant",
@@ -19905,7 +19908,7 @@ async def build_chat_text_reply(payload, conversation):
     if is_gemini_cli_provider(provider_cfg):
         model = selected_model(payload.model, (provider_cfg.get("chat_models") or GEMINI_CLI_DEFAULT_CHAT_MODELS)[0])
         payload.model = model
-        text, raw = await gemini_cli_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+        text, raw = await gemini_cli_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
         return {
             "id": uuid.uuid4().hex,
             "role": "assistant",
@@ -19918,7 +19921,7 @@ async def build_chat_text_reply(payload, conversation):
     if is_lovart_provider(provider_cfg):
         model = selected_model(payload.model, (provider_cfg.get("chat_models") or LOVART_DEFAULT_CHAT_MODELS)[0])
         payload.model = model
-        text, raw = await lovart_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+        text, raw = await lovart_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
         return {
             "id": uuid.uuid4().hex,
             "role": "assistant",
@@ -19931,7 +19934,7 @@ async def build_chat_text_reply(payload, conversation):
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
     is_apimart = is_apimart_provider(provider_cfg)
     upstream_messages = [{"role": "system", "content": chat_system_prompt(payload)}]
-    for item in conversation["messages"][-MAX_HISTORY_MESSAGES:]:
+    for item in _agent_history_select(conversation["messages"], model=model):
         msg = upstream_message_from_record(item)
         if msg:
             upstream_messages.append(msg)
@@ -31936,7 +31939,7 @@ async def _canvas_llm_upstream_messages(payload, model):
     普通（非流式）和流式两个入口共用，保证两条路发出去的内容一字不差。"""
     system_prompt = (payload.system_prompt or "").strip()
     upstream_messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
-    for item in payload.messages[-MAX_HISTORY_MESSAGES:]:
+    for item in _agent_history_select(payload.messages, model=model):
         role = item.get("role")
         content = item.get("content")
         if role in {"user", "assistant"} and content:
@@ -35741,7 +35744,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
         if is_codex_provider(_codex_provider):
             model = selected_model(payload.model, (_codex_provider.get("chat_models") or CODEX_DEFAULT_CHAT_MODELS)[0])
             payload.model = model
-            text, raw = await codex_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+            text, raw = await codex_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
             assistant_message = {
                 "id": uuid.uuid4().hex,
                 "role": "assistant",
@@ -35758,7 +35761,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
         if is_gemini_cli_provider(_codex_provider):
             model = selected_model(payload.model, (_codex_provider.get("chat_models") or GEMINI_CLI_DEFAULT_CHAT_MODELS)[0])
             payload.model = model
-            text, raw = await gemini_cli_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+            text, raw = await gemini_cli_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
             assistant_message = {
                 "id": uuid.uuid4().hex,
                 "role": "assistant",
@@ -35775,7 +35778,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
         if is_lovart_provider(_codex_provider):
             model = selected_model(payload.model, (_codex_provider.get("chat_models") or LOVART_DEFAULT_CHAT_MODELS)[0])
             payload.model = model
-            text, raw = await lovart_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+            text, raw = await lovart_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
             assistant_message = {
                 "id": uuid.uuid4().hex,
                 "role": "assistant",
@@ -35792,7 +35795,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
         chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
         _conv_provider = get_api_provider(payload.provider) if payload.provider not in ("modelscope",) else {}
         _conv_is_apimart = is_apimart_provider(_conv_provider)
-        history = conversation["messages"][-MAX_HISTORY_MESSAGES:]
+        history = _agent_history_select(conversation["messages"], model=model)
         upstream_messages = [{"role": "system", "content": chat_system_prompt(payload)}]
         for item in history:
             msg = upstream_message_from_record(item)
@@ -36098,7 +36101,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
         async def codex_stream():
             yield sse_event({"type": "meta", "conversation": conversation})
             try:
-                text, raw = await codex_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+                text, raw = await codex_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
             except HTTPException as exc:
                 yield sse_event({"type": "error", "detail": exc.detail})
                 return
@@ -36126,7 +36129,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
         async def gemini_cli_stream():
             yield sse_event({"type": "meta", "conversation": conversation})
             try:
-                text, raw = await gemini_cli_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+                text, raw = await gemini_cli_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
             except HTTPException as exc:
                 yield sse_event({"type": "error", "detail": exc.detail})
                 return
@@ -36154,7 +36157,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
         async def lovart_stream():
             yield sse_event({"type": "meta", "conversation": conversation})
             try:
-                text, raw = await lovart_chat_text(payload, conversation["messages"][-MAX_HISTORY_MESSAGES:])
+                text, raw = await lovart_chat_text(payload, _agent_history_select(conversation["messages"], model=model))
             except HTTPException as exc:
                 yield sse_event({"type": "error", "detail": exc.detail})
                 return
@@ -36177,7 +36180,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
 
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
     _stream_provider = get_api_provider(payload.provider) if payload.provider not in ("modelscope",) else {}
-    history = conversation["messages"][-MAX_HISTORY_MESSAGES:]
+    history = _agent_history_select(conversation["messages"], model=model)
     upstream_messages = [{"role": "system", "content": chat_system_prompt(payload)}]
     for item in history:
         msg = upstream_message_from_record(item)
@@ -47092,6 +47095,167 @@ def _agent_tool_use_asset_preview(args, canvas):
 # 工具 8: check_task
 # ---------------------------------------------------------------------------
 
+# 技能读取的上下文预算（C1/C2）：run_id -> {context_max, model, instruction}。
+# Codex 走 MCP 子进程时没有 _AGENT_RUN_CHAT，只能按引擎下发的 X-Novai-Run-Id 找回这次运行的模型窗口。
+_AGENT_RUN_SKILL_CONTEXT = {}          # type: Dict[str, Dict[str, Any]]
+_AGENT_RUN_SKILLS_USED = {}            # type: Dict[str, List[Dict[str, str]]]
+_AGENT_RUN_SKILLS_ANNOUNCED = {}       # type: Dict[str, set]
+# 面板技能胶囊（BEAT 请求体的 skill_prompt）：只在本次 run 内可读，让 read_skill 能继续分段读
+_AGENT_RUN_INLINE_SKILLS = {}          # type: Dict[str, Dict[str, str]]
+_AGENT_RUN_SKILL_STATE_MAX = 200
+
+
+def _agent_run_skill_state_prune(now=None):
+    """只留最近 200 个 run 的技能状态，避免进程长期运行后无限增长。"""
+    if len(_AGENT_RUN_SKILL_CONTEXT) <= _AGENT_RUN_SKILL_STATE_MAX:
+        return
+    for run_id in list(_AGENT_RUN_SKILL_CONTEXT)[:-_AGENT_RUN_SKILL_STATE_MAX]:
+        _agent_run_skill_context_forget(run_id)
+
+
+def _agent_run_skill_context_remember(run_id, chat=None, instruction=""):
+    """记下这次运行的模型窗口与用户指令（C1 预算 / C2 相关性排序用）。"""
+    key = str(run_id or "").strip()
+    if not key:
+        return
+    chat = chat if isinstance(chat, dict) else {}
+    window = 0
+    try:
+        window = int(_agent_run_context_max(chat) or 0)
+    except Exception:
+        window = 0
+    _agent_run_skill_state_prune()
+    _AGENT_RUN_SKILL_CONTEXT[key] = {
+        "context_max": window,
+        "model": str(chat.get("model") or ""),
+        "instruction": str(instruction or "")[:4000],
+    }
+
+
+def _agent_run_skill_context_get(run_id):
+    return _AGENT_RUN_SKILL_CONTEXT.get(str(run_id or "").strip()) or {}
+
+
+def _agent_run_skill_context_forget(run_id):
+    key = str(run_id or "").strip()
+    if not key:
+        return
+    _AGENT_RUN_SKILL_CONTEXT.pop(key, None)
+    _AGENT_RUN_SKILLS_USED.pop(key, None)
+    _AGENT_RUN_SKILLS_ANNOUNCED.pop(key, None)
+    _AGENT_RUN_INLINE_SKILLS.pop(key, None)
+
+
+def _agent_inline_skill_register(name, body, run_id=""):
+    """把面板技能胶囊的正文登记到本次 run（只在内存里，run 结束就清）。"""
+    key = str(name or "").strip() or "面板技能"
+    text = str(body or "")
+    run_id = str(run_id or "").strip() or _agent_run_current_skill_run_id()
+    if not run_id or not text:
+        return key
+    bucket = _AGENT_RUN_INLINE_SKILLS.setdefault(run_id, {})
+    bucket[key] = text
+    return key
+
+
+def _agent_inline_skill_get(name):
+    bucket = _AGENT_RUN_INLINE_SKILLS.get(_agent_run_current_skill_run_id()) or {}
+    return str(bucket.get(str(name or "").strip()) or "")
+
+
+def _agent_skill_prompt_page_text(name, body, limit=0):
+    """面板技能胶囊的注入文本：第一页 + 接续说明（不截断正文）。"""
+    inline_name = _agent_inline_skill_register(name, body)
+    page = _agent_skill_page_result({"id": inline_name, "name": inline_name, "skill_prompt": body},
+                                    limit=limit or _agent_skill_read_budget_chars())
+    text = page["text"]
+    if page.get("has_more"):
+        text += ("\n（技能正文共 %d 字，这里只给了前 %d 字；继续读调用 read_skill(name=\"%s\", offset=%d)，"
+                 "按章节读用 read_skill(name=\"%s\", section=\"章节标题\")）"
+                 % (page["total_chars"], page["offset"] + page["page_chars"], inline_name,
+                    page["next_offset"] or page["total_chars"], inline_name))
+    return text
+
+
+def _agent_run_current_skill_run_id():
+    """当前工具调用属于哪个 run：legacy（_AGENT_RUN_ID）与 MCP（_AGENT_BEAT_RUN_ID）两条路都认。"""
+    try:
+        return str(_AGENT_BEAT_RUN_ID.get() or _AGENT_RUN_ID.get() or "").strip()
+    except Exception:
+        return ""
+
+
+def _agent_skill_context_window():
+    """当前运行的模型窗口（token）；不知道就按 32K 保守值算，绝不写死页长。"""
+    chat = None
+    try:
+        chat = _AGENT_RUN_CHAT.get()
+    except Exception:
+        chat = None
+    window = 0
+    if isinstance(chat, dict):
+        try:
+            window = int(_agent_run_context_max(chat) or 0)
+        except Exception:
+            window = 0
+    if not window:
+        try:
+            window = int(_agent_run_skill_context_get(_agent_run_current_skill_run_id()).get("context_max") or 0)
+        except Exception:
+            window = 0
+    return window or AGENT_SKILL_FALLBACK_WINDOW
+
+
+def _agent_skill_read_budget_chars():
+    """一次技能读取最多返回多少字：窗口的 20%，下限 4000。"""
+    window = _agent_skill_context_window()
+    return max(AGENT_SKILL_READ_MIN_CHARS, int(window * AGENT_SKILL_READ_RATIO))
+
+
+def _agent_skill_index_budget_chars():
+    """首轮技能索引的预算：窗口的 5%，下限 1200 字。"""
+    window = _agent_skill_context_window()
+    return max(AGENT_SKILL_INDEX_MIN_CHARS, int(window * AGENT_SKILL_INDEX_RATIO))
+
+
+def _agent_run_skill_record(run_id, skill_id, name, announce=True):
+    """记下某次运行用到的技能；C4：第一次用时在事件流里给一行「正在按《xxx》执行」。"""
+    key_run = str(run_id or "").strip()
+    if not key_run:
+        return
+    sid = str(skill_id or "").strip()
+    display = str(name or sid).strip()
+    if not sid and not display:
+        return
+    used = _AGENT_RUN_SKILLS_USED.setdefault(key_run, [])
+    if not any(str(item.get("id") or "") == sid and str(item.get("name") or "") == display for item in used):
+        used.append({"id": sid, "name": display})
+    if not announce:
+        return
+    announced = _AGENT_RUN_SKILLS_ANNOUNCED.setdefault(key_run, set())
+    key = sid or display
+    if key in announced:
+        return
+    announced.add(key)
+    try:
+        bus = _agent_run_bus_get(key_run)
+        if bus is not None:
+            _agent_run_bus_append(bus, "thought", {"text": "正在按《%s》执行" % display, "kind": "skill"})
+    except Exception as exc:
+        print("[Agent] 技能事件写入失败（不影响执行）：%r" % (exc,))
+
+
+def _agent_run_skill_note(skill, announce=True):
+    skill = skill if isinstance(skill, dict) else {}
+    _agent_run_skill_record(_agent_run_current_skill_run_id(), skill.get("id") or skill.get("skill_id"),
+                            skill.get("name") or skill.get("title"), announce=announce)
+
+
+def _agent_run_skills_used_list(run_id):
+    used = _AGENT_RUN_SKILLS_USED.get(str(run_id or "").strip()) or []
+    return [{"id": str(item.get("id") or ""), "name": str(item.get("name") or "")} for item in used]
+
+
 # 本轮已激活的技能（按 asyncio task 隔离：每个 run 一个 context，不跨请求串味）
 _AGENT_ACTIVATED_SKILLS = contextvars.ContextVar("novai_agent_activated_skills", default=None)
 
@@ -47104,36 +47268,391 @@ def _agent_activated_skills_set():
     return current
 
 
+def _agent_skill_page_result(skill, offset=0, limit=0, section="", already_loaded=False):
+    """把技能正文按预算切一页返回（C1）：total_chars / offset / next_offset / 章节目录 / 附带文件。"""
+    from server.skills import reading as skill_reading
+
+    body = skill_reading.skill_body(skill)
+    total = len(body)
+    start, end, matched = 0, None, ""
+    if str(section or "").strip():
+        located = skill_reading.locate_section(body, section)
+        if not located:
+            titles = [item["title"] for item in skill_reading.split_sections(body)[:20]]
+            raise AgentToolError(
+                "技能《%s》里没有标题匹配「%s」的章节；可用章节：%s"
+                % (skill.get("name") or skill.get("id"), str(section).strip(),
+                   "、".join(titles) or "（这个技能没有 Markdown 标题）"),
+                code="skill_section_not_found", status_code=404)
+        start, end = int(located["offset"]), int(located["end"])
+        matched = str(located["title"])
+    budget = _agent_skill_read_budget_chars()
+    page = skill_reading.page_text(body, offset, skill_reading.normalize_limit(limit, budget), start, end)
+    sections = skill_reading.split_sections(body)
+    files = skill_reading.list_package_files(skill.get("id") or "")
+    text = page["text"]
+    note = ""
+    if already_loaded:
+        note = ("（本轮已读过《%s》；这里按 %d-%d 字重新给一遍，压缩后忘了内容可以直接照这份用。）"
+                % (skill.get("name") or skill.get("id"), page["offset"], page["offset"] + len(text)))
+    has_more = page["next_offset"] is not None
+    if not text:
+        text = "（这一页没有内容：offset 已到正文末尾，正文共 %d 字）" % total
+    return {
+        "name": skill.get("id"),
+        "skill_id": skill.get("id"),
+        "title": skill.get("name") or skill.get("id"),
+        "total_chars": total,
+        "offset": page["offset"],
+        "next_offset": page["next_offset"],
+        "has_more": has_more,
+        "characters": len(page["text"]),
+        "page_chars": len(text),
+        "section": matched,
+        "sections": [{"level": item["level"], "title": item["title"], "offset": item["offset"],
+                      "chars": item["chars"]} for item in sections[:200]],
+        "section_count": len(sections),
+        "files": files,
+        "file_count": len(files),
+        "already_loaded": bool(already_loaded),
+        "note": note,
+        "truncated": False,
+        "text": text,
+    }
+
+
+def _agent_skill_mark_active(skill, name=""):
+    """激活一个技能：润色闸门、按 run 记录使用情况，并在事件流里给一行「正在按《xxx》执行」。"""
+    skill = skill if isinstance(skill, dict) else {}
+    key = str(skill.get("id") or name or "").strip()
+    if key:
+        _agent_activated_skills_set().add(key)
+    try:
+        _agent_skill_gate_activate(skill.get("id") or name or key)
+        if _AGENT_RUN_SKILL_GATE.get() and _AGENT_RUN_CANVAS_ID.get():
+            _agent_skill_gate_update(_AGENT_RUN_CANVAS_ID.get(), _AGENT_RUN_SKILL_GATE.get(), attached_at=time.time())
+    except Exception as exc:
+        print("[Agent] 技能闸门激活失败（不影响读取）：%r" % (exc,))
+    _agent_run_skill_note(skill)
+
+
 def _agent_tool_activate_skill_validate(args):
-    name = str((args or {}).get("name") or "").strip()
+    args = args if isinstance(args, dict) else {}
+    name = str(args.get("name") or "").strip()
     if not name:
         raise AgentToolError("name 不能为空（要加载哪个技能）", code="invalid_args")
     if len(name) > 64:
         raise AgentToolError("name 最长 64 位", code="invalid_args")
-    return {"name": name}
+    try:
+        offset = int(args.get("offset") or 0)
+    except (TypeError, ValueError):
+        raise AgentToolError("offset 必须是整数（从第几个字继续读）", code="invalid_args")
+    if offset < 0:
+        raise AgentToolError("offset 不能为负数", code="invalid_args")
+    try:
+        limit = int(args.get("limit") or 0)
+    except (TypeError, ValueError):
+        raise AgentToolError("limit 必须是整数（这一页最多读多少字）", code="invalid_args")
+    return {"name": name, "offset": offset, "limit": max(0, limit)}
 
 
 def _agent_tool_activate_skill_run(args):
-    """按需加载技能完整说明：返回 skill_prompt（超长截断并标注）；同一轮重复调用只回提示。"""
+    """按上下文预算分段读取技能正文；同一轮可以重复读（Codex 压缩后可能已经忘了）。"""
     name = str(args.get("name") or "").strip()
-    activated = _agent_activated_skills_set()
-    if name in activated:
-        return {"name": name, "already_loaded": True, "characters": 0, "truncated": False,
-                "text": "技能 %s 本轮已加载，完整说明见上一次 activate_skill 的返回。" % name}
-    skill = _skills_registry.get_skill(name)
-    if not skill or not skill.get("enabled"):
-        raise AgentToolError("技能不存在或未启用：%s" % name, code="skill_not_found", status_code=404)
-    prompt = str(skill.get("skill_prompt") or "")
-    truncated = len(prompt) > AGENT_SKILL_PROMPT_MAX_CHARS
-    if truncated:
-        prompt = prompt[:AGENT_SKILL_PROMPT_MAX_CHARS] + AGENT_SKILL_TRUNCATED_NOTE
-    activated.add(name)
-    _agent_skill_gate_activate(skill.get("id") or name)
-    if _AGENT_RUN_SKILL_GATE.get() and _AGENT_RUN_CANVAS_ID.get():
-        _agent_skill_gate_update(_AGENT_RUN_CANVAS_ID.get(), _AGENT_RUN_SKILL_GATE.get(), attached_at=time.time())
-    return {"name": name, "skill_id": skill.get("id"), "title": skill.get("name") or name,
-            "characters": len(prompt), "truncated": truncated, "already_loaded": False,
-            "text": prompt}
+    skill = _agent_skill_by_name(name)
+    already = name in _agent_activated_skills_set()
+    _agent_skill_mark_active(skill, name)
+    return _agent_skill_page_result(skill, offset=args.get("offset") or 0, limit=args.get("limit") or 0,
+                                    already_loaded=already)
+
+
+def _agent_skill_by_name(name, tool_name="技能"):
+    """先查本地技能注册表；查不到再按应用市场技能 id 取正文（skill_ref 注入的那类）。
+
+    市场技能没有 skills_dir/<id>/ 目录，read_skill_file 会明确说「没有保存技能包文件」。
+    """
+    sid = str(name or "").strip()
+    skill = _skills_registry.get_skill(sid)
+    if skill and skill.get("enabled"):
+        return skill
+    inline = _agent_inline_skill_get(sid)
+    if inline:
+        return {"id": sid, "name": sid, "skill_prompt": inline, "enabled": True, "inline": True}
+    body = _store_skill_body_by_id(sid) if sid else ""
+    if body:
+        return {"id": sid, "name": sid, "skill_prompt": body, "enabled": True, "store": True}
+    raise AgentToolError("%s不存在或未启用：%s" % (tool_name, sid), code="skill_not_found", status_code=404)
+
+
+def _agent_tool_read_skill_validate(args):
+    args = args if isinstance(args, dict) else {}
+    name = str(args.get("name") or "").strip()
+    if not name:
+        raise AgentToolError("name 不能为空（要读哪个技能）", code="invalid_args")
+    if len(name) > 64:
+        raise AgentToolError("name 最长 64 位", code="invalid_args")
+    section = str(args.get("section") or "").strip()
+    if len(section) > 200:
+        raise AgentToolError("section 最长 200 字", code="invalid_args")
+    try:
+        offset = int(args.get("offset") or 0)
+        limit = int(args.get("limit") or 0)
+    except (TypeError, ValueError):
+        raise AgentToolError("offset / limit 必须是整数", code="invalid_args")
+    return {"name": name, "section": section, "offset": max(0, offset), "limit": max(0, limit)}
+
+
+def _agent_tool_read_skill_run(args):
+    """按章节读技能正文（section 标题来自 activate_skill 返回的 sections / 目录）。"""
+    skill = _agent_skill_by_name(args.get("name"))
+    _agent_skill_mark_active(skill, args.get("name"))
+    return _agent_skill_page_result(skill, offset=args.get("offset") or 0, limit=args.get("limit") or 0,
+                                    section=args.get("section") or "", already_loaded=True)
+
+
+def _agent_tool_read_skill_file_validate(args):
+    from server.skills import reading as skill_reading
+
+    args = args if isinstance(args, dict) else {}
+    name = str(args.get("name") or args.get("skill") or "").strip()
+    if not name:
+        raise AgentToolError("name 不能为空（技能 id）", code="invalid_args")
+    if len(name) > 64:
+        raise AgentToolError("name 最长 64 位", code="invalid_args")
+    path = str(args.get("path") or "").strip()
+    if not path:
+        raise AgentToolError("path 不能为空（技能包内的相对路径，例如 references/style.md）", code="invalid_args")
+    if len(path) > 512:
+        raise AgentToolError("path 最长 512 字", code="invalid_args")
+    try:
+        offset = int(args.get("offset") or 0)
+        limit = int(args.get("limit") or 0)
+    except (TypeError, ValueError):
+        raise AgentToolError("offset / limit 必须是整数", code="invalid_args")
+    return {"name": name, "path": path, "offset": max(0, offset), "limit": max(0, limit)}
+
+
+def _agent_tool_read_skill_file_run(args):
+    """读技能包里的附带文件（references/examples/scripts 说明），路径必须仍在技能包目录内。"""
+    from server.skills import reading as skill_reading
+
+    skill = _agent_skill_by_name(args.get("name"))
+    _agent_skill_mark_active(skill, args.get("name"))
+    try:
+        page = skill_reading.read_package_file(
+            skill.get("id"), args.get("path"), args.get("offset") or 0,
+            skill_reading.normalize_limit(args.get("limit") or 0, _agent_skill_read_budget_chars()))
+    except skill_reading.SkillFileError as exc:
+        raise AgentToolError(str(exc), code=exc.code, status_code=exc.status_code)
+    page.update({"title": skill.get("name") or skill.get("id"), "skill_id": skill.get("id"),
+                 "has_more": page.get("next_offset") is not None, "truncated": False,
+                 "page_chars": len(page.get("text") or "")})
+    return page
+
+
+def _agent_skill_match_score(skill, terms):
+    """技能与本次指令的相关性：id/名称命中权重最高，其次标签/场景，最后描述。"""
+    if not terms:
+        return 0
+    sid = str(skill.get("id") or "").casefold()
+    name = str(skill.get("name") or "").casefold()
+    tags = " ".join(str(x) for x in (skill.get("tags") or [])).casefold()
+    scenarios = " ".join(str(x) for x in (skill.get("scenarios") or [])).casefold()
+    desc = str(skill.get("description") or "").casefold()
+    score = 0
+    for term in terms:
+        if not term:
+            continue
+        if term in sid or term in name:
+            score += 6
+        elif term in tags:
+            score += 3
+        elif term in scenarios:
+            score += 2
+        elif term in desc:
+            score += 1
+    return score
+
+
+def _agent_skill_query_terms(text):
+    """把指令切成用于相关性匹配的词：中文按 2 字滑窗，英文/数字按词，去重、最多 24 个。"""
+    raw = re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+", str(text or "").casefold())
+    terms = []
+    for item in raw:
+        if item.isascii():
+            if len(item) >= 2 and item not in terms:
+                terms.append(item)
+        else:
+            if len(item) <= 4:
+                candidates = [item]
+            else:
+                candidates = [item[i:i + 2] for i in range(0, len(item) - 1)]
+            for piece in candidates:
+                if piece not in terms:
+                    terms.append(piece)
+    return terms[:24]
+
+
+def _agent_ranked_skills(instruction="", enabled_only=True):
+    """按与指令的相关性给技能排序；没给指令就按注册表顺序（稳定的全量顺序）。"""
+    try:
+        skills = [s for s in _skills_registry.load_skills() if s.get("enabled") or not enabled_only]
+    except Exception:
+        return []
+    terms = _agent_skill_query_terms(instruction)
+    if not terms:
+        return skills
+    ranked = sorted(range(len(skills)),
+                    key=lambda i: (-_agent_skill_match_score(skills[i], terms), i))
+    return [skills[i] for i in ranked]
+
+
+def _agent_skill_index_block(instruction="", budget_chars=0):
+    """首轮技能索引（C2）：技能总数 + 与本次指令最相关的若干个（按预算），不再写死 60 个 / 80 字。"""
+    try:
+        skills = [s for s in _skills_registry.load_skills() if s.get("enabled")]
+    except Exception:
+        return ""
+    total = len(skills)
+    if not total:
+        return ""
+    budget = int(budget_chars or 0) or _agent_skill_index_budget_chars()
+    ranked = _agent_ranked_skills(instruction)
+    lines = ["\n\n【技能索引】当前共 %d 个可用技能（系统只列与本次指令最相关的若干个；"
+             "每条给完整描述，不限 80 字。需要哪个技能的完整操作说明时调用 activate_skill(name, offset=…)，"
+             "按标题读章节用 read_skill(name, section=…)，读技能包里的 references / examples 用 "
+             "read_skill_file(name, path, offset=…)。没调用前不要假设技能细节。"
+             "用户给 RedSkill 技能名（redskill:<名>）、任意 HTTPS 的 SKILL.md 直链或 GitHub 仓库地址"
+             "并要求安装时调用 install_skill(url)，只下载并校验文本，不执行仓库脚本、git clone 或终端命令；"
+             "技能说明附录列出了包内脚本时，可用 run_skill_script 运行，每次都会先请用户确认。"
+             "要找更多技能 / 换关键词搜索 / 翻页用 list_skills(query, offset, limit)，它返回完整描述）：" % total]
+    shown = 0
+    used = len("\n".join(lines))
+    for skill in ranked:
+        desc = str(skill.get("description") or "").strip().replace("\n", " ")
+        line = "- %s | %s | %s" % (skill.get("id"), skill.get("name") or skill.get("id"), desc)
+        if used + len(line) + 1 > budget and shown > 0:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        shown += 1
+    if shown < total:
+        lines.append("…还有 %d 个技能未列出：用 list_skills(query, offset, limit) 搜索或翻页（返回完整描述）。"
+                     % (total - shown))
+    return "\n".join(lines) + "\n"
+
+
+def _agent_tool_list_skills_validate(args):
+    args = args if isinstance(args, dict) else {}
+    query = str(args.get("query") or "").strip()
+    if len(query) > 200:
+        raise AgentToolError("query 最长 200 字", code="invalid_args")
+    try:
+        offset = int(args.get("offset") or 0)
+        limit = int(args.get("limit") or 0)
+    except (TypeError, ValueError):
+        raise AgentToolError("offset / limit 必须是整数", code="invalid_args")
+    return {"query": query, "offset": max(0, offset), "limit": max(1, min(limit or 20, 100))}
+
+
+def _agent_tool_list_skills_run(args):
+    """搜索 / 翻页技能索引（C2）：返回完整描述，不受 60 个 / 80 字限制。"""
+    query = str(args.get("query") or "").strip()
+    offset = int(args.get("offset") or 0)
+    limit = int(args.get("limit") or 20)
+    terms = _agent_skill_query_terms(query)
+    skills = _agent_ranked_skills(query)
+    if query:
+        matched = [s for s in skills if _agent_skill_match_score(s, terms) > 0]
+        if not matched:
+            # 一个词都没命中时退回「id / 名称 / 描述包含原查询串」的子串匹配，避免中文分词切碎导致搜不到
+            needle = query.casefold()
+            matched = [s for s in skills
+                       if needle in str(s.get("id") or "").casefold()
+                       or needle in str(s.get("name") or "").casefold()
+                       or needle in str(s.get("description") or "").casefold()]
+        skills = matched or []
+    total = len(skills)
+    page = skills[offset:offset + limit]
+    items = []
+    for skill in page:
+        from server.skills import reading as skill_reading
+        items.append({
+            "id": skill.get("id"),
+            "name": skill.get("name") or skill.get("id"),
+            "description": str(skill.get("description") or ""),
+            "tags": list(skill.get("tags") or []),
+            "category": skill.get("category") or "",
+            "characters": len(skill_reading.skill_body(skill)),
+            "has_package": bool(skill_reading.package_dir(skill.get("id"))),
+            "file_count": len(skill_reading.list_package_files(skill.get("id"))),
+        })
+    next_offset = offset + len(items) if offset + len(items) < total else None
+    return {"query": query, "total": total, "offset": offset, "limit": limit,
+            "next_offset": next_offset, "items": items,
+            "note": "描述是完整原文；要看正文用 activate_skill / read_skill。"}
+
+
+# run_skill_script 的输出目录登记（C4）：output_id -> 绝对目录，只在本进程内、最多 200 个 run。
+_AGENT_SKILL_OUTPUT_DIRS = {}          # type: Dict[str, str]
+_AGENT_SKILL_OUTPUT_MAX = 200
+
+
+def _agent_skill_output_register(directory):
+    """登记一次脚本的输出目录，返回 output_id（拼在 stdout_file 的第一段）。"""
+    root = os.path.realpath(str(directory or ""))
+    if not root or not os.path.isdir(root):
+        return ""
+    if len(_AGENT_SKILL_OUTPUT_DIRS) >= _AGENT_SKILL_OUTPUT_MAX:
+        for key in list(_AGENT_SKILL_OUTPUT_DIRS)[:max(1, len(_AGENT_SKILL_OUTPUT_DIRS) - _AGENT_SKILL_OUTPUT_MAX + 1)]:
+            _AGENT_SKILL_OUTPUT_DIRS.pop(key, None)
+    token = uuid.uuid4().hex[:12]
+    _AGENT_SKILL_OUTPUT_DIRS[token] = root
+    return token
+
+
+def _agent_tool_read_skill_output_validate(args):
+    args = args if isinstance(args, dict) else {}
+    path = str(args.get("path") or "").strip()
+    if not path:
+        raise AgentToolError("path 不能为空（run_skill_script 返回的 stdout_file / stderr_file）", code="invalid_args")
+    try:
+        offset = int(args.get("offset") or 0)
+        limit = int(args.get("limit") or 0)
+    except (TypeError, ValueError):
+        raise AgentToolError("offset / limit 必须是整数", code="invalid_args")
+    return {"path": path, "offset": max(0, offset), "limit": max(0, limit)}
+
+
+def _agent_tool_read_skill_output_run(args):
+    """读 run_skill_script 的完整输出文件（C4）：路径形如 <output_id>/_stdout.txt。"""
+    from server.skills import reading as skill_reading
+
+    raw = str(args.get("path") or "").strip().replace("\\", "/")
+    while raw.startswith("./"):
+        raw = raw[2:]
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    token = parts[0] if len(parts) > 1 else ""
+    root = _AGENT_SKILL_OUTPUT_DIRS.get(token) or ""
+    if not token or not root:
+        raise AgentToolError("输出文件不存在或已过期（服务重启后要重新运行脚本）：%s" % raw,
+                             code="skill_output_missing", status_code=404)
+    rel = "/".join(parts[1:])
+    try:
+        page = skill_reading.read_text_page(
+            rel, raw, root, args.get("offset") or 0,
+            skill_reading.normalize_limit(args.get("limit") or 0, _agent_skill_read_budget_chars()),
+            code_prefix="skill_output")
+    except skill_reading.SkillFileError as exc:
+        raise AgentToolError(str(exc), code=exc.code, status_code=exc.status_code)
+    page.update({"has_more": page.get("next_offset") is not None, "truncated": False,
+                 "output_id": token})
+    return page
+
+
+def _agent_tool_read_skill_output_preview(args):
+    return {"type": "skill_output", "path": str((args or {}).get("path") or ""),
+            "title": "读取技能脚本输出：%s" % str((args or {}).get("path") or "")}
 
 
 def _agent_tool_install_skill_validate(args):
@@ -47155,19 +47674,45 @@ def _agent_tool_install_skill_validate(args):
         "path": str((args or {}).get("path") or "").strip(),
         "ref": str((args or {}).get("ref") or "").strip(),
         "overwrite": bool((args or {}).get("overwrite")),
+        # Codex 走 MCP 时没有方案卡闸门：第一次调用只回「要用户确认」，用户点头后再带 confirm=true 装
+        "confirm": bool((args or {}).get("confirm")),
     }
 
 
-async def _agent_tool_install_skill_run(args):
-    from server.routes.agents import _import_skill_md
-    from server.skills import github_install, redskill_install
+def _agent_skill_from_codex():
+    """当前调用是不是 Codex 的 MCP 通道（有 beat run id、没有内置 producer 的 run id）。"""
+    try:
+        return bool(_AGENT_BEAT_RUN_ID.get()) and not bool(_AGENT_RUN_ID.get())
+    except Exception:
+        return False
 
+
+async def _agent_tool_install_skill_run(args):
+    from server.routes.agents import _import_skill_md, _write_skill_definition
+    from server.skills import github_install, redskill_install, reading as skill_reading, script_runner
+
+    # C3：Codex 路径没有方案卡确认，安装前先问用户（第一次调用只回提示，不下载、不写盘）
+    if _agent_skill_from_codex() and not args.get("confirm"):
+        return {
+            "ok": True,
+            "needs_confirmation": True,
+            "url": str(args.get("url") or ""),
+            "message": ("安装技能会下载并写入本机技能目录，需要用户确认。请先把技能名 / 来源 / 会写入哪台机器"
+                        "告诉用户，等用户明确同意后再调用 install_skill(url=…, confirm=true)；"
+                        "用户没同意之前不要假装已经装好。"),
+        }
     redskill_id = redskill_install.parse_redskill_ref(args.get("url"))
     redskill_meta = None
+    bundle_files = {}
+    bundle_skill_path = ""
+    bundle_source_url = ""
     try:
         if redskill_id:
             fetched = await asyncio.to_thread(redskill_install.fetch_skill_bundle, redskill_id)
             source = {"repository": "redskill", "ref": fetched["version"], "path": "SKILL.md"}
+            bundle_files = fetched.get("files") or {}
+            bundle_skill_path = str(fetched.get("skill_path") or "SKILL.md")
+            bundle_source_url = str(fetched.get("source_url") or "")
             redskill_meta = {
                 "identifier": fetched["identifier"],
                 "version": fetched["version"],
@@ -47175,6 +47720,20 @@ async def _agent_tool_install_skill_run(args):
                 "bundle_files": fetched["bundle_files"],
                 "source_url": fetched["source_url"],
             }
+            markdown = str(fetched.get("markdown") or "")
+            # 包里带脚本：正文末尾附上脚本清单，模型才知道能用 run_skill_script 跑（运行前用户确认）
+            if bundle_files:
+                prefix = bundle_skill_path.rsplit("/", 1)[0] + "/" if "/" in bundle_skill_path else ""
+                scripts = sorted(
+                    name[len(prefix):] for name in bundle_files
+                    if name.startswith(prefix) and not name[len(prefix):].startswith("__MACOSX/")
+                    and os.path.splitext(name)[1].lower() in script_runner.SCRIPT_EXTS)
+                appendix = script_runner.scripts_appendix({
+                    "scripts": scripts,
+                    "requirements": "requirements.txt" if (prefix + "requirements.txt") in bundle_files else ""})
+                if appendix:
+                    markdown = markdown.rstrip() + appendix + "\n"
+            fetched["markdown"] = markdown
         else:
             fetched = await asyncio.to_thread(
                 github_install.fetch_skill_markdown,
@@ -47195,26 +47754,63 @@ async def _agent_tool_install_skill_run(args):
         if exc.status_code == 400:          # 400 只有正文为空/超限/解析失败这三种
             detail = "该地址返回的不是合法 SKILL.md：%s" % detail
         raise AgentToolError(detail, code="skill_import_failed", status_code=exc.status_code)
-    skill = installed["skill"]
-    # 导入默认不启用（安全加固）：只有本来就 enabled 的技能才顺手激活并回正文；
-    # 否则明确告诉模型「已导入未启用」，避免它假装已经能用。
-    enabled = bool(skill.get("enabled"))
-    activation = _agent_tool_activate_skill_run({"name": skill["id"]}) if enabled else None
+    skill_id = installed["skill"]["id"]
+    package_error = ""
+    if bundle_files:
+        try:
+            await asyncio.to_thread(script_runner.save_package, skill_id, bundle_files,
+                                    bundle_skill_path, bundle_source_url)
+        except Exception as exc:       # 技能本身已装好；包文件落盘失败只影响 references / 脚本
+            package_error = "技能已安装，但包内附带文件保存失败：%s" % exc
+    # C3：用户已经点过安装（这条工具本身在确认闸门里），装完就启用，同一 run 立刻能 list / activate。
+    enabled = bool(installed["skill"].get("enabled"))
+    if not enabled:
+        full = _skills_registry.get_skill(skill_id)
+        if full:
+            full["enabled"] = True
+            full["available"] = True
+            try:
+                _write_skill_definition(full)
+                enabled = True
+                installed["skill"] = _skills_registry.public_skill(
+                    _skills_registry.get_skill(skill_id) or full, kind="skill")
+            except Exception as exc:
+                package_error = (package_error + "；" if package_error else "") + "启用技能失败：%s" % exc
+    activation = _agent_tool_activate_skill_run({"name": skill_id}) if enabled else None
+    full_skill = _skills_registry.get_skill(skill_id) or {}
+    characters = len(str(full_skill.get("skill_prompt") or ""))
+    attached = skill_reading.attached_file_count(skill_id)
+    display = str(installed["skill"].get("name") or skill_id)
+    summary = "已安装 %s（%d 字，%d 个附带文件）" % (display, characters, attached)
     payload = {
         "ok": True,
-        "skill": skill,
+        "skill": installed["skill"],
         "created": installed["created"],
         "repository": source["repository"],
         "ref": source["ref"],
         "path": source["path"],
         "enabled": enabled,
         "activation": activation,
+        "characters": characters,
+        "attached_files": attached,
+        "installed_summary": summary,
+        "message": summary,
     }
     if not enabled:
         payload["note"] = ("已导入但未启用：请告诉用户到「设置 → 技能」打开「%s」的开关后再用，"
-                           "不要假装它已经可用。" % (skill.get("name") or skill.get("id")))
+                           "不要假装它已经可用。" % display)
+    if package_error:
+        payload["package_error"] = package_error
     if redskill_meta is not None:
         payload["redskill"] = redskill_meta
+    # 界面一行「已安装 xxx（N 字，M 个附带文件）」：写进这次运行的事件流
+    run_id = _agent_run_current_skill_run_id()
+    try:
+        bus = _agent_run_bus_get(run_id) if run_id else None
+        if bus is not None:
+            _agent_run_bus_append(bus, "thought", {"text": summary, "kind": "skill"})
+    except Exception as exc:
+        print("[Agent] 安装提示写入失败（不影响安装）：%r" % (exc,))
     return payload
 
 
@@ -47268,11 +47864,44 @@ async def _agent_tool_run_skill_script_run(args):
         raise AgentToolError(str(exc), code=exc.code, status_code=exc.status_code)
     except OSError as exc:
         raise AgentToolError("脚本启动失败：%s" % exc, code="skill_script_failed", status_code=500)
+    full_out = str(result.get("stdout") or "")
+    full_err = str(result.get("stderr") or "")
     result["files"] = [{"name": rel, "url": output_url_for("%s/%s" % (run_dir, rel))} for rel in result["files"]]
     result["skill"] = args["skill"]
+    # C4：完整输出落文件（不丢内容），只把前一段回给模型；后面用 read_skill_output 继续读。
+    token = _agent_skill_output_register(output_dir)
+    head_limit = script_runner.MAX_OUTPUT_CHARS
+    paths = {}
+    for name, text in (("_stdout.txt", full_out), ("_stderr.txt", full_err)):
+        if not text or not token:
+            continue
+        try:
+            with open(os.path.join(output_dir, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+            paths[name] = "%s/%s" % (token, name)
+        except OSError as exc:
+            print("[Agent] 技能脚本输出落盘失败（不影响结果）：%r" % (exc,))
+
+    def _head(text, name):
+        head = script_runner.clip_head(text, head_limit)
+        if len(text) > head_limit and paths.get(name):
+            head += ("\n…（输出共 %d 字，这里给了前 %d 字；用 read_skill_output(path=\"%s\", offset=%d) 继续读，"
+                     "内容完整落在这个文件里）" % (len(text), head_limit, paths[name], head_limit))
+        return head
+
+    result["stdout_chars"] = len(full_out)
+    result["stderr_chars"] = len(full_err)
+    result["stdout_file"] = paths.get("_stdout.txt") or ""
+    result["stderr_file"] = paths.get("_stderr.txt") or ""
+    result["stdout"] = _head(full_out, "_stdout.txt")
+    result["stderr"] = _head(full_err, "_stderr.txt")
+    hint_file = ("完整输出在 %s，用 read_skill_output(path=\"%s\", offset=…) 继续读。"
+                 % (result["stdout_file"] or result["stderr_file"], result["stdout_file"] or result["stderr_file"])
+                 if (result["stdout_file"] or result["stderr_file"]) else "")
     if result["timed_out"]:
-        raise AgentToolError("脚本运行超过 %d 秒被终止（%s）；已输出：%s" % (
-            result["timeout"], result["script"], (result["stdout"] or result["stderr"])[-400:] or "（无）"),
+        raise AgentToolError("脚本运行超过 %d 秒被终止（%s）；已输出：%s%s" % (
+            result["timeout"], result["script"], (full_out or full_err)[-400:] or "（无）",
+            ("；" + hint_file) if hint_file else ""),
             code="skill_script_timeout", status_code=504)
     if not result["ok"]:
         if result["missing_modules"]:
@@ -47280,10 +47909,14 @@ async def _agent_tool_run_skill_script_run(args):
             if result.get("requirements"):
                 hint += "技能包里有 requirements.txt，"
             hint += "请告诉用户需要先安装这些依赖（不要自行安装），装好后再运行。"
-            raise AgentToolError(hint, code="skill_script_missing_deps", status_code=424, recoverable=False)
-        raise AgentToolError("脚本退出码 %s（%s）：%s" % (
-            result["exit_code"], result["script"], (result["stderr"] or result["stdout"])[-1200:] or "（无输出）"),
+            raise AgentToolError(hint + ("；" + hint_file if hint_file else ""),
+                                 code="skill_script_missing_deps", status_code=424, recoverable=False)
+        raise AgentToolError("脚本退出码 %s（%s）：%s%s" % (
+            result["exit_code"], result["script"], (full_err or full_out)[-1200:] or "（无输出）",
+            ("；" + hint_file) if hint_file else ""),
             code="skill_script_failed", status_code=422)
+    if hint_file and (len(full_out) > head_limit or len(full_err) > head_limit):
+        result["message"] = hint_file
     return result
 
 
@@ -49288,11 +49921,40 @@ def _agent_tool_remember_validate(args):
 
 
 def _agent_tool_remember_run(args):
-    added = agent_memory_add(args["canvas_id"], args["scope"], args["texts"], source="user")
-    where = "所有画布" if args["scope"] == "global" else "这张画布"
-    return {"memory": {"action": "remember", "scope": args["scope"], "items": added,
-                       "already": len(args["texts"]) - len(added)},
-            "message": (f"已记住（{where}）：" + "、".join(i["text"] for i in added)) if added else "这些之前就记着了"}
+    """A3：模型说「记住」只生成**待确认候选**（pending），绝不直接写长期记忆。
+
+    用户在记忆面板勾选确认后（POST /api/agent/memory/confirm）才进长期记忆与画布档案；
+    模型自己在回复里不许说「已经记住了」。"""
+    canvas_id = args["canvas_id"]
+    scope = args["scope"]
+    where = "所有画布" if scope == "global" else "这张画布"
+    store = _agent_memory_store
+    incoming = [{"text": text, "scope": scope, "reason": "对话里用户要求记住"} for text in args["texts"]]
+    if store is None:
+        return {"memory": {"action": "remember", "scope": scope, "items": [], "pending": 0},
+                "message": "记忆模块不可用，这次没有提交候选。"}
+    thread_id = _agent_v2_memory_target_thread(canvas_id, str(_AGENT_RUN_THREAD_ID.get() or ""))
+    try:
+        with _AGENT_THREAD_LOCK:
+            doc = _agent_thread_doc_load(canvas_id)
+            thread = _agent_thread_find(doc, thread_id) if thread_id else None
+            if thread is None:
+                doc, thread = _agent_thread_ensure_active(canvas_id)
+                thread_id = str(thread.get("id") or "")
+            merged = store.merge_candidates(thread.get("memory_candidates"), incoming, thread_id=thread_id)
+            thread["memory_candidates"] = merged
+            _agent_thread_doc_save(canvas_id, doc)
+    except Exception as exc:
+        print(f"[Agent] 提交记忆候选失败 {canvas_id}: {exc}", flush=True)
+        return {"memory": {"action": "remember", "scope": scope, "items": [], "pending": 0},
+                "message": "提交记忆候选失败，这次没有记下任何东西。"}
+    pending = [row for row in merged if row.get("status") == "pending"]
+    texts = [str(row.get("text") or "") for row in pending]
+    return {"memory": {"action": "remember", "scope": scope, "items": [], "pending": len(pending),
+                       "candidates": texts, "thread_id": thread_id},
+            "message": ("已提交 %d 条**待确认**记忆（%s）：%s。用户在记忆面板确认后才会长期生效——"
+                        "回复里说「已提交给你确认」，不要说已经记住。" % (len(pending), where, "、".join(texts)))
+                       if pending else "这几条已经在待确认列表或长期记忆里了"}
 
 
 def _agent_tool_remember_preview(args, canvas):
@@ -50697,13 +51359,16 @@ AGENT_TOOLS = {
         "mutates_canvas": True,
     },
     "remember": {
-        "description": "把用户明确要求长期记住的偏好记下来（项目记忆），之后每次对话都会带上。"
-                       "只在用户说「记住 / 以后都 / 默认 / 每次都」时用；items 每条一句话写清楚（如「以后默认 3:4 竖版」）。"
-                       "scope：canvas=只对这张画布，global=所有画布（品牌色、通用习惯）；拿不准用 canvas。",
+        "description": "把用户明确要求长期记住的偏好提交成**待确认候选**（项目记忆），用户在记忆面板确认后才生效，"
+                       "之后每次对话都会带上。只在用户说「记住 / 以后都 / 默认 / 每次都」时用；"
+                       "items（或单条 text）每条一句话写清楚（如「以后默认 3:4 竖版」）。"
+                       "scope：canvas=只对这张画布，global=所有画布（品牌色、通用习惯）；拿不准用 canvas。"
+                       "提交后回复「已提交给你确认」，不要说已经记住。",
         "schema": {"type": "object", "properties": {
             "canvas_id": {"type": "string"}, "items": {"type": "array", "items": {"type": "string"}},
+            "text": {"type": "string", "description": "只记一条时的简写（与 items 二选一）"},
             "scope": {"type": "string", "enum": ["canvas", "global"]}},
-            "required": ["canvas_id", "items"]},
+            "required": ["canvas_id"]},
         "validate": _agent_tool_remember_validate,
         "run": _agent_tool_remember_run,
         "preview": _agent_tool_remember_preview,
@@ -50812,14 +51477,77 @@ AGENT_TOOLS = {
         "mutates_canvas": False,
     },
     "activate_skill": {
-        "description": "加载某个技能的完整说明（超长截断并标注），只读、不改画布。系统提示里只有技能索引；"
-                       "需要某个技能的完整操作手册时调用它，name 用索引里的技能 id。同一轮重复调用会直接返回已加载提示。",
+        "description": "按上下文预算读取技能正文（不再按字数截断），只读、不改画布。返回 total_chars、offset、"
+                       "next_offset、章节目录（sections）和附带文件清单（files）；没读完就带 offset 再调一次继续读，"
+                       "或者用 read_skill(name, section=…) 按标题读某一节。同一轮可以重复读（压缩后忘了内容也能再要）。",
         "schema": {"type": "object", "properties": {
-            "name": {"type": "string", "description": "技能 id（索引里每行第一个）"}},
+            "name": {"type": "string", "description": "技能 id（索引里每行第一个）"},
+            "offset": {"type": "integer", "description": "可选：从正文第几个字开始读（用上次返回的 next_offset）"},
+            "limit": {"type": "integer", "description": "可选：这一页最多读多少字（缺省按当前模型窗口预算）"}},
             "required": ["name"]},
         "validate": _agent_tool_activate_skill_validate,
         "run": _agent_tool_activate_skill_run,
         "preview": _agent_tool_activate_skill_preview,
+        "mutates_canvas": False,
+    },
+    "read_skill": {
+        "description": "按章节读技能正文：section 用 activate_skill 返回的 sections 里的标题（精确 / 前缀 / 包含都能匹配），"
+                       "也支持 offset 在章节内继续读。返回 total_chars、offset、next_offset、text。只读、不改画布。",
+        "schema": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "技能 id"},
+            "section": {"type": "string", "description": "章节标题（来自 activate_skill 的 sections）"},
+            "offset": {"type": "integer", "description": "可选：从第几个字开始读"},
+            "limit": {"type": "integer", "description": "可选：这一页最多读多少字"}},
+            "required": ["name", "section"]},
+        "validate": _agent_tool_read_skill_validate,
+        "run": _agent_tool_read_skill_run,
+        "preview": lambda args: {"type": "skill", "name": str((args or {}).get("name") or ""),
+                                 "section": str((args or {}).get("section") or ""),
+                                 "title": "读技能章节：%s" % str((args or {}).get("section") or "")},
+        "mutates_canvas": False,
+    },
+    "read_skill_file": {
+        "description": "读技能包里的附带文件（references/、examples/、scripts 说明等），按 offset/limit 分段返回。"
+                       "path 只能是该技能包目录内的相对路径（拒绝 ../、绝对路径和符号链接逃逸）。只读、不改画布。",
+        "schema": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "技能 id"},
+            "path": {"type": "string", "description": "技能包内的相对路径，例如 references/style.md"},
+            "offset": {"type": "integer", "description": "可选：从第几个字开始读"},
+            "limit": {"type": "integer", "description": "可选：这一页最多读多少字"}},
+            "required": ["name", "path"]},
+        "validate": _agent_tool_read_skill_file_validate,
+        "run": _agent_tool_read_skill_file_run,
+        "preview": lambda args: {"type": "skill_file", "name": str((args or {}).get("name") or ""),
+                                 "path": str((args or {}).get("path") or ""),
+                                 "title": "读技能文件：%s" % str((args or {}).get("path") or "")},
+        "mutates_canvas": False,
+    },
+    "list_skills": {
+        "description": "搜索 / 翻页可用技能：query 按 id、名称、描述、标签、场景匹配（空 = 全部，按注册表顺序）；"
+                       "返回完整描述（不截断到 80 字）和 total / next_offset。首轮索引只放最相关的若干个，"
+                       "要更多技能用这个工具搜。只读、不改画布。",
+        "schema": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "可选：搜索关键词"},
+            "offset": {"type": "integer", "description": "可选：从第几个结果开始（翻页）"},
+            "limit": {"type": "integer", "description": "可选：每页条数，默认 20，最多 100"}},
+            "required": []},
+        "validate": _agent_tool_list_skills_validate,
+        "run": _agent_tool_list_skills_run,
+        "preview": lambda args: {"type": "skills", "query": str((args or {}).get("query") or ""),
+                                 "title": "搜索技能：%s" % (str((args or {}).get("query") or "全部"))},
+        "mutates_canvas": False,
+    },
+    "read_skill_output": {
+        "description": "读 run_skill_script 的完整输出文件（stdout / stderr 已落盘），按 offset/limit 分段返回，"
+                       "不会丢内容。path 用 run_skill_script 返回的 stdout_file / stderr_file 相对路径。只读。",
+        "schema": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "输出文件相对路径（run_skill_script 返回的 stdout_file / stderr_file）"},
+            "offset": {"type": "integer", "description": "可选：从第几个字开始读"},
+            "limit": {"type": "integer", "description": "可选：这一页最多读多少字"}},
+            "required": ["path"]},
+        "validate": _agent_tool_read_skill_output_validate,
+        "run": _agent_tool_read_skill_output_run,
+        "preview": _agent_tool_read_skill_output_preview,
         "mutates_canvas": False,
     },
     "install_skill": {
@@ -50827,12 +51555,14 @@ AGENT_TOOLS = {
                        "任意 HTTPS 的 SKILL.md 直链，或 GitHub 仓库地址下载、校验并安装技能，成功后立即加载技能手册。"
                        "只读取文本，不执行仓库脚本、git clone 或终端命令。GitHub 地址支持仓库根地址、/tree/、/blob/ 和 raw 地址；"
                        "其它主机只接受 https 直链（拒绝内网/保留地址和重定向到这些地址的链接，正文上限 1MB）。"
-                       "有多个 SKILL.md 时用 path 指定，ref 可指定分支或标签，overwrite=true 才允许覆盖已有技能。",
+                       "有多个 SKILL.md 时用 path 指定，ref 可指定分支或标签，overwrite=true 才允许覆盖已有技能。"
+                       "安装前必须让用户确认：Codex 路径第一次调用只回确认提示，用户同意后再带 confirm=true 调用。",
         "schema": {"type": "object", "properties": {
             "url": {"type": "string", "description": "RedSkill 技能名（redskill:<名>）、任意 HTTPS 的 SKILL.md 直链，或 GitHub 仓库地址"},
             "path": {"type": "string", "description": "可选：仓库内 SKILL.md 路径"},
             "ref": {"type": "string", "description": "可选：分支或标签"},
-            "overwrite": {"type": "boolean", "description": "是否覆盖同 ID 的已有技能，默认 false"}},
+            "overwrite": {"type": "boolean", "description": "是否覆盖同 ID 的已有技能，默认 false"},
+            "confirm": {"type": "boolean", "description": "Codex 路径必填：用户明确同意安装后再传 true；第一次调用只回确认提示"}},
             "required": ["url"]},
         "validate": _agent_tool_install_skill_validate,
         "run": _agent_tool_install_skill_run,
@@ -54947,9 +55677,28 @@ class AgentRollbackRequest(BaseModel):
 
 
 @app.get("/api/agent/tools")
-async def agent_tools_list():
-    """工具注册表目录（名称/描述/Schema），供前端与 LLM 使用。"""
-    return {"total": len(AGENT_TOOLS), "tools": _agent_build_tools_catalog()}
+async def agent_tools_list(request: Request):
+    """工具注册表目录（名称/描述/Schema），供前端与 LLM 使用。
+
+    C2：带 X-Novai-Run-Id 的请求（Codex 的 MCP 子进程）在 activate_skill 的说明里带上
+    这次运行的技能索引——技能总数 + 与本次指令最相关的若干个（按预算）。不带 run id 时
+    目录与原来逐字一致，不影响界面和旧客户端。
+    """
+    catalog = _agent_build_tools_catalog()
+    run_id = str(request.headers.get("X-Novai-Run-Id") or "").strip() if request is not None else ""
+    if run_id:
+        info = _agent_run_skill_context_get(run_id)
+        if info:
+            window = int(info.get("context_max") or 0) or AGENT_SKILL_FALLBACK_WINDOW
+            block = _agent_skill_index_block(
+                str(info.get("instruction") or ""),
+                max(AGENT_SKILL_INDEX_MIN_CHARS, int(window * AGENT_SKILL_INDEX_RATIO)))
+            if block:
+                for item in catalog:
+                    if item.get("name") == "activate_skill":
+                        item["description"] = str(item.get("description") or "") + block
+                        break
+    return {"total": len(AGENT_TOOLS), "tools": catalog}
 
 
 @app.post("/api/agent/tools/{tool_name}")
@@ -55444,9 +56193,15 @@ class AgentRunStep(BaseModel):
         return value if isinstance(value, str) else ""
 
 
-# 技能正文注入上限（字符）：绑定的技能正文会整段进系统提示，超长截断并标注；BEAT 技能胶囊的请求字段同口径。
-# 2026-11-19 从 20000 提到 40000：官方技能包正文动辄上万字，2 万字符会把执行协议 / 检查清单切掉。
-AGENT_SKILL_PROMPT_MAX_CHARS = 40000
+# 技能正文不再按字数截断（C1）：一次读多少由当前模型窗口的预算决定，模型用 offset/next_offset 继续读。
+# 单次读取最多占窗口的 20%（CJK 按 1 字≈1 token 估，和 _agent_estimate_tokens 同口径）；窗口未知时按
+# context_engine 的 32K 保守值算——这是「按预算」，不是把正文截断。
+AGENT_SKILL_READ_RATIO = 0.20
+AGENT_SKILL_READ_MIN_CHARS = 4000
+AGENT_SKILL_FALLBACK_WINDOW = 32000
+# 首轮技能索引占窗口的比例：只放「总数 + 最相关的若干个」，其余让模型用 list_skills 搜。
+AGENT_SKILL_INDEX_RATIO = 0.05
+AGENT_SKILL_INDEX_MIN_CHARS = 1200
 
 
 class AgentRunRequest(BaseModel):
@@ -55482,8 +56237,9 @@ class AgentRunRequest(BaseModel):
     budget: Dict[str, int] = {}
     # 思考强度：low/mid/high/xhigh/max，空串 = 不传（默认）；透传到本轮所有真实模型调用
     think_level: str = ""
-    # 面板挂载的技能正文（BEAT 的 / 技能胶囊）：进系统提示，不再塞进 instruction 被 4000 字截断
-    skill_prompt: str = Field("", max_length=AGENT_SKILL_PROMPT_MAX_CHARS)
+    # 面板挂载的技能正文（BEAT 的 / 技能胶囊）：进系统提示，不再塞进 instruction 被 4000 字截断。
+    # 不设 max_length（C1）：存多长就存多长，注入时按上下文预算分段。
+    skill_prompt: str = ""
     skill_name: str = Field("", max_length=120)
     # 用户 @ 点名的应用（工具）：[{name, title, description}]，系统提示里要求本轮用它
     apps: List[Dict[str, Any]] = []
@@ -55733,6 +56489,201 @@ def _agent_run_focus_text(focus, canvas):
         lines.append(f"用户视口：x={vp.get('x')} y={vp.get('y')} scale={vp.get('scale')}")
     lines.append("注意：以上只是「用户此刻的注意力」提示；画布权威状态以画布摘要为准。")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# A5 / A3：Codex 每轮拼在用户输入前面的系统段（不是用户说的话）
+#   A5 焦点：只给节点 id / 种类 / 标题 / 尺寸 / 状态，图本身让模型用 novai_view_media 读，
+#            绝不把 base64（data: URL）塞进提示词。
+#   A3 记忆：新会话第一轮注入画布记忆（档案 + 进度 + 本对话摘要 + 全局偏好 + 相关旧会话）。
+# ---------------------------------------------------------------------------
+_AGENT_DATA_URL_RE = re.compile(r"data:[\w.+-]+/[\w.+-]+;base64,[A-Za-z0-9+/=\s]+", re.I)
+AGENT_FOCUS_BRIEF_LIMIT = 12
+AGENT_FOCUS_URL_MAX = 300
+
+
+def _agent_node_size_text(node):
+    """节点尺寸：优先生成结果的真实像素，其次画布显示尺寸（w / h）；都没有返回空串。"""
+    if not isinstance(node, dict):
+        return ""
+    out = _agent_beat_out(node) or {}
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    for source in (out, data):
+        try:
+            width = int(source.get("width") or 0)
+            height = int(source.get("height") or 0)
+        except (TypeError, ValueError):
+            width = height = 0
+        if width > 0 and height > 0:
+            return "%d×%d" % (width, height)
+    try:
+        width = int(node.get("w") or 0)
+        height = int(node.get("h") or 0)
+    except (TypeError, ValueError):
+        width = height = 0
+    return "%d×%d" % (width, height) if width > 0 and height > 0 else ""
+
+
+def _agent_brief_url(url):
+    """参考图 / 视频地址：data:（base64）一律换成一句说明，别把图片本身塞进提示词。"""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if text.lower().startswith("data:"):
+        return "［内嵌图片已省略，让用户重新上传或直接用画布节点］"
+    return text if len(text) <= AGENT_FOCUS_URL_MAX else text[:AGENT_FOCUS_URL_MAX] + "…"
+
+
+def _agent_run_focus_brief(focus, canvas):
+    """A5：本轮焦点（选中节点 / 参考 / 视口）→ 每轮拼进 Codex 用户输入前面的一段。"""
+    focus = focus if isinstance(focus, dict) else {}
+    nodes = _agent_nodes_by_id(canvas) if isinstance(canvas, dict) else {}
+    roles = {}
+    for ref in focus.get("references") or []:
+        if isinstance(ref, dict) and str(ref.get("source") or "node") == "node":
+            roles[str(ref.get("id") or "")] = str(ref.get("role") or "")
+    chosen = []
+    for nid in focus.get("selected_node_ids") or []:
+        node = nodes.get(str(nid))
+        if node is not None and str(nid) not in [item[0] for item in chosen]:
+            chosen.append((str(nid), node))
+    for nid, _role in roles.items():
+        node = nodes.get(nid)
+        if node is not None and nid not in [item[0] for item in chosen]:
+            chosen.append((nid, node))
+    lines = []
+    if chosen:
+        lines.append("本轮焦点节点（用户选中 / 指定的；要对它们下手就用这些 id，"
+                     "要读内容用 novai_read_node，要看图 / 视频用 novai_view_media，别先列全画布找）：")
+        for nid, node in chosen[:AGENT_FOCUS_BRIEF_LIMIT]:
+            beat = _agent_is_beat_node(node)
+            kind = (str(node.get("kind") or "") if beat else "") or str(
+                _agent_node_kind(node) or node.get("kind") or node.get("type") or "?")
+            title = ((_agent_beat_title(node) or str(node.get("title") or "")) if beat
+                     else str(node.get("title") or "")) or "无标题"
+            size = _agent_node_size_text(node)
+            bits = ["- %s｜%s｜%s" % (nid, kind, title)]
+            if size:
+                bits.append("尺寸=%s" % size)
+            if roles.get(nid):
+                bits.append("用途=%s" % roles[nid])
+            if _agent_is_beat_node(node):
+                status = str(_agent_beat_status(node) or "").strip()
+                if status:
+                    bits.append("状态=%s" % status[:40])
+            lines.append("｜".join(bits))
+    else:
+        lines.append("本轮用户没有选中任何节点。")
+    missing = [str(nid) for nid in (focus.get("selected_node_ids") or []) if str(nid) not in nodes]
+    if missing:
+        lines.append("用户提到但画布上不存在的节点 id（可能已过期，不要拿来调工具）：" + "、".join(missing[:6]))
+    uploads = [ref for ref in (focus.get("references") or [])
+               if isinstance(ref, dict) and str(ref.get("source") or "node") != "node"]
+    if uploads:
+        lines.append("用户上传 / 素材库的参考素材（没有画布节点 id，不能当 node_id 用；要内容让用户拖进画布）：")
+        for ref in uploads[:AGENT_FOCUS_BRIEF_LIMIT]:
+            lines.append("- %s（来源=%s）" % (str(ref.get("name") or "").strip() or "未命名素材",
+                                              str(ref.get("source") or "upload")))
+    images = [_agent_brief_url(u) for u in (focus.get("reference_images") or [])]
+    images = [u for u in images if u]
+    if images:
+        lines.append("用户附带的参考图地址（不是节点 id；要判断内容用 novai_view_media 或直接把它们放进 reference_urls）：")
+        lines.extend("- " + u for u in images[:5])
+    videos = [_agent_brief_url(u) for u in (focus.get("reference_videos") or [])]
+    videos = [v for v in videos if v]
+    if videos:
+        lines.append("用户附带的参考视频地址（不是节点 id）：")
+        lines.extend("- " + v for v in videos[:3])
+    viewport = focus.get("viewport")
+    if isinstance(viewport, dict) and viewport:
+        lines.append("用户视口：x=%s y=%s scale=%s（用户正看着这一块，新节点尽量放在这附近）"
+                     % (viewport.get("x"), viewport.get("y"), viewport.get("scale")))
+    if not lines:
+        return ""
+    return ("###### 系统注入 · 本轮焦点（不是用户消息，由 NOVAI 在每轮开始时写入）\n"
+            + "\n".join(lines) + "\n###### 系统注入结束")
+
+
+def _agent_run_skill_brief(skill_ref="", skill_name="", skill_id=""):
+    """A5：用户这轮挂了技能 → 每轮告诉 Codex 用哪个技能、怎么读正文（正文走 MCP 分段读取）。
+
+    技能正文不塞进提示词：Codex 压缩后可能忘，所以每轮都提醒一次「用 activate_skill 读」。"""
+    name = str(skill_name or skill_id or "").strip()
+    ref = str(skill_ref or "").strip()
+    ref_name = ref.split(":", 1)[1].strip() if ":" in ref else ""
+    target = name or ref_name or ref
+    if not target:
+        return ""
+    lines = ["###### 系统注入 · 本轮指定技能（不是用户消息）",
+             "用户这轮指定了技能《%s》。先调用 novai_activate_skill(name=\"%s\") 读正文"
+             "（一次返回一段，按返回里的 next_offset 继续读，不要只看开头就动手）；"
+             "正文里的流程与检查清单优先于通用做法。" % (target, target)]
+    if ref and ref != target:
+        lines.append("skills_ref=%s" % ref)
+    if skill_id and skill_id != target:
+        lines.append("skill_id=%s" % skill_id)
+    lines.append("###### 系统注入结束")
+    return "\n".join(lines)
+
+
+def _agent_run_window_info(chat):
+    """A2：这次运行模型的窗口 / 自动压缩阈值（显式或环境变量 > 供应商配置 > 已知表 > 128k 估）。"""
+    chat = chat if isinstance(chat, dict) else {}
+    model = str(chat.get("model") or "").strip()
+    resolved = _agent_positive_int(_agent_run_context_max(chat))
+    if resolved and _agent_context_engine is not None:
+        return {"context_window": resolved,
+                "auto_compact_tokens": _agent_context_engine.auto_compact_tokens(resolved),
+                "estimated": False, "source": "resolved"}
+    if _agent_context_engine is None:
+        return {"context_window": 0, "auto_compact_tokens": 0, "estimated": True, "source": ""}
+    provider_cfg = chat.get("provider_cfg") if isinstance(chat.get("provider_cfg"), dict) else {}
+    try:
+        return dict(_agent_context_engine.resolve_context_window(model, provider_cfg))
+    except Exception as exc:
+        print(f"[Agent] 解析模型窗口失败（按 0 处理）: {exc}", flush=True)
+        return {"context_window": 0, "auto_compact_tokens": 0, "estimated": True, "source": ""}
+
+
+def _agent_run_codex_memory_block(canvas_id, thread, instruction, context_max=0):
+    """A3：Codex 新会话第一轮注入的「画布记忆」段（智能记忆关掉时一个字都不返回）。
+
+    组成：画布档案 + 上次整体方案进度 + 本对话摘要（≤1200 字，memory_store.opening_text）
+    + 已确认的全局长期偏好 + select_related 选出的最相关旧会话片段（≤5 条，带来源标题）。
+    总量受记忆层预算约束（窗口的 8%，见 memory_store.memory_budget）。"""
+    canvas_id = str(canvas_id or "").strip()
+    if not canvas_id or not _agent_v2_memory_enabled() or _agent_memory_store is None:
+        return ""
+    store = _agent_memory_store
+    try:
+        profile = store.load_profile(AGENT_MEMORY_DIR, canvas_id)
+        summary, _upto = store.summary_state(thread or {})
+        progress = _agent_v2_thread_progress(thread or {}, canvas_id)
+        if not progress:
+            try:
+                others = sorted(_agent_thread_doc_load(canvas_id).get("threads") or [],
+                                key=lambda item: float(item.get("updated_at") or 0), reverse=True)
+            except Exception:
+                others = []
+            for other in others:
+                progress = _agent_v2_thread_progress(other, canvas_id)
+                if progress:
+                    break
+        budget = store.memory_budget(context_max)
+        related = []
+        try:
+            candidates = store.thread_lines(profile)
+            if candidates:
+                related = store.select_related(instruction, candidates, budget)
+        except Exception as exc:
+            print(f"[Agent] 挑相关旧会话失败（这次只带档案）: {exc}", flush=True)
+            related = []
+        prefs = [str(item.get("text") or "") for item in agent_memory_load(canvas_id, "global")]
+        return store.opening_bundle(profile, progress_text=progress, thread_summary=summary,
+                                    global_prefs=prefs, related=related, budget_tokens=budget)
+    except Exception as exc:
+        print(f"[Agent] 组装画布记忆失败（这次不注入） {canvas_id}: {exc}", flush=True)
+        return ""
 
 
 def _agent_run_trim_text(value, limit=700):
@@ -57237,6 +58188,8 @@ def _agent_plan_event(intent, steps, expected_output="", extra=None, reason="", 
 
 AGENT_FREE_TOOLS = {"refine_prompt", "get_canvas", "list_canvases", "use_asset", "check_task", "list_templates",
                     "remember", "forget", "arrange_canvas", "activate_skill",
+                    # 技能读 / 搜 / 翻页都是只读：不改画布、不花钱、免确认
+                    "read_skill", "read_skill_file", "list_skills", "read_skill_output",
                     # 写素材库：不改画布、不花钱，和 remember 一样免确认直接跑
                     "save_asset", "save_product",
                     # 只读联网工具：搜图/反图/搜网页/读网页不改画布、不花钱，免确认直接跑
@@ -60891,9 +61844,6 @@ def _agent_run_persist_session(session, status, message, history, rounds, steps_
         print(f"[Agent] run {run_id} 会话持久化失败: {exc}")
 
 
-AGENT_SKILL_TRUNCATED_NOTE = "（技能说明过长，已截断）"
-
-
 def _agent_require_skill(skill_id):
     """按 id 取一个**已启用**的技能；查不到 / 未启用直接 400。
     用户挂了技能却按无技能跑，会拿错工具、产出错东西——宁可这次请求失败，也不静默降级。"""
@@ -60905,41 +61855,28 @@ def _agent_require_skill(skill_id):
 
 
 def _agent_skill_prompt_block(skill_id):
-    """本轮追加到 system prompt 末尾的技能段落（放最后：越靠后的指令模型越当回事）。"""
+    """本轮追加到 system prompt 末尾的技能段落：按上下文预算给第一页 + 章节 / 接续方式。
+
+    不再按固定字数截断（C1）：正文多长都完整保存，读不完的部分
+    用 activate_skill(name, offset=next_offset) 或 read_skill(name, section=…) 继续读。
+    """
     skill = _agent_require_skill(skill_id)
-    prompt = str(skill.get("skill_prompt") or "")
-    if len(prompt) > AGENT_SKILL_PROMPT_MAX_CHARS:
-        prompt = prompt[:AGENT_SKILL_PROMPT_MAX_CHARS] + AGENT_SKILL_TRUNCATED_NOTE
+    budget = _agent_skill_read_budget_chars()
+    page = _agent_skill_page_result(skill, limit=budget)
     parts = ["\n\n【本次运行的技能】%s（技能 ID：%s）" % (skill.get("name") or skill.get("id"), skill.get("id"))]
     usage = str(skill.get("usage_instruction") or "").strip()
     if usage:
         parts.append(usage)
     parts.append("—— 以下技能说明必须遵守 ——")
-    parts.append(prompt)
+    parts.append(page["text"])
+    if page.get("has_more"):
+        titles = "、".join(item["title"] for item in (page.get("sections") or [])[:12])
+        parts.append("（技能正文共 %d 字，这里只给了前 %d 字。继续读后面的内容调用 activate_skill(name=\"%s\", "
+                     "offset=%d)；按章节读调用 read_skill(name=\"%s\", section=\"章节标题\")。章节：%s）"
+                     % (page["total_chars"], page["offset"] + page["page_chars"], skill.get("id"),
+                        page["next_offset"] or page["total_chars"], skill.get("id"),
+                        titles or "（这个技能没有 Markdown 标题）"))
     return "\n".join(parts) + "\n"
-
-
-AGENT_SKILL_INDEX_MAX = 60
-
-
-def _agent_skill_index_block():
-    """没选中技能时给模型看的技能索引：id + 名称 + 一句话描述 + 按需加载指令。"""
-    try:
-        skills = [s for s in _skills_registry.load_skills() if s.get("enabled")]
-    except Exception:
-        return ""
-    if not skills:
-        return ""
-    lines = ["\n\n【技能索引】当前可用技能（系统只给了索引；需要完整操作说明时调用 "
-             "activate_skill(name)，name 用每行开头的技能 id。没调用前不要假设技能细节。"
-             "用户给 RedSkill 技能名（redskill:<名>）、任意 HTTPS 的 SKILL.md 直链或 GitHub 仓库地址"
-             "并要求安装时调用 install_skill(url)，只下载并校验文本，不执行仓库脚本、git clone 或终端命令；技能说明附录列出了包内脚本时，可用 run_skill_script 运行，每次都会先请用户确认）："]
-    for skill in skills[:AGENT_SKILL_INDEX_MAX]:
-        desc = str(skill.get("description") or "").strip().replace("\n", " ")
-        lines.append("- %s | %s | %s" % (skill.get("id"), skill.get("name") or skill.get("id"), desc[:80]))
-    if len(skills) > AGENT_SKILL_INDEX_MAX:
-        lines.append("…（还有 %d 个技能未列出）" % (len(skills) - AGENT_SKILL_INDEX_MAX))
-    return "\n".join(lines) + "\n"
 
 
 # skill_ref 的合法前缀：新写法 store:，另外兼容历史写法（已生成的画布种子 / 旧请求里还带着它）
@@ -60949,7 +61886,8 @@ _AGENT_SKILL_REF_PREFIXES = ("store:", "tap" + "now:")
 def _agent_store_skill_manual(skill_ref):
     """"store:<技能id>" -> 系统提示里的【技能执行手册】段落；未知/读不到返回空串（不报错）。
 
-    正文最大 6 万字，超过 30000 字截断并标注（截断逻辑在 store 路由里，与详情展示同一口径）。
+    C1：正文不再截断，按当前模型窗口预算给第一页；后面的内容用 activate_skill / read_skill
+    （name 用这个市场技能 id）继续读，read_skill_file 读不到时说明它没有本地技能包目录。
     """
     ref = str(skill_ref or "").strip()
     lowered = ref.lower()
@@ -60962,7 +61900,15 @@ def _agent_store_skill_manual(skill_ref):
     body = _store_skill_body_by_id(name)
     if not body:
         return ""
-    return _store_skill_manual_text(body)
+    pseudo = {"id": name, "name": name, "skill_prompt": body}
+    page = _agent_skill_page_result(pseudo, limit=_agent_skill_read_budget_chars(), already_loaded=True)
+    manual = "【技能执行手册】\n" + page["text"]
+    if page.get("has_more"):
+        manual += ("\n\n（技能正文共 %d 字，这里只给了前 %d 字；继续读调用 activate_skill(name=\"%s\", "
+                   "offset=%d)，按章节读调用 read_skill(name=\"%s\", section=\"章节标题\")）"
+                   % (page["total_chars"], page["offset"] + page["page_chars"], name,
+                      page["next_offset"] or page["total_chars"], name))
+    return manual
 
 
 _AGENT_BEAT_UNSUPPORTED_TOOLS = ("list_templates", "save_template", "apply_template")
@@ -61406,7 +62352,7 @@ class _CanvasRunContext(_AgentRunContext):
         if self.skill_prompt:
             prompt += ("\n\n【本轮用户挂载了技能「" + (self.skill_name or "技能") + "」——整个任务必须按它的流程和要求来做，"
                        "它和上面的规则冲突时以它为准（但不能扩大工具权限）。先按技能拆出整体方案再动手】\n"
-                       + self.skill_prompt[:AGENT_SKILL_PROMPT_MAX_CHARS])
+                       + _agent_skill_prompt_page_text(self.skill_name or "面板技能", self.skill_prompt))
         if self.apps:
             prompt += ("\n\n【本轮用户点名要用的应用——必须在方案里真的调用这些工具，不能只口头描述或换别的做法】\n"
                        + "\n".join("- 工具名 " + x.get("name", "") + "（" + (x.get("title") or "") + "）：" + (x.get("description") or "")
@@ -61415,8 +62361,8 @@ class _CanvasRunContext(_AgentRunContext):
             # 只挂了一个技能：保持老行为，直接注入全文（避免多一次往返）
             prompt += _agent_skill_prompt_block(self.skill_id)
         else:
-            # 没有选中技能：只给索引，模型需要完整说明时调用 activate_skill(name)
-            prompt += _agent_skill_index_block()
+            # 没有选中技能：总数 + 与本次指令最相关的若干个（按预算），需要更多时用 list_skills 搜
+            prompt += _agent_skill_index_block(getattr(self, "instruction", ""), _agent_skill_index_budget_chars())
         if self.skill_ref:
             # 应用市场技能正文：放在系统提示，不进 instruction（避免 4000 字上限）
             manual = _agent_store_skill_manual(self.skill_ref)
@@ -61609,6 +62555,60 @@ def _agent_run_context_max(chat):
 
 
 # ---------------------------------------------------------------------------
+# A1：对话历史统一按 token 预算取（取代写死的「最后 30 条」）
+#   预算 = 当前模型窗口 × 历史层 25%（见 server/agent_core/context_engine.Budget）。
+#   MAX_HISTORY_MESSAGES 环境变量只当**可选硬上限**：没设 / 非法 / ≤0 = 不限条数。
+#   超出预算的原文不静默丢：画布 agent 这条链路运行结束后会把它整理进会话摘要
+#   （memory_store.thread_should_summarize / summary_request / apply_summary，见 _agent_v2_memory_schedule）。
+#   意图路由这类小调用只要最近几轮，单独给一个较小的预算。
+# ---------------------------------------------------------------------------
+AGENT_ROUTER_HISTORY_TOKENS = 4000
+
+
+def _agent_history_window_tokens(model=""):
+    """当前模型的窗口：供应商配置 / 已知表 / 128k 保守估（与 A2 的模型目录同一口径）。"""
+    if _agent_context_engine is None:
+        return 0
+    try:
+        return int(_agent_context_engine.resolve_context_window(str(model or "")).get("context_window") or 0)
+    except Exception as exc:
+        print(f"[Agent] 解析模型窗口失败（按默认窗口算历史）: {exc}", flush=True)
+        return 0
+
+
+def _agent_history_select(messages, context_max=0, model="", cap_tokens=0):
+    """按 token 预算从新往旧取对话历史，返回原始条目（保留 type / image_url 等字段）。
+
+    context_max 显式给窗口；没给就按 model 解析（查不到按 128k 估）。cap_tokens 直接指定预算
+    （意图路由用）。上下文引擎不可用时退回「最后 20 条」，绝不让聊天因为模块缺失而不可用。"""
+    rows = list(messages or [])
+    if _agent_context_engine is None:
+        return rows[-20:]
+    window = _agent_positive_int(context_max) or _agent_history_window_tokens(model)
+    try:
+        picked = _agent_context_engine.select_history_window(
+            rows, context_max=window, cap_tokens=int(cap_tokens or 0),
+            hard_limit=_agent_context_engine.max_history_messages())
+        return list(picked.get("items") or [])
+    except Exception as exc:
+        print(f"[Agent] 历史按 token 预算选取失败（退回最近 20 条）: {exc}", flush=True)
+        return rows[-20:]
+
+
+def _agent_history_dropped(messages, context_max=0, model=""):
+    """A1：按预算取历史时有多少条没进来（>0 → 运行结束后要把它们整理进线程摘要）。"""
+    if _agent_context_engine is None:
+        return 0
+    try:
+        picked = _agent_context_engine.select_history_window(
+            list(messages or []), context_max=_agent_positive_int(context_max) or _agent_history_window_tokens(model),
+            hard_limit=_agent_context_engine.max_history_messages())
+        return int(picked.get("dropped") or 0)
+    except Exception:
+        return 0
+
+
+# ---------------------------------------------------------------------------
 # 画布 run 的 SSE 事件总线（进程内、单事件循环）
 #   POST /api/agent/run 在后台跑 producer，把事件 publish 进总线；
 #   GET /api/agent/runs/{run_id}/stream?after=N 订阅同一条流（支持 Last-Event-ID 续传）。
@@ -61695,8 +62695,8 @@ def _agent_run_bus_drain_steer(run_id):
     return list(waiting)
 
 
-def _agent_run_bus_publish(bus, event, data):
-    """追加一条事件并推给所有订阅者；序号从 1 连续递增（即使丢了最旧的事件也不重排）。"""
+def _agent_run_bus_append(bus, event, data):
+    """只追加一条事件（技能事件、done 前的结束报告用；不做 done 的收尾加工）。"""
     if bus is None:
         return 0
     seq = int(bus.get("next_seq") or 1)
@@ -61711,11 +62711,40 @@ def _agent_run_bus_publish(bus, event, data):
     return seq
 
 
+def _agent_run_bus_publish(bus, event, data):
+    """追加一条事件并推给所有订阅者；序号从 1 连续递增（即使丢了最旧的事件也不重排）。
+
+    C4：done 之前补一行「本次使用了技能：…」，并把 skills_used 带在 done 里，界面上能直接看到。
+    """
+    if bus is None:
+        return 0
+    name = str(event or "")
+    if name == "done":
+        used = _agent_run_skills_used_list(bus.get("run_id"))
+        if used:
+            data = dict(data or {})
+            data["skills_used"] = used
+            names = "、".join("《%s》" % (item.get("name") or item.get("id")) for item in used)
+            # 结束时报告（C4）：模型回复里没提技能就补一句，保证用户能看到这次用了哪些技能
+            message = str(data.get("message") or "")
+            if message and names and not all((item.get("name") or "") in message for item in used if item.get("name")):
+                data["message"] = message.rstrip() + "\n\n（本次使用了技能：" + names + "）"
+            if not bus.get("skills_reported"):
+                bus["skills_reported"] = True
+                _agent_run_bus_append(bus, "thought", {"text": "本次使用了技能：" + names, "kind": "skill"})
+    return _agent_run_bus_append(bus, name, data)
+
+
 def _agent_run_bus_close(bus):
     if bus is None or bus.get("done"):
         return
     bus["done"] = True
     bus["finished_at"] = time.time()
+    # run 结束后技能状态不必再留（done 里已经带上 skills_used）
+    try:
+        _agent_run_skill_context_forget(bus.get("run_id"))
+    except Exception:
+        pass
     for queue in list(bus.get("subs") or []):
         queue.put_nowait(None)
 
@@ -62893,19 +63922,32 @@ def _agent_v2_recall_validate(args):
             "canvas_id": canvas_id, "thread_id": str(_AGENT_RUN_THREAD_ID.get() or "")}
 
 
+def _agent_v2_recall_redact(payload):
+    """recall 的结果过一遍密钥打码（A3）：旧记录里可能有用户贴过的 Key / 令牌，不能原样回给模型。"""
+    try:
+        from server.agent_engine import redact as _engine_redact
+        secrets = _engine_redact.collect(str(DATA_DIR or ""), extra=[_super_token.get_local_token()])
+        return _engine_redact.redact_value(payload, secrets)
+    except Exception as exc:
+        print(f"[Agent] recall 结果打码失败（原样返回）: {exc}", flush=True)
+        return payload
+
+
 def _agent_v2_recall_run(args):
     """只读：按关键词翻历史（片段 + 出处）；没有命中就如实说没有。
 
     B3：scope=all 只在发起人可见的画布里检索（运行开始时由路由固定下来的集合）。
     D2：记忆开关打开、运行上下文里没有可见画布集合（allowed_canvases=None）时，scope=all 只查本次运行的画布，
-    不能因为"没传限制"就把其它画布的记忆也翻出来。"""
+    不能因为"没传限制"就把其它画布的记忆也翻出来。
+    A3：返回前过密钥打码（recall 与 recall_memory 两个名字走同一份实现）。"""
     allowed = _AGENT_RUN_ALLOWED_CANVASES.get()
     if allowed is None and _agent_v2_memory_enabled() and str(args.get("scope") or "") == "all":
         run_canvas = str(_AGENT_RUN_CANVAS_ID.get() or "").strip()
         allowed = [run_canvas] if run_canvas else []
-    return _agent_v2_recall_search(args["query"], scope=args["scope"], canvas_id=args["canvas_id"],
-                                   thread_id=args["thread_id"], limit=args["limit"],
-                                   allowed_canvases=allowed)
+    payload = _agent_v2_recall_search(args["query"], scope=args["scope"], canvas_id=args["canvas_id"],
+                                      thread_id=args["thread_id"], limit=args["limit"],
+                                      allowed_canvases=allowed)
+    return _agent_v2_recall_redact(payload)
 
 
 def _agent_v2_recall_preview(args, canvas=None):
@@ -62935,23 +63977,31 @@ def _agent_v2_recall_tool_entry():
     }
 
 
+# A3：Codex 侧按文档叫 recall_memory；保留旧的 recall 名字（旧会话 / 已生成的提示词还在用），
+# 两个名字同一份实现、同一份 schema，避免两套行为。
+RECALL_MEMORY_TOOL_NAME = "recall_memory"
+
+
 def _agent_v2_sync_recall_tool():
-    """recall 工具跟着「智能记忆」开关注册 / 撤下。
+    """recall / recall_memory 工具跟着「智能记忆」开关注册 / 撤下。
     开关关闭时完全不注册：工具面与改造前逐字一致（开关关闭的行为快照靠这条保证）；
     设置页里打开 / 关闭后立即调用一次，不用重启后端。"""
     global _AGENT_FREE_SIGNATURE_TOOLS
+    names = (RECALL_TOOL_NAME, RECALL_MEMORY_TOOL_NAME)
     if _agent_v2_memory_enabled():
-        AGENT_TOOLS[RECALL_TOOL_NAME] = _agent_v2_recall_tool_entry()
-        AGENT_RUN_STEP_FREE_TOOLS.add(RECALL_TOOL_NAME)
-        # 纯检索：不改画布、不花钱，plan 模式下也不必先出方案卡等用户点执行
-        AGENT_FREE_TOOLS.add(RECALL_TOOL_NAME)
-        if RECALL_TOOL_NAME not in _AGENT_FREE_SIGNATURE_TOOLS:
-            _AGENT_FREE_SIGNATURE_TOOLS = _AGENT_FREE_SIGNATURE_TOOLS + (RECALL_TOOL_NAME,)
+        for name in names:
+            AGENT_TOOLS[name] = _agent_v2_recall_tool_entry()
+            AGENT_RUN_STEP_FREE_TOOLS.add(name)
+            # 纯检索：不改画布、不花钱，plan 模式下也不必先出方案卡等用户点执行
+            AGENT_FREE_TOOLS.add(name)
+            if name not in _AGENT_FREE_SIGNATURE_TOOLS:
+                _AGENT_FREE_SIGNATURE_TOOLS = _AGENT_FREE_SIGNATURE_TOOLS + (name,)
     else:
-        AGENT_TOOLS.pop(RECALL_TOOL_NAME, None)
-        AGENT_RUN_STEP_FREE_TOOLS.discard(RECALL_TOOL_NAME)
-        AGENT_FREE_TOOLS.discard(RECALL_TOOL_NAME)
-        _AGENT_FREE_SIGNATURE_TOOLS = tuple(t for t in _AGENT_FREE_SIGNATURE_TOOLS if t != RECALL_TOOL_NAME)
+        for name in names:
+            AGENT_TOOLS.pop(name, None)
+            AGENT_RUN_STEP_FREE_TOOLS.discard(name)
+            AGENT_FREE_TOOLS.discard(name)
+            _AGENT_FREE_SIGNATURE_TOOLS = tuple(t for t in _AGENT_FREE_SIGNATURE_TOOLS if t != name)
 
 
 _agent_v2_sync_recall_tool()
@@ -64566,6 +65616,8 @@ _agent_engine_manager.bind(
     undo_start=_agent_codex_undo.start,
     undo_end=_agent_codex_undo.end,
     thread_append=_agent_codex_history.append_turn,
+    # A3：Codex 运行结束后补索引 / 更新摘要与画布档案（与内置引擎共用同一套记忆逻辑）
+    memory_after_run=_agent_v2_memory_schedule,
     log=lambda text: print(text, flush=True),
 )
 
@@ -64596,10 +65648,12 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     # 放在解析对话模型之前：线程不存在要返回 404，不能因为模型没配就变成 400。
     thread_id = str(payload.thread_id or "").strip()
     history = _agent_run_normalize_history(payload.history)
+    thread_row = None
     if thread_id:
         with _AGENT_THREAD_LOCK:
             thread_doc = _agent_thread_doc_load(canvas_id)
             thread = _agent_thread_require(thread_doc, thread_id)
+            thread_row = thread
             # A5：开了上下文引擎就把线程全部消息交给引擎（有没有被摘要覆盖、要不要按预算取由引擎决定），
             # 不再在这里按 20 条 / 16000 字截断
             history = (_agent_thread_history_all(thread) if _agent_v2_context_enabled()
@@ -64624,9 +65678,51 @@ async def agent_run(payload: AgentRunRequest, request: Request):
         engine_folder = os.path.realpath(os.path.abspath(os.path.expanduser(engine_folder)))
         if not os.path.isdir(engine_folder):
             raise HTTPException(status_code=400, detail="授权文件夹不存在：%s" % engine_folder)
+    # A2 / A3 / A5：Codex 引擎要的窗口、画布记忆、每轮焦点与技能段（内置引擎不看这些字段）
+    window_info = _agent_run_window_info(chat)
+    thread_summary, summary_upto = "", 0
+    if isinstance(thread_row, dict) and _agent_memory_store is not None:
+        try:
+            thread_summary, summary_upto = _agent_memory_store.summary_state(thread_row)
+        except Exception as exc:
+            print(f"[Agent] 读取线程摘要状态失败（按没有摘要处理）: {exc}", flush=True)
+    # 新会话第一轮才注入画布记忆：线程里已经有消息就说明 Codex 自己带着上下文，不重复注入；
+    # 「智能记忆」关掉时 _agent_run_codex_memory_block 直接返回空串，一个字都不注入。
+    memory_block = ""
+    if not [m for m in ((thread_row or {}).get("messages") or []) if str(m.get("text") or "").strip()]:
+        memory_block = _agent_run_codex_memory_block(canvas_id, thread_row, instruction,
+                                                     window_info.get("context_window") or 0)
+    focus_brief = _agent_run_focus_brief(_agent_run_focus_dict(payload.focus), canvas)
+    skill_brief = _agent_run_skill_brief(str(payload.skill_ref or "").strip(),
+                                         str(payload.skill_name or "").strip(), skill_id)
+    # C2：技能索引接到 A3 的首轮注入位置（memory_block 只在 Codex 新会话第一轮拼一次）：
+    # 技能总数 + 与本次指令最相关的若干个（按窗口预算），后续轮次不再重复占上下文。
+    # 没选技能时才放索引；选了技能时 A5 的 skill_brief 已经告诉模型读哪个技能的正文。
+    first_turn = not [m for m in ((thread_row or {}).get("messages") or []) if str(m.get("text") or "").strip()]
+    if first_turn and not skill_brief:
+        index_window = int(window_info.get("context_window") or 0) or AGENT_SKILL_FALLBACK_WINDOW
+        index_block = _agent_skill_index_block(
+            instruction, max(AGENT_SKILL_INDEX_MIN_CHARS, int(index_window * AGENT_SKILL_INDEX_RATIO)))
+        if index_block:
+            memory_block = (memory_block + "\n" + index_block) if memory_block else index_block
     req = {
         "canvas_id": canvas_id,
         "skill_id": skill_id,
+        # A2：这次运行模型的窗口 / 自动压缩阈值（Codex config.toml 与 thread 覆盖都用它）
+        "context_window": int(window_info.get("context_window") or 0),
+        "auto_compact_tokens": int(window_info.get("auto_compact_tokens") or 0),
+        "context_window_estimated": bool(window_info.get("estimated")),
+        # A3：新会话第一轮注入的画布记忆段（空串 = 不注入）
+        "memory_block": memory_block,
+        # A4：resume 失败时用 NOVAI 记录重建上下文
+        "thread_summary": thread_summary,
+        "summary_upto": int(summary_upto or 0),
+        # A5：每轮拼在用户输入前面的焦点 / 技能段
+        "focus_brief": focus_brief,
+        "skill_brief": skill_brief,
+        # A1：有历史原文没进预算 → 运行结束后强制更新线程摘要（不静默丢）
+        "history_dropped": _agent_history_dropped(history, window_info.get("context_window") or 0,
+                                                  str(chat.get("model") or "")),
         "skill_ref": str(payload.skill_ref or "").strip(),
         "skill_prompt": str(payload.skill_prompt or "").strip(),
         "skill_name": str(payload.skill_name or "").strip(),
@@ -64669,6 +65765,23 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     bus["autonomy"] = _agent_run_autonomy(req)
     # 方案卡上的「执行」要沿用这次的指令/画布/模型/焦点，所以把 req 挂在 bus 上（只在本进程内，不外发）
     bus["request"] = req
+    # C1/C2：记下这次运行的模型窗口与指令（Codex 的 MCP 子进程没有 _AGENT_RUN_CHAT，只能按 run_id 找回）
+    _agent_run_skill_context_remember(run_id, chat, instruction)
+    # C4：用户选了技能（skill_id / 市场 skill_ref / 面板技能胶囊）时，事件流先给一行「正在按《xxx》执行」
+    if payload.skill_prompt:
+        inline_name = _agent_inline_skill_register(payload.skill_name or "面板技能", payload.skill_prompt, run_id)
+        _agent_run_skill_record(run_id, inline_name, payload.skill_name or inline_name)
+    if skill_id:
+        selected = _skills_registry.get_skill(skill_id) or {}
+        _agent_run_skill_record(run_id, skill_id, selected.get("name") or skill_id)
+    if str(payload.skill_ref or "").strip():
+        ref = str(payload.skill_ref or "").strip()
+        ref_name = ref
+        for prefix in _AGENT_SKILL_REF_PREFIXES:
+            if ref.lower().startswith(prefix):
+                ref_name = ref[len(prefix):].strip()
+                break
+        _agent_run_skill_record(run_id, ref_name, ref_name)
     if _agent_v2_autonomy_enabled():
         _agent_run_state_write(run_id, {"run_id": run_id, "canvas_id": canvas_id,
                                         "autonomy": bus["autonomy"],

@@ -85,8 +85,8 @@ class AgentInstallSkillTests(unittest.TestCase):
         self.assertIn("该地址返回的不是合法 SKILL.md", result["error"])
 
     @mock.patch("server.routes.agents.github_install.fetch_skill_markdown", return_value=FETCHED)
-    def test_agent_installs_but_does_not_activate_by_default(self, fetch):
-        """导入默认不启用：装完不自动激活，回包里明确告诉模型要用户先开开关。"""
+    def test_agent_install_enables_and_activates_same_run(self, fetch):
+        """C3：用户确认安装后直接启用并回第一页，同一 run 立刻能 list / activate。"""
         async def go():
             return await main.agent_execute_step("install_skill", {
                 "url": "https://github.com/acme/tools/tree/main/SKILL.md",
@@ -97,10 +97,19 @@ class AgentInstallSkillTests(unittest.TestCase):
         payload = result["result"]
         self.assertEqual(payload["repository"], "acme/tools")
         self.assertEqual(payload["skill"]["id"], "github-test-skill")
-        self.assertFalse(payload["enabled"])
-        self.assertIsNone(payload["activation"])
-        self.assertIn("未启用", payload["note"])
-        self.assertIn("设置", payload["note"])
+        self.assertTrue(payload["enabled"])
+        self.assertIsNotNone(payload["activation"])
+        self.assertEqual(payload["activation"]["total_chars"], len("只回答测试内容"))
+        self.assertNotIn("note", payload)
+        self.assertIn("已安装", payload["installed_summary"])
+        self.assertIn("个附带文件", payload["installed_summary"])
+        listed = asyncio.run(main.agent_execute_step("list_skills", {"query": "github-test-skill"}))
+        self.assertTrue(listed["ok"])
+        self.assertIn("github-test-skill", [item["id"] for item in listed["result"]["items"]])
+        # 同一 run 里（同一个进程、装完立刻）activate 拿得到正文，不用重开会话
+        activated = asyncio.run(main.agent_execute_step("activate_skill", {"name": "github-test-skill"}))
+        self.assertTrue(activated["ok"], activated)
+        self.assertIn("只回答测试内容", activated["result"]["text"])
         fetch.assert_called_once()
 
     @mock.patch("server.routes.agents.github_install.fetch_skill_markdown", return_value=dict(
@@ -117,6 +126,7 @@ class AgentInstallSkillTests(unittest.TestCase):
         self.assertTrue(payload["enabled"])
         self.assertEqual(payload["activation"]["name"], "github-test-skill")
         self.assertNotIn("note", payload)
+        self.assertGreaterEqual(payload["characters"], 1)
 
 
 if __name__ == "__main__":

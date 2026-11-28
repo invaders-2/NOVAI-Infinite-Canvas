@@ -1056,6 +1056,15 @@ class MemoryTests(unittest.TestCase):
         p.start(); self.addCleanup(p.stop)
         w = patch.object(main, "write_json_atomic", side_effect=self._write)
         w.start(); self.addCleanup(w.stop)
+        # A3：remember 只提交待确认候选 —— 候选落在线程文档里，这里用内存文档代替写盘
+        self.thread_doc = {"canvas_id": "c1", "threads": [{"id": "th_mem", "messages": []}],
+                           "active_id": "th_mem", "updated_at": 0}
+        d = patch.object(main, "_agent_thread_doc_load",
+                         side_effect=lambda cid: json.loads(json.dumps(self.thread_doc)))
+        d.start(); self.addCleanup(d.stop)
+        s = patch.object(main, "_agent_thread_doc_save",
+                         side_effect=lambda cid, doc: self.thread_doc.update(json.loads(json.dumps(doc))))
+        s.start(); self.addCleanup(s.stop)
 
     def _write(self, path, data, **kw):
         if str(path).startswith("mem://"):
@@ -1063,21 +1072,45 @@ class MemoryTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
 
-    def test_remember_two_scopes_and_no_duplicates(self):
-        r = run_tool("remember", {"canvas_id": "c1", "items": ["以后默认 3:4 竖版", "模型用 Seedream 4.0"]})
+    def _remember(self, text, scope="canvas", confirm=True):
+        """remember 提交待确认候选；confirm=True 时补上「用户在记忆面板确认」那一步。"""
+        r = run_tool("remember", {"canvas_id": "c1", "items": [text], "scope": scope})
         self.assertTrue(r["ok"], r)
-        self.assertEqual([i["text"] for i in r["result"]["memory"]["items"]], ["以后默认 3:4 竖版", "模型用 Seedream 4.0"])
+        if confirm:
+            for row in self.thread_doc["threads"][0].get("memory_candidates") or []:
+                if row.get("status") != "pending":
+                    continue
+                main.agent_memory_add("c1", row.get("scope") or "canvas", [row["text"]],
+                                      source="memory_candidate")
+                row["status"] = "confirmed"
+        return r
+
+    def test_remember_creates_pending_candidates_only(self):
+        """A3：模型说「记住」只生成 pending 候选，用户没确认前长期记忆里一个字都没有。"""
+        r = self._remember("以后默认 3:4 竖版", confirm=False)
+        self.assertEqual(r["result"]["memory"]["items"], [], "remember 不再直接写长期记忆")
+        self.assertEqual(r["result"]["memory"]["pending"], 1)
+        self.assertEqual(r["result"]["memory"]["candidates"], ["以后默认 3:4 竖版"])
+        self.assertEqual(main.agent_memory_load("c1", "canvas"), [])
+        self.assertIn("待确认", r["result"]["message"])
+
+    def test_remember_two_scopes_and_no_duplicates(self):
+        r = self._remember("以后默认 3:4 竖版")
         self.assertEqual(r["result"]["memory"]["scope"], "canvas")
-        r2 = run_tool("remember", {"canvas_id": "c1", "items": ["以后默认 3:4 竖版"]})
-        self.assertEqual(r2["result"]["memory"]["items"], [])
-        run_tool("remember", {"canvas_id": "c1", "items": ["品牌主色 #E8505B"], "scope": "global"})
-        self.assertEqual(len(main.agent_memory_load("c1", "canvas")), 2)
+        self._remember("模型用 Seedream 4.0")
+        self._remember("品牌主色 #E8505B", scope="global")
+        self.assertEqual([i["text"] for i in main.agent_memory_load("c1", "canvas")],
+                         ["以后默认 3:4 竖版", "模型用 Seedream 4.0"])
         self.assertEqual([i["text"] for i in main.agent_memory_load("other", "global")], ["品牌主色 #E8505B"])  # 所有画布通用
         self.assertEqual(main.agent_memory_load("other", "canvas"), [])
+        # 同一句（已经确认过）再提交一次：候选按稳定 id 去重，不会再冒出一条待确认
+        again = self._remember("以后默认 3:4 竖版", confirm=False)
+        self.assertEqual(again["result"]["memory"]["pending"], 0)
+        self.assertEqual(again["result"]["memory"]["candidates"], [])
 
     def test_prompt_carries_memory(self):
-        run_tool("remember", {"canvas_id": "c1", "items": ["以后默认 3:4 竖版"]})
-        run_tool("remember", {"canvas_id": "c1", "items": ["品牌主色 #E8505B"], "scope": "global"})
+        self._remember("以后默认 3:4 竖版")
+        self._remember("品牌主色 #E8505B", scope="global")
         text = main._agent_memory_prompt("c1")
         self.assertIn("项目记忆", text)
         self.assertIn("这张画布：\n- 以后默认 3:4 竖版", text)
@@ -1087,8 +1120,8 @@ class MemoryTests(unittest.TestCase):
         self.assertNotIn("3:4", other)
 
     def test_forget_by_keyword_across_scopes(self):
-        run_tool("remember", {"canvas_id": "c1", "items": ["以后默认 3:4 竖版"]})
-        run_tool("remember", {"canvas_id": "c1", "items": ["品牌主色 #E8505B"], "scope": "global"})
+        self._remember("以后默认 3:4 竖版")
+        self._remember("品牌主色 #E8505B", scope="global")
         r = run_tool("forget", {"canvas_id": "c1", "text": "主色"})
         self.assertTrue(r["ok"], r)
         self.assertEqual([i["text"] for i in r["result"]["memory"]["items"]], ["品牌主色 #E8505B"])

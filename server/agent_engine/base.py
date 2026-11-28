@@ -90,6 +90,17 @@ class ThreadSpec:
     mcp_python: str = ""                # sys.executable
     mcp_main: str = ""                  # main.py 绝对路径
     effort: str = ""
+    # A2：当前模型的窗口与自动压缩阈值（由 main 侧按模型目录算好传入；0 = 不覆盖，交给 Codex 元数据）
+    model_context_window: int = 0
+    model_auto_compact_token_limit: int = 0
+    # A3：新会话第一轮要注入的「画布记忆」段（智能记忆关掉 / 没有内容时为空串）
+    memory_block: str = ""
+    # A4：thread/resume 失败时用 NOVAI 自己的记录重建上下文（会话摘要 + 摘要之后按预算选的消息）
+    thread_summary: str = ""
+    summary_upto: int = 0
+    # A5：每轮拼进用户输入前面的「本轮焦点」与「指定技能」段（只有 id / 标题 / 尺寸，不塞 base64 / 技能全文）
+    focus_brief: str = ""
+    skill_brief: str = ""
     log: Optional[Any] = None
 
     def folders_or_cwd(self) -> List[str]:

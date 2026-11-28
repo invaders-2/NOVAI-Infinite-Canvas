@@ -3,7 +3,7 @@
 安全边界（运行前每次都要用户在方案卡上点「执行」，闸门在 main.py 的 run_skill_script 那一段）：
 - 只运行技能目录（skills_dir/<skill_id>/）里的文件，路径解析后必须仍在该目录内（拒绝 .. / 绝对路径 / 符号链接逃逸）；
 - 只认 .py / .sh / .js / .mjs / .cjs；
-- 工作目录 = 技能目录，超时强杀整个进程组，stdout/stderr 截断；
+- 工作目录 = 技能目录，超时强杀整个进程组；stdout/stderr 完整返回（调用方落文件，只把前一段回给模型）；
 - 环境变量去掉 KEY / TOKEN / SECRET / PASSWORD 一类，避免脚本拿到用户的接口密钥；
 - 产物只收输出目录（参数里写 {output_dir} 或读环境变量 NOVAI_SKILL_OUTPUT_DIR）。
 纯标准库，不依赖 main.py。
@@ -223,12 +223,11 @@ def _safe_env(output_dir: str, root: str) -> Dict[str, str]:
     return env
 
 
-def _clip(text: str) -> str:
+def clip_head(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    """只取前一段给模型看；完整输出由调用方落文件，不再丢中间内容。"""
     text = text or ""
-    if len(text) <= MAX_OUTPUT_CHARS:
-        return text
-    half = MAX_OUTPUT_CHARS // 2
-    return text[:half] + "\n…（中间省略 %d 字）…\n" % (len(text) - MAX_OUTPUT_CHARS) + text[-half:]
+    limit = max(0, int(limit or 0))
+    return text if len(text) <= limit else text[:limit]
 
 
 def run_script(skill_id: str, script: str, args: Any, output_dir: str,
@@ -282,8 +281,11 @@ def run_script(skill_id: str, script: str, args: Any, output_dir: str,
         "timed_out": timed_out,
         "timeout": limit,
         "duration_ms": int((time.monotonic() - started) * 1000),
-        "stdout": _clip(stdout),
-        "stderr": _clip(stderr),
+        # 完整输出（不截断）：调用方负责落文件，并只把前一段回给模型
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_chars": len(stdout),
+        "stderr_chars": len(stderr),
         "files": produced,
         "missing_modules": missing,
         "requirements": read_manifest(skill_id).get("requirements") or "",
