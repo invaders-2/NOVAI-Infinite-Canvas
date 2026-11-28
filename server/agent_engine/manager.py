@@ -373,7 +373,48 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         model_tier=tier,
         max_tool_calls=max_tool_calls,
         max_run_seconds=max_run_seconds,
+        # B P1：执行身份与归属（开关关时 role 为空，旧行为逐字一致）
+        role=role_for_req(req),
+        parent_run_id=str((req or {}).get("parent_run_id") or "").strip(),
+        task_id=str((req or {}).get("task_id") or "").strip(),
+        worker_id=str((req or {}).get("worker_id") or "").strip(),
+        node_scope=[str(item or "").strip() for item in ((req or {}).get("node_scope") or [])
+                    if str(item or "").strip()],
     )
+
+
+def role_for_req(req: Dict[str, Any]) -> str:
+    """这次运行是什么角色：显式 role 优先；多 agent 打开时用户发起的 run 就是主脑。"""
+    from server.agent_engine import multi_agent
+    explicit = str((req or {}).get("role") or "").strip()
+    if explicit:
+        return explicit
+    return multi_agent.ROLE_BRAIN if multi_agent.enabled() else ""
+
+
+def register_run_facts(run_id: str, folders: List[str], spec: Optional[ThreadSpec] = None,
+                       **extra: Any) -> None:
+    """把角色事实登记进 run_context；注入的函数只收两个参数时退回旧签名（不给老测试添麻烦）。"""
+    func = _dep("register_run")
+    if not callable(func):
+        return
+    facts = {"role": "", "task_id": "", "worker_id": "", "parent_run_id": "",
+             "node_scope": [], "canvas_id": "", "model": "", "engine": ""}
+    if spec is not None:
+        facts.update({"role": spec.role, "task_id": spec.task_id, "worker_id": spec.worker_id,
+                      "parent_run_id": spec.parent_run_id, "node_scope": list(spec.node_scope),
+                      "canvas_id": spec.canvas_id, "model": spec.model,
+                      "engine": ENGINE_CODEX})
+    facts.update(extra)
+    try:
+        func(run_id, list(folders or []), **facts)
+    except TypeError:
+        try:
+            func(run_id, list(folders or []))
+        except Exception as exc:
+            _log("[engine] 运行登记失败：%r" % (exc,))
+    except Exception as exc:
+        _log("[engine] 运行登记失败：%r" % (exc,))
 
 
 # ── 状态 ──────────────────────────────────────────────────────────────────
@@ -410,9 +451,17 @@ def status() -> Dict[str, Any]:
     rows = []
     for run_id, runner in list(ACTIVE.items()):
         engine = runner.get("engine")
-        info = engine.status() if isinstance(engine, CodexEngine) else {"engine": ENGINE_LEGACY}
+        if engine is None:
+            info = {"engine": ENGINE_CODEX, "status": "starting"}
+        else:
+            info = engine.status() if isinstance(engine, CodexEngine) else {"engine": ENGINE_LEGACY}
         info["run_id"] = run_id
         info["canvas_id"] = runner.get("canvas_id") or ""
+        # B P1：父子 / 任务反查；主脑 run 这几项为空
+        for key in ("role", "task_id", "worker_id", "parent_run_id"):
+            value = runner.get(key)
+            if value:
+                info[key] = value
         rows.append(info)
     avail = availability(None)
     source = codex_source()
@@ -529,6 +578,98 @@ def _done_payload(req: Dict[str, Any], status: str, message: str, steps: int = 0
             "failures": [], "changes": {}}
 
 
+def model_ref_of(spec: Optional[ThreadSpec], req: Optional[Dict[str, Any]] = None) -> str:
+    """本次实际模型，与 /api/agent/default-model 同口径（provider::model）。"""
+    raw = str(getattr(spec, "model", "") or "").strip()
+    if not raw:
+        chat = (req or {}).get("chat") if isinstance((req or {}).get("chat"), dict) else {}
+        provider = str(chat.get("provider") or "").strip()
+        model = str(chat.get("model") or "").strip()
+        raw = _model_id(provider, model)
+    if raw.startswith("novai/"):
+        raw = raw[len("novai/"):]
+    if "/" in raw and "::" not in raw:
+        provider, model = raw.split("/", 1)
+        raw = "%s::%s" % (provider, model)
+    return raw
+
+
+def _model_route_payload(req: Dict[str, Any], model_ref: str) -> Optional[Dict[str, Any]]:
+    """自动档开启时才带 model_route；关闭时整个字段不出现。"""
+    route = (req or {}).get("model_route")
+    if not isinstance(route, dict) or not route.get("enabled"):
+        return None
+    return {"enabled": True, "tier": str(route.get("tier") or ""),
+            "score": int(route.get("score") or 0), "reason": str(route.get("reason") or ""),
+            "model": str(route.get("model") or "") or model_ref}
+
+
+def _apply_done_extras(payload: Dict[str, Any], req: Dict[str, Any],
+                       spec: Optional[ThreadSpec] = None) -> Dict[str, Any]:
+    """done 只加字段不改旧字段：本次实际模型 + 自动档选型 + 多 agent 工人汇总。"""
+    model_ref = model_ref_of(spec, req)
+    if model_ref:
+        payload.setdefault("model", model_ref)
+    route = _model_route_payload(req, model_ref)
+    if route:
+        payload["model_route"] = route
+    from server.agent_engine import multi_agent
+    if multi_agent.enabled():
+        try:
+            from server.agent_engine import dispatch
+            extra = dispatch.done_summary(str(req.get("run_id") or ""))
+        except Exception as exc:
+            _log("[engine] 工人汇总失败：%r" % (exc,))
+            extra = {}
+        for key, value in (extra or {}).items():
+            if key == "changes" and isinstance(value, dict):
+                changes = payload.get("changes")
+                if not isinstance(changes, dict):
+                    changes = {}
+                    payload["changes"] = changes
+                for sub_key, sub_value in value.items():
+                    changes.setdefault(sub_key, sub_value)
+            else:
+                payload.setdefault(key, value)
+    return payload
+
+
+def _runner_data_root(runner: Any) -> str:
+    engine = (runner or {}).get("engine")
+    spec = getattr(engine, "spec", None)
+    return str(getattr(spec, "data_root", "") or (runner or {}).get("data_root") or "")
+
+
+def cleanup_run_artifacts(run_id: str, data_root: str = "") -> List[str]:
+    """同一 data_root 没有其它 ACTIVE 运行时，清掉 Codex shell 快照（可能含令牌）。"""
+    root = str(data_root or "")
+    if not root:
+        return []
+    try:
+        for other_id, runner in list(ACTIVE.items()):
+            if str(other_id) == str(run_id):
+                continue
+            if _runner_data_root(runner) == root:
+                return []
+        return engine_config.purge_shell_snapshots(root)
+    except Exception as exc:
+        _log("[engine] 清理 shell 快照失败：%r" % (exc,))
+        return []
+
+
+def stop_children(run_id: str, reason: str = "finished") -> List[str]:
+    """主脑结束 / 取消 / 超时 / 崩溃统一收口：取消所有子运行、释放锁、回收切片（同步部分立即做完）。"""
+    from server.agent_engine import multi_agent
+    if not multi_agent.enabled():
+        return []
+    try:
+        from server.agent_engine import dispatch
+        return dispatch.shutdown_children(str(run_id or ""), reason=reason)
+    except Exception as exc:
+        _log("[engine] 取消子运行失败：%r" % (exc,))
+        return []
+
+
 def _public_payload(data: Any) -> Dict[str, Any]:
     if not isinstance(data, dict):
         return {"value": data}
@@ -542,6 +683,8 @@ async def _drive_legacy(req: Dict[str, Any], bus: Any) -> None:
         await engine.start_thread(spec)
         await engine.send()
         async for event in engine.events():
+            if event.name == DONE and isinstance(event.data, dict):
+                _apply_done_extras(event.data, req)
             _publish(bus, event.name, event.data)
     finally:
         await engine.close()
@@ -565,8 +708,13 @@ async def drive_run(req: Dict[str, Any], bus: Any) -> None:
         # 兜底：任何没被内层接住的异常都不能让订阅者永远等（总线必须发 done 并关闭）
         _publish(bus, ERROR, {"message": "引擎驱动失败：%s: %s" % (type(exc).__name__, exc),
                               "code": "engine_drive_exception"})
-        _publish(bus, DONE, _done_payload(req if isinstance(req, dict) else {}, "failed",
-                                          "引擎驱动失败，本次运行没有完成。"))
+        payload = _done_payload(req if isinstance(req, dict) else {}, "failed",
+                                "引擎驱动失败，本次运行没有完成。")
+        _apply_done_extras(payload, req if isinstance(req, dict) else {})
+        _publish(bus, DONE, payload)
+        run_key = str((req if isinstance(req, dict) else {}).get("run_id") or "")
+        stop_children(run_key, "failed")
+        cleanup_run_artifacts(run_key, str(_dep("data_root") or ""))
         _close_bus(bus)
     finally:
         _record_run_stats(req if isinstance(req, dict) else {}, outcome)
@@ -577,6 +725,12 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
     req = req if isinstance(req, dict) else {}
     outcome = outcome if isinstance(outcome, dict) else {}
     run_id = str(req.get("run_id") or "")
+    spec_box = {"spec": None}  # type: Dict[str, Any]
+
+    def publish_done(payload: Dict[str, Any]) -> None:
+        _apply_done_extras(payload if isinstance(payload, dict) else {}, req, spec_box.get("spec"))
+        _publish(bus, DONE, payload)
+
     source = codex_source()
     if not outcome.get("source"):
         outcome["source"] = str(source.get("source") or "")
@@ -596,10 +750,11 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         outcome["detail"] = str(exc)
         code = "folder_forbidden" if isinstance(exc, FolderForbidden) else "folder_not_found"
         _publish(bus, ERROR, {"message": str(exc), "code": code})
-        _publish(bus, DONE, _done_payload(req, "failed", str(exc)))
+        publish_done(_done_payload(req, "failed", str(exc)))
         _close_bus(bus)
         return
     spec = build_spec(req, folder)
+    spec_box["spec"] = spec
     # Codex 能读整台机器（workspace-write 只限制写）：命令输出里可能带 API Key / 令牌，
     # 发布事件前统一打码，避免泄漏进 SSE 与线程记录。
     secrets = engine_redact.collect(spec.data_root, extra=[spec.token])
@@ -625,7 +780,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             await engine.close()
             await _drive_legacy(req, bus)
             return
-        _dep_call("register_run", run_id, [folder])
+        register_run_facts(run_id, [folder], spec)
         registered = True
         runner = {"run_id": run_id, "canvas_id": spec.canvas_id, "engine": engine,
                   "bus": bus, "started_at": time.time(), "thread_id": thread_id,
@@ -645,6 +800,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 "run_id": run_id, "engine": ENGINE_CODEX, "canvas_id": spec.canvas_id,
                 "thread_id": spec.thread_id, "codex_thread_id": thread_id,
                 "model": spec.model, "cwd": folder, "status": "running",
+                "role": spec.role, "parent_run_id": spec.parent_run_id,
+                "task_id": spec.task_id, "worker_id": spec.worker_id,
+                "node_scope": list(spec.node_scope), "folders": [folder],
                 "started_at": time.time()})
         began = float(req.get("request_started_at") or time.time())
         first_event_ms = int(max(0.0, (time.time() - began) * 1000))
@@ -745,24 +903,28 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                           [{"role": "assistant", "text": reply_text, "run_id": run_id,
                             "took": max(0.0, (time.time() - began))}], spec.thread_id)
                 runner["assistant_appended"] = bool(reply_text)
-            _publish(bus, DONE, payload)
+            # 主脑这一轮结束 = 这次任务结束：先把子运行收口，done 里的 workers 汇总才是终态
+            stop_children(run_id, "finished")
+            publish_done(payload)
             break
         flush_stream(MESSAGE_DELTA)
         flush_stream(REASONING_DELTA)
         if not finished and not (runner or {}).get("reclaimed"):
             _publish(bus, ERROR, {"message": "Codex 会话没有给出完成事件就结束了",
                                   "code": "codex_no_done"})
-            _publish(bus, DONE, _done_payload(req, "failed", "Codex 会话意外结束，本次运行没有完成。",
-                                              engine.steps_executed))
+            publish_done(_done_payload(req, "failed", "Codex 会话意外结束，本次运行没有完成。",
+                                        engine.steps_executed))
     except asyncio.CancelledError:
+        stop_children(run_id, "cancelled")
         if not finished and runner is not None and not runner.get("reclaimed"):
-            _publish(bus, DONE, _done_payload(req, "stopped", "已停止。", engine.steps_executed))
+            publish_done(_done_payload(req, "stopped", "已停止。", engine.steps_executed))
         raise
     except Exception as exc:
+        stop_children(run_id, "failed")
         _publish(bus, ERROR, {"message": "Codex 引擎异常：%s: %s" % (type(exc).__name__, exc),
                               "code": "codex_engine_exception"})
-        _publish(bus, DONE, _done_payload(req, "failed", "Codex 引擎异常，本次运行没有完成：%s" % exc,
-                                          engine.steps_executed))
+        publish_done(_done_payload(req, "failed", "Codex 引擎异常，本次运行没有完成：%s" % exc,
+                                   engine.steps_executed))
     finally:
         if started or ACTIVE.get(run_id) is not None:
             ACTIVE.pop(run_id, None)
@@ -777,7 +939,14 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 "run_id": run_id, "engine": ENGINE_CODEX, "canvas_id": spec.canvas_id,
                 "thread_id": spec.thread_id, "codex_thread_id": engine.thread_id,
                 "model": spec.model, "cwd": folder, "status": "finished",
+                "role": spec.role, "parent_run_id": spec.parent_run_id,
+                "task_id": spec.task_id, "worker_id": spec.worker_id,
+                "node_scope": list(spec.node_scope), "folders": [folder],
+                "final_status": str((runner or {}).get("final_status") or ""),
                 "finished_at": time.time()})
+        # 主脑正常结束也要收口：子运行全停、锁全放、剩余切片收回（同步部分立即完成）
+        stop_children(run_id, str((runner or {}).get("final_status") or "finished"))
+        cleanup_run_artifacts(run_id, spec.data_root)
         if runner is not None:
             _dep_call("undo_end", run_id, str(runner.get("final_status") or "finished"))
             _release_multi_agent_run(run_id)
@@ -864,6 +1033,9 @@ async def sweep_once() -> List[str]:
         engine = runner.get("engine")
         if not _is_codex_engine(engine) or runner.get("reclaimed"):
             continue
+        # 工人运行的生命周期由派活那一侧管（取消 / 回收在 dispatch 里），空闲回收不碰
+        if str(runner.get("role") or "") == "worker":
+            continue
         if engine.turn_active:
             continue
         if engine.has_pending_budget() or engine.has_pending_continuation():
@@ -923,6 +1095,13 @@ async def _sweeper_loop() -> None:
             if now - _last_lock_scan_at >= LOCK_SCAN_INTERVAL_SECONDS:
                 _last_lock_scan_at = now
                 await asyncio.to_thread(scan_locks_once)
+                # 安全项：Codex 的 shell 快照是运行中才建的，启动前那次 chmod 管不到；
+                # 每 10s 再收紧一次权限（失败不影响运行）。
+                try:
+                    await asyncio.to_thread(engine_config.harden_runtime_permissions,
+                                            str(_dep("data_root") or ""))
+                except Exception as exc:
+                    _log("[engine] 收紧 Codex 运行产物权限失败：%r" % (exc,))
         except asyncio.CancelledError:
             return
         except Exception as exc:

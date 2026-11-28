@@ -16,6 +16,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -166,11 +167,10 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "name = \"NOVAI\"",
         "base_url = %s" % _toml_string(base + "/v1"),
         "wire_api = \"responses\"",
-        # 令牌放 0600 config 的静态 Authorization 头，不放 app-server env：
-        # Codex 0.139 跑命令时会继承 app-server env 且忽略 shell_environment_policy，
-        # env_key 方案会让命令 env 里出现 NOVAI_CODEX_TOKEN。
-        "env_key = \"NOVAI_CODEX_TOKEN\"" if not token else
-        "http_headers = { Authorization = %s }" % _toml_string("Bearer " + str(token)),
+        # 令牌绝不写进 config.toml：Codex 0.139 会把 ModelProviderInfo（含 http_headers 里的
+        # Authorization）以 DEBUG 打进自己的 logs_*.sqlite（实测 0644 可读）。改为只声明 env_key，
+        # 令牌只经 app-server 进程 env 交给 Codex（0600 的 MCP env 文件另给 MCP 子进程）。
+        "env_key = \"NOVAI_CODEX_TOKEN\"",
         "requires_openai_auth = false",
         "",
         "[mcp_servers.novai]",
@@ -250,6 +250,55 @@ def _atomic_write(path: str, content: str, mode: Optional[int] = None) -> bool:
     return True
 
 
+# 安全项：走 env_key 时令牌在 app-server 进程 env 里，Codex 执行 shell 会把 env 写进
+# <codex_home>/shell_snapshots/*.sh（实测 0644）。这里只做两件事：
+# 1) 权限硬化（best-effort）：codex_home / shell_snapshots 0700，config.toml / *.sh / logs_*.sqlite 0600；
+# 2) 收尾清理 shell 快照（由调用方在「同一 data_root 没有其它运行」时调用）。
+# sessions / state_5.sqlite / goals / memories 是运行记录，永远不删。
+_LOG_GLOBS = ("logs_*.sqlite", "logs_*.sqlite-wal", "logs_*.sqlite-shm",
+              "logs_*.sqlite-journal")
+_SNAPSHOT_GLOB = "shell_snapshots/*.sh"
+
+
+def _chmod_best_effort(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def harden_runtime_permissions(data_root: str) -> None:
+    """把可能含令牌的 Codex 运行产物收到 0700 / 0600；失败不影响运行。"""
+    home = codex_home(data_root)
+    if not home or not os.path.isdir(home):
+        return
+    _chmod_best_effort(home, 0o700)
+    _chmod_best_effort(os.path.join(home, CONFIG_NAME), 0o600)
+    snapshots = os.path.join(home, "shell_snapshots")
+    if os.path.isdir(snapshots):
+        _chmod_best_effort(snapshots, 0o700)
+        for path in glob.glob(os.path.join(snapshots, "*.sh")):
+            _chmod_best_effort(path, 0o600)
+    for pattern in _LOG_GLOBS:
+        for path in glob.glob(os.path.join(home, pattern)):
+            _chmod_best_effort(path, 0o600)
+
+
+def purge_shell_snapshots(data_root: str) -> List[str]:
+    """删掉 <codex_home>/shell_snapshots/*.sh（可能含 export NOVAI_CODEX_TOKEN=...）。"""
+    home = codex_home(data_root)
+    removed = []  # type: List[str]
+    if not home or not os.path.isdir(home):
+        return removed
+    for path in glob.glob(os.path.join(home, _SNAPSHOT_GLOB)):
+        try:
+            os.remove(path)
+            removed.append(path)
+        except OSError:
+            continue
+    return removed
+
+
 def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
                 model: str = "", token: str = "", model_context_window: int = 0,
                 model_auto_compact_token_limit: int = 0) -> Dict[str, Any]:
@@ -269,8 +318,11 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
     # 落盘只放基础规则：弱模型补丁按 thread 的 baseInstructions 追加，强模型不该看到它
     agents_text = engine_prompt.render_agents_md(strong=True)
     with _write_lock:
-        config_changed = _atomic_write(config_path, config_text, mode=0o600 if token else None)
+        # config.toml 已不含任何运行值，仍按 0600 落盘（纵深防御，也避免旧文件被降权复用）
+        config_changed = _atomic_write(config_path, config_text, mode=0o600)
         agents_changed = _atomic_write(agents_path, agents_text)
+    # 每次启动前顺手把 home / 快照 / 日志库权限收紧（失败不影响运行）
+    harden_runtime_permissions(data_root)
     return {"home": home, "os_home": os_home, "config": config_path, "agents": agents_path,
             "config_changed": config_changed, "agents_changed": agents_changed}
 

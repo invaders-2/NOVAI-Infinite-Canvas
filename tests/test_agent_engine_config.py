@@ -53,12 +53,15 @@ class RenderConfigTests(unittest.TestCase):
         self.assertIn('model_reasoning_summary = "auto"', root)
         self.assertIn("model_supports_reasoning_summaries = true", root)
 
-    def test_token_only_in_authorization_header(self):
-        # 令牌必须放 0600 config 的静态 http_headers，不能靠 env_key（命令 env 会继承）
+    def test_token_never_in_config_even_when_passed(self):
+        # 安全项：Codex 0.139 会把 ModelProviderInfo（含静态 Authorization）DEBUG 进自己的
+        # logs_*.sqlite；所以无论有没有令牌，config.toml 都只声明 env_key，绝不内联令牌。
         text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
                                            str(ROOT / "main.py"), token="secret-token-value")
-        self.assertIn('http_headers = { Authorization = "Bearer secret-token-value" }', text)
-        self.assertNotIn("env_key", text)
+        self.assertNotIn("secret-token-value", text)
+        self.assertNotIn("Authorization", text)
+        self.assertNotIn("http_headers", text)
+        self.assertIn('env_key = "NOVAI_CODEX_TOKEN"', text)
         plain = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
                                             str(ROOT / "main.py"))
         self.assertNotIn("secret-token-value", plain)
@@ -103,7 +106,49 @@ class HomeTests(unittest.TestCase):
                                             token="secret-token-value")
         self.assertEqual(os.stat(secured["config"]).st_mode & 0o777, 0o600)
         config_text = open(secured["config"], encoding="utf-8").read()
-        self.assertIn("Authorization", config_text)
+        # 令牌只经 app-server env（env_key）交给 Codex，config 里一个字都不能有
+        self.assertNotIn("secret-token-value", config_text)
+        self.assertNotIn("Authorization", config_text)
+        self.assertIn('env_key = "NOVAI_CODEX_TOKEN"', config_text)
+
+    def test_ensure_home_hardens_permissions_of_secret_bearing_artifacts(self):
+        root = tempfile.mkdtemp(prefix="engine-harden-")
+        home = engine_config.codex_home(root)
+        snapshots = os.path.join(home, "shell_snapshots")
+        os.makedirs(snapshots, exist_ok=True)
+        os.chmod(home, 0o755)
+        os.chmod(snapshots, 0o755)
+        snapshot = os.path.join(snapshots, "snap-1.sh")
+        log_db = os.path.join(home, "logs_2.sqlite")
+        for path in (snapshot, log_db):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("export NOVAI_CODEX_TOKEN=secret\n")
+            os.chmod(path, 0o644)
+        engine_config.ensure_home(root, "http://127.0.0.1:3931", sys.executable,
+                                  str(ROOT / "main.py"), token="secret-token-value")
+        self.assertEqual(os.stat(home).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(snapshots).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(snapshot).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(log_db).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.join(home, "config.toml")).st_mode & 0o777, 0o600)
+
+    def test_purge_shell_snapshots_only_touches_snapshots(self):
+        root = tempfile.mkdtemp(prefix="engine-purge-")
+        home = engine_config.codex_home(root)
+        snapshots = os.path.join(home, "shell_snapshots")
+        os.makedirs(os.path.join(home, "sessions"), exist_ok=True)
+        os.makedirs(snapshots, exist_ok=True)
+        snapshot = os.path.join(snapshots, "snap-1.sh")
+        keep = [os.path.join(home, "sessions", "rollout.jsonl"),
+                os.path.join(home, "state_5.sqlite")]
+        for path in [snapshot] + keep:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("NOVAI_CODEX_TOKEN=secret\n")
+        removed = engine_config.purge_shell_snapshots(root)
+        self.assertEqual(removed, [snapshot])
+        self.assertFalse(os.path.exists(snapshot))
+        for path in keep:
+            self.assertTrue(os.path.exists(path), path)
 
     def test_agents_md_keeps_the_contract(self):
         text = engine_prompt.render_agents_md()

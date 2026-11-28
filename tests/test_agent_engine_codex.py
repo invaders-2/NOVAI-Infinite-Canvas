@@ -121,9 +121,12 @@ class ScenarioTests(EngineHarness):
         startups = [row for row in self.read_log() if row.get("event") == "startup"]
         self.assertEqual(len(startups), 1)
         env = startups[0]["env"]
-        for key in ("NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID", "NOVAI_CODEX_TOKEN",
-                    "NOVAI_AUTHORIZED_FOLDERS", "NOVAI_BASE_URL", "NOVAI_PORT"):
+        # 安全项：NOVAI_* 仍然只走 0600 MCP env 文件，唯一点的例外是 NOVAI_CODEX_TOKEN——
+        # 它只放进 app-server 自己的进程 env 供 config.toml 的 env_key 读取，不再写进 config。
+        for key in ("NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID", "NOVAI_AUTHORIZED_FOLDERS",
+                    "NOVAI_BASE_URL", "NOVAI_PORT"):
             self.assertIsNone(env.get(key), "命令 env 里不能出现 %s" % key)
+        self.assertEqual(env.get("NOVAI_CODEX_TOKEN"), "tok")
         self.assertTrue(str(env.get("MCP_ENV_FILE") or "").endswith(".json"))
         self.assertEqual(env["CODEX_HOME"], os.path.join(self.root, "codex_home"))
         # 值只能在 0600 的 MCP env 文件里，MCP launcher 读它注入
@@ -136,11 +139,12 @@ class ScenarioTests(EngineHarness):
         self.assertEqual(mcp_env["NOVAI_PORT"], "3939")
         self.assertEqual(mcp_mode, 0o600)
         self.assertFalse(mcp_exists, "运行结束后 MCP env 文件要删掉")
-        # 令牌只以 Authorization 头存在于 0600 config，不再走 env_key
+        # 令牌绝不进 config.toml（只声明 env_key，值走 app-server 进程 env）
         config_path = os.path.join(self.root, "codex_home", "config.toml")
         config_text = open(config_path, encoding="utf-8").read()
-        self.assertIn('Authorization = "Bearer tok"', config_text)
-        self.assertNotIn("env_key", config_text)
+        self.assertNotIn("Bearer", config_text)
+        self.assertNotIn("Authorization", config_text)
+        self.assertIn('env_key = "NOVAI_CODEX_TOKEN"', config_text)
         self.assertEqual(os.stat(config_path).st_mode & 0o777, 0o600)
         self.assertIn('env_vars = ["MCP_ENV_FILE"]', config_text)
         self.assertIn("mcp_launcher.py", config_text)
@@ -800,6 +804,34 @@ class ProcessGroupTests(unittest.TestCase):
         self.assertEqual(left, [])
         self.assertGreaterEqual(elapsed, 0.2)
         self.assertLess(elapsed, 8.0)
+
+
+class ProcessEnvSecretTests(unittest.TestCase):
+    """安全项：令牌只进 app-server 自己的 env（env_key 读）；RUST_LOG=warn 只是默认值，
+    实测压不住 Codex 自有日志库，令牌不落日志靠 env_key + 权限硬化 + 收尾清理。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="engine-env-")
+
+    def test_token_only_in_app_server_env(self):
+        spec = ThreadSpec(run_id="run_env", canvas_id="cv_env", instruction="hi",
+                          cwd=self.root, folders=[self.root], model="p/m",
+                          base_url="http://127.0.0.1:3939", port=3939, data_root=self.root,
+                          token="tok-env", mcp_python=sys.executable,
+                          mcp_main=str(ROOT / "main.py"))
+        env = CodexEngine(spec, argv=py_argv(FAKE))._proc_env()
+        self.assertEqual(env.get("NOVAI_CODEX_TOKEN"), "tok-env")
+        self.assertEqual(env.get("RUST_LOG"), "warn")
+        for key in ("NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID", "NOVAI_AUTHORIZED_FOLDERS",
+                    "NOVAI_BASE_URL", "NOVAI_PORT"):
+            self.assertIsNone(env.get(key), "NOVAI_* 只能走 0600 env 文件：%s" % key)
+
+    def test_log_level_can_be_raised_explicitly(self):
+        spec = ThreadSpec(run_id="run_env2", model="p/m", base_url="http://127.0.0.1:3939",
+                          port=3939, data_root=self.root, token="tok-env",
+                          mcp_python=sys.executable, mcp_main=str(ROOT / "main.py"))
+        engine = CodexEngine(spec, argv=py_argv(FAKE), env={"RUST_LOG": "codex_core=debug"})
+        self.assertEqual(engine._proc_env().get("RUST_LOG"), "codex_core=debug")
 
 
 if __name__ == "__main__":

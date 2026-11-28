@@ -54389,6 +54389,9 @@ async def agent_execute_step(tool_name, args):
         return {"ok": False, "tool": tool_name, "error": exc.message, "code": exc.code,
                 "status_code": exc.status_code, "warnings": exc.warnings,
                 "requires_force": exc.requires_force, "recoverable": exc.recoverable}
+    except _agent_brain_tools.BrainToolError as exc:
+        return {"ok": False, "tool": tool_name, "error": exc.message, "code": exc.code,
+                "status_code": exc.status_code, "detail": exc.detail}
     except _AgentFileToolError as exc:
         return {"ok": False, "tool": tool_name, "error": exc.message, "code": exc.code,
                 "status_code": exc.status_code}
@@ -55088,24 +55091,32 @@ def _agent_web_tool_entries():
 
 # 生成额度闸门（按 run_id 累计，beat-tools 花钱工具调用前过闸）与超级助手的本机令牌。
 # 令牌启动即生成、只存内存：不写盘、不打日志、不返回给前端，只给本机的 Codex 子进程用。
+from server.agent_engine import brain_tools as _agent_brain_tools
 from server.agent_engine import budget as _agent_budget
 from server.super_assistant import token as _super_token
 
 _agent_budget.set_settings_reader(load_settings)
 _super_token.get_local_token()
+# 多 agent P1：开关开在进程启动时，主脑编排工具直接进注册表；关着时 sync 不添加任何东西
+_agent_brain_tools.sync(AGENT_TOOLS)
 
 
-def _agent_build_tools_catalog():
+def _agent_build_tools_catalog(run_id: Any = ""):
     # 读取工具在 import 时按默认值注册进 AGENT_TOOLS；运行时显式 NOVAI_AGENT_V2_READ_TOOLS=0 也要从目录里拿掉
     hidden = set()
     if _agent_read_tools is not None and not _agent_v2_read_tools_enabled():
         hidden = set(getattr(_agent_read_tools, "READ_TOOL_NAMES", ()) or ())
+    # G1 工具目录：开关开时补齐主脑编排工具；主脑只留 9 个，工人去掉编排工具（防套娃），
+    # 关着时这里什么都不改，目录与现在逐字一致。
+    _agent_brain_tools.sync(AGENT_TOOLS)
     # cost：这个工具花不花生成额度（MCP 侧直接翻译成一句「花/不花生成额度」，不再手抄工具清单）
     # source：目录条目来自哪一层（agent = 画布助手工具 / web = 联网工具 / mcp = 外部 MCP），
     #         MCP 只把 source=agent 的那批映射成 novai_ 工具
-    catalog = [{"name": name, "description": entry["description"], "schema": entry["schema"],
+    names = [name for name in AGENT_TOOLS.keys() if name not in hidden]
+    catalog = [{"name": name, "description": AGENT_TOOLS[name]["description"],
+                "schema": AGENT_TOOLS[name]["schema"],
                 "cost": _agent_budget.tool_cost(name), "source": "agent"}
-               for name, entry in AGENT_TOOLS.items() if name not in hidden]
+               for name in names]
     if agent_web_enabled():
         catalog.extend({"name": name, "description": entry["description"], "schema": entry["schema"],
                         "cost": "free", "source": "web"}
@@ -55114,6 +55125,12 @@ def _agent_build_tools_catalog():
     catalog.extend({"name": item["name"], "description": item["description"], "schema": item["schema"],
                     "cost": "unknown", "source": "mcp"}
                    for item in _mcp_registry.agent_tool_entries())
+    # G1 角色裁剪放在最后：主脑只留 9 个（web / mcp__ 也不给），工人去掉编排工具
+    role = _agent_brain_tools.role_for_run(run_id) if run_id else ""
+    if role:
+        keep = set(_agent_brain_tools.catalog_names_for_role(
+            role, [item["name"] for item in catalog]))
+        catalog = [item for item in catalog if item["name"] in keep]
     return catalog
 
 
@@ -55690,8 +55707,8 @@ async def agent_tools_list(request: Request):
     这次运行的技能索引——技能总数 + 与本次指令最相关的若干个（按预算）。不带 run id 时
     目录与原来逐字一致，不影响界面和旧客户端。
     """
-    catalog = _agent_build_tools_catalog()
     run_id = str(request.headers.get("X-Novai-Run-Id") or "").strip() if request is not None else ""
+    catalog = _agent_build_tools_catalog(run_id)
     if run_id:
         info = _agent_run_skill_context_get(run_id)
         if info:
@@ -55704,7 +55721,8 @@ async def agent_tools_list(request: Request):
                     if item.get("name") == "activate_skill":
                         item["description"] = str(item.get("description") or "") + block
                         break
-    return {"total": len(AGENT_TOOLS), "tools": catalog}
+    role = _agent_brain_tools.role_for_run(run_id) if run_id else ""
+    return {"total": len(catalog) if role else len(AGENT_TOOLS), "tools": catalog}
 
 
 @app.post("/api/agent/tools/{tool_name}")
@@ -55723,6 +55741,19 @@ async def agent_tools_execute(tool_name: str, request: Request, payload: dict = 
             raise HTTPException(status_code=403, detail={
                 "ok": False, "tool": tool_name, "code": "codex_tool_blocked",
                 "message": "Codex 运行期间不能从旧工具接口调用收费工具，请走 beat-tools 通道"})
+        # G3 旧接口：多 agent 打开且主脑 / 工人 run 活跃时，写工具也从这条口子拒绝，
+        # 否则前端或脚本可以绕过节点锁与切片直接写画布。
+        _entry = (AGENT_TOOLS.get(tool_name) or {})
+        _multi_on = False
+        try:
+            from server.agent_engine import multi_agent as _multi_agent_mod
+            _multi_on = _multi_agent_mod.enabled()
+        except Exception:
+            _multi_on = False
+        if _multi_on and bool(_entry.get("mutates_canvas")):
+            raise HTTPException(status_code=403, detail={
+                "ok": False, "tool": tool_name, "code": "brain_tool_forbidden",
+                "message": "多 agent 运行期间不能从旧工具接口调用写工具，请走 beat-tools 通道（要持锁）"})
     payload = payload or {}
     args = payload.get("args") or {}
     result = await agent_execute_step(tool_name, args)
@@ -62298,6 +62329,9 @@ class _CanvasRunContext(_AgentRunContext):
         return self._beat_cached
 
     def tools(self):
+        # 开关关着时把主脑编排工具从注册表摘掉：别的用例 / 热切换之后目录仍与现在逐字一致
+        if not _agent_brain_tools.multi_agent.enabled():
+            _agent_brain_tools.sync(AGENT_TOOLS)
         tools = dict(AGENT_TOOLS)
         if self._beat():
             for name in _AGENT_BEAT_UNSUPPORTED_TOOLS:
@@ -65937,6 +65971,36 @@ def _agent_run_bus_pending_plan(bus):
     return plan
 
 
+def _agent_task_workers(run_id):
+    """多 agent：这个主脑 run 的工人摘要（/tasks 反查父子）；开关关 / 不是主脑时为空数组。"""
+    try:
+        from server.agent_engine import multi_agent as _multi_mod
+        if not _multi_mod.enabled():
+            return []
+        from server.agent_engine import task_budget as _task_budget
+        found = _task_budget.worker_for_run(str(run_id or ""))
+        if not found or found.get("role") != "brain":
+            return []
+        task = found.get("task") or {}
+        rows = []
+        for worker_id, worker in (task.get("workers") or {}).items():
+            rows.append({
+                "worker_id": worker_id,
+                "run_id": str(worker.get("run_id") or ""),
+                "parent_run_id": str(task.get("brain_run_id") or ""),
+                "task_id": str(task.get("task_id") or ""),
+                "status": str(worker.get("status") or ""),
+                "stage": str(worker.get("stage") or ""),
+                "title": str(worker.get("title") or ""),
+                "error": str(worker.get("error") or "")[:300],
+                "slice": _task_budget.slice_summary(task, worker_id),
+            })
+        return rows
+    except Exception as exc:
+        print(f"[Agent] 工人摘要读取失败（不影响任务快照）: {exc}", flush=True)
+        return []
+
+
 def _agent_run_task_snapshot(bus):
     run_id = str(bus.get("run_id") or "")
     events = []
@@ -65983,6 +66047,8 @@ def _agent_run_task_snapshot(bus):
             "modelConfigId": str(bus.get("model_config_id") or "") or None,
             "createdAt": int(float(bus.get("created_at") or 0) * 1000),
             "updatedAt": int(float(bus.get("finished_at") or bus.get("created_at") or 0) * 1000),
+            # 多 agent：本次主脑 run 的工人（没有时为空数组；关闭开关时逐字不变）
+            "workers": _agent_task_workers(run_id),
         },
         "steps": [{"input": {"type": "canvas.task.v1", "canvasId": str(bus.get("canvas_id") or "")}}],
         "events": events,
@@ -66039,8 +66105,19 @@ async def agent_run_cancel(run_id: str, request: Request):
         _agent_run_state_update(rid, _agent_run_state.STATUS_FINISHED, waiting_on=[],
                                 message=message, status_reason="cancelled")
     bus["suspended"] = False
-    _agent_run_bus_publish(bus, "done", {"run_id": rid, "status": "cancelled", "steps_executed": 0,
-                                         "rounds": 0, "message": message, "failures": [], "changes": {}})
+    _done_cancelled = {"run_id": rid, "status": "cancelled", "steps_executed": 0,
+                       "rounds": 0, "message": message, "failures": [], "changes": {}}
+    # 「本次实际模型」：done 只加字段；自动档开着时再带 model_route（关着时不出现）
+    _done_cancelled["model"] = str(bus.get("model_config_id") or "")
+    _cancel_route = ((bus.get("request") or {}).get("model_route")
+                     if isinstance(bus.get("request"), dict) else None)
+    if isinstance(_cancel_route, dict) and _cancel_route.get("enabled"):
+        _done_cancelled["model_route"] = {
+            "enabled": True, "tier": str(_cancel_route.get("tier") or ""),
+            "score": int(_cancel_route.get("score") or 0),
+            "reason": str(_cancel_route.get("reason") or ""),
+            "model": str(_cancel_route.get("model") or "") or _done_cancelled["model"]}
+    _agent_run_bus_publish(bus, "done", _done_cancelled)
     _agent_run_bus_close(bus)
     return {"ok": True, "taskId": rid, "status": "CANCELLED"}
 

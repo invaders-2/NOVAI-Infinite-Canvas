@@ -107,6 +107,12 @@ class ThreadSpec:
     model_tier: str = ""
     max_tool_calls: Optional[int] = None
     max_run_seconds: Optional[float] = None
+    # B 多 agent P1：这次运行的执行身份（brain / worker / reviewer）与父子 / 任务归属
+    role: str = ""
+    parent_run_id: str = ""
+    task_id: str = ""
+    worker_id: str = ""
+    node_scope: List[str] = field(default_factory=list)
     log: Optional[Any] = None
 
     def folders_or_cwd(self) -> List[str]:

@@ -184,6 +184,12 @@ def _normalize_worker(worker_id: str, raw: Any = None) -> Dict[str, Any]:
         "started_at": _seconds(row.get("started_at")),
         "ended_at": _seconds(row.get("ended_at")),
         "stage": str(row.get("stage") or ""),
+        # B P1：状态行标题 / 失败原因 / 单工人撤销时间 / 派活时的节点范围
+        "title": str(row.get("title") or ""),
+        "error": str(row.get("error") or ""),
+        "undone_at": _seconds(row.get("undone_at")),
+        "node_scope": [str(item) for item in (row.get("node_scope") or [])
+                       if str(item or "").strip()],
     }
 
 
@@ -655,8 +661,13 @@ def active_workers(canvas_id: Any = "") -> List[Dict[str, Any]]:
                 "run_id": worker.get("run_id") or "",
                 "task_id": task["task_id"],
                 "canvas_id": task.get("canvas_id") or "",
+                "parent_run_id": task.get("brain_run_id") or "",
+                "role": "worker",
+                "title": worker.get("title") or "",
                 "status": worker.get("status"),
                 "stage": worker.get("stage") or "",
+                "error": worker.get("error") or "",
+                "node_scope": list(worker.get("node_scope") or []),
                 "slice": _slice_of(task, wid),
                 "started_at": worker.get("started_at") or 0.0,
             })

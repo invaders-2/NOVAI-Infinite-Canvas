@@ -315,10 +315,17 @@ class CodexEngine(AgentEngine):
             # HOME 一起隔离：Codex 0.139 会扫 $HOME/.agents/skills（与 CODEX_HOME 无关），
             # 不改 HOME 就会把真实用户 home 里 200+ 条技能塞进 developer 消息。
             "HOME": self.codex_os_home,
-            # 只留非 NOVAI_* 的路径：模型令牌在 0600 config 的 Authorization 头里，
-            # MCP 的 NOVAI_* 在 0600 env 文件里，命令 env 两者都看不到。
+            # 模型令牌只走 app-server 自己进程的 env（config.toml 只声明 env_key）：
+            # 不再内联进 http_headers，Codex 的 DEBUG 日志库也就拿不到它。
             engine_config.MCP_ENV_VAR: self._mcp_env_path,
+            # RUST_LOG 只是保留一个收敛的默认值：实测压不住 Codex 自己的 logs_*.sqlite
+            # DEBUG 行（session_init 仍会落，但不含令牌）。令牌不进日志靠的是「config.toml 只声明
+            # env_key + 权限硬化 + 收尾清理 shell 快照」，不是靠日志级别。
+            "RUST_LOG": str(self._env_override.get("RUST_LOG")
+                            or os.environ.get("NOVAI_CODEX_LOG_LEVEL") or "warn"),
         })
+        if self.spec.token:
+            extra["NOVAI_CODEX_TOKEN"] = str(self.spec.token)
         if os.name == "nt":
             extra["USERPROFILE"] = self.codex_os_home
         return engine_process.child_env(extra)
@@ -668,15 +675,14 @@ class CodexEngine(AgentEngine):
         # 所有模型统一关 skills（不按模型名特判）；dict 每次新建，避免被复用改写。
         overrides = {"skills": {"include_instructions": False}}
         # D2：原始档位按运行带给 /v1/responses——Codex 只发自己的枚举（minimal/low/medium/high/
-        # xhigh），中间档与 max 在转换层回推不出来。config 覆盖按 key 合并进 model_providers 的
-        # http_headers，Authorization 一起写回，避免覆盖后丢了 config.toml 里的鉴权头。
+        # xhigh），中间档与 max 在转换层回推不出来。覆盖按 key 合并进 model_providers 的
+        # http_headers，这里只放档位头；鉴权由 config.toml 的 env_key 提供，Authorization
+        # 绝不再进 thread 参数（否则会被 Codex 的会话日志带出去）。
         # 头值只留能安全进 HTTP 头的字符（换行 / 空白会让整个上游请求失败）。
         think_level = re.sub(r"[^A-Za-z0-9._-]", "", str(self.spec.think_level or ""))
         if think_level:
-            headers = {"X-Novai-Think-Level": think_level}
-            if self.spec.token:
-                headers["Authorization"] = "Bearer " + self.spec.token
-            overrides["model_providers"] = {"novai": {"http_headers": headers}}
+            overrides["model_providers"] = {
+                "novai": {"http_headers": {"X-Novai-Think-Level": think_level}}}
         # A2：窗口 / 自动压缩阈值也在 thread 参数里再覆盖一次——config.toml 是共享的（多个运行
         # 同时跑时会被彼此改写），按 thread 覆盖才是每个运行自己的值。键名与 config.toml 一致。
         window = int(self.spec.model_context_window or 0)

@@ -245,11 +245,12 @@ def test_thread_params_carry_think_level_header():
 
 
 def test_thread_params_header_override():
-    """有档位时按运行覆盖 novai 的 http_headers，Authorization 一起带上（覆盖按 key 合并）。"""
+    """有档位时按运行覆盖 novai 的 http_headers，且只带档位头（鉴权走 env_key）。"""
     engine = CodexEngine(_spec(think_level="max", effort="xhigh"),
                          argv=[sys.executable, FAKE])
     headers = engine._thread_params()["config"]["model_providers"]["novai"]["http_headers"]
-    assert headers == {"X-Novai-Think-Level": "max", "Authorization": "Bearer tok-local"}
+    assert headers == {"X-Novai-Think-Level": "max"}
+    assert "Authorization" not in headers
 
 
 def test_thread_params_skip_header_when_no_token():
@@ -291,4 +292,5 @@ def test_thread_start_request_carries_think_level(tmp_path):
     assert starts, "fake app-server 没收到 thread/start"
     headers = starts[0]["config"]["model_providers"]["novai"]["http_headers"]
     assert headers["X-Novai-Think-Level"] == "max"
-    assert headers["Authorization"] == "Bearer tok-local"
+    # 令牌绝不进 thread 参数：config 覆盖里只允许档位头（否则会被 Codex 日志带出去）
+    assert "Authorization" not in headers

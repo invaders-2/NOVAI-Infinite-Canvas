@@ -1,0 +1,958 @@
+# -*- coding: utf-8 -*-
+"""多 agent P1 派活：主脑的 9 个编排工具背后的服务端事实。
+
+职责（设计稿 §7 / §10 P1）：
+
+- G4 派活入口的四条硬拦：只有 brain 角色、任务归属匹配、未分配池够、并发未满；
+- 派活顺序固定：R1 重新校验授权文件夹 → 申请节点锁（wait 默认 5s）→ 划拨切片（划拨即预扣）
+  → 生成 wrk_{task}_{n} run_id → 启动一个独立 Codex 运行（独立 app-server + 独立 thread 命名空间）；
+- 工人事件转发到主脑的 SSE 总线：沿用现有 worker 事件名（字段按 §6.2），不新增事件名；
+- 工人结束 / 取消 / 主脑结束 / 崩溃：释放锁、回收剩余切片、写任务文件、发 worker 终态；
+- 主脑 done 的 changes.workers / spend 汇总。
+
+开关（NOVAI_AGENT_MULTI_AGENT）关着时这里所有入口都返回 multi_agent_disabled，不启动任何子运行。
+
+Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+import uuid
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from server.agent_engine import budget as budget_mod
+from server.agent_engine import locks
+from server.agent_engine import manager
+from server.agent_engine import model_route
+from server.agent_engine import multi_agent
+from server.agent_engine import task_budget
+from server.agent_engine import undo as undo_store
+from server.agent_engine.base import (APPROVAL_REQUEST, DONE as ENGINE_DONE,
+                                      ERROR as ENGINE_ERROR, STEP_RESULT, STEP_START,
+                                      WORKER as ENGINE_WORKER)
+from server.agent_engine.codex import CodexEngine
+from server.super_assistant import run_context
+
+ENV_WORKER_LIMIT = "NOVAI_AGENT_WORKER_LIMIT"
+ENV_LOCK_WAIT = "NOVAI_AGENT_DISPATCH_LOCK_WAIT"
+DEFAULT_WORKER_LIMIT = 1
+DEFAULT_LOCK_WAIT = 5.0
+
+CODE_DISABLED = "multi_agent_disabled"
+CODE_NOT_BRAIN = "not_brain"
+CODE_TASK_MISMATCH = "task_mismatch"
+CODE_POOL_EMPTY = "budget_pool_empty"
+CODE_WORKER_LIMIT = "worker_limit"
+CODE_LOCK_CONFLICT = "lock_conflict"
+CODE_SCOPE_INVALID = "invalid_scope"
+CODE_FOLDER_FORBIDDEN = "folder_forbidden"
+CODE_CANVAS_REQUIRED = "canvas_id_required"
+CODE_WORKER_UNKNOWN = "worker_unknown"
+CODE_TASK_UNKNOWN = "task_not_found"
+CODE_INVALID_ARGS = "invalid_args"
+CODE_NOT_SUPPORTED = "not_supported"
+CODE_WORKER_RUNNING = "worker_running"
+CODE_UNDO_BLOCKED = "undo_blocked_by_lock"
+CODE_UNDO_ALREADY = "undo_already_applied"
+CODE_UNDO_NOTHING = "undo_nothing"
+CODE_BATCH_UNKNOWN = "batch_not_found"
+CODE_DEPS_MISSING = "deps_missing"
+
+KIND_CODEX = "codex"
+KIND_LLM = "llm"
+SUPPORTED_KINDS = ("", KIND_CODEX, KIND_LLM)
+
+_ENGINE_FACTORY = None  # type: Optional[Any]
+_WORK = {}  # type: Dict[str, Dict[str, Any]]
+_TITLE_MAX = 60
+
+
+def _num(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _fail(code: str, message: str, **extra: Any) -> Dict[str, Any]:
+    data = {"ok": False, "code": code, "message": message}  # type: Dict[str, Any]
+    data.update(extra)
+    return data
+
+
+def _ok(**extra: Any) -> Dict[str, Any]:
+    data = {"ok": True, "code": "", "message": ""}  # type: Dict[str, Any]
+    data.update(extra)
+    return data
+
+
+def _dep(name: str, default: Any = None) -> Any:
+    from server.routes.deps import deps
+    return deps.get(name, default)
+
+
+def set_engine_factory(factory: Optional[Any]) -> None:
+    """单测注入假引擎（签名 factory(spec) -> 实现 AgentEngine 的对象）。"""
+    global _ENGINE_FACTORY
+    _ENGINE_FACTORY = factory
+
+
+def reset_for_tests() -> None:
+    for row in list(_WORK.values()):
+        future = row.get("future")
+        if future is not None and not future.done():
+            try:
+                future.cancel()
+            except Exception:
+                pass
+    _WORK.clear()
+    set_engine_factory(None)
+
+
+def worker_limit() -> int:
+    raw = str(os.environ.get(ENV_WORKER_LIMIT) or "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_WORKER_LIMIT
+    return value if value > 0 else DEFAULT_WORKER_LIMIT
+
+
+def lock_wait_seconds() -> float:
+    raw = str(os.environ.get(ENV_LOCK_WAIT) or "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_LOCK_WAIT
+    return value if value >= 0 else DEFAULT_LOCK_WAIT
+
+
+def _role_of(run_id: str) -> str:
+    role = run_context.role_of(run_id)
+    if role:
+        return role
+    found = task_budget.worker_for_run(run_id)
+    return str((found or {}).get("role") or "")
+
+
+def is_brain(run_id: Any) -> bool:
+    return _role_of(str(run_id or "")) == multi_agent.ROLE_BRAIN
+
+
+def brain_only(run_id: Any, action: str) -> Optional[Dict[str, Any]]:
+    role = _role_of(str(run_id or ""))
+    if role == multi_agent.ROLE_BRAIN:
+        return None
+    return _fail(CODE_NOT_BRAIN, "只有主脑能%s（当前角色：%s）" % (action, role or "未知"), role=role)
+
+
+def _task_for_brain(brain_run_id: str) -> Optional[Dict[str, Any]]:
+    found = task_budget.worker_for_run(brain_run_id)
+    if not found or found.get("role") != multi_agent.ROLE_BRAIN:
+        return None
+    return found.get("task")
+
+
+def _brain_bus(brain_run_id: str) -> Any:
+    runner = manager.ACTIVE.get(str(brain_run_id or ""))
+    return (runner or {}).get("bus")
+
+
+def _publish_worker(bus: Any, row: Dict[str, Any], status: str, line: str = "",
+                    stage: str = "", reason: str = "") -> None:
+    if bus is None or row.get("bus_closed"):
+        return
+    task = task_budget.load_task(row.get("task_id"))
+    slice_row = task_budget.slice_summary(task, row.get("worker_id")) if task else {}
+    held = 0
+    try:
+        held = locks.count_held(row.get("run_id"))
+    except Exception:
+        held = 0
+    event = multi_agent.worker_event(
+        row.get("worker_id") or "", task_id=row.get("task_id") or "",
+        run_id=row.get("run_id") or "", parent_run_id=row.get("brain_run_id") or "",
+        canvas_id=row.get("canvas_id") or "", status=status, title=row.get("title") or "",
+        line=line, stage=stage, slice_data=slice_row,
+        locks_data={"held": held, "waiting": 1 if row.get("waiting") else 0},
+        engine=row.get("engine_name") or multi_agent.ENGINE_CODEX,
+        started_at=row.get("started_at") or 0.0,
+        ended_at=row.get("ended_at") or 0.0, reason=reason)
+    signature = (event["status"], event["line"], event["stage"], event["reason"],
+                 event["slice"]["spent"])
+    if signature == row.get("last_event"):
+        return
+    row["last_event"] = signature
+    manager._publish(bus, ENGINE_WORKER, event)
+
+
+def _normalize_scopes(raw: Any) -> Tuple[List[Dict[str, Any]], List[str], Optional[Dict[str, int]]]:
+    """node_scope：节点 id 列表 / ["node", id] / {"kind":"region","rect":{...}} / {"nodes": [...]}。"""
+    items = []  # type: List[Any]
+    if raw is None:
+        return [], [], None
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, dict):
+        if isinstance(raw.get("nodes"), (list, tuple)):
+            items = list(raw.get("nodes") or [])
+        elif isinstance(raw.get("region"), dict):
+            items = [{"kind": "region", "rect": raw.get("region")}]
+        else:
+            items = [raw]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        return [], [], None
+    scopes = []  # type: List[Dict[str, Any]]
+    node_ids = []  # type: List[str]
+    region = None  # type: Optional[Dict[str, int]]
+    for item in items:
+        candidate = ("node", item) if isinstance(item, str) else item
+        scope = locks.normalize_scope(candidate)
+        if scope is None:
+            return [], [], None
+        if scope["kind"] == locks.SCOPE_NODE:
+            if scope["node_id"] not in node_ids:
+                node_ids.append(scope["node_id"])
+            scopes.append({"kind": locks.SCOPE_NODE, "node_id": scope["node_id"]})
+            continue
+        if scope["kind"] == locks.SCOPE_REGION:
+            region = dict(scope.get("rect") or {})
+            scopes.append({"kind": locks.SCOPE_REGION, "rect": region})
+            continue
+        return [], [], None
+    return scopes, node_ids, region
+
+
+def _validated_folder(brain_run_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """R1 再过一次：子运行的授权文件夹必须重新 realpath 校验（不能碰数据目录、必须存在）。"""
+    folders = run_context.authorized_folders(brain_run_id)
+    if not folders:
+        return "", _fail(CODE_FOLDER_FORBIDDEN, "主脑这次运行没有授权文件夹，不能派活")
+    for raw in folders:
+        path = os.path.realpath(os.path.abspath(os.path.expanduser(str(raw))))
+        if not os.path.isdir(path):
+            return "", _fail(CODE_FOLDER_FORBIDDEN, "授权文件夹不存在：%s" % path)
+        try:
+            manager._reject_data_root_folder(path)
+        except manager.FolderForbidden as exc:
+            return "", _fail(CODE_FOLDER_FORBIDDEN, str(exc))
+    return os.path.realpath(os.path.abspath(os.path.expanduser(str(folders[0])))), None
+
+
+def _worker_instruction(task_text: str, canvas_id: str, node_ids: List[str],
+                        region: Optional[Dict[str, int]], credits: int) -> str:
+    scope_text = "、".join(node_ids) if node_ids else (
+        "区域 x=%(x)d y=%(y)d w=%(w)d h=%(h)d（只允许在区域内新建）" % (region or {"x": 0, "y": 0, "w": 0, "h": 0}))
+    return "\n".join([
+        "你是主脑派出的执行工人，只做下面这一件事，做完用一句话汇报结果。",
+        "任务：%s" % task_text,
+        "画布：%s" % canvas_id,
+        "只准碰这些节点：%s" % scope_text,
+        "这次切片：%d 分（每次生成从这里扣；不够就停下并说明还差多少，不要自己申请额度）",
+        "不要派活、不要改范围外的节点、不要联系用户。",
+    ])
+
+
+def _worker_req(run_id: str, canvas_id: str, task_id: str, worker_id: str,
+                brain_run_id: str, folder: str, chat_provider: str, chat_model: str,
+                instruction: str, node_ids: List[str]) -> Dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "canvas_id": canvas_id,
+        "thread_id": "worker::%s::%s" % (task_id, worker_id),
+        "instruction": instruction,
+        "history": [],
+        "chat": {"provider": chat_provider, "model": chat_model},
+        "autonomy": "auto",
+        "role": multi_agent.ROLE_WORKER,
+        "parent_run_id": brain_run_id,
+        "task_id": task_id,
+        "worker_id": worker_id,
+        "node_scope": list(node_ids),
+        "folder": folder,
+        "folders": [folder],
+        "auto_execute": False,
+        "request_started_at": time.time(),
+    }
+
+
+def dispatch_worker(brain_run_id: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """G4 派活入口。返回 {ok, worker_id, run_id, status, slice, locks} 或结构化错误。"""
+    if not multi_agent.enabled():
+        return _fail(CODE_DISABLED, "多 agent 未启用（NOVAI_AGENT_MULTI_AGENT=0）")
+    args = args if isinstance(args, dict) else {}
+    brain_run_id = str(brain_run_id or "").strip()
+    if not brain_run_id:
+        return _fail(CODE_INVALID_ARGS, "缺少主脑 run_id")
+    role = _role_of(brain_run_id)
+    if role != multi_agent.ROLE_BRAIN:
+        return _fail(CODE_NOT_BRAIN, "只有主脑能派活（当前角色：%s）" % (role or "未知"),
+                     role=role)
+    task_text = str(args.get("task") or "").strip()
+    if not task_text:
+        return _fail(CODE_INVALID_ARGS, "task（任务说明）不能为空")
+    credits = _num(args.get("credits"))
+    if credits <= 0:
+        return _fail(CODE_INVALID_ARGS, "credits 必须是正整数", credits=credits)
+    kind = str(args.get("kind") or "").strip().lower()
+    if kind not in SUPPORTED_KINDS:
+        return _fail(CODE_NOT_SUPPORTED, "P1 只支持 LLM 工人（kind=codex），确定性工人留到 P2",
+                     kind=kind)
+    meta = run_context.run_meta(brain_run_id)
+    canvas_id = str(args.get("canvas_id") or meta.get("canvas_id") or "").strip()
+    if not canvas_id:
+        return _fail(CODE_CANVAS_REQUIRED, "主脑这次运行没有绑定画布，不能派活")
+    task = None
+    requested_task = str(args.get("task_id") or "").strip()
+    if requested_task:
+        task = task_budget.load_task(requested_task)
+        if task is None or str(task.get("brain_run_id") or "") != brain_run_id:
+            return _fail(CODE_TASK_MISMATCH, "任务 %s 不属于这次主脑运行" % requested_task)
+    else:
+        task = _task_for_brain(brain_run_id)
+    if task is not None and str(task.get("canvas_id") or "") not in ("", canvas_id):
+        return _fail(CODE_TASK_MISMATCH,
+                     "任务绑定的画布是 %s，这次是 %s" % (task.get("canvas_id"), canvas_id))
+    scopes, node_ids, region = _normalize_scopes(args.get("node_scope"))
+    if not scopes:
+        return _fail(CODE_SCOPE_INVALID,
+                     "node_scope 必须是节点 id 列表或 region（{kind:'region',rect:{x,y,w,h}}）")
+    folder, folder_error = _validated_folder(brain_run_id)
+    if folder_error is not None:
+        return folder_error
+    if task is None:
+        total = int(budget_mod.limit_credits())
+        task_id = "task_" + uuid.uuid4().hex[:10]
+        task = task_budget.new_task(task_id, canvas_id, brain_run_id, total)
+        if not task:
+            return _fail(CODE_TASK_UNKNOWN, "任务账本建不出来")
+    task_id = str(task.get("task_id") or "")
+    active = _active_workers(task)
+    limit = worker_limit()
+    if len(active) >= limit:
+        return _fail(CODE_WORKER_LIMIT,
+                     "并发已达上限（%d）；先等当前工人结束或先取消它" % limit,
+                     limit=limit, active=[row.get("worker_id") for row in active])
+    if task_budget.pool_of(task) < credits:
+        return _fail(CODE_POOL_EMPTY,
+                     "未分配池不够：池剩 %d 分，这次要 %d 分" % (task_budget.pool_of(task), credits),
+                     pool=task_budget.pool_of(task), total=task.get("total") or 0,
+                     reserve=task.get("reserve") or 0)
+    worker_id, run_id = _next_ids(task)
+    acquired = locks.acquire(canvas_id, scopes, task_id, worker_id, run_id,
+                             wait=lock_wait_seconds())
+    if not acquired.get("ok"):
+        return _fail(CODE_LOCK_CONFLICT, str(acquired.get("message") or "节点锁冲突"),
+                     acquire_code=str(acquired.get("code") or ""),
+                     conflicts=_conflict_rows(acquired.get("conflicts")))
+    alloc = task_budget.alloc(task_id, worker_id, credits, run_id=run_id)
+    if not alloc.get("ok"):
+        locks.release_run(run_id)
+        return _fail(str(alloc.get("code") or CODE_POOL_EMPTY),
+                     str(alloc.get("message") or "切片划拨失败"), credits=credits,
+                     pool=alloc.get("pool"), total=alloc.get("total"))
+    model_ref = str(args.get("model") or meta.get("model") or "").strip()
+    provider, model = model_route.parse_model_ref(model_ref)
+    if not model:
+        locks.release_run(run_id)
+        task_budget.recycle(task_id, worker_id)
+        return _fail(CODE_INVALID_ARGS, "没有可用模型：主脑运行没有记录模型，也没传 model")
+    title = str(args.get("title") or "").strip() or task_text[:_TITLE_MAX]
+    instruction = _worker_instruction(task_text, canvas_id, node_ids, region, credits)
+    req = _worker_req(run_id, canvas_id, task_id, worker_id, brain_run_id, folder,
+                      provider, model, instruction, node_ids)
+    try:
+        spec = manager.build_spec(req, folder)
+    except Exception as exc:
+        locks.release_run(run_id)
+        task_budget.recycle(task_id, worker_id)
+        return _fail(CODE_INVALID_ARGS, "工人运行参数不合法：%s" % exc)
+    runner = {"run_id": run_id, "canvas_id": canvas_id, "engine": None,
+              "bus": _brain_bus(brain_run_id), "started_at": time.time(), "thread_id": "",
+              "interrupt_task": None, "reclaimed": False, "secrets": [],
+              "role": multi_agent.ROLE_WORKER, "task_id": task_id,
+              "worker_id": worker_id, "parent_run_id": brain_run_id}
+    manager.ACTIVE[run_id] = runner
+    manager.register_run_facts(run_id, [folder], spec)
+    manager._dep_call("undo_start", run_id, canvas_id, task_text, task_id, worker_id,
+                      brain_run_id)
+    row = {"run_id": run_id, "worker_id": worker_id, "task_id": task_id,
+           "brain_run_id": brain_run_id, "canvas_id": canvas_id, "title": title,
+           "instruction": instruction, "req": req, "spec": spec, "runner": runner,
+           "bus": runner.get("bus"), "engine": None, "future": None,
+           "started_at": time.time(), "ended_at": 0.0, "status": multi_agent.STATUS_QUEUED,
+           "stage": "queued", "error": "", "reason": "", "cancel_requested": False,
+           "finalized": False, "waiting": False, "engine_name": multi_agent.ENGINE_CODEX,
+           "locks": len(acquired.get("locks") or [])}
+    _WORK[run_id] = row
+    _update_worker_row(task_id, worker_id, status=multi_agent.STATUS_QUEUED,
+                       stage="queued", title=title, node_scope=node_ids)
+    _publish_worker(row.get("bus"), row, multi_agent.STATUS_QUEUED, line="已排入执行",
+                    stage="queued")
+    loop = asyncio.get_running_loop()
+    row["future"] = loop.create_task(_run_worker(row))
+    task_now = task_budget.load_task(task_id) or task
+    return _ok(worker_id=worker_id, run_id=run_id, task_id=task_id,
+               status=multi_agent.STATUS_QUEUED,
+               slice=task_budget.slice_summary(task_now, worker_id),
+               locks={"held": len(acquired.get("locks") or []), "waiting": 0},
+               pool=task_budget.pool_of(task_now))
+
+
+def _active_workers(task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = []  # type: List[Dict[str, Any]]
+    workers = task.get("workers") or {}
+    for wid, worker in workers.items():
+        status = str(worker.get("status") or "")
+        if status not in task_budget.ACTIVE_WORKER_STATUSES:
+            continue
+        run_id = str(worker.get("run_id") or "")
+        row = _WORK.get(run_id)
+        if row is not None and row.get("finalized"):
+            continue
+        rows.append({"worker_id": wid, "run_id": run_id, "status": status})
+    return rows
+
+
+def _next_ids(task: Dict[str, Any]) -> Tuple[str, str]:
+    base = str(task.get("task_id") or "task")[5:] or "task"
+    workers = task.get("workers") or {}
+    index = len(workers) + 1
+    while True:
+        worker_id = "wrk_%s_%d" % (base, index)
+        if worker_id not in workers and worker_id not in _WORK:
+            return worker_id, worker_id
+        index += 1
+
+
+def _conflict_rows(conflicts: Any) -> List[Dict[str, Any]]:
+    rows = []  # type: List[Dict[str, Any]]
+    for item in (conflicts or []):
+        holder = (item or {}).get("holder") or {}
+        scope = (item or {}).get("scope") or {}
+        rows.append({"node_id": scope.get("node_id") or scope.get("key") or "",
+                     "reason": item.get("reason") or "",
+                     "task_id": holder.get("task_id") or "",
+                     "worker_id": holder.get("worker_id") or "",
+                     "run_id": holder.get("run_id") or ""})
+    return rows
+
+
+def _update_worker_row(task_id: str, worker_id: str, **fields: Any) -> None:
+    task = task_budget.load_task(task_id)
+    if not task:
+        return
+    workers = task.get("workers") or {}
+    worker = workers.get(worker_id)
+    if not isinstance(worker, dict):
+        return
+    for key, value in fields.items():
+        worker[key] = value
+    task_budget.save_task(task)
+
+
+async def _run_worker(row: Dict[str, Any]) -> None:
+    engine = None
+    spec = row["spec"]
+    try:
+        factory = _ENGINE_FACTORY
+        if callable(factory):
+            engine = factory(spec)
+        else:
+            avail = manager.availability(row.get("req"))
+            if not avail.get("available"):
+                raise _WorkerStart("codex_unavailable",
+                                   str(avail.get("detail") or avail.get("reason") or ""))
+            try:
+                approval_timeout = float(os.environ.get("NOVAI_AGENT_APPROVAL_SECONDS") or
+                                         manager.DEFAULT_APPROVAL_TIMEOUT)
+            except (TypeError, ValueError):
+                approval_timeout = manager.DEFAULT_APPROVAL_TIMEOUT
+            engine = CodexEngine(spec, argv=list(avail.get("argv") or []),
+                                 log=manager._log, approval_timeout=approval_timeout)
+        row["engine"] = engine
+        row["runner"]["engine"] = engine
+        thread_id = await engine.start_thread(spec)
+        row["runner"]["thread_id"] = thread_id
+        _remember_worker_run(row, "running", thread_id)
+        if row.get("cancel_requested"):
+            _finalize(row, multi_agent.STATUS_CANCELLED, row.get("reason") or "cancelled")
+            return
+        row["status"] = multi_agent.STATUS_RUNNING
+        row["stage"] = "running"
+        _update_worker_row(row["task_id"], row["worker_id"],
+                           status=multi_agent.STATUS_RUNNING, stage="running")
+        _publish_worker(row.get("bus"), row, multi_agent.STATUS_RUNNING,
+                        line="开始执行", stage="running")
+        await engine.send(row["instruction"])
+        final_status = ""
+        async for event in engine.events():
+            if row.get("finalized") or row.get("cancel_requested"):
+                break
+            if event.name == ENGINE_DONE:
+                final_status = str((event.data or {}).get("status") or "")
+                message = str((event.data or {}).get("message") or "")
+                if message and final_status not in ("ok", "", "finished"):
+                    row["error"] = message
+                break
+            _forward_event(row, event.name, event.data or {})
+        if row.get("cancel_requested"):
+            _finalize(row, multi_agent.STATUS_CANCELLED, row.get("reason") or "cancelled")
+        elif final_status in ("ok", "finished", ""):
+            _finalize(row, multi_agent.STATUS_DONE, "")
+        elif final_status in ("stopped", "cancelled", "aborted"):
+            _finalize(row, multi_agent.STATUS_CANCELLED,
+                      row.get("reason") or "已停止")
+        else:
+            _finalize(row, multi_agent.STATUS_FAILED,
+                      row.get("error") or ("工人运行结束状态：%s" % final_status))
+    except asyncio.CancelledError:
+        _finalize(row, multi_agent.STATUS_CANCELLED, row.get("reason") or "cancelled")
+        raise
+    except _WorkerStart as exc:
+        row["error"] = "%s: %s" % (exc.reason, exc.detail) if exc.detail else exc.reason
+        _finalize(row, multi_agent.STATUS_FAILED, row["error"])
+    except Exception as exc:
+        row["error"] = "%s: %s" % (type(exc).__name__, exc)
+        _finalize(row, multi_agent.STATUS_FAILED, row["error"])
+    finally:
+        if engine is not None:
+            try:
+                await engine.close()
+            except Exception:
+                pass
+        if not row.get("finalized"):
+            _finalize(row, multi_agent.STATUS_FAILED, row.get("error") or "工人异常结束")
+
+
+class _WorkerStart(Exception):
+    def __init__(self, reason: str, detail: str = "") -> None:
+        super().__init__(detail or reason)
+        self.reason = str(reason or "worker_start_failed")
+        self.detail = str(detail or "")
+
+
+def _forward_event(row: Dict[str, Any], name: str, data: Dict[str, Any]) -> None:
+    if name == ENGINE_WORKER:
+        status = multi_agent.normalize_status(data.get("status"), multi_agent.STATUS_RUNNING)
+        line = str(data.get("line") or "")
+        stage = str(data.get("stage") or "tool")
+        _publish_worker(row.get("bus"), row, status, line=line, stage=stage)
+        return
+    if name == STEP_START:
+        label = str(data.get("title") or data.get("description") or data.get("tool")
+                    or data.get("command") or "工具")
+        _publish_worker(row.get("bus"), row, multi_agent.STATUS_RUNNING,
+                        line="正在执行：%s" % label[:120], stage="tool")
+        return
+    if name == STEP_RESULT:
+        label = str(data.get("tool") or data.get("description") or "工具")
+        if data.get("ok") is False:
+            error = str(data.get("error") or "")
+            if error:
+                row["error"] = error[:500]
+            _publish_worker(row.get("bus"), row, multi_agent.STATUS_RUNNING,
+                            line="失败：%s" % (error or label)[:120], stage="tool")
+            return
+        _publish_worker(row.get("bus"), row, multi_agent.STATUS_RUNNING,
+                        line="完成：%s" % label[:120], stage="tool")
+        return
+    if name == APPROVAL_REQUEST:
+        approval_id = str(data.get("id") or "")
+        engine = row.get("engine")
+        respond = getattr(engine, "respond_approval", None)
+        if approval_id and callable(respond):
+            try:
+                asyncio.ensure_future(respond(approval_id, False))
+            except Exception:
+                pass
+        _publish_worker(row.get("bus"), row, multi_agent.STATUS_BLOCKED,
+                        line="需要授权（P1 工人不直接问用户，等主脑处理）",
+                        stage="approval", reason="approval")
+        return
+    if name == ENGINE_ERROR:
+        message = str(data.get("message") or "")
+        if message:
+            row["error"] = message[:500]
+        _publish_worker(row.get("bus"), row, multi_agent.STATUS_RUNNING,
+                        line=message[:160] or "执行出错", stage="error")
+
+
+def _remember_worker_run(row: Dict[str, Any], status: str, thread_id: str = "") -> None:
+    """工人 run 也进运行记录（role / parent / task / worker），/engine/status 与 /tasks 能反查。"""
+    from server.agent_engine import store as engine_store
+    spec = row.get("spec")
+    data_root = str(getattr(spec, "data_root", "") or "")
+    if not data_root or spec is None:
+        return
+    record = {"run_id": str(row.get("run_id") or ""),
+              "engine": "codex", "canvas_id": str(row.get("canvas_id") or ""),
+              "thread_id": str(getattr(spec, "thread_id", "") or ""),
+              "codex_thread_id": str(thread_id or ""),
+              "model": str(getattr(spec, "model", "") or ""),
+              "cwd": str(getattr(spec, "cwd", "") or ""),
+              "status": status, "role": multi_agent.ROLE_WORKER,
+              "parent_run_id": str(row.get("brain_run_id") or ""),
+              "task_id": str(row.get("task_id") or ""),
+              "worker_id": str(row.get("worker_id") or ""),
+              "node_scope": list(getattr(spec, "node_scope", []) or []),
+              "folders": list(getattr(spec, "folders", []) or [])}
+    if status == "running":
+        record["started_at"] = time.time()
+    else:
+        record["final_status"] = str(row.get("status") or "")
+        record["finished_at"] = time.time()
+    engine_store.remember_run(data_root, record)
+
+
+def _finalize(row: Dict[str, Any], status: str, reason: str = "") -> None:
+    """工人收口（幂等，同步部分）：释放锁、回收切片、写任务文件、发 worker 终态。"""
+    if row.get("finalized"):
+        return
+    row["finalized"] = True
+    row["status"] = status
+    row["reason"] = str(reason or "")
+    row["ended_at"] = time.time()
+    run_id = str(row.get("run_id") or "")
+    task_id = str(row.get("task_id") or "")
+    worker_id = str(row.get("worker_id") or "")
+    runner = row.get("runner") or {}
+    runner["final_status"] = status
+    if manager.ACTIVE.get(run_id) is runner:
+        manager.ACTIVE.pop(run_id, None)
+    run_context.unregister_run(run_id)
+    try:
+        locks.release_run(run_id)
+    except Exception as exc:
+        manager._log("[engine] 释放工人锁失败：%r" % (exc,))
+    error_text = row.get("error") or "" if status == multi_agent.STATUS_FAILED else ""
+    try:
+        _update_worker_row(task_id, worker_id, status=status, stage=status,
+                           ended_at=row["ended_at"], error=error_text)
+        task_budget.recycle(task_id, worker_id)
+    except Exception as exc:
+        manager._log("[engine] 回收工人切片失败：%r" % (exc,))
+    if status != multi_agent.STATUS_DONE:
+        try:
+            _update_worker_row(task_id, worker_id, status=status, stage=status,
+                               ended_at=row["ended_at"], error=error_text)
+        except Exception:
+            pass
+    manager._dep_call("undo_end", run_id, "finished" if status == multi_agent.STATUS_DONE else status)
+    _remember_worker_run(row, "finished", str((row.get("runner") or {}).get("thread_id") or ""))
+    # 同一 data_root 没有别的运行在跑时，清掉可能含令牌的 Codex shell 快照
+    manager.cleanup_run_artifacts(run_id, str(getattr(row.get("spec"), "data_root", "") or ""))
+    line = {multi_agent.STATUS_DONE: "工人完成",
+            multi_agent.STATUS_CANCELLED: "工人已取消",
+            multi_agent.STATUS_FAILED: "工人失败"}.get(status, "工人结束")
+    _publish_worker(row.get("bus"), row, status, line=line, stage=status,
+                    reason=row.get("reason") or error_text)
+
+
+def _request_stop(row: Dict[str, Any], reason: str) -> None:
+    if row.get("finalized"):
+        return
+    row["cancel_requested"] = True
+    row["reason"] = str(reason or "cancelled")
+    _finalize(row, multi_agent.STATUS_CANCELLED, row["reason"])
+    engine = row.get("engine")
+    interrupt = getattr(engine, "interrupt", None)
+    if callable(interrupt):
+        try:
+            future = asyncio.ensure_future(interrupt())
+            row["interrupt_task"] = future
+        except Exception as exc:
+            manager._log("[engine] 中断工人失败：%r" % (exc,))
+
+
+def shutdown_children(brain_run_id: str, reason: str = "finished") -> List[str]:
+    """主脑结束 / 取消 / 超时 / 崩溃：取消所有子运行（同步部分立即完成）。返回被停的 worker_id。"""
+    brain_run_id = str(brain_run_id or "").strip()
+    if not brain_run_id:
+        return []
+    stopped = []  # type: List[str]
+    task = _task_for_brain(brain_run_id)
+    workers = (task or {}).get("workers") or {}
+    for wid, worker in workers.items():
+        if str(worker.get("status") or "") not in task_budget.ACTIVE_WORKER_STATUSES:
+            continue
+        run_id = str(worker.get("run_id") or "")
+        row = _WORK.get(run_id)
+        if row is not None and not row.get("finalized"):
+            _request_stop(row, reason)
+            stopped.append(wid)
+            continue
+        _finalize_stale(task or {}, wid, worker, reason)
+        stopped.append(wid)
+    for run_id, row in list(_WORK.items()):
+        if row.get("brain_run_id") != brain_run_id or row.get("finalized"):
+            continue
+        _request_stop(row, reason)
+        if row.get("worker_id") not in stopped:
+            stopped.append(str(row.get("worker_id") or ""))
+    return stopped
+
+
+def _finalize_stale(task: Dict[str, Any], worker_id: str, worker: Dict[str, Any],
+                    reason: str) -> None:
+    run_id = str(worker.get("run_id") or "")
+    if run_id:
+        run_context.unregister_run(run_id)
+        try:
+            locks.release_run(run_id)
+        except Exception:
+            pass
+        manager._dep_call("undo_end", run_id, "cancelled")
+    try:
+        _update_worker_row(str(task.get("task_id") or ""), worker_id,
+                           status=multi_agent.STATUS_CANCELLED, stage="cancelled",
+                           ended_at=time.time(), error=str(reason or ""))
+        task_budget.recycle(str(task.get("task_id") or ""), worker_id)
+    except Exception:
+        pass
+
+
+def cancel_worker(brain_run_id: str, worker_id: str, reason: str = "") -> Dict[str, Any]:
+    if not multi_agent.enabled():
+        return _fail(CODE_DISABLED, "多 agent 未启用")
+    denied = brain_only(brain_run_id, "停工人")
+    if denied is not None:
+        return denied
+    task = _task_for_brain(brain_run_id)
+    if task is None:
+        return _fail(CODE_TASK_UNKNOWN, "这次主脑运行没有任务账本")
+    wid = task_budget.safe_id(worker_id)
+    worker = (task.get("workers") or {}).get(wid)
+    if worker is None:
+        return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有工人 %s" % worker_id, worker_id=wid)
+    if str(worker.get("status") or "") not in task_budget.ACTIVE_WORKER_STATUSES:
+        return _ok(worker_id=wid, status=worker.get("status"),
+                   slice=task_budget.slice_summary(task, wid), already=True)
+    row = _WORK.get(str(worker.get("run_id") or ""))
+    if row is not None:
+        _request_stop(row, reason or "cancelled")
+    else:
+        _finalize_stale(task, wid, worker, reason or "cancelled")
+    task_now = task_budget.load_task(task["task_id"]) or task
+    return _ok(worker_id=wid, status=multi_agent.STATUS_CANCELLED,
+               slice=task_budget.slice_summary(task_now, wid),
+               worker=task_budget.worker_row(task_now, wid))
+
+
+def check_worker(brain_run_id: str, worker_id: str) -> Dict[str, Any]:
+    if not multi_agent.enabled():
+        return _fail(CODE_DISABLED, "多 agent 未启用")
+    denied = brain_only(brain_run_id, "查看工人")
+    if denied is not None:
+        return denied
+    task = _task_for_brain(brain_run_id)
+    if task is None:
+        return _fail(CODE_TASK_UNKNOWN, "这次主脑运行没有任务账本")
+    wid = task_budget.safe_id(worker_id)
+    worker = (task.get("workers") or {}).get(wid)
+    if worker is None:
+        return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有工人 %s" % worker_id, worker_id=wid)
+    run_id = str(worker.get("run_id") or "")
+    row = _WORK.get(run_id) or {}
+    held = 0
+    try:
+        held = locks.count_held(run_id)
+    except Exception:
+        held = 0
+    return _ok(worker_id=wid, task_id=task["task_id"], run_id=run_id,
+               canvas_id=str(task.get("canvas_id") or ""),
+               status=str(worker.get("status") or ""),
+               stage=str(worker.get("stage") or ""),
+               slice=task_budget.slice_summary(task, wid),
+               locks={"held": held, "waiting": 1 if row.get("waiting") else 0},
+               error=str(worker.get("error") or row.get("error") or "")[:500],
+               started_at=worker.get("started_at") or 0.0,
+               ended_at=worker.get("ended_at") or 0.0)
+
+
+def list_workers(brain_run_id: str) -> Dict[str, Any]:
+    if not multi_agent.enabled():
+        return _fail(CODE_DISABLED, "多 agent 未启用")
+    denied = brain_only(brain_run_id, "列出工人")
+    if denied is not None:
+        return denied
+    task = _task_for_brain(brain_run_id)
+    if task is None:
+        return _ok(task_id="", canvas_id="", workers=[])
+    rows = []  # type: List[Dict[str, Any]]
+    for wid, worker in (task.get("workers") or {}).items():
+        run_id = str(worker.get("run_id") or "")
+        rows.append({"worker_id": wid, "id": wid, "run_id": run_id,
+                     "task_id": task["task_id"], "canvas_id": str(task.get("canvas_id") or ""),
+                     "title": str(worker.get("title") or ""),
+                     "status": str(worker.get("status") or ""),
+                     "stage": str(worker.get("stage") or ""),
+                     "error": str(worker.get("error") or "")[:500],
+                     "slice": task_budget.slice_summary(task, wid),
+                     "locks": {"held": _held(run_id), "waiting": 0},
+                     "started_at": worker.get("started_at") or 0.0,
+                     "ended_at": worker.get("ended_at") or 0.0})
+    return _ok(task_id=task["task_id"], canvas_id=str(task.get("canvas_id") or ""),
+               total=task.get("total") or 0, pool=task_budget.pool_of(task),
+               reserve=task_budget.reserve_left(task), workers=rows)
+
+
+def _held(run_id: str) -> int:
+    try:
+        return locks.count_held(run_id)
+    except Exception:
+        return 0
+
+
+def approve_spend(brain_run_id: str, worker_id: str, credits: Any, reason: str = "") -> Dict[str, Any]:
+    if not multi_agent.enabled():
+        return _fail(CODE_DISABLED, "多 agent 未启用")
+    if _role_of(brain_run_id) != multi_agent.ROLE_BRAIN:
+        return _fail(CODE_NOT_BRAIN, "只有主脑能追加切片")
+    task = _task_for_brain(brain_run_id)
+    if task is None:
+        return _fail(CODE_TASK_UNKNOWN, "这次主脑运行没有任务账本")
+    result = task_budget.grant(task["task_id"], worker_id, credits, by=multi_agent.ROLE_BRAIN,
+                               reason=reason or "extra slice")
+    if not result.get("ok"):
+        return _fail(str(result.get("code") or CODE_INVALID_ARGS),
+                     str(result.get("message") or "追加切片失败"), **{
+                         key: result.get(key) for key in ("credits", "reserve", "total", "limit")
+                         if key in result})
+    task_now = result.get("task") or task
+    return _ok(worker_id=task_budget.safe_id(worker_id), slice=result.get("slice"),
+               pool=task_budget.pool_of(task_now), reserve=task_budget.reserve_left(task_now),
+               total=task_now.get("total") or 0)
+
+
+def undo_worker_batch(brain_run_id: str, worker_id: str, batch_id: str = "",
+                      request: Any = None) -> Dict[str, Any]:
+    """单工人维度撤销：复用 P0 任务撤销的合并 + 一次原子写 + 一次快照。"""
+    if not multi_agent.enabled():
+        return _fail(CODE_DISABLED, "多 agent 未启用")
+    if _role_of(brain_run_id) != multi_agent.ROLE_BRAIN:
+        return _fail(CODE_NOT_BRAIN, "只有主脑能撤销工人的改动")
+    task = _task_for_brain(brain_run_id)
+    if task is None:
+        return _fail(CODE_TASK_UNKNOWN, "这次主脑运行没有任务账本")
+    tid = str(task.get("task_id") or "")
+    wid = task_budget.safe_id(worker_id)
+    worker = (task.get("workers") or {}).get(wid)
+    if worker is None:
+        return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有工人 %s" % worker_id)
+    if task.get("undone_at"):
+        return _fail(CODE_UNDO_ALREADY, "这个任务已经撤销过了")
+    if worker.get("undone_at"):
+        return _fail(CODE_UNDO_ALREADY, "这个工人的改动已经撤销过了")
+    run_id = str(worker.get("run_id") or "")
+    if str(worker.get("status") or "") in task_budget.ACTIVE_WORKER_STATUSES or _held(run_id):
+        return _fail(CODE_UNDO_BLOCKED, "工人还在跑（或锁没放），先停掉再撤销",
+                     worker_id=wid, run_id=run_id)
+    batch = str(batch_id or "").strip()
+    if batch and batch not in (worker.get("batch_ids") or []):
+        return _fail(CODE_BATCH_UNKNOWN, "这个工人没有批次 %s（P1 只支持整工人撤销）" % batch)
+    canvas_id = str(task.get("canvas_id") or "")
+    loader = _dep("LOAD_CANVAS")
+    session_loader = _dep("AGENT_SESSION_LOAD")
+    mutate = _dep("AGENT_MUTATE_CANVAS")
+    applier = _dep("AGENT_UNDO_APPLY")
+    snapshot = _dep("AGENT_CANVAS_SNAPSHOT")
+    missing = [name for name, func in (("LOAD_CANVAS", loader),
+                                        ("AGENT_MUTATE_CANVAS", mutate),
+                                        ("AGENT_UNDO_APPLY", applier)) if not callable(func)]
+    if missing:
+        return _fail(CODE_DEPS_MISSING, "撤销依赖未注入：%s" % "、".join(missing))
+    try:
+        canvas_now = loader(canvas_id) or {}
+    except Exception:
+        canvas_now = {}
+    session = None
+    if callable(session_loader):
+        try:
+            session = session_loader(undo_store.session_id_for_run(run_id))
+        except Exception:
+            session = None
+    if not isinstance(session, dict) or str(session.get("task_id") or "") != tid:
+        return _fail(CODE_UNDO_NOTHING, "这个工人没有可撤销的改动")
+    merged = undo_store.task_merge([session], canvas_now, tid)
+    scopes = [("node", node_id) for node_id in (merged.get("node_ids") or [])]
+    lock_task_id = "undo:%s:%s" % (tid, wid)
+    if scopes:
+        acquired = locks.acquire(canvas_id, scopes, lock_task_id, "undo", lock_task_id,
+                                 ttl=locks.UNDO_TTL, canvas=canvas_now)
+        if not acquired.get("ok"):
+            return _fail(CODE_UNDO_BLOCKED, "撤销要先拿节点锁，有节点正被占用",
+                         conflicts=_conflict_rows(acquired.get("conflicts")))
+    try:
+        canvas, stats = mutate(canvas_id, lambda current: undo_store.apply_task_logs(
+            current, merged, applier))
+        if callable(snapshot):
+            try:
+                snapshot(canvas, note="agent worker undo %s/%s" % (tid, wid))
+            except Exception:
+                pass
+        _update_worker_row(tid, wid, undone_at=time.time())
+    finally:
+        if scopes:
+            locks.release(canvas_id, scopes, task_id=lock_task_id, worker_id="undo",
+                          run_id=lock_task_id)
+    return _ok(task_id=tid, worker_id=wid, run_id=run_id, canvas_id=canvas_id,
+               removed_nodes=int(stats.get("removed_nodes") or 0),
+               restored_fields=int(stats.get("restored_fields") or 0),
+               restored_nodes=int(stats.get("restored_nodes") or 0),
+               connections=int(stats.get("connections") or 0),
+               unknown=stats.get("unknown") or [],
+               message="已撤销工人 %s：移除 %d 个节点，还原 %d 处字段"
+                       % (wid, int(stats.get("removed_nodes") or 0),
+                          int(stats.get("restored_fields") or 0)))
+
+
+def done_summary(brain_run_id: str) -> Dict[str, Any]:
+    """主脑 done 的 changes.workers / spend（没有任务账本时返回空，不改旧 done）。"""
+    task = _task_for_brain(brain_run_id)
+    if task is None:
+        return {}
+    workers = []  # type: List[Dict[str, Any]]
+    reserved = task_budget.reserve_left(task)
+    for wid, worker in (task.get("workers") or {}).items():
+        summary = task_budget.slice_summary(task, wid)
+        if str(worker.get("status") or "") in task_budget.ACTIVE_WORKER_STATUSES:
+            reserved += summary["left"]
+        workers.append({"worker_id": wid, "run_id": str(worker.get("run_id") or ""),
+                        "status": str(worker.get("status") or ""),
+                        "spend": max(0, _num(worker.get("spent"))),
+                        "batch_ids": list(worker.get("batch_ids") or []),
+                        "error": str(worker.get("error") or "")[:500],
+                        "slice": summary})
+    return {"changes": {"workers": workers},
+            "spend": {"total": task.get("total") or 0,
+                      "used": task_budget.spent_total(task),
+                      "reserved": reserved}}
+
+
+def wait_for_worker(run_id: str, timeout: float = 10.0) -> bool:
+    """单测 / 收尾用：等某个工人的任务结束（生产路径不阻塞主脑）。"""
+    row = _WORK.get(str(run_id or ""))
+    if row is None:
+        return True
+    future = row.get("future")
+    if future is None:
+        return True
+    try:
+        return future.done()
+    except Exception:
+        return True
+
+
+async def drain(timeout: float = 10.0) -> None:
+    """等所有在跑的工人结束（单测用）。"""
+    futures = [row.get("future") for row in list(_WORK.values()) if row.get("future")]
+    if not futures:
+        return
+    await asyncio.wait(futures, timeout=timeout)

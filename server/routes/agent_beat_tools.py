@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from server.agent_engine import brain_tools
 from server.agent_engine import budget as budget_mod
 from server.agent_engine import locks as lock_store
 from server.agent_engine import multi_agent
@@ -202,9 +203,33 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
     # 运行 id 只认引擎下发的请求头；工具参数里的 run_id 一律丢弃（模型换它不能重置额度）
     run_id = budget.normalize_run_id(request.headers.get(budget.RUN_ID_HEADER))
     args = {key: value for key, value in raw_args.items() if key != "run_id"}
+    # 开关打开时把主脑编排工具补进注册表（关闭时移除，目录与注册表口径始终一致）
+    if isinstance(agent_tools, dict):
+        brain_tools.sync(agent_tools)
     if tool_name not in agent_tools:
         detail = {"ok": False, "tool": tool_name, "message": f"未知工具：{tool_name}", "code": "unknown_tool"}
         raise HTTPException(status_code=404, detail=detail)
+    # G2 执行入口：主脑只能调 9 个白名单工具；工人越 node_scope 直接拒绝（不靠提示词）
+    if multi_agent.enabled() and run_id:
+        registered_role = run_context.role_of(run_id)
+        role = registered_role or str((task_budget.allowance_for_run(run_id) or {}).get("role") or "")
+        # 主脑白名单只认「登记过 role=brain」的运行：P0 只用任务账本标 brain 的老路径继续走
+        # 原来的「主脑不能花钱」429，行为与现在逐字一致。
+        if registered_role == multi_agent.ROLE_BRAIN and tool_name not in brain_tools.TOOL_NAMES:
+            raise HTTPException(status_code=403, detail={
+                "ok": False, "tool": tool_name, "run_id": run_id, "role": role,
+                "code": "brain_tool_forbidden",
+                "message": "主脑不能直接调用这个工具（不是 9 个编排工具之一）；改画布 / 花钱请派工人。"})
+        if role == multi_agent.ROLE_WORKER:
+            scope = run_context.node_scope_of(run_id)
+            if scope:
+                outside = [node for node in _lock_node_ids(args) if node not in scope]
+                if outside:
+                    raise HTTPException(status_code=403, detail={
+                        "ok": False, "tool": tool_name, "run_id": run_id, "role": role,
+                        "code": "node_out_of_scope", "nodes": outside,
+                        "message": "这些节点不在这个工人的 node_scope 内：%s"
+                                   % "、".join(outside[:3])})
     # 收费工具只认「正在跑的运行」：令牌正确 + 编造 run_id 也不行（令牌本身不绑定 run）。
     # 免费工具不要求登记（get_canvas 这类只读调用照旧可用）。
     if budget.needs_run_id(tool_name, args) and run_id and not run_context.is_registered(run_id):

@@ -22,6 +22,7 @@ from server.agent_engine.budget import normalize_run_id
 
 _lock = threading.Lock()
 _runs = {}  # type: Dict[str, List[str]]
+_meta = {}  # type: Dict[str, Dict[str, Any]]
 
 CODE_RUN_REQUIRED = "run_id_required"
 CODE_NOT_REGISTERED = "run_not_registered"
@@ -37,8 +38,11 @@ def real_path(path: Any) -> str:
     return os.path.realpath(os.path.abspath(os.path.expanduser(text)))
 
 
-def register_run(run_id: Any, folders: Iterable[Any]) -> List[str]:
-    """登记一次运行的授权目录（目录本身也 realpath、去重、保序）。空 run_id 直接报错。"""
+def register_run(run_id: Any, folders: Iterable[Any], role: Any = "",
+                 task_id: Any = "", worker_id: Any = "", parent_run_id: Any = "",
+                 node_scope: Optional[Iterable[Any]] = None, canvas_id: Any = "",
+                 model: Any = "", engine: Any = "", title: Any = "") -> List[str]:
+    """登记一次运行的授权目录与角色事实（目录也 realpath、去重、保序）。空 run_id 直接报错。"""
     key = normalize_run_id(run_id)
     if not key:
         raise ValueError("run_id 不能为空")
@@ -47,8 +51,22 @@ def register_run(run_id: Any, folders: Iterable[Any]) -> List[str]:
         path = real_path(folder)
         if path and path not in resolved:
             resolved.append(path)
+    scope = [str(item or "").strip() for item in (node_scope or []) if str(item or "").strip()]
+    meta = {
+        "role": str(role or "").strip(),
+        "task_id": str(task_id or "").strip(),
+        "worker_id": str(worker_id or "").strip(),
+        "parent_run_id": str(parent_run_id or "").strip(),
+        "node_scope": scope,
+        "canvas_id": str(canvas_id or "").strip(),
+        "model": str(model or "").strip(),
+        "engine": str(engine or "").strip(),
+        "title": str(title or "").strip(),
+        "folders": list(resolved),
+    }
     with _lock:
         _runs[key] = resolved
+        _meta[key] = meta
     return list(resolved)
 
 
@@ -57,7 +75,26 @@ def unregister_run(run_id: Any) -> bool:
     if not key:
         return False
     with _lock:
+        _meta.pop(key, None)
         return _runs.pop(key, None) is not None
+
+
+def run_meta(run_id: Any) -> Dict[str, Any]:
+    """这次运行的角色事实（role / task_id / worker_id / parent_run_id / node_scope / canvas_id…）。"""
+    key = normalize_run_id(run_id)
+    if not key:
+        return {}
+    with _lock:
+        return dict(_meta.get(key) or {})
+
+
+def role_of(run_id: Any) -> str:
+    return str(run_meta(run_id).get("role") or "")
+
+
+def node_scope_of(run_id: Any) -> List[str]:
+    scope = run_meta(run_id).get("node_scope")
+    return [str(item) for item in (scope or []) if str(item or "").strip()]
 
 
 def is_registered(run_id: Any) -> bool:
