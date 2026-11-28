@@ -49829,6 +49829,8 @@ def _agent_step_modality(tool, args=None):
         return "video"
     if tool in ("generate_audio", "generate_voice", "tts", "voiceover", "generate_music"):
         return "audio"
+    if tool in ("run_downstream", "apply_template"):
+        return _agent_step_chain_modality(tool, args)
     hint = " ".join(str(args.get(key) or "") for key in
                    ("type", "kind", "media", "modality", "output")).lower()
     if "video" in tool or "video" in hint:
@@ -49844,6 +49846,30 @@ def _agent_step_modality(tool, args=None):
     return ""
 
 
+def _agent_step_chain_modality(tool, args):
+    """run_downstream / apply_template：按真要跑的节点判断模态；判断不出按图片（宁可多拦）。"""
+    args = args if isinstance(args, dict) else {}
+    canvas_id = str(args.get("canvas_id") or "").strip()
+    try:
+        if tool == "run_downstream":
+            norm = _agent_tool_run_downstream_validate({**args, "canvas_id": canvas_id})
+            canvas = load_canvas(canvas_id)
+            kinds = {str((_agent_find_node(canvas, tid) or {}).get("kind") or "")
+                     for tid in (norm.get("targets") or [])}
+        else:
+            item = _agent_template_find(args.get("template"))
+            nodes, conns = _agent_template_read(item)
+            roles = _agent_template_roles(nodes, conns)
+            kinds = {_agent_node_kind(n) for n in nodes if n.get("id") in (roles.get("gen") or ())}
+    except Exception:
+        return "image"
+    if "video" in kinds:
+        return "video"
+    if "audio" in kinds:
+        return "audio"
+    return "image"
+
+
 def _agent_managed_cap(grant, limits, modality):
     """某模态的托管预算上限：只认授权卡给的 grant[modality].max，没有授权就是 0。
 
@@ -49855,6 +49881,47 @@ def _agent_managed_cap(grant, limits, modality):
     if isinstance(entry, dict) and "max" in entry:
         return _agent_non_negative_int(entry.get("max"))
     return 0
+
+
+def _agent_managed_spend_block(run_id, tool, args=None):
+    """MCP 通道（Codex）的托管兜底：defer 也拦不住的步骤，没授权就不许提交上游。
+
+    legacy producer 自己按模态扣授权；Codex 走 beat-tools 时生成工具都在 defer 下只建卡片，
+    但 run_downstream / apply_template / lipsync_video / 智能画布生成不认 defer——这条兜底
+    防止它们绕过授权。放行返回 None，拦下返回 (code, message)。"""
+    run_id = str(run_id or "").strip()
+    if not run_id:
+        return None
+    args = args if isinstance(args, dict) else {}
+    bus = _agent_run_bus_get(run_id)
+    state = _agent_run_state_read(run_id) or {}
+    autonomy = str((bus or {}).get("autonomy") or (state or {}).get("autonomy") or "").strip().lower()
+    if autonomy != "managed":
+        return None
+    canvas_id = str(args.get("canvas_id") or (state or {}).get("canvas_id") or "")
+    units = _agent_step_generation_units(tool, args, canvas_id)
+    modality = _agent_step_modality(tool, args) if units else ""
+    if not units or not modality:
+        return None
+    canvas = None
+    if canvas_id and (_agent_step_needs_canvas_for_defer(tool)
+                      or str(tool or "").strip() == "canvas_action"):
+        try:
+            canvas = load_canvas(canvas_id)
+        except Exception:
+            canvas = None
+    if not step_will_spend(tool, args, units=units, defer=True, canvas=canvas):
+        return None
+    grant = _agent_run_budget_grant(run_id)
+    cap = _agent_managed_cap(grant, {}, modality)
+    used = (state or {}).get("used_by_modality") or (state or {}).get("budget_used") or {}
+    if cap <= 0 or _agent_positive_int((used or {}).get(modality)) + units > cap:
+        labels = {"image": "图片", "video": "视频", "audio": "配音"}
+        return ("budget_required",
+                f"托管预算不够：这一步要生成 {units} 次{labels.get(modality, '')}，"
+                f"当前授权上限 {max(0, cap)} 次、已用 {_agent_positive_int((used or {}).get(modality))} 次。"
+                "请补充授权后再继续。")
+    return None
 
 
 def _agent_budget_needs(grant, limits, used, blocked_modality="", blocked_units=0):
@@ -57097,6 +57164,9 @@ def _agent_step_generation_units(tool, args, canvas_id=""):
     args = args if isinstance(args, dict) else {}
     if tool in ("generate_image", "generate_video"):
         return _agent_clamp_count(args.get("count"), 8)
+    if tool == "lipsync_video":
+        # 对口型不认 defer（直接提交上游任务），按 1 条视频算
+        return 1
     if tool == "create_node" and str(args.get("type") or "") == "batch":
         # BEAT 的批量节点接在表格后面：批准一次要跑的是表格行数，不是 1 次
         if args.get("run") is False:
@@ -57150,6 +57220,63 @@ def _agent_step_generation_units(tool, args, canvas_id=""):
     except Exception:
         pass
     return 1
+
+
+# 打开 defer（只建待生成卡片）后仍会真的提交上游的工具：它们直接开跑，根本不看这个开关。
+_AGENT_STEP_DEFER_IGNORED_TOOLS = ("run_downstream", "apply_template")
+# defer 认不认取决于画布类型的工具：智能画布直接走 _agent_start_node_generation / client_action，不看 defer。
+_AGENT_STEP_DEFER_CANVAS_TOOLS = ("generate_image", "image_generate", "generate_video", "video_generate",
+                                  "run_generation", "batch_generate", "run_batch")
+
+
+def _agent_step_needs_canvas_for_defer(tool):
+    """这一步的判断要不要读画布（只有「认不认 defer 看画布类型」的生成工具需要）。"""
+    return str(tool or "").strip() in _AGENT_STEP_DEFER_CANVAS_TOOLS
+
+
+def _agent_step_defer_canvas(ctx, args=None):
+    """按需读一次当前画布给 step_will_spend 判断；读不到返回 None，按「不认 defer」保守处理。"""
+    args = args if isinstance(args, dict) else {}
+    canvas_id = str(getattr(ctx, "canvas_id", "") or args.get("canvas_id") or "").strip()
+    if not canvas_id:
+        return None
+    try:
+        return load_canvas(canvas_id)
+    except Exception:
+        return None
+
+
+def step_will_spend(tool, args=None, units=0, defer=False, canvas=None):
+    """这一步按给定 defer 设置执行时，会不会真的提交上游生成（= 真扣费）。
+
+    纯判断、不做 IO：defer=False 时只要有生成次数就算花钱；defer=True 时只有
+    「不认 defer / 认不认取决于画布类型」的路径才算花钱，其余按只建卡片处理。
+    放宽卡片不能顺带放开发起上游：拿不准的一律按花钱算（fail closed）。
+    """
+    try:
+        units = int(units or 0)
+    except (TypeError, ValueError):
+        units = 0
+    if units <= 0:
+        return False
+    args = args if isinstance(args, dict) else {}
+    if args.get("run") is False:
+        return False          # 显式只建不跑：任何工具都不会提交上游
+    if not defer:
+        return True
+    tool = str(tool or "").strip()
+    if tool in _AGENT_STEP_DEFER_IGNORED_TOOLS:
+        return True
+    if tool in _AGENT_STEP_DEFER_CANVAS_TOOLS:
+        # 智能画布的生成直接进 Task Engine / 发 client_action 给画布跑，defer 管不到
+        return _agent_is_smart_canvas(canvas)
+    if tool == "canvas_action":
+        # 组件动作里只有视频编辑会转成 generate_video；智能画布上它照样真跑
+        return bool(_agent_is_smart_canvas(canvas)
+                    and str(args.get("action") or "").strip().lower() in _CANVAS_ACTION_VIDEO)
+    if tool in ("create_node", "batch_generate", "run_batch"):
+        return False          # 走 BEAT 节点：defer 时只写 agentPending 卡片
+    return True               # 未知工具：不确认它认 defer，按花钱算
 
 
 def _agent_run_step_signature(tool, args):
@@ -63742,9 +63869,16 @@ async def _agent_run_producer(req, queue, bus=None):
                 confirmed_by_user = rounds == 1 and bool(approved_steps)
                 confirm_reason = "" if confirmed_by_user else ctx.confirm_reason(tool, resolved_args)
                 units = ctx.step_units(tool, resolved_args)
-                # 阶段四托管：按模态扣授权预算；预算不够就停下来发 budget_required，绝不偷偷生成
+                # 阶段四托管：先判断这一步会不会真的提交上游（defer 打开时只建待生成卡片的不算花钱），
+                # 再决定要不要按模态扣授权预算；同一个判断也决定后面 _AGENT_BEAT_DEFER_GEN 怎么设。
                 step_modality = _agent_step_modality(tool, resolved_args) if units else ""
-                managed_step = bool(autonomy == "managed" and units and step_modality)
+                defer_requested = bool(beat_flow and not confirmed_by_user)
+                step_defer = bool(defer_requested and not step_will_spend(
+                    tool, resolved_args, units=units, defer=True,
+                    canvas=(_agent_step_defer_canvas(ctx, resolved_args)
+                            if _agent_step_needs_canvas_for_defer(tool) else None)))
+                managed_step = bool(autonomy == "managed" and units and step_modality
+                                    and not step_defer)
                 if managed_step:
                     # 授权可能在运行中途才提交（POST /budget）：每步都重新读一次
                     current_grant = _agent_run_budget_grant(run_id)
@@ -63813,8 +63947,7 @@ async def _agent_run_producer(req, queue, bus=None):
                 before_snapshot = ctx.reload()
                 step_started = time.monotonic()
                 # BEAT：除了用户刚在待生成卡片上点了执行的那一批 / 托管档预算内的生成，一律只建好节点、不开跑
-                defer_token = _AGENT_BEAT_DEFER_GEN.set(
-                    beat_flow and not (rounds == 1 and approved_steps) and not managed_step)
+                defer_token = _AGENT_BEAT_DEFER_GEN.set(step_defer)
                 try:
                     with ctx.execution_scope():
                         result = await agent_execute_step(tool, resolved_args)
@@ -63835,7 +63968,8 @@ async def _agent_run_producer(req, queue, bus=None):
                     # 只读 / 等待类工具不占步数：否则模型靠 check_task 等结果时，等待本身会把步数顶满
                     if tool not in AGENT_RUN_STEP_FREE_TOOLS:
                         steps_executed += 1
-                    info = ctx.after_step(tool, resolved_args, result, units,
+                    # 只建待生成卡片的步骤没有真正生成：不占这次运行的生成预算（used_units / 托管 used）
+                    info = ctx.after_step(tool, resolved_args, result, 0 if step_defer else units,
                                           before_snapshot, after_snapshot, undo_log)
                     if info.get("mutated"):
                         mutated = True
@@ -65211,6 +65345,8 @@ _deps.bind(
     AGENT_IMPORT_LOCAL_IMAGE=import_local_image_file,
     AGENT_STORE_UPLOADED_BYTES=store_uploaded_bytes,
     AGENT_LOCAL_IMAGE_EXTS=LOCAL_IMAGE_IMPORT_EXTS,
+    AGENT_BEAT_DEFER_GEN=_AGENT_BEAT_DEFER_GEN,
+    AGENT_MANAGED_SPEND_BLOCK=_agent_managed_spend_block,
 )
 from server.routes.agent_beat_tools import router as _agent_beat_tools_router
 app.include_router(_agent_beat_tools_router)

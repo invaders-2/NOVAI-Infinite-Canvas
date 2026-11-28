@@ -33,6 +33,14 @@ import main  # noqa: E402
 from tests.test_agent_reflect import new_canvas  # noqa: E402
 
 
+def new_smart_canvas(prefix):
+    """智能画布（kind=smart）：generate_* 直接进 Task Engine，不认 defer——托管预算必须照旧拦。"""
+    canvas_id = "c-%s-%s" % (prefix, uuid.uuid4().hex[:8])
+    main.save_canvas({"id": canvas_id, "kind": "smart", "title": "智能画布", "nodes": [],
+                      "connections": [], "updated_at": int(main.time.time() * 1000)})
+    return canvas_id
+
+
 def temp_data_dir():
     root = os.path.realpath(os.path.dirname(str(main.DATA_DIR)))
     candidates = {"/tmp", "/private/tmp", os.path.realpath(tempfile.gettempdir())}
@@ -52,12 +60,16 @@ def review_pass():
 
 def run_autonomy_producer(canvas_id, decisions, execute, autonomy="collab", budget=None,
                           grant=None, review=None, wait_outcomes=None, roadmap=None,
-                          auto_execute=False, extra_env=None):
+                          auto_execute=False, extra_env=None, renderer="beat"):
     messages_seen = []
     pending = list(decisions)
 
     async def fake_decide(chat, messages, cid, tools_json_text="", tools=None, rebuild_json=None):
         messages_seen.append([dict(message) for message in messages])
+        return pending.pop(0) if pending else {"done": True, "message": "完成"}
+
+    async def fake_decide_plain(chat, system, user_content, canvas_id, tools_json_text="", tools=None):
+        # 非 BEAT 画布走单段提示词路径（_agent_run_decide），测试里同样只吃预置决策
         return pending.pop(0) if pending else {"done": True, "message": "完成"}
 
     async def fake_wait(self, node_ids, emit, cancelled, deadline=None):
@@ -69,7 +81,7 @@ def run_autonomy_producer(canvas_id, decisions, execute, autonomy="collab", budg
     req = {"canvas_id": canvas_id, "run_id": "run_auto_" + uuid.uuid4().hex[:8],
            "instruction": "做一张海报", "focus": main._agent_run_normalize_focus(None),
            "history": [], "thread_id": "", "chat": chat_config(), "max_steps": 0,
-           "mode": "run", "approved_steps": [], "renderer": "beat", "use_thread": False,
+           "mode": "run", "approved_steps": [], "renderer": renderer, "use_thread": False,
            "enforce_write_confirmation": True, "autonomy": autonomy,
            "auto_execute": bool(auto_execute),
            "budget": main._agent_run_budget_limits(budget or {}),
@@ -88,6 +100,7 @@ def run_autonomy_producer(canvas_id, decisions, execute, autonomy="collab", budg
     env.update(extra_env or {})
     with patch.dict(os.environ, env, clear=True), \
             patch.object(main, "_agent_run_decide_v2", new=fake_decide), \
+            patch.object(main, "_agent_run_decide", new=fake_decide_plain), \
             patch.object(main, "agent_execute_step", new=execute), \
             patch.object(main._CanvasRunContext, "wait_canvas_results", new=fake_wait), \
             patch.object(main._CanvasRunContext, "confirmation_needed",
@@ -269,17 +282,18 @@ class ManagedBudgetTests(unittest.TestCase):
     def setUp(self):
         if not temp_data_dir():
             self.skipTest("DATA_DIR 不是临时目录")
-        self.canvas_id = new_canvas("managed")
+        self.canvas_id = new_canvas("managed")              # BEAT 画布：卡片 / 自动推进流程
+        self.spend_canvas_id = new_smart_canvas("managed")  # 真提交上游的生成路径（不认 defer）
 
     def test_within_budget_generates_directly(self):
         out = run_autonomy_producer(
-            self.canvas_id,
+            self.spend_canvas_id,
             [{"steps": [{"tool": "generate_image",
-                         "args": {"canvas_id": self.canvas_id, "prompt": "海报", "count": 2}}]},
+                         "args": {"canvas_id": self.spend_canvas_id, "prompt": "海报", "count": 2}}]},
              {"done": True, "message": "完成"}],
             executed_done, autonomy="managed", grant={"image": {"provider": "p", "model": "m",
                                                                 "max": 2}},
-            extra_env={"NOVAI_AGENT_V2_AUTONOMY": "1"})
+            extra_env={"NOVAI_AGENT_V2_AUTONOMY": "1"}, renderer="")
         self.assertFalse([item for item in out["events"] if item["event"] == "budget_required"])
         self.assertEqual(out["done"].get("status"), "ok")
         self.assertEqual(out["done"].get("message"), "完成")
@@ -288,12 +302,12 @@ class ManagedBudgetTests(unittest.TestCase):
 
     def test_zero_budget_keeps_zero_and_requires_budget(self):
         out = run_autonomy_producer(
-            self.canvas_id,
+            self.spend_canvas_id,
             [{"steps": [{"tool": "generate_image",
-                         "args": {"canvas_id": self.canvas_id, "prompt": "海报"}}]},
+                         "args": {"canvas_id": self.spend_canvas_id, "prompt": "海报"}}]},
              {"done": True, "message": "不该走到这里"}],
             executed_done, autonomy="managed", budget={"image": 0}, grant={},
-            extra_env={"NOVAI_AGENT_V2_RUNSTATE": "1"})
+            extra_env={"NOVAI_AGENT_V2_RUNSTATE": "1"}, renderer="")
         state = main._agent_run_state_read(out["bus"]["run_id"])
         self.assertEqual(state.get("budget"), {"image": 0}, "显式 0 必须原样落在状态文件里")
         required = [item["data"] for item in out["events"] if item["event"] == "budget_required"]
@@ -307,12 +321,12 @@ class ManagedBudgetTests(unittest.TestCase):
 
     def test_over_budget_emits_budget_required_and_generates_nothing(self):
         out = run_autonomy_producer(
-            self.canvas_id,
+            self.spend_canvas_id,
             [{"steps": [{"tool": "generate_image",
-                         "args": {"canvas_id": self.canvas_id, "prompt": "海报", "count": 2}}]},
+                         "args": {"canvas_id": self.spend_canvas_id, "prompt": "海报", "count": 2}}]},
              {"done": True, "message": "不该走到这里"}],
             executed_done, autonomy="managed", grant={"image": {"provider": "p", "model": "m",
-                                                                "max": 1}})
+                                                                "max": 1}}, renderer="")
         required = [item["data"] for item in out["events"] if item["event"] == "budget_required"]
         self.assertEqual(len(required), 1, required)
         self.assertEqual(set(required[0]["needs"]), {"image", "video", "audio"})

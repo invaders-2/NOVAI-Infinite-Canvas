@@ -32,13 +32,20 @@ if not _TMP:
 
 import main  # noqa: E402
 from server.agent_core import run_state  # noqa: E402
-from tests.test_agent_reflect import new_canvas  # noqa: E402
 from tests.test_agent_run_state import make_req, run_with_patches, stop_patches  # noqa: E402
 
 
 def tearDownModule():
     if _OWN_TMP:
         shutil.rmtree(_OWN_TMP, ignore_errors=True)
+
+
+def new_smart_canvas(prefix):
+    """智能画布（kind=smart）：generate_* 直接进 Task Engine，不认 defer——托管预算必须照旧拦。"""
+    canvas_id = "c-%s-%s" % (prefix, uuid.uuid4().hex[:8])
+    main.save_canvas({"id": canvas_id, "kind": "smart", "title": "智能画布", "nodes": [],
+                      "connections": [], "updated_at": int(main.time.time() * 1000)})
+    return canvas_id
 
 
 def temp_data_dir():
@@ -92,11 +99,15 @@ class ManagedNoGrantTests(unittest.TestCase):
     def setUp(self):
         if not temp_data_dir():
             self.skipTest("DATA_DIR 不是临时目录")
-        self.canvas_id = new_canvas("budget-grant")
+        self.canvas_id = new_smart_canvas("budget-grant")
 
-    def _run(self, decisions, budget=None, grant=None, extra_env=None):
+    def _run(self, decisions, budget=None, grant=None, extra_env=None, renderer="beat"):
         req, bus, pending = make_req(self.canvas_id, decisions)
-        req.update({"autonomy": "managed", "budget": budget or {}})
+        req.update({"autonomy": "managed", "budget": budget or {}, "renderer": renderer})
+
+        async def fake_decide_plain(chat, system, user_content, canvas_id, tools_json_text="", tools=None):
+            # 非 BEAT 画布走单段提示词路径（_agent_run_decide），测试里同样只吃预置决策
+            return pending.pop(0) if pending else {"done": True, "message": "完成"}
         bus["autonomy"] = "managed"
         if grant is not None:
             bus["budget_grant"] = grant
@@ -110,7 +121,8 @@ class ManagedNoGrantTests(unittest.TestCase):
         messages, pending, patches = run_with_patches(
             req, bus, pending, wait_outcomes=[],
             env_extra={"NOVAI_AGENT_V2_AUTONOMY": "1", "NOVAI_AGENT_V2_RUNSTATE": "1"},
-            patches_extra=[patch.object(main, "agent_execute_step", new=execute)])
+            patches_extra=[patch.object(main, "agent_execute_step", new=execute),
+                           patch.object(main, "_agent_run_decide", new=fake_decide_plain)])
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 asyncio.run(main._agent_run_producer(req, None, bus=bus))
@@ -124,7 +136,8 @@ class ManagedNoGrantTests(unittest.TestCase):
         decisions = [{"steps": [{"tool": "generate_image",
                                   "args": {"canvas_id": self.canvas_id, "prompt": "第1张"}}]},
                      {"done": True, "message": "不该走到这里"}]
-        req, bus, calls = self._run(decisions, budget={"image": 5})
+        # 非 BEAT（legacy 自动排队）的生成步骤是真提交上游：必须照旧按模态额度拦
+        req, bus, calls = self._run(decisions, budget={"image": 5}, renderer="")
         try:
             required = budget_required_events(bus)
             self.assertEqual(len(required), 1, required)
@@ -152,7 +165,7 @@ class ManagedNoGrantTests(unittest.TestCase):
                         "args": {"canvas_id": self.canvas_id, "prompt": "第4张"}}]},
             {"done": True, "message": "完成"},
         ]
-        req, bus, calls = self._run(decisions, budget={"image": 5})
+        req, bus, calls = self._run(decisions, budget={"image": 5}, renderer="")
         patches = calls["patches"]
         try:
             self.assertEqual(calls["execute"], 0, "无授权先挂起")

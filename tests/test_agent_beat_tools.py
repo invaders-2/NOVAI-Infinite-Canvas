@@ -170,6 +170,28 @@ class RunRegistrationTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["run_id"], "run_security")
 
+    def test_generate_tool_runs_with_defer_on(self):
+        """MCP 通道执行生成工具期间必须在 defer（只建卡片）；结束要复位。"""
+        seen = {}
+
+        async def fake_step(tool_name, args):
+            seen["defer"] = main._AGENT_BEAT_DEFER_GEN.get()
+            return {"ok": True, "result": {}, "message": "ok"}
+
+        with mock.patch.object(self.deps, "_bound", dict(self.deps._bound, AGENT_EXECUTE_STEP=fake_step)):
+            self.run_context.register_run("run_defer", [self.root])
+            request = make_request(authorization="Bearer %s" % local_token.get_local_token(),
+                                   run_id="run_defer")
+            result = asyncio.run(agent_beat_tools_execute(
+                "generate_image", request, {"args": {"count": 1}}))
+        self.assertTrue(result["ok"])
+        self.assertIs(seen.get("defer"), True, "执行期间必须打开 defer（只建待生成卡片）")
+        self.assertIs(main._AGENT_BEAT_DEFER_GEN.get(), False, "执行结束要复位")
+
+    def test_defer_contextvar_is_bound_from_main(self):
+        """python3 main.py 启动时模块是 __main__：deps 必须注入同一个 ContextVar。"""
+        self.assertIs(self.deps.get("AGENT_BEAT_DEFER_GEN"), main._AGENT_BEAT_DEFER_GEN)
+
     def test_free_tool_does_not_require_registration(self):
         cid = new_canvas([])
         result = asyncio.run(agent_beat_tools_execute(
