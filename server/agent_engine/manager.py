@@ -304,6 +304,7 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
     token_getter = _dep("local_token")
     token = str(token_getter() or "") if callable(token_getter) else ""
     thread_id = str((req or {}).get("thread_id") or "").strip()
+    think_level = think_level_of(req)
     resume = ""
     data_root = str(_dep("data_root") or "")
     if data_root:
@@ -320,7 +321,9 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         model=_model_id(provider, model),
         provider=provider,
         # D1：NOVAI 档位 -> Codex ReasoningEffort（模型在真值源里没有档位时留空，不发字段）
-        effort=engine_thinking.codex_effort(model, think_level_of(req)),
+        effort=engine_thinking.codex_effort(model, think_level),
+        # D2：Codex 只能发自己的枚举，原始档位另走 /v1/responses 的请求头，转换层优先用它
+        think_level=think_level,
         autonomy=str(req.get("autonomy") or ("auto" if req.get("auto_execute") else "collab")),
         approval_policy=approval_policy_for(req),
         sandbox=sandbox_mode(),

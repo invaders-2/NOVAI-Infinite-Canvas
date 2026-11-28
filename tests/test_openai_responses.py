@@ -1101,6 +1101,32 @@ def test_reasoning_effort_reaches_upstream_body(upstream, monkeypatch):
     assert upstream.calls[0]["body"]["reasoning_effort"] == "high"
 
 
+def test_think_level_header_beats_codex_enum(upstream, monkeypatch):
+    # Codex 只能发自己的枚举（DeepSeek 选 max 时它发 xhigh）；原始档位在 X-Novai-Think-Level 里，
+    # 转换层必须用头里的 max，不能把 xhigh 收敛成 high。
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "deepseek-v4.1"))
+    upstream.set_json(_completion("ok"))
+    client = _http_client("127.0.0.1")
+    response = client.post("/v1/responses",
+                           json={"model": "test-provider/deepseek-v4.1", "input": "hi",
+                                 "stream": False, "reasoning": {"effort": "xhigh"}},
+                           headers={"Authorization": _bearer(), "X-Novai-Think-Level": "max"})
+    assert response.status_code == 200
+    assert upstream.calls[0]["body"]["reasoning_effort"] == "max"
+
+
+def test_without_think_level_header_codex_enum_is_reversed(upstream, monkeypatch):
+    # 没有原始档位头时按 Codex 枚举反向映射：xhigh + 只有 max 的模型 -> max
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "deepseek-v4.1"))
+    upstream.set_json(_completion("ok"))
+    result = call_create({"model": "test-provider/deepseek-v4.1", "input": "hi", "stream": False,
+                          "reasoning": {"effort": "xhigh"}})
+    assert result["status"] == "completed"
+    assert upstream.calls[0]["body"]["reasoning_effort"] == "max"
+
+
 def test_stream_reasoning_content_becomes_reasoning_item(upstream):
     upstream.set_stream([
         _sse_line({"choices": [{"index": 0, "delta": {"role": "assistant",

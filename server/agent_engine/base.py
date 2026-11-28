@@ -90,6 +90,8 @@ class ThreadSpec:
     mcp_python: str = ""                # sys.executable
     mcp_main: str = ""                  # main.py 绝对路径
     effort: str = ""
+    # D2：NOVAI 原始思考档位：Codex 只认自己的枚举，原值靠 thread 的 http_headers 带给 /v1/responses
+    think_level: str = ""
     # A2：当前模型的窗口与自动压缩阈值（由 main 侧按模型目录算好传入；0 = 不覆盖，交给 Codex 元数据）
     model_context_window: int = 0
     model_auto_compact_token_limit: int = 0

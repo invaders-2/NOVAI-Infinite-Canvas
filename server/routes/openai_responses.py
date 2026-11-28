@@ -24,6 +24,8 @@
 - previous_response_id / store：Responses 的服务端会话状态在本机不落地，请求里的历史必须由客户端
   在 input 里带全（Codex 就是这么用的）。
 - reasoning：请求侧 payload.reasoning.effort 经 server/protocols/thinking.py 映射成上游字段；
+  Codex 只能发它自己的枚举（mid/max 回推会丢档），所以引擎按运行把 NOVAI 原始档位放在
+  X-Novai-Think-Level 头里带过来，有这个头就优先用头、没有才按 Codex 枚举反向映射；
   响应侧只透传模型真的给了的 reasoning_content / reasoning（摘要），没给就不产出、不编内容。
   include / text.format（结构化输出）没有 chat 等价物，当前忽略。
 - custom / web_search 等非 function 类型工具没有 chat 等价物，当前忽略。
@@ -469,11 +471,15 @@ def convert_tool_choice(choice: Any) -> Any:
 
 
 def responses_to_chat(payload: Dict[str, Any], protocol: str = "",
-                     model: str = "") -> Dict[str, Any]:
+                     model: str = "", think_level: str = "") -> Dict[str, Any]:
     """Responses 请求体转成 chat/completions 请求体（model 由调用方解析后填）。
 
     protocol / model 是解析后的上游事实：reasoning.effort 按它们映射成上游推理字段
-    （reasoning_effort / thinking），映射规则只放在 server/protocols/thinking.py。"""
+    （reasoning_effort / thinking），映射规则只放在 server/protocols/thinking.py。
+
+    think_level 是 Codex 随请求带来的 NOVAI 原始档位（X-Novai-Think-Level）：Codex 自己的
+    reasoning.effort 只能是它的枚举，用它回推 canonical 档位会丢档（mid/max 回不来），所以
+    有原始档位时优先用它；没有该头时按 Codex 枚举反向映射（thinking.think_level_from_wire）。"""
     messages: List[Dict[str, Any]] = []
     instructions = payload.get("instructions")
     if isinstance(instructions, str) and instructions.strip():
@@ -497,9 +503,11 @@ def responses_to_chat(payload: Dict[str, Any], protocol: str = "",
     if payload.get("top_p") is not None:
         body["top_p"] = payload.get("top_p")
     effort = reasoning_effort(payload)
-    if effort:
+    level = engine_thinking.normalize_think_level(think_level) or \
+        engine_thinking.think_level_from_wire(model or payload.get("model"), effort)
+    if level:
         body.update(engine_thinking.think_request_fields(
-            protocol or "openai", model or payload.get("model"), effort))
+            protocol or "openai", model or payload.get("model"), level))
     return body
 
 
@@ -994,7 +1002,8 @@ async def list_response_models(request: Request, authorization: str = Header(def
 
 
 @router.post("/v1/responses")
-async def create_response(request: Request, authorization: str = Header(default="")):
+async def create_response(request: Request, authorization: str = Header(default=""),
+                          think_level: str = Header(default="", alias="X-Novai-Think-Level")):
     _check_auth(request, authorization)
     try:
         payload = await request.json()
@@ -1007,7 +1016,7 @@ async def create_response(request: Request, authorization: str = Header(default=
     provider_id, requested_model = compat._resolve_target(payload.get("model"))
     base, headers, model = compat._resolve_upstream(provider_id, requested_model)
     protocol = compat._resolve_protocol(provider_id, requested_model)
-    body = responses_to_chat(payload, protocol=protocol, model=model)
+    body = responses_to_chat(payload, protocol=protocol, model=model, think_level=think_level)
     body["model"] = model
     # 上游模型不该看到 API Key / 令牌：消息、function_call_output、工具参数与工具定义统一打码
     _secrets = request_secrets()

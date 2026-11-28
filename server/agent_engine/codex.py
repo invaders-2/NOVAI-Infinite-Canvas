@@ -658,6 +658,16 @@ class CodexEngine(AgentEngine):
         developer = developer + "\n" + TOOL_CONTRACT_TEXT
         # 所有模型统一关 skills（不按模型名特判）；dict 每次新建，避免被复用改写。
         overrides = {"skills": {"include_instructions": False}}
+        # D2：原始档位按运行带给 /v1/responses——Codex 只发自己的枚举（minimal/low/medium/high/
+        # xhigh），中间档与 max 在转换层回推不出来。config 覆盖按 key 合并进 model_providers 的
+        # http_headers，Authorization 一起写回，避免覆盖后丢了 config.toml 里的鉴权头。
+        # 头值只留能安全进 HTTP 头的字符（换行 / 空白会让整个上游请求失败）。
+        think_level = re.sub(r"[^A-Za-z0-9._-]", "", str(self.spec.think_level or ""))
+        if think_level:
+            headers = {"X-Novai-Think-Level": think_level}
+            if self.spec.token:
+                headers["Authorization"] = "Bearer " + self.spec.token
+            overrides["model_providers"] = {"novai": {"http_headers": headers}}
         # A2：窗口 / 自动压缩阈值也在 thread 参数里再覆盖一次——config.toml 是共享的（多个运行
         # 同时跑时会被彼此改写），按 thread 覆盖才是每个运行自己的值。键名与 config.toml 一致。
         window = int(self.spec.model_context_window or 0)
