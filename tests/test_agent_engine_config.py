@@ -27,6 +27,7 @@ class RenderConfigTests(unittest.TestCase):
         self.assertIn('command = "/usr/bin/python3"', text)
         self.assertIn(str(ROOT / "main.py"), text)
         self.assertIn('"--mcp"', text)
+        self.assertIn('"--engine"', text)
         self.assertIn("mcp_launcher.py", text)
         self.assertIn('env_vars = ["MCP_ENV_FILE"]', text)
         # env_key 只是 Codex 读令牌的变量名；运行值本身不能在 config 里
@@ -55,12 +56,13 @@ class RenderConfigTests(unittest.TestCase):
 
     def test_mcp_args_go_through_launcher(self):
         packaged = engine_config.mcp_argv_tail("")
-        self.assertEqual(len(packaged), 3)
+        self.assertEqual(len(packaged), 4)
         self.assertTrue(packaged[0].endswith("mcp_launcher.py"))
         self.assertEqual(packaged[1], "")
         self.assertEqual(packaged[2], "--mcp")
+        self.assertEqual(packaged[3], "--engine")
         source = engine_config.mcp_argv_tail(str(ROOT / "main.py"), "/l.py")
-        self.assertEqual(source, ["/l.py", str(ROOT / "main.py"), "--mcp"])
+        self.assertEqual(source, ["/l.py", str(ROOT / "main.py"), "--mcp", "--engine"])
 
     def test_toml_escaping(self):
         self.assertEqual(engine_config._toml_string('a"b\\c'), '"a\\"b\\\\c"')

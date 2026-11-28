@@ -5,7 +5,9 @@
 外部 Agent（Claude Desktop / Codex / Claude CLI / Kimi / Hermes / DSH 等）spawn 这条命令，
 一行一条 JSON-RPC 走 stdin/stdout。stdout 只写协议 JSON，所有日志走 stderr。
 默认连本机已运行的 NOVAI：NOVAI_BASE_URL，端口取 NOVAI_PORT（主程序启动时会回写实际端口），
-都没给就按 3000。
+都没给就按 3000 —— 这条默认值只给人手动调试用。引擎子进程（有 MCP_ENV_FILE 或 argv 带
+--engine）缺配置时直接以 78 退出：3000 是正式安装版，而后端对 127.0.0.1 是本机信任，
+env 一丢就会把工具调用写进用户正在用的画布（交付四-2 事故就是这条路径）。
 
 为什么放在主程序里：安装版没打包 novai_mcp_server.py，_connect_info() 只能用 sys.executable，
 打包后那就是应用主程序本身；不带 --mcp 会再起一个后端（端口冲突），协议也完全不对。
@@ -17,12 +19,16 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from server.mcp import protocol
 
 DEFAULT_PORT = 3000
 DEFAULT_TIMEOUT = 30.0
+# 引擎子进程缺配置时的退出码（sysexits 的 EX_CONFIG）：宁可起不来，也不许退回 3000
+EXIT_CONFIG_ERROR = 78
+# 引擎生成的 config.toml 会在 MCP args 里带上它（MCP_ENV_FILE 之外的第二重标记）
+ENGINE_FLAG = "--engine"
 
 
 def _default_base_url() -> str:
@@ -53,6 +59,53 @@ def resolve_config(base_url: Optional[str] = None, token: Optional[str] = None,
     else:
         resolved_timeout = _to_timeout(timeout)
     return (resolved_base or _default_base_url()), resolved_token, resolved_timeout
+
+
+def is_engine_mode(env: Optional[Dict[str, str]] = None,
+                   argv: Optional[List[str]] = None) -> bool:
+    """引擎子进程 vs 人手动调试：有 MCP_ENV_FILE，或命令行带 --engine，就算引擎启动的。"""
+    source_env = os.environ if env is None else env
+    source_argv = sys.argv if argv is None else argv
+    if str(source_env.get("MCP_ENV_FILE") or "").strip():
+        return True
+    return ENGINE_FLAG in [str(item) for item in (source_argv or [])]
+
+
+def _valid_http_base(value: str) -> bool:
+    text = str(value or "").strip()
+    for scheme in ("http://", "https://"):
+        if text.lower().startswith(scheme):
+            return len(text) > len(scheme)
+    return False
+
+
+def _valid_port(value: Any) -> bool:
+    try:
+        port = int(str(value or "").strip())
+    except (TypeError, ValueError):
+        return False
+    return 0 < port < 65536
+
+
+def validate_engine_env(env: Optional[Dict[str, str]] = None) -> str:
+    """引擎模式的启动前硬校验：返回错误文案，空串=通过（手动调试模式永远通过）。
+
+    必须在任何 HTTP 请求之前调用：缺 NOVAI_BASE_URL 时 resolve_config 会退回
+    _default_base_url()（默认 3000），那正是要杜绝的「打到正式安装版」。
+    """
+    source = os.environ if env is None else env
+    if not is_engine_mode(source):
+        return ""
+    base = str(source.get("NOVAI_BASE_URL") or "").strip()
+    if base and not _valid_http_base(base):
+        return "引擎模式 NOVAI_BASE_URL 不是合法的 http/https 地址（%s），拒绝启动" % base
+    if not base and not _valid_port(source.get("NOVAI_PORT")):
+        return "引擎模式缺少 NOVAI_BASE_URL/NOVAI_PORT，拒绝启动（不会默认连 3000）"
+    if not str(source.get("NOVAI_CODEX_TOKEN") or "").strip():
+        return "引擎模式缺少 NOVAI_CODEX_TOKEN，拒绝启动（没有令牌连不上本次运行的实例）"
+    if not str(source.get("NOVAI_AGENT_RUN_ID") or "").strip():
+        return "引擎模式缺少 NOVAI_AGENT_RUN_ID，拒绝启动（无法确认属于哪次运行）"
+    return ""
 
 
 def _drain_line(stream: Any) -> None:
@@ -113,7 +166,14 @@ def run_stdio(base_url: Optional[str] = None, token: Optional[str] = None,
               timeout: Optional[float] = None) -> int:
     """跑 stdio 服务直到 stdin EOF；返回进程退出码。"""
     apply_env_file()
+    error = validate_engine_env()
+    if error:
+        protocol.log(error)                    # stdout 是协议通道，原因只写 stderr
+        return EXIT_CONFIG_ERROR
     resolved_base, resolved_token, resolved_timeout = resolve_config(base_url, token, timeout)
+    if not is_engine_mode():
+        protocol.log("手动调试模式：没有 MCP_ENV_FILE/--engine，按 %s 连接"
+                     "（引擎启动的 MCP 不会走这条路）" % resolved_base)
     protocol.log("stdio 启动：base_url=%s timeout=%s" % (resolved_base, resolved_timeout))
     stream = sys.stdin.buffer
     while True:

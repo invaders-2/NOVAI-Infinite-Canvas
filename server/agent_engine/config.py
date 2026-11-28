@@ -45,6 +45,9 @@ MCP_ENV_NAMES = (
 # app-server 只拿这一个变量：MCP launcher 用它找到每运行的 env 文件。
 # 名字刻意不含 NOVAI / KEY / TOKEN / SECRET，避免 shell_environment_policy 失效时把配置名带进命令。
 MCP_ENV_VAR = "MCP_ENV_FILE"
+# MCP args 里的引擎标记：stdio_entry 靠它区分「引擎子进程」和「人手动调试」，
+# 引擎模式缺 NOVAI_BASE_URL / 令牌 / run id 时直接退 78，不许退回默认 3000。
+MCP_ENGINE_FLAG = "--engine"
 # 走 PATH 找不到时再看这些常见位置（与文档里的安装位置一致）
 COMMON_CODEX_PATHS = (
     "~/.npm-global/bin/codex",
@@ -162,12 +165,13 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
 def mcp_argv_tail(main_py: str, launcher: str = "") -> List[str]:
     """MCP 子进程参数：先过 mcp_launcher.py（读 MCP_ENV_FILE 注入 NOVAI_*），再 exec 主程序。
 
-    源码跑 <launcher> <main.py> --mcp；打包后 <launcher> "" --mcp，由 launcher 调 <python> --mcp。
+    源码跑 <launcher> <main.py> --mcp --engine；打包后 <launcher> "" --mcp --engine，
+    由 launcher 调 <python> --mcp --engine（--engine 让 stdio_entry 走引擎模式的硬校验）。
     """
     launcher_path = str(launcher or "").strip() or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "mcp_launcher.py")
     target = main_py if main_py and os.path.isfile(main_py) else ""
-    return [launcher_path, target, "--mcp"]
+    return [launcher_path, target, "--mcp", MCP_ENGINE_FLAG]
 
 
 def _atomic_write(path: str, content: str, mode: Optional[int] = None) -> bool:
