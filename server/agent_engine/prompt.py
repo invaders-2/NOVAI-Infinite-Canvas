@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-28-5"
+PROMPT_VERSION = "2026-11-28-6"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -93,14 +93,14 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
   canvas_action(action="angle", node_id="<商品图节点id>", params={"yaw": 30})
 - **视频替换 / 延长 = canvas_action 的视频编辑动作**（node_id 是视频节点；结果进待生成卡片，
   用户选支持该方式的视频模型如 Seedance 后才真正生成），不要用 generate_video / batch_generate
-  硬生成一条新视频：
+  硬生成一条新视频。**参数必须写在 params 对象里并带齐，空 params 会被服务端直接拒绝**：
   - 替换视频里的商品 / 人物：action=video_replace，params.target 写换掉什么、replacement 写换成什么。
     canvas_action(action="video_replace", node_id="<视频节点id>",
                   params={"target": "画面里的黑色旧款运动鞋", "replacement": "新款白色跑鞋"})
   - 往后续写 / 延长：action=video_extend，params.direction=after 往后接（补开头用 before），
-    note 写接下来拍什么。
+    note 写接下来拍什么；要往后多拍几秒就一起写 params.duration（1–15，单位是这次新生成的秒数）。
     canvas_action(action="video_extend", node_id="<视频节点id>",
-                  params={"direction": "after", "note": "镜头继续向前推，模特转身展示背面"})
+                  params={"direction": "after", "note": "镜头继续向前推，模特转身展示背面", "duration": 5})
 - **抠图换白底走本机，不是 whitemodel**：RMBG（免费、只算 alpha 不改商品）；whitemodel（白膜）是
   AI 重绘商品（慢、花钱、还会改商品外观）。用户说「抠图 / 换白底 / 白底主图 / 去背景」时不要用 whitemodel。
 - **一张 / 少量（<5 张）用 cutout**：

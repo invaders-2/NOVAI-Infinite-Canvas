@@ -52015,6 +52015,28 @@ def _canvas_action_cutout_name(value, explicit=False):
     return text
 
 
+_CANVAS_ACTION_VIDEO_PARAM_KEYS = ("target", "replacement", "direction", "note", "camera", "duration")
+
+
+def _canvas_action_params(args):
+    """params 的容错读取：JSON 字符串先解析；视频动作的参数摊在顶层也认（模型常把 target / replacement 传到顶层）。
+
+    MCP 侧的工具描述只到第一句、params schema 又曾经是空对象，Codex 下的模型容易只传 action、
+    把参数漏在顶层或干脆留空（评测 0420 视频替换就这么 400）。漏了才回填，写错的值照样按原规则拒绝。
+    """
+    raw = args.get("params")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
+    params = dict(raw) if isinstance(raw, dict) else {}
+    for key in _CANVAS_ACTION_VIDEO_PARAM_KEYS:
+        if params.get(key) in (None, "") and args.get(key) not in (None, ""):
+            params[key] = args[key]
+    return params
+
+
 def _agent_tool_canvas_action_validate(args):
     args = dict(args or {})
     action = str(args.get("action") or "").strip().lower()
@@ -52025,7 +52047,7 @@ def _agent_tool_canvas_action_validate(args):
     canvas_id = str(args.get("canvas_id") or "").strip() or str(_AGENT_RUN_CANVAS_ID.get() or "").strip()
     if not canvas_id:
         raise AgentToolError("canvas_id 必填", code="invalid_args")
-    params = args.get("params") if isinstance(args.get("params"), dict) else {}
+    params = _canvas_action_params(args)
     out = {"canvas_id": canvas_id, "action": action, "title": str(args.get("title") or "").strip()[:60]}
     if action == "cutout_batch":
         raw = args.get("node_ids") if isinstance(args.get("node_ids"), list) else params.get("node_ids")
@@ -53013,7 +53035,9 @@ def _agent_tool_canvas_action_preview(args, canvas=None):
 
 AGENT_TOOLS["canvas_action"] = {
     "description": (
-        "使用画布上的组件（智能画布 BEAT）。结果落成新节点并从原图连线，原节点不动。action：\n"
+        "使用画布上的组件（智能画布 BEAT）：action 必填、参数全放 params；video_replace 要 params.target+replacement，video_extend 要 params.direction+note，空 params 直接拒绝。"
+        # 上面第一句必须自带参数口径：MCP 只把工具描述截到第一句（server/mcp/server_tools._first_sentence），后面的参数说明 Codex 看不到
+        "结果落成新节点并从原图连线，原节点不动。action：\n"
         "· 本机处理，不花额度、立刻完成：group（把 node_ids 收成分组）/ stack（收成堆叠：同产品多角度、同一批素材）；"
         "rotate（params.direction=cw/ccw/flip_h/flip_v）；crop（params.ratio=\"1:1\" 居中裁，或 params.box={x,y,w,h} 0–1 比例）；"
         "split（宫格切分，params.cols/rows 1–8，九宫格就是 3×3）；upscale（本地高清放大，params.target=2k/4k）；"
@@ -53049,12 +53073,35 @@ AGENT_TOOLS["canvas_action"] = {
     "schema": {"type": "object", "properties": {
         "canvas_id": {"type": "string", "description": "不填就用当前画布"},
         "action": {"type": "string", "enum": list(_CANVAS_ACTION_LOCAL + _CANVAS_ACTION_MODEL + _CANVAS_ACTION_VIDEO
-                                                  + _CANVAS_ACTION_PARSE)},
-        "node_id": {"type": "string", "description": "要处理的图片节点 id（group / stack 不用填）"},
+                                                  + _CANVAS_ACTION_PARSE),
+                   # MCP 只把描述截到第一句，动作口径必须落在 schema 里模型才看得到
+                   "description": "要做的动作。视频 AI 编辑（node_id 是视频节点）：video_replace 换掉画面里的东西"
+                                  "（params.target 换掉什么 + params.replacement 换成什么）/ video_remove 移除"
+                                  "（params.target）/ video_extend 往后接或补开头（params.direction=after/before，"
+                                  "params.note 写接下来拍什么，可选 params.duration 秒）/ video_retake 换机位重拍"
+                                  "（params.camera）。其余动作的参数见 params 各字段说明"},
+        "node_id": {"type": "string", "description": "要处理的节点 id：图片组件填图片节点，视频动作（video_replace / video_extend 等）"
+                                                        "填有结果的视频节点；group / stack 不用填"},
         "node_ids": {"type": "array", "items": {"type": "string"},
                      "description": "group / stack：要收进去的节点 id；cutout_batch：要一起抠图的图片节点（1–50 个，一次给全）"},
         "folder": {"type": "string", "description": "cutout_batch：可选导出目录（必须落在本次运行的授权文件夹内；不传自动导出到第一个授权文件夹/白底导出；同名文件不覆盖，自动加 (1)/(2)）"},
-        "params": {"type": "object", "description": "该 action 的参数，见上面说明"},
+        # MCP 侧把工具描述截成第一句（Codex 看不到上面那段参数说明），参数名必须落在 schema 里；
+        # 视频动作的参数给全，模型才不会只传 action、把 params 留空（评测 0420 视频替换就是这么 400 的）
+        "params": {"type": "object", "description": "该 action 的参数，全部放这个对象里（视频动作必填，留空会被拒绝）",
+                   "properties": {
+                       "target": {"type": "string", "description": "video_replace / video_remove：要换掉 / 移除的画面内容"
+                                                                   "（如「画面里的黑色旧款运动鞋」）；upscale 时是 2k / 4k"},
+                       "replacement": {"type": "string", "description": "video_replace：换成什么（如「新款白色跑鞋」）"},
+                       "direction": {"type": "string", "enum": ["after", "before"],
+                                     "description": "video_extend：after 接着最后一帧往后拍（默认）/ before 补一段开头"},
+                       "note": {"type": "string", "description": "video_extend：接下来拍什么（如「镜头继续向前推，模特转身展示背面」）；"
+                                                                 "其它动作可用来补一句要求"},
+                       "camera": {"type": "string", "description": "video_retake：新机位（推近特写 / 拉远全景 / 环绕运镜 / 俯拍 / "
+                                                                   "仰拍 / 侧面机位 / 跟拍 / 手持晃动）"},
+                       "duration": {"type": "integer", "minimum": 1, "maximum": 15,
+                                    "description": "视频动作这次要生成的时长（秒，1–15）：video_extend 是往后多拍几秒"
+                                                   "（补开头则是开头多长），替换 / 移除 / 重拍是输出时长；"
+                                                   "不传就沿用原视频时长 / 默认 5 秒"}}},
         "title": {"type": "string", "description": "可选：新节点 / 分组的标题"}},
         "required": ["action"]},
     "validate": _agent_tool_canvas_action_validate,
@@ -57176,6 +57223,10 @@ def _agent_step_generation_units(tool, args, canvas_id=""):
             return 0
         try:
             canvas = load_canvas(str(args.get("canvas_id") or canvas_id))
+            # 智能画布的 create_node(type=batch) 只建一张 smart-batch 节点：不读 run、不发 client_action、
+            # 不起任务（真要跑得另调 run_batch，那是另一步的额度），这里按 0 次生成算
+            if _agent_is_smart_canvas(canvas):
+                return 0
             by_id = _agent_nodes_by_id(canvas)
             for nid in _agent_parse_inputs(args.get("inputs")):
                 node = by_id.get(nid)

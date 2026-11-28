@@ -284,6 +284,37 @@ class ManagedDeferProducerTests(unittest.TestCase):
         self.assertEqual(out["calls"], [])
         self.assertFalse(events_named(out, "step_start"))
 
+    def test_no_grant_smart_canvas_batch_node_is_not_a_paid_step(self):
+        # 智能画布 create_node(batch) 只建一张 smart-batch 节点（不读 run、不发 client_action、不起任务），
+        # 旧口径按「批节点接在表格后面」算成 1 次生成，托管无授权时会凭空要图片预算
+        canvas_id = smart_canvas_id()
+        norm = main.AGENT_TOOLS["create_node"]["validate"](
+            {"canvas_id": canvas_id, "type": "table", "columns": ["提示词"],
+             "rows": [["第一行"], ["第二行"], ["第三行"]]})
+        table_id = main.AGENT_TOOLS["create_node"]["run"](norm)["node_id"]
+        step = {"tool": "create_node",
+                "args": {"canvas_id": canvas_id, "type": "batch", "media": "image",
+                         "inputs": [table_id]},
+                "description": "在表格后面接一个批量节点"}
+
+        async def execute(tool, args):
+            return {"ok": True, "tool": tool, "message": "已建节点",
+                    "result": {"node_id": "b1", "node_count": 2}}
+
+        out = run_producer(canvas_id, [{"steps": [step]}, {"done": True, "message": "接好了"}],
+                           execute=execute, autonomy="managed", grant=None, renderer="")
+        self.assertEqual(events_named(out, "budget_required"), [],
+                         "只建 batch 节点不提交上游，不该要托管预算")
+        self.assertEqual(len(out["calls"]), 1, out["calls"])
+        self.assertEqual(out["done"].get("status"), "ok")
+
+        # 反证：只要 units 被算回 1（旧口径），同一步就会被托管闸门拦下 —— 说明本用例测的确实是计费口径
+        with patch.object(main, "_agent_step_generation_units", new=lambda *a, **k: 1):
+            blocked = run_producer(canvas_id, [{"steps": [step]}, {"done": True, "message": "不该走到这里"}],
+                                   execute=execute, autonomy="managed", grant=None, renderer="")
+        self.assertEqual(len(events_named(blocked, "budget_required")), 1, blocked["events"])
+        self.assertEqual(blocked["calls"], [], "没授权不能提交上游")
+
     def test_free_and_readonly_steps_unaffected(self):
         canvas_id = beat_canvas_id()
         steps = [{"tool": "get_canvas", "args": {"canvas_id": canvas_id}, "description": "看画布"},

@@ -5,6 +5,11 @@
 run=false 只是部分工具 schema 里的参数，不认识的执行路径照旧提交上游，闸门就会「以为不花钱、实际扣费」。
 现在改成只对 _AGENT_RUN_FALSE_HONORED 里的工具生效，其余收费工具继续走后面的判断（宁可按花钱算）。
 
+审计结论（交付四-1，2026-11）：注册表 43 个工具里，执行路径真读 run 的只有 create_node
+（BEAT 的 batch / audio 分支）、batch_generate、apply_template —— 正好是白名单这三个；
+generate_image / generate_video / run_generation / run_batch / run_downstream / lipsync_video /
+canvas_action 从头到尾不读 run（schema 里也没有），传了 run=False 照样提交上游，一律 fail closed。
+
 验收：
 - 白名单工具 run=False → 不花钱（defer 开/关、BEAT / 智能画布 / 无画布都试）；
 - 非白名单收费工具 run=False → 结果和没传 run 完全一样（defer 与画布类型的关键分支都要覆盖）；
@@ -78,6 +83,30 @@ class RunFalseWhitelistTests(unittest.TestCase):
                          {"create_node", "batch_generate", "apply_template"})
         for tool in main._AGENT_RUN_FALSE_HONORED:
             self.assertIn(tool, main.AGENT_TOOLS, "白名单里不能有注册表里不存在的工具")
+
+    def test_whitelist_matches_tools_that_declare_run(self):
+        # 白名单的审计口径：注册表里 schema 带 run 的工具 = 白名单（执行路径逐个核对过）。
+        # 谁给别的收费工具加上 run，就要重新审计它认不认（不认时不能进白名单，否则少收费）。
+        declared = {name for name, spec in main.AGENT_TOOLS.items()
+                    if "run" in ((spec.get("schema") or {}).get("properties") or {})}
+        self.assertEqual(set(main._AGENT_RUN_FALSE_HONORED), declared,
+                         "白名单与「schema 带 run 的工具」不一致：多一个 / 少一个都说明执行路径没重新审计")
+
+    def test_whitelisted_tools_charge_when_run_is_not_false(self):
+        # 反例：同一批工具只要没写 run=False（或显式 run=True）就照旧按花钱算
+        cases = (("create_node", {"type": "batch", "canvas_id": "c1", "inputs": ["t1"]}, 4),
+                 ("create_node", {"type": "audio", "canvas_id": "c1"}, 1),
+                 ("batch_generate", {"canvas_id": "c1", "rows": ["a", "b"]}, 2),
+                 ("apply_template", {"canvas_id": "c1", "template": "t"}, 3))
+        for tool, args, units in cases:
+            for canvas in (None, BEAT, SMART):
+                self.assertTrue(
+                    main.step_will_spend(tool, dict(args), units=units, defer=False, canvas=canvas),
+                    "%s 没写 run=False 就是默认要跑，必须按花钱算（画布=%s）"
+                    % (tool, (canvas or {}).get("kind") or "无"))
+            self.assertTrue(main.step_will_spend(tool, dict(args, run=True), units=units,
+                                                defer=False, canvas=BEAT),
+                            "%s 的 run=True 必须按花钱算" % tool)
 
     def test_whitelisted_run_false_never_spends(self):
         cases = (("create_node", {"type": "batch", "run": False}, 5),
