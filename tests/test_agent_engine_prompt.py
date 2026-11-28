@@ -49,11 +49,13 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("不是 whitemodel", text)
         self.assertIn("whitemodel（白膜）是", text)
         self.assertIn("AI 重绘商品", text)
-        # 多张（>=5）只调一次 cutout_batch：node_ids 一次给全 + folder 导出目录
+        # 多张（>=5）只调一次 cutout_batch：node_ids 一次给全，默认导出到 白底导出，不覆盖同名
         self.assertIn('action="cutout_batch"', text)
         self.assertIn("node_ids 一次给全", text)
         self.assertIn("5 张以上", text)
-        self.assertIn('folder="<授权文件夹>/白底图"', text)
+        self.assertIn("folder 默认不用传", text)
+        self.assertIn("授权文件夹/白底导出", text)
+        self.assertIn("不会覆盖同名文件", text)
         self.assertIn("货号.png", text)
         self.assertIn("不要再调 novai_export_nodes", text)
         # 旧口径（同轮并发 3 个 cutout / 先改标题再 export_nodes）必须删干净

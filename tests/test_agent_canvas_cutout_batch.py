@@ -5,12 +5,15 @@
 - validate：node_ids 数量 / 去重 / 上限 50、folder 必须绝对路径、background / edge_refine / names；
 - 命名推导：去掉「 · xxx」后缀与图片扩展名，显式 names 优先，货号重复拒绝；
 - 授权目录：run_id 上下文取 authorized_folders，目录外 / 路径穿越 / 没登记都拒绝；目录不存在自动建；
+  默认导出到「第一个授权文件夹/白底导出」，显式 folder 照用；
+- 安全导出：目标已存在绝不覆盖（SKU-A001 (1).png），原图字节不变；符号链接 / 非普通文件拒绝，不写外部；
 - 并发：最多 3 张同时跑抠图；
 - 部分失败：成功照常落节点 + 写文件，失败进 failed（带错误原因）；
 - 白底：导出 PNG 是 #FFFFFF 底（透明角落合成成白色），结果节点连到各自原图，原图不动；
-- 返回：node_ids / files / count / failed / elapsed_s / provider / model。
+- 返回：node_ids / files / renamed / count / failed / elapsed_s / provider / model。
 """
 import asyncio
+import hashlib
 import os
 import sys
 import tempfile
@@ -179,6 +182,7 @@ class AuthorizationTests(CutoutBatchBase):
             self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"],
                              "folder": outside})
         self.assertEqual(ctx.exception.code, "path_not_authorized")
+        self.assertEqual(ctx.exception.status_code, 403)
         self.assertEqual(os.listdir(outside), [], "越界目录不许写任何东西")
 
     def test_path_traversal_rejected(self):
@@ -195,20 +199,36 @@ class AuthorizationTests(CutoutBatchBase):
             self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"]})
         self.assertEqual(ctx.exception.code, "path_not_authorized")
 
-    def test_default_folder_and_created_subdir(self):
+    def test_default_folder_is_baidi_daochu_and_created(self):
         cid = self.make_canvas(2)
         with patch.object(main, "run_image_matting", side_effect=fake_matting_factory()):
             res = self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1", "src2"]})
+        export_dir = os.path.join(os.path.realpath(self.root), "白底导出")
         self.assertEqual(res["status"], "done")
-        self.assertEqual(res["folder"], os.path.realpath(self.root))
+        self.assertEqual(res["folder"], export_dir)
         self.assertEqual(res["count"], 2)
-        self.assertTrue(os.path.isfile(os.path.join(self.root, "SKU-A001.png")))
+        self.assertTrue(os.path.isdir(export_dir))
+        self.assertTrue(os.path.isfile(os.path.join(export_dir, "SKU-A001.png")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "SKU-A001.png")),
+                         "默认不能把导出文件写回授权根，和原图同层")
         sub = os.path.join(self.root, "白底图", "深一层")
         with patch.object(main, "run_image_matting", side_effect=fake_matting_factory()):
             res = self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1", "src2"],
                                    "folder": sub})
         self.assertEqual(res["folder"], os.path.realpath(sub))
         self.assertEqual(sorted(os.listdir(sub)), ["SKU-A001.png", "SKU-A002.png"])
+
+    def test_symlink_parent_outside_rejected_before_writing(self):
+        cid = self.make_canvas(1)
+        outside = tempfile.mkdtemp(prefix="cb-link-outside-")
+        link = os.path.join(self.root, "linked-out")
+        os.symlink(outside, link)
+        with patch.object(main, "run_image_matting", side_effect=fake_matting_factory()):
+            with self.assertRaises(main.AgentToolError) as ctx:
+                self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"],
+                                 "folder": os.path.join(link, "nested")})
+        self.assertEqual(ctx.exception.code, "path_not_authorized")
+        self.assertEqual(os.listdir(outside), [], "不能顺着符号链接在授权目录外建目录")
 
 
 class BatchRunTests(CutoutBatchBase):
@@ -285,8 +305,9 @@ class BatchRunTests(CutoutBatchBase):
         self.assertEqual(res["failed"][0]["node_id"], "src2")
         self.assertIn("这张坏了", res["failed"][0]["error"])
         self.assertEqual(len(res["node_ids"]), 2)
-        self.assertTrue(os.path.isfile(os.path.join(self.root, "SKU-A001.png")))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "SKU-A002.png")))
+        export_dir = os.path.join(os.path.realpath(self.root), "白底导出")
+        self.assertTrue(os.path.isfile(os.path.join(export_dir, "SKU-A001.png")))
+        self.assertFalse(os.path.exists(os.path.join(export_dir, "SKU-A002.png")))
 
     def test_all_failed_raises(self):
         cid = self.make_canvas(2)
@@ -313,6 +334,87 @@ class BatchRunTests(CutoutBatchBase):
                            "data": {"gen": {"title": "文案", "hist": [{"text": "hi"}]}}}])
         with self.assertRaises(main.AgentToolError):
             self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["t"]})
+
+
+def file_sha256(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+class SafeExportTests(CutoutBatchBase):
+    def test_existing_sku_png_not_overwritten_and_renamed(self):
+        cid = self.make_canvas(1)
+        original = os.path.join(self.root, "SKU-A001.png")
+        Image.new("RGB", (7, 5), (12, 34, 56)).save(original, "PNG")
+        before = file_sha256(original)
+        with patch.object(main, "run_image_matting", side_effect=fake_matting_factory()):
+            res = self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"],
+                                   "folder": self.root})
+        self.assertEqual(res["status"], "done")
+        self.assertEqual(file_sha256(original), before, "原图字节必须完全不变")
+        expected = os.path.join(self.root, "SKU-A001 (1).png")
+        self.assertTrue(os.path.isfile(expected))
+        self.assertEqual(res["files"][0]["requested_name"], "SKU-A001.png")
+        self.assertEqual(res["files"][0]["actual_name"], "SKU-A001 (1).png")
+        self.assertTrue(res["files"][0]["renamed"])
+        self.assertGreater(res["files"][0]["bytes"], 0, "返回的字节数必须是写完后的真实大小")
+        self.assertEqual(len(res["renamed"]), 1)
+        self.assertEqual(res["renamed"][0]["requested"], "SKU-A001.png")
+        self.assertEqual(res["renamed"][0]["actual"], "SKU-A001 (1).png")
+        with Image.open(expected) as img:
+            self.assertEqual(img.convert("RGB").getpixel((1, 1)), (255, 255, 255))
+
+    def test_symlink_target_rejected_and_external_file_unchanged(self):
+        cid = self.make_canvas(2)
+        outside = tempfile.mkdtemp(prefix="cb-target-outside-")
+        victim = os.path.join(outside, "victim.png")
+        with open(victim, "wb") as fh:
+            fh.write(b"external-original-bytes")
+        before = file_sha256(victim)
+        link = os.path.join(self.root, "SKU-A001.png")
+        os.symlink(victim, link)
+        with patch.object(main, "run_image_matting", side_effect=fake_matting_factory()):
+            res = self.run_action({"canvas_id": cid, "action": "cutout_batch",
+                                   "node_ids": ["src1", "src2"], "folder": self.root})
+        self.assertEqual(res["status"], "partial")
+        self.assertEqual([item["node_id"] for item in res["failed"]], ["src1"])
+        self.assertIn("符号链接", res["failed"][0]["error"])
+        self.assertEqual(file_sha256(victim), before, "不能顺着符号链接写到外部")
+        self.assertTrue(os.path.islink(link), "符号链接本身也不能被替换")
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "SKU-A002.png")))
+        self.assertEqual(res["count"], 1)
+
+    def test_repeated_exports_suffix_one_then_two(self):
+        cid = self.make_canvas(1)
+        export_dir = os.path.join(os.path.realpath(self.root), "白底导出")
+        os.makedirs(export_dir)
+        original = os.path.join(export_dir, "SKU-A001.png")
+        Image.new("RGB", (6, 6), (9, 9, 9)).save(original, "PNG")
+        before = file_sha256(original)
+        seen = []
+        for _ in range(2):
+            with patch.object(main, "run_image_matting", side_effect=fake_matting_factory()):
+                res = self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1"]})
+            self.assertEqual(res["folder"], export_dir)
+            seen.append(res["files"][0]["actual_name"])
+            self.assertEqual(len(res["renamed"]), 1)
+        self.assertEqual(seen, ["SKU-A001 (1).png", "SKU-A001 (2).png"])
+        self.assertEqual(file_sha256(original), before, "连续导出也不能覆盖第一次的原图")
+        self.assertEqual(sorted(os.listdir(export_dir)),
+                         ["SKU-A001 (1).png", "SKU-A001 (2).png", "SKU-A001.png"])
+
+    def test_write_failure_only_affects_that_item(self):
+        cid = self.make_canvas(2)
+        export_dir = os.path.join(os.path.realpath(self.root), "白底导出")
+        os.makedirs(os.path.join(export_dir, "SKU-A002.png"))
+        with patch.object(main, "run_image_matting", side_effect=fake_matting_factory()):
+            res = self.run_action({"canvas_id": cid, "action": "cutout_batch", "node_ids": ["src1", "src2"]})
+        self.assertEqual(res["status"], "partial")
+        self.assertEqual([item["node_id"] for item in res["failed"]], ["src2"])
+        self.assertIn("不是普通文件", res["failed"][0]["error"])
+        self.assertTrue(os.path.isfile(os.path.join(export_dir, "SKU-A001.png")))
+        self.assertTrue(os.path.isdir(os.path.join(export_dir, "SKU-A002.png")))
+        self.assertEqual(res["count"], 1)
 
 
 class WiringTests(unittest.TestCase):

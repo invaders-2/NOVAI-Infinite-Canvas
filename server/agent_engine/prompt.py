@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-28-4"
+PROMPT_VERSION = "2026-11-28-5"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -109,13 +109,13 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 - **一次 5 张以上（含 30 张）必须只调一次 cutout_batch，不要一张张 cutout**：
   canvas_action(action="cutout_batch",
                 node_ids=["<图片节点id1>", "<图片节点id2>", "…"],
-                folder="<授权文件夹>/白底图",
                 params={"background": "#FFFFFF",
                         "names": {"<图片节点id1>": "SKU-A001", "<图片节点id2>": "SKU-A002"}})
   node_ids 一次给全（1–50 张）；names 可选，不给就从节点标题推（去掉扩展名和「 · xxx」后缀）。
   这个调用自己做完抠图 + 白底 + 按货号写 PNG（授权目录下「货号.png」）+ 每张落结果节点（连到原图），
   **完成后不要再调 novai_export_nodes**，也不要先 update_node 改标题再导出：导出是 cutout_batch 自己做的。
-  folder 必须是本次运行授权文件夹里的目录（不传就用第一个授权文件夹）；目录不存在会自动建。
+  folder 默认不用传，会自动导出到授权文件夹/白底导出；传了也不会覆盖同名文件（自动改名 `SKU-A001 (1).png`）。
+  folder 必须是本次运行授权文件夹里的目录，目录不存在会自动建；不要主动传 folder，除非用户点名要别的目录。
   回复里写清导出目录和文件数（工具返回里有 files / count / elapsed_s）。
 - 重新出图：「再来一张 / 重新生成一版」用 run_generation 且 exclude_self_refs=true；
   「在这张基础上改」先 update_node 写新提示词，再 run_generation 并把这张图放进 reference_images。

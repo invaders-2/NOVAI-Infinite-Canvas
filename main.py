@@ -52372,8 +52372,68 @@ def _canvas_action_cutout_run_id():
     return str(_AGENT_BEAT_RUN_ID.get() or _AGENT_RUN_ID.get() or "").strip()
 
 
+_CUTOUT_EXPORT_SUBDIR = "白底导出"
+_CUTOUT_EXPORT_MAX_SUFFIX = 10000
+
+
+def _canvas_action_cutout_within(path, folders):
+    return any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in folders)
+
+
+def _canvas_action_cutout_ensure_folder(dest, folders):
+    """建导出目录，并从授权根开始逐层拒绝符号链接。返回解析后的真实目录。"""
+    lexical = os.path.abspath(os.path.expanduser(str(dest or "")))
+    root = next((item for item in folders if lexical == item or
+                 lexical.startswith(item.rstrip(os.sep) + os.sep)), "")
+    if not root:
+        resolved = os.path.realpath(lexical)
+        root = next((item for item in folders if resolved == item or
+                     resolved.startswith(item.rstrip(os.sep) + os.sep)), "")
+        if not root:
+            raise AgentToolError("导出目录不在本次运行的授权文件夹内：%s" % dest,
+                                 code="path_not_authorized", status_code=403)
+        lexical = resolved
+    if not os.path.isdir(root):
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError as exc:
+            raise AgentToolError("建导出目录失败：%s" % exc, code="tool_failed")
+    current = root
+    rel = os.path.relpath(lexical, root)
+    for part in ([] if rel == "." else rel.split(os.sep)):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise AgentToolError("导出目录不能跳出授权文件夹：%s" % dest,
+                                 code="path_not_authorized", status_code=403)
+        current = os.path.join(current, part)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            try:
+                os.mkdir(current, 0o755)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                raise AgentToolError("建导出目录失败：%s" % exc, code="tool_failed")
+            try:
+                info = os.lstat(current)
+            except OSError as exc:
+                raise AgentToolError("检查导出目录失败：%s" % exc, code="tool_failed")
+        if stat.S_ISLNK(info.st_mode):
+            raise AgentToolError("导出目录不能是符号链接：%s" % current,
+                                 code="path_not_authorized", status_code=403)
+        if not stat.S_ISDIR(info.st_mode):
+            raise AgentToolError("导出路径不是目录：%s" % current, code="tool_failed")
+    resolved = os.path.realpath(lexical)
+    if not _canvas_action_cutout_within(resolved, folders):
+        raise AgentToolError("导出目录不在本次运行的授权文件夹内：%s" % dest,
+                             code="path_not_authorized", status_code=403)
+    return resolved
+
+
 def _canvas_action_cutout_folder(folder):
-    """导出目录只认这次运行的授权文件夹（run_id 来自 beat-tools 请求头，不认模型自带的路径）。"""
+    """导出目录只认这次运行的授权文件夹；不给 folder 时落到「授权文件夹/白底导出」。"""
     from server.super_assistant import run_context
     run_id = _canvas_action_cutout_run_id()
     folders = run_context.authorized_folders(run_id)
@@ -52385,18 +52445,68 @@ def _canvas_action_cutout_folder(folder):
         if not checked["ok"]:
             raise AgentToolError(checked.get("reason") or "导出目录不在本次运行的授权文件夹内",
                                  code="path_not_authorized", status_code=403)
-        dest = checked["paths"][0]
+        dest = os.path.abspath(os.path.expanduser(str(folder)))
     else:
-        dest = folders[0]
-    try:
-        os.makedirs(dest, exist_ok=True)
-    except OSError as exc:
-        raise AgentToolError("建导出目录失败：%s" % exc, code="tool_failed")
-    resolved = os.path.realpath(dest)
-    if not any(resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep) for root in folders):
-        raise AgentToolError("导出目录不在本次运行的授权文件夹内：%s" % dest,
-                             code="path_not_authorized", status_code=403)
-    return resolved, folders
+        dest = os.path.join(folders[0], _CUTOUT_EXPORT_SUBDIR)
+    return _canvas_action_cutout_ensure_folder(dest, folders), folders
+
+
+def _canvas_action_cutout_write_export(src_path, folder, requested):
+    """独占创建导出文件；同名就加 (1)/(2)，符号链接/非普通文件直接拒绝。"""
+    requested_name = requested + ".png"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for index in range(_CUTOUT_EXPORT_MAX_SUFFIX):
+        actual_name = requested_name if index == 0 else "%s (%d).png" % (requested, index)
+        target = os.path.join(folder, actual_name)
+        try:
+            existing = os.lstat(target)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if stat.S_ISLNK(existing.st_mode):
+                raise OSError("目标是符号链接，拒绝写入：%s" % target)
+            if not stat.S_ISREG(existing.st_mode):
+                raise OSError("目标已存在且不是普通文件，拒绝写入：%s" % target)
+            continue
+        try:
+            fd = os.open(target, flags, 0o644)
+        except FileExistsError:
+            try:
+                raced = os.lstat(target)
+            except OSError:
+                continue
+            if stat.S_ISLNK(raced.st_mode):
+                raise OSError("目标是符号链接，拒绝写入：%s" % target)
+            continue
+        created = os.fstat(fd)
+        try:
+            if not stat.S_ISREG(created.st_mode):
+                raise OSError("导出目标不是普通文件：%s" % target)
+            with open(src_path, "rb") as source:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    view = memoryview(chunk)
+                    while view:
+                        written = os.write(fd, view)
+                        view = view[written:]
+        except BaseException:
+            try:
+                os.close(fd)
+            finally:
+                try:
+                    now = os.lstat(target)
+                    if (now.st_dev, now.st_ino) == (created.st_dev, created.st_ino):
+                        os.unlink(target)
+                except OSError:
+                    pass
+            raise
+        final = os.fstat(fd)
+        os.close(fd)
+        return {"path": target, "requested_name": requested_name, "actual_name": actual_name,
+                "renamed": index > 0, "bytes": final.st_size}
+    raise OSError("同名文件太多，已尝试到 %s (%d).png" % (requested, _CUTOUT_EXPORT_MAX_SUFFIX - 1))
 
 
 def _canvas_action_cutout_rgba(background):
@@ -52448,7 +52558,7 @@ async def _canvas_action_cutout_batch(args):
     background = params.get("background") or "#FFFFFF"
     edge_refine = bool(params.get("edge_refine", True))
     names = params.get("names") if isinstance(params.get("names"), dict) else {}
-    folder, _folders = _canvas_action_cutout_folder(args.get("folder"))
+    folder, folders = _canvas_action_cutout_folder(args.get("folder"))
     canvas = load_canvas(args["canvas_id"])
     items = []
     for nid in args["node_ids"]:
@@ -52498,19 +52608,27 @@ async def _canvas_action_cutout_batch(args):
         raise AgentToolError("批量抠图全部失败：" + "；".join("%s（%s）" % (item["name"], item["error"])
                                                           for item in failed[:5]),
                              code="tool_failed")
+    folder = _canvas_action_cutout_ensure_folder(folder, folders)
     files = []
+    renamed = []
     exported = []
     for item in done:
-        target = os.path.join(folder, item["name"] + ".png")
         try:
-            shutil.copyfile(item["out_path"], target)
-            size = os.path.getsize(target)
+            written = _canvas_action_cutout_write_export(item["out_path"], folder, item["name"])
         except OSError as exc:
             failed.append({"node_id": item["node_id"], "name": item["name"],
                            "error": "写文件失败：%s" % exc})
             continue
-        files.append({"node_id": item["node_id"], "name": item["name"], "path": target,
-                      "relative_path": os.path.relpath(target, folder), "bytes": size})
+        files.append({"node_id": item["node_id"], "name": item["name"],
+                      "path": written["path"], "relative_path": written["actual_name"],
+                      "bytes": written["bytes"], "requested_name": written["requested_name"],
+                      "actual_name": written["actual_name"], "renamed": written["renamed"]})
+        if written["renamed"]:
+            renamed.append({"node_id": item["node_id"], "name": item["name"],
+                            "requested_name": written["requested_name"],
+                            "actual_name": written["actual_name"],
+                            "requested": written["requested_name"],
+                            "actual": written["actual_name"], "path": written["path"]})
         exported.append(item)
     if not exported:
         raise AgentToolError("抠图完成但一个文件都没写出去：" + "；".join(item["error"] for item in failed[:5]),
@@ -52540,13 +52658,16 @@ async def _canvas_action_cutout_batch(args):
     message = ("已一次批量抠图 %d/%d 张（%d 张失败），白底 PNG 已按货号写进 %s；"
                "每张结果都落成新图片节点并连到各自原图（原图不动）。"
                % (len(exported), len(items), len(failed), folder))
+    if renamed:
+        message += " 同名文件未覆盖，已自动改名：" + "；".join(
+            "%s → %s" % (item["requested_name"], item["actual_name"]) for item in renamed[:5])
     if failed:
         message += " 失败：" + "；".join("%s（%s）" % (item["name"], item["error"]) for item in failed[:5])
     return {"node_id": state["ids"][0] if len(state["ids"]) == 1 else "",
             "node_ids": state["ids"], "source_node_ids": [item["node_id"] for item in exported],
             "status": "partial" if failed else "done", "action": "cutout_batch",
-            "files": files, "count": len(exported), "failed": failed, "folder": folder,
-            "background": background, "edge_refine": edge_refine,
+            "files": files, "renamed": renamed, "count": len(exported), "failed": failed,
+            "folder": folder, "background": background, "edge_refine": edge_refine,
             "elapsed_s": round(time.monotonic() - started, 1),
             "provider": provider, "model": model, "message": message}
 
@@ -52814,7 +52935,7 @@ def _agent_tool_canvas_action_preview(args, canvas=None):
     if args.get("action") in _CANVAS_ACTION_PARSE:
         return {"summary": f"把视频节点 {args.get('node_id')} 解析成分镜表", "generation": False}
     if args.get("action") == "cutout_batch":
-        return {"summary": f"一次批量抠图 {len(args.get('node_ids') or [])} 张并导出到 {args.get('folder') or '授权文件夹'}",
+        return {"summary": f"一次批量抠图 {len(args.get('node_ids') or [])} 张并导出到 {args.get('folder') or '授权文件夹/白底导出'}",
                 "generation": False}
     return {"summary": f"对节点 {args.get('node_id')} 做{label}",
             "generation": args.get("action") in _CANVAS_ACTION_MODEL + _CANVAS_ACTION_VIDEO}
@@ -52827,10 +52948,11 @@ AGENT_TOOLS["canvas_action"] = {
         "rotate（params.direction=cw/ccw/flip_h/flip_v）；crop（params.ratio=\"1:1\" 居中裁，或 params.box={x,y,w,h} 0–1 比例）；"
         "split（宫格切分，params.cols/rows 1–8，九宫格就是 3×3）；upscale（本地高清放大，params.target=2k/4k）；"
         "cutout（单张本地抠图，params.background 给 #RRGGBB 就换底色，不给自己就是透明 PNG）；"
-        "cutout_batch（一次多张抠图 + 直接按货号导出：node_ids 给 1–50 张，folder 是导出目录（必须落在本次运行的"
-        "授权文件夹内，不传用第一个授权文件夹），params.background 默认 #FFFFFF、edge_refine 默认 true、"
+        "cutout_batch（一次多张抠图 + 直接按货号导出：node_ids 给 1–50 张，folder 可选（必须落在本次运行的"
+        "授权文件夹内；不传会自动导出到第一个授权文件夹/白底导出），params.background 默认 #FFFFFF、edge_refine 默认 true、"
         "names={node_id: 货号} 可选（缺省从节点标题推：去掉扩展名和「 · xxx」后缀）。3 张并发，"
-        "结果 PNG 直接写进货号.png、每张落一个结果节点并连到原图，一次调用做完，不需要再调 export_nodes）；"
+        "结果 PNG 直接写进货号.png（同名不覆盖，自动改名 SKU-A001 (1).png）、每张落一个结果节点并连到原图，"
+        "一次调用做完，不需要再调 export_nodes）；"
         "adjust（调色，params.brightness / contrast / saturation / warmth 冷暖 / "
         "sharpness，各 -100~100，0 不变）。\n"
         "· 模型编辑，进待生成卡片由用户选图片模型后画布执行：angle（多角度换机位，params.yaw -180~180 / pitch -90~90 / "
@@ -52848,7 +52970,7 @@ AGENT_TOOLS["canvas_action"] = {
         "（每镜首帧、起止、时长、画面、景别、机位、运镜…），表放在视频右边并连线。params.template=storyboard 完整分镜（默认）/ "
         "ecom 电商短视频（多卖点、字幕、口播）/ lite 精简。用户说「拆一下这条视频 / 解析成分镜 / 拉个分镜表」就用它，"
         "不要用 analyze_video 再手写表格。\n"
-        "什么时候用：**一次抠 5 张以上必须只调一次 cutout_batch（node_ids 一次给全、folder 指定导出目录），"
+        "什么时候用：**一次抠 5 张以上必须只调一次 cutout_batch（node_ids 一次给全，folder 不用传，默认导出到授权文件夹/白底导出），"
         "不要一张张 cutout，也不要抠完再调 export_nodes**；同一商品要多个机位→angle（每个角度一次），不要用 generate_image 硬写「换个角度」；"
         "换背景 / 换品前先 whitemodel(tier=clear) 清掉旧商品；画面里局部换一件商品→redraw+ref_node_id；"
         "横图改竖版 / 竖图改横版→outpaint(ratio)；九宫格分镜图拆开当参考→split；"
@@ -52861,7 +52983,7 @@ AGENT_TOOLS["canvas_action"] = {
         "node_id": {"type": "string", "description": "要处理的图片节点 id（group / stack 不用填）"},
         "node_ids": {"type": "array", "items": {"type": "string"},
                      "description": "group / stack：要收进去的节点 id；cutout_batch：要一起抠图的图片节点（1–50 个，一次给全）"},
-        "folder": {"type": "string", "description": "cutout_batch：导出目录（必须落在本次运行的授权文件夹内；不传用第一个授权文件夹）"},
+        "folder": {"type": "string", "description": "cutout_batch：可选导出目录（必须落在本次运行的授权文件夹内；不传自动导出到第一个授权文件夹/白底导出；同名文件不覆盖，自动加 (1)/(2)）"},
         "params": {"type": "object", "description": "该 action 的参数，见上面说明"},
         "title": {"type": "string", "description": "可选：新节点 / 分组的标题"}},
         "required": ["action"]},
@@ -60729,7 +60851,7 @@ _AGENT_BEAT_SYSTEM_PROMPT = (
     '- 新建节点要接上游时用 create_node 的 inputs 一步连好；连线一律「上游 → 下游」。\n'
     '- **画布组件用 canvas_action**，别拿 generate_image 硬写：同一商品换机位 → angle（每个角度一次）；改光线 → relight；'
     '产品白模 / 人物人台 / 清掉旧商品只留场景 → whitemodel（tier=blockout / mannequin / clear）；要更清晰 → upscale（本地免费）或 enhance（在线模型）；'
-    '抠透明底 → cutout；多张（≥5 张）一次 cutout_batch（node_ids 一次给全 + folder 导出目录，按货号直接写 PNG，不要再调 export_nodes）；'
+    '抠透明底 → cutout；多张（≥5 张）一次 cutout_batch（node_ids 一次给全，folder 不用传，默认导出到授权文件夹/白底导出；按货号直接写 PNG，同名不覆盖，不要再调 export_nodes）；'
     '九宫格 / 宫格图拆开 → split；改比例 → crop；旋转翻转 → rotate；一组素材要整体当参考 → stack（或 group）后把它当 inputs。'
     '本机处理当场完成；模型编辑和生成一样进待生成卡片，由用户选模型。视频截帧用 analyze_video 的帧地址再 create_node(type=image, url=…)。\n'
     '- 用户说「记住 / 以后都 / 默认」时用 remember；上下文里有项目记忆时默认照做。\n'
