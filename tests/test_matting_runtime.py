@@ -1,0 +1,261 @@
+# -*- coding: utf-8 -*-
+"""本地抠图运行时选择：执行器（CoreML/CPU）、线程数、模型变体、老用户回落、CoreML 卡死兜底。
+
+真实故障场景（2026-11-28 实测）：
+- macOS 上量化模型跑 CPU 要 36.7~138.6s/张，助手 120s 超时直接算失败；
+- CoreML 上只有 fp16 能跑（1024 输入 20.9s），int8 量化版和 fp32 会卡死在 C++ 里（>150s 无输出）；
+- 所以「只有量化版时一律 CPU」「CoreML 建会话/推理都要有超时兜底」这两条是硬约束。
+不加载真模型、不跑真推理（那要几十秒且需要 349MB 文件）。
+"""
+import sys
+import types
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import main
+
+
+@pytest.fixture
+def models_dir(tmp_path, monkeypatch):
+    """把模型目录指到临时目录，并把各变体的期望大小压到几 KB。"""
+    monkeypatch.setattr(main, "_MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "BASE_DIR", str(tmp_path))
+    # 期望大小要显著大于 1024：判定逻辑是「大小 >= 期望-1024」，太小就测不出截断
+    monkeypatch.setattr(main, "_MATTING_MODEL_SIZE", 4096)
+    monkeypatch.setattr(main, "_MATTING_FP16_SIZE", 8192)
+    monkeypatch.setattr(main, "_MATTING_SESSION", None)
+    monkeypatch.setattr(main, "_MATTING_COREML_DISABLED", {"flag": False})
+    monkeypatch.setitem(main._MATTING_ACTIVE, "provider", "")
+    monkeypatch.delenv("NOVAI_MATTING_PROVIDER", raising=False)
+    monkeypatch.delenv("NOVAI_MATTING_THREADS", raising=False)
+    return tmp_path
+
+
+def make_model(root, name, size):
+    path = root / name
+    path.write_bytes(b"x" * size)
+    return str(path)
+
+
+class TestProviderChoice:
+    def test_darwin_prefers_coreml(self, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        assert main._matting_prefer_coreml() is True
+        assert main._matting_provider_choice() == "coreml"
+
+    def test_windows_defaults_to_cpu(self, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "win32")
+        assert main._matting_prefer_coreml() is False
+        assert main._matting_provider_choice() == "cpu"
+
+    def test_env_forces_cpu(self, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "cpu")
+        assert main._matting_prefer_coreml() is False
+
+    def test_env_unknown_value_keeps_default(self, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "gpu")
+        assert main._matting_prefer_coreml() is True
+
+
+class TestThreadCount:
+    def test_default_is_auto(self, models_dir):
+        # 实测默认（按物理核数）比手写 4 线程快：36.7s vs 55.2s
+        assert main._matting_thread_count() == 0
+
+    @pytest.mark.parametrize("raw,expected", [("1", 1), ("2", 2), ("8", 8), ("0", 0)])
+    def test_env_parsed(self, models_dir, monkeypatch, raw, expected):
+        monkeypatch.setenv("NOVAI_MATTING_THREADS", raw)
+        assert main._matting_thread_count() == expected
+
+    @pytest.mark.parametrize("raw", ["abc", "", "-1", "999"])
+    def test_bad_env_falls_back_to_auto(self, models_dir, monkeypatch, raw):
+        monkeypatch.setenv("NOVAI_MATTING_THREADS", raw)
+        assert main._matting_thread_count() == 0
+
+
+class TestModelVariant:
+    def test_fp16_first_on_coreml_platform(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        assert [name for name, _ in main._matting_model_paths()] == ["fp16", "quantized"]
+
+    def test_old_user_with_only_quantized_still_works(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        assert [name for name, _ in main._matting_model_paths()] == ["quantized"]
+        assert main._matting_model_downloaded() is True
+
+    def test_cpu_platform_never_considers_fp16(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "win32")
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        assert [name for name, _ in main._matting_model_paths()] == ["quantized"]
+
+    def test_truncated_file_is_not_downloaded(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0.onnx", 512)   # 半截 .part 改名过来的损坏文件
+        assert main._matting_model_paths() == []
+        assert main._matting_model_downloaded() is False
+
+    def test_download_spec_per_platform(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        assert main._matting_download_spec()["variant"] == "fp16"
+        monkeypatch.setattr(main.sys, "platform", "win32")
+        spec = main._matting_download_spec()
+        assert spec["variant"] == "quantized"
+        assert spec["path"].endswith("rmbg_2.0.onnx")
+
+
+def fake_ort(calls, coreml_available=True, fail_coreml=False):
+    module = types.SimpleNamespace()
+
+    class FakeSession:
+        def __init__(self, path, sess_options=None, providers=None):
+            calls.append({"path": path, "providers": providers,
+                          "threads": getattr(sess_options, "intra_op_num_threads", None)})
+            if fail_coreml and any("CoreML" in str(p) for p in (providers or [])):
+                raise RuntimeError("CoreML EP unavailable")
+            self._providers = [p[0] if isinstance(p, tuple) else p for p in (providers or [])]
+
+        def get_providers(self):
+            return self._providers
+
+    module.InferenceSession = FakeSession
+    module.get_available_providers = lambda: (["CoreMLExecutionProvider", "CPUExecutionProvider"]
+                                              if coreml_available else ["CPUExecutionProvider"])
+    module.SessionOptions = lambda: types.SimpleNamespace(intra_op_num_threads=0)
+    return module
+
+
+class TestPlan:
+    def test_coreml_plan_when_fp16_present(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        plan = main._matting_plan(fake_ort([]))
+        assert plan["provider"] == "coreml" and plan["model"] == "fp16"
+        assert plan["providers"][0][0] == "CoreMLExecutionProvider"
+        assert plan["providers"][0][1]["ModelFormat"] == "MLProgram"
+        assert plan["providers"][-1] == "CPUExecutionProvider"      # 兜底必须留着
+
+    def test_quantized_only_never_uses_coreml(self, models_dir, monkeypatch):
+        # 硬约束：int8 模型在 CoreML 上会卡死，只有量化版时必须走 CPU
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        plan = main._matting_plan(fake_ort([]))
+        assert plan["provider"] == "cpu"
+        assert plan["providers"] == ["CPUExecutionProvider"]
+        assert plan["model_path"].endswith("rmbg_2.0.onnx")
+
+    def test_coreml_disabled_flag_forces_cpu(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        monkeypatch.setattr(main, "_MATTING_COREML_DISABLED", {"flag": True})
+        plan = main._matting_plan(fake_ort([]))
+        assert plan["provider"] == "cpu"
+
+    def test_no_coreml_provider_available_falls_to_cpu(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        plan = main._matting_plan(fake_ort([], coreml_available=False))
+        assert plan["provider"] == "cpu"
+
+    def test_no_model_returns_none(self, models_dir):
+        assert main._matting_plan(fake_ort([])) is None
+
+
+class TestSessionBuild:
+    def test_coreml_session_and_active_record(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        calls = []
+        monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort(calls))
+        sess = main._matting_session()
+        assert sess is not None
+        assert calls[0]["path"].endswith("rmbg_2.0_fp16.onnx")
+        assert calls[0]["providers"][0][0] == "CoreMLExecutionProvider"
+        assert main._MATTING_ACTIVE["provider"] == "coreml"
+        assert main._MATTING_ACTIVE["model"] == "rmbg_2.0_fp16.onnx"
+
+    def test_coreml_creation_failure_falls_back_to_cpu(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        calls = []
+        module = fake_ort(calls, fail_coreml=True)
+        plan = main._matting_plan(module)
+        sess, used = main._create_matting_session(module, plan)
+        assert used == "cpu"
+        assert calls[-1]["providers"] == ["CPUExecutionProvider"]
+        assert main._MATTING_COREML_DISABLED["flag"] is True
+
+    def test_session_is_singleton_under_lock(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "win32")
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        calls = []
+        monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort(calls))
+        first = main._matting_session()
+        second = main._matting_session()
+        assert first is second
+        assert len(calls) == 1
+
+    def test_no_model_returns_none(self, models_dir, monkeypatch):
+        assert main._matting_session() is None
+
+
+class TestRunWithTimeout:
+    def test_returns_value(self):
+        value, error = main._run_with_timeout(lambda: 42, 5)
+        assert value == 42 and error is None
+
+    def test_timeout_returns_error(self):
+        value, error = main._run_with_timeout(lambda: time.sleep(0.5), 0.05)
+        assert value is None and isinstance(error, TimeoutError)
+
+    def test_exception_is_passed_back(self):
+        def boom():
+            raise ValueError("nope")
+        value, error = main._run_with_timeout(boom, 5)
+        assert value is None and isinstance(error, ValueError)
+
+
+class TestInferFallback:
+    def test_coreml_hang_retries_on_cpu_and_disables_coreml(self, models_dir, monkeypatch):
+        class FakeSess:
+            def __init__(self, out):
+                self._out = out
+
+            def get_inputs(self):
+                return [types.SimpleNamespace(name="pixel_values")]
+
+            def run(self, _none, feed):
+                return [self._out]
+
+        import numpy as np
+        coreml_sess = FakeSess(np.zeros((1, 1, 4, 4), np.float32))
+        cpu_sess = FakeSess(np.ones((1, 1, 4, 4), np.float32))
+        monkeypatch.setitem(main._MATTING_ACTIVE, "provider", "coreml")
+        monkeypatch.setattr(main, "_run_with_timeout", lambda fn, t: (None, TimeoutError("卡死")))
+        monkeypatch.setattr(main, "_matting_session", lambda: cpu_sess)
+        out = main._matting_infer(coreml_sess, np.zeros((1, 3, 4, 4), np.float32))
+        assert float(out[0, 0, 0, 0]) == 1.0          # 用的是 CPU 结果
+        assert main._MATTING_COREML_DISABLED["flag"] is True
+
+
+class TestPreflight:
+    def test_missing_model_message(self, models_dir):
+        assert main._matting_preflight_error() == "本地抠图模型未下载"
+
+    def test_missing_runtime_message(self, models_dir, monkeypatch):
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        monkeypatch.setattr(main, "_matting_runtime_ready", lambda: False)
+        assert "onnxruntime" in main._matting_preflight_error()
+
+    def test_ready_when_model_and_runtime_present(self, models_dir, monkeypatch):
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        monkeypatch.setattr(main, "_matting_runtime_ready", lambda: True)
+        assert main._matting_preflight_error() == ""

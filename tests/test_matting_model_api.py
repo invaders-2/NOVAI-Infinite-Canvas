@@ -36,10 +36,22 @@ class MattingStatusTests(unittest.TestCase):
                     "error", "load_error", "downloading", "verifying", "runtime_ready", "available"):
             self.assertIn(key, s)
         self.assertFalse(s["downloaded"])
-        self.assertEqual(s["model_size"], "349 MB")
-        self.assertEqual(s["model_size_mb"], 349)
+        # 体积跟着下载变体走：macOS 下是 fp16（488MB，只有它能走 CoreML），其它平台仍是量化版 349MB
+        spec = main._matting_download_spec()
+        expected_mb = round(spec["size"] / 1024 / 1024)
+        self.assertEqual(s["model_size_mb"], expected_mb)
+        self.assertEqual(s["model_size"], f"{expected_mb} MB")
+        self.assertEqual(s["variant"], spec["variant"])
         self.assertEqual(s["progress"], 0)
         self.assertEqual(s["downloaded_mb"], 0.0)
+
+    def test_quantized_size_on_cpu_platforms(self):
+        with unittest.mock.patch.object(main, "_matting_prefer_coreml", return_value=False), \
+                unittest.mock.patch.object(main, "_matting_model_downloaded", return_value=False), \
+                unittest.mock.patch.object(main, "_MODEL_DOWNLOAD_TASKS", {}):
+            s = run(main.matting_model_status())
+        self.assertEqual(s["model_size_mb"], 349)
+        self.assertEqual(s["variant"], "quantized")
 
     def test_downloaded_shows_full_progress(self):
         # 已下载完：downloaded_mb 以前会显示 0（进度 100 但已下 0MB 自相矛盾）
@@ -144,18 +156,41 @@ class MattingLocalModeTests(unittest.TestCase):
         self.assertIn("本地抠图模型未下载", str(caught.exception.detail))
 
     def test_local_mode_without_session_reports_reason(self):
+        # 契约没变：模型在、会话建不了 → 明确 500 + 原因。换的是机制——接口层不再同步建会话
+        # （CoreML 首次编译几十秒，会卡住整个事件循环），改成轻量自检 _matting_preflight_error()
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as fh:
             fh.write(b"fake")
             path = fh.name
         self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
         with unittest.mock.patch.object(main, "output_file_from_url", return_value=path), \
                 unittest.mock.patch.object(main, "_matting_model_downloaded", return_value=True), \
-                unittest.mock.patch.object(main, "_matting_session", return_value=None), \
+                unittest.mock.patch.object(main, "_matting_preflight_error", return_value="onnxruntime 未安装"), \
                 unittest.mock.patch.object(main, "_matting_unavailable_reason", return_value="onnxruntime 未安装"):
             with self.assertRaises(main.HTTPException) as caught:
                 run(main.image_matting(self.payload()))
         self.assertEqual(caught.exception.status_code, 500)
         self.assertIn("onnxruntime", str(caught.exception.detail))
+
+    def test_local_mode_does_not_build_session_on_event_loop(self):
+        # 建会话（CoreML 首次编译）必须在线程里：接口层同步建会把整个后端卡住几十秒
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as fh:
+            fh.write(b"fake")
+            path = fh.name
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        seen = {}
+
+        def fake_run(src, out):
+            seen["ran"] = True
+
+        with unittest.mock.patch.object(main, "output_file_from_url", return_value=path), \
+                unittest.mock.patch.object(main, "_matting_model_downloaded", return_value=True), \
+                unittest.mock.patch.object(main, "_matting_preflight_error", return_value=""), \
+                unittest.mock.patch.object(main, "run_image_matting", side_effect=fake_run), \
+                unittest.mock.patch.object(main, "_matting_session",
+                                           side_effect=AssertionError("会话只能在 to_thread 里建")):
+            result = run(main.image_matting(self.payload()))
+        self.assertTrue(seen.get("ran"))
+        self.assertTrue(result["url"].startswith("/assets/output/") or result["url"].startswith("/output/"))
 
 
 if __name__ == "__main__":

@@ -21632,7 +21632,20 @@ _MATTING_MODEL_URL = "https://modelscope.cn/models/briaai/RMBG-2.0/resolve/maste
 _MATTING_MODEL_SIZE = 366087549  # 量化版约 349MB，用于无 Content-Length 时的进度估算
 _OLD_MATTING_MODEL_PATH = os.path.join(_MODELS_DIR, "rmbg_1.4.onnx")
 _MATTING_MODEL_SHA256 = "fcea23951a378f92634834888896cc1eec54655366ae6e949282646ce17c5420"  # 魔搭 LFS 的 X-Linked-Etag
+# fp16 变体（489MB）：CoreML 上比 int8 量化版快一个数量级，但只在文件已存在时用，
+# 不主动让老用户重下——老用户只有 rmbg_2.0.onnx 时照样走量化版
+_MATTING_FP16_PATH = os.path.join(_MODELS_DIR, "rmbg_2.0_fp16.onnx")
+_MATTING_FP16_URL = "https://modelscope.cn/models/briaai/RMBG-2.0/resolve/master/onnx/model_fp16.onnx"
+_MATTING_FP16_SIZE = 513576499
+_MATTING_FP16_SHA256 = "9dc47db40d113090ba5d7a13d8fcfd9ee4eda510ce92613219b2fe19da4746f6"  # 魔搭 LFS 的 X-Linked-Etag
 _MATTING_SESSION = None
+_MATTING_SESSION_LOCK = Lock()
+_MATTING_ACTIVE = {"provider": "", "model": "", "threads": 0}
+# CoreML 在部分 macOS/ORT 组合下会卡死在 C++ 里（实测 int8/fp32 模型 >150s 无输出、0% CPU；
+# ORT 1.32 + CoreML + fp16 同样卡死）。Python 的 signal alarm 打不断阻塞的 C 调用，
+# 所以用子线程 join 超时兜底：超时就永久关掉 CoreML 回 CPU，宁可慢也不能把请求卡死。
+_MATTING_COREML_TIMEOUT = 90.0
+_MATTING_COREML_DISABLED = {"flag": False}
 _MATTING_LOAD_ERROR = {"msg": ""}
 _MODEL_DOWNLOAD_TASKS = {}
 
@@ -21672,30 +21685,181 @@ def _cleanup_old_matting_model():
             pass
 
 
+def _matting_prefer_coreml() -> bool:
+    """是否优先 CoreML：默认 macOS 走 CoreML（MLProgram），其它平台纯 CPU。
+    NOVAI_MATTING_PROVIDER=cpu/coreml 可强制；auto 等同默认。"""
+    forced = (os.environ.get("NOVAI_MATTING_PROVIDER") or "").strip().lower()
+    if forced in ("cpu", "coreml"):
+        return forced == "coreml"
+    return sys.platform == "darwin"
+
+
+def _matting_provider_choice() -> str:
+    return "coreml" if _matting_prefer_coreml() else "cpu"
+
+
+def _matting_thread_count() -> int:
+    """intra_op 线程数：默认 0 = 交给 onnxruntime 按物理核数自己定（实测比手写 4 快：
+    1024 输入、量化模型，默认线程 36.7s vs 4 线程 55.2s）。NOVAI_MATTING_THREADS 可覆盖。"""
+    raw = (os.environ.get("NOVAI_MATTING_THREADS") or "").strip()
+    if not raw:
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0
+    return value if 0 <= value <= 64 else 0
+
+
+def _matting_model_paths():
+    """按优先级返回可用模型文件（只返回真实存在且大小合理的）。
+
+    CoreML 上 fp16 最快 → 优先 fp16；CPU 上 fp16 既慢又可能缺算子 → 只认量化版。
+    老用户只有 rmbg_2.0.onnx 时自然回落到它，不会因为新默认而坏。"""
+    variants = []
+    if _matting_prefer_coreml():
+        variants.append(("fp16", _models_path("rmbg_2.0_fp16.onnx"), _MATTING_FP16_SIZE))
+    variants.append(("quantized", _models_path("rmbg_2.0.onnx"), _MATTING_MODEL_SIZE))
+    paths = []
+    for name, path, expected in variants:
+        if os.path.isfile(path) and os.path.getsize(path) >= expected - 1024:
+            paths.append((name, path))
+    return paths
+
+
+def _matting_session_options(onnxruntime, threads: int):
+    opts = onnxruntime.SessionOptions()
+    if threads:
+        opts.intra_op_num_threads = int(threads)
+    return opts
+
+
+def _matting_plan(onnxruntime):
+    """算一次会话方案：{"provider", "providers", "model_path", "threads", "label"}；没有模型返回 None。
+
+    关键取舍（2026-11-28 实测）：
+    - CoreML 上 **fp16 能跑**（1024 输入 20.9s/张），int8 量化版和 fp32 **会挂死**
+      （>150s 无输出、0% CPU，只在 macOS 出现）→ 只有 fp16 在盘上才允许走 CoreML；
+    - 只有量化版时一律 CPU（新默认线程数 null）→ 老用户 36.7s，虽然没到 10s 但比原来 138.6s 快 3.8 倍；
+    - Windows/Linux 没有 CoreML，自动 CPU。"""
+    variants = _matting_model_paths()
+    if not variants:
+        return None
+    by_name = dict(variants)
+    threads = _matting_thread_count()
+    coreml_ok = False
+    if _matting_prefer_coreml() and not _MATTING_COREML_DISABLED["flag"]:
+        try:
+            coreml_ok = "CoreMLExecutionProvider" in onnxruntime.get_available_providers()
+        except Exception:
+            coreml_ok = False
+    if coreml_ok and "fp16" in by_name:
+        # MLProgram 走 GPU/ANE（NeuralNetwork 是旧格式，实测明显更慢）
+        return {"provider": "coreml", "label": "coreml", "model": "fp16", "threads": threads,
+                "model_path": by_name["fp16"],
+                "providers": [("CoreMLExecutionProvider",
+                               {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL"}),
+                              "CPUExecutionProvider"]}
+    model_name = "quantized" if "quantized" in by_name else "fp16"
+    return {"provider": "cpu", "label": "cpu", "model": model_name, "threads": threads,
+            "model_path": by_name[model_name], "providers": ["CPUExecutionProvider"]}
+
+
+def _run_with_timeout(fn, timeout):
+    """在子线程里跑 fn 并 join 超时。CoreML 卡死是 C++ 层阻塞，只能这样兜。
+
+    返回 (value, error)；超时返回 (None, TimeoutError)。超时后那个线程留在后台不管
+    （daemon，进程退出自然回收），主流程回落 CPU 继续干活。"""
+    box = {}
+
+    def work():
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - 原样带回给调用方
+            box["error"] = exc
+
+    thread = Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        return None, TimeoutError(f"超过 {timeout:.0f}s 无响应")
+    if "error" in box:
+        return None, box["error"]
+    return box.get("value"), None
+
+
+def _create_matting_session(onnxruntime, plan):
+    """按方案建会话；CoreML 建失败或卡死就回落 CPU，不能让抠图因此不可用。"""
+    opts = _matting_session_options(onnxruntime, plan["threads"])
+    if plan["provider"] == "coreml":
+        sess, error = _run_with_timeout(
+            lambda: onnxruntime.InferenceSession(plan["model_path"], sess_options=opts,
+                                                 providers=plan["providers"]),
+            _MATTING_COREML_TIMEOUT)
+        if sess is not None:
+            return sess, "coreml"
+        _MATTING_COREML_DISABLED["flag"] = True
+        print(f"[Matting] CoreML 建会话失败/超时，永久回落 CPU：{type(error).__name__}: {str(error)[:160]}",
+              file=sys.stderr, flush=True)
+    return onnxruntime.InferenceSession(plan["model_path"], sess_options=opts,
+                                        providers=["CPUExecutionProvider"]), "cpu"
+
+
+def _matting_infer(sess, arr):
+    """跑一次推理。CoreML 下带超时兜底：卡死就关掉 CoreML、换 CPU 会话重跑一次。"""
+    name = sess.get_inputs()[0].name
+    if _MATTING_ACTIVE.get("provider") != "coreml":
+        return sess.run(None, {name: arr})[-1]
+    value, error = _run_with_timeout(lambda: sess.run(None, {name: arr})[-1], _MATTING_COREML_TIMEOUT)
+    if error is None:
+        return value
+    global _MATTING_SESSION
+    _MATTING_COREML_DISABLED["flag"] = True
+    _MATTING_ACTIVE["provider"] = ""
+    _MATTING_SESSION = None
+    print(f"[Matting] CoreML 推理卡死（{type(error).__name__}: {error}），改用 CPU 重跑这张",
+          file=sys.stderr, flush=True)
+    cpu_sess = _matting_session()
+    if cpu_sess is None:
+        raise RuntimeError(_matting_unavailable_reason())
+    return cpu_sess.run(None, {cpu_sess.get_inputs()[0].name: arr})[-1]
+
+
 def _matting_session():
-    """RMBG-2.0 抠图推理会话（单例缓存）。模型未下载时返回 None，由接口层决定报 400。"""
+    """RMBG-2.0 抠图推理会话（单例缓存）。模型未下载时返回 None，由接口层决定报 400。
+
+    首次建会话要几秒（CoreML 编译/加载模型），所以只允许在 to_thread 里调用；建会话加锁，
+    建完的 InferenceSession.run 本身线程安全，可直接 2-3 张并发。"""
     global _MATTING_SESSION
     if _MATTING_SESSION is not None:
         return _MATTING_SESSION
-    model_path = _models_path("rmbg_2.0.onnx")
-    if not os.path.isfile(model_path):
-        return None
-    try:
-        import onnxruntime
-    except ImportError as exc:
-        _MATTING_LOAD_ERROR["msg"] = _matting_runtime_missing_message()
-        # 真实异常打出来（缺 numpy / dylib / ABI 不匹配都长这样），否则只剩一句兜底文案没法排查
-        print(f"[Matting] 导入 onnxruntime 失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        return None
-    try:
-        sess = onnxruntime.InferenceSession(model_path, providers=["CPUExecutionProvider"])
-    except Exception as exc:
-        _MATTING_LOAD_ERROR["msg"] = f"模型文件无法加载（可能已损坏，请在抠图时重新下载）：{str(exc)[:120]}"
-        return None
-    _MATTING_LOAD_ERROR["msg"] = ""
-    _MATTING_SESSION = sess
-    _cleanup_old_matting_model()
-    return sess
+    with _MATTING_SESSION_LOCK:
+        if _MATTING_SESSION is not None:
+            return _MATTING_SESSION
+        try:
+            import onnxruntime
+        except ImportError as exc:
+            _MATTING_LOAD_ERROR["msg"] = _matting_runtime_missing_message()
+            # 真实异常打出来（缺 numpy / dylib / ABI 不匹配都长这样），否则只剩一句兜底文案没法排查
+            print(f"[Matting] 导入 onnxruntime 失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return None
+        plan = _matting_plan(onnxruntime)
+        if plan is None:
+            return None
+        try:
+            sess, used = _create_matting_session(onnxruntime, plan)
+        except Exception as exc:
+            _MATTING_LOAD_ERROR["msg"] = f"模型文件无法加载（可能已损坏，请在抠图时重新下载）：{str(exc)[:120]}"
+            print(f"[Matting] 模型加载失败：{type(exc).__name__}: {str(exc)[:200]}", file=sys.stderr, flush=True)
+            return None
+        _MATTING_LOAD_ERROR["msg"] = ""
+        _MATTING_ACTIVE.update({"provider": used, "model": os.path.basename(plan["model_path"]),
+                                "threads": plan["threads"]})
+        print(f"[Matting] 推理会话就绪：执行器={used} 模型={os.path.basename(plan['model_path'])} "
+              f"线程={plan['threads'] or '自动'} providers={sess.get_providers()}", flush=True)
+        _MATTING_SESSION = sess
+        _cleanup_old_matting_model()
+        return sess
 
 
 def run_image_matting(src_path: str, out_path: str):
@@ -21714,7 +21878,7 @@ def run_image_matting(src_path: str, out_path: str):
     sess = _matting_session()
     if sess is None:
         raise RuntimeError(_matting_unavailable_reason())
-    out = sess.run(None, {sess.get_inputs()[0].name: arr})[-1]
+    out = _matting_infer(sess, arr)
     mask = np.clip(out[0, 0].astype(np.float32), 0.0, 1.0)  # 此 ONNX 导出已内置 sigmoid
     coarse = cv2.resize(mask, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
     rgba = _mr.mask_to_rgba(np.array(img), coarse)
@@ -21722,8 +21886,29 @@ def run_image_matting(src_path: str, out_path: str):
 
 
 def _matting_model_downloaded() -> bool:
-    path = _models_path("rmbg_2.0.onnx")
-    return os.path.isfile(path) and os.path.getsize(path) >= _MATTING_MODEL_SIZE - 1024
+    """任意一个可用变体在盘上就算已下载（老用户只有量化版时不会又让下 489MB）。"""
+    return bool(_matting_model_paths())
+
+
+def _matting_download_spec():
+    """下载哪个变体：macOS 默认 fp16（只有它能在 CoreML 上跑，1024 输入 20.9s/张），
+    其它平台用原来的量化版（349MB，CPU 能跑）。老用户盘上已有量化版时 status 仍报已下载，
+    不会被迫重下；想换快的那份可手动删掉 models/rmbg_2.0.onnx 再点下载。"""
+    if _matting_prefer_coreml():
+        return {"variant": "fp16", "url": _MATTING_FP16_URL, "size": _MATTING_FP16_SIZE,
+                "sha256": _MATTING_FP16_SHA256, "path": _MATTING_FP16_PATH}
+    return {"variant": "quantized", "url": _MATTING_MODEL_URL, "size": _MATTING_MODEL_SIZE,
+            "sha256": _MATTING_MODEL_SHA256, "path": _MATTING_MODEL_PATH}
+
+
+def _matting_preflight_error() -> str:
+    """不建会话的快速自检：推理组件能导入 + 模型文件在。建会话要来几十秒（CoreML 编译），
+    只能在线程里做，接口层在事件循环里绝不能同步建会话。"""
+    if not _matting_model_downloaded():
+        return "本地抠图模型未下载"
+    if not _matting_runtime_ready():
+        return _matting_runtime_missing_message()
+    return ""
 
 
 def _friendly_download_error(exc, need_mb: int = 350) -> str:
@@ -21744,15 +21929,17 @@ def _download_matting_model(task_id: str):
     """后台下载 RMBG-2.0：写 .part，支持断点续传（Range），失败自动重试（指数退避），
     下完校验大小与 SHA256 再改名；进度/速度/剩余时间写入 _MODEL_DOWNLOAD_TASKS。"""
     task = _MODEL_DOWNLOAD_TASKS[task_id]
-    part = _MATTING_MODEL_PATH + ".part"
-    os.makedirs(os.path.dirname(_MATTING_MODEL_PATH), exist_ok=True)
-    for legacy in (_MATTING_MODEL_PATH + ".tmp",):
+    spec = _matting_download_spec()
+    target_path, url, sha256 = spec["path"], spec["url"], spec["sha256"]
+    part = target_path + ".part"
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    for legacy in (target_path + ".tmp",):
         try:
             if os.path.exists(legacy):
                 os.remove(legacy)
         except OSError:
             pass
-    total = _MATTING_MODEL_SIZE
+    total = spec["size"]
     task["total"] = total
     max_attempts = 8
     last_exc = None
@@ -21768,7 +21955,7 @@ def _download_matting_model(task_id: str):
         task["attempt"] = attempt
         headers = {"Range": f"bytes={have}-"} if have else {}
         try:
-            with requests.get(_MATTING_MODEL_URL, stream=True, timeout=(20, 60), headers=headers) as resp:
+            with requests.get(url, stream=True, timeout=(20, 60), headers=headers) as resp:
                 if resp.status_code == 416:
                     break
                 resp.raise_for_status()
@@ -21819,20 +22006,20 @@ def _download_matting_model(task_id: str):
         if size < total:
             raise RuntimeError(task.get("error_hint") or _friendly_download_error(last_exc) if last_exc else "下载未完成")
         task["verifying"] = True
-        if total == _MATTING_MODEL_SIZE:
+        if total == spec["size"]:
             h = hashlib.sha256()
             with open(part, "rb") as fh:
                 for blk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
                     h.update(blk)
-            if h.hexdigest() != _MATTING_MODEL_SHA256:
+            if h.hexdigest() != sha256:
                 os.remove(part)
                 raise RuntimeError("模型文件校验失败（下载内容损坏），已清除，请重试")
-        os.replace(part, _MATTING_MODEL_PATH)
+        os.replace(part, target_path)
         global _MATTING_SESSION
         _MATTING_SESSION = None
         _cleanup_old_matting_model()
         task.update({"downloading": False, "verifying": False, "progress": 100, "done": True, "error": "", "speed": 0})
-        print(f"[Matting] 本地抠图模型下载完成并通过校验：{_MATTING_MODEL_PATH}")
+        print(f"[Matting] 本地抠图模型下载完成并通过校验：{target_path}（{spec['variant']}）")
     except Exception as exc:
         task.update({"downloading": False, "verifying": False, "speed": 0, "error": str(exc)[:200]})
         print(f"[Matting] 模型下载失败: {exc}")
@@ -21843,20 +22030,25 @@ async def matting_model_status():
     """本地抠图模型状态：是否已下载、下载进度 / 速度 / 剩余时间、可读错误。"""
     task = _MODEL_DOWNLOAD_TASKS.get("matting_model_download") or {}
     downloaded = _matting_model_downloaded()
-    part = _MATTING_MODEL_PATH + ".part"
+    spec = _matting_download_spec()
+    part = spec["path"] + ".part"
     got = int(task.get("downloaded") or (os.path.getsize(part) if os.path.exists(part) else 0))
-    total = int(task.get("total") or _MATTING_MODEL_SIZE)
+    total = int(task.get("total") or spec["size"])
     speed = float(task.get("speed") or 0)
     # 已下载完时进度按「满」算：以前 downloaded_mb 会显示 0 让人以为没下
     shown = total if downloaded else got
     eta = int((total - shown) / speed) if speed > 1024 and task.get("downloading") else 0
-    size_mb = round(_MATTING_MODEL_SIZE / 1024 / 1024)
+    size_mb = round(spec["size"] / 1024 / 1024)
     runtime_ready = _matting_runtime_ready()
     load_error = _MATTING_LOAD_ERROR.get("msg") or ("" if runtime_ready or not downloaded else
                                                     _matting_runtime_missing_message())
     available = bool(downloaded and runtime_ready and not _MATTING_LOAD_ERROR.get("msg"))
     return {
         "downloaded": downloaded,
+        "variant": spec["variant"],
+        # 真正生效的执行器/模型（首次抠图后才填），便于用户和排障确认 CoreML 有没有真的用上
+        "executor": _MATTING_ACTIVE.get("provider") or "",
+        "active_model": _MATTING_ACTIVE.get("model") or "",
         "model_size": f"{size_mb} MB",
         "model_size_mb": size_mb,
         "downloading": bool(task.get("downloading")),
@@ -21882,20 +22074,23 @@ async def matting_model_status():
 
 @app.post("/api/matting/model/download")
 async def matting_model_download():
-    """下载本地抠图模型（RMBG-2.0 量化版，约 349MB）。已在下载/已下载时直接返回；中断过的会接着下。"""
+    """下载本地抠图模型（macOS 下 fp16 约 489MB，其它平台量化版约 349MB）。
+    已在下载/已下载时直接返回；中断过的会接着下。"""
     task_id = "matting_model_download"
     task = _MODEL_DOWNLOAD_TASKS.get(task_id)
     if task and task.get("downloading"):
         # 重复点下载：不重新起线程（避免两路同时在写同一个 .part）
         return {"ok": True, "task_id": task_id, "already": True,
                 "progress": int(task.get("progress") or 0)}
+    spec = _matting_download_spec()
     if _matting_model_downloaded():
-        return {"ok": True, "downloaded": True, "model_size_mb": round(_MATTING_MODEL_SIZE / 1024 / 1024)}
-    part = _MATTING_MODEL_PATH + ".part"
+        return {"ok": True, "downloaded": True, "variant": spec["variant"],
+                "model_size_mb": round(spec["size"] / 1024 / 1024)}
+    part = spec["path"] + ".part"
     resumed_from = os.path.getsize(part) if os.path.exists(part) else 0
     _MODEL_DOWNLOAD_TASKS[task_id] = {"downloading": True, "progress": 0, "error": "", "done": False,
                                       "cancel": False, "downloaded": resumed_from,
-                                      "total": int(_MATTING_MODEL_SIZE)}
+                                      "total": int(spec["size"])}
     Thread(target=_download_matting_model, args=(task_id,), daemon=True).start()
     return {"ok": True, "task_id": task_id, "resumed_from_mb": round(resumed_from / 1024 / 1024, 1)}
 
@@ -22351,8 +22546,9 @@ async def image_matting(payload: ImageMattingRequest):
     if payload.mode == "local":
         if not _matting_model_downloaded():
             raise HTTPException(status_code=400, detail="本地抠图模型未下载")
-        if _matting_session() is None:
-            raise HTTPException(status_code=500, detail=_matting_unavailable_reason())
+        preflight = _matting_preflight_error()
+        if preflight and preflight != "本地抠图模型未下载":
+            raise HTTPException(status_code=500, detail=preflight)
         out_filename = f"matting_{uuid.uuid4().hex}.png"
         out_path = output_path_for(out_filename, "output")
         try:
@@ -52034,8 +52230,9 @@ async def _canvas_action_local(args):
         if not _matting_model_downloaded():
             raise AgentToolError("本地抠图模型还没下载：打开图片节点「更多 → 抠图」下载（约 170MB，免费离线）后再试",
                                  code="tool_unavailable")
-        if _matting_session() is None:
-            raise AgentToolError(_matting_unavailable_reason(), code="tool_unavailable")
+        preflight = _matting_preflight_error()
+        if preflight and preflight != "本地抠图模型未下载":
+            raise AgentToolError(preflight, code="tool_unavailable")
         filename = f"matting_{uuid.uuid4().hex}.png"
         out_path = os.path.join(ASSETS_DIR, "output", filename)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
