@@ -166,5 +166,35 @@ class ResolveConfigTests(unittest.TestCase):
                              ("http://127.0.0.1:5555", "cli-token", 5.0))
 
 
+class ApplyEnvFileTests(unittest.TestCase):
+    """打包后的主程序要在 --mcp 分支自己读 0600 env 文件（launcher 在 onefile 下不执行）。"""
+
+    def test_reads_file_and_overrides_process_env(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "run.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"NOVAI_BASE_URL": "http://127.0.0.1:3947",
+                           "NOVAI_PORT": "3947", "NOVAI_SKIP": None}, handle)
+            with patch.dict(os.environ, {"NOVAI_PORT": "3000"}, clear=True):
+                self.assertEqual(stdio_entry.apply_env_file(path), 2)
+                self.assertEqual(os.environ["NOVAI_PORT"], "3947")
+                self.assertEqual(stdio_entry.resolve_config()[0], "http://127.0.0.1:3947")
+
+    def test_missing_env_file_is_silent_and_keeps_defaults(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(stdio_entry.apply_env_file("/tmp/definitely-not-here-3947.json"), 0)
+            self.assertEqual(stdio_entry.resolve_config()[0], "http://127.0.0.1:3000")
+
+    def test_broken_json_is_silent(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bad.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(stdio_entry.apply_env_file(path), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

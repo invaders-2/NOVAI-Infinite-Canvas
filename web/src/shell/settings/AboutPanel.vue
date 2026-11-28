@@ -66,6 +66,15 @@ onMounted(loadBackups);
                 </div>
             </template>
         </SetCard>
+        <SetCard title="开源许可" desc="安装包内随附的第三方组件，以及各自的许可原文位置。">
+            <SetRow stack label="Codex CLI（codex-cli 0.139.0）" desc="Apache-2.0 · OpenAI。NOVAI 未修改该二进制；安装包按平台/架构只带本机那一份（构建时由 desktop/scripts/prepare-codex.js 取包并校验 sha256）。">
+                <div class="lic">
+                    <div>macOS 随包路径：<span class="mono">NOVAI.app/Contents/Resources/codex/</span></div>
+                    <div>Windows 随包路径：<span class="mono">resources\codex\</span></div>
+                    <div>许可原文：同目录 <span class="mono">LICENSE.txt</span>（Apache-2.0 全文）、<span class="mono">NOTICE.txt</span>（归属、版本、来源包与 sha256）</div>
+                </div>
+            </SetRow>
+        </SetCard>
         <SetCard title="NOVAI" desc="本地 AI 创作工具：无限画布 + 多模型调用。">
             <SetRow label="快速上手" desc="重新看一遍功能介绍"><button type="button" class="nv-btn sm ghost" @click="emit('quickstart')"><NvIcon name="book" />打开</button></SetRow>
             <SetRow label="旧版界面" desc="新界面遇到问题时可临时切回旧版，旧版地址为 /legacy"><button type="button" class="nv-btn sm ghost" @click="openLegacy"><NvIcon name="ext" />切换</button></SetRow>
@@ -87,5 +96,7 @@ onMounted(loadBackups);
 .bk .mt { margin-left: auto; font: 400 11.5px/1 var(--font-sans); color: var(--ink-3); }
 .acts { display: flex; align-items: center; gap: 10px; padding: 12px 0; }
 .hint { font: 400 12px/18px var(--font-sans); color: var(--ink-3); }
+.lic { display: grid; gap: 4px; font: 400 11.5px/17px var(--font-sans); color: var(--ink-3); }
+.lic .mono { font-family: var(--font-mono); color: var(--ink-2); word-break: break-all; }
 .spin.sm { width: 12px; height: 12px; }
 </style>

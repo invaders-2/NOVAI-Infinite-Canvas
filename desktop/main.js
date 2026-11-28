@@ -16,6 +16,7 @@ const macUpdater = require('./mac-updater');
 const { resolveBaseUrl } = require('./cloud-config');
 const { trayIconCandidates, firstExistingTrayIcon } = require('./tray-icon');
 const updateState = require('./update-state');
+const { applyBundledCodexEnv } = require('./codex-bundled');
 
 // 窗口被切到后台/被别的 app 遮住时不让 Chromium 停画：否则切回来那一瞬整窗要重新栅格化，
 // 画布这种满是玻璃层（backdrop-filter）的界面会明显闪一下。
@@ -501,6 +502,12 @@ function startBackend(port) {
       } catch (err) {
         clog('boot', 'Codex 组件检查失败（不影响启动）: ' + ((err && err.message) || err));
       }
+    }
+    // 随包 Codex：只在本平台二进制确实存在时注入，缺件说明构建配置漏了（构建期已有
+    // scripts/verify-codex-bundle.js 断言，这里只是运行时不报错）。
+    const bundledCodex = applyBundledCodexEnv(backendEnv, process.platform, process.resourcesPath);
+    if (bundledCodex) {
+      clog('boot', '随包 Codex: ' + bundledCodex.bin + (bundledCodex.version ? '（' + bundledCodex.version + '）' : '（没有版本清单）'));
     }
     // Windows 安装包自带 ffmpeg/ffprobe（resources/bin/win）：注入给后端，不依赖用户机器预装。
     // macOS/Linux 不设置，后端继续用系统 PATH 里的 ffmpeg，行为不变。

@@ -7,6 +7,7 @@ _agent_require_run_access（它按 bus 上记的 canvas_id 做画布权限校验
     POST /api/agent/runs/{run_id}/approval  {id, allow}
     POST /api/agent/runs/{run_id}/interrupt {message?}
     GET  /api/agent/engine/status
+    GET  /api/agent/engine/stats    只读统计（按引擎 / 回退原因计数，跨重启保留）
     GET  /api/agent/engine/models   只列能调工具的模型，并标注能不能看图
 
 依赖由 main 注入（deps.bind）：get_bus / require_run_access / LOCAL_TOKEN。
@@ -124,11 +125,16 @@ async def agent_run_interrupt(run_id: str, payload: InterruptPayload, request: R
 
 
 def _codex_version() -> str:
+    """真实 --version：探的就是当前解析出来的那一份（环境变量 / 组件 / 随包 / PATH 一致）。
+
+    探不到（超时 / 非零退出 / 命令带了自己的参数）时退回解析阶段认得的版本（组件 active.json
+    或随包 codex-bundle.json），保证状态里尽量有版本号。
+    """
     now = time.time()
     if now - float(_version_cache.get("at") or 0) < VERSION_CACHE_TTL:
         return str(_version_cache.get("value") or "")
-    argv = engine_manager.codex_argv()
     value = ""
+    argv = engine_manager.codex_argv()
     if argv:
         try:
             parts = list(argv)
@@ -140,6 +146,11 @@ def _codex_version() -> str:
             value = (completed.stdout or b"").decode("utf-8", "replace").strip()[:200]
         except Exception:
             value = ""
+    if not value:
+        try:
+            value = str(engine_manager.codex_source().get("version") or "")
+        except Exception:
+            value = ""
     _version_cache["at"] = now
     _version_cache["value"] = value
     return value
@@ -147,10 +158,27 @@ def _codex_version() -> str:
 
 @router.get("/api/agent/engine/status")
 async def agent_engine_status(request: Request):
+    """引擎状态：老字段不改名；新增当前用的哪一份（中文标签）+ 版本号 + 组件 / 随包版本。"""
     _local(request)
     data = engine_manager.status()
-    data["codex"]["version"] = _codex_version()
+    codex = data.get("codex")
+    if not isinstance(codex, dict):
+        codex = {}
+        data["codex"] = codex
+    resolved = str(codex.get("version") or "")
+    codex["resolved_version"] = resolved
+    codex["version"] = _codex_version() or resolved
     return data
+
+
+@router.get("/api/agent/engine/stats")
+async def agent_engine_stats(request: Request):
+    """引擎使用统计（只读）：按引擎 / 回退原因计数，落盘在数据目录，跨重启保留。
+
+    口径：只统计 /api/agent/run 的真实运行，不统计探活与状态查询（见 server/agent_engine/stats.py）。
+    """
+    _local(request)
+    return engine_manager.engine_stats()
 
 
 @router.get("/api/agent/engine/models")

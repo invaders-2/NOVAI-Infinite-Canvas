@@ -202,6 +202,25 @@ jobs:
             exit 1
           fi
 
+      # 把 OpenAI Codex CLI 落到 desktop/vendor/codex/<platform>/：只带本平台那一份，
+      # sha256/字节数必须与 server/agent_engine/component.py 的 COMPONENT_ARTIFACTS 一致，
+      # 不符直接非 0 退出（缺件的包等于交付失败，不许静默跳过）。
+      # mac 两个 arch 都准备（runner 架构不同时 electron-builder 默认只打本机架构，多准备一份不伤）；
+      # win 只准备 win32-x64（与 package.json 的 win target 一致）；linux 不随包 Codex。
+      - name: Prepare bundled Codex (macOS)
+        if: matrix.platform == 'macos-latest'
+        working-directory: desktop
+        shell: bash
+        run: |
+          node scripts/prepare-codex.js --platform darwin-arm64
+          node scripts/prepare-codex.js --platform darwin-x64
+
+      - name: Prepare bundled Codex (Windows)
+        if: matrix.platform == 'windows-latest'
+        working-directory: desktop
+        shell: bash
+        run: node scripts/prepare-codex.js --platform win32-x64
+
       # 把 PyInstaller 后端二进制登记进 electron-builder 的 extraResources，
       # 使安装包内 Resources/backend 包含可执行后端（目标机免 Python）。
       - name: Register backend binary for electron-builder
@@ -246,6 +265,41 @@ jobs:
         run: npx electron-builder ${{ matrix.builder }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # macOS 签名/公证脚手架（desktop/scripts/adhoc-sign.js + notarize.js）：
+          # 这些 secret 没配置时全部为空串 → 继续 ad-hoc 签名、公证明确跳过并打印原因。
+          # 配置 CSC_LINK/CSC_NAME 后自动改为 Developer ID 签名，配置 Apple 公证凭证后自动提交公证。
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+
+      # 断言安装包里真的带了本平台那一份 Codex：恰好一个可执行文件 + sha256/size 等于
+      # COMPONENT_ARTIFACTS + 没有别的平台副本。缺件/串平台让 job 失败（安装包发出去也没法用）。
+      - name: Verify bundled Codex (macOS)
+        if: matrix.platform == 'macos-latest'
+        working-directory: desktop
+        shell: bash
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            platform=darwin-arm64
+            dir=release/mac-arm64
+          else
+            platform=darwin-x64
+            dir=release/mac
+          fi
+          ls -d release/mac* 2>/dev/null || true
+          node scripts/verify-codex-bundle.js --platform "$platform" --dir "$dir"
+
+      - name: Verify bundled Codex (Windows)
+        if: matrix.platform == 'windows-latest'
+        working-directory: desktop
+        shell: bash
+        run: node scripts/verify-codex-bundle.js --platform win32-x64 --dir release/win-unpacked
 
       # 断言安装包产物（win-unpacked）里真的有 ffmpeg/ffprobe，而不是只下载到了工作区。
       - name: Smoke-test bundled ffmpeg in package (windows)
@@ -275,9 +329,10 @@ jobs:
           "$base/ffmpeg.exe" -version | head -1
           "$base/ffprobe.exe" -version | head -1
 
-      # 无开发者证书时只能 ad-hoc 签名（desktop/scripts/adhoc-sign.js 在 afterPack 里做）；
-      # 这里把结果打出来：没签上会在 Actions 里以 warning 标注，避免又发一个「已损坏」的 dmg。
-      - name: Check macOS ad-hoc signature
+      # 无开发者证书时只能 ad-hoc 签名（desktop/scripts/adhoc-sign.js 在 afterPack 里由内到外签）；
+      # 这里把 codesign / spctl / stapler 的原始输出打出来：没签上会在 Actions 里以 warning 标注，
+      # 避免又发一个「已损坏」的 dmg。有证书时可用 --require-notarization 把公证缺失判成失败。
+      - name: Verify macOS signature
         if: matrix.platform == 'macos-latest'
         working-directory: desktop
         run: |
@@ -286,10 +341,11 @@ jobs:
             echo "::warning::未找到 macOS .app，跳过签名检查"
             exit 0
           fi
-          if codesign --verify --deep --strict --verbose=2 "$app"; then
-            echo "ad-hoc 签名校验通过：$app"
+          if node scripts/verify-mac-sign.js --app "$app"; then
+            echo "签名校验通过：$app"
           else
             echo "::warning::macOS 产物没有有效签名，下载后可能提示「已损坏」：$app"
+            exit 1
           fi
 
       - name: Upload artifact

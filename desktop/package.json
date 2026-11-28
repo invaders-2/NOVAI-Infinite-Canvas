@@ -13,14 +13,21 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "version:sync": "node scripts/sync-version.js",
-    "pack": "node scripts/sync-version.js && electron-builder --dir",
-    "dist": "node scripts/sync-version.js && electron-builder",
-    "dist:mac": "node scripts/sync-version.js && electron-builder --mac",
-    "dist:win": "node scripts/sync-version.js && electron-builder --win",
+    "prepare:codex": "node scripts/prepare-codex.js",
+    "prepare:codex:mac": "node scripts/prepare-codex.js --platform darwin-$(node -p process.arch)",
+    "prepare:codex:win": "node scripts/prepare-codex.js --platform win32-x64",
+    "verify:codex": "node scripts/verify-codex-bundle.js",
+    "verify:mac-sign": "node scripts/verify-mac-sign.js",
+    "pack": "node scripts/sync-version.js && node scripts/prepare-codex.js && electron-builder --dir",
+    "dist": "node scripts/sync-version.js && node scripts/prepare-codex.js && electron-builder",
+    "dist:mac": "node scripts/sync-version.js && node scripts/prepare-codex.js --platform darwin-$(node -p process.arch) && electron-builder --mac",
+    "dist:win": "node scripts/sync-version.js && node scripts/prepare-codex.js --platform win32-x64 && electron-builder --win",
     "dist:linux": "node scripts/sync-version.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
+    "test": "node --test __tests__/test_update_state.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js",
     "test:update": "node --test __tests__/test_update_state.js",
-    "test:codex": "node --test __tests__/test_codex_component.js"
+    "test:codex": "node --test __tests__/test_codex_component.js",
+    "test:codex-bundling": "node --test __tests__/test_codex_bundling.js"
   },
   "dependencies": {
     "electron-updater": "^6.8.9"
@@ -37,6 +44,7 @@
       "tray-icon.js",
       "cloud-config.js",
       "codex-component.js",
+      "codex-bundled.js",
       "preload.js",
       "source-drag-preload.js",
       "update-state.js",
@@ -44,6 +52,7 @@
       "package.json"
     ],
     "afterPack": "scripts/adhoc-sign.js",
+    "afterSign": "scripts/notarize.js",
     "extraResources": [
       {
         "from": "resources/app-update.yml",
@@ -113,6 +122,16 @@
     "mac": {
       "category": "public.app-category.graphics-design",
       "icon": "icons/icon.icns",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "scripts/entitlements.mac.plist",
+      "entitlementsInherit": "scripts/entitlements.mac.plist",
+      "extraResources": [
+        {
+          "from": "vendor/codex/darwin-${arch}",
+          "to": "codex"
+        }
+      ],
       "extendInfo": {
         "NSMicrophoneUsageDescription": "NOVAI 需要用麦克风把你说的话转成文字，填进画布助手。",
         "NSLocalNetworkUsageDescription": "NOVAI 需要在局域网内发现并连接好友的电脑。"
@@ -129,6 +148,10 @@
         {
           "from": "vendor/ffmpeg/win",
           "to": "bin/win"
+        },
+        {
+          "from": "vendor/codex/win32-${arch}",
+          "to": "codex"
         }
       ],
       "target": [

@@ -1,18 +1,229 @@
-/* 没有 Apple 开发者证书时，给 macOS 产物做 ad-hoc 签名：不签名下载后会被 Gatekeeper 判「已损坏」。
-   放在 afterPack（app 已打好、制作 dmg/zip 之前）执行，保证 dmg / zip / latest-mac.yml 里都是签名后的 app。
-   签名失败只告警不阻断构建（与 build-mac.py 的策略一致），CI 里另有一步校验签名结果。 */
+/* afterPack 钩子（mac/win/linux 都会跑）：
+   1) 断言打包产物里恰好带本平台那一份 Codex —— 缺件 / 串平台 / 哈希不符直接抛错，让构建失败。
+   2) macOS 由内到外签名：Resources/codex/codex → 各嵌套 framework / helper → app 主二进制 → .app。
+      不再对整个 .app 用 codesign --deep --sign -：那样会覆盖嵌套 codex 的签名，公证也不可能。
+      有 CSC_NAME（或 CSC_LINK 且 keychain 里能识别出身份）时用 Developer ID 签，带
+      --options runtime --timestamp；没有身份时退回 ad-hoc（保持「下载后不报已损坏」的效果）。
+   3) 没有身份时签名失败只告警不阻断（与 build-mac.py 的策略一致）；有身份时签名/校验失败
+      抛错，避免发出一个签坏的安装包。 */
 'use strict';
-const { execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
-module.exports = async function adhocSignMacApp(context) {
-  if (process.platform !== 'darwin') return;
-  const appPath = path.join(context.appOutDir, context.packager.appInfo.productFilename + '.app');
-  try {
-    execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
-    execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
-    console.log('[adhoc-sign] 已对 ' + appPath + ' 做 ad-hoc 签名并通过校验');
-  } catch (err) {
-    console.warn('[adhoc-sign] ad-hoc 签名失败（不阻断构建）：' + (err && err.message || err));
-  }
+const verify = require('./verify-codex-bundle.js');
+
+const MACHO_MAGIC = ['cffaedfe', 'cefaedfe', 'cafebabe', 'cafebabf', 'bebafeca', 'bfbafeca'];
+
+function isMachO(file) {
+    try {
+        const st = fs.lstatSync(file);
+        if (!st.isFile()) return false;
+        const fd = fs.openSync(file, 'r');
+        try {
+            const buffer = Buffer.alloc(4);
+            const read = fs.readSync(fd, buffer, 0, 4, 0);
+            if (read < 4) return false;
+            return MACHO_MAGIC.indexOf(buffer.toString('hex')) >= 0;
+        } finally {
+            fs.closeSync(fd);
+        }
+    } catch (_) {
+        return false;
+    }
+}
+
+// 只收普通文件（不跟符号链接，框架里的 Versions/Current 是链接）
+function collectMachOFiles(dir, out) {
+    let entries = [];
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+        return out;
+    }
+    for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) collectMachOFiles(full, out);
+        else if (entry.isFile() && isMachO(full)) out.push(full);
+    }
+    return out;
+}
+
+function depthOf(file) {
+    return file.split(path.sep).length;
+}
+
+function resolveSigningIdentity(env) {
+    const vars = env || process.env;
+    const name = String(vars.CSC_NAME || '').trim();
+    if (name) return { identity: name, source: 'CSC_NAME' };
+    const link = String(vars.CSC_LINK || '').trim();
+    if (link) {
+        const detected = detectDeveloperIdentity();
+        if (detected) return { identity: detected, source: 'CSC_LINK（keychain 识别：' + detected + '）' };
+        return { identity: '', source: 'CSC_LINK（但 keychain 里没有可用签名身份）' };
+    }
+    return { identity: '', source: '没有 CSC_NAME / CSC_LINK' };
+}
+
+// CSC_LINK 只给了 .p12 路径/内容，身份名仍要从 keychain 里认；优先 Developer ID Application。
+function detectDeveloperIdentity() {
+    try {
+        const out = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        const developer = out.match(/"(Developer ID Application: [^"]+)"/);
+        if (developer) return developer[1];
+        const any = out.match(/"([^"]+)"/);
+        return any ? any[1] : '';
+    } catch (_) {
+        return '';
+    }
+}
+
+function codesignArgs(identity, target, options) {
+    const opts = options || {};
+    const args = ['--force', '--sign', identity || '-'];
+    if (identity) {
+        args.push('--options', 'runtime', '--timestamp');
+    }
+    if (opts.entitlements) {
+        args.push('--entitlements', opts.entitlements, '--generate-entitlement-der');
+    }
+    args.push(target);
+    return args;
+}
+
+function signTarget(identity, target, options) {
+    execFileSync('codesign', codesignArgs(identity, target, options), { stdio: ['ignore', 'inherit', 'inherit'] });
+}
+
+// 用 Developer ID 重签 codex 后字节会变，把真实哈希写进随包清单，verify-codex-bundle 才能
+// 区分「上游原字节」与「本团队重签后的字节」（CI 无证书时走的是前者）。
+function recordSignedCodex(resources, codexBin) {
+    const metaFile = path.join(resources, 'codex', 'codex-bundle.json');
+    try {
+        const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+        const { sha256File, fileSize } = require('./codex-artifacts.js');
+        meta.signed_sha256 = sha256File(codexBin);
+        meta.signed_size = fileSize(codexBin);
+        meta.signed_at = new Date().toISOString();
+        fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2) + '\n');
+    } catch (err) {
+        console.warn('[adhoc-sign] 记录 codex 重签哈希失败（不影响签名）：'
+            + ((err && err.message) || err));
+    }
+}
+
+function signMacAppInsideOut(appPath, identity, options) {
+    const opts = options || {};
+    const contents = path.join(appPath, 'Contents');
+    const resources = path.join(contents, 'Resources');
+    const frameworks = path.join(contents, 'Frameworks');
+    const signed = [];
+
+    // ① 随包 codex 最先签：后面签 .app 时它的哈希才会被正确封进资源清单。
+    //    没有开发者身份时不重签：ad-hoc 重签会改写 Mach-O 签名段（实测 sha256/size 随之变化），
+    //    既破坏 OpenAI 的 Developer ID 签名，也让「随包二进制 sha256 必须等于 COMPONENT_ARTIFACTS」
+    //    这条打包断言失效。原签名本身有效（Developer ID + runtime + timestamp），留着即可。
+    const codexBin = path.join(resources, 'codex', 'codex');
+    if (fs.existsSync(codexBin)) {
+        if (identity) {
+            signTarget(identity, codexBin, {});
+            signed.push(codexBin);
+            recordSignedCodex(resources, codexBin);
+        } else {
+            console.log('[adhoc-sign] 没有开发者身份，保留随包 codex 的 OpenAI Developer ID 签名，不重签：'
+                + codexBin);
+        }
+    }
+
+    // ② 嵌套代码：helper .app 的内部可执行文件 → helper.app；framework 内部 Mach-O → framework。
+    let entries = [];
+    try {
+        entries = fs.readdirSync(frameworks);
+    } catch (_) {
+        entries = [];
+    }
+    for (const name of entries) {
+        const full = path.join(frameworks, name);
+        if (/\.app$/.test(name)) {
+            const inner = collectMachOFiles(path.join(full, 'Contents', 'MacOS'), []);
+            inner.sort((a, b) => depthOf(b) - depthOf(a)).forEach((file) => {
+                signTarget(identity, file, {});
+                signed.push(file);
+            });
+            signTarget(identity, full, {});
+            signed.push(full);
+        } else if (/\.(framework|dylib)$/.test(name)) {
+            const inner = collectMachOFiles(full, []);
+            inner.sort((a, b) => depthOf(b) - depthOf(a)).forEach((file) => {
+                signTarget(identity, file, {});
+                signed.push(file);
+            });
+            signTarget(identity, full, {});
+            signed.push(full);
+        }
+    }
+
+    // ③ app 主二进制，最后 ④ 整个 .app（不带 --deep，嵌套已按顺序签完）。
+    const productName = path.basename(appPath).replace(/\.app$/, '');
+    const mainBinary = path.join(contents, 'MacOS', productName);
+    if (fs.existsSync(mainBinary)) {
+        signTarget(identity, mainBinary, { entitlements: opts.entitlements });
+        signed.push(mainBinary);
+    }
+    signTarget(identity, appPath, { entitlements: opts.entitlements });
+    signed.push(appPath);
+    return signed;
+}
+
+function printVerification(appPath) {
+    try {
+        execFileSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath],
+            { stdio: ['ignore', 'inherit', 'inherit'] });
+        console.log('[adhoc-sign] 签名校验通过：' + appPath);
+        return true;
+    } catch (err) {
+        console.warn('[adhoc-sign] 签名校验失败：' + ((err && err.message) || err));
+        return false;
+    }
+}
+
+module.exports = async function afterPack(context) {
+    // ① 缺件/串平台/哈希不符 → 抛出，electron-builder 非 0 退出。
+    verify.assertPackedCodex(context);
+
+    if (process.platform !== 'darwin') return;
+    if (context.electronPlatformName !== 'darwin' && context.electronPlatformName !== 'mas') return;
+
+    const productFilename = context.packager && context.packager.appInfo
+        ? context.packager.appInfo.productFilename : 'NOVAI';
+    const appPath = path.join(context.appOutDir, productFilename + '.app');
+    const identityInfo = resolveSigningIdentity();
+    const identity = identityInfo.identity;
+    const entitlementsFile = path.join(__dirname, 'entitlements.mac.plist');
+    const entitlements = fs.existsSync(entitlementsFile) ? entitlementsFile : '';
+    console.log('[adhoc-sign] 签名身份：' + (identity || 'ad-hoc (-)') + '（来源：' + identityInfo.source + '）');
+
+    try {
+        const signed = signMacAppInsideOut(appPath, identity, { entitlements: entitlements });
+        console.log('[adhoc-sign] 由内到外签了 ' + signed.length + ' 个对象，最后一个：' + signed[signed.length - 1]);
+        const ok = printVerification(appPath);
+        if (!ok && identity) {
+            throw new Error('有开发者身份但签名校验失败，构建失败：' + appPath);
+        }
+        if (ok) {
+            console.log('[adhoc-sign] ' + (identity ? 'Developer ID 签名' : 'ad-hoc 签名') + '完成');
+        }
+    } catch (err) {
+        if (identity) throw err;
+        console.warn('[adhoc-sign] ad-hoc 签名失败（不阻断构建）：' + ((err && err.message) || err));
+    }
 };
+
+module.exports.resolveSigningIdentity = resolveSigningIdentity;
+module.exports.signMacAppInsideOut = signMacAppInsideOut;
+module.exports.isMachO = isMachO;

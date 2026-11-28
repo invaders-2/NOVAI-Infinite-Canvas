@@ -3,8 +3,11 @@ import sys
 # --mcp：主程序自己充当 MCP stdio 服务（安装版没打包 novai_mcp_server.py，客户端只能 spawn 本程序）。
 # 必须待在所有重 import 与任何启动日志之前：stdout 是协议通道，混进一行 print 客户端就解析失败。
 if "--mcp" in sys.argv:
-    from server.mcp.stdio_entry import run_stdio
+    from server.mcp.stdio_entry import apply_env_file, run_stdio
 
+    # 打包后 mcp_launcher.py 不会被真的执行（onefile 二进制忽略参数里的脚本路径），
+    # 这里补上它那一步 NOVAI_* 注入，否则 MCP 会退回默认 3000 打到别的实例上。
+    apply_env_file()
     sys.exit(run_stdio())
 
 import json
@@ -57228,6 +57231,15 @@ _AGENT_STEP_DEFER_IGNORED_TOOLS = ("run_downstream", "apply_template")
 _AGENT_STEP_DEFER_CANVAS_TOOLS = ("generate_image", "image_generate", "generate_video", "video_generate",
                                   "run_generation", "batch_generate", "run_batch")
 
+# 调用方传 run=False 时真的只建不跑、不会提交上游的收费工具。只有这些工具才允许按「不提交上游」免掉付费判断；
+# 其余收费工具即使传了 run=False 也按花钱算（拿不准一律 fail closed，免得「以为不花钱、实际扣费」）。
+# 依据看执行路径，不看工具声明：
+#   create_node：BEAT 的 batch / audio 只在 run 时才写 data.agentRun（_agent_beat_create_table_batch_run /
+#                _agent_beat_create_audio），其余 type 只建节点、不发起生成；智能画布的 batch 建完也不跑；
+#   batch_generate：两条画布分支都是 run=False 时不写 agentRun、不发 client_action（不提交上游）；
+#   apply_template：run=False 时不起首个节点生成、也不登记后续链条（_agent_tool_apply_template_run）。
+_AGENT_RUN_FALSE_HONORED = frozenset({"create_node", "batch_generate", "apply_template"})
+
 
 def _agent_step_needs_canvas_for_defer(tool):
     """这一步的判断要不要读画布（只有「认不认 defer 看画布类型」的生成工具需要）。"""
@@ -57260,11 +57272,11 @@ def step_will_spend(tool, args=None, units=0, defer=False, canvas=None):
     if units <= 0:
         return False
     args = args if isinstance(args, dict) else {}
-    if args.get("run") is False:
-        return False          # 显式只建不跑：任何工具都不会提交上游
+    tool = str(tool or "").strip()
+    if args.get("run") is False and tool in _AGENT_RUN_FALSE_HONORED:
+        return False          # 显式只建不跑：这些工具的执行路径确认不会提交上游
     if not defer:
         return True
-    tool = str(tool or "").strip()
     if tool in _AGENT_STEP_DEFER_IGNORED_TOOLS:
         return True
     if tool in _AGENT_STEP_DEFER_CANVAS_TOOLS:

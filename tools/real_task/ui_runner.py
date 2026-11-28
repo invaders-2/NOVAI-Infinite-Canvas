@@ -7,12 +7,12 @@
 """
 from __future__ import annotations
 
-DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
-REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
-
 import json
 import os
 import time
+
+DATA_ROOT = os.environ.get("NOVAI_DATA_ROOT", "/tmp/novai-rerun")
+REAL_ROOT = os.environ.get("NOVAI_REAL_ROOT", "/tmp/novai-real")
 
 from playwright.sync_api import sync_playwright
 

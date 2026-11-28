@@ -79,9 +79,40 @@ def _write(response: Dict[str, Any]) -> bool:
         return False
 
 
+def apply_env_file(path: str = "") -> int:
+    """把 MCP 的每运行 0600 env 文件读进 os.environ，返回注入了几个变量。
+
+    为什么主程序里也要做一遍：打包后 agent_engine 的 MCP 命令是
+    <打包后的主程序> mcp_launcher.py main.py --mcp，而 PyInstaller 的 onefile 二进制会忽略
+    参数里的脚本路径、直接跑内置的 main.py —— mcp_launcher.py 根本没被执行，它那步
+    NOVAI_* 注入就不会发生。少了 NOVAI_BASE_URL，stdio_entry 会退回 NOVAI_PORT、再退回
+    3000，于是"跑在 3947 的实例"会把画布工具调用打到 3000 上的另一个实例去。
+
+    显式传入 > 环境变量 MCP_ENV_FILE；文件缺失 / 坏掉时静默跳过（行为同 launcher）。
+    """
+    env_file = str(path or os.environ.get("MCP_ENV_FILE") or "").strip()
+    if not env_file:
+        return 0
+    try:
+        with open(env_file, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    applied = 0
+    for key, value in data.items():
+        if value is None:
+            continue
+        os.environ[str(key)] = str(value)
+        applied += 1
+    return applied
+
+
 def run_stdio(base_url: Optional[str] = None, token: Optional[str] = None,
               timeout: Optional[float] = None) -> int:
     """跑 stdio 服务直到 stdin EOF；返回进程退出码。"""
+    apply_env_file()
     resolved_base, resolved_token, resolved_timeout = resolve_config(base_url, token, timeout)
     protocol.log("stdio 启动：base_url=%s timeout=%s" % (resolved_base, resolved_timeout))
     stream = sys.stdin.buffer

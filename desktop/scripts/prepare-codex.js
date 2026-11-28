@@ -1,0 +1,398 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * 构建前把 OpenAI Codex CLI 落到 desktop/vendor/codex/<platform>/，随安装包只带本平台那一份。
+ *
+ *   node scripts/prepare-codex.js --platform darwin-arm64   （或 NOVAI_CODEX_TARGET=darwin-arm64）
+ *
+ * 流程：npm view 摸出真实平台包名 → npm pack → 解出 vendor/<triple>/bin/codex(.exe)
+ *       → 与 server/agent_engine/component.py 的 COMPONENT_ARTIFACTS 比 sha256 + size
+ *       → 缓存进 desktop/.cache/codex/<platform>/<version>/（命中也要重新算 sha256）
+ *       → 写到 desktop/vendor/codex/<platform>/（二进制 + LICENSE.txt + NOTICE.txt + codex-bundle.json）
+ *
+ * 校验不通过一律非 0 退出（构建必须失败）：期望值与实际值都会打印。
+ * 缓存与 vendor 都在 .gitignore 里，二进制绝不进 git。
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const artifacts = require('./codex-artifacts.js');
+
+const DESKTOP = artifacts.DESKTOP;
+const REPO = artifacts.REPO;
+const DEFAULT_CACHE = path.join(DESKTOP, '.cache', 'codex');
+const DEFAULT_OUT = path.join(DESKTOP, 'vendor', 'codex');
+const LICENSE_SRC = path.join(REPO, 'server', 'agent_engine', 'components', 'LICENSE');
+const NOTICE_SRC = path.join(REPO, 'server', 'agent_engine', 'components', 'NOTICE');
+const NPM_PACKAGE = '@openai/codex';
+
+const EXIT_USAGE = 2;
+const EXIT_UNSUPPORTED = 3;
+const EXIT_FETCH = 4;
+const EXIT_MISMATCH = 5;
+
+class PrepareError extends Error {
+    constructor(exitCode, message) {
+        super(message);
+        this.exitCode = exitCode;
+    }
+}
+
+function log(message) {
+    console.log('[prepare-codex] ' + message);
+}
+
+function warn(message) {
+    console.warn('[prepare-codex] 警告：' + message);
+}
+
+function usageText() {
+    let platforms = '<darwin-arm64|darwin-x64|win32-x64>';
+    try {
+        platforms = artifacts.supportedPlatforms(artifacts.readComponentMeta()).join('|');
+    } catch (_) {
+        // 没 Python 时仍给出用法提示（真正执行 prepare 时会报错退出）
+    }
+    return [
+        '用法：node scripts/prepare-codex.js --platform <' + platforms + '>',
+        '      平台也可用环境变量 NOVAI_CODEX_TARGET 指定；省略时取本机平台。',
+        '可选：--cache <dir>（默认 desktop/.cache/codex）、--out <dir>（默认 desktop/vendor/codex）、',
+        '      --offline（只准用缓存，缺件直接失败，测试用）。',
+    ].join('\n');
+}
+
+function parseArgs(argv) {
+    const opts = {
+        platform: String(process.env.NOVAI_CODEX_TARGET || '').trim(),
+        cache: DEFAULT_CACHE,
+        out: DEFAULT_OUT,
+        offline: false,
+        help: false,
+    };
+    for (let i = 0; i < argv.length; i += 1) {
+        const arg = argv[i];
+        if (arg === '--help' || arg === '-h') {
+            opts.help = true;
+        } else if (arg === '--offline') {
+            opts.offline = true;
+        } else if (arg === '--platform' || arg === '--cache' || arg === '--out') {
+            const value = argv[i + 1];
+            if (!value || value.indexOf('--') === 0) {
+                throw new PrepareError(EXIT_USAGE, arg + ' 需要跟一个值');
+            }
+            i += 1;
+            if (arg === '--platform') opts.platform = String(value).trim();
+            else if (arg === '--cache') opts.cache = path.resolve(value);
+            else opts.out = path.resolve(value);
+        } else {
+            throw new PrepareError(EXIT_USAGE, '不认识的参数：' + arg + '\n' + usageText());
+        }
+    }
+    return opts;
+}
+
+function currentPlatform() {
+    return require('../codex-component.js').componentPlatformKey();
+}
+
+function resolveTargetPlatform(meta, requested) {
+    const key = String(requested || currentPlatform() || '').trim();
+    const supported = artifacts.supportedPlatforms(meta);
+    if (!key) {
+        throw new PrepareError(EXIT_UNSUPPORTED, '当前系统不在 Codex 支持范围（只支持 '
+            + supported.join('、') + '），请用 --platform 指定');
+    }
+    if (supported.indexOf(key) < 0) {
+        throw new PrepareError(EXIT_UNSUPPORTED, '不支持的目标平台 ' + key + '（只支持 '
+            + supported.join('、') + '）');
+    }
+    return key;
+}
+
+function sourceLabel(platform, version) {
+    // npm 的平台包真实名字是 @openai/codex@<version>-<platform>（以 @openai/codex-<platform> 别名暴露）
+    return 'npm:' + NPM_PACKAGE + '@' + version + '-' + platform;
+}
+
+function bundleLocationLabel(platform) {
+    return String(platform).indexOf('win32') === 0
+        ? 'resources/codex/（Windows：<安装目录>/resources/codex/）'
+        : 'NOVAI.app/Contents/Resources/codex/（macOS）';
+}
+
+function noticeAppendix(meta) {
+    const platform = meta.platform;
+    const lines = [
+        '',
+        '-------------------------------------------------------------------------------',
+        '随包分发信息（由 desktop/scripts/prepare-codex.js 自动生成）',
+        '版本：' + meta.version,
+        '平台：' + platform,
+        '来源包：' + meta.source,
+        'sha256：' + meta.sha256,
+        '大小：' + meta.size + ' 字节',
+        '随包路径：' + bundleLocationLabel(platform) + artifacts.codexBinaryName(platform),
+        '同目录文件：LICENSE.txt（Apache-2.0 全文）、NOTICE.txt（本文件）、codex-bundle.json（清单）',
+        '',
+    ];
+    return lines.join('\n');
+}
+
+function writeBundleFiles(options) {
+    const platform = options.platform;
+    const binName = artifacts.codexBinaryName(platform);
+    const outDir = options.outDir;
+    const sha256 = String(options.sha256).toLowerCase();
+    const size = Number(options.size);
+    if (!/^[0-9a-f]{64}$/.test(sha256) || !Number.isInteger(size) || size <= 0) {
+        throw new PrepareError(EXIT_MISMATCH, '写清单时 sha256/size 不合法：' + sha256 + ' / ' + size);
+    }
+    fs.mkdirSync(outDir, { recursive: true });
+
+    const targetBin = path.join(outDir, binName);
+    fs.copyFileSync(options.binaryPath, targetBin);
+    fs.chmodSync(targetBin, 0o755);
+    // 同一个目录里不允许再躺另一个平台的文件名（codex 与 codex.exe 二选一）
+    const staleName = artifacts.codexBinaryName(platform === 'win32-x64' ? 'darwin-arm64' : 'win32-x64');
+    const stale = path.join(outDir, staleName);
+    if (fs.existsSync(stale)) fs.rmSync(stale, { force: true });
+
+    const meta = {
+        version: String(options.version),
+        platform: platform,
+        bin: binName,
+        sha256: sha256,
+        size: size,
+        source: String(options.source),
+    };
+    fs.copyFileSync(options.licenseSrc || LICENSE_SRC, path.join(outDir, 'LICENSE.txt'));
+    const notice = fs.readFileSync(options.noticeSrc || NOTICE_SRC, 'utf8')
+        .replace(/\s+$/, '\n');
+    fs.writeFileSync(path.join(outDir, 'NOTICE.txt'), notice + noticeAppendix(meta));
+    fs.writeFileSync(path.join(outDir, 'codex-bundle.json'), JSON.stringify(meta, null, 2) + '\n');
+
+    const staged = path.join(outDir, binName);
+    const actualSha = artifacts.sha256File(staged);
+    const actualSize = artifacts.fileSize(staged);
+    if (actualSha !== sha256 || actualSize !== size) {
+        throw new PrepareError(EXIT_MISMATCH, '写到 vendor 后校验失败：' + staged
+            + '\n  期望 sha256=' + sha256 + ' size=' + size
+            + '\n  实际 sha256=' + actualSha + ' size=' + actualSize);
+    }
+    return meta;
+}
+
+function npmCommand() {
+    return process.platform === 'win32' ? 'npm.cmd' : 'npm';
+}
+
+function runNpm(args, options) {
+    try {
+        return execFileSync(npmCommand(), args, Object.assign({
+            cwd: REPO,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: process.env,
+            maxBuffer: 64 * 1024 * 1024,
+        }, options || {}));
+    } catch (err) {
+        const detail = String((err && err.stderr) || (err && err.message) || err).trim();
+        throw new PrepareError(EXIT_FETCH, 'npm ' + args.join(' ') + ' 失败：\n' + detail);
+    }
+}
+
+// 先问 npm 真实平台包名（任务要求），再拿它去 pack。
+function resolvePlatformPackage(version, platform) {
+    const out = runNpm(['view', NPM_PACKAGE + '@' + version, 'optionalDependencies', '--json']);
+    let deps = null;
+    try {
+        deps = JSON.parse(String(out).trim());
+    } catch (_) {
+        throw new PrepareError(EXIT_FETCH, 'npm view 输出的 optionalDependencies 不是合法 JSON');
+    }
+    const aliasKey = NPM_PACKAGE + '-' + platform;
+    const alias = deps && typeof deps === 'object' ? deps[aliasKey] : '';
+    if (!alias) {
+        throw new PrepareError(EXIT_FETCH, NPM_PACKAGE + '@' + version + ' 的 optionalDependencies 里没有 '
+            + aliasKey + '（实际有：' + Object.keys(deps || {}).join('、') + '）');
+    }
+    const spec = String(alias).replace(/^npm:/, '').trim();
+    if (spec.indexOf(NPM_PACKAGE + '@') !== 0) {
+        throw new PrepareError(EXIT_FETCH, aliasKey + ' 的 npm 别名不是 ' + NPM_PACKAGE + '@...：' + alias);
+    }
+    return { spec: spec, alias: String(alias) };
+}
+
+function walkFiles(dir, out) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkFiles(full, out);
+        else if (entry.isFile()) out.push(full);
+    }
+    return out;
+}
+
+function findVendorBinary(extractDir, binName) {
+    const hits = walkFiles(extractDir, []).filter((file) => {
+        const parts = file.split(path.sep);
+        return parts[parts.length - 1] === binName
+            && parts.indexOf('vendor') >= 0
+            && parts[parts.length - 2] === 'bin';
+    });
+    if (hits.length !== 1) {
+        throw new PrepareError(EXIT_FETCH, '平台包里应该恰好有一个 vendor/*/bin/' + binName
+            + '，实际找到 ' + hits.length + ' 个：' + hits.join(', '));
+    }
+    return hits[0];
+}
+
+function readCacheSource(entryDir) {
+    try {
+        const doc = JSON.parse(fs.readFileSync(path.join(entryDir, 'source.json'), 'utf8'));
+        return doc && typeof doc === 'object' ? doc : {};
+    } catch (_) {
+        return {};
+    }
+}
+
+function obtainFromCache(entryDir, binName, expected) {
+    const binPath = path.join(entryDir, binName);
+    if (!fs.existsSync(binPath)) return null;
+    log('缓存命中：' + binPath + '，重新计算 sha256 校验…');
+    const actualSha = artifacts.sha256File(binPath);
+    const actualSize = artifacts.fileSize(binPath);
+    if (actualSha === expected.sha256 && actualSize === expected.size) {
+        return { binaryPath: binPath, cached: true, source: readCacheSource(entryDir) };
+    }
+    warn('缓存文件与锁定值不一致，删除后重新获取\n  期望 sha256=' + expected.sha256 + ' size=' + expected.size
+        + '\n  实际 sha256=' + actualSha + ' size=' + actualSize);
+    fs.rmSync(entryDir, { recursive: true, force: true });
+    return null;
+}
+
+function downloadToCache(options) {
+    const { version, platform, cacheDir } = options;
+    const binName = artifacts.codexBinaryName(platform);
+    const entryDir = path.join(cacheDir, platform, version);
+    const resolved = resolvePlatformPackage(version, platform);
+    log('下载 ' + resolved.spec + '（npm pack）…');
+
+    const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-codex-pack-'));
+    const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-codex-extract-'));
+    try {
+        runNpm(['pack', resolved.spec, '--pack-destination', packDir]);
+        const tarballs = fs.readdirSync(packDir).filter((name) => /\.tgz$/.test(name));
+        if (tarballs.length !== 1) {
+            throw new PrepareError(EXIT_FETCH, 'npm pack 应该产出一个 .tgz，实际：'
+                + (tarballs.join('、') || '无'));
+        }
+        const tgz = path.join(packDir, tarballs[0]);
+        log('解压 ' + tarballs[0] + '（' + fs.statSync(tgz).size + ' 字节）…');
+        execFileSync('tar', ['-xzf', tgz, '-C', extractDir], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const vendorBin = findVendorBinary(extractDir, binName);
+        log('平台包内二进制：' + path.relative(extractDir, vendorBin));
+
+        fs.mkdirSync(entryDir, { recursive: true });
+        const cacheBin = path.join(entryDir, binName);
+        const tempBin = cacheBin + '.tmp-' + process.pid;
+        fs.copyFileSync(vendorBin, tempBin);
+        fs.chmodSync(tempBin, 0o755);
+        fs.renameSync(tempBin, cacheBin);
+        fs.writeFileSync(path.join(entryDir, 'source.json'), JSON.stringify({
+            version: version,
+            platform: platform,
+            package: resolved.spec,
+            npmAlias: resolved.alias,
+            tarball: tarballs[0],
+            tarballSize: fs.statSync(tgz).size,
+            fetchedAt: new Date().toISOString(),
+        }, null, 2) + '\n');
+        return { binaryPath: cacheBin, cached: false, source: { package: resolved.spec } };
+    } finally {
+        fs.rmSync(packDir, { recursive: true, force: true });
+        fs.rmSync(extractDir, { recursive: true, force: true });
+    }
+}
+
+function prepare(options, meta) {
+    const platform = options.platform;
+    const version = meta.version;
+    const expected = meta.artifacts[platform];
+    const binName = artifacts.codexBinaryName(platform);
+    const cacheDir = options.cache;
+    const entryDir = path.join(cacheDir, platform, version);
+
+    log('目标 ' + platform + '，锁定版本 ' + version
+        + '（sha256 ' + expected.sha256 + '，' + expected.size + ' 字节）');
+
+    let got = obtainFromCache(entryDir, binName, expected);
+    if (!got) {
+        if (options.offline) {
+            throw new PrepareError(EXIT_FETCH, '缓存不可用且指定了 --offline，拒绝联网：' + entryDir);
+        }
+        got = downloadToCache({ version: version, platform: platform, cacheDir: cacheDir });
+    }
+
+    const actualSha = artifacts.sha256File(got.binaryPath);
+    const actualSize = artifacts.fileSize(got.binaryPath);
+    if (actualSha !== expected.sha256 || actualSize !== expected.size) {
+        throw new PrepareError(EXIT_MISMATCH, '二进制与 COMPONENT_ARTIFACTS 不一致，构建失败：\n  ' + got.binaryPath
+            + '\n  期望 sha256=' + expected.sha256 + ' size=' + expected.size
+            + '\n  实际 sha256=' + actualSha + ' size=' + actualSize);
+    }
+
+    const source = sourceLabel(platform, version);
+    const outDir = path.join(options.out, platform);
+    const bundle = writeBundleFiles({
+        platform: platform,
+        version: version,
+        binaryPath: got.binaryPath,
+        sha256: expected.sha256,
+        size: expected.size,
+        source: source,
+        outDir: outDir,
+    });
+    log((got.cached ? '缓存复用' : '已下载') + '，落盘：' + path.join(outDir, binName));
+    log('随包清单：' + path.join(outDir, 'codex-bundle.json') + ' = ' + JSON.stringify(bundle));
+    log('OK ' + platform + ' ' + version + ' ' + expected.sha256);
+    return bundle;
+}
+
+function main(argv) {
+    const opts = parseArgs(argv);
+    if (opts.help) {
+        console.log(usageText());
+        return 0;
+    }
+    const meta = artifacts.readComponentMeta();
+    opts.platform = resolveTargetPlatform(meta, opts.platform);
+    prepare(opts, meta);
+    return 0;
+}
+
+module.exports = {
+    parseArgs,
+    resolveTargetPlatform,
+    resolvePlatformPackage,
+    writeBundleFiles,
+    sourceLabel,
+    obtainFromCache,
+    noticeAppendix,
+    prepare,
+    main,
+    EXIT_USAGE,
+    EXIT_UNSUPPORTED,
+    EXIT_FETCH,
+    EXIT_MISMATCH,
+};
+
+if (require.main === module) {
+    try {
+        process.exitCode = main(process.argv.slice(2));
+    } catch (err) {
+        console.error('[prepare-codex] 失败：' + ((err && err.message) || err));
+        process.exitCode = err && err.exitCode ? err.exitCode : 1;
+    }
+}

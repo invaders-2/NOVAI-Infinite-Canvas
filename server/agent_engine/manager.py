@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from server.agent_engine import base as engine_base
 from server.agent_engine import config as engine_config
 from server.agent_engine import redact as engine_redact
+from server.agent_engine import stats as engine_stats_store
 from server.agent_engine import store as engine_store
 from server.agent_engine.base import (
     DONE, ENGINE_CODEX, ENGINE_FALLBACK, ENGINE_LEGACY, ERROR, MESSAGE, EngineEvent,
@@ -101,7 +102,13 @@ def _log(text: str) -> None:
 
 # ── 选择引擎 ──────────────────────────────────────────────────────────────
 def forced_engine() -> str:
+    """NOVAI_AGENT_ENGINE 的显式值（去空白 + 转小写，大小写/空白都容错）。"""
     return str(os.environ.get(ENV_ENGINE) or "").strip().lower()
+
+
+def requested_engine() -> str:
+    """本次要用的引擎：默认 codex；只有显式 NOVAI_AGENT_ENGINE=legacy 才强制内置。"""
+    return ENGINE_LEGACY if forced_engine() == ENGINE_LEGACY else ENGINE_CODEX
 
 
 def full_access_enabled() -> bool:
@@ -164,14 +171,25 @@ def codex_binary() -> str:
     return argv[0] if argv else ""
 
 
+def codex_source() -> Dict[str, Any]:
+    """当前 codex 解析结果（状态展示用，不启动 Codex 进程）：哪一份 / 版本 / 组件版本 / 随包版本。"""
+    return engine_config.codex_source_info(None, str(_dep("data_root") or ""))
+
+
+def engine_stats() -> Dict[str, Any]:
+    """引擎使用统计的只读快照（口径见 server/agent_engine/stats.py 顶部）。"""
+    return engine_stats_store.snapshot(str(_dep("data_root") or ""))
+
+
 def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Codex 能不能接：程序、模型、本机令牌三样都要有。"""
-    if forced_engine() == ENGINE_LEGACY:
+    if requested_engine() == ENGINE_LEGACY:
         return {"available": False, "forced": ENGINE_LEGACY, "reason": "forced_legacy", "detail": ""}
     argv = codex_argv()
     if not argv:
         return {"available": False, "reason": "codex_not_found",
-                "detail": "找不到 codex 可执行文件（可用 NOVAI_CODEX_BIN 指定）"}
+                "detail": "找不到 codex 可执行文件（可用 NOVAI_CODEX_BIN 指定，"
+                          "或由安装包自带 / 在线升级组件提供）"}
     if req is not None:
         provider, model = _model_of(req)
         if not model:
@@ -294,13 +312,23 @@ def status() -> Dict[str, Any]:
         info["canvas_id"] = runner.get("canvas_id") or ""
         rows.append(info)
     avail = availability(None)
+    source = codex_source()
     return {
+        # 老字段 forced 保留；requested 是本次真正会用的引擎（默认 codex）
         "forced": forced_engine(),
+        "requested": requested_engine(),
         "codex": {
             "available": bool(avail.get("available")),
-            "path": codex_binary(),
+            "path": str(source.get("bin") or codex_binary()),
             "reason": avail.get("reason") or "",
             "detail": avail.get("detail") or "",
+            # 新增：当前用的哪一份（中文标签）+ 版本号 + 组件版本 + 随包版本
+            "source": str(source.get("source") or engine_config.SOURCE_NONE),
+            "source_label": str(source.get("source_label") or ""),
+            "version": str(source.get("version") or ""),
+            "component_version": str(source.get("component_version") or ""),
+            "bundled_version": str(source.get("bundled_version") or ""),
+            "source_detail": str(source.get("detail") or ""),
         },
         "full_access": full_access_enabled(),
         "sandbox": sandbox_mode(),
@@ -310,9 +338,33 @@ def status() -> Dict[str, Any]:
 
 
 # ── 运行 ──────────────────────────────────────────────────────────────────
-def _engine_fallback(bus: Any, reason: str, detail: str) -> None:
+def _engine_fallback(bus: Any, reason: str, detail: str,
+                     outcome: Optional[Dict[str, Any]] = None) -> None:
+    """发一条 engine_fallback，并把「这次真的回落到内置」记进本次运行的结果（供统计用）。"""
     _publish(bus, ENGINE_FALLBACK, {"requested": ENGINE_CODEX, "engine": ENGINE_LEGACY,
                                     "reason": reason, "detail": detail or ""})
+    if isinstance(outcome, dict):
+        outcome["engine"] = ENGINE_LEGACY
+        outcome["fallback"] = str(reason or "")
+        outcome["detail"] = str(detail or "")
+
+
+def _record_run_stats(req: Dict[str, Any], outcome: Dict[str, Any]) -> None:
+    """一次真实运行收尾记一笔统计；写失败只打日志，绝不影响运行本身。"""
+    try:
+        engine_stats_store.record_run(
+            str(_dep("data_root") or ""),
+            run_id=str((req or {}).get("run_id") or ""),
+            canvas_id=str((req or {}).get("canvas_id") or ""),
+            engine=str((outcome or {}).get("engine") or ""),
+            source=str((outcome or {}).get("source") or ""),
+            version=str((outcome or {}).get("version") or ""),
+            fallback_reason=str((outcome or {}).get("fallback") or ""),
+            detail=str((outcome or {}).get("detail") or ""),
+            forced=str((outcome or {}).get("forced") or ""),
+        )
+    except Exception as exc:
+        _log("[engine] 引擎统计写入失败：%r" % exc)
 
 
 def _limits_payload(engine: Any, spec: Optional[ThreadSpec]) -> Dict[str, Any]:
@@ -389,9 +441,15 @@ async def _drive_legacy(req: Dict[str, Any], bus: Any) -> None:
 
 
 async def drive_run(req: Dict[str, Any], bus: Any) -> None:
-    """/api/agent/run 的后台驱动：默认 Codex，启动失败回落内置；全程只发一次 done。"""
+    """/api/agent/run 的后台驱动：默认 Codex，启动失败回落内置；全程只发一次 done。
+
+    每次真实运行收尾都记一笔引擎统计（用了哪个引擎 / 回退原因 / 解析到哪一份 codex，
+    见 server/agent_engine/stats.py）；探活与状态查询不经过这里，所以不计入。
+    """
+    outcome = {"engine": "", "source": "", "version": "", "fallback": "", "detail": "",
+               "forced": requested_engine()}
     try:
-        await _drive_run_inner(req, bus)
+        await _drive_run_inner(req, bus, outcome)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -401,21 +459,32 @@ async def drive_run(req: Dict[str, Any], bus: Any) -> None:
         _publish(bus, DONE, _done_payload(req if isinstance(req, dict) else {}, "failed",
                                           "引擎驱动失败，本次运行没有完成。"))
         _close_bus(bus)
+    finally:
+        _record_run_stats(req if isinstance(req, dict) else {}, outcome)
 
 
-async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
+async def _drive_run_inner(req: Dict[str, Any], bus: Any,
+                           outcome: Optional[Dict[str, Any]] = None) -> None:
     req = req if isinstance(req, dict) else {}
+    outcome = outcome if isinstance(outcome, dict) else {}
     run_id = str(req.get("run_id") or "")
+    source = codex_source()
+    if not outcome.get("source"):
+        outcome["source"] = str(source.get("source") or "")
+        outcome["version"] = str(source.get("version") or "")
     avail = availability(req)
     if not avail.get("available"):
-        if avail.get("reason") != "forced_legacy":
+        if avail.get("reason") == "forced_legacy":
+            outcome["engine"] = ENGINE_LEGACY
+        else:
             _engine_fallback(bus, str(avail.get("reason") or "codex_unavailable"),
-                             str(avail.get("detail") or ""))
+                             str(avail.get("detail") or ""), outcome)
         await _drive_legacy(req, bus)
         return
     try:
         folder = resolve_folder(req)
     except ValueError as exc:
+        outcome["detail"] = str(exc)
         _publish(bus, ERROR, {"message": str(exc), "code": "folder_not_found"})
         _publish(bus, DONE, _done_payload(req, "failed", str(exc)))
         _close_bus(bus)
@@ -439,8 +508,10 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
         try:
             thread_id = await engine.start_thread(spec)
             started = True
+            outcome["engine"] = ENGINE_CODEX
         except EngineUnavailable as exc:
-            _engine_fallback(bus, exc.reason, engine_redact.redact_text(exc.detail, secrets))
+            _engine_fallback(bus, exc.reason, engine_redact.redact_text(exc.detail, secrets),
+                             outcome)
             await engine.close()
             await _drive_legacy(req, bus)
             return
@@ -492,7 +563,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any) -> None:
             if not engine.steps_executed:
                 reason = getattr(exc, "reason", "") or "codex_start_failed"
                 detail = getattr(exc, "detail", "") or str(exc)
-                _engine_fallback(bus, reason, detail)
+                _engine_fallback(bus, reason, detail, outcome)
                 await engine.close()
                 _dep_call("unregister_run", run_id)
                 registered = False

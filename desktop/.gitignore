@@ -3,3 +3,7 @@ release/
 dist/
 .npm-cache/
 *.log
+
+# Codex CLI 随包二进制与下载缓存：构建时由 scripts/prepare-codex.js 生成，绝不进 git
+vendor/codex/
+.cache/

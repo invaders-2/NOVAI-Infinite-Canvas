@@ -13,14 +13,19 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import shutil
+import subprocess
 import sys
 import threading
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 from server.agent_engine import component as engine_component
+from server.agent_engine import process as engine_process
 from server.agent_engine import prompt as engine_prompt
 
 CODEX_HOME_DIRNAME = "codex_home"
@@ -48,6 +53,32 @@ COMMON_CODEX_PATHS = (
     "~/.local/bin/codex",
     "~/.cargo/bin/codex",
 )
+
+# 随包自带（交付四-1）：安装包每个平台带一份 codex，桌面壳把绝对路径 / 版本号传进来；
+# 同目录还有打包岗位生成的 codex-bundle.json（version/platform/bin/sha256/size/source）。
+ENV_CODEX_BUNDLED = "NOVAI_CODEX_BUNDLED"
+ENV_CODEX_BUNDLED_VERSION = "NOVAI_CODEX_BUNDLED_VERSION"
+BUNDLE_MANIFEST_NAME = "codex-bundle.json"
+VERSION_PROBE_TIMEOUT = 5.0
+VERSION_CACHE_TTL = 30.0
+
+# 解析结果的来源（状态接口与统计都只用这几个值）
+SOURCE_ENV = "env"
+SOURCE_COMPONENT = "component"
+SOURCE_BUNDLED = "bundled"
+SOURCE_PATH = "path"
+SOURCE_NONE = "none"
+# 状态展示的中文标签：后端唯一一份，前端别另抄
+SOURCE_LABELS = {
+    SOURCE_ENV: "环境变量",
+    SOURCE_COMPONENT: "在线升级组件",
+    SOURCE_BUNDLED: "随包自带",
+    SOURCE_PATH: "PATH",
+    SOURCE_NONE: "未找到",
+}
+
+_VERSION_RE = re.compile(r"(\d+(?:\.\d+)+)")
+_version_cache = {}  # type: Dict[str, Dict[str, Any]]
 
 _write_lock = threading.Lock()
 
@@ -192,32 +223,249 @@ def data_root_from_env(env: Optional[Dict[str, str]] = None) -> str:
     return str(source.get("NOVAI_DATA_DIR") or "").strip()
 
 
+def version_text(value: Any) -> str:
+    """从版本号文本里取出可展示的版本（"codex-cli 0.139.0" -> "0.139.0"）；取不出返回空串。"""
+    match = _VERSION_RE.search(str(value or ""))
+    return match.group(1) if match else ""
+
+
+def parse_version(value: Any) -> Optional[Tuple[int, ...]]:
+    """把 "0.139.0" / "v0.139.0" / "codex-cli 0.139.0" 解析成数字元组；解析不出返回 None（未知）。
+
+    只认至少两位的数字段：避免把 "codex-cli 1" 这类文本里的单个数字当成版本。
+    """
+    text = version_text(value)
+    if not text:
+        return None
+    try:
+        return tuple(int(part) for part in text.split("."))
+    except ValueError:
+        return None
+
+
+def compare_versions(left: Any, right: Any) -> Optional[int]:
+    """比较版本：左>右返回 1，相等 0，左<右 -1；任一版本未知返回 None（调用方按「未知用随包」处理）。"""
+    lv, rv = parse_version(left), parse_version(right)
+    if lv is None or rv is None:
+        return None
+    width = max(len(lv), len(rv))
+    lv = lv + (0,) * (width - len(lv))
+    rv = rv + (0,) * (width - len(rv))
+    if lv < rv:
+        return -1
+    return 0 if lv == rv else 1
+
+
+def probe_codex_version(bin_path: str, timeout: float = VERSION_PROBE_TIMEOUT) -> str:
+    """跑 `<bin> --version` 取版本号；超时 / 非零退出 / 读不出都返回空串（未知）。
+
+    只在随包那份既没环境变量版本、也没有 codex-bundle.json 时兜底。结果按路径缓存 30 秒，
+    状态接口轮询不会反复拉进程。子进程只拿最小 env（不把服务端令牌带出去）。
+    """
+    raw = str(bin_path or "").strip()
+    if not raw:
+        return ""
+    now = time.time()
+    cached = _version_cache.get(raw)
+    if isinstance(cached, dict) and now - float(cached.get("at") or 0) < VERSION_CACHE_TTL:
+        return str(cached.get("value") or "")
+    value = ""
+    try:
+        parts = shlex.split(raw) or [raw]
+        completed = subprocess.run(parts + ["--version"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=timeout,
+                                   env=engine_process.child_env())
+        if int(completed.returncode or 0) == 0:
+            value = version_text((completed.stdout or b"").decode("utf-8", "replace"))
+    except Exception:
+        value = ""
+    _version_cache[raw] = {"at": now, "value": value}
+    return value
+
+
+def clear_version_cache() -> None:
+    """单测用：清掉 --version 探测缓存（换了假二进制之后立刻生效）。"""
+    _version_cache.clear()
+
+
+def bundled_manifest_path(bin_path: str) -> str:
+    """随包清单固定放在二进制同目录（codex-bundle.json），由打包岗位写入。"""
+    raw = str(bin_path or "").strip()
+    if not raw:
+        return ""
+    return os.path.join(os.path.dirname(os.path.abspath(raw)), BUNDLE_MANIFEST_NAME)
+
+
+def read_bundle_manifest(bin_path: str) -> Dict[str, Any]:
+    path = bundled_manifest_path(bin_path)
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def bundled_bin(env: Optional[Dict[str, str]] = None) -> str:
+    """随包自带的那份 codex（桌面壳用 NOVAI_CODEX_BUNDLED 传绝对路径）。
+
+    只读使用：这里只判存在 / 可执行，绝不复制、不改权限、不往数据目录落任何东西。
+    """
+    source = env if isinstance(env, dict) else os.environ
+    raw = str(source.get(ENV_CODEX_BUNDLED) or "").strip()
+    if not raw:
+        return ""
+    path = os.path.abspath(os.path.expanduser(raw))
+    if not os.path.isfile(path):
+        return ""
+    if os.name != "nt" and not os.access(path, os.X_OK):
+        return ""
+    return path
+
+
+def bundled_version(env: Optional[Dict[str, str]] = None, bin_path: str = "") -> str:
+    """随包版本：NOVAI_CODEX_BUNDLED_VERSION > 同目录 codex-bundle.json > `<bin> --version`。"""
+    source = env if isinstance(env, dict) else os.environ
+    explicit = str(source.get(ENV_CODEX_BUNDLED_VERSION) or "").strip()
+    if explicit:
+        return explicit
+    from_manifest = str(read_bundle_manifest(bin_path).get("version") or "").strip()
+    if from_manifest:
+        return from_manifest
+    return probe_codex_version(bin_path)
+
+
+def component_version(data_root: str) -> str:
+    """在线升级组件的版本：<NOVAI_DATA_DIR>/components/codex/active.json 里的 version。"""
+    state = engine_component.read_active(str(data_root or ""))
+    return str(state.get("version") or "").strip()
+
+
+def _picked(info: Dict[str, Any], source: str, bin_path: str, version: Any,
+            detail: str) -> Dict[str, Any]:
+    result = dict(info)
+    result.update({"source": source, "bin": str(bin_path or ""),
+                   "version": str(version or "").strip(), "detail": detail})
+    return result
+
+
+def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
+                        data_root: Optional[str] = None) -> Dict[str, Any]:
+    """完整解析：环境变量 > 在线升级组件（比随包新才算）> 随包自带 > PATH（含常见路径）。
+
+    规则（版本取值：组件 active.json.version / 随包 NOVAI_CODEX_BUNDLED_VERSION，
+    缺省读同目录 codex-bundle.json，再缺省 `<bin> --version`）：
+    - 组件版本 > 随包版本 -> 用组件；
+    - 相等、组件更旧、任一版本未知 -> 用随包（保守：随包那份是安装包自带的已知资产）；
+    - 随包不存在 -> 用组件；组件也没有 -> PATH / 常见路径；都没有 -> none。
+    随包那份只读使用，绝不复制到数据目录。
+    """
+    source_env = env if isinstance(env, dict) else os.environ
+    root = str(data_root or "").strip() or data_root_from_env(source_env)
+    info = {
+        "source": SOURCE_NONE, "bin": "", "version": "", "detail": "",
+        "component_bin": "", "component_version": "",
+        "bundled_bin": "", "bundled_version": "",
+    }
+
+    override = str(source_env.get("NOVAI_AGENT_CODEX_CMD") or "").strip()
+    if override:
+        info.update({"source": SOURCE_ENV, "bin": override,
+                     "detail": "环境变量 NOVAI_AGENT_CODEX_CMD 指定的命令（测试 / 自定义后端）"})
+        return info
+    configured = str(source_env.get("NOVAI_CODEX_BIN") or "").strip()
+    if configured:
+        info.update({"source": SOURCE_ENV, "bin": configured,
+                     "detail": "环境变量 NOVAI_CODEX_BIN 指定的二进制"})
+        return info
+
+    info["component_bin"] = engine_component.resolve_codex_bin(root, source_env)
+    if info["component_bin"]:
+        info["component_version"] = component_version(root)
+    info["bundled_bin"] = bundled_bin(source_env)
+    if info["bundled_bin"]:
+        info["bundled_version"] = bundled_version(source_env, info["bundled_bin"])
+
+    if info["component_bin"] and info["bundled_bin"]:
+        verdict = compare_versions(info["component_version"], info["bundled_version"])
+        if verdict is not None and verdict > 0:
+            return _picked(info, SOURCE_COMPONENT, info["component_bin"],
+                           info["component_version"],
+                           "在线升级组件 %s 比随包自带 %s 新，用组件"
+                           % (info["component_version"], info["bundled_version"]))
+        component_text = info["component_version"] or "未知"
+        bundled_text = info["bundled_version"] or "未知"
+        if verdict is None:
+            detail = "组件版本 %s / 随包版本 %s 有未知，保守用随包自带" % (component_text, bundled_text)
+        elif verdict == 0:
+            detail = "组件与随包版本相同（%s），优先随包自带" % bundled_text
+        else:
+            detail = "随包自带 %s 不比在线升级组件 %s 旧，用随包" % (bundled_text, component_text)
+        return _picked(info, SOURCE_BUNDLED, info["bundled_bin"], info["bundled_version"], detail)
+    if info["bundled_bin"]:
+        return _picked(info, SOURCE_BUNDLED, info["bundled_bin"], info["bundled_version"],
+                       "没有可用的在线升级组件，用随包自带 %s" % (info["bundled_version"] or "（版本未知）"))
+    if info["component_bin"]:
+        return _picked(info, SOURCE_COMPONENT, info["component_bin"], info["component_version"],
+                       "没有随包自带（NOVAI_CODEX_BUNDLED 未指向可用文件），用在线升级组件")
+
+    found = shutil.which("codex") or ""
+    if not found:
+        for candidate in COMMON_CODEX_PATHS:
+            path = os.path.expanduser(candidate)
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                found = path
+                break
+    if found:
+        return _picked(info, SOURCE_PATH, found, "",
+                       "没有环境变量 / 在线组件 / 随包自带，退回 PATH 里找到的 codex")
+    return _picked(info, SOURCE_NONE, "", "",
+                   "没有可用的 codex：环境变量 / 在线组件 / 随包自带 / PATH 都没找到")
+
+
+def resolve_codex_source(env: Optional[Dict[str, str]] = None,
+                         data_root: Optional[str] = None) -> Dict[str, str]:
+    """结构化解析结果 {source, bin, version, detail}。
+
+    source ∈ env / component / bundled / path / none。version 是解析阶段认得的版本：
+    - env：空（不猜用户那条命令是什么）；
+    - component：active.json.version；
+    - bundled：环境变量 / codex-bundle.json / `--version` 探到的；
+    - path：空（真实版本由 /api/agent/engine/status 的 `--version` 探测补上）。
+    """
+    info = _resolve_codex_info(env, data_root)
+    return {"source": str(info.get("source") or SOURCE_NONE),
+            "bin": str(info.get("bin") or ""),
+            "version": str(info.get("version") or ""),
+            "detail": str(info.get("detail") or "")}
+
+
+def codex_source_info(env: Optional[Dict[str, str]] = None,
+                      data_root: Optional[str] = None) -> Dict[str, str]:
+    """状态展示口径：四键之外补中文标签、组件版本、随包版本。"""
+    info = _resolve_codex_info(env, data_root)
+    source = str(info.get("source") or SOURCE_NONE)
+    return {"source": source,
+            "source_label": SOURCE_LABELS.get(source, source),
+            "bin": str(info.get("bin") or ""),
+            "version": str(info.get("version") or ""),
+            "detail": str(info.get("detail") or ""),
+            "component_version": str(info.get("component_version") or ""),
+            "bundled_version": str(info.get("bundled_version") or "")}
+
+
 def resolve_codex_bin(env: Optional[Dict[str, str]] = None,
                       data_root: Optional[str] = None) -> str:
-    """找 codex 可执行文件：NOVAI_AGENT_CODEX_CMD > NOVAI_CODEX_BIN > 组件 > PATH > 常见路径。
+    """找 codex 可执行文件：环境变量 > 在线升级组件（比随包新）> 随包自带 > PATH > 常见路径。
 
-    NOVAI_AGENT_CODEX_CMD 是测试 / 自定义后端的入口（可以是带参数的一整行，按 shell 规则拆）。
-    组件 = <NOVAI_DATA_DIR>/components/codex 下已安装且校验通过的那份（component.py 负责下载）。
+    NOVAI_AGENT_CODEX_CMD 是测试 / 自定义后端的入口（可以是带参数的一整行，按 shell 规则拆），
+    语义不变。组件 = <NOVAI_DATA_DIR>/components/codex 下已安装且校验通过的那份；
+    随包 = 桌面壳用 NOVAI_CODEX_BUNDLED 指向的安装包自带二进制（只读）。薄封装，
+    结构化信息用 resolve_codex_source / codex_source_info。
     """
-    env = env if isinstance(env, dict) else os.environ
-    override = str(env.get("NOVAI_AGENT_CODEX_CMD") or "").strip()
-    if override:
-        return override
-    configured = str(env.get("NOVAI_CODEX_BIN") or "").strip()
-    if configured:
-        return configured
-    root = str(data_root or "").strip() or data_root_from_env(env)
-    component_bin = engine_component.resolve_codex_bin(root, env)
-    if component_bin:
-        return component_bin
-    found = shutil.which("codex")
-    if found:
-        return found
-    for candidate in COMMON_CODEX_PATHS:
-        path = os.path.expanduser(candidate)
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            return path
-    return ""
+    return _resolve_codex_info(env, data_root)["bin"]
 
 
 def codex_argv(env: Optional[Dict[str, str]] = None,
