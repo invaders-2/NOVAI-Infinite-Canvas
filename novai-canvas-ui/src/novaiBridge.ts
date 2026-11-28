@@ -550,8 +550,9 @@ async function taskCommand(input: Row): Promise<Row> {
       // 模型强度（low/mid/high/xhigh/max）：后端映射到上游 reasoning 参数，不支持时安全降级；空串 = 默认
       think_level: String(context.thinkLevel || ""),
       // 技能正文 / 点名应用单独传：进系统提示，不占 instruction 的长度
+      // 不截断：后端把整段注册成 inline 技能、read_skill 分段读，截断会丢正文
       skill_name: String(context.skillName || ""),
-      skill_prompt: String(context.skillPrompt || "").slice(0, 20000),
+      skill_prompt: String(context.skillPrompt || ""),
       apps: Array.isArray(context.apps) ? context.apps.slice(0, 8) : [],
       // 带 thread_id：后端用这条线程的历史当上下文，并把本轮 user + assistant 追加回线程
       thread_id: String(payload.threadId || context.threadId || ""),

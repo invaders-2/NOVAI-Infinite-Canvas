@@ -4,7 +4,7 @@
  */
 import { hostRoot } from "../../novaiBridgeRoot";
 import { isAssetRef } from "../canvasAssetRefs";
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../react-canvas/reactCanvasStore";
 import { addFiles, copiedNodeIds, title } from "../canvas-next/actions";
@@ -165,7 +165,6 @@ import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
 import { looksLikeDecisionJson, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
-import { toolStepLabel } from "../canvas-next/agent/toolLabel";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
 import { RuntimePlanCard } from "../canvas-next/agent/RuntimePlanCard";
 import { TaskChecklistBar } from "../canvas-next/agent/TaskChecklistBar";
@@ -189,16 +188,15 @@ import { InputGroup } from "@/components/hexta/input-group";
 import { Marker, MarkerContent, MarkerTime } from "@/components/hexta/marker";
 import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/hexta/message-scroller";
 import "./agent-panel-v2.css";
+import "./agent-panel-polish.css";
+import { AgentTraceV2, type StepRetryMode } from "./AgentTraceV2";
+import { devDetails, rememberTrace, stepTitle, subscribeDevDetails, toggleDevDetails, traceFromTask, type TraceItem } from "./thinking/traceData";
 import { IconWorld } from "@tabler/icons-react";
 import { Alert, AlertClose, AlertTitle } from "@/components/hexta/alert";
-import { Badge } from "@/components/hexta/badge";
 import { Button } from "@/components/hexta/button";
 import { ButtonGroup } from "@/components/hexta/button-group";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/hexta/collapsible";
-import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "@/components/hexta/item";
 import { Message, MessageContent } from "@/components/hexta/message";
 import { Skeleton } from "@/components/hexta/skeleton";
-import { Spinner } from "@/components/hexta/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/hexta/tooltip";
 
 const SUGS: Array<[Parameters<typeof Icon>[0]["name"], string, string, string]> = [
@@ -220,6 +218,18 @@ const SKILL_ZIP_LIMIT = 10 * 1024 * 1024;
 const mid = () => "m_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const qid = () => "q_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** 旧兜底回复切块：标点 / 换行 / 每 28 字一块，从左往右贪心（和过程区同一套切法，不逐字） */
+const REPLY_CHUNK_STOP = /[。！？；：，、,.!?;:…\n]/u;
+function replyChunks(text: string): string[] {
+  const out: string[] = [];
+  let buf = "";
+  for (const char of text) {
+    buf += char;
+    if (REPLY_CHUNK_STOP.test(char) || buf.length >= 28) { out.push(buf); buf = ""; }
+  }
+  if (buf) out.push(buf);
+  return out;
+}
 /** 结果确认卡里代表「动作」而不是「问题描述」的选项：拼反馈时不算进描述 */
 const QA_ACTION_OPTIONS = new Set(["重新生成", "先不重做", "符合要求，继续下一步", "不满意，需要重做"]);
 /** 第一题勾了这些 = 想重做（不是「基本可以，微调一下」这类补充描述） */
@@ -380,7 +390,13 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     try { if (level) localStorage.setItem("canvas-next:agent:think", level); else localStorage.removeItem("canvas-next:agent:think"); } catch { /* 仅设备 UI 偏好 */ }
   };
   const taskWatchers = useRef(new Map<string, () => void>());
-  useEffect(() => () => { taskWatchers.current.forEach((off) => off()); taskWatchers.current.clear(); cancelReveal(ctl); }, [ctl]);
+  /** 流式快照合并到下一帧：同一帧来几个快照只 patchMessage 一次（每帧最多一次 setState / emit） */
+  const framePatches = useRef(new Map<string, { msg: AgentMsg; payload: Partial<AgentMsg>; raf: number }>());
+  useEffect(() => () => {
+    taskWatchers.current.forEach((off) => off()); taskWatchers.current.clear();
+    framePatches.current.forEach((entry) => window.cancelAnimationFrame(entry.raf)); framePatches.current.clear();
+    cancelReveal(ctl);
+  }, [ctl]);
   useEffect(() => { void a.loadSkills(); }, [a]);
   // 首次挂载还原这张画布的历史对话：离开画布再回来 / 刷新页面都还在
   useEffect(() => {
@@ -392,6 +408,26 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       const webimgMode = new URLSearchParams(location.search).get("debugWebimg");
       if (webimgMode && webimgMode !== "0") a.msgs = [...a.msgs, debugWebImageMessage(webimgMode)];
       if (new URLSearchParams(location.search).get("debugThinking") === "1") a.msgs = [...a.msgs, debugThinkingMessage()];
+      // 验收口：?debugPolish=trace|fold|retry|steer|done 注入第三轮（7 视觉提速 / 8 v6）的几种状态，只在前端内存
+      const polishMode = new URLSearchParams(location.search).get("debugPolish") || "";
+      if (polishMode) {
+        const polish = debugPolishState(polishMode);
+        if (polish.msgs.length) a.msgs = [...a.msgs, ...polish.msgs];
+        if (polish.busy) { debugBusyThread = a.activeThreadId || "__new__"; a.setThreadBusy(debugBusyThread, true); }
+        // 验收口：?debugPolish=stream 跑一次旧兜底 stream()（分块 120ms，不是逐字）
+        if (polishMode === "stream") {
+          const m: AgentMsg = { id: mid(), role: "a", at: Date.now(), text: "", streaming: true, think: { live: false, open: false, secs: "0", lines: [] } };
+          a.appendMessage(m, a.activeThreadId || "__new__");
+          a.emit();
+          window.setTimeout(() => { void stream(m, "记住了。之后的对话和生成都会参考这张画布的冷白光设定，标题压到 18 字以内，尺寸保持 3:4 竖版。"); }, 400);
+        }
+      }
+      // 验收口：?debugNotify=1 模拟后台触发一次系统通知（面板仍开着：只更新调试行，不真的弹系统通知）
+      if (new URLSearchParams(location.search).get("debugNotify") === "1") {
+        // 第一次面板还开着（只更新调试行 + 申请权限）；第二次用于面板收起后的真实通知路径断言
+        window.setTimeout(() => { ensureNotifyPermission(); notifyTask("任务完成（调试）", "三张封面已经生成完，点开面板确认"); }, 1200);
+        window.setTimeout(() => { notifyTask("任务完成（调试）", "三张封面已经生成完，点开面板确认"); }, 3000);
+      }
       // 验收口：?debugWebsearch=1 注入「搜索中」+「已完成 6 条来源」两条模拟消息（只在前端内存，不发请求）
       if (new URLSearchParams(location.search).get("debugWebsearch") === "1") a.msgs = [...a.msgs, ...debugWebSearchMessages()];
       const debugPlanMode = new URLSearchParams(location.search).get("debugPlan");
@@ -446,7 +482,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 验收口：?debugContext=1（模型窗口已知，带百分比）/ =unknown（窗口未知，只显示绝对值），
       // ?debugCompact=1 再带一条「已整理上下文」；都只在前端内存，不发请求、不写服务端
       const debugCtx = new URLSearchParams(location.search).get("debugContext");
-      if (debugCtx && debugCtx !== "0") a.msgs = [...a.msgs, ...debugContextMessages(debugCtx === "unknown" ? "unknown" : "known", new URLSearchParams(location.search).get("debugCompact") === "1")];
+      if (debugCtx && debugCtx !== "0") a.msgs = [...a.msgs, ...debugContextMessages(debugCtx === "unknown" ? "unknown" : "known", new URLSearchParams(location.search).get("debugCompact") === "1", ctxWindowRef.current)];
       // 验收口：?debugQueue=1 注入 2 条待发送队列消息（只在前端内存，不发请求、不写服务端）
       if (new URLSearchParams(location.search).get("debugQueue") === "1") a.queue = debugQueueItems();
       // 验收口：?debugAgentUi=run|ask|done|empty 注入整套消息区状态（run 自带忙碌 / 排队 / 清单 / 预算确认）
@@ -503,6 +539,34 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const selectedModel = chatModels.find((m) => m.id === selectedModelId);
   // 不默认：只用用户自己选过的模型（面板里选的 / 服务端记住的那次选择），不拿列表第一个兜底
   const activeModelId = selectedModel?.id || (chatModels.some((m) => m.id === defaultModelId) ? defaultModelId : null);
+  /** 当前模型的真实上下文窗口（/api/agent/engine/models 的 context_window）：拿不到 / 是估的就记 0 = 不猜 */
+  const [modelWindows, setModelWindows] = useState<Map<string, { window: number; estimated: boolean }>>(new Map());
+  useEffect(() => {
+    let live = true;
+    void fetch("/api/agent/engine/models", { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { data?: Array<Record<string, unknown>> } | null) => {
+        if (!live || !data || !Array.isArray(data.data)) return;
+        const next = new Map<string, { window: number; estimated: boolean }>();
+        for (const row of data.data) {
+          const provider = String(row.provider || "").trim();
+          const model = String(row.model || "").trim();
+          if (!provider || !model) continue;
+          next.set(provider + "::" + model, { window: Math.max(0, Number(row.context_window) || 0), estimated: row.context_window_estimated === true });
+        }
+        setModelWindows(next);
+      })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [models]);
+  /** 模型窗口（0 = 未知）：调试口 ?debugCtxWindow=N 只用来截「窗口已知」的图，不参与真实判断 */
+  const debugCtxWindow = Math.max(0, Math.round(Number(new URLSearchParams(location.search).get("debugCtxWindow")) || 0));
+  const modelWindow = (() => {
+    const hit = activeModelId ? modelWindows.get(activeModelId) : undefined;
+    return hit && !hit.estimated && hit.window > 0 ? hit.window : 0;
+  })();
+  const ctxWindowRef = useRef(0);
+  ctxWindowRef.current = modelWindow || debugCtxWindow;
   /** 验收口：?debugGenBatch=N 给待生成卡片注入一个「一次最多 N 张」的调试模型（只在前端内存） */
   const debugBatch = Math.max(0, Math.min(8, Math.round(Number(new URLSearchParams(location.search).get("debugGenBatch")) || 0)));
   /** 验收口：?debugGenCaps=1 再注入全能力 / 基础能力模型，用来验收卡片的参数覆盖与「不支持就隐藏」 */
@@ -517,9 +581,9 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const activeModel = chatModels.find((model) => model.id === activeModelId);
   const thinkLevels = thinkLevelsFor(activeModel);
   const thinkLevelsKey = thinkLevels.join(",");
-  /** 底栏模型按钮上的强度：只有一档 / 没有档位时写「标准」，不编造档位 */
-  const effortLabel = thinkLevels.length > 1 ? (thinkLevel ? thinkLevelLabel(thinkLevel) : "标准") : thinkLevels.length === 1 ? thinkLevelLabel(thinkLevels[0]) : "标准";
-  const modelButtonLabel = modelLabel + " · " + effortLabel;
+  /** 底栏模型按钮上的档位：模型没有档位（不支持思考）就只显示模型名，不拿「标准」占位 */
+  const effortLabel = thinkLevels.length > 1 ? (thinkLevel ? thinkLevelLabel(thinkLevel) : "标准") : thinkLevels.length === 1 ? thinkLevelLabel(thinkLevels[0]) : "";
+  const modelButtonLabel = effortLabel ? modelLabel + " · " + effortLabel : modelLabel;
   const modelHint = "画布助手模型：" + modelButtonLabel + "，点击切换";
     // 换模型 / 模型列表刷新后收敛：新模型不支持就清空，档位不在新列表里就收到第一个合法档位
   useEffect(() => {
@@ -561,6 +625,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const ctxBreak = (): Array<[string, number]> => [["系统与工具", 3200], ["技能", a.skill ? 900 : 0], ["记忆", a.memory().length * 60], ["画布与已选节点", ctxNodes().length * 600 + doc.nodes.length * 80], ["对话历史", a.msgs.reduce((s, m) => s + m.text.length * 2 + (m.tools ? m.tools.length * 180 : 0), 0)]];
   /** 最近一次后端真实占用；没有就是 null（ContextMeter 退回上面的本地估算，面板与改动前一样） */
   const liveUsage = latestContextUsage(a.msgs);
+  /** 后端没带 max_tokens（老后端 / 不知道窗口）时，用当前模型的 context_window 补百分比；都没有就保持 0/null 只显示绝对值 */
+  const meterUsage = liveUsage && liveUsage.max <= 0 && ctxWindowRef.current > 0
+    ? { ...liveUsage, max: ctxWindowRef.current, percentage: Math.round(liveUsage.used * 1000 / ctxWindowRef.current) / 10 }
+    : liveUsage;
   /** 「要记住这些吗」候选：只显示当前对话、还没处理过的；msgId 是触发那次回复的助手消息（卡片挂它下面） */
   const [memCand, setMemCand] = useState<{ threadId: string; msgId: string; items: MemoryCandidate[] } | null>(null);
   const [memBusy, setMemBusy] = useState(false);
@@ -725,7 +793,18 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   }, [a.skills, a]);
   // 按消息归属的线程刷新：后台任务回来也不会改到当前对话
   const patch = (m: AgentMsg, p: Partial<AgentMsg>) => a.patchMessage(m, p);
-  const stream = async (m: AgentMsg, full: string) => { patch(m, { streaming: true, text: "" }); const step = Math.max(2, Math.round(full.length / 40)); for (let k = 0; k < full.length; k += step) { if (a.stop) break; patch(m, { text: full.slice(0, k) }); await sleep(24); } patch(m, { text: full, streaming: false }); };
+  /** 旧兜底回复（记忆 / 澄清句 / 规则回答）：不本地逐字打字，按标点 / 词组切块，每块 120ms 追上 */
+  const stream = async (m: AgentMsg, full: string) => {
+    patch(m, { streaming: true, text: "" });
+    let shown = "";
+    for (const chunk of replyChunks(full)) {
+      if (a.stop) break;
+      shown += chunk;
+      patch(m, { text: shown });
+      await sleep(120);
+    }
+    patch(m, { text: full, streaming: false });
+  };
 
   /** 回复里带 ```novai-questions 时变成问答卡（旧会话里的 ```openarc-questions 也认），代码块不显示 */
   function withQuestions(m: AgentMsg, text: string) {
@@ -795,6 +874,29 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     }
   }
 
+  /** 把一次快照的 patch 推到下一帧：同一条消息在一帧里的多次快照合并成一次，值没变不重复 setState */
+  function framePatch(msg: AgentMsg, payload: Partial<AgentMsg>) {
+    const queues = framePatches.current;
+    const hit = queues.get(msg.id);
+    if (hit) { hit.payload = { ...hit.payload, ...payload }; return; }
+    const entry = { msg, payload, raf: 0 };
+    entry.raf = window.requestAnimationFrame(() => {
+      queues.delete(msg.id);
+      const changed = Object.entries(entry.payload).some(([key, value]) => (entry.msg as unknown as Record<string, unknown>)[key] !== value);
+      if (changed) a.patchMessage(entry.msg, entry.payload);
+    });
+    queues.set(msg.id, entry);
+  }
+  /** 终态 / 换任务前把上一帧攒着的 patch 立刻落下去，收尾内容不能等下一帧 */
+  function flushFramePatch(msgId: string) {
+    const queues = framePatches.current;
+    const hit = queues.get(msgId);
+    if (!hit) return;
+    queues.delete(msgId);
+    window.cancelAnimationFrame(hit.raf);
+    a.patchMessage(hit.msg, hit.payload);
+  }
+
   function watchTask(m: AgentMsg, taskId: string, t0: number, threadId: string) {
     let refreshed = ""; let refreshOutcome: RefreshOutcome = "not_required";
     let terminalHandled = false;
@@ -820,6 +922,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       const searches = webSearchCards(snapshot);
       const searchCalls = new Set(searches.map((card) => card.key));
       const steps = taskToolSteps(snapshot).filter((step) => !(step.callId && searchCalls.has(step.callId)));
+      // 过程记录（思考 / 操作 / 命令）：按事件下标把每段推理挂到对应步骤前，运行中每次快照刷新一次
+      rememberTrace(m.id, traceFromTask({ taskId, events: snapshot.events, steps, live: !settled }));
       // 执行进度清单：方案步骤（每轮 plan）+ step 事件对账，运行中逐项打勾；空快照不覆盖已有清单
       const checklist = taskChecklist(snapshot);
       // 思考过程：后端每轮的 thought 事件（整体方案 + 每轮判断），运行中实时更新
@@ -844,6 +948,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
         if (!handledBudget.current.has(key)) {
           handledBudget.current.add(key);
           setAuthCard({ runId, reason: "budget_required", initial: budgetRequired, key });
+          notifyTask("需要你确认额度", "托管任务的额度用到上限了，点开面板补额度或收工");
         }
       }
       const reviews = taskReviews(snapshot);
@@ -855,12 +960,18 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 写文件 / 跑命令的确认：同一条事件重放时保留已经点过的状态，不被翻回 pending
       const approvalEvent = taskApproval(snapshot);
       const approval = approvalEvent ? (m.approval && m.approval.id === approvalEvent.id ? { ...approvalEvent, status: m.approval.status || "pending" } : approvalEvent) : m.approval;
+      if (approvalEvent && !notifiedApprovals.current.has(approvalEvent.id) && approvalEvent.status !== "allowed" && approvalEvent.status !== "denied") {
+        notifiedApprovals.current.add(approvalEvent.id);
+        notifyTask("需要你批准", approvalEvent.summary || "画布助手在等你确认这一步");
+      }
       // 上下文事件（NOVAI_AGENT_V2_CONTEXT 开启才有）：真实分层占用 + 「已整理上下文」提示；没有就保持 null / 原样
       const usage = contextUsageOf(snapshot.events);
       const compactions = contextCompactionsOf(snapshot.events);
       // 收尾：有流式正文就用它（平台一次性给整段时也是同一条路径，不会「闪一下再重画」）；方案卡 / 兜底文案仍走 answer
       const nextText = settled ? (plan || !streamed ? (answer || m.text) : streamed) : (streamed || m.text);
-      patch(m, { heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
+      // 流式快照合并到下一帧（requestAnimationFrame）；终态立刻落地，收尾的最后一帧不能等
+      framePatch(m, { heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
+      if (settled) flushFramePatch(m.id);
       // 只有「当前线程最后一条」的 watcher 能改 busy：旧任务的 watcher 在宽限轮询里还会回来，
       // 它会和正在跑的任务互相把 busy 翻成 true/false，面板跟着反复重排（上下抽动的真凶之一）。
       const threadList = a.threadMessages(threadId);
@@ -874,7 +985,18 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       }
       // 这一轮结束时后端已经把问答追加进线程：刷新列表里的条数 / 时间
       // 该对话还有排队消息就在它自己的线程里 260ms 后自动发下一条（当前看的是别的对话也照发）
-      if (firstTerminal) { void a.loadThreads(); scheduleFlush(threadId); }
+      if (firstTerminal) {
+        void a.loadThreads(); scheduleFlush(threadId);
+        const endStatus = String(snapshot.status || "");
+        if (/^(FAILED|ERROR|BLOCKED)/.test(endStatus)) notifyTask("任务失败", "画布助手这一步没有跑通，点开面板看原因");
+        else if (/^(SUCCEEDED|COMPLETED)/.test(endStatus)) notifyTask("任务完成", String(nextText || "画布助手已完成这一步").replace(/\s+/g, " ").slice(0, 90));
+        // 托管 / 自动档：失败自动重试一次；协作 / 手动档停下来等用户选（失败行展开就是三个出口）
+        const failedStep = steps.find((step) => step.state === "error");
+        if (failedStep && (a.mode === "auto" || a.mode === "managed") && autoRetryDepth.current < 1 && !taskId.startsWith("debug") && !/STOP|CANCEL/.test(endStatus)) {
+          store.toast("托管档：这一步失败了，自动重试一次");
+          window.setTimeout(() => retryStep(failedStep, "same", true), 700);
+        }
+      }
       // 回复结束后按 5s/15s/40s/90s/180s 的退避节奏找记忆候选（后台摘要可能要几分钟）；卡片挂在这条回复下面
       if (firstTerminal && threadId === (a.activeThreadId || "__new__") && ui.agentOpen) startMemoryPoll(threadId === "__new__" ? "" : threadId, m.id);
       // 终态后的审查宽限刷新只补审查结论，收尾动作已经跑过一次了
@@ -893,6 +1015,90 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     }, () => taskWatchers.current.delete(taskId));
     self = watcher as unknown as { stop?: () => void };
     if (!watcher.settled()) taskWatchers.current.set(taskId, watcher.stop);
+  }
+
+  /* ── 第三轮第 8 条：系统通知 / 单步重试 / 运行中补充 ─────────────────── */
+  const notifiedApprovals = useRef(new Set<string>());
+  /** 托管档自动重试只连做一次：用户每次正常发送都清零，自动重试本身不清零 */
+  const autoRetryDepth = useRef(0);
+  const retryModelOverride = useRef<string | null>(null);
+  const retryAuto = useRef(false);
+  const [notifyPerm, setNotifyPerm] = useState<string>(() => (typeof Notification === "undefined" ? "unsupported" : Notification.permission));
+  const [lastNotify, setLastNotify] = useState<{ title: string; body: string } | null>(null);
+  const debugNotify = new URLSearchParams(location.search).get("debugNotify") === "1";
+  /** 先 requestPermission：只在用户发消息这个动作里问；被拒 / 不支持都不影响任务 */
+  function ensureNotifyPermission() {
+    try {
+      if (typeof Notification === "undefined") return;
+      if (Notification.permission !== "default") { setNotifyPerm(Notification.permission); return; }
+      void Notification.requestPermission().then((perm) => setNotifyPerm(perm)).catch(() => undefined);
+    } catch { /* 通知不是任务的前置条件 */ }
+  }
+  /** 任务完成 / 需批准 / 失败：只有页面在后台或面板收起时才发，不打扰眼前正在看的人 */
+  function notifyTask(title: string, body: string) {
+    setLastNotify({ title, body });
+    try {
+      if (typeof Notification === "undefined") return;
+      if (!(document.hidden || !store.state.ui.agentOpen)) return;
+      const fire = () => { try { new Notification(title, { body, tag: "novai-agent-task" }); } catch { /* Electron / 浏览器禁用构造器时静默 */ } };
+      if (Notification.permission === "granted") { fire(); return; }
+      if (Notification.permission === "default") void Notification.requestPermission().then((perm) => { setNotifyPerm(perm); if (perm === "granted") fire(); }).catch(() => undefined);
+    } catch { /* 通知不可用不影响任务 */ }
+  }
+  function summarizeStepArgs(step: ToolStep): string {
+    try {
+      const text = typeof step.args === "string" ? step.args : JSON.stringify(step.args ?? {});
+      if (!text || text === "{}") return "（无参数摘要）";
+      return text.length > 700 ? text.slice(0, 700) + "…" : text;
+    } catch { return "（参数无法序列化）"; }
+  }
+  /** 单步重试（近似方案）：用 /api/agent/run 重新发一条「只重试这一步」的指令，带原工具名 / 参数摘要 / 当前画布。
+   *  不是服务端精确重放：后端会当成一条新指令执行，已成功的步骤靠提示词约束不要重做。 */
+  function retryStep(step: ToolStep, mode: StepRetryMode, auto = false) {
+    if (a.busy) { store.toast("任务还在跑，等结束后再重试这一步"); return; }
+    if (auto && autoRetryDepth.current >= 1) return;
+    const alt = mode === "model" ? chatModels.find((model) => model.id !== activeModelId) : undefined;
+    const canvasId = store.state.canvasId || "";
+    const selected = [...store.state.ui.sel].slice(0, 12).join("、") || "（无）";
+    const instruction = [
+      "只重试这一步，已经成功的步骤不要重做。",
+      "工具：" + (step.tool || step.label || "未知工具"),
+      "动作：" + stepTitle(step),
+      "原始参数摘要：" + summarizeStepArgs(step),
+      step.error ? "上次失败原因：" + String(step.error).slice(0, 400) : "",
+      "当前画布：" + canvasId + "；当前选中节点：" + selected,
+      "完成这一步后停下来汇报，不要继续后面的步骤。",
+    ].filter(Boolean).join("\n");
+    retryModelOverride.current = alt ? alt.id : null;
+    retryAuto.current = auto;
+    if (auto) autoRetryDepth.current += 1;
+    a.draft = instruction;
+    a.emit();
+    if (alt) store.toast("这次用 " + alt.name + " 重试这一步");
+    else if (mode === "model") store.toast("只有这一个对话模型，按原模型重试");
+    void send();
+  }
+  /** 运行中再发的话：补进当前任务（POST /api/agent/runs/{runId}/steer），只有明确新任务才进排队 */
+  async function steerBusy() {
+    const raw = a.draft;
+    const label = plainMentionText(raw, (kind, id) => chipFor(a.refs, kind, id)) || (a.skill ? a.skills.find((s) => s.name === a.skill)?.desc || a.skill : "");
+    if (!label) return;
+    const running = [...a.msgs].reverse().find((msg) => msg.task && !TASK_UI_SETTLED.has(String(msg.task.status || "")));
+    const runId = running?.task?.taskId || "";
+    if (!runId) { enqueueDraft(); return; }
+    const threadId = a.activeThreadId || "__new__";
+    const shown = raw;
+    try {
+      const res = await fetch("/api/agent/runs/" + encodeURIComponent(runId) + "/steer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: label }) });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      a.appendMessage({ id: mid(), role: "u", text: shown, at: Date.now(), origin: "steer" }, threadId);
+      a.draft = ""; a.pinned = []; a.refs = []; a.skill = null; setWebPlugin(false); if (annChat.length) setAnnChat([]);
+      a.emit();
+      store.toast("已收到补充，已经插进当前任务");
+    } catch {
+      enqueueDraft();
+      store.toast("当前后端不支持运行中补充，已加入队列");
+    }
   }
 
   /** 退避轮询的时间点（相对回复结束）：5s / 15s / 40s / 90s / 180s —— 后台摘要可能要几分钟才写回候选 */
@@ -1086,6 +1292,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   /** 发一条消息。outgoing = 队列里的上下文快照（文本 / 技能 / 引用 / 固定与选中节点 / 联网），
    *  此时不发完清空草稿——用户可能正在输入下一条。 */
   async function send(fromQa = false, outgoing?: QueuedMsg["snap"], targetThreadId?: string) {
+    const autoRetry = retryAuto.current;
+    retryAuto.current = false;
+    if (!autoRetry) autoRetryDepth.current = 0;
+    ensureNotifyPermission();
     // 发起时就捕获线程：正常发送用当前对话，后台队列自动发送用目标对话；
     // 消息 / busy / 任务归属都记在这条对话上，之后切走也不会串。
     const target = targetThreadId || "";
@@ -1110,7 +1320,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     // 验收口：?debugBusy / ?debugQueue 只在前端内存里模拟一轮执行，不建线程、不请求后端
     const simMs = debugSimMs();
     if (simMs > 0) { const tId = threadId || "__new__"; debugSimulateSend(a, text, skillName, simMs, tId, () => scheduleFlush(tId)); return; }
-    let sendModelId = activeModelId;
+    let sendModelId = retryModelOverride.current || activeModelId;
+    retryModelOverride.current = null;
     if (!sendModelId && store.backend.runAgentTask) {
       // L5：刚打开画布 2–3 秒内发的第一条消息，模型清单可能还在加载——先等它一会儿再判断，
       // 不能因为「这会儿还没拿到模型」就把用户的第一条消息吞掉（表现就是发了没反应）。
@@ -1195,6 +1406,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       await stream(m, ans.text);
     } catch (err) {
       const reason = err instanceof Error ? err.message : "Agent 调用失败";
+      notifyTask("任务失败", reason.slice(0, 120));
       if (!m.task && /TASK_UNAVAILABLE|HTTP (404|405|501)/.test(reason)) {
         try {
           const answer = await store.backend.chat({ canvasId: store.state.canvasId, configId: sendModelId || undefined, thinkLevel: thinkLevel || undefined, messages: [{ role: "user", content: goalText + annBlock + (refDigest ? "\n\n本轮引用：" + refDigest : "") }] }, () => undefined, new AbortController().signal);
@@ -1658,7 +1870,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
             ? <MessageScrollerItem animated={false} className="ap2-item" key={row.key}><Marker className="ap2-day" sticky variant="separator"><MarkerContent><MarkerTime date={row.at} locale="zh-CN" /></MarkerContent></Marker></MessageScrollerItem>
             : (() => { const m = row.m; const i = row.i; return (
               <MessageScrollerItem className="ap2-item" data-msg-id={m.id} key={row.key} messageId={m.id}>
-                <Msg m={m} i={i} isNew={i >= seen.current} isLastAssistant={m.id === lastAssistantId} sig={agentMsgSig(m, m.id === lastAssistantId, a.busy)} a={a} ctl={ctl} onRetry={() => retryRef.current(i)} onQ={setDraft} onSkillInstallConfirm={() => void confirmRepositoryInstall(m)} onSkillInstallCancel={() => cancelRepositoryInstall(m)} onQa={(card, skip) => answerQa(m, card, skip)} models={cardModels} onApprovePlan={(steps) => void approvePlan(m, steps)} onRegenerate={(items) => void regenerate(m, items, "")} />
+                <Msg m={m} i={i} isNew={i >= seen.current} isLastAssistant={m.id === lastAssistantId} sig={agentMsgSig(m, m.id === lastAssistantId, a.busy)} a={a} ctl={ctl} onRetry={() => retryRef.current(i)} onQ={setDraft} onSkillInstallConfirm={() => void confirmRepositoryInstall(m)} onSkillInstallCancel={() => cancelRepositoryInstall(m)} onQa={(card, skip) => answerQa(m, card, skip)} models={cardModels} onApprovePlan={(steps) => void approvePlan(m, steps)} onRegenerate={(items) => void regenerate(m, items, "")} onRetryStep={(step, mode) => retryStep(step, mode)} />
                 {memCand && memCand.threadId === (a.activeThreadId || "") && memCand.msgId === m.id
                   ? <MemoryCandidateCard busy={memBusy} items={memCand.items} onConfirm={(ids) => void confirmMemory(ids)} onDismiss={() => void dismissMemory()} /> : null}
               </MessageScrollerItem>
@@ -1705,6 +1917,12 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
             </span>
           </div>)}
         </div> : null}
+      </div> : null}
+      {/* 运行中补充：busy 时再发的话进当前任务，不进排队（第三轮第 8 条） */}
+      {a.busy ? <div className="ap-pol-steerhint" data-steer-hint><i /><span>运行中再发的话会插进当前任务；点「新对话」才是新任务</span></div> : null}
+      {debugNotify ? <div className="ap-pol-notify" data-notify-debug>
+        <Icon name="shield" size="xs" />
+        <span>系统通知：<b>{notifyPerm === "granted" ? "已允许" : notifyPerm === "denied" ? "已被拒绝" : notifyPerm === "unsupported" ? "此环境不支持" : "还没有授权（首次发送时会问）"}</b>{lastNotify ? " · 最近一条：" + lastNotify.title : " · 切到后台 / 收起面板时才会真的弹"}</span>
       </div> : null}
       <div className="ai ap2-composer" id="aiBox" ref={boxRef}>
         {/* 标注 / 上下文芯片仍浮在输入区上方：它们只在粘贴 / 点选时短暂出现，不占输入区高度 */}
@@ -1758,7 +1976,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
         </div>
         <InputGroup className="ap2-input"><MentionInput id="aiInput" ref={edRef} value={a.draft}
           placeholder={voicePhase === "recording" ? "正在聆听…" : voicePhase === "transcribing" ? "正在转写…" : "交代一件事，@ 引用节点或素材，/ 用命令"}
-          onChange={onDraftInput} onEnter={() => { if (a.busy) enqueueDraft(); else void send(); }} onTrigger={onMentionTrigger} onTriggerGone={onTriggerGone}
+          onChange={onDraftInput} onEnter={() => { if (a.busy) void steerBusy(); else void send(); }} onTrigger={onMentionTrigger} onTriggerGone={onTriggerGone}
           resolve={resolveChip} onRemove={dropMention} onPasteFiles={pasteImages}
           onPasteRefs={pasteMessageRefs} onPasteCanvasNodes={pasteCanvasNodes}
           onChipHover={(chip, rect) => { if (chip && rect) hoverChip(chip, rect); else leaveChip(); }} /></InputGroup>
@@ -1767,7 +1985,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
           <button className="pill ghost ap2-pill" id="aMode" data-autonomy={a.mode} onClick={(e) => openPop(e.currentTarget, (close) => <>{AUTONOMY_MODES.map(([k, ic, t, d]) => <button key={k} className={"mi" + (a.mode === k ? " on" : "")} data-m={k} onClick={() => { close(); a.setMode(k); }}><span className="ic"><Icon name={ic} size="s" /></span><span>{t}<span className="d">{d}</span></span>{a.mode === k ? <span className="k"><Icon name="check" size="s" /></span> : null}</button>)}</>, "up")}><Icon name={AUTONOMY_MODES.find(([k]) => k === a.mode)?.[1] || "cursor"} size="s" />{a.mode === "auto" ? (full ? "自动推进" : "自动") : a.mode === "managed" ? (full ? "托管" : "托管") : (full ? "协作" : "协作")}<Icon name="down" size="xs" /></button>
           <span className="sp" />
           <button className="pill ghost tipT ap2-pill" id="aModel" aria-label={modelHint} data-tip={modelHint} onClick={(e) => modelMenu(e.currentTarget, e.detail === 0)}><Icon name="sparkle" size="s" /><span className="amodel-name ap2-amodel">{modelButtonLabel}</span></button>
-          <ContextMeter model={a.model} usage={liveUsage} estimate={ctxBreak()} memOn={a.memOn} onCompact={() => compact(ctl, a)} onMemory={() => memoryModal(a)} />
+          <ContextMeter model={a.model} usage={meterUsage} estimate={ctxBreak()} memOn={a.memOn} onCompact={() => compact(ctl, a)} onMemory={() => memoryModal(a)} />
           {/* 录音/转写时 #aMic 原位变身成胶囊（方案 7）：红点 + 计时；不额外占一行，其它按钮位置保持 */}
           <button className={"ib ap2-btn" + (voicePhase === "idle" ? "" : " voice-live") + (voicePhase === "recording" ? " rec" : "")} id="aMic" aria-label={voicePhase === "recording" ? "结束语音输入" : voicePhase === "transcribing" ? "正在转写" : "语音输入"} aria-pressed={voicePhase === "recording"} data-voice-phase={voicePhase} disabled={voicePhase === "transcribing"} onClick={() => void toggleVoice()}>
             {voicePhase === "recording"
@@ -1796,6 +2014,8 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, thinkLevels, 
   const vendors = [...new Set(models.map(vendorOf))];
   const [active, setActive] = useState<{ vendor: string; row: HTMLElement; focus: boolean } | null>(null);
   const [closing, setClosing] = useState(false);
+  /** 开发者详情：只影响过程展示（trace 行默认展开参数 / 返回），偏好记本机 */
+  const dev = useSyncExternalStore(subscribeDevDetails, devDetails, devDetails);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null); const flyRef = useRef<HTMLDivElement>(null); const closeTimer = useRef<number | null>(null);
   const box = (el: HTMLElement) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; };
@@ -1870,6 +2090,14 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, thinkLevels, 
         保证滑块始终露在弹层里；只有多于 1 档才渲染（组件内部也兜一层）。
         档位 / 当前值 / 改写回调都来自上面 #aThinkLevel 那一套 thinkLevels / thinkLevel / setThinkLevel */}
     {thinkLevels.length > 1 ? <div className="model-effort"><EffortSlider levels={thinkLevels} value={thinkLevel} onChange={onThinkChange} /></div> : null}
+    {/* 开发者详情：只影响过程展示的开关，不改变发给模型的任何参数 */}
+    <div className="model-dev">
+      <button className="model-dev-row" type="button" role="switch" aria-checked={dev} data-on={dev ? "1" : "0"} onClick={() => toggleDevDetails()}>
+        <Icon name="code" size="s" />
+        <span className="nm">开发者详情<span className="d">过程里展开参数与返回，只影响过程展示</span></span>
+        <span className="ap2-dev-switch" aria-hidden="true" />
+      </button>
+    </div>
     {active && typeof document !== "undefined" ? createPortal(
       <div className={"model-flyout model-flyout-portal" + (place ? " combo-flyout" : "") + (closing ? " closing" : "")} id="agent-model-options" role="group" aria-label={active.vendor + "模型"} ref={flyRef}
         onPointerDown={(e) => e.stopPropagation()}
@@ -1925,7 +2153,6 @@ const AUTONOMY_MODES = [
     ["managed", "shield", "托管", "先定平台 / 模型与生成次数上限，按预算自动推进"],
 ] as const;
 
-const toolIcon = (label: string): Parameters<typeof Icon>[0]["name"] => /读取|检查|计算/.test(label) ? "eye" : /连线|连入|连到/.test(label) ? "link" : /新建|创建/.test(label) ? "plus" : /生成|运行/.test(label) ? "sparkle" : /排布|整理/.test(label) ? "grid" : /记忆/.test(label) ? "brain" : "bolt";
 /** 老线程里用户气泡混进的内部提示词（以前把发给后端的 goal 原样存进了线程）：显示 / 复制时剥掉。
  *  新消息发送时已经单独存了给人看的文字（threadText），这里只兜老数据。顺带修掉问答回答里「1. 1.」的重复编号。 */
 const LEGACY_SKILL_RE = /\n*本轮按技能「([^」\n]+)」来做。/;
@@ -2098,9 +2325,10 @@ type MsgProps = {
   onQa: (card: QaCard, skip: boolean) => void;
   onApprovePlan: (steps: AgentTaskPlan["steps"]) => void;
   onRegenerate: (items: AgentRegenerateItem[]) => void;
+  onRetryStep: (step: ToolStep, mode: StepRetryMode) => void;
 };
 
-function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, onSkillInstallConfirm, onSkillInstallCancel, onQa, onApprovePlan, onRegenerate }: MsgProps) {
+function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, onSkillInstallConfirm, onSkillInstallCancel, onQa, onApprovePlan, onRegenerate, onRetryStep }: MsgProps) {
   const nw = isNew ? " new" : "";
   const [reviewOpen, setReviewOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
@@ -2133,6 +2361,8 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     /* 引用缩略图：右对齐、最多 6 个；没有图用线性图标；ctx 为空整排不渲染 */
     const refs = ctx.filter((c) => c.kind !== "app").slice(0, 6);
     return <div className={"msg u" + nw} data-i={i} data-msg-id={m.id}>
+      {/* 运行中补充：只在本机加一条「已收到补充」的标记，正文已 POST 给 steer */}
+      {m.origin === "steer" ? <div className="ap-pol-steerrow" data-steer-msg><span className="ap-pol-steer-tag"><Icon name="check" size="xs" />已收到补充</span></div> : null}
       {refs.length ? <div className="ap2-refs" aria-label="这条消息引用的节点">
         {refs.map((c, index) => <button key={(c.id || c.title) + ":" + index} type="button" className={"ap2-ref" + (c.src ? "" : " is-icon")} title={c.title}
           onClick={() => { if (c.id) focus(c.id); }}>
@@ -2209,7 +2439,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
   const searching = searchCards.some((card) => card.status === "searching");
   const searchSources = searchCards.reduce((n, card) => n + card.sources.length, 0);
   return <div className={"msg a" + nw + (isLastAssistant ? " is-last" : "")} data-i={i} data-msg-id={m.id}>
-    <Proc m={m} />
+    <Proc m={m} ctl={ctl} onRetryStep={onRetryStep} />
     {m.heartbeat && !m.streaming ? <HeartbeatLine hb={m.heartbeat} /> : null}
     {searchCards.length ? <div className="ap2-foldrow">
       <button className="ap2-fold" type="button" aria-expanded={searchOpen} onClick={() => setSearchOpen((v) => !v)}>
@@ -2224,7 +2454,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     {m.compactions?.length ? <CompactNotice key={m.compactions[m.compactions.length - 1].id} notice={m.compactions[m.compactions.length - 1]} times={m.compactions.length} /> : null}
     {m.origin === "agent" ? <div className="ap2-proactive" data-origin="agent"><Icon name="sparkle" size="xs" /><span>助手主动发来</span></div> : null}
     {m.streaming && !m.text ? <div aria-hidden="true" className="ap2-skeleton"><Skeleton className="ap2-skeleton-line" /><Skeleton className="ap2-skeleton-line is-short" /><Skeleton className="ap2-skeleton-line" /></div> : null}
-    {m.text ? <Message align="start" className="ap2-msg-a"><MessageContent className="ap2-mc"><div className="md-chat ap2-bub-a"><Markdown streaming={m.streaming} text={aText} /></div></MessageContent></Message> : null}
+    {m.text ? <Message align="start" className="ap2-msg-a"><MessageContent className="ap2-mc"><div className="md-chat ap2-bub-a" data-streaming={m.streaming ? "1" : undefined}><Markdown streaming={m.streaming} text={aText} /></div></MessageContent></Message> : null}
     {m.webImages?.length ? <div className="ap2-foldrow">
       <button className="ap2-fold" type="button" aria-expanded={imagesOpen} onClick={() => setImagesOpen((v) => !v)}>
         <Icon name="image" size="xs" />
@@ -2299,14 +2529,16 @@ function MessageTime({ at }: { at?: number }) {
 /** 长任务心跳：一行很轻的状态（正在思考 / 审查中 · 已 N 秒），本地每秒走一格 */
 function HeartbeatLine({ hb }: { hb: NonNullable<AgentMsg["heartbeat"]> }) {
   const [elapsed, setElapsed] = useState(hb.elapsedMs);
+  // 计时按 0.1 秒刷新（第三轮第 7 条）；1 分钟后改成「X 分 Y 秒」，不刷一长串小数
   useEffect(() => {
     setElapsed(hb.elapsedMs);
-    const timer = window.setInterval(() => setElapsed((value) => value + 1000), 1000);
+    const timer = window.setInterval(() => setElapsed((value) => value + 100), 100);
     return () => window.clearInterval(timer);
   }, [hb.elapsedMs, hb.stage]);
   // 进程行（ap2-proc-live）已经写着「正在思考」，这里再写一次就出现两行相同的字；改成「运行中」区分开
   const label = hb.stage === "review" ? "审查中" : hb.stage === "tools" ? "执行工具中" : "运行中";
-  return <div className="ap2-hb-line" data-heartbeat={hb.stage}><i className="dot" /><span>{label + " · 已 " + Math.max(0, Math.floor(elapsed / 1000)) + " 秒"}</span></div>;
+  const clock = Math.max(0, elapsed) < 60000 ? (Math.max(0, elapsed) / 1000).toFixed(1) + " 秒" : Math.floor(elapsed / 60000) + " 分 " + Math.floor((elapsed % 60000) / 1000) + " 秒";
+  return <div className="ap2-hb-line" data-heartbeat={hb.stage}><i className="dot" /><span>{label + " · 已 " + clock}</span></div>;
 }
 
 /** 回复前的一行「完成前自检」：通过就一行字；未通过可以展开看逐条未满足项；pending 项只标「待核对」，不算未通过 */
@@ -2327,150 +2559,15 @@ function SelfCheckLine({ check }: { check: SelfCheckResult }) {
   </div>;
 }
 
-/** 这一条思考是不是「反思」：后端 thought 事件的 kind=reflect（老数据没有 kinds 就一律不标） */
-const isReflect = (th: AgentMsg["think"], index: number) => String(th?.kinds?.[index] || "") === "reflect";
-
-function Proc({ m }: { m: AgentMsg }) {
-  const tools = m.tools || []; const th = m.think;
-  const reasoning = m.reasoning || "";
-  /** 展开了「代码」的步骤（按下标）：参数 / 返回用代码块显示，带复制 */
-  const [codeOpen, setCodeOpen] = useState<Set<number>>(() => new Set());
-  /* 思考 / 步骤各收成一行：默认收起，点开才看灰色摘要与每步的真实参数 */
-  const [thinkOpen, setThinkOpen] = useState(() => m.procOpen === true);
-  const [stepsOpen, setStepsOpen] = useState(() => m.procOpen === true);
-  const live = !!th?.live || tools.some((t) => t.state === "run") || (!!m.streaming && !m.took);
-  /** 思考行只认 think.live：工具已经在跑时思考早就结束了，不能再显示「思考中」 */
-  const thinkLive = !!th?.live;
-  /** 运行中每秒走一格：思考时长要跟着走，不能停在 0 秒 */
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => tick((n) => n + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [live]);
-  const reviewMiss = (t: (typeof tools)[number]) => t.state === "error" && /审查|自检|review/i.test(String(t.label || "") + " " + String(t.tool || ""));
-  const labelOf = (t: (typeof tools)[number]) => toolStepLabel(t.tool, t.label);
-  const done = tools.filter((t) => t.state === "done" || reviewMiss(t)).length;
-  const fmtDur = (s: number) => { const n = Math.max(0, Math.round(s)); return n >= 60 ? Math.floor(n / 60) + " 分 " + (n % 60) + " 秒" : n + " 秒"; };
-  /** 思考时长：历史记录没存、secs 是 0 时不要显示「思考了 0 秒」 */
-  const secs = Number(th?.secs) || 0;
-  const elapsed = thinkLive && m.at ? Math.max(secs, Math.floor((Date.now() - m.at) / 1000)) : secs;
-  /** 进行中那行跟一句「在做什么」：只认 state=run 的那一步，没有就让调用方写「正在准备」 */
-  const runningLabel = (() => {
-    const hit = [...tools].reverse().find((t) => t.state === "run");
-    if (!hit) return "";
-    const raw = String(hit.label || "").trim().replace(/^正在准备：/, "");
-    // 描述是人话就直接用；描述里带原始工具名时换成中文动作（不把 mcp:novai/... 摆出来）
-    const zh = toolStepLabel(hit.tool, raw);
-    if (zh && zh !== "步骤") return zh;
-    if (hit.cmd) return String(hit.cmd).slice(0, 60);
-    return zh;
-  })();
-  /* 没有真正的思考内容（后端只建了个空 think）就不占一行 */
-  const hasThink = !!reasoning || (!!th && (th.live || th.lines.length > 0 || (Number(th.secs) || 0) >= 1));
-  const showSteps = tools.length > 0;
-  /** 步骤行只把「真的有步骤在跑」当进行中；正文流式时步骤已经做完了 */
-  const stepLive = tools.some((t) => t.state === "run");
-  if (!hasThink && !showSteps && !m.selfCheck) return null;
+/** 处理过程：思考 / 操作 / 命令分行交给 AgentTrace；旧数据（没有快照事件）由它内部的 fallbackTrace 兜底。
+ *  回复前自检不属于 trace，仍挂在这一行下面。 */
+function Proc({ m, ctl, onRetryStep }: { m: AgentMsg; ctl: Ctl; onRetryStep: (step: ToolStep, mode: StepRetryMode) => void }) {
   return <>
-    {hasThink ? <Collapsible className={"ap2-proc ap2-proc-think" + (thinkLive ? " is-live" : "")} onOpenChange={setThinkOpen} open={thinkOpen}>
-      <CollapsibleTrigger aria-live={thinkLive ? "polite" : undefined} className="ap2-proc-hd">
-        {thinkLive ? <Spinner className="ap2-spin" size="sm" /> : null}
-        <span className={thinkLive ? "ap2-shimmer" : undefined}>{thinkLive ? "思考中 · " + fmtDur(elapsed) : (elapsed >= 0.5 ? "思考了 " + fmtDur(elapsed) : "思考过")}</span>
-        {thinkLive && runningLabel ? <span className="ap2-proc-cmd" title={runningLabel}>{runningLabel}</span> : null}
-        {thinkLive && !runningLabel ? <i aria-hidden="true" className="ap2-dots"><b /><b /><b /></i> : null}
-        <span className="ap2-proc-caret"><Icon name="right" size="xs" /></span>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="ap2-proc-body">
-        {thinkLive && reasoning ? <ReasonPeek text={reasoning} /> : null}
-        {th?.lines.length ? <div className="ap2-think-text">{th.lines.map((l, k) => <p key={k}>{isReflect(th, k) ? <span className="ap2-reflect">反思</span> : null}{l}</p>)}</div> : null}
-        {!thinkLive && reasoning ? <details className="ap2-reason-fold" data-think-reason-fold>
-          <summary><Icon name="brain" size="xs" /><span>模型推理原文</span><Icon name="right" size="xs" /></summary>
-          <div className="ap2-think-reason" data-think-reason>{reasoning}</div>
-        </details> : null}
-        {!th?.lines.length && !reasoning ? <div className="ap2-think-text"><p>这次没有返回思考内容。</p></div> : null}
-      </CollapsibleContent>
-    </Collapsible> : null}
-    {showSteps ? <Collapsible className="ap2-proc ap2-proc-steps" onOpenChange={setStepsOpen} open={stepsOpen}>
-      <CollapsibleTrigger className="ap2-proc-hd">
-        <span>{stepLive ? "执行了 " + done + "/" + tools.length + " 步" : "执行了 " + tools.length + " 步"}
-          {!stepLive && m.took && m.took >= 1 ? <span className="ap2-proc-count"> · 用时 {fmtDur(m.took)}</span> : null}</span>
-        {stepLive && runningLabel ? <span className="ap2-proc-cmd" title={runningLabel}>{runningLabel}</span> : null}
-        {stepLive && !runningLabel ? <span className="ap2-proc-cmd">正在准备</span> : null}
-        <span className="ap2-proc-caret"><Icon name="right" size="xs" /></span>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="ap2-proc-body">
-        <div className="ap2-steps">{tools.map((t, k) => (
-          <Item className={"ap2-step " + (reviewMiss(t) ? "miss" : t.state)} key={k}>
-            <ItemMedia className="ap2-step-chip">
-              {t.state === "run" ? <Spinner size="sm" /> : <Icon name={reviewMiss(t) ? "eye" : t.state === "error" ? "alert" : t.state === "skip" ? "right" : toolIcon(labelOf(t))} size="xs" />}
-            </ItemMedia>
-            <ItemContent>
-              <ItemTitle className="ap2-step-text" title={t.cmd || undefined}>{labelOf(t)}</ItemTitle>
-              {codeOpen.has(k) ? <StepCode step={t} /> : null}
-            </ItemContent>
-            {stepHasCode(t) ? <button type="button" className={"ap2-step-code-btn" + (codeOpen.has(k) ? " on" : "")} aria-expanded={codeOpen.has(k)} aria-label={codeOpen.has(k) ? "收起代码" : "查看代码"} title={codeOpen.has(k) ? "收起代码" : "查看参数与返回"}
-              onClick={() => setCodeOpen((cur) => { const next = new Set(cur); if (next.has(k)) next.delete(k); else next.add(k); return next; })}><Icon name="code" size="xs" /></button> : null}
-            <ItemActions className="ap2-step-secs">
-              {reviewMiss(t) ? <Badge className="ap2-step-badge">未通过</Badge>
-                : t.state === "done" ? (t.secs != null && Number(t.secs) >= 0.05 ? t.secs + "s" : "")
-                : t.state === "skip" || t.state === "error" || t.state === "wait" ? <Badge className="ap2-step-badge">{t.state === "skip" ? "跳过" : t.state === "error" ? "失败" : "待执行"}</Badge> : null}
-            </ItemActions>
-          </Item>
-        ))}</div>
-      </CollapsibleContent>
-    </Collapsible> : null}
+    <AgentTraceV2 m={m} onRetryStep={onRetryStep}
+      onHoverNode={(id) => ctl.store.setUI({ hlNode: id })}
+      onFocusNode={(id) => { if (ctl.store.state.ui.agentFull) ctl.store.setUI({ agentFull: false }); setTimeout(() => ctl.focusNode(id), 60); }} />
     {m.selfCheck ? <SelfCheckLine check={m.selfCheck} /> : null}
   </>;
-}
-/** 推理原文的「窥视窗」：收起态只露最后几行，新内容进来自动滚到底；点上面那行展开看全文 */
-function ReasonPeek({ text }: { text: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [text]);
-  return <div className="ap2-reason-peek" ref={ref} aria-live="polite" data-reason-peek>{text.slice(-1200)}</div>;
-}
-
-const STEP_CODE_HIDE = new Set(["canvas_id", "description"]);
-/** 代码区里的参数：去掉画布 id / 描述这类噪音，长字符串截断，避免一个提示词把面板撑爆 */
-function stepArgsForCode(args: unknown): unknown {
-  if (!args || typeof args !== "object" || Array.isArray(args)) return args;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
-    if (STEP_CODE_HIDE.has(key) || value === undefined || value === null || value === "") continue;
-    out[key] = typeof value === "string" && value.length > 2000 ? value.slice(0, 2000) + "…（已截断）" : value;
-  }
-  return out;
-}
-const stepJson = (value: unknown, limit = 6000): string => {
-  let text = "";
-  try { text = typeof value === "string" ? value : JSON.stringify(value, null, 2); } catch { text = String(value); }
-  return text.length > limit ? text.slice(0, limit) + "\n…（已截断，共 " + text.length + " 字）" : text;
-};
-const stepHasCode = (t: ToolStep) => {
-  const args = stepArgsForCode(t.args);
-  return (!!args && typeof args === "object" && Object.keys(args as object).length > 0) || (t.result !== undefined && t.result !== null) || !!t.error || !!t.cmd;
-};
-/** 代码围栏：内容里自带 ``` 时加长围栏，免得提前收尾 */
-const fence = (lang: string, body: string) => { const ticks = body.includes("```") ? "````" : "```"; return ticks + lang + "\n" + body + "\n" + ticks; };
-/** 步骤的「代码」区：命令 / 参数 / 返回（技能脚本把 stdout / stderr 拆出来单独给），用 Markdown 代码块渲染，自带复制 */
-function StepCode({ step }: { step: ToolStep }) {
-  const blocks: string[] = [];
-  const args = stepArgsForCode(step.args);
-  const hasArgs = !!args && typeof args === "object" && Object.keys(args as object).length > 0;
-  if (step.cmd) blocks.push("**命令**\n\n" + fence("bash", step.cmd));
-  if (hasArgs) blocks.push("**参数**\n\n" + fence("json", stepJson(args)));
-  const result = step.result as Record<string, unknown> | undefined;
-  if (step.tool === "run_skill_script" && result && typeof result === "object") {
-    if (result.stdout) blocks.push("**输出**\n\n" + fence("text", stepJson(String(result.stdout))));
-    if (result.stderr) blocks.push("**错误输出**\n\n" + fence("text", stepJson(String(result.stderr))));
-    const rest = { ...result }; delete rest.stdout; delete rest.stderr;
-    blocks.push("**结果**\n\n" + fence("json", stepJson(rest)));
-  } else if (result !== undefined && result !== null) {
-    blocks.push("**返回**\n\n" + fence(typeof result === "string" ? "text" : "json", stepJson(result)));
-  }
-  if (step.error) blocks.push("**失败原因**\n\n" + fence("text", step.error));
-  if (!blocks.length) return null;
-  return <div className="ap2-step-code"><Markdown text={blocks.join("\n\n")} /></div>;
 }
 /** 这些终态无需再解释，任务卡收起；失败 / 阻塞 / 等待批准仍然保留 */
 /** 回复里引用的节点（TapNow 的 mention 胶囊）：点一下定位到画布 */
@@ -3275,13 +3372,14 @@ function debugSkillMessages(): AgentMsg[] {
 /** 验收口：?debugContext=1 / =unknown 注入一条带真实分层的助手消息。
  *  事件先按后端形状造出来，再走同一个解析函数，验收时看到的就是真实链路的渲染结果。
  *  known = 模型窗口已知（有百分比）；unknown = 窗口未知（只显示绝对值，不显示猜的百分比）。 */
-function debugContextMessages(kind: "known" | "unknown", compact: boolean): AgentMsg[] {
+function debugContextMessages(kind: "known" | "unknown", compact: boolean, window: number): AgentMsg[] {
     const layers = { system: 13557, memory: 640, history: 1240, canvas: 4769, transcript: 2680, instruction: 214 };
     const used = Object.values(layers).reduce((sum, tokens) => sum + tokens, 0);
-    const known = kind !== "unknown";
+    // 窗口来自当前模型的 context_window（拿不到就是 0）：不写死 200K，也不拿估算值假装百分比
+    const known = kind !== "unknown" && window > 0;
     const events: Array<Record<string, any>> = [{
         eventType: "context_usage",
-        safePayload: { used_tokens: used, max_tokens: known ? 200000 : 0, percentage: known ? Math.round(used * 1000 / 200000) / 10 : null, source: "estimate", round: 3, layers },
+        safePayload: { used_tokens: used, max_tokens: known ? window : 0, percentage: known ? Math.round(used * 1000 / window) / 10 : null, source: "estimate", round: 3, layers },
     }];
     if (compact) events.push(
         { eventType: "context_compacted", safePayload: { id: "debug-cc:fold", level: "fold", before_tokens: 31800, after_tokens: 24100, round: 2 } },
@@ -3310,9 +3408,25 @@ function debugStreamScript(a: AgentState, mode: "hold" | "done" | "json" | "json
     const jsonChunks = ['{"thought":"先看画布', '上已有的封面，', '再把标题压到 18 字",', '"steps":[{"tool":"read_node",', '"description":"读取画布与选中节点"}],', '"roadmap":[]}'];
     let reasoning = ""; let text = ""; let ri = 0; let ti = 0; let prepareTicks = 0; let jsonIndex = 0; let rawJson = "";
     let phase: "reason" | "json" | "prepare" | "step" | "reply" | "end" = "reason";
+    const streamStart = performance.now();
+    // 回放也走真实的过程记录通路：每个事件刷新一次 trace，运行中最后一段推理标 live（和真实任务一致）
+    const rememberStream = (isLive: boolean) => {
+        const items: TraceItem[] = [];
+        if (reasoning) items.push({ kind: "reason", key: "dbg-reason", title: "", body: reasoning, secs: (performance.now() - streamStart) / 1000, live: isLive });
+        (m.tools || []).forEach((step, index) => items.push({ kind: "tool", key: "dbg-t" + index, steps: [step] }));
+        rememberTrace(m.id, items);
+    };
+    // 验收探针：每个事件落地的时刻（毫秒），用来量「界面最后一帧 - 最后一个事件」
+    const mark = () => {
+        const now = performance.now();
+        const probe = window as unknown as Record<string, unknown>;
+        probe.__apStreamLastEventAt = now;
+        const list = (probe.__apStreamEvents as number[] | undefined) || (probe.__apStreamEvents = []);
+        list.push(now);
+    };
     const timer = window.setInterval(() => {
         if (phase === "reason") {
-            if (ri < reasonChunks.length) { reasoning += reasonChunks[ri]; ri += 1; a.patchMessage(m, { reasoning }); return; }
+            if (ri < reasonChunks.length) { reasoning += reasonChunks[ri]; ri += 1; mark(); a.patchMessage(m, { reasoning }); rememberStream(true); return; }
             phase = jsonIndex < jsonChunks.length ? "json" : "prepare"; return;
         }
         if (phase === "json") {
@@ -3321,35 +3435,37 @@ function debugStreamScript(a: AgentState, mode: "hold" | "done" | "json" | "json
             // json-raw = 模拟修复前：原样塞进气泡，用来出「前后对比」的对比图。
             if (jsonIndex < jsonChunks.length) {
                 rawJson += jsonChunks[jsonIndex]; jsonIndex += 1;
-                a.patchMessage(m, { text: mode === "json-raw" ? rawJson : (looksLikeDecisionJson(rawJson) ? "" : rawJson), streaming: true });
+                mark(); a.patchMessage(m, { text: mode === "json-raw" ? rawJson : (looksLikeDecisionJson(rawJson) ? "" : rawJson), streaming: true });
                 return;
             }
             phase = "prepare"; return;
         }
         if (phase === "prepare") {
             // 占位行停留一段时间（真实后端准备工具也可能几十毫秒到几百毫秒）
-            if (!m.tools?.length) { a.patchMessage(m, { tools: [{ label: "正在准备：读取画布与选中节点", state: "run", callId: "delta:1", tool: "read_node", provisional: true }] }); return; }
+            if (!m.tools?.length) { mark(); a.patchMessage(m, { tools: [{ label: "正在准备：读取画布与选中节点", state: "run", callId: "delta:1", tool: "read_node", provisional: true }] }); rememberStream(true); return; }
             prepareTicks += 1;
             if (prepareTicks < 4) return;
             phase = "step"; return;
         }
         if (phase === "step") {
-            a.patchMessage(m, { tools: [{ label: "读取画布与选中节点", state: "run", callId: "step:0", tool: "read_node" }] });
+            mark(); a.patchMessage(m, { tools: [{ label: "读取画布与选中节点", state: "run", callId: "step:0", tool: "read_node" }] }); rememberStream(true);
             phase = "reply"; return;
         }
         if (phase === "reply") {
-            if (ti < replyChunks.length) { text += replyChunks[ti]; ti += 1; a.patchMessage(m, { text, streaming: true }); return; }
+            if (ti < replyChunks.length) { text += replyChunks[ti]; ti += 1; mark(); a.patchMessage(m, { text, streaming: true }); rememberStream(true); return; }
             phase = "end"; return;
         }
         window.clearInterval(timer);
         if (mode === "done" || mode === "json" || mode === "json-raw") {
-            a.patchMessage(m, {
+            mark(); a.patchMessage(m, {
                 text, streaming: false, took: 3.2, reasoning,
                 think: { live: false, open: false, secs: "3.2", lines: ["整体方案：沿用冷白光与左上留白，改三张封面的标题与尺寸"] },
                 tools: [{ label: "读取画布与选中节点", state: "done", secs: "0.4", callId: "step:0", tool: "read_node" }],
             });
             a.setThreadBusy(threadId, false);
+            rememberStream(false);
             a.emit();
+            (window as unknown as Record<string, unknown>).__apStreamEnd = true;
         }
     }, 180);
 }
@@ -3369,6 +3485,63 @@ function debugCjkMessage(): AgentMsg {
         "6. 没配对的星号不动：这里是 **未配对 收工。",
     ].join("\n");
     return { id: mid(), role: "a", at: Date.now(), took: 0.6, text, think: { live: false, open: false, secs: "0.6", lines: [] } };
+}
+/** 验收口：?debugPolish=trace|fold|retry|steer|done 注入第三轮的状态（只在前端内存，不发请求、不写服务端）。
+ *  trace = 思考流式 + 工具正在/完成；fold = 运行中超过 5 步（前面 N 步）；retry = 失败步骤 + 三个出口；
+ *  steer = 忙碌 + 一条「已收到补充」；done = 完成后的收尾摘要（原始推理只在开发者详情里）。 */
+function debugPolishState(mode: string): { msgs: AgentMsg[]; busy?: boolean } {
+  const at = Date.now();
+  if (mode === "trace") {
+    const id = mid();
+    const body = "先看画布上已有的封面节点和尺寸，确认这轮要改的是「阶段二」那三张封面；冷白光和左上留白的设定沿用，标题文案压到 18 字以内，尺寸保持 3:4 竖版。";
+    const tools: ToolStep[] = [
+      { label: "读取画布与选中节点", state: "done", secs: "0.4", tool: "read_node", callId: "debug-pol:1", args: { node_id: "dbg-node-1" } },
+      { label: "按参考图生成主图", state: "run", tool: "generate_image", callId: "debug-pol:2", args: { prompt: "冷白光，左上留白，3:4 竖版", ratio: "3:4", count: 1, node_id: "dbg-node-2" } },
+    ];
+    rememberTrace(id, [
+      { kind: "reason", key: "pol-r1", title: "先核对画布上的三张封面", body, secs: 2.6, live: true },
+      { kind: "tool", key: "pol-t1", steps: [tools[0]] },
+      { kind: "tool", key: "pol-t2", steps: [tools[1]] },
+    ]);
+    return { msgs: [{ id, role: "a", at, text: "", streaming: true, think: { live: true, open: false, secs: "2.6", lines: ["先核对画布上的三张封面"] }, tools }] };
+  }
+  if (mode === "fold") {
+    const id = mid();
+    const labels = ["读取画布与选中节点", "读取表格", "创建节点", "更新节点", "生成图片", "生成图片", "查看图片", "整理结果节点"];
+    const tools: ToolStep[] = labels.map((label, index) => ({
+      label, state: index === labels.length - 1 ? "run" : "done", secs: index === labels.length - 1 ? undefined : "0.4",
+      tool: index === 4 || index === 5 ? "generate_image" : index === 0 ? "read_node" : "update_node", callId: "debug-fold:" + index,
+    }));
+    rememberTrace(id, [
+      { kind: "reason", key: "fold-r1", title: "先看画布，再批量生成", body: "先读一遍画布，确认要生成的三张图都在，再按顺序改参数、生成、整理。", secs: 4.2, live: true },
+      ...tools.slice(0, 6).map((step, index) => ({ kind: "tool" as const, key: "fold-t" + index, steps: [step] })),
+      { kind: "tool" as const, key: "fold-run", steps: [tools[6], tools[7]] },
+    ]);
+    return { msgs: [{ id, role: "a", at, text: "", streaming: true, think: { live: true, open: false, secs: "4.2", lines: [] }, tools }] };
+  }
+  if (mode === "retry") {
+    const tools: ToolStep[] = [
+      { label: "读取画布与选中节点", state: "done", secs: "0.4", tool: "read_node", callId: "debug-retry:1" },
+      { label: "生成图片", state: "error", tool: "generate_image", callId: "debug-retry:2", error: "模型返回 429：请求过于频繁，请稍后再试", args: { prompt: "冷白光 3:4 竖版", ratio: "3:4", count: 1, node_id: "dbg-node-2" }, result: { error: "rate_limited" } },
+    ];
+    return { msgs: [{ id: mid(), role: "a", at, took: 6.4, text: "前两张改完了，第三张生成失败：模型接口限流。", think: { live: false, open: false, secs: "6.4", lines: ["两张成功，一张被限流"] }, tools }] };
+  }
+  if (mode === "steer") {
+    const tools: ToolStep[] = [{ label: "按参考图生成主图", state: "run", tool: "generate_image", callId: "debug-steer:1", args: { prompt: "冷白光，左上留白", ratio: "3:4" } }];
+    return { busy: true, msgs: [
+      { id: mid(), role: "a", at, text: "", streaming: true, think: { live: true, open: false, secs: "8.0", lines: [] }, tools, task: { taskId: "debug-run-steer", status: "RUNNING" } },
+      { id: mid(), role: "u", at: at + 1000, text: "标题再压小一点，右下角留出 logo 位。", origin: "steer" },
+    ] };
+  }
+  if (mode === "done") {
+    const tools: ToolStep[] = [
+      { label: "读取画布与选中节点", state: "done", secs: "0.4", tool: "read_node", callId: "debug-done:1" },
+      { label: "生成图片", state: "done", secs: "6.2", tool: "generate_image", callId: "debug-done:2" },
+      { label: "查看图片", state: "done", secs: "0.3", tool: "view_image", callId: "debug-done:3" },
+    ];
+    return { msgs: [{ id: mid(), role: "a", at, took: 12.3, text: "三张封面改好了，标题都压到 18 字以内。", think: { live: false, open: false, secs: "12.3", lines: ["整体方案：沿用冷白光与左上留白，改三张封面的标题与尺寸"] }, tools }] };
+  }
+  return { msgs: [] };
 }
 /** 验收口：?debugThinking=1 注入一条「正在思考 + 一步执行中」的消息（只在前端内存，不发请求、不写服务端） */
 function debugThinkingMessage(): AgentMsg {

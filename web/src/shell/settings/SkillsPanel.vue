@@ -408,7 +408,7 @@ onMounted(() => { load(); loadToken(); loadRelay(); loadScriptGuard(); });
         <Teleport to="#nv-layer">
             <div v-if="dlg" class="gh-scrim" @mousedown.self="dlg = false">
                 <div class="gh" role="dialog" aria-modal="true" aria-label="从 GitHub 安装技能">
-                    <div class="gh-h"><div><h3>从 GitHub 安装技能</h3><p>粘贴仓库链接，自动读取里面的 SKILL.md；只下载这个文件，不运行仓库里的任何代码。</p></div>
+                    <div class="gh-h"><div><h3>从 GitHub 安装技能</h3><p>粘贴仓库链接，读取 SKILL.md 和同目录下的其它文件（单文件 1MB、整包 10MB 上限），不运行仓库里的任何代码。</p></div>
                         <button type="button" class="nv-icon-btn sm round" aria-label="关闭" @click="dlg = false"><NvIcon name="x" /></button></div>
                     <label class="fld"><span>仓库地址</span><input v-model="gh.url" class="inp mono" placeholder="https://github.com/用户名/仓库" @keydown.enter="installGithub()"></label>
                     <div class="two">

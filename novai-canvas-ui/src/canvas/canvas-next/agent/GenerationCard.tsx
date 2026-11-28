@@ -8,19 +8,18 @@ import {
 } from "../model";
 import { Icon } from "../ui/Icon";
 import { ratioDisplayLabel } from "../originalRatio";
-import { Badge } from "@/components/hexta/badge";
 import { Button } from "@/components/hexta/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/hexta/card";
+import { Card, CardContent, CardHeader } from "@/components/hexta/card";
 import { Checkbox } from "@/components/hexta/checkbox";
 import { Textarea } from "@/components/hexta/textarea";
 import { Item, ItemContent, ItemGroup } from "@/components/hexta/item";
 import { ComboMenu } from "../ui/combo";
 import { OptCards, ratioShape } from "../ui/OptCards";
 import { openPop } from "../ui/overlay";
-import { useS } from "../ui/ctx";
+import { useCtl, useS } from "../ui/ctx";
 import {
   TEXT_OUTPUT_MODES, applyUnifiedValues, buildGenerationApproveSteps, buildUnifiedPlan, clampRowParams,
-  countOptions, countPlan, durationOptions, generationReady, groupPlanSteps, imageRatioOptions, imageResolutionOptions, maxBatchOf,
+  countOptions, countPlan, durationOptions, findExplicitPlanModel, generationReady, groupPlanSteps, imageRatioOptions, imageResolutionOptions, maxBatchOf,
   mjWithVersion, pruneUnifiedValues, readAudioRowParams, readPlanParams, readTextRowParams, rowFromNodeParams,
   splitModelId, stepCardKind, unifiedValueCount, videoModeOptions, videoRatioOptions, videoResOptions,
   type ApproveRow, type CardKind, type PlanStep, type StepKindGroup, type TriState, type UnifiedGroup, type UnifiedItem,
@@ -30,12 +29,13 @@ import "./message-cards.css";
 
 /**
  * 待生成卡片：助手已经在画布上建好节点、写好提示词、连好线，但还没有生成。
- * 用户在这里给每个节点选模型（不预选、不默认）、比例、分辨率、张数 / 时长，点「执行生成」才真正开跑。
+ * 一张卡内按类型分组（图片 / 视频 / 文本 / 配音），组内是节点行；每行可展开收起，
+ * 模型默认预选「上次在这类用过的」，没有记录就用助手默认（用户随时可以改）。
  * 参数是两列字段格（10px 标签 + 11.5px 值 + 右侧线性 caret），模型一步选完，其余收进「更多设置」。
  * 批准给后端的就是对这些节点的 run_generation（带 settings，折叠不会丢键）。
  */
 /** 行 = 一个节点这次要用的全部参数 + 卡片自己的展开状态；参数默认值读节点现有 params，读不到按模型能力第一档 */
-type Row = ApproveRow & { editing: boolean };
+type Row = ApproveRow & { editing: boolean; open: boolean };
 type NodeInfo = { node_id: string; title: string; kind: string; prompt?: string };
 /** 参数的一个可选值：写回动作由选项自己带着，字段和「更多设置」共用同一份定义 */
 type ParamChoice = { value: string; label: string; shape?: ReactNode; pick: () => void };
@@ -49,10 +49,6 @@ type ParamSpec = { core: ParamItem[]; more: ParamGroup[] };
 const kindOf = stepCardKind;
 
 const KIND_LABEL: Record<string, string> = { image: "图片", video: "视频", text: "文本", audio: "配音" };
-/** 拆卡后每张卡头的那颗线性图标（和行里的种类徽标同一套语义） */
-const KIND_ICON: Record<string, "image" | "video" | "text" | "audio" | "cube"> = {
-  image: "image", video: "video", text: "text", audio: "audio",
-};
 
 /** 卡片参数里会跟着节点数据更新的字段（用户动过的不再同步） */
 const SYNC_KEYS: Array<keyof ApproveRow> = [
@@ -88,17 +84,16 @@ const differsFrom = (r: Row, base: Row) => (key: string): boolean => {
 const mjVersionName = (version: string) => /^niji/i.test(version) ? version.replace(/^niji\s*/i, "Niji ") : "v" + version;
 const mjVersionLabel = (mj: MjParams | undefined) => mj?.version ? mjVersionName(mj.version) : "默认";
 
-function initRow(step: PlanStep, kind: CardKind | null, models: ModelSpec[], prompt = "", nodeParams: Record<string, any> | null = null): Row {
+function initRow(step: PlanStep, kind: CardKind | null, models: ModelSpec[], prompt = "", nodeParams: Record<string, any> | null = null, presetModelId = ""): Row {
   const base: Row = {
     on: true, modelId: "", ratio: "", resolution: "", count: 1, duration: 5, mode: "",
-    audio: false, prompt, editing: false,
+    audio: false, prompt, editing: false, open: false,
     quality: "", thinking: "default", outputFormat: "", background: false, search: false,
     style: "无", camera: { ...DEFAULT_CAMERA }, times: 1, genMode: "", turbo: false, draft: false, multiShot: false,
     output: "text", think: "", audioKind: "", audioDur: "",
   };
   if (kind === "image" || kind === "video") {
     const p = readPlanParams(step, kind, models);
-    // 模型故意不取 readPlanParams 的兜底（列表第一个）：用户要自己选
     Object.assign(base, {
       ratio: p.ratio, resolution: p.resolution, count: p.count, duration: p.duration, mode: p.mode,
       audio: kind === "video" ? p.audio === true : false,
@@ -114,7 +109,22 @@ function initRow(step: PlanStep, kind: CardKind | null, models: ModelSpec[], pro
   }
   // 节点现有 params 才是默认值：读到什么用什么
   const fromNode = kind ? WITHOUT_UNDEFINED(rowFromNodeParams(kind, nodeParams) as Record<string, unknown>) : {};
-  return { ...base, ...fromNode } as Row;
+  const row = { ...base, ...fromNode } as Row;
+  // 模型：步骤里显式写过的优先，其次预选（上次在这类用过的 → 助手默认）；两种都还能用户自己改
+  if ((kind === "image" || kind === "video") && !row.modelId) {
+    row.modelId = findExplicitPlanModel(step, kind, models)?.id || presetModelId;
+  }
+  return row;
+}
+
+/** 「上次在这类用过的模型」按类型记在本机：下次开待生成卡片直接预选，没有记录再回落助手默认 */
+const lastModelKey = (kind: CardKind) => "canvas-next:agent:last-model:" + kind;
+function lastUsedModel(kind: CardKind): string {
+  try { return localStorage.getItem(lastModelKey(kind)) || ""; } catch { return ""; }
+}
+function rememberLastModel(kind: CardKind, id: string) {
+  if (!id) return;
+  try { localStorage.setItem(lastModelKey(kind), id); } catch { /* 只记本机偏好 */ }
 }
 
 const vendorOf = (m: ModelSpec) => (m.vendor || "").trim() || splitModelId(m.id).provider || "其它";
@@ -295,8 +305,24 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     const params = genOf(node).params as Record<string, any> | undefined;
     return params && typeof params === "object" ? params : null;
   };
+  const store = useCtl().store;
+  /** 助手默认：和方案卡「跟随助手默认」同一来源（这张画布显式设过的默认 → 列表第一个） */
+  const assistantDefault = (k: "image" | "video"): ModelSpec | undefined => {
+    const list = models.filter((m) => m.kind === k);
+    const stored = store.defaultModel(k)?.id || "";
+    return list.find((m) => m.id === stored) || list[0];
+  };
+  /** 这一类的预选模型：上次在这类用过的 → 助手默认（行里仍可改） */
+  const presetOf = (k: CardKind | null): string => {
+    if (k !== "image" && k !== "video") return "";
+    const list = models.filter((m) => m.kind === k);
+    const remembered = lastUsedModel(k);
+    const used = remembered ? list.find((m) => m.id === remembered) : undefined;
+    return (used || assistantDefault(k))?.id || "";
+  };
   const kinds = steps.map(kindOf);
-  const fresh = () => steps.map((s, i) => initRow(s, kinds[i], models, infoOf(s)?.prompt || "", nodeParamsOf(s)));
+  /** 默认展开第一行，其余收起 */
+  const fresh = () => steps.map((s, i) => ({ ...initRow(s, kinds[i], models, infoOf(s)?.prompt || "", nodeParamsOf(s), presetOf(kinds[i])), open: i === 0 }));
   const [rows, setRows] = useState<Row[]>(fresh);
   /** 用户动过的字段不再被节点 params 覆盖（键 = 行:字段） */
   const touched = useRef<Set<string>>(new Set());
@@ -328,6 +354,13 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     return changed ? next : prev;
   }); }, [docNodes]);
   const needModel = kinds.map((k) => k === "image" || k === "video");
+  /** 展开规则：默认第一个展开；没选到模型、或这一类没有可用模型的行走自动展开，别让人对着折叠行干等 */
+  const autoOpen = (i: number): boolean => {
+    const kind = kinds[i];
+    if (!kind || !rows[i]?.on) return false;
+    if ((kind === "image" || kind === "video") && !rows[i].modelId) return true;
+    return kind !== "audio" && !models.some((m) => m.kind === kind);
+  };
   const picked = rows.filter((r) => r.on).length;
   const missing = rows.filter((r, i) => r.on && needModel[i] && !r.modelId).length;
   const allReady = generationReady(rows, kinds);
@@ -339,6 +372,7 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     return rows.every((r, i) => kinds[i] !== k || r.modelId === first.modelId) ? first.modelId || "" : "";
   };
   const setAll = (k: CardKind, modelId: string) => {
+    rememberLastModel(k, modelId);
     const spec = models.find((m) => m.id === modelId && m.kind === k);
     kinds.forEach((kind, i) => {
       if (kind !== k) return;
@@ -347,6 +381,7 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
   };
   /** 换模型：把不再支持的选项收回到该模型第一档（分辨率不会留空） */
   const pickModel = (i: number, k: "image" | "video", modelId: string) => {
+    rememberLastModel(k, modelId);
     const spec = models.find((m) => m.id === modelId && m.kind === k);
     set(i, { modelId, ...clampRowParams(k, rows[i], spec) });
   };
@@ -573,14 +608,23 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
   /** 拆卡：图片 → 视频 → 文本 → 配音，只出现有行的类型（认不出类型的步骤挂最后一张，不丢行） */
   const typeGroups = groupPlanSteps(steps);
 
-  /** 一行（勾选 / 标题 / 提示词 / 两列参数格） */
+  /** 收起时那一行摘要：图片 / 视频是「模型 · 比例 · 分辨率 · 张数或时长」，文本 / 配音按各自类型 */
+  const summaryOf = (k: CardKind | null, r: Row, spec: ModelSpec | undefined): string => {
+    if (k === "image") return [spec?.name, ratioDisplayLabel(r.ratio), r.resolution, Math.max(1, Math.round(Number(r.count) || 1)) + " 张"].filter(Boolean).join(" · ");
+    if (k === "video") return [spec?.name, ratioDisplayLabel(r.ratio), r.resolution, Math.max(1, Math.round(Number(r.duration) || 1)) + "s"].filter(Boolean).join(" · ");
+    if (k === "text") return [TEXT_OUTPUT_MODES.find(([value]) => value === (r.output || "text"))?.[1] || "文本", r.search ? "联网" : ""].filter(Boolean).join(" · ");
+    if (k === "audio") return [r.audioKind || spec?.kinds?.[0], r.audioDur || spec?.adurs?.[0]].filter(Boolean).join(" · ");
+    return "";
+  };
+
+  /** 一行（勾选 / 标题 / 收起摘要或展开后的提示词与参数格） */
   const rowOf = (i: number) => {
     const step = steps[i];
-    const k = kinds[i]; const r = rows[i] || initRow(step, k, models, "", nodeParamsOf(step));
+    const k = kinds[i]; const r = rows[i] || initRow(step, k, models, "", nodeParamsOf(step), presetOf(k));
     const info = infoOf(step);
     const spec = r.modelId ? models.find((m) => m.id === r.modelId) : specOf(i, k);
     /** 这一行的默认值（节点当前参数 / 步骤默认）：折叠入口的计数拿它比 */
-    const defaults = initRow(step, k, models, info?.prompt || "", nodeParamsOf(step));
+    const defaults = initRow(step, k, models, info?.prompt || "", nodeParamsOf(step), presetOf(k));
     const params = paramsOf(i, k, r, defaults, spec);
     const moreTitle = "更多设置 · " + (spec ? spec.name : KIND_LABEL[k || ""] || "节点");
     const edited = !!info && r.prompt.trim() !== (info.prompt || "").trim();
@@ -593,15 +637,18 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
       ...moreItems.filter((entry) => !summaryKeys.includes(entry.key)),
     ].slice(0, 2).map((entry) => entry.label + " " + entry.text).join(" · ");
     const splitPlan = k === "image" ? countPlan(spec, r.count) : null;
+    const open = r.open || autoOpen(i);
+    const folded = summaryOf(k, r, spec);
     return <Item className={"gen-row" + (!r.on ? " is-off" : needModel[i] && !r.modelId ? " is-pending" : "")} key={i} size="xs">
       <ItemContent className="gen-row-body">
         <div className="gen-row-head">
           <Checkbox aria-label={"生成「" + (info?.title || "节点") + "」"} checked={r.on} className="gen-check" disabled={busy} onCheckedChange={(v) => set(i, { on: Boolean(v) })} />
           <span className="gen-kind">{KIND_LABEL[k || ""] || "节点"}</span>
           <button className="gen-title" onClick={() => info && onFocusNode?.(info.node_id)} title="在画布上定位">{info?.title || step.description || "节点"}</button>
-          {info ? <button className="gen-edit" disabled={busy} onClick={() => set(i, { editing: !r.editing })}>{r.editing ? "收起" : edited ? "已修改" : "改提示词"}</button> : null}
+          {info ? <button className="gen-edit" data-on={r.editing ? "true" : undefined} disabled={busy} onClick={() => set(i, { editing: !r.editing })}>{edited ? "已修改" : "改提示词"}</button> : null}
+          <button className="gen-fold" type="button" data-row-toggle aria-expanded={open ? "true" : "false"} disabled={busy} onClick={() => set(i, { open: !open })}>{open ? "收起" : "展开"}</button>
         </div>
-        {r.on ? <>
+        {!r.on ? <div className="gen-note">这次不生成</div> : open ? <>
           {r.editing
             ? <Textarea className="gen-prompt-edit" value={r.prompt} minRows={3} maxRows={10} disabled={busy} onChange={(e) => set(i, { prompt: e.target.value })} onKeyDown={(e) => e.stopPropagation()} placeholder="提示词" />
             : r.prompt ? <div className="gen-prompt"><em>提示词</em><span className="gen-prompt-text">{r.prompt}</span></div> : null}
@@ -622,55 +669,51 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
             : null}
           {k && k !== "audio" && !byKind(k).length ? <div className="gen-note">还没有配置{KIND_LABEL[k]}模型，先到 API 设置里添加</div> : null}
           {k === "audio" ? <div className="gen-note">配音模型按已配置的语音合成模型自动选择</div> : null}
-        </> : <div className="gen-note">这次不生成</div>}
+        </> : <div className="gen-sum" title={folded}>{folded}</div>}
       </ItemContent>
     </Item>;
   };
 
-  /** 一张卡只放同一类节点：卡头（类型 + 节点数）、本卡类型的「统一模型」/「统一设置」、本卡的行 */
-  const cardOf = (group: StepKindGroup) => {
+  /** 一个类型分组：组标题（图片 · 2 个）+ 统一模型 / 统一设置（单节点不显示统一设置）+ 组内节点行 */
+  const groupOf = (group: StepKindGroup) => {
     const kind = group.kind;
     const label = kind ? KIND_LABEL[kind] || "节点" : "节点";
     const size = group.indices.length;
-    const checked = group.indices.filter((i) => rows[i]?.on).length;
-    /** 「统一选择模型」只对本卡生效，且同类不止一行才有意义（门控与原来一致） */
-    const bulkKind = (kind === "image" || kind === "video") && size > 1 && byKind(kind).length > 0 ? kind : null;
+    /** 统一模型按类型给（图片 / 视频）：1 个节点也显示，选了同样写回那一行；「统一设置」单节点组不出现 */
+    const bulkKind = (kind === "image" || kind === "video") && byKind(kind).length > 0 ? kind : null;
     const bulkValue = bulkKind ? bulkValueOf(bulkKind) : "";
     const bulkName = bulkValue ? (models.find((m) => m.id === bulkValue)?.name || "") : "";
+    const showUnified = !!kind && size > 1;
     const unifiedCount = kind ? unifiedCountOf(kind) : 0;
-    return <Card className="message-card gen-card" size="sm" key={kind || "other"} data-gen-card={kind || "other"}>
-      <CardHeader className="mc-head">
-        <div className="mc-head-row">
-          <span className="mc-glyph"><Icon name={KIND_ICON[kind || ""] || "cube"} size="s" /></span>
-          <CardTitle className="mc-title">{label}</CardTitle>
-          <Badge className="mc-badge" size="sm">{checked < size ? checked + "/" + size + " 个节点" : size + " 个节点"}</Badge>
-        </div>
-        <div className="gen-sub">节点和提示词已经放上画布，选好模型和参数再生成</div>
-      </CardHeader>
-      <CardContent className="mc-body gen-body">
-        {bulkKind || kind ? <div className="gen-fields gen-bulk" data-gen-unify-row>
-          {bulkKind ? <GenField label="统一模型" text={bulkName || "统一选择模型"} empty={!bulkValue} busy={busy}
-            onClick={openModels(byKind(bulkKind), bulkValue, (v) => setAll(bulkKind, v), "统一选择模型")} /> : null}
-          {kind ? <GenField label="统一设置" wide={!bulkKind} busy={busy}
-            text={unifiedCount ? "改过 " + unifiedCount + " 项" : "保持不改"}
-            ariaLabel={(KIND_LABEL[kind] || "节点") + " · 统一设置"}
-            attrs={{ "data-gen-unify": kind, "data-gen-unify-count": unifiedCount }}
-            onClick={openUnified(kind)} /> : null}
-        </div> : null}
-        <ItemGroup arrowNavigation={false} className="gen-list" highlight={false}>
-          {group.indices.map(rowOf)}
-        </ItemGroup>
-      </CardContent>
-    </Card>;
+    return <section className="gen-group" key={kind || "other"} data-gen-group={kind || "other"}>
+      <div className="gen-group-hd">{label + " · " + size + " 个"}</div>
+      {bulkKind || showUnified ? <div className="gen-fields gen-bulk" data-gen-unify-row>
+        {bulkKind ? <GenField wide={!showUnified} label="统一模型" text={bulkName || "统一选择模型"} empty={!bulkValue} busy={busy}
+          onClick={openModels(byKind(bulkKind), bulkValue, (v) => setAll(bulkKind, v), "统一选择模型")} /> : null}
+        {showUnified && kind ? <GenField label="统一设置" wide={!bulkKind} busy={busy}
+          text={unifiedCount ? "改过 " + unifiedCount + " 项" : "保持不改"}
+          ariaLabel={(KIND_LABEL[kind] || "节点") + " · 统一设置"}
+          attrs={{ "data-gen-unify": kind, "data-gen-unify-count": unifiedCount }}
+          onClick={openUnified(kind)} /> : null}
+      </div> : null}
+      <ItemGroup arrowNavigation={false} className="gen-list" highlight={false}>
+        {group.indices.map(rowOf)}
+      </ItemGroup>
+    </section>;
   };
 
-  /** 底部只这一份按钮：批准的是全部卡的全部步骤（口径没变），所以不放进任何一张类型卡里 */
+  /** 底部只这一份按钮：批准的是全部行的全部步骤（口径没变），放进同一张卡的底部、用一条细线隔开 */
   const footNote = !picked ? "至少勾选一个节点"
     : missing ? "还有 " + missing + " 个节点没选模型" + (totalText ? " · 共 " + totalText : "")
       : totalText ? "将生成 " + totalText + "（共 " + picked + " 个节点一次批准），完成后会自动审查并问你是否满意。"
         : "将生成 " + picked + " 个节点，完成后会自动审查并问你是否满意。";
-  return <>
-    {typeGroups.map(cardOf)}
+  return <Card className="message-card gen-card" size="sm" data-gen-card="all">
+    <CardHeader className="mc-head gen-head">
+      <div className="gen-sub">节点已放上画布，模型按你上次用的预选好了</div>
+    </CardHeader>
+    <CardContent className="mc-body gen-body">
+      {typeGroups.map(groupOf)}
+    </CardContent>
     <div className="gen-foot" data-gen-foot>
       <div className="gen-foot-note" data-gen-total={totalText}>{footNote}</div>
       <div className="mc-actions gen-foot-actions">
@@ -678,5 +721,5 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
         <Button className="mc-btn-ghost" disabled={busy} onClick={onDiscard} size="sm" variant="ghost">先不生成</Button>
       </div>
     </div>
-  </>;
+  </Card>;
 }

@@ -18,6 +18,8 @@ export type QaQuestion = {
   multi?: boolean;
   /** 选项小字：键是选项文案，值是一句说明；只有给了的选项才显示 */
   descs?: Record<string, string>;
+  /** 后端推荐项（选项文案，必须有对应选项才认）：选项后标「推荐」，跳过时按它提交 */
+  recommended?: string;
 };
 /** kind：ask = 动手前先问清楚（默认）；confirm = 结果出来后问「是否符合要求 / 哪里不满意」 */
 export type QaKind = "ask" | "confirm";
@@ -70,6 +72,15 @@ function parseDescs(raw: unknown, options: string[]): Record<string, string> | u
   return Object.keys(out).length ? out : undefined;
 }
 
+/** 推荐项：只认能对上某个选项的值（后端偶尔会写错 / 给旧选项），对不上就当没给 */
+function parseRecommended(raw: unknown, options: string[]): string | undefined {
+  const text = clean(raw, 40);
+  if (!text) return undefined;
+  return options.find((option) => option === text)
+    || options.find((option) => option.toLowerCase() === text.toLowerCase())
+    || undefined;
+}
+
 /** 从回复里取出问题块；没有或格式不对返回 null（原文照常显示） */
 export function parseQuestions(text: string): { rest: string; questions: QaQuestion[]; kind: QaKind; regen?: QaRegen } | null {
   const m = BLOCK.exec(String(text || "")); if (!m) return null;
@@ -79,11 +90,12 @@ export function parseQuestions(text: string): { rest: string; questions: QaQuest
   const questions: QaQuestion[] = [];
   for (const it of list) {
     if (questions.length >= QA_MAX) break;
-    const o = (it && typeof it === "object" ? it : { question: it }) as { question?: unknown; q?: unknown; options?: unknown; multi?: unknown; descs?: unknown };
+    const o = (it && typeof it === "object" ? it : { question: it }) as { question?: unknown; q?: unknown; options?: unknown; multi?: unknown; descs?: unknown; recommended?: unknown };
     const q = clean(o.question ?? o.q, 120); if (!q) continue;
     const options = Array.isArray(o.options) ? [...new Set(o.options.map((x) => clean(x, 40)).filter(Boolean))].slice(0, 6) : [];
     const descs = parseDescs(o.descs, options);
-    questions.push({ q, options, ...(o.multi === true ? { multi: true } : {}), ...(descs ? { descs } : {}) });
+    const recommended = parseRecommended(o.recommended, options);
+    questions.push({ q, options, ...(o.multi === true ? { multi: true } : {}), ...(descs ? { descs } : {}), ...(recommended ? { recommended } : {}) });
   }
   if (!questions.length) return null;
   const marked = raw && typeof raw === "object" && !Array.isArray(raw) ? String((raw as { kind?: unknown }).kind || "") : "";
@@ -105,6 +117,23 @@ export function regenTargets(card: QaCard, reviewItems: Array<{ node_id: string;
   const bad = new Set(reviewItems.filter((it) => !it.ok).map((it) => String(it.node_id || "")));
   const fromReview = items.filter((it) => bad.has(it.node_id));
   return fromReview.length ? fromReview : items;
+}
+
+/** 卡里有没有可用的推荐项（后端没给 / 给的值对不上就不算） */
+export const hasRecommendation = (card: QaCard) => card.questions.some((q) => !!q.recommended && q.options.includes(q.recommended));
+
+/** 跳过时按推荐项提交：没答的题补上后端推荐，答过的保留；一项都没补到就原样返回（走原来的跳过） */
+export function applyRecommendations(card: QaCard): QaCard {
+  let filled = false;
+  const picks = card.questions.map((q, index) => {
+    const current = card.picks[index] || [];
+    if (current.length) return current;
+    const recommended = q.recommended && q.options.includes(q.recommended) ? q.recommended : "";
+    if (!recommended) return current;
+    filled = true;
+    return [recommended];
+  });
+  return filled ? { ...card, picks } : card;
 }
 
 export function togglePick(card: QaCard, qi: number, opt: string): QaCard {

@@ -477,6 +477,16 @@
 .cn-root .qa-card[class] .qa-questionnaire[class] [data-slot="questionnaire-choice"][data-type="radio"] [data-slot="questionnaire-choice-indicator"] svg { display: none; }
 .cn-root .qa-card[class] .qa-questionnaire[class] [data-slot="questionnaire-choice"][data-type="checkbox"] [data-slot="questionnaire-choice-indicator"] > span { display: none; }
 
+/* 紧凑问答卡（.ap2-qa，AgentPanel 里那套）：后端推荐项只在选项后加一个灰色小字，不加积分 / 花费提示 */
+.cn-root #agent.ap2-agent .ap2-qa-opt .ap2-qa-rec[class] {
+  margin-left: 6px;
+  color: var(--fg3);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
 /* 其他：每题下面一枚胶囊输入（38 高 / 下沉底 / focus 提亮，不画描边） */
 .cn-root .qa-card[class] .qa-questionnaire[class] [data-slot="questionnaire-input"] {
   height: 38px;
@@ -707,7 +717,7 @@
 .cn-root .plan-card[class] .plan-roadmap-list[class] li.is-now b { color: var(--hi); }
 
 /* 待生成卡片：每个节点一行（种类徽标 + 标题 + 提示词摘要 + 模型 / 比例 / 分辨率 / 张数或时长），无描边 */
-.cn-root .gen-card[class] .gen-sub { margin-top: 3px; color: var(--fg2); font-size: 11.5px; line-height: 1.55; }
+.cn-root .gen-card[class] .gen-sub { margin: 0; color: var(--fg2); font-size: 11.5px; line-height: 1.55; }
 .cn-root .gen-card[class] .gen-body { display: flex; flex-direction: column; gap: 8px; }
 /* 卡头这一排：「统一模型」和「统一设置」也是同一套字段格（两列；只剩统一设置时占整行） */
 .cn-root .gen-card[class] .gen-bulk { gap: 6px; font-size: 11px; color: var(--fg3); }
@@ -771,16 +781,57 @@
 /* 问答卡题目里的「可多选」不换行（窄面板下被挤成竖排） */
 .cn-root .qa-card[class] .mc-qa-title em { white-space: nowrap; flex: none; }
 
+/* 待生成卡片 · 一张卡内按类型分组：组标题 11px fg3，组与组之间用留白分开 */
+.cn-root .gen-card[class] .gen-head[class] { display: block; padding: 12px 12px 0; }
+.cn-root .gen-card[class] .gen-body[class] { padding: 8px 12px 12px; gap: 8px; }
+.cn-root .gen-card[class] .gen-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cn-root .gen-card[class] .gen-group + .gen-group { margin-top: 4px; }
+.cn-root .gen-card[class] .gen-group-hd { color: var(--fg3); font-size: 11px; line-height: 16px; }
+
 /* 待生成卡片 · 第二版：勾选 / 改提示词 / 视频方式；种类用淡底小字，不用实心徽标 */
-.cn-root .gen-card[class] .gen-kind { flex: none; font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 6px; color: var(--fg2); background: color-mix(in srgb, var(--fg) 8%, transparent); }
-.cn-root .gen-card[class] .gen-check { flex: none; }
-.cn-root .gen-card[class] .gen-title { flex: 1; min-width: 0; }
-.cn-root .gen-card[class] .gen-edit {
-  flex: none; margin-left: auto; padding: 0; border: 0; background: transparent;
-  color: var(--fg3); font-size: 10.5px; line-height: 15px; cursor: pointer;
-  text-decoration: underline; text-underline-offset: 2px;
+.cn-root .gen-card[class] .gen-kind { flex: none; display: inline-flex; align-items: center; height: 16px; font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 6px; color: var(--fg2); background: color-mix(in srgb, var(--fg) 8%, transparent); }
+/* 勾选框：固定 16×16、5 圆角、1px 描边（fg 28%）；勾上 --solid 底 + --on-solid 勾（勾 11px） */
+.cn-root .gen-card[class] .gen-check[data-slot="checkbox"],
+.cn-root .gen-card[class] .gen-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--fg) 28%, transparent);
+  border-radius: 5px;
+  background: var(--sunken);
+  box-shadow: none;
+  color: var(--on-solid);
 }
-.cn-root .gen-card[class] .gen-edit:hover:not(:disabled) { color: var(--fg2); }
+.cn-root .gen-card[class] .gen-check[data-checked],
+.cn-root .gen-card[class] .gen-check[data-checked][data-slot="checkbox"] {
+  border-color: var(--solid);
+  background: var(--solid);
+  color: var(--on-solid);
+}
+.cn-root .gen-card[class] .gen-check svg { width: 11px; height: 11px; }
+.cn-root .gen-card[class] .gen-title { flex: 1; min-width: 0; }
+/* 行头文字按钮：11px fg3、无下划线、16 高，和勾选框 / 种类标签同一垂直中心 */
+.cn-root .gen-card[class] .gen-edit,
+.cn-root .gen-card[class] .gen-fold {
+  flex: none; display: inline-flex; align-items: center; height: 16px; margin: 0; padding: 0;
+  border: 0; background: none; color: var(--fg3); font-size: 11px; line-height: 16px;
+  cursor: pointer; white-space: nowrap; text-decoration: none;
+}
+.cn-root .gen-card[class] .gen-edit { margin-left: auto; }
+.cn-root .gen-card[class] .gen-edit:hover:not(:disabled),
+.cn-root .gen-card[class] .gen-fold:hover:not(:disabled) { color: var(--fg2); }
+.cn-root .gen-card[class] .gen-edit[data-on="true"] { color: var(--fg2); }
+.cn-root .gen-card[class] .gen-edit:disabled,
+.cn-root .gen-card[class] .gen-fold:disabled { opacity: .5; cursor: default; }
+/* 收起时的摘要行：左边缘对齐种类标签（勾选框 16 + 间距 6），11.5px fg2，超长省略 */
+.cn-root .gen-card[class] .gen-sum {
+  min-width: 0; margin-left: 22px;
+  color: var(--fg2); font-size: 11.5px; line-height: 17px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .cn-root .gen-card[class] .gen-row.is-off { opacity: .55; }
 .cn-root .gen-card[class] .gen-row.is-off .gen-title { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--fg) 30%, transparent); }
 .cn-root .gen-card[class] .gen-prompt-edit { font-size: 12px; line-height: 1.6; border: 0; box-shadow: none; border-radius: 10px; background: color-mix(in srgb, var(--fg) 5%, transparent); color: var(--fg); }
@@ -1520,33 +1571,48 @@
 .cn-root #pop.uset-pop[class] .uset-apply { flex: none; height: 28px; min-height: 28px; padding: 0 12px; border: 0; border-radius: 9px; background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--hi); font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .cn-root #pop.uset-pop[class] .uset-apply:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 18%, transparent); }
 
-/* ── 待生成卡片 · 按节点类型拆成多张卡（图片 / 视频 / 文本 / 配音各一张） ──
-   卡与卡之间只用留白分开（比卡内行距大一圈），不画分隔线、不加描边；
-   底部整体操作条比卡片更轻（一层淡底 + 磨砂 + 柔影），说明这两颗按钮对全部卡生效。 */
-.cn-root .gen-card[class] + .gen-card[class] { margin-top: 8px; }
-.cn-root .gen-card[class] + .gen-foot[class] { margin-top: 8px; }
-.cn-root .gen-foot[class] {
+/* ── 待生成卡片 · 底部（在卡内，一条 1px fg 10% 细线隔开）──
+   说明左对齐、和副标题 / 组标题同一左边缘；按钮右对齐、和卡片内容右边缘齐平；不再是浮块。 */
+.cn-root .gen-card[class] .gen-foot[class] {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding: 8px 10px 10px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--fg) 4%, transparent);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 6px 16px rgba(0, 0, 0, .06);
+  padding: 10px 12px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+  border-radius: 0;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
 }
-.cn-root[data-theme="light"] .gen-foot[class] { box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 16px rgba(15, 23, 42, .06); }
-.cn-root .gen-foot[class] .gen-foot-note { margin: 0; color: var(--fg3); font-size: 11px; line-height: 1.5; }
-.cn-root .gen-foot[class] .gen-foot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; width: 100%; }
-.cn-root .gen-foot[class] .gen-foot-actions [data-slot="button"] { height: 30px; min-width: 0; padding: 0 14px; border: 0; border-radius: 999px; font-size: 12px; font-weight: 500; box-shadow: none; }
-.cn-root .gen-foot[class] .gen-foot-actions .mc-btn-solid[data-slot="button"] { background: var(--solid); color: var(--on-solid); }
-.cn-root .gen-foot[class] .gen-foot-actions .mc-btn-solid[data-slot="button"]:hover { background: var(--hi); }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-note { margin: 0; color: var(--fg3); font-size: 11px; line-height: 1.5; }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; width: 100%; }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions [data-slot="button"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  min-height: 28px;
+  min-width: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: none;
+}
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions [data-slot="button"] svg { flex: none; width: 13px; height: 13px; }
+/* 字形框比按钮几何中心高 0.5px（系统字体的 ascent/descent 不对称）：图标跟着上移半像素，才和文字同一条光学中心 */
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions [data-slot="button"] svg { position: relative; top: -0.5px; }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions .mc-btn-solid[data-slot="button"] { background: var(--solid); color: var(--on-solid); }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions .mc-btn-solid[data-slot="button"]:hover { background: var(--hi); }
 /* 次级按钮只是文字（和预览一致）：默认不铺底，hover 才提亮，不抢主按钮的层级 */
-.cn-root .gen-foot[class] .gen-foot-actions .mc-btn-ghost[data-slot="button"] { background: transparent; color: var(--fg2); }
-.cn-root .gen-foot[class] .gen-foot-actions .mc-btn-ghost[data-slot="button"]:hover { background: var(--hover); color: var(--fg); }
-.cn-root .gen-foot[class] .gen-foot-actions [data-slot="button"]:disabled { opacity: .5; cursor: default; }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions .mc-btn-ghost[data-slot="button"] { background: transparent; color: var(--fg2); }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions .mc-btn-ghost[data-slot="button"]:hover { background: var(--hover); color: var(--fg); }
+.cn-root .gen-card[class] .gen-foot[class] .gen-foot-actions [data-slot="button"]:disabled { opacity: .5; cursor: default; }
 
 
 /* ══ 待生成卡片 · 参数弹层（预览同款）：提升面底 + 12 圆角 + 柔和投影 ══════════════

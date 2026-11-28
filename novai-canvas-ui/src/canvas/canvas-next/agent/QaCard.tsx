@@ -6,11 +6,13 @@
  *   · 「其他（可不填）」输入框按回车同样进下一题 / 提交；
  *   · 已答 / 已跳过收成一行摘要。
  * 选项小字只认数据里的 q.descs（没有就不显示，不再按文案猜）。
+ * 后端给了 q.recommended 时在该选项后标灰色「推荐」，跳过链接变成「跳过，按推荐来」：
+ * 跳过时把推荐项填进没答的题再按正常回答提交（后端没给推荐时行为完全不变）。
  * 数据结构仍走 ./qa.ts（QaCard / answerText / togglePick），不改协议。
  */
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../ui/Icon";
-import { answerOf, togglePick, type QaCard } from "./qa";
+import { answerOf, applyRecommendations, hasRecommendation, togglePick, type QaCard } from "./qa";
 import "./message-cards.css";
 
 /** 默认先铺 4 个选项，多的收进「更多 N 个」 */
@@ -48,6 +50,10 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
   const multi = q?.multi === true;
   const last = qi >= total - 1;
   const shown = more ? options : options.slice(0, OPTION_FOLD);
+  /** 当前题的推荐项（对不上选项就当作没有）；跳过的文案和提交都以它为准 */
+  const recommended = q?.recommended && options.includes(q.recommended) ? q.recommended : "";
+  /** 整张卡有推荐才改跳过文案：跳过提交的是所有没答的题的推荐项 */
+  const canRecommend = !confirm && hasRecommendation(card);
 
   const put = (next: QaCard) => { latest.current = next; onChange(next); };
   const nextQuestion = () => { setMore(false); setActive(qi + 1); };
@@ -68,6 +74,16 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
     if (event.key !== "Enter") return;
     event.preventDefault();
     goOn();
+  };
+  /** 跳过：后端给了推荐就按推荐项提交（没答的题补上推荐），没给推荐保持原来的跳过 */
+  const skip = () => {
+    if (busy) return;
+    if (confirm) { onSkip(); return; }
+    const next = applyRecommendations(latest.current);
+    if (next === latest.current) { onSkip(); return; }
+    latest.current = next;
+    onChange(next);
+    onDone(next);
   };
 
   if (!open) {
@@ -95,7 +111,7 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
         return <button key={option} type="button" className="ap2-qa-opt" disabled={busy}
           data-qa-option={option} aria-pressed={on ? "true" : undefined}
           onClick={() => pick(option)}>
-          <span className="ap2-qa-opt-t">{option}</span>
+          <span className="ap2-qa-opt-t">{option}{option === recommended ? <span className="ap2-qa-rec" data-qa-rec="1">推荐</span> : null}</span>
           {desc ? <small className="ap2-qa-opt-d">{desc}</small> : null}
           {on ? <span className="ap2-qa-opt-ck" aria-hidden="true"><Icon name="check" size="xs" /></span> : null}
         </button>;
@@ -109,7 +125,7 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
       onChange={(event) => setOther(event.target.value)} onKeyDown={onOtherKey} />
     <div className="ap2-qa-foot">
       {multi ? <button className="ap2-qa-next" type="button" disabled={busy} onClick={goOn}>{last ? "提交回答" : "继续"}</button> : null}
-      <button className="ap2-qa-skip" type="button" disabled={busy} onClick={onSkip}>{confirm ? "先不重做，继续" : "跳过，你来决定"}</button>
+      <button className="ap2-qa-skip" type="button" disabled={busy} onClick={skip}>{confirm ? "先不重做，继续" : canRecommend ? "跳过，按推荐来" : "跳过，你来决定"}</button>
     </div>
   </div>;
 }

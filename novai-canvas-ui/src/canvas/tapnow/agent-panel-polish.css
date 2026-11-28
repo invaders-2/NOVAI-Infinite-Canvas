@@ -1,0 +1,296 @@
+
+/* ══════════════════════════════════════════════════════════════════════════
+   AgentPanel 过程区 · 第三轮视觉提速 + v6 交互（polish2）
+   - 由 AgentPanel.tsx import，排在 agent-panel-v2.css 之后。
+   - 过程区的底色 / 层级仍由 .ap2-trc-*（tracecss 岗）负责：本文件只补新行为，
+     并在 @layer ap-pol-fallback 里放一份兜底样式（无 layer 的 .ap2-trc-* 永远压过它）。
+   - 只用填充 / 柔影 / 间距表达层级，不画 border / 发丝线。
+   - 动画时长按第三轮第 7 条：淡入 120ms、展开收起 100ms、shimmer 1.1s，
+     prefers-reduced-motion: reduce 全关。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+@keyframes apPolFadeIn {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes apPolShimmer {
+  from { background-position: 130% 0; }
+  to { background-position: -130% 0; }
+}
+@keyframes apPolSkel {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes apPolPulse {
+  0%, 100% { opacity: .42; }
+  50% { opacity: 1; }
+}
+
+/* ── 思考正文分块淡入（120ms）：新块才动，前面的块 key 不变不重播 ───────── */
+.cn-root #agent.ap2-agent .ap-pol-chunk {
+  animation: apPolFadeIn 120ms var(--e-std) both;
+}
+
+/* ── 展开 / 收起 / 箭头 100ms：覆盖 hexta Collapsible 的 300/150ms ─────── */
+.cn-root #agent.ap2-agent .ap2-trc-content {
+  transition-duration: .1s;
+}
+.cn-root #agent.ap2-agent .ap2-trc-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform .1s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-trc-trigger[data-panel-open] .ap2-trc-caret,
+.cn-root #agent.ap2-agent .ap2-trc-trigger[aria-expanded="true"] .ap2-trc-caret {
+  transform: rotate(90deg);
+}
+
+/* ── 状态行：shimmer 1.1s（正在思考 / 正在…） ─────────────────────────── */
+.cn-root #agent.ap2-agent .ap-pol-shimmer {
+  color: transparent;
+  background: linear-gradient(90deg, var(--fg3) 0%, var(--fg) 46%, var(--fg3) 92%);
+  background-size: 220% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  animation: apPolShimmer 1.1s linear infinite;
+}
+.cn-root #agent.ap2-agent .ap-pol-timer {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg3);
+  white-space: nowrap;
+}
+
+/* 标题位 skeleton：摘要标题还没到时先占位，一到就换标题 */
+.cn-root #agent.ap2-agent .ap-pol-skel {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--sunken);
+}
+.cn-root #agent.ap2-agent .ap-pol-skel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg3) 42%, transparent), transparent);
+  animation: apPolSkel 1.1s linear infinite;
+}
+
+/* 完成后只留摘要行（不可展开）：整行没有箭头，也不吃点击 */
+.cn-root #agent.ap2-agent .ap-pol-nocaret {
+  cursor: default;
+  padding-right: 6px;
+}
+.cn-root #agent.ap2-agent .ap-pol-nocaret:hover { background: transparent; }
+.cn-root #agent.ap2-agent .ap-pol-row { animation: apPolFadeIn 120ms var(--e-std) both; }
+.cn-root #agent.ap2-agent .ap2-trc-live .ap-pol-row { animation: none; }
+.cn-root #agent.ap2-agent .ap-pol-status .ap2-trc-trigger { cursor: default; }
+
+/* ── 画布联动：定位按钮 ───────────────────────────────────────────────── */
+.cn-root #agent.ap2-agent .ap-pol-goto {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--sunken);
+  color: var(--fg2);
+  font-size: 11px;
+  line-height: 18px;
+  transition: background-color .1s var(--e-std), color .1s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap-pol-goto:hover { background: var(--hover); color: var(--fg); }
+.cn-root #agent.ap2-agent .ap2-trc-thumb { cursor: pointer; }
+
+/* ── 单步重试（失败行展开区） ─────────────────────────────────────────── */
+.cn-root #agent.ap2-agent .ap-pol-retry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 2px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bad) 8%, var(--sunken));
+  animation: apPolFadeIn 120ms var(--e-std) both;
+}
+.cn-root #agent.ap2-agent .ap-pol-retry-hd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg2);
+  font-size: 11.5px;
+}
+.cn-root #agent.ap2-agent .ap-pol-retry-hd > svg { color: var(--bad); flex: none; }
+.cn-root #agent.ap2-agent .ap-pol-retry-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cn-root #agent.ap2-agent .ap-pol-rbtn {
+  appearance: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--fg2);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  transition: background-color .1s var(--e-std), color .1s var(--e-std), transform .1s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap-pol-rbtn:hover { background: var(--hover); color: var(--fg); }
+.cn-root #agent.ap2-agent .ap-pol-rbtn:active { transform: translateY(1px); }
+.cn-root #agent.ap2-agent .ap-pol-rbtn:disabled { opacity: .45; }
+.cn-root #agent.ap2-agent .ap-pol-rbtn.is-key {
+  background: color-mix(in srgb, var(--fg) 12%, var(--sunken));
+  color: var(--fg);
+  font-weight: 500;
+}
+.cn-root #agent.ap2-agent .ap-pol-rbtn.is-quiet { color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap-pol-skipped {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0;
+  color: var(--fg3);
+  font-size: 11px;
+}
+
+/* ── 长任务：前面 N 步（运行中折叠） ──────────────────────────────────── */
+.cn-root #agent.ap2-agent .ap-pol-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg2);
+  font-size: 11.5px;
+  text-align: left;
+  transition: background-color .1s var(--e-std), color .1s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap-pol-fold:hover { background: var(--sunken); color: var(--fg); }
+.cn-root #agent.ap2-agent .ap-pol-fold > svg { flex: none; color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap-pol-fold-hint { margin-left: auto; color: var(--fg3); font-size: 10.5px; }
+.cn-root #agent.ap2-agent .ap-pol-fold-caret {
+  display: inline-flex;
+  color: var(--fg3);
+  transition: transform .1s var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap-pol-fold[aria-expanded="true"] .ap-pol-fold-caret { transform: rotate(90deg); }
+
+/* ── 补充消息（busy 时再发的话） ─────────────────────────────────────── */
+.cn-root #agent.ap2-agent .ap-pol-steerhint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 6px;
+  color: var(--fg3);
+  font-size: 11px;
+  animation: apPolFadeIn 120ms var(--e-std) both;
+}
+.cn-root #agent.ap2-agent .ap-pol-steerhint i {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ok);
+  animation: apPolPulse 1.1s ease-in-out infinite;
+}
+.cn-root #agent.ap2-agent .ap-pol-steerrow {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 0 3px;
+}
+.cn-root #agent.ap2-agent .ap-pol-steer-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--fg2);
+  font-size: 10.5px;
+  line-height: 17px;
+}
+
+/* ── 系统通知（调试口可见的一行，正常运行时只在系统通知里出现） ───────── */
+.cn-root #agent.ap2-agent .ap-pol-notify {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 2px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--sunken);
+  color: var(--fg2);
+  font-size: 11px;
+}
+.cn-root #agent.ap2-agent .ap-pol-notify b { color: var(--fg); font-weight: 500; }
+
+/* ── 回复正文：不做本地逐字打字；整段出现时淡入（120ms） ───────────────── */
+.cn-root #agent.ap2-agent .msg.new .ap2-mc { animation: apPolFadeIn 120ms var(--e-std) both; }
+/* 正在流式的最终回复：新出现的 Markdown 块 120ms 淡入；文字始终可见（只动 opacity，不靠插件把词包成 opacity:0） */
+.cn-root #agent.ap2-agent [data-streaming="1"] .md > * { animation: apPolFadeIn 120ms var(--e-std) both; }
+/* 完成 / 历史消息没有 data-streaming，自然不播，不会重放 */
+
+/* ── reduced motion：全关 ─────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .cn-root #agent.ap2-agent .ap-pol-chunk,
+  .cn-root #agent.ap2-agent .ap-pol-row,
+  .cn-root #agent.ap2-agent .ap-pol-retry,
+  .cn-root #agent.ap2-agent .ap-pol-steerhint,
+  .cn-root #agent.ap2-agent .msg.new .ap2-mc,
+  .cn-root #agent.ap2-agent [data-streaming="1"] .md > *,
+  .cn-root #agent.ap2-agent .ap-pol-shimmer,
+  .cn-root #agent.ap2-agent .ap-pol-steerhint i {
+    animation: none !important;
+  }
+  .cn-root #agent.ap2-agent .ap-pol-shimmer { color: var(--fg2); background: none; }
+  .cn-root #agent.ap2-agent .ap-pol-skel::after { animation: none !important; opacity: .5; }
+  .cn-root #agent.ap2-agent .ap2-trc-content,
+  .cn-root #agent.ap2-agent .ap2-trc-caret,
+  .cn-root #agent.ap2-agent .ap-pol-fold-caret,
+  .cn-root #agent.ap2-agent .ap-pol-rbtn,
+  .cn-root #agent.ap2-agent .ap-pol-goto,
+  .cn-root #agent.ap2-agent .ap-pol-fold { transition: none !important; }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   兜底：tracecss 的 .ap2-trc-* 还没合入时，过程区不至于裸文本。
+   放在 @layer 里：无 layer 的 agent-panel-v2.css 一合入就自动压过这些规则。
+   ══════════════════════════════════════════════════════════════════════════ */
+@layer ap-pol-fallback {
+  .cn-root #agent .ap2-trc { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 6px; font-size: 12px; line-height: 1.45; }
+  .cn-root #agent .ap2-trc-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; width: 100%; }
+  .cn-root #agent .ap2-trc-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--fg3); }
+  .cn-root #agent .ap2-trc-title { flex: none; max-width: 68%; color: var(--fg2); font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cn-root #agent .ap2-trc-desc { flex: 1; min-width: 0; color: var(--fg3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cn-root #agent .ap2-trc-trigger { display: flex; align-items: center; width: 100%; gap: 6px; padding: 3px 6px; border-radius: 7px; background: transparent; color: inherit; text-align: left; }
+  .cn-root #agent .ap2-trc-trigger:hover { background: var(--sunken); }
+  .cn-root #agent .ap2-trc-caret { flex: none; margin-left: auto; color: var(--fg3); }
+  .cn-root #agent .ap2-trc-content { overflow: clip; }
+  .cn-root #agent .ap2-trc-content-inner { padding-left: 18px; }
+  .cn-root #agent .ap2-trc-rsn { white-space: pre-wrap; color: var(--fg2); font-size: 12px; line-height: 1.6; max-height: 240px; overflow: auto; padding: 6px 9px; border-radius: 8px; background: var(--sunken); margin: 2px 0 4px; }
+  .cn-root #agent .ap2-trc-rsn.is-live { background: color-mix(in srgb, var(--sunken) 80%, transparent); }
+  .cn-root #agent .ap2-trc-detail, .cn-root #agent .ap2-trc-steps, .cn-root #agent .ap2-trc-termbody { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 4px; }
+  .cn-root #agent .ap2-trc-meta { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; font-size: 11.5px; }
+  .cn-root #agent .ap2-trc-metarow { display: contents; }
+  .cn-root #agent .ap2-trc-metarow dt { color: var(--fg3); }
+  .cn-root #agent .ap2-trc-metarow dd { margin: 0; color: var(--fg2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cn-root #agent .ap2-trc-thumb { width: 84px; border-radius: 8px; overflow: hidden; background: var(--sunken); }
+  .cn-root #agent .ap2-trc-subhd { display: flex; justify-content: space-between; gap: 8px; color: var(--fg3); font-size: 11px; }
+  .cn-root #agent .ap2-trc-err { color: var(--bad); font-size: 11.5px; line-height: 1.5; padding: 5px 8px; border-radius: 7px; background: color-mix(in srgb, var(--bad) 9%, var(--sunken)); }
+  .cn-root #agent .ap2-trc-empty { color: var(--fg3); font-size: 11px; }
+  .cn-root #agent .ap2-code { display: flex; flex-direction: column; gap: 4px; border-radius: 8px; background: var(--sunken); padding: 5px 7px; }
+  .cn-root #agent .ap2-code-hd { display: flex; align-items: center; gap: 6px; color: var(--fg3); font-size: 10.5px; }
+  .cn-root #agent .ap2-code-acts { margin-left: auto; }
+  .cn-root #agent .ap2-code-pre { margin: 0; padding: 0; background: none; color: var(--fg2); font-family: var(--mono); font-size: 10.5px; line-height: 1.5; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+  .cn-root #agent .ap2-trc-chainhd { margin-top: 1px; }
+  .cn-root #agent .ap2-trc.is-done .ap2-trc-title { color: var(--fg3); font-weight: 400; font-size: 11.5px; }
+  .cn-root #agent .ap2-trc-trigger .ap2-trc-title:only-child { max-width: none; }
+}
