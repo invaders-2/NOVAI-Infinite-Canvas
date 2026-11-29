@@ -21,7 +21,7 @@ type AgentMeta = { id: AgentId; name: string; kind: "desktop" | "cli"; title: st
 
 const AGENTS: AgentMeta[] = [
   { id: "claude", name: "Claude", kind: "desktop", title: "在 Claude 里继续这个项目", desc: "打开 Claude 并预填一段提示词，通过 MCP 把它连到 NOVAI 并交接当前项目。首次使用时 Claude 会引导你添加连接器。" },
-  { id: "codex", name: "Codex", kind: "cli", title: "在 Codex 里继续这个项目", desc: "把 NOVAI MCP 写进 Codex CLI 的配置，在终端里用画布工具继续当前项目。" },
+  { id: "codex", name: "GPT CLI", kind: "cli", title: "在 GPT CLI 里继续这个项目", desc: "把 NOVAI MCP 写进 GPT CLI 的配置，在终端里用画布工具继续当前项目。" },
   { id: "workbuddy", name: "WorkBuddy", kind: "desktop", title: "在 WorkBuddy 里继续这个项目", desc: "一键把 NOVAI MCP 写进 WorkBuddy 的 MCP 配置，重启 WorkBuddy 后就能在对话里使用画布工具。" },
   { id: "kimi", name: "Kimi Code", kind: "cli", title: "在 Kimi Code 里继续这个项目", desc: "把 NOVAI MCP 写进 Kimi Code 的 MCP 配置，重启 Kimi Code 后就能在终端里调用画布工具。" },
   { id: "hermes", name: "Hermes", kind: "cli", title: "在 Hermes 里继续这个项目", desc: "把 NOVAI MCP 写进 Hermes 的 MCP 配置，重启 Hermes 后就能在终端里调用画布工具。" },
@@ -64,11 +64,16 @@ type Plan = { primary?: PlanAction; ghost?: PlanAction };
 
 const EMPTY_STATE: AgentState = { installed: false, configured: false, configuredBaseUrl: "", path: "", command: "", configPath: "", kind: "", reason: "" };
 
+/** 后端报错 / 状态原因可能带内部组件名，交给用户看之前统一换成产品名 */
+function brandNeutral(text: string): string {
+  return String(text || "").replace(/Codex(?:\s+CLI)?/gi, "GPT CLI");
+}
+
 function messageOf(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error || "");
   if (!text) return "网络错误";
   if (/failed to fetch|networkerror|load failed/i.test(text)) return "接口不可用";
-  return text;
+  return brandNeutral(text);
 }
 
 function normalizeAgents(list: unknown): Record<string, AgentState> {
@@ -165,7 +170,7 @@ const LINEUP: Array<{ key: string; agent?: AgentId; label: string; size: number;
   { key: "claude", agent: "claude", label: "Claude", size: 58, radius: 17, tilt: -4, dy: 7 },
   { key: "workbuddy", agent: "workbuddy", label: "WorkBuddy", size: 66, radius: 18, tilt: 3, dy: -5 },
   { key: "novai", label: "NOVAI", size: 78, radius: 20, tilt: 0, dy: -13 },
-  { key: "codex", agent: "codex", label: "Codex", size: 66, radius: 18, tilt: -3, dy: -5 },
+  { key: "codex", agent: "codex", label: "GPT CLI", size: 66, radius: 18, tilt: -3, dy: -5 },
   { key: "kimi", agent: "kimi", label: "Kimi", size: 58, radius: 17, tilt: 4, dy: 7 },
 ];
 
@@ -265,7 +270,7 @@ function AgentConnect({ ctl, close }: { ctl: Ctl; close: () => void }) {
   const reasonOf = (id: AgentId) => {
     if (id === "more" || !installedOf(id)) return "";
     const st = stateOf(id);
-    if (st?.reason) return st.reason;
+    if (st?.reason) return brandNeutral(st.reason);
     return installableOf(id) ? "" : "该客户端暂不支持自动写入，复制配置后手动粘贴";
   };
   const needsConfig = (id: AgentId) => installedOf(id) && installableOf(id) && (!configuredOf(id) || isStale(id));

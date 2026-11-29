@@ -8,9 +8,9 @@ import CliStatus from './CliStatus.vue';
 const props = defineProps({ kind: { type: String, default: 'codex' } });   // 'codex' | 'gemini'
 const CONF = {
     codex: {
-        title: 'OpenAI CLI 账户', desc: '使用本机 codex 登录态，无需在本项目保存 API Key。', note: '',
+        title: 'GPT CLI 账户', desc: '使用本机 GPT CLI 登录态，无需在本项目保存 API Key。', note: '',
         status: '/api/codex/status', help: '/api/codex/help',
-        helpTitle: 'OpenAI Codex CLI 帮助', helpSub: '查看 codex 官方命令帮助输出', root: 'codex',
+        helpTitle: 'GPT CLI 帮助', helpSub: '查看 GPT CLI 官方命令帮助输出', root: 'codex',
         commands: ['exec', 'login', 'logout', 'doctor', 'mcp', 'app', 'update'],
     },
     gemini: {

@@ -486,6 +486,40 @@ export function modelShortName(ref: string): string {
   return name.length > 24 ? name.slice(0, 23) + "…" : name;
 }
 
+/** 退回旧版引擎的原因：只认后端给的 reason 代码，detail 可能带内部组件名，不直接展示 */
+const FALLBACK_REASON_TEXT: Record<string, string> = {
+  forced_legacy: "已在设置里切换为旧版",
+  codex_not_found: "缺少新版助手组件",
+  codex_home_failed: "新版助手准备失败",
+  codex_spawn_failed: "新版助手启动失败",
+  codex_handshake_failed: "新版助手连接失败",
+  codex_thread_failed: "新版助手会话创建失败",
+  codex_closed: "新版助手连接已断开",
+  codex_unavailable: "新版助手暂不可用",
+  codex_start_failed: "新版助手启动失败",
+  no_model: "没有可用的对话模型",
+  local_token_missing: "本机访问令牌未就绪",
+};
+
+export function fallbackReasonText(reason: string): string {
+  const key = String(reason || "").trim();
+  return FALLBACK_REASON_TEXT[key] || "新版助手暂时不可用";
+}
+
+export type TaskEngineFallback = { reason: string; text: string };
+
+/** 这次运行是不是退回了旧版引擎（engine_fallback 事件）；只读最后一条，没有就 null */
+export function taskEngineFallback(snapshot: AgentTaskSnapshot): TaskEngineFallback | null {
+  for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
+    const event = snapshot.events[index];
+    if (String(event.eventType || "") !== "engine_fallback") continue;
+    const raw = event.safePayload && typeof event.safePayload === "object" ? event.safePayload as Record<string, unknown> : {};
+    const reason = textOf(raw.reason).trim();
+    return { reason, text: fallbackReasonText(reason) };
+  }
+  return null;
+}
+
 export function subscribeAgentTask(backend: Pick<CanvasBackend, "watchAgentTask">, taskId: string, onSnapshot: (snapshot: AgentTaskSnapshot) => void, onSettled: () => void) {
   let cleanup: (() => void) | null = null;
   let stopped = false;

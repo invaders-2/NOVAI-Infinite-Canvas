@@ -163,8 +163,9 @@ import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
-import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskHeartbeat, taskMessageStream, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
+import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskHeartbeat, taskMessageStream, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
+import { brandNeutralText } from "../canvas-next/errorText";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
 import { RuntimePlanCard } from "../canvas-next/agent/RuntimePlanCard";
 import { TaskChecklistBar } from "../canvas-next/agent/TaskChecklistBar";
@@ -783,7 +784,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     // send() 自己会接住大部分失败（写进对话错误条），这里只兜线程创建这种抛出来的情况
     void send().catch((error: unknown) => {
       a.draft = text; a.emit();
-      store.toast("自动发送失败，这句话已留在输入框：" + (error instanceof Error ? error.message : "未知错误"));
+      store.toast("自动发送失败，这句话已留在输入框：" + brandNeutralText(error instanceof Error ? error.message : "未知错误"));
     });
   }, [draft?.seq, a.skills, a, store]);
   useEffect(() => {
@@ -917,6 +918,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       const plan = taskPendingPlan(snapshot);
       // Codex 的只读执行计划：有待确认方案时不长（方案卡才是要你点头的那张）
       const runtimePlan = taskRuntimePlan(snapshot);
+      // 这次退回了旧版引擎：完成行下面补一行灰字，只按 reason 代码说人话，不展示 detail
+      const engineFallback = taskEngineFallback(snapshot);
       const answer = plan
         ? (plan.kind === "generation" ? plan.summary || "节点已经放到画布上了，选好模型后点「执行生成」。" : "方案已生成（" + plan.steps.length + " 步），点下面的「执行」才会真的在画布上执行；" + (plan.summary || ""))
         : withQuestions(m, taskAnswer(snapshot, refreshOutcome));
@@ -974,7 +977,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 收尾：有流式正文就用它（平台一次性给整段时也是同一条路径，不会「闪一下再重画」）；方案卡 / 兜底文案仍走 answer
       const nextText = settled ? (plan || !streamed ? (answer || m.text) : streamed) : (streamed || m.text);
       // 流式快照合并到下一帧（requestAnimationFrame）；终态立刻落地，收尾的最后一帧不能等
-      framePatch(m, { modelUsed: taskModelUsed(snapshot) || m.modelUsed, heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
+      framePatch(m, { modelUsed: taskModelUsed(snapshot) || m.modelUsed, heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist, engineFallback: engineFallback || m.task?.engineFallback }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
       if (settled) flushFramePatch(m.id);
       // 只有「当前线程最后一条」的 watcher 能改 busy：旧任务的 watcher 在宽限轮询里还会回来，
       // 它会和正在跑的任务互相把 busy 翻成 true/false，面板跟着反复重排（上下抽动的真凶之一）。
@@ -1409,7 +1412,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       patch(m, { think: { live: false, open: false, secs: ((performance.now() - t0) / 1000).toFixed(1), lines: [] }, acts: ans.acts });
       await stream(m, ans.text);
     } catch (err) {
-      const reason = err instanceof Error ? err.message : "Agent 调用失败";
+      const reason = brandNeutralText(err instanceof Error ? err.message : "Agent 调用失败");
       notifyTask("任务失败", reason.slice(0, 120));
       if (!m.task && /TASK_UNAVAILABLE|HTTP (404|405|501)/.test(reason)) {
         try {
@@ -2243,7 +2246,7 @@ function ApprovalRow({ m, ctl, patch }: { m: AgentMsg; ctl: Ctl; patch: (p: Part
       ctl.store.toast(allow ? "已同意，继续执行" : "已拒绝，助手会换一种做法");
     } catch (error) {
       patch({ approval: { ...approval, status: "error" } });
-      ctl.store.toast("确认失败：" + (error instanceof Error ? error.message : "未知错误"));
+      ctl.store.toast("确认失败：" + brandNeutralText(error instanceof Error ? error.message : "未知错误"));
     } finally { setBusy(false); }
   };
   return <div className="ap2-confirm" data-approval data-status={approval.status || "pending"}>
@@ -2477,7 +2480,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     {reviewOpen && reviews.length ? <div className="ap2-revdetail">{reviews.map((r, k) => <ReviewCard key={k} review={r} ctl={ctl} round={m.reviews!.length > 1 ? k + 1 : 0} onRegenerate={onRegenerate} />)}</div> : null}
     {m.workers?.length ? <WorkerRows workers={m.workers} /> : null}
     <ApprovalRow m={m} ctl={ctl} patch={patch} />
-    {m.error ? <Alert className="ap2-alert"><Icon name="alert" size="s" /><AlertTitle>{m.error}</AlertTitle><AlertClose aria-label="关闭错误提示" onClick={() => patch({ error: undefined })} /></Alert> : null}
+    {m.error ? <Alert className="ap2-alert"><Icon name="alert" size="s" /><AlertTitle>{brandNeutralText(m.error)}</AlertTitle><AlertClose aria-label="关闭错误提示" onClick={() => patch({ error: undefined })} /></Alert> : null}
     <div className="ap2-cards">
       {m.qa ? <QaCardView card={m.qa} busy={a.busy} hideQuestion={!!m.text && !!m.qa.questions[0]?.q && m.text.includes(m.qa.questions[0].q)} onChange={(qa) => patch({ qa })} onDone={(qa) => onQa(qa, false)} onSkip={() => onQa(m.qa!, true)} /> : null}
       {m.skillInstall ? <SkillInstallCard value={m.skillInstall} onConfirm={onSkillInstallConfirm} onCancel={onSkillInstallCancel} onManage={() => skillsModal(a)} /> : null}
@@ -2505,6 +2508,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
       {m.modelUsed?.auto ? <span title={m.modelUsed.model}>自动选模型 · {modelShortName(m.modelUsed.model)}{m.modelUsed.tier === "strong" ? "（强）" : ""}</span> : null}
       {canUndo ? <button className="ap2-done-link" type="button" onClick={() => void undoRun()}>撤销这次的全部改动</button> : null}
     </div> : null}
+    {showDone && m.task?.engineFallback ? <div className="ap2-done-note" data-engine-fallback>这次用的是旧版助手：{m.task.engineFallback.text}</div> : null}
     {isLastAssistant && m.suggestions?.length ? <div className="ap2-sugs ap2-sugs-text" data-suggestions>
       <span className="ap2-sugs-hd">下一步建议</span>
       {m.suggestions.slice(0, 3).map((text, index) => <p className="ap2-sug-text" key={index}>{text}</p>)}

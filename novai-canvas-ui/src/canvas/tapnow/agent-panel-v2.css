@@ -2769,6 +2769,8 @@
 .cn-root #agent.ap2-agent .ap2-done.is-stop { color: var(--fg3); }
 /* 问答卡收尾时的撤销行：和卡里「跳过，你来决定」拉开距离，别让人看成第四个选项 */
 .cn-root #agent.ap2-agent .ap2-done.is-qa { margin-top: 10px; }
+/* 退回旧版引擎的一行说明：完成行下面，靠灰色小字和间距，不画分隔线 */
+.cn-root #agent.ap2-agent .ap2-done-note { margin: 2px 0 0; color: var(--fg3); font-size: 11.5px; line-height: 17px; opacity: .9; }
 
 /* ── 一行摘要 + 展开（搜索 / 参考图 / 方案 / 待生成） ─────────────────── */
 .cn-root #agent.ap2-agent .ap2-foldrow { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 4px 0 2px; }

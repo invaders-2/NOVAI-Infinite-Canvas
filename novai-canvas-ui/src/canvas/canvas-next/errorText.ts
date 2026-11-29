@@ -11,6 +11,11 @@ import { GenError } from "./backend/types.ts";
 
 export type ErrorText = { text: string; code: string };
 
+/** 用户可见的错误串里可能带着内部引擎名（如「该运行不是 Codex 引擎」）：展示前统一换成产品名 */
+export function brandNeutralText(raw: unknown): string {
+  return String(raw == null ? "" : raw).replace(/Codex(?:\s+CLI)?/gi, "新版助手");
+}
+
 const clean = (raw: unknown): string => String(raw == null ? "" : raw).trim();
 
 /** 已知码（从长到短匹配，避免 MODEL_TIMEOUT 被 TIMEOUT 抢先命中） */

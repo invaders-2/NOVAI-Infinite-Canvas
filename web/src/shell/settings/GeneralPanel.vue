@@ -11,6 +11,7 @@ import { toast } from '../../lib/store.js';
 import { pyApi, getGeneralSettings } from '../../lib/env.js';
 import { upd, setSource } from '../../lib/update.js';
 import { formatBytes } from '../../lib/format.js';
+import { engineStatusView } from './engineStatus.js';
 
 const KEY = 'studio_general_settings';
 const g = reactive({ closeToTray: true, showTray: true, autoStart: false, restoreWindow: true, autoCheckUpdate: true });
@@ -368,6 +369,16 @@ function pickStrongModel(id) {
     commitModelRoute({ auto: route.auto, strong: id }, id ? '已设置强模型' : '已取消指定强模型');
 }
 
+/* 引擎状态：打开设置页拉一次；接口不可用就静默不显示，不弹错 */
+const engineState = ref(null);
+async function refreshEngineState() {
+    try {
+        const r = await fetch('/api/agent/engine/status', { headers: { Accept: 'application/json' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        engineState.value = engineStatusView(await r.json());
+    } catch (e) { engineState.value = null; }
+}
+
 /* 联网代理：画布助手的 web_search / fetch_url 走哪条线路。auto = 由后端读系统代理，
    direct = 不走代理，url = 自定义地址（存后端 settings.json，所有客户端共用）。
    老后端没有这个接口时 GET 404，这里静默降级成只读的「跟随系统」，不弹任何错。 */
@@ -473,6 +484,7 @@ onMounted(() => {
     refreshNetwork();
     refreshAsr();
     refreshModelRoute();
+    refreshEngineState();
     loadPromptOptimize();
     refreshPromptOptimize();
     const a = pyApi();
@@ -558,6 +570,10 @@ onMounted(() => {
                     <NvIcon name="chev" />
                 </span>
             </SetRow>
+            <p v-if="engineState" class="engine-state" data-engine-state>
+                <span>引擎：{{ engineState.label }}</span>
+                <span v-if="engineState.reason"> · {{ engineState.reason }}</span>
+            </p>
         </SetCard>
         <SetCard title="画布助手联网" desc="默认关闭。开启后仅允许搜索公开网页和读取网页正文，不允许访问内网或执行代码。">
             <SetRow label="允许联网搜索" desc="开启后画布助手可使用 web_search 和 fetch_url；MCP 与生成接口不受影响">
@@ -640,6 +656,7 @@ onMounted(() => {
 .path-row.wide { padding: 0; width: 100%; }
 .path { flex: 1; min-width: 0; height: 32px; padding: 0 12px; border-radius: var(--radius-md); background: var(--solid); display: flex; align-items: center; font: 400 12px/1 var(--font-mono); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .muted { color: var(--ink-4); font-size: 12px; }
+.engine-state { margin: 10px 0 0; padding: 0 2px; color: var(--ink-3); font: 400 11.5px/1.6 var(--font-sans); }
 .loc-badge { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 8px; background: var(--solid); font: 400 11.5px/1 var(--font-sans); color: var(--ink-2); }
 .loc-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-4); }
 .loc-badge.config::before { background: var(--accent); }

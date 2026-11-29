@@ -145,7 +145,7 @@ export function installNetwork(api) {
                 const blocks = [{ tone: 'ok', text: isLovart ? `Lovart 签名密钥验证通过 · ${ms}ms` : `已连通 · 找到 ${data.model_count} 个模型${extra} · ${ms}ms` }];
                 if (volcNow) blocks.push({ tone: 'note', text: `${detected === 'volcengine' ? '已自动识别为方舟/Ark 任务协议。' : ''}火山协议提示：模型列表只代表可见模型，聊天模型建议填写你在方舟控制台创建的 ep-... 推理接入点。` });
                 if (isJimeng) blocks.push({ tone: 'note', text: '即梦 CLI 已可用，可在画布里选择“即梦 CLI”生成。' });
-                if (currentProtocol === 'codex') blocks.push({ tone: 'note', text: 'OpenAI Codex CLI 已可用，可在画布里选择“OpenAI CLI”聊天或生成图片。' });
+                if (currentProtocol === 'codex') blocks.push({ tone: 'note', text: 'GPT CLI 已可用，可在画布里选择“GPT CLI”聊天或生成图片。' });
                 if (currentProtocol === 'gemini-cli') blocks.push({ tone: 'note', text: 'Antigravity CLI 已可用，可在画布里选择“Antigravity CLI”聊天或测试生图。' });
                 if (isLovart) blocks.push({ tone: 'note', text: 'Lovart 密钥可用，可在画布里选择 Lovart 设计代理出图或出视频。' });
                 S.verify = { state: 'ok', blocks, raw: null };

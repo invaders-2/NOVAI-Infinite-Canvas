@@ -105,15 +105,15 @@ export const RECOMMENDED_APIS = [
         // FHL 生图走 OpenAI Responses / image_generation，避免 edits 长任务返回半截 keepalive
         protocol: 'openai', image_request_mode: 'openai-responses',
         register_url: 'https://www.fhl.mom/register?aff=86L574B4T2N9',
-        tagKeys: ['Codex', 'Claude', 'api.tagGptImage2'], icons: ['CODEX', 'GPT', 'IMG'],
-        summaryKey: 'api.recommendFhlSummary', summary: '稳定便宜接入 codex/Claude/GPT Image 2出图。',
+        tagKeys: ['GPT CLI', 'Claude', 'api.tagGptImage2'], icons: ['CODEX', 'GPT', 'IMG'],
+        summaryKey: 'api.recommendFhlSummary', summary: '稳定便宜接入 GPT CLI / Claude / GPT Image 2 出图。',
         image_models: ['gpt-image-2', 'gpt-image-2-2k', 'gpt-image-2-4k', 'nano-banana'],
         chat_models: ['gpt-5.5'], video_models: [],
     },
     {
         id: 'vip-gpt', name: 'VIP-GPT', category: 'value', base_url: VIP_GPT_DEFAULT_BASE_URL,
         protocol: 'openai', register_url: VIP_GPT_REGISTER_URL,
-        tagKeys: ['Codex', 'Claude', 'GPT-image-2', 'Nano-banana'], icons: ['GPT', 'LLM'],
+        tagKeys: ['GPT CLI', 'Claude', 'GPT-image-2', 'Nano-banana'], icons: ['GPT', 'LLM'],
         summaryKey: 'api.recommendVipGptSummary', summary: '支持 AI 编程的模型和生图模型，还可以包月使用。',
         empty_models_on_save: true,
     },
@@ -158,10 +158,10 @@ export const RECOMMEND_GROUPS = [
     { key: 'value', titleKey: 'api.recommendGroupValue', title: '性价比', short: '性价比', icon: 'bolt' },
     { key: 'free', titleKey: 'api.recommendGroupFree', title: '免费', short: '免费', icon: 'sparkles' },
 ];
-export const RECOMMEND_CAPS = { IMG: ['image', '图像'], VID: ['video', '视频'], LLM: ['chat', 'LLM'], CODEX: ['terminal', 'Codex'], GPT: ['sparkles', 'GPT'] };
+export const RECOMMEND_CAPS = { IMG: ['image', '图像'], VID: ['video', '视频'], LLM: ['chat', 'LLM'], CODEX: ['terminal', 'GPT CLI'], GPT: ['sparkles', 'GPT'] };
 export const LOCKED_RECOMMENDED_PROTOCOL_IDS = new Set(['exellome', 'fhl']);
 
-export const PROTOCOL_LABELS = { openai: 'OpenAI 直连', apimart: '异步协议', gemini: 'Gemini', volcengine: '方舟 / Ark', runninghub: 'RunningHub', jimeng: '即梦 CLI', codex: 'Codex CLI', 'gemini-cli': 'Antigravity CLI', lovart: 'Lovart 设计代理' };
+export const PROTOCOL_LABELS = { openai: 'OpenAI 直连', apimart: '异步协议', gemini: 'Gemini', volcengine: '方舟 / Ark', runninghub: 'RunningHub', jimeng: '即梦 CLI', codex: 'GPT CLI', 'gemini-cli': 'Antigravity CLI', lovart: 'Lovart 设计代理' };
 export const IMAGE_MODE_LABELS = { openai: 'OpenAI 标准', 'openai-json': 'OpenAI JSON', 'openai-video-proxy': 'OpenAI 中转', 'openai-responses': 'OpenAI RS' };
 export const PROXY_LABELS = { auto: '跟随全局', on: '走代理', off: '直连' };
 export const CONCURRENCY_STEPS = [0, 1, 2, 3, 4, 6, 8];
