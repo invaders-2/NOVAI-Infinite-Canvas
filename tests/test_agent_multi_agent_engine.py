@@ -114,11 +114,8 @@ class StatusTests(EngineCase):
 
     def test_workers_is_empty_when_flag_off(self):
         self.make_worker_task()
-        self.env.stop()
-        try:
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
             data = manager.status()
-        finally:
-            self.env.start()
         self.assertEqual(data["workers"], [])
 
     def test_workers_summarizes_running_worker(self):
@@ -148,16 +145,31 @@ class FinalizeTests(EngineCase):
         self.assertEqual(reloaded["pool"], 16, "剩余 4 分要回到未分配池")
         self.assertEqual(task_budget.slice_summary(reloaded, "w1")["spent"], 2)
 
+    def test_mid_run_switch_off_still_releases_locks(self):
+        self.make_worker_task(6)
+        acquired = locks.acquire(self.cid, [("node", "n1")], self.task_id, "w1",
+                                 "run_engine_w1")
+        self.assertTrue(acquired["ok"])
+        manager._RUN_MULTI_AGENT["run_engine_w1"] = True
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
+            manager._release_multi_agent_run("run_engine_w1")
+        self.assertEqual(locks.list_locks(self.cid, state=locks.STATE_HELD), [])
+
+    def test_mid_run_switch_off_still_stops_children(self):
+        manager._RUN_MULTI_AGENT["run_engine_w1"] = True
+        with mock.patch.dict(os.environ, {FLAG: "0"}), \
+                mock.patch("server.agent_engine.dispatch.shutdown_children",
+                           return_value=["w1"]) as stop:
+            self.assertEqual(manager.stop_children("run_engine_w1", "finished"), ["w1"])
+        stop.assert_called_once()
+
     def test_flag_off_finalize_does_nothing(self):
         self.make_worker_task(6)
         acquired = locks.acquire(self.cid, [("node", "n1")], self.task_id, "w1",
                                  "run_engine_w1")
         self.assertTrue(acquired["ok"])
-        self.env.stop()
-        try:
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
             manager._release_multi_agent_run("run_engine_w1")
-        finally:
-            self.env.start()
         self.assertEqual(len(locks.list_locks(self.cid, state=locks.STATE_HELD)), 1)
         self.assertEqual(task_budget.load_task(self.task_id)["pool"], 12)
 
@@ -173,11 +185,8 @@ class LockScanTests(EngineCase):
 
     def test_scan_is_skipped_when_flag_off(self):
         locks.acquire(self.cid, [("node", "n1")], "t1", "w1", "run_dead")
-        self.env.stop()
-        try:
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
             self.assertEqual(manager.scan_locks_once({"run_alive"}), [])
-        finally:
-            self.env.start()
         self.assertEqual(locks.get_lock(self.cid, ("node", "n1"))["state"], locks.STATE_HELD)
 
     def test_scan_interval_is_ten_seconds(self):
@@ -250,15 +259,15 @@ class WriteLockGateTests(EngineCase):
         result_no_canvas = self.call("run_engine_w1", {"type": "text"})
         self.assertTrue(result_no_canvas["ok"], "纯新建（没有节点 id）不查锁")
 
-    def test_gate_is_skipped_when_flag_off(self):
+    def test_gate_stays_when_switch_turned_off_mid_run(self):
+        # 运行开始时有额度账本 = 多 agent 运行；中途把开关关掉不能绕过节点锁
         self.make_worker_task(6)
         locks.acquire(self.cid, [("node", "n1")], "task_other", "w_other", "run_engine_other")
-        self.env.stop()
-        try:
-            result = self.call("run_engine_w1", {"canvas_id": self.cid, "node_id": "n1"})
-        finally:
-            self.env.start()
-        self.assertTrue(result["ok"], "开关关闭时照旧不拦写")
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
+            with self.assertRaises(HTTPException) as ctx:
+                self.call("run_engine_w1", {"canvas_id": self.cid, "node_id": "n1"})
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(ctx.exception.detail["code"], "node_lock_required")
 
 
 class WorkerEventTests(unittest.TestCase):

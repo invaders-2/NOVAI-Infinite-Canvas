@@ -846,13 +846,15 @@ class AsyncContractTests(unittest.TestCase):
 class SwitchOffTests(unittest.TestCase):
 
     def test_flag_off_keeps_catalog_and_rejects_dispatch(self):
-        self.assertFalse(multi_agent.enabled())
-        before = set(main.AGENT_TOOLS)
-        catalog = main._agent_build_tools_catalog()
-        self.assertEqual({item["name"] for item in catalog}, before)
-        self.assertNotIn("dispatch_worker", before)
-        result = asyncio.run(dispatch.dispatch_worker("run_whatever", {
-            "task": "不该派活", "node_scope": ["n1"], "credits": 1}))
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
+            self.assertFalse(multi_agent.enabled())
+            main._agent_build_tools_catalog()  # 先按关闭状态 sync 一次（默认开，导入时已挂上）
+            before = set(main.AGENT_TOOLS)
+            catalog = main._agent_build_tools_catalog()
+            self.assertEqual({item["name"] for item in catalog}, before)
+            self.assertNotIn("dispatch_worker", before)
+            result = asyncio.run(dispatch.dispatch_worker("run_whatever", {
+                "task": "不该派活", "node_scope": ["n1"], "credits": 1}))
         self.assertFalse(result["ok"])
         self.assertEqual(result["code"], "multi_agent_disabled")
 

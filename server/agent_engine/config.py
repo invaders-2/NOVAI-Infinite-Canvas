@@ -169,6 +169,11 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         # 键名在 0.139.0 的二进制里核过（[features] plugins），关掉后同一实测 0 次外连。
         "[features]",
         "plugins = false",
+        # Codex 自带的子 agent 一律关闭：NOVAI 的多 agent 只走 novai_dispatch_worker。
+        # 键名在 0.139.0 二进制里核过：feature 列表含 multi_agent / multi_agent_v2，
+        # 并有 features.multi_agent_v2.* 的错误文案；两个键都显式关。
+        "multi_agent = false",
+        "multi_agent_v2 = false",
         "",
         "[model_providers.novai]",
         "name = \"NOVAI\"",
@@ -361,8 +366,11 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
     config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token,
                                 model_context_window=model_context_window,
                                 model_auto_compact_token_limit=model_auto_compact_token_limit)
-    # 落盘只放基础规则：弱模型补丁按 thread 的 baseInstructions 追加，强模型不该看到它
-    agents_text = engine_prompt.render_agents_md(strong=True)
+    # 落盘只放基础规则：弱模型补丁按 thread 的 baseInstructions 追加，强模型不该看到它。
+    # 多 agent 段按当前开关写（运行中的 turn 用 thread 参数里的快照，不看这个文件）。
+    from server.agent_engine import multi_agent as _multi_agent
+    agents_text = engine_prompt.render_agents_md(strong=True,
+                                                 multi_agent=_multi_agent.enabled())
     with _write_lock:
         # config.toml 已不含任何运行值，仍按 0600 落盘（纵深防御，也避免旧文件被降权复用）
         config_changed = _atomic_write(config_path, config_text, mode=0o600)

@@ -324,10 +324,14 @@ def tool_entries() -> Dict[str, Dict[str, Any]]:
     }
 
 
-def sync(registry: Dict[str, Any]) -> None:
-    """开关开 → 补齐 7 个编排工具；关 → 移除（保证目录与 AGENT_TOOLS 口径一致）。"""
+def sync(registry: Dict[str, Any], enabled: Optional[bool] = None) -> None:
+    """开关开 → 补齐 7 个编排工具；关 → 移除（保证目录与 AGENT_TOOLS 口径一致）。
+
+    enabled 显式传入时以它为准：运行中途关开关，不能把正在跑的主脑工具从注册表摘掉。
+    """
     entries = tool_entries()
-    if multi_agent.enabled():
+    enabled_now = multi_agent.enabled() if enabled is None else bool(enabled)
+    if enabled_now:
         for name, entry in entries.items():
             registry.setdefault(name, entry)
         return

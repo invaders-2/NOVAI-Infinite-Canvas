@@ -203,14 +203,18 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
     # 运行 id 只认引擎下发的请求头；工具参数里的 run_id 一律丢弃（模型换它不能重置额度）
     run_id = budget.normalize_run_id(request.headers.get(budget.RUN_ID_HEADER))
     args = {key: value for key, value in raw_args.items() if key != "run_id"}
-    # 开关打开时把主脑编排工具补进注册表（关闭时移除，目录与注册表口径始终一致）
+    # 开关打开时把主脑编排工具补进注册表（关闭时移除，目录与注册表口径始终一致）。
+    # 正在跑的主脑运行要保住这 9 个工具：运行中途关开关只影响下一次运行。
     if isinstance(agent_tools, dict):
-        brain_tools.sync(agent_tools)
+        brain_role = run_context.role_of(run_id) if run_id else ""
+        brain_tools.sync(agent_tools,
+                         enabled=True if brain_role == multi_agent.ROLE_BRAIN else None)
     if tool_name not in agent_tools:
         detail = {"ok": False, "tool": tool_name, "message": f"未知工具：{tool_name}", "code": "unknown_tool"}
         raise HTTPException(status_code=404, detail=detail)
-    # G2 执行入口：主脑只能调 9 个白名单工具；工人越 node_scope 直接拒绝（不靠提示词）
-    if multi_agent.enabled() and run_id:
+    # G2 执行入口：主脑只能调 9 个白名单工具；工人越 node_scope 直接拒绝（不靠提示词）。
+    # 只认运行开始时登记的角色，不看开关现值：运行中途关开关不能放宽正在跑的运行。
+    if run_id:
         registered_role = run_context.role_of(run_id)
         role = registered_role or str((task_budget.allowance_for_run(run_id) or {}).get("role") or "")
         # 主脑白名单只认「登记过 role=brain」的运行：P0 只用任务账本标 brain 的老路径继续走
@@ -254,9 +258,10 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
             "used": redo_used, "max_redos": redo_guard.MAX_REDOS, "message": redo_reason})
     tool_meta = agent_tools.get(tool_name) or {}
     mutates_canvas = bool(tool_meta.get("mutates_canvas")) and tool_name not in UNDO_READONLY_TOOLS
-    # 多 agent 打开时：主脑不能花钱、工人改别人节点必须先持锁（关闭时这一整块不执行）
+    # 多 agent 运行：主脑不能花钱、工人改别人节点必须先持锁。
+    # 只按这次运行有没有额度账本判断，不看开关现值：中途关开关不能绕过正在跑的运行。
     allowance = None  # type: Optional[Dict[str, Any]]
-    if multi_agent.enabled() and run_id:
+    if run_id:
         allowance = task_budget.allowance_for_run(run_id)
         if allowance is not None:
             _multi_agent_precheck(allowance, run_id, tool_name, args, mutates_canvas)

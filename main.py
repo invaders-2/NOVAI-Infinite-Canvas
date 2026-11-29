@@ -55391,6 +55391,10 @@ from server.super_assistant import run_tokens as _run_tokens
 from server.super_assistant import token as _super_token
 
 _agent_budget.set_settings_reader(load_settings)
+# 多 agent 开关：环境变量优先，其次 settings.agent_multi_agent（显式 false 才关），默认开。
+# 每次 sync / 每次运行开始都会现读，所以设置页切换不用重启。
+from server.agent_engine import multi_agent as _agent_multi_agent
+_agent_multi_agent.configure(load_settings)
 _super_token.get_local_token()
 # 多 agent P1：开关开在进程启动时，主脑编排工具直接进注册表；关着时 sync 不添加任何东西
 _agent_brain_tools.sync(AGENT_TOOLS)
@@ -55402,8 +55406,17 @@ def _agent_build_tools_catalog(run_id: Any = ""):
     if _agent_read_tools is not None and not _agent_v2_read_tools_enabled():
         hidden = set(getattr(_agent_read_tools, "READ_TOOL_NAMES", ()) or ())
     # G1 工具目录：开关开时补齐主脑编排工具；主脑只留 9 个，工人去掉编排工具（防套娃），
-    # 关着时这里什么都不改，目录与现在逐字一致。
-    _agent_brain_tools.sync(AGENT_TOOLS)
+    # 关着时这里什么都不改，目录与现在逐字一致。正在跑的主脑按运行开始时登记的角色保住工具。
+    role_hint = ""
+    if run_id:
+        try:
+            from server.super_assistant import run_context as _agent_run_ctx
+            role_hint = _agent_run_ctx.role_of(str(run_id))
+        except Exception:
+            role_hint = ""
+    _agent_brain_tools.sync(
+        AGENT_TOOLS,
+        enabled=True if role_hint == _agent_multi_agent.ROLE_BRAIN else None)
     # cost：这个工具花不花生成额度（MCP 侧直接翻译成一句「花/不花生成额度」，不再手抄工具清单）
     # source：目录条目来自哪一层（agent = 画布助手工具 / web = 联网工具 / mcp = 外部 MCP），
     #         MCP 只把 source=agent 的那批映射成 novai_ 工具
@@ -63583,6 +63596,29 @@ def _agent_v2_canvas_pending_generations(canvas_id):
     return out
 
 
+def _agent_reply_id_titles(canvas_id):
+    """本次画布「节点 id → 给用户看的标题」；读不到返回空字典（清洗器只按 id 形状删）。"""
+    try:
+        canvas = load_canvas_any(str(canvas_id or ""))
+    except Exception:
+        return {}
+    titles = {}
+    for node in (canvas or {}).get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        node_id = str(node.get("id") or "").strip()
+        if not node_id:
+            continue
+        if _agent_is_beat_node(node):
+            title = _agent_beat_title(node)
+        else:
+            title = str(node.get("title") or node.get("text") or "").strip()
+        title = str(title or "").strip()[:60]
+        if title:
+            titles[node_id] = title
+    return titles
+
+
 def _agent_v2_pending_progress_text(canvas_id, limit=6):
     """待生成节点 → 进度里的一句人话（「待生成：海报（id）…」）；没有就空串。"""
     nodes = _agent_v2_canvas_pending_generations(canvas_id)
@@ -66034,6 +66070,8 @@ _agent_engine_manager.bind(
     thread_append=_agent_codex_history.append_turn,
     # A3：Codex 运行结束后补索引 / 更新摘要与画布档案（与内置引擎共用同一套记忆逻辑）
     memory_after_run=_agent_v2_memory_schedule,
+    # 用户可见回复清洗：运行开始 / done 前各读一次画布的「节点 id → 标题」
+    canvas_id_titles=lambda canvas_id: _agent_reply_id_titles(canvas_id),
     log=lambda text: print(text, flush=True),
 )
 

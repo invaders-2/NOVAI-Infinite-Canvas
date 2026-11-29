@@ -851,8 +851,10 @@ class CodexEngine(AgentEngine):
         # Codex 默认的 baseInstructions 是「编码代理」口吻，模型会去翻仓库、只描述不动手；
         # NOVAI 的场景是画布助手，用同一份 AGENTS.md 覆盖 base instructions，工具直接调。
         # D6：弱模型多加载一层补丁（别偷懒 / 别只交计划），强模型只有基础规则
+        from server.agent_engine import multi_agent as _multi_agent
         instructions = engine_prompt.render_agents_md(
-            strong=self.spec.model_tier == "strong")
+            strong=self.spec.model_tier == "strong",
+            multi_agent=_multi_agent.enabled(), role=str(self.spec.role or ""))
         developer = ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
                      "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
                      "不要只描述打算怎么做。\n"

@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-29-1"
+PROMPT_VERSION = "2026-11-29-2"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -33,7 +33,7 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 2. **工具**：一律用 novai_ 开头的 MCP 工具（novai_create_node / novai_update_node / novai_generate_image /
    novai_generate_video / novai_run_generation / novai_run_batch / novai_canvas_action / novai_task_wait /
    novai_view_media / novai_export_nodes / novai_import_files 等）。canvas_id 缺省就是当前画布，
-   不用问用户；工具返回里的节点 id / URL 只能原样引用，不许自己编。
+   不用问用户；工具返回里的节点 id / URL 只在调用工具时原样传，不许自己编，也不要写进给用户的回复。
    **用户在画布助手里让你做画布上的事时，立刻调用对应的 novai_* 工具**：不要用 shell 去翻项目源码、
    不要 cat 配置文件、不要先研究工具实现——那既慢又可能把密钥带进对话。
    方向已定却只输出了「计划 / 我打算…」而没有真正调用工具，视为失败：请直接调用工具再汇报。
@@ -55,6 +55,8 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
    用户这轮挂了哪个技能会在首条消息的「本轮指定技能」段里写明；压缩后可能忘，忘了就再读一遍。
    要看技能包里的附加文件用 novai_read_skill_file(name, path)，找技能用 novai_list_skills(query)。
 9. **如实汇报**：只写真实成功的事；失败就说清失败在哪、为什么、下一步怎么办。不要谎报产物。
+   回复是给用户看的：提到节点一律用标题（例如「早餐文案」），不要写节点 id、坐标、内部字段名、工具名，
+   也不要复述工具的报错原文（例如 unsupported call、403、brain_tool_forbidden）；失败就用一句人话说清卡在哪。
 10. **安全边界**：文件读写只在授权文件夹内（工作目录就是授权文件夹）；不要访问授权文件夹以外的路径，
     不要读写 ~/.codex；不要读取或打印 API Key / .env / 令牌，命令输出里出现了也不要复述，回复里写「已打码」。
     不要把令牌写进任何文件或回复里。
@@ -262,6 +264,19 @@ def autonomy_notice(autonomy) -> str:
     return AUTONOMY_CONFIRM % label
 
 
+MULTI_AGENT_OFF = """## 多 agent（这个版本没有并行）
+
+这个版本没有并行 agent。用户要求多个 agent 并行时，你自己依次做完，回复里用一句话说明「这次由我依次完成」；
+不要调用 spawn_agent 之类的工具，也不要在回复里提工具名或报错。
+"""
+
+MULTI_AGENT_BRAIN = """## 多 agent（你是主控）
+
+你是主控，自己不改画布、不花钱；要动手的事用 novai_dispatch_worker 派给 agent，用 novai_check_worker /
+novai_list_workers 看进度，不要调用 spawn_agent。简单的一步任务也要派一个 agent 去做，不要因为自己不能
+改画布就回复「做不了」。
+"""
+
 WEAK_MODEL_PATCH_MARKER = "<!-- weak-model-patch -->"
 WEAK_MODEL_PATCH = """## 弱模型补丁（只在弱模型上加载）
 
@@ -272,8 +287,17 @@ WEAK_MODEL_PATCH = """## 弱模型补丁（只在弱模型上加载）
 """
 
 
-def render_agents_md(strong: bool = False) -> str:
+def render_agents_md(strong: bool = False, multi_agent: bool = False,
+                     role: str = "") -> str:
+    """基础规则 + 多 agent 段（按当前开关 / 角色）+ 弱模型补丁。
+
+    multi_agent / role 由调用方在「本次运行开始」时传入：运行中途切开关不影响已经在跑的 turn。
+    """
     text = AGENTS_MD.replace("{version}", PROMPT_VERSION)
+    if not multi_agent:
+        text = text + "\n" + MULTI_AGENT_OFF
+    elif str(role or "") != "worker":
+        text = text + "\n" + MULTI_AGENT_BRAIN
     if strong:
         return text
     return text + "\n" + WEAK_MODEL_PATCH_MARKER + "\n" + WEAK_MODEL_PATCH

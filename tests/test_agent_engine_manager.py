@@ -321,6 +321,37 @@ class CodexDriveTests(ManagerCase):
         self.assertFalse(self.legacy_calls)
 
 
+    def test_reply_ids_and_coords_are_cleaned_in_stream_message_done_and_thread(self):
+        log = os.path.join(self.root, "ids.log")
+        wrapper = make_wrapper(self.root, "ids", "reply_ids", log)
+        appended = []
+
+        def thread_append(canvas_id, rows, thread_id):
+            appended.extend(rows)
+            return True
+
+        manager.bind(thread_append=thread_append,
+                     canvas_id_titles=lambda canvas_id: {
+                         "n_agent523a0bbc2bb1": "早餐文案",
+                         "n_agent16247a97f4a1": "画布总结"})
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                          "NOVAI_AGENT_CODEX_CMD": wrapper}):
+            self.run_drive(self.req())
+        texts = [str(data.get("text") or "") for event, data in self.events
+                 if event in ("message", "message_delta")]
+        done = [data for event, data in self.events if event == "done"][-1]
+        joined = "\n".join(texts + [str(done.get("message") or "")])
+        self.assertTrue(texts, "至少要有 message / message_delta")
+        self.assertNotIn("n_agent", joined)
+        self.assertNotIn("x=120", joined)
+        self.assertNotIn("y=120", joined)
+        self.assertIn("早餐文案", joined)
+        self.assertIn("画布总结", joined)
+        self.assertTrue(appended, "回复要写进线程")
+        for row in appended:
+            self.assertNotIn("n_agent", str(row.get("text") or ""))
+
+
 class FakeIdleEngine(object):
     """只用于空闲回收测试：不需要真的起进程。"""
 

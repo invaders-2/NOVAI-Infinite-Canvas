@@ -217,6 +217,27 @@ def turn_worker(thread_id, turn_id, text):
         notify("turn/completed", {"threadId": thread_id,
                                   "turn": {"id": turn_id, "status": "completed", "items": []}})
         return
+    if SCENARIO == "reply_ids":
+        id1 = "n_agent523a0bbc2bb1"
+        id2 = "n_agent16247a97f4a1"
+        full = ("「早餐文案」" + id1 + "（x=120, y=120） 早餐，要快也要热乎。\n"
+                + "已建好文本节点「画布总结」（" + id2 + "）。")
+        notify("item/started", {"threadId": thread_id, "turnId": turn_id,
+                                "startedAtMs": int(time.time() * 1000),
+                                "item": {"id": "item-msg-ids", "type": "agentMessage", "text": ""}})
+        for piece in ("「早餐文案」" + id1, "（x=120, y=120） 早餐，要快也要热乎。\n",
+                      "已建好文本节点「画布总结」（" + id2 + "）。"):
+            notify("item/agentMessage/delta", {"threadId": thread_id, "turnId": turn_id,
+                                               "itemId": "item-msg-ids", "delta": piece})
+            time.sleep(DELAY)
+        notify("item/completed", {"threadId": thread_id, "turnId": turn_id,
+                                  "completedAtMs": int(time.time() * 1000),
+                                  "item": {"id": "item-msg-ids", "type": "agentMessage",
+                                           "text": full}})
+        time.sleep(DELAY)
+        notify("turn/completed", {"threadId": thread_id,
+                                  "turn": {"id": turn_id, "status": "completed", "items": []}})
+        return
     if SCENARIO == "many_steps" and first_turn:
         for index in range(5):
             if stopper.is_set():

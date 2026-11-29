@@ -158,12 +158,9 @@ class SingleRunCompatTests(TaskUndoCase):
     def test_flag_off_route_is_disabled(self):
         cid = new_canvas([])
         self.task(cid)
-        self.env.stop()
-        try:
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
             with self.assertRaises(HTTPException) as ctx:
                 self.call_undo()
-        finally:
-            self.env.start()
         self.assertEqual(ctx.exception.status_code, 404)
         self.assertEqual(ctx.exception.detail["code"], "multi_agent_disabled")
 

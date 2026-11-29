@@ -76,6 +76,28 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("整理 / 重命名 / 分组", confirm)
         self.assertIn("不要用 shell", confirm)
 
+    def test_reply_must_not_expose_ids_coords_or_tool_errors(self):
+        text = self.text
+        self.assertIn("不要写进给用户的回复", text)
+        self.assertIn("提到节点一律用标题", text)
+        self.assertIn("不要写节点 id、坐标、内部字段名、工具名", text)
+        self.assertIn("unsupported call", text)
+        self.assertIn("brain_tool_forbidden", text)
+
+    def test_multi_agent_section_switches_by_state(self):
+        base = engine_prompt.AGENTS_MD.replace("{version}", engine_prompt.PROMPT_VERSION)
+        off = engine_prompt.render_agents_md(strong=True)
+        on = engine_prompt.render_agents_md(strong=True, multi_agent=True)
+        worker = engine_prompt.render_agents_md(strong=True, multi_agent=True, role="worker")
+        self.assertEqual(off, base + "\n" + engine_prompt.MULTI_AGENT_OFF)
+        self.assertEqual(on, base + "\n" + engine_prompt.MULTI_AGENT_BRAIN)
+        self.assertEqual(worker, base, "工人不加主控段")
+        self.assertIn("这次由我依次完成", off)
+        self.assertNotIn("novai_dispatch_worker", off)
+        self.assertIn("novai_dispatch_worker", on)
+        self.assertIn("简单的一步任务也要派一个 agent", on)
+        self.assertIn("不要调用 spawn_agent", on)
+
     def test_prompt_version_bumped_and_rendered(self):
         self.assertNotEqual(engine_prompt.PROMPT_VERSION, "2026-11-27-1")
         self.assertRegex(engine_prompt.PROMPT_VERSION, r"^\d{4}-\d{2}-\d{2}-\d+$")

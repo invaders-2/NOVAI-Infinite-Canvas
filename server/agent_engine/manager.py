@@ -37,6 +37,7 @@ from server.agent_engine import base as engine_base
 from server.agent_engine import config as engine_config
 from server.agent_engine import model_route as engine_model_route
 from server.agent_engine import redact as engine_redact
+from server.agent_engine import reply_clean as engine_reply_clean
 from server.agent_engine import stats as engine_stats_store
 from server.agent_engine import store as engine_store
 from server.agent_engine.base import (
@@ -84,6 +85,8 @@ DEFAULT_MAX_MODEL_CALLS = 60
 
 _RUNTIME = {}  # type: Dict[str, Any]
 ACTIVE = {}  # type: Dict[str, Dict[str, Any]]
+# 每个运行开始时的多 agent 开关快照：运行中途改设置只影响下一次运行
+_RUN_MULTI_AGENT = {}  # type: Dict[str, bool]
 _sweeper_task = None  # type: Optional[asyncio.Task]
 _last_lock_scan_at = 0.0
 
@@ -550,6 +553,8 @@ def role_for_req(req: Dict[str, Any]) -> str:
     explicit = str((req or {}).get("role") or "").strip()
     if explicit:
         return explicit
+    if "_novai_multi_agent" in (req or {}):
+        return multi_agent.ROLE_BRAIN if (req or {}).get("_novai_multi_agent") else ""
     return multi_agent.ROLE_BRAIN if multi_agent.enabled() else ""
 
 
@@ -775,7 +780,9 @@ def _apply_done_extras(payload: Dict[str, Any], req: Dict[str, Any],
     if route:
         payload["model_route"] = route
     from server.agent_engine import multi_agent
-    if multi_agent.enabled():
+    snapshot = req.get("_novai_multi_agent")
+    enabled_now = bool(snapshot) if "_novai_multi_agent" in req else multi_agent.enabled()
+    if enabled_now:
         try:
             from server.agent_engine import dispatch
             extra = dispatch.done_summary(str(req.get("run_id") or ""))
@@ -826,7 +833,9 @@ def cleanup_run_artifacts(run_id: str, data_root: str = "") -> List[str]:
 def stop_children(run_id: str, reason: str = "finished") -> List[str]:
     """主脑结束 / 取消 / 超时 / 崩溃统一收口：取消所有子运行、释放锁、回收切片（同步部分立即做完）。"""
     from server.agent_engine import multi_agent
-    if not multi_agent.enabled():
+    snapshot = _RUN_MULTI_AGENT.get(str(run_id or ""))
+    enabled_now = snapshot if snapshot is not None else multi_agent.enabled()
+    if not enabled_now:
         return []
     try:
         from server.agent_engine import dispatch
@@ -888,6 +897,8 @@ async def drive_run(req: Dict[str, Any], bus: Any) -> None:
         # 兜底：内层 finally 之前就抛（构造引擎 / 打码等）也要把令牌作废，重复调用幂等
         _revoke_model_token(str((req if isinstance(req, dict) else {}).get("run_id") or ""))
         _record_run_stats(req if isinstance(req, dict) else {}, outcome)
+        # 快照表兜底清理：正常路径由 _release_multi_agent_run 弹出，早期回落也要清
+        _RUN_MULTI_AGENT.pop(str((req if isinstance(req, dict) else {}).get("run_id") or ""), None)
 
 
 async def _drive_run_inner(req: Dict[str, Any], bus: Any,
@@ -897,6 +908,10 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
     run_id = str(req.get("run_id") or "")
     spec_box = {"spec": None}  # type: Dict[str, Any]
     runner = None  # type: Optional[Dict[str, Any]]
+    # 开关在运行开始拍一次快照：中途切设置不影响这一轮（提示词 / 角色 / done 汇总都用它）
+    from server.agent_engine import multi_agent as _multi_agent_mod
+    req["_novai_multi_agent"] = bool(_multi_agent_mod.enabled())
+    _RUN_MULTI_AGENT[run_id] = bool(req["_novai_multi_agent"])
 
     def publish_done(payload: Dict[str, Any]) -> None:
         if isinstance(payload, dict):
@@ -965,7 +980,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                   # 运行模型令牌：收尾 / 空闲回收时要按它作废；model_calls 走 /v1/responses 记账
                   "model_token": spec.model_token, "model_calls": 0, "last_model": "",
                   # 被中断的旧 turn 的 done 要吞一次，等插话/额度续跑的新 turn
-                  "continuation_pending": False, "done_count": 0}
+                  "continuation_pending": False, "done_count": 0,
+                  # 用户可见回复的清洗映射：运行开始读一次；done 之前再读一次（补上本轮新建节点）
+                  "id_titles": _canvas_titles(spec)}
         ACTIVE[run_id] = runner
         undo_info = _dep_call("undo_start", run_id, spec.canvas_id, spec.instruction) or {}
         runner["undo_session_id"] = str((undo_info or {}).get("session_id") or "")
@@ -1022,22 +1039,32 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         streams = {}  # type: Dict[str, Any]
 
         def flush_stream(name: str) -> None:
-            redactor = streams.pop(name, None)
-            if redactor is None:
+            state = streams.pop(name, None)
+            if state is None:
                 return
-            text = redactor.flush()
+            text = state["redactor"].flush()
+            cleaner = state.get("cleaner")
+            if cleaner is not None:
+                text = cleaner.feed(text) + cleaner.flush()
             if text:
                 _publish(bus, name, {"text": text})
 
         async for event in engine.events():
             payload = _public_payload(event.data)
             if event.name in (MESSAGE_DELTA, REASONING_DELTA):
-                # 推理 / 正文是增量流：按累计文本打码，密钥被切在两块之间也不会漏
-                redactor = streams.get(event.name)
-                if redactor is None:
-                    redactor = engine_redact.StreamRedactor(secrets)
-                    streams[event.name] = redactor
-                text = redactor.feed(payload.get("text") or "")
+                # 推理 / 正文是增量流：按累计文本打码，密钥被切在两块之间也不会漏。
+                # 正文额外挂一个「内部 id / 坐标」流式清洗器（尾巴先扣住，见 reply_clean）。
+                state = streams.get(event.name)
+                if state is None:
+                    state = {"redactor": engine_redact.StreamRedactor(secrets)}
+                    if event.name == MESSAGE_DELTA:
+                        state["cleaner"] = engine_reply_clean.ReplyStreamCleaner(
+                            lambda: (runner or {}).get("id_titles") or {})
+                    streams[event.name] = state
+                text = state["redactor"].feed(payload.get("text") or "")
+                cleaner = state.get("cleaner")
+                if cleaner is not None:
+                    text = cleaner.feed(text)
                 if not text:
                     continue
                 payload["text"] = text
@@ -1052,6 +1079,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 payload = engine_redact.redact_value(payload, secrets)
             if event.name != DONE:
                 if event.name == MESSAGE and payload.get("text"):
+                    payload["text"] = engine_reply_clean.strip_internal_ids(
+                        payload.get("text") or "", (runner or {}).get("id_titles") or {})
                     runner["last_message"] = str(payload.get("text") or "")
                 _publish(bus, event.name, payload)
                 continue
@@ -1076,6 +1105,14 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             payload["budget_usage"] = _budget_usage(run_id, engine)
             _publish(bus, "budget_usage", dict(_budget_usage(run_id, engine), stage="done",
                                                limits=payload["limits"]))
+            # done 之前再读一次画布：本轮新建的节点也要有「id → 标题」可用于替换
+            runner["id_titles"] = _canvas_titles(spec)
+            if payload.get("message"):
+                payload["message"] = engine_reply_clean.strip_internal_ids(
+                    payload.get("message") or "", runner.get("id_titles") or {})
+            if runner.get("last_message"):
+                runner["last_message"] = engine_reply_clean.strip_internal_ids(
+                    runner.get("last_message") or "", runner.get("id_titles") or {})
             reply_text = str(payload.get("message") or runner.get("last_message") or "")
             if reply_text:
                 _dep_call("thread_append", spec.canvas_id,
@@ -1150,6 +1187,18 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             await engine.close()
         finally:
             _close_bus(bus)
+
+
+def _canvas_titles(spec: Any) -> Dict[str, str]:
+    """本次运行画布的「节点 id → 标题」；依赖没注入时返回空（只按 id 形状删）。"""
+    canvas_id = str(getattr(spec, "canvas_id", "") or "")
+    if not canvas_id:
+        return {}
+    data = _dep_call("canvas_id_titles", canvas_id)
+    if not isinstance(data, dict):
+        return {}
+    return {str(key): str(value) for key, value in data.items()
+            if str(key or "").strip() and str(value or "").strip()}
 
 
 def _dep_call(name: str, *args: Any) -> Any:
@@ -1280,7 +1329,9 @@ async def sweep_once() -> List[str]:
 def _release_multi_agent_run(run_id: str) -> None:
     """运行结束 / 取消 / 超时统一释放该 run 的锁并回收剩余切片（开关关时什么都不做）。"""
     from server.agent_engine import multi_agent
-    if not multi_agent.enabled():
+    snapshot = _RUN_MULTI_AGENT.pop(str(run_id or ""), None)
+    enabled_now = snapshot if snapshot is not None else multi_agent.enabled()
+    if not enabled_now:
         return
     try:
         from server.agent_engine import locks

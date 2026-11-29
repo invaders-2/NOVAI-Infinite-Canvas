@@ -83,6 +83,33 @@ class ModelRouteApiTests(unittest.TestCase):
         self.assertEqual((row["provider"], row["model"]), ("apim", "gpt-4o"))
         self.assertTrue(row["supports_vision"])
 
+    def test_multi_agent_defaults_on_and_round_trips(self):
+        data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertTrue(data["multi_agent"], "多 agent 默认开")
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="", multi_agent=False),
+            make_request()))
+        self.assertFalse(result["multi_agent"])
+        self.assertIs(self.read_settings()["agent_multi_agent"], False)
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="", multi_agent=True),
+            make_request()))
+        self.assertTrue(result["multi_agent"])
+        # 老前端只传 auto/strong：multi_agent 不传 = 不动
+        asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=True, strong=""), make_request()))
+        self.assertIs(self.read_settings()["agent_multi_agent"], True)
+
+    def test_multi_agent_env_overrides_setting(self):
+        self.write_settings({"agent_multi_agent": True})
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_MULTI_AGENT": "0"}):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertFalse(data["multi_agent"])
+        self.write_settings({"agent_multi_agent": False})
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_MULTI_AGENT": "1"}):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertTrue(data["multi_agent"])
+
     def test_get_reads_chat_and_auto_from_settings(self):
         self.write_settings({"agent_chat_model": "apim::gpt-4o",
                              "agent_auto_model": True,

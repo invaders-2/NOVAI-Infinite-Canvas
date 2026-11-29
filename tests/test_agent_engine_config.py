@@ -45,6 +45,15 @@ class RenderConfigTests(unittest.TestCase):
             self.assertIn('"%s"' % pattern, text)
         self.assertIn("model_provider = \"novai\"", text)
 
+    def test_codex_subagents_are_disabled_in_features(self):
+        # 0.139 二进制里核过：feature 列表含 multi_agent / multi_agent_v2，两个都显式关
+        text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
+                                           str(ROOT / "main.py"))
+        block = text.split("[features]", 1)[1].split("\n[", 1)[0]
+        self.assertIn("plugins = false", block)
+        self.assertIn("multi_agent = false", block)
+        self.assertIn("multi_agent_v2 = false", block)
+
     def test_reasoning_summary_keys_are_root_level(self):
         # D1：自定义 provider 的模型查不到 Codex 内置目录，必须显式声明「能出摘要」+ 请求 auto 摘要
         text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,

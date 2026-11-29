@@ -348,16 +348,14 @@ class BeatToolsSliceTests(unittest.TestCase):
         self.assertEqual(task_budget.load_task(self.task_id)["pool"], 12,
                          "结束回收后池回到 12（剩余的 0 分回池）")
 
-    def test_flag_off_keeps_old_budget_behavior(self):
+    def test_slice_stays_when_switch_turned_off_mid_run(self):
+        # 运行开始时有额度账本 = 多 agent 运行；中途关开关不能让切片失效
         run_id = self.worker("w1", 3)
-        self.env.stop()
-        try:
-            result = beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 20}, run_id)
-        finally:
-            self.env.start()
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(budget.LEDGER.spent(run_id), 20,
-                         "开关关闭时按默认上限记账，切片不生效")
+        with mock.patch.dict(os.environ, {FLAG: "0"}):
+            with self.assertRaises(HTTPException) as ctx:
+                beat_call(PROBE_TOOL, {"canvas_id": self.cid, "count": 20}, run_id)
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(budget.LEDGER.spent(run_id), 0)
         self.assertEqual(task_budget.slice_summary(task_budget.load_task(self.task_id), "w1")["spent"], 0)
 
 
