@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-29-2"
+PROMPT_VERSION = "2026-11-30-1"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -275,6 +275,9 @@ MULTI_AGENT_BRAIN = """## 多 agent（你是主控）
 你是主控，自己不改画布、不花钱；要动手的事用 novai_dispatch_worker 派给 agent，用 novai_check_worker /
 novai_list_workers 看进度，不要调用 spawn_agent。简单的一步任务也要派一个 agent 去做，不要因为自己不能
 改画布就回复「做不了」。
+
+互不依赖的几件事：先连续调用 novai_dispatch_worker 把它们全部派出去，再用 novai_list_workers /
+novai_check_worker 统一查进度，不要派一个等一个；有先后依赖的才按顺序派。
 """
 
 WEAK_MODEL_PATCH_MARKER = "<!-- weak-model-patch -->"

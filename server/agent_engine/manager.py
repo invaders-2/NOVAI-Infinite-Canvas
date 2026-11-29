@@ -553,15 +553,43 @@ _ROUTE_ACTION_RE = re.compile(r"(建|写|做|生成|设计|出|改|排版|策划
 
 
 def _wants_parallel(text: str) -> bool:
-    value = str(text or "").lower().replace(" ", "")
-    return any(hint.replace(" ", "") in value for hint in PARALLEL_HINTS)
+    """点名并行；「不要并行 / 别同时做 / 不用分头」这类否定不算。"""
+    raw = str(text or "")
+    value = raw.lower().replace(" ", "")
+    for hint in PARALLEL_HINTS:
+        needle = hint.replace(" ", "")
+        start = 0
+        while True:
+            index = value.find(needle, start)
+            if index < 0:
+                break
+            head = value[max(0, index - 3):index]
+            if not any(neg in head for neg in ("不要", "别", "不用", "先不", "无需", "不必")):
+                return True
+            start = index + len(needle)
+    return False
+
+
+_IMAGE_UNITS = ("张", "屏", "套", "版", "组")
+_OTHER_OUTPUT_WORDS = ("视频", "文案", "脚本", "口播", "短片", "音频", "配音")
+
+
+def _image_batch_only(text: str) -> bool:
+    """纯图片批量（主图 N 张 + 详情页 M 屏）：一次 batch_generate 就能做完，不算能拆。"""
+    raw = str(text or "")
+    found = re.findall(r"(\d{1,3})\s*(张|套|条|屏|个|版|组)", raw)
+    if len(found) < 2:
+        return False
+    if any(unit not in _IMAGE_UNITS for _number, unit in found):
+        return False
+    return not any(word in raw for word in _OTHER_OUTPUT_WORDS)
 
 
 def _decomposable(text: str) -> bool:
     """够不够拆成 2 件以上互不依赖的事：数量 ≥2 组，或多个分句各有自己的产出。"""
     groups = len(engine_model_route.COUNT_PATTERN.findall(str(text or "")))
     if groups >= 2:
-        return True
+        return not _image_batch_only(str(text or ""))
     clauses = []
     for line in str(text or "").splitlines():
         clauses.extend(item for item in re.split(r"[，。；;！？!?]", line) if item.strip())

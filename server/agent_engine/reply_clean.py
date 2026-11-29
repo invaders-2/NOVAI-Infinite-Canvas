@@ -135,9 +135,12 @@ def _strip_line(line: str, titles: Dict[str, str]) -> str:
             replacement = ("「%s」" % title) if title else ""
         else:
             skip_spaces = kind in ("shape", "coord")
-            if title and _preceded_by_title(text, start, title):
-                replacement = ""
-                skip_spaces = True
+            if title:
+                if _preceded_by_title(text, start, title):
+                    replacement = ""
+                    skip_spaces = True
+                else:
+                    replacement = "「%s」" % title
         out += text[cursor:start]
         if replacement:
             out += replacement

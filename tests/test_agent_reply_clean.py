@@ -33,11 +33,19 @@ class StripInternalIdsTests(unittest.TestCase):
 
     def test_id_in_mapping_and_not_in_mapping(self):
         known = "节点 n_agent523a0bbc2bb1 已建好"
-        self.assertEqual(strip_internal_ids(known, TITLES), "节点 早餐文案 已建好")
+        self.assertEqual(strip_internal_ids(known, TITLES), "节点 「早餐文案」 已建好")
         unknown = "节点 n_agentffffffffffff 已建好"
         self.assertEqual(strip_internal_ids(unknown, TITLES), "节点 已建好")
         stamped = "节点 n_0123456789abcdef_1795960000000 已建好"
         self.assertEqual(strip_internal_ids(stamped, TITLES), "节点 已建好")
+
+    def test_standalone_id_gets_quoted_title(self):
+        self.assertEqual(strip_internal_ids("再看 早餐文案 的细节", TITLES), "再看 早餐文案 的细节")
+        self.assertEqual(strip_internal_ids("再看 n_agent523a0bbc2bb1 的细节", TITLES),
+                         "再看 「早餐文案」 的细节")
+        # 已经被「」包着的不重复加：走到 quote 分支，整体替换成「标题」
+        self.assertEqual(strip_internal_ids("再看「n_agent523a0bbc2bb1」的细节", TITLES),
+                         "再看「早餐文案」的细节")
 
     def test_bracketed_id_removed_whole(self):
         self.assertEqual(strip_internal_ids("文本节点（n_agent16247a97f4a1）", TITLES),
