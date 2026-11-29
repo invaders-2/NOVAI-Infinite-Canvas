@@ -336,6 +336,38 @@ def _env_model_calls() -> int:
     return value if value > 0 else 0
 
 
+def _model_calls_floor(engine: Any) -> int:
+    """engine 上记的模型请求上限下限（同意「模型请求上限」卡时抬高；0 = 没设）。"""
+    return _int_of(getattr(engine, "_model_calls_floor", 0))
+
+
+def _sync_engine_model_calls(engine: Any, used: int) -> None:
+    """把已用模型请求数同步给引擎：同意继续时要按它算新的下限。"""
+    if engine is None:
+        return
+    try:
+        engine.model_calls = int(used or 0)
+    except Exception:
+        pass
+
+
+def _raise_model_calls_floor(engine: Any, used: int) -> None:
+    """同意「模型请求上限」这张卡后记一个下限 = 已用 + 2 × 工具上限 + 20。
+
+    不能只靠 2 × _calls_cap + 20：工具调用 0 次、模型请求已用 260 时（5xx 重试 / 自动压缩 /
+    纯思考），同意后 _calls_cap 只到 120，上限仍是 260，等于没同意。已有下限更大时保留。
+    """
+    if engine is None:
+        return
+    candidate = _int_of(used) + model_calls_limit_for_cap(getattr(engine, "_max_tool_calls", 0))
+    if candidate <= 0:
+        return
+    try:
+        engine._model_calls_floor = max(_model_calls_floor(engine), candidate)
+    except Exception:
+        pass
+
+
 def max_model_calls(engine: Any = None) -> int:
     """本次运行的模型请求上限：env 显式覆盖 > 跟随 engine._calls_cap > 默认 60。
 
@@ -344,6 +376,10 @@ def max_model_calls(engine: Any = None) -> int:
       否则 env=15 的评测同意后还是 15，used 已经 15，下一次请求立刻又超限。
     - 没有 env 时按 runner 里当前 engine 的 _calls_cap 算（2 × _calls_cap + 20）；
       同意继续后 _calls_cap 变大，上限自然变大。
+    - 同意的是「模型请求上限」这张卡时 engine._model_calls_floor 记一个下限（见
+      _raise_model_calls_floor）：工具调用很少、模型请求很多（5xx 重试 / 自动压缩 / 纯思考）时
+      2 × _calls_cap + 20 可能仍小于已用，floor 保证同意后一定放得开。
+    - env 显式设了基数时上限 = env + extra，忽略 floor（老语义不变）。
     - 还没有 engine（dispatch 占位 / 旧调用）时退回默认 60。
     """
     base = _env_model_calls()
@@ -355,7 +391,8 @@ def max_model_calls(engine: Any = None) -> int:
             extra = 0
         return base + extra
     dynamic = model_calls_limit_for_cap(getattr(engine, "_calls_cap", 0))
-    return dynamic if dynamic > 0 else DEFAULT_MAX_MODEL_CALLS
+    value = dynamic if dynamic > 0 else DEFAULT_MAX_MODEL_CALLS
+    return max(value, _model_calls_floor(engine))
 
 
 def charge_model_call(run_id: Any, model: Any = "") -> Dict[str, Any]:
@@ -377,6 +414,7 @@ def charge_model_call(run_id: Any, model: Any = "") -> Dict[str, Any]:
         return {"ok": False, "code": "run_model_calls_exceeded", "calls": used, "limit": limit}
     used += 1
     runner["model_calls"] = used
+    _sync_engine_model_calls(runner.get("engine"), used)
     name = str(model or "").strip()
     if name:
         runner["last_model"] = name
@@ -1140,14 +1178,36 @@ async def approval(run_id: str, approval_id: str, allow: bool, amount: int = 0) 
     # 同意「继续」时，env 显式设了模型上限的话也要再放宽一份：
     # env 只是第一轮基数，不然 used 已到 base，放宽 _calls_cap 也没用。
     is_limit = False
+    limit_reason = ""
     limit_ids_getter = getattr(engine, "pending_limit_ids", None)
     if callable(limit_ids_getter):
         try:
             is_limit = approval_id in limit_ids_getter()
         except Exception:
             is_limit = False
+    # reason 要在 respond_approval 之前读：它会把 _pending_limit 清掉。
+    # 只有「模型请求上限」这张卡抬高模型上限下限；工具边界卡 / 时长卡行为不变。
+    if is_limit:
+        reason_getter = getattr(engine, "pending_limit_reason", None)
+        if callable(reason_getter):
+            try:
+                limit_reason = str(reason_getter() or "")
+            except Exception:
+                limit_reason = ""
+    # 同意「模型请求上限」卡必须在 respond_approval 之前放宽：allow 且旧 turn 已结束时，
+    # respond_approval 会 await send(续跑)，turn/start 一返回 Codex 立刻发下一条 /v1/responses；
+    # 那条请求可能比这里后面的代码先到，用旧上限会再超一次。
+    if allow and is_limit and limit_reason == "model_calls":
+        used = runner.get("model_calls")
+        if used is None:
+            used = getattr(engine, "model_calls", 0)
+        _raise_model_calls_floor(engine, _int_of(used))
+        base = _env_model_calls()
+        if base > 0:
+            engine._model_calls_extra = int(getattr(engine, "_model_calls_extra", 0) or 0) + base
     handled = await engine.respond_approval(approval_id, allow, amount=int(amount or 0))
-    if handled and allow and is_limit:
+    # 工具 / 时长卡行为不变：respond_approval 之后再放宽 env 那一份
+    if handled and allow and is_limit and limit_reason != "model_calls":
         base = _env_model_calls()
         if base > 0:
             engine._model_calls_extra = int(getattr(engine, "_model_calls_extra", 0) or 0) + base

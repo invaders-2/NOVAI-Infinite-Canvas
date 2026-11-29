@@ -12,6 +12,8 @@
 - reasoning tokens 已包含在 completion_tokens 里，按 output 单价计。
 - 没有价目表的模型用表内最贵的 input/output diamond 单价兜底，pricing_source 标 fallback，
   绝不按 0 记账。
+- 上游没给 usage 也记一行（no_usage=true）：有请求体 / 流出正文的字符数就按「字符 / 3」估
+  token（estimated=true），完全没估算记 credits 0。不丢行，否则这笔请求的花费等于漏账。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
@@ -28,6 +30,9 @@ ENV_LOG = "NOVAI_EVAL_SPEND_LOG"
 ENV_CAP = "NOVAI_EVAL_SPEND_CAP"
 PRICING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_pricing.json")
 PER_MILLION = 1000000.0
+# 没有 usage 时按「字符数 / 3」向上取整估 token：中文多（JSON 里 1 字 1 字符、真实 token 更多）
+# 时偏高，可接受——宁可高估，也别让没 usage 的请求从账上消失。
+CHARS_PER_TOKEN = 3
 
 _lock = threading.Lock()
 _spent = 0.0
@@ -153,9 +158,24 @@ def tokens_of(usage: Any) -> Dict[str, int]:
             "output": output, "reasoning": reasoning}
 
 
-def quote(model: Any, usage: Any) -> Dict[str, Any]:
-    """算这一次模型请求的 credits（不做任何文件 / 环境判断，纯计算，测试直接打）。"""
-    tokens = tokens_of(usage)
+def tokens_from_estimate(estimate: Any) -> Dict[str, int]:
+    """没有 usage 时的估算：请求体 JSON 字符 / 流出正文字符，各自 / 3 向上取整。"""
+    data = estimate if isinstance(estimate, dict) else {}
+
+    def _ceil(key: str) -> int:
+        try:
+            chars = int(data.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+        chars = max(0, chars)
+        return int(math.ceil(chars / float(CHARS_PER_TOKEN))) if chars else 0
+
+    return {"input": _ceil("input_chars"), "cached_input": 0,
+            "output": _ceil("output_chars"), "reasoning": 0}
+
+
+def _price_tokens(model: Any, tokens: Dict[str, int]) -> Dict[str, Any]:
+    """已折算好的 token 计数 -> credits；quote 与「没 usage 的估算」共用一套单价。"""
     price = price_for(model)
     billable_input = max(0, tokens["input"] - tokens["cached_input"])
     credits = (billable_input * price["input"] / PER_MILLION
@@ -167,6 +187,11 @@ def quote(model: Any, usage: Any) -> Dict[str, Any]:
             "fallback": bool(price.get("fallback")),
             "unit": {"input": price["input"], "cached_input": price["cached_input"],
                      "output": price["output"]}}
+
+
+def quote(model: Any, usage: Any) -> Dict[str, Any]:
+    """算这一次模型请求的 credits（不做任何文件 / 环境判断，纯计算，测试直接打）。"""
+    return _price_tokens(model, tokens_of(usage))
 
 
 def _append_line(line: Dict[str, Any]) -> None:
@@ -226,7 +251,11 @@ def spent() -> float:
 
 
 def check_cap() -> Dict[str, Any]:
-    """新模型请求前的闸门：到达上限返回 code=eval_spend_cap（路由转 400；引擎直接结束用例）。"""
+    """新模型请求前的闸门：到达上限返回 code=eval_spend_cap（路由转 400；引擎直接结束用例）。
+
+    只在发起前看已花额度：剩余额度不够一笔时这一笔仍放行（事前算不出单价），所以最多超出
+    一条请求的金额，下一条才拒。本轮明确选这个口径，写进 tools/agent_eval/README.md。
+    """
     limit = cap()
     if not enabled() or limit <= 0:
         return {"ok": True, "code": "", "spent": spent(), "cap": limit}
@@ -237,15 +266,25 @@ def check_cap() -> Dict[str, Any]:
     return {"ok": True, "code": "", "spent": round(value, 6), "cap": limit}
 
 
-def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None) -> Dict[str, Any]:
-    """记一条模型请求花费；未启用时立即返回（不建文件、不读价目表）。"""
+def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None,
+           estimate: Any = None) -> Dict[str, Any]:
+    """记一条模型请求花费；未启用时立即返回（不建文件、不读价目表）。
+
+    usage 全空时也写一行并标 no_usage：给了 estimate（请求体 / 流出正文字符数）就按
+    「字符 / 3」估算计价并标 estimated=true；一点估算都没有就记 credits 0 的 no_usage 行。
+    之前这里直接 return 不写行，没给 usage 的请求在账上完全消失，守卫会漏账。
+    """
     if not enabled():
         return {"ok": False, "enabled": False, "credits": 0.0}
     tokens = tokens_of(usage)
-    if not any(tokens.values()):
-        # 上游没给 usage（出错 / 不支持）时不写零行，避免污染评测账单。
-        return {"ok": True, "enabled": True, "credits": 0.0, "skipped": True}
-    priced = quote(model, usage)
+    no_usage = not any(tokens.values())
+    estimated = False
+    if no_usage:
+        guessed = tokens_from_estimate(estimate)
+        if any(guessed.values()):
+            tokens = guessed
+            estimated = True
+    priced = _price_tokens(model, tokens)
     row = {
         "ts": str(ts or datetime.datetime.now().astimezone().isoformat(timespec="seconds")),
         "run_id": str(run_id or ""),
@@ -253,13 +292,21 @@ def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None) -> Dic
         "tokens": priced["tokens"],
         "credits": priced["credits"],
         "pricing_source": priced["pricing_source"],
-    }
+    }  # type: Dict[str, Any]
+    if no_usage:
+        row["no_usage"] = True
+        row["estimated"] = bool(estimated)
+        if isinstance(estimate, dict) and (estimate.get("input_chars")
+                                           or estimate.get("output_chars")):
+            row["estimate"] = {"input_chars": int(estimate.get("input_chars") or 0),
+                               "output_chars": int(estimate.get("output_chars") or 0)}
     global _spent
     with _lock:
         _load_spent_from_log()
         _append_line(row)
         _spent += priced["credits"]
     return {"ok": True, "enabled": True, "credits": priced["credits"],
+            "no_usage": no_usage, "estimated": estimated,
             "pricing_source": priced["pricing_source"], "spent": round(_spent, 6)}
 
 

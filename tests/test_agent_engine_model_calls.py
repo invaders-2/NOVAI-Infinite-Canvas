@@ -337,3 +337,208 @@ def test_eval_spend_400_ends_run_without_asking(clean):
     dones = [row for row in rows if row.name == "done"]
     assert dones and dones[0].data.get("status") == "failed"
     assert "评测花费达到上限" in dones[0].data.get("message")
+
+
+def test_model_limit_card_lifts_ceiling_when_tools_are_zero(clean):
+    """极端：工具 0 次、模型请求已用 260。同意「模型请求上限」卡后必须真的放得开。"""
+
+    async def scenario():
+        engine = CodexEngine(ThreadSpec(run_id="run_floor"), log=lambda text: None)
+        engine.tool_calls = 0
+        engine._max_tool_calls = 120
+        engine._calls_cap = 120
+        engine._pending_limit = {"id": "limit:run_floor:1", "kind": "limit",
+                                 "reason": "model_calls", "summary": "到边界了"}
+        engine.turn_active = True
+        manager.ACTIVE["run_floor"] = {"run_id": "run_floor", "engine": engine,
+                                       "model_calls": 260, "last_model": ""}
+        assert manager.max_model_calls(engine) == 260
+        assert manager.charge_model_call("run_floor", "p/m")["ok"] is False
+        result = await manager.approval("run_floor", "limit:run_floor:1", True)
+        assert result.get("ok") is True, result
+        assert engine._calls_cap == 120, "工具 0 次时工具边界不会变大"
+        expected = 260 + 2 * 120 + 20
+        assert engine._model_calls_floor >= expected
+        assert manager.max_model_calls(engine) >= expected, "同意后上限必须超过已用"
+        allowed = manager.charge_model_call("run_floor", "p/m")
+        assert allowed["ok"] is True, allowed
+        assert allowed["calls"] == 261
+        assert allowed["limit"] == manager.max_model_calls(engine)
+        return engine
+
+    asyncio.run(scenario())
+
+
+def test_model_ceiling_is_lifted_before_resume_send(clean):
+    """同意后立刻续跑：respond_approval 里 send() 之前就必须放宽，否则新 turn 的第一条请求又超。"""
+
+    async def scenario():
+        engine = CodexEngine(ThreadSpec(run_id="run_race"), log=lambda text: None)
+        engine.tool_calls = 0
+        engine._max_tool_calls = 120
+        engine._calls_cap = 120
+        engine._pending_limit = {"id": "limit:run_race:1", "kind": "limit",
+                                 "reason": "model_calls", "summary": "到边界了"}
+        # 旧 turn 已结束：respond_approval 里会 await send()，Codex 随后立刻发下一条 /v1/responses
+        engine.turn_active = False
+        manager.ACTIVE["run_race"] = {"run_id": "run_race", "engine": engine,
+                                      "model_calls": 260, "last_model": ""}
+        seen = {}
+
+        async def fake_send(text, thread_id=""):
+            # 模拟 turn/start 一返回就来的模型请求：此刻上限必须已经是放宽后的
+            seen["limit"] = manager.max_model_calls(engine)
+            seen["charge"] = manager.charge_model_call("run_race", "p/m")
+            return "turn_new"
+
+        engine.send = fake_send
+        result = await manager.approval("run_race", "limit:run_race:1", True)
+        assert result.get("ok") is True, result
+        return seen
+
+    seen = asyncio.run(scenario())
+    assert seen["limit"] >= 260 + 2 * 120 + 20, seen
+    assert seen["charge"]["ok"] is True, seen
+    assert seen["charge"]["limit"] == seen["limit"]
+
+
+def test_env_extra_is_applied_before_resume_send(clean, monkeypatch):
+    """env 模式同样要在 send() 之前把 extra 加上：env=3 续跑时的上限必须是 6。"""
+    monkeypatch.setenv("NOVAI_AGENT_MAX_MODEL_CALLS", "3")
+
+    async def scenario():
+        engine = CodexEngine(ThreadSpec(run_id="run_env_race"), log=lambda text: None)
+        engine.tool_calls = 0
+        engine._max_tool_calls = 120
+        engine._calls_cap = 120
+        engine._pending_limit = {"id": "limit:run_env_race:1", "kind": "limit",
+                                 "reason": "model_calls", "summary": "到边界了"}
+        engine.turn_active = False
+        manager.ACTIVE["run_env_race"] = {"run_id": "run_env_race", "engine": engine,
+                                          "model_calls": 3, "last_model": ""}
+        seen = {}
+
+        async def fake_send(text, thread_id=""):
+            seen["limit"] = manager.max_model_calls(engine)
+            seen["charge"] = manager.charge_model_call("run_env_race", "p/m")
+            return "turn_new"
+
+        engine.send = fake_send
+        result = await manager.approval("run_env_race", "limit:run_env_race:1", True)
+        assert result.get("ok") is True, result
+        return seen
+
+    seen = asyncio.run(scenario())
+    assert seen["limit"] == 6, seen
+    assert seen["charge"]["ok"] is True, seen
+    assert seen["charge"]["calls"] == 4
+
+
+def test_model_floor_keeps_the_larger_value(clean):
+    engine = _FakeEngine(120)
+    manager._raise_model_calls_floor(engine, 260)
+    assert engine._model_calls_floor == 520
+    manager._raise_model_calls_floor(engine, 10)
+    assert engine._model_calls_floor == 520, "已有下限更大时不能变小"
+
+
+def test_tool_boundary_card_does_not_set_model_floor(clean):
+    """工具边界卡行为不变：不写 floor，上限仍按 2 × _calls_cap + 20。"""
+
+    async def scenario():
+        engine = CodexEngine(ThreadSpec(run_id="run_tool"), log=lambda text: None)
+        engine.tool_calls = 120
+        engine._max_tool_calls = 120
+        engine._calls_cap = 120
+        engine._pending_limit = {"id": "limit:run_tool:1", "kind": "limit",
+                                 "reason": "tool_calls", "summary": "到边界了"}
+        engine.turn_active = True
+        manager.ACTIVE["run_tool"] = {"run_id": "run_tool", "engine": engine,
+                                      "model_calls": 260, "last_model": ""}
+        result = await manager.approval("run_tool", "limit:run_tool:1", True)
+        assert result.get("ok") is True, result
+        assert engine._model_calls_floor == 0, "工具边界卡不放 floor"
+        assert engine._calls_cap == 240
+        assert manager.max_model_calls(engine) == 500
+
+    asyncio.run(scenario())
+
+
+def test_env_base_ignores_model_floor(clean, monkeypatch):
+    """env 基数老语义不变：NOVAI_AGENT_MAX_MODEL_CALLS=3 同意后是 6，不被 floor 抬走。"""
+    monkeypatch.setenv("NOVAI_AGENT_MAX_MODEL_CALLS", "3")
+
+    async def scenario():
+        engine = CodexEngine(ThreadSpec(run_id="run_env3"), log=lambda text: None)
+        engine.tool_calls = 0
+        engine._max_tool_calls = 120
+        engine._calls_cap = 120
+        engine._pending_limit = {"id": "limit:run_env3:1", "kind": "limit",
+                                 "reason": "model_calls", "summary": "到边界了"}
+        engine.turn_active = True
+        manager.ACTIVE["run_env3"] = {"run_id": "run_env3", "engine": engine,
+                                      "model_calls": 3, "last_model": ""}
+        assert manager.max_model_calls(engine) == 3
+        result = await manager.approval("run_env3", "limit:run_env3:1", True)
+        assert result.get("ok") is True, result
+        assert manager.max_model_calls(engine) == 6, "env 模式只加一份 env，不按 floor 算"
+
+    asyncio.run(scenario())
+
+
+def test_run_model_not_allowed_400_stops_without_asking(clean):
+    """换模型被拒（400 run_model_not_allowed）：只出 ERROR + DONE failed，不进确认链。"""
+    detail = ('{"error": {"message": "NOVAI 运行期间不能使用别的模型'
+              '（run_model_not_allowed）", "code": "run_model_not_allowed"}}')
+
+    async def scenario():
+        engine = CodexEngine(ThreadSpec(run_id="run_model"), log=lambda text: None)
+        engine.tool_calls = engine._max_tool_calls = engine._calls_cap = 120
+        engine.turn_active = True
+        await engine._dispatch({"method": "error", "params": {
+            "error": {"message": detail}, "willRetry": False}})
+        after_error = _drain(engine)
+        await engine._dispatch({"method": "turn/completed", "params": {
+            "turn": {"id": "turn_model", "status": "failed",
+                     "error": {"message": detail}}}})
+        after_turn = _drain(engine)
+        return after_error, after_turn
+
+    after_error, after_turn = asyncio.run(scenario())
+    rows = after_error + after_turn
+    assert not [row for row in rows if row.name == "approval_request"], "不能弹继续确认"
+    errors = [row for row in rows if row.name == "error"]
+    dones = [row for row in rows if row.name == "done"]
+    assert len(errors) == 1, rows
+    assert len(dones) == 1, rows
+    assert errors[0].data.get("code") == "run_model_not_allowed"
+    assert errors[0].data.get("message") == "这次运行不能换模型，已停止"
+    assert dones[0].data.get("status") == "failed"
+    assert dones[0].data.get("message") == "这次运行不能换模型，已停止"
+    texts = " ".join(str(row.data.get("message") or "") for row in rows)
+    assert "Codex" not in texts
+
+
+def test_charge_failure_400_ends_as_plain_failure(clean):
+    """记账失败（400 run_model_charge_failed）：按普通失败收尾，不弹继续。"""
+    detail = ('{"error": {"message": "模型调用记账失败（run_model_charge_failed）：'
+              '记账炸了", "code": "run_model_charge_failed"}}')
+
+    async def scenario():
+        engine = CodexEngine(ThreadSpec(run_id="run_charge"), log=lambda text: None)
+        engine.tool_calls = engine._max_tool_calls = engine._calls_cap = 120
+        engine.turn_active = True
+        await engine._dispatch({"method": "error", "params": {
+            "error": {"message": detail}, "willRetry": False}})
+        after_error = _drain(engine)
+        await engine._dispatch({"method": "turn/completed", "params": {
+            "turn": {"id": "turn_charge", "status": "failed",
+                     "error": {"message": detail}}}})
+        return after_error, _drain(engine)
+
+    after_error, after_turn = asyncio.run(scenario())
+    rows = after_error + after_turn
+    assert not [row for row in rows if row.name == "approval_request"], "记账失败不弹继续"
+    assert [row for row in rows if row.name == "error"]
+    dones = [row for row in rows if row.name == "done"]
+    assert dones and dones[0].data.get("status") == "failed"

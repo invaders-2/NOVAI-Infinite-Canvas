@@ -110,6 +110,19 @@ class SpendLogGuardTests(unittest.TestCase):
         self.assertAlmostEqual(row["cumulative"], 9.7)
         self.assertEqual([r["id"] for r in guard.summary()["cases"]], ["a", "b"])
 
+    def test_summary_counts_no_usage_rows_and_estimated_credits(self):
+        path = self.tmp / "s.jsonl"
+        rows = [spend_row(credits=0.5),
+                dict(spend_row("r2", credits=0.25), no_usage=True, estimated=True,
+                     tokens={"input": 6, "cached_input": 0, "output": 3, "reasoning": 0}),
+                dict(spend_row("r3", credits=0.0), no_usage=True, estimated=False)]
+        write_log(path, rows)
+        guard = agent_eval.SpendLogGuard(path, cap=0)
+        summary = guard.summary()
+        self.assertEqual(summary["no_usage_rows"], 2)
+        self.assertAlmostEqual(summary["estimated_credits"], 0.25)
+        self.assertEqual(summary["rows"], 3)
+
     def test_skip_records_reason(self):
         guard = agent_eval.SpendLogGuard(str(self.tmp / "nope.jsonl"), cap=1.0)
         guard.skip("c1", "spend_cap")
@@ -386,6 +399,22 @@ class ReportGuardAndBillTests(unittest.TestCase):
         self.assertIn("账单（--bill-credits）", md)
         self.assertIn("待核对", md)
         self.assertNotIn("已和 APIMart 账单核对", md)
+
+    def test_markdown_calls_out_no_usage_estimates(self):
+        runs = [{"id": "a", "title": "A", "category": "x", "passed": True, "score": 1.0,
+                 "rounds": 1, "seconds": 1.0, "tool_calls": 3, "generations": 0, "checks": [],
+                 "engine": "codex", "spend_cap_hit": False, "limit_approvals": 0}]
+        meta = {"provider": "p", "model": "m", "engine": "codex",
+                "spend": {"enabled": True, "source": "backend_usage", "used_credits": 2.0,
+                          "spend_cap": 18.0, "pricing_note": agent_eval.SPEND_PRICING_NOTE,
+                          "rows": 9, "no_usage_rows": 3, "estimated_credits": 0.0421,
+                          "skipped_cases": [], "skip_reasons": {}}}
+        report = agent_eval.build_report(runs, meta)
+        self.assertEqual(report["summary"]["spend_no_usage_rows"], 3)
+        self.assertAlmostEqual(report["summary"]["spend_estimated_credits"], 0.0421)
+        md = agent_eval.render_markdown(report)
+        self.assertIn("no_usage 3 条", md)
+        self.assertIn("估算 0.0421 积分", md)
 
     def test_deprecated_guard_is_labelled(self):
         runs = [{"id": "a", "title": "A", "category": "x", "passed": True, "score": 1.0, "rounds": 1,

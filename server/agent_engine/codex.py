@@ -53,6 +53,9 @@ ENV_MAX_RUN_SECONDS = "NOVAI_AGENT_MAX_RUN_SECONDS"
 DEFAULT_MAX_TOOL_CALLS = 60
 DEFAULT_MAX_RUN_SECONDS = 1800.0
 LIMIT_APPROVAL_KIND = "limit"
+# 运行令牌只认本次运行签发的模型，换模型 /v1/responses 回 run_model_not_allowed（HTTP 400）。
+# 这条不能进「要不要继续」：继续也不会换回允许的模型，只能停；文案里不出现 Codex。
+MODEL_NOT_ALLOWED_TEXT = "这次运行不能换模型，已停止"
 _TOOL_ITEM_TYPES = ("commandExecution", "mcpToolCall", "fileChange", "dynamicToolCall",
                     "webSearch", "imageView", "imageGeneration")
 # Codex 0.139 会自己把 skills 全量清单塞进 developer 消息，来源包括 CODEX_HOME/skills、
@@ -213,16 +216,22 @@ class CodexEngine(AgentEngine):
         # 由 manager 消费（manager 自己发起的 interrupt 有 runner 标志，超时/拒绝走这里）。
         self._pending_continuation_dones = 0
         self.tool_calls = 0
+        # 已用模型请求数：由 manager.charge_model_call 记账时同步过来，供同意继续时算上限下限
+        self.model_calls = 0
         self._apply_limits()
         self._calls_cap = self._max_tool_calls
         self._run_started_at = _now()
         self._deadline = self._run_started_at + self._max_run_seconds
         self._pending_limit = None  # type: Optional[Dict[str, Any]]
+        # 同意「模型请求上限」卡后模型上限的下限（2 × _calls_cap + 20 可能小于已用）
+        self._model_calls_floor = 0
         self._limit_seq = 0
         self._limit_watch_task = None
         # 上游限额响应（HTTP 400）的两种用途：模型请求达到运行上限（转「要不要继续」确认）；
         # 评测花费到顶（直接结束本用例，不询问）。
         self._spend_cap_reported = False
+        # 换模型被拒（400 run_model_not_allowed）：只报一次错 + 失败收尾，不询问继续。
+        self._model_not_allowed_reported = False
         # 用户同意继续时旧 turn 还没收尾：等它完成后再发续跑 turn，别把失败 done 当整次运行结束。
         self._limit_resume_pending = False
         self._limit_resume_task = None  # type: Optional[asyncio.Task]
@@ -356,6 +365,12 @@ class CodexEngine(AgentEngine):
             return []
         return [str(self._pending_limit.get("id") or "")]
 
+    def pending_limit_reason(self) -> str:
+        """当前待确认边界卡的原因（model_calls / tool_calls / time，空串 = 未知）。"""
+        if not self._pending_limit:
+            return ""
+        return str(self._pending_limit.get("reason") or "")
+
     def elapsed_seconds(self) -> float:
         return max(0.0, _now() - self._run_started_at)
 
@@ -373,7 +388,8 @@ class CodexEngine(AgentEngine):
         self._limit_seq += 1
         limit_id = "limit:%s:%d" % (self.spec.run_id, self._limit_seq)
         summary = self._limit_summary(reason)
-        self._pending_limit = {"id": limit_id, "kind": LIMIT_APPROVAL_KIND, "summary": summary}
+        self._pending_limit = {"id": limit_id, "kind": LIMIT_APPROVAL_KIND, "summary": summary,
+                               "reason": reason}
         self._push([EngineEvent(APPROVAL_REQUEST, dict(self._pending_limit))])
         self._schedule_approval_timeout(limit_id)
         if continuation and self.turn_active:
@@ -397,12 +413,14 @@ class CodexEngine(AgentEngine):
     # ── 上游 400 限额响应：运行模型上限 / 评测花费上限 ─────────────────────
     @staticmethod
     def _limit_signal(detail: Any) -> str:
-        """上游错误文本里认两种限额信号：运行模型请求到顶 / 评测花费到顶（其余返回空串）。"""
+        """上游错误文本里认三种限额信号：模型请求到顶 / 评测花费到顶 / 换模型被拒。"""
         low = str(detail or "").lower()
         if "eval_spend_cap" in low:
             return "spend"
         if "run_model_calls_exceeded" in low:
             return "model"
+        if "run_model_not_allowed" in low:
+            return "model_not_allowed"
         return ""
 
     def _handle_limit_signal(self, detail: Any, origin: str = "") -> str:
@@ -411,6 +429,8 @@ class CodexEngine(AgentEngine):
         - model：进现有「到边界了，要不要继续」确认链（APPROVAL_REQUEST kind=limit），
           不判失败；同意后 _calls_cap 变大，manager 的模型上限跟着变大。
         - spend：评测花费到顶，直接结束本用例，不发确认、不重试。
+        - model_not_allowed：本次运行只允许签发时的模型，换模型不能靠继续恢复，直接停
+          （ERROR + DONE failed），不发确认。
         """
         signal = self._limit_signal(detail)
         if not signal:
@@ -422,6 +442,21 @@ class CodexEngine(AgentEngine):
                 self._push([EngineEvent(ERROR, {
                     "message": "评测花费达到上限，本次评测用例已结束。",
                     "code": "eval_spend_cap"})])
+            return signal
+        if signal == "model_not_allowed":
+            if not self._model_not_allowed_reported:
+                self._model_not_allowed_reported = True
+                # 先落 turn_active：避免边界巡检在收尾前再弹一张卡（这里不能问「继续」）。
+                self.turn_active = False
+                data = {"run_id": self.spec.run_id, "status": "failed",
+                        "steps_executed": self._state.steps_executed, "rounds": 1,
+                        "message": MODEL_NOT_ALLOWED_TEXT,
+                        "failures": ["run_model_not_allowed"], "changes": {}}
+                if self.token_usage:
+                    data["usage"] = dict(self.token_usage)
+                self._push([EngineEvent(ERROR, {"message": MODEL_NOT_ALLOWED_TEXT,
+                                                "code": "run_model_not_allowed"}),
+                            EngineEvent(DONE, data)])
             return signal
         if self._pending_limit is None and not self._closing:
             # 不吞 continuation：旧 turn 自己会失败收尾，多吞一条会把同意后的新 turn 也吞掉。
@@ -722,7 +757,11 @@ class CodexEngine(AgentEngine):
                 if not self._closing:
                     await self.send("用户同意继续。请继续完成当前任务。")
                 return
-            if self._handle_limit_signal(self._turn_error_detail(params), "turn") == "model":
+            # 已经按「不能换模型」收尾：这条 turn/completed 的 done 是重复的，不能再发一条
+            if self._model_not_allowed_reported:
+                return
+            turn_signal = self._handle_limit_signal(self._turn_error_detail(params), "turn")
+            if turn_signal in ("model", "model_not_allowed"):
                 return
         translated = engine_events.translate_notification(msg, self._state)
         if translated:
@@ -925,10 +964,13 @@ class CodexEngine(AgentEngine):
         self.codex_home = engine_config.codex_home(self.spec.data_root)
         self.codex_os_home = engine_config.codex_os_home(self.spec.data_root)
         self.tool_calls = 0
+        self.model_calls = 0
         self._calls_cap = self._max_tool_calls
+        self._model_calls_floor = 0
         self._run_started_at = _now()
         self._deadline = self._run_started_at + self._max_run_seconds
         self._pending_limit = None
+        self._model_not_allowed_reported = False
         self._cancel_limit_resume_timeout()
         self._limit_resume_pending = False
         self._ignored_turn_ids = set()

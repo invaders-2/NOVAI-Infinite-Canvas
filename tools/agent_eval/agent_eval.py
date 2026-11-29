@@ -1616,6 +1616,24 @@ def spend_rows_credits(rows):
     return round(total, 6)
 
 
+def spend_rows_no_usage(rows):
+    """no_usage 行数：上游没给 usage、由估算代填（或记 0）的请求。"""
+    return sum(1 for row in rows or [] if (row or {}).get("no_usage"))
+
+
+def spend_rows_estimated_credits(rows):
+    """no_usage 里 estimated=true 那部分的 credits 合计（这一段是估出来的钱）。"""
+    total = 0.0
+    for row in rows or []:
+        if not (row or {}).get("estimated"):
+            continue
+        try:
+            total += float((row or {}).get("credits") or 0.0)
+        except (TypeError, ValueError):
+            continue
+    return round(total, 6)
+
+
 def spend_cap_hit(events, error=""):
     """这条用例是不是因为 eval_spend_cap 结束的。
 
@@ -1708,11 +1726,14 @@ class SpendLogGuard(object):
         return row
 
     def summary(self):
+        rows = read_spend_rows(self.log_path) if self.enabled else []
         return {"enabled": self.enabled, "source": "backend_usage",
                 "pricing_note": SPEND_PRICING_NOTE,
                 "spend_log": self.log_path, "spend_cap": self.cap,
                 "used_credits": self.used() if self.enabled else 0.0,
-                "rows": len(self.rows),
+                "rows": len(rows),
+                "no_usage_rows": spend_rows_no_usage(rows),
+                "estimated_credits": spend_rows_estimated_credits(rows),
                 "stopped_by_budget": bool(self.skipped_cases),
                 "skipped_cases": list(self.skipped_cases),
                 "skip_reasons": dict(self.skip_reasons), "cases": list(self.cases)}
@@ -2176,6 +2197,10 @@ def build_report(results, meta):
         if spend.get("enabled") else None,
         "credits_bill": meta.get("bill_credits"),
         "credits_bill_status": "核对过" if meta.get("bill_credits") is not None else "待核对",
+        # 上游没给 usage 的请求也记账（估算），报告里要能看出估算占多少
+        "spend_no_usage_rows": int(spend.get("no_usage_rows") or 0) if spend.get("enabled") else 0,
+        "spend_estimated_credits": (round(float(spend.get("estimated_credits") or 0.0), 6)
+                                    if spend.get("enabled") else None),
         "spend_log": spend.get("spend_log") or "",
         "stopped_by_spend_cap": any(str(v) == "spend_cap" for v in skip_reasons.values()),
         "skipped_cases": list(spend.get("skipped_cases") or []),
@@ -2388,6 +2413,13 @@ def render_markdown(report, diff=None):
     lines += ["| 花费口径 | 积分 | 口径 / 说明 |", "|---|---|---|",
               f"| 守卫（实际用量计价） | {guard_cell} | {guard_why} |",
               f"| 账单（--bill-credits） | {bill_cell} | {bill_why} |", ""]
+    no_usage_rows = int(s.get("spend_no_usage_rows") or 0)
+    if no_usage_rows:
+        estimated = s.get("spend_estimated_credits")
+        lines += ["其中 no_usage %d 条、估算 %s 积分（上游没给 usage，按请求体 / 流出正文"
+                  "字符 / 3 向上取整估，不是真实 usage）。"
+                  % (no_usage_rows, _fmt(None if estimated is None
+                                         else round(float(estimated), 6))), ""]
     limit_hits = int(s.get("limit_hits") or 0)
     if limit_hits:
         approvals = int(s.get("limit_approvals") or 0)

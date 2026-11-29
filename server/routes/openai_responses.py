@@ -172,11 +172,46 @@ def _resolve_run_token(token: str) -> str:
     return run_tokens.resolve(token)
 
 
-def _record_spend(run_id: str, model: str, usage: Any) -> None:
-    """评测花费记一行；写日志失败不能影响这次模型响应，只打 stderr。"""
+def _json_chars(value: Any) -> int:
+    """请求 / 响应对象的字符数（按中文不转义算，给「没有 usage」的估算当输入）。"""
+    try:
+        return len(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _output_text_chars(items: Any) -> int:
+    """Responses 输出项里的正文总字符数：上游没给 usage 时估输出 token（只数可见正文）。"""
+    total = 0
+    if not isinstance(items, list):
+        return 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for part in item.get("content") or []:
+            if not isinstance(part, dict):
+                continue
+            if str(part.get("type") or "") in ("output_text", "text", "summary_text", "refusal"):
+                total += len(str(part.get("text") or part.get("refusal") or ""))
+        text = item.get("text")
+        if isinstance(text, str):
+            total += len(text)
+        for part in item.get("summary") or []:
+            if isinstance(part, dict):
+                total += len(str(part.get("text") or ""))
+    return total
+
+
+def _record_spend(run_id: str, model: str, usage: Any,
+                  estimate: Any = None) -> None:
+    """评测花费记一行；写日志失败不能影响这次模型响应，只打 stderr。
+
+    estimate={"input_chars": n, "output_chars": m} 只在 usage 全空时用（估算标记 no_usage），
+    由 eval_spend 按「字符数 / 3 向上取整」折成 token。
+    """
     from server.agent_engine import eval_spend
     try:
-        eval_spend.record(run_id, model, usage)
+        eval_spend.record(run_id, model, usage, estimate=estimate)
     except Exception as exc:
         try:
             sys.stderr.write("[eval-spend] 记花费失败：%r\n" % (exc,))
@@ -205,29 +240,43 @@ def _eval_spend_gate() -> Optional[JSONResponse]:
 
 
 def _run_model_gate(run_id: str, payload: Dict[str, Any]) -> Optional[JSONResponse]:
-    """运行令牌只认本次运行签发的模型；换模型 403，令牌拿到也不能偷用别的模型。"""
+    """运行令牌只认本次运行签发的模型；换模型 400，令牌拿到也不能偷用别的模型。
+
+    用 400 不用 403：0.139 把 403 当可重试错误（云端复测一次调用打了 6 次请求），400 只回 1 次；
+    body 仍是 JSON，code 不变，引擎按 code 直接收尾。
+    """
     model = str(payload.get("model") or "").strip()
     if run_tokens.model_allowed(run_id, model):
         return None
     allowed = run_tokens.allowed_models(run_id)
     return _error_json(
-        403,
+        400,
         "NOVAI 运行期间不能使用别的模型：本次运行只允许 %s（当前请求 %s）。"
         % ("、".join(allowed) or "未记录", model or "(空)"),
         "run_model_not_allowed", err_type="invalid_request_error")
 
 
 def _charge_model_call(run_id: str, model: str = "") -> Dict[str, Any]:
-    """把这次模型调用记到运行账上；返回 manager.charge_model_call 的同一结构。"""
+    """把这次模型调用记到运行账上；返回 manager.charge_model_call 的同一结构。
+
+    记账本身出错时不再放行：没有账就挡不住花费，宁可这次请求失败（400），
+    由引擎按普通失败收尾，也不静默跳过守卫。
+    """
     charger = deps.get("RUN_MODEL_CALL_CHARGE")
     if callable(charger):
         try:
             result = charger(run_id, model)
-        except Exception:
-            result = None
+        except Exception as exc:
+            try:
+                sys.stderr.write("[run-charge] 记模型调用失败：%r\n" % (exc,))
+                sys.stderr.flush()
+            except Exception:
+                pass
+            return {"ok": False, "code": "run_model_charge_failed", "detail": str(exc)}
         if isinstance(result, dict):
             return result
-        return {"ok": True}
+        return {"ok": False, "code": "run_model_charge_failed",
+                "detail": "记账回调返回了非字典结果"}
     from server.agent_engine import manager
     return manager.charge_model_call(run_id, model)
 
@@ -1092,12 +1141,15 @@ async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[st
     """跑一次 chat 流式请求。正常读完 outcome 不动；400 且可降级时把重试体放进 outcome["retry"]。"""
     try:
         async with compat._upstream_client() as client:
+            outcome["sent"] = True
             async with client.stream("POST", "%s/chat/completions" % base, headers=headers, json=body) as response:
                 if response.status_code >= 400:
                     raw = await response.aread()
                     detail = raw.decode("utf-8", errors="ignore")[:500]
                     outcome["retry"] = _retry_body_for_400(body, response.status_code, detail)
                     if outcome["retry"] is None:
+                        # 上游首包前就 4xx：明确没计费，不写估算行
+                        outcome["rejected"] = True
                         outcome["failed"] = True
                         for event in translator.fail(
                                 "上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
@@ -1132,6 +1184,8 @@ async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[st
                             yield event
                     content = _text_delta(chunk)
                     if content:
+                        # 没有 usage 时按流出的正文字符数估算输出 token
+                        outcome["output_chars"] = int(outcome.get("output_chars") or 0) + len(content)
                         for event in translator.text(content):
                             yield event
                     for delta in _tool_call_deltas(chunk):
@@ -1155,18 +1209,47 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
     for event in translator.start():
         yield event
     request_body = body
-    for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
-        outcome: Dict[str, Any] = {"retry": None, "failed": False}
-        async for event in _stream_chat_attempt(base, headers, request_body, translator, outcome):
-            yield event
-        if outcome["failed"]:
+    input_chars = _json_chars(body)
+    output_chars = 0
+    outcome: Dict[str, Any] = {"retry": None, "failed": False, "output_chars": 0,
+                               "sent": False, "rejected": False}
+    settled = False
+
+    def settle() -> None:
+        # 正常结束 / 流中途异常 / 客户端断开走同一个出口，最多记一次：
+        # 请求已发出但没拿到 usage 时按请求体 + 已流出正文估算（标记 no_usage）。
+        # 客户端断开时当前这次 attempt 还没「收尾累加」，所以要把 outcome 里的实时字符数一起算上。
+        nonlocal settled
+        if settled:
             return
-        if outcome["retry"] is None:
-            break
-        request_body = outcome["retry"]
-    _record_spend(run_id, model, translator.usage)
-    for event in translator.finish():
-        yield event
+        settled = True
+        total_chars = output_chars + int(outcome.get("output_chars") or 0)
+        if not (outcome.get("sent") or total_chars or translator.usage):
+            return
+        if outcome.get("rejected") and not total_chars and not translator.usage:
+            return
+        _record_spend(run_id, model, translator.usage,
+                      estimate={"input_chars": input_chars, "output_chars": total_chars})
+
+    try:
+        for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
+            outcome = {"retry": None, "failed": False, "output_chars": 0,
+                       "sent": False, "rejected": False}
+            async for event in _stream_chat_attempt(base, headers, request_body, translator, outcome):
+                yield event
+            if outcome["failed"]:
+                settle()
+                return
+            if outcome["retry"] is None:
+                break
+            output_chars += int(outcome.get("output_chars") or 0)
+            request_body = outcome["retry"]
+        settle()
+        for event in translator.finish():
+            yield event
+    finally:
+        # 客户端断开（GeneratorExit）/ 任何中途异常：请求已发出也要把账补上
+        settle()
 
 
 # ── 非流式 ────────────────────────────────────────────────────────────────
@@ -1214,7 +1297,10 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
     output = output_items_from_chat(raw, secrets)
     unwrapped = compat._unwrap(raw)
     usage = unwrapped.get("usage") if isinstance(unwrapped, dict) else None
-    _record_spend(run_id, model, usage)
+    # 上游没给 usage 时按请求体 + 响应正文估算（非流式没有「流出」，整段正文都算输出）
+    _record_spend(run_id, model, usage,
+                  estimate={"input_chars": _json_chars(body),
+                            "output_chars": _output_text_chars(output)})
     return response_object(_new_id("resp"), int(time.time()), model, "completed", payload, output,
                            usage_from_chat(usage))
 
@@ -1235,25 +1321,41 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
     """上游 Responses 的 SSE 原样回传（字节不改写）；HTTP 错误转成 response.failed。
 
     回传的同时读一份 response.completed / response.failed 的 usage 记评测花费；
-    字节仍然原样，解析失败不影响这次响应。
+    没给 usage 就按请求体 / 流出正文估算（标记 no_usage）。字节仍然原样，解析失败不影响这次响应。
     """
+    input_chars = _json_chars(body)
+    output_chars = 0
+    state = {"recorded": False, "sent": False, "rejected": False}
+
+    def settle() -> None:
+        # 正常结束 / 流中途异常 / 客户端断开走同一个出口，最多记一次（没 usage 就估算）
+        if state["recorded"]:
+            return
+        state["recorded"] = True
+        if not (state["sent"] or output_chars):
+            return
+        if state["rejected"] and not output_chars:
+            return
+        _record_spend(run_id, model, None,
+                      estimate={"input_chars": input_chars, "output_chars": output_chars})
+
     try:
         async with compat._upstream_client() as client:
+            state["sent"] = True
             async with client.stream("POST", "%s/responses" % base, headers=headers,
                                      json=body) as response:
                 if response.status_code >= 400:
                     raw = await response.aread()
                     detail = raw.decode("utf-8", errors="ignore")[:500]
+                    # 上游首包前就 4xx：明确没计费，不写估算行
+                    state["rejected"] = True
                     yield _passthrough_failed_event(
                         "上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
                         "upstream_http_error")
                     return
                 buffer = ""
-                recorded = False
                 async for chunk in response.aiter_bytes():
                     yield chunk
-                    if recorded:
-                        continue
                     try:
                         buffer += chunk.decode("utf-8", errors="ignore").replace("\r\n", "\n")
                     except Exception:
@@ -1269,7 +1371,11 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
                                     event = None
                         if not isinstance(event, dict):
                             continue
-                        if str(event.get("type") or "") not in (
+                        event_type = str(event.get("type") or "")
+                        if event_type == "response.output_text.delta":
+                            # 没有 usage 时按流出的正文字符数估算输出 token
+                            output_chars += len(str(event.get("delta") or ""))
+                        if state["recorded"] or event_type not in (
                                 "response.completed", "response.incomplete", "response.failed"):
                             continue
                         inner = event.get("response") if isinstance(event.get("response"), dict) else {}
@@ -1278,12 +1384,15 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
                             usage = event.get("usage")
                         if isinstance(usage, dict) and usage:
                             _record_spend(run_id, model, usage)
-                            recorded = True
-                            break
+                            state["recorded"] = True
+                settle()
     except httpx.TimeoutException as exc:
         yield _passthrough_failed_event("请求上游接口超时：%s" % exc, "upstream_timeout")
     except httpx.HTTPError as exc:
         yield _passthrough_failed_event("请求上游接口失败：%s" % exc, "upstream_error")
+    finally:
+        # 流中途异常 / 客户端断开：请求已发出、可能已经有正文产出，按估算补一行
+        settle()
 
 
 async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
@@ -1311,7 +1420,10 @@ async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
             response.raise_for_status()
             data = response.json()
             if isinstance(data, dict):
-                _record_spend(run_id, model, data.get("usage"))
+                # 上游没给 usage 时按请求体 + 响应正文估算
+                _record_spend(run_id, model, data.get("usage"),
+                              estimate={"input_chars": _json_chars(body),
+                                        "output_chars": _output_text_chars(data.get("output"))})
             return JSONResponse(content=data)
     except httpx.HTTPStatusError as exc:
         detail = (exc.response.text or "")[:500]
@@ -1342,6 +1454,7 @@ async def _stream_messages_attempt(base: str, headers: Dict[str, str], request_b
     stream = engine_messages.MessagesStream(translator)
     try:
         async with compat._upstream_client() as client:
+            state["sent"] = True
             async with client.stream("POST", "%s/messages" % base, headers=headers,
                                      json=request_body) as response:
                 if response.status_code >= 400:
@@ -1349,6 +1462,8 @@ async def _stream_messages_attempt(base: str, headers: Dict[str, str], request_b
                     detail = raw.decode("utf-8", errors="ignore")[:500]
                     state["retry"] = _messages_retry_body(request_body, response.status_code, detail)
                     if state["retry"] is None:
+                        # 上游首包前就 4xx：明确没计费，不写估算行
+                        state["rejected"] = True
                         state["failed"] = True
                         for event in translator.fail(
                                 "上游接口错误（HTTP %s）：%s" % (response.status_code, detail),
@@ -1368,8 +1483,15 @@ async def _stream_messages_attempt(base: str, headers: Dict[str, str], request_b
                         continue
                     if not isinstance(chunk, dict):
                         continue
-                    if str(chunk.get("type") or "") == "message_stop":
+                    chunk_type = str(chunk.get("type") or "")
+                    if chunk_type == "message_stop":
                         break
+                    if chunk_type == "content_block_delta":
+                        # 没有 usage 时按流出的正文字符数估算输出 token
+                        delta = chunk.get("delta") if isinstance(chunk.get("delta"), dict) else {}
+                        if str(delta.get("type") or "") == "text_delta":
+                            state["output_chars"] = (int(state.get("output_chars") or 0)
+                                                     + len(str(delta.get("text") or "")))
                     for piece in stream.feed(chunk):
                         yield piece
                 state["usage"] = dict(stream.usage)
@@ -1392,21 +1514,48 @@ async def stream_messages(base: str, headers: Dict[str, str], model: str, body: 
         yield event
     request_body = body
     usage: Dict[str, Any] = {}
-    for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
-        state: Dict[str, Any] = {"retry": None, "failed": False, "usage": {}}
-        async for event in _stream_messages_attempt(base, headers, request_body, translator, state):
-            yield event
-        if state.get("failed"):
+    input_chars = _json_chars(body)
+    output_chars = 0
+    state: Dict[str, Any] = {"retry": None, "failed": False, "usage": {},
+                             "output_chars": 0, "sent": False, "rejected": False}
+    settled = False
+
+    def settle() -> None:
+        # 正常结束 / 流中途异常 / 客户端断开走同一个出口，最多记一次（没 usage 就估算）。
+        # 客户端断开时当前 attempt 还没收尾累加，要把 state 里的实时字符数一起算上。
+        nonlocal settled, usage
+        if settled:
             return
-        if state.get("usage"):
-            usage = state["usage"]
-        if state.get("retry") is None:
-            break
-        request_body = state["retry"]
-    translator.usage = engine_messages.usage_from_message({"usage": usage})
-    _record_spend(run_id, model, translator.usage)
-    for event in translator.finish():
-        yield event
+        settled = True
+        total_chars = output_chars + int(state.get("output_chars") or 0)
+        if not (state.get("sent") or total_chars or usage):
+            return
+        if state.get("rejected") and not total_chars and not usage:
+            return
+        translator.usage = engine_messages.usage_from_message({"usage": usage})
+        _record_spend(run_id, model, translator.usage,
+                      estimate={"input_chars": input_chars, "output_chars": total_chars})
+
+    try:
+        for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
+            state = {"retry": None, "failed": False, "usage": {},
+                     "output_chars": 0, "sent": False, "rejected": False}
+            async for event in _stream_messages_attempt(base, headers, request_body, translator, state):
+                yield event
+            if state.get("failed"):
+                settle()
+                return
+            if state.get("usage"):
+                usage = state["usage"]
+            if state.get("retry") is None:
+                break
+            output_chars += int(state.get("output_chars") or 0)
+            request_body = state["retry"]
+        settle()
+        for event in translator.finish():
+            yield event
+    finally:
+        settle()
 
 
 async def messages_responses(base: str, headers: Dict[str, str], model: str,
@@ -1456,10 +1605,13 @@ async def messages_responses(base: str, headers: Dict[str, str], model: str,
             break
         request_body = retry_body
     usage = engine_messages.usage_from_message(raw)
-    _record_spend(run_id, model, usage)
+    output = engine_messages.output_items_from_message(raw)
+    # 上游没给 usage 时按请求体 + 响应正文估算（非流式没有「流出」，整段正文都算输出）
+    _record_spend(run_id, model, usage,
+                  estimate={"input_chars": _json_chars(body),
+                            "output_chars": _output_text_chars(output)})
     return response_object(_new_id("resp"), int(time.time()), model, "completed", payload,
-                           engine_messages.output_items_from_message(raw),
-                           usage_from_chat(usage))
+                           output, usage_from_chat(usage))
 
 
 # ── 路由 ──────────────────────────────────────────────────────────────────
@@ -1495,7 +1647,8 @@ async def create_response(request: Request, authorization: str = Header(default=
     if run_id:
         charge = _charge_model_call(run_id, str(payload.get("model") or ""))
         if not charge.get("ok"):
-            if str(charge.get("code") or "") == "run_model_calls_exceeded":
+            charge_code = str(charge.get("code") or "")
+            if charge_code == "run_model_calls_exceeded":
                 # 400 而不是 429/402：0.139 对 429 走限流、对 402 当 responseStreamDisconnected
                 # 重试 5 次；400 只回 1 次，body 的 message 带 run_model_calls_exceeded，
                 # 引擎收到后转成「要不要继续」确认。
@@ -1505,6 +1658,13 @@ async def create_response(request: Request, authorization: str = Header(default=
                     "上限 %d 次，已用 %d 次）。"
                     % (int(charge.get("limit") or 0), int(charge.get("calls") or 0)),
                     "run_model_calls_exceeded", err_type="limit_error")
+            if charge_code == "run_model_charge_failed":
+                # 记账失败不能放行（否则花费守卫静默失效）：400 让引擎按普通失败收尾。
+                return _error_json(
+                    400,
+                    "模型调用记账失败（run_model_charge_failed）：%s"
+                    % str(charge.get("detail") or "未知原因"),
+                    "run_model_charge_failed", err_type="server_error")
             raise HTTPException(status_code=401, detail="运行已结束或模型令牌已失效",
                                 headers={"WWW-Authenticate": "Bearer"})
 

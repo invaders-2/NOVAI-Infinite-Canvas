@@ -89,6 +89,19 @@ python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3921 \
 - **花费到顶就停整轮**：某条用例因 `code=eval_spend_cap` 结束（或运行中看到这个 code）时，
   这条记为「花费到上限」，后面所有用例写进 `skipped_cases`（`summary.stopped_by_spend_cap = true`），
   不再开新用例、不自动重试、不手动补跑。判定看 body 里的 code，不只看 HTTP 400/402。
+- **上游没给 usage 也记账（no_usage）**：部分上游响应不带 usage。三条代理流（chat 流、Claude
+  `/v1/messages` 流、Responses 透传流）和三条非流式路径（chat / Claude / Responses 透传）都没拿到 usage 时，
+  把**请求体 JSON 字符数**和**已流出的正文字符数（非流式 = 整段响应正文）**传给 `eval_spend.record`，
+  按「字符数 / 3 向上取整」估成 token 再乘 diamond 单价，行里标 `no_usage: true`、`estimated: true`。
+  **流中途断了也算**：中途异常 / 超时 / 客户端断开时，只要请求已发出，就用已流出正文补一行估算；
+  只有「上游首包前就 4xx」（明确未计费）不记。中文在 JSON 里 1 字 1 字符，实际 token 更多，所以这个估算
+  偏高（可接受）；只数可见正文、不算 tool 参数，所以又偏保守。完全拿不到估算时仍写一行 `no_usage`、
+  credits 0，不丢行（丢行等于这笔请求从账上消失）。
+  守卫 summary 有 `no_usage_rows` / `estimated_credits`，`report.md` 会多一行
+  「其中 no_usage N 条、估算 X 积分」。
+- **CAP 口径：最多超出一条请求**。闸门只在**请求发起前**看已花额度（`spent >= cap` 才拒），
+  剩余额度不够一笔时这一笔仍放行——事前不知道这笔要花多少，所以最多超出 1 条请求的金额，
+  下一条请求才被拒。这是本轮明确选的口径；按上一条请求均价预扣会把大小请求混在一起估错。
 - `--max-model-credits` **已废弃**：没有 `--spend-log` 时还能用（按售价估算，兼容老命令老报告），
   有日志时以日志为准并打印一行说明。
 

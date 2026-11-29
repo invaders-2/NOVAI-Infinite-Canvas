@@ -234,11 +234,38 @@ def test_run_token_model_whitelist_allows_spec_and_compact_only(upstream, active
     denied = CLIENT.post("/v1/responses",
                          json=_payload(model="test-provider/other-model"),
                          headers=_bearer(token))
-    assert denied.status_code == 403, denied.text
+    # 400 而不是 403：0.139 把 403 当可重试错误（云端复测一次调用打了 6 次请求）
+    assert denied.status_code == 400, denied.text
+    assert denied.status_code not in (402, 403, 429)
     body = denied.json()
     assert body["error"]["code"] == "run_model_not_allowed"
     assert "NOVAI 运行期间不能" in body["error"]["message"]
     assert manager.ACTIVE["run_http"]["model_calls"] == 2, "被拒的模型不记账"
+
+
+def test_charge_callback_error_returns_400_and_does_not_pass(upstream, active_run):
+    """记账回调抛异常不能放行：400 + code，且不造访上游、不累加计数。"""
+    from server.routes.deps import deps
+
+    def boom(run_id, model):
+        raise RuntimeError("记账炸了")
+
+    previous = deps.get("RUN_MODEL_CALL_CHARGE")
+    deps.bind(RUN_MODEL_CALL_CHARGE=boom)
+    try:
+        token = run_tokens.issue("run_http")
+        response = CLIENT.post("/v1/responses", json=_payload(), headers=_bearer(token))
+        assert response.status_code == 400, response.text
+        body = response.json()
+        assert body["error"]["code"] == "run_model_charge_failed"
+        assert "run_model_charge_failed" in body["error"]["message"]
+        assert manager.ACTIVE["run_http"]["model_calls"] == 0
+        assert upstream.calls == [], "记账失败不能继续请求上游"
+    finally:
+        if previous is None:
+            deps._bound.pop("RUN_MODEL_CALL_CHARGE", None)
+        else:
+            deps.bind(RUN_MODEL_CALL_CHARGE=previous)
 
 
 def test_eval_spend_cap_returns_400_and_does_not_charge(upstream, active_run,
