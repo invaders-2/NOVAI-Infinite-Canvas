@@ -281,6 +281,7 @@ def manifest_payload(version: str, rows: Dict[str, Dict[str, Any]]) -> Dict[str,
         items.append({
             "platform": platform_key,
             "url": row["url"],
+            "urls": list(row["urls"]),
             "sha256": row["sha256"],
             "size": row["size"],
             # 压缩包字节没有可信锚点（锚点是解压后的二进制），这两项只给托管方核对上传是否完整。
@@ -318,8 +319,15 @@ def build_components(out_dir: str, version: str, artifacts: Dict[str, Dict[str, 
                      spec: Dict[str, Any], platforms: Optional[List[str]] = None,
                      overrides: Optional[Dict[str, str]] = None,
                      base_url: str = "", license_path: str = "",
-                     fetch: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
-    """真正的构建入口（测试直接调它）；任何一个平台校验不过就抛 BuildError。"""
+                     fetch: Optional[Callable[[str], None]] = None,
+                     base_urls: Optional[List[str]] = None) -> Dict[str, Any]:
+    """真正的构建入口（测试直接调它）；任何一个平台校验不过就抛 BuildError。
+
+    base_urls 按给定顺序写进清单的 urls（客户端依次回落）；base_url 是单地址的老参数，
+    两者都给时 base_urls 优先。"""
+    bases = [str(item).strip().rstrip("/") for item in (base_urls or []) if str(item).strip()]
+    if not bases and str(base_url or "").strip():
+        bases = [str(base_url).strip().rstrip("/")]
     wanted = [str(item) for item in (platforms or engine_component.SUPPORTED_PLATFORMS)]
     # 许可证正文用仓库里随包安装的那份（component.py 的 LICENSE_ASSET），压缩包内按规则文件改名。
     license_file = license_path or engine_component.LICENSE_ASSET
@@ -346,9 +354,11 @@ def build_components(out_dir: str, version: str, artifacts: Dict[str, Dict[str, 
             % (platform_key, source["path"], source["sha256"], source["size"]))
         archive = build_archive(platform_key, version, source["path"], spec, license_file, out_dir)
         checked = verify_archive(archive["path"], platform_key, expected)
-        url = ("%s/%s" % (base_url.rstrip("/"), archive["filename"])) if base_url else archive["filename"]
+        filename = archive["filename"]
+        urls = ["%s/%s" % (base, filename) for base in bases] or [filename]
         rows[platform_key] = {
-            "url": url,
+            "url": urls[0],
+            "urls": urls,
             "sha256": expected["sha256"],
             "size": int(expected["size"]),
             "archive_sha256": archive["sha256"],
@@ -407,8 +417,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="产物目录（默认 %s）" % DEFAULT_OUT)
     parser.add_argument("--binary", action="append", default=[], metavar="PLATFORM=PATH",
                         help="显式指定某个平台的源二进制（默认读 desktop/vendor 与 .cache）")
-    parser.add_argument("--base-url", default="",
-                        help="把 manifest 里的 url 写成 <base-url>/<文件名>；默认只写相对文件名")
+    parser.add_argument("--base-url", action="append", default=[], metavar="BASE_URL",
+                        help="把 manifest 里的下载地址写成 <base-url>/<文件名>，可给多次，"
+                             "按给的顺序写进 urls；默认只写相对文件名")
     parser.add_argument("--no-fetch", action="store_true",
                         help="缺件时不调用 prepare-codex.js（默认会调用，走 npm pack 获取）")
     args = parser.parse_args(argv)
@@ -417,7 +428,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         spec = load_bundle_spec()
         overrides = parse_binary_overrides(args.binary)
         result = build_components(args.out, version, artifacts, spec,
-                                  overrides=overrides, base_url=args.base_url,
+                                  overrides=overrides, base_urls=args.base_url,
                                   fetch=None if args.no_fetch else fetch_via_prepare_codex)
     except BuildError as exc:
         print("[codex-components] 失败：%s" % exc, file=sys.stderr, flush=True)
@@ -434,6 +445,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "platform": platform_key,
             "filename": row["url"].rsplit("/", 1)[-1],
             "url": row["url"],
+            "urls": list(row["urls"]),
             "sha256": row["sha256"],
             "size": row["size"],
             "archive_sha256": row["archive_sha256"],

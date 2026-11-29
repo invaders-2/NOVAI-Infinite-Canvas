@@ -200,6 +200,39 @@ class BuilderTestCase(unittest.TestCase):
                 component.parse_manifest(manifest_text)
         self.assertEqual(caught.exception.code, "url_scheme")
 
+    def test_multiple_base_urls_are_written_in_order(self):
+        bases = ["http://127.0.0.1:9/mirror-a",
+                 "https://github.com/x/releases/download/v1/"]
+        self.build(base_urls=bases)
+        manifest = self.read_manifest()
+        for row in manifest["files"]:
+            filename = row["url"].rsplit("/", 1)[-1]
+            self.assertEqual(row["urls"], [
+                "http://127.0.0.1:9/mirror-a/" + filename,
+                "https://github.com/x/releases/download/v1/" + filename,
+            ])
+            self.assertEqual(row["url"], row["urls"][0])
+        manifest_text = json.dumps(manifest, ensure_ascii=False)
+        with mock.patch.object(component, "COMPONENT_ARTIFACTS", self.table), \
+                mock.patch.object(component, "CODEX_COMPONENT_VERSION", VERSION):
+            parsed = component.parse_manifest(manifest_text)
+        for platform_key in PLATFORMS:
+            self.assertEqual(len(parsed["files"][platform_key]["urls"]), 2)
+
+    def test_cli_accepts_repeated_base_url_in_order(self):
+        captured = {}
+
+        def fake_build(out_dir, version, artifacts, spec, **kwargs):
+            captured.update({"out": out_dir, "base_urls": kwargs.get("base_urls")})
+            return {"version": version, "files": {}, "manifest": "",
+                    "manifest_changed": False, "out_dir": out_dir}
+
+        with mock.patch.object(builder, "build_components", side_effect=fake_build):
+            code = builder.main(["--out", self.out, "--base-url", "https://a",
+                                 "--base-url", "https://cdn.example.com/b"])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["base_urls"], ["https://a", "https://cdn.example.com/b"])
+
     # ── 校验失败必须大声报错 ──────────────────────────────────────────────
     def test_hash_mismatch_aborts_with_expected_and_actual(self):
         broken = dict((key, dict(row)) for key, row in self.table.items())

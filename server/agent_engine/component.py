@@ -164,7 +164,10 @@ def artifact_spec(platform_key: str) -> Dict[str, Any]:
 
 
 def parse_manifest(payload: Any) -> Dict[str, Any]:
-    """解析并校验清单，返回 {version, files: {platform: {url, sha256, size}}}。"""
+    """解析并校验清单，返回 {version, files: {platform: {url, urls, sha256, size}}}。
+
+    每个平台的下载地址可以是 "url"（老格式，单地址）或 "urls"（数组，按顺序回落）；
+    两者都有时 urls 优先，url 保留为 urls[0] 方便旧调用方。"""
     if isinstance(payload, bytes):
         try:
             payload = payload.decode("utf-8")
@@ -204,7 +207,20 @@ def parse_manifest(payload: Any) -> Dict[str, Any]:
                                  % (platform_key, "、".join(SUPPORTED_PLATFORMS)))
         if platform_key in table:
             raise ComponentError("duplicate_platform", "清单里 %s 出现了多次" % platform_key)
-        url = _check_url(item.get("url"), "%s.url" % platform_key)
+        urls = []  # type: List[str]
+        raw_urls = item.get("urls")
+        if raw_urls is not None:
+            if not isinstance(raw_urls, list) or not raw_urls:
+                raise ComponentError("manifest_invalid",
+                                     "%s 的 urls 必须是非空数组" % platform_key)
+            for index, candidate in enumerate(raw_urls):
+                if not isinstance(candidate, str) or not candidate.strip():
+                    raise ComponentError("manifest_invalid",
+                                         "%s.urls[%d] 必须是非空字符串" % (platform_key, index))
+                urls.append(_check_url(candidate, "%s.urls[%d]" % (platform_key, index)))
+        if not urls:
+            urls.append(_check_url(item.get("url"), "%s.url" % platform_key))
+        url = urls[0]
         pinned = artifact_spec(platform_key)
         # 清单里的 sha256/size 是可选字段，只用于核对；真正的下载校验一律用 pinned。
         declared_sha = item.get("sha256")
@@ -238,7 +254,8 @@ def parse_manifest(payload: Any) -> Dict[str, Any]:
                 "size_mismatch",
                 "%s 的清单 size 与程序锁定值不一致（清单 %d 字节，锁定 %d 字节，已拒绝安装）"
                 % (platform_key, declared_size, pinned["size"]))
-        table[platform_key] = {"url": url, "sha256": pinned["sha256"], "size": pinned["size"]}
+        table[platform_key] = {"url": url, "urls": urls,
+                               "sha256": pinned["sha256"], "size": pinned["size"]}
     return {"version": version, "files": table}
 
 
@@ -254,6 +271,9 @@ def select_entry(manifest: Dict[str, Any], platform_key: Optional[str] = None) -
                              "组件清单里没有 %s（清单只有：%s）" % (key, available or "无"))
     entry = dict(files[key])
     entry["platform"] = key
+    urls = entry.get("urls")
+    if not isinstance(urls, list) or not urls:
+        entry["urls"] = [entry["url"]]
     return entry
 
 
@@ -798,7 +818,8 @@ def ensure_component(data_root: str, manifest_url: str = "",
     key = str(platform_key or "").strip() or current_platform()
     result = {"ok": False, "code": "", "detail": "", "path": "",
               "version": CODEX_COMPONENT_VERSION, "platform": key,
-              "reused": False, "sha256": "", "size": 0}
+              "reused": False, "sha256": "", "size": 0,
+              "source": "", "attempts": []}
     if not str(data_root or "").strip():
         result.update({"code": "data_root_missing",
                        "detail": "没有数据目录（NOVAI_DATA_DIR），不能安装 Codex 组件"})
@@ -825,27 +846,51 @@ def ensure_component(data_root: str, manifest_url: str = "",
                 "没有配置 Codex 组件清单地址（可用环境变量 %s 指定）" % MANIFEST_ENV)
         manifest = fetch_manifest(url, opener=opener)
         entry = select_entry(manifest, key)
+        urls = [str(item) for item in (entry.get("urls") or [entry["url"]]) if str(item).strip()]
         root = component_root(data_root)
         os.makedirs(root, exist_ok=True)
         work = tempfile.mkdtemp(prefix=".download-", dir=root)
         archive_path = os.path.join(work, "component.archive")
         if log:
-            log("校验 Codex 组件清单通过：版本 %s，平台 %s" % (manifest["version"], key))
-        # 清单里的 sha256/size 是二进制口径，不能拿来校验收到的压缩包；压缩包本身只受
-        # MAX_ARCHIVE_BYTES 上限约束，真正的锚点在解压后用写死的二进制哈希核对。
-        downloaded = download_archive(entry["url"], archive_path, 0, "",
-                                      opener=opener, log=log)
-        state = install_from_archive(data_root, archive_path, key,
-                                     version=CODEX_COMPONENT_VERSION,
-                                     source_url=entry["url"],
-                                     archive_sha256=downloaded["sha256"],
-                                     archive_size=downloaded["size"],
-                                     require_signature=bool(require_signature), log=log)
-        result.update({"ok": True,
-                       "path": os.path.realpath(os.path.join(component_root(data_root),
-                                                             state["bin"])),
-                       "sha256": state["sha256"], "size": state["size"]})
-        return result
+            log("校验 Codex 组件清单通过：版本 %s，平台 %s，下载地址 %d 个"
+                % (manifest["version"], key, len(urls)))
+        attempts = []  # type: List[Dict[str, str]]
+        last_error = None
+        for attempt_number, attempt_url in enumerate(urls, 1):
+            try:
+                # 清单里的 sha256/size 是二进制口径，不能拿来校验收到的压缩包；压缩包本身只受
+                # MAX_ARCHIVE_BYTES 上限约束，真正的锚点在解压后用写死的二进制哈希核对。
+                downloaded = download_archive(attempt_url, archive_path, 0, "",
+                                              opener=opener, log=log)
+                state = install_from_archive(data_root, archive_path, key,
+                                             version=CODEX_COMPONENT_VERSION,
+                                             source_url=attempt_url,
+                                             archive_sha256=downloaded["sha256"],
+                                             archive_size=downloaded["size"],
+                                             require_signature=bool(require_signature), log=log)
+            except ComponentError as exc:
+                attempts.append({"url": attempt_url, "code": exc.code, "detail": exc.detail})
+                last_error = exc
+                if log:
+                    log("第 %d 个下载地址失败：%s（%s），%s"
+                        % (attempt_number, attempt_url, exc.detail,
+                           "继续试下一个" if attempt_number < len(urls) else "没有更多地址"))
+                continue
+            result.update({"ok": True,
+                           "path": os.path.realpath(os.path.join(component_root(data_root),
+                                                                 state["bin"])),
+                           "sha256": state["sha256"], "size": state["size"],
+                           "source": attempt_url, "attempts": attempts})
+            return result
+        if last_error is not None:
+            result.update({"code": last_error.code,
+                           "detail": "所有下载地址都失败（%d 个）：%s"
+                                     % (len(attempts),
+                                        "；".join("%s → %s" % (row["url"], row["detail"])
+                                                  for row in attempts)),
+                           "attempts": attempts})
+            return result
+        raise ComponentError("manifest_invalid", "清单里 %s 没有可用下载地址" % key)
     except ComponentError as exc:
         result.update({"code": exc.code, "detail": exc.detail})
         if log:

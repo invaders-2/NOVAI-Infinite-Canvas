@@ -4413,6 +4413,32 @@ def remove_static_dir(path: str = "", ignore_errors: bool = False) -> None:
     if os.path.isdir(target):
         shutil.rmtree(target, ignore_errors=ignore_errors)
 
+def restore_static_dir(backup_dir: str, path: str = "") -> str:
+    """把备份的 static 恢复到原位，返回实际写入的目录。
+
+    static 是软链时（mac 传统包 -> Contents/Resources/static）保留软链本身，只清空并重写它
+    指向的目标目录：先 unlink 再在 MacOS 建真目录会让布局漂移，Resources 里还留一份旧目录。
+    真目录走原来的删除重建。"""
+    target = os.path.abspath(path or safe_static_dir())
+    source = os.path.abspath(backup_dir)
+    if not os.path.isdir(source):
+        raise RuntimeError(f"static 备份不存在：{source}")
+    linked = os.path.islink(target)
+    dest = os.path.realpath(target) if linked else target
+    if linked:
+        base = os.path.realpath(BASE_DIR)
+        if dest == os.path.sep or os.path.commonpath([dest, base]) == dest:
+            raise RuntimeError(f"static 软链指向不安全的位置：{dest}")
+    if os.path.islink(dest):
+        raise RuntimeError(f"static 目标仍是软链，无法恢复：{dest}")
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    elif os.path.lexists(dest):
+        os.remove(dest)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    shutil.copytree(source, dest)
+    return dest
+
 def schedule_self_restart(delay_seconds: int = 3) -> bool:
     """派生脱离父进程的小脚本，等几秒后启动启动服务脚本，并干掉当前 PID。"""
     delay = max(1, int(delay_seconds or 3))
@@ -4962,9 +4988,8 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
         except Exception as apply_exc:
             logging.exception("应用 static 更新失败，开始回滚：%s", apply_exc)
             if os.path.isdir(backup_static_dir):
-                remove_static_dir(static_dir, ignore_errors=True)
                 try:
-                    shutil.copytree(backup_static_dir, static_dir, dirs_exist_ok=True)
+                    restore_static_dir(backup_static_dir, static_dir)
                 except Exception as rollback_exc:
                     logging.exception("回滚 static 失败：%s", rollback_exc)
                     raise RuntimeError(f"更新 static 失败：{apply_exc}；回滚也失败：{rollback_exc}") from apply_exc
@@ -4997,8 +5022,7 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
                         rollback_errors.append(f"{rel}: {rollback_exc}")
             if os.path.isdir(backup_static_dir):
                 try:
-                    remove_static_dir(static_dir, ignore_errors=True)
-                    shutil.copytree(backup_static_dir, static_dir, dirs_exist_ok=True)
+                    restore_static_dir(backup_static_dir, static_dir)
                 except Exception as rollback_exc:
                     logging.exception("回滚 static 失败：%s", rollback_exc)
                     rollback_errors.append(f"static: {rollback_exc}")
@@ -5120,13 +5144,10 @@ def rollback_update(req: RollbackRequest):
         backup_static_dir = os.path.join(backup_dir, "static")
         if os.path.isdir(backup_static_dir):
             static_dir = safe_static_dir()
-            if os.path.isdir(static_dir):
-                remove_static_dir(static_dir)
             try:
-                shutil.copytree(backup_static_dir, static_dir)
+                restore_static_dir(backup_static_dir, static_dir)
             except Exception:
-                if os.path.isdir(static_dir):
-                    remove_static_dir(static_dir, ignore_errors=True)
+                logging.exception("回滚 static 失败")
                 raise
             for dirpath, _, filenames in os.walk(backup_static_dir):
                 for fn in filenames:

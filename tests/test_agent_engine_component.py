@@ -291,6 +291,50 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("darwin-arm64", raised.exception.detail)
 
 
+    def test_urls_list_is_preferred_and_order_kept(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        doc = self._manifest(files=[{
+            "platform": "darwin-arm64",
+            "url": "https://example.com/legacy.tar.gz",
+            "urls": ["https://example.com/first.tar.gz",
+                     "https://cdn.example.com/second.tar.gz"],
+            "sha256": pinned["sha256"], "size": pinned["size"],
+        }])
+        entry = component.parse_manifest(doc)["files"]["darwin-arm64"]
+        self.assertEqual(entry["url"], "https://example.com/first.tar.gz")
+        self.assertEqual(entry["urls"], ["https://example.com/first.tar.gz",
+                                         "https://cdn.example.com/second.tar.gz"])
+
+    def test_legacy_single_url_still_works(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        doc = self._manifest(files=[{"platform": "darwin-arm64",
+                                     "url": "https://example.com/only.tar.gz",
+                                     "sha256": pinned["sha256"], "size": pinned["size"]}])
+        entry = component.parse_manifest(doc)["files"]["darwin-arm64"]
+        self.assertEqual(entry["urls"], ["https://example.com/only.tar.gz"])
+        self.assertEqual(entry["url"], "https://example.com/only.tar.gz")
+
+    def test_bad_urls_shape_is_rejected(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        for urls in ([], "https://e/a", [""], [123]):
+            doc = self._manifest(files=[{"platform": "darwin-arm64", "urls": urls,
+                                         "sha256": pinned["sha256"], "size": pinned["size"]}])
+            with self.assertRaises(component.ComponentError) as raised:
+                component.parse_manifest(doc)
+            self.assertEqual(raised.exception.code, "manifest_invalid", urls)
+
+    def test_every_url_is_validated(self):
+        pinned = component.COMPONENT_ARTIFACTS["darwin-arm64"]
+        doc = self._manifest(files=[{
+            "platform": "darwin-arm64",
+            "urls": ["https://example.com/ok.tar.gz", "ftp://example.com/bad.tar.gz"],
+            "sha256": pinned["sha256"], "size": pinned["size"],
+        }])
+        with self.assertRaises(component.ComponentError) as raised:
+            component.parse_manifest(doc)
+        self.assertEqual(raised.exception.code, "url_scheme")
+        self.assertIn("urls[1]", raised.exception.detail)
+
 class InstallTests(_ServerMixin):
 
     def test_install_tar_gz_and_reuse(self):
@@ -398,6 +442,79 @@ class InstallTests(_ServerMixin):
                                                platform_key="darwin-arm64")
         self.assertFalse(result["ok"])
         self.assertEqual(result["code"], "size_mismatch")
+
+    def test_first_url_404_falls_back_to_second(self):
+        tar_name = "codex-multi-ok.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        missing = self.base + "/missing-first.tar.gz"
+        entry["urls"] = [missing, entry["url"]]
+        manifest_url = self._manifest("manifest-multi-404.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["source"], entry["url"])
+        self.assertEqual([row["code"] for row in result["attempts"]], ["download_failed"])
+        self.assertEqual(result["attempts"][0]["url"], missing)
+        self.assertEqual(self.hits.get("/missing-first.tar.gz"), 1)
+        self.assertEqual(self.hits.get("/" + tar_name), 1)
+        self.assertTrue(component.installed_bin(self.data_root, full=True))
+
+    def test_first_url_wrong_binary_hash_falls_back_to_second(self):
+        bad_name = "codex-first-tampered.tar.gz"
+        bad_path = os.path.join(self.www, bad_name)
+        # 长度不变、只改一个字节：走 sha256 校验失败，而不是先被 size 拦下
+        tampered = PAYLOAD[:-1] + b"X"
+        _build_tar_gz(bad_path, [{"name": "bin/codex", "data": tampered, "mode": 0o755}])
+        good_name = "codex-second-good.tar.gz"
+        good_path = os.path.join(self.www, good_name)
+        _build_tar_gz(good_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(good_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(good_name, payload_bytes)
+        bad_url = self.base + "/" + bad_name
+        entry["urls"] = [bad_url, entry["url"]]
+        manifest_url = self._manifest("manifest-multi-sha.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["source"], entry["url"])
+        self.assertEqual(result["attempts"][0]["url"], bad_url)
+        self.assertEqual(result["attempts"][0]["code"], "sha256_mismatch")
+        self.assertIn("sha256", result["attempts"][0]["detail"])
+        binary = component.installed_bin(self.data_root, full=True)
+        with open(binary, "rb") as handle:
+            self.assertEqual(handle.read(), PAYLOAD)
+
+    def test_all_urls_fail_reports_each_reason(self):
+        tar_name = "codex-unused.tar.gz"
+        tar_path = os.path.join(self.www, tar_name)
+        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        with open(tar_path, "rb") as handle:
+            payload_bytes = handle.read()
+        entry = self._entry(tar_name, payload_bytes)
+        first = self.base + "/missing-a.tar.gz"
+        second = self.base + "/missing-b.tar.gz"
+        entry["urls"] = [first, second]
+        manifest_url = self._manifest("manifest-multi-fail.json", [entry])
+        with mock.patch.dict(os.environ, {component.MANIFEST_ENV: ""}):
+            result = component.ensure_component(self.data_root, manifest_url,
+                                               platform_key="darwin-arm64")
+        self.assertFalse(result["ok"])
+        self.assertEqual([row["url"] for row in result["attempts"]], [first, second])
+        self.assertEqual([row["code"] for row in result["attempts"]],
+                         ["download_failed", "download_failed"])
+        for row in result["attempts"]:
+            self.assertTrue(row["detail"])
+            self.assertIn(row["url"], result["detail"])
+        self.assertEqual(result["code"], "download_failed")
+        self.assertEqual(component.read_active(self.data_root), {})
+        self.assertEqual(component.installed_bin(self.data_root), "")
 
     def test_platform_unavailable(self):
         tar_name = "codex-x64.tar.gz"
