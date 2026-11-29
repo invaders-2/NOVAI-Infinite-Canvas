@@ -18,6 +18,9 @@ const { execFileSync } = require('child_process');
 
 const artifacts = require('./codex-artifacts.js');
 
+// 目录名 / 清单名 / 许可证名与 Electron 壳、launcher.py 共用一份规则，不在这里另写一套。
+const bundleSpec = artifacts.readBundleSpec();
+
 // 用 Developer ID 重签后字节会变；只有清单里记了 signed_sha256/signed_size 且签名本身有效时才认。
 function hasValidCodeSignature(binary) {
     if (process.platform !== 'darwin') return false;
@@ -93,6 +96,8 @@ function resolveResourcesDir(options) {
     if (!appDir) throw new VerifyError(EXIT_USAGE, '需要 --dir <打包输出目录> 或 --resources <资源目录>');
     const base = path.resolve(appDir);
     if (!fs.existsSync(base)) throw new VerifyError(EXIT_USAGE, '打包输出目录不存在：' + base);
+    // 传统安装包：Windows 是 $INSTDIR\codex，所以 --dir 直接就是 dist-desktop 这类安装根目录
+    if (fs.existsSync(path.join(base, bundleSpec.bundleDir))) return base;
     const direct = path.join(base, 'Contents', 'Resources');
     if (fs.existsSync(direct)) return direct;
     const apps = fs.readdirSync(base).filter((name) => /\.app$/.test(name));
@@ -116,7 +121,7 @@ function verifyPackedBundle(options) {
     }
     const binName = artifacts.codexBinaryName(platform);
     const resourcesDir = path.resolve(options.resourcesDir);
-    const bundleRoot = path.join(resourcesDir, 'codex');
+    const bundleRoot = path.join(resourcesDir, bundleSpec.bundleDir);
     const errors = [];
     const checks = [];
     const add = (name, ok, detail) => {
@@ -126,7 +131,7 @@ function verifyPackedBundle(options) {
 
     add('随包目录存在', fs.existsSync(bundleRoot), bundleRoot);
     let bundle = null;
-    const bundleFile = path.join(bundleRoot, 'codex-bundle.json');
+    const bundleFile = path.join(bundleRoot, bundleSpec.manifest);
     try {
         bundle = JSON.parse(fs.readFileSync(bundleFile, 'utf8'));
     } catch (err) {
@@ -146,9 +151,9 @@ function verifyPackedBundle(options) {
     }
 
     const bundledFiles = fs.existsSync(bundleRoot) ? walkFiles(bundleRoot, []) : [];
+    const binaryNames = Object.keys(bundleSpec.binary).map((key) => bundleSpec.binary[key]);
     const bundledBins = bundledFiles.filter((file) => {
-        const name = path.basename(file);
-        return name === 'codex' || name === 'codex.exe';
+        return binaryNames.indexOf(path.basename(file)) >= 0;
     });
     add('随包 codex 恰好一个', bundledBins.length === 1, '找到 ' + bundledBins.length + ' 个：'
         + (bundledBins.join('、') || '无'));
@@ -171,23 +176,24 @@ function verifyPackedBundle(options) {
         add('大小与锁定值一致', upstreamOk || resignedOk, upstreamOk
             ? '上游原字节 ' + actualSize
             : (resignedOk ? '重签后 ' + actualSize : '实际 ' + actualSize + ' / 期望 ' + expected.size));
-        add('同目录有 LICENSE.txt', fs.existsSync(path.join(path.dirname(binary), 'LICENSE.txt')),
-            path.join(path.dirname(binary), 'LICENSE.txt'));
-        add('同目录有 NOTICE.txt', fs.existsSync(path.join(path.dirname(binary), 'NOTICE.txt')),
-            path.join(path.dirname(binary), 'NOTICE.txt'));
+        add('同目录有 ' + bundleSpec.license,
+            fs.existsSync(path.join(path.dirname(binary), bundleSpec.license)),
+            path.join(path.dirname(binary), bundleSpec.license));
+        add('同目录有 ' + bundleSpec.notice,
+            fs.existsSync(path.join(path.dirname(binary), bundleSpec.notice)),
+            path.join(path.dirname(binary), bundleSpec.notice));
     }
 
     // ③ 别的平台副本：整个 Resources 里除 codex/ 之外不许有 codex 可执行文件，
     // 也不许出现别的平台的 bundle 清单（例如误把 darwin-x64 塞进 arm64 包）。
     const foreign = walkFiles(resourcesDir, []).filter((file) => {
-        const name = path.basename(file);
-        if (name !== 'codex' && name !== 'codex.exe') return false;
+        if (binaryNames.indexOf(path.basename(file)) < 0) return false;
         return file.indexOf(bundleRoot + path.sep) !== 0;
     });
     add('没有别的平台 codex 副本', foreign.length === 0, foreign.length
         ? '多出来的：' + foreign.join('、') : '只找到本平台一份');
     const foreignManifests = walkFiles(resourcesDir, []).filter((file) => {
-        if (path.basename(file) !== 'codex-bundle.json') return false;
+        if (path.basename(file) !== bundleSpec.manifest) return false;
         return file !== bundleFile;
     });
     add('没有别的平台清单', foreignManifests.length === 0, foreignManifests.length
@@ -246,6 +252,10 @@ function assertPackedCodex(context) {
     return result;
 }
 
+function hostPlatform() {
+    return require('../codex-component.js').componentPlatformKey();
+}
+
 function parseArgs(argv) {
     const opts = { platform: String(process.env.NOVAI_CODEX_TARGET || '').trim(), dir: '', resources: '' };
     for (let i = 0; i < argv.length; i += 1) {
@@ -270,9 +280,12 @@ function main(argv) {
     const opts = parseArgs(argv);
     if (opts.help) {
         console.log('用法：node scripts/verify-codex-bundle.js --platform <darwin-arm64|darwin-x64|win32-x64>'
-            + ' --dir release/mac-arm64（或 --resources <资源目录>）');
+            + ' --dir release/mac-arm64（或 --resources <资源目录>）'
+            + '\n      传统安装包传安装目录：--dir dist-desktop（Windows）/ --dir dist-desktop（含 NOVAI.app 的 mac）');
         return 0;
     }
+    // 省略平台时按本机判定（与 prepare-codex 同一映射）：CI 上构建出的就是本机平台那一份。
+    if (!opts.platform) opts.platform = hostPlatform();
     if (!opts.platform) throw new VerifyError(EXIT_USAGE, '必须给 --platform（或 NOVAI_CODEX_TARGET）');
     const resourcesDir = resolveResourcesDir(opts);
     const result = verifyPackedBundle({ platform: opts.platform, resourcesDir: resourcesDir });
@@ -283,6 +296,7 @@ function main(argv) {
 module.exports = {
     verifyPackedBundle,
     resolveResourcesDir,
+    hostPlatform,
     platformKeyFor,
     archName,
     assertPackedCodex,

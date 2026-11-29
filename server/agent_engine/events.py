@@ -53,6 +53,31 @@ APPROVAL_METHODS = set(APPROVALS_V2) | set(APPROVALS_LEGACY)
 
 _TERMINAL_TURN_STATUS = {"completed": "ok", "interrupted": "stopped", "failed": "failed"}
 
+# 上游（Codex）的英文 warning 不直接进思考区：这三类内部噪音只写日志，其余统一一句中文提示。
+# 模型元数据缺失 / 换模型续会话 / on-failure 审批策略弃用，都是我们自己配置能解释的事，
+# 透传给用户只会让人误以为出了问题。
+GENERIC_WARNING_TEXT = "助手提示：上游有警告（详情见日志）"
+_WARNING_SWALLOW = (
+    ("model metadata", "not found"),
+    ("defaulting to fallback metadata",),
+    ("resuming session with different model",),
+    ("server reported model", "while requested model was"),
+    ("approval policy is deprecated",),
+    ("deprecated and will be removed", "approval"),
+)
+
+
+def warning_text(message: Any) -> str:
+    """上游 warning -> 给用户看的文本；返回空串表示这类噪音只写日志、不进事件。"""
+    text = str(message or "").strip()
+    if not text:
+        return ""
+    low = text.lower()
+    for hints in _WARNING_SWALLOW:
+        if all(hint in low for hint in hints):
+            return ""
+    return GENERIC_WARNING_TEXT
+
 
 def clip_text(value: Any, limit: int = 4000) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
@@ -256,21 +281,21 @@ def translate_notification(msg: Dict[str, Any], state: TranslationState) -> List
             state.plan_text = "\n".join(step["text"] for step in steps)
             events.append(EngineEvent(PLAN, {
                 "requires_confirmation": False,
-                "summary": str(params.get("explanation") or "Codex 计划"),
+                "summary": str(params.get("explanation") or "NOVAI 计划"),
                 "steps": steps,
                 "source": "codex",
             }))
         return events
     if method == "warning":
-        message = str(params.get("message") or "").strip()
-        if message:
-            events.append(EngineEvent(THOUGHT, {"text": "提示：" + message, "kind": "warning"}))
+        visible = warning_text(params.get("message"))
+        if visible:
+            events.append(EngineEvent(THOUGHT, {"text": visible, "kind": "warning"}))
         return events
     if method == "error":
         error = params.get("error") if isinstance(params.get("error"), dict) else {}
-        message = str(error.get("message") or "Codex 报错").strip()
+        message = str(error.get("message") or "NOVAI 报错").strip()
         if params.get("willRetry"):
-            events.append(EngineEvent(THOUGHT, {"text": "上游报错，Codex 会自动重试：" + message,
+            events.append(EngineEvent(THOUGHT, {"text": "上游报错，NOVAI 会自动重试：" + message,
                                                 "kind": "warning"}))
         else:
             events.append(EngineEvent(ERROR, {"message": message, "code": "codex_error"}))
@@ -360,7 +385,7 @@ def translate_notification(msg: Dict[str, Any], state: TranslationState) -> List
             err = turn.get("error") if isinstance(turn.get("error"), dict) else {}
             detail = str(err.get("message") or "").strip()
             if detail:
-                message = (message + "\n" if message else "") + "Codex 运行失败：" + detail
+                message = (message + "\n" if message else "") + "NOVAI 运行失败：" + detail
         elif mapped == "stopped" and not message:
             message = "已停止。"
         events.append(EngineEvent(DONE, {

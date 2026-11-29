@@ -44,6 +44,7 @@ DEFAULT_LOCK_WAIT = 5.0
 
 CODE_DISABLED = "multi_agent_disabled"
 CODE_NOT_BRAIN = "not_brain"
+CODE_BRAIN_INACTIVE = "brain_not_active"
 CODE_TASK_MISMATCH = "task_mismatch"
 CODE_POOL_EMPTY = "budget_pool_empty"
 CODE_WORKER_LIMIT = "worker_limit"
@@ -303,6 +304,20 @@ def _pool_failure(task: Dict[str, Any], credits: int) -> Dict[str, Any]:
                  reserve=task.get("reserve") or 0)
 
 
+def _brain_inactive(brain_run_id: str) -> Optional[Dict[str, Any]]:
+    """等锁期间主脑可能结束 / 被取消：拿到锁后必须再确认一次，否则会起一个没人要的工人。
+
+    取消标记由 manager 在停止（interrupt 无消息）/ 取消运行时写进 runner；空闲回收也算结束。
+    """
+    runner = manager.ACTIVE.get(str(brain_run_id or "").strip())
+    if runner is None:
+        return _fail(CODE_BRAIN_INACTIVE, "主脑运行已结束，不能再派活")
+    for key in ("reclaimed", "cancel_requested", "cancelled"):
+        if runner.get(key):
+            return _fail(CODE_BRAIN_INACTIVE, "主脑运行已取消，不能再派活")
+    return None
+
+
 def _release_lock_quietly(run_id: str) -> None:
     """回滚刚拿到的锁：失败只记日志，别把结构化错误换成异常。"""
     try:
@@ -445,6 +460,12 @@ async def dispatch_worker(brain_run_id: str,
             return _fail(CODE_LOCK_CONFLICT, str(acquired.get("message") or "节点锁冲突"),
                          acquire_code=str(acquired.get("code") or ""),
                          conflicts=_conflict_rows(acquired.get("conflicts")))
+        # 等锁期间主脑可能已经结束 / 被停止：锁到手后、alloc 前再确认一次。
+        # 不确认就会给一个已经没人管的运行起工人，锁和切片都白占。
+        inactive = _brain_inactive(brain_run_id)
+        if inactive is not None:
+            _release_lock_quietly(run_id)
+            return inactive
         # 等锁期间别的派活可能把并发 / 池占掉：锁到手后按最新账本再查一次；
         # 「再查 → alloc」中间不插 await（拿锁不等于占额度）。
         task = task_budget.load_task(task_id) or task

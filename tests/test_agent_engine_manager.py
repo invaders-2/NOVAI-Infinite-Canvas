@@ -111,10 +111,16 @@ class PermissionMappingTests(ManagerCase):
 
     def test_three_autonomy_tiers(self):
         self.assertEqual(manager.approval_policy_for({"autonomy": "collab"}), "on-request")
-        self.assertEqual(manager.approval_policy_for({"autonomy": "auto"}), "on-failure")
+        # auto 不得再发 on-failure：Codex 0.139 已废弃它，thread/start 会回 warning
+        self.assertEqual(manager.approval_policy_for({"autonomy": "auto"}), "never")
         self.assertEqual(manager.approval_policy_for({"autonomy": "managed"}), "never")
-        self.assertEqual(manager.approval_policy_for({"auto_execute": True}), "on-failure")
+        self.assertEqual(manager.approval_policy_for({"auto_execute": True}), "never")
         self.assertEqual(manager.approval_policy_for({}), "on-request")
+
+    def test_no_tier_maps_to_deprecated_on_failure(self):
+        policies = set(manager.AUTONOMY_APPROVAL.values()) | {manager.DEFAULT_APPROVAL}
+        self.assertNotIn("on-failure", policies,
+                         "Codex 0.139 起 on-failure 废弃，任何档位都不许再映射到它")
 
     def test_default_sandbox_is_workspace_write(self):
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_FULL_ACCESS": "0"}):

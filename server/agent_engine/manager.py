@@ -51,9 +51,13 @@ from server.protocols import thinking as engine_thinking
 from server.super_assistant import run_tokens as run_tokens_store
 
 # 自治档位 -> Codex approvalPolicy（交付说明里的三档映射表）
+# auto 原本是 on-failure：Codex 0.139 已标记废弃（thread/start 会回一条 warning：
+# 「`on-failure` approval policy is deprecated … Use `on-request` … or `never`」），
+# 且未来版本会移除。auto 的语义是「自动推进、不先反问」，所以取 never（非交互运行），
+# 不取 on-request（那是 collab 的执行前审批；auto 档等审批只会空等到超时被拒）。
 AUTONOMY_APPROVAL = {
     "collab": "on-request",
-    "auto": "on-failure",
+    "auto": "never",
     "managed": "never",
 }
 DEFAULT_APPROVAL = "on-request"
@@ -64,9 +68,19 @@ SANDBOX_FULL = "danger-full-access"
 SWEEP_INTERVAL_SECONDS = 5.0
 ENV_APPROVAL_TIMEOUT = "NOVAI_AGENT_APPROVAL_SECONDS"
 DEFAULT_APPROVAL_TIMEOUT = 600.0
-# 运行级模型调用上限：直接复用 main 的 AGENT_RUN_MAX_ROUNDS 同名环境变量（默认 60）
-ENV_MAX_MODEL_CALLS = "NOVAI_AGENT_MAX_ROUNDS"
+# 运行级模型请求上限：跟随本次运行实际生效的工具上限（engine._calls_cap）。
+# 每个工具在 Codex 里通常要 1~2 次模型请求（发起调用 + 拿到结果继续），另留 20 次给自动压缩 /
+# 收尾，所以用 2 × 工具上限 + 20：强档 120 -> 260，弱档工具上限更小，模型上限也跟着小。
+# 用户同意继续时 codex.py 会放宽 _calls_cap，这里每次记账都按当前值重算，上限自然变大。
+# NOVAI_AGENT_MAX_MODEL_CALLS（正整数）只决定「第一轮基数」：同意继续时 manager.approval
+# 会再放宽一份 env（engine._model_calls_extra += env），否则 eval 把上限调到 15 时，同意后
+# used 已经 15、上限仍是 15，下一次请求立刻又超限，等于没继续。
+ENV_MAX_MODEL_CALLS = "NOVAI_AGENT_MAX_MODEL_CALLS"
+MODEL_CALLS_PER_TOOL = 2
+MODEL_CALLS_HEADROOM = 20
 DEFAULT_MAX_MODEL_CALLS = 60
+# NOVAI_AGENT_MAX_ROUNDS 仍然只管内置循环的轮数（main.AGENT_RUN_MAX_ROUNDS），不再兼作
+# Codex 的模型请求上限：两者量纲不同，复用会把强档（工具 120）卡在 60 次。
 
 _RUNTIME = {}  # type: Dict[str, Any]
 ACTIVE = {}  # type: Dict[str, Dict[str, Any]]
@@ -198,7 +212,7 @@ def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     argv = codex_argv()
     if not argv:
         return {"available": False, "reason": "codex_not_found",
-                "detail": "找不到 codex 可执行文件（可用 NOVAI_CODEX_BIN 指定，"
+                "detail": "找不到 NOVAI 引擎程序（可用 NOVAI_CODEX_BIN 指定，"
                           "或由安装包自带 / 在线升级组件提供）"}
     if req is not None:
         provider, model = _model_of(req)
@@ -214,7 +228,7 @@ def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
                 token = ""
         if not token:
             return {"available": False, "reason": "local_token_missing",
-                    "detail": "本机令牌没有初始化，Codex 子进程无法回调 NOVAI"}
+                    "detail": "本机令牌没有初始化，NOVAI 子进程无法回调服务"}
     return {"available": True, "reason": "", "detail": "", "argv": argv}
 
 
@@ -302,14 +316,46 @@ def _int_of(value: Any) -> int:
     return number if number > 0 else 0
 
 
-def max_model_calls() -> int:
-    """运行级模型调用上限：与 main 的 AGENT_RUN_MAX_ROUNDS 同口径（默认 60，可 env 覆盖）。"""
+def model_calls_limit_for_cap(tool_cap: Any) -> int:
+    """工具上限 -> 模型请求上限（常量只在这里用一次；非法 / 0 返回 0 表示用默认值）。"""
+    try:
+        cap_value = int(tool_cap or 0)
+    except (TypeError, ValueError):
+        return 0
+    if cap_value <= 0:
+        return 0
+    return MODEL_CALLS_PER_TOOL * cap_value + MODEL_CALLS_HEADROOM
+
+
+def _env_model_calls() -> int:
     raw = str(os.environ.get(ENV_MAX_MODEL_CALLS) or "").strip()
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        return DEFAULT_MAX_MODEL_CALLS
-    return value if value > 0 else DEFAULT_MAX_MODEL_CALLS
+        return 0
+    return value if value > 0 else 0
+
+
+def max_model_calls(engine: Any = None) -> int:
+    """本次运行的模型请求上限：env 显式覆盖 > 跟随 engine._calls_cap > 默认 60。
+
+    - NOVAI_AGENT_MAX_MODEL_CALLS（正整数）：只决定「第一轮的基数」。同意继续时
+      manager.approval 会给 engine._model_calls_extra 再加一份 env；上限 = env + extra，
+      否则 env=15 的评测同意后还是 15，used 已经 15，下一次请求立刻又超限。
+    - 没有 env 时按 runner 里当前 engine 的 _calls_cap 算（2 × _calls_cap + 20）；
+      同意继续后 _calls_cap 变大，上限自然变大。
+    - 还没有 engine（dispatch 占位 / 旧调用）时退回默认 60。
+    """
+    base = _env_model_calls()
+    if base > 0:
+        extra = getattr(engine, "_model_calls_extra", 0) if engine is not None else 0
+        try:
+            extra = max(0, int(extra or 0))
+        except (TypeError, ValueError):
+            extra = 0
+        return base + extra
+    dynamic = model_calls_limit_for_cap(getattr(engine, "_calls_cap", 0))
+    return dynamic if dynamic > 0 else DEFAULT_MAX_MODEL_CALLS
 
 
 def charge_model_call(run_id: Any, model: Any = "") -> Dict[str, Any]:
@@ -317,12 +363,15 @@ def charge_model_call(run_id: Any, model: Any = "") -> Dict[str, Any]:
 
     只认 ACTIVE 里的运行：运行已结束（令牌本该被 revoke）/ 只有令牌没有 runner 都返回
     run_not_active，由路由转成 401，绝不在这里放行。
+
+    上限按 runner 当前 engine 的 _calls_cap 现算：用户同意继续后 _calls_cap 变大，下一次请求
+    的上限同步变大；超限请求只返回错误、不再累加计数（Codex 重试也不会把账越记越高）。
     """
     key = str(run_id or "").strip()
     runner = ACTIVE.get(key)
     if runner is None:
         return {"ok": False, "code": "run_not_active", "calls": 0, "limit": max_model_calls()}
-    limit = max_model_calls()
+    limit = max_model_calls(runner.get("engine"))
     used = int(runner.get("model_calls") or 0)
     if used >= limit:
         return {"ok": False, "code": "run_model_calls_exceeded", "calls": used, "limit": limit}
@@ -335,9 +384,17 @@ def charge_model_call(run_id: Any, model: Any = "") -> Dict[str, Any]:
 
 
 def _issue_model_token(run_id: str, spec: ThreadSpec) -> str:
-    """给这次运行签发模型令牌并塞进 spec；签发失败只打日志（运行照旧走，模型调用会 401）。"""
+    """给这次运行签发模型令牌并塞进 spec；签发失败只打日志（运行照旧走，模型调用会 401）。
+
+    令牌同时绑定本次运行允许的模型：spec 模型 + 自动压缩模型（配置了才有）。/v1/responses
+    收到别的模型一律 403，模型在 shell 里拿到令牌也不能换模型消耗额度。
+    """
+    models = [spec.model]
+    compact_model = str(getattr(spec, "auto_compact_model", "") or "").strip()
+    if compact_model and compact_model not in models:
+        models.append(compact_model)
     try:
-        token = run_tokens_store.issue(run_id)
+        token = run_tokens_store.issue(run_id, models)
     except Exception as exc:
         _log("[engine] 运行模型令牌签发失败：%r" % (exc,))
         return ""
@@ -419,6 +476,8 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         # A2：模型窗口 / 自动压缩阈值（写进 Codex config.toml，并在 thread 参数里再覆盖一次）
         model_context_window=_int_of((req or {}).get("context_window")),
         model_auto_compact_token_limit=_int_of((req or {}).get("auto_compact_tokens")),
+        # 自动压缩换模型时（平台 / 运行显式配置）也要进运行令牌白名单；空 = 不换
+        auto_compact_model=str((req or {}).get("auto_compact_model") or "").strip(),
         # A3：新会话第一轮要注入的画布记忆（空串 = 不注入，含「智能记忆」关闭）
         memory_block=str((req or {}).get("memory_block") or ""),
         # A4：resume 失败时按 NOVAI 自己的线程记录重建上下文
@@ -992,20 +1051,22 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         flush_stream(MESSAGE_DELTA)
         flush_stream(REASONING_DELTA)
         if not finished and not (runner or {}).get("reclaimed"):
-            _publish(bus, ERROR, {"message": "Codex 会话没有给出完成事件就结束了",
+            _publish(bus, ERROR, {"message": "NOVAI 会话没有给出完成事件就结束了",
                                   "code": "codex_no_done"})
-            publish_done(_done_payload(req, "failed", "Codex 会话意外结束，本次运行没有完成。",
+            publish_done(_done_payload(req, "failed", "NOVAI 会话意外结束，本次运行没有完成。",
                                         engine.steps_executed))
     except asyncio.CancelledError:
+        if runner is not None:
+            runner["cancel_requested"] = True
         stop_children(run_id, "cancelled")
         if not finished and runner is not None and not runner.get("reclaimed"):
             publish_done(_done_payload(req, "stopped", "已停止。", engine.steps_executed))
         raise
     except Exception as exc:
         stop_children(run_id, "failed")
-        _publish(bus, ERROR, {"message": "Codex 引擎异常：%s: %s" % (type(exc).__name__, exc),
+        _publish(bus, ERROR, {"message": "NOVAI 引擎异常：%s: %s" % (type(exc).__name__, exc),
                               "code": "codex_engine_exception"})
-        publish_done(_done_payload(req, "failed", "Codex 引擎异常，本次运行没有完成：%s" % exc,
+        publish_done(_done_payload(req, "failed", "NOVAI 引擎异常，本次运行没有完成：%s" % exc,
                                    engine.steps_executed))
     finally:
         # 结束 / 取消 / 异常 / 超时 / 回落 legacy 都走这里：令牌先作废，再收其它资源
@@ -1076,7 +1137,20 @@ async def approval(run_id: str, approval_id: str, allow: bool, amount: int = 0) 
     # 同意时 grant 由引擎写进本次运行，运行结束前不清理。
     if (not allow) and approval_id in engine.pending_budget_ids() and engine.turn_active:
         runner["continuation_pending"] = True
+    # 同意「继续」时，env 显式设了模型上限的话也要再放宽一份：
+    # env 只是第一轮基数，不然 used 已到 base，放宽 _calls_cap 也没用。
+    is_limit = False
+    limit_ids_getter = getattr(engine, "pending_limit_ids", None)
+    if callable(limit_ids_getter):
+        try:
+            is_limit = approval_id in limit_ids_getter()
+        except Exception:
+            is_limit = False
     handled = await engine.respond_approval(approval_id, allow, amount=int(amount or 0))
+    if handled and allow and is_limit:
+        base = _env_model_calls()
+        if base > 0:
+            engine._model_calls_extra = int(getattr(engine, "_model_calls_extra", 0) or 0) + base
     return {"ok": bool(handled), "code": "" if handled else "approval_not_found"}
 
 
@@ -1088,6 +1162,9 @@ async def interrupt(run_id: str, message: str = "") -> Dict[str, Any]:
     if not _is_codex_engine(engine):
         return {"ok": False, "code": "not_codex"}
     text = str(message or "").strip()
+    # 不带消息 = 停止：给这次运行留一个取消标记，派活等锁的工人拿到锁后据此不再启动。
+    if not text:
+        runner["cancel_requested"] = True
     # 运行中补充：turn 还在跑时先 turn/steer（当前 turn 的下一步生效），失败才回落 interrupt + 新 turn
     steer = getattr(engine, "steer", None)
     if text and callable(steer) and getattr(engine, "turn_active", False) and getattr(engine, "turn_id", ""):
@@ -1132,7 +1209,7 @@ async def sweep_once() -> List[str]:
         _revoke_model_token(run_id, getattr(engine, "spec", None))
         _publish(runner.get("bus"), DONE, {
             "run_id": run_id, "status": "stopped", "steps_executed": 0, "rounds": 0,
-            "message": "空闲超过 %d 分钟，已回收 Codex 会话。" % max(1, int(limit // 60)),
+            "message": "空闲超过 %d 分钟，已回收 NOVAI 会话。" % max(1, int(limit // 60)),
             "model_calls": int(runner.get("model_calls") or 0),
             "failures": [], "changes": {}})
         _close_bus(runner.get("bus"))

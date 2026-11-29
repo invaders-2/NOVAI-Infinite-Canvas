@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """引擎隔离配置与 thread 存储：config.toml / AGENTS.md / CODEX_HOME / 可执行文件定位。"""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -195,6 +197,83 @@ class StoreTests(unittest.TestCase):
         record = engine_store.run_record(root, "r1")
         self.assertEqual(record.get("status"), "finished")
         self.assertEqual(record.get("run_id"), "r1")
+
+
+class FeaturesPluginsTests(unittest.TestCase):
+    """12：config.toml 关掉 Codex 自带插件；0.139 启动会拉 chatgpt.com / github.com 的插件清单。
+
+    键名以 0.139.0 二进制为准（[features] plugins）；关闭前后用本机 codex + 本地代理实测，
+    见 evidence/交付四-2-第七轮-1129/12-关闭插件拉取.md。这里只钉住 config.toml 文本。
+    """
+
+    ARGS = ("http://127.0.0.1:3931", sys.executable, str(ROOT / "main.py"))
+
+    def test_plugins_disabled_in_rendered_config(self):
+        text = engine_config.render_config(*self.ARGS, model="p/m")
+        self.assertIn("[features]", text)
+        self.assertIn("plugins = false", text)
+        block = text.split("[features]", 1)[1].split("[model_providers.novai]", 1)[0]
+        self.assertIn("plugins = false", block, "plugins 必须落在 [features] 表里")
+        self.assertNotIn("plugins", text.split("[features]", 1)[0], "根上不能出现 plugins 键")
+        # 技能注入是另一件事，不能被插件开关顺手改掉
+        self.assertIn("include_instructions = false", text)
+
+    def test_ensure_home_writes_feature_block(self):
+        root = tempfile.mkdtemp(prefix="engine-features-")
+        self.addCleanup(shutil.rmtree, root, True)
+        with mock.patch.dict(os.environ, {"NOVAI_DATA_DIR": root}):
+            info = engine_config.ensure_home(root, self.ARGS[0], self.ARGS[1], self.ARGS[2])
+        with open(info["config"], encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("[features]", text)
+        self.assertIn("plugins = false", text)
+
+
+class EstimatedModelWindowTests(unittest.TestCase):
+    """13：自定义模型没填窗口也写 model_context_window（128k 估算），显式窗口不覆盖。
+
+    口径与运行预算 / 模型清单同一份：server.agent_core.context_engine.CONTEXT_ESTIMATE_DEFAULT
+    （自定义供应商查不到窗口时的保守估值）。
+    注意：0.139 对自定义供应商仍会打「Model metadata … not found」提示（实测见
+    evidence/交付四-2-第七轮-1129/13-模型窗口.md），这条键只保证窗口有确定数值。
+    """
+
+    ARGS = ("http://127.0.0.1:3931", sys.executable, str(ROOT / "main.py"))
+
+    def test_model_without_window_writes_128k_estimate(self):
+        from server.agent_core import context_engine
+
+        text = engine_config.render_config(*self.ARGS, model="my-custom-model")
+        self.assertEqual(context_engine.CONTEXT_ESTIMATE_DEFAULT, 128000)
+        self.assertIn("model_context_window = 128000", text)
+        root = text.split("[model_providers.novai]", 1)[0]
+        self.assertIn("model = \"my-custom-model\"", root)
+        self.assertIn("model_context_window = 128000", root, "必须写在根上，Codex 才认")
+
+    def test_explicit_window_is_not_overwritten(self):
+        text = engine_config.render_config(*self.ARGS, model="my-custom-model",
+                                           model_context_window=32000,
+                                           model_auto_compact_token_limit=25600)
+        self.assertIn("model_context_window = 32000", text)
+        self.assertIn("model_auto_compact_token_limit = 25600", text)
+        self.assertNotIn("128000", text)
+
+    def test_zero_or_bad_window_falls_back_to_estimate(self):
+        for value in (0, None, "abc", -5):
+            text = engine_config.render_config(*self.ARGS, model="m",
+                                               model_context_window=value)
+            self.assertIn("model_context_window = 128000", text, value)
+
+    def test_no_model_keeps_window_key_out(self):
+        # 没写模型时窗口没有意义：保持旧行为，不往 config.toml 塞窗口
+        text = engine_config.render_config(*self.ARGS)
+        self.assertNotIn("model_context_window", text)
+
+    def test_compact_limit_alone_still_written(self):
+        text = engine_config.render_config(*self.ARGS,
+                                           model_auto_compact_token_limit=1024)
+        self.assertIn("model_auto_compact_token_limit = 1024", text)
+        self.assertNotIn("model_context_window", text)
 
 
 if __name__ == "__main__":

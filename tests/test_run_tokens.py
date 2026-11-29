@@ -85,6 +85,31 @@ def test_looks_like_run_token_is_format_only():
     assert run_tokens.looks_like_run_token("Bearer nrt_x") is False
 
 
+def test_model_whitelist_covers_spec_and_compact_models():
+    run_tokens.issue("run_a", ["provider/spec-model", "provider/compact-model"])
+    assert run_tokens.model_allowed("run_a", "provider/spec-model") is True
+    assert run_tokens.model_allowed("run_a", "spec-model") is True
+    assert run_tokens.model_allowed("run_a", "provider::spec-model") is True
+    assert run_tokens.model_allowed("run_a", "provider/compact-model") is True
+    assert run_tokens.model_allowed("run_a", "provider/other-model") is False
+    assert run_tokens.allowed_models("run_a") == ["provider/spec-model",
+                                                  "provider/compact-model"]
+
+
+def test_revoke_clears_model_whitelist():
+    token = run_tokens.issue("run_a", ["provider/spec-model"])
+    assert run_tokens.allowed_models("run_a")
+    assert run_tokens.revoke_run("run_a") is True
+    assert run_tokens.allowed_models("run_a") == []
+    assert run_tokens.resolve(token) == ""
+
+
+def test_issue_without_models_keeps_old_unrestricted_behavior():
+    run_tokens.issue("run_a")
+    assert run_tokens.allowed_models("run_a") == []
+    assert run_tokens.model_allowed("run_a", "anything/at-all") is True
+
+
 def test_tokens_are_per_process_memory_only():
     """模块不提供落盘 / 读取入口：重启即失效靠「只存在这个字典里」保证。"""
     token = run_tokens.issue("run_a")

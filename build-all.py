@@ -12,11 +12,41 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 DIST_DESKTOP = os.path.join(ROOT, "dist-desktop")
 APP_NAME = "NOVAI"
 
+# 随包 Codex：这条流水线只产出 Windows x64 包（PyInstaller + NSIS），所以固定 win32-x64。
+# 目录名 / 清单名 / 二进制名都不在这里写死，全部来自 server/agent_engine/codex-bundle-spec.json。
+CODEX_PLATFORM = "win32-x64"
+PREPARE_CODEX = os.path.join(ROOT, "desktop", "scripts", "prepare-codex.js")
+VERIFY_CODEX_BUNDLE = os.path.join(ROOT, "desktop", "scripts", "verify-codex-bundle.js")
+
 
 def run(cmd, cwd=None, shell=True):
     cwd = cwd or ROOT
     print(f"  $ {cmd}")
     subprocess.run(cmd, shell=shell, cwd=cwd, check=True)
+
+
+def node_bin():
+    """打包必须用 Node 跑 prepare-codex.js（取 npm 上的 Codex 平台包并校验 sha256）。"""
+    for name in ("node", "node.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    print("❌ 找不到 node：随包 Codex 由 desktop/scripts/prepare-codex.js 准备，需要 Node.js（含 npm）")
+    sys.exit(1)
+
+
+def stage_codex():
+    """取本平台那一份 Codex 并按安装布局落到 dist-desktop/codex/。
+
+    installer.nsi 直接 File 进 $INSTDIR/codex；launcher.py 起后端前从这里注入
+    NOVAI_CODEX_BUNDLED。任何一步失败（缺件 / 哈希不符 / 串平台）都必须让构建失败，
+    不许装出一个跑不起来的包。
+    """
+    print("=== 准备随包 Codex ===")
+    node = node_bin()
+    run(f'"{node}" "{PREPARE_CODEX}" --platform {CODEX_PLATFORM} --stage "{DIST_DESKTOP}"')
+    run(f'"{node}" "{VERIFY_CODEX_BUNDLE}" --platform {CODEX_PLATFORM} --resources "{DIST_DESKTOP}"')
+    print(f"✅ 随包 Codex → {os.path.join(DIST_DESKTOP, 'codex')}")
 
 
 def clean():
@@ -191,6 +221,8 @@ def main():
     try:
         install_deps()
         clean()
+        # 先备随包 Codex：缺件/校验失败要在 PyInstaller 那步之前就失败（少等十几分钟）
+        stage_codex()
         build_exe()
         copy_assets()
         build_installer()

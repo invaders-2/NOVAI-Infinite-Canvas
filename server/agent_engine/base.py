@@ -98,6 +98,9 @@ class ThreadSpec:
     # A2：当前模型的窗口与自动压缩阈值（由 main 侧按模型目录算好传入；0 = 不覆盖，交给 Codex 元数据）
     model_context_window: int = 0
     model_auto_compact_token_limit: int = 0
+    # 自动压缩如需换模型（平台 / 运行显式配置时才有值）：也要进运行令牌的模型白名单，
+    # 否则 Codex 压缩那一次 /v1/responses 会被 403 打死。空串 = 压缩也用 spec.model。
+    auto_compact_model: str = ""
     # A3：新会话第一轮要注入的「画布记忆」段（智能记忆关掉 / 没有内容时为空串）
     memory_block: str = ""
     # A4：thread/resume 失败时用 NOVAI 自己的记录重建上下文（会话摘要 + 摘要之后按预算选的消息）

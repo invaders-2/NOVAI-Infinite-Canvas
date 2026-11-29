@@ -11,6 +11,7 @@
 import os
 import sys
 import time
+import json
 import threading
 
 
@@ -24,6 +25,115 @@ def hide_console():
                 ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
         except Exception:
             pass
+
+
+# ── 随包 Codex：规则与 desktop/codex-bundled.js 共用一份 ──────────────────────
+# server/agent_engine/codex-bundle-spec.json 定义目录名 / 清单名 / 二进制名 / 环境变量名 /
+# 各平台查找根目录；Electron 壳读同一份（免得两套壳各写一套命名）。
+# 传统版没有 Electron 壳，由这里在起后端前注入 NOVAI_CODEX_BUNDLED（后端 config.py 的入口）。
+BUNDLE_SPEC_ENV = "NOVAI_CODEX_BUNDLE_SPEC"
+BUNDLE_SPEC_RELATIVE = ("server", "agent_engine", "codex-bundle-spec.json")
+
+
+def bundle_spec_path(app_dir: str) -> str:
+    override = (os.environ.get(BUNDLE_SPEC_ENV) or "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    if not app_dir:
+        return ""
+    return os.path.join(app_dir, *BUNDLE_SPEC_RELATIVE)
+
+
+def read_codex_bundle_spec(app_dir: str) -> dict:
+    path = bundle_spec_path(app_dir)
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def bundle_binary_name(spec: dict, platform_name: str = "") -> str:
+    """平台 → 文件名（win32* → codex.exe，其余用 default），与 JS 侧同一前缀匹配。"""
+    table = spec.get("binary")
+    if not isinstance(table, dict):
+        return ""
+    key = str(platform_name or sys.platform).lower()
+    for name, filename in table.items():
+        if name == "default":
+            continue
+        if key.startswith(str(name).lower()):
+            return str(filename or "")
+    return str(table.get("default") or "")
+
+
+def bundle_roots(spec: dict, platform_name: str = "") -> list:
+    roots = spec.get("roots")
+    table = roots.get("traditional") if isinstance(roots, dict) else None
+    if not isinstance(table, dict):
+        return []
+    key = str(platform_name or sys.platform).lower()
+    for name, value in table.items():
+        if name == "default":
+            continue
+        if key.startswith(str(name).lower()) and isinstance(value, list):
+            return [str(item) for item in value if str(item or "").strip()]
+    chosen = table.get("default")
+    return [str(item) for item in chosen if str(item or "").strip()] if isinstance(chosen, list) else []
+
+
+def resolve_bundled_codex(app_dir: str, platform_name: str = "") -> dict:
+    """找随包自带的那份 codex：{"bin", "dir", "version", "spec"}；没有返回 {}。
+
+    只读：不复制、不改权限、不往数据目录落东西（后端 config.bundled_bin 同口径）。
+    """
+    spec = read_codex_bundle_spec(app_dir)
+    if not spec:
+        return {}
+    bundle_dir_name = str(spec.get("bundleDir") or "").strip()
+    manifest_name = str(spec.get("manifest") or "").strip()
+    bin_name = bundle_binary_name(spec, platform_name)
+    if not (app_dir and bundle_dir_name and bin_name):
+        return {}
+    for root in bundle_roots(spec, platform_name):
+        bundle_dir = os.path.abspath(os.path.join(app_dir, root, bundle_dir_name))
+        bin_path = os.path.join(bundle_dir, bin_name)
+        if not os.path.isfile(bin_path):
+            continue
+        version = ""
+        if manifest_name:
+            try:
+                with open(os.path.join(bundle_dir, manifest_name), "r", encoding="utf-8-sig") as f:
+                    version = str((json.load(f) or {}).get("version") or "").strip()
+            except (OSError, ValueError):
+                version = ""
+        return {"bin": bin_path, "dir": bundle_dir, "version": version, "spec": spec}
+    return {}
+
+
+def apply_bundled_codex_env(env: dict, app_dir: str, platform_name: str = "") -> dict:
+    """把随包 codex 写进后端环境变量；没找到返回 {}（绝不猜路径兜底）。
+
+    与 desktop/codex-bundled.js 的 applyBundledCodexEnv 同一语义：找到才写，版本号缺失就不写
+    NOVAI_CODEX_BUNDLED_VERSION（后端状态显示退回未知，而不是编一个版本）。
+    """
+    found = resolve_bundled_codex(app_dir, platform_name)
+    if not found:
+        return {}
+    env_names = found["spec"].get("env")
+    if not isinstance(env_names, dict):
+        return {}
+    bin_var = str(env_names.get("bin") or "").strip()
+    version_var = str(env_names.get("version") or "").strip()
+    if not bin_var:
+        return {}
+    env[bin_var] = found["bin"]
+    if found["version"] and version_var:
+        env[version_var] = found["version"]
+    return found
 
 
 def get_app_dir() -> str:
@@ -495,6 +605,20 @@ def main():
     os.environ.setdefault("NOVAI_APP_DIR", app_dir)
     os.environ.setdefault("NOVAI_DATA_DIR", data_dir)
     os.makedirs(data_dir, exist_ok=True)
+
+    # 随包 Codex：必须在 import main.py / 起 uvicorn 之前注入，后端只读环境变量决定用哪份引擎。
+    # 老安装包（没有 $INSTDIR\codex）这里什么都不设，后端按 在线组件 > PATH 顺序找；一键更新
+    # 之后由 /api/update-from-github 在后台补下载组件。
+    try:
+        bundled_codex = apply_bundled_codex_env(os.environ, app_dir)
+        if bundled_codex:
+            log("随包 Codex: %s（版本 %s）" % (bundled_codex["bin"], bundled_codex["version"] or "未知"))
+        elif not read_codex_bundle_spec(app_dir):
+            log("没有随包 Codex 规则文件（%s），跳过随包注入" % bundle_spec_path(app_dir))
+        else:
+            log("没有随包 Codex 二进制（老安装包或没打进去），后端按在线组件 / PATH 找")
+    except Exception as exc:
+        log("随包 Codex 注入失败（不影响启动）: %s" % exc)
 
     # 动态加载外置 main.py
     try:

@@ -34,6 +34,11 @@ jobs:
       - name: Build (.app + DMG)
         run: python build-mac.py
 
+      # 随包 Codex 断言：NOVAI.app/Contents/Resources/codex 缺件 / 串平台 / 哈希不符 → 构建失败。
+      # 不传 --platform，按本机平台判定（与 prepare-codex 同一映射）。
+      - name: Verify bundled Codex
+        run: node desktop/scripts/verify-codex-bundle.js --dir dist-desktop
+
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:

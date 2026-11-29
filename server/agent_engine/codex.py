@@ -41,6 +41,9 @@ HANDSHAKE_TIMEOUT = 20.0
 REQUEST_TIMEOUT = 60.0
 TURN_INTERRUPT_TIMEOUT = 15.0
 TURN_STEER_TIMEOUT = 10.0
+# 用户同意继续后等旧 turn 收尾的兜底：app-server 偶发丢 turn/completed（第 16 条真跑遇到过），
+# 等太久会一直 turn_active=True 卡死。取 4 秒（需求 3~5 秒），超时就强制续跑。
+LIMIT_RESUME_TIMEOUT_SECONDS = 4.0
 APPROVAL_TIMEOUT_SECONDS = 600.0
 MAX_RESTARTS = 3
 RESTART_DELAY = 0.5
@@ -217,6 +220,14 @@ class CodexEngine(AgentEngine):
         self._pending_limit = None  # type: Optional[Dict[str, Any]]
         self._limit_seq = 0
         self._limit_watch_task = None
+        # 上游限额响应（HTTP 400）的两种用途：模型请求达到运行上限（转「要不要继续」确认）；
+        # 评测花费到顶（直接结束本用例，不询问）。
+        self._spend_cap_reported = False
+        # 用户同意继续时旧 turn 还没收尾：等它完成后再发续跑 turn，别把失败 done 当整次运行结束。
+        self._limit_resume_pending = False
+        self._limit_resume_task = None  # type: Optional[asyncio.Task]
+        # 超时兜底续跑后，旧 turn 迟到的 turn/completed 不能再改状态 / 发 done。
+        self._ignored_turn_ids = set()  # type: set
         self._approval_tasks = {}  # type: Dict[str, asyncio.Task]
         self._state = engine_events.TranslationState(run_id=spec.run_id)
         # 上游 token / 缓存命中用量：thread/tokenUsage/updated 是「不产事件」的通知，只在这里留底
@@ -349,11 +360,14 @@ class CodexEngine(AgentEngine):
         return max(0.0, _now() - self._run_started_at)
 
     def _limit_summary(self, reason: str) -> str:
+        if reason == "model_calls":
+            return ("本次运行的模型请求次数达到上限，是否继续？"
+                    "继续会同时放宽工具与模型请求边界。")
         return ("本次运行达到边界：已调用 %d 次工具（上限 %d），已运行 %d 秒（上限 %d 秒）。"
                 "是否继续？继续会再放宽一轮。" %
                 (self.tool_calls, self._calls_cap, int(self.elapsed_seconds()), int(self._max_run_seconds)))
 
-    def _begin_limit(self, reason: str) -> Optional[str]:
+    def _begin_limit(self, reason: str, continuation: bool = True) -> Optional[str]:
         if self._pending_limit is not None or self._closing:
             return None
         self._limit_seq += 1
@@ -362,13 +376,14 @@ class CodexEngine(AgentEngine):
         self._pending_limit = {"id": limit_id, "kind": LIMIT_APPROVAL_KIND, "summary": summary}
         self._push([EngineEvent(APPROVAL_REQUEST, dict(self._pending_limit))])
         self._schedule_approval_timeout(limit_id)
-        if self.turn_active:
-            # 被 interrupt 的旧 turn 会来一条 done；随后按用户选择续跑/停止
+        if continuation and self.turn_active:
+            # 被 interrupt 的旧 turn 会来一条 done；随后按用户选择续跑/停止。
+            # 上游 400 这条路旧 turn 自己会失败收尾，不能再多吞一条新 turn 的 done。
             self._pending_continuation_dones += 1
         return limit_id
 
-    async def _trigger_limit(self, reason: str) -> None:
-        limit_id = self._begin_limit(reason)
+    async def _trigger_limit(self, reason: str, continuation: bool = True) -> None:
+        limit_id = self._begin_limit(reason, continuation=continuation)
         if not limit_id:
             return
         if self.turn_active and self.turn_id:
@@ -378,6 +393,89 @@ class CodexEngine(AgentEngine):
                                     timeout=15.0)
             except Exception as exc:
                 self._log("[engine] 达到边界后 interrupt 失败：%r" % (exc,))
+
+    # ── 上游 400 限额响应：运行模型上限 / 评测花费上限 ─────────────────────
+    @staticmethod
+    def _limit_signal(detail: Any) -> str:
+        """上游错误文本里认两种限额信号：运行模型请求到顶 / 评测花费到顶（其余返回空串）。"""
+        low = str(detail or "").lower()
+        if "eval_spend_cap" in low:
+            return "spend"
+        if "run_model_calls_exceeded" in low:
+            return "model"
+        return ""
+
+    def _handle_limit_signal(self, detail: Any, origin: str = "") -> str:
+        """把上游 400 限额响应转成 NOVAI 自己的收尾；返回命中的类型（空串 = 不处理）。
+
+        - model：进现有「到边界了，要不要继续」确认链（APPROVAL_REQUEST kind=limit），
+          不判失败；同意后 _calls_cap 变大，manager 的模型上限跟着变大。
+        - spend：评测花费到顶，直接结束本用例，不发确认、不重试。
+        """
+        signal = self._limit_signal(detail)
+        if not signal:
+            return ""
+        self._log("[engine] 上游限额响应（%s）：%s" % (signal, str(detail or "")[:500]))
+        if signal == "spend":
+            if not self._spend_cap_reported:
+                self._spend_cap_reported = True
+                self._push([EngineEvent(ERROR, {
+                    "message": "评测花费达到上限，本次评测用例已结束。",
+                    "code": "eval_spend_cap"})])
+            return signal
+        if self._pending_limit is None and not self._closing:
+            # 不吞 continuation：旧 turn 自己会失败收尾，多吞一条会把同意后的新 turn 也吞掉。
+            asyncio.ensure_future(self._trigger_limit("model_calls", continuation=False))
+        return signal
+
+    def _turn_error_detail(self, params: Dict[str, Any]) -> str:
+        turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+        error = turn.get("error") if isinstance(turn.get("error"), dict) else {}
+        parts = [str(error.get("message") or ""), str(error.get("additionalDetails") or "")]
+        return " ".join(part for part in parts if part).strip()
+
+    def _cancel_limit_resume_timeout(self) -> None:
+        task = self._limit_resume_task
+        self._limit_resume_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    def _schedule_limit_resume_timeout(self) -> None:
+        """旧 turn 收尾超时兜底：app-server 可能丢 turn/completed，不能无限等。"""
+        self._cancel_limit_resume_timeout()
+        try:
+            self._limit_resume_task = asyncio.ensure_future(self._resume_after_limit_timeout())
+        except RuntimeError as exc:
+            self._log("[engine] 无法启动续跑超时兜底：%r" % (exc,))
+
+    async def _resume_after_limit_timeout(self) -> None:
+        try:
+            await asyncio.sleep(LIMIT_RESUME_TIMEOUT_SECONDS)
+            if (self._closing or not self._limit_resume_pending
+                    or not self.turn_active):
+                return
+            self._log("[engine] 旧 turn %.0f 秒内没有收尾，强制续跑"
+                      % LIMIT_RESUME_TIMEOUT_SECONDS)
+            # 旧 turn 迟到的 done 必须忽略：否则会把刚开的新 turn 当失败收掉。
+            if self.turn_id:
+                self._ignored_turn_ids.add(str(self.turn_id))
+            self._limit_resume_pending = False
+            self.turn_active = False
+            self._turn_completed.set()
+            await self.send("用户同意继续。请继续完成当前任务。")
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            # 兜底再失败也不能让运行永远等：明确发一条失败收尾。
+            self._log("[engine] 续跑超时兜底失败：%r" % (exc,))
+            if not self._closing:
+                self._push([EngineEvent(ERROR, {
+                    "message": "自动续跑失败：%s" % exc, "code": "codex_resume_failed"}),
+                    EngineEvent(DONE, {
+                        "run_id": self.spec.run_id, "status": "failed",
+                        "steps_executed": self._state.steps_executed, "rounds": 1,
+                        "message": "自动续跑失败，本次运行没有完成。",
+                        "failures": ["codex_resume_failed"], "changes": {}})])
 
     def _check_limits(self) -> None:
         if self._closing or self._pending_limit is not None:
@@ -465,12 +563,12 @@ class CodexEngine(AgentEngine):
             return
         if self.restarts >= self._max_restarts:
             self._push([EngineEvent(ERROR, {
-                "message": "Codex 进程反复退出（已重启 %d 次），本次运行结束。stderr：%s"
+                "message": "NOVAI 进程反复退出（已重启 %d 次），本次运行结束。stderr：%s"
                            % (self.restarts, " | ".join(self._stderr_tail[-3:])),
                 "code": "codex_crashed"}),
                 EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
                                    "steps_executed": self._state.steps_executed, "rounds": 1,
-                                   "message": "Codex 进程反复退出，本次运行没有完成。",
+                                   "message": "NOVAI 进程反复退出，本次运行没有完成。",
                                    "failures": ["codex_crashed"], "changes": {}})])
             return
         self.restarts += 1
@@ -580,8 +678,58 @@ class CodexEngine(AgentEngine):
             usage = _usage_snake(turn.get("usage") or params.get("usage"))
             if usage:
                 self.token_usage.update(usage)
+        if method == "warning":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            message = str(params.get("message") or "").strip()
+            self._log("[engine] 上游警告：%s" % message)
+            visible = engine_events.warning_text(message)
+            if visible:
+                self._push([EngineEvent(THOUGHT, {"text": visible, "kind": "warning"})])
+            return
+        if method == "deprecationNotice":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            detail = str(params.get("summary") or params.get("details")
+                         or params.get("message") or "").strip()
+            self._log("[engine] 上游弃用提示：%s" % detail)
+            return
+        if method == "error":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            error = params.get("error") if isinstance(params.get("error"), dict) else {}
+            detail = " ".join(str(error.get(key) or "") for key in
+                              ("message", "additionalDetails")).strip()
+            if self._handle_limit_signal(detail, "error"):
+                return
+        if method == "turn/completed":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            status = str(turn.get("status") or "").lower()
+            turn_id = str(turn.get("id") or "")
+            if turn_id and turn_id in self._ignored_turn_ids:
+                # 超时兜底已经强制续跑，旧 turn 迟到的 done 直接丢，不能改新 turn 的状态。
+                self._ignored_turn_ids.discard(turn_id)
+                return
+            # 关键顺序：先把「turn 已结束」落下来，后面任何限额分支 return 都不能跳过。
+            # 之前 402/400 分支先 return，turn_active 一直为真；approval 随后只设
+            # _limit_resume_pending，而这条 turn/completed 已经处理完，永远不会再来 → 死锁。
+            self.turn_active = False
+            self._turn_completed.set()
+            if turn_id:
+                self.turn_id = turn_id
+            if self._limit_resume_pending and self._pending_limit is None:
+                # 用户已同意继续，旧 turn 不论 completed/failed/interrupted 都吞掉 done 并续跑。
+                self._cancel_limit_resume_timeout()
+                self._limit_resume_pending = False
+                if not self._closing:
+                    await self.send("用户同意继续。请继续完成当前任务。")
+                return
+            if self._handle_limit_signal(self._turn_error_detail(params), "turn") == "model":
+                return
         translated = engine_events.translate_notification(msg, self._state)
         if translated:
+            if method == "turn/completed" and self._spend_cap_reported:
+                for item in translated:
+                    if item.name == DONE:
+                        item.data["message"] = "评测花费达到上限，本次评测用例已结束。"
             for item in translated:
                 if item.name == DONE and self.token_usage:
                     item.data["usage"] = dict(self.token_usage)
@@ -630,7 +778,7 @@ class CodexEngine(AgentEngine):
             await self._write({"id": request_id, "result": {"action": "decline"}})
             return
         self._push([EngineEvent(THOUGHT, {
-            "text": "Codex 请求了暂不支持的处理（%s），已拒绝。" % method, "kind": "warning"})])
+            "text": "NOVAI 请求了暂不支持的处理（%s），已拒绝。" % method, "kind": "warning"})])
         await self._write({"id": request_id, "error": {"code": -32601, "message": "method not supported"}})
 
     def _schedule_approval_timeout(self, key: str) -> None:
@@ -781,6 +929,9 @@ class CodexEngine(AgentEngine):
         self._run_started_at = _now()
         self._deadline = self._run_started_at + self._max_run_seconds
         self._pending_limit = None
+        self._cancel_limit_resume_timeout()
+        self._limit_resume_pending = False
+        self._ignored_turn_ids = set()
         self._manifest_block = self._build_manifest_block()
         self._manifest_injected = False
         self._autonomy_injected = False
@@ -794,7 +945,7 @@ class CodexEngine(AgentEngine):
         except Exception as exc:
             await self._shutdown_process()
             raise EngineUnavailable("codex_handshake_failed",
-                                    "Codex app-server 握手失败：%s" % (exc,))
+                                    "NOVAI 引擎握手失败：%s" % (exc,))
         try:
             thread_id = ""
             if self.thread_id:
@@ -823,7 +974,7 @@ class CodexEngine(AgentEngine):
             raise
         except Exception as exc:
             await self._shutdown_process()
-            raise EngineUnavailable("codex_thread_failed", "创建 Codex 会话失败：%s" % (exc,))
+            raise EngineUnavailable("codex_thread_failed", "创建 NOVAI 会话失败：%s" % (exc,))
 
     async def resume_thread(self, spec: ThreadSpec, thread_id: str) -> str:
         self.spec = spec or self.spec
@@ -834,7 +985,7 @@ class CodexEngine(AgentEngine):
         if thread_id:
             self.thread_id = str(thread_id)
         if not self.thread_id:
-            raise EngineUnavailable("codex_thread_failed", "没有可用的 Codex thread")
+            raise EngineUnavailable("codex_thread_failed", "没有可用的 NOVAI 会话")
         body = str(text or "")
         prefix = []
         if not self._autonomy_injected:
@@ -921,7 +1072,7 @@ class CodexEngine(AgentEngine):
                 await asyncio.wait_for(self._turn_completed.wait(), timeout=TURN_INTERRUPT_TIMEOUT)
             except asyncio.TimeoutError:
                 self.turn_active = False
-                self._push_done("stopped", "已停止（Codex 没有在 15 秒内确认中断）。")
+                self._push_done("stopped", "已停止（NOVAI 没有在 15 秒内确认中断）。")
         elif not message:
             self._push_done("stopped", "已停止。")
         if message and not self._closing:
@@ -978,7 +1129,12 @@ class CodexEngine(AgentEngine):
                     "text": "已同意继续：工具调用上限放宽到 %d 次，运行时长再放宽 %d 分钟。"
                             % (self._calls_cap, int(self._max_run_seconds // 60)),
                     "kind": "thought"})])
-                if not self.turn_active and not self._closing:
+                if self.turn_active:
+                    # 旧 turn 还在收尾（400 收尾 / interrupt）：先记下，等它的 done 到了再续跑；
+                    # app-server 丢 done 时由 4 秒超时兜底强制续跑。
+                    self._limit_resume_pending = True
+                    self._schedule_limit_resume_timeout()
+                elif not self._closing:
                     await self.send("用户同意继续。请继续完成当前任务。")
             else:
                 # 和 _push_done 同一份 dict：这条收尾也要带 token_usage，否则 done 里连 usage 键都没有
@@ -1024,11 +1180,12 @@ class CodexEngine(AgentEngine):
             if not task.done():
                 task.cancel()
         self._approval_tasks.clear()
+        self._cancel_limit_resume_timeout()
         if self._limit_watch_task is not None and not self._limit_watch_task.done():
             self._limit_watch_task.cancel()
         for future in list(self._pending.values()):
             if not future.done():
-                future.set_exception(EngineUnavailable("codex_closed", "Codex 会话已关闭"))
+                future.set_exception(EngineUnavailable("codex_closed", "NOVAI 会话已关闭"))
         self._pending.clear()
         await self._shutdown_process()
         self._cleanup_mcp_env()
@@ -1040,7 +1197,7 @@ class CodexEngine(AgentEngine):
             if self._closing or self._closed:
                 return
             self._push([EngineEvent(THOUGHT, {
-                "text": "Codex 进程异常退出，正在自动重启…", "kind": "warning"})])
+                "text": "NOVAI 进程异常退出，正在自动重启…", "kind": "warning"})])
             try:
                 await asyncio.sleep(RESTART_DELAY)
                 await self._shutdown_process()
@@ -1064,24 +1221,24 @@ class CodexEngine(AgentEngine):
                     self._rebuild_pending = True
                 self._startup_complete = True
                 self._push([EngineEvent(WORKER, {
-                    "id": "codex-engine", "title": "Codex 引擎", "status": "running",
+                    "id": "codex-engine", "title": "NOVAI 引擎", "status": "running",
                     "line": "进程已重启，会话已恢复"})])
             except Exception as exc:
                 self._push([EngineEvent(ERROR, {
-                    "message": "Codex 进程重启失败：%s" % exc, "code": "codex_restart_failed"}),
+                    "message": "NOVAI 进程重启失败：%s" % exc, "code": "codex_restart_failed"}),
                     EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
                                        "steps_executed": self._state.steps_executed, "rounds": 1,
-                                       "message": "Codex 进程重启失败，本次运行没有完成。",
+                                       "message": "NOVAI 进程重启失败，本次运行没有完成。",
                                        "failures": ["codex_restart_failed"], "changes": {}})])
                 return
             if self.turn_active:
                 self.turn_active = False
                 self._push([EngineEvent(ERROR, {
-                    "message": "Codex 进程异常退出，当前这一轮已中断；会话已恢复，"
+                    "message": "NOVAI 进程异常退出，当前这一轮已中断；会话已恢复，"
                                "可以重新发一条消息继续。", "code": "engine_restarted"}),
                     EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
                                        "steps_executed": self._state.steps_executed, "rounds": 1,
-                                       "message": "Codex 进程异常退出，已自动重启并恢复会话；这一轮没有完成。",
+                                       "message": "NOVAI 进程异常退出，已自动重启并恢复会话；这一轮没有完成。",
                                        "failures": ["engine_restarted"], "changes": {}})])
 
     # ── 状态 ──────────────────────────────────────────────────────────────

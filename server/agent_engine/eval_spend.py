@@ -1,0 +1,271 @@
+# -*- coding: utf-8 -*-
+"""评测花费：按上游 usage 逐请求记 JSONL，并在到达上限时拒绝新的模型请求。
+
+只在显式设置 NOVAI_EVAL_SPEND_LOG（JSONL 路径）时启用；没设环境变量时所有函数都在
+第一行返回，不读价目表、不建文件，正常运行零开销。评测才需要这份账。
+
+计价口径（2026-11-29 第六轮 APIMart 真实账单逐条反推，详见 eval_pricing.json 的 source）：
+- 单价取 server/credits/apimart_pricing.json 的 **diamond** 档（评测账户实际生效档位，
+  gold × 0.9）；gold 会系统性高估约 11%。
+- prompt_tokens 是「含缓存的总输入」，cached_input_tokens 是它的子集：计价先减掉缓存部分。
+- 缓存输入按输入价的 10%（gpt-5.4 账单 i=9：30208 cached → 0.0543744 credits）。
+- reasoning tokens 已包含在 completion_tokens 里，按 output 单价计。
+- 没有价目表的模型用表内最贵的 input/output diamond 单价兜底，pricing_source 标 fallback，
+  绝不按 0 记账。
+
+Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import math
+import os
+import threading
+from typing import Any, Dict, List, Optional
+
+ENV_LOG = "NOVAI_EVAL_SPEND_LOG"
+ENV_CAP = "NOVAI_EVAL_SPEND_CAP"
+PRICING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_pricing.json")
+PER_MILLION = 1000000.0
+
+_lock = threading.Lock()
+_spent = 0.0
+_spent_loaded = False
+_PRICING = None  # type: Optional[Dict[str, Any]]
+
+
+def log_path() -> str:
+    return str(os.environ.get(ENV_LOG) or "").strip()
+
+
+def enabled() -> bool:
+    return bool(log_path())
+
+
+def cap() -> float:
+    raw = str(os.environ.get(ENV_CAP) or "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return value if value > 0 else 0.0
+
+
+def _pricing() -> Dict[str, Any]:
+    global _PRICING
+    if _PRICING is None:
+        with open(PRICING_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        data["_alias_lower"] = {str(key).strip().lower(): str(value)
+                                for key, value in (data.get("aliases") or {}).items()}
+        data["_models_lower"] = {str(key).strip().lower(): value
+                                 for key, value in (data.get("models") or {}).items()}
+        _PRICING = data if isinstance(data, dict) else {}
+    return _PRICING
+
+
+def _candidates(model: Any) -> List[str]:
+    raw = str(model or "").strip()
+    if not raw:
+        return []
+    out = [raw, raw.lower()]
+    if "::" in raw:
+        tail = raw.split("::", 1)[1].strip()
+        out.extend([tail, tail.lower()])
+    if "/" in raw:
+        tail = raw.rsplit("/", 1)[1].strip()
+        out.extend([tail, tail.lower()])
+    seen = set()
+    unique = []
+    for item in out:
+        if item and item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
+
+
+def price_for(model: Any) -> Dict[str, Any]:
+    """按模型取单价：{input, cached_input, output, pricing_source, fallback}（credits / 1M tokens）。"""
+    data = _pricing()
+    models = data.get("models") or {}
+    models_lower = data.get("_models_lower") or {}
+    aliases = data.get("_alias_lower") or {}
+    for name in _candidates(model):
+        target = aliases.get(name.lower(), name)
+        entry = models.get(target) or models_lower.get(str(target).lower())
+        if isinstance(entry, dict):
+            source = str(entry.get("source") or "")
+            cached_source = str(entry.get("cached_source") or "")
+            return {
+                "input": float(entry.get("input") or 0.0),
+                "cached_input": float(entry.get("cached_input") or 0.0),
+                "output": float(entry.get("output") or 0.0),
+                "pricing_source": (source + " | cached: " + cached_source).strip(" |"),
+                "fallback": False,
+                "model": target,
+            }
+    fallback = data.get("fallback") or {}
+    source = str(fallback.get("source") or "fallback")
+    cached_source = str(fallback.get("cached_source") or "")
+    return {
+        "input": float(fallback.get("input") or 0.0),
+        "cached_input": float(fallback.get("cached_input") or 0.0),
+        "output": float(fallback.get("output") or 0.0),
+        "pricing_source": (source + " | cached: " + cached_source).strip(" |"),
+        "fallback": True,
+        "model": str(model or ""),
+    }
+
+
+def tokens_of(usage: Any) -> Dict[str, int]:
+    """上游 usage -> {input, cached_input, output, reasoning}。
+
+    兼容 chat/completions 与 Responses 两套字段名；input 是含缓存的总输入。
+    """
+    usage = usage if isinstance(usage, dict) else {}
+    prompt_details = usage.get("prompt_tokens_details")
+    input_details = usage.get("input_tokens_details")
+    completion_details = usage.get("completion_tokens_details")
+    output_details = usage.get("output_tokens_details")
+    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
+    input_details = input_details if isinstance(input_details, dict) else {}
+    completion_details = completion_details if isinstance(completion_details, dict) else {}
+    output_details = output_details if isinstance(output_details, dict) else {}
+
+    def _int(*values: Any) -> int:
+        for value in values:
+            try:
+                number = int(value or 0)
+            except (TypeError, ValueError):
+                continue
+            if number:
+                return number
+        return 0
+
+    total_input = _int(usage.get("prompt_tokens"), usage.get("input_tokens"))
+    output = _int(usage.get("completion_tokens"), usage.get("output_tokens"))
+    cached = _int(prompt_details.get("cached_tokens"), input_details.get("cached_tokens"))
+    reasoning = _int(completion_details.get("reasoning_tokens"),
+                     output_details.get("reasoning_tokens"))
+    cached = max(0, min(cached, total_input))
+    return {"input": total_input, "cached_input": cached,
+            "output": output, "reasoning": reasoning}
+
+
+def quote(model: Any, usage: Any) -> Dict[str, Any]:
+    """算这一次模型请求的 credits（不做任何文件 / 环境判断，纯计算，测试直接打）。"""
+    tokens = tokens_of(usage)
+    price = price_for(model)
+    billable_input = max(0, tokens["input"] - tokens["cached_input"])
+    credits = (billable_input * price["input"] / PER_MILLION
+               + tokens["cached_input"] * price["cached_input"] / PER_MILLION
+               + tokens["output"] * price["output"] / PER_MILLION)
+    credits = math.floor(credits * 1000000.0 + 0.5) / 1000000.0
+    return {"model": price.get("model") or str(model or ""), "tokens": tokens,
+            "credits": credits, "pricing_source": price["pricing_source"],
+            "fallback": bool(price.get("fallback")),
+            "unit": {"input": price["input"], "cached_input": price["cached_input"],
+                     "output": price["output"]}}
+
+
+def _append_line(line: Dict[str, Any]) -> None:
+    """O_APPEND + 单次 write：多线程 / 多进程各自追加一行，不互相截断。"""
+    path = log_path()
+    if not path:
+        return
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory and not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
+    payload = (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        offset = 0
+        while offset < len(payload):
+            offset += os.write(fd, payload[offset:])
+    finally:
+        os.close(fd)
+
+
+def _load_spent_from_log() -> None:
+    """进程重启后上限仍要累计：第一次用到上限时把已有日志的 credits 加回来。"""
+    global _spent, _spent_loaded
+    if _spent_loaded:
+        return
+    _spent_loaded = True
+    path = log_path()
+    if not path or not os.path.isfile(path):
+        return
+    total = 0.0
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for raw in handle:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                try:
+                    total += float((row or {}).get("credits") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+    except OSError:
+        return
+    _spent = total
+
+
+def spent() -> float:
+    if cap() > 0:
+        with _lock:
+            _load_spent_from_log()
+            return _spent
+    with _lock:
+        return _spent
+
+
+def check_cap() -> Dict[str, Any]:
+    """新模型请求前的闸门：到达上限返回 code=eval_spend_cap（路由转 400；引擎直接结束用例）。"""
+    limit = cap()
+    if not enabled() or limit <= 0:
+        return {"ok": True, "code": "", "spent": spent(), "cap": limit}
+    value = spent()
+    if value >= limit:
+        return {"ok": False, "code": "eval_spend_cap", "spent": round(value, 6),
+                "cap": limit}
+    return {"ok": True, "code": "", "spent": round(value, 6), "cap": limit}
+
+
+def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None) -> Dict[str, Any]:
+    """记一条模型请求花费；未启用时立即返回（不建文件、不读价目表）。"""
+    if not enabled():
+        return {"ok": False, "enabled": False, "credits": 0.0}
+    tokens = tokens_of(usage)
+    if not any(tokens.values()):
+        # 上游没给 usage（出错 / 不支持）时不写零行，避免污染评测账单。
+        return {"ok": True, "enabled": True, "credits": 0.0, "skipped": True}
+    priced = quote(model, usage)
+    row = {
+        "ts": str(ts or datetime.datetime.now().astimezone().isoformat(timespec="seconds")),
+        "run_id": str(run_id or ""),
+        "model": str(model or ""),
+        "tokens": priced["tokens"],
+        "credits": priced["credits"],
+        "pricing_source": priced["pricing_source"],
+    }
+    global _spent
+    with _lock:
+        _load_spent_from_log()
+        _append_line(row)
+        _spent += priced["credits"]
+    return {"ok": True, "enabled": True, "credits": priced["credits"],
+            "pricing_source": priced["pricing_source"], "spent": round(_spent, 6)}
+
+
+def reset_for_tests() -> None:
+    global _spent, _spent_loaded, _PRICING
+    with _lock:
+        _spent = 0.0
+        _spent_loaded = False
+        _PRICING = None

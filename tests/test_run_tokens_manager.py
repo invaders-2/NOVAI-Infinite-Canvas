@@ -167,8 +167,8 @@ def issued_tokens(monkeypatch):
     seen = []
     original = run_tokens.issue
 
-    def spy(run_id):
-        token = original(run_id)
+    def spy(run_id, models=None):
+        token = original(run_id, models)
         seen.append((run_id, token))
         return token
 

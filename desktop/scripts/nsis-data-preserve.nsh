@@ -1,6 +1,7 @@
 ; NOVAI 数据保护（Windows NSIS 自定义脚本）
 ;
-; 「默认数据根 = 安装目录」之后，data/、assets/、output/、history.json、API/ 都放在 $INSTDIR 里。
+; 「默认数据根 = 安装目录」之后，data/、assets/、output/、history.json、API/ 都放在 $INSTDIR 里；
+; 超级助手的 codex_home/（Codex 会话与配置）与 components/（按需下载的 codex 组件）同根，也一样要保住。
 ; electron-builder 默认卸载会直接 "RMDir /r $INSTDIR"（templates/nsis/uninstaller.nsh），
 ; 覆盖安装 / 在线更新又会先跑上一个版本的卸载器把 $INSTDIR 清空 —— 用户数据会跟着程序一起没。
 ;
@@ -36,6 +37,8 @@ Var novaiKeepPending
   ${OrIf} ${FileExists} "$INSTDIR\output"
   ${OrIf} ${FileExists} "$INSTDIR\API"
   ${OrIf} ${FileExists} "$INSTDIR\history.json"
+  ${OrIf} ${FileExists} "$INSTDIR\codex_home"
+  ${OrIf} ${FileExists} "$INSTDIR\components"
     StrCpy ${_OUT} "1"
   ${EndIf}
 !macroend
@@ -96,6 +99,8 @@ Var novaiKeepPending
     !insertmacro NOVAI_KEEP_MOVE_OUT output
     !insertmacro NOVAI_KEEP_MOVE_OUT API
     !insertmacro NOVAI_KEEP_MOVE_OUT history.json
+    !insertmacro NOVAI_KEEP_MOVE_OUT codex_home
+    !insertmacro NOVAI_KEEP_MOVE_OUT components
     DetailPrint `[NOVAI] 用户数据先挪到 $novaiKeepDir，完成后自动放回`
   ${EndIf}
 !macroend
@@ -115,6 +120,8 @@ Var novaiKeepPending
     !insertmacro NOVAI_KEEP_MOVE_BACK output
     !insertmacro NOVAI_KEEP_MOVE_BACK API
     !insertmacro NOVAI_KEEP_MOVE_BACK history.json
+    !insertmacro NOVAI_KEEP_MOVE_BACK codex_home
+    !insertmacro NOVAI_KEEP_MOVE_BACK components
     !insertmacro NOVAI_KEEP_END
     DetailPrint `[NOVAI] 用户数据已放回 $INSTDIR`
   ${EndIf}
@@ -207,7 +214,7 @@ Var novaiKeepPending
       ; 原生 NSIS MessageBox 不支持 MB_DEFBUTTON2，默认按钮会是「是」，误按回车就删数据；
       ; 这里直接调 user32::MessageBox，flag = MB_YESNOCANCEL(0x03) | MB_ICONWARNING(0x30) | MB_DEFBUTTON2(0x100) = 0x133，
       ; 默认按钮 = 第二个「否 = 保留数据」。返回值：6=是(一并删除) 7=否(保留) 2=取消。
-      System::Call 'user32::MessageBox(i 0, t "是否一并删除 NOVAI 的用户数据？$\r$\n$\r$\n是 = 一并删除：安装目录里的 data、assets、output、API、history.json，以及 $APPDATA\NOVAI$\r$\n否 = 保留数据（推荐，默认）：只删程序文件，数据留在原安装目录$\r$\n取消 = 退出卸载，不删任何东西", t "NOVAI 卸载", i 0x133) i .r0'
+      System::Call 'user32::MessageBox(i 0, t "是否一并删除 NOVAI 的用户数据？$\r$\n$\r$\n是 = 一并删除：安装目录里的 data、assets、output、API、history.json、codex_home、components，以及 $APPDATA\NOVAI$\r$\n否 = 保留数据（推荐，默认）：只删程序文件，数据留在原安装目录$\r$\n取消 = 退出卸载，不删任何东西", t "NOVAI 卸载", i 0x133) i .r0'
       ${If} $0 == 6
         StrCpy $novaiDeleteData "1"
       ${ElseIf} $0 == 7
@@ -236,9 +243,9 @@ Var novaiKeepPending
       !insertmacro NOVAI_KEEP_RESTORE
       !insertmacro NOVAI_ANY_DATA $0
       ${If} $0 == "1"
-        DetailPrint "[NOVAI] 程序文件已删除，用户数据保留在 $INSTDIR（data / assets / output / API / history.json）"
+        DetailPrint "[NOVAI] 程序文件已删除，用户数据保留在 $INSTDIR（data / assets / output / API / history.json / codex_home / components）"
         ${IfNot} ${Silent}
-          MessageBox MB_OK|MB_ICONINFORMATION "程序已卸载。$\r$\n$\r$\n用户数据已保留在：$\r$\n$INSTDIR$\r$\n（data、assets、output、API 文件夹和 history.json）$\r$\n$\r$\n如果确认不再需要，手动删除这个目录即可彻底清空。"
+          MessageBox MB_OK|MB_ICONINFORMATION "程序已卸载。$\r$\n$\r$\n用户数据已保留在：$\r$\n$INSTDIR$\r$\n（data、assets、output、API 文件夹，history.json，以及 codex_home、components）$\r$\n$\r$\n如果确认不再需要，手动删除这个目录即可彻底清空。"
         ${EndIf}
       ${EndIf}
     ${EndIf}

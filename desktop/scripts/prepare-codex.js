@@ -27,6 +27,8 @@ const DEFAULT_OUT = path.join(DESKTOP, 'vendor', 'codex');
 const LICENSE_SRC = path.join(REPO, 'server', 'agent_engine', 'components', 'LICENSE');
 const NOTICE_SRC = path.join(REPO, 'server', 'agent_engine', 'components', 'NOTICE');
 const NPM_PACKAGE = '@openai/codex';
+// 目录名 / 清单名 / 许可证名都来自共享规则（server/agent_engine/codex-bundle-spec.json）
+const bundleSpec = artifacts.readBundleSpec();
 
 const EXIT_USAGE = 2;
 const EXIT_UNSUPPORTED = 3;
@@ -59,6 +61,8 @@ function usageText() {
         '用法：node scripts/prepare-codex.js --platform <' + platforms + '>',
         '      平台也可用环境变量 NOVAI_CODEX_TARGET 指定；省略时取本机平台。',
         '可选：--cache <dir>（默认 desktop/.cache/codex）、--out <dir>（默认 desktop/vendor/codex）、',
+        '      --stage <dir>（按安装布局复制到 <dir>/codex/：build-all.py 传 dist-desktop，',
+        '                    build-mac.py 传 NOVAI.app/Contents/Resources）、',
         '      --offline（只准用缓存，缺件直接失败，测试用）。',
     ].join('\n');
 }
@@ -68,6 +72,7 @@ function parseArgs(argv) {
         platform: String(process.env.NOVAI_CODEX_TARGET || '').trim(),
         cache: DEFAULT_CACHE,
         out: DEFAULT_OUT,
+        stage: '',
         offline: false,
         help: false,
     };
@@ -77,7 +82,7 @@ function parseArgs(argv) {
             opts.help = true;
         } else if (arg === '--offline') {
             opts.offline = true;
-        } else if (arg === '--platform' || arg === '--cache' || arg === '--out') {
+        } else if (arg === '--platform' || arg === '--cache' || arg === '--out' || arg === '--stage') {
             const value = argv[i + 1];
             if (!value || value.indexOf('--') === 0) {
                 throw new PrepareError(EXIT_USAGE, arg + ' 需要跟一个值');
@@ -85,6 +90,7 @@ function parseArgs(argv) {
             i += 1;
             if (arg === '--platform') opts.platform = String(value).trim();
             else if (arg === '--cache') opts.cache = path.resolve(value);
+            else if (arg === '--stage') opts.stage = path.resolve(value);
             else opts.out = path.resolve(value);
         } else {
             throw new PrepareError(EXIT_USAGE, '不认识的参数：' + arg + '\n' + usageText());
@@ -134,7 +140,8 @@ function noticeAppendix(meta) {
         'sha256：' + meta.sha256,
         '大小：' + meta.size + ' 字节',
         '随包路径：' + bundleLocationLabel(platform) + artifacts.codexBinaryName(platform),
-        '同目录文件：LICENSE.txt（Apache-2.0 全文）、NOTICE.txt（本文件）、codex-bundle.json（清单）',
+        '同目录文件：' + bundleSpec.license + '（Apache-2.0 全文）、' + bundleSpec.notice
+            + '（本文件）、' + bundleSpec.manifest + '（清单）',
         '',
     ];
     return lines.join('\n');
@@ -167,11 +174,11 @@ function writeBundleFiles(options) {
         size: size,
         source: String(options.source),
     };
-    fs.copyFileSync(options.licenseSrc || LICENSE_SRC, path.join(outDir, 'LICENSE.txt'));
+    fs.copyFileSync(options.licenseSrc || LICENSE_SRC, path.join(outDir, bundleSpec.license));
     const notice = fs.readFileSync(options.noticeSrc || NOTICE_SRC, 'utf8')
         .replace(/\s+$/, '\n');
-    fs.writeFileSync(path.join(outDir, 'NOTICE.txt'), notice + noticeAppendix(meta));
-    fs.writeFileSync(path.join(outDir, 'codex-bundle.json'), JSON.stringify(meta, null, 2) + '\n');
+    fs.writeFileSync(path.join(outDir, bundleSpec.notice), notice + noticeAppendix(meta));
+    fs.writeFileSync(path.join(outDir, bundleSpec.manifest), JSON.stringify(meta, null, 2) + '\n');
 
     const staged = path.join(outDir, binName);
     const actualSha = artifacts.sha256File(staged);
@@ -182,6 +189,50 @@ function writeBundleFiles(options) {
             + '\n  实际 sha256=' + actualSha + ' size=' + actualSize);
     }
     return meta;
+}
+
+// 按「装进安装目录后的布局」复制：<stage>/<bundleDir>/。
+// Windows 传统安装包装到 $INSTDIR\codex，mac 放 NOVAI.app/Contents/Resources/codex，
+// 与 Electron 的 Resources/codex 同名同内容——launcher.py 只认这一处规则。
+function stageBundle(sourceDir, stageRoot) {
+    const target = path.join(path.resolve(stageRoot), bundleSpec.bundleDir);
+    const manifestFile = path.join(sourceDir, bundleSpec.manifest);
+    let manifest = null;
+    try {
+        manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    } catch (err) {
+        throw new PrepareError(EXIT_MISMATCH, 'vendor 里没有可读的 ' + bundleSpec.manifest + '：' + sourceDir);
+    }
+    const binName = String((manifest && manifest.bin) || '').trim() || artifacts.codexBinaryName(manifest.platform);
+    const binPath = path.join(sourceDir, binName);
+    if (!fs.existsSync(binPath)) {
+        throw new PrepareError(EXIT_MISMATCH, 'vendor 里没有二进制 ' + binPath + '，拒绝装进安装包');
+    }
+    fs.mkdirSync(target, { recursive: true });
+    // 换平台 / 换版本重新打包时，目标目录里上一次留下的文件（差异平台的 codex 等）必须清掉
+    const keep = [bundleSpec.manifest, bundleSpec.license, bundleSpec.notice, binName];
+    for (const name of fs.readdirSync(target)) {
+        if (keep.indexOf(name) >= 0) continue;
+        fs.rmSync(path.join(target, name), { recursive: true, force: true });
+    }
+    const staged = path.join(target, binName);
+    fs.copyFileSync(binPath, staged);
+    fs.chmodSync(staged, 0o755);
+    fs.copyFileSync(path.join(sourceDir, bundleSpec.license), path.join(target, bundleSpec.license));
+    fs.copyFileSync(path.join(sourceDir, bundleSpec.notice), path.join(target, bundleSpec.notice));
+    fs.copyFileSync(manifestFile, path.join(target, bundleSpec.manifest));
+
+    // 复制后复算一次：安装包里的那份必须还是清单里的字节（也是 launcher 侧认的版本号来源）
+    const actualSha = artifacts.sha256File(staged);
+    const actualSize = artifacts.fileSize(staged);
+    if (actualSha !== String(manifest.sha256 || '').toLowerCase()
+        || actualSize !== Number(manifest.size)) {
+        throw new PrepareError(EXIT_MISMATCH, '复制进安装包后校验失败：' + staged
+            + '\n  期望 sha256=' + manifest.sha256 + ' size=' + manifest.size
+            + '\n  实际 sha256=' + actualSha + ' size=' + actualSize);
+    }
+    log('安装布局：' + staged + '（' + manifest.version + ' / ' + manifest.platform + '）');
+    return { dir: target, bin: staged, manifest: manifest };
 }
 
 function npmCommand() {
@@ -355,7 +406,10 @@ function prepare(options, meta) {
         outDir: outDir,
     });
     log((got.cached ? '缓存复用' : '已下载') + '，落盘：' + path.join(outDir, binName));
-    log('随包清单：' + path.join(outDir, 'codex-bundle.json') + ' = ' + JSON.stringify(bundle));
+    log('随包清单：' + path.join(outDir, bundleSpec.manifest) + ' = ' + JSON.stringify(bundle));
+    if (options.stage) {
+        stageBundle(outDir, options.stage);
+    }
     log('OK ' + platform + ' ' + version + ' ' + expected.sha256);
     return bundle;
 }
@@ -375,6 +429,7 @@ function main(argv) {
 module.exports = {
     parseArgs,
     resolveTargetPlatform,
+    stageBundle,
     resolvePlatformPackage,
     writeBundleFiles,
     sourceLabel,

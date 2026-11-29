@@ -669,6 +669,13 @@ async def startup_event():
         video_upscale_engine_start()
     except Exception as exc:
         print(f"Video Upscale 启动失败: {exc}")
+    # 随包引擎启动自检：一键更新执行的是旧进程里已加载的旧 main.py，那次更新根本跑不到新的
+    # 更新收尾代码，所以老传统版用户要等重启后由这里补下载二进制。幂等（有随包 / 已装就直接返回），
+    # 失败只记日志、不弹窗，6 小时节流（见 codex_backfill_startup_plan）；测试进程里不起线程。
+    try:
+        start_codex_component_backfill_on_startup()
+    except Exception as exc:
+        print(f"[Codex] 启动补下载自检失败（不影响启动）：{exc}")
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -4608,6 +4615,233 @@ def stage_update_from_source(source: str, staging_root: str, progress_cb: Option
     verify_staged_update_manifest(staging_root, files)
     return root_files, static_files, files
 
+
+# ── 补下载随包 Codex（一键更新 + 启动自检）────────────────────────────────
+# 一键更新只替换源码和 static：老的传统版安装包没有 $INSTDIR/codex（也没有 Electron 壳），
+# 更新完用户手上就没有随包引擎了。而且一键更新执行的是旧进程里已加载的旧 main.py，新加的
+# 更新收尾代码要等重启才生效——所以真正的救场是 startup_event 末尾的启动自检：
+# 按 component.py 的清单在后台补下载并校验（两条路共用同一套函数）。
+# 下载完之前引擎照旧回落 legacy（engine_fallback 已有）；失败只记日志、下次启动再试（6 小时节流）、不弹窗。
+CODEX_COMPONENT_MANIFEST_PATH = "codex/manifest.json"
+# 与更新源同一套国内 / GitHub 回落；清单地址约定见 docs/codex-bundling-plan.md
+CODEX_COMPONENT_RAW_ROOTS = {
+    "github": GITHUB_RAW_ROOT + "/",
+    "gitee": GITEE_RAW_ROOT + "/",
+    "modelscope": MODELSCOPE_FILE_API_ROOT,
+}
+
+
+def codex_component_manifest_urls(sources: Optional[List[str]] = None,
+                                  env: Optional[Dict[str, str]] = None) -> List[Tuple[str, str]]:
+    """补下载用的 (来源, 清单地址) 列表：显式环境变量 > 按更新源顺序。
+
+    NOVAI_CODEX_COMPONENT_MANIFEST 与 component.py 的 MANIFEST_ENV 同一个变量名：
+    设了就只认它（内网 / 自建源），不再拼更新源地址。
+    """
+    source_env = env if isinstance(env, dict) else os.environ
+    override = str(source_env.get("NOVAI_CODEX_COMPONENT_MANIFEST") or "").strip()
+    if override:
+        return [("env", override)]
+    rows: List[Tuple[str, str]] = []
+    for source in (sources or FALLBACK_SOURCES):
+        root = CODEX_COMPONENT_RAW_ROOTS.get(source)
+        if not root:
+            continue
+        rows.append((source, root + CODEX_COMPONENT_MANIFEST_PATH))
+    return rows
+
+
+def bundled_codex_available(env: Optional[Dict[str, str]] = None) -> bool:
+    """安装包里是否自带 codex（桌面壳用 NOVAI_CODEX_BUNDLED 传绝对路径）。"""
+    from server.agent_engine import config as engine_config
+    source_env = env if isinstance(env, dict) else os.environ
+    raw = str(source_env.get(engine_config.ENV_CODEX_BUNDLED) or "").strip()
+    return bool(raw) and os.path.isfile(raw)
+
+
+def codex_component_backfill(sources: Optional[List[str]] = None,
+                             log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+    """按清单补下载（同步、可单测）：成功即停，失败只返回原因，绝不抛异常。"""
+    from server.agent_engine import component as engine_component
+    note = log or (lambda text: print(f"[update] {text}", flush=True))
+    attempts: List[Dict[str, Any]] = []
+    for source, url in codex_component_manifest_urls(sources):
+        try:
+            result = engine_component.ensure_component(DATA_DIR, url, log=note)
+        except Exception as exc:  # noqa: BLE001 —— 补下载失败不影响更新结果
+            logging.exception("补下载 Codex 组件异常（%s）：%s", source, exc)
+            attempts.append({"source": source, "ok": False, "detail": str(exc)})
+            continue
+        attempts.append({"source": source, "ok": bool(result.get("ok")),
+                         "detail": str(result.get("detail") or "")})
+        if result.get("ok"):
+            note(f"Codex 组件已就绪（来源 {source}）：{result.get('path') or ''}")
+            return {"ok": True, "source": source, "path": str(result.get("path") or ""),
+                    "attempts": attempts}
+    detail = "；".join(f"{row['source']}：{row['detail']}" for row in attempts if not row["ok"])
+    note(f"补下载 Codex 组件失败（下次再试）：{detail or '没有可用清单地址'}")
+    return {"ok": False, "source": "", "path": "", "attempts": attempts, "detail": detail}
+
+
+def _run_codex_component_backfill(sources: Optional[List[str]] = None) -> None:
+    try:
+        codex_component_backfill(sources)
+    except Exception as exc:  # noqa: BLE001 —— 后台线程里的兜底：只记日志
+        logging.exception("后台补下载 Codex 组件失败：%s", exc)
+
+
+def _spawn_codex_backfill(sources: Optional[List[str]] = None, tag: str = "update") -> bool:
+    """更新收尾与启动自检共用：起 daemon 线程，不阻塞调用方，也不弹窗。"""
+    thread = Thread(target=_run_codex_component_backfill, args=(list(sources or FALLBACK_SOURCES),),
+                    name="codex-component-backfill", daemon=True)
+    thread.start()
+    print(f"[{tag}] 后台补下载随包 Codex 组件（下载完之前引擎回落旧版）", flush=True)
+    return True
+
+
+# 启动自检的节流状态：<NOVAI_DATA_DIR>/codex_backfill.json。
+# 一键更新跑的是旧进程里已加载的旧 main.py（新加的更新收尾代码这次更新根本没机会执行），
+# 老传统版用户只能等重启后由启动自检补二进制。但失败（断网 / 清单还没托管）不能每次启动
+# 都重下两百多 MB，所以记一次尝试时间、6 小时内不再试；装成功后 installed_bin 直接短路，
+# 不依赖这个节流。
+CODEX_BACKFILL_STATE_NAME = "codex_backfill.json"
+CODEX_BACKFILL_RETRY_SECONDS = 6 * 60 * 60
+CODEX_BACKFILL_ENV = "NOVAI_CODEX_BACKFILL"
+
+
+def codex_backfill_state_path() -> str:
+    return os.path.join(DATA_DIR, CODEX_BACKFILL_STATE_NAME) if DATA_DIR else ""
+
+
+def read_codex_backfill_state() -> Dict[str, Any]:
+    path = codex_backfill_state_path()
+    if not path:
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _record_codex_backfill_attempt() -> None:
+    """落一次尝试时间（失败也算）：节流只挡「重复失败」，不挡第一次。"""
+    path = codex_backfill_state_path()
+    if not path:
+        return
+    state = read_codex_backfill_state()
+    state["last_attempt_at"] = time.time()
+    state["attempts"] = int(state.get("attempts") or 0) + 1
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, path)
+    except OSError as exc:
+        logging.warning("记录 Codex 组件补下载尝试时间失败（不影响启动）：%s", exc)
+
+
+def codex_backfill_throttled(now: Optional[float] = None) -> bool:
+    try:
+        last = float(read_codex_backfill_state().get("last_attempt_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    if last <= 0:
+        return False
+    current = time.time() if now is None else float(now)
+    return (current - last) < CODEX_BACKFILL_RETRY_SECONDS
+
+
+def running_under_test_runner() -> bool:
+    """pytest / unittest 进程：别在单测里真起线程下两百多 MB（CI 用的是 python -m unittest）。"""
+    if str(os.environ.get("PYTEST_CURRENT_TEST") or "").strip():
+        return True
+    return ("pytest" in sys.modules) or ("unittest" in sys.modules)
+
+
+def running_from_installed_app(env: Optional[Dict[str, str]] = None) -> bool:
+    """只给安装后的程序做启动补下载：源码运行（开发 / 预览 / 别的岗位起后端）不要凭空下两百多 MB。"""
+    source = env if isinstance(env, dict) else os.environ
+    if getattr(sys, "frozen", False):
+        return True
+    return bool(str(source.get("NOVAI_INSTALL_DIR") or "").strip()
+                or str(source.get("NOVAI_APP_DIR") or "").strip())
+
+
+def codex_backfill_disabled(env: Optional[Dict[str, str]] = None) -> bool:
+    """NOVAI_CODEX_BACKFILL=0 关掉启动自检；=1 强制打开（单测 / 打包自检用）。默认按环境判断。"""
+    source_env = env if isinstance(env, dict) else os.environ
+    flag = str(source_env.get(CODEX_BACKFILL_ENV) or "").strip().lower()
+    if flag in ("0", "off", "false", "no"):
+        return True
+    if flag in ("1", "on", "true", "yes"):
+        return False
+    return running_under_test_runner()
+
+
+def start_codex_component_backfill(sources: Optional[List[str]] = None) -> bool:
+    """需要补下载才起后台线程（不阻塞更新返回、不弹窗）。返回是否起了线程。"""
+    if bundled_codex_available():
+        return False
+    try:
+        from server.agent_engine import component as engine_component
+        if engine_component.installed_bin(DATA_DIR):
+            return False
+    except Exception:  # noqa: BLE001 —— 探测失败就当没装，交给 ensure_component 自己判
+        pass
+    if not codex_component_manifest_urls(sources):
+        print("[update] 没有可用的 Codex 组件清单地址，跳过补下载", flush=True)
+        return False
+    _record_codex_backfill_attempt()
+    return _spawn_codex_backfill(sources)
+
+
+def codex_backfill_startup_plan(env: Optional[Dict[str, str]] = None,
+                                now: Optional[float] = None) -> Dict[str, Any]:
+    """启动自检要不要补下载：{start, reason}。reason 进日志，单测直接断言。"""
+    source_env = env if isinstance(env, dict) else os.environ
+    if codex_backfill_disabled(source_env):
+        return {"start": False, "reason": "disabled"}
+    if not running_from_installed_app(source_env):
+        return {"start": False, "reason": "not_installed"}
+    if bundled_codex_available(source_env):
+        return {"start": False, "reason": "bundled"}
+    try:
+        from server.agent_engine import component as engine_component
+        if engine_component.installed_bin(DATA_DIR):
+            return {"start": False, "reason": "installed"}
+    except Exception:  # noqa: BLE001 —— 探测失败当没装，交给 ensure_component 自己判
+        pass
+    if not codex_component_manifest_urls(env=source_env):
+        return {"start": False, "reason": "no_manifest"}
+    if codex_backfill_throttled(now):
+        return {"start": False, "reason": "throttled"}
+    return {"start": True, "reason": "startup"}
+
+
+def start_codex_component_backfill_on_startup(env: Optional[Dict[str, str]] = None,
+                                              now: Optional[float] = None) -> bool:
+    """启动时的幂等自检：老传统版用户一键更新后（旧进程跑的旧 main.py）靠这里补引擎。
+
+    与更新接口共用 codex_component_backfill / _spawn_codex_backfill；失败只记日志、下次启动再试，
+    6 小时节流挡的是「断网 / 清单未托管时的每次启动都重下」。
+    """
+    plan = codex_backfill_startup_plan(env, now)
+    if not plan["start"]:
+        if plan["reason"] == "throttled":
+            last = read_codex_backfill_state().get("last_attempt_at")
+            print("[Codex] 组件补下载节流中（上次尝试 %s，%.0f 小时内不重试）"
+                  % (last or "未知", CODEX_BACKFILL_RETRY_SECONDS / 3600.0), flush=True)
+        return False
+    _record_codex_backfill_attempt()
+    print("[Codex] 没有随包自带 / 已安装的引擎组件，启动后台补下载（失败只记日志，下次启动再试）",
+          flush=True)
+    return _spawn_codex_backfill(list(FALLBACK_SOURCES), tag="Codex")
+
+
 @app.post("/api/update-from-github")
 def update_from_github(req: UpdateRequest = UpdateRequest()):
     if not UPDATE_LOCK.acquire(blocking=False):
@@ -4778,6 +5012,13 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
                     update_notes = safe_update_notes(json.load(f), new_version)
         except Exception:
             update_notes = {}
+        # 一键更新只换了源码和 static：没有随包 codex（老的传统版安装包）时后台补下载组件。
+        # 失败只记日志、下次再试，绝不影响本次更新结果，也不弹窗。
+        codex_backfill_started = False
+        try:
+            codex_backfill_started = start_codex_component_backfill(source_order)
+        except Exception as exc:  # noqa: BLE001 —— 补下载不该让更新失败
+            logging.exception("启动 Codex 组件补下载失败（不影响更新）：%s", exc)
         # 收尾：更新完成或已排定重启
         if restart_scheduled:
             UPDATE_PROGRESS.update(stage="restarting", percent=100, message="更新完成，正在重启后端")
@@ -4797,6 +5038,7 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
             "backup_dir": backup_root if os.path.exists(backup_root) else "",
             "restart_required": True,
             "restart_scheduled": restart_scheduled,
+            "codex_backfill_started": bool(codex_backfill_started),
         }
     except HTTPException as he:
         UPDATE_PROGRESS.update(stage="error", error=str(he.detail), message="更新失败")

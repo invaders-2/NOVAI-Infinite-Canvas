@@ -28,6 +28,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from server.agent_core import context_engine as engine_context
 from server.agent_engine import component as engine_component
 from server.agent_engine import process as engine_process
 from server.agent_engine import prompt as engine_prompt
@@ -163,6 +164,12 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "[skills]",
         "include_instructions = false",
         "",
+        # 0.139 启动 app-server 时会去 chatgpt.com / github.com 拉 featured / curated 插件清单
+        # （本机代理实测每个 app-server 启动 4 次 CONNECT）；NOVAI 的工具全走 MCP，不需要也不该发这些请求。
+        # 键名在 0.139.0 的二进制里核过（[features] plugins），关掉后同一实测 0 次外连。
+        "[features]",
+        "plugins = false",
+        "",
         "[model_providers.novai]",
         "name = \"NOVAI\"",
         "base_url = %s" % _toml_string(base + "/v1"),
@@ -184,7 +191,7 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
     ]
     if model:
         lines.insert(2, "model = %s" % _toml_string(model))
-    # A2：窗口 + 自动压缩阈值（0 / 非法 = 不写，交给 Codex 自己的元数据）
+    # A2：窗口 + 自动压缩阈值（0 / 非法 = 调用方没算；没填窗口的模型下面按 128k 兜底）
     try:
         window = int(model_context_window or 0)
     except (TypeError, ValueError):
@@ -193,6 +200,11 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         compact_at = int(model_auto_compact_token_limit or 0)
     except (TypeError, ValueError):
         compact_at = 0
+    # 自定义供应商的模型不在 Codex 内置元数据里：不写窗口，压缩时机就由 Codex 的 fallback
+    # 元数据决定。调用方没算窗口时按 NOVAI 预算同一份口径保守估 128k
+    # （context_engine.CONTEXT_ESTIMATE_DEFAULT），别让窗口留空。
+    if model and window <= 0:
+        window = int(engine_context.CONTEXT_ESTIMATE_DEFAULT)
     if window > 0:
         lines.insert(3, "model_context_window = %d" % window)
         if compact_at > 0:
@@ -495,6 +507,19 @@ def _picked(info: Dict[str, Any], source: str, bin_path: str, version: Any,
     return result
 
 
+def _path_candidates() -> List[str]:
+    """PATH 上的 codex 候选：先 shutil.which，再看常见安装位置（已去重、只要可执行文件）。"""
+    candidates = []  # type: List[str]
+    found = shutil.which("codex") or ""
+    if found:
+        candidates.append(found)
+    for candidate in COMMON_CODEX_PATHS:
+        path = os.path.expanduser(candidate)
+        if path not in candidates and os.path.isfile(path) and os.access(path, os.X_OK):
+            candidates.append(path)
+    return candidates
+
+
 def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
                         data_root: Optional[str] = None) -> Dict[str, Any]:
     """完整解析：环境变量 > 在线升级组件（比随包新才算）> 随包自带 > PATH（含常见路径）。
@@ -503,7 +528,8 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
     缺省读同目录 codex-bundle.json，再缺省 `<bin> --version`）：
     - 组件版本 > 随包版本 -> 用组件；
     - 相等、组件更旧、任一版本未知 -> 用随包（保守：随包那份是安装包自带的已知资产）；
-    - 随包不存在 -> 用组件；组件也没有 -> PATH / 常见路径；都没有 -> none。
+    - 随包不存在 -> 用组件；组件也没有 -> PATH / 常见路径，逐个 `--version` 只认
+      >= CODEX_COMPONENT_VERSION（0.139.0）的；读不出版本按没找到处理 -> 都没有 -> none。
     随包那份只读使用，绝不复制到数据目录。
     """
     source_env = env if isinstance(env, dict) else os.environ
@@ -555,16 +581,20 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
         return _picked(info, SOURCE_COMPONENT, info["component_bin"], info["component_version"],
                        "没有随包自带（NOVAI_CODEX_BUNDLED 未指向可用文件），用在线升级组件")
 
-    found = shutil.which("codex") or ""
-    if not found:
-        for candidate in COMMON_CODEX_PATHS:
-            path = os.path.expanduser(candidate)
-            if os.path.isfile(path) and os.access(path, os.X_OK):
-                found = path
-                break
-    if found:
-        return _picked(info, SOURCE_PATH, found, "",
-                       "没有环境变量 / 在线组件 / 随包自带，退回 PATH 里找到的 codex")
+    rejected = []  # type: List[str]
+    for path in _path_candidates():
+        version = probe_codex_version(path)
+        verdict = compare_versions(version, engine_component.CODEX_COMPONENT_VERSION)
+        # 读不出版本也算不合格：PATH 上可能是旧版 / 包装脚本 / 坏文件，不能拿它去跑 0.139 协议。
+        if verdict is not None and verdict >= 0:
+            return _picked(info, SOURCE_PATH, path, "",
+                           "没有环境变量 / 在线组件 / 随包自带，退回 PATH 里找到的 codex"
+                           "（版本 %s）" % version)
+        rejected.append("%s（版本 %s）" % (path, version or "读不出"))
+    if rejected:
+        return _picked(info, SOURCE_NONE, "", "",
+                       "PATH 里的 codex 都低于 %s 或读不出版本，按没找到处理：%s"
+                       % (engine_component.CODEX_COMPONENT_VERSION, "、".join(rejected)))
     return _picked(info, SOURCE_NONE, "", "",
                    "没有可用的 codex：环境变量 / 在线组件 / 随包自带 / PATH 都没找到")
 
@@ -577,7 +607,8 @@ def resolve_codex_source(env: Optional[Dict[str, str]] = None,
     - env：空（不猜用户那条命令是什么）；
     - component：active.json.version；
     - bundled：环境变量 / codex-bundle.json / `--version` 探到的；
-    - path：空（真实版本由 /api/agent/engine/status 的 `--version` 探测补上）。
+    - path：空（解析时只拿 `--version` 做版本门槛，展示用真实版本仍由
+      /api/agent/engine/status 的 `--version` 探测补上）。
     """
     info = _resolve_codex_info(env, data_root)
     return {"source": str(info.get("source") or SOURCE_NONE),

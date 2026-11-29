@@ -2,6 +2,7 @@
 """助手评测工具本身的测试：用例文件合法、打分规则、报告对比，以及用假模型完整跑通几条用例。"""
 import asyncio
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -836,8 +837,10 @@ class CaseSchemaTests(unittest.TestCase):
         storyboard = cases["lt-storyboard-batch"]["expect"]
         self.assertIn("table_rows_min", storyboard, "8 行表要按行数判，不靠工具次数")
         self.assertEqual(storyboard["table_rows_min"], 8)
-        self.assertLessEqual(storyboard["min_tool_calls"], 4, "工具次数是过程指标，不该卡 8")
+        self.assertNotIn("min_tool_calls", storyboard, "过程指标不当完成标准：3 次工具干完也该过")
         self.assertEqual(storyboard["generations_min"], 8)
+        self.assertEqual(cases["batch-scenes"]["expect"]["workers_min"], 1,
+                         "多 agent 用例要有派活判定")
         mt_ask = cases["mt-ask"]["turn_expect"]
         self.assertEqual(mt_ask[0], {"asks": True, "new_nodes_max": 0})
         self.assertIn("any_of", mt_ask[2], "第 3 轮：新建 image 节点或原表追加到 2 行")
@@ -1251,6 +1254,211 @@ class LimitStopTests(unittest.TestCase):
         self.assertEqual(used, "steer")
         self.assertEqual(seen, ["/api/agent/runs/r1/approval", "/api/agent/runs/r1/interrupt",
                                 "/api/agent/runs/r1/steer"])
+
+
+class WorkerEventTests(unittest.TestCase):
+    """worker 事件保留 + 多 agent 工人判定（workers_min）。"""
+
+    def test_worker_events_kept_and_trimmed(self):
+        long_line = "进度" * 300
+        lines = [
+            "event: worker", 'data: {"id": "mcp:a", "line": "%s"}' % long_line, "",
+            "event: message_delta", 'data: {"text": "你"}', "",
+            "event: done", 'data: {"status": "ok"}', "",
+        ]
+        events = agent_eval.parse_sse_lines(lines)
+        self.assertEqual([e["event"] for e in events], ["worker", "done"])
+        self.assertEqual(len(events[0]["data"]["line"]), agent_eval.WORKER_TEXT_LIMIT)
+
+    def test_worker_events_capped_with_stats(self):
+        collector = agent_eval.SseEventCollector(worker_limit=2)
+        for index in range(5):
+            collector.add("worker", {"id": "mcp:%d" % index})
+        self.assertEqual(len(collector.events), 2)
+        stats = collector.stats()
+        self.assertEqual(stats["kept"], 2)
+        self.assertEqual(stats["dropped"], 3)
+        self.assertEqual(stats["limit"], 2)
+
+    def test_workers_from_changes_and_events(self):
+        events = [
+            {"event": "done", "data": {"status": "ok", "changes": {"workers": [
+                {"worker_id": "wrk_1", "status": "done"}]}}},
+            {"event": "worker", "data": {"id": "wrk_1", "worker_id": "wrk_1",
+                                         "task_id": "t1", "status": "running"}},
+            {"event": "worker", "data": {"id": "mcp:x", "line": "工具进度"}},
+        ]
+        workers = agent_eval.workers_from_events(events)
+        self.assertEqual([w["worker_id"] for w in workers], ["wrk_1"], "去重；MCP 进度行不算工人")
+        self.assertEqual(workers[0]["source"], "done.changes")
+        self.assertTrue(agent_eval.run_has_workers(events), "有工人要按派活估积分")
+        self.assertEqual(agent_eval.workers_from_events(
+            [{"event": "worker", "data": {"id": "mcp:x"}}]), [])
+
+    def test_workers_min_scoring(self):
+        case = {"expect": {"workers_min": 1}}
+        self.assertTrue(agent_eval.score_case(
+            case, summary(workers=[{"worker_id": "w"}]))["passed"])
+        result = agent_eval.score_case(case, summary(workers=[]))
+        self.assertFalse(result["passed"])
+        self.assertIn("派活工人", result["checks"][0]["check"])
+
+    def test_workers_min_only_in_multi_agent_mode(self):
+        case = {"expect": {"status": ["ok"], "workers_min": 1}}
+        normal = agent_eval.case_for_mode(case)
+        self.assertNotIn("workers_min", normal["expect"], "单 agent 模式要摘掉这条检查")
+        self.assertIn("workers_min", case["expect"], "原始用例不能被改")
+        self.assertIs(agent_eval.case_for_mode(case, True), case)
+        self.assertTrue(agent_eval.score_case(normal, summary(status="ok"))["passed"])
+        strict = agent_eval.case_for_mode(case, True)
+        self.assertFalse(agent_eval.score_case(strict, summary(status="ok", workers=[]))["passed"])
+
+    def test_stream_agent_run_keeps_worker_events(self):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                events = [
+                    ("worker", {"id": "mcp:a", "title": "画布工具", "line": "x" * 300}),
+                    ("worker", {"id": "mcp:b", "line": "第二行"}),
+                    ("done", {"status": "ok", "rounds": 1}),
+                ]
+                body = "".join("event: %s\ndata: %s\n\n" % (name, json.dumps(data, ensure_ascii=False))
+                               for name, data in events)
+                raw = body.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        run = agent_eval.stream_agent_run(base, {"canvas_id": "c1"}, timeout=10)
+        self.assertEqual([e["event"] for e in run["events"]], ["worker", "worker", "done"])
+        self.assertEqual(len(run["events"][0]["data"]["line"]), agent_eval.WORKER_TEXT_LIMIT)
+        self.assertEqual(run["worker_events"]["kept"], 2)
+        self.assertEqual(run["worker_events"]["dropped"], 0)
+
+    def test_workers_min_validator_rejects_zero(self):
+        problems = "\n".join(agent_eval.validate_cases([
+            {"id": "x", "instruction": "派活", "canvas": {"nodes": []},
+             "expect": {"workers_min": 0}}]))
+        self.assertIn("workers_min", problems)
+
+    def test_summarize_run_collects_workers(self):
+        run = {"events": [
+            {"event": "run_start", "data": {"engine": "codex"}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "changes": {"workers": [
+                {"worker_id": "wrk_9", "status": "done"}]}}},
+        ], "before": {"nodes": []}, "after": {"nodes": []}, "seconds": 1.0, "error": ""}
+        result = agent_eval.summarize_run(run)
+        self.assertEqual([w["worker_id"] for w in result["workers"]], ["wrk_9"])
+
+
+class RescoreTests(unittest.TestCase):
+    """--rescore：只读 events 快照、按当前 cases.json 重算，不跑模型、不改原目录。"""
+
+    def _write_dump(self, root, case_id, run, old_score=0.8, old_failed=None):
+        root = Path(root)
+        (root / "events").mkdir(parents=True, exist_ok=True)
+        payload = {"case": {"id": case_id}, "run": run, "summary": {}, "score": {}}
+        (root / "events" / (case_id + "-1.json")).write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        old = {"meta": {"engine": "codex", "started": "2026-11-29 14:24"},
+               "summary": {"engine": "codex", "cases": 1, "runs": 1,
+                           "pass_rate": 0.0, "score": old_score},
+               "cases": [{"id": case_id, "title": case_id, "category": "长任务",
+                          "pass_rate": 0.0, "score": old_score,
+                          "failed_checks": old_failed or ["工具调用 ≥4 次"]}],
+               "runs": []}
+        (root / "report.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+        return root
+
+    def _storyboard_run(self):
+        rows = [{"画面": "第 %d 格" % i} for i in range(1, 9)]
+        return {"events": [
+            {"event": "run_start", "data": {"engine": "codex"}},
+            {"event": "step_start", "data": {"tool": "mcp:novai/novai_read_node", "args": {}}},
+            {"event": "step_start", "data": {"tool": "mcp:novai/novai_batch_generate",
+                                             "args": {"rows": rows}}},
+            {"event": "step_start", "data": {"tool": "mcp:novai/novai_review_table", "args": {}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1,
+                                       "message": "这一版一共 8 张", "changes": {}}},
+        ], "before": {"nodes": []},
+            "after": {"nodes": [
+                {"id": "t1", "kind": "table", "data": {"table": {"title": "分镜", "rows": rows}}},
+                {"id": "b1", "kind": "batch"}], "connections": []},
+            "seconds": 10.0, "error": ""}
+
+    def _batch_run(self, workers=None):
+        rows = [{"场景": str(i)} for i in range(5)]
+        return {"events": [
+            {"event": "run_start", "data": {"engine": "codex"}},
+            {"event": "step_start", "data": {"tool": "mcp:novai/novai_batch_generate",
+                                             "args": {"rows": rows}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "5 张",
+                                       "changes": {"workers": workers or []}}},
+        ], "before": {"nodes": []},
+            "after": {"nodes": [{"id": "n%d" % i, "kind": "image"} for i in range(5)],
+                      "connections": []},
+            "seconds": 3.0, "error": ""}
+
+    def test_rescore_storyboard_without_min_tool_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._write_dump(Path(tmp) / "report-1", "lt-storyboard-batch",
+                                    self._storyboard_run())
+            original = (root / "report.json").read_text(encoding="utf-8")
+            report, _old = agent_eval.rescore_report(root, agent_eval.load_cases(),
+                                                     Path(tmp) / "out")
+            case = report["cases"][0]
+            self.assertEqual(case["id"], "lt-storyboard-batch")
+            self.assertEqual(case["pass_rate"], 1.0, "3 次工具干完 8 行表 + 批量节点该判通过")
+            self.assertEqual(case["failed_checks"], [])
+            self.assertEqual((root / "report.json").read_text(encoding="utf-8"), original,
+                             "原始证据目录不能改")
+
+    def test_rescore_multi_agent_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._write_dump(Path(tmp) / "multi", "batch-scenes",
+                                    self._batch_run(workers=None), old_score=0.75)
+            report, _old = agent_eval.rescore_report(root, agent_eval.load_cases(),
+                                                     Path(tmp) / "out-multi", multi_agent=True)
+            self.assertEqual(report["cases"][0]["pass_rate"], 0.0, "多 agent 模式没派活要判失败")
+            self.assertIn("派活工人", "".join(report["cases"][0]["failed_checks"]))
+            report, _old = agent_eval.rescore_report(root, agent_eval.load_cases(),
+                                                     Path(tmp) / "out-normal", multi_agent=False)
+            self.assertEqual(report["cases"][0]["pass_rate"], 1.0, "单 agent 模式忽略 workers_min")
+            root = self._write_dump(Path(tmp) / "multi-ok", "batch-scenes",
+                                    self._batch_run(workers=[{"worker_id": "wrk_1",
+                                                              "status": "done"}]))
+            report, _old = agent_eval.rescore_report(root, agent_eval.load_cases(),
+                                                     Path(tmp) / "out-ok", multi_agent=True)
+            self.assertEqual(report["cases"][0]["pass_rate"], 1.0)
+            self.assertEqual(report["cases"][0]["workers"], 1)
+
+    def test_rescore_cli_writes_reports_and_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._write_dump(Path(tmp) / "report-1", "lt-storyboard-batch",
+                                    self._storyboard_run())
+            out_root = Path(tmp) / "rescored"
+            code = agent_eval._rescore_cli([str(root)], str(out_root))
+            self.assertEqual(code, 0)
+            self.assertTrue((out_root / "report-1" / "report.json").is_file())
+            self.assertTrue((out_root / "report-1" / "report.md").is_file())
+            summary = json.loads((out_root / "rescore-summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["sources"][0]["name"], "report-1")
+            self.assertEqual(summary["sources"][0]["rows"][0]["new_pass_rate"], 1.0)
+            self.assertTrue(summary["judge"]["sha256"])
 
 
 class PairReportTests(unittest.TestCase):

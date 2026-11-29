@@ -3,6 +3,7 @@
 
 用真实 FastAPI app（main.app，独立来源 127.0.0.1）+ 打桩上游，不连真模型、不读用户配置。
 """
+import json
 import os
 import sys
 import tempfile
@@ -22,6 +23,7 @@ if not _TMP:
     os.environ["NOVAI_DATA_DIR"] = _TMP
 
 import main  # noqa: E402
+from server.agent_engine import eval_spend  # noqa: E402
 from server.agent_engine import manager  # noqa: E402
 from server.routes import openai_compat as compat  # noqa: E402
 from server.super_assistant import run_tokens  # noqa: E402
@@ -128,8 +130,8 @@ def _bearer(token):
     return {"Authorization": "Bearer %s" % token}
 
 
-def _payload(stream=False):
-    return {"model": "test-provider/test-model", "input": "你好", "stream": stream}
+def _payload(stream=False, model="test-provider/test-model"):
+    return {"model": model, "input": "你好", "stream": stream}
 
 
 def test_run_token_calls_responses_and_counts(upstream, active_run):
@@ -207,15 +209,75 @@ def test_two_runs_tokens_are_not_interchangeable(upstream, active_run):
     assert manager.ACTIVE["run_other"]["model_calls"] == 1
 
 
-def test_run_model_calls_limit_returns_429(upstream, active_run, monkeypatch):
-    monkeypatch.setenv("NOVAI_AGENT_MAX_ROUNDS", "1")
+def test_run_model_calls_limit_returns_400(upstream, active_run, monkeypatch):
+    """超模型请求上限用 400（0.139 唯一不重试的 4xx）；体 code 保持原值。"""
+    monkeypatch.setenv("NOVAI_AGENT_MAX_MODEL_CALLS", "1")
     token = run_tokens.issue("run_http")
     first = CLIENT.post("/v1/responses", json=_payload(), headers=_bearer(token))
     assert first.status_code == 200
     second = CLIENT.post("/v1/responses", json=_payload(), headers=_bearer(token))
-    assert second.status_code == 429, second.text
+    assert second.status_code == 400, second.text
     body = second.json()
     assert body["error"]["code"] == "run_model_calls_exceeded"
+    assert "run_model_calls_exceeded" in body["error"]["message"]
+
+
+def test_run_token_model_whitelist_allows_spec_and_compact_only(upstream, active_run):
+    token = run_tokens.issue("run_http", ["test-provider/test-model",
+                                          "test-provider/compact-model"])
+    ok = CLIENT.post("/v1/responses", json=_payload(), headers=_bearer(token))
+    assert ok.status_code == 200, ok.text
+    compact = CLIENT.post("/v1/responses",
+                          json=_payload(model="test-provider/compact-model"),
+                          headers=_bearer(token))
+    assert compact.status_code == 200, compact.text
+    denied = CLIENT.post("/v1/responses",
+                         json=_payload(model="test-provider/other-model"),
+                         headers=_bearer(token))
+    assert denied.status_code == 403, denied.text
+    body = denied.json()
+    assert body["error"]["code"] == "run_model_not_allowed"
+    assert "NOVAI 运行期间不能" in body["error"]["message"]
+    assert manager.ACTIVE["run_http"]["model_calls"] == 2, "被拒的模型不记账"
+
+
+def test_eval_spend_cap_returns_400_and_does_not_charge(upstream, active_run,
+                                                       monkeypatch, tmp_path):
+    log = tmp_path / "spend.jsonl"
+    monkeypatch.setenv(eval_spend.ENV_LOG, str(log))
+    monkeypatch.setenv(eval_spend.ENV_CAP, "0.0001")
+    eval_spend.reset_for_tests()
+    try:
+        eval_spend.record("seed", "gpt-5.4", {"prompt_tokens": 1000,
+                                              "completion_tokens": 100})
+        token = run_tokens.issue("run_http")
+        response = CLIENT.post("/v1/responses", json=_payload(), headers=_bearer(token))
+        assert response.status_code == 400, response.text
+        body = response.json()
+        assert body["error"]["code"] == "eval_spend_cap"
+        assert "eval_spend_cap" in body["error"]["message"]
+        assert manager.ACTIVE["run_http"]["model_calls"] == 0, "花费闸门在记账之前"
+    finally:
+        eval_spend.reset_for_tests()
+
+
+def test_eval_spend_records_upstream_usage(upstream, active_run, monkeypatch, tmp_path):
+    log = tmp_path / "spend.jsonl"
+    monkeypatch.setenv(eval_spend.ENV_LOG, str(log))
+    eval_spend.reset_for_tests()
+    try:
+        token = run_tokens.issue("run_http")
+        response = CLIENT.post("/v1/responses", json=_payload(), headers=_bearer(token))
+        assert response.status_code == 200, response.text
+        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+        assert len(rows) == 1
+        assert rows[0]["run_id"] == "run_http"
+        assert rows[0]["tokens"]["input"] == 3
+        assert rows[0]["tokens"]["output"] == 2
+        assert rows[0]["credits"] > 0
+    finally:
+        eval_spend.reset_for_tests()
 
 
 def test_local_token_still_works_on_responses(upstream, active_run):

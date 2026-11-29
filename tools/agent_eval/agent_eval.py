@@ -18,8 +18,10 @@
 """
 import argparse
 import asyncio
+import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -57,10 +59,16 @@ ASK_PHRASES = ("告诉我", "多说", "补充一下", "你挑", "选一个", "�
 LIMIT_STOP_GRACE_SECONDS = 20.0
 EXPECT_KEYS = {"status", "plan", "asks", "tools_any", "tools_all", "tools_none", "actions", "actions_any",
                "new_nodes", "new_nodes_max", "max_rounds", "reply_any", "generations_min",
-               "min_tool_calls", "real_outputs_min", "table_rows_min", "any_of"}
+               "min_tool_calls", "real_outputs_min", "table_rows_min", "workers_min", "any_of"}
 NODE_KINDS = {"image", "video", "text", "table", "audio", "group", "prompt", "batch", "timeline"}
 # 真后端 SSE 里逐字增量很多，评测只留结构化事件；message_delta / reasoning_delta 不进内存。
-SKIP_SSE_EVENTS = {"message_delta", "reasoning_delta", "heartbeat", "worker", "self_check"}
+# worker 事件单独保留：多 agent 的派活 / 进度行是判 workers_min、核对工人真的干活的证据。
+SKIP_SSE_EVENTS = {"message_delta", "reasoning_delta", "heartbeat", "self_check"}
+# worker 进度行可能一条工具调用刷很多行（MCP 逐行 + 多 agent 状态变更），dump 里只留前 N 行，
+# 单行也只留前 M 字；被截掉的条数记在 run / summary 的 worker_events.dropped 里，不悄悄丢。
+WORKER_EVENT_LIMIT = 80
+WORKER_TEXT_LIMIT = 200
+WORKER_TEXT_FIELDS = {"line": 200, "message": 200, "title": 80, "reason": 120, "stage": 80}
 # Codex 的 MCP 工具名是 mcp:<server>/<tool>，tool 又带 novai_ 前缀；旧目录里还有 canvas_get 这类别名。
 TOOL_ALIASES = {
     "canvas_get": "get_canvas", "canvas_list": "list_canvases", "canvas_create": "create_canvas",
@@ -107,12 +115,14 @@ def _expect_problems(where, spec, allow_empty=False):
     unknown = set(spec) - EXPECT_KEYS
     if unknown:
         problems.append(where + "不认识的检查 " + "、".join(sorted(unknown)))
-    if "table_rows_min" in spec:
+    for key in ("table_rows_min", "workers_min"):
+        if key not in spec:
+            continue
         try:
-            if int(spec["table_rows_min"]) <= 0:
-                problems.append(where + "table_rows_min 要大于 0")
+            if int(spec[key]) <= 0:
+                problems.append(where + key + " 要大于 0")
         except (TypeError, ValueError):
-            problems.append(where + "table_rows_min 要是整数")
+            problems.append(where + key + " 要是整数")
     if "any_of" in spec:
         alternatives = spec.get("any_of")
         if not isinstance(alternatives, list) or not alternatives:
@@ -390,9 +400,61 @@ def probe_engine(base_url, timeout=20):
     return {"label": label, "forced": forced, "codex": codex, "error": "", "raw": info}
 
 
+def _trim_worker_event(data):
+    """worker 事件只留结构化字段 + 截短长文本，dump 不被逐行进度撑大。"""
+    data = data if isinstance(data, dict) else {}
+    kept = {}
+    for key, value in data.items():
+        if isinstance(value, str):
+            kept[key] = value[:WORKER_TEXT_FIELDS.get(key, WORKER_TEXT_LIMIT)]
+        elif isinstance(value, dict):
+            # slice / locks 这类小对象原样留；里面的长字符串同样截短
+            row = {}
+            for child_key, child in value.items():
+                if isinstance(child, str):
+                    row[child_key] = child[:WORKER_TEXT_LIMIT]
+                elif isinstance(child, (int, float, bool)) or child is None:
+                    row[child_key] = child
+            kept[key] = row
+        elif isinstance(value, (int, float, bool)) or value is None:
+            kept[key] = value
+    return kept
+
+
+class SseEventCollector(object):
+    """SSE -> 事件列表：逐字增量丢弃；worker 进度行保留但有条数上限。
+
+    上限只截「多出来的进度行」，不影响 step_start / done 这些判定用的事件；
+    被截掉多少记在 stats() 里，dump 和报告能看出是不是截过。
+    """
+
+    def __init__(self, worker_limit=WORKER_EVENT_LIMIT):
+        self.events = []
+        self.worker_limit = max(0, int(worker_limit))
+        self.worker_kept = 0
+        self.worker_dropped = 0
+
+    def add(self, name, data):
+        if not name or name in SKIP_SSE_EVENTS:
+            return
+        payload = data if isinstance(data, dict) else {}
+        if name == "worker":
+            if self.worker_kept >= self.worker_limit:
+                self.worker_dropped += 1
+                return
+            self.worker_kept += 1
+            payload = _trim_worker_event(payload)
+        self.events.append({"event": name, "data": payload})
+
+    def stats(self):
+        return {"kept": self.worker_kept, "dropped": self.worker_dropped,
+                "limit": self.worker_limit}
+
+
 def parse_sse_lines(lines):
-    """把 SSE 文本行折成 [{event, data}]；逐字增量事件丢弃，避免把整段输出留在内存里。"""
-    events, event = [], None
+    """把 SSE 文本行折成 [{event, data}]；逐字增量事件丢弃，worker 进度行限量保留。"""
+    collector = SseEventCollector()
+    event = None
     for line in lines:
         line = str(line or "").rstrip("\r\n")
         if line.startswith("event: "):
@@ -404,12 +466,11 @@ def parse_sse_lines(lines):
                 data = json.loads(raw)
             except ValueError:
                 data = None
-            if event and event not in SKIP_SSE_EVENTS:
-                events.append({"event": event, "data": data if isinstance(data, dict) else {}})
+            collector.add(event, data)
             continue
         if not line:
             event = None
-    return events
+    return collector.events
 
 
 def parse_budget_spec(text):
@@ -443,6 +504,25 @@ def _is_limit_event(data):
     return bool(("工具" in text or "边界" in text) and ("上限" in text or "达到" in text))
 
 
+def approve_limit_run(base_url, run_id, limit_id=""):
+    """--continue-on-model-limit：同意引擎的边界确认卡（allow=true），让它放宽一轮继续跑。
+
+    和面板上点「继续」同一个接口；只对 approval_request(kind=limit) 有意义。
+    """
+    rid = str(run_id or "").strip()
+    if not rid:
+        return False
+    quoted = urllib.parse.quote(rid)
+    body = {"allow": True}
+    if limit_id:
+        body["id"] = str(limit_id)
+    try:
+        http_json(base_url, "POST", "/api/agent/runs/" + quoted + "/approval", body, timeout=15)
+        return True
+    except Exception:
+        return False
+
+
 def stop_run_after_limit(base_url, run_id, limit_id=""):
     """撞工具上限后让运行马上收尾，返回实际用的接口名（写进证据，方便核对）。
 
@@ -470,7 +550,8 @@ def stop_run_after_limit(base_url, run_id, limit_id=""):
     return ""
 
 
-def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
+def stream_agent_run(base_url, payload, timeout=600, budget_grant=None,
+                     continue_on_limit=False, max_limit_continues=3):
     """POST /api/agent/run 并读完 SSE；超时 / HTTP 错误都记成这条用例的 error，不中断整轮。
 
     budget_grant：托管档授权（和面板上点「授权」同一个 POST /api/agent/runs/{run_id}/budget）。
@@ -479,13 +560,17 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
 
     撞到工具调用上限时不能干等：检测到 step_start 次数到引擎上限、或收到 approval_request(kind=limit)
     就向运行发「不继续」，再按当前事件记分收尾（最多再等 LIMIT_STOP_GRACE_SECONDS 秒拿 done）。
+
+    continue_on_limit=True（--continue-on-model-limit）时反过来：收到边界确认卡就 POST approval
+    {allow: true} 同意继续，最多同意 max_limit_continues 次（给真跑长任务验证用）。步数到上限
+    不再触发收尾——边界由引擎的确认卡说了算，否则一放宽就被评测自己中断。
     """
     url = base_url.rstrip("/") + "/api/agent/run"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
     started = time.monotonic()
-    events = []
+    collector = SseEventCollector()
     error = ""
     event_name = None
     grant_result = None
@@ -496,6 +581,13 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
     limit_stop = ""
     limit_ids_sent = set()
     stop_deadline = None
+    limit_events = 0
+    limit_approvals = 0
+    approve_ids = set()
+    try:
+        continues_left = max(0, int(max_limit_continues or 0))
+    except (TypeError, ValueError):
+        continues_left = 0
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             for raw in resp:
@@ -513,8 +605,7 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
                     except ValueError:
                         parsed = None
                     payload_data = parsed if isinstance(parsed, dict) else {}
-                    if event_name and event_name not in SKIP_SSE_EVENTS:
-                        events.append({"event": event_name, "data": payload_data})
+                    collector.add(event_name, payload_data)
                     triggered, trigger_id = False, ""
                     # run_start 一到就授权：producer 还要先跑模型，赶在第一个生成步骤的预算闸门之前
                     if event_name == "run_start":
@@ -537,16 +628,32 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
                                                     "error": f"{type(exc).__name__}: {exc}"}
                     elif event_name == "step_start":
                         step_starts += 1
-                        if limit_cap and step_starts >= limit_cap and not limit_hit:
+                        # --continue-on-model-limit：步数到上限不算收尾，交给引擎的确认卡
+                        if limit_cap and step_starts >= limit_cap and not limit_hit \
+                                and not continue_on_limit:
                             limit_hit, triggered = True, True
                     elif event_name == "approval_request" and _is_limit_event(payload_data):
-                        limit_hit = True
+                        limit_events += 1
                         trigger_id = str(payload_data.get("id") or "")
-                        triggered = bool(trigger_id and trigger_id not in limit_ids_sent)
+                        if continue_on_limit and trigger_id and trigger_id not in approve_ids \
+                                and continues_left > 0:
+                            approve_ids.add(trigger_id)
+                            if run_id and approve_limit_run(base_url, run_id, trigger_id):
+                                continues_left -= 1
+                                limit_approvals += 1
+                            else:
+                                # 同意不了：退回「不继续」，别把整条用例拖到超时
+                                limit_hit = True
+                                triggered = bool(trigger_id not in limit_ids_sent)
+                        else:
+                            limit_hit = True
+                            triggered = bool(trigger_id and trigger_id not in limit_ids_sent)
                     elif event_name in ("error", "done") and _is_limit_event(payload_data):
                         # 事件里明说到了工具调用上限：即使还没收到确认卡也按上限处理
-                        limit_hit = True
-                        triggered = not limit_stop
+                        # 继续模式下引擎自己已经收尾了，没有卡可解，别再发「不继续」
+                        if not continue_on_limit:
+                            limit_hit = True
+                            triggered = not limit_stop
                     if triggered and run_id:
                         used = stop_run_after_limit(base_url, run_id, trigger_id)
                         if trigger_id:
@@ -575,8 +682,10 @@ def stream_agent_run(base_url, payload, timeout=600, budget_grant=None):
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
     seconds = round(time.monotonic() - started, 1)
-    return {"events": events, "seconds": seconds, "error": error, "budget_grant": grant_result,
-            "limit_hit": limit_hit, "limit_stop": limit_stop}
+    return {"events": collector.events, "seconds": seconds, "error": error,
+            "budget_grant": grant_result, "limit_hit": limit_hit, "limit_stop": limit_stop,
+            "limit_events": limit_events, "limit_approvals": limit_approvals,
+            "worker_events": collector.stats()}
 
 
 def get_canvas_live(base_url, canvas_id, timeout=30):
@@ -628,7 +737,7 @@ THINK_LEVELS = ("low", "mid", "high", "xhigh", "max")
 
 
 def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeout=600, autonomy="",
-                  budget_grant=None, think_level=""):
+                  budget_grant=None, think_level="", continue_on_limit=False, max_limit_continues=3):
     """在同一张画布上发一轮指令（多轮用例就是同一个 canvas_id 发多次，和面板里连着说话一致）。"""
     focus = case.get("focus") or {}
     payload = {
@@ -650,7 +759,9 @@ def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeo
     if autonomy:
         # 空串不写这个字段，保持老行为（后端按 collab 处理）
         payload["autonomy"] = autonomy
-    run = stream_agent_run(base_url, payload, timeout=timeout, budget_grant=budget_grant)
+    run = stream_agent_run(base_url, payload, timeout=timeout, budget_grant=budget_grant,
+                           continue_on_limit=continue_on_limit,
+                           max_limit_continues=max_limit_continues)
     run_id = ""
     for event in run["events"]:
         if event.get("event") == "run_start":
@@ -664,11 +775,15 @@ def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeo
         after = {"nodes": [], "connections": []}
     return {"events": run["events"], "seconds": run["seconds"], "error": run["error"],
             "budget_grant": run.get("budget_grant"), "after": after, "run_id": run_id,
-            "limit_hit": bool(run.get("limit_hit")), "limit_stop": str(run.get("limit_stop") or "")}
+            "limit_hit": bool(run.get("limit_hit")), "limit_stop": str(run.get("limit_stop") or ""),
+            "limit_events": int(run.get("limit_events") or 0),
+            "limit_approvals": int(run.get("limit_approvals") or 0),
+            "worker_events": run.get("worker_events") or {}}
 
 
 def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint="", autonomy="",
-                  budget_grant=None, execute=True, think_level=""):
+                  budget_grant=None, execute=True, think_level="", continue_on_limit=False,
+                  max_limit_continues=3):
     """走真实 HTTP /api/agent/run + SSE 跑一条用例；事件形状对 Codex / legacy 都原样保留。
 
     多轮用例（case.turns）每轮单独发一次请求、共用同一张画布，事件上带 turn 序号；
@@ -680,7 +795,8 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
     except Exception as exc:
         return {"events": [], "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
                 "seconds": 0.0, "error": f"建画布失败：{type(exc).__name__}: {exc}",
-                "engine_hint": engine_hint, "canvas_id": "", "turns": []}
+                "engine_hint": engine_hint, "canvas_id": "", "turns": [],
+                "worker_events": {"kept": 0, "dropped": 0, "limit": WORKER_EVENT_LIMIT}}
     instructions = case_instructions(case)
     records, events, errors = [], [], []
     total_seconds = 0.0
@@ -688,11 +804,18 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
     last_grant = None
     limit_hit = False
     limit_stop = ""
+    limit_events = 0
+    limit_approvals = 0
+    worker_events = {"kept": 0, "dropped": 0, "limit": WORKER_EVENT_LIMIT}
     for index, text in enumerate(instructions):
         turn = run_turn_live(base_url, canvas_id, case, text, provider, model, timeout=timeout,
-                             autonomy=autonomy, budget_grant=budget_grant, think_level=think_level)
+                             autonomy=autonomy, budget_grant=budget_grant, think_level=think_level,
+                             continue_on_limit=continue_on_limit,
+                             max_limit_continues=max_limit_continues)
         for event in turn["events"]:
             events.append(dict(event, turn=index + 1))
+        for key in ("kept", "dropped"):
+            worker_events[key] += int((turn.get("worker_events") or {}).get(key) or 0)
         total_seconds += float(turn["seconds"] or 0)
         if turn["error"]:
             errors.append((f"第 {index + 1} 轮：" + turn["error"]) if len(instructions) > 1 else turn["error"])
@@ -700,13 +823,17 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
             last_grant = turn["budget_grant"]
         limit_hit = bool(limit_hit or turn.get("limit_hit"))
         limit_stop = str(limit_stop or turn.get("limit_stop") or "")
+        limit_events += int(turn.get("limit_events") or 0)
+        limit_approvals += int(turn.get("limit_approvals") or 0)
         records.append({"index": index + 1, "instruction": text, "before": peek, "after": turn["after"],
                         "events": turn["events"], "seconds": turn["seconds"],
                         "error": turn["error"], "run_id": turn.get("run_id", ""),
                         "limit_hit": bool(turn.get("limit_hit")),
-                        "limit_stop": str(turn.get("limit_stop") or "")})
+                        "limit_stop": str(turn.get("limit_stop") or ""),
+                        "limit_events": int(turn.get("limit_events") or 0),
+                        "limit_approvals": int(turn.get("limit_approvals") or 0)})
         peek = turn["after"]
-        if turn.get("limit_hit"):
+        if turn.get("limit_hit") and not turn.get("limit_approvals"):
             # 撞工具上限已经按「不继续」收尾：后面的轮次不再发请求，直接按当前状态记分
             break
     after = records[-1]["after"] if records else (before or {"nodes": [], "connections": []})
@@ -714,7 +841,9 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
            "error": "；".join(errors), "engine_hint": engine_hint, "canvas_id": canvas_id,
            "autonomy": autonomy, "think_level": str(think_level or "").strip().lower(),
            "budget_grant": last_grant, "turns": records,
-           "limit_hit": limit_hit, "limit_stop": limit_stop}
+           "limit_hit": limit_hit, "limit_stop": limit_stop,
+           "limit_events": limit_events, "limit_approvals": limit_approvals,
+           "worker_events": worker_events}
     if execute and case.get("execute"):
         run["real"] = execute_pending_generation(base_url, canvas_id, case, run)
         # 真实生成的等待时间要算进这条用例的耗时，否则报告里的秒数会少一半
@@ -1215,7 +1344,8 @@ def _budget_estimator():
 
 
 # ---------------------------------------------------------------------------
-# 预算守卫：按 done.usage 的 token 估模型积分，累计到阈值就不再开下一条用例
+# 预算守卫（旧口径，已废弃）：按 done.usage 的 token 估模型积分，累计到阈值就不再开下一条用例。
+# 新口径见下面的 SpendLogGuard：以后端 eval_spend 记的实际用量计价，不再估售价。
 # ---------------------------------------------------------------------------
 DEFAULT_WORKER_OUTPUT_FACTOR = 1.5
 WORKER_TOOLS = {"dispatch_worker", "check_worker", "list_workers", "cancel_worker", "approve_spend"}
@@ -1267,11 +1397,52 @@ def usage_from_events(events):
     return total
 
 
+def workers_from_events(events, run=None):
+    """这次运行真的派出了哪些多 agent 工人（去重后返回 worker_id 清单）。
+
+    以 done.changes.workers 的终态账本为准；worker 事件补漏（可能被条数上限截断）。
+    MCP 工具进度行也是 worker 事件，但 id 是 "mcp:<itemId>"、没有 task_id——那是工具进度，
+    不是工人，不能数进来，否则单 agent 的批量任务也会被当成派过活。
+    """
+    workers, seen = [], set()
+
+    def add(worker_id, source, status=""):
+        value = str(worker_id or "").strip()
+        if not value or value in seen:
+            return
+        seen.add(value)
+        workers.append({"worker_id": value, "source": source, "status": str(status or "")})
+
+    done = next((e.get("data") or {} for e in reversed(events or []) if e.get("event") == "done"), {})
+    changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
+    for row in (changes.get("workers") if isinstance(changes, dict) else None) or []:
+        if isinstance(row, dict):
+            add(row.get("worker_id") or row.get("run_id") or row.get("id"), "done.changes",
+                row.get("status"))
+    for event in events or []:
+        if str(event.get("event") or "") != "worker":
+            continue
+        data = event.get("data") or {}
+        if not (data.get("worker_id") or data.get("task_id")):
+            continue
+        add(data.get("worker_id") or data.get("run_id") or data.get("id"), "worker",
+            data.get("status"))
+    if isinstance(run, dict):
+        for turn in run.get("turns") or []:
+            if not isinstance(turn, dict):
+                continue
+            for worker in workers_from_events(turn.get("events") or []):
+                add(worker["worker_id"], "turn." + worker["source"], worker.get("status"))
+    return workers
+
+
 def run_has_workers(events, run=None):
     """这次运行有没有派活（有 worker 就保守把输出 token ×1.5 估积分）。
 
-    worker 事件本身在 SKIP_SSE_EVENTS 里（不进内存），所以还要看 step_start 的派活工具名。
+    worker 事件可能被 WORKER_EVENT_LIMIT 截断，所以还看 done.changes.workers 和 step_start 的派活工具名。
     """
+    if workers_from_events(events, run):
+        return True
     for event in events or []:
         name = str(event.get("event") or "")
         if name == "worker":
@@ -1281,11 +1452,6 @@ def run_has_workers(events, run=None):
         tool = normalize_tool_name((event.get("data") or {}).get("tool"))
         if tool in WORKER_TOOLS:
             return True
-    done = next((e.get("data") or {} for e in reversed(events or []) if e.get("event") == "done"), {})
-    changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
-    workers = changes.get("workers") if isinstance(changes, dict) else None
-    if workers:
-        return True
     if isinstance(run, dict):
         for turn in run.get("turns") or []:
             if isinstance(turn, dict) and run_has_workers(turn.get("events") or []):
@@ -1316,8 +1482,11 @@ def estimate_model_credits(model, input_tokens, output_tokens, provider="",
 
 
 class ModelCreditsGuard(object):
-    """累计估算积分，到阈值就不再开下一条用例（0=不限）。"""
+    """累计估算积分，到阈值就不再开下一条用例（0=不限）。
 
+    已废弃（--max-model-credits）：这是按售价估的，不是真实账单；新版评测用 SpendLogGuard
+    以后端 eval_spend 的实际用量计价。留着只为了老报告和老命令还能跑。
+    """
     def __init__(self, max_credits=0.0, model="", provider="", worker_factor=DEFAULT_WORKER_OUTPUT_FACTOR,
                  log=None):
         self.max_credits = float(max_credits or 0)
@@ -1329,6 +1498,7 @@ class ModelCreditsGuard(object):
         self.spent_cost = 0.0
         self.cases = []
         self.skipped_cases = []
+        self.skip_reasons = {}
 
     @property
     def enabled(self):
@@ -1337,10 +1507,12 @@ class ModelCreditsGuard(object):
     def should_stop(self):
         return self.enabled and self.spent + 1e-9 >= self.max_credits
 
-    def skip(self, case_id):
+    def skip(self, case_id, reason=""):
         case_id = str(case_id or "")
         if case_id and case_id not in self.skipped_cases:
             self.skipped_cases.append(case_id)
+        if case_id and reason:
+            self.skip_reasons[case_id] = str(reason)
 
     def record(self, events, case_id="", attempt=1, run=None):
         if not self.enabled:
@@ -1372,12 +1544,178 @@ class ModelCreditsGuard(object):
         return row
 
     def summary(self):
-        return {"enabled": self.enabled, "max_model_credits": self.max_credits,
+        return {"enabled": self.enabled, "deprecated": True,
+                "source": "estimated_sale_price",
+                "max_model_credits": self.max_credits,
                 "credits_model": self.model, "provider": self.provider,
                 "worker_factor": self.worker_factor,
                 "spent_price": self.spent, "spent_cost": self.spent_cost,
+                "used_credits": self.spent,
                 "stopped_by_budget": bool(self.skipped_cases),
-                "skipped_cases": list(self.skipped_cases), "cases": list(self.cases)}
+                "skipped_cases": list(self.skipped_cases),
+                "skip_reasons": dict(self.skip_reasons), "cases": list(self.cases)}
+
+
+# ---------------------------------------------------------------------------
+# 评测花费守卫：以后端 eval_spend 的 JSONL 实际用量计价为准
+# ---------------------------------------------------------------------------
+ENV_SPEND_LOG = "NOVAI_EVAL_SPEND_LOG"
+ENV_SPEND_CAP = "NOVAI_EVAL_SPEND_CAP"
+SPEND_CAP_CODE = "eval_spend_cap"
+SPEND_CAP_TEXT = "评测花费达到上限"
+SPEND_PRICING_NOTE = ("守卫 = 后端 server/agent_engine/eval_spend.py 逐请求 usage × "
+                      "APIMart diamond 档（缓存输入按输入价 10%）累计的 credits，是实际用量计价，"
+                      "不是售价估算")
+
+
+def spend_log_arg(value=""):
+    """--spend-log 没给就用环境变量 NOVAI_EVAL_SPEND_LOG（和后端读同一个变量）。"""
+    return str(value or os.environ.get(ENV_SPEND_LOG) or "").strip()
+
+
+def spend_cap_arg(value=None):
+    """--spend-cap 没给就用 NOVAI_EVAL_SPEND_CAP；非法 / 非正数按 0（只记账、不拦）。"""
+    raw = value if value is not None else os.environ.get(ENV_SPEND_CAP)
+    try:
+        number = float(str(raw if raw is not None else "").strip())
+    except (TypeError, ValueError):
+        return 0.0
+    return number if number > 0 else 0.0
+
+
+def read_spend_rows(path):
+    """读 eval_spend 的 JSONL 行；坏行直接跳过（进程被杀可能留半行，不能因此整份账作废）。"""
+    rows = []
+    path = str(path or "").strip()
+    if not path or not os.path.isfile(path):
+        return rows
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for raw in fh:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        return []
+    return rows
+
+
+def spend_rows_credits(rows):
+    total = 0.0
+    for row in rows or []:
+        try:
+            total += float((row or {}).get("credits") or 0.0)
+        except (TypeError, ValueError):
+            continue
+    return round(total, 6)
+
+
+def spend_cap_hit(events, error=""):
+    """这条用例是不是因为 eval_spend_cap 结束的。
+
+    后端把上游 400 转成 error 事件的 code=eval_spend_cap，再补一条 done failed（消息
+    「评测花费达到上限」）；评测侧也可能只拿到 HTTP 400/402 的错误字符串。按 body 的 code 认，
+    不只看状态码——所以这里同时认 code 字段、事件文本和 error 字符串。
+    """
+    for event in events or []:
+        if str(event.get("event") or "") not in ("error", "done", "approval_request"):
+            continue
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if str(data.get("code") or "") == SPEND_CAP_CODE:
+            return {"hit": True,
+                    "detail": str(data.get("message") or SPEND_CAP_CODE).strip()[:200]}
+        text = (str(data.get("message") or "") + " " + str(data.get("summary") or "")).strip()
+        if SPEND_CAP_CODE in text or SPEND_CAP_TEXT in text:
+            return {"hit": True, "detail": text[:200]}
+    text = str(error or "")
+    if SPEND_CAP_CODE in text or SPEND_CAP_TEXT in text:
+        return {"hit": True, "detail": text.strip()[:200]}
+    return {"hit": False, "detail": ""}
+
+
+class SpendLogGuard(object):
+    """把后端 eval_spend 的 JSONL 当守卫数：累计 credits 到上限就不再开下一条用例。
+
+    与 ModelCreditsGuard（按售价估算）的区别：这里每一分钱都是后端按真实 usage × diamond 档
+    记下来的，不猜、不乘 worker 系数。日志是后端和评测脚本之间唯一的共享事实，所以每条用例
+    跑完重读一次，只把「这次新追加的行」记到这条用例头上（run_id 能对上就按 run_id 认）。
+    """
+
+    def __init__(self, log_path="", cap=0.0, log=None):
+        self.log_path = str(log_path or "").strip()
+        self.cap = float(cap or 0)
+        self.log = log or (lambda *_a, **_k: None)
+        # 开局先把日志里已有的行读进来：之前跑过的账算「累计」，但不能记到本次第一条用例头上
+        self.rows = read_spend_rows(self.log_path) if self.log_path else []  # type: list
+        self.cases = []
+        self.skipped_cases = []
+        self.skip_reasons = {}
+
+    @property
+    def enabled(self):
+        return bool(self.log_path)
+
+    def used(self):
+        return spend_rows_credits(read_spend_rows(self.log_path))
+
+    def should_stop(self):
+        return bool(self.enabled and self.cap > 0 and self.used() >= self.cap - 1e-9)
+
+    def skip(self, case_id, reason=""):
+        case_id = str(case_id or "")
+        if not case_id:
+            return
+        if case_id not in self.skipped_cases:
+            self.skipped_cases.append(case_id)
+        if reason:
+            self.skip_reasons[case_id] = str(reason)
+
+    def poll(self):
+        """读日志，返回本次新追加的行（已记过的行不重复计数）。"""
+        rows = read_spend_rows(self.log_path)
+        fresh = rows[len(self.rows):] if len(rows) >= len(self.rows) else rows
+        self.rows = rows
+        return fresh
+
+    def record(self, events, case_id="", attempt=1, run=None):
+        if not self.enabled:
+            return None
+        fresh = self.poll()
+        run_id = ""
+        for event in events or []:
+            if event.get("event") == "run_start":
+                run_id = str((event.get("data") or {}).get("run_id") or "")
+                break
+        matched = [row for row in fresh if run_id and str(row.get("run_id") or "") == run_id]
+        picked = matched or fresh
+        row = {"id": str(case_id or ""), "attempt": int(attempt or 1), "run_id": run_id,
+               "rows": len(picked), "matched_run_id": bool(matched),
+               "credits": spend_rows_credits(picked),
+               "cumulative": spend_rows_credits(self.rows),
+               "models": sorted({str(item.get("model") or "") for item in picked
+                                 if str(item.get("model") or "")})}
+        self.cases.append(row)
+        cap_text = (" / 上限 %s" % self.cap) if self.cap > 0 else ""
+        self.log("  · 守卫积分（实际用量计价）：%s 第 %d 次 %s（%d 条请求，累计 %s%s）"
+                 % (row["id"] or "?", row["attempt"], row["credits"], row["rows"],
+                    row["cumulative"], cap_text))
+        return row
+
+    def summary(self):
+        return {"enabled": self.enabled, "source": "backend_usage",
+                "pricing_note": SPEND_PRICING_NOTE,
+                "spend_log": self.log_path, "spend_cap": self.cap,
+                "used_credits": self.used() if self.enabled else 0.0,
+                "rows": len(self.rows),
+                "stopped_by_budget": bool(self.skipped_cases),
+                "skipped_cases": list(self.skipped_cases),
+                "skip_reasons": dict(self.skip_reasons), "cases": list(self.cases)}
 
 
 def estimate_credits_from_events(events):
@@ -1443,8 +1781,22 @@ def summarize_run(run, main=None):
         text = str(data.get("summary") or data.get("message") or "")
         if str(data.get("kind") or "") == "limit" or ("工具" in text and ("上限" in text or "边界" in text)):
             limit_hits += 1
+    limit_events = int(run.get("limit_events") or 0)
+    if limit_events:
+        limit_hits = max(limit_events, limit_hits)
     if run.get("limit_hit"):
         limit_hits = max(1, limit_hits)
+    limit_approvals = int(run.get("limit_approvals") or 0)
+    # 评测花费到顶：后端发 error(code=eval_spend_cap) + done failed，这条用例就地结束、不重试
+    spend_stop = spend_cap_hit(events, run.get("error") or "")
+    if not spend_stop["hit"]:
+        for record in run.get("turns") or []:
+            if not isinstance(record, dict):
+                continue
+            nested = spend_cap_hit(record.get("events") or [], record.get("error") or "")
+            if nested["hit"]:
+                spend_stop = nested
+                break
 
     # 多轮：每轮单独一把 run，逐轮再算一遍摘要；总分只看整条 conversation，逐轮用于 turn_expect
     turns = []
@@ -1456,7 +1808,9 @@ def summarize_run(run, main=None):
                                       "after": record.get("after") or {},
                                       "seconds": record.get("seconds") or 0,
                                       "error": record.get("error") or "",
-                                      "limit_hit": record.get("limit_hit") or False})
+                                      "limit_hit": record.get("limit_hit") or False,
+                                      "limit_events": record.get("limit_events") or 0,
+                                      "limit_approvals": record.get("limit_approvals") or 0})
         turn_summary["instruction"] = str(record.get("instruction") or "")
         turn_summary["run_id"] = str(record.get("run_id") or "")
         turn_summary["error"] = str(record.get("error") or "")
@@ -1469,6 +1823,7 @@ def summarize_run(run, main=None):
         planned_generations = sum(int(turn.get("planned_generations") or turn.get("generations") or 0)
                                   for turn in turns)
         limit_hits = sum(int(turn.get("limit_hits") or 0) for turn in turns) or limit_hits
+        limit_approvals = sum(int(turn.get("limit_approvals") or 0) for turn in turns) or limit_approvals
     else:
         changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
         generations = int(changes.get("generations") or 0) if isinstance(changes.get("generations"), int) else 0
@@ -1519,6 +1874,8 @@ def summarize_run(run, main=None):
     engine = str(run_start.get("engine") or run.get("engine_hint") or "")
     if fallback and not run_start.get("engine"):
         engine = "legacy(fallback)"
+    workers = workers_from_events(events, run)
+    worker_events = run.get("worker_events") if isinstance(run.get("worker_events"), dict) else {}
     return {
         "tools": tools,
         "steps": step_list,
@@ -1535,6 +1892,9 @@ def summarize_run(run, main=None):
         "planned_generations": planned_generations,
         "limit_hit": bool(limit_hits),
         "limit_hits": limit_hits,
+        "limit_approvals": limit_approvals,
+        "spend_cap_hit": bool(spend_stop["hit"]),
+        "spend_cap_detail": str(spend_stop.get("detail") or ""),
         "engine": engine,
         "run_start_engine": str(run_start.get("engine") or ""),
         "engine_fallback": fallback,
@@ -1553,6 +1913,8 @@ def summarize_run(run, main=None):
         "turns": turns,
         "real": real,
         "real_outputs": real_outputs,
+        "workers": workers,
+        "worker_events": worker_events,
     }
 
 
@@ -1708,6 +2070,13 @@ def score_case(case, summary, error=""):
         check(f"某张表行数 ≥{need}", bool(hits),
               "；".join(f"{t.get('title') or t.get('id')} {int(t.get('rows') or 0)} 行" for t in tables)
               or "画布上没有表格")
+    if "workers_min" in expect:
+        need = int(expect["workers_min"])
+        workers = [w for w in summary.get("workers") or [] if isinstance(w, dict)]
+        detail = f"实际 {len(workers)} 个"
+        if workers:
+            detail += "：" + "、".join(str(w.get("worker_id") or "") for w in workers)
+        check(f"派活工人 ≥{need} 个", len(workers) >= need, detail)
     if "max_rounds" in expect:
         check(f"轮数 ≤{expect['max_rounds']}", 0 < summary["rounds"] <= int(expect["max_rounds"]) or
               (summary["rounds"] == 0 and not error), f"实际 {summary['rounds']} 轮")
@@ -1786,11 +2155,31 @@ def build_report(results, meta):
                      "avg_planned_generations": _avg([
                          r.get("planned_generations", r.get("generations")) for r in runs], 1) or 0.0,
                      "limit_hits": sum(1 for r in runs if r.get("limit_hit")),
+                     "workers": max([len(r.get("workers") or []) for r in runs] or [0]),
                      "avg_credits": _avg([r.get("credits") for r in runs if r.get("credits") is not None], 1),
                      "failed_checks": sorted({c["check"] for r in runs for c in r["checks"] if not c["ok"]})})
     total = len(results)
     credits = [r.get("credits") for r in results if r.get("credits") is not None]
+    spend = meta.get("spend") if isinstance(meta.get("spend"), dict) else {}
+    skip_reasons = spend.get("skip_reasons") if isinstance(spend.get("skip_reasons"), dict) else {}
+    guard_deprecated = str(spend.get("source") or "") == "estimated_sale_price"
+    guard_note = spend.get("pricing_note") or SPEND_PRICING_NOTE
+    if guard_deprecated:
+        guard_note = ("已废弃口径：按 %s 售价估算积分（--max-model-credits），不是真实账单；"
+                      "改用 --spend-log 以后端实际用量计价" % (spend.get("credits_model") or ""))
     return {"meta": meta, "summary": {
+        "credits_guard": spend.get("used_credits") if spend.get("enabled") else None,
+        "credits_guard_note": guard_note,
+        "credits_guard_source": spend.get("source") or "",
+        "credits_guard_deprecated": guard_deprecated,
+        "credits_guard_cap": (spend.get("spend_cap") or spend.get("max_model_credits"))
+        if spend.get("enabled") else None,
+        "credits_bill": meta.get("bill_credits"),
+        "credits_bill_status": "核对过" if meta.get("bill_credits") is not None else "待核对",
+        "spend_log": spend.get("spend_log") or "",
+        "stopped_by_spend_cap": any(str(v) == "spend_cap" for v in skip_reasons.values()),
+        "skipped_cases": list(spend.get("skipped_cases") or []),
+        "limit_approvals": sum(int(r.get("limit_approvals") or 0) for r in results),
         "cases": len(rows), "runs": total,
         "engine": meta.get("engine", ""),
         "pass_rate": round(sum(1 for r in results if r["passed"]) / total, 3) if total else 0.0,
@@ -1802,6 +2191,7 @@ def build_report(results, meta):
         "avg_planned_generations": _avg([
             r.get("planned_generations", r.get("generations")) for r in results], 1) or 0.0,
         "limit_hits": sum(1 for r in results if r.get("limit_hit")),
+        "workers": max([len(r.get("workers") or []) for r in results] or [0]),
         "avg_credits": _avg(credits, 1) if credits else None,
         "credits_label": meta.get("credits_label") or "积分",
         "credits_note": meta.get("credits_note") or CREDITS_NOTE},
@@ -1983,9 +2373,34 @@ def render_markdown(report, diff=None):
              f"{_fmt(s.get('avg_generations'))} 次　"
              f"平均{s.get('credits_label') or '积分'} {_fmt(s.get('avg_credits'))}"
              f"（{s.get('credits_note') or CREDITS_NOTE}）", ""]
+    guard_value = s.get("credits_guard")
+    bill_value = s.get("credits_bill")
+    if guard_value is None:
+        guard_cell, guard_why = "未启用", "没给 --spend-log / NOVAI_EVAL_SPEND_LOG"
+    else:
+        guard_cell = _fmt(round(float(guard_value), 6))
+        guard_why = s.get("credits_guard_note") or SPEND_PRICING_NOTE
+        if s.get("credits_guard_cap"):
+            guard_why += "；上限 %s" % s.get("credits_guard_cap")
+    bill_cell = "待核对" if bill_value is None else _fmt(round(float(bill_value), 6))
+    bill_why = ("已和 APIMart 账单核对" if bill_value is not None
+                else "跑完把 APIMart 账单总积分用 --bill-credits 传进来再对")
+    lines += ["| 花费口径 | 积分 | 口径 / 说明 |", "|---|---|---|",
+              f"| 守卫（实际用量计价） | {guard_cell} | {guard_why} |",
+              f"| 账单（--bill-credits） | {bill_cell} | {bill_why} |", ""]
     limit_hits = int(s.get("limit_hits") or 0)
     if limit_hits:
-        lines += [f"撞工具调用上限 {limit_hits} 次：已按「不继续」立即收尾记分，不再等单条超时。", ""]
+        approvals = int(s.get("limit_approvals") or 0)
+        if approvals:
+            tail = "全部同意继续" if approvals >= limit_hits else "其余按「不继续」收尾"
+            lines += [f"撞工具调用上限 {limit_hits} 次：其中 {approvals} 次按 --continue-on-model-limit "
+                      f"同意继续（POST approval allow=true），{tail}。", ""]
+        else:
+            lines += [f"撞工具调用上限 {limit_hits} 次：已按「不继续」立即收尾记分，不再等单条超时。", ""]
+    if s.get("stopped_by_spend_cap"):
+        skipped = "、".join(s.get("skipped_cases") or []) or "无"
+        lines += [f"评测花费到顶（code={SPEND_CAP_CODE}）：最后一个用例就地结束，不再开新用例；"
+                  f"跳过的用例：{skipped}。", ""]
     if diff is not None:
         lines += ["## 和上次比", ""]
         if not diff:
@@ -1994,12 +2409,13 @@ def render_markdown(report, diff=None):
             lines.append(f"- {'↓' if d['delta'] < 0 else '↑'} {d['title']}（{d['id']}）：{d['before'] * 100:.0f} → {d['after'] * 100:.0f}")
         lines.append("")
     lines += ["## 各用例", "",
-              f"| 用例 | 类别 | 通过率 | 得分 | 工具调用 | 轮数 | 耗时(秒) | 计划生成 | 真生成 | "
+              f"| 用例 | 类别 | 通过率 | 得分 | 工具调用 | 工人 | 轮数 | 耗时(秒) | 计划生成 | 真生成 | "
               f"{s.get('credits_label') or '积分'} | 没过的检查 |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for c in report["cases"]:
         lines.append(f"| {c['title']}（{c['id']}） | {c['category']} | {c['pass_rate'] * 100:.0f}% | {c['score'] * 100:.0f} | "
-                     f"{_fmt(c.get('avg_tool_calls'))} | {_fmt(c.get('avg_rounds'))} | {_fmt(c.get('avg_seconds'))} | "
+                     f"{_fmt(c.get('avg_tool_calls'))} | {c.get('workers') or 0} | {_fmt(c.get('avg_rounds'))} | "
+                     f"{_fmt(c.get('avg_seconds'))} | "
                      f"{_fmt(c.get('avg_planned_generations'))} | {_fmt(c.get('avg_generations'))} | "
                      f"{_fmt(c.get('avg_credits'))} | {'；'.join(c['failed_checks']) or '—'} |")
     return "\n".join(lines) + "\n"
@@ -2059,12 +2475,17 @@ def _result_record(case, attempt, run, summary, scored):
             "planned_generations": summary.get("planned_generations", summary["generations"]),
             "limit_hit": bool(summary.get("limit_hit")),
             "limit_hits": int(summary.get("limit_hits") or 0),
+            "limit_approvals": int(summary.get("limit_approvals") or 0),
+            "spend_cap_hit": bool(summary.get("spend_cap_hit")),
+            "spend_cap_detail": str(summary.get("spend_cap_detail") or ""),
             "limit_stop": run.get("limit_stop", ""),
             "canvas_id": run.get("canvas_id", ""), "error": run["error"],
             "message": summary["message"][:600], "failures": summary["failures"][:6],
             "run_id": summary.get("run_id", ""),
             "real_outputs": len(summary.get("real_outputs") or []),
             "real": summary.get("real") or {},
+            "workers": summary.get("workers") or [],
+            "worker_events": summary.get("worker_events") or {},
             "turns": _turn_records(summary.get("turns") or [])}
 
 
@@ -2072,12 +2493,28 @@ def _log_result(log, scored, summary, seconds):
     bad = [c["check"] for c in scored["checks"] if not c["ok"]]
     credits = "—" if summary.get("credits") is None else summary.get("credits")
     limit = "，撞工具调用上限已收尾" if summary.get("limit_hit") else ""
+    if summary.get("limit_approvals"):
+        limit = "，其中同意继续 %s 次" % summary.get("limit_approvals")
+    spend = "，花费到上限（eval_spend_cap）" if summary.get("spend_cap_hit") else ""
     log(("  ✓ 通过" if scored["passed"] else "  ✗ 没过：" + "；".join(bad))
         + f"（工具 {summary.get('tool_calls', 0)}，{summary.get('rounds', 0)} 轮，{seconds} 秒，"
-          f"积分 {credits}{limit}）")
+          f"积分 {credits}{limit}{spend}）")
 
 
-def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
+def case_for_mode(case, multi_agent=False):
+    """按运行模式决定哪些检查生效：workers_min 只在多 agent 后端（NOVAI_AGENT_MULTI_AGENT=1）才有意义。
+
+    普通全量不加 --multi-agent 时把这条检查摘掉，避免同一份 cases.json 在单 agent 下把 batch-scenes 判失败；
+    原始 case 不动，dump 里仍记完整用例，重算时按 --multi-agent 决定用哪套。
+    """
+    if multi_agent or "workers_min" not in (case.get("expect") or {}):
+        return case
+    clone = json.loads(json.dumps(case, ensure_ascii=False))
+    clone["expect"].pop("workers_min", None)
+    return clone
+
+
+def run_all(main, cases, chat, repeat=1, timeout=600, log=print, multi_agent=False):
     """进程内模式：import main 直调 legacy 循环。多轮 / 真实生成用例要真实 HTTP，跳过（见 README）。"""
     results = []
     for case in cases:
@@ -2088,7 +2525,7 @@ def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
             log(f"▶ {case['id']}（{attempt + 1}/{repeat}）{case['instruction'][:40]}")
             run = asyncio.run(run_case_async(main, case, chat, timeout=timeout))
             summary = summarize_run(run, main)
-            scored = score_case(case, summary, run["error"])
+            scored = score_case(case_for_mode(case, multi_agent), summary, run["error"])
             results.append(_result_record(case, attempt, run, summary, scored))
             _log_result(log, scored, summary, run["seconds"])
     return results
@@ -2096,32 +2533,64 @@ def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
 
 def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=600, log=print,
                  engine_hint="", dump_dir=None, autonomy="", budget_grant=None, execute=True,
-                 think_level="", guard=None):
+                 think_level="", guard=None, multi_agent=False, continue_on_limit=False,
+                 max_limit_continues=3):
     """真后端模式：每条用例顺序跑（一个后端同时只跑一条，避免画布/额度互相干扰）。
 
-    guard（ModelCreditsGuard）不为空时，每跑完一条用例按 done.usage 估一次模型积分；
-    累计到阈值就不再开下一条用例（stopped_by_budget 记在 guard.summary()）。
+    guard 不为空时，每跑完一条用例记一次花费；累计到上限就不再开下一条用例
+    （stopped_by_budget / skipped_cases 记在 guard.summary()）。
+    guard 可以是 SpendLogGuard（实际用量计价，新口径）或 ModelCreditsGuard（售价估算，旧口径）。
+
+    某条用例因 code=eval_spend_cap 结束（或运行中看到该 code）时：这条记为「花费到上限」，
+    后面所有用例记进 skipped_cases，不再开新用例、不自动重试。
     """
     results = []
     dump_path = Path(dump_dir) if dump_dir else None
     if dump_path is not None:
         (dump_path / "events").mkdir(parents=True, exist_ok=True)
+    spend_stopped = False
+
+    def _used(guard_obj):
+        if guard_obj is None:
+            return "—"
+        try:
+            return guard_obj.used()
+        except AttributeError:
+            return getattr(guard_obj, "spent", "—")
+
+    def _cap(guard_obj):
+        if guard_obj is None:
+            return 0
+        return getattr(guard_obj, "cap", getattr(guard_obj, "max_credits", 0))
+
+    def _skip(case_id, reason):
+        if guard is not None:
+            guard.skip(case_id, reason)
+
     for case in cases:
+        if spend_stopped:
+            _skip(case["id"], "spend_cap")
+            continue
         if guard is not None and guard.should_stop():
-            guard.skip(case["id"])
-            log(f"■ 预算已到阈值，跳过 {case['id']}（累计估算 {guard.spent} / 上限 {guard.max_credits}）")
+            _skip(case["id"], "cap")
+            log(f"■ 花费已到上限，跳过 {case['id']}（累计 {_used(guard)} / 上限 {_cap(guard)}）")
             continue
         for attempt in range(repeat):
+            if spend_stopped:
+                _skip(case["id"], "spend_cap")
+                break
             if guard is not None and guard.should_stop():
-                guard.skip(case["id"])
-                log(f"■ 预算已到阈值，{case['id']} 后续重复不再跑（累计估算 {guard.spent} / 上限 {guard.max_credits}）")
+                _skip(case["id"], "cap")
+                log(f"■ 花费已到上限，{case['id']} 后续重复不再跑（累计 {_used(guard)} / 上限 {_cap(guard)}）")
                 break
             log(f"▶ {case['id']}（{attempt + 1}/{repeat}）{case['instruction'][:40]}")
             run = run_case_live(base_url, data_dir, case, provider, model, timeout=timeout,
                                 engine_hint=engine_hint, autonomy=autonomy, budget_grant=budget_grant,
-                                execute=execute, think_level=think_level)
+                                execute=execute, think_level=think_level,
+                                continue_on_limit=continue_on_limit,
+                                max_limit_continues=max_limit_continues)
             summary = summarize_run(run)
-            scored = score_case(case, summary, run["error"])
+            scored = score_case(case_for_mode(case, multi_agent), summary, run["error"])
             record = _result_record(case, attempt, run, summary, scored)
             results.append(record)
             if dump_path is not None:
@@ -2134,6 +2603,12 @@ def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=6
             _log_result(log, scored, summary, run["seconds"])
             if guard is not None:
                 guard.record(run.get("events") or [], case_id=case["id"], attempt=attempt + 1, run=run)
+            if summary.get("spend_cap_hit"):
+                # 评测花费到顶：这条就地结束，后面一条都不再开（不自动重试、不补跑）
+                spend_stopped = True
+                log("■ 评测花费到顶（code=%s）：%s 记为「花费到上限」，后续用例全部跳过"
+                    % (SPEND_CAP_CODE, case["id"]))
+                break
     return results
 
 
@@ -2166,6 +2641,131 @@ def _backfill_cli(target):
     return 0
 
 
+def _attempt_number(path):
+    match = re.search(r"-([0-9]+)$", Path(path).stem)
+    return max(0, int(match.group(1)) - 1) if match else 0
+
+
+def judge_fingerprint(path=None):
+    """判定代码身份：路径 + SHA-256 前 12 位 + mtime，重算报告里带上，证明用的是哪一版判定。"""
+    path = Path(path or __file__).resolve()
+    raw = path.read_bytes()
+    try:
+        label = str(path.relative_to(ROOT))
+    except ValueError:
+        label = path.name
+    return {"path": label, "sha256": hashlib.sha256(raw).hexdigest()[:12],
+            "mtime": time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))}
+
+
+def rescore_report(source, cases, out_dir, multi_agent=False):
+    """离线重算一份报告：读 events/*.json，用当前 cases.json + 当前判定重新 summarize_run + score_case。
+
+    不跑模型、不花额度、不碰原报告目录；期望（expect）取当前 cases.json，而不是 dump 里跑那天存的旧用例，
+    否则等于没换判定。返回 (新报告, 旧报告)。
+    """
+    source = Path(source)
+    report_path = source / "report.json" if source.is_dir() else source
+    events_dir = report_path.parent / "events"
+    if not report_path.is_file():
+        raise ValueError("找不到 report.json：" + str(report_path))
+    if not events_dir.is_dir():
+        raise ValueError("找不到事件快照目录：" + str(events_dir))
+    old_report = json.loads(report_path.read_text(encoding="utf-8"))
+    by_id = {case["id"]: case for case in cases}
+    results = []
+    for path in sorted(events_dir.glob("*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        dumped = payload.get("case") or {}
+        case = by_id.get(dumped.get("id")) or dumped
+        run = payload.get("run") or {}
+        if not case.get("id"):
+            continue
+        summary = summarize_run(run)
+        scored = score_case(case_for_mode(case, multi_agent), summary, run.get("error") or "")
+        results.append(_result_record(case, _attempt_number(path), run, summary, scored))
+    meta = dict(old_report.get("meta") or {})
+    meta["rescored"] = {
+        "source": str(report_path.parent),
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "multi_agent": bool(multi_agent),
+        "judge": judge_fingerprint(),
+        "note": "不跑模型：读 events 快照，按当前 cases.json + 当前判定重新 summarize_run + score_case；原始证据未改",
+    }
+    report = build_report(results, meta)
+    report["diff"] = None
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / "report.md").write_text(render_markdown(report, None), encoding="utf-8")
+    return report, old_report
+
+
+def _pct(value):
+    try:
+        return "%d%%" % round(float(value or 0) * 100)
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _rescore_compare(new_report, old_report):
+    """新旧逐条对比：只看判定变没变（pass_rate / score / 失败检查 / 工人数）。"""
+    old_cases = {case.get("id"): case for case in old_report.get("cases") or []}
+    rows = []
+    for case in new_report.get("cases") or []:
+        prev = old_cases.get(case.get("id")) or {}
+        rows.append({"id": case.get("id"), "title": case.get("title"),
+                     "old_pass_rate": prev.get("pass_rate"), "new_pass_rate": case.get("pass_rate"),
+                     "old_score": prev.get("score"), "new_score": case.get("score"),
+                     "old_failed": list(prev.get("failed_checks") or []),
+                     "new_failed": list(case.get("failed_checks") or []),
+                     "workers": case.get("workers") or 0,
+                     "changed": (prev.get("pass_rate") != case.get("pass_rate")
+                                 or prev.get("score") != case.get("score"))})
+    return rows
+
+
+def _rescore_cli(sources, out_root="", multi_agent=False):
+    """--rescore 入口：多份报告目录一起重算，写 rescore-summary.json 并打印前后对照表。"""
+    cases = load_cases()
+    sections = []
+    for source in sources:
+        source_path = Path(source)
+        label = source_path.parent.name if source_path.name == "report.json" else source_path.name
+        source_dir = source_path.parent if source_path.is_file() else source_path
+        target = (Path(out_root) / label) if out_root else (source_dir / "rescored")
+        try:
+            report, old_report = rescore_report(source_path, cases, target, multi_agent=multi_agent)
+        except (OSError, ValueError) as exc:
+            print("✗ " + str(source_path) + "：" + str(exc), file=sys.stderr)
+            return 2
+        rows = _rescore_compare(report, old_report)
+        sections.append({"name": label, "source": str(source_path), "out": str(target),
+                         "old_summary": old_report.get("summary") or {},
+                         "new_summary": report.get("summary") or {}, "rows": rows})
+        print("%s：旧 %s / %s → 新 %s / %s（%s）" % (
+            label, _pct((old_report.get("summary") or {}).get("pass_rate")),
+            _pct((old_report.get("summary") or {}).get("score")),
+            _pct(report["summary"].get("pass_rate")), _pct(report["summary"].get("score")),
+            "有用例变化" if any(row["changed"] for row in rows) else "用例结论不变"))
+        for row in rows:
+            if row["changed"]:
+                print("  · %s（%s）：%s / %s → %s / %s；旧没过：%s；新没过：%s" % (
+                    row["title"], row["id"], _pct(row["old_pass_rate"]), _pct(row["old_score"]),
+                    _pct(row["new_pass_rate"]), _pct(row["new_score"]),
+                    "、".join(row["old_failed"]) or "—", "、".join(row["new_failed"]) or "—"))
+    if out_root:
+        root = Path(out_root)
+        root.mkdir(parents=True, exist_ok=True)
+        payload = {"generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "multi_agent": bool(multi_agent), "judge": judge_fingerprint(),
+                   "sources": sections}
+        (root / "rescore-summary.json").write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        print("已写 " + str(root / "rescore-summary.json"))
+    return 0
+
+
 def _run_live(args, cases):
     data_dir = str(args.data_dir or os.environ.get("NOVAI_DATA_DIR") or "").strip()
     if not data_dir or not Path(data_dir).is_dir():
@@ -2182,26 +2782,58 @@ def _run_live(args, cases):
     think_level = str(args.think_level or "").strip().lower()
     budget_grant = parse_budget_spec(args.managed_budget)
     credits_model = str(getattr(args, "credits_model", "") or "").strip() or model
-    guard = ModelCreditsGuard(max_credits=getattr(args, "max_model_credits", 0) or 0,
-                              model=credits_model, provider=provider,
-                              worker_factor=DEFAULT_WORKER_OUTPUT_FACTOR, log=print)
-    if guard.enabled:
-        print(f"预算守卫：按 {credits_model} 价目估模型积分，累计到 {guard.max_credits} 就不开下一条用例")
+    spend_log = spend_log_arg(getattr(args, "spend_log", ""))
+    spend_cap = spend_cap_arg(getattr(args, "spend_cap", None))
+    bill_credits = getattr(args, "bill_credits", None)
+    continue_on_limit = bool(getattr(args, "continue_on_model_limit", False))
+    max_limit_continues = max(0, int(getattr(args, "max_limit_continues", 3) or 0))
+    if spend_log:
+        # 有花费日志就以它为准（实际用量计价）；--max-model-credits 只在没有日志时兜老命令
+        guard = SpendLogGuard(log_path=spend_log, cap=spend_cap, log=print)
+        print("花费守卫：以后端 eval_spend 日志的实际用量计价（%s）%s"
+              % (spend_log, "，累计到 %s 就不开下一条用例" % spend_cap if spend_cap > 0
+                 else "，未设上限（只记账）"))
+        if not Path(spend_log).is_file():
+            print("  ! 日志还不存在（后端会在第一次模型请求后建）：%s" % spend_log)
+        if float(getattr(args, "max_model_credits", 0) or 0) > 0:
+            print("  · --max-model-credits 已废弃并被忽略：有 --spend-log 时以后端日志为准")
+    else:
+        guard = ModelCreditsGuard(max_credits=getattr(args, "max_model_credits", 0) or 0,
+                                  model=credits_model, provider=provider,
+                                  worker_factor=DEFAULT_WORKER_OUTPUT_FACTOR, log=print)
+        if guard.enabled:
+            print(f"预算守卫（已废弃）：按 {credits_model} 价目估模型积分，累计到 {guard.max_credits} "
+                  f"就不开下一条用例；建议改用 --spend-log 以后端实际用量计价")
+    if continue_on_limit:
+        print("撞模型/工具边界时同意继续：最多 %d 次（--continue-on-model-limit）" % max_limit_continues)
     results = run_all_live(args.base_url, data_dir, cases, provider, model, repeat=max(1, args.repeat),
                            timeout=args.timeout, engine_hint=engine,
                            dump_dir=out if args.dump_events else None, autonomy=autonomy,
                            budget_grant=budget_grant, execute=not args.no_execute,
-                           think_level=think_level, guard=guard)
+                           think_level=think_level, guard=guard,
+                           multi_agent=bool(getattr(args, "multi_agent", False)),
+                           continue_on_limit=continue_on_limit,
+                           max_limit_continues=max_limit_continues)
     guard_summary = guard.summary()
     if guard.enabled:
-        print(f"预算估算：{guard.spent}（成本 {guard.spent_cost}）/ 上限 {guard.max_credits}"
+        guard_label = ("守卫（实际用量计价）" if isinstance(guard, SpendLogGuard)
+                       else "守卫（已废弃的售价估算）")
+        cap_text = guard_summary.get("spend_cap") or guard_summary.get("max_model_credits") or "不限"
+        print(f"{guard_label}：{guard_summary.get('used_credits')} / 上限 {cap_text}"
               + ("；stopped_by_budget=true" if guard_summary.get("stopped_by_budget") else ""))
+    print("账单（--bill-credits）：%s"
+          % ("%s（已核对）" % bill_credits if bill_credits is not None
+             else "待核对（没传 --bill-credits）"))
     report = build_report(results, {
         "started": started, "provider": provider, "model": model, "repeat": args.repeat,
         "mode": "live", "base_url": args.base_url, "engine": engine,
         "engine_status": status, "timeout": args.timeout, "autonomy": autonomy or "collab",
         "think_level": think_level, "managed_budget": budget_grant,
-        "budget_guard": guard_summary,
+        "budget_guard": guard_summary, "spend": guard_summary,
+        "spend_log": spend_log, "spend_cap": spend_cap, "bill_credits": bill_credits,
+        "continue_on_model_limit": continue_on_limit,
+        "max_limit_continues": max_limit_continues,
+        "multi_agent": bool(getattr(args, "multi_agent", False)),
     })
     diff = None
     if args.baseline:
@@ -2213,6 +2845,8 @@ def _run_live(args, cases):
     print(f"\n引擎 {engine}：通过率 {s['pass_rate'] * 100:.0f}%，平均得分 {s['score'] * 100:.0f}，"
           f"平均工具调用 {s['avg_tool_calls']}，平均耗时 {s['avg_seconds']} 秒，"
           f"平均积分 {'—' if s['avg_credits'] is None else s['avg_credits']}；报告：{out / 'report.md'}")
+    print(f"花费：守卫（实际用量计价）{_fmt(s.get('credits_guard'))} / "
+          f"账单 {_fmt(s.get('credits_bill')) if s.get('credits_bill') is not None else '待核对'}")
     return 0
 
 
@@ -2239,11 +2873,30 @@ def main_cli(argv=None):
     ap.add_argument("--baseline", default="", help="上一次的 report.json，用来对比")
     ap.add_argument("--dump-events", action="store_true", help="真后端模式：把每条用例的 SSE 事件/摘要写到报告目录")
     ap.add_argument("--max-model-credits", type=float, default=0.0,
-                    help="真后端模式：按 done.usage 的 token 估算模型积分，累计到该值就不再开下一条用例（0=不限，默认 0）")
+                    help="[已废弃 · 建议改用 --spend-log] 真后端模式：按 done.usage 的 token 估算模型积分，"
+                         "累计到该值就不再开下一条用例（0=不限，默认 0）。同时给了 --spend-log 时忽略本参数")
     ap.add_argument("--credits-model", default="",
-                    help="预算估算价目用的模型（默认取 --model）")
+                    help="[已废弃] 预算估算价目用的模型（默认取 --model）")
+    ap.add_argument("--spend-log", default="",
+                    help="评测花费日志（后端 server/agent_engine/eval_spend.py 写的 JSONL）。默认读环境变量 "
+                         "NOVAI_EVAL_SPEND_LOG；启用后以日志累计 credits 当守卫数（实际用量计价），不再估算售价")
+    ap.add_argument("--spend-cap", type=float, default=None,
+                    help="守卫上限 credits（默认读 NOVAI_EVAL_SPEND_CAP；0 / 不填 = 只记账不拦）")
+    ap.add_argument("--bill-credits", type=float, default=None,
+                    help="这次评测的 APIMart 账单总积分：报告里和「守卫（实际用量计价）」并排；不传写「待核对」")
+    ap.add_argument("--continue-on-model-limit", action="store_true",
+                    help="真后端模式：遇到 approval_request(kind=limit) 时 POST approval {allow:true} 同意继续，"
+                         "而不是默认的「拒绝 + 收尾」（给真跑长任务验证用）")
+    ap.add_argument("--max-limit-continues", type=int, default=3,
+                    help="--continue-on-model-limit 最多同意几次边界确认（默认 3；0 = 一次都不同意）")
     ap.add_argument("--credits-from-events", default="",
                     help="离线补算：读报告目录/events，按 budget.estimate_credits 补 legacy 积分并重写 report.json/report.md（不跑模型）")
+    ap.add_argument("--rescore", nargs="+", default=None, metavar="REPORT_DIR",
+                    help="离线重算：读这些报告目录（report.json + events/），按当前 cases.json + 当前判定重算，不跑模型、不花额度")
+    ap.add_argument("--rescore-out", default="",
+                    help="--rescore 的输出根目录（每份报告写到 <根>/<目录名>/；不填写到原目录的 rescored/）")
+    ap.add_argument("--multi-agent", action="store_true",
+                    help="这批跑在多 agent 后端上（NOVAI_AGENT_MULTI_AGENT=1）：启用 cases.json 的 workers_min 判定；不加则忽略该检查")
     ap.add_argument("--pair", nargs=2, default=None, metavar=("LEGACY_REPORT", "CODEX_REPORT"),
                     help="只做 G4 逐条配对：读两份 report.json（或目录），列 legacy 通过但 Codex 不通过的用例（不跑模型）")
     ap.add_argument("--pair-out", default="", help="--pair 的输出目录（写 g4-pair.md/json；不填直接打印）")
@@ -2251,6 +2904,9 @@ def main_cli(argv=None):
                     help="真后端模式：真实生成用例只跑助手、不真调生成（默认会按最便宜图片模型真跑一次）")
     ap.add_argument("--keep", action="store_true", help="进程内模式：保留临时数据目录（排查用）")
     args = ap.parse_args(argv)
+
+    if args.rescore:
+        return _rescore_cli(args.rescore, args.rescore_out, multi_agent=bool(args.multi_agent))
 
     if args.pair:
         return _pair_cli(args.pair[0], args.pair[1], args.pair_out)
@@ -2264,6 +2920,12 @@ def main_cli(argv=None):
         ap.error("--think-level 只能是 low / mid / high / xhigh / max（或留空）")
     if float(args.max_model_credits or 0) < 0:
         ap.error("--max-model-credits 不能是负数（0 = 不限）")
+    if args.spend_cap is not None and float(args.spend_cap) < 0:
+        ap.error("--spend-cap 不能是负数（0 = 只记账、不拦）")
+    if args.bill_credits is not None and float(args.bill_credits) < 0:
+        ap.error("--bill-credits 不能是负数")
+    if int(args.max_limit_continues) < 0:
+        ap.error("--max-limit-continues 不能是负数（0 = 不同意为继续）")
     try:
         parse_budget_spec(args.managed_budget)
     except ValueError as exc:
@@ -2297,7 +2959,11 @@ def main_cli(argv=None):
         results = run_all(novai_main, cases, chat, repeat=max(1, args.repeat), timeout=args.timeout)
         meta = {"started": started, "provider": chat.get("provider"),
                 "model": chat.get("model"), "repeat": args.repeat,
-                "mode": "in-process", "engine": "legacy(in-process)"}
+                "mode": "in-process", "engine": "legacy(in-process)",
+                "bill_credits": args.bill_credits,
+                "spend": {"enabled": False, "source": "", "used_credits": 0.0,
+                          "skipped_cases": [], "skip_reasons": {},
+                          "pricing_note": "进程内模式不走真后端，eval_spend 不记账；要守卫请用 --base-url 真后端模式"}}
         if think_note:
             meta["think_level_note"] = think_note
         report = build_report(results, meta)

@@ -206,6 +206,69 @@ class ResolveOrderTests(ResolveCase):
         self.assertEqual(info["bin"], "")
 
 
+class PathVersionGateTests(ResolveCase):
+    """PATH 来源要过版本门槛：只认 >= CODEX_COMPONENT_VERSION（0.139.0），读不出版本按没找到。"""
+
+    def find(self, env, common=()):
+        with self.patched(env), \
+                mock.patch.object(engine_config, "COMMON_CODEX_PATHS", common):
+            info = self.resolve(env)
+            return info, engine_config.resolve_codex_bin(env, self.root)
+
+    def test_old_path_codex_is_rejected(self):
+        bin_dir = tempfile.mkdtemp(prefix="codex-path-old-")
+        self.addCleanup(shutil.rmtree, bin_dir, True)
+        _write_bin(os.path.join(bin_dir, "codex"), "codex-cli 0.138.0")
+        info, binary = self.find({"PATH": bin_dir})
+        self.assertEqual(info["source"], "none")
+        self.assertEqual(binary, "")
+        self.assertIn(engine_component.CODEX_COMPONENT_VERSION, info["detail"])
+        self.assertIn("0.138.0", info["detail"])
+
+    def test_broken_path_codex_is_rejected(self):
+        for output, code in (("", 7), ("Segmentation fault", 0), ("codex", 0)):
+            bin_dir = tempfile.mkdtemp(prefix="codex-path-bad-")
+            self.addCleanup(shutil.rmtree, bin_dir, True)
+            _write_bin(os.path.join(bin_dir, "codex"), output, code)
+            info, binary = self.find({"PATH": bin_dir})
+            self.assertEqual(info["source"], "none", (output, code))
+            self.assertEqual(binary, "")
+
+    def test_current_and_newer_path_codex_are_used(self):
+        for version in (engine_component.CODEX_COMPONENT_VERSION, "0.140.0"):
+            bin_dir = tempfile.mkdtemp(prefix="codex-path-ok-")
+            self.addCleanup(shutil.rmtree, bin_dir, True)
+            fake = _write_bin(os.path.join(bin_dir, "codex"), "codex-cli %s" % version)
+            info, binary = self.find({"PATH": bin_dir})
+            self.assertEqual(info["source"], "path")
+            self.assertEqual(os.path.realpath(binary), os.path.realpath(fake))
+            self.assertIn(version, info["detail"])
+
+    def test_old_which_result_falls_through_to_newer_common_path(self):
+        old_dir = tempfile.mkdtemp(prefix="codex-path-old2-")
+        new_dir = tempfile.mkdtemp(prefix="codex-path-new2-")
+        self.addCleanup(shutil.rmtree, old_dir, True)
+        self.addCleanup(shutil.rmtree, new_dir, True)
+        _write_bin(os.path.join(old_dir, "codex"), "codex-cli 0.120.0")
+        newer = _write_bin(os.path.join(new_dir, "codex"), "codex-cli 0.139.0")
+        info, binary = self.find({"PATH": old_dir}, common=(str(newer),))
+        self.assertEqual(info["source"], "path")
+        self.assertEqual(os.path.realpath(binary), os.path.realpath(newer))
+
+    def test_old_binary_in_temp_home_is_not_picked(self):
+        """不碰真实 ~/.npm-global：临时 HOME 里放一份旧 codex，常见路径里也不许认它。"""
+        home = tempfile.mkdtemp(prefix="codex-home-old-")
+        self.addCleanup(shutil.rmtree, home, True)
+        fake = os.path.join(home, ".npm-global", "bin", "codex")
+        _write_bin(fake, "codex-cli 0.138.0")
+        env = {"PATH": NO_PATH, "HOME": home}
+        # 只留这一条常见路径，避免本机真实 /usr/local、/opt/homebrew 里的 codex 干扰判定
+        info, binary = self.find(env, common=(os.path.join("~", ".npm-global", "bin", "codex"),))
+        self.assertEqual(info["source"], "none")
+        self.assertEqual(binary, "")
+        self.assertIn(fake, info["detail"])
+
+
 class VersionSourceTests(ResolveCase):
 
     def test_env_version_beats_manifest(self):

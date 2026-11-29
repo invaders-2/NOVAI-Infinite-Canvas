@@ -1,0 +1,30 @@
+{
+    "_comment": "随包 Codex 的唯一规则来源：desktop/codex-bundled.js（Electron 壳）、launcher.py（传统安装包）与 desktop/scripts/*（打包/校验）都读这一份。改这里要跑 desktop/__tests__/test_codex_bundling.js 与 tests/test_launcher_codex_bundle.py。",
+    "bundleDir": "codex",
+    "manifest": "codex-bundle.json",
+    "license": "LICENSE.txt",
+    "notice": "NOTICE.txt",
+    "binary": {
+        "win32": "codex.exe",
+        "default": "codex"
+    },
+    "env": {
+        "bin": "NOVAI_CODEX_BUNDLED",
+        "version": "NOVAI_CODEX_BUNDLED_VERSION"
+    },
+    "roots": {
+        "electron": ".",
+        "traditional": {
+            "win32": [
+                "."
+            ],
+            "darwin": [
+                "../Resources",
+                "."
+            ],
+            "default": [
+                "."
+            ]
+        }
+    }
+}

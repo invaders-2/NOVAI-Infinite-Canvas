@@ -54,6 +54,18 @@ jobs:
           # Windows runner 默认 stdout 编码是 cp1252，build-all.py 打印中文会 UnicodeEncodeError
           PYTHONUTF8: '1'
 
+      # 随包 Codex 断言：缺件 / 串平台 / 哈希不符一律让构建失败，不许发出没有引擎的安装包。
+      # build-all.py 里已经验过一次，这里再按「安装目录布局」复核 dist-desktop（installer.nsi 的源）。
+      - name: Verify bundled Codex
+        shell: pwsh
+        run: |
+          node desktop/scripts/verify-codex-bundle.js --platform win32-x64 --resources dist-desktop 2>&1 | Tee-Object -FilePath verify-codex.log
+          if ($LASTEXITCODE -ne 0) {
+            $details = (Get-Content verify-codex.log -Tail 20) -join " | "
+            Write-Host "::error::随包 Codex 校验失败：$details"
+            exit 1
+          }
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:

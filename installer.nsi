@@ -61,6 +61,10 @@ Section "Install"
   nsExec::ExecToLog 'taskkill /F /IM NOVAI.exe'
   Sleep 2000
 
+  ; 覆盖安装：先删掉上一次装进来的随包 Codex 目录（换平台/换版本时不能残留旧二进制与旧清单）。
+  ; 只删这一份随包副本；数据（data/ assets/ output/ 与 %APPDATA%\NOVAI）不在这个目录里。
+  RMDir /r "$INSTDIR\codex"
+
   ; ── 复制文件 ──
   DetailPrint "正在安装文件..."
 
@@ -93,6 +97,12 @@ Section "Install"
   ; 即梦CLI脚本
   File "安装即梦CLI.bat"
   File "登录即梦CLI.bat"
+
+  ; 随包 Codex CLI（build-all.py 用 desktop/scripts/prepare-codex.js 取本平台一份并校验 sha256，
+  ; 落到 dist-desktop\codex；传统版没有 Electron 壳，launcher.py 启动时从这里注入引擎路径）
+  SetOutPath "$INSTDIR\codex"
+  File /r "dist-desktop\codex\*.*"
+  SetOutPath "$INSTDIR"
 
   ; assets（图标等，排除 input/output/uploads + 测试/临时文件）
   ; models（HD 高清放大运行时、RMBG 抠图模型等）按需下载，不打进安装包
@@ -181,6 +191,10 @@ next_temp:
   StrCmp $1 "" skip_temp_clean loop_temp
 skip_temp_clean:
   FindClose $0
+
+  ; 随包 Codex 副本单独删（只删二进制；用户数据在 data/ assets/ output/ 与 %APPDATA%\NOVAI，
+  ; 由上面的「是否保留生成的数据与 API 设置」决定，这里绝不动）
+  RMDir /r "$INSTDIR\codex"
 
   ; 删除安装目录
   RMDir /r "$INSTDIR"

@@ -29,6 +29,11 @@ APP_NAME = "NOVAI"
 APP_DISPLAY = "NOVAI 智能画布"
 BUNDLE_ID = "com.novai.desktop"
 
+# 随包 Codex：目录名 / 清单名 / 二进制名 / 查找根目录都来自
+# server/agent_engine/codex-bundle-spec.json（与 Electron 壳、launcher.py 同一份规则）。
+PREPARE_CODEX = os.path.join(ROOT, "desktop", "scripts", "prepare-codex.js")
+VERIFY_CODEX_BUNDLE = os.path.join(ROOT, "desktop", "scripts", "verify-codex-bundle.js")
+
 
 def run(cmd, cwd=None):
     cwd = cwd or ROOT
@@ -45,6 +50,44 @@ def read_version():
         except Exception:
             pass
     return "1.0.0"
+
+
+def codex_platform():
+    """本机 → 随包平台名；不支持的机器直接让构建失败（不装一个没引擎的包）。"""
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        return "darwin-arm64"
+    if machine in ("x86_64", "amd64"):
+        return "darwin-x64"
+    return ""
+
+
+def node_bin():
+    found = shutil.which("node")
+    if not found:
+        print("❌ 找不到 node：随包 Codex 由 desktop/scripts/prepare-codex.js 准备，需要 Node.js（含 npm）")
+        sys.exit(1)
+    return found
+
+
+def stage_codex(app_path):
+    """取本平台那一份 Codex → NOVAI.app/Contents/Resources/codex/（与 Electron 包同名同布局）。"""
+    print("=== 准备随包 Codex ===")
+    key = codex_platform()
+    if not key:
+        print(f"❌ 不支持的本机架构 {platform.machine()}（只支持 darwin-arm64 / darwin-x64）")
+        sys.exit(1)
+    resources = os.path.join(app_path, "Contents", "Resources")
+    node = node_bin()
+    run(f'"{node}" "{PREPARE_CODEX}" --platform {key} --stage "{resources}"')
+    verify_codex(resources, key)
+    print(f"✅ 随包 Codex → {os.path.join(resources, 'codex')}（{key}）")
+    return key
+
+
+def verify_codex(resources, key):
+    """缺件 / 串平台 / 哈希不符直接让构建失败（与 CI 的 verify-codex-bundle 同一步）。"""
+    run(f'"{node_bin()}" "{VERIFY_CODEX_BUNDLE}" --platform {key} --resources "{resources}"')
 
 
 def install_deps():
@@ -284,6 +327,7 @@ def main():
         clean()
         app_path = build_app()
         copy_business_files(app_path)
+        codex_key = stage_codex(app_path)
         fix_info_plist(app_path, version)
         build_dmg(app_path, version)
 
@@ -293,6 +337,8 @@ def main():
         shutil.rmtree(dist_app, ignore_errors=True)
         shutil.copytree(app_path, dist_app, symlinks=True)
         sign_app(dist_app)
+        # 签名后再验一次：codesign 不许改到 Resources/codex 里的字节（改了哈希就对不上锁定值）
+        verify_codex(os.path.join(dist_app, "Contents", "Resources"), codex_key)
 
         print()
         print("=" * 50)

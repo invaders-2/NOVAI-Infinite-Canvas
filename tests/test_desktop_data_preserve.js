@@ -97,6 +97,20 @@ ok(unInstallBlock.indexOf('RMDir /r "$APPDATA\\NOVAI"') > unInstallBlock.indexOf
 ok(/\$\{Else\}/.test(unInstallBlock) && unInstallBlock.indexOf('NOVAI_KEEP_RESTORE') > unInstallBlock.search(/\$\{Else\}/),
    '保留分支仍挪回数据并提示路径');
 
+console.log('[2c] 超级助手数据同根：codex_home / components 也要在保留名单里');
+const anyDataBlock = macroBlock(nsh, '!macro NOVAI_ANY_DATA');
+const keepBeginBlock = macroBlock(nsh, '!macro NOVAI_KEEP_BEGIN');
+const keepRestoreBlock = macroBlock(nsh, '!macro NOVAI_KEEP_RESTORE');
+['codex_home', 'components'].forEach((name) => {
+    ok(anyDataBlock.includes('$INSTDIR\\' + name), '「有没有用户数据」判定含 ' + name);
+    ok(keepBeginBlock.includes('NOVAI_KEEP_MOVE_OUT ' + name), '删前挪出名单含 ' + name);
+    ok(keepRestoreBlock.includes('NOVAI_KEEP_MOVE_BACK ' + name), '删后挪回名单含 ' + name);
+});
+ok(unInitBlock.includes('codex_home') && unInitBlock.includes('components'),
+   '卸载前提示写明 codex_home / components 会一起删或一起保留');
+ok(unInstallBlock.includes('codex_home') && unInstallBlock.includes('components'),
+   '卸载完成提示列出 codex_home / components 的保留位置');
+
 console.log('[3] installer.py：传统安装版覆盖安装与卸载同样保留数据');
 const installer = readText('installer.py');
 ok(installer.includes("PRESERVE_DIRS = ('data', 'output', 'assets', 'API')"), '有保护目录清单');

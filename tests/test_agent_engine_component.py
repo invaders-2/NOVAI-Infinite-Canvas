@@ -767,14 +767,41 @@ class ResolveOrderTests(_ServerMixin):
         bin_dir = tempfile.mkdtemp(prefix="codex-path-")
         try:
             fake = os.path.join(bin_dir, "codex")
+            # PATH 来源要过 --version 门槛（>= CODEX_COMPONENT_VERSION），假二进制必须自报版本
             with open(fake, "w", encoding="utf-8") as handle:
-                handle.write("#!/bin/sh\nexit 0\n")
+                handle.write("#!/bin/sh\necho 'codex-cli %s'\n" % component.CODEX_COMPONENT_VERSION)
             os.chmod(fake, 0o755)
             env = {"PATH": bin_dir}
             # config 里 PATH 查找沿用 shutil.which（读进程 env），所以这里同时 patch os.environ
+            engine_config.clear_version_cache()
+            self.addCleanup(engine_config.clear_version_cache)
             with mock.patch.dict(os.environ, {"PATH": bin_dir, "NOVAI_CODEX_BIN": ""}):
                 self.assertEqual(component.resolve_codex_bin(self.data_root, env), "")
                 self.assertEqual(engine_config.resolve_codex_bin(env, self.data_root), fake)
+        finally:
+            import shutil
+            shutil.rmtree(bin_dir, ignore_errors=True)
+
+    def test_old_or_broken_path_binary_is_not_used(self):
+        """PATH 上只有旧版 / 读不出版本的 codex 时，按「没找到」处理（0.139 协议不兼容）。"""
+        bin_dir = tempfile.mkdtemp(prefix="codex-path-old-")
+        try:
+            fake = os.path.join(bin_dir, "codex")
+            env = {"PATH": bin_dir}
+            engine_config.clear_version_cache()
+            self.addCleanup(engine_config.clear_version_cache)
+            with mock.patch.dict(os.environ, {"PATH": bin_dir, "NOVAI_CODEX_BIN": ""}), \
+                    mock.patch.object(engine_config, "COMMON_CODEX_PATHS", ()):
+                for output in ("codex-cli 0.138.0", "not-a-version"):
+                    with open(fake, "w", encoding="utf-8") as handle:
+                        handle.write("#!/bin/sh\necho '%s'\n" % output)
+                    os.chmod(fake, 0o755)
+                    engine_config.clear_version_cache()
+                    self.assertEqual(engine_config.resolve_codex_bin(env, self.data_root), "")
+                    info = engine_config.resolve_codex_source(env, self.data_root)
+                    self.assertEqual(info["source"], "none")
+                    self.assertEqual(info["bin"], "")
+                    self.assertIn("按没找到处理", info["detail"])
         finally:
             import shutil
             shutil.rmtree(bin_dir, ignore_errors=True)
