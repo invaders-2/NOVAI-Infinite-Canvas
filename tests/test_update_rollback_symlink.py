@@ -127,6 +127,27 @@ class StaticDirSymlinkTests(unittest.TestCase):
         self.assertTrue(os.path.islink(link))
         self.assertTrue(os.path.isdir(self.base))
 
+    def test_restore_static_dir_rejects_target_outside_contents(self):
+        # /tmp 下 Contents 之外的目录：哪怕名字像 static，也不许清空
+        outside = os.path.join(self.tmp, "outside", "payload")
+        os.makedirs(os.path.join(outside, "keep"), exist_ok=True)
+        keep_file = os.path.join(outside, "keep", "keep.txt")
+        with open(keep_file, "w", encoding="utf-8") as handle:
+            handle.write("do-not-delete")
+        link = os.path.join(self.base, "outside-static")
+        os.symlink(outside, link)
+        backup = self._backup("outside-backup")
+
+        with patch.object(main, "BASE_DIR", self.base):
+            with self.assertRaises(RuntimeError) as caught:
+                main.restore_static_dir(backup, link)
+
+        self.assertIn("不安全", str(caught.exception))
+        self.assertTrue(os.path.islink(link))
+        self.assertTrue(os.path.isfile(keep_file))
+        with open(keep_file, "r", encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "do-not-delete")
+
     def test_rollback_endpoint_keeps_symlink_static(self):
         data_root = os.path.join(self.tmp, "data")
         backup_dir = os.path.join(data_root, "update_backups", "b1", "static")

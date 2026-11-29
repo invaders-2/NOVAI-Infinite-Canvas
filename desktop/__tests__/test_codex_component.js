@@ -165,6 +165,121 @@ test('清单 url：只允许 https；http 仅限 127.0.0.1 / localhost / ::1', (
     });
 });
 
+test('清单 urls：优先、顺序、url 保留为第一个，老 url 照常', () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
+    const first = 'https://modelscope.example/codex.tar.gz';
+    const second = 'https://github.example/codex.tar.gz';
+    const doc = {
+        version: component.CODEX_COMPONENT_VERSION,
+        files: [{
+            platform: 'darwin-arm64', url: 'https://legacy.example/codex.tar.gz',
+            urls: [first, second], sha256: pinned.sha256, size: pinned.size,
+        }],
+    };
+    const entry = component.parseManifest(doc).files['darwin-arm64'];
+    assert.deepStrictEqual(entry.urls, [first, second]);
+    assert.strictEqual(entry.url, first);
+    assert.deepStrictEqual(component.selectEntry({ files: { 'darwin-arm64': entry } }, 'darwin-arm64').urls,
+        [first, second]);
+
+    const legacyDoc = {
+        version: component.CODEX_COMPONENT_VERSION,
+        files: [{ platform: 'darwin-arm64', url: 'https://example.com/only.tar.gz' }],
+    };
+    const legacy = component.parseManifest(legacyDoc).files['darwin-arm64'];
+    assert.deepStrictEqual(legacy.urls, ['https://example.com/only.tar.gz']);
+    assert.strictEqual(legacy.url, 'https://example.com/only.tar.gz');
+});
+
+test('清单 urls：空数组 / 非数组 / 含非字符串都报 manifest_invalid', () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
+    const base = { platform: 'darwin-arm64', sha256: pinned.sha256, size: pinned.size };
+    [[], 'https://e/a', [''], [123]].forEach((urls) => {
+        const doc = {
+            version: component.CODEX_COMPONENT_VERSION,
+            files: [Object.assign({ urls: urls }, base)],
+        };
+        assert.throws(() => component.parseManifest(doc),
+            (err) => err.code === 'manifest_invalid', JSON.stringify(urls));
+    });
+});
+
+test('清单 urls：每一项都过 URL 校验', () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
+    const doc = {
+        version: component.CODEX_COMPONENT_VERSION,
+        files: [{
+            platform: 'darwin-arm64',
+            urls: ['https://example.com/ok.tar.gz', 'ftp://example.com/bad.tar.gz'],
+            sha256: pinned.sha256, size: pinned.size,
+        }],
+    };
+    assert.throws(() => component.parseManifest(doc),
+        (err) => err.code === 'url_scheme' && /urls\[1\]/.test(err.message));
+});
+
+test('按顺序试地址：第一个 404，第二个成功', async () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
+    const entry = {
+        platform: 'darwin-arm64',
+        urls: ['https://one.example/missing.tar.gz', 'https://two.example/codex.tar.gz'],
+    };
+    const seen = [];
+    const result = await component.attemptUrls(entry, async (url) => {
+        seen.push(url);
+        if (url === entry.urls[0]) {
+            const err = new Error('HTTP 404: Not Found');
+            err.code = 'download_failed';
+            throw err;
+        }
+        return { sha256: pinned.sha256, size: pinned.size, path: '/tmp/codex' };
+    });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.url, entry.urls[1]);
+    assert.deepStrictEqual(seen, entry.urls);
+    assert.strictEqual(result.attempts.length, 1);
+    assert.strictEqual(result.attempts[0].url, entry.urls[0]);
+    assert.strictEqual(result.attempts[0].code, 'download_failed');
+    assert.ok(/404/.test(result.attempts[0].detail));
+});
+
+test('按顺序试地址：第一个哈希不对，第二个成功', async () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
+    const entry = {
+        platform: 'darwin-arm64',
+        urls: ['https://one.example/tampered.tar.gz', 'https://two.example/codex.tar.gz'],
+    };
+    const result = await component.attemptUrls(entry, async (url) => {
+        if (url === entry.urls[0]) return { sha256: '0'.repeat(64), size: pinned.size };
+        return { sha256: pinned.sha256, size: pinned.size };
+    });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.url, entry.urls[1]);
+    assert.strictEqual(result.attempts[0].code, 'sha256_mismatch');
+});
+
+test('按顺序试地址：全失败时带每个地址的原因', async () => {
+    const pinned = component.COMPONENT_ARTIFACTS['darwin-arm64'];
+    const entry = {
+        platform: 'darwin-arm64',
+        urls: ['https://one.example/missing-a.tar.gz', 'https://two.example/wrong-size.tar.gz'],
+    };
+    const result = await component.attemptUrls(entry, async (url) => {
+        if (url === entry.urls[0]) {
+            const err = new Error('HTTP 404: Not Found');
+            err.code = 'download_failed';
+            throw err;
+        }
+        return { sha256: pinned.sha256, size: pinned.size - 1 };
+    });
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.attempts.length, 2);
+    assert.deepStrictEqual(result.attempts.map((row) => row.code),
+        ['download_failed', 'size_mismatch']);
+    entry.urls.forEach((url) => assert.ok(result.detail.indexOf(url) >= 0, url));
+    assert.strictEqual(result.code, 'size_mismatch');
+});
+
 test('三平台写死哈希/size 与 Python COMPONENT_ARTIFACTS 一致', () => {
     const pyPath = path.join(REPO_ROOT, 'server', 'agent_engine', 'component.py');
     const pyText = fs.readFileSync(pyPath, 'utf8');

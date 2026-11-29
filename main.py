@@ -4418,6 +4418,7 @@ def restore_static_dir(backup_dir: str, path: str = "") -> str:
 
     static 是软链时（mac 传统包 -> Contents/Resources/static）保留软链本身，只清空并重写它
     指向的目标目录：先 unlink 再在 MacOS 建真目录会让布局漂移，Resources 里还留一份旧目录。
+    软链目标必须在 .app 的 Contents 内（且不能是 Contents/MacOS 本身），否则拒绝、一个字节不删；
     真目录走原来的删除重建。"""
     target = os.path.abspath(path or safe_static_dir())
     source = os.path.abspath(backup_dir)
@@ -4427,7 +4428,13 @@ def restore_static_dir(backup_dir: str, path: str = "") -> str:
     dest = os.path.realpath(target) if linked else target
     if linked:
         base = os.path.realpath(BASE_DIR)
-        if dest == os.path.sep or os.path.commonpath([dest, base]) == dest:
+        contents = os.path.dirname(base)
+        try:
+            inside = os.path.commonpath([dest, contents]) == contents
+        except ValueError:
+            inside = False
+        if (not inside or dest == contents or dest == os.path.sep
+                or os.path.commonpath([dest, base]) == dest):
             raise RuntimeError(f"static 软链指向不安全的位置：{dest}")
     if os.path.islink(dest):
         raise RuntimeError(f"static 目标仍是软链，无法恢复：{dest}")

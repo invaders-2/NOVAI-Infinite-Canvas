@@ -121,8 +121,9 @@ function artifactSpec(platformKey) {
     return { sha256: row.sha256, size: row.size };
 }
 
-// 清单解析：字段口径与 Python parse_manifest 相同（版本锁定、平台白名单、url、
-// 可选的 sha256/size 只能与写死值一致）。
+// 清单解析：字段口径与 Python parse_manifest 相同（版本锁定、平台白名单、url/urls、
+// 可选的 sha256/size 只能与写死值一致）。每个平台的地址可以是 "url"（老格式，单地址）或
+// "urls"（数组，按顺序回落），两者都有时 urls 优先，url 保留为 urls[0]。
 function parseManifest(payload, expectedVersion) {
     let doc = payload;
     if (typeof doc === 'string' || Buffer.isBuffer(doc)) {
@@ -154,7 +155,22 @@ function parseManifest(payload, expectedVersion) {
             throw componentError('platform_unsupported', '清单声明了不支持的平台 ' + platformKey);
         }
         if (table[platformKey]) throw componentError('duplicate_platform', '清单里 ' + platformKey + ' 出现了多次');
-        const url = checkUrl(item.url, platformKey + '.url');
+        let urls = [];
+        const rawUrls = item.urls;
+        if (rawUrls !== undefined && rawUrls !== null) {
+            if (!Array.isArray(rawUrls) || !rawUrls.length) {
+                throw componentError('manifest_invalid', platformKey + ' 的 urls 必须是非空数组');
+            }
+            urls = rawUrls.map((candidate, index) => {
+                if (typeof candidate !== 'string' || !candidate.trim()) {
+                    throw componentError('manifest_invalid',
+                        platformKey + '.urls[' + index + '] 必须是非空字符串');
+                }
+                return checkUrl(candidate, platformKey + '.urls[' + index + ']');
+            });
+        }
+        if (!urls.length) urls = [checkUrl(item.url, platformKey + '.url')];
+        const url = urls[0];
         const pinned = artifactSpec(platformKey);
         // sha256/size 可选：只用于核对写死值，校验与下载一律用 pinned。
         const declaredSha = item.sha256;
@@ -186,7 +202,10 @@ function parseManifest(payload, expectedVersion) {
                 + ' 的清单 size 与程序锁定值不一致（清单 ' + declaredSize + ' 字节，锁定 '
                 + pinned.size + ' 字节，已拒绝安装）');
         }
-        table[platformKey] = { platform: platformKey, url: url, sha256: pinned.sha256, size: pinned.size };
+        table[platformKey] = {
+            platform: platformKey, url: url, urls: urls,
+            sha256: pinned.sha256, size: pinned.size,
+        };
     });
     return { version: version, files: table };
 }
@@ -199,7 +218,69 @@ function selectEntry(manifest, platformKey) {
         throw componentError('platform_unavailable', '组件清单里没有 ' + key + '（清单只有：'
             + (Object.keys(files).join('、') || '无') + '）');
     }
-    return files[key];
+    const entry = Object.assign({}, files[key]);
+    if (!Array.isArray(entry.urls) || !entry.urls.length) {
+        entry.urls = entry.url ? [entry.url] : [];
+    }
+    return entry;
+}
+
+function entryUrls(entry) {
+    if (entry && Array.isArray(entry.urls) && entry.urls.length) return entry.urls.slice();
+    if (entry && entry.url) return [entry.url];
+    return [];
+}
+
+// 按清单顺序试每个下载地址。attempt(url) 负责下载 + 解压到临时位置，返回 {sha256, size, ...}
+// （二进制口径）；本函数只负责顺序、写死值校验和失败聚合（与 Python ensure_component 同口径）。
+// 桌面壳目前不在 Electron 里下载（下载/安装都在 Python 侧），这个函数是给需要自行下载的
+// 调用方用的同一套试错口径，测试用注入的 attempt 覆盖 404 / 哈希不符 / 全失败。
+async function attemptUrls(entry, attempt, options) {
+    const opts = options || {};
+    const urls = entryUrls(entry);
+    if (!urls.length) throw componentError('manifest_invalid', '清单里没有可用下载地址');
+    if (typeof attempt !== 'function') throw componentError('install_failed', '缺少下载实现');
+    const pinned = opts.pinned || artifactSpec(entry && entry.platform);
+    const attempts = [];
+    let lastError = null;
+    for (let index = 0; index < urls.length; index += 1) {
+        const url = urls[index];
+        try {
+            const got = await attempt(url);
+            const sha = String((got && got.sha256) || '').trim().toLowerCase();
+            const size = got && got.size;
+            if (!SHA256_RE.test(sha) || !Number.isInteger(size) || size <= 0) {
+                throw componentError('install_failed', '下载结果缺少 sha256/size：' + url);
+            }
+            if (size !== pinned.size) {
+                throw componentError('size_mismatch',
+                    '解压出的 codex 大小不符：锁定 ' + pinned.size + ' 字节，实际 ' + size + ' 字节');
+            }
+            if (sha !== pinned.sha256) {
+                throw componentError('sha256_mismatch',
+                    '解压出的 codex sha256 不符：锁定 ' + pinned.sha256 + '，实际 ' + sha);
+            }
+            return { ok: true, url: url, result: got, attempts: attempts };
+        } catch (err) {
+            const code = (err && err.code) || 'download_failed';
+            const detail = (err && err.message) || String(err);
+            attempts.push({ url: url, code: code, detail: detail });
+            lastError = { code: code, detail: detail };
+            if (typeof opts.log === 'function') {
+                opts.log('第 ' + (index + 1) + ' 个下载地址失败：' + url + '（' + detail + '），'
+                    + (index + 1 < urls.length ? '继续试下一个' : '没有更多地址'));
+            }
+        }
+    }
+    return {
+        ok: false,
+        code: lastError.code,
+        detail: '所有下载地址都失败（' + attempts.length + ' 个）：'
+            + attempts.map(function (row) {
+                return row.url + ' → ' + row.detail;
+            }).join('；'),
+        attempts: attempts,
+    };
 }
 
 // 已装好、版本/平台/大小都对得上才返回路径；否则 ''（引擎继续按 env > PATH 找）。
@@ -252,5 +333,7 @@ module.exports = {
     readActiveState,
     parseManifest,
     selectEntry,
+    entryUrls,
+    attemptUrls,
     resolveInstalledBin,
 };
