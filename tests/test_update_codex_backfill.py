@@ -116,6 +116,9 @@ class StartBackfillTests(unittest.TestCase):
         patcher = patch.object(main, "DATA_DIR", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
+        root_patcher = patch.object(main, "_DATA_ROOT", self.tmp)
+        root_patcher.start()
+        self.addCleanup(root_patcher.stop)
 
     def test_skips_when_bundled_present(self):
         with patch.object(main, "bundled_codex_available", return_value=True):
@@ -276,7 +279,7 @@ class LocalManifestDownloadTests(unittest.TestCase):
 
         pinned = {platform_key: {"sha256": digest, "size": len(payload)}}
         with patch.dict(component.COMPONENT_ARTIFACTS, pinned, clear=True), \
-             patch.object(main, "DATA_DIR", self.data_root), \
+             patch.object(main, "_DATA_ROOT", self.data_root), \
              patch.dict(os.environ, {"NOVAI_CODEX_COMPONENT_MANIFEST":
                                      "http://127.0.0.1:%d/codex/manifest.json" % port}):
             result = main.codex_component_backfill(["github"], log=lambda text: None)
@@ -297,7 +300,7 @@ class LocalManifestDownloadTests(unittest.TestCase):
         from server.agent_engine import component
 
         port = self._serve(self.tmp)  # 目录里没有 codex/manifest.json → 404
-        with patch.object(main, "DATA_DIR", self.data_root), \
+        with patch.object(main, "_DATA_ROOT", self.data_root), \
              patch.dict(os.environ, {"NOVAI_CODEX_COMPONENT_MANIFEST":
                                      "http://127.0.0.1:%d/codex/manifest.json" % port}):
             result = main.codex_component_backfill(["github"], log=lambda text: None)
@@ -317,6 +320,9 @@ class StartupSelfCheckTests(unittest.TestCase):
         patcher = patch.object(main, "DATA_DIR", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
+        root_patcher = patch.object(main, "_DATA_ROOT", self.tmp)
+        root_patcher.start()
+        self.addCleanup(root_patcher.stop)
 
     def _installed_env(self, **extra):
         """安装版环境：NOVAI_CODEX_BACKFILL=1 强制开 + NOVAI_INSTALL_DIR 表明是安装后的程序。"""

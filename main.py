@@ -4402,6 +4402,17 @@ def safe_static_dir() -> str:
         raise RuntimeError(f"static 路径不安全：{target}")
     return target
 
+def remove_static_dir(path: str = "", ignore_errors: bool = False) -> None:
+    """删除 static 目录（更新/回滚专用）：mac 传统包里 static 可能是指向 Contents/Resources/static
+    的软链，shutil.rmtree 对软链会抛 Cannot call rmtree on a symbolic link。软链只删链接本身，
+    真目录才递归删；替换/拷贝 static 一律走这里，别再直接 rmtree。"""
+    target = os.path.abspath(path or safe_static_dir())
+    if os.path.islink(target):
+        os.unlink(target)
+        return
+    if os.path.isdir(target):
+        shutil.rmtree(target, ignore_errors=ignore_errors)
+
 def schedule_self_restart(delay_seconds: int = 3) -> bool:
     """派生脱离父进程的小脚本，等几秒后启动启动服务脚本，并干掉当前 PID。"""
     delay = max(1, int(delay_seconds or 3))
@@ -4667,7 +4678,9 @@ def codex_component_backfill(sources: Optional[List[str]] = None,
     attempts: List[Dict[str, Any]] = []
     for source, url in codex_component_manifest_urls(sources):
         try:
-            result = engine_component.ensure_component(DATA_DIR, url, log=note)
+            # 组件落点必须与 config.py 的解析同根（<NOVAI_DATA_DIR>/components/codex）；
+            # DATA_DIR 是它下面的 data 子目录，装到那里引擎永远看不到。
+            result = engine_component.ensure_component(_DATA_ROOT, url, log=note)
         except Exception as exc:  # noqa: BLE001 —— 补下载失败不影响更新结果
             logging.exception("补下载 Codex 组件异常（%s）：%s", source, exc)
             attempts.append({"source": source, "ok": False, "detail": str(exc)})
@@ -4788,7 +4801,7 @@ def start_codex_component_backfill(sources: Optional[List[str]] = None) -> bool:
         return False
     try:
         from server.agent_engine import component as engine_component
-        if engine_component.installed_bin(DATA_DIR):
+        if engine_component.installed_bin(_DATA_ROOT):
             return False
     except Exception:  # noqa: BLE001 —— 探测失败就当没装，交给 ensure_component 自己判
         pass
@@ -4811,7 +4824,7 @@ def codex_backfill_startup_plan(env: Optional[Dict[str, str]] = None,
         return {"start": False, "reason": "bundled"}
     try:
         from server.agent_engine import component as engine_component
-        if engine_component.installed_bin(DATA_DIR):
+        if engine_component.installed_bin(_DATA_ROOT):
             return {"start": False, "reason": "installed"}
     except Exception:  # noqa: BLE001 —— 探测失败当没装，交给 ensure_component 自己判
         pass
@@ -4949,7 +4962,7 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
         except Exception as apply_exc:
             logging.exception("应用 static 更新失败，开始回滚：%s", apply_exc)
             if os.path.isdir(backup_static_dir):
-                shutil.rmtree(static_dir, ignore_errors=True)
+                remove_static_dir(static_dir, ignore_errors=True)
                 try:
                     shutil.copytree(backup_static_dir, static_dir, dirs_exist_ok=True)
                 except Exception as rollback_exc:
@@ -4984,7 +4997,7 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
                         rollback_errors.append(f"{rel}: {rollback_exc}")
             if os.path.isdir(backup_static_dir):
                 try:
-                    shutil.rmtree(static_dir, ignore_errors=True)
+                    remove_static_dir(static_dir, ignore_errors=True)
                     shutil.copytree(backup_static_dir, static_dir, dirs_exist_ok=True)
                 except Exception as rollback_exc:
                     logging.exception("回滚 static 失败：%s", rollback_exc)
@@ -5108,12 +5121,12 @@ def rollback_update(req: RollbackRequest):
         if os.path.isdir(backup_static_dir):
             static_dir = safe_static_dir()
             if os.path.isdir(static_dir):
-                shutil.rmtree(static_dir)
+                remove_static_dir(static_dir)
             try:
                 shutil.copytree(backup_static_dir, static_dir)
             except Exception:
                 if os.path.isdir(static_dir):
-                    shutil.rmtree(static_dir, ignore_errors=True)
+                    remove_static_dir(static_dir, ignore_errors=True)
                 raise
             for dirpath, _, filenames in os.walk(backup_static_dir):
                 for fn in filenames:

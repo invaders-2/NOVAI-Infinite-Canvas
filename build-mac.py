@@ -8,7 +8,9 @@
 2. PyInstaller --windowed --onedir 生成 NOVAI.app
 3. 复制外置业务文件（main.py, static/, tools/ 等）到 .app/Contents/MacOS/
 4. 修正 Info.plist（版本号、Bundle ID、最小系统版本）
-5. hdiutil 生成 .dmg 安装包
+5. ad-hoc 签名（由里到外，不用 --deep；签完再校验 app seal / 每个 Mach-O / 随包 Codex 哈希；
+   任何一步失败都终止构建，不发布坏签名产物）
+6. hdiutil 生成 .dmg 安装包
 
 设计要点：
 - 用 onedir 而非 onefile：launcher.py 的 get_app_dir() 在 onedir 下返回
@@ -18,10 +20,12 @@
 """
 
 import os
+import re
 import sys
 import shutil
 import subprocess
 import platform
+import tempfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(ROOT, "dist-desktop")
@@ -236,18 +240,208 @@ def fix_info_plist(app_path, version):
     print(f"✅ Info.plist: version={version}, bundle={BUNDLE_ID}")
 
 
-def sign_app(app_path):
-    """ad-hoc 深度签名：云端/本机构建的 .app 无开发者证书，不签名下载后会被 Gatekeeper 判“已损坏”。
-    ad-hoc 签名（--sign -）让 Gatekeeper 按未公证应用处理（右键打开即可），而非直接报损坏。
-    彻底免提示需 Apple 开发者证书签名+公证，留作产品决策。"""
-    print("=== ad-hoc 签名 ===")
+def _collect_regular_files(root):
+    files = []
+    for dirpath, _dirnames, names in os.walk(root):
+        for name in names:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                continue
+            if os.path.isfile(path):
+                files.append(path)
+    return files
+
+
+def _detect_machos(paths):
+    """批量交给 file(1) 判定，避免 6000 多次进程启动；fat / thin 都算 Mach-O。"""
+    if not paths:
+        return set()
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", errors="surrogateescape", delete=False) as handle:
+        handle.write("\n".join(paths) + "\n")
+        list_path = handle.name
     try:
-        run(f'codesign --force --deep --sign - "{app_path}"')
-        run(f'codesign --verify --deep --strict "{app_path}"')
-        print("✅ ad-hoc 签名完成并通过校验")
-    except subprocess.CalledProcessError as e:
-        # 签名失败不阻断构建（本机自用时 quarantine 不生效），但云端产物会回退到“已损坏”风险
-        print(f"⚠️  ad-hoc 签名失败（不阻断构建）: {e}")
+        result = subprocess.run(["file", "-b", "-f", list_path], capture_output=True, text=True, errors="replace")
+    finally:
+        os.unlink(list_path)
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) != len(paths):
+        # 行数对不上就逐个判定，不能静默漏签
+        machos = set()
+        for path in paths:
+            probe = subprocess.run(["file", "-b", path], capture_output=True, text=True, errors="replace")
+            if "Mach-O" in probe.stdout:
+                machos.add(path)
+        return machos
+    return {path for path, desc in zip(paths, lines) if "Mach-O" in desc}
+
+
+def _codesign_verify(path):
+    result = subprocess.run(
+        ["codesign", "--verify", "--strict", "--verbose=2", path],
+        capture_output=True, text=True,
+    )
+    return result.returncode == 0, (result.stdout + result.stderr).strip()
+
+
+def _codesign_sign(path):
+    result = subprocess.run(
+        ["codesign", "--force", "--sign", "-", path],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError((result.stdout + result.stderr).strip() or f"codesign 失败：{path}")
+
+
+def _relocate_macos_dotted_dirs(app_path):
+    """Contents/MacOS 是 codesign 的嵌套代码区：里面的普通文件也要有自己的签名，带点目录还会被
+    当成 bundle 拒绝签名（static/updates/2.0.07 就是）。把含带点目录的顶层目录整体挪到
+    Resources 再软链回原路径：对外访问路径不变，MacOS 里只剩符号链接。
+    static 必须整个挪：Starlette 的 /static 会 realpath 挂载目录后再做包含检查，只挪子目录会 404。"""
+    macos = os.path.join(app_path, "Contents", "MacOS")
+    resources = os.path.join(app_path, "Contents", "Resources")
+    offenders = set()
+    for dirpath, dirnames, _names in os.walk(macos):
+        for name in dirnames:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                continue
+            if "." in name:
+                offenders.add(os.path.relpath(path, macos).split(os.sep)[0])
+    moved = []
+    for name in sorted(offenders):
+        source = os.path.join(macos, name)
+        target = os.path.join(resources, name)
+        if os.path.exists(target):
+            raise RuntimeError(f"Resources/{name} 已存在，无法安放 MacOS/{name}")
+        shutil.move(source, target)
+        os.symlink(os.path.relpath(target, macos), source)
+        moved.append(name)
+        print(f"  已把 MacOS/{name} 挪到 Resources/{name} 并软链回原路径（带点目录会被 codesign 当 bundle）")
+    return moved
+
+
+def _verify_app_bundle(app_path):
+    return _codesign_verify(app_path)
+
+
+def sign_app(app_path):
+    """ad-hoc 签名：无开发者证书时也让 Gatekeeper 按未公证应用处理（右键打开即可），而不是报“已损坏”。
+
+    由里到外签：先补签名嵌套 Mach-O，再补签名 MacOS 下的普通文件（codesign 把该目录当嵌套代码区），
+    最后才签 .app 本身。不用 --deep：--deep 会把 MacOS 里的 shell 脚本、带点目录也递归当代码/bundle 签，
+    导致签名失败。已有有效签名的对象（尤其随包 Codex 的 OpenAI 签名）一律保留，只校验——重签会改字节，
+    随包 sha256 就对不上锁定值了。
+    """
+    print("=== ad-hoc 签名（由内到外，不用 --deep）===")
+    try:
+        _relocate_macos_dotted_dirs(app_path)
+        ok, detail = _verify_app_bundle(app_path)
+        if ok:
+            print("  已有有效签名，跳过重签")
+            return True
+        first_line = detail.splitlines()[0] if detail else "未知"
+        print(f"  现有签名无效：{first_line}")
+
+        contents = os.path.join(app_path, "Contents")
+        macos = os.path.join(contents, "MacOS")
+        main_executable = os.path.join(macos, os.path.basename(app_path)[:-4])
+        files = _collect_regular_files(contents)
+        machos = _detect_machos(files)
+
+        kept = 0
+        signed = 0
+        for path in sorted(machos, key=lambda item: item.count(os.sep), reverse=True):
+            # 主程序单独签会被当成 bundle 主二进制去校验整个 app（此时嵌套代码还没签完），
+            # 交给最后的 .app 签名一起签。
+            if path == main_executable:
+                continue
+            if _codesign_verify(path)[0]:
+                kept += 1
+                continue
+            _codesign_sign(path)
+            signed += 1
+        print(f"  Mach-O {len(machos)} 个：保留已有签名 {kept} 个，新签 {signed} 个（主程序随 .app 一起签）")
+
+        data_signed = 0
+        for path in files:
+            if not path.startswith(macos + os.sep):
+                continue
+            if path in machos or path == main_executable:
+                continue
+            if _codesign_verify(path)[0]:
+                continue
+            _codesign_sign(path)
+            data_signed += 1
+        print(f"  MacOS 下普通文件补签 {data_signed} 个（codesign 把该目录当嵌套代码区）")
+
+        _codesign_sign(app_path)
+        for _attempt in range(50):
+            ok, detail = _verify_app_bundle(app_path)
+            if ok:
+                break
+            match = re.search(r"In subcomponent: (.+)", detail)
+            if not match:
+                break
+            extra = match.group(1).strip()
+            if os.path.isdir(extra):
+                raise RuntimeError(f"嵌套目录无法签名：{extra}")
+            print(f"  补签 codesign 点名的嵌套代码：{os.path.relpath(extra, app_path)}")
+            _codesign_sign(extra)
+
+        if ok:
+            print("✅ ad-hoc 签名完成，app seal 校验通过")
+        else:
+            print(f"⚠️  ad-hoc 签名后 app seal 仍未通过：{detail.splitlines()[0] if detail else '未知'}")
+        return ok
+    except Exception as exc:
+        # 返回 False 后由 require_signed 终止构建，坏签名的产物不能发出去
+        print(f"❌ ad-hoc 签名失败: {exc}")
+        return False
+
+
+def require_signed(app_path, stage):
+    """签名/校验任何一步失败就让构建终止：坏签名的产物不能发出去（本机、CI 同一口径）。"""
+    if not sign_app(app_path):
+        print(f"❌ {stage} ad-hoc 签名失败，构建终止（不发布坏签名产物；失败原文见上）")
+        sys.exit(1)
+    if not verify_signed_app(app_path):
+        print(f"❌ {stage} 签名校验失败，构建终止（不发布坏签名产物；失败原文见上）")
+        sys.exit(1)
+
+
+def verify_signed_app(app_path):
+    """签名体检：app seal + 逐个 Mach-O 校验；--deep 只验不签，失败原文写日志。"""
+    print("=== 签名校验 ===")
+    contents = os.path.join(app_path, "Contents")
+    files = _collect_regular_files(contents)
+    machos = sorted(_detect_machos(files), key=lambda item: item.count(os.sep), reverse=True)
+
+    app_ok, app_detail = _verify_app_bundle(app_path)
+    print(f"  app seal：{'通过' if app_ok else '失败'}")
+    if not app_ok:
+        for line in app_detail.splitlines()[:8]:
+            print(f"    {line}")
+
+    bad = []
+    for path in machos:
+        path_ok, path_detail = _codesign_verify(path)
+        if not path_ok:
+            bad.append((path, path_detail))
+    print(f"  Mach-O：{len(machos)} 个，通过 {len(machos) - len(bad)} 个，失败 {len(bad)} 个")
+    for path, path_detail in bad:
+        print(f"    ❌ {os.path.relpath(path, app_path)}：{path_detail.splitlines()[0] if path_detail else '未知'}")
+
+    deep = subprocess.run(
+        ["codesign", "--verify", "--deep", "--strict", "--verbose=2", app_path],
+        capture_output=True, text=True,
+    )
+    if deep.returncode == 0:
+        print("  --deep 校验：通过")
+    else:
+        print("  --deep 校验：失败（codesign --deep 的已知限制，不作为签名依据）")
+        for line in (deep.stdout + deep.stderr).strip().splitlines()[:12]:
+            print(f"    {line}")
+    return app_ok and not bad
 
 
 def build_dmg(app_path, version):
@@ -270,9 +464,9 @@ def build_dmg(app_path, version):
     staging_app = os.path.join(dmg_staging, f"{APP_NAME}.app")
     shutil.copytree(app_path, staging_app, symlinks=True)
 
-    # 签名必须在 copytree 之后：shutil 拷贝在 macOS 上不保留签名的完整元数据，
-    # 先签后拷会让 dmg 里的 app 签名失效（用户下载报“已损坏”）
-    sign_app(staging_app)
+    # copytree 会带上 xattr 里的嵌套签名；sign_app 先校验，签名有效就跳过重签，失效再补签。
+    # 先签再拷会漏掉这一层检查（用户下载后 app seal 失效报“已损坏”）。
+    require_signed(staging_app, "dmg 内的 app")
 
     # Applications 软链接（用户拖 .app 到 Applications）
     apps_link = os.path.join(dmg_staging, "Applications")
@@ -328,7 +522,12 @@ def main():
         app_path = build_app()
         copy_business_files(app_path)
         codex_key = stage_codex(app_path)
+        # 顺序要求：Info.plist 必须先改完再签名（改完 CFBundleIdentifier 后再签，签出来的
+        # identifier 才和 plist 一致），签名之后不再改 bundle 内任何文件。
         fix_info_plist(app_path, version)
+        require_signed(app_path, "dist 里的 app")
+        # 签完必须再验一次：codesign 不许改到 Resources/codex 里的字节（改了哈希就对不上锁定值）
+        verify_codex(os.path.join(app_path, "Contents", "Resources"), codex_key)
         build_dmg(app_path, version)
 
         # 也复制一份 .app 到 dist-desktop（方便直接测试）；拷贝后同样需要重签。
@@ -336,7 +535,7 @@ def main():
         dist_app = os.path.join(DIST, f"{APP_NAME}.app")
         shutil.rmtree(dist_app, ignore_errors=True)
         shutil.copytree(app_path, dist_app, symlinks=True)
-        sign_app(dist_app)
+        require_signed(dist_app, "dist-desktop 里的 app")
         # 签名后再验一次：codesign 不许改到 Resources/codex 里的字节（改了哈希就对不上锁定值）
         verify_codex(os.path.join(dist_app, "Contents", "Resources"), codex_key)
 
@@ -349,7 +548,7 @@ def main():
         print()
         print("提示：")
         print("  - 未签名版本首次打开需右键 -> 打开，或在系统设置 -> 隐私与安全中允许")
-        print("  - 如需签名: codesign --deep --force --sign \"Developer ID Application: XXX\" NOVAI.app")
+        print("  - 如需签名: 换 Developer ID 身份重跑本脚本（由内到外签，不要用 codesign --deep）")
         print("  - 如需公证: xcrun notarytool submit NOVAI.dmg --keychain-profile XXX --wait")
     except subprocess.CalledProcessError as e:
         print(f"\n❌ 构建失败: {e}")
