@@ -352,6 +352,28 @@ class CodexDriveTests(ManagerCase):
             self.assertNotIn("n_agent", str(row.get("text") or ""))
 
 
+    def test_cleaner_error_does_not_kill_run(self):
+        log = os.path.join(self.root, "ids-err.log")
+        wrapper = make_wrapper(self.root, "ids-err", "reply_ids", log)
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("cleaner boom")
+
+        manager.bind(thread_append=lambda *a: True,
+                     canvas_id_titles=lambda canvas_id: {
+                         "n_agent523a0bbc2bb1": "早餐文案"})
+        with mock.patch.object(manager.engine_reply_clean, "strip_internal_ids",
+                               side_effect=boom), \
+                mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                             "NOVAI_AGENT_CODEX_CMD": wrapper}):
+            self.run_drive(self.req())
+        self.assertIn("done", self.names())
+        done = [data for event, data in self.events if event == "done"][-1]
+        self.assertEqual(done.get("status"), "ok")
+        self.assertIn("n_agent", str(done.get("message") or ""),
+                      "清洗失败要发原文，不能把运行打挂")
+
+
 class FakeIdleEngine(object):
     """只用于空闲回收测试：不需要真的起进程。"""
 

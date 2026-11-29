@@ -31,6 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from server.agent_engine import dispatch as engine_dispatch
 from server.agent_engine import locks as lock_store
 from server.agent_engine import manager as engine_manager
 from server.agent_engine import multi_agent
@@ -51,6 +52,7 @@ SETTING_AUTO_MODEL = "agent_auto_model"
 SETTING_STRONG_MODEL = "agent_strong_model"
 SETTING_CHAT_MODEL = "agent_chat_model"
 SETTING_MULTI_AGENT = "agent_multi_agent"
+SETTING_WORKER_LIMIT = "agent_worker_limit"
 
 # 助手模型黑名单：Codex 引擎下实测 0 次工具调用（评测 0/5），保留线以下。
 # 按 model 名匹配（provider 前缀不参与）；只影响画布助手：列表里剔除并在 unsupported 里说明，
@@ -93,6 +95,8 @@ class ModelRoutePayload(BaseModel):
     strong: str = Field("", max_length=200)
     # 多 agent 并行：None = 这次不动（兼容只存 auto/strong 的旧前端）
     multi_agent: Optional[bool] = None
+    # 同时跑的 agent 上限：1~3，不传 = 不动
+    worker_limit: Optional[int] = Field(None, ge=1, le=3)
 
 
 class TaskUndoPayload(BaseModel):
@@ -514,6 +518,7 @@ def _model_route_view(settings: Optional[Dict[str, Any]] = None) -> Dict[str, An
             "strong": str(data.get(SETTING_STRONG_MODEL) or "").strip(),
             "chat": str(data.get(SETTING_CHAT_MODEL) or "").strip(),
             "multi_agent": _multi_agent_value(data),
+            "worker_limit": engine_dispatch.worker_limit(),
             "models": _model_route_models()}
 
 
@@ -550,5 +555,7 @@ async def agent_model_route_put(payload: ModelRoutePayload, request: Request):
         settings.pop(SETTING_STRONG_MODEL, None)
     if payload.multi_agent is not None:
         settings[SETTING_MULTI_AGENT] = bool(payload.multi_agent)
+    if payload.worker_limit is not None:
+        settings[SETTING_WORKER_LIMIT] = int(payload.worker_limit)
     _save_settings_file(settings)
     return _model_route_view(settings)

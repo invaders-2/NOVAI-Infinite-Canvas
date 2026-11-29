@@ -58,6 +58,26 @@ ENGINE_CODEX = "codex"
 ENGINE_DETERMINISTIC = "deterministic"
 
 
+def enabled_for_run(run_id: Any = "") -> bool:
+    """按「运行开始时的快照」判断；没有运行上下文（直接打 HTTP）才读实时开关。"""
+    key = str(run_id or "").strip()
+    if key:
+        try:
+            from server.super_assistant import run_context
+            if run_context.role_of(key) in (ROLE_BRAIN, ROLE_WORKER):
+                return True
+        except Exception:
+            pass
+        try:
+            from server.agent_engine import manager as manager_mod
+            snapshot = manager_mod._RUN_MULTI_AGENT.get(key)
+            if snapshot is not None:
+                return bool(snapshot)
+        except Exception:
+            pass
+    return enabled()
+
+
 def enabled() -> bool:
     """环境变量优先；其次 settings.agent_multi_agent（显式 false 才关）；都没设默认开。"""
     raw = str(os.environ.get(ENV_FLAG) or "").strip().lower()

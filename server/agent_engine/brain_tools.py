@@ -83,7 +83,7 @@ def _current_run_id() -> str:
 
 
 def _require_enabled() -> None:
-    if not multi_agent.enabled():
+    if not multi_agent.enabled_for_run(_current_run_id()):
         raise BrainToolError(dispatch.CODE_DISABLED,
                              "多 agent 未启用（NOVAI_AGENT_MULTI_AGENT=0）", 400)
 

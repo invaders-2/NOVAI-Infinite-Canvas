@@ -815,6 +815,12 @@ def cleanup_run_artifacts(run_id: str, data_root: str = "") -> List[str]:
     会调这里，等于所有工人收尾路径（完成 / 取消 / 失败）都统一 revoke。
     """
     _revoke_model_token(str(run_id or ""))
+    # 思考模式回传缓存跟着运行结束清理：只放内存，不落盘
+    try:
+        from server.protocols import reasoning_cache
+        reasoning_cache.clear(run_id)
+    except Exception:
+        pass
     root = str(data_root or "")
     if not root:
         return []
@@ -1045,7 +1051,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             text = state["redactor"].flush()
             cleaner = state.get("cleaner")
             if cleaner is not None:
-                text = cleaner.feed(text) + cleaner.flush()
+                text = _clean_stream_chunk(cleaner, text, final=True)
             if text:
                 _publish(bus, name, {"text": text})
 
@@ -1064,7 +1070,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 text = state["redactor"].feed(payload.get("text") or "")
                 cleaner = state.get("cleaner")
                 if cleaner is not None:
-                    text = cleaner.feed(text)
+                    text = _clean_stream_chunk(cleaner, text)
                 if not text:
                     continue
                 payload["text"] = text
@@ -1079,7 +1085,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 payload = engine_redact.redact_value(payload, secrets)
             if event.name != DONE:
                 if event.name == MESSAGE and payload.get("text"):
-                    payload["text"] = engine_reply_clean.strip_internal_ids(
+                    payload["text"] = _clean_reply_text(
                         payload.get("text") or "", (runner or {}).get("id_titles") or {})
                     runner["last_message"] = str(payload.get("text") or "")
                 _publish(bus, event.name, payload)
@@ -1108,10 +1114,10 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             # done 之前再读一次画布：本轮新建的节点也要有「id → 标题」可用于替换
             runner["id_titles"] = _canvas_titles(spec)
             if payload.get("message"):
-                payload["message"] = engine_reply_clean.strip_internal_ids(
+                payload["message"] = _clean_reply_text(
                     payload.get("message") or "", runner.get("id_titles") or {})
             if runner.get("last_message"):
-                runner["last_message"] = engine_reply_clean.strip_internal_ids(
+                runner["last_message"] = _clean_reply_text(
                     runner.get("last_message") or "", runner.get("id_titles") or {})
             reply_text = str(payload.get("message") or runner.get("last_message") or "")
             if reply_text:
@@ -1187,6 +1193,23 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             await engine.close()
         finally:
             _close_bus(bus)
+
+
+def _clean_reply_text(text: Any, titles: Any) -> str:
+    """清洗失败只记日志、发原文：不许清洗把整次运行打挂。"""
+    try:
+        return engine_reply_clean.strip_internal_ids(text, titles or {})
+    except Exception as exc:  # noqa: BLE001
+        _log("[engine] 回复清洗失败（发原文）：%r" % (exc,))
+        return "" if text is None else str(text)
+
+
+def _clean_stream_chunk(cleaner: Any, chunk: str, final: bool = False) -> str:
+    try:
+        return cleaner.feed(chunk) + (cleaner.flush() if final else "")
+    except Exception as exc:  # noqa: BLE001
+        _log("[engine] 流式回复清洗失败（发原文）：%r" % (exc,))
+        return chunk or ""
 
 
 def _canvas_titles(spec: Any) -> Dict[str, str]:

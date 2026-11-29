@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""用户可见回复清洗：内部节点 id / 坐标不能漏给用户，普通文件名不能误伤。
+"""用户可见回复清洗：内部节点 id / 坐标不能漏给用户，正常排版一个字都不能改。
 
 原文来自消息区线程 3020 真实运行（_dev-super-assistant/evidence/消息区对齐-1129/real2/）。
 """
 import os
+import random
 import sys
 import unittest
 
@@ -35,7 +36,6 @@ class StripInternalIdsTests(unittest.TestCase):
         self.assertEqual(strip_internal_ids(known, TITLES), "节点 早餐文案 已建好")
         unknown = "节点 n_agentffffffffffff 已建好"
         self.assertEqual(strip_internal_ids(unknown, TITLES), "节点 已建好")
-        # 时间戳格式（main.py 34214 的生成规则）
         stamped = "节点 n_0123456789abcdef_1795960000000 已建好"
         self.assertEqual(strip_internal_ids(stamped, TITLES), "节点 已建好")
 
@@ -55,9 +55,30 @@ class StripInternalIdsTests(unittest.TestCase):
         text = "见 scan_2024.png 和 n_ice.jpg，还有 report-n_agent123456789.zip"
         self.assertEqual(strip_internal_ids(text, TITLES), text)
 
-    def test_empty_brackets_and_duplicate_punctuation_are_cleaned(self):
+    def test_empty_brackets_are_cleaned_but_untouched_text_is_byte_identical(self):
         self.assertEqual(strip_internal_ids("结果：（n_agent999999999999）。", TITLES), "结果：。")
-        self.assertEqual(strip_internal_ids("结果：。。", TITLES), "结果：。")
+        self.assertEqual(strip_internal_ids("结果：。。", TITLES), "结果：。。")
+
+    def test_normal_markdown_is_untouched(self):
+        samples = [
+            "第二段：\n  - 子项\n    - 更深的子项\n",
+            "说明：\n```python\n    code  x\n\t tab\n```\n结束",
+            "| 列1 | 列2 |\n| --- | --- |\n|  a  |  b  |\n",
+            "中文 mixed English   with  spaces\n换行也要保留\n",
+            "1. 第一\n2. 第二\n\n  > 引用  两格\n",
+        ]
+        for text in samples:
+            self.assertEqual(strip_internal_ids(text, TITLES), text)
+
+    def test_title_with_regex_special_chars_is_literal(self):
+        title = r"C:\new\1文案 $HOME \g<0>"
+        text = "标题 %s（n_agent523a0bbc2bb1）" % title
+        self.assertEqual(strip_internal_ids(text, {"n_agent523a0bbc2bb1": title}),
+                         "标题 %s" % title)
+
+    def test_ids_inside_code_fence_are_not_touched(self):
+        text = "示例：\n```\nn_agent523a0bbc2bb1（x=120, y=120）\n```\n"
+        self.assertEqual(strip_internal_ids(text, TITLES), text)
 
     def test_empty_input(self):
         self.assertEqual(strip_internal_ids("", TITLES), "")
@@ -75,6 +96,23 @@ class ReplyStreamCleanerTests(unittest.TestCase):
             out += cleaner.feed(char)
         out += cleaner.flush()
         self.assertEqual(out, strip_internal_ids(raw, TITLES))
+
+    def test_stream_random_chunks_match_whole_clean(self):
+        raw = ("说明：\n  - 子项  n_agent523a0bbc2bb1（x=120, y=120）\n"
+               "```\n  code  x\n```\n"
+               "已建好「画布总结」（n_agent16247a97f4a1），还有 scan_2024.png。\n")
+        expected = strip_internal_ids(raw, TITLES)
+        rng = random.Random(20261129)
+        for _case in range(200):
+            cleaner = ReplyStreamCleaner(lambda: TITLES)
+            out = ""
+            index = 0
+            while index < len(raw):
+                step = rng.randint(1, 12)
+                out += cleaner.feed(raw[index:index + step])
+                index += step
+            out += cleaner.flush()
+            self.assertEqual(out, expected)
 
     def test_stream_holds_partial_id_until_complete(self):
         cleaner = ReplyStreamCleaner(lambda: TITLES)

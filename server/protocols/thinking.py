@@ -442,6 +442,13 @@ _REASONING_HISTORY_HINTS = (
     "reasoning item", "encrypted_content",
 )
 
+# 思考模式「要求回传」：这类 400 不能走「删掉 reasoning_content 重试」，否则必然再 400。
+_REASONING_REQUIRED_HINTS = (
+    "must be passed back", "must be provided", "must be returned",
+    "is required", "are required", "missing reasoning",
+    "reasoning_content is required", "reasoning content is required",
+)
+
 # 流式 usage 开关被上游拒：个别网关不认 stream_options / include_usage（400）。
 _STREAM_OPTION_HINTS = (
     "stream_options", "stream options", "include_usage", "include usage",
@@ -467,8 +474,18 @@ def think_fields_rejected(status_code: Any, body_text: Any) -> bool:
     return _rejected_with(status_code, body_text, _THINK_REJECT_HINTS)
 
 
+def reasoning_required(status_code: Any, body_text: Any) -> bool:
+    """上游 400 且明确要求回传 reasoning_content（缺了）-> True。"""
+    return _rejected_with(status_code, body_text, _REASONING_REQUIRED_HINTS)
+
+
 def reasoning_history_rejected(status_code: Any, body_text: Any) -> bool:
-    """上游 400 且报错文本指向回灌的历史推理 -> True（调用方应去掉 reasoning_content 重试一次）。"""
+    """上游 400 且报错文本指向「不认」历史推理 -> True（调用方应去掉 reasoning_content 重试一次）。
+
+    「要求回传 / 缺了」与「不认这个字段」是相反的两类，必须分开；否则删掉再重试必然再 400。
+    """
+    if reasoning_required(status_code, body_text):
+        return False
     return _rejected_with(status_code, body_text, _REASONING_HISTORY_HINTS)
 
 

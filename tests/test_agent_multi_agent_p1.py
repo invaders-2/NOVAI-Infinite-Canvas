@@ -346,6 +346,50 @@ class SameNodeTests(DispatchCase):
         self.assertEqual(len(self.task()["workers"]), 2)
 
 
+class MidRunSwitchTests(DispatchCase):
+
+    def test_entries_keep_working_after_switch_off(self):
+        """主控跑到一半关开关：dispatch / check / list / approve_spend / cancel 都照常。"""
+
+        async def scenario():
+            first = await self.dispatch(["n1"], credits=3, task="慢活 改 n1")
+            with mock.patch.dict(os.environ, {FLAG: "0"}):
+                second = await self.dispatch(["n2"], credits=3, task="改 n2")
+                checked = dispatch.check_worker(self.brain_id, first["worker_id"])
+                listed = dispatch.list_workers(self.brain_id)
+                approved = dispatch.approve_spend(self.brain_id, first["worker_id"], 1)
+                cancelled = dispatch.cancel_worker(self.brain_id, first["worker_id"], "test")
+            await dispatch.drain(timeout=15)
+            return first, second, checked, listed, approved, cancelled
+
+        first, second, checked, listed, approved, cancelled = asyncio.run(scenario())
+        self.assertTrue(first["ok"], first)
+        self.assertTrue(second["ok"], second)
+        self.assertTrue(checked["ok"], checked)
+        self.assertTrue(listed["ok"], listed)
+        self.assertTrue(approved["ok"], approved)
+        self.assertEqual(cancelled.get("status"), "cancelled")
+
+
+class SameNodeContentionTests(DispatchCase):
+
+    def test_two_workers_on_same_node_second_conflicts_while_first_runs(self):
+        self.slow_seconds = 2.0
+
+        async def scenario():
+            first = await self.dispatch(["n1"], credits=3, task="慢活 改 n1")
+            second = await self.dispatch(["n1"], credits=3, task="也改 n1")
+            await dispatch.drain(timeout=15)
+            return first, second
+
+        first, second = asyncio.run(scenario())
+        self.assertTrue(first["ok"], first)
+        self.assertFalse(second["ok"], second)
+        self.assertEqual(second["code"], "lock_conflict", second)
+        self.assertEqual(node_text(self.cid, "n1"), "written")
+        self.assertEqual(len(self.task()["workers"]), 1)
+
+
 class FailureAndUndoTests(DispatchCase):
 
     def test_failed_worker_reports_reason_and_whole_task_undo_restores_both(self):

@@ -187,6 +187,9 @@ def _normalize_worker(worker_id: str, raw: Any = None) -> Dict[str, Any]:
         # B P1：状态行标题 / 失败原因 / 单工人撤销时间 / 派活时的节点范围
         "title": str(row.get("title") or ""),
         "error": str(row.get("error") or ""),
+        # 给用户看的一句话 + 原始报错（开发者详情）；失败重试归组用的任务指纹
+        "error_detail": str(row.get("error_detail") or ""),
+        "task_key": str(row.get("task_key") or ""),
         "undone_at": _seconds(row.get("undone_at")),
         "node_scope": [str(item) for item in (row.get("node_scope") or [])
                        if str(item or "").strip()],
@@ -383,7 +386,7 @@ def slice_cap() -> int:
 
 
 def _slice_cap_message(requested: int, limit: int) -> str:
-    return ("单工人切片最多 %d 分（设置项 agent_run_budget_credits），这次会到 %d 分"
+    return ("单个 agent 最多 %d 分（设置项 agent_run_budget_credits），这次会到 %d 分"
             % (limit, requested))
 
 
@@ -458,7 +461,7 @@ def grant(task_ref: Any, worker_id: Any, credits: Any, by: Any = "brain",
     with _TaskLock(task["task_id"]):
         task = load_task(task["task_id"]) or task
         if wid not in (task.get("workers") or {}):
-            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有工人 %s" % wid, worker_id=wid)
+            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有 agent %s" % wid, worker_id=wid)
         worker = task["workers"][wid]
         requested = max(0, _num(worker.get("slice"))) + amount
         cap = slice_cap()
@@ -493,7 +496,7 @@ def recycle(task_ref: Any, worker_id: Any) -> Dict[str, Any]:
         task = load_task(task["task_id"]) or task
         worker = (task.get("workers") or {}).get(wid)
         if worker is None:
-            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有工人 %s" % wid, worker_id=wid)
+            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有 agent %s" % wid, worker_id=wid)
         left = max(0, _num(worker.get("slice")) - _num(worker.get("recycled"))
                    - _num(worker.get("spent")))
         worker["recycled"] = max(0, _num(worker.get("recycled"))) + left
@@ -527,11 +530,11 @@ def spend(task_ref: Any, worker_id: Any, credits: Any, tool: str = "", modality:
         task = load_task(task["task_id"]) or task
         worker = (task.get("workers") or {}).get(wid)
         if worker is None:
-            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有工人 %s" % wid, worker_id=wid)
+            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有 agent %s" % wid, worker_id=wid)
         summary = _slice_of(task, wid)
         if amount > summary["left"]:
             return _fail(CODE_SLICE_EXCEEDED,
-                         "工人切片不够：切片 %d 分，已花 %d，剩 %d，这次要 %d"
+                         "agent 额度不够：切片 %d 分，已花 %d，剩 %d，这次要 %d"
                          % (summary["total"], summary["spent"], summary["left"], amount),
                          slice={"total": summary["total"], "spent": summary["spent"],
                                 "left": summary["left"]},
@@ -558,7 +561,7 @@ def refund_spend(task_ref: Any, worker_id: Any, credits: Any) -> Dict[str, Any]:
         task = load_task(task["task_id"]) or task
         worker = (task.get("workers") or {}).get(wid)
         if worker is None:
-            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有工人 %s" % wid)
+            return _fail(CODE_WORKER_UNKNOWN, "这个任务里没有 agent %s" % wid)
         worker["spent"] = max(0, _num(worker.get("spent")) - amount)
         _write_task(task)
     return {"ok": True, "code": "", "task": task, "slice": slice_summary(task, wid)}
@@ -569,7 +572,7 @@ def exceeded_detail(task: Dict[str, Any], worker_id: str, needed: Any,
     """429 的 detail：让主脑不读日志就能决定追加还是缩范围。"""
     summary = _slice_of(task, worker_id)
     return {"code": CODE_SLICE_EXCEEDED,
-            "message": "工人切片不够：切片 %d 分，已花 %d，剩 %d，这次要 %d"
+            "message": "agent 额度不够：切片 %d 分，已花 %d，剩 %d，这次要 %d"
                        % (summary["total"], summary["spent"], summary["left"], _num(needed)),
             "slice": {"total": summary["total"], "spent": summary["spent"],
                       "left": summary["left"]},

@@ -1,38 +1,28 @@
 # -*- coding: utf-8 -*-
-"""把内部节点 id / 坐标从「给用户看的回复」里清掉。
+"""把内部节点 id / 坐标从「给用户看的回复」里清掉，并且只在命中处动手。
 
-模型偶尔会把工具返回的节点 id（n_agent + 12 位十六进制、n_ + 16 位十六进制 + _ + 时间戳）
-和坐标（x=120, y=120）原样写进回复。工具事件、执行轨迹里的 id 不动，只清洗面向用户的正文：
-
-- 命中「本轮画布节点 id → 标题」映射：`「标题」id` 删 id；`（id）`/`(id)` 整个括号删；
-  单独出现的换成标题（外面已经有「」就不再加）。
-- 不在映射里、但长得像后端节点 id 的也删；前端那种 base36 短 id 只在映射里删（不猜）。
-- 坐标括号一并删；删完收拾多余空格、空括号和重复标点。
+原则：
+- 一处 id / 坐标都没命中 → 原样返回，一个字符都不动（列表缩进、代码块、表格、连续空格全保留）。
+- 只清理「刚删掉东西」附近：删完多余空格、空括号、重复标点；不动换行 / 行首缩进，不改代码块。
+- 流式版按「完整行 + 代码块状态」推进：任意切块拼起来必须和整段非流式完全一致。
+- 所有替换用函数（lambda），标题里的反斜杠 / \1 / $ 不会被当成替换模板。
 
 Python 3.9 约束：注解用 Optional/Dict，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-ID_AGENT_PATTERN = r"n_agent[0-9a-f]{12}"
-ID_TIMESTAMP_PATTERN = r"n_[0-9a-f]{16}_[0-9]{10,16}"
-SHAPED_ID_RE = re.compile(r"(?:%s|%s)" % (ID_AGENT_PATTERN, ID_TIMESTAMP_PATTERN))
-QUOTED_SHAPED_ID_RE = re.compile(r"[「“](?:%s|%s)[」”]" % (ID_AGENT_PATTERN, ID_TIMESTAMP_PATTERN))
+ID_AGENT = r"n_agent[0-9a-f]{12}"
+ID_TIMESTAMP = r"n_[0-9a-f]{16}_[0-9]{10,16}"
+SHAPED_ID_RE = re.compile(r"(?:%s|%s)" % (ID_AGENT, ID_TIMESTAMP))
 COORD_RE = re.compile(
     r"[（(]\s*x\s*[=:]\s*-?\d+(?:\.\d+)?\s*[,，]\s*y\s*[=:]\s*-?\d+(?:\.\d+)?\s*[)）]")
-EMPTY_BRACKETS_RE = re.compile(r"（\s*）|\(\s*\)|「\s*」|“\s*”|［\s*］|\[\s*\]")
-SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+([，。；：、！？,.;:!?])")
-SPACE_AFTER_OPEN_RE = re.compile(r"([（(「“])\s+")
-SPACE_BEFORE_CLOSE_RE = re.compile(r"\s+([）)」”])")
-CLOSE_QUOTE_SPACE_RE = re.compile(r"([」”])\s+(?=[\u4e00-\u9fffA-Za-z0-9])")
-MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
-REPEATED_PUNCT_RE = re.compile(r"([，。；：、！？])(?:\s*\1)+")
-
-
-def _clean_title(raw: Any) -> str:
-    return str(raw or "").strip()
+FENCE_RE = re.compile(r"^\s*```")
+CLOSERS = {"（": "）", "(": ")", "「": "」", "“": "”"}
+OPENERS = {"）": "（", ")": "(", "」": "「", "”": "“"}
+SPACE = " \t"
 
 
 def _titles_map(id_titles: Optional[Dict[str, Any]]) -> Dict[str, str]:
@@ -41,47 +31,177 @@ def _titles_map(id_titles: Optional[Dict[str, Any]]) -> Dict[str, str]:
         return table
     for node_id, title in id_titles.items():
         key = str(node_id or "").strip()
-        text = _clean_title(title)
+        text = str(title or "").strip()
         if key and text:
             table[key] = text
     return table
 
 
+def _line_has_content_before(text: str, index: int) -> bool:
+    line_start = text.rfind("\n", 0, index) + 1
+    return bool(text[line_start:index].strip())
+
+
+def _bracket_before(text: str, start: int) -> Optional[int]:
+    match = re.search(r"[（(]\s*$", text[:start])
+    return match.start() if match else None
+
+
+def _bracket_after(text: str, end: int) -> Optional[int]:
+    match = re.match(r"\s*[)）]", text[end:])
+    return end + match.end() if match else None
+
+
+def _quote_before(text: str, start: int) -> Optional[int]:
+    match = re.search(r"[「“]\s*$", text[:start])
+    return match.start() if match else None
+
+
+def _quote_after(text: str, end: int) -> Optional[int]:
+    match = re.match(r"\s*[」”]", text[end:])
+    return end + match.end() if match else None
+
+
+def _append_trimmed(out: List[str], piece: str) -> None:
+    """把 piece 拼进输出；如果刚删了东西，只收拾同一行、非缩进处的行尾空格。"""
+    if not piece:
+        return
+    if out and piece.strip() and not piece.startswith(("\n", "\r")):
+        joined = "".join(out)
+        if joined and joined[-1] in SPACE and _line_has_content_before(joined, len(joined)):
+            while out and out[-1] and out[-1][-1] in SPACE:
+                out[-1] = out[-1][:-1]
+                if not out[-1]:
+                    out.pop()
+    out.append(piece)
+
+
+def _last_line(out: List[str]) -> str:
+    joined = "".join(out)
+    return joined[joined.rfind("\n") + 1:]
+
+
+def _drop_open_bracket(out: List[str], opener: str) -> bool:
+    line = _last_line(out)
+    if not line.endswith(opener):
+        return False
+    joined = "".join(out)
+    if joined.endswith(opener):
+        out.clear()
+        out.append(joined[:-1])
+    return True
+
+
+def _strip_line(line: str, titles: Dict[str, str]) -> str:
+    text = line
+    matches = []  # type: List[Tuple[int, int, str, str]]
+    for node_id, title in titles.items():
+        start = 0
+        while True:
+            index = text.find(node_id, start)
+            if index < 0:
+                break
+            matches.append((index, index + len(node_id), title, "id"))
+            start = index + len(node_id)
+    for match in SHAPED_ID_RE.finditer(text):
+        if any(start <= match.start() < end for start, end, _t, _k in matches):
+            continue
+        matches.append((match.start(), match.end(), "", "shape"))
+    for match in COORD_RE.finditer(text):
+        matches.append((match.start(), match.end(), "", "coord"))
+    if not matches:
+        return line
+    matches.sort(key=lambda row: (row[0], -(row[1] - row[0])))
+    picked = []  # type: List[Tuple[int, int, str, str]]
+    for start, end, title, kind in matches:
+        if picked and start < picked[-1][1]:
+            continue
+        picked.append((start, end, title, kind))
+
+    out = ""
+    cursor = 0
+    for start, end, title, kind in picked:
+        quote_start = _quote_before(text, start)
+        quote_end = _quote_after(text, end)
+        bracket_start = _bracket_before(text, start)
+        bracket_end = _bracket_after(text, end)
+        replacement = title
+        skip_spaces = False
+        left_space = kind in ("shape", "coord") and start > 0 and text[start - 1] in SPACE
+        if bracket_start is not None and bracket_end is not None:
+            start, end, replacement = bracket_start, bracket_end, ""
+        elif quote_start is not None and quote_end is not None:
+            start, end = quote_start, quote_end
+            replacement = ("「%s」" % title) if title else ""
+        else:
+            skip_spaces = kind in ("shape", "coord")
+            if title and _preceded_by_title(text, start, title):
+                replacement = ""
+                skip_spaces = True
+        out += text[cursor:start]
+        if replacement:
+            out += replacement
+        else:
+            if not left_space and out and out[-1] in SPACE and _line_has_content_before(out, len(out)):
+                while out and out[-1] in SPACE:
+                    out = out[:-1]
+            closing = text[end:end + 1]
+            if out and out[-1] in "（(「“" and closing == CLOSERS.get(out[-1]):
+                out = out[:-1]
+                end += 1
+            if skip_spaces:
+                while end < len(text) and text[end] in SPACE:
+                    end += 1
+                if (kind == "shape" and not left_space and out and end < len(text)
+                        and out[-1] not in "，。；：、！？,.;:!?）)」”"
+                        and text[end] not in "，。；：、！？,.;:!?）)」”"):
+                    out += " "
+        cursor = end
+    out += text[cursor:]
+    return out
+
+
+def _preceded_by_title(text: str, start: int, title: str) -> bool:
+    head = text[:start]
+    return head.endswith("「%s」" % title) or head.endswith("“%s”" % title)
+
+
 def strip_internal_ids(text: Any, id_titles: Optional[Dict[str, Any]] = None) -> str:
-    """清洗一段给用户看的回复；空值原样返回，非字符串按字符串处理。"""
+    """清洗一段给用户看的回复；没有命中就原样返回（含空白与换行）。"""
     if text is None:
         return ""
     raw = str(text)
     if not raw:
         return raw
     titles = _titles_map(id_titles)
-    out = COORD_RE.sub("", raw)
-    for node_id, title in sorted(titles.items(), key=lambda row: len(row[0]), reverse=True):
-        escaped_id = re.escape(node_id)
-        escaped_title = re.escape(title)
-        out = re.sub(r"[「“]%s[」”]\s*%s" % (escaped_title, escaped_id), "「%s」" % title, out)
-        out = re.sub(r"[（(]\s*%s\s*[)）]" % escaped_id, "", out)
-        out = re.sub(escaped_id, title, out)
-    out = QUOTED_SHAPED_ID_RE.sub("", out)
-    out = SHAPED_ID_RE.sub("", out)
-    out = EMPTY_BRACKETS_RE.sub("", out)
-    out = SPACE_AFTER_OPEN_RE.sub(r"\1", out)
-    out = SPACE_BEFORE_CLOSE_RE.sub(r"\1", out)
-    out = SPACE_BEFORE_PUNCT_RE.sub(r"\1", out)
-    out = CLOSE_QUOTE_SPACE_RE.sub(r"\1", out)
-    out = MULTI_SPACE_RE.sub(" ", out)
-    out = REPEATED_PUNCT_RE.sub(r"\1", out)
-    out = re.sub(r"^[，。；：、\s]+", "", out)
-    return out.strip()
+    lines = raw.splitlines(True)
+    if not lines:
+        return raw
+    changed = False
+    in_fence = False
+    out_lines = []  # type: List[str]
+    for line in lines:
+        if FENCE_RE.match(line):
+            in_fence = not in_fence
+            out_lines.append(line)
+            continue
+        if in_fence:
+            out_lines.append(line)
+            continue
+        cleaned = _strip_line(line, titles)
+        if cleaned != line:
+            changed = True
+        out_lines.append(cleaned)
+    return "".join(out_lines) if changed else raw
 
 
 class ReplyStreamCleaner:
-    """流式版：只把「已经可以定稿」的前缀发出去，尾巴留 hold 个字符，避免 id / 坐标被切两半。"""
+    """流式版：按完整行 + 代码块状态推进，保证任意切块 === 整段非流式。"""
 
-    def __init__(self, titles_getter: Any = None, hold: int = 96) -> None:
+    def __init__(self, titles_getter: Any = None) -> None:
         self._titles_getter = titles_getter
-        self._hold = max(16, int(hold or 96))
         self._buffer = ""
+        self._in_fence = False
 
     def _titles(self) -> Dict[str, Any]:
         getter = self._titles_getter
@@ -93,25 +213,31 @@ class ReplyStreamCleaner:
             return {}
         return value if isinstance(value, dict) else {}
 
+    def _process_line(self, line: str) -> str:
+        if FENCE_RE.match(line):
+            self._in_fence = not self._in_fence
+            return line
+        if self._in_fence:
+            return line
+        return _strip_line(line, _titles_map(self._titles()))
+
     def feed(self, text: Any) -> str:
         chunk = str(text or "")
         if not chunk:
             return ""
         self._buffer += chunk
-        if len(self._buffer) <= self._hold:
-            return ""
-        cut = len(self._buffer) - self._hold
-        boundary = -1
-        for index in range(cut - 1, -1, -1):
-            if self._buffer[index] in "。！？\n":
-                boundary = index + 1
+        emitted = []  # type: List[str]
+        while True:
+            index = self._buffer.find("\n")
+            if index < 0:
                 break
-        if boundary <= 0:
-            boundary = cut
-        head = self._buffer[:boundary]
-        self._buffer = self._buffer[boundary:]
-        return strip_internal_ids(head, self._titles())
+            line = self._buffer[:index + 1]
+            self._buffer = self._buffer[index + 1:]
+            emitted.append(self._process_line(line))
+        return "".join(emitted)
 
     def flush(self) -> str:
-        head, self._buffer = self._buffer, ""
-        return strip_internal_ids(head, self._titles())
+        line, self._buffer = self._buffer, ""
+        if not line:
+            return ""
+        return self._process_line(line)

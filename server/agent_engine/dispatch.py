@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 import uuid
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -39,7 +40,9 @@ from server.super_assistant import run_context
 
 ENV_WORKER_LIMIT = "NOVAI_AGENT_WORKER_LIMIT"
 ENV_LOCK_WAIT = "NOVAI_AGENT_DISPATCH_LOCK_WAIT"
-DEFAULT_WORKER_LIMIT = 1
+DEFAULT_WORKER_LIMIT = 2
+MAX_WORKER_LIMIT = 3
+SETTING_WORKER_LIMIT = "agent_worker_limit"
 DEFAULT_LOCK_WAIT = 5.0
 
 CODE_DISABLED = "multi_agent_disabled"
@@ -122,12 +125,27 @@ def reset_for_tests() -> None:
 
 
 def worker_limit() -> int:
+    """同时跑的 agent 上限：环境变量 > 设置 agent_worker_limit > 默认 2；最多 3。"""
     raw = str(os.environ.get(ENV_WORKER_LIMIT) or "").strip()
+    value = 0
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        return DEFAULT_WORKER_LIMIT
-    return value if value > 0 else DEFAULT_WORKER_LIMIT
+        value = 0
+    if value <= 0:
+        loader = _dep("load_settings")
+        if callable(loader):
+            try:
+                settings = loader() or {}
+                if isinstance(settings, dict):
+                    value = int(settings.get(SETTING_WORKER_LIMIT) or 0)
+            except (TypeError, ValueError):
+                value = 0
+            except Exception:
+                value = 0
+    if value <= 0:
+        value = DEFAULT_WORKER_LIMIT
+    return min(value, MAX_WORKER_LIMIT)
 
 
 def lock_wait_seconds() -> float:
@@ -170,6 +188,38 @@ def _brain_bus(brain_run_id: str) -> Any:
     return (runner or {}).get("bus")
 
 
+def _task_key(text: str) -> str:
+    """同一件事的多次派活归到同一个 key：去掉重试后缀 / 空白 / 标点。"""
+    value = str(text or "").strip().lower()
+    value = re.sub(r"[（(]?\s*(重试|重新|再试|retry|再次)[^）)]*[）)]?", "", value)
+    value = re.sub(r"[\s，。；;、,.!！?？]+", "", value)
+    return value[:200]
+
+
+def _user_error_message(raw: str) -> str:
+    text = str(raw or "")
+    low = text.lower()
+    if "reasoning_content" in low or "http 400" in low or "400" in low:
+        return "接口临时出错，已自动重试"
+    if "node_out_of_scope" in low or "403" in low or "forbidden" in low:
+        return "这一步没有权限改动目标节点，已停下"
+    if "timeout" in low or "超时" in text:
+        return "这一步等太久没有结果，已停下"
+    if "worker_limit" in low:
+        return "同时执行的 agent 到上限了，已排队"
+    return "这一步没有完成，详情在开发者日志里"
+
+
+def _worker_error_fields(raw: str) -> Tuple[str, str]:
+    detail = ""
+    try:
+        from server.agent_engine import redact as engine_redact
+        detail = engine_redact.redact_text(str(raw or ""), [])[:800]
+    except Exception:
+        detail = str(raw or "")[:800]
+    return _user_error_message(raw), detail
+
+
 def _publish_worker(bus: Any, row: Dict[str, Any], status: str, line: str = "",
                     stage: str = "", reason: str = "") -> None:
     if bus is None or row.get("bus_closed"):
@@ -195,6 +245,8 @@ def _publish_worker(bus: Any, row: Dict[str, Any], status: str, line: str = "",
     if signature == row.get("last_event"):
         return
     row["last_event"] = signature
+    if status == multi_agent.STATUS_FAILED and row.get("error_detail"):
+        event["detail"] = row.get("error_detail")
     manager._publish(bus, ENGINE_WORKER, event)
 
 
@@ -293,7 +345,7 @@ def _worker_req(run_id: str, canvas_id: str, task_id: str, worker_id: str,
 
 def _limit_failure(limit: int, active: List[Dict[str, Any]]) -> Dict[str, Any]:
     return _fail(CODE_WORKER_LIMIT,
-                 "并发已达上限（%d）；先等当前工人结束或先取消它" % limit,
+                 "并发已达上限（%d）；先等当前 agent 结束或先取消它" % limit,
                  limit=limit, active=[row.get("worker_id") for row in active])
 
 
@@ -377,7 +429,7 @@ def _check_worker_model(provider: str, model: str) -> Optional[Dict[str, Any]]:
     sample = catalog[:WORKER_MODEL_SAMPLE]
     ref = ("%s::%s" % (provider, model)) if provider else model
     return _fail(CODE_INVALID_WORKER_MODEL,
-                 "用不了模型 %s：工人要选「已配置、可调工具」的对话模型（可选：%s）"
+                 "用不了模型 %s：agent 要选「已配置、可调工具」的对话模型（可选：%s）"
                  % (ref, "、".join(sample) if sample else "当前没有可用的可调工具对话模型"),
                  model=ref, models=sample, total=len(catalog))
 
@@ -388,7 +440,7 @@ async def dispatch_worker(brain_run_id: str,
 
     返回 {ok, worker_id, run_id, status, slice, locks} 或结构化错误。
     """
-    if not multi_agent.enabled():
+    if not multi_agent.enabled_for_run(brain_run_id):
         return _fail(CODE_DISABLED, "多 agent 未启用（NOVAI_AGENT_MULTI_AGENT=0）")
     args = args if isinstance(args, dict) else {}
     brain_run_id = str(brain_run_id or "").strip()
@@ -406,7 +458,7 @@ async def dispatch_worker(brain_run_id: str,
         return _fail(CODE_INVALID_ARGS, "credits 必须是正整数", credits=credits)
     kind = str(args.get("kind") or "").strip().lower()
     if kind not in SUPPORTED_KINDS:
-        return _fail(CODE_NOT_SUPPORTED, "P1 只支持 LLM 工人（kind=codex），确定性工人留到 P2",
+        return _fail(CODE_NOT_SUPPORTED, "P1 只支持 LLM agent（kind=codex），确定性 agent 留到 P2",
                      kind=kind)
     meta = run_context.run_meta(brain_run_id)
     canvas_id = str(args.get("canvas_id") or meta.get("canvas_id") or "").strip()
@@ -498,7 +550,7 @@ async def dispatch_worker(brain_run_id: str,
         except Exception as exc:
             locks.release_run(run_id)
             task_budget.recycle(task_id, worker_id)
-            return _fail(CODE_INVALID_ARGS, "工人运行参数不合法：%s" % exc)
+            return _fail(CODE_INVALID_ARGS, "agent 运行参数不合法：%s" % exc)
         runner = {"run_id": run_id, "canvas_id": canvas_id, "engine": None,
                   "bus": _brain_bus(brain_run_id), "started_at": time.time(), "thread_id": "",
                   "interrupt_task": None, "reclaimed": False, "secrets": [],
@@ -518,7 +570,8 @@ async def dispatch_worker(brain_run_id: str,
                "locks": len(acquired.get("locks") or [])}
         _WORK[run_id] = row
         _update_worker_row(task_id, worker_id, status=multi_agent.STATUS_QUEUED,
-                           stage="queued", title=title, node_scope=node_ids)
+                           stage="queued", title=title, node_scope=node_ids,
+                           task_key=(_task_key(task_text) + "|" + ",".join(node_ids)))
         _publish_worker(row.get("bus"), row, multi_agent.STATUS_QUEUED, line="已排入执行",
                         stage="queued")
         loop = asyncio.get_running_loop()
@@ -651,7 +704,7 @@ async def _run_worker(row: Dict[str, Any]) -> None:
                       row.get("reason") or "已停止")
         else:
             _finalize(row, multi_agent.STATUS_FAILED,
-                      row.get("error") or ("工人运行结束状态：%s" % final_status))
+                      row.get("error") or ("agent 运行结束状态：%s" % final_status))
     except asyncio.CancelledError:
         _finalize(row, multi_agent.STATUS_CANCELLED, row.get("reason") or "cancelled")
         raise
@@ -668,7 +721,7 @@ async def _run_worker(row: Dict[str, Any]) -> None:
             except Exception:
                 pass
         if not row.get("finalized"):
-            _finalize(row, multi_agent.STATUS_FAILED, row.get("error") or "工人异常结束")
+            _finalize(row, multi_agent.STATUS_FAILED, row.get("error") or "agent 异常结束")
 
 
 class _WorkerStart(Exception):
@@ -713,7 +766,7 @@ def _forward_event(row: Dict[str, Any], name: str, data: Dict[str, Any]) -> None
             except Exception:
                 pass
         _publish_worker(row.get("bus"), row, multi_agent.STATUS_BLOCKED,
-                        line="需要授权（P1 工人不直接问用户，等主脑处理）",
+                        line="需要授权（P1 agent 不直接问用户，等主脑处理）",
                         stage="approval", reason="approval")
         return
     if name == ENGINE_ERROR:
@@ -771,20 +824,35 @@ def _finalize(row: Dict[str, Any], status: str, reason: str = "") -> None:
         locks.release_run(run_id)
     except Exception as exc:
         manager._log("[engine] 释放工人锁失败：%r" % (exc,))
-    error_text = row.get("error") or "" if status == multi_agent.STATUS_FAILED else ""
+    raw_error = row.get("error") or ""
+    error_text, error_detail = ("", "")
+    if status == multi_agent.STATUS_FAILED:
+        error_text, error_detail = _worker_error_fields(raw_error)
+        row["error_user"] = error_text
+        row["error_detail"] = error_detail
     try:
         _update_worker_row(task_id, worker_id, status=status, stage=status,
-                           ended_at=row["ended_at"], error=error_text)
+                           ended_at=row["ended_at"], error=error_text,
+                           error_detail=error_detail)
         task_budget.recycle(task_id, worker_id)
     except Exception as exc:
         manager._log("[engine] 回收工人切片失败：%r" % (exc,))
     if status != multi_agent.STATUS_DONE:
         try:
             _update_worker_row(task_id, worker_id, status=status, stage=status,
-                               ended_at=row["ended_at"], error=error_text)
+                               ended_at=row["ended_at"], error=error_text,
+                               error_detail=error_detail)
         except Exception:
             pass
     manager._dep_call("undo_end", run_id, "finished" if status == multi_agent.STATUS_DONE else status)
+    if status == multi_agent.STATUS_FAILED:
+        # agent 失败先用自己的撤销批次清掉半成品，别让主脑再派 agent 去删重复节点
+        try:
+            undo_result = undo_worker_batch(str(row.get("brain_run_id") or ""), worker_id)
+            row["auto_undo"] = {key: undo_result.get(key) for key in ("ok", "code")}
+        except Exception as exc:
+            row["auto_undo"] = {"ok": False, "code": "undo_failed", "detail": str(exc)[:200]}
+            manager._log("[engine] agent 失败自动撤销出错：%r" % (exc,))
     _remember_worker_run(row, "finished", str((row.get("runner") or {}).get("thread_id") or ""))
     # 同一 data_root 没有别的运行在跑时，清掉可能含令牌的 Codex shell 快照
     manager.cleanup_run_artifacts(run_id, str(getattr(row.get("spec"), "data_root", "") or ""))
@@ -859,7 +927,7 @@ def _finalize_stale(task: Dict[str, Any], worker_id: str, worker: Dict[str, Any]
 
 
 def cancel_worker(brain_run_id: str, worker_id: str, reason: str = "") -> Dict[str, Any]:
-    if not multi_agent.enabled():
+    if not multi_agent.enabled_for_run(brain_run_id):
         return _fail(CODE_DISABLED, "多 agent 未启用")
     denied = brain_only(brain_run_id, "停工人")
     if denied is not None:
@@ -886,7 +954,7 @@ def cancel_worker(brain_run_id: str, worker_id: str, reason: str = "") -> Dict[s
 
 
 def check_worker(brain_run_id: str, worker_id: str) -> Dict[str, Any]:
-    if not multi_agent.enabled():
+    if not multi_agent.enabled_for_run(brain_run_id):
         return _fail(CODE_DISABLED, "多 agent 未启用")
     denied = brain_only(brain_run_id, "查看工人")
     if denied is not None:
@@ -917,7 +985,7 @@ def check_worker(brain_run_id: str, worker_id: str) -> Dict[str, Any]:
 
 
 def list_workers(brain_run_id: str) -> Dict[str, Any]:
-    if not multi_agent.enabled():
+    if not multi_agent.enabled_for_run(brain_run_id):
         return _fail(CODE_DISABLED, "多 agent 未启用")
     denied = brain_only(brain_run_id, "列出工人")
     if denied is not None:
@@ -951,7 +1019,7 @@ def _held(run_id: str) -> int:
 
 
 def approve_spend(brain_run_id: str, worker_id: str, credits: Any, reason: str = "") -> Dict[str, Any]:
-    if not multi_agent.enabled():
+    if not multi_agent.enabled_for_run(brain_run_id):
         return _fail(CODE_DISABLED, "多 agent 未启用")
     if _role_of(brain_run_id) != multi_agent.ROLE_BRAIN:
         return _fail(CODE_NOT_BRAIN, "只有主脑能追加切片")
@@ -974,7 +1042,7 @@ def approve_spend(brain_run_id: str, worker_id: str, credits: Any, reason: str =
 def undo_worker_batch(brain_run_id: str, worker_id: str, batch_id: str = "",
                       request: Any = None) -> Dict[str, Any]:
     """单工人维度撤销：复用 P0 任务撤销的合并 + 一次原子写 + 一次快照。"""
-    if not multi_agent.enabled():
+    if not multi_agent.enabled_for_run(brain_run_id):
         return _fail(CODE_DISABLED, "多 agent 未启用")
     if _role_of(brain_run_id) != multi_agent.ROLE_BRAIN:
         return _fail(CODE_NOT_BRAIN, "只有主脑能撤销工人的改动")
@@ -1060,15 +1128,28 @@ def done_summary(brain_run_id: str) -> Dict[str, Any]:
         return {}
     workers = []  # type: List[Dict[str, Any]]
     reserved = task_budget.reserve_left(task)
+    groups = {}  # type: Dict[str, List[Any]]
     for wid, worker in (task.get("workers") or {}).items():
+        key = str(worker.get("task_key") or "") or wid
+        groups.setdefault(key, []).append((wid, worker))
+    for key, rows in groups.items():
+        done_rows = [row for row in rows if str((row[1] or {}).get("status") or "") == multi_agent.STATUS_DONE]
+        chosen = done_rows[0] if done_rows else rows[-1]
+        wid, worker = chosen
         summary = task_budget.slice_summary(task, wid)
-        if str(worker.get("status") or "") in task_budget.ACTIVE_WORKER_STATUSES:
-            reserved += summary["left"]
+        for row_id, row in rows:
+            row_summary = task_budget.slice_summary(task, row_id)
+            if str(row.get("status") or "") in task_budget.ACTIVE_WORKER_STATUSES:
+                reserved += row_summary["left"]
+        details = [str(row.get("error_detail") or "") for _rid, row in rows
+                   if str(row.get("error_detail") or "").strip()]
         workers.append({"worker_id": wid, "run_id": str(worker.get("run_id") or ""),
                         "status": str(worker.get("status") or ""),
                         "spend": max(0, _num(worker.get("spent"))),
+                        "attempts": len(rows),
                         "batch_ids": list(worker.get("batch_ids") or []),
-                        "error": str(worker.get("error") or "")[:500],
+                        "error": str(worker.get("error") or "")[:300],
+                        "error_detail": "；".join(details)[:1200],
                         "slice": summary})
     return {"changes": {"workers": workers},
             "spend": {"total": task.get("total") or 0,

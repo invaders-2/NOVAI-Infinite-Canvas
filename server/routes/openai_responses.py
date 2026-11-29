@@ -47,6 +47,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from server.agent_engine import redact as engine_redact
 from server.protocols import anthropic_messages as engine_messages
 from server.protocols import responses_passthrough as engine_passthrough
+from server.protocols import reasoning_cache as engine_reasoning_cache
 from server.protocols import thinking as engine_thinking
 from server.protocols import upstream_formats as engine_formats
 from server.routes import openai_compat as compat
@@ -494,7 +495,7 @@ def prune_stale_reasoning(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return kept
 
 
-def input_to_messages(items: Any) -> List[Dict[str, Any]]:
+def input_to_messages(items: Any, run_id: str = "") -> List[Dict[str, Any]]:
     """Responses 的 input 列表转成 chat messages。
 
     连续的 function_call 合并进同一条 assistant 消息（上游普遍不接受连续 assistant）；
@@ -558,7 +559,10 @@ def input_to_messages(items: Any) -> List[Dict[str, Any]]:
                 "content": _output_to_text(item.get("output")),
             })
         # 其它类型在 chat 里没有等价物（图片生成项等），丢弃
-    return prune_stale_reasoning(messages)
+    messages = prune_stale_reasoning(messages)
+    if run_id:
+        engine_reasoning_cache.fill_messages(messages, run_id)
+    return messages
 
 
 def _flat_function_tool(tool: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -633,7 +637,8 @@ def convert_tool_choice(choice: Any) -> Any:
 
 
 def responses_to_chat(payload: Dict[str, Any], protocol: str = "",
-                     model: str = "", think_level: str = "") -> Dict[str, Any]:
+                     model: str = "", think_level: str = "",
+                     run_id: str = "") -> Dict[str, Any]:
     """Responses 请求体转成 chat/completions 请求体（model 由调用方解析后填）。
 
     protocol / model 是解析后的上游事实：reasoning.effort 按它们映射成上游推理字段
@@ -646,7 +651,7 @@ def responses_to_chat(payload: Dict[str, Any], protocol: str = "",
     instructions = payload.get("instructions")
     if isinstance(instructions, str) and instructions.strip():
         messages.append({"role": "system", "content": instructions})
-    messages.extend(input_to_messages(payload.get("input")))
+    messages.extend(input_to_messages(payload.get("input"), run_id))
     if not messages:
         raise HTTPException(status_code=400, detail="input 不能为空")
     body: Dict[str, Any] = {"model": payload.get("model"), "messages": messages}
@@ -833,6 +838,7 @@ class StreamTranslator(object):
         self.output: List[Optional[Dict[str, Any]]] = []
         self.message: Optional[Dict[str, Any]] = None
         self.reasoning: Optional[Dict[str, Any]] = None
+        self.reasoning_text = ""
         self.signature = ""
         self.calls: Dict[int, Dict[str, Any]] = {}
         self.call_order: List[int] = []
@@ -880,6 +886,7 @@ class StreamTranslator(object):
                                      part={"type": "summary_text", "text": ""}))
         state = self.reasoning
         state["text"] += delta
+        self.reasoning_text += delta
         events.append(self._emit("response.reasoning_summary_text.delta", item_id=state["id"],
                                  output_index=state["index"], summary_index=0, delta=delta))
         return events
@@ -1121,9 +1128,38 @@ def strip_reasoning_content(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return out
 
 
+def fill_empty_reasoning(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """补不回来时的兜底：给带 tool_calls 的 assistant 补 reasoning_content=""（只试一次）。"""
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return None
+    changed = False
+    cleaned = []
+    for message in messages:
+        if (isinstance(message, dict) and message.get("role") == "assistant"
+                and message.get("tool_calls") and "reasoning_content" not in message):
+            message = dict(message)
+            message["reasoning_content"] = ""
+            changed = True
+        cleaned.append(message)
+    if not changed:
+        return None
+    out = dict(body)
+    out["messages"] = cleaned
+    return out
+
+
 def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
-                        detail: str) -> Optional[Dict[str, Any]]:
-    """上游 400 且错误文本指向可降级字段 -> 去掉该字段的新请求体；没命中返回 None（照常报错）。"""
+                        detail: str, reasoning_retry_used: bool = False) -> Optional[Dict[str, Any]]:
+    """上游 400 且错误文本指向可降级字段 -> 新的请求体；没命中返回 None（照常报错）。
+
+    「要求回传 reasoning_content」与「不认 reasoning_content」是相反两类：前者补空串试一次，
+    后者才删掉重试；补过一次还 400 就直接报错，不无限重试。
+    """
+    if engine_thinking.reasoning_required(status_code, detail):
+        if reasoning_retry_used:
+            return None
+        return fill_empty_reasoning(body)
     if engine_thinking.reasoning_history_rejected(status_code, detail):
         cleaned = strip_reasoning_content(body)
         if cleaned is not None:
@@ -1137,7 +1173,8 @@ def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
 
 async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[str, Any],
                                translator: "StreamTranslator",
-                               outcome: Dict[str, Any]) -> AsyncIterator[str]:
+                               outcome: Dict[str, Any],
+                               reasoning_retry_used: bool = False) -> AsyncIterator[str]:
     """跑一次 chat 流式请求。正常读完 outcome 不动；400 且可降级时把重试体放进 outcome["retry"]。"""
     try:
         async with compat._upstream_client() as client:
@@ -1146,7 +1183,10 @@ async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[st
                 if response.status_code >= 400:
                     raw = await response.aread()
                     detail = raw.decode("utf-8", errors="ignore")[:500]
-                    outcome["retry"] = _retry_body_for_400(body, response.status_code, detail)
+                    outcome["retry"] = _retry_body_for_400(body, response.status_code, detail,
+                                                          reasoning_retry_used)
+                    outcome["retry_reasoning_required"] = engine_thinking.reasoning_required(
+                        response.status_code, detail)
                     if outcome["retry"] is None:
                         # 上游首包前就 4xx：明确没计费，不写估算行
                         outcome["rejected"] = True
@@ -1231,21 +1271,33 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
         _record_spend(run_id, model, translator.usage,
                       estimate={"input_chars": input_chars, "output_chars": total_chars})
 
+    reasoning_retry_used = False
     try:
         for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
             outcome = {"retry": None, "failed": False, "output_chars": 0,
                        "sent": False, "rejected": False}
-            async for event in _stream_chat_attempt(base, headers, request_body, translator, outcome):
+            async for event in _stream_chat_attempt(base, headers, request_body, translator, outcome,
+                                                    reasoning_retry_used):
                 yield event
             if outcome["failed"]:
                 settle()
                 return
             if outcome["retry"] is None:
                 break
+            if outcome.get("retry_reasoning_required"):
+                reasoning_retry_used = True
             output_chars += int(outcome.get("output_chars") or 0)
             request_body = outcome["retry"]
         settle()
-        for event in translator.finish():
+        finish_events = translator.finish()
+        if run_id and getattr(translator, "reasoning_text", "") and translator.calls:
+            pairs = []
+            for call in translator.calls.values():
+                call_id = str(call.get("call_id") or "").strip()
+                if call_id:
+                    pairs.append((call_id, translator.reasoning_text))
+            engine_reasoning_cache.remember(run_id, pairs)
+        for event in finish_events:
             yield event
     finally:
         # 客户端断开（GeneratorExit）/ 任何中途异常：请求已发出也要把账补上
@@ -1268,6 +1320,7 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
             pass
     request_body = body
     raw: Any = None
+    reasoning_retry_used = False
     for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
         retry_body: Optional[Dict[str, Any]] = None
         try:
@@ -1275,7 +1328,11 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
                 response = await client.post("%s/chat/completions" % base, headers=headers, json=request_body)
                 if response.status_code >= 400:
                     detail = str(getattr(response, "text", "") or "")[:500]
-                    retry_body = _retry_body_for_400(request_body, response.status_code, detail)
+                    retry_body = _retry_body_for_400(request_body, response.status_code, detail,
+                                                     reasoning_retry_used)
+                    if retry_body is not None and engine_thinking.reasoning_required(
+                            response.status_code, detail):
+                        reasoning_retry_used = True
                     if retry_body is None:
                         return _error_json(response.status_code, "上游接口错误：%s" % detail,
                                            "upstream_http_error")
@@ -1294,6 +1351,17 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
             break
         request_body = retry_body
 
+    if run_id and isinstance(raw, dict):
+        try:
+            message = ((raw.get("choices") or [{}])[0] or {}).get("message") or {}
+            reasoning = message.get("reasoning_content") or ""
+            calls = message.get("tool_calls") or []
+            if reasoning and isinstance(calls, list):
+                engine_reasoning_cache.remember(
+                    run_id, [(str((call or {}).get("id") or ""), str(reasoning))
+                             for call in calls])
+        except Exception:
+            pass
     output = output_items_from_chat(raw, secrets)
     unwrapped = compat._unwrap(raw)
     usage = unwrapped.get("usage") if isinstance(unwrapped, dict) else None
@@ -1682,7 +1750,8 @@ async def create_response(request: Request, authorization: str = Header(default=
     if engine_formats.claude_messages_model(model) and engine_formats.messages_api_enabled(provider_config):
         return await messages_responses(base, headers, model, payload, think_level, _secrets,
                                         run_id)
-    body = responses_to_chat(payload, protocol=protocol, model=model, think_level=think_level)
+    body = responses_to_chat(payload, protocol=protocol, model=model, think_level=think_level,
+                             run_id=run_id)
     body["model"] = model
     # 上游模型不该看到 API Key / 令牌：消息、function_call_output、工具参数与工具定义统一打码
     if _secrets:

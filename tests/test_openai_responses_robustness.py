@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from server.protocols import reasoning_cache  # noqa: E402
 from server.protocols import thinking  # noqa: E402
 from server.routes import openai_compat as compat  # noqa: E402
 from server.routes import openai_responses as responses  # noqa: E402
@@ -214,6 +215,69 @@ def test_reasoning_rejection_hints_are_specific():
     assert thinking.stream_options_rejected(400, STREAM_OPTIONS_400) is True
     assert thinking.stream_options_rejected(400, "include_usage unsupported") is True
     assert thinking.stream_options_rejected(400, "bad api key") is False
+
+
+REQUIRED_400 = ('{"error": {"message": "The `reasoning_content` in the thinking mode '
+                'must be passed back to the API. (request_id: 1df97bf7)"}}')
+
+
+def test_required_and_rejected_reasoning_hints_are_opposite():
+    assert thinking.reasoning_required(400, REQUIRED_400) is True
+    assert thinking.reasoning_history_rejected(400, REQUIRED_400) is False
+    assert thinking.reasoning_required(400, REASONING_400) is False
+    assert thinking.reasoning_history_rejected(400, REASONING_400) is True
+
+
+def test_missing_reasoning_is_filled_from_cache():
+    reasoning_cache.reset_for_tests()
+    reasoning_cache.remember("run_cache", [("call_1", "我先想了一下")])
+    messages = responses.input_to_messages([
+        _msg("user", "做点事"),
+        _call("call_1"),
+        _call_output("call_1", "ok"),
+    ], run_id="run_cache")
+    assistant = [m for m in messages if m.get("role") == "assistant"][0]
+    assert assistant["reasoning_content"] == "我先想了一下"
+    reasoning_cache.reset_for_tests()
+
+
+def _required_payload(stream=False):
+    return {"model": "test-provider/test-model", "stream": stream,
+            "input": [_msg("user", "先查再答"), _call("c1"), _call_output("c1", "ok")]}
+
+
+def test_non_stream_required_400_fills_empty_reasoning_once(upstream):
+    upstream["script"] = [
+        {"status_code": 400, "text": REQUIRED_400},
+        {"status_code": 200, "payload": _completion("ok")},
+    ]
+    result = call_create(_required_payload())
+    assert result["status"] == "completed"
+    assert len(upstream["calls"]) == 2
+    second_messages = upstream["calls"][1]["body"]["messages"]
+    assistant = [m for m in second_messages if m.get("role") == "assistant"][0]
+    assert assistant.get("reasoning_content") == "", "缺回传时先补空串试一次"
+
+
+def test_non_stream_required_400_second_time_reports(upstream):
+    upstream["script"] = [{"status_code": 400, "text": REQUIRED_400}]
+    result = call_create(_required_payload())
+    assert isinstance(result, responses.JSONResponse)
+    assert result.status_code == 400
+    assert len(upstream["calls"]) == 2, "补空串只试一次，不许无限重试"
+
+
+def test_stream_required_400_fills_empty_reasoning_once(upstream):
+    upstream["script"] = [
+        {"status_code": 400, "text": REQUIRED_400},
+        {"status_code": 200, "lines": _stream_text("好")},
+    ]
+    events = parse_sse(collect_stream(call_create(_required_payload(stream=True))))
+    assert events[-1]["type"] == "response.completed"
+    assert len(upstream["calls"]) == 2
+    second_messages = upstream["calls"][1]["body"]["messages"]
+    assistant = [m for m in second_messages if m.get("role") == "assistant"][0]
+    assert assistant.get("reasoning_content") == ""
 
 
 def test_non_stream_retries_once_without_reasoning_content(upstream):

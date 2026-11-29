@@ -100,6 +100,14 @@ class ModelRouteApiTests(unittest.TestCase):
             route.ModelRoutePayload(auto=True, strong=""), make_request()))
         self.assertIs(self.read_settings()["agent_multi_agent"], True)
 
+    def test_worker_limit_defaults_and_saves(self):
+        data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertEqual(data["worker_limit"], 2)
+        saved = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="", worker_limit=3), make_request()))
+        self.assertEqual(saved["worker_limit"], 3)
+        self.assertEqual(self.read_settings()["agent_worker_limit"], 3)
+
     def test_multi_agent_env_overrides_setting(self):
         self.write_settings({"agent_multi_agent": True})
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_MULTI_AGENT": "0"}):
