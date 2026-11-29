@@ -547,15 +547,67 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
     return spec
 
 
-def role_for_req(req: Dict[str, Any]) -> str:
-    """这次运行是什么角色：显式 role 优先；多 agent 打开时用户发起的 run 就是主脑。"""
+PARALLEL_HINTS = ("多个agent", "多个 agent", "并行", "分头", "同时做", "同时进行",
+                  "同时跑", "各做各的", "分成几路", "几条线")
+_ROUTE_ACTION_RE = re.compile(r"(建|写|做|生成|设计|出|改|排版|策划|规划|拆|导出|剪)")
+
+
+def _wants_parallel(text: str) -> bool:
+    value = str(text or "").lower().replace(" ", "")
+    return any(hint.replace(" ", "") in value for hint in PARALLEL_HINTS)
+
+
+def _decomposable(text: str) -> bool:
+    """够不够拆成 2 件以上互不依赖的事：数量 ≥2 组，或多个分句各有自己的产出。"""
+    groups = len(engine_model_route.COUNT_PATTERN.findall(str(text or "")))
+    if groups >= 2:
+        return True
+    clauses = []
+    for line in str(text or "").splitlines():
+        clauses.extend(item for item in re.split(r"[，。；;！？!?]", line) if item.strip())
+    productive = [item for item in clauses if _ROUTE_ACTION_RE.search(item)]
+    return len(productive) >= 2
+
+
+def _routing_for(req: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    """按任务分流：点名并行 / 复杂且可拆才走主脑，否则单 agent（开关仍默认开）。"""
     from server.agent_engine import multi_agent
-    explicit = str((req or {}).get("role") or "").strip()
+    req = req if isinstance(req, dict) else {}
+    explicit = str(req.get("role") or "").strip()
     if explicit:
-        return explicit
-    if "_novai_multi_agent" in (req or {}):
-        return multi_agent.ROLE_BRAIN if (req or {}).get("_novai_multi_agent") else ""
-    return multi_agent.ROLE_BRAIN if multi_agent.enabled() else ""
+        return explicit, {"mode": "brain" if explicit == multi_agent.ROLE_BRAIN else "worker",
+                          "reason": ["explicit_role"]}
+    enabled = (bool(req.get("_novai_multi_agent")) if "_novai_multi_agent" in req
+               else multi_agent.enabled())
+    if not enabled:
+        return "", {"mode": "single", "reason": ["multi_agent_off"]}
+    text = str(req.get("instruction") or "")
+    signals = {
+        "skill": bool(str(req.get("skill_id") or "").strip() or str(req.get("skill_ref") or "").strip()),
+        "history": len(req.get("history") or []) if isinstance(req.get("history"), list) else 0,
+        "memory": bool(str(req.get("memory_block") or "").strip()),
+        "vision": bool(req.get("focus")),
+    }
+    info = engine_model_route.complexity(text, signals)
+    reasons = list(info.get("reasons") or [])
+    if _wants_parallel(text):
+        reasons.append("named_parallel")
+        return multi_agent.ROLE_BRAIN, {"mode": "brain", "score": info["score"],
+                                        "reason": reasons}
+    if info["score"] >= engine_model_route.STRONG_SCORE_THRESHOLD and _decomposable(text):
+        reasons.append("complex+decomposable")
+        return multi_agent.ROLE_BRAIN, {"mode": "brain", "score": info["score"],
+                                        "reason": reasons}
+    reasons.append("simple_single_agent")
+    return "", {"mode": "single", "score": info["score"], "reason": reasons}
+
+
+def role_for_req(req: Dict[str, Any]) -> str:
+    """这次运行是什么角色：显式 role 优先；开着开关也按任务分流（简单任务单 agent）。"""
+    role, routing = _routing_for(req)
+    if isinstance(req, dict):
+        req["_novai_routing"] = routing
+    return role
 
 
 def register_run_facts(run_id: str, folders: List[str], spec: Optional[ThreadSpec] = None,
@@ -779,6 +831,9 @@ def _apply_done_extras(payload: Dict[str, Any], req: Dict[str, Any],
     route = _model_route_payload(req, model_ref)
     if route:
         payload["model_route"] = route
+    routing = req.get("_novai_routing")
+    if isinstance(routing, dict):
+        payload["routing"] = dict(routing)
     from server.agent_engine import multi_agent
     snapshot = req.get("_novai_multi_agent")
     enabled_now = bool(snapshot) if "_novai_multi_agent" in req else multi_agent.enabled()

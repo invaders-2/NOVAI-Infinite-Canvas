@@ -53,7 +53,8 @@ STRONG_NAME_MARKERS = ("gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6",
 COUNT_PATTERN = re.compile(r"(\d{1,3})\s*(?:张|套|条|屏|个|版|组)")
 MULTI_STEP_PATTERN = re.compile(r"先.{0,40}再|第一步|然后|接着|最后")
 ACTION_WORDS = ("生成", "做", "建", "改", "导出", "排版", "上传", "替换", "延长",
-                "抠图", "剪", "配音", "重做", "换")
+                "抠图", "剪", "配音", "重做", "换", "写", "拆", "规划", "策划")
+NEGATION_WORDS = ("不要", "别", "不用", "先不", "无需", "不必")
 VISION_WORDS = ("这张图", "这几张", "这张视频", "参考图", "看图", "逐张", "读图", "图里")
 
 
@@ -122,6 +123,26 @@ def model_tier(model: Any, strong_model: Any = "") -> str:
     return TIER_CHEAP
 
 
+def _action_hits(text: str) -> List[str]:
+    """命中且没有被「不要 / 别 / 不用 / 先不」否定的动作词（同一个词只算一次）。"""
+    hits = []  # type: List[str]
+    for word in ACTION_WORDS:
+        start = 0
+        counted = False
+        while True:
+            index = text.find(word, start)
+            if index < 0:
+                break
+            head = text[max(0, index - 3):index]
+            if not any(neg in head for neg in NEGATION_WORDS):
+                counted = True
+                break
+            start = index + len(word)
+        if counted:
+            hits.append(word)
+    return hits
+
+
 def _positive_int(raw: Any, fallback: int) -> int:
     try:
         value = int(str(raw or "").strip())
@@ -160,8 +181,9 @@ def complexity(instruction: Any, signals: Optional[Dict[str, Any]] = None) -> Di
     reasons = []  # type: List[str]
     facts = {
         "chars": len(text),
-        "count": max([int(match.group(1)) for match in COUNT_PATTERN.finditer(text)] or [0]),
-        "actions": sum(1 for word in ACTION_WORDS if word in text),
+        "count": sum(int(match.group(1)) for match in COUNT_PATTERN.finditer(text)),
+        "count_groups": len(COUNT_PATTERN.findall(text)),
+        "actions": len(_action_hits(text)),
         "multi_step": bool(MULTI_STEP_PATTERN.search(text)),
         "skill": bool(signals.get("skill")),
         "memory": bool(signals.get("memory")),

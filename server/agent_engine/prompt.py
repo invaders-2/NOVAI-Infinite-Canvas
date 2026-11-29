@@ -288,14 +288,17 @@ WEAK_MODEL_PATCH = """## 弱模型补丁（只在弱模型上加载）
 
 
 def render_agents_md(strong: bool = False, multi_agent: bool = False,
-                     role: str = "") -> str:
+                     role: str = "", single: bool = False) -> str:
     """基础规则 + 多 agent 段（按当前开关 / 角色）+ 弱模型补丁。
 
-    multi_agent / role 由调用方在「本次运行开始」时传入：运行中途切开关不影响已经在跑的 turn。
+    multi_agent / role / single 由调用方在「本次运行开始」时传入：运行中途切开关不影响
+    已经在跑的 turn。开关开着但这次按任务分流走单 agent（single=True）时不加「没有并行」那段。
     """
     text = AGENTS_MD.replace("{version}", PROMPT_VERSION)
     if not multi_agent:
         text = text + "\n" + MULTI_AGENT_OFF
+    elif single:
+        pass
     elif str(role or "") != "worker":
         text = text + "\n" + MULTI_AGENT_BRAIN
     if strong:

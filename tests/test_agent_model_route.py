@@ -70,12 +70,26 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(model_route.complexity("字" * 199)["score"], 1)
         self.assertEqual(model_route.complexity("字" * 200)["score"], 2)
 
+    def test_negated_actions_are_not_counted(self):
+        info = model_route.complexity("不要生成，只写文案")
+        self.assertEqual(info["signals"]["actions"], 1, info)
+        self.assertEqual(model_route.complexity("先不建节点，先规划")["signals"]["actions"], 1)
+
+    def test_boss_examples_score_as_expected(self):
+        complex_text = ("先做一套主图 5 张 + 详情页 6 屏的方案，再把每屏的提示词写好，不要生成")
+        info = model_route.complexity(complex_text)
+        self.assertGreaterEqual(info["score"], model_route.STRONG_SCORE_THRESHOLD, info)
+        self.assertEqual(info["signals"]["count"], 11, info)
+        self.assertIn("count>=10:+2", info["reasons"])
+        simple = model_route.complexity("建一个文本节点写一句早安")
+        self.assertLess(simple["score"], model_route.STRONG_SCORE_THRESHOLD, simple)
+
     def test_count_boundaries(self):
         self.assertEqual(model_route.complexity("做 3 张图")["score"], 0)
         self.assertEqual(model_route.complexity("做 4 张图")["score"], 1)
         self.assertEqual(model_route.complexity("做 9 张图")["score"], 1)
         self.assertEqual(model_route.complexity("做 10 张图")["score"], 2)
-        self.assertEqual(model_route.complexity("做一套主图 5 张 + 详情页 6 屏")["signals"]["count"], 6)
+        self.assertEqual(model_route.complexity("做一套主图 5 张 + 详情页 6 屏")["signals"]["count"], 11)
 
     def test_multi_step_needs_pattern_or_three_actions(self):
         self.assertEqual(model_route.complexity("先做图再排版")["score"], 1)
