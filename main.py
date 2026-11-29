@@ -561,6 +561,17 @@ MODELSCOPE_TREE_URL = "https://modelscope.cn/api/v1/models/bllack/NOVAI-releases
 async def startup_event():
     global GLOBAL_LOOP
     GLOBAL_LOOP = asyncio.get_running_loop()
+    # 令牌痕迹启动清理：上一轮 Codex 的 logs_*.sqlite* / shell_snapshots/*.sh 可能含 env_key
+    # 的令牌或命令环境；这时还没有任何运行，先把它们删掉。失败只打日志，不阻塞启动。
+    try:
+        from server.agent_engine import config as _engine_config
+        _purged = await asyncio.to_thread(_engine_config.purge_legacy_run_secrets, _DATA_ROOT)
+        if _purged.get("logs_removed") or _purged.get("snapshots_removed"):
+            print("[Agent] 启动清理旧 Codex 令牌痕迹：日志库 %d 个、shell 快照 %d 个"
+                  % (int(_purged.get("logs_removed") or 0),
+                     int(_purged.get("snapshots_removed") or 0)), flush=True)
+    except Exception as exc:
+        print(f"[Agent] 启动清理旧 Codex 令牌痕迹失败（不影响启动）：{exc}")
     # 分享链接改用分享令牌后，升级首次启动换一次局域网口令，让旧链接里带出去的整机口令作废
     try:
         if lan_auth_enabled() and migrate_share_scope_once():
@@ -55093,6 +55104,7 @@ def _agent_web_tool_entries():
 # 令牌启动即生成、只存内存：不写盘、不打日志、不返回给前端，只给本机的 Codex 子进程用。
 from server.agent_engine import brain_tools as _agent_brain_tools
 from server.agent_engine import budget as _agent_budget
+from server.super_assistant import run_tokens as _run_tokens
 from server.super_assistant import token as _super_token
 
 _agent_budget.set_settings_reader(load_settings)
@@ -55731,6 +55743,11 @@ async def agent_tools_execute(tool_name: str, request: Request, payload: dict = 
 
     有 Codex 运行在跑时，这条旧接口要求本机令牌：Codex 会话里的命令不能借它绕过
     beat-tools 的 BEAT 格式 / 额度闸门（MCP 子进程有令牌，走 beat-tools，不受影响）。"""
+    # 运行模型令牌只给 /v1/responses：即使此刻没有 Codex 在跑，也不许从这条旧接口放行。
+    if _run_tokens.looks_like_run_token(
+            _super_token.bearer_token(request.headers.get("authorization"))):
+        raise HTTPException(status_code=401, detail="运行令牌不能用于旧工具接口",
+                            headers={"WWW-Authenticate": "Bearer"})
     _engine_manager = globals().get("_agent_engine_manager")
     if _engine_manager is not None and request is not None and _engine_manager.codex_active():
         _super_token.check_local(request, request.headers.get("authorization"))
@@ -66687,6 +66704,9 @@ _deps.bind(
     text_from_chat_response=text_from_chat_response,
     reasoning_from_chat_response=reasoning_from_chat_response,
     unwrap_apimart_response=unwrap_apimart_response,
+    # 运行级模型令牌：/v1/responses 解析令牌 -> run_id、记账 + 上限都走 manager（路由不 import main）
+    RUN_TOKEN_RESOLVE=_run_tokens.resolve,
+    RUN_MODEL_CALL_CHARGE=_agent_engine_manager.charge_model_call,
 )
 from server.routes.openai_compat import router as _openai_compat_router
 app.include_router(_openai_compat_router)

@@ -24,6 +24,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from server.routes.deps import deps
+from server.super_assistant import run_tokens
 from server.super_assistant import token as local_token
 
 router = APIRouter()
@@ -41,14 +42,20 @@ def _api_key() -> str:
 def _check_auth(authorization: str, request: Optional[Request] = None) -> None:
     # 本机来源 + 超级助手本机令牌放行：/v1/responses 复用本端点做上游时不必再要模型密钥。
     # 其余语义完全不变：NOVAI_MODEL_API_KEY 未配置 -> 503，令牌不匹配 -> 401。
+    raw = str(authorization or "").strip()
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
     if request is not None and local_token.is_local_request(request) \
-            and local_token.matches_local_token(local_token.bearer_token(authorization)):
+            and local_token.matches_local_token(token):
         return
+    # 运行级模型令牌只给 /v1/responses：模型拿到它也不能在这里花模型钱。
+    if token and run_tokens.looks_like_run_token(token):
+        raise HTTPException(
+            status_code=401,
+            detail="运行令牌不能用于 /v1/chat/completions（只认本机令牌或 NOVAI_MODEL_API_KEY）",
+            headers={"WWW-Authenticate": "Bearer"})
     expected = _api_key()
     if not expected:
         raise HTTPException(status_code=503, detail="未配置 NOVAI_MODEL_API_KEY，OpenAI 兼容端点不可用")
-    raw = str(authorization or "").strip()
-    token = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
     if not token or not hmac.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="Invalid API key", headers={"WWW-Authenticate": "Bearer"})
 

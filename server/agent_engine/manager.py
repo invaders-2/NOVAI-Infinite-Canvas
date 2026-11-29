@@ -48,6 +48,7 @@ from server.agent_engine.base import (
 from server.agent_engine.codex import CodexEngine, CodexRpcError
 from server.agent_engine.legacy import LegacyEngine
 from server.protocols import thinking as engine_thinking
+from server.super_assistant import run_tokens as run_tokens_store
 
 # 自治档位 -> Codex approvalPolicy（交付说明里的三档映射表）
 AUTONOMY_APPROVAL = {
@@ -63,6 +64,9 @@ SANDBOX_FULL = "danger-full-access"
 SWEEP_INTERVAL_SECONDS = 5.0
 ENV_APPROVAL_TIMEOUT = "NOVAI_AGENT_APPROVAL_SECONDS"
 DEFAULT_APPROVAL_TIMEOUT = 600.0
+# 运行级模型调用上限：直接复用 main 的 AGENT_RUN_MAX_ROUNDS 同名环境变量（默认 60）
+ENV_MAX_MODEL_CALLS = "NOVAI_AGENT_MAX_ROUNDS"
+DEFAULT_MAX_MODEL_CALLS = 60
 
 _RUNTIME = {}  # type: Dict[str, Any]
 ACTIVE = {}  # type: Dict[str, Dict[str, Any]]
@@ -298,6 +302,59 @@ def _int_of(value: Any) -> int:
     return number if number > 0 else 0
 
 
+def max_model_calls() -> int:
+    """运行级模型调用上限：与 main 的 AGENT_RUN_MAX_ROUNDS 同口径（默认 60，可 env 覆盖）。"""
+    raw = str(os.environ.get(ENV_MAX_MODEL_CALLS) or "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_MODEL_CALLS
+    return value if value > 0 else DEFAULT_MAX_MODEL_CALLS
+
+
+def charge_model_call(run_id: Any, model: Any = "") -> Dict[str, Any]:
+    """用运行令牌发起的 /v1/responses 请求记一笔；超上限返回 run_model_calls_exceeded。
+
+    只认 ACTIVE 里的运行：运行已结束（令牌本该被 revoke）/ 只有令牌没有 runner 都返回
+    run_not_active，由路由转成 401，绝不在这里放行。
+    """
+    key = str(run_id or "").strip()
+    runner = ACTIVE.get(key)
+    if runner is None:
+        return {"ok": False, "code": "run_not_active", "calls": 0, "limit": max_model_calls()}
+    limit = max_model_calls()
+    used = int(runner.get("model_calls") or 0)
+    if used >= limit:
+        return {"ok": False, "code": "run_model_calls_exceeded", "calls": used, "limit": limit}
+    used += 1
+    runner["model_calls"] = used
+    name = str(model or "").strip()
+    if name:
+        runner["last_model"] = name
+    return {"ok": True, "calls": used, "limit": limit}
+
+
+def _issue_model_token(run_id: str, spec: ThreadSpec) -> str:
+    """给这次运行签发模型令牌并塞进 spec；签发失败只打日志（运行照旧走，模型调用会 401）。"""
+    try:
+        token = run_tokens_store.issue(run_id)
+    except Exception as exc:
+        _log("[engine] 运行模型令牌签发失败：%r" % (exc,))
+        return ""
+    spec.model_token = token
+    return token
+
+
+def _revoke_model_token(run_id: str, spec: Optional[ThreadSpec] = None) -> None:
+    """作废这次运行的模型令牌；重复调用幂等。"""
+    try:
+        run_tokens_store.revoke_run(run_id)
+    except Exception as exc:
+        _log("[engine] 运行模型令牌作废失败：%r" % (exc,))
+    if spec is not None:
+        spec.model_token = ""
+
+
 def think_level_of(req: Dict[str, Any]) -> str:
     """/api/agent/run 的思考档位（req.think_level 优先，兼容只塞在 chat 里的旧调用）。"""
     explicit = str((req or {}).get("think_level") or "").strip()
@@ -334,7 +391,8 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
     data_root = str(_dep("data_root") or "")
     if data_root:
         resume = engine_store.codex_thread(data_root, str(req.get("canvas_id") or ""), thread_id)
-    return ThreadSpec(
+    role = role_for_req(req)
+    spec = ThreadSpec(
         run_id=str(req.get("run_id") or ""),
         canvas_id=str(req.get("canvas_id") or ""),
         thread_id=thread_id,
@@ -374,13 +432,19 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         max_tool_calls=max_tool_calls,
         max_run_seconds=max_run_seconds,
         # B P1：执行身份与归属（开关关时 role 为空，旧行为逐字一致）
-        role=role_for_req(req),
+        role=role,
         parent_run_id=str((req or {}).get("parent_run_id") or "").strip(),
         task_id=str((req or {}).get("task_id") or "").strip(),
         worker_id=str((req or {}).get("worker_id") or "").strip(),
         node_scope=[str(item or "").strip() for item in ((req or {}).get("node_scope") or [])
                     if str(item or "").strip()],
     )
+    # 工人运行由 dispatch 自己 build_spec + 起 CodexEngine（不走 _drive_run_inner）。
+    # 在这里就签发，收尾由 dispatch._finalize -> cleanup_run_artifacts 统一作废；
+    # 主脑运行的签发仍在 _drive_run_inner（start_thread 之前），不在这里做，避免双发。
+    if role == "worker":
+        _issue_model_token(str((req or {}).get("run_id") or ""), spec)
+    return spec
 
 
 def role_for_req(req: Dict[str, Any]) -> str:
@@ -641,7 +705,12 @@ def _runner_data_root(runner: Any) -> str:
 
 
 def cleanup_run_artifacts(run_id: str, data_root: str = "") -> List[str]:
-    """同一 data_root 没有其它 ACTIVE 运行时，清掉 Codex shell 快照（可能含令牌）。"""
+    """同一 data_root 没有其它 ACTIVE 运行时，清掉 Codex shell 快照（可能含令牌）。
+
+    顺带作废这次运行的模型令牌：工人运行不走 drive_run 的 finally，但 dispatch._finalize
+    会调这里，等于所有工人收尾路径（完成 / 取消 / 失败）都统一 revoke。
+    """
+    _revoke_model_token(str(run_id or ""))
     root = str(data_root or "")
     if not root:
         return []
@@ -685,6 +754,7 @@ async def _drive_legacy(req: Dict[str, Any], bus: Any) -> None:
         async for event in engine.events():
             if event.name == DONE and isinstance(event.data, dict):
                 _apply_done_extras(event.data, req)
+                event.data.setdefault("model_calls", 0)
             _publish(bus, event.name, event.data)
     finally:
         await engine.close()
@@ -711,12 +781,15 @@ async def drive_run(req: Dict[str, Any], bus: Any) -> None:
         payload = _done_payload(req if isinstance(req, dict) else {}, "failed",
                                 "引擎驱动失败，本次运行没有完成。")
         _apply_done_extras(payload, req if isinstance(req, dict) else {})
+        payload.setdefault("model_calls", 0)
         _publish(bus, DONE, payload)
         run_key = str((req if isinstance(req, dict) else {}).get("run_id") or "")
         stop_children(run_key, "failed")
         cleanup_run_artifacts(run_key, str(_dep("data_root") or ""))
         _close_bus(bus)
     finally:
+        # 兜底：内层 finally 之前就抛（构造引擎 / 打码等）也要把令牌作废，重复调用幂等
+        _revoke_model_token(str((req if isinstance(req, dict) else {}).get("run_id") or ""))
         _record_run_stats(req if isinstance(req, dict) else {}, outcome)
 
 
@@ -726,8 +799,11 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
     outcome = outcome if isinstance(outcome, dict) else {}
     run_id = str(req.get("run_id") or "")
     spec_box = {"spec": None}  # type: Dict[str, Any]
+    runner = None  # type: Optional[Dict[str, Any]]
 
     def publish_done(payload: Dict[str, Any]) -> None:
+        if isinstance(payload, dict):
+            payload.setdefault("model_calls", int((runner or {}).get("model_calls") or 0))
         _apply_done_extras(payload if isinstance(payload, dict) else {}, req, spec_box.get("spec"))
         _publish(bus, DONE, payload)
 
@@ -755,9 +831,14 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         return
     spec = build_spec(req, folder)
     spec_box["spec"] = spec
+    # 运行级模型令牌必须在 start_thread 之前签发：app-server 的进程 env 在 _spawn 时构建，
+    # config.toml 的 env_key 读的就是它（MCP 的 NOVAI_CODEX_TOKEN 仍是 spec.token，不换）。
+    # 工人角色在 build_spec 里已经签发（dispatch 自己的收尾），这里只补主脑 / 其它角色。
+    if not spec.model_token:
+        _issue_model_token(run_id, spec)
     # Codex 能读整台机器（workspace-write 只限制写）：命令输出里可能带 API Key / 令牌，
     # 发布事件前统一打码，避免泄漏进 SSE 与线程记录。
-    secrets = engine_redact.collect(spec.data_root, extra=[spec.token])
+    secrets = engine_redact.collect(spec.data_root, extra=[spec.token, spec.model_token])
     try:
         approval_timeout = float(os.environ.get(ENV_APPROVAL_TIMEOUT) or DEFAULT_APPROVAL_TIMEOUT)
     except (TypeError, ValueError):
@@ -768,7 +849,6 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
     sent = False
     finished = False
     started = False
-    runner = None  # type: Optional[Dict[str, Any]]
     try:
         try:
             thread_id = await engine.start_thread(spec)
@@ -785,6 +865,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         runner = {"run_id": run_id, "canvas_id": spec.canvas_id, "engine": engine,
                   "bus": bus, "started_at": time.time(), "thread_id": thread_id,
                   "interrupt_task": None, "reclaimed": False, "secrets": secrets,
+                  # 运行模型令牌：收尾 / 空闲回收时要按它作废；model_calls 走 /v1/responses 记账
+                  "model_token": spec.model_token, "model_calls": 0, "last_model": "",
                   # 被中断的旧 turn 的 done 要吞一次，等插话/额度续跑的新 turn
                   "continuation_pending": False, "done_count": 0}
         ACTIVE[run_id] = runner
@@ -926,6 +1008,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         publish_done(_done_payload(req, "failed", "Codex 引擎异常，本次运行没有完成：%s" % exc,
                                    engine.steps_executed))
     finally:
+        # 结束 / 取消 / 异常 / 超时 / 回落 legacy 都走这里：令牌先作废，再收其它资源
+        _revoke_model_token(run_id, spec)
         if started or ACTIVE.get(run_id) is not None:
             ACTIVE.pop(run_id, None)
         if registered:
@@ -1044,9 +1128,12 @@ async def sweep_once() -> List[str]:
             continue
         runner["reclaimed"] = True
         reclaimed.append(run_id)
+        # 回收后这个 run 不再接模型调用：令牌立刻作废，不留到 drive 的 finally
+        _revoke_model_token(run_id, getattr(engine, "spec", None))
         _publish(runner.get("bus"), DONE, {
             "run_id": run_id, "status": "stopped", "steps_executed": 0, "rounds": 0,
             "message": "空闲超过 %d 分钟，已回收 Codex 会话。" % max(1, int(limit // 60)),
+            "model_calls": int(runner.get("model_calls") or 0),
             "failures": [], "changes": {}})
         _close_bus(runner.get("bus"))
         await engine.close()

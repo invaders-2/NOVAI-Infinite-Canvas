@@ -86,7 +86,10 @@ class ThreadSpec:
     base_url: str = "http://127.0.0.1:3000"
     port: int = 3000
     data_root: str = ""
-    token: str = ""                     # NOVAI 本机令牌（只进进程 env，不写盘）
+    token: str = ""                     # NOVAI 本机令牌（MCP 用；只进 0600 env 文件）
+    # 运行级模型令牌：只给这次 Codex 的 app-server env（config.toml 的 env_key），
+    # 只被 /v1/responses 认；结束 / 取消 / 异常时由 manager 作废。
+    model_token: str = ""
     mcp_python: str = ""                # sys.executable
     mcp_main: str = ""                  # main.py 绝对路径
     effort: str = ""

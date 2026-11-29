@@ -50,6 +50,7 @@ from server.protocols import thinking as engine_thinking
 from server.protocols import upstream_formats as engine_formats
 from server.routes import openai_compat as compat
 from server.routes.deps import deps
+from server.super_assistant import run_tokens
 from server.super_assistant import token as local_token
 
 router = APIRouter()
@@ -159,16 +160,52 @@ def catalog_models(providers: List[Dict[str, Any]], require_tools: bool = False,
     return data
 
 
-def _check_auth(request: Request, authorization: str) -> None:
-    """只对本机来源开放；本机来源上再验本机令牌或 NOVAI_MODEL_API_KEY。"""
+def _resolve_run_token(token: str) -> str:
+    """运行令牌 -> run_id；main 启动时注入（单测 / 直接调用退回模块实现）。"""
+    resolver = deps.get("RUN_TOKEN_RESOLVE")
+    if callable(resolver):
+        try:
+            return str(resolver(token) or "")
+        except Exception:
+            return ""
+    return run_tokens.resolve(token)
+
+
+def _charge_model_call(run_id: str, model: str = "") -> Dict[str, Any]:
+    """把这次模型调用记到运行账上；返回 manager.charge_model_call 的同一结构。"""
+    charger = deps.get("RUN_MODEL_CALL_CHARGE")
+    if callable(charger):
+        try:
+            result = charger(run_id, model)
+        except Exception:
+            result = None
+        if isinstance(result, dict):
+            return result
+        return {"ok": True}
+    from server.agent_engine import manager
+    return manager.charge_model_call(run_id, model)
+
+
+def _check_auth(request: Request, authorization: str,
+                allow_run_token: bool = False) -> str:
+    """只对本机来源开放；本机来源上再验本机令牌 / 运行模型令牌 / NOVAI_MODEL_API_KEY。
+
+    返回空串表示「本机令牌或模型密钥」（兼容旧调用，不记账）；返回 run_id 表示这次请求
+    用的是运行级模型令牌，调用方要按 run_id 记账 / 限流。运行令牌只给 POST /v1/responses，
+    其它端点（/v1/responses/models 等）不认。
+    """
     if not local_token.is_local_request(request):
         raise HTTPException(status_code=403, detail="该接口只允许本机访问")
     token = local_token.bearer_token(authorization)
     if token and local_token.matches_local_token(token):
-        return
+        return ""
+    if token and allow_run_token:
+        run_id = _resolve_run_token(token)
+        if run_id:
+            return run_id
     api_key = compat._api_key()
     if api_key and token and hmac.compare_digest(token, api_key):
-        return
+        return ""
     if not api_key:
         raise HTTPException(status_code=401, detail="Invalid local token",
                             headers={"WWW-Authenticate": "Bearer"})
@@ -1343,13 +1380,26 @@ async def list_response_models(request: Request, authorization: str = Header(def
 @router.post("/v1/responses")
 async def create_response(request: Request, authorization: str = Header(default=""),
                           think_level: str = Header(default="", alias="X-Novai-Think-Level")):
-    _check_auth(request, authorization)
+    run_id = _check_auth(request, authorization, allow_run_token=True)
     try:
         payload = await request.json()
     except Exception as exc:
         raise HTTPException(status_code=400, detail="请求体不是合法 JSON：%s" % exc) from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    if run_id:
+        # 运行令牌：每次请求记到这一次运行账上，超上限 429；令牌解析到 run 但已不在 ACTIVE
+        # （运行结束 / 只有令牌没有 runner）一律 401，不给静默放行。
+        charge = _charge_model_call(run_id, str(payload.get("model") or ""))
+        if not charge.get("ok"):
+            if str(charge.get("code") or "") == "run_model_calls_exceeded":
+                return _error_json(
+                    429,
+                    "本次运行的模型调用次数超过上限（上限 %d 次，已用 %d 次）。"
+                    % (int(charge.get("limit") or 0), int(charge.get("calls") or 0)),
+                    "run_model_calls_exceeded", err_type="rate_limit_error")
+            raise HTTPException(status_code=401, detail="运行已结束或模型令牌已失效",
+                                headers={"WWW-Authenticate": "Bearer"})
 
     # 先解析上游（协议 / 模型决定 reasoning.effort 映射成哪个字段），再转换请求体
     provider_id, requested_model = compat._resolve_target(payload.get("model"))

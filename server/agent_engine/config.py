@@ -181,12 +181,6 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "tool_timeout_sec = 960",
         "default_tools_enabled = true",
         "default_tools_approval_mode = \"approve\"",
-        "",
-        "# 命令（shell）里不能看到 NOVAI_* / 各类密钥。即使 Codex 0.139 的 exec 路径",
-        "# 忽略本策略，app-server env 里也不放 NOVAI_*（MCP 走 MCP_ENV_FILE launcher）。",
-        "[shell_environment_policy]",
-        "inherit = \"core\"",
-        "exclude = [\"NOVAI_*\", \"*KEY*\", \"*TOKEN*\", \"*SECRET*\", \"*PASSWORD*\"]",
     ]
     if model:
         lines.insert(2, "model = %s" % _toml_string(model))
@@ -205,6 +199,14 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
             lines.insert(4, "model_auto_compact_token_limit = %d" % compact_at)
     elif compact_at > 0:
         lines.insert(3, "model_auto_compact_token_limit = %d" % compact_at)
+    lines.extend([
+        "",
+        "# 命令（shell）里不能看到 NOVAI_* / 各类密钥。即使 Codex 0.139 的 exec 路径",
+        "# 忽略本策略，app-server env 里也不放 NOVAI_*（MCP 走 MCP_ENV_FILE launcher）。",
+        "[shell_environment_policy]",
+        "inherit = \"core\"",
+        "exclude = [\"NOVAI_*\", \"*KEY*\", \"*TOKEN*\", \"*SECRET*\", \"*PASSWORD*\"]",
+    ])
     return "\n".join(lines) + "\n"
 
 
@@ -297,6 +299,38 @@ def purge_shell_snapshots(data_root: str) -> List[str]:
         except OSError:
             continue
     return removed
+
+
+def purge_legacy_run_secrets(data_root: str) -> Dict[str, int]:
+    """启动时清掉上一轮可能残留的令牌痕迹：logs_*.sqlite* 与 shell_snapshots/*.sh。
+
+    这时后端还没有任何运行，删的只可能是上一次进程留下的日志库 / shell 快照（两者都可能
+    含 env_key 的令牌或命令环境）。sessions / state_5.sqlite / goals* / memories* /
+    config.toml / run_env 是运行记录或静态配置，永远不动。重复调用幂等。
+    返回删掉的数量（不返回数据根路径，日志里也不需要脱敏）。
+    """
+    result = {"logs_removed": 0, "snapshots_removed": 0}  # type: Dict[str, int]
+    home = codex_home(data_root)
+    if not home or not os.path.isdir(home):
+        return result
+    for pattern in _LOG_GLOBS:
+        for path in glob.glob(os.path.join(home, pattern)):
+            if not os.path.isfile(path):
+                continue
+            try:
+                os.remove(path)
+                result["logs_removed"] += 1
+            except OSError:
+                continue
+    for path in glob.glob(os.path.join(home, _SNAPSHOT_GLOB)):
+        if not os.path.isfile(path):
+            continue
+        try:
+            os.remove(path)
+            result["snapshots_removed"] += 1
+        except OSError:
+            continue
+    return result
 
 
 def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,

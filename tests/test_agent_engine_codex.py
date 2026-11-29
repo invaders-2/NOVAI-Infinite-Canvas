@@ -49,7 +49,7 @@ class EngineHarness(unittest.TestCase):
                           cwd=self.root, folders=[self.root], model="p/m",
                           autonomy=autonomy,
                           base_url="http://127.0.0.1:3939", port=3939, data_root=self.root,
-                          token="tok", mcp_python=sys.executable,
+                          token="tok", model_token="model-tok", mcp_python=sys.executable,
                           mcp_main=str(ROOT / "main.py"), resume_thread_id=resume)
 
     def make_engine(self, scenario="basic", spec=None, env=None, **kwargs):
@@ -126,7 +126,9 @@ class ScenarioTests(EngineHarness):
         for key in ("NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID", "NOVAI_AUTHORIZED_FOLDERS",
                     "NOVAI_BASE_URL", "NOVAI_PORT"):
             self.assertIsNone(env.get(key), "命令 env 里不能出现 %s" % key)
-        self.assertEqual(env.get("NOVAI_CODEX_TOKEN"), "tok")
+        # 口径（第六轮）：app-server env 的 NOVAI_CODEX_TOKEN 是**运行模型令牌**（只给 /v1/responses 用），
+        # MCP 子进程拿的是另一份本机令牌，走 0600 的 MCP env 文件。
+        self.assertEqual(env.get("NOVAI_CODEX_TOKEN"), "model-tok")
         self.assertTrue(str(env.get("MCP_ENV_FILE") or "").endswith(".json"))
         self.assertEqual(env["CODEX_HOME"], os.path.join(self.root, "codex_home"))
         # 值只能在 0600 的 MCP env 文件里，MCP launcher 读它注入
@@ -817,10 +819,11 @@ class ProcessEnvSecretTests(unittest.TestCase):
         spec = ThreadSpec(run_id="run_env", canvas_id="cv_env", instruction="hi",
                           cwd=self.root, folders=[self.root], model="p/m",
                           base_url="http://127.0.0.1:3939", port=3939, data_root=self.root,
-                          token="tok-env", mcp_python=sys.executable,
+                          token="tok-env", model_token="model-tok-env", mcp_python=sys.executable,
                           mcp_main=str(ROOT / "main.py"))
         env = CodexEngine(spec, argv=py_argv(FAKE))._proc_env()
-        self.assertEqual(env.get("NOVAI_CODEX_TOKEN"), "tok-env")
+        # 本机令牌（token）不进 app-server env；这里只放运行模型令牌
+        self.assertEqual(env.get("NOVAI_CODEX_TOKEN"), "model-tok-env")
         self.assertEqual(env.get("RUST_LOG"), "warn")
         for key in ("NOVAI_AGENT_RUN_ID", "NOVAI_CANVAS_ID", "NOVAI_AUTHORIZED_FOLDERS",
                     "NOVAI_BASE_URL", "NOVAI_PORT"):
