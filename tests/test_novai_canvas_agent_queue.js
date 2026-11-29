@@ -145,8 +145,10 @@ assert.ok(enqueueBody.includes('已加入队列（第 " + a.queue.length + " 条
 assert.ok(enqueueBody.includes('pinned: [...a.pinned]') && enqueueBody.includes('selected: [...store.state.ui.sel]'), '快照带 pinned / selected');
 assert.ok(enqueueBody.includes('webPlugin'), '快照带本轮联网开关');
 
-// 忙碌时 Enter 入队，空闲时照旧发送
-assert.ok(panel.includes('onEnter={() => { if (a.busy) enqueueDraft(); else void send(); }}'), 'Enter 分支：忙入队 / 闲发送');
+// 忙碌时按 Enter 先插话（第三轮「运行中补充」的既定行为），无法插话才入队；空闲时照旧发送
+assert.ok(panel.includes('onEnter={() => { if (a.busy) void steerBusy(); else void send(); }}'), 'Enter 分支：忙时先插话 / 闲时发送');
+const steerBody = panel.slice(at('async function steerBusy() {'), at('const MEM_POLL_AT'));
+assert.ok(steerBody.includes('if (!runId) { enqueueDraft(); return; }'), 'steerBusy 找不到运行中的 runId 时回落入队');
 // placeholder 不再区分忙碌 / 空闲，始终同一句；只有录音 / 转写临时替换
 assert.ok(panel.includes('placeholder={voicePhase === "recording" ? "正在聆听…" : voicePhase === "transcribing" ? "正在转写…" : "交代一件事，@ 引用节点或素材，/ 用命令"}'), 'placeholder 始终是「交代一件事，@ 引用节点或素材，/ 用命令」（录音 / 转写除外）');
 assert.ok(!panel.includes('Enter 加入队列') && !panel.includes('助手执行中'), '不再出现「Enter 加入队列」这类忙碌 placeholder');

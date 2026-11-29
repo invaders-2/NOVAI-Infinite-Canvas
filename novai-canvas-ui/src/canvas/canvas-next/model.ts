@@ -875,7 +875,7 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
   if (kind === "text") {
     const q = { ...(p as TextParams), model: m.id };
     if (!m.search) q.search = false;
-    // 换模型时档位收敛：新模型不支持就清空，档位不在新列表里就收到第一档（不替用户挑默认）
+    // 档位收敛与后端 _clamp_level_to_model 同规则（距离最近、同距离取低，未知键清空）
     const think = clampThinkLevel(thinkLevelsFor(m), q.think);
     if (think) q.think = think; else delete q.think;
     return q;
