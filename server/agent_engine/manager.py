@@ -572,6 +572,30 @@ def _wants_parallel(text: str) -> bool:
 
 _IMAGE_UNITS = ("张", "屏", "套", "版", "组")
 _OTHER_OUTPUT_WORDS = ("视频", "文案", "脚本", "口播", "短片", "音频", "配音")
+_QUANTITY_BEFORE = re.compile(r"[0-9一二三四五六七八九十百千万两几半]+\s*[条段版个支篇份秒张屏套组]?\s*$")
+_VERB_BEFORE = re.compile(r"(?:写|做|出|剪|配|生成|输出|拍|录)[^，。；;！？!?]{0,12}$")
+_NEGATED_BEFORE = re.compile(r"(?:不要|别|不用|先不|无需|不必)[^，。；;！？!?]{0,6}$")
+
+
+def _standalone_output(text: str) -> bool:
+    """「视频 / 文案 / 脚本…」是不是单独产出：前面有数量，或产出动词，且不是否定。
+
+    「图上文案」「参考这条视频的风格」这类修饰用法不算。
+    """
+    raw = str(text or "")
+    for word in _OTHER_OUTPUT_WORDS:
+        start = 0
+        while True:
+            index = raw.find(word, start)
+            if index < 0:
+                break
+            head = raw[max(0, index - 16):index]
+            start = index + len(word)
+            if _NEGATED_BEFORE.search(head):
+                continue
+            if _QUANTITY_BEFORE.search(head) or _VERB_BEFORE.search(head):
+                return True
+    return False
 
 
 def _image_batch_only(text: str) -> bool:
@@ -582,7 +606,7 @@ def _image_batch_only(text: str) -> bool:
         return False
     if any(unit not in _IMAGE_UNITS for _number, unit in found):
         return False
-    return not any(word in raw for word in _OTHER_OUTPUT_WORDS)
+    return not _standalone_output(raw)
 
 
 def _decomposable(text: str) -> bool:

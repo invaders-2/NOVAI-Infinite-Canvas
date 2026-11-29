@@ -44,6 +44,36 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(req["_novai_routing"]["mode"], "single")
         self.assertEqual(req["_novai_routing"]["score"], 3)
 
+    def test_image_copy_wording_does_not_count_as_extra_output(self):
+        with mock.patch.dict(os.environ, {multi_agent.ENV_FLAG: "1"}):
+            req = _req("主图 5 张 + 详情页 6 屏，图上文案突出降噪",
+                       focus={"selected_node_ids": ["n1"]})
+            role = manager.role_for_req(req)
+        self.assertEqual(role, "")
+        self.assertEqual(req["_novai_routing"]["mode"], "single")
+
+    def test_standalone_copy_output_goes_brain(self):
+        with mock.patch.dict(os.environ, {multi_agent.ENV_FLAG: "1"}):
+            req = _req("主图 5 张 + 详情页 6 屏，再写一段详情页文案",
+                       focus={"selected_node_ids": ["n1"]})
+            role = manager.role_for_req(req)
+        self.assertEqual(role, multi_agent.ROLE_BRAIN)
+        self.assertIn("complex+decomposable", req["_novai_routing"]["reason"])
+
+    def test_reference_video_wording_stays_single(self):
+        with mock.patch.dict(os.environ, {multi_agent.ENV_FLAG: "1"}):
+            req = _req("5 张主图，参考这条视频的风格")
+            role = manager.role_for_req(req)
+        self.assertEqual(role, "")
+        self.assertEqual(req["_novai_routing"]["mode"], "single")
+
+    def test_negated_video_does_not_count_as_extra_output(self):
+        with mock.patch.dict(os.environ, {multi_agent.ENV_FLAG: "1"}):
+            req = _req("主图 5 张 + 详情页 6 屏，不要视频",
+                       focus={"selected_node_ids": ["n1"]})
+            role = manager.role_for_req(req)
+        self.assertEqual(role, "")
+
     def test_mixed_output_batch_goes_brain(self):
         with mock.patch.dict(os.environ, {multi_agent.ENV_FLAG: "1"}):
             req = _req("先做 5 张主图 + 1 条 15 秒视频 + 一段详情页文案，再把每份的提示词写好",
