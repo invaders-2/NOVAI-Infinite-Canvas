@@ -15,3 +15,5 @@ onnxruntime>=1.17
 jsonschema>=4.0
 openpyxl>=3.1
 websockets>=12
+# 2.5.0 已被 PyPI yank；2.4.0 是当前未被撤回的稳定版，声明 pytest>=7.0.0（本机 pytest 9.0.3）
+pytest-timeout==2.4.0
