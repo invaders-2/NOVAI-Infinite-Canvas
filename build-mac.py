@@ -325,7 +325,8 @@ def _verify_app_bundle(app_path):
 
 
 def sign_app(app_path):
-    """ad-hoc 签名：无开发者证书时也让 Gatekeeper 按未公证应用处理（右键打开即可），而不是报“已损坏”。
+    """ad-hoc 签名：无开发者证书时也让 Gatekeeper 按未公证应用处理（首次需去系统设置里手动放行），
+    而不是报“已损坏”。
 
     由里到外签：先补签名嵌套 Mach-O，再补签名 MacOS 下的普通文件（codesign 把该目录当嵌套代码区），
     最后才签 .app 本身。不用 --deep：--deep 会把 MacOS 里的 shell 脚本、带点目录也递归当代码/bundle 签，
@@ -444,6 +445,37 @@ def verify_signed_app(app_path):
     return app_ok and not bad
 
 
+GATEKEEPER_NOTE_NAME = "打不开怎么办.txt"
+GATEKEEPER_NOTE = """NOVAI 第一次打开被系统拦住了？按这三步来
+========================================
+
+macOS 15 起，苹果取消了「右键 → 打开」的绕过方式；
+「仍要打开」只放在「系统设置」里，所以第一次会被拦一下。
+
+1. 在「应用程序」里双击 NOVAI。
+   系统会弹「Apple 无法验证“NOVAI”」，点「完成」
+   （不要点「移到废纸篓」）。
+
+2. 打开「系统设置」→「隐私与安全性」，
+   把页面拉到最底部，会看到：
+   「已阻止使用“NOVAI”，因为来自身份不明的开发者」。
+
+3. 点「仍要打开」，输入电脑密码，再点一次「打开」。
+   NOVAI 就会正常启动。
+
+换新的安装包后可能需要再点一次；这份说明可以随手删掉。
+"""
+
+
+def write_gatekeeper_note(folder):
+    """随 dmg 放一张三步说明：双击 → 系统设置 → 仍要打开（文案只提 NOVAI）。"""
+    path = os.path.join(folder, GATEKEEPER_NOTE_NAME)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(GATEKEEPER_NOTE)
+    os.chmod(path, 0o644)
+    return path
+
+
 def build_dmg(app_path, version):
     """用 hdiutil 生成 .dmg 安装包"""
     print("=== 生成 DMG ===")
@@ -483,6 +515,9 @@ def build_dmg(app_path, version):
                 "echo \"已清除 NOVAI 的隔离属性，请重新打开。\"\n"
                 "read -n 1 -s -r -p \"按任意键关闭窗口...\"\n")
     os.chmod(fix_cmd, 0o755)
+
+    # 首次打开的三步说明（Gatekeeper 的「仍要打开」只在系统设置里）
+    write_gatekeeper_note(dmg_staging)
 
     # hdiutil create
     cmd = (
@@ -547,7 +582,9 @@ def main():
         print("=" * 50)
         print()
         print("提示：")
-        print("  - 未签名版本首次打开需右键 -> 打开，或在系统设置 -> 隐私与安全中允许")
+        print("  - 首次打开会被 Gatekeeper 拦一次：点「完成」后到 系统设置 -> 隐私与安全性")
+        print("    最底部点「仍要打开」并输密码（macOS 15 起没有右键打开的绕过）")
+        print("  - dmg 里已附「打不开怎么办.txt」，就是上面三步")
         print("  - 如需签名: 换 Developer ID 身份重跑本脚本（由内到外签，不要用 codesign --deep）")
         print("  - 如需公证: xcrun notarytool submit NOVAI.dmg --keychain-profile XXX --wait")
     except subprocess.CalledProcessError as e:
