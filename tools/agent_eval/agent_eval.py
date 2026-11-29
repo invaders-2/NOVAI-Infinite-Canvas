@@ -1214,6 +1214,172 @@ def _budget_estimator():
         return None
 
 
+# ---------------------------------------------------------------------------
+# 预算守卫：按 done.usage 的 token 估模型积分，累计到阈值就不再开下一条用例
+# ---------------------------------------------------------------------------
+DEFAULT_WORKER_OUTPUT_FACTOR = 1.5
+WORKER_TOOLS = {"dispatch_worker", "check_worker", "list_workers", "cancel_worker", "approve_spend"}
+
+
+def _model_credits_estimator():
+    """模型 token 估价：直接用 server/credits 的同一套价目。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from server.credits import pricing
+        return pricing
+    except Exception:
+        return None
+
+
+def _usage_int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def usage_from_events(events):
+    """按轮累计 done.usage：同一轮里可能有多份 done，取最大（它是累计值，不能相加）。"""
+    per_turn = {}  # type: Dict[Any, Dict[str, int]]
+    for event in events or []:
+        if event.get("event") != "done":
+            continue
+        data = event.get("data") or {}
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        if not usage:
+            continue
+        turn = event.get("turn") or 1
+        try:
+            turn = int(turn)
+        except (TypeError, ValueError):
+            turn = 1
+        row = per_turn.get(turn) or {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0}
+        row["input_tokens"] = max(row["input_tokens"], _usage_int(usage.get("input_tokens")))
+        row["output_tokens"] = max(row["output_tokens"], _usage_int(usage.get("output_tokens")))
+        row["cached_input_tokens"] = max(row["cached_input_tokens"],
+                                         _usage_int(usage.get("cached_input_tokens")))
+        per_turn[turn] = row
+    total = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0}
+    for row in per_turn.values():
+        for key in total:
+            total[key] += int(row[key])
+    return total
+
+
+def run_has_workers(events, run=None):
+    """这次运行有没有派活（有 worker 就保守把输出 token ×1.5 估积分）。
+
+    worker 事件本身在 SKIP_SSE_EVENTS 里（不进内存），所以还要看 step_start 的派活工具名。
+    """
+    for event in events or []:
+        name = str(event.get("event") or "")
+        if name == "worker":
+            return True
+        if name != "step_start":
+            continue
+        tool = normalize_tool_name((event.get("data") or {}).get("tool"))
+        if tool in WORKER_TOOLS:
+            return True
+    done = next((e.get("data") or {} for e in reversed(events or []) if e.get("event") == "done"), {})
+    changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
+    workers = changes.get("workers") if isinstance(changes, dict) else None
+    if workers:
+        return True
+    if isinstance(run, dict):
+        for turn in run.get("turns") or []:
+            if isinstance(turn, dict) and run_has_workers(turn.get("events") or []):
+                return True
+    return False
+
+
+def estimate_model_credits(model, input_tokens, output_tokens, provider="",
+                           has_workers=False, worker_factor=DEFAULT_WORKER_OUTPUT_FACTOR):
+    """按 chat 价目估一条用例的模型积分（price=卖价积分，cost=成本积分）。"""
+    pricing = _model_credits_estimator()
+    if pricing is None:
+        return None
+    tokens_out = float(output_tokens or 0)
+    if has_workers and float(worker_factor or 0) > 1:
+        tokens_out = tokens_out * float(worker_factor)
+    tokens_out = int(round(tokens_out))
+    params = {"tokens_in": int(input_tokens or 0), "tokens_out": tokens_out}
+    try:
+        payload = pricing.estimate("chat", model=model, params=params, provider=provider)
+    except Exception:
+        return None
+    return {"requested_model": str(model or ""), "model": str(payload.get("model") or ""),
+            "price": float(payload.get("price") or 0), "cost": float(payload.get("cost") or 0),
+            "tokens_in": params["tokens_in"], "tokens_out": params["tokens_out"],
+            "pricing_source": str(payload.get("pricing_source") or ""),
+            "pricing_fallback": bool(payload.get("pricing_fallback"))}
+
+
+class ModelCreditsGuard(object):
+    """累计估算积分，到阈值就不再开下一条用例（0=不限）。"""
+
+    def __init__(self, max_credits=0.0, model="", provider="", worker_factor=DEFAULT_WORKER_OUTPUT_FACTOR,
+                 log=None):
+        self.max_credits = float(max_credits or 0)
+        self.model = str(model or "")
+        self.provider = str(provider or "")
+        self.worker_factor = float(worker_factor or DEFAULT_WORKER_OUTPUT_FACTOR)
+        self.log = log or (lambda *_a, **_k: None)
+        self.spent = 0.0
+        self.spent_cost = 0.0
+        self.cases = []
+        self.skipped_cases = []
+
+    @property
+    def enabled(self):
+        return self.max_credits > 0
+
+    def should_stop(self):
+        return self.enabled and self.spent + 1e-9 >= self.max_credits
+
+    def skip(self, case_id):
+        case_id = str(case_id or "")
+        if case_id and case_id not in self.skipped_cases:
+            self.skipped_cases.append(case_id)
+
+    def record(self, events, case_id="", attempt=1, run=None):
+        if not self.enabled:
+            return None
+        usage = usage_from_events(events)
+        has_workers = run_has_workers(events, run)
+        estimate = estimate_model_credits(self.model, usage["input_tokens"], usage["output_tokens"],
+                                          provider=self.provider, has_workers=has_workers,
+                                          worker_factor=self.worker_factor)
+        if estimate is None:
+            self.log("  ! 预算守卫：价目不可用，跳过这条的积分估算")
+            return None
+        row = {"id": str(case_id or ""), "attempt": int(attempt or 1),
+               "input_tokens": estimate["tokens_in"], "output_tokens": estimate["tokens_out"],
+               "cached_input_tokens": usage.get("cached_input_tokens", 0),
+               "has_workers": has_workers, "worker_factor": self.worker_factor if has_workers else 1.0,
+               "price": estimate["price"], "cost": estimate["cost"],
+               "pricing_source": estimate["pricing_source"],
+               "pricing_fallback": estimate["pricing_fallback"]}
+        self.spent = round(self.spent + estimate["price"], 4)
+        self.spent_cost = round(self.spent_cost + estimate["cost"], 4)
+        row["cumulative_price"] = self.spent
+        row["cumulative_cost"] = self.spent_cost
+        self.cases.append(row)
+        self.log("  · 模型积分估算：%s 第 %d 次 %s in / %s out%s → %s（累计 %s / 上限 %s）"
+                 % (row["id"] or "?", row["attempt"], row["input_tokens"], row["output_tokens"],
+                    "（含 worker ×%.1f）" % self.worker_factor if has_workers else "",
+                    row["price"], self.spent, self.max_credits))
+        return row
+
+    def summary(self):
+        return {"enabled": self.enabled, "max_model_credits": self.max_credits,
+                "credits_model": self.model, "provider": self.provider,
+                "worker_factor": self.worker_factor,
+                "spent_price": self.spent, "spent_cost": self.spent_cost,
+                "stopped_by_budget": bool(self.skipped_cases),
+                "skipped_cases": list(self.skipped_cases), "cases": list(self.cases)}
+
+
 def estimate_credits_from_events(events):
     """从 step_start 的 tool+args 估积分；工具名先归一成 legacy 口径（mcp:novai/novai_* -> *）。"""
     estimator = _budget_estimator()
@@ -1930,14 +2096,26 @@ def run_all(main, cases, chat, repeat=1, timeout=600, log=print):
 
 def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=600, log=print,
                  engine_hint="", dump_dir=None, autonomy="", budget_grant=None, execute=True,
-                 think_level=""):
-    """真后端模式：每条用例顺序跑（一个后端同时只跑一条，避免画布/额度互相干扰）。"""
+                 think_level="", guard=None):
+    """真后端模式：每条用例顺序跑（一个后端同时只跑一条，避免画布/额度互相干扰）。
+
+    guard（ModelCreditsGuard）不为空时，每跑完一条用例按 done.usage 估一次模型积分；
+    累计到阈值就不再开下一条用例（stopped_by_budget 记在 guard.summary()）。
+    """
     results = []
     dump_path = Path(dump_dir) if dump_dir else None
     if dump_path is not None:
         (dump_path / "events").mkdir(parents=True, exist_ok=True)
     for case in cases:
+        if guard is not None and guard.should_stop():
+            guard.skip(case["id"])
+            log(f"■ 预算已到阈值，跳过 {case['id']}（累计估算 {guard.spent} / 上限 {guard.max_credits}）")
+            continue
         for attempt in range(repeat):
+            if guard is not None and guard.should_stop():
+                guard.skip(case["id"])
+                log(f"■ 预算已到阈值，{case['id']} 后续重复不再跑（累计估算 {guard.spent} / 上限 {guard.max_credits}）")
+                break
             log(f"▶ {case['id']}（{attempt + 1}/{repeat}）{case['instruction'][:40]}")
             run = run_case_live(base_url, data_dir, case, provider, model, timeout=timeout,
                                 engine_hint=engine_hint, autonomy=autonomy, budget_grant=budget_grant,
@@ -1954,6 +2132,8 @@ def run_all_live(base_url, data_dir, cases, provider, model, repeat=1, timeout=6
                 except OSError as exc:
                     log(f"  ! 事件快照写入失败：{exc}")
             _log_result(log, scored, summary, run["seconds"])
+            if guard is not None:
+                guard.record(run.get("events") or [], case_id=case["id"], attempt=attempt + 1, run=run)
     return results
 
 
@@ -2001,16 +2181,27 @@ def _run_live(args, cases):
     autonomy = str(args.autonomy or "").strip().lower()
     think_level = str(args.think_level or "").strip().lower()
     budget_grant = parse_budget_spec(args.managed_budget)
+    credits_model = str(getattr(args, "credits_model", "") or "").strip() or model
+    guard = ModelCreditsGuard(max_credits=getattr(args, "max_model_credits", 0) or 0,
+                              model=credits_model, provider=provider,
+                              worker_factor=DEFAULT_WORKER_OUTPUT_FACTOR, log=print)
+    if guard.enabled:
+        print(f"预算守卫：按 {credits_model} 价目估模型积分，累计到 {guard.max_credits} 就不开下一条用例")
     results = run_all_live(args.base_url, data_dir, cases, provider, model, repeat=max(1, args.repeat),
                            timeout=args.timeout, engine_hint=engine,
                            dump_dir=out if args.dump_events else None, autonomy=autonomy,
                            budget_grant=budget_grant, execute=not args.no_execute,
-                           think_level=think_level)
+                           think_level=think_level, guard=guard)
+    guard_summary = guard.summary()
+    if guard.enabled:
+        print(f"预算估算：{guard.spent}（成本 {guard.spent_cost}）/ 上限 {guard.max_credits}"
+              + ("；stopped_by_budget=true" if guard_summary.get("stopped_by_budget") else ""))
     report = build_report(results, {
         "started": started, "provider": provider, "model": model, "repeat": args.repeat,
         "mode": "live", "base_url": args.base_url, "engine": engine,
         "engine_status": status, "timeout": args.timeout, "autonomy": autonomy or "collab",
         "think_level": think_level, "managed_budget": budget_grant,
+        "budget_guard": guard_summary,
     })
     diff = None
     if args.baseline:
@@ -2047,6 +2238,10 @@ def main_cli(argv=None):
     ap.add_argument("--out", default="", help="报告目录（默认 tools/agent_eval/reports/<时间>）")
     ap.add_argument("--baseline", default="", help="上一次的 report.json，用来对比")
     ap.add_argument("--dump-events", action="store_true", help="真后端模式：把每条用例的 SSE 事件/摘要写到报告目录")
+    ap.add_argument("--max-model-credits", type=float, default=0.0,
+                    help="真后端模式：按 done.usage 的 token 估算模型积分，累计到该值就不再开下一条用例（0=不限，默认 0）")
+    ap.add_argument("--credits-model", default="",
+                    help="预算估算价目用的模型（默认取 --model）")
     ap.add_argument("--credits-from-events", default="",
                     help="离线补算：读报告目录/events，按 budget.estimate_credits 补 legacy 积分并重写 report.json/report.md（不跑模型）")
     ap.add_argument("--pair", nargs=2, default=None, metavar=("LEGACY_REPORT", "CODEX_REPORT"),
@@ -2067,6 +2262,8 @@ def main_cli(argv=None):
         ap.error("--autonomy 只能是 collab / auto / managed（或留空）")
     if str(args.think_level or "").strip().lower() not in ("",) + THINK_LEVELS:
         ap.error("--think-level 只能是 low / mid / high / xhigh / max（或留空）")
+    if float(args.max_model_credits or 0) < 0:
+        ap.error("--max-model-credits 不能是负数（0 = 不限）")
     try:
         parse_budget_spec(args.managed_budget)
     except ValueError as exc:
