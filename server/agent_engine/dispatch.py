@@ -6,6 +6,8 @@
 - G4 派活入口的四条硬拦：只有 brain 角色、任务归属匹配、未分配池够、并发未满；
 - 派活顺序固定：R1 重新校验授权文件夹 → 申请节点锁（wait 默认 5s）→ 划拨切片（划拨即预扣）
   → 生成 wrk_{task}_{n} run_id → 启动一个独立 Codex 运行（独立 app-server + 独立 thread 命名空间）；
+- dispatch_worker 是 async：等锁用 await asyncio.sleep 轮询（每轮 locks.acquire(wait=0)），
+  绝不在事件循环里 time.sleep —— 持锁工人就排在同一个事件循环上，睡住循环就永远等不到放锁；
 - 工人事件转发到主脑的 SSE 总线：沿用现有 worker 事件名（字段按 §6.2），不新增事件名；
 - 工人结束 / 取消 / 主脑结束 / 崩溃：释放锁、回收剩余切片、写任务文件、发 worker 终态；
 - 主脑 done 的 changes.workers / spend 汇总。
@@ -59,6 +61,7 @@ CODE_UNDO_ALREADY = "undo_already_applied"
 CODE_UNDO_NOTHING = "undo_nothing"
 CODE_BATCH_UNKNOWN = "batch_not_found"
 CODE_DEPS_MISSING = "deps_missing"
+CODE_INVALID_WORKER_MODEL = "invalid_worker_model"
 
 KIND_CODEX = "codex"
 KIND_LLM = "llm"
@@ -66,7 +69,10 @@ SUPPORTED_KINDS = ("", KIND_CODEX, KIND_LLM)
 
 _ENGINE_FACTORY = None  # type: Optional[Any]
 _WORK = {}  # type: Dict[str, Dict[str, Any]]
+# 等锁期间先占住的 run_id：await 会给别的派活插队机会，不占住会算出同一个 wrk_{task}_{n}
+_RESERVED_RUNS = set()  # type: set
 _TITLE_MAX = 60
+WORKER_MODEL_SAMPLE = 5
 
 
 def _num(value: Any, default: int = 0) -> int:
@@ -110,6 +116,7 @@ def reset_for_tests() -> None:
             except Exception:
                 pass
     _WORK.clear()
+    _RESERVED_RUNS.clear()
     set_engine_factory(None)
 
 
@@ -254,7 +261,8 @@ def _worker_instruction(task_text: str, canvas_id: str, node_ids: List[str],
         "任务：%s" % task_text,
         "画布：%s" % canvas_id,
         "只准碰这些节点：%s" % scope_text,
-        "这次切片：%d 分（每次生成从这里扣；不够就停下并说明还差多少，不要自己申请额度）",
+        "这次切片：%d 分（每次生成从这里扣；不够就停下并说明还差多少，不要自己申请额度）"
+        % credits,
         "不要派活、不要改范围外的节点、不要联系用户。",
     ])
 
@@ -282,8 +290,89 @@ def _worker_req(run_id: str, canvas_id: str, task_id: str, worker_id: str,
     }
 
 
-def dispatch_worker(brain_run_id: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """G4 派活入口。返回 {ok, worker_id, run_id, status, slice, locks} 或结构化错误。"""
+def _limit_failure(limit: int, active: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return _fail(CODE_WORKER_LIMIT,
+                 "并发已达上限（%d）；先等当前工人结束或先取消它" % limit,
+                 limit=limit, active=[row.get("worker_id") for row in active])
+
+
+def _pool_failure(task: Dict[str, Any], credits: int) -> Dict[str, Any]:
+    return _fail(CODE_POOL_EMPTY,
+                 "未分配池不够：池剩 %d 分，这次要 %d 分" % (task_budget.pool_of(task), credits),
+                 pool=task_budget.pool_of(task), total=task.get("total") or 0,
+                 reserve=task.get("reserve") or 0)
+
+
+def _release_lock_quietly(run_id: str) -> None:
+    """回滚刚拿到的锁：失败只记日志，别把结构化错误换成异常。"""
+    try:
+        locks.release_run(run_id)
+    except Exception as exc:
+        manager._log("[engine] 回滚工人锁失败：%r" % (exc,))
+
+
+async def _acquire_with_wait(canvas_id: str, scopes: List[Dict[str, Any]], task_id: str,
+                             worker_id: str, run_id: str, wait: float) -> Dict[str, Any]:
+    """等锁：每轮只做一次 locks.acquire(wait=0)，间隔用 await asyncio.sleep。
+
+    不能在事件循环里 sleep —— 持锁工人也排在同一个循环上，睡住循环就永远等不到放锁，
+    只会空等满 wait 秒再误报 lock_conflict。
+    """
+    deadline = time.time() + max(0.0, float(wait or 0.0))
+    poll = max(0.005, float(locks.WAIT_POLL_SECONDS or 0.05))
+    while True:
+        result = locks.acquire(canvas_id, scopes, task_id, worker_id, run_id, wait=0)
+        if result.get("ok"):
+            return result
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return result
+        await asyncio.sleep(min(poll, remaining))
+
+
+def _worker_model_ids() -> List[str]:
+    """工人可用模型清单：与 /api/agent/engine/models 同一份真值（配置好、能调工具的对话模型）。"""
+    from server.routes import openai_compat as compat
+    from server.routes import openai_responses as responses
+    from server.routes.agent_engine import assistant_unsupported_reason
+    try:
+        providers = compat._usable_providers()
+    except Exception as exc:
+        manager._log("[engine] 读不到可用平台，工人模型清单按空处理：%r" % (exc,))
+        return []
+    ids = []  # type: List[str]
+    for row in responses.catalog_models(providers, require_tools=True):
+        model = str(row.get("model") or "").strip()
+        if not model or assistant_unsupported_reason(model):
+            continue
+        provider = str(row.get("provider") or "").strip()
+        ids.append(("%s::%s" % (provider, model)) if provider else model)
+    return ids
+
+
+def _check_worker_model(provider: str, model: str) -> Optional[Dict[str, Any]]:
+    """工人模型只能是清单里的；不在清单就结构化拒绝（只回显模型名，不带任何密钥）。"""
+    catalog = _worker_model_ids()
+    for raw in catalog:
+        known_provider, known_model = model_route.parse_model_ref(raw)
+        if known_model != model:
+            continue
+        if not provider or not known_provider or provider == known_provider:
+            return None
+    sample = catalog[:WORKER_MODEL_SAMPLE]
+    ref = ("%s::%s" % (provider, model)) if provider else model
+    return _fail(CODE_INVALID_WORKER_MODEL,
+                 "用不了模型 %s：工人要选「已配置、可调工具」的对话模型（可选：%s）"
+                 % (ref, "、".join(sample) if sample else "当前没有可用的可调工具对话模型"),
+                 model=ref, models=sample, total=len(catalog))
+
+
+async def dispatch_worker(brain_run_id: str,
+                          args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """G4 派活入口（async：等锁期间不许阻塞事件循环）。
+
+    返回 {ok, worker_id, run_id, status, slice, locks} 或结构化错误。
+    """
     if not multi_agent.enabled():
         return _fail(CODE_DISABLED, "多 agent 未启用（NOVAI_AGENT_MULTI_AGENT=0）")
     args = args if isinstance(args, dict) else {}
@@ -326,6 +415,15 @@ def dispatch_worker(brain_run_id: str, args: Optional[Dict[str, Any]] = None) ->
     folder, folder_error = _validated_folder(brain_run_id)
     if folder_error is not None:
         return folder_error
+    # 主脑显式点名的工人模型只认「已配置、可调工具」的对话模型（与 /api/agent/engine/models
+    # 同一份清单）；不传 model 时沿用主脑运行记录里的模型，见下面 model_ref。
+    requested_model = str(args.get("model") or "").strip()
+    if requested_model:
+        pick_provider, pick_model = model_route.parse_model_ref(requested_model)
+        if pick_model:
+            denied = _check_worker_model(pick_provider, pick_model)
+            if denied is not None:
+                return denied
     if task is None:
         total = int(budget_mod.limit_credits())
         task_id = "task_" + uuid.uuid4().hex[:10]
@@ -333,76 +431,85 @@ def dispatch_worker(brain_run_id: str, args: Optional[Dict[str, Any]] = None) ->
         if not task:
             return _fail(CODE_TASK_UNKNOWN, "任务账本建不出来")
     task_id = str(task.get("task_id") or "")
-    active = _active_workers(task)
     limit = worker_limit()
+    active = _active_workers(task)
     if len(active) >= limit:
-        return _fail(CODE_WORKER_LIMIT,
-                     "并发已达上限（%d）；先等当前工人结束或先取消它" % limit,
-                     limit=limit, active=[row.get("worker_id") for row in active])
+        return _limit_failure(limit, active)
     if task_budget.pool_of(task) < credits:
-        return _fail(CODE_POOL_EMPTY,
-                     "未分配池不够：池剩 %d 分，这次要 %d 分" % (task_budget.pool_of(task), credits),
-                     pool=task_budget.pool_of(task), total=task.get("total") or 0,
-                     reserve=task.get("reserve") or 0)
-    worker_id, run_id = _next_ids(task)
-    acquired = locks.acquire(canvas_id, scopes, task_id, worker_id, run_id,
-                             wait=lock_wait_seconds())
-    if not acquired.get("ok"):
-        return _fail(CODE_LOCK_CONFLICT, str(acquired.get("message") or "节点锁冲突"),
-                     acquire_code=str(acquired.get("code") or ""),
-                     conflicts=_conflict_rows(acquired.get("conflicts")))
-    alloc = task_budget.alloc(task_id, worker_id, credits, run_id=run_id)
-    if not alloc.get("ok"):
-        locks.release_run(run_id)
-        return _fail(str(alloc.get("code") or CODE_POOL_EMPTY),
-                     str(alloc.get("message") or "切片划拨失败"), credits=credits,
-                     pool=alloc.get("pool"), total=alloc.get("total"))
-    model_ref = str(args.get("model") or meta.get("model") or "").strip()
-    provider, model = model_route.parse_model_ref(model_ref)
-    if not model:
-        locks.release_run(run_id)
-        task_budget.recycle(task_id, worker_id)
-        return _fail(CODE_INVALID_ARGS, "没有可用模型：主脑运行没有记录模型，也没传 model")
-    title = str(args.get("title") or "").strip() or task_text[:_TITLE_MAX]
-    instruction = _worker_instruction(task_text, canvas_id, node_ids, region, credits)
-    req = _worker_req(run_id, canvas_id, task_id, worker_id, brain_run_id, folder,
-                      provider, model, instruction, node_ids)
+        return _pool_failure(task, credits)
+    worker_id, run_id = _reserve_ids(task)
     try:
-        spec = manager.build_spec(req, folder)
-    except Exception as exc:
-        locks.release_run(run_id)
-        task_budget.recycle(task_id, worker_id)
-        return _fail(CODE_INVALID_ARGS, "工人运行参数不合法：%s" % exc)
-    runner = {"run_id": run_id, "canvas_id": canvas_id, "engine": None,
-              "bus": _brain_bus(brain_run_id), "started_at": time.time(), "thread_id": "",
-              "interrupt_task": None, "reclaimed": False, "secrets": [],
-              "role": multi_agent.ROLE_WORKER, "task_id": task_id,
-              "worker_id": worker_id, "parent_run_id": brain_run_id}
-    manager.ACTIVE[run_id] = runner
-    manager.register_run_facts(run_id, [folder], spec)
-    manager._dep_call("undo_start", run_id, canvas_id, task_text, task_id, worker_id,
-                      brain_run_id)
-    row = {"run_id": run_id, "worker_id": worker_id, "task_id": task_id,
-           "brain_run_id": brain_run_id, "canvas_id": canvas_id, "title": title,
-           "instruction": instruction, "req": req, "spec": spec, "runner": runner,
-           "bus": runner.get("bus"), "engine": None, "future": None,
-           "started_at": time.time(), "ended_at": 0.0, "status": multi_agent.STATUS_QUEUED,
-           "stage": "queued", "error": "", "reason": "", "cancel_requested": False,
-           "finalized": False, "waiting": False, "engine_name": multi_agent.ENGINE_CODEX,
-           "locks": len(acquired.get("locks") or [])}
-    _WORK[run_id] = row
-    _update_worker_row(task_id, worker_id, status=multi_agent.STATUS_QUEUED,
-                       stage="queued", title=title, node_scope=node_ids)
-    _publish_worker(row.get("bus"), row, multi_agent.STATUS_QUEUED, line="已排入执行",
-                    stage="queued")
-    loop = asyncio.get_running_loop()
-    row["future"] = loop.create_task(_run_worker(row))
-    task_now = task_budget.load_task(task_id) or task
-    return _ok(worker_id=worker_id, run_id=run_id, task_id=task_id,
-               status=multi_agent.STATUS_QUEUED,
-               slice=task_budget.slice_summary(task_now, worker_id),
-               locks={"held": len(acquired.get("locks") or []), "waiting": 0},
-               pool=task_budget.pool_of(task_now))
+        acquired = await _acquire_with_wait(canvas_id, scopes, task_id, worker_id, run_id,
+                                            lock_wait_seconds())
+        if not acquired.get("ok"):
+            return _fail(CODE_LOCK_CONFLICT, str(acquired.get("message") or "节点锁冲突"),
+                         acquire_code=str(acquired.get("code") or ""),
+                         conflicts=_conflict_rows(acquired.get("conflicts")))
+        # 等锁期间别的派活可能把并发 / 池占掉：锁到手后按最新账本再查一次；
+        # 「再查 → alloc」中间不插 await（拿锁不等于占额度）。
+        task = task_budget.load_task(task_id) or task
+        limit = worker_limit()
+        active = _active_workers(task)
+        if len(active) >= limit:
+            _release_lock_quietly(run_id)
+            return _limit_failure(limit, active)
+        if task_budget.pool_of(task) < credits:
+            _release_lock_quietly(run_id)
+            return _pool_failure(task, credits)
+        alloc = task_budget.alloc(task_id, worker_id, credits, run_id=run_id)
+        if not alloc.get("ok"):
+            locks.release_run(run_id)
+            return _fail(str(alloc.get("code") or CODE_POOL_EMPTY),
+                         str(alloc.get("message") or "切片划拨失败"), credits=credits,
+                         pool=alloc.get("pool"), total=alloc.get("total"))
+        model_ref = requested_model or str(meta.get("model") or "").strip()
+        provider, model = model_route.parse_model_ref(model_ref)
+        if not model:
+            locks.release_run(run_id)
+            task_budget.recycle(task_id, worker_id)
+            return _fail(CODE_INVALID_ARGS, "没有可用模型：主脑运行没有记录模型，也没传 model")
+        title = str(args.get("title") or "").strip() or task_text[:_TITLE_MAX]
+        instruction = _worker_instruction(task_text, canvas_id, node_ids, region, credits)
+        req = _worker_req(run_id, canvas_id, task_id, worker_id, brain_run_id, folder,
+                          provider, model, instruction, node_ids)
+        try:
+            spec = manager.build_spec(req, folder)
+        except Exception as exc:
+            locks.release_run(run_id)
+            task_budget.recycle(task_id, worker_id)
+            return _fail(CODE_INVALID_ARGS, "工人运行参数不合法：%s" % exc)
+        runner = {"run_id": run_id, "canvas_id": canvas_id, "engine": None,
+                  "bus": _brain_bus(brain_run_id), "started_at": time.time(), "thread_id": "",
+                  "interrupt_task": None, "reclaimed": False, "secrets": [],
+                  "role": multi_agent.ROLE_WORKER, "task_id": task_id,
+                  "worker_id": worker_id, "parent_run_id": brain_run_id}
+        manager.ACTIVE[run_id] = runner
+        manager.register_run_facts(run_id, [folder], spec)
+        manager._dep_call("undo_start", run_id, canvas_id, task_text, task_id, worker_id,
+                          brain_run_id)
+        row = {"run_id": run_id, "worker_id": worker_id, "task_id": task_id,
+               "brain_run_id": brain_run_id, "canvas_id": canvas_id, "title": title,
+               "instruction": instruction, "req": req, "spec": spec, "runner": runner,
+               "bus": runner.get("bus"), "engine": None, "future": None,
+               "started_at": time.time(), "ended_at": 0.0, "status": multi_agent.STATUS_QUEUED,
+               "stage": "queued", "error": "", "reason": "", "cancel_requested": False,
+               "finalized": False, "waiting": False, "engine_name": multi_agent.ENGINE_CODEX,
+               "locks": len(acquired.get("locks") or [])}
+        _WORK[run_id] = row
+        _update_worker_row(task_id, worker_id, status=multi_agent.STATUS_QUEUED,
+                           stage="queued", title=title, node_scope=node_ids)
+        _publish_worker(row.get("bus"), row, multi_agent.STATUS_QUEUED, line="已排入执行",
+                        stage="queued")
+        loop = asyncio.get_running_loop()
+        row["future"] = loop.create_task(_run_worker(row))
+        task_now = task_budget.load_task(task_id) or task
+        return _ok(worker_id=worker_id, run_id=run_id, task_id=task_id,
+                   status=multi_agent.STATUS_QUEUED,
+                   slice=task_budget.slice_summary(task_now, worker_id),
+                   locks={"held": len(acquired.get("locks") or []), "waiting": 0},
+                   pool=task_budget.pool_of(task_now))
+    finally:
+        _release_ids(run_id)
 
 
 def _active_workers(task: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -426,9 +533,21 @@ def _next_ids(task: Dict[str, Any]) -> Tuple[str, str]:
     index = len(workers) + 1
     while True:
         worker_id = "wrk_%s_%d" % (base, index)
-        if worker_id not in workers and worker_id not in _WORK:
+        if worker_id not in workers and worker_id not in _WORK \
+                and worker_id not in _RESERVED_RUNS:
             return worker_id, worker_id
         index += 1
+
+
+def _reserve_ids(task: Dict[str, Any]) -> Tuple[str, str]:
+    """等锁前先占住 wrk_{task}_{n}：await 期间别的派活不能算出同一个 id。"""
+    worker_id, run_id = _next_ids(task)
+    _RESERVED_RUNS.add(run_id)
+    return worker_id, run_id
+
+
+def _release_ids(run_id: str) -> None:
+    _RESERVED_RUNS.discard(run_id)
 
 
 def _conflict_rows(conflicts: Any) -> List[Dict[str, Any]]:

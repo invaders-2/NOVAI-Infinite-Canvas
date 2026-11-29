@@ -44,6 +44,7 @@ _ERROR_STATUS = {
     dispatch.CODE_UNDO_BLOCKED: 409,
     dispatch.CODE_WORKER_RUNNING: 409,
     dispatch.CODE_DEPS_MISSING: 500,
+    dispatch.CODE_INVALID_WORKER_MODEL: 400,
 }
 
 
@@ -165,7 +166,7 @@ def _validate_review(args: Dict[str, Any]) -> Dict[str, Any]:
 
 async def _run_dispatch(args: Dict[str, Any]) -> Dict[str, Any]:
     _require_enabled()
-    result = dispatch.dispatch_worker(_brain_run_id(), args)
+    result = await dispatch.dispatch_worker(_brain_run_id(), args)
     if not result.get("ok"):
         _raise_from(result)
     return result
@@ -263,7 +264,9 @@ _DISPATCH_SCHEMA = {
             ],
         },
         "credits": {"type": "integer", "description": "给这个工人的切片（积分，1 图=1、1 视频=10），划拨即预扣"},
-        "model": {"type": "string", "description": "可选：工人用的模型 provider::model；不传沿用主脑的模型"},
+        "model": {"type": "string",
+                  "description": "可选：工人用的模型 provider::model；必须是已配置、可调工具的对话模型"
+                                 "（与 /api/agent/engine/models 同一份清单），不传沿用主脑的模型"},
         "kind": {"type": "string", "enum": ["codex", "llm"], "description": "可选：P1 只有 LLM 工人"},
         "title": {"type": "string", "description": "可选：工人状态行上的短标题"},
         "task_id": {"type": "string", "description": "可选：显式指定任务账本（必须属于这次主脑运行）"},

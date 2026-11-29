@@ -4,6 +4,9 @@
 用注入的假引擎（dispatch.set_engine_factory）跑，不启真 Codex、不打真网络；
 假引擎在 send 里通过真实的 beat-tools 入口写画布，所以节点锁、node_scope、切片、
 撤销归属全部按生产路径校验。
+
+派活入口是 async（等锁走 await asyncio.sleep，不在事件循环里 time.sleep），用例里一律
+await 或 asyncio.run；FakeEngine 的 timeline 记录工人 start/done 时间，用来断言等锁顺序。
 """
 import asyncio
 import os
@@ -40,12 +43,14 @@ from server.agent_engine.base import DONE as ENGINE_DONE  # noqa: E402
 from server.agent_engine.base import ERROR as ENGINE_ERROR  # noqa: E402
 from server.agent_engine.base import STEP_START  # noqa: E402
 from server.agent_engine.base import EngineEvent  # noqa: E402
+from server.routes import openai_compat as openai_compat_route  # noqa: E402
 from server.routes.agent_beat_tools import agent_beat_tools_execute  # noqa: E402
 from server.routes.agent_engine import agent_task_undo  # noqa: E402
 from server.super_assistant import run_context  # noqa: E402
 from server.super_assistant import token as local_token  # noqa: E402
 
 FLAG = "NOVAI_AGENT_MULTI_AGENT"
+LOCK_WAIT = "NOVAI_AGENT_DISPATCH_LOCK_WAIT"
 PROBE = "__p1_worker_write__"
 
 
@@ -117,11 +122,15 @@ class FakeEngine(object):
 
     name = "codex"
 
-    def __init__(self, spec, canvas_id, capture, target_override=None):
+    def __init__(self, spec, canvas_id, capture, target_override=None, timeline=None,
+                 slow_seconds=0.4):
         self.spec = spec
         self.canvas_id = canvas_id
         self.capture = capture
         self.target_override = target_override if isinstance(target_override, dict) else {}
+        self.timeline = timeline if isinstance(timeline, list) else []
+        self.slow_seconds = float(slow_seconds or 0)
+        self.timeline.append(("start", str(spec.run_id), time.monotonic()))
         self._queue = asyncio.Queue()
         self.turn_active = False
         self.turn_id = ""
@@ -148,7 +157,7 @@ class FakeEngine(object):
         ok = True
         message = ""
         if "慢活" in str(self.spec.instruction):
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(self.slow_seconds)
         try:
             await self._write(self.spec.run_id, node_id, "written")
         except HTTPException as exc:
@@ -160,6 +169,7 @@ class FakeEngine(object):
             message = str(exc)
             self.capture.append(message[:400])
         self.turn_active = False
+        self.timeline.append(("done", str(self.spec.run_id), time.monotonic()))
         if ok:
             self._push(ENGINE_DONE, {"run_id": self.spec.run_id, "status": "ok",
                                      "steps_executed": 1, "rounds": 1, "message": "好了",
@@ -214,8 +224,11 @@ class DispatchCase(unittest.TestCase):
         self.cid = new_canvas({"n1": "orig1", "n2": "orig2"})
         self.captures = []
         self.target_override = {}
+        self.timeline = []
+        self.slow_seconds = 0.4
         dispatch.set_engine_factory(
-            lambda spec: FakeEngine(spec, self.cid, self.captures, self.target_override))
+            lambda spec: FakeEngine(spec, self.cid, self.captures, self.target_override,
+                                    self.timeline, self.slow_seconds))
         self.brain_id, self.bus = self.start_brain()
 
     def tearDown(self):
@@ -240,11 +253,14 @@ class DispatchCase(unittest.TestCase):
                                   "role": multi_agent.ROLE_BRAIN}
         return run_id, bus
 
-    def dispatch(self, node_scope, credits=3, **kw):
+    async def dispatch(self, node_scope, credits=3, **kw):
         body = {"task": kw.pop("task", "改节点"), "node_scope": node_scope,
                 "credits": credits}
         body.update(kw)
-        return dispatch.dispatch_worker(self.brain_id, body)
+        return await dispatch.dispatch_worker(self.brain_id, body)
+
+    def events_named(self, kind):
+        return [item for item in self.timeline if item[0] == kind]
 
     def worker_events(self, worker_id=""):
         rows = [item["data"] for item in self.bus.get("events") or []
@@ -260,8 +276,8 @@ class TwoWorkersTests(DispatchCase):
 
     def test_two_workers_on_different_nodes_run_and_finalize(self):
         async def scenario():
-            first = self.dispatch(["n1"], credits=3, task="改 n1")
-            second = self.dispatch(["n2"], credits=3, task="改 n2")
+            first = await self.dispatch(["n1"], credits=3, task="改 n1")
+            second = await self.dispatch(["n2"], credits=3, task="改 n2")
             self.assertTrue(first["ok"], first)
             self.assertTrue(second["ok"], second)
             await dispatch.drain(timeout=15)
@@ -282,8 +298,8 @@ class TwoWorkersTests(DispatchCase):
 
     def test_done_summary_lists_both_workers(self):
         async def scenario():
-            self.dispatch(["n1"], credits=2)
-            self.dispatch(["n2"], credits=2)
+            await self.dispatch(["n1"], credits=2)
+            await self.dispatch(["n2"], credits=2)
             await dispatch.drain(timeout=15)
 
         asyncio.run(scenario())
@@ -298,10 +314,12 @@ class TwoWorkersTests(DispatchCase):
 
 class SameNodeTests(DispatchCase):
 
-    def test_second_worker_gets_lock_conflict_while_first_runs(self):
+    def test_second_worker_gets_lock_conflict_when_not_waiting(self):
+        # wait=0：不等锁，冲突语义（带占用者、不产生子运行）必须原样保留
         async def scenario():
-            first = self.dispatch(["n1"])
-            second = self.dispatch(["n1"])
+            with mock.patch.dict(os.environ, {LOCK_WAIT: "0"}):
+                first = await self.dispatch(["n1"], task="慢活改 n1", credits=4)
+                second = await self.dispatch(["n1"])
             await dispatch.drain(timeout=15)
             return first, second
 
@@ -309,14 +327,16 @@ class SameNodeTests(DispatchCase):
         self.assertTrue(first["ok"], first)
         self.assertFalse(second["ok"])
         self.assertEqual(second["code"], "lock_conflict")
+        self.assertEqual([row["worker_id"] for row in second["conflicts"]],
+                         [first["worker_id"]], "冲突要带占用者")
         self.assertEqual(len(self.task()["workers"]), 1, "锁冲突不产生子运行")
         self.assertEqual(node_text(self.cid, "n1"), "written")
 
     def test_second_worker_gets_lock_after_first_finished(self):
         async def scenario():
-            first = self.dispatch(["n1"])
+            first = await self.dispatch(["n1"])
             await dispatch.drain(timeout=15)
-            second = self.dispatch(["n1"])
+            second = await self.dispatch(["n1"])
             await dispatch.drain(timeout=15)
             return first, second
 
@@ -333,9 +353,9 @@ class FailureAndUndoTests(DispatchCase):
         self.target_override["n2"] = "n1"
 
         async def scenario():
-            good = self.dispatch(["n1"], credits=3, task="改 n1")
+            good = await self.dispatch(["n1"], credits=3, task="改 n1")
             # 让第二个工人越过 node_scope 去写 n2：beat-tools 403 → 工人失败
-            bad = self.dispatch(["n2"], credits=3, task="改 n2")
+            bad = await self.dispatch(["n2"], credits=3, task="改 n2")
             await dispatch.drain(timeout=15)
             return good, bad
 
@@ -364,7 +384,7 @@ class CancelLifecycleTests(DispatchCase):
 
     def test_cancel_worker_releases_locks_and_slice(self):
         async def scenario():
-            row = self.dispatch(["n1"], credits=4, task="慢活改 n1")
+            row = await self.dispatch(["n1"], credits=4, task="慢活改 n1")
             self.assertTrue(row["ok"], row)
             await asyncio.sleep(0.1)
             result = dispatch.cancel_worker(self.brain_id, row["worker_id"], "用户取消")
@@ -383,7 +403,7 @@ class CancelLifecycleTests(DispatchCase):
 
     def test_brain_shutdown_cancels_all_children(self):
         async def scenario():
-            row = self.dispatch(["n1"], credits=4, task="慢活改 n1")
+            row = await self.dispatch(["n1"], credits=4, task="慢活改 n1")
             self.assertTrue(row["ok"], row)
             await asyncio.sleep(0.1)
             stopped = manager.stop_children(self.brain_id, "cancelled")
@@ -406,8 +426,8 @@ class GateAndScopeTests(DispatchCase):
         run_context.register_run(worker_run, [self.folder],
                                  role=multi_agent.ROLE_WORKER, canvas_id=self.cid)
         try:
-            result = dispatch.dispatch_worker(worker_run, {
-                "task": "偷偷派活", "node_scope": ["n1"], "credits": 1})
+            result = asyncio.run(dispatch.dispatch_worker(worker_run, {
+                "task": "偷偷派活", "node_scope": ["n1"], "credits": 1}))
         finally:
             run_context.unregister_run(worker_run)
         self.assertFalse(result["ok"])
@@ -418,10 +438,10 @@ class GateAndScopeTests(DispatchCase):
         missing = os.path.join(tempfile.mkdtemp(prefix="p1-missing-"), "nope")
         brain_missing, _bus_missing = self.start_brain(folder=missing)
         try:
-            rejected = dispatch.dispatch_worker(brain_data, {
-                "task": "改 n1", "node_scope": ["n1"], "credits": 1})
-            rejected_missing = dispatch.dispatch_worker(brain_missing, {
-                "task": "改 n1", "node_scope": ["n1"], "credits": 1})
+            rejected = asyncio.run(dispatch.dispatch_worker(brain_data, {
+                "task": "改 n1", "node_scope": ["n1"], "credits": 1}))
+            rejected_missing = asyncio.run(dispatch.dispatch_worker(brain_missing, {
+                "task": "改 n1", "node_scope": ["n1"], "credits": 1}))
         finally:
             run_context.unregister_run(brain_data)
             run_context.unregister_run(brain_missing)
@@ -435,8 +455,8 @@ class GateAndScopeTests(DispatchCase):
     def test_worker_limit_rejects_second_dispatch(self):
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_WORKER_LIMIT": "1"}):
             async def scenario():
-                first = self.dispatch(["n1"])
-                second = self.dispatch(["n2"])
+                first = await self.dispatch(["n1"])
+                second = await self.dispatch(["n2"])
                 await dispatch.drain(timeout=15)
                 return first, second
 
@@ -449,7 +469,7 @@ class GateAndScopeTests(DispatchCase):
         tiny = task_budget.new_task("task_" + uuid.uuid4().hex[:8], self.cid,
                                     self.brain_id, 1)
         async def scenario():
-            return self.dispatch(["n1"], credits=1)
+            return await self.dispatch(["n1"], credits=1)
 
         result = asyncio.run(scenario())
         self.assertFalse(result["ok"])
@@ -461,7 +481,7 @@ class GateAndScopeTests(DispatchCase):
         self.target_override["n1"] = "n2"
 
         async def scenario():
-            row = self.dispatch(["n1"], credits=3)
+            row = await self.dispatch(["n1"], credits=3)
             await dispatch.drain(timeout=15)
             return row
 
@@ -485,6 +505,344 @@ class GateAndScopeTests(DispatchCase):
         self.assertEqual(node_text(self.cid, "n1"), "orig1")
 
 
+def providers_with(models):
+    return [{"id": "apimart", "name": "apimart", "enabled": True,
+             "protocol": "openai", "chat_models": list(models)}]
+
+
+class LockWaitTests(DispatchCase):
+    """等锁必须是 async 轮询：不卡事件循环、拿到锁就走、超时带占用者。"""
+
+    def test_second_dispatch_waits_for_lock_then_runs_after_first(self):
+        self.slow_seconds = 0.4
+
+        async def scenario():
+            first = await self.dispatch(["n1"], credits=4, task="慢活改 n1")
+            self.assertTrue(first["ok"], first)
+            started = time.monotonic()
+            with mock.patch.dict(os.environ, {LOCK_WAIT: "2"}):
+                second = await self.dispatch(["n1"], credits=4, task="改 n1")
+            waited = time.monotonic() - started
+            await dispatch.drain(timeout=15)
+            return first, second, waited
+
+        first, second, waited = asyncio.run(scenario())
+        self.assertTrue(second["ok"], second)
+        self.assertGreaterEqual(waited, 0.2, "第二个派活必须真的等过锁：%.3fs" % waited)
+        self.assertLess(waited, 2.0, "拿到锁就返回，不能等满超时：%.3fs" % waited)
+        first_done = [at for kind, run_id, at in self.timeline
+                      if kind == "done" and run_id == first["run_id"]]
+        second_start = [at for kind, run_id, at in self.timeline
+                        if kind == "start" and run_id == second["run_id"]]
+        self.assertEqual(len(first_done), 1, self.timeline)
+        self.assertEqual(len(second_start), 1, self.timeline)
+        gap = second_start[0] - first_done[0]
+        self.assertGreater(gap, 0.0, "第二个工人抢在第一个结束前开跑：%.3fs" % gap)
+        task = self.task()
+        self.assertEqual(task["workers"][first["worker_id"]]["status"], "done")
+        self.assertEqual(task["workers"][second["worker_id"]]["status"], "done")
+        self.assertEqual(node_text(self.cid, "n1"), "written")
+        self.assertEqual(locks.count_held(first["run_id"]), 0)
+        self.assertEqual(task["pool"], 18)
+
+    def test_check_and_list_workers_stay_responsive_while_waiting(self):
+        async def scenario():
+            first = await self.dispatch(["n1"], credits=4, task="慢活改 n1")
+            self.assertTrue(first["ok"], first)
+            with mock.patch.dict(os.environ, {LOCK_WAIT: "2"}):
+                waiting = asyncio.ensure_future(
+                    self.dispatch(["n1"], credits=4, task="改 n1"))
+                await asyncio.sleep(0.05)
+                self.assertFalse(waiting.done(), "第二个派活应该还在等锁")
+                started = time.monotonic()
+                checked = dispatch.check_worker(self.brain_id, first["worker_id"])
+                listed = dispatch.list_workers(self.brain_id)
+                elapsed = time.monotonic() - started
+            second = await waiting
+            await dispatch.drain(timeout=15)
+            return first, second, checked, listed, elapsed
+
+        first, second, checked, listed, elapsed = asyncio.run(scenario())
+        self.assertTrue(checked["ok"], checked)
+        self.assertTrue(listed["ok"], listed)
+        self.assertEqual(checked["worker_id"], first["worker_id"])
+        self.assertLess(elapsed, 0.2,
+                        "等锁期间事件循环被卡住了：check/list 用了 %.3fs" % elapsed)
+        self.assertTrue(second["ok"], second)
+
+    def test_lock_wait_timeout_returns_lock_conflict_with_holder(self):
+        self.slow_seconds = 1.5
+
+        async def scenario():
+            first = await self.dispatch(["n1"], credits=4, task="慢活改 n1")
+            self.assertTrue(first["ok"], first)
+            started = time.monotonic()
+            with mock.patch.dict(os.environ, {LOCK_WAIT: "0.3"}):
+                second = await self.dispatch(["n1"], credits=4, task="改 n1")
+            waited = time.monotonic() - started
+            dispatch.cancel_worker(self.brain_id, first["worker_id"], "收尾")
+            await dispatch.drain(timeout=15)
+            return first, second, waited
+
+        first, second, waited = asyncio.run(scenario())
+        self.assertFalse(second["ok"], second)
+        self.assertEqual(second["code"], "lock_conflict")
+        self.assertGreaterEqual(waited, 0.25, "要等满 wait 再报冲突：%.3fs" % waited)
+        self.assertLess(waited, 1.2, "超时就返回，不能拖到工人结束：%.3fs" % waited)
+        holders = {row["worker_id"]: row for row in second["conflicts"]}
+        self.assertIn(first["worker_id"], holders, second["conflicts"])
+        self.assertEqual(holders[first["worker_id"]]["run_id"], first["run_id"])
+        self.assertEqual(holders[first["worker_id"]]["reason"], "held")
+        self.assertEqual(len(self.task()["workers"]), 1, "等锁超时不产生子运行")
+        self.assertEqual(locks.count_held(first["run_id"]), 0, "收尾后锁要释放")
+
+    def test_uncontended_dispatch_does_not_pay_the_wait(self):
+        async def scenario():
+            started = time.monotonic()
+            first = await self.dispatch(["n1"], credits=3)
+            second = await self.dispatch(["n2"], credits=3)
+            elapsed = time.monotonic() - started
+            await dispatch.drain(timeout=15)
+            return first, second, elapsed
+
+        first, second, elapsed = asyncio.run(scenario())
+        self.assertTrue(first["ok"], first)
+        self.assertTrue(second["ok"], second)
+        self.assertLess(elapsed, 0.2,
+                        "没冲突时一次尝试就该拿到锁，不能空轮询：%.3fs" % elapsed)
+        task = self.task()
+        self.assertEqual(len(task["workers"]), 2)
+        self.assertEqual(task["pool"], 18)
+        self.assertEqual(locks.count_held(first["run_id"]), 0)
+        self.assertEqual(locks.count_held(second["run_id"]), 0)
+
+
+class WorkerInstructionTests(DispatchCase):
+
+    def test_instruction_shows_real_credit_number(self):
+        async def scenario():
+            row = await self.dispatch(["n1"], credits=7, task="改 n1")
+            self.assertTrue(row["ok"], row)
+            await dispatch.drain(timeout=15)
+            return row
+
+        row = asyncio.run(scenario())
+        instruction = str(dispatch._WORK[row["run_id"]]["instruction"])
+        self.assertIn("这次切片：7 分", instruction)
+        self.assertNotIn("%d", instruction, "工人不能看到字面 %d")
+        self.assertIn("7", instruction)
+
+
+class WorkerModelTests(DispatchCase):
+    """派活 model 只认「已配置、可调工具」的对话模型（与 /api/agent/engine/models 同源）。"""
+
+    def stub_models(self, models):
+        return mock.patch.object(openai_compat_route, "_usable_providers",
+                                 new=lambda: providers_with(models))
+
+    def test_model_outside_catalog_is_rejected_with_available_list(self):
+        async def scenario():
+            with self.stub_models(["gpt-5.2"]):
+                return await self.dispatch(["n1"], credits=3, model="apimart::gpt-5.9-nope")
+
+        result = asyncio.run(scenario())
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["code"], "invalid_worker_model")
+        self.assertIn("可调工具", result["message"])
+        self.assertIn("apimart::gpt-5.2", result["message"])
+        self.assertIn("gpt-5.9-nope", result["message"])
+        self.assertEqual(result["models"], ["apimart::gpt-5.2"])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(self.task().get("workers") or {}, {}, "拒绝不产生子运行")
+        self.assertEqual(locks.list_locks(self.cid, state=locks.STATE_HELD), [])
+
+    def test_assistant_unsupported_model_is_rejected(self):
+        async def scenario():
+            with self.stub_models(["gpt-5.2", "gpt-5.4-mini"]):
+                return await self.dispatch(["n1"], credits=3, model="apimart::gpt-5.4-mini")
+
+        result = asyncio.run(scenario())
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["code"], "invalid_worker_model")
+        self.assertEqual(result["models"], ["apimart::gpt-5.2"], "黑名单模型不进可选清单")
+        self.assertIn("gpt-5.4-mini", result["message"])
+
+    def test_model_in_catalog_is_accepted(self):
+        async def scenario():
+            with self.stub_models(["gpt-5.2"]):
+                row = await self.dispatch(["n1"], credits=3, model="apimart::gpt-5.2")
+            await dispatch.drain(timeout=15)
+            return row
+
+        row = asyncio.run(scenario())
+        self.assertTrue(row["ok"], row)
+        spec = dispatch._WORK[row["run_id"]]["spec"]
+        self.assertEqual(spec.model, "apimart/gpt-5.2")
+        self.assertEqual(spec.provider, "apimart")
+
+    def test_bare_model_name_matches_any_provider(self):
+        async def scenario():
+            with self.stub_models(["gpt-5.2"]):
+                row = await self.dispatch(["n2"], credits=3, model="gpt-5.2")
+            await dispatch.drain(timeout=15)
+            return row
+
+        row = asyncio.run(scenario())
+        self.assertTrue(row["ok"], row)
+        self.assertEqual(dispatch._WORK[row["run_id"]]["spec"].model, "gpt-5.2")
+
+    def test_empty_model_inherits_brain_model(self):
+        async def scenario():
+            with self.stub_models([]):
+                row = await self.dispatch(["n1"], credits=3)
+            await dispatch.drain(timeout=15)
+            return row
+
+        row = asyncio.run(scenario())
+        self.assertTrue(row["ok"], row)
+        self.assertEqual(dispatch._WORK[row["run_id"]]["spec"].model, "prov/gpt-test")
+
+
+class BrainToolDispatchTests(DispatchCase):
+    """主脑工具入口：_run_dispatch 必须 await，否则返回的是协程对象而不是派活结果。"""
+
+    def test_brain_tool_dispatch_returns_worker(self):
+        brain_tools.sync(main.AGENT_TOOLS)
+
+        async def scenario():
+            result = await agent_beat_tools_execute(
+                "dispatch_worker", make_request(self.brain_id),
+                {"args": {"task": "改 n1", "node_scope": ["n1"], "credits": 3}})
+            await dispatch.drain(timeout=15)
+            return result
+
+        result = asyncio.run(scenario())
+        self.assertTrue(result["ok"], result)
+        worker = result["result"]
+        self.assertTrue(worker["ok"], worker)
+        self.assertEqual(worker["status"], "queued")
+        self.assertEqual(node_text(self.cid, "n1"), "written")
+
+    def test_brain_tool_dispatch_rejects_bad_model_structurally(self):
+        brain_tools.sync(main.AGENT_TOOLS)
+
+        async def scenario():
+            with mock.patch.object(openai_compat_route, "_usable_providers",
+                                   new=lambda: providers_with(["gpt-5.2"])):
+                with self.assertRaises(HTTPException) as ctx:
+                    await agent_beat_tools_execute(
+                        "dispatch_worker", make_request(self.brain_id),
+                        {"args": {"task": "改 n1", "node_scope": ["n1"], "credits": 3,
+                                  "model": "apimart::nope"}})
+            return ctx.exception
+
+        exc = asyncio.run(scenario())
+        self.assertEqual(exc.status_code, 400)
+        self.assertEqual(exc.detail["code"], "invalid_worker_model")
+        self.assertIn("可调工具", exc.detail["message"])
+
+
+class ConcurrentDispatchTests(DispatchCase):
+    """一个派活在等锁时另一个插队：run_id 不能撞，并发上限必须按最新账本再拦一次。"""
+
+    def hold_foreign_lock(self):
+        held = locks.acquire(self.cid, [("node", "n1")], "task_foreign", "wrk_foreign",
+                             "run_foreign")
+        self.assertTrue(held["ok"], held)
+        self.addCleanup(locks.release, self.cid, [("node", "n1")], "task_foreign",
+                        "wrk_foreign", "run_foreign")
+
+    def release_foreign_lock(self):
+        locks.release(self.cid, [("node", "n1")], task_id="task_foreign",
+                      worker_id="wrk_foreign", run_id="run_foreign")
+
+    def test_waiting_dispatch_and_parallel_dispatch_get_distinct_workers(self):
+        async def scenario():
+            self.hold_foreign_lock()
+            with mock.patch.dict(os.environ, {LOCK_WAIT: "2"}):
+                waiting = asyncio.ensure_future(
+                    self.dispatch(["n1"], credits=3, task="等锁改 n1"))
+                await asyncio.sleep(0.05)
+                free = await self.dispatch(["n2"], credits=3, task="改 n2")
+                self.assertTrue(free["ok"], free)
+                self.release_foreign_lock()
+                waited = await waiting
+            await dispatch.drain(timeout=15)
+            return free, waited
+
+        free, waited = asyncio.run(scenario())
+        self.assertTrue(waited["ok"], waited)
+        self.assertNotEqual(free["worker_id"], waited["worker_id"], "等锁期间算出的 id 撞了")
+        self.assertEqual(sorted(self.task()["workers"]),
+                         sorted([free["worker_id"], waited["worker_id"]]))
+        self.assertEqual(node_text(self.cid, "n1"), "written")
+        self.assertEqual(node_text(self.cid, "n2"), "written")
+
+    def test_worker_limit_is_rechecked_after_waiting(self):
+        async def scenario():
+            self.hold_foreign_lock()
+            with mock.patch.dict(os.environ, {LOCK_WAIT: "2",
+                                              "NOVAI_AGENT_WORKER_LIMIT": "1"}):
+                waiting = asyncio.ensure_future(self.dispatch(["n1"], credits=3))
+                await asyncio.sleep(0.05)
+                first = await self.dispatch(["n2"], credits=3)
+                self.assertTrue(first["ok"], first)
+                self.release_foreign_lock()
+                waited = await waiting
+            await dispatch.drain(timeout=15)
+            return first, waited
+
+        first, waited = asyncio.run(scenario())
+        self.assertFalse(waited["ok"], waited)
+        self.assertEqual(waited["code"], "worker_limit")
+        self.assertEqual(list(self.task()["workers"]), [first["worker_id"]],
+                         "被上限拒的派活不能留下工人")
+        self.assertEqual(locks.list_locks(self.cid, state=locks.STATE_HELD), [],
+                         "拒绝之后等到的锁要还回去")
+
+
+class UndoLockTests(DispatchCase):
+    """撤销也在 async 路径上：它的 locks.acquire 必须是不等待的版本（wait=0）。"""
+
+    def test_worker_undo_uses_no_wait_lock_and_restores_node(self):
+        calls = []
+
+        async def scenario():
+            row = await self.dispatch(["n1"], credits=3, task="改 n1")
+            self.assertTrue(row["ok"], row)
+            await dispatch.drain(timeout=15)
+            original = locks.acquire
+
+            def spy(*args, **kwargs):
+                calls.append(dict(kwargs))
+                return original(*args, **kwargs)
+
+            with mock.patch.object(locks, "acquire", side_effect=spy):
+                result = dispatch.undo_worker_batch(self.brain_id, row["worker_id"])
+            return row, result
+
+        row, result = asyncio.run(scenario())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(node_text(self.cid, "n1"), "orig1")
+        self.assertTrue(calls, "撤销要先拿节点锁")
+        for kwargs in calls:
+            self.assertEqual(kwargs.get("wait", 0), 0,
+                             "撤销等锁会卡住事件循环：%r" % (kwargs,))
+
+
+class AsyncContractTests(unittest.TestCase):
+    """等锁的契约：派活是 async、等待是 async、locks.acquire 保持同步给别的调用方用。"""
+
+    def test_dispatch_and_wait_are_coroutines(self):
+        self.assertTrue(asyncio.iscoroutinefunction(dispatch.dispatch_worker))
+        self.assertTrue(asyncio.iscoroutinefunction(dispatch._acquire_with_wait))
+        self.assertTrue(asyncio.iscoroutinefunction(brain_tools._run_dispatch))
+
+    def test_lock_store_acquire_stays_synchronous(self):
+        self.assertFalse(asyncio.iscoroutinefunction(locks.acquire),
+                         "locks.acquire 要留给 to_thread / 同步调用方，不能改成 async")
+
+
 class SwitchOffTests(unittest.TestCase):
 
     def test_flag_off_keeps_catalog_and_rejects_dispatch(self):
@@ -493,8 +851,8 @@ class SwitchOffTests(unittest.TestCase):
         catalog = main._agent_build_tools_catalog()
         self.assertEqual({item["name"] for item in catalog}, before)
         self.assertNotIn("dispatch_worker", before)
-        result = dispatch.dispatch_worker("run_whatever", {
-            "task": "不该派活", "node_scope": ["n1"], "credits": 1})
+        result = asyncio.run(dispatch.dispatch_worker("run_whatever", {
+            "task": "不该派活", "node_scope": ["n1"], "credits": 1}))
         self.assertFalse(result["ok"])
         self.assertEqual(result["code"], "multi_agent_disabled")
 

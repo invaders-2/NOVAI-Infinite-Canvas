@@ -194,9 +194,9 @@ class G4DispatchOwnershipTests(GateCase):
         foreign_brain = "run_foreign_" + uuid.uuid4().hex[:8]
         foreign = task_budget.new_task("task_" + uuid.uuid4().hex[:8], self.cid,
                                        foreign_brain, 20)
-        result = dispatch.dispatch_worker(self.brain_id, {
+        result = asyncio.run(dispatch.dispatch_worker(self.brain_id, {
             "task": "改节点", "node_scope": ["n1"], "credits": 1,
-            "task_id": foreign["task_id"]})
+            "task_id": foreign["task_id"]}))
         self.assertFalse(result["ok"])
         self.assertEqual(result["code"], "task_mismatch")
 
