@@ -4545,6 +4545,11 @@ function setupAutoUpdate() {
   if (updateInstallDir) clog('updater', '静默升级安装目录=' + updateInstallDir);
   updateStage = 'checking';
   // 测试版（版本号含 -，如 1.0.112-beta.1）允许接收 prerelease 更新；正式版只看正式 Release。
+  // 这行也是「组件 Release（novai-component-*）不会被当成新版本」的隔离点：
+  // - 正式版：allowPrerelease=false → electron-updater 走 /releases/latest，pre-release 组件不会出现在里面；
+  // - 测试版：allowPrerelease=true，但 GitHubProvider 会先 semver.valid(tag) 过滤，
+  //   novai-component-0.139.0 不是合法 semver 直接被跳过；只有「当前是正式版却把 allowPrerelease 常开」时，
+  //   那一段会直接取 releases feed 第一条、不再校验 semver，才会误判到组件 tag —— 改这行之前先看组件 Release。
   autoUpdater.allowPrerelease = app.getVersion().includes('-');
   const feedOrder = updateFeedOrder(process.platform);
   const attemptedSources = new Set();

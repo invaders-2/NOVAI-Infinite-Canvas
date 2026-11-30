@@ -55433,12 +55433,12 @@ def _agent_build_tools_catalog(run_id: Any = ""):
     catalog.extend({"name": item["name"], "description": item["description"], "schema": item["schema"],
                     "cost": "unknown", "source": "mcp"}
                    for item in _mcp_registry.agent_tool_entries())
-    # G1 角色裁剪放在最后：主脑只留 9 个（web / mcp__ 也不给），工人去掉编排工具
+    # G1 角色裁剪放在最后：主脑只留 9 个（web / mcp__ 也不给），工人和单 agent（role 为空）去掉编排工具。
+    # 开关开着、这次分流到 single 时也要裁：否则目录里还挂着 7 个编排工具，模型会白调 dispatch_worker 吃 403。
     role = _agent_brain_tools.role_for_run(run_id) if run_id else ""
-    if role:
-        keep = set(_agent_brain_tools.catalog_names_for_role(
-            role, [item["name"] for item in catalog]))
-        catalog = [item for item in catalog if item["name"] in keep]
+    keep = set(_agent_brain_tools.catalog_names_for_role(
+        role, [item["name"] for item in catalog]))
+    catalog = [item for item in catalog if item["name"] in keep]
     return catalog
 
 

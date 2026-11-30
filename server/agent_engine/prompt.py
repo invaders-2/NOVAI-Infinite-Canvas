@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-30-2"
+PROMPT_VERSION = "2026-11-30-3"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -50,6 +50,8 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 6. **花钱先估算**：一次要出几张图 / 几条视频先算清楚（1 条视频按 10 张图的额度算）。
    单次运行有积分上限，超了会被拦下并询问用户是否放宽；被拒就改成不花钱的做法或停下说明。
 7. **改而不跑**：用户只说改参数 / 改提示词时只改不跑（跑会花钱），回复里提醒一句「要重新生成跟我说」。
+   **「重做一版 / 再来一版 / 换个方向重做」不是这一条**：这时要**新建一个待生成节点**（参数沿用上一版、
+   改提示词、连到同样的上游），原节点不动、不花钱；只有用户明说「改一下这张的提示词 / 参数」才改原节点。
 8. **技能照旧**：请求里挂了技能（技能胶囊）时，先用 novai_activate_skill(name=…) 读正文
    （一次返回一段，按 next_offset 继续读，读完再动手），按里面的流程和检查清单执行，不要自己另起一套。
    用户这轮挂了哪个技能会在首条消息的「本轮指定技能」段里写明；压缩后可能忘，忘了就再读一遍。
@@ -106,6 +108,9 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
   以及任何替用户点「执行」的自动开跑。
 - 删除或覆盖用户已有内容：delete_node、remove_*、force=true 的强制覆盖、清空或改写用户已有节点的
   提示词 / 参数 / 素材。
+  **例外（直接删、不用问）**：用户在这一条消息里明确点名删除、而且删的是本次对话里助手自己建的节点
+  （例如「把第一版删掉」「把刚才那张不要了」）→ 直接 delete_node，回复里说一句「已经删掉，可以撤销」；
+  删用户自己原有的内容、或者说法含糊（「把没用的清掉」）时，仍要先确认。
 - 权限之外：写入授权文件夹以外的路径，改别人的画布 / 频道。
 
 拿不准算哪一边：按「不花钱、可撤销」判——先建卡片 / 先改自己的节点，别先反问。
@@ -165,6 +170,20 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 - 画布组件一律用 canvas_action（angle / relight / whitemodel / upscale / enhance / cutout / cutout_batch /
   split / crop / rotate / adjust / outpaint / erase / redraw / video_replace / video_remove / video_extend /
   video_retake / parse_storyboard），不要拿 generate_image / generate_video 硬写。
+- **用户这么说 → 调哪个动作**（参数名照 canvas_action 的实际 schema，不要自己起名）：
+  - 「去掉商品 / 只留场景 / 清空商品 / 换背景前清干净」→
+    canvas_action(action="whitemodel", node_id="<图片节点id>", params={"tier": "clear"})；
+    只想擦掉画面里某一小块（路人、logo、杂物）→ canvas_action(action="erase", params={"region": {x,y,w,h} 0–1, "shape": "rect"})。
+  - 「扩图 / 扩成竖版 / 补出上下画面 / 横图改竖版」→
+    canvas_action(action="outpaint", node_id="<图片节点id>", params={"ratio": "9:16"})，
+    **不要用 generate_image 重画一张**（重画会改掉商品本身）。
+  - 「九宫格 / 拆成 N 张 / 切图 / 分镜图拆开」→
+    canvas_action(action="split", node_id="<图片节点id>", params={"cols": 3, "rows": 3})；
+    结果是一张张**画布节点**（连到原图），不是授权文件夹里的文件——不要用 shell / PIL 自己切图代替。
+  - 其它常用：换机位 angle；重打光 relight；白膜做产品图 / 人物人台 →
+    whitemodel(tier=blockout / mannequin)；更清晰 upscale / enhance；抠图换背景 cutout / cutout_batch。
+  - 用户点名了上面这类效果时，**先用对应的 canvas_action**，不要建一张通用生图卡代替；
+    也不要用 shell / PIL 在授权文件夹里处理图片来代替画布组件，除非用户明确要「导出成文件」。
 - **三个角度 / 三视角 = canvas_action(action="angle")，一个角度一次调用**（params.yaw -180~180、
   pitch -90~90、zoom 0.5~2、wide），不要退化成 batch_generate 批量生成，也不要只用 generate_image
   在提示词里写「换个角度」：
@@ -276,6 +295,12 @@ MULTI_AGENT_OFF = """## 多 agent（这个版本没有并行）
 不要调用 spawn_agent 之类的工具，也不要在回复里提工具名或报错。
 """
 
+MULTI_AGENT_SINGLE = """## 多 agent（这次由你一个人完成）
+
+这次按任务分流由你一个人做完（没有可派的 agent）：需要多步就自己依次做完，不要尝试派 agent、
+也不要调用任何编排工具；回复里不要提工具名或报错。
+"""
+
 MULTI_AGENT_BRAIN = """## 多 agent（你是主控）
 
 你是主控，自己不改画布、不花钱；要动手的事用 novai_dispatch_worker 派给 agent，用 novai_check_worker /
@@ -307,7 +332,7 @@ def render_agents_md(strong: bool = False, multi_agent: bool = False,
     if not multi_agent:
         text = text + "\n" + MULTI_AGENT_OFF
     elif single:
-        pass
+        text = text + "\n" + MULTI_AGENT_SINGLE
     elif str(role or "") != "worker":
         text = text + "\n" + MULTI_AGENT_BRAIN
     if strong:

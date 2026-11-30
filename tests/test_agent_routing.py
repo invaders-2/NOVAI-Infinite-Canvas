@@ -118,9 +118,14 @@ class RoutingTests(unittest.TestCase):
         self.assertIn("multi_agent_off", req["_novai_routing"]["reason"])
 
     def test_prompt_single_has_no_parallel_section(self):
+        """分流到单 agent：不出现主控 / 派活段，但要有「这次由你一个人完成」这句（第十五轮加）。"""
         base = prompt.AGENTS_MD.replace("{version}", prompt.PROMPT_VERSION)
         text = prompt.render_agents_md(strong=True, multi_agent=True, single=True)
-        self.assertEqual(text, base)
+        self.assertEqual(text, base + "\n" + prompt.MULTI_AGENT_SINGLE)
+        self.assertIn("这次由你一个人完成", text)
+        self.assertNotIn("novai_dispatch_worker", text)
+        self.assertNotIn("你是主控", text)
+        self.assertNotIn("这个版本没有并行", text)
 
 
 if __name__ == "__main__":

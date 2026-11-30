@@ -123,6 +123,27 @@ class G1CatalogTests(GateCase):
         self.assertIn("update_node", names)
         self.assertIn("generate_image", names)
 
+    def test_single_run_catalog_has_no_orchestration(self):
+        """开关开着但按任务分流走单 agent（role 为空）：目录里不能有编排工具。
+
+        否则模型会白调 dispatch_worker，再被 403 not_brain 挡回来（第十五轮评测实测 8 条里 7 条这样）。
+        """
+        single_run = "run_s_" + uuid.uuid4().hex[:8]
+        run_context.register_run(single_run, [self.folder], canvas_id=self.cid)
+        try:
+            names = {item["name"] for item in main._agent_build_tools_catalog(single_run)}
+        finally:
+            run_context.unregister_run(single_run)
+        for name in brain_tools.ORCHESTRATOR_NAMES:
+            self.assertNotIn(name, names)
+        self.assertIn("update_node", names)
+        self.assertIn("generate_image", names)
+        # 不带 run_id 的目录（MCP 未绑定运行的兜底路径）同样不该露出编排工具
+        plain = {item["name"] for item in main._agent_build_tools_catalog()}
+        for name in brain_tools.ORCHESTRATOR_NAMES:
+            self.assertNotIn(name, plain)
+        self.assertIn("update_node", plain)
+
     def test_mcp_dynamic_tools_use_same_run_scoped_catalog(self):
         calls = []
 

@@ -89,9 +89,13 @@ class PromptContractTests(unittest.TestCase):
         off = engine_prompt.render_agents_md(strong=True)
         on = engine_prompt.render_agents_md(strong=True, multi_agent=True)
         worker = engine_prompt.render_agents_md(strong=True, multi_agent=True, role="worker")
+        single = engine_prompt.render_agents_md(strong=True, multi_agent=True, single=True)
         self.assertEqual(off, base + "\n" + engine_prompt.MULTI_AGENT_OFF)
         self.assertEqual(on, base + "\n" + engine_prompt.MULTI_AGENT_BRAIN)
         self.assertEqual(worker, base, "工人不加主控段")
+        self.assertEqual(single, base + "\n" + engine_prompt.MULTI_AGENT_SINGLE, "分流到单 agent 加「一个人完成」段")
+        self.assertIn("这次由你一个人完成", single)
+        self.assertNotIn("novai_dispatch_worker", single)
         self.assertIn("这次由我依次完成", off)
         self.assertNotIn("novai_dispatch_worker", off)
         self.assertIn("novai_dispatch_worker", on)
@@ -214,6 +218,25 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("只要消息里出现过，就当已定，不许再出选择题", text)
         self.assertIn("不要问「主体是什么」", text)
         self.assertIn("只问消息里确实没给、而且会改变方向的那一两项", text)
+
+    def test_canvas_action_mapping_table_and_redo_delete_rules(self):
+        """组件该调没调（第十五轮根因）：AGENTS.md 要有「用户这么说 → 调哪个动作」对照表；
+        重做一版 = 新建节点；明确点名删助手这次建的节点 = 直接删。"""
+        text = self.text
+        self.assertIn("用户这么说 → 调哪个动作", text)
+        self.assertIn('canvas_action(action="whitemodel"', text)
+        self.assertIn('"tier": "clear"', text)
+        self.assertIn('canvas_action(action="outpaint"', text)
+        self.assertIn('"ratio": "9:16"', text)
+        self.assertIn('canvas_action(action="split"', text)
+        self.assertIn('"cols": 3, "rows": 3', text)
+        self.assertIn("画布节点", text)
+        self.assertIn("不要建一张通用生图卡代替", text)
+        self.assertIn("也不要用 shell / PIL", text)
+        self.assertIn("重做一版 / 再来一版 / 换个方向重做", text)
+        self.assertIn("新建一个待生成节点", text)
+        self.assertIn("把第一版删掉", text)
+        self.assertIn("直接 delete_node", text)
 
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",

@@ -340,12 +340,16 @@ def sync(registry: Dict[str, Any], enabled: Optional[bool] = None) -> None:
 
 
 def catalog_names_for_role(role: Any, names: List[str]) -> List[str]:
-    """G1：主脑只留 9 个；工人去掉编排工具；其它角色原样。"""
+    """G1：主脑只留 9 个；工人和「不是主脑」的运行去掉编排工具；其它角色原样。
+
+    role 为空 = 这次按任务分流走单 agent（开关开着也不派活）：编排工具对它没有任何用处，
+    留在目录里只会让模型白调一次 dispatch_worker 再拿 403 not_brain。
+    """
     value = str(role or "")
     if value == multi_agent.ROLE_BRAIN:
         keep = set(TOOL_NAMES)
         return [name for name in names if name in keep]
-    if value == multi_agent.ROLE_WORKER:
+    if value in (multi_agent.ROLE_WORKER, ""):
         drop = set(ORCHESTRATOR_NAMES)
         return [name for name in names if name not in drop]
     return list(names)
