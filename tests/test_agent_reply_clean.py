@@ -7,6 +7,7 @@ import os
 import random
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -231,6 +232,58 @@ class ReplyStreamCleanerTests(unittest.TestCase):
             for case in range(100):
                 self.assertEqual(_run_stream(raw, rng=rng, titles=titles), expected,
                                  msg="chunk=random case=%d raw=%r" % (case, raw))
+
+    def test_stream_titles_growing_before_newline_warns_without_hard_slicing(self):
+        titles = {}
+        cleaner = ReplyStreamCleaner(lambda: titles)
+        sent = cleaner.feed("结果 n_agent523a0bbc2bb1 好了")
+        self.assertEqual(sent, "结果 好了")
+        titles["n_agent523a0bbc2bb1"] = "早餐文案"
+        with self.assertLogs("server.agent_engine.reply_clean",
+                             level="WARNING") as captured:
+            tail = cleaner.feed("\n") + cleaner.flush()
+        self.assertEqual(len(captured.records), 1)
+        self.assertIn("流式清洗前缀不一致", captured.output[0])
+        clean_full = strip_internal_ids("结果 n_agent523a0bbc2bb1 好了\n", titles)
+        lcp = 0
+        while lcp < min(len(sent), len(clean_full)) and sent[lcp] == clean_full[lcp]:
+            lcp += 1
+        # 旧前缀已经显示给用户、无法撤回：只校验新发的后缀等于 clean_full[lcp:]，
+        # 不要求和 strip_internal_ids(整行) 完全一致。
+        self.assertEqual(tail, clean_full[lcp:])
+        self.assertEqual((sent + tail).count("「早餐文案」"), 1)
+        self.assertTrue(clean_full[lcp:].endswith("好了\n"))
+
+    def test_stream_titles_growing_mid_line_warns_once_and_keeps_streaming(self):
+        titles = {}
+        cleaner = ReplyStreamCleaner(lambda: titles)
+        first = cleaner.feed("结果 n_agent523a0bbc2bb1 好了")
+        titles["n_agent523a0bbc2bb1"] = "早餐文案"
+        with self.assertLogs("server.agent_engine.reply_clean",
+                             level="WARNING") as captured:
+            second = cleaner.feed("，继续写")
+            third = cleaner.feed("\n")
+            fourth = cleaner.flush()
+        self.assertEqual(len(captured.records), 1)
+        self.assertEqual(first, "结果 好了")
+        self.assertEqual(second, "「早餐文案」 好了，继续写")
+        self.assertEqual(third, "\n")
+        self.assertEqual(fourth, "")
+        shown = first + second + third
+        self.assertEqual(shown.count("「早餐文案」"), 1)
+        self.assertTrue(shown.endswith("好了，继续写\n"))
+
+    def test_stream_fixed_titles_never_warns_prefix_mismatch(self):
+        raw = ("「早餐文案」n_agent523a0bbc2bb1（x=120, y=120） 早餐\n"
+               "文本节点（n_agent16247a97f4a1）。")
+        with mock.patch("server.agent_engine.reply_clean.logger") as fake_logger:
+            cleaner = ReplyStreamCleaner(lambda: TITLES)
+            out = ""
+            for char in raw:
+                out += cleaner.feed(char)
+            out += cleaner.flush()
+        fake_logger.warning.assert_not_called()
+        self.assertEqual(out, strip_internal_ids(raw, TITLES))
 
     def test_stream_random_chunks_match_whole_clean_for_all_shapes(self):
         rng = random.Random(20261130)

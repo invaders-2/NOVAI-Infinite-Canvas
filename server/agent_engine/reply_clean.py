@@ -11,6 +11,7 @@ Python 3.9 约束：注解用 Optional/Dict，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -33,6 +34,10 @@ COORD_PREFIX_RE = re.compile(
     r"[（(]\s*x\s*(?:[=:]\s*-?(?:\d+(?:\.\d*)?|\.\d*)?)?"
     r"(?:\s*[,，]\s*(?:y\s*(?:[=:]\s*-?(?:\d+(?:\.\d*)?|\.\d*)?)?)?)?"
     r"\s*\Z")
+
+TAIL_LIMIT = 64
+
+logger = logging.getLogger(__name__)
 
 
 def _titles_map(id_titles: Optional[Dict[str, Any]]) -> Dict[str, str]:
@@ -196,7 +201,7 @@ def _hold_length(line: str, titles: Dict[str, str]) -> int:
         index -= 1
     trailing = len(line) - index
     hold = trailing
-    limit = min(index, 64)
+    limit = min(index, TAIL_LIMIT)
     while limit > 0:
         if _is_candidate_prefix(line[index - limit:index], titles):
             hold = trailing + limit
@@ -211,6 +216,14 @@ def _hold_length(line: str, titles: Dict[str, str]) -> int:
     if stack:
         hold = max(hold, len(line) - stack[-1][1])
     return hold
+
+
+def _common_prefix_len(left: str, right: str) -> int:
+    limit = min(len(left), len(right))
+    index = 0
+    while index < limit and left[index] == right[index]:
+        index += 1
+    return index
 
 
 def _looks_like_fence_line(line: str) -> bool:
@@ -248,16 +261,21 @@ def strip_internal_ids(text: Any, id_titles: Optional[Dict[str, Any]] = None) ->
 
 
 class ReplyStreamCleaner:
-    """流式版：只扣住行尾不确定的一小截，任意切块 === 整段非流式。"""
+    """流式版：只扣住行尾不确定的一小截，任意切块 === 整段非流式。
+
+    titles 在运行中会增长（新建节点会补标题），清洗结果因此不再单调；
+    这里按已显示文本对齐而不是按长度硬切，对不上就告警并只补最长公共前缀之后的部分。
+    """
 
     HOLD_LIMIT = 96
-    TAIL_LIMIT = 64
 
     def __init__(self, titles_getter: Any = None) -> None:
         self._titles_getter = titles_getter
         self._line = ""
         self._in_fence = False
-        self._emitted = 0
+        self._sent = ""
+        self._target = ""
+        self._warned = False
 
     def _titles(self) -> Dict[str, Any]:
         getter = self._titles_getter
@@ -277,6 +295,28 @@ class ReplyStreamCleaner:
             return line
         return _strip_line(line, _titles_map(self._titles()))
 
+    def _warn_mismatch(self, shown: int, cleaned: int) -> None:
+        if self._warned:
+            return
+        self._warned = True
+        logger.warning(
+            "流式清洗前缀不一致（titles 变化？）：已发 %d 字，本次清洗 %d 字",
+            shown, cleaned)
+
+    def _drain(self, cleaned: str, final: bool) -> str:
+        """把 cleaned 里还没发过的部分发出去；对不上时按最长公共前缀补差量。"""
+        if cleaned.startswith(self._target):
+            raw = cleaned[len(self._target):]
+        else:
+            self._warn_mismatch(len(self._sent), len(cleaned))
+            raw = cleaned[_common_prefix_len(self._target, cleaned):]
+        piece = raw if final else raw.rstrip(HOLD_RUN)
+        if not piece:
+            return ""
+        self._sent += piece
+        self._target = cleaned[:len(cleaned) - (len(raw) - len(piece))]
+        return piece
+
     def _partial(self) -> str:
         line = self._line
         if _looks_like_fence_line(line):
@@ -288,12 +328,7 @@ class ReplyStreamCleaner:
         cut = len(line) - hold
         if cut <= 0:
             return ""
-        piece = _strip_line(line[:cut], titles)[self._emitted:]
-        piece = piece.rstrip(HOLD_RUN)
-        if not piece:
-            return ""
-        self._emitted += len(piece)
-        return piece
+        return self._drain(_strip_line(line[:cut], titles), final=False)
 
     def feed(self, text: Any) -> str:
         chunk = str(text or "")
@@ -307,22 +342,27 @@ class ReplyStreamCleaner:
                 break
             line = self._line[:index + 1]
             self._line = self._line[index + 1:]
-            clean_full = self._process_line(line)
-            if len(clean_full) > self._emitted:
-                out.append(clean_full[self._emitted:])
-            self._emitted = 0
+            rest = self._finish_line(line)
+            if rest:
+                out.append(rest)
         if self._line and not self._in_fence:
             piece = self._partial()
             if piece:
                 out.append(piece)
         return "".join(out)
 
+    def _finish_line(self, line: str) -> str:
+        rest = self._drain(self._process_line(line), final=True)
+        self._sent = ""
+        self._target = ""
+        self._warned = False
+        return rest
+
     def flush(self) -> str:
         line, self._line = self._line, ""
         if not line:
-            self._emitted = 0
+            self._sent = ""
+            self._target = ""
+            self._warned = False
             return ""
-        clean_full = self._process_line(line)
-        rest = clean_full[self._emitted:]
-        self._emitted = 0
-        return rest
+        return self._finish_line(line)
