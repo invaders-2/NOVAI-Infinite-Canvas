@@ -1,11 +1,11 @@
 {
-    "version": "0.139.1",
+    "version": "0.139.0-r2",
     "files": [
         {
             "platform": "darwin-arm64",
-            "url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.1/novai-agent-0.139.1-darwin-arm64.tar.gz",
+            "url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.0-r2/novai-agent-0.139.0-r2-darwin-arm64.tar.gz",
             "urls": [
-                "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.1/novai-agent-0.139.1-darwin-arm64.tar.gz"
+                "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.0-r2/novai-agent-0.139.0-r2-darwin-arm64.tar.gz"
             ],
             "sha256": "c6ede9ef9b672ef5a99384e507bec5476cbb60934c03f19cbd0355d9fdd83915",
             "size": 212170720,
@@ -14,9 +14,9 @@
         },
         {
             "platform": "darwin-x64",
-            "url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.1/novai-agent-0.139.1-darwin-x64.tar.gz",
+            "url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.0-r2/novai-agent-0.139.0-r2-darwin-x64.tar.gz",
             "urls": [
-                "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.1/novai-agent-0.139.1-darwin-x64.tar.gz"
+                "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.0-r2/novai-agent-0.139.0-r2-darwin-x64.tar.gz"
             ],
             "sha256": "185ba5d0277e8b10f1af4d8cf26f0ee2c34df16318351755a592c2410b12ab26",
             "size": 238873392,
@@ -25,9 +25,9 @@
         },
         {
             "platform": "win32-x64",
-            "url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.1/novai-agent-0.139.1-win32-x64.zip",
+            "url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.0-r2/novai-agent-0.139.0-r2-win32-x64.zip",
             "urls": [
-                "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.1/novai-agent-0.139.1-win32-x64.zip"
+                "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/novai-component-0.139.0-r2/novai-agent-0.139.0-r2-win32-x64.zip"
             ],
             "sha256": "77a84f8078400467ade4301d827b8bcea2d29b6838c9cd162bf3573b7ef97e10",
             "size": 278610224,

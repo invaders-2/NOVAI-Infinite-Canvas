@@ -64,6 +64,14 @@ test('哈希唯一真源：component.py 的版本/三平台哈希与 codex-compo
     }
 });
 
+test('版本隔离：组件 tag 前缀 novai-component- 不是合法 semver', () => {
+    // electron-updater 会用 semver.valid(tag) 过滤 Release；组件版本 0.139.0-r2 自己是合法
+    // semver，所以组件 Release 必须带 novai-component- 前缀，让自动更新跳过它。
+    const semver = require('semver');
+    assert.strictEqual(semver.valid('novai-component-0.139.0-r2'), null);
+    assert.ok(semver.valid('0.139.0-r2'), '组件版本本身必须是合法 semver');
+});
+
 test('平台白名单：不支持的平台直接拒绝（非 0 退出码 3）', () => {
     assert.throws(() => prepare.resolveTargetPlatform(meta, 'linux-x64'), (err) => {
         assert.strictEqual(err.exitCode, prepare.EXIT_UNSUPPORTED);

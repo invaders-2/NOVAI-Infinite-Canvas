@@ -557,8 +557,10 @@ class CodexEngine(AgentEngine):
             self.codex_home = engine_config.codex_home(self.spec.data_root)
             self.codex_os_home = engine_config.codex_os_home(self.spec.data_root)
         except OSError as exc:
+            self._log("准备 CODEX_HOME 失败（%s）：%s" % (self.codex_home, exc))
             raise EngineUnavailable("codex_home_failed",
-                                    "准备 CODEX_HOME 失败（%s）：%s" % (self.codex_home, exc))
+                                    "准备 NOVAI agent 数据目录失败（%s）：%s"
+                                    % (self.codex_home, exc))
         os.makedirs(self.codex_home, exist_ok=True)
         try:
             self._write_mcp_env()

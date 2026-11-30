@@ -157,7 +157,8 @@ class ResolveOrderTests(ResolveCase):
     def test_bundled_when_versions_are_equal(self):
         _install_component(self.root)
         version = engine_component.CODEX_COMPONENT_VERSION
-        bundled = _bundled(self.bundle_dir, version=version)
+        # 随包版本走 manifest 显式声明：--version 探针只认数字段，会丢掉 -r2 修订号
+        bundled = _bundled(self.bundle_dir, manifest={"version": version})
         env = {"NOVAI_CODEX_BUNDLED": bundled, "PATH": NO_PATH}
         with self.patched(env), \
                 mock.patch.object(engine_component, "current_platform", return_value=PLATFORM):
@@ -207,7 +208,7 @@ class ResolveOrderTests(ResolveCase):
 
 
 class PathVersionGateTests(ResolveCase):
-    """PATH 来源要过版本门槛：只认 >= CODEX_COMPONENT_VERSION（0.139.0），读不出版本按没找到。"""
+    """PATH 来源要过版本门槛：只认 >= CODEX_UPSTREAM_VERSION（0.139.0），读不出版本按没找到。"""
 
     def find(self, env, common=()):
         with self.patched(env), \
@@ -222,7 +223,7 @@ class PathVersionGateTests(ResolveCase):
         info, binary = self.find({"PATH": bin_dir})
         self.assertEqual(info["source"], "none")
         self.assertEqual(binary, "")
-        # 路径门槛按二进制真实版本（0.139.0），不是组件落盘版本（0.139.1）
+        # 路径门槛按二进制真实版本（0.139.0），不是组件落盘版本（0.139.0-r2）
         self.assertIn(engine_component.CODEX_UPSTREAM_VERSION, info["detail"])
         self.assertIn("0.138.0", info["detail"])
 
@@ -236,7 +237,7 @@ class PathVersionGateTests(ResolveCase):
             self.assertEqual(binary, "")
 
     def test_current_and_newer_path_codex_are_used(self):
-        for version in (engine_component.CODEX_COMPONENT_VERSION, "0.140.0"):
+        for version in (engine_component.CODEX_UPSTREAM_VERSION, "0.140.0"):
             bin_dir = tempfile.mkdtemp(prefix="codex-path-ok-")
             self.addCleanup(shutil.rmtree, bin_dir, True)
             fake = _write_bin(os.path.join(bin_dir, "codex"), "codex-cli %s" % version)

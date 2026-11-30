@@ -38,8 +38,9 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-# 0.139.1：只改落盘目录名 / 二进制名，二进制内容不变（哈希仍与 0.139.0 相同）
-CODEX_COMPONENT_VERSION = "0.139.1"
+# 0.139.0-r2：r2 只是重新打包的修订号（只改落盘目录名 / 二进制名），二进制内容不变，
+# 哈希仍是 0.139.0 那组；版本比较里 -r2 依附同一上游版本（0.139.0-r2 > 0.139.0，< 0.140.0）。
+CODEX_COMPONENT_VERSION = "0.139.0-r2"
 # 二进制真正的上游版本（目录/清单版本与它解耦）：PATH 上 0.139.0 的 Codex CLI 仍然可用
 CODEX_UPSTREAM_VERSION = "0.139.0"
 COMPONENT_DIRNAME = "components"
@@ -142,6 +143,43 @@ def current_platform(plat: Optional[str] = None, machine: Optional[str] = None) 
 
 def codex_binary_name(platform_key: str) -> str:
     return "novai-agent.exe" if str(platform_key or "").startswith("win32") else "novai-agent"
+
+
+# ── 版本 ──────────────────────────────────────────────────────────────────
+_COMPONENT_VERSION_RE = re.compile(r"(\d+(?:\.\d+)+)(?:-r(\d+))?")
+
+
+def parse_component_version(value: Any) -> Optional[Tuple[Tuple[int, ...], int]]:
+    """把组件版本解析成 (上游数字元组, 修订号)；允许前缀 / v 前缀，解析不出返回 None。
+
+    "0.139.0-r2" -> ((0, 139, 0), 2)，"0.139.0" -> ((0, 139, 0), 0)。r2 只是重新打包的
+    修订号，不是独立的上游版本；判断新旧时必须先比上游，再比修订号。
+    """
+    match = _COMPONENT_VERSION_RE.search(str(value or ""))
+    if not match:
+        return None
+    try:
+        numbers = tuple(int(part) for part in match.group(1).split("."))
+        revision = int(match.group(2) or 0)
+    except ValueError:
+        return None
+    return (numbers, revision)
+
+
+def compare_component_versions(left: Any, right: Any) -> Optional[int]:
+    """比较组件版本：左>右 1、相等 0、左<右 -1；任一版本未知返回 None。"""
+    lv = parse_component_version(left)
+    rv = parse_component_version(right)
+    if lv is None or rv is None:
+        return None
+    width = max(len(lv[0]), len(rv[0]))
+    lnums = lv[0] + (0,) * (width - len(lv[0]))
+    rnums = rv[0] + (0,) * (width - len(rv[0]))
+    if lnums != rnums:
+        return -1 if lnums < rnums else 1
+    if lv[1] != rv[1]:
+        return -1 if lv[1] < rv[1] else 1
+    return 0
 
 
 # ── 清单 ──────────────────────────────────────────────────────────────────

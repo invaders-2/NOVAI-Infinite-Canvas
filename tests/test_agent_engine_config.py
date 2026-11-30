@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """引擎隔离配置与 thread 存储：config.toml / AGENTS.md / CODEX_HOME / 可执行文件定位。"""
+import json
 import os
 import shutil
 import sys
@@ -212,6 +213,30 @@ class LegacyHomeMigrationTests(unittest.TestCase):
                   encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "new\n")
 
+    def test_legacy_dirs_do_not_accumulate_across_rounds(self):
+        """降级再升级会一轮轮产生 codex_home：每轮只留刚迁出的那一份 legacy。"""
+        _write_text(os.path.join(self.new_home, "sessions", "keep.jsonl"), "keep\n")
+        self.assertEqual(engine_config.migrate_legacy_home(self.root), self.new_home)
+        first = [name for name in os.listdir(self.root)
+                 if name.startswith(os.path.basename(self.new_home) + ".legacy-")]
+        self.assertEqual(len(first), 1, first)
+        # 第二轮：又降级生成 codex_home，再升级迁移
+        _write_text(os.path.join(self.legacy, "sessions", "rollout.jsonl"),
+                    '{"thread":"t2"}\n')
+        self.assertEqual(engine_config.migrate_legacy_home(self.root), self.new_home)
+        backups = [name for name in os.listdir(self.root)
+                   if name.startswith(os.path.basename(self.new_home) + ".legacy-")]
+        self.assertEqual(len(backups), 1, backups)
+        self.assertNotEqual(backups[0], first[0], "保留的必须是这一轮新迁出的 legacy")
+        with open(os.path.join(self.root, backups[0], "sessions", "rollout.jsonl"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), '{"thread":"t2"}\n')
+        # 不能误删 agent_home 本身
+        with open(os.path.join(self.new_home, "sessions", "keep.jsonl"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "keep\n")
+        self.assertFalse(os.path.exists(self.legacy))
+
     def test_rename_and_copy_failure_keeps_old_dir_usable(self):
         with mock.patch.object(engine_config.os, "rename",
                                side_effect=OSError("rename denied")), \
@@ -266,7 +291,7 @@ class PathCandidateTests(unittest.TestCase):
 
 
 class PathVersionGateTests(unittest.TestCase):
-    """PATH 门槛按二进制真实版本（0.139.0）判，不与组件落盘版本（0.139.1）耦合。"""
+    """PATH 门槛按二进制真实版本（0.139.0）判，不与组件落盘版本（0.139.0-r2）耦合。"""
 
     def setUp(self):
         self.bin_dir = tempfile.mkdtemp(prefix="engine-gate-")
@@ -292,11 +317,11 @@ class PathVersionGateTests(unittest.TestCase):
 
     def test_component_version_is_not_the_binary_version(self):
         from server.agent_engine import component
-        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.1")
+        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.0-r2")
         self.assertEqual(component.CODEX_UPSTREAM_VERSION, "0.139.0")
 
     def test_upstream_01390_on_path_is_still_usable(self):
-        # 组件版本已升到 0.139.1，但 PATH 上真实上游二进制还是 0.139.0，必须照常可用
+        # 组件版本带 r2 修订号，但 PATH 上真实上游二进制还是 0.139.0，必须照常可用
         fake = self._fake_codex("codex-cli 0.139.0")
         info, resolved = self._resolve()
         self.assertEqual(info["source"], "path")
@@ -310,6 +335,77 @@ class PathVersionGateTests(unittest.TestCase):
         self.assertEqual(resolved, "")
         self.assertIn("0.139.0", info["detail"])
         self.assertIn("按没找到处理", info["detail"])
+
+
+class ComponentRevisionTests(unittest.TestCase):
+    """组件 0.139.0-r2 与随包 0.139.0 是同一上游版本的修订：组件更新，选组件。
+
+    版本比较先比上游数字元组，再比 -rN 修订号；这里用假的 active.json + 空的随包文件，
+    不起真实进程（随包版本直接由 NOVAI_CODEX_BUNDLED_VERSION 给出）。
+    """
+
+    PLATFORM = "darwin-arm64"
+
+    def setUp(self):
+        from server.agent_engine import component
+        self.component = component
+        self.root = tempfile.mkdtemp(prefix="engine-component-revision-")
+        self.bundle_dir = tempfile.mkdtemp(prefix="engine-bundled-revision-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(shutil.rmtree, self.bundle_dir, True)
+        self.addCleanup(engine_config.clear_version_cache)
+
+    def _install_component(self):
+        component = self.component
+        version = component.CODEX_COMPONENT_VERSION
+        binary_rel = "/".join([version, self.PLATFORM,
+                               component.codex_binary_name(self.PLATFORM)])
+        binary = os.path.join(component.component_root(self.root), *binary_rel.split("/"))
+        os.makedirs(os.path.dirname(binary), exist_ok=True)
+        with open(binary, "wb") as handle:
+            handle.write(b"fake-component")
+        os.chmod(binary, 0o755)
+        state_path = component.state_path(self.root)
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        with open(state_path, "w", encoding="utf-8") as handle:
+            json.dump({"version": version, "platform": self.PLATFORM,
+                       "bin": binary_rel, "size": os.path.getsize(binary)}, handle)
+        return binary
+
+    def _bundled(self):
+        path = os.path.join(self.bundle_dir, "novai-agent")
+        with open(path, "wb") as handle:
+            handle.write(b"fake-bundled")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_revision_component_beats_plain_bundled(self):
+        component = self.component
+        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.0-r2")
+        binary = self._install_component()
+        bundled = self._bundled()
+        env = {"NOVAI_CODEX_BUNDLED": bundled,
+               "NOVAI_CODEX_BUNDLED_VERSION": "0.139.0",
+               "PATH": "/nonexistent"}
+        with mock.patch.object(component, "current_platform", return_value=self.PLATFORM):
+            info = engine_config._resolve_codex_info(env, self.root)
+        self.assertEqual(info["source"], "component")
+        self.assertEqual(info["bin"], os.path.realpath(binary))
+        self.assertEqual(info["component_version"], "0.139.0-r2")
+        self.assertEqual(info["bundled_version"], "0.139.0")
+        self.assertIn("比随包自带", info["detail"])
+
+    def test_newer_upstream_bundled_still_wins(self):
+        component = self.component
+        self._install_component()
+        bundled = self._bundled()
+        env = {"NOVAI_CODEX_BUNDLED": bundled,
+               "NOVAI_CODEX_BUNDLED_VERSION": "0.140.0",
+               "PATH": "/nonexistent"}
+        with mock.patch.object(component, "current_platform", return_value=self.PLATFORM):
+            info = engine_config._resolve_codex_info(env, self.root)
+        self.assertEqual(info["source"], "bundled")
+        self.assertEqual(info["bin"], bundled)
 
 
 class BinaryTests(unittest.TestCase):

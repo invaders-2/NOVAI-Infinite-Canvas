@@ -165,8 +165,8 @@ class PinnedArtifactTests(unittest.TestCase):
     """三平台哈希/size 写死在代码里：清单只给地址，哈希以代码为准。"""
 
     def test_version_is_locked(self):
-        # 0.139.1 只改目录名 / 二进制名；下面的 NPM_MEASURED_ARTIFACTS 仍是同一份二进制哈希
-        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.1")
+        # 0.139.0-r2：r2 只是重新打包的修订号；下面的 NPM_MEASURED_ARTIFACTS 仍是同一份二进制哈希
+        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.0-r2")
         # PATH 门槛用的是二进制真实版本，不能跟着组件落盘版本一起升
         self.assertEqual(component.CODEX_UPSTREAM_VERSION, "0.139.0")
 
@@ -211,6 +211,35 @@ class PinnedArtifactTests(unittest.TestCase):
         self.assertIn("novai-agent-LICENSE.txt", text)
         self.assertNotIn("LICENSE.txt（与本 NOTICE 同目录）", text)
         self.assertIn("NOVAI does not modify the Codex binary", text)
+
+
+class ComponentVersionCompareTests(unittest.TestCase):
+    """组件版本比较：-rN 是同一上游版本的修订号，不是新的上游版本。"""
+
+    def test_parse_revision(self):
+        self.assertEqual(component.parse_component_version("0.139.0-r2"), ((0, 139, 0), 2))
+        self.assertEqual(component.parse_component_version("0.139.0"), ((0, 139, 0), 0))
+        self.assertEqual(component.parse_component_version("0.140.0"), ((0, 140, 0), 0))
+        self.assertIsNone(component.parse_component_version("abc"))
+        self.assertIsNone(component.parse_component_version(""))
+
+    def test_parse_with_prefix_text(self):
+        self.assertEqual(component.parse_component_version("codex-cli 0.139.0"),
+                         ((0, 139, 0), 0))
+        self.assertEqual(component.parse_component_version("v0.139.0-r2"), ((0, 139, 0), 2))
+
+    def test_revision_is_newer_than_plain_same_upstream(self):
+        self.assertEqual(component.compare_component_versions("0.139.0-r2", "0.139.0"), 1)
+        self.assertEqual(component.compare_component_versions("0.139.0", "0.139.0-r2"), -1)
+        self.assertEqual(component.compare_component_versions("0.139.0-r2", "0.139.0-r2"), 0)
+
+    def test_revision_stays_within_the_same_upstream(self):
+        self.assertEqual(component.compare_component_versions("0.139.0-r2", "0.140.0"), -1)
+        self.assertEqual(component.compare_component_versions("0.140.0", "0.139.0-r2"), 1)
+
+    def test_unknown_side_returns_none(self):
+        self.assertIsNone(component.compare_component_versions("0.139.0-r2", "unknown"))
+        self.assertIsNone(component.compare_component_versions("", "0.139.0"))
 
 
 class ManifestTests(unittest.TestCase):

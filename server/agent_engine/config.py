@@ -133,12 +133,40 @@ def _move_tree(source: str, target: str) -> bool:
     return True
 
 
+def _prune_legacy_homes(base: str, keep: str) -> None:
+    """只留最近一份 legacy：删掉同一父目录下其它 <base>.legacy-*（best-effort）。
+
+    降级再升级会一轮轮产生 codex_home，每轮迁移都留一份 legacy 会无限堆积；保留刚迁出的
+    那一份就够回溯，其余删掉。失败只记 warning，不影响本次迁移结果。
+    """
+    parent = os.path.dirname(base) or "."
+    prefix = os.path.basename(base) + ".legacy-"
+    keep_real = os.path.realpath(keep)
+    try:
+        names = os.listdir(parent)
+    except OSError as exc:
+        logger.warning("清理旧数据目录失败（读不了父目录 %s）：%s", parent, exc)
+        return
+    for name in names:
+        path = os.path.join(parent, name)
+        if not name.startswith(prefix) or os.path.realpath(path) == keep_real:
+            continue
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            logger.warning("删除旧数据目录失败（%s）：%s", exc, path)
+            continue
+        logger.info("已清理旧数据目录：%s", path)
+
+
 def migrate_legacy_home(data_root: str) -> str:
     """把旧版 codex_home 迁到 agent_home；返回迁移后实际可用的 home。
 
     - 只有旧目录：同盘 rename；失败退回复制，复制成功再删旧目录；
     - 新旧都有：agent_home 优先，旧目录改名成 agent_home.legacy-<时间戳>（数据不丢，
-      用户路径里不再出现 codex）；
+      用户路径里不再出现 codex），并清掉更早的 agent_home.legacy-*，只留这一份；
     - 改名与复制都失败：保留旧目录并返回旧路径（codex_home() 也会回退到它）。
     没有旧目录时什么都不做，重复调用幂等。
     """
@@ -160,6 +188,7 @@ def migrate_legacy_home(data_root: str) -> str:
         logger.warning("旧数据目录改名失败（%s），保留在原处：%s", exc, legacy)
     else:
         logger.info("agent_home 已存在，旧目录改名保留：%s → %s", legacy, target)
+        _prune_legacy_homes(new_home, target)
     return new_home
 
 
@@ -614,7 +643,7 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
 
     规则（版本取值：组件 active.json.version / 随包 NOVAI_CODEX_BUNDLED_VERSION，
     缺省读同目录 novai-agent-bundle.json，再缺省 `<bin> --version`）：
-    - 组件版本 > 随包版本 -> 用组件；
+    - 组件版本 > 随包版本 -> 用组件（先比上游数字，再比 -rN 修订号）；
     - 相等、组件更旧、任一版本未知 -> 用随包（保守：随包那份是安装包自带的已知资产）；
     - 随包不存在 -> 用组件；组件也没有 -> PATH / 常见路径，逐个 `--version` 只认
       >= CODEX_UPSTREAM_VERSION（0.139.0，二进制真实版本）的；读不出版本按没找到处理
@@ -648,7 +677,9 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
         info["bundled_version"] = bundled_version(source_env, info["bundled_bin"])
 
     if info["component_bin"] and info["bundled_bin"]:
-        verdict = compare_versions(info["component_version"], info["bundled_version"])
+        # 组件版本带 -rN 修订号：0.139.0-r2 比随包 0.139.0 新，但仍比 0.140.0 旧
+        verdict = engine_component.compare_component_versions(info["component_version"],
+                                                              info["bundled_version"])
         if verdict is not None and verdict > 0:
             return _picked(info, SOURCE_COMPONENT, info["component_bin"],
                            info["component_version"],
@@ -673,7 +704,7 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
     rejected = []  # type: List[str]
     for path in _path_candidates():
         version = probe_codex_version(path)
-        # PATH 门槛按二进制真实版本判：组件版本 0.139.1 只是落盘/清单版本，不能拿来卡上游 0.139.0
+        # PATH 门槛按二进制真实版本判：组件版本 0.139.0-r2 只是落盘/清单版本，不能拿来卡上游 0.139.0
         verdict = compare_versions(version, engine_component.CODEX_UPSTREAM_VERSION)
         # 读不出版本也算不合格：PATH 上可能是旧版 / 包装脚本 / 坏文件，不能拿它去跑 0.139 协议。
         if verdict is not None and verdict >= 0:

@@ -14,8 +14,9 @@
 const fs = require('fs');
 const path = require('path');
 
-// 0.139.1：只改目录名 / 二进制名，二进制内容不变（哈希仍与 0.139.0 一致）
-const CODEX_COMPONENT_VERSION = '0.139.1';
+// 0.139.0-r2：r2 只是重新打包的修订号（只改目录名 / 二进制名），二进制内容不变
+// （哈希仍是 0.139.0 那组）；比较时 -r2 依附同一上游版本（0.139.0-r2 > 0.139.0）。
+const CODEX_COMPONENT_VERSION = '0.139.0-r2';
 const COMPONENT_DIRNAME = 'components';
 const COMPONENT_NAME = 'novai-agent';
 const ACTIVE_NAME = 'active.json';
