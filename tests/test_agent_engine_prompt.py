@@ -206,6 +206,15 @@ class PromptContractTests(unittest.TestCase):
                        "合理假设", "协作（collab）档"):
             self.assertIn(needle, self.text)
 
+    def test_user_stated_facts_are_not_asked_again(self):
+        """用户已经说过的（产出 / 平台 / 卖点 / 风格、@ 图片能认出的主体）不再出选择题。"""
+        text = self.text
+        self.assertIn("**用户已经说了的绝不再问**", text)
+        self.assertIn("先把用户这条消息、@ 的节点 / 图片和画布上已有内容读一遍", text)
+        self.assertIn("只要消息里出现过，就当已定，不许再出选择题", text)
+        self.assertIn("不要问「主体是什么」", text)
+        self.assertIn("只问消息里确实没给、而且会改变方向的那一两项", text)
+
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",
                        "花钱先估算", "技能照旧", "授权文件夹"):
