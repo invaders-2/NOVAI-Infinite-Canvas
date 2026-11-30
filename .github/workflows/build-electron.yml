@@ -262,21 +262,42 @@ jobs:
 
       - name: Build Electron app
         working-directory: desktop
-        run: npx electron-builder ${{ matrix.builder }} --publish never
+        # 必须 bash：下面要按「非空才 export」逐个注入签名/公证变量（windows runner 默认是 pwsh）。
+        shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           # macOS 签名/公证脚手架（desktop/scripts/adhoc-sign.js + notarize.js）：
-          # 这些 secret 没配置时全部为空串 → 继续 ad-hoc 签名、公证明确跳过并打印原因。
-          # 配置 CSC_LINK/CSC_NAME 后自动改为 Developer ID 签名，配置 Apple 公证凭证后自动提交公证。
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          CSC_NAME: ${{ secrets.CSC_NAME }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          # secret 没配置时是空串，而 electron-builder 拿到空的 CSC_* / APPLE_* 会当成「有证书」直接失败
+          # （build-electron #65 的根因之一）。所以 secrets 先用 IN_ 别名传进来，由 run 脚本非空才 export。
+          # 配好 CSC_LINK/CSC_NAME → Developer ID 签名；再配 Apple 公证凭证 → 自动提交公证。
+          IN_CSC_LINK: ${{ secrets.CSC_LINK }}
+          IN_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          IN_CSC_NAME: ${{ secrets.CSC_NAME }}
+          IN_APPLE_ID: ${{ secrets.APPLE_ID }}
+          IN_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          IN_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IN_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          IN_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          IN_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          export_nonempty() {
+            local name="$1" value="${2:-}"
+            if [ -n "$value" ]; then
+              export "$name=$value"
+              echo "::notice::已注入 $name（签名/公证启用）"
+            fi
+          }
+          export_nonempty CSC_LINK "${IN_CSC_LINK:-}"
+          export_nonempty CSC_KEY_PASSWORD "${IN_CSC_KEY_PASSWORD:-}"
+          export_nonempty CSC_NAME "${IN_CSC_NAME:-}"
+          export_nonempty APPLE_ID "${IN_APPLE_ID:-}"
+          export_nonempty APPLE_APP_SPECIFIC_PASSWORD "${IN_APPLE_APP_SPECIFIC_PASSWORD:-}"
+          export_nonempty APPLE_TEAM_ID "${IN_APPLE_TEAM_ID:-}"
+          export_nonempty APPLE_API_KEY "${IN_APPLE_API_KEY:-}"
+          export_nonempty APPLE_API_KEY_ID "${IN_APPLE_API_KEY_ID:-}"
+          export_nonempty APPLE_API_ISSUER "${IN_APPLE_API_ISSUER:-}"
+          npx electron-builder ${{ matrix.builder }} --publish never
 
       # 断言安装包里真的带了本平台那一份 Codex：恰好一个可执行文件 + sha256/size 等于
       # COMPONENT_ARTIFACTS + 没有别的平台副本。缺件/串平台让 job 失败（安装包发出去也没法用）。

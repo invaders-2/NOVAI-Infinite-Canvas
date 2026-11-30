@@ -363,6 +363,25 @@ function obtainFromCache(entryDir, binName, expected) {
     return null;
 }
 
+/* tar 的调用形态（Windows 上的坑）：build-electron 的步骤跑在 bash 里，PATH 里是 Git for Windows
+ * 的 GNU tar，它会把「C:」当成远程主机，所以 -xzf / -C 一律只给 packDir 内的相对名，cwd 设为 packDir。
+ * 任何平台都不向 tar 传带盘符的绝对路径。 */
+function tarExtractCommand(packDir, extractDir, tarballName) {
+    const name = String(tarballName || '').trim();
+    if (!name || path.isAbsolute(name) || /[\\/]/.test(name)) {
+        throw new PrepareError(EXIT_FETCH, 'tar 只接受 packDir 里的文件名，收到：' + name);
+    }
+    const target = path.relative(packDir, extractDir).split(path.sep).join('/');
+    if (!target || path.isAbsolute(target) || /^[A-Za-z]:/.test(target) || target.split('/').indexOf('..') >= 0) {
+        throw new PrepareError(EXIT_FETCH, 'tar 的解压目录必须是 packDir 内的相对路径，收到：' + target);
+    }
+    return {
+        file: 'tar',
+        args: ['-xzf', name, '-C', target],
+        options: { cwd: packDir, stdio: ['ignore', 'pipe', 'pipe'] },
+    };
+}
+
 function downloadToCache(options) {
     const { version, platform, cacheDir } = options;
     const npmVersion = String(options.upstreamVersion || '').trim();
@@ -376,7 +395,8 @@ function downloadToCache(options) {
     log('下载 ' + resolved.spec + '（npm pack）…');
 
     const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-codex-pack-'));
-    const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-codex-extract-'));
+    // 解压目录放在 packDir 里面：tar 的 -C 才能是纯相对名（见 tarExtractCommand）。
+    const extractDir = fs.mkdtempSync(path.join(packDir, 'extract-'));
     try {
         runNpm(['pack', resolved.spec, '--pack-destination', packDir]);
         const tarballs = fs.readdirSync(packDir).filter((name) => /\.tgz$/.test(name));
@@ -386,7 +406,8 @@ function downloadToCache(options) {
         }
         const tgz = path.join(packDir, tarballs[0]);
         log('解压 ' + tarballs[0] + '（' + fs.statSync(tgz).size + ' 字节）…');
-        execFileSync('tar', ['-xzf', tgz, '-C', extractDir], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const tarCommand = tarExtractCommand(packDir, extractDir, tarballs[0]);
+        execFileSync(tarCommand.file, tarCommand.args, tarCommand.options);
         const vendorBin = findVendorBinary(extractDir, sourceBinName);
         log('平台包内二进制：' + path.relative(extractDir, vendorBin));
 
@@ -484,6 +505,7 @@ module.exports = {
     upstreamVersion,
     upstreamBinaryName,
     obtainFromCache,
+    tarExtractCommand,
     noticeAppendix,
     prepare,
     main,

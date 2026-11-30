@@ -492,3 +492,44 @@ test('notarize：凭证组合判定', () => {
     assert.strictEqual(notarize.hasDeveloperIdentity({ CSC_NAME: 'Developer ID Application: X' }), true);
     assert.strictEqual(notarize.hasDeveloperIdentity({}), false);
 });
+
+// build-electron #65：Windows 的 Prepare bundled Codex 卡在 tar 解压——bash 里的 GNU tar 把「C:」当远程主机。
+// 断言解压调用一律 cwd=packDir、只给相对文件名与相对解压目录，任何平台都不出现带盘符的绝对路径。
+test('tar 解压：cwd 是 packDir，参数只给相对名，绝不出现绝对路径 / 盘符', () => {
+    const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-tar-pack-'));
+    const extractDir = fs.mkdtempSync(path.join(packDir, 'extract-'));
+    try {
+        const cmd = prepare.tarExtractCommand(packDir, extractDir, 'openai-codex-0.139.0.tgz');
+        assert.strictEqual(cmd.file, 'tar');
+        assert.deepStrictEqual(cmd.options, { cwd: packDir, stdio: ['ignore', 'pipe', 'pipe'] });
+        assert.strictEqual(cmd.args[0], '-xzf');
+        assert.strictEqual(cmd.args[1], 'openai-codex-0.139.0.tgz');
+        assert.strictEqual(cmd.args[2], '-C');
+        const target = cmd.args[3];
+        assert.strictEqual(target, path.relative(packDir, extractDir).split(path.sep).join('/'));
+        assert.ok(target.indexOf('..') < 0, '解压目录必须落在 packDir 内：' + target);
+        for (const arg of cmd.args) {
+            assert.ok(!path.isAbsolute(arg), '参数不能是绝对路径：' + arg);
+            assert.ok(!/[A-Za-z]:[\\/]/.test(arg), '参数不能带盘符：' + arg);
+        }
+    } finally {
+        fs.rmSync(packDir, { recursive: true, force: true });
+    }
+});
+
+test('tar 解压：文件名带路径 / 解压目录跑到 packDir 外面时一律拒绝', () => {
+    const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-tar-pack2-'));
+    const inside = fs.mkdtempSync(path.join(packDir, 'extract-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-tar-out-'));
+    try {
+        for (const name of [path.join(packDir, 'a.tgz'), '../a.tgz', 'sub/a.tgz', '']) {
+            assert.throws(() => prepare.tarExtractCommand(packDir, inside, name),
+                (err) => err.exitCode === prepare.EXIT_FETCH, '应拒绝文件名：' + JSON.stringify(name));
+        }
+        assert.throws(() => prepare.tarExtractCommand(packDir, outside, 'a.tgz'),
+            (err) => err.exitCode === prepare.EXIT_FETCH, '解压目录在 packDir 外时必须拒绝');
+    } finally {
+        fs.rmSync(packDir, { recursive: true, force: true });
+        fs.rmSync(outside, { recursive: true, force: true });
+    }
+});
