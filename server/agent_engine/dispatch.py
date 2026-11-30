@@ -391,9 +391,14 @@ def _drop_handoff(inbox: str) -> None:
         pass
 
 
-def _stage_handoff(brain_folder: str, worker_folder: str,
+def _stage_handoff(brain_run_id: str, brain_folder: str, worker_folder: str,
                    sources: List[Tuple[str, int]]) -> Tuple[List[str], str, Optional[Dict[str, Any]]]:
-    """把主控文件交给工人：同目录原样给路径；不同目录复制（或硬链）进 <worker>/_inbox。"""
+    """把主控文件交给工人：同目录原样给路径；不同目录一律复制进 <worker>/_inbox。
+
+    复制前对每个源再 realpath 复核一次（防校验后源被换成越界软链 / 目录 / 文件消失）：
+    仍是主脑授权目录内的普通文件才复制；否则整单失败并清掉刚建的 _inbox。
+    只复制、不硬链：工人改 _inbox 里的副本不会影响主控原文件。
+    """
     if not sources:
         return [], "", None
     if os.path.realpath(worker_folder) == os.path.realpath(brain_folder):
@@ -406,12 +411,17 @@ def _stage_handoff(brain_folder: str, worker_folder: str,
         os.makedirs(inbox, exist_ok=True)
         for source, _size in sources:
             current = source
+            checked = run_context.check_paths(brain_run_id, [source])
+            resolved = str((checked.get("paths") or [""])[0]) if checked.get("ok") else ""
+            if not resolved or os.path.isdir(resolved) or not os.path.isfile(resolved):
+                _drop_handoff(inbox)
+                reason = "不在主脑授权文件夹内" if not resolved else "不是普通文件"
+                return [], "", _handoff_fail(
+                    "交接文件在复制前复核失败：%s（%s）" % (source, reason),
+                    source, "recheck_failed")
             target = os.path.join(inbox, _handoff_name(source, used))
             created.append(target)
-            try:
-                os.link(source, target)
-            except OSError:
-                shutil.copyfile(source, target)
+            shutil.copyfile(resolved, target)
     except OSError as exc:
         _drop_handoff(inbox)
         return [], "", _handoff_fail("把文件复制到工人目录失败：%s（%s）" % (current, exc),
@@ -671,9 +681,9 @@ async def dispatch_worker(brain_run_id: str,
             task_budget.recycle(task_id, worker_id)
             return _fail(CODE_INVALID_ARGS, "没有可用模型：主脑运行没有记录模型，也没传 model")
         title = str(args.get("title") or "").strip() or task_text[:_TITLE_MAX]
-        # 锁和切片都到手以后才落文件：复制/硬链放线程里，不阻塞事件循环（单文件可能很大）。
+        # 锁和切片都到手以后才落文件：复制放线程里，不阻塞事件循环（单文件可能很大）。
         handoff_paths, handoff_inbox, stage_error = await asyncio.to_thread(
-            _stage_handoff, brain_folder, folder, handoff_sources)
+            _stage_handoff, brain_run_id, brain_folder, folder, handoff_sources)
         if stage_error is not None:
             locks.release_run(run_id)
             task_budget.recycle(task_id, worker_id)

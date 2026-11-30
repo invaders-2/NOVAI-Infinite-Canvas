@@ -881,7 +881,9 @@ class ConcurrentDispatchTests(DispatchCase):
                                               "NOVAI_AGENT_WORKER_LIMIT": "1"}):
                 waiting = asyncio.ensure_future(self.dispatch(["n1"], credits=3))
                 await asyncio.sleep(0.05)
-                first = await self.dispatch(["n2"], credits=3)
+                # 第一个工人用「慢活」占住并发额度：否则它可能在放锁前就结束，
+                # 被上限拒的断言就变成看运气（CI 上是间歇性红）。
+                first = await self.dispatch(["n2"], credits=3, task="慢活改 n2")
                 self.assertTrue(first["ok"], first)
                 self.release_foreign_lock()
                 waited = await waiting

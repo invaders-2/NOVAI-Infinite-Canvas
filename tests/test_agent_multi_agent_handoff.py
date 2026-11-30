@@ -4,7 +4,8 @@
 口径：
 - 路径全在服务端校验：主脑授权文件夹内、普通文件、<=20 个、合计 <=500MB；任一不合格整单拒绝，
   worker 不启动，也不留半拷贝的 _inbox；
-- 默认工作区（工人 cwd != 主脑 cwd）把文件复制（同盘先硬链）进 <worker cwd>/_inbox，重名加序号；
+- 默认工作区（工人 cwd != 主脑 cwd）把文件一律复制进 <worker cwd>/_inbox（不硬链，工人改副本
+  不影响主控原文件），重名加序号；复制前对每个源再 realpath 复核一次；
 - 用户显式授权的文件夹（工人 cwd == 主脑 cwd）不复制，直接把原路径写进工人指令；
 - worker 的 folders 不因 handoff 变大。
 
@@ -212,20 +213,50 @@ class DefaultWorkspaceHandoffTests(HandoffCase):
         with open(os.path.join(inbox, "sku-2.png"), "rb") as handle:
             self.assertEqual(handle.read(), b"two")
 
-    def test_hardlink_falls_back_to_copy(self):
+    def test_worker_edit_keeps_master_file_unchanged(self):
         base, canvas = self.default_workspace()
-        source = self.write(os.path.join(canvas, "ref.png"), b"linked")
-        real_copy = shutil.copyfile
-        with mock.patch.object(manager, "default_workspace_root", return_value=base), \
-                mock.patch.object(dispatch.os, "link", side_effect=OSError("EXDEV")), \
-                mock.patch.object(dispatch.shutil, "copyfile", side_effect=real_copy) as copy_mock:
+        source = self.write(os.path.join(canvas, "ref.png"), b"master-bytes")
+        with mock.patch.object(manager, "default_workspace_root", return_value=base):
             row = self.dispatch_and_drain(handoff_files=[source])
         self.assertTrue(row["ok"], row)
-        self.assertTrue(copy_mock.called, "硬链失败必须退回复制")
         boxed = os.path.join(canvas, "workers", row["run_id"], dispatch.HANDOFF_DIRNAME,
                              "ref.png")
+        self.assertNotEqual(os.stat(boxed).st_ino, os.stat(source).st_ino,
+                            "必须是不共享 inode 的独立副本，不能硬链")
+        with open(boxed, "wb") as handle:
+            handle.write(b"worker-edited")
+        with open(source, "rb") as handle:
+            self.assertEqual(handle.read(), b"master-bytes", "工人改副本不能影响主控原文件")
         with open(boxed, "rb") as handle:
-            self.assertEqual(handle.read(), b"linked")
+            self.assertEqual(handle.read(), b"worker-edited")
+
+    def test_recheck_before_copy_rejects_source_swapped_to_outside_symlink(self):
+        base, canvas = self.default_workspace()
+        source = self.write(os.path.join(canvas, "ref.png"), b"ok")
+        outside = os.path.realpath(tempfile.mkdtemp(prefix="handoff-swap-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        evil = self.write(os.path.join(outside, "evil.png"), b"evil")
+        real_alloc = task_budget.alloc
+
+        def swap_then_alloc(*args, **kwargs):
+            try:
+                os.remove(source)
+            except OSError:
+                pass
+            os.symlink(evil, source)
+            return real_alloc(*args, **kwargs)
+
+        with mock.patch.object(manager, "default_workspace_root", return_value=base), \
+                mock.patch.object(dispatch.task_budget, "alloc",
+                                  side_effect=swap_then_alloc):
+            row = asyncio.run(self._dispatch(handoff_files=[source]))
+        self.assertFalse(row["ok"], row)
+        self.assertEqual(row["code"], "handoff_invalid", row)
+        self.assertIn("复核", row["message"])
+        self.assertEqual(dispatch._WORK, {})
+        self.assert_no_inbox(canvas)
+        self.assertEqual(locks.list_locks(self.cid, state=locks.STATE_HELD), [])
+        self.assertTrue(os.path.islink(source), "用例前提：复制前源已换成软链")
 
     def test_copy_failure_cleans_inbox_and_rejects(self):
         base, canvas = self.default_workspace()
@@ -239,7 +270,6 @@ class DefaultWorkspaceHandoffTests(HandoffCase):
             return real_copy(source, target)
 
         with mock.patch.object(manager, "default_workspace_root", return_value=base), \
-                mock.patch.object(dispatch.os, "link", side_effect=OSError("EXDEV")), \
                 mock.patch.object(dispatch.shutil, "copyfile", side_effect=flaky):
             row = asyncio.run(self._dispatch(handoff_files=[first, second]))
         self.assertFalse(row["ok"], row)
