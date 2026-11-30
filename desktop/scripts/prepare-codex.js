@@ -235,13 +235,19 @@ function stageBundle(sourceDir, stageRoot) {
     return { dir: target, bin: staged, manifest: manifest };
 }
 
-function npmCommand() {
-    return process.platform === 'win32' ? 'npm.cmd' : 'npm';
+/** cmd.exe 里带空格 / 特殊字符的参数要加引号（CI 路径可能有空格） */
+function quoteCmdArg(value) {
+    const text = String(value);
+    return /[\s"&|<>^()]/.test(text) ? '"' + text.replace(/"/g, '\\"') + '"' : text;
 }
 
 function runNpm(args, options) {
+    // Windows 上直接 spawn npm.cmd 会被 Node 判 EINVAL（新版 Node 不再隐式走 shell），统一走 cmd /c
+    const windows = process.platform === 'win32';
+    const file = windows ? (process.env.ComSpec || 'cmd.exe') : 'npm';
+    const argv = windows ? ['/d', '/s', '/c', 'npm ' + args.map(quoteCmdArg).join(' ')] : args;
     try {
-        return execFileSync(npmCommand(), args, Object.assign({
+        return execFileSync(file, argv, Object.assign({
             cwd: REPO,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
