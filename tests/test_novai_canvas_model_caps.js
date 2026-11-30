@@ -468,7 +468,7 @@ assert.ok(backend.indexOf('const capsPromise = loadCaps()') >= 0 && backend.inde
 assert.ok(backend.includes('let capsUi =') && backend.includes('const ui = capsUi ||') && backend.includes('mergeCapsReferenceCapability'), 'caps 优先于官方硬编码，并保留参考图能力');
 assert.ok(card.includes('该模型未提供规格，比例/分辨率为推断'), '未验证模型在方案卡上有提示');
 assert.ok(card.includes('上限未知，以实际为准'), 'n_max 缺失时方案卡提示上限未知');
-assert.ok(card.includes('生成方式：自动选择'), '视频步骤在方案卡上说明自动选择方式');
+assert.ok(card.includes('label="生成方式"') && card.includes('自动选择') && card.includes('videoModeOptions(optionSpec)'), '视频步骤在方案卡上有「生成方式」下拉，首项是「自动选择」');
 assert.ok(genPanel.includes('mm.batchUnknown ? [1] : [...(mm.batch?.length ? mm.batch : [1])]') && !genPanel.includes('上限未知，以实际为准'), '图片面板张数选项按 caps 的 batch 生成（缺失时只给 1 张），弹层不再显示灰字上限提示');
 assert.ok(!backend.includes('Math.min(4, Number(params.count)') && backend.includes('requestImageCount'), '请求张数不再硬钳 4，改由 caps 的 n_max 收敛');
 assert.ok(card.includes('explicitSpec.specSource !== "spec"'), '提示按 ModelSpec.specSource 判定（只对步骤显式选的模型提示，不暗示默认模型）');

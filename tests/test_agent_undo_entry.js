@@ -10,6 +10,7 @@
 
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
@@ -17,9 +18,23 @@ let showDoneLine;
 let canUndoRun;
 let showQaUndoRow;
 
+/** 读 agentDone.ts：Node 22+ 能直接 import .ts；CI 固定 Node 20（对齐 Electron 33），
+ *  不认 .ts，于是用画布自带的 esbuild 现场转成 ESM 再 import（同一份源码，不复制逻辑）。 */
+async function loadAgentDone(file) {
+    try {
+        return await import(pathToFileURL(file).href);
+    } catch (error) {
+        if (!/Unknown file extension|ERR_UNKNOWN_FILE_EXTENSION/.test(String((error && error.message) || error))) throw error;
+    }
+    const esbuild = require(path.join(__dirname, '..', 'novai-canvas-ui', 'node_modules', 'esbuild'));
+    const source = fs.readFileSync(file, 'utf8');
+    const { code } = await esbuild.transform(source, { loader: 'ts', format: 'esm', target: 'node20' });
+    return import('data:text/javascript;base64,' + Buffer.from(code, 'utf8').toString('base64'));
+}
+
 before(async () => {
     const file = path.join(__dirname, '..', 'novai-canvas-ui', 'src', 'canvas', 'tapnow', 'agentDone.ts');
-    const mod = await import(pathToFileURL(file).href);
+    const mod = await loadAgentDone(file);
     ({ showDoneLine, canUndoRun, showQaUndoRow } = mod);
 });
 

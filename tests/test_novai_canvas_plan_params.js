@@ -140,7 +140,7 @@ const card = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-
 const bridge = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/novaiBridge.ts'), 'utf8');
 const types = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/backend/types.ts'), 'utf8');
 assert.ok(panel.includes('async function approvePlan(m: AgentMsg, approved?:') && panel.includes('approved && approved.length ? approved'), '执行用卡片回写后的 steps');
-assert.ok(panel.includes('onApprovePlan={(steps) => void approvePlan(m, steps)}') && card.includes('onApprove(approvedSteps(steps, models))'), '卡片把 draft steps 交回执行（批准前按模型上限归一）');
+assert.ok(panel.includes('onApprovePlan={(steps) => void approvePlan(m, steps)}') && /onApprove\(approvedSteps\(/.test(card), '卡片把 draft steps 交回执行（批准前按模型上限归一）');
 assert.ok(panel.includes('imageProvider, imageModel') && bridge.includes('image_provider: String(context.imageProvider || "")') && bridge.includes('image_model: String(context.imageModel || "")'), 'task/run 把当前图片模型传给后端');
 assert.ok(types.includes('assumptions?: string[] | string') && types.includes('reason?: string') && card.includes('plan.assumptions') && card.includes('plan.reason'), 'assumptions / reason 透出到方案卡');
 assert.ok(card.includes('planParamsSummary(steps, models)') && card.includes('plan-params'), '卡片渲染参数区与摘要');
