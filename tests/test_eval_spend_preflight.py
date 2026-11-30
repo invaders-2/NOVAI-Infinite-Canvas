@@ -245,6 +245,43 @@ def test_route_rejects_unpriced_model_before_any_upstream_call(tmp_path, monkeyp
     assert not log.exists(), "没发出请求就不该记账"
 
 
+def test_auto_compaction_request_is_not_exempt_from_the_spend_gate(tmp_path, monkeypatch):
+    """Codex 的自动压缩请求（CONTEXT CHECKPOINT COMPACTION）也走 /v1/responses：
+    同样先过 preflight、再记账，不能因为「不是用户轮次」就绕过总额 / 单次上限。"""
+    log = tmp_path / "spend.jsonl"
+    monkeypatch.setenv(eval_spend.ENV_LOG, str(log))
+    monkeypatch.setenv(eval_spend.ENV_CAP, "0.5")
+    eval_spend.reset_for_tests()
+    eval_spend.record("run_before", "gpt-5.4",
+                      {"prompt_tokens": 20000, "completion_tokens": 100})
+    monkeypatch.setattr(compat, "_resolve_target", lambda model: ("fake-provider", "gpt-5.4"))
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: ("http://upstream.invalid/v1", {}, "gpt-5.4"))
+    monkeypatch.setattr(compat, "_resolve_protocol", lambda provider_id, model_id: "chat")
+    monkeypatch.setattr(compat, "_provider_config", lambda provider_id: {})
+    upstream_calls = []
+
+    def _forbidden_client():
+        upstream_calls.append(1)
+        raise AssertionError("压缩请求被守卫拒绝时不能请求上游")
+
+    monkeypatch.setattr(compat, "_upstream_client", _forbidden_client)
+    payload = {"model": "fake-provider/gpt-5.4",
+               "input": [{"role": "user",
+                          "content": "You are performing a CONTEXT CHECKPOINT COMPACTION. "
+                                     "Create a handoff summary for another LLM."}]}
+
+    async def scenario():
+        return await openai_responses.create_response(
+            _request(payload), authorization="Bearer " + local_token.get_local_token())
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 400
+    body = json.loads(response.body)
+    assert body["error"]["code"] == "eval_spend_cap"
+    assert upstream_calls == [], "压缩请求同样要被 preflight 拦在上游之前"
+
+
 def test_gate_messages_name_the_limit_for_per_request_and_cap(tmp_path, monkeypatch):
     log = tmp_path / "spend.jsonl"
     monkeypatch.setenv(eval_spend.ENV_LOG, str(log))

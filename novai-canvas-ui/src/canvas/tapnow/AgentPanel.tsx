@@ -2285,7 +2285,7 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
         style={place ? { left: place.left, top: place.top, maxHeight: place.maxHeight } : { left: 0, top: 0, visibility: "hidden" }}>
         {active.kind === "unfit" ? <div className="ap2-mr-skip-list" onKeyDown={(e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") e.stopPropagation(); }}>
           {(route?.unfit || []).map((row) => <div className="ap2-mr-skip-row" key={row.id} title={row.reasonShort || "不可用"}>
-            <span className="nm">{row.model}</span>
+            <span className="nm">{row.label}</span>
             <button type="button" className="ap2-mr-restore" disabled={routeSaving} onClick={() => void restoreUnfit(row.id)}>恢复</button>
           </div>)}
         </div> : <ComboMenu

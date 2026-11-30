@@ -10,7 +10,9 @@
 - 子进程的 HOME 也隔离到 <CODEX_HOME>/home（Windows 还有 USERPROFILE），里面放一个空的
   .agents/skills：Codex 0.139 会扫用户 home 下的 ~/.agents/skills，隔离后只可能看到我们自己的
   技能目录（本来就是空的——NOVAI 技能只走 MCP）；thread/resume 靠 CODEX_HOME，不受 HOME 影响。
-- AGENTS.md 由 prompt.py 生成，带版本号；版本变了才重写。
+- AGENTS.md 不再承载提示词：提示词正文只走 thread/start 的 baseInstructions（prompt.py）。
+  这里只把它写成空文件，把老版本写进去的正文覆盖掉——Codex 仍会读这个路径，
+  空文件既不会报错，也不会退回内置的「编码代理」提示词（baseInstructions 已经覆盖）。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
@@ -32,7 +34,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from server.agent_core import context_engine as engine_context
 from server.agent_engine import component as engine_component
 from server.agent_engine import process as engine_process
-from server.agent_engine import prompt as engine_prompt
 
 CODEX_HOME_DIRNAME = "agent_home"
 # 旧版数据目录名：启动时一次性改名到 agent_home（CODEX_HOME 环境变量名保持不变）
@@ -456,7 +457,11 @@ def purge_legacy_run_secrets(data_root: str) -> Dict[str, int]:
 def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
                 model: str = "", token: str = "", model_context_window: int = 0,
                 model_auto_compact_token_limit: int = 0) -> Dict[str, Any]:
-    """确保 CODEX_HOME / config.toml / AGENTS.md 就绪；返回路径与是否发生写入。"""
+    """确保 CODEX_HOME / config.toml / AGENTS.md 就绪；返回路径与是否发生写入。
+
+    AGENTS.md 固定写空：提示词正文只走 baseInstructions，写正文会被 Codex 当 user 消息
+    再发一遍（同一份提示词付两次钱）。返回的 agents_changed 表示这次是否真的改写了文件。
+    """
     # 老版本落盘目录先改名（codex_home → agent_home，components/codex → components/novai-agent）
     home = migrate_legacy_home(data_root)
     engine_component.migrate_legacy_component(data_root)
@@ -471,15 +476,12 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
     config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token,
                                 model_context_window=model_context_window,
                                 model_auto_compact_token_limit=model_auto_compact_token_limit)
-    # 落盘只放基础规则：弱模型补丁按 thread 的 baseInstructions 追加，强模型不该看到它。
-    # 多 agent 段按当前开关写（运行中的 turn 用 thread 参数里的快照，不看这个文件）。
-    from server.agent_engine import multi_agent as _multi_agent
-    agents_text = engine_prompt.render_agents_md(strong=True,
-                                                 multi_agent=_multi_agent.enabled())
     with _write_lock:
         # config.toml 已不含任何运行值，仍按 0600 落盘（纵深防御，也避免旧文件被降权复用）
         config_changed = _atomic_write(config_path, config_text, mode=0o600)
-        agents_changed = _atomic_write(agents_path, agents_text)
+        # AGENTS.md 写空（覆盖老版本留下的正文）：提示词只走 baseInstructions，
+        # 这个文件再放正文就会被 Codex 当 user 消息重复发一遍。内容没变时不重写。
+        agents_changed = _atomic_write(agents_path, "")
     # 每次启动前顺手把 home / 快照 / 日志库权限收紧（失败不影响运行）
     harden_runtime_permissions(data_root)
     return {"home": home, "os_home": os_home, "config": config_path, "agents": agents_path,

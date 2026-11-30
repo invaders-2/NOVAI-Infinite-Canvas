@@ -46,6 +46,9 @@ KNOWN_MODEL_WINDOWS = (
 )
 CONTEXT_ESTIMATE_DEFAULT = 128000     # 没填窗口的自定义供应商：保守估 128k
 AUTO_COMPACT_RATIO = 0.8              # 自动压缩阈值 = 窗口的 80%
+# 自动压缩阈值的默认花费上限：窗口再大也不等它涨到 80% 才压。每次压缩都要重发一遍
+# 上下文、多花一笔钱，默认按 64k 收口；用户可在设置里用 agent_compact_token_limit 改。
+AUTO_COMPACT_TOKEN_LIMIT = 64000
 
 _CJK_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0x3000, 0x303F), (0xFF00, 0xFFEF),
                (0x3040, 0x30FF), (0xAC00, 0xD7AF), (0x20000, 0x2A6DF))
@@ -233,15 +236,26 @@ def known_context_window(model: Any) -> int:
     return 0
 
 
-def auto_compact_tokens(window: Any) -> int:
-    """自动压缩阈值 = 窗口的 80%（A2）；窗口非法 / ≤0 时按 128k 估。"""
+def auto_compact_tokens(window: Any, limit: Any = None) -> int:
+    """自动压缩阈值 = min(窗口的 80%, 有效花费上限)；窗口非法 / ≤0 时按 128k 估。
+
+    limit 是这次允许的压缩阈值上限（设置里的 agent_compact_token_limit）：正整数才认，
+    缺失 / 非法 / ≤0 一律退回 AUTO_COMPACT_TOKEN_LIMIT（64000）。窗口大时先到上限就压，
+    不让「窗口的 80%」把每次压缩的输入撑成十几万 token。
+    """
     try:
         value = int(window or 0)
     except (TypeError, ValueError):
         value = 0
     if value <= 0:
         value = CONTEXT_ESTIMATE_DEFAULT
-    return max(1, int(value * AUTO_COMPACT_RATIO))
+    try:
+        cap = int(limit or 0)
+    except (TypeError, ValueError):
+        cap = 0
+    if cap <= 0:
+        cap = AUTO_COMPACT_TOKEN_LIMIT
+    return max(1, min(int(value * AUTO_COMPACT_RATIO), cap))
 
 
 def resolve_context_window(model: Any = "", provider_cfg: Optional[Dict[str, Any]] = None,
@@ -249,8 +263,9 @@ def resolve_context_window(model: Any = "", provider_cfg: Optional[Dict[str, Any
     """当前模型的窗口与压缩阈值（A2）：显式 > 供应商 context_max > 供应商 context_windows[模型]
     > 已知模型表 > 128k 保守估。estimated=True 表示窗口不是填的 / 查到的，而是估的。
 
-    模型目录（/api/agent/engine/models）、运行预算、Codex config.toml 都走这一份，
-    避免三处各算一个值。"""
+    压缩阈值统一走 auto_compact_tokens：窗口 80% 与默认花费上限（AUTO_COMPACT_TOKEN_LIMIT）
+    取小。模型目录（/api/agent/engine/models）、运行预算、Codex config.toml 都走这一份，
+    避免三处各算一个值；设置里的 agent_compact_token_limit 由 manager 另行传入。"""
     cfg = provider_cfg if isinstance(provider_cfg, dict) else {}
     try:
         value = int(explicit or 0)

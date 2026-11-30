@@ -373,6 +373,39 @@ class NativeRenderTest(unittest.TestCase):
         self.assertTrue(any(m.get("tool_calls") for m in build.messages))
 
 
+class AutoCompactLimitTests(unittest.TestCase):
+    """自动压缩阈值 = min(窗口 80%, 有效花费上限)；默认上限 64000。"""
+
+    def test_default_limit_caps_big_windows(self):
+        self.assertEqual(ce.AUTO_COMPACT_TOKEN_LIMIT, 64000)
+        self.assertEqual(ce.auto_compact_tokens(400000), 64000)
+        self.assertEqual(ce.auto_compact_tokens(200000), 64000)
+
+    def test_small_window_keeps_the_ratio(self):
+        self.assertEqual(ce.auto_compact_tokens(32000), 25600)
+        self.assertEqual(ce.auto_compact_tokens(40000), 32000)
+
+    def test_explicit_limit_applies_below_the_ratio(self):
+        self.assertEqual(ce.auto_compact_tokens(400000, 30000), 30000)
+        self.assertEqual(ce.auto_compact_tokens(32000, 30000), 25600)
+
+    def test_bad_limit_falls_back_to_the_default(self):
+        for value in (0, -1, None, "", "abc"):
+            self.assertEqual(ce.auto_compact_tokens(400000, value), 64000, value)
+
+    def test_bad_window_uses_the_128k_estimate_then_caps(self):
+        for value in (0, -1, None, "abc"):
+            self.assertEqual(ce.auto_compact_tokens(value), 64000, value)
+
+    def test_resolve_context_window_uses_the_same_default_limit(self):
+        info = ce.resolve_context_window("gpt-5.2")
+        self.assertEqual(info["context_window"], 400000)
+        self.assertEqual(info["auto_compact_tokens"], 64000)
+        known = ce.resolve_context_window("claude-sonnet-5")
+        self.assertEqual(known["context_window"], 200000)
+        self.assertEqual(known["auto_compact_tokens"], 64000)
+
+
 class ThreadHistoryTest(unittest.TestCase):
     """A5：assemble 接线程摘要入参，并如实返回没进上下文的条数。"""
 

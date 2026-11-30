@@ -33,6 +33,7 @@ import tempfile
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from server.agent_core import context_engine as engine_context
 from server.agent_engine import base as engine_base
 from server.agent_engine import config as engine_config
 from server.agent_engine import model_route as engine_model_route
@@ -520,8 +521,12 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         mcp_python=str(_dep("mcp_python") or sys.executable),
         mcp_main=str(_dep("main_py") or ""),
         # A2：模型窗口 / 自动压缩阈值（写进 Codex config.toml，并在 thread 参数里再覆盖一次）
+        # 阈值按设置算，不沿用 main 预估的 auto_compact_tokens：窗口 80% 与设置上限
+        # （agent_compact_token_limit，缺失 / 非法 / ≤0 用 64000）取小。
         model_context_window=_int_of((req or {}).get("context_window")),
-        model_auto_compact_token_limit=_int_of((req or {}).get("auto_compact_tokens")),
+        model_auto_compact_token_limit=engine_context.auto_compact_tokens(
+            _int_of((req or {}).get("context_window")),
+            (settings or {}).get("agent_compact_token_limit")),
         # 自动压缩换模型时（平台 / 运行显式配置）也要进运行令牌白名单；空 = 不换
         auto_compact_model=str((req or {}).get("auto_compact_model") or "").strip(),
         # A3：新会话第一轮要注入的画布记忆（空串 = 不注入，含「智能记忆」关闭）

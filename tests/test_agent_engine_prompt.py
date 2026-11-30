@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AGENTS.md 契约：授权文件夹清单、视频替换/延长、三视角动作、版本号。"""
+"""提示词正文（baseInstructions）契约：授权文件夹清单、视频替换/延长、三视角动作、版本号。"""
 import re
 import sys
 import unittest

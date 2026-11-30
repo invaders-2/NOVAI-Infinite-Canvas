@@ -73,6 +73,8 @@ assert.ok(!/className="d"/.test(autoTag), '自动行不再有 .d 灰字');
 assert.ok(!menu.includes('autoHint') && !menu.includes('modelRouteHint(route)'), '菜单不再拼灰字说明句');
 assert.ok(!menu.includes('轻任务与复杂任务自动选择模型'), '没有兜底说明句');
 assert.ok(routeSrc.includes('export function modelRouteHint'), '灰字函数留在 modelRoute.ts（测试 / 其它地方仍可用）');
+assert.ok(routeSrc.includes('kind: item.kind === "provider" ? "provider" : "model"'), 'unfit kind 解析（缺省按模型行）');
+assert.ok(routeSrc.includes('label: textOf(item.label).trim() || modelRefName(id)'), 'unfit label 解析（缺省用 id 短名兜底）');
 
 // 2) 子行文案「轻任务」「复杂任务」，右侧模型名 + 下拉箭头；第一项只写「自动」
 assert.ok(menu.includes('"轻任务"') && menu.includes('"复杂任务"'), '两档子行文案是「轻任务」「复杂任务」');
@@ -94,6 +96,9 @@ assert.ok(menu.includes('已跳过 {route.unfit.length} 个'), '入口写「已�
 assert.ok(!menu.includes('data-model-auto-unfit') && !menu.includes('ap2-mr-unfit'), '旧的「已跳过」整段已从主菜单移走');
 assert.ok(menu.indexOf('data-agent-unfit-entry') < menu.indexOf('model-providers'), '入口在供应商列表上方');
 assert.ok(menu.includes('ap2-mr-skip-row') && menu.includes('title={row.reasonShort || "不可用"}'), '二级菜单每行一个名字，原因只在 title 里用短词');
+assert.ok(menu.includes('<span className="nm">{row.label}</span>'), '二级菜单显示后端给的 label（模型短名 / 平台显示名）');
+assert.ok(!menu.includes('{row.model}'), '二级菜单不再显示完整 id（row.model）');
+assert.ok(menu.includes('onClick={() => void restoreUnfit(row.id)}'), '恢复仍按 id');
 assert.ok(menu.includes('className="ap2-mr-restore"'), '二级菜单每行右侧「恢复」');
 assert.ok(/route\.unfit\.length \?/.test(menu), '没有跳过项时这一行不出现');
 assert.ok(menu.includes('aria-expanded={active?.kind === "unfit"}'), '入口有展开态');
@@ -214,9 +219,23 @@ assert.strictEqual(parsed.unfit[0].reasonShort, '', '没有 reason_short 时是�
 assert.strictEqual(parsed.unfit[0].at, 123, 'unfit.at');
 assert.strictEqual(parsed.auto, true, 'auto 布尔');
 
+assert.strictEqual(parsed.unfit[0].kind, 'model', '没有 kind 时按模型行（兼容旧后端）');
+assert.strictEqual(parsed.unfit[0].label, 'bad', '没有 label 时用 id 的短名兜底（兼容旧后端）');
+
 const parsedShort = mr.parseModelRoute({ unfit: [{ id: 'p::noauth', model: 'noauth', reason: '上游 401，没配 key', reason_short: '无权限', at: 1 }] });
 assert.strictEqual(parsedShort.unfit[0].reasonShort, '无权限', 'reason_short 短词解析（二级菜单 title 用）');
 assert.strictEqual(parsedShort.unfit[0].reason, '上游 401，没配 key', '原句 reason 仍保留（只给排查看）');
+
+const parsedLabel = mr.parseModelRoute({ unfit: [
+    { id: 'modelscope::Shanghai_AI_Laboratory/Intern-S1-mini', model: 'Shanghai_AI_Laboratory/Intern-S1-mini', kind: 'model', label: 'Intern-S1-mini', reason: '连续 2 次该调用工具却没有调用', reason_short: '不调工具', at: 2 },
+    { id: 'volcengine', model: 'volcengine', kind: 'provider', label: '火山引擎', reason: '平台欠费', reason_short: '欠费', at: 3 },
+] });
+assert.strictEqual(parsedLabel.unfit[0].label, 'Intern-S1-mini', '模型行 label 是短名（不是完整 id）');
+assert.strictEqual(parsedLabel.unfit[0].kind, 'model', '模型行 kind');
+assert.strictEqual(parsedLabel.unfit[0].id, 'modelscope::Shanghai_AI_Laboratory/Intern-S1-mini', '恢复用的 id 不变');
+assert.strictEqual(parsedLabel.unfit[1].label, '火山引擎', '平台行 label 是显示名');
+assert.strictEqual(parsedLabel.unfit[1].kind, 'provider', '平台行 kind');
+assert.strictEqual(parsedLabel.unfit[1].id, 'volcengine', '平台行 id 不变');
 
 assert.strictEqual(mr.parseModelRoute(null), null, '空响应 → null');
 assert.strictEqual(mr.parseModelRoute('nope'), null, '形状不对 → null');

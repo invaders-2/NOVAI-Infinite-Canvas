@@ -104,17 +104,20 @@ class A1HistoryBudgetTests(unittest.TestCase):
 
 
 class A2ModelWindowTests(unittest.TestCase):
-    """A2：每个模型的窗口 / 自动压缩阈值（默认 80%），并写进 Codex config.toml。"""
+    """A2：每个模型的窗口 / 自动压缩阈值（窗口 80% 与默认上限 64000 取小），并写进
+    Codex config.toml。"""
 
     def test_known_and_estimated_windows(self):
         known = ce.resolve_context_window("claude-sonnet-5")
         self.assertEqual(known["context_window"], 200000)
         self.assertFalse(known["estimated"])
-        self.assertEqual(known["auto_compact_tokens"], 160000, "压缩阈值默认窗口的 80%")
+        self.assertEqual(known["auto_compact_tokens"], 64000,
+                         "压缩阈值 = min(窗口 80%, 默认花费上限 64000)")
         est = ce.resolve_context_window("deepseek-v4-1-flash-260910")
         self.assertEqual(est["context_window"], ce.CONTEXT_ESTIMATE_DEFAULT)
         self.assertTrue(est["estimated"], "自定义供应商没填窗口要标成估算")
-        self.assertEqual(est["auto_compact_tokens"], int(ce.CONTEXT_ESTIMATE_DEFAULT * 0.8))
+        self.assertEqual(est["auto_compact_tokens"], 64000,
+                         "128k 估算窗口的 80% 也要被默认上限收口")
 
     def test_provider_config_wins(self):
         info = ce.resolve_context_window("my-model", {"context_max": 64000})
@@ -135,7 +138,7 @@ class A2ModelWindowTests(unittest.TestCase):
         self.assertEqual(flash["context_window"], ce.CONTEXT_ESTIMATE_DEFAULT)
         self.assertTrue(flash["context_window_estimated"])
         self.assertEqual(flash["context_window_note"], "未填窗口，按 128k 估算")
-        self.assertEqual(flash["auto_compact_tokens"], int(ce.CONTEXT_ESTIMATE_DEFAULT * 0.8))
+        self.assertEqual(flash["auto_compact_tokens"], 64000)
         gpt = by_model["gpt-5.2"]
         self.assertEqual(gpt["context_window"], 400000)
         self.assertFalse(gpt["context_window_estimated"])

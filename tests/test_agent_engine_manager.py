@@ -810,6 +810,50 @@ class ThinkEffortTests(ManagerCase):
         self.assertEqual(self.spec_for("gpt-4o", "high").effort, "")
 
 
+class CompactThresholdTests(ManagerCase):
+    """按花费的历史压缩阈值：设置 agent_compact_token_limit + 窗口 80% 取小。
+
+    spec 落值同时进 config.toml 与 thread/start 参数（codex._thread_params 用 spec 值）。
+    """
+
+    def spec_with(self, window, setting=None, **extra):
+        settings = {} if setting is None else {"agent_compact_token_limit": setting}
+        manager.bind(load_settings=lambda: dict(settings))
+        req = {"chat": {"provider": "capture", "model": "gpt-5.4"},
+               "run_id": "run_compact", "canvas_id": "canvas_c", "thread_id": "th_c",
+               "context_window": window}
+        req.update(extra)
+        return manager.build_spec(req, self.work)
+
+    def assert_both_places(self, spec, expected):
+        self.assertEqual(spec.model_auto_compact_token_limit, expected)
+        text = config.render_config("http://127.0.0.1:3939", sys.executable,
+                                    str(ROOT / "main.py"), model=spec.model,
+                                    model_context_window=spec.model_context_window,
+                                    model_auto_compact_token_limit=(
+                                        spec.model_auto_compact_token_limit))
+        self.assertIn("model_auto_compact_token_limit = %d" % expected, text)
+        params = CodexEngine(spec, argv=["x"])._thread_params()
+        self.assertEqual(params["config"]["model_auto_compact_token_limit"], expected)
+
+    def test_big_window_defaults_to_64k(self):
+        self.assert_both_places(self.spec_with(400000), 64000)
+
+    def test_setting_30000_wins_below_the_ratio(self):
+        self.assert_both_places(self.spec_with(400000, 30000), 30000)
+
+    def test_small_window_keeps_the_80_percent_ratio(self):
+        self.assert_both_places(self.spec_with(32000), 25600)
+
+    def test_invalid_setting_falls_back_to_64k(self):
+        for value in (0, -5, "abc", "", None):
+            self.assert_both_places(self.spec_with(400000, value), 64000)
+
+    def test_missing_window_uses_the_estimate_window(self):
+        self.assert_both_places(self.spec_with(0, 30000), 30000)
+        self.assert_both_places(self.spec_with(0), 64000)
+
+
 class BudgetGrantTests(unittest.TestCase):
 
     def tearDown(self):

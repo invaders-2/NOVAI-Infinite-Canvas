@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from server.agent_engine import budget, config, process  # noqa: E402
+from server.agent_engine import prompt as engine_prompt  # noqa: E402
 from server.agent_engine.base import EngineUnavailable, ThreadSpec  # noqa: E402
 from server.agent_engine.codex import CodexEngine, sandbox_policy  # noqa: E402
 
@@ -31,7 +32,7 @@ class EngineHarness(unittest.TestCase):
 
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="engine-codex-")
-        # 故意不预先生成 config：引擎启动时必须自己准备 CODEX_HOME / config.toml / AGENTS.md
+        # 故意不预先生成 config：引擎启动时必须自己准备 CODEX_HOME / config.toml / AGENTS.md（空）
         self.log = os.path.join(self.root, "fake.log")
         self.engine = None
 
@@ -217,6 +218,34 @@ class ScenarioTests(EngineHarness):
             self.assertIn("## 画布知识（BEAT）", params["baseInstructions"])
             self.assertIn("## 先问还是先做", params["baseInstructions"])
             self.assertIn("novai_task_wait", params["baseInstructions"])
+
+    def test_base_instructions_are_the_prompt_body(self):
+        """提示词正文只走 baseInstructions，且与 render_agents_md 逐字一致。"""
+        spec = self.spec()
+        spec.model_tier = "strong"
+        from server.agent_engine import multi_agent
+        with mock.patch.object(multi_agent, "enabled", return_value=False):
+            params = CodexEngine(spec, argv=["x"])._thread_params()
+        self.assertEqual(params["baseInstructions"],
+                         engine_prompt.render_agents_md(strong=True, multi_agent=False))
+        self.assertIn(engine_prompt.PROMPT_VERSION, params["baseInstructions"])
+        # AGENTS.md 不再出现在 thread 参数里（它只被 ensure_home 清空）
+        self.assertNotIn("AGENTS.md", json.dumps(params, ensure_ascii=False))
+
+    def test_compact_limit_defaults_to_64k_even_for_a_big_window(self):
+        spec = self.spec()
+        spec.model_context_window = 400000
+        spec.model_auto_compact_token_limit = 0
+        params = CodexEngine(spec, argv=["x"])._thread_params()
+        self.assertEqual(params["config"]["model_auto_compact_token_limit"], 64000)
+
+    def test_compact_limit_uses_the_value_computed_by_the_manager(self):
+        spec = self.spec()
+        spec.model_context_window = 400000
+        spec.model_auto_compact_token_limit = 30000
+        params = CodexEngine(spec, argv=["x"])._thread_params()
+        self.assertEqual(params["config"]["model_auto_compact_token_limit"], 30000)
+        self.assertEqual(params["config"]["model_context_window"], 400000)
 
     def test_sandbox_policy_blocks_tmp_but_keeps_authorized_roots(self):
         root = tempfile.mkdtemp(prefix="engine-sandbox-")

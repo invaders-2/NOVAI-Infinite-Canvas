@@ -27,8 +27,9 @@ export type ModelRouteResolved = {
     count: number;
 };
 
-/** reason 是给排查看的一句话；reason_short 是悬停提示用的短词（无权限 / 欠费 / 额度不足 / 不调工具 / 不可用） */
-export type ModelRouteUnfit = { id: string; model: string; reason: string; reasonShort: string; at: number };
+/** reason 是给排查看的一句话；reason_short 是悬停提示用的短词（无权限 / 欠费 / 额度不足 / 不调工具 / 不可用）。
+ *  kind 区分模型行 / 平台行；label 是菜单里显示的名字（模型短名 / 平台显示名），取不到用 id 的短名兜底 */
+export type ModelRouteUnfit = { id: string; model: string; kind: "model" | "provider"; label: string; reason: string; reasonShort: string; at: number };
 
 export type ModelRoute = {
     auto: boolean;
@@ -80,6 +81,8 @@ export function parseModelRoute(raw: unknown): ModelRoute | null {
         unfit.push({
             id,
             model: textOf(item.model).trim() || modelRefName(id),
+            kind: item.kind === "provider" ? "provider" : "model",
+            label: textOf(item.label).trim() || modelRefName(id),
             reason: textOf(item.reason).trim(),
             reasonShort: textOf(item.reason_short).trim() || textOf(item.reasonShort).trim(),
             at: Math.max(0, Number(item.at) || 0),

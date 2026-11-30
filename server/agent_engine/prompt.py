@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Codex 会话的 AGENTS.md（写到 <NOVAI_DATA_DIR>/codex_home/AGENTS.md）。
+"""Codex 会话的提示词正文：thread/start（与 thread/resume）的 baseInstructions。
+
+只走 baseInstructions，不再写 <NOVAI_DATA_DIR>/agent_home/AGENTS.md——那个文件由
+config.ensure_home 固定清空。写进去的正文会被 Codex 当 user 消息再发一遍，同一份提示词
+每轮付两份钱。
 
 来源是 main.py 的 _AGENT_BEAT_SYSTEM_PROMPT，但那份提示词是给「服务端 JSON 决策循环」写的
 （输出格式、plan JSON、每轮 thought 等都由那个循环消费），Codex 不走那个循环：
@@ -7,13 +11,16 @@
 先计划、每次生成后 task_wait + view_media、只写自己负责的分组、花钱先估算、技能照旧。
 工具名是 MCP 暴露的 novai_*，参数与后端工具一致。
 
-改这里的文案要同时改 PROMPT_VERSION：版本变化会重写 AGENTS.md，旧会话下次启动即生效。
+改这里的文案要同时改 PROMPT_VERSION：它是 baseInstructions 正文的版本号（渲染进正文注释），
+不再是「AGENTS.md 重写开关」。旧会话下次启动 / resume 会拿到新正文。
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
+# baseInstructions 正文的版本号（渲染进正文注释）；不再驱动任何文件重写。
 PROMPT_VERSION = "2026-11-30-6"
 
+# 常量名沿用旧调用点 / 测试（AGENTS_MD）；它现在是 baseInstructions 的正文，不写进 AGENTS.md。
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
 <!-- prompt-version: {version} -->
@@ -339,8 +346,10 @@ WEAK_MODEL_PATCH = """## 弱模型补丁（只在弱模型上加载）
 
 def render_agents_md(strong: bool = False, multi_agent: bool = False,
                      role: str = "", single: bool = False) -> str:
-    """基础规则 + 多 agent 段（按当前开关 / 角色）+ 弱模型补丁。
+    """渲染 baseInstructions 正文：基础规则 + 多 agent 段（按当前开关 / 角色）+ 弱模型补丁。
 
+    函数名沿用历史调用点（codex._thread_params / 测试），它已经不写 AGENTS.md：
+    正文只作为 thread 参数发给 Codex。
     multi_agent / role / single 由调用方在「本次运行开始」时传入：运行中途切开关不影响
     已经在跑的 turn。开关开着但这次按任务分流走单 agent（single=True）时不加「没有并行」那段。
     """

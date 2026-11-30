@@ -170,6 +170,43 @@ class HomeTests(unittest.TestCase):
         self.assertIn(engine_prompt.PROMPT_VERSION, text)
 
 
+class AgentsFileIsNotThePromptTests(unittest.TestCase):
+    """提示词只走 baseInstructions：CODEX_HOME/AGENTS.md 固定写空。
+
+    老版本把 render_agents_md 的正文写进这个文件，Codex 会把它当 user 消息再发一遍，
+    同一份提示词每轮付两份钱。升级后第一次运行必须把旧正文覆盖掉。
+    """
+
+    ARGS = ("http://127.0.0.1:3931", sys.executable, str(ROOT / "main.py"))
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="engine-agents-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_existing_body_is_overwritten_with_an_empty_file(self):
+        home = engine_config.codex_home(self.root)
+        os.makedirs(home, exist_ok=True)
+        path = os.path.join(home, engine_config.AGENTS_NAME)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(engine_prompt.render_agents_md(strong=True))
+        info = engine_config.ensure_home(self.root, *self.ARGS)
+        self.assertTrue(info["agents_changed"], "旧正文必须被改写（第一次运行就清掉）")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "", "AGENTS.md 里不能再留提示词正文")
+        # 第二次内容没变（仍是空文件）就不再写
+        again = engine_config.ensure_home(self.root, *self.ARGS)
+        self.assertFalse(again["agents_changed"])
+
+    def test_fresh_home_creates_an_empty_agents_file_but_not_a_prompt(self):
+        info = engine_config.ensure_home(self.root, *self.ARGS)
+        with open(info["agents"], encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "")
+        # 正文本身没消失：它仍然是 baseInstructions 用的那份渲染结果
+        body = engine_prompt.render_agents_md(strong=True)
+        for needle in ("先计划", "novai_task_wait", "novai_view_media"):
+            self.assertIn(needle, body)
+
+
 def _write_text(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:

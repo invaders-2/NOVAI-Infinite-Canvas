@@ -568,17 +568,50 @@ def _resolved_models(data: Dict[str, Any],
             "note": str(picked.get("note") or ""), "count": int(picked.get("count") or 0)}
 
 
+def _unfit_model_label(ident: Any) -> str:
+    """模型行短名：provider:: 之后的模型段再取 / 最后一段（Intern-S1-mini），保留大小写。"""
+    text = str(ident or "").strip()
+    model = text.rsplit("::", 1)[-1] if "::" in text else text
+    label = model.rsplit("/", 1)[-1].strip()
+    return label or text
+
+
+def _provider_display_names() -> Dict[str, str]:
+    """平台 id（小写）-> 当前 provider 配置里的显示名（例如 火山引擎）；没配 name 的不进表。"""
+    names = {}  # type: Dict[str, str]
+    try:
+        providers = _model_route_providers()
+    except Exception:
+        return names
+    for item in providers:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get("id") or "").strip().lower()
+        name = str(item.get("name") or "").strip()
+        if ident and name:
+            names[ident] = name
+    return names
+
+
 def _model_route_unfit(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """软黑名单总览：模型级（连续空转）+ 平台级（401/欠费/未配 key）放同一个数组。
 
     平台行 id/model 都用平台 id（前端只需一个恢复列表），reason/at 与模型行同形。
+    kind 区分模型行 / 平台行；label 是菜单里给用户看的名字：模型行取短名（Intern-S1-mini），
+    平台行取 provider 配置的显示名（火山引擎），取不到就原样用 id。
     reason_short 是菜单里显示的短词（无权限 / 欠费 / 额度不足 / 不调工具 / 不可用），
     模型行和平台行都有。
     """
     rows = list(model_profile.soft_banned(data))
-    for row in model_profile.provider_unfit(data):
+    for row in rows:
+        row["kind"] = "model"
+        row["label"] = _unfit_model_label(row.get("id"))
+    provider_rows = model_profile.provider_unfit(data)
+    names = _provider_display_names() if provider_rows else {}
+    for row in provider_rows:
         provider = str(row.get("provider") or "")
-        rows.append({"id": provider, "model": provider,
+        rows.append({"id": provider, "model": provider, "kind": "provider",
+                     "label": names.get(provider.strip().lower()) or provider,
                      "reason": str(row.get("reason") or ""), "at": float(row.get("at") or 0)})
     for row in rows:
         row["reason_short"] = model_profile.unfit_reason_short(row.get("reason"))

@@ -359,27 +359,37 @@ class ModelRouteApiTests(unittest.TestCase):
             "agent_model_unfit": {"modelscope::Intern-S1-mini": {
                 "reason": "上游接口错误（HTTP 401）", "at": 1}},
             "agent_provider_unfit": {"volcengine": {"reason": "平台欠费", "at": 2}}})
-        data = asyncio.run(route.agent_model_route_get(make_request()))
-        rows = {row["id"]: row for row in data["unfit"]}
-        self.assertEqual(rows["modelscope::Intern-S1-mini"]["model"], "Intern-S1-mini")
-        self.assertEqual(rows["modelscope::Intern-S1-mini"]["reason"],
-                         "上游接口错误（HTTP 401）")
-        self.assertEqual(rows["volcengine"]["model"], "volcengine")
-        self.assertEqual(rows["volcengine"]["reason"], "平台欠费")
-        # 只恢复模型：平台行仍在
-        after_model = asyncio.run(route.agent_model_route_put(
-            route.ModelRoutePayload(auto=False, strong="",
-                                    unfit_restore=["modelscope::Intern-S1-mini"]),
-            make_request()))
-        ids = [row["id"] for row in after_model["unfit"]]
-        self.assertNotIn("modelscope::Intern-S1-mini", ids)
-        self.assertIn("volcengine", ids)
-        # 再恢复平台：全空
-        after_provider = asyncio.run(route.agent_model_route_put(
-            route.ModelRoutePayload(auto=False, strong="",
-                                    unfit_restore=["volcengine"]),
-            make_request()))
-        self.assertEqual(after_provider["unfit"], [])
+        providers = [{"id": "modelscope", "name": "ModelScope",
+                      "chat_models": ["Intern-S1-mini"]},
+                     {"id": "volcengine", "name": "火山引擎",
+                      "chat_models": ["doubao-seed-1.6"]}]
+        with mock.patch.object(compat, "_usable_providers", return_value=providers):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+            rows = {row["id"]: row for row in data["unfit"]}
+            self.assertEqual(rows["modelscope::Intern-S1-mini"]["model"], "Intern-S1-mini")
+            self.assertEqual(rows["modelscope::Intern-S1-mini"]["kind"], "model")
+            self.assertEqual(rows["modelscope::Intern-S1-mini"]["label"], "Intern-S1-mini")
+            self.assertEqual(rows["modelscope::Intern-S1-mini"]["reason"],
+                             "上游接口错误（HTTP 401）")
+            self.assertEqual(rows["volcengine"]["model"], "volcengine")
+            self.assertEqual(rows["volcengine"]["kind"], "provider")
+            self.assertEqual(rows["volcengine"]["label"], "火山引擎",
+                             "平台行用 provider 配置里的显示名")
+            self.assertEqual(rows["volcengine"]["reason"], "平台欠费")
+            # 只恢复模型：平台行仍在
+            after_model = asyncio.run(route.agent_model_route_put(
+                route.ModelRoutePayload(auto=False, strong="",
+                                        unfit_restore=["modelscope::Intern-S1-mini"]),
+                make_request()))
+            ids = [row["id"] for row in after_model["unfit"]]
+            self.assertNotIn("modelscope::Intern-S1-mini", ids)
+            self.assertIn("volcengine", ids)
+            # 再恢复平台：全空
+            after_provider = asyncio.run(route.agent_model_route_put(
+                route.ModelRoutePayload(auto=False, strong="",
+                                        unfit_restore=["volcengine"]),
+                make_request()))
+            self.assertEqual(after_provider["unfit"], [])
 
     def _price_patch(self, table):
         """按模型名打桩价目表：table[model] = (input, output, free)。"""
@@ -460,6 +470,39 @@ class ModelRouteApiTests(unittest.TestCase):
         self.assertEqual(rows["gone::m2"]["reason_short"], "额度不足")
         self.assertEqual(rows["gone::m3"]["reason_short"], "不调工具")
         self.assertEqual(rows["volcengine"]["reason_short"], "欠费", "平台行也要有短词")
+        self.assertEqual(rows["mock::gpt-5.4"]["kind"], "model")
+        self.assertEqual(rows["mock::gpt-5.4"]["label"], "gpt-5.4")
+        self.assertEqual(rows["volcengine"]["kind"], "provider")
+        self.assertEqual(rows["volcengine"]["label"], "volcengine",
+                         "provider 配置里取不到 name 就原样用 id")
+
+    def test_unfit_labels_use_short_model_name_and_provider_display_name(self):
+        self.write_settings({
+            "agent_model_unfit": {
+                "modelscope::Shanghai_AI_Laboratory/Intern-S1-mini": {
+                    "reason": "连续 2 次该调用工具却没有调用", "at": 1}},
+            "agent_provider_unfit": {"volcengine": {"reason": "平台欠费", "at": 2}}})
+        providers = [{"id": "modelscope", "name": "ModelScope",
+                      "chat_models": ["Intern-S1-mini"]},
+                     {"id": "volcengine", "name": "火山引擎",
+                      "chat_models": ["doubao-seed-1.6"]}]
+        with mock.patch.object(compat, "_usable_providers", return_value=providers):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        rows = {row["id"]: row for row in data["unfit"]}
+        model_row = rows["modelscope::Shanghai_AI_Laboratory/Intern-S1-mini"]
+        self.assertEqual(model_row["kind"], "model")
+        self.assertEqual(model_row["label"], "Intern-S1-mini",
+                         "provider:: 之后取模型段，再取 / 最后一段，保留大小写")
+        self.assertEqual(model_row["model"], "Shanghai_AI_Laboratory/Intern-S1-mini",
+                         "旧字段 model 原样保留")
+        platform_row = rows["volcengine"]
+        self.assertEqual(platform_row["kind"], "provider")
+        self.assertEqual(platform_row["label"], "火山引擎", "平台名不写死，取 provider 配置的 name")
+        self.assertEqual(platform_row["id"], "volcengine")
+        self.assertEqual(platform_row["model"], "volcengine", "id / model 保留，恢复仍按 id")
+        for row in rows.values():
+            self.assertTrue({"id", "model", "reason", "reason_short", "at",
+                             "kind", "label"} <= set(row))
 
     def test_models_follow_injected_available_providers(self):
         deps.bind(agent_available_providers=lambda: ["apim"])

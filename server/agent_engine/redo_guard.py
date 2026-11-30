@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """生成重做上限：同一个运行、同一组产出最多重做 2 次（首次 + 2 次 = 3 次）。
 
-为什么在工具层兜底：Codex 自己决定调几次工具，AGENTS.md 只能劝导；这里对
+为什么在工具层兜底：Codex 自己决定调几次工具，提示词只能劝导；这里对
 run_generation / generate_image / generate_video / batch_generate / run_batch 记账，
 第 4 次直接返回明确错误（code=redo_limit），不静默、不偷偷重试。
 

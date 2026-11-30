@@ -546,7 +546,7 @@ class CodexEngine(AgentEngine):
             raise EngineUnavailable("codex_not_found", "找不到 codex 可执行文件（可用 NOVAI_CODEX_BIN 指定）")
         try:
             # 每次启动前确保隔离配置就绪：config.toml 是静态的（模型由 thread/start 覆盖），
-            # 令牌/运行 id 只走进程 env，不写盘；AGENTS.md 带版本号，变版本才重写。
+            # 令牌/运行 id 只走进程 env，不写盘；AGENTS.md 只写空（提示词只走 baseInstructions）。
             engine_config.ensure_home(self.spec.data_root, self.spec.base_url,
                                       self.spec.mcp_python, self.spec.mcp_main,
                                       model=self.spec.model, token=self.spec.token,
@@ -855,7 +855,8 @@ class CodexEngine(AgentEngine):
 
     def _thread_params(self) -> Dict[str, Any]:
         # Codex 默认的 baseInstructions 是「编码代理」口吻，模型会去翻仓库、只描述不动手；
-        # NOVAI 的场景是画布助手，用同一份 AGENTS.md 覆盖 base instructions，工具直接调。
+        # NOVAI 的场景是画布助手，用 prompt.render_agents_md 的正文覆盖 base instructions
+        # （这是提示词唯一的入口；CODEX_HOME/AGENTS.md 保持空文件，不再重复注入）。
         # D6：弱模型多加载一层补丁（别偷懒 / 别只交计划），强模型只有基础规则
         from server.agent_engine import multi_agent as _multi_agent
         enabled_now = _multi_agent.enabled()
