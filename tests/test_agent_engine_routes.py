@@ -70,6 +70,7 @@ class RouteCase(unittest.TestCase):
         manager.ACTIVE["run_ok"] = {"run_id": "run_ok", "canvas_id": "c1", "engine": self.engine,
                                     "bus": self.bus}
         self.access = []
+        self._deps_before = dict(deps._bound)
 
         def get_bus(run_id):
             return self.bus if str(run_id) == "run_ok" else None
@@ -86,6 +87,8 @@ class RouteCase(unittest.TestCase):
 
     def tearDown(self):
         manager.reset_for_tests()
+        deps._bound.clear()
+        deps._bound.update(self._deps_before)
 
 
 class ApprovalRouteTests(RouteCase):

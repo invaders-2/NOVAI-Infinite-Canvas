@@ -244,9 +244,11 @@ class DoneModelFieldTests(unittest.TestCase):
                  "threshold": 3, "signals": {"chars": 300}, "reasons": ["chars>=200:+2"]}
         payload = {"run_id": "run_m", "changes": {}}
         manager._apply_done_extras(payload, {"run_id": "run_m", "model_route": route}, spec)
+        # 旧五个字段不动，第二十一轮起把档位判定依据（门槛 / 信号 / 加分项）追加进 done。
         self.assertEqual(payload["model_route"], {
             "enabled": True, "tier": "strong", "score": 5,
-            "reason": "score_above_threshold", "model": "prov::gpt-5.2"})
+            "reason": "score_above_threshold", "model": "prov::gpt-5.2",
+            "threshold": 3, "signals": {"chars": 300}, "reasons": ["chars>=200:+2"]})
         off_payload = {"run_id": "run_m", "changes": {}}
         manager._apply_done_extras(
             off_payload, {"run_id": "run_m",

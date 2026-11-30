@@ -48,3 +48,22 @@ def _isolate_engine_manager_runtime():
             if manager is not None:
                 manager._RUNTIME.clear()
                 manager._RUNTIME.update(snapshot)
+
+
+# server.routes.deps 的 deps 也是进程级单例（main.py 导入时 bind 一次真实现），但部分用例
+# 会用假 GET_RUN_BUS / REQUIRE_RUN_ACCESS 覆盖它且不还原。tests/test_agent_engine_routes.py
+# 的假 require 要求 x-role: editor，排在后面的多 agent 撤销用例（agent_task_undo 走
+# deps.REQUIRE_RUN_ACCESS 判画布权限）就拿到假实现直接 403。这里每个用例前后快照 / 还原一次，
+# 与 _RUNTIME 同口径；用例内部自己 bind 的依赖照常生效。
+@pytest.fixture(autouse=True)
+def _isolate_route_deps():
+    deps_mod = sys.modules.get("server.routes.deps")
+    snapshot = dict(deps_mod.deps._bound) if deps_mod is not None else None
+    try:
+        yield
+    finally:
+        if snapshot is not None:
+            deps_mod = sys.modules.get("server.routes.deps")
+            if deps_mod is not None:
+                deps_mod.deps._bound.clear()
+                deps_mod.deps._bound.update(snapshot)
