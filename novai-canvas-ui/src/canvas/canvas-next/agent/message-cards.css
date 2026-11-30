@@ -1709,3 +1709,114 @@
 .plan-script-row>span{flex:none;opacity:.55}
 .plan-script-row code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;word-break:break-all;white-space:pre-wrap}
 .plan-script-row em{font-style:normal;opacity:.45}
+
+/* ── 和定稿一模一样：方案卡 / 待生成卡片（2026-11-29） ───────────────────────── */
+.cn-root .message-card.pc-card[class],
+.cn-root .gen-card[class] { padding: 12px 14px; border-radius: 14px; font-size: 12.5px; gap: 0; }
+.cn-root .pc-card .pc-t { display: flex; align-items: baseline; gap: 8px; font-size: 13.5px; font-weight: 600; line-height: 20px; color: var(--fg); }
+.cn-root .pc-card .pc-t small { margin-left: auto; font-weight: 400; font-size: 11.5px; color: var(--fg3); }
+.cn-root .pc-card .pc-d { margin-top: 2px; color: var(--fg2); line-height: 1.55; font-size: 12.5px; }
+.cn-root .pc-card .pc-ready { height: 3px; border-radius: 2px; background: var(--sunken); margin: 8px 0; overflow: hidden; }
+.cn-root .pc-card .pc-ready b { display: block; height: 100%; background: var(--fg2); border-radius: 2px; }
+.cn-root .pc-card .pc-step { border-top: 1px solid var(--line); }
+.cn-root .pc-card .pc-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 0; font-size: 12px; line-height: 20px; color: var(--fg); text-align: left; background: none; border: 0; cursor: pointer; }
+.cn-root .pc-card .pc-row:disabled { cursor: default; opacity: 1; }
+.cn-root .pc-card .pc-n { width: 18px; height: 18px; border-radius: 50%; background: var(--sunken); display: grid; place-items: center; font-size: 10.5px; color: var(--fg2); flex: none; }
+.cn-root .pc-card .pc-name { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root .pc-card .pc-p { margin-left: auto; display: flex; gap: 4px; flex: none; max-width: 60%; justify-content: flex-end; overflow: hidden; }
+.cn-root .pc-card .pc-p span { background: var(--sunken); border-radius: 6px; padding: 0 6px; font-size: 11px; color: var(--fg2); line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
+.cn-root .pc-card .pc-step.is-off .pc-name { color: var(--fg3); text-decoration: line-through; }
+.cn-root .pc-card .pc-edit { padding: 2px 0 8px 26px; display: flex; flex-direction: column; gap: 6px; }
+.cn-root .pc-card .pc-skip { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg2); cursor: pointer; }
+.cn-root .pc-card .pc-note { margin-top: 6px; }
+.cn-root .pc-card .pc-why { color: inherit; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.cn-root .pc-card .pc-why:hover { color: var(--fg); }
+.cn-root .pc-card .pc-whybox { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; color: var(--fg2); font-size: 12px; line-height: 1.55; }
+.cn-root .pc-card .pc-roadmap { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.cn-root .pc-card .pc-roadmap b { font-weight: 500; color: var(--fg); margin-right: 6px; }
+.cn-root .pc-card .pc-roadmap small { display: block; color: var(--fg3); font-size: 11.5px; }
+.cn-root .pc-card .pc-a,
+.cn-root .gen-card[class] .gen-foot-actions[class] { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.cn-root .message-card[class] .pc-b { height: 28px; padding: 0 12px; border-radius: 9px; border: 0; background: var(--sunken); color: var(--fg); font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.cn-root .message-card[class] .pc-b:hover:not(:disabled) { background: var(--hover); }
+.cn-root .message-card[class] .pc-b.is-s { background: var(--solid); color: var(--on-solid); font-weight: 600; }
+.cn-root .message-card[class] .pc-b.is-s:hover:not(:disabled) { background: var(--solid); opacity: .9; }
+.cn-root .message-card[class] .pc-b:disabled { opacity: .45; cursor: default; }
+
+/* 待生成卡片 */
+.cn-root .gen-card[class] .gen-head[class] { padding: 0; margin: 0; border: 0; }
+.cn-root .gen-card[class] .gen-sub { color: var(--fg2); font-size: 12px; line-height: 1.55; }
+.cn-root .gen-card[class] .gen-body[class] { padding: 0; gap: 0; }
+.cn-root .gen-card[class] .gen-group-hd { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg3); font-size: 11px; line-height: 22px; }
+.cn-root .gen-card[class] .gen-uni { margin-left: auto; display: flex; gap: 4px; }
+.cn-root .gen-card[class] .gen-uni-b { height: 22px; padding: 0 8px; border-radius: 7px; border: 0; background: var(--sunken); color: var(--fg2); display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; cursor: pointer; }
+.cn-root .gen-card[class] .gen-uni-b:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.cn-root .gen-card[class] .gen-uni-b:disabled { opacity: .5; cursor: default; }
+.cn-root .gen-card[class] .gen-list[class] { gap: 0; }
+.cn-root .gen-card[class] .gen-row[class],
+.cn-root .gen-card[class] .gen-row.is-pending[class] { padding: 0; margin-top: 6px; border-radius: 0; background: none; box-shadow: none; }
+.cn-root .gen-card[class] .gen-row-body[class] { gap: 4px; }
+.cn-root .gen-card[class] .gen-row-head[class] { height: 22px; gap: 6px; }
+.cn-root .gen-card[class] .gen-check[class] { width: 16px; height: 16px; border-radius: 5px; }
+.cn-root .gen-card[class] .gen-kind[class] { height: 17px; line-height: 17px; font-size: 10.5px; padding: 0 5px; border-radius: 5px; color: var(--fg3); background: var(--sunken); }
+.cn-root .gen-card[class] .gen-title[class] { flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--fg); line-height: 22px; }
+.cn-root .gen-card[class] .gen-title:hover { text-decoration: none; }
+.cn-root .gen-card[class] .gen-edit[class],
+.cn-root .gen-card[class] .gen-fold[class] { font-size: 11px; color: var(--fg3); }
+.cn-root .gen-card[class] .gen-edit[class] { margin-left: 0; }
+.cn-root .gen-card[class] .gen-edit:hover:not(:disabled),
+.cn-root .gen-card[class] .gen-fold:hover:not(:disabled) { color: var(--fg); }
+.cn-root .gen-card[class] .gen-sum[class] { padding-left: 22px; font-size: 11.5px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root .gen-card[class] .gen-note[class] { padding-left: 22px; font-size: 11.5px; color: var(--fg3); }
+.cn-root .gen-card[class] .gen-prompt[class],
+.cn-root .gen-card[class] .gen-prompt-edit[class] { margin-left: 22px; background: var(--sunken); border-radius: 9px; padding: 6px 8px; font-size: 12px; color: var(--fg2); line-height: 1.55; border: 0; box-shadow: none; }
+.cn-root .gen-card[class] .gen-prompt[class] em { display: none; }
+.cn-root .gen-card[class] .gen-prompt-text[class] { -webkit-line-clamp: 4; }
+.cn-root .gen-card[class] .gen-fields[class] { margin-left: 22px; display: grid; grid-template-columns: minmax(0, 1.7fr) repeat(3, minmax(0, 1fr)); gap: 4px; }
+.cn-root .gen-card[class] .gen-fieldwrap-wide[class] { grid-column: 1 / -1; }
+.cn-root .gen-card[class] .gen-field[class] { display: flex; flex-direction: column; align-items: flex-start; gap: 0; width: 100%; min-height: 0; height: auto; padding: 3px 7px; border-radius: 8px; border: 0; background: var(--sunken); box-shadow: none; text-align: left; line-height: 1.4; }
+.cn-root .gen-card[class] .gen-field[class]:hover:not(:disabled) { background: var(--hover); }
+.cn-root .gen-card[class] .gen-field[class] > span { font-size: 10.5px; line-height: 1.4; color: var(--fg3); }
+.cn-root .gen-card[class] .gen-field[class] > b { font-size: 11.5px; line-height: 1.4; font-weight: 400; color: var(--fg); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root .gen-card[class] svg.gen-caret[class] { display: none; }
+.cn-root .gen-card[class] .gen-foot[class] { margin-top: 12px; padding: 10px 0 0; border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); display: flex; flex-direction: column; gap: 0; background: none; }
+.cn-root .gen-card[class] .gen-foot-note[class] { color: var(--fg3); font-size: 11.5px; line-height: 1.55; padding: 0; }
+.cn-root .gen-card[class] .gen-row-head[class] .gen-title[class] { font-weight: 500; }
+/* 只读执行计划：同方案卡，步骤行不可点，右侧灰字写类型 */
+.cn-root .pc-card .pc-steps-ro { list-style: none; margin: 8px 0 0; padding: 0; }
+.cn-root .pc-card .pc-steps-ro .pc-row { cursor: default; }
+.cn-root .pc-card .pc-kind { margin-left: auto; flex: none; font-size: 11px; color: var(--fg3); }
+.cn-root .pc-card .pc-n { line-height: 18px; }
+/* 任务清单：不做卡片，一行灰字（用户 2026-11-29 定） */
+.cn-root #agent.ap2-agent .checklist-bar[class] { margin: 0 16px 4px; border-radius: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.cn-root[data-theme="light"] #agent.ap2-agent .checklist-bar[class] { box-shadow: none; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-head[class] { min-height: 24px; padding: 0; gap: 6px; font-size: 12px; line-height: 18px; color: var(--fg3); }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-head[class]:hover { background: none; color: var(--fg2); }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-glyph[class] { width: 14px; height: 14px; flex: 0 0 14px; color: inherit; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-glyph-linear[class] svg,
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-glyph-check[class] { width: 14px; height: 14px; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-count[class],
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-count[class][data-complete="1"],
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-dot[class],
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-hint[class] { font-size: 12px; line-height: 18px; color: inherit; font-weight: 400; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-caret[class] { margin-left: 0; opacity: 0; color: inherit; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-head:hover .checklist-bar-caret[class],
+.cn-root #agent.ap2-agent .checklist-bar[class][data-open="1"] .checklist-bar-caret[class] { opacity: 1; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-bar-caret[class] svg { width: 12px; height: 12px; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-list[class] { padding: 2px 0 4px 20px; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-row[class] { min-height: 22px; padding: 0; gap: 8px; border-radius: 0; font-size: 12px; color: var(--fg2); }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-row.is-done[class] { color: var(--fg3); }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-mark[class],
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-mark[class] .checklist-status[class] { width: 13px; height: 13px; flex: 0 0 13px; }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-text[class] { font-size: 12px; line-height: 18px; color: var(--fg2); }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-row.is-done[class] .checklist-text[class] { color: var(--fg3); }
+.cn-root #agent.ap2-agent .checklist-bar[class] .checklist-label[class]::after { display: none; }
+/* 执行计划：不做卡片（用户 2026-11-29 定），和「下一步建议」同一套灰色小标题 + 文字行 */
+.cn-root .rp-plain { display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 20px; color: var(--fg); }
+.cn-root .rp-plain .rp-hd { font-size: 11.5px; line-height: 18px; color: var(--fg3); }
+.cn-root .rp-plain .rp-sum { color: var(--fg2); font-size: 12.5px; line-height: 1.6; }
+.cn-root .rp-plain .rp-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cn-root .rp-plain .rp-list li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; line-height: 20px; }
+.cn-root .rp-plain .rp-n { width: 14px; flex: none; text-align: right; color: var(--fg3); font-size: 12px; }
+.cn-root .rp-plain .rp-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root .rp-plain .rp-kind { flex: none; color: var(--fg3); font-size: 11.5px; }

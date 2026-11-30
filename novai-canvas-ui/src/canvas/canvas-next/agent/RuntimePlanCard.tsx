@@ -1,33 +1,23 @@
-import { Icon } from "../ui/Icon";
-import { Badge } from "@/components/hexta/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/hexta/card";
 import { toolLabel } from "./toolLabel";
 import type { TaskRuntimePlan } from "./task";
 import "./message-cards.css";
 
 /**
- * 只读执行计划卡：后端把 Codex 的 turn/plan 翻成 plan 事件后长在这里。
+ * 只读执行计划：后端把 turn/plan 翻成 plan 事件后长在这里。
  * 它只是「打算这么做」的记录，没有同意 / 执行 / 丢弃入口，也没有可点的东西；
  * 要等你确认的方案仍走 TaskPlanCard（requires_confirmation=true）。
+ * 用户 11-29 定：不做卡片，就是消息里的一段文字——灰色小标题「执行计划 · N 步」+ 说明 + 编号行（右侧灰字写类型）。
  */
 export function RuntimePlanCard({ plan }: { plan: TaskRuntimePlan }) {
-  return <Card className="message-card plan-card plan-card-readonly" data-runtime-plan size="sm">
-    <CardHeader className="mc-head">
-      <div className="mc-head-row">
-        <span className="mc-glyph"><Icon name="list" size="s" /></span>
-        <CardTitle className="mc-title">执行计划</CardTitle>
-        <Badge className="mc-badge" size="sm">{plan.steps.length + " 步"}</Badge>
-      </div>
-    </CardHeader>
-    <CardContent className="mc-body plan-body">
-      {plan.summary ? <div className="mc-summary">{plan.summary}</div> : null}
-      <ol className="plan-steps plan-steps-readonly">
-        {plan.steps.map((step, index) => <li className="plan-step-readonly" key={index}>
-          <span className="plan-step-num tnum">{index + 1}</span>
-          <b className="plan-step-text">{step.description}</b>
-          {step.tool ? <span className="plan-step-tool">{toolLabel(step.tool)}</span> : null}
-        </li>)}
-      </ol>
-    </CardContent>
-  </Card>;
+  return <div className="rp-plain" data-runtime-plan>
+    <div className="rp-hd">执行计划 · {plan.steps.length} 步</div>
+    {plan.summary ? <div className="rp-sum">{plan.summary}</div> : null}
+    <ol className="rp-list">
+      {plan.steps.map((step, index) => <li key={index}>
+        <span className="rp-n tnum">{index + 1}</span>
+        <span className="rp-name">{step.description}</span>
+        {step.tool ? <span className="rp-kind">{toolLabel(step.tool)}</span> : null}
+      </li>)}
+    </ol>
+  </div>;
 }

@@ -20,12 +20,47 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { AgentMsg, ToolStep } from "../canvas-next/agent/state";
 import { Icon } from "../canvas-next/ui/Icon";
 import { ThumbImg } from "../canvas-next/ui/thumb";
-import { Spinner } from "@/components/hexta/spinner";
+import { BeatAvatar } from "../canvas-next/ui/BeatAvatar";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle } from "./thinking/code-block";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "./thinking/trace";
 import { devDetails, fallbackTrace, formatSecs, redactText, stepMeta, stepTitle, subscribeDevDetails, traceOf, type TraceItem } from "./thinking/traceData";
 
 export type StepRetryMode = "same" | "model";
+
+/* 定稿（助手消息区-定稿整合）里的行内图标：14px、描边 1.7，路径和定稿页一字不差，深浅色都走 currentColor */
+const P_ICON = {
+    spin: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+    think: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>',
+    eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    plus: '<path d="M5 12h14M12 5v14"/>',
+    image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+    video: '<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/>',
+    code: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
+    chev: '<path d="m9 18 6-6-6-6"/>',
+    scan: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    cursor: '<path d="m4 4 7 17 2-7 7-2z"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/>',
+    brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>',
+    flag: '<path d="M4 22V4a1 1 0 0 1 1-1h12l-2 5 2 5H5"/>',
+    copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+    redo: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+} as const;
+export type ProtoIconName = keyof typeof P_ICON;
+/** 定稿图标；small = 12px（徽标、箭头、操作条），默认 14px */
+export function ProtoIcon({ name, small, spin, className }: { name: ProtoIconName; small?: boolean; spin?: boolean; className?: string }) {
+    return <svg className={"ap2-pi" + (small ? " is-s" : "") + (spin ? " is-spin" : "") + (className ? " " + className : "")} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: P_ICON[name] }} />;
+}
+const Spin = () => <ProtoIcon name="spin" spin />;
+/** 思考中的图标：用 NOVAI 自己的助手头像（黑盘双眼）的 thinking 状态，代替转圈（用户 11-29 选 G 方案） */
+const ThinkOrb = () => <BeatAvatar size={16} state="thinking" followPointer={false} glow={0.55} className="ap-pol-orb" />;
+/** 定稿里有的图标用定稿路径，没有的（搜索 / 修改 / 跳过 / 反思）回落到项目 Icon */
+function Glyph({ name }: { name: string }) {
+    return name in P_ICON ? <ProtoIcon name={name as ProtoIconName} /> : <Icon name={name as Parameters<typeof Icon>[0]["name"]} size="xs" />;
+}
 type Props = {
     m: AgentMsg;
     /** 失败步骤的重试（AgentPanel 走 /api/agent/run 重新发一条只重试该步的指令） */
@@ -111,8 +146,22 @@ const liveSecsText = (secs: number): string => (secs >= 0.5 ? secs.toFixed(1) + 
 const metaLine = (step: ToolStep): string => {
     const meta = stepMeta(step);
     const pick = (label: string) => meta.rows.find(([key]) => key === label)?.[1] || "";
-    return [pick("模型"), pick("尺寸"), pick("数量") ? pick("数量") + " 张" : "", secsText(step)].filter(Boolean).join(" · ");
+    return [pick("节点"), pick("尺寸"), pick("数量") ? pick("数量") + " 张" : ""].filter(Boolean).join(" · ");
 };
+/** 右侧小徽标：用时（38s）；模型等参数进展开区 */
+const secsBadge = (step: ToolStep): string => { const n = Number(step.secs); return n >= 0.05 ? (n >= 10 ? Math.round(n) : Math.round(n * 10) / 10) + "s" : ""; };
+/** 操作行图标按类型：查看 / 创建 / 生成图或视频 / 检查 / 搜索 / 修改，认不出的用对勾 */
+function kindIcon(step: ToolStep): string {
+    const text = String(step.label || "") + " " + String(step.tool || "");
+    if (/视频|video/i.test(text)) return "video";
+    if (/搜索|search/i.test(text)) return "search";
+    if (/检查|审查|核对|check|review|verify/i.test(text)) return "scan";
+    if (/查看|读取|读|看|get_|read|list|inspect|query/i.test(text)) return "eye";
+    if (/创建|新建|添加|放上|create|add_|new/i.test(text)) return "plus";
+    if (/生成|重做|出图|图片|image|generate/i.test(text)) return "image";
+    if (/改|更新|修改|编辑|update|edit|set_/i.test(text)) return "pencil";
+    return "check";
+}
 /** 动作名加状态前缀：读取画布 → 正在读取画布 / 已读取画布（名字里已经带状态就不重复叠） */
 function actionTitle(label: string, state: ToolStep["state"]): string {
     const text = String(label || "").trim();
@@ -154,7 +203,7 @@ function StepDetail({ step, dev, hideError, hideIO, onHoverNode, onFocusNode }: 
     return <div className="ap2-trc-detail">
         {nodeId && onFocusNode ? <button className="ap-pol-goto" type="button" onClick={() => onFocusNode(nodeId)}
             onPointerEnter={() => onHoverNode?.(nodeId)} onPointerLeave={() => onHoverNode?.(null)}>
-            <Icon name="cursor" size="xs" /><span>定位到画布节点</span>
+            <ProtoIcon name="cursor" small /><span>定位到画布节点</span>
         </button> : null}
         {meta.rows.length ? <dl className="ap2-trc-meta">
             {meta.rows.map(([label, value]) => <div className="ap2-trc-metarow" key={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>)}
@@ -164,7 +213,8 @@ function StepDetail({ step, dev, hideError, hideIO, onHoverNode, onFocusNode }: 
             onClick={() => nodeId && onFocusNode?.(nodeId)}>
             <ThumbImg src={meta.thumb} width={84} fallback={<Icon name="image" size="s" />} />
         </div> : null}
-        {!hideIO && meta.command ? <Code title="命令" body={meta.command} /> : null}
+        {/* MCP 工具（mcp:novai/…）不是用户跑的命令，不出「命令」框 */}
+        {!hideIO && meta.command && !/^mcp:/i.test(String(meta.command).trim()) ? <Code title="命令" body={realCommand(meta.command)} /> : null}
         {!hideIO && meta.output ? <Code title="输出" body={meta.output} /> : null}
         {meta.error && !hideError ? <div className="ap2-trc-err" data-trace-error>{meta.error}</div> : null}
         {dev && step.args && typeof step.args === "object" ? <Code title="参数" body={trimJson(step.args)} /> : null}
@@ -177,13 +227,16 @@ function RetryBar({ step, error, skipped, onSkip, onRetryStep }: { step: ToolSte
     if (skipped) return <div className="ap-pol-skipped"><Icon name="right" size="xs" /><span>已跳过这一步（只改显示，不重跑）</span></div>;
     const reason = String(error || "").trim();
     return <div className="ap-pol-retry" data-step-retry>
-        <span className="ap-pol-retry-hd"><Icon name="alert" size="xs" /><span>{step.error ? "这一步失败了" : "这一步没有完成"}</span></span>
-        {reason ? <div className="ap-pol-retry-why" data-step-error data-trace-error>{reason}</div> : null}
-        <span className="ap-pol-retry-acts">
-            <button className="ap-pol-rbtn is-key" type="button" data-retry="same" onClick={() => onRetryStep?.(step, "same")} disabled={!onRetryStep}>重试这一步</button>
-            <button className="ap-pol-rbtn" type="button" data-retry="model" onClick={() => onRetryStep?.(step, "model")} disabled={!onRetryStep}>换模型重试</button>
-            <button className="ap-pol-rbtn is-quiet" type="button" data-retry="skip" onClick={onSkip}>跳过</button>
-        </span>
+        <ProtoIcon name="alert" small className="ap-pol-retry-ic" />
+        <div className="ap-pol-retry-main">
+            <b className="ap-pol-retry-why" data-step-error data-trace-error>{reason || (step.error ? "这一步失败了" : "这一步没有完成")}</b>
+            <span className="ap-pol-retry-how">这一步停下了，选一个继续。</span>
+            <span className="ap-pol-retry-acts">
+                <button className="ap-pol-rbtn is-key" type="button" data-retry="same" onClick={() => onRetryStep?.(step, "same")} disabled={!onRetryStep}>重试这一步</button>
+                <button className="ap-pol-rbtn" type="button" data-retry="model" onClick={() => onRetryStep?.(step, "model")} disabled={!onRetryStep}>换模型重试</button>
+                <button className="ap-pol-rbtn" type="button" data-retry="skip" onClick={onSkip}>跳过</button>
+            </span>
+        </div>
     </div>;
 }
 
@@ -196,17 +249,17 @@ function ReasonRow({ item, open, onToggle, dev, now, startedAt, secsFallback }: 
     const title = item.title || (item.reflect ? "反思" : "");
     useEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [body]);
     // 没有摘要标题时标题位就是「思考中」，右侧只放秒数，避免「思考中 思考中 · 2.9 秒」
+    // 定稿：标题「想了 N 秒」，后面灰字是摘要标题；有摘要正文就能点开看（原始推理原文仍只在开发者详情）
     const settledTitle = item.title || firstSentence(body);
-    const thoughtSecs = secs >= 0.5 ? "想了 " + formatSecs(secs) : "";
-    const desc = live ? (title ? (item.reflect ? "反思中 · " : "思考中 · ") : "") + liveSecsText(secs) : settledTitle ? thoughtSecs : "";
-    const settled = settledTitle || thoughtSecs || "思考";
-    // 完成后：默认只有摘要行；原始推理正文只在开发者详情里出现
-    const expandable = live || dev;
+    const thoughtSecs = "想了 " + (secs >= 0.5 ? formatSecs(secs) : "一下");
+    const settled = thoughtSecs;
+    const expandable = live || dev || !!body;
+    // 定稿：运行中 = 转圈 +（标题 或「思考中」+ 标题位骨架条）+ 右侧计时；做完 = 星形 +「想了 N 秒」+ 灰字摘要标题
     const line = <TraceLine status={live ? "running" : item.reflect ? "pending" : undefined}>
-        <TraceIcon>{live ? <Spinner size="sm" /> : <Icon name={item.reflect ? "history" : "brain"} size="xs" />}</TraceIcon>
-        <TraceTitle className={live ? "ap-pol-shimmer" : undefined}>{live ? (title || "思考中") : settled}</TraceTitle>
-        {live && !title ? <span className="ap-pol-skel" aria-hidden="true" data-pol-skeleton /> : null}
-        <TraceDescription className={live ? "ap-pol-timer" : undefined}>{desc}</TraceDescription>
+        <TraceIcon>{live ? <ThinkOrb /> : item.reflect ? <Icon name="history" size="xs" /> : <ProtoIcon name="think" />}</TraceIcon>
+        <TraceTitle className={live ? "ap-pol-shimmer is-slow" : undefined}>{live ? (title || "思考中") : settled}</TraceTitle>
+        <TraceDescription>{live ? null : settledTitle}</TraceDescription>
+        {live ? <span className="ap-pol-timer ap2-trc-timer">{liveSecsText(secs)}</span> : null}
     </TraceLine>;
     if (!expandable) return <div className="ap2-trc-row ap2-trc-reason ap-pol-row" data-pol-settled data-trace-reason-row>
         <div className="ap2-trc-trigger ap-pol-nocaret">{line}</div>
@@ -243,8 +296,12 @@ function ToolRow({ item, open, onToggle, dev, live, now, startedAt, onRetryStep,
     useEffect(() => {
         if (failed && !autoOpened && !live) { setAutoOpened(true); onToggle(true); }
     }, [failed, live, autoOpened, onToggle]);
-    const title = (skipped ? "已跳过 · " + stepTitle(first) : actionTitle(stepTitle(first), state)) + (count > 1 ? " ×" + count : "");
-    const desc = [meta, failed ? stateText(first) : "", running && live ? liveSecsText(Math.max((now - startedAt) / 1000, Number(first.secs) || 0)) : ""].filter(Boolean).join(" · ");
+    // 定稿：失败行标题写「动词 + 失败」（生成失败 / 读取失败），原因和处理放在下面一个块里
+    const failTitle = (t: string) => (/^[\u4e00-\u9fa5]{2}/.test(t) ? t.slice(0, 2) : t) + "失败";
+    const title = skipped ? "已跳过 · " + stepTitle(first) : failed ? failTitle(stepTitle(first).replace(/^已/, "")) : actionTitle(stepTitle(first), state);
+    const desc = meta;
+    const timer = running && live ? liveSecsText(Math.max((now - startedAt) / 1000, Number(first.secs) || 0)) : "";
+    const badge = count > 1 ? "×" + count : failed || running ? "" : secsBadge(first);
     const skip = () => {
         const key = keyOf(first);
         skippedKeys.add(key);
@@ -255,18 +312,21 @@ function ToolRow({ item, open, onToggle, dev, live, now, startedAt, onRetryStep,
         <TraceCollapsibleTrigger className="ap2-trc-trigger"
             onPointerEnter={() => nodeId && onHoverNode?.(nodeId)} onPointerLeave={() => onHoverNode?.(null)}>
             <TraceLine status={failed ? "error" : running ? "running" : undefined}>
-                <TraceIcon>{running ? <Spinner size="sm" /> : <Icon name={failed ? "alert" : first.state === "skip" || skipped ? "right" : "check"} size="xs" />}</TraceIcon>
+                <TraceIcon>{running ? <Spin /> : <Glyph name={failed ? "alert" : first.state === "skip" || skipped ? "right" : kindIcon(first)} />}</TraceIcon>
                 <TraceTitle title={first.label || undefined} className={running ? "ap-pol-shimmer" : undefined}>{title}</TraceTitle>
-                <TraceDescription className={running ? "ap-pol-timer" : undefined}>{desc}</TraceDescription>
+                <TraceDescription>{desc}</TraceDescription>
+                {timer ? <span className="ap-pol-timer ap2-trc-timer">{timer}</span> : null}
+                {badge ? <span className="ap2-trc-badge">{badge}</span> : null}
             </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
             <div className="ap2-trc-steps">
                 {item.steps.map((step, index) => <div className="ap2-trc-step" key={(step.callId || "") + index}>
                     {count > 1 ? <div className="ap2-trc-subhd"><span>{stepTitle(step)}</span><span>{[stateText(step), secsText(step)].filter(Boolean).join(" · ")}</span></div> : null}
-                    <StepDetail step={step} dev={dev} hideError={!skipped && step === failStep} onHoverNode={onHoverNode} onFocusNode={onFocusNode} />
+                    {/* 失败的单步：展开区只放失败块（定稿），参数在开发者详情里看 */}
+                    {failStep && !skipped && count === 1 && !dev ? null : <StepDetail step={step} dev={dev} hideError={!skipped && step === failStep} onHoverNode={onHoverNode} onFocusNode={onFocusNode} />}
                 </div>)}
-                {failStep ? <RetryBar step={failStep} error={failStep.error ? stepMeta(failStep).error : ""} skipped={skipped} onSkip={skip} onRetryStep={onRetryStep} /> : null}
+                {failStep ? <RetryBar step={failStep} error={failReason(failStep)} skipped={skipped} onSkip={skip} onRetryStep={onRetryStep} /> : null}
             </div>
         </TraceCollapsibleContent>
     </TraceCollapsible>;
@@ -285,14 +345,15 @@ function TerminalRow({ item, open, onToggle, dev, onHoverNode, onFocusNode, onRe
         <TraceCollapsibleTrigger className="ap2-trc-trigger"
             onPointerEnter={() => nodeId && onHoverNode?.(nodeId)} onPointerLeave={() => onHoverNode?.(null)}>
             <TraceLine status={failed ? "error" : running ? "running" : undefined}>
-                <TraceIcon>{running ? <Spinner size="sm" /> : <Icon name="code" size="xs" />}</TraceIcon>
+                <TraceIcon>{running ? <Spin /> : <ProtoIcon name={failed ? "alert" : "code"} />}</TraceIcon>
                 <TraceTitle className={running ? "ap-pol-shimmer" : undefined}>{skipped ? "已跳过运行" : label}</TraceTitle>
-                <TraceDescription>{[secsText(step), failed ? stateText(step) : ""].filter(Boolean).join(" · ")}</TraceDescription>
+                <TraceDescription title={realCommand(meta.command)}>{realCommand(meta.command)}</TraceDescription>
+                {!failed && !running && secsBadge(step) ? <span className="ap2-trc-badge">{secsBadge(step)}</span> : null}
             </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
             <div className="ap2-trc-termbody">
-                {meta.command ? <Code title="命令" body={meta.command} /> : null}
+                {meta.command ? <Code title="命令" body={realCommand(meta.command)} /> : null}
                 {meta.output ? <Code title="输出" body={meta.output} tone={failed ? "error" : "default"} /> : null}
                 {failed && skipped ? <div className="ap2-trc-err" data-trace-error>{meta.error || "命令执行失败"}</div> : null}
                 {!failed && !meta.output ? <div className="ap2-trc-empty">没有输出</div> : null}
@@ -308,6 +369,22 @@ const skippedKeys = new Set<string>();
 const keyOf = (step: ToolStep): string => String(step.callId || step.tool || step.label || "") + ":" + String(step.label || "");
 
 const FOLD_KEEP = 5;
+
+/** 真实命令：去掉 shell 外壳（/bin/zsh -lc '…'、bash -lc、sh -c）和提示符，只留用户关心的那条命令 */
+function realCommand(raw: unknown): string {
+    let cmd = String(raw || "").trim().replace(/^\$\s*/, "");
+    const m = cmd.match(/^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-l?c\s+([\s\S]+)$/);
+    if (m) cmd = m[1].trim().replace(/^(['"])([\s\S]*)\1$/, "$2");
+    return cmd;
+}
+/** 失败原因：step.error 没给就从结果里找 error / message，再不行才用兜底文案 */
+function failReason(step: ToolStep): string {
+    if (step.error) return String(stepMeta(step).error || step.error);
+    const r = step.result as Record<string, unknown> | null | undefined;
+    const pick = r && typeof r === "object" ? (r.error ?? r.message ?? r.detail) : null;
+    const text = typeof pick === "string" ? pick : pick && typeof pick === "object" ? String((pick as Record<string, unknown>).message || "") : "";
+    return text.trim().slice(0, 200);
+}
 
 export function AgentTraceV2({ m, onRetryStep, onHoverNode, onFocusNode }: Props) {
     const view = useFrameView(m);
@@ -373,10 +450,9 @@ export function AgentTraceV2({ m, onRetryStep, onHoverNode, onFocusNode }: Props
         return <Trace className="ap2-trc ap2-trc-live ap-pol-trace" data-trace-live>
             <div className="ap2-trc-row ap-pol-status">
                 <TraceLine status="running" className="ap2-trc-trigger ap2-trc-wait">
-                    <TraceIcon><Spinner size="sm" /></TraceIcon>
-                    <TraceTitle className="ap-pol-shimmer">思考中</TraceTitle>
-                    <span className="ap-pol-skel" aria-hidden="true" data-pol-skeleton />
-                    <TraceDescription className="ap-pol-timer">{liveSecsText((now - liveStarted.current) / 1000)}</TraceDescription>
+                    <TraceIcon><ThinkOrb /></TraceIcon>
+                    <TraceTitle className="ap-pol-shimmer is-slow">思考中</TraceTitle>
+                    <span className="ap-pol-timer ap2-trc-timer">{liveSecsText((now - liveStarted.current) / 1000)}</span>
                 </TraceLine>
             </div>
         </Trace>;
@@ -389,32 +465,41 @@ export function AgentTraceV2({ m, onRetryStep, onHoverNode, onFocusNode }: Props
         const hidden = [...folded].length;
         // 还没有任何一段推理（只有工具步骤 / 刚发出请求）：顶部先给「思考中 + 标题位 skeleton」
         const hasLiveReason = items.some((item) => item.kind === "reason" && !!item.live);
+        const stepRunning = steps.some((step) => step.state === "run");
+        const foldedTitles = [...new Set([...folded].map((index) => { const item = items[index]; return item.kind === "tool" ? stepTitle(item.steps[0]) : item.kind === "terminal" ? "运行命令" : ""; }).filter(Boolean))].slice(0, 4).join("、");
         return <Trace className="ap2-trc ap2-trc-live ap-pol-trace" data-trace-live>
-            {hasLiveReason ? null : <div className="ap2-trc-row ap-pol-status">
-                <TraceLine status="running" className="ap2-trc-trigger ap2-trc-wait">
-                    <TraceIcon><Spinner size="sm" /></TraceIcon>
-                    <TraceTitle className="ap-pol-shimmer">思考中</TraceTitle>
-                    <span className="ap-pol-skel" aria-hidden="true" data-pol-skeleton />
-                    <TraceDescription className="ap-pol-timer">{liveSecsText((now - liveStarted.current) / 1000)}</TraceDescription>
-                </TraceLine>
-            </div>}
             {hidden ? <button className="ap-pol-fold" type="button" aria-expanded={foldOpen} data-step-fold onClick={() => setFoldOpen((value) => !value)}>
-                <Icon name="history" size="xs" />
-                <span>前面 {hidden} 步</span>
-                <span className="ap-pol-fold-hint">{foldOpen ? "收起" : "展开"}</span>
-                <span className="ap-pol-fold-caret"><Icon name="right" size="xs" /></span>
+                <ProtoIcon name="list" />
+                <span className="ap-pol-fold-t">前面 {hidden} 步</span>
+                {foldedTitles ? <span className="ap-pol-fold-d">{foldedTitles}</span> : null}
+                <span className="ap-pol-fold-caret"><ProtoIcon name="chev" small /></span>
             </button> : null}
             {items.map((item, index) => (folded.has(index) && !foldOpen) ? null : rowFor(item, index))}
+            {hasLiveReason || stepRunning ? null : <div className="ap2-trc-row ap-pol-status">
+                <TraceLine status="running" className="ap2-trc-trigger ap2-trc-wait">
+                    <TraceIcon><ThinkOrb /></TraceIcon>
+                    <TraceTitle className="ap-pol-shimmer is-slow">思考中</TraceTitle>
+                    <span className="ap-pol-timer ap2-trc-timer">{liveSecsText((now - liveStarted.current) / 1000)}</span>
+                </TraceLine>
+            </div>}
         </Trace>;
     }
 
     if (!items.length) return null;
+    // 中断的一轮：不收成「已处理」，步骤平铺，下面紧跟「已中断」行（定稿：中断）
+    const vm = view as unknown as AgentMsg;
+    const stoppedRun = !!vm.stopped || ["STOPPED", "CANCELLED"].includes(String(vm.task?.status || ""));
+    // 任务还在跑（多 agent 主控在等工人）：同样平铺，不收成「已处理」
+    const taskActive = ["RUNNING", "PENDING", "QUEUED", "WAITING"].includes(String(vm.task?.status || "").toUpperCase());
+    if (stoppedRun || taskActive) return <Trace className="ap2-trc ap2-trc-stopped ap-pol-trace" data-trace-stopped>
+        {items.map((item, index) => (stoppedRun && item.kind === "tool" && item.steps.every((step) => step.state === "wait")) ? null : rowFor(item, index))}
+    </Trace>;
     const summary = "已处理 " + (secs >= 0.5 ? formatSecs(secs) : "一会儿") + (total ? " · " + total + " 步" : "");
     return <Trace className="ap2-trc is-done ap-pol-trace" data-trace>
         <TraceCollapsible className="ap2-trc-chain" open={chainOpen} onOpenChange={(value) => { chainTouched.current = true; setChainOpen(value); }}>
             <TraceCollapsibleTrigger className="ap2-trc-trigger ap2-trc-chainhd" data-trace-chain>
                 <TraceLine>
-                    <TraceIcon><Icon name="history" size="xs" /></TraceIcon>
+                    <TraceIcon className="ap2-trc-chainchev"><ProtoIcon name="chev" small /></TraceIcon>
                     <TraceTitle>{summary}</TraceTitle>
                 </TraceLine>
             </TraceCollapsibleTrigger>

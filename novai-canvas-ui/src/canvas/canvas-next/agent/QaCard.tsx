@@ -97,11 +97,11 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
   }
 
   return <div className="ap2-qa qa-questionnaire" data-qa={card.status} data-kind={confirm ? "confirm" : "ask"} data-qa-active={qi}>
-    {/* 头部一直显示：hideQuestion 只挡掉「正文已经写过的那句问题」，标签和题号留着 */}
-    <div className="ap2-qa-head">
+    {/* 单题不铺头部标签（原型 v2 只有选项）；多题 / 结果确认才显示题号进度 */}
+    {total > 1 || confirm ? <div className="ap2-qa-head">
       <span>{confirm ? "结果确认" : "先确认一下"}</span>
       {total > 1 ? <span className="ap2-qa-count tnum">{qi + 1 + "/" + total}</span> : null}
-    </div>
+    </div> : null}
     {/* 正文只写过第一题：只在第 1 题藏题面，active 到第 2 题及以后照常显示 */}
     {hideQuestion && qi === 0 ? null : <div className="ap2-qa-q">{q?.q || "选一个继续"}</div>}
     <div className="ap2-qa-opts" role="group" aria-label="回答选项">

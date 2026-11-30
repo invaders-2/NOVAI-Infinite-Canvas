@@ -1,14 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentTaskPlan } from "../backend/types";
 import type { ModelSpec } from "../model";
-import { Icon } from "../ui/Icon";
 import { ratioDisplayLabel } from "../originalRatio";
-import { Badge } from "@/components/hexta/badge";
-import { Button } from "@/components/hexta/button";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/hexta/card";
 import { Checkbox } from "@/components/hexta/checkbox";
-import { Item, ItemContent, ItemGroup } from "@/components/hexta/item";
-import { Progress } from "@/components/hexta/progress";
 import {
   countOptions,
   durationOptions,
@@ -95,105 +89,96 @@ export function TaskPlanCard({ plan, models, busy, onApprove, onDiscard }: {
       return next;
     });
   };
-  return <Card className="message-card plan-card" data-plan-requires-confirmation size="sm">
-    <CardHeader className="mc-head">
-      <div className="mc-head-row">
-        <span className="mc-glyph"><Icon name="layers" size="s" /></span>
-        <CardTitle className="mc-title">方案待你确认</CardTitle>
-        <Badge className="mc-badge" size="sm">{steps.length} 步</Badge>
-      </div>
-      <div className="mc-progress-row">
-        <Progress aria-label="方案就绪度" className="mc-progress" size="sm" value={progressValue} />
-        <span className="mc-progress-label tnum">{readySteps}/{steps.length} 步就绪</span>
-      </div>
-    </CardHeader>
-    <CardContent className="mc-body plan-body">
-      {roadmap.length > 1 ? <div className="plan-roadmap">
-        <div className="plan-roadmap-hd">{"整体方案 · " + roadmap.length + " 个阶段" + (totalGen ? " · 约 " + totalGen + " 次生成" : "")}</div>
-        <ol className="plan-roadmap-list">{roadmap.map((item, i) => <li key={i} className={i === 0 ? "is-now" : ""}>
-          <b>{item.stage}</b>{item.detail ? <span>{item.detail}</span> : null}
-          {item.acceptance ? <small className="plan-accept">验收：{item.acceptance}</small> : null}
-        </li>)}</ol>
-        <div className="plan-roadmap-hd">第一阶段的具体步骤</div>
-      </div> : null}
-      <ItemGroup arrowNavigation={false} className="plan-steps" highlight={false}>
-        {steps.map((step, index) => {
-          const kind = planStepKind(step, models);
-          const params = kind ? readPlanParams(step, kind, models) : null;
-          // 只有步骤 args 里显式写了模型才选中它；没写就显示「跟随助手默认」，不拿列表第一个冒充
-          const explicitSpec = kind ? findExplicitPlanModel(step, kind, models) : undefined;
-          // 选项仍可用默认 spec 算（比例/分辨率/张数），但不把默认模型名显示出来
-          const optionSpec = kind ? (explicitSpec || models.find((m) => m.kind === kind)) : undefined;
-          const kindModels = kind ? models.filter((m) => m.kind === kind) : [];
-          const rows = Array.isArray((step.args || {}).rows) ? ((step.args as Record<string, unknown>).rows as unknown[]).length : 0;
-          const modelName = explicitSpec ? (explicitSpec.vendor || splitModelId(explicitSpec.id).provider) + " · " + explicitSpec.name : "跟随助手默认";
-          const ratioOpts = kind ? (kind === "image" ? imageRatioOptions(optionSpec, params?.ratio || "") : videoRatioOptions(optionSpec, params?.ratio || "")) : [];
-          const resOpts = kind === "image" ? imageResolutionOptions(optionSpec, params?.resolution || "") : [];
-          const countOpts = kind === "image" && step.tool !== "batch_generate" ? countOptions(optionSpec, params?.count || 1) : [];
-          const durOpts = kind === "video" ? durationOptions(optionSpec, params?.duration || 5) : [];
-          const vResOpts = kind === "video" && planStepScope(step) === "settings" ? videoResOptions(optionSpec, params?.resolution || "") : [];
-          const modeOpts = kind === "video" && step.tool === "generate_video" ? videoModeOptions(optionSpec) : [];
-          const resolutionOpts = kind === "image" ? resOpts : vResOpts;
-          const included = !excluded.has(index);
-          return <Item className={"plan-step" + (included ? "" : " is-off")} key={index} size="xs">
-            <Checkbox aria-label={"执行第 " + (index + 1) + " 步"} checked={included} className="plan-step-check" disabled={busy} onCheckedChange={(checked) => toggleStep(index, Boolean(checked))} />
-            <span className="plan-step-num tnum">{index + 1}</span>
-            <ItemContent className="plan-step-body">
-              <div className="plan-step-head"><b>{step.description || step.tool}</b></div>
-              {step.tool === "run_skill_script" ? <SkillScriptBrief args={(step.args || {}) as Record<string, unknown>} /> : null}
-              {kind && params ? <div className="plan-params">
-                <PlanModelField models={kindModels} value={explicitSpec?.id || ""} busy={busy} onChange={(id) => change(index, { modelConfigId: id })} />
-                {modeOpts.length ? <PlanListField label="生成方式" busy={busy} current={params.mode}
-                  options={[{ value: "", label: "自动选择" }, ...modeOpts.map((item) => ({ value: item.value, label: item.label }))]}
-                  onChange={(value) => change(index, { mode: value })} /> : null}
-                {resolutionOpts.length ? <PlanListField label="分辨率" busy={busy} current={params.resolution}
-                  options={resolutionOpts.map((res) => ({ value: res, label: res }))}
-                  onChange={(value) => change(index, { resolution: value })} /> : null}
-                {ratioOpts.length ? <PlanRatioField options={ratioOpts} current={params.ratio} busy={busy} onChange={(value) => change(index, { ratio: value })} /> : null}
-                {countOpts.length ? <PlanListField label="张数" busy={busy} current={String(params.count)}
-                  options={countOpts.map((n) => ({ value: String(n), label: n + " 张" }))}
-                  onChange={(value) => change(index, { count: Number(value) })} /> : null}
-                {durOpts.length ? <PlanListField label="时长" busy={busy} current={String(params.duration)}
-                  options={durOpts.map((n) => ({ value: String(n), label: n + "s" }))}
-                  onChange={(value) => change(index, { duration: Number(value) })} /> : null}
-                {step.tool === "batch_generate" ? <div className="pnote">{"张数 = 表格 " + rows + " 行"}</div> : null}
-                {kind === "image" && step.tool !== "batch_generate" && optionSpec?.batchUnknown ? <div className="pnote">上限未知，以实际为准</div> : null}
-                {kind === "video" && !modeOpts.length ? <div className="pnote">生成方式：自动选择</div> : null}
-                {!kindModels.length ? <div className="pnote">当前没有可用的{kind === "video" ? "视频" : "图片"}模型，沿用助手默认</div> : null}
-                {explicitSpec && explicitSpec.specSource !== "spec" ? <div className="pnote">该模型未提供规格，比例/分辨率为推断</div> : null}
-              </div> : null}
-            </ItemContent>
-          </Item>;
-        })}
-      </ItemGroup>
-    </CardContent>
-    <CardFooter className="mc-foot">
-      {summary ? <div className="mc-summary">{summary}</div> : null}
-      <div className="mc-note">{plan.summary || (generation ? "将执行 " + steps.length + " 步，含 " + generation + " 次生成" : "将执行 " + steps.length + " 步画布操作")}</div>
-      {/* 理由 / 假设 / 自动推进说明：默认收进「为什么这样安排」，卡片先只给要做什么和执行按钮 */}
-      {(() => {
-        const why = [
-          roadmap.length > 1 ? "批准后会按整体方案自动推进后续阶段" + (totalGen ? "（整套约 " + totalGen + " 次生成，超出会再问你）" : "") : "",
-          reason && !(plan.summary || "").includes(reason.slice(0, 24)) ? "理由：" + reason : "",
-          assumptions.length ? "假设：" + assumptions.slice(0, 3).join("；") : "",
-        ].filter(Boolean);
-        return why.length ? <details className="mc-why-fold">
-          <summary>为什么这样安排</summary>
-          {why.map((w, k) => <div className="mc-why" key={k}>{w}</div>)}
-        </details> : null;
-      })()}
-      <div className="mc-actions">
-        <Button className="mc-btn-solid" disabled={busy || !keptCount} onClick={() => {
-          if (excluded.size === 0) {
-            onApprove(approvedSteps(steps, models));
-            return;
-          }
-          onApprove(approvedSteps(steps.filter((_, i) => !excluded.has(i)), models));
-        }} size="sm" variant="default"><Icon name="play" size="s" />{"执行 " + keptCount + " 步"}</Button>
-        <Button className="mc-btn-ghost" disabled={busy} onClick={onDiscard} size="sm" variant="ghost">先不做</Button>
-      </div>
-    </CardFooter>
-  </Card>;
+  const [openStep, setOpenStep] = useState<number | null>(null);
+  const [whyOpen, setWhyOpen] = useState(false);
+  const why = [
+    roadmap.length > 1 ? "批准后会按整体方案自动推进后续阶段" + (totalGen ? "（整套约 " + totalGen + " 次生成，超出会再问你）" : "") : "",
+    reason && !(plan.summary || "").includes(reason.slice(0, 24)) ? "理由：" + reason : "",
+    assumptions.length ? "假设：" + assumptions.slice(0, 3).join("；") : "",
+  ].filter(Boolean);
+  // 定稿：标题行 + 一句整体说明 + 就绪细条 + 编号步骤行（右侧参数小徽标）+ 「将执行… · 为什么这样做 ›」+ 先不做 / 按方案执行
+  const head = roadmap.length > 1
+    ? "整体方案 · " + roadmap.length + " 个阶段" + (totalGen ? " · 约 " + totalGen + " 次生成" : "")
+    : (generation ? "约 " + generation + " 次生成" : "") ;
+  const note = plan.summary || (generation ? "将执行 " + keptCount + " 步，含 " + generation + " 次生成" : "将执行 " + keptCount + " 步画布操作");
+  return <div className="message-card pc-card" data-plan-requires-confirmation>
+    <div className="pc-t">方案待你确认<small className="tnum">{steps.length} 步</small></div>
+    {head ? <div className="pc-d">{head}</div> : null}
+    <div className="pc-ready" role="progressbar" aria-label="方案就绪度" aria-valuenow={progressValue} title={readySteps + "/" + steps.length + " 步就绪"}><b style={{ width: progressValue + "%" }} /></div>
+    <div className="pc-steps">
+      {steps.map((step, index) => {
+        const kind = planStepKind(step, models);
+        const params = kind ? readPlanParams(step, kind, models) : null;
+        // 只有步骤 args 里显式写了模型才显示它；没写就是跟随助手默认，不拿列表第一个冒充
+        const explicitSpec = kind ? findExplicitPlanModel(step, kind, models) : undefined;
+        const optionSpec = kind ? (explicitSpec || models.find((m) => m.kind === kind)) : undefined;
+        const kindModels = kind ? models.filter((m) => m.kind === kind) : [];
+        const rows = Array.isArray((step.args || {}).rows) ? ((step.args as Record<string, unknown>).rows as unknown[]).length : 0;
+        const ratioOpts = kind ? (kind === "image" ? imageRatioOptions(optionSpec, params?.ratio || "") : videoRatioOptions(optionSpec, params?.ratio || "")) : [];
+        const resOpts = kind === "image" ? imageResolutionOptions(optionSpec, params?.resolution || "") : [];
+        const countOpts = kind === "image" && step.tool !== "batch_generate" ? countOptions(optionSpec, params?.count || 1) : [];
+        const durOpts = kind === "video" ? durationOptions(optionSpec, params?.duration || 5) : [];
+        const vResOpts = kind === "video" && planStepScope(step) === "settings" ? videoResOptions(optionSpec, params?.resolution || "") : [];
+        const modeOpts = kind === "video" && step.tool === "generate_video" ? videoModeOptions(optionSpec) : [];
+        const resolutionOpts = kind === "image" ? resOpts : vResOpts;
+        const included = !excluded.has(index);
+        const editable = !!kind || step.tool === "run_skill_script";
+        const open = openStep === index;
+        const tags = kind && params ? [
+          explicitSpec?.name || "",
+          params.ratio ? ratioDisplayLabel(params.ratio) : "",
+          kind === "video" ? (params.duration ? params.duration + "s" : "") : (params.resolution || ""),
+        ].filter(Boolean) : step.tool === "run_skill_script" ? ["脚本"] : [];
+        return <div className={"pc-step" + (included ? "" : " is-off") + (open ? " is-open" : "")} key={index} data-plan-step={index}>
+          <button type="button" className="pc-row" disabled={!editable} aria-expanded={editable ? open : undefined}
+            onClick={() => editable && setOpenStep(open ? null : index)}>
+            <span className="pc-n tnum">{index + 1}</span>
+            <span className="pc-name">{step.description || step.tool}</span>
+            {tags.length ? <span className="pc-p">{tags.map((t, k) => <span key={k}>{t}</span>)}</span> : null}
+          </button>
+          {open ? <div className="pc-edit">
+            <label className="pc-skip"><Checkbox aria-label={"执行第 " + (index + 1) + " 步"} checked={included} disabled={busy} onCheckedChange={(checked) => toggleStep(index, Boolean(checked))} />执行这一步</label>
+            {step.tool === "run_skill_script" ? <SkillScriptBrief args={(step.args || {}) as Record<string, unknown>} /> : null}
+            {kind && params ? <div className="plan-params">
+              <PlanModelField models={kindModels} value={explicitSpec?.id || ""} busy={busy} onChange={(id) => change(index, { modelConfigId: id })} />
+              {modeOpts.length ? <PlanListField label="生成方式" busy={busy} current={params.mode}
+                options={[{ value: "", label: "自动选择" }, ...modeOpts.map((item) => ({ value: item.value, label: item.label }))]}
+                onChange={(value) => change(index, { mode: value })} /> : null}
+              {resolutionOpts.length ? <PlanListField label="分辨率" busy={busy} current={params.resolution}
+                options={resolutionOpts.map((res) => ({ value: res, label: res }))}
+                onChange={(value) => change(index, { resolution: value })} /> : null}
+              {ratioOpts.length ? <PlanRatioField options={ratioOpts} current={params.ratio} busy={busy} onChange={(value) => change(index, { ratio: value })} /> : null}
+              {countOpts.length ? <PlanListField label="张数" busy={busy} current={String(params.count)}
+                options={countOpts.map((n) => ({ value: String(n), label: n + " 张" }))}
+                onChange={(value) => change(index, { count: Number(value) })} /> : null}
+              {durOpts.length ? <PlanListField label="时长" busy={busy} current={String(params.duration)}
+                options={durOpts.map((n) => ({ value: String(n), label: n + "s" }))}
+                onChange={(value) => change(index, { duration: Number(value) })} /> : null}
+              {step.tool === "batch_generate" ? <div className="pnote">{"张数 = 表格 " + rows + " 行"}</div> : null}
+              {kind === "image" && step.tool !== "batch_generate" && optionSpec?.batchUnknown ? <div className="pnote">上限未知，以实际为准</div> : null}
+              {!kindModels.length ? <div className="pnote">当前没有可用的{kind === "video" ? "视频" : "图片"}模型，沿用助手默认</div> : null}
+              {explicitSpec && explicitSpec.specSource !== "spec" ? <div className="pnote">该模型未提供规格，比例/分辨率为推断</div> : null}
+            </div> : null}
+          </div> : null}
+        </div>;
+      })}
+    </div>
+    <div className="pc-d pc-note">{note}{why.length || roadmap.length > 1 ? <> · <button type="button" className="pc-why" aria-expanded={whyOpen} onClick={() => setWhyOpen((v) => !v)}>为什么这样做 ›</button></> : null}</div>
+    {whyOpen ? <div className="pc-whybox">
+      {roadmap.length > 1 ? <ol className="pc-roadmap">{roadmap.map((item, i) => <li key={i}>
+        <b>{item.stage}</b>{item.detail ? <span>{item.detail}</span> : null}
+        {item.acceptance ? <small>验收：{item.acceptance}</small> : null}
+      </li>)}</ol> : null}
+      {why.map((w, k) => <div className="pc-whyline" key={k}>{w}</div>)}
+      {summary ? <div className="pc-whyline">{summary}</div> : null}
+    </div> : null}
+    <div className="pc-a">
+      <button type="button" className="pc-b" disabled={busy} onClick={onDiscard}>先不做</button>
+      <button type="button" className="pc-b is-s" disabled={busy || !keptCount} onClick={() => {
+        onApprove(approvedSteps(excluded.size ? steps.filter((_, i) => !excluded.has(i)) : steps, models));
+      }}>{excluded.size ? "执行 " + keptCount + " 步" : "按方案执行"}</button>
+    </div>
+  </div>;
 }
 
 function cloneSteps(steps: AgentTaskPlan["steps"]): PlanStep[] {

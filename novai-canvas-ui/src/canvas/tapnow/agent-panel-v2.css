@@ -552,6 +552,26 @@
 .cn-root #agent.ap2-agent .ap2-queue-btn[aria-label="立即发送"] { color: var(--fg); }
 
 .cn-root #agent.ap2-agent .ap2-ctxrow { gap: 5px; padding: 2px 2px 0; }
+/* 以图搜图：Boss 不要外面那层白色圆角胶囊底（.ap2-ctxrow 的卡片底），改成输入区里的一行纯文字 / 图标按钮。
+   无底色、无边框、无胶囊，hover 只变字色；只在选中图片节点时出现，空态不占一行。 */
+.cn-root #agent.ap2-agent .ap2-revlink {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 0 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--fg2);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: color var(--d-quick) var(--e-std);
+}
+.cn-root #agent.ap2-agent .ap2-revlink:hover { color: var(--hi); }
+.cn-root #agent.ap2-agent .ap2-revlink svg { width: 12px; height: 12px; opacity: 0.85; }
 .cn-root #agent.ap2-agent .ap2-input {
   border: 0;
   border-radius: 18px;
@@ -741,16 +761,22 @@
   transition: background var(--d-quick) var(--e-std), color var(--d-quick) var(--e-std);
 }
 .cn-root #agent.ap2-agent .ap2-voice-x:hover { background: var(--hover); color: var(--fg); }
-/* 录音 / 转写时右侧让位：底栏只剩「＋、语音、发送」 */
+/* 让位：只有右侧参数与上下文环收起，左侧 + / 文件夹 / 截图保持不动 */
 .cn-root #agent.ap2-agent .ap2-foot #aMode,
+.cn-root #agent.ap2-agent .ap2-foot #aThink,
+.cn-root #agent.ap2-agent .ap2-foot #aThinkLevel,
 .cn-root #agent.ap2-agent .ap2-foot #aModel,
 .cn-root #agent.ap2-agent .ap2-foot #aRing {
   transition: opacity .18s var(--e-std), width .18s var(--e-std), flex-basis .18s var(--e-std), padding .18s var(--e-std), background-color var(--d-quick) var(--e-std), color var(--d-quick) var(--e-std);
 }
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aMode,
+.cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aThink,
+.cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aThinkLevel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aModel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="recording"] #aRing,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aMode,
+.cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aThink,
+.cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aThinkLevel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aModel,
 .cn-root #agent.ap2-agent .ap2-foot[data-voice="transcribing"] #aRing {
   opacity: 0;
@@ -775,11 +801,9 @@
 }
 .cn-root #agent.ap2-agent .ap2-pill:hover { background: var(--sunken); color: var(--fg); }
 .cn-root #agent.ap2-agent .ap2-pill.icon { padding: 0; width: 30px; justify-content: center; }
-/* 底栏模型按钮：「模型名 · 强度」，窄面板时从中间收窄，不把用量环 / 语音 / 发送挤出去 */
-.cn-root #agent.ap2-agent .ap2-foot #aPlus { flex: 0 0 auto; }
-.cn-root #agent.ap2-agent .ap2-foot #aMode { flex: 0 0 auto; }
-.cn-root #agent.ap2-agent .ap2-foot #aModel { flex: 0 1 auto; min-width: 0; }
-.cn-root #agent.ap2-agent .ap2-amodel { min-width: 0; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 模型强度：档位文案（Max / 极高）不参与底栏挤压，窄面板也完整显示 */
+.cn-root #agent.ap2-agent .ap2-pill#aThinkLevel { flex: 0 0 auto; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-amodel { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cn-root #agent.ap2-agent .ap2-send {
   display: inline-flex;
   width: 34px;
@@ -991,6 +1015,36 @@
   flex-direction: column;
   gap: 3px;
   padding: 4px 0 2px 10px;
+}
+/* 原型 v2 的步骤行 / 思考正文：12.5 轻行、时间贴右，和折叠头用同一套间距 */
+.cn-root #agent.ap2-agent .ap2-proc-hd.is-static { cursor: default; }
+.cn-root #agent.ap2-agent .ap2-proc-hd.is-static:hover { background: transparent; color: var(--fg2); }
+.cn-root #agent.ap2-agent .ap2-proc-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--fg2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.cn-root #agent.ap2-agent .ap2-proc-row > svg { flex: none; align-self: center; color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-proc-row-text { min-width: 0; overflow-wrap: anywhere; }
+.cn-root #agent.ap2-agent .ap2-proc-row em {
+  margin-left: auto;
+  flex: none;
+  color: var(--fg3);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cn-root #agent.ap2-agent .ap2-proc-thought {
+  padding: 2px 0 4px;
+  color: var(--fg3);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .cn-root #agent.ap2-agent .ap2-steps { display: flex; flex-direction: column; gap: 2px; }
 .cn-root #agent.ap2-agent .ap2-step {
@@ -1931,34 +1985,8 @@
 .cn-root #agent.ap2-agent .ap2-sugs { align-items: flex-start; }
 .cn-root #agent.ap2-agent .ap2-sug { display: inline-flex; align-items: center; width: auto; flex: 0 0 auto; }
 
-/* 下一步建议只用文字（用户 2026-11 明确）：不做按钮、不可点、没有底色 */
-.cn-root #agent.ap2-agent .ap2-sugs.ap2-sugs-text { display: block; margin: 6px 0 2px; padding: 0; }
-.cn-root #agent.ap2-agent .ap2-sugs-hd {
-  display: block;
-  margin-bottom: 2px;
-  color: var(--fg3);
-  font-size: 11px;
-  line-height: 1.5;
-  letter-spacing: .02em;
-}
-.cn-root #agent.ap2-agent .ap2-sug-text {
-  position: relative;
-  margin: 2px 0;
-  padding-left: 11px;
-  color: var(--fg2);
-  font-size: 12.5px;
-  line-height: 1.65;
-}
-.cn-root #agent.ap2-agent .ap2-sug-text::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: .62em;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--fg3);
-}
+/* 下一步建议：原型 v2 的胶囊按钮（点一下直发；助手忙时按既有队列语义排到下一条） */
+.cn-root #agent.ap2-agent .ap2-sugs-acts { margin: 8px 0 2px; }
 
 /* ═══════════════════════════════════════════════════════════════════════
    menu-check 修复：消息区卡片弹层（#pop.agent-pop / param-pop / combo-pop / gen-pop）
@@ -2681,6 +2709,8 @@
 @keyframes ap2GenSweep { to { transform: translateX(100%); } }
 
 .cn-root #agent.ap2-agent .ap2-gens-meta { margin: 2px 0 0; font-size: 11.5px; line-height: 16px; }
+.cn-root #agent.ap2-agent .ap2-gens-count { color: var(--fg3); font-size: 11.5px; text-decoration: none; }
+.cn-root #agent.ap2-agent .ap2-gens-count:hover { color: var(--fg2); text-decoration: underline; }
 .cn-root #agent.ap2-agent .ap2-link {
   padding: 0;
   border: 0;
@@ -2698,12 +2728,12 @@
 
 /* ── 多 agent：一行一个（名字 / 在做什么 / 右侧状态）+ 3px 细进度条 ───── */
 .cn-root #agent.ap2-agent .ap2-workers { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; }
-.cn-root #agent.ap2-agent .ap2-worker { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.cn-root #agent.ap2-agent .ap2-worker-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--fg2); font-size: 12.5px; line-height: 17px; }
+.cn-root #agent.ap2-agent .ap2-worker { display: block; min-width: 0; }
+.cn-root #agent.ap2-agent .ap2-worker-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--fg2); font-size: 12.5px; line-height: 17px; padding: 3px 0; }
 .cn-root #agent.ap2-agent .ap2-worker-name { flex: 0 1 auto; max-width: 42%; overflow: hidden; color: var(--fg); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.cn-root #agent.ap2-agent .ap2-worker-line { min-width: 0; flex: 1; overflow: hidden; color: var(--fg2); text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-worker-line { min-width: 0; flex: 0 1 auto; overflow: hidden; color: var(--fg2); text-overflow: ellipsis; white-space: nowrap; }
 .cn-root #agent.ap2-agent .ap2-worker-state { flex: none; color: var(--fg3); font-size: 11.5px; }
-.cn-root #agent.ap2-agent .ap2-worker-bar { display: block; height: 3px; overflow: hidden; border-radius: 2px; background: var(--sunken); }
+.cn-root #agent.ap2-agent .ap2-worker-bar { display: block; flex: 1 1 20px; min-width: 20px; align-self: center; height: 3px; overflow: hidden; border-radius: 2px; background: var(--sunken); }
 .cn-root #agent.ap2-agent .ap2-worker-bar b { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--fg2); transform-origin: left center; transition: transform .3s var(--e-std); }
 .cn-root #agent.ap2-agent .ap2-worker-bar.is-idle b { width: 32%; animation: ap2WorkerIdle 1.5s ease-in-out infinite; transform: none; }
 @keyframes ap2WorkerIdle { 0%, 100% { opacity: .3; } 50% { opacity: .9; } }
@@ -2810,17 +2840,18 @@
 .cn-root #agent.ap2-agent .ap2-qa-head { display: flex; align-items: center; gap: 6px; color: var(--fg3); font-size: 11px; line-height: 15px; }
 .cn-root #agent.ap2-agent .ap2-qa-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 .cn-root #agent.ap2-agent .ap2-qa-q { color: var(--fg); font-size: 13px; font-weight: 500; line-height: 1.55; }
-.cn-root #agent.ap2-agent .ap2-qa-opts { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; }
+.cn-root #agent.ap2-agent .ap2-qa-opts { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; }
 .cn-root #agent.ap2-agent .ap2-qa-opt {
   position: relative;
   display: flex;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  padding: 8px 26px 8px 11px;
+  padding: 7px 14px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 999px;
   background: var(--sunken);
   color: var(--fg);
   font: inherit;
@@ -2830,7 +2861,7 @@
 }
 .cn-root #agent.ap2-agent .ap2-qa-opt:hover { background: var(--hover); }
 /* 选中态：半透明软底 + 文字提亮加重 + 一颗对勾，不画描边 */
-.cn-root #agent.ap2-agent .ap2-qa-opt[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.cn-root #agent.ap2-agent .ap2-qa-opt[aria-pressed="true"] { padding-right: 30px; background: color-mix(in srgb, var(--fg) 10%, transparent); }
 .cn-root #agent.ap2-agent .ap2-qa-opt:active { transform: scale(.995); }
 .cn-root #agent.ap2-agent .ap2-qa-opt:disabled { opacity: .55; cursor: default; transform: none; }
 .cn-root #agent.ap2-agent .ap2-qa-opt-t { font-size: 12.5px; font-weight: 500; line-height: 18px; }
@@ -3356,3 +3387,51 @@
   .cn-root #pop.model-pop .ap2-dev-switch::after { transition: none; }
 }
 
+
+/* ═══════════════════════════════════════════════════════════════════════
+   消息区对齐定稿（2026-11-29，对照「助手消息区 · 定稿」页面）
+   ═══════════════════════════════════════════════════════════════════════ */
+/* 下一步建议只用文字（用户 2026-11 明确）：不做按钮、不可点、没有底色 */
+.cn-root #agent.ap2-agent .ap2-sugs.ap2-sugs-text { display: block; margin: 6px 0 2px; padding: 0; }
+.cn-root #agent.ap2-agent .ap2-sugs-hd { display: block; margin-bottom: 2px; color: var(--fg3); font-size: 11px; line-height: 1.5; letter-spacing: .02em; }
+.cn-root #agent.ap2-agent .ap2-sug-text { position: relative; margin: 2px 0; padding-left: 11px; color: var(--fg2); font-size: 12.5px; line-height: 1.65; }
+.cn-root #agent.ap2-agent .ap2-sug-text::before { content: ""; position: absolute; left: 2px; top: .62em; width: 3px; height: 3px; border-radius: 50%; background: var(--fg3); }
+
+/* 过程行：箭头平时隐藏，悬停或展开时出现（展开朝下） */
+.cn-root #agent.ap2-agent .ap2-trc-row .ap2-trc-trigger .ap2-trc-caret { opacity: 0; transition: rotate .1s var(--e-std), opacity .1s var(--e-std); }
+.cn-root #agent.ap2-agent .ap2-trc-row .ap2-trc-trigger:hover .ap2-trc-caret,
+.cn-root #agent.ap2-agent .ap2-trc-row .ap2-trc-trigger:focus-visible .ap2-trc-caret,
+.cn-root #agent.ap2-agent .ap2-trc-row .ap2-trc-trigger[aria-expanded="true"] .ap2-trc-caret { opacity: 1; }
+/* 右侧小徽标（+7 / 38s / ×3）和运行中计时 */
+.cn-root #agent.ap2-agent .ap2-trc-badge { flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; background: var(--sunken); color: var(--fg3); font-size: 10.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.cn-root #agent.ap2-agent .ap2-trc-timer { flex: none; color: var(--fg3); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 做完摘要：左边箭头 + 文字 + 右侧延伸细线 */
+.cn-root #agent.ap2-agent .ap2-trc-chainhd { display: flex; align-items: center; gap: 8px; width: 100%; }
+.cn-root #agent.ap2-agent .ap2-trc-chainhd > .ap2-trc-caret { display: none; }
+.cn-root #agent.ap2-agent .ap2-trc-chainhd::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.cn-root #agent.ap2-agent .ap2-trc-chainhd .ap2-trc-line { flex: none; }
+.cn-root #agent.ap2-agent .ap2-trc-chainchev { transition: rotate .1s var(--e-std); }
+.cn-root #agent.ap2-agent .ap2-trc-chainhd[aria-expanded="true"] .ap2-trc-chainchev,
+.cn-root #agent.ap2-agent .ap2-trc-chainhd[data-panel-open] .ap2-trc-chainchev { rotate: 90deg; }
+/* 前面 N 步：灰字写做过什么 */
+.cn-root #agent.ap2-agent .ap-pol-fold .ap-pol-fold-t { flex: none; color: var(--fg); font-weight: 500; }
+.cn-root #agent.ap2-agent .ap-pol-fold .ap-pol-fold-d { flex: 1; min-width: 0; overflow: hidden; color: var(--fg3); text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap-pol-fold .ap-pol-fold-hint { display: none; }
+/* 失败：一个块，首行加粗原因，第二行说怎么处理 */
+.cn-root #agent.ap2-agent .ap-pol-retry .ap-pol-retry-hd { display: none; }
+.cn-root #agent.ap2-agent .ap-pol-retry .ap-pol-retry-why { color: var(--fg); font-weight: 500; font-size: 12px; }
+.cn-root #agent.ap2-agent .ap-pol-retry .ap-pol-retry-how { margin-top: -4px; color: var(--fg2); font-size: 11.5px; line-height: 1.5; }
+/* 多 agent：一个工人一行（序号 / 名字 / 在做什么 / 状态），没有进度条 */
+.cn-root #agent.ap2-agent .ap2-subagents { gap: 1px; margin: 4px 0 2px; }
+.cn-root #agent.ap2-agent .ap2-subagent { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; color: var(--fg2); font-size: 12.5px; line-height: 18px; }
+.cn-root #agent.ap2-agent .ap2-subagent-no { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; background: var(--sunken); color: var(--fg2); font-size: 10.5px; }
+.cn-root #agent.ap2-agent .ap2-subagent-name { flex: none; max-width: 40%; overflow: hidden; color: var(--fg); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-subagent-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-subagent-state { flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; background: var(--sunken); color: var(--fg3); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.cn-root #agent.ap2-agent .ap2-subagent.is-bad .ap2-subagent-state { color: var(--bad); }
+.cn-root #agent.ap2-agent .ap2-subagent.is-wait { color: var(--fg3); }
+.cn-root #agent.ap2-agent .ap2-subagent.is-wait .ap2-subagent-name { color: var(--fg3); }
+@media (prefers-reduced-motion: reduce) {
+  .cn-root #agent.ap2-agent .ap2-trc-row .ap2-trc-trigger .ap2-trc-caret,
+  .cn-root #agent.ap2-agent .ap2-trc-chainchev { transition: none; }
+}

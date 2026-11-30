@@ -8,7 +8,6 @@
  */
 import * as React from "react";
 import { cn } from "cn";
-import { IconChevronRight } from "@tabler/icons-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/hexta/collapsible";
 
 function Trace({ className, ...props }: React.ComponentProps<"div">) {
@@ -38,7 +37,7 @@ function TraceCollapsible({ className, ...props }: React.ComponentProps<typeof C
 function TraceCollapsibleTrigger({ className, children, ...props }: React.ComponentProps<typeof CollapsibleTrigger>) {
   return <CollapsibleTrigger data-slot="trace-collapsible-trigger" className={cn("ap2-trc-trigger", className)} {...props}>
     {children}
-    <TraceIcon className="ap2-trc-caret"><IconChevronRight size={11} stroke={1.7} /></TraceIcon>
+    <TraceIcon className="ap2-trc-caret"><svg className="ap2-pi is-s" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg></TraceIcon>
   </CollapsibleTrigger>;
 }
 

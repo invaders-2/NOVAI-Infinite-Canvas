@@ -37,7 +37,7 @@ import "./message-cards.css";
  */
 /** 行 = 一个节点这次要用的全部参数 + 卡片自己的展开状态；参数默认值读节点现有 params，读不到按模型能力第一档 */
 type Row = ApproveRow & { editing: boolean; open: boolean };
-type NodeInfo = { node_id: string; title: string; kind: string; prompt?: string };
+type NodeInfo = { node_id: string; title: string; kind: string; prompt?: string; /** 批量节点（表格驱动）的行数：每行按「张数」各出一次 */ rows?: number };
 /** 参数的一个可选值：写回动作由选项自己带着，字段和「更多设置」共用同一份定义 */
 type ParamChoice = { value: string; label: string; shape?: ReactNode; pick: () => void };
 /** 行里的一项参数：标签 + 当前值 + 可选项（核心项走字段弹层，折叠项走「更多设置」里的分段按钮） */
@@ -447,9 +447,10 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     rows.forEach((r, i) => {
       const k = kinds[i];
       if (!r.on || !k) return;
-      if (k === "image") count.image += Math.max(1, Math.round(Number(r.count) || 1));
-      else if (k === "video") count.video += Math.max(1, Math.round(Number(r.times) || 1));
-      else count[k] += 1;
+      const lines = Math.max(1, Math.round(Number(infoOf(steps[i])?.rows) || 1));
+      if (k === "image") count.image += lines * Math.max(1, Math.round(Number(r.count) || 1));
+      else if (k === "video") count.video += lines * Math.max(1, Math.round(Number(r.times) || 1));
+      else count[k] += lines;
     });
     return count;
   }, [rows, key]);
@@ -695,16 +696,18 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     const showUnified = !!kind && size > 1;
     const unifiedCount = kind ? unifiedCountOf(kind) : 0;
     return <section className="gen-group" key={kind || "other"} data-gen-group={kind || "other"}>
-      <div className="gen-group-hd">{label + " · " + size + " 个"}</div>
-      {bulkKind || showUnified ? <div className="gen-fields gen-bulk" data-gen-unify-row>
-        {bulkKind ? <GenField wide={!showUnified} label="统一模型" text={bulkName || "统一选择模型"} empty={!bulkValue} busy={busy}
-          onClick={openModels(byKind(bulkKind), bulkValue, (v) => setAll(bulkKind, v), "统一选择模型")} /> : null}
-        {showUnified && kind ? <GenField label="统一设置" wide={!bulkKind} busy={busy}
-          text={unifiedCount ? "改过 " + unifiedCount + " 项" : "保持不改"}
-          ariaLabel={(KIND_LABEL[kind] || "节点") + " · 统一设置"}
-          attrs={{ "data-gen-unify": kind, "data-gen-unify-count": unifiedCount }}
-          onClick={openUnified(kind)} /> : null}
-      </div> : null}
+      {/* 定稿：组标题右侧两个小胶囊「统一模型 ▾ / 统一设置 ▾」，当前值放悬停提示 */}
+      <div className="gen-group-hd">{label + " · " + size + " 个"}
+        {bulkKind || showUnified ? <span className="gen-uni" data-gen-unify-row>
+          {bulkKind ? <button type="button" className="gen-uni-b" disabled={busy} data-empty={bulkValue ? undefined : "true"}
+            title={bulkName ? "统一模型：" + bulkName : "统一选择模型"} aria-label="统一模型"
+            onClick={openModels(byKind(bulkKind), bulkValue, (v) => setAll(bulkKind, v), "统一选择模型")}>统一模型<Icon name="down" size="xs" /></button> : null}
+          {showUnified && kind ? <button type="button" className="gen-uni-b" disabled={busy}
+            title={unifiedCount ? "统一设置：改过 " + unifiedCount + " 项" : "统一设置：保持不改"}
+            aria-label={(KIND_LABEL[kind] || "节点") + " · 统一设置"} data-gen-unify={kind} data-gen-unify-count={unifiedCount}
+            onClick={openUnified(kind)}>统一设置{unifiedCount ? <i className="gen-more-dot" aria-hidden="true" /> : null}<Icon name="down" size="xs" /></button> : null}
+        </span> : null}
+      </div>
       <ItemGroup arrowNavigation={false} className="gen-list" highlight={false}>
         {group.indices.map(rowOf)}
       </ItemGroup>
@@ -726,8 +729,8 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
     <div className="gen-foot" data-gen-foot>
       <div className="gen-foot-note" data-gen-total={totalText}>{footNote}</div>
       <div className="mc-actions gen-foot-actions">
-        <Button className="mc-btn-solid" disabled={busy || !allReady} onClick={approve} size="sm" variant="default"><Icon name="play" size="s" />{"执行生成" + (picked && picked < steps.length ? " " + picked + " 个" : "")}</Button>
-        <Button className="mc-btn-ghost" disabled={busy} onClick={onDiscard} size="sm" variant="ghost">先不生成</Button>
+        <button type="button" className="pc-b" disabled={busy} onClick={onDiscard}>先不生成</button>
+        <button type="button" className="pc-b is-s" disabled={busy || !allReady} onClick={approve}><Icon name="play" size="s" />{"执行生成" + (picked && picked < steps.length ? " " + picked + " 个" : "")}</button>
       </div>
     </div>
   </Card>;

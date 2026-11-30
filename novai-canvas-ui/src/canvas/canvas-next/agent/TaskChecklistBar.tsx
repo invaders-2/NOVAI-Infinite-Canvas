@@ -34,10 +34,10 @@ export function TaskChecklistBar({ items, status, open, onToggle }: {
                     <path className="checklist-glyph-tick" d="M7.5 12.25 10.5 15.25 16.75 8.75" pathLength={1} fill="none" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
             </span>
-            <span className="checklist-bar-title">任务清单</span>
-            <span className="checklist-bar-count tnum" data-complete={allDone ? "1" : undefined}>{done + "/" + total}</span>
+            {/* 用户 11-29 定：不做卡片，一行灰字「第 2/5 步 · 在做什么」，点开才列步骤 */}
+            <span className="checklist-bar-count tnum" data-complete={allDone ? "1" : undefined}>{running && !settled ? "第 " + Math.min(done + 1, total) + "/" + total + " 步" : done + "/" + total + " 步"}</span>
             <span aria-hidden="true" className="checklist-bar-dot">·</span>
-            <span className="checklist-bar-hint" title={hint}>{hint}</span>
+            <span className="checklist-bar-hint" title={hint}>{hint.replace(/^正在做：/, "")}</span>
             <span aria-hidden="true" className="checklist-bar-caret">{<Icon name="down" size="xs" />}</span>
         </button>
         {/* 常驻挂载：开合走 grid-template-rows 的高度过渡，不做 display 硬切 */}
