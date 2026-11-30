@@ -1632,6 +1632,69 @@ class WorkerStepEvidenceTests(unittest.TestCase):
         self.assertEqual(s["planned_generations"], 1, "只有工人建的那张待生成卡片")
 
 
+class PlannedSourceTests(unittest.TestCase):
+    """planned_source：报告里要能看出计划生成是 step 事件算的、还是 after 快照兜底的。"""
+
+    def _brain_events(self):
+        return [
+            {"event": "run_start", "data": {"run_id": "brain_1", "engine": "codex"}},
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_dispatch_worker",
+                                             "args": {"task": "分镜表", "credits": 6}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "changes": {"workers": [
+                {"worker_id": "wrk_1", "run_id": "wrk_1", "status": "done"}]}}},
+        ]
+
+    def _snapshot_after(self):
+        return {"nodes": [
+            {"id": "tbl", "kind": "table", "data": {"table": {"rows": [{}] * 8}}},
+            {"id": "card", "kind": "image", "data": {"gen": {"prompt": "", "hist": []}}},
+        ], "connections": [{"from": "tbl", "to": "card"}]}
+
+    def test_worker_steps_mark_planned_source_steps(self):
+        run = {"events": self._brain_events(), "before": {"nodes": []},
+               "after": {"nodes": [], "connections": []}, "seconds": 1.0, "error": "",
+               "worker_steps": {"wrk_1": [
+                   {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                                                    "args": {"type": "image"}}}]}}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["worker_evidence"]["source"], "worker_steps")
+        self.assertEqual(s["planned_generations"], 1)
+        self.assertEqual(s["planned_source"], "steps")
+        record = agent_eval._result_record({"id": "mt", "title": "mt", "category": "x"}, 0, run, s,
+                                           {"passed": True, "score": 1.0, "checks": []})
+        self.assertEqual(record["planned_source"], "steps", "report.json 的 run 也要带 planned_source")
+        report = agent_eval.build_report([record], {"provider": "p", "model": "m", "engine": "codex"})
+        self.assertEqual(report["runs"][0]["planned_source"], "steps")
+
+    def test_after_snapshot_fallback_marks_planned_source_snapshot(self):
+        run = {"events": self._brain_events(), "before": {"nodes": []},
+               "after": self._snapshot_after(), "seconds": 1.0, "error": ""}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["worker_evidence"]["source"], "after_snapshot")
+        self.assertEqual(s["planned_generations"], 8)
+        self.assertEqual(s["planned_source"], "snapshot")
+
+    def test_main_steps_plus_worker_snapshot_marks_both(self):
+        events = self._brain_events()
+        events.insert(1, {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+                                                          "args": {"type": "image"}}})
+        run = {"events": events, "before": {"nodes": []}, "after": self._snapshot_after(),
+               "seconds": 1.0, "error": ""}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["worker_evidence"]["source"], "after_snapshot")
+        self.assertEqual(s["planned_generations"], 9, "主脑 1 张 + 快照兜底 8 行")
+        self.assertEqual(s["planned_source"], "both")
+
+    def test_no_planned_defaults_to_steps(self):
+        s = agent_eval.summarize_run({"events": [
+            {"event": "run_start", "data": {"run_id": "solo"}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1}}],
+            "before": {"nodes": []}, "after": {"nodes": [], "connections": []},
+            "seconds": 1.0, "error": ""})
+        self.assertEqual(s["planned_generations"], 0)
+        self.assertEqual(s["planned_source"], "steps")
+
+
 class FetchWorkerStepsTests(unittest.TestCase):
     """取工人 step 的失败面：404 / 连不上 / 形状不对都必须返回 []，不能把用例拖失败。"""
 

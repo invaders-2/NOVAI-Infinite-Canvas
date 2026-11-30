@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-30-5"
+PROMPT_VERSION = "2026-11-30-6"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -189,6 +189,10 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
     canvas_action(action="group", params={"node_ids": ["<节点id1>", "<节点id2>"]})。
     要收进去的节点写在 params.node_ids（至少 2 个）；顶层 node_ids 也认，参数名以服务端 schema 为准。
     **只改标题不等于分组**：update_node 只是改标题，节点还是散的，必须调 group 才真的收成一组。
+    **分组不要求已生成**：待生成的图片卡、表格、批量节点都能直接收组，服务端只拒「成员本身是分组」和「已在别的分组里」。
+    用户说「把这 N 张收成一组」时，这 N 张如果还是待生成卡就收这些卡；如果是用批量做的（表格 + 批量节点），
+    就把表格和批量节点收进去。
+    不要以「还没生成」为由不做或反问。
   - 其它常用：换机位 angle；重打光 relight；白膜做产品图 / 人物人台 →
     whitemodel(tier=blockout / mannequin)；更清晰 upscale / enhance；抠图换背景 cutout / cutout_batch。
   - 用户点名了上面这类效果时，**先用对应的 canvas_action**，不要建一张通用生图卡代替；

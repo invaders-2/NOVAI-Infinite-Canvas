@@ -54276,7 +54276,8 @@ AGENT_TOOLS["canvas_action"] = {
         "node_id": {"type": "string", "description": "要处理的节点 id：图片组件填图片节点，视频动作（video_replace / video_extend 等）"
                                                         "填有结果的视频节点；group / stack 不用填"},
         "node_ids": {"type": "array", "items": {"type": "string"},
-                     "description": "group / stack：要收进去的节点 id；cutout_batch：要一起抠图的图片节点（1–50 个，一次给全）"},
+                     "description": "group / stack：要收进去的节点 id（待生成的节点也可以收组，待生成卡 / 表格 / 批量节点都行）；"
+                                    "cutout_batch：要一起抠图的图片节点（1–50 个，一次给全）"},
         "folder": {"type": "string", "description": "cutout_batch：可选导出目录（必须落在本次运行的授权文件夹内；不传自动导出到第一个授权文件夹/白底导出；同名文件不覆盖，自动加 (1)/(2)）"},
         # MCP 侧把工具描述截成第一句（Codex 看不到上面那段参数说明），参数名必须落在 schema 里；
         # 视频动作的参数给全，模型才不会只传 action、把 params 留空（评测 0420 视频替换就是这么 400 的）
@@ -54380,7 +54381,8 @@ AGENT_TOOLS["canvas_action"] = {
                                                 "如 {\"<节点id>\": \"SKU-A001\"}"},
                        "node_ids": {"type": "array", "items": {"type": "string"},
                                     "description": "cutout_batch / group / stack：节点 id 列表"
-                                                   "（顶层也有 node_ids，两处都认；cutout_batch 一次给全 1–50 个）"},
+                                                   "（顶层也有 node_ids，两处都认；cutout_batch 一次给全 1–50 个；"
+                                                   "group 的节点待生成也可以收组）"},
                        "folder": {"type": "string",
                                   "description": "cutout_batch：可选导出目录（必须是本次运行授权文件夹内的绝对路径；"
                                                  "不传自动导出到第一个授权文件夹/白底导出）"},

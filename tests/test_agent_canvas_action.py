@@ -49,6 +49,12 @@ def image_node(nid, url, x=0, y=0, title="商品图"):
             "data": {"gen": {"title": title, "prompt": "", "hist": [{"url": url}], "hi": 0}}}
 
 
+def pending_image_node(nid, x=0, y=0, title="待生成海报"):
+    return {"id": nid, "kind": "image", "type": "smart-image", "x": x, "y": y, "w": 240, "h": 240,
+            "text": title,
+            "data": {"agentPending": True, "gen": {"title": title, "prompt": "海报", "hist": [], "hi": 0}}}
+
+
 def new_canvas(nodes):
     cid = "c-ca-" + uuid.uuid4().hex[:8]
     main.save_canvas({"id": cid, "title": "组件", "kind": "beat", "updated_at": int(main.time.time() * 1000),
@@ -122,6 +128,41 @@ class GroupTests(unittest.TestCase):
         self.assertNotIn("stack", g.get("data") or {})
         self.assertLessEqual(g["x"], 0)
         self.assertGreaterEqual(g["x"] + g["w"], 640)
+
+    def test_group_pending_image_cards_without_results(self):
+        """待生成的图片卡（agentPending、还没有结果图）也能直接收组，不依赖生成结果。"""
+        cid = new_canvas([pending_image_node("p1", 0, 0, "沙滩海报"),
+                          pending_image_node("p2", 300, 0, "雪山海报")])
+        res = run({"canvas_id": cid, "action": "group", "node_ids": ["p1", "p2"]})
+        self.assertEqual(res["status"], "done")
+        canvas = main.load_canvas(cid)
+        g = main._agent_find_node(canvas, res["node_id"])
+        self.assertEqual(g["kind"], "group")
+        self.assertEqual(g["children"], ["p1", "p2"])
+        for nid in ("p1", "p2"):
+            node = main._agent_find_node(canvas, nid)
+            self.assertIs(node["data"].get("agentPending"), True)
+            self.assertEqual(node["data"]["gen"]["hist"], [], "待生成卡没有结果图也要能收组")
+
+    def test_group_pending_table_and_batch_node(self):
+        """用批量做的（表格 + 批量节点）收组：表格和批量节点一起进去，不要求已经生成。"""
+        table = {"id": "tbl", "kind": "table", "type": "table", "x": 0, "y": 0, "w": 640, "h": 340,
+                 "text": "白色运动鞋海报", "data": {"table": {
+                     "kind": "table", "title": "白色运动鞋海报", "columns": ["提示词"],
+                     "rows": [["沙滩"], ["雪山"], ["城市"], ["原木桌面"], ["水泥墙"]]}}}
+        batch = {"id": "bat", "kind": "image", "type": "smart-image", "x": 700, "y": 0, "w": 240, "h": 240,
+                 "text": "白色运动鞋海报 · 5个场景",
+                 "data": {"gen": {"title": "白色运动鞋海报 · 5个场景", "prompt": "", "hist": [], "hi": 0},
+                          "batch": {"settings": {}, "journal": None}}}
+        cid = new_canvas([table, batch])
+        res = run({"canvas_id": cid, "action": "group", "node_ids": ["tbl", "bat"]})
+        canvas = main.load_canvas(cid)
+        g = main._agent_find_node(canvas, res["node_id"])
+        self.assertEqual(g["children"], ["tbl", "bat"], "表格 + 批量节点一起收进组")
+        self.assertEqual(main._agent_find_node(canvas, "tbl")["kind"], "table")
+        self.assertEqual(main._agent_find_node(canvas, "bat")["kind"], "image")
+        self.assertEqual(main._agent_find_node(canvas, "bat")["data"]["gen"]["hist"], [],
+                         "批量节点还没有生成结果也照样收组")
 
 
 class LocalImageTests(unittest.TestCase):

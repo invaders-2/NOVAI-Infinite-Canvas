@@ -257,6 +257,15 @@ class PromptContractTests(unittest.TestCase):
                        "装上模型", "本地抠图", "不要只停在「请去下载」"):
             self.assertIn(needle, text)
 
+    def test_group_accepts_pending_nodes_and_version_bumped(self):
+        """收组不要求已生成：待生成卡 / 表格 / 批量节点都能收；不能拿「还没生成」当借口不做。"""
+        text = self.text
+        for needle in ("不要求已生成", "待生成", "待生成的图片卡", "表格 + 批量",
+                       "不要以「还没生成」为由"):
+            self.assertIn(needle, text)
+        self.assertIn("把这 N 张收成一组", text)
+        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-11-30-6")
+
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",
                        "花钱先估算", "技能照旧", "授权文件夹"):

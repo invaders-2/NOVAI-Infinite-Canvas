@@ -1993,6 +1993,7 @@ def summarize_run(run, main=None):
                     pass
         planned_generations = max(planned_units, generations)
     planned_generations = max(int(planned_generations or 0), int(generations or 0))
+    main_planned = int(planned_generations or 0)
 
     # 多 agent：工人的动作 / 计划生成也要算进这条用例。主脑总线只有截短的 worker 进度行，
     # 所以优先按 done.changes.workers 的 run_id 回后端取工人 step（run.worker_steps）；
@@ -2029,6 +2030,22 @@ def summarize_run(run, main=None):
         # 多轮时 planned 是逐轮相加的，轮内已经算过工人的，这里不再重复加
         planned_generations = int(planned_generations or 0) + int(worker_planned)
         added_worker_planned = int(worker_planned)
+    # planned_source：计划生成的口径来源。step 事件（主 run / 工人）算出来的记 steps，
+    # 只有 after 快照兜底贡献了 planned 的记 snapshot，两者都贡献记 both；
+    # 完全没有 planned 也记 steps（默认口径）。多轮按逐轮来源汇总。
+    snapshot_planned = int(worker_planned) if worker_source == "after_snapshot" else 0
+    worker_steps_planned = int(worker_planned) if worker_source == "worker_steps" else 0
+    if len(turns) > 1:
+        turn_sources = {str(turn.get("planned_source") or "") for turn in turns}
+        has_snapshot = any(src in ("snapshot", "both") for src in turn_sources)
+        has_steps = any(src in ("steps", "both") for src in turn_sources)
+        planned_source = "both" if (has_snapshot and has_steps) else ("snapshot" if has_snapshot else "steps")
+    elif snapshot_planned and (main_planned or worker_steps_planned):
+        planned_source = "both"
+    elif snapshot_planned:
+        planned_source = "snapshot"
+    else:
+        planned_source = "steps"
     worker_evidence = {"source": worker_source, "workers": workers_with_steps,
                        "steps": worker_step_count, "actions": added_actions,
                        "planned_generations": added_worker_planned}
@@ -2086,6 +2103,7 @@ def summarize_run(run, main=None):
         "connections": conns,
         "generations": generations,
         "planned_generations": planned_generations,
+        "planned_source": planned_source,
         "limit_hit": bool(limit_hits),
         "limit_hits": limit_hits,
         "limit_approvals": limit_approvals,
@@ -2681,6 +2699,7 @@ def _result_record(case, attempt, run, summary, scored):
             "autonomy": run.get("autonomy", ""), "budget_grant": run.get("budget_grant"),
             "plan": summary.get("plan", False), "generations": summary["generations"],
             "planned_generations": summary.get("planned_generations", summary["generations"]),
+            "planned_source": summary.get("planned_source") or "steps",
             "limit_hit": bool(summary.get("limit_hit")),
             "limit_hits": int(summary.get("limit_hits") or 0),
             "limit_approvals": int(summary.get("limit_approvals") or 0),
