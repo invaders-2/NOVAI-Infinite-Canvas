@@ -165,7 +165,7 @@ import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
 import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskHeartbeat, taskMessageStream, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
-import { AUTO_MODEL_ID, modelRefName, modelRouteHint, parseModelRoute, type ModelRoute } from "../canvas-next/agent/modelRoute";
+import { AUTO_MODEL_ID, modelRefName, parseModelRoute, type ModelRoute } from "../canvas-next/agent/modelRoute";
 import { brandNeutralText } from "../canvas-next/errorText";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
 import { RuntimePlanCard } from "../canvas-next/agent/RuntimePlanCard";
@@ -2113,14 +2113,18 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
   /* 父层 route 变了（保存 / 恢复后写回缓存）才同步；只在它变化时覆盖，不冲掉本地正在改的状态 */
   useEffect(() => setRoute(modelRoute), [modelRoute]);
   const tierValue = (key: "light" | "strong") => (route ? (key === "light" ? route.light : route.strong) : "");
-  const tierAutoLabel = (key: "light" | "strong") => "自动（" + ((key === "light" ? route?.resolved.lightLabel : route?.resolved.strongLabel) || "按任务难度") + "）";
+  /** 这一档后端实际会用的模型名：手选就是手选那个，自动就是识别结果 */
+  const tierResolved = (key: "light" | "strong") => {
+    const label = key === "light" ? route?.resolved.lightLabel : route?.resolved.strongLabel;
+    const ref = key === "light" ? route?.resolved.light : route?.resolved.strong;
+    return (label || "").trim() || (ref ? modelRefName(ref) : "");
+  };
+  /** 子行右侧的值：只有模型名，不写任何说明句（单模型 / 缺一档都靠两行同名看出来） */
   const tierLabel = (key: "light" | "strong") => {
     const value = tierValue(key);
-    if (!value) return tierAutoLabel(key);
-    return route?.models.find((m) => m.id === value)?.model || modelRefName(value);
+    if (value) return route?.models.find((m) => m.id === value)?.model || modelRefName(value);
+    return tierResolved(key) || "—";
   };
-  /** 自动行的灰字：有 note 照说，否则两档；都没有就用兜底文案（读不到清单 / 还没识别出模型） */
-  const autoHint = modelRouteHint(route) || "轻任务与复杂任务自动选择模型";
   /** 改一档：带当前 auto / strong / light 一起 PUT（后端用整份状态落库，不会因为只给一档而清掉另一档） */
   const commitTier = async (key: "light" | "strong", id: string) => {
     if (!route || routeSaving) return;
@@ -2129,7 +2133,7 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
     setRouteSaving(true);
     try {
       const saved = await saveModelRoute(next);
-      setRoute(saved); onRouteSaved(saved); setTierOpen(null); onToast("已保存", 1800);
+      setRoute(saved); onRouteSaved(saved); setTierOpen(null);
     } catch (error) {
       onToast("保存失败：" + (error instanceof Error ? error.message : "未知错误"), 4200);
     } finally { setRouteSaving(false); }
@@ -2140,12 +2144,14 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
     setRouteSaving(true);
     try {
       const saved = await saveModelRoute({ auto: route.auto, strong: route.strong, light: route.light, unfit_restore: [id] });
-      setRoute(saved); onRouteSaved(saved); onToast("已恢复", 1800);
+      setRoute(saved); onRouteSaved(saved);
     } catch (error) {
       onToast("恢复失败：" + (error instanceof Error ? error.message : "未知错误"), 4200);
     } finally { setRouteSaving(false); }
   };
-  const [active, setActive] = useState<{ vendor: string; row: HTMLElement; focus: boolean } | null>(null);
+  /* 二级菜单：供应商列表 / 已跳过 共用同一块浮层 */
+  type FlyOpen = { kind: "vendor"; vendor: string } | { kind: "unfit" };
+  const [active, setActive] = useState<(FlyOpen & { row: HTMLElement; focus: boolean }) | null>(null);
   const [closing, setClosing] = useState(false);
   /** 开发者详情：只影响过程展示（trace 行默认展开参数 / 返回），偏好记本机 */
   const dev = useSyncExternalStore(subscribeDevDetails, devDetails, devDetails);
@@ -2154,11 +2160,17 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
   const box = (el: HTMLElement) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; };
   const cancelClose = () => { if (closeTimer.current !== null) { window.clearTimeout(closeTimer.current); closeTimer.current = null; } };
   useEffect(() => cancelClose, []);
-  const show = (vendor: string, row: HTMLElement, focus = false) => {
+  const openFly = (next: FlyOpen, row: HTMLElement, focus = false) => {
     cancelClose(); setClosing(false);
-    if (active?.vendor === vendor) { if (focus) flyRef.current?.querySelector<HTMLElement>(".combo-in")?.focus(); return; }
-    setActive({ vendor, row, focus });
+    const same = !!active && (active.kind === "unfit" ? next.kind === "unfit" : next.kind === "vendor" && active.vendor === next.vendor);
+    if (same) {
+      if (focus) (flyRef.current?.querySelector<HTMLElement>(".ap2-mr-restore") || flyRef.current?.querySelector<HTMLElement>(".combo-in"))?.focus();
+      return;
+    }
+    setActive({ ...next, row, focus });
   };
+  const show = (vendor: string, row: HTMLElement, focus = false) => openFly({ kind: "vendor", vendor }, row, focus);
+  const showUnfit = (row: HTMLElement, focus = false) => openFly({ kind: "unfit" }, row, focus);
   /* 关二级：留 180ms 给 comboOut，再卸载；焦点回到供应商行（Esc 只关这一层，#pop 还开着） */
   const hide = () => {
     if (!active) return;
@@ -2172,19 +2184,24 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
      换供应商必须重量：1 个和 37 个模型的供应商共用同一块浮层，沿用上一次量到的 maxHeight 会把新列表裁成一行。
      量的是列表完整高度（.combo-scroll 的 scrollHeight + 搜索框/内距），不是被 maxHeight 裁过的外框高度；
      上限 420 由 placePopover 的 capHeight 给（它再按视口可用空间收），贴边 / 翻到左侧仍交给 placePopover。 */
+  /* placedVendor 存当前量过高的二级目标：供应商名，或「已跳过」的固定键；换目标（含换种类）必须重量 */
+  const UNFIT_FLY = "\u0000unfit";
   const placedVendor = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!active) return;
-    if (place && placedVendor.current === active.vendor) return;
+    const sameTarget = active.kind === "unfit" ? placedVendor.current === UNFIT_FLY : placedVendor.current === active.vendor;
+    if (place && sameTarget) return;
     const el = flyRef.current; if (!el) return;
     const r = el.getBoundingClientRect();
-    const scroller = el.querySelector<HTMLElement>(".combo-scroll");
+    const scroller = el.querySelector<HTMLElement>(".combo-scroll, .ap2-mr-skip-list");
     const contentHeight = scroller ? el.clientHeight - scroller.clientHeight + scroller.scrollHeight : r.height;
     const placed = placePopover({ anchor: box(active.row), popup: { x: 0, y: 0, width: r.width, height: contentHeight }, viewport: { width: innerWidth, height: innerHeight }, dir: "right", align: "left", margin: 8, gap: 8, capHeight: 420 });
-    placedVendor.current = active.vendor;
+    placedVendor.current = active.kind === "unfit" ? UNFIT_FLY : active.vendor;
     setPlace({ left: Math.round(placed.x), top: Math.round(placed.y), maxHeight: Math.round(placed.maxHeight) });
   }, [active, place]);
   useEffect(() => { if (!active) return; const on = () => setPlace(null); addEventListener("resize", on); return () => removeEventListener("resize", on); }, [active]);
+  /* 恢复完最后一项：菜单里没有「已跳过」入口了，二级浮层跟着收起 */
+  useEffect(() => { if (active?.kind === "unfit" && !route?.unfit.length) { setActive(null); setPlace(null); } }, [active, route]);
   const step = (list: HTMLElement[], dir: number) => {
     if (!list.length) return;
     const at = list.indexOf(document.activeElement as HTMLElement);
@@ -2199,52 +2216,50 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault(); step(list, e.key === "ArrowDown" ? 1 : -1);
       const el = document.activeElement as HTMLElement | null; const vendor = el?.dataset?.agentVendor;
-      if (active && vendor) show(vendor, el!, false); // 换到别的供应商时二级菜单跟着走
+      if (active?.kind === "vendor" && vendor) show(vendor, el!, false); // 换到别的供应商时二级菜单跟着走
     } else if (e.key === "ArrowRight") {
       const el = document.activeElement as HTMLElement | null; const vendor = el?.dataset?.agentVendor;
       if (vendor) { e.preventDefault(); show(vendor, el!, true); }
+      else if (el?.dataset?.agentUnfitEntry) { e.preventDefault(); showUnfit(el, true); }
     } else if (e.key === "ArrowLeft" && active) { e.preventDefault(); hide(); }
   };
   const optionsOf = (vendor: string) => models.filter((m) => vendorOf(m) === vendor);
   return <div className="model-menu" ref={menuRef} onKeyDown={onKeyDown}>
     <div className="mh">选择供应商</div>
-    {/* 第一项「自动」：轻任务 / 复杂任务各用一档。选中时不关菜单，就地展开两档与「已跳过」；
-        具体模型时不显示自动的灰字（那两档只对自动有意义），触发器上也只写「自动」不写细节。 */}
+    {/* 第一项「自动」：只写「自动」+ 对勾，不再带灰字；两档就写在下面两行子项里。 */}
     <button className={"mi ap2-mr-auto" + (autoOn ? " on" : "")} data-agent-model="auto" aria-pressed={autoOn} onClick={() => { setPicked(AUTO_MODEL_ID); onChoose(AUTO_MODEL_ID); }}>
       <Icon name="sparkle" size="s" />
-      <span>自动{autoOn ? <span className="d" title={modelRouteHint(route)}>{autoHint}</span> : null}</span>
+      <span>自动</span>
     </button>
     {autoOn ? (route ? <div className="ap2-mr-tiers" data-model-auto-tiers>
       {(["light", "strong"] as const).map((key) => <div className="ap2-mr-tier" key={key}>
-        <span className="ap2-mr-tier-l">{key === "light" ? "轻任务用" : "复杂任务用"}</span>
-        <button type="button" className="ap2-mr-tier-btn" aria-haspopup="listbox" aria-expanded={tierOpen === key} aria-label={(key === "light" ? "轻任务用" : "复杂任务用") + "的模型"} disabled={routeSaving} onClick={() => setTierOpen(tierOpen === key ? null : key)}>
-          <span>{tierLabel(key)}</span>
+        <span className="ap2-mr-tier-l">{key === "light" ? "轻任务" : "复杂任务"}</span>
+        <button type="button" className="ap2-mr-tier-btn" aria-haspopup="listbox" aria-expanded={tierOpen === key} aria-label={(key === "light" ? "轻任务" : "复杂任务") + "的模型"} disabled={routeSaving} onClick={() => setTierOpen(tierOpen === key ? null : key)}>
+          <span className="nm">{tierLabel(key)}</span>
           <Icon name="down" size="xs" />
         </button>
       </div>)}
-      {tierOpen ? <div className="ap2-mr-opts" role="listbox" aria-label={tierOpen === "light" ? "轻任务用的模型" : "复杂任务用的模型"}>
+      {tierOpen ? <div className="ap2-mr-opts" role="listbox" aria-label={tierOpen === "light" ? "轻任务的模型" : "复杂任务的模型"}>
         <button type="button" role="option" aria-selected={!tierValue(tierOpen)} className={"mi ap2-mr-opt" + (tierValue(tierOpen) ? "" : " on")} disabled={routeSaving} onClick={() => void commitTier(tierOpen, "")}>
-          <span className="nm">{tierAutoLabel(tierOpen)}</span>
+          <span className="nm">自动</span>
+          {!tierValue(tierOpen) && tierResolved(tierOpen) ? <span className="pv" title={tierResolved(tierOpen)}>{tierResolved(tierOpen)}</span> : null}
         </button>
         {route.models.map((m) => <button type="button" role="option" key={m.id} aria-selected={tierValue(tierOpen) === m.id} className={"mi ap2-mr-opt" + (tierValue(tierOpen) === m.id ? " on" : "")} disabled={routeSaving} onClick={() => void commitTier(tierOpen, m.id)}>
           <span className="nm">{m.model}</span>
           <span className="pv">{m.provider}</span>
         </button>)}
-        {!route.models.length ? <div className="ap2-mr-state">没有可自动调用的模型</div> : null}
       </div> : null}
     </div> : <div className="ap2-mr-state">模型清单还没读到，稍后再试</div>) : null}
-    {autoOn && route && route.unfit.length ? <div className="ap2-mr-unfit" data-model-auto-unfit>
-      <div className="ap2-mr-unfit-h">已跳过</div>
-      {route.unfit.map((row) => <div className="ap2-mr-unfit-row" key={row.id}>
-        <span className="nm" title={row.reason}>{row.model} · {row.reason}</span>
-        <button type="button" className="ap2-mr-restore" disabled={routeSaving} onClick={() => void restoreUnfit(row.id)}>恢复</button>
-      </div>)}
-    </div> : null}
     {defaultModelId ? <button className={"mi" + (!picked ? " on" : "")} data-agent-model="default" onClick={() => { setPicked(null); close(); onChoose(null); }}><Icon name="sparkle" size="s" /><span>默认对话模型<span className="d">{models.find((m) => m.id === defaultModelId)?.name || "跟随系统设置"}</span></span></button> : null}
+    {/* 已跳过（软黑名单）：主菜单只留一行入口，明细和「恢复」在二级菜单里 */}
+    {autoOn && route && route.unfit.length ? <button type="button" className="mi ap2-mr-skip" data-agent-unfit-entry aria-haspopup="menu" aria-expanded={active?.kind === "unfit"} aria-controls={active?.kind === "unfit" ? "agent-model-options" : undefined} onClick={(e) => { if (active?.kind === "unfit") hide(); else showUnfit(e.currentTarget, e.detail === 0); }}>
+      <span className="nm">已跳过 {route.unfit.length} 个</span>
+      <Icon name="right" size="s" />
+    </button> : null}
     <div className="model-providers">
       {vendors.map((vendor) => {
         const options = optionsOf(vendor);
-        const open = active?.vendor === vendor;
+        const open = active?.kind === "vendor" && active.vendor === vendor;
         return <div key={vendor} className={"model-vendor" + (open ? " open" : "")}>
           <button className={"mi" + (open ? " open" : "")} data-agent-vendor={vendor} aria-expanded={open} aria-controls={open ? "agent-model-options" : undefined} aria-haspopup="menu" onPointerEnter={(e) => show(vendor, e.currentTarget)} onClick={(e) => show(vendor, e.currentTarget, e.detail === 0)}><VendorLogo name={vendor} size={16} /><span className="nm">{vendor}</span><span className="n">{options.length} 个模型</span><Icon name="right" size="s" /></button>
         </div>;
@@ -2259,15 +2274,21 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
     <div className="model-dev">
       <button className="model-dev-row" type="button" role="switch" aria-checked={dev} data-on={dev ? "1" : "0"} onClick={() => toggleDevDetails()}>
         <Icon name="code" size="s" />
-        <span className="nm">开发者详情<span className="d">过程里展开参数与返回，只影响过程展示</span></span>
+        <span className="nm">开发者详情</span>
         <span className="ap2-dev-switch" aria-hidden="true" />
       </button>
     </div>
     {active && typeof document !== "undefined" ? createPortal(
-      <div className={"model-flyout model-flyout-portal" + (place ? " combo-flyout" : "") + (closing ? " closing" : "")} id="agent-model-options" role="group" aria-label={active.vendor + "模型"} ref={flyRef}
+      <div className={"model-flyout model-flyout-portal" + (place ? " combo-flyout" : "") + (closing ? " closing" : "")}
+        id="agent-model-options" data-agent-flyout={active.kind} role="group" aria-label={active.kind === "unfit" ? "已跳过的模型" : active.vendor + "模型"} ref={flyRef}
         onPointerDown={(e) => e.stopPropagation()}
         style={place ? { left: place.left, top: place.top, maxHeight: place.maxHeight } : { left: 0, top: 0, visibility: "hidden" }}>
-        <ComboMenu
+        {active.kind === "unfit" ? <div className="ap2-mr-skip-list" onKeyDown={(e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") e.stopPropagation(); }}>
+          {(route?.unfit || []).map((row) => <div className="ap2-mr-skip-row" key={row.id} title={row.reasonShort || "不可用"}>
+            <span className="nm">{row.model}</span>
+            <button type="button" className="ap2-mr-restore" disabled={routeSaving} onClick={() => void restoreUnfit(row.id)}>恢复</button>
+          </div>)}
+        </div> : <ComboMenu
           autoFocus={active.focus}
           empty={<span>{optionsOf(active.vendor).length ? "没有匹配的模型" : "这个供应商还没有模型"}</span>}
           itemAttrs={(m) => ({ "data-agent-model": m.id })}
@@ -2280,7 +2301,7 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
           resetKey={active.vendor}
           searchPlaceholder="搜索模型"
           searchable={optionsOf(active.vendor).length > 8}
-        />
+        />}
       </div>,
       document.querySelector(".cn-root") || document.body
     ) : null}

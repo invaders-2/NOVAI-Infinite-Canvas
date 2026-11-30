@@ -15,7 +15,22 @@
     "cached_input": 108,
     "output": 4320,
     "source": "fallback:server/credits/apimart_pricing.json:models.o1-pro.diamond（表内最贵，未知模型兜底）",
-    "cached_source": "fallback:input*0.1"
+    "cached_source": "fallback:input*0.1",
+    "note": "只用于记账兜底（万一漏拦，账上仍按最贵价记，不按 0）；preflight 遇到没价目的模型直接拒（eval_unpriced_model），不再拿这份 fallback 放行。"
+  },
+  "free_providers": {
+    "modelscope": {
+      "free": true,
+      "label": "ModelScope（魔搭）API-Inference 免费推理 API",
+      "source": "ModelScope 官方文档《API-Inference 使用限制》：「魔搭通过API-Inference，将开源模型服务化并通过API接口进行标准化，免费提供给广大开发者体验」「API-Inference 本身为非商业化，非盈利产品」「免费推理API由阿里云提供算力支持」。https://www.modelscope.cn/docs/model-service/API-Inference/limits",
+      "source_url": "https://www.modelscope.cn/docs/model-service/API-Inference/limits",
+      "quotes": [
+        "魔搭通过API-Inference，将开源模型服务化并通过API接口进行标准化，免费提供给广大开发者体验",
+        "API-Inference 本身为非商业化，非盈利产品",
+        "免费推理API由阿里云提供算力支持"
+      ],
+      "checked_date": "2026-11-30"
+    }
   },
   "aliases": {
     "babbage-002": "babbage-002",

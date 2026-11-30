@@ -290,11 +290,16 @@ def route_auto(instruction: Any, signals: Optional[Dict[str, Any]] = None,
     """新自动档：复杂度 >= 3 用强档，否则用轻档；档位模型来自 pick_models。
 
     只对最终选中的模型调用 resolve；解析失败自动退到另一档并改 decision.tier，
-    两档都失败抛 AutoModelUnavailable。
+    两档都失败抛 AutoModelUnavailable。note 只在真的退档时写用户可读原因，
+    正常选档（含单模型 / 无轻档 / 无强档）一律空串——设置页菜单不再显示说明句。
     """
     from server.agent_engine import model_profile
     info = complexity(instruction, signals)
     picked = model_profile.pick_models(models, settings, env=env)
+    if not str(picked.get("light") or "").strip() and \
+            not str(picked.get("strong") or "").strip():
+        raise AutoModelUnavailable([str(picked.get("note") or "").strip()
+                                    or "没有可用的助手模型"])
     score = int(info["score"] or 0)
     want_strong = score >= STRONG_SCORE_THRESHOLD
     primary = TIER_STRONG if want_strong else TIER_CHEAP
@@ -313,7 +318,8 @@ def route_auto(instruction: Any, signals: Optional[Dict[str, Any]] = None,
         "strong": picked.get("strong") or "",
         "chosen": primary,
         "model": "",
-        "note": str(picked.get("note") or ""),
+        # 正常选档不写说明句（菜单不再显示）；只有下面退档分支才写 note
+        "note": "",
         "source": "auto",
         "fallback": False,
     }  # type: Dict[str, Any]

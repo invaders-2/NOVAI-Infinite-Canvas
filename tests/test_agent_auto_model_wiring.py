@@ -95,10 +95,11 @@ class AutoModelWiringTests(unittest.TestCase):
         self.assertEqual(decision["tier"], "strong")
 
 STRONG_MODELS = [
-    {"id": "p::gpt-5.4", "provider": "p", "model": "gpt-5.4", "supports_tools": True,
-     "supports_vision": False, "context_window": 200000},
+    {"id": "p::gpt-5.4", "provider": "p", "model": "gpt-5.4", "price": 126.0,
+     "supports_tools": True, "supports_vision": False, "context_window": 200000},
     {"id": "q::gemini-2.5-flash", "provider": "q", "model": "gemini-2.5-flash",
-     "supports_tools": True, "supports_vision": True, "context_window": 1000000},
+     "price": 18.0, "supports_tools": True, "supports_vision": True,
+     "context_window": 1000000},
 ]
 
 
@@ -163,6 +164,22 @@ class AutoEntryTests(unittest.TestCase):
         self.assertNotEqual(picked.get("model"), "auto")
         for call in resolve.call_args_list:
             self.assertNotEqual(call.args[1], "auto")
+
+    def test_auto_entry_all_unknown_uses_default_chat_model(self):
+        models = [
+            {"id": "p::mystery-a", "provider": "p", "model": "mystery-a",
+             "supports_tools": True, "supports_vision": False, "context_window": 128000},
+            {"id": "q::mystery-b", "provider": "q", "model": "mystery-b",
+             "supports_tools": True, "supports_vision": True, "context_window": 128000},
+        ]
+        picked, decision, resolve = self._auto(
+            {"agent_chat_model": "q::mystery-b"}, models,
+            lambda provider, model, ms: {"provider": provider, "model": model})
+        self.assertEqual(picked["model"], "mystery-b", "全不认识时用默认对话模型")
+        self.assertEqual(decision["light"], "q::mystery-b")
+        self.assertEqual(decision["strong"], "q::mystery-b")
+        self.assertEqual(decision["note"], "")
+        resolve.assert_called_once_with("q", "mystery-b", "")
 
     def test_specific_model_keeps_legacy_path(self):
         payload = self.payload(model="gpt-5.4")

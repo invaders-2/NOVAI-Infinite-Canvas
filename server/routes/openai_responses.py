@@ -204,15 +204,16 @@ def _output_text_chars(items: Any) -> int:
 
 
 def _record_spend(run_id: str, model: str, usage: Any,
-                  estimate: Any = None) -> None:
+                  estimate: Any = None, provider: str = "") -> None:
     """评测花费记一行；写日志失败不能影响这次模型响应，只打 stderr。
 
     estimate={"input_chars": n, "output_chars": m} 只在 usage 全空时用（估算标记 no_usage），
     由 eval_spend 按「字符数 / 3 向上取整」折成 token。
+    provider 交给 eval_spend 识别免费平台（ModelScope API-Inference 记 0 并带来源）。
     """
     from server.agent_engine import eval_spend
     try:
-        eval_spend.record(run_id, model, usage, estimate=estimate)
+        eval_spend.record(run_id, model, usage, estimate=estimate, provider=provider)
     except Exception as exc:
         try:
             sys.stderr.write("[eval-spend] 记花费失败：%r\n" % (exc,))
@@ -221,23 +222,62 @@ def _record_spend(run_id: str, model: str, usage: Any,
             pass
 
 
-def _eval_spend_gate() -> Optional[JSONResponse]:
-    """评测花费到顶：400 + code=eval_spend_cap；不转审批、不用 429。未启用时零开销。
+def _eval_spend_gate(payload: Dict[str, Any], provider_id: str,
+                     model: str) -> Optional[JSONResponse]:
+    """评测花费闸门：400 + code；不转审批、不用 429。未启用时零开销。
 
+    先看旧口径的总额（已花 >= cap 立即拒，保持既有 eval_spend_cap 语义），再走 preflight：
+    按本笔输入字符 / max_output_tokens 预估，未知价目 / 单次超限 / 已花 + 预估超总 cap
+    分别回 eval_unpriced_model / eval_spend_per_request / eval_spend_cap。
     用 400 不用 402：0.139 会把 402 当 responseStreamDisconnected 重试 5 次，400 只请求
-    1 次（body 仍是 JSON，message 里带 eval_spend_cap 供引擎识别）。
+    1 次（body 仍是 JSON，message 里带 code 供引擎识别）。
     """
     from server.agent_engine import eval_spend
     if not eval_spend.enabled():
         return None
     check = eval_spend.check_cap()
-    if check.get("ok"):
+    if not check.get("ok"):
+        return _error_json(
+            400,
+            "评测花费达到上限（eval_spend_cap）：已用 %.4f / 上限 %.4f credits，本用例结束。"
+            % (float(check.get("spent") or 0), float(check.get("cap") or 0)),
+            "eval_spend_cap", err_type="limit_error")
+    pre = eval_spend.preflight(model, provider_id, _json_chars(payload),
+                               payload.get("max_output_tokens"))
+    if pre.get("ok"):
         return None
+    code = str(pre.get("code") or "")
+    estimate = pre.get("estimate") or {}
+    if code == "eval_unpriced_model":
+        return _error_json(
+            400,
+            "这笔请求没法预估花费，守卫不放行（eval_unpriced_model）：模型「%s」（平台「%s」）"
+            "不在 server/agent_engine/eval_pricing.json 的价目表里。请在该文件的 models 里补"
+            "input / cached_input / output 单价（credits / 1M tokens）；确认是免费接口就登记到"
+            "free_providers。" % (str(pre.get("model") or model), str(provider_id or "")),
+            "eval_unpriced_model", err_type="invalid_request_error")
+    if code == "eval_spend_per_request":
+        return _error_json(
+            400,
+            "单次请求预估花费超过单次上限（eval_spend_per_request）：本笔预估 %.4f credits"
+            "（输入 %d tokens + 输出 %d tokens）> 单次上限 %.4f credits（环境变量 "
+            "NOVAI_EVAL_SPEND_PER_REQUEST）。请缩短上下文 / 调小 max_output_tokens，或调高单次上限。"
+            % (float(estimate.get("credits") or 0),
+               int(estimate.get("input_tokens") or 0),
+               int(estimate.get("output_tokens") or 0),
+               float(pre.get("per_request_cap") or 0)),
+            "eval_spend_per_request", err_type="limit_error")
+    if code == "eval_spend_cap":
+        return _error_json(
+            400,
+            "评测花费达到上限（eval_spend_cap）：已用 %.4f + 本笔预估 %.4f > 上限 %.4f credits，"
+            "本用例结束。"
+            % (float(pre.get("spent") or 0), float(estimate.get("credits") or 0),
+               float(pre.get("cap") or 0)),
+            "eval_spend_cap", err_type="limit_error")
     return _error_json(
-        400,
-        "评测花费达到上限（eval_spend_cap）：已用 %.4f / 上限 %.4f credits，本用例结束。"
-        % (float(check.get("spent") or 0), float(check.get("cap") or 0)),
-        "eval_spend_cap", err_type="limit_error")
+        400, "评测花费守卫拒绝了这笔请求（%s）。" % (code or "eval_spend_blocked"),
+        code or "eval_spend_blocked", err_type="limit_error")
 
 
 def _run_model_gate(run_id: str, payload: Dict[str, Any]) -> Optional[JSONResponse]:
@@ -1244,7 +1284,7 @@ async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[st
 async def stream_responses(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
                            payload: Dict[str, Any],
                            secrets: Optional[List[str]] = None,
-                           run_id: str = "") -> AsyncIterator[str]:
+                           run_id: str = "", provider_id: str = "") -> AsyncIterator[str]:
     translator = StreamTranslator(payload, model, secrets)
     for event in translator.start():
         yield event
@@ -1269,7 +1309,8 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
         if outcome.get("rejected") and not total_chars and not translator.usage:
             return
         _record_spend(run_id, model, translator.usage,
-                      estimate={"input_chars": input_chars, "output_chars": total_chars})
+                      estimate={"input_chars": input_chars, "output_chars": total_chars},
+                      provider=provider_id)
 
     reasoning_retry_used = False
     try:
@@ -1368,7 +1409,8 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
     # 上游没给 usage 时按请求体 + 响应正文估算（非流式没有「流出」，整段正文都算输出）
     _record_spend(run_id, model, usage,
                   estimate={"input_chars": _json_chars(body),
-                            "output_chars": _output_text_chars(output)})
+                            "output_chars": _output_text_chars(output)},
+                  provider=provider_id)
     return response_object(_new_id("resp"), int(time.time()), model, "completed", payload, output,
                            usage_from_chat(usage))
 
@@ -1385,7 +1427,7 @@ def _passthrough_failed_event(message: str, code: str) -> str:
 
 async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
                                     body: Dict[str, Any], run_id: str = "",
-                                    model: str = "") -> AsyncIterator[Any]:
+                                    model: str = "", provider_id: str = "") -> AsyncIterator[Any]:
     """上游 Responses 的 SSE 原样回传（字节不改写）；HTTP 错误转成 response.failed。
 
     回传的同时读一份 response.completed / response.failed 的 usage 记评测花费；
@@ -1405,7 +1447,8 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
         if state["rejected"] and not output_chars:
             return
         _record_spend(run_id, model, None,
-                      estimate={"input_chars": input_chars, "output_chars": output_chars})
+                      estimate={"input_chars": input_chars, "output_chars": output_chars},
+                      provider=provider_id)
 
     try:
         async with compat._upstream_client() as client:
@@ -1451,7 +1494,7 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
                         if not isinstance(usage, dict) or not usage:
                             usage = event.get("usage")
                         if isinstance(usage, dict) and usage:
-                            _record_spend(run_id, model, usage)
+                            _record_spend(run_id, model, usage, provider=provider_id)
                             state["recorded"] = True
                 settle()
     except httpx.TimeoutException as exc:
@@ -1466,7 +1509,7 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
 async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
                                 payload: Dict[str, Any], provider_config: Dict[str, Any],
                                 secrets: Optional[List[str]] = None,
-                                run_id: str = "") -> Any:
+                                run_id: str = "", provider_id: str = "") -> Any:
     """D3：请求体原样转发给上游自己的 /responses。
 
     与 chat 转换层的区别：reasoning items / encrypted_content / include / text.format 都原样带走，
@@ -1479,7 +1522,8 @@ async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
     if secrets:
         body = engine_redact.redact_value(body, secrets)
     if bool(payload.get("stream")):
-        return StreamingResponse(_proxy_passthrough_stream(base, outgoing, body, run_id, model),
+        return StreamingResponse(_proxy_passthrough_stream(base, outgoing, body, run_id, model,
+                                                           provider_id),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     try:
@@ -1491,7 +1535,8 @@ async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
                 # 上游没给 usage 时按请求体 + 响应正文估算
                 _record_spend(run_id, model, data.get("usage"),
                               estimate={"input_chars": _json_chars(body),
-                                        "output_chars": _output_text_chars(data.get("output"))})
+                                        "output_chars": _output_text_chars(data.get("output"))},
+                              provider=provider_id)
             return JSONResponse(content=data)
     except httpx.HTTPStatusError as exc:
         detail = (exc.response.text or "")[:500]
@@ -1576,7 +1621,7 @@ async def _stream_messages_attempt(base: str, headers: Dict[str, str], request_b
 async def stream_messages(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
                           payload: Dict[str, Any],
                           secrets: Optional[List[str]] = None,
-                          run_id: str = "") -> AsyncIterator[str]:
+                          run_id: str = "", provider_id: str = "") -> AsyncIterator[str]:
     translator = StreamTranslator(payload, model, secrets)
     for event in translator.start():
         yield event
@@ -1602,7 +1647,8 @@ async def stream_messages(base: str, headers: Dict[str, str], model: str, body: 
             return
         translator.usage = engine_messages.usage_from_message({"usage": usage})
         _record_spend(run_id, model, translator.usage,
-                      estimate={"input_chars": input_chars, "output_chars": total_chars})
+                      estimate={"input_chars": input_chars, "output_chars": total_chars},
+                      provider=provider_id)
 
     try:
         for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
@@ -1629,7 +1675,7 @@ async def stream_messages(base: str, headers: Dict[str, str], model: str, body: 
 async def messages_responses(base: str, headers: Dict[str, str], model: str,
                              payload: Dict[str, Any], think_level: str = "",
                              secrets: Optional[List[str]] = None,
-                             run_id: str = "") -> Any:
+                             run_id: str = "", provider_id: str = "") -> Any:
     """D4：Responses 请求 -> /v1/messages，回程再译回 Responses 输出项 / SSE。"""
     body = engine_messages.responses_to_messages(payload, model=model, think_level=think_level)
     if not body.get("messages"):
@@ -1641,7 +1687,7 @@ async def messages_responses(base: str, headers: Dict[str, str], model: str,
     if bool(payload.get("stream")):
         body["stream"] = True
         return StreamingResponse(stream_messages(base, outgoing, model, body, payload, secrets,
-                                                 run_id),
+                                                 run_id, provider_id),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     request_body = body
@@ -1677,7 +1723,8 @@ async def messages_responses(base: str, headers: Dict[str, str], model: str,
     # 上游没给 usage 时按请求体 + 响应正文估算（非流式没有「流出」，整段正文都算输出）
     _record_spend(run_id, model, usage,
                   estimate={"input_chars": _json_chars(body),
-                            "output_chars": _output_text_chars(output)})
+                            "output_chars": _output_text_chars(output)},
+                  provider=provider_id)
     return response_object(_new_id("resp"), int(time.time()), model, "completed", payload,
                            output, usage_from_chat(usage))
 
@@ -1702,14 +1749,22 @@ async def create_response(request: Request, authorization: str = Header(default=
         raise HTTPException(status_code=400, detail="请求体不是合法 JSON：%s" % exc) from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
-    # 运行令牌：模型必须是本次运行签发的 spec 模型（含自动压缩模型），否则 403；
-    # 评测花费到顶先拒（不计模型调用），再记运行账。令牌解析到 run 但已不在 ACTIVE
-    # （运行结束 / 只有令牌没有 runner）一律 401，不给静默放行。
+    # 运行令牌：模型必须是本次运行签发的 spec 模型（含自动压缩模型），否则 400；
+    # 令牌解析到 run 但已不在 ACTIVE（运行结束 / 只有令牌没有 runner）一律 401，
+    # 不给静默放行。
     if run_id:
         denied = _run_model_gate(run_id, payload)
         if denied is not None:
             return denied
-    gate = _eval_spend_gate()
+
+    # 先解析上游（协议 / 模型决定 reasoning.effort 映射成哪个字段），再转换请求体。
+    # 花费闸门必须拿到平台 / 模型之后再判：未知价目直接拒（不拿最贵价兜底放行），
+    # 单次预估 / 已花 + 预估超总 cap 也在这里拒。闸门在运行记账之前，被拒的请求不占模型调用次数。
+    provider_id, requested_model = compat._resolve_target(payload.get("model"))
+    base, headers, model = compat._resolve_upstream(provider_id, requested_model)
+    protocol = compat._resolve_protocol(provider_id, requested_model)
+    provider_config = compat._provider_config(provider_id)
+    gate = _eval_spend_gate(payload, provider_id, requested_model or model)
     if gate is not None:
         return gate
     if run_id:
@@ -1736,20 +1791,15 @@ async def create_response(request: Request, authorization: str = Header(default=
             raise HTTPException(status_code=401, detail="运行已结束或模型令牌已失效",
                                 headers={"WWW-Authenticate": "Bearer"})
 
-    # 先解析上游（协议 / 模型决定 reasoning.effort 映射成哪个字段），再转换请求体
-    provider_id, requested_model = compat._resolve_target(payload.get("model"))
-    base, headers, model = compat._resolve_upstream(provider_id, requested_model)
-    protocol = compat._resolve_protocol(provider_id, requested_model)
-    provider_config = compat._provider_config(provider_id)
     _secrets = request_secrets()
     # D3：上游本身就是 Responses 接口（平台声明 responses_api）时原样透传，不再转 chat
     if engine_formats.responses_passthrough_enabled(provider_config):
         return await passthrough_responses(base, headers, model, payload, provider_config,
-                                           _secrets, run_id)
+                                           _secrets, run_id, provider_id)
     # D4：Claude 系模型 + 平台声明 messages_api 时走 Anthropic /v1/messages
     if engine_formats.claude_messages_model(model) and engine_formats.messages_api_enabled(provider_config):
         return await messages_responses(base, headers, model, payload, think_level, _secrets,
-                                        run_id)
+                                        run_id, provider_id)
     body = responses_to_chat(payload, protocol=protocol, model=model, think_level=think_level,
                              run_id=run_id)
     body["model"] = model
@@ -1765,7 +1815,7 @@ async def create_response(request: Request, authorization: str = Header(default=
         body["stream"] = True
         body = with_stream_usage(body, protocol)
         return StreamingResponse(stream_responses(base, headers, model, body, payload, _secrets,
-                                                  run_id),
+                                                  run_id, provider_id),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     return await complete_responses(provider_id, base, headers, model, body, payload, _secrets,

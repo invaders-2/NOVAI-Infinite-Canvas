@@ -1,28 +1,20 @@
-/* 画布助手模型选择器 ·「自动」：灰字两档提示、轻/复杂任务候选、软黑名单。
-   只作用于 #pop.model-pop（不碰消息区任何类）；配色全部走主题变量，浅色/深色自动跟随。 */
+/* 画布助手模型菜单 ·「自动」：两档子行 + 已跳过二级菜单。
+   只作用于 #pop.model-pop 与它自己的 .model-flyout；黑白灰，全部用主题变量，浅色 / 深色自动跟随。 */
 
-/* 自动行：沿用 .mi 的两行结构（<span>自动<span class="d">…</span></span>）；
-   灰字最多两行（15px 行高），超出按行截断，完整文案在 title 里悬停可看 */
-.cn-root #pop.model-pop .model-menu .ap2-mr-auto > span { flex: 1 1 auto; min-width: 0; }
-.cn-root #pop.model-pop .model-menu .ap2-mr-auto .d {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    line-height: 15px;
-    white-space: normal;
-    overflow: hidden;
+/* 自动行：只有「自动」+ 对勾，下面不再有灰字 */
+.cn-root #pop.model-pop .model-menu .ap2-mr-auto > span {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-/* 选中自动后展开的两档：左侧一条细引线，不加卡片 */
+/* 两档子行：去掉左侧竖线，靠缩进对齐；左边文案，右边模型名 + 下拉箭头 */
 .cn-root #pop.model-pop .model-menu .ap2-mr-tiers {
     display: flex; flex-direction: column; gap: 1px;
-    margin: 1px 0 3px 18px; padding: 1px 0 3px 9px;
-    border-left: 1px solid var(--line);
+    margin: 1px 0 3px; padding: 0 8px 2px 30px;
 }
 .cn-root #pop.model-pop .model-menu .ap2-mr-tier { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .cn-root #pop.model-pop .model-menu .ap2-mr-tier-l { flex: none; color: var(--fg3); font-size: 11.5px; line-height: 16px; }
 .cn-root #pop.model-pop .model-menu .ap2-mr-tier-btn {
-    display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 62%;
+    display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 64%;
     margin-left: auto; padding: 2px 5px; border: 0; border-radius: 6px;
     background: none; color: var(--fg); font: inherit; font-size: 12px; line-height: 18px; text-align: left; cursor: pointer;
 }
@@ -31,47 +23,49 @@
 .cn-root #pop.model-pop .model-menu .ap2-mr-tier-btn:hover:not(:disabled) { background: var(--sunken); }
 .cn-root #pop.model-pop .model-menu .ap2-mr-tier-btn:disabled { opacity: .55; cursor: default; }
 
-/* 候选：沿用 .mi 的行高与字号，模型名 + provider（灰） */
+/* 子行候选：一行一项，和子行同一缩进；第一项「自动」右侧是识别出来的模型名 */
 .cn-root #pop.model-pop .model-menu .ap2-mr-opts {
     display: flex; flex-direction: column; gap: 1px;
     max-height: 168px; overflow-y: auto; overscroll-behavior: contain;
-    margin: 0 0 3px 27px; padding: 1px 0 2px 9px; border-left: 1px solid var(--line);
-    scrollbar-width: thin;
+    margin: 0 0 3px; padding: 1px 0 2px; scrollbar-width: thin;
 }
 .cn-root #pop.model-pop .model-menu .ap2-mr-opt { min-height: 30px; padding: 0 6px; font-size: 12px; }
 .cn-root #pop.model-pop .model-menu .ap2-mr-opt .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cn-root #pop.model-pop .model-menu .ap2-mr-opt .pv { flex: none; color: var(--fg3); font-size: 11px; }
-
-/* 已跳过（软黑名单）：一行小灰字 + 右侧恢复 */
-.cn-root #pop.model-pop .model-menu .ap2-mr-unfit { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 3px; padding: 2px 0; }
-.cn-root #pop.model-pop .model-menu .ap2-mr-unfit-h { padding: 0 8px; color: var(--fg3); font-size: 10.5px; line-height: 15px; }
-.cn-root #pop.model-pop .model-menu .ap2-mr-unfit-row { display: flex; align-items: center; gap: 6px; min-height: 22px; padding: 1px 8px; color: var(--fg3); font-size: 11px; line-height: 15px; }
-/* 长模型名 + 401 这类原因不能截成一行：最多两行换行显示，恢复按钮始终贴在右侧 */
-.cn-root #pop.model-pop .model-menu .ap2-mr-unfit-row .nm {
-    flex: 1 1 auto; min-width: 0;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    white-space: normal;
-    overflow: hidden;
-    line-height: 15px;
+.cn-root #pop.model-pop .model-menu .ap2-mr-opt .pv {
+    flex: none; max-width: 56%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--fg3); font-size: 11px;
 }
-.cn-root #pop.model-pop .model-menu .ap2-mr-restore {
-    flex: none; padding: 1px 5px; border: 0; border-radius: 5px; background: none;
+
+/* 已跳过：主菜单只留一行入口「已跳过 N 个」+ 右箭头 */
+.cn-root #pop.model-pop .model-menu .ap2-mr-skip { color: var(--fg2); }
+.cn-root #pop.model-pop .model-menu .ap2-mr-skip .nm { color: var(--fg2); }
+.cn-root #pop.model-pop .model-menu .ap2-mr-skip svg.i { margin-left: 2px; color: var(--fg3); }
+
+/* 已跳过二级菜单：一行一个模型 / 平台名 + 右侧「恢复」；原因只在 title 里 */
+.cn-root .model-flyout .ap2-mr-skip-list { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.cn-root .model-flyout .ap2-mr-skip-row {
+    display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px;
+    border-radius: 8px; color: var(--fg); font-size: 12px; line-height: 18px;
+}
+.cn-root .model-flyout .ap2-mr-skip-row:hover { background: var(--sunken); }
+.cn-root .model-flyout .ap2-mr-skip-row .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root .model-flyout .ap2-mr-skip-row .ap2-mr-restore {
+    flex: none; padding: 1px 6px; border: 0; border-radius: 6px; background: none;
     color: var(--fg2); font: inherit; font-size: 11px; line-height: 16px; cursor: pointer;
 }
-.cn-root #pop.model-pop .model-menu .ap2-mr-restore:hover:not(:disabled) { background: var(--sunken); color: var(--fg); }
-.cn-root #pop.model-pop .model-menu .ap2-mr-restore:disabled { opacity: .55; cursor: default; }
+.cn-root .model-flyout .ap2-mr-skip-row .ap2-mr-restore:hover:not(:disabled) { color: var(--fg); }
+.cn-root .model-flyout .ap2-mr-skip-row .ap2-mr-restore:disabled { opacity: .55; cursor: default; }
 
-/* 读取不到模型清单时的一行说明 */
-.cn-root #pop.model-pop .model-menu .ap2-mr-state { margin: 1px 0 3px 18px; padding: 1px 0 2px 10px; border-left: 1px solid var(--line); color: var(--fg3); font-size: 11px; line-height: 16px; }
+/* 读不到模型清单时的一行提示（只有这种情况才写句子） */
+.cn-root #pop.model-pop .model-menu .ap2-mr-state { margin: 1px 0 3px; padding: 1px 8px 2px 30px; color: var(--fg3); font-size: 11px; line-height: 16px; }
 
-/* focus-visible：键盘走到两档 / 候选 / 恢复按钮时要看得见 */
+/* focus-visible：键盘走到子行 / 候选 / 已跳过 / 恢复都要看得见 */
 .cn-root #pop.model-pop .model-menu .ap2-mr-tier-btn:focus-visible,
 .cn-root #pop.model-pop .model-menu .ap2-mr-opt:focus-visible,
-.cn-root #pop.model-pop .model-menu .ap2-mr-restore:focus-visible {
+.cn-root #pop.model-pop .model-menu .ap2-mr-skip:focus-visible,
+.cn-root .model-flyout .ap2-mr-restore:focus-visible {
     outline: 1.5px solid var(--fg2); outline-offset: 0; border-radius: 6px;
 }
 
-/* 完成行的「自动选模型 · xxx（强） · note」：保持一行，长了省略 */
+/* 完成行的「自动选模型 · xxx（强） · 短 note」：一行省略，只有真退档才有 note */
 .cn-root #agent.ap2-agent .ap2-done > .ap2-mr-done { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

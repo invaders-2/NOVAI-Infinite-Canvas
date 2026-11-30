@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from server.routes import agent_engine as route  # noqa: E402
+from server.agent_engine import eval_spend
 from server.routes import openai_compat as compat  # noqa: E402
 from server.routes.deps import deps  # noqa: E402
 from server.super_assistant import token as local_token  # noqa: E402
@@ -85,7 +86,9 @@ class ModelRouteApiTests(unittest.TestCase):
         row = {item["id"]: item for item in data["models"]}["apim::gpt-4o"]
         self.assertEqual(set(row), {"id", "provider", "model", "supports_tools",
                                     "supports_vision", "context_window",
-                                    "context_window_estimated"})
+                                    "context_window_estimated", "price", "free"})
+        self.assertIsInstance(row["price"], float, "有价目表的模型带 input+output 单价")
+        self.assertFalse(row["free"])
         self.assertEqual((row["provider"], row["model"]), ("apim", "gpt-4o"))
         self.assertTrue(row["supports_vision"])
         self.assertTrue(row["supports_tools"])
@@ -199,7 +202,7 @@ class ModelRouteApiTests(unittest.TestCase):
         self.assertEqual(resolved["count"], len(data["models"]))
         self.assertEqual(resolved["strong"], "mock::gpt-5.4", "已知强档按 rank 选")
         self.assertEqual(resolved["light"], "mock::gpt-5.4", "没有轻量模型时两档都用强档")
-        self.assertIn("没有可用的轻量模型", resolved["note"])
+        self.assertEqual(resolved["note"], "", "无轻档属于正常选档，菜单不显示说明句")
 
     def test_put_light_round_trip(self):
         result = asyncio.run(route.agent_model_route_put(
@@ -377,6 +380,86 @@ class ModelRouteApiTests(unittest.TestCase):
                                     unfit_restore=["volcengine"]),
             make_request()))
         self.assertEqual(after_provider["unfit"], [])
+
+    def _price_patch(self, table):
+        """按模型名打桩价目表：table[model] = (input, output, free)。"""
+        def fake(model, provider=""):
+            row = table.get(model)
+            if row is None:
+                return {"input": 0.0, "cached_input": 0.0, "output": 0.0,
+                        "pricing_source": "fallback", "fallback": True,
+                        "free": False, "model": model}
+            input_price, output_price, free = row
+            return {"input": input_price, "cached_input": 0.0, "output": output_price,
+                    "pricing_source": "test", "fallback": False,
+                    "free": free, "model": model}
+        return mock.patch.object(eval_spend, "price_for", side_effect=fake)
+
+    def test_models_carry_price_and_free(self):
+        providers = [{"id": "apimart", "chat_models": ["gpt-5.4"]},
+                     {"id": "modelscope", "chat_models": ["Intern-S1-mini"]}]
+        table = {"gpt-5.4": (10.0, 20.0, False), "Intern-S1-mini": (0.0, 0.0, True)}
+        with mock.patch.object(compat, "_usable_providers", return_value=providers), \
+                self._price_patch(table):
+            rows = {row["id"]: row for row in route._model_route_models()}
+        self.assertEqual(rows["apimart::gpt-5.4"]["price"], 30.0, "input + output 之和")
+        self.assertFalse(rows["apimart::gpt-5.4"]["free"])
+        self.assertEqual(rows["modelscope::Intern-S1-mini"]["price"], 0.0)
+        self.assertTrue(rows["modelscope::Intern-S1-mini"]["free"])
+
+    def test_fallback_price_is_none(self):
+        with self._price_patch({}):
+            rows = {row["id"]: row for row in route._model_route_models()}
+        self.assertIsNone(rows["apim::gpt-4o"]["price"], "兜底价不参与比价")
+        self.assertFalse(rows["apim::gpt-4o"]["free"])
+
+    def test_resolved_light_must_be_cheaper(self):
+        providers = [{"id": "mock", "chat_models": ["gpt-5.4", "gemini-2.5-flash"]}]
+        expensive_light = {"gpt-5.4": (10.0, 10.0, False),
+                           "gemini-2.5-flash": (50.0, 50.0, False)}
+        with mock.patch.object(compat, "_usable_providers", return_value=providers), \
+                self._price_patch(expensive_light):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertEqual(data["resolved"]["strong"], "mock::gpt-5.4")
+        self.assertEqual(data["resolved"]["light"], "mock::gpt-5.4", "轻档更贵就不硬凑")
+        cheap_light = {"gpt-5.4": (10.0, 10.0, False),
+                       "gemini-2.5-flash": (1.0, 1.0, False)}
+        with mock.patch.object(compat, "_usable_providers", return_value=providers), \
+                self._price_patch(cheap_light):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertEqual(data["resolved"]["strong"], "mock::gpt-5.4")
+        self.assertEqual(data["resolved"]["light"], "mock::gemini-2.5-flash")
+
+    def test_resolved_all_unknown_uses_default_chat_model(self):
+        providers = [{"id": "mock", "chat_models": ["mystery-a", "mystery-b"]}]
+        self.write_settings({"agent_chat_model": "mock::mystery-a"})
+        with mock.patch.object(compat, "_usable_providers", return_value=providers):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertEqual(data["resolved"]["light"], "mock::mystery-a")
+        self.assertEqual(data["resolved"]["strong"], "mock::mystery-a")
+        self.assertEqual(data["resolved"]["note"], "")
+
+    def test_resolved_all_unknown_without_default_returns_empty(self):
+        providers = [{"id": "mock", "chat_models": ["mystery-a"]}]
+        with mock.patch.object(compat, "_usable_providers", return_value=providers):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertEqual(data["resolved"]["light"], "")
+        self.assertEqual(data["resolved"]["strong"], "")
+        self.assertIn("默认对话模型不在可用清单里", data["resolved"]["note"])
+
+    def test_unfit_rows_have_reason_short(self):
+        self.write_settings({
+            "agent_model_unfit": {
+                "mock::gpt-5.4": {"reason": "上游接口错误（HTTP 401）", "at": 1},
+                "gone::m2": {"reason": "quota exceeded for this billing period", "at": 2},
+                "gone::m3": {"reason": "连续 2 次该调用工具却没有调用", "at": 3}},
+            "agent_provider_unfit": {"volcengine": {"reason": "平台欠费", "at": 4}}})
+        data = asyncio.run(route.agent_model_route_get(make_request()))
+        rows = {row["id"]: row for row in data["unfit"]}
+        self.assertEqual(rows["mock::gpt-5.4"]["reason_short"], "无权限")
+        self.assertEqual(rows["gone::m2"]["reason_short"], "额度不足")
+        self.assertEqual(rows["gone::m3"]["reason_short"], "不调工具")
+        self.assertEqual(rows["volcengine"]["reason_short"], "欠费", "平台行也要有短词")
 
     def test_models_follow_injected_available_providers(self):
         deps.bind(agent_available_providers=lambda: ["apim"])

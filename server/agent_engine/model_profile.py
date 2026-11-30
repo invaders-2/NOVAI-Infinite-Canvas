@@ -4,7 +4,9 @@
 一张有序表 MODEL_RULES 说明每个模型属于哪一档：
   strong     复杂任务用的强档（gpt-5.2..5.5 / claude-opus、sonnet / gemini-3-pro、
              3.1-pro、gemini-4 / deepseek-v4-pro）
-  light      简单任务用的轻量档（名字边界上的 mini / flash / lite / nano / small / haiku）
+  light      只认白名单家族（gpt-5.3-codex / claude-haiku / gemini … flash）；名字里带
+             mini / flash / lite / nano / small / haiku 但家族不在白名单的一律 unknown
+             （只当强档候选，排在已知强档后），不再「名字带弱词就当轻档」
   unsuitable 不能给画布助手用（硬黑名单 + 实测不兼容：gpt-5.4-mini、gpt-5.6 家族、gpt-6 家族）
 未知模型 = tier "unknown"、known=False；旧口径（model_route.model_tier）仍把 unknown 当便宜档。
 
@@ -44,6 +46,7 @@ SETTING_LIGHT_MODEL = "agent_light_model"
 SETTING_MODEL_UNFIT = "agent_model_unfit"
 SETTING_MODEL_ZERO_TOOL = "agent_model_zero_tool"
 SETTING_PROVIDER_UNFIT = "agent_provider_unfit"
+SETTING_CHAT_MODEL = "agent_chat_model"
 
 ZERO_TOOL_STRIKES_TO_UNFIT = 2
 UNFIT_REASON_MAX = 200
@@ -65,13 +68,30 @@ _UNSUPPORTED_COMPILED = tuple((re.compile(pattern), reason)
                               for pattern, reason in ASSISTANT_UNSUPPORTED_MODELS)
 
 # 旧口径（model_route.model_tier）用的两张表：统一放这里，避免两处各维护一份。
-WEAK_NAME_PATTERN = re.compile(r"(?:^|[-_.:/])(mini|flash|lite|nano|small|haiku)(?:$|[-_.:/])")
+# WEAK_NAME_PATTERN 只服务旧口径的「运行边界」，不再参与 model_profile 的轻档判定。
+_WEAK_WORD = r"(?:^|[-_.:/])(?:mini|flash|lite|nano|small|haiku)(?:$|[-_.:/])"
+WEAK_NAME_PATTERN = re.compile(_WEAK_WORD)
 STRONG_NAME_MARKERS = ("gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6",
                        "claude-opus", "claude-sonnet",
                        "gemini-3-pro", "gemini-3.1-pro", "gemini-4-", "gemini-4.",
                        "deepseek-v4-pro")
 
-_WEAK_SUFFIX = r"(?:^|[-_.:/])%s(?:$|[-_.:/])"
+# 轻量档白名单：按「家族」判定，不按单个模型名。只放有依据的：
+#   · gpt-5.3-codex 家族：本机 3022 实测 1 次工具调用（第二十一轮 live-light 证据）
+#   · claude-haiku 家族：Anthropic 官方 tool use 支持的轻量家族
+#   · gemini … flash 家族：Google 官方 function calling 支持的轻量家族
+# 其余家族（Intern-S1-mini、ERNIE-4.5-0.3B、Qwen Flash …）一律不进轻档，不单独写例外。
+LIGHT_FAMILIES = (
+    (r"(?:^|[-_.:/])gpt-5\.3-codex(?:$|[-_.:/])",
+     "gpt-5.3-codex 家族：3022 实测可调工具", 10),
+    (r"(?:^|[-_.:/])claude[^:/]*haiku(?:$|[-_.:/])",
+     "claude-haiku 家族：Anthropic 官方 tool use 支持的轻量家族", 20),
+    (r"(?:^|[-_.:/])gemini[^:/]*flash(?:$|[-_.:/])",
+     "gemini flash 家族：Google 官方 function calling 支持的轻量家族", 30),
+)
+
+_LIGHT_RULES = tuple((pattern, TIER_LIGHT, reason, rank)
+                     for pattern, reason, rank in LIGHT_FAMILIES)
 
 # 有序表：先匹配到的规则生效。硬黑名单必须排在最前面，避免 gpt-5.4-mini 先被 strong/light 吃掉。
 # 元组 = (正则, 档位, 原因, rank)；rank 越大越强（strong 用），越小越便宜（light 用）。
@@ -86,15 +106,9 @@ MODEL_RULES = (
     # gpt-6 家族（gpt-6 / -astra / -luna / 6.1-sol / 6.2-astra …）：同一 API 口径，gpt-6-luna 已实测 400。
     (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", TIER_UNSUITABLE,
      "APIMart 实测：函数工具与 reasoning_effort 不兼容（HTTP 400 / 流式中断），不能用于画布助手", 0),
-    # ── 轻量档（light）：按便宜优先排 ──────────────────────────────────────
-    # 弱后缀优先于强档标记（旧口径 model_route.model_tier 同样先看弱后缀）：
-    # gpt-5.2-mini 这类「强模型名 + 弱后缀」按轻量档处理。
-    (_WEAK_SUFFIX % "nano", TIER_LIGHT, "轻量模型，适合简单任务", 10),
-    (_WEAK_SUFFIX % "mini", TIER_LIGHT, "轻量模型，适合简单任务", 20),
-    (_WEAK_SUFFIX % "small", TIER_LIGHT, "轻量模型，适合简单任务", 25),
-    (_WEAK_SUFFIX % "lite", TIER_LIGHT, "轻量模型，适合简单任务", 30),
-    (_WEAK_SUFFIX % "haiku", TIER_LIGHT, "轻量模型，适合简单任务", 40),
-    (_WEAK_SUFFIX % "flash", TIER_LIGHT, "轻量模型，适合简单任务", 50),
+) + _LIGHT_RULES + (
+    # ── 弱词但家族不在白名单：unknown（不当轻档，只做强档候选）──────────────
+    (_WEAK_WORD, TIER_UNKNOWN, "名字像轻量模型但家族不在白名单，按未知模型处理", 0),
     # ── 强档（strong）：rank 越大越优先，已实测能稳定调工具的排在前面 ──────
     (r"gpt-5\.4", TIER_STRONG, "已实测可稳定调工具的旗舰模型", 100),
     (r"gpt-5\.2", TIER_STRONG, "旗舰模型", 98),
@@ -135,11 +149,18 @@ def base_model_name(model: Any) -> str:
 
 
 def classify_model(name: Any) -> Dict[str, Any]:
-    """按 MODEL_RULES 判档：返回 {tier, known, reason, rank}；认不出 = unknown / known=False。"""
+    """按 MODEL_RULES 判档：返回 {tier, known, reason, rank}；认不出 = unknown / known=False。
+
+    「名字带 mini / flash / lite / nano / small / haiku 但家族不在白名单」的规则命中时也返回
+    unknown（known=False）：它们只当强档候选，排在已知强档后面，不进轻档。
+    """
     text = base_model_name(name)
     for pattern, tier, reason, rank in _RULES_COMPILED:
-        if pattern.search(text):
-            return {"tier": tier, "known": True, "reason": reason, "rank": rank}
+        if not pattern.search(text):
+            continue
+        if tier == TIER_UNKNOWN:
+            return {"tier": TIER_UNKNOWN, "known": False, "reason": reason, "rank": 0}
+        return {"tier": tier, "known": True, "reason": reason, "rank": rank}
     return {"tier": TIER_UNKNOWN, "known": False,
             "reason": "未知模型，按通用能力处理", "rank": 0}
 
@@ -280,6 +301,26 @@ def restore_provider_unfit(settings: Optional[Dict[str, Any]],
     return data, True
 
 
+# 软黑名单行的短词（菜单里空间很小，只放一个词）：顺序即优先级。
+UNFIT_REASON_SHORT = (
+    (("401", "unauthorized"), "无权限"),
+    (("402", "403", "欠费", "overdue"), "欠费"),
+    (("quota", "余额"), "额度不足"),
+    (("该调用工具却没有调用", "0 工具", "零工具"), "不调工具"),
+)
+
+
+def unfit_reason_short(reason: Any) -> str:
+    """软黑名单原因 -> 菜单短词：无权限 / 欠费 / 额度不足 / 不调工具 / 不可用。"""
+    text = str(reason or "").strip().lower()
+    if not text:
+        return "不可用"
+    for needles, short in UNFIT_REASON_SHORT:
+        if any(needle in text for needle in needles):
+            return short
+    return "不可用"
+
+
 def provider_unfit(settings: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """平台软黑名单视图：[{provider, reason, at}]。"""
     rows = []  # type: List[Dict[str, Any]]
@@ -388,6 +429,14 @@ def _manual_ref(settings: Dict[str, Any], env: Optional[Dict[str, str]]) -> str:
     return _env(ENV_STRONG_MODEL, env) or str(settings.get(SETTING_STRONG_MODEL) or "").strip()
 
 
+def _light_key(item: Dict[str, Any]) -> Tuple[int, float, int]:
+    """轻档排序：有价的按价格升序（便宜在前），没价的排后面，再按表 rank / 窗口兜底。"""
+    price = _price(item)
+    if price is None:
+        return (1, float(item.get("rank") or 0), _window(item))
+    return (0, price, _window(item))
+
+
 def pick_models(models: Optional[Iterable[Dict[str, Any]]],
                 settings: Optional[Dict[str, Any]] = None,
                 hard_blocked: Iterable[Any] = (),
@@ -396,8 +445,17 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
 
     只考虑 supports_tools=true；排除硬黑名单 / 软黑名单（agent_model_unfit）与不适合当助手
     的模型（调用方已按可用性过滤）。手动设置（agent_strong_model / agent_light_model）在清单里
-    就优先用；否则强档按 rank、vision、context_window 降序，轻档按价格（没有价格用表 rank）
-    升序、context_window 升序；unknown 只可能落到强档（排在已知强档之后）。
+    就优先用；否则强档按 rank、vision、context_window 降序，轻档按价格升序（没价用表 rank）。
+
+    第二十二轮改成「正向判定」：
+    · 轻档只来自 LIGHT_FAMILIES 白名单（gpt-5.3-codex / claude-haiku / gemini … flash）；
+      名字带 mini / flash / lite / nano / small / haiku 但家族不在白名单的 = unknown，
+      只当强档候选（排在已知强档后），不会因为名字弱就进轻档。
+    · supports_tools 只用来排除明确 false 的模型；不认识的模型即使目录标了 true 也进不了轻档。
+    · 全是不认识的模型（已知强档 0、已知轻档 0）时不自己挑：两档都用 settings.agent_chat_model；
+      默认模型不在可用清单里就返回空并给 note。
+    · 轻档必须「能证明更便宜」：任一侧没价、或轻档价格 >= 强档，就两档用强档同一个。
+      用户手动设置的 light 不参与这条强制替换（用户为准）。
     """
     data = _as_dict(settings)
     hard = {str(item or "").strip().lower() for item in (hard_blocked or ())}
@@ -410,6 +468,7 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
         model = str(raw.get("model") or "").strip()
         if not model:
             continue
+        # supports_tools 只排除明确 false 的：不认识的模型即使目录标 true 也只能当强档候选
         if raw.get("supports_tools") is False:
             continue
         ident = _ident(raw)
@@ -437,17 +496,10 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
     unknown = [item for item in rows if item["tier"] == TIER_UNKNOWN]
     known_strong.sort(key=lambda item: (item["rank"], _vision(item), _window(item)), reverse=True)
     unknown.sort(key=lambda item: (_vision(item), _window(item)), reverse=True)
-    known_light.sort(key=lambda item: ((_price(item) if _price(item) is not None
-                                        else float(item["rank"])), _window(item)))
+    known_light.sort(key=_light_key)
 
     manual_strong = _match(rows, _manual_ref(data, env))
     manual_light = _match(rows, str(data.get(SETTING_LIGHT_MODEL) or "").strip())
-
-    strong = manual_strong or (known_strong[0] if known_strong else
-                               (unknown[0] if unknown else None))
-    light = manual_light or (known_light[0] if known_light else None)
-    strong_source = "manual" if manual_strong else "auto"
-    light_source = "manual" if manual_light else "auto"
 
     result = {"light": "", "strong": "", "light_label": "", "strong_label": "",
               "light_source": "", "strong_source": "", "note": "",
@@ -457,6 +509,24 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
     if not rows:
         result["note"] = "没有可用的助手模型，请到「设置 › API 设置」检查平台与模型"
         return result
+
+    auto_strong = known_strong[0] if known_strong else (unknown[0] if unknown else None)
+    auto_light = known_light[0] if known_light else None
+    if not known_strong and not known_light and unknown:
+        # 全是不认识的模型：不自己挑，两档都用用户当前默认对话模型（手动设置仍然优先）
+        default_row = _match(rows, str(data.get(SETTING_CHAT_MODEL) or "").strip())
+        if default_row is None and not manual_strong and not manual_light:
+            result["note"] = ("识别不出可用的强档 / 轻档模型，且默认对话模型不在可用清单里，"
+                              "请到「设置 › API 设置」检查平台与模型")
+            return result
+        auto_strong = default_row
+        auto_light = default_row
+
+    strong = manual_strong or auto_strong
+    light = manual_light or auto_light
+    strong_source = "manual" if manual_strong else "auto"
+    light_source = "manual" if manual_light else "auto"
+
     if strong is None and light is None:      # 理论上不会发生（unknown 兜底）
         result["note"] = "没有可用的助手模型，请到「设置 › API 设置」检查平台与模型"
         return result
@@ -466,14 +536,15 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
     if light is None:
         light = strong
         light_source = strong_source
+    if not manual_light:
+        # 轻档必须能证明比强档便宜：任一侧没价 = 无法证明；不硬凑，两档用强档同一个
+        light_price = _price(light)
+        strong_price = _price(strong)
+        if light_price is None or strong_price is None or light_price >= strong_price:
+            light = strong
+            light_source = strong_source
     result.update({"light": _ident(light), "strong": _ident(strong),
                    "light_label": _label(light), "strong_label": _label(strong),
                    "light_source": light_source, "strong_source": strong_source})
-    if len(rows) == 1:
-        result["note"] = "只有 %s 可用，不自动切换" % result["strong_label"]
-    elif not manual_light and not known_light:
-        result["note"] = "没有可用的轻量模型，全部用 %s" % result["strong_label"]
-    elif not manual_strong and not known_strong and not unknown:
-        result["note"] = ("只有轻量模型可用，复杂任务可能做不好；"
-                          "建议在 API 设置里加一个强模型")
+    # 正常选档不写说明句（菜单不显示）；只有真的退档时由 route_auto 写 note
     return result

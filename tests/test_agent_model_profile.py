@@ -31,15 +31,28 @@ class ClassifyTests(unittest.TestCase):
             self.assertEqual(info["tier"], expected, marker)
             self.assertTrue(info["known"], marker)
 
-    def test_weak_suffixes_are_light_with_name_boundary(self):
-        for name in ("gpt-5.2-mini-2024", "x-flash", "x-small", "x-lite", "x-nano", "claude-haiku"):
-            self.assertEqual(profile.classify_model(name)["tier"], profile.TIER_LIGHT, name)
+    def test_light_families_are_whitelisted(self):
+        for name in ("gpt-5.3-codex", "gpt-5.3-codex-high", "claude-haiku-4-5-20251001",
+                     "claude-3-5-haiku", "gemini-2.5-flash", "gemini-3.7-flash",
+                     "gemini-3.1-flash-lite-preview"):
+            info = profile.classify_model(name)
+            self.assertEqual(info["tier"], profile.TIER_LIGHT, name)
+            self.assertTrue(info["known"], name)
         # 子串不算（gemini 里的 mini、notmini 这种）
         self.assertEqual(profile.classify_model("x::gemini")["tier"], profile.TIER_UNKNOWN)
         self.assertEqual(profile.classify_model("notmini")["tier"], profile.TIER_UNKNOWN)
 
-    def test_weak_suffix_beats_strong_marker(self):
-        self.assertEqual(profile.classify_model("gpt-5.2-mini")["tier"], profile.TIER_LIGHT)
+    def test_weak_names_outside_whitelist_are_unknown(self):
+        for name in ("Intern-S1-mini", "ERNIE-4.5-0.3B", "Qwen/Qwen3.8-Flash-Next",
+                     "qwen3.8-flash", "deepseek-v4-1-flash-260910", "x-flash", "x-small",
+                     "x-lite", "x-nano", "gpt-5.2-mini-2024", "gpt-5.4-flash"):
+            info = profile.classify_model(name)
+            self.assertEqual(info["tier"], profile.TIER_UNKNOWN, name)
+            self.assertFalse(info["known"], name)
+        # 名字像轻量档不是挡箭牌：白名单家族才进轻档，硬黑名单仍然优先
+        self.assertEqual(profile.classify_model("gpt-5.3-codex")["tier"], profile.TIER_LIGHT)
+        self.assertEqual(profile.classify_model("gpt-5.4-mini")["tier"],
+                         profile.TIER_UNSUITABLE)
 
     def test_hard_blacklist_is_unsuitable(self):
         info = profile.classify_model("apimart/gpt-5.4-mini")
@@ -106,21 +119,20 @@ class PickModelsTests(unittest.TestCase):
         self.assertEqual(picked["strong"], "p::gpt-5.4")
         self.assertEqual(picked["light"], "p::gpt-5.4")
         self.assertEqual(picked["strong_source"], "auto")
-        self.assertIn("没有可用的轻量模型", picked["note"])
-        self.assertIn("gpt-5.4", picked["note"])
-        self.assertNotIn("（", picked["note"], "note 里的模型名同样不带 provider")
+        self.assertEqual(picked["note"], "", "无轻档属于正常选档，不写说明句")
 
     def test_only_light(self):
         picked = profile.pick_models(
-            [item("p", "gpt-5.4-flash"), item("p", "gpt-5.4-lite")], {}, env={})
+            [item("p", "gemini-2.5-flash", price=18.0),
+             item("p", "gemini-2.5-flash-lite", price=10.0)], {}, env={})
         self.assertEqual(picked["strong"], picked["light"])
-        self.assertEqual(picked["light"], "p::gpt-5.4-lite", "轻档便宜优先")
-        self.assertIn("只有轻量模型可用", picked["note"])
-        self.assertIn("建议在 API 设置里加一个强模型", picked["note"])
+        self.assertEqual(picked["light"], "p::gemini-2.5-flash-lite", "轻档便宜优先")
+        self.assertEqual(picked["note"], "", "只有轻档可用也属于正常选档")
 
     def test_both_tiers(self):
         picked = profile.pick_models(
-            [item("p", "gpt-5.4"), item("q", "gemini-2.5-flash")], {}, env={})
+            [item("p", "gpt-5.4", price=126.0),
+             item("q", "gemini-2.5-flash", price=18.0)], {}, env={})
         self.assertEqual(picked["strong"], "p::gpt-5.4")
         self.assertEqual(picked["light"], "q::gemini-2.5-flash")
         self.assertEqual(picked["note"], "")
@@ -132,15 +144,22 @@ class PickModelsTests(unittest.TestCase):
         self.assertEqual(picked["light_label"], "gemini-2.5-flash")
         self.assertNotIn("（", picked["strong_label"] + picked["light_label"])
 
-    def test_all_unknown(self):
-        picked = profile.pick_models(
-            [item("p", "mystery-a", vision=False, window=8000),
-             item("q", "mystery-b", vision=True, window=128000)], {}, env={})
-        self.assertEqual(picked["strong"], "q::mystery-b", "unknown 按 vision / 窗口降序")
-        self.assertEqual(picked["light"], "q::mystery-b")
+    def test_all_unknown_uses_chat_model(self):
+        models = [item("p", "mystery-a", vision=False, window=8000),
+                  item("q", "mystery-b", vision=True, window=128000)]
+        picked = profile.pick_models(models, {"agent_chat_model": "p::mystery-a"}, env={})
+        self.assertEqual(picked["strong"], "p::mystery-a", "全不认识时不自己挑")
+        self.assertEqual(picked["light"], "p::mystery-a")
         self.assertEqual(picked["pools"]["unknown"],
-                         ["q::mystery-b", "p::mystery-a"])
-        self.assertIn("没有可用的轻量模型", picked["note"])
+                         ["q::mystery-b", "p::mystery-a"], "unknown 仍按 vision / 窗口降序展示")
+        self.assertEqual(picked["note"], "")
+
+    def test_all_unknown_without_chat_model_returns_empty_and_note(self):
+        picked = profile.pick_models(
+            [item("p", "mystery-a"), item("q", "mystery-b")], {}, env={})
+        self.assertEqual((picked["light"], picked["strong"]), ("", ""),
+                         "unknown 不能顶替默认对话模型")
+        self.assertIn("默认对话模型不在可用清单里", picked["note"])
 
     def test_soft_banned_is_excluded(self):
         settings = {"agent_model_unfit": {"p::gpt-5.4": {"reason": "x", "at": 1}}}
@@ -167,14 +186,19 @@ class PickModelsTests(unittest.TestCase):
     def test_apimart_batch_does_not_pick_gpt56_luna(self):
         models = [item("apimart", "gpt-5.6-luna"), item("apimart", "gpt-5.6-sol"),
                   item("apimart", "gpt-6-luna"), item("apimart", "gpt-6.2-astra"),
-                  item("apimart", "gpt-5.4"), item("apimart", "gpt-5.3-codex"),
+                  item("apimart", "gpt-5.4", price=126.0),
+                  item("apimart", "gpt-5.3-codex", price=113.4),
                   item("modelscope", "Intern-S1-mini"),
                   item("volcengine", "deepseek-v4-1-flash-260910")]
         picked = profile.pick_models(models, {}, env={})
         self.assertEqual(picked["strong"], "apimart::gpt-5.4")
+        self.assertEqual(picked["light"], "apimart::gpt-5.3-codex", "白名单轻档更便宜")
         self.assertNotIn("gpt-5.6", str(picked))
         self.assertNotIn("gpt-6", str(picked))
-        self.assertEqual(picked["pools"]["strong"], ["apimart::gpt-5.4", "apimart::gpt-5.3-codex"])
+        self.assertEqual(picked["pools"]["strong"], ["apimart::gpt-5.4"])
+        self.assertEqual(picked["pools"]["light"], ["apimart::gpt-5.3-codex"])
+        self.assertIn("modelscope::Intern-S1-mini", picked["pools"]["unknown"],
+                      "名字带 mini 但家族不在白名单 → unknown")
 
     def test_empty_list(self):
         picked = profile.pick_models([], {}, env={})
@@ -182,20 +206,20 @@ class PickModelsTests(unittest.TestCase):
         self.assertIn("没有可用的助手模型", picked["note"])
         self.assertEqual(picked["count"], 0)
 
-    def test_single_model_note(self):
+    def test_single_model_note_is_empty(self):
         picked = profile.pick_models([item("p", "gpt-5.4")], {}, env={})
         self.assertEqual(picked["light"], picked["strong"])
-        self.assertIn("只有", picked["note"])
-        self.assertIn("不自动切换", picked["note"])
+        self.assertEqual(picked["note"], "", "单模型属于正常选档，不写说明句")
 
     def test_models_added_or_removed_are_recognized_again(self):
-        first = profile.pick_models([item("p", "gpt-5.4")], {}, env={})
+        first = profile.pick_models([item("p", "gpt-5.4", price=126.0)], {}, env={})
         self.assertEqual(first["count"], 1)
         second = profile.pick_models(
-            [item("p", "gpt-5.4"), item("q", "gemini-2.5-flash")], {}, env={})
+            [item("p", "gpt-5.4", price=126.0),
+             item("q", "gemini-2.5-flash", price=18.0)], {}, env={})
         self.assertEqual(second["count"], 2)
         self.assertEqual(second["light"], "q::gemini-2.5-flash")
-        third = profile.pick_models([item("q", "gemini-2.5-flash")], {}, env={})
+        third = profile.pick_models([item("q", "gemini-2.5-flash", price=18.0)], {}, env={})
         self.assertEqual(third["count"], 1)
         self.assertEqual(third["strong"], "q::gemini-2.5-flash")
 
@@ -213,6 +237,16 @@ class PickModelsTests(unittest.TestCase):
         self.assertEqual(settings["agent_strong_model"], "p::gpt-5.4")
         self.assertEqual(settings["agent_light_model"], "q::gemini-2.5-flash")
 
+    def test_manual_light_is_not_forced_to_strong(self):
+        models = [item("p", "gpt-5.4", price=10.0),
+                  item("q", "gemini-2.5-flash", price=99.0)]
+        settings = {"agent_strong_model": "p::gpt-5.4",
+                    "agent_light_model": "q::gemini-2.5-flash"}
+        picked = profile.pick_models(models, settings, env={})
+        self.assertEqual(picked["strong"], "p::gpt-5.4")
+        self.assertEqual(picked["light"], "q::gemini-2.5-flash", "手动 light 不参与更便宜强制替换")
+        self.assertEqual(picked["light_source"], "manual")
+
     def test_manual_setting_not_in_list_falls_back_to_auto(self):
         picked = profile.pick_models(
             [item("p", "gpt-5.4"), item("q", "gemini-2.5-flash")],
@@ -225,6 +259,90 @@ class PickModelsTests(unittest.TestCase):
             [item("p", "gemini-2.5-flash", price=0.9),
              item("q", "gemini-2.5-flash-lite", price=0.1)], {}, env={})
         self.assertEqual(picked["light"], "q::gemini-2.5-flash-lite")
+
+
+class PriceComparisonTests(unittest.TestCase):
+    """轻档必须能证明更便宜：比强档贵 / 同价 / 任一侧没价都退回强档同一个。"""
+
+    def test_pricier_light_falls_back_to_strong(self):
+        picked = profile.pick_models(
+            [item("p", "gpt-5.4", price=10.0),
+             item("q", "gemini-2.5-flash", price=99.0)], {}, env={})
+        self.assertEqual(picked["strong"], "p::gpt-5.4")
+        self.assertEqual(picked["light"], "p::gpt-5.4")
+        self.assertEqual(picked["light_source"], "auto")
+
+    def test_same_price_falls_back_to_strong(self):
+        picked = profile.pick_models(
+            [item("p", "gpt-5.4", price=50.0),
+             item("q", "gemini-2.5-flash", price=50.0)], {}, env={})
+        self.assertEqual(picked["light"], "p::gpt-5.4")
+        self.assertEqual(picked["strong"], "p::gpt-5.4")
+
+    def test_unpriced_light_falls_back_to_strong(self):
+        picked = profile.pick_models(
+            [item("p", "gpt-5.4", price=50.0),
+             item("q", "gemini-2.5-flash")], {}, env={})
+        self.assertEqual(picked["light"], "p::gpt-5.4", "轻档没价 = 无法证明更便宜")
+
+    def test_unpriced_strong_falls_back_to_strong(self):
+        picked = profile.pick_models(
+            [item("p", "gpt-5.4"),
+             item("q", "gemini-2.5-flash", price=10.0)], {}, env={})
+        self.assertEqual(picked["light"], "p::gpt-5.4", "强档没价同样不硬凑")
+
+    def test_cheaper_light_is_kept(self):
+        picked = profile.pick_models(
+            [item("p", "gpt-5.4", price=126.0),
+             item("q", "gemini-2.5-flash", price=18.0)], {}, env={})
+        self.assertEqual(picked["light"], "q::gemini-2.5-flash")
+        self.assertEqual(picked["strong"], "p::gpt-5.4")
+
+    def test_free_light_counts_as_zero(self):
+        picked = profile.pick_models(
+            [item("p", "gpt-5.4", price=126.0),
+             item("m", "gemini-2.5-flash", price=0.0)], {}, env={})
+        self.assertEqual(picked["light"], "m::gemini-2.5-flash", "免费模型价格记 0，仍然更便宜")
+
+
+class ToolFlagTests(unittest.TestCase):
+    """supports_tools 只排除明确 false 的：不认识的非白名单模型即使标了 true 也进不了轻档。"""
+
+    def test_unknown_modelscope_with_tools_true_stays_strong_candidate(self):
+        picked = profile.pick_models(
+            [item("apimart", "gpt-5.4", price=126.0),
+             item("modelscope", "Intern-S1-mini", tools=True),
+             item("modelscope", "Qwen/Qwen3.8-Flash-Next", tools=True)], {}, env={})
+        self.assertEqual(picked["pools"]["light"], [],
+                         "目录标了 supports_tools=true 也不等于轻档")
+        self.assertEqual(picked["light"], "apimart::gpt-5.4")
+        self.assertIn("modelscope::Intern-S1-mini", picked["pools"]["unknown"])
+        self.assertIn("modelscope::Qwen/Qwen3.8-Flash-Next", picked["pools"]["unknown"])
+
+    def test_explicit_tools_false_is_filtered(self):
+        picked = profile.pick_models(
+            [item("p", "gpt-5.4", tools=False),
+             item("q", "gemini-2.5-flash", price=18.0)], {}, env={})
+        self.assertEqual(picked["count"], 1)
+
+
+class UnfitReasonShortTests(unittest.TestCase):
+    """软黑名单菜单短词：无权限 / 欠费 / 额度不足 / 不调工具 / 不可用。"""
+
+    def test_mapping(self):
+        cases = (("上游接口错误（HTTP 401）", "无权限"),
+                 ("401 Unauthorized", "无权限"),
+                 ("unauthorized: model not granted", "无权限"),
+                 ("403 欠费", "欠费"),
+                 ("402 Payment Required", "欠费"),
+                 ("overdue payment on this account", "欠费"),
+                 ("quota exceeded for this billing period", "额度不足"),
+                 ("账户余额不足", "额度不足"),
+                 ("连续 2 次该调用工具却没有调用", "不调工具"),
+                 ("上游返回不可用", "不可用"),
+                 ("", "不可用"))
+        for reason, short in cases:
+            self.assertEqual(profile.unfit_reason_short(reason), short, reason)
 
 
 class SoftBanTests(unittest.TestCase):

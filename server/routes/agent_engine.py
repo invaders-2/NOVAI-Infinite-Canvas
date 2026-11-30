@@ -26,7 +26,7 @@ import os
 import shlex
 import subprocess
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -492,12 +492,35 @@ def _model_route_providers() -> List[Dict[str, Any]]:
     return providers
 
 
+def _model_price(model: str, provider: str) -> Tuple[Optional[float], bool]:
+    """价目表单价（credits / 1M tokens）：input + output 之和；free 记 0，兜底价 / 没价 = None。
+
+    依赖 eval_spend.price_for(model, provider="")。兜底价（fallback=True）不参与比价，否则
+    所有未知模型都会被当成「表内最贵」而互相比较。
+    """
+    from server.agent_engine import eval_spend
+    quote = eval_spend.price_for(model, provider)
+    if not isinstance(quote, dict):
+        return None, False
+    if bool(quote.get("free")):
+        return 0.0, True
+    if quote.get("fallback"):
+        return None, False
+    try:
+        total = float(quote.get("input") or 0.0) + float(quote.get("output") or 0.0)
+    except (TypeError, ValueError):
+        return None, False
+    return (total if total > 0 else None), False
+
+
 def _model_route_models(settings: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """与 /api/agent/engine/models 同一份清单，但 id 统一成 provider::model。
 
     settings.json 里的 strong / light / chat 都是 provider::model，前端不该自己猜分隔符。
     只列能调工具（catalog require_tools=True）、不在助手硬黑名单、且平台不在
     agent_provider_unfit 软黑名单里的模型（默认读当前 settings）。
+    每项带 price（input + output 之和，credits / 1M tokens；free 记 0，无价 = None）与 free，
+    给 model_profile.pick_models 做「轻档必须更便宜」的比较。
     """
     from server.routes import openai_responses as responses
     data = settings if isinstance(settings, dict) else _settings_data()
@@ -512,12 +535,14 @@ def _model_route_models(settings: Optional[Dict[str, Any]] = None) -> List[Dict[
         model = str(row.get("model") or "")
         if not model or provider.strip().lower() in banned_providers:
             continue
+        price, free = _model_price(model, provider)
         items.append({"id": ("%s::%s" % (provider, model)) if provider else model,
                       "provider": provider, "model": model,
                       "supports_tools": bool(row.get("supports_tools")),
                       "supports_vision": bool(row.get("supports_vision")),
                       "context_window": int(row.get("context_window") or 0),
-                      "context_window_estimated": bool(row.get("context_window_estimated"))})
+                      "context_window_estimated": bool(row.get("context_window_estimated")),
+                      "price": price, "free": free})
     return items
 
 
@@ -547,12 +572,16 @@ def _model_route_unfit(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """软黑名单总览：模型级（连续空转）+ 平台级（401/欠费/未配 key）放同一个数组。
 
     平台行 id/model 都用平台 id（前端只需一个恢复列表），reason/at 与模型行同形。
+    reason_short 是菜单里显示的短词（无权限 / 欠费 / 额度不足 / 不调工具 / 不可用），
+    模型行和平台行都有。
     """
     rows = list(model_profile.soft_banned(data))
     for row in model_profile.provider_unfit(data):
         provider = str(row.get("provider") or "")
         rows.append({"id": provider, "model": provider,
                      "reason": str(row.get("reason") or ""), "at": float(row.get("at") or 0)})
+    for row in rows:
+        row["reason_short"] = model_profile.unfit_reason_short(row.get("reason"))
     return rows
 
 

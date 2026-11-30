@@ -27,7 +27,8 @@ export type ModelRouteResolved = {
     count: number;
 };
 
-export type ModelRouteUnfit = { id: string; model: string; reason: string; at: number };
+/** reason 是给排查看的一句话；reason_short 是悬停提示用的短词（无权限 / 欠费 / 额度不足 / 不调工具 / 不可用） */
+export type ModelRouteUnfit = { id: string; model: string; reason: string; reasonShort: string; at: number };
 
 export type ModelRoute = {
     auto: boolean;
@@ -76,7 +77,13 @@ export function parseModelRoute(raw: unknown): ModelRoute | null {
         const item = objectOf(row);
         const id = textOf(item.id).trim();
         if (!id) continue;
-        unfit.push({ id, model: textOf(item.model).trim() || modelRefName(id), reason: textOf(item.reason).trim(), at: Math.max(0, Number(item.at) || 0) });
+        unfit.push({
+            id,
+            model: textOf(item.model).trim() || modelRefName(id),
+            reason: textOf(item.reason).trim(),
+            reasonShort: textOf(item.reason_short).trim() || textOf(item.reasonShort).trim(),
+            at: Math.max(0, Number(item.at) || 0),
+        });
     }
     const resolved: ModelRouteResolved = {
         light: textOf(resolvedRaw.light).trim(),

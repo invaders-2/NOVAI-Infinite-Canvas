@@ -19,7 +19,11 @@ def item(provider, model, vision=False, window=128000):
             "supports_tools": True, "supports_vision": vision, "context_window": window}
 
 
-MODELS = [item("p", "gpt-5.4", window=200000), item("q", "gemini-2.5-flash", vision=True)]
+MODELS = [{"id": "p::gpt-5.4", "provider": "p", "model": "gpt-5.4", "price": 126.0,
+           "supports_tools": True, "supports_vision": False, "context_window": 200000},
+          {"id": "q::gemini-2.5-flash", "provider": "q", "model": "gemini-2.5-flash",
+           "price": 18.0, "supports_tools": True, "supports_vision": True,
+           "context_window": 1000000}]
 
 HIGH_TEXT = "先生成、导出、排版，再做 4 张图"
 
@@ -52,6 +56,7 @@ class RouteAutoTests(unittest.TestCase):
         self.assertEqual(decision["strong"], "p::gpt-5.4")
         self.assertEqual(decision["model"], "q::gemini-2.5-flash")
         self.assertEqual(decision["reason"], "score_below_threshold")
+        self.assertEqual(decision["note"], "", "正常选档不显示说明句")
         self.assertEqual(resolve.calls, [("q", "gemini-2.5-flash")], "只解析最终选中的模型")
         for key in ("enabled", "tier", "score", "threshold", "signals", "reasons", "light",
                     "strong", "chosen", "model", "note", "source", "fallback"):
@@ -119,7 +124,30 @@ class RouteAutoTests(unittest.TestCase):
         chat, decision = model_route.route_auto(HIGH_TEXT, {}, MODELS, settings, resolver(), env={})
         self.assertEqual(chat["model"], "gemini-2.5-flash", "软黑名单强档不能再被选中")
         self.assertEqual(decision["strong"], "q::gemini-2.5-flash")
-        self.assertIn("不自动切换", decision["note"])
+        self.assertEqual(decision["light"], "q::gemini-2.5-flash")
+        self.assertEqual(decision["note"], "", "没得选属于正常选档，不显示说明句")
+
+    def test_normal_selection_note_is_empty_without_light(self):
+        chat, decision = model_route.route_auto(HIGH_TEXT, {}, [item("p", "gpt-5.4")],
+                                                {}, resolver(), env={})
+        self.assertEqual(chat["model"], "gpt-5.4")
+        self.assertEqual(decision["note"], "")
+
+    def test_unknown_models_use_chat_default_for_both_tiers(self):
+        models = [item("p", "mystery-a"), item("q", "mystery-b", vision=True)]
+        settings = {"agent_chat_model": "q::mystery-b"}
+        chat, decision = model_route.route_auto(LOW_TEXT, {}, models, settings,
+                                                resolver(), env={})
+        self.assertEqual(decision["light"], "q::mystery-b")
+        self.assertEqual(decision["strong"], "q::mystery-b")
+        self.assertEqual(chat["model"], "mystery-b")
+        self.assertEqual(decision["note"], "")
+
+    def test_unknown_models_without_chat_default_raise_with_note(self):
+        with self.assertRaises(model_route.AutoModelUnavailable) as ctx:
+            model_route.route_auto(LOW_TEXT, {}, [item("p", "mystery-a")], {},
+                                   resolver(), env={})
+        self.assertIn("默认对话模型不在可用清单里", ctx.exception.reasons[0])
 
     def test_decision_reason_follows_threshold(self):
         _chat, low = model_route.route_auto(LOW_TEXT, {}, MODELS, {}, resolver(), env={})

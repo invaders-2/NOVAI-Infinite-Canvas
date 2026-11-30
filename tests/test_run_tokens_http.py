@@ -292,6 +292,8 @@ def test_eval_spend_records_upstream_usage(upstream, active_run, monkeypatch, tm
     log = tmp_path / "spend.jsonl"
     monkeypatch.setenv(eval_spend.ENV_LOG, str(log))
     eval_spend.reset_for_tests()
+    # preflight 会按价目拦未知模型（本轮口径），这里用真实价目里的模型名才能走到记账
+    monkeypatch.setattr(compat, "_resolve_target", lambda model: ("test-provider", "gpt-5.4"))
     try:
         token = run_tokens.issue("run_http")
         response = CLIENT.post("/v1/responses", json=_payload(), headers=_bearer(token))

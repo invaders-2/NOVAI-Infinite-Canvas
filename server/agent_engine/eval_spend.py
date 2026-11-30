@@ -10,8 +10,14 @@
 - prompt_tokens 是「含缓存的总输入」，cached_input_tokens 是它的子集：计价先减掉缓存部分。
 - 缓存输入按输入价的 10%（gpt-5.4 账单 i=9：30208 cached → 0.0543744 credits）。
 - reasoning tokens 已包含在 completion_tokens 里，按 output 单价计。
-- 没有价目表的模型用表内最贵的 input/output diamond 单价兜底，pricing_source 标 fallback，
-  绝不按 0 记账。
+- 没有价目表的模型：记账仍用表内最贵的 input/output diamond 单价兜底，pricing_source
+  标 fallback，绝不按 0 记账；但发请求前的 preflight 直接拒（eval_unpriced_model），
+  不再把「最贵兜底」当成能放行的凭证。
+- 免费平台（eval_pricing.json 的 free_providers，目前 ModelScope API-Inference）：单价记 0，
+  preflight 放行，record 照记 token、credits 0，并带 free / free_source。
+- preflight 按「输入字符 / 3 + max_output_tokens（默认 4000）」预估本笔花费：单笔预估超过
+  NOVAI_EVAL_SPEND_PER_REQUEST（默认 2 credits）返回 eval_spend_per_request；已花 + 本笔预估
+  超过总 cap 返回 eval_spend_cap。
 - 上游没给 usage 也记一行（no_usage=true）：有请求体 / 流出正文的字符数就按「字符 / 3」估
   token（estimated=true），完全没估算记 credits 0。不丢行，否则这笔请求的花费等于漏账。
 
@@ -28,8 +34,13 @@ from typing import Any, Dict, List, Optional
 
 ENV_LOG = "NOVAI_EVAL_SPEND_LOG"
 ENV_CAP = "NOVAI_EVAL_SPEND_CAP"
+ENV_PER_REQUEST = "NOVAI_EVAL_SPEND_PER_REQUEST"
 PRICING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_pricing.json")
 PER_MILLION = 1000000.0
+# 单次请求预估上限默认 2 credits（约 $0.2）；没设 / 非法 / <=0 都退回它。
+DEFAULT_PER_REQUEST = 2.0
+# 请求没写 max_output_tokens 时按 4000 估输出 token（偏保守，宁可提前拦）。
+DEFAULT_OUTPUT_TOKENS = 4000
 # 没有 usage 时按「字符数 / 3」向上取整估 token：中文多（JSON 里 1 字 1 字符、真实 token 更多）
 # 时偏高，可接受——宁可高估，也别让没 usage 的请求从账上消失。
 CHARS_PER_TOKEN = 3
@@ -55,6 +66,16 @@ def cap() -> float:
     except (TypeError, ValueError):
         return 0.0
     return value if value > 0 else 0.0
+
+
+def per_request_cap() -> float:
+    """单次请求预估上限（credits）；没设 / 非法 / <=0 用默认 2。"""
+    raw = str(os.environ.get(ENV_PER_REQUEST) or "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_PER_REQUEST
+    return value if value > 0 else DEFAULT_PER_REQUEST
 
 
 def _pricing() -> Dict[str, Any]:
@@ -90,8 +111,39 @@ def _candidates(model: Any) -> List[str]:
     return unique
 
 
-def price_for(model: Any) -> Dict[str, Any]:
-    """按模型取单价：{input, cached_input, output, pricing_source, fallback}（credits / 1M tokens）。"""
+def _free_provider(provider: Any) -> Optional[Dict[str, Any]]:
+    """平台是否为免费推理（free_providers，键按大小写不敏感匹配）。"""
+    entries = _pricing().get("free_providers") or {}
+    wanted = str(provider or "").strip().lower()
+    if not wanted:
+        return None
+    for key, entry in entries.items():
+        if str(key).strip().lower() != wanted:
+            continue
+        if isinstance(entry, dict) and entry.get("free"):
+            return entry
+    return None
+
+
+def price_for(model: Any, provider: str = "") -> Dict[str, Any]:
+    """按模型取单价：{input, cached_input, output, pricing_source, fallback, free}（credits / 1M tokens）。
+
+    provider 命中 free_providers 时一律按 0 元记（pricing_source = "free:<source>"）；
+    模型表里查不到时仍返回 fallback 单价（只用于记账兜底，preflight 不会拿它放行）。
+    """
+    free = _free_provider(provider)
+    if free is not None:
+        source = str(free.get("source") or str(provider or "")).strip()
+        return {
+            "input": 0.0,
+            "cached_input": 0.0,
+            "output": 0.0,
+            "pricing_source": "free:" + source,
+            "free": True,
+            "free_source": source,
+            "fallback": False,
+            "model": str(model or ""),
+        }
     data = _pricing()
     models = data.get("models") or {}
     models_lower = data.get("_models_lower") or {}
@@ -107,6 +159,7 @@ def price_for(model: Any) -> Dict[str, Any]:
                 "cached_input": float(entry.get("cached_input") or 0.0),
                 "output": float(entry.get("output") or 0.0),
                 "pricing_source": (source + " | cached: " + cached_source).strip(" |"),
+                "free": False,
                 "fallback": False,
                 "model": target,
             }
@@ -118,6 +171,7 @@ def price_for(model: Any) -> Dict[str, Any]:
         "cached_input": float(fallback.get("cached_input") or 0.0),
         "output": float(fallback.get("output") or 0.0),
         "pricing_source": (source + " | cached: " + cached_source).strip(" |"),
+        "free": False,
         "fallback": True,
         "model": str(model or ""),
     }
@@ -174,16 +228,24 @@ def tokens_from_estimate(estimate: Any) -> Dict[str, int]:
             "output": _ceil("output_chars"), "reasoning": 0}
 
 
-def _price_tokens(model: Any, tokens: Dict[str, int]) -> Dict[str, Any]:
-    """已折算好的 token 计数 -> credits；quote 与「没 usage 的估算」共用一套单价。"""
-    price = price_for(model)
+def _credits_for(price: Dict[str, Any], tokens: Dict[str, int]) -> float:
+    """token 计数 × 单价 -> credits（6 位小数四舍五入；记账与 preflight 共用）。"""
     billable_input = max(0, tokens["input"] - tokens["cached_input"])
     credits = (billable_input * price["input"] / PER_MILLION
                + tokens["cached_input"] * price["cached_input"] / PER_MILLION
                + tokens["output"] * price["output"] / PER_MILLION)
-    credits = math.floor(credits * 1000000.0 + 0.5) / 1000000.0
+    return math.floor(credits * 1000000.0 + 0.5) / 1000000.0
+
+
+def _price_tokens(model: Any, tokens: Dict[str, int],
+                  provider: str = "") -> Dict[str, Any]:
+    """已折算好的 token 计数 -> credits；quote 与「没 usage 的估算」共用一套单价。"""
+    price = price_for(model, provider)
+    credits = _credits_for(price, tokens)
     return {"model": price.get("model") or str(model or ""), "tokens": tokens,
             "credits": credits, "pricing_source": price["pricing_source"],
+            "free": bool(price.get("free")),
+            "free_source": str(price.get("free_source") or ""),
             "fallback": bool(price.get("fallback")),
             "unit": {"input": price["input"], "cached_input": price["cached_input"],
                      "output": price["output"]}}
@@ -251,10 +313,9 @@ def spent() -> float:
 
 
 def check_cap() -> Dict[str, Any]:
-    """新模型请求前的闸门：到达上限返回 code=eval_spend_cap（路由转 400；引擎直接结束用例）。
+    """旧的总额闸门（兼容旧测试 / 旧调用）：已花 >= 总 cap 返回 code=eval_spend_cap。
 
-    只在发起前看已花额度：剩余额度不够一笔时这一笔仍放行（事前算不出单价），所以最多超出
-    一条请求的金额，下一条才拒。本轮明确选这个口径，写进 tools/agent_eval/README.md。
+    只看已花额度、不看这一笔会花多少；新调用方应走 preflight（它还按本笔预估拦）。
     """
     limit = cap()
     if not enabled() or limit <= 0:
@@ -266,10 +327,66 @@ def check_cap() -> Dict[str, Any]:
     return {"ok": True, "code": "", "spent": round(value, 6), "cap": limit}
 
 
+def preflight(model: Any, provider: str = "", input_chars: int = 0,
+              max_output_tokens: Any = None) -> Dict[str, Any]:
+    """发请求前按「这一笔大概花多少」把关，不再只看已花额度。
+
+    未启用时第一行返回（不读价目表、不建文件、零开销）。判定顺序：
+    1. free_providers 命中（目前 ModelScope）-> 本笔 0，放行；
+    2. 模型没价目表 -> eval_unpriced_model（不拿 fallback 最贵价当放行凭证）；
+    3. 输入 token = ceil(input_chars / 3)，输出 token = max_output_tokens 或 4000，
+       按单价估本笔 credits；
+    4. 本笔预估 > NOVAI_EVAL_SPEND_PER_REQUEST（默认 2）-> eval_spend_per_request；
+    5. 已花 + 本笔预估 > 总 cap（cap>0 时）-> eval_spend_cap。
+    """
+    if not enabled():
+        return {"ok": True, "code": "", "enabled": False}
+    try:
+        chars = max(0, int(input_chars or 0))
+    except (TypeError, ValueError):
+        chars = 0
+    input_tokens = int(math.ceil(chars / float(CHARS_PER_TOKEN))) if chars else 0
+    try:
+        output_tokens = int(max_output_tokens or 0)
+    except (TypeError, ValueError):
+        output_tokens = 0
+    if output_tokens <= 0:
+        output_tokens = DEFAULT_OUTPUT_TOKENS
+    per_request = per_request_cap()
+    total_cap = cap()
+    price = price_for(model, provider)
+    estimate = {"input_tokens": input_tokens, "output_tokens": output_tokens,
+                "credits": 0.0, "per_request_cap": per_request, "cap": total_cap}
+    result = {"ok": True, "code": "", "enabled": True, "model": str(model or ""),
+              "provider": str(provider or ""), "estimate": estimate,
+              "pricing_source": price["pricing_source"],
+              "per_request_cap": per_request, "cap": total_cap}
+    if price.get("free"):
+        result["free"] = True
+        return result
+    if price.get("fallback"):
+        result.update({"ok": False, "code": "eval_unpriced_model"})
+        return result
+    credits = _credits_for(price, {"input": input_tokens, "cached_input": 0,
+                                   "output": output_tokens})
+    estimate["credits"] = credits
+    used = spent()
+    result["spent"] = round(used, 6)
+    if credits > per_request:
+        result.update({"ok": False, "code": "eval_spend_per_request"})
+        return result
+    if total_cap > 0 and used + credits > total_cap:
+        result.update({"ok": False, "code": "eval_spend_cap", "spent": round(used, 6)})
+        return result
+    return result
+
+
 def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None,
-           estimate: Any = None) -> Dict[str, Any]:
+           estimate: Any = None, provider: str = "") -> Dict[str, Any]:
     """记一条模型请求花费；未启用时立即返回（不建文件、不读价目表）。
 
+    provider 用来识别免费平台（free_providers）：命中时照记 token、credits 记 0，
+    行里带 free / free_source。未知模型仍按 fallback 记账（preflight 万一漏拦，账上也照样记）。
     usage 全空时也写一行并标 no_usage：给了 estimate（请求体 / 流出正文字符数）就按
     「字符 / 3」估算计价并标 estimated=true；一点估算都没有就记 credits 0 的 no_usage 行。
     之前这里直接 return 不写行，没给 usage 的请求在账上完全消失，守卫会漏账。
@@ -284,7 +401,7 @@ def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None,
         if any(guessed.values()):
             tokens = guessed
             estimated = True
-    priced = _price_tokens(model, tokens)
+    priced = _price_tokens(model, tokens, provider)
     row = {
         "ts": str(ts or datetime.datetime.now().astimezone().isoformat(timespec="seconds")),
         "run_id": str(run_id or ""),
@@ -293,6 +410,9 @@ def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None,
         "credits": priced["credits"],
         "pricing_source": priced["pricing_source"],
     }  # type: Dict[str, Any]
+    if priced.get("free"):
+        row["free"] = True
+        row["free_source"] = priced.get("free_source") or ""
     if no_usage:
         row["no_usage"] = True
         row["estimated"] = bool(estimated)
@@ -307,6 +427,7 @@ def record(run_id: Any, model: Any, usage: Any, ts: Optional[str] = None,
         _spent += priced["credits"]
     return {"ok": True, "enabled": True, "credits": priced["credits"],
             "no_usage": no_usage, "estimated": estimated,
+            "free": bool(priced.get("free")),
             "pricing_source": priced["pricing_source"], "spent": round(_spent, 6)}
 
 
