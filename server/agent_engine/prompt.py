@@ -334,6 +334,7 @@ novai_list_workers 看进度，不要调用 spawn_agent。简单的一步任务�
 
 互不依赖的几件事：先连续调用 novai_dispatch_worker 把它们全部派出去，再用 novai_list_workers /
 novai_check_worker 统一查进度，不要派一个等一个；有先后依赖的才按顺序派。
+要 agent 处理你落在本地的文件时，用 handoff_files 交过去，不要只在任务文字里写路径。
 """
 
 WEAK_MODEL_PATCH_MARKER = "<!-- weak-model-patch -->"

@@ -45,6 +45,7 @@ _ERROR_STATUS = {
     dispatch.CODE_WORKER_RUNNING: 409,
     dispatch.CODE_DEPS_MISSING: 500,
     dispatch.CODE_INVALID_WORKER_MODEL: 400,
+    dispatch.CODE_HANDOFF_INVALID: 400,
 }
 
 
@@ -132,6 +133,14 @@ def _validate_dispatch(args: Dict[str, Any]) -> Dict[str, Any]:
             clean[key] = str(clean.get(key) or "").strip()
     if not isinstance(clean.get("model"), str) and clean.get("model") is not None:
         raise BrainToolError("invalid_args", "model 必须是字符串（provider::model）", 400)
+    if "handoff_files" in clean:
+        raw = clean.get("handoff_files")
+        if raw in (None, "", []):
+            clean.pop("handoff_files", None)
+        elif not isinstance(raw, (list, tuple)):
+            raise BrainToolError("invalid_args", "handoff_files 必须是路径列表（字符串数组）", 400)
+        else:
+            clean["handoff_files"] = [str(item or "").strip() for item in raw]
     return clean
 
 
@@ -270,6 +279,12 @@ _DISPATCH_SCHEMA = {
         "kind": {"type": "string", "enum": ["codex", "llm"], "description": "可选：P1 只有 LLM 工人"},
         "title": {"type": "string", "description": "可选：工人状态行上的短标题"},
         "task_id": {"type": "string", "description": "可选：显式指定任务账本（必须属于这次主脑运行）"},
+        "handoff_files": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "可选：交给 agent 的本地文件（主脑授权文件夹内，绝对路径或相对主脑目录；"
+                           "最多 20 个、合计 <=500MB，只收普通文件）",
+        },
         "canvas_id": _CANVAS_PROP,
     },
     "required": ["task", "node_scope", "credits"],
@@ -287,7 +302,8 @@ def tool_entries() -> Dict[str, Dict[str, Any]]:
     return {
         DISPATCH_WORKER: _entry(
             "派一个工人去做具体执行（建卡 / 改节点 / 生成）。只给节点范围与切片，工人自己干；"
-            "返回 worker_id / run_id / 状态。主脑不能自己改画布或花钱，只能派活。",
+            "返回 worker_id / run_id / 状态。主脑不能自己改画布或花钱，只能派活。"
+            "要工人用你落在本地的文件，就传 handoff_files，别只在任务文字里写路径。",
             _DISPATCH_SCHEMA, _validate_dispatch, _run_dispatch, _preview_dispatch),
         CHECK_WORKER: _entry(
             "看一个工人的结构化摘要：状态 / 切片 / 锁 / 最近错误（不返回工人全文，省上下文）。",

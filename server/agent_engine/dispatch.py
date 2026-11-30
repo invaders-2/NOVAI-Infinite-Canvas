@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import time
 import uuid
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -68,6 +69,13 @@ CODE_UNDO_NOTHING = "undo_nothing"
 CODE_BATCH_UNKNOWN = "batch_not_found"
 CODE_DEPS_MISSING = "deps_missing"
 CODE_INVALID_WORKER_MODEL = "invalid_worker_model"
+CODE_HANDOFF_INVALID = "handoff_invalid"
+
+# 主控交来的本地文件（handoff_files）：上限与工人目录里的落地目录名。
+# _inbox 跟着工人目录走现有的 7 天 / 1GB 清理，不另加清理逻辑。
+HANDOFF_MAX_FILES = 20
+HANDOFF_MAX_BYTES = 500 * 1024 * 1024
+HANDOFF_DIRNAME = "_inbox"
 
 KIND_CODEX = "codex"
 KIND_LLM = "llm"
@@ -307,19 +315,128 @@ def _validated_folder(brain_run_id: str) -> Tuple[str, Optional[Dict[str, Any]]]
     return os.path.realpath(os.path.abspath(os.path.expanduser(str(folders[0])))), None
 
 
+def _handoff_fail(message: str, path: str = "", reason: str = "") -> Dict[str, Any]:
+    """handoff_files 的整单拒绝：带上是哪个路径、什么原因，worker 不启动。"""
+    return _fail(CODE_HANDOFF_INVALID, message,
+                 handoff={"path": str(path or ""), "reason": str(reason or "")})
+
+
+def _handoff_sources(brain_run_id: str, brain_folder: str,
+                     raw: Any) -> Tuple[List[Tuple[str, int]], Optional[Dict[str, Any]]]:
+    """校验 handoff_files：主脑授权目录内、普通文件、<=20 个、合计 <=500MB。
+
+    返回 [(realpath, size)] 或 (空, 结构化错误)。任一不合格整单拒绝，不做部分挑选。
+    """
+    if raw in (None, "", []):
+        return [], None
+    if not isinstance(raw, (list, tuple)):
+        return [], _handoff_fail("handoff_files 必须是路径列表（字符串数组）", "", "not_list")
+    if len(raw) > HANDOFF_MAX_FILES:
+        return [], _handoff_fail("handoff_files 最多 %d 个，这次给了 %d 个"
+                                 % (HANDOFF_MAX_FILES, len(raw)), "", "too_many")
+    sources = []  # type: List[Tuple[str, int]]
+    total = 0
+    for index, item in enumerate(raw, 1):
+        text = str(item or "").strip()
+        if not text:
+            return [], _handoff_fail("handoff_files 第 %d 个是空路径" % index, "", "empty_path")
+        if not os.path.isabs(os.path.expanduser(text)):
+            text = os.path.join(brain_folder, text)
+        checked = run_context.check_paths(brain_run_id, [text])
+        if not checked.get("ok"):
+            return [], _handoff_fail("handoff_files 第 %d 个不能交接：%s（不在主脑授权文件夹内）"
+                                     % (index, text), text, "folder_forbidden")
+        resolved = str((checked.get("paths") or [""])[0])
+        if os.path.isdir(resolved):
+            return [], _handoff_fail("handoff_files 第 %d 个不能交接：%s（是目录，只收普通文件）"
+                                     % (index, resolved), resolved, "is_directory")
+        if not os.path.isfile(resolved):
+            return [], _handoff_fail("handoff_files 第 %d 个不能交接：%s（文件不存在或不是普通文件）"
+                                     % (index, resolved), resolved, "not_a_file")
+        try:
+            size = int(os.path.getsize(resolved))
+        except OSError as exc:
+            return [], _handoff_fail("handoff_files 第 %d 个读不到大小：%s（%s）"
+                                     % (index, resolved, exc), resolved, "stat_failed")
+        total += size
+        sources.append((resolved, size))
+    if total > HANDOFF_MAX_BYTES:
+        return [], _handoff_fail("handoff_files 合计 %.1f MB，超过上限 500 MB"
+                                 % (total / (1024.0 * 1024.0)), "", "too_large")
+    return sources, None
+
+
+def _handoff_name(source: str, used: set) -> str:
+    """_inbox 里的文件名：重名按 名字-2.png 加序号，不覆盖。"""
+    base = os.path.basename(source) or "handoff"
+    root, ext = os.path.splitext(base)
+    candidate = base
+    index = 2
+    while candidate.lower() in used:
+        candidate = "%s-%d%s" % (root, index, ext)
+        index += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def _drop_handoff(inbox: str) -> None:
+    """删掉这次刚建出来的 _inbox（只在 worker 没启动时用）。"""
+    if not inbox:
+        return
+    try:
+        for name in os.listdir(inbox):
+            os.remove(os.path.join(inbox, name))
+        os.rmdir(inbox)
+    except OSError:
+        pass
+
+
+def _stage_handoff(brain_folder: str, worker_folder: str,
+                   sources: List[Tuple[str, int]]) -> Tuple[List[str], str, Optional[Dict[str, Any]]]:
+    """把主控文件交给工人：同目录原样给路径；不同目录复制（或硬链）进 <worker>/_inbox。"""
+    if not sources:
+        return [], "", None
+    if os.path.realpath(worker_folder) == os.path.realpath(brain_folder):
+        return [path for path, _size in sources], "", None
+    inbox = os.path.join(worker_folder, HANDOFF_DIRNAME)
+    created = []  # type: List[str]
+    used = set()  # type: set
+    current = ""
+    try:
+        os.makedirs(inbox, exist_ok=True)
+        for source, _size in sources:
+            current = source
+            target = os.path.join(inbox, _handoff_name(source, used))
+            created.append(target)
+            try:
+                os.link(source, target)
+            except OSError:
+                shutil.copyfile(source, target)
+    except OSError as exc:
+        _drop_handoff(inbox)
+        return [], "", _handoff_fail("把文件复制到工人目录失败：%s（%s）" % (current, exc),
+                                     current, "copy_failed")
+    return created, inbox, None
+
+
 def _worker_instruction(task_text: str, canvas_id: str, node_ids: List[str],
-                        region: Optional[Dict[str, int]], credits: int) -> str:
+                        region: Optional[Dict[str, int]], credits: int,
+                        handoff_paths: Optional[List[str]] = None) -> str:
     scope_text = "、".join(node_ids) if node_ids else (
         "区域 x=%(x)d y=%(y)d w=%(w)d h=%(h)d（只允许在区域内新建）" % (region or {"x": 0, "y": 0, "w": 0, "h": 0}))
-    return "\n".join([
+    lines = [
         "你是主脑派出的执行工人，只做下面这一件事，做完用一句话汇报结果。",
         "任务：%s" % task_text,
         "画布：%s" % canvas_id,
         "只准碰这些节点：%s" % scope_text,
         "这次切片：%d 分（每次生成从这里扣；不够就停下并说明还差多少，不要自己申请额度）"
         % credits,
-        "不要派活、不要改范围外的节点、不要联系用户。",
-    ])
+    ]
+    if handoff_paths:
+        lines.append("主控交来的文件（%d 个，可以直接读）：" % len(handoff_paths))
+        lines.extend(str(path) for path in handoff_paths)
+    lines.append("不要派活、不要改范围外的节点、不要联系用户。")
+    return "\n".join(lines)
 
 
 def _worker_req(run_id: str, canvas_id: str, task_id: str, worker_id: str,
@@ -484,6 +601,12 @@ async def dispatch_worker(brain_run_id: str,
     folder, folder_error = _validated_folder(brain_run_id)
     if folder_error is not None:
         return folder_error
+    # handoff_files 全部在服务端校验：主脑授权目录内、普通文件、<=20 个、合计 <=500MB。
+    # 任一不合格整单拒绝，此时还没建工人目录，也就不会有半拷贝的 _inbox。
+    handoff_sources, handoff_error = _handoff_sources(brain_run_id, folder,
+                                                      args.get("handoff_files"))
+    if handoff_error is not None:
+        return handoff_error
     # 主脑显式点名的工人模型只认「已配置、可调工具」的对话模型（与 /api/agent/engine/models
     # 同一份清单）；不传 model 时沿用主脑运行记录里的模型，见下面 model_ref。
     requested_model = str(args.get("model") or "").strip()
@@ -509,6 +632,7 @@ async def dispatch_worker(brain_run_id: str,
     worker_id, run_id = _reserve_ids(task)
     # 默认工作区里工人用独立子目录（<主脑 cwd>/workers/<worker_run_id>），不和主控写同一批文件；
     # 用户显式授权的文件夹原样用（worker_folder 对非默认工作区直接返回原值）。
+    brain_folder = folder
     folder = manager.worker_folder(folder, run_id)
     try:
         acquired = await _acquire_with_wait(canvas_id, scopes, task_id, worker_id, run_id,
@@ -547,7 +671,15 @@ async def dispatch_worker(brain_run_id: str,
             task_budget.recycle(task_id, worker_id)
             return _fail(CODE_INVALID_ARGS, "没有可用模型：主脑运行没有记录模型，也没传 model")
         title = str(args.get("title") or "").strip() or task_text[:_TITLE_MAX]
-        instruction = _worker_instruction(task_text, canvas_id, node_ids, region, credits)
+        # 锁和切片都到手以后才落文件：复制/硬链放线程里，不阻塞事件循环（单文件可能很大）。
+        handoff_paths, handoff_inbox, stage_error = await asyncio.to_thread(
+            _stage_handoff, brain_folder, folder, handoff_sources)
+        if stage_error is not None:
+            locks.release_run(run_id)
+            task_budget.recycle(task_id, worker_id)
+            return stage_error
+        instruction = _worker_instruction(task_text, canvas_id, node_ids, region, credits,
+                                          handoff_paths)
         req = _worker_req(run_id, canvas_id, task_id, worker_id, brain_run_id, folder,
                           provider, model, instruction, node_ids)
         try:
@@ -555,6 +687,7 @@ async def dispatch_worker(brain_run_id: str,
         except Exception as exc:
             locks.release_run(run_id)
             task_budget.recycle(task_id, worker_id)
+            _drop_handoff(handoff_inbox)
             return _fail(CODE_INVALID_ARGS, "agent 运行参数不合法：%s" % exc)
         runner = {"run_id": run_id, "canvas_id": canvas_id, "engine": None,
                   "bus": _brain_bus(brain_run_id), "started_at": time.time(), "thread_id": "",
