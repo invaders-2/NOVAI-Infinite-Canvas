@@ -54081,9 +54081,11 @@ AGENT_TOOLS["canvas_action"] = {
         "sharpness，各 -100~100，0 不变）。\n"
         "· 模型编辑，进待生成卡片由用户选图片模型后画布执行：angle（多角度换机位，params.yaw -180~180 / pitch -90~90 / "
         "zoom 0.5~2 / wide）；relight（重打光，params.direction=左上/右/正前…，或 lx/ly 0–1，intensity 10–100，"
-        "temp 0 暖~100 冷）；whitemodel（params.tier=blockout 产品石膏白模 / mannequin 人物白色人台 / clear 清空商品只留场景）；"
+        "temp 0 暖~100 冷）；whitemodel（params.tier=blockout 产品石膏白模 / mannequin 人物白色人台 / clear 清空商品只留场景；"
+        "**不传 tier 会按 blockout 做白模，用户说「清空商品 / 去掉商品 / 只留场景」时必须显式传 clear**）；"
         "enhance（AI 高清增强 2×）；outpaint（扩图，params.ratio=\"16:9\" 补到目标比例，或 top/bottom/left/right "
-        "相对原图边长的比例 0–1，不给就四周各扩 25%）；erase（擦除，params.region={x,y,w,h} 0–1 圈出要去掉的东西，"
+        "相对原图边长的比例 0–1，不给就四周各扩 25%；**用户说「扩成竖版 / 9:16 / 抖音竖版」时必须显式传 ratio=\"9:16\"**）；"
+        "erase（擦除，params.region={x,y,w,h} 0–1 圈出要去掉的东西，"
         "shape=ellipse/rect）；redraw（局部重绘，region 同上 + params.note 写改成什么；换品时给 ref_node_id=新品图节点）。"
         "region 拿不准就先 view_image 看图再估。可选 params.note 补一句要求。\n"
         "· 视频 AI 编辑（node_id 是视频节点，进待生成卡片选支持该方式的视频模型，如 Seedance）：video_replace（params.target "
@@ -54097,7 +54099,8 @@ AGENT_TOOLS["canvas_action"] = {
         "什么时候用：**一次抠 5 张以上必须只调一次 cutout_batch（node_ids 一次给全，folder 不用传，默认导出到授权文件夹/白底导出），"
         "不要一张张 cutout，也不要抠完再调 export_nodes**；同一商品要多个机位→angle（每个角度一次），不要用 generate_image 硬写「换个角度」；"
         "换背景 / 换品前先 whitemodel(tier=clear) 清掉旧商品；画面里局部换一件商品→redraw+ref_node_id；"
-        "横图改竖版 / 竖图改横版→outpaint(ratio)；九宫格分镜图拆开当参考→split；"
+        "横图改竖版 / 竖图改横版→outpaint(ratio=\"9:16\" / \"16:9\"，必须写)；九宫格分镜图拆开当参考→split（必须写 cols / rows，"
+        "例如 cols=3、rows=3；不写会被拒），结果是画布上的一张张图片节点；"
         "一组参考图要整体喂给下游→stack 后把堆叠节点当 inputs。视频截帧不用这个：用 analyze_video 的 frames / "
         "first_frame_url / last_frame_url，再 create_node(type=image, url=…)。"),
     "schema": {"type": "object", "properties": {

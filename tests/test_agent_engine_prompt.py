@@ -233,6 +233,11 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("画布节点", text)
         self.assertIn("不要建一张通用生图卡代替", text)
         self.assertIn("也不要用 shell / PIL", text)
+        # 第十五轮实测：动作选对了但参数没带（whitemodel 不带 tier 变成白模、outpaint 不带 ratio、
+        # split 不带 cols/rows 被拒）——所以每个参数都要写成「必须写」
+        self.assertIn("tier 必须写", text)
+        self.assertIn("ratio 必须写", text)
+        self.assertIn("cols / rows 必须写", text)
         self.assertIn("重做一版 / 再来一版 / 换个方向重做", text)
         self.assertIn("新建一个待生成节点", text)
         self.assertIn("把第一版删掉", text)

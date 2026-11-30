@@ -172,13 +172,16 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
   video_retake / parse_storyboard），不要拿 generate_image / generate_video 硬写。
 - **用户这么说 → 调哪个动作**（参数名照 canvas_action 的实际 schema，不要自己起名）：
   - 「去掉商品 / 只留场景 / 清空商品 / 换背景前清干净」→
-    canvas_action(action="whitemodel", node_id="<图片节点id>", params={"tier": "clear"})；
+    canvas_action(action="whitemodel", node_id="<图片节点id>", params={"tier": "clear"})。
+    **tier 必须写**：不传 tier 服务端按 blockout（产品白模）做，会做错（第十五轮实测就踩了这个）。
     只想擦掉画面里某一小块（路人、logo、杂物）→ canvas_action(action="erase", params={"region": {x,y,w,h} 0–1, "shape": "rect"})。
   - 「扩图 / 扩成竖版 / 补出上下画面 / 横图改竖版」→
-    canvas_action(action="outpaint", node_id="<图片节点id>", params={"ratio": "9:16"})，
+    canvas_action(action="outpaint", node_id="<图片节点id>", params={"ratio": "9:16"})。
+    **ratio 必须写**：不传就四周各扩 25%，做不出竖版；
     **不要用 generate_image 重画一张**（重画会改掉商品本身）。
   - 「九宫格 / 拆成 N 张 / 切图 / 分镜图拆开」→
-    canvas_action(action="split", node_id="<图片节点id>", params={"cols": 3, "rows": 3})；
+    canvas_action(action="split", node_id="<图片节点id>", params={"cols": 3, "rows": 3})。
+    **cols / rows 必须写**（不给会被服务端拒绝，第十五轮实测模型连调 19 次都没带参数）；
     结果是一张张**画布节点**（连到原图），不是授权文件夹里的文件——不要用 shell / PIL 自己切图代替。
   - 其它常用：换机位 angle；重打光 relight；白膜做产品图 / 人物人台 →
     whitemodel(tier=blockout / mannequin)；更清晰 upscale / enhance；抠图换背景 cutout / cutout_batch。
