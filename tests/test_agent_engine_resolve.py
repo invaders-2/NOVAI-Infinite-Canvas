@@ -222,7 +222,8 @@ class PathVersionGateTests(ResolveCase):
         info, binary = self.find({"PATH": bin_dir})
         self.assertEqual(info["source"], "none")
         self.assertEqual(binary, "")
-        self.assertIn(engine_component.CODEX_COMPONENT_VERSION, info["detail"])
+        # 路径门槛按二进制真实版本（0.139.0），不是组件落盘版本（0.139.1）
+        self.assertIn(engine_component.CODEX_UPSTREAM_VERSION, info["detail"])
         self.assertIn("0.138.0", info["detail"])
 
     def test_broken_path_codex_is_rejected(self):
