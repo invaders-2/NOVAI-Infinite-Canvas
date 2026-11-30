@@ -33,8 +33,12 @@ class ValidateMoreTests(unittest.TestCase):
             validate("adjust", brightness=150)
         self.assertEqual(validate("adjust", warmth=30)["params"]["warmth"], 30)
 
-    def test_outpaint_defaults_ratio_and_sides(self):
-        self.assertEqual(validate("outpaint")["params"], {"top": .25, "bottom": .25, "left": .25, "right": .25})
+    def test_outpaint_requires_ratio_or_sides(self):
+        """第十五轮起不再默认四周各扩 25%：一句 ratio 都没写就拒绝，免得「扩成竖版」做出别的比例。"""
+        with self.assertRaises(main.AgentToolError) as ctx:
+            validate("outpaint")
+        self.assertIn("params.ratio", str(ctx.exception))
+        self.assertIn("参数放在 params 对象里", str(ctx.exception))
         self.assertEqual(validate("outpaint", ratio="9:16")["params"]["ratio"], "9:16")
         p = validate("outpaint", right=.5)["params"]
         self.assertEqual((p["left"], p["right"]), (0, .5))
@@ -168,6 +172,78 @@ class VideoActionTests(unittest.TestCase):
         args = {"action": "video_remove", "node_id": "v", "params": {"target": "路人"}}
         self.assertEqual(main._agent_step_modality("canvas_action", args), "video")
         self.assertEqual(main._agent_step_generation_units("canvas_action", args), 1)
+
+
+class SchemaAndGuardTests(unittest.TestCase):
+    """第十五轮：参数必须落在 schema 里（MCP 把工具描述截成第一句，模型只看得到 schema），
+    缺关键参数时服务端要拒绝并说清补什么，同一个 action 连续参数错要有刹车。"""
+
+    def setUp(self):
+        main._canvas_action_strikes_reset()
+
+    def test_schema_covers_every_param_key_read_by_validator(self):
+        import ast
+        import inspect
+        import textwrap
+
+        src = (textwrap.dedent(inspect.getsource(main._agent_tool_canvas_action_validate_impl))
+               + "\n" + textwrap.dedent(inspect.getsource(main._canvas_action_params)))
+        keys = set()
+        for node in ast.walk(ast.parse(src)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "params" and node.args
+                    and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+                keys.add(node.args[0].value)
+        # 循环里按变量名读的键：常量和固定元组
+        for names in (main._CANVAS_ACTION_ADJUST_KEYS, main._CANVAS_ACTION_VIDEO_PARAM_KEYS,
+                      ("top", "bottom", "left", "right")):
+            keys |= {str(k) for k in names}
+        # box / region 里的 x/y/w/h 是子对象字段，不是 params 顶层键
+        keys -= {"x", "y", "w", "h"}
+        schema = main.AGENT_TOOLS["canvas_action"]["schema"]["properties"]["params"]["properties"]
+        missing = sorted(k for k in keys if k not in schema)
+        self.assertEqual(missing, [], "这些 params 键没写进 schema：" + ", ".join(missing))
+
+    def test_whitemodel_tier_is_required(self):
+        with self.assertRaises(main.AgentToolError) as ctx:
+            validate("whitemodel")
+        self.assertIn("params.tier", str(ctx.exception))
+        self.assertIn("clear", str(ctx.exception))
+        self.assertEqual(validate("whitemodel", tier="clear")["params"]["tier"], "clear")
+
+    def test_split_error_points_at_params(self):
+        with self.assertRaises(main.AgentToolError) as ctx:
+            validate("split")
+        text = str(ctx.exception)
+        self.assertIn("params.cols", text)
+        self.assertIn("params.rows", text)
+        self.assertIn("参数放在 params 对象里", text)
+        self.assertEqual(validate("split", cols=3, rows=3)["params"], {"cols": 3, "rows": 3})
+
+    def test_three_strikes_tell_and_five_strikes_stop(self):
+        for i in range(1, 3):
+            with self.assertRaises(main.AgentToolError) as ctx:
+                validate("split")
+            self.assertNotIn("已经连续 3 次", str(ctx.exception), "第 %d 次还没到叫停" % i)
+        with self.assertRaises(main.AgentToolError) as ctx:
+            validate("split")
+        self.assertIn("已经连续 3 次同一个动作参数不对", str(ctx.exception))
+        self.assertEqual(len(main._CANVAS_ACTION_INVALID_STRIKES), 1)
+        # 第 4 次还是 invalid_args（继续叫停），第 5 次改判 redo_limit：本次运行内不再执行
+        with self.assertRaises(main.AgentToolError):
+            validate("split")
+        with self.assertRaises(main.AgentToolError) as ctx:
+            validate("split")
+        self.assertEqual(ctx.exception.code, "redo_limit")
+        # 成功一次清零：换个 action 正常走，不影响别的动作
+        self.assertEqual(validate("split", cols=2, rows=2)["params"], {"cols": 2, "rows": 2})
+        main._canvas_action_strikes_reset()
+
+    def test_invalid_args_hint_mentions_params_object(self):
+        with self.assertRaises(main.AgentToolError) as ctx:
+            validate("erase")
+        self.assertIn("参数放在 params 对象里", str(ctx.exception))
 
 
 if __name__ == "__main__":

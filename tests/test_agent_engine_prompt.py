@@ -242,6 +242,9 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("新建一个待生成节点", text)
         self.assertIn("把第一版删掉", text)
         self.assertIn("直接 delete_node", text)
+        # 同一个错不要一直撞：连续 2 次同样参数错就换写法或停下
+        self.assertIn("同一个错不要一直撞", text)
+        self.assertIn("不要原样重试第 3 次", text)
 
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",

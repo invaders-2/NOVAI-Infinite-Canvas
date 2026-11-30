@@ -53067,7 +53067,77 @@ def _canvas_action_params(args):
     return params
 
 
+_CANVAS_ACTION_PARAM_HINT = ('参数放在 params 对象里，例如 canvas_action(action="outpaint", node_id="<节点id>", '
+                              'params={"ratio": "9:16"})')
+_CANVAS_ACTION_INVALID_TELL = 3      # 连续第 3 次同一个 action 参数不对：在报错里叫停
+_CANVAS_ACTION_INVALID_STOP = 5      # 连续第 5 次：本次运行内不再执行这个 action
+_CANVAS_ACTION_INVALID_TELL_TEXT = ("已经连续 3 次同一个动作参数不对，停下来：在回复里告诉用户你卡在哪个参数，不要再原样重试")
+_CANVAS_ACTION_INVALID_STOP_TEXT = ("同一个动作已经连续 5 次参数不对，本次运行内不再执行它；停下来把卡住的参数告诉用户")
+_CANVAS_ACTION_INVALID_STRIKES = {}
+_CANVAS_ACTION_INVALID_LOCK = Lock()
+
+
+def _canvas_action_strike_key(action):
+    run_id = ""
+    try:
+        run_id = _canvas_action_cutout_run_id()
+    except Exception:
+        run_id = ""
+    return (run_id or "-", str(action or ""))
+
+
+def _canvas_action_strike(action):
+    """同一个 run 内同一个 action 的连续 invalid_args 计数（成功清零）。"""
+    key = _canvas_action_strike_key(action)
+    with _CANVAS_ACTION_INVALID_LOCK:
+        if len(_CANVAS_ACTION_INVALID_STRIKES) > 500:
+            _CANVAS_ACTION_INVALID_STRIKES.clear()
+        count = int(_CANVAS_ACTION_INVALID_STRIKES.get(key) or 0) + 1
+        _CANVAS_ACTION_INVALID_STRIKES[key] = count
+        return count
+
+
+def _canvas_action_strikes_reset():
+    """测试用：清掉连续参数错误计数。"""
+    with _CANVAS_ACTION_INVALID_LOCK:
+        _CANVAS_ACTION_INVALID_STRIKES.clear()
+
+
+def _canvas_action_strike_clear(action):
+    key = _canvas_action_strike_key(action)
+    with _CANVAS_ACTION_INVALID_LOCK:
+        _CANVAS_ACTION_INVALID_STRIKES.pop(key, None)
+
+
 def _agent_tool_canvas_action_validate(args):
+    """canvas_action 的参数校验入口：包一层做三件事——
+
+    1) invalid_args 统一补上「参数放在 params 对象里」+ 最小正确示例（模型最常犯的就是把参数漏在顶层）；
+    2) 同一个 run 内同一个 action 连续参数错，第 3 次在报错里叫停、第 5 次直接不执行（redo_limit 口径），
+       治的是第十五轮 split 连试 20 次、烧 326 秒那种死循环；
+    3) 成功一次就把计数清零（连续才算）。
+    """
+    action = str((dict(args or {})).get("action") or "").strip().lower()
+    try:
+        out = _agent_tool_canvas_action_validate_impl(args)
+    except AgentToolError as exc:
+        if str(getattr(exc, "code", "") or "") != "invalid_args":
+            raise
+        strikes = _canvas_action_strike(action)
+        if strikes >= _CANVAS_ACTION_INVALID_STOP:
+            raise AgentToolError(_CANVAS_ACTION_INVALID_STOP_TEXT + "。" + _CANVAS_ACTION_PARAM_HINT,
+                                 code="redo_limit", status_code=400) from exc
+        text = str(getattr(exc, "message", "") or exc).rstrip("。")
+        if strikes >= _CANVAS_ACTION_INVALID_TELL:
+            text = text + "。" + _CANVAS_ACTION_INVALID_TELL_TEXT + "。" + _CANVAS_ACTION_PARAM_HINT
+        else:
+            text = text + "。" + _CANVAS_ACTION_PARAM_HINT
+        raise AgentToolError(text, code="invalid_args", status_code=400) from exc
+    _canvas_action_strike_clear(action)
+    return out
+
+
+def _agent_tool_canvas_action_validate_impl(args):
     args = dict(args or {})
     action = str(args.get("action") or "").strip().lower()
     if action not in _CANVAS_ACTION_LOCAL + _CANVAS_ACTION_MODEL + _CANVAS_ACTION_VIDEO + _CANVAS_ACTION_PARSE:
@@ -53154,10 +53224,14 @@ def _agent_tool_canvas_action_validate(args):
         else:
             raise AgentToolError("crop 要给 ratio（如 1:1、4:5，居中裁）或 box（x/y/w/h，0–1 的比例）", code="invalid_args")
     elif action == "split":
+        if params.get("cols") in (None, "") or params.get("rows") in (None, ""):
+            raise AgentToolError("split 要写 params.cols 和 params.rows（九宫格写 cols=3, rows=3），"
+                                 "结果是一张张画布节点", code="invalid_args")
         clean["cols"] = int(_canvas_action_num(params.get("cols"), "cols", 1, _CANVAS_ACTION_SPLIT_MAX))
         clean["rows"] = int(_canvas_action_num(params.get("rows"), "rows", 1, _CANVAS_ACTION_SPLIT_MAX))
         if clean["cols"] * clean["rows"] < 2:
-            raise AgentToolError("至少切成 2 张", code="invalid_args")
+            raise AgentToolError("split 至少要切成 2 张：params.cols × params.rows 要大于 1"
+                                 "（如 cols=3, rows=3）", code="invalid_args")
     elif action == "upscale":
         target = str(params.get("target") or "2k").strip().lower()
         if target not in _UPSCALE_TARGET_LONG:
@@ -53185,6 +53259,10 @@ def _agent_tool_canvas_action_validate(args):
     elif action == "outpaint":
         ratio = str(params.get("ratio") or "").strip()
         sides = {k: params.get(k) for k in ("top", "bottom", "left", "right") if params.get(k) not in (None, "")}
+        if not ratio and not sides:
+            # 以前默认四周各扩 25%：用户说「扩成竖版」时会做成 9:16 之外的结果，静默出错比报错更贵
+            raise AgentToolError("outpaint 要写 params.ratio（如 ratio=\"9:16\" / \"16:9\"）"
+                                 "或 params.top/bottom/left/right（0–1，各自扩多少边）", code="invalid_args")
         if ratio:
             if not re.fullmatch(r"\d{1,2}:\d{1,2}", ratio) or ratio.startswith("0") or ratio.endswith(":0"):
                 raise AgentToolError("outpaint 的 ratio 写成 16:9 这种形式", code="invalid_args")
@@ -53258,7 +53336,12 @@ def _agent_tool_canvas_action_validate(args):
         if params.get("edge_refine") not in (None, ""):
             clean["edge_refine"] = _canvas_action_flag(params.get("edge_refine"), True)
     elif action == "whitemodel":
-        tier = str(params.get("tier") or "blockout").strip().lower()
+        # tier 改成必填：默认 blockout 会把「清空商品 / 只留场景」做成产品白模（第十五轮 clear-product 就这么错的）。
+        # 只有本工具这一个入口用得到 whitemodel，没有别的调用方依赖旧的默认值。
+        if params.get("tier") in (None, ""):
+            raise AgentToolError("whitemodel 要写 params.tier：blockout 产品白模 / mannequin 人物人台 / "
+                                 "clear 清空商品只留场景", code="invalid_args")
+        tier = str(params.get("tier") or "").strip().lower()
         tier = {"product": "blockout", "产品": "blockout", "person": "mannequin", "人物": "mannequin",
                 "人台": "mannequin", "清空商品": "clear", "remove": "clear"}.get(tier, tier)
         if tier not in _CANVAS_ACTION_WHITE_TIERS:
@@ -54120,21 +54203,112 @@ AGENT_TOOLS["canvas_action"] = {
         "folder": {"type": "string", "description": "cutout_batch：可选导出目录（必须落在本次运行的授权文件夹内；不传自动导出到第一个授权文件夹/白底导出；同名文件不覆盖，自动加 (1)/(2)）"},
         # MCP 侧把工具描述截成第一句（Codex 看不到上面那段参数说明），参数名必须落在 schema 里；
         # 视频动作的参数给全，模型才不会只传 action、把 params 留空（评测 0420 视频替换就是这么 400 的）
-        "params": {"type": "object", "description": "该 action 的参数，全部放这个对象里（视频动作必填，留空会被拒绝）",
+        "params": {"type": "object",
+                   "description": "该 action 的参数，全部放在这个对象里；关键参数必填（漏了会被服务端拒绝并告诉你补什么）："
+                                  "whitemodel 要 tier，outpaint 要 ratio 或四边，split 要 cols + rows，"
+                                  "erase / redraw 要 region，angle / relight / adjust 带各自的数值参数",
                    "properties": {
-                       "target": {"type": "string", "description": "video_replace / video_remove：要换掉 / 移除的画面内容"
-                                                                   "（如「画面里的黑色旧款运动鞋」）；upscale 时是 2k / 4k"},
+                       # ---- 视频动作 ----
+                       "target": {"type": "string",
+                                  "description": "video_replace / video_remove：要换掉 / 移除的画面内容"
+                                                 "（如「画面里的黑色旧款运动鞋」）；upscale：2k / 4k"},
                        "replacement": {"type": "string", "description": "video_replace：换成什么（如「新款白色跑鞋」）"},
-                       "direction": {"type": "string", "enum": ["after", "before"],
-                                     "description": "video_extend：after 接着最后一帧往后拍（默认）/ before 补一段开头"},
+                       "direction": {"type": "string",
+                                     "description": "video_extend：after 接着最后一帧往后拍 / before 补一段开头；"
+                                                    "rotate：cw 顺时针 / ccw 逆时针 / flip_h 水平翻转 / flip_v 垂直翻转；"
+                                                    "relight：光从哪边来（左上 / 右 / 正前 …）"},
                        "note": {"type": "string", "description": "video_extend：接下来拍什么（如「镜头继续向前推，模特转身展示背面」）；"
-                                                                 "其它动作可用来补一句要求"},
+                                                                 "image 动作（angle / relight / whitemodel / outpaint / enhance / erase / redraw）"
+                                                                 "可用来补一句要求；也认 params.prompt"},
+                       "prompt": {"type": "string", "description": "note 的别名（写在 params.note 里也认）"},
+                       "op": {"type": "string", "description": "rotate 的别名：等同 direction（cw / ccw / flip_h / flip_v）"},
                        "camera": {"type": "string", "description": "video_retake：新机位（推近特写 / 拉远全景 / 环绕运镜 / 俯拍 / "
                                                                    "仰拍 / 侧面机位 / 跟拍 / 手持晃动）"},
                        "duration": {"type": "integer", "minimum": 1, "maximum": 15,
                                     "description": "视频动作这次要生成的时长（秒，1–15）：video_extend 是往后多拍几秒"
                                                    "（补开头则是开头多长），替换 / 移除 / 重拍是输出时长；"
-                                                   "不传就沿用原视频时长 / 默认 5 秒"}}},
+                                                   "不传就沿用原视频时长 / 默认 5 秒"},
+                       # ---- 图片组件：白膜 / 扩图 / 切图 ----
+                       "tier": {"type": "string", "enum": list(_CANVAS_ACTION_WHITE_TIERS),
+                                "description": "whitemodel：blockout 产品石膏白模 / mannequin 人物白色人台 / "
+                                               "clear 清空商品只留场景。用户说「清空商品 / 去掉商品 / 只留场景」时必须写 clear"
+                                               "（不写会被拒绝，不会默认成白模）"},
+                       "ratio": {"type": "string",
+                                 "description": "outpaint：补到目标比例，写成 \"9:16\" / \"16:9\" 这种字符串"
+                                                "（如用户说「扩成竖版」就写 9:16）；crop：居中裁的比例，如 1:1、4:5"
+                                                "（crop 也可以改用 box）"},
+                       "top": {"type": "number", "minimum": 0, "maximum": 1,
+                               "description": "outpaint：上边扩多少（相对原图边长的比例 0–1）；和 ratio 二选一"},
+                       "bottom": {"type": "number", "minimum": 0, "maximum": 1,
+                                  "description": "outpaint：下边扩多少（0–1）；和 ratio 二选一"},
+                       "left": {"type": "number", "minimum": 0, "maximum": 1,
+                                "description": "outpaint：左边扩多少（0–1）；和 ratio 二选一"},
+                       "right": {"type": "number", "minimum": 0, "maximum": 1,
+                                 "description": "outpaint：右边扩多少（0–1）；和 ratio 二选一"},
+                       "cols": {"type": "integer", "minimum": 1, "maximum": _CANVAS_ACTION_SPLIT_MAX,
+                                "description": "split：切几列（九宫格写 3；cols × rows 至少 2），必须写"},
+                       "rows": {"type": "integer", "minimum": 1, "maximum": _CANVAS_ACTION_SPLIT_MAX,
+                                "description": "split：切几行（九宫格写 3；cols × rows 至少 2），必须写"},
+                       "box": {"type": "object",
+                               "description": "crop：裁切框（相对整图的 0–1 比例，左上为原点）",
+                               "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1},
+                                              "y": {"type": "number", "minimum": 0, "maximum": 1},
+                                              "w": {"type": "number", "minimum": 0, "maximum": 1},
+                                              "h": {"type": "number", "minimum": 0, "maximum": 1}},
+                               "required": ["x", "y", "w", "h"]},
+                       "region": {"type": "object",
+                                  "description": "erase / redraw：要擦掉 / 重绘的区域（相对整图的 0–1 比例，左上为原点）；"
+                                                 "拿不准位置先 view_image 看图",
+                                  "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1},
+                                                 "y": {"type": "number", "minimum": 0, "maximum": 1},
+                                                 "w": {"type": "number", "minimum": 0, "maximum": 1},
+                                                 "h": {"type": "number", "minimum": 0, "maximum": 1}},
+                                  "required": ["x", "y", "w", "h"]},
+                       "shape": {"type": "string", "enum": ["ellipse", "rect"],
+                                 "description": "erase / redraw：区域形状（默认 ellipse）"},
+                       "ref_node_id": {"type": "string",
+                                       "description": "redraw：换品时指向新品图的节点 id（不写就在原区域重画）"},
+                       # ---- 换机位 / 重打光 / 调色 ----
+                       "yaw": {"type": "integer", "minimum": -180, "maximum": 180,
+                               "description": "angle：水平换机位角度（-180~180，正数向右）"},
+                       "pitch": {"type": "integer", "minimum": -90, "maximum": 90,
+                                 "description": "angle：垂直俯仰（-90~90，负数俯视）"},
+                       "zoom": {"type": "number", "minimum": 0.5, "maximum": 2,
+                                "description": "angle：缩放（0.5~2）"},
+                       "wide": {"type": "boolean", "description": "angle：是否广角"},
+                       "lx": {"type": "number", "minimum": 0, "maximum": 1,
+                              "description": "relight：光源横向位置（0 左 ~ 1 右）"},
+                       "ly": {"type": "number", "minimum": 0, "maximum": 1,
+                              "description": "relight：光源纵向位置（0 上 ~ 1 下）"},
+                       "intensity": {"type": "integer", "minimum": 10, "maximum": 100,
+                                     "description": "relight：光照强度（10~100）"},
+                       "temp": {"type": "integer", "minimum": 0, "maximum": 100,
+                                "description": "relight：色温（0 暖 ~ 100 冷）"},
+                       "brightness": {"type": "integer", "minimum": -100, "maximum": 100,
+                                      "description": "adjust：亮度（-100~100，0 不变）"},
+                       "contrast": {"type": "integer", "minimum": -100, "maximum": 100,
+                                    "description": "adjust：对比度（-100~100，0 不变）"},
+                       "saturation": {"type": "integer", "minimum": -100, "maximum": 100,
+                                      "description": "adjust：饱和度（-100~100，0 不变）"},
+                       "warmth": {"type": "integer", "minimum": -100, "maximum": 100,
+                                  "description": "adjust：冷暖（-100~100，0 不变）"},
+                       "sharpness": {"type": "integer", "minimum": -100, "maximum": 100,
+                                     "description": "adjust：锐度（-100~100，0 不变）"},
+                       # ---- 抠图 / 批量 ----
+                       "background": {"type": "string",
+                                      "description": "cutout / cutout_batch：背景色（如 \"#FFFFFF\"；cutout 也可以用 transparent）"},
+                       "edge_refine": {"type": "boolean", "description": "cutout / cutout_batch：是否细化边缘（默认 true）"},
+                       "names": {"type": "object",
+                                 "description": "cutout_batch：可选，节点 id → 货号（导出 PNG 的文件名），"
+                                                "如 {\"<节点id>\": \"SKU-A001\"}"},
+                       "node_ids": {"type": "array", "items": {"type": "string"},
+                                    "description": "cutout_batch / group / stack：节点 id 列表"
+                                                   "（顶层也有 node_ids，两处都认；cutout_batch 一次给全 1–50 个）"},
+                       "folder": {"type": "string",
+                                  "description": "cutout_batch：可选导出目录（必须是本次运行授权文件夹内的绝对路径；"
+                                                 "不传自动导出到第一个授权文件夹/白底导出）"},
+                       "template": {"type": "string", "enum": ["storyboard", "ecom", "lite"],
+                                    "description": "parse_storyboard：storyboard 完整分镜（默认）/ ecom 电商短视频 / lite 精简"}}},
         "title": {"type": "string", "description": "可选：新节点 / 分组的标题"}},
         "required": ["action"]},
     "validate": _agent_tool_canvas_action_validate,

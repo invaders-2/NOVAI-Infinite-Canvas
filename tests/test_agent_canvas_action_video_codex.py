@@ -101,7 +101,12 @@ class CodexToolContractTests(unittest.TestCase):
         props = params.get("properties") or {}
         for key in VIDEO_PARAMS:
             self.assertIn(key, props, "params.%s 没写进 schema，模型只能靠猜" % key)
-        self.assertEqual(props["direction"]["enum"], ["after", "before"])
+        # direction 同时给 video_extend（after/before）和 rotate（cw/ccw/flip_h/flip_v）用，
+        # 所以不再锁成单一 enum，改成在说明里覆盖两种取值（第十五轮把图片动作参数并进同一个 params）
+        self.assertNotIn("enum", props["direction"])
+        self.assertIn("after", props["direction"]["description"])
+        self.assertIn("before", props["direction"]["description"])
+        self.assertIn("cw", props["direction"]["description"])
         self.assertEqual((props["duration"]["minimum"], props["duration"]["maximum"]), (1, 15))
 
     def test_action_description_lists_video_actions(self):
