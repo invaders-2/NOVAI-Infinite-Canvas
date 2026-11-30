@@ -567,11 +567,11 @@ async def startup_event():
         from server.agent_engine import config as _engine_config
         _purged = await asyncio.to_thread(_engine_config.purge_legacy_run_secrets, _DATA_ROOT)
         if _purged.get("logs_removed") or _purged.get("snapshots_removed"):
-            print("[Agent] 启动清理旧 Codex 令牌痕迹：日志库 %d 个、shell 快照 %d 个"
+            print("[Agent] 启动清理旧 NOVAI agent 令牌痕迹：日志库 %d 个、shell 快照 %d 个"
                   % (int(_purged.get("logs_removed") or 0),
                      int(_purged.get("snapshots_removed") or 0)), flush=True)
     except Exception as exc:
-        print(f"[Agent] 启动清理旧 Codex 令牌痕迹失败（不影响启动）：{exc}")
+        print(f"[Agent] 启动清理旧 NOVAI agent 令牌痕迹失败（不影响启动）：{exc}")
     # 分享链接改用分享令牌后，升级首次启动换一次局域网口令，让旧链接里带出去的整机口令作废
     try:
         if lan_auth_enabled() and migrate_share_scope_once():
@@ -675,7 +675,7 @@ async def startup_event():
     try:
         start_codex_component_backfill_on_startup()
     except Exception as exc:
-        print(f"[Codex] 启动补下载自检失败（不影响启动）：{exc}")
+        print(f"[Agent] 启动补下载自检失败（不影响启动）：{exc}")
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -4741,7 +4741,7 @@ def _spawn_codex_backfill(sources: Optional[List[str]] = None, tag: str = "updat
     thread = Thread(target=_run_codex_component_backfill, args=(list(sources or FALLBACK_SOURCES),),
                     name="codex-component-backfill", daemon=True)
     thread.start()
-    print(f"[{tag}] 后台补下载随包 Codex 组件（下载完之前引擎回落旧版）", flush=True)
+    print(f"[{tag}] 后台补下载随包 NOVAI agent 组件（下载完之前引擎回落旧版）", flush=True)
     return True
 
 
@@ -4862,7 +4862,7 @@ def start_codex_component_backfill(sources: Optional[List[str]] = None) -> bool:
     except Exception:  # noqa: BLE001 —— 探测失败就当没装，交给 ensure_component 自己判
         pass
     if not codex_component_manifest_urls(sources):
-        print("[update] 没有可用的 Codex 组件清单地址，跳过补下载", flush=True)
+        print("[update] 没有可用的 NOVAI agent 组件清单地址，跳过补下载", flush=True)
         return False
     _record_codex_backfill_attempt()
     return _spawn_codex_backfill(sources)
@@ -4902,13 +4902,13 @@ def start_codex_component_backfill_on_startup(env: Optional[Dict[str, str]] = No
     if not plan["start"]:
         if plan["reason"] == "throttled":
             last = read_codex_backfill_state().get("last_attempt_at")
-            print("[Codex] 组件补下载节流中（上次尝试 %s，%.0f 小时内不重试）"
+            print("[Agent] 组件补下载节流中（上次尝试 %s，%.0f 小时内不重试）"
                   % (last or "未知", CODEX_BACKFILL_RETRY_SECONDS / 3600.0), flush=True)
         return False
     _record_codex_backfill_attempt()
-    print("[Codex] 没有随包自带 / 已安装的引擎组件，启动后台补下载（失败只记日志，下次启动再试）",
+    print("[Agent] 没有随包自带 / 已安装的引擎组件，启动后台补下载（失败只记日志，下次启动再试）",
           flush=True)
-    return _spawn_codex_backfill(list(FALLBACK_SOURCES), tag="Codex")
+    return _spawn_codex_backfill(list(FALLBACK_SOURCES), tag="Agent")
 
 
 @app.post("/api/update-from-github")

@@ -4,8 +4,8 @@
  * 扫 novai-canvas-ui/src 与 web/src 的字符串字面量 / JSX 文本 / Vue 模板文本；
  * 关于 › 开源许可的 Apache-2.0 原文例外（AboutPanel.vue）。
  * 注释、协议 id、接口路径、本机配置文件路径、命令行名属于内部实现，不当作文案。
- * 第 5 段扫后端 Python 的 detail / message 文案；第 6 段另外扫打包产物的安装/组件布局路径，
- * 排除随包复刻的后端源码树（见那段注释）。
+ * 第 5 段扫后端 Python 的 detail / message 文案；第 6 段扫 print 到控制台的字面文案；
+ * 第 7 段另外扫打包产物的安装/组件布局路径，排除随包复刻的后端源码树（见那段注释）。
  * 跑法：node tests/test_novai_brand_copy.js
  */
 'use strict';
@@ -316,7 +316,111 @@ if (backendViolations.length) {
 console.log('[PASS] 后端文案：detail / message 里没有 Codex，扫描 ' + BACKEND_ROOT_FILES.length
     + ' 个 Python 文件（脚本名 / 配置路径 / CODEX_ env 除外）');
 
-// ---- 6. 打包产物里，安装/组件布局路径与用户可见路径不能出现 codex 段 ----
+// ---- 6. 后端 Python：print(...) 打到控制台的文案里不能再出现品牌 Codex ----
+// 只认 print 调用内部的字符串字面量；多行调用、隐式拼接都算，f-string 只看字面部分
+// （{...} 里的表达式不展开）。logging / 日志文件属于内部记录，保留原文不扫。
+const PRINT_ROOT_FILES = [path.join(root, 'main.py'), path.join(root, 'launcher.py')];
+walkPython(path.join(root, 'server'), PRINT_ROOT_FILES);
+
+/** 把注释与字符串区间抹成空格（保留换行），只在剩下的代码里找 print( */
+function maskPythonNonCode(source, spans) {
+    const chars = source.split('');
+    for (const [start, stop] of spans) {
+        for (let index = start; index < stop; index += 1) {
+            if (chars[index] !== '\n') chars[index] = ' ';
+        }
+    }
+    return chars.join('');
+}
+
+function pythonLineStarts(source) {
+    const starts = [0];
+    for (let index = 0; index < source.length; index += 1) {
+        if (source[index] === '\n') starts.push(index + 1);
+    }
+    return starts;
+}
+
+function pythonLineAt(starts, index) {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (starts[mid] <= index) low = mid;
+        else high = mid - 1;
+    }
+    return low + 1;
+}
+
+/** 从 print 的左括号开始，收集这次调用里的所有字符串字面量 */
+function printCallLiterals(source, openIndex) {
+    const literals = [];
+    let index = openIndex + 1;
+    let depth = 1;
+    while (index < source.length && depth > 0) {
+        const ch = source[index];
+        if (ch === '#') {
+            const end = source.indexOf('\n', index);
+            index = end < 0 ? source.length : end;
+            continue;
+        }
+        const literal = readPythonString(source, index);
+        if (literal) {
+            literals.push({ value: literal.value, index });
+            index = literal.end;
+            continue;
+        }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth -= 1;
+        index += 1;
+    }
+    return literals;
+}
+
+function printCopyViolations(source, rel) {
+    const rows = [];
+    const masked = maskPythonNonCode(source, pythonNonCodeSpans(source));
+    const starts = pythonLineStarts(source);
+    const pattern = /\bprint\s*\(/g;
+    let match;
+    while ((match = pattern.exec(masked)) !== null) {
+        const openIndex = match.index + match[0].length - 1;
+        for (const literal of printCallLiterals(source, openIndex)) {
+            if (!/codex/i.test(literal.value)) continue;
+            rows.push(rel + ':' + pythonLineAt(starts, literal.index) + '  '
+                + literal.value.trim().replace(/\s+/g, ' ').slice(0, 120));
+        }
+    }
+    return rows;
+}
+
+// 自检：print 里的品牌要被抓到；NOVAI agent、logging、f-string 表达式都不许误报
+const probePrintBrand = printCopyViolations('print("后台补下载 Codex 组件")\n', 'probe.py');
+assert.ok(probePrintBrand.length === 1, 'print 里的品牌 Codex 文案要被抓到');
+const probePrintAgent = printCopyViolations('print("[Agent] NOVAI agent 就绪")\n', 'probe.py');
+assert.ok(probePrintAgent.length === 0, 'print 里的 NOVAI agent 不算违规');
+const probePrintLogging = printCopyViolations('logging.warning("Codex ...")\n', 'probe.py');
+assert.ok(probePrintLogging.length === 0, 'logging 里的 Codex 不属于 print，不抓');
+const probePrintMultiline = printCopyViolations('print("[Agent] 启动清理旧 "\n      "Codex 令牌痕迹")\n', 'probe.py');
+assert.ok(probePrintMultiline.length === 1, '多行 / 隐式拼接的 print 文案要被抓到');
+const probePrintFstring = printCopyViolations('print(f"[Codex] {name} 就绪")\n', 'probe.py');
+assert.ok(probePrintFstring.length === 1, 'f-string 的字面部分也要抓');
+const probePrintFstringExpr = printCopyViolations('print(f"[Agent] {codex_name} 就绪")\n', 'probe.py');
+assert.ok(probePrintFstringExpr.length === 0, 'f-string 表达式里的变量名不算字面文案');
+
+const printViolations = PRINT_ROOT_FILES.flatMap((file) =>
+    printCopyViolations(fs.readFileSync(file, 'utf8'),
+        path.relative(root, file).split(path.sep).join('/')));
+assert.ok(PRINT_ROOT_FILES.length > 100, '扫描范围要覆盖 main.py / launcher.py 与 server 源码');
+if (printViolations.length) {
+    console.error('print 到控制台的文案里还有 Codex（' + printViolations.length + ' 处）：');
+    for (const row of printViolations) console.error('  ✗ ' + row);
+    process.exit(1);
+}
+console.log('[PASS] 后端 print：控制台文案里没有 Codex，扫描 ' + PRINT_ROOT_FILES.length
+    + ' 个 Python 文件（print 内字符串字面量，f-string 只看字面部分）');
+
+// ---- 7. 打包产物里，安装/组件布局路径与用户可见路径不能出现 codex 段 ----
 // 只扫"用户看得到的路径"：安装/组件布局（Resources/novai-agent、dist-desktop/novai-agent、
 // resources/novai-agent）、app 包内目录、分发包文件名。
 // 明确排除随包复刻的后端源码树（backend/、backend/server/、agent_engine/、__pycache__/）与

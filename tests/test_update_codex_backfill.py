@@ -384,14 +384,14 @@ class StartupSelfCheckTests(unittest.TestCase):
              patch.object(main, "_spawn_codex_backfill",
                           side_effect=lambda sources=None, tag="update": started.append(tag) or True):
             self.assertTrue(main.start_codex_component_backfill_on_startup(self._installed_env()))
-            self.assertEqual(started, ["Codex"])
+            self.assertEqual(started, ["Agent"])
             state = json.load(open(self._state_file(), "r", encoding="utf-8"))
             self.assertEqual(state["attempts"], 1)
             # 6 小时内：不重复尝试
             self.assertEqual(main.codex_backfill_startup_plan(self._installed_env()),
                              {"start": False, "reason": "throttled"})
             self.assertFalse(main.start_codex_component_backfill_on_startup(self._installed_env()))
-            self.assertEqual(started, ["Codex"], "节流期内不许再起线程")
+            self.assertEqual(started, ["Agent"], "节流期内不许再起线程")
             # 超过 6 小时：允许再试（"下次启动再试"）
             later = time.time() + main.CODEX_BACKFILL_RETRY_SECONDS + 60
             self.assertEqual(main.codex_backfill_startup_plan(self._installed_env(), now=later),

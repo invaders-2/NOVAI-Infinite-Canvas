@@ -20,6 +20,34 @@ TITLES = {
     "n_agent16247a97f4a1": "画布总结",
 }
 
+STREAM_SAMPLES = [
+    "「早餐文案」n_agent523a0bbc2bb1（x=120, y=120） 早餐，要快也要热乎。\n",
+    "结果：（n_agent999999999999）。\n还有（n_0123456789abcdef_1795960000000）在这。\n",
+    "再看「n_agent523a0bbc2bb1」的细节，和 “n_agent87f56f03a66e” 的差别。\n",
+    "说明：\n```python\n  n_agent523a0bbc2bb1（x=1, y=2）\n```\n结束\n",
+    "  - 子项  n_agent523a0bbc2bb1（x=120, y=120）\n    - 更深  scan_2024.png\n",
+    "1. 第一\n2. 第二\n\n  > 引用  两格\n没有换行结尾",
+    "「画布总结」(x: -30, y: 12.5)好了\n",
+    "结果 n_agentffffffffffff 好了\n",
+    "结果   n_agentffffffffffff 好了",
+    "文本节点（n_agent16247a97f4a1）\n文本节点 (n_agent16247a97f4a1)\n",
+    "节点 n_0123456789abcdef_1795960000000 已建好\n",
+    "| 列1 | 列2 |\n| --- | --- |\n|  a  |  b  |\n",
+    "末尾有空格   \n还有   ",
+]
+
+
+def _run_stream(raw, fixed=None, rng=None, titles=None):
+    table = TITLES if titles is None else titles
+    cleaner = ReplyStreamCleaner(lambda: table)
+    out = ""
+    index = 0
+    while index < len(raw):
+        size = fixed if fixed else rng.randint(1, 12)
+        out += cleaner.feed(raw[index:index + size])
+        index += size
+    return out + cleaner.flush()
+
 
 class StripInternalIdsTests(unittest.TestCase):
 
@@ -131,6 +159,92 @@ class ReplyStreamCleanerTests(unittest.TestCase):
         combined = head + rest + tail
         self.assertNotIn("n_agent", combined)
         self.assertIn("「早餐文案」早餐", combined)
+
+    def test_stream_does_not_wait_for_newline(self):
+        cleaner = ReplyStreamCleaner(lambda: TITLES)
+        self.assertEqual(cleaner.feed("第一句普通的话"), "第一句普通的话")
+        self.assertEqual(cleaner.flush(), "")
+
+    def test_stream_holds_only_the_uncertain_tail(self):
+        cleaner = ReplyStreamCleaner(lambda: TITLES)
+        self.assertEqual(cleaner.feed("普通中文，然后 n_agent523a"), "普通中文，然后")
+        self.assertEqual(cleaner.feed("0bbc2bb1 的细节"),
+                         " 「早餐文案」 的细节")
+        self.assertEqual(cleaner.flush(), "")
+
+    def test_stream_single_chinese_char_emits_while_typing(self):
+        raw = ("这是一段普通的中文回复，里面没有内部编号，也没有坐标，"
+               "只有很普通的标点和换行。\n"
+               "第二行同样普通，用来确认逐字喂也能及时把内容输出给用户。")
+        cleaner = ReplyStreamCleaner(lambda: TITLES)
+        out = ""
+        fed = 0
+        emitted_mid_stream = False
+        for char in raw:
+            fed += 1
+            piece = cleaner.feed(char)
+            out += piece
+            self.assertGreaterEqual(len(out), fed - 96)
+            if piece and fed < len(raw):
+                emitted_mid_stream = True
+        out += cleaner.flush()
+        self.assertEqual(out, strip_internal_ids(raw, TITLES))
+        self.assertTrue(emitted_mid_stream)
+
+    def test_stream_trailing_whitespace_before_ids_is_not_leaked(self):
+        raw = "结果   n_agentffffffffffff 好了   \n末尾有空格  "
+        expected = strip_internal_ids(raw, TITLES)
+        self.assertEqual(expected, "结果   好了   \n末尾有空格  ")
+        self.assertEqual(_run_stream(raw, fixed=1), expected)
+        self.assertEqual(_run_stream(raw, fixed=2), expected)
+        rng = random.Random(20261130)
+        for case in range(50):
+            self.assertEqual(_run_stream(raw, rng=rng), expected,
+                             msg="case=%d" % case)
+
+    def test_stream_empty_titles_does_not_leak_unknown_id_prefix(self):
+        raw = "结果 n_agentffffffffffff 好了"
+        expected = strip_internal_ids(raw, {})
+        self.assertEqual(expected, "结果 好了")
+        self.assertEqual(_run_stream(raw, fixed=1, titles={}), expected)
+        self.assertEqual(_run_stream(raw, fixed=2, titles={}), expected)
+        rng = random.Random(20261130)
+        for case in range(50):
+            self.assertEqual(_run_stream(raw, rng=rng, titles={}), expected,
+                             msg="case=%d" % case)
+
+    def test_stream_other_titles_unknown_id_matches_whole_clean(self):
+        titles = {"n_agent111111111111": "别的节点"}
+        raws = [
+            "结果 n_agentffffffffffff 好了",
+            "节点 n_0123456789abcdef_1795960000000 已建好",
+            "普通 文本  n_agentffffffffffff（x=1, y=2）结束",
+            "再看 「n_agentffffffffffff」的细节",
+        ]
+        for raw in raws:
+            expected = strip_internal_ids(raw, titles)
+            self.assertEqual(_run_stream(raw, fixed=1, titles=titles), expected,
+                             msg="chunk=1 raw=%r" % raw)
+            self.assertEqual(_run_stream(raw, fixed=2, titles=titles), expected,
+                             msg="chunk=2 raw=%r" % raw)
+            rng = random.Random(20261130)
+            for case in range(100):
+                self.assertEqual(_run_stream(raw, rng=rng, titles=titles), expected,
+                                 msg="chunk=random case=%d raw=%r" % (case, raw))
+
+    def test_stream_random_chunks_match_whole_clean_for_all_shapes(self):
+        rng = random.Random(20261130)
+        for fixed in (1, 2):
+            for case in range(300):
+                raw = STREAM_SAMPLES[case % len(STREAM_SAMPLES)]
+                self.assertEqual(_run_stream(raw, fixed=fixed),
+                                 strip_internal_ids(raw, TITLES),
+                                 msg="chunk=%d case=%d raw=%r" % (fixed, case, raw))
+        for case in range(300):
+            raw = STREAM_SAMPLES[case % len(STREAM_SAMPLES)]
+            self.assertEqual(_run_stream(raw, rng=rng),
+                             strip_internal_ids(raw, TITLES),
+                             msg="chunk=random case=%d raw=%r" % (case, raw))
 
 
 if __name__ == "__main__":

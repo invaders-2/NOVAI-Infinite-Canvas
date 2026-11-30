@@ -23,6 +23,16 @@ FENCE_RE = re.compile(r"^\s*```")
 CLOSERS = {"（": "）", "(": ")", "「": "」", "“": "”"}
 OPENERS = {"）": "（", ")": "(", "」": "「", "”": "“"}
 SPACE = " \t"
+OPENERS_RUN = "（(「“"
+HOLD_RUN = SPACE + "\r" + OPENERS_RUN
+FENCE_HEAD = "```"
+SHAPE_PREFIX_RE = re.compile(
+    r"n(?:_(?:a(?:g(?:e(?:n(?:t(?:[0-9a-f]{0,12})?)?)?)?)?"
+    r"|(?:[0-9a-f]{0,16})(?:_[0-9]{0,16})?))?\Z")
+COORD_PREFIX_RE = re.compile(
+    r"[（(]\s*x\s*(?:[=:]\s*-?(?:\d+(?:\.\d*)?|\.\d*)?)?"
+    r"(?:\s*[,，]\s*(?:y\s*(?:[=:]\s*-?(?:\d+(?:\.\d*)?|\.\d*)?)?)?)?"
+    r"\s*\Z")
 
 
 def _titles_map(id_titles: Optional[Dict[str, Any]]) -> Dict[str, str]:
@@ -169,6 +179,45 @@ def _preceded_by_title(text: str, start: int, title: str) -> bool:
     return head.endswith("「%s」" % title) or head.endswith("“%s”" % title)
 
 
+def _is_candidate_prefix(text: str, titles: Dict[str, str]) -> bool:
+    """行尾这一截是不是某个「还没收完的记号」的前半段。"""
+    if not text:
+        return False
+    for key in titles:
+        if key.startswith(text):
+            return True
+    return bool(SHAPE_PREFIX_RE.match(text) or COORD_PREFIX_RE.match(text))
+
+
+def _hold_length(line: str, titles: Dict[str, str]) -> int:
+    """算出行尾必须扣住多少字符，才能保证已经发出去的内容不会被后来的块改写。"""
+    index = len(line)
+    while index > 0 and line[index - 1] in HOLD_RUN:
+        index -= 1
+    trailing = len(line) - index
+    hold = trailing
+    limit = min(index, 64)
+    while limit > 0:
+        if _is_candidate_prefix(line[index - limit:index], titles):
+            hold = trailing + limit
+            break
+        limit -= 1
+    stack = []  # type: List[Tuple[str, int]]
+    for offset, char in enumerate(line):
+        if char in OPENERS_RUN:
+            stack.append((char, offset))
+        elif char in CLOSERS and stack and stack[-1][0] == CLOSERS[char]:
+            stack.pop()
+    if stack:
+        hold = max(hold, len(line) - stack[-1][1])
+    return hold
+
+
+def _looks_like_fence_line(line: str) -> bool:
+    head = line.lstrip()
+    return not head or head.startswith(FENCE_HEAD) or FENCE_HEAD.startswith(head)
+
+
 def strip_internal_ids(text: Any, id_titles: Optional[Dict[str, Any]] = None) -> str:
     """清洗一段给用户看的回复；没有命中就原样返回（含空白与换行）。"""
     if text is None:
@@ -199,12 +248,16 @@ def strip_internal_ids(text: Any, id_titles: Optional[Dict[str, Any]] = None) ->
 
 
 class ReplyStreamCleaner:
-    """流式版：按完整行 + 代码块状态推进，保证任意切块 === 整段非流式。"""
+    """流式版：只扣住行尾不确定的一小截，任意切块 === 整段非流式。"""
+
+    HOLD_LIMIT = 96
+    TAIL_LIMIT = 64
 
     def __init__(self, titles_getter: Any = None) -> None:
         self._titles_getter = titles_getter
-        self._buffer = ""
+        self._line = ""
         self._in_fence = False
+        self._emitted = 0
 
     def _titles(self) -> Dict[str, Any]:
         getter = self._titles_getter
@@ -224,23 +277,52 @@ class ReplyStreamCleaner:
             return line
         return _strip_line(line, _titles_map(self._titles()))
 
+    def _partial(self) -> str:
+        line = self._line
+        if _looks_like_fence_line(line):
+            return ""
+        titles = _titles_map(self._titles())
+        hold = _hold_length(line, titles)
+        if hold > self.HOLD_LIMIT:
+            return ""
+        cut = len(line) - hold
+        if cut <= 0:
+            return ""
+        piece = _strip_line(line[:cut], titles)[self._emitted:]
+        piece = piece.rstrip(HOLD_RUN)
+        if not piece:
+            return ""
+        self._emitted += len(piece)
+        return piece
+
     def feed(self, text: Any) -> str:
         chunk = str(text or "")
         if not chunk:
             return ""
-        self._buffer += chunk
-        emitted = []  # type: List[str]
+        self._line += chunk
+        out = []  # type: List[str]
         while True:
-            index = self._buffer.find("\n")
+            index = self._line.find("\n")
             if index < 0:
                 break
-            line = self._buffer[:index + 1]
-            self._buffer = self._buffer[index + 1:]
-            emitted.append(self._process_line(line))
-        return "".join(emitted)
+            line = self._line[:index + 1]
+            self._line = self._line[index + 1:]
+            clean_full = self._process_line(line)
+            if len(clean_full) > self._emitted:
+                out.append(clean_full[self._emitted:])
+            self._emitted = 0
+        if self._line and not self._in_fence:
+            piece = self._partial()
+            if piece:
+                out.append(piece)
+        return "".join(out)
 
     def flush(self) -> str:
-        line, self._buffer = self._buffer, ""
+        line, self._line = self._line, ""
         if not line:
+            self._emitted = 0
             return ""
-        return self._process_line(line)
+        clean_full = self._process_line(line)
+        rest = clean_full[self._emitted:]
+        self._emitted = 0
+        return rest
