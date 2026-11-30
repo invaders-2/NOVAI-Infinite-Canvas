@@ -101,7 +101,7 @@ class HomeTests(unittest.TestCase):
         root = tempfile.mkdtemp(prefix="engine-home-")
         home = engine_config.ensure_home(root, "http://127.0.0.1:3931",
                                          sys.executable, str(ROOT / "main.py"))
-        self.assertEqual(home["home"], os.path.join(root, "codex_home"))
+        self.assertEqual(home["home"], os.path.join(root, "agent_home"))
         self.assertTrue(os.path.isfile(home["config"]))
         self.assertTrue(os.path.isfile(home["agents"]))
         self.assertTrue(os.path.isdir(os.path.join(home["home"], "sessions")))
@@ -167,6 +167,149 @@ class HomeTests(unittest.TestCase):
                        "花钱先估算", "技能照旧", "授权文件夹"):
             self.assertIn(needle, text)
         self.assertIn(engine_prompt.PROMPT_VERSION, text)
+
+
+def _write_text(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+class LegacyHomeMigrationTests(unittest.TestCase):
+    """旧数据目录（codex_home）改名到 agent_home：数据不丢，改名失败也能继续用。"""
+
+    ARGS = ("http://127.0.0.1:3931", sys.executable, str(ROOT / "main.py"))
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="engine-migrate-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.new_home = os.path.join(self.root, engine_config.CODEX_HOME_DIRNAME)
+        self.legacy = os.path.join(self.root, engine_config.LEGACY_HOME_DIRNAME)
+        _write_text(os.path.join(self.legacy, "sessions", "rollout.jsonl"), '{"thread":"t1"}\n')
+
+    def test_only_legacy_dir_is_renamed(self):
+        self.assertEqual(engine_config.migrate_legacy_home(self.root), self.new_home)
+        self.assertTrue(os.path.isdir(self.new_home))
+        self.assertFalse(os.path.exists(self.legacy))
+        with open(os.path.join(self.new_home, "sessions", "rollout.jsonl"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), '{"thread":"t1"}\n')
+        # 幂等：再迁一次什么都不做
+        self.assertEqual(engine_config.migrate_legacy_home(self.root), self.new_home)
+        self.assertFalse(os.path.exists(self.legacy))
+
+    def test_both_dirs_keep_new_and_rename_old(self):
+        _write_text(os.path.join(self.new_home, "sessions", "new.jsonl"), "new\n")
+        self.assertEqual(engine_config.migrate_legacy_home(self.root), self.new_home)
+        self.assertFalse(os.path.exists(self.legacy), "旧路径不能继续叫 codex_home")
+        backups = [name for name in os.listdir(self.root)
+                   if name.startswith(os.path.basename(self.new_home) + ".legacy-")]
+        self.assertEqual(len(backups), 1, backups)
+        with open(os.path.join(self.root, backups[0], "sessions", "rollout.jsonl"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), '{"thread":"t1"}\n')
+        with open(os.path.join(self.new_home, "sessions", "new.jsonl"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "new\n")
+
+    def test_rename_and_copy_failure_keeps_old_dir_usable(self):
+        with mock.patch.object(engine_config.os, "rename",
+                               side_effect=OSError("rename denied")), \
+                mock.patch.object(engine_config.shutil, "copytree",
+                                  side_effect=OSError("copy denied")):
+            self.assertEqual(engine_config.migrate_legacy_home(self.root), self.legacy)
+            self.assertFalse(os.path.exists(self.new_home), "复制失败不能留半成品 agent_home")
+            self.assertEqual(engine_config.codex_home(self.root), self.legacy)
+            info = engine_config.ensure_home(self.root, *self.ARGS)
+        self.assertEqual(info["home"], self.legacy)
+        self.assertTrue(os.path.isfile(info["config"]))
+        self.assertTrue(os.path.isdir(self.legacy))
+
+    def test_copy_fallback_when_rename_fails(self):
+        with mock.patch.object(engine_config.os, "rename", side_effect=OSError("cross-device")):
+            self.assertEqual(engine_config.migrate_legacy_home(self.root), self.new_home)
+        self.assertTrue(os.path.isdir(self.new_home))
+        self.assertFalse(os.path.exists(self.legacy))
+        self.assertTrue(os.path.isfile(os.path.join(self.new_home, "sessions", "rollout.jsonl")))
+
+    def test_ensure_home_migrates_before_writing(self):
+        info = engine_config.ensure_home(self.root, *self.ARGS)
+        self.assertEqual(info["home"], self.new_home)
+        self.assertFalse(os.path.exists(self.legacy))
+        self.assertTrue(os.path.isfile(os.path.join(self.new_home, "sessions", "rollout.jsonl")))
+        self.assertTrue(os.path.isfile(info["config"]))
+
+    def test_ensure_home_migrates_legacy_component_dir(self):
+        legacy_component = os.path.join(self.root, "components", "codex")
+        _write_text(os.path.join(legacy_component, "active.json"), "{}\n")
+        engine_config.ensure_home(self.root, *self.ARGS)
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "components", "novai-agent")))
+        self.assertFalse(os.path.exists(legacy_component))
+
+
+class PathCandidateTests(unittest.TestCase):
+
+    def test_novai_agent_preferred_then_codex_fallback(self):
+        bin_dir = tempfile.mkdtemp(prefix="engine-paths-")
+        self.addCleanup(shutil.rmtree, bin_dir, True)
+        codex = os.path.join(bin_dir, "codex")
+        agent = os.path.join(bin_dir, "novai-agent")
+        for path in (codex, agent):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\nexit 0\n")
+            os.chmod(path, 0o755)
+        with mock.patch.dict(os.environ, {"PATH": bin_dir}), \
+                mock.patch.object(engine_config, "COMMON_CODEX_PATHS", ()):
+            self.assertEqual(engine_config._path_candidates()[0], agent)
+            os.remove(agent)
+            self.assertEqual(engine_config._path_candidates()[0], codex)
+
+
+class PathVersionGateTests(unittest.TestCase):
+    """PATH 门槛按二进制真实版本（0.139.0）判，不与组件落盘版本（0.139.1）耦合。"""
+
+    def setUp(self):
+        self.bin_dir = tempfile.mkdtemp(prefix="engine-gate-")
+        self.addCleanup(shutil.rmtree, self.bin_dir, True)
+        engine_config.clear_version_cache()
+        self.addCleanup(engine_config.clear_version_cache)
+
+    def _fake_codex(self, output):
+        path = os.path.join(self.bin_dir, "codex")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\necho '%s'\n" % output)
+        os.chmod(path, 0o755)
+        engine_config.clear_version_cache()
+        return path
+
+    def _resolve(self):
+        env = {"PATH": self.bin_dir, "NOVAI_CODEX_BIN": ""}
+        with mock.patch.dict(os.environ, {"PATH": self.bin_dir, "NOVAI_CODEX_BIN": ""}), \
+                mock.patch.object(engine_config, "COMMON_CODEX_PATHS", ()):
+            info = engine_config.resolve_codex_source(env)
+            resolved = engine_config.resolve_codex_bin(env)
+        return info, resolved
+
+    def test_component_version_is_not_the_binary_version(self):
+        from server.agent_engine import component
+        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.1")
+        self.assertEqual(component.CODEX_UPSTREAM_VERSION, "0.139.0")
+
+    def test_upstream_01390_on_path_is_still_usable(self):
+        # 组件版本已升到 0.139.1，但 PATH 上真实上游二进制还是 0.139.0，必须照常可用
+        fake = self._fake_codex("codex-cli 0.139.0")
+        info, resolved = self._resolve()
+        self.assertEqual(info["source"], "path")
+        self.assertEqual(info["bin"], fake)
+        self.assertEqual(resolved, fake)
+
+    def test_lower_than_upstream_is_rejected(self):
+        self._fake_codex("codex-cli 0.138.0")
+        info, resolved = self._resolve()
+        self.assertEqual(info["source"], "none")
+        self.assertEqual(resolved, "")
+        self.assertIn("0.139.0", info["detail"])
+        self.assertIn("按没找到处理", info["detail"])
 
 
 class BinaryTests(unittest.TestCase):

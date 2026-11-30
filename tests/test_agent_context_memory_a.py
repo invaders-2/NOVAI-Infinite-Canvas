@@ -296,7 +296,7 @@ class A3MemoryInjectionTests(FakeEngineCase):
         self.assertEqual(overrides.get("model_context_window"), 128000)
         self.assertEqual(overrides.get("model_auto_compact_token_limit"), 102400)
         # config.toml 里也要有（0.139 的键名）
-        config_path = os.path.join(self.root, "codex_home", "config.toml")
+        config_path = os.path.join(self.root, "agent_home", "config.toml")
         with open(config_path, "r", encoding="utf-8") as handle:
             self.assertIn("model_context_window = 128000", handle.read())
 

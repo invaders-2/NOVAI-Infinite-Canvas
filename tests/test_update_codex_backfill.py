@@ -286,13 +286,13 @@ class LocalManifestDownloadTests(unittest.TestCase):
 
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["source"], "env")
-        state_file = os.path.join(self.data_root, "components", "codex", "active.json")
+        state_file = os.path.join(self.data_root, "components", "novai-agent", "active.json")
         self.assertTrue(os.path.isfile(state_file))
         with open(state_file, "r", encoding="utf-8") as handle:
             state = json.load(handle)
         self.assertEqual(state["sha256"], digest)
         self.assertEqual(state["platform"], platform_key)
-        installed = os.path.join(self.data_root, "components", "codex", state["bin"])
+        installed = os.path.join(self.data_root, "components", "novai-agent", state["bin"])
         self.assertTrue(os.path.isfile(installed), installed)
         self.assertEqual(os.path.getsize(installed), len(payload))
 
@@ -307,7 +307,7 @@ class LocalManifestDownloadTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertTrue(result["detail"])
         # 失败不落任何版本目录，也不抛（下次再试）
-        root = os.path.join(self.data_root, "components", "codex")
+        root = os.path.join(self.data_root, "components", "novai-agent")
         self.assertFalse(os.path.exists(os.path.join(root, component.CODEX_COMPONENT_VERSION)))
 
 

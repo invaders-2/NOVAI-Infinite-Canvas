@@ -22,6 +22,8 @@ sys.path.insert(0, ROOT)
 import launcher  # noqa: E402
 
 SPEC_PATH = os.path.join(ROOT, "server", "agent_engine", "codex-bundle-spec.json")
+BUNDLE_DIR = "novai-agent"
+BUNDLE_MANIFEST = "novai-agent-bundle.json"
 
 
 def load_script(name, filename):
@@ -39,7 +41,7 @@ def write_bundle(bundle_dir, binary, version=None):
         handle.write(b"stub-codex")
     os.chmod(bin_path, 0o755)
     if version is not None:
-        with open(os.path.join(bundle_dir, "codex-bundle.json"), "w", encoding="utf-8") as handle:
+        with open(os.path.join(bundle_dir, BUNDLE_MANIFEST), "w", encoding="utf-8") as handle:
             json.dump({"version": version, "bin": binary}, handle)
     return bin_path
 
@@ -48,12 +50,13 @@ class BundleSpecTests(unittest.TestCase):
     def test_spec_is_the_only_rule_source(self):
         with open(SPEC_PATH, "r", encoding="utf-8") as handle:
             spec = json.load(handle)
-        self.assertEqual(spec["bundleDir"], "codex")
-        self.assertEqual(spec["manifest"], "codex-bundle.json")
-        self.assertEqual(spec["license"], "LICENSE.txt")
-        self.assertEqual(spec["notice"], "NOTICE.txt")
-        self.assertEqual(spec["binary"]["win32"], "codex.exe")
-        self.assertEqual(spec["binary"]["default"], "codex")
+        self.assertEqual(spec["bundleDir"], BUNDLE_DIR)
+        self.assertEqual(spec["manifest"], BUNDLE_MANIFEST)
+        self.assertEqual(spec["license"], "THIRD_PARTY_NOTICES/novai-agent-LICENSE.txt")
+        self.assertEqual(spec["notice"], "THIRD_PARTY_NOTICES/novai-agent-NOTICE.txt")
+        self.assertEqual(spec["binary"]["win32"], "novai-agent.exe")
+        self.assertEqual(spec["binary"]["default"], "novai-agent")
+        self.assertEqual(spec["upstreamVersion"], "0.139.0")
         self.assertEqual(spec["env"]["bin"], "NOVAI_CODEX_BUNDLED")
         self.assertEqual(spec["env"]["version"], "NOVAI_CODEX_BUNDLED_VERSION")
         self.assertEqual(spec["roots"]["traditional"]["win32"], ["."])
@@ -66,7 +69,7 @@ class BundleSpecTests(unittest.TestCase):
             os.makedirs(os.path.join(app_dir, "server", "agent_engine"))
             shutil.copy(SPEC_PATH, os.path.join(app_dir, "server", "agent_engine", "codex-bundle-spec.json"))
             spec = launcher.read_codex_bundle_spec(app_dir)
-            self.assertEqual(spec["bundleDir"], "codex")
+            self.assertEqual(spec["bundleDir"], BUNDLE_DIR)
             self.assertEqual(launcher.bundle_spec_path(app_dir),
                              os.path.join(app_dir, "server", "agent_engine", "codex-bundle-spec.json"))
         finally:
@@ -90,7 +93,7 @@ class LauncherBundleResolveTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def _mac_install(self):
-        """传统 mac 包：NOVAI.app/Contents/MacOS/NOVAI + Contents/Resources/codex（app_dir=MacOS）。"""
+        """传统 mac 包：NOVAI.app/Contents/MacOS/NOVAI + Contents/Resources/novai-agent（app_dir=MacOS）。"""
         app = os.path.join(self.tmp, "NOVAI.app")
         macos = os.path.join(app, "Contents", "MacOS")
         resources = os.path.join(app, "Contents", "Resources")
@@ -99,51 +102,51 @@ class LauncherBundleResolveTests(unittest.TestCase):
         return macos, resources
 
     def _win_install(self):
-        """传统 Windows 包：$INSTDIR/NOVAI.exe + $INSTDIR/codex。"""
+        """传统 Windows 包：$INSTDIR/NOVAI.exe + $INSTDIR/novai-agent。"""
         app_dir = os.path.join(self.tmp, "win")
         os.makedirs(os.path.join(app_dir, "server", "agent_engine"))
         shutil.copy(SPEC_PATH, os.path.join(app_dir, "server", "agent_engine", "codex-bundle-spec.json"))
         return app_dir
 
-    def test_mac_layout_resolves_resources_codex(self):
+    def test_mac_layout_resolves_resources_novai_agent(self):
         macos, resources = self._mac_install()
-        expected = write_bundle(os.path.join(resources, "codex"), "codex", "0.139.0")
+        expected = write_bundle(os.path.join(resources, BUNDLE_DIR), "novai-agent", "0.139.1")
         found = launcher.resolve_bundled_codex(macos, "darwin")
         self.assertEqual(found["bin"], expected)
-        self.assertEqual(found["version"], "0.139.0")
+        self.assertEqual(found["version"], "0.139.1")
         env = {}
         applied = launcher.apply_bundled_codex_env(env, macos, "darwin")
         self.assertEqual(applied["bin"], expected)
-        self.assertEqual(env, {"NOVAI_CODEX_BUNDLED": expected, "NOVAI_CODEX_BUNDLED_VERSION": "0.139.0"})
+        self.assertEqual(env, {"NOVAI_CODEX_BUNDLED": expected, "NOVAI_CODEX_BUNDLED_VERSION": "0.139.1"})
 
-    def test_windows_layout_resolves_install_dir_codex(self):
+    def test_windows_layout_resolves_install_dir_novai_agent(self):
         app_dir = self._win_install()
-        expected = write_bundle(os.path.join(app_dir, "codex"), "codex.exe", "0.139.0")
+        expected = write_bundle(os.path.join(app_dir, BUNDLE_DIR), "novai-agent.exe", "0.139.1")
         env = {}
         applied = launcher.apply_bundled_codex_env(env, app_dir, "win32")
         self.assertEqual(applied["bin"], expected)
         self.assertEqual(env["NOVAI_CODEX_BUNDLED"], expected)
-        self.assertEqual(env["NOVAI_CODEX_BUNDLED_VERSION"], "0.139.0")
+        self.assertEqual(env["NOVAI_CODEX_BUNDLED_VERSION"], "0.139.1")
 
     def test_windows_does_not_pick_mac_binary(self):
         app_dir = self._win_install()
-        # 只有 mac 名字的文件：Windows 侧必须认 codex.exe，不能把裸 codex 当引擎
-        write_bundle(os.path.join(app_dir, "codex"), "codex", "0.139.0")
+        # 只有 mac 名字的文件：Windows 侧必须认 novai-agent.exe，不能把裸 novai-agent 当引擎
+        write_bundle(os.path.join(app_dir, BUNDLE_DIR), "novai-agent", "0.139.1")
         self.assertEqual(launcher.resolve_bundled_codex(app_dir, "win32"), {})
 
     def test_missing_manifest_still_injects_bin_without_version(self):
         app_dir = self._win_install()
-        expected = write_bundle(os.path.join(app_dir, "codex"), "codex.exe", None)
+        expected = write_bundle(os.path.join(app_dir, BUNDLE_DIR), "novai-agent.exe", None)
         env = {}
         launcher.apply_bundled_codex_env(env, app_dir, "win32")
         self.assertEqual(env, {"NOVAI_CODEX_BUNDLED": expected}, "没有清单就不要编一个版本号")
 
-    def test_root_fallback_relative_codex(self):
-        # darwin 的第二个查找根是 "."（app_dir/codex，测试 / 非常规布局用）
+    def test_root_fallback_relative_bundle_dir(self):
+        # darwin 的第二个查找根是 "."（app_dir/novai-agent，测试 / 非常规布局用）
         app_dir = os.path.join(self.tmp, "flat")
         os.makedirs(os.path.join(app_dir, "server", "agent_engine"))
         shutil.copy(SPEC_PATH, os.path.join(app_dir, "server", "agent_engine", "codex-bundle-spec.json"))
-        expected = write_bundle(os.path.join(app_dir, "codex"), "codex", "0.139.0")
+        expected = write_bundle(os.path.join(app_dir, BUNDLE_DIR), "novai-agent", "0.139.1")
         found = launcher.resolve_bundled_codex(app_dir, "darwin")
         self.assertEqual(found["bin"], expected)
 
@@ -152,7 +155,7 @@ class LauncherBundleResolveTests(unittest.TestCase):
         shutil.copy(SPEC_PATH, other)
         with patch.dict(os.environ, {launcher.BUNDLE_SPEC_ENV: other}, clear=False):
             self.assertEqual(launcher.bundle_spec_path("/nonexistent"), other)
-            self.assertEqual(launcher.read_codex_bundle_spec("/nonexistent")["bundleDir"], "codex")
+            self.assertEqual(launcher.read_codex_bundle_spec("/nonexistent")["bundleDir"], BUNDLE_DIR)
 
 
 class LauncherMainInjectionTests(unittest.TestCase):

@@ -4,6 +4,7 @@
  * 扫 novai-canvas-ui/src 与 web/src 的字符串字面量 / JSX 文本 / Vue 模板文本；
  * 关于 › 开源许可的 Apache-2.0 原文例外（AboutPanel.vue）。
  * 注释、协议 id、接口路径、本机配置文件路径、命令行名属于内部实现，不当作文案。
+ * 第 5 段另外扫打包产物的安装/组件布局路径，排除随包复刻的后端源码树（见那段注释）。
  * 跑法：node tests/test_novai_brand_copy.js
  */
 'use strict';
@@ -140,3 +141,98 @@ const agentPanel = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/t
 assert.ok(agentPanel.includes('brandNeutralText(m.error)'), '面板错误条展示前过一遍品牌名兜底');
 
 console.log('[PASS] 对外品牌：界面文案里没有 Codex（许可页除外），扫描 ' + files.length + ' 个源码文件');
+
+// ---- 5. 打包产物里，安装/组件布局路径与用户可见路径不能出现 codex 段 ----
+// 只扫"用户看得到的路径"：安装/组件布局（Resources/novai-agent、dist-desktop/novai-agent、
+// resources/novai-agent）、app 包内目录、分发包文件名。
+// 明确排除随包复刻的后端源码树（backend/、backend/server/、agent_engine/、__pycache__/）与
+// 源码文件（.py/.pyc/.pyo/.pyd/.pyi/.spec/*-spec.json）：那里的 codex 是仓库源码文件名/函数名，
+// 不是安装路径也不是组件名，不属于本轮品牌口径。许可/声明正文同样不读。
+const artifactRoots = ['desktop/release', 'dist-desktop', 'NOVAI.app', 'desktop/NOVAI.app'];
+const CODE_SEGMENT = /codex/i;
+const SOURCE_TREE_SEGMENTS = new Set(['backend', 'server', 'agent_engine', '__pycache__']);
+const SOURCE_FILE_EXTS = new Set(['.py', '.pyc', '.pyo', '.pyd', '.pyi', '.spec']);
+
+function hasCodexSegment(relPath) {
+    return relPath.split('/').some((part) => part && CODE_SEGMENT.test(part));
+}
+
+function isSourceCopy(relPath, isDir) {
+    const parts = relPath.split('/');
+    if (parts.some((part) => SOURCE_TREE_SEGMENTS.has(part))) return true;
+    if (isDir) return false;
+    if (SOURCE_FILE_EXTS.has(path.extname(relPath).toLowerCase())) return true;
+    return /-spec\.json$/i.test(relPath);
+}
+
+// 自检：口径要能区分"安装路径里的 codex"（要红）和"源码副本里的 codex"（不在范围内）
+assert.ok(hasCodexSegment('NOVAI.app/Contents/Resources/codex/novai-agent'), '旧组件资源目录要判红');
+assert.ok(hasCodexSegment('desktop/release/mac/NOVAI.app/Contents/Resources/codex-bundle.json'),
+    '安装布局里带 codex 的文件名也要判红');
+assert.ok(!isSourceCopy('NOVAI.app/Contents/Resources/novai-agent/novai-agent', false), '新组件目录不是源码副本');
+assert.ok(!hasCodexSegment('NOVAI.app/Contents/Resources/novai-agent/novai-agent'), '新组件目录放行');
+assert.ok(!hasCodexSegment('dist-desktop/novai-agent/novai-agent'), 'dist-desktop 的新布局放行');
+// 这三类就是本次误报的来源：仓库源码文件名，不属于安装路径/组件名
+const backendPy = 'NOVAI.app/Contents/Resources/backend/server/agent_engine/codex.py';
+const backendSpec = 'NOVAI.app/Contents/Resources/backend/server/agent_engine/codex-bundle-spec.json';
+const backendPyc = 'NOVAI.app/Contents/Resources/backend/server/agent_engine/__pycache__/codex.cpython-312.pyc';
+for (const sample of [backendPy, backendSpec, backendPyc]) {
+    assert.ok(hasCodexSegment(sample), '这几条本来就含 codex 段：' + sample);
+    assert.ok(isSourceCopy(sample, false), '但它们是随包复刻的后端源码，扫描要排除：' + sample);
+}
+assert.ok(hasCodexSegment('NOVAI.app/Contents/Resources/backend/codex-tool.py') === true
+    && isSourceCopy('NOVAI.app/Contents/Resources/backend/codex-tool.py', false),
+    'backend/ 整棵树都不扫');
+
+const presentArtifacts = artifactRoots.filter((rel) => fs.existsSync(path.join(root, rel)));
+if (!presentArtifacts.length) {
+    // 没有产物时如实说"没跑"，不能当成通过
+    console.log('[SKIP] 打包产物路径扫描：' + artifactRoots.join('、')
+        + ' 都不存在（本轮没有打包产物，这条没验证）');
+    process.exit(0);
+}
+
+const badArtifactPaths = [];
+let scannedEntries = 0;
+let excludedEntries = 0;
+const MAX_ENTRIES = 400000;
+function scanArtifactPaths(relDir, depth) {
+    if (depth > 24 || scannedEntries > MAX_ENTRIES) return;
+    const absDir = path.join(root, relDir);
+    let entries;
+    try {
+        entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch (err) {
+        badArtifactPaths.push(relDir + '/  （读不了：' + (err && err.message) + '）');
+        return;
+    }
+    for (const entry of entries) {
+        const rel = relDir + '/' + entry.name;
+        const isDir = entry.isDirectory();
+        if (isSourceCopy(rel, isDir)) {
+            excludedEntries += 1;
+            continue;
+        }
+        scannedEntries += 1;
+        if (hasCodexSegment(entry.name)) badArtifactPaths.push(rel);
+        if (isDir && !entry.isSymbolicLink()) scanArtifactPaths(rel, depth + 1);
+    }
+}
+for (const rel of presentArtifacts) scanArtifactPaths(rel, 1);
+
+if (badArtifactPaths.length) {
+    console.error('打包产物路径里还有 codex（' + badArtifactPaths.length + ' 处）：');
+    for (const rel of badArtifactPaths.slice(0, 50)) {
+        console.error('  ✗ ' + path.join(root, rel) + '  （' + rel + '）');
+    }
+    if (badArtifactPaths.length > 50) console.error('  … 其余 ' + (badArtifactPaths.length - 50) + ' 处省略');
+    process.exit(1);
+}
+if (scannedEntries > MAX_ENTRIES) {
+    console.error('打包产物条目超过 ' + MAX_ENTRIES + '，扫描没跑完（已扫描部分无 codex）');
+    process.exit(1);
+}
+
+console.log('[PASS] 打包产物路径：' + presentArtifacts.join('、') + ' 共扫 ' + scannedEntries
+    + ' 个条目，跳过 ' + excludedEntries + ' 个后端源码副本条目，没有 codex 路径段'
+    + '（源码文件名与许可/声明正文不在扫描范围）');

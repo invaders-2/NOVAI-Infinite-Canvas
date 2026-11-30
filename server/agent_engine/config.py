@@ -2,7 +2,7 @@
 """Codex 隔离配置：CODEX_HOME、config.toml、AGENTS.md、可执行文件定位。
 
 隔离原则：
-- 只用 <NOVAI_DATA_DIR>/codex_home，**绝不读写用户的 ~/.codex**（CODEX_HOME 显式指过去）；
+- 只用 <NOVAI_DATA_DIR>/agent_home，**绝不读写用户的 ~/.codex**（CODEX_HOME 显式指过去）；
 - config.toml 是**静态**的：模型商 novai（base_url 指向本机 /v1，wire_api=responses），
   MCP 服务器 novai 用 `env_vars` 把每个运行的 NOVAI_* 环境变量转给子进程。
   这样 config 里不会出现令牌，多个运行并发也不需要抢写同一份配置；
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import glob
 import json
+import logging
 import os
 import re
 import shlex
@@ -33,7 +34,9 @@ from server.agent_engine import component as engine_component
 from server.agent_engine import process as engine_process
 from server.agent_engine import prompt as engine_prompt
 
-CODEX_HOME_DIRNAME = "codex_home"
+CODEX_HOME_DIRNAME = "agent_home"
+# 旧版数据目录名：启动时一次性改名到 agent_home（CODEX_HOME 环境变量名保持不变）
+LEGACY_HOME_DIRNAME = "codex_home"
 # 子进程 HOME 的落点（相对 CODEX_HOME）：Codex 会扫 $HOME/.agents/skills，隔离后只看到这一个空目录
 CODEX_OS_HOME_DIRNAME = "home"
 CODEX_OS_SKILLS_REL = (".agents", "skills")
@@ -56,8 +59,14 @@ MCP_ENV_VAR = "MCP_ENV_FILE"
 # MCP args 里的引擎标记：stdio_entry 靠它区分「引擎子进程」和「人手动调试」，
 # 引擎模式缺 NOVAI_BASE_URL / 令牌 / run id 时直接退 78，不许退回默认 3000。
 MCP_ENGINE_FLAG = "--engine"
-# 走 PATH 找不到时再看这些常见位置（与文档里的安装位置一致）
+# 走 PATH 找不到时再看这些常见位置（与文档里的安装位置一致）。
+# novai-agent 优先；后面保留 codex 旧位置，兼容用户机器上已装的 Codex CLI。
 COMMON_CODEX_PATHS = (
+    "~/.npm-global/bin/novai-agent",
+    "/usr/local/bin/novai-agent",
+    "/opt/homebrew/bin/novai-agent",
+    "~/.local/bin/novai-agent",
+    "~/.cargo/bin/novai-agent",
     "~/.npm-global/bin/codex",
     "/usr/local/bin/codex",
     "/opt/homebrew/bin/codex",
@@ -65,11 +74,11 @@ COMMON_CODEX_PATHS = (
     "~/.cargo/bin/codex",
 )
 
-# 随包自带（交付四-1）：安装包每个平台带一份 codex，桌面壳把绝对路径 / 版本号传进来；
-# 同目录还有打包岗位生成的 codex-bundle.json（version/platform/bin/sha256/size/source）。
+# 随包自带（交付四-1）：安装包每个平台带一份 novai-agent，桌面壳把绝对路径 / 版本号传进来；
+# 同目录还有打包岗位生成的 novai-agent-bundle.json（version/platform/bin/sha256/size/source）。
 ENV_CODEX_BUNDLED = "NOVAI_CODEX_BUNDLED"
 ENV_CODEX_BUNDLED_VERSION = "NOVAI_CODEX_BUNDLED_VERSION"
-BUNDLE_MANIFEST_NAME = "codex-bundle.json"
+BUNDLE_MANIFEST_NAME = "novai-agent-bundle.json"
 VERSION_PROBE_TIMEOUT = 5.0
 VERSION_CACHE_TTL = 30.0
 
@@ -93,10 +102,75 @@ _version_cache = {}  # type: Dict[str, Dict[str, Any]]
 
 _write_lock = threading.Lock()
 
+logger = logging.getLogger("novai.agent_engine.config")
+
+
+def _unique_legacy_path(base: str) -> str:
+    """旧目录改名的落点：<base>.legacy-<时间戳>，同名已存在时加序号。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = "%s.legacy-%s" % (base, stamp)
+    serial = 1
+    while os.path.exists(candidate):
+        serial += 1
+        candidate = "%s.legacy-%s-%d" % (base, stamp, serial)
+    return candidate
+
+
+def _move_tree(source: str, target: str) -> bool:
+    """同盘先 os.rename；跨盘 / 权限不允许时退回复制再删旧。失败清掉半成品并返回 False。"""
+    try:
+        os.rename(source, target)
+        return True
+    except OSError as exc:
+        logger.info("目录改名失败（%s），改为复制：%s → %s", exc, source, target)
+    try:
+        shutil.copytree(source, target)
+    except (OSError, shutil.Error) as exc:
+        shutil.rmtree(target, ignore_errors=True)
+        logger.warning("复制旧目录失败（%s）：%s → %s", exc, source, target)
+        return False
+    shutil.rmtree(source, ignore_errors=True)
+    return True
+
+
+def migrate_legacy_home(data_root: str) -> str:
+    """把旧版 codex_home 迁到 agent_home；返回迁移后实际可用的 home。
+
+    - 只有旧目录：同盘 rename；失败退回复制，复制成功再删旧目录；
+    - 新旧都有：agent_home 优先，旧目录改名成 agent_home.legacy-<时间戳>（数据不丢，
+      用户路径里不再出现 codex）；
+    - 改名与复制都失败：保留旧目录并返回旧路径（codex_home() 也会回退到它）。
+    没有旧目录时什么都不做，重复调用幂等。
+    """
+    root = str(data_root or "").strip() or os.path.expanduser("~")
+    new_home = os.path.join(root, CODEX_HOME_DIRNAME)
+    legacy = os.path.join(root, LEGACY_HOME_DIRNAME)
+    if not os.path.isdir(legacy):
+        return new_home
+    if not os.path.exists(new_home):
+        if _move_tree(legacy, new_home):
+            logger.info("旧数据目录已迁移：%s → %s", legacy, new_home)
+            return new_home
+        logger.warning("旧数据目录迁移失败，继续用旧目录：%s", legacy)
+        return legacy
+    target = _unique_legacy_path(new_home)
+    try:
+        os.rename(legacy, target)
+    except OSError as exc:
+        logger.warning("旧数据目录改名失败（%s），保留在原处：%s", exc, legacy)
+    else:
+        logger.info("agent_home 已存在，旧目录改名保留：%s → %s", legacy, target)
+    return new_home
+
 
 def codex_home(data_root: str) -> str:
     root = str(data_root or "").strip() or os.path.expanduser("~")
-    return os.path.join(root, CODEX_HOME_DIRNAME)
+    home = os.path.join(root, CODEX_HOME_DIRNAME)
+    if not os.path.isdir(home):
+        legacy = os.path.join(root, LEGACY_HOME_DIRNAME)
+        if os.path.isdir(legacy):
+            return legacy
+    return home
 
 
 def sessions_dir(data_root: str) -> str:
@@ -104,7 +178,7 @@ def sessions_dir(data_root: str) -> str:
 
 
 def codex_os_home(data_root: str) -> str:
-    """Codex 子进程的 HOME：<NOVAI_DATA_DIR>/codex_home/home（不再指向真实用户 home）。"""
+    """Codex 子进程的 HOME：<NOVAI_DATA_DIR>/agent_home/home（不再指向真实用户 home）。"""
     return os.path.join(codex_home(data_root), CODEX_OS_HOME_DIRNAME)
 
 
@@ -150,7 +224,7 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
     env_toml = "[" + ", ".join(_toml_string(item) for item in env_names) + "]"
     lines = [
         "# NOVAI 超级助手专用 Codex 配置（自动生成，请勿手改）",
-        "# 只影响 <NOVAI_DATA_DIR>/codex_home，不读写 ~/.codex。",
+        "# 只影响 <NOVAI_DATA_DIR>/agent_home，不读写 ~/.codex。",
         "model_provider = \"novai\"",
         "check_for_update_on_startup = false",
         # D1：自定义 provider 的模型不在 Codex 内置目录里，显式声明「能出推理摘要」并让 Codex
@@ -270,8 +344,8 @@ def _atomic_write(path: str, content: str, mode: Optional[int] = None) -> bool:
 
 
 # 安全项：走 env_key 时令牌在 app-server 进程 env 里，Codex 执行 shell 会把 env 写进
-# <codex_home>/shell_snapshots/*.sh（实测 0644）。这里只做两件事：
-# 1) 权限硬化（best-effort）：codex_home / shell_snapshots 0700，config.toml / *.sh / logs_*.sqlite 0600；
+# <agent_home>/shell_snapshots/*.sh（实测 0644）。这里只做两件事：
+# 1) 权限硬化（best-effort）：agent_home / shell_snapshots 0700，config.toml / *.sh / logs_*.sqlite 0600；
 # 2) 收尾清理 shell 快照（由调用方在「同一 data_root 没有其它运行」时调用）。
 # sessions / state_5.sqlite / goals / memories 是运行记录，永远不删。
 _LOG_GLOBS = ("logs_*.sqlite", "logs_*.sqlite-wal", "logs_*.sqlite-shm",
@@ -304,7 +378,7 @@ def harden_runtime_permissions(data_root: str) -> None:
 
 
 def purge_shell_snapshots(data_root: str) -> List[str]:
-    """删掉 <codex_home>/shell_snapshots/*.sh（可能含 export NOVAI_CODEX_TOKEN=...）。"""
+    """删掉 <agent_home>/shell_snapshots/*.sh（可能含 export NOVAI_CODEX_TOKEN=...）。"""
     home = codex_home(data_root)
     removed = []  # type: List[str]
     if not home or not os.path.isdir(home):
@@ -354,7 +428,9 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
                 model: str = "", token: str = "", model_context_window: int = 0,
                 model_auto_compact_token_limit: int = 0) -> Dict[str, Any]:
     """确保 CODEX_HOME / config.toml / AGENTS.md 就绪；返回路径与是否发生写入。"""
-    home = codex_home(data_root)
+    # 老版本落盘目录先改名（codex_home → agent_home，components/codex → components/novai-agent）
+    home = migrate_legacy_home(data_root)
+    engine_component.migrate_legacy_component(data_root)
     os.makedirs(home, exist_ok=True)
     os.makedirs(os.path.join(home, "sessions"), exist_ok=True)
     # HOME 隔离的落点：空 home + 只有我们自己技能的空 .agents/skills（Codex 不再扫真实 ~/.agents/skills）
@@ -423,7 +499,7 @@ def compare_versions(left: Any, right: Any) -> Optional[int]:
 def probe_codex_version(bin_path: str, timeout: float = VERSION_PROBE_TIMEOUT) -> str:
     """跑 `<bin> --version` 取版本号；超时 / 非零退出 / 读不出都返回空串（未知）。
 
-    只在随包那份既没环境变量版本、也没有 codex-bundle.json 时兜底。结果按路径缓存 30 秒，
+    只在随包那份既没环境变量版本、也没有 novai-agent-bundle.json 时兜底。结果按路径缓存 30 秒，
     状态接口轮询不会反复拉进程。子进程只拿最小 env（不把服务端令牌带出去）。
     """
     raw = str(bin_path or "").strip()
@@ -453,7 +529,7 @@ def clear_version_cache() -> None:
 
 
 def bundled_manifest_path(bin_path: str) -> str:
-    """随包清单固定放在二进制同目录（codex-bundle.json），由打包岗位写入。"""
+    """随包清单固定放在二进制同目录（novai-agent-bundle.json），由打包岗位写入。"""
     raw = str(bin_path or "").strip()
     if not raw:
         return ""
@@ -490,7 +566,7 @@ def bundled_bin(env: Optional[Dict[str, str]] = None) -> str:
 
 
 def bundled_version(env: Optional[Dict[str, str]] = None, bin_path: str = "") -> str:
-    """随包版本：NOVAI_CODEX_BUNDLED_VERSION > 同目录 codex-bundle.json > `<bin> --version`。"""
+    """随包版本：NOVAI_CODEX_BUNDLED_VERSION > 同目录 novai-agent-bundle.json > `<bin> --version`。"""
     source = env if isinstance(env, dict) else os.environ
     explicit = str(source.get(ENV_CODEX_BUNDLED_VERSION) or "").strip()
     if explicit:
@@ -502,7 +578,7 @@ def bundled_version(env: Optional[Dict[str, str]] = None, bin_path: str = "") ->
 
 
 def component_version(data_root: str) -> str:
-    """在线升级组件的版本：<NOVAI_DATA_DIR>/components/codex/active.json 里的 version。"""
+    """在线升级组件的版本：<NOVAI_DATA_DIR>/components/novai-agent/active.json 里的 version。"""
     state = engine_component.read_active(str(data_root or ""))
     return str(state.get("version") or "").strip()
 
@@ -516,11 +592,15 @@ def _picked(info: Dict[str, Any], source: str, bin_path: str, version: Any,
 
 
 def _path_candidates() -> List[str]:
-    """PATH 上的 codex 候选：先 shutil.which，再看常见安装位置（已去重、只要可执行文件）。"""
+    """PATH 上的 agent 候选：先 novai-agent，再回退 codex（兼容已有 Codex CLI）。
+
+    只看 PATH 与常见安装位置（已去重、只要可执行文件）。
+    """
     candidates = []  # type: List[str]
-    found = shutil.which("codex") or ""
-    if found:
-        candidates.append(found)
+    for name in ("novai-agent", "codex"):
+        found = shutil.which(name) or ""
+        if found and found not in candidates:
+            candidates.append(found)
     for candidate in COMMON_CODEX_PATHS:
         path = os.path.expanduser(candidate)
         if path not in candidates and os.path.isfile(path) and os.access(path, os.X_OK):
@@ -533,11 +613,12 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
     """完整解析：环境变量 > 在线升级组件（比随包新才算）> 随包自带 > PATH（含常见路径）。
 
     规则（版本取值：组件 active.json.version / 随包 NOVAI_CODEX_BUNDLED_VERSION，
-    缺省读同目录 codex-bundle.json，再缺省 `<bin> --version`）：
+    缺省读同目录 novai-agent-bundle.json，再缺省 `<bin> --version`）：
     - 组件版本 > 随包版本 -> 用组件；
     - 相等、组件更旧、任一版本未知 -> 用随包（保守：随包那份是安装包自带的已知资产）；
     - 随包不存在 -> 用组件；组件也没有 -> PATH / 常见路径，逐个 `--version` 只认
-      >= CODEX_COMPONENT_VERSION（0.139.0）的；读不出版本按没找到处理 -> 都没有 -> none。
+      >= CODEX_UPSTREAM_VERSION（0.139.0，二进制真实版本）的；读不出版本按没找到处理
+      -> 都没有 -> none。
     随包那份只读使用，绝不复制到数据目录。
     """
     source_env = env if isinstance(env, dict) else os.environ
@@ -592,7 +673,8 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
     rejected = []  # type: List[str]
     for path in _path_candidates():
         version = probe_codex_version(path)
-        verdict = compare_versions(version, engine_component.CODEX_COMPONENT_VERSION)
+        # PATH 门槛按二进制真实版本判：组件版本 0.139.1 只是落盘/清单版本，不能拿来卡上游 0.139.0
+        verdict = compare_versions(version, engine_component.CODEX_UPSTREAM_VERSION)
         # 读不出版本也算不合格：PATH 上可能是旧版 / 包装脚本 / 坏文件，不能拿它去跑 0.139 协议。
         if verdict is not None and verdict >= 0:
             return _picked(info, SOURCE_PATH, path, "",
@@ -602,7 +684,7 @@ def _resolve_codex_info(env: Optional[Dict[str, str]] = None,
     if rejected:
         return _picked(info, SOURCE_NONE, "", "",
                        "PATH 里的 codex 都低于 %s 或读不出版本，按没找到处理：%s"
-                       % (engine_component.CODEX_COMPONENT_VERSION, "、".join(rejected)))
+                       % (engine_component.CODEX_UPSTREAM_VERSION, "、".join(rejected)))
     return _picked(info, SOURCE_NONE, "", "",
                    "没有可用的 codex：环境变量 / 在线组件 / 随包自带 / PATH 都没找到")
 
@@ -614,7 +696,7 @@ def resolve_codex_source(env: Optional[Dict[str, str]] = None,
     source ∈ env / component / bundled / path / none。version 是解析阶段认得的版本：
     - env：空（不猜用户那条命令是什么）；
     - component：active.json.version；
-    - bundled：环境变量 / codex-bundle.json / `--version` 探到的；
+    - bundled：环境变量 / novai-agent-bundle.json / `--version` 探到的；
     - path：空（解析时只拿 `--version` 做版本门槛，展示用真实版本仍由
       /api/agent/engine/status 的 `--version` 探测补上）。
     """
@@ -644,7 +726,7 @@ def resolve_codex_bin(env: Optional[Dict[str, str]] = None,
     """找 codex 可执行文件：环境变量 > 在线升级组件（比随包新）> 随包自带 > PATH > 常见路径。
 
     NOVAI_AGENT_CODEX_CMD 是测试 / 自定义后端的入口（可以是带参数的一整行，按 shell 规则拆），
-    语义不变。组件 = <NOVAI_DATA_DIR>/components/codex 下已安装且校验通过的那份；
+    语义不变。组件 = <NOVAI_DATA_DIR>/components/novai-agent 下已安装且校验通过的那份；
     随包 = 桌面壳用 NOVAI_CODEX_BUNDLED 指向的安装包自带二进制（只读）。薄封装，
     结构化信息用 resolve_codex_source / codex_source_info。
     """

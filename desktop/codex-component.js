@@ -1,8 +1,9 @@
 // Codex 组件（按需下载）在桌面壳侧的落点与解析。
 //
 // 分工：真正的下载/校验/解压全在 Python 侧（server/agent_engine/component.py）——那里有
-// sha256 + size 校验、路径穿越防护和原子落盘；桌面壳只读 <dataDir>/components/codex/active.json
+// sha256 + size 校验、路径穿越防护和原子落盘；桌面壳只读 <dataDir>/components/novai-agent/active.json
 // 把已装好的二进制注入 NOVAI_CODEX_BIN（没装就什么都不做，引擎继续沿用原顺序）。
+// 旧目录 components/codex 由后端启动时改名（config.ensure_home → component.migrate_legacy_component）。
 //
 // 这里不做哈希：启动路径上别为 200MB 二进制做 sha256，省下的时间给启动动画。
 // 版本号与三个平台的 sha256/size 必须与 Python 的 CODEX_COMPONENT_VERSION /
@@ -13,10 +14,15 @@
 const fs = require('fs');
 const path = require('path');
 
-const CODEX_COMPONENT_VERSION = '0.139.0';
+// 0.139.1：只改目录名 / 二进制名，二进制内容不变（哈希仍与 0.139.0 一致）
+const CODEX_COMPONENT_VERSION = '0.139.1';
 const COMPONENT_DIRNAME = 'components';
-const COMPONENT_NAME = 'codex';
+const COMPONENT_NAME = 'novai-agent';
 const ACTIVE_NAME = 'active.json';
+// 与 Python 的 NOTICES_DIRNAME / LICENSE_FILE_NAME / NOTICE_FILE_NAME 一致
+const NOTICES_DIRNAME = 'THIRD_PARTY_NOTICES';
+const LICENSE_FILE_NAME = 'novai-agent-LICENSE.txt';
+const NOTICE_FILE_NAME = 'novai-agent-NOTICE.txt';
 const SUPPORTED_PLATFORMS = ['darwin-arm64', 'darwin-x64', 'win32-x64'];
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
@@ -67,7 +73,7 @@ function componentDir(dataDir, version, platformKey) {
 }
 
 function codexBinaryName(platformKey) {
-    return String(platformKey || '').indexOf('win32') === 0 ? 'codex.exe' : 'codex';
+    return String(platformKey || '').indexOf('win32') === 0 ? 'novai-agent.exe' : 'novai-agent';
 }
 
 function activeStatePath(dataDir) {
@@ -254,11 +260,11 @@ async function attemptUrls(entry, attempt, options) {
             }
             if (size !== pinned.size) {
                 throw componentError('size_mismatch',
-                    '解压出的 codex 大小不符：锁定 ' + pinned.size + ' 字节，实际 ' + size + ' 字节');
+                    '解压出的 novai-agent 大小不符：锁定 ' + pinned.size + ' 字节，实际 ' + size + ' 字节');
             }
             if (sha !== pinned.sha256) {
                 throw componentError('sha256_mismatch',
-                    '解压出的 codex sha256 不符：锁定 ' + pinned.sha256 + '，实际 ' + sha);
+                    '解压出的 novai-agent sha256 不符：锁定 ' + pinned.sha256 + '，实际 ' + sha);
             }
             return { ok: true, url: url, result: got, attempts: attempts };
         } catch (err) {
@@ -320,6 +326,9 @@ module.exports = {
     COMPONENT_DIRNAME,
     COMPONENT_NAME,
     ACTIVE_NAME,
+    NOTICES_DIRNAME,
+    LICENSE_FILE_NAME,
+    NOTICE_FILE_NAME,
     SUPPORTED_PLATFORMS,
     COMPONENT_ARTIFACTS,
     LOCAL_HTTP_HOSTS,

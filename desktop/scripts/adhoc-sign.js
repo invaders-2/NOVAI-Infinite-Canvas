@@ -1,7 +1,7 @@
 /* afterPack 钩子（mac/win/linux 都会跑）：
    1) 断言打包产物里恰好带本平台那一份 Codex —— 缺件 / 串平台 / 哈希不符直接抛错，让构建失败。
-   2) macOS 由内到外签名：Resources/codex/codex → 各嵌套 framework / helper → app 主二进制 → .app。
-      不再对整个 .app 用 codesign --deep --sign -：那样会覆盖嵌套 codex 的签名，公证也不可能。
+   2) macOS 由内到外签名：Resources/<bundleDir>/<binary>（随包引擎）→ 各嵌套 framework / helper → app 主二进制 → .app。
+      不再对整个 .app 用 codesign --deep --sign -：那样会覆盖嵌套引擎的签名，公证也不可能。
       有 CSC_NAME（或 CSC_LINK 且 keychain 里能识别出身份）时用 Developer ID 签，带
       --options runtime --timestamp；没有身份时退回 ad-hoc（保持「下载后不报已损坏」的效果）。
    3) 没有身份时签名失败只告警不阻断（与 build-mac.py 的策略一致）；有身份时签名/校验失败
@@ -12,6 +12,10 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const verify = require('./verify-codex-bundle.js');
+const artifacts = require('./codex-artifacts.js');
+
+// 随包目录 / 清单 / 二进制名都来自 server/agent_engine/codex-bundle-spec.json，不在这里写死。
+const bundleSpec = artifacts.readBundleSpec();
 
 const MACHO_MAGIC = ['cffaedfe', 'cefaedfe', 'cafebabe', 'cafebabf', 'bebafeca', 'bfbafeca'];
 
@@ -100,19 +104,18 @@ function signTarget(identity, target, options) {
     execFileSync('codesign', codesignArgs(identity, target, options), { stdio: ['ignore', 'inherit', 'inherit'] });
 }
 
-// 用 Developer ID 重签 codex 后字节会变，把真实哈希写进随包清单，verify-codex-bundle 才能
+// 用 Developer ID 重签随包引擎后字节会变，把真实哈希写进随包清单，verify-codex-bundle 才能
 // 区分「上游原字节」与「本团队重签后的字节」（CI 无证书时走的是前者）。
-function recordSignedCodex(resources, codexBin) {
-    const metaFile = path.join(resources, 'codex', 'codex-bundle.json');
+function recordSignedEngine(resources, engineBin) {
+    const metaFile = path.join(resources, bundleSpec.bundleDir, bundleSpec.manifest);
     try {
         const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-        const { sha256File, fileSize } = require('./codex-artifacts.js');
-        meta.signed_sha256 = sha256File(codexBin);
-        meta.signed_size = fileSize(codexBin);
+        meta.signed_sha256 = artifacts.sha256File(engineBin);
+        meta.signed_size = artifacts.fileSize(engineBin);
         meta.signed_at = new Date().toISOString();
         fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2) + '\n');
     } catch (err) {
-        console.warn('[adhoc-sign] 记录 codex 重签哈希失败（不影响签名）：'
+        console.warn('[adhoc-sign] 记录随包引擎重签哈希失败（不影响签名）：'
             + ((err && err.message) || err));
     }
 }
@@ -124,19 +127,19 @@ function signMacAppInsideOut(appPath, identity, options) {
     const frameworks = path.join(contents, 'Frameworks');
     const signed = [];
 
-    // ① 随包 codex 最先签：后面签 .app 时它的哈希才会被正确封进资源清单。
+    // ① 随包引擎最先签：后面签 .app 时它的哈希才会被正确封进资源清单。
     //    没有开发者身份时不重签：ad-hoc 重签会改写 Mach-O 签名段（实测 sha256/size 随之变化），
-    //    既破坏 OpenAI 的 Developer ID 签名，也让「随包二进制 sha256 必须等于 COMPONENT_ARTIFACTS」
+    //    既破坏上游的 Developer ID 签名，也让「随包二进制 sha256 必须等于 COMPONENT_ARTIFACTS」
     //    这条打包断言失效。原签名本身有效（Developer ID + runtime + timestamp），留着即可。
-    const codexBin = path.join(resources, 'codex', 'codex');
-    if (fs.existsSync(codexBin)) {
+    const engineBin = path.join(resources, bundleSpec.bundleDir, bundleSpec.binary.default);
+    if (fs.existsSync(engineBin)) {
         if (identity) {
-            signTarget(identity, codexBin, {});
-            signed.push(codexBin);
-            recordSignedCodex(resources, codexBin);
+            signTarget(identity, engineBin, {});
+            signed.push(engineBin);
+            recordSignedEngine(resources, engineBin);
         } else {
-            console.log('[adhoc-sign] 没有开发者身份，保留随包 codex 的 OpenAI Developer ID 签名，不重签：'
-                + codexBin);
+            console.log('[adhoc-sign] 没有开发者身份，保留随包引擎的上游 Developer ID 签名，不重签：'
+                + engineBin);
         }
     }
 

@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
-"""生成 Codex 组件的发布产物：三个平台压缩包 + manifest.json（只写本地目录，不传远端）。
+"""生成 novai-agent 组件的发布产物：三个平台压缩包 + manifest.json（只写本地目录，不传远端）。
 
 信任锚点只有一处：server/agent_engine/component.py 的 CODEX_COMPONENT_VERSION /
-COMPONENT_ARTIFACTS。压缩包里的文件名与目录来自 server/agent_engine/codex-bundle-spec.json
+COMPONENT_ARTIFACTS（0.139.1 只改落盘目录名与二进制名，二进制内容不变，哈希仍是 0.139.0 那组）。
+压缩包里的文件名与目录来自 server/agent_engine/codex-bundle-spec.json
 （prepare-codex.js / codex-artifacts.js / launcher.py 读同一份），这里不再抄一套命名。
 
 产物（默认 --out）：
-    codex-<version>-<platform>.tar.gz   darwin（extract_binary 按魔数识别，不看扩展名）
-    codex-<version>-<platform>.zip      win32
-    manifest.json                       version + files[{platform, url, sha256, size}]，
-                                        sha256/size 是解压后二进制的锁定值；url 默认同目录相对文件名，
-                                        托管时用 --base-url 重新生成绝对地址。
+    novai-agent-<version>-<platform>.tar.gz   darwin（extract_binary 按魔数识别，不看扩展名）
+    novai-agent-<version>-<platform>.zip      win32
+    manifest.json                             version + files[{platform, url, urls, sha256, size,
+                                              archive_sha256, archive_size}]，sha256/size 是解压后
+                                              二进制的锁定值；url 默认同目录相对文件名，托管时用
+                                              --base-url 重新生成绝对地址。
 
 幂等：tar/zip 内部的 mtime 与 gzip 头都固定为 0/1980-01-01，重复跑得到逐字节相同的压缩包；
 内容没变时不重写文件（摘要里 changed=false）。
@@ -38,10 +40,12 @@ if ROOT not in sys.path:
 
 from server.agent_engine import component as engine_component  # noqa: E402
 
-DEFAULT_OUT = os.path.join(ROOT, "_dev-super-assistant", "_tmp", "codex-components")
+DEFAULT_OUT = os.path.join(ROOT, "_dev-super-assistant", "_tmp", "novai-agent-components")
 SPEC_FILE = os.path.join(ROOT, "server", "agent_engine", "codex-bundle-spec.json")
 MANIFEST_NAME = "manifest.json"
-ARCHIVE_PREFIX = "codex"
+ARCHIVE_PREFIX = "novai-agent"
+# 0.139.0 时期的旧落点：只在过渡期当兜底，二进制哈希仍按 COMPONENT_ARTIFACTS 校验
+LEGACY_ARCHIVE_PREFIX = "codex"
 CHUNK_BYTES = 1024 * 1024
 TAR_MTIME = 0
 ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)
@@ -52,7 +56,7 @@ class BuildError(Exception):
 
 
 def log(message: str) -> None:
-    print("[codex-components] " + message, flush=True)
+    print("[novai-agent-components] " + message, flush=True)
 
 
 # ── 规则来源 ──────────────────────────────────────────────────────────────
@@ -122,11 +126,23 @@ def archive_member_names(platform_key: str, spec: Dict[str, Any]) -> Tuple[str, 
 
 # ── 源二进制 ──────────────────────────────────────────────────────────────
 def default_binary_sources(platform_key: str, version: str, spec: Dict[str, Any]) -> List[str]:
-    """prepare-codex.js 的两个落点：vendor（已装进安装包的）与 .cache（下载缓存）。"""
+    """prepare-codex.js 的落点：新 vendor / 新 .cache 优先，旧 codex 路径只在过渡期兜底。
+
+    0.139.1 起落盘名从 codex 改到 novai-agent；旧机器上可能只有 0.139.0 时期留下的
+    desktop/vendor/codex、desktop/.cache/codex，先按新名找，再回退旧名（文件名也是旧的
+    "codex"/"codex.exe"）。任何候选都要过 COMPONENT_ARTIFACTS 的 sha256/size 校验，
+    所以回退只影响"从哪拿"，不影响"是不是同一份二进制"。
+    """
     name = binary_name(platform_key, spec)
+    old_name = "codex.exe" if str(platform_key).startswith("win32") else "codex"
     return [
-        os.path.join(ROOT, "desktop", "vendor", "codex", platform_key, name),
-        os.path.join(ROOT, "desktop", ".cache", "codex", platform_key, version, name),
+        os.path.join(ROOT, "desktop", "vendor", "novai-agent", platform_key, name),
+        os.path.join(ROOT, "desktop", ".cache", "novai-agent", platform_key, version, name),
+        os.path.join(ROOT, "desktop", "vendor", LEGACY_ARCHIVE_PREFIX, platform_key, old_name),
+        os.path.join(ROOT, "desktop", ".cache", LEGACY_ARCHIVE_PREFIX, platform_key,
+                     version, old_name),
+        os.path.join(ROOT, "desktop", ".cache", LEGACY_ARCHIVE_PREFIX, platform_key,
+                     "0.139.0", old_name),
     ]
 
 
@@ -255,7 +271,7 @@ def build_archive(platform_key: str, version: str, binary_path: str, spec: Dict[
 # ── 自检 ──────────────────────────────────────────────────────────────────
 def verify_archive(archive_path: str, platform_key: str, expected: Dict[str, Any]) -> Dict[str, Any]:
     """用生产代码 component.extract_binary 解一次，证明这份包真的能被安装流程消费。"""
-    with tempfile.TemporaryDirectory(prefix="codex-components-verify-") as work:
+    with tempfile.TemporaryDirectory(prefix="novai-agent-components-verify-") as work:
         try:
             extracted = engine_component.extract_binary(archive_path, platform_key, work)
         except engine_component.ComponentError as exc:
@@ -431,10 +447,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                                   overrides=overrides, base_urls=args.base_url,
                                   fetch=None if args.no_fetch else fetch_via_prepare_codex)
     except BuildError as exc:
-        print("[codex-components] 失败：%s" % exc, file=sys.stderr, flush=True)
+        print("[novai-agent-components] 失败：%s" % exc, file=sys.stderr, flush=True)
         return 1
     total = sum(int(row["archive_size"]) for row in result["files"].values())
-    print("[codex-components] OK 版本 %s，%d 个平台，压缩包合计 %d 字节（%.2f MB）"
+    print("[novai-agent-components] OK 版本 %s，%d 个平台，压缩包合计 %d 字节（%.2f MB）"
           % (result["version"], len(result["files"]), total, total / 1024.0 / 1024.0), flush=True)
     summary = {
         "version": result["version"],

@@ -77,9 +77,9 @@ class BuilderTestCase(unittest.TestCase):
             self.assertEqual(builder.binary_name(platform_key, self.spec),
                              component.codex_binary_name(platform_key))
         self.assertEqual(builder.archive_filename("darwin-arm64", VERSION),
-                         "codex-%s-darwin-arm64.tar.gz" % VERSION)
+                         "novai-agent-%s-darwin-arm64.tar.gz" % VERSION)
         self.assertEqual(builder.archive_filename("win32-x64", VERSION),
-                         "codex-%s-win32-x64.zip" % VERSION)
+                         "novai-agent-%s-win32-x64.zip" % VERSION)
 
     def test_binary_name_matches_prepare_codex_javascript_rule(self):
         node = shutil.which("node")
@@ -94,7 +94,41 @@ class BuilderTestCase(unittest.TestCase):
         for platform_key in PLATFORMS:
             self.assertEqual(builder.binary_name(platform_key, self.spec), from_js[platform_key])
 
+    def test_default_binary_sources_prefers_new_names_then_legacy(self):
+        sources = builder.default_binary_sources("darwin-arm64", "0.139.1", self.spec)
+        new_vendor = os.path.join(str(ROOT), "desktop", "vendor", "novai-agent",
+                                  "darwin-arm64", "novai-agent")
+        new_cache = os.path.join(str(ROOT), "desktop", ".cache", "novai-agent",
+                                 "darwin-arm64", "0.139.1", "novai-agent")
+        self.assertEqual(sources[0], new_vendor)
+        self.assertEqual(sources[1], new_cache)
+        # 旧 0.139.0 落点只作过渡兜底，必须排在新路径之后
+        legacy = [item for item in sources[2:] if os.path.join("desktop", "vendor") in item
+                  or os.path.join("desktop", ".cache") in item]
+        self.assertTrue(legacy, sources)
+        self.assertTrue(all("codex" in item for item in legacy), legacy)
+        win = builder.default_binary_sources("win32-x64", "0.139.1", self.spec)
+        self.assertTrue(win[0].endswith(os.path.join("win32-x64", "novai-agent.exe")), win[0])
+        self.assertTrue(any(item.endswith(os.path.join("win32-x64", "codex.exe")) for item in win),
+                        win)
+
     # ── 产物 ──────────────────────────────────────────────────────────────
+    def test_archive_names_carry_no_codex_path_segment(self):
+        """打包产物路径里不允许再出现 codex 段（用户下载到的就是 novai-agent-*）。"""
+        self.assertEqual(builder.ARCHIVE_PREFIX, "novai-agent")
+        self.build(base_url="https://cdn.example.com/components")
+        manifest = self.read_manifest()
+        seen = []
+        for row in manifest["files"]:
+            seen.append(row["url"].rsplit("/", 1)[-1])
+            seen.extend(url.rsplit("/", 1)[-1] for url in row["urls"])
+        for platform_key in PLATFORMS:
+            seen.append(builder.archive_filename(platform_key, VERSION))
+            seen.extend(builder.archive_member_names(platform_key, self.spec))
+        for value in seen:
+            self.assertNotIn("codex", value.lower(), value)
+            self.assertFalse([part for part in value.split("/") if part.lower() == "codex"], value)
+
     def test_builds_archives_with_install_layout(self):
         result = self.build()
         self.assertEqual(sorted(result["files"]), sorted(PLATFORMS))

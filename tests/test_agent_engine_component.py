@@ -151,8 +151,8 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(component.current_platform("win32", "arm64"), "")
 
     def test_binary_names(self):
-        self.assertEqual(component.codex_binary_name("darwin-arm64"), "codex")
-        self.assertEqual(component.codex_binary_name("win32-x64"), "codex.exe")
+        self.assertEqual(component.codex_binary_name("darwin-arm64"), "novai-agent")
+        self.assertEqual(component.codex_binary_name("win32-x64"), "novai-agent.exe")
 
     def test_local_machine_is_supported(self):
         # Linux 等不在支持范围的机器跳过（CI 是 ubuntu-latest，不能因此判红）
@@ -165,7 +165,10 @@ class PinnedArtifactTests(unittest.TestCase):
     """三平台哈希/size 写死在代码里：清单只给地址，哈希以代码为准。"""
 
     def test_version_is_locked(self):
-        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.0")
+        # 0.139.1 只改目录名 / 二进制名；下面的 NPM_MEASURED_ARTIFACTS 仍是同一份二进制哈希
+        self.assertEqual(component.CODEX_COMPONENT_VERSION, "0.139.1")
+        # PATH 门槛用的是二进制真实版本，不能跟着组件落盘版本一起升
+        self.assertEqual(component.CODEX_UPSTREAM_VERSION, "0.139.0")
 
     def test_pinned_table_covers_supported_platforms(self):
         self.assertEqual(sorted(component.COMPONENT_ARTIFACTS),
@@ -181,6 +184,33 @@ class PinnedArtifactTests(unittest.TestCase):
         with self.assertRaises(component.ComponentError) as raised:
             component.artifact_spec("linux-x64")
         self.assertEqual(raised.exception.code, "platform_unsupported")
+
+    def test_component_names_and_notice_asset(self):
+        self.assertEqual(component.COMPONENT_NAME, "novai-agent")
+        self.assertEqual(component.NOTICES_DIRNAME, "THIRD_PARTY_NOTICES")
+        self.assertEqual(component.LICENSE_FILE_NAME, "novai-agent-LICENSE.txt")
+        self.assertEqual(component.NOTICE_FILE_NAME, "novai-agent-NOTICE.txt")
+        header = component.NOTICE_FALLBACK_HEADER
+        self.assertTrue(header.startswith("NOVAI agent 组件 第三方开源声明"), header[:60])
+        for needle in ("OpenAI", "Apache License 2.0", "https://github.com/openai/codex"):
+            self.assertIn(needle, header)
+
+    def test_written_notice_uses_new_header_and_license_path(self):
+        import shutil
+        dest = tempfile.mkdtemp(prefix="codex-notice-")
+        self.addCleanup(shutil.rmtree, dest, True)
+        path = component._write_notice(dest, {"version": component.CODEX_COMPONENT_VERSION})
+        self.assertEqual(os.path.dirname(path), os.path.join(dest, "THIRD_PARTY_NOTICES"))
+        self.assertTrue(path.endswith(component.NOTICE_FILE_NAME))
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertTrue(text.startswith("NOVAI agent 组件 第三方开源声明"), text[:60])
+        self.assertIn("OpenAI", text)
+        self.assertIn("Apache License", text)
+        self.assertIn("https://github.com/openai/codex", text)
+        self.assertIn("novai-agent-LICENSE.txt", text)
+        self.assertNotIn("LICENSE.txt（与本 NOTICE 同目录）", text)
+        self.assertIn("NOVAI does not modify the Codex binary", text)
 
 
 class ManifestTests(unittest.TestCase):
@@ -340,7 +370,7 @@ class InstallTests(_ServerMixin):
     def test_install_tar_gz_and_reuse(self):
         tar_name = "codex-darwin-arm64.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "vendor/aarch64-apple-darwin/bin/codex",
+        _build_tar_gz(tar_path, [{"name": "vendor/aarch64-apple-darwin/bin/novai-agent",
                                   "data": PAYLOAD, "mode": 0o644}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
@@ -358,12 +388,24 @@ class InstallTests(_ServerMixin):
                 self.assertEqual(handle.read(), PAYLOAD)
             self.assertEqual(os.stat(binary).st_mode & 0o777, 0o755)
             target_dir = os.path.dirname(binary)
-            self.assertTrue(os.path.isfile(os.path.join(target_dir, "NOTICE.txt")))
-            notice = open(os.path.join(target_dir, "NOTICE.txt"), encoding="utf-8").read()
-            self.assertIn("Apache", notice)
+            notices = os.path.join(target_dir, component.NOTICES_DIRNAME)
+            notice_path = os.path.join(notices, component.NOTICE_FILE_NAME)
+            license_path = os.path.join(notices, component.LICENSE_FILE_NAME)
+            self.assertTrue(os.path.isfile(notice_path), notice_path)
+            self.assertTrue(os.path.isfile(license_path), license_path)
+            # 许可/声明只在 THIRD_PARTY_NOTICES 下，不放组件根目录
+            self.assertFalse(os.path.exists(os.path.join(target_dir, "NOTICE.txt")))
+            self.assertFalse(os.path.exists(os.path.join(target_dir, "LICENSE.txt")))
+            notice = open(notice_path, encoding="utf-8").read()
+            self.assertTrue(notice.startswith("NOVAI agent 组件 第三方开源声明"), notice[:60])
+            self.assertIn("OpenAI", notice)
+            self.assertIn("Apache License", notice)
+            self.assertIn("https://github.com/openai/codex", notice)
+            self.assertIn("novai-agent-LICENSE.txt", notice)
+            self.assertNotIn("LICENSE.txt（与本 NOTICE 同目录）", notice)
             self.assertIn("安装信息", notice)
             self.assertIn(component.CODEX_COMPONENT_VERSION, notice)
-            license_text = open(os.path.join(target_dir, "LICENSE.txt"), encoding="utf-8").read()
+            license_text = open(license_path, encoding="utf-8").read()
             self.assertIn("Apache License", license_text)
             self.assertIn("Version 2.0", license_text)
             state = component.read_active(self.data_root)
@@ -385,7 +427,7 @@ class InstallTests(_ServerMixin):
     def test_install_zip_for_windows(self):
         zip_name = "codex-win32-x64.zip"
         zip_path = os.path.join(self.www, zip_name)
-        _build_zip(zip_path, [{"name": "codex.exe", "data": PAYLOAD, "mode": 0o644},
+        _build_zip(zip_path, [{"name": "novai-agent.exe", "data": PAYLOAD, "mode": 0o644},
                               {"name": "README.txt", "data": b"ignored", "mode": 0o644}])
         with open(zip_path, "rb") as handle:
             payload_bytes = handle.read()
@@ -397,7 +439,7 @@ class InstallTests(_ServerMixin):
         self.assertTrue(result["ok"], result)
         target_dir = component.component_dir(self.data_root, component.CODEX_COMPONENT_VERSION,
                                              "win32-x64")
-        binary = os.path.join(target_dir, "codex.exe")
+        binary = os.path.join(target_dir, "novai-agent.exe")
         self.assertTrue(os.path.isfile(binary))
         with open(binary, "rb") as handle:
             self.assertEqual(handle.read(), PAYLOAD)
@@ -407,7 +449,7 @@ class InstallTests(_ServerMixin):
     def test_bad_sha_deletes_and_reports(self):
         tar_name = "codex-badsha.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes, sha="0" * 64)
@@ -432,7 +474,7 @@ class InstallTests(_ServerMixin):
     def test_bad_size_reports(self):
         tar_name = "codex-badsize.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes, size=len(payload_bytes) + 999)
@@ -446,7 +488,7 @@ class InstallTests(_ServerMixin):
     def test_first_url_404_falls_back_to_second(self):
         tar_name = "codex-multi-ok.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes)
@@ -469,10 +511,10 @@ class InstallTests(_ServerMixin):
         bad_path = os.path.join(self.www, bad_name)
         # 长度不变、只改一个字节：走 sha256 校验失败，而不是先被 size 拦下
         tampered = PAYLOAD[:-1] + b"X"
-        _build_tar_gz(bad_path, [{"name": "bin/codex", "data": tampered, "mode": 0o755}])
+        _build_tar_gz(bad_path, [{"name": "bin/novai-agent", "data": tampered, "mode": 0o755}])
         good_name = "codex-second-good.tar.gz"
         good_path = os.path.join(self.www, good_name)
-        _build_tar_gz(good_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(good_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(good_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(good_name, payload_bytes)
@@ -494,7 +536,7 @@ class InstallTests(_ServerMixin):
     def test_all_urls_fail_reports_each_reason(self):
         tar_name = "codex-unused.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes)
@@ -519,7 +561,7 @@ class InstallTests(_ServerMixin):
     def test_platform_unavailable(self):
         tar_name = "codex-x64.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes, platform_key="darwin-x64")
@@ -534,7 +576,7 @@ class InstallTests(_ServerMixin):
         tar_name = "codex-traversal.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
         _build_tar_gz(tar_path, [
-            {"name": "bin/codex", "data": PAYLOAD, "mode": 0o755},
+            {"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755},
             {"name": "../../../escape-codex.txt", "data": b"evil", "mode": 0o644},
         ])
         with open(tar_path, "rb") as handle:
@@ -558,7 +600,7 @@ class InstallTests(_ServerMixin):
             abs_bytes = handle.read()
         link_name = "codex-link.tar.gz"
         link_path = os.path.join(self.www, link_name)
-        _build_tar_gz(link_path, [{"name": "bin/codex", "type": "symlink",
+        _build_tar_gz(link_path, [{"name": "bin/novai-agent", "type": "symlink",
                                    "linkname": "/etc/passwd"}])
         with open(link_path, "rb") as handle:
             link_bytes = handle.read()
@@ -579,7 +621,7 @@ class InstallTests(_ServerMixin):
         tar_name = "codex-extra.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
         _build_tar_gz(tar_path, [
-            {"name": "bin/codex", "data": PAYLOAD, "mode": 0o755},
+            {"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755},
             {"name": "bin/evil.sh", "data": b"#!/bin/sh\necho evil\n", "mode": 0o755},
             {"name": "docs/readme.txt", "data": b"docs", "mode": 0o644},
             {"name": "LICENSE", "data": b"Apache License 2.0 (fixture)", "mode": 0o644},
@@ -594,8 +636,9 @@ class InstallTests(_ServerMixin):
         self.assertTrue(result["ok"], result)
         target_dir = os.path.dirname(result["path"])
         names = sorted(os.listdir(target_dir))
-        self.assertEqual(names, ["LICENSE.txt", "NOTICE.txt", "codex"])
-        license_text = open(os.path.join(target_dir, "LICENSE.txt"), encoding="utf-8").read()
+        self.assertEqual(names, ["THIRD_PARTY_NOTICES", "novai-agent"])
+        license_text = open(os.path.join(target_dir, component.NOTICES_DIRNAME,
+                                         component.LICENSE_FILE_NAME), encoding="utf-8").read()
         # 仓库里的 Apache-2.0 原文优先，压缩包里的 fixture 许可证不应覆盖它
         self.assertIn("Apache License", license_text)
         self.assertIn("Version 2.0", license_text)
@@ -604,7 +647,7 @@ class InstallTests(_ServerMixin):
     def test_corrupt_install_is_replaced(self):
         tar_name = "codex-corrupt.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes)
@@ -647,7 +690,7 @@ class InstallTests(_ServerMixin):
     def test_manifest_env_fallback(self):
         tar_name = "codex-env.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes)
@@ -659,7 +702,7 @@ class InstallTests(_ServerMixin):
     def test_version_mismatch_blocks_install(self):
         tar_name = "codex-old.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes)
@@ -679,7 +722,7 @@ class PinnedInstallTests(_ServerMixin):
     def test_manifest_sha_from_other_file_rejected_without_download(self):
         tar_name = "codex-pinned-sha-tamper.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         other_sha = _sha256_bytes(b"attackers-own-binary")
@@ -701,7 +744,7 @@ class PinnedInstallTests(_ServerMixin):
     def test_manifest_without_hash_installs_and_records_pinned(self):
         tar_name = "codex-no-hash.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes)
@@ -729,7 +772,7 @@ class PinnedInstallTests(_ServerMixin):
         self.assertNotEqual(tampered, PAYLOAD)
         tar_name = "codex-tampered.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": tampered, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": tampered, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         # 清单仍声明写死值（攻击者只换了归档内容）
@@ -787,7 +830,7 @@ class SignatureTests(_ServerMixin):
     def test_install_requires_signature_only_when_asked(self):
         tar_name = "codex-signature.tar.gz"
         tar_path = os.path.join(self.www, tar_name)
-        _build_tar_gz(tar_path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(tar_path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(tar_path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(tar_name, payload_bytes)
@@ -844,11 +887,11 @@ class ResolveOrderTests(_ServerMixin):
         if platform_key.startswith("win32"):
             name = "codex.win.zip"
             path = os.path.join(self.www, name)
-            _build_zip(path, [{"name": "codex.exe", "data": PAYLOAD, "mode": 0o755}])
+            _build_zip(path, [{"name": "novai-agent.exe", "data": PAYLOAD, "mode": 0o755}])
         else:
             name = "codex.local.tar.gz"
             path = os.path.join(self.www, name)
-            _build_tar_gz(path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+            _build_tar_gz(path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(path, "rb") as handle:
             payload_bytes = handle.read()
         entry = self._entry(name, payload_bytes, platform_key=platform_key)
@@ -930,6 +973,98 @@ class ResolveOrderTests(_ServerMixin):
         self.assertEqual(engine_config.codex_argv(env), [binary, "app-server"])
 
 
+class LegacyComponentMigrationTests(unittest.TestCase):
+    """旧版 components/codex 改名到 components/novai-agent：不丢数据，active.json 相对路径照旧可解析。"""
+
+    def setUp(self):
+        import shutil
+        self.root = tempfile.mkdtemp(prefix="codex-component-migrate-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def _root(self):
+        return os.path.join(self.root, component.COMPONENT_DIRNAME)
+
+    def _new_dir(self):
+        return os.path.join(self._root(), component.COMPONENT_NAME)
+
+    def _legacy_dir(self):
+        return os.path.join(self._root(), component.LEGACY_COMPONENT_NAME)
+
+    def test_only_legacy_dir_is_renamed(self):
+        legacy = self._legacy_dir()
+        os.makedirs(os.path.join(legacy, "0.139.0", "darwin-arm64"))
+        with open(os.path.join(legacy, "active.json"), "w", encoding="utf-8") as handle:
+            handle.write('{"version": "0.139.0"}')
+        self.assertEqual(component.migrate_legacy_component(self.root), self._new_dir())
+        self.assertTrue(os.path.isdir(self._new_dir()))
+        self.assertFalse(os.path.exists(legacy))
+        self.assertTrue(os.path.isfile(os.path.join(self._new_dir(), "active.json")))
+        # 幂等
+        self.assertEqual(component.migrate_legacy_component(self.root), self._new_dir())
+        self.assertFalse(os.path.exists(legacy))
+
+    def test_both_dirs_keep_new_and_rename_old(self):
+        new_dir = self._new_dir()
+        legacy = self._legacy_dir()
+        os.makedirs(new_dir)
+        os.makedirs(legacy)
+        with open(os.path.join(new_dir, "new.txt"), "w", encoding="utf-8") as handle:
+            handle.write("new")
+        with open(os.path.join(legacy, "old.txt"), "w", encoding="utf-8") as handle:
+            handle.write("old")
+        self.assertEqual(component.migrate_legacy_component(self.root), new_dir)
+        self.assertFalse(os.path.exists(legacy), "旧路径不能再叫 components/codex")
+        backups = [name for name in os.listdir(self._root())
+                   if name.startswith(component.COMPONENT_NAME + ".legacy-")]
+        self.assertEqual(len(backups), 1, backups)
+        with open(os.path.join(self._root(), backups[0], "old.txt"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "old")
+        with open(os.path.join(new_dir, "new.txt"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "new")
+
+    def test_rename_and_copy_failure_keeps_old_component(self):
+        legacy = self._legacy_dir()
+        os.makedirs(legacy)
+        with open(os.path.join(legacy, "old.txt"), "w", encoding="utf-8") as handle:
+            handle.write("old")
+        with mock.patch.object(component.os, "rename",
+                               side_effect=OSError("rename denied")), \
+                mock.patch.object(component.shutil, "copytree",
+                                  side_effect=OSError("copy denied")):
+            self.assertEqual(component.migrate_legacy_component(self.root), legacy)
+        self.assertTrue(os.path.isfile(os.path.join(legacy, "old.txt")))
+        self.assertFalse(os.path.exists(self._new_dir()), "复制失败不能留半成品目录")
+
+    def test_active_json_relative_bin_resolves_after_migration(self):
+        platform_key = component.current_platform()
+        if not platform_key:
+            self.skipTest("当前系统不在组件支持范围")
+        version = component.CODEX_COMPONENT_VERSION
+        legacy = self._legacy_dir()
+        binary_rel = "/".join([version, platform_key,
+                               component.codex_binary_name(platform_key)])
+        binary = os.path.join(legacy, *binary_rel.split("/"))
+        os.makedirs(os.path.dirname(binary), exist_ok=True)
+        with open(binary, "wb") as handle:
+            handle.write(PAYLOAD)
+        os.chmod(binary, 0o755)
+        state = {
+            "version": version,
+            "platform": platform_key,
+            "bin": binary_rel,
+            "size": len(PAYLOAD),
+            "sha256": _sha256_bytes(PAYLOAD),
+        }
+        with open(os.path.join(legacy, component.ACTIVE_NAME), "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+        self.assertEqual(component.migrate_legacy_component(self.root), self._new_dir())
+        self.assertEqual(component.read_active(self.root)["bin"], binary_rel)
+        resolved = component.installed_bin(self.root, full=True)
+        self.assertEqual(resolved, os.path.realpath(
+            os.path.join(self._new_dir(), *binary_rel.split("/"))))
+
+
 class CliTests(_ServerMixin):
 
     def test_status_cli_returns_nonzero_when_missing(self):
@@ -944,7 +1079,7 @@ class CliTests(_ServerMixin):
     def test_status_cli_after_install(self):
         name = "codex-cli.tar.gz"
         path = os.path.join(self.www, name)
-        _build_tar_gz(path, [{"name": "bin/codex", "data": PAYLOAD, "mode": 0o755}])
+        _build_tar_gz(path, [{"name": "bin/novai-agent", "data": PAYLOAD, "mode": 0o755}])
         with open(path, "rb") as handle:
             payload_bytes = handle.read()
         platform_key = component.current_platform() or "darwin-arm64"

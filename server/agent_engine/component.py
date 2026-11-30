@@ -5,13 +5,13 @@
 - 版本锁定：CODEX_COMPONENT_VERSION 只在发版时人工 bump；manifest 的 version 必须等于它。
 - 哈希锁定：三个平台的 sha256/size 写死在 COMPONENT_ARTIFACTS 里，与版本号放在一起。
   manifest 只负责给下载地址；清单里若也写了 sha256/size，只拿来跟写死值核对，不一致
-  直接按校验失败处理——绝不拿清单的值当真。解压出的 codex 二进制再按写死值复算一次。
-- 落点：<NOVAI_DATA_DIR>/components/codex/<version>/<platform>/codex(.exe)，
+  直接按校验失败处理——绝不拿清单的值当真。解压出的 novai-agent 二进制再按写死值复算一次。
+- 落点：<NOVAI_DATA_DIR>/components/novai-agent/<version>/<platform>/novai-agent(.exe)，
   与用户数据同根；不写 Program Files / .app 内，也不碰 ~/.codex。
-- 状态：<NOVAI_DATA_DIR>/components/codex/active.json（原子写），记录版本/平台/二进制相对路径/
+- 状态：<NOVAI_DATA_DIR>/components/novai-agent/active.json（原子写），记录版本/平台/二进制相对路径/
   sha256/size。桌面壳只读它注入 NOVAI_CODEX_BIN，不用再抄一份版本号。
 - 安全：下载到临时文件后先比对 size + sha256，不符就删掉且**绝不执行**；解压只取出
-  codex 可执行文件（及许可证），所有成员名先做路径穿越/链接/设备文件检查。
+  novai-agent 可执行文件（及许可证），所有成员名先做路径穿越/链接/设备文件检查。
 - 失败：抛 ComponentError（带稳定 code + 中文 detail），ensure_component 返回同口径的
   dict，引擎照旧回落 legacy，不会因为组件下载失败卡住用户。
 
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import platform as _platform
 import re
@@ -37,9 +38,14 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-CODEX_COMPONENT_VERSION = "0.139.0"
+# 0.139.1：只改落盘目录名 / 二进制名，二进制内容不变（哈希仍与 0.139.0 相同）
+CODEX_COMPONENT_VERSION = "0.139.1"
+# 二进制真正的上游版本（目录/清单版本与它解耦）：PATH 上 0.139.0 的 Codex CLI 仍然可用
+CODEX_UPSTREAM_VERSION = "0.139.0"
 COMPONENT_DIRNAME = "components"
-COMPONENT_NAME = "codex"
+COMPONENT_NAME = "novai-agent"
+# 旧组件目录：启动时改名为 components/novai-agent（迁移由 config.ensure_home 触发）
+LEGACY_COMPONENT_NAME = "codex"
 ACTIVE_NAME = "active.json"
 MANIFEST_ENV = "NOVAI_CODEX_COMPONENT_MANIFEST"
 DISABLE_ENV = "NOVAI_CODEX_COMPONENT"
@@ -77,15 +83,23 @@ CHUNK_BYTES = 256 * 1024
 BINARY_MODE = 0o755
 
 # 只认许可证本身；NOTICE 由我们固定生成（避免把上游 NOTICE 存成 LICENSE.txt 产生歧义）
-LICENSE_NAMES = ("license", "license.txt", "license.md", "copying")
+# 也认打包后的 novai-agent-LICENSE.txt（THIRD_PARTY_NOTICES/ 下的布局）
+LICENSE_NAMES = ("license", "license.txt", "license.md", "copying",
+                 "novai-agent-license.txt")
+# 许可证 / 声明统一放在组件目录下的第三方声明子目录，文件名带组件名
+NOTICES_DIRNAME = "THIRD_PARTY_NOTICES"
+LICENSE_FILE_NAME = "novai-agent-LICENSE.txt"
+NOTICE_FILE_NAME = "novai-agent-NOTICE.txt"
 
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "components")
 LICENSE_ASSET = os.path.join(ASSET_DIR, "LICENSE")
 NOTICE_ASSET = os.path.join(ASSET_DIR, "NOTICE")
 
-_HEADERS = {"User-Agent": "NOVAI-CodexComponent/1 (%s)" % CODEX_COMPONENT_VERSION}
+_HEADERS = {"User-Agent": "NOVAI-AgentComponent/1 (%s)" % CODEX_COMPONENT_VERSION}
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+logger = logging.getLogger("novai.agent_engine.component")
 
 
 class ComponentError(Exception):
@@ -127,7 +141,7 @@ def current_platform(plat: Optional[str] = None, machine: Optional[str] = None) 
 
 
 def codex_binary_name(platform_key: str) -> str:
-    return "codex.exe" if str(platform_key or "").startswith("win32") else "codex"
+    return "novai-agent.exe" if str(platform_key or "").startswith("win32") else "novai-agent"
 
 
 # ── 清单 ──────────────────────────────────────────────────────────────────
@@ -333,7 +347,7 @@ def download_archive(url: str, dest_path: str, expected_size: int, expected_sha2
     hasher = hashlib.sha256()
     total = 0
     if log:
-        log("下载 Codex 组件：%s" % target)
+        log("下载 NOVAI agent 组件：%s" % target)
     try:
         with open_func(Request(target, headers=_HEADERS), timeout=timeout) as resp:
             declared = None
@@ -440,7 +454,7 @@ def _pick_binary(names: List[str], binary_name: str) -> str:
     hits = [name for name in names if name == binary_name or name.endswith("/" + binary_name)]
     if not hits:
         raise ComponentError("binary_missing",
-                             "压缩包里找不到 %s（只解压 codex 可执行文件，其余内容忽略）" % binary_name)
+                             "压缩包里找不到 %s（只解压 novai-agent 可执行文件，其余内容忽略）" % binary_name)
     # 多个候选时按路径深度再按字典序取，避免依赖压缩包顺序
     hits.sort(key=lambda item: (len(item.split("/")), item))
     return hits[0]
@@ -482,7 +496,7 @@ def _extract_one(archive: Any, kind: str, member: _Member, dest_path: str) -> in
 
 
 def extract_binary(archive_path: str, platform_key: str, dest_dir: str) -> Dict[str, Any]:
-    """只把 codex 可执行文件（及许可证）解到 dest_dir，返回文件名与大小。"""
+    """只把 novai-agent 可执行文件（及许可证）解到 dest_dir，返回文件名与大小。"""
     binary_name = codex_binary_name(platform_key)
     os.makedirs(dest_dir, exist_ok=True)
     kind = _archive_kind(archive_path)
@@ -513,6 +527,67 @@ def extract_binary(archive_path: str, platform_key: str, dest_dir: str) -> Dict[
 
 
 # ── 落盘 ──────────────────────────────────────────────────────────────────
+def _unique_legacy_path(base: str) -> str:
+    """旧目录改名的落点：<base>.legacy-<时间戳>，同名已存在时加序号。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = "%s.legacy-%s" % (base, stamp)
+    serial = 1
+    while os.path.exists(candidate):
+        serial += 1
+        candidate = "%s.legacy-%s-%d" % (base, stamp, serial)
+    return candidate
+
+
+def _move_tree(source: str, target: str) -> bool:
+    """同盘先 os.rename；跨盘 / 权限不允许时退回复制再删旧。失败清掉半成品并返回 False。"""
+    try:
+        os.rename(source, target)
+        return True
+    except OSError as exc:
+        logger.info("组件目录改名失败（%s），改为复制：%s → %s", exc, source, target)
+    try:
+        shutil.copytree(source, target)
+    except (OSError, shutil.Error) as exc:
+        shutil.rmtree(target, ignore_errors=True)
+        logger.warning("复制旧组件目录失败（%s）：%s → %s", exc, source, target)
+        return False
+    shutil.rmtree(source, ignore_errors=True)
+    return True
+
+
+def migrate_legacy_component(data_root: str) -> str:
+    """把旧版 components/codex 迁到 components/novai-agent；返回迁移后实际可用的组件根。
+
+    由 config.ensure_home 在启动时调用（这里不做其它副作用，component_root 也不在这里改名）：
+    - 只有旧目录：同盘 rename；失败退回复制，复制成功再删旧目录；
+    - 新旧都有：novai-agent 优先，旧目录改名成 novai-agent.legacy-<时间戳>（不丢数据）；
+    - 都失败：保留旧目录并记日志。active.json 里存的是 <version>/<platform>/<bin> 相对路径，
+      迁移只换根目录，所以旧状态照旧能解析。没有旧目录时什么都不做。
+    """
+    root = str(data_root or "").strip()
+    if not root:
+        return ""
+    base = os.path.join(root, COMPONENT_DIRNAME)
+    new_root = os.path.join(base, COMPONENT_NAME)
+    legacy = os.path.join(base, LEGACY_COMPONENT_NAME)
+    if not os.path.isdir(legacy):
+        return new_root
+    if not os.path.exists(new_root):
+        if _move_tree(legacy, new_root):
+            logger.info("旧组件目录已迁移：%s → %s", legacy, new_root)
+            return new_root
+        logger.warning("旧组件目录迁移失败，继续用旧目录：%s", legacy)
+        return legacy
+    target = _unique_legacy_path(new_root)
+    try:
+        os.rename(legacy, target)
+    except OSError as exc:
+        logger.warning("旧组件目录改名失败（%s），保留在原处：%s", exc, legacy)
+    else:
+        logger.info("novai-agent 组件目录已存在，旧目录改名保留：%s → %s", legacy, target)
+    return new_root
+
+
 def component_root(data_root: str) -> str:
     root = str(data_root or "").strip()
     if not root:
@@ -624,12 +699,13 @@ def resolve_codex_bin(data_root: str, env: Optional[Dict[str, str]] = None) -> s
     return installed_bin(data_root, full=False)
 
 
-NOTICE_FALLBACK_HEADER = """Codex CLI 组件（NOVAI 按需下载副本）
-======================================
+NOTICE_FALLBACK_HEADER = """NOVAI agent 组件 第三方开源声明（NOVAI 按需下载副本）
+======================================================
 
+本目录是 NOVAI 按需下载的 agent 组件副本。该组件基于 Codex CLI 构建，
 Codex CLI 由 OpenAI 发布，使用 Apache License 2.0（上游 https://github.com/openai/codex ）。
-本目录只是按需下载的组件副本，NOVAI 自己的许可证不覆盖它；再分发/商用前请按上游许可证
-自行确认条款。NOVAI 只做完整性校验（sha256 + size），不修改也不执行解压之外的任何内容。
+NOVAI 自己的许可证不覆盖它；再分发/商用前请按上游许可证自行确认条款。
+NOVAI 只做完整性校验（sha256 + size），不修改也不执行解压之外的任何内容。
 """
 
 PROVENANCE_HEADER = """
@@ -662,8 +738,17 @@ def _signature_text(signature: Optional[Dict[str, Any]]) -> str:
     return "通过" if signature.get("ok") else "失败（%s）" % (signature.get("detail") or "")
 
 
+def _notices_dir(dest_dir: str) -> str:
+    return os.path.join(dest_dir, NOTICES_DIRNAME)
+
+
 def _write_notice(dest_dir: str, state: Dict[str, Any]) -> str:
-    path = os.path.join(dest_dir, "NOTICE.txt")
+    notices = _notices_dir(dest_dir)
+    try:
+        os.makedirs(notices, exist_ok=True)
+    except OSError as exc:
+        raise ComponentError("notice_write_failed", "创建第三方声明目录失败：%s" % exc)
+    path = os.path.join(notices, NOTICE_FILE_NAME)
     base = _read_asset(NOTICE_ASSET) or NOTICE_FALLBACK_HEADER
     text = base.rstrip() + "\n" + PROVENANCE_HEADER % {
         "version": state.get("version") or CODEX_COMPONENT_VERSION,
@@ -683,17 +768,30 @@ def _write_notice(dest_dir: str, state: Dict[str, Any]) -> str:
 
 
 def _copy_license(dest_dir: str) -> str:
-    """仓库内的 Apache-2.0 原文优先；打包缺资产时保留压缩包里的 LICENSE 作退路。"""
+    """仓库内的 Apache-2.0 原文优先；打包缺资产时拿压缩包里的 LICENSE 兜底。
+
+    统一落到 THIRD_PARTY_NOTICES/novai-agent-LICENSE.txt；根目录若留下压缩包里的
+    LICENSE.txt，读完就清掉，避免同一份许可证出现两个位置。
+    """
+    archive_license = os.path.join(dest_dir, "LICENSE.txt")
     text = _read_asset(LICENSE_ASSET)
     if not text:
-        existing = os.path.join(dest_dir, "LICENSE.txt")
-        return existing if os.path.isfile(existing) else ""
-    path = os.path.join(dest_dir, "LICENSE.txt")
+        text = _read_asset(archive_license)
+    if not text:
+        return ""
+    notices = _notices_dir(dest_dir)
     try:
+        os.makedirs(notices, exist_ok=True)
+        path = os.path.join(notices, LICENSE_FILE_NAME)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
     except OSError as exc:
         raise ComponentError("license_write_failed", "写入 LICENSE 失败：%s" % exc)
+    if os.path.isfile(archive_license):
+        try:
+            os.remove(archive_license)
+        except OSError:
+            pass
     return path
 
 
@@ -759,12 +857,12 @@ def install_from_archive(data_root: str, archive_path: str, platform_key: str,
             if size != int(pinned["size"]):
                 raise ComponentError(
                     "size_mismatch",
-                    "解压出的 codex 大小不符：锁定 %d 字节，实际 %d 字节（已清理 staging，未执行）"
+                    "解压出的 novai-agent 大小不符：锁定 %d 字节，实际 %d 字节（已清理 staging，未执行）"
                     % (int(pinned["size"]), size))
             if digest != str(pinned["sha256"]):
                 raise ComponentError(
                     "sha256_mismatch",
-                    "解压出的 codex sha256 不符：锁定 %s，实际 %s（已清理 staging，未执行）"
+                    "解压出的 novai-agent sha256 不符：锁定 %s，实际 %s（已清理 staging，未执行）"
                     % (str(pinned["sha256"]), digest))
         signature = macos_signature_report(binary_path)
         if require_signature and signature["checked"] and not signature["ok"]:
@@ -801,7 +899,7 @@ def install_from_archive(data_root: str, archive_path: str, platform_key: str,
         stage = ""
         _write_active(data_root, state)
         if log:
-            log("Codex 组件已安装：%s" % os.path.join(final_dir, extracted["binary_name"]))
+            log("NOVAI agent 组件已安装：%s" % os.path.join(final_dir, extracted["binary_name"]))
         return state
     finally:
         if stage and os.path.isdir(stage):
@@ -822,7 +920,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
               "source": "", "attempts": []}
     if not str(data_root or "").strip():
         result.update({"code": "data_root_missing",
-                       "detail": "没有数据目录（NOVAI_DATA_DIR），不能安装 Codex 组件"})
+                       "detail": "没有数据目录（NOVAI_DATA_DIR），不能安装 NOVAI agent 组件"})
         return result
     if not key:
         result.update({"code": "platform_unsupported",
@@ -843,7 +941,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
         if not url:
             raise ComponentError(
                 "manifest_missing",
-                "没有配置 Codex 组件清单地址（可用环境变量 %s 指定）" % MANIFEST_ENV)
+                "没有配置 NOVAI agent 组件清单地址（可用环境变量 %s 指定）" % MANIFEST_ENV)
         manifest = fetch_manifest(url, opener=opener)
         entry = select_entry(manifest, key)
         urls = [str(item) for item in (entry.get("urls") or [entry["url"]]) if str(item).strip()]
@@ -852,7 +950,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
         work = tempfile.mkdtemp(prefix=".download-", dir=root)
         archive_path = os.path.join(work, "component.archive")
         if log:
-            log("校验 Codex 组件清单通过：版本 %s，平台 %s，下载地址 %d 个"
+            log("校验 NOVAI agent 组件清单通过：版本 %s，平台 %s，下载地址 %d 个"
                 % (manifest["version"], key, len(urls)))
         attempts = []  # type: List[Dict[str, str]]
         last_error = None
@@ -894,7 +992,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
     except ComponentError as exc:
         result.update({"code": exc.code, "detail": exc.detail})
         if log:
-            log("Codex 组件不可用：%s（%s），引擎继续回落 legacy" % (exc.detail, exc.code))
+            log("NOVAI agent 组件不可用：%s（%s），引擎继续回落 legacy" % (exc.detail, exc.code))
         return result
     except OSError as exc:
         result.update({"code": "io_error", "detail": "组件安装失败：%s" % exc})
@@ -920,7 +1018,7 @@ def status(data_root: str) -> Dict[str, Any]:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m server.agent_engine.component",
-        description="下载/校验/安装 Codex 组件（只写 <NOVAI_DATA_DIR>/components/codex）")
+        description="下载/校验/安装 NOVAI agent 组件（只写 <NOVAI_DATA_DIR>/components/novai-agent）")
     parser.add_argument("--manifest", default="",
                         help="组件清单 URL（默认读 %s）" % MANIFEST_ENV)
     parser.add_argument("--data-dir", default="",
@@ -941,7 +1039,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         platform_key=args.platform or None,
         force=bool(args.force),
         require_signature=bool(args.require_signature),
-        log=lambda text: sys.stderr.write("[codex-component] %s\n" % text),
+        log=lambda text: sys.stderr.write("[novai-agent-component] %s\n" % text),
     )
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     return 0 if result.get("ok") else 1

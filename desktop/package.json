@@ -128,8 +128,8 @@
       "entitlementsInherit": "scripts/entitlements.mac.plist",
       "extraResources": [
         {
-          "from": "vendor/codex/darwin-${arch}",
-          "to": "codex"
+          "from": "vendor/novai-agent/darwin-${arch}",
+          "to": "novai-agent"
         }
       ],
       "extendInfo": {
@@ -150,8 +150,8 @@
           "to": "bin/win"
         },
         {
-          "from": "vendor/codex/win32-${arch}",
-          "to": "codex"
+          "from": "vendor/novai-agent/win32-${arch}",
+          "to": "novai-agent"
         }
       ],
       "target": [

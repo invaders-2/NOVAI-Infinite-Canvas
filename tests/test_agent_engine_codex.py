@@ -130,7 +130,7 @@ class ScenarioTests(EngineHarness):
         # MCP 子进程拿的是另一份本机令牌，走 0600 的 MCP env 文件。
         self.assertEqual(env.get("NOVAI_CODEX_TOKEN"), "model-tok")
         self.assertTrue(str(env.get("MCP_ENV_FILE") or "").endswith(".json"))
-        self.assertEqual(env["CODEX_HOME"], os.path.join(self.root, "codex_home"))
+        self.assertEqual(env["CODEX_HOME"], os.path.join(self.root, "agent_home"))
         # 值只能在 0600 的 MCP env 文件里，MCP launcher 读它注入
         mcp_env = startups[0]["mcp_env"]
         self.assertEqual(mcp_env["NOVAI_AGENT_RUN_ID"], "run_case")
@@ -142,7 +142,7 @@ class ScenarioTests(EngineHarness):
         self.assertEqual(mcp_mode, 0o600)
         self.assertFalse(mcp_exists, "运行结束后 MCP env 文件要删掉")
         # 令牌绝不进 config.toml（只声明 env_key，值走 app-server 进程 env）
-        config_path = os.path.join(self.root, "codex_home", "config.toml")
+        config_path = os.path.join(self.root, "agent_home", "config.toml")
         config_text = open(config_path, encoding="utf-8").read()
         self.assertNotIn("Bearer", config_text)
         self.assertNotIn("Authorization", config_text)
@@ -150,13 +150,40 @@ class ScenarioTests(EngineHarness):
         self.assertEqual(os.stat(config_path).st_mode & 0o777, 0o600)
         self.assertIn('env_vars = ["MCP_ENV_FILE"]', config_text)
         self.assertIn("mcp_launcher.py", config_text)
-        # HOME 隔离：Codex 的 $HOME 指向 <data_root>/codex_home/home，不再指向真实用户 home，
+        # HOME 隔离：Codex 的 $HOME 指向 <data_root>/agent_home/home，不再指向真实用户 home，
         # 也就扫不到 ~/.agents/skills；目录（含空 .agents/skills）在启动前就建好。
-        expected_home = os.path.join(self.root, "codex_home", "home")
+        expected_home = os.path.join(self.root, "agent_home", "home")
         self.assertEqual(env.get("HOME"), expected_home)
         self.assertNotEqual(env.get("HOME"), os.path.expanduser("~"))
         self.assertTrue(os.path.isdir(expected_home))
         self.assertTrue(os.path.isdir(os.path.join(expected_home, ".agents", "skills")))
+
+    def test_legacy_home_migrates_and_cached_path_is_refreshed(self):
+        # 构造时 agent_home 还不存在 → 缓存先回退到旧 codex_home；ensure_home 迁移后必须刷新缓存，
+        # 否则 os.makedirs 会把旧目录建回来，子进程 CODEX_HOME 也指回旧目录。
+        legacy = os.path.join(self.root, "codex_home")
+        os.makedirs(os.path.join(legacy, "sessions"), exist_ok=True)
+        with open(os.path.join(legacy, "marker.txt"), "w", encoding="utf-8") as handle:
+            handle.write("old")
+
+        async def scenario():
+            engine = self.make_engine("basic")
+            self.assertEqual(engine.codex_home, legacy)
+            await engine.start_thread(self.spec())
+            startups = [row for row in self.read_log() if row.get("event") == "startup"]
+            await engine.close()
+            return engine, startups
+
+        engine, startups = self.run_async(scenario())
+        new_home = os.path.join(self.root, "agent_home")
+        self.assertEqual(engine.codex_home, new_home)
+        self.assertEqual(engine.codex_os_home, os.path.join(new_home, "home"))
+        self.assertFalse(os.path.exists(legacy), "迁移后不能把旧 codex_home 再建回来")
+        self.assertTrue(os.path.isfile(os.path.join(new_home, "marker.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(new_home, "config.toml")))
+        self.assertEqual(len(startups), 1)
+        self.assertEqual(startups[0]["env"]["CODEX_HOME"], new_home)
+        self.assertEqual(startups[0]["env"]["HOME"], os.path.join(new_home, "home"))
 
     def test_limits_follow_spec_tier_and_env_still_wins(self):
         strong = ThreadSpec(run_id="run_s", model="p/gpt-5.4", model_tier="strong",

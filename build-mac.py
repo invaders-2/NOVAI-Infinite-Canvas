@@ -75,7 +75,7 @@ def node_bin():
 
 
 def stage_codex(app_path):
-    """取本平台那一份 Codex → NOVAI.app/Contents/Resources/codex/（与 Electron 包同名同布局）。"""
+    """取本平台那一份引擎 → NOVAI.app/Contents/Resources/novai-agent/（与 Electron 包同名同布局）。"""
     print("=== 准备随包 Codex ===")
     key = codex_platform()
     if not key:
@@ -85,7 +85,7 @@ def stage_codex(app_path):
     node = node_bin()
     run(f'"{node}" "{PREPARE_CODEX}" --platform {key} --stage "{resources}"')
     verify_codex(resources, key)
-    print(f"✅ 随包 Codex → {os.path.join(resources, 'codex')}（{key}）")
+    print(f"✅ 随包 Codex → {os.path.join(resources, 'novai-agent')}（{key}）")
     return key
 
 
@@ -561,7 +561,7 @@ def main():
         # identifier 才和 plist 一致），签名之后不再改 bundle 内任何文件。
         fix_info_plist(app_path, version)
         require_signed(app_path, "dist 里的 app")
-        # 签完必须再验一次：codesign 不许改到 Resources/codex 里的字节（改了哈希就对不上锁定值）
+        # 签完必须再验一次：codesign 不许改到 Resources/novai-agent 里的字节（改了哈希就对不上锁定值）
         verify_codex(os.path.join(app_path, "Contents", "Resources"), codex_key)
         build_dmg(app_path, version)
 
@@ -571,7 +571,7 @@ def main():
         shutil.rmtree(dist_app, ignore_errors=True)
         shutil.copytree(app_path, dist_app, symlinks=True)
         require_signed(dist_app, "dist-desktop 里的 app")
-        # 签名后再验一次：codesign 不许改到 Resources/codex 里的字节（改了哈希就对不上锁定值）
+        # 签名后再验一次：codesign 不许改到 Resources/novai-agent 里的字节（改了哈希就对不上锁定值）
         verify_codex(os.path.join(dist_app, "Contents", "Resources"), codex_key)
 
         print()

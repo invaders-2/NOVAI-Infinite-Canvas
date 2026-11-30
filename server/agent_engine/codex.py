@@ -552,6 +552,10 @@ class CodexEngine(AgentEngine):
                                       model=self.spec.model, token=self.spec.token,
                                       model_context_window=int(self.spec.model_context_window or 0),
                                       model_auto_compact_token_limit=int(self.spec.model_auto_compact_token_limit or 0))
+            # ensure_home 会把旧 codex_home 改名成 agent_home：__init__ / start_thread 里缓存的
+            # 路径可能还是旧的，不刷新的话 os.makedirs 会把旧目录建回来，子进程也指回旧目录。
+            self.codex_home = engine_config.codex_home(self.spec.data_root)
+            self.codex_os_home = engine_config.codex_os_home(self.spec.data_root)
         except OSError as exc:
             raise EngineUnavailable("codex_home_failed",
                                     "准备 CODEX_HOME 失败（%s）：%s" % (self.codex_home, exc))

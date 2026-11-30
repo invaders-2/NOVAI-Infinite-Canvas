@@ -36,9 +36,9 @@ def node_bin():
 
 
 def stage_codex():
-    """取本平台那一份 Codex 并按安装布局落到 dist-desktop/codex/。
+    """取本平台那一份引擎并按安装布局落到 dist-desktop/novai-agent/。
 
-    installer.nsi 直接 File 进 $INSTDIR/codex；launcher.py 起后端前从这里注入
+    installer.nsi 直接 File 进 $INSTDIR/novai-agent；launcher.py 起后端前从这里注入
     NOVAI_CODEX_BUNDLED。任何一步失败（缺件 / 哈希不符 / 串平台）都必须让构建失败，
     不许装出一个跑不起来的包。
     """
@@ -46,7 +46,7 @@ def stage_codex():
     node = node_bin()
     run(f'"{node}" "{PREPARE_CODEX}" --platform {CODEX_PLATFORM} --stage "{DIST_DESKTOP}"')
     run(f'"{node}" "{VERIFY_CODEX_BUNDLE}" --platform {CODEX_PLATFORM} --resources "{DIST_DESKTOP}"')
-    print(f"✅ 随包 Codex → {os.path.join(DIST_DESKTOP, 'codex')}")
+    print(f"✅ 随包 Codex → {os.path.join(DIST_DESKTOP, 'novai-agent')}")
 
 
 def clean():

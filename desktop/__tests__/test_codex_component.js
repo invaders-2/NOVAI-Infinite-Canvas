@@ -56,10 +56,10 @@ test('平台映射与 Python 口径一致', () => {
 });
 
 test('落点路径与文件名', () => {
-    const dir = component.componentDir('/data', '0.139.0', 'win32-x64');
-    assert.strictEqual(dir, path.join('/data', 'components', 'codex', '0.139.0', 'win32-x64'));
-    assert.strictEqual(component.codexBinaryName('win32-x64'), 'codex.exe');
-    assert.strictEqual(component.codexBinaryName('darwin-arm64'), 'codex');
+    const dir = component.componentDir('/data', '0.139.1', 'win32-x64');
+    assert.strictEqual(dir, path.join('/data', 'components', 'novai-agent', '0.139.1', 'win32-x64'));
+    assert.strictEqual(component.codexBinaryName('win32-x64'), 'novai-agent.exe');
+    assert.strictEqual(component.codexBinaryName('darwin-arm64'), 'novai-agent');
     assert.strictEqual(component.componentRoot(''), '');
 });
 
@@ -305,4 +305,18 @@ test('JS 版本号必须等于 Python 的 CODEX_COMPONENT_VERSION', () => {
     assert.ok(match, 'component.py 里找不到 CODEX_COMPONENT_VERSION');
     assert.strictEqual(component.CODEX_COMPONENT_VERSION, match[1],
         '桌面壳与 Python 的组件版本号不一致，改版本时要两边一起改');
+});
+
+test('组件名与 Python COMPONENT_NAME / 许可文件常量一致', () => {
+    const pyPath = path.join(REPO_ROOT, 'server', 'agent_engine', 'component.py');
+    const text = fs.readFileSync(pyPath, 'utf8');
+    const read = (name) => {
+        const match = text.match(new RegExp('^' + name + '\\s*=\\s*"([^"]+)"', 'm'));
+        assert.ok(match, 'component.py 里找不到 ' + name);
+        return match[1];
+    };
+    assert.strictEqual(component.COMPONENT_NAME, read('COMPONENT_NAME'));
+    assert.strictEqual(component.NOTICES_DIRNAME, read('NOTICES_DIRNAME'));
+    assert.strictEqual(component.LICENSE_FILE_NAME, read('LICENSE_FILE_NAME'));
+    assert.strictEqual(component.NOTICE_FILE_NAME, read('NOTICE_FILE_NAME'));
 });

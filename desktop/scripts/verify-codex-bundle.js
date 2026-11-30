@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * 断言「已打包目录里恰好带了本平台那一份 Codex」：
- *   ① 只有一个 codex / codex.exe 可执行文件；
+ * 断言「已打包目录里恰好带了本平台那一份引擎」：
+ *   ① 只有一个 novai-agent / novai-agent.exe 可执行文件；
  *   ② 它的 sha256 与字节数等于 server/agent_engine/component.py 的锁定值；
- *   ③ 没有别的平台副本（别的资源目录里不许再出现 codex 可执行文件）。
+ *   ③ 没有别的平台副本（别的资源目录里不许再出现同名的随包可执行文件）。
  *
  *   node scripts/verify-codex-bundle.js --platform darwin-arm64 --dir release/mac-arm64
  *   node scripts/verify-codex-bundle.js --platform win32-x64    --dir release/win-unpacked
@@ -96,7 +96,7 @@ function resolveResourcesDir(options) {
     if (!appDir) throw new VerifyError(EXIT_USAGE, '需要 --dir <打包输出目录> 或 --resources <资源目录>');
     const base = path.resolve(appDir);
     if (!fs.existsSync(base)) throw new VerifyError(EXIT_USAGE, '打包输出目录不存在：' + base);
-    // 传统安装包：Windows 是 $INSTDIR\codex，所以 --dir 直接就是 dist-desktop 这类安装根目录
+    // 传统安装包：Windows 是 $INSTDIR\novai-agent，所以 --dir 直接就是 dist-desktop 这类安装根目录
     if (fs.existsSync(path.join(base, bundleSpec.bundleDir))) return base;
     const direct = path.join(base, 'Contents', 'Resources');
     if (fs.existsSync(direct)) return direct;
@@ -155,7 +155,7 @@ function verifyPackedBundle(options) {
     const bundledBins = bundledFiles.filter((file) => {
         return binaryNames.indexOf(path.basename(file)) >= 0;
     });
-    add('随包 codex 恰好一个', bundledBins.length === 1, '找到 ' + bundledBins.length + ' 个：'
+    add('随包引擎恰好一个', bundledBins.length === 1, '找到 ' + bundledBins.length + ' 个：'
         + (bundledBins.join('、') || '无'));
     if (bundledBins.length === 1) {
         const binary = bundledBins[0];
@@ -176,21 +176,23 @@ function verifyPackedBundle(options) {
         add('大小与锁定值一致', upstreamOk || resignedOk, upstreamOk
             ? '上游原字节 ' + actualSize
             : (resignedOk ? '重签后 ' + actualSize : '实际 ' + actualSize + ' / 期望 ' + expected.size));
-        add('同目录有 ' + bundleSpec.license,
-            fs.existsSync(path.join(path.dirname(binary), bundleSpec.license)),
-            path.join(path.dirname(binary), bundleSpec.license));
-        add('同目录有 ' + bundleSpec.notice,
-            fs.existsSync(path.join(path.dirname(binary), bundleSpec.notice)),
-            path.join(path.dirname(binary), bundleSpec.notice));
+        // 许可/清单按随包根目录 + spec 里的相对路径找（新版收进 THIRD_PARTY_NOTICES/），
+        // 不再假设它们和二进制同目录。
+        add('随包根目录有 ' + bundleSpec.license,
+            fs.existsSync(path.join(bundleRoot, bundleSpec.license)),
+            path.join(bundleRoot, bundleSpec.license));
+        add('随包根目录有 ' + bundleSpec.notice,
+            fs.existsSync(path.join(bundleRoot, bundleSpec.notice)),
+            path.join(bundleRoot, bundleSpec.notice));
     }
 
-    // ③ 别的平台副本：整个 Resources 里除 codex/ 之外不许有 codex 可执行文件，
+    // ③ 别的平台副本：整个 Resources 里除随包目录之外不许有同名可执行文件，
     // 也不许出现别的平台的 bundle 清单（例如误把 darwin-x64 塞进 arm64 包）。
     const foreign = walkFiles(resourcesDir, []).filter((file) => {
         if (binaryNames.indexOf(path.basename(file)) < 0) return false;
         return file.indexOf(bundleRoot + path.sep) !== 0;
     });
-    add('没有别的平台 codex 副本', foreign.length === 0, foreign.length
+    add('没有别的平台引擎副本', foreign.length === 0, foreign.length
         ? '多出来的：' + foreign.join('、') : '只找到本平台一份');
     const foreignManifests = walkFiles(resourcesDir, []).filter((file) => {
         if (path.basename(file) !== bundleSpec.manifest) return false;

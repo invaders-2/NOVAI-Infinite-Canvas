@@ -57,7 +57,7 @@ def read_codex_bundle_spec(app_dir: str) -> dict:
 
 
 def bundle_binary_name(spec: dict, platform_name: str = "") -> str:
-    """平台 → 文件名（win32* → codex.exe，其余用 default），与 JS 侧同一前缀匹配。"""
+    """平台 → 文件名（按 spec 的 binary 表做前缀匹配，未命中走 default），与 JS 侧同一口径。"""
     table = spec.get("binary")
     if not isinstance(table, dict):
         return ""
@@ -607,7 +607,7 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
 
     # 随包 Codex：必须在 import main.py / 起 uvicorn 之前注入，后端只读环境变量决定用哪份引擎。
-    # 老安装包（没有 $INSTDIR\codex）这里什么都不设，后端按 在线组件 > PATH 顺序找；一键更新
+    # 老安装包（没有 $INSTDIR\novai-agent）这里什么都不设，后端按 在线组件 > PATH 顺序找；一键更新
     # 之后由 /api/update-from-github 在后台补下载组件。
     try:
         bundled_codex = apply_bundled_codex_env(os.environ, app_dir)
