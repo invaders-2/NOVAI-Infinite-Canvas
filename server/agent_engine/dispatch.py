@@ -507,6 +507,9 @@ async def dispatch_worker(brain_run_id: str,
     if task_budget.pool_of(task) < credits:
         return _pool_failure(task, credits)
     worker_id, run_id = _reserve_ids(task)
+    # 默认工作区里工人用独立子目录（<主脑 cwd>/workers/<worker_run_id>），不和主控写同一批文件；
+    # 用户显式授权的文件夹原样用（worker_folder 对非默认工作区直接返回原值）。
+    folder = manager.worker_folder(folder, run_id)
     try:
         acquired = await _acquire_with_wait(canvas_id, scopes, task_id, worker_id, run_id,
                                             lock_wait_seconds())

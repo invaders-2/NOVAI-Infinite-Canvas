@@ -4,8 +4,11 @@
 覆盖：
 - 没有 NOVAI_CODEX_TOKEN 时工具表与原来一致（旧 7 个 + 新增 4 个，不拉动态目录）；
 - 有令牌时把后端目录（source=agent）全部映射成 novai_<原名>，web / mcp__ 两类不进这条通道；
-- inputSchema 直接用后端 schema（不手抄第二份），canvas_id 缺省值来自 NOVAI_CANVAS_ID；
-- 工具说明 = 后端 description 全文 + 一行「花/不花生成额度」（不截断）；
+- inputSchema 直接用后端 schema（不手抄第二份）；引擎模式 canvas_id 不再写当前画布 id / default
+  （当前画布 id 由引擎在用户消息里注入），对外 MCP 仍按 NOVAI_CANVAS_ID 写 default；
+- 工具说明：对外 MCP = 后端 description 全文 + 一行「花/不花生成额度」；引擎模式按第二十四轮
+  方案 A 瘦身（名字映射精确精简、去掉费用行），且不再声明 9 个 legacy 候选里的 7 个旧 MCP 工具
+  （get_canvas / list_canvases 有真实引用，保留；dispatch 仍认全部旧名字）；
 - 调用 novai_<原名> 打到 POST /api/agent/beat-tools/<原名>（带 Bearer 令牌、补 canvas_id）；
 - 真实工具目录与 AGENT_TOOLS 一一对应。
 """
@@ -48,6 +51,10 @@ CATALOG = {"total": 3, "tools": [
 BASE_NAMES = ["novai_canvas_list", "novai_canvas_get", "novai_node_create", "novai_node_update",
               "novai_image_generate", "novai_canvas_create", "novai_node_delete",
               "novai_task_wait", "novai_view_media", "novai_export_nodes", "novai_import_files"]
+# 引擎模式（有令牌）下不声明的 9 个 legacy 别名对应的静态工具：
+LEGACY_NAMES = ["novai_canvas_list", "novai_canvas_get", "novai_node_create", "novai_node_update",
+                "novai_image_generate", "novai_canvas_create", "novai_node_delete"]
+KEPT_NAMES = [name for name in BASE_NAMES if name not in LEGACY_NAMES]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -130,36 +137,41 @@ class CatalogMapTests(unittest.TestCase):
     def test_with_token_maps_agent_tools_only(self):
         self.with_token()
         names = [tool["name"] for tool in server_tools.tools_list(self.base_url)]
-        self.assertEqual(len(names), len(BASE_NAMES) + 2)
-        self.assertIn("novai_get_canvas", names)
-        self.assertIn("novai_generate_image", names)
+        # 引擎模式：7 个 legacy 静态工具不再声明，其余旧工具照旧；目录里（get_canvas 有真实
+        # 调用方，保留）和 generate_image 进这条通道
+        self.assertEqual(names, KEPT_NAMES + ["novai_get_canvas", "novai_generate_image"])
+        self.assertNotIn("novai_node_create", names)
         self.assertNotIn("novai_web_search", names, "source=web 的工具不进这条通道")
-        for name in BASE_NAMES:
-            self.assertIn(name, names, "旧工具与新增工具一个都不能少")
+        for name in ("novai_task_wait", "novai_view_media", "novai_export_nodes", "novai_import_files"):
+            self.assertIn(name, names, "非 legacy 的旧工具一个都不能少")
 
     def test_schema_comes_from_backend_catalog(self):
         self.with_token()
         tools = {tool["name"]: tool for tool in server_tools.tools_list(self.base_url)}
-        schema = tools["novai_get_canvas"]["inputSchema"]
-        self.assertEqual(schema["properties"]["canvas_id"]["default"], CANVAS_ID)
-        self.assertEqual(schema["required"], [], "有默认画布时 canvas_id 不再是必填")
-        self.assertEqual(schema["properties"]["canvas_id"]["type"], "string")
         image_schema = tools["novai_generate_image"]["inputSchema"]
         self.assertIn("prompt", image_schema["properties"])
-        self.assertEqual(image_schema["required"], ["prompt"])
+        self.assertEqual(image_schema["required"], ["prompt"], "canvas_id 不再必填")
+        canvas_prop = image_schema["properties"]["canvas_id"]
+        self.assertEqual(canvas_prop["type"], "string")
+        self.assertNotIn("default", canvas_prop, "引擎 schema 不再带当前画布 id")
+        self.assertEqual(canvas_prop["description"], "画布 id（不传就用当前画布）")
+        self.assertNotIn(CANVAS_ID, json.dumps(image_schema, ensure_ascii=False))
 
-    def test_description_is_full_text_plus_cost_line(self):
+    def test_description_is_slimmed_without_cost_line(self):
+        from server.mcp import tool_slim
         self.with_token()
         tools = {tool["name"]: tool for tool in server_tools.tools_list(self.base_url)}
-        free = tools["novai_get_canvas"]["description"]
-        self.assertTrue(free.startswith("读取画布快照摘要"), free)
-        self.assertIn("这句也要进 MCP 说明", free, "后端描述的后续句子不能被丢掉")
-        self.assertIn("不花生成额度", free)
-        self.assertEqual(free, CATALOG["tools"][0]["description"] + "\n" + "（不花生成额度）")
         paid = tools["novai_generate_image"]["description"]
-        self.assertIn("花生成额度", paid)
-        self.assertEqual(paid, CATALOG["tools"][1]["description"] + "\n"
-                         + "（花生成额度：调用会计入本次运行的生成额度）")
+        self.assertNotIn("花生成额度", paid, "引擎模式不再逐条标额度（prompt 里统一说明）")
+        self.assertNotIn("不花生成额度", paid)
+        self.assertEqual(paid, tool_slim.slim_description("generate_image", ""))
+        kept = tools["novai_task_wait"]["description"]
+        self.assertNotIn("不花额度", kept, "旧工具描述末尾的费用后缀也要去掉")
+        self.assertIn("等生成任务结束", kept)
+        # 不在瘦身名单里的动态工具：描述原样转发（只去掉费用行）
+        get_canvas = tools["novai_get_canvas"]["description"]
+        self.assertEqual(get_canvas, CATALOG["tools"][0]["description"])
+        self.assertIn("这句也要进 MCP 说明", get_canvas)
 
     def test_dynamic_call_goes_to_beat_tools(self):
         self.with_token()
@@ -233,8 +245,9 @@ class CatalogMapTests(unittest.TestCase):
         response = protocol.build_response({"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                                            self.base_url, "", 5.0)
         names = [tool["name"] for tool in response["result"]["tools"]]
-        self.assertIn("novai_get_canvas", names)
-        self.assertIn("novai_node_create", names)
+        self.assertIn("novai_generate_image", names)
+        self.assertIn("novai_get_canvas", names, "主脑读画布要用 get_canvas，保留")
+        self.assertNotIn("novai_node_create", names, "引擎模式不声明旧 node_create 名字")
 
     def test_unknown_dynamic_name_is_rejected(self):
         self.with_token()

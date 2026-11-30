@@ -26,10 +26,15 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import re
+import shutil
+import stat
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -267,8 +272,375 @@ def _reject_data_root_folder(path: str) -> str:
     return target
 
 
+# ── 默认工作区（用户没有授权文件夹时） ───────────────────────────────────
+# 目录按画布稳定：同一张画布的每次运行都用同一个 cwd，模型商才能命中提示词前缀缓存；
+# 不同画布按目录隔离。并发靠 <canvas_dir>/.active 占位（pid + 开始时间），抢不到就退到
+# <canvas_dir>/<run_id>，绝不让两个运行写同一批文件。
+WORKSPACE_DIRNAME = "agent-workspace"
+CANVAS_DIR_NAME_LIMIT = 64
+CANVAS_CLAIM_FILENAME = ".active"
+CANVAS_CLAIM_TIMEOUT_SECONDS = 6 * 3600
+WORKSPACE_MAX_AGE_SECONDS = 7 * 24 * 3600
+WORKSPACE_MAX_BYTES = 1024 * 1024 * 1024
+WORKSPACE_CLEANUP_INTERVAL_SECONDS = 3600.0
+# 最近一小时内还在动的目录当成「活动」：workers 下正在跑的工人、并发 fallback 的运行目录
+WORKSPACE_ACTIVE_GRACE_SECONDS = 3600.0
+
+_CLAIMS = {}  # type: Dict[str, Dict[str, str]]  # run_id -> {dir, claim, canvas_dir}
+_CLAIMS_LOCK = threading.Lock()
+_CLEANUP_LOCK = threading.Lock()
+_LAST_WORKSPACE_CLEANUP = [0.0]
+
+
+def default_workspace_root() -> str:
+    """默认工作区的根：系统临时目录（不能放数据目录旁边，那里就是 API/.env）。"""
+    return os.path.join(tempfile.gettempdir(), WORKSPACE_DIRNAME)
+
+
+def is_default_workspace(path: Any) -> bool:
+    """这个目录是不是默认工作区（含其子目录）；用户授权文件夹一律返回 False。"""
+    text = str(path or "").strip()
+    if not text:
+        return False
+    root = os.path.realpath(default_workspace_root())
+    try:
+        target = os.path.realpath(os.path.abspath(os.path.expanduser(text)))
+    except (OSError, ValueError):
+        return False
+    return _within(target, root)
+
+
+def canvas_dir_name(canvas_id: Any) -> str:
+    """画布 id -> 目录名：只留 [A-Za-z0-9._-] 且不超过 64 字符；其余用 sha1 前 16 位（前缀 c-）。"""
+    raw = str(canvas_id or "").strip()
+    if (raw and len(raw) <= CANVAS_DIR_NAME_LIMIT
+            and re.fullmatch(r"[A-Za-z0-9._-]+", raw) and raw not in (".", "..")):
+        return raw
+    return "c-" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _claim_file(canvas_dir: str) -> str:
+    return os.path.join(canvas_dir, CANVAS_CLAIM_FILENAME)
+
+
+def _read_claim(path: str) -> Optional[Dict[str, Any]]:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _pid_alive(pid: int) -> bool:
+    """pid 是否还活着。Windows 的 os.kill(pid, 0) 会 TerminateProcess，必须走 OpenProcess。"""
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return int(code.value) == 259  # STILL_ACTIVE
+                return True
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def claim_is_alive(claim: Optional[Dict[str, Any]], now: Optional[float] = None) -> bool:
+    """占位是否仍有效：pid 活着且没超过 6 小时；读不出 pid / 超时 / 损坏都按失效处理。"""
+    if not isinstance(claim, dict):
+        return False
+    now = time.time() if now is None else float(now)
+    try:
+        pid = int(claim.get("pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    try:
+        started = float(claim.get("started_at") or 0)
+    except (TypeError, ValueError):
+        started = 0.0
+    if started > 0 and now - started > CANVAS_CLAIM_TIMEOUT_SECONDS:
+        return False
+    return _pid_alive(pid)
+
+
+def _write_claim(path: str, run_id: str, now: float) -> None:
+    """O_CREAT|O_EXCL 抢占：文件已存在会抛 FileExistsError，由调用方判活。"""
+    payload = json.dumps({"run_id": run_id, "pid": os.getpid(), "started_at": now},
+                         ensure_ascii=False)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    try:
+        os.write(fd, payload.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def _drop_claim_file(path: str, owner: str) -> None:
+    """清失效占位。删除前再看一眼：不是刚被别的运行重新写上的那份才删。"""
+    holder = _read_claim(path)
+    if holder is not None and owner and str(holder.get("run_id") or "") != str(owner):
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _fallback_dir(canvas_dir: str, run_id: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", str(run_id or ""))[:80] or "run"
+    path = os.path.join(canvas_dir, name)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _claim_canvas(canvas_dir: str, run_id: str) -> str:
+    """占住画布目录；抢不到（同画布已有活着的运行）退到 <canvas_dir>/<run_id>。"""
+    if not run_id:
+        return canvas_dir
+    with _CLAIMS_LOCK:
+        existing = _CLAIMS.get(run_id)
+    if existing:
+        # 同一个运行重复解析（回落 / 重试）必须拿到同一个目录
+        return str(existing.get("dir") or canvas_dir)
+    path = _claim_file(canvas_dir)
+    now = time.time()
+    for _ in range(3):
+        try:
+            _write_claim(path, run_id, now)
+        except FileExistsError:
+            holder = _read_claim(path)
+            if holder is None:
+                _drop_claim_file(path, "")
+                continue
+            if claim_is_alive(holder, now):
+                fallback = _fallback_dir(canvas_dir, run_id)
+                with _CLAIMS_LOCK:
+                    _CLAIMS[run_id] = {"dir": fallback, "claim": "", "canvas_dir": canvas_dir}
+                return fallback
+            _drop_claim_file(path, str(holder.get("run_id") or ""))
+            continue
+        except OSError:
+            break
+        else:
+            with _CLAIMS_LOCK:
+                _CLAIMS[run_id] = {"dir": canvas_dir, "claim": path, "canvas_dir": canvas_dir}
+            return canvas_dir
+    # 一直抢不到（反复被别人抢先）：退到独立子目录，保守处理，不和别人共用一个目录
+    fallback = _fallback_dir(canvas_dir, run_id)
+    with _CLAIMS_LOCK:
+        _CLAIMS[run_id] = {"dir": fallback, "claim": "", "canvas_dir": canvas_dir}
+    return fallback
+
+
+def release_workspace_claim(run_id: Any) -> bool:
+    """运行结束释放自己持有的占位；重复调用幂等。只删自己那份（run_id 对得上 / 文件已坏）。"""
+    key = str(run_id or "").strip()
+    if not key:
+        return False
+    with _CLAIMS_LOCK:
+        claim = _CLAIMS.pop(key, None)
+    if not claim:
+        return False
+    path = str(claim.get("claim") or "")
+    if not path:
+        return False
+    _drop_claim_file(path, key)
+    return True
+
+
+def _newest_mtime(path: str) -> float:
+    """目录树里最新的 mtime（不用目录自身的 mtime：子目录写文件不会更新父目录）。"""
+    newest = 0.0
+    try:
+        newest = float(os.stat(path).st_mtime)
+    except OSError:
+        return 0.0
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        dirnames[:] = [name for name in dirnames
+                       if not os.path.islink(os.path.join(dirpath, name))]
+        for name in list(dirnames) + list(filenames):
+            try:
+                stamp = float(os.stat(os.path.join(dirpath, name), follow_symlinks=False).st_mtime)
+            except OSError:
+                continue
+            if stamp > newest:
+                newest = stamp
+    return newest
+
+
+def _under_any(path: str, roots: Iterable[str]) -> bool:
+    for root in roots:
+        if not root:
+            continue
+        if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def _active_child_dirs(canvas_dir: str, now: float) -> List[str]:
+    """清理要跳过的活动目录：workers 下最近一小时还在动的工人目录 + 最近在动的一级子目录。"""
+    cutoff = float(now) - WORKSPACE_ACTIVE_GRACE_SECONDS
+    active = []  # type: List[str]
+    try:
+        entries = list(os.scandir(canvas_dir))
+    except OSError:
+        return active
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        if entry.name == "workers":
+            try:
+                workers = list(os.scandir(entry.path))
+            except OSError:
+                continue
+            for worker in workers:
+                try:
+                    if worker.is_symlink() or not worker.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if _newest_mtime(worker.path) >= cutoff:
+                    active.append(worker.path)
+            continue
+        if _newest_mtime(entry.path) >= cutoff:
+            active.append(entry.path)
+    return active
+
+
+def _trim_canvas(canvas_dir: str, max_bytes: int, now: float) -> Tuple[int, List[str]]:
+    """单画布超限：按 mtime 从旧到新删文件，直到总量 <= 上限；活动目录整段跳过。"""
+    active = _active_child_dirs(canvas_dir, now)
+    files = []  # type: List[Tuple[float, int, str]]
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(canvas_dir, followlinks=False):
+        if _under_any(dirpath, active):
+            dirnames[:] = []
+            continue
+        dirnames[:] = [name for name in dirnames
+                       if not _under_any(os.path.join(dirpath, name), active)
+                       and not os.path.islink(os.path.join(dirpath, name))]
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            if dirpath == canvas_dir and name == CANVAS_CLAIM_FILENAME:
+                continue
+            try:
+                info = os.stat(path, follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            files.append((float(info.st_mtime), int(info.st_size), path))
+            total += int(info.st_size)
+    if total <= max_bytes:
+        return 0, []
+    freed = 0
+    removed = []  # type: List[str]
+    for _mtime, size, path in sorted(files, key=lambda item: item[0]):
+        if total - freed <= max_bytes:
+            break
+        try:
+            os.remove(path)
+        except OSError:
+            continue
+        freed += size
+        removed.append(path)
+    return freed, removed
+
+
+def cleanup_workspace(base: Optional[str] = None, now: Optional[float] = None,
+                      max_age: float = WORKSPACE_MAX_AGE_SECONDS,
+                      max_bytes: int = WORKSPACE_MAX_BYTES) -> Dict[str, Any]:
+    """默认工作区清理：超过 7 天没动的画布目录整删；单画布超过 1GB 从最旧的文件删起。
+
+    有活动 claim 的画布目录跳过；.active 本身永不删；workers 与一级子目录里最近一小时
+    还在动的部分跳过（那是并发运行 / 正在干活的工人）。任何一步失败只记日志。
+    """
+    root = str(base or default_workspace_root())
+    now = time.time() if now is None else float(now)
+    result = {"removed": [], "trimmed": [], "freed": 0, "skipped": []}  # type: Dict[str, Any]
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return result
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        canvas_dir = entry.path
+        try:
+            if claim_is_alive(_read_claim(_claim_file(canvas_dir)), now):
+                result["skipped"].append(canvas_dir)
+                continue
+            newest = _newest_mtime(canvas_dir)
+            if newest > 0 and now - newest > max_age:
+                shutil.rmtree(canvas_dir, ignore_errors=True)
+                result["removed"].append(canvas_dir)
+                continue
+            freed, removed = _trim_canvas(canvas_dir, int(max_bytes), now)
+            if removed:
+                result["trimmed"].append(canvas_dir)
+                result["freed"] += int(freed)
+        except Exception as exc:  # noqa: BLE001
+            _log("[engine] 清理默认工作区失败 %s：%r" % (canvas_dir, exc))
+    return result
+
+
+def _maybe_cleanup_workspace(base: Optional[str] = None,
+                             now: Optional[float] = None) -> None:
+    """resolve_folder 里节流触发（每小时最多一次）；失败只打日志，不影响本次运行。"""
+    stamp = time.time() if now is None else float(now)
+    with _CLEANUP_LOCK:
+        last = float(_LAST_WORKSPACE_CLEANUP[0] or 0)
+        if last and stamp - last < WORKSPACE_CLEANUP_INTERVAL_SECONDS:
+            return
+        _LAST_WORKSPACE_CLEANUP[0] = stamp
+    try:
+        cleanup_workspace(base, now=stamp)
+    except Exception as exc:  # noqa: BLE001
+        _log("[engine] 清理默认工作区异常：%r" % (exc,))
+
+
+def worker_folder(folder: Any, run_id: Any) -> str:
+    """工人 cwd：默认工作区里用独立子目录（<目录>/workers/<worker_run_id>），授权文件夹原样返回。"""
+    text = str(folder or "").strip()
+    if not text or not is_default_workspace(text):
+        return text
+    key = re.sub(r"[^A-Za-z0-9._-]", "-", str(run_id or ""))[:80] or "worker"
+    path = os.path.join(os.path.realpath(text), "workers", key)
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as exc:
+        _log("[engine] 建工人工作目录失败 %s：%r" % (path, exc))
+    return path
+
+
 def resolve_folder(req: Dict[str, Any]) -> str:
-    """授权文件夹：请求显式 folder > folders 第一个 > 系统临时目录下的 agent-workspace/<run_id>。"""
+    """授权文件夹：请求显式 folder > folders 第一个 > 系统临时目录下的 agent-workspace/<画布 id>。"""
     raw = str((req or {}).get("folder") or "").strip()
     folders = [str(item or "").strip() for item in ((req or {}).get("folders") or []) if str(item or "").strip()]
     if raw:
@@ -282,11 +654,14 @@ def resolve_folder(req: Dict[str, Any]) -> str:
             raise ValueError("授权文件夹不存在：%s" % path)
         return _reject_data_root_folder(path)
     # 默认工作目录不能放在数据目录下：旁边就是 API/.env（Codex 读权限不受 sandbox 限制）。
-    # 放系统临时目录，并按 run_id 分目录，运行之间互不串文件。
-    run_key = re.sub(r"[^A-Za-z0-9._-]", "-", str((req or {}).get("run_id") or ""))[:80] or "run"
-    base = os.path.join(tempfile.gettempdir(), "agent-workspace")
-    path = os.path.join(base, run_key)
-    os.makedirs(path, exist_ok=True)
+    # 按画布 id 分目录（同一画布 cwd 稳定 = 前缀缓存能命中），并发用 .active 占位，
+    # 后到的运行退到 <canvas_dir>/<run_id>，运行之间互不串文件。
+    base = default_workspace_root()
+    os.makedirs(base, exist_ok=True)
+    _maybe_cleanup_workspace(base)
+    canvas_dir = os.path.join(base, canvas_dir_name((req or {}).get("canvas_id")))
+    os.makedirs(canvas_dir, exist_ok=True)
+    path = _claim_canvas(canvas_dir, str((req or {}).get("run_id") or "").strip())
     return os.path.realpath(path)
 
 
@@ -1042,6 +1417,9 @@ async def drive_run(req: Dict[str, Any], bus: Any) -> None:
     finally:
         # 兜底：内层 finally 之前就抛（构造引擎 / 打码等）也要把令牌作废，重复调用幂等
         _revoke_model_token(str((req if isinstance(req, dict) else {}).get("run_id") or ""))
+        # 默认工作区的画布占位一定要放：不放的话同画布下一次运行会一直退到 fallback 子目录，
+        # 前缀缓存永远命中不了；崩溃后由 resolve_folder 的 pid 判活兜底清理。
+        release_workspace_claim(str((req if isinstance(req, dict) else {}).get("run_id") or ""))
         _record_run_stats(req if isinstance(req, dict) else {}, outcome)
         # 快照表兜底清理：正常路径由 _release_multi_agent_run 弹出，早期回落也要清
         _RUN_MULTI_AGENT.pop(str((req if isinstance(req, dict) else {}).get("run_id") or ""), None)
@@ -1577,3 +1955,7 @@ def reset_for_tests() -> None:
         _sweeper_task.cancel()
     _sweeper_task = None
     ACTIVE.clear()
+    with _CLAIMS_LOCK:
+        _CLAIMS.clear()
+    with _CLEANUP_LOCK:
+        _LAST_WORKSPACE_CLEANUP[0] = 0.0

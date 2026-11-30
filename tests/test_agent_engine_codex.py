@@ -674,6 +674,44 @@ class ScenarioTests(EngineHarness):
         self.assertEqual(second, "再导出一份")
         self.assertNotIn("授权文件夹清单", second)
 
+    def test_first_turn_carries_current_canvas_id(self):
+        async def scenario():
+            engine = self.make_engine("basic")
+            spec = self.spec()
+            await engine.start_thread(spec)
+            await engine.send("画布上有什么")
+            await collect_until_done(engine)
+            await engine.send("再说一遍")
+            await collect_until_done(engine)
+            await engine.close()
+
+        self.run_async(scenario())
+        turns = [row for row in self.read_log()
+                 if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertEqual(len(turns), 2)
+        first = turns[0]["params"]["input"][0]["text"]
+        second = turns[1]["params"]["input"][0]["text"]
+        self.assertIn("当前画布 id：cv_case", first)
+        self.assertIn("当前画布 id", first)
+        # 画布 id 只进首条用户消息，不进系统提示前缀；用户原话仍在最后
+        self.assertTrue(first.endswith("画布上有什么"))
+        self.assertEqual(second, "再说一遍")
+
+    def test_canvas_block_is_skipped_without_canvas_id(self):
+        async def scenario():
+            spec = self.spec()
+            spec.canvas_id = ""
+            engine = self.make_engine("basic", spec=spec)
+            await engine.start_thread(spec)
+            await engine.send("看看画布")
+            await collect_until_done(engine)
+            await engine.close()
+
+        self.run_async(scenario())
+        turns = [row for row in self.read_log()
+                 if row.get("event") == "request" and row.get("method") == "turn/start"]
+        self.assertNotIn("当前画布 id", turns[0]["params"]["input"][0]["text"])
+
     def test_managed_autonomy_is_injected_into_developer_and_first_turn(self):
         async def scenario():
             spec = self.spec(autonomy="managed")

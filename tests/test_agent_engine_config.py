@@ -55,6 +55,21 @@ class RenderConfigTests(unittest.TestCase):
         self.assertIn("multi_agent = false", block)
         self.assertIn("multi_agent_v2 = false", block)
 
+    def test_goal_tools_are_disabled_in_features(self):
+        """0.139 的 goal 三件（get_goal / create_goal / update_goal）随 [features] goals 关。
+
+        证据（第二十四轮）：
+        - codex features list 有 goals（stable）；codex -c features.goals=false features list
+          实测变 false；
+        - 真机 codex app-server + 本地 mock provider 抓请求体：goals=true 的 tools 里有这三个，
+          goals=false 的 tools 里没有（探针记录见 /tmp/novai-r24-tool-slim-evidence.md）。
+        """
+        text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
+                                           str(ROOT / "main.py"))
+        block = text.split("[features]", 1)[1].split("\n[", 1)[0]
+        self.assertIn("goals = false", block, "goals 必须落在 [features] 表里")
+        self.assertNotIn("goals", text.split("[features]", 1)[0], "根上不能出现 goals 键")
+
     def test_reasoning_summary_keys_are_root_level(self):
         # D1：自定义 provider 的模型查不到 Codex 内置目录，必须显式声明「能出摘要」+ 请求 auto 摘要
         text = engine_config.render_config("http://127.0.0.1:3931", sys.executable,
@@ -512,6 +527,7 @@ class FeaturesPluginsTests(unittest.TestCase):
             text = handle.read()
         self.assertIn("[features]", text)
         self.assertIn("plugins = false", text)
+        self.assertIn("goals = false", text, "真机写下来的 config.toml 也要关 goal 三件")
 
 
 class EstimatedModelWindowTests(unittest.TestCase):

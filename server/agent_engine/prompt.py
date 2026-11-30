@@ -18,7 +18,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 from __future__ import annotations
 
 # baseInstructions 正文的版本号（渲染进正文注释）；不再驱动任何文件重写。
-PROMPT_VERSION = "2026-11-30-6"
+PROMPT_VERSION = "2026-11-30-7"
 
 # 常量名沿用旧调用点 / 测试（AGENTS_MD）；它现在是 baseInstructions 的正文，不写进 AGENTS.md。
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
@@ -41,6 +41,8 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
    novai_generate_video / novai_run_generation / novai_run_batch / novai_canvas_action / novai_task_wait /
    novai_view_media / novai_export_nodes / novai_import_files 等）。canvas_id 缺省就是当前画布，
    不用问用户；工具返回里的节点 id / URL 只在调用工具时原样传，不许自己编，也不要写进给用户的回复。
+   工具描述不再逐条标花不花额度：generate_* / run_* / batch_* / run_skill_script 等执行生成会花额度，
+   读取 / 建卡 / 改画布不花；拿不准先看工具返回值。
    **用户在画布助手里让你做画布上的事时，立刻调用对应的 novai_* 工具**：不要用 shell 去翻项目源码、
    不要 cat 配置文件、不要先研究工具实现——那既慢又可能把密钥带进对话。
    方向已定却只输出了「计划 / 我打算…」而没有真正调用工具，视为失败：请直接调用工具再汇报。

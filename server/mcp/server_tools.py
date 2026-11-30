@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from server.mcp import paths
+from server.mcp import paths, tool_slim
 
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_LIMIT = 20
@@ -457,11 +457,15 @@ def node_delete(base_url: str, token: str = "", canvas_id: str = "", node_id: st
 
 # ---------------------------------------------------------------------------
 # 动态工具目录：把 NOVAI 画布助手的全部工具（GET /api/agent/tools）映射成 MCP 工具
-#   名字 = novai_<原名>；inputSchema 直接用后端 schema（不在 MCP 侧手抄第二份）；
-#   工具说明 = 后端 description 全文 + 一行「花/不花生成额度」（不截断）；
-#   canvas_id 缺省时用 env NOVAI_CANVAS_ID 注入（schema 的默认值 + 调用时补参）。
-# 只有带 NOVAI_CODEX_TOKEN 的进程（超级助手里的 MCP 子进程）才拉动态目录，
-# 其它客户端看到的工具表与原来逐字一致。
+#   名字 = novai_<原名>；inputSchema 直接用后端 schema（不在 MCP 侧手抄第二份）。
+# 两种模式：
+#   引擎模式（有 NOVAI_CODEX_TOKEN，超级助手里的 MCP 子进程）——tools/list 按第二十四轮
+#     方案 A 瘦身：名字映射到 tool_slim 的精简描述、不再追加「花/不花生成额度」、
+#     canvas_id 不写当前画布 id / default（当前画布 id 由引擎在用户消息里注入）、
+#     关掉 7 个 legacy 静态工具（9 个候选里的 get_canvas / list_canvases 保留：主脑 / 技能包在用；
+#     dispatch 仍认全部旧名字，兼容旧调用）。
+#   对外 MCP（无令牌）——tools/list 与原来逐字一致（也没有 novai_ 动态工具）。
+# 调用时补 canvas_id 的兼容逻辑两种模式都保留（模型忘了传照样落在当前画布）。
 # ---------------------------------------------------------------------------
 
 def reset_catalog_cache() -> None:
@@ -541,8 +545,18 @@ def _cost_line(cost: str) -> str:
     return "（不花生成额度）"
 
 
-def _schema_with_canvas(schema: Any, canvas_id: str) -> Dict[str, Any]:
-    """复制后端 schema，把 canvas_id 的默认值换成当前画布；不传 canvas_id 也能直接调。"""
+def engine_mode() -> bool:
+    """有 NOVAI_CODEX_TOKEN = 画布助手引擎的 MCP 子进程；没有就是对外 MCP（人手动配的客户端）。"""
+    return bool(codex_token())
+
+
+def _schema_with_canvas(schema: Any, canvas_id: str, slim: bool = False) -> Dict[str, Any]:
+    """复制后端 schema，让 canvas_id 可选（不传就用当前画布）。
+
+    slim=True（引擎模式）：描述统一写 tool_slim.CANVAS_ID_HINT，不留当前画布 id、不写 default
+    （当前画布 id 由引擎在本次用户消息里注入，schema 里再挂一份只会多付 token、还容易过期）。
+    slim=False（对外 MCP）：保持原行为，把 default 写成当前画布 id。
+    """
     source = schema if isinstance(schema, dict) else {"type": "object"}
     try:
         copied = json.loads(json.dumps(source, ensure_ascii=False))
@@ -560,30 +574,44 @@ def _schema_with_canvas(schema: Any, canvas_id: str) -> Dict[str, Any]:
     if canvas_id and ("canvas_id" in properties or "canvas_id" in required):
         current = properties.get("canvas_id")
         prop = dict(current) if isinstance(current, dict) else {"type": "string"}
-        prop["default"] = canvas_id
-        prop["description"] = "画布 id（不传就用当前画布 %s）" % canvas_id
+        if slim:
+            prop.pop("default", None)
+            prop["description"] = tool_slim.CANVAS_ID_HINT
+        else:
+            prop["default"] = canvas_id
+            prop["description"] = "画布 id（不传就用当前画布 %s）" % canvas_id
         properties["canvas_id"] = prop
         copied["required"] = [item for item in required if item != "canvas_id"]
     return copied
 
 
-def build_agent_tool(item: Dict[str, Any], canvas_id: str = "") -> Dict[str, Any]:
+def build_agent_tool(item: Dict[str, Any], canvas_id: str = "",
+                     slim: Optional[bool] = None) -> Dict[str, Any]:
     """一条后端目录项 → 一条 MCP 工具定义。
 
-    描述原样转发后端全文：Codex 只拿得到这一份，截断会丢参数口径（交付四-2 踩过）。
+    slim=None 按当前进程判断（引擎模式才瘦身），显式传 True/False 给测试与调用方用。
+    不瘦身时描述原样转发后端全文 + 费用行：截断会丢参数口径（交付四-2 踩过），
     这里不做任何长度限制——要限制就该报错，不能静默截。
+    瘦身只换 tool_slim 名单里的那几条，其它工具的描述仍然原样转发。
     """
-    cost = str(item.get("cost") or "").strip()
-    if not cost:
-        cost = _fallback_cost(str(item.get("name") or ""))
+    name = str(item.get("name") or "").strip()
+    if slim is None:
+        slim = engine_mode()
     raw = item.get("description")
     description = str(raw) if raw is not None else ""
     if not description.strip():
         description = "NOVAI 画布工具"
+    if slim:
+        description = tool_slim.slim_description(name, description)
+    else:
+        cost = str(item.get("cost") or "").strip()
+        if not cost:
+            cost = _fallback_cost(name)
+        description = description + "\n" + _cost_line(cost)
     return {
-        "name": agent_tool_name(item.get("name")),
-        "description": description + "\n" + _cost_line(cost),
-        "inputSchema": _schema_with_canvas(item.get("schema"), canvas_id),
+        "name": agent_tool_name(name),
+        "description": description,
+        "inputSchema": _schema_with_canvas(item.get("schema"), canvas_id, slim=bool(slim)),
     }
 
 
@@ -597,15 +625,41 @@ def _fallback_cost(tool_name: str) -> str:
 
 
 def dynamic_agent_tools(base_url: str, timeout: float = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """动态工具表：按名字去重（目录重名会让 tools/list 出现两个同名工具，只留第一条）。
+
+    legacy 过滤在本地工具那侧（tool_slim.LEGACY_ALIAS_TOOLS）；后端目录里的 get_canvas /
+    list_canvases 有真实调用方（主脑 / 技能包），保留声明。
+    """
     entries, _error = fetch_agent_catalog(base_url, timeout)
     canvas_id = default_canvas_id()
-    return [build_agent_tool(item, canvas_id) for item in entries]
+    slim = engine_mode()
+    tools = []  # type: List[Dict[str, Any]]
+    seen = set()  # type: set
+    for item in entries:
+        name = str(item.get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        tools.append(build_agent_tool(item, canvas_id, slim=slim))
+    return tools
 
 
 def tools_list(base_url: str = "", token: str = "", timeout: float = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """tools/list 结果：旧工具始终保留；有 NOVAI_CODEX_TOKEN 时追加全部 novai_ 动态工具。"""
-    tools = [dict(item) for item in TOOLS]
-    if codex_token():
+    """tools/list 结果：对外 MCP 与原来逐字一致；引擎模式额外瘦身并关掉 7 个 legacy 静态工具。
+
+    引擎模式的工具表 = 旧工具（去掉 7 个 legacy、描述去掉费用后缀）+ novai_ 动态工具。
+    dispatch 不分模式：旧工具名照样能调（兼容旧会话 / 旧脚本），只是不再向引擎声明。
+    """
+    slim = engine_mode()
+    tools = []  # type: List[Dict[str, Any]]
+    for item in TOOLS:
+        if slim and item["name"] in tool_slim.LEGACY_ALIAS_TOOLS:
+            continue
+        copied = dict(item)
+        if slim:
+            copied["description"] = tool_slim.strip_cost_suffix(copied.get("description") or "")
+        tools.append(copied)
+    if slim:
         tools.extend(dynamic_agent_tools(base_url, timeout))
     return tools
 

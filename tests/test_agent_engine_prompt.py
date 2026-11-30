@@ -264,7 +264,18 @@ class PromptContractTests(unittest.TestCase):
                        "不要以「还没生成」为由"):
             self.assertIn(needle, text)
         self.assertIn("把这 N 张收成一组", text)
-        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-11-30-6")
+        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-11-30-7")
+
+    def test_cost_note_replaces_per_tool_cost_suffixes(self):
+        """第二十四轮：工具描述不再逐条标花不花额度，改由 baseInstructions 统一一句说明。"""
+        text = self.text
+        self.assertIn("工具描述不再逐条标花不花额度", text)
+        for needle in ("generate_*", "run_*", "batch_*", "run_skill_script",
+                       "读取 / 建卡 / 改画布不花", "拿不准先看工具返回值"):
+            self.assertIn(needle, text)
+        # 只加一句口径，别把旧规则的正文挤掉
+        self.assertIn("## 怎么工作", text)
+        self.assertLess(len(text), 13000, "baseInstructions 只能小步增加，不能借机膨胀")
 
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",

@@ -10,6 +10,7 @@ await 或 asyncio.run；FakeEngine 的 timeline 记录工人 start/done 时间�
 """
 import asyncio
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -745,6 +746,57 @@ class WorkerModelTests(DispatchCase):
         row = asyncio.run(scenario())
         self.assertTrue(row["ok"], row)
         self.assertEqual(dispatch._WORK[row["run_id"]]["spec"].model, "prov/gpt-test")
+
+
+class WorkerDefaultWorkspaceTests(DispatchCase):
+    """R24：默认工作区里工人写 <主脑 cwd>/workers/<worker_run_id>；授权文件夹原样不变。"""
+
+    def set_brain_folder(self, folder):
+        run_context.register_run(self.brain_id, [folder], role=multi_agent.ROLE_BRAIN,
+                                 canvas_id=self.cid, model="prov/gpt-test")
+
+    def test_worker_runs_in_its_own_subfolder(self):
+        base = os.path.realpath(tempfile.mkdtemp(prefix="p1-ws-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        canvas_dir = os.path.join(base, "cv_worker")
+        os.makedirs(canvas_dir)
+        self.set_brain_folder(canvas_dir)
+        collected = []
+        original = manager._RUNTIME.get("register_run")
+        manager.bind(register_run=lambda run_id, folders, **kw: collected.append(
+            (run_id, list(folders))))
+        self.addCleanup(lambda: manager.bind(register_run=original))
+
+        async def scenario():
+            with mock.patch.object(manager, "default_workspace_root", return_value=base):
+                row = await self.dispatch(["n1"], credits=3)
+                await dispatch.drain(timeout=15)
+                return row
+
+        row = asyncio.run(scenario())
+        self.assertTrue(row["ok"], row)
+        work = dispatch._WORK[row["run_id"]]
+        expected = os.path.join(canvas_dir, "workers", row["run_id"])
+        self.assertEqual(work["spec"].cwd, expected, "工人不能和主脑写同一个目录")
+        self.assertEqual(work["req"]["folder"], expected)
+        self.assertEqual(work["spec"].folders, [expected])
+        self.assertIn((row["run_id"], [expected]), collected,
+                      "register_run_facts 必须登记工人自己的子目录")
+        self.assertNotEqual(work["spec"].cwd, canvas_dir)
+
+    def test_user_folder_worker_keeps_brain_folder(self):
+        async def scenario():
+            row = await self.dispatch(["n1"], credits=3)
+            await dispatch.drain(timeout=15)
+            return row
+
+        row = asyncio.run(scenario())
+        self.assertTrue(row["ok"], row)
+        work = dispatch._WORK[row["run_id"]]
+        self.assertEqual(work["spec"].cwd, os.path.realpath(self.folder),
+                         "用户显式授权的文件夹不能被换成子目录")
+        self.assertEqual(work["req"]["folder"], os.path.realpath(self.folder))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "workers")))
 
 
 class BrainToolDispatchTests(DispatchCase):

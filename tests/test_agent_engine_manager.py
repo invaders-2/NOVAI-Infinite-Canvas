@@ -300,10 +300,13 @@ class CodexDriveTests(ManagerCase):
         self.assertTrue(bus_a.get("done") and bus_b.get("done"))
 
     def test_default_folder_is_outside_data_root(self):
-        folder = manager.resolve_folder({"run_id": "run_default_folder"})
+        folder = manager.resolve_folder({"run_id": "run_default_folder",
+                                         "canvas_id": "cv_default_folder"})
         base = os.path.realpath(os.path.join(tempfile.gettempdir(), "agent-workspace"))
         self.assertTrue(folder.startswith(base), folder)
-        self.assertIn("run_default_folder", folder)
+        self.assertEqual(os.path.basename(folder), "cv_default_folder")
+        self.assertNotIn("run_default_folder", folder,
+                         "默认目录按画布稳定，不能带 run_id（否则前缀缓存永远命中不了）")
         self.assertFalse(folder.startswith(os.path.realpath(self.root)),
                          "默认工作目录不能放在数据目录（旁边就是 API/.env）")
         self.assertTrue(os.path.isdir(folder))
@@ -769,8 +772,10 @@ class FolderGuardTests(unittest.TestCase):
                          os.path.realpath(work))
 
     def test_default_workspace_is_still_allowed(self):
-        folder = manager.resolve_folder({"run_id": "run_default_guard"})
-        self.assertIn("run_default_guard", folder)
+        folder = manager.resolve_folder({"run_id": "run_default_guard",
+                                         "canvas_id": "cv_default_guard"})
+        self.assertEqual(os.path.basename(folder), "cv_default_guard")
+        self.assertNotIn("run_default_guard", folder)
         self.assertFalse(folder.startswith(os.path.realpath(self.data_root)))
 
 
@@ -852,6 +857,247 @@ class CompactThresholdTests(ManagerCase):
     def test_missing_window_uses_the_estimate_window(self):
         self.assert_both_places(self.spec_with(0, 30000), 30000)
         self.assert_both_places(self.spec_with(0), 64000)
+
+
+class DefaultWorkspaceTests(unittest.TestCase):
+    """R24：默认工作区按画布 id 稳定 / 同画布并发占位 / 清理规则。"""
+
+    def setUp(self):
+        manager.reset_for_tests()
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="engine-ws-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        patcher = mock.patch.object(manager, "default_workspace_root", return_value=self.base)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def resolve(self, run_id="run_a", canvas="cv_test"):
+        return manager.resolve_folder({"run_id": run_id, "canvas_id": canvas})
+
+    def test_same_canvas_uses_same_cwd_across_runs(self):
+        first = self.resolve("run_1", "cv_same")
+        manager.release_workspace_claim("run_1")
+        second = self.resolve("run_2", "cv_same")
+        self.assertEqual(first, second)
+        self.assertEqual(os.path.basename(first), "cv_same")
+        self.assertNotIn("run_1", first)
+        self.assertNotIn("run_2", second)
+
+    def test_different_canvases_are_isolated(self):
+        a = self.resolve("run_a", "cv_a")
+        b = self.resolve("run_b", "cv_b")
+        self.assertNotEqual(a, b)
+        self.assertEqual(os.path.dirname(a), self.base)
+        self.assertEqual(os.path.dirname(b), self.base)
+
+    def test_special_and_long_canvas_ids_are_hashed(self):
+        weird = "../../etc/passwd"
+        folder = self.resolve("run_x", weird)
+        self.assertEqual(os.path.dirname(folder), self.base)
+        self.assertRegex(os.path.basename(folder), r"^c-[0-9a-f]{16}$")
+        manager.release_workspace_claim("run_x")
+        self.assertEqual(self.resolve("run_y", weird), folder, "同一个畸形 id 必须稳定成同一个目录")
+        manager.release_workspace_claim("run_y")
+        long_id = "a" * 100
+        long_folder = self.resolve("run_z", long_id)
+        self.assertEqual(os.path.dirname(long_folder), self.base)
+        self.assertRegex(os.path.basename(long_folder), r"^c-[0-9a-f]{16}$")
+        self.assertLessEqual(len(os.path.basename(long_folder)), 64)
+        self.assertEqual(manager.canvas_dir_name("Cv_1.2-3"), "Cv_1.2-3")
+        for odd in ("", ".", "..", "有中文", "a" * 65):
+            self.assertRegex(manager.canvas_dir_name(odd), r"^c-[0-9a-f]{16}$")
+
+    def test_second_run_on_same_canvas_falls_back(self):
+        first = self.resolve("run_a", "cv_busy")
+        second = self.resolve("run_b", "cv_busy")
+        self.assertNotEqual(first, second, "同一画布并发运行不能写同一个目录")
+        self.assertEqual(second, os.path.join(first, "run_b"))
+        self.assertTrue(os.path.isdir(second))
+        claim = manager._read_claim(os.path.join(first, manager.CANVAS_CLAIM_FILENAME))
+        self.assertEqual(claim.get("run_id"), "run_a")
+        self.assertEqual(claim.get("pid"), os.getpid())
+        # 释放后下一个运行重新拿回主目录
+        self.assertTrue(manager.release_workspace_claim("run_a"))
+        self.assertFalse(os.path.exists(os.path.join(first, manager.CANVAS_CLAIM_FILENAME)))
+        third = self.resolve("run_c", "cv_busy")
+        self.assertEqual(third, first)
+
+    def test_same_run_resolve_twice_keeps_one_claim(self):
+        first = self.resolve("run_same", "cv_twice")
+        second = self.resolve("run_same", "cv_twice")
+        self.assertEqual(first, second)
+        folder = first
+        claim_path = os.path.join(folder, manager.CANVAS_CLAIM_FILENAME)
+        self.assertTrue(os.path.exists(claim_path))
+        manager.release_workspace_claim("run_same")
+        self.assertFalse(os.path.exists(claim_path))
+
+    def test_stale_claim_by_dead_pid_is_taken_over(self):
+        canvas_dir = os.path.join(self.base, "cv_stale")
+        os.makedirs(canvas_dir)
+        stale = {"run_id": "run_dead", "pid": 999999, "started_at": time.time()}
+        with open(os.path.join(canvas_dir, manager.CANVAS_CLAIM_FILENAME), "w",
+                  encoding="utf-8") as handle:
+            json.dump(stale, handle)
+        self.assertEqual(self.resolve("run_new", "cv_stale"), canvas_dir)
+
+    def test_claim_expired_after_six_hours_is_taken_over(self):
+        canvas_dir = os.path.join(self.base, "cv_old")
+        os.makedirs(canvas_dir)
+        stale = {"run_id": "run_old", "pid": os.getpid(),
+                 "started_at": time.time() - manager.CANVAS_CLAIM_TIMEOUT_SECONDS - 60}
+        with open(os.path.join(canvas_dir, manager.CANVAS_CLAIM_FILENAME), "w",
+                  encoding="utf-8") as handle:
+            json.dump(stale, handle)
+        self.assertEqual(self.resolve("run_new2", "cv_old"), canvas_dir)
+
+    def test_corrupt_claim_is_cleared(self):
+        canvas_dir = os.path.join(self.base, "cv_bad")
+        os.makedirs(canvas_dir)
+        with open(os.path.join(canvas_dir, manager.CANVAS_CLAIM_FILENAME), "w",
+                  encoding="utf-8") as handle:
+            handle.write("not json")
+        self.assertEqual(self.resolve("run_ok", "cv_bad"), canvas_dir)
+        claim = manager._read_claim(os.path.join(canvas_dir, manager.CANVAS_CLAIM_FILENAME))
+        self.assertEqual(claim.get("run_id"), "run_ok")
+
+    def test_user_folders_are_untouched_by_default_workspace(self):
+        user = tempfile.mkdtemp(prefix="engine-ws-user-")
+        self.addCleanup(shutil.rmtree, user, True)
+        self.assertEqual(manager.resolve_folder({"run_id": "r1", "canvas_id": "cv_1",
+                                                 "folder": user}), os.path.realpath(user))
+        self.assertEqual(manager.resolve_folder({"run_id": "r2", "canvas_id": "cv_1",
+                                                 "folders": [user]}), os.path.realpath(user))
+        self.assertFalse(manager.is_default_workspace(user))
+        self.assertEqual(manager.worker_folder(user, "wrk_1"), user,
+                         "用户授权文件夹必须原样返回，不能塞子目录")
+
+    def test_default_workspace_is_detected(self):
+        folder = self.resolve("run_w", "cv_detect")
+        self.assertTrue(manager.is_default_workspace(folder))
+        self.assertFalse(manager.is_default_workspace("/tmp"))
+
+    def test_worker_gets_its_own_subfolder(self):
+        folder = self.resolve("run_main", "cv_worker")
+        worker = manager.worker_folder(folder, "wrk_cv_1")
+        self.assertEqual(worker, os.path.join(folder, "workers", "wrk_cv_1"))
+        self.assertTrue(os.path.isdir(worker))
+        self.assertNotEqual(worker, folder)
+        # fallback 目录里的工人也不再和主脑共用
+        fallback = self.resolve("run_second", "cv_worker")
+        self.assertNotEqual(fallback, folder)
+        self.assertEqual(manager.worker_folder(fallback, "wrk_x"),
+                         os.path.join(fallback, "workers", "wrk_x"))
+
+    def test_cleanup_removes_canvas_unused_for_seven_days(self):
+        old = os.path.join(self.base, "cv_ancient")
+        os.makedirs(old)
+        with open(os.path.join(old, "a.txt"), "w", encoding="utf-8") as handle:
+            handle.write("x")
+        stamp = time.time() - 8 * 24 * 3600
+        os.utime(os.path.join(old, "a.txt"), (stamp, stamp))
+        os.utime(old, (stamp, stamp))
+        fresh = os.path.join(self.base, "cv_fresh")
+        os.makedirs(fresh)
+        result = manager.cleanup_workspace(self.base)
+        self.assertIn(os.path.realpath(old), [os.path.realpath(p) for p in result["removed"]])
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.isdir(fresh))
+
+    def test_cleanup_keeps_canvas_with_live_claim(self):
+        claimed = os.path.join(self.base, "cv_claimed")
+        os.makedirs(claimed)
+        stamp = time.time() - 8 * 24 * 3600
+        with open(os.path.join(claimed, "a.txt"), "w", encoding="utf-8") as handle:
+            handle.write("x")
+        os.utime(os.path.join(claimed, "a.txt"), (stamp, stamp))
+        os.utime(claimed, (stamp, stamp))
+        self.resolve("run_live", "cv_claimed")
+        result = manager.cleanup_workspace(self.base)
+        self.assertTrue(os.path.isdir(claimed))
+        self.assertIn(os.path.realpath(claimed), [os.path.realpath(p) for p in result["skipped"]])
+
+    def test_cleanup_trims_oldest_files_until_under_limit(self):
+        keep_canvas = os.path.join(self.base, "cv_big")
+        os.makedirs(keep_canvas)
+        now = time.time()
+        names = ["old.bin", "mid.bin", "new.bin"]
+        for index, name in enumerate(names):
+            path = os.path.join(keep_canvas, name)
+            with open(path, "wb") as handle:
+                handle.write(b"x" * 400)
+            stamp = now - (len(names) - index) * 60
+            os.utime(path, (stamp, stamp))
+        claim_path = os.path.join(keep_canvas, manager.CANVAS_CLAIM_FILENAME)
+        with open(claim_path, "w", encoding="utf-8") as handle:
+            json.dump({"run_id": "run_big", "pid": 999999, "started_at": now - 999999}, handle)
+        worker_dir = os.path.join(keep_canvas, "workers", "wrk_live")
+        os.makedirs(worker_dir)
+        with open(os.path.join(worker_dir, "w.bin"), "wb") as handle:
+            handle.write(b"y" * 400)
+        result = manager.cleanup_workspace(self.base, max_bytes=1000)
+        self.assertTrue(os.path.exists(claim_path), ".active 不能被清理删掉")
+        self.assertTrue(os.path.exists(os.path.join(worker_dir, "w.bin")),
+                        "活动工人目录不能被清理删掉")
+        self.assertFalse(os.path.exists(os.path.join(keep_canvas, "old.bin")),
+                         "超限时必须先删最旧的文件")
+        self.assertTrue(os.path.exists(os.path.join(keep_canvas, "mid.bin")))
+        self.assertTrue(os.path.exists(os.path.join(keep_canvas, "new.bin")))
+        self.assertIn(os.path.realpath(keep_canvas),
+                      [os.path.realpath(p) for p in result["trimmed"]])
+
+    def test_cleanup_throttle_is_once_per_hour(self):
+        manager.reset_for_tests()
+        folder = os.path.join(self.base, "cv_throttle")
+        os.makedirs(folder)
+        with mock.patch.object(manager, "cleanup_workspace") as cleanup:
+            manager._maybe_cleanup_workspace(self.base, now=1000.0)
+            manager._maybe_cleanup_workspace(self.base, now=1000.0 + 60)
+            self.assertEqual(cleanup.call_count, 1)
+            manager._maybe_cleanup_workspace(self.base,
+                                             now=1000.0 + manager.WORKSPACE_CLEANUP_INTERVAL_SECONDS + 1)
+            self.assertEqual(cleanup.call_count, 2)
+
+    def test_cleanup_failure_only_logs(self):
+        logs = []
+        manager.bind(log=lambda text: logs.append(text))
+        try:
+            result = manager.cleanup_workspace(os.path.join(self.base, "missing"))
+            self.assertEqual(result["removed"], [])
+            # 单个目录清理抛异常也不能往外冒
+            bad = os.path.join(self.base, "cv_bad_clean")
+            os.makedirs(bad)
+            with mock.patch.object(manager, "_newest_mtime", side_effect=RuntimeError("boom")):
+                result = manager.cleanup_workspace(self.base)
+            self.assertEqual(result["removed"], [])
+            self.assertTrue(any("清理默认工作区失败" in line for line in logs))
+        finally:
+            manager.bind(log=lambda text: None)
+
+
+class DefaultWorkspaceDriveTests(ManagerCase):
+    """跑一次真实的 drive（假 Codex）：收尾释放占位、下一次同画布拿回同一个 cwd。"""
+
+    def test_drive_releases_claim_and_reuses_canvas_cwd(self):
+        log = os.path.join(self.root, "ws.log")
+        wrapper = make_wrapper(self.root, "ws", "basic", log)
+        req_a = {"run_id": "run_ws_a", "canvas_id": "cv_stable", "thread_id": "th_ws_a",
+                 "instruction": "建一个写着好的文本节点",
+                 "chat": {"provider": "p", "model": "m"}, "autonomy": "collab"}
+        req_b = dict(req_a, run_id="run_ws_b", thread_id="th_ws_b")
+        workspace = os.path.join(self.root, "agent-workspace")
+        with mock.patch.object(manager, "default_workspace_root", return_value=workspace), \
+                mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                             "NOVAI_AGENT_CODEX_CMD": wrapper}):
+            bus_a = self.run_drive(req_a)
+            first_cwd = bus_a["engine"]["cwd"]
+            self.assertFalse(os.path.exists(os.path.join(first_cwd,
+                                                         manager.CANVAS_CLAIM_FILENAME)),
+                             "drive_run 收尾必须释放画布占位")
+            bus_b = self.run_drive(req_b)
+            second_cwd = bus_b["engine"]["cwd"]
+        self.assertEqual(first_cwd, second_cwd)
+        self.assertEqual(os.path.basename(first_cwd), "cv_stable")
+        self.assertEqual(os.path.dirname(first_cwd), os.path.realpath(workspace))
 
 
 class BudgetGrantTests(unittest.TestCase):

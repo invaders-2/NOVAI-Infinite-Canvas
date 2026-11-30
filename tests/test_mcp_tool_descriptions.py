@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
-"""MCP 工具描述必须与后端 /api/agent/tools 的描述逐字一致（含费用行），不再截断。
+"""对外 MCP 的工具描述必须与后端 /api/agent/tools 的描述逐字一致（含费用行），不再截断。
 
 背景（交付四-2）：server/mcp/server_tools._first_sentence() 曾把工具描述截到第一句（≤160 字），
 canvas_action 的视频参数口径被吞掉，Codex 只传 action、params 留空，服务端 400。
-这里锁死：
+这里锁死「对外 MCP」这一侧（无 NOVAI_CODEX_TOKEN）：
 - 每个 source=agent 工具的 MCP description == 后端目录 description + "\n" + 费用行；
 - 工具数量与 main.AGENT_TOOLS 一致（不写死数字，以后加工具自动覆盖）；
 - 超过 160 字的长描述原样保留，没有第二处静默截断；
 - inputSchema 原样转发（params 子字段 / enum / 参数说明不丢）。
+
+第二十四轮起引擎模式（有令牌）按方案 A 瘦身：名字映射精确精简、去掉费用行、canvas_id 不带
+当前画布 id，见 tests/test_mcp_tool_slim.py。
 """
 import os
 import sys

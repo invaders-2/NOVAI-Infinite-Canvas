@@ -278,6 +278,10 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         # 并有 features.multi_agent_v2.* 的错误文案；两个键都显式关。
         "multi_agent = false",
         "multi_agent_v2 = false",
+        # Codex 自带的 goal 三件（get_goal / create_goal / update_goal）不用：画布助手的目标
+        # 由 NOVAI 自己的计划 / 任务清单承担。键名在 0.139.0 核过：codex features list 有
+        # goals（stable）；真机 mock 抓包确认关掉后模型可见工具里没有这三个。
+        "goals = false",
         "",
         "[model_providers.novai]",
         "name = \"NOVAI\"",

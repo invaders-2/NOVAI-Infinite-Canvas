@@ -911,6 +911,16 @@ class CodexEngine(AgentEngine):
                 + engine_prompt.autonomy_notice(self.spec.autonomy) + "\n"
                 "###### 系统注入结束")
 
+    def _canvas_block(self) -> str:
+        """当前画布 id：和授权文件夹清单 / 自治档同一位置（首条 user input 开头），不进系统前缀。"""
+        canvas_id = str(self.spec.canvas_id or "").strip()
+        if not canvas_id:
+            return ""
+        return ("###### 系统注入 · 当前画布 id（不是用户消息，由 NOVAI 在本次运行开始时写入）\n"
+                "当前画布 id：%s\n"
+                "novai_* 工具不传 canvas_id 时默认就是这张画布。\n"
+                "###### 系统注入结束" % canvas_id)
+
     def _build_manifest_block(self) -> str:
         try:
             return engine_folders.build_prompt_block(self.spec.folders_or_cwd())
@@ -1043,6 +1053,9 @@ class CodexEngine(AgentEngine):
         prefix = []
         if not self._autonomy_injected:
             prefix.append(self._autonomy_block())
+            canvas_block = self._canvas_block()
+            if canvas_block:
+                prefix.append(canvas_block)
         inject_manifest = bool(self._manifest_block) and not self._manifest_injected
         if inject_manifest:
             prefix.append(self._manifest_block)
