@@ -426,6 +426,40 @@ class StartupSelfCheckTests(unittest.TestCase):
         call = source.index("start_codex_component_backfill_on_startup()")
         self.assertTrue(startup < call < shutdown)
 
+    def test_state_file_names(self):
+        self.assertEqual(main.CODEX_BACKFILL_STATE_NAME, "agent_backfill.json")
+        self.assertEqual(main.CODEX_BACKFILL_LEGACY_STATE_NAME, "codex_backfill.json")
+
+    def _legacy_state_file(self):
+        return os.path.join(self.tmp, main.CODEX_BACKFILL_LEGACY_STATE_NAME)
+
+    def _write_state(self, path, payload):
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+
+    def test_legacy_state_file_renamed_on_read(self):
+        self._write_state(self._legacy_state_file(), {"attempts": 3, "last_attempt_at": 123.5})
+        state = main.read_codex_backfill_state()
+        self.assertEqual(state, {"attempts": 3, "last_attempt_at": 123.5})
+        self.assertFalse(os.path.exists(self._legacy_state_file()), "旧文件应被改名")
+        self.assertTrue(os.path.isfile(self._state_file()))
+
+    def test_legacy_state_rename_failure_starts_fresh(self):
+        self._write_state(self._legacy_state_file(), {"attempts": 3})
+        with patch("main.os.replace", side_effect=OSError("rename blocked")):
+            state = main.read_codex_backfill_state()
+        self.assertEqual(state, {})
+        self.assertFalse(os.path.exists(self._legacy_state_file()), "改名失败也要删旧的")
+        self.assertFalse(os.path.exists(self._state_file()), "不生成半成品")
+
+    def test_new_state_file_wins_when_both_exist(self):
+        self._write_state(self._legacy_state_file(), {"attempts": 9})
+        self._write_state(self._state_file(), {"attempts": 2})
+        self.assertEqual(main.read_codex_backfill_state(), {"attempts": 2})
+        self.assertFalse(os.path.exists(self._legacy_state_file()), "旧文件应被删掉")
+        with open(self._state_file(), "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), {"attempts": 2}, "新文件内容不能被覆盖")
+
 
 if __name__ == "__main__":
     unittest.main()

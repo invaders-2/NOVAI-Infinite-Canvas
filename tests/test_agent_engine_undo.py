@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """Codex 撤销：只记会改画布的工具、按结果 node ids 求差、并发 capture 不共享。"""
 import asyncio
+import json
 import os
+import shutil
 import sys
 import time
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 from starlette.requests import Request
 
@@ -369,6 +372,67 @@ class UndoTests(unittest.TestCase):
         undo.end("run_undo", "finished")
         log = (main._agent_session_by_run("run_undo") or {}).get("undo_log") or {}
         self.assertFalse(log.get("created") or log.get("modified") or log.get("deleted"))
+
+
+class SessionPrefixTests(unittest.TestCase):
+    """第 19 轮：新运行写 agent_ 会话；旧 codex_ 文件不迁移，读的时候回退试。"""
+
+    def setUp(self):
+        self.sessions = tempfile.mkdtemp(prefix="undo-sessions-")
+        self.addCleanup(shutil.rmtree, self.sessions, True)
+        patcher = mock.patch.object(main, "AGENT_SESSIONS_DIR", self.sessions)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        undo.reset_for_tests()
+
+    def tearDown(self):
+        undo.reset_for_tests()
+
+    def _path(self, session_id):
+        return os.path.join(self.sessions, session_id + ".json")
+
+    def test_start_writes_agent_prefixed_session(self):
+        cid = new_canvas([])
+        result = undo.start("run_prefix", cid)
+        self.assertEqual(result["session_id"], "agent_run_prefix")
+        self.assertEqual(undo.session_id_for_run("run_prefix"), "agent_run_prefix")
+        self.assertTrue(os.path.isfile(self._path("agent_run_prefix")))
+        self.assertFalse(os.path.exists(self._path("codex_run_prefix")))
+
+    def test_legacy_codex_session_still_loads_and_undoes(self):
+        cid = new_canvas([node("user0", "运行前"), node("n-old", "助手建的")])
+        legacy = {
+            "session_id": "codex_run_legacy",
+            "run_id": "run_legacy",
+            "canvas_id": cid,
+            "status": "finished",
+            "created_at": time.time(),
+            "updated_at": time.time(),
+            "ended_at": time.time(),
+            "undo_log": {"created": ["n-old"], "modified": {}, "deleted": {},
+                         "conn_added": [], "conn_removed": [], "task_ids": []},
+        }
+        with open(self._path("codex_run_legacy"), "w", encoding="utf-8") as handle:
+            json.dump(legacy, handle)
+        loaded = main.agent_session_load(undo.session_id_for_run("run_legacy"))
+        self.assertIsNotNone(loaded, "旧 codex_ 会话要能按新 agent_ 候选读到")
+        self.assertEqual(loaded.get("run_id"), "run_legacy")
+
+        result = asyncio.run(main.agent_undo_run(
+            main.AgentUndoRequest(session_id=undo.session_id_for_run("run_legacy"))))
+        self.assertTrue(result["ok"], result)
+        ids = {row.get("id") for row in main.load_canvas(cid).get("nodes") or []}
+        self.assertEqual(ids, {"user0"})
+        # 撤销后仍写回旧文件名：不迁移旧会话，也不凭空造一份 agent_ 文件
+        self.assertTrue(os.path.exists(self._path("codex_run_legacy")))
+        self.assertFalse(os.path.exists(self._path("agent_run_legacy")))
+
+    def test_session_id_candidates_order(self):
+        self.assertEqual(undo.session_id_candidates("run_x"),
+                         ["agent_run_x", "codex_run_x"])
+        self.assertEqual(undo.session_id_candidates("agent_run_x"),
+                         ["agent_run_x", "codex_run_x"])
+        self.assertEqual(undo.session_id_candidates(""), [])
 
 
 if __name__ == "__main__":

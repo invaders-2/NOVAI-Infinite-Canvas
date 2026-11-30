@@ -135,7 +135,7 @@ async def agent_run_approval(run_id: str, payload: ApprovalPayload, request: Req
             raise HTTPException(status_code=409, detail="该运行已结束，无法确认")
         if code == "approval_not_found":
             raise HTTPException(status_code=404, detail="没有这条待确认请求（可能已处理或已超时）")
-        raise HTTPException(status_code=409, detail="该运行不是 Codex 引擎，不需要逐条确认")
+        raise HTTPException(status_code=409, detail="该运行不是新版助手引擎，不需要逐条确认")
     return {"ok": True, "id": approval_id, "allow": bool(payload.allow)}
 
 
@@ -151,7 +151,7 @@ async def agent_run_interrupt(run_id: str, payload: InterruptPayload, request: R
         code = str(result.get("code") or "")
         if code == "run_not_active":
             raise HTTPException(status_code=409, detail="该运行已结束，无法中断")
-        raise HTTPException(status_code=409, detail="该运行不是 Codex 引擎，请用 /cancel 停止")
+        raise HTTPException(status_code=409, detail="该运行不是新版助手引擎，请用 /cancel 停止")
     return {"ok": True, "threadId": result.get("thread_id") or "",
             "turnId": result.get("turn_id") or "", "message": bool(message),
             "mode": str(result.get("mode") or "")}

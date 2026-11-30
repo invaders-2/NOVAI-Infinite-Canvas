@@ -4745,12 +4745,13 @@ def _spawn_codex_backfill(sources: Optional[List[str]] = None, tag: str = "updat
     return True
 
 
-# 启动自检的节流状态：<NOVAI_DATA_DIR>/codex_backfill.json。
+# 启动自检的节流状态：<NOVAI_DATA_DIR>/agent_backfill.json（旧名 codex_backfill.json，读到就迁移）。
 # 一键更新跑的是旧进程里已加载的旧 main.py（新加的更新收尾代码这次更新根本没机会执行），
 # 老传统版用户只能等重启后由启动自检补二进制。但失败（断网 / 清单还没托管）不能每次启动
 # 都重下两百多 MB，所以记一次尝试时间、6 小时内不再试；装成功后 installed_bin 直接短路，
 # 不依赖这个节流。
-CODEX_BACKFILL_STATE_NAME = "codex_backfill.json"
+CODEX_BACKFILL_STATE_NAME = "agent_backfill.json"
+CODEX_BACKFILL_LEGACY_STATE_NAME = "codex_backfill.json"
 CODEX_BACKFILL_RETRY_SECONDS = 6 * 60 * 60
 CODEX_BACKFILL_ENV = "NOVAI_CODEX_BACKFILL"
 
@@ -4759,7 +4760,29 @@ def codex_backfill_state_path() -> str:
     return os.path.join(DATA_DIR, CODEX_BACKFILL_STATE_NAME) if DATA_DIR else ""
 
 
+def _migrate_legacy_backfill_state() -> None:
+    """旧文件名迁移：新文件优先；改名失败就删掉旧的从头计时，宁可多试一次也不半途报错。"""
+    path = codex_backfill_state_path()
+    if not path:
+        return
+    legacy = os.path.join(DATA_DIR, CODEX_BACKFILL_LEGACY_STATE_NAME)
+    if not os.path.exists(legacy):
+        return
+    try:
+        if os.path.exists(path):
+            os.remove(legacy)
+        else:
+            os.replace(legacy, path)
+    except OSError as exc:
+        logging.warning("迁移旧补下载状态文件失败（按无状态处理）：%s", exc)
+        try:
+            os.remove(legacy)
+        except OSError:
+            pass
+
+
 def read_codex_backfill_state() -> Dict[str, Any]:
+    _migrate_legacy_backfill_state()
     path = codex_backfill_state_path()
     if not path:
         return {}
@@ -7824,7 +7847,7 @@ def resolve_chat_provider(provider: str, model: str, ms_model: str, require_mode
         return base, hdrs, mdl
     api_provider = get_api_provider(provider or "")
     if is_codex_provider(api_provider):
-        raise HTTPException(status_code=400, detail="OpenAI CLI 使用本机 codex 登录态，不需要 API Key。请使用画布/聊天里的 OpenAI CLI 专用通道。")
+        raise HTTPException(status_code=400, detail="OpenAI CLI 使用本机 CLI 登录态，不需要 API Key。请使用画布/聊天里的 OpenAI CLI 专用通道。")
     if is_gemini_cli_provider(api_provider):
         raise HTTPException(status_code=400, detail="Antigravity CLI 使用本机 agy 登录态，不需要 API Key。请使用画布/聊天里的 Antigravity CLI 专用通道。")
     base_root = (api_provider.get("base_url") or AI_BASE_URL).rstrip("/")
@@ -8785,7 +8808,7 @@ def codex_decode_output(stdout, stderr):
 async def run_codex_cli(prompt, model="", image_paths=None, timeout=None, output_last_message=True):
     exe = codex_cli_executable()
     if not exe:
-        raise HTTPException(status_code=400, detail="未找到 OpenAI Codex CLI。请先运行 CLI/windows/openai/install_openai_codex_cli.bat，并完成 codex 登录。")
+        raise HTTPException(status_code=400, detail="未找到 GPT CLI。请先运行 CLI/windows/openai/install_openai_codex_cli.bat，并完成登录。")
     image_paths = [str(path) for path in (image_paths or []) if path and os.path.isfile(str(path))]
     last_path = ""
     args = [
@@ -8818,9 +8841,9 @@ async def run_codex_cli(prompt, model="", image_paths=None, timeout=None, output
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(input=prompt_bytes), timeout=timeout or codex_timeout())
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail="OpenAI Codex CLI 执行超时。可设置 CODEX_CLI_TIMEOUT 增大等待时间。") from exc
+        raise HTTPException(status_code=504, detail="GPT CLI 执行超时。可设置 CODEX_CLI_TIMEOUT 增大等待时间。") from exc
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=f"未找到 OpenAI Codex CLI：{exe}") from exc
+        raise HTTPException(status_code=400, detail=f"未找到 GPT CLI：{exe}") from exc
     out_text, err_text = codex_decode_output(stdout, stderr)
     last_text = ""
     if last_path and os.path.exists(last_path):
@@ -8835,7 +8858,7 @@ async def run_codex_cli(prompt, model="", image_paths=None, timeout=None, output
             pass
     if proc.returncode != 0:
         message = err_text or out_text or last_text or f"exit={proc.returncode}"
-        raise HTTPException(status_code=502, detail=f"OpenAI Codex CLI 调用失败：{message[:1200]}")
+        raise HTTPException(status_code=502, detail=f"GPT CLI 调用失败：{message[:1200]}")
     return {"text": last_text or out_text, "_stdout": out_text, "_stderr": err_text}
 
 def codex_output_image_files(since_time=0):
@@ -9235,7 +9258,7 @@ def codex_models_payload(raw=None):
         "ok": True,
         "protocol": "codex",
         "status": 200,
-        "message": "OpenAI Codex CLI 可用，模型列表来自本机 CLI 默认配置。",
+        "message": "GPT CLI 可用，模型列表来自本机 CLI 默认配置。",
         "model_count": len(all_models),
         "total": len(all_models),
         "image_models": CODEX_DEFAULT_IMAGE_MODELS,
@@ -9297,7 +9320,7 @@ async def codex_chat_text(payload, history_messages=None):
             output_last_message=True,
         )
         text = str(raw.get("text") or "").strip()
-        return text or "Codex CLI 返回了空回复。", raw
+        return text or "GPT CLI 返回了空回复。", raw
     finally:
         for path in temp_paths:
             try:
@@ -25190,7 +25213,7 @@ async def codex_status():
             "logged_in": False,
             "image2_helper_installed": bool(image2_exe),
             "image2_helper_path": image2_exe,
-            "message": "未找到 OpenAI Codex CLI，请先安装。",
+            "message": "未找到 GPT CLI，请先安装。",
         }
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -25203,7 +25226,7 @@ async def codex_status():
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
         out_text, err_text = codex_decode_output(stdout, stderr)
         ok = proc.returncode == 0
-        helper_message = "GPT Image 2 helper 已安装，OpenAI CLI 生图会使用 GPT Image 2。" if image2_exe else "未找到 GPT Image 2 helper，OpenAI CLI 生图不可用；已禁用 Codex 内置 $imagegen 回退。"
+        helper_message = "GPT Image 2 helper 已安装，OpenAI CLI 生图会使用 GPT Image 2。" if image2_exe else "未找到 GPT Image 2 helper，OpenAI CLI 生图不可用；已禁用 CLI 内置 $imagegen 回退。"
         return {
             "installed": ok,
             "logged_in": None,
@@ -25211,7 +25234,7 @@ async def codex_status():
             "path": exe,
             "image2_helper_installed": bool(image2_exe),
             "image2_helper_path": image2_exe,
-            "message": f"OpenAI Codex CLI 已安装。{helper_message} 登录状态会在首次执行 codex exec 时由 CLI 校验。" if ok else (err_text or out_text or "Codex CLI 检测失败"),
+            "message": f"GPT CLI 已安装。{helper_message} 登录状态会在首次执行 CLI 命令时校验。" if ok else (err_text or out_text or "GPT CLI 检测失败"),
             "raw": {"stdout": out_text, "stderr": err_text, "returncode": proc.returncode},
         }
     except Exception as exc:
@@ -25221,18 +25244,18 @@ async def codex_status():
             "path": exe,
             "image2_helper_installed": bool(image2_exe),
             "image2_helper_path": image2_exe,
-            "message": f"Codex CLI 检测失败：{exc}",
+            "message": f"GPT CLI 检测失败：{exc}",
         }
 
 @app.post("/api/codex/help")
 async def codex_help(payload: CodexHelpRequest):
     exe = codex_cli_executable()
     if not exe:
-        raise HTTPException(status_code=400, detail="未找到 OpenAI Codex CLI。")
+        raise HTTPException(status_code=400, detail="未找到 GPT CLI。")
     allowed = {"", "exec", "login", "logout", "doctor", "mcp", "app", "update"}
     command = str(payload.command or "").strip()
     if command not in allowed:
-        raise HTTPException(status_code=400, detail="不允许的 Codex CLI 命令")
+        raise HTTPException(status_code=400, detail="不允许的 GPT CLI 命令")
     args = [exe]
     if command:
         args.append(command)
@@ -27477,7 +27500,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
         payload_models.update({
             "ok": bool(status.get("installed")),
             "status": 200 if status.get("installed") else 0,
-            "message": status.get("message") or ("OpenAI Codex CLI 可用" if status.get("installed") else "未找到 OpenAI Codex CLI"),
+            "message": status.get("message") or ("GPT CLI 可用" if status.get("installed") else "未找到 GPT CLI"),
         })
         return payload_models
     if protocol == "gemini-cli":
@@ -27638,7 +27661,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
             "ok": bool(status.get("installed")),
             "protocol": "codex",
             "status_code": 200 if status.get("installed") else 0,
-            "message": status.get("message") or "OpenAI Codex CLI 本机检测完成",
+            "message": status.get("message") or "GPT CLI 本机检测完成",
             "raw": status,
         }
     if protocol == "gemini-cli":
@@ -55028,7 +55051,14 @@ def agent_session_save(session):
 def agent_session_load(session_id):
     path = agent_session_path(session_id)
     if not os.path.exists(path):
-        return None
+        # 第 19 轮起新运行写 agent_ 前缀；旧 codex_ 会话照旧能读（双向前缀回退，不迁移文件）。
+        text = str(session_id or "")
+        if text.startswith("agent_"):
+            path = agent_session_path("codex_" + text[len("agent_"):])
+        elif text.startswith("codex_"):
+            path = agent_session_path("agent_" + text[len("codex_"):])
+        if not os.path.exists(path):
+            return None
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
@@ -56309,7 +56339,7 @@ async def agent_tools_execute(tool_name: str, request: Request, payload: dict = 
         if isinstance(_args, dict) and _agent_budget.needs_run_id(tool_name, _args):
             raise HTTPException(status_code=403, detail={
                 "ok": False, "tool": tool_name, "code": "codex_tool_blocked",
-                "message": "Codex 运行期间不能从旧工具接口调用收费工具，请走 beat-tools 通道"})
+                "message": "助手运行期间不能从旧工具接口调用收费工具，请走 beat-tools 通道"})
         # G3 旧接口：多 agent 打开且主脑 / 工人 run 活跃时，写工具也从这条口子拒绝，
         # 否则前端或脚本可以绕过节点锁与切片直接写画布。
         _entry = (AGENT_TOOLS.get(tool_name) or {})
@@ -66840,7 +66870,7 @@ async def agent_run_steer(run_id: str, payload: AgentRunSteerRequest, request: R
     if str(((bus or {}).get("engine") or {}).get("name") or "") == "codex":
         interrupted = await _agent_engine_manager.interrupt(run_id, message)
         if not interrupted.get("ok"):
-            return JSONResponse(status_code=409, content={"error": "Codex 运行已结束，无法插话"})
+            return JSONResponse(status_code=409, content={"error": "助手运行已结束，无法插话"})
         return {"accepted": True, "pending": 0, "engine": "codex"}
     result = _agent_run_bus_push_steer(run_id, message)
     if not result["ok"]:

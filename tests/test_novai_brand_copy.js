@@ -4,7 +4,8 @@
  * 扫 novai-canvas-ui/src 与 web/src 的字符串字面量 / JSX 文本 / Vue 模板文本；
  * 关于 › 开源许可的 Apache-2.0 原文例外（AboutPanel.vue）。
  * 注释、协议 id、接口路径、本机配置文件路径、命令行名属于内部实现，不当作文案。
- * 第 5 段另外扫打包产物的安装/组件布局路径，排除随包复刻的后端源码树（见那段注释）。
+ * 第 5 段扫后端 Python 的 detail / message 文案；第 6 段另外扫打包产物的安装/组件布局路径，
+ * 排除随包复刻的后端源码树（见那段注释）。
  * 跑法：node tests/test_novai_brand_copy.js
  */
 'use strict';
@@ -142,7 +143,180 @@ assert.ok(agentPanel.includes('brandNeutralText(m.error)'), '面板错误条展�
 
 console.log('[PASS] 对外品牌：界面文案里没有 Codex（许可页除外），扫描 ' + files.length + ' 个源码文件');
 
-// ---- 5. 打包产物里，安装/组件布局路径与用户可见路径不能出现 codex 段 ----
+// ---- 5. 后端 Python：用户可见的 detail / message 里不能再出现品牌 Codex ----
+// 只扫 HTTPException 的 detail= 与 dict 的 "message":（f-string 只看字面部分）；
+// 允许的技术 token：带路径/扩展名的脚本、配置文件（install_openai_codex_cli.bat、
+// ~/.codex/config.toml 这类）与 CODEX_ 开头的 env 标识；NOTICE/许可正文不在 detail/message 里。
+const BACKEND_ROOT_FILES = [path.join(root, 'main.py')];
+const BACKEND_SKIP_DIRS = new Set(['__pycache__', 'node_modules', 'tests']);
+
+function walkPython(dir, out) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(root, full).split(path.sep).join('/');
+        if (entry.isDirectory()) {
+            if (BACKEND_SKIP_DIRS.has(entry.name) || rel.startsWith('desktop/release/')) continue;
+            walkPython(full, out);
+        } else if (entry.name.endsWith('.py')) {
+            out.push(full);
+        }
+    }
+}
+walkPython(path.join(root, 'server'), BACKEND_ROOT_FILES);
+
+/** 读一段 Python 字符串字面量：返回 { value, end }；不是字符串返回 null */
+function readPythonString(text, start) {
+    let prefixLen = 0;
+    while (prefixLen < 2 && /[rRbBuUfF]/.test(text[start + prefixLen] || '')) prefixLen += 1;
+    const quoteAt = start + prefixLen;
+    const quote = text[quoteAt];
+    if (quote !== '"' && quote !== "'") return null;
+    const triple = text.slice(quoteAt, quoteAt + 3) === quote.repeat(3);
+    const delimiter = triple ? quote.repeat(3) : quote;
+    let index = quoteAt + delimiter.length;
+    let value = '';
+    while (index < text.length) {
+        if (text.slice(index, index + delimiter.length) === delimiter) {
+            if (/f/i.test(text.slice(start, quoteAt))) value = value.replace(/\{[^{}]*\}/g, '');
+            return { value, end: index + delimiter.length };
+        }
+        const ch = text[index];
+        if (ch === '\\') { value += text.slice(index, index + 2); index += 2; continue; }
+        if (!triple && ch === '\n') return null;
+        value += ch;
+        index += 1;
+    }
+    return null;
+}
+
+/** 注释与字符串占的区间：marker 落在里面说明是说明文字，不是真的 detail / message */
+function pythonNonCodeSpans(text) {
+    const spans = [];
+    let index = 0;
+    while (index < text.length) {
+        const ch = text[index];
+        if (ch === '#') {
+            const end = text.indexOf('\n', index);
+            const stop = end < 0 ? text.length : end;
+            spans.push([index, stop]);
+            index = stop;
+            continue;
+        }
+        let prefixLen = 0;
+        if (!/[A-Za-z0-9_]/.test(text[index - 1] || '')) {
+            while (prefixLen < 2 && /[rRbBuUfF]/.test(text[index + prefixLen] || '')) prefixLen += 1;
+        }
+        const quoteAt = index + prefixLen;
+        if (text[quoteAt] === '"' || text[quoteAt] === "'") {
+            const literal = readPythonString(text, index);
+            if (literal) {
+                spans.push([index, literal.end]);
+                index = literal.end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    return spans;
+}
+
+/** marker 之后只取「值本身」的字面量：直接字符串、括号内的字符串拼接、同一行的隐式拼接 */
+function literalStringsAfter(text, start) {
+    const values = [];
+    let index = start;
+    const skip = (allowNewline) => {
+        while (index < text.length) {
+            const ch = text[index];
+            if (ch === ' ' || ch === '\t' || (allowNewline && /\s/.test(ch))) index += 1;
+            else break;
+        }
+    };
+    skip(true);
+    if (text[index] === '(') {
+        let depth = 1;
+        index += 1;
+        while (index < text.length && depth > 0) {
+            const literal = readPythonString(text, index);
+            if (literal) {
+                values.push(literal.value);
+                index = literal.end;
+                continue;
+            }
+            if (text[index] === '(') depth += 1;
+            else if (text[index] === ')') depth -= 1;
+            index += 1;
+        }
+        return values;
+    }
+    while (index < text.length) {
+        const literal = readPythonString(text, index);
+        if (!literal) break;
+        values.push(literal.value);
+        index = literal.end;
+        skip(false);
+        if (text[index] === '+') { index += 1; skip(true); continue; }
+        let nextQuote = index;
+        while (nextQuote < index + 2 && /[rRbBuUfF]/.test(text[nextQuote] || '')) nextQuote += 1;
+        if (text[nextQuote] !== '"' && text[nextQuote] !== "'") break;
+    }
+    return values;
+}
+
+/** 去掉允许的技术 token（脚本/配置文件名、路径、CODEX_ env），剩下的才算文案品牌 */
+function stripAllowedBackendTokens(text) {
+    return String(text || '')
+        .replace(/\b[A-Z0-9_]*CODEX_[A-Z0-9_]*\b/g, '')
+        .replace(/[\w.\-/\\~]*codex[\w.\-/\\~]*\.(?:bat|cmd|sh|ps1|toml|json|ya?ml|exe)\b/gi, '')
+        .replace(/(?:~[\\/]|[A-Za-z]:[\\/]|\/)[^\s"'，。：；、（）()]*codex[^\s"'，。：；、（）()]*/gi, '');
+}
+
+function backendCopyViolations(source, rel) {
+    const rows = [];
+    const spans = pythonNonCodeSpans(source);
+    // 只认调用参数 detail= 与 dict 的 "message":；局部变量 / 属性赋值（detail =、self.detail =）不算
+    const marker = /(?:[(,]\s*detail\s*=)|(?:"message"\s*:)|(?:'message'\s*:)/g;
+    let match;
+    let spanIndex = 0;
+    let lineCursor = 0;
+    let line = 1;
+    while ((match = marker.exec(source)) !== null) {
+        while (spanIndex < spans.length && spans[spanIndex][1] <= match.index) spanIndex += 1;
+        // "message" 这个键本身就是字符串，span 起点等于 match.index 时放行；更早的才是注释/docstring
+        if (spanIndex < spans.length && spans[spanIndex][0] < match.index) continue;
+        for (; lineCursor < match.index; lineCursor += 1) {
+            if (source[lineCursor] === '\n') line += 1;
+        }
+        for (const value of literalStringsAfter(source, marker.lastIndex)) {
+            if (/codex/i.test(stripAllowedBackendTokens(value))) {
+                rows.push(rel + ':' + line + '  ' + value.trim().replace(/\s+/g, ' ').slice(0, 120));
+            }
+        }
+    }
+    return rows;
+}
+
+// 自检：品牌文案要被抓到；脚本文件名 / env 标识不许误报
+const probeDetail = backendCopyViolations('raise HTTPException(status_code=400, detail="未找到 OpenAI Codex CLI。")\n', 'probe.py');
+assert.ok(probeDetail.length === 1, 'detail 里的品牌 Codex 文案要被抓到');
+const probeMessage = backendCopyViolations('payload = {"message": "OpenAI Codex CLI 可用"}\n', 'probe.py');
+assert.ok(probeMessage.length === 1, 'dict message 里的品牌 Codex 文案要被抓到');
+const probeScript = backendCopyViolations('raise HTTPException(status_code=400, detail="未找到 GPT CLI。请先运行 CLI/windows/openai/install_openai_codex_cli.bat")\n', 'probe.py');
+assert.ok(probeScript.length === 0, '带扩展名的脚本文件名不算品牌文案');
+const probeEnv = backendCopyViolations('raise HTTPException(status_code=504, detail="GPT CLI 执行超时。可设置 CODEX_CLI_TIMEOUT 增大等待时间。")\n', 'probe.py');
+assert.ok(probeEnv.length === 0, 'CODEX_ env 标识不算品牌文案');
+
+const backendViolations = BACKEND_ROOT_FILES.flatMap((file) =>
+    backendCopyViolations(fs.readFileSync(file, 'utf8'),
+        path.relative(root, file).split(path.sep).join('/')));
+if (backendViolations.length) {
+    console.error('后端用户可见文案里还有 Codex（' + backendViolations.length + ' 处）：');
+    for (const row of backendViolations) console.error('  ✗ ' + row);
+    process.exit(1);
+}
+console.log('[PASS] 后端文案：detail / message 里没有 Codex，扫描 ' + BACKEND_ROOT_FILES.length
+    + ' 个 Python 文件（脚本名 / 配置路径 / CODEX_ env 除外）');
+
+// ---- 6. 打包产物里，安装/组件布局路径与用户可见路径不能出现 codex 段 ----
 // 只扫"用户看得到的路径"：安装/组件布局（Resources/novai-agent、dist-desktop/novai-agent、
 // resources/novai-agent）、app 包内目录、分发包文件名。
 // 明确排除随包复刻的后端源码树（backend/、backend/server/、agent_engine/、__pycache__/）与

@@ -33,6 +33,10 @@ _deps = {"load_canvas": None, "save_session": None, "snapshot_canvas": None}  # 
 _CHANGE_KEYS = ("node_id", "node_ids", "nodeIds", "table_node_id", "batch_node_id",
                 "prompt_node_id", "created", "deleted", "updated", "nodes", "node")
 
+# 会话文件名前缀：新运行写 agent_；旧 codex_ 文件不迁移，读取时按候选顺序回退。
+SESSION_PREFIX = "agent_"
+LEGACY_SESSION_PREFIX = "codex_"
+
 
 def configure(load_canvas: Any = None, save_session: Any = None, snapshot_canvas: Any = None) -> None:
     if load_canvas is not None:
@@ -278,7 +282,7 @@ def start(run_id: str, canvas_id: str, instruction: str = "", task_id: str = "",
         except Exception:
             version = None
     session = {
-        "session_id": "codex_%s" % run_id,
+        "session_id": session_id_for_run(run_id),
         "run_id": run_id,
         "canvas_id": canvas_id,
         "instruction": str(instruction or "")[:2000],
@@ -439,7 +443,19 @@ def end(run_id: str, status: str = "finished") -> None:
 
 def session_id_for_run(run_id: Any) -> str:
     key = str(run_id or "").strip()
-    return ("codex_%s" % key) if key else ""
+    return (SESSION_PREFIX + key) if key else ""
+
+
+def session_id_candidates(run_id: Any) -> List[str]:
+    """读会话的候选顺序：新 agent_ 优先，旧 codex_ 兜底（兼容旧文件，不批量改名）。"""
+    key = str(run_id or "").strip()
+    for prefix in (SESSION_PREFIX, LEGACY_SESSION_PREFIX):
+        if key.startswith(prefix):
+            key = key[len(prefix):]
+            break
+    if not key:
+        return []
+    return [SESSION_PREFIX + key, LEGACY_SESSION_PREFIX + key]
 
 
 def _ended_at(session: Dict[str, Any]) -> float:

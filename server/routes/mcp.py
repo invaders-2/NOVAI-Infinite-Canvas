@@ -286,7 +286,7 @@ _DESKTOP_AGENTS = (
     {"id": "dsh", "name": "DeepSeek Harness", "app": "DeepSeek Harness"},
 )
 _CLI_AGENTS = (
-    {"id": "codex", "name": "Codex CLI", "command": "codex"},
+    {"id": "codex", "name": "GPT CLI", "command": "codex"},
     {"id": "claude-cli", "name": "Claude CLI", "command": "claude"},
     {"id": "hermes", "name": "Hermes CLI", "command": "hermes"},
 )
@@ -401,7 +401,7 @@ def _codex_configured() -> Dict[str, Any]:
         text = _read_text(path)
     except Exception as exc:
         return {"configured": False, "configured_base_url": "",
-                "reason": "读取 Codex 配置失败：%s" % exc}
+                "reason": "读取 GPT CLI 配置失败：%s" % exc}
     match = _BASE_URL_RE.search(text)
     return {"configured": bool(_CODEX_CONNECTION_RE.search(text)),
             "configured_base_url": str(match.group(1) or "").strip() if match else ""}
@@ -694,17 +694,17 @@ def _run_agent_cli(label: str, argv: List[str], stdin_text: Optional[str] = None
 def _install_codex() -> Dict[str, Any]:
     codex = _cli_agent_command("codex")
     if not codex:
-        raise HTTPException(status_code=400, detail="未检测到本机安装：Codex CLI")
+        raise HTTPException(status_code=400, detail="未检测到本机安装：GPT CLI")
     info = _connect_info()
     command = info["server_entry"]["command"]
     args = list(info["server_entry"]["args"])
     if not args:
         raise HTTPException(status_code=400,
-                            detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 Codex 配置")
+                            detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 GPT CLI 配置")
     argv = [codex, "mcp", "add", "novai-canvas",
             "--env", "NOVAI_BASE_URL=%s" % info["base_url"],
             "--", command] + args
-    return _run_agent_cli("Codex", argv)
+    return _run_agent_cli("GPT CLI", argv)
 
 
 def _install_claude_cli() -> Dict[str, Any]:
