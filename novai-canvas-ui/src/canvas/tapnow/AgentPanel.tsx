@@ -165,6 +165,7 @@ import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
 import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskHeartbeat, taskMessageStream, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
+import { AUTO_MODEL_ID, modelRefName, modelRouteHint, parseModelRoute, type ModelRoute } from "../canvas-next/agent/modelRoute";
 import { brandNeutralText } from "../canvas-next/errorText";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
 import { RuntimePlanCard } from "../canvas-next/agent/RuntimePlanCard";
@@ -190,6 +191,7 @@ import { Marker, MarkerContent, MarkerTime } from "@/components/hexta/marker";
 import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/hexta/message-scroller";
 import "./agent-panel-v2.css";
 import "./agent-panel-polish.css";
+import "./agent-panel-model-route.css";
 import { AgentTraceV2, ProtoIcon, type StepRetryMode } from "./AgentTraceV2";
 import { devDetails, rememberTrace, stepTitle, subscribeDevDetails, toggleDevDetails, traceFromTask, type TraceItem } from "./thinking/traceData";
 import { IconWorld } from "@tabler/icons-react";
@@ -199,6 +201,41 @@ import { ButtonGroup } from "@/components/hexta/button-group";
 import { Message, MessageContent } from "@/components/hexta/message";
 import { Skeleton } from "@/components/hexta/skeleton";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/hexta/tooltip";
+
+/** 自动选模型（GET/PUT /api/agent/model-route）：档位存在后端 settings，这里只读它做展示、写它改两档。
+ *  读失败返回 null（调用方保留上一次结果）；写失败抛出后端原因，由菜单 toast。 */
+const MODEL_ROUTE_API = "/api/agent/model-route";
+/** 打开菜单时面板和弹层会各要一次：同一时刻共用同一个请求，别打两枪 */
+let modelRouteFetch: Promise<ModelRoute | null> | null = null;
+function fetchModelRoute(): Promise<ModelRoute | null> {
+  if (modelRouteFetch) return modelRouteFetch;
+  const request = (async (): Promise<ModelRoute | null> => {
+    try {
+      const response = await fetch(MODEL_ROUTE_API, { headers: { Accept: "application/json" } });
+      if (!response.ok) return null;
+      return parseModelRoute(await response.json().catch(() => null));
+    } catch { return null; }
+  })().finally(() => { modelRouteFetch = null; });
+  modelRouteFetch = request;
+  return request;
+}
+async function saveModelRoute(patch: { auto: boolean; strong: string; light: string; unfit_restore?: string[] }): Promise<ModelRoute> {
+  // PUT 时把当前 auto / strong / light 一起带上：只给 unfit_restore 时后端仍按这三个字段落库，不会误清档位
+  const response = await fetch(MODEL_ROUTE_API, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+  const data = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (!response.ok) {
+    const detail = data && typeof data === "object" ? (typeof data.detail === "string" ? data.detail : typeof data.message === "string" ? data.message : "") : "";
+    throw new Error(detail || "HTTP " + response.status);
+  }
+  // 只认真正的状态体：老后端 PUT 可能只回 {ok:true}，别把它当空档位把菜单洗掉
+  const shaped = !!data && ((!!data.resolved && typeof data.resolved === "object") || Array.isArray(data.models));
+  const saved = shaped ? parseModelRoute(data) : null;
+  if (saved) return saved;
+  // 没回整份状态：再读一次，别把成功当失败
+  const fresh = await fetchModelRoute();
+  if (!fresh) throw new Error("已保存，但没能刷新模型清单");
+  return fresh;
+}
 
 const SUGS: Array<[Parameters<typeof Icon>[0]["name"], string, string, string]> = [
   ["brain", "帮我延续这个项目的记忆", "保留已经确定的设定、风格和方向。", "回顾这张画布和记忆，总结已经确定的设定、风格和方向，之后都按这个来"],
@@ -380,6 +417,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   /** 默认对话模型解析完没：解析前 activeModelId 只是列表第一个，别拿它收敛用户的档位选择 */
   const [defaultModelReady, setDefaultModelReady] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(() => { try { return localStorage.getItem("canvas-next:agent:model"); } catch { return null; } });
+  /** 自动选模型的两档识别结果（GET /api/agent/model-route）：只给菜单展示候选 / 灰字，发送与否只认 selectedModelId */
+  const [modelRoute, setModelRoute] = useState<ModelRoute | null>(null);
   /** 托管授权卡（阶段四）：开始托管 / 收到 budget_required 时弹；handledBudget 防止同一条事件反复弹 */
   const [authCard, setAuthCard] = useState<{ runId: string; reason: "start" | "budget_required"; initial?: AutonomyBudget; key: string } | null>(null);
   const handledBudget = useRef<Set<string>>(new Set());
@@ -536,8 +575,16 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     void fetchEngineModelCaps().then((caps) => { if (live && caps) setEngineCaps(caps); }).catch(() => undefined);
     return () => { live = false; };
   }, [models]);
+  /* 自动选模型的两档：面板挂载时拉一次，模型清单变化后再拉；失败保持上一次（首次为空），不影响模型列表 */
+  useEffect(() => {
+    let live = true;
+    void fetchModelRoute().then((route) => { if (live && route) setModelRoute(route); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [models]);
   const chatModels = useMemo(() => withEngineCaps(models.filter((m) => m.kind === "text"), engineCaps), [models, engineCaps]);
   const selectedModel = chatModels.find((m) => m.id === selectedModelId);
+  /** 选中「自动」：activeModelId 仍按原逻辑解析（其他入口要用），但发送时只发 "auto"、不当成真实模型 */
+  const autoModel = selectedModelId === AUTO_MODEL_ID;
   // 不默认：只用用户自己选过的模型（面板里选的 / 服务端记住的那次选择），不拿列表第一个兜底
   const activeModelId = selectedModel?.id || (chatModels.some((m) => m.id === defaultModelId) ? defaultModelId : null);
   /** 当前模型的真实上下文窗口（/api/agent/engine/models 的 context_window）：拿不到 / 是估的就记 0 = 不猜 */
@@ -576,7 +623,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     const extra: ModelSpec[] = debugBatch > 0 ? [{ id: "debug::批量调试模型", name: "批量调试模型", vendor: "调试", kind: "image", tags: [], secs: 5, batch: Array.from({ length: debugBatch }, (_, i) => i + 1) }] : [];
     return [...models, ...extra, ...(debugCaps ? debugCapModels() : [])];
   }, [models, debugBatch, debugCaps]);
-  const modelLabel = selectedModel?.name || (frozenModelId ? chatModels.find((m) => m.id === frozenModelId)?.name || "任务冻结模型" : chatModels.find((m) => m.id === activeModelId)?.name || (chatModels.length ? "选择对话模型" : "未配置模型"));
+  const modelLabel = autoModel ? "自动" : (selectedModel?.name || (frozenModelId ? chatModels.find((m) => m.id === frozenModelId)?.name || "任务冻结模型" : chatModels.find((m) => m.id === activeModelId)?.name || (chatModels.length ? "选择对话模型" : "未配置模型")));
   /* 模型强度：档位真值源是后端 /api/config 的 provider.model_caps[模型].think，没下发 = 不支持 = 不给入口 */
   const activeModel = chatModels.find((model) => model.id === activeModelId);
   const thinkLevels = thinkLevelsFor(activeModel);
@@ -592,6 +639,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const chooseModel = (id: string | null) => {
     setSelectedModelId(id);
     try { if (id) localStorage.setItem("canvas-next:agent:model", id); else localStorage.removeItem("canvas-next:agent:model"); } catch { /* 仅设备 UI 偏好 */ }
+    // 自动只是本机偏好：不写服务端默认模型（新用户默认仍不是自动），也不拿默认模型去收敛思考档位
+    if (id === AUTO_MODEL_ID) { store.toast("画布助手已切换为自动：轻任务用小模型，复杂任务用大模型"); return; }
     // 切模型后档位立刻收敛（不依赖默认模型异步解析）：新模型不支持就清空，不在列表里收到第一档
     const nextModel = chatModels.find((m) => m.id === (id || (chatModels.some((x) => x.id === defaultModelId) ? defaultModelId : chatModels[0]?.id)));
     const nextThink = clampThinkLevel(thinkLevelsFor(nextModel), thinkLevel);
@@ -601,7 +650,9 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     store.toast(id ? "画布助手已切换到 " + (chatModels.find((m) => m.id === id)?.name || "所选模型") + "，之后新画布也默认用它" : "画布助手已恢复默认对话模型");
   };
   const modelMenu = (anchor: Element, keyboard = false) => {
-    openPop(anchor, (close) => <AgentModelMenu models={chatModels} defaultModelId={defaultModelId} selectedModelId={selectedModel?.id || null} thinkLevels={thinkLevels} thinkLevel={thinkLevel} onThinkChange={setThinkLevel} onChoose={chooseModel} onSettings={ctl.host.openModelSettings} close={close} />, "up", "left", "model-pop");
+    // 每次打开都先刷一次两档识别 / 软黑名单：跑完两轮后写进 settings 的 unfit，不刷就还是打开前的旧名单
+    void fetchModelRoute().then((route) => { if (route) setModelRoute(route); }).catch(() => undefined);
+    openPop(anchor, (close) => <AgentModelMenu models={chatModels} defaultModelId={defaultModelId} selectedModelId={selectedModel?.id || null} autoSelected={autoModel} modelRoute={modelRoute} thinkLevels={thinkLevels} thinkLevel={thinkLevel} onThinkChange={setThinkLevel} onChoose={chooseModel} onRouteSaved={setModelRoute} onToast={(text, ms) => store.toast(text, ms)} onSettings={ctl.host.openModelSettings} close={close} />, "up", "left", "model-pop");
     // 键盘打开时把焦点放进菜单，↑/↓/回车 才能直接用
     if (keyboard) setTimeout(() => document.querySelector<HTMLElement>("#pop.model-pop button")?.focus(), 30);
   };
@@ -1325,7 +1376,8 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     // 验收口：?debugBusy / ?debugQueue 只在前端内存里模拟一轮执行，不建线程、不请求后端
     const simMs = debugSimMs();
     if (simMs > 0) { const tId = threadId || "__new__"; debugSimulateSend(a, text, skillName, simMs, tId, () => scheduleFlush(tId)); return; }
-    let sendModelId = retryModelOverride.current || activeModelId;
+    // 自动档不挑具体模型：发 "auto"（bridge 把 provider 置空、model 写 auto）；重试指定的模型仍然优先
+    let sendModelId = retryModelOverride.current || (autoModel ? AUTO_MODEL_ID : activeModelId);
     retryModelOverride.current = null;
     if (!sendModelId && store.backend.runAgentTask) {
       // L5：刚打开画布 2–3 秒内发的第一条消息，模型清单可能还在加载——先等它一会儿再判断，
@@ -1576,7 +1628,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   async function flushThreadQueue(threadId: string) {
     const tId = threadId || "__new__";
     if (queueFlushing.current.has(tId) || a.isThreadBusy(tId)) return;
-    if (!debugSimMs() && !activeModelId && store.backend.runAgentTask) return;
+    if (!debugSimMs() && !activeModelId && !autoModel && store.backend.runAgentTask) return;
     let item = a.threadPendingUrgent(tId);
     if (item) a.setThreadPendingUrgent(tId, null);
     else {
@@ -2042,9 +2094,57 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
  *  一级列表保持原样（↑/↓ 换供应商、→/回车进二级）；二级换成 combobox 面板：搜索 / ↑↓ / Enter / Esc 都交给 Base UI，
  *  选中/高亮/对勾仍走 data-agent-model 与 .on 软底。二级弹层挂在 #pop 根下（不在供应商列表的滚动容器里），
  *  滚动一级列表不会把它裁掉；关闭时先播 180ms 反向动画再卸载（presence）。 */
-function AgentModelMenu({ models, defaultModelId, selectedModelId, thinkLevels, thinkLevel, onThinkChange, onChoose, onSettings, close }: { models: ModelSpec[]; defaultModelId: string | null; selectedModelId: string | null; thinkLevels: string[]; thinkLevel: string; onThinkChange: (level: string) => void; onChoose: (id: string | null) => void; onSettings?: () => void; close: () => void }) {
+function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected, modelRoute, thinkLevels, thinkLevel, onThinkChange, onChoose, onRouteSaved, onToast, onSettings, close }: { models: ModelSpec[]; defaultModelId: string | null; selectedModelId: string | null; autoSelected: boolean; modelRoute: ModelRoute | null; thinkLevels: string[]; thinkLevel: string; onThinkChange: (level: string) => void; onChoose: (id: string | null) => void; onRouteSaved: (route: ModelRoute) => void; onToast: (text: string, ms?: number) => void; onSettings?: () => void; close: () => void }) {
   const vendorOf = (m: ModelSpec) => m.vendor.trim() || "其他供应商";
   const vendors = [...new Set(models.map(vendorOf))];
+  /* 弹层内容只在 openPop 时渲染一次：选中自动 / 保存档位后必须在这里自己更新，否则菜单还是打开那一刻的状态 */
+  const [picked, setPicked] = useState<string | null>(autoSelected ? AUTO_MODEL_ID : selectedModelId);
+  const [route, setRoute] = useState<ModelRoute | null>(modelRoute);
+  const [tierOpen, setTierOpen] = useState<"light" | "strong" | null>(null);
+  const [routeSaving, setRouteSaving] = useState(false);
+  const autoOn = picked === AUTO_MODEL_ID;
+  /* 弹层由 openPop 渲染一次，父层 props 不会跟着刷新：每次打开都自己再拉一次（和 modelMenu 那次共用同一个请求），
+     两档识别与「已跳过」才是最新的；拉失败就保留打开时的这份，不把菜单清空。 */
+  useEffect(() => {
+    let live = true;
+    void fetchModelRoute().then((next) => { if (live && next) { setRoute(next); onRouteSaved(next); } }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
+  /* 父层 route 变了（保存 / 恢复后写回缓存）才同步；只在它变化时覆盖，不冲掉本地正在改的状态 */
+  useEffect(() => setRoute(modelRoute), [modelRoute]);
+  const tierValue = (key: "light" | "strong") => (route ? (key === "light" ? route.light : route.strong) : "");
+  const tierAutoLabel = (key: "light" | "strong") => "自动（" + ((key === "light" ? route?.resolved.lightLabel : route?.resolved.strongLabel) || "按任务难度") + "）";
+  const tierLabel = (key: "light" | "strong") => {
+    const value = tierValue(key);
+    if (!value) return tierAutoLabel(key);
+    return route?.models.find((m) => m.id === value)?.model || modelRefName(value);
+  };
+  /** 自动行的灰字：有 note 照说，否则两档；都没有就用兜底文案（读不到清单 / 还没识别出模型） */
+  const autoHint = modelRouteHint(route) || "轻任务与复杂任务自动选择模型";
+  /** 改一档：带当前 auto / strong / light 一起 PUT（后端用整份状态落库，不会因为只给一档而清掉另一档） */
+  const commitTier = async (key: "light" | "strong", id: string) => {
+    if (!route || routeSaving) return;
+    const next = { auto: route.auto, strong: key === "strong" ? id : route.strong, light: key === "light" ? id : route.light };
+    if (next.strong === route.strong && next.light === route.light) { setTierOpen(null); return; }
+    setRouteSaving(true);
+    try {
+      const saved = await saveModelRoute(next);
+      setRoute(saved); onRouteSaved(saved); setTierOpen(null); onToast("已保存", 1800);
+    } catch (error) {
+      onToast("保存失败：" + (error instanceof Error ? error.message : "未知错误"), 4200);
+    } finally { setRouteSaving(false); }
+  };
+  /** 恢复被跳过（软黑名单）的模型：同样带当前档位，成功后整份状态换成后端最新 */
+  const restoreUnfit = async (id: string) => {
+    if (!route || routeSaving) return;
+    setRouteSaving(true);
+    try {
+      const saved = await saveModelRoute({ auto: route.auto, strong: route.strong, light: route.light, unfit_restore: [id] });
+      setRoute(saved); onRouteSaved(saved); onToast("已恢复", 1800);
+    } catch (error) {
+      onToast("恢复失败：" + (error instanceof Error ? error.message : "未知错误"), 4200);
+    } finally { setRouteSaving(false); }
+  };
   const [active, setActive] = useState<{ vendor: string; row: HTMLElement; focus: boolean } | null>(null);
   const [closing, setClosing] = useState(false);
   /** 开发者详情：只影响过程展示（trace 行默认展开参数 / 返回），偏好记本机 */
@@ -2108,7 +2208,39 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, thinkLevels, 
   const optionsOf = (vendor: string) => models.filter((m) => vendorOf(m) === vendor);
   return <div className="model-menu" ref={menuRef} onKeyDown={onKeyDown}>
     <div className="mh">选择供应商</div>
-    {defaultModelId ? <button className={"mi" + (!selectedModelId ? " on" : "")} data-agent-model="default" onClick={() => { close(); onChoose(null); }}><Icon name="sparkle" size="s" /><span>默认对话模型<span className="d">{models.find((m) => m.id === defaultModelId)?.name || "跟随系统设置"}</span></span></button> : null}
+    {/* 第一项「自动」：轻任务 / 复杂任务各用一档。选中时不关菜单，就地展开两档与「已跳过」；
+        具体模型时不显示自动的灰字（那两档只对自动有意义），触发器上也只写「自动」不写细节。 */}
+    <button className={"mi ap2-mr-auto" + (autoOn ? " on" : "")} data-agent-model="auto" aria-pressed={autoOn} onClick={() => { setPicked(AUTO_MODEL_ID); onChoose(AUTO_MODEL_ID); }}>
+      <Icon name="sparkle" size="s" />
+      <span>自动{autoOn ? <span className="d" title={modelRouteHint(route)}>{autoHint}</span> : null}</span>
+    </button>
+    {autoOn ? (route ? <div className="ap2-mr-tiers" data-model-auto-tiers>
+      {(["light", "strong"] as const).map((key) => <div className="ap2-mr-tier" key={key}>
+        <span className="ap2-mr-tier-l">{key === "light" ? "轻任务用" : "复杂任务用"}</span>
+        <button type="button" className="ap2-mr-tier-btn" aria-haspopup="listbox" aria-expanded={tierOpen === key} aria-label={(key === "light" ? "轻任务用" : "复杂任务用") + "的模型"} disabled={routeSaving} onClick={() => setTierOpen(tierOpen === key ? null : key)}>
+          <span>{tierLabel(key)}</span>
+          <Icon name="down" size="xs" />
+        </button>
+      </div>)}
+      {tierOpen ? <div className="ap2-mr-opts" role="listbox" aria-label={tierOpen === "light" ? "轻任务用的模型" : "复杂任务用的模型"}>
+        <button type="button" role="option" aria-selected={!tierValue(tierOpen)} className={"mi ap2-mr-opt" + (tierValue(tierOpen) ? "" : " on")} disabled={routeSaving} onClick={() => void commitTier(tierOpen, "")}>
+          <span className="nm">{tierAutoLabel(tierOpen)}</span>
+        </button>
+        {route.models.map((m) => <button type="button" role="option" key={m.id} aria-selected={tierValue(tierOpen) === m.id} className={"mi ap2-mr-opt" + (tierValue(tierOpen) === m.id ? " on" : "")} disabled={routeSaving} onClick={() => void commitTier(tierOpen, m.id)}>
+          <span className="nm">{m.model}</span>
+          <span className="pv">{m.provider}</span>
+        </button>)}
+        {!route.models.length ? <div className="ap2-mr-state">没有可自动调用的模型</div> : null}
+      </div> : null}
+    </div> : <div className="ap2-mr-state">模型清单还没读到，稍后再试</div>) : null}
+    {autoOn && route && route.unfit.length ? <div className="ap2-mr-unfit" data-model-auto-unfit>
+      <div className="ap2-mr-unfit-h">已跳过</div>
+      {route.unfit.map((row) => <div className="ap2-mr-unfit-row" key={row.id}>
+        <span className="nm" title={row.reason}>{row.model} · {row.reason}</span>
+        <button type="button" className="ap2-mr-restore" disabled={routeSaving} onClick={() => void restoreUnfit(row.id)}>恢复</button>
+      </div>)}
+    </div> : null}
+    {defaultModelId ? <button className={"mi" + (!picked ? " on" : "")} data-agent-model="default" onClick={() => { setPicked(null); close(); onChoose(null); }}><Icon name="sparkle" size="s" /><span>默认对话模型<span className="d">{models.find((m) => m.id === defaultModelId)?.name || "跟随系统设置"}</span></span></button> : null}
     <div className="model-providers">
       {vendors.map((vendor) => {
         const options = optionsOf(vendor);
@@ -2602,7 +2734,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     </div> : null}
     {showDone && ((m.took && m.took >= 0.5) || m.modelUsed?.auto || canUndo) ? <div className="ap2-done" data-done="">
       {m.took && m.took >= 0.5 ? <span>用时 {fmtSpan(m.took)}</span> : null}
-      {m.modelUsed?.auto ? <span title={m.modelUsed.model}>自动选模型 · {modelShortName(m.modelUsed.model)}{m.modelUsed.tier === "strong" ? "（强）" : ""}</span> : null}
+      {m.modelUsed?.auto ? <span className="ap2-mr-done" title={m.modelUsed.model + (m.modelUsed.note ? " · " + m.modelUsed.note : "")}>自动选模型 · {modelShortName(m.modelUsed.model)}{m.modelUsed.tier === "strong" ? "（强）" : ""}{m.modelUsed.note ? " · " + m.modelUsed.note : ""}</span> : null}
       {canUndo ? <button className="ap2-done-link" type="button" title="撤销这次的全部改动" onClick={() => void undoRun()}>撤销</button> : null}
     </div> : null}
     {showDone && m.task?.engineFallback ? <div className="ap2-done-note" data-engine-fallback>这次用的是旧版助手：{m.task.engineFallback.text}</div> : null}

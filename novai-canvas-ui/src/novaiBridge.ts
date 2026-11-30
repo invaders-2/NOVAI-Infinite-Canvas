@@ -531,9 +531,11 @@ async function taskCommand(input: Row): Promise<Row> {
   if (type === "task/run") {
     const context = payload.canvasContext || {};
     const configId = String(context.modelConfigId || "");
+    // 面板选「自动」：provider 留空、model 发 auto，由后端按任务复杂度选档（不再默认 comfly）
+    const autoPick = configId === "auto";
     const splitAt = configId.indexOf("::");
-    const provider = splitAt >= 0 ? configId.slice(0, splitAt) : "comfly";
-    const model = splitAt >= 0 ? configId.slice(splitAt + 2) : configId;
+    const provider = autoPick ? "" : splitAt >= 0 ? configId.slice(0, splitAt) : "comfly";
+    const model = autoPick ? "auto" : splitAt >= 0 ? configId.slice(splitAt + 2) : configId;
     const resourceRefs = Array.isArray(context.resourceRefs) ? context.resourceRefs.map(String).filter(Boolean) : [];
     const referenceVideos = resourceRefs.filter((url: string) => /\.(mp4|webm|mov|m4v|avi|mkv)(?:$|[?#])/i.test(url));
     const referenceImages = resourceRefs.filter((url: string) => !referenceVideos.includes(url));

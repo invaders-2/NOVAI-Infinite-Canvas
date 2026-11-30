@@ -41,10 +41,14 @@ class ModelRouteApiTests(unittest.TestCase):
         self.data_dir = os.path.join(self.tmp, "data")
         os.makedirs(self.data_dir, exist_ok=True)
         self.settings_path = os.path.join(self.data_dir, "settings.json")
+        # agent_available_providers：别的测试文件 import main 时会在 deps 上绑一个按现场配置算的
+        # getter（测试环境没有平台，结果是空表）。这里显式绑 None 做隔离，专测「注入了就按它过滤」。
         self._prev = {name: deps.get(name) for name in
-                      ("data_root", "load_settings", "LOCAL_TOKEN", "DATA_DIR")}
+                      ("data_root", "load_settings", "LOCAL_TOKEN", "DATA_DIR",
+                       "agent_available_providers")}
         deps.bind(data_root=self.tmp, load_settings=self.read_settings,
-                  LOCAL_TOKEN=local_token, DATA_DIR=self.data_dir)
+                  LOCAL_TOKEN=local_token, DATA_DIR=self.data_dir,
+                  agent_available_providers=None)
         self.providers = [
             {"id": "mock", "chat_models": ["gpt-5.4", "gpt-5.4-mini"]},
             {"id": "apim", "chat_models": ["gpt-4o"]},
@@ -79,9 +83,13 @@ class ModelRouteApiTests(unittest.TestCase):
         self.assertIn("apim::gpt-4o", ids)
         self.assertNotIn("mock::gpt-5.4-mini", ids, "助手黑名单模型不给选")
         row = {item["id"]: item for item in data["models"]}["apim::gpt-4o"]
-        self.assertEqual(set(row), {"id", "provider", "model", "supports_vision"})
+        self.assertEqual(set(row), {"id", "provider", "model", "supports_tools",
+                                    "supports_vision", "context_window",
+                                    "context_window_estimated"})
         self.assertEqual((row["provider"], row["model"]), ("apim", "gpt-4o"))
         self.assertTrue(row["supports_vision"])
+        self.assertTrue(row["supports_tools"])
+        self.assertGreater(row["context_window"], 0)
 
     def test_multi_agent_defaults_on_and_round_trips(self):
         data = asyncio.run(route.agent_model_route_get(make_request()))
@@ -180,6 +188,204 @@ class ModelRouteApiTests(unittest.TestCase):
         data = asyncio.run(route.agent_model_route_get(make_request()))
         self.assertTrue(data["auto"])
         self.assertEqual(data["strong"], "mock::gpt-5.4")
+
+    def test_get_includes_light_resolved_and_unfit(self):
+        data = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertEqual(data["light"], "")
+        self.assertEqual(data["unfit"], [])
+        resolved = data["resolved"]
+        self.assertEqual(set(resolved), {"light", "strong", "light_label", "strong_label",
+                                         "light_source", "strong_source", "note", "count"})
+        self.assertEqual(resolved["count"], len(data["models"]))
+        self.assertEqual(resolved["strong"], "mock::gpt-5.4", "已知强档按 rank 选")
+        self.assertEqual(resolved["light"], "mock::gpt-5.4", "没有轻量模型时两档都用强档")
+        self.assertIn("没有可用的轻量模型", resolved["note"])
+
+    def test_put_light_round_trip(self):
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="mock::gpt-5.4",
+                                    light="apim::gpt-4o"), make_request()))
+        self.assertEqual(result["light"], "apim::gpt-4o")
+        self.assertEqual(self.read_settings()["agent_light_model"], "apim::gpt-4o")
+        again = asyncio.run(route.agent_model_route_get(make_request()))
+        self.assertEqual(again["light"], "apim::gpt-4o")
+        self.assertEqual(again["resolved"]["light"], "apim::gpt-4o")
+        self.assertEqual(again["resolved"]["light_source"], "manual")
+
+    def test_put_rejects_unknown_light_model(self):
+        for bad in ("mock/gpt-5.4", "mock::does-not-exist", "gpt-5.4"):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(route.agent_model_route_put(
+                    route.ModelRoutePayload(auto=False, strong="", light=bad), make_request()))
+            self.assertEqual(ctx.exception.status_code, 400)
+            self.assertEqual(ctx.exception.detail.get("code"), "invalid_light_model")
+        self.assertFalse(os.path.exists(self.settings_path), "非法轻量模型不能落盘")
+
+    def test_old_put_without_light_keeps_existing_light(self):
+        self.write_settings({"agent_light_model": "apim::gpt-4o",
+                             "agent_strong_model": "mock::gpt-5.4"})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=True, strong="mock::gpt-5.4"), make_request()))
+        self.assertEqual(result["light"], "apim::gpt-4o", "旧设置页不带 light，不能清掉")
+        self.assertEqual(self.read_settings()["agent_light_model"], "apim::gpt-4o")
+
+    def test_put_empty_light_clears(self):
+        self.write_settings({"agent_light_model": "apim::gpt-4o"})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="", light=""), make_request()))
+        self.assertEqual(result["light"], "")
+        self.assertNotIn("agent_light_model", self.read_settings())
+
+    def test_put_restores_only_existing_unfit(self):
+        self.write_settings({"agent_model_unfit": {
+            "mock::gpt-5.4": {"reason": "连续 2 次该调用工具却没有调用", "at": 10},
+            "gone::gpt-5.2": {"reason": "x", "at": 20}}})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="",
+                                    unfit_restore=["mock::gpt-5.4", "nope::model"]),
+            make_request()))
+        ids = [row["id"] for row in result["unfit"]]
+        self.assertNotIn("mock::gpt-5.4", ids)
+        self.assertIn("gone::gpt-5.2", ids, "未知 id 忽略，其它软黑名单项不动")
+        self.assertNotIn("mock::gpt-5.4",
+                         self.read_settings()["agent_model_unfit"])
+
+    def test_put_resaves_stale_strong_and_light(self):
+        # 用户以前设过的两档模型被删 / 供应商停用后，GET 仍返回旧值；前端带着旧值改另一档不能 400
+        self.write_settings({"agent_strong_model": "p::gone", "keep_me": 1})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=True, strong="p::gone",
+                                    light="apim::gpt-4o"), make_request()))
+        self.assertTrue(result["auto"])
+        self.assertEqual(result["strong"], "p::gone", "与旧值相同就原样保留，不校验清单")
+        self.assertEqual(result["light"], "apim::gpt-4o")
+        saved = self.read_settings()
+        self.assertEqual(saved["agent_strong_model"], "p::gone")
+        self.assertEqual(saved["agent_light_model"], "apim::gpt-4o")
+        self.assertEqual(saved["keep_me"], 1)
+
+    def test_put_still_rejects_a_different_unknown_strong(self):
+        self.write_settings({"agent_strong_model": "p::gone"})
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(route.agent_model_route_put(
+                route.ModelRoutePayload(auto=True, strong="p::another-gone"), make_request()))
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.detail.get("code"), "invalid_strong_model")
+        self.assertEqual(self.read_settings()["agent_strong_model"], "p::gone", "非法值不落盘")
+
+    def test_put_resaves_stale_light_and_rejects_a_different_one(self):
+        self.write_settings({"agent_light_model": "q::gone"})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="", light="q::gone"), make_request()))
+        self.assertEqual(result["light"], "q::gone", "与旧值相同就原样保留，不校验清单")
+        self.assertEqual(self.read_settings()["agent_light_model"], "q::gone")
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(route.agent_model_route_put(
+                route.ModelRoutePayload(auto=False, strong="", light="q::another-gone"),
+                make_request()))
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.detail.get("code"), "invalid_light_model")
+        self.assertEqual(self.read_settings()["agent_light_model"], "q::gone", "非法值不落盘")
+
+    def test_put_clearing_stale_values_is_allowed(self):
+        self.write_settings({"agent_strong_model": "p::gone", "agent_light_model": "q::gone"})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="", light=""), make_request()))
+        self.assertEqual(result["strong"], "")
+        self.assertEqual(result["light"], "")
+        saved = self.read_settings()
+        self.assertNotIn("agent_strong_model", saved)
+        self.assertNotIn("agent_light_model", saved)
+
+    def test_provider_unfit_hides_platform_and_restore_brings_it_back(self):
+        self.write_settings({"agent_provider_unfit": {
+            "mock": {"reason": "401 Unauthorized", "at": 5}}})
+        data = asyncio.run(route.agent_model_route_get(make_request()))
+        ids = [row["id"] for row in data["models"]]
+        self.assertNotIn("mock::gpt-5.4", ids, "平台软黑名单里的模型不再列出")
+        self.assertIn("apim::gpt-4o", ids)
+        platform_rows = [row for row in data["unfit"] if row["id"] == "mock"]
+        self.assertEqual(len(platform_rows), 1)
+        self.assertEqual(platform_rows[0]["model"], "mock")
+        self.assertEqual(platform_rows[0]["reason"], "401 Unauthorized")
+        restored = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="", unfit_restore=["mock"]),
+            make_request()))
+        ids = [row["id"] for row in restored["models"]]
+        self.assertIn("mock::gpt-5.4", ids, "恢复平台后重新出现在清单里")
+        self.assertEqual([row for row in restored["unfit"] if row["id"] == "mock"], [])
+        self.assertNotIn("mock", self.read_settings().get("agent_provider_unfit") or {})
+
+    def test_restore_platform_and_pick_its_model_in_one_put(self):
+        self.write_settings({"agent_provider_unfit": {
+            "mock": {"reason": "401 Unauthorized", "at": 1}}})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=True, strong="mock::gpt-5.4",
+                                    unfit_restore=["mock"]), make_request()))
+        self.assertEqual(result["strong"], "mock::gpt-5.4")
+        self.assertEqual(result["unfit"], [])
+        self.assertEqual(self.read_settings()["agent_strong_model"], "mock::gpt-5.4")
+
+    def test_unfit_restore_tries_model_first_then_provider(self):
+        self.write_settings({
+            "agent_model_unfit": {"apim::gpt-4o": {"reason": "连续 2 次该调用工具却没有调用",
+                                                  "at": 3}},
+            "agent_provider_unfit": {"mock": {"reason": "403 欠费", "at": 4}}})
+        result = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="",
+                                    unfit_restore=["apim::gpt-4o", "mock"]),
+            make_request()))
+        self.assertEqual(result["unfit"], [])
+        saved = self.read_settings()
+        self.assertNotIn("agent_model_unfit", saved)
+        self.assertNotIn("agent_provider_unfit", saved)
+
+    def test_calibrated_models_are_excluded_from_dropdown_and_candidates(self):
+        providers = [{"id": "apimart", "chat_models": ["gpt-5.4", "gpt-5.6-luna",
+                                                       "gpt-6.2-astra"]}]
+        with mock.patch.object(compat, "_usable_providers", return_value=providers):
+            ids = [row["id"] for row in route._model_route_models()]
+        self.assertEqual(ids, ["apimart::gpt-5.4"], "gpt-5.6 / gpt-6 家族从候选里剔除")
+        for name in ("gpt-5.6-luna", "gpt-6.2-astra"):
+            self.assertIn("reasoning_effort", route.assistant_unsupported_reason(name))
+        self.assertEqual(route.assistant_unsupported_reason("gpt-60"), "")
+        self.assertEqual(route.assistant_unsupported_reason("gpt-6x"), "")
+
+    def test_get_unfit_shows_model_and_platform_rows_and_restores_separately(self):
+        self.write_settings({
+            "agent_model_unfit": {"modelscope::Intern-S1-mini": {
+                "reason": "上游接口错误（HTTP 401）", "at": 1}},
+            "agent_provider_unfit": {"volcengine": {"reason": "平台欠费", "at": 2}}})
+        data = asyncio.run(route.agent_model_route_get(make_request()))
+        rows = {row["id"]: row for row in data["unfit"]}
+        self.assertEqual(rows["modelscope::Intern-S1-mini"]["model"], "Intern-S1-mini")
+        self.assertEqual(rows["modelscope::Intern-S1-mini"]["reason"],
+                         "上游接口错误（HTTP 401）")
+        self.assertEqual(rows["volcengine"]["model"], "volcengine")
+        self.assertEqual(rows["volcengine"]["reason"], "平台欠费")
+        # 只恢复模型：平台行仍在
+        after_model = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="",
+                                    unfit_restore=["modelscope::Intern-S1-mini"]),
+            make_request()))
+        ids = [row["id"] for row in after_model["unfit"]]
+        self.assertNotIn("modelscope::Intern-S1-mini", ids)
+        self.assertIn("volcengine", ids)
+        # 再恢复平台：全空
+        after_provider = asyncio.run(route.agent_model_route_put(
+            route.ModelRoutePayload(auto=False, strong="",
+                                    unfit_restore=["volcengine"]),
+            make_request()))
+        self.assertEqual(after_provider["unfit"], [])
+
+    def test_models_follow_injected_available_providers(self):
+        deps.bind(agent_available_providers=lambda: ["apim"])
+        try:
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+        finally:
+            deps.bind(agent_available_providers=None)
+        ids = [row["id"] for row in data["models"]]
+        self.assertEqual(ids, ["apim::gpt-4o"], "只列可用平台（启用 + 有 key）里的模型")
 
 
 if __name__ == "__main__":

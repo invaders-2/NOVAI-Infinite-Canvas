@@ -469,7 +469,8 @@ export function createNovaiBackend(): CanvasBackend {
   };
 
   const chat = async (req: { canvasId: string; configId?: string; effort?: "auto" | "low" | "high"; /** 模型强度档位（low/mid/high/xhigh/max）；空 = 不传 = 模型默认 */ thinkLevel?: string; messages: ChatMessage[]; images?: string[] }, onDelta: (full: string) => void, signal: AbortSignal): Promise<string> => {
-    const selected = splitModel(req.configId || "");
+    // "auto" 只有新版任务运行时认（见 novaiBridge 的 task/run）；老对话接口退回默认模型，不发一个叫 auto 的模型过去
+    const selected = splitModel(req.configId === "auto" ? "" : req.configId || "");
     const lastIndex = req.messages.map((message) => message.role).lastIndexOf("user");
     const last = lastIndex >= 0 ? req.messages[lastIndex] : req.messages[req.messages.length - 1];
     const system = req.messages.filter((message) => message.role === "system").map((message) => textContent(message.content)).join("\n");

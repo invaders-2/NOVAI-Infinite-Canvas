@@ -61185,7 +61185,14 @@ def _agent_run_resolve_chat(provider, model, ms_model):
 
 
 def _agent_run_auto_model(chat, payload, instruction, history, thread_row):
-    """D5 自动档：按任务复杂度在便宜模型 / 强模型之间选；关着时原样返回，行为与没有这套规则时一致。"""
+    """两种自动选模型入口（互不替代）：
+
+    · 请求 model="auto"：走 model_route.route_auto，用能力表识别出的两档模型自己选，
+      与 settings.agent_auto_model 无关（用户在模型下拉里选「自动」本身就是授权）。
+      两档都不可用 → HTTPException 400（不开流）。
+    · 请求里是具体模型：旧行为逐字保留——开关关着一字不改；开关开着由 route_chat
+      按复杂度决定要不要换成 settings.agent_strong_model，请求里的模型保持轻档。
+    """
     from server.agent_engine import model_route
     focus = _agent_run_focus_dict(getattr(payload, "focus", None))
     signals = {
@@ -61204,6 +61211,19 @@ def _agent_run_auto_model(chat, payload, instruction, history, thread_row):
         if reason:
             raise ValueError(reason)
         return _agent_run_resolve_chat(provider, model, "")
+
+    if str(getattr(payload, "model", "") or "").strip().lower() == "auto":
+        from server.routes.agent_engine import _model_route_models
+        try:
+            return model_route.route_auto(instruction, signals, _model_route_models(),
+                                          load_settings(), resolve)
+        except model_route.AutoModelUnavailable as exc:
+            reasons = "；".join(exc.reasons) if exc.reasons else "没有可用的助手模型"
+            raise HTTPException(
+                status_code=400,
+                detail="自动选模型失败：轻量模型和复杂任务模型都不可用（原因：%s）。"
+                       "请到「设置 › API 设置」检查平台与模型，或在助手模型下拉里手动选一个。"
+                       % reasons)
 
     return model_route.route_chat(chat, instruction, signals, resolve=resolve,
                                   settings=load_settings())
@@ -63420,6 +63440,107 @@ def _agent_run_bus_append(bus, event, data):
     return seq
 
 
+# 运行结束的「模型实测」只动 settings.json 里几个软黑名单键，用模块级锁串行读改写，避免并发运行互相覆盖
+_AGENT_MODEL_FIT_LOCK = Lock()
+
+# 上游把平台问题（未配 key / key 失效 / 欠费 / 无权）写在报错里：命中就把整个平台记进软黑名单
+def _agent_run_unfit_target(data):
+    """从 done 的 message / error 判断失败该记在谁头上：返回 (scope, reason)。
+
+    · 402 / 403 / 欠费 / overdue / quota / 余额 → ("platform", 简短原因)：整个平台用不了；
+    · 401 / unauthorized → ("model", "上游接口错误（HTTP 401）")：往往只是单个模型不存在 /
+      没权限（实测 modelscope 的 Intern-S1-mini 401，同平台其它模型正常），不能拉黑平台；
+    · forbidden 但没有 403 状态码 → ("platform", "平台不可用")；
+    · 其它 → ("", "")，不记录。
+    只把简短归因落盘，不带上游长报错与 request_id。
+    """
+    payload = data if isinstance(data, dict) else {}
+    text = " ".join(str(part or "").strip()
+                    for part in (payload.get("message"), payload.get("error")) if part)
+    text = text.strip()
+    if not text:
+        return "", ""
+    low = text.lower()
+    for code in ("402", "403"):
+        if code in low:
+            return "platform", "上游接口错误（HTTP %s）" % code
+    if "欠费" in text or "overdue" in low:
+        return "platform", "平台欠费"
+    if "quota" in low or "余额" in text:
+        return "platform", "额度不足"
+    if "401" in low or "unauthorized" in low:
+        return "model", "上游接口错误（HTTP 401）"
+    if "forbidden" in low:
+        return "platform", "平台不可用"
+    return "", ""
+
+
+def _agent_run_record_model_fit(bus, data):
+    """运行结束时记录实测（都是 settings.json 里的软黑名单，失败只打日志不影响运行）：
+
+    · status=="failed" 且 req.model_route.enabled：按 _agent_run_unfit_target 的判定分两层记 ——
+      402/403/欠费/overdue/quota/余额/无状态码的 forbidden → agent_provider_unfit（平台级）；
+      401/unauthorized → agent_model_unfit 里记本次选中的 provider::model（单模型问题）。
+      下次 GET / 自动识别都不再列它；reason 都是简短归因。不记模型级 0 工具。
+    · status=="ok"、mode=="run"、无 approved_steps：这次真动过工具（steps_executed>0）→
+      清掉连续空转计数；一次没动工具但指令本来该动工具 → 记一次空转，连续 2 次进
+      agent_model_unfit；带 approved_steps 的「执行方案」路径不记（口径不干净）。
+    """
+    try:
+        request = (bus or {}).get("request")
+        if not isinstance(request, dict):
+            return
+        chat = request.get("chat") if isinstance(request.get("chat"), dict) else {}
+        provider = str(chat.get("provider") or "").strip()
+        model = str(chat.get("model") or "").strip()
+        status = str((data or {}).get("status") or "").lower()
+        from server.agent_engine import model_profile
+        if status == "failed":
+            route = request.get("model_route")
+            if not (isinstance(route, dict) and route.get("enabled")) or not provider:
+                return
+            scope, reason = _agent_run_unfit_target(data)
+            if not scope:
+                return
+            model_id = "%s::%s" % (provider, model) if provider else model
+            if scope == "model" and not model:
+                return
+            with _AGENT_MODEL_FIT_LOCK:
+                settings = load_settings()
+                if scope == "model":
+                    updated, changed = model_profile.record_model_unfit(
+                        settings, model_id, reason)
+                else:
+                    updated, changed = model_profile.record_provider_unfit(
+                        settings, provider, reason)
+                if changed:
+                    write_json_atomic(SETTINGS_FILE, updated, ensure_ascii=False, indent=2)
+            return
+        if status != "ok":
+            return
+        if str(request.get("mode") or "") != "run" or request.get("approved_steps"):
+            return
+        if not model:
+            return
+        model_id = "%s::%s" % (provider, model) if provider else model
+        try:
+            steps = int((data or {}).get("steps_executed") or 0)
+        except (TypeError, ValueError):
+            steps = 0
+        with _AGENT_MODEL_FIT_LOCK:
+            settings = load_settings()
+            if steps > 0:
+                updated, changed = model_profile.clear_zero_tool_strike(settings, model_id)
+            elif model_profile.should_use_tools(request.get("instruction")):
+                updated, changed = model_profile.record_zero_tool_strike(settings, model_id)
+            else:
+                return
+            if changed:
+                write_json_atomic(SETTINGS_FILE, updated, ensure_ascii=False, indent=2)
+    except Exception as exc:
+        print("[Agent] 记录模型实测失败（不影响运行）：%s" % exc, flush=True)
+
+
 def _agent_run_bus_publish(bus, event, data):
     """追加一条事件并推给所有订阅者；序号从 1 连续递增（即使丢了最旧的事件也不重排）。
 
@@ -63441,6 +63562,8 @@ def _agent_run_bus_publish(bus, event, data):
             if not bus.get("skills_reported"):
                 bus["skills_reported"] = True
                 _agent_run_bus_append(bus, "thought", {"text": "本次使用了技能：" + names, "kind": "skill"})
+        # 运行结束的模型实测（软黑名单）：只在 done 真正发出时记一次
+        _agent_run_record_model_fit(bus, data)
     return _agent_run_bus_append(bus, name, data)
 
 
@@ -66494,16 +66617,26 @@ async def agent_run(payload: AgentRunRequest, request: Request):
                        else _agent_thread_history(thread))
             thread_doc["active_id"] = thread["id"]
             _agent_thread_doc_save(canvas_id, thread_doc)
-    chat = _agent_run_resolve_chat(payload.provider, payload.model, payload.ms_model)
-    # 助手模型黑名单（Codex 下实测 0 次工具调用）：硬选时直接 400，不开流
+    # 请求 model="auto"：新入口自己解析两档模型，不能先拿 "auto" 当模型名去解析 / 拦截
+    auto_requested = str(payload.model or "").strip().lower() == "auto"
     from server.routes.agent_engine import reject_unsupported_assistant_model
-    reject_unsupported_assistant_model(chat.get("model"))
-    # D5：自动档（默认关）按任务复杂度在便宜模型 / 强模型之间选；关着时什么都不改
+    if auto_requested:
+        chat = None
+    else:
+        chat = _agent_run_resolve_chat(payload.provider, payload.model, payload.ms_model)
+        # 助手模型黑名单：具体模型硬选时直接 400，不开流（顺序与行为保持不变）
+        reject_unsupported_assistant_model(chat.get("model"))
+    # D5/D6：具体模型走旧自动档（默认关）；model="auto" 走新入口（与开关无关）
     chat, auto_model = _agent_run_auto_model(chat, payload, instruction, history, thread_row)
+    if auto_requested:
+        # 理论上不会命中（两档都来自可用清单）；兜底再拦一次，失败的仍然是 400
+        reject_unsupported_assistant_model(chat.get("model"))
     if auto_model.get("enabled"):
-        print("[Agent] 自动档选型 tier=%s score=%s reason=%s model=%s"
-              % (auto_model.get("tier"), auto_model.get("score"), auto_model.get("reason"),
-                 chat.get("model")), flush=True)
+        print("[Agent] 自动档选型 tier=%s score=%s light=%s strong=%s chosen=%s fallback=%s model=%s"
+              % (auto_model.get("tier"), auto_model.get("score"),
+                 auto_model.get("light") or "-", auto_model.get("strong") or "-",
+                 auto_model.get("chosen") or auto_model.get("tier") or "-",
+                 bool(auto_model.get("fallback")), chat.get("model")), flush=True)
     # 思考强度跟着本轮对话模型走：_agent_run_chat / _agent_run_chat_raw 统一从 chat 里取，
     # plan 轮与执行轮都自动带上（用户的「执行」复用 bus 里这份 chat，不会丢档位）。
     chat["think_level"] = _thinking.normalize_think_level(payload.think_level)
@@ -67492,6 +67625,8 @@ _deps.bind(
     AGENT_TASK_GET=task_get,
     AGENT_TASK_CANCEL=task_cancel,
     AGENT_TASK_TERMINAL=TASK_TERMINAL_STATUSES,
+    # 设置页的模型清单按「真正可用（启用 + 有 key）」的平台过滤，与运行入口同一份口径
+    agent_available_providers=_agent_available_providers,
 )
 from server.routes.agent_engine import router as _agent_engine_router
 app.include_router(_agent_engine_router)

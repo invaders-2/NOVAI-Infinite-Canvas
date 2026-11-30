@@ -479,6 +479,11 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
     settings = _settings_snapshot()
     _strong_provider, strong_model = engine_model_route.strong_model_ref(settings)
     tier = engine_model_route.model_tier(model, strong_model)
+    # 自动档已经判过档（含「自动」入口按能力表识别出的两档）：优先用它的结论。
+    # 模型名不认识时（手动强模型 / 能力表之外的模型）也能拿到强档上限。
+    route_tier = str(((req or {}).get("model_route") or {}).get("tier") or "")
+    if route_tier in (engine_model_route.TIER_STRONG, engine_model_route.TIER_CHEAP):
+        tier = route_tier
     max_tool_calls, max_run_seconds = engine_model_route.limits_for_tier(tier)
     port = runtime_port()
     token_getter = _dep("local_token")
@@ -864,14 +869,37 @@ def model_ref_of(spec: Optional[ThreadSpec], req: Optional[Dict[str, Any]] = Non
     return raw
 
 
+MODEL_ROUTE_EXTRA_KEYS = ("light", "strong", "chosen", "note", "source",
+                          "fallback", "threshold", "signals", "reasons")
+
+
 def _model_route_payload(req: Dict[str, Any], model_ref: str) -> Optional[Dict[str, Any]]:
-    """自动档开启时才带 model_route；关闭时整个字段不出现。"""
+    """自动档开启时才带 model_route；关闭时整个字段不出现。
+
+    旧字段名（enabled / tier / score / reason / model）不动，只做追加：自动档选了两档里的
+    哪一档、为什么退档、轻档 / 强档分别是谁，让前端与排查日志能对上。
+    """
     route = (req or {}).get("model_route")
     if not isinstance(route, dict) or not route.get("enabled"):
         return None
-    return {"enabled": True, "tier": str(route.get("tier") or ""),
-            "score": int(route.get("score") or 0), "reason": str(route.get("reason") or ""),
-            "model": str(route.get("model") or "") or model_ref}
+    payload = {"enabled": True, "tier": str(route.get("tier") or ""),
+               "score": int(route.get("score") or 0), "reason": str(route.get("reason") or ""),
+               "model": str(route.get("model") or "") or model_ref}
+    for key in MODEL_ROUTE_EXTRA_KEYS:
+        if key not in route:
+            continue
+        value = route.get(key)
+        if key == "fallback":
+            payload[key] = bool(value)
+        elif key == "threshold":
+            payload[key] = int(value or 0)
+        elif key == "signals":
+            payload[key] = dict(value) if isinstance(value, dict) else {}
+        elif key == "reasons":
+            payload[key] = [str(item) for item in (value or [])] if isinstance(value, list) else []
+        else:
+            payload[key] = str(value or "")
+    return payload
 
 
 def _apply_done_extras(payload: Dict[str, Any], req: Dict[str, Any],

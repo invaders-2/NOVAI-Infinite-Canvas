@@ -461,8 +461,9 @@ export function taskSelfCheck(snapshot: AgentTaskSnapshot): SelfCheckResult | nu
   return null;
 }
 
-/** 这次任务实际用的模型：done 事件带上 model / model_route 才有；前端不按模型名猜 */
-export type TaskModelUsed = { model: string; auto: boolean; tier: string };
+/** 这次任务实际用的模型：done 事件带上 model / model_route 才有；前端不按模型名猜。
+ *  note 只在后端给了强制说明时出现（例如「只有 xxx 可用」），空就不写，完成行不会多一个分隔点。 */
+export type TaskModelUsed = { model: string; auto: boolean; tier: string; note?: string };
 export function taskModelUsed(snapshot: AgentTaskSnapshot): TaskModelUsed | null {
   for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
     const event = snapshot.events[index];
@@ -471,9 +472,12 @@ export function taskModelUsed(snapshot: AgentTaskSnapshot): TaskModelUsed | null
     const raw = safe && typeof safe === "object" && Object.keys(safe).length ? safe : (event as { payload?: Record<string, unknown> }).payload;
     const payload = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
     const route = payload.model_route && typeof payload.model_route === "object" && !Array.isArray(payload.model_route) ? payload.model_route as Record<string, unknown> : null;
+    // 注意 route.chosen 是档位名（cheap / strong），不是模型，不能拿来兜底 model
     const model = textOf(payload.model).trim() || textOf(route?.model).trim();
+    // 新前端 + 老后端：老服务端 model_route 只有 enabled / tier，note 读出来是空串，不必特殊兼容
+    const note = textOf(route?.note).trim();
     if (!model && !route) return null;
-    return { model, auto: route?.enabled === true, tier: textOf(route?.tier).trim() };
+    return { model, auto: route?.enabled === true, tier: textOf(route?.tier).trim(), ...(note ? { note } : {}) };
   }
   return null;
 }

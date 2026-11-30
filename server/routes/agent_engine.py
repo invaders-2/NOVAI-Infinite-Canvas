@@ -34,10 +34,13 @@ from pydantic import BaseModel, Field
 from server.agent_engine import dispatch as engine_dispatch
 from server.agent_engine import locks as lock_store
 from server.agent_engine import manager as engine_manager
+from server.agent_engine import model_profile
 from server.agent_engine import multi_agent
 from server.agent_engine import process as engine_process
 from server.agent_engine import task_budget
 from server.agent_engine import undo as undo_store
+from server.agent_engine.model_profile import (ASSISTANT_UNSUPPORTED_MODELS,
+                                               assistant_unsupported_reason)
 from server.routes.deps import deps
 
 router = APIRouter()
@@ -54,21 +57,10 @@ SETTING_CHAT_MODEL = "agent_chat_model"
 SETTING_MULTI_AGENT = "agent_multi_agent"
 SETTING_WORKER_LIMIT = "agent_worker_limit"
 
-# 助手模型黑名单：Codex 引擎下实测 0 次工具调用（评测 0/5），保留线以下。
-# 按 model 名匹配（provider 前缀不参与）；只影响画布助手：列表里剔除并在 unsupported 里说明，
-# 硬选时 /api/agent/run 直接 400。/v1/responses/models 与普通 OpenAI 兼容调用不受影响。
-ASSISTANT_UNSUPPORTED_MODELS = (
-    ("gpt-5.4-mini", "该模型不支持画布助手工具调用，请换 gpt-5.2 及以上。"),
-)
-
-
-def assistant_unsupported_reason(model: Any) -> str:
-    """模型若在助手黑名单里，返回给用户看的拒绝原因；否则空串。"""
-    name = str(model or "").strip().lower()
-    for pattern, reason in ASSISTANT_UNSUPPORTED_MODELS:
-        if pattern in name:
-            return reason
-    return ""
+# 硬黑名单与 assistant_unsupported_reason 已迁到 server.agent_engine.model_profile；
+# 这里从那里导入并继续在模块命名空间里导出（dispatch / main / 旧测试的 import 都不变）。
+# 只影响画布助手：列表里剔除并在 unsupported 里说明，硬选时 /api/agent/run 直接 400。
+# /v1/responses/models 与普通 OpenAI 兼容调用不受影响。
 
 
 def reject_unsupported_assistant_model(model: Any) -> None:
@@ -93,6 +85,10 @@ class ModelRoutePayload(BaseModel):
     # 设置页保存：auto 严格 true / false；strong 空串 = 清掉强模型
     auto: bool = False
     strong: str = Field("", max_length=200)
+    # 轻量模型：None = 这次不动（旧设置页不带这个字段，绝不能把原值清掉）；""= 清空
+    light: Optional[str] = Field(None, max_length=200)
+    # 软黑名单恢复：只恢复确实在表里的，未知 id 忽略
+    unfit_restore: List[str] = []
     # 多 agent 并行：None = 这次不动（兼容只存 auto/strong 的旧前端）
     multi_agent: Optional[bool] = None
     # 同时跑的 agent 上限：1~3，不传 = 不动
@@ -476,29 +472,52 @@ def _save_settings_file(settings: Dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def _model_route_models() -> List[Dict[str, Any]]:
-    """与 /api/agent/engine/models 同一份清单，但 id 统一成 provider::model。
-
-    settings.json 里的 strong / chat 都是 provider::model，前端不该自己猜分隔符。
-    """
+def _model_route_providers() -> List[Dict[str, Any]]:
+    """可用的 provider 清单：main 注入了 agent_available_providers 就按它过滤 / 排序，
+    没注入（单测 / 旧部署）沿用 compat._usable_providers()。"""
     from server.routes import openai_compat as compat
-    from server.routes import openai_responses as responses
     try:
         providers = compat._usable_providers()
     except HTTPException:
         providers = []
-    rows = responses.catalog_models(providers, require_tools=True)
+    getter = deps.get("agent_available_providers")
+    if callable(getter):
+        try:
+            ordered = [str(item or "").strip().lower() for item in (getter() or [])]
+        except Exception:
+            ordered = None
+        if ordered is not None:
+            by_id = {str((item or {}).get("id") or "").strip().lower(): item for item in providers}
+            providers = [by_id[pid] for pid in ordered if pid in by_id]
+    return providers
+
+
+def _model_route_models(settings: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """与 /api/agent/engine/models 同一份清单，但 id 统一成 provider::model。
+
+    settings.json 里的 strong / light / chat 都是 provider::model，前端不该自己猜分隔符。
+    只列能调工具（catalog require_tools=True）、不在助手硬黑名单、且平台不在
+    agent_provider_unfit 软黑名单里的模型（默认读当前 settings）。
+    """
+    from server.routes import openai_responses as responses
+    data = settings if isinstance(settings, dict) else _settings_data()
+    banned_providers = {str(row.get("provider") or "").strip().lower()
+                        for row in model_profile.provider_unfit(data)}
+    rows = responses.catalog_models(_model_route_providers(), require_tools=True)
     items = []  # type: List[Dict[str, Any]]
     for row in rows:
         if assistant_unsupported_reason(row.get("model")):
             continue
         provider = str(row.get("provider") or "")
         model = str(row.get("model") or "")
-        if not model:
+        if not model or provider.strip().lower() in banned_providers:
             continue
         items.append({"id": ("%s::%s" % (provider, model)) if provider else model,
                       "provider": provider, "model": model,
-                      "supports_vision": bool(row.get("supports_vision"))})
+                      "supports_tools": bool(row.get("supports_tools")),
+                      "supports_vision": bool(row.get("supports_vision")),
+                      "context_window": int(row.get("context_window") or 0),
+                      "context_window_estimated": bool(row.get("context_window_estimated"))})
     return items
 
 
@@ -512,14 +531,43 @@ def _multi_agent_value(data: Dict[str, Any]) -> bool:
     return data.get(SETTING_MULTI_AGENT) is not False
 
 
+def _resolved_models(data: Dict[str, Any],
+                     models: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """pick_models 的识别结果（设置页展示用：两档各选了谁、为什么、边界说明）。"""
+    picked = model_profile.pick_models(models, data)
+    return {"light": str(picked.get("light") or ""), "strong": str(picked.get("strong") or ""),
+            "light_label": str(picked.get("light_label") or ""),
+            "strong_label": str(picked.get("strong_label") or ""),
+            "light_source": str(picked.get("light_source") or ""),
+            "strong_source": str(picked.get("strong_source") or ""),
+            "note": str(picked.get("note") or ""), "count": int(picked.get("count") or 0)}
+
+
+def _model_route_unfit(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """软黑名单总览：模型级（连续空转）+ 平台级（401/欠费/未配 key）放同一个数组。
+
+    平台行 id/model 都用平台 id（前端只需一个恢复列表），reason/at 与模型行同形。
+    """
+    rows = list(model_profile.soft_banned(data))
+    for row in model_profile.provider_unfit(data):
+        provider = str(row.get("provider") or "")
+        rows.append({"id": provider, "model": provider,
+                     "reason": str(row.get("reason") or ""), "at": float(row.get("at") or 0)})
+    return rows
+
+
 def _model_route_view(settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     data = settings if isinstance(settings, dict) else _settings_data()
+    models = _model_route_models(data)
     return {"auto": data.get(SETTING_AUTO_MODEL) is True,
             "strong": str(data.get(SETTING_STRONG_MODEL) or "").strip(),
+            "light": str(data.get(model_profile.SETTING_LIGHT_MODEL) or "").strip(),
             "chat": str(data.get(SETTING_CHAT_MODEL) or "").strip(),
             "multi_agent": _multi_agent_value(data),
             "worker_limit": engine_dispatch.worker_limit(),
-            "models": _model_route_models()}
+            "models": models,
+            "resolved": _resolved_models(data, models),
+            "unfit": _model_route_unfit(data)}
 
 
 @router.get("/api/agent/model-route")
@@ -531,20 +579,38 @@ async def agent_model_route_get(request: Request):
 
 @router.put("/api/agent/model-route")
 async def agent_model_route_put(payload: ModelRoutePayload, request: Request):
-    """保存自动档与强模型：只改这两个键，其它设置原样保留。
+    """保存自动档 / 强模型 / 轻量模型：只改这几个键，其它设置原样保留。
 
     auto=false 时删除键（默认关，不写 false 污染配置）；strong="" 时删除键；
+    light 不传 = 不动（旧设置页兼容），light="" 时删除键；
     multi_agent 不传 = 不动，传 true/false 就显式落进 settings（默认开，只有 false 才关）。
-    strong 必须是清单里的 provider::model，否则 400 invalid_strong_model。
+    strong / light 必须是清单里的 provider::model，否则 400 invalid_strong_model /
+    invalid_light_model；但「与 settings 里的旧值相同」的值不校验（模型被删 / 供应商停用后，
+    前端回传旧值改另一档不能被挡住），空串清空照旧允许。
+    unfit_restore 先按模型恢复，恢复不到再按平台恢复（平台级 401/403/欠费软黑名单）。
     """
     _local(request)
     strong = str(payload.strong or "").strip()
-    valid_ids = [row["id"] for row in _model_route_models()]
-    if strong and strong not in valid_ids:
+    light = str(payload.light or "").strip() if payload.light is not None else None
+    settings = dict(_settings_data())
+    # 软黑名单恢复先落进本次的 settings 副本：恢复平台后同一请求里选它的模型也要能通过校验
+    for model_id in payload.unfit_restore or []:
+        settings, restored = model_profile.restore_unfit(settings, model_id)
+        if not restored:
+            settings, _restored = model_profile.restore_provider_unfit(settings, model_id)
+    old_strong = str(settings.get(SETTING_STRONG_MODEL) or "").strip()
+    old_light = str(settings.get(model_profile.SETTING_LIGHT_MODEL) or "").strip()
+    valid_ids = [row["id"] for row in _model_route_models(settings)]
+    # 只校验「这次真的改了」的值：模型被删 / 供应商停用后旧值已不在清单，前端回传旧值
+    # 必须照常保存（否则改另一档就被 400 挡住，用户再也改不了档），清空 "" 也照旧允许。
+    if strong and strong != old_strong and strong not in valid_ids:
         raise HTTPException(status_code=400, detail={
             "ok": False, "code": "invalid_strong_model",
             "message": "强模型必须是 provider::model 且在该模型清单里：%s" % strong[:200]})
-    settings = dict(_settings_data())
+    if light and light != old_light and light not in valid_ids:
+        raise HTTPException(status_code=400, detail={
+            "ok": False, "code": "invalid_light_model",
+            "message": "轻量模型必须是 provider::model 且在该模型清单里：%s" % light[:200]})
     if payload.auto is True:
         settings[SETTING_AUTO_MODEL] = True
     else:
@@ -553,6 +619,12 @@ async def agent_model_route_put(payload: ModelRoutePayload, request: Request):
         settings[SETTING_STRONG_MODEL] = strong
     else:
         settings.pop(SETTING_STRONG_MODEL, None)
+    # 旧设置页不带 light：None = 保留原值，不能被清掉
+    if light is not None:
+        if light:
+            settings[model_profile.SETTING_LIGHT_MODEL] = light
+        else:
+            settings.pop(model_profile.SETTING_LIGHT_MODEL, None)
     if payload.multi_agent is not None:
         settings[SETTING_MULTI_AGENT] = bool(payload.multi_agent)
     if payload.worker_limit is not None:

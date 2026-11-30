@@ -29,13 +29,16 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+# 档位识别表统一放在 model_profile（MODEL_RULES），这里只保留旧口径要用的常量，
+# 避免两张表各写一份互相漂移。旧口径 unknown -> cheap 的行为不变。
+from server.agent_engine.model_profile import (ENV_STRONG_MODEL, SETTING_STRONG_MODEL,
+                                               STRONG_NAME_MARKERS, WEAK_NAME_PATTERN)
+
 ENV_AUTO_MODEL = "NOVAI_AGENT_AUTO_MODEL"
-ENV_STRONG_MODEL = "NOVAI_AGENT_STRONG_MODEL"
 ENV_STRONG_MAX_TOOL_CALLS = "NOVAI_AGENT_STRONG_MAX_TOOL_CALLS"
 ENV_STRONG_MAX_RUN_SECONDS = "NOVAI_AGENT_STRONG_MAX_RUN_SECONDS"
 
 SETTING_AUTO_MODEL = "agent_auto_model"
-SETTING_STRONG_MODEL = "agent_strong_model"
 
 TIER_STRONG = "strong"
 TIER_CHEAP = "cheap"
@@ -43,12 +46,6 @@ TIER_CHEAP = "cheap"
 DEFAULT_STRONG_MAX_TOOL_CALLS = 120
 DEFAULT_STRONG_MAX_RUN_SECONDS = 3600.0
 STRONG_SCORE_THRESHOLD = 3
-
-WEAK_NAME_PATTERN = re.compile(r"(?:^|[-_.:/])(mini|flash|lite|nano|small|haiku)(?:$|[-_.:/])")
-STRONG_NAME_MARKERS = ("gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6",
-                       "claude-opus", "claude-sonnet",
-                       "gemini-3-pro", "gemini-3.1-pro", "gemini-4-", "gemini-4.",
-                       "deepseek-v4-pro")
 
 COUNT_PATTERN = re.compile(r"(\d{1,3})\s*(?:张|套|条|屏|个|版|组)")
 MULTI_STEP_PATTERN = re.compile(r"先.{0,40}再|第一步|然后|接着|最后")
@@ -229,7 +226,7 @@ def route_chat(chat: Any, instruction: Any, signals: Optional[Dict[str, Any]] = 
     """自动档：返回 (最终 chat, 决策)。关着 / 规则选便宜 / 强模型不可用都原样返回便宜 chat。"""
     decision = {"enabled": False, "tier": TIER_CHEAP, "reason": "auto_disabled",
                 "score": 0, "threshold": STRONG_SCORE_THRESHOLD, "signals": {},
-                "reasons": [], "model": ""}  # type: Dict[str, Any]
+                "reasons": [], "model": "", "source": "legacy"}  # type: Dict[str, Any]
     if not auto_model_enabled(settings, env):
         return chat, decision
     decision["enabled"] = True
@@ -262,3 +259,109 @@ def route_chat(chat: Any, instruction: Any, signals: Optional[Dict[str, Any]] = 
         return chat, decision
     decision.update({"tier": TIER_STRONG, "reason": "score_above_threshold"})
     return picked, decision
+
+
+# ── 新入口：请求 model="auto" ────────────────────────────────────────────────
+# 与旧 route_chat 的关系：
+#   · route_chat：settings.agent_auto_model 开关（默认关）控制；请求里必须给具体模型，
+#     具体模型保持轻档，规则命中才换上 settings.agent_strong_model。
+#   · route_auto：用户在模型下拉里选「自动」时走这里，与 agent_auto_model 无关；
+#     两档模型由 model_profile.pick_models 从「可调工具的模型清单」里识别，
+#     手动设置（agent_strong_model / agent_light_model）优先。
+# 两档都解析不出来 → 抛 AutoModelUnavailable，由 /api/agent/run 转 400。
+class AutoModelUnavailable(Exception):
+    """自动选模型时两档都不可用；reasons 是给用户看的原因列表。"""
+
+    def __init__(self, reasons):
+        self.reasons = [str(item) for item in (reasons or []) if str(item or "").strip()]
+        super().__init__("；".join(self.reasons))
+
+
+def _chat_ref(chat: Any) -> str:
+    provider = str((chat or {}).get("provider") or "").strip()
+    model = str((chat or {}).get("model") or "").strip()
+    return ("%s::%s" % (provider, model)) if provider else model
+
+
+def route_auto(instruction: Any, signals: Optional[Dict[str, Any]] = None,
+               models: Optional[Any] = None, settings: Optional[Dict[str, Any]] = None,
+               resolve: Optional[Any] = None,
+               env: Optional[Dict[str, str]] = None) -> Tuple[Any, Dict[str, Any]]:
+    """新自动档：复杂度 >= 3 用强档，否则用轻档；档位模型来自 pick_models。
+
+    只对最终选中的模型调用 resolve；解析失败自动退到另一档并改 decision.tier，
+    两档都失败抛 AutoModelUnavailable。
+    """
+    from server.agent_engine import model_profile
+    info = complexity(instruction, signals)
+    picked = model_profile.pick_models(models, settings, env=env)
+    score = int(info["score"] or 0)
+    want_strong = score >= STRONG_SCORE_THRESHOLD
+    primary = TIER_STRONG if want_strong else TIER_CHEAP
+    other = TIER_CHEAP if want_strong else TIER_STRONG
+    decision = {
+        "enabled": True,
+        "tier": primary,
+        "score": score,
+        "threshold": STRONG_SCORE_THRESHOLD,
+        "signals": info["signals"],
+        "reasons": list(info["reasons"]),
+        # 按档位给代码值（与旧 route_chat 同口径），done.model_route 里配合 score / signals
+        # / reasons 就能看出「几分、命中哪些信号、为什么选这档」
+        "reason": ("score_above_threshold" if want_strong else "score_below_threshold"),
+        "light": picked.get("light") or "",
+        "strong": picked.get("strong") or "",
+        "chosen": primary,
+        "model": "",
+        "note": str(picked.get("note") or ""),
+        "source": "auto",
+        "fallback": False,
+    }  # type: Dict[str, Any]
+
+    def ref_of(tier):
+        return str(picked.get("strong") if tier == TIER_STRONG else picked.get("light") or "").strip()
+
+    def label_of(tier):
+        return str(picked.get("strong_label") if tier == TIER_STRONG
+                   else picked.get("light_label") or "").strip()
+
+    def attempt(tier):
+        ref = ref_of(tier)
+        label = label_of(tier) or ref
+        if not ref:
+            return None, "%s没有可用的模型" % ("复杂任务模型" if tier == TIER_STRONG else "轻量模型")
+        if not callable(resolve):
+            return None, "%s：选型解析器未注入" % label
+        provider, model = parse_model_ref(ref)
+        try:
+            chat = resolve(provider, model)
+        except AutoModelUnavailable:
+            raise
+        except Exception as exc:
+            return None, "%s 不可用：%s" % (label, str(exc)[:200])
+        if not isinstance(chat, dict) or not chat.get("model"):
+            return None, "%s 没有返回可用的对话配置" % label
+        return chat, ""
+
+    chat, failure = attempt(primary)
+    if chat is not None:
+        decision["model"] = _chat_ref(chat)
+        return chat, decision
+    reasons = [failure]
+    fallback_chat, fallback_failure = None, ""
+    if ref_of(other) and ref_of(other) != ref_of(primary):
+        fallback_chat, fallback_failure = attempt(other)
+        reasons.append(fallback_failure)
+    if fallback_chat is None:
+        raise AutoModelUnavailable(reasons)
+    decision.update({
+        "tier": other,
+        "chosen": other,
+        "model": _chat_ref(fallback_chat),
+        "fallback": True,
+        # 退档：档位结论已经因不可用而改变，用独立代码值说明；note 一定带用户可读原因
+        "reason": "chosen_unavailable_fallback",
+        "note": ("轻量模型不可用，改用 %s" if other == TIER_STRONG else "复杂任务模型不可用，改用 %s")
+                % (label_of(other) or _chat_ref(fallback_chat)),
+    })
+    return fallback_chat, decision

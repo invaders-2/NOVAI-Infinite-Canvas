@@ -68,6 +68,15 @@ class ModelListTests(unittest.TestCase):
         for row in data["data"]:
             self.assertTrue(row["supports_tools"])
 
+    def test_gpt56_family_goes_to_unsupported_list(self):
+        provider = {"id": "apimart", "chat_models": ["gpt-5.4", "gpt-5.6-luna"],
+                    "enabled": True}
+        with mock.patch.object(compat, "_usable_providers", return_value=[provider]):
+            data = asyncio.run(engine_routes.agent_engine_models(make_request()))
+        self.assertEqual([row["id"] for row in data["data"]], ["apimart/gpt-5.4"])
+        self.assertEqual([row["id"] for row in data["unsupported"]],
+                         ["apimart/gpt-5.6-luna"])
+
     def test_responses_catalog_still_lists_mini(self):
         rows = responses.catalog_models([PROVIDER])
         self.assertIn("apimart/gpt-5.4-mini", [row["id"] for row in rows])
@@ -91,6 +100,18 @@ class RejectTests(unittest.TestCase):
 
     def test_reject_passes_supported_model(self):
         engine_routes.reject_unsupported_assistant_model("apimart/gpt-5.2")  # 不抛
+
+    def test_gpt56_and_gpt6_families_are_rejected_with_boundary(self):
+        for model in ("gpt-5.6", "gpt-5.6-sol", "apimart/gpt-5.6-luna",
+                      "gpt-6", "gpt-6.2-astra"):
+            self.assertIn("不支持画布助手工具调用",
+                          engine_routes.assistant_unsupported_reason(model), model)
+            with self.assertRaises(HTTPException) as ctx:
+                engine_routes.reject_unsupported_assistant_model(model)
+            self.assertEqual(ctx.exception.status_code, 400, model)
+        # 名字边界：gpt-60 / gpt-6x 不能被误伤
+        self.assertEqual(engine_routes.assistant_unsupported_reason("gpt-60"), "")
+        self.assertEqual(engine_routes.assistant_unsupported_reason("gpt-6x"), "")
 
 
 class AgentRunRouteTests(unittest.TestCase):
