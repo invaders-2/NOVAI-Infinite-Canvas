@@ -1226,11 +1226,24 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             if runner.get("last_message"):
                 runner["last_message"] = _clean_reply_text(
                     runner.get("last_message") or "", runner.get("id_titles") or {})
+            # 本轮建好、还停在待生成的节点：收成待生成卡片（与内置引擎同一份方案），done 之前发出；
+            # 同时记到线程回复上，刷新页面后卡片还在（批准时 _agent_thread_mark_plan 会摘掉）
+            gen_plan = None
+            if spec.role != "worker" and str(payload.get("status") or "") in ("ok", "finished", "done", ""):
+                gen_plan = _dep_call("pending_generation_plan", req, bus)
+                if isinstance(gen_plan, dict) and gen_plan.get("steps"):
+                    if isinstance(bus, dict):
+                        bus["pending_plan"] = gen_plan
+                    _publish(bus, "plan", gen_plan)
+                else:
+                    gen_plan = None
             reply_text = str(payload.get("message") or runner.get("last_message") or "")
             if reply_text:
-                _dep_call("thread_append", spec.canvas_id,
-                          [{"role": "assistant", "text": reply_text, "run_id": run_id,
-                            "took": max(0.0, (time.time() - began))}], spec.thread_id)
+                record = {"role": "assistant", "text": reply_text, "run_id": run_id,
+                          "took": max(0.0, (time.time() - began))}
+                if gen_plan:
+                    record["plan"] = gen_plan
+                _dep_call("thread_append", spec.canvas_id, [record], spec.thread_id)
                 runner["assistant_appended"] = bool(reply_text)
             # 主脑这一轮结束 = 这次任务结束：先把子运行收口，done 里的 workers 汇总才是终态
             stop_children(run_id, "finished")

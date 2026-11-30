@@ -63596,6 +63596,54 @@ def _agent_v2_canvas_pending_generations(canvas_id):
     return out
 
 
+def _agent_codex_touched_node_ids(bus):
+    """这次运行的事件里出现过的节点 id（工具参数 / 结果里的 node_id、id、node_ids…）。"""
+    found, ready, rows = set(), set(), {}
+
+    def walk(obj, depth=0):
+        if depth > 6:
+            return
+        if isinstance(obj, dict):
+            # 工具明确说「建好了、还没开跑」（batch_generate / run_generation 延后）：记成待生成候选
+            if str(obj.get("status") or "") == "ready_to_generate":
+                for key in ("batch_node_id", "node_id"):
+                    if isinstance(obj.get(key), str) and obj[key].strip():
+                        ready.add(obj[key].strip())
+                        try:
+                            if int(obj.get("rows") or 0) > 1:
+                                rows[obj[key].strip()] = int(obj["rows"])
+                        except (TypeError, ValueError):
+                            pass
+                        break
+            for key, value in obj.items():
+                if key in ("node_id", "id", "source_node_id", "batch_node_id", "table_id") and isinstance(value, str):
+                    if value.strip():
+                        found.add(value.strip())
+                elif key in ("node_ids", "nodes", "created", "inputs") and isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, str) and item.strip():
+                            found.add(item.strip())
+                        else:
+                            walk(item, depth + 1)
+                else:
+                    walk(value, depth + 1)
+        elif isinstance(obj, list):
+            for item in obj:
+                walk(item, depth + 1)
+        elif isinstance(obj, str) and obj.lstrip().startswith(("{", "[")) and len(obj) < 200000:
+            try:
+                walk(json.loads(obj), depth + 1)
+            except Exception:
+                pass
+
+    for item in (bus or {}).get("events") or []:
+        if isinstance(item, dict):
+            walk(item.get("data"))
+    if bus is not None and isinstance(bus, dict):
+        bus["_pending_rows"] = rows
+    return found, ready
+
+
 def _agent_reply_id_titles(canvas_id):
     """本次画布「节点 id → 给用户看的标题」；读不到返回空字典（清洗器只按 id 形状删）。"""
     try:
@@ -63617,6 +63665,50 @@ def _agent_reply_id_titles(canvas_id):
         if title:
             titles[node_id] = title
     return titles
+
+
+def _agent_codex_pending_generation_plan(req, bus):
+    """Codex 运行收尾：这次运行建好 / 改过、还停在待生成（agentPending）的节点 → 待生成卡片。
+
+    与内置引擎同一份方案（_agent_generation_plan），挂到 bus.pending_plan 上，
+    「执行生成」走既有的 /api/agent/runs/{run_id}/approve。没有就返回 None。"""
+    req = req if isinstance(req, dict) else {}
+    canvas_id = str(req.get("canvas_id") or "").strip()
+    if not canvas_id or _agent_run_bus_pending_plan(bus):
+        return None
+    touched, ready = _agent_codex_touched_node_ids(bus)
+    if not touched and not ready:
+        return None
+    try:
+        canvas = load_canvas(canvas_id)
+    except Exception:
+        return None
+    pending = []
+    for node in (canvas.get("nodes") or []):
+        if not isinstance(node, dict):
+            continue
+        kind = str(node.get("kind") or "") if _agent_is_beat_node(node) else _agent_node_kind(node)
+        if kind not in ("image", "video", "audio"):
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        node_id = str(node.get("id") or "")
+        if data.get("agentRun") or _agent_node_has_media(node):
+            continue
+        # 两种来源：画布标了 agentPending 且本轮碰过；或工具结果明确「还没开跑」（Codex 调 MCP 时不打 agentPending）
+        if not ((data.get("agentPending") and node_id in touched) or node_id in ready):
+            continue
+        pending.append({"node_id": node_id, "kind": kind})
+    if not pending:
+        return None
+    instruction = str(req.get("instruction") or "").strip()
+    plan = _agent_generation_plan(canvas_id, pending[:24], instruction[:60])
+    rows = (bus or {}).pop("_pending_rows", None) if isinstance(bus, dict) else None
+    if plan and rows:
+        # 批量节点一行一张：卡片标题「待生成 N 张」按行数算
+        for node in plan.get("nodes") or []:
+            if rows.get(node.get("node_id")):
+                node["rows"] = rows[node["node_id"]]
+    return plan
 
 
 def _agent_v2_pending_progress_text(canvas_id, limit=6):
@@ -66070,6 +66162,8 @@ _agent_engine_manager.bind(
     thread_append=_agent_codex_history.append_turn,
     # A3：Codex 运行结束后补索引 / 更新摘要与画布档案（与内置引擎共用同一套记忆逻辑）
     memory_after_run=_agent_v2_memory_schedule,
+    # Codex 收尾：本轮待生成节点 → 待生成卡片（「执行生成」走 /approve）
+    pending_generation_plan=lambda req, bus: _agent_codex_pending_generation_plan(req, bus),
     # 用户可见回复清洗：运行开始 / done 前各读一次画布的「节点 id → 标题」
     canvas_id_titles=lambda canvas_id: _agent_reply_id_titles(canvas_id),
     log=lambda text: print(text, flush=True),
