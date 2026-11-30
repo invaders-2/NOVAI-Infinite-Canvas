@@ -251,7 +251,11 @@ class CatalogMapTests(unittest.TestCase):
         self.assertEqual(mapped, expected)
         self.assertEqual(len(mapped), len(agent_items))
         names = {item["name"] for item in agent_items}
-        self.assertEqual(names, set(main.AGENT_TOOLS), "动态目录必须覆盖 AGENT_TOOLS 全部工具")
+        # 第十五轮起：没有 run 的目录是单 agent 视图（执行工具全给、编排工具只给主脑），
+        # 主脑那 9 个在 test_agent_multi_agent_p1_gates 里按 brain 运行覆盖
+        from server.agent_engine import brain_tools
+        self.assertEqual(names, set(main.AGENT_TOOLS) - set(brain_tools.ORCHESTRATOR_NAMES),
+                         "动态目录 = 单 agent 视图（执行工具全给、编排工具不给）")
         for item in agent_items:
             self.assertIn(item["cost"], ("generation", "free"), item["name"])
             self.assertEqual(item["source"], "agent")

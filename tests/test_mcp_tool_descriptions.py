@@ -25,6 +25,7 @@ if not _TMP:
     os.environ["NOVAI_DATA_DIR"] = _TMP
 
 import main  # noqa: E402
+from server.agent_engine import brain_tools  # noqa: E402
 from server.mcp import server_tools  # noqa: E402
 
 COST_LINES = {
@@ -47,8 +48,13 @@ class ToolDescriptionTests(unittest.TestCase):
         cls.by_name = {item["name"]: item for item in cls.items}
 
     def test_catalog_covers_every_agent_tool(self):
-        self.assertEqual({item["name"] for item in self.items}, set(main.AGENT_TOOLS))
-        self.assertEqual(len(self.items), len(main.AGENT_TOOLS))
+        """没有 run 的目录 = 单 agent 视图：执行工具全给、编排工具不给（第十五轮起口径）。
+
+        主脑那 9 个（编排工具 + 只读）在 test_agent_multi_agent_p1_gates 里按 brain 运行覆盖。
+        """
+        expected = set(main.AGENT_TOOLS) - set(brain_tools.ORCHESTRATOR_NAMES)
+        self.assertEqual({item["name"] for item in self.items}, expected)
+        self.assertEqual(len(self.items), len(expected))
 
     def test_catalog_description_is_backend_description(self):
         for item in self.items:
