@@ -13,7 +13,9 @@
  *
  * 参数（都有同名环境变量，见 DEFAULTS）：
  *   --out <dir>          输出目录，默认 /tmp/agent-ui-shots
- *   --url <url>          画布地址，默认 3941 后端上的测试画布
+ *   --url <url>          画布地址；不传就自己起一个验收后端（见下）
+ *   --python <path>      起验收后端用的解释器，默认 python3
+ *   --serve-timeout <ms> 等验收后端起来的上限，默认 90000
  *   --proto <file>       原型文件，默认 docs/助手界面原型-v2.html
  *   --theme <light|dark|both>
  *   --source <product|proto|both>
@@ -38,8 +40,14 @@
  * 运行中 / 问答 / 完成 / 空状态：走 ?debugAgentUi=<state>（产品侧的只读注入）。run / done
  * 截前会把消息视口 .ap2-viewport 滚到底、等 200ms，再核对滚到位且面板没动；证据不到就记
  * pending-product 跳过，不产出误导性的图。
- * 每个状态还会校验关键内容（worker 两行 / 预算卡 / 清单 / 排队 / 停止键 / 问答选项 /
- * 用时积分撤销 / 3 条建议 / 命令与技能 / 4 条建议），结果记进 manifest 的 checks。
+ * 每个状态还会校验关键内容（agent 两行 / 预算卡 / 清单一行灰字 / 排队 / 停止键 / 问答选项 /
+ * 完成行「用时 · 撤销」（不出现积分）/ 3 条建议 / 命令与技能 / 4 条建议），结果记进 manifest 的 checks。
+ *
+ * 验收后端：不传 --url 时，脚本自己起一个（python3 main.py，NOVAI_PORT 随机端口、
+ * NOVAI_DATA_DIR 临时目录），并在它的数据目录里建好两条「我的技能」fixture
+ * （Photoshop 一键去背 / 动作复刻换产品，/ 面板的技能断言靠它们），再建一张空画布给页面用。
+ * 跑完关后端、删临时数据目录。注意：起 main.py 会把仓库里 static/*.html 的 ?v= 刷成当前值，
+ * 所以只想截图、不想动工作树时请传 --url 连一个已在跑的后端。
  *
  * 收尾：每次跑用独立临时 user-data-dir（不复用 Chrome 配置），结束关浏览器并删除；
  * 日志写到 --log（默认 /tmp/agent-ui-shots.log），每张图的尺寸/像素统计/断言结果
@@ -48,9 +56,11 @@
 'use strict';
 
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 
 const { chromium } = (() => {
@@ -65,8 +75,10 @@ const { chromium } = (() => {
 const REPO = path.resolve(__dirname, '..');
 const DEFAULTS = {
     out: process.env.AGENT_UI_OUT || '/tmp/agent-ui-shots',
-    url: process.env.AGENT_UI_URL
-        || 'http://127.0.0.1:3941/static/canvas.html?canvas=8ce1ca4108c646f38ed177584626cebc',
+    // 不传就自己起验收后端（见 startFixtureServer）；传了就连已跑着的那个
+    url: process.env.AGENT_UI_URL || '',
+    python: process.env.AGENT_UI_PYTHON || 'python3',
+    serveTimeout: Number(process.env.AGENT_UI_SERVE_TIMEOUT || 90000),
     proto: process.env.AGENT_UI_PROTO || path.join(REPO, 'docs', '助手界面原型-v2.html'),
     theme: process.env.AGENT_UI_THEME || 'both',
     source: process.env.AGENT_UI_SOURCE || 'both',
@@ -98,7 +110,8 @@ const HELP = [
     '       [--theme light|dark|both] [--source product|proto|both]',
     '       [--product empty,slash,run,ask,ask_done,done] [--proto-states run,ask,done,slash,empty]',
     '       [--debug-param debugAgentUi] [--keep-proto-bar] [--headed] [--timeout MS]',
-    '       [--strict-product] [--log FILE]',
+    '       [--strict-product] [--log FILE] [--python PATH] [--serve-timeout MS]',
+    '不传 --url 时自己起验收后端（随机端口 + 临时 NOVAI_DATA_DIR + 两条技能 fixture + 一张空画布）。',
 ].join('\n');
 
 function parseArgs(argv) {
@@ -121,6 +134,8 @@ function parseArgs(argv) {
             case '--debug-param': opts.debugParam = next(); break;
             case '--log': opts.log = next(); break;
             case '--chrome': opts.chrome = next(); break;
+            case '--python': opts.python = next(); break;
+            case '--serve-timeout': opts.serveTimeout = Number(next()); break;
             case '--timeout': opts.timeout = Number(next()); break;
             case '--keep-proto-bar': opts.keepProtoBar = true; break;
             case '--headed': opts.headed = true; break;
@@ -157,6 +172,111 @@ function addDebugState(rawUrl, param, state) {
     const url = new URL(rawUrl);
     url.searchParams.set(param, state);
     return url.toString();
+}
+
+/** 验收后端自带的两条「我的技能」：/ 面板的技能断言靠它们，不依赖谁本机数据目录里装了什么 */
+const FIXTURE_SKILLS = [
+    { id: 'ps-cutout', name: 'Photoshop 一键去背', category: '图像处理', description: '把商品图去背景，导出透明 PNG' },
+    { id: 'action-replace', name: '动作复刻换产品', category: '视频创作', description: '照参考视频的动作复刻到自家产品上' },
+];
+
+function freePort() {
+    return new Promise((resolve, reject) => {
+        const server = net.createServer();
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            const port = server.address().port;
+            server.close(() => resolve(port));
+        });
+    });
+}
+
+/** 字段照 server/skills/registry.py 的契约写；enabled=true、skill_type=mine 才会出现在 / 面板的技能组 */
+function seedFixtureSkills(dataDir) {
+    const dir = path.join(dataDir, 'data', 'skills');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const skill of FIXTURE_SKILLS) {
+        const row = {
+            id: skill.id, kind: 'skill', name: skill.name, category: skill.category, icon: 'sparkle',
+            description: skill.description, tags: [], input_schema: {}, deliverables: [],
+            skill_prompt: '截图验收用的占位技能（tests/agent_ui_shots.cjs 自建 fixture）',
+            enabled: true, available: true, skill_type: 'mine', source: 'mine',
+        };
+        fs.writeFileSync(path.join(dir, skill.id + '.json'), JSON.stringify(row, null, 2) + '\n');
+    }
+    return dir;
+}
+
+function tailFile(file, count = 8) {
+    try {
+        const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+        return lines.slice(-count).join('\n');
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * 自己起一个验收后端：随机端口 + 临时 NOVAI_DATA_DIR + 两条技能 fixture + 一张空画布。
+ * 不依赖任何本机数据目录，跑完 stop() 关进程并删临时目录。
+ */
+async function startFixtureServer(opts) {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-ui-shots-data-'));
+    seedFixtureSkills(dataDir);
+    const port = await freePort();
+    const serverLog = path.join(dataDir, 'server.log');
+    const out = fs.openSync(serverLog, 'a');
+    const child = spawn(opts.python, ['main.py'], {
+        cwd: REPO,
+        env: { ...process.env, NOVAI_PORT: String(port), NOVAI_DATA_DIR: dataDir },
+        stdio: ['ignore', out, out],
+    });
+    const base = 'http://127.0.0.1:' + port;
+    const deadline = Date.now() + Math.max(5000, opts.serveTimeout);
+    let lastError = '等待超时';
+    while (Date.now() < deadline) {
+        if (child.exitCode !== null) { lastError = '进程已退出（exit ' + child.exitCode + '）'; break; }
+        try {
+            const res = await fetch(base + '/api/canvases');
+            if (res.ok) { lastError = ''; break; }
+            lastError = 'HTTP ' + res.status;
+        } catch (error) {
+            lastError = String((error && error.message) || error);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (lastError) {
+        child.kill('SIGKILL');
+        throw new Error('验收后端起不来（' + lastError + '），日志 ' + serverLog + '：\n' + tailFile(serverLog));
+    }
+    const created = await fetch(base + '/api/canvases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: '消息区截图验收' }),
+    });
+    const payload = await created.json().catch(() => null);
+    const canvasId = (payload && ((payload.canvas && payload.canvas.id) || payload.id)) || '';
+    if (!canvasId) throw new Error('验收后端没建出画布：' + JSON.stringify(payload).slice(0, 200));
+    const url = base + '/static/canvas.html?canvas=' + encodeURIComponent(canvasId);
+    log('fixture 后端：' + base + ' 数据目录 ' + dataDir + ' 画布 ' + canvasId);
+    return {
+        url,
+        port,
+        dataDir,
+        canvasId,
+        skills: FIXTURE_SKILLS.map((skill) => skill.name),
+        async stop() {
+            if (child.exitCode === null) {
+                child.kill('SIGTERM');
+                await new Promise((resolve) => {
+                    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* 已退出 */ } resolve(); }, 3000);
+                    child.once('exit', () => { clearTimeout(timer); resolve(); });
+                });
+            }
+            try { fs.closeSync(out); } catch { /* 已关 */ }
+            fs.rmSync(dataDir, { recursive: true, force: true });
+        },
+    };
 }
 
 /**
@@ -347,13 +467,21 @@ function collectProductDom(page) {
             hiVisible: !!hiRect && hiRect.width > 100 && hiRect.height > 20,
             slashOpen: !!document.querySelector(slashSelector),
             slashItems: document.querySelectorAll(slashSelector + ' .mi, ' + slashSelector + ' button').length,
+            agentHasWorkerWord: /工人/.test(value(agent)),
             workers: {
-                count: document.querySelectorAll('#agent .ap2-worker').length,
-                names: [...document.querySelectorAll('#agent .ap2-worker-name')].map(value),
-                lines: [...document.querySelectorAll('#agent .ap2-worker-line')].map(value),
+                count: document.querySelectorAll('#agent .ap2-subagent').length,
+                names: [...document.querySelectorAll('#agent .ap2-subagent-name')].map(value),
+                lines: [...document.querySelectorAll('#agent .ap2-subagent-line')].map(value),
+                states: [...document.querySelectorAll('#agent .ap2-subagent-state')].map(value),
             },
             budget: { count: document.querySelectorAll('#agent .ap2-budget').length, text: value(document.querySelector('#agent .ap2-budget')) },
-            checklist: { count: document.querySelectorAll('#agent .checklist-bar').length, text: value(document.querySelector('#agent .checklist-bar')) },
+            checklist: {
+                count: document.querySelectorAll('#agent .checklist-bar').length,
+                text: value(document.querySelector('#agent .checklist-bar')),
+                head: value(document.querySelector('#agent .checklist-bar-count')),
+                hint: value(document.querySelector('#agent .checklist-bar-hint')),
+                hasTitle: !!document.querySelector('#agent .checklist-bar-title'),
+            },
             queue: {
                 present: !!document.querySelector('#agent #aQueue'),
                 lead: value(document.querySelector('#agent #aQueue .ap2-queue-lead')),
@@ -374,6 +502,7 @@ function collectProductDom(page) {
             done: {
                 text: value(document.querySelector('#agent .ap2-done')),
                 link: value(document.querySelector('#agent .ap2-done-link')),
+                linkTitle: (() => { const el = document.querySelector('#agent .ap2-done-link'); return el ? (el.getAttribute('title') || '') : ''; })(),
                 attr: (() => { const el = document.querySelector('#agent .ap2-done'); return el ? (el.getAttribute('data-done') || '') : null; })(),
                 qaRow: !!document.querySelector('#agent .ap2-done[data-done="qa"] .ap2-done-link'),
             },
@@ -448,10 +577,13 @@ function stateChecks(dom, state) {
     const checks = [];
     const add = (name, ok, detail) => checks.push({ name, ok: !!ok, detail: detail == null ? '' : String(detail).slice(0, 120) });
     if (state === 'run') {
-        add('worker 两行', dom.workers.count === 2, dom.workers.names.join(' / '));
-        add('worker 文案', dom.workers.lines.length === 2 && dom.workers.lines.every(Boolean), dom.workers.lines.join(' / '));
-        add('预算确认卡', dom.budget.count === 1 && /预计 48 积分/.test(dom.budget.text), dom.budget.text);
-        add('任务清单', dom.checklist.count >= 1 && /任务清单/.test(dom.checklist.text), dom.checklist.text);
+        add('agent 两行', dom.workers.count === 2, dom.workers.count);
+        add('agent 名字是「agent N」', dom.workers.names.length === 2 && dom.workers.names.every((name, index) => name === 'agent ' + (index + 1)), dom.workers.names.join(' / '));
+        add('不出现「工人」', dom.agentHasWorkerWord === false, 'agentHasWorkerWord=' + dom.agentHasWorkerWord);
+        add('agent 文案', dom.workers.lines.length === 2 && dom.workers.lines.every(Boolean), dom.workers.lines.join(' / '));
+        add('预算确认卡', dom.budget.count === 1 && /还要再出 6 张图/.test(dom.budget.text) && !/积分/.test(dom.budget.text), dom.budget.text);
+        add('任务清单一整行灰字', dom.checklist.count >= 1 && /^第 \d+\/\d+ 步$/.test(dom.checklist.head) && !!dom.checklist.hint && dom.checklist.hasTitle === false,
+            dom.checklist.head + ' · ' + dom.checklist.hint);
         add('排队行', dom.queue.present && /排队 1 条/.test(dom.queue.lead) && !!dom.queue.text, dom.queue.lead + dom.queue.text);
         add('停止键', dom.stop.present && dom.stop.busy && /停止/.test(dom.stop.title), dom.stop.title);
         add('预算卡在消息流内', dom.flow.budgetInViewport && !dom.flow.budgetInComposer,
@@ -472,14 +604,14 @@ function stateChecks(dom, state) {
     }
     if (state === 'ask_done') {
         add('问答卡仍在', dom.qaCard, dom.qaCard ? '有' : '无');
-        add('撤销入口', /撤销这次的全部改动/.test(dom.done.link), dom.done.link);
+        add('撤销入口', dom.done.link === '撤销' && dom.done.linkTitle === '撤销这次的全部改动', dom.done.link + ' / title=' + dom.done.linkTitle);
         add('撤销行独立于完成行', dom.done.qaRow === true && dom.done.attr === 'qa', 'data-done=' + dom.done.attr);
         add('消息区滚到底', !dom.scroll || !dom.scroll.overflow || (dom.scroll.scrolled && dom.scroll.atBottom), dom.scroll ? JSON.stringify(dom.scroll) : '没有滚动信息');
     }
     if (state === 'done') {
-        add('用时', /用时 \d+ 分/.test(dom.done.text), dom.done.text);
-        add('积分', /消耗 86 积分/.test(dom.done.text), dom.done.text);
-        add('撤销入口', /撤销这次的全部改动/.test(dom.done.link), dom.done.link);
+        add('用时', /^用时 \d+ 分 \d+ 秒/.test(dom.done.text), dom.done.text);
+        add('完成行没有积分', !/积分/.test(dom.done.text), dom.done.text);
+        add('撤销入口', dom.done.link === '撤销' && dom.done.linkTitle === '撤销这次的全部改动', dom.done.link + ' / title=' + dom.done.linkTitle);
         add('下一步建议标题', /下一步建议/.test(dom.suggestTitle), dom.suggestTitle);
         add('3 条纯文字建议', dom.suggestions.length === 3, dom.suggestions.join(' | '));
         add('消息区滚到底', !dom.scroll || !dom.scroll.overflow || (dom.scroll.scrolled && dom.scroll.atBottom), dom.scroll ? JSON.stringify(dom.scroll) : '没有滚动信息');
@@ -866,24 +998,33 @@ async function main() {
         + ' product=' + productStates.join(',') + ' proto=' + protoStates.join(',') + ' debugParam=' + opts.debugParam);
 
     const records = [];
-    for (const theme of themes) {
-        const { context, userDataDir } = await newPersistentContext(opts, theme);
-        try {
-            await context.addInitScript((value) => {
-                try {
-                    localStorage.setItem('studio_theme', value);
-                    localStorage.setItem('canvas_theme', value);
-                    localStorage.setItem('novai-canvas-theme', value);
-                } catch { /* 无存储时页面仍会按默认主题渲染 */ }
-            }, theme);
-            context.setDefaultTimeout(20000);
-            if (sources.includes('product')) await runProductStates(context, opts, theme, productStates, records);
-            if (sources.includes('proto')) await runProtoStates(context, opts, theme, protoStates, records);
-        } finally {
-            await context.close();
-            fs.rmSync(userDataDir, { recursive: true, force: true });
-            log('context closed (' + theme + ')');
+    let fixture = null;
+    try {
+        if (sources.includes('product') && !opts.url) {
+            fixture = await startFixtureServer(opts);
+            opts.url = fixture.url;
         }
+        for (const theme of themes) {
+            const { context, userDataDir } = await newPersistentContext(opts, theme);
+            try {
+                await context.addInitScript((value) => {
+                    try {
+                        localStorage.setItem('studio_theme', value);
+                        localStorage.setItem('canvas_theme', value);
+                        localStorage.setItem('novai-canvas-theme', value);
+                    } catch { /* 无存储时页面仍会按默认主题渲染 */ }
+                }, theme);
+                context.setDefaultTimeout(20000);
+                if (sources.includes('product')) await runProductStates(context, opts, theme, productStates, records);
+                if (sources.includes('proto')) await runProtoStates(context, opts, theme, protoStates, records);
+            } finally {
+                await context.close();
+                fs.rmSync(userDataDir, { recursive: true, force: true });
+                log('context closed (' + theme + ')');
+            }
+        }
+    } finally {
+        if (fixture) await fixture.stop();
     }
 
     const bundleAfter = bundleInfo();
@@ -900,6 +1041,7 @@ async function main() {
         bundle: { before: bundleBefore, after: bundleAfter, stable: bundleStable },
         viewport: VIEWPORT,
         url: opts.url,
+        fixture: fixture ? { port: fixture.port, canvasId: fixture.canvasId, skills: fixture.skills } : null,
         proto: opts.proto,
         themes,
         source: sources,
