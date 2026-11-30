@@ -637,7 +637,10 @@
 /* 输入框里的内联引用胶囊：名字默认只给 3.2em，助手这里的节点名更长，放宽到 9em */
 /* 内联胶囊的名字只露 2 个字（≈2em）：超长时尾部用 mask 渐变淡出（.trunc 由 MentionInput 量完再加），
    不用省略号；顶部那排胶囊不受影响（仍是 88px / 7.5em 那套）。 */
-.cn-root #agent.ap2-agent .ap2-input .ap2-md .pm-chip .pm-t { max-width: 2em; }
+/* 2026-11-30 用户：胶囊和文字没对齐、名字被截。基础 .pm-chip 的 vertical-align:.45em 是给节点编辑器的，
+   在这里把胶囊抬高约 6px；改成 text-bottom，技能/图片/分组胶囊和正文同一条中线（实测差 0.6px）。名字放宽到 7em，超长才淡出。 */
+.cn-root #agent.ap2-agent .ap2-input .ap2-md .pm-chip { vertical-align: text-bottom; }
+.cn-root #agent.ap2-agent .ap2-input .ap2-md .pm-chip .pm-t { max-width: 7em; }
 .cn-root #agent.ap2-agent .ap2-input .ap2-md .pm-chip .pm-t.trunc {
   -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 6px), transparent 100%);
   mask-image: linear-gradient(90deg, #000 calc(100% - 6px), transparent 100%);
@@ -2413,7 +2416,7 @@
 }
 .cn-root #agent.ap2-agent .msg.u .ap2-bub-skill .nm {
   min-width: 0;
-  max-width: 2em;
+  max-width: 7em; /* 2026-11-30 用户：名字别截成两个字；超长才淡出 */
   overflow: hidden;
   white-space: nowrap;
 }
@@ -2474,6 +2477,9 @@
 
 /* 消息正文里 @ 的分组 / 堆叠：缩略图右下角同样的小图层标 */
 .cn-root #agent.ap2-agent .m-ment { position: relative; }
+/* 2026-11-30：图片缩略图是 block img、文本缩略图是 flex 小块，两者基线不同，固定 -4px 时文本胶囊比图片低约 12px。
+   改成按中线对齐（各类同一高度，实测与正文中线差 ≤0.2px） */
+.cn-root #agent.ap2-agent .m-ment { vertical-align: middle; top: -1.5px; }
 .cn-root #agent.ap2-agent .m-ment .m-ment-stack { position: absolute; right: 0; bottom: 0; display: grid; place-items: center; width: 9px; height: 9px; border-radius: 3px; background: rgba(0, 0, 0, .6); color: #fff; line-height: 0; }
 .cn-root #agent.ap2-agent .m-ment .m-ment-stack svg { width: 7px; height: 7px; }
 

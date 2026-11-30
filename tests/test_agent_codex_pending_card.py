@@ -44,6 +44,19 @@ class PendingCardTest(unittest.TestCase):
     def tearDown(self):
         self.patch.stop()
 
+    def test_worker_created_pending_nodes_join_the_card(self):
+        # agent N（工人）建的节点不在主运行事件里：开跑前没有、收尾时停在待生成 → 也进卡片；老的不重复
+        bus = bus_with()
+        bus["_pending_before"] = ["n_old"]
+        plan = main._agent_codex_pending_generation_plan({"canvas_id": "c1", "instruction": "做封面"}, bus)
+        ids = [s["args"]["node_id"] for s in plan["steps"]]
+        self.assertEqual(ids, ["n_a", "n_b"])
+
+    def test_snapshot_records_existing_pending_nodes(self):
+        bus = {}
+        main._agent_codex_pending_snapshot({"canvas_id": "c1"}, bus)
+        self.assertEqual(bus["_pending_before"], ["n_a", "n_b", "n_old", "n_txt"])
+
     def test_only_this_runs_pending_nodes(self):
         bus = bus_with(("tool_result", {"tool": "create_node", "result": '{"node_id": "n_a"}'}),
                        ("tool_result", {"tool": "create_node", "result": {"node": {"id": "n_b"}}}),

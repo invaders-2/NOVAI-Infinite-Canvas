@@ -180,6 +180,7 @@ import type { AgentRegenerateItem, AgentTaskPlan, AgentTaskSnapshot } from "../c
 import { skillInstallIntent } from "../canvas-next/agent/skillInstallIntent";
 import { inspectSkillRepository, installSkillPreview } from "../canvas-next/agent/skillInstallClient";
 import { SkillInstallCard } from "../canvas-next/agent/SkillInstallCard";
+import { useSmoothText } from "./smoothText";
 import { ChipLabel, MentionInput, mentionTokenOf, parseMentionTokens, plainMentionText, removeMentionTokens, type MentionChip, type MentionInputHandle, type MentionKind } from "../canvas-next/agent/MentionInput";
 import { ChipPreviewHost, hoverChip, leaveChip } from "../canvas-next/agent/ChipPreview";
 import { buildClipText, buildMessageClipHtml, writeClipboard, type MsgClipRef } from "../canvas-next/agent/messageClipboard";
@@ -300,7 +301,8 @@ function inferCtxFromText(store: CanvasStore, text: string): NonNullable<AgentMs
   const hit = inferredCtxCache.get(key); if (hit) return hit;
   const out: NonNullable<AgentMsg["ctx"]> = [];
   for (const n of store.state.doc.nodes) {
-    const t = title(n); if (!ctxTitleHit(text, t)) continue;
+    // 分组 / 堆叠发送时写的是「名字（N 个成员）」（refLabel）：先按它匹配，整段换成胶囊；再退回普通标题
+    const t = [refLabel(n), title(n)].find((x) => ctxTitleHit(text, x)); if (!t) continue;
     if (out.some((x) => x.id === n.id)) continue;
     out.push({ id: n.id, title: t, kind: n.kind, src: displaySrc(store.state.doc.nodes, n) || undefined });
     if (out.length >= 16) break;
@@ -1143,11 +1145,19 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     const runId = running?.task?.taskId || "";
     if (!runId) { enqueueDraft(); return; }
     const threadId = a.activeThreadId || "__new__";
-    const shown = raw;
+    // 气泡里给人看的文字：记号换成「@标题」，再带上引用（和正常发送同一套），@ 的节点才显示成缩略图胶囊，不露 @{id}
+    const shown = plainMentionText(raw, (kind, id) => chipFor(a.refs, kind, id), { keepSkill: true });
+    const steerCtx: NonNullable<AgentMsg["ctx"]> = [];
+    for (const t of parseMentionTokens(raw)) {
+      if (t.kind === "skill" || steerCtx.some((x) => x.id === t.id)) continue;
+      if (t.kind === "node") { const n = store.node(t.id); if (n) steerCtx.push({ id: n.id, title: refLabel(n), kind: n.kind, src: displaySrc(store.state.doc.nodes, n) || undefined }); continue; }
+      const ref = a.refs.find((r) => r.id === t.id);
+      if (ref) steerCtx.push({ id: ref.id, title: ref.title, kind: ref.kind, src: ref.kind === "asset" ? ref.ref : undefined });
+    }
     try {
       const res = await fetch("/api/agent/runs/" + encodeURIComponent(runId) + "/steer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: label }) });
       if (!res.ok) throw new Error("HTTP " + res.status);
-      a.appendMessage({ id: mid(), role: "u", text: shown, at: Date.now(), origin: "steer" }, threadId);
+      a.appendMessage({ id: mid(), role: "u", text: shown, at: Date.now(), origin: "steer", ...(steerCtx.length ? { ctx: steerCtx } : {}) }, threadId);
       a.draft = ""; a.pinned = []; a.refs = []; a.skill = null; setWebPlugin(false); if (annChat.length) setAnnChat([]);
       a.emit();
       store.toast("已收到补充，已经插进当前任务");
@@ -1672,7 +1682,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const chipFor = (refs: AgentState["refs"], kind: MentionKind, id: string): MentionChip | null => {
     if (kind === "node") {
       const n = store.node(id); if (!n) return null;
-      return { kind, id, title: refLabel(n), src: displaySrc(store.state.doc.nodes, n), icon: n.kind === "table" ? "grid" : TYPE_ICON[n.kind as GenKind] || "layers", badge: CTX_KIND_LABEL[n.kind] };
+      return { kind, id, title: refLabel(n), src: displaySrc(store.state.doc.nodes, n), icon: n.kind === "table" ? "grid" : TYPE_ICON[n.kind as GenKind] || "layers", badge: n.kind === "group" && (n.data as { stack?: unknown } | undefined)?.stack ? "堆叠" : CTX_KIND_LABEL[n.kind] };
     }
     if (kind === "skill") return { kind, id, title: id, icon: "sparkle", badge: "技能" };
     const ref = refs.find((x) => x.id === id);
@@ -2703,7 +2713,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     {m.compactions?.length ? <CompactNotice key={m.compactions[m.compactions.length - 1].id} notice={m.compactions[m.compactions.length - 1]} times={m.compactions.length} /> : null}
     {m.origin === "agent" ? <div className="ap2-proactive" data-origin="agent"><Icon name="sparkle" size="xs" /><span>助手主动发来</span></div> : null}
     {m.streaming && !m.text ? <div aria-hidden="true" className="ap2-skeleton"><Skeleton className="ap2-skeleton-line" /><Skeleton className="ap2-skeleton-line is-short" /><Skeleton className="ap2-skeleton-line" /></div> : null}
-    {m.text ? <Message align="start" className="ap2-msg-a"><MessageContent className="ap2-mc"><div className="md-chat ap2-bub-a" data-streaming={m.streaming ? "1" : undefined}><Markdown streaming={m.streaming} text={aText} /></div></MessageContent></Message> : null}
+    {m.text ? <Message align="start" className="ap2-msg-a"><MessageContent className="ap2-mc"><SmoothReply live={!!m.streaming} text={aText} /></MessageContent></Message> : null}
     {m.webImages?.length ? <div className="ap2-foldrow">
       <button className="ap2-fold" type="button" aria-expanded={imagesOpen} onClick={() => setImagesOpen((v) => !v)}>
         <Icon name="image" size="xs" />
@@ -2910,6 +2920,16 @@ function textNodes(text: string, ctx: NonNullable<AgentMsg["ctx"]>, ctl: Ctl, ow
 
 /** 消息正文：技能记号 @skill{名} 渲染成行内胶囊（位置就是用户放的位置），其余文字照旧匹配 @节点名。
  *  own：ctx 来自消息自己（发送时记录）；这种情况下正文里没能内联匹配到的引用补在末尾，缩略图不会凭空消失。 */
+/**
+ * 回复流式显示（用户 11-30 选 B「逐字平滑追赶」）：后端一次推一整行也好、几个字也好，
+ * 前端都按稳定速度一个字一个字补上去；积压越多补得越快（约 0.45 秒追平），不会越落越远。
+ * 只对「出现时还在流式」的回复做动画；历史消息、刷新后的消息直接整段显示。
+ */
+function SmoothReply({ text, live }: { text: string; live: boolean }) {
+  const { shown, typing } = useSmoothText(text, live);
+  return <div className="md-chat ap2-bub-a" data-streaming={typing ? "1" : undefined}><Markdown streaming={typing} text={shown} /></div>;
+}
+
 function MessageText({ text, ctx, ctl, skill, own = false, skills }: { text: string; ctx: NonNullable<AgentMsg["ctx"]>; ctl: Ctl; skill?: string; own?: boolean; skills?: Skill[] }) {
     const source = String(text || "");
     const parts: React.ReactNode[] = [];

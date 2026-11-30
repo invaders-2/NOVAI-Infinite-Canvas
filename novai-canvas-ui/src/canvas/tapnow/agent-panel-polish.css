@@ -514,3 +514,15 @@
 .cn-root #agent.ap2-agent .ap2-trc-title.ap-pol-shimmer.is-slow { animation-duration: 2.2s; }
 .cn-root #agent.ap2-agent .ap2-trc-line[data-status="running"] .ap-pol-timer,
 .cn-root #agent.ap2-agent .ap-pol-status .ap-pol-timer { margin-left: auto; }
+
+/* 回复出字光标：细竖线、会闪（用户 2026-11-30 定，替换 streamdown 的黑方块） */
+.cn-root #agent.ap2-agent .ap2-bub-a[data-streaming="1"] .md-sd { --streamdown-caret: "" !important; }
+.cn-root #agent.ap2-agent .ap2-bub-a[data-streaming="1"] .md-sd > :last-child:not([data-sd-caret-hidden])::after {
+  content: "" !important; display: inline-block !important; width: 1.5px; height: 1.05em; margin-left: 2px;
+  vertical-align: -0.17em; background: currentColor; opacity: .75; border-radius: 1px;
+  animation: apPolCaret 1s steps(1, end) infinite;
+}
+@keyframes apPolCaret { 0%, 55% { opacity: .75; } 56%, 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .cn-root #agent.ap2-agent .ap2-bub-a[data-streaming="1"] .md-sd > :last-child::after { animation: none; }
+}

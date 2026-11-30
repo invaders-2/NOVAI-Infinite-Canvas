@@ -41767,16 +41767,52 @@ def _agent_beat_mention_ids(canvas, input_ids):
     return out
 
 
+_AGENT_BEAT_BRACED_MENTION_RE = re.compile(r"@\{([^}\n]{1,80})\}")
+_AGENT_BEAT_BARE_MENTION_RE = re.compile(r"@([A-Za-z0-9_-]{3,64})(?![A-Za-z0-9_{-])")
+
+
 def _agent_beat_prompt_with_mentions(prompt, canvas, input_ids):
-    """把 @ 引用记号补到提示词末尾：只引用真实连到该节点的上游，已有该记号不重复，原文一字不动。
-    不设 gen.refMode（连线全发）：助手漏补时输入照旧发送，不会因为引用模式被丢弃。"""
+    """提示词里的 @ 引用规范成画布认得的 @{id}，就地保留在正文里（用户 2026-11-30 定：不再在末尾补「参考：@{…}」）。
+    - @{id} / @{id#段落}：节点存在就原样留；@{标题} 能对上节点就换成 @{id}；对不上的编号记号删掉，中文名去掉记号只留字。
+    - 裸写的 @n_xxx（模型常漏花括号）：画布上有这个节点就补成 @{n_xxx}。
+    - @标题：只认本节点真实连着的上游（含分组 / 堆叠），换成 @{id}，长标题优先。
+    没写到的上游照样随连线发送（不设 gen.refMode），所以不会因为没 @ 而丢参考。"""
     text = str(prompt or "")
-    tokens = [f"@{{{nid}}}" for nid in _agent_beat_mention_ids(canvas, input_ids)
-              if f"@{{{nid}}}" not in text]
-    if not tokens:
+    if "@" not in text:
         return text
-    body = text.rstrip()
-    return (body + "\n\n" if body else "") + "参考：" + " ".join(tokens)
+    by_id = _agent_nodes_by_id(canvas)
+    titled = {}
+    for n in (canvas or {}).get("nodes") or []:
+        if isinstance(n, dict) and n.get("id"):
+            t = _agent_beat_node_title(n) or str(n.get("text") or "").strip()
+            if t and len(t) <= 40:
+                titled.setdefault(t, str(n["id"]))
+
+    def _braced(m):
+        inner = m.group(1).strip()
+        nid, _, sec = inner.partition("#")
+        nid = nid.strip()
+        if nid in by_id and _AGENT_BEAT_MENTION_ID_RE.match(nid):
+            return "@{" + nid + ("#" + sec.strip() if sec.strip() else "") + "}"
+        if nid in titled:
+            return "@{" + titled[nid] + "}"
+        return "" if _AGENT_BEAT_MENTION_ID_RE.match(nid) else nid
+
+    def _bare(m):
+        nid = m.group(1)
+        return "@{" + nid + "}" if nid in by_id else m.group(0)
+
+    text = _AGENT_BEAT_BRACED_MENTION_RE.sub(_braced, text)
+    text = _AGENT_BEAT_BARE_MENTION_RE.sub(_bare, text)
+    names = []
+    for nid in _agent_beat_mention_ids(canvas, input_ids):
+        node = by_id.get(nid) or {}
+        t = _agent_beat_node_title(node) or str(node.get("text") or "").strip()
+        if len(t) >= 2:
+            names.append((t, nid))
+    for t, nid in sorted(names, key=lambda x: -len(x[0])):
+        text = re.sub(r"@" + re.escape(t) + r"(?![^\s，。,.!?、;；:：)）\]】@])", "@{" + nid + "}", text)
+    return re.sub(r"[ \t]{2,}", " ", text)
 
 
 # BEAT 摘要里文本节点正文 / 节点提示词的长度上限：策划、分镜、口播都写在文本节点里，截太短下一轮就接不上
@@ -42273,6 +42309,14 @@ def _agent_beat_inputs_cover_urls(canvas, input_ids):
 
 
 def _agent_beat_place(canvas, near_ids=(), w=240, h=240):
+    session = _agent_tidy_session(canvas)
+    if session is not None:
+        try:
+            spot = _agent_run_place(canvas, session, near_ids, w, h)
+        except Exception:
+            spot = None
+        if spot is not None:
+            return spot
     by_id = _agent_nodes_by_id(canvas)
     anchors = [by_id[i] for i in near_ids if i in by_id]
     gap = 120
@@ -42558,7 +42602,7 @@ def _agent_beat_create_audio(args):
 
     def _mutate(canvas):
         w, h = _AGENT_BEAT_SIZE["audio"]
-        x, y = (args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None else _agent_beat_place(canvas, args.get("inputs") or (), w, h)
+        x, y = (args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None and not _agent_tidy_session(canvas) else _agent_beat_place(canvas, args.get("inputs") or (), w, h)
         audio_kind = args.get("audio_kind") or "配音"
         params = {"model": args["model"], "kind": audio_kind}
         if args.get("audio_dur"):
@@ -42672,7 +42716,7 @@ def _agent_beat_create_timeline(args):
         if ratio in ("adaptive", "auto", "自适应"):
             out = _agent_beat_out(first) or {}
             ratio = _agent_beat_ratio("", f"{out.get('w') or 0}x{out.get('h') or 0}") or "16:9"
-        x, y = (args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None else _agent_beat_place(canvas, args["video_nodes"], 760, 540)
+        x, y = (args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None and not _agent_tidy_session(canvas) else _agent_beat_place(canvas, args["video_nodes"], 760, 540)
         node = {"id": f"n_agent{uuid.uuid4().hex[:12]}", "type": "timeline", "kind": "timeline",
                 "x": round(x), "y": round(y), "w": 760, "h": 540, "text": args["title"] or "剪辑时间线",
                 "ratio": ratio, "clips": clips, "created_at": now_ms(),
@@ -43075,7 +43119,7 @@ def _agent_beat_create_table_batch_run(args):
     def _mutate(canvas):
         by_id = _agent_nodes_by_id(canvas)
         if args["type"] == "table":
-            x, y = ((args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None
+            x, y = ((args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None and not _agent_tidy_session(canvas)
                     else _agent_beat_place(canvas, args.get("inputs") or (),
                                            _AGENT_BEAT_TABLE_WIDTH, _AGENT_BEAT_TABLE_HEIGHT))
             node = _agent_beat_new_table_node(args.get("title"), args["columns"], args["rows"], x, y)
@@ -43091,7 +43135,7 @@ def _agent_beat_create_table_batch_run(args):
         deferred_run = requested_run and deferred
         params = _agent_beat_batch_params(args["media"], args.get("settings") or {})
         w, h = _AGENT_BEAT_SIZE.get("video" if args["media"] == "video" else "image", (240, 240))
-        x, y = ((args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None
+        x, y = ((args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None and not _agent_tidy_session(canvas)
                 else _agent_beat_place(canvas, [table["id"]], w, h))
         node = _agent_beat_new_batch_node(args["media"], args.get("title"), args.get("prompt"), params,
                                           x, y, autorun=False)
@@ -43223,7 +43267,8 @@ def _agent_beat_batch_generate_run(args):
         if blocked:
             batch["data"].pop("agentRun", None)
             batch["data"].pop("agentPending", None)
-        elif deferred_run:
+        elif deferred_run or not requested_run:
+            # 只建不跑也是待生成：打标记，收尾才会出「待生成」卡片（和 create_node 同口径）
             batch["data"]["agentPending"] = True
         elif requested_run:
             batch["data"]["agentRun"] = _agent_beat_batch_run_flag(args["media"], params)
@@ -44640,7 +44685,7 @@ def _agent_tool_create_node_run_classic(args):
             w, h = _AGENT_BEAT_SIZE.get(kind, (240, 240))
             # inputs 之前对 BEAT 是静默忽略的：模型以为连好了，实际画布上没有线；分组/堆叠还会被拆成组员
             explicit_inputs = _agent_beat_normalize_inputs(canvas, args.get("inputs"))
-            x, y = (args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None else _agent_beat_place(canvas, explicit_inputs, w, h)
+            x, y = (args["x"], args["y"]) if args.get("x") is not None and args.get("y") is not None and not _agent_tidy_session(canvas) else _agent_beat_place(canvas, explicit_inputs, w, h)
             # 生成类节点的提示词按真实连线补 @ 引用；文本节点正文是文档本身，不塞记号（画布只解析提示词里的引用）
             prompt_text = text if kind in ("image", "video") else ""
             if prompt_text:
@@ -44648,6 +44693,9 @@ def _agent_tool_create_node_run_classic(args):
             node = _agent_beat_new_node(kind, x, y, title=title, prompt=prompt_text,
                                         text=text if kind == "text" else "", url=url, uploaded=bool(url),
                                         manual=(kind == "text"))
+            if kind in ("image", "video", "audio") and prompt_text.strip() and not url:
+                # 写好提示词、还没出结果的生成节点 = 待生成：和 generate 延后同一标记，收尾才会出「待生成」卡片
+                node.setdefault("data", {})["agentPending"] = True
             canvas.setdefault("nodes", []).append(node)
             conns = canvas.setdefault("connections", [])
             for src in explicit_inputs:
@@ -45133,7 +45181,9 @@ def _agent_tool_update_node_run_classic(args):
                     gen["hist"], gen["hi"] = hist, len(hist) - 1
                     node["text"] = str(new_text)[:4000]
                 else:
-                    gen["prompt"] = str(new_text)
+                    # 改提示词也把 @ 引用规范成正文里的 @{id}（和建节点同一套）
+                    gen["prompt"] = _agent_beat_prompt_with_mentions(
+                        str(new_text), canvas, _agent_upstream_ids(canvas, node_id, kinds=("input", "flow")))
             for key in ("x", "y"):
                 if key in args:
                     node[key] = args[key]
@@ -56734,10 +56784,10 @@ _AGENT_RUN_SYSTEM_PROMPT = (
     "工具参数 node_id / from / to / inputs 可以直接写编号。用户说「图3」就是 alias=图3 的节点；"
     "说「刚才那张 / 上一个」时，先看「最近改动的节点」，再看选中的节点。\n"
     "16) 画布能建的节点：提示词、图片生成、视频生成、纯文本、多维表格（table，一行一条提示词）、批量生成（batch，接在表格后逐行出图/视频）。"
-    "用户点名要用哪种节点就必须用哪种，不能换成别的做法：说「多维表格 / 表格 / 批量 / 每行一张 / 做 N 个不同版本、场景、文案、角色」时，"
+    "用户点名要用哪种节点就必须用哪种，不能换成别的做法：说「多维表格 / 表格 / 批量 / 批量生成」时，"
     "用 batch_generate 一步建好表格和批量节点并开跑（每个版本写成一行完整提示词，共同的风格放 common_prompt，参考图放 inputs），"
     "不要拆成多次 generate_image 点对点出图；改表格内容用 update_node.rows / append_rows，再跑用 run_batch。"
-    "只有一张图、或用户明确要分开的节点时，才用 generate_image / run_generation。\n"
+    "用户没说批量 / 表格时不要建表格：要几张（包括 N 个不同版本、场景、角色）就逐个 generate_image / create_node(type=image) 建几个普通图片节点。\n"
     "17) 方案里每步的 description 写给不懂技术的人看：一句话说清「对哪个节点做什么」（如「新建表格，写入 6 行海报文案」「把图3 的比例改成 16:9」），"
     "不出现工具名、参数名和节点 ID。intent 写成用户能直接看懂的一句话目标。\n"
     "18) 流程模板：用户说「存成模板 / 存个流程」时用 save_template（node_ids 用选中的节点）；问「有哪些模板」用 list_templates 后直接回答；"
@@ -59838,7 +59888,7 @@ def agent_thread_append(canvas_id, records, touched=None, thread_id=""):
                     continue
                 item = {"role": rec.get("role") or "assistant", "text": str(rec["text"])[:4000], "at": now}
                 for key in ("run_id", "actions", "think", "self_check", "plan", "plan_status", "nodes", "reviews",
-                            "reasoning", "reasoning_truncated", "thinking_duration_ms", "skill"):
+                            "reasoning", "reasoning_truncated", "thinking_duration_ms", "skill", "origin"):
                     if rec.get(key):
                         item[key] = rec[key]
                 if rec.get("took") is not None:
@@ -62742,11 +62792,11 @@ _AGENT_BEAT_SYSTEM_PROMPT = (
     '\n'
     '# 画布知识（BEAT）\n'
     '- 节点种类：image / video / audio（生成或上传的素材）、text（文本节点，正文在 text 字段，也能当提示词接给下游）、group（分组）、table（多维表格）、timeline（剪辑时间线）。image_urls / video_urls / audio_urls 是节点结果的真实地址；用户说「用这张图 / 产品图」时把这些地址放进 generate_image / generate_video 的 reference_urls。\n'
-    '- 本画布支持多维表格批量（表格的每条素材来源 = 一列「输入 N」，每行一条完整提示词，画布逐行出图 / 视频）：用户要「多维表格 / 表格 / 批量 / 每行一张 / N 个不同版本」时，不要拆成 N 个 generate_image。稳妥做法：先 create_node(type=table, rows=[...], inputs=[素材节点或分组], input_modes={{...}}) 建表，再用 review_table 自检（行数 / 通道 / 「输入 N」编号 / 参考图上限），没问题后 create_node(type=batch, inputs=[表格], media=image|video, run=false) 接批量节点，再用 run_batch 开跑；要一步到位就用 batch_generate(rows=..., inputs=..., input_modes=..., settings=...)。\n'
+    '- 本画布支持多维表格批量（表格的每条素材来源 = 一列「输入 N」，每行一条完整提示词，画布逐行出图 / 视频）：只有用户明确说「多维表格 / 表格 / 批量 / 批量生成」时才建表格，这时不要拆成 N 个 generate_image；没说就要几张建几个普通图片节点，不要随便建表格。稳妥做法：先 create_node(type=table, rows=[...], inputs=[素材节点或分组], input_modes={{...}}) 建表，再用 review_table 自检（行数 / 通道 / 「输入 N」编号 / 参考图上限），没问题后 create_node(type=batch, inputs=[表格], media=image|video, run=false) 接批量节点，再用 run_batch 开跑；要一步到位就用 batch_generate(rows=..., inputs=..., input_modes=..., settings=...)。\n'
     '- **建表时必须一起写 input_modes**（key=input-1、input-2…，值 sequence=逐行 / all=全部 / shared=沿用）：每行会变的那组（一行一个场景 / 人物）写 sequence；同一主体的三视图、姿势、多角度、白底产品图整组每行都要用，写 all。不写默认全是「沿用」——每行每条通道只发 1 张，整组参考会丢，产品图就会「分开 / 没有」。不要让用户事后点表头补。流程模板仍然不支持。\n'
     '- 自动审查报错（status=needs_fix）时：用 update_node 改表格的 rows / input_modes 修好，再 run_batch。批量已经跑完或正在跑就不要再对批量节点 run_generation（画布会把整批重跑、重复扣费），直接汇报结果。\n'
     '- **分组 / 堆叠节点 = 一组素材**（快照里 group: true、group_kind、group_size；堆叠另有 stack: true）：普通分组是一组成员（画布按位置排序），堆叠是同一批素材（同产品多角度 / 同风格，保持叠内顺序）。用户说「用这组 / 这几张 / 这些白底图 / 用这组参考」时，每个生成节点都连**同一个分组节点本身**（inputs 写分组 id），或把组里全部图片 URL 放进 reference_urls；要 N 个版本就 N 个节点各自参考整组，不要一个生成节点配一张组员图，更不要按组员把分组拆开。只有用户明确说「每个版本用不同素材」时，才按版本分别连不同的组员。\n'
-    '- 写下游提示词时用 @{{节点id}} 引用上游（写 id，不写标题）；生成图片 / 视频时工具会自动把已连接输入的 @ 记号补到提示词末尾，你不用手写，也可以自己加。\n'
+    '- 写下游提示词时，在用到上游的那句话里直接写 @{{节点id}}（带花括号，写 id 不写标题），例如「以 @{{n_abc}} 的产品为主体」；不要在末尾另列「参考」清单，没提到的上游照样随连线发送。\n'
     '- **生成不会自动开始**：generate_image / generate_video / 配音节点 / run_generation / batch_generate / run_batch 只在画布上建好节点、写好提示词、连好线（返回 status=ready_to_generate）。本轮结束后系统会给用户一张「待生成卡片」，用户自己选模型、尺寸 / 分辨率后点执行才真正生成；所以一轮里把这一阶段要生成的节点全部建好（提示词写完整、参考素材连好），不要等生成结果，也不要用 check_task 轮询。\n'
     '- 用户执行生成后，系统会等结果、自动审查（图片直接看，视频看 3 帧），并问用户是否满意——这些系统会做，你不用管。用户下一条消息会告诉你满意（继续整体方案的下一阶段）还是哪里不满意（在原节点用 update_node 改提示词 / 参数，再 run_generation 交给用户确认；不要另建新节点）。\n'
     '- 不要提前对还没出结果的节点建时间线。\n'
@@ -64076,6 +64126,464 @@ def _agent_reply_id_titles(canvas_id):
     return titles
 
 
+def _agent_codex_pending_snapshot(req, bus):
+    """运行开始：记下画布上已经停在待生成（agentPending）的节点。收尾时不在这份名单里的待生成节点
+    就是本轮新建的（含 agent N 工人建的，工人的事件不在主运行总线上）。"""
+    if not isinstance(bus, dict):
+        return
+    try:
+        canvas = load_canvas(str((req or {}).get("canvas_id") or "").strip())
+    except Exception:
+        return
+    bus["_pending_before"] = sorted(
+        str(n.get("id")) for n in (canvas.get("nodes") or [])
+        if isinstance(n, dict) and isinstance(n.get("data"), dict) and n["data"].get("agentPending"))
+    # 收尾排版只动本轮新建的节点：记下开跑前已有的全部节点 id
+    bus["_nodes_before"] = sorted(str(n.get("id")) for n in (canvas.get("nodes") or [])
+                                  if isinstance(n, dict) and n.get("id"))
+    canvas_id = str(canvas.get("id") or "")
+    if canvas_id:
+        # 锚点：本轮 @ 到的和选中的节点（模型先建节点、后连线时，新节点就先排在它们右边）
+        focus = (req or {}).get("focus") if isinstance((req or {}).get("focus"), dict) else {}
+        anchors = [str(i) for i in (focus.get("selected_node_ids") or [])]
+        for text in ((req or {}).get("instruction"), (req or {}).get("thread_text")):
+            anchors += [m.group(1) for m in _AGENT_BEAT_MENTION_RE.finditer(str(text or ""))]
+        existing = set(bus["_nodes_before"])
+        _AGENT_TIDY_SESSIONS[canvas_id] = {"before": frozenset(existing), "slots": {},
+                                           "anchors": [a for i, a in enumerate(anchors)
+                                                       if a in existing and a not in anchors[:i]]}
+        bus["_tidy_session"] = True
+
+
+# ── Codex 收尾：本轮新建节点自动排版（右侧按层级分列 + 同源多张自动分组 / 同提示词自动堆叠）──
+_AGENT_TIDY_GAP_X = 120          # 列间距
+_AGENT_TIDY_GAP_Y = 56           # 同列上下间距（留出节点标题行）
+_AGENT_TIDY_GROUP_MIN = 3        # 同一上游、同类型 ≥3 个 → 自动收成分组
+_AGENT_TIDY_GRID_COLS = 3        # 自动分组里每行几个
+_AGENT_TIDY_GRID_GAP = 40
+_AGENT_TIDY_GROUP_HEAD = 22      # 分组左上角「N 个节点」小标签的位置，别压住第一排组员的标题
+_AGENT_TIDY_KIND_LABEL = {"image": "图片", "video": "视频", "audio": "音频"}
+
+
+# 运行排版会话：画布 id → 开跑前已有的节点 id。主运行开始登记、收尾清掉；
+# 期间（含 agent N 工人）新建的节点直接落到最终位置，收尾只补分组 / 堆叠，不再整体挪动。
+_AGENT_TIDY_SESSIONS = {}
+
+
+def _agent_tidy_session(canvas):
+    if str(os.environ.get("NOVAI_AGENT_TIDY") or "1").strip() == "0":
+        return None
+    return _AGENT_TIDY_SESSIONS.get(str((canvas or {}).get("id") or ""))
+
+
+def _agent_tidy_overlaps(x, y, w, h, boxes, gap):
+    return any(x < b[0] + b[2] + gap and b[0] < x + w + gap and y < b[1] + b[3] + gap and b[1] < y + h + gap
+               for b in boxes)
+
+
+def _agent_tidy_clear_spot(x, y, w, h, boxes, gap=40):
+    """矩形 (x, y, w, h) 撞到 boxes 时，整体右移或下移到空处，取挪得少的那个。"""
+    def _shift(axis):
+        off = 0.0
+        for _ in range(40):
+            ox, oy = (off, 0.0) if axis == "x" else (0.0, off)
+            need = 0.0
+            for bx, by, bw, bh in boxes:
+                if _agent_tidy_overlaps(x + ox, y + oy, w, h, [(bx, by, bw, bh)], gap):
+                    need = max(need, (bx + bw + gap - (x + ox)) if axis == "x" else (by + bh + gap + 24 - (y + oy)))
+            if need <= 0:
+                return off
+            off += need
+        return off
+
+    dx = _shift("x")
+    if not dx:
+        return x, y
+    dy = _shift("y")
+    return (x + dx, y) if dx <= dy else (x, y + dy)
+
+
+def _agent_run_place(canvas, session, near_ids, w, h):
+    """运行中新建节点的落点（直接是最终位置）：
+    - 上游 = 这次建节点给的 inputs；没给（模型先建后连线）就用本轮 @ / 选中的节点当锚点；
+    - 同一组上游的兄弟节点按 3 个一行排开：第一个定位，后面的依次往右、满 3 个换行；
+    - 第一个放在上游右侧，预留一整行 + 分组边距的空位，撞到别的节点就整块右移 / 下移；
+    - 连锚点都没有时返回 None（走原来的就近落点）。"""
+    nodes = [n for n in (canvas.get("nodes") or []) if isinstance(n, dict) and n.get("id")]
+    by_id = {str(n["id"]): n for n in nodes}
+    parents = [str(i) for i in (near_ids or ()) if str(i) in by_id]
+    if not parents:
+        parents = [str(i) for i in session.get("anchors") or () if str(i) in by_id]
+    if not parents:
+        return None
+    key = tuple(sorted(set(parents)))
+    slots = session.setdefault("slots", {})
+    pad, gap = _CANVAS_ACTION_GROUP_PAD, _AGENT_TIDY_GRID_GAP
+    head = pad + 10 + _AGENT_TIDY_GROUP_HEAD
+    boxes = [_agent_node_box(n) for n in nodes]
+    slot = slots.get(key)
+    if slot:
+        cw, ch = max(slot["w"], w), max(slot["h"], h)
+        i = slot["n"]
+        x = slot["x"] + (i % _AGENT_TIDY_GRID_COLS) * (cw + gap)
+        y = slot["y"] + (i // _AGENT_TIDY_GRID_COLS) * (ch + gap)
+        slot["n"] = i + 1
+        if not _agent_tidy_overlaps(x, y, w, h, boxes, 20):
+            return round(x), round(y)
+        return _agent_free_position(canvas, x, y, w, h)
+    anchor = [_agent_node_box(by_id[p]) for p in key]
+    left = max(b[0] + b[2] for b in anchor) + _AGENT_TIDY_GAP_X
+    top = min(b[1] for b in anchor)
+    block_w = _AGENT_TIDY_GRID_COLS * w + (_AGENT_TIDY_GRID_COLS - 1) * gap + 2 * pad
+    block_h = h + head + pad
+    # 别的兄弟行预留的整行也算占用（还没建满的空位不能被别的节点抢）
+    for other in slots.values():
+        cols = _AGENT_TIDY_GRID_COLS
+        rows = max(1, (other["n"] + cols - 1) // cols)
+        boxes.append((other["x"] - pad, other["y"] - head,
+                      cols * other["w"] + (cols - 1) * gap + 2 * pad, rows * (other["h"] + gap) + head))
+    bx, by = _agent_tidy_clear_spot(left, top, block_w, block_h, boxes, 40)
+    x, y = round(bx + pad), round(by + head)
+    slots[key] = {"x": x, "y": y, "w": w, "h": h, "n": 1}
+    return x, y
+
+
+def _agent_tidy_grid_cols(count):
+    """自动分组的列数：≤3 个排一行，4 个排 2×2，再多每行 3 个。"""
+    if count <= _AGENT_TIDY_GRID_COLS:
+        return max(1, count)
+    return 2 if count == 4 else _AGENT_TIDY_GRID_COLS
+
+
+def _agent_tidy_common_title(nodes):
+    titles = [_agent_beat_title(n) for n in nodes]
+    titles = [t for t in titles if t]
+    if len(titles) == len(nodes) and titles:
+        prefix = os.path.commonprefix(titles)
+        prefix = re.sub(r"[\s\d#·・\-_—:：,，.。/（(]+$", "", prefix).strip()
+        if len(prefix) >= 2:
+            return prefix
+    kind = str(nodes[0].get("kind") or "")
+    return "%s ×%d" % (_AGENT_TIDY_KIND_LABEL.get(kind, "节点"), len(nodes))
+
+
+def _agent_tidy_new_nodes(canvas, before_ids, move=True):
+    """把本轮新建（不在 before_ids 里）的节点排整齐，原地改 canvas；返回 {"moved": n, "groups": [...]}。
+
+    规则：
+    - 只动本轮新建的节点 / 分组，用户原有节点一个不动；原有分组里的新节点也不动。
+    - 以新节点连到的老节点为锚，放在锚点右侧；按连线层级分列（文本 → 图 → 视频…从左到右），
+      同列从上到下排，间距固定；整块撞到老节点就整体下移到空处。
+    - 同一上游、同类型（图 / 视频 / 音频）≥3 个兄弟节点 → 自动收成分组（3 列网格）；
+      其中提示词完全相同的 ≥2 个（同一画面的多个版本）→ 收成堆叠。已经在分组里的不再收。"""
+    nodes = [n for n in (canvas.get("nodes") or []) if isinstance(n, dict) and n.get("id")]
+    by_id = {str(n["id"]): n for n in nodes}
+    before_ids = set(before_ids or ())
+    owner = {}
+    for n in nodes:
+        if str(n.get("kind") or "") == "group":
+            for cid in n.get("children") or []:
+                owner[str(cid)] = n
+    order = {str(n["id"]): i for i, n in enumerate(nodes)}
+    units, unit_of = {}, {}
+    for n in nodes:
+        nid = str(n["id"])
+        if nid in before_ids or str(n.get("kind") or "") == "group":
+            continue
+        g = owner.get(nid)
+        if g is not None:
+            gid = str(g["id"])
+            if gid in before_ids:
+                continue
+            units.setdefault(gid, {"id": gid, "group": g, "members": []})["members"].append(n)
+            unit_of[nid] = gid
+        else:
+            units[nid] = {"id": nid, "group": None, "members": [n]}
+            unit_of[nid] = nid
+    if not units:
+        return {"moved": 0, "groups": []}
+    for gid, unit in units.items():
+        g = unit["group"]
+        if g is not None:
+            for cid in g.get("children") or []:
+                unit_of.setdefault(str(cid), gid)
+
+    parents = {uid: [] for uid in units}
+    for conn in canvas.get("connections") or []:
+        if not isinstance(conn, dict):
+            continue
+        src, dst = str(conn.get("from") or ""), str(conn.get("to") or "")
+        target = unit_of.get(dst) or (dst if dst in units else None)
+        if not target or src not in by_id:
+            continue
+        parent = unit_of.get(src) or (src if src in units else src)
+        if parent != target and parent not in parents[target]:
+            parents[target].append(parent)
+
+    depth = {}
+
+    def _depth(uid, seen=()):
+        if uid in depth:
+            return depth[uid]
+        if uid in seen:
+            return 1
+        ups = [p for p in parents.get(uid, []) if p in units]
+        d = 1 + max((_depth(p, seen + (uid,)) for p in ups), default=0)
+        depth[uid] = d
+        return d
+
+    for uid in units:
+        _depth(uid)
+
+    # 同列、同一组上游、同类型的单个节点 → 自动分组 / 堆叠
+    groups_made = []
+    clusters = {}
+    for uid, unit in units.items():
+        if unit["group"] is not None:
+            continue
+        n = unit["members"][0]
+        kind = str(n.get("kind") or "")
+        if kind not in _AGENT_TIDY_KIND_LABEL:
+            continue
+        key = (depth[uid], kind, tuple(sorted(parents[uid])))
+        clusters.setdefault(key, []).append(uid)
+    for key, uids in clusters.items():
+        uids.sort(key=lambda u: order.get(u, 0))
+        by_prompt = {}
+        for u in uids:
+            prompt = str((_agent_beat_gen(by_id[u]) or {}).get("prompt") or "").strip()
+            if prompt:
+                by_prompt.setdefault(prompt, []).append(u)
+        stacked = set()
+        for same in by_prompt.values():
+            if len(same) >= 2:
+                stacked.update(same)
+                groups_made.append(("stack", same))
+        rest = [u for u in uids if u not in stacked]
+        if len(rest) >= _AGENT_TIDY_GROUP_MIN:
+            groups_made.append(("group", rest))
+    made = []
+    for mode, members in groups_made:
+        member_nodes = [by_id[u] for u in members]
+        gnode = {"id": ("s" if mode == "stack" else "g") + uuid.uuid4().hex[:10], "kind": "group",
+                 "x": 0, "y": 0, "w": 240, "h": 240,
+                 "text": _agent_tidy_common_title(member_nodes),
+                 "children": [str(n["id"]) for n in member_nodes], "agentLayout": True}
+        if mode == "stack":
+            gnode["data"] = {"stack": True}
+        canvas.setdefault("nodes", []).append(gnode)
+        by_id[gnode["id"]] = gnode
+        order[gnode["id"]] = min(order.get(u, 0) for u in members)
+        ups = []
+        for u in members:
+            for p in parents.pop(u, []):
+                if p not in ups:
+                    ups.append(p)
+            units.pop(u, None)
+            unit_of[u] = gnode["id"]
+        units[gnode["id"]] = {"id": gnode["id"], "group": gnode, "members": member_nodes, "fresh": mode}
+        parents[gnode["id"]] = ups
+        depth[gnode["id"]] = depth.pop(members[0])
+        for u in members[1:]:
+            depth.pop(u, None)
+        for plist in parents.values():
+            for i, p in enumerate(plist):
+                if p in members:
+                    plist[i] = gnode["id"]
+        made.append({"node_id": gnode["id"], "mode": mode, "title": gnode["text"], "member_ids": list(members)})
+
+    def _box(n):
+        x, y, w, h = _agent_node_box(n)
+        return float(x), float(y), float(w), float(h)
+
+    pad = _CANVAS_ACTION_GROUP_PAD
+    if not move:
+        # 节点建的时候已经落在最终位置：堆叠收到第一张的位置，分组按组员现在的位置套框
+        moved = 0
+        for item in made:
+            unit = units[item["node_id"]]
+            g, members = unit["group"], unit["members"]
+            boxes = [_box(m) for m in members]
+            if unit.get("fresh") == "stack":
+                x, y, w, h = boxes[0]
+                for m in members[1:]:
+                    if (m.get("x"), m.get("y")) != (members[0].get("x"), members[0].get("y")):
+                        moved += 1
+                    m["x"], m["y"] = members[0].get("x"), members[0].get("y")
+                g["x"], g["y"], g["w"], g["h"] = round(x), round(y), round(w), round(h)
+            else:
+                x = min(b[0] for b in boxes) - pad
+                y = min(b[1] for b in boxes) - pad - 10 - _AGENT_TIDY_GROUP_HEAD
+                g["x"], g["y"] = round(x), round(y)
+                g["w"] = round(max(b[0] + b[2] for b in boxes) - x + pad)
+                g["h"] = round(max(b[1] + b[3] for b in boxes) - y + pad)
+        return {"moved": moved, "groups": made}
+
+    def _size(unit):
+        g, members = unit["group"], unit["members"]
+        if g is None:
+            return _box(members[0])[2:]
+        if unit.get("fresh") == "stack":
+            return _box(members[0])[2:]
+        if unit.get("fresh") == "group":
+            cols = _agent_tidy_grid_cols(len(members))
+            rows = (len(members) + cols - 1) // cols
+            cw = max(_box(m)[2] for m in members)
+            ch = max(_box(m)[3] for m in members)
+            return (cols * cw + (cols - 1) * _AGENT_TIDY_GRID_GAP + 2 * pad,
+                    rows * ch + (rows - 1) * _AGENT_TIDY_GRID_GAP + 2 * pad + 10 + _AGENT_TIDY_GROUP_HEAD)
+        return _box(g)[2:]
+
+    def _place(unit, x, y):
+        g, members = unit["group"], unit["members"]
+        moved = 0
+
+        def _set(n, nx, ny):
+            nonlocal moved
+            if abs(float(n.get("x") or 0) - nx) > 0.5 or abs(float(n.get("y") or 0) - ny) > 0.5:
+                moved += 1
+            n["x"], n["y"] = round(nx), round(ny)
+
+        if g is None:
+            _set(members[0], x, y)
+        elif unit.get("fresh") == "stack":
+            w, h = _box(members[0])[2:]
+            for m in members:
+                _set(m, x, y)
+            g["x"], g["y"], g["w"], g["h"] = round(x), round(y), round(w), round(h)
+        elif unit.get("fresh") == "group":
+            cols = _agent_tidy_grid_cols(len(members))
+            cw = max(_box(m)[2] for m in members)
+            ch = max(_box(m)[3] for m in members)
+            for i, m in enumerate(members):
+                _set(m, x + pad + (i % cols) * (cw + _AGENT_TIDY_GRID_GAP),
+                     y + pad + 10 + _AGENT_TIDY_GROUP_HEAD + (i // cols) * (ch + _AGENT_TIDY_GRID_GAP))
+            w, h = _size(unit)
+            g["x"], g["y"], g["w"], g["h"] = round(x), round(y), round(w), round(h)
+        else:
+            gx, gy = _box(g)[:2]
+            dx, dy = x - gx, y - gy
+            g["x"], g["y"] = round(x), round(y)
+            for cid in g.get("children") or []:
+                c = by_id.get(str(cid))
+                if c is not None:
+                    _set(c, float(c.get("x") or 0) + dx, float(c.get("y") or 0) + dy)
+        return moved
+
+    unit_ids = set(units)
+    moving = set()
+    for unit in units.values():
+        moving.update(str(m["id"]) for m in unit["members"])
+        if unit["group"] is not None:
+            moving.add(unit["id"])
+            moving.update(str(c) for c in unit["group"].get("children") or [])
+    olds = [n for n in nodes if str(n["id"]) not in moving and str(n["id"]) not in unit_ids]
+    anchors = [by_id[p] for uid in units for p in parents.get(uid, []) if p not in units and p in by_id]
+    if not anchors and olds:
+        anchors = [max(olds, key=_agent_place_newness)]
+    if anchors:
+        boxes = [_box(a) for a in anchors]
+        left = max(b[0] + b[2] for b in boxes) + _AGENT_TIDY_GAP_X
+        top = min(b[1] for b in boxes)
+    else:
+        left, top = 0.0, 0.0
+
+    columns = {}
+    for uid in units:
+        columns.setdefault(depth.get(uid, 1), []).append(uid)
+    placed_y = {}
+    layout = {}
+    x = left
+    for d in sorted(columns):
+        col = columns[d]
+
+        def _key(uid):
+            ys = []
+            for p in parents.get(uid, []):
+                if p in placed_y:
+                    ys.append(placed_y[p])
+                elif p in by_id and p not in units:
+                    ys.append(_box(by_id[p])[1])
+            return (min(ys) if ys else float("inf"), order.get(uid, 0))
+
+        col.sort(key=_key)
+        width = max(_size(units[u])[0] for u in col)
+        y = top
+        for uid in col:
+            w, h = _size(units[uid])
+            layout[uid] = (x, y, w, h)
+            placed_y[uid] = y
+            y += h + _AGENT_TIDY_GAP_Y
+        x += width + _AGENT_TIDY_GAP_X
+
+    # 整块撞到老节点：整体右移或下移到空处，取挪得少的那个（各最多试 30 次）
+    old_boxes = [_box(n) for n in olds]
+    gap = 40
+
+    def _clear(axis):
+        off = 0.0
+        for _ in range(30):
+            need = 0.0
+            for (ux, uy, uw, uh) in layout.values():
+                ox, oy = (off, 0.0) if axis == "x" else (0.0, off)
+                for bx, by, bw, bh in old_boxes:
+                    if ux + ox < bx + bw + gap and bx < ux + ox + uw + gap \
+                            and uy + oy < by + bh + gap and by < uy + oy + uh + gap:
+                        need = max(need, (bx + bw + gap - (ux + ox)) if axis == "x"
+                                   else (by + bh + gap + 24 - (uy + oy)))
+            if need <= 0:
+                return off
+            off += need
+        return off
+
+    dx_shift = _clear("x")
+    dy_shift = _clear("y") if dx_shift else 0.0
+    shift_x, shift = (dx_shift, 0.0) if dx_shift <= dy_shift else (0.0, dy_shift)
+    moved = 0
+    for uid, (ux, uy, _, _) in layout.items():
+        moved += _place(units[uid], ux + shift_x, uy + shift)
+    return {"moved": moved, "groups": made}
+
+
+def _agent_tidy_new_overlap(canvas, before_ids):
+    """本轮新建的节点有没有压到别的节点（不算分组框）。"""
+    nodes = [n for n in (canvas.get("nodes") or []) if isinstance(n, dict) and n.get("id")
+             and str(n.get("kind") or "") != "group"]
+    fresh = [n for n in nodes if str(n["id"]) not in before_ids]
+    for a in fresh:
+        ab = _agent_node_box(a)
+        for b in nodes:
+            if b is a:
+                continue
+            if _agent_tidy_overlaps(ab[0], ab[1], ab[2], ab[3], [_agent_node_box(b)], 0):
+                return True
+    return False
+
+
+def _agent_codex_tidy_layout(req, bus):
+    """Codex 运行收尾：本轮新建的节点建的时候已经直接落在最终位置（_agent_run_place），这里只补分组 / 堆叠；
+    只有新节点压到了别的节点（例如运行中途画布被改乱）才整体重排一次。NOVAI_AGENT_TIDY=0 可关。"""
+    canvas_id = str((req or {}).get("canvas_id") or "").strip()
+    if isinstance(bus, dict) and bus.get("_tidy_session"):
+        _AGENT_TIDY_SESSIONS.pop(canvas_id, None)
+    if str(os.environ.get("NOVAI_AGENT_TIDY") or "1").strip() == "0" or not isinstance(bus, dict):
+        return None
+    before = bus.get("_nodes_before")
+    if not isinstance(before, list) or not canvas_id:
+        return None
+    try:
+        probe = load_canvas(canvas_id)
+        move = _agent_tidy_new_overlap(probe, set(before))
+        result = _agent_tidy_new_nodes(copy.deepcopy(probe), before, move=move)
+    except Exception:
+        return None
+    if not result.get("moved") and not result.get("groups"):
+        return result
+    _, result = _agent_mutate_canvas(canvas_id, lambda canvas: _agent_tidy_new_nodes(
+        canvas, before, move=_agent_tidy_new_overlap(canvas, set(before))))
+    return result
+
+
 def _agent_codex_pending_generation_plan(req, bus):
     """Codex 运行收尾：这次运行建好 / 改过、还停在待生成（agentPending）的节点 → 待生成卡片。
 
@@ -64086,7 +64594,9 @@ def _agent_codex_pending_generation_plan(req, bus):
     if not canvas_id or _agent_run_bus_pending_plan(bus):
         return None
     touched, ready = _agent_codex_touched_node_ids(bus)
-    if not touched and not ready:
+    before = (bus or {}).get("_pending_before") if isinstance(bus, dict) else None
+    before = set(before) if isinstance(before, list) else None
+    if not touched and not ready and before is None:
         return None
     try:
         canvas = load_canvas(canvas_id)
@@ -64104,7 +64614,8 @@ def _agent_codex_pending_generation_plan(req, bus):
         if data.get("agentRun") or _agent_node_has_media(node):
             continue
         # 两种来源：画布标了 agentPending 且本轮碰过；或工具结果明确「还没开跑」（Codex 调 MCP 时不打 agentPending）
-        if not ((data.get("agentPending") and node_id in touched) or node_id in ready):
+        fresh = isinstance(before, set) and node_id not in before
+        if not ((data.get("agentPending") and (node_id in touched or fresh)) or node_id in ready):
             continue
         pending.append({"node_id": node_id, "kind": kind})
     if not pending:
@@ -64112,6 +64623,19 @@ def _agent_codex_pending_generation_plan(req, bus):
     instruction = str(req.get("instruction") or "").strip()
     plan = _agent_generation_plan(canvas_id, pending[:24], instruction[:60])
     rows = (bus or {}).pop("_pending_rows", None) if isinstance(bus, dict) else None
+    rows = dict(rows or {})
+    # agent N 建的批量节点：事件里没有行数，按上游表格的行数补（一行一张）
+    by_id = _agent_nodes_by_id(canvas)
+    for item in pending:
+        nid = item["node_id"]
+        if nid in rows:
+            continue
+        for conn in canvas.get("connections") or []:
+            src = by_id.get(str((conn or {}).get("from") or "")) if (conn or {}).get("to") == nid else None
+            table = ((src or {}).get("data") or {}).get("table") if isinstance(src, dict) else None
+            if isinstance(table, dict) and isinstance(table.get("rows"), list) and len(table["rows"]) > 1:
+                rows[nid] = len(table["rows"])
+                break
     if plan and rows:
         # 批量节点一行一张：卡片标题「待生成 N 张」按行数算
         for node in plan.get("nodes") or []:
@@ -66573,6 +67097,9 @@ _agent_engine_manager.bind(
     memory_after_run=_agent_v2_memory_schedule,
     # Codex 收尾：本轮待生成节点 → 待生成卡片（「执行生成」走 /approve）
     pending_generation_plan=lambda req, bus: _agent_codex_pending_generation_plan(req, bus),
+    pending_snapshot=lambda req, bus: _agent_codex_pending_snapshot(req, bus),
+    # Codex 收尾：本轮新建节点排整齐（必要时自动分组 / 堆叠）
+    tidy_layout=lambda req, bus: _agent_codex_tidy_layout(req, bus),
     # 用户可见回复清洗：运行开始 / done 前各读一次画布的「节点 id → 标题」
     canvas_id_titles=lambda canvas_id: _agent_reply_id_titles(canvas_id),
     log=lambda text: print(text, flush=True),

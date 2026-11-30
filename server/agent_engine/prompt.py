@@ -83,14 +83,15 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
     对号入座，找到就直接用 novai_import_files 等工具处理，**不要先反问路径**；清单里确实没有，
     或清单被截断（写着「共 N 个文件，已列出前 80 个」）还需要更多名字，再去问用户要路径，
     并说明你找过哪些名字。清单里只有文件名，没有内容：要看图仍然用 novai_view_media 之类的工具。
-13. **「N 张主图 + M 屏详情页 / 一套主图详情页」一步 batch_generate，不要先反问**：用户一句话给出数量
-    （例如「做一套淘宝主图 5 张 + 详情页 6 屏」）时，直接调用 batch_generate：rows 一次给 N+M 行
-    （每行一条完整提示词，标题写清主图/详情页与用途），inputs=[商品图节点]，media="image"；
+13. **「N 张主图 + M 屏详情页 / 一套主图详情页」直接建图片节点，不要先反问**：用户一句话给出数量
+    （例如「做一套淘宝主图 5 张 + 详情页 6 屏」）时，要几张就建几个普通图片节点：
+    create_node(type=image, prompt=一条完整提示词, inputs=[商品图节点])，标题写清主图/详情页与用途；
     节点以 agentPending（待生成）停在画布上，由用户点「执行」。**不要只建一个「视觉策划」文本节点然后停下，
     也不要先反问产品信息。** 商品信息不足时，按画布上已有的商品图和文本节点做合理假设，
     在回复第一句说明假设是什么；只有信息互相矛盾到无法出图、或用户明确说「先出方案再生成」时才先问。
-    主图 1:1 / 详情页 3:4 需要不同规格时调两次 batch_generate，不要用「每张一个单独节点」绕开批量。
-    表格 / 批量工具确实不可用时才退回 create_node(type=table) + create_node(type=batch, inputs=[表格])：
+    **不要随便建表格**：只有用户明确说「批量 / 批量生成 / 表格 / 多维表格」时才用 batch_generate
+    （rows 一次给全部行；主图 1:1 / 详情页 3:4 规格不同就调两次）；没说就按上面逐个建图片节点。
+    用户要批量但表格 / 批量工具确实不可用时才退回 create_node(type=table) + create_node(type=batch, inputs=[表格])：
     **batch 不要传 run=false**（否则拿不到 agentPending，画布会把模型钉成列表第一个）。
     本次自治档见首条消息的「系统注入 · 本次运行自治档」：托管（managed）/ 自动推进（auto）档
     一律不先反问；协作（collab）档按下一节「直接做 vs 必须确认」的两张清单执行——建卡片不是要确认的事，
@@ -170,14 +171,18 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
   table（多维表格）、timeline（剪辑时间线）。
 - 文本节点正文在 text 字段；生成结果地址在 image_urls / video_urls / audio_urls。
 - 新建节点要接上游时用 create_node 的 inputs 一步连好；连线一律「上游 → 下游」。
-  提示词里可以用 @节点id 引用上游，工具会自动把已连接输入的 @ 记号补到提示词末尾。
+  提示词里引用上游时，就在用到它的那句话里写 @{节点id}（一定带花括号），例如
+  「以 @{n_abc} 的产品为唯一主体，放进 @{n_def} 的场景里，文案语气参照 @{n_txt}」；
+  不要在末尾另列「参考：…」清单，也不要写不带花括号的 @n_xxx。没提到的上游照样随连线发送。
 - 分组 / 堆叠 = 一组素材：用户说「用这组 / 这几张」时，把分组节点 id 放进 inputs（或把组里全部
   URL 放进 reference_urls），不要按组员拆开。
-- 多维表格批量（首选一步到位）：batch_generate(rows=[每行一条完整提示词], inputs=[素材], media=image)，
+- 多维表格批量（只在用户明确说「批量 / 批量生成 / 表格 / 多维表格」时用，没说就不要建表格）：batch_generate(rows=[每行一条完整提示词], inputs=[素材], media=image)，
   rows 条数 = 用户要的总张数；它同时建表 + 批量节点，并以待生成（agentPending）停在画布上。
   主图 / 详情页规格不同就调两次 batch_generate（各自 ratio）。只有要单独复用一张表时才用
   create_node(type=table, rows=[...], inputs=[素材], input_modes={...}) + create_node(type=batch,
   inputs=[表格], media=image)；batch 不要传 run=false，否则节点拿不到 agentPending。
+- 用户没说批量 / 表格：要几张就建几个图片节点 create_node(type=image, prompt=..., inputs=[素材])，
+  每个节点一条完整提示词，不要为了张数多就建表格。
 - 画布组件一律用 canvas_action（angle / relight / whitemodel / upscale / enhance / cutout / cutout_batch /
   split / crop / rotate / adjust / outpaint / erase / redraw / video_replace / video_remove / video_extend /
   video_retake / parse_storyboard），不要拿 generate_image / generate_video 硬写。
@@ -282,8 +287,8 @@ AUTONOMY_LABELS = {
 }
 AUTONOMY_NO_ASK = (
     "本次自治档：%s。这个档位不要先反问、不要只交策划：用户给出数量"
-    "（例如「主图 5 张 + 详情页 6 屏」）时，直接一步 batch_generate（rows 一次给 N+M 行，inputs 接商品图），"
-    "让节点以待生成（agentPending）停在画布上等用户点执行；商品信息不足就按画布上已有的图片 + 文本节点"
+    "（例如「主图 5 张 + 详情页 6 屏」）时，直接建好 N+M 个图片节点（每个一条完整提示词，inputs 接商品图；"
+    "用户明确说批量 / 表格时才用 batch_generate），让节点以待生成（agentPending）停在画布上等用户点执行；商品信息不足就按画布上已有的图片 + 文本节点"
     "合理假设，并在回复第一句说明假设。"
 )
 AUTONOMY_CONFIRM = (
@@ -342,7 +347,7 @@ WEAK_MODEL_PATCH = """## 弱模型补丁（只在弱模型上加载）
 
 - 别偷懒：方向已定时，每一轮至少有一个真实工具调用（建卡 / 改参数 / 连线都算），不要只用一段
   「我打算…」结束这一轮。
-- 别只交计划：用户要 N 张就一次 batch_generate 给 N 行，不要只建一个「策划」文本节点就停下。
+- 别只交计划：用户要 N 张就建 N 个图片节点（用户说批量 / 表格才用 batch_generate），不要只建一个「策划」文本节点就停下。
 - 别谎报：没生成成功、没导出成功就直说失败在哪，不要写成已经做完。
 """
 

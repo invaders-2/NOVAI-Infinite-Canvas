@@ -1499,6 +1499,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         register_run_facts(run_id, [folder], spec)
         registered = True
         runner = {"run_id": run_id, "canvas_id": spec.canvas_id, "engine": engine,
+                  # runner["thread_id"] 是引擎会话 id；写 NOVAI 线程要用这个
+                  "novai_thread_id": spec.thread_id,
                   "bus": bus, "started_at": time.time(), "thread_id": thread_id,
                   "interrupt_task": None, "reclaimed": False, "secrets": secrets,
                   # 运行模型令牌：收尾 / 空闲回收时要按它作废；model_calls 走 /v1/responses 记账
@@ -1510,6 +1512,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         ACTIVE[run_id] = runner
         undo_info = _dep_call("undo_start", run_id, spec.canvas_id, spec.instruction) or {}
         runner["undo_session_id"] = str((undo_info or {}).get("session_id") or "")
+        if spec.role != "worker":
+            # 记下开跑前画布上已有的待生成节点：收尾时 agent N（工人）新建的待生成节点也要进卡片，老的不重复
+            _dep_call("pending_snapshot", req, bus)
         bus["engine"] = {"name": ENGINE_CODEX, "thread_id": thread_id, "model": spec.model,
                          "approval_policy": spec.approval_policy, "sandbox": spec.sandbox,
                          "cwd": folder, "undo_session_id": runner["undo_session_id"]}
@@ -1540,7 +1545,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         # 用户消息先写 NOVAI 线程：刷新页面后这一轮还在
         runner["thread_user_appended"] = bool(_dep_call(
             "thread_append", spec.canvas_id,
-            [{"role": "user", "text": spec.instruction, "run_id": run_id}], spec.thread_id))
+            # 和老路径一致：存给人看的那句（thread_text，技能记号留在原位），没有才退回发给模型的 instruction
+            [{"role": "user", "text": str(req.get("thread_text") or "").strip() or spec.instruction,
+              "skill": str(req.get("skill_name") or "").strip(), "run_id": run_id}], spec.thread_id))
         runner["last_message"] = ""
         runner["assistant_appended"] = False
         _ensure_sweeper()
@@ -1640,6 +1647,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             # 本轮建好、还停在待生成的节点：收成待生成卡片（与内置引擎同一份方案），done 之前发出；
             # 同时记到线程回复上，刷新页面后卡片还在（批准时 _agent_thread_mark_plan 会摘掉）
             gen_plan = None
+            if spec.role != "worker":
+                # 本轮新建的节点排整齐（右侧分列、同源多张自动分组 / 堆叠），done 之前落盘，前端收尾刷新就能看到
+                _dep_call("tidy_layout", req, bus)
             if spec.role != "worker" and str(payload.get("status") or "") in ("ok", "finished", "done", ""):
                 gen_plan = _dep_call("pending_generation_plan", req, bus)
                 if isinstance(gen_plan, dict) and gen_plan.get("steps"):
@@ -1817,6 +1827,16 @@ async def approval(run_id: str, approval_id: str, allow: bool, amount: int = 0) 
     return {"ok": bool(handled), "code": "" if handled else "approval_not_found"}
 
 
+def _persist_steer(runner: Dict[str, Any], run_id: str, text: str) -> None:
+    """运行中补充也写进 NOVAI 线程（origin=steer）：刷新页面后这条补充还在，排在本轮回复之前。"""
+    try:
+        _dep_call("thread_append", runner.get("canvas_id") or "",
+                  [{"role": "user", "text": text, "run_id": run_id, "origin": "steer"}],
+                  runner.get("novai_thread_id") or "")
+    except Exception as exc:  # 写线程失败不影响补充本身
+        _log("[engine] 补充写线程失败：%r" % (exc,))
+
+
 async def interrupt(run_id: str, message: str = "") -> Dict[str, Any]:
     runner = ACTIVE.get(str(run_id or "").strip())
     if runner is None:
@@ -1837,6 +1857,7 @@ async def interrupt(run_id: str, message: str = "") -> Dict[str, Any]:
             _log("[engine] turn/steer 异常，回落 interrupt：%r" % (exc,))
             steered = False
         if steered:
+            _persist_steer(runner, run_id, text)
             return {"ok": True, "thread_id": engine.thread_id, "turn_id": engine.turn_id,
                     "mode": "steer"}
     # 插话 = interrupt(message)：被中断旧 turn 的 done 不能当整次运行结束，先吞一次
@@ -1844,6 +1865,8 @@ async def interrupt(run_id: str, message: str = "") -> Dict[str, Any]:
         runner["continuation_pending"] = True
     task = asyncio.ensure_future(engine.interrupt(message=message))
     runner["interrupt_task"] = task
+    if text:
+        _persist_steer(runner, run_id, text)
     return {"ok": True, "thread_id": engine.thread_id, "turn_id": engine.turn_id,
             "mode": "interrupt" if message else "stop"}
 

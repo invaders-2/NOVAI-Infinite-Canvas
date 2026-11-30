@@ -87,35 +87,45 @@ class MentionIdsTests(unittest.TestCase):
 
 
 class PromptWithMentionsTests(unittest.TestCase):
-    def test_appends_tokens_and_keeps_original(self):
+    """2026-11-30 用户定：@ 引用就地写在正文里，不再在末尾补「参考：@{…}」。"""
+
+    def test_no_trailing_reference_line(self):
         cv = canvas()
         out = main._agent_beat_prompt_with_mentions("冷光棚拍，产品居中", cv, ["p1", "grp", "txt1"])
-        self.assertTrue(out.startswith("冷光棚拍，产品居中"))
-        self.assertTrue(out.endswith("参考：@{p1} @{grp} @{txt1}"))
+        self.assertEqual(out, "冷光棚拍，产品居中")
+        self.assertEqual(main._agent_beat_prompt_with_mentions("", cv, ["grp"]), "")
 
     def test_no_inputs_leaves_prompt_untouched(self):
         cv = canvas()
         self.assertEqual(main._agent_beat_prompt_with_mentions("冷光棚拍", cv, []), "冷光棚拍")
         self.assertEqual(main._agent_beat_prompt_with_mentions("冷光棚拍", cv, None), "冷光棚拍")
 
-    def test_existing_token_is_not_duplicated(self):
+    def test_valid_braced_token_kept_in_place(self):
         cv = canvas()
-        prompt = "用 @{grp} 出的产品做一张海报"
-        self.assertEqual(main._agent_beat_prompt_with_mentions(prompt, cv, ["grp"]), prompt)
+        prompt = "用 @{grp} 出的产品做一张海报，文案按 @{txt1#海报1} 写"
+        self.assertEqual(main._agent_beat_prompt_with_mentions(prompt, cv, ["grp", "txt1"]), prompt)
 
-    def test_unknown_ids_never_enter_prompt(self):
+    def test_bare_id_gets_braces(self):
         cv = canvas()
-        self.assertEqual(main._agent_beat_prompt_with_mentions("海报", cv, ["nope"]), "海报")
+        out = main._agent_beat_prompt_with_mentions("以 @p1 为唯一主体，放进 @vid1的节奏里", cv, ["p1"])
+        self.assertEqual(out, "以 @{p1} 为唯一主体，放进 @{vid1}的节奏里")
 
-    def test_empty_prompt_still_gets_tokens(self):
+    def test_title_of_connected_input_becomes_token(self):
         cv = canvas()
-        self.assertEqual(main._agent_beat_prompt_with_mentions("", cv, ["grp"]), "参考：@{grp}")
+        out = main._agent_beat_prompt_with_mentions("把 @普通分组 的产品放进 @堆叠 ，暖光", cv, ["grp", "stk"])
+        self.assertEqual(out, "把 @{grp} 的产品放进 @{stk} ，暖光")
 
-    def test_section_token_on_text_input_counts_as_mentioned(self):
+    def test_braced_title_becomes_token(self):
         cv = canvas()
-        prompt = "按 @{txt1#海报1} 写"
-        self.assertEqual(main._agent_beat_prompt_with_mentions(prompt, cv, ["txt1"]),
-                         prompt + "\n\n参考：@{txt1}")
+        self.assertEqual(main._agent_beat_prompt_with_mentions("参照 @{普通分组} 构图", cv, []), "参照 @{grp} 构图")
+
+    def test_unknown_ids_are_removed_not_left_raw(self):
+        cv = canvas()
+        out = main._agent_beat_prompt_with_mentions("海报 @{nope_1} 风格", cv, ["nope"])
+        self.assertNotIn("nope", out)
+        self.assertEqual(out, "海报 风格")
+        # 不是节点编号的 @（邮箱、账号）不动
+        self.assertEqual(main._agent_beat_prompt_with_mentions("联系 a@gmail.com", cv, []), "联系 a@gmail.com")
 
 
 class GenerateMentionsTests(unittest.TestCase):
@@ -143,7 +153,7 @@ class GenerateMentionsTests(unittest.TestCase):
             edges = [e["from"] for e in work["connections"] if e["to"] == result["node_id"]]
             self.assertEqual(edges, ["grp"], "第 %d 个生成节点应连分组本身" % (i + 1))
             gen = next(n for n in work["nodes"] if n["id"] == result["node_id"])["data"]["gen"]
-            self.assertIn("@{grp}", gen["prompt"])
+            self.assertNotIn("参考：", gen["prompt"])  # 不再在末尾补引用清单
             self.assertNotIn("refMode", gen)      # 不能设引用模式：漏 @ 会让输入被丢弃
         self.assertEqual(len(set(node_ids)), 5)
 
@@ -152,13 +162,14 @@ class GenerateMentionsTests(unittest.TestCase):
         edges = [e["from"] for e in work["connections"] if e["to"] == result["node_id"]]
         self.assertEqual(edges, ["stk"])
         gen = next(n for n in work["nodes"] if n["id"] == result["node_id"])["data"]["gen"]
-        self.assertIn("@{stk}", gen["prompt"])
+        self.assertNotIn("参考：", gen["prompt"])
 
     def test_reference_urls_also_produce_mentions(self):
         result, work = self._run(canvas(), [], [{"url": "/assets/p2.png"}])
         gen = next(n for n in work["nodes"] if n["id"] == result["node_id"])["data"]["gen"]
-        self.assertIn("@{p1}", gen["prompt"])
-        self.assertIn("@{p2}", gen["prompt"])
+        self.assertNotIn("参考：", gen["prompt"])
+        refs = [e["from"] for e in work["connections"] if e["to"] == result["node_id"]]
+        self.assertTrue(refs)  # 参考图照样连上，随连线发送
 
 
 class CreateNodeMentionsTests(unittest.TestCase):
@@ -178,8 +189,11 @@ class CreateNodeMentionsTests(unittest.TestCase):
                 patch.object(main, "_agent_mutate_canvas", side_effect=fake_mutate):
             result = main._agent_tool_create_node_run_classic(args)
         gen = next(n for n in made["canvas"]["nodes"] if n["id"] == result["node_id"])["data"]["gen"]
-        self.assertIn("@{grp}", gen["prompt"])
+        self.assertEqual(gen["prompt"], "影棚光")
         self.assertNotIn("refMode", gen)
+        # 写好提示词还没出图 = 待生成：收尾时才会出「待生成」卡片
+        node = next(n for n in made["canvas"]["nodes"] if n["id"] == result["node_id"])
+        self.assertTrue(node["data"].get("agentPending"))
 
     def test_text_node_body_is_not_polluted(self):
         cv = canvas()

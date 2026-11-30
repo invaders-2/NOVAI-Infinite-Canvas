@@ -3600,3 +3600,8 @@ body:has([data-tabledoc]) #pop{z-index:90}
 /* 抽屉里竖图太高会把字段挤到下面：限高 46vh，整张显示不裁，左右留底色 */
 .cn-root .tdd-cover:has(img){display:flex;justify-content:center}
 .cn-root .tdd-cover:has(img) img{width:auto;max-width:100%;max-height:46vh}
+
+/* 2026-11-30 用户：节点编辑器里的 @ 胶囊比文字高、名字只露两三个字。基础 vertical-align:.45em 把胶囊抬高约 8px，
+   改成 text-bottom 与正文同一条中线（实测差 0.7px）；名字放宽到 7em，超长才淡出。助手输入框另有自己的规则。 */
+.cn-root .pm-ed .pm-chip{vertical-align:text-bottom}
+.cn-root .pm-ed .pm-chip .pm-t{max-width:7em}

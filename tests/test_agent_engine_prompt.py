@@ -108,10 +108,10 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("prompt-version: " + engine_prompt.PROMPT_VERSION, self.text)
         self.assertNotIn("{version}", self.text)
 
-    def test_managed_autonomy_forbids_asking_and_demands_table_and_batch(self):
+    def test_managed_autonomy_forbids_asking_and_builds_plain_nodes(self):
         text = engine_prompt.autonomy_notice("managed")
         for needle in ("managed（托管）", "不要先反问", "不要只交策划", "batch_generate",
-                       "rows 一次给 N+M 行", "agentPending", "合理假设"):
+                       "N+M 个图片节点", "说批量 / 表格时才用", "agentPending", "合理假设"):
             self.assertIn(needle, text)
         auto = engine_prompt.autonomy_notice("auto")
         self.assertIn("auto（自动推进）", auto)
@@ -197,8 +197,8 @@ class PromptContractTests(unittest.TestCase):
     def test_managed_and_auto_blocks_are_byte_identical_to_the_old_contract(self):
         """托管 / 自动推进档的注入文案逐字不变（这次只改协作档语义）。"""
         managed = ("本次自治档：managed（托管）。这个档位不要先反问、不要只交策划：用户给出数量"
-                   "（例如「主图 5 张 + 详情页 6 屏」）时，直接一步 batch_generate（rows 一次给 N+M 行，"
-                   "inputs 接商品图），让节点以待生成（agentPending）停在画布上等用户点执行；商品信息不足"
+                   "（例如「主图 5 张 + 详情页 6 屏」）时，直接建好 N+M 个图片节点（每个一条完整提示词，inputs 接商品图；"
+                   "用户明确说批量 / 表格时才用 batch_generate），让节点以待生成（agentPending）停在画布上等用户点执行；商品信息不足"
                    "就按画布上已有的图片 + 文本节点合理假设，并在回复第一句说明假设。")
         auto = managed.replace("managed（托管）", "auto（自动推进）", 1)
         self.assertEqual(engine_prompt.autonomy_notice("managed"), managed)

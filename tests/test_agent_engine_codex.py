@@ -731,7 +731,7 @@ class ScenarioTests(EngineHarness):
         developer = starts[0]["params"]["developerInstructions"]
         self.assertIn("本次自治档：managed（托管）", developer)
         self.assertIn("不要先反问", developer)
-        self.assertIn("一步 batch_generate", developer)
+        self.assertIn("个图片节点", developer)
         turns = [row for row in rows
                  if row.get("event") == "request" and row.get("method") == "turn/start"]
         self.assertEqual(len(turns), 2)

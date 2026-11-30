@@ -275,7 +275,8 @@ class PromptRuleTests(unittest.TestCase):
         prompt = main._AGENT_BEAT_SYSTEM_PROMPT.format(
             tools_json="T", media_platforms_text="M", canvas_summary="C", history_text="", focus_text="F")
         self.assertIn("@{节点id}", prompt)
-        self.assertIn("工具会自动把已连接输入的 @ 记号补到提示词末尾", prompt)
+        self.assertIn("在用到上游的那句话里直接写 @{节点id}", prompt)
+        self.assertIn("不要在末尾另列「参考」清单", prompt)
 
 
 if __name__ == "__main__":

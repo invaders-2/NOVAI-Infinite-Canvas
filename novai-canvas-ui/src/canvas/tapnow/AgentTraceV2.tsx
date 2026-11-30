@@ -21,6 +21,7 @@ import type { AgentMsg, ToolStep } from "../canvas-next/agent/state";
 import { Icon } from "../canvas-next/ui/Icon";
 import { ThumbImg } from "../canvas-next/ui/thumb";
 import { BeatAvatar } from "../canvas-next/ui/BeatAvatar";
+import { useSmoothText } from "./smoothText";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle } from "./thinking/code-block";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "./thinking/trace";
 import { devDetails, fallbackTrace, formatSecs, redactText, stepMeta, stepTitle, subscribeDevDetails, traceOf, type TraceItem } from "./thinking/traceData";
@@ -243,11 +244,14 @@ function RetryBar({ step, error, skipped, onSkip, onRetryStep }: { step: ToolSte
 /** 思考行：运行中先「思考中 + 标题位 skeleton」，标题一到立刻换成标题；正文按块淡入；完成后只留摘要 */
 function ReasonRow({ item, open, onToggle, dev, now, startedAt, secsFallback }: { item: Extract<TraceItem, { kind: "reason" }>; open: boolean; onToggle: (open: boolean) => void; dev: boolean; now: number; startedAt: number; secsFallback: number }) {
     const ref = useRef<HTMLDivElement>(null);
-    const body = String(item.body || "");
     const live = !!item.live;
+    const rawBody = String(item.body || "");
+    // 思考展开的文字也逐字平滑追赶（和回复正文同一套）；标题、摘要仍按完整原文算
+    const { shown: bodyShown, typing: bodyTyping } = useSmoothText(rawBody, live);
+    const body = rawBody;
     const secs = live ? Math.max(Number(item.secs) || 0, (now - startedAt) / 1000) : Number(item.secs) || secsFallback || 0;
     const title = item.title || (item.reflect ? "反思" : "");
-    useEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [body]);
+    useEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [bodyShown]);
     // 没有摘要标题时标题位就是「思考中」，右侧只放秒数，避免「思考中 思考中 · 2.9 秒」
     // 定稿：标题「想了 N 秒」，后面灰字是摘要标题；有摘要正文就能点开看（原始推理原文仍只在开发者详情）
     const settledTitle = item.title || firstSentence(body);
@@ -268,7 +272,7 @@ function ReasonRow({ item, open, onToggle, dev, now, startedAt, secsFallback }: 
         <TraceCollapsibleTrigger className="ap2-trc-trigger">{line}</TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
             <div className={live ? "ap2-trc-rsn is-live" : "ap2-trc-rsn"} ref={ref} data-trace-reason aria-live={live ? "polite" : undefined}>
-                {body ? <FadeText text={body} /> : (live ? "…" : "这次没有返回推理内容。")}
+                {body ? <span data-typing={bodyTyping ? "1" : undefined}>{bodyShown}</span> : (live ? "…" : "这次没有返回推理内容。")}
             </div>
         </TraceCollapsibleContent>
     </TraceCollapsible>;
