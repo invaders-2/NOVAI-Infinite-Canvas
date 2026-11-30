@@ -205,6 +205,21 @@ class SchemaAndGuardTests(unittest.TestCase):
         missing = sorted(k for k in keys if k not in schema)
         self.assertEqual(missing, [], "这些 params 键没写进 schema：" + ", ".join(missing))
 
+    def test_group_schema_and_node_ids_from_params_or_top_level(self):
+        """group：schema 的 params.properties 有 node_ids；params.node_ids 和顶层 node_ids 都产出 node_ids。"""
+        props = main.AGENT_TOOLS["canvas_action"]["schema"]["properties"]
+        self.assertIn("node_ids", props)
+        self.assertIn("node_ids", props["params"]["properties"])
+        self.assertIn("group", props["action"]["enum"])
+        # 用户说「params 里写要收进去的节点」：params.node_ids 是主路径
+        self.assertEqual(validate("group", node_ids=["a", "b"])["node_ids"], ["a", "b"])
+        # 顶层 node_ids 也认（validator 先读顶层，再落到 params）
+        top = main._agent_tool_canvas_action_validate(
+            {"canvas_id": "c", "action": "group", "node_ids": ["a", "b", "c"]})
+        self.assertEqual(top["node_ids"], ["a", "b", "c"])
+        with self.assertRaises(main.AgentToolError):
+            validate("group", node_ids=["a"])
+
     def test_whitemodel_tier_is_required(self):
         with self.assertRaises(main.AgentToolError) as ctx:
             validate("whitemodel")

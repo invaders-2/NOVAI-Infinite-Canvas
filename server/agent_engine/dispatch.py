@@ -44,6 +44,8 @@ DEFAULT_WORKER_LIMIT = 2
 MAX_WORKER_LIMIT = 3
 SETTING_WORKER_LIMIT = "agent_worker_limit"
 DEFAULT_LOCK_WAIT = 5.0
+# 工人 step 事件留给评测取（主脑总线只发截短的 worker 进度行，评测要按原形状算动作 / 计划生成）
+MAX_STEP_EVENTS = 400
 
 CODE_DISABLED = "multi_agent_disabled"
 CODE_NOT_BRAIN = "not_brain"
@@ -731,7 +733,33 @@ class _WorkerStart(Exception):
         self.detail = str(detail or "")
 
 
+def _remember_step_event(row: Dict[str, Any], name: str, data: Dict[str, Any]) -> None:
+    events = row.get("step_events")
+    if not isinstance(events, list):
+        events = []
+        row["step_events"] = events
+    if len(events) >= MAX_STEP_EVENTS:
+        return
+    events.append({"event": name, "data": dict(data or {})})
+
+
+def _save_worker_steps(row: Dict[str, Any]) -> None:
+    """工人收口时把 step 事件落盘，评测再用 run_id 取回来。"""
+    from server.agent_engine import store as engine_store
+    events = row.get("step_events")
+    run_id = str(row.get("run_id") or "")
+    data_root = str(getattr(row.get("spec"), "data_root", "") or "")
+    if not data_root or not run_id or not isinstance(events, list) or not events:
+        return
+    try:
+        engine_store.save_run_steps(data_root, run_id, events)
+    except Exception as exc:
+        manager._log("[engine] 保存工人步骤失败：%r" % (exc,))
+
+
 def _forward_event(row: Dict[str, Any], name: str, data: Dict[str, Any]) -> None:
+    if name in (STEP_START, STEP_RESULT):
+        _remember_step_event(row, name, data)
     if name == ENGINE_WORKER:
         status = multi_agent.normalize_status(data.get("status"), multi_agent.STATUS_RUNNING)
         line = str(data.get("line") or "")
@@ -854,6 +882,7 @@ def _finalize(row: Dict[str, Any], status: str, reason: str = "") -> None:
             row["auto_undo"] = {"ok": False, "code": "undo_failed", "detail": str(exc)[:200]}
             manager._log("[engine] agent 失败自动撤销出错：%r" % (exc,))
     _remember_worker_run(row, "finished", str((row.get("runner") or {}).get("thread_id") or ""))
+    _save_worker_steps(row)
     # 同一 data_root 没有别的运行在跑时，清掉可能含令牌的 Codex shell 快照
     manager.cleanup_run_artifacts(run_id, str(getattr(row.get("spec"), "data_root", "") or ""))
     line = {multi_agent.STATUS_DONE: "工人完成",

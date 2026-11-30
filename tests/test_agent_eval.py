@@ -1516,5 +1516,255 @@ class PairReportTests(unittest.TestCase):
         self.assertEqual(payload["cases"][0]["id"], "a")
 
 
+class WorkerStepEvidenceTests(unittest.TestCase):
+    """工人的动作 / 计划生成也算进判定：a = 按 run_id 取 worker steps；b = after 快照兜底。"""
+
+    def _brain_events(self, worker_run_id="wrk_1"):
+        return [
+            {"event": "run_start", "data": {"run_id": "brain_1", "engine": "codex"}},
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_dispatch_worker",
+                                             "args": {"task": "分镜表", "credits": 6}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1, "changes": {"workers": [
+                {"worker_id": "wrk_1", "run_id": worker_run_id, "status": "done"}]}}},
+        ]
+
+    def _worker_steps(self):
+        return [
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_canvas_action",
+                                             "args": {"action": "group",
+                                                      "params": {"node_ids": ["n1", "n2"]}}}},
+            {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+                                             "args": {"type": "table", "rows": [{}] * 8}}},
+            {"event": "step_result", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+                                              "result": {"structuredContent": {
+                                                  "node": {"id": "tbl", "kind": "table", "rows": 8}}}}},
+            {"event": "step_start", "data": {"index": 2, "tool": "mcp:novai/novai_create_node",
+                                             "args": {"type": "batch", "inputs": ["tbl"],
+                                                      "run": False}}},
+        ]
+
+    def test_worker_steps_drive_actions_and_planned_generations(self):
+        run = {"events": self._brain_events(), "before": {"nodes": []},
+               "after": {"nodes": [], "connections": []}, "seconds": 1.0, "error": "",
+               "worker_steps": {"wrk_1": self._worker_steps()}}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual([a.get("action") for a in s["actions"]], ["group"])
+        self.assertEqual(s["planned_generations"], 8)
+        self.assertEqual(s["generations"], 0, "工人只建待生成表，不是真提交")
+        self.assertEqual(s["tools"], ["dispatch_worker"], "工人工具不能进主脑 tools（路由口径不变）")
+        self.assertEqual(s["tool_calls"], 1, "工人工具数不能进 tool_calls（min_tool_calls 口径不变）")
+        self.assertEqual(s["worker_evidence"]["source"], "worker_steps")
+        self.assertEqual(s["worker_evidence"]["planned_generations"], 8)
+        case = {"expect": {"actions_any": [{"action": "group"}, {"action": "stack"}],
+                           "generations_min": 8, "min_tool_calls": 1}}
+        scored = agent_eval.score_case(case, s, "")
+        self.assertTrue(scored["passed"], scored["checks"])
+
+    def test_after_snapshot_fallback_counts_group_table_and_cards(self):
+        before_node = {"id": "shoe", "kind": "image",
+                       "data": {"gen": {"prompt": "白鞋", "hist": [{"url": "/o/a.png"}]}}}
+        after = {
+            "nodes": [
+                before_node,
+                {"id": "g1", "kind": "group", "children": ["a", "b", "c"]},
+                {"id": "tbl", "kind": "table", "data": {"table": {"rows": [{}] * 8}}},
+                {"id": "card", "kind": "image", "data": {"gen": {"prompt": "", "hist": []}}},
+                {"id": "extra", "kind": "image", "data": {"agentPending": True}},
+            ],
+            "connections": [{"from": "shoe", "to": "tbl"}, {"from": "tbl", "to": "card"}],
+        }
+        run = {"events": self._brain_events(), "before": {"nodes": [before_node]},
+               "after": after, "seconds": 1.0, "error": ""}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["worker_evidence"]["source"], "after_snapshot")
+        self.assertEqual([a.get("action") for a in s["actions"]], ["group"])
+        self.assertEqual(s["planned_generations"], 9, "表格 8 行接到新图片节点上 + 另 1 张待生成卡片")
+        case = {"expect": {"actions_any": [{"action": "group"}, {"action": "stack"}],
+                           "generations_min": 8}}
+        self.assertTrue(agent_eval.score_case(case, s, "")["passed"])
+
+    def test_snapshot_stack_flag_and_children_guard(self):
+        run = {"events": self._brain_events(), "before": {"nodes": []},
+               "after": {"nodes": [
+                   {"id": "g1", "kind": "group", "data": {"stack": True},
+                    "children": ["a", "b"]},
+                   {"id": "g2", "kind": "group", "children": ["only"]},
+               ], "connections": []}, "seconds": 1.0, "error": ""}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual([a.get("action") for a in s["actions"]], ["stack"],
+                         "data.stack=true 记叠放；children 只有 1 个的分组不认")
+
+    def test_single_run_counts_unchanged(self):
+        events = [
+            {"event": "run_start", "data": {"run_id": "solo", "engine": "codex"}},
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_canvas_action",
+                                             "args": {"action": "split", "params": {"cols": 3}}}},
+            {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+                                             "args": {"type": "image"}}},
+            {"event": "done", "data": {"status": "ok", "rounds": 1}},
+        ]
+        after = {"nodes": [
+            {"id": "g1", "kind": "group", "children": ["a", "b"]},
+            {"id": "n1", "kind": "image", "data": {"agentPending": True}},
+        ], "connections": []}
+        s = agent_eval.summarize_run({"events": events, "before": {"nodes": []}, "after": after,
+                                      "seconds": 1.0, "error": ""})
+        self.assertEqual(s["actions"], [{"cols": 3, "action": "split"}],
+                         "没有工人时不能凭空补分组动作")
+        self.assertEqual(s["planned_generations"], 1, "没有工人时只看主脑自己建的那张待生成卡片")
+        self.assertEqual(s["generations"], 0)
+        self.assertEqual(s["tools"], ["canvas_action", "create_node"])
+        self.assertEqual(s["tool_calls"], 2)
+        self.assertEqual(s["worker_evidence"], {"source": "", "workers": 0, "steps": 0,
+                                                "actions": 0, "planned_generations": 0})
+
+    def test_worker_steps_beat_after_snapshot(self):
+        """a 有内容时不再用快照兜底，避免同一批节点被数两遍。"""
+        run = {"events": self._brain_events(), "before": {"nodes": []},
+               "after": {"nodes": [{"id": "g1", "kind": "group", "children": ["a", "b"]}],
+                         "connections": []}, "seconds": 1.0, "error": "",
+               "worker_steps": {"wrk_1": [
+                   {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                                                    "args": {"type": "image"}}}]}}
+        s = agent_eval.summarize_run(run)
+        self.assertEqual(s["worker_evidence"]["source"], "worker_steps")
+        self.assertEqual([a.get("action") for a in s["actions"]], [], "快照里的分组不再补动作")
+        self.assertEqual(s["planned_generations"], 1, "只有工人建的那张待生成卡片")
+
+
+class FetchWorkerStepsTests(unittest.TestCase):
+    """取工人 step 的失败面：404 / 连不上 / 形状不对都必须返回 []，不能把用例拖失败。"""
+
+    def _serve(self, handler_cls):
+        import http.server
+        import threading
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1]
+
+    def _handler(self, body, code=200):
+        import http.server
+        import json as _json
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                raw = _json.dumps(body, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        return Handler
+
+    def test_missing_run_returns_empty_list(self):
+        base = self._serve(self._handler({"detail": "run 不存在"}, code=404))
+        self.assertEqual(agent_eval.fetch_worker_steps(base, "wrk_1", timeout=5), [])
+
+    def test_unreachable_backend_returns_empty_list(self):
+        import socket
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        self.assertEqual(agent_eval.fetch_worker_steps("http://127.0.0.1:%d" % port,
+                                                       "wrk_1", timeout=2), [])
+
+    def test_returns_step_events(self):
+        steps = [{"event": "step_start", "data": {"tool": "create_node", "args": {"type": "image"}}},
+                 {"event": "step_result", "data": {"tool": "create_node", "ok": True}},
+                 {"event": "noise", "data": {}}]
+        base = self._serve(self._handler({"run_id": "wrk_1", "steps": steps}))
+        got = agent_eval.fetch_worker_steps(base, "wrk_1", timeout=5)
+        self.assertEqual([row["event"] for row in got], ["step_start", "step_result", "noise"])
+
+
+class WorkerStepLiveTests(unittest.TestCase):
+    """真后端采集：done.changes.workers 的 run_id → GET /steps；多轮逐轮保留并合并。"""
+
+    def test_run_case_live_collects_worker_steps_per_turn(self):
+        import http.server
+        import json as _json
+        import threading
+
+        seen = {"steps": [], "round": 0}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body, code=200, ctype="application/json"):
+                raw = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/agent/engine/status":
+                    self._send(_json.dumps({"forced": "", "codex": {"available": True}}))
+                elif self.path.startswith("/api/canvases/"):
+                    self._send(_json.dumps({"canvas": {"id": "c1", "nodes": [], "connections": []}}))
+                elif self.path.startswith("/api/agent/runs/") and self.path.endswith("/steps"):
+                    run_id = self.path.split("/")[4]
+                    seen["steps"].append(run_id)
+                    steps = [{"event": "step_start",
+                              "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                                       "args": {"type": "image"}}}]
+                    self._send(_json.dumps({"run_id": run_id, "steps": steps}))
+                else:
+                    self._send("{}", 404)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                if self.path == "/api/canvases":
+                    self._send(_json.dumps({"canvas": {"id": "c1"}}))
+                elif self.path == "/api/agent/run":
+                    seen["round"] += 1
+                    worker_run_id = "wrk_run_%d" % seen["round"]
+                    events = [
+                        ("run_start", {"engine": "codex", "run_id": "r%d" % seen["round"]}),
+                        ("done", {"status": "ok", "rounds": 1,
+                                  "changes": {"workers": [{"worker_id": "wrk_%d" % seen["round"],
+                                                           "run_id": worker_run_id,
+                                                           "status": "done"}]}}),
+                    ]
+                    payload = "".join("event: %s\ndata: %s\n\n" % (name, _json.dumps(data))
+                                      for name, data in events)
+                    self._send(payload, ctype="text/event-stream")
+                else:
+                    self._send("{}", 404)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self._send(_json.dumps({"canvas": {"id": "c1"}}))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        case = {"id": "mt-workers", "instruction": "两轮", "turns": ["第一轮", "第二轮"],
+                "canvas": {"nodes": []}, "expect": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            run = agent_eval.run_case_live(base, tmp, case, "apimart", "gpt-5.2", timeout=30,
+                                           engine_hint="codex")
+        self.assertEqual(seen["steps"], ["wrk_run_1", "wrk_run_2"])
+        self.assertEqual(set(run["worker_steps"]), {"wrk_run_1", "wrk_run_2"})
+        self.assertEqual(set(run["turns"][0]["worker_steps"]), {"wrk_run_1"})
+        self.assertEqual(set(run["turns"][1]["worker_steps"]), {"wrk_run_2"})
+        summary = agent_eval.summarize_run(run)
+        self.assertEqual(summary["worker_evidence"]["workers"], 2)
+        self.assertEqual(summary["worker_evidence"]["steps"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

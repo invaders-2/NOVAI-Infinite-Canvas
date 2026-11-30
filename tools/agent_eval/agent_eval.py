@@ -400,6 +400,42 @@ def probe_engine(base_url, timeout=20):
     return {"label": label, "forced": forced, "codex": codex, "error": "", "raw": info}
 
 
+def fetch_worker_steps(base_url, run_id, timeout=10):
+    """取某个运行（工人 run）自己的 step 事件。
+
+    后端只读接口 GET /api/agent/runs/<run_id>/steps；404 / 连不上 / 超时 / 返回怪形状一律
+    返回 []，评测不能因为取不到工人事件就判用例失败。
+    """
+    rid = str(run_id or "").strip()
+    if not rid or not str(base_url or "").strip():
+        return []
+    path = "/api/agent/runs/%s/steps" % urllib.parse.quote(rid, safe="")
+    try:
+        payload = http_json(base_url, "GET", path, timeout=timeout)
+    except Exception:
+        return []
+    rows = payload.get("steps") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows
+            if isinstance(row, dict) and str(row.get("event") or "").strip()]
+
+
+def _worker_run_ids(events):
+    """done.changes.workers 里的 run_id（去重保序）；工人没 run_id 就取不到 step。"""
+    done = next((e.get("data") or {} for e in reversed(events or []) if e.get("event") == "done"), {})
+    changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
+    rows = changes.get("workers") if isinstance(changes, dict) else None
+    run_ids = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        rid = str(row.get("run_id") or "").strip()
+        if rid and rid not in run_ids:
+            run_ids.append(rid)
+    return run_ids
+
+
 def _trim_worker_event(data):
     """worker 事件只留结构化字段 + 截短长文本，dump 不被逐行进度撑大。"""
     data = data if isinstance(data, dict) else {}
@@ -773,12 +809,19 @@ def run_turn_live(base_url, canvas_id, case, instruction, provider, model, timeo
         after = {"nodes": [], "connections": [], "error": f"读回画布失败：{type(exc).__name__}: {exc}"}
     if not isinstance(after, dict):
         after = {"nodes": [], "connections": []}
+    # 工人自己的 step 事件：主脑总线只有截短的进度行，动作 / 计划生成得照 run_id 回后端取
+    worker_steps = {}
+    for worker_run_id in _worker_run_ids(run["events"]):
+        steps = fetch_worker_steps(base_url, worker_run_id)
+        if steps:
+            worker_steps[worker_run_id] = steps
     return {"events": run["events"], "seconds": run["seconds"], "error": run["error"],
             "budget_grant": run.get("budget_grant"), "after": after, "run_id": run_id,
             "limit_hit": bool(run.get("limit_hit")), "limit_stop": str(run.get("limit_stop") or ""),
             "limit_events": int(run.get("limit_events") or 0),
             "limit_approvals": int(run.get("limit_approvals") or 0),
-            "worker_events": run.get("worker_events") or {}}
+            "worker_events": run.get("worker_events") or {},
+            "worker_steps": worker_steps}
 
 
 def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine_hint="", autonomy="",
@@ -807,6 +850,7 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
     limit_events = 0
     limit_approvals = 0
     worker_events = {"kept": 0, "dropped": 0, "limit": WORKER_EVENT_LIMIT}
+    worker_steps = {}
     for index, text in enumerate(instructions):
         turn = run_turn_live(base_url, canvas_id, case, text, provider, model, timeout=timeout,
                              autonomy=autonomy, budget_grant=budget_grant, think_level=think_level,
@@ -816,6 +860,8 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
             events.append(dict(event, turn=index + 1))
         for key in ("kept", "dropped"):
             worker_events[key] += int((turn.get("worker_events") or {}).get(key) or 0)
+        for worker_run_id, steps in (turn.get("worker_steps") or {}).items():
+            worker_steps[str(worker_run_id)] = steps
         total_seconds += float(turn["seconds"] or 0)
         if turn["error"]:
             errors.append((f"第 {index + 1} 轮：" + turn["error"]) if len(instructions) > 1 else turn["error"])
@@ -828,6 +874,7 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
         records.append({"index": index + 1, "instruction": text, "before": peek, "after": turn["after"],
                         "events": turn["events"], "seconds": turn["seconds"],
                         "error": turn["error"], "run_id": turn.get("run_id", ""),
+                        "worker_steps": turn.get("worker_steps") or {},
                         "limit_hit": bool(turn.get("limit_hit")),
                         "limit_stop": str(turn.get("limit_stop") or ""),
                         "limit_events": int(turn.get("limit_events") or 0),
@@ -843,7 +890,7 @@ def run_case_live(base_url, data_dir, case, provider, model, timeout=600, engine
            "budget_grant": last_grant, "turns": records,
            "limit_hit": limit_hit, "limit_stop": limit_stop,
            "limit_events": limit_events, "limit_approvals": limit_approvals,
-           "worker_events": worker_events}
+           "worker_events": worker_events, "worker_steps": worker_steps}
     if execute and case.get("execute"):
         run["real"] = execute_pending_generation(base_url, canvas_id, case, run)
         # 真实生成的等待时间要算进这条用例的耗时，否则报告里的秒数会少一半
@@ -1315,6 +1362,86 @@ def _planned_generation_units_from_run(steps, step_results):
     return total
 
 
+def _canvas_actions_from_steps(steps):
+    """把一组 step_start 里的 canvas_action 解析成 actions（与主 run 完全同口径）。"""
+    actions = []
+    for step in steps or []:
+        if not isinstance(step, dict) or normalize_tool_name(step.get("tool")) != "canvas_action":
+            continue
+        args = _step_args(step)
+        params = args.get("params") if isinstance(args.get("params"), dict) else {}
+        action = args.get("action") or (params.get("action") if isinstance(params, dict) else "")
+        actions.append(dict(params, action=action))
+    return actions
+
+
+def _extend_actions(actions, extra):
+    """并入工人动作，同一条不重复记（主脑和工人都可能报同一次分组）；返回实际加了几条。"""
+    seen = {json.dumps(item, sort_keys=True, ensure_ascii=False) for item in actions}
+    added = 0
+    for item in extra or []:
+        key = json.dumps(item, sort_keys=True, ensure_ascii=False)
+        if key in seen:
+            continue
+        seen.add(key)
+        actions.append(item)
+        added += 1
+    return added
+
+
+def _new_group_actions(new_nodes):
+    """兜底 b：after 快照里新出现的分组节点 → group / stack 动作（children ≥2 才算）。"""
+    actions = []
+    for node in new_nodes or []:
+        if not isinstance(node, dict) or str(node.get("kind") or node.get("type") or "") != "group":
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        children = data.get("children") if isinstance(data.get("children"), list) else None
+        if children is None:
+            children = node.get("children") if isinstance(node.get("children"), list) else []
+        if len(children) < 2:
+            continue
+        actions.append({"action": "stack" if data.get("stack") is True else "group"})
+    return actions
+
+
+def _snapshot_planned_generations(new_nodes, nodes_by_id, conns):
+    """兜底 b：从 after 快照数工人新建出来的待生成量（不碰原有节点）。
+
+    - 新 table 有 rows，且有从它出发连到新 image / video 节点的线：记 rows（一行一张）；
+    - 其余新 image / video 节点里，还等着生成的每张记 1。
+    """
+    new_ids = {node.get("id") for node in new_nodes or [] if isinstance(node, dict)}
+    planned, covered = 0, set()
+    for node in new_nodes or []:
+        if not isinstance(node, dict) or str(node.get("kind") or node.get("type") or "") != "table":
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        table = data.get("table") if isinstance(data.get("table"), dict) else {}
+        rows = table.get("rows") if isinstance(table.get("rows"), list) else data.get("rows")
+        rows = len(rows) if isinstance(rows, list) else 0
+        if rows <= 0:
+            continue
+        targets = set()
+        for conn in conns or []:
+            if not isinstance(conn, dict) or conn.get("from") != node.get("id"):
+                continue
+            target = conn.get("to")
+            hit = nodes_by_id.get(target)
+            if target in new_ids and isinstance(hit, dict) \
+                    and str(hit.get("kind") or hit.get("type") or "") in ("image", "video"):
+                targets.add(target)
+        if targets:
+            planned += rows
+            covered |= targets
+    for node in new_nodes or []:
+        if not isinstance(node, dict) or node.get("id") in covered:
+            continue
+        if _node_ready_to_generate(node, nodes_by_id, conns):
+            planned += 1
+    return planned
+
+
 def _join_messages(events, done):
     parts = []
     for event in events:
@@ -1404,21 +1531,29 @@ def workers_from_events(events, run=None):
     MCP 工具进度行也是 worker 事件，但 id 是 "mcp:<itemId>"、没有 task_id——那是工具进度，
     不是工人，不能数进来，否则单 agent 的批量任务也会被当成派过活。
     """
-    workers, seen = [], set()
+    workers, index = [], {}
 
-    def add(worker_id, source, status=""):
+    def add(worker_id, source, status="", run_id=""):
         value = str(worker_id or "").strip()
-        if not value or value in seen:
+        if not value:
             return
-        seen.add(value)
-        workers.append({"worker_id": value, "source": source, "status": str(status or "")})
+        rid = str(run_id or "").strip()
+        if value in index:
+            row = index[value]
+            if rid and not row.get("run_id"):
+                row["run_id"] = rid
+            return
+        row = {"worker_id": value, "source": source, "status": str(status or ""),
+               "run_id": rid}
+        index[value] = row
+        workers.append(row)
 
     done = next((e.get("data") or {} for e in reversed(events or []) if e.get("event") == "done"), {})
     changes = done.get("changes") if isinstance(done.get("changes"), dict) else {}
     for row in (changes.get("workers") if isinstance(changes, dict) else None) or []:
         if isinstance(row, dict):
             add(row.get("worker_id") or row.get("run_id") or row.get("id"), "done.changes",
-                row.get("status"))
+                row.get("status"), row.get("run_id"))
     for event in events or []:
         if str(event.get("event") or "") != "worker":
             continue
@@ -1426,13 +1561,14 @@ def workers_from_events(events, run=None):
         if not (data.get("worker_id") or data.get("task_id")):
             continue
         add(data.get("worker_id") or data.get("run_id") or data.get("id"), "worker",
-            data.get("status"))
+            data.get("status"), data.get("run_id"))
     if isinstance(run, dict):
         for turn in run.get("turns") or []:
             if not isinstance(turn, dict):
                 continue
             for worker in workers_from_events(turn.get("events") or []):
-                add(worker["worker_id"], "turn." + worker["source"], worker.get("status"))
+                add(worker["worker_id"], "turn." + worker["source"], worker.get("status"),
+                    worker.get("run_id"))
     return workers
 
 
@@ -1829,6 +1965,7 @@ def summarize_run(run, main=None):
                                       "after": record.get("after") or {},
                                       "seconds": record.get("seconds") or 0,
                                       "error": record.get("error") or "",
+                                      "worker_steps": record.get("worker_steps") or {},
                                       "limit_hit": record.get("limit_hit") or False,
                                       "limit_events": record.get("limit_events") or 0,
                                       "limit_approvals": record.get("limit_approvals") or 0})
@@ -1856,6 +1993,45 @@ def summarize_run(run, main=None):
                     pass
         planned_generations = max(planned_units, generations)
     planned_generations = max(int(planned_generations or 0), int(generations or 0))
+
+    # 多 agent：工人的动作 / 计划生成也要算进这条用例。主脑总线只有截短的 worker 进度行，
+    # 所以优先按 done.changes.workers 的 run_id 回后端取工人 step（run.worker_steps）；
+    # 取不到时用 after 快照兜底。工人的工具数不进 tools / tool_calls，路由与 min_tool_calls 口径不变。
+    workers = workers_from_events(events, run)
+    worker_steps = run.get("worker_steps") if isinstance(run.get("worker_steps"), dict) else {}
+    worker_actions, worker_planned, workers_with_steps, worker_step_count = [], 0, 0, 0
+    for worker in workers:
+        worker_run_id = str(worker.get("run_id") or "")
+        steps_events = worker_steps.get(worker_run_id) if worker_run_id else None
+        if not isinstance(steps_events, list) or not steps_events:
+            continue
+        workers_with_steps += 1
+        worker_step_count += len(steps_events)
+        worker_steps_rows = [e.get("data") or {} for e in steps_events
+                             if isinstance(e, dict) and str(e.get("event") or "") == "step_start"]
+        worker_results = [e.get("data") or {} for e in steps_events
+                          if isinstance(e, dict) and str(e.get("event") or "") == "step_result"]
+        worker_planned += int(_planned_generation_units_from_run(worker_steps_rows,
+                                                                 worker_results) or 0)
+        worker_actions.extend(_canvas_actions_from_steps(worker_steps_rows))
+    added_actions = 0
+    if workers_with_steps:
+        worker_source = "worker_steps"
+        added_actions = _extend_actions(actions, worker_actions)
+    elif workers:
+        worker_source = "after_snapshot"
+        added_actions = _extend_actions(actions, _new_group_actions(new_nodes))
+        worker_planned = _snapshot_planned_generations(new_nodes, nodes_by_id, conns)
+    else:
+        worker_source = ""
+    added_worker_planned = 0
+    if worker_planned and len(turns) <= 1:
+        # 多轮时 planned 是逐轮相加的，轮内已经算过工人的，这里不再重复加
+        planned_generations = int(planned_generations or 0) + int(worker_planned)
+        added_worker_planned = int(worker_planned)
+    worker_evidence = {"source": worker_source, "workers": workers_with_steps,
+                       "steps": worker_step_count, "actions": added_actions,
+                       "planned_generations": added_worker_planned}
 
     credits_runtime = budget.get("used") if isinstance(budget.get("used"), int) else None
     turn_credits = [turn.get("credits_runtime") for turn in turns]
@@ -1895,7 +2071,6 @@ def summarize_run(run, main=None):
     engine = str(run_start.get("engine") or run.get("engine_hint") or "")
     if fallback and not run_start.get("engine"):
         engine = "legacy(fallback)"
-    workers = workers_from_events(events, run)
     worker_events = run.get("worker_events") if isinstance(run.get("worker_events"), dict) else {}
     return {
         "tools": tools,
@@ -1936,6 +2111,7 @@ def summarize_run(run, main=None):
         "real_outputs": real_outputs,
         "workers": workers,
         "worker_events": worker_events,
+        "worker_evidence": worker_evidence,
     }
 
 
@@ -2518,6 +2694,7 @@ def _result_record(case, attempt, run, summary, scored):
             "real": summary.get("real") or {},
             "workers": summary.get("workers") or [],
             "worker_events": summary.get("worker_events") or {},
+            "worker_evidence": summary.get("worker_evidence") or {},
             "turns": _turn_records(summary.get("turns") or [])}
 
 

@@ -53546,21 +53546,30 @@ async def _canvas_action_local(args):
         extra = {"width": info.get("width"), "height": info.get("height")}
     elif action == "cutout":
         path = _canvas_action_local_path(url, label)
-        if not _matting_model_downloaded():
-            raise AgentToolError("本地抠图模型还没下载：打开图片节点「更多 → 抠图」下载（约 170MB，免费离线）后再试",
-                                 code="tool_unavailable")
-        preflight = _matting_preflight_error()
-        if preflight and preflight != "本地抠图模型未下载":
-            raise AgentToolError(preflight, code="tool_unavailable")
+        background = params.get("background")
+        # 带底色（#RRGGBB）就是「换背景出一张新图」的生成需求，本地模型缺席时不能拿简易抠图顶替。
+        wants_new_scene = _canvas_action_cutout_rgba(background) is not None
         filename = f"matting_{uuid.uuid4().hex}.png"
         out_path = os.path.join(ASSETS_DIR, "output", filename)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        try:
-            await asyncio.to_thread(run_image_matting, path, out_path)
-        except Exception as exc:
-            raise AgentToolError(f"抠图失败：{exc}", code="tool_failed")
-        if params.get("background"):
-            await asyncio.to_thread(_canvas_action_cutout_compose, out_path, params["background"],
+        failure = ""
+        if _matting_model_downloaded():
+            failure = _matting_preflight_error()
+            if not failure:
+                try:
+                    await asyncio.to_thread(run_image_matting, path, out_path)
+                except Exception as exc:
+                    failure = f"抠图失败：{exc}"
+        else:
+            failure = "本地抠图模型未下载"
+        if failure and wants_new_scene:
+            raise _canvas_action_cutout_no_model(failure)
+        if failure:
+            if not await asyncio.to_thread(_canvas_action_cutout_grabcut, path, out_path):
+                raise _canvas_action_cutout_no_model(failure, fallback_failed=True)
+            extra["method"] = "grabcut"
+        if background:
+            await asyncio.to_thread(_canvas_action_cutout_compose, out_path, background,
                                     params.get("edge_refine", True))
         items.append({"url": output_url_for(filename, "output"), "title": f"{title} · 抠图"})
     if args.get("title") and len(items) == 1:
@@ -53570,6 +53579,10 @@ async def _canvas_action_local(args):
               "status": "done", "action": action, "source_node_id": args["node_id"],
               "image_urls": [it["url"] for it in items],
               "message": (f"已对「{title}」做{label}，结果是 {len(ids)} 个新图片节点（原图不动，已连线）")}
+    if extra.get("method") == "grabcut":
+        result["message"] = (f"已对「{title}」做简易抠图（GrabCut）：本地抠图模型没装，边缘可能不如模型精细；"
+                             f"结果是 {len(ids)} 个新图片节点（原图不动，已连线）。"
+                             f"装上模型后可以用本地抠图，边缘更干净")
     result.update({k: v for k, v in extra.items() if v})
     return result
 
@@ -53730,6 +53743,70 @@ def _canvas_action_cutout_rgba(background):
     return tuple(int(code[i:i + 2], 16) for i in (0, 2, 4)) + (255,)
 
 
+_CUTOUT_GRABCUT_MIN_RATIO = 0.02   # 简易抠图结果小于整图 2% 视为没找到主体
+_CUTOUT_GRABCUT_MAX_RATIO = 0.98   # 大于 98% 视为把整张背景都当成主体了
+_CUTOUT_MODEL_NEXT_STEPS = (
+    "下一步二选一：① 在画布上建一张「以原图为参考的待生成图片卡」，提示词写新背景（比如「浅灰棚拍背景」），"
+    "批准后走在线生图换背景；② 打开图片节点「更多 → 抠图」下载本地抠图模型（约 170MB，免费离线），"
+    "装上模型后可以用本地抠图，透明底/白底都能直接出，边缘也更干净。"
+)
+
+
+def _canvas_action_cutout_no_model(reason="", fallback_failed=False):
+    """模型用不了时的统一报错：说清原因，并给出「建待生成图片卡 / 装模型」两条下一步。"""
+    reason = str(reason or "").strip()
+    head = "简易抠图（GrabCut）也没能识别出主体（这张图主体和背景可能太接近），" if fallback_failed else ""
+    return AgentToolError(head + "本机抠图模型没装" + ("（%s）" % reason if reason else "") + "。"
+                          + _CUTOUT_MODEL_NEXT_STEPS, code="tool_unavailable")
+
+
+def _canvas_action_cutout_grabcut(src_path, out_path) -> bool:
+    """本机模型不可用时的简易抠图：整图近似矩形跑 GrabCut → 面积合理性检查 → 1px 羽化 → 透明 PNG。
+
+    只用 cv2/PIL，不依赖 onnxruntime。缺 cv2（ImportError）、读图失败、识别不出主体都返回 False，
+    由调用方统一报「装模型 / 建待生成图片卡」，不让异常冒成 500。
+    """
+    try:
+        import numpy as np
+        import cv2
+        from PIL import Image as _PILImage, ImageFilter as _PILImageFilter
+        img_bgr = _read_image_bgr(src_path)
+        height, width = img_bgr.shape[:2]
+        if height < 16 or width < 16:
+            return False
+        scale = 1.0
+        work = img_bgr
+        long_edge = max(width, height)
+        if long_edge > _GRABCUT_WORK_LONG_EDGE:
+            scale = _GRABCUT_WORK_LONG_EDGE / float(long_edge)
+            work = cv2.resize(img_bgr, (max(8, int(width * scale)), max(8, int(height * scale))),
+                              interpolation=cv2.INTER_AREA)
+        wh, ww = work.shape[:2]
+        fg = _grabcut_fg(work, _clamp_rect((2, 2, ww - 4, wh - 4), ww, wh, margin=1))
+        comp = _largest_component(fg)
+        if comp is None:
+            return False
+        ratio = float(comp.sum()) / float(ww * wh)
+        if not _CUTOUT_GRABCUT_MIN_RATIO <= ratio <= _CUTOUT_GRABCUT_MAX_RATIO:
+            return False
+        if not _region_has_object(work, comp):
+            return False
+        mask = (comp * 255).astype(np.uint8)
+        if scale != 1.0:
+            mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_LINEAR)
+        alpha = _PILImage.fromarray(mask, "L").filter(_PILImageFilter.GaussianBlur(1))
+        with _PILImage.open(src_path) as raw:
+            img = raw.convert("RGB")
+        if img.size != (width, height):
+            img = img.resize((width, height))
+        img.putalpha(alpha)
+        img.save(out_path, "PNG")
+        return True
+    except Exception as exc:  # noqa: BLE001 - 缺 cv2 / 图片读不了 / GrabCut 内部报错都算兜底不可用
+        print(f"[CutoutFallback] 简易抠图（GrabCut）不可用：{type(exc).__name__}: {exc}")
+        return False
+
+
 def _canvas_action_cutout_compose(path, background, edge_refine=True):
     """透明 PNG → 指定底色 PNG（就地覆盖）：白底商品图在本地合成，不靠模型重绘。"""
     from PIL import Image as _PILImage
@@ -53778,8 +53855,8 @@ async def _canvas_action_cutout_batch(args):
                                  % (item["name"], seen[item["name"]], item["node_id"]), code="invalid_args")
         seen[item["name"]] = item["node_id"]
     if not _matting_model_downloaded():
-        raise AgentToolError("本地抠图模型还没下载：打开图片节点「更多 → 抠图」下载（约 170MB，免费离线）后再试",
-                             code="tool_unavailable")
+        raise AgentToolError("本地抠图模型还没下载：打开图片节点「更多 → 抠图」下载（约 170MB，免费离线）后再试；"
+                             + _CUTOUT_MODEL_NEXT_STEPS, code="tool_unavailable")
     preflight = _matting_preflight_error()
     if preflight and preflight != "本地抠图模型未下载":
         raise AgentToolError(preflight, code="tool_unavailable")
@@ -66691,6 +66768,17 @@ async def agent_run_snapshot(run_id: str, request: Request):
     if bus.get("suspended") and not bus.get("cancel_requested"):
         _agent_run_ensure_wait_watcher(run_id)
     return _agent_run_task_snapshot(bus)
+
+
+@app.get("/api/agent/runs/{run_id}/steps")
+async def agent_run_steps(run_id: str):
+    """只读：某个运行（含工人 run）的 step 事件，评测用它把工人动作算进判定。
+    不加鉴权：本地评测按 run_id 直接取；读不到一律返回空列表。"""
+    from server.agent_engine import store as engine_store
+    rid = engine_store.safe_run_id(run_id)
+    if not rid:
+        raise HTTPException(status_code=404, detail="run 不存在")
+    return {"run_id": rid, "steps": engine_store.load_run_steps(_DATA_ROOT, rid)}
 
 
 @app.post("/api/agent/runs/{run_id}/cancel")

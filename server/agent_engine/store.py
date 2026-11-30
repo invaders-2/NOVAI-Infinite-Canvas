@@ -14,13 +14,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 THREADS_NAME = "agent_engine_threads.json"
 RUNS_NAME = "agent_engine_runs.json"
+RUN_STEPS_DIR = "agent_run_steps"
 MAX_RUNS = 200
+MAX_RUN_STEP_EVENTS = 400
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 
 _lock = threading.Lock()
 
@@ -145,3 +149,42 @@ def run_record(data_root: str, run_id: str) -> Dict[str, Any]:
         if isinstance(row, dict) and str(row.get("run_id") or "") == str(run_id or ""):
             return dict(row)
     return {}
+
+
+def safe_run_id(run_id: str) -> str:
+    """run_id 会拼进文件名：只认字母数字和 _ . -，防止 ../ 之类的路径穿越。"""
+    text = str(run_id or "").strip()
+    return text if _RUN_ID_RE.match(text) else ""
+
+
+def _run_steps_path(data_root: str, run_id: str) -> str:
+    return os.path.join(_data_dir(data_root), RUN_STEPS_DIR, "%s.json" % run_id)
+
+
+def save_run_steps(data_root: str, run_id: str, events: List[Dict[str, Any]]) -> bool:
+    """工人运行的 step 事件落盘（评测按 run_id 取，用来把工人动作算进判定）。"""
+    rid = safe_run_id(run_id)
+    if not _data_dir(data_root) or not rid:
+        return False
+    rows = [dict(event) for event in (events or [])[:MAX_RUN_STEP_EVENTS]
+            if isinstance(event, dict) and str(event.get("event") or "").strip()]
+    if not rows:
+        return False
+    payload = {"version": 1, "run_id": rid, "saved_at": time.time(), "events": rows}
+    try:
+        with _lock:
+            _save(_run_steps_path(data_root, rid), payload)
+    except OSError:
+        return False
+    return True
+
+
+def load_run_steps(data_root: str, run_id: str) -> List[Dict[str, Any]]:
+    """读工人 step 事件；没有 / 读不到一律返回 []，调用方不必区分。"""
+    rid = safe_run_id(run_id)
+    if not _data_dir(data_root) or not rid:
+        return []
+    with _lock:
+        data = _load(_run_steps_path(data_root, rid))
+    rows = data.get("events") if isinstance(data.get("events"), list) else []
+    return [dict(row) for row in rows if isinstance(row, dict)]

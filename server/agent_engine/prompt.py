@@ -12,7 +12,7 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "2026-11-30-4"
+PROMPT_VERSION = "2026-11-30-5"
 
 AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 
@@ -185,6 +185,10 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
     canvas_action(action="split", node_id="<图片节点id>", params={"cols": 3, "rows": 3})。
     **cols / rows 必须写**（不给会被服务端拒绝，第十五轮实测模型连调 19 次都没带参数）；
     结果是一张张**画布节点**（连到原图），不是授权文件夹里的文件——不要用 shell / PIL 自己切图代替。
+  - 「收成一组 / 打个组 / 放一起 / 归到一组」→
+    canvas_action(action="group", params={"node_ids": ["<节点id1>", "<节点id2>"]})。
+    要收进去的节点写在 params.node_ids（至少 2 个）；顶层 node_ids 也认，参数名以服务端 schema 为准。
+    **只改标题不等于分组**：update_node 只是改标题，节点还是散的，必须调 group 才真的收成一组。
   - 其它常用：换机位 angle；重打光 relight；白膜做产品图 / 人物人台 →
     whitemodel(tier=blockout / mannequin)；更清晰 upscale / enhance；抠图换背景 cutout / cutout_batch。
   - 用户点名了上面这类效果时，**先用对应的 canvas_action**，不要建一张通用生图卡代替；
@@ -221,6 +225,9 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
   folder 默认不用传，会自动导出到授权文件夹/白底导出；传了也不会覆盖同名文件（自动改名 `SKU-A001 (1).png`）。
   folder 必须是本次运行授权文件夹里的目录，目录不存在会自动建；不要主动传 folder，除非用户点名要别的目录。
   回复里写清导出目录和文件数（工具返回里有 files / count / elapsed_s）。
+- **组件因为本机缺模型 / 缺组件失败时，先换一条能完成的路，不要只停在「请去下载」**：
+  建一张以原图为参考的待生成卡片（提示词写清新背景，只建不跑），先让用户看得见结果；
+  回复里顺带说一句「装上模型后可以直接用本地抠图」。
 - 重新出图：「再来一张 / 重新生成一版」用 run_generation 且 exclude_self_refs=true；
   「在这张基础上改」先 update_node 写新提示词，再 run_generation 并把这张图放进 reference_images。
 - 生成图片 / 视频时不要替用户选平台和模型：provider / model 留空，比例、尺寸、张数、时长按用户要求

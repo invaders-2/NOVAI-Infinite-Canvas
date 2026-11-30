@@ -246,6 +246,17 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("同一个错不要一直撞", text)
         self.assertIn("不要原样重试第 3 次", text)
 
+    def test_group_action_and_missing_component_fallback(self):
+        """收成一组必须调 group（只改标题不等于分组）；组件缺模型 / 缺组件时先换路，不要只停在「请去下载」。"""
+        text = self.text
+        for needle in ("收成一组", "打个组", "放一起", "归到一组",
+                       'action="group"', 'params={"node_ids"', "只改标题不等于分组",
+                       "params.node_ids", "顶层 node_ids 也认", "参数名以服务端 schema 为准"):
+            self.assertIn(needle, text)
+        for needle in ("缺模型", "缺组件", "待生成卡", "原图为参考",
+                       "装上模型", "本地抠图", "不要只停在「请去下载」"):
+            self.assertIn(needle, text)
+
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",
                        "花钱先估算", "技能照旧", "授权文件夹"):

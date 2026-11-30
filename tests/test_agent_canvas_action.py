@@ -10,6 +10,7 @@
 - 工具目录（含瘦身模式）里有 canvas_action，BEAT 提示词讲了什么时候用。
 """
 import asyncio
+import importlib.util
 import os
 import sys
 import tempfile
@@ -164,16 +165,82 @@ class LocalImageTests(unittest.TestCase):
                 run({"canvas_id": self.cid, "action": "upscale", "node_id": "src", "params": {"target": "2k"}})
         self.assertIn("enhance", ctx.exception.message)
 
-    def test_cutout_without_model_explains(self):
-        with patch.object(main, "_matting_model_downloaded", return_value=False):
+    def test_cutout_without_model_falls_back_to_grabcut(self):
+        with patch.object(main, "_matting_model_downloaded", return_value=False), \
+                patch.object(main, "_canvas_action_cutout_grabcut", return_value=True) as helper:
+            res = run({"canvas_id": self.cid, "action": "cutout", "node_id": "src"})
+        self.assertEqual(res["status"], "done")
+        self.assertEqual(res["method"], "grabcut")
+        self.assertIn("简易抠图", res["message"])
+        self.assertIn("GrabCut", res["message"])
+        self.assertEqual(len(res["node_ids"]), 1)
+        self._new_nodes(res)
+        self.assertEqual(helper.call_count, 1)
+
+    def test_cutout_with_new_background_without_model_explains_next_step(self):
+        with patch.object(main, "_matting_model_downloaded", return_value=False), \
+                patch.object(main, "_canvas_action_cutout_grabcut", return_value=True) as helper:
+            with self.assertRaises(main.AgentToolError) as ctx:
+                run({"canvas_id": self.cid, "action": "cutout", "node_id": "src",
+                     "params": {"background": "#FFFFFF"}})
+        message = ctx.exception.message
+        self.assertEqual(ctx.exception.code, "tool_unavailable")
+        for key in ("本机抠图模型没装", "待生成", "原图为参考", "装上模型", "本地抠图", "170MB"):
+            self.assertIn(key, message)
+        self.assertEqual(helper.call_count, 0, "换背景是生成需求，不能拿简易抠图顶替")
+
+    def test_cutout_grabcut_failure_explains_next_step(self):
+        with patch.object(main, "_matting_model_downloaded", return_value=False), \
+                patch.object(main, "_canvas_action_cutout_grabcut", return_value=False):
             with self.assertRaises(main.AgentToolError) as ctx:
                 run({"canvas_id": self.cid, "action": "cutout", "node_id": "src"})
-        self.assertIn("抠图", ctx.exception.message)
+        message = ctx.exception.message
+        self.assertEqual(ctx.exception.code, "tool_unavailable")
+        for key in ("本机抠图模型没装", "待生成", "装上模型", "本地抠图", "170MB"):
+            self.assertIn(key, message)
+
+    def test_cutout_model_inference_failure_also_falls_back(self):
+        with patch.object(main, "_matting_model_downloaded", return_value=True), \
+                patch.object(main, "_matting_preflight_error", return_value=""), \
+                patch.object(main, "run_image_matting", side_effect=RuntimeError("boom")), \
+                patch.object(main, "_canvas_action_cutout_grabcut", return_value=True):
+            res = run({"canvas_id": self.cid, "action": "cutout", "node_id": "src"})
+        self.assertEqual(res["method"], "grabcut")
+        self.assertIn("简易抠图", res["message"])
+
+    def test_cutout_with_model_keeps_result_shape(self):
+        def fake_matting(src_path, out_path):
+            Image.new("RGBA", (30, 20), (200, 30, 30, 255)).save(out_path, "PNG")
+
+        with patch.object(main, "_matting_model_downloaded", return_value=True), \
+                patch.object(main, "_matting_preflight_error", return_value=""), \
+                patch.object(main, "run_image_matting", side_effect=fake_matting):
+            res = run({"canvas_id": self.cid, "action": "cutout", "node_id": "src"})
+        self.assertEqual(res["status"], "done")
+        self.assertNotIn("method", res)
+        self.assertNotIn("简易抠图", res["message"])
 
     def test_non_image_rejected(self):
         cid = new_canvas([{"id": "t", "kind": "text", "x": 0, "y": 0, "data": {"gen": {"title": "文案", "hist": [{"text": "hi"}]}}}])
         with self.assertRaises(main.AgentToolError):
             run({"canvas_id": cid, "action": "rotate", "node_id": "t"})
+
+
+@unittest.skipUnless(importlib.util.find_spec("cv2") is not None,
+                     "环境没装 opencv，GrabCut 兜底只在有 cv2 的机器上验像素")
+class GrabCutFallbackTests(unittest.TestCase):
+    def test_helper_cuts_white_background_block(self):
+        from PIL import ImageDraw
+        src = main.output_path_for(f"ca_grabcut_src_{uuid.uuid4().hex[:8]}.png", "output")
+        img = Image.new("RGB", (320, 240), (255, 255, 255))
+        ImageDraw.Draw(img).rectangle((100, 70, 220, 190), fill=(200, 30, 30))
+        img.save(src, "PNG")
+        out = main.output_path_for(f"ca_grabcut_out_{uuid.uuid4().hex[:8]}.png", "output")
+        self.assertTrue(main._canvas_action_cutout_grabcut(src, out))
+        with Image.open(out) as made:
+            self.assertEqual(made.mode, "RGBA")
+            self.assertGreater(made.getpixel((160, 120))[3], 200)
+            self.assertLess(made.getpixel((2, 2))[3], 40)
 
 
 class ModelActionTests(unittest.TestCase):
