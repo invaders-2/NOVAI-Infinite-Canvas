@@ -41,6 +41,16 @@ function timeText(ts) {
     return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
 }
 
+// 退款行别让人以为扣了钱：数字划掉 + 灰掉，状态列同时写着「已退款」
+const REFUNDED_STATUSES = ['refunded', 'failed', 'canceled', 'cancelled'];
+function isRefunded(item) {
+    return REFUNDED_STATUSES.indexOf(String((item && item.status) || '').toLowerCase()) >= 0;
+}
+function costText(item) {
+    const credits = Number(item && item.credits) || 0;
+    return credits > 0 ? '−' + credits : '—';
+}
+
 function normalizeError(e) {
     return String((e && e.message) || '操作失败，请稍后再试');
 }
@@ -189,10 +199,12 @@ onBeforeUnmount(() => { rechargeOpen.value = false; });
                     <li v-for="item in cloud.charges" :key="item.id || (item.model + '-' + item.createdAt)" class="mcx-item">
                         <span class="mcx-model">{{ item.model || '生成' }}</span>
                         <span class="mcx-kind">{{ chargeKindLabel(item.kind) }}</span>
-                        <span class="mcx-state" :class="{ off: item.status === 'failed' || item.status === 'refunded' || item.status === 'canceled' }">
+                        <span class="mcx-state" :class="{ off: isRefunded(item) }">
                             {{ chargeStatusLabel(item.status) }}
                         </span>
-                        <span class="mcx-cost mono">{{ item.credits > 0 ? '−' + item.credits : '—' }}</span>
+                        <span class="mcx-cost mono" :class="{ refunded: isRefunded(item) }"
+                            :title="isRefunded(item) ? '这笔已经退回，没有扣你的积分' : ''"
+                            :aria-label="isRefunded(item) ? ('已退回 ' + item.credits + ' 积分，没有扣费') : ''">{{ costText(item) }}</span>
                         <time class="mcx-time mono">{{ timeText(item.createdAt) }}</time>
                     </li>
                 </ul>
@@ -275,8 +287,10 @@ onBeforeUnmount(() => { rechargeOpen.value = false; });
 .mcx-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-family: var(--font-mono); font-size: 12px; }
 .mcx-kind { color: var(--ink-3); }
 .mcx-state { color: var(--success); }
-.mcx-state.off { color: var(--ink-4); }
+.mcx-state.off { color: var(--ink-3); }
 .mcx-cost { text-align: right; color: var(--ink); }
+/* 已退款：数字划掉 + 灰掉（状态列已写「已退款」，这里只补一眼可读的「这钱没扣」） */
+.mcx-cost.refunded { color: var(--ink-3); text-decoration: line-through; text-decoration-thickness: 1px; text-decoration-color: var(--ink-3); }
 .mcx-time { text-align: right; color: var(--ink-4); }
 .mcx-scrim { position: fixed; inset: 0; z-index: 79; background: var(--scrim); backdrop-filter: blur(2px); }
 .mcx-sheet {
