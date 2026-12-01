@@ -22,6 +22,7 @@ if "main" not in sys.modules:
     os.environ.setdefault("NOVAI_DATA_DIR", _TMP_DATA)
 
 import main  # noqa: E402
+from server.agent_engine import model_health  # noqa: E402
 
 STRONG_TEXT = "先生成、导出、排版，再做 4 张图"
 
@@ -216,9 +217,6 @@ class AutoRunEntryTests(unittest.TestCase):
         async def fake_drive(req, bus):
             return None
 
-        def fake_reject(model):
-            checked.append(model)
-
         with mock.patch.object(main_mod, "load_canvas",
                               return_value={"id": "c-auto", "nodes": []}), \
                 mock.patch.object(main_mod, "require_canvas_access", return_value=None), \
@@ -229,148 +227,121 @@ class AutoRunEntryTests(unittest.TestCase):
                            return_value=STRONG_MODELS), \
                 mock.patch.object(main_mod, "_agent_run_resolve_chat",
                                   return_value={"provider": "p", "model": "gpt-5.4"}) as resolve, \
-                mock.patch("server.routes.agent_engine.reject_unsupported_assistant_model",
-                           side_effect=fake_reject), \
                 mock.patch.object(main_mod._agent_engine_manager, "drive_run",
                                   side_effect=fake_drive):
             response = asyncio.run(main_mod.agent_run(payload, make_request()))
         self.assertEqual(getattr(response, "status_code", 200), 200)
-        self.assertEqual(checked, ["gpt-5.4"], "只对最终选中的模型做黑名单检查")
+        # 第三十二轮：不再有「黑名单预拒绝」这一步，选中的模型直接进解析
+        self.assertFalse(hasattr(main_mod, "reject_unsupported_assistant_model"))
         called_models = [call.args[1] for call in resolve.call_args_list]
         self.assertNotIn("auto", called_models, "不能先拿 auto 当模型名解析")
         self.assertEqual(called_models, ["gpt-5.4"])
 
 
-class ModelFitRecordingTests(unittest.TestCase):
-    """运行结束的模型实测：只认 mode=run + status=ok，带 approved_steps 的特殊路径不记。"""
+class ModelHealthRecordingTests(unittest.TestCase):
+    """运行结束的模型健康：只有「能力类」失败写标记，成功即清，任何情况下都不拉黑。"""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="novai-model-fit-")
-        self.settings_path = os.path.join(self.tmp, "settings.json")
+        self.tmp = tempfile.mkdtemp(prefix="novai-model-health-")
+        self.path = os.path.join(self.tmp, "agent_model_health.json")
+        self.patch = mock.patch.object(model_health, "path", return_value=self.path)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.settings_patch = mock.patch.object(main, "SETTINGS_FILE", self.settings_path)
-        self.settings_patch.start()
-        self.addCleanup(self.settings_patch.stop)
 
-    def _settings(self):
-        if not os.path.exists(self.settings_path):
+    def _state(self):
+        if not os.path.exists(self.path):
             return {}
-        with open(self.settings_path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
+        with open(self.path, "r", encoding="utf-8") as handle:
+            return (json.load(handle) or {}).get("models") or {}
 
     def _bus(self, **request_extra):
         request = {"mode": "run", "approved_steps": [],
                    "chat": {"provider": "p", "model": "gpt-5.4"},
                    "instruction": "做 4 张图"}
         request.update(request_extra)
-        return {"request": request, "run_id": "run_fit"}
+        return {"request": request, "run_id": "run_health"}
 
-    def _call(self, bus, status="ok", steps=0, settings=None, **extra):
+    def _call(self, bus, status="ok", steps=0, **extra):
         data = {"status": status, "steps_executed": steps}
         data.update(extra)
-        with mock.patch.object(main, "load_settings", return_value=settings or {}):
-            main._agent_run_record_model_fit(bus, data)
-        return self._settings()
+        main._agent_run_record_model_fit(bus, data)
+        return self._state()
 
-    def test_real_tool_use_clears_strike(self):
-        seed = {"agent_model_zero_tool": {"p::gpt-5.4": {"streak": 1, "at": 1}}}
-        saved = self._call(self._bus(), steps=3, settings=seed)
-        self.assertNotIn("agent_model_zero_tool", saved)
+    # ── 能力类失败：写标记，不拉黑 ────────────────────────────────────────
+    def test_function_tools_400_writes_marker(self):
+        saved = self._call(self._bus(), status="failed",
+                           message="400 Function tools with reasoning_effort are not supported")
+        row = saved["p::gpt-5.4"]
+        self.assertIn("failed_at", row)
+        self.assertIn("参数", row["reason"])
+        self.assertNotIn("agent_model_unfit", saved, "不再写软黑名单")
 
-    def test_zero_tool_twice_soft_bans(self):
-        first = self._call(self._bus(), steps=0)
-        self.assertEqual(first["agent_model_zero_tool"]["p::gpt-5.4"]["streak"], 1)
-        self.assertNotIn("agent_model_unfit", first)
-        second = self._call(self._bus(), steps=0, settings=first)
-        self.assertIn("p::gpt-5.4", second["agent_model_unfit"])
-        self.assertEqual(second["agent_model_unfit"]["p::gpt-5.4"]["reason"],
-                         "连续 2 次该调用工具却没有调用")
+    def test_model_not_found_writes_marker(self):
+        saved = self._call(self._bus(), status="failed",
+                           message="Error: model_not_found: the model does not exist")
+        self.assertIn("查不到", saved["p::gpt-5.4"]["reason"])
 
-    def test_plain_chat_zero_steps_is_not_recorded(self):
-        saved = self._call(self._bus(instruction="你好"), steps=0)
-        self.assertEqual(saved, {})
+    def test_tool_support_400_writes_marker(self):
+        saved = self._call(self._bus(), status="failed",
+                           message="400 this model does not support function calling / tool use")
+        self.assertIn("不支持工具", saved["p::gpt-5.4"]["reason"])
 
-    def test_non_ok_or_plan_or_approved_steps_are_skipped(self):
-        for bus, status in ((self._bus(), "failed"), (self._bus(mode="plan"), "ok"),
-                            (self._bus(approved_steps=[{"title": "x"}]), "ok")):
-            self.assertEqual(self._call(bus, status=status, steps=0), {}, bus)
-
-    def test_failed_401_bans_only_the_selected_model(self):
-        bus = self._bus(model_route={"enabled": True, "tier": "cheap"})
-        saved = self._call(bus, status="failed", steps=0,
-                           message="NOVAI 运行失败：stream disconnected before completion: "
-                                   "request_id=req_abc123 401 Unauthorized")
-        self.assertNotIn("agent_provider_unfit", saved, "401 不能拉黑整个平台")
-        row = saved["agent_model_unfit"]["p::gpt-5.4"]
-        self.assertEqual(row["reason"], "上游接口错误（HTTP 401）")
-        self.assertNotIn("request_id", row["reason"])
-        self.assertNotIn("stream disconnected", row["reason"])
-        self.assertNotIn("agent_model_zero_tool", saved)
-
-    def test_failed_403_in_error_uses_status_code_and_platform_scope(self):
-        bus = self._bus(model_route={"enabled": True, "tier": "strong"})
-        saved = self._call(bus, status="failed", steps=0,
-                           error={"message": "403 欠费，余额不足 " + "x" * 300})
-        self.assertEqual(list(saved["agent_provider_unfit"]), ["p"])
-        self.assertEqual(saved["agent_provider_unfit"]["p"]["reason"],
-                         "上游接口错误（HTTP 403）")
-        self.assertNotIn("agent_model_unfit", saved, "平台级问题不能只记模型")
-
-    def test_unfit_scope_and_reason_mapping(self):
-        cases = (
-            ("上游欠费，请充值", "provider", "平台欠费"),
-            ("overdue payment on this account", "provider", "平台欠费"),
-            ("quota exceeded for this billing period", "provider", "额度不足"),
-            ("账户余额不足", "provider", "额度不足"),
-            ("402 Payment Required", "provider", "上游接口错误（HTTP 402）"),
-            ("403 Forbidden", "provider", "上游接口错误（HTTP 403）"),
-            ("forbidden by upstream policy", "provider", "平台不可用"),
-            ("401 Unauthorized", "model", "上游接口错误（HTTP 401）"),
-            ("unauthorized: model not granted", "model", "上游接口错误（HTTP 401）"),
-        )
-        for message, scope, expected in cases:
+    # ── 不是模型的锅：一个都不写 ──────────────────────────────────────────
+    def test_platform_quota_is_not_recorded(self):
+        for message in ("403 欠费，余额不足", "402 Payment Required",
+                        "quota exceeded for this billing period"):
             with self.subTest(message=message):
-                bus = self._bus(model_route={"enabled": True, "tier": "cheap"})
-                saved = self._call(bus, status="failed", steps=0, message=message)
-                if scope == "provider":
-                    self.assertEqual(saved["agent_provider_unfit"]["p"]["reason"], expected)
-                    self.assertNotIn("agent_model_unfit", saved)
-                else:
-                    self.assertEqual(saved["agent_model_unfit"]["p::gpt-5.4"]["reason"],
-                                     expected)
-                    self.assertNotIn("agent_provider_unfit", saved)
+                self.assertEqual(self._call(self._bus(), status="failed", message=message), {})
 
-    def test_modelscope_401_bans_model_not_provider(self):
-        bus = self._bus(model_route={"enabled": True, "tier": "cheap"},
-                        chat={"provider": "modelscope", "model": "Intern-S1-mini"})
-        saved = self._call(bus, status="failed", steps=0,
-                           message="401 Unauthorized for model Intern-S1-mini")
-        self.assertNotIn("modelscope", saved.get("agent_provider_unfit") or {},
-                         "401 不能拉黑整个 modelscope 平台")
-        self.assertIn("modelscope::Intern-S1-mini", saved["agent_model_unfit"])
-        self.assertEqual(saved["agent_model_unfit"]["modelscope::Intern-S1-mini"]["reason"],
-                         "上游接口错误（HTTP 401）")
+    def test_401_permission_is_not_recorded(self):
+        saved = self._call(self._bus(), status="failed",
+                           message="401 Unauthorized for model gpt-5.4")
+        self.assertEqual(saved, {}, "权限问题不是能力问题，不写标记")
 
-    def test_volcengine_403_bans_provider_not_model(self):
-        bus = self._bus(model_route={"enabled": True, "tier": "strong"},
-                        chat={"provider": "volcengine",
-                              "model": "deepseek-v4-1-flash-260910"})
-        saved = self._call(bus, status="failed", steps=0,
-                           message="403 overdue payment / 欠费")
-        self.assertIn("volcengine", saved["agent_provider_unfit"])
-        self.assertEqual(saved["agent_provider_unfit"]["volcengine"]["reason"],
-                         "上游接口错误（HTTP 403）")
-        self.assertNotIn("agent_model_unfit", saved)
+    def test_network_timeout_429_5xx_are_not_recorded(self):
+        for message in ("timeout after 60s", "429 Too Many Requests",
+                        "502 Bad Gateway", "connection reset by peer",
+                        "用户中断了这次运行"):
+            with self.subTest(message=message):
+                self.assertEqual(self._call(self._bus(), status="failed", message=message), {})
 
-    def test_failed_without_platform_marker_is_not_recorded(self):
-        bus = self._bus(model_route={"enabled": True, "tier": "cheap"})
-        saved = self._call(bus, status="failed", steps=0, message="模型输出被截断，请重试")
-        self.assertEqual(saved, {})
+    def test_plan_turn_records_nothing(self):
+        self.assertEqual(self._call(self._bus(mode="plan"), steps=0), {},
+                         "plan 轮只出方案，不证明能调工具，不记")
 
-    def test_failed_without_auto_route_is_not_recorded(self):
-        bus = self._bus()      # 具体模型（旧入口）：没有 req.model_route
-        saved = self._call(bus, status="failed", steps=0, message="401 Unauthorized")
-        self.assertEqual(saved, {})
+    def test_approved_steps_run_counts_as_success_but_not_as_zero_tool(self):
+        saved = self._call(self._bus(approved_steps=[{"title": "x"}]), steps=0)
+        self.assertIn("success_at", saved["p::gpt-5.4"])
+        self.assertNotIn("failed_at", saved["p::gpt-5.4"], "执行方案路径不算空转")
+
+    def test_plain_chat_zero_steps_marks_success_not_failure(self):
+        saved = self._call(self._bus(instruction="你好"), steps=0)
+        self.assertIn("success_at", saved["p::gpt-5.4"])
+        self.assertNotIn("failed_at", saved["p::gpt-5.4"], "闲聊本来就不该调工具")
+
+    # ── 成功清标记 ────────────────────────────────────────────────────────
+    def test_success_clears_marker(self):
+        self._call(self._bus(), status="failed",
+                   message="400 Function tools with reasoning_effort are not supported")
+        self.assertIn("p::gpt-5.4", self._state())
+        saved = self._call(self._bus(), status="ok", steps=3)
+        self.assertNotIn("failed_at", saved["p::gpt-5.4"])
+        self.assertIn("success_at", saved["p::gpt-5.4"])
+
+    def test_zero_tool_run_writes_marker_on_first_time(self):
+        saved = self._call(self._bus(), steps=0)
+        self.assertIn("没调用", saved["p::gpt-5.4"]["reason"],
+                      "该调工具却没调用 = 能力类失败，第一次就记（不再两连击才记）")
+
+    # ── 落盘内容不含上游原始报文 ──────────────────────────────────────────
+    def test_reason_does_not_leak_raw_upstream_text(self):
+        saved = self._call(self._bus(), status="failed",
+                           message="400 Function tools with reasoning_effort are not supported "
+                                   "request_id=req_abc123 key sk-xxxx")
+        row = saved["p::gpt-5.4"]
+        self.assertNotIn("request_id", row["reason"])
+        self.assertNotIn("sk-xxxx", row["reason"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,361 @@
+# -*- coding: utf-8 -*-
+"""模型健康标记：能力类失败只提示、不拉黑。
+
+用户 2026-12-01 的决定：**任何情况下都不能因为名单或失败把模型从菜单或可选范围里拿掉**，
+只能提示、标记、调整排序。所以这里存的是「上次在助手里跑不动」的事实，不是黑名单：
+
+    <数据目录>/data/agent_model_health.json
+    {"version": 1, "models": {"apimart::gpt-5.6-sol": {
+        "failed_at": 1796000000.0, "reason": "上游说这个模型不支持工具调用",
+        "kind": "capability", "success_at": 0.0}}}
+
+口径（写在 docstring 里，改之前先读）：
+· 只有「能力类」失败才记：400 且报错指向工具 / 参数 / 模型不存在，或整轮该调工具却一次都没调。
+  网络错误、超时、429、5xx、余额不足、平台欠费、用户中断都不记（调用方负责判定，见
+  classify_failure）。
+· 成功一次即清掉失败标记（record_success）。
+· 失败标记 7 天后自动过期；过期等于没有（snapshot 里 active=False）。
+· 可以手动清（clear）。
+· **本模块只提供事实，不提供「能不能选」的判断**；任何调用方都不许拿它过滤列表，
+  它只用于排序（rank_of：成功过 > 没跑过 > 有未过期失败）和提示。
+
+存储沿用设置文件的写法：同目录临时文件 + os.replace 原子写，权限 0644。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+VERSION = 1
+FAILURE_TTL_SECONDS = 7 * 24 * 3600
+FILE_NAME = "agent_model_health.json"
+
+# 排序档位：越大越优先。只有排序用，永远不代表「不能选」。
+RANK_SUCCESS = 2
+RANK_UNKNOWN = 1
+RANK_FAILED = 0
+
+_LOCK = threading.RLock()
+
+# 能力类失败的蛛丝马迹：上游明确说「不支持工具 / 不支持某个参数 / 模型不存在」。
+_CAPABILITY_HINTS = (
+    "function tools", "function calling", "tool calls", "tool_choice",
+    "不支持工具", "工具调用", "不支持函数", "reasoning_effort", "reasoning effort",
+    "not supported", "unsupported", "does not support", "doesn't support",
+    "model not found", "no such model", "unknown model", "invalid model",
+    "model_not_found", "invalid_request_error", "不存在的模型", "模型不存在",
+    "parameter", "unrecognized", "invalid parameter",
+)
+# 这些是「不是模型的错」，先排除，避免把 429/5xx 里的 not supported 误判成能力问题。
+_NON_CAPABILITY_HINTS = (
+    "rate limit", "too many requests", "429", "timeout", "timed out", "超时",
+    "insufficient", "quota", "余额", "欠费", "overdue", "402", "insufficient_quota",
+    "unauthorized", "401", "forbidden", "403", "502", "503", "504", "500",
+    "econnreset", "connection", "network", "用户中断", "cancelled", "canceled", "aborted",
+)
+_PLATFORM_HINTS = (
+    "402", "403", "欠费", "overdue", "quota", "余额", "insufficient", "forbidden",
+)
+_MODEL_LEVEL_HINTS = ("401", "unauthorized", "model not found", "model_not_found",
+                      "no such model", "unknown model", "不存在的模型", "模型不存在")
+
+
+def _as_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _float(value: Any, fallback: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def data_dir() -> str:
+    """健康标记放哪个目录：与 settings.json 同一个数据目录（data/）。"""
+    from server.routes.deps import deps
+
+    root = str(deps.get("data_root") or "").strip()
+    if not root:
+        root = str(os.environ.get("NOVAI_DATA_DIR") or "").strip()
+    if not root:
+        root = str(deps.get("_DATA_ROOT") or "").strip()
+    if root:
+        return os.path.join(root, "data")
+    direct = str(deps.get("DATA_DIR") or "").strip()
+    if direct:
+        return direct
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(here, "data")
+
+
+def path() -> str:
+    return os.path.join(data_dir(), FILE_NAME)
+
+
+def classify_failure(status: Any, message: Any) -> str:
+    """一次失败属于哪一类："" / "capability" / "platform" / "model"。
+
+    · capability：上游说这个模型不支持工具 / 不支持某参数 / 模型不存在 —— 只有这类才写健康标记；
+    · platform：平台欠费 / 额度不足 / 402 / 403 —— 不是模型的锅，不写标记（换 key 就好）；
+    · model：401 这类单模型的权限 / 不存在 —— 也不写标记（可能是 key 权限，不一定是能力）；
+    · ""：网络、超时、429、5xx、用户中断 —— 不记。
+
+    参数 message 可以是上游报错正文，也可以是整段事件 JSON 里的任意文本。
+    """
+    text = str(message or "").strip()
+    if not text:
+        return ""
+    low = text.lower()
+    try:
+        code = int(str(status or "").strip())
+    except (TypeError, ValueError):
+        code = 0
+    # 用户中断 / 网络 / 限流：先排除（这些文本里也可能出现 not supported）
+    if any(hint in low for hint in _NON_CAPABILITY_HINTS):
+        # 例外：401/403/402 明确是账号/额度问题，归到 platform / model，不写标记
+        if any(hint in low for hint in _PLATFORM_HINTS):
+            return "platform"
+        if any(hint in low for hint in _MODEL_LEVEL_HINTS):
+            return "model"
+        return ""
+    if code in (402, 403):
+        return "platform"
+    if any(pattern.search(low) for pattern in _MODEL_NAME_RE):
+        return "capability"
+    if any(hint in low for hint in _CAPABILITY_HINTS):
+        if code and code >= 500:
+            return ""
+        return "capability"
+    return ""
+
+
+# 「模型不存在」这类措辞按词边界匹配，避免 not 里的 no 误伤
+_MODEL_NAME_RE = (
+    re.compile(r"(?:^|[^a-z])model[\s_-]*(?:not[\s_-]*found|_?not_found|unknown|does not exist)"),
+    re.compile(r"(?:^|[^a-z])no[\s_-]+such[\s_-]+model(?:$|[^a-z])"),
+    re.compile(r"unknown model|invalid model|模型不存在|不存在的模型"),
+)
+
+
+def load() -> Dict[str, Any]:
+    """读整份健康表；文件缺失 / 损坏一律当空表（不能让运行因为坏文件挂掉）。"""
+    try:
+        with open(path(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {"version": VERSION, "models": {}}
+    if not isinstance(data, dict):
+        return {"version": VERSION, "models": {}}
+    models = _as_dict(data.get("models"))
+    return {"version": int(data.get("version") or VERSION), "models": dict(models)}
+
+
+def _save(models: Dict[str, Any]) -> None:
+    target = path()
+    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    mode = 0o644
+    try:
+        mode = os.stat(target).st_mode & 0o777
+    except OSError:
+        pass
+    payload = {"version": VERSION, "models": models}
+    tmp = target + ".tmp-%d" % os.getpid()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.write(fd, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(tmp, target)
+
+
+def _ident(model: Any) -> str:
+    return str(model or "").strip()
+
+
+def record_failure(model: Any, reason: Any, kind: str = "capability",
+                   now: Optional[float] = None) -> bool:
+    """记一次能力类失败；kind 必须是 capability（其它类由调用方提前挡掉）。"""
+    ident = _ident(model)
+    if not ident or str(kind or "") != "capability":
+        return False
+    at = time.time() if now is None else float(now)
+    text = str(reason or "").strip()[:200] or "这次在助手里跑不动"
+    with _LOCK:
+        data = load()
+        models = dict(_as_dict(data.get("models")))
+        row = dict(_as_dict(models.get(ident)))
+        row.update({"failed_at": at, "reason": text, "kind": "capability"})
+        models[ident] = row
+        _save(models)
+    return True
+
+
+def record_success(model: Any, now: Optional[float] = None) -> bool:
+    """成功一次：清掉失败标记，记下成功时间（排序用「最近成功过优先」）。"""
+    ident = _ident(model)
+    if not ident:
+        return False
+    at = time.time() if now is None else float(now)
+    with _LOCK:
+        data = load()
+        models = dict(_as_dict(data.get("models")))
+        row = dict(_as_dict(models.get(ident)))
+        changed = False
+        if "failed_at" in row:
+            row.pop("failed_at", None)
+            row.pop("reason", None)
+            row.pop("kind", None)
+            changed = True
+        if _float(row.get("success_at")) != at:
+            row["success_at"] = at
+            changed = True
+        if changed:
+            models[ident] = row
+            _save(models)
+    return changed
+
+
+def clear(model: Any = None, now: Optional[float] = None) -> int:
+    """手动清标记：给 model 就清那一条，不给就清全部。返回清掉的条数。"""
+    ident = _ident(model)
+    with _LOCK:
+        data = load()
+        models = dict(_as_dict(data.get("models")))
+        removed = 0
+        if ident:
+            row = dict(_as_dict(models.get(ident)))
+            if "failed_at" in row:
+                row.pop("failed_at", None)
+                row.pop("reason", None)
+                row.pop("kind", None)
+                removed = 1
+                if row:
+                    models[ident] = row
+                else:
+                    models.pop(ident, None)
+        else:
+            for key in list(models.keys()):
+                row = dict(_as_dict(models[key]))
+                if "failed_at" not in row:
+                    continue
+                row.pop("failed_at", None)
+                row.pop("reason", None)
+                row.pop("kind", None)
+                removed += 1
+                if row:
+                    models[key] = row
+                else:
+                    models.pop(key, None)
+        if removed:
+            _save(models)
+    return removed
+
+
+def stats(model: Any, now: Optional[float] = None) -> Dict[str, Any]:
+    """单个模型的事实（不判归属）：{failed, failed_at, reason, success_at, expires_at}。"""
+    ident = _ident(model)
+    at = time.time() if now is None else float(now)
+    row = _as_dict(load().get("models").get(ident)) if ident else {}
+    failed_at = _float(row.get("failed_at"))
+    expires_at = failed_at + FAILURE_TTL_SECONDS if failed_at else 0.0
+    return {
+        "failed": bool(failed_at) and at < expires_at,
+        "failed_at": failed_at,
+        "expires_at": expires_at,
+        "reason": str(row.get("reason") or "") if failed_at else "",
+        "reason_short": reason_short(row.get("reason")) if failed_at else "",
+        "success_at": _float(row.get("success_at")),
+    }
+
+
+# 菜单里空间小：只放一个短词（悬停再看完整原因）
+_REASON_SHORT = (
+    (("工具", "tool"), "不支持工具"),
+    (("参数", "parameter", "reasoning"), "参数不兼容"),
+    (("不存在", "not found", "unknown model"), "模型不存在"),
+    (("没调用", "零工具", "0 工具"), "没调工具"),
+)
+
+
+def reason_short(reason: Any) -> str:
+    text = str(reason or "").strip().lower()
+    if not text:
+        return "在助手里失败过"
+    for needles, short in _REASON_SHORT:
+        if any(needle in text for needle in needles):
+            return short
+    return "在助手里失败过"
+
+
+def rank_of(model: Any, now: Optional[float] = None) -> int:
+    """排序档位：RANK_SUCCESS（成功过且没失败）/ RANK_UNKNOWN（没跑过）/ RANK_FAILED（未过期失败）。"""
+    info = stats(model, now)
+    if info["failed"]:
+        return RANK_FAILED
+    return RANK_SUCCESS if info["success_at"] else RANK_UNKNOWN
+
+
+def snapshot(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+    """整表快照（只含未过期的失败 + 成功时间），给菜单/接口用。id 就是 provider::model。"""
+    at = time.time() if now is None else float(now)
+    out = {}  # type: Dict[str, Dict[str, Any]]
+    for ident, raw in _as_dict(load().get("models")).items():
+        row = _as_dict(raw)
+        failed_at = _float(row.get("failed_at"))
+        expires_at = failed_at + FAILURE_TTL_SECONDS if failed_at else 0.0
+        active = bool(failed_at) and at < expires_at
+        success_at = _float(row.get("success_at"))
+        if not active and not success_at:
+            continue
+        out[str(ident)] = {
+            "id": str(ident),
+            "failed": active,
+            "failed_at": failed_at if active else 0.0,
+            "expires_at": expires_at if active else 0.0,
+            "reason": str(row.get("reason") or "") if active else "",
+            "reason_short": reason_short(row.get("reason")) if active else "",
+            "success_at": success_at,
+        }
+    return out
+
+
+def rank_map(now: Optional[float] = None) -> Dict[str, int]:
+    at = time.time() if now is None else float(now)
+    return {ident: (RANK_FAILED if row.get("failed") else RANK_SUCCESS)
+            for ident, row in snapshot(at).items()}
+
+
+def describe_failure(reason: Any, model: Any = "") -> str:
+    """给用户看的中文一句：哪个模型、大概原因（不带原始报错、不出现 Codex）。"""
+    label = str(model or "").split("::")[-1].strip() or "这个模型"
+    short = reason_short(reason)
+    if short == "不支持工具":
+        return "%s 这次没接住工具调用，没法替你改画布" % label
+    if short == "参数不兼容":
+        return "%s 这次和助手用的参数对不上，直接被上游挡回来了" % label
+    if short == "模型不存在":
+        return "%s 在上游查不到（可能是平台把模型下线了）" % label
+    if short == "没调工具":
+        return "%s 这轮该动画布却没调用工具，结果可能没落到画布上" % label
+    return "%s 这次在助手里没跑通" % label
+
+
+def failure_reason_text(message: Any) -> str:
+    """把上游报错折成一句内部原因（落盘用；给用户看的句子在 describe_failure）。
+
+    只保留「哪一类」，不写上游原始报文 / request_id / 密钥片段。
+    """
+    text = str(message or "").strip().lower()
+    if any(hint in text for hint in ("reasoning", "parameter", "参数")):
+        return "上游说这个模型和助手用的参数不兼容"
+    if any(hint in text for hint in ("工具", "tool")):
+        return "上游说这个模型不支持工具调用"
+    if any(pattern.search(text) for pattern in _MODEL_NAME_RE):
+        return "上游说查不到这个模型"
+    return "这个模型在助手里跑不动"
+

@@ -7,7 +7,8 @@
   light      只认白名单家族（gpt-5.3-codex / claude-haiku / gemini … flash）；名字里带
              mini / flash / lite / nano / small / haiku 但家族不在白名单的一律 unknown
              （只当强档候选，排在已知强档后），不再「名字带弱词就当轻档」
-  unsuitable 不能给画布助手用（硬黑名单 + 实测不兼容：gpt-5.4-mini、gpt-5.6 家族、gpt-6 家族）
+  advisory   实测在助手里可能不稳（gpt-5.4-mini、gpt-5.6 家族、gpt-6 家族）：**只排序与提示，
+            永不剔除**（用户 2026-12-01 决定：任何情况下不因名单把模型拿掉）
 未知模型 = tier "unknown"、known=False；旧口径（model_route.model_tier）仍把 unknown 当便宜档。
 
 两条入口的关系（与 model_route 的分工）：
@@ -52,20 +53,22 @@ ZERO_TOOL_STRIKES_TO_UNFIT = 2
 UNFIT_REASON_MAX = 200
 UNFIT_ZERO_TOOL_REASON = "连续 %d 次该调用工具却没有调用" % ZERO_TOOL_STRIKES_TO_UNFIT
 
-# 助手硬黑名单：模型下拉 / 自动候选剔除，硬选时 /api/agent/run 直接 400。
+# 助手「实测不稳」建议表（**不再拦截、不再剔除**）：用户 2026-12-01 决定「不要拉黑模型」。
+# 这里只保留一段给用户看的提醒文案（菜单里的小标记 / 已跳过列表的说明），
+# 模型照样出现在引擎清单、照样能被手动选中、照样进自动档候选（排序靠后，见 pick_models）。
 # 按 model 名（不区分大小写、provider 前缀不参与）用正则匹配；gpt-5.6 / gpt-6 家族按名字边界，
-# 避免 gpt-60 / gpt-6x 被误伤。只影响画布助手：/v1/responses/models 与普通 OpenAI 兼容调用不受影响。
+# 避免 gpt-60 / gpt-6x 被误伤。只影响画布助手的提示：/v1/responses/models 与普通 OpenAI 兼容调用不受影响。
 # · gpt-5.4-mini：画布助手实测 0 次工具调用（评测 0/5）
 # · gpt-5.6 / gpt-6 家族：APIMart 实测函数工具 + reasoning_effort 直接 HTTP 400（见顶部实测来源）
-UNSUPPORTED_REASON_FUNCTION_TOOLS = (
-    "该模型不支持画布助手工具调用（函数工具与 reasoning_effort 不兼容），请换其它模型。")
-ASSISTANT_UNSUPPORTED_MODELS = (
-    (r"gpt-5\.4-mini", "该模型不支持画布助手工具调用，请换 gpt-5.2 及以上。"),
-    (r"(?:^|[-_.:/])gpt-5\.6(?:$|[-_.:/])", UNSUPPORTED_REASON_FUNCTION_TOOLS),
-    (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", UNSUPPORTED_REASON_FUNCTION_TOOLS),
+ADVISORY_REASON_FUNCTION_TOOLS = (
+    "实测这个型号在助手里容易报「函数工具有参数冲突」，可以选，但可能这一轮跑不通。")
+ASSISTANT_ADVISORY_MODELS = (
+    (r"gpt-5\.4-mini", "实测这个型号在助手里常常一次工具都不调用，可以选，但改不动画布。"),
+    (r"(?:^|[-_.:/])gpt-5\.6(?:$|[-_.:/])", ADVISORY_REASON_FUNCTION_TOOLS),
+    (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", ADVISORY_REASON_FUNCTION_TOOLS),
 )
-_UNSUPPORTED_COMPILED = tuple((re.compile(pattern), reason)
-                              for pattern, reason in ASSISTANT_UNSUPPORTED_MODELS)
+_ADVISORY_COMPILED = tuple((re.compile(pattern), reason)
+                           for pattern, reason in ASSISTANT_ADVISORY_MODELS)
 
 # 旧口径（model_route.model_tier）用的两张表：统一放这里，避免两处各维护一份。
 # WEAK_NAME_PATTERN 只服务旧口径的「运行边界」，不再参与 model_profile 的轻档判定。
@@ -93,19 +96,20 @@ LIGHT_FAMILIES = (
 _LIGHT_RULES = tuple((pattern, TIER_LIGHT, reason, rank)
                      for pattern, reason, rank in LIGHT_FAMILIES)
 
-# 有序表：先匹配到的规则生效。硬黑名单必须排在最前面，避免 gpt-5.4-mini 先被 strong/light 吃掉。
+# 有序表：先匹配到的规则生效。「实测不稳」的家族排在最前面，判成 unknown：
+# unknown 只代表「不认识 / 不作为轻档」，它们仍然是合法的强档候选，只是排在已知强档之后。
 # 元组 = (正则, 档位, 原因, rank)；rank 越大越强（strong 用），越小越便宜（light 用）。
 MODEL_RULES = (
-    # ── 硬黑名单（unsuitable）──────────────────────────────────────────────
-    (r"(?:^|[-_.:/])gpt-5\.4-mini(?:$|[-_.:/])", TIER_UNSUITABLE,
-     "该模型不支持画布助手工具调用", 0),
+    # ── 实测不稳（unknown，只排序靠后）──────────────────────────────────────
+    (r"(?:^|[-_.:/])gpt-5\.4-mini(?:$|[-_.:/])", TIER_UNKNOWN,
+     "实测容易一次工具都不调用，可以选，但改不动画布", 0),
     # gpt-5.6 家族（gpt-5.6 / -sol / -luna / -terra …）：APIMart 实测函数工具 + reasoning_effort
-    # 直接 HTTP 400，长任务还会流式中断，自动识别不能再选到它们。
-    (r"(?:^|[-_.:/])gpt-5\.6(?:$|[-_.:/])", TIER_UNSUITABLE,
-     "APIMart 实测：函数工具与 reasoning_effort 不兼容（HTTP 400 / 流式中断），不能用于画布助手", 0),
+    # 直接 HTTP 400，长任务还会流式中断；不剔除，只排在已知强档后面。
+    (r"(?:^|[-_.:/])gpt-5\.6(?:$|[-_.:/])", TIER_UNKNOWN,
+     "APIMart 实测函数工具与 reasoning_effort 不兼容，可以选，但可能这轮跑不通", 0),
     # gpt-6 家族（gpt-6 / -astra / -luna / 6.1-sol / 6.2-astra …）：同一 API 口径，gpt-6-luna 已实测 400。
-    (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", TIER_UNSUITABLE,
-     "APIMart 实测：函数工具与 reasoning_effort 不兼容（HTTP 400 / 流式中断），不能用于画布助手", 0),
+    (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", TIER_UNKNOWN,
+     "APIMart 实测函数工具与 reasoning_effort 不兼容，可以选，但可能这轮跑不通", 0),
 ) + _LIGHT_RULES + (
     # ── 弱词但家族不在白名单：unknown（不当轻档，只做强档候选）──────────────
     (_WEAK_WORD, TIER_UNKNOWN, "名字像轻量模型但家族不在白名单，按未知模型处理", 0),
@@ -165,13 +169,22 @@ def classify_model(name: Any) -> Dict[str, Any]:
             "reason": "未知模型，按通用能力处理", "rank": 0}
 
 
-def assistant_unsupported_reason(model: Any) -> str:
-    """模型若在助手硬黑名单里，返回给用户看的拒绝原因；否则空串（pattern 按名字边界匹配）。"""
+def assistant_advisory_reason(model: Any) -> str:
+    """模型若在「实测不稳」建议表里，返回给用户看的提醒文案；否则空串（按名字边界匹配）。
+
+    只用来提示，**不参与任何过滤 / 拒绝**：列表照常返回、/api/agent/run 不预先 400、
+    自动档候选不剔除（见 pick_models 的排序与 server/agent_engine/model_health.py）。
+    """
     name = str(model or "").strip().lower()
-    for pattern, reason in _UNSUPPORTED_COMPILED:
+    for pattern, reason in _ADVISORY_COMPILED:
         if pattern.search(name):
             return reason
     return ""
+
+
+def is_advisory(model: Any) -> bool:
+    """这个模型是否在「实测不稳」建议表里（只影响排序与提示）。"""
+    return bool(assistant_advisory_reason(model))
 
 
 def should_use_tools(instruction: Any) -> bool:
@@ -437,21 +450,40 @@ def _light_key(item: Dict[str, Any]) -> Tuple[int, float, int]:
     return (0, price, _window(item))
 
 
+def _health_rank(item: Dict[str, Any], ranks: Dict[str, Any]) -> int:
+    """健康档位：2 = 成功过、1 = 没跑过、0 = 有未过期失败标记。只影响排序。"""
+    from server.agent_engine import model_health
+
+    ident = _ident(item).lower()
+    model = str(item.get("model") or "").strip().lower()
+    for key in (ident, model):
+        if key and key in ranks:
+            try:
+                return int(ranks[key])
+            except (TypeError, ValueError):
+                continue
+    return model_health.RANK_UNKNOWN
+
+
 def pick_models(models: Optional[Iterable[Dict[str, Any]]],
                 settings: Optional[Dict[str, Any]] = None,
                 hard_blocked: Iterable[Any] = (),
-                env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+                env: Optional[Dict[str, str]] = None,
+                health: Optional[Dict[str, Any]] = None,
+                now: Optional[float] = None) -> Dict[str, Any]:
     """从可用模型清单里识别两档模型（纯函数）。
 
-    只考虑 supports_tools=true；排除硬黑名单 / 软黑名单（agent_model_unfit）与不适合当助手
-    的模型（调用方已按可用性过滤）。手动设置（agent_strong_model / agent_light_model）在清单里
-    就优先用；否则强档按 rank、vision、context_window 降序，轻档按价格升序（没价用表 rank）。
+    **一条铁律（用户 2026-12-01）：候选里不剔除任何模型。** 名单（实测不稳的建议表）与失败历史
+    只影响排序和提示：最近成功过的排最前，没跑过的其次，有未过期失败标记的排最后；
+    只有排在前面的都用不了（例如上游解析失败）时才会轮到后面的（调用方按 pools 依次尝试）。
+    手动设置（agent_strong_model / agent_light_model）在清单里就优先用，完全不受标记影响。
 
-    第二十二轮改成「正向判定」：
+    其余口径（第二十二轮「正向判定」）：
     · 轻档只来自 LIGHT_FAMILIES 白名单（gpt-5.3-codex / claude-haiku / gemini … flash）；
       名字带 mini / flash / lite / nano / small / haiku 但家族不在白名单的 = unknown，
       只当强档候选（排在已知强档后），不会因为名字弱就进轻档。
-    · supports_tools 只用来排除明确 false 的模型；不认识的模型即使目录标了 true 也进不了轻档。
+    · supports_tools 只用来排除明确 false 的模型（那类模型是「非对话模型」，由引擎清单放进
+      unsupported 并说明原因，不是失败，也不是拉黑）。
     · 全是不认识的模型（已知强档 0、已知轻档 0）时不自己挑：两档都用 settings.agent_chat_model；
       默认模型不在可用清单里就返回空并给 note。
     · 轻档必须「能证明更便宜」：任一侧没价、或轻档价格 >= 强档，就两档用强档同一个。
@@ -459,8 +491,14 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
     """
     data = _as_dict(settings)
     hard = {str(item or "").strip().lower() for item in (hard_blocked or ())}
-    banned = {str(key or "").strip().lower()
-              for key in _as_dict(data.get(SETTING_MODEL_UNFIT)).keys()}
+    # 历史软黑名单（agent_model_unfit）只用来排序，不再剔除；新记录改由 model_health 承载。
+    legacy_failed = {str(key or "").strip().lower()
+                     for key in _as_dict(data.get(SETTING_MODEL_UNFIT)).keys()}
+    if health is None:
+        from server.agent_engine import model_health
+        ranks = dict(model_health.rank_map(now))
+    else:
+        ranks = dict(health)
     rows = []  # type: List[Dict[str, Any]]
     for raw in models or ():
         if not isinstance(raw, dict):
@@ -468,24 +506,26 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
         model = str(raw.get("model") or "").strip()
         if not model:
             continue
-        # supports_tools 只排除明确 false 的：不认识的模型即使目录标 true 也只能当强档候选
+        # supports_tools 只排除明确 false 的：这些是「非对话模型」（引擎清单里放 unsupported，带原因）
         if raw.get("supports_tools") is False:
             continue
         ident = _ident(raw)
         low_id = ident.lower()
         low_model = model.lower()
         if low_id in hard or low_model in hard:
-            continue
-        if low_id in banned or low_model in banned:
-            continue
-        if assistant_unsupported_reason(model):
+            # 只认调用方显式给的排除（例如本次已经失败、要重试别的），不是名单
             continue
         info = classify_model(model)
-        if info["tier"] == TIER_UNSUITABLE:
-            continue
+        tier = info["tier"]
+        if tier == TIER_UNSUITABLE:
+            # 兼容旧数据：unsuitable 不再存在，万一命中按 unknown 处理，仍然可选
+            tier = TIER_UNKNOWN
         row = dict(raw)
-        row.update({"id": ident, "tier": info["tier"], "rank": info["rank"],
-                    "known": info["known"]})
+        row.update({"id": ident, "tier": tier, "rank": info["rank"],
+                    "known": info["known"], "advisory": assistant_advisory_reason(model),
+                    "health_rank": _health_rank(raw, ranks)})
+        if (low_id in legacy_failed or low_model in legacy_failed) and row["health_rank"] > 0:
+            row["health_rank"] = 0
         rows.append(row)
 
     def ids(group: List[Dict[str, Any]]) -> List[str]:
@@ -494,9 +534,12 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
     known_strong = [item for item in rows if item["tier"] == TIER_STRONG]
     known_light = [item for item in rows if item["tier"] == TIER_LIGHT]
     unknown = [item for item in rows if item["tier"] == TIER_UNKNOWN]
-    known_strong.sort(key=lambda item: (item["rank"], _vision(item), _window(item)), reverse=True)
-    unknown.sort(key=lambda item: (_vision(item), _window(item)), reverse=True)
-    known_light.sort(key=_light_key)
+    known_strong.sort(key=lambda item: (item["health_rank"], item["rank"], _vision(item),
+                                        _window(item)), reverse=True)
+    unknown.sort(key=lambda item: (item["health_rank"], _vision(item), _window(item)),
+                 reverse=True)
+    known_light.sort(key=lambda item: tuple([-int(item.get("health_rank") or 0)])
+                     + _light_key(item))
 
     manual_strong = _match(rows, _manual_ref(data, env))
     manual_light = _match(rows, str(data.get(SETTING_LIGHT_MODEL) or "").strip())
@@ -504,6 +547,8 @@ def pick_models(models: Optional[Iterable[Dict[str, Any]]],
     result = {"light": "", "strong": "", "light_label": "", "strong_label": "",
               "light_source": "", "strong_source": "", "note": "",
               "count": len(rows),
+              "advisory": ids([item for item in rows if item.get("advisory")]),
+              "failed": ids([item for item in rows if int(item.get("health_rank") or 0) == 0]),
               "pools": {"strong": ids(known_strong), "light": ids(known_light),
                         "unknown": ids(unknown)}}
     if not rows:

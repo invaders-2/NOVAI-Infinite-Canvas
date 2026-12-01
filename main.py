@@ -61256,10 +61256,8 @@ def _agent_run_auto_model(chat, payload, instruction, history, thread_row):
     }
 
     def resolve(provider, model):
-        from server.routes.agent_engine import assistant_unsupported_reason
-        reason = assistant_unsupported_reason(model)
-        if reason:
-            raise ValueError(reason)
+        # 用户 2026-12-01：不再按「实测不稳」建议表让候选假装不可用——
+        # 名单只影响排序与提示，模型永远可解析、可选。
         return _agent_run_resolve_chat(provider, model, "")
 
     if str(getattr(payload, "model", "") or "").strip().lower() == "auto":
@@ -63493,48 +63491,19 @@ def _agent_run_bus_append(bus, event, data):
 # 运行结束的「模型实测」只动 settings.json 里几个软黑名单键，用模块级锁串行读改写，避免并发运行互相覆盖
 _AGENT_MODEL_FIT_LOCK = Lock()
 
-# 上游把平台问题（未配 key / key 失效 / 欠费 / 无权）写在报错里：命中就把整个平台记进软黑名单
-def _agent_run_unfit_target(data):
-    """从 done 的 message / error 判断失败该记在谁头上：返回 (scope, reason)。
-
-    · 402 / 403 / 欠费 / overdue / quota / 余额 → ("platform", 简短原因)：整个平台用不了；
-    · 401 / unauthorized → ("model", "上游接口错误（HTTP 401）")：往往只是单个模型不存在 /
-      没权限（实测 modelscope 的 Intern-S1-mini 401，同平台其它模型正常），不能拉黑平台；
-    · forbidden 但没有 403 状态码 → ("platform", "平台不可用")；
-    · 其它 → ("", "")，不记录。
-    只把简短归因落盘，不带上游长报错与 request_id。
-    """
-    payload = data if isinstance(data, dict) else {}
-    text = " ".join(str(part or "").strip()
-                    for part in (payload.get("message"), payload.get("error")) if part)
-    text = text.strip()
-    if not text:
-        return "", ""
-    low = text.lower()
-    for code in ("402", "403"):
-        if code in low:
-            return "platform", "上游接口错误（HTTP %s）" % code
-    if "欠费" in text or "overdue" in low:
-        return "platform", "平台欠费"
-    if "quota" in low or "余额" in text:
-        return "platform", "额度不足"
-    if "401" in low or "unauthorized" in low:
-        return "model", "上游接口错误（HTTP 401）"
-    if "forbidden" in low:
-        return "platform", "平台不可用"
-    return "", ""
-
+# 运行结束的「模型健康」记录在下面的 _agent_run_record_model_fit 里做（失败只提示、不拉黑）。
 
 def _agent_run_record_model_fit(bus, data):
-    """运行结束时记录实测（都是 settings.json 里的软黑名单，失败只打日志不影响运行）：
+    """运行结束时记录「模型健康」：**只提示、不拉黑**（用户 2026-12-01 的决定）。
 
-    · status=="failed" 且 req.model_route.enabled：按 _agent_run_unfit_target 的判定分两层记 ——
-      402/403/欠费/overdue/quota/余额/无状态码的 forbidden → agent_provider_unfit（平台级）；
-      401/unauthorized → agent_model_unfit 里记本次选中的 provider::model（单模型问题）。
-      下次 GET / 自动识别都不再列它；reason 都是简短归因。不记模型级 0 工具。
-    · status=="ok"、mode=="run"、无 approved_steps：这次真动过工具（steps_executed>0）→
-      清掉连续空转计数；一次没动工具但指令本来该动工具 → 记一次空转，连续 2 次进
-      agent_model_unfit；带 approved_steps 的「执行方案」路径不记（口径不干净）。
+    落盘在 server/agent_engine/model_health.py 的 agent_model_health.json，口径：
+    · status=="failed"：只有「能力类」失败才记 —— 上游明确说这个模型不支持工具 / 不支持某个
+      参数 / 查不到这个模型（model_health.classify_failure）。平台欠费、401/403 权限、网络、超时、
+      429、5xx、用户中断都不记（换 key 或重试就好，不是模型的锅）。
+    · status=="ok"：成功一次就清掉该模型的失败标记（record_success）。
+    · status=="ok" 但「该动工具却一次都没调」：按能力类记一条，理由写清楚。
+    这里原来写的软黑名单（agent_model_unfit / agent_provider_unfit）已经停用：
+    **任何情况下都不因为名单或失败把模型从清单 / 候选里拿掉**，标记 7 天自动过期、可手动清。
     """
     try:
         request = (bus or {}).get("request")
@@ -63543,52 +63512,44 @@ def _agent_run_record_model_fit(bus, data):
         chat = request.get("chat") if isinstance(request.get("chat"), dict) else {}
         provider = str(chat.get("provider") or "").strip()
         model = str(chat.get("model") or "").strip()
-        status = str((data or {}).get("status") or "").lower()
-        from server.agent_engine import model_profile
-        if status == "failed":
-            route = request.get("model_route")
-            if not (isinstance(route, dict) and route.get("enabled")) or not provider:
-                return
-            scope, reason = _agent_run_unfit_target(data)
-            if not scope:
-                return
-            model_id = "%s::%s" % (provider, model) if provider else model
-            if scope == "model" and not model:
-                return
-            with _AGENT_MODEL_FIT_LOCK:
-                settings = load_settings()
-                if scope == "model":
-                    updated, changed = model_profile.record_model_unfit(
-                        settings, model_id, reason)
-                else:
-                    updated, changed = model_profile.record_provider_unfit(
-                        settings, provider, reason)
-                if changed:
-                    write_json_atomic(SETTINGS_FILE, updated, ensure_ascii=False, indent=2)
-            return
-        if status != "ok":
-            return
-        if str(request.get("mode") or "") != "run" or request.get("approved_steps"):
-            return
         if not model:
             return
         model_id = "%s::%s" % (provider, model) if provider else model
+        from server.agent_engine import model_health
+        status = str((data or {}).get("status") or "").lower()
+        payload = data if isinstance(data, dict) else {}
+        if status == "failed":
+            text = " ".join(str(part or "").strip()
+                            for part in (payload.get("message"), payload.get("error")) if part)
+            if not text.strip():
+                return
+            if model_health.classify_failure(payload.get("status_code"), text) != "capability":
+                return
+            with _AGENT_MODEL_FIT_LOCK:
+                model_health.record_failure(model_id, model_health.failure_reason_text(text))
+            return
+        if status != "ok":
+            return
+        # 只有真跑过一轮（mode=run）才算「成功过」；plan 轮只是出方案，不证明能调工具
+        if str(request.get("mode") or "") != "run":
+            return
+        with _AGENT_MODEL_FIT_LOCK:
+            model_health.record_success(model_id)
+        if request.get("approved_steps"):
+            return
         try:
-            steps = int((data or {}).get("steps_executed") or 0)
+            steps = int(payload.get("steps_executed") or 0)
         except (TypeError, ValueError):
             steps = 0
+        if steps > 0:
+            return
+        from server.agent_engine import model_profile
+        if not model_profile.should_use_tools(request.get("instruction")):
+            return
         with _AGENT_MODEL_FIT_LOCK:
-            settings = load_settings()
-            if steps > 0:
-                updated, changed = model_profile.clear_zero_tool_strike(settings, model_id)
-            elif model_profile.should_use_tools(request.get("instruction")):
-                updated, changed = model_profile.record_zero_tool_strike(settings, model_id)
-            else:
-                return
-            if changed:
-                write_json_atomic(SETTINGS_FILE, updated, ensure_ascii=False, indent=2)
+            model_health.record_failure(model_id, "这轮该调工具却一次都没调用")
     except Exception as exc:
-        print("[Agent] 记录模型实测失败（不影响运行）：%s" % exc, flush=True)
+        print("[Agent] 记录模型健康失败（不影响运行）：%s" % exc, flush=True)
 
 
 def _agent_run_bus_publish(bus, event, data):
@@ -67146,18 +67107,14 @@ async def agent_run(payload: AgentRunRequest, request: Request):
             _agent_thread_doc_save(canvas_id, thread_doc)
     # 请求 model="auto"：新入口自己解析两档模型，不能先拿 "auto" 当模型名去解析 / 拦截
     auto_requested = str(payload.model or "").strip().lower() == "auto"
-    from server.routes.agent_engine import reject_unsupported_assistant_model
     if auto_requested:
         chat = None
     else:
         chat = _agent_run_resolve_chat(payload.provider, payload.model, payload.ms_model)
-        # 助手模型黑名单：具体模型硬选时直接 400，不开流（顺序与行为保持不变）
-        reject_unsupported_assistant_model(chat.get("model"))
     # D5/D6：具体模型走旧自动档（默认关）；model="auto" 走新入口（与开关无关）
+    # 用户 2026-12-01：不再有「助手模型黑名单」的预拒绝——任何模型都可以选，跑不通就在结束后
+    # 记一条失败标记并提示（见 _agent_run_record_model_fit），不回 400 挡住用户。
     chat, auto_model = _agent_run_auto_model(chat, payload, instruction, history, thread_row)
-    if auto_requested:
-        # 理论上不会命中（两档都来自可用清单）；兜底再拦一次，失败的仍然是 400
-        reject_unsupported_assistant_model(chat.get("model"))
     if auto_model.get("enabled"):
         print("[Agent] 自动档选型 tier=%s score=%s light=%s strong=%s chosen=%s fallback=%s model=%s"
               % (auto_model.get("tier"), auto_model.get("score"),

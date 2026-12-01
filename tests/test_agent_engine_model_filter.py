@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
-"""助手模型过滤：gpt-5.4-mini 在 Codex 下 0 次工具调用，从助手列表剔除 + 硬选 400。
+"""助手模型不再拉黑（第三十二轮，用户 2026-12-01 的决定）。
 
-约束：只影响 GET /api/agent/engine/models 与 POST /api/agent/run；
-/v1/responses/models 与普通 OpenAI 兼容调用保持原样。
+口径：
+· GET /api/agent/engine/models 照常返回「实测不稳」的型号（gpt-5.4-mini / gpt-5.6 / gpt-6 家族），
+  只多一个 advisory 文案；unsupported 只留结构性原因（协议接不上 / 非对话模型 / 平台停用）。
+· /api/agent/run 不再按名单预先 400：拦截函数整个删掉。
+· /v1/responses/models 与普通 OpenAI 兼容调用保持原样（这次完全没动）。
 """
 import asyncio
 import os
@@ -21,7 +24,6 @@ if not _TMP:
     _TMP = tempfile.mkdtemp(prefix="novai-model-filter-")
     os.environ["NOVAI_DATA_DIR"] = _TMP
 
-from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 
 from server.routes import agent_engine as engine_routes  # noqa: E402
@@ -30,7 +32,8 @@ from server.routes import openai_responses as responses  # noqa: E402
 from server.routes.deps import deps  # noqa: E402
 from server.super_assistant import token as local_token  # noqa: E402
 
-PROVIDER = {"id": "apimart", "chat_models": ["gpt-5.2", "gpt-5.4", "gpt-5.4-mini"], "enabled": True}
+PROVIDER = {"id": "apimart", "enabled": True,
+            "chat_models": ["gpt-5.2", "gpt-5.4", "gpt-5.4-mini", "gpt-5.6-luna"]}
 
 
 def make_request():
@@ -40,101 +43,79 @@ def make_request():
     return Request(scope)
 
 
+def list_models(providers, all_providers=None):
+    with mock.patch.object(compat, "_usable_providers", return_value=providers), \
+            mock.patch.object(compat, "_load_providers",
+                              return_value=(all_providers if all_providers is not None
+                                            else providers)):
+        return asyncio.run(engine_routes.agent_engine_models(make_request()))
+
+
 class ModelListTests(unittest.TestCase):
 
     def setUp(self):
         deps.bind(LOCAL_TOKEN=local_token)
 
-    def _list(self):
-        with mock.patch.object(compat, "_usable_providers", return_value=[PROVIDER]):
-            return asyncio.run(engine_routes.agent_engine_models(make_request()))
-
-    def test_unsupported_model_is_excluded(self):
-        data = self._list()
+    def test_advisory_models_are_listed(self):
+        data = list_models([PROVIDER])
         ids = [row["id"] for row in data["data"]]
-        self.assertNotIn("apimart/gpt-5.4-mini", ids)
+        self.assertIn("apimart/gpt-5.4-mini", ids, "实测不稳的型号也要出现在清单里")
+        self.assertIn("apimart/gpt-5.6-luna", ids)
+        self.assertEqual(data["total"], 4)
         self.assertEqual(data["total"], len(data["data"]))
+        self.assertEqual(data["unsupported"], [], "没有结构性原因就是空表")
 
-    def test_unsupported_list_explains_reason(self):
-        data = self._list()
-        self.assertEqual([row["id"] for row in data["unsupported"]], ["apimart/gpt-5.4-mini"])
-        self.assertIn("不支持画布助手工具调用", data["unsupported"][0]["reason"])
-
-    def test_other_models_unaffected(self):
-        data = self._list()
-        ids = [row["id"] for row in data["data"]]
-        self.assertIn("apimart/gpt-5.2", ids)
-        self.assertIn("apimart/gpt-5.4", ids)
+    def test_advisory_text_is_a_hint_not_a_filter(self):
+        data = list_models([PROVIDER])
+        by_model = {row["model"]: row for row in data["data"]}
+        self.assertTrue(by_model["gpt-5.4-mini"]["advisory"])
+        self.assertTrue(by_model["gpt-5.6-luna"]["advisory"])
+        self.assertEqual(by_model["gpt-5.4"]["advisory"], "")
         for row in data["data"]:
             self.assertTrue(row["supports_tools"])
 
-    def test_gpt56_family_goes_to_unsupported_list(self):
-        provider = {"id": "apimart", "chat_models": ["gpt-5.4", "gpt-5.6-luna"],
-                    "enabled": True}
-        with mock.patch.object(compat, "_usable_providers", return_value=[provider]):
-            data = asyncio.run(engine_routes.agent_engine_models(make_request()))
-        self.assertEqual([row["id"] for row in data["data"]], ["apimart/gpt-5.4"])
-        self.assertEqual([row["id"] for row in data["unsupported"]],
-                         ["apimart/gpt-5.6-luna"])
+    def test_structural_unsupported_carries_reason(self):
+        providers = [PROVIDER,
+                     {"id": "gemini", "protocol": "gemini", "enabled": True,
+                      "chat_models": ["gemini-4-neon"]},
+                     {"id": "media", "protocol": "openai", "enabled": True,
+                      "chat_models": ["seedream-5-5", "gpt-5.4"]}]
+        data = list_models(providers)
+        rows = {row["model"]: row for row in data["unsupported"]}
+        self.assertEqual(rows["gemini-4-neon"]["kind"], "protocol")
+        self.assertIn("协议", rows["gemini-4-neon"]["reason"])
+        self.assertEqual(rows["seedream-5-5"]["kind"], "non_chat")
+        self.assertIn("非对话", rows["seedream-5-5"]["reason"].replace("不能当对话模型用", "非对话"))
+        self.assertNotIn("gpt-5.4", rows, "能调工具的对话模型不进出事清单")
 
-    def test_responses_catalog_still_lists_mini(self):
+    def test_disabled_platform_explains_reason(self):
+        providers = [PROVIDER,
+                     {"id": "off", "protocol": "openai", "enabled": False,
+                      "chat_models": ["some-model"]}]
+        data = list_models(providers)
+        rows = {row["model"]: row for row in data["unsupported"]}
+        self.assertEqual(rows["some-model"]["kind"], "disabled")
+        self.assertIn("停用", rows["some-model"]["reason"])
+
+    def test_no_reject_entrypoint_left(self):
+        for name in ("reject_unsupported_assistant_model", "assistant_unsupported_reason",
+                     "ASSISTANT_UNSUPPORTED_MODELS"):
+            self.assertFalse(hasattr(engine_routes, name), name)
+
+    def test_v1_responses_catalog_untouched(self):
         rows = responses.catalog_models([PROVIDER])
         self.assertIn("apimart/gpt-5.4-mini", [row["id"] for row in rows])
 
 
-class RejectTests(unittest.TestCase):
+class WorkerModelListTests(unittest.TestCase):
+    """工人模型清单同样不许剔除（否则多 agent 里选不到这些型号）。"""
 
-    def test_reason_matches_by_model_name(self):
-        for model in ("gpt-5.4-mini", "apimart/gpt-5.4-mini", "APIMART/GPT-5.4-MINI"):
-            self.assertIn("不支持画布助手工具调用", engine_routes.assistant_unsupported_reason(model))
-
-    def test_gpt52_is_allowed(self):
-        self.assertEqual(engine_routes.assistant_unsupported_reason("gpt-5.2"), "")
-        self.assertEqual(engine_routes.assistant_unsupported_reason("apimart/gpt-5.4"), "")
-
-    def test_reject_raises_400_with_clear_message(self):
-        with self.assertRaises(HTTPException) as ctx:
-            engine_routes.reject_unsupported_assistant_model("apimart/gpt-5.4-mini")
-        self.assertEqual(ctx.exception.status_code, 400)
-        self.assertIn("该模型不支持画布助手工具调用，请换 gpt-5.2 及以上", str(ctx.exception.detail))
-
-    def test_reject_passes_supported_model(self):
-        engine_routes.reject_unsupported_assistant_model("apimart/gpt-5.2")  # 不抛
-
-    def test_gpt56_and_gpt6_families_are_rejected_with_boundary(self):
-        for model in ("gpt-5.6", "gpt-5.6-sol", "apimart/gpt-5.6-luna",
-                      "gpt-6", "gpt-6.2-astra"):
-            self.assertIn("不支持画布助手工具调用",
-                          engine_routes.assistant_unsupported_reason(model), model)
-            with self.assertRaises(HTTPException) as ctx:
-                engine_routes.reject_unsupported_assistant_model(model)
-            self.assertEqual(ctx.exception.status_code, 400, model)
-        # 名字边界：gpt-60 / gpt-6x 不能被误伤
-        self.assertEqual(engine_routes.assistant_unsupported_reason("gpt-60"), "")
-        self.assertEqual(engine_routes.assistant_unsupported_reason("gpt-6x"), "")
-
-
-class AgentRunRouteTests(unittest.TestCase):
-    """真调 main.agent_run：黑名单模型必须在开流前 400。"""
-
-    @classmethod
-    def setUpClass(cls):
-        import main  # noqa: E402 - 重，只 import 一次
-        cls.main = main
-
-    def test_agent_run_returns_400_for_mini(self):
-        main = self.main
-        payload = main.AgentRunRequest(canvas_id="c-filter", instruction="读一下画布",
-                                       provider="apimart", model="gpt-5.4-mini")
-        with mock.patch.object(main, "load_canvas", return_value={"id": "c-filter", "nodes": []}), \
-                mock.patch.object(main, "require_canvas_access", return_value=None), \
-                mock.patch.object(main, "_agent_run_allowed_canvases", return_value=[]), \
-                mock.patch.object(main, "_agent_run_resolve_chat",
-                                  return_value={"provider": "apimart", "model": "gpt-5.4-mini"}):
-            with self.assertRaises(HTTPException) as ctx:
-                asyncio.run(main.agent_run(payload, make_request()))
-        self.assertEqual(ctx.exception.status_code, 400)
-        self.assertIn("该模型不支持画布助手工具调用，请换 gpt-5.2 及以上", str(ctx.exception.detail))
+    def test_worker_ids_keep_advisory_models(self):
+        from server.agent_engine import dispatch
+        with mock.patch.object(compat, "_usable_providers", return_value=[PROVIDER]):
+            ids = dispatch._worker_model_ids()
+        self.assertIn("apimart::gpt-5.4-mini", ids)
+        self.assertIn("apimart::gpt-5.6-luna", ids)
 
 
 if __name__ == "__main__":

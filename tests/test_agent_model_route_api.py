@@ -82,11 +82,18 @@ class ModelRouteApiTests(unittest.TestCase):
         ids = [row["id"] for row in data["models"]]
         self.assertIn("mock::gpt-5.4", ids)
         self.assertIn("apim::gpt-4o", ids)
-        self.assertNotIn("mock::gpt-5.4-mini", ids, "助手黑名单模型不给选")
-        row = {item["id"]: item for item in data["models"]}["apim::gpt-4o"]
+        # 第三十二轮：实测不稳的型号照样给选，只带 advisory 提醒
+        self.assertIn("mock::gpt-5.4-mini", ids, "不再从候选里剔除")
+        by_id = {item["id"]: item for item in data["models"]}
+        self.assertTrue(by_id["mock::gpt-5.4-mini"]["advisory"])
+        self.assertFalse(by_id["mock::gpt-5.4-mini"]["failed"])
+        row = by_id["apim::gpt-4o"]
         self.assertEqual(set(row), {"id", "provider", "model", "supports_tools",
                                     "supports_vision", "context_window",
-                                    "context_window_estimated", "price", "free"})
+                                    "context_window_estimated", "price", "free",
+                                    "advisory", "failed", "failed_at", "failed_reason",
+                                    "failed_reason_short", "success_at", "legacy_unfit",
+                                    "provider_unfit"})
         self.assertIsInstance(row["price"], float, "有价目表的模型带 input+output 单价")
         self.assertFalse(row["free"])
         self.assertEqual((row["provider"], row["model"]), ("apim", "gpt-4o"))
@@ -300,12 +307,16 @@ class ModelRouteApiTests(unittest.TestCase):
         self.assertNotIn("agent_strong_model", saved)
         self.assertNotIn("agent_light_model", saved)
 
-    def test_provider_unfit_hides_platform_and_restore_brings_it_back(self):
+    def test_provider_unfit_marks_platform_but_keeps_models(self):
+        """平台软黑名单只打标记（provider_unfit=True），模型不再从清单里拿掉。"""
         self.write_settings({"agent_provider_unfit": {
             "mock": {"reason": "401 Unauthorized", "at": 5}}})
         data = asyncio.run(route.agent_model_route_get(make_request()))
         ids = [row["id"] for row in data["models"]]
-        self.assertNotIn("mock::gpt-5.4", ids, "平台软黑名单里的模型不再列出")
+        self.assertIn("mock::gpt-5.4", ids, "不拉黑：模型仍然在清单里")
+        rows = {row["id"]: row for row in data["models"]}
+        self.assertTrue(rows["mock::gpt-5.4"]["provider_unfit"], "只打平台标记")
+        self.assertFalse(rows["apim::gpt-4o"]["provider_unfit"])
         self.assertIn("apim::gpt-4o", ids)
         platform_rows = [row for row in data["unfit"] if row["id"] == "mock"]
         self.assertEqual(len(platform_rows), 1)
@@ -343,16 +354,23 @@ class ModelRouteApiTests(unittest.TestCase):
         self.assertNotIn("agent_model_unfit", saved)
         self.assertNotIn("agent_provider_unfit", saved)
 
-    def test_calibrated_models_are_excluded_from_dropdown_and_candidates(self):
+    def test_calibrated_models_stay_in_dropdown_and_candidates(self):
+        """用户 2026-12-01：不拉黑。gpt-5.6 / gpt-6 家族留在清单里，只带 advisory 提醒。"""
         providers = [{"id": "apimart", "chat_models": ["gpt-5.4", "gpt-5.6-luna",
                                                        "gpt-6.2-astra"]}]
         with mock.patch.object(compat, "_usable_providers", return_value=providers):
-            ids = [row["id"] for row in route._model_route_models()]
-        self.assertEqual(ids, ["apimart::gpt-5.4"], "gpt-5.6 / gpt-6 家族从候选里剔除")
-        for name in ("gpt-5.6-luna", "gpt-6.2-astra"):
-            self.assertIn("reasoning_effort", route.assistant_unsupported_reason(name))
-        self.assertEqual(route.assistant_unsupported_reason("gpt-60"), "")
-        self.assertEqual(route.assistant_unsupported_reason("gpt-6x"), "")
+            rows = route._model_route_models()
+        ids = [row["id"] for row in rows]
+        self.assertEqual(ids, ["apimart::gpt-5.4", "apimart::gpt-5.6-luna",
+                               "apimart::gpt-6.2-astra"], "一个都不许少")
+        by_id = {row["id"]: row for row in rows}
+        self.assertEqual(by_id["apimart::gpt-5.4"]["advisory"], "")
+        for name in ("apimart::gpt-5.6-luna", "apimart::gpt-6.2-astra"):
+            self.assertIn("实测", by_id[name]["advisory"])
+            self.assertFalse(by_id[name]["failed"], "没跑过就没有失败标记")
+        from server.agent_engine import model_profile
+        self.assertEqual(model_profile.assistant_advisory_reason("gpt-60"), "")
+        self.assertEqual(model_profile.assistant_advisory_reason("gpt-6x"), "")
 
     def test_get_unfit_shows_model_and_platform_rows_and_restores_separately(self):
         self.write_settings({

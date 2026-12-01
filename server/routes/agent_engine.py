@@ -39,8 +39,7 @@ from server.agent_engine import multi_agent
 from server.agent_engine import process as engine_process
 from server.agent_engine import task_budget
 from server.agent_engine import undo as undo_store
-from server.agent_engine.model_profile import (ASSISTANT_UNSUPPORTED_MODELS,
-                                               assistant_unsupported_reason)
+from server.agent_engine.model_profile import assistant_advisory_reason
 from server.routes.deps import deps
 
 router = APIRouter()
@@ -57,17 +56,10 @@ SETTING_CHAT_MODEL = "agent_chat_model"
 SETTING_MULTI_AGENT = "agent_multi_agent"
 SETTING_WORKER_LIMIT = "agent_worker_limit"
 
-# 硬黑名单与 assistant_unsupported_reason 已迁到 server.agent_engine.model_profile；
-# 这里从那里导入并继续在模块命名空间里导出（dispatch / main / 旧测试的 import 都不变）。
-# 只影响画布助手：列表里剔除并在 unsupported 里说明，硬选时 /api/agent/run 直接 400。
-# /v1/responses/models 与普通 OpenAI 兼容调用不受影响。
-
-
-def reject_unsupported_assistant_model(model: Any) -> None:
-    """/api/agent/run 的硬选拦截：黑名单模型直接 400，不开流。"""
-    reason = assistant_unsupported_reason(model)
-    if reason:
-        raise HTTPException(status_code=400, detail=reason)
+# 用户 2026-12-01：「不要拉黑模型」——这里不再有拦截函数。
+# 以前 /api/agent/run 会对「实测不稳」的型号直接 400，现在一律放行：跑不通就在运行结束后
+# 记一条「上次在助手里失败」标记并给中文提示（server/agent_engine/model_health.py），
+# 模型永远留在清单里、永远可选。assistant_advisory_reason 只用来给菜单写一句提醒。
 
 
 class ApprovalPayload(BaseModel):
@@ -372,12 +364,58 @@ async def agent_engine_stats(request: Request):
     return engine_manager.engine_stats()
 
 
+def _engine_unsupported(all_providers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """结构上就用不了的模型（不是失败、不是拉黑）：协议不支持 / 平台停用 / 非对话模型。
+
+    这些是「故意的」：引擎只走 OpenAI chat 兼容路径，Gemini 原生 generateContent 没有转换层；
+    生图 / 生视频 / 语音模型的模型名命中了 catalog 的非对话特征。菜单把它们放进「已跳过」
+    二级列表，每条带原因，用户在设置里勾过也能看到为什么没进来。
+    """
+    from server.routes import openai_compat as compat
+    from server.routes import openai_responses as responses
+
+    out = []  # type: List[Dict[str, Any]]
+    for provider in all_providers or []:
+        if not isinstance(provider, dict):
+            continue
+        provider_id = str(provider.get("id") or "").strip()
+        if not provider_id:
+            continue
+        models = [str(item or "").strip() for item in (provider.get("chat_models") or [])]
+        models = [item for item in models if item]
+        if not models:
+            continue
+        protocol = str(provider.get("protocol") or "").strip().lower()
+        if provider.get("enabled") is False:
+            reason, kind = "这个平台在设置里被停用了，助手暂时用不了它的模型。", "disabled"
+        elif protocol == "gemini" or protocol not in compat.EXPOSABLE_PROTOCOLS:
+            reason = ("助手引擎只走 OpenAI 兼容的对话接口，这个平台用的是 %s 协议，"
+                      "暂时接不上（模型在节点里照常能用）。" % (protocol or "未知"))
+            kind = "protocol"
+        else:
+            reason, kind = "", ""
+        for model in models:
+            ident = "%s/%s" % (provider_id, model)
+            if kind:
+                out.append({"id": ident, "provider": provider_id, "model": model,
+                            "reason": reason, "kind": kind})
+                continue
+            if not responses.model_supports_tools(model):
+                out.append({"id": ident, "provider": provider_id, "model": model,
+                            "reason": ("按模型名判断这是生图 / 生视频 / 语音类的模型，"
+                                       "不能当对话模型用（节点里照常能用）。"),
+                            "kind": "non_chat"})
+    return out
+
+
 @router.get("/api/agent/engine/models")
 async def agent_engine_models(request: Request):
-    """助手模型列表：只列能调工具的模型；supports_vision 标出能不能看图。
+    """助手模型列表：列全部能调工具的对话模型；supports_vision 标出能不能看图。
 
     与 GET /v1/responses/models 同源（同一份 catalog_models），不是另抄一份规则。
-    Gemini 原生协议暂时转换不了，所以不会出现在这里（已知问题，见交付说明）。
+    用户 2026-12-01：「不要拉黑模型」——实测不稳的型号也照常出现在 data 里，
+    只多一个 advisory 文案字段给菜单做提醒；**不再因为名单从列表里剔除**。
+    Gemini 原生协议暂时转换不了，这类模型的去向写在 unsupported 里，带上原因。
     """
     _local(request)
     from server.routes import openai_compat as compat
@@ -386,15 +424,13 @@ async def agent_engine_models(request: Request):
         providers = compat._usable_providers()
     except HTTPException:
         providers = []
+    try:
+        all_providers = compat._load_providers()
+    except Exception:
+        all_providers = providers
     rows = responses.catalog_models(providers, require_tools=True)
     items = []
-    unsupported = []
     for row in rows:
-        reason = assistant_unsupported_reason(row.get("model"))
-        if reason:
-            unsupported.append({"id": row.get("id"), "provider": row.get("provider"),
-                                "model": row.get("model"), "reason": reason})
-            continue
         items.append({"id": row.get("id"), "provider": row.get("provider"), "model": row.get("model"),
                       "supports_tools": bool(row.get("supports_tools")),
                       "supports_vision": bool(row.get("supports_vision")),
@@ -403,7 +439,10 @@ async def agent_engine_models(request: Request):
                       "context_window": int(row.get("context_window") or 0),
                       "auto_compact_tokens": int(row.get("auto_compact_tokens") or 0),
                       "context_window_estimated": bool(row.get("context_window_estimated")),
-                      "context_window_note": str(row.get("context_window_note") or "")})
+                      "context_window_note": str(row.get("context_window_note") or ""),
+                      # 实测不稳的型号照样可选：这里只给一句人话提醒（不再拦截、不再剔除）
+                      "advisory": assistant_advisory_reason(row.get("model"))})
+    unsupported = _engine_unsupported(all_providers)
     return {"object": "list", "total": len(items), "data": items, "unsupported": unsupported}
 
 
@@ -517,32 +556,46 @@ def _model_route_models(settings: Optional[Dict[str, Any]] = None) -> List[Dict[
     """与 /api/agent/engine/models 同一份清单，但 id 统一成 provider::model。
 
     settings.json 里的 strong / light / chat 都是 provider::model，前端不该自己猜分隔符。
-    只列能调工具（catalog require_tools=True）、不在助手硬黑名单、且平台不在
-    agent_provider_unfit 软黑名单里的模型（默认读当前 settings）。
+    用户 2026-12-01：「不要拉黑模型」——**这里不剔除任何模型**：能调工具的对话模型全列出来，
+    实测不稳的只带 advisory 文案，平台级软黑名单（401 / 欠费）与模型失败标记只作为
+    failed / unfit 字段给菜单做提示与排序（pick_models 里排最后），不再从清单里拿掉。
     每项带 price（input + output 之和，credits / 1M tokens；free 记 0，无价 = None）与 free，
     给 model_profile.pick_models 做「轻档必须更便宜」的比较。
     """
+    from server.agent_engine import model_health
     from server.routes import openai_responses as responses
     data = settings if isinstance(settings, dict) else _settings_data()
-    banned_providers = {str(row.get("provider") or "").strip().lower()
-                        for row in model_profile.provider_unfit(data)}
+    unfit_models = {str(row.get("id") or "").strip().lower()
+                    for row in model_profile.soft_banned(data)}
+    unfit_providers = {str(row.get("provider") or "").strip().lower()
+                       for row in model_profile.provider_unfit(data)}
+    health = model_health.snapshot()
     rows = responses.catalog_models(_model_route_providers(), require_tools=True)
     items = []  # type: List[Dict[str, Any]]
     for row in rows:
-        if assistant_unsupported_reason(row.get("model")):
-            continue
         provider = str(row.get("provider") or "")
         model = str(row.get("model") or "")
-        if not model or provider.strip().lower() in banned_providers:
+        if not model:
             continue
+        ident = ("%s::%s" % (provider, model)) if provider else model
         price, free = _model_price(model, provider)
-        items.append({"id": ("%s::%s" % (provider, model)) if provider else model,
+        mark = health.get(ident) or {}
+        items.append({"id": ident,
                       "provider": provider, "model": model,
                       "supports_tools": bool(row.get("supports_tools")),
                       "supports_vision": bool(row.get("supports_vision")),
                       "context_window": int(row.get("context_window") or 0),
                       "context_window_estimated": bool(row.get("context_window_estimated")),
-                      "price": price, "free": free})
+                      "price": price, "free": free,
+                      # 只做提示：实测不稳（名单）/ 上次在助手里失败（健康标记）/ 平台曾报欠费
+                      "advisory": assistant_advisory_reason(model),
+                      "failed": bool(mark.get("failed")),
+                      "failed_at": float(mark.get("failed_at") or 0.0),
+                      "failed_reason": str(mark.get("reason") or ""),
+                      "failed_reason_short": str(mark.get("reason_short") or ""),
+                      "success_at": float(mark.get("success_at") or 0.0),
+                      "legacy_unfit": ident.lower() in unfit_models,
+                      "provider_unfit": provider.strip().lower() in unfit_providers})
     return items
 
 
@@ -558,8 +611,13 @@ def _multi_agent_value(data: Dict[str, Any]) -> bool:
 
 def _resolved_models(data: Dict[str, Any],
                      models: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """pick_models 的识别结果（设置页展示用：两档各选了谁、为什么、边界说明）。"""
-    picked = model_profile.pick_models(models, data)
+    """pick_models 的识别结果（设置页展示用：两档各选了谁、为什么、边界说明）。
+
+    health 从路由层传进去：最近成功过的排最前、有未过期失败标记的排最后（但**仍在候选里**，
+    见 pick_models 的铁律）。这里不传 settings 里的软黑名单去做剔除——历史条目只影响排序。
+    """
+    from server.agent_engine import model_health
+    picked = model_profile.pick_models(models, data, health=model_health.rank_map())
     return {"light": str(picked.get("light") or ""), "strong": str(picked.get("strong") or ""),
             "light_label": str(picked.get("light_label") or ""),
             "strong_label": str(picked.get("strong_label") or ""),
@@ -621,6 +679,7 @@ def _model_route_unfit(data: Dict[str, Any]) -> List[Dict[str, Any]]:
 def _model_route_view(settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     data = settings if isinstance(settings, dict) else _settings_data()
     models = _model_route_models(data)
+    from server.agent_engine import model_health
     return {"auto": data.get(SETTING_AUTO_MODEL) is True,
             "strong": str(data.get(SETTING_STRONG_MODEL) or "").strip(),
             "light": str(data.get(model_profile.SETTING_LIGHT_MODEL) or "").strip(),
@@ -629,7 +688,10 @@ def _model_route_view(settings: Optional[Dict[str, Any]] = None) -> Dict[str, An
             "worker_limit": engine_dispatch.worker_limit(),
             "models": models,
             "resolved": _resolved_models(data, models),
-            "unfit": _model_route_unfit(data)}
+            "unfit": _model_route_unfit(data),
+            # 失败标记（只提示）：前端菜单据此在模型旁画小点、给「清除标记」入口
+            "health": model_health.snapshot(),
+            "health_ttl_days": int(model_health.FAILURE_TTL_SECONDS // 86400)}
 
 
 @router.get("/api/agent/model-route")
@@ -693,3 +755,41 @@ async def agent_model_route_put(payload: ModelRoutePayload, request: Request):
         settings[SETTING_WORKER_LIMIT] = int(payload.worker_limit)
     _save_settings_file(settings)
     return _model_route_view(settings)
+
+
+# ── 模型健康标记（失败只提示、不拉黑）──────────────────────────────────────
+class ModelHealthClearPayload(BaseModel):
+    # 给 id（provider::model）只清那一条；空 = 清全部
+    id: str = Field("", max_length=200)
+
+
+def _model_health_rows() -> List[Dict[str, Any]]:
+    from server.agent_engine import model_health
+    rows = model_health.snapshot()
+    return sorted(rows.values(), key=lambda item: (item.get("failed_at") or 0, item.get("id") or ""),
+                  reverse=True)
+
+
+@router.get("/api/agent/model-health")
+async def agent_model_health_get(request: Request):
+    """模型失败标记表：只读事实，不含任何「能不能选」的判断。
+
+    每条：{id, failed, failed_at, expires_at, reason, reason_short, success_at}。
+    前端拿它在模型旁画一个小点、悬停看原因；模型照样可选。
+    """
+    _local(request)
+    from server.agent_engine import model_health
+    rows = _model_health_rows()
+    return {"object": "list", "total": len(rows),
+            "ttl_days": int(model_health.FAILURE_TTL_SECONDS // 86400), "data": rows}
+
+
+@router.post("/api/agent/model-health/clear")
+async def agent_model_health_clear(payload: ModelHealthClearPayload, request: Request):
+    """手动清标记：给 id 清一条，不给清全部。清完不影响模型是否可选（本来就没影响）。"""
+    _local(request)
+    from server.agent_engine import model_health
+    removed = model_health.clear(str(payload.id or "").strip() or None)
+    rows = _model_health_rows()
+    return {"ok": True, "removed": int(removed), "total": len(rows), "data": rows}
+

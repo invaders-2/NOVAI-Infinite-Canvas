@@ -164,7 +164,7 @@ import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/Me
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
 import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskHeartbeat, taskMessageStream, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
-import { fetchEngineModelCaps, withEngineCaps, type EngineModelCaps } from "../canvas-next/agent/engineModels";
+import { fetchEngineModelState, withEngineCaps, type EngineModelState, type EngineModelUnsupported } from "../canvas-next/agent/engineModels";
 import { AUTO_MODEL_ID, modelRefName, parseModelRoute, type ModelRoute } from "../canvas-next/agent/modelRoute";
 import { brandNeutralText } from "../canvas-next/errorText";
 import { TaskPlanCard } from "../canvas-next/agent/TaskPlanCard";
@@ -571,10 +571,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   /* 助手模型能力（GET /api/agent/engine/models）：只给能调工具的模型，vision 标出能不能看图。
      在面板加载时取一次；模型清单刷新（增删平台 / 模型）后重新取一次，不跟着每次 render 请求。
      接口失败或返回空时保持 null，chatModels 退回原来的列表，不能把面板变空。 */
-  const [engineCaps, setEngineCaps] = useState<EngineModelCaps | null>(null);
+  const [engineState, setEngineState] = useState<EngineModelState>({ caps: null, unsupported: [], error: "" });
   useEffect(() => {
     let live = true;
-    void fetchEngineModelCaps().then((caps) => { if (live && caps) setEngineCaps(caps); }).catch(() => undefined);
+    void fetchEngineModelState().then((next) => { if (live) setEngineState(next); }).catch(() => undefined);
     return () => { live = false; };
   }, [models]);
   /* 自动选模型的两档：面板挂载时拉一次，模型清单变化后再拉；失败保持上一次（首次为空），不影响模型列表 */
@@ -583,7 +583,10 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     void fetchModelRoute().then((route) => { if (live && route) setModelRoute(route); }).catch(() => undefined);
     return () => { live = false; };
   }, [models]);
-  const chatModels = useMemo(() => withEngineCaps(models.filter((m) => m.kind === "text"), engineCaps), [models, engineCaps]);
+  /* 第三十二轮：拿不到能力表时不再「整批放出来」，而是空列表 + 菜单里一句原因（engineError）。
+     caps 还是 null 且没有报错 = 正在读，别急着说「未配置模型」。 */
+  const chatModels = useMemo(() => withEngineCaps(models.filter((m) => m.kind === "text"), engineState.caps), [models, engineState]);
+  const engineLoading = engineState.caps === null && !engineState.error;
   const selectedModel = chatModels.find((m) => m.id === selectedModelId);
   /** 选中「自动」：activeModelId 仍按原逻辑解析（其他入口要用），但发送时只发 "auto"、不当成真实模型 */
   const autoModel = selectedModelId === AUTO_MODEL_ID;
@@ -625,9 +628,40 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     const extra: ModelSpec[] = debugBatch > 0 ? [{ id: "debug::批量调试模型", name: "批量调试模型", vendor: "调试", kind: "image", tags: [], secs: 5, batch: Array.from({ length: debugBatch }, (_, i) => i + 1) }] : [];
     return [...models, ...extra, ...(debugCaps ? debugCapModels() : [])];
   }, [models, debugBatch, debugCaps]);
-  const modelLabel = autoModel ? "自动" : (selectedModel?.name || (frozenModelId ? chatModels.find((m) => m.id === frozenModelId)?.name || "任务冻结模型" : chatModels.find((m) => m.id === activeModelId)?.name || (chatModels.length ? "选择对话模型" : "未配置模型")));
+  const modelLabel = autoModel ? "自动" : (selectedModel?.name || (frozenModelId ? chatModels.find((m) => m.id === frozenModelId)?.name || "任务冻结模型" : chatModels.find((m) => m.id === activeModelId)?.name || (chatModels.length ? "选择对话模型" : (engineLoading ? "读取模型能力…" : "未配置模型"))));
   /* 模型强度：档位真值源是后端 /api/config 的 provider.model_caps[模型].think，没下发 = 不支持 = 不给入口 */
   const activeModel = chatModels.find((model) => model.id === activeModelId);
+  /* 能力类失败的中文提示：哪个模型、大概原因、建议换哪个最近成功过的。
+     只在这次结束后提醒一次，不甩原始报错，也不把模型从菜单里拿掉（用户 2026-12-01 的决定）。 */
+  const failToasted = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (a.busy) return;
+    const last = [...a.msgs].reverse().find((m) => m.role === "a");
+    if (!last || !last.error || failToasted.current.has(last.id)) return;
+    failToasted.current.add(last.id);
+    const usedId = String(last.task?.modelConfigId || activeModelId || "");
+    void fetch("/api/agent/model-health", { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { data?: Array<Record<string, unknown>> } | null) => {
+        const rows = Array.isArray(data?.data) ? data.data : [];
+        const hit = rows.find((row) => String(row.id || "") === usedId && row.failed === true);
+        if (!hit) return;
+        const suggestion = rows.find((row) => String(row.id || "") !== usedId
+          && row.failed !== true && Number(row.success_at || 0) > 0);
+        const reason = String(hit.reason || "");
+        const name = modelRefName(usedId || "这个模型");
+        const sentence = /工具|tool/i.test(reason) ? name + " 这次没接住工具调用，没法替你改画布。"
+          : /参数|parameter|reasoning/i.test(reason) ? name + " 这次和助手用的参数对不上，被上游挡回来了。"
+            : /查不到|不存在|not found/i.test(reason) ? name + " 在上游查不到，可能是平台把它下线了。"
+              : /没调用|0 工具/i.test(reason) ? name + " 这轮该动画布却没调用工具，结果可能没落到画布上。"
+                : name + " 这次在助手里没跑通。";
+        const hint = suggestion
+          ? "建议先换 " + modelRefName(String(suggestion.id || "")) + " 试一次。"
+          : "可以换一个模型再试，或在模型菜单里清除这条标记。";
+        store.toast(sentence + " " + hint, 7000);
+      })
+      .catch(() => undefined);
+  }, [a.busy, a.msgs.length, activeModelId]);
   const thinkLevels = thinkLevelsFor(activeModel);
   const thinkLevelsKey = thinkLevels.join(",");
   const modelHint = "画布助手模型：" + modelLabel + "，点击切换";
@@ -654,7 +688,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const modelMenu = (anchor: Element, keyboard = false) => {
     // 每次打开都先刷一次两档识别 / 软黑名单：跑完两轮后写进 settings 的 unfit，不刷就还是打开前的旧名单
     void fetchModelRoute().then((route) => { if (route) setModelRoute(route); }).catch(() => undefined);
-    openPop(anchor, (close) => <AgentModelMenu models={chatModels} defaultModelId={defaultModelId} selectedModelId={selectedModel?.id || null} autoSelected={autoModel} modelRoute={modelRoute} thinkLevels={thinkLevels} thinkLevel={thinkLevel} onThinkChange={setThinkLevel} onChoose={chooseModel} onRouteSaved={setModelRoute} onToast={(text, ms) => store.toast(text, ms)} onSettings={ctl.host.openModelSettings} close={close} />, "up", "left", "model-pop");
+    openPop(anchor, (close) => <AgentModelMenu models={chatModels} defaultModelId={defaultModelId} selectedModelId={selectedModel?.id || null} autoSelected={autoModel} modelRoute={modelRoute} thinkLevels={thinkLevels} thinkLevel={thinkLevel} onThinkChange={setThinkLevel} onChoose={chooseModel} onRouteSaved={setModelRoute} onToast={(text, ms) => store.toast(text, ms)} onSettings={ctl.host.openModelSettings} close={close} unsupported={engineState.unsupported} engineError={engineState.error} engineLoading={engineLoading} />, "up", "left", "model-pop");
     // 键盘打开时把焦点放进菜单，↑/↓/回车 才能直接用
     if (keyboard) setTimeout(() => document.querySelector<HTMLElement>("#pop.model-pop button")?.focus(), 30);
   };
@@ -2104,7 +2138,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
  *  一级列表保持原样（↑/↓ 换供应商、→/回车进二级）；二级换成 combobox 面板：搜索 / ↑↓ / Enter / Esc 都交给 Base UI，
  *  选中/高亮/对勾仍走 data-agent-model 与 .on 软底。二级弹层挂在 #pop 根下（不在供应商列表的滚动容器里），
  *  滚动一级列表不会把它裁掉；关闭时先播 180ms 反向动画再卸载（presence）。 */
-function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected, modelRoute, thinkLevels, thinkLevel, onThinkChange, onChoose, onRouteSaved, onToast, onSettings, close }: { models: ModelSpec[]; defaultModelId: string | null; selectedModelId: string | null; autoSelected: boolean; modelRoute: ModelRoute | null; thinkLevels: string[]; thinkLevel: string; onThinkChange: (level: string) => void; onChoose: (id: string | null) => void; onRouteSaved: (route: ModelRoute) => void; onToast: (text: string, ms?: number) => void; onSettings?: () => void; close: () => void }) {
+function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected, modelRoute, thinkLevels, thinkLevel, onThinkChange, onChoose, onRouteSaved, onToast, onSettings, close, unsupported, engineError, engineLoading }: { models: ModelSpec[]; defaultModelId: string | null; selectedModelId: string | null; autoSelected: boolean; modelRoute: ModelRoute | null; thinkLevels: string[]; thinkLevel: string; onThinkChange: (level: string) => void; onChoose: (id: string | null) => void; onRouteSaved: (route: ModelRoute) => void; onToast: (text: string, ms?: number) => void; onSettings?: () => void; close: () => void; unsupported: EngineModelUnsupported[]; engineError: string; engineLoading: boolean }) {
   const vendorOf = (m: ModelSpec) => m.vendor.trim() || "其他供应商";
   const vendors = [...new Set(models.map(vendorOf))];
   /* 弹层内容只在 openPop 时渲染一次：选中自动 / 保存档位后必须在这里自己更新，否则菜单还是打开那一刻的状态 */
@@ -2122,6 +2156,42 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
   }, []);
   /* 父层 route 变了（保存 / 恢复后写回缓存）才同步；只在它变化时覆盖，不冲掉本地正在改的状态 */
   useEffect(() => setRoute(modelRoute), [modelRoute]);
+  /* 第三十二轮：失败标记只提示、不移除。这里把「跳过」与「失败」分成两个二级入口：
+   · 跳过 = 结构上用不了（协议接不上 / 非对话模型 / 平台停用）+ 历史软黑名单，每条带原因；
+   · 失败 = 最近 7 天在助手里能力类失败过，模型照常可选，这里是「清除标记」入口。 */
+  const healthMap = route?.health || {};
+  const failedRows = Object.values(healthMap).filter((row) => row.failed);
+  const skippedCount = unsupported.length + (route?.unfit.length || 0);
+  /** 「已跳过」行右侧的短词：为什么没进助手（故意的，不是失败） */
+  const skipKindLabel = (kind: string) => (kind === "protocol" ? "协议接不上"
+    : kind === "disabled" ? "平台已停用"
+      : kind === "non_chat" ? "非对话模型" : "不可用");
+  /** 失败标记悬停里那句「什么时候」：只到日，不显示原始报错 */
+  const failedWhen = (at: number) => {
+    try { return at ? new Date(at * 1000).toLocaleDateString("zh-CN") : ""; } catch { return ""; }
+  };
+  const failTitle = (id: string) => {
+    const row = healthMap[id];
+    if (!row || !row.failed) return "";
+    return "上次在助手里失败（" + failedWhen(row.failedAt) + "）："
+      + (row.reason || "这个模型这次没跑通") + "。模型照样可选，跑通一次就自动清掉。";
+  };
+  const clearHealth = async (id: string) => {
+    if (routeSaving) return;
+    setRouteSaving(true);
+    try {
+      const res = await fetch("/api/agent/model-health/clear", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const next = await fetchModelRoute();
+      if (next) { setRoute(next); onRouteSaved(next); }
+      onToast(id ? "已清除这条失败标记" : "已清除全部失败标记");
+    } catch (error) {
+      onToast("清除失败：" + (error instanceof Error ? error.message : "未知错误"), 4200);
+    } finally { setRouteSaving(false); }
+  };
   const tierValue = (key: "light" | "strong") => (route ? (key === "light" ? route.light : route.strong) : "");
   /** 这一档后端实际会用的模型名：手选就是手选那个，自动就是识别结果 */
   const tierResolved = (key: "light" | "strong") => {
@@ -2159,8 +2229,8 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
       onToast("恢复失败：" + (error instanceof Error ? error.message : "未知错误"), 4200);
     } finally { setRouteSaving(false); }
   };
-  /* 二级菜单：供应商列表 / 已跳过 共用同一块浮层 */
-  type FlyOpen = { kind: "vendor"; vendor: string } | { kind: "unfit" };
+  /* 二级菜单：供应商列表 / 已跳过 / 上次失败 共用同一块浮层 */
+  type FlyOpen = { kind: "vendor"; vendor: string } | { kind: "unfit" } | { kind: "failed" };
   const [active, setActive] = useState<(FlyOpen & { row: HTMLElement; focus: boolean }) | null>(null);
   const [closing, setClosing] = useState(false);
   /** 开发者详情：只影响过程展示（trace 行默认展开参数 / 返回），偏好记本机 */
@@ -2172,7 +2242,9 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
   useEffect(() => cancelClose, []);
   const openFly = (next: FlyOpen, row: HTMLElement, focus = false) => {
     cancelClose(); setClosing(false);
-    const same = !!active && (active.kind === "unfit" ? next.kind === "unfit" : next.kind === "vendor" && active.vendor === next.vendor);
+    const same = !!active && (next.kind === "vendor"
+      ? active.kind === "vendor" && active.vendor === next.vendor
+      : active.kind === next.kind);
     if (same) {
       if (focus) (flyRef.current?.querySelector<HTMLElement>(".ap2-mr-restore") || flyRef.current?.querySelector<HTMLElement>(".combo-in"))?.focus();
       return;
@@ -2181,6 +2253,7 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
   };
   const show = (vendor: string, row: HTMLElement, focus = false) => openFly({ kind: "vendor", vendor }, row, focus);
   const showUnfit = (row: HTMLElement, focus = false) => openFly({ kind: "unfit" }, row, focus);
+  const showFailed = (row: HTMLElement, focus = false) => openFly({ kind: "failed" }, row, focus);
   /* 关二级：留 180ms 给 comboOut，再卸载；焦点回到供应商行（Esc 只关这一层，#pop 还开着） */
   const hide = () => {
     if (!active) return;
@@ -2196,22 +2269,28 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
      上限 420 由 placePopover 的 capHeight 给（它再按视口可用空间收），贴边 / 翻到左侧仍交给 placePopover。 */
   /* placedVendor 存当前量过高的二级目标：供应商名，或「已跳过」的固定键；换目标（含换种类）必须重量 */
   const UNFIT_FLY = "\u0000unfit";
+  const FAILED_FLY = "\u0000failed";
+  const flyKeyOf = (item: { kind: string; vendor?: string }) =>
+    item.kind === "unfit" ? UNFIT_FLY : item.kind === "failed" ? FAILED_FLY : String(item.vendor || "");
   const placedVendor = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!active) return;
-    const sameTarget = active.kind === "unfit" ? placedVendor.current === UNFIT_FLY : placedVendor.current === active.vendor;
+    const sameTarget = placedVendor.current === flyKeyOf(active);
     if (place && sameTarget) return;
     const el = flyRef.current; if (!el) return;
     const r = el.getBoundingClientRect();
     const scroller = el.querySelector<HTMLElement>(".combo-scroll, .ap2-mr-skip-list");
     const contentHeight = scroller ? el.clientHeight - scroller.clientHeight + scroller.scrollHeight : r.height;
     const placed = placePopover({ anchor: box(active.row), popup: { x: 0, y: 0, width: r.width, height: contentHeight }, viewport: { width: innerWidth, height: innerHeight }, dir: "right", align: "left", margin: 8, gap: 8, capHeight: 420 });
-    placedVendor.current = active.kind === "unfit" ? UNFIT_FLY : active.vendor;
+    placedVendor.current = flyKeyOf(active);
     setPlace({ left: Math.round(placed.x), top: Math.round(placed.y), maxHeight: Math.round(placed.maxHeight) });
   }, [active, place]);
   useEffect(() => { if (!active) return; const on = () => setPlace(null); addEventListener("resize", on); return () => removeEventListener("resize", on); }, [active]);
-  /* 恢复完最后一项：菜单里没有「已跳过」入口了，二级浮层跟着收起 */
-  useEffect(() => { if (active?.kind === "unfit" && !route?.unfit.length) { setActive(null); setPlace(null); } }, [active, route]);
+  /* 恢复 / 清除完最后一项：菜单里没有那个入口了，二级浮层跟着收起 */
+  useEffect(() => {
+    if (active?.kind === "unfit" && !skippedCount) { setActive(null); setPlace(null); }
+    if (active?.kind === "failed" && !failedRows.length) { setActive(null); setPlace(null); }
+  }, [active, skippedCount, failedRows.length]);
   const step = (list: HTMLElement[], dir: number) => {
     if (!list.length) return;
     const at = list.indexOf(document.activeElement as HTMLElement);
@@ -2261,9 +2340,15 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
       </div> : null}
     </div> : <div className="ap2-mr-state">模型清单还没读到，稍后再试</div>) : null}
     {defaultModelId ? <button className={"mi" + (!picked ? " on" : "")} data-agent-model="default" onClick={() => { setPicked(null); close(); onChoose(null); }}><Icon name="sparkle" size="s" /><span>默认对话模型<span className="d">{models.find((m) => m.id === defaultModelId)?.name || "跟随系统设置"}</span></span></button> : null}
-    {/* 已跳过（软黑名单）：主菜单只留一行入口，明细和「恢复」在二级菜单里 */}
-    {autoOn && route && route.unfit.length ? <button type="button" className="mi ap2-mr-skip" data-agent-unfit-entry aria-haspopup="menu" aria-expanded={active?.kind === "unfit"} aria-controls={active?.kind === "unfit" ? "agent-model-options" : undefined} onClick={(e) => { if (active?.kind === "unfit") hide(); else showUnfit(e.currentTarget, e.detail === 0); }}>
-      <span className="nm">已跳过 {route.unfit.length} 个</span>
+    {/* 已跳过：结构性用不了（协议接不上 / 非对话模型 / 平台停用）+ 历史软黑名单。
+        这些是**故意的**，所以每条都写原因；用户勾过的模型在这里能看到去向。 */}
+    {skippedCount ? <button type="button" className="mi ap2-mr-skip" data-agent-unfit-entry aria-haspopup="menu" aria-expanded={active?.kind === "unfit"} aria-controls={active?.kind === "unfit" ? "agent-model-options" : undefined} onClick={(e) => { if (active?.kind === "unfit") hide(); else showUnfit(e.currentTarget, e.detail === 0); }}>
+      <span className="nm">已跳过 {skippedCount} 个</span>
+      <Icon name="right" size="s" />
+    </button> : null}
+    {/* 上次在助手里失败（能力类，7 天过期）：只提示 + 清除，模型照样可选 */}
+    {failedRows.length ? <button type="button" className="mi ap2-mr-fail-entry" data-agent-failed-entry aria-haspopup="menu" aria-expanded={active?.kind === "failed"} aria-controls={active?.kind === "failed" ? "agent-model-options" : undefined} onClick={(e) => { if (active?.kind === "failed") hide(); else showFailed(e.currentTarget, e.detail === 0); }}>
+      <span className="nm">上次在助手里失败 {failedRows.length} 个</span>
       <Icon name="right" size="s" />
     </button> : null}
     <div className="model-providers">
@@ -2274,7 +2359,7 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
           <button className={"mi" + (open ? " open" : "")} data-agent-vendor={vendor} aria-expanded={open} aria-controls={open ? "agent-model-options" : undefined} aria-haspopup="menu" onPointerEnter={(e) => show(vendor, e.currentTarget)} onClick={(e) => show(vendor, e.currentTarget, e.detail === 0)}><VendorLogo name={vendor} size={16} /><span className="nm">{vendor}</span><span className="n">{options.length} 个模型</span><Icon name="right" size="s" /></button>
         </div>;
       })}
-      {!models.length ? <div className="row" style={{ color: "var(--fg3)", fontSize: 12 }}><span>还没有配置对话模型</span></div> : null}
+      {!models.length ? <div className="row ap2-mr-empty" data-agent-empty-reason style={{ color: "var(--fg3)", fontSize: 12 }}><span>{engineLoading ? "正在读取模型能力…" : (engineError || "还没有配置对话模型")}</span></div> : null}
     </div>
     {/* 一级供应商列表下方、模型设置上方：高度有限，.model-providers 的 max-height 收到 300px（可滚），
         保证滑块始终露在弹层里；只有多于 1 档才渲染（组件内部也兜一层）。
@@ -2290,14 +2375,28 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
     </div>
     {active && typeof document !== "undefined" ? createPortal(
       <div className={"model-flyout model-flyout-portal" + (place ? " combo-flyout" : "") + (closing ? " closing" : "")}
-        id="agent-model-options" data-agent-flyout={active.kind} role="group" aria-label={active.kind === "unfit" ? "已跳过的模型" : active.vendor + "模型"} ref={flyRef}
+        id="agent-model-options" data-agent-flyout={active.kind} role="group" aria-label={active.kind === "unfit" ? "已跳过的模型（带原因）" : active.kind === "failed" ? "上次在助手里失败的模型（可清除标记）" : active.vendor + "模型"} ref={flyRef}
         onPointerDown={(e) => e.stopPropagation()}
         style={place ? { left: place.left, top: place.top, maxHeight: place.maxHeight } : { left: 0, top: 0, visibility: "hidden" }}>
         {active.kind === "unfit" ? <div className="ap2-mr-skip-list" onKeyDown={(e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") e.stopPropagation(); }}>
+          {/* 结构性用不了：不是失败，也不是拉黑，是引擎真的接不上（故意保留） */}
+          {unsupported.map((row) => <div className="ap2-mr-skip-row" data-skip-kind={row.kind} key={row.id} title={row.reason}>
+            <span className="nm">{row.model}</span>
+            <span className="ap2-mr-why">{skipKindLabel(row.kind)}</span>
+          </div>)}
           {(route?.unfit || []).map((row) => <div className="ap2-mr-skip-row" key={row.id} title={row.reasonShort || "不可用"}>
             <span className="nm">{row.label}</span>
             <button type="button" className="ap2-mr-restore" disabled={routeSaving} onClick={() => void restoreUnfit(row.id)}>恢复</button>
           </div>)}
+        </div> : active.kind === "failed" ? <div className="ap2-mr-skip-list" onKeyDown={(e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") e.stopPropagation(); }}>
+          {failedRows.map((row) => <div className="ap2-mr-skip-row" data-agent-failed-row={row.id} key={row.id} title={(row.reason || "这个模型这次没跑通") + "（" + failedWhen(row.failedAt) + "）"}>
+            <span className="nm">{modelRefName(row.id)}</span>
+            <span className="ap2-mr-why">{row.reasonShort || "失败过"}</span>
+            <button type="button" className="ap2-mr-restore" disabled={routeSaving} onClick={() => void clearHealth(row.id)}>清除</button>
+          </div>)}
+          <div className="ap2-mr-skipall">
+            <button type="button" className="mi" disabled={routeSaving} onClick={() => void clearHealth("")}>全部清除</button>
+          </div>
         </div> : <ComboMenu
           autoFocus={active.focus}
           empty={<span>{optionsOf(active.vendor).length ? "没有匹配的模型" : "这个供应商还没有模型"}</span>}
@@ -2307,7 +2406,8 @@ function AgentModelMenu({ models, defaultModelId, selectedModelId, autoSelected,
           label={(m) => m.name}
           onEscape={hide}
           onPick={(m) => { close(); onChoose(m.id); }}
-          renderItem={(m) => <><VendorLogo name={m.vendor} model={m.name} size={14} /><span className="nm">{m.name}</span>{m.vision ? <span data-vision-tag title="这个模型能看图" style={{ color: "var(--fg3)", fontSize: 11, lineHeight: 1.2, flex: "none", whiteSpace: "nowrap" }}>看图</span> : null}</>}
+          renderItem={(m) => <><VendorLogo name={m.vendor} model={m.name} size={14} /><span className="nm">{m.name}</span>{m.vision ? <span data-vision-tag title="这个模型能看图" style={{ color: "var(--fg3)", fontSize: 11, lineHeight: 1.2, flex: "none", whiteSpace: "nowrap" }}>看图</span> : null}
+            {healthMap[m.id]?.failed ? <span className="ap2-mr-faildot" data-fail-mark={m.id} title={failTitle(m.id)} aria-label={failTitle(m.id)} /> : null}</>}
           resetKey={active.vendor}
           searchPlaceholder="搜索模型"
           searchable={optionsOf(active.vendor).length > 8}

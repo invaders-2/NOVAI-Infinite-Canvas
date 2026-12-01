@@ -701,16 +701,20 @@ class WorkerModelTests(DispatchCase):
         self.assertEqual(self.task().get("workers") or {}, {}, "拒绝不产生子运行")
         self.assertEqual(locks.list_locks(self.cid, state=locks.STATE_HELD), [])
 
-    def test_assistant_unsupported_model_is_rejected(self):
+    def test_advisory_model_stays_selectable_as_worker(self):
+        """第三十二轮（用户 2026-12-01「不要拉黑模型」）：实测不稳的型号不再从工人清单剔除。
+
+        派活时照常接受；跑不通由运行结束的失败标记 + 提示去说明，而不是在派活这一步拒绝。
+        """
         async def scenario():
             with self.stub_models(["gpt-5.2", "gpt-5.4-mini"]):
-                return await self.dispatch(["n1"], credits=3, model="apimart::gpt-5.4-mini")
+                row = await self.dispatch(["n1"], credits=3, model="apimart::gpt-5.4-mini")
+            await dispatch.drain(timeout=15)
+            return row
 
-        result = asyncio.run(scenario())
-        self.assertFalse(result["ok"], result)
-        self.assertEqual(result["code"], "invalid_worker_model")
-        self.assertEqual(result["models"], ["apimart::gpt-5.2"], "黑名单模型不进可选清单")
-        self.assertIn("gpt-5.4-mini", result["message"])
+        row = asyncio.run(scenario())
+        self.assertTrue(row["ok"], row)
+        self.assertEqual(dispatch._WORK[row["run_id"]]["spec"].model, "apimart/gpt-5.4-mini")
 
     def test_model_in_catalog_is_accepted(self):
         async def scenario():

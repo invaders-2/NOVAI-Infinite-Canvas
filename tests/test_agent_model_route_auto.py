@@ -119,13 +119,18 @@ class RouteAutoTests(unittest.TestCase):
         self.assertEqual(chat["model"], "mystery-model")
         self.assertEqual(decision["tier"], "strong")
 
-    def test_soft_banned_strong_model_is_skipped(self):
+    def test_legacy_failed_model_stays_a_candidate(self):
+        """第三十二轮：历史软黑名单只影响排序，不再把模型从候选里拿掉。
+
+        这份清单里唯一的强档就是 p::gpt-5.4；把它排除掉会让「自动」在没有强档时乱选，
+        所以新口径是照常用它（并在 UI 上标「上次失败」），而不是假装它不存在。
+        """
         settings = {"agent_model_unfit": {"p::gpt-5.4": {"reason": "x", "at": 1}}}
         chat, decision = model_route.route_auto(HIGH_TEXT, {}, MODELS, settings, resolver(), env={})
-        self.assertEqual(chat["model"], "gemini-2.5-flash", "软黑名单强档不能再被选中")
-        self.assertEqual(decision["strong"], "q::gemini-2.5-flash")
-        self.assertEqual(decision["light"], "q::gemini-2.5-flash")
-        self.assertEqual(decision["note"], "", "没得选属于正常选档，不显示说明句")
+        self.assertEqual(chat["model"], "gpt-5.4", "候选里不剔除：唯一的强档照常用")
+        self.assertEqual(decision["strong"], "p::gpt-5.4")
+        self.assertEqual(decision["light"], "q::gemini-2.5-flash", "轻档还是更便宜的那个")
+        self.assertEqual(decision["note"], "", "正常选档不写说明句")
 
     def test_normal_selection_note_is_empty_without_light(self):
         chat, decision = model_route.route_auto(HIGH_TEXT, {}, [item("p", "gpt-5.4")],

@@ -69,3 +69,35 @@
 
 /* 完成行的「自动选模型 · xxx（强） · 短 note」：一行省略，只有真退档才有 note */
 .cn-root #agent.ap2-agent .ap2-done > .ap2-mr-done { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+
+/* ── 第三十二轮：失败只提示、不拉黑 ─────────────────────────────────────────── */
+
+/* 「已跳过」行右侧短词（协议接不上 / 非对话模型 / 平台已停用）：读不到原因时也有个词 */
+.cn-root .model-flyout .ap2-mr-why {
+    flex: none; color: var(--fg3); font-size: 11px; line-height: 16px; white-space: nowrap;
+}
+
+/* 「上次在助手里失败 N 个」入口：和「已跳过」同形，用警示色文字，一眼分清「跑过但没成」 */
+.cn-root #pop.model-pop .model-menu .ap2-mr-fail-entry { color: var(--warn-fg); }
+.cn-root #pop.model-pop .model-menu .ap2-mr-fail-entry .nm { color: var(--warn-fg); }
+.cn-root #pop.model-pop .model-menu .ap2-mr-fail-entry svg.i { margin-left: 2px; color: var(--warn-fg); opacity: .8; }
+
+/* 模型行里的失败小圆点：只做提示，选谁都照旧 */
+.cn-root .model-flyout .combo-item .ap2-mr-faildot {
+    flex: none; width: 6px; height: 6px; margin-left: 4px; border-radius: 99px;
+    background: var(--warn-fg); opacity: .9;
+}
+
+/* 「全部清除」：靠右的小字按钮（不用描边，hover 用软底） */
+.cn-root .model-flyout .ap2-mr-skipall { display: flex; justify-content: flex-end; padding: 3px 2px 0; }
+.cn-root .model-flyout .ap2-mr-skipall .mi {
+    flex: none; padding: 2px 6px; border-radius: 6px; background: none;
+    color: var(--fg3); font: inherit; font-size: 11px; line-height: 16px; cursor: pointer;
+}
+.cn-root .model-flyout .ap2-mr-skipall .mi:hover:not(:disabled) { color: var(--fg); background: var(--sunken); }
+.cn-root .model-flyout .ap2-mr-skipall .mi:disabled { opacity: .55; cursor: default; }
+
+/* 拿不到能力表时的原因行（替代原来那句「还没有配置对话模型」） */
+.cn-root #pop.model-pop .model-menu .ap2-mr-empty { padding: 2px 8px 4px; line-height: 16px; }
+

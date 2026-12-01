@@ -527,10 +527,13 @@ async def _acquire_with_wait(canvas_id: str, scopes: List[Dict[str, Any]], task_
 
 
 def _worker_model_ids() -> List[str]:
-    """工人可用模型清单：与 /api/agent/engine/models 同一份真值（配置好、能调工具的对话模型）。"""
+    """工人可用模型清单：与 /api/agent/engine/models 同一份真值（配置好、能调工具的对话模型）。
+
+    用户 2026-12-01：不再按「实测不稳」建议表剔除 —— 工人也要能手动选到这些型号，
+    失败只记标记并提示（model_health），不减少候选。
+    """
     from server.routes import openai_compat as compat
     from server.routes import openai_responses as responses
-    from server.routes.agent_engine import assistant_unsupported_reason
     try:
         providers = compat._usable_providers()
     except Exception as exc:
@@ -539,7 +542,7 @@ def _worker_model_ids() -> List[str]:
     ids = []  # type: List[str]
     for row in responses.catalog_models(providers, require_tools=True):
         model = str(row.get("model") or "").strip()
-        if not model or assistant_unsupported_reason(model):
+        if not model:
             continue
         provider = str(row.get("provider") or "").strip()
         ids.append(("%s::%s" % (provider, model)) if provider else model)

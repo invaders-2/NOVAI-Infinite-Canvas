@@ -92,16 +92,35 @@ assert.ok(!menu.includes('自动切换'), '边界情况不写说明句');
 
 // 4) 「已跳过」收进二级菜单：主菜单一行入口 + 点进去每行一个名字 + 恢复，原因只在 title 用短词
 assert.ok(menu.includes('data-agent-unfit-entry'), '主菜单有「已跳过」入口');
-assert.ok(menu.includes('已跳过 {route.unfit.length} 个'), '入口写「已跳过 N 个」');
+// 第三十二轮：条目 = 结构性用不了的模型（协议 / 非对话 / 停用，带原因）+ 历史软黑名单
+assert.ok(menu.includes('已跳过 {skippedCount} 个'), '入口写「已跳过 N 个」（结构性 + 历史软黑名单）');
+assert.ok(menu.includes('const skippedCount = unsupported.length + (route?.unfit.length || 0)'),
+  '计数把「协议接不上 / 非对话模型」也算进去');
 assert.ok(!menu.includes('data-model-auto-unfit') && !menu.includes('ap2-mr-unfit'), '旧的「已跳过」整段已从主菜单移走');
 assert.ok(menu.indexOf('data-agent-unfit-entry') < menu.indexOf('model-providers'), '入口在供应商列表上方');
 assert.ok(menu.includes('ap2-mr-skip-row') && menu.includes('title={row.reasonShort || "不可用"}'), '二级菜单每行一个名字，原因只在 title 里用短词');
 assert.ok(menu.includes('<span className="nm">{row.label}</span>'), '二级菜单显示后端给的 label（模型短名 / 平台显示名）');
-assert.ok(!menu.includes('{row.model}'), '二级菜单不再显示完整 id（row.model）');
+assert.ok(menu.includes('data-skip-kind={row.kind}') && menu.includes('title={row.reason}'),
+  '结构性原因（协议接不上 / 非对话模型 / 平台停用）每行都写出来，不再静默消失');
+assert.ok(menu.includes('skipKindLabel(row.kind)'), '结构性原因有一个短词给行右侧');
 assert.ok(menu.includes('onClick={() => void restoreUnfit(row.id)}'), '恢复仍按 id');
 assert.ok(menu.includes('className="ap2-mr-restore"'), '二级菜单每行右侧「恢复」');
-assert.ok(/route\.unfit\.length \?/.test(menu), '没有跳过项时这一行不出现');
+assert.ok(/skippedCount \?/.test(menu), '没有跳过项时这一行不出现');
 assert.ok(menu.includes('aria-expanded={active?.kind === "unfit"}'), '入口有展开态');
+
+// 4b) 第三十二轮：失败只标记、不拉黑
+assert.ok(menu.includes('data-agent-failed-entry'), '主菜单有「上次在助手里失败 N 个」入口');
+assert.ok(menu.includes('上次在助手里失败 {failedRows.length} 个'), '入口写清数量');
+assert.ok(menu.includes('const failedRows = Object.values(healthMap).filter((row) => row.failed)'),
+  '失败行来自 /api/agent/model-route 的 health（7 天过期）');
+assert.ok(menu.includes('data-fail-mark={m.id}') && menu.includes('ap2-mr-faildot'),
+  '供应商二级菜单里失败的模型旁边有小点（悬停看原因与时间）');
+assert.ok(menu.includes('onClick={() => void clearHealth(row.id)}'), '每条失败标记旁边能「清除」');
+assert.ok(menu.includes('全部清除'), '也能一次清全部');
+assert.ok(menu.includes('"/api/agent/model-health/clear"'), '清除走固定接口');
+assert.ok(menu.includes('renderItem={(m) => <><VendorLogo'), '模型行照常渲染：失败标记不影响能不能选');
+assert.ok(!menu.includes('filter((m) => !healthMap') && !menu.includes('healthMap[m.id]?.failed ? null'),
+  '没有任何地方把失败模型从列表里过滤掉');
 
 // 5) 开发者详情：只留标题和开关，没有说明小字
 assert.ok(menu.includes('<span className="nm">开发者详情</span>'), '开发者详情不再有小字说明');

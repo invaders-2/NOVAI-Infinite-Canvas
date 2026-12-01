@@ -12,6 +12,19 @@ export type ModelRouteModel = {
     supportsVision: boolean;
     contextWindow: number;
     contextWindowEstimated: boolean;
+    /** 实测不稳的建议（只提示，不剔除）；空串 = 没意见 */
+    advisory: string;
+};
+
+/** 失败标记（第三十二轮）：只提示不拉黑。failed=true 表示 7 天内在助手里失败过 */
+export type ModelHealth = {
+    id: string;
+    failed: boolean;
+    failedAt: number;
+    expiresAt: number;
+    reason: string;
+    reasonShort: string;
+    successAt: number;
 };
 
 export type ModelRouteResolved = {
@@ -38,6 +51,8 @@ export type ModelRoute = {
     models: ModelRouteModel[];
     resolved: ModelRouteResolved;
     unfit: ModelRouteUnfit[];
+    /** 失败标记表（provider::model → 事实）。只用来画小点与「清除标记」，不影响能不能选 */
+    health: Record<string, ModelHealth>;
 };
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
@@ -71,6 +86,7 @@ export function parseModelRoute(raw: unknown): ModelRoute | null {
             supportsVision: item.supports_vision === true,
             contextWindow: Math.max(0, Math.round(Number(item.context_window) || 0)),
             contextWindowEstimated: item.context_window_estimated === true,
+            advisory: textOf(item.advisory).trim(),
         });
     }
     const unfit: ModelRouteUnfit[] = [];
@@ -98,6 +114,22 @@ export function parseModelRoute(raw: unknown): ModelRoute | null {
         note: textOf(resolvedRaw.note).trim(),
         count: Math.max(0, Math.round(Number(resolvedRaw.count) || 0)),
     };
+    const health: Record<string, ModelHealth> = {};
+    const healthRaw = objectOf(data.health);
+    for (const [key, value] of Object.entries(healthRaw)) {
+        const row = objectOf(value);
+        const id = textOf(row.id).trim() || key;
+        if (!id) continue;
+        health[id] = {
+            id,
+            failed: row.failed === true,
+            failedAt: Math.max(0, Number(row.failed_at) || 0),
+            expiresAt: Math.max(0, Number(row.expires_at) || 0),
+            reason: textOf(row.reason).trim(),
+            reasonShort: textOf(row.reason_short).trim(),
+            successAt: Math.max(0, Number(row.success_at) || 0),
+        };
+    }
     // 顶层 strong / light 是「用户手动指定的那一档」，空串 = 没指定（不是 resolved 里自动挑中的那个）。
     // 不能拿 resolved 兜底：那样任何一次 PUT 都会把自动挑中的模型静默写成手动指定，两个档从此不再自动。
     return {
@@ -107,6 +139,7 @@ export function parseModelRoute(raw: unknown): ModelRoute | null {
         models,
         resolved,
         unfit,
+        health,
     };
 }
 

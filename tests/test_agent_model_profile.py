@@ -9,6 +9,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# 隔离数据目录：pick_models 会读模型健康标记（<数据目录>/data/agent_model_health.json），
+# 不能让单测去读本机真实文件。
+if not os.environ.get("NOVAI_DATA_DIR"):
+    import tempfile
+
+    os.environ["NOVAI_DATA_DIR"] = tempfile.mkdtemp(prefix="novai-r32-profile-")
+
 from server.agent_engine import model_profile as profile  # noqa: E402
 
 
@@ -26,10 +33,10 @@ class ClassifyTests(unittest.TestCase):
         for marker in profile.STRONG_NAME_MARKERS:
             suffix = "preview" if marker.endswith(("-", ".")) else "-preview"
             info = profile.classify_model("x::" + marker + suffix)
-            expected = (profile.TIER_UNSUITABLE if marker.startswith("gpt-5.6")
+            # gpt-5.6 家族现在判 unknown（实测不稳：只排序靠后、不剔除），其余仍是强档
+            expected = (profile.TIER_UNKNOWN if marker.startswith("gpt-5.6")
                         else profile.TIER_STRONG)
             self.assertEqual(info["tier"], expected, marker)
-            self.assertTrue(info["known"], marker)
 
     def test_light_families_are_whitelisted(self):
         for name in ("gpt-5.3-codex", "gpt-5.3-codex-high", "claude-haiku-4-5-20251001",
@@ -49,25 +56,28 @@ class ClassifyTests(unittest.TestCase):
             info = profile.classify_model(name)
             self.assertEqual(info["tier"], profile.TIER_UNKNOWN, name)
             self.assertFalse(info["known"], name)
-        # 名字像轻量档不是挡箭牌：白名单家族才进轻档，硬黑名单仍然优先
+        # 名字像轻量档不是挡箭牌：白名单家族才进轻档；实测不稳的家族判 unknown（仍可选）
         self.assertEqual(profile.classify_model("gpt-5.3-codex")["tier"], profile.TIER_LIGHT)
         self.assertEqual(profile.classify_model("gpt-5.4-mini")["tier"],
-                         profile.TIER_UNSUITABLE)
+                         profile.TIER_UNKNOWN)
 
-    def test_hard_blacklist_is_unsuitable(self):
+    def test_advisory_families_are_not_blacklisted(self):
+        """用户 2026-12-01：不拉黑。实测不稳的家族判 unknown（仍然可选），只带一句提醒。"""
         info = profile.classify_model("apimart/gpt-5.4-mini")
-        self.assertEqual(info["tier"], profile.TIER_UNSUITABLE)
-        self.assertTrue(info["known"])
-        self.assertIn("不支持画布助手工具调用", info["reason"])
+        self.assertEqual(info["tier"], profile.TIER_UNKNOWN)
         for name in ("gpt-5.4-mini", "gpt-5.6", "gpt-5.6-sol", "apimart/gpt-5.6-luna",
                      "gpt-6", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra"):
-            self.assertEqual(profile.classify_model(name)["tier"], profile.TIER_UNSUITABLE, name)
-            self.assertTrue(profile.assistant_unsupported_reason(name), name)
-        self.assertIn("reasoning_effort", profile.assistant_unsupported_reason("gpt-5.6-luna"))
-        self.assertIn("请换其它模型", profile.assistant_unsupported_reason("gpt-6.2-astra"))
-        # 硬黑名单同样按名字边界：gpt-60 / gpt-6x / gpt-5.60-luna 不能被误判
+            self.assertEqual(profile.classify_model(name)["tier"], profile.TIER_UNKNOWN, name)
+            self.assertTrue(profile.assistant_advisory_reason(name), name)
+            self.assertTrue(profile.is_advisory(name), name)
+        self.assertIn("函数工具", profile.assistant_advisory_reason("gpt-5.6-luna"))
+        self.assertIn("改不动画布", profile.assistant_advisory_reason("gpt-5.4-mini"))
+        # 名字边界：gpt-60 / gpt-6x / gpt-5.60-luna 不能被误判
         for name in ("gpt-60", "gpt-6x", "gpt-5.60-luna"):
-            self.assertEqual(profile.assistant_unsupported_reason(name), "", name)
+            self.assertEqual(profile.assistant_advisory_reason(name), "", name)
+            self.assertFalse(profile.is_advisory(name), name)
+        # 老接口名必须已经删掉：留着就是给「再拉黑一次」留门
+        self.assertFalse(hasattr(profile, "assistant_unsupported_reason"))
 
     def test_unknown_model(self):
         info = profile.classify_model("o3")
@@ -75,20 +85,16 @@ class ClassifyTests(unittest.TestCase):
         self.assertFalse(info["known"])
         self.assertEqual(info["rank"], 0)
 
-    def test_calibrated_unsuitable_families(self):
+    def test_calibrated_advisory_families_are_unknown(self):
         for name in ("gpt-5.6", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra",
                      "apimart/gpt-5.6-luna", "gpt-6", "gpt-6-astra", "gpt-6-luna",
                      "gpt-6.1-sol", "gpt-6.2-astra"):
             info = profile.classify_model(name)
-            self.assertEqual(info["tier"], profile.TIER_UNSUITABLE, name)
-            self.assertTrue(info["known"], name)
-            self.assertIn("reasoning_effort", info["reason"], name)
-            self.assertIn("HTTP 400", info["reason"], name)
-        # 名字边界：gpt-60 / gpt-6x 不能被 gpt-6 规则吃掉
-        self.assertNotEqual(profile.classify_model("gpt-60")["tier"],
-                            profile.TIER_UNSUITABLE)
-        self.assertNotEqual(profile.classify_model("gpt-6x")["tier"],
-                            profile.TIER_UNSUITABLE)
+            self.assertEqual(info["tier"], profile.TIER_UNKNOWN, name)
+            self.assertIn("实测", info["reason"], name)
+        # 名字边界：gpt-60 / gpt-6x 不能被 gpt-6 规则吃掉（不当 unknown 的实测提醒）
+        self.assertFalse(profile.is_advisory("gpt-60"))
+        self.assertFalse(profile.is_advisory("gpt-6x"))
 
     def test_strong_rank_prefers_measured_stable_models(self):
         def rank(name):
@@ -103,12 +109,12 @@ class ClassifyTests(unittest.TestCase):
         self.assertGreater(rank("claude-sonnet"), rank("gpt-5.5"))
         self.assertGreater(rank("gpt-5.5"), rank("gpt-5.3"))
 
-    def test_routes_reexports_blacklist(self):
+    def test_routes_no_longer_reexports_blacklist(self):
+        """拦截入口整个删掉：路由层不能再有「按名单拒绝」的函数。"""
         from server.routes import agent_engine as engine_routes
-        self.assertIs(engine_routes.ASSISTANT_UNSUPPORTED_MODELS,
-                      profile.ASSISTANT_UNSUPPORTED_MODELS)
-        self.assertIn("不支持画布助手工具调用",
-                      engine_routes.assistant_unsupported_reason("gpt-5.4-mini"))
+        self.assertFalse(hasattr(engine_routes, "reject_unsupported_assistant_model"))
+        self.assertFalse(hasattr(engine_routes, "assistant_unsupported_reason"))
+        self.assertFalse(hasattr(engine_routes, "ASSISTANT_UNSUPPORTED_MODELS"))
 
 
 class PickModelsTests(unittest.TestCase):
@@ -161,12 +167,15 @@ class PickModelsTests(unittest.TestCase):
                          "unknown 不能顶替默认对话模型")
         self.assertIn("默认对话模型不在可用清单里", picked["note"])
 
-    def test_soft_banned_is_excluded(self):
+    def test_soft_banned_is_ranked_last_not_removed(self):
+        """历史软黑名单只影响排序：仍在候选里，只是排在没跑过的后面。"""
         settings = {"agent_model_unfit": {"p::gpt-5.4": {"reason": "x", "at": 1}}}
         picked = profile.pick_models(
-            [item("p", "gpt-5.4"), item("q", "gemini-2.5-flash")], settings, env={})
-        self.assertEqual(picked["strong"], "q::gemini-2.5-flash")
-        self.assertNotIn("p::gpt-5.4", picked["pools"]["strong"])
+            [item("p", "gpt-5.4"), item("q", "gpt-5.5")], settings, env={})
+        self.assertIn("p::gpt-5.4", picked["pools"]["strong"])
+        self.assertEqual(picked["pools"]["strong"][0], "q::gpt-5.5",
+                         "有失败历史的排后面")
+        self.assertIn("p::gpt-5.4", picked["failed"])
 
     def test_hard_blocked_and_unavailable_filtered_by_caller(self):
         # 调用方已过滤掉不可调工具 / 欠费不可用的平台；这里验证 hard_blocked 与非工具模型
@@ -177,11 +186,13 @@ class PickModelsTests(unittest.TestCase):
         self.assertEqual(picked["strong"], "q::gpt-5.4")
         self.assertEqual(picked["count"], 1)
 
-    def test_unsuitable_never_picked(self):
+    def test_advisory_models_stay_in_candidates(self):
+        """实测不稳的型号**必须留在候选里**（用户：不要拉黑模型）。"""
         picked = profile.pick_models(
             [item("p", "gpt-5.4-mini"), item("q", "gemini-2.5-flash")], {}, env={})
-        self.assertEqual(picked["count"], 1)
-        self.assertEqual(picked["strong"], "q::gemini-2.5-flash")
+        self.assertEqual(picked["count"], 2, "两个都在候选里")
+        self.assertIn("p::gpt-5.4-mini", picked["pools"]["unknown"])
+        self.assertIn("p::gpt-5.4-mini", picked["advisory"])
 
     def test_apimart_batch_does_not_pick_gpt56_luna(self):
         models = [item("apimart", "gpt-5.6-luna"), item("apimart", "gpt-5.6-sol"),
@@ -193,10 +204,11 @@ class PickModelsTests(unittest.TestCase):
         picked = profile.pick_models(models, {}, env={})
         self.assertEqual(picked["strong"], "apimart::gpt-5.4")
         self.assertEqual(picked["light"], "apimart::gpt-5.3-codex", "白名单轻档更便宜")
-        self.assertNotIn("gpt-5.6", str(picked))
-        self.assertNotIn("gpt-6", str(picked))
+        # gpt-5.6 / gpt-6 家族不再被剔除：留在候选里（unknown 池），只是排不到最前
         self.assertEqual(picked["pools"]["strong"], ["apimart::gpt-5.4"])
         self.assertEqual(picked["pools"]["light"], ["apimart::gpt-5.3-codex"])
+        self.assertIn("apimart::gpt-5.6-luna", picked["pools"]["unknown"])
+        self.assertIn("apimart::gpt-6.2-astra", picked["pools"]["unknown"])
         self.assertIn("modelscope::Intern-S1-mini", picked["pools"]["unknown"],
                       "名字带 mini 但家族不在白名单 → unknown")
 

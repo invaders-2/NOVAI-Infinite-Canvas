@@ -24,7 +24,12 @@ assert.ok(css.includes('scrollbar-width:none'), '菜单滚动条隐藏（Firefox
 assert.ok(css.includes('.cn-root #pop::-webkit-scrollbar') && css.includes('.cn-root #modal::-webkit-scrollbar') && css.includes('.cn-root .model-flyout::-webkit-scrollbar'), '主要弹层都覆盖 ::-webkit-scrollbar');
 assert.ok(css.includes('display:none;width:0;height:0'), 'WebKit 滚动条 display:none');
 assert.ok(!/#pop::-webkit-scrollbar\{width:6px/.test(css), '不再保留上一版可见细滚动条');
-assert.ok(css.includes('.cn-root .model-providers::-webkit-scrollbar'), '模型供应商列表滚动条也隐藏');
+// 第三十二轮：一级供应商列表改成**可见**细滚动条（原来 scrollbar-width:none + display:none，
+// 平台多到一屏放不下时用户看不出还能滚）。其余弹层继续隐藏。
+assert.ok(css.includes('.cn-root .model-providers::-webkit-scrollbar{display:block;width:10px;height:10px}'),
+  '模型供应商列表的滚动条现在是可见的（display:block）');
+assert.ok(!/\.cn-root \.model-providers::-webkit-scrollbar\{display:none/.test(css), '供应商列表不再隐藏滚动条');
+assert.ok(!/\.cn-root \.model-providers\{max-height[^}]*scrollbar-width:none/.test(css), '供应商列表不再 scrollbar-width:none');
 
 // ---- 3. 助手模型二级菜单：整条交互链 + 不被 #pop 裁剪 ----
 assert.ok(panel.includes('data-agent-vendor={vendor}') && panel.includes('onPointerEnter={(e) => show(vendor, e.currentTarget)}') && panel.includes('onClick={(e) => show(vendor, e.currentTarget, e.detail === 0)}'), '点供应商行会打开二级');
@@ -35,7 +40,9 @@ assert.ok(panel.includes('"data-agent-model": m.id') && panel.includes('onPick={
 assert.ok(panel.includes('placePopover({ anchor: box(active.row)'), '二级 flyout 仍有视口夹取/翻边');
 // 2026-11-23：换供应商必须重量高度——不同供应商模型数差很多（1 个 vs 37 个），
 // 沿用上一次量到的 maxHeight 会把 APIMART 的 17 个模型裁成一行（2.0.10 真机现象）。
-assert.ok(panel.includes('placedVendor.current === active.vendor'), '换供应商会重新定位/量高（不沿用上一个供应商的 maxHeight）');
+assert.ok(panel.includes('placedVendor.current === flyKeyOf(active)')
+  && panel.includes('item.kind === "unfit" ? UNFIT_FLY : item.kind === "failed" ? FAILED_FLY : String(item.vendor || "")'),
+  '换供应商 / 换「已跳过」/ 换「上次失败」都会重新定位与量高（不沿用上一个目标的 maxHeight）');
 assert.ok(panel.includes('el.clientHeight - scroller.clientHeight + scroller.scrollHeight'), '浮层高度按列表完整高度（scrollHeight）量，不是被裁剪后的外框高度');
 assert.ok(panel.includes('capHeight: 420'), '浮层高度上限 420（placePopover 再按视口可用空间收）');
 assert.ok(css.includes('.cn-root #pop.model-pop{overflow:visible}'), '模型菜单 #pop 不裁剪二级 flyout');
