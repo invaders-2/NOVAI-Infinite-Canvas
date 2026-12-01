@@ -567,3 +567,55 @@ export function taskAnswer(snapshot: AgentTaskSnapshot, refresh: RefreshOutcome 
   if (lastEv && lastEv.eventType === "waiting" && lastEv.safePayload?.text) return lastEv.safePayload.text + "（出结果后会自动审查，再问你是否满意）";
   return "";
 }
+
+
+/** 失败时后端带上来的结构化信息（done.model_health）：前端不解析报错文本，只读结构。
+ *  capability=true 才是「能力类失败」（该出中文提示 + 记标记）；其它失败只折叠原文。 */
+export type TaskModelHealth = {
+    model: string;
+    capability: boolean;
+    reason: string;
+    reasonShort: string;
+    suggestion: { id: string; model: string } | null;
+    message: string;
+};
+
+/** 收尾事件的 payload（新的在前）：引擎级失败有时候只有 error、没有 done，
+ *  所以两个都要看，不能只认 done。 */
+const terminalPayloads = (snapshot: AgentTaskSnapshot): Array<Record<string, unknown>> => {
+    const out: Array<Record<string, unknown>> = [];
+    for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
+        const event = snapshot.events[index];
+        if (!event) continue;
+        const type = String(event.eventType || "");
+        if (type !== "done" && type !== "error") continue;
+        const payload = (event.safePayload || event.payload || null) as Record<string, unknown> | null;
+        if (payload && typeof payload === "object") out.push(payload);
+    }
+    return out;
+};
+
+/** done.model_health → 结构化提示；没有 / 形状不对都返回 null（老后端不兼容也不报错）。 */
+export function taskModelHealth(snapshot: AgentTaskSnapshot): TaskModelHealth | null {
+    const raw = terminalPayloads(snapshot).map((payload) => payload.model_health).find((value) => value && typeof value === "object");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    const suggestionRaw = row.suggestion && typeof row.suggestion === "object" && !Array.isArray(row.suggestion)
+        ? row.suggestion as Record<string, unknown> : null;
+    const suggestionId = textOf(suggestionRaw?.id).trim();
+    return {
+        model: textOf(row.model).trim(),
+        capability: row.capability === true,
+        reason: textOf(row.reason).trim(),
+        reasonShort: textOf(row.reason_short).trim(),
+        suggestion: suggestionId ? { id: suggestionId, model: textOf(suggestionRaw?.model).trim() || suggestionId.split("::").pop() || suggestionId } : null,
+        message: textOf(row.message).trim(),
+    };
+}
+
+/** done.error_detail → 折叠区原文（可能没有）。 */
+export function taskErrorDetail(snapshot: AgentTaskSnapshot): string {
+    const rows = terminalPayloads(snapshot).map((payload) => textOf(payload.error_detail).trim()).filter(Boolean);
+    return rows[0] || "";
+}
+

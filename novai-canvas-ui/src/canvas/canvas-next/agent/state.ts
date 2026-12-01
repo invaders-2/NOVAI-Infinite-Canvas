@@ -72,6 +72,11 @@ export type AgentMsg = {
   memSaved?: { scope: string; text: string };
   summary?: boolean;
   error?: string;
+  /** 这次失败的结构化信息（done.model_health，后端给的模型 / 中文原因 / 建议换的模型）：
+   *  只用于提示与一键切换，不参与「能不能选」。第三十四轮起由后端在收尾事件里直接带上来。 */
+  modelHealth?: import("./task").TaskModelHealth;
+  /** 失败气泡里折叠区的上游原文（HTTP 码 / JSON / request_id）：默认不显示，展开才看 */
+  errorDetail?: string;
   fb?: "up" | "down";
   took?: number;
   procOpen?: boolean;

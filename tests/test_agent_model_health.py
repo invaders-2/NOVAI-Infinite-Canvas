@@ -195,3 +195,95 @@ def tearDownModule():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailureEventPayloadTests(unittest.TestCase):
+    """第三十四轮：失败收尾事件要带结构化的 model_health / error_detail（前端只读结构）。"""
+
+    def setUp(self):
+        import main as main_mod
+        self.main = main_mod
+        self.tmp = tempfile.mkdtemp(prefix="novai-fail-payload-")
+        self.path = os.path.join(self.tmp, "agent_model_health.json")
+        self.patch = mock.patch.object(model_health, "path", return_value=self.path)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _bus(self, model="gpt-5.6-sol", provider="apimart"):
+        return {"request": {"mode": "run", "approved_steps": [],
+                            "chat": {"provider": provider, "model": model},
+                            "instruction": "帮我看看这张画布"}, "run_id": "run_x"}
+
+    def _fit(self, bus, **payload):
+        data = {"status": "failed", "steps_executed": 0}
+        data.update(payload)
+        self.main._agent_run_record_model_fit(bus, data)
+        return data
+
+    def test_capability_failure_carries_model_health(self):
+        model_health.record_success("apimart::gpt-5.4")
+        data = self._fit(self._bus(), message=(
+            "NOVAI 运行失败：上游接口错误（HTTP 400）：Function tools with reasoning_effort "
+            "are not supported"))
+        health = data.get("model_health") or {}
+        self.assertTrue(health.get("capability"))
+        self.assertEqual(health.get("model"), "apimart::gpt-5.6-sol")
+        self.assertIn("参数", health.get("reason") or "")
+        self.assertTrue(health.get("message"))
+        self.assertEqual((health.get("suggestion") or {}).get("id"), "apimart::gpt-5.4",
+                         "建议换最近成功过的那个")
+        self.assertIn("gpt-5.6-sol", data.get("message") or "")
+        # 气泡正文是中文人话，原始报文进折叠区
+        self.assertNotIn("HTTP 400", data.get("message") or "")
+        self.assertIn("Function tools", data.get("error_detail") or "")
+
+    def test_no_suggestion_when_nothing_succeeded(self):
+        data = self._fit(self._bus(), message="model_not_found: the model does not exist")
+        health = data.get("model_health") or {}
+        self.assertTrue(health.get("capability"))
+        self.assertEqual(health.get("suggestion"), {})
+
+    def test_platform_failure_has_no_model_health(self):
+        data = self._fit(self._bus(), message="403 欠费，余额不足")
+        self.assertNotIn("model_health", data)
+        self.assertIn("平台", data.get("message") or "")
+        self.assertNotIn("403", data.get("message") or "")
+        self.assertIn("403", data.get("error_detail") or "")
+        self.assertEqual(model_health.snapshot(), {}, "非能力类不写标记")
+
+    def test_network_failure_has_no_model_health(self):
+        data = self._fit(self._bus(), message="timeout after 60s")
+        self.assertNotIn("model_health", data)
+        self.assertIn("网络", data.get("message") or "")
+        self.assertNotIn("timeout", data.get("message") or "")
+
+    def test_error_event_gets_model_health_even_without_done(self):
+        """引擎级失败常常只发 error、不发 done（流中断）：提示信息必须挂在 error 上。"""
+        bus = {"request": {"mode": "run", "approved_steps": [],
+                           "chat": {"provider": "apimart", "model": "gpt-5.6-sol"},
+                           "instruction": "帮我看看画布"},
+               "run_id": "run_err", "next_seq": 1, "subs": []}
+        payload = {"message": "stream disconnected before completion: 上游接口错误（HTTP 400）："
+                              "Function tools with reasoning_effort are not supported",
+                   "code": "upstream_error"}
+        self.main._agent_run_bus_publish(bus, "error", payload)
+        self.assertEqual(payload.get("status"), "failed", "error 事件要补上 status=failed")
+        health = payload.get("model_health") or {}
+        self.assertTrue(health.get("capability"))
+        self.assertNotIn("HTTP 400", str(payload.get("message")))
+        self.assertIn("Function tools", str(payload.get("error_detail")))
+        self.assertIn("apimart::gpt-5.6-sol", model_health.snapshot())
+
+    def test_user_text_has_no_codex_and_no_http_codes(self):
+        for message in ("400 Function tools with reasoning_effort are not supported",
+                        "503 service unavailable", "401 Unauthorized"):
+            with self.subTest(message=message):
+                data = self._fit(self._bus(), message=message)
+                text = str(data.get("message") or "")
+                self.assertNotIn("Codex", text)
+                for code in ("HTTP", "400", "401", "403", "503"):
+                    if code == "400" and message.startswith("400") and not (data.get("model_health") or {}):
+                        continue
+                    self.assertNotIn(code, text, "%s | %s" % (code, text))
+

@@ -63492,6 +63492,8 @@ def _agent_run_bus_append(bus, event, data):
 _AGENT_MODEL_FIT_LOCK = Lock()
 
 # 运行结束的「模型健康」记录在下面的 _agent_run_record_model_fit 里做（失败只提示、不拉黑）。
+# 失败气泡里折叠区最多留多少字符（上游报文可能很长，只留够排查的一段）
+MODEL_ERROR_DETAIL_MAX = 2000
 
 def _agent_run_record_model_fit(bus, data):
     """运行结束时记录「模型健康」：**只提示、不拉黑**（用户 2026-12-01 的决定）。
@@ -63521,12 +63523,34 @@ def _agent_run_record_model_fit(bus, data):
         if status == "failed":
             text = " ".join(str(part or "").strip()
                             for part in (payload.get("message"), payload.get("error")) if part)
-            if not text.strip():
+            kind = model_health.classify_failure(payload.get("status_code"), text) if text.strip() else ""
+            raw = text.strip()[:MODEL_ERROR_DETAIL_MAX]
+            # 第三十四轮：失败收尾事件直接带上「给用户看的那句话 + 折叠用的原文 + 换谁」，
+            # 前端只读结构不做文本解析（上一轮靠 m.error 判断，引擎级失败根本没这个字段）。
+            data = data if isinstance(data, dict) else {}
+            if kind == "capability":
+                with _AGENT_MODEL_FIT_LOCK:
+                    model_health.record_failure(model_id, model_health.failure_reason_text(text))
+                info = model_health.stats(model_id)
+                sentence = model_health.describe_failure(info.get("reason"), model_id)
+                data["model_health"] = {
+                    "model": model_id,
+                    "capability": True,
+                    "reason": str(info.get("reason") or ""),
+                    "reason_short": str(info.get("reason_short") or ""),
+                    "suggestion": model_health.suggestion_for(model_id),
+                    "message": sentence,
+                }
+                if raw:
+                    data["error_detail"] = raw
+                data["message"] = sentence
                 return
-            if model_health.classify_failure(payload.get("status_code"), text) != "capability":
-                return
-            with _AGENT_MODEL_FIT_LOCK:
-                model_health.record_failure(model_id, model_health.failure_reason_text(text))
+            # 非能力类（网络 / 超时 / 429 / 5xx / 余额 / 权限 / 用户中断）：不写标记、不出提示，
+            # 但气泡里也不甩原始报文，原文收进折叠区。
+            sentence = model_health.failure_sentence(kind, model_id)
+            if raw:
+                data["error_detail"] = raw
+            data["message"] = sentence
             return
         if status != "ok":
             return
@@ -63573,8 +63597,16 @@ def _agent_run_bus_publish(bus, event, data):
             if not bus.get("skills_reported"):
                 bus["skills_reported"] = True
                 _agent_run_bus_append(bus, "thought", {"text": "本次使用了技能：" + names, "kind": "skill"})
-        # 运行结束的模型实测（软黑名单）：只在 done 真正发出时记一次
+        # 运行结束的模型健康：done 上记一次（成功也会走到这里）
         _agent_run_record_model_fit(bus, data)
+    elif name == "error":
+        # 第三十四轮：引擎级失败有时候只发 error、不发 done（流中断），提示信息必须挂在这里，
+        # 否则前端既拿不到 model_health，气泡里还留着上游原文。
+        if isinstance(data, dict) and not data.get("model_health"):
+            # error 事件的 payload 只有 message / code，没有 status：先补上「这是失败」，
+            # 否则 _agent_run_record_model_fit 会因为 status 不是 failed 直接返回。
+            data.setdefault("status", "failed")
+            _agent_run_record_model_fit(bus, data)
     return _agent_run_bus_append(bus, name, data)
 
 

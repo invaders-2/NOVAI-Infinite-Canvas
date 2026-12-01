@@ -359,3 +359,34 @@ def failure_reason_text(message: Any) -> str:
         return "上游说查不到这个模型"
     return "这个模型在助手里跑不动"
 
+
+
+def suggestion_for(model: Any, now: Optional[float] = None) -> Dict[str, Any]:
+    """建议换哪个模型：最近成功过、当前没有未过期失败标记、且不是它自己。
+
+    优先同平台（reason 里常是平台参数问题，同平台成功率更高），没有就跨平台取最近成功的那个。
+    没有可建议的就返回空 dict（前端据此不显示「换成 X」按钮）。
+    """
+    ident = _ident(model)
+    provider = ident.split("::")[0] if "::" in ident else ""
+    rows = [row for key, row in snapshot(now).items()
+            if key != ident and not row.get("failed") and row.get("success_at")]
+    if not rows:
+        return {}
+    def key(row):
+        same = 1 if provider and str(row.get("id") or "").startswith(provider + "::") else 0
+        return (same, float(row.get("success_at") or 0))
+    best = max(rows, key=key)
+    return {"id": str(best.get("id") or ""), "model": str(best.get("id") or "").split("::")[-1]}
+
+
+def failure_sentence(kind: Any, model: Any = "") -> str:
+    """非能力类失败给用户的一句话（气泡用）；不带 HTTP 码、不带上游 JSON。"""
+    label = str(model or "").split("::")[-1].strip() or "这个模型"
+    value = str(kind or "").strip()
+    if value == "platform":
+        return "这一轮没跑通：平台那边拒绝了（额度或权限问题），换一把 key 或稍后再试。"
+    if value == "model":
+        return "这一轮没跑通：%s 没有权限（可能是这把 key 的权限配置）。" % label
+    return "这一轮没跑通：网络或上游不太稳定，稍后再试一次。"
+

@@ -163,7 +163,7 @@ import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
-import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskHeartbeat, taskMessageStream, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
+import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskErrorDetail, taskHeartbeat, taskMessageStream, taskModelHealth, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelState, withEngineCaps, type EngineModelState, type EngineModelUnsupported } from "../canvas-next/agent/engineModels";
 import { AUTO_MODEL_ID, modelRefName, parseModelRoute, type ModelRoute } from "../canvas-next/agent/modelRoute";
 import { brandNeutralText } from "../canvas-next/errorText";
@@ -631,37 +631,25 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const modelLabel = autoModel ? "自动" : (selectedModel?.name || (frozenModelId ? chatModels.find((m) => m.id === frozenModelId)?.name || "任务冻结模型" : chatModels.find((m) => m.id === activeModelId)?.name || (chatModels.length ? "选择对话模型" : (engineLoading ? "读取模型能力…" : "未配置模型"))));
   /* 模型强度：档位真值源是后端 /api/config 的 provider.model_caps[模型].think，没下发 = 不支持 = 不给入口 */
   const activeModel = chatModels.find((model) => model.id === activeModelId);
-  /* 能力类失败的中文提示：哪个模型、大概原因、建议换哪个最近成功过的。
-     只在这次结束后提醒一次，不甩原始报错，也不把模型从菜单里拿掉（用户 2026-12-01 的决定）。 */
+  /* 能力类失败的中文提示（第三十四轮）：结构化字段来自后端 done.model_health，不解析报错文本。
+     有建议模型时给一个「换成 X」按钮，一次点击切过去；非能力类失败不出这个提示。 */
   const failToasted = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (a.busy) return;
     const last = [...a.msgs].reverse().find((m) => m.role === "a");
-    if (!last || !last.error || failToasted.current.has(last.id)) return;
+    const health = last?.modelHealth;
+    if (!last || !health?.capability || failToasted.current.has(last.id)) return;
     failToasted.current.add(last.id);
-    const usedId = String(last.task?.modelConfigId || activeModelId || "");
-    void fetch("/api/agent/model-health", { headers: { Accept: "application/json" } })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { data?: Array<Record<string, unknown>> } | null) => {
-        const rows = Array.isArray(data?.data) ? data.data : [];
-        const hit = rows.find((row) => String(row.id || "") === usedId && row.failed === true);
-        if (!hit) return;
-        const suggestion = rows.find((row) => String(row.id || "") !== usedId
-          && row.failed !== true && Number(row.success_at || 0) > 0);
-        const reason = String(hit.reason || "");
-        const name = modelRefName(usedId || "这个模型");
-        const sentence = /工具|tool/i.test(reason) ? name + " 这次没接住工具调用，没法替你改画布。"
-          : /参数|parameter|reasoning/i.test(reason) ? name + " 这次和助手用的参数对不上，被上游挡回来了。"
-            : /查不到|不存在|not found/i.test(reason) ? name + " 在上游查不到，可能是平台把它下线了。"
-              : /没调用|0 工具/i.test(reason) ? name + " 这轮该动画布却没调用工具，结果可能没落到画布上。"
-                : name + " 这次在助手里没跑通。";
-        const hint = suggestion
-          ? "建议先换 " + modelRefName(String(suggestion.id || "")) + " 试一次。"
-          : "可以换一个模型再试，或在模型菜单里清除这条标记。";
-        store.toast(sentence + " " + hint, 7000);
-      })
-      .catch(() => undefined);
-  }, [a.busy, a.msgs.length, activeModelId]);
+    const label = modelRefName(health.model || "这个模型");
+    const sentence = health.message || (label + " 这次在助手里没跑通。");
+    const suggestion = health.suggestion;
+    if (suggestion?.id) {
+      const target = suggestion.id;
+      store.toast(sentence + " 建议先换 " + suggestion.model + " 再试。", 12000, () => chooseModel(target));
+      return;
+    }
+    store.toast(sentence + " 可以换一个模型再试，或在模型菜单里清除这条标记。", 8000);
+  }, [a.busy, a.msgs.length]);
   const thinkLevels = thinkLevelsFor(activeModel);
   const thinkLevelsKey = thinkLevels.join(",");
   const modelHint = "画布助手模型：" + modelLabel + "，点击切换";
@@ -1062,7 +1050,11 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 问答卡协议块（```novai-questions）：收尾时从流式正文里解析成问答卡；运行中先把半截代码块藏起来，不让 JSON 露出来
       const nextText = settled ? (plan || !streamed ? (answer || m.text) : withQuestions(m, streamed)) : (hideQuestionBlock(streamed) || m.text);
       // 流式快照合并到下一帧（requestAnimationFrame）；终态立刻落地，收尾的最后一帧不能等
-      framePatch(m, { modelUsed: taskModelUsed(snapshot) || m.modelUsed, heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist, engineFallback: engineFallback || m.task?.engineFallback }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took });
+      /* 第三十四轮：失败的结构化信息由后端 done 事件直接带上来（model_health / error_detail），
+         前端只读结构 —— 不再像上一轮那样等消息上的 error 字段（引擎级失败根本没有那个字段）。 */
+      const health = settled ? taskModelHealth(snapshot) : null;
+      const detail = settled ? taskErrorDetail(snapshot) : "";
+      framePatch(m, { modelUsed: taskModelUsed(snapshot) || m.modelUsed, heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist, engineFallback: engineFallback || m.task?.engineFallback }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took, ...(health ? { modelHealth: health } : {}), ...(detail ? { errorDetail: detail } : {}) });
       if (settled) flushFramePatch(m.id);
       // 只有「当前线程最后一条」的 watcher 能改 busy：旧任务的 watcher 在宽限轮询里还会回来，
       // 它会和正在跑的任务互相把 busy 翻成 true/false，面板跟着反复重排（上下抽动的真凶之一）。
@@ -2681,6 +2673,14 @@ type MsgProps = {
   onRetryStep: (step: ToolStep, mode: StepRetryMode) => void;
 };
 
+/** 失败气泡里的折叠区：一句话在正文，上游原文（HTTP 码 / JSON / request_id）默认不显示。 */
+function ErrorDetailBlock({ text }: { text: string }) {
+  return <details className="ap2-errdetail" data-error-detail>
+    <summary>查看详细信息</summary>
+    <pre>{text}</pre>
+  </details>;
+}
+
 function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, onSuggest, onSkillInstallConfirm, onSkillInstallCancel, onQa, onApprovePlan, onRegenerate, onRetryStep }: MsgProps) {
   const nw = isNew ? " new" : "";
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -2814,6 +2814,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     {m.origin === "agent" ? <div className="ap2-proactive" data-origin="agent"><Icon name="sparkle" size="xs" /><span>助手主动发来</span></div> : null}
     {m.streaming && !m.text ? <div aria-hidden="true" className="ap2-skeleton"><Skeleton className="ap2-skeleton-line" /><Skeleton className="ap2-skeleton-line is-short" /><Skeleton className="ap2-skeleton-line" /></div> : null}
     {m.text ? <Message align="start" className="ap2-msg-a"><MessageContent className="ap2-mc"><SmoothReply live={!!m.streaming} text={aText} /></MessageContent></Message> : null}
+    {m.errorDetail ? <ErrorDetailBlock text={m.errorDetail} /> : null}
     {m.webImages?.length ? <div className="ap2-foldrow">
       <button className="ap2-fold" type="button" aria-expanded={imagesOpen} onClick={() => setImagesOpen((v) => !v)}>
         <Icon name="image" size="xs" />
