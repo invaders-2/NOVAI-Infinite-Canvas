@@ -1,6 +1,7 @@
 import { hostRoot } from "../../../novaiBridgeRoot";
 import { useSyncExternalStore } from "react";
 import { newCard, parseQuestions } from "./qa";
+import { legacyFailureText, parseModelHealthRow } from "./failureText";
 
 /** 多 agent（worker 事件）：每个工作 agent 一行状态；没有事件就不显示 */
 export type AgentWorker = {
@@ -166,6 +167,22 @@ export function historyMessage(raw: Record<string, any>, index: number): AgentMs
   if (!role) return null;
   const at = Number(raw.at || 0) * 1000;
   const msg: AgentMsg = { id: "h" + index + "_" + Math.round(at), role, text: String(raw.text ?? raw.content ?? ""), at: at || undefined };
+  /* 第三十五轮：失败消息的存档结构（人话正文 + error_detail + model_health）在这儿还原，
+     刷新后气泡还是一句人话 + 默认收起的「查看详细信息」。
+     旧存档（第三十四轮之前）正文就是原文：只在显示时换成通用人话并把原文塞进折叠区，**不改存档文件**。 */
+  if (role === "a") {
+    const detail = typeof raw.error_detail === "string" ? raw.error_detail.trim() : "";
+    const health = parseModelHealthRow(raw.model_health);
+    if (health) msg.modelHealth = health;
+    let body = msg.text;
+    const legacy = legacyFailureText(body);
+    if (legacy) {
+      msg.text = legacy.sentence;
+      body = "";
+    }
+    const folded = detail || (legacy ? legacy.detail : "");
+    if (folded && folded.trim() !== msg.text.trim()) msg.errorDetail = folded;
+  }
   if (typeof raw.origin === "string" && raw.origin) msg.origin = raw.origin;
   // 本轮挂的技能：只用来在消息上方显示，不进给模型的 history 文本（_agent_thread_history* 不读这个字段）
   if (typeof raw.skill === "string" && raw.skill.trim()) msg.skill = raw.skill.trim();

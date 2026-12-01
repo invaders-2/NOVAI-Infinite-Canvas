@@ -59888,7 +59888,8 @@ def agent_thread_append(canvas_id, records, touched=None, thread_id=""):
                     continue
                 item = {"role": rec.get("role") or "assistant", "text": str(rec["text"])[:4000], "at": now}
                 for key in ("run_id", "actions", "think", "self_check", "plan", "plan_status", "nodes", "reviews",
-                            "reasoning", "reasoning_truncated", "thinking_duration_ms", "skill", "origin"):
+                            "reasoning", "reasoning_truncated", "thinking_duration_ms", "skill", "origin",
+                            "error_detail", "model_health"):
                     if rec.get(key):
                         item[key] = rec[key]
                 if rec.get("took") is not None:
@@ -60095,7 +60096,8 @@ def _agent_thread_message_row(msg, text_field="text"):
     for key in ("run_id", "actions", "steps", "changes", "truncated", "session_id", "rating",
                 "origin", "suggestions", "event", "canvas_id",
                 "think", "took", "self_check", "plan", "plan_status", "nodes", "reviews",
-                "reasoning", "reasoning_truncated", "thinking_duration_ms", "skill"):
+                "reasoning", "reasoning_truncated", "thinking_duration_ms", "skill",
+                "error_detail", "model_health"):
         if key in msg and msg.get(key) is not None:
             row[key] = msg[key]
     thinking = _agent_thread_thinking_text(msg)
@@ -63576,6 +63578,24 @@ def _agent_run_record_model_fit(bus, data):
         print("[Agent] 记录模型健康失败（不影响运行）：%s" % exc, flush=True)
 
 
+def _agent_run_enrich_failure(bus, data):
+    """把失败收尾的数据富化一次（幂等）：补 status、模型健康标记、人话 message、折叠原文。
+
+    第三十五轮：manager 在建线程存档记录之前会先调它，这样存档里存的就是人话 + error_detail，
+    而不是引擎那行原始报文（刷新后气泡才不会再变回原文）。重复调用没有副作用（已有 model_health 直接返回）。
+    """
+    if not isinstance(data, dict):
+        return data
+    if data.get("model_health"):
+        return data
+    status = str(data.get("status") or "").lower()
+    if status not in ("failed", ""):
+        return data
+    data.setdefault("status", "failed")
+    _agent_run_record_model_fit(bus, data)
+    return data
+
+
 def _agent_run_bus_publish(bus, event, data):
     """追加一条事件并推给所有订阅者；序号从 1 连续递增（即使丢了最旧的事件也不重排）。
 
@@ -63606,7 +63626,7 @@ def _agent_run_bus_publish(bus, event, data):
             # error 事件的 payload 只有 message / code，没有 status：先补上「这是失败」，
             # 否则 _agent_run_record_model_fit 会因为 status 不是 failed 直接返回。
             data.setdefault("status", "failed")
-            _agent_run_record_model_fit(bus, data)
+            _agent_run_enrich_failure(bus, data)
     return _agent_run_bus_append(bus, name, data)
 
 
@@ -67072,6 +67092,7 @@ _agent_codex_history.bind(append=agent_thread_append)
 
 _agent_engine_manager.bind(
     publish=_agent_run_bus_publish,
+    enrich_failure=_agent_run_enrich_failure,
     close_bus=_agent_run_bus_close,
     legacy_drive=_agent_run_bus_drive,
     register_run=_agent_run_context.register_run,

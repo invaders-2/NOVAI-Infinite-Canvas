@@ -71,3 +71,32 @@ assert.ok(!/HTTP \d/.test(toastBlock), '提示里不出现 HTTP 码');
 assert.ok(!/error_detail/.test(toastBlock), '提示不解析原文');
 
 console.log('[PASS] 第三十四轮：model_health 解析 / 提示契约 / 气泡折叠（3 组）');
+
+// ---- 4. 第三十五轮：旧存档折叠 + 存档结构还原（failureText.ts，纯函数）----
+const failureText = load('novai-canvas-ui/src/canvas/canvas-next/agent/failureText.ts');
+
+const legacyRaw = 'NOVAI 运行失败：stream disconnected before completion: 上游接口错误（HTTP 400）：{"error": {"message": "Function tools with reasoning_effort are not supported"}}';
+const legacy = failureText.legacyFailureText(legacyRaw);
+assert.ok(legacy, '旧存档原文要识别成失败消息');
+assert.strictEqual(legacy.sentence, '这一轮没跑通：模型或上游接口返回了错误（可以展开看详情）。', '旧消息用通用人话');
+assert.strictEqual(legacy.detail, legacyRaw, '原文整段进折叠区');
+assert.ok(!/HTTP|Codex|Function tools/.test(legacy.sentence), '人话里没有 HTTP / Codex / 原文');
+assert.strictEqual(failureText.legacyFailureText('好的，我收到了。'), null, '正常回复不能被误判');
+assert.strictEqual(failureText.legacyFailureText(''), null);
+
+const archived = failureText.parseModelHealthRow({
+    model: 'apimart::gpt-5.6-sol', capability: true, reason: '上游说这个模型和助手用的参数不兼容',
+    reason_short: '参数不兼容', suggestion: { id: 'apimart::gpt-5.4', model: 'gpt-5.4' },
+    message: 'gpt-5.6-sol 这次和助手用的参数对不上，直接被上游挡回来了',
+});
+assert.strictEqual(archived.capability, true);
+assert.strictEqual(archived.suggestion.id, 'apimart::gpt-5.4');
+assert.strictEqual(failureText.parseModelHealthRow(null), null);
+
+const stateSrc = read('novai-canvas-ui/src/canvas/canvas-next/agent/state.ts');
+assert.ok(stateSrc.includes('legacyFailureText(body)'), '历史消息加载时要把旧原文换成折叠');
+assert.ok(stateSrc.includes('parseModelHealthRow(raw.model_health)'), '历史消息要还原 model_health');
+assert.ok(stateSrc.includes('msg.errorDetail = folded'), '历史消息要带折叠原文');
+
+console.log('[PASS] 第三十五轮：旧存档折叠 / 存档结构还原（4 组）');
+

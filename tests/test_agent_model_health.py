@@ -287,3 +287,49 @@ class FailureEventPayloadTests(unittest.TestCase):
                         continue
                     self.assertNotIn(code, text, "%s | %s" % (code, text))
 
+
+
+class FailureArchiveTests(unittest.TestCase):
+    """第三十五轮：失败消息的存档要带人话 + error_detail + model_health。"""
+
+    def setUp(self):
+        import main as main_mod
+        self.main = main_mod
+        self.tmp = tempfile.mkdtemp(prefix="novai-archive-")
+        self.patch = mock.patch.object(main_mod, "_DATA_ROOT", self.tmp)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_enrich_failure_is_idempotent(self):
+        bus = {"request": {"mode": "run", "approved_steps": [],
+                           "chat": {"provider": "apimart", "model": "gpt-5.6-sol"},
+                           "instruction": "帮我看看画布"}, "run_id": "run_a", "next_seq": 1, "subs": []}
+        payload = {"status": "failed",
+                   "message": "NOVAI 运行失败：上游接口错误（HTTP 400）：Function tools not supported"}
+        self.main._agent_run_enrich_failure(bus, payload)
+        first = dict(payload)
+        self.main._agent_run_enrich_failure(bus, payload)
+        self.assertEqual(first, payload, "重复调用不该改变结果")
+        self.assertTrue(payload.get("model_health"))
+        self.assertNotIn("HTTP 400", str(payload.get("message")))
+        self.assertIn("Function tools", str(payload.get("error_detail")))
+
+    def test_thread_archive_keeps_error_detail_and_model_health(self):
+        canvas = "c-archive"
+        record = {"role": "assistant", "text": "gpt-5.6-sol 这次和助手用的参数对不上，直接被上游挡回来了",
+                  "run_id": "run_a", "took": 1.2,
+                  "error_detail": "HTTP 400 Function tools ...",
+                  "model_health": {"model": "apimart::gpt-5.6-sol", "capability": True,
+                                   "reason": "上游说这个模型和助手用的参数不兼容"}}
+        self.main.agent_thread_append(canvas, [record])
+        doc = self.main._agent_thread_doc_load(canvas)
+        thread = self.main._agent_thread_active(doc)
+        msg = thread["messages"][-1]
+        self.assertEqual(msg["text"], record["text"])
+        self.assertEqual(msg["error_detail"], "HTTP 400 Function tools ...")
+        self.assertEqual(msg["model_health"]["capability"], True)
+        row = self.main._agent_thread_message_row(msg)
+        self.assertEqual(row["error_detail"], msg["error_detail"], "接口行要转发 error_detail")
+        self.assertEqual(row["model_health"]["model"], "apimart::gpt-5.6-sol")
+

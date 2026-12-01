@@ -1658,10 +1658,16 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                     _publish(bus, "plan", gen_plan)
                 else:
                     gen_plan = None
+            # 第三十五轮：写线程存档之前先把失败数据富化（人话 message + error_detail + model_health），
+            # 否则存档里存的是引擎那行原始报文，刷新后气泡又变回原文。
+            _dep_call("enrich_failure", bus, payload)
             reply_text = str(payload.get("message") or runner.get("last_message") or "")
             if reply_text:
                 record = {"role": "assistant", "text": reply_text, "run_id": run_id,
                           "took": max(0.0, (time.time() - began))}
+                for key in ("error_detail", "model_health"):
+                    if payload.get(key):
+                        record[key] = payload[key]
                 if gen_plan:
                     record["plan"] = gen_plan
                 _dep_call("thread_append", spec.canvas_id, [record], spec.thread_id)

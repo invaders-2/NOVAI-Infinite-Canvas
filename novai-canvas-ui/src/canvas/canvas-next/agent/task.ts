@@ -598,19 +598,7 @@ const terminalPayloads = (snapshot: AgentTaskSnapshot): Array<Record<string, unk
 /** done.model_health → 结构化提示；没有 / 形状不对都返回 null（老后端不兼容也不报错）。 */
 export function taskModelHealth(snapshot: AgentTaskSnapshot): TaskModelHealth | null {
     const raw = terminalPayloads(snapshot).map((payload) => payload.model_health).find((value) => value && typeof value === "object");
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const row = raw as Record<string, unknown>;
-    const suggestionRaw = row.suggestion && typeof row.suggestion === "object" && !Array.isArray(row.suggestion)
-        ? row.suggestion as Record<string, unknown> : null;
-    const suggestionId = textOf(suggestionRaw?.id).trim();
-    return {
-        model: textOf(row.model).trim(),
-        capability: row.capability === true,
-        reason: textOf(row.reason).trim(),
-        reasonShort: textOf(row.reason_short).trim(),
-        suggestion: suggestionId ? { id: suggestionId, model: textOf(suggestionRaw?.model).trim() || suggestionId.split("::").pop() || suggestionId } : null,
-        message: textOf(row.message).trim(),
-    };
+    return parseModelHealthRow(raw);
 }
 
 /** done.error_detail → 折叠区原文（可能没有）。 */
@@ -619,3 +607,8 @@ export function taskErrorDetail(snapshot: AgentTaskSnapshot): string {
     return rows[0] || "";
 }
 
+
+
+// 失败消息的文本处理统一放在 failureText.ts（state.ts 也要用，避免循环依赖）
+import { legacyFailureText, parseModelHealthRow } from "./failureText";
+export { legacyFailureText, parseModelHealthRow };
