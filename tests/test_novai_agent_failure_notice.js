@@ -100,3 +100,34 @@ assert.ok(stateSrc.includes('msg.errorDetail = folded'), '历史消息要带折�
 
 console.log('[PASS] 第三十五轮：旧存档折叠 / 存档结构还原（4 组）');
 
+
+// ---- 5. 第三十六轮：能力类失败的气泡正文一律用 model_health.message（不能再显示网络类文案）----
+const health36 = task.parseModelHealthRow({
+    model: 'apimart::gpt-5.6-sol', capability: true,
+    reason: '上游说这个模型和助手用的参数不兼容', reason_short: '参数不兼容',
+    suggestion: { id: 'apimart::gpt-5.4', model: 'gpt-5.4' },
+    message: 'gpt-5.6-sol 这次和助手用的参数对不上，直接被上游挡回来了',
+});
+const networkFallback = '这一轮没跑通：网络或上游不太稳定，稍后再试一次。';
+const rawFallback = 'NOVAI 运行失败：stream disconnected before completion: 上游接口错误（HTTP 400）';
+assert.strictEqual(
+    task.failureBodyText(health36, networkFallback),
+    'gpt-5.6-sol 这次和助手用的参数对不上，直接被上游挡回来了',
+    '有 model_health 时气泡用后端那句人话，不用兜底文本'
+);
+assert.strictEqual(task.failureBodyText(health36, rawFallback), health36.message, '原文里带 stream disconnected 也不能改文案');
+assert.strictEqual(task.failureBodyText(null, networkFallback), networkFallback, '没有 model_health 才用兜底');
+assert.strictEqual(task.failureBodyText({ ...health36, capability: false }, networkFallback), networkFallback,
+    '非能力类（capability=false）不进能力类文案');
+
+const panelSrc36 = read('novai-canvas-ui/src/canvas/tapnow/AgentPanel.tsx');
+assert.ok(panelSrc36.includes('failureBodyText(health,'), '面板的正文要经过 failureBodyText 统一');
+assert.ok(!panelSrc36.includes('health?.capability && health.message ? health.message : ""'),
+    '不再各写一份能力类判断');
+
+// 刷新后不重放提示：只对挂载之后产生的消息弹
+assert.ok(panelSrc36.includes('mountedAt'), '用挂载时间挡住历史消息的提示重放');
+assert.ok(/Number\(last\.at\) < mountedAt\.current - 3000/.test(panelSrc36), '历史消息（早于挂载）不弹提示');
+
+console.log('[PASS] 第三十六轮：能力类文案统一 / 不重放历史提示（3 组）');
+

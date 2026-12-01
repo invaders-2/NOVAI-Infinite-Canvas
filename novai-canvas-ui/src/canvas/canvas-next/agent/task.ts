@@ -612,3 +612,14 @@ export function taskErrorDetail(snapshot: AgentTaskSnapshot): string {
 // 失败消息的文本处理统一放在 failureText.ts（state.ts 也要用，避免循环依赖）
 import { legacyFailureText, parseModelHealthRow } from "./failureText";
 export { legacyFailureText, parseModelHealthRow };
+
+
+/** 失败气泡正文：能力类失败一律用后端算好的 model_health.message（和顶部提示、存档同一句），
+ *  其它情况才用调用方给的兜底文本（流式正文 / error 事件文本）。
+ *  第三十六轮的 bug 就是这里没统一：原文里有「stream disconnected」时事件文本被判成网络类，
+ *  盖住了真实原因「参数不兼容」。 */
+export function failureBodyText(health: TaskModelHealth | null, fallback: string): string {
+    if (health?.capability && health.message) return health.message;
+    return String(fallback || "");
+}
+

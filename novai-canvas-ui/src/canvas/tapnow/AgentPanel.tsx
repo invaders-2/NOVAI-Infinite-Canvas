@@ -163,7 +163,7 @@ import { MemoryCandidateCard } from "../canvas-next/agent/MemoryCandidateCard";
 import { CanvasProfilePanel, MemorySettingsPanel } from "../canvas-next/agent/MemoryPanels";
 import { MemoryCandidatesError, confirmMemoryCandidates, dismissMemoryCandidates, fetchMemoryCandidates, type MemoryCandidate } from "../canvas-next/agent/memoryCandidates";
 import { canUndoRun, showDoneLine, showQaUndoRow } from "./agentDone";
-import { looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskErrorDetail, taskHeartbeat, taskMessageStream, taskModelHealth, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
+import { failureBodyText, looksLikeDecisionJson, modelShortName, subscribeAgentTask, TASK_UI_SETTLED, taskAnswer, taskBudgetRequired, taskChecklist, taskEngineFallback, taskErrorDetail, taskHeartbeat, taskMessageStream, taskModelHealth, taskModelUsed, taskPendingPlan, taskReasoning, taskReviews, taskRuntimePlan, taskSelfCheck, taskSuggestions, taskThoughtRows, taskThoughts, taskToolSteps, taskWorkers, taskApproval, type BudgetRequired, type SelfCheckResult, type RefreshOutcome } from "../canvas-next/agent/task";
 import { fetchEngineModelState, withEngineCaps, type EngineModelState, type EngineModelUnsupported } from "../canvas-next/agent/engineModels";
 import { AUTO_MODEL_ID, modelRefName, parseModelRoute, type ModelRoute } from "../canvas-next/agent/modelRoute";
 import { brandNeutralText } from "../canvas-next/errorText";
@@ -634,9 +634,13 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   /* 能力类失败的中文提示（第三十四轮）：结构化字段来自后端 done.model_health，不解析报错文本。
      有建议模型时给一个「换成 X」按钮，一次点击切过去；非能力类失败不出这个提示。 */
   const failToasted = useRef<Set<string>>(new Set());
+  /* 第三十六轮：只对「挂载之后才产生的消息」弹提示 —— 刷新 / 重开画布加载历史时，
+     历史里那条失败消息也带着 modelHealth，不能因为加载就又弹一次。 */
+  const mountedAt = useRef<number>(Date.now());
   useEffect(() => {
     if (a.busy) return;
     const last = [...a.msgs].reverse().find((m) => m.role === "a");
+    if (last && Number(last.at || 0) && Number(last.at) < mountedAt.current - 3000) return;
     const health = last?.modelHealth;
     if (!last || !health?.capability || failToasted.current.has(last.id)) return;
     failToasted.current.add(last.id);
@@ -1048,12 +1052,15 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       const compactions = contextCompactionsOf(snapshot.events);
       // 收尾：有流式正文就用它（平台一次性给整段时也是同一条路径，不会「闪一下再重画」）；方案卡 / 兜底文案仍走 answer
       // 问答卡协议块（```novai-questions）：收尾时从流式正文里解析成问答卡；运行中先把半截代码块藏起来，不让 JSON 露出来
-      const nextText = settled ? (plan || !streamed ? (answer || m.text) : withQuestions(m, streamed)) : (hideQuestionBlock(streamed) || m.text);
-      // 流式快照合并到下一帧（requestAnimationFrame）；终态立刻落地，收尾的最后一帧不能等
       /* 第三十四轮：失败的结构化信息由后端 done 事件直接带上来（model_health / error_detail），
-         前端只读结构 —— 不再像上一轮那样等消息上的 error 字段（引擎级失败根本没有那个字段）。 */
+         前端只读结构 —— 不再像上一轮那样等消息上的 error 字段（引擎级失败根本没有那个字段）。
+         第三十六轮：**能力类失败的气泡正文一律用 model_health.message**，不再从事件文本里猜；
+         否则 error 事件那句「网络或上游不太稳定」会盖住真实原因（第三十五轮截图里就是这样）。 */
       const health = settled ? taskModelHealth(snapshot) : null;
       const detail = settled ? taskErrorDetail(snapshot) : "";
+      const nextText = settled
+        ? failureBodyText(health, plan || !streamed ? (answer || m.text) : withQuestions(m, streamed))
+        : (hideQuestionBlock(streamed) || m.text);
       framePatch(m, { modelUsed: taskModelUsed(snapshot) || m.modelUsed, heartbeat: settled ? undefined : (heartbeat || m.heartbeat), suggestions: suggestions.length ? suggestions : m.suggestions, task: { taskId, status: snapshot.status, modelConfigId: snapshot.modelConfigId, stopRequested: m.task?.stopRequested, plan, runtimePlan: plan ? null : runtimePlan, checklist: checklist.length ? checklist : m.task?.checklist, engineFallback: engineFallback || m.task?.engineFallback }, reviews: reviews.length ? reviews : m.reviews, tools: steps, webImages: images.length ? images : m.webImages, webSearch: searches.length ? searches : m.webSearch, usage: usage || m.usage, compactions: compactions.length ? compactions : m.compactions, reasoning: reasoning || m.reasoning, workers: workers.length ? workers : m.workers, approval, selfCheck: selfCheck || m.selfCheck, text: nextText, streaming: !settled && !!streamed, think, took: settled ? (firstTerminal ? Math.max(Number(m.took) || 0, (performance.now() - t0) / 1000) : m.took) : m.took, ...(health ? { modelHealth: health } : {}), ...(detail ? { errorDetail: detail } : {}) });
       if (settled) flushFramePatch(m.id);
       // 只有「当前线程最后一条」的 watcher 能改 busy：旧任务的 watcher 在宽限轮询里还会回来，
