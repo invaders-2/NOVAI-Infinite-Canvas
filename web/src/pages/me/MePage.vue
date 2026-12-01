@@ -4,6 +4,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
 import MeProfileDialog from './MeProfileDialog.vue';
+import MeCredits from './MeCredits.vue';
 import { closeCommunityAuthor, openCommunityDetail, openCommunityPublish, state, toast } from '../../lib/store.js';
 import { ago, coverUrl as itemCover, communityApi, fmtCount, kindMeta } from '../../lib/community.js';
 import { broadcast, frameEl, navigate, openCanvasUrl } from '../../lib/bridge.js';
@@ -636,6 +637,9 @@ onBeforeUnmount(() => {
                 <template v-else>好友码 <span class="mono">{{ friendCode || '—' }}</span> · 局域网身份</template>
             </p>
 
+            <!-- NOVAI 积分（海外版）：登录 / 余额 / 用量 / 模式切换，只在自己的主页显示 -->
+            <MeCredits v-if="!readonly" class="mp-credits" />
+
             <div class="mp-stats">
                 <div class="mp-stat"><span>作品</span><b class="mono">{{ stats.items }}</b></div>
                 <div class="mp-stat"><span>获赞</span><b class="mono">{{ stats.likes }}</b></div>
@@ -873,6 +877,7 @@ onBeforeUnmount(() => {
 .mp-sub { margin: 5px 0 0; font: 400 12px/17px var(--font-sans); color: var(--ink-3); }
 .mp-sub .mono { color: var(--ink-2); }
 
+.mp-credits { margin-top: 18px; }
 .mp-stats { display: flex; align-items: center; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
 .mp-stat { display: flex; flex-direction: column; gap: 2px; min-width: 96px; padding: 10px 14px; border-radius: 14px; background: var(--fill-1); border: 0; color: var(--ink); text-align: left; }
 .mp-stat span { font: 400 11px/15px var(--font-sans); color: var(--ink-3); }

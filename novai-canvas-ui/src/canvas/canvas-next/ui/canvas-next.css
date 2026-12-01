@@ -335,6 +335,8 @@
 .cn-root .gp-act .mic{flex:none;width:32px;height:32px;border-radius:50%;background:var(--sunken);color:var(--fg2);display:grid;place-items:center;transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std)}
 .cn-root .gp-act .mic:hover{background:var(--hover);color:var(--fg)}
 .cn-root .gp-act .est{flex:none;display:flex;align-items:center;height:32px;padding:0 10px;border-radius:16px;background:var(--sunken);color:var(--fg2);font-size:12px;line-height:1;white-space:nowrap}
+/* NOVAI 积分：预估积分跟耗时同一颗药丸的样式，数字用等宽，不抢发送键的视觉重量 */
+.cn-root .gp-act .gp-quote{flex:none;display:flex;align-items:center;height:32px;padding:0 10px;border-radius:16px;background:var(--sunken);color:var(--fg2);font-size:12px;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:default}
 .cn-root .gp-act .send{flex:none;box-shadow:0 1px 2px #00000029}
 .cn-root #gp{container-type:inline-size}
 @container (max-width:540px){.pill .lbl{display:none}.pill{padding:0 8px}}

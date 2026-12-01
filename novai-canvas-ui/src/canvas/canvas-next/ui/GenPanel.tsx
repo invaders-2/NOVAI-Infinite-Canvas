@@ -36,6 +36,7 @@ import { InputChipFace, InputPeek } from "./InputPeek";
 import { displaySrc } from "../stack";
 import { OptCards, normRatio, ratioShape } from "./OptCards";
 import { OptimizeButton } from "./OptimizeButton";
+import { creditsQuote, quoteModelOf, type QuoteParams } from "../cloudQuote";
 import { DurationSlider } from "./DurationSlider";
 import { EffortSlider } from "./EffortSlider";
 import { useEditorState } from "./editors/registry";
@@ -532,6 +533,20 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const set = (patch: Partial<typeof p>) => store.patchGen(node.id, (gg) => ({ params: { ...gg.params, ...patch } as typeof p }));
   const send = () => { commitPrompt(draft); if (beforeSend && !beforeSend()) return; if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return; runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); }); };
   const est = m ? (kind === "image" ? `约 ${m.secs * ((p as ImageParams).count || 1)}s` : `约 ${m.secs}s`) : "";
+  // NOVAI 积分：只在网关回得出预估时才显示（自带 Key / 未登录 / 拿不到价 → 整块隐藏）
+  const quoteInput = (() => {
+    const model = quoteModelOf(String(p.model || ""));
+    if (!model) return null;
+    if (kind === "image") {
+      const ip = p as ImageParams;
+      return { kind, model, params: { size: ip.size, n: ip.count } };
+    }
+    if (kind === "video") {
+      const vp = p as VideoParams;
+      return { kind, model, params: { duration: vp.dur, quality: vp.res, n: vp.times } };
+    }
+    return null;
+  })();
 
   // 输入芯片拖动排序
   const chipDrag = useRef<{ moved: boolean } | null>(null);
@@ -770,6 +785,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <div className="gp-act">
         <button className="mic" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => togglePromptPresets(ctl, node.id, e.currentTarget)}><AiContentGeneratorIcon size={14} /></button>
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="mic opt" />
+        {quoteInput ? <CreditsQuote kind={quoteInput.kind} model={quoteInput.model} params={quoteInput.params} /> : null}
         {/* 没配模型时 est 为空：不渲染空药丸（否则看起来像没渲染完），也不占位 */}
         {est ? <span className="est tnum" title="预计耗时">{est}{m?.local ? " · 本机" : ""}</span> : null}
         {run ? <button className="send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
@@ -1871,6 +1887,22 @@ export const PROMPT_SHORTCUTS: PromptShortcut[] = [
   { id: "product", name: "白底产品图", desc: "电商主图：纯白底、柔光、居中", ratio: "1:1", needRef: true,
     prompt: "以参考图中的产品为准，生成电商白底主图：产品居中，纯白背景，柔和的棚拍光，轻微落地阴影，产品外观、颜色和细节与参考图完全一致，不加文字。" },
 ];
+/* ---------------- NOVAI 积分：生成按钮旁的预估积分 ---------------- */
+/** 拿不到价（自带 Key / 未登录 / 网关没回）就什么都不渲染——不显示 0，也不占位。 */
+function CreditsQuote({ kind, model, params }: { kind: string; model: string; params: QuoteParams }) {
+  const [credits, setCredits] = useState<number | null>(null);
+  const key = JSON.stringify(params || {});
+  useEffect(() => {
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      creditsQuote(kind, model, params).then((value) => { if (alive) setCredits(value); });
+    }, 320);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [kind, model, key]);
+  if (credits === null) return null;
+  return <span className="gp-quote" data-credits={credits} title={`按当前参数预估 ${credits} 积分，以实际结算为准`}>≈ {credits} 积分</span>;
+}
+
 function SlashList({ onPick, onClose }: { onPick: (s: PromptShortcut) => void; onClose: () => void }) {
   const [hi, setHi] = useState(0);
   useEffect(() => {

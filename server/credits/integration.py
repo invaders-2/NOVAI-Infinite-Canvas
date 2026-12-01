@@ -105,11 +105,22 @@ def credits_estimate(kind: str, model: Any = "", params: Optional[Dict[str, Any]
     return service.estimate(kind, model, params, provider, conservative)
 
 
+def novai_cloud_credits_mode() -> bool:
+    """海外版积分模式：费用由云端网关扣，本机 credits 不再是计费口径（避免同一次生成扣两遍）。"""
+    try:
+        from server.cloud import account as cloud_account
+        return cloud_account.is_credits_mode()
+    except Exception:
+        return False
+
+
 def credits_charge_start(kind: str, model: Any = "", params: Optional[Dict[str, Any]] = None,
                          user_id: Any = None, task_ref: str = "",
                          estimate: Optional[Dict[str, Any]] = None,
                          provider: str = "") -> Optional[Dict[str, Any]]:
     """生成前预扣。返回扣费单（含 quote/credits/balance_after）；不扣费时返回 None。"""
+    if novai_cloud_credits_mode():
+        return None
     if not config.credits_enabled():
         return None
     uid = _as_user_id(user_id) or current_user_id()

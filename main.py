@@ -1270,6 +1270,11 @@ API_ENV_FILE = os.path.join(_DATA_ROOT, "API", ".env")
 DATA_DIR = os.path.join(_DATA_ROOT, "data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 
+# NOVAI 云账号（海外版阶段 2）：令牌/模式落在 DATA_DIR（600、不进备份），本机代理接口见 server/cloud
+from server.cloud import account as cloud_account  # noqa: E402
+from server.cloud import client as cloud_client  # noqa: E402
+cloud_account.set_data_dir(DATA_DIR)
+
 # 设置文件（settings.json）的统一读取口径：缺失/损坏都当空配置，由调用方各自兜默认值。
 def load_settings() -> Dict[str, Any]:
     try:
@@ -1310,6 +1315,8 @@ def refresh_network_settings():
     _SSL_CONTEXT = _INSECURE_SSL_CONTEXT if not _SSL_VERIFY else True
     env_proxy = os.getenv("NOVAI_USE_PROXY", "").strip()
     _TRUST_ENV = env_proxy.lower() in ("1", "true", "yes") if env_proxy else bool(cfg.get("use_system_proxy"))
+    # 云账号接口与生成走同一套网络开关（否则设置里关了代理，云接口还在偷偷读系统代理）
+    cloud_client.configure(trust_env=_TRUST_ENV, verify=_SSL_CONTEXT)
 
 
 refresh_network_settings()
@@ -2405,6 +2412,9 @@ def read_api_env_value(key: str) -> str:
 
 def provider_env_key_value(provider_id: str) -> str:
     provider_id = str(provider_id or "").strip().lower()
+    # 内置的 NOVAI 积分平台没有 API Key：Key 就是云账号令牌（只在本机 DATA_DIR 里）
+    if provider_id == cloud_account.CLOUD_PROVIDER_ID:
+        return cloud_account.token()
     env_key = provider_key_env(provider_id)
     key = os.getenv(env_key, "") or read_api_env_value(env_key)
     if key:
@@ -3178,7 +3188,8 @@ def provider_slot(provider):
         _PROVIDER_SLOTS[key] = sem
     return sem
 
-def load_api_providers():
+def load_api_providers_raw():
+    """磁盘上的平台清单（不含内置的 novai-cloud）。见 load_api_providers。"""
     defaults = default_api_providers()
     if not os.path.exists(API_PROVIDERS_FILE):
         return merge_default_api_providers(defaults)
@@ -3191,7 +3202,19 @@ def load_api_providers():
         print(f"加载 API 平台配置失败: {e}")
         return defaults
 
+def with_novai_cloud_provider(providers):
+    """积分模式下把内置平台 novai-cloud 放到清单最前（自带 Key 模式不注入，维持原样）。"""
+    items = [p for p in (providers or []) if str((p or {}).get("id") or "") != cloud_account.CLOUD_PROVIDER_ID]
+    if not cloud_account.is_credits_mode():
+        return items
+    return [novai_cloud_provider()] + items
+
+def load_api_providers():
+    return with_novai_cloud_provider(load_api_providers_raw())
+
 def save_api_providers(providers):
+    # novai-cloud 是内置平台，不写盘：设置页保存一次不该把它变成用户可编辑的平台
+    providers = [p for p in (providers or []) if str((p or {}).get("id") or "") != cloud_account.CLOUD_PROVIDER_ID]
     os.makedirs(DATA_DIR, exist_ok=True)
     with GLOBAL_CONFIG_LOCK:
         write_json_atomic(API_PROVIDERS_FILE, providers, ensure_ascii=False, indent=2)
@@ -3199,6 +3222,11 @@ def save_api_providers(providers):
     invalidate_model_caps_cache()
 
 def public_provider(provider):
+    if provider.get("id") == cloud_account.CLOUD_PROVIDER_ID:
+        # 内置积分平台：令牌不下发，连预览尾巴也不给；登录态由 /api/cloud/me 单独下发
+        item = {**provider, "has_key": bool(cloud_account.token()), "key_preview": "", "key_env": ""}
+        item.pop("api_key", None)
+        return item
     if provider.get("id") == "runninghub":
         try:
             provider = runninghub_provider_with_workflow_store(provider)
@@ -3344,12 +3372,56 @@ def _all_provider_model_lists() -> Dict[str, Any]:
 
 
 def _apimart_model_lists() -> Dict[str, Any]:
-    provider = next((p for p in load_api_providers() if p.get("id") == MEMBER_PROVIDER_ID), {}) or {}
+    # 只读磁盘清单：load_api_providers() 会注入 novai-cloud，而 novai-cloud 的模型清单又从这里取，
+    # 直接调会递归，所以这里固定走 raw。
+    provider = next((p for p in load_api_providers_raw() if p.get("id") == MEMBER_PROVIDER_ID), {}) or {}
     return {
         "chat_models": [str(item) for item in (provider.get("chat_models") or []) if str(item or "").strip()],
         "image_models": [str(item) for item in (provider.get("image_models") or []) if str(item or "").strip()],
         "video_models": [str(item) for item in (provider.get("video_models") or []) if str(item or "").strip()],
         "audio_models": [str(item) for item in (provider.get("audio_models") or []) if str(item or "").strip()],
+    }
+
+def novai_cloud_model_lists() -> Dict[str, Any]:
+    """NOVAI 积分平台的模型清单：沿用 APIMart 的清单；用户没配 APIMart 时用它内置的模型目录。"""
+    lists = _apimart_model_lists()
+    if any(lists.values()):
+        return lists
+    out: Dict[str, Any] = {
+        "chat_models": [], "image_models": [], "video_models": [], "audio_models": [],
+    }
+    builtin = APIMART_BUILTIN_MODEL_IDS
+    for kind, list_key in (("chat", "chat_models"), ("image", "image_models"), ("video", "video_models")):
+        for models in (builtin.get(kind) or {}).values():
+            for name in models:
+                name = str(name or "").strip()
+                if name and name not in out[list_key]:
+                    out[list_key].append(name)
+    return out
+
+def novai_cloud_provider() -> Dict[str, Any]:
+    """内置平台「NOVAI 积分」：协议与 APIMart 完全相同，Key 是云账号令牌。
+
+    base_url 取 NOVAI_CLOUD_BASE_URL（网关上线后再定），不写死域名。
+    """
+    lists = novai_cloud_model_lists()
+    return {
+        "id": cloud_account.CLOUD_PROVIDER_ID,
+        "name": cloud_account.CLOUD_PROVIDER_NAME,
+        "protocol": cloud_account.CLOUD_PROTOCOL,
+        "base_url": cloud_account.gateway_base_url(),
+        "image_request_mode": "openai",
+        "image_generation_endpoint": "",
+        "image_edit_endpoint": "",
+        "enabled": True,
+        "primary": False,
+        "virtual": True,
+        "image_models": lists.get("image_models") or [],
+        "chat_models": lists.get("chat_models") or [],
+        "video_models": lists.get("video_models") or [],
+        "audio_models": lists.get("audio_models") or [],
+        "ms_loras": [],
+        "ms_defaults_version": 0,
     }
 
 def provider_view_video_models(provider, models):
@@ -3407,8 +3479,13 @@ def get_primary_provider_id(providers=None):
     return providers[0]["id"] if providers else "modelscope"
 
 def get_api_provider(provider_id="comfly"):
-    providers = load_api_providers()
     target = (provider_id or "").strip().lower()
+    # 积分模式：生成/对话/助手的模型调用全部走网关（本机 CLI 协议用自己的登录态，不强行改道）
+    if cloud_account.is_credits_mode() and target not in ("codex", "gemini-cli"):
+        return novai_cloud_provider()
+    if target == cloud_account.CLOUD_PROVIDER_ID:
+        return novai_cloud_provider()
+    providers = load_api_providers()
     # 兼容旧的 "comfly" 硬编码：若 comfly 不存在或未指定，回退到首选 provider
     if not target or not any(p["id"] == target for p in providers):
         target = get_primary_provider_id(providers)
@@ -3420,8 +3497,10 @@ def get_api_provider(provider_id="comfly"):
     return provider
 
 def get_api_provider_exact(provider_id: str):
-    providers = load_api_providers()
     target = (provider_id or "").strip().lower()
+    if target == cloud_account.CLOUD_PROVIDER_ID:
+        return novai_cloud_provider()
+    providers = load_api_providers()
     provider = next((p for p in providers if p["id"] == target), None)
     if not provider:
         raise HTTPException(status_code=400, detail=f"未找到 API 平台：{target or '(empty)'}。新增平台未保存时请使用当前表单拉取模型。")
@@ -3564,6 +3643,15 @@ from server.credits.integration import (  # noqa: E402
 )
 _install_credits(app)
 
+# --- NOVAI 云账号 / 积分（海外版阶段 2）：本机代理接口 /api/cloud/*，令牌只在本机后端 ---
+from server.cloud import routes as _cloud_routes  # noqa: E402
+app.include_router(_cloud_routes.router)
+
+
+@app.exception_handler(cloud_client.CloudError)
+async def cloud_error_exception_handler(request: Request, exc: "cloud_client.CloudError"):
+    return JSONResponse(status_code=exc.status_code, content=exc.payload())
+
 # 桌面端（Chromium 系 WebView/Electron）会启发式缓存 HTML/JS/CSS：更新版本号后若页面本身被缓存，
 # 页面里的 ?v= 还是旧值 → 加载旧资源。这里对代码类静态资源强制 no-cache（媒体/输出文件不处理）。
 @app.middleware("http")
@@ -3631,6 +3719,113 @@ async def assets_fallback_middleware(request, call_next):
             if (alt == root or alt.startswith(root + os.sep)) and os.path.isfile(alt):
                 return FileResponse(alt)
     return response
+
+# --- NOVAI 云账号：网关 401 / 402 的映射 -------------------------------------
+# 生成链路里上游状态码是原样抛回来的（各分支只把 body 拼进 detail），这里统一收口：
+#   402 → 「积分不足」+ estimate / balance（前端据此亮出去充值入口）；
+#   401 → 先向网关确认会话真的过期，再删本机令牌并提示重新登录。
+CLOUD_ERROR_PATH_EXCLUDE = ("/api/cloud/", "/api/auth/", "/api/lan/", "/api/admin/")
+
+
+def _cloud_upstream_error_payload(payload):
+    """网关的 {"code":"INSUFFICIENT_CREDITS",...} 有时被包在 detail 字符串里，尽量捞出来。"""
+    if not isinstance(payload, dict):
+        return {}
+    if any(key in payload for key in ("estimate", "balance", "code")):
+        return payload
+    detail = payload.get("detail")
+    if isinstance(detail, str):
+        match = re.search(r"\{.*\}", detail, re.S)
+        if match:
+            try:
+                inner = json.loads(match.group(0))
+            except ValueError:
+                inner = None
+            if isinstance(inner, dict):
+                return inner
+    return payload
+
+
+async def _cloud_response_body(response):
+    """中间件里拿到的是 StreamingResponse：body 要先读完才能改写（读不到返回 None）。"""
+    body = getattr(response, "body", None)
+    if isinstance(body, (bytes, bytearray)):
+        return bytes(body)
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None:
+        return None
+    chunks = []
+    async for chunk in iterator:
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _cloud_pass_through(response, body: bytes):
+    headers = {key: value for key, value in response.headers.items()
+               if key.lower() not in ("content-length", "transfer-encoding")}
+    return Response(content=body, status_code=response.status_code, headers=headers)
+
+
+async def _cloud_session_really_expired() -> bool:
+    token = cloud_account.token()
+    if not token:
+        return False
+    try:
+        await cloud_client.me(token)
+    except cloud_client.CloudError as exc:
+        return exc.status_code == 401
+    return False
+
+
+@app.middleware("http")
+async def novai_cloud_error_middleware(request, call_next):
+    response = await call_next(request)
+    try:
+        status = response.status_code
+        if status not in (401, 402):
+            return response
+        path = request.url.path
+        if not path.startswith("/api/") or path.startswith(CLOUD_ERROR_PATH_EXCLUDE):
+            return response
+        if not cloud_account.is_credits_mode():
+            return response
+        if "application/json" not in str(response.headers.get("content-type") or ""):
+            return response
+        body = await _cloud_response_body(response)
+        if body is None:
+            return response
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            # body 已经读出来了，必须原样送回，不能返回一个已被读空的响应
+            return _cloud_pass_through(response, body)
+        if status == 401:
+            if not await _cloud_session_really_expired():
+                return _cloud_pass_through(response, body)
+            cloud_account.clear_account()
+            try:
+                cloud_account.set_mode(cloud_account.MODE_OWN_KEY)
+            except (ValueError, OSError):
+                pass
+            return JSONResponse(status_code=401,
+                                content=cloud_client.CloudError(
+                                    401, "CLOUD_SESSION_EXPIRED",
+                                    cloud_client.MSG_SESSION_EXPIRED).payload())
+        upstream = _cloud_upstream_error_payload(payload)
+        if not any(key in upstream for key in ("estimate", "balance")):
+            # 生成链路的友好文案会把网关原始 body 吞掉（只剩一句人话），余额再向网关要一次
+            try:
+                me = await cloud_client.me(cloud_account.token())
+            except Exception:
+                me = {}
+            if isinstance(me.get("balance"), (int, float)):
+                upstream = dict(upstream, balance=me["balance"])
+        mapped = cloud_client.map_status(402, upstream)
+        return JSONResponse(status_code=402, content=mapped.payload())
+    except Exception:
+        return response
 
 # --- Pydantic 模型 ---
 
@@ -20720,7 +20915,8 @@ BACKUP_FORMAT = "novai-backup/1"
 BACKUP_MEDIA_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm", ".m4v", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".zip", ".onnx", ".avif", ".heic"}
 # 数据目录里不进备份的：机器相关（LAN 口令）、可再生（预览缓存、任务记录）、备份自身、更新回滚包
 BACKUP_DATA_SKIP_DIRS = {"backups", "media_previews", "tasks", "update_backups", "canvas_versions"}
-BACKUP_DATA_SKIP_FILES = {"security.json"}
+# cloud_account.json 里有云账号令牌：任何情况下都不进备份（含「包含 API Key」档）
+BACKUP_DATA_SKIP_FILES = {"security.json", cloud_account.ACCOUNT_FILE_NAME}
 # 顶层目录名以这些前缀开头的整份跳过：用户数据里留着 data/canvases.bak-<时间戳> 这类旧备份目录，
 # 它们既不该再被打进备份，也不该算进备份体积。
 BACKUP_DATA_SKIP_DIR_PREFIXES = ("canvases.bak",)
@@ -25514,11 +25710,17 @@ async def jimeng_query_media(payload: JimengQueryMediaRequest):
 async def ai_config(request: Request):
     admin = _is_admin_actor(request)
     preferred_chat_model = next((m for m in CHAT_MODELS if m == "gpt-5.5"), CHAT_MODELS[0] if CHAT_MODELS else CHAT_MODEL)
-    providers = public_api_providers() if admin else [p for p in public_api_providers() if p.get("id") == MEMBER_PROVIDER_ID]
+    visible_ids = {MEMBER_PROVIDER_ID, cloud_account.CLOUD_PROVIDER_ID}
+    providers = public_api_providers() if admin else [p for p in public_api_providers() if p.get("id") in visible_ids]
     # 只调整下发视图：磁盘上的 data/api_providers.json 保持用户原样
     for provider in providers:
         provider["video_models"] = provider_view_video_models(provider, provider.get("video_models"))
-    model_lists = _apimart_model_lists() if not admin else _all_provider_model_lists()
+    if admin:
+        model_lists = _all_provider_model_lists()
+    elif cloud_account.is_credits_mode():
+        model_lists = novai_cloud_model_lists()
+    else:
+        model_lists = _apimart_model_lists()
     return {
         "base_url": AI_BASE_URL,
         "chat_model": (model_lists.get("chat_models") or [""])[0] if not admin else preferred_chat_model,
@@ -26637,9 +26839,11 @@ async def provider_registry(request: Request):
 @app.get("/api/providers")
 async def api_providers(request: Request):
     # registry_presets：注册表里的供应商识别信息与默认模型（不含密钥），前端推荐卡片按 id 取用
+    # novai-cloud 是内置积分平台（不可在 API 设置里编辑），只在 /api/config 的下发视图里出现
+    visible = [p for p in public_api_providers() if p.get("id") != cloud_account.CLOUD_PROVIDER_ID]
     if _is_admin_actor(request):
-        return {"providers": public_api_providers(), "registry_presets": public_registry_presets()}
-    providers = [p for p in public_api_providers() if p.get("id") == MEMBER_PROVIDER_ID]
+        return {"providers": visible, "registry_presets": public_registry_presets()}
+    providers = [p for p in visible if p.get("id") == MEMBER_PROVIDER_ID]
     presets = [p for p in public_registry_presets() if str((p or {}).get("id") or "") == MEMBER_PROVIDER_ID]
     return {"providers": providers, "registry_presets": presets}
 

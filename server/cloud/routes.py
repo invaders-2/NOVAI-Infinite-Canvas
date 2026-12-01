@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""本机 /api/cloud/* 代理：前端只连本机，令牌只在本机后端。
+
+    POST /api/cloud/email/send   {email}
+    POST /api/cloud/email/verify {email, code}      成功后保存令牌并自动切到积分模式
+    GET  /api/cloud/me                              → {logged_in, email, balance, mode}
+    GET  /api/cloud/transactions?limit=
+    GET  /api/cloud/charges?limit=
+    GET  /api/cloud/quote?kind=&model=&...
+    POST /api/cloud/logout                          同时删除本机令牌
+    GET/PUT /api/cloud/mode                         credits | own_key
+
+前端永远拿不到 token；401 一律清掉本机令牌（7 天会话过期后重新登录）。
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from server.cloud import account, client
+from server.cloud.client import CloudError
+
+router = APIRouter(prefix="/api/cloud")
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+QUOTE_KEYS = ("kind", "model", "size", "quality", "duration", "n", "resolution", "aspect", "prompt_length")
+
+
+class EmailRequest(BaseModel):
+    email: str = ""
+
+
+class VerifyRequest(BaseModel):
+    email: str = ""
+    code: str = ""
+
+
+class ModeRequest(BaseModel):
+    mode: str = ""
+
+
+def _fail(error: CloudError) -> JSONResponse:
+    return JSONResponse(status_code=error.status_code, content=error.payload())
+
+
+def _clean_email(value: Any) -> str:
+    email = str(value or "").strip().lower()
+    if not email or len(email) > 200 or not EMAIL_RE.match(email):
+        raise CloudError(400, "invalid_email", "请输入正确的邮箱地址")
+    return email
+
+
+async def _drop_session(reason: str = "") -> None:
+    """401：令牌已经没用了，删掉并把模式退回自带 Key，免得之后每次生成都再撞一次。"""
+    account.clear_account()
+    try:
+        account.set_mode(account.MODE_OWN_KEY)
+    except (ValueError, OSError):
+        pass
+
+
+@router.post("/email/send")
+async def cloud_email_send(payload: EmailRequest):
+    email = _clean_email(payload.email)
+    try:
+        data = await client.send_email(email)
+    except CloudError as error:
+        return _fail(error)
+    return {
+        "ok": bool(data.get("ok", True)),
+        "expires_in": data.get("expires_in"),
+        "cooldown": data.get("cooldown"),
+    }
+
+
+@router.post("/email/verify")
+async def cloud_email_verify(payload: VerifyRequest):
+    email = _clean_email(payload.email)
+    code = str(payload.code or "").strip()
+    if not re.fullmatch(r"\d{4,8}", code):
+        return _fail(CloudError(400, "invalid_code", "请输入邮件里的验证码"))
+    try:
+        data = await client.verify_email(email, code)
+    except CloudError as error:
+        return _fail(error)
+    token = str(data.get("token") or "").strip()
+    if not token:
+        return _fail(CloudError(502, "cloud_bad_response", "云服务没有返回登录令牌，请重试"))
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    try:
+        account.save_account(
+            base_url=account.gateway_base_url(),
+            token=token,
+            email=str(data.get("email") or email),
+            user_id=user.get("id") if isinstance(user, dict) else "",
+        )
+        account.set_mode(account.MODE_CREDITS)
+    except (OSError, ValueError) as exc:
+        return _fail(CloudError(500, "cloud_save_failed", "保存登录状态失败：%s" % exc))
+    return {
+        "logged_in": True,
+        "email": str(data.get("email") or email),
+        "balance": data.get("balance"),
+        "usd_per_credit": data.get("usd_per_credit") or account.USD_PER_CREDIT,
+        "is_new": bool(data.get("is_new")),
+        "mode": account.mode(),
+    }
+
+
+@router.get("/me")
+async def cloud_me():
+    if not account.token():
+        return {
+            "logged_in": False,
+            "email": "",
+            "balance": None,
+            "usd_per_credit": account.USD_PER_CREDIT,
+            "mode": account.mode(),
+        }
+    try:
+        data = await client.me(account.token())
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("me")
+            return {
+                "logged_in": False,
+                "email": "",
+                "balance": None,
+                "usd_per_credit": account.USD_PER_CREDIT,
+                "mode": account.mode(),
+                "expired": True,
+            }
+        # 网关暂时连不上：登录态仍在本机，余额未知（前端显示「—」而不是把人踢下线）
+        return {
+            "logged_in": bool(account.token()),
+            "email": account.email(),
+            "balance": None,
+            "usd_per_credit": account.USD_PER_CREDIT,
+            "mode": account.mode(),
+            "offline": True,
+            "detail": error.detail,
+        }
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    return {
+        "logged_in": True,
+        "email": str(data.get("email") or account.email()),
+        "balance": data.get("balance"),
+        "usd_per_credit": data.get("usd_per_credit") or account.USD_PER_CREDIT,
+        "user": user,
+        "mode": account.mode(),
+    }
+
+
+@router.get("/transactions")
+async def cloud_transactions(limit: int = client.DEFAULT_LIMIT):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        return await client.transactions(account.token(), limit)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("transactions")
+        return _fail(error)
+
+
+@router.get("/charges")
+async def cloud_charges(limit: int = client.DEFAULT_LIMIT):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        return await client.charges(account.token(), limit)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("charges")
+        return _fail(error)
+
+
+@router.get("/quote")
+async def cloud_quote(request: Request):
+    """预估积分：只有积分模式且已登录才有意义，其它情况回 404 让前端整块隐藏。"""
+    if not account.is_credits_mode() or not account.token():
+        return _fail(CloudError(404, "cloud_quote_unavailable", "当前不在 NOVAI 积分模式"))
+    params: Dict[str, Any] = {}
+    for key in QUOTE_KEYS:
+        value = request.query_params.get(key)
+        if value not in (None, ""):
+            params[key] = value
+    if params.get("model"):
+        params["model"] = str(params["model"]).split("::")[-1]
+    if not params.get("model") or not params.get("kind"):
+        return _fail(CloudError(400, "quote_params_missing", "缺少 kind 或 model"))
+    try:
+        data = await client.quote(account.token(), params)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("quote")
+        return _fail(error)
+    return {
+        "model": data.get("model") or params.get("model"),
+        "kind": data.get("kind") or params.get("kind"),
+        "credits": data.get("credits"),
+        "matched_spec": data.get("matched_spec"),
+    }
+
+
+@router.post("/logout")
+async def cloud_logout():
+    token = account.token()
+    if token:
+        try:
+            await client.logout(token)
+        except CloudError:
+            # 网关没回应也要把本机令牌删掉：用户点了退出就算退出
+            pass
+    account.clear_account()
+    try:
+        account.set_mode(account.MODE_OWN_KEY)
+    except (ValueError, OSError):
+        pass
+    return {"ok": True, "logged_in": False, "mode": account.mode()}
+
+
+@router.get("/mode")
+async def cloud_mode():
+    return {"mode": account.mode(), "logged_in": bool(account.token()),
+            "configured": account.configured()}
+
+
+@router.put("/mode")
+async def cloud_set_mode(payload: ModeRequest):
+    value = str(payload.mode or "").strip().lower()
+    if value not in account.MODES:
+        return _fail(CloudError(400, "invalid_mode", "模式只能是 credits 或 own_key"))
+    if value == account.MODE_CREDITS:
+        if not account.token():
+            return _fail(CloudError(400, "cloud_login_required", "请先登录 NOVAI 账号再切到积分模式"))
+        if not account.configured():
+            return _fail(CloudError(503, "cloud_not_configured", client.MSG_NOT_CONFIGURED))
+    try:
+        account.set_mode(value)
+    except (OSError, ValueError) as exc:
+        return _fail(CloudError(500, "cloud_save_failed", "保存模式失败：%s" % exc))
+    return {"mode": account.mode()}
