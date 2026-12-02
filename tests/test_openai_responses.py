@@ -153,7 +153,7 @@ class FakeClient(object):
 @pytest.fixture
 def upstream(monkeypatch):
     fake = FakeUpstream()
-    monkeypatch.setattr(compat, "_upstream_client", lambda: FakeClient(fake))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: FakeClient(fake))
     monkeypatch.setattr(compat, "_resolve_target", lambda model: ("test-provider", "test-model"))
     monkeypatch.setattr(compat, "_resolve_upstream",
                         lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "resolved-model"))

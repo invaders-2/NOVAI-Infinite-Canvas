@@ -87,7 +87,7 @@ def upstream(monkeypatch):
              "stream_chunks": [],
              "calls": [],
              "provider": {"id": PROVIDER_ID, "protocol": "apimart"}}
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _Client(state))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _Client(state))
     monkeypatch.setattr(compat, "_resolve_target",
                         lambda model: (PROVIDER_ID, str(model or "").split("/")[-1]))
     monkeypatch.setattr(compat, "_resolve_upstream",

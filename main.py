@@ -36816,7 +36816,7 @@ async def generate_angle_cloud(req: CloudGenRequest):
         payload["loras"] = req.loras
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             submit_res = await client.post(f"{api_root}/images/generations", headers=headers, json=payload)
             if submit_res.status_code != 200:
                 try:
@@ -36907,7 +36907,7 @@ async def generate_cloud(req: CloudGenRequest):
         payload["loras"] = req.loras
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             submit_res = await client.post(
                 f"{api_root}/images/generations",
                 headers={**headers, "X-ModelScope-Async-Mode": "true"},
@@ -37004,7 +37004,7 @@ async def ms_generate(req: MsGenerateRequest):
         payload["loras"] = req.loras
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             submit_res = await client.post(
                 f"{api_root}/images/generations",
                 headers=headers,
@@ -68153,6 +68153,9 @@ _deps.bind(
     load_api_providers=load_api_providers,
     get_primary_provider_id=get_primary_provider_id,
     resolve_chat_provider=resolve_chat_provider,
+    # 助手出网（/v1/chat/completions、/v1/responses 的上游请求）与这里同口径：
+    # 按平台 use_proxy 显式代理 / 直连，不再让 httpx 的 trust_env 去解析 NO_PROXY。
+    provider_httpx_proxy=provider_httpx_proxy,
     # /v1/responses 的推理参数要按「平台 + 单模型覆盖」判定实际协议，复用同一份解析
     effective_protocol=effective_protocol,
     is_apimart_provider=is_apimart_provider,

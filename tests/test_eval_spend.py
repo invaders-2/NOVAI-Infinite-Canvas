@@ -143,7 +143,7 @@ def test_streaming_proxy_records_usage_from_completed_chunk(tmp_path, monkeypatc
         def stream(self, method, url, headers=None, json=None):
             return _StreamContext()
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _Client())
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _Client())
 
     async def scenario():
         return [event async for event in openai_responses.stream_responses(
@@ -195,7 +195,7 @@ def test_streaming_without_usage_writes_estimated_no_usage_row(tmp_path, monkeyp
         def stream(self, method, url, headers=None, json=None):
             return _StreamContext()
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _Client())
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _Client())
 
     async def scenario():
         return [event async for event in openai_responses.stream_responses(
@@ -252,7 +252,7 @@ def test_messages_stream_without_usage_writes_estimated_row(tmp_path, monkeypatc
         def stream(self, method, url, headers=None, json=None):
             return _StreamContext()
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _Client())
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _Client())
 
     async def scenario():
         return [event async for event in openai_responses.stream_messages(
@@ -306,7 +306,7 @@ def test_passthrough_stream_without_usage_writes_estimated_row(tmp_path, monkeyp
         def stream(self, method, url, headers=None, json=None):
             return _StreamContext()
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _Client())
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _Client())
 
     async def scenario():
         return [chunk async for chunk in openai_responses._proxy_passthrough_stream(
@@ -360,7 +360,7 @@ def test_stream_midway_failure_with_partial_output_writes_estimated_row(tmp_path
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _stream_client(_StreamContext))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _stream_client(_StreamContext))
 
     async def scenario():
         return [event async for event in openai_responses.stream_responses(
@@ -402,7 +402,7 @@ def test_stream_client_disconnect_writes_estimated_row(tmp_path, monkeypatch):
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _stream_client(_StreamContext))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _stream_client(_StreamContext))
 
     async def scenario():
         agen = openai_responses.stream_responses(
@@ -450,7 +450,7 @@ def test_stream_4xx_before_any_content_is_not_recorded(tmp_path, monkeypatch):
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _stream_client(_StreamContext))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _stream_client(_StreamContext))
 
     async def scenario():
         return [event async for event in openai_responses.stream_responses(
@@ -494,7 +494,7 @@ def test_nonstream_chat_without_usage_writes_estimated_row(tmp_path, monkeypatch
     eval_spend.reset_for_tests()
     payload = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "你好世界"},
                             "finish_reason": "stop"}]}
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _nonstream_client(payload))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _nonstream_client(payload))
 
     async def scenario():
         return await openai_responses.complete_responses(
@@ -521,7 +521,7 @@ def test_nonstream_messages_without_usage_writes_estimated_row(tmp_path, monkeyp
     payload = {"id": "msg_1", "type": "message", "role": "assistant",
                "content": [{"type": "text", "text": "你好世界"}],
                "stop_reason": "end_turn"}
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _nonstream_client(payload))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _nonstream_client(payload))
 
     async def scenario():
         return await openai_responses.messages_responses(
@@ -546,7 +546,7 @@ def test_nonstream_passthrough_without_usage_writes_estimated_row(tmp_path, monk
     payload = {"object": "response", "status": "completed", "output": [
         {"type": "message", "role": "assistant",
          "content": [{"type": "output_text", "text": "你好世界"}]}]}
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _nonstream_client(payload))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _nonstream_client(payload))
 
     async def scenario():
         return await openai_responses.passthrough_responses(
@@ -584,7 +584,7 @@ def test_passthrough_stream_midway_failure_writes_estimated_row(tmp_path, monkey
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _stream_client(_StreamContext))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _stream_client(_StreamContext))
 
     async def scenario():
         return [chunk async for chunk in openai_responses._proxy_passthrough_stream(
@@ -623,7 +623,7 @@ def test_messages_stream_midway_failure_writes_estimated_row(tmp_path, monkeypat
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _stream_client(_StreamContext))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _stream_client(_StreamContext))
 
     async def scenario():
         return [event async for event in openai_responses.stream_messages(

@@ -88,6 +88,31 @@ class HealthStoreTests(unittest.TestCase):
                 self.assertNotIn("参数", model_health.failure_sentence("", "p::gpt-6.2-astra"))
                 self.assertNotIn("参数", model_health.failure_reason_text(text))
 
+    def test_local_client_construction_failure_is_local_proxy_not_network(self):
+        """NO_PROXY 含 [::1] 时 httpx 构造客户端就抛，不能说成「网络或上游不太稳定」。
+
+        第四十轮实测：旧 openai_compat._upstream_client 用 trust_env=True，请求根本没发出去，
+        气泡却让用户「稍后再试一次」；用户看到的应该是指向本机代理设置的提示。
+        """
+        texts = (
+            "httpx.InvalidURL: Invalid port: ':1]'",
+            "请求上游接口失败：本机代理设置有问题（NO_PROXY 含 [::1] 等写法会让请求在发出去之前就失败）："
+            "Invalid port: ':1]'",
+            "NOVAI 运行失败：stream disconnected before completion: 本机代理设置有问题"
+            "（NO_PROXY 含 [::1] 等写法会让请求在发出去之前就失败）",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(model_health.classify_failure(None, text), "local_proxy")
+        sentence = model_health.failure_sentence("local_proxy", "apimart::gpt-5.5")
+        self.assertIn("本机代理设置有问题", sentence)
+        self.assertIn("NO_PROXY", sentence)
+        self.assertIn("设置 → 网络 → 使用系统代理", sentence)
+        self.assertNotIn("网络或上游不太稳定", sentence)
+        self.assertNotIn("稍后再试", sentence)
+        # 原文里的 httpx 报文不进气泡正文
+        self.assertNotIn("Invalid", sentence)
+
     def test_own_run_token_rejection_is_session_not_model_permission(self):
         """NOVAI 自己的 /v1/responses 401（运行已结束 / 令牌失效）不能说成「模型没权限」。
 
@@ -311,6 +336,20 @@ class FailureEventPayloadTests(unittest.TestCase):
         self.assertNotIn("model_health", data)
         self.assertIn("网络", data.get("message") or "")
         self.assertNotIn("timeout", data.get("message") or "")
+
+    def test_local_proxy_failure_bubble_says_check_proxy_settings(self):
+        """本地客户端构造失败：气泡正文必须指向代理设置，不能是「网络或上游不太稳定」。"""
+        message = ("stream disconnected before completion: 本机代理设置有问题（NO_PROXY 含 [::1] "
+                   "等写法会让请求在发出去之前就失败）：Invalid port: ':1]'")
+        data = self._fit(self._bus(), message=message)
+        text = str(data.get("message") or "")
+        self.assertNotIn("model_health", data)
+        self.assertIn("本机代理设置有问题", text)
+        self.assertIn("设置 → 网络 → 使用系统代理", text)
+        self.assertNotIn("网络或上游不太稳定", text)
+        self.assertNotIn("Invalid", text, "上游/本机原始报文只进折叠区")
+        self.assertIn("Invalid", str(data.get("error_detail") or ""))
+        self.assertEqual(model_health.snapshot(), {}, "本机代理问题不是模型的锅，不写标记")
 
     def test_error_event_gets_model_health_even_without_done(self):
         """引擎级失败常常只发 error、不发 done（流中断）：提示信息必须挂在 error 上。"""

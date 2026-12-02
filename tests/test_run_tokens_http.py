@@ -105,7 +105,7 @@ def _completion(text="收到"):
 def upstream(monkeypatch):
     fake = _FakeUpstream()
     fake.payload = _completion()
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _FakeClient(fake))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _FakeClient(fake))
     monkeypatch.setattr(compat, "_resolve_target", lambda model: ("test-provider", "test-model"))
     monkeypatch.setattr(compat, "_resolve_upstream",
                         lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "resolved-model"))

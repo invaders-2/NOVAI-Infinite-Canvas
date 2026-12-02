@@ -1231,18 +1231,20 @@ def strip_think_fields_from_body(body: Dict[str, Any]) -> Optional[Dict[str, Any
     return engine_thinking.strip_think_fields(body, fields)
 
 
-def _log_think_degrade(model: Any, detail: Any) -> None:
+def _log_think_degrade(model: Any, detail: Any, forced_none: bool = False) -> None:
     """降级要可观测：线上静默少档时能从日志 grep 出来（与 main.py 的 [think] 日志同口径）。"""
+    action = "无推理参数可去，已显式发 reasoning_effort=none" if forced_none else "已去掉后重试"
     try:
-        sys.stderr.write("[think] 上游不接受推理参数，已去掉后重试：model=%s detail=%s\n"
-                         % (str(model or "?"), str(detail or "")[:300]))
+        sys.stderr.write("[think] 上游不接受推理参数，%s：model=%s detail=%s\n"
+                         % (action, str(model or "?"), str(detail or "")[:300]))
         sys.stderr.flush()
     except Exception:
         pass
 
 
 def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
-                        detail: str, reasoning_retry_used: bool = False) -> Optional[Dict[str, Any]]:
+                        detail: str, reasoning_retry_used: bool = False,
+                        think_degrade_used: bool = False) -> Optional[Dict[str, Any]]:
     """上游 400 且错误文本指向可降级字段 -> 新的请求体；没命中返回 None（照常报错）。
 
     「要求回传 reasoning_content」与「不认 reasoning_content」是相反两类：前者补空串试一次，
@@ -1258,11 +1260,22 @@ def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
             return cleaned
     if engine_thinking.think_fields_rejected(status_code, detail):
         # 推理参数本身被拒（工具 + reasoning_effort 不兼容这一族）：去掉推理参数重发一次。
-        # 字段已经去过时这里返回 None，等价「只降级一次」，不会无限重试。
+        # 请求体本来就没带思考档位时没有可去的字段，按上游报错给的唯一办法显式发
+        # reasoning_effort=none；同一次降级只做一次，第二次仍 400 就原样报错。
+        if think_degrade_used:
+            return None
         without_think = strip_think_fields_from_body(body)
         if without_think is not None:
             _log_think_degrade(body.get("model"), detail)
             return without_think
+        # 「unrecognized」是共用的宽松关键词：带 stream_options 的 400 该由下面那支处理，
+        # 别在这里强行补 reasoning_effort 把它盖掉。
+        if not (engine_thinking.stream_options_rejected(status_code, detail)
+                and "stream_options" in body):
+            forced = dict(body)
+            forced["reasoning_effort"] = "none"
+            _log_think_degrade(body.get("model"), detail, forced_none=True)
+            return forced
     if engine_thinking.stream_options_rejected(status_code, detail):
         without_options = dict(body)
         if without_options.pop("stream_options", None) is not None:
@@ -1273,18 +1286,22 @@ def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
 async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[str, Any],
                                translator: "StreamTranslator",
                                outcome: Dict[str, Any],
-                               reasoning_retry_used: bool = False) -> AsyncIterator[str]:
+                               reasoning_retry_used: bool = False,
+                               provider: Optional[Dict[str, Any]] = None,
+                               think_degrade_used: bool = False) -> AsyncIterator[str]:
     """跑一次 chat 流式请求。正常读完 outcome 不动；400 且可降级时把重试体放进 outcome["retry"]。"""
     try:
-        async with compat._upstream_client() as client:
+        async with compat._upstream_client(provider) as client:
             outcome["sent"] = True
             async with client.stream("POST", "%s/chat/completions" % base, headers=headers, json=body) as response:
                 if response.status_code >= 400:
                     raw = await response.aread()
                     detail = raw.decode("utf-8", errors="ignore")[:500]
                     outcome["retry"] = _retry_body_for_400(body, response.status_code, detail,
-                                                          reasoning_retry_used)
+                                                          reasoning_retry_used, think_degrade_used)
                     outcome["retry_reasoning_required"] = engine_thinking.reasoning_required(
+                        response.status_code, detail)
+                    outcome["retry_think_degrade"] = engine_thinking.think_fields_rejected(
                         response.status_code, detail)
                     if outcome["retry"] is None:
                         # 上游首包前就 4xx：明确没计费，不写估算行
@@ -1343,7 +1360,8 @@ async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[st
 async def stream_responses(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
                            payload: Dict[str, Any],
                            secrets: Optional[List[str]] = None,
-                           run_id: str = "", provider_id: str = "") -> AsyncIterator[str]:
+                           run_id: str = "", provider_id: str = "",
+                           provider: Optional[Dict[str, Any]] = None) -> AsyncIterator[str]:
     translator = StreamTranslator(payload, model, secrets)
     for event in translator.start():
         yield event
@@ -1372,12 +1390,13 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
                       provider=provider_id)
 
     reasoning_retry_used = False
+    think_degrade_used = False
     try:
         for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
             outcome = {"retry": None, "failed": False, "output_chars": 0,
                        "sent": False, "rejected": False}
             async for event in _stream_chat_attempt(base, headers, request_body, translator, outcome,
-                                                    reasoning_retry_used):
+                                                    reasoning_retry_used, provider, think_degrade_used):
                 yield event
             if outcome["failed"]:
                 settle()
@@ -1386,6 +1405,8 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
                 break
             if outcome.get("retry_reasoning_required"):
                 reasoning_retry_used = True
+            if outcome.get("retry_think_degrade"):
+                think_degrade_used = True
             output_chars += int(outcome.get("output_chars") or 0)
             request_body = outcome["retry"]
         settle()
@@ -1409,7 +1430,8 @@ async def stream_responses(base: str, headers: Dict[str, str], model: str, body:
 async def complete_responses(provider_id: str, base: str, headers: Dict[str, str], model: str,
                              body: Dict[str, Any], payload: Dict[str, Any],
                              secrets: Optional[List[str]] = None,
-                             run_id: str = "") -> Any:
+                             run_id: str = "",
+                             provider: Optional[Dict[str, Any]] = None) -> Any:
     is_apimart = deps.get("is_apimart_provider")
     if is_apimart is not None:
         try:
@@ -1421,18 +1443,22 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
     request_body = body
     raw: Any = None
     reasoning_retry_used = False
+    think_degrade_used = False
     for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
         retry_body: Optional[Dict[str, Any]] = None
         try:
-            async with compat._upstream_client() as client:
+            async with compat._upstream_client(provider) as client:
                 response = await client.post("%s/chat/completions" % base, headers=headers, json=request_body)
                 if response.status_code >= 400:
                     detail = str(getattr(response, "text", "") or "")[:500]
                     retry_body = _retry_body_for_400(request_body, response.status_code, detail,
-                                                     reasoning_retry_used)
+                                                     reasoning_retry_used, think_degrade_used)
                     if retry_body is not None and engine_thinking.reasoning_required(
                             response.status_code, detail):
                         reasoning_retry_used = True
+                    if retry_body is not None and engine_thinking.think_fields_rejected(
+                            response.status_code, detail):
+                        think_degrade_used = True
                     if retry_body is None:
                         return _error_json(response.status_code, "上游接口错误：%s" % detail,
                                            "upstream_http_error")
@@ -1486,7 +1512,8 @@ def _passthrough_failed_event(message: str, code: str) -> str:
 
 async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
                                     body: Dict[str, Any], run_id: str = "",
-                                    model: str = "", provider_id: str = "") -> AsyncIterator[Any]:
+                                    model: str = "", provider_id: str = "",
+                                    provider: Optional[Dict[str, Any]] = None) -> AsyncIterator[Any]:
     """上游 Responses 的 SSE 原样回传（字节不改写）；HTTP 错误转成 response.failed。
 
     回传的同时读一份 response.completed / response.failed 的 usage 记评测花费；
@@ -1510,7 +1537,7 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
                       provider=provider_id)
 
     try:
-        async with compat._upstream_client() as client:
+        async with compat._upstream_client(provider) as client:
             state["sent"] = True
             async with client.stream("POST", "%s/responses" % base, headers=headers,
                                      json=body) as response:
@@ -1582,11 +1609,11 @@ async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
         body = engine_redact.redact_value(body, secrets)
     if bool(payload.get("stream")):
         return StreamingResponse(_proxy_passthrough_stream(base, outgoing, body, run_id, model,
-                                                           provider_id),
+                                                           provider_id, provider_config),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     try:
-        async with compat._upstream_client() as client:
+        async with compat._upstream_client(provider_config) as client:
             response = await client.post("%s/responses" % base, headers=outgoing, json=body)
             response.raise_for_status()
             data = response.json()
@@ -1621,11 +1648,12 @@ def _messages_retry_body(body: Dict[str, Any], status_code: Any,
 
 
 async def _stream_messages_attempt(base: str, headers: Dict[str, str], request_body: Dict[str, Any],
-                                   translator: "StreamTranslator", state: Dict[str, Any]) -> AsyncIterator[str]:
+                                   translator: "StreamTranslator", state: Dict[str, Any],
+                                   provider: Optional[Dict[str, Any]] = None) -> AsyncIterator[str]:
     """/v1/messages 的流式请求一次尝试；400 可降级时把重试体放进 state["retry"]。"""
     stream = engine_messages.MessagesStream(translator)
     try:
-        async with compat._upstream_client() as client:
+        async with compat._upstream_client(provider) as client:
             state["sent"] = True
             async with client.stream("POST", "%s/messages" % base, headers=headers,
                                      json=request_body) as response:
@@ -1680,7 +1708,8 @@ async def _stream_messages_attempt(base: str, headers: Dict[str, str], request_b
 async def stream_messages(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
                           payload: Dict[str, Any],
                           secrets: Optional[List[str]] = None,
-                          run_id: str = "", provider_id: str = "") -> AsyncIterator[str]:
+                          run_id: str = "", provider_id: str = "",
+                          provider: Optional[Dict[str, Any]] = None) -> AsyncIterator[str]:
     translator = StreamTranslator(payload, model, secrets)
     for event in translator.start():
         yield event
@@ -1713,7 +1742,8 @@ async def stream_messages(base: str, headers: Dict[str, str], model: str, body: 
         for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
             state = {"retry": None, "failed": False, "usage": {},
                      "output_chars": 0, "sent": False, "rejected": False}
-            async for event in _stream_messages_attempt(base, headers, request_body, translator, state):
+            async for event in _stream_messages_attempt(base, headers, request_body, translator, state,
+                                                       provider):
                 yield event
             if state.get("failed"):
                 settle()
@@ -1734,7 +1764,8 @@ async def stream_messages(base: str, headers: Dict[str, str], model: str, body: 
 async def messages_responses(base: str, headers: Dict[str, str], model: str,
                              payload: Dict[str, Any], think_level: str = "",
                              secrets: Optional[List[str]] = None,
-                             run_id: str = "", provider_id: str = "") -> Any:
+                             run_id: str = "", provider_id: str = "",
+                             provider: Optional[Dict[str, Any]] = None) -> Any:
     """D4：Responses 请求 -> /v1/messages，回程再译回 Responses 输出项 / SSE。"""
     body = engine_messages.responses_to_messages(payload, model=model, think_level=think_level)
     if not body.get("messages"):
@@ -1746,7 +1777,7 @@ async def messages_responses(base: str, headers: Dict[str, str], model: str,
     if bool(payload.get("stream")):
         body["stream"] = True
         return StreamingResponse(stream_messages(base, outgoing, model, body, payload, secrets,
-                                                 run_id, provider_id),
+                                                 run_id, provider_id, provider),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     request_body = body
@@ -1754,7 +1785,7 @@ async def messages_responses(base: str, headers: Dict[str, str], model: str,
     for _attempt in range(MAX_UPSTREAM_RETRIES + 1):
         retry_body: Optional[Dict[str, Any]] = None
         try:
-            async with compat._upstream_client() as client:
+            async with compat._upstream_client(provider) as client:
                 response = await client.post("%s/messages" % base, headers=outgoing, json=request_body)
                 if response.status_code >= 400:
                     detail = str(getattr(response, "text", "") or "")[:500]
@@ -1860,7 +1891,7 @@ async def create_response(request: Request, authorization: str = Header(default=
     # D4：Claude 系模型 + 平台声明 messages_api 时走 Anthropic /v1/messages
     if engine_formats.claude_messages_model(model) and engine_formats.messages_api_enabled(provider_config):
         return await messages_responses(base, headers, model, payload, think_level, _secrets,
-                                        run_id, provider_id)
+                                        run_id, provider_id, provider_config)
     body = responses_to_chat(payload, protocol=protocol, model=model, think_level=think_level,
                              run_id=run_id)
     body["model"] = model
@@ -1876,8 +1907,8 @@ async def create_response(request: Request, authorization: str = Header(default=
         body["stream"] = True
         body = with_stream_usage(body, protocol)
         return StreamingResponse(stream_responses(base, headers, model, body, payload, _secrets,
-                                                  run_id, provider_id),
+                                                  run_id, provider_id, provider_config),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     return await complete_responses(provider_id, base, headers, model, body, payload, _secrets,
-                                    run_id)
+                                    run_id, provider_config)

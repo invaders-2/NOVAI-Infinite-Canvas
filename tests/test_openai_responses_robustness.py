@@ -87,7 +87,7 @@ class _ScriptedClient(object):
 @pytest.fixture
 def upstream(monkeypatch):
     state = {"script": [], "calls": []}
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _ScriptedClient(state))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _ScriptedClient(state))
     monkeypatch.setattr(compat, "_resolve_target", lambda model: ("test-provider", "test-model"))
     monkeypatch.setattr(compat, "_resolve_upstream",
                         lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"}, "resolved-model"))
@@ -439,10 +439,21 @@ def test_retry_body_drops_thinking_for_anthropic_style_body():
     assert retry is not None and "thinking" not in retry
 
 
+def test_retry_body_forces_reasoning_none_when_no_think_fields():
+    body = {"model": "gpt-6.2-astra", "messages": [], "tools": [{"type": "function"}]}
+    retry = responses._retry_body_for_400(body, 400, THINK_TOOLS_400)
+    assert retry is not None, "没有推理参数可去时按上游报错显式发 none，不能直接失败"
+    assert retry["reasoning_effort"] == "none"
+    assert retry["tools"] is body["tools"], "工具定义不能被降级牵连"
+    assert "reasoning_effort" not in body, "原请求体不许被就地改写"
+
+
 def test_retry_body_think_degrade_is_one_shot():
     body = {"model": "gpt-6.2-astra", "messages": [], "tools": []}
-    assert responses._retry_body_for_400(body, 400, THINK_TOOLS_400) is None, \
-        "没有推理参数可去时必须停手，不能无限重试"
+    assert responses._retry_body_for_400(body, 400, THINK_TOOLS_400, False, True) is None, \
+        "同一次降级只做一次，不能无限重试"
+    with_effort = dict(body, reasoning_effort="medium")
+    assert responses._retry_body_for_400(with_effort, 400, THINK_TOOLS_400, False, True) is None
 
 
 def test_retry_body_ignores_unrelated_400():
@@ -481,6 +492,68 @@ def test_non_stream_400_tools_with_reasoning_effort_retries_without_effort(think
     assert len(think_upstream["calls"]) == 2
     assert "reasoning_effort" not in think_upstream["calls"][1]["body"]
     assert "tools" in think_upstream["calls"][1]["body"]
+
+
+# 真机 2026-12-02：Codex 这次请求体里没带思考档位，strip_think_fields_from_body() 返回 None，
+# 旧逻辑当成「无可降级」直接失败，上游却明确给了唯一办法（reasoning_effort='none'）。
+def test_stream_400_tools_without_think_level_retries_with_reasoning_none(think_upstream):
+    think_upstream["script"] = [
+        {"status_code": 400, "text": THINK_TOOLS_400},
+        {"status_code": 200, "lines": _stream_text("好")},
+    ]
+    events = parse_sse(collect_stream(call_create(_tools_payload(stream=True))))
+    assert events[-1]["type"] == "response.completed"
+    assert len(think_upstream["calls"]) == 2
+    first = think_upstream["calls"][0]["body"]
+    second = think_upstream["calls"][1]["body"]
+    assert "reasoning_effort" not in first, "这次请求本来就没带思考档位"
+    assert second["reasoning_effort"] == "none", "无字段可去时显式发 none"
+    assert second["tools"] == first["tools"], "降级只动推理参数，工具照发"
+    assert second["stream"] is True
+
+
+def test_stream_400_tools_forced_none_repeated_still_fails_without_loop(think_upstream):
+    think_upstream["script"] = [
+        {"status_code": 400, "text": THINK_TOOLS_400},
+        {"status_code": 400, "text": THINK_TOOLS_400},
+    ]
+    events = parse_sse(collect_stream(call_create(_tools_payload(stream=True))))
+    assert events[-1]["type"] == "response.failed"
+    assert len(think_upstream["calls"]) == 2, "显式 none 也只试一次，第二次 400 原样报错"
+
+
+def test_non_stream_400_tools_without_think_level_retries_with_reasoning_none(think_upstream):
+    think_upstream["script"] = [
+        {"status_code": 400, "text": THINK_TOOLS_400},
+        {"status_code": 200, "payload": _completion("好")},
+    ]
+    result = call_create(_tools_payload())
+    assert result["status"] == "completed"
+    assert len(think_upstream["calls"]) == 2
+    first = think_upstream["calls"][0]["body"]
+    second = think_upstream["calls"][1]["body"]
+    assert "reasoning_effort" not in first
+    assert second["reasoning_effort"] == "none"
+    assert second["tools"] == first["tools"]
+
+
+def test_non_stream_400_tools_forced_none_repeated_still_fails_without_loop(think_upstream):
+    think_upstream["script"] = [
+        {"status_code": 400, "text": THINK_TOOLS_400},
+        {"status_code": 400, "text": THINK_TOOLS_400},
+    ]
+    result = call_create(_tools_payload())
+    assert getattr(result, "status_code", None) == 400, "第二次仍 400：原样报错，不无限循环"
+    assert len(think_upstream["calls"]) == 2
+
+
+def test_stream_unrelated_400_not_retried(think_upstream):
+    detail = '{"error":"invalid api key"}'
+    think_upstream["script"] = [{"status_code": 400, "text": detail}]
+    events = parse_sse(collect_stream(call_create(_tools_payload(stream=True))))
+    assert events[-1]["type"] == "response.failed"
+    assert len(think_upstream["calls"]) == 1, "无关 400 不重试"
+    assert "reasoning_effort" not in think_upstream["calls"][0]["body"]
 
 
 def test_stream_repeated_tools_400_still_reports_failed(think_upstream):
