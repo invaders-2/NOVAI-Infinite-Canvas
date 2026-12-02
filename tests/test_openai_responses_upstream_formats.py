@@ -11,6 +11,8 @@
 """
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -294,6 +296,182 @@ def test_family_rule_matches_only_known_family_and_platform():
     assert formats.responses_passthrough_for(
         {"protocol": "openai", "protocol_fields": {"responses_api": "1"}}, "any-model") is True
 
+
+
+# ── D3：NOVAI 思考档位 -> 上游 payload.reasoning.effort ──────────────────
+# 上游 /v1/responses 只认 payload.reasoning.effort；NOVAI 选的档位由引擎放在
+# X-Novai-Think-Level 头里带过来。gpt-6 族只认 low/medium/high/xhigh（没有 max）。
+
+THINK_LEVEL_WIRE = [("low", "low"), ("mid", "medium"), ("high", "high"),
+                    ("xhigh", "xhigh"), ("max", "xhigh")]
+
+
+def _think_payload(reasoning=None, stream=False):
+    payload = _gpt6_payload(stream)
+    payload.pop("reasoning", None)
+    if reasoning is not None:
+        payload["reasoning"] = reasoning
+    return payload
+
+
+@pytest.mark.parametrize("level,effort", THINK_LEVEL_WIRE)
+def test_passthrough_header_maps_to_reasoning_effort(upstream, level, effort):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    payload = _think_payload()
+    call_create(payload, think_level=level)
+    body = upstream["calls"][0]["body"]
+    assert body["reasoning"] == {"effort": effort}
+    # 除了 reasoning.effort，透传内容不变
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert body["input"][1]["encrypted_content"] == "enc-old"
+    assert body["max_output_tokens"] == 512
+    assert "messages" not in body
+    assert "reasoning" not in payload, "上游请求体是副本，不能就地改写调用方的 payload"
+
+
+def test_passthrough_without_header_adds_no_effort(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    call_create(_think_payload())
+    assert "reasoning" not in upstream["calls"][0]["body"], \
+        "用户没选档位时不许凭空加 reasoning"
+
+
+def test_passthrough_header_overrides_upstream_effort_keeps_summary(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    payload = _think_payload({"effort": "high", "summary": "auto"})
+    call_create(payload, think_level="low")
+    assert upstream["calls"][0]["body"]["reasoning"] == {"effort": "low", "summary": "auto"}
+    assert payload["reasoning"] == {"effort": "high", "summary": "auto"}, "原 payload 不能被改写"
+
+
+def test_passthrough_without_header_keeps_upstream_reasoning(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    call_create(_think_payload({"effort": "high", "summary": "auto"}))
+    assert upstream["calls"][0]["body"]["reasoning"] == {"effort": "high", "summary": "auto"}
+
+
+def test_passthrough_ignores_header_for_model_without_think_levels(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol_fields": {"responses_api": "1"}}
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    payload = _responses_payload()
+    payload["model"] = "test-provider/gpt-4o"
+    payload.pop("reasoning")
+    call_create(payload, think_level="high")
+    assert "reasoning" not in upstream["calls"][0]["body"], \
+        "真值源里没有档位的模型不能编一个 effort 发上去"
+
+
+def test_passthrough_stream_injects_same_effort(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    raw = 'event: response.completed\ndata: {"type":"response.completed"}\n\n'
+    upstream["stream_chunks"] = [[raw.encode("utf-8")]]
+    upstream["stream"] = [{"status_code": 200}]
+    text = collect_stream(call_create(_think_payload(stream=True), think_level="mid"))
+    assert text == raw, "注入档位不能改写流式字节"
+    assert upstream["calls"][0]["body"]["reasoning"] == {"effort": "medium"}
+
+
+# ── D3：本地假上游（真 HTTP，不花积分）验证实际发出的 body ───────────────
+
+class _ResponsesMockHandler(BaseHTTPRequestHandler):
+    """离线假上游：真实 HTTP 接收 /v1/responses，记录请求体与原样回 SSE / JSON。"""
+
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status, data, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+        with self.server.log_lock:
+            self.server.requests.append({"path": self.path, "body": body,
+                                         "headers": dict(self.headers)})
+        if self.server.stream:
+            events = (
+                b'event: response.created\ndata: {"type":"response.created"}\n\n'
+                b'event: response.completed\ndata: {"type":"response.completed",'
+                b'"response":{"id":"resp_mock","status":"completed","output":[],'
+                b'"usage":{"input_tokens":2,"output_tokens":1}}}\n\n')
+            self._send(200, events, "text/event-stream")
+            return
+        payload = {"id": "resp_mock", "object": "response", "status": "completed",
+                   "output": [], "usage": {"input_tokens": 2, "output_tokens": 1}}
+        self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                   "application/json")
+
+
+@pytest.fixture
+def live_upstream(monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ResponsesMockHandler)
+    server.requests = []
+    server.stream = False
+    server.log_lock = threading.Lock()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = "http://127.0.0.1:%d/v1" % server.server_address[1]
+    monkeypatch.setattr(compat, "_resolve_target",
+                        lambda model: (PROVIDER_ID, str(model or "").split("/")[-1]))
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (base, {"Authorization": "Bearer up"},
+                                                       model_id))
+    monkeypatch.setattr(compat, "_provider_config",
+                        lambda provider_id: {"id": PROVIDER_ID, "protocol": "apimart"})
+    monkeypatch.delenv("NOVAI_MODEL_API_KEY", raising=False)
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_passthrough_live_upstream_receives_reasoning_effort(live_upstream):
+    live_upstream.stream = False
+    result = call_create(_think_payload({"summary": "auto"}), think_level="mid")
+    assert result.status_code == 200
+    assert json.loads(result.body)["status"] == "completed"
+    sent = live_upstream.requests[-1]
+    assert sent["path"] == "/v1/responses"
+    body = sent["body"]
+    assert body["reasoning"] == {"summary": "auto", "effort": "medium"}
+    # 透传的其它字段不被顺手改掉
+    assert body["model"] == "gpt-6.2-astra"
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert body["input"][1]["encrypted_content"] == "enc-old"
+    assert body["max_output_tokens"] == 512
+    assert "messages" not in body
+    assert "x-novai-think-level" not in {key.lower() for key in sent["headers"]}
+
+
+def test_passthrough_live_upstream_stream_receives_reasoning_effort(live_upstream):
+    live_upstream.stream = True
+    text = collect_stream(call_create(_think_payload(stream=True), think_level="max"))
+    assert "response.completed" in text
+    body = live_upstream.requests[-1]["body"]
+    assert body["reasoning"] == {"effort": "xhigh"}
+    assert body["input"][1]["encrypted_content"] == "enc-old"
+    assert "messages" not in body
 
 
 # ── D6：原生 web_search 映射 ─────────────────────────────────────────────

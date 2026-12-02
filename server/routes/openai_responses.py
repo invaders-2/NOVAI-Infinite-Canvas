@@ -26,6 +26,8 @@
 - reasoning：请求侧 payload.reasoning.effort 经 server/protocols/thinking.py 映射成上游字段；
   Codex 只能发它自己的枚举（mid/max 回推会丢档），所以引擎按运行把 NOVAI 原始档位放在
   X-Novai-Think-Level 头里带过来，有这个头就优先用头、没有才按 Codex 枚举反向映射；
+  D3 透传路径同样认这个头：映射后覆盖 payload.reasoning.effort（保留 summary 等其它键），
+  头为空时不动 body；
   响应侧只透传模型真的给了的 reasoning_content / reasoning（摘要），没给就不产出、不编内容。
   include / text.format（结构化输出）没有 chat 等价物，当前忽略。
 - custom / web_search 等非 function 类型工具没有 chat 等价物，当前忽略。
@@ -1595,15 +1597,18 @@ async def _proxy_passthrough_stream(base: str, headers: Dict[str, str],
 async def passthrough_responses(base: str, headers: Dict[str, str], model: str,
                                 payload: Dict[str, Any], provider_config: Dict[str, Any],
                                 secrets: Optional[List[str]] = None,
-                                run_id: str = "", provider_id: str = "") -> Any:
+                                run_id: str = "", provider_id: str = "",
+                                think_level: str = "") -> Any:
     """D3：请求体原样转发给上游自己的 /responses。
 
     与 chat 转换层的区别：reasoning items / encrypted_content / include / text.format 都原样带走，
-    本机的 X-Novai-Think-Level 头不带（上游只认 payload.reasoning.effort）；
-    本地 web_search 函数工具按平台声明换成上游原生 {"type":"web_search"}（D6）。
+    本机的 X-Novai-Think-Level 头不带出本机，而是映射成 payload.reasoning.effort 注入 body
+    （上游只认这个字段；头为空时不动 body）。本地 web_search 函数工具按平台声明换成上游原生
+    {"type":"web_search"}（D6）。
     """
     native_search = engine_formats.native_web_search_enabled(provider_config, passthrough=True)
     body = engine_passthrough.build_request(payload, model, native_search)
+    body = engine_passthrough.apply_think_level(body, model, think_level)
     outgoing = engine_formats.strip_local_headers(headers)
     if secrets:
         body = engine_redact.redact_value(body, secrets)
@@ -1888,7 +1893,8 @@ async def create_response(request: Request, authorization: str = Header(default=
     # gpt-6 家族在 APIMart 上「函数工具 + 思考档位」也只有 /v1/responses 能通（chat 会被 400 拒）。
     if engine_formats.responses_passthrough_for(provider_config, model):
         return await passthrough_responses(base, headers, model, payload, provider_config,
-                                           _secrets, run_id, provider_id)
+                                           _secrets, run_id, provider_id,
+                                           think_level=think_level)
     # D4：Claude 系模型 + 平台声明 messages_api 时走 Anthropic /v1/messages
     if engine_formats.claude_messages_model(model) and engine_formats.messages_api_enabled(provider_config):
         return await messages_responses(base, headers, model, payload, think_level, _secrets,
