@@ -180,6 +180,7 @@ import type { AgentRegenerateItem, AgentTaskPlan, AgentTaskSnapshot } from "../c
 import { skillInstallIntent } from "../canvas-next/agent/skillInstallIntent";
 import { inspectSkillRepository, installSkillPreview } from "../canvas-next/agent/skillInstallClient";
 import { SkillInstallCard } from "../canvas-next/agent/SkillInstallCard";
+import { buildWorkerViews, formatSpan, summarizeWorkers, type WorkerClock, type WorkerView } from "./workerRows";
 import { useSmoothText } from "./smoothText";
 import { ChipLabel, MentionInput, mentionTokenOf, parseMentionTokens, plainMentionText, removeMentionTokens, type MentionChip, type MentionInputHandle, type MentionKind } from "../canvas-next/agent/MentionInput";
 import { ChipPreviewHost, hoverChip, leaveChip } from "../canvas-next/agent/ChipPreview";
@@ -2528,27 +2529,63 @@ function BackToLatest({ scrollRef }: { scrollRef: { current: HTMLElement | null 
   </button>;
 }
 
+/* 多 agent（worker 事件）每行一个 agent：
+ *   运行中 → 角色 + 任务标题 + 最近一次动作 + 已用时（每秒跳），长时间没新动作就明说「仍在执行」；
+ *   全部结束 → 收成一行摘要（失败单独标红），点开看每个 agent 的结果。
+ * 计时口径在 workerRows.ts（纯函数，单测直接跑），这里只负责渲染与每秒推进。 */
 function WorkerRows({ workers }: { workers: NonNullable<AgentMsg["workers"]> }) {
-  const stateOf = (w: (typeof workers)[number]): { text: string; run: boolean; tone?: "bad" | "wait" } => {
-    const st = String(w.status || "");
-    if (st === "done" || st === "completed" || st === "succeeded") return { text: "完成", run: false };
-    if (st === "failed" || st === "error") return { text: "失败", run: false, tone: "bad" };
-    if (st === "waiting" || st === "queued" || st === "pending" || st === "blocked") return { text: "等待", run: false, tone: "wait" };
-    if (w.progress !== undefined) return { text: Math.round(w.progress) + "%", run: true };
-    return { text: "", run: true };
-  };
-  return <div className="ap2-workers ap2-subagents" data-workers>
-    {workers.map((w, index) => {
-      const st = stateOf(w);
-      return <div className={"ap2-subagent" + (st.tone ? " is-" + st.tone : "")} key={w.id} data-worker-id={w.id} data-worker-status={w.status}>
-        <span className="ap2-subagent-no">{index + 1}</span>
-        {/* 名字统一叫「agent N」（用户 11-29 定，不叫工人）；在做什么 = 任务标题 · 当前状态 */}
-        <b className="ap2-subagent-name">agent {index + 1}</b>
-        {(() => { const desc = [w.title, w.line && !String(w.title || "").includes(w.line) ? w.line : ""].filter(Boolean).join(" · ") || (st.run ? "正在执行" : ""); return <span className="ap2-subagent-line" title={desc}>{desc}</span>; })()}
-        {/* 定稿：进行中只转圈；等别人时只写灰字（不加徽标）；做完 / 失败给小徽标 */}
-        {st.run ? <ProtoIcon name="spin" small spin /> : st.text && st.tone !== "wait" ? <span className="ap2-subagent-state">{st.text}</span> : null}
-      </div>;
-    })}
+  const clock = useRef<WorkerClock>(new Map());
+  const [, tick] = useState(0);
+  const [openRows, setOpenRows] = useState<boolean | null>(null);
+  const now = Date.now();
+  const views = buildWorkerViews(workers, clock.current, now);
+  const sum = summarizeWorkers(views);
+  // 只在还有 agent 在跑时开秒表：全部结束就不必每秒重渲染
+  useEffect(() => {
+    if (!sum.active) return;
+    const timer = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [sum.active]);
+  if (sum.settled) {
+    // 有失败就默认展开：用户一眼能看到哪个 agent 挂了、挂在什么动作上
+    const expanded = openRows === null ? sum.failed > 0 : openRows;
+    const hint = (sum.elapsedMs > 0 ? "用时 " + formatSpan(sum.elapsedMs) + " · " : "") + (expanded ? "收起" : "展开");
+    return <div className="ap2-workers" data-workers data-workers-summary>
+      <div className="ap2-foldrow">
+        <button className="ap2-fold" type="button" aria-expanded={expanded} data-workers-sum onClick={() => setOpenRows(!expanded)}>
+          <ProtoIcon name={sum.failed ? "alert" : "check"} small />
+          <span className={"ap2-workers-sum-text" + (sum.failed ? " is-bad" : "")}>{sum.text}</span>
+          <span className="ap2-fold-hint">{hint}</span>
+          <span className="ap2-fold-caret"><Icon name="right" size="xs" /></span>
+        </button>
+        {expanded ? <div className="ap2-workers-rows">{views.map((v) => <WorkerRow key={v.id} view={v} />)}</div> : null}
+      </div>
+    </div>;
+  }
+  return <div className="ap2-workers ap2-subagents" data-workers data-workers-live>
+    {views.map((v) => <WorkerRow key={v.id} view={v} />)}
+  </div>;
+}
+
+function WorkerRow({ view }: { view: WorkerView }) {
+  // 第一行：谁（agent N）+ 这一轮派给它的任务标题 + 状态 / 已用时；第二行才是最近一次动作。
+  // 面板只有 340px 宽，标题和动作挤一行会把「在做什么」截掉——而「在做什么」正是这一行要回答的。
+  // 已经完成的 agent 不再重复「工人完成」，只有失败行把失败原因留在动作行上（那才是要看的信息）。
+  const showAction = !!view.line && (view.active || view.bad);
+  return <div className="ap2-worker-item" data-worker-id={view.id} data-worker-status={view.statusKey} data-worker-quiet={view.quiet ? "1" : undefined}>
+    <div className={"ap2-subagent" + (view.bad ? " is-bad" : "") + (view.statusKey === "queued" || view.statusKey === "waiting" ? " is-wait" : "")}>
+      <span className="ap2-subagent-no">{view.index}</span>
+      {/* 名字统一叫「agent N」（用户 11-29 定，不叫工人） */}
+      <b className="ap2-subagent-name">agent {view.index}</b>
+      <span className="ap2-subagent-line" title={view.title}>{view.title || (view.active ? "正在执行" : "")}</span>
+      {/* 进行中：转圈 + 「执行中」+ 已用时（每秒跳）；排队 / 等待写灰字；结束给状态徽标 */}
+      {view.active ? <ProtoIcon name="spin" small spin /> : null}
+      <span className={view.statusKey === "running" ? "ap2-subagent-run" : "ap2-subagent-state"} data-worker-status-text>{view.statusText}</span>
+      {view.statusKey === "running" && view.elapsedMs > 0 ? <span className="ap2-subagent-elapsed" data-worker-elapsed>{formatSpan(view.elapsedMs)}</span> : null}
+    </div>
+    {showAction ? <div className={"ap2-worker-act" + (view.bad ? " is-bad" : "")} data-worker-action title={view.line}>{view.line}</div> : null}
+    {/* 超过阈值没有新动作：不是静默，明说还在跑（一次长生成几十秒没有事件，这里必须给用户「没停」的信号） */}
+    {view.quiet ? <div className="ap2-subagent-quiet" data-worker-quiet-hint>仍在执行 · {Math.round(view.quietMs / 1000)} 秒没有新动作</div> : null}
   </div>;
 }
 

@@ -7,12 +7,22 @@ import { legacyFailureText, parseModelHealthRow } from "./failureText";
 export type AgentWorker = {
   id: string;
   title: string;
-  /** 后端给的原始状态（running / done / failed…），面板只按它显示文字 */
+  /** 后端给的原始状态（queued / running / blocked / done / failed / cancelled），面板只按它显示文字 */
   status: string;
   /** 当前在做什么 */
   line: string;
   /** 0–100，没给就画不确定态 */
   progress?: number;
+  /** 后端阶段（queued / running / tool / approval / done…）：只是更细的标签，不参与判定 */
+  stage?: string;
+  /** 排队 / 阻塞的原因代码（lock / budget / approval…），只用于提示，不翻译成编造文案 */
+  reason?: string;
+  /** 这一行开始执行的时间（epoch ms，来自快照的 started_at；排队时为 0 不传） */
+  startedAt?: number;
+  /** 结束时间（epoch ms，来自 ended_at；还没结束不传） */
+  endedAt?: number;
+  /** 失败原因（后端 error 事件 / 终态里带，没有就不显示） */
+  error?: string;
 };
 /** 等你确认的写文件 / 跑命令（approval_request 事件） */
 export type AgentApproval = {
