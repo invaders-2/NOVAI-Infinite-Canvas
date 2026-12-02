@@ -1189,6 +1189,37 @@ def fill_empty_reasoning(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return out
 
 
+# 推理参数在 chat 兼容体里的键：openai 族是 reasoning_effort，Anthropic 体是 thinking
+# （映射集中在 server/protocols/thinking.py 的 think_request_fields）。
+_THINK_BODY_FIELDS = ("reasoning_effort", "thinking")
+
+
+def strip_think_fields_from_body(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """去掉请求体里的推理参数；没有可去掉的返回 None（调用方据此停止重试）。
+
+    2026-12-02 实测（apimart::gpt-6.2-astra / apimart::gpt-6-astra）：函数工具 +
+    reasoning_effort 在 /v1/chat/completions 上直接 400——
+    「Function tools with reasoning_effort are not supported for <model> in /v1/chat/completions.
+    To use function tools, use /v1/responses or set reasoning_effort to 'none'.」
+    上游自己给出了唯一的降级办法，就按它去掉推理参数重发一次；tools / tool_choice 原样保留，
+    助手仍然能调工具，只是这一轮少一个思考档位。
+    """
+    fields = {key: body[key] for key in _THINK_BODY_FIELDS if key in body}
+    if not fields:
+        return None
+    return engine_thinking.strip_think_fields(body, fields)
+
+
+def _log_think_degrade(model: Any, detail: Any) -> None:
+    """降级要可观测：线上静默少档时能从日志 grep 出来（与 main.py 的 [think] 日志同口径）。"""
+    try:
+        sys.stderr.write("[think] 上游不接受推理参数，已去掉后重试：model=%s detail=%s\n"
+                         % (str(model or "?"), str(detail or "")[:300]))
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
 def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
                         detail: str, reasoning_retry_used: bool = False) -> Optional[Dict[str, Any]]:
     """上游 400 且错误文本指向可降级字段 -> 新的请求体；没命中返回 None（照常报错）。
@@ -1204,6 +1235,13 @@ def _retry_body_for_400(body: Dict[str, Any], status_code: Any,
         cleaned = strip_reasoning_content(body)
         if cleaned is not None:
             return cleaned
+    if engine_thinking.think_fields_rejected(status_code, detail):
+        # 推理参数本身被拒（工具 + reasoning_effort 不兼容这一族）：去掉推理参数重发一次。
+        # 字段已经去过时这里返回 None，等价「只降级一次」，不会无限重试。
+        without_think = strip_think_fields_from_body(body)
+        if without_think is not None:
+            _log_think_degrade(body.get("model"), detail)
+            return without_think
     if engine_thinking.stream_options_rejected(status_code, detail):
         without_options = dict(body)
         if without_options.pop("stream_options", None) is not None:

@@ -57,6 +57,37 @@ class HealthStoreTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(model_health.classify_failure(400, text), want)
 
+    def test_real_2026_12_02_failure_is_capability(self):
+        """2026-12-02 两轮失败的真实报文（含 Codex 的 stream disconnected 前缀）。
+
+        证据：agent_threads/7ab8b3f067c845959f2ee14db0ede070.json 里 run_053e1cd513ae4c0b /
+        run_f209311044334167 的 error_detail；上游点名 param=reasoning_effort。
+        """
+        real = (
+            "NOVAI 运行失败：stream disconnected before completion: 上游接口错误（HTTP 400）："
+            r'''{"error":{"message":"Function tools with reasoning_effort are not supported for '''
+            r'''gpt-6.2-astra in /v1/chat/completions. To use function tools, use /v1/responses '''
+            r'''or set reasoning_effort to 'none'.","type":"invalid_request_error","param":'''
+            r'''"reasoning_effort","code":null}}'''
+        )
+        self.assertEqual(model_health.classify_failure(400, real), "capability")
+        self.assertEqual(model_health.failure_reason_text(real),
+                         "上游说这个模型和助手用的参数不兼容")
+
+    def test_network_failure_is_not_called_parameter_incompatible(self):
+        """流中断 / 超时 / 连接失败不能被说成「参数不兼容」（用户 2026-12-02 的抱怨点）。"""
+        texts = (
+            "NOVAI 运行失败：stream disconnected before completion",
+            "stream disconnected - retrying sampling request (5/5 in 2.9s)...",
+            "请求上游接口失败：ConnectError: Connection refused",
+            "请求上游接口超时：ReadTimeout",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(model_health.classify_failure(None, text), "")
+                self.assertNotIn("参数", model_health.failure_sentence("", "p::gpt-6.2-astra"))
+                self.assertNotIn("参数", model_health.failure_reason_text(text))
+
     def test_non_capability_failures_are_not(self):
         cases = (
             ("403 欠费，余额不足", "platform"),

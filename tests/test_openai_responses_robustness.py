@@ -384,3 +384,109 @@ def test_non_stream_body_has_no_stream_options(upstream):
     upstream["script"] = [{"status_code": 200, "payload": _completion("ok")}]
     call_create({"model": "test-provider/test-model", "input": "hi", "stream": False})
     assert "stream_options" not in upstream["calls"][0]["body"]
+
+# ── 4) 函数工具 + reasoning_effort 不兼容（2026-12-02 实测）────────────────
+# 证据：~/Library/Application Support/novai-electron.log 2026-12-02T03:57:22Z / 03:58:21Z
+# （runs run_053e1cd513ae4c0b / run_f209311044334167），上游 400 原文如下；
+# agent_model_health.json 里 apimart::gpt-6.2-astra / apimart::gpt-6-astra 曾因此被记成
+# 「参数不兼容」。上游自己给了唯一的降级办法（set reasoning_effort to 'none'），
+# 转换层必须按它去掉推理参数重发一次，而不是把这一轮判失败。
+THINK_TOOLS_400 = (
+    '{"error":{"message":"Function tools with reasoning_effort are not supported for '
+    'gpt-6.2-astra in /v1/chat/completions. To use function tools, use /v1/responses '
+    'or set reasoning_effort to \'none\'.","type":"invalid_request_error",'
+    '"param":"reasoning_effort","code":null}}'
+)
+
+_TOOL = {"type": "function", "name": "novai_create_node", "description": "建节点",
+         "parameters": {"type": "object", "properties": {}}}
+
+
+def _tools_payload(stream=False):
+    return {"model": "apimart/gpt-6.2-astra", "stream": stream,
+            "input": [_msg("user", "帮我建一个节点")], "tools": [_TOOL],
+            "tool_choice": "auto"}
+
+
+@pytest.fixture
+def think_upstream(upstream, monkeypatch):
+    """把上游解析固定成 apimart + gpt-6.2-astra：reasoning.effort 会映射成 reasoning_effort。"""
+    monkeypatch.setattr(compat, "_resolve_target", lambda model: ("apimart", "gpt-6.2-astra"))
+    monkeypatch.setattr(compat, "_resolve_upstream",
+                        lambda provider_id, model_id: (UPSTREAM_URL, {"X-Test": "1"},
+                                                       "gpt-6.2-astra"))
+    monkeypatch.setattr(compat, "_resolve_protocol", lambda provider_id, model_id="": "apimart")
+    monkeypatch.setattr(compat, "_provider_config", lambda provider_id: {})
+    return upstream
+
+
+def test_retry_body_drops_reasoning_effort_for_function_tools_400():
+    body = {"model": "gpt-6.2-astra", "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "novai_create_node"}}],
+            "tool_choice": "auto", "reasoning_effort": "medium"}
+    retry = responses._retry_body_for_400(body, 400, THINK_TOOLS_400)
+    assert retry is not None
+    assert "reasoning_effort" not in retry, "上游点名 reasoning_effort：必须去掉再发"
+    assert retry["tools"] == body["tools"], "工具定义不能被降级牵连"
+    assert retry["tool_choice"] == "auto"
+    assert body["reasoning_effort"] == "medium", "原请求体不许被就地改写"
+
+
+def test_retry_body_drops_thinking_for_anthropic_style_body():
+    body = {"model": "claude-opus-5", "messages": [], "tools": [],
+            "thinking": {"type": "enabled", "budget_tokens": 4096}}
+    retry = responses._retry_body_for_400(body, 400, '{"error":"unsupported parameter: thinking"}')
+    assert retry is not None and "thinking" not in retry
+
+
+def test_retry_body_think_degrade_is_one_shot():
+    body = {"model": "gpt-6.2-astra", "messages": [], "tools": []}
+    assert responses._retry_body_for_400(body, 400, THINK_TOOLS_400) is None, \
+        "没有推理参数可去时必须停手，不能无限重试"
+
+
+def test_retry_body_ignores_unrelated_400():
+    body = {"model": "gpt-6.2-astra", "messages": [], "tools": [],
+            "reasoning_effort": "medium"}
+    for detail in ('{"error":"model gpt-6.2-astra not found"}',
+                   '{"error":"invalid api key"}',
+                   '{"error":"insufficient balance"}'):
+        assert responses._retry_body_for_400(body, 400, detail) is None, detail
+
+
+def test_stream_400_tools_with_reasoning_effort_retries_without_effort(think_upstream):
+    think_upstream["script"] = [
+        {"status_code": 400, "text": THINK_TOOLS_400},
+        {"status_code": 200, "lines": _stream_text("好")},
+    ]
+    events = parse_sse(collect_stream(call_create(_tools_payload(stream=True),
+                                                  think_level="mid")))
+    assert events[-1]["type"] == "response.completed"
+    assert len(think_upstream["calls"]) == 2
+    first = think_upstream["calls"][0]["body"]
+    second = think_upstream["calls"][1]["body"]
+    assert first["reasoning_effort"] == "medium", "第一次仍按用户档位发（上游不认才降）"
+    assert "reasoning_effort" not in second
+    assert second["tools"] == first["tools"], "降级只动推理参数，工具照发"
+    assert second["stream"] is True
+
+
+def test_non_stream_400_tools_with_reasoning_effort_retries_without_effort(think_upstream):
+    think_upstream["script"] = [
+        {"status_code": 400, "text": THINK_TOOLS_400},
+        {"status_code": 200, "payload": _completion("好")},
+    ]
+    result = call_create(_tools_payload(), think_level="mid")
+    assert result["status"] == "completed"
+    assert len(think_upstream["calls"]) == 2
+    assert "reasoning_effort" not in think_upstream["calls"][1]["body"]
+    assert "tools" in think_upstream["calls"][1]["body"]
+
+
+def test_stream_repeated_tools_400_still_reports_failed(think_upstream):
+    think_upstream["script"] = [{"status_code": 400, "text": THINK_TOOLS_400}]
+    events = parse_sse(collect_stream(call_create(_tools_payload(stream=True),
+                                                  think_level="mid")))
+    assert events[-1]["type"] == "response.failed"
+    assert len(think_upstream["calls"]) == 2, "去掉推理参数只试一次"
+
