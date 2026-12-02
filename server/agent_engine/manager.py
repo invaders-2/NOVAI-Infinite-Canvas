@@ -1697,10 +1697,14 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         publish_done(_done_payload(req, "failed", "NOVAI 引擎异常，本次运行没有完成：%s" % exc,
                                    engine.steps_executed))
     finally:
-        # 结束 / 取消 / 异常 / 超时 / 回落 legacy 都走这里：令牌先作废，再收其它资源
-        _revoke_model_token(run_id, spec)
-        if started or ACTIVE.get(run_id) is not None:
-            ACTIVE.pop(run_id, None)
+        # 结束 / 取消 / 异常 / 超时 / 回落 legacy 都走这里。
+        # 令牌**不能**在最前面作废：app-server 还活着的时候作废，它在收尾那几十毫秒到几秒里
+        # 发出的下一条 /v1/responses 会直接 401（用户在气泡里看到一堆「模型报错」），而且
+        # 收回来的错误还会被当成这次运行的失败原因。顺序固定为「先关进程 → 再作废令牌」，
+        # 最外层再兜一次作废（幂等），保证任何分支都不会把有效令牌留到下一轮。
+        # ACTIVE 也在关进程之后再摘：charge_model_call 对不在 ACTIVE 的 run 一律 401，
+        # 提前摘掉等于把收尾期间那条合法请求判成"运行已结束"。
+        had_runner = bool(started) or ACTIVE.get(run_id) is not None
         if registered:
             _dep_call("unregister_run", run_id)
         from server.agent_engine import budget as budget_mod
@@ -1719,7 +1723,6 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                 "finished_at": time.time()})
         # 主脑正常结束也要收口：子运行全停、锁全放、剩余切片收回（同步部分立即完成）
         stop_children(run_id, str((runner or {}).get("final_status") or "finished"))
-        cleanup_run_artifacts(run_id, spec.data_root)
         if runner is not None:
             _dep_call("undo_end", run_id, str(runner.get("final_status") or "finished"))
             _release_multi_agent_run(run_id)
@@ -1739,6 +1742,12 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         try:
             await engine.close()
         finally:
+            # 进程已经收了：这时才摘 ACTIVE、清 shell 快照、作废本次运行的模型令牌。
+            # cleanup_run_artifacts 里也会作废（工人运行走 dispatch 的那条路），重复调用幂等。
+            if had_runner:
+                ACTIVE.pop(run_id, None)
+            cleanup_run_artifacts(run_id, spec.data_root)
+            _revoke_model_token(run_id, spec)
             _close_bus(bus)
 
 
@@ -1897,15 +1906,15 @@ async def sweep_once() -> List[str]:
             continue
         runner["reclaimed"] = True
         reclaimed.append(run_id)
-        # 回收后这个 run 不再接模型调用：令牌立刻作废，不留到 drive 的 finally
-        _revoke_model_token(run_id, getattr(engine, "spec", None))
         _publish(runner.get("bus"), DONE, {
             "run_id": run_id, "status": "stopped", "steps_executed": 0, "rounds": 0,
             "message": "空闲超过 %d 分钟，已回收 NOVAI 会话。" % max(1, int(limit // 60)),
             "model_calls": int(runner.get("model_calls") or 0),
             "failures": [], "changes": {}})
         _close_bus(runner.get("bus"))
+        # 先关 app-server 再作废令牌：回收瞬间还活着的进程发出的请求不该变成 401
         await engine.close()
+        _revoke_model_token(run_id, getattr(engine, "spec", None))
     return reclaimed
 
 

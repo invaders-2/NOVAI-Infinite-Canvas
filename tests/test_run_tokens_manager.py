@@ -228,6 +228,52 @@ def test_normal_finish_issues_then_revokes(runtime, monkeypatch):
     assert startup["mcp_env"].get("NOVAI_AGENT_RUN_ID") == "run_tok"
 
 
+def test_token_revoked_only_after_app_server_closed(runtime, monkeypatch):
+    """收尾顺序：先关 app-server，再作废令牌。
+
+    反过来（先作废）会让还活着的 codex 在收尾期间发出的下一条 /v1/responses 直接 401，
+    用户看到的是「一堆模型报错」，而不是这次运行正常结束。
+    """
+    log = os.path.join(runtime.root, "order.log")
+    wrapper = make_wrapper(runtime.root, "order", "basic", log)
+    order = []
+    original_revoke = run_tokens.revoke_run
+
+    def spy_revoke(run_id):
+        order.append(("revoke", run_id))
+        return original_revoke(run_id)
+
+    class OrderedEngine(manager.CodexEngine):
+        async def close(self):
+            # 关进程这一刻，运行与令牌都还必须有效：收尾期间的模型请求不该被判「运行已结束」
+            order.append(("close", self.spec.run_id,
+                          manager.ACTIVE.get(self.spec.run_id) is not None,
+                          bool(run_tokens.resolve(self.spec.model_token))))
+            await super().close()
+
+    monkeypatch.setattr(run_tokens, "revoke_run", spy_revoke)
+    req = make_req(runtime, "run_order")
+
+    async def scenario():
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
+                                          "NOVAI_AGENT_CODEX_CMD": wrapper}), \
+                mock.patch.object(manager, "CodexEngine", OrderedEngine):
+            await asyncio.wait_for(manager.drive_run(req, {"run_id": "run_order", "done": False}),
+                                   timeout=30)
+
+    asyncio.run(scenario())
+    closes = [item for item in order if item[0] == "close" and item[1] == "run_order"]
+    revokes = [item for item in order if item[0] == "revoke" and item[1] == "run_order"]
+    assert closes and revokes, order
+    in_active, token_valid = closes[0][2], closes[0][3]
+    assert in_active, "关进程前就把 ACTIVE 摘了：charge 会把合法请求判成 run_not_active(401)"
+    assert token_valid, "关进程前就把令牌作废了：app-server 的下一条请求会 401"
+    assert order.index(closes[0]) < order.index(revokes[0]), \
+        "进程还活着就作废令牌会制造 401：%r" % (order,)
+    assert manager.ACTIVE.get("run_order") is None
+    assert run_tokens.token_for_run("run_order") == ""
+
+
 def test_cancel_revokes_token(runtime, monkeypatch):
     log = os.path.join(runtime.root, "hang.log")
     wrapper = make_wrapper(runtime.root, "hang", "hang", log)

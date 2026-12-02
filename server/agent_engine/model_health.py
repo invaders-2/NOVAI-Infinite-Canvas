@@ -57,6 +57,12 @@ _NON_CAPABILITY_HINTS = (
     "unauthorized", "401", "forbidden", "403", "502", "503", "504", "500",
     "econnreset", "connection", "network", "用户中断", "cancelled", "canceled", "aborted",
 )
+# NOVAI 自己的本地/运行令牌被拒：既不是上游、也不是 key、更不是模型的问题，是这次运行
+# 已经结束（或助手会话被回收）。单独归一类，避免气泡把「运行已结束」说成「模型没权限」。
+_SESSION_HINTS = (
+    "invalid local token", "invalid api key", "运行已结束或模型令牌已失效",
+    "运行令牌不能用于旧工具接口", "run_not_active",
+)
 _PLATFORM_HINTS = (
     "402", "403", "欠费", "overdue", "quota", "余额", "insufficient", "forbidden",
 )
@@ -98,11 +104,13 @@ def path() -> str:
 
 
 def classify_failure(status: Any, message: Any) -> str:
-    """一次失败属于哪一类："" / "capability" / "platform" / "model"。
+    """一次失败属于哪一类："" / "capability" / "platform" / "model" / "session"。
 
     · capability：上游说这个模型不支持工具 / 不支持某参数 / 模型不存在 —— 只有这类才写健康标记；
     · platform：平台欠费 / 额度不足 / 402 / 403 —— 不是模型的锅，不写标记（换 key 就好）；
     · model：401 这类单模型的权限 / 不存在 —— 也不写标记（可能是 key 权限，不一定是能力）；
+    · session：NOVAI 自己的运行令牌被拒（运行已结束 / 会话被回收）—— 也不写标记，
+      气泡话术是「重新发一次」，不是「换模型 / 换 key」；
     · ""：网络、超时、429、5xx、用户中断 —— 不记。
 
     参数 message 可以是上游报错正文，也可以是整段事件 JSON 里的任意文本。
@@ -115,6 +123,10 @@ def classify_failure(status: Any, message: Any) -> str:
         code = int(str(status or "").strip())
     except (TypeError, ValueError):
         code = 0
+    # NOVAI 自己的令牌被拒（/v1/responses 401）：运行已结束，先归 session，别再往下判成
+    # 「这个模型没权限」——那会把用户引到换 key / 换模型上。
+    if any(hint in low for hint in _SESSION_HINTS):
+        return "session"
     # 用户中断 / 网络 / 限流：先排除（这些文本里也可能出现 not supported）
     if any(hint in low for hint in _NON_CAPABILITY_HINTS):
         # 例外：401/403/402 明确是账号/额度问题，归到 platform / model，不写标记
@@ -384,6 +396,8 @@ def failure_sentence(kind: Any, model: Any = "") -> str:
     """非能力类失败给用户的一句话（气泡用）；不带 HTTP 码、不带上游 JSON。"""
     label = str(model or "").split("::")[-1].strip() or "这个模型"
     value = str(kind or "").strip()
+    if value == "session":
+        return "这次运行已经结束了（或助手会话被回收），重新发一次就好；不用改模型或 key。"
     if value == "platform":
         return "这一轮没跑通：平台那边拒绝了（额度或权限问题），换一把 key 或稍后再试。"
     if value == "model":

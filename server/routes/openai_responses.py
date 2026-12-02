@@ -322,6 +322,19 @@ def _charge_model_call(run_id: str, model: str = "") -> Dict[str, Any]:
     return manager.charge_model_call(run_id, model)
 
 
+def _log_auth_reject(request: Request, reason: str, token: str,
+                     allow_run_token: bool = False) -> None:
+    """401 的一行证据：分支 + 令牌形状（是不是运行令牌、有没有带）+ path，绝不写令牌本身。"""
+    try:
+        path = str(getattr(getattr(request, "url", None), "path", "") or "")
+        shape = "run" if run_tokens.looks_like_run_token(token) else ("other" if token else "none")
+        sys.stderr.write("[run-token] 401 reason=%s token=%s allow_run=%s path=%s\n"
+                         % (reason, shape, bool(allow_run_token), path))
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
 def _check_auth(request: Request, authorization: str,
                 allow_run_token: bool = False) -> str:
     """只对本机来源开放；本机来源上再验本机令牌 / 运行模型令牌 / NOVAI_MODEL_API_KEY。
@@ -339,12 +352,20 @@ def _check_auth(request: Request, authorization: str,
         run_id = _resolve_run_token(token)
         if run_id:
             return run_id
+        if run_tokens.looks_like_run_token(token):
+            # 形状对、解析不回来：本进程没签发过 / 已作废（运行结束、空闲回收、同 run_id 重发）
+            # 或来自别的进程。这一条是事后定位 401 的关键证据。
+            _log_auth_reject(request, "run_token_unresolved", token, allow_run_token)
     api_key = compat._api_key()
     if api_key and token and hmac.compare_digest(token, api_key):
         return ""
+    # 401 必须可诊断：以前这里只回错误码，事后分不清是「运行结束令牌失效」「子进程拿了
+    # 旧令牌」还是「外部客户端打进来」。只记判定分支 + 路径，不记令牌本身。
     if not api_key:
+        _log_auth_reject(request, "local_token_mismatch", token, allow_run_token)
         raise HTTPException(status_code=401, detail="Invalid local token",
                             headers={"WWW-Authenticate": "Bearer"})
+    _log_auth_reject(request, "api_key_mismatch", token, allow_run_token)
     raise HTTPException(status_code=401, detail="Invalid API key",
                         headers={"WWW-Authenticate": "Bearer"})
 
@@ -1826,6 +1847,8 @@ async def create_response(request: Request, authorization: str = Header(default=
                     "模型调用记账失败（run_model_charge_failed）：%s"
                     % str(charge.get("detail") or "未知原因"),
                     "run_model_charge_failed", err_type="server_error")
+            _log_auth_reject(request, "run_not_active:%s" % (charge_code or "unknown"),
+                             local_token.bearer_token(authorization), True)
             raise HTTPException(status_code=401, detail="运行已结束或模型令牌已失效",
                                 headers={"WWW-Authenticate": "Bearer"})
 

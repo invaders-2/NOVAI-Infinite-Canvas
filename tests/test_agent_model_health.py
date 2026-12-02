@@ -88,6 +88,29 @@ class HealthStoreTests(unittest.TestCase):
                 self.assertNotIn("参数", model_health.failure_sentence("", "p::gpt-6.2-astra"))
                 self.assertNotIn("参数", model_health.failure_reason_text(text))
 
+    def test_own_run_token_rejection_is_session_not_model_permission(self):
+        """NOVAI 自己的 /v1/responses 401（运行已结束 / 令牌失效）不能说成「模型没权限」。
+
+        这类文本里同时带 401 和上游 401 的措辞，以前落到 model：气泡让用户换 key / 换模型，
+        其实是这次运行已经结束，重新发一次就好。
+        """
+        texts = (
+            'stream disconnected before completion: 401 Unauthorized: '
+            '{"detail":"Invalid local token"}',
+            "401 Unauthorized",
+            "运行已结束或模型令牌已失效",
+            "运行令牌不能用于旧工具接口",
+        )
+        self.assertEqual(model_health.classify_failure(401, texts[0]), "session")
+        self.assertEqual(model_health.classify_failure(401, texts[2]), "session")
+        self.assertEqual(model_health.classify_failure(None, texts[3]), "session")
+        sentence = model_health.failure_sentence("session", "apimart::gpt-5.5")
+        self.assertIn("重新发一次", sentence)
+        self.assertNotIn("权限", sentence)
+        self.assertIn("不用改模型或 key", sentence)
+        # 不带 NOVAI 令牌特征的普通 401 仍按原来的 model 口径，不抢话术
+        self.assertEqual(model_health.classify_failure(None, texts[1]), "model")
+
     def test_non_capability_failures_are_not(self):
         cases = (
             ("403 欠费，余额不足", "platform"),

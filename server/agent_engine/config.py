@@ -235,10 +235,61 @@ def _toml_string(value: Any) -> str:
     return '"' + "".join(out) + '"'
 
 
+def _toml_inline_str_dict(pairs: Dict[str, str]) -> str:
+    """{k: v} -> TOML 内联表 { "k" = "v", ... }（键也加引号，避免踩裸键规则）。"""
+    items = ['%s = %s' % (_toml_string(str(key)), _toml_string(str(value)))
+             for key, value in (pairs or {}).items()]
+    return "{ " + ", ".join(items) + " }"
+
+
+def _render_user_mcp_servers(servers: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """把用户自己装的 MCP 服务（data/mcp_servers.json）写进 Codex 的 config.toml。
+
+    为什么必须有：内置引擎会把 mcp__<server>__<tool> 直接摆给模型（main.py 的
+    _mcp_registry.agent_tool_entries），而 Codex 只读 config.toml 的 [mcp_servers.*]。
+    不同步的话「装好的 MCP + 教模型调 mcp__photoshop__* 的内置技能」在 Codex 引擎下必然
+    走不通：模型看不到那些工具，只能退回 novai_photoshop_*（要么 502，要么不按技能流程走）。
+
+    只透传 enabled 的 stdio 服务：env 值以内联表写进 config.toml，所以 config.toml 必须
+    保持 0600（ensure_home 已按 0600 落盘）。名字冲突（"novai" 是本引擎自己的 MCP）直接跳过。
+    """
+    lines = []  # type: List[str]
+    for server in servers or []:
+        if not isinstance(server, dict):
+            continue
+        name = str(server.get("name") or "").strip()
+        if not name or name == "novai" or not server.get("enabled"):
+            continue
+        command = str(server.get("command") or "").strip()
+        if str(server.get("type") or "stdio") != "stdio" or not command:
+            continue
+        args = [str(item) for item in (server.get("args") or []) if isinstance(item, str)]
+        try:
+            timeout = float(server.get("timeout") or 0)
+        except (TypeError, ValueError):
+            timeout = 0.0
+        lines.append("")
+        lines.append("[mcp_servers.%s]" % _toml_string(name))
+        lines.append("command = %s" % _toml_string(command))
+        if args:
+            lines.append("args = [%s]" % ", ".join(_toml_string(item) for item in args))
+        env = server.get("env") or {}
+        if isinstance(env, dict) and env:
+            lines.append("env = %s" % _toml_inline_str_dict(env))
+        lines.append("startup_timeout_sec = 30")
+        if timeout > 0:
+            lines.append("tool_timeout_sec = %d" % int(timeout))
+        # 与 [mcp_servers.novai] 同口径：工具默认可用、不逐次弹审批（NOVAI 自己的闸门在工具侧）
+        lines.append("default_tools_enabled = true")
+        lines.append("default_tools_approval_mode = \"approve\"")
+    return lines
+
+
 def render_config(base_url: str, mcp_python: str, mcp_main: str,
                   model: str = "", mcp_env_names: Optional[List[str]] = None,
                   token: str = "", model_context_window: int = 0,
-                  model_auto_compact_token_limit: int = 0) -> str:
+                  model_auto_compact_token_limit: int = 0,
+                  user_mcp_servers: Optional[List[Dict[str, Any]]] = None) -> str:
     """生成 config.toml 文本（纯函数，测试直接断言内容）。
 
     A2：Codex 0.139 的窗口 / 压缩阈值键名（在 0.139.0 的二进制里核过）是根上的
@@ -324,6 +375,9 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
             lines.insert(4, "model_auto_compact_token_limit = %d" % compact_at)
     elif compact_at > 0:
         lines.insert(3, "model_auto_compact_token_limit = %d" % compact_at)
+    # 用户自己装的 MCP 服务（data/mcp_servers.json）同步给 Codex：内置引擎已经把
+    # mcp__<server>__<tool> 摆给模型，Codex 引擎不写这段就看不到，依赖 MCP 的技能会失效。
+    lines.extend(_render_user_mcp_servers(user_mcp_servers))
     lines.extend([
         "",
         "# 命令（shell）里不能看到 NOVAI_* / 各类密钥。即使 Codex 0.139 的 exec 路径",
@@ -458,6 +512,43 @@ def purge_legacy_run_secrets(data_root: str) -> Dict[str, int]:
     return result
 
 
+def user_mcp_servers(data_root: str = "") -> List[Dict[str, Any]]:
+    """用户自己装的 MCP 服务（已校验、只留 enabled）；读失败一律当没有，不影响启动。
+
+    与内置引擎同一份配置和同一个总开关（<数据根>/data/mcp_settings.json），不另立口径。
+    显式给 data_root 时只读那个数据根（测试与多实例都不串），否则沿用 mcp_config 的默认路径。
+    """
+    try:
+        from server.mcp import config as mcp_config
+
+        override = mcp_config.env_override()
+        if override == "off":
+            return []
+        base = str(data_root or "").strip()
+        if base:
+            settings = {}
+            try:
+                with open(os.path.join(base, "data", mcp_config.SETTINGS_FILENAME),
+                          "r", encoding="utf-8") as handle:
+                    settings = json.load(handle)
+            except (OSError, ValueError):
+                settings = {}
+            if override != "on" and not (isinstance(settings, dict)
+                                         and settings.get("enabled") is True):
+                return []
+            loaded = mcp_config.load_config(os.path.join(base, "data",
+                                                         mcp_config.CONFIG_FILENAME))
+        else:
+            if override != "on" and not mcp_config.enabled():
+                return []
+            loaded = mcp_config.load_config()
+    except Exception as exc:
+        logger.warning("读取用户 MCP 配置失败（按没有处理）：%r", exc)
+        return []
+    return [server for server in (loaded.get("servers") or {}).values()
+            if isinstance(server, dict) and server.get("enabled")]
+
+
 def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
                 model: str = "", token: str = "", model_context_window: int = 0,
                 model_auto_compact_token_limit: int = 0) -> Dict[str, Any]:
@@ -479,7 +570,8 @@ def ensure_home(data_root: str, base_url: str, mcp_python: str, mcp_main: str,
     agents_path = os.path.join(home, AGENTS_NAME)
     config_text = render_config(base_url, mcp_python, mcp_main, model=model, token=token,
                                 model_context_window=model_context_window,
-                                model_auto_compact_token_limit=model_auto_compact_token_limit)
+                                model_auto_compact_token_limit=model_auto_compact_token_limit,
+                                user_mcp_servers=user_mcp_servers(data_root))
     with _write_lock:
         # config.toml 已不含任何运行值，仍按 0600 落盘（纵深防御，也避免旧文件被降权复用）
         config_changed = _atomic_write(config_path, config_text, mode=0o600)
