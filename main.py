@@ -74,6 +74,7 @@ from server.agents import canvas_cli as _agent_canvas_cli
 from server.agents import tools as _agent_file_tools
 from server import asset_meta as _asset_meta
 from server import upstream_user as _upstream_user
+from server import net_proxy as _net_proxy
 # 阶段一的三个新模块（上下文引擎 / 运行转录 / 按需读取工具）。包一层 try：
 # 裁剪安装或缺文件时不让后端起不来，开关打开时再如实报错。
 try:
@@ -3138,7 +3139,7 @@ def normalize_provider_max_concurrency(value) -> int:
     return max(0, min(16, number))
 
 def normalize_provider_use_proxy(value) -> str:
-    """auto = 跟随全局 NOVAI_USE_PROXY；on = 这个平台走系统代理；off = 这个平台直连。"""
+    """auto = 跟随设置页「使用系统代理」开关；on = 这个平台强制走系统代理；off = 这个平台直连。"""
     mode = str(value if value is not None else "auto").strip().lower()
     if mode in {"1", "true", "yes", "on"}:
         return "on"
@@ -3146,14 +3147,27 @@ def normalize_provider_use_proxy(value) -> str:
         return "off"
     return "auto"
 
-def provider_trust_env(provider) -> bool:
-    """httpx 的 trust_env：按平台的代理开关决定是否读取系统代理（HTTP(S)_PROXY）。"""
+def provider_proxy_url(provider, force_proxy: bool = False) -> Optional[str]:
+    """模型/API 请求该用的代理地址；None = 显式直连。
+    auto 只在开关打开时探测系统代理（含 macOS 的 scutil 配置，不只是环境变量），
+    开关关闭必须真直连；Lovart 这类必须走代理的网关传 force_proxy=True。"""
     mode = normalize_provider_use_proxy((provider or {}).get("use_proxy") if isinstance(provider, dict) else None)
-    if mode == "on":
-        return True
     if mode == "off":
-        return False
-    return _TRUST_ENV
+        return None
+    if mode == "auto" and not force_proxy and not _TRUST_ENV:
+        return None
+    try:
+        return _net_proxy.detect_system_proxy()
+    except Exception as exc:
+        print(f"[net] 探测系统代理失败，本次按直连处理：{exc}")
+        return None
+
+def provider_httpx_proxy(provider, force_proxy: bool = False) -> Dict[str, Any]:
+    """httpx 客户端参数：trust_env 恒为 False（不让 httpx 解析 NO_PROXY/系统配置），
+    有代理用 proxy=，直连用 mounts=None 显式关掉。"""
+    params: Dict[str, Any] = {"trust_env": False}
+    params.update(_net_proxy.httpx_proxy(provider_proxy_url(provider, force_proxy=force_proxy)))
+    return params
 
 class _NoProviderSlot:
     async def __aenter__(self):
@@ -14227,9 +14241,9 @@ async def apimart_upload_post(client, upload_url, headers, file_tuple, timeout=6
         try:
             if attempt == 0:
                 return await client.post(upload_url, headers=headers, files=files, timeout=timeout)
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV,
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
                 timeout=httpx.Timeout(connect=20.0, read=max(120.0, float(timeout)), write=120.0, pool=20.0),
-                follow_redirects=True,
+                follow_redirects=True, **provider_httpx_proxy(None),
             ) as fresh:
                 return await fresh.post(upload_url, headers=headers, files=files, timeout=timeout)
         except Exception as e:
@@ -15411,7 +15425,7 @@ async def submit_apimart_avatar_asset(provider, public_url: str, name: str, kind
         "group": {"name": (group_name or name or "数字人素材")[:60]},
         "assets": [{"url": public_url, "name": (name or "asset")[:60]}],
     }
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=120) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=120, **provider_httpx_proxy(provider)) as client:
         resp = await client.post(register_url, headers=api_headers(provider=provider), json=body, timeout=120)
         if resp.status_code not in (200, 201):
             raise HTTPException(status_code=502, detail=f"APIMart 数字人注册失败（{resp.status_code}）：{resp.text[:300]}")
@@ -15431,7 +15445,7 @@ async def check_apimart_avatar_task(provider, task_id: str) -> Dict[str, Any]:
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
     task_url = f"{base_url}/v1/tasks/{task_id}"
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=60) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=60, **provider_httpx_proxy(provider)) as client:
         resp = await client.get(task_url, headers=api_headers(provider=provider), timeout=60)
         if resp.status_code not in (200, 201):
             raise HTTPException(status_code=502, detail=f"查询审核状态失败（{resp.status_code}）：{resp.text[:200]}")
@@ -15554,7 +15568,7 @@ async def volcengine_ensure_asset_group(client, project_name: str, group_name: s
 async def submit_volcengine_avatar_asset(public_url: str, name: str, kind: str,
                                          project_name: str = "default", group_name: str = "") -> str:
     """把公网可访问素材提交到火山 Ark 私域素材库（异步）。返回 Asset Id 作为任务 ID。"""
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=120) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=120, **provider_httpx_proxy(None)) as client:
         group_id = await volcengine_ensure_asset_group(client, project_name, group_name)
         created = await volcengine_ark_asset_call(client, "CreateAsset", {
             "GroupId": group_id,
@@ -15570,7 +15584,7 @@ async def submit_volcengine_avatar_asset(public_url: str, name: str, kind: str,
 
 async def check_volcengine_avatar_task(asset_id: str, project_name: str = "default") -> Dict[str, Any]:
     """查询一次火山素材状态。返回 {status: Active/Processing/Failed, asset_uri, detail}。"""
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=60) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=60, **provider_httpx_proxy(None)) as client:
         info = await volcengine_ark_asset_call(client, "GetAsset", {
             "Id": asset_id,
             "ProjectName": (project_name or "default").strip() or "default",
@@ -17458,7 +17472,7 @@ async def generate_modelscope_provider_image(prompt, size, model, reference_imag
         payload["image_url"] = refs
 
     api_root = modelscope_image_api_root()
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=AI_REQUEST_TIMEOUT) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=AI_REQUEST_TIMEOUT) as client:
         submit_res = await client.post(f"{api_root}/images/generations", headers=headers, json=payload)
         submit_res.raise_for_status()
         raw = submit_res.json()
@@ -17665,7 +17679,7 @@ async def generate_gemini_provider_image(prompt, size, model, reference_images=N
     }
     # 中转站连上游走本机代理，代理偶发抖动就是一次 ConnectTimeout，这里允许连接阶段重试
     retry_context = f"生图 provider={(provider or {}).get('id') or 'comfly'} model={model_name}"
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=httpx.Timeout(connect=30.0, read=1800.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=httpx.Timeout(connect=30.0, read=1800.0, write=120.0, pool=20.0)) as client:
         response = await with_connect_retries(
             lambda: client.post(endpoint, headers=api_headers(provider=provider), json=body),
             context=retry_context,
@@ -17690,13 +17704,10 @@ def lovart_base_url(provider=None):
     base_url = str((provider or {}).get("base_url") or LOVART_DEFAULT_BASE_URL).strip().rstrip("/")
     return base_url or LOVART_DEFAULT_BASE_URL
 
-def lovart_trust_env(provider) -> bool:
-    # Lovart 网关在海外且被 Cloudflare 挡直连：默认必须走系统代理，实测直连只会 ConnectError
-    mode = normalize_provider_use_proxy((provider or {}).get("use_proxy") if isinstance(provider, dict) else None)
-    return mode != "off"
-
 def lovart_http_client(provider, timeout):
-    return httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=lovart_trust_env(provider), timeout=timeout)
+    # Lovart 网关在海外且被 Cloudflare 挡直连：默认必须走系统代理，实测直连只会 ConnectError
+    return httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=timeout,
+                             **provider_httpx_proxy(provider, force_proxy=True))
 
 def lovart_openapi_user_agent():
     # 上游可能按 UA 做来源校验，报 Mac 串会露馅
@@ -18332,7 +18343,7 @@ async def generate_volcengine_provider_image(prompt, size, model, reference_imag
     images = [value for value in images if value]
     if images:
         body["image"] = images
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0)) as client:
         response = await client.post(endpoint, headers=api_headers(provider=provider), json=body)
         response.raise_for_status()
         raw = response.json()
@@ -18627,7 +18638,7 @@ def runninghub_registry_model_from_id(model_id, output_type=""):
 async def fetch_runninghub_llm_models(provider=None):
     headers = runninghub_api_headers(provider)
     errors = []
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=20, follow_redirects=True) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=20, follow_redirects=True, **provider_httpx_proxy(provider)) as client:
         for url in RUNNINGHUB_LLM_MODELS_URLS:
             try:
                 resp = await client.get(url, headers=headers)
@@ -18654,7 +18665,7 @@ async def fetch_runninghub_model_registry(provider=None, include_fallback=True, 
     errors = []
     source = ""
     items = []
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30, follow_redirects=True) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, follow_redirects=True, **provider_httpx_proxy(provider)) as client:
         for source_name, url in urls:
             try:
                 if source_name == "local":
@@ -19272,7 +19283,7 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
         if height and "height" in names:
             return height
         return None
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=timeout, **provider_httpx_proxy(provider)) as client:
         uploaded = []
         for ref in (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]:
             ref_url = ref.get("url") if isinstance(ref, dict) else ref
@@ -19381,7 +19392,7 @@ async def generate_runninghub_provider_image(prompt, size, model, reference_imag
     quality_field = runninghub_schema_field(params, "quality")
     if quality_field:
         body["quality"] = runninghub_schema_value(quality_field, "medium")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=1800.0, write=180.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=1800.0, write=180.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         image_urls = []
         for ref in (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]:
             url = await runninghub_upload_reference(client, provider, ref)
@@ -19451,7 +19462,7 @@ async def generate_runninghub_video(payload, provider):
         body["generateAudio"] = bool(payload.generate_audio)
     if runninghub_schema_field(params, "watermark"):
         body["watermark"] = bool(payload.watermark)
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=VIDEO_POLL_TIMEOUT) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=VIDEO_POLL_TIMEOUT, **provider_httpx_proxy(provider)) as client:
         image_urls = []
         for ref in (payload.images or [])[:10]:
             ref_url = getattr(ref, "url", "") or ""
@@ -19559,7 +19570,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
         size = capped_size
     request_timeout = httpx.Timeout(connect=30.0, read=1800.0, write=120.0, pool=20.0) if (is_gpt2 or is_apimart or image_request_mode in {"openai-json", "openai-video-proxy", "openai-responses"}) else AI_REQUEST_TIMEOUT
     retry_context = f"生图 provider={provider['id']} model={model}"
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=request_timeout) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=request_timeout) as client:
         response = None
         async def post_openai_edits(edit_files=None):
             data = {"model": model, "prompt": prompt, "size": size}
@@ -20111,7 +20122,7 @@ async def decide_chat_agent_action(payload, conversation, refs):
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
     upstream_messages = chat_agent_router_messages(payload, conversation, refs, has_previous_image)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
             req_body = {"model": model, "messages": upstream_messages}
             if is_apimart_provider(provider_cfg):
                 req_body["stream"] = False
@@ -20154,7 +20165,7 @@ async def stream_chat_agent_decision(payload, conversation, refs, decision_out):
     content_parts = []
     reasoning_parts = []
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
             if is_apimart_provider(provider_cfg):
                 # APIMart 不支持流式：仍然整包拿回来，拿到后一次性转发思考内容
                 response = await client.post(
@@ -20256,7 +20267,7 @@ async def build_chat_text_reply(payload, conversation):
         if msg:
             upstream_messages.append(msg)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
             req_body = {"model": model, "messages": upstream_messages}
             if is_apimart:
                 req_body["stream"] = False
@@ -22765,7 +22776,7 @@ async def analyze_image_subject(raw_url: str):
             {"type": "text", "text": "分析这张图片的主体，只返回 JSON。"},
             {"type": "image_url", "image_url": {"url": ref_url}},
         ]
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(None)) as client:
             response = await client.post(
                 f"{chat_base}/chat/completions",
                 headers=chat_hdrs,
@@ -24880,7 +24891,7 @@ async def runninghub_app_info(webappId: str = ""):
     provider = runninghub_provider()
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, f"/api/webapp/apiCallDemo?apiKey={urllib.parse.quote(api_key)}&webappId={urllib.parse.quote(webapp_id)}")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.get(url, headers=runninghub_app_headers(False))
             raw = response.json()
@@ -24911,7 +24922,7 @@ async def runninghub_submit(payload: RunningHubSubmitRequest):
     if instance_type:
         body["instanceType"] = instance_type
     url = runninghub_endpoint_url(provider, "/task/openapi/ai-app/run")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet), json=body)
             raw = response.json()
@@ -24947,7 +24958,7 @@ async def runninghub_workflow_submit(payload: RunningHubWorkflowSubmitRequest):
         else:
             body["workflow"] = str(workflow_payload)
     url = runninghub_endpoint_url(provider, "/task/openapi/create")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet), json=body)
             raw = response.json()
@@ -24971,7 +24982,7 @@ async def runninghub_workflow_info(workflowId: str = ""):
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, "/api/openapi/getJsonApiFormat")
     body = {"apiKey": api_key, "workflowId": workflow_id}
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True), json=body)
             raw = response.json()
@@ -25058,7 +25069,7 @@ async def fetch_runninghub_workflow(payload: RunningHubWorkflowConfig):
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, "/api/openapi/getJsonApiFormat")
     body = {"apiKey": api_key, "workflowId": workflow_id}
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True), json=body)
             raw = response.json()
@@ -25130,7 +25141,7 @@ async def runninghub_query(taskId: str = ""):
     provider = runninghub_provider()
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, "/task/openapi/outputs")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True), json={"apiKey": api_key, "taskId": task_id})
             raw = response.json()
@@ -25171,7 +25182,7 @@ async def runninghub_upload_asset(payload: RunningHubUploadAssetRequest):
     filename = "asset.bin"
     content_type = "application/octet-stream"
     content = b""
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=240.0, write=240.0, pool=20.0), follow_redirects=True) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=240.0, write=240.0, pool=20.0), follow_redirects=True, **provider_httpx_proxy(provider)) as client:
         path = runninghub_local_asset_path(source_url)
         if path:
             filename = os.path.basename(path)
@@ -27592,7 +27603,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
         raise HTTPException(status_code=400, detail=f"请先填写或保存 {key_name}")
     url = upstream_models_url(base_url, protocol)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
             resp = await client.get(url, headers=upstream_model_headers(api_key, protocol, url))
             if resp.status_code in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location") or resp.headers.get("location") or ""
@@ -27640,7 +27651,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
     except httpx.HTTPError as e:
         if protocol == "volcengine":
             try:
-                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
                     detected, probe = await probe_volcengine_auto_detect(client, base_url, api_key)
                     if detected:
                         message = f"{probe.get('message') or '方舟任务接口可达'}；但模型列表请求失败。请按实际方舟控制台模型名称手动填写视频模型。"
@@ -27680,7 +27691,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
         raise HTTPException(status_code=400, detail="请先填写或保存 API Key")
     if protocol == "volcengine":
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
                 task_ok, task_probe = await probe_volcengine_task_endpoint(client, base_url, api_key)
                 if task_ok:
                     return {
@@ -27711,7 +27722,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
     tasks_base = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     probe_url = f"{tasks_base}/tasks/healthcheck_probe_do_not_submit"
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
             resp = await client.get(probe_url, headers=_upstream_user.apply_upstream_user_header(
                 {"Authorization": bearer_auth_value(api_key), "Accept": "application/json"}, probe_url))
             try:
@@ -27843,7 +27854,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
         raise HTTPException(status_code=400, detail=f"请先填写或保存 {key_name}")
     url = upstream_models_url(base_url, protocol)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             resp = await client.get(url, headers=upstream_model_headers(api_key, protocol, url))
             endpoint_label = "/v1beta/models" if protocol == "gemini" else "/api/v3/models" if protocol == "volcengine" else "/openapi/v2/models" if protocol == "runninghub" else "/v1/models"
             if resp.status_code in (301, 302, 303, 307, 308):
@@ -27894,7 +27905,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
     except httpx.HTTPError as e:
         if protocol == "volcengine":
             try:
-                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=15) as client:
+                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=15, **provider_httpx_proxy(None)) as client:
                     detected, probe = await probe_volcengine_auto_detect(client, base_url, api_key)
                     if detected:
                         payload = volcengine_default_model_payload(
@@ -28192,7 +28203,7 @@ async def query_image_task(payload: ImageTaskQueryRequest):
         api_key = runninghub_api_key(provider)
         url = runninghub_endpoint_url(provider, "/task/openapi/outputs")
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0)) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0)) as client:
                 response = await client.post(url, headers=runninghub_app_headers(True), json={"apiKey": api_key, "taskId": task_id})
                 response.raise_for_status()
                 raw = response.json()
@@ -28251,7 +28262,7 @@ async def query_image_task(payload: ImageTaskQueryRequest):
             raise HTTPException(status_code=502, detail=f"查询 RunningHub 任务失败：{exc}") from exc
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             raw = await fetch_image_task_payload(client, task_id, provider)
     except httpx.HTTPStatusError as exc:
         log_net_error(f"查询生图任务 HTTP状态错误 provider={provider.get('id')} task_id={task_id}", exc)
@@ -28789,7 +28800,7 @@ async def generate_canvas_audio(payload: CanvasAudioRequest):
     submit_url = apimart_music_url(base_url, "/music/generations")
     timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             response = await client.post(submit_url, headers=api_headers(provider=provider), json=body)
             if response.status_code >= 400:
                 raise HTTPException(status_code=response.status_code, detail=f"音频提交失败：{apimart_audio_error_text(response)}")
@@ -28870,7 +28881,7 @@ async def generate_canvas_tts(payload: CanvasTTSRequest):
     url = apimart_music_url(base_url, "/audio/speech")
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             upstream = await client.post(url, headers=api_headers(provider=provider), json=body)
             if upstream.status_code >= 400:
                 raise HTTPException(status_code=upstream.status_code, detail=f"语音合成失败：{apimart_audio_error_text(upstream)}")
@@ -29178,7 +29189,7 @@ async def generate_canvas_audio_split(payload: CanvasAudioSplitRequest):
     )
     timeout = httpx.Timeout(connect=20.0, read=AUDIO_SPLIT_READ_TIMEOUT, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             upstream = await client.post(url, headers=api_headers(provider=provider, model=model), json=body)
             if upstream.status_code >= 400:
                 raise HTTPException(
@@ -30667,7 +30678,7 @@ async def generate_apimart_midjourney_video(payload, provider, caps=None):
     if prompt_text:
         body["prompt"] = prompt_text
     timeout = httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0)
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider),
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider),
                                  timeout=timeout) as client:
         if plan["first_frame"] is not None:
             body["image_urls"] = [await _apimart_mj_video_frame_url(
@@ -31369,7 +31380,7 @@ async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
     upload_folder, video_path = await _pixverse_prepare_upload_video(video_path)
     voice_folder = ""
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
             uploaded_video = await pixverse.upload_media(client, base_url, api_key, auth_mode, file_path=video_path or None,
                                                         file_url=video_public_url, content_type="video/mp4")
             audio_media_id = None
@@ -31513,7 +31524,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
     is_veo31 = is_apimart and is_apimart_veo31_model(requested_model)
     if is_agnes:
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as agnes_client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as agnes_client:
                 return await generate_agnes_video(agnes_client, payload, provider, base_url, requested_model)
         except httpx.HTTPStatusError as exc:
             text = exc.response.text
@@ -31526,7 +31537,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
     # 沿用下方原生 /v1/video/create JSON 流程。
     if is_yuli and yuli_is_veo_openai_model(requested_model):
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as yuli_client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as yuli_client:
                 return await generate_yuli_openai_video(yuli_client, payload, provider, base_url, requested_model)
         except httpx.HTTPStatusError as exc:
             text = exc.response.text
@@ -31535,7 +31546,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             log_net_error(f"视频(玉玉) 网络/TLS错误 model={requested_model}", exc)
             raise HTTPException(status_code=502, detail=f"请求上游视频接口失败：{exc}") from exc
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
             # --- 构造图片载荷 ---
             if is_apimart:
                 # Seedance 草稿两段式：先本地校验（模型/互斥/分辨率），成片请求不上传任何媒体。
@@ -32180,7 +32191,7 @@ async def _pi_llm_call(payload, message, system_prompt, images, videos):
                 content_parts.append({"type": "video_url", "video_url": {"url": ref_url}})
     upstream_messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
     upstream_messages.append({"role": "user", "content": content_parts})
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(prov)) as client:
         response = await client.post(
             f"{chat_base}/chat/completions",
             headers=chat_hdrs,
@@ -32348,7 +32359,7 @@ async def _canvas_llm_impl(payload: CanvasLLMRequest):
     upstream_messages = await _canvas_llm_upstream_messages(payload, model)
     raw = None
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_llm_provider)) as client:
             req_body = {"model": model, "messages": upstream_messages}
             if int(payload.max_tokens or 0) > 0:
                 req_body["max_tokens"] = int(payload.max_tokens)
@@ -32425,7 +32436,7 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
         try:
             yield sse_event({"type": "meta", "model": model, "provider": payload.provider})
             parts = []
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_llm_provider)) as client:
                 req_body = {"model": model, "messages": upstream_messages, "stream": True}
                 if int(payload.max_tokens or 0) > 0:
                     req_body["max_tokens"] = int(payload.max_tokens)
@@ -35215,7 +35226,7 @@ async def caption_images_with_provider(abs_paths, prompt, provider_id, model, ms
     request_timeout = timeout_seconds if timeout_seconds and float(timeout_seconds) > 0 else AI_REQUEST_TIMEOUT
     for attempt in (1, 2):
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=request_timeout) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=request_timeout, **provider_httpx_proxy(llm_provider)) as client:
                 req_body = {"model": resolved_model, "messages": messages}
                 if max_tokens and int(max_tokens) > 0:
                     req_body["max_tokens"] = int(max_tokens)
@@ -36119,7 +36130,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
             if msg:
                 upstream_messages.append(msg)
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_conv_provider)) as client:
                 conv_req_body = {"model": model, "messages": upstream_messages}
                 conv_think_fields = chat_think_fields(_conv_provider, model, payload.think_level)
                 conv_req_body.update(conv_think_fields)
@@ -36513,7 +36524,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
         raw_usage = None
         yield sse_event({"type": "meta", "conversation": conversation})
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_stream_provider)) as client:
                 async with chat_stream_with_think(
                     client,
                     f"{chat_base}/chat/completions",
@@ -36662,7 +36673,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
     print(f"Resuming polling for Angle Task: {task_id}")
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             for i in range(300):
                 await asyncio.sleep(2)
                 result = await client.get(
@@ -56238,7 +56249,7 @@ async def agent_generate_plan(canvas_id, instruction, context, provider="comfly"
         user_text += "\n请返回计划 JSON。"
         upstream_messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg),
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg),
                                          timeout=AI_REQUEST_TIMEOUT) as client:
                 req_body = {"model": mdl, "messages": upstream_messages}
                 if is_apimart_provider(provider_cfg):
@@ -61341,7 +61352,7 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
     """一次非流式 HTTP 请求（单独抽出来，外层用总时长兜底）。"""
     async with httpx.AsyncClient(
             http2=False, verify=_SSL_CONTEXT,
-            trust_env=provider_trust_env(chat.get("provider_cfg")),
+            **provider_httpx_proxy(chat.get("provider_cfg")),
             timeout=_agent_chat_timeout()) as client:
         body = {"model": chat["model"], "messages": messages}
         body.update(think_fields)
@@ -62109,7 +62120,7 @@ async def _agent_run_stream_chat(chat, messages, tools=None):
                                               read=max(first_timeout, idle_timeout),
                                               write=30.0, pool=15.0)
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
-                                     trust_env=provider_trust_env(chat.get("provider_cfg")),
+                                     **provider_httpx_proxy(chat.get("provider_cfg")),
                                      timeout=stream_client_timeout) as client:
             async with chat_stream_with_think(client, f"{chat['base']}/chat/completions",
                                               chat["headers"], body, think_fields) as (response, _sent_body):
@@ -62254,7 +62265,7 @@ async def _agent_run_stream_text(chat, messages):
                                               read=max(first_timeout, idle_timeout),
                                               write=30.0, pool=15.0)
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
-                                     trust_env=provider_trust_env(chat.get("provider_cfg")),
+                                     **provider_httpx_proxy(chat.get("provider_cfg")),
                                      timeout=stream_client_timeout) as client:
             async with chat_stream_with_think(client, f"{chat['base']}/chat/completions",
                                               chat["headers"], body, think_fields) as (response, _sent_body):
