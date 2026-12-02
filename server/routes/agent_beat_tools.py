@@ -304,6 +304,11 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         except Exception:
             run_id_token = None
     beat_token = beat_run.set(True)
+    # 技能生成闸门：按 run_id 恢复这次运行的画布 / 技能上下文，生成工具执行前会硬检查
+    # 「方案节点已落盘 + 用户已确认方案」；没有登记（不是技能运行）时是空操作。
+    gate_enter = deps.get("AGENT_SKILL_GATE_ENTER")
+    gate_exit = deps.get("AGENT_SKILL_GATE_EXIT")
+    gate_handle = gate_enter(run_id) if callable(gate_enter) and run_id else None
     try:
         result = await execute_step(tool_name, args)
     except Exception:
@@ -315,6 +320,8 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
             defer_gen.reset(defer_token)
         if run_id_token is not None:
             run_id_ctx.reset(run_id_token)
+        if callable(gate_exit):
+            gate_exit(gate_handle)
         if capture and run_id and callable(undo_record):
             from server.agent_engine import undo as undo_mod
             undo_record(run_id, capture,

@@ -264,7 +264,7 @@ class PromptContractTests(unittest.TestCase):
                        "不要以「还没生成」为由"):
             self.assertIn(needle, text)
         self.assertIn("把这 N 张收成一组", text)
-        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-11-30-7")
+        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-12-02-1")
 
     def test_cost_note_replaces_per_tool_cost_suffixes(self):
         """第二十四轮：工具描述不再逐条标花不花额度，改由 baseInstructions 统一一句说明。"""
@@ -275,7 +275,9 @@ class PromptContractTests(unittest.TestCase):
             self.assertIn(needle, text)
         # 只加一句口径，别把旧规则的正文挤掉
         self.assertIn("## 怎么工作", text)
-        self.assertLess(len(text), 13000, "baseInstructions 只能小步增加，不能借机膨胀")
+        # 2026-12-02 加了「技能运行：关键项先问、方案落节点、确认后才生成」一节（约 700 字），
+        # 上限按新正文抬到 14500；再加规则要先想清楚能不能精简旧内容。
+        self.assertLess(len(text), 14500, "baseInstructions 只能小步增加，不能借机膨胀")
 
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",

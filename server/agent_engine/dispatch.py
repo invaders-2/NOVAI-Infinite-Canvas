@@ -34,7 +34,8 @@ from server.agent_engine import multi_agent
 from server.agent_engine import task_budget
 from server.agent_engine import undo as undo_store
 from server.agent_engine.base import (APPROVAL_REQUEST, DONE as ENGINE_DONE,
-                                      ERROR as ENGINE_ERROR, STEP_RESULT, STEP_START,
+                                      ERROR as ENGINE_ERROR, MESSAGE as ENGINE_MESSAGE,
+                                      STEP_RESULT, STEP_START,
                                       WORKER as ENGINE_WORKER)
 from server.agent_engine.codex import CodexEngine
 from server.super_assistant import run_context
@@ -720,6 +721,8 @@ async def dispatch_worker(brain_run_id: str,
                "finalized": False, "waiting": False, "engine_name": multi_agent.ENGINE_CODEX,
                "locks": len(acquired.get("locks") or [])}
         _WORK[run_id] = row
+        # 技能闸门：工人 run 继承主脑的闸门登记（同画布 / 同技能），否则工人工具调用会绕过闸门
+        manager._dep_call("skill_gate_inherit", brain_run_id, run_id)
         _update_worker_row(task_id, worker_id, status=multi_agent.STATUS_QUEUED,
                            stage="queued", title=title, node_scope=node_ids,
                            task_key=(_task_key(task_text) + "|" + ",".join(node_ids)))
@@ -839,6 +842,10 @@ async def _run_worker(row: Dict[str, Any]) -> None:
         async for event in engine.events():
             if row.get("finalized") or row.get("cancel_requested"):
                 break
+            if event.name == ENGINE_MESSAGE and isinstance(event.data, dict) and event.data.get("text"):
+                # 技能闸门：工人回复里的确认卡也要记（方案节点可能就是这个工人建的）
+                manager._dep_call("skill_gate_questions", str(row.get("run_id") or ""),
+                                  event.data.get("text"))
             if event.name == ENGINE_DONE:
                 final_status = str((event.data or {}).get("status") or "")
                 message = str((event.data or {}).get("message") or "")
@@ -871,6 +878,7 @@ async def _run_worker(row: Dict[str, Any]) -> None:
                 await engine.close()
             except Exception:
                 pass
+        manager._dep_call("skill_gate_end", str(row.get("run_id") or ""))
         if not row.get("finalized"):
             _finalize(row, multi_agent.STATUS_FAILED, row.get("error") or "agent 异常结束")
 

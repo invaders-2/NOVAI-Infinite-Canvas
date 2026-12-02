@@ -54560,15 +54560,37 @@ AGENT_SKILL_GATES = {
         "anchor": True,
     },
 }
-_AGENT_SKILL_GATE_TOOLS = ("generate_image", "generate_video", "batch_generate", "run_batch")
-_AGENT_SKILL_GATE_YES = ("按方案做", "按这个方案", "先只做第一段", "满意", "继续", "确认", "同意", "开始做", "开始生成", "可以", "没问题", "就这样", "ok", "好的", "行")
-_AGENT_SKILL_GATE_STRONG_YES = ("按方案", "按这个方案", "确认方案", "方案确认", "先只做第一段", "开始生成")
+# 默认口径：挂了技能的运行（没显式配闸门的技能）也要「先落方案文本节点 + 用户确认」才生成。
+# 老技能不受影响：显式配了 AGENT_SKILL_GATES 的技能仍按自己的节点 / 锚点要求走；
+# 托管 / 自动推进档不套默认闸门（提示词明确要求这两个档位不先反问，见 prompt.py）。
+AGENT_SKILL_GATE_DEFAULT = {"title": "", "confirm": True, "plan_node": True}
+_AGENT_SKILL_GATE_STANDALONE_AUTONOMY = ("managed", "auto")
+# 真正会提交生成 / 花钱的入口都要在这张表里：run_generation 是 Codex/beat-tools 下单节点重新生成的实际入口
+# （早先只列 generate_* / 批量，run_generation 从闸门旁边绕过去）；run_downstream / apply_template /
+# lipsync_video 不认 defer，会把整套流程直接提交上游。apply_template 显式 run=false 只搭节点不跑，见
+# _agent_skill_gate_spends。
+# canvas_action 不列进来：BEAT / Codex 通道下它的付费动作（angle/relight/outpaint/video_*）只把新节点停在
+# 待生成卡（data.agentPending），不提交上游；真花钱发生在用户点「执行」时。本机动作（split/crop/adjust/
+# cutout）是本地像素处理，拦了连方案都搭不出来；parse_storyboard 是分析步（视觉模型反推），不是生成。
+_AGENT_SKILL_GATE_TOOLS = ("generate_image", "generate_video", "batch_generate", "run_batch",
+                           "run_generation", "run_downstream", "apply_template", "lipsync_video")
+_AGENT_SKILL_GATE_YES = ("按方案做", "按这个方案", "按此方案", "先只做第一段", "满意", "继续", "确认", "同意", "开始做", "开始生成", "可以", "没问题", "就这样", "生成吧", "ok", "好的", "行")
+_AGENT_SKILL_GATE_STRONG_YES = ("按方案", "按这个方案", "按此方案", "确认方案", "方案确认", "先只做第一段", "开始生成")
+_AGENT_SKILL_GATE_CONFIRM_OPTIONS = ["按方案做", "先只做第一段试试", "我来改方案"]
 _AGENT_SKILL_GATE_CONFIRM_QUESTIONS = [{"question": "按画布上的「产品结构对比」和「分镜表」开始生成吗？",
-                                        "options": ["按方案做", "先只做第一段试试", "我来改方案"]}]
+                                        "options": list(_AGENT_SKILL_GATE_CONFIRM_OPTIONS)}]
 _AGENT_SKILL_GATE_NO = ("改方案", "我来改", "修改", "不要", "先别", "不行", "不对")
 _AGENT_RUN_SKILL_GATE = contextvars.ContextVar("novai_agent_run_skill_gate", default="")
+# 本次运行是否套默认技能闸门（显式配了闸门的技能不看这个开关）
+_AGENT_RUN_SKILL_GATE_ON = contextvars.ContextVar("novai_agent_run_skill_gate_on", default=True)
 _AGENT_SKILL_GATE_LOCK = Lock()
 _AGENT_RUN_GATE_BLOCKS = contextvars.ContextVar("novai_agent_run_gate_blocks", default=None)
+# Codex 引擎的工具调用走 MCP（每次请求只带 run_id）：按 run_id 记下画布 / 技能 / 自治档，
+# beat-tools 路由据此恢复闸门上下文。legacy 引擎仍用 contextvars，两条路径共用同一份闸门实现。
+_AGENT_SKILL_GATE_RUNS = {}
+_AGENT_SKILL_GATE_RUNS_LOCK = Lock()
+_AGENT_SKILL_GATE_RUNS_MAX = 200
+_AGENT_SKILL_GATE_QUESTIONS_RE = re.compile(r"```novai-questions\s*\n(.*?)\n\s*```", re.S)
 
 
 def _agent_skill_gate_path():
@@ -54605,10 +54627,190 @@ def _agent_skill_gate_state(canvas_id, skill_id):
     return entry if isinstance(entry, dict) else {}
 
 
+def _agent_skill_gate_explicit(skill_id):
+    return isinstance(AGENT_SKILL_GATES.get(str(skill_id or "").strip()), dict)
+
+
+def _agent_skill_gate_effective(skill_id):
+    """技能对应的闸门配置：显式配置优先，其余技能走默认口径（方案节点 + 确认）。
+    托管 / 自动推进档不套默认闸门（_AGENT_RUN_SKILL_GATE_ON 为假），显式闸门不受影响。"""
+    skill_id = str(skill_id or "").strip()
+    if not skill_id:
+        return {}
+    gate = AGENT_SKILL_GATES.get(skill_id)
+    if isinstance(gate, dict):
+        return gate
+    return AGENT_SKILL_GATE_DEFAULT if _AGENT_RUN_SKILL_GATE_ON.get() else {}
+
+
+def _agent_skill_gate_title(skill_id):
+    skill_id = str(skill_id or "").strip()
+    gate = AGENT_SKILL_GATES.get(skill_id) or {}
+    title = str(gate.get("title") or "").strip()
+    if title:
+        return title
+    try:
+        skill = _skills_registry.get_skill(skill_id) or {}
+    except Exception:
+        skill = {}
+    return str(skill.get("name") or "").strip() or skill_id
+
+
 def _agent_skill_gate_activate(skill_id):
     skill_id = str(skill_id or "").strip()
-    if skill_id in AGENT_SKILL_GATES:
-        _AGENT_RUN_SKILL_GATE.set(skill_id)
+    if not skill_id or not _agent_skill_gate_effective(skill_id):
+        return ""
+    _AGENT_RUN_SKILL_GATE.set(skill_id)
+    return skill_id
+
+
+def _agent_skill_gate_autonomy_on(autonomy):
+    """默认闸门只在协作档生效；托管 / 自动推进档保留原来的「不先反问」。"""
+    return str(autonomy or "").strip().lower() not in _AGENT_SKILL_GATE_STANDALONE_AUTONOMY
+
+
+def _agent_skill_gate_run_key(skill_id="", skill_name="", skill_ref=""):
+    """这次运行挂在哪个技能上：技能胶囊 id > 市场技能 ref > 面板技能名。"""
+    sid = str(skill_id or "").strip()
+    if sid:
+        return sid
+    ref = str(skill_ref or "").strip()
+    if ":" in ref:
+        ref = ref.split(":", 1)[1].strip()
+    if ref:
+        return ref
+    return str(skill_name or "").strip()
+
+
+def _agent_skill_gate_run_begin(run_id, canvas_id, instruction, skill_id="", skill_name="",
+                                skill_ref="", autonomy="collab"):
+    """Codex 引擎运行开始时挂闸门：记下这次 run 的画布 / 技能（beat-tools 请求只带 run_id，
+    靠这份登记恢复上下文），并按画布状态判定「上次问过方案、这次是回答」→ 是否确认。"""
+    run_id = str(run_id or "").strip()
+    canvas_id = str(canvas_id or "").strip()
+    if not run_id or not canvas_id:
+        return ""
+    skill = _agent_skill_gate_run_key(skill_id, skill_name, skill_ref)
+    if not skill or (not _agent_skill_gate_explicit(skill)
+                     and not _agent_skill_gate_autonomy_on(autonomy)):
+        _agent_skill_gate_run_end(run_id)
+        return ""
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        _AGENT_SKILL_GATE_RUNS[run_id] = {"canvas_id": canvas_id, "skill": skill,
+                                          "autonomy": str(autonomy or ""), "blocks": 0,
+                                          "started_at": time.time()}
+        while len(_AGENT_SKILL_GATE_RUNS) > _AGENT_SKILL_GATE_RUNS_MAX:
+            oldest = min(_AGENT_SKILL_GATE_RUNS,
+                         key=lambda key: _AGENT_SKILL_GATE_RUNS[key].get("started_at") or 0)
+            _AGENT_SKILL_GATE_RUNS.pop(oldest, None)
+    _agent_skill_gate_attach(canvas_id, skill, instruction)
+    return skill
+
+
+def _agent_skill_gate_run_get(run_id):
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        entry = _AGENT_SKILL_GATE_RUNS.get(str(run_id or "").strip())
+        return dict(entry) if isinstance(entry, dict) else {}
+
+
+def _agent_skill_gate_run_end(run_id):
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        _AGENT_SKILL_GATE_RUNS.pop(str(run_id or "").strip(), None)
+
+
+def _agent_skill_gate_run_inherit(parent_run_id, run_id):
+    """多 agent：工人 run 继承主脑这次运行的闸门（同一张画布、同一技能）。
+    不继承的话工人走自己的 beat-tools run_id，生成工具会绕过技能闸门。"""
+    parent = _agent_skill_gate_run_get(parent_run_id)
+    run_id = str(run_id or "").strip()
+    if not parent or not run_id:
+        return ""
+    entry = dict(parent)
+    entry["blocks"] = 0
+    entry["started_at"] = time.time()
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        _AGENT_SKILL_GATE_RUNS[run_id] = entry
+    return str(entry.get("skill") or "")
+
+
+def _agent_skill_gate_context_enter(run_id):
+    """beat-tools 每次请求：按 X-Novai-Run-Id 恢复画布 / 技能上下文，返回复位句柄。"""
+    entry = _agent_skill_gate_run_get(run_id)
+    if not entry:
+        return None
+    tokens = []
+    canvas_id = str(entry.get("canvas_id") or "")
+    skill = str(entry.get("skill") or "")
+    counter = [int(entry.get("blocks") or 0)]
+    if canvas_id:
+        tokens.append((_AGENT_RUN_CANVAS_ID, _AGENT_RUN_CANVAS_ID.set(canvas_id)))
+    if skill:
+        tokens.append((_AGENT_RUN_SKILL_GATE, _AGENT_RUN_SKILL_GATE.set(skill)))
+    tokens.append((_AGENT_RUN_GATE_BLOCKS, _AGENT_RUN_GATE_BLOCKS.set(counter)))
+    return {"run_id": str(run_id or "").strip(), "tokens": tokens, "counter": counter}
+
+
+def _agent_skill_gate_context_exit(handle):
+    if not isinstance(handle, dict):
+        return
+    run_id = str(handle.get("run_id") or "")
+    counter = handle.get("counter")
+    if run_id and isinstance(counter, list):
+        with _AGENT_SKILL_GATE_RUNS_LOCK:
+            entry = _AGENT_SKILL_GATE_RUNS.get(run_id)
+            if isinstance(entry, dict):
+                entry["blocks"] = max(int(entry.get("blocks") or 0), int(counter[0] or 0))
+    for var, token in reversed(handle.get("tokens") or []):
+        try:
+            var.reset(token)
+        except Exception:
+            pass
+
+
+def _agent_skill_gate_attached(canvas_id):
+    """这张画布上挂过闸门的技能（闸门按画布生效，后续轮次没选技能也不会掉）。"""
+    prefix = "%s::" % str(canvas_id or "")
+    if not canvas_id:
+        return []
+    found = []
+    for key, entry in _agent_skill_gate_load().items():
+        if not isinstance(key, str) or not key.startswith(prefix) or not isinstance(entry, dict):
+            continue
+        if entry.get("attached_at"):
+            found.append(key[len(prefix):])
+    return found
+
+
+def _agent_skill_gate_attach(canvas_id, skill_id, instruction):
+    """挂上闸门并按画布状态解读这次的指令（回答确认卡 / 没出卡就明确说「按方案做」）。"""
+    skill_id = str(skill_id or "").strip()
+    if not canvas_id or not skill_id:
+        return
+    if not _agent_skill_gate_effective(skill_id):
+        return
+    state = _agent_skill_gate_state(canvas_id, skill_id)
+    if not state.get("attached_at"):
+        _agent_skill_gate_update(canvas_id, skill_id, attached_at=time.time())
+        state = _agent_skill_gate_state(canvas_id, skill_id)
+    text = str(instruction or "")
+    # 没出过确认卡，但用户看过画布上的方案、明确说了「按方案…」：方案节点齐了就算确认
+    if (state.get("attached_at") and not state.get("asked_at") and not state.get("confirmed_at")
+            and any(word in text for word in _AGENT_SKILL_GATE_STRONG_YES)
+            and not any(word in text for word in _AGENT_SKILL_GATE_NO)):
+        try:
+            canvas = load_canvas(canvas_id)
+        except HTTPException:
+            canvas = None
+        if canvas is not None and not _agent_skill_gate_missing(canvas, skill_id, canvas_id):
+            _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=time.time(),
+                                     answer=text[:200], confirmed_at=time.time())
+            state = _agent_skill_gate_state(canvas_id, skill_id)
+    if state.get("asked_at") and not state.get("answered_at"):
+        confirmed = _agent_skill_gate_answer_confirms(text)
+        _agent_skill_gate_update(canvas_id, skill_id, answered_at=time.time(),
+                                 answer=text[:200], confirmed_at=time.time() if confirmed else 0)
+        if confirmed:
+            _agent_skill_gate_activate(skill_id)
 
 
 def _agent_skill_gate_answer_confirms(text):
@@ -54657,30 +54859,53 @@ def _agent_skill_gate_begin(ctx, instruction):
         return
     current = _AGENT_RUN_SKILL_GATE.get()
     if current:
-        if not _agent_skill_gate_state(canvas_id, current).get("attached_at"):
-            _agent_skill_gate_update(canvas_id, current, attached_at=time.time())
-    for skill_id in AGENT_SKILL_GATES:
-        state = _agent_skill_gate_state(canvas_id, skill_id)
-        if state.get("attached_at") and not _AGENT_RUN_SKILL_GATE.get():
+        _agent_skill_gate_attach(canvas_id, current, instruction)
+    for skill_id in _agent_skill_gate_attached(canvas_id):
+        if not _agent_skill_gate_effective(skill_id):
+            continue
+        if not _AGENT_RUN_SKILL_GATE.get():
             _agent_skill_gate_activate(skill_id)
-        # 没出过确认卡，但用户看过画布上的方案、明确说了「按方案…」：分析节点齐了就算确认
-        if (state.get("attached_at") and not state.get("asked_at") and not state.get("confirmed_at")
-                and any(word in str(instruction or "") for word in _AGENT_SKILL_GATE_STRONG_YES)
-                and not any(word in str(instruction or "") for word in _AGENT_SKILL_GATE_NO)):
-            try:
-                canvas = load_canvas(canvas_id)
-            except HTTPException:
-                canvas = None
-            if canvas is not None and not _agent_skill_gate_missing(canvas, skill_id):
-                _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=time.time(),
-                                         answer=str(instruction or "")[:200], confirmed_at=time.time())
-        if state.get("asked_at") and not state.get("answered_at"):
-            confirmed = _agent_skill_gate_answer_confirms(instruction)
-            _agent_skill_gate_update(canvas_id, skill_id, answered_at=time.time(),
-                                     answer=str(instruction or "")[:200],
-                                     confirmed_at=time.time() if confirmed else 0)
-            if confirmed:
-                _agent_skill_gate_activate(skill_id)
+        _agent_skill_gate_attach(canvas_id, skill_id, instruction)
+
+
+def _agent_skill_gate_questions_in(text):
+    """回复里的 novai-questions 问答卡 → 题目列表（没有卡片返回 None）。"""
+    match = _AGENT_SKILL_GATE_QUESTIONS_RE.search(str(text or ""))
+    if not match:
+        return None
+    raw = match.group(1).strip()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        data = data.get("questions")
+    if isinstance(data, list) and data:
+        return [item for item in data if isinstance(item, dict)] or [{"question": raw[:200]}]
+    return [{"question": raw[:200] or "确认方案"}]
+
+
+def _agent_skill_gate_note_questions(run_id, text):
+    """Codex 的确认卡是模型自己写在回复里的 novai-questions 块：方案节点已经落盘、问题就是确认方案时，
+    记下「已问过」，下一次运行的指令才会被当成回答。问缺信息（方案还没落）不算确认卡。"""
+    questions = _agent_skill_gate_questions_in(text)
+    if not questions:
+        return
+    entry = _agent_skill_gate_run_get(run_id)
+    canvas_id = str(entry.get("canvas_id") or "")
+    skill_id = str(entry.get("skill") or "")
+    if not canvas_id or not skill_id or not _agent_skill_gate_effective(skill_id):
+        return
+    try:
+        canvas = load_canvas(canvas_id)
+    except HTTPException:
+        canvas = {}
+    if _agent_skill_gate_missing(canvas, skill_id, canvas_id):
+        return
+    if _agent_skill_gate_state(canvas_id, skill_id).get("confirmed_at"):
+        return
+    _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=0, confirmed_at=0,
+                             question=json.dumps(questions, ensure_ascii=False)[:400])
 
 
 def _agent_skill_gate_record_ask(questions, message=""):
@@ -54690,21 +54915,38 @@ def _agent_skill_gate_record_ask(questions, message=""):
         return
     if _agent_skill_gate_state(canvas_id, skill_id).get("confirmed_at"):
         return          # 已确认过方案：后面问「选哪一版」之类的问题不撤销确认
+    if not _agent_skill_gate_explicit(skill_id):
+        try:
+            canvas = load_canvas(canvas_id)
+        except HTTPException:
+            canvas = {}
+        if _agent_skill_gate_missing(canvas, skill_id, canvas_id):
+            return      # 方案节点还没落：这次问的是缺信息，不算「方案已交给用户确认」
     _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=0, confirmed_at=0,
                              question=(str(message or "") + " " + json.dumps(questions, ensure_ascii=False))[:400])
 
 
-def _agent_skill_gate_missing(canvas, skill_id):
-    from server.agent_core.read_tools import CanvasAccess
+def _agent_skill_gate_missing(canvas, skill_id, canvas_id=""):
+    """还缺哪些东西才能生成：显式闸门按技能要求的关键词查画布文本节点；
+    默认口径要求本轮已经把方案落成一个文本 / 提示词节点（plan_at）。"""
+    skill_id = str(skill_id or "").strip()
+    gate = AGENT_SKILL_GATES.get(skill_id)
+    if isinstance(gate, dict):
+        from server.agent_core.read_tools import CanvasAccess
 
-    gate = AGENT_SKILL_GATES.get(skill_id) or {}
-    access = CanvasAccess()
-    heads = []
-    for node in access.nodes(canvas or {}):
-        if access.kind(node) not in ("text", "label"):
-            continue
-        heads.append((access.title(node) + "\n" + (access.text(node) or str(node.get("text") or ""))[:200]))
-    return [label for keyword, label in gate.get("nodes") or () if not any(keyword in h for h in heads)]
+        access = CanvasAccess()
+        heads = []
+        for node in access.nodes(canvas or {}):
+            if access.kind(node) not in ("text", "label"):
+                continue
+            heads.append((access.title(node) + "\n" + (access.text(node) or str(node.get("text") or ""))[:200]))
+        return [label for keyword, label in gate.get("nodes") or () if not any(keyword in h for h in heads)]
+    if not _agent_skill_gate_effective(skill_id):
+        return []
+    state = _agent_skill_gate_state(canvas_id, skill_id) if canvas_id else {}
+    if not state.get("plan_at"):
+        return ["方案"]
+    return []
 
 
 def _agent_skill_gate_confirm_only(canvas_id):
@@ -54718,7 +54960,22 @@ def _agent_skill_gate_confirm_only(canvas_id):
         canvas = load_canvas(canvas_id)
     except HTTPException:
         return ""
-    return "" if _agent_skill_gate_missing(canvas, skill_id) else skill_id
+    return "" if _agent_skill_gate_missing(canvas, skill_id, canvas_id) else skill_id
+
+
+def _agent_skill_gate_confirm_card(skill_id):
+    """确认卡文案：显式闸门点名技能要求的节点，默认口径说「画布上的方案」。"""
+    gate = AGENT_SKILL_GATES.get(skill_id) or {}
+    title = _agent_skill_gate_title(skill_id)
+    labels = [label for _keyword, label in gate.get("nodes") or ()]
+    if labels:
+        what = "」「".join(labels)
+        summary = "「%s」的「%s」已经写在画布上。生成要花额度，先请你确认方案。" % (title, what)
+        question = "按画布上的「%s」开始生成吗？" % what
+    else:
+        summary = "「%s」的方案已经写在画布上。生成要花额度，先请你确认方案。" % title
+        question = "按画布上的方案开始生成吗？"
+    return summary, [{"question": question, "options": list(_AGENT_SKILL_GATE_CONFIRM_OPTIONS)}]
 
 
 _AGENT_SKILL_GATE_MEDIA_RE = re.compile(r"\.(jpe?g|png|webp|gif|mp4|mov|webm|m4v)(\?.*)?$", re.I)
@@ -54741,13 +54998,26 @@ def _agent_skill_gate_urls_in(value, out=None):
 
 
 def _agent_skill_gate_record_result(tool_name, args, result):
-    """挂着要求锚定原片的闸门时，记下原片帧 / 片段 / 深度视频地址和本技能生成的节点，后面判断生成有没有锚在原片上。"""
+    """挂着技能闸门时记下判定依据：默认口径记「方案文本节点已落盘」，
+    要求锚定原片的闸门再记原片帧 / 片段 / 深度视频地址和本技能生成的节点。"""
     skill_id = _AGENT_RUN_SKILL_GATE.get()
-    gate = AGENT_SKILL_GATES.get(skill_id) or {}
-    if not gate.get("anchor") or not isinstance(result, dict):
+    if not skill_id or not isinstance(result, dict):
         return
     canvas_id = str((args or {}).get("canvas_id") or _AGENT_RUN_CANVAS_ID.get() or "")
     if not canvas_id:
+        return
+    if tool_name == "create_node":
+        node_type = str((args or {}).get("type") or "")
+        node_id = str(result.get("node_id") or "")
+        if node_type in ("text", "prompt") and node_id:
+            state = _agent_skill_gate_state(canvas_id, skill_id)
+            plans = list(state.get("plan_nodes") or [])
+            if node_id not in plans:
+                plans.append(node_id)
+            _agent_skill_gate_update(canvas_id, skill_id, plan_at=time.time(), plan_nodes=plans[-20:])
+        return
+    gate = AGENT_SKILL_GATES.get(skill_id) or {}
+    if not gate.get("anchor"):
         return
     state = _agent_skill_gate_state(canvas_id, skill_id)
     anchors = list(state.get("anchors") or [])
@@ -54818,47 +55088,91 @@ def _agent_skill_gate_anchor_missing(tool_name, args, canvas, canvas_id, skill_i
     return ""
 
 
+def _agent_skill_gate_ask_hint():
+    """把方案交给用户确认的方式：Codex 没有 ask_user 工具，确认卡写在回复里。"""
+    if str(_AGENT_BEAT_RUN_ID.get() or "").strip():
+        return ("在回复末尾放一个 novai-questions 代码块当确认卡（选项至少有「按方案做」「先只做第一段试试」"
+                "「我来改方案」），这一轮不要再调用任何生成工具")
+    return ("再用 ask_user 把方案交给用户确认（选项至少有「按方案做」「先只做第一段试试」「我来改方案」），"
+            "用户确认之前不生成任何图片和视频")
+
+
+def _agent_skill_gate_canvas_id(args):
+    """闸门核对哪张画布：参数里的 canvas_id（确实能加载就尊重）→ 本次运行登记的画布。
+    模型常把画布标题当 canvas_id，给错了要回落到运行上下文；两处都没有就返回空串，由调用方拦下，
+    不能拿一张空画布去查状态、更不能因为缺 canvas 就静默放行。"""
+    explicit = str((args or {}).get("canvas_id") or "").strip()
+    runtime = str(_AGENT_RUN_CANVAS_ID.get() or "").strip()
+    if not explicit or not runtime or explicit == runtime:
+        return explicit or runtime
+    try:
+        load_canvas(explicit)      # 真给了另一张存在的画布就照它核对
+        return explicit
+    except HTTPException:
+        return runtime
+
+
+def _agent_skill_gate_spends(tool_name, args):
+    """这次调用会不会真提交生成：apply_template 显式 run=false 只搭节点、不跑，不算生成。"""
+    if tool_name == "apply_template" and isinstance(args, dict) and args.get("run") is False:
+        return False
+    return True
+
+
 def _agent_skill_gate_check(tool_name, args):
     """生成前的硬检查；返回 None 放行，否则返回拦下时给模型的结果。"""
     skill_id = _AGENT_RUN_SKILL_GATE.get()
     if tool_name not in _AGENT_SKILL_GATE_TOOLS or not skill_id:
         return None
-    gate = AGENT_SKILL_GATES.get(skill_id) or {}
-    canvas_id = str((args or {}).get("canvas_id") or _AGENT_RUN_CANVAS_ID.get() or "")
+    if not _agent_skill_gate_spends(tool_name, args or {}):
+        return None
+    gate = _agent_skill_gate_effective(skill_id)
+    if not gate:
+        return None
+    title = _agent_skill_gate_title(skill_id)
+    canvas_id = _agent_skill_gate_canvas_id(args or {})
+    if not canvas_id:
+        return {"ok": False, "tool": tool_name, "code": "skill_gate_blocked", "status_code": 409,
+                "error": ("技能「%s」的生成闸门：这次运行没有画布上下文（工具参数和运行登记里都没有 canvas_id），"
+                          "核对不了方案节点和确认状态，不能生成。先把目标画布打开，或在工具参数里带上 canvas_id。"
+                          % title)}
     try:
-        canvas = load_canvas(canvas_id) if canvas_id else {}
+        canvas = load_canvas(canvas_id)
     except HTTPException:
         canvas = {}
-    missing = _agent_skill_gate_missing(canvas, skill_id)
+    missing = _agent_skill_gate_missing(canvas, skill_id, canvas_id)
     state = _agent_skill_gate_state(canvas_id, skill_id) if canvas_id else {}
     need_confirm = bool(gate.get("confirm")) and not state.get("confirmed_at")
     if not missing and not need_confirm:
         hint = _agent_skill_gate_anchor_missing(tool_name, args or {}, canvas, canvas_id, skill_id)
         if hint:
             return {"ok": False, "tool": tool_name, "code": "skill_source_missing", "status_code": 409,
-                    "error": "技能「%s」：%s。改好参考再调用，不用重新确认方案。" % (gate.get("title") or skill_id, hint)}
+                    "error": "技能「%s」：%s。改好参考再调用，不用重新确认方案。" % (title, hint)}
         return None
     todo = []
     if missing:
-        todo.append("先用 create_node(type=text) 写好%s（标题要带这几个字），按技能逐项写出判定和依据" %
-                    "、".join("「%s」" % m for m in missing))
+        if AGENT_SKILL_GATES.get(skill_id):
+            todo.append("先用 create_node(type=text) 写好%s（标题要带这几个字），按技能逐项写出判定和依据" %
+                        "、".join("「%s」" % m for m in missing))
+        else:
+            todo.append("先用 create_node(type=text 或 prompt) 把要交付的方案写成画布上的文本节点"
+                        "（标题写清「方案」，正文放提示词 / 张数 / 比例 / 镜头等要点），让用户能在画布上直接看到")
     if need_confirm:
         if state.get("answered_at") and not state.get("confirmed_at"):
-            todo.append("用户上次没有确认方案（回答：%s），按用户意见改分镜表后再用 ask_user 确认一次" %
+            todo.append("用户上次没有确认方案（回答：%s），按用户意见改方案节点后再确认一次" %
                         (state.get("answer") or "空"))
         else:
-            todo.append("再用 ask_user 把方案交给用户确认（选项至少有「按方案做」「先只做第一段试试」「我来改方案」），"
-                        "用户确认之前不生成任何图片和视频")
+            todo.append(_agent_skill_gate_ask_hint())
     counter = _AGENT_RUN_GATE_BLOCKS.get()
     if counter is None:
         counter = [0]
         _AGENT_RUN_GATE_BLOCKS.set(counter)
     counter[0] += 1
-    error = "技能「%s」的生成闸门：还不能生成。%s。不花钱的步骤（读视频、写分析、本机深度、审查）可以继续做。" % (
-        gate.get("title") or skill_id, "；".join(todo))
+    error = "技能「%s」的生成闸门：还不能生成。%s。不花钱的步骤（写节点、读画布、审查）可以继续做。" % (
+        title, "；".join(todo))
     if counter[0] >= 2:
         error = ("本轮已被生成闸门拦下 %d 次：换提示词、换参数、换成别的生成工具都会被拦，不要再调用任何生成工具。"
-                 "下一步只能做上面缺的事（写节点 / ask_user）。" % counter[0]) + error
+                 "下一步只能做上面缺的事（写方案节点 / 发问答卡）。" % counter[0]) + error
     return {"ok": False, "tool": tool_name, "code": "skill_gate_blocked", "status_code": 409, "error": error}
 
 
@@ -65742,6 +66056,8 @@ async def _agent_run_producer(req, queue, bus=None):
     chat = req["chat"]
     run_chat_token = _AGENT_RUN_CHAT.set(chat)      # 反图优先用本次 run 的对话模型读图
     if canvas_run:
+        # 默认闸门只在协作档生效（托管 / 自动推进保持「不先反问」）；显式闸门不看这个开关
+        _AGENT_RUN_SKILL_GATE_ON.set(_agent_skill_gate_autonomy_on(_agent_run_autonomy(req)))
         _agent_skill_gate_begin(ctx, instruction)
     _AGENT_BEAT_RUN.set(str(req.get("renderer") or "") == "beat")
     max_steps = _agent_run_normalize_max_steps(req.get("max_steps"))
@@ -66765,13 +67081,11 @@ async def _agent_run_producer(req, queue, bus=None):
                    for r in results[round_results_start:]):
                 gate_skill = _agent_skill_gate_confirm_only(str(context_id or ""))
                 if gate_skill:
-                    gate_title = (AGENT_SKILL_GATES.get(gate_skill) or {}).get("title") or gate_skill
-                    summary_text = ("「%s」的分析和分镜已经写在画布上（「产品结构对比」「分镜表」节点）。"
-                                    "生成要花额度，先请你确认方案。" % gate_title)
-                    _agent_skill_gate_record_ask(_AGENT_SKILL_GATE_CONFIRM_QUESTIONS, summary_text)
+                    summary_text, gate_questions = _agent_skill_gate_confirm_card(gate_skill)
+                    _agent_skill_gate_record_ask(gate_questions, summary_text)
                     emit("message", {"text": summary_text})
                     status = "ok"
-                    message = _agent_message_with_questions(summary_text, _AGENT_SKILL_GATE_CONFIRM_QUESTIONS)
+                    message = _agent_message_with_questions(summary_text, gate_questions)
                     break
             # BEAT：本轮交给画布跑的节点，等它们出结果（或失败）再进下一轮，模型才能看到结果接着做
             def _queued(obj, depth=0):
@@ -67191,6 +67505,11 @@ _agent_engine_manager.bind(
     tidy_layout=lambda req, bus: _agent_codex_tidy_layout(req, bus),
     # 用户可见回复清洗：运行开始 / done 前各读一次画布的「节点 id → 标题」
     canvas_id_titles=lambda canvas_id: _agent_reply_id_titles(canvas_id),
+    # 技能闸门：Codex 的确认卡是回复里的 novai-questions 块，收尾时据此记「已问过方案」；
+    # 运行结束清掉 run 登记。legacy 引擎的同类逻辑在 _agent_run_producer 里。
+    skill_gate_questions=lambda run_id, text: _agent_skill_gate_note_questions(run_id, text),
+    skill_gate_end=lambda run_id: _agent_skill_gate_run_end(run_id),
+    skill_gate_inherit=lambda parent_run_id, run_id: _agent_skill_gate_run_inherit(parent_run_id, run_id),
     log=lambda text: print(text, flush=True),
 )
 
@@ -67357,6 +67676,7 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     # C1/C2：记下这次运行的模型窗口与指令（Codex 的 MCP 子进程没有 _AGENT_RUN_CHAT，只能按 run_id 找回）
     _agent_run_skill_context_remember(run_id, chat, instruction)
     # C4：用户选了技能（skill_id / 市场 skill_ref / 面板技能胶囊）时，事件流先给一行「正在按《xxx》执行」
+    inline_name = ""
     if payload.skill_prompt:
         inline_name = _agent_inline_skill_register(payload.skill_name or "面板技能", payload.skill_prompt, run_id)
         _agent_run_skill_record(run_id, inline_name, payload.skill_name or inline_name)
@@ -67371,6 +67691,11 @@ async def agent_run(payload: AgentRunRequest, request: Request):
                 ref_name = ref[len(prefix):].strip()
                 break
         _agent_run_skill_record(run_id, ref_name, ref_name)
+    # Codex 的工具调用走 MCP（每次请求只带 X-Novai-Run-Id）：运行级挂闸门并登记，
+    # beat-tools 路由据此恢复画布 / 技能上下文；legacy 回落时 producer 会再按 ctx 挂一次（幂等）。
+    _agent_skill_gate_run_begin(run_id, canvas_id, instruction, skill_id,
+                                payload.skill_name or inline_name, payload.skill_ref or "",
+                                bus.get("autonomy") or "collab")
     if _agent_v2_autonomy_enabled():
         _agent_run_state_write(run_id, {"run_id": run_id, "canvas_id": canvas_id,
                                         "autonomy": bus["autonomy"],
@@ -68219,6 +68544,9 @@ _deps.bind(
     AGENT_LOCAL_IMAGE_EXTS=LOCAL_IMAGE_IMPORT_EXTS,
     AGENT_BEAT_DEFER_GEN=_AGENT_BEAT_DEFER_GEN,
     AGENT_MANAGED_SPEND_BLOCK=_agent_managed_spend_block,
+    # 技能生成闸门：beat-tools 每次请求按 run_id 恢复画布 / 技能上下文（Codex 没有 legacy producer 的上下文）
+    AGENT_SKILL_GATE_ENTER=_agent_skill_gate_context_enter,
+    AGENT_SKILL_GATE_EXIT=_agent_skill_gate_context_exit,
 )
 from server.routes.agent_beat_tools import router as _agent_beat_tools_router
 app.include_router(_agent_beat_tools_router)

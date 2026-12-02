@@ -1423,6 +1423,8 @@ async def drive_run(req: Dict[str, Any], bus: Any) -> None:
         _record_run_stats(req if isinstance(req, dict) else {}, outcome)
         # 快照表兜底清理：正常路径由 _release_multi_agent_run 弹出，早期回落也要清
         _RUN_MULTI_AGENT.pop(str((req if isinstance(req, dict) else {}).get("run_id") or ""), None)
+        # 技能闸门的 run 登记（画布 / 技能）跟着运行结束一起清，避免内存越积越多
+        _dep_call("skill_gate_end", str((req if isinstance(req, dict) else {}).get("run_id") or ""))
 
 
 async def _drive_run_inner(req: Dict[str, Any], bus: Any,
@@ -1613,6 +1615,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
                     payload["text"] = _clean_reply_text(
                         payload.get("text") or "", (runner or {}).get("id_titles") or {})
                     runner["last_message"] = str(payload.get("text") or "")
+                    # 技能闸门：这一段的正文里如果带了 novai-questions 确认卡，先记下来
+                    # （done 里的 message 会被裁剪到 2000 字，卡片在末尾时可能看不到）
+                    _dep_call("skill_gate_questions", run_id, payload.get("text") or "")
                 _publish(bus, event.name, payload)
                 continue
             payload.setdefault("run_id", run_id)
@@ -1663,6 +1668,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
             _dep_call("enrich_failure", bus, payload)
             reply_text = str(payload.get("message") or runner.get("last_message") or "")
             if reply_text:
+                # 技能闸门：回复里带了 novai-questions 确认卡 → 记「方案已交给用户确认」
+                _dep_call("skill_gate_questions", run_id, reply_text)
                 record = {"role": "assistant", "text": reply_text, "run_id": run_id,
                           "took": max(0.0, (time.time() - began))}
                 for key in ("error_detail", "model_health"):
