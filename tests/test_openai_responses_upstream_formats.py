@@ -221,6 +221,81 @@ def test_passthrough_stream_error_becomes_failed_event(upstream):
     assert "429" in events[-1]["data"]["response"]["error"]["message"]
 
 
+# ── D3 补充：没声明 responses_api 时只放「平台 + 模型族」（2026-12-02 直连实测）──
+# APIMart / gpt-6.2-astra：/v1/responses + function tools + reasoning.effort=low 返回 200；
+# 同一组合在 /v1/chat/completions 被 400 拒（上游让改用 /v1/responses 或把 effort 设为 none）。
+
+def _gpt6_payload(stream=False):
+    payload = _responses_payload(stream)
+    payload["model"] = "test-provider/gpt-6.2-astra"
+    return payload
+
+
+def test_gpt6_family_on_apimart_passes_through_without_declaration(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    call_create(_gpt6_payload())
+    call = upstream["calls"][0]
+    assert call["url"] == UPSTREAM_URL + "/responses"
+    body = call["body"]
+    assert body["model"] == "gpt-6.2-astra"
+    assert body["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert "messages" not in body, "gpt-6 族不能再被转成 chat"
+
+
+def test_gpt6_stream_on_apimart_forwards_bytes(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    raw = 'event: response.completed\ndata: {"type":"response.completed"}\n\n'
+    upstream["stream_chunks"] = [[raw.encode("utf-8")]]
+    upstream["stream"] = [{"status_code": 200}]
+    text = collect_stream(call_create(_gpt6_payload(stream=True)))
+    assert text == raw, "透传流的字节必须原样，Codex 只认 Responses 事件"
+
+
+def test_other_models_on_apimart_stay_on_chat(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"choices": [{"message": {"content": "ok"},
+                                                     "finish_reason": "stop"}], "usage": {}})]
+    call_create(_responses_payload())  # 默认 model=test-model
+    assert upstream["calls"][0]["url"] == UPSTREAM_URL + "/chat/completions"
+
+
+def test_gpt6_family_stays_on_chat_for_undeclared_platforms(upstream):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "openai"}
+    upstream["post"] = [_json_response({"choices": [{"message": {"content": "ok"},
+                                                     "finish_reason": "stop"}], "usage": {}})]
+    call_create(_gpt6_payload())
+    assert upstream["calls"][0]["url"] == UPSTREAM_URL + "/chat/completions", \
+        "没实测证据的平台不许按模型名猜"
+
+
+def test_switch_off_beats_family_rule(upstream, monkeypatch):
+    monkeypatch.setenv(formats.ENV_RESPONSES_PASSTHROUGH, "off")
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"choices": [{"message": {"content": "ok"},
+                                                     "finish_reason": "stop"}], "usage": {}})]
+    call_create(_gpt6_payload())
+    assert upstream["calls"][0]["url"] == UPSTREAM_URL + "/chat/completions", \
+        "环境开关 off 必须一票否决，线上能紧急退回"
+
+
+def test_family_rule_matches_only_known_family_and_platform():
+    apimart = {"id": PROVIDER_ID, "protocol": "apimart"}
+    for model in ("gpt-6", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra",
+                  "apimart/gpt-6.2-astra"):
+        assert formats.responses_passthrough_for(apimart, model) is True, model
+    for model in ("gpt-60", "gpt-6x", "gpt-5.6-luna", "test-model", ""):
+        assert formats.responses_passthrough_for(apimart, model) is False, model
+    assert formats.responses_passthrough_for({"protocol": "openai"}, "gpt-6.2-astra") is False
+    assert formats.responses_passthrough_for({}, "gpt-6.2-astra") is False
+    # 声明了 responses_api 的平台不受模型族限制
+    assert formats.responses_passthrough_for(
+        {"protocol": "openai", "protocol_fields": {"responses_api": "1"}}, "any-model") is True
+
+
+
 # ── D6：原生 web_search 映射 ─────────────────────────────────────────────
 
 def test_web_search_tool_mapped_when_declared(upstream):

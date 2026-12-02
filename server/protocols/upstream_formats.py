@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """上游平台的能力声明与全局开关（D3 Responses 透传 / D4 Claude Messages / D6 原生搜索）。
 
-平台配置里没有这些字段时一律按「不支持」处理，老配置原样继续走 chat 转换层。
+平台配置里没有这些字段时一律按「不支持」处理，老配置原样继续走 chat 转换层；
+唯一例外是直连实测过 /v1/responses 的「平台 + 模型族」（见 RESPONSES_FUNCTION_TOOLS_FAMILIES）。
 main.py 的 normalize_provider 只保存它认识的字段，所以能力声明有两个读法：
 1) 平台 dict 的显式字段（responses_api / messages_api / native_web_search）——加载器能带上来时最直接；
 2) 平台 dict 的 protocol_fields（设置页 / 协议更新包能原样保存的字符串键值），键名同上。
@@ -11,6 +12,7 @@ main.py 的 normalize_provider 只保存它认识的字段，所以能力声明�
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict
 
 from server.protocols import thinking
@@ -63,6 +65,39 @@ def responses_passthrough_enabled(provider: Any) -> bool:
     if mode == SWITCH_ON:
         return True
     return provider_flag(provider, FLAG_RESPONSES_API)
+
+
+# 平台没声明 responses_api 时，只有「直连实测过 /v1/responses 可用」的平台 + 模型族才走透传。
+# 2026-12-02 实测（APIMart / gpt-6.2-astra）：/v1/responses + tools + reasoning.effort=low 返回 200；
+# 同一组合在 /v1/chat/completions 被 400 拒，上游原话是「To use function tools, use /v1/responses
+# or set reasoning_effort to 'none'」。没实测过的平台不按模型名猜，仍等平台声明 responses_api。
+RESPONSES_FUNCTION_TOOLS_FAMILIES = (
+    (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", ("apimart",)),
+)
+_FAMILY_RULES = tuple((re.compile(pattern), protocols)
+                      for pattern, protocols in RESPONSES_FUNCTION_TOOLS_FAMILIES)
+
+
+def responses_passthrough_for(provider: Any, model: Any) -> bool:
+    """D3 的按模型入口：平台声明了就全量透传；没声明时只放已实测的「平台 + 模型族」。
+
+    环境开关 off 仍然一票否决，用来线上紧急退回 chat 转换层。
+    """
+    mode = _switch(ENV_RESPONSES_PASSTHROUGH)
+    if mode == SWITCH_OFF:
+        return False
+    if responses_passthrough_enabled(provider):
+        return True
+    if not isinstance(provider, dict):
+        return False
+    protocol = str(provider.get("protocol") or "").strip().lower()
+    name = str(model or "").strip().lower()
+    if not protocol or not name:
+        return False
+    for pattern, protocols in _FAMILY_RULES:
+        if protocol in protocols and pattern.search(name):
+            return True
+    return False
 
 
 def messages_api_enabled(provider: Any) -> bool:

@@ -1884,8 +1884,9 @@ async def create_response(request: Request, authorization: str = Header(default=
                                 headers={"WWW-Authenticate": "Bearer"})
 
     _secrets = request_secrets()
-    # D3：上游本身就是 Responses 接口（平台声明 responses_api）时原样透传，不再转 chat
-    if engine_formats.responses_passthrough_enabled(provider_config):
+    # D3：上游本身就是 Responses 接口时原样透传，不再转 chat。除了平台声明 responses_api，
+    # gpt-6 家族在 APIMart 上「函数工具 + 思考档位」也只有 /v1/responses 能通（chat 会被 400 拒）。
+    if engine_formats.responses_passthrough_for(provider_config, model):
         return await passthrough_responses(base, headers, model, payload, provider_config,
                                            _secrets, run_id, provider_id)
     # D4：Claude 系模型 + 平台声明 messages_api 时走 Anthropic /v1/messages
