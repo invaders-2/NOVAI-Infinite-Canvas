@@ -10,6 +10,7 @@ import {
   type CameraParams, type ImageOutputFormat, type MjParams, type ModelSpec,
 } from "../model";
 import { ratioDisplayLabel } from "../originalRatio";
+import { isAdaptiveRatio } from "../mediaFit";
 import type { AgentTaskPlan } from "../backend/types";
 
 export type PlanStep = AgentTaskPlan["steps"][number];
@@ -277,6 +278,23 @@ export function planVideoRatio(raw: unknown): string {
   return /^(auto|adaptive|自适应)$/i.test(text) ? "adaptive" : text;
 }
 
+/** 「原图比例」在模型清单里有 auto / 自适应 / adaptive 几种写法，判断是否同一个值时按同一档处理 */
+export function samePlanRatio(a: unknown, b: unknown): boolean {
+  if (isAdaptiveRatio(a) && isAdaptiveRatio(b)) return true;
+  return String(a ?? "").trim() === String(b ?? "").trim();
+}
+
+/**
+ * 「原图比例」归一成模型清单里实际写的那一档（清单用 auto、节点用自适应这种混写不丢选择）；
+ * 清单没声明原图比例也保留用户的选择，按接口口径写成 auto / adaptive。其它比例原样返回。
+ */
+export function planRatioValue(kind: PlanKind, ratio: unknown, ratios: Array<string | undefined> = []): string {
+  const text = String(ratio ?? "").trim();
+  if (!isAdaptiveRatio(text)) return text;
+  const declared = (ratios || []).map((value) => String(value ?? "").trim()).find((value) => isAdaptiveRatio(value));
+  return declared || (kind === "video" ? "adaptive" : "auto");
+}
+
 export function videoRatioOptions(spec: ModelSpec | undefined, current = ""): string[] {
   const declared = spec && Array.isArray(spec.ratios);
   const list = declared ? (spec!.ratios || []).map(planVideoRatio).filter(Boolean) : [];
@@ -318,7 +336,10 @@ export function readPlanParams(step: PlanStep, kind: PlanKind, models: ModelSpec
   const spec = findPlanModel(models, kind, provider, model);
   const fallback = models.find((m) => m.kind === kind);
   const chosen = spec || fallback;
-  const ratio = kind === "video" ? planVideoRatio(source.ratio || "adaptive") : String(source.ratio || "1:1");
+  // 原图比例的写法可能和模型清单不一致（节点上是「自适应」、清单写 auto）：先归一，卡片高亮和写回才对得上
+  const ratio = planRatioValue(kind,
+    kind === "video" ? planVideoRatio(source.ratio || "adaptive") : String(source.ratio || "1:1"),
+    kind === "image" ? imageRatioOptions(chosen) : videoRatioOptions(chosen));
   // 分辨率：步骤里没写、或写的值不在该模型的档位里（换过模型 / 旧数据）→ 回落到模型第一档，不能显示空白
   const resolution = kind === "image" ? imageResolutionFor(chosen, source) : videoResolutionFor(chosen, source);
   const rows = Array.isArray(args.rows) ? args.rows.length : 0;
@@ -591,7 +612,12 @@ export function patchPlanStep(step: PlanStep, kind: PlanKind, models: ModelSpec[
   let audio = patch.audio !== undefined ? patch.audio : current.audio;
   if (optionSpec) {
     const ratios = kind === "image" ? imageRatioOptions(optionSpec) : videoRatioOptions(optionSpec);
-    if (ratios.length && !ratios.includes(ratio)) ratio = ratios[0];
+    // 原图比例不能因为清单里写的是 auto、行里是「自适应」就被夹成第一档（1:1 方图）；
+    // 归一成清单实际写的那一档，清单没声明也保留用户的选择。
+    const want = isAdaptiveRatio(ratio) ? planRatioValue(kind, ratio, ratios) : ratio;
+    if (isAdaptiveRatio(want) && !ratios.some((item) => isAdaptiveRatio(item))) ratio = want;
+    else if (ratios.length && !ratios.some((item) => samePlanRatio(item, want))) ratio = ratios[0];
+    else if (isAdaptiveRatio(want)) ratio = want;
     if (kind === "image") {
       const sizes = imageResolutionOptions(optionSpec);
       if (sizes.length && !sizes.includes(resolution)) resolution = sizes[0];
@@ -802,7 +828,12 @@ export function clampRowParams(kind: PlanKind, row: ApproveRow, spec: ModelSpec 
   if (!spec) return {};
   const out: Partial<ApproveRow> = {};
   const ratios = kind === "image" ? imageRatioOptions(spec) : videoRatioOptions(spec);
-  if (ratios.length && !ratios.includes(kind === "image" ? row.ratio : planVideoRatio(row.ratio))) out.ratio = ratios[0];
+  // 换模型不能把「原图比例」收成第一档（很多模型第一档就是 1:1，等于偷偷改回方图）
+  const current = kind === "image" ? row.ratio : planVideoRatio(row.ratio);
+  const want = isAdaptiveRatio(current) ? planRatioValue(kind, current, ratios) : current;
+  if (isAdaptiveRatio(want) && !ratios.some((item) => isAdaptiveRatio(item))) { if (want !== row.ratio) out.ratio = want; }
+  else if (ratios.length && !ratios.some((item) => samePlanRatio(item, want))) out.ratio = ratios[0];
+  else if (isAdaptiveRatio(want) && want !== row.ratio) out.ratio = want;
   if (kind === "image") {
     const sizes = imageResolutionOptions(spec);
     if (sizes.length && !sizes.includes(row.resolution)) out.resolution = sizes[0];

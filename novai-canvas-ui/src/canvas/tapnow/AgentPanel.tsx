@@ -174,6 +174,7 @@ import { SlashPalette, type SlashCommand } from "../canvas-next/agent/SlashPalet
 import { suggestionsForKind } from "../canvas-next/agent/suggestions";
 import type { AutonomyBudget } from "../canvas-next/agent/AutonomyCard";
 import { countGroupQueue } from "../canvas-next/agent/planParams";
+import { nextPlanFold, planFoldInitial, togglePlanFold } from "../canvas-next/agent/planFold";
 import { GenerationCard } from "../canvas-next/agent/GenerationCard";
 import { GenerationThumbs } from "../canvas-next/agent/GenerationThumbs";
 import type { AgentRegenerateItem, AgentTaskPlan, AgentTaskSnapshot } from "../canvas-next/backend/types";
@@ -2728,7 +2729,21 @@ function ErrorDetailBlock({ text }: { text: string }) {
 function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, onSuggest, onSkillInstallConfirm, onSkillInstallCancel, onQa, onApprovePlan, onRegenerate, onRetryStep }: MsgProps) {
   const nw = isNew ? " new" : "";
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [planOpen, setPlanOpen] = useState(false);
+  // 待生成卡（kind=generation）在消息出现时默认展开；用户点过「收起」后不再自动弹开。
+  // 状态放在这条消息自己的组件里（planOpen 每条消息一份），历史消息按同一个规则初始化。
+  const planFold = useRef(planFoldInitial(m.task?.plan?.kind));
+  const [planOpen, setPlanOpen] = useState(planFold.current.open);
+  const planKind = m.task?.plan?.kind;
+  useEffect(() => {
+    const next = nextPlanFold(planFold.current, planKind);
+    if (next === planFold.current) return;
+    planFold.current = next;
+    setPlanOpen(next.open);
+  }, [planKind, m.task?.taskId]);
+  const togglePlanOpen = () => {
+    planFold.current = togglePlanFold(planFold.current);
+    setPlanOpen(planFold.current.open);
+  };
   const [searchOpen, setSearchOpen] = useState(false);
   const [imagesOpen, setImagesOpen] = useState(false);
   /** 复制助手消息：正文原样，这条消息给出的结果节点（results / 审查卡 items）一起进剪贴板载荷（助手消息没有本轮技能） */
@@ -2888,7 +2903,7 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
       <button className="ap2-done-link" type="button" title="撤销这次的全部改动" onClick={() => void undoRun()}>撤销</button>
     </div> : null}
     {m.task?.plan && TASK_UI_SETTLED.has(m.task.status) ? <div className="ap2-foldrow">
-      <button className="ap2-fold" type="button" aria-expanded={planOpen} data-plan-toggle onClick={() => setPlanOpen((v) => !v)}>
+      <button className="ap2-fold" type="button" aria-expanded={planOpen} data-plan-toggle data-plan-kind={m.task.plan.kind || ""} onClick={togglePlanOpen}>
         <Icon name={m.task.plan.kind === "generation" ? "sparkle" : "layers"} size="xs" />
         <span title={m.task.plan.summary || undefined}>{m.task.plan.kind === "generation" ? "待生成 " + ((m.task.plan.nodes || []).filter((n) => n.kind === "image" || n.kind === "video").reduce((sum, n) => sum + Math.max(1, Number((n as { rows?: number }).rows) || 1), 0) || (m.task.plan.steps || []).length) + " 张 · 设置并执行" : "方案 · " + (m.task.plan.steps || []).length + " 步"}</span>
         <span className="ap2-fold-hint">{planOpen ? "收起" : "展开"}</span>

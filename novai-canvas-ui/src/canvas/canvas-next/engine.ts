@@ -109,14 +109,13 @@ export function buildRequest(store: CanvasStore, node: CanvasNode, row?: BatchRo
   if (!row && (node.kind === "image" || node.kind === "video") && isAdaptiveRatio((eff as { ratio?: string }).ratio)) {
     const adaptive = eff as { ratio?: string; size?: string; resolution?: string; sourceSize?: string };
     // @本节点优先：面板可能已经按上游第一张写过 sourceSize，这里要用本节点这张图重新覆盖；
-    // 没有 @ 时才沿用面板写下的值 / 上游兜底。
+    // 量不到源图（远程素材还没量过）时保留 params.sourceSize 原值，交给面板 / 后端兜底。
     const selfBox = selfSend ? (selfSeedBox ? { url: String(selfSendUrl || ""), ...selfSeedBox } : selfBoxOf(node, selfSendUrl)) : null;
-    if (selfBox || !/^\d+x\d+$/i.test(String(adaptive.sourceSize || "").trim())) {
-      const tier = String(adaptive.resolution || adaptive.size || "1K");
-      const box = selfBox || sourceBoxInDoc(doc, node, node.kind);
-      const explicit = box ? sourceSizeForTier(box, tier) : "";
-      if (explicit) eff = { ...(eff as Record<string, unknown>), sourceSize: explicit, size: explicit } as typeof eff;
-    }
+    const tier = String(adaptive.resolution || adaptive.size || "1K");
+    // 拿到真实源图就按它重算：节点上残留的旧 sourceSize（上一次 1:1 / 换了参考图）不能盖过这一版的实际参考图
+    const box = selfBox || sourceBoxInDoc(doc, node, node.kind, { grouped: true });
+    const explicit = box ? sourceSizeForTier(box, tier) : "";
+    if (explicit) eff = { ...(eff as Record<string, unknown>), sourceSize: explicit, size: explicit } as typeof eff;
   }
   // 原图比例（自适应）在批量行里拿不到源图：row.media 的图不是节点 doc 输入，wantedRatio 只能看出 1:1。
   // 这里按「这一行第一张图的真实像素」算显式 WxH（再回落生成节点自己的上游图），写进该行 params.sourceSize/size。
@@ -130,7 +129,7 @@ export function buildRequest(store: CanvasStore, node: CanvasNode, row?: BatchRo
     });
     let explicit = batchSourceSize(sized, tier);
     if (!explicit) {
-      const box = sourceBoxInDoc(doc, node, node.kind);
+      const box = sourceBoxInDoc(doc, node, node.kind, { grouped: true });
       explicit = box ? sourceSizeForTier(box, tier) : "";
     }
     if (explicit) eff = { ...(eff as Record<string, unknown>), sourceSize: explicit, ...(node.kind === "image" ? { size: explicit } : {}) } as typeof eff;
