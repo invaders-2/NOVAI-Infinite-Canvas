@@ -1120,6 +1120,17 @@ def status() -> Dict[str, Any]:
         rows.append(info)
     avail = availability(None)
     source = codex_source()
+    detail = str(avail.get("detail") or "")
+    # 组件缺失时用安全摘要替换技术性 detail（只在这里换，运行期 engine_fallback 的 detail 不动）
+    if str(avail.get("reason") or "") == "codex_not_found":
+        summary = _dep("component_summary")
+        if callable(summary):
+            try:
+                text = str(summary() or "").strip()
+                if text:
+                    detail = text
+            except Exception as exc:
+                _log("[engine] 组件缺失摘要读取失败：%r" % (exc,))
     return {
         # 老字段 forced 保留；requested 是本次真正会用的引擎（默认 codex）
         "forced": forced_engine(),
@@ -1128,7 +1139,7 @@ def status() -> Dict[str, Any]:
             "available": bool(avail.get("available")),
             "path": str(source.get("bin") or codex_binary()),
             "reason": avail.get("reason") or "",
-            "detail": avail.get("detail") or "",
+            "detail": detail,
             # 新增：当前用的哪一份（中文标签）+ 版本号 + 组件版本 + 随包版本
             "source": str(source.get("source") or engine_config.SOURCE_NONE),
             "source_label": str(source.get("source_label") or ""),

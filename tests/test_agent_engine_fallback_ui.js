@@ -29,7 +29,7 @@ async function main() {
     const fallback = (reason, detail) => snap([{ eventType: 'engine_fallback', safePayload: { requested: 'codex', engine: 'legacy', reason, detail } }]);
 
     const found = task.taskEngineFallback(fallback('codex_not_found', '找不到 codex 可执行文件'));
-    assert.deepStrictEqual(found, { reason: 'codex_not_found', text: '缺少新版助手组件' }, 'reason 代码映射成中文');
+    assert.deepStrictEqual(found, { reason: 'codex_not_found', text: '助手组件未就绪，请在设置里安装或修复' }, 'reason 代码映射成中文');
     assert.ok(!/Codex/i.test(found.text), '完成行灰字里不能出现 Codex');
 
     for (const reason of ['no_model', 'local_token_missing', 'codex_handshake_failed', 'codex_spawn_failed', 'forced_legacy']) {
@@ -58,13 +58,17 @@ async function main() {
     const engine = await import(pathToFileURL(path.join(root, 'web/src/shell/settings/engineStatus.js')).href);
     assert.deepStrictEqual(
         engine.engineStatusView({ requested: 'codex', codex: { available: true, reason: '' } }),
-        { engine: 'codex', label: '新引擎', reason: '' },
+        { engine: 'codex', label: '新引擎', reason: '', code: '', needsComponent: false },
         '可用时显示新引擎'
     );
     const legacy = engine.engineStatusView({ requested: 'codex', codex: { available: false, reason: 'codex_not_found' } });
     assert.strictEqual(legacy.label, '旧版', '不可用时显示旧版');
-    assert.ok(legacy.reason.includes('缺少新版助手组件'), '旧版要带中文原因');
+    assert.strictEqual(legacy.code, 'codex_not_found', '保留 reason 代码给修复入口判断');
+    assert.strictEqual(legacy.needsComponent, true, '组件缺失才显示安装 / 修复');
+    assert.ok(legacy.reason.includes('助手组件未就绪'), '旧版要带中文原因');
     assert.ok(!/Codex/i.test(legacy.reason), '原因里不能出现 Codex');
+    assert.strictEqual(engine.engineStatusView({ requested: 'codex', codex: { available: false, reason: 'no_model' } }).needsComponent, false, '别的失败原因不显示组件安装');
+    assert.strictEqual(engine.engineStatusView({ requested: 'codex', codex: { available: true } }).needsComponent, false, '可用时不显示组件安装');
     const forced = engine.engineStatusView({ forced: 'legacy', requested: 'legacy', codex: { available: false, reason: 'forced_legacy' } });
     assert.strictEqual(forced.label, '旧版', '手动切旧版显示旧版');
     assert.ok(forced.reason.includes('切换'), '手动切旧版要说明是用户选择');
@@ -81,7 +85,50 @@ async function main() {
     assert.ok(statusCss.includes('var(--ink-3)'), '引擎状态用灰色小字');
     assert.ok(!/border/.test(statusCss), '引擎状态不画边框 / 发丝线');
 
-    console.log('[PASS] 引擎回退：完成行灰字 / 设置页引擎状态 / 原因中文且不含 Codex');
+    // ---- 4. 组件修复通道：状态模型 / 安装文案 / 设置页入口 ----
+    const repair = engine.componentRepairView({
+        engine: { available: false, reason: 'codex_not_found' },
+        reason: 'codex_not_found',
+        summary: '随包组件未找到；在线组件未安装；上次补下载失败：网络不可用',
+        component: { installed: false, version: '' },
+        resolved: { source: 'none', source_label: '未找到' },
+        bundled: { present: false },
+        expected_version: '0.139.0-r2',
+        can_install: true,
+        backfill: { running: false, last_result: { ok: false, at: 123, reason: '网络不可用', attempts: [{ source: 'env', ok: false, reason: '网络不可用' }] } },
+    });
+    assert.strictEqual(repair.installed, false, '组件未装');
+    assert.strictEqual(repair.lastFailed, true, '最近一次安装失败');
+    assert.strictEqual(repair.lastReason, '网络不可用', '失败原因只取后端人话');
+    assert.strictEqual(repair.canInstall, true, '没有安装任务时可以安装');
+    const installedRepair = engine.componentRepairView({ component: { installed: true, version: '0.139.0-r2' }, resolved: { source_label: '在线升级组件' } });
+    assert.strictEqual(installedRepair.sourceLabel, '在线升级组件', '来源用后端人话标签');
+    assert.deepStrictEqual(repair.attempts, [{ source: 'env', ok: false, reason: '网络不可用' }], '按来源保留 attempts');
+    assert.strictEqual(engine.componentInstallLabel({ running: true }), '正在安装…');
+    assert.strictEqual(engine.componentInstallLabel({ installed: true }), '重新安装');
+    assert.strictEqual(engine.componentInstallLabel({}), '安装 / 修复');
+    assert.ok(engine.componentInstallMessage({ started: true }).includes('自动启用'), '开始安装要提示稍后自动可用');
+    assert.strictEqual(engine.componentInstallMessage({ already_running: true }), '正在安装，请稍候');
+    assert.ok(/下载源/.test(engine.componentInstallMessage({ reason: 'no_manifest' })), '没有清单地址给人话原因');
+    const runningRepair = engine.componentRepairView({ backfill: { running: true } });
+    assert.strictEqual(runningRepair.running, true, '轮询能看到安装中');
+    assert.strictEqual(runningRepair.canInstall, false, '安装中不能重复点');
+
+    assert.ok(settings.includes("'/api/agent/engine/component/status'"), '设置页拉组件状态');
+    assert.ok(settings.includes("'/api/agent/engine/component/install'"), '设置页调安装接口');
+    assert.ok(settings.includes('engineState.needsComponent'), '只在组件缺失时出现修复入口');
+    assert.ok(settings.includes('助手组件未就绪'), '修复卡片标题与引擎原因一致');
+    assert.ok(settings.includes('data-engine-component-install'), '安装按钮有可定位标记');
+    assert.ok(settings.includes('data-engine-component-hint'), '安装中有提示');
+    assert.ok(settings.includes('data-engine-component-error'), '失败原因有可定位标记');
+    assert.ok(settings.includes('componentRepairView'), '用统一状态映射');
+    assert.ok(settings.includes('startRepairPolling'), '安装后轮询状态');
+    assert.ok(settings.includes('onUnmounted(stopRepairPolling)'), '离页停止轮询');
+    const repairNote = (settings.match(/\.engine-repair-note\s*\{[^}]*\}/) || [''])[0];
+    assert.ok(repairNote.includes('var(--ink-3)'), '修复提示用灰色小字');
+    assert.ok(!/border/.test(repairNote), '修复提示不画边框 / 发丝线');
+
+    console.log('[PASS] 引擎回退：完成行灰字 / 设置页引擎状态 / 组件修复入口 / 原因中文且不含 Codex');
 }
 
 main().catch((error) => {

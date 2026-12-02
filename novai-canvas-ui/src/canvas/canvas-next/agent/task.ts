@@ -508,7 +508,7 @@ export function modelShortName(ref: string): string {
 /** 退回旧版引擎的原因：只认后端给的 reason 代码，detail 可能带内部组件名，不直接展示 */
 const FALLBACK_REASON_TEXT: Record<string, string> = {
   forced_legacy: "已在设置里切换为旧版",
-  codex_not_found: "缺少新版助手组件",
+  codex_not_found: "助手组件未就绪，请在设置里安装或修复",
   codex_home_failed: "新版助手准备失败",
   codex_spawn_failed: "新版助手启动失败",
   codex_handshake_failed: "新版助手连接失败",

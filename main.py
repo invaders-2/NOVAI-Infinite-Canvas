@@ -4719,7 +4719,11 @@ def bundled_codex_available(env: Optional[Dict[str, str]] = None) -> bool:
 
 def codex_component_backfill(sources: Optional[List[str]] = None,
                              log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
-    """按清单补下载（同步、可单测）：成功即停，失败只返回原因，绝不抛异常。"""
+    """按清单补下载（同步、可单测）：成功即停，失败只返回原因，绝不抛异常。
+
+    attempts 里同时留 code / reason：状态接口只回这两项和打过码的 detail，
+    原始地址与临时路径只进日志（见 component.public_detail）。
+    """
     from server.agent_engine import component as engine_component
     note = log or (lambda text: print(f"[update] {text}", flush=True))
     attempts: List[Dict[str, Any]] = []
@@ -4730,31 +4734,95 @@ def codex_component_backfill(sources: Optional[List[str]] = None,
             result = engine_component.ensure_component(_DATA_ROOT, url, log=note)
         except Exception as exc:  # noqa: BLE001 —— 补下载失败不影响更新结果
             logging.exception("补下载 Codex 组件异常（%s）：%s", source, exc)
-            attempts.append({"source": source, "ok": False, "detail": str(exc)})
+            attempts.append({"source": source, "ok": False, "code": "exception",
+                             "reason": engine_component.failure_reason("exception", str(exc)),
+                             "detail": engine_component.public_detail(str(exc))})
             continue
-        attempts.append({"source": source, "ok": bool(result.get("ok")),
-                         "detail": str(result.get("detail") or "")})
-        if result.get("ok"):
+        ok = bool(result.get("ok"))
+        code = "" if ok else str(result.get("code") or "")
+        detail = str(result.get("detail") or "")
+        attempts.append({"source": source, "ok": ok, "code": code,
+                         "reason": "" if ok else engine_component.failure_reason(code, detail),
+                         "detail": engine_component.public_detail(detail)})
+        if ok:
             note(f"Codex 组件已就绪（来源 {source}）：{result.get('path') or ''}")
             return {"ok": True, "source": source, "path": str(result.get("path") or ""),
                     "attempts": attempts}
     detail = "；".join(f"{row['source']}：{row['detail']}" for row in attempts if not row["ok"])
+    failed = [row for row in attempts if not row["ok"]]
+    last = failed[-1] if failed else {}
     note(f"补下载 Codex 组件失败（下次再试）：{detail or '没有可用清单地址'}")
-    return {"ok": False, "source": "", "path": "", "attempts": attempts, "detail": detail}
+    return {"ok": False, "source": "", "path": "", "attempts": attempts, "detail": detail,
+            "code": str(last.get("code") or ""),
+            "reason": str(last.get("reason") or "")}
 
 
 def _run_codex_component_backfill(sources: Optional[List[str]] = None) -> None:
+    """后台线程主体：跑完补下载后把结果落盘，并结束「安装中」标记。"""
+    result = None  # type: Optional[Dict[str, Any]]
     try:
-        codex_component_backfill(sources)
+        result = codex_component_backfill(sources)
+        record_codex_backfill_result(result)
     except Exception as exc:  # noqa: BLE001 —— 后台线程里的兜底：只记日志
         logging.exception("后台补下载 Codex 组件失败：%s", exc)
+        record_codex_backfill_result({"ok": False, "attempts": [],
+                                      "detail": str(exc)})
+    finally:
+        _finish_component_job(result)
+
+
+# 后台补下载的进程内状态：设置页轮询「安装中 / 最近结果」，同时挡住并发下两次。
+_COMPONENT_JOB_LOCK = Lock()
+_COMPONENT_JOB = {"running": False, "started_at": 0.0, "finished_at": 0.0,
+                  "tag": "", "sources": [], "last_result": None}
+
+
+def _begin_component_job(tag: str, sources: List[str]) -> bool:
+    with _COMPONENT_JOB_LOCK:
+        if _COMPONENT_JOB.get("running"):
+            return False
+        _COMPONENT_JOB.update(running=True, started_at=time.time(), finished_at=0.0,
+                              tag=str(tag or ""), sources=list(sources or []),
+                              last_result=None)
+        return True
+
+
+def _finish_component_job(result: Optional[Dict[str, Any]] = None) -> None:
+    with _COMPONENT_JOB_LOCK:
+        _COMPONENT_JOB.update(running=False, finished_at=time.time(),
+                              last_result=result if isinstance(result, dict) else None)
+
+
+def component_job_snapshot() -> Dict[str, Any]:
+    """安装任务快照（不返回数据目录 / 下载地址）。"""
+    with _COMPONENT_JOB_LOCK:
+        return {"running": bool(_COMPONENT_JOB.get("running")),
+                "started_at": float(_COMPONENT_JOB.get("started_at") or 0.0),
+                "finished_at": float(_COMPONENT_JOB.get("finished_at") or 0.0),
+                "tag": str(_COMPONENT_JOB.get("tag") or ""),
+                "sources": list(_COMPONENT_JOB.get("sources") or [])}
+
+
+def reset_component_job_for_tests() -> None:
+    """单测用：清掉「安装中」标记，避免假的线程主体把状态留在 running。"""
+    with _COMPONENT_JOB_LOCK:
+        _COMPONENT_JOB.update(running=False, started_at=0.0, finished_at=0.0,
+                              tag="", sources=[], last_result=None)
 
 
 def _spawn_codex_backfill(sources: Optional[List[str]] = None, tag: str = "update") -> bool:
-    """更新收尾与启动自检共用：起 daemon 线程，不阻塞调用方，也不弹窗。"""
-    thread = Thread(target=_run_codex_component_backfill, args=(list(sources or FALLBACK_SOURCES),),
-                    name="codex-component-backfill", daemon=True)
-    thread.start()
+    """更新收尾 / 启动自检 / 手动修复共用：起 daemon 线程，不阻塞调用方，也不弹窗。"""
+    planned = list(sources or FALLBACK_SOURCES)
+    if not _begin_component_job(tag, planned):
+        print(f"[{tag}] 已有助手组件安装任务在跑，跳过重复启动", flush=True)
+        return False
+    try:
+        thread = Thread(target=_run_codex_component_backfill, args=(planned,),
+                        name="codex-component-backfill", daemon=True)
+        thread.start()
+    except Exception:
+        _finish_component_job(None)
+        raise
     print(f"[{tag}] 后台补下载随包 NOVAI agent 组件（下载完之前引擎回落旧版）", flush=True)
     return True
 
@@ -4808,14 +4876,10 @@ def read_codex_backfill_state() -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _record_codex_backfill_attempt() -> None:
-    """落一次尝试时间（失败也算）：节流只挡「重复失败」，不挡第一次。"""
+def _write_codex_backfill_state(state: Dict[str, Any]) -> None:
     path = codex_backfill_state_path()
     if not path:
         return
-    state = read_codex_backfill_state()
-    state["last_attempt_at"] = time.time()
-    state["attempts"] = int(state.get("attempts") or 0) + 1
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.tmp-{os.getpid()}"
@@ -4824,7 +4888,110 @@ def _record_codex_backfill_attempt() -> None:
             handle.write("\n")
         os.replace(tmp, path)
     except OSError as exc:
-        logging.warning("记录 Codex 组件补下载尝试时间失败（不影响启动）：%s", exc)
+        logging.warning("记录 Codex 组件补下载状态失败（不影响使用）：%s", exc)
+
+
+def _record_codex_backfill_attempt() -> None:
+    """落一次尝试时间（失败也算）：节流只挡「重复失败」，不挡第一次。"""
+    if not codex_backfill_state_path():
+        return
+    state = read_codex_backfill_state()
+    state["last_attempt_at"] = time.time()
+    state["attempts"] = int(state.get("attempts") or 0) + 1
+    _write_codex_backfill_state(state)
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _public_backfill_last_result(value: Any) -> Optional[Dict[str, Any]]:
+    """状态接口只回打过码的最近结果（旧状态文件 / 手改文件也过一遍）。"""
+    if not isinstance(value, dict):
+        return None
+    from server.agent_engine import component as engine_component
+    attempts = []  # type: List[Dict[str, Any]]
+    for row in value.get("attempts") or []:
+        if not isinstance(row, dict):
+            continue
+        ok = bool(row.get("ok"))
+        detail = engine_component.public_detail(row.get("detail"))
+        code = "" if ok else str(row.get("code") or "")
+        attempts.append({"source": str(row.get("source") or ""), "ok": ok,
+                         "code": code,
+                         "reason": "" if ok else (str(row.get("reason") or "")
+                                                  or engine_component.failure_reason(code, detail)),
+                         "detail": "" if ok else detail})
+    ok = bool(value.get("ok"))
+    detail = engine_component.public_detail(value.get("detail"))
+    code = "" if ok else str(value.get("code") or "")
+    return {
+        "ok": ok,
+        "source": str(value.get("source") or ""),
+        "at": _safe_float(value.get("at")),
+        "reason": "" if ok else (str(value.get("reason") or "")
+                                 or engine_component.failure_reason(code, detail)),
+        "attempts": attempts,
+    }
+
+
+def _summary_last_result(state: Dict[str, Any],
+                         last: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """老版本只记了尝试时间、没记结果：摘要里如实说明，不假装没尝试过。"""
+    if last:
+        return last
+    if _safe_float((state or {}).get("last_attempt_at")) > 0:
+        return {"ok": False, "reason": "旧版本没有记录失败原因"}
+    return None
+
+
+def record_codex_backfill_result(result: Optional[Dict[str, Any]]) -> None:
+    """补下载结束（成功 / 失败）都落一份可读结果，供设置页显示「上次失败原因」。
+
+    只写来源名、稳定失败码、人话原因和打过码的 detail；下载地址 / 绝对路径既不进状态
+    文件，也不进接口 / 界面。
+    """
+    if not codex_backfill_state_path():
+        return
+    from server.agent_engine import component as engine_component
+    state = read_codex_backfill_state()
+    now = time.time()
+    attempts = []  # type: List[Dict[str, Any]]
+    for row in (result or {}).get("attempts") or []:
+        if not isinstance(row, dict):
+            continue
+        ok = bool(row.get("ok"))
+        code = "" if ok else str(row.get("code") or "")
+        detail = engine_component.public_detail(row.get("detail"))
+        attempts.append({"source": str(row.get("source") or ""), "ok": ok,
+                         "code": code,
+                         "reason": "" if ok else (str(row.get("reason") or "")
+                                                  or engine_component.failure_reason(code, detail)),
+                         "detail": "" if ok else detail})
+    ok = bool((result or {}).get("ok"))
+    raw_detail = engine_component.public_detail((result or {}).get("detail"))
+    raw_code = "" if ok else str((result or {}).get("code") or "")
+    reason = "" if ok else (str((result or {}).get("reason") or "")
+                            or engine_component.failure_reason(raw_code, raw_detail))
+    state["last_result"] = {"ok": ok,
+                            "source": str((result or {}).get("source") or ""),
+                            "at": now, "reason": reason,
+                            "code": raw_code, "detail": raw_detail,
+                            "attempts": attempts}
+    state["last_finished_at"] = now
+    if not ok:
+        state["last_failure_at"] = now
+    _write_codex_backfill_state(state)
 
 
 def codex_backfill_throttled(now: Optional[float] = None) -> bool:
@@ -4923,6 +5090,96 @@ def start_codex_component_backfill_on_startup(env: Optional[Dict[str, str]] = No
     print("[Agent] 没有随包自带 / 已安装的引擎组件，启动后台补下载（失败只记日志，下次启动再试）",
           flush=True)
     return _spawn_codex_backfill(list(FALLBACK_SOURCES), tag="Agent")
+
+
+def codex_component_status() -> Dict[str, Any]:
+    """设置页「安装 / 修复」的数据源：已装组件 + 解析来源 + 最近一次补下载结果。
+
+    不联网、不改盘；失败原因只回人话 + 打过码的 detail，绝对路径 / 下载地址不外露。
+    """
+    from server.agent_engine import component as engine_component
+    from server.agent_engine import config as engine_config
+    from server.agent_engine import manager as engine_manager
+    root = str(_DATA_ROOT or "")
+    state = read_codex_backfill_state()
+    last = _public_backfill_last_result(state.get("last_result"))
+    job = component_job_snapshot()
+    avail = engine_manager.availability(None)
+    available = bool(avail.get("available"))
+    reason = "" if available else str(avail.get("reason") or "codex_not_found")
+    resolved = engine_config.codex_source_info(None, root)
+    bundled_path = engine_config.bundled_bin(os.environ)
+    bundled_version = engine_config.bundled_version(os.environ, bundled_path) if bundled_path else ""
+    installed = engine_component.installed_report(root)
+    summary = ""
+    if not available and reason == "codex_not_found":
+        summary = engine_component.missing_component_summary(
+            root, os.environ, _summary_last_result(state, last))
+    return {
+        "ok": True,
+        "engine": {"available": available, "reason": reason},
+        "reason": reason,
+        "summary": summary,
+        "component": installed,
+        "bundled": {"present": bool(bundled_path), "version": bundled_version},
+        "resolved": {"source": str(resolved.get("source") or ""),
+                     "source_label": str(resolved.get("source_label") or ""),
+                     "version": str(resolved.get("version") or "")},
+        "expected_version": engine_component.CODEX_COMPONENT_VERSION,
+        "platform": engine_component.current_platform(),
+        "backfill": {
+            "last_attempt_at": _safe_float(state.get("last_attempt_at")),
+            "attempts": _safe_int(state.get("attempts")),
+            "last_result": last,
+            "throttled": bool(codex_backfill_throttled()),
+            "retry_seconds": CODEX_BACKFILL_RETRY_SECONDS,
+            "auto_plan": codex_backfill_startup_plan(),
+            "running": bool(job.get("running")),
+            "started_at": _safe_float(job.get("started_at")),
+            "finished_at": _safe_float(job.get("finished_at")),
+            "tag": str(job.get("tag") or ""),
+        },
+        "can_install": not bool(job.get("running")),
+    }
+
+
+def start_codex_component_install(sources: Optional[List[str]] = None) -> Dict[str, Any]:
+    """手动「安装 / 修复」：后台线程复用 codex_component_backfill，立刻返回。
+
+    与启动自检不同，这里不看 NOVAI_CODEX_BACKFILL / 是否安装版：用户点了就试一次，
+    也不受 6 小时节流限制。状态与结果由 codex_component_status 轮询。
+    """
+    from server.agent_engine import component as engine_component
+    job = component_job_snapshot()
+    if job.get("running"):
+        return {"started": False, "already_running": True,
+                "message": "正在安装助手组件，请稍候"}
+    try:
+        installed = engine_component.installed_bin(_DATA_ROOT)
+    except Exception:  # noqa: BLE001 —— 探测失败就当没装，交给下载流程自己判
+        installed = ""
+    if installed:
+        return {"started": False, "already_installed": True,
+                "message": "助手组件已就绪，无需重复安装"}
+    planned = list(sources or FALLBACK_SOURCES)
+    if not codex_component_manifest_urls(planned):
+        return {"started": False, "reason": "no_manifest",
+                "message": "没有可用的组件下载源，请检查网络后重试"}
+    _record_codex_backfill_attempt()
+    started = _spawn_codex_backfill(planned, tag="manual")
+    return {"started": bool(started),
+            "already_running": not started,
+            "sources": planned,
+            "message": "已开始下载安装助手组件" if started else "已有安装任务在跑，请稍候"}
+
+
+def _agent_component_missing_summary() -> str:
+    """给 engine status 的 codex.detail 用的安全摘要（只由 manager 在 codex_not_found 时调用）。"""
+    from server.agent_engine import component as engine_component
+    state = read_codex_backfill_state()
+    last = _public_backfill_last_result(state.get("last_result"))
+    return engine_component.missing_component_summary(
+        str(_DATA_ROOT or ""), os.environ, _summary_last_result(state, last))
 
 
 @app.post("/api/update-from-github")
@@ -67510,6 +67767,8 @@ _agent_engine_manager.bind(
     skill_gate_questions=lambda run_id, text: _agent_skill_gate_note_questions(run_id, text),
     skill_gate_end=lambda run_id: _agent_skill_gate_run_end(run_id),
     skill_gate_inherit=lambda parent_run_id, run_id: _agent_skill_gate_run_inherit(parent_run_id, run_id),
+    # 引擎状态里的 codex.detail：codex_not_found 时换成安全摘要（不暴露 URL / 路径）
+    component_summary=_agent_component_missing_summary,
     log=lambda text: print(text, flush=True),
 )
 
@@ -68304,6 +68563,9 @@ async def agent_regenerate(payload: AgentRegenerateRequest, request: Request):
 # --- T05 素材路由接入（依赖全部定义完后才 bind）---
 from server.routes.deps import deps as _deps
 _deps.bind(
+    # 助手组件状态 / 手动安装（设置页「安装 / 修复」；路由模块不 import main）
+    AGENT_COMPONENT_STATUS=codex_component_status,
+    AGENT_COMPONENT_INSTALL=start_codex_component_install,
     # 24 个常量（21 个快照 + 3 个 getter）
     _DATA_ROOT=_DATA_ROOT, BASE_DIR=BASE_DIR, OUTPUT_DIR=OUTPUT_DIR, ASSETS_DIR=ASSETS_DIR,
     ASSET_LIBRARY_DIR=ASSET_LIBRARY_DIR, CANVAS_DIR=CANVAS_DIR, CONVERSATION_DIR=CONVERSATION_DIR,
