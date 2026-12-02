@@ -1,7 +1,7 @@
 import { hostRoot } from "./novaiBridgeRoot";
 import type { CanvasBackend, CanvasTask, ChatMessage, DepthModelStatus, EditRequest, GenEvent, GenRequest, GenResult, LoadedDoc, MattingModelStatus, SavedDoc, UpscaleResult, UpscaleRuntimeStatus } from "./canvas/canvas-next/backend/types";
 import { GenError } from "./canvas/canvas-next/backend/types";
-import { defaultParams, draftActive, draftFinalActive, draftFinalResolution, draftRes, gifFrameFieldsForRequest, mjVideoAnimateMode, mjVideoBatch, mjVideoInputError, mjVideoMotion, mjVideoSpec, mjVideoTier, mjVideoType, outputFormatForRequest, qualityForRequest, ratioWH, specFor, thinkingForRequest, withGen, type GenOutput, type ImageParams, type ModelSpec, type TextParams, type VideoParams } from "./canvas/canvas-next/model";
+import { defaultParams, draftActive, draftFinalActive, draftFinalResolution, draftRes, gifFrameFieldsForRequest, mjVideoAnimateMode, mjVideoBatch, mjVideoInputError, mjVideoMotion, mjVideoSpec, mjVideoTier, mjVideoType, outputFormatForRequest, qualityForRequest, ratioWH, specFor, thinkingForRequest, VMODES, withGen, type GenOutput, type ImageParams, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./canvas/canvas-next/model";
 import { emptyDoc, hasContent, readDoc, sanitizeDoc, type CanvasDoc, type CanvasNode, type NodeKind } from "./canvas/react-canvas/reactCanvasStore";
 import { queueLocalMirror } from "./canvas/canvas-next/localMirror";
 import { clampImageSize, clampMaiSize, indexModelCaps, mergeCapsReferenceCapability, modelCapsKey, modelCapsUi, type ModelCapsItem } from "./canvas/canvas-next/modelCaps";
@@ -941,6 +941,13 @@ export function createNovaiBackend(): CanvasBackend {
         // caps 给了档位映射才发 video_type，没给就发 resolution，由后端按档位推导
         const mjTier = mjVideo ? mjVideoTier(req.model, params.res) : "";
         const mjVideoTypeValue = mjVideo ? mjVideoType(req.model, mjTier, !!mjLast) : "";
+        // 生成方式（VMODES 的接口值，如 reference_to_video）必须随请求下发：后端靠它决定统一视频入口的
+        // omni_reference_task_type。以前只有 MJ 分支带 mode、通用分支不带 → 参考生视频被当成首尾帧，
+        // 超过 2 张图被上游拒收（magi-2: image_urls takes at most 2 images）。
+        // engine 已按有效输入修正过「缺输入」的方式，优先用它的结果；面板按 caps.modes 限制可选项，
+        // 这里再兜一层：模型没声明的方式不发，空着由后端按输入推断（老模型保持原行为）。
+        const videoModeName: VideoMode = req.videoMode?.name || params.mode;
+        const videoModeApi = (req.model.modes || []).includes(videoModeName) ? VMODES[videoModeName]?.api || "" : "";
         const body = mjVideo ? {
           prompt: req.resolvedPrompt,
           provider_id: selected.provider,
@@ -972,6 +979,7 @@ export function createNovaiBackend(): CanvasBackend {
           prompt: req.resolvedPrompt,
           provider_id: selected.provider,
           model: selected.model,
+          ...(videoModeApi ? { mode: videoModeApi } : {}),
           duration: params.dur,
           aspect_ratio: params.ratio,
           ...(declaresResolution ? { resolution: draftStage ? draftRes(params, req.model) : params.res } : {}),

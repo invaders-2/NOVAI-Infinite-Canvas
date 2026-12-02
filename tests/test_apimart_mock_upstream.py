@@ -1150,6 +1150,101 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         asyncio.run(run(duration=5, model="seedance-2.5", nsfw_check=True))
         self.assertNotIn("nsfw_check", last_body())
 
+    def test_omni_reference_task_type_for_multi_image_references(self):
+        """参考生视频被上游拒收的回归（2026-12-02）：>2 张图 / 参考图角色 / 参考视频必须显式声明
+        omni_reference_task_type=reference；1–2 张首帧尾帧保持首尾帧语义。
+
+        上游口径（magi-2 400 原文）：image_urls takes at most 2 images (first frame, last frame);
+        to use more images as references, set omni_reference_task_type=reference (up to 10 images)。
+        """
+
+        async def run(model="magi-2", mode="", images=None, videos=None, duration=5,
+                      ratio="16:9", resolution="1080p"):
+            payload = main.CanvasVideoRequest(
+                prompt="mock reference", provider_id=self.provider_id, model=model,
+                duration=duration, aspect_ratio=ratio, resolution=resolution, mode=mode,
+                images=images or [], videos=videos or [])
+            return await main._canvas_video_run_unlimited(payload)
+
+        def last_body():
+            posts = [item for item in self.requests()
+                     if item["method"] == "POST" and item["path"] == "/v1/videos/generations"]
+            self.assertEqual(len(posts), 1, self.requests())
+            return posts[0]["body"]
+
+        def clear():
+            with self.server.log_lock:
+                self.server.requests.clear()
+
+        def frames(count, role=""):
+            return [{"url": "/assets/output/ref.png", "role": role} for _ in range(count)]
+
+        # 1. 3 张参考图（前端没带 mode 的老调用也要救回来）：reference + 全部进 image_urls
+        asyncio.run(run(images=frames(3)))
+        body = last_body()
+        self.assertEqual(body["omni_reference_task_type"], "reference", body)
+        self.assertEqual(len(body["image_urls"]), 3, body)
+        self.assertNotIn("image_with_roles", body, "参考模式不能同时发 image_with_roles")
+        self.assertEqual(body["aspect_ratio"], "16:9", "参考模式画幅不跟随首帧，按用户档位下发")
+        clear()
+
+        # 2. 显式参考生视频 + 2 张图：显式方式优先于张数
+        asyncio.run(run(mode="reference_to_video", images=frames(2)))
+        body = last_body()
+        self.assertEqual(body["omni_reference_task_type"], "reference", body)
+        self.assertEqual(len(body["image_urls"]), 2, body)
+        clear()
+
+        # 3. 2 张首尾帧 + 显式首尾帧方式：保持原行为（不发 reference，走 image_with_roles）
+        asyncio.run(run(mode="start_end_to_video", images=frames(1, "first_frame") + frames(1, "last_frame")))
+        body = last_body()
+        self.assertNotIn("omni_reference_task_type", body, body)
+        self.assertEqual([item["role"] for item in body["image_with_roles"]], ["first_frame", "last_frame"])
+        self.assertNotIn("aspect_ratio", body, "magi-2 首帧方式画幅跟随首帧（能力表 ratio_follows_first_frame）")
+        clear()
+
+        # 4. 1 张首帧 + 显式首帧方式：同样不发 reference
+        asyncio.run(run(mode="image_to_video", images=frames(1, "first_frame")))
+        body = last_body()
+        self.assertNotIn("omni_reference_task_type", body, body)
+        self.assertEqual([item["role"] for item in body["image_with_roles"]], ["first_frame"])
+        clear()
+
+        # 5. 首尾帧 + 参考图混合（3 张）：按上游契约改走参考模式，全部收进 image_urls
+        mixed = frames(1, "first_frame") + frames(1, "last_frame") + frames(1, "reference_image")
+        asyncio.run(run(mode="start_end_to_video", images=mixed))
+        body = last_body()
+        self.assertEqual(body["omni_reference_task_type"], "reference", body)
+        self.assertEqual(len(body["image_urls"]), 3, body)
+        self.assertNotIn("image_with_roles", body, body)
+        clear()
+
+        # 6. 超过 ref_max（magi-2 = 10）按能力表声明截断
+        asyncio.run(run(images=frames(12)))
+        self.assertEqual(len(last_body()["image_urls"]), 10)
+        clear()
+
+        # 7. 同一条逻辑覆盖其它 omni 模型：kling-v4 拖 3 张图也补 reference
+        asyncio.run(run(model="kling-v4", images=frames(3)))
+        body = last_body()
+        self.assertEqual(body["omni_reference_task_type"], "reference", body)
+        self.assertEqual(len(body["image_urls"]), 3, body)
+        clear()
+
+        # 8. 带参考视频 + 支持 reference_video_to_video 的模型 → reference；magi-2 没这个方式 → 不发
+        asyncio.run(run(model="kling-v4", videos=["https://example.com/ref.mp4"]))
+        self.assertEqual(last_body()["omni_reference_task_type"], "reference", self.requests())
+        clear()
+        asyncio.run(run(videos=["https://example.com/ref.mp4"]))
+        self.assertNotIn("omni_reference_task_type", last_body())
+        clear()
+
+        # 9. 没声明 omni_task_type 的老模型行为不变（>2 张图照旧直接发 image_urls）
+        asyncio.run(run(model="seedance-1-0-pro", images=frames(3)))
+        body = last_body()
+        self.assertNotIn("omni_reference_task_type", body, body)
+        self.assertEqual(len(body["image_urls"]), 3, body)
+
 
 if __name__ == "__main__":
     unittest.main()

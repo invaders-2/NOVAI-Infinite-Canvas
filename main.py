@@ -30182,6 +30182,56 @@ def apimart_video_model_caps(model):
             return APIMART_VIDEO_MODEL_CAPS[key]
     return None
 
+def apimart_omni_reference_mode(caps, explicit_mode, image_roles, video_count=0):
+    """统一视频入口要不要按「参考生成」发（omni_reference_task_type=reference）。
+
+    依据是上游自己的报错口径（magi-2 400 原文）：
+      "image_urls takes at most 2 images (first frame, last frame); to use more images as
+       references, set omni_reference_task_type=reference (up to 10 images)"
+    也就是说 image_urls 的默认语义是首帧/尾帧（≤2 张），多图作参考必须显式声明 reference。
+    能力开关只读能力表：omni_task_type 且（modes 含 reference_to_video 或 ref_max > 2），
+    zoe / kling-v4(-flash) / gemini-omni / magi-2 / seedance-2.5-flash 共用这一条，不按模型名写死。
+    显式 edit/extend 保持原有映射（magi-2 这类 reject_edit_modes 模型上面已经本地拦掉）。
+    """
+    caps = caps if isinstance(caps, dict) else {}
+    if not caps.get("omni_task_type"):
+        return False
+    modes = tuple(caps.get("modes") or ())
+    try:
+        ref_max = int(caps.get("ref_max") or 0)
+    except Exception:
+        ref_max = 0
+    if "reference_to_video" not in modes and ref_max <= 2:
+        return False
+    if explicit_mode in ("video_edit", "video_extend", "digital_human"):
+        return False
+    if explicit_mode in ("reference_to_video", "reference_video_to_video"):
+        return True
+    roles = [str(role or "").strip().lower() for role in (image_roles or [])]
+    if len(roles) > 2:
+        return True
+    if "reference_image" in roles:
+        return True
+    return bool(video_count) and "reference_video_to_video" in modes
+
+
+def apimart_omni_image_fields(caps, image_with_roles, image_urls, reference_mode):
+    """图片字段的最终形态：参考模式只发 image_urls（截到 ref_max），首尾帧模式发 image_with_roles。
+
+    上游把两件事分开：image_urls 两张 = 首帧 + 尾帧；omni_reference_task_type=reference =
+    最多 ref_max 张参考图集。两套语义不能同时表达，所以二选一（参考模式一律收进 image_urls，
+    否则「首尾帧 + 参考图混合」的请求会带两条互相矛盾的说明）。
+    """
+    ref_max = int((caps or {}).get("ref_max") or 9)
+    if reference_mode:
+        return {"image_urls": list(image_urls)[:ref_max]} if image_urls else {}
+    if image_with_roles:
+        return {"image_with_roles": list(image_with_roles)}
+    if image_urls:
+        return {"image_urls": list(image_urls)[:ref_max]}
+    return {}
+
+
 def apimart_video_closest_resolution(value, levels):
     target = APIMART_VIDEO_RESOLUTION_RANK.get(str(value or "").strip().lower())
     if target is None:
@@ -31564,6 +31614,17 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                         detail=f"{apimart_seedance_model} 不支持视频编辑或延长（上游对 "
                                f"omni_reference_task_type=edit/extend 直接返回 400），请改用参考生视频或多图参考。",
                     )
+                # 上游把「image_urls ≤2 张 = 首帧 + 尾帧」和「omni_reference_task_type=reference =
+                # 最多 ref_max 张参考图」当成两套语义（magi-2 400 原文）：选参考生视频、或输入超过 2 张图、
+                # 或有 reference_image 角色的图、或带参考视频时，必须显式声明 reference，否则上游按首尾帧
+                # 规则拒收多出来的图（用户报错：image_urls takes at most 2 images）。
+                apimart_reference_mode = apimart_omni_reference_mode(
+                    apimart_video_caps, explicit_mode,
+                    [str(getattr(ref, "role", "") or "") for ref in (payload.images or [])
+                     if str(getattr(ref, "url", "") or "").strip()],
+                    len([item for item in (payload.videos or [])
+                         if str(item.get("url") if isinstance(item, dict) else item or "").strip()]),
+                )
                 apimart_draft_body = apimart_video_draft_body(
                     payload, apimart_seedance_model, apimart_video_caps)
                 if apimart_draft_body is not None:
@@ -31610,7 +31671,8 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     if not ref.url:
                         continue
                     role = str(ref.role or "").strip()
-                    if not is_veo31 and role in {"first_frame", "last_frame", "reference_image"}:
+                    # 参考模式：图片全部作参考图集走 image_urls（与 image_with_roles 二选一），不打角色标签
+                    if not is_veo31 and not apimart_reference_mode and role in {"first_frame", "last_frame", "reference_image"}:
                         up_url = await upload_video_image_for_apimart(client, provider, ref.url)
                         if valid_apimart_video_image_input(up_url):
                             image_with_roles.append({"url": up_url, "role": role})
@@ -31677,9 +31739,11 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     body = {"prompt": payload.prompt, "model": apimart_seedance_model}
                     # 首帧 / 首尾帧方式：部分模型（kling-v4、kling-v4-flash）文档明确「不接受
                     # aspect_ratio/size，画幅跟随首帧」，带比例字段上游直接 400 → 这些方式下整段不发。
-                    apimart_first_frame_mode = explicit_mode in ("image_to_video", "start_end_to_video") or (
-                        not explicit_mode and any(str(item.get("role") or "") in {"first_frame", "last_frame"}
-                                                  for item in image_with_roles))
+                    # 参考模式下不存在「画幅跟随首帧」的语义（首帧方式才跟），比例照常按用户档位下发
+                    apimart_first_frame_mode = not apimart_reference_mode and (
+                        explicit_mode in ("image_to_video", "start_end_to_video") or (
+                            not explicit_mode and any(str(item.get("role") or "") in {"first_frame", "last_frame"}
+                                                      for item in image_with_roles)))
                     apimart_omit_ratio = bool((apimart_video_caps or {}).get("ratio_follows_first_frame")
                                               and apimart_first_frame_mode)
                     if video_params.get("duration") is not None:
@@ -31690,18 +31754,18 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                         body[video_params["resolution_key"]] = video_params["resolution_value"]
                     # omni_reference_task_type：新的统一视频入口靠它区分参考生成 / 视频编辑 / 视频延长
                     # （auto 等价省略，改动向/参考视频之外的情况都不用发）
-                    apimart_omni_task = {"reference_to_video": "reference", "video_edit": "edit",
-                                         "video_extend": "extend"}.get(explicit_mode or "")
+                    apimart_omni_task = {"reference_to_video": "reference", "reference_video_to_video": "reference",
+                                         "video_edit": "edit", "video_extend": "extend"}.get(explicit_mode or "")
                     if apimart_omni_task and (apimart_video_caps or {}).get("omni_task_type"):
                         body["omni_reference_task_type"] = apimart_omni_task
+                    elif apimart_reference_mode:
+                        body["omni_reference_task_type"] = "reference"
                     # Seedance 系上游不认「角色化图片 + 参考视频」同时出现；新统一入口（omni_task_type）
                     # 文档明确支持 image_with_roles + video_urls 一起做参考生成，所以只对老模型拦。
                     if image_with_roles and video_payload and not (apimart_video_caps or {}).get("omni_task_type"):
                         raise HTTPException(status_code=400, detail="APIMart Seedance 的 image_with_roles 不能和 video_urls 同时使用，请只保留图片首尾帧或参考视频其中一种。")
-                    if image_with_roles:
-                        body["image_with_roles"] = image_with_roles
-                    elif image_payload:
-                        body["image_urls"] = image_payload[:caps_ref_max]
+                    body.update(apimart_omni_image_fields(
+                        apimart_video_caps, image_with_roles, image_payload, apimart_reference_mode))
                     if video_payload:
                         if int(payload.duration or 0) == -1:
                             body["duration"] = -1
