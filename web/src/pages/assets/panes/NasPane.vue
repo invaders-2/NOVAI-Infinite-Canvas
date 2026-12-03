@@ -15,6 +15,7 @@ import * as N from '../lib/nas.js';
 const NAS = N.NAS;
 const picker = ref(null);
 const files = computed(() => N.visibleEntries());
+const dirEntries = computed(() => (isSearch.value ? [] : NAS.entries.filter(N.isDir)));
 const detail = computed(() => N.selectedEntry());
 const isSearch = computed(() => !!NAS.query.trim());
 const usable = computed(() => N.nasUsable());
@@ -32,7 +33,9 @@ const subtitle = computed(() => {
     if (!NAS.status.enabled) return '当前版本未启用网盘来源';
     if (!NAS.status.reachable) return '网盘离线，暂时读不到素材';
     if (NAS.error) return '读取失败';
-    return `${NAS.total} 项 · 第 ${page.value}/${pages.value} 页 · ${NAS.status.writable ? '可写' : '只读'}`;
+    // 计数口径和内容区对齐：项 = 文件夹 + 文件；单页时把拆分明示出来，避免「7 项」却显示空的矛盾
+    const split = pages.value <= 1 ? `（${dirEntries.value.length} 个文件夹 · ${files.value.length} 个文件）` : '';
+    return `${NAS.total} 项${split} · 第 ${page.value}/${pages.value} 页 · ${NAS.status.writable ? '可写' : '只读'}`;
 });
 // 三种必须说清楚的停摆状态：未接入 / 离线 / 无权限（另有目录不存在与通用失败）
 const stateView = computed(() => {
@@ -48,10 +51,23 @@ const stateView = computed(() => {
     }
     return null;
 });
+// 空态分三种：真的空 / 只有子文件夹 / 搜索没命中。只有第一种才说「这个目录还是空的」
 const emptyView = computed(() => {
-    if (isSearch.value) return { icon: 'search', title: '没有找到匹配的文件', desc: `网盘里没有名称匹配「${NAS.query.trim()}」的文件，换个关键词，或返回浏览。` };
-    return { icon: 'folder', title: '这个目录还是空的', desc: '可以点右上角「上传到此目录」把素材放进来，或先用「新建文件夹」建一个目录。' };
+    if (isSearch.value) return { kind: 'search', icon: 'search', title: '没有找到匹配的文件', desc: `网盘里没有名称匹配「${NAS.query.trim()}」的文件，换个关键词，或返回浏览。` };
+    if (dirEntries.value.length) {
+        return {
+            kind: 'dirs',
+            icon: 'folder',
+            title: `这里有 ${dirEntries.value.length} 个子文件夹，没有直接的素材文件`,
+            desc: '点下面的文件夹名字，或展开左侧目录树继续查看。',
+        };
+    }
+    return { kind: 'empty', icon: 'folder', title: '这个目录还是空的', desc: '可以点右上角「上传到此目录」把素材放进来，或先用「新建文件夹」建一个目录。' };
 });
+function openDir(dir) {
+    if (!dir || !dir.path) return;
+    run(N.browse(dir.path, 0), '打开文件夹失败');
+}
 function metaOf(entry) {
     const parts = [N.entryKindLabel(entry), N.entrySizeText(entry)].filter(Boolean);
     if (isSearch.value) parts.push(N.baseName(parentOf(entry)));
@@ -145,6 +161,12 @@ onMounted(() => { void N.ensureLoaded(); });
                     <NvIcon :name="emptyView.icon" />
                     <b>{{ emptyView.title }}</b>
                     <span>{{ emptyView.desc }}</span>
+                    <div v-if="emptyView.kind === 'dirs'" class="am-foldlist">
+                        <button v-for="dir in dirEntries.slice(0, 12)" :key="dir.path" type="button" class="am-folderchip" :title="dir.path" @click="openDir(dir)">
+                            <NvIcon name="folder" /><span>{{ dir.name }}</span>
+                        </button>
+                        <span v-if="dirEntries.length > 12" class="am-foldmore">还有 {{ dirEntries.length - 12 }} 个文件夹</span>
+                    </div>
                     <div class="acts">
                         <template v-if="isSearch">
                             <button type="button" class="nv-btn sm" @click="N.clearQuery()"><NvIcon name="arrowl" />返回浏览</button>
@@ -155,30 +177,35 @@ onMounted(() => { void N.ensureLoaded(); });
                         </template>
                     </div>
                 </div>
-                <div v-else class="am-grid">
-                    <AssetCard v-for="entry in files" :key="N.entryId(entry)" :card-id="N.entryId(entry)"
-                               :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :meta="metaOf(entry)" :label="N.entryKindLabel(entry)"
-                               draggable :active="detail && N.entryId(detail) === N.entryId(entry)" :checked="NAS.ids.has(N.entryId(entry))" :manage="NAS.multi"
-                               @select="N.clickCard" @toggle="N.toggleSelect" @dragstart="N.startDrag" @dragend="N.endDrag">
-                        <template #act>
-                            <div class="am-hact">
-                                <button type="button" :class="{ ok: importingOf(entry) === 'ok' }"
-                                        :title="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
-                                        :aria-label="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
-                                        :disabled="importingOf(entry) === 'busy' || importingOf(entry) === 'ok'"
-                                        @pointerdown.stop @click.stop="N.importEntry(entry)">
-                                    <span v-if="importingOf(entry) === 'busy'" class="am-spin"></span>
-                                    <NvIcon v-else :name="importingOf(entry) === 'ok' ? 'check' : 'pin'" />
-                                </button>
-                            </div>
-                        </template>
-                    </AssetCard>
-                    <div v-if="!isSearch && NAS.total > NAS.limit" class="am-pager">
-                        <button type="button" class="am-mini" :disabled="!canPrev || NAS.loading" @click="run(N.browse(NAS.path, NAS.offset - NAS.limit))"><NvIcon name="chevl" />上一页</button>
-                        <span>第 {{ page }} / {{ pages }} 页 · 共 {{ NAS.total }} 项</span>
-                        <button type="button" class="am-mini" :disabled="!canNext || NAS.loading" @click="run(N.browse(NAS.path, NAS.offset + NAS.limit))">下一页<NvIcon name="chevr" /></button>
+                <template v-else>
+                    <div v-if="dirEntries.length" class="am-dirhint">
+                        <NvIcon name="folder" /><span>还有 {{ dirEntries.length }} 个子文件夹，在左侧目录树里展开查看</span>
                     </div>
-                </div>
+                    <div class="am-grid">
+                        <AssetCard v-for="entry in files" :key="N.entryId(entry)" :card-id="N.entryId(entry)"
+                                   :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :meta="metaOf(entry)" :label="N.entryKindLabel(entry)"
+                                   draggable :active="detail && N.entryId(detail) === N.entryId(entry)" :checked="NAS.ids.has(N.entryId(entry))" :manage="NAS.multi"
+                                   @select="N.clickCard" @toggle="N.toggleSelect" @dragstart="N.startDrag" @dragend="N.endDrag">
+                            <template #act>
+                                <div class="am-hact">
+                                    <button type="button" :class="{ ok: importingOf(entry) === 'ok' }"
+                                            :title="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
+                                            :aria-label="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
+                                            :disabled="importingOf(entry) === 'busy' || importingOf(entry) === 'ok'"
+                                            @pointerdown.stop @click.stop="N.importEntry(entry)">
+                                        <span v-if="importingOf(entry) === 'busy'" class="am-spin"></span>
+                                        <NvIcon v-else :name="importingOf(entry) === 'ok' ? 'check' : 'pin'" />
+                                    </button>
+                                </div>
+                            </template>
+                        </AssetCard>
+                        <div v-if="!isSearch && NAS.total > NAS.limit" class="am-pager">
+                            <button type="button" class="am-mini" :disabled="!canPrev || NAS.loading" @click="run(N.browse(NAS.path, NAS.offset - NAS.limit))"><NvIcon name="chevl" />上一页</button>
+                            <span>第 {{ page }} / {{ pages }} 页 · 共 {{ NAS.total }} 项</span>
+                            <button type="button" class="am-mini" :disabled="!canNext || NAS.loading" @click="run(N.browse(NAS.path, NAS.offset + NAS.limit))">下一页<NvIcon name="chevr" /></button>
+                        </div>
+                    </div>
+                </template>
             </div>
 
             <input ref="picker" type="file" multiple accept="image/*,video/*,audio/*,.psd,.ai,.eps,.pdf,.tif,.tiff,.zip" hidden @change="onPick">

@@ -280,6 +280,14 @@
 .am-state b { font: 500 14px/20px var(--font-sans); }
 .am-state span { max-width: 380px; font: 400 12px/19px var(--font-sans); color: var(--ink-3); }
 .am-state .acts { display: flex; gap: 8px; margin-top: 6px; }
+.am-foldlist { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 520px; margin-top: 2px; }
+.am-folderchip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--fill-1); color: var(--ink); font: 400 12px/1 var(--font-sans); cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
+.am-folderchip:hover { background: var(--fill-2); }
+.am-folderchip .nv-i { width: 13px; height: 13px; color: var(--ink-3); flex: none; }
+.am-folderchip span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.am-foldmore { align-self: center; font: 400 11px/1 var(--font-sans); color: var(--ink-4); }
+.am-dirhint { display: flex; align-items: center; gap: 6px; margin: 0 4px 12px; font: 400 11.5px/16px var(--font-sans); color: var(--ink-3); }
+.am-dirhint .nv-i { width: 13px; height: 13px; color: var(--ink-4); flex: none; }
 
 /* 网盘工具条比其它面板多两个动作（多选 / 新建文件夹）：窄屏时标题独占一行，操作换到下一行，标题不被挤没 */
 @media (max-width: 1320px) {
