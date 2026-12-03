@@ -4,11 +4,12 @@
 //      → 三栏（树 / 内容 / 详情）→ 底部素材保存路径；弹层：偏好设置、大图预览、确认 / 输入框。
 // 共享文件夹整套（registerSharedFolder 等）按确认不再实现。
 import './assets.css';
-import { computed, provide, onMounted, onBeforeUnmount } from 'vue';
+import { computed, provide, onMounted, onBeforeUnmount, watch, ref } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
 import LibraryPane from './panes/LibraryPane.vue';
 import CanvasPane from './panes/CanvasPane.vue';
 import LocalPane from './panes/LocalPane.vue';
+import NasPane from './panes/NasPane.vue';
 import PromptsPane from './panes/PromptsPane.vue';
 import WorkflowsPane from './panes/WorkflowsPane.vue';
 import PrefsModal from './parts/PrefsModal.vue';
@@ -21,6 +22,7 @@ import { U, afterLoad as localAfterLoad } from './lib/local.js';
 import { C, uniqueItems, afterLoad as canvasAfterLoad } from './lib/canvas.js';
 import { P } from './lib/prompts.js';
 import { W, resetToDefault as resetWorkflows } from './lib/workflows.js';
+import { NAS, loadStatus as loadNasStatus, refresh as refreshNas } from './lib/nas.js';
 
 const isMedia = computed(() => MEDIA_TABS.includes(S.tab));
 const counts = computed(() => ({
@@ -28,12 +30,25 @@ const counts = computed(() => ({
     'canvas-assets': uniqueItems().length,
     local: (S.localAssets || []).length,
 }));
+// 网盘来源：状态还没拿到时先按「可用」显示，拿到 enabled=false 再收起；离线只影响这一块，不影响其它来源
+const nasVisible = computed(() => !NAS.status || NAS.status.enabled !== false);
+const nasTitle = computed(() => {
+    if (!NAS.status) return '群晖网盘素材源（后端未接入，点开有提示）';
+    if (!NAS.status.reachable) return '群晖网盘当前离线，点开可重试';
+    return NAS.status.writable ? '浏览群晖网盘里的素材，拖进画布即引用，可上传与新建文件夹' : '浏览群晖网盘里的素材，拖进画布即引用（只读）';
+});
 // 登录后素材按账号隔离：资产库只显示自己的；本地上传落自己的 users/{uid}，所以叫「我的上传」
-const SOURCES = computed(() => [
-    { id: 'assets', label: '资产库', icon: 'folder', title: auth.loggedIn ? '自己整理的资产库：只显示当前账号的' : '自己整理的资产库：分组归档' },
-    { id: 'canvas-assets', label: '画布里的', icon: 'canvas', title: auth.loggedIn ? '自己的 + 共享给自己的画布里用到的素材' : '所有画布里用到的图片、视频、音频' },
-    { id: 'local', label: auth.loggedIn ? '我的上传' : '本地上传', icon: 'upload', title: auth.loggedIn ? '当前账号自己的上传与生成结果' : '上传到本机素材目录的文件' },
-]);
+const SOURCES = computed(() => {
+    const list = [
+        { id: 'assets', label: '资产库', icon: 'folder', title: auth.loggedIn ? '自己整理的资产库：只显示当前账号的' : '自己整理的资产库：分组归档' },
+        { id: 'canvas-assets', label: '画布里的', icon: 'canvas', title: auth.loggedIn ? '自己的 + 共享给自己的画布里用到的素材' : '所有画布里用到的图片、视频、音频' },
+        { id: 'local', label: auth.loggedIn ? '我的上传' : '本地上传', icon: 'upload', title: auth.loggedIn ? '当前账号自己的上传与生成结果' : '上传到本机素材目录的文件' },
+    ];
+    // 网盘来源：NAS_ENABLED=false（或后端没接）时整块入口隐藏，不占位置也不留一个点不动的空壳
+    if (nasVisible.value) list.push({ id: 'nas', label: '网盘', icon: 'cloud', title: nasTitle.value });
+    return list;
+});
+watch(nasVisible, ok => { if (!ok && S.tab === 'nas') setTab('canvas-assets'); });
 
 function clearSelections() { L.ids.clear(); U.ids.clear(); C.ids.clear(); P.ids.clear(); W.ids.clear(); }
 async function refresh() {
@@ -43,10 +58,23 @@ async function refresh() {
     resetWorkflows();
     canvasAfterLoad();
     clearSelections();
+    // 网盘自己一套状态：重新读 status，停在网盘页时顺带重列当前目录
+    run(refreshNas(), '网盘刷新失败');
 }
 function pruneAfterSoft() {
     canvasAfterLoad();
     L.ids = new Set([...L.ids].filter(id => assetLibraries().some(lib => (lib.categories || []).some(c => (c.items || []).some(i => i.id === id)))));
+}
+// 左栏（素材来源）是绝对定位的，各面板的左栏靠 --rail-h 让位。来源数量会变（多一个「网盘」），
+// 固定值会压到目录树上，所以直接量左栏真实高度写回去。
+const railEl = ref(null);
+const railH = ref(220);
+let railObserver = null;
+function measureRail() {
+    const el = railEl.value;
+    if (!el || !el.getBoundingClientRect) return;
+    const h = Math.ceil(el.getBoundingClientRect().height);
+    if (h > 0 && Math.abs(h + 16 - railH.value) > 1) railH.value = h + 16;
 }
 provide('amRefresh', refresh);
 let softTimer = 0;
@@ -71,11 +99,17 @@ function onFocus(e) {
 let channel = null;
 onMounted(() => {
     refresh();
+    loadNasStatus();
     window.addEventListener('message', onMessage);
     window.addEventListener('novai-page-focus', onFocus);
     window.addEventListener('am-clear-selection', clearSelections);
     window.addEventListener('am-local-loaded', localAfterLoad);
     try { channel = new BroadcastChannel('studio-api'); channel.onmessage = ev => { if (ev.data && ev.data.type === 'providers-changed') loadProviders(); }; } catch (err) { channel = null; }
+    measureRail();
+    if (typeof ResizeObserver !== 'undefined' && railEl.value) {
+        railObserver = new ResizeObserver(measureRail);
+        railObserver.observe(railEl.value);
+    }
 });
 onBeforeUnmount(() => {
     window.removeEventListener('message', onMessage);
@@ -83,6 +117,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('am-clear-selection', clearSelections);
     window.removeEventListener('am-local-loaded', localAfterLoad);
     if (channel) channel.close();
+    if (railObserver) railObserver.disconnect();
     clearTimeout(softTimer);
 });
 </script>
@@ -90,8 +125,8 @@ onBeforeUnmount(() => {
 <template>
     <!-- 2026-11 按原型：去掉页头，左栏顶部放「素材 / 提示词 / 工作流」和素材来源；状态、偏好设置、刷新挪到内容区工具条右端（AmTools）；
          素材保存路径挪进偏好设置 → 素材管理 -->
-    <div class="am" :class="{ 'is-media': isMedia }">
-        <div class="am-rail">
+    <div class="am" :class="{ 'is-media': isMedia }" :style="{ '--rail-h': railH + 'px' }">
+        <div ref="railEl" class="am-rail">
             <div class="am-seg3" role="tablist">
                 <button type="button" :class="{ on: isMedia }" role="tab" :aria-selected="isMedia" @click="!isMedia && setTab(lastMediaTab())">素材</button>
                 <button type="button" :class="{ on: S.tab === 'prompts' }" role="tab" :aria-selected="S.tab === 'prompts'" @click="setTab('prompts')">提示词</button>
@@ -108,6 +143,7 @@ onBeforeUnmount(() => {
         <LibraryPane v-if="S.tab === 'assets'" />
         <CanvasPane v-else-if="S.tab === 'canvas-assets'" />
         <LocalPane v-else-if="S.tab === 'local'" />
+        <NasPane v-else-if="S.tab === 'nas'" />
         <PromptsPane v-else-if="S.tab === 'prompts'" />
         <WorkflowsPane v-else />
 

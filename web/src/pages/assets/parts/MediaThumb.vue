@@ -10,6 +10,7 @@ const props = defineProps({
     kind: { type: String, default: 'image' },   // image | video | audio | text | workflow
     name: { type: String, default: '' },
     w: { type: Number, default: 256 },
+    thumb: { type: String, default: '' },        // 服务端缩略图（网盘素材：视频也只显示这张 jpg，绝不加载原图）
     badge: { type: Boolean, default: false },   // 右下角类型角标（画布资产 / 视频）
     label: { type: String, default: '' },        // 文件类图标下的文字
     plain: { type: Boolean, default: false },   // 详情大图：不要角标
@@ -26,6 +27,7 @@ const badgeIcon = computed(() => ({ video: 'play', audio: 'music', text: 'file' 
         <rect class="n k" x="44" y="34" width="22" height="14" rx="3" />
         <rect class="n" x="76" y="20" width="18" height="14" rx="3" /><rect class="n" x="76" y="50" width="18" height="14" rx="3" />
     </svg>
+    <img v-else-if="thumb" :src="thumb" :alt="name || 'asset'" loading="lazy" decoding="async" draggable="false">
     <video v-else-if="kind === 'video'" :src="url" :poster="src" muted preload="none" playsinline></video>
     <span v-else-if="kind === 'audio' || kind === 'text'" class="fi"><NvIcon :name="kind === 'audio' ? 'music' : 'file'" /><span>{{ label || (kind === 'audio' ? '音频' : '文本') }}</span></span>
     <img v-else :src="src" :alt="name || 'asset'" loading="lazy" decoding="async" draggable="false">

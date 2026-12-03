@@ -1,0 +1,188 @@
+<script setup>
+// 「素材 / 网盘」：左目录树 + 中间缩略图墙（每页 100，面包屑 + 搜索）+ 右侧详情。
+// 进画布只有拖拽引用（引用节点带 source/nasPath/thumbUrl）；卡片图钉 = 固定到画布（复制入库）。
+// 能力边界只有「看 / 传 / 建文件夹」：界面上不出现删除、改名、移动、覆盖，同名上传由后端自动改名。
+import { ref, computed, onMounted } from 'vue';
+import NvIcon from '../../../components/NvIcon.vue';
+import AmTools from '../parts/AmTools.vue';
+import AssetCard from '../parts/AssetCard.vue';
+import NasTree from './NasTree.vue';
+import NasDetail from './NasDetail.vue';
+import { ask, run } from '../lib/state.js';
+import { shortDate } from '../lib/util.js';
+import * as N from '../lib/nas.js';
+
+const NAS = N.NAS;
+const picker = ref(null);
+const files = computed(() => N.visibleEntries());
+const detail = computed(() => N.selectedEntry());
+const isSearch = computed(() => !!NAS.query.trim());
+const usable = computed(() => N.nasUsable());
+const writable = computed(() => !!(NAS.status && NAS.status.writable));
+// 浏览失败（无权限 / 目录没了 / 离线）时先把写操作按钮收起来，避免点了只报错
+const blocked = computed(() => !usable.value || !!NAS.error);
+const page = computed(() => Math.floor(NAS.offset / NAS.limit) + 1);
+const pages = computed(() => Math.max(1, Math.ceil(NAS.total / NAS.limit)));
+const canPrev = computed(() => NAS.offset > 0);
+const canNext = computed(() => NAS.offset + NAS.limit < NAS.total);
+const currentName = computed(() => (isSearch.value ? `搜索「${NAS.query.trim()}」` : (NAS.crumbs.length ? NAS.crumbs[NAS.crumbs.length - 1].name : '素材')));
+const subtitle = computed(() => {
+    if (isSearch.value) return NAS.searching ? '正在搜索…' : `命中 ${NAS.searchTotal} 个文件`;
+    if (!NAS.status) return NAS.statusError || '网盘来源还没有接入';
+    if (!NAS.status.enabled) return '当前版本未启用网盘来源';
+    if (!NAS.status.reachable) return '网盘离线，暂时读不到素材';
+    if (NAS.error) return '读取失败';
+    return `${NAS.total} 项 · 第 ${page.value}/${pages.value} 页 · ${NAS.status.writable ? '可写' : '只读'}`;
+});
+// 三种必须说清楚的停摆状态：未接入 / 离线 / 无权限（另有目录不存在与通用失败）
+const stateView = computed(() => {
+    if (!NAS.ready) return { icon: 'cloud', title: '正在连接网盘…', desc: '正在读取群晖网盘状态，请稍候。', kind: 'loading' };
+    if (!NAS.status) return { icon: 'cloud', title: '网盘来源还没有接入', desc: NAS.statusError || '后端还没有提供 /api/nas/status，接入后这里才会显示网盘素材。', kind: 'unready' };
+    if (!NAS.status.enabled) return { icon: 'cloud', title: '网盘来源已关闭', desc: '当前版本没有启用网盘素材源（NAS_ENABLED=false），其它素材来源不受影响。', kind: 'unready' };
+    if (!NAS.status.reachable) return { icon: 'wifi', title: '网盘离线', desc: '连不上群晖网盘，请检查内网连接和 NAS 电源，然后点重试。', kind: 'offline' };
+    if (NAS.error) {
+        if (NAS.errorKind === 'denied') return { icon: 'lock', title: '没有权限访问这个目录', desc: NAS.error, kind: 'denied' };
+        if (NAS.errorKind === 'missing') return { icon: 'folder', title: '目录已经不存在了', desc: NAS.error, kind: 'missing' };
+        if (NAS.errorKind === 'offline' || NAS.errorKind === 'net') return { icon: 'wifi', title: '网盘连不上', desc: NAS.error, kind: 'offline' };
+        return { icon: 'alert', title: '读取网盘目录失败', desc: NAS.error, kind: 'error' };
+    }
+    return null;
+});
+const emptyView = computed(() => {
+    if (isSearch.value) return { icon: 'search', title: '没有找到匹配的文件', desc: `网盘里没有名称匹配「${NAS.query.trim()}」的文件，换个关键词，或返回浏览。` };
+    return { icon: 'folder', title: '这个目录还是空的', desc: '可以点右上角「上传到此目录」把素材放进来，或先用「新建文件夹」建一个目录。' };
+});
+function metaOf(entry) {
+    const parts = [N.entryKindLabel(entry), N.entrySizeText(entry)].filter(Boolean);
+    if (isSearch.value) parts.push(N.baseName(parentOf(entry)));
+    const date = shortDate(Number(entry.mtime || 0) * 1000);
+    if (date && date !== '未知') parts.push(date);
+    return parts.join(' · ');
+}
+function parentOf(entry) {
+    const path = String((entry && entry.path) || '');
+    const cut = path.lastIndexOf('/');
+    return cut > 0 ? path.slice(0, cut) : '';
+}
+function importingOf(entry) { return NAS.importing[N.entryId(entry)] || ''; }
+function onPick(event) {
+    const list = [...(event.target.files || [])];
+    event.target.value = '';
+    if (list.length) run(N.uploadFiles(list), '上传失败');
+}
+async function newFolder() {
+    const name = await ask({ title: '新建文件夹', desc: '在当前目录下新建一个文件夹；重名时网盘会自动改名保存。', input: true, value: '新建文件夹', placeholder: '文件夹名称', ok: '新建' });
+    if (name != null) run(N.createFolder(name), '新建文件夹失败');
+}
+function retry() { run(N.retry(), '读取网盘失败'); }
+function goRoot() { run(N.goRoot(), '读取网盘根目录失败'); }
+onMounted(() => { void N.ensureLoaded(); });
+</script>
+
+<template>
+    <div class="am-cols">
+        <NasTree />
+        <section class="am-main" :class="{ 'manage-on': NAS.multi }">
+            <div class="am-ct am-ct-nas">
+                <div class="ch"><b>{{ currentName }}</b><span>{{ subtitle }}</span></div>
+                <label class="nv-field"><NvIcon name="search" /><input :value="NAS.query" type="search" placeholder="搜索网盘素材" aria-label="搜索网盘素材" @input="N.setQuery($event.target.value)"></label>
+                <button type="button" class="nv-btn sm" :class="{ primary: NAS.multi }" :disabled="blocked || !files.length" @click="N.toggleMulti()"><NvIcon name="list" />{{ NAS.multi ? '完成多选' : '多选' }}</button>
+                <button v-if="writable" type="button" class="nv-btn sm" :disabled="blocked || isSearch" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
+                <button v-if="writable" type="button" class="nv-btn sm primary" :disabled="blocked || !!NAS.uploading" @click="picker && picker.click()">
+                    <span v-if="NAS.uploading" class="am-spin"></span><NvIcon v-else name="upload" />{{ NAS.uploading ? '上传中 ' + NAS.uploading.percent + '%' : '上传到此目录' }}
+                </button>
+                <AmTools />
+            </div>
+
+            <div class="am-crumbs-row">
+                <nav v-if="!isSearch" class="am-crumbs" aria-label="网盘路径">
+                    <template v-for="(crumb, index) in NAS.crumbs" :key="crumb.path || index">
+                        <button type="button" class="am-crumb" :class="{ 'is-cur': index === NAS.crumbs.length - 1 }" :disabled="index === NAS.crumbs.length - 1 || !usable" @click="N.browse(crumb.path, 0)">{{ crumb.name || '素材' }}</button>
+                        <NvIcon v-if="index < NAS.crumbs.length - 1" name="chevr" />
+                    </template>
+                </nav>
+                <div v-else class="am-crumbs">
+                    <NvIcon name="search" />
+                    <span class="am-crumb is-cur">搜索结果</span>
+                    <button type="button" class="am-crumb" @click="N.clearQuery()">返回浏览</button>
+                </div>
+                <span v-if="NAS.status && !NAS.status.writable && usable" class="am-ro">只读</span>
+            </div>
+
+            <div v-if="NAS.notice" class="am-notice" :class="NAS.notice.kind">
+                <NvIcon :name="NAS.notice.kind === 'error' ? 'alert' : 'check'" />
+                <span>{{ NAS.notice.text }}</span>
+                <button type="button" class="x" title="关闭提示" aria-label="关闭提示" @click="N.dismissNote()"><NvIcon name="x" /></button>
+            </div>
+
+            <div v-if="NAS.uploading" class="am-upprog">
+                <span>上传中 {{ NAS.uploading.percent }}%</span>
+                <div class="bar"><i :style="{ width: NAS.uploading.percent + '%' }"></i></div>
+                <span>{{ NAS.uploading.total }} 个文件 · 重名会自动改名保存</span>
+            </div>
+
+            <div v-if="NAS.multi && NAS.ids.size" class="am-mbar">
+                <div class="am-mrow">
+                    <span class="gt">多选</span>
+                    <span class="smy">已选 {{ NAS.ids.size }} 张，拖其中任意一张进画布会整批成引用节点</span>
+                    <button type="button" class="nv-btn sm" :disabled="!files.length" @click="N.selectAll()"><NvIcon name="check" />全选</button>
+                    <button type="button" class="nv-btn sm" :disabled="!NAS.ids.size" @click="N.clearSelection()"><NvIcon name="square" />清空</button>
+                </div>
+            </div>
+
+            <div class="am-scroll">
+                <div v-if="stateView" class="am-state">
+                    <NvIcon :name="stateView.icon" />
+                    <b>{{ stateView.title }}</b>
+                    <span>{{ stateView.desc }}</span>
+                    <div class="acts">
+                        <button type="button" class="nv-btn sm" @click="retry"><NvIcon name="refresh" />重试</button>
+                        <button v-if="stateView.kind === 'denied' || stateView.kind === 'missing'" type="button" class="nv-btn sm" @click="goRoot"><NvIcon name="home" />回到网盘根目录</button>
+                    </div>
+                </div>
+                <div v-else-if="NAS.loading && !files.length" class="am-emptybox">正在读取目录…</div>
+                <div v-else-if="!files.length" class="am-state">
+                    <NvIcon :name="emptyView.icon" />
+                    <b>{{ emptyView.title }}</b>
+                    <span>{{ emptyView.desc }}</span>
+                    <div class="acts">
+                        <template v-if="isSearch">
+                            <button type="button" class="nv-btn sm" @click="N.clearQuery()"><NvIcon name="arrowl" />返回浏览</button>
+                        </template>
+                        <template v-else-if="writable && !blocked">
+                            <button type="button" class="nv-btn sm primary" @click="picker && picker.click()"><NvIcon name="upload" />上传到此目录</button>
+                            <button type="button" class="nv-btn sm" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
+                        </template>
+                    </div>
+                </div>
+                <div v-else class="am-grid">
+                    <AssetCard v-for="entry in files" :key="N.entryId(entry)" :card-id="N.entryId(entry)"
+                               :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :meta="metaOf(entry)"
+                               draggable :active="detail && N.entryId(detail) === N.entryId(entry)" :checked="NAS.ids.has(N.entryId(entry))" :manage="NAS.multi"
+                               @select="N.clickCard" @toggle="N.toggleSelect" @dragstart="N.startDrag" @dragend="N.endDrag">
+                        <template #act>
+                            <div class="am-hact">
+                                <button type="button" :class="{ ok: importingOf(entry) === 'ok' }"
+                                        :title="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
+                                        :aria-label="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
+                                        :disabled="importingOf(entry) === 'busy' || importingOf(entry) === 'ok'"
+                                        @pointerdown.stop @click.stop="N.importEntry(entry)">
+                                    <span v-if="importingOf(entry) === 'busy'" class="am-spin"></span>
+                                    <NvIcon v-else :name="importingOf(entry) === 'ok' ? 'check' : 'pin'" />
+                                </button>
+                            </div>
+                        </template>
+                    </AssetCard>
+                    <div v-if="!isSearch && NAS.total > NAS.limit" class="am-pager">
+                        <button type="button" class="am-mini" :disabled="!canPrev || NAS.loading" @click="run(N.browse(NAS.path, NAS.offset - NAS.limit))"><NvIcon name="chevl" />上一页</button>
+                        <span>第 {{ page }} / {{ pages }} 页 · 共 {{ NAS.total }} 项</span>
+                        <button type="button" class="am-mini" :disabled="!canNext || NAS.loading" @click="run(N.browse(NAS.path, NAS.offset + NAS.limit))">下一页<NvIcon name="chevr" /></button>
+                    </div>
+                </div>
+            </div>
+
+            <input ref="picker" type="file" multiple accept="image/*,video/*,audio/*,.psd,.ai,.eps,.pdf,.tif,.tiff,.zip" hidden @change="onPick">
+        </section>
+        <NasDetail :item="detail" />
+    </div>
+</template>

@@ -1,0 +1,663 @@
+// 网盘素材源（群晖 NAS）：状态 / 目录树懒加载 / 分页浏览 / 搜索 / 多选 / 引用拖拽 / 复制入库 / 上传。
+// 接口契约见 HQT-NAS-ASSET-SPEC.md 第 5 节；单张相机原图约 25MB，所以列表和网格一律只碰 thumb_url，
+// 原图地址只在拖拽载荷 / 下载 / 上传回显里出现。
+// 后端未就绪时可用前端 mock 开关预览（不改后端）：
+//   localStorage.setItem('novai_nas_mock','1')，或 ?nasMock=ok|offline|denied|empty|missing。
+import { reactive } from 'vue';
+import { setStatus, softReload } from './state.js';
+
+const MOCK_KEY = 'novai_nas_mock';
+const MOCK_ROOT = '/电商云盘/视觉部/---视觉部内部AI---/素材';
+
+export const NAS = reactive({
+    ready: false,          // 是否已拉过 /api/nas/status
+    status: null,          // { enabled, root, reachable, writable }
+    statusError: '',       // 状态读取失败的中文原因
+    statusKind: '',        // missing | net | ''
+    root: '',
+    path: '',
+    parent: '',
+    crumbs: [],
+    entries: [],
+    total: 0,
+    offset: 0,
+    limit: 100,
+    sort: 'name',
+    loading: false,
+    error: '',
+    errorKind: '',         // offline | denied | missing | badpath | error
+    query: '',
+    searching: false,
+    searchEntries: [],
+    searchTotal: 0,
+    ids: new Set(),
+    sel: '',
+    multi: false,
+    tree: null,            // { name, path, children[], loaded, expanded, loading }
+    uploading: null,       // { total, percent }
+    importing: {},         // path -> 'busy' | 'ok'
+    dragging: '',
+    notice: null,          // 面板内可见的操作结果（上传 / 固定 / 新建文件夹），几秒后自动收起
+});
+
+// 状态点只有悬停才看得到，上传 / 固定这类要"做完有话说"的结果额外在面板里露一条
+let noticeTimer = 0;
+export function note(text, kind = 'ok') {
+    NAS.notice = { text: String(text || ''), kind, at: Date.now() };
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { NAS.notice = null; }, 7000);
+}
+export function dismissNote() { clearTimeout(noticeTimer); NAS.notice = null; }
+
+/* ───────── 条目工具 ───────── */
+const VIDEO_RE = /\.(mp4|webm|mov|m4v|mkv|avi|flv|wmv|mpe?g)(\?|#|$)/i;
+const AUDIO_RE = /\.(mp3|wav|flac|ogg|m4a|aac|aiff|ape)(\?|#|$)/i;
+const IMAGE_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif|tiff?|svg)(\?|#|$)/i;
+
+export function isDir(entry) { return !!entry && (entry.isdir === true || String(entry.type || '').toLowerCase() === 'dir'); }
+export function entryId(entry) { return String((entry && entry.path) || ''); }
+export function entryName(entry) { return String((entry && (entry.name || entry.path)) || '网盘素材'); }
+export function baseName(path) { return String(path || '').split('/').filter(Boolean).pop() || '素材'; }
+export function enc(v) { return encodeURIComponent(String(v == null ? '' : v)); }
+export function thumbUrl(path, size = 'sm') { return `/api/nas/thumb?p=${enc(path)}&s=${size}`; }
+export function fileUrl(path) { return `/api/nas/file?p=${enc(path)}`; }
+export function entryThumb(entry, size = 'sm') {
+    if (!entry) return '';
+    if (entry.thumb_url) return String(entry.thumb_url);
+    return isDir(entry) ? '' : thumbUrl(entry.path, size);
+}
+export function entryUrl(entry) { return isDir(entry) ? '' : fileUrl(entry.path); }
+export function entryKind(entry) {
+    if (!entry) return 'image';
+    const declared = String(entry.type || '').toLowerCase();
+    if (declared === 'image' || declared === 'video' || declared === 'audio') return declared;
+    const name = entryName(entry);
+    if (VIDEO_RE.test(name)) return 'video';
+    if (AUDIO_RE.test(name)) return 'audio';
+    if (IMAGE_RE.test(name)) return 'image';
+    return 'other';
+}
+// 卡片 / 缩略图组件只认识 image|video|audio|text，未知文件按文本图标兜底
+export function cardKind(entry) { return entryKind(entry) === 'other' ? 'text' : entryKind(entry); }
+export function entryKindLabel(entry) {
+    return ({ image: '图片', video: '视频', audio: '音频', other: '文件' })[entryKind(entry)] || '文件';
+}
+export function entrySizeText(entry) {
+    const size = Number((entry && entry.size) || 0);
+    if (!size) return '';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const idx = Math.min(units.length - 1, Math.floor(Math.log(size) / Math.log(1024)));
+    return `${(size / Math.pow(1024, idx)).toFixed(idx ? 1 : 0)} ${units[idx]}`;
+}
+export function entryDateText(entry) {
+    const sec = Number((entry && entry.mtime) || 0);
+    if (!sec) return '';
+    const d = new Date(sec * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    const p = n => (n < 10 ? '0' : '') + n;
+    return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+// 拖进画布的引用节点：source/nasPath/thumbUrl 是规格里定死的字段，其余是给画布显示尺寸与命名的补充
+export function referenceNode(entry) {
+    const kind = entryKind(entry);
+    return {
+        source: 'nas',
+        nasPath: String(entry.path || ''),
+        thumbUrl: thumbUrl(entry.path, 'sm'),
+        url: entryUrl(entry),
+        name: entryName(entry),
+        kind: kind === 'other' ? 'file' : kind,
+        type: 'nas',
+        size: Number(entry.size || 0),
+        mtime: Number(entry.mtime || 0),
+        ...(Number(entry.width) > 0 ? { width: Number(entry.width) } : {}),
+        ...(Number(entry.height) > 0 ? { height: Number(entry.height) } : {}),
+    };
+}
+
+/* ───────── 请求 / 错误映射 ───────── */
+function nasError(kind, message) {
+    const err = new Error(message || '网盘操作失败');
+    err.nasKind = kind;
+    return err;
+}
+const ERROR_TEXT = {
+    offline: '网盘离线或连接失败，请检查内网连接与 NAS 电源后再试',
+    denied: '没有权限访问这个目录，请联系管理员开通网盘账号权限',
+    missing: '这个目录在网盘上已经不存在了',
+    badpath: '目录路径不合法',
+    net: '连不上后端网盘服务，请确认服务已启动',
+    error: '网盘操作失败',
+};
+function kindOfStatus(code) {
+    if (code === 401 || code === 403) return 'denied';
+    if (code === 404) return 'missing';
+    if (code === 400) return 'badpath';
+    if (code === 502 || code === 503 || code === 504) return 'offline';
+    return 'error';
+}
+
+async function request(url, options = {}) {
+    const mode = mockMode();
+    if (mode) return mockRequest(mode, url, options);
+    let res;
+    try {
+        res = await fetch(url, options);
+    } catch (err) {
+        throw nasError('net', ERROR_TEXT.net);
+    }
+    let data = null;
+    const type = String(res.headers.get('content-type') || '');
+    if (type.includes('json')) data = await res.json().catch(() => null);
+    if (!res.ok) {
+        const detail = data && (data.detail || data.message);
+        const kind = kindOfStatus(res.status);
+        throw nasError(kind, detail || ERROR_TEXT[kind]);
+    }
+    return data || {};
+}
+
+/* ───────── 状态 ───────── */
+function resetTree(root) {
+    NAS.tree = { name: baseName(root) || '素材', path: String(root || ''), children: [], loaded: false, expanded: true, loading: false };
+}
+// 页面挂载时外壳和网盘面板可能同时要状态：合并成一次请求，避免重复打后端
+let statusPromise = null;
+export function loadStatus() {
+    if (statusPromise) return statusPromise;
+    statusPromise = runLoadStatus().finally(() => { statusPromise = null; });
+    return statusPromise;
+}
+async function runLoadStatus() {
+    try {
+        const data = await request('/api/nas/status');
+        const root = String(data.root || '');
+        // 没有根目录就说明后端还没真正接上（或 NAS_ROOT 没配），按未接入处理，免得整页空转
+        if (!root) throw nasError('missing', '后端还没有返回网盘根目录（NAS_ROOT），这个来源暂时不可用');
+        NAS.status = {
+            enabled: data.enabled !== false,
+            root,
+            reachable: data.reachable !== false,
+            writable: data.writable === true,
+        };
+        NAS.root = NAS.status.root;
+        NAS.statusError = '';
+        NAS.statusKind = '';
+        if (!NAS.tree) resetTree(NAS.root);
+    } catch (err) {
+        NAS.status = null;
+        NAS.statusKind = err.nasKind || 'net';
+        NAS.statusError = err.nasKind === 'missing'
+            ? '后端还没有提供网盘接口（/api/nas/status），这个来源暂时不可用'
+            : (err.message || ERROR_TEXT.net);
+    }
+    NAS.ready = true;
+    return NAS.status;
+}
+export function ensureStatus() { return NAS.ready ? Promise.resolve(NAS.status) : loadStatus(); }
+export function nasUsable() { return !!(NAS.status && NAS.status.enabled && NAS.status.reachable); }
+export function statusText() {
+    if (!NAS.ready) return '正在连接…';
+    if (!NAS.status) return '未接入';
+    if (!NAS.status.enabled) return '已关闭';
+    if (!NAS.status.reachable) return '离线';
+    return NAS.status.writable ? '可写' : '只读';
+}
+
+/* ───────── 浏览 ───────── */
+function normalizeCrumbs(crumbs, path) {
+    if (Array.isArray(crumbs) && crumbs.length) {
+        return crumbs.map(c => ({ name: String(c.name || ''), path: String(c.path || '') }));
+    }
+    const root = String(NAS.root || '');
+    if (!root || !String(path || '').startsWith(root)) return [{ name: '素材', path: String(path || '') }];
+    const out = [{ name: '素材', path: root }];
+    let cur = root;
+    String(path).slice(root.length).split('/').filter(Boolean).forEach(seg => {
+        cur = cur.replace(/\/$/, '') + '/' + seg;
+        out.push({ name: seg, path: cur });
+    });
+    return out;
+}
+export function treeNodeAt(path) {
+    if (!NAS.tree) return null;
+    const target = String(path || '');
+    if (!target || target === NAS.tree.path) return NAS.tree;
+    const walk = node => {
+        for (const child of node.children || []) {
+            if (child.path === target) return child;
+            const hit = walk(child);
+            if (hit) return hit;
+        }
+        return null;
+    };
+    return walk(NAS.tree);
+}
+function dirNode(dir) {
+    return { name: String(dir.name || baseName(dir.path)), path: String(dir.path || ''), children: [], loaded: false, expanded: false, loading: false };
+}
+function syncTree(crumbs, path, entries) {
+    if (!NAS.tree) resetTree(NAS.root || path);
+    let node = NAS.tree;
+    node.expanded = true;
+    for (const crumb of crumbs) {
+        if (!crumb.path || crumb.path === node.path) continue;
+        let child = (node.children || []).find(x => x.path === crumb.path);
+        if (!child) {
+            child = { name: crumb.name || baseName(crumb.path), path: crumb.path, children: [], loaded: false, expanded: false, loading: false };
+            node.children.push(child);
+        }
+        node.expanded = true;
+        node = child;
+    }
+    node.expanded = true;
+    node.loaded = true;
+    node.children = (entries || []).filter(isDir).map(dirNode);
+}
+export async function browse(path, offset = 0, options = {}) {
+    const target = String(path || NAS.root || '');
+    if (!target || NAS.loading) return;
+    NAS.loading = true;
+    NAS.error = '';
+    NAS.errorKind = '';
+    if (!options.keepSearch) {
+        NAS.query = '';
+        NAS.searchEntries = [];
+        NAS.searchTotal = 0;
+        NAS.searching = false;
+    }
+    try {
+        const data = await request(`/api/nas/browse?path=${enc(target)}&offset=${Math.max(0, Number(offset) || 0)}&limit=${NAS.limit}&sort=${NAS.sort}`);
+        const resolved = String(data.path || target);
+        const entries = Array.isArray(data.entries) ? data.entries.filter(Boolean) : [];
+        NAS.path = resolved;
+        NAS.parent = String(data.parent || '');
+        NAS.crumbs = normalizeCrumbs(data.crumbs, resolved);
+        NAS.entries = entries;
+        NAS.total = Number.isFinite(Number(data.total)) ? Number(data.total) : entries.length;
+        NAS.offset = Math.max(0, Number(offset) || 0);
+        NAS.ids = new Set();
+        NAS.sel = '';
+        syncTree(NAS.crumbs, resolved, entries);
+    } catch (err) {
+        NAS.entries = [];
+        NAS.total = 0;
+        NAS.path = target;
+        NAS.errorKind = err.nasKind || 'error';
+        NAS.error = err.message || ERROR_TEXT[err.nasKind] || ERROR_TEXT.error;
+        const node = treeNodeAt(target);
+        if (node) node.expanded = false;
+    } finally {
+        NAS.loading = false;
+    }
+}
+export async function toggleNode(node) {
+    if (!node) return;
+    if (node.expanded) { node.expanded = false; return; }
+    node.expanded = true;
+    if (node.loaded || node.loading) return;
+    node.loading = true;
+    try {
+        const data = await request(`/api/nas/browse?path=${enc(node.path)}&offset=0&limit=500&sort=name`);
+        node.children = (Array.isArray(data.entries) ? data.entries : []).filter(isDir).map(dirNode);
+        node.loaded = true;
+    } catch (err) {
+        node.expanded = false;
+        setStatus(`展开「${node.name}」失败：${err.message || '未知错误'}`);
+    } finally {
+        node.loading = false;
+    }
+}
+// 手动刷新 / 外壳广播时先重读 status：来源可能被后端关掉，这时不能再拿旧状态去列目录
+export async function refresh() {
+    await loadStatus();
+    if (!nasUsable()) return;
+    await browse(NAS.path || NAS.root, 0);
+}
+export async function retry() {
+    await loadStatus();
+    if (!nasUsable()) return;
+    if (!NAS.path || NAS.errorKind === 'denied' || NAS.errorKind === 'missing') await browse(NAS.root, 0);
+    else await browse(NAS.path, 0);
+}
+export async function goRoot() { await browse(NAS.root, 0); }
+// 下载原图：原图只在这里出现，网格和详情都只用缩略图
+export function downloadEntry(entry) {
+    if (!entry || isDir(entry)) return;
+    const link = document.createElement('a');
+    link.href = `/api/nas/file?p=${enc(entry.path)}`;
+    link.download = entryName(entry);
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setStatus(`已开始下载：${entryName(entry)}`);
+}
+// 打开网盘来源时的首次加载：先拿状态，再列根目录；任何一步失败都只标记状态，不抛错
+export async function ensureLoaded() {
+    await ensureStatus();
+    if (!nasUsable()) return;
+    if (!NAS.path && !NAS.entries.length && !NAS.loading) await browse(NAS.root, 0);
+}
+
+/* ───────── 搜索 ───────── */
+let searchTimer = 0;
+export function setQuery(value) {
+    NAS.query = String(value == null ? '' : value);
+    clearTimeout(searchTimer);
+    if (!NAS.query.trim()) {
+        NAS.searchEntries = [];
+        NAS.searchTotal = 0;
+        NAS.searching = false;
+        return;
+    }
+    NAS.searching = true;
+    searchTimer = setTimeout(() => { void runSearch(NAS.query.trim()); }, 350);
+}
+export function clearQuery() { setQuery(''); }
+async function runSearch(keyword) {
+    try {
+        const data = await request(`/api/nas/search?q=${enc(keyword)}&limit=500`);
+        if (keyword !== NAS.query.trim()) return;
+        NAS.searchEntries = (Array.isArray(data.entries) ? data.entries : []).filter(e => !isDir(e));
+        NAS.searchTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : NAS.searchEntries.length;
+    } catch (err) {
+        if (keyword !== NAS.query.trim()) return;
+        NAS.searchEntries = [];
+        NAS.searchTotal = 0;
+        setStatus(`搜索失败：${err.message || '未知错误'}`);
+    } finally {
+        if (keyword === NAS.query.trim()) NAS.searching = false;
+    }
+}
+
+/* ───────── 选择 ───────── */
+export function visibleEntries() {
+    return NAS.query.trim() ? NAS.searchEntries : NAS.entries.filter(e => !isDir(e));
+}
+export function selectedEntry() {
+    const list = visibleEntries();
+    return list.find(e => entryId(e) === NAS.sel) || null;
+}
+export function clickCard(id, ev) {
+    const target = String(id || '');
+    if (!target) return;
+    if (ev && (ev.metaKey || ev.ctrlKey)) { toggleId(target); return; }
+    if (ev && ev.shiftKey && NAS.sel) { selectRange(target); return; }
+    NAS.ids = new Set([target]);
+    NAS.sel = target;
+}
+export function toggleId(id) {
+    const target = String(id || '');
+    if (!target) return;
+    const next = new Set(NAS.ids);
+    if (next.has(target)) { next.delete(target); if (NAS.sel === target) NAS.sel = [...next][next.size - 1] || ''; }
+    else { next.add(target); NAS.sel = target; }
+    NAS.ids = next;
+}
+export function toggleSelect(id) { toggleId(id); }
+function selectRange(id) {
+    const list = visibleEntries().map(entryId);
+    const from = list.indexOf(NAS.sel);
+    const to = list.indexOf(String(id));
+    if (from < 0 || to < 0) { NAS.ids = new Set([String(id)]); NAS.sel = String(id); return; }
+    const [a, b] = from < to ? [from, to] : [to, from];
+    NAS.ids = new Set(list.slice(a, b + 1));
+    NAS.sel = String(id);
+}
+export function selectAll() { NAS.ids = new Set(visibleEntries().map(entryId)); }
+export function clearSelection() { NAS.ids = new Set(); NAS.sel = ''; }
+export function toggleMulti() {
+    NAS.multi = !NAS.multi;
+    if (!NAS.multi) clearSelection();
+}
+
+/* ───────── 复制入库 / 拖拽引用 ───────── */
+export async function importEntry(entry) {
+    const path = entryId(entry);
+    if (!path || NAS.importing[path] === 'busy') return;
+    NAS.importing = { ...NAS.importing, [path]: 'busy' };
+    setStatus(`正在把「${entryName(entry)}」固定到画布素材库...`);
+    try {
+        await request('/api/nas/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path }),
+        });
+        NAS.importing = { ...NAS.importing, [path]: 'ok' };
+        setStatus(`已固定到画布素材库：${entryName(entry)}`);
+        note(`已固定到画布素材库：${entryName(entry)}`);
+        await softReload(['assets', 'canvas', 'local']);
+        setTimeout(() => {
+            const next = { ...NAS.importing };
+            delete next[path];
+            NAS.importing = next;
+        }, 2600);
+    } catch (err) {
+        const next = { ...NAS.importing };
+        delete next[path];
+        NAS.importing = next;
+        setStatus(`固定失败：${err.message || '未知错误'}`);
+        note(`固定失败：${err.message || '未知错误'}`, 'error');
+    }
+}
+// 建文件夹：规格里只给了 {path}，按「新目录的完整路径」发送，父目录由后端从路径推出。
+// 只建新目录，不带任何改名 / 移动 / 覆盖参数。
+export async function createFolder(name) {
+    const folder = String(name || '').trim();
+    if (!folder) return false;
+    if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return false; }
+    const parent = NAS.path || NAS.root;
+    const target = parent.replace(/\/$/, '') + '/' + folder;
+    setStatus(`正在新建文件夹「${folder}」...`);
+    try {
+        await request('/api/nas/mkdir', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: target }),
+        });
+        setStatus(`已新建文件夹：${folder}`);
+        note(`已新建文件夹：${folder}`);
+        await browse(parent, 0);
+        return true;
+    } catch (err) {
+        setStatus(`新建文件夹失败：${err.message || '未知错误'}`);
+        note(`新建文件夹失败：${err.message || '未知错误'}`, 'error');
+        return false;
+    }
+}
+function absolute(url) { try { return new URL(url, location.origin).href; } catch (e) { return url; } }
+// 拖进画布 = 引用模式。多选时拖其中任意一张 = 整批拖，载荷是节点数组（单选仍是单个节点对象）；
+// 同时写 text/uri-list / text/plain，画布还没接自定义类型时仍能按 URL 兜底。
+export function startDrag(event, id) {
+    const target = String(id || '');
+    const files = visibleEntries().filter(e => !isDir(e));
+    const picked = NAS.ids.size > 1 && NAS.ids.has(target)
+        ? files.filter(e => NAS.ids.has(entryId(e)))
+        : [files.find(e => entryId(e) === target)].filter(Boolean);
+    if (!event || !event.dataTransfer || !picked.length) return;
+    const nodes = picked.map(referenceNode);
+    const payload = nodes.length === 1 ? nodes[0] : nodes;
+    const urls = picked.map(e => absolute(entryUrl(e))).join('\n');
+    try {
+        event.dataTransfer.effectAllowed = 'copy';
+        event.dataTransfer.setData('application/x-nas-asset', JSON.stringify(payload));
+        event.dataTransfer.setData('text/uri-list', urls);
+        event.dataTransfer.setData('text/plain', urls);
+    } catch (err) { /* 老浏览器忽略自定义类型即可，画布仍能按 URL 兜底 */ }
+    NAS.dragging = target;
+}
+export function endDrag() { NAS.dragging = ''; }
+
+/* ───────── 上传（XHR 才有进度） ───────── */
+const MEDIA_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic|mp4|webm|mov|m4v|mkv|mp3|wav|flac|ogg|m4a|aac|psd|ai|eps|pdf|tif|tiff|zip)(\?|#|$)/i;
+function mediaFiles(files) { return [...(files || [])].filter(f => f && (String(f.type || '').startsWith('image/') || String(f.type || '').startsWith('video/') || MEDIA_RE.test(f.name || ''))); }
+// 上传永远是「重名自动改名，绝不覆盖」：落盘名和原名不同就说明后端加了后缀，提示里如实说清楚
+function uploadMessage(count, rows, list, dir) {
+    const renamed = (rows || []).filter((row, index) => {
+        if (!row || row.ok === false) return false;
+        if (row.renamed === true) return true;
+        const original = list[index] && list[index].name;
+        return !!(row.path && original && baseName(row.path) !== original);
+    }).length;
+    if (renamed) return `已上传 ${count} 个文件，其中 ${renamed} 个重名已自动改名保存`;
+    return `已上传 ${count} 个文件到「${baseName(dir)}」`;
+}
+export function uploadFiles(files) {
+    if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return Promise.resolve(false); }
+    const list = mediaFiles(files);
+    if (!list.length) { setStatus('没有可上传的图片/视频文件'); return Promise.resolve(false); }
+    const dir = NAS.path || NAS.root;
+    const mode = mockMode();
+    return new Promise(resolve => {
+        NAS.uploading = { total: list.length, percent: 0 };
+        const finish = async (ok, message) => {
+            NAS.uploading = null;
+            setStatus(message);
+            note(message, ok ? 'ok' : 'error');
+            if (ok) await browse(dir, 0);
+            resolve(ok);
+        };
+        if (mode) {
+            let percent = 0;
+            const timer = setInterval(() => {
+                percent = Math.min(100, percent + 10);
+                NAS.uploading = { total: list.length, percent };
+                if (percent >= 100) {
+                    clearInterval(timer);
+                    void finish(true, `已上传 ${list.length} 个文件到「${baseName(dir)}」`);
+                }
+            }, 120);
+            return;
+        }
+        const form = new FormData();
+        form.append('dir', dir);
+        list.forEach(file => form.append('files', file));
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/nas/upload');
+        xhr.upload.onprogress = ev => {
+            if (ev.lengthComputable && NAS.uploading) NAS.uploading = { total: list.length, percent: Math.round(ev.loaded / ev.total * 100) };
+        };
+        xhr.onload = () => {
+            let data = null;
+            try { data = JSON.parse(xhr.responseText || '{}'); } catch (err) { data = null; }
+            if (xhr.status >= 200 && xhr.status < 300) {
+                const rows = Array.isArray(data && data.files) ? data.files : [];
+                const count = rows.length ? rows.filter(row => row && row.ok !== false).length : list.length;
+                void finish(true, uploadMessage(count, rows, list, dir));
+                return;
+            }
+            const kind = kindOfStatus(xhr.status);
+            void finish(false, `上传失败：${(data && (data.detail || data.message)) || ERROR_TEXT[kind]}`);
+        };
+        xhr.onerror = () => { void finish(false, `上传失败：${ERROR_TEXT.net}`); };
+        xhr.send(form);
+    });
+}
+
+/* ───────── 前端 mock（仅预览用，不参与真实联调） ───────── */
+function mockMode() {
+    try {
+        const fromQuery = new URLSearchParams(location.search).get('nasMock');
+        if (fromQuery) return fromQuery === 'off' ? '' : fromQuery;
+        const saved = localStorage.getItem(MOCK_KEY);
+        return ['ok', 'offline', 'denied', 'empty', 'missing', 'disabled'].includes(saved) ? saved : '';
+    } catch (err) { return ''; }
+}
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const MOCK_DIRS = {
+    '': ['优秀案例工作流', '商品主图', '视频素材', '_空目录'],
+    '/优秀案例工作流': ['海报', '详情页'],
+    '/优秀案例工作流/海报': [],
+    '/优秀案例工作流/详情页': [],
+    '/商品主图': [],
+    '/视频素材': [],
+    '/_空目录': [],
+};
+const MOCK_COUNTS = { '': 6, '/优秀案例工作流': 137, '/优秀案例工作流/海报': 32, '/优秀案例工作流/详情页': 58, '/商品主图': 24, '/视频素材': 12, '/_空目录': 0 };
+const MOCK_EXT = { '': 'jpg', '/优秀案例工作流': 'jpg', '/优秀案例工作流/海报': 'jpg', '/优秀案例工作流/详情页': 'jpg', '/商品主图': 'png', '/视频素材': 'mp4' };
+const MOCK_PALETTE = [['#e7eef6', '#b9cadd'], ['#f6ece7', '#d9bfb2'], ['#e9f2ec', '#b7cfc1'], ['#efeaf6', '#c6b9dd'], ['#f5f0e4', '#d8cba6'], ['#e8f0f4', '#aec4cf']];
+function mockThumb(seed, name) {
+    const pair = MOCK_PALETTE[seed % MOCK_PALETTE.length];
+    const label = String(name).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${pair[0]}"/><stop offset="1" stop-color="${pair[1]}"/></linearGradient></defs><rect width="320" height="320" fill="url(#g)"/><text x="160" y="168" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="17" fill="rgba(20,20,20,.5)" text-anchor="middle">${label}</text></svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+function joinPath(dir, name) { return String(dir).replace(/\/$/, '') + '/' + name; }
+function mockCount(rel) { return mockMode() === 'empty' && rel === '' ? 0 : (MOCK_COUNTS[rel] || 0); }
+function mockFilesIn(rel, path) {
+    const count = mockCount(rel);
+    const ext = MOCK_EXT[rel] || 'jpg';
+    const video = ext === 'mp4';
+    return Array.from({ length: count }, (_, i) => {
+        const index = i + 1;
+        const name = `${video ? '素材视频' : '案例图'}-${String(index).padStart(3, '0')}.${ext}`;
+        return {
+            name,
+            path: joinPath(path, name),
+            isdir: false,
+            size: (video ? 42e6 : 18e6) + index * 913,
+            mtime: 1764000000 - index * 86400,
+            type: video ? 'video' : 'image',
+            thumb_url: mockThumb(index + rel.length, name),
+        };
+    });
+}
+function mockCrumbs(path) {
+    const out = [{ name: '素材', path: MOCK_ROOT }];
+    let cur = MOCK_ROOT;
+    String(path).slice(MOCK_ROOT.length).split('/').filter(Boolean).forEach(seg => {
+        cur = joinPath(cur, seg);
+        out.push({ name: seg, path: cur });
+    });
+    return out;
+}
+function mockBrowse(rel, path, offset, limit) {
+    if (!(rel in MOCK_DIRS)) throw nasError('missing', '网盘目录不存在');
+    const dirs = (mockMode() === 'empty' && rel === '' ? [] : MOCK_DIRS[rel]).map(name => ({
+        name, path: joinPath(path, name), isdir: true, size: 0, mtime: 1764000000, type: 'dir', thumb_url: null,
+    }));
+    const all = [...dirs, ...mockFilesIn(rel, path)];
+    return { path, parent: rel ? path.slice(0, path.lastIndexOf('/')) : '', crumbs: mockCrumbs(path), total: all.length, entries: all.slice(offset, offset + limit) };
+}
+function mockAllFiles() {
+    const out = [];
+    Object.keys(MOCK_COUNTS).forEach(rel => {
+        const dirPath = rel ? MOCK_ROOT + rel : MOCK_ROOT;
+        mockFilesIn(rel, dirPath).forEach(f => out.push({ ...f, path: dirPath + '/' + f.name }));
+    });
+    return out;
+}
+async function mockRequest(mode, url, options = {}) {
+    await sleep(180);
+    const parsed = new URL(url, location.origin);
+    const path = parsed.pathname;
+    if (path === '/api/nas/status') {
+        if (mode === 'missing') throw nasError('missing', ERROR_TEXT.net);
+        if (mode === 'disabled') return { enabled: false, root: MOCK_ROOT, reachable: true, writable: false };
+        return { enabled: true, root: MOCK_ROOT, reachable: mode !== 'offline', writable: true };
+    }
+    if (mode === 'disabled') throw nasError('missing', '网盘来源已关闭');
+    if (mode === 'offline') throw nasError('offline', ERROR_TEXT.offline);
+    if (mode === 'denied') throw nasError('denied', ERROR_TEXT.denied);
+    if (path === '/api/nas/browse') {
+        const target = parsed.searchParams.get('path') || MOCK_ROOT;
+        const rel = target === MOCK_ROOT ? '' : target.startsWith(MOCK_ROOT + '/') ? target.slice(MOCK_ROOT.length) : null;
+        if (rel === null) throw nasError('missing', ERROR_TEXT.missing);
+        return mockBrowse(rel, target, Number(parsed.searchParams.get('offset') || 0), Number(parsed.searchParams.get('limit') || 100));
+    }
+    if (path === '/api/nas/search') {
+        const keyword = String(parsed.searchParams.get('q') || '').trim().toLowerCase();
+        const hits = mockAllFiles().filter(f => f.name.toLowerCase().includes(keyword));
+        return { entries: hits.slice(0, 500), total: hits.length };
+    }
+    if (path === '/api/nas/mkdir') {
+        await sleep(260);
+        return { ok: true };
+    }
+    if (path === '/api/nas/import') {
+        await sleep(320);
+        return { ok: true };
+    }
+    return {};
+}
