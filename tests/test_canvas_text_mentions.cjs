@@ -6,7 +6,7 @@
  *   2) 同一段正文里的 Markdown（标题 / 加粗）照常渲染；
  *   3) 找不到节点时降级成 @{id} 原文，不显示破图；
  *   4) 点胶囊选中并定位目标节点；
- *   5) 双击编辑态（TextDoc）保持 @{id} 原文，不渲染胶囊。
+ *   5) 全屏编辑态（TextDoc）把 @{id} 也渲染成胶囊，关掉时原样写回 @{id}（代码块 / 未知 id 保持原文）。
  *
  * 跑法（不碰 3000 端口、不需要 main.py；自己起 vite dev + 无头 Chromium，用完自己收）：
  *   node tests/test_canvas_text_mentions.cjs
@@ -147,19 +147,33 @@ async function shot(page, name) { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
         const selectedVid = await page.evaluate(() => Array.from(window.__cn.state.ui.sel));
         check('点胶囊选中目标节点（视频）', selectedVid.length === 1 && selectedVid[0] === ids.vid, selectedVid);
 
-        // 双击编辑态：TextDoc 里保持原文，不渲染胶囊
+        // 双击编辑态（TextDoc）：@ 引用同样是胶囊；代码块 / 未知 id 保持原文；关闭时原样写回
         await page.evaluate((txt) => window.dispatchEvent(new CustomEvent('cn:textdoc', { detail: txt })), ids.txt);
         await page.waitForSelector('.td-ed', { timeout: 10000 });
-        await sleep(300);
+        await sleep(500);
         const edit = await page.evaluate(() => {
             const ed = document.querySelector('.td-ed');
-            return { text: ed ? ed.textContent || '' : '', chips: ed ? ed.querySelectorAll('.tx-mchip').length : -1 };
+            const chips = ed ? Array.from(ed.querySelectorAll('.tx-mchip')) : [];
+            return {
+                text: ed ? ed.textContent || '' : '',
+                chips: chips.map((c) => ({ id: c.dataset.mid || '', sec: c.dataset.msec || '', editable: c.getAttribute('contenteditable') })),
+                pre: ed ? ((ed.querySelector('pre code') || {}).textContent || '') : '',
+            };
         });
-        check('编辑态保留 @{节点id} 原文', edit.text.includes('@{' + ids.img + '}'), edit.text.slice(0, 200));
-        check('编辑态不渲染胶囊', edit.chips === 0, edit.chips);
-        await shot(page, '2-text-edit-raw');
+        check('全屏编辑态把 @{节点id} 渲染成胶囊（3 个引用）', edit.chips.length === 3, edit.chips);
+        check('编辑态胶囊不可编辑、带段落角标', edit.chips.every((c) => c.editable === 'false') && edit.chips.some((c) => c.id === ids.img && c.sec === '海报1'), edit.chips);
+        check('编辑态代码块里的记号保持原文', edit.pre.includes('@{' + ids.img + '}'), edit.pre);
+        check('编辑态未知 id 仍是 @{id} 原文', edit.text.includes('@{ghost-node}') && !edit.chips.some((c) => c.id === 'ghost-node'), edit.chips);
+        await shot(page, '2-text-edit-chips');
         await page.keyboard.press('Escape');
-        await sleep(300);
+        await sleep(700);
+        const afterClose = await page.evaluate((txt) => {
+            const node = window.__cn.node(txt); const g = node.data.gen;
+            return g.hist[g.hi] && typeof g.hist[g.hi].text === 'string' ? g.hist[g.hi].text : '';
+        }, ids.txt);
+        check('关闭编辑器后 @{节点id} 原样写回（引用不被写坏）',
+            afterClose.includes('@{' + ids.img + '}') && afterClose.includes('@{' + ids.img + '#海报1}') && afterClose.includes('@{' + ids.vid + '}') && afterClose.includes('@{ghost-node}')
+            && afterClose.indexOf('pm-chip') < 0 && afterClose.indexOf('<span') < 0, afterClose.slice(0, 200));
 
         check('页面没有 JS 异常', pageErrors.length === 0, pageErrors);
     } finally {

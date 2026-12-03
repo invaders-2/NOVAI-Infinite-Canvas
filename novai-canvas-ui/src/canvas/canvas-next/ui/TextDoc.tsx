@@ -9,13 +9,31 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { commitText } from "../actions";
 import { genOf, outOf } from "../model";
+import { splitTextMentions } from "../mentions";
+import { stackOwners } from "../stack";
+import { previewThumbUrl } from "../table";
 import { useCtl } from "./ctx";
 import { Icon } from "./Icon";
-import { markdownToHtml } from "./markdown";
+import { inlineHtml, markdownToHtml } from "./markdown";
+import { hydrateMentionChips, mentionChipHtml, mentionChipTokenOf, type MentionChipView } from "./mentionHtml";
+import { mentionChipView } from "./TextMentions";
+import { resolveMediaUrl } from "./useAsset";
 import { MOD_KEY } from "./shortcuts";
 
-/** Markdown → HTML：和节点里同一套解析 */
-function mdToHtml(md: string): string { return markdownToHtml(md) || "<p><br></p>"; }
+/** @{节点id} → 胶囊 HTML 的口径（正文胶囊同一份：节点名 / 类型图标 / 缩略图素材） */
+type ChipViewOf = (id: string, section?: string) => MentionChipView | null;
+
+/** Markdown → HTML：和节点里同一套解析；chip 给了就把 @ 引用渲染成不可编辑的胶囊 */
+function mdToHtml(md: string, chip?: (id: string, section?: string) => string | null): string {
+  return markdownToHtml(md, chip ? { mention: chip } : undefined) || "<p><br></p>";
+}
+
+/** 胶囊 HTML → DOM（粘贴 / 手打补成胶囊时用，标记与初始内容完全一致） */
+function chipElementOf(view: MentionChipView): HTMLElement | null {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = mentionChipHtml(view);
+  return tpl.content.firstElementChild as HTMLElement | null;
+}
 
 /** HTML → Markdown（只认编辑器里会出现的结构；其它标签按文字处理） */
 function inlineMd(node: Node): string {
@@ -23,7 +41,10 @@ function inlineMd(node: Node): string {
   node.childNodes.forEach((c) => {
     if (c.nodeType === 3) { s += (c.textContent || "").replace(/\u200b/g, "").replace(/ /g, " "); return; }
     if (c.nodeType !== 1) return;
-    const el = c as HTMLElement; const t = el.tagName; const inner = inlineMd(el);
+    const el = c as HTMLElement; const t = el.tagName;
+    // 引用胶囊：提交 / 复制时还原成 @{节点id}（可带 #段落），引用不能写坏；先认胶囊再判断标签
+    if (el.dataset && el.dataset.mid) { s += mentionChipTokenOf(el); return; }
+    const inner = inlineMd(el);
     if (t === "BR") s += "\n";
     else if ((t === "STRONG" || t === "B") && inner.trim()) s += "**" + inner + "**";
     else if ((t === "EM" || t === "I") && inner.trim()) s += "*" + inner + "*";
@@ -107,7 +128,12 @@ export function TextDocLayer() {
   const n = id ? store.node(id) : null;
   if (!n || n.kind !== "text") return null;
   const resize = (w: number, h: number) => store.updateNode(n.id, (x) => (x.w === w && x.h === h ? x : { ...x, w, h }));
-  return <TextDoc key={n.id} id={n.id} initial={outOf(n)?.text || ""} title={genOf(n).title} w={n.w} h={n.h} onResize={resize} onClose={(md) => { commitText(store, n.id, md); setId(null); }} onCopy={(md) => { void navigator.clipboard.writeText(md).then(() => store.toast("已复制全部内容"), () => store.toast("剪贴板不可用")); }} />;
+  /** 全屏编辑器里的 @ 引用：节点名 / 图标 / 缩略图素材走正文胶囊同一份口径（mentionChipView） */
+  const chipView: ChipViewOf = (rid, section) => { const node = store.node(rid); return node ? mentionChipView(node, store.state.doc.nodes, section) : null; };
+  const loadThumb = (src: string) => resolveMediaUrl(store.backend, src).then((full) => previewThumbUrl(full, 256) || full, () => "");
+  // 收在堆叠里的节点本身不可见：定位到它所在的堆叠
+  const locate = (rid: string) => ctl.focusNode(stackOwners(store.state.doc.nodes).get(rid) || rid);
+  return <TextDoc key={n.id} id={n.id} initial={outOf(n)?.text || ""} title={genOf(n).title} w={n.w} h={n.h} onResize={resize} chipView={chipView} loadThumb={loadThumb} onLocate={locate} onClose={(md) => { commitText(store, n.id, md); setId(null); }} onCopy={(md) => { void navigator.clipboard.writeText(md).then(() => store.toast("已复制全部内容"), () => store.toast("剪贴板不可用")); }} />;
 }
 
 /** 宽高输入：失焦或回车才写入节点（避免边输入边被最小值夹住） */
@@ -118,22 +144,182 @@ function SizeField({ label, value, min, onCommit }: { label: string; value: numb
   return <label className="td-size-f"><span>{label}</span><input type="number" min={min} step={10} value={v} onChange={(e) => setV(e.target.value)} onBlur={commit} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); commit(); (e.target as HTMLInputElement).blur(); } }} /></label>;
 }
 
-function TextDoc({ initial, title, w, h, onResize, onClose, onCopy }: { id: string; initial: string; title: string; w: number; h: number; onResize: (w: number, h: number) => void; onClose: (md: string) => void; onCopy: (md: string) => void }) {
+function TextDoc({ initial, title, w, h, onResize, onClose, onCopy, chipView, loadThumb, onLocate }: { id: string; initial: string; title: string; w: number; h: number; onResize: (w: number, h: number) => void; onClose: (md: string) => void; onCopy: (md: string) => void; chipView: ChipViewOf; loadThumb: (src: string) => Promise<string>; onLocate: (id: string) => void }) {
   const ed = useRef<HTMLDivElement>(null);
   const [fmt, setFmt] = useState<Fmt>(NONE);
   const [closing, setClosing] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
   const askRange = useRef<Range | null>(null);
+  // 解析器 / 缩略图加载器每次渲染都是新函数：放进 ref，打开时只跑一次
+  const viewRef = useRef(chipView); viewRef.current = chipView;
+  const thumbRef = useRef(loadThumb); thumbRef.current = loadThumb;
+  /** 引用胶囊的 HTML；找不到节点返回 null（原样留文字） */
+  const chipMd = (id: string, section?: string) => { const v = viewRef.current(id, section); return v ? mentionChipHtml(v) : null; };
+  /** 纯文字粘贴（带 @ 引用）用：一行一段文字，引用直接落成胶囊，整次粘贴是一步撤销 */
+  const inlinePasteHtml = (text: string) => text.split("\n").map((line) => inlineHtml(line, { mention: chipMd })).join("<br>");
   useLayoutEffect(() => {
     const el = ed.current; if (!el) return;
-    el.innerHTML = initial.trim() ? mdToHtml(initial) : "<p><br></p>";
+    el.innerHTML = initial.trim() ? mdToHtml(initial, chipMd) : "<p><br></p>";
+    hydrateMentionChips(el, thumbRef.current);
     el.focus();
     // 光标放到末尾
     const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s?.removeAllRanges(); s?.addRange(r);
     try { document.execCommand("defaultParagraphSeparator", false, "p"); } catch { /* 旧内核 */ }
   }, [initial]);
   const md = () => (ed.current ? htmlToMd(ed.current) : initial);
-  const close = () => { if (closing) return; setClosing(true); const v = md(); setTimeout(() => onClose(v), 140); };
+  /** after：关闭动画结束后再执行（点胶囊定位节点） */
+  const close = (after?: () => void) => { if (closing) return; setClosing(true); const v = md(); setTimeout(() => { onClose(v); after?.(); }, 140); };
+
+  /** 光标所在的叶子块（段落 / 标题 / 列表项 / 表格格 / 引用），用来把光标按「逻辑文字偏移」放回去 */
+  const blockOf = (node: Node): HTMLElement | null => {
+    const root = ed.current; let x: Node | null = node;
+    while (x && x !== root) {
+      if (x.nodeType === 1 && /^(P|H[1-6]|LI|BLOCKQUOTE|TD|TH|DIV|PRE)$/.test((x as Element).tagName)) return x as HTMLElement;
+      x = x.parentNode;
+    }
+    return root;
+  };
+  /** 胶囊占的逻辑长度 = 记号原文长度（提交时它是 @{id}，光标按同一口径折算） */
+  const chipLen = (chip: HTMLElement) => mentionChipTokenOf(chip).length || 1;
+  /** 块内逻辑偏移：文字按字数、胶囊按记号长度、<br> 按 1 */
+  const offsetOf = (block: Node, cursor: Node, cursorOffset: number): number => {
+    let total = 0; let found = false;
+    const addNode = (k: Node) => {
+      if (k.nodeType === 3) total += (k.nodeValue || "").length;
+      else if (k.nodeType === 1) walk(k);
+    };
+    const walk = (n: Node): void => {
+      if (found) return;
+      if (n === cursor) {
+        if (n.nodeType === 3) total += Math.max(0, Math.min(cursorOffset, (n.nodeValue || "").length));
+        else if (n.nodeType === 1) Array.from(n.childNodes).slice(0, Math.max(0, cursorOffset)).forEach(addNode);
+        found = true; return;
+      }
+      if (n.nodeType === 3) { total += (n.nodeValue || "").length; return; }
+      if (n.nodeType !== 1) return;
+      const e = n as HTMLElement;
+      if (e.classList.contains("tx-mchip")) { total += chipLen(e); return; }
+      if (e.tagName === "BR") { total += 1; return; }
+      Array.from(e.childNodes).forEach(walk);
+    };
+    walk(block);
+    return total;
+  };
+  /** 把光标放到块内第 want 个逻辑字符处（拆胶囊后光标不跳走） */
+  const caretTo = (block: Node, want: number): void => {
+    const sel = getSelection(); if (!sel) return;
+    let total = 0; let placed = false;
+    const put = (node: Node, offset: number) => { const r = document.createRange(); r.setStart(node, offset); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); placed = true; };
+    const putAfter = (node: Node) => { const r = document.createRange(); r.setStartAfter(node); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); placed = true; };
+    const walk = (n: Node): void => {
+      if (placed) return;
+      if (n.nodeType === 3) {
+        const len = (n.nodeValue || "").length;
+        if (want <= total + len) { put(n, Math.max(0, Math.min(want - total, len))); return; }
+        total += len; return;
+      }
+      if (n.nodeType !== 1) return;
+      const e = n as HTMLElement;
+      if (e.classList.contains("tx-mchip")) {
+        const len = chipLen(e);
+        if (want <= total + len) { putAfter(e); return; }
+        total += len; return;
+      }
+      if (e.tagName === "BR") {
+        if (want <= total + 1) { putAfter(e); return; }
+        total += 1; return;
+      }
+      Array.from(e.childNodes).forEach(walk);
+    };
+    walk(block);
+    if (!placed) { const r = document.createRange(); r.selectNodeContents(block); r.collapse(false); sel.removeAllRanges(); sel.addRange(r); }
+  };
+
+  /**
+   * 把编辑器里刚落成的 @{节点id} 换成胶囊：手打、粘贴都要认。
+   * 只动纯文本节点（代码块 / 行内代码 / 链接里的记号是内容，不改），找不到的节点保留原文。
+   * 用 execCommand("insertHTML") 落胶囊（而不是直接换 DOM），这样这次替换进浏览器的撤销栈：
+   * ⌘Z 能把胶囊退回成 @{id} 文字；替换前后按逻辑字符偏移还原光标位置。
+   */
+  const materializeMentions = () => {
+    const el = ed.current; if (!el) return;
+    // 只有正在编辑器里打字 / 粘贴时才换：抢焦点会把插入点挪到别处（胶囊掉到段落外）
+    const active = document.activeElement;
+    if (active !== el && !el.contains(active)) return;
+    const targets: Text[] = [];
+    const walk = (n: Node) => {
+      n.childNodes.forEach((c) => {
+        if (c.nodeType === 3) { if ((c.nodeValue || "").indexOf("@{") >= 0) targets.push(c as Text); return; }
+        if (c.nodeType !== 1) return;
+        if ((c as Element).matches("pre, code, a, .tx-mchip")) return;
+        walk(c);
+      });
+    };
+    walk(el);
+    if (!targets.length) return;
+    const sel = getSelection();
+    const inside = !!sel && sel.rangeCount > 0 && !!sel.anchorNode && el.contains(sel.anchorNode);
+    const block = inside && sel?.anchorNode ? blockOf(sel.anchorNode) : null;
+    const want = inside && sel?.anchorNode && block ? offsetOf(block, sel.anchorNode, sel.anchorOffset) : -1;
+    let touched = false;
+    for (const t of targets) {
+      if (!t.isConnected) continue;
+      const parts = splitTextMentions(t.nodeValue || "");
+      if (parts.length < 2) continue;
+      // 从右往左替换：insertHTML 会把文本节点从插入点拆开，右侧先换，左侧的偏移仍然有效
+      const hits: Array<{ raw: string; at: number; view: MentionChipView }> = [];
+      let at = 0;
+      for (const part of parts) {
+        if ("text" in part) { at += part.text.length; continue; }
+        const view = viewRef.current(part.id, part.section);
+        if (view) hits.push({ raw: part.raw, at, view });
+        at += part.raw.length;
+      }
+      for (let i = hits.length - 1; i >= 0; i--) {
+        if (!t.isConnected) break;
+        const hit = hits[i];
+        const raw = t.nodeValue || "";
+        if (raw.slice(hit.at, hit.at + hit.raw.length) !== hit.raw) continue;
+        // 选中区一直顶到文本节点末尾时，Chrome 的 insertHTML 会把胶囊当成块级元素插到段落外；
+        // 末尾补一个零宽空格让插入点留在段内（提交时 inlineMd 会剥掉，撤销不受影响）
+        if (hit.at + hit.raw.length === raw.length && !raw.endsWith("\u200b")) t.nodeValue = raw + "\u200b";
+        const range = document.createRange(); range.setStart(t, hit.at); range.setEnd(t, hit.at + hit.raw.length);
+        const s2 = getSelection(); s2?.removeAllRanges(); s2?.addRange(range);
+        if (!document.execCommand("insertHTML", false, mentionChipHtml(hit.view))) {
+          // 个别内核不支持：退回手工替换（这一处会丢撤销，但内容不会坏）
+          const chipEl = chipElementOf(hit.view); if (!chipEl) continue;
+          range.deleteContents(); range.insertNode(chipEl);
+          const after = document.createRange(); after.setStartAfter(chipEl); after.collapse(true);
+          s2?.removeAllRanges(); s2?.addRange(after);
+        }
+        touched = true;
+      }
+    }
+    if (!touched) return;
+    if (want >= 0 && block && block.isConnected) caretTo(block, want);
+    hydrateMentionChips(el, thumbRef.current);
+  };
+  /** 点胶囊：先按当前内容提交并关闭，再选中 / 定位到那个节点 */
+  const onEditorClick = (e: React.MouseEvent) => {
+    const t = e.target as Element | null;
+    const chip = t && typeof t.closest === "function" ? t.closest(".tx-mchip") as HTMLElement | null : null;
+    if (!chip || !ed.current || !ed.current.contains(chip)) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = chip.dataset.mid || "";
+    if (id) close(() => onLocate(id));
+  };
+  /**
+   * 输入后补胶囊（输入法组字期间不动 DOM）。
+   * 放到输入事件之后再换：浏览器还在收尾这次文字编辑，事件里直接改 DOM 会把这一步的撤销记录挤掉（⌘Z 失效）；
+   * 只有插入的文本里可能出现完整记号时才扫，普通打字不付全量 DOM 遍历。
+   */
+  const onInput = (e: React.FormEvent<HTMLDivElement>) => {
+    const ne = e.nativeEvent as InputEvent;
+    if (ne && ne.isComposing) return;
+    const data = ne && typeof ne.data === "string" ? ne.data : "";
+    if (data.indexOf("}") < 0 && data.indexOf("@{") < 0) return;
+    window.setTimeout(materializeMentions, 0);
+  };
   // Esc 快捷键：不依赖焦点在编辑器里（点过工具栏 / 遮罩后也能关）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -414,17 +600,24 @@ function TextDoc({ initial, title, w, h, onResize, onClose, onCopy }: { id: stri
     const t = e.clipboardData.getData("text/plain"); if (!t) return;
     e.preventDefault();
     const looksMd = /(^|\n)(#{1,3}\s|[-*+]\s|\d+[.)]\s|>\s|```|\|.*\|)/.test(t) || /\*\*[^*]+\*\*/.test(t);
-    if (looksMd) document.execCommand("insertHTML", false, mdToHtml(t));
-    else document.execCommand("insertText", false, t);
+    if (looksMd) {
+      document.execCommand("insertHTML", false, mdToHtml(t, chipMd));
+      // execCommand 是同步插入，但 React 的 input 事件不一定来：自己补一次胶囊 + 缩略图
+      setTimeout(materializeMentions, 0);
+    } else if (t.indexOf("@{") >= 0) {
+      // 纯文字里带 @ 引用：一次 insertHTML 落成「文字 + 胶囊」，撤销是粘贴这一下
+      document.execCommand("insertHTML", false, inlinePasteHtml(t));
+      setTimeout(materializeMentions, 0);
+    } else document.execCommand("insertText", false, t);
   };
   const B = (on: boolean, tip: string, act: () => void, child: React.ReactNode) => <button className={"tdb" + (on ? " on" : "")} data-tip={tip} aria-label={tip} onMouseDown={(e) => e.preventDefault()} onClick={act}>{child}</button>;
   /** 点遮罩关闭；点面板本身不关（拖选文字不会误关） */
   const onBackdrop = (e: React.PointerEvent) => { e.stopPropagation(); if (e.target === e.currentTarget) close(); };
   return <div className="textdoc" style={closing ? { animation: "fadeOut 140ms var(--e-exit) forwards" } : undefined} onPointerDown={onBackdrop} onWheel={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
     <div className="td-panel" role="dialog" aria-label={title} onPointerDown={(e) => e.stopPropagation()}>
-    <div className="td-top"><button className="td-back" aria-label="返回" data-tip="返回画布" onClick={close}><Icon name="left" /></button><span className="td-title">{title}</span><div className="td-size"><SizeField label="宽" value={w} min={120} onCommit={(v) => onResize(v, h)} /><SizeField label="高" value={h} min={80} onCommit={(v) => onResize(w, v)} /></div></div>
+    <div className="td-top"><button className="td-back" aria-label="返回" data-tip="返回画布" onClick={() => close()}><Icon name="left" /></button><span className="td-title">{title}</span><div className="td-size"><SizeField label="宽" value={w} min={120} onCommit={(v) => onResize(v, h)} /><SizeField label="高" value={h} min={80} onCommit={(v) => onResize(w, v)} /></div></div>
     <div className="td-scroll">
-      <div ref={ed} className="td-ed md" contentEditable suppressContentEditableWarning spellCheck={false} data-ph="输入内容，行首输入 # 加空格变成标题" onKeyDown={onKeyDown} onKeyUp={refresh} onMouseUp={refresh} onPaste={onPaste} />
+      <div ref={ed} className="td-ed md" contentEditable suppressContentEditableWarning spellCheck={false} data-ph="输入内容，行首输入 # 加空格变成标题" onKeyDown={onKeyDown} onKeyUp={refresh} onMouseUp={refresh} onInput={onInput} onCompositionEnd={() => window.setTimeout(materializeMentions, 0)} onClick={onEditorClick} onPaste={onPaste} />
     </div>
     <div className="td-bar" onMouseDown={(e) => e.preventDefault()}>
       {B(false, "复制全部", () => onCopy(md()), <Icon name="copy" size="s" />)}

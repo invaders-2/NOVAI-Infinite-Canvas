@@ -15,6 +15,7 @@ import { displaySrc, stackOwners } from "../stack";
 import { nodeTitle, splitTextMentions } from "../mentions";
 import { useThumbnailUrl } from "./useThumbnail";
 import { ChipLabel } from "../agent/MentionInput";
+import type { MentionChipView } from "./mentionHtml";
 
 /** 引用链接的保留前缀：相对地址能过 streamdown 的 sanitize，又不会被当成外链弹安全确认 */
 const MENTION_PATH = "/__nvmention/";
@@ -75,10 +76,21 @@ export function MentionAnchor({ href, children, node: _node, ...rest }: AnchorPr
   return <A href={href} {...rest}>{children}</A>;
 }
 
-function iconOf(node: CanvasNode): IconName {
+export function iconOf(node: CanvasNode): IconName {
   if (node.kind === "table") return "grid";
   if (node.kind === "group") return "layers";
   return isGenKind(node.kind) ? TYPE_ICON[node.kind as GenKind] : "layers";
+}
+
+/**
+ * 引用胶囊的展示口径（节点名 / 类型图标 / 缩略图素材）：正文胶囊与全屏编辑器胶囊共用这一份，
+ * 两边不会出现「同一个节点两个名字」或「一边有缩略图一边只有图标」。
+ * 音频没有可用的封面图（首帧不会从一个纯音频文件里抽出来），按类型图标显示。
+ */
+export function mentionChipView(node: CanvasNode, nodes: CanvasNode[], section?: string): MentionChipView {
+  const src = displaySrc(nodes, node);
+  const thumbable = node.kind === "image" || node.kind === "video" || node.kind === "group";
+  return { id: node.id, section, title: nodeTitle(node), kind: node.kind, icon: iconOf(node), src: thumbable && src ? src : undefined };
 }
 
 /** 正文里的一个 @ 引用胶囊：缩略图（图片 / 视频首帧 / 类型图标）+ 节点名，点一下选中并定位节点 */
@@ -92,12 +104,12 @@ export function TextMentionChip({ id, section }: { id: string; section?: string 
 function TextMentionChipInner({ ctl, id, section, raw }: { ctl: Ctl; id: string; section?: string; raw: string }) {
   const node = useS((s) => s.doc.nodes.find((n) => n.id === id));
   const nodes = useS((s) => s.doc.nodes);
-  const src = node ? displaySrc(nodes, node) : "";
-  const thumb = useThumbnailUrl(src, 72);
+  const view = node ? mentionChipView(node, nodes, section) : null;
+  const thumb = useThumbnailUrl(view?.src || "", 72);
   const [broken, setBroken] = useState(false);
   useEffect(() => { setBroken(false); }, [thumb]);
-  if (!node) return <span className="tx-mraw">{raw}</span>;
-  const title = nodeTitle(node);
+  if (!node || !view) return <span className="tx-mraw">{raw}</span>;
+  const title = view.title;
   // 收在堆叠里的节点本身不可见：定位到它所在的堆叠，别把视图带到一个没有渲染的坐标
   const open = (e: React.SyntheticEvent) => { e.preventDefault(); e.stopPropagation(); ctl.focusNode(stackOwners(nodes).get(id) || id); };
   return (
@@ -107,7 +119,7 @@ function TextMentionChipInner({ ctl, id, section, raw }: { ctl: Ctl; id: string;
       onClick={open}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") open(e); }}>
       <span className="pm-th">
-        {thumb && !broken ? <img src={thumb} alt="" draggable={false} decoding="async" onError={() => setBroken(true)} /> : <Icon name={iconOf(node)} size="xs" />}
+        {thumb && !broken ? <img src={thumb} alt="" draggable={false} decoding="async" onError={() => setBroken(true)} /> : <Icon name={view.icon} size="xs" />}
       </span>
       <ChipLabel text={title} />
       {section ? <span className="pm-n">{section}</span> : null}

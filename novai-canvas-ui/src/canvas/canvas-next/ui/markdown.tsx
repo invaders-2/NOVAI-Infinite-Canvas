@@ -148,9 +148,14 @@ const safeUrl = (u: string) => {
   return t;
 };
 
+/** 全屏编辑器里的 @ 引用：节点 id → 胶囊 HTML；返回 null 表示找不到节点，原样留成文字 */
+export type MentionHtmlResolver = (id: string, section?: string) => string | null;
+export type InlineOpts = { mention?: MentionHtmlResolver };
+
 /**
- * 行内：图片 / 链接 / 裸 URL / 加粗 / 斜体 / 代码 / 删除线。先匹配出片段再拼标签，文字段全部转义。
+ * 行内：图片 / 链接 / 裸 URL / 加粗 / 斜体 / 代码 / 删除线 / @ 引用。先匹配出片段再拼标签，文字段全部转义。
  * 下划线强调带词界：a_b_c 是标识符，不能变斜体。
+ * @ 引用排在最后：代码 / 链接里先匹配到的片段不会把记号单独拆出来（@{id} 在行内代码里仍是原文）。
  */
 const INLINE_RE = new RegExp(
   [
@@ -163,11 +168,12 @@ const INLINE_RE = new RegExp(
     "\\*(?<em>[^*\\s][^*]*)\\*",
     "(?<![\\p{L}\\p{N}])_(?<em2>[^_\\s][^_]*)_(?![\\p{L}\\p{N}])",
     "(?<url>(?:https?:\\/\\/|www\\.)[^\\s<>()]+)",
+    "@\\{(?<mid>[A-Za-z0-9_-]+)(?:#(?<msec>[^}\\n]{1,40}))?\\}",
   ].join("|"),
   "gu",
 );
 
-export function inlineHtml(text: string): string {
+export function inlineHtml(text: string, opts: InlineOpts = {}): string {
   let out = ""; let last = 0; let m: RegExpExecArray | null;
   // 每次调用独立一份：递归处理链接文字 / 强调文字时不能共用 lastIndex
   const re = new RegExp(INLINE_RE.source, INLINE_RE.flags);
@@ -180,12 +186,14 @@ export function inlineHtml(text: string): string {
       out += src ? '<img src="' + esc(src) + '" alt="' + esc(g.alt) + '">' : esc(g.alt);
     } else if (g.label) {
       const href = safeUrl(g.href || "");
+      // 链接里不嵌胶囊（和正文 remark 插件同一口径：链接里不能再套引用）
       out += href ? '<a href="' + esc(href) + '" target="_blank" rel="noreferrer">' + inlineHtml(g.label) + "</a>" : inlineHtml(g.label);
-    } else if (g.bold) out += "<strong>" + inlineHtml(g.bold) + "</strong>";
-    else if (g.bold2) out += "<strong>" + inlineHtml(g.bold2) + "</strong>";
-    else if (g.del) out += "<del>" + inlineHtml(g.del) + "</del>";
-    else if (g.em) out += "<em>" + inlineHtml(g.em) + "</em>";
-    else if (g.em2) out += "<em>" + inlineHtml(g.em2) + "</em>";
+    } else if (g.bold) out += "<strong>" + inlineHtml(g.bold, opts) + "</strong>";
+    else if (g.bold2) out += "<strong>" + inlineHtml(g.bold2, opts) + "</strong>";
+    else if (g.del) out += "<del>" + inlineHtml(g.del, opts) + "</del>";
+    else if (g.em) out += "<em>" + inlineHtml(g.em, opts) + "</em>";
+    else if (g.em2) out += "<em>" + inlineHtml(g.em2, opts) + "</em>";
+    else if (g.mid) out += opts.mention?.(g.mid, g.msec || undefined) || esc(m[0]);
     else if (g.url) {
       // 句末标点不属于 URL
       const tail = /[.,;:!?。，；：！？]+$/.exec(g.url)?.[0] || "";
@@ -198,29 +206,32 @@ export function inlineHtml(text: string): string {
   return out + esc(text.slice(last));
 }
 
-const listHtml = (b: ListBlock): string => {
-  const items = b.items.map((it) => "<li>" + inlineHtml(it.text) + it.children.map(listHtml).join("") + "</li>").join("");
+const listHtml = (b: ListBlock, opts: InlineOpts): string => {
+  const items = b.items.map((it) => "<li>" + inlineHtml(it.text, opts) + it.children.map((c) => listHtml(c, opts)).join("") + "</li>").join("");
   return b.t === "ol" ? '<ol' + (b.start !== 1 ? ' start="' + b.start + '"' : "") + ">" + items + "</ol>" : "<ul>" + items + "</ul>";
 };
-const cellHtml = (tag: "th" | "td", text: string, align: Align) =>
-  "<" + tag + (align ? ' style="text-align:' + align + '"' : "") + ">" + inlineHtml(text) + "</" + tag + ">";
+const cellHtml = (tag: "th" | "td", text: string, align: Align, opts: InlineOpts) =>
+  "<" + tag + (align ? ' style="text-align:' + align + '"' : "") + ">" + inlineHtml(text, opts) + "</" + tag + ">";
 
-/** Markdown → HTML 字符串（全屏编辑器用；和 <Markdown> 同一套块级解析，内容全部转义） */
-export function markdownToHtml(src: string): string {
-  const lineHtml = (t: string) => t.split("\n").map(inlineHtml).join("<br>");
+/**
+ * Markdown → HTML 字符串（全屏编辑器用；和 <Markdown> 同一套块级解析，内容全部转义）。
+ * mention：把 @{节点id} 换成不可编辑的引用胶囊（不给就仍是纯文字，正文 / 分享页不受影响）。
+ */
+export function markdownToHtml(src: string, opts: InlineOpts = {}): string {
+  const lineHtml = (t: string) => t.split("\n").map((l) => inlineHtml(l, opts)).join("<br>");
   return parseMarkdown(unwrapWholeFence(src)).map((b) => {
     switch (b.t) {
-      case "h": return "<h" + b.level + ">" + inlineHtml(b.text) + "</h" + b.level + ">";
+      case "h": return "<h" + b.level + ">" + inlineHtml(b.text, opts) + "</h" + b.level + ">";
       case "p": return "<p>" + lineHtml(b.text) + "</p>";
       case "ul":
-      case "ol": return listHtml(b);
+      case "ol": return listHtml(b, opts);
       case "quote": return "<blockquote>" + lineHtml(b.text) + "</blockquote>";
       case "code": return "<pre><code>" + esc(b.text) + "</code></pre>";
       case "hr": return "<hr>";
       case "table": {
         // 和显示端 padTables 同一套规则：表宽只认表头 / 分隔行，数据行多出的单元格并进最后一列
         const cols = Math.max(b.head.length, b.align.length, 1);
-        const cell = (tag: "th" | "td", text: string, j: number) => cellHtml(tag, text, b.align[j] ?? null);
+        const cell = (tag: "th" | "td", text: string, j: number) => cellHtml(tag, text, b.align[j] ?? null, opts);
         const fit = (r: string[]) => (r.length > cols ? [...r.slice(0, cols - 1), r.slice(cols - 1).join(" · ")] : r);
         const head = Array.from({ length: cols }, (_, j) => cell("th", b.head[j] ?? "", j)).join("");
         const rows = b.rows.map((r) => { const c = fit(r); return "<tr>" + Array.from({ length: cols }, (_, j) => cell("td", c[j] ?? "", j)).join("") + "</tr>"; }).join("");

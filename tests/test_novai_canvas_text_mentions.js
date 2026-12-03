@@ -3,8 +3,9 @@
  * 文本节点正文里的 @ 引用（@{节点id}）：
  *   1) mentions.ts 的 splitTextMentions 线性切分：普通文字 / 记号 / #段落 / 相邻记号 / 非法记号；
  *   2) 渲染链路接线：NodeView 的文本正文给 Markdown 开 mentions，Markdown 用 remark 插件 + components.a 换成胶囊；
- *   3) 未知 id 的降级与编辑态原文：TextMentions 回退 @{id} 文字；TextDoc / 内联 textarea 不走胶囊。
- * 真浏览器里胶囊 DOM / 缩略图 / 点击定位见 tests/test_canvas_text_mentions.cjs。
+ *   3) 未知 id 的降级，以及全屏编辑器（TextDoc）也会把 @{id} 渲染成胶囊、提交时再还原成原文。
+ * 真浏览器里胶囊 DOM / 缩略图 / 点击定位见 tests/test_canvas_text_mentions.cjs；
+ * 全屏编辑器的胶囊（六类节点 / 手打粘贴 / 提交还原）见 tests/novai_textdoc_mentions.cjs。
  *
  *   node tests/test_novai_canvas_text_mentions.js
  */
@@ -83,18 +84,26 @@ function testWiring() {
     assert.ok(chip.includes('ctl.focusNode(stackOwners(nodes).get(id) || id)'), '点胶囊定位 / 选中节点（收在堆叠里的节点定位到堆叠）');
     assert.ok(chip.includes('data-act="mention"'), '胶囊是节点内交互区，不会触发拖拽 / 双击进编辑');
     assert.ok(chip.includes('className="tx-mraw"') && chip.includes('raw'), '找不到节点时降级成 @{id} 原文');
-    assert.ok(chip.includes('setBroken(true)') && chip.includes('<Icon name={iconOf(node)}'), '缩略图裂了退回线性类型图标，不显示破图');
+    assert.ok(chip.includes('setBroken(true)') && chip.includes('<Icon name={view.icon}'), '缩略图裂了退回线性类型图标，不显示破图');
     assert.ok(chip.includes('if (child.type === "link" || OPAQUE.has(child.type || ""))'), '链接 / 代码块里的记号不动');
 
-    // 编辑态：TextDoc 用 markdownToHtml 的纯文本管线，不经过 Markdown 组件，所以 @{id} 保持原文
-    assert.ok(textDoc.includes('markdownToHtml(md)'), 'TextDoc 仍走 Markdown → HTML 字符串管线');
-    assert.ok(!textDoc.includes('tx-mchip') && !textDoc.includes('remarkTextMentions'), '全屏编辑态不渲染胶囊');
+    // 全屏编辑器（TextDoc）：也把 @{id} 渲染成胶囊；节点名 / 图标 / 缩略图口径复用正文那一份
+    assert.ok(textDoc.includes('mdToHtml(initial, chipMd)') && textDoc.includes('mentionChipHtml'), 'TextDoc 打开时把 @{id} 渲染成胶囊（和正文同一份口径）');
+    assert.ok(textDoc.includes('mentionChipView'), '胶囊口径复用 TextMentions（不复制一套解析 / 标题）');
+    assert.ok(textDoc.includes('hydrateMentionChips'), '胶囊缩略图异步挂上（图片 / 视频首帧 / 分组首图）');
+    assert.ok(textDoc.includes('mentionChipTokenOf'), '提交 / 复制时胶囊反解成 @{id} 原文');
+    assert.ok(textDoc.includes('materializeMentions'), '粘贴 / 手打新的 @{id} 也补成胶囊');
+    assert.ok(textDoc.includes('splitTextMentions'), '切分复用 mentions.ts');
+    assert.ok(!textDoc.includes('remarkTextMentions'), '全屏编辑态不走 streamdown 的 remark 管线');
 
     assert.ok(/\.cn-root \.ntext \.tx-mchip\{/.test(css), '正文胶囊样式已挂到 .ntext');
     assert.ok(css.includes('.cn-root .ntext .tx-mchip:hover .pm-th{display:grid}'), '悬停时缩略图不被 × 顶掉');
     assert.ok(css.includes('.cn-root .ntext .tx-mchip{') && !/\.cn-root \.ntext \.tx-mchip\{[^}]*border:/.test(css), '正文胶囊不新画边框');
+    assert.ok(css.includes('.cn-root .textdoc .td-ed .tx-mchip{'), '全屏编辑器的胶囊样式（同一套 .tx-mchip）');
+    assert.ok(css.includes('.cn-root .textdoc .td-ed .tx-mchip:hover .pm-th{display:grid}'), '编辑态悬停不吞缩略图');
+    assert.ok(!/\.cn-root \.textdoc \.td-ed \.tx-mchip\{[^}]*border:/.test(css), '编辑态胶囊也不画边框');
 }
 
 testSplit();
 testWiring();
-console.log('[PASS] 文本正文 @ 引用：切分 / 渲染接线 / 未知降级 / 编辑态原文');
+console.log('[PASS] 文本正文 / 全屏编辑器的 @ 引用：切分 / 渲染接线 / 未知降级 / 提交还原');
