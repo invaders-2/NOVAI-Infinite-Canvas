@@ -428,6 +428,8 @@
 .cn-root .fram-swap:hover:not(:disabled){background:var(--hover);color:var(--hi)}
 .cn-root .fram-slot:disabled,.cn-root .fram-swap:disabled{opacity:.45;cursor:not-allowed}
 .cn-root .nhead .kindtag{margin-left:2px;padding:0 5px;border-radius:5px;font-size:10px;line-height:16px;color:var(--fg2);background:rgba(var(--ink),.08)}
+/* 网盘引用：软底提亮一点，和普通视频标签区分；不画描边 */
+.cn-root .nhead .kindtag.nasref{color:var(--fg1);background:color-mix(in srgb,var(--fg) 12%,transparent)}
 .cn-root .nbody .vdur{position:absolute;left:10px;bottom:10px;z-index:2;padding:1px 6px;border-radius:6px;font-size:11px;background:#0000008c;color:#fff}
 .cn-root .nbody .vres{position:absolute;right:10px;top:8px;bottom:auto;z-index:2;padding:1px 6px;border-radius:6px;font-size:11px;background:#0000008c;color:#fff}
 .cn-root .nbody .vdur{display:none}
@@ -2317,6 +2319,14 @@
 
 
 .cn-root .lib-row.drop-on{background:color-mix(in srgb,var(--fg) 12%,transparent);color:var(--fg)}
+
+
+/* 拖网盘素材悬停画布：一块居中的磨砂软底提示（不画 1px 描边，层级靠模糊底 + 柔和投影） */
+.cn-root .nas-drop-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:26;display:flex;flex-direction:column;align-items:center;gap:5px;padding:20px 30px;border-radius:18px;background:color-mix(in srgb,var(--panel) 72%,transparent);-webkit-backdrop-filter:blur(32px) saturate(180%);backdrop-filter:blur(32px) saturate(180%);box-shadow:0 24px 64px rgba(0,0,0,.3),0 8px 20px rgba(0,0,0,.18);color:var(--fg);pointer-events:none;animation:nasHintIn .16s var(--e-std)}
+.cn-root .nas-drop-hint svg.i{width:22px;height:22px;color:var(--fg2)}
+.cn-root .nas-drop-hint span{font-size:13px;font-weight:600;line-height:1.2}
+.cn-root .nas-drop-hint em{font-style:normal;font-size:11px;color:var(--fg3)}
+@keyframes nasHintIn{from{opacity:0;transform:translate(-50%,-50%) scale(.97)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
 
 
 .cn-root .cn-drag-ghost{position:fixed;z-index:9999;width:76px;height:76px;border-radius:13px;overflow:hidden;pointer-events:none;background:var(--glass-bg);box-shadow:0 14px 36px rgba(0,0,0,.35);backdrop-filter:blur(18px);display:grid;place-items:center;color:var(--fg2)}

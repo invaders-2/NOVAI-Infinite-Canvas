@@ -12,6 +12,11 @@ export type CanvasNode = {
   /** 媒体地址（素材库 ResourceRef / 图片 URL）。没有媒体的节点不能保存到素材库。 */
   url?: string;
   originalUrl?: string;
+  /** 网盘引用节点：source === "nas" 时 nasPath 指向网盘上的原文件（引用模式，不占画布空间） */
+  source?: "nas";
+  nasPath?: string;
+  /** 网盘引用节点的显示缩略图；画布网格只加载它，不加载 25MB 的原图 */
+  thumbUrl?: string;
   variants?: string[];
   clips?: TimelineClip[];
   scene?: Scene3DData;
@@ -209,6 +214,10 @@ export function sanitizeDoc(raw: unknown): CanvasDoc | null {
       text: typeof n.text === "string" ? n.text.slice(0, MAX_NODE_TEXT_CHARS) : "",
       ...(typeof n.url === "string" && n.url.trim() ? { url: n.url.slice(0, MAX_NODE_URL_CHARS) } : {}),
       ...(typeof n.originalUrl === "string" && n.originalUrl.trim() ? { originalUrl: n.originalUrl.slice(0, MAX_NODE_URL_CHARS) } : {}),
+      // 网盘引用：这三个字段是「保存 / 重载后引用还在」的关键，sanitize 时不能按未知字段丢掉
+      ...(n.source === "nas" ? { source: "nas" as const } : {}),
+      ...(typeof n.nasPath === "string" && n.nasPath.trim() ? { nasPath: n.nasPath.trim().slice(0, MAX_NODE_URL_CHARS) } : {}),
+      ...(typeof n.thumbUrl === "string" && n.thumbUrl.trim() ? { thumbUrl: n.thumbUrl.trim().slice(0, MAX_NODE_URL_CHARS) } : {}),
       ...(Array.isArray(n.variants) ? { variants: n.variants.filter((value): value is string => typeof value === "string").slice(0, 20) } : {}),
       ...(Array.isArray(n.clips) ? { clips: sanitizeClips(n.clips) } : {}),
       ...(n.scene && typeof n.scene === "object" ? { scene: sanitizeScene(n.scene) } : {}),
@@ -283,7 +292,7 @@ export function sanitizeOp(raw: unknown): CanvasOp | null {
       if (typeof r.id !== "string") return null;
       if (!r.patch || typeof r.patch !== "object") return null;
       const source = r.patch as Record<string, unknown>;
-      const patch: Partial<Pick<CanvasNode, "x" | "y" | "w" | "h" | "text" | "url" | "originalUrl" | "variants" | "clips" | "scene" | "refUrl" | "model" | "ratio" | "children">> = {};
+      const patch: Partial<Pick<CanvasNode, "x" | "y" | "w" | "h" | "text" | "url" | "originalUrl" | "source" | "nasPath" | "thumbUrl" | "variants" | "clips" | "scene" | "refUrl" | "model" | "ratio" | "children">> = {};
       if (typeof source.x === "number" && Number.isFinite(source.x)) patch.x = clampNumber(source.x, -20000, 20000, 0);
       if (typeof source.y === "number" && Number.isFinite(source.y)) patch.y = clampNumber(source.y, -20000, 20000, 0);
       // 这一层拿不到节点类型：宽度按表格的上限放行，非表格节点落盘时由 sanitizeDoc 收回 800
@@ -292,6 +301,9 @@ export function sanitizeOp(raw: unknown): CanvasOp | null {
       if (typeof source.text === "string") patch.text = source.text.slice(0, MAX_NODE_TEXT_CHARS);
       if (typeof source.url === "string") patch.url = source.url.slice(0, MAX_NODE_URL_CHARS);
       if (typeof source.originalUrl === "string") patch.originalUrl = source.originalUrl.slice(0, MAX_NODE_URL_CHARS);
+      if (source.source === "nas") patch.source = "nas";
+      if (typeof source.nasPath === "string") patch.nasPath = source.nasPath.slice(0, MAX_NODE_URL_CHARS);
+      if (typeof source.thumbUrl === "string") patch.thumbUrl = source.thumbUrl.slice(0, MAX_NODE_URL_CHARS);
       if (Array.isArray(source.variants)) patch.variants = source.variants.filter((value): value is string => typeof value === "string").slice(0, 20);
       if (Array.isArray(source.clips)) patch.clips = sanitizeClips(source.clips);
       if (source.scene && typeof source.scene === "object") patch.scene = sanitizeScene(source.scene);

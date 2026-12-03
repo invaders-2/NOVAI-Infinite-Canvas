@@ -141,6 +141,7 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         <span className="nhead-in">
           <Icon name={TYPE_ICON[node.kind]} size="xs" /><span className="t">{g.title}</span>
           {node.kind === "video" ? <span className="kindtag" data-kindtag>视频</span> : null}
+          {node.source === "nas" ? <span className="kindtag nasref" data-nasref>网盘引用</span> : null}
           {g.tag || g.pinned ? <i className="tagdot" title="颜色标记" style={{ background: tagColor(g.tag || "red")! }} /> : null}{g.agent ? <span className="pinmark">Agent</span> : null}
           {running ? <span className="st tnum" style={{ color: "var(--fg2)" }}>{run!.batch ? `${run!.batch.done}/${run!.batch.total}` : <i className="runsig" role="status" aria-label="生成中" />}</span>
             : parsing ? <span className="st tnum" style={{ color: "var(--fg2)" }}><i className="runsig" role="status" aria-label="解析中" /></span>
@@ -204,6 +205,12 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   if ((running || parsing) && node.kind === "text") return p.run?.stream ? <div className="ntext md-wrap streaming"><Markdown streaming text={p.run.stream} /></div> : <TextSkeleton />;
   if (running) return <><Loading /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : "生成中"}</span></>;
   if (node.kind === "image") {
+    // 网盘引用：网格只加载缩略图，原图（单张约 25MB）等真正用到时再按 nasPath 去取
+    if (node.source === "nas") {
+      const src = node.thumbUrl || out?.frame || out?.url || "";
+      if (src) return <MediaImg src={src} alpha={false} px={node.w} play={p.hover} nodeId={node.id} nodeW={node.w} nodeH={node.h} failText="网盘缩略图暂时取不到，稍后重试" />;
+      return <div className="ph" data-nas-offline><Icon name="image" /><span>网盘缩略图暂时取不到，稍后重试</span></div>;
+    }
     if (out?.url) return <MediaImg src={out.url} alpha={false} px={node.w} play={p.hover} nodeId={node.id} nodeW={node.w} nodeH={node.h} />;
     return <div className="ph" data-short={node.h < PH_SHORT_H ? "" : undefined}><Icon name="image" /><span>{g.uploaded ? "拖入或上传图片" : "选中后在下方描述要生成的画面"}</span></div>;
   }
@@ -224,14 +231,16 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   return <div className="ph" data-short={node.h < PH_SHORT_H ? "" : undefined}><Icon name="audio" /><span>音乐、配音或音效</span></div>;
 }
 
-function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH }: { src: string; alpha: boolean; px: number; play: boolean; nodeId?: string; nodeW?: number; nodeH?: number }) {
+function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, failText = "资源不可用" }: { src: string; alpha: boolean; px: number; play: boolean; nodeId?: string; nodeW?: number; nodeH?: number; failText?: string }) {
   const url = useThumbnailUrl(src, px); const [fresh, setFresh] = useState(true);
 
   // 缩略图接口拿不到（老后端 / 素材被移走）时回退原图，别让节点变「资源不可用」
   const [fallback, setFallback] = useState(false);
   // 静态缩略图自己加载失败：GIF 不能退到原图（那就是动画），改退自绘首帧
   const [thumbBroken, setThumbBroken] = useState(false);
-  useEffect(() => { setFresh(true); setFallback(false); setThumbBroken(false); const t = setTimeout(() => setFresh(false), 200); return () => clearTimeout(t); }, [url]);
+  /** 原图 / 缩略图都失败：显示占位，不留破图（网盘离线时走这里） */
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFresh(true); setFallback(false); setThumbBroken(false); setFailed(false); const t = setTimeout(() => setFresh(false), 200); return () => clearTimeout(t); }, [url, src]);
   const full = useAssetUrl(src);
   const gif = isGifUrl(full);
   // 缩略图就是原图本身（桌面版 data URL 且长边 ≤768 的短路）或缩略图裂了，都没有静态帧可借，只能自己画；
@@ -239,9 +248,10 @@ function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH }: { src: string;
   const poster = useGifPoster(gif && (url === full || thumbBroken) ? full : "");
   const still = gif ? (url && url !== full && !thumbBroken ? url : poster) : (fallback ? src : url);
   const shown = gif && play ? full : still;
-  if (!shown) return gif ? null : <div className="ph"><Icon name="image" /><span>资源不可用</span></div>;
+  if (failed && !gif) return <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
+  if (!shown) return gif ? null : <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
   return <img src={shown} className={(alpha ? "alpha" : "") + (fresh ? " fresh" : "")} alt="" draggable={false} decoding="async"
-    onError={() => { if (gif) { if (!play) setThumbBroken(true); return; } if (!fallback && url !== src) setFallback(true); }} />;
+    onError={() => { if (gif) { if (!play) setThumbBroken(true); return; } if (!fallback && url !== src) setFallback(true); else setFailed(true); }} />;
 }
 
 function Loading() {
@@ -271,6 +281,9 @@ function VideoBody({ node, out, res, hover }: { node: CanvasNode; out: GenOutput
   const preview = out.frame ? "" : previewThumbUrl(out.url || "", thumbStep(node.w));
   const cover = frame || (preview.startsWith("/api/media-preview?") ? preview : "");
   const [pinned, setPinned] = useState(false); const [paused, setPaused] = useState(false); const [muted, setMuted] = useState(false);
+  /** 网盘封面（thumbUrl）拉不到：显示占位，别留破图 / 空白 */
+  const [coverBroken, setCoverBroken] = useState(false);
+  useEffect(() => { setCoverBroken(false); }, [cover]);
   const [now, setNow] = useState<number | null>(null); const [total, setTotal] = useState(0); const [trimOpen, setTrimOpen] = useState(false);
   // 音量偏好全局共享（所有视频节点读同一个 localStorage），拖到 0 等于静音
   const [vol, setVol] = useState(() => { try { const s = localStorage.getItem("cn:vvol"); const n = Number(s); return s != null && Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1; } catch { return 1; } });
@@ -387,7 +400,9 @@ function VideoBody({ node, out, res, hover }: { node: CanvasNode; out: GenOutput
       onPointerMove={wakeBar}
       onClick={(e) => { e.stopPropagation(); onSurface(); }}
       style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-      : cover ? <img src={cover} alt="" draggable={false} decoding="async" onLoad={(e) => fitToMedia(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} onClick={(e) => { e.stopPropagation(); if (out.url) setPinned(true); }} /> : null}
+      : cover && !coverBroken ? <img src={cover} alt="" draggable={false} decoding="async" onLoad={(e) => fitToMedia(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} onError={() => setCoverBroken(true)} onClick={(e) => { e.stopPropagation(); if (out.url) setPinned(true); }} />
+        : node.source === "nas" ? <div className="ph" data-nas-offline><Icon name="video" /><span>网盘视频封面暂时取不到，稍后重试</span></div>
+        : null}
     {!pinned ? <button className="play" data-act="play" onPointerDown={(e) => { e.stopPropagation(); if (out.url) setPinned(true); }}><Icon name="play" /></button> : null}
     {chips}
     {pinned ? <VideoControls shown={barOn} now={now || 0} length={length} paused={paused} muted={muted || vol === 0} vol={vol} trimOpen={trimOpen}

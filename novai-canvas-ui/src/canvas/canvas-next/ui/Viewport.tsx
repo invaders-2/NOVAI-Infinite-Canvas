@@ -12,10 +12,11 @@ import { Edges } from "./Edges";
 import { addMenu, blankMenu, nodeMenu, portMenu, onNodeAct } from "./menus";
 import { NodeView } from "./NodeView";
 import { isSplitNode } from "./SplitNode";
-import { ICON_PATHS } from "./Icon";
+import { Icon, ICON_PATHS } from "./Icon";
 import { placeItem, saveNodeToLibraryDrop } from "./Library";
 import { closePop } from "./overlay";
 import { dropSourceUrls } from "./sourceDrop";
+import { hasNasAssets, nasAssetsFromDataTransfer, placeNasAssets } from "./nasDrop";
 import { addToStack, hiddenIds, isStack, stackItems } from "../stack";
 import { addToTimeline, clipable } from "../playlist";
 import { growGroupFrames, growOwnerFrames, memberIdsDeep, minGroupSize, reconcileGroups } from "../groupFit";
@@ -111,6 +112,8 @@ export function Viewport() {
   const setGuides = (g: Guide[]) => { if (!g.length && !guidesRef.current) return; guidesRef.current = g.length; setGuidesState(g); };
   /** 拖动节点经过的堆叠（松开就放进去） */
   const [dropStack, setDropStack] = useState<string | null>(null); const dropRef = useRef<string | null>(null);
+  /** 拖网盘素材悬停画布：给一层磨砂提示，别让用户不知道松手会落成引用节点 */
+  const [nasHint, setNasHint] = useState(false); const nasHintRef = useRef(false);
   // 把一张图片节点拖到表格的图片单元格（首帧 / 尾帧 / 参考图列）上：松手后图填进单元格，节点回到原位
   const cellRef = useRef<HTMLElement | null>(null);
   const ghostRef = useRef<HTMLElement | null>(null); const assetOverRef = useRef(false); const assetFolderRef = useRef<string | null>(null); const assetFolderIdRef = useRef<string | null>(null);
@@ -505,11 +508,13 @@ export function Viewport() {
     }
   }, [store, ctl]);
 
-  /** 一次 drop 的落点处理：素材库拖拽 → 文件 → 在线素材 URL。@vp 与下面的文档级兜底共用 */
+  /** 一次 drop 的落点处理：素材库拖拽 → 网盘引用 → 文件 → 在线素材 URL。@vp 与下面的文档级兜底共用 */
   const dropPayload = useCallback((e: { clientX: number; clientY: number; dataTransfer: DataTransfer | null }) => {
     const at = ctl.toWorld(e.clientX, e.clientY);
     const lib = (window as unknown as { __novaiLibDrag?: Parameters<typeof placeItem>[1] }).__novaiLibDrag;
     if (lib) { delete (window as unknown as { __novaiLibDrag?: unknown }).__novaiLibDrag; void placeItem(ctl, lib, { x: e.clientX, y: e.clientY }); return; }
+    // 网盘素材必须最先接住：载荷里同时写了 text/uri-list 兜底，走 dropSourceUrls 会被 import-urls 复制一份图
+    if (hasNasAssets(e.dataTransfer)) { placeNasAssets(store, at, nasAssetsFromDataTransfer(e.dataTransfer)); return; }
     const files = [...(e.dataTransfer?.files || [])];
     // addFiles 内部逐文件兜错；这里再兜一层，任何漏网的 reject 也要说出来 —— 不能「拖进去毫无反应」
     if (files.length) void addFiles(store, files, at).catch((error) => store.toast(`${files.map((f) => f.name).join("、")} 上传失败：${error instanceof Error ? error.message : "未知错误"}`, 9000));
@@ -527,6 +532,31 @@ export function Viewport() {
     document.addEventListener("dragover", allow); document.addEventListener("drop", onDrop);
     return () => { document.removeEventListener("dragover", allow); document.removeEventListener("drop", onDrop); };
   }, [dropPayload]);
+
+  // 拖网盘素材悬停画布时的磨砂提示：dragover 只在移动时刷新，用空闲计时退出；
+  // 拖出窗口 / 松手 / 取消都要立刻收起，别把提示留在画布上
+  useEffect(() => {
+    let timer = 0;
+    const hide = () => { window.clearTimeout(timer); if (nasHintRef.current) { nasHintRef.current = false; setNasHint(false); } };
+    const show = (e: DragEvent) => {
+      if (!hasNasAssets(e.dataTransfer)) return;
+      if (!nasHintRef.current) { nasHintRef.current = true; setNasHint(true); }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(hide, 1400);
+    };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) hide(); };
+    document.addEventListener("dragover", show);
+    document.addEventListener("dragleave", leave);
+    document.addEventListener("drop", hide);
+    document.addEventListener("dragend", hide);
+    window.addEventListener("blur", hide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("dragover", show); document.removeEventListener("dragleave", leave);
+      document.removeEventListener("drop", hide); document.removeEventListener("dragend", hide);
+      window.removeEventListener("blur", hide);
+    };
+  }, []);
 
   // 滚轮分三种：触控板捏合 / 真鼠标滚轮 = 缩放，触控板双指滑动 = 平移（与老画布 ReactCanvas 同一套判据）
   useEffect(() => {
@@ -649,6 +679,7 @@ export function Viewport() {
         </div>
         <PeerCursors />
       </div>
+      {nasHint ? <div className="nas-drop-hint" aria-hidden="true"><Icon name="folder" /><span>松手放入网盘素材</span><em>引用模式 · 只记网盘路径，不占画布空间</em></div> : null}
       {marq ? <div id="marquee" style={{ display: "block", left: marq.x, top: marq.y, width: marq.w, height: marq.h }} /> : null}
     </div>
   );
