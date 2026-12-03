@@ -1,7 +1,7 @@
 <script setup>
 // 网盘素材详情：服务端 md 缩略图（绝不加载原图）、名称、大小、时间、位置。
 // 操作只有「固定到画布（复制入库）」「下载原图」「复制路径」，不提供删除 / 改名 / 移动。
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import NvIcon from '../../../components/NvIcon.vue';
 import { setStatus } from '../lib/state.js';
 import { copyText } from '../lib/util.js';
@@ -12,6 +12,9 @@ const NAS = N.NAS;
 const kind = computed(() => (props.item ? N.entryKind(props.item) : 'image'));
 const media = computed(() => (props.item ? N.entryThumb(props.item, 'md') : ''));
 const canPreview = computed(() => kind.value === 'image' || kind.value === 'video');
+// md 缩略图也可能 415 / 404（类型不支持或文件被删）：失败后退成占位，不显示破图
+const imgFailed = ref(false);
+watch(() => (props.item ? N.entryId(props.item) : ''), () => { imgFailed.value = false; });
 const state = computed(() => (props.item ? NAS.importing[N.entryId(props.item)] || '' : ''));
 const folder = computed(() => {
     const path = String((props.item && props.item.path) || '');
@@ -45,8 +48,11 @@ async function copyPath() {
             </div>
             <div class="am-dsc">
                 <div class="am-dm static">
-                    <img v-if="canPreview && media" :src="media" :alt="N.entryName(item)" draggable="false" loading="lazy">
-                    <span v-else class="fi"><NvIcon :name="kind === 'audio' ? 'music' : 'file'" /><span>{{ N.entryKindLabel(item) }}</span></span>
+                    <img v-if="canPreview && media && !imgFailed" :src="media" :alt="N.entryName(item)" draggable="false" loading="lazy" @error="imgFailed = true">
+                    <span v-else class="fi">
+                        <NvIcon :name="imgFailed ? 'image' : kind === 'audio' ? 'music' : 'file'" />
+                        <span>{{ imgFailed ? '缩略图不可用' : N.entryKindLabel(item) }}</span>
+                    </span>
                 </div>
                 <div class="am-dn plain">{{ N.entryName(item) }}</div>
                 <div class="am-kv">

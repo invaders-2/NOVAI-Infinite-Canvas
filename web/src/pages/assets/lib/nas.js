@@ -62,9 +62,11 @@ export function enc(v) { return encodeURIComponent(String(v == null ? '' : v)); 
 export function thumbUrl(path, size = 'sm') { return `/api/nas/thumb?p=${enc(path)}&s=${size}`; }
 export function fileUrl(path) { return `/api/nas/file?p=${enc(path)}`; }
 export function entryThumb(entry, size = 'sm') {
-    if (!entry) return '';
-    if (entry.thumb_url) return String(entry.thumb_url);
-    return isDir(entry) ? '' : thumbUrl(entry.path, size);
+    if (!entry || isDir(entry)) return '';
+    // 后端是把 thumb_url 字段固定返回的：null / 空串 = 压缩包这类不支持缩略图的类型，
+    // 不能再自己拼地址去拉（会拿到 415 并留破图）。只有字段整个缺省（老后端）才按约定回退拼一次。
+    if ('thumb_url' in entry) return entry.thumb_url ? String(entry.thumb_url) : '';
+    return thumbUrl(entry.path, size);
 }
 export function entryUrl(entry) { return isDir(entry) ? '' : fileUrl(entry.path); }
 export function entryKind(entry) {
@@ -103,7 +105,8 @@ export function referenceNode(entry) {
     return {
         source: 'nas',
         nasPath: String(entry.path || ''),
-        thumbUrl: thumbUrl(entry.path, 'sm'),
+        // 压缩包等没有缩略图的类型给空串，画布端按空 thumbUrl 出占位，不要指向 415 的缩略图地址
+        thumbUrl: entryThumb(entry, 'sm'),
         url: entryUrl(entry),
         name: entryName(entry),
         kind: kind === 'other' ? 'file' : kind,

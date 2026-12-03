@@ -157,7 +157,7 @@ onMounted(() => { void N.ensureLoaded(); });
                 </div>
                 <div v-else class="am-grid">
                     <AssetCard v-for="entry in files" :key="N.entryId(entry)" :card-id="N.entryId(entry)"
-                               :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :meta="metaOf(entry)"
+                               :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :meta="metaOf(entry)" :label="N.entryKindLabel(entry)"
                                draggable :active="detail && N.entryId(detail) === N.entryId(entry)" :checked="NAS.ids.has(N.entryId(entry))" :manage="NAS.multi"
                                @select="N.clickCard" @toggle="N.toggleSelect" @dragstart="N.startDrag" @dragend="N.endDrag">
                         <template #act>
