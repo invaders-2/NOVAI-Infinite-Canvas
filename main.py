@@ -48539,6 +48539,204 @@ def _agent_tool_install_skill_preview(args):
             "title": "从 RedSkill 技能名、SKILL.md 直链或 GitHub 仓库安装技能"}
 
 
+_FE_LLM_ENV_NAMES = ("FE_LLM_BASE_URL", "FE_LLM_API_KEY", "FE_LLM_MODEL", "FE_LLM_VISION_MODEL")
+_FE_IMG_ENV_NAMES = ("FE_IMG_TYPE", "FE_IMG_BASE_URL", "FE_IMG_API_KEY", "FE_IMG_MODEL")
+# 内置技能脚本按 {base}/chat/completions 调用，这些协议的原生地址不能这么用
+_SKILL_NON_OPENAI_PROTOCOLS = {"gemini", "codex", "gemini-cli", "runninghub", "lovart", "jimeng"}
+
+
+def _skill_script_protocol(provider_cfg, model=""):
+    try:
+        return str(effective_protocol(provider_cfg or {}, model or "") or "").strip().lower()
+    except Exception:
+        return str((provider_cfg or {}).get("protocol") or "openai").strip().lower()
+
+
+def _skill_script_openai_base(base, protocol=""):
+    """技能脚本只认 OpenAI 兼容的 base（gemini 原生 /v1beta 之类不能注入）。"""
+    text = str(base or "").strip().rstrip("/").lower()
+    if not text:
+        return False
+    if str(protocol or "").strip().lower() in _SKILL_NON_OPENAI_PROTOCOLS:
+        return False
+    return text.endswith("/v1") or text.endswith("/api/v3")
+
+
+def _skill_script_user_env(names):
+    """用户显式设过的同名变量优先。这些值会被 _safe_env 的 KEY 规则删掉，
+    必须随 extra_env 一起补回，否则用户照着报错提示设的环境变量根本到不了脚本。"""
+    return {name: str(os.environ[name]) for name in names if str(os.environ.get(name) or "").strip()}
+
+
+def _skill_script_llm_source():
+    """优先本次 run 的对话模型；没有 run chat 时取第一个可解析的可用平台。"""
+    chat = _AGENT_RUN_CHAT.get()
+    if isinstance(chat, dict) and str(chat.get("base") or "").strip() and str(chat.get("model") or "").strip():
+        cfg = chat.get("provider_cfg") if isinstance(chat.get("provider_cfg"), dict) else {}
+        return {"provider": str(chat.get("provider") or ""), "base": str(chat.get("base") or ""),
+                "model": str(chat.get("model") or ""), "provider_cfg": cfg}
+    for pid in _agent_available_providers():
+        try:
+            base, _headers, model = resolve_chat_provider(pid, "", "", require_model=True)
+        except HTTPException:
+            continue
+        if not str(base or "").strip() or not str(model or "").strip():
+            continue
+        return {"provider": pid, "base": str(base), "model": str(model),
+                "provider_cfg": get_api_provider(pid) or {}}
+    return None
+
+
+def _skill_script_llm_env():
+    """→ (env, unresolved_reason)。包声明了 prompt_llm 却解不出可用模型时 reason 非空。"""
+    user = _skill_script_user_env(_FE_LLM_ENV_NAMES)
+    source = _skill_script_llm_source()
+    resolved, reason = {}, ""
+    if source:
+        protocol = _skill_script_protocol(source.get("provider_cfg"), source.get("model"))
+        if _skill_script_openai_base(source.get("base"), protocol):
+            pid = str(source.get("provider") or "").strip().lower()
+            key = provider_env_key_value(pid) if pid else ""
+            key = key or str((source.get("provider_cfg") or {}).get("api_key") or "").strip()
+            if key:
+                resolved = {"FE_LLM_BASE_URL": source["base"], "FE_LLM_API_KEY": key,
+                            "FE_LLM_MODEL": source["model"], "FE_LLM_VISION_MODEL": source["model"]}
+            else:
+                reason = "当前对话平台没有可用的 API Key"
+        else:
+            reason = "当前对话模型不是 OpenAI 兼容协议（%s）" % str(source.get("base") or "")
+    else:
+        reason = "当前没有可用的 OpenAI 兼容对话平台"
+    merged = {}
+    for name in _FE_LLM_ENV_NAMES:
+        value = user.get(name) or resolved.get(name) or ""
+        if value:
+            merged[name] = value
+    if merged.get("FE_LLM_MODEL") and not merged.get("FE_LLM_VISION_MODEL"):
+        merged["FE_LLM_VISION_MODEL"] = merged["FE_LLM_MODEL"]
+    if merged.get("FE_LLM_BASE_URL") and merged.get("FE_LLM_API_KEY") and merged.get("FE_LLM_MODEL"):
+        return merged, ""
+    return {}, reason or "当前没有可用的 OpenAI 兼容对话平台"
+
+
+def _skill_script_image_env():
+    """第一个启用且声明了 image_models 的 OpenAI 兼容平台；解不到就不注入（出图脚本是可选的）。"""
+    user = _skill_script_user_env(_FE_IMG_ENV_NAMES)
+    resolved = {}
+    for provider in load_api_providers():
+        if not isinstance(provider, dict) or provider.get("enabled") is False:
+            continue
+        pid = str(provider.get("id") or "").strip().lower()
+        models = _agent_declared_models(provider, "image_models")
+        if not pid or not models:
+            continue
+        try:
+            base, _headers, _model = resolve_chat_provider(pid, "", "", require_model=False)
+        except HTTPException:
+            continue
+        if not _skill_script_openai_base(base, _skill_script_protocol(provider, models[0])):
+            continue
+        key = provider_env_key_value(pid) or str(provider.get("api_key") or "").strip()
+        if not key:
+            continue
+        resolved = {"FE_IMG_TYPE": "openai", "FE_IMG_BASE_URL": str(base),
+                    "FE_IMG_API_KEY": key, "FE_IMG_MODEL": models[0]}
+        break
+    merged = {}
+    for name in _FE_IMG_ENV_NAMES:
+        value = user.get(name) or resolved.get(name) or ""
+        if value:
+            merged[name] = value
+    if merged.get("FE_IMG_BASE_URL") and merged.get("FE_IMG_API_KEY") and merged.get("FE_IMG_MODEL"):
+        merged.setdefault("FE_IMG_TYPE", "openai")
+        return merged
+    return {}
+
+
+_SKILL_SCRIPT_SOURCE_SCAN_BYTES = 1024 * 1024
+
+
+def _skill_script_env_needs(skill_id, script):
+    """按要跑的这个脚本的源码判断它实际读哪些注入变量（读不到/太大返回 None = 按包声明兜底）。"""
+    from server.skills import script_runner
+
+    try:
+        path = script_runner.resolve_script(skill_id, script)
+        with open(path, "rb") as handle:
+            data = handle.read(_SKILL_SCRIPT_SOURCE_SCAN_BYTES + 1)
+    except (script_runner.ScriptError, OSError):
+        return None
+    text = data.decode("utf-8", "ignore")
+    return {"llm": "FE_LLM_" in text, "img": "FE_IMG_" in text,
+            "complete": len(data) <= _SKILL_SCRIPT_SOURCE_SCAN_BYTES}
+
+
+def _agent_skill_script_env(skill_id, script=""):
+    """内置技能包脚本的环境注入 → (env, unresolved_reason)。
+
+    安全边界：只有 builtin_pack 非空的技能包才注入；用户自己安装的技能永远返回空 dict。
+    只注入该包 config.example.json 声明过的分组；预检按要跑的脚本源码对齐（只跑出图脚本时不会因缺对话平台被拦）。
+    Key 只进子进程、不进日志。"""
+    from server.skills import script_runner
+
+    sid = str(skill_id or "").strip()
+    try:
+        skill = _skills_registry.get_skill(sid) or {}
+    except Exception as exc:
+        print("[Agent] 读取技能定义失败（不注入环境变量）：%r" % (exc,))
+        return {}, ""
+    if not str(skill.get("builtin_pack") or "").strip():
+        return {}, ""
+    try:
+        root = script_runner.package_dir(sid)
+    except script_runner.ScriptError:
+        return {}, ""
+    example = {}
+    try:
+        with open(os.path.join(root, "config.example.json"), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        example = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        example = {}
+    declared_llm = isinstance(example.get("prompt_llm"), dict)
+    declared_img = isinstance(example.get("image_backend"), dict)
+    if not declared_llm and not declared_img:
+        return {}, ""
+    needs = _skill_script_env_needs(sid, script) if str(script or "").strip() else None
+    # 脚本源码读到了就按它实际用到的变量预检；读不到（路径异常/超大文件）才退回包声明
+    block_on_llm = declared_llm and (needs is None or not needs["complete"] or needs["llm"])
+    env, unresolved = {}, ""
+    if declared_llm:
+        llm_env, llm_reason = _skill_script_llm_env()
+        env.update(llm_env)
+        unresolved = llm_reason if block_on_llm else ""
+    if declared_img:
+        env.update(_skill_script_image_env())
+    return env, unresolved
+
+
+def _agent_skill_script_local_args(argv):
+    """技能脚本参数里的画布素材 URL → 真实磁盘路径。
+    模型会把 /assets/xxx.jpg、/output/xxx.png 这类地址原样传给脚本，脚本按相对路径打不开（exit 2）。
+    只在参数形如本地素材 URL 时替换；http(s) 远程地址与普通参数一律不动。"""
+    out = []
+    for item in (argv if isinstance(argv, list) else []):
+        text = "" if item is None else str(item)
+        clean = text.split("?", 1)[0]
+        if clean.startswith("/assets/") or clean.startswith("/output/"):
+            path = output_file_from_url(text)
+            if not path:
+                raise AgentToolError(
+                    "参考图不存在：%s（这是画布 / 聊天里的素材地址，脚本按相对路径打不开）。"
+                    "请先确认这张素材还在画布里；需要重新导出时用 view_image 再取一次，或让用户重新上传素材后再试。"
+                    % text,
+                    code="skill_script_arg_missing", status_code=424)
+            out.append(path)
+            continue
+        out.append(text)
+    return out
+
+
 def _agent_tool_run_skill_script_validate(args):
     from server.skills import script_runner
 
@@ -48573,16 +48771,34 @@ async def _agent_tool_run_skill_script_run(args):
         raise AgentToolError("已在设置里关闭「允许运行技能脚本」，本次不执行任何脚本；需要时请让用户到 设置 → 技能 打开开关。",
                              code="skill_script_disabled", status_code=403)
 
+    # 起子进程之前把 /assets/... /output/... 换成真实路径：脚本的 cwd 是技能目录，按 URL 打不开
+    argv = _agent_skill_script_local_args(args.get("args") or [])
+
+    extra_env, env_reason = _agent_skill_script_env(args["skill"], args.get("script") or "")
+    if env_reason:
+        skill = _skills_registry.get_skill(args["skill"]) or {}
+        label = str(skill.get("name") or args["skill"]).strip()
+        raise AgentToolError(
+            "内置技能「%s」的脚本要用对话模型运行，但%s。请到「设置 › API 设置」为平台填写 API Key 与对话模型"
+            "（Base URL 需是 OpenAI 兼容的 /v1 或 /api/v3 地址）；也可以直接设置环境变量 "
+            "FE_LLM_BASE_URL / FE_LLM_API_KEY / FE_LLM_MODEL 后重试。" % (label, env_reason),
+            code="skill_config_missing", status_code=424)
+    if extra_env:
+        # 只记变量名：值里有用户的 Key，绝不落日志
+        print("[Agent] 内置技能 %s 注入环境变量：%s" % (args["skill"], "、".join(sorted(extra_env))), flush=True)
+
     run_dir = "skill_runs/%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:6])
     out_root, _sub = output_storage("output")
     output_dir = os.path.join(out_root, *run_dir.split("/"))
     try:
         result = await asyncio.to_thread(script_runner.run_script, args["skill"], args["script"],
-                                         args.get("args") or [], output_dir, args.get("timeout"))
+                                         argv, output_dir, args.get("timeout"),
+                                         extra_env=extra_env)
     except script_runner.ScriptError as exc:
         raise AgentToolError(str(exc), code=exc.code, status_code=exc.status_code)
     except OSError as exc:
         raise AgentToolError("脚本启动失败：%s" % exc, code="skill_script_failed", status_code=500)
+    result["injected_env"] = sorted(extra_env)
     full_out = str(result.get("stdout") or "")
     full_err = str(result.get("stderr") or "")
     result["files"] = [{"name": rel, "url": output_url_for("%s/%s" % (run_dir, rel))} for rel in result["files"]]
@@ -55496,12 +55712,18 @@ def _agent_skill_gate_anchor_missing(tool_name, args, canvas, canvas_id, skill_i
 
 
 def _agent_skill_gate_ask_hint():
-    """把方案交给用户确认的方式：Codex 没有 ask_user 工具，确认卡写在回复里。"""
+    """把方案交给用户确认的方式，按当前运行真正可用的能力分流：
+    Codex / BEAT 没有 ask_user → 回复里放 novai-questions 块；原生工具 → ask_user；
+    纯 JSON 模式既没有 ask_user、也认不了回复里的代码块 → 在决策 JSON 里返回 questions 数组。"""
     if str(_AGENT_BEAT_RUN_ID.get() or "").strip():
         return ("在回复末尾放一个 novai-questions 代码块当确认卡（选项至少有「按方案做」「先只做第一段试试」"
                 "「我来改方案」），这一轮不要再调用任何生成工具")
-    return ("再用 ask_user 把方案交给用户确认（选项至少有「按方案做」「先只做第一段试试」「我来改方案」），"
-            "用户确认之前不生成任何图片和视频")
+    if _agent_native_enabled(_AGENT_RUN_CHAT.get()):
+        return ("再用 ask_user 把方案交给用户确认（选项至少有「按方案做」「先只做第一段试试」「我来改方案」），"
+                "用户确认之前不生成任何图片和视频")
+    return ("在决策 JSON 里返回 questions 数组（面板会渲染成问答卡；当前是纯 JSON 模式，只能走这条路）。"
+            '例如：{"questions":[{"question":"按方案开始生成吗？","options":["按方案做","先只做第一段试试","我来改方案"],'
+            '"recommended":"按方案做"}]}。用户确认之前不生成任何图片和视频')
 
 
 def _agent_skill_gate_canvas_id(args):
@@ -55578,10 +55800,61 @@ def _agent_skill_gate_check(tool_name, args):
     error = "技能「%s」的生成闸门：还不能生成。%s。不花钱的步骤（写节点、读画布、审查）可以继续做。" % (
         title, "；".join(todo))
     if counter[0] >= 2:
-        error = ("本轮已被生成闸门拦下 %d 次：换提示词、换参数、换成别的生成工具都会被拦，不要再调用任何生成工具。"
-                 "下一步只能做上面缺的事（写方案节点 / 发问答卡）。" % counter[0]) + error
+        error = ("本轮已被生成闸门拦下 %d 次：换提示词、换参数、换成别的生成工具都会被拦。"
+                 "这一轮不要再调用任何生成工具，只能 create_node 写方案节点或返回 questions（问答卡）；"
+                 "缺哪一步就只补哪一步。" % counter[0]) + error
     return {"ok": False, "tool": tool_name, "code": "skill_gate_blocked", "status_code": 409, "error": error}
 
+
+_AGENT_SKILL_GATE_SOFT_BLOCK_CODES = ("skill_gate_blocked", "skill_source_missing")
+
+
+def _agent_skill_gate_blocked_code(result):
+    """生成闸门拦下的结果（不是真失败）：不能画成红色失败步骤。"""
+    return isinstance(result, dict) and str(result.get("code") or "") in _AGENT_SKILL_GATE_SOFT_BLOCK_CODES
+
+
+def _agent_step_failure_event(index, tool, result, error_text, code, retryable):
+    """步骤失败事件。闸门拦下不算失败步骤：返回 None，调用方不 emit（不出红卡 / 重试入口）。"""
+    if _agent_skill_gate_blocked_code(result):
+        return None
+    return {"index": index, "tool": tool, "ok": False, "error": error_text,
+            "code": code, "retryable": retryable,
+            # 工具明确在要参数 / 消歧义：模型改道即可，清单不当成真失败
+            "recoverable": bool(result.get("recoverable"))}
+
+
+def _agent_skill_gate_round_stop(canvas_id, round_results):
+    """本轮被生成闸门拦下（缺方案 / 只差确认）→ 结束本轮的收尾信息，不让整轮变成红色失败。
+
+    只差用户确认 → 服务端直接出确认卡；否则（例如方案节点还没落）如实说明缺什么，
+    附问答卡让用户点一下继续。参考图没锚上（skill_source_missing）是可改的提示，交给模型下一轮改，不在这里收尾。"""
+    if not any(isinstance(r, dict) and str(r.get("code") or "") == "skill_gate_blocked"
+               for r in (round_results or [])):
+        return None
+    canvas_id = str(canvas_id or "")
+    skill_id = str(_AGENT_RUN_SKILL_GATE.get() or "")
+    if not skill_id:
+        return None
+    confirm_skill = _agent_skill_gate_confirm_only(canvas_id) if canvas_id else ""
+    if confirm_skill:
+        summary, questions = _agent_skill_gate_confirm_card(confirm_skill)
+        _agent_skill_gate_record_ask(questions, summary)
+        return {"kind": "confirm", "status": "ok", "summary": summary, "questions": questions}
+    missing = []
+    if canvas_id:
+        try:
+            canvas = load_canvas(canvas_id)
+        except HTTPException:
+            canvas = {}
+        missing = _agent_skill_gate_missing(canvas, skill_id, canvas_id)
+    title = _agent_skill_gate_title(skill_id)
+    reason = ("还缺%s" % "、".join("「%s」" % m for m in missing)) if missing else "这轮生成还不满足技能要求"
+    summary = "「%s」的生成闸门把这轮生成拦下了：%s。先停在这里，没有再重试生成。" % (title, reason)
+    questions = [{"question": "接下来怎么继续？",
+                  "options": ["我现在按技能写方案节点", "我先自己改画布", "换个说法重来"],
+                  "recommended": "我现在按技能写方案节点"}]
+    return {"kind": "questions", "status": "ok", "summary": summary, "questions": questions}
 
 
 # ---------------------------------------------------------------------------
@@ -57049,14 +57322,28 @@ async def agent_generate_plan(canvas_id, instruction, context, provider="comfly"
             last_detail = f"请求上游模型接口出错：{exc}"
             continue
         text = text_from_chat_response(raw)
-        json_text = _agent_extract_json(text)
-        if not json_text:
-            last_detail = f"模型返回的不是合法 JSON：{(text or '')[:200]}"
-            continue
-        try:
-            plan = _agent_json_loads(json_text)
-        except Exception as exc:
-            last_detail = f"JSON 解析错误：{exc}"
+        plan = None
+        detail = ""
+        for attempt in (0, 1):
+            json_text = _agent_extract_json(text)
+            if not json_text:
+                detail = f"模型返回的不是合法 JSON：{(text or '')[:200]}"
+            else:
+                try:
+                    plan = _agent_json_loads(json_text)
+                except Exception as exc:
+                    detail = f"JSON 解析错误：{exc}"
+                else:
+                    break
+            if attempt == 0:
+                # 模型这轮输出坏了先让它自修一次；修不好仍按原逻辑换下一个平台
+                try:
+                    text = await _agent_repair_json_once(selection, text, detail)
+                except AgentRunError as exc:
+                    detail = f"{detail}；JSON 自修复请求失败：{exc.message}"
+                    break
+        if plan is None:
+            last_detail = detail or "模型返回的不是合法 JSON"
             continue
         if not isinstance(plan, dict):
             last_detail = "模型返回的不是对象"
@@ -60519,6 +60806,10 @@ def _agent_thread_steps_from_history(history):
     for rec in history or []:
         if not isinstance(rec, dict):
             continue
+        if _agent_skill_gate_blocked_code(rec):
+            # 生成闸门拦下不是失败步骤：回放时不画红卡 / 不显示「重试这一步」。
+            # 模型在运行中的 history / results 里照样能看到闸门原文。
+            continue
         description = str(rec.get("description") or "")[:AGENT_THREAD_STEP_DESC_MAX]
         step = {"index": rec.get("index"), "tool": str(rec.get("tool") or ""),
                 "args": rec.get("args") if isinstance(rec.get("args"), dict) else {},
@@ -63150,6 +63441,48 @@ async def _agent_run_json_chat(chat, messages):
     return text
 
 
+_AGENT_JSON_REPAIR_SYSTEM = "你是 JSON 修复器。"
+_AGENT_JSON_REPAIR_PROMPT = (
+    "下面这段内容本来应该是模型返回的一轮决策 JSON，但解析失败了：%s\n"
+    "请只输出修正后的合法 JSON，不要解释、不要代码围栏；若内容不完整请按原意补全。\n\n%s"
+)
+
+
+async def _agent_repair_json_once(chat, broken_text, error):
+    """决策 JSON 坏了：把坏原文（最多 2 万字）交回模型自修一次。
+
+    调用方保证最多一次（不递归）；复用 _agent_run_json_chat，上游 HTTP / 超时错误原样抛。"""
+    reason = str(getattr(error, "message", "") or error or "").strip()[:300]
+    broken = str(broken_text or "")[:20000]
+    print(f"[Agent] 决策 JSON 解析失败，让模型自修一次：{reason[:160]}", flush=True)
+    messages = [
+        {"role": "system", "content": _AGENT_JSON_REPAIR_SYSTEM},
+        {"role": "user", "content": _AGENT_JSON_REPAIR_PROMPT % (reason, broken)},
+    ]
+    return await _agent_run_json_chat(chat, messages)
+
+
+async def _agent_run_parse_round_with_repair(chat, text):
+    """JSON 决策入口：第一次 bad_model_json 先自修一次，仍失败才抛（带原始解析错误）。
+
+    只对 code=="bad_model_json" 生效，最多一次；provider_http_error 等原样抛。"""
+    try:
+        return _agent_run_parse_round(text)
+    except AgentRunError as exc:
+        if exc.code != "bad_model_json":
+            raise
+        first_error = str(exc.message or "")
+        repaired = await _agent_repair_json_once(chat, text, exc)
+        try:
+            return _agent_run_parse_round(repaired)
+        except AgentRunError as again:
+            if again.code != "bad_model_json":
+                raise
+            raise AgentRunError(
+                f"{again.message}（自修复后仍解析失败；原始错误：{first_error}）",
+                code="bad_model_json")
+
+
 async def _agent_raw_with_stream(chat, messages, tools):
     """优先流式拿 raw；用不了就回退非流式（降级时整段补发三类事件）。"""
     if _agent_stream_available(chat):
@@ -63293,9 +63626,9 @@ async def _agent_run_decide(chat, system, user_content, canvas_id, tools_json_te
             if exc.code in ("provider_http_error", "provider_error"):
                 _AGENT_NATIVE_DENY.add(_agent_chat_vision_key(chat))
                 print(f"[Agent] {_agent_chat_vision_key(chat)} 不支持原生工具调用，改用 JSON 方式：{exc.message[:120]}")
-            return _agent_run_parse_round(text)
+            return await _agent_run_parse_round_with_repair(chat, text)
     text = await _agent_run_json_chat(chat, [{"role": "system", "content": system}, {"role": "user", "content": user_content}])
-    return _agent_run_parse_round(text)
+    return await _agent_run_parse_round_with_repair(chat, text)
 
 
 def _agent_v2_native_messages(messages, tools_json_text=""):
@@ -63367,9 +63700,9 @@ async def _agent_run_decide_v2(chat, messages, canvas_id, tools_json_text="", to
             if exc.code in ("provider_http_error", "provider_error"):
                 _AGENT_NATIVE_DENY.add(_agent_chat_vision_key(chat))
                 print(f"[Agent] {_agent_chat_vision_key(chat)} 不支持原生工具调用，改用 JSON 方式：{exc.message[:120]}")
-            return _agent_run_parse_round(text)
+            return await _agent_run_parse_round_with_repair(chat, text)
     text = await _agent_run_json_chat(chat, messages)
-    return _agent_run_parse_round(text)
+    return await _agent_run_parse_round_with_repair(chat, text)
 
 
 def _agent_run_persist_session(session, status, message, history, rounds, steps_executed,
@@ -66565,6 +66898,8 @@ async def _agent_run_producer(req, queue, bus=None):
     # 阶段四·3：挂起 / 恢复（开关关闭时 suspended 一直 False，行为与现状逐字一致）
     suspended = False
     waiting_user_marker = False
+    # 闸门收尾的问答卡：等 finally 把整段消息拼完再附在最后，避免被「失败记录」等尾注挡在后面
+    gate_questions_pending = None
     resume_state = (req.get("_resume_state")
                     if (_agent_v2_runstate_enabled() and isinstance(req.get("_resume_state"), dict))
                     else None)
@@ -67384,6 +67719,22 @@ async def _agent_run_producer(req, queue, bus=None):
                                               "units": units, "description": step["description"]})
                     continue
                 resolved_args = _agent_fill_batch_table_inputs(tool, resolved_args, results)
+                # 技能闸门在出 step_start 之前先判：拦下的生成不是失败步骤，也不给前端留一个一直转圈的步骤。
+                # 这里拦下就直接 continue，不会再进 agent_execute_step 重复扣一次闸门计数。
+                gate_block = _agent_skill_gate_check(tool, resolved_args)
+                if gate_block:
+                    gate_error = str(gate_block.get("error") or "技能生成闸门拦下了这一步")
+                    gate_code = str(gate_block.get("code") or "skill_gate_blocked")
+                    fail_counts[signature] = fail_counts.get(signature, 0) + 1
+                    history.append({"index": index, "tool": tool, "args": resolved_args, "ok": False,
+                                    "description": description, "error": gate_error, "code": gate_code,
+                                    "retryable": False, "duration_ms": 0})
+                    _v2_add_result(rounds, tool, resolved_args, False, error=gate_error, code=gate_code,
+                                   description=description)
+                    results.append(gate_block)
+                    last_error = f"第 {rounds} 轮第 {index} 步（{tool}）被生成闸门拦下：{gate_error}（code={gate_code}）"
+                    ctx.record_step(index, tool, description, False, error=gate_error)
+                    continue
                 emit("step_start", {"index": index, "tool": tool, "args": resolved_args,
                                     "description": description,
                                     "command": _agent_command_preview(tool, resolved_args)})
@@ -67478,25 +67829,23 @@ async def _agent_run_producer(req, queue, bus=None):
                                    description=description)
                     last_error = f"第 {rounds} 轮第 {index} 步（{tool}）失败：{error_text}（code={code}）"
                     ctx.record_step(index, tool, description, False, error=error_text)
-                    emit("step_result", {"index": index, "tool": tool, "ok": False, "error": error_text,
-                                         "code": code, "retryable": retryable,
-                                         # 工具明确在要参数 / 消歧义：模型改道即可，清单不当成真失败
-                                         "recoverable": bool(result.get("recoverable"))})
+                    failure_event = _agent_step_failure_event(index, tool, result, error_text, code, retryable)
+                    if failure_event:
+                        emit("step_result", failure_event)
             _agent_timing_log("tools", run_id, rounds,
                               (time.monotonic() - round_tools_started) * 1000.0, chat.get("model"))
             if budget_blocked:
                 break               # 已经发过 budget_required，本轮到此为止
-            # 技能闸门：本轮生成被拦、而且只差用户确认 → 服务端直接出确认卡结束本轮（实测模型被拦后只会换提示词重试）
-            if any(isinstance(r, dict) and r.get("code") == "skill_gate_blocked"
-                   for r in results[round_results_start:]):
-                gate_skill = _agent_skill_gate_confirm_only(str(context_id or ""))
-                if gate_skill:
-                    summary_text, gate_questions = _agent_skill_gate_confirm_card(gate_skill)
-                    _agent_skill_gate_record_ask(gate_questions, summary_text)
-                    emit("message", {"text": summary_text})
-                    status = "ok"
-                    message = _agent_message_with_questions(summary_text, gate_questions)
-                    break
+            # 技能闸门：本轮生成被拦 → 不当成失败步骤。只差确认就出确认卡；
+            # 否则（例如方案节点还没落）结束本轮 run（status=ok）并附问答卡，别让模型反复换参数重试生成。
+            gate_stop = _agent_skill_gate_round_stop(str(context_id or ""), results[round_results_start:])
+            if gate_stop:
+                emit("message", {"text": gate_stop.get("summary") or ""})
+                status = gate_stop["status"]
+                message = gate_stop.get("summary") or ""
+                gate_questions_pending = gate_stop.get("questions") or None
+                waiting_user_marker = True
+                break
             # BEAT：本轮交给画布跑的节点，等它们出结果（或失败）再进下一轮，模型才能看到结果接着做
             def _queued(obj, depth=0):
                 # canvas_cli 会把工具结果再包一层：往里找两层
@@ -67742,6 +68091,9 @@ async def _agent_run_producer(req, queue, bus=None):
                 parts.append("失败记录：" + "；".join(step_fail_notes[-4:]))
             final_message = " ".join(p for p in parts if p).strip() or \
                 f"Agent 运行结束：执行 {steps_executed} 步，共 {rounds} 轮"
+            if gate_questions_pending:
+                # 问答卡固定在最后：面板按回复末尾的 novai-questions 块渲染
+                final_message = _agent_message_with_questions(final_message, gate_questions_pending)
             if runstate_on:
                 _agent_run_state_update(
                     run_id,

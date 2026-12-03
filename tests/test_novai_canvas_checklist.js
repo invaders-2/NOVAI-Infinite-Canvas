@@ -13,7 +13,7 @@ function load(entry) {
     new Function('module', 'exports', 'require', result.outputFiles[0].text)(module, module.exports, require);
     return module.exports;
 }
-const { taskChecklist, taskChecklistHint, taskChecklistTally } = load('novai-canvas-ui/src/canvas/canvas-next/agent/task.ts');
+const { taskChecklist, taskChecklistHint, taskChecklistTally, taskToolSteps } = load('novai-canvas-ui/src/canvas/canvas-next/agent/task.ts');
 const ev = (eventType, payload) => ({ eventType, safePayload: payload });
 const planEvent = (steps) => ev('harness.tool_proposed', { callId: 'plan:1', toolId: '执行方案', plan: { steps } });
 const stepEvent = (type, index, extra) => ev('tool.execution.' + type, { callId: 'step:' + index, toolId: 'read_node', ...(extra || {}) });
@@ -93,6 +93,15 @@ assert.deepStrictEqual(rows.map((r) => r.label), ['新建提示词节点', '生�
 assert.ok(rows.every((r) => r.state === 'todo'), '没有 index 的步骤不参与对账');
 assert.ok(taskChecklist(snap([])).length === 0, '没有方案事件就没有清单');
 assert.ok(taskChecklist(snap([ev('thought', { text: 'x' })])).length === 0, '无关事件不长出清单');
+
+/* 5b) 任务结束后没等到结果的步骤（生成被闸门拦下 / 运行中断）：不许再显示进行中，否则整条处理过程一直转圈 */
+const oneStepPlan = planEvent([{ index: 0, tool: 'generate_image', description: '生成主图' }]);
+let traceSteps = taskToolSteps(snap([oneStepPlan, stepEvent('started', 0)], 'SUCCEEDED'));
+assert.strictEqual(traceSteps[0].state, 'skip', '任务已结束：残留的进行中步骤改成中性跳过');
+assert.deepStrictEqual(taskToolSteps(snap([oneStepPlan, stepEvent('started', 0)], 'RUNNING')).map((s) => s.state), ['run'], '任务运行中照旧显示进行中');
+rows = taskChecklist(snap([oneStepPlan, stepEvent('started', 0)], 'SUCCEEDED'));
+assert.deepStrictEqual(rows.map((r) => r.state), ['todo'], '任务结束后清单不再把没结果的步骤画成进行中');
+assert.deepStrictEqual(taskChecklist(snap([oneStepPlan, stepEvent('started', 0)], 'RUNNING')).map((r) => r.state), ['run'], '运行中的清单状态不变');
 
 /* 6) 面板接线：输入框上方的折叠条（不再有消息流内联卡）；默认收起、新任务/切线程回收起；debug 验收口 */
 const panel = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/tapnow/AgentPanel.tsx'), 'utf8');

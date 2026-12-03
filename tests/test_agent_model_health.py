@@ -113,6 +113,23 @@ class HealthStoreTests(unittest.TestCase):
         # 原文里的 httpx 报文不进气泡正文
         self.assertNotIn("Invalid", sentence)
 
+    def test_model_output_failure_is_not_network(self):
+        """模型自己吐坏的决策 JSON 不能说成「网络或上游不太稳定」（2026-12-03 用户实测）。"""
+        text = ("模型 JSON 解析失败：Expecting ',' delimiter: line 1 column 2577 "
+                "(char 2576)")
+        self.assertEqual(model_health.classify_failure("", text), "model_output")
+        # 同一类的其它解析失败措辞也归 model_output
+        self.assertEqual(model_health.classify_failure(None, "模型返回的不是合法 JSON：x"),
+                         "model_output")
+        self.assertEqual(model_health.classify_failure(None, "模型在正文里写的方案解析不了"),
+                         "model_output")
+        sentence = model_health.failure_sentence("model_output", "apimart::gpt-5.6-sol")
+        self.assertIn("格式", sentence)
+        self.assertNotIn("网络或上游不太稳定", sentence)
+        self.assertNotIn("Expecting", sentence)
+        self.assertNotIn("char 2576", sentence)
+        self.assertNotIn("稍后再试一次", sentence)
+
     def test_own_run_token_rejection_is_session_not_model_permission(self):
         """NOVAI 自己的 /v1/responses 401（运行已结束 / 令牌失效）不能说成「模型没权限」。
 
@@ -336,6 +353,19 @@ class FailureEventPayloadTests(unittest.TestCase):
         self.assertNotIn("model_health", data)
         self.assertIn("网络", data.get("message") or "")
         self.assertNotIn("timeout", data.get("message") or "")
+
+    def test_model_output_failure_bubble_says_format_not_network(self):
+        """模型 JSON 坏了：气泡说「格式不完整」，不是「网络或上游不太稳定」，也不写健康标记。"""
+        message = ("模型 JSON 解析失败：Expecting ',' delimiter: line 1 column 2577 "
+                   "(char 2576)")
+        data = self._fit(self._bus(), message=message)
+        text = str(data.get("message") or "")
+        self.assertNotIn("model_health", data, "模型输出坏了不是能力类")
+        self.assertIn("格式", text)
+        self.assertNotIn("网络或上游不太稳定", text)
+        self.assertNotIn("Expecting", text, "原始解析错误只进折叠区")
+        self.assertIn("Expecting", str(data.get("error_detail") or ""))
+        self.assertEqual(model_health.snapshot(), {}, "不写健康标记")
 
     def test_local_proxy_failure_bubble_says_check_proxy_settings(self):
         """本地客户端构造失败：气泡正文必须指向代理设置，不能是「网络或上游不太稳定」。"""

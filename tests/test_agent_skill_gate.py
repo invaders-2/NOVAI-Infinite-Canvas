@@ -42,6 +42,9 @@ class SkillGateTests(unittest.TestCase):
         p2.start()
         self.addCleanup(p2.stop)
         self.tokens = [main._AGENT_RUN_CANVAS_ID.set("cv1"), main._AGENT_RUN_SKILL_GATE.set("")]
+        # 闸门拦下次数按运行隔离：别的用例留在这个线程里的计数不能漏进来
+        self.block_tokens = main._AGENT_RUN_GATE_BLOCKS.set([0])
+        self.addCleanup(main._AGENT_RUN_GATE_BLOCKS.reset, self.block_tokens)
         self.addCleanup(lambda: [main._AGENT_RUN_SKILL_GATE.reset(self.tokens[1]),
                                  main._AGENT_RUN_CANVAS_ID.reset(self.tokens[0])])
 
@@ -96,13 +99,16 @@ class SkillGateTests(unittest.TestCase):
         blocked = self.check("generate_image")
         self.assertEqual(blocked["code"], "skill_gate_blocked")
         self.assertIn("产品结构对比与节拍映射", blocked["error"])
-        self.assertIn("ask_user", blocked["error"])
+        # 默认（未开原生工具）走纯 JSON 模式：只能提示在决策 JSON 里返回 questions，不能再提 ask_user
+        self.assertIn('"questions"', blocked["error"])
+        self.assertNotIn("ask_user", blocked["error"])
         self.assertIsNone(main._agent_skill_gate_check("analyze_video", {"canvas_id": "cv1"}))
 
         self.canvas["nodes"] = [text_node("a", "产品结构对比与节拍映射\n..."), text_node("b", "分镜表\n段1…")]
         blocked = self.check()
         self.assertNotIn("产品结构对比与节拍映射」", blocked["error"])
-        self.assertIn("ask_user", blocked["error"])
+        self.assertEqual(blocked["code"], "skill_gate_blocked")
+        self.assertIn('"questions"', blocked["error"])
 
         # 模型问了方案 → 下一次运行用户回答「按方案做」才放行
         main._agent_skill_gate_record_ask([{"question": "按这个方案做吗？", "options": ["按方案做", "我来改方案"]}])

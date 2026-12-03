@@ -202,6 +202,13 @@ export function taskToolSteps(snapshot: AgentTaskSnapshot): ToolStep[] {
     else if (/succeeded|verification_passed|verification_applied/.test(type)) step.state = "done";
     else if (/denied|blocked|failed|abandoned|revoke|not_applied|unknown_effect/.test(type)) step.state = "error";
   }
+  // 任务已经结束却还在「进行中 / 待执行」的步骤（生成被闸门拦下、运行中断、占位行没等到结果）：
+  // 不再按运行中渲染，否则整条处理过程会一直转圈、收起态也永远显示「正在做」。
+  if (TASK_UI_SETTLED.has(String(snapshot.status || ""))) {
+    for (const step of steps) {
+      if (step.state === "run" || step.state === "wait") step.state = "skip";
+    }
+  }
   return steps;
 }
 
@@ -257,6 +264,12 @@ export function taskChecklist(snapshot: AgentTaskSnapshot): TaskChecklistItem[] 
         else if (/denied|blocked|failed|abandoned|revoke|not_applied|unknown_effect/.test(type)) {
             // 后端在失败事件上显式标了 recoverable（工具在要参数 / 消歧义）才转中性态，前端不按文案猜
             item.state = (payload as { recoverable?: unknown }).recoverable === true ? "info" : "failed";
+        }
+    }
+    // 任务已经结束：没等到结果的步骤回到「待办」，别在清单里一直转圈
+    if (TASK_UI_SETTLED.has(String(snapshot.status || ""))) {
+        for (const item of items) {
+            if (item.state === "run") item.state = "todo";
         }
     }
     return items;

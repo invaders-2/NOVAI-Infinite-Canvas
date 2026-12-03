@@ -2,7 +2,7 @@
 /*
  * 对外品牌扫描：用户可见文案里不能再出现 Codex。
  * 扫 novai-canvas-ui/src 与 web/src 的字符串字面量 / JSX 文本 / Vue 模板文本；
- * 关于 › 开源许可的 Apache-2.0 原文例外（AboutPanel.vue）。
+ * 没有文件例外：设置 › 关于 已删掉「开源许可」卡片，AboutPanel.vue 与其它源码同口径（2026-12-03）。
  * 注释、协议 id、接口路径、本机配置文件路径、命令行名属于内部实现，不当作文案。
  * 第 5 段扫后端 Python 的 detail / message 文案；第 6 段扫 print 到控制台的字面文案；
  * 第 7 段另外扫打包产物的安装/组件布局路径，排除随包复刻的后端源码树（见那段注释）。
@@ -15,7 +15,8 @@ const path = require('path');
 const assert = require('assert');
 const root = path.join(__dirname, '..');
 const dirs = ['novai-canvas-ui/src', 'web/src'];
-const skiplist = new Set(['web/src/shell/settings/AboutPanel.vue']);
+// 设置 › 关于 已删掉「开源许可」卡片，没有文件再需要豁免；机制留着，以后真有例外再加。
+const skiplist = new Set();
 const exts = new Set(['.ts', '.tsx', '.js', '.jsx', '.vue', '.css', '.json']);
 
 function walk(dir, out) {
@@ -122,10 +123,19 @@ if (violations.length) {
     process.exit(1);
 }
 
-// ---- 3. 许可页的 Apache-2.0 原文保留 ----
+// ---- 3. 设置 › 关于 不再展示第三方开源许可 ----
+// 卡片已删：设置页不列 Codex CLI，也不给许可原文入口；「许可在文档里」这类替代文案也不许加回来。
 const about = fs.readFileSync(path.join(root, 'web/src/shell/settings/AboutPanel.vue'), 'utf8');
-assert.ok(about.includes('Codex CLI（codex-cli'), '关于 › 开源许可里的组件名保留原文');
-assert.ok(about.includes('Apache-2.0'), 'Apache-2.0 声明保留原文');
+assert.ok(!about.includes('开源许可'), '设置 › 关于 不再有「开源许可」卡片');
+assert.ok(!/codex/i.test(about), '设置 › 关于 里不再出现 Codex');
+// 界面不展示不等于许可义务没了：安装包内仍随附 LICENSE / NOTICE，约定来源是唯一规则文件（打包脚本按它落盘）。
+const bundleSpec = JSON.parse(fs.readFileSync(path.join(root, 'server/agent_engine/codex-bundle-spec.json'), 'utf8'));
+const licensePath = String(bundleSpec.license || '');
+const noticePath = String(bundleSpec.notice || '');
+assert.ok(licensePath.startsWith('THIRD_PARTY_NOTICES/') && licensePath.endsWith('LICENSE.txt'), '随包许可原文约定仍在：' + licensePath);
+assert.ok(noticePath.startsWith('THIRD_PARTY_NOTICES/') && noticePath.endsWith('NOTICE.txt'), '随包归属声明约定仍在：' + noticePath);
+assert.ok(fs.existsSync(path.join(root, 'server/agent_engine/components/LICENSE')), '许可原文源文件还在仓库里');
+assert.ok(fs.existsSync(path.join(root, 'server/agent_engine/components/NOTICE')), '归属声明源文件还在仓库里');
 
 // ---- 4. 已知对外位置确实改成了产品名 ----
 const connect = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/ui/AgentConnect.tsx'), 'utf8');
@@ -141,7 +151,7 @@ assert.ok(errorText.includes('export function brandNeutralText'), '动态报错�
 const agentPanel = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/tapnow/AgentPanel.tsx'), 'utf8');
 assert.ok(agentPanel.includes('brandNeutralText(m.error)'), '面板错误条展示前过一遍品牌名兜底');
 
-console.log('[PASS] 对外品牌：界面文案里没有 Codex（许可页除外），扫描 ' + files.length + ' 个源码文件');
+console.log('[PASS] 对外品牌：界面文案里没有 Codex（设置 › 关于 也没有许可卡片），扫描 ' + files.length + ' 个源码文件');
 
 // ---- 5. 后端 Python：用户可见的 detail / message 里不能再出现品牌 Codex ----
 // 只扫 HTTPException 的 detail= 与 dict 的 "message":（f-string 只看字面部分）；
