@@ -28,6 +28,7 @@ from server.nas import (
     get_client,
     get_config,
     get_thumb,
+    is_supported_thumb_path,
 )
 from server.nas.service import (
     download_to_path,
@@ -46,9 +47,11 @@ _IMPORT_FOLDER = "网盘素材"
 
 def _with_thumb(entry: Dict[str, Any]) -> Dict[str, Any]:
     item = public_entry(entry)
-    item["thumb_url"] = None if item["isdir"] else (
-        "/api/nas/thumb?p=%s&s=sm" % urllib.parse.quote(item["path"], safe="")
-    )
+    item["thumb_url"] = None
+    if not item["isdir"] and is_supported_thumb_path(item["path"]):
+        item["thumb_url"] = (
+            "/api/nas/thumb?p=%s&s=sm" % urllib.parse.quote(item["path"], safe="")
+        )
     return item
 
 
@@ -167,6 +170,8 @@ def nas_thumb(request: Request, p: str = Query(...), s: str = "sm"):
     if s not in ("sm", "md"):
         raise HTTPException(status_code=400, detail="缩略图尺寸只支持 sm 或 md")
     _config, target = resolve_target(p)
+    if not is_supported_thumb_path(target):
+        raise HTTPException(status_code=415, detail="该文件类型不支持缩略图（只支持图片和视频）")
     local_path, mime = get_thumb(target, s)
     try:
         stat = os.stat(local_path)
