@@ -2,10 +2,11 @@
  * Markdown 显示走 streamdown（GFM、流式补齐、数学公式、表格 / 代码块工具、外链安全），
  * 全屏编辑器的 contentEditable 需要 HTML 字符串，仍用下面同一套块级解析生成。
  */
-import { memo, useEffect } from "react";
+import { memo, useEffect, useMemo } from "react";
 import { createMathPlugin } from "@streamdown/math";
 import { defaultRehypePlugins, Streamdown, type ControlsConfig, type StreamdownTranslations } from "streamdown";
 import { padCjkEmphasis } from "./markdownCjk";
+import { MentionAnchor, remarkTextMentions } from "./TextMentions";
 import "katex/dist/katex.min.css";
 
 type Align = "left" | "center" | "right" | null;
@@ -376,9 +377,15 @@ const CONTROLS: ControlsConfig = {
 };
 const LINK_SAFETY = { enabled: false };
 
-/** 助手面板每次快照重渲染整块面板：没变的消息不该重新解析 Markdown（历史越长越明显） */
-export const Markdown = memo(function Markdown({ text, className, streaming = false }: { text: string; className?: string; streaming?: boolean }) {
+/**
+ * 助手面板每次快照重渲染整块面板：没变的消息不该重新解析 Markdown（历史越长越明显）。
+ * mentions：正文里的 @{节点id} 渲染成带缩略图的胶囊（只给文本节点正文开；编辑态不经过这里）。
+ * 插件和 components 都按开关 memo，正文再长也只在文本变化时解析一次。
+ */
+export const Markdown = memo(function Markdown({ text, className, streaming = false, mentions = false }: { text: string; className?: string; streaming?: boolean; mentions?: boolean }) {
   useEffect(() => { bindImagePreview(); }, []);
+  const mentionPlugins = useMemo(() => (mentions ? [remarkTextMentions] : undefined), [mentions]);
+  const mentionComponents = useMemo(() => (mentions ? { a: MentionAnchor } : undefined), [mentions]);
   return (
     <Streamdown
       className={"md md-sd" + (className ? " " + className : "")}
@@ -390,6 +397,8 @@ export const Markdown = memo(function Markdown({ text, className, streaming = fa
       linkSafety={LINK_SAFETY}
       translations={TRANSLATIONS}
       plugins={PLUGINS}
+      components={mentionComponents}
+      remarkPlugins={mentionPlugins}
       rehypePlugins={REHYPE_PLUGINS}
       lineNumbers={false}
       tableMaxHeight={0}

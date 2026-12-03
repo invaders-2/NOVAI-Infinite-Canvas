@@ -2092,6 +2092,17 @@
 .cn-root .pm-chip.gone{color:var(--bad);background:#ff453a1a;box-shadow:none}
 .cn-root .pm-chip.pm-in{animation:pmIn .22s cubic-bezier(.34,1.56,.64,1)}
 .cn-root .pm-chip.pick{animation:pmPick .22s var(--e-std)}
+/* 文本节点正文里的 @ 引用胶囊：沿用输入区胶囊的结构 / 字号，改成可点的读态（无 ×、无线框、悬停不吞缩略图） */
+.cn-root .ntext .tx-mchip{max-width:18em;padding:0 .42em 0 .18em;cursor:pointer;user-select:none;-webkit-user-select:none;box-shadow:none;background:rgba(var(--ink),.1);backdrop-filter:blur(12px) saturate(150%);-webkit-backdrop-filter:blur(12px) saturate(150%);transition:background-color var(--d-feedback) var(--e-std),transform var(--d-feedback) var(--e-std)}
+.cn-root .ntext .tx-mchip:hover{background:rgba(var(--ink),.18);box-shadow:none}
+.cn-root .ntext .tx-mchip:active{transform:scale(.97)}
+.cn-root .ntext .tx-mchip:focus-visible{background:rgba(var(--ink),.18);outline:none}
+.cn-root .ntext .tx-mchip .pm-th{width:1.15em;height:1.15em;background:rgba(var(--ink),.12)}
+.cn-root .ntext .tx-mchip:hover .pm-th{display:grid}
+.cn-root .ntext .tx-mchip .pm-t{max-width:14em}
+.cn-root .ntext .tx-mchip .pm-n{margin-left:.08em}
+/* 节点被删掉的引用：原样显示 @{id}，不画破图、不给点击 */
+.cn-root .ntext .tx-mraw{color:var(--fg2);white-space:pre-wrap;word-break:break-word}
 @keyframes pmIn{0%{transform:scale(.6);opacity:0}to{transform:none;opacity:1}}
 /* 把视频拖到剪辑时间线上 */
 /* 图片提示词快捷指令 */
