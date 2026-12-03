@@ -50,6 +50,9 @@ history.json
 /config.json
 static/runninghub/api_providers.json
 
+# 群晖网盘本地缓存（缩略图 + SQLite 索引）
+.nas-cache/
+
 # 日志
 logs/
 _novai_*.log
