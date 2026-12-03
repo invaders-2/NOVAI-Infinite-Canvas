@@ -12,10 +12,11 @@
     data_root, port, main_py, mcp_python
     log(text)
 
-选择规则（交付三-1 第 3 条）：
-- NOVAI_AGENT_ENGINE=legacy -> 强制内置（不发 engine_fallback，这是用户选择，不是失败）；
-- 默认 Codex：找不到程序 / 没模型 / 没令牌 / 启动失败 / 握手失败 -> 发一条
-  engine_fallback{reason,detail} 后用内置循环把这次运行跑完；
+选择规则（2026-12-03 软回退）：
+- 默认内置（legacy）：走 NOVAI 自己的工具协议，不发 engine_fallback；
+- NOVAI_AGENT_ENGINE=codex -> 才启用 Codex：找不到程序 / 没模型 / 没令牌 / 启动失败 /
+  握手失败 -> 发一条 engine_fallback{reason,detail} 后用内置循环把这次运行跑完；
+- NOVAI_AGENT_ENGINE=legacy 或其它未识别的值 -> 内置（等价默认，代码与组件都保留，可逆）；
 - 运行中（turn 开始后）出问题不再回落：重跑一遍会把已经执行过的工具再做一次。
 
 进程与运行：每个 Codex 运行一个 app-server 进程（见 codex.py），run_id 只注册在这一次运行里，
@@ -140,8 +141,11 @@ def forced_engine() -> str:
 
 
 def requested_engine() -> str:
-    """本次要用的引擎：默认 codex；只有显式 NOVAI_AGENT_ENGINE=legacy 才强制内置。"""
-    return ENGINE_LEGACY if forced_engine() == ENGINE_LEGACY else ENGINE_CODEX
+    """本次要用的引擎：默认内置；只有显式 NOVAI_AGENT_ENGINE=codex 才启用 Codex。
+
+    软回退：不删 codex 代码与组件，设回 NOVAI_AGENT_ENGINE=codex 就能整体切回去。
+    """
+    return ENGINE_CODEX if forced_engine() == ENGINE_CODEX else ENGINE_LEGACY
 
 
 def full_access_enabled() -> bool:
@@ -217,16 +221,22 @@ def engine_stats() -> Dict[str, Any]:
 def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Codex 能不能接：程序、模型、本机令牌三样都要有。"""
     if requested_engine() == ENGINE_LEGACY:
-        return {"available": False, "forced": ENGINE_LEGACY, "reason": "forced_legacy", "detail": ""}
+        # 用户显式选旧版 vs 默认就走旧版分开报：前者是选择，后者不该显示成「切换过」
+        explicit = forced_engine() == ENGINE_LEGACY
+        return {"available": False,
+                "forced": ENGINE_LEGACY if explicit else "",
+                "requested": ENGINE_LEGACY,
+                "reason": "forced_legacy" if explicit else "legacy_default",
+                "detail": ""}
     argv = codex_argv()
     if not argv:
-        return {"available": False, "reason": "codex_not_found",
+        return {"available": False, "requested": ENGINE_CODEX, "reason": "codex_not_found",
                 "detail": "找不到 NOVAI 引擎程序（可用 NOVAI_CODEX_BIN 指定，"
                           "或由安装包自带 / 在线升级组件提供）"}
     if req is not None:
         provider, model = _model_of(req)
         if not model:
-            return {"available": False, "reason": "no_model",
+            return {"available": False, "requested": ENGINE_CODEX, "reason": "no_model",
                     "detail": "这次请求没有可用的对话模型（chat.model 为空）"}
         token_getter = _dep("local_token")
         token = ""
@@ -236,9 +246,9 @@ def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
             except Exception:
                 token = ""
         if not token:
-            return {"available": False, "reason": "local_token_missing",
+            return {"available": False, "requested": ENGINE_CODEX, "reason": "local_token_missing",
                     "detail": "本机令牌没有初始化，NOVAI 子进程无法回调服务"}
-    return {"available": True, "reason": "", "detail": "", "argv": argv}
+    return {"available": True, "requested": ENGINE_CODEX, "reason": "", "detail": "", "argv": argv}
 
 
 FOLDER_DATA_ROOT_REJECTED = ("授权文件夹不能是 NOVAI 数据目录、不能包含数据目录、也不能在数据目录里面："
@@ -1131,10 +1141,20 @@ def status() -> Dict[str, Any]:
                     detail = text
             except Exception as exc:
                 _log("[engine] 组件缺失摘要读取失败：%r" % (exc,))
+    chosen_explicitly = forced_engine() == ENGINE_LEGACY
     return {
-        # 老字段 forced 保留；requested 是本次真正会用的引擎（默认 codex）
+        # 老字段 forced 保留（只有显式 legacy 才非空）；requested 是本次真正会用的引擎（默认 legacy）
         "forced": forced_engine(),
         "requested": requested_engine(),
+        # 旧版助手的取舍说清楚：Codex 专属能力不可用，其余照常（前端只读 requested/forced）
+        "legacy": {
+            "available": True,
+            "by_default": requested_engine() == ENGINE_LEGACY and not chosen_explicitly,
+            "codex_only": ["tool_approval", "interrupt_with_message", "thread_resume"],
+            "note": ("旧版助手走 NOVAI 自己的工具协议：不提供逐条工具审批、引擎层插话"
+                     "（运行中用 /api/agent/runs/{run_id}/steer）和 Codex 会话恢复；"
+                     "多 agent、技能闸门与媒体代理照常。"),
+        },
         "codex": {
             "available": bool(avail.get("available")),
             "path": str(source.get("bin") or codex_binary()),
@@ -1401,13 +1421,15 @@ async def _drive_legacy(req: Dict[str, Any], bus: Any) -> None:
 
 
 async def drive_run(req: Dict[str, Any], bus: Any) -> None:
-    """/api/agent/run 的后台驱动：默认 Codex，启动失败回落内置；全程只发一次 done。
+    """/api/agent/run 的后台驱动：默认内置，显式 NOVAI_AGENT_ENGINE=codex 时走 Codex；
+    Codex 启动失败回落内置；全程只发一次 done。
 
     每次真实运行收尾都记一笔引擎统计（用了哪个引擎 / 回退原因 / 解析到哪一份 codex，
     见 server/agent_engine/stats.py）；探活与状态查询不经过这里，所以不计入。
     """
+    # forced 只记用户显式选择（默认 legacy 不算 forced，统计里不该冒充「主动切旧版」）
     outcome = {"engine": "", "source": "", "version": "", "fallback": "", "detail": "",
-               "forced": requested_engine()}
+               "forced": forced_engine()}
     try:
         await _drive_run_inner(req, bus, outcome)
     except asyncio.CancelledError:
@@ -1462,7 +1484,8 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         outcome["version"] = str(source.get("version") or "")
     avail = availability(req)
     if not avail.get("available"):
-        if avail.get("reason") == "forced_legacy":
+        if avail.get("reason") in ("forced_legacy", "legacy_default"):
+            # 用户选的 / 默认就是旧版：正常路径，不能记成回退
             outcome["engine"] = ENGINE_LEGACY
         else:
             _engine_fallback(bus, str(avail.get("reason") or "codex_unavailable"),

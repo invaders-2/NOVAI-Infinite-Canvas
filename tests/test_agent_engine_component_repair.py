@@ -129,6 +129,8 @@ class ComponentCase(unittest.TestCase):
             "HOME": self.home,
             "NOVAI_DATA_DIR": self.data,
             "NOVAI_CODEX_COMPONENT_MANIFEST": UNREACHABLE,
+            # 组件管理只对 Codex 有意义；默认已回退旧版，这里显式启用 Codex 才测得到组件状态
+            "NOVAI_AGENT_ENGINE": "codex",
         }
         self.patchers = [
             mock.patch.object(main, "DATA_DIR", self.data),

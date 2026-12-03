@@ -67871,7 +67871,8 @@ async def _agent_run_producer(req, queue, bus=None):
             queue.put_nowait(None)
 
 
-# --- Codex 常驻引擎接线：/api/agent/run 默认走 Codex，找不到程序 / 启动失败 / 握手失败回落内置 ---
+# --- 引擎接线：/api/agent/run 默认走内置循环；显式 NOVAI_AGENT_ENGINE=codex 才走 Codex，
+# 找不到程序 / 启动失败 / 握手失败回落内置 ---
 # 引擎模块不 import main：这里把总线、运行登记、令牌与设置一次性注入；运行相关的
 # 审批 / 中断路由在 server/routes/agent_engine.py，启动时 include_router。
 from server.agent_engine import locks as _agent_locks
@@ -68114,7 +68115,8 @@ async def agent_run(payload: AgentRunRequest, request: Request):
                                         "budget": req.get("budget") or {},
                                         "updated_at": time.time()})
     # 驱动放到后台任务里跑：连接断开不取消它，否则断流恢复根本等不到后续事件。
-    # 默认 Codex（常驻 app-server），不可用 / 启动失败时引擎自己发 engine_fallback 并回落内置循环。
+    # 默认内置循环；显式 NOVAI_AGENT_ENGINE=codex 才走 Codex，不可用 / 启动失败时引擎自己发
+    # engine_fallback 并回落内置循环。
     bus["task"] = asyncio.create_task(_agent_engine_manager.drive_run(req, bus))
     headers = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no",
                # 连接还没收到 run_start 就断了时，前端也能拿到 run_id 去续传

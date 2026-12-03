@@ -72,6 +72,12 @@ async function main() {
     const forced = engine.engineStatusView({ forced: 'legacy', requested: 'legacy', codex: { available: false, reason: 'forced_legacy' } });
     assert.strictEqual(forced.label, '旧版', '手动切旧版显示旧版');
     assert.ok(forced.reason.includes('切换'), '手动切旧版要说明是用户选择');
+    const defaultLegacy = engine.engineStatusView({ forced: '', requested: 'legacy', codex: { available: false, reason: 'legacy_default' } });
+    assert.strictEqual(defaultLegacy.label, '旧版', '默认引擎是旧版');
+    assert.strictEqual(defaultLegacy.code, 'legacy_default', '默认旧版与手动切换区分开');
+    assert.ok(defaultLegacy.reason.includes('默认'), '默认旧版要说明是默认');
+    assert.strictEqual(defaultLegacy.needsComponent, false, '默认旧版绝不能弹出「助手组件未就绪」卡片');
+    assert.ok(!/组件未就绪/.test(defaultLegacy.reason), '默认旧版不提示组件缺失');
     assert.strictEqual(engine.engineStatusView(null).label, '旧版', '状态缺失时按旧版兜底');
 
     const settings = read('web/src/shell/settings/GeneralPanel.vue');

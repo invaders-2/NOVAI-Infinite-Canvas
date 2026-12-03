@@ -1,6 +1,7 @@
 /* 引擎状态：设置页只按 reason 代码说人话，不展示后端 detail（里面可能有内部组件名）。 */
 const FALLBACK_REASON_TEXT = {
     forced_legacy: '已在设置里切换为旧版',
+    legacy_default: '当前为默认旧版助手',
     codex_not_found: '助手组件未就绪',
     codex_home_failed: '新版助手准备失败',
     codex_spawn_failed: '新版助手启动失败',
@@ -24,8 +25,12 @@ export function engineStatusView(data) {
     const codex = value.codex && typeof value.codex === 'object' ? value.codex : {};
     const forced = String(value.forced || '').toLowerCase();
     const requested = String(value.requested || '').toLowerCase();
-    if (forced === 'legacy' || requested === 'legacy') {
-        return { engine: 'legacy', label: '旧版', reason: '已在设置里切换为旧版', code: 'forced_legacy', needsComponent: false };
+    if (requested === 'legacy' || forced === 'legacy') {
+        // 显式切旧版 vs 默认就是旧版：默认不应该告诉用户「你切换过」
+        if (forced === 'legacy') {
+            return { engine: 'legacy', label: '旧版', reason: '已在设置里切换为旧版', code: 'forced_legacy', needsComponent: false };
+        }
+        return { engine: 'legacy', label: '旧版', reason: '当前为默认旧版助手', code: 'legacy_default', needsComponent: false };
     }
     if (codex.available === true) return { engine: 'codex', label: '新引擎', reason: '', code: '', needsComponent: false };
     const code = String(codex.reason || '').trim();
