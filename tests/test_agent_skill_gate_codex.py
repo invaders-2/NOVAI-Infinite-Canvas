@@ -54,6 +54,17 @@ def new_canvas():
     return cid
 
 
+def add_text_node(canvas_id, node_id, title, text):
+    """往测试画布里放一个 BEAT 文本节点（标题在 data.gen.title，正文在 text / hist）。"""
+    canvas = main.load_canvas(canvas_id)
+    canvas.setdefault("nodes", []).append({
+        "id": node_id, "type": "smart-text", "kind": "text", "x": 0, "y": 0, "w": 300, "h": 200,
+        "text": text,
+        "data": {"gen": {"title": title, "prompt": "", "params": {},
+                         "hist": [{"text": text}], "hi": 0}}})
+    main.save_canvas(canvas)
+
+
 def make_request(run_id="", authorization=""):
     headers = []
     if authorization:
@@ -282,6 +293,78 @@ class SkillGateCodexTests(unittest.TestCase):
     def test_worker_inherit_is_noop_without_parent_gate(self):
         self.assertEqual(main._agent_skill_gate_run_inherit("run_missing", "run_worker_x"), "")
         self.assertFalse(main._agent_skill_gate_run_get("run_worker_x"))
+
+    # ── 回归：方案节点由工人建 / 状态漏记 plan_at 时，闸门不能一律要求重写 ──
+    def test_run_begin_without_skill_falls_back_to_attached_gate(self):
+        """用户回「按方案做」的那一轮没重新选技能：画布挂过的闸门要继续生效，
+        否则该轮没有闸门上下文，工人 run 继承空闸门、建方案节点也不记 plan_at。"""
+        self.begin()
+        main._agent_skill_gate_run_end(self.run_id)
+        next_run = "run_" + uuid.uuid4().hex[:12]
+        self.addCleanup(main._agent_skill_gate_run_end, next_run)
+        self.assertEqual(main._agent_skill_gate_run_begin(next_run, self.canvas_id, "按方案做"), SKILL)
+        entry = main._agent_skill_gate_run_get(next_run)
+        self.assertEqual(entry.get("skill"), SKILL)
+        self.assertEqual(entry.get("canvas_id"), self.canvas_id)
+        # 工人 run 照常继承
+        worker_run = "wrk_" + uuid.uuid4().hex[:12]
+        self.addCleanup(main._agent_skill_gate_run_end, worker_run)
+        self.assertEqual(main._agent_skill_gate_run_inherit(next_run, worker_run), SKILL)
+
+    def test_worker_plan_node_records_plan_under_attached_gate(self):
+        """工人 run 没继承到技能上下文（contextvar 为空）时，工人建 text 方案节点
+        也要补记到主脑同一 canvas+skill key。"""
+        self.begin()
+        main._AGENT_RUN_SKILL_GATE.set("")
+        main._agent_skill_gate_record_result(
+            "create_node", {"canvas_id": self.canvas_id, "type": "text"},
+            {"node_id": "n_worker_plan",
+             "node": {"id": "n_worker_plan", "kind": "text", "title": "胶片暗房｜鞋履三镜拍摄方案"}})
+        state = self.state()
+        self.assertTrue(state.get("plan_at"))
+        self.assertIn("n_worker_plan", state.get("plan_nodes") or [])
+
+    def test_existing_plan_text_node_unblocks_without_plan_at(self):
+        """状态里只有 attached_at、画布已有本次技能的方案文本：扫描兜底放行，不再要求 create_node。"""
+        panel_skill = "fashion-editorial"
+        plan_title = "胶片暗房｜鞋履三镜拍摄方案"
+        add_text_node(self.canvas_id, "n_old_plan", plan_title, "三镜：全身 / 上脚近景 / 鞋履细节，4:5")
+        self.begin(skill_id=panel_skill)
+        state = self.state(panel_skill)
+        self.assertTrue(state.get("attached_at"))
+        self.assertFalse(state.get("plan_at"))
+        self.enter()
+        blocked = self.assert_blocked("generate_image", {})
+        self.assertIn("novai-questions", blocked["error"])
+        self.assertNotIn("create_node", blocked["error"])
+        self.assertTrue(self.state(panel_skill).get("plan_at"))
+        self.assertIn("n_old_plan", self.state(panel_skill).get("plan_nodes") or [])
+        self.assertEqual(self.state(panel_skill).get("plan_via"), "canvas_scan")
+        # 方案已落，补上确认后放行
+        main._agent_skill_gate_note_questions(self.run_id, QUESTIONS)
+        self.begin(instruction="按方案做", skill_id=panel_skill)
+        self.assertTrue(self.state(panel_skill).get("confirmed_at"))
+        self.assertIsNone(main._agent_skill_gate_check("generate_image", {}))
+
+    def test_unrelated_old_plan_text_does_not_count(self):
+        """旧画布上的「方案」文本跟本次技能无关、又早于闸门挂上：不算方案，照旧拦。"""
+        add_text_node(self.canvas_id, "n_old_note", "方案（旧备注）", "这张画布以前的备注，跟服装技能无关")
+        self.begin()
+        self.enter()
+        blocked = self.assert_blocked("generate_image", {})
+        self.assertIn("create_node", blocked["error"])
+        self.assertFalse(self.state().get("plan_at"))
+
+    def test_worker_beat_tools_create_node_without_inherit_records_plan(self):
+        """真实 beat-tools 通道：工人 run 没登记任何闸门上下文，建方案节点也能记到主脑 key。"""
+        self.begin()
+        worker_run = "wrk_" + uuid.uuid4().hex[:12]
+        res = call_beat("create_node", {"canvas_id": self.canvas_id, "type": "text",
+                                        "title": "胶片暗房｜鞋履三镜拍摄方案",
+                                        "prompt": "三镜：全身 / 上脚近景 / 鞋履细节"}, run_id=worker_run)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(self.state().get("plan_at"))
+        self.assertIn(res["result"]["node_id"], self.state().get("plan_nodes") or [])
 
     def test_managed_skill_run_keeps_old_no_ask_behaviour(self):
         self.assertEqual(self.begin(autonomy="managed"), "")

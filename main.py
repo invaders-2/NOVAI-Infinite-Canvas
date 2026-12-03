@@ -54948,6 +54948,18 @@ def _agent_skill_gate_run_begin(run_id, canvas_id, instruction, skill_id="", ski
     if not run_id or not canvas_id:
         return ""
     skill = _agent_skill_gate_run_key(skill_id, skill_name, skill_ref)
+    selected_ok = bool(skill) and (_agent_skill_gate_explicit(skill)
+                                   or _agent_skill_gate_autonomy_on(autonomy))
+    if not selected_ok:
+        # 这一轮没重新选（或选的技能不套闸门）：画布上挂过闸门的技能继续生效，
+        # 与 legacy producer 的 _agent_skill_gate_begin 同口径。漏了这段，用户在确认卡上
+        # 回「按方案做」的那一轮就没有技能上下文，工人 run 继承了空闸门、建方案节点
+        # 也不会记 plan_at，下一轮主脑的闸门反而一直误判「方案还没落」。
+        for attached in _agent_skill_gate_attached(canvas_id):
+            if (_agent_skill_gate_explicit(attached)
+                    or _agent_skill_gate_autonomy_on(autonomy)):
+                skill = attached
+                break
     if not skill or (not _agent_skill_gate_explicit(skill)
                      and not _agent_skill_gate_autonomy_on(autonomy)):
         _agent_skill_gate_run_end(run_id)
@@ -55038,6 +55050,94 @@ def _agent_skill_gate_attached(canvas_id):
     return found
 
 
+_AGENT_SKILL_GATE_PLAN_MARK = "方案"
+# 方案节点标题里常见的泛词，不能当「跟这次技能相关」的证据
+_AGENT_SKILL_GATE_PLAN_KEYWORD_SKIP = frozenset(
+    ("技能", "模板", "方案", "生成", "图片", "视频", "大片", "拍摄", "画布", "节点"))
+
+
+def _agent_skill_gate_plan_keywords(skill_id):
+    """本次技能的名字特征词：技能标题 / 名称 / id 按分隔符拆开，去掉泛词。
+    只有方案节点标题里出现这些词，才算「跟这次技能相关」，避免把用户旧画布上
+    标题同样带「方案」的无关注释当成这次的方案。"""
+    names = []
+    gate = AGENT_SKILL_GATES.get(str(skill_id or "").strip()) or {}
+    names.append(str(gate.get("title") or ""))
+    try:
+        skill = _skills_registry.get_skill(skill_id) or {}
+        names.append(str(skill.get("name") or ""))
+    except Exception:
+        pass
+    names.append(str(skill_id or "").strip())
+    words = []
+    for name in names:
+        for token in re.split(r"[·｜|/,，、:：\s\-—_]+", name):
+            token = token.strip()
+            if len(token) >= 2 and token not in _AGENT_SKILL_GATE_PLAN_KEYWORD_SKIP \
+                    and token not in words:
+                words.append(token)
+    return words
+
+
+def _agent_skill_gate_baseline_nodes(canvas_id):
+    """闸门第一次挂上时画布里已有的节点 id：以后扫描方案节点时，据此区分
+    「本次之后新建的节点」和用户旧画布上的老文本。"""
+    try:
+        canvas = load_canvas(canvas_id)
+    except HTTPException:
+        return []
+    ids = [str(node.get("id")) for node in (canvas.get("nodes") or [])
+           if isinstance(node, dict) and node.get("id")]
+    return ids[:500]
+
+
+def _agent_skill_gate_scan_plan(canvas, skill_id, canvas_id):
+    """闸门兜底：状态里没记到 plan_at，就直接看画布上是不是已经有方案文本。
+
+    扫描口径（宁可漏认、不误认用户旧画布上的无关文本）：
+    1. 只认 text / prompt 节点；
+    2. 标题里出现「方案」或本次技能的特征词（_agent_skill_gate_plan_keywords）；
+    3. 并且满足任一条——
+       a. 标题 / 正文前 200 字里出现本次技能的特征词（跟这次技能明确相关）；
+       b. 节点 id 不在闸门挂上时的基线里（= 闸门生效之后新建的节点）。
+    命中就补记 plan_at / plan_nodes 并返回节点 id；否则返回空列表，继续按「缺方案」拦。
+    """
+    skill_id = str(skill_id or "").strip()
+    canvas_id = str(canvas_id or "").strip()
+    if not skill_id:
+        return []
+    from server.agent_core.read_tools import CanvasAccess
+
+    access = CanvasAccess()
+    keywords = _agent_skill_gate_plan_keywords(skill_id)
+    state = _agent_skill_gate_state(canvas_id, skill_id) if canvas_id else {}
+    baseline = set(str(item) for item in (state.get("baseline_nodes") or []))
+    found = []
+    for node in access.nodes(canvas or {}):
+        if access.kind(node) not in ("text", "prompt", "label"):
+            continue
+        title = (str(node.get("title") or "").strip() or access.title(node)
+                 or str(access.gen(node).get("title") or "").strip())
+        text = access.text(node) or access.raw_prompt(node) or _agent_node_text(node)
+        head = title + "\n" + str(text or "")[:200]
+        skill_hit = any(word in head for word in keywords)
+        if not skill_hit and _AGENT_SKILL_GATE_PLAN_MARK not in title:
+            continue
+        node_id = str(node.get("id") or "")
+        if not (skill_hit or (baseline and node_id not in baseline)):
+            continue
+        found.append(node_id)
+    if not found or not canvas_id:
+        return []
+    plans = list(_agent_skill_gate_state(canvas_id, skill_id).get("plan_nodes") or [])
+    for node_id in found:
+        if node_id not in plans:
+            plans.append(node_id)
+    _agent_skill_gate_update(canvas_id, skill_id, plan_at=time.time(), plan_nodes=plans[-20:],
+                             plan_via="canvas_scan")
+    return found
+
+
 def _agent_skill_gate_attach(canvas_id, skill_id, instruction):
     """挂上闸门并按画布状态解读这次的指令（回答确认卡 / 没出卡就明确说「按方案做」）。"""
     skill_id = str(skill_id or "").strip()
@@ -55047,7 +55147,8 @@ def _agent_skill_gate_attach(canvas_id, skill_id, instruction):
         return
     state = _agent_skill_gate_state(canvas_id, skill_id)
     if not state.get("attached_at"):
-        _agent_skill_gate_update(canvas_id, skill_id, attached_at=time.time())
+        _agent_skill_gate_update(canvas_id, skill_id, attached_at=time.time(),
+                                 baseline_nodes=_agent_skill_gate_baseline_nodes(canvas_id))
         state = _agent_skill_gate_state(canvas_id, skill_id)
     text = str(instruction or "")
     # 没出过确认卡，但用户看过画布上的方案、明确说了「按方案…」：方案节点齐了就算确认
@@ -55202,7 +55303,12 @@ def _agent_skill_gate_missing(canvas, skill_id, canvas_id=""):
         return []
     state = _agent_skill_gate_state(canvas_id, skill_id) if canvas_id else {}
     if not state.get("plan_at"):
-        return ["方案"]
+        # 状态没记到 plan_at，但画布上可能已经有方案文本（工人建的 / 上一轮建的 / 状态文件漏记）：
+        # 先扫一遍画布，命中就补记 plan_at 放行，不再一律要求重新 create_node。
+        if _agent_skill_gate_scan_plan(canvas, skill_id, canvas_id):
+            state = _agent_skill_gate_state(canvas_id, skill_id)
+        else:
+            return ["方案"]
     return []
 
 
@@ -55257,22 +55363,48 @@ def _agent_skill_gate_urls_in(value, out=None):
 def _agent_skill_gate_record_result(tool_name, args, result):
     """挂着技能闸门时记下判定依据：默认口径记「方案文本节点已落盘」，
     要求锚定原片的闸门再记原片帧 / 片段 / 深度视频地址和本技能生成的节点。"""
-    skill_id = _AGENT_RUN_SKILL_GATE.get()
-    if not skill_id or not isinstance(result, dict):
+    if not isinstance(result, dict):
         return
     canvas_id = str((args or {}).get("canvas_id") or _AGENT_RUN_CANVAS_ID.get() or "")
     if not canvas_id:
         return
+    current = str(_AGENT_RUN_SKILL_GATE.get() or "").strip()
+    skill_ids = [current] if current else []
+    if not skill_ids:
+        # 工人 run 没继承到技能上下文时不能直接丢掉：这张画布上挂着闸门的技能，
+        # 由谁动手建方案节点都算数，统一记到同一个 canvas+skill key。
+        skill_ids = [sid for sid in _agent_skill_gate_attached(canvas_id)
+                     if _agent_skill_gate_effective(sid)]
+    if not skill_ids:
+        return
     if tool_name == "create_node":
         node_type = str((args or {}).get("type") or "")
         node_id = str(result.get("node_id") or "")
-        if node_type in ("text", "prompt") and node_id:
+        if node_type not in ("text", "prompt") or not node_id:
+            return
+        if not current:
+            # 同一张画布可能挂过不止一个技能：按节点标题 / 正文里的技能特征词认领；
+            # 都没命中时只记到最近挂上的那个技能，不把方案记到无关技能名下。
+            node = result.get("node") if isinstance(result.get("node"), dict) else {}
+            head = (str(node.get("title") or "") + "\n"
+                    + str(node.get("text") or node.get("prompt") or "")[:200])
+            hits = [sid for sid in skill_ids
+                    if any(word in head for word in _agent_skill_gate_plan_keywords(sid))]
+            if not hits:
+                hits = [max(skill_ids, key=lambda sid: float(
+                    (_agent_skill_gate_state(canvas_id, sid).get("attached_at") or 0)))]
+            skill_ids = hits
+        for skill_id in skill_ids:
             state = _agent_skill_gate_state(canvas_id, skill_id)
             plans = list(state.get("plan_nodes") or [])
             if node_id not in plans:
                 plans.append(node_id)
             _agent_skill_gate_update(canvas_id, skill_id, plan_at=time.time(), plan_nodes=plans[-20:])
         return
+    # 锚点 / 产出登记只认本次运行明确挂着的技能（工人回退找到的闸门不参与锚点判定）
+    if not current:
+        return
+    skill_id = current
     gate = AGENT_SKILL_GATES.get(skill_id) or {}
     if not gate.get("anchor"):
         return
