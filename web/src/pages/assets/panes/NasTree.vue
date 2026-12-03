@@ -6,15 +6,9 @@ import NvIcon from '../../../components/NvIcon.vue';
 import * as N from '../lib/nas.js';
 
 const NAS = N.NAS;
-const rows = computed(() => {
-    const out = [];
-    const walk = (node, depth) => {
-        out.push({ node, depth });
-        if (node.expanded) (node.children || []).forEach(child => walk(child, depth + 1));
-    };
-    if (NAS.tree) walk(NAS.tree, 0);
-    return out;
-});
+// 行由 lib 统一展开：顺序来自每个目录自己的子目录列表，缩进 = 相对网盘根的路径段数，
+// 不再用「节点里遍历 children」的递归深度，避免某次错挂把同级目录缩进到别人子级
+const rows = computed(() => N.treeRows());
 const usable = computed(() => N.nasUsable());
 function open(node) {
     if (!usable.value) return;
@@ -34,9 +28,10 @@ function caret(node) {
         </div>
         <template v-if="rows.length">
             <div v-for="row in rows" :key="row.node.path || '__root__'" class="am-tr" :class="{ par: row.depth === 0, 'is-on': row.node.path === NAS.path }"
-                 :style="{ paddingLeft: 6 + row.depth * 16 + 'px' }" role="button" tabindex="0" :aria-current="row.node.path === NAS.path ? 'true' : null"
+                 :style="{ paddingLeft: 6 + row.depth * 16 + 'px' }" :data-depth="row.depth" :data-path-depth="N.pathDepth(row.node.path)"
+                 role="button" tabindex="0" :aria-current="row.node.path === NAS.path ? 'true' : null"
                  @click="open(row.node)" @keydown.enter.prevent="open(row.node)" @keydown.space.prevent="open(row.node)">
-                <button v-if="row.depth" type="button" class="am-caret" :class="{ open: row.node.expanded, sp: row.node.loaded && !(row.node.children || []).length }"
+                <button v-if="row.depth" type="button" class="am-caret" :class="{ open: row.node.expanded, sp: row.node.loaded && !N.childPaths(row.node.path).length }"
                         :title="row.node.expanded ? '收起' : '展开子目录'" :aria-label="row.node.expanded ? '收起' : '展开子目录'" @click.stop="caret(row.node)">
                     <span v-if="row.node.loading" class="am-spin"></span>
                     <NvIcon v-else name="chevr" />

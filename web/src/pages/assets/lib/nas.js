@@ -33,7 +33,11 @@ export const NAS = reactive({
     ids: new Set(),
     sel: '',
     multi: false,
-    tree: null,            // { name, path, children[], loaded, expanded, loading }
+    // 目录树：节点按路径存在 NAS.nodes 里，父子关系一律由 path 推导；
+    // NAS.order[目录] 存后端列目录的顺序。以前「节点里塞 children」的写法一旦 find 失败就会把同级目录挂到别人下面。
+    nodes: {},             // path -> { name, path, expanded, loaded, loading }
+    order: {},             // parentPath -> [childPath]
+    treeCheck: null,       // 每次展开/浏览后的层级自检结果
     uploading: null,       // { total, percent }
     importing: {},         // path -> 'busy' | 'ok'
     dragging: '',
@@ -161,8 +165,99 @@ async function request(url, options = {}) {
 }
 
 /* ───────── 状态 ───────── */
+export function parentPathOf(path) {
+    const target = String(path || '');
+    const cut = target.lastIndexOf('/');
+    if (cut > 0) return target.slice(0, cut);
+    return target.startsWith('/') ? '/' : '';
+}
+// 缩进层级 = 相对网盘根的路径段数；渲染和自检都只用这一个口径
+export function pathDepth(path) {
+    const root = String(NAS.root || '');
+    const target = String(path || '');
+    if (!target || target === root) return 0;
+    if (!root || !target.startsWith(root)) return 1;
+    return target.slice(root.length).split('/').filter(Boolean).length;
+}
+export function treeNodeAt(path) { return NAS.nodes[String(path || '')] || null; }
+function ensureNode(path, name) {
+    const key = String(path || '');
+    if (!key) return null;
+    if (!NAS.nodes[key]) NAS.nodes[key] = { name: name || baseName(key), path: key, expanded: key === NAS.root, loaded: false, loading: false };
+    return NAS.nodes[key];
+}
 function resetTree(root) {
-    NAS.tree = { name: baseName(root) || '素材', path: String(root || ''), children: [], loaded: false, expanded: true, loading: false };
+    const key = String(root || '').replace(/\/+$/, '') || '/';
+    NAS.root = key;
+    NAS.nodes = {};
+    NAS.order = {};
+    NAS.treeCheck = null;
+    NAS.nodes[key] = { name: baseName(key) || '素材', path: key, expanded: true, loaded: false, loading: false };
+}
+// 打开深层目录时把根到它的祖先补齐并展开；顺序缺失的先按路径顺序兜底，真正列目录后会换成后端顺序
+function expandPath(path) {
+    const root = String(NAS.root || '');
+    const target = String(path || '');
+    if (!root || !target) return;
+    ensureNode(root);
+    let current = root;
+    target.slice(root.length).split('/').filter(Boolean).forEach(segment => {
+        const next = current.endsWith('/') ? current + segment : current + '/' + segment;
+        ensureNode(next);
+        if (!(NAS.order[current] || []).includes(next)) NAS.order[current] = [...(NAS.order[current] || []), next];
+        const parent = NAS.nodes[current];
+        if (parent) parent.expanded = true;
+        current = next;
+    });
+}
+function applyDirs(parentPath, entries) {
+    expandPath(parentPath);
+    const node = ensureNode(parentPath);
+    if (node) { node.expanded = true; node.loaded = true; }
+    const children = [];
+    (entries || []).filter(isDir).forEach(dir => {
+        const childPath = String(dir.path || '');
+        if (!childPath) return;
+        ensureNode(childPath, dir.name);
+        children.push(childPath);
+    });
+    NAS.order[parentPath] = children;
+}
+// 渲染用：DFS 顺序来自 NAS.order，缩进只由 path 深度决定，父子挂错也不会缩错
+export function treeRows() {
+    const root = String(NAS.root || '');
+    const out = [];
+    if (!root || !NAS.nodes[root]) return out;
+    const walk = path => {
+        const node = NAS.nodes[path];
+        if (!node) return;
+        out.push({ node, depth: pathDepth(path) });
+        if (!node.expanded) return;
+        (NAS.order[path] || []).forEach(child => { if (NAS.nodes[child]) walk(child); });
+    };
+    walk(root);
+    return out;
+}
+// 自检：展开 / 浏览之后，每个节点的递归层级必须等于它的真实路径深度，子项也必须挂在正确父级下
+export function selfCheckTree() {
+    const violations = [];
+    const root = String(NAS.root || '');
+    const walk = (path, depth) => {
+        const node = NAS.nodes[path];
+        if (!node) { violations.push({ path, reason: '节点不存在' }); return; }
+        const expected = pathDepth(path);
+        if (depth !== expected) violations.push({ path, reason: '缩进层级与路径深度不一致', depth, expected });
+        (NAS.order[path] || []).forEach(child => {
+            const expectedParent = parentPathOf(child);
+            if (expectedParent !== path) violations.push({ path: child, reason: '挂在错误的父级下', parent: path, expectedParent });
+            walk(child, expected + 1);
+        });
+    };
+    if (root && NAS.nodes[root]) walk(root, 0);
+    const check = { ok: violations.length === 0, count: violations.length, violations: violations.slice(0, 20), at: Date.now() };
+    if (!check.ok) console.warn('[nas] 网盘目录树层级自检失败', check.violations);
+    NAS.treeCheck = check;
+    return check;
 }
 // 页面挂载时外壳和网盘面板可能同时要状态：合并成一次请求，避免重复打后端
 let statusPromise = null;
@@ -186,7 +281,7 @@ async function runLoadStatus() {
         NAS.root = NAS.status.root;
         NAS.statusError = '';
         NAS.statusKind = '';
-        if (!NAS.tree) resetTree(NAS.root);
+        if (!NAS.nodes[NAS.root]) resetTree(NAS.root);
     } catch (err) {
         NAS.status = null;
         NAS.statusKind = err.nasKind || 'net';
@@ -222,41 +317,7 @@ function normalizeCrumbs(crumbs, path) {
     });
     return out;
 }
-export function treeNodeAt(path) {
-    if (!NAS.tree) return null;
-    const target = String(path || '');
-    if (!target || target === NAS.tree.path) return NAS.tree;
-    const walk = node => {
-        for (const child of node.children || []) {
-            if (child.path === target) return child;
-            const hit = walk(child);
-            if (hit) return hit;
-        }
-        return null;
-    };
-    return walk(NAS.tree);
-}
-function dirNode(dir) {
-    return { name: String(dir.name || baseName(dir.path)), path: String(dir.path || ''), children: [], loaded: false, expanded: false, loading: false };
-}
-function syncTree(crumbs, path, entries) {
-    if (!NAS.tree) resetTree(NAS.root || path);
-    let node = NAS.tree;
-    node.expanded = true;
-    for (const crumb of crumbs) {
-        if (!crumb.path || crumb.path === node.path) continue;
-        let child = (node.children || []).find(x => x.path === crumb.path);
-        if (!child) {
-            child = { name: crumb.name || baseName(crumb.path), path: crumb.path, children: [], loaded: false, expanded: false, loading: false };
-            node.children.push(child);
-        }
-        node.expanded = true;
-        node = child;
-    }
-    node.expanded = true;
-    node.loaded = true;
-    node.children = (entries || []).filter(isDir).map(dirNode);
-}
+export function childPaths(path) { return NAS.order[String(path || '')] || []; }
 export async function browse(path, offset = 0, options = {}) {
     const target = String(path || NAS.root || '');
     if (!target || NAS.loading) return;
@@ -281,7 +342,8 @@ export async function browse(path, offset = 0, options = {}) {
         NAS.offset = Math.max(0, Number(offset) || 0);
         NAS.ids = new Set();
         NAS.sel = '';
-        syncTree(NAS.crumbs, resolved, entries);
+        applyDirs(resolved, entries);
+        selfCheckTree();
     } catch (err) {
         NAS.entries = [];
         NAS.total = 0;
@@ -290,25 +352,28 @@ export async function browse(path, offset = 0, options = {}) {
         NAS.error = err.message || ERROR_TEXT[err.nasKind] || ERROR_TEXT.error;
         const node = treeNodeAt(target);
         if (node) node.expanded = false;
+        selfCheckTree();
     } finally {
         NAS.loading = false;
     }
 }
-export async function toggleNode(node) {
+export async function toggleNode(target) {
+    const node = typeof target === 'string' ? treeNodeAt(target) : target;
     if (!node) return;
-    if (node.expanded) { node.expanded = false; return; }
+    if (node.expanded) { node.expanded = false; selfCheckTree(); return; }
     node.expanded = true;
-    if (node.loaded || node.loading) return;
+    if (node.loaded || node.loading) { selfCheckTree(); return; }
     node.loading = true;
     try {
         const data = await request(`/api/nas/browse?path=${enc(node.path)}&offset=0&limit=500&sort=name`);
-        node.children = (Array.isArray(data.entries) ? data.entries : []).filter(isDir).map(dirNode);
+        applyDirs(node.path, Array.isArray(data.entries) ? data.entries : []);
         node.loaded = true;
     } catch (err) {
         node.expanded = false;
         setStatus(`展开「${node.name}」失败：${err.message || '未知错误'}`);
     } finally {
         node.loading = false;
+        selfCheckTree();
     }
 }
 // 手动刷新 / 外壳广播时先重读 status：来源可能被后端关掉，这时不能再拿旧状态去列目录
