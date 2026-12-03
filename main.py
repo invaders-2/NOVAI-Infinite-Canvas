@@ -9490,7 +9490,7 @@ async def codex_prepare_local_media(ref_url):
         temp_paths.append(path)
         return path, temp_paths
     if text.startswith(("http://", "https://")):
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
             response = await client.get(text)
             response.raise_for_status()
             clean_path = urllib.parse.urlparse(text).path
@@ -10607,7 +10607,7 @@ async def jimeng_prepare_local_media(ref_url, kind="image"):
         temp_paths.append(path)
         return path, temp_paths
     if text.startswith(("http://", "https://")):
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
             response = await client.get(text)
             response.raise_for_status()
             clean_path = urllib.parse.urlparse(text).path
@@ -14011,8 +14011,8 @@ def download_video_url_to_temp(url: str, timeout: float = 120.0) -> str:
         return path
     part_path = f"{path}.{uuid.uuid4().hex[:8]}.part"
     try:
-        with httpx.Client(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV,
-                          timeout=timeout, follow_redirects=True) as client:
+        with httpx.Client(http2=False, verify=_SSL_CONTEXT, timeout=timeout,
+                          follow_redirects=True, **provider_httpx_proxy(None)) as client:
             with client.stream("GET", text) as response:
                 response.raise_for_status()
                 with open(part_path, "wb") as fp:
@@ -14112,7 +14112,7 @@ async def video_reference_to_frame_data_urls(value, max_frames=6, max_size=768):
         fd, cleanup_path = tempfile.mkstemp(prefix="canvas_llm_video_", suffix=suffix)
         os.close(fd)
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)) as client:
                 response = await client.get(value)
                 response.raise_for_status()
                 with open(cleanup_path, "wb") as f:
@@ -15891,7 +15891,7 @@ async def upload_video_to_litterbox(path: str, source_url: str) -> Dict[str, str
     time_value = os.getenv("LITTERBOX_TIME", "72h").strip() or "72h"
     ct = content_type_for_path(path)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
             with open(path, "rb") as fh:
                 files = {"fileToUpload": (os.path.basename(path), fh, ct)}
                 data = {"reqtype": "fileupload", "time": time_value}
@@ -15911,7 +15911,7 @@ async def upload_video_to_temp_sh(path: str, source_url: str) -> Dict[str, str]:
     upload_url = os.getenv("TEMP_SH_UPLOAD_URL", "https://temp.sh/upload").strip() or "https://temp.sh/upload"
     ct = content_type_for_path(path)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
             with open(path, "rb") as fh:
                 files = {"file": (os.path.basename(path), fh, ct)}
                 response = await client.post(upload_url, files=files)
@@ -15932,7 +15932,7 @@ async def upload_video_to_uguu(path: str, source_url: str) -> Dict[str, str]:
     upload_url = os.getenv("UGUU_UPLOAD_URL", "https://uguu.se/upload.php?output=text").strip() or "https://uguu.se/upload.php?output=text"
     ct = content_type_for_path(path)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
             with open(path, "rb") as fh:
                 files = {"files[]": (os.path.basename(path), fh, ct)}
                 response = await client.post(upload_url, files=files)
@@ -15963,7 +15963,7 @@ async def verify_cloud_media_direct_url(url: str) -> Dict[str, Any]:
         return check
     head = b""
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0), follow_redirects=True) as client:
             async with client.stream("GET", str(url)) as response:
                 check["status"] = response.status_code
                 check["content_type"] = str(response.headers.get("content-type") or "")
@@ -16058,7 +16058,7 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
     value = rewrite_runninghub_file_url(value)
     try:
         timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True) as client:
             response = await client.get(value)
             response.raise_for_status()
             content_type = response.headers.get("Content-Type", "")
@@ -16160,8 +16160,9 @@ async def _write_generated_image(image_data, path):
         last_exc = None
         for attempt in (1, 2):
             try:
-                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV,
-                                             timeout=timeout, follow_redirects=True) as client:
+                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
+                                             timeout=timeout, follow_redirects=True,
+                                             **provider_httpx_proxy(None)) as client:
                     response = await client.get(url)
                     response.raise_for_status()
                     with open(path, "wb") as handle:
@@ -16384,7 +16385,7 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
             "User-Agent": "ComfyUI-API-Modelscope/1.0",
             "Accept": "video/*,application/octet-stream,*/*;q=0.8",
         }
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True, headers=headers) as client:
             response = await client.get(url)
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").lower()
@@ -23174,7 +23175,7 @@ async def image_matting(payload: ImageMattingRequest):
             with open(result_path, "rb") as f:
                 img_bytes = f.read()
         else:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0)) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0)) as client:
                 resp = await client.get(result_url)
                 resp.raise_for_status()
                 img_bytes = resp.content
@@ -29020,7 +29021,7 @@ async def save_remote_audio_to_output(url, prefix="audio_"):
     path = output_path_for(filename)
     try:
         timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True) as client:
             response = await client.get(value)
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").lower()
@@ -37009,7 +37010,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
                     img_url = data["output_images"][0]
                     local_path = ""
                     try:
-                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                             img_res = await dl_client.get(img_url)
                             if img_res.status_code == 200:
                                 filename = f"cloud_angle_{int(time.time())}.png"
@@ -37099,7 +37100,7 @@ async def generate_angle_cloud(req: CloudGenRequest):
                     img_url = data["output_images"][0]
                     local_path = ""
                     try:
-                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                             img_res = await dl_client.get(img_url)
                             if img_res.status_code == 200:
                                 filename = f"cloud_angle_{int(time.time())}.png"
@@ -37197,7 +37198,7 @@ async def generate_cloud(req: CloudGenRequest):
                     img_url = data["output_images"][0]
                     local_path = ""
                     try:
-                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                             img_res = await dl_client.get(img_url)
                             if img_res.status_code == 200:
                                 filename = f"cloud_{int(time.time())}.png"
@@ -37294,7 +37295,7 @@ async def ms_generate(req: MsGenerateRequest):
                         img_url = data["output_images"][0]
                         local_path = ""
                         try:
-                            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                                 img_res = await dl_client.get(img_url)
                                 if img_res.status_code == 200:
                                     filename = f"ms_{req.model.replace('/', '_').replace(':', '_')}_{int(time.time())}.png"
@@ -47868,6 +47869,8 @@ def _agent_skill_prompt_page_text(name, body, limit=0):
     page = _agent_skill_page_result({"id": inline_name, "name": inline_name, "skill_prompt": body},
                                     limit=limit or _agent_skill_read_budget_chars())
     text = page["text"]
+    if page.get("platform_note"):
+        text = page["platform_note"] + "\n" + text
     if page.get("has_more"):
         text += ("\n（技能正文共 %d 字，这里只给了前 %d 字；继续读调用 read_skill(name=\"%s\", offset=%d)，"
                  "按章节读用 read_skill(name=\"%s\", section=\"章节标题\")）"
@@ -47967,12 +47970,26 @@ def _agent_activated_skills_set():
     return current
 
 
+def _agent_skill_platform_note(body):
+    """技能正文写了「即梦 / Midjourney」这类图像平台清单时，返回五个平台的覆盖行。
+
+    只认同时提到即梦和 Midjourney 的正文：电商类技能里的「目标平台」指淘宝 / Amazon 这些
+    卖货平台，不能把图像平台的写法塞进去。
+    """
+    text = str(body or "")
+    if "即梦" not in text or "Midjourney" not in text:
+        return ""
+    from server.agent_engine import prompt as engine_prompt
+    return engine_prompt.SKILL_PLATFORM_NOTE
+
+
 def _agent_skill_page_result(skill, offset=0, limit=0, section="", already_loaded=False):
     """把技能正文按预算切一页返回（C1）：total_chars / offset / next_offset / 章节目录 / 附带文件。"""
     from server.skills import reading as skill_reading
 
     body = skill_reading.skill_body(skill)
     total = len(body)
+    platform_note = _agent_skill_platform_note(body)
     start, end, matched = 0, None, ""
     if str(section or "").strip():
         located = skill_reading.locate_section(body, section)
@@ -48015,6 +48032,7 @@ def _agent_skill_page_result(skill, offset=0, limit=0, section="", already_loade
         "file_count": len(files),
         "already_loaded": bool(already_loaded),
         "note": note,
+        "platform_note": platform_note,
         "truncated": False,
         "text": text,
     }
@@ -52406,7 +52424,7 @@ async def _agent_video_download(url, target):
     from server import net_proxy
 
     total = 0
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=120.0,
+    async with httpx.AsyncClient(http2=False, trust_env=False, verify=_SSL_CONTEXT, timeout=120.0,
                                  follow_redirects=True,
                                  **net_proxy.httpx_proxy(net_proxy.resolve_web_proxy())) as client:
         async with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0 NOVAI"}) as response:
@@ -63420,6 +63438,8 @@ def _agent_skill_prompt_block(skill_id):
     if usage:
         parts.append(usage)
     parts.append("—— 以下技能说明必须遵守 ——")
+    if page.get("platform_note"):
+        parts.append(page["platform_note"])
     parts.append(page["text"])
     if page.get("has_more"):
         titles = "、".join(item["title"] for item in (page.get("sections") or [])[:12])
@@ -63454,7 +63474,8 @@ def _agent_store_skill_manual(skill_ref):
         return ""
     pseudo = {"id": name, "name": name, "skill_prompt": body}
     page = _agent_skill_page_result(pseudo, limit=_agent_skill_read_budget_chars(), already_loaded=True)
-    manual = "【技能执行手册】\n" + page["text"]
+    manual = "【技能执行手册】\n" + (page.get("platform_note") + "\n" if page.get("platform_note") else "") \
+        + page["text"]
     if page.get("has_more"):
         manual += ("\n\n（技能正文共 %d 字，这里只给了前 %d 字；继续读调用 activate_skill(name=\"%s\", "
                    "offset=%d)，按章节读调用 read_skill(name=\"%s\", section=\"章节标题\")）"
@@ -68703,6 +68724,8 @@ _deps.bind(
     ASSET_LIBRARY_DIR=ASSET_LIBRARY_DIR, CANVAS_DIR=CANVAS_DIR, CONVERSATION_DIR=CONVERSATION_DIR,
     STATIC_DIR=STATIC_DIR, WORKFLOW_DIR=WORKFLOW_DIR, DATA_DIR=DATA_DIR, MEDIA_PREVIEW_DIR=MEDIA_PREVIEW_DIR,
     _SSL_CONTEXT=_SSL_CONTEXT, _TRUST_ENV=_TRUST_ENV, AVATAR_SUPPORTED_PLATFORMS=AVATAR_SUPPORTED_PLATFORMS,
+    # 媒体下载/上传路由（素材导入、分享媒体本机化、页面导入、社区发布包）也用同一份显式代理口径
+    provider_httpx_proxy=provider_httpx_proxy,
     VOLCENGINE_DEFAULT_PROJECT_NAME=VOLCENGINE_DEFAULT_PROJECT_NAME, VIDEO_POLL_TIMEOUT=VIDEO_POLL_TIMEOUT,
     PROMPT_BUILTIN_CATEGORY_IDS=PROMPT_BUILTIN_CATEGORY_IDS, SHARED_FOLDERS_LOCK=SHARED_FOLDERS_LOCK,
     SHARED_MEDIA_EXTS=SHARED_MEDIA_EXTS, DEFAULT_STORAGE_DIRS=DEFAULT_STORAGE_DIRS, STORAGE_IMAGE_EXTS=STORAGE_IMAGE_EXTS,

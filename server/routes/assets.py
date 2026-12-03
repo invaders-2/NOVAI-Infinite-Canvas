@@ -20,10 +20,19 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from server import asset_meta
+from server import net_proxy
 from server.agents import store as agent_store
 from server.routes.deps import deps
 
 router = APIRouter(prefix="/api")
+
+
+def _media_client_proxy() -> Dict[str, Any]:
+    """素材下载/上传客户端参数：显式代理（跟随「使用系统代理」开关），不让 httpx 解析 NO_PROXY。"""
+    builder = deps.get("provider_httpx_proxy")
+    if callable(builder):
+        return dict(builder(None) or {})
+    return {"trust_env": False, **net_proxy.httpx_proxy(None)}
 
 
 # --- 素材归属（2026-11）：登录后只看自己的；没登录 = 本机模式全量 ---
@@ -516,7 +525,7 @@ async def import_local_assets_from_urls(payload: LocalAssetUrlImportRequest):
     referer = str(payload.referer or "").strip() or str(payload.page_url or payload.pageUrl or "").strip()
     if referer.startswith(("http://", "https://")):
         headers["Referer"] = referer
-    async with httpx.AsyncClient(http2=False, verify=deps._SSL_CONTEXT, trust_env=deps._TRUST_ENV, timeout=timeout, follow_redirects=True, headers=headers) as client:
+    async with httpx.AsyncClient(http2=False, verify=deps._SSL_CONTEXT, timeout=timeout, follow_redirects=True, headers=headers, **_media_client_proxy()) as client:
         for entry in (payload.items or [])[:200]:
             src_url = str(entry.url or "").strip()
             inline_data = str(entry.data or "").strip()
@@ -633,7 +642,7 @@ async def import_local_assets_from_fmp4(payload: LocalAssetFmp4ImportRequest):
     timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0)
     chunks: List[bytes] = []
     total = 0
-    async with httpx.AsyncClient(http2=False, verify=deps._SSL_CONTEXT, trust_env=deps._TRUST_ENV, timeout=timeout, follow_redirects=True, headers=headers) as client:
+    async with httpx.AsyncClient(http2=False, verify=deps._SSL_CONTEXT, timeout=timeout, follow_redirects=True, headers=headers, **_media_client_proxy()) as client:
         for index, spec in enumerate(specs, start=1):
             request_headers = dict(headers)
             expected = None
@@ -2011,7 +2020,7 @@ async def register_asset_library_avatar(item_id: str, payload: AssetAvatarRegist
         kind = "image"
     if platform == "apimart":
         project_name = str(payload.project_name or "default").strip() or "default"
-        async with httpx.AsyncClient(http2=False, verify=deps._SSL_CONTEXT, trust_env=deps._TRUST_ENV, timeout=deps.VIDEO_POLL_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=deps._SSL_CONTEXT, timeout=deps.VIDEO_POLL_TIMEOUT, **_media_client_proxy()) as client:
             public_url = await deps.upload_media_for_apimart(client, provider, target_item.get("url") or "", kind)
         if not deps.valid_apimart_video_image_input(public_url):
             reason = public_url[4:] if isinstance(public_url, str) and public_url.startswith("ERR:") else "无法获取公网可访问地址"

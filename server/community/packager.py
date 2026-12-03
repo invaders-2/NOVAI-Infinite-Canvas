@@ -107,6 +107,15 @@ def _deferred(name: str, default: Any) -> Any:
     return deps.get(name, default)
 
 
+def _media_client_proxy() -> Dict[str, Any]:
+    """远端素材下载参数：显式代理（跟随「使用系统代理」开关），不让 httpx 解析 NO_PROXY。"""
+    builder = _deferred("provider_httpx_proxy", None)
+    if callable(builder):
+        return dict(builder(None) or {})
+    from server import net_proxy
+    return {"trust_env": False, **net_proxy.httpx_proxy(None)}
+
+
 def data_dir() -> str:
     return store.data_dir()
 
@@ -592,7 +601,7 @@ def _fetch_remote_media(url: str, dest_path: str, max_bytes: int) -> str:
         return "服务端缺少 httpx，下载不了远程素材"
     timeout = httpx.Timeout(REMOTE_MEDIA_TIMEOUT, connect=REMOTE_MEDIA_CONNECT_TIMEOUT)
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=True, **_media_client_proxy()) as client:
             with client.stream("GET", url, headers={"Accept": "*/*"}) as response:
                 if response.status_code != 200:
                     return "远端返回 HTTP %d" % int(response.status_code)

@@ -51,6 +51,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from server import net_proxy
 from server.routes.deps import deps
 
 router = APIRouter(prefix="/api/canvas-share")
@@ -963,6 +964,15 @@ def _media_client_timeout() -> "httpx.Timeout":
                          read=MEDIA_TIMEOUT_SECONDS, write=MEDIA_TIMEOUT_SECONDS, pool=None)
 
 
+def _media_client_proxy(private: bool = False) -> Dict[str, Any]:
+    """媒体下载客户端参数：局域网/私网素材强制直连，公网素材跟随「使用系统代理」开关；
+    都不让 httpx 去解析 NO_PROXY（[::1] 会直接抛）。"""
+    builder = deps.get("provider_httpx_proxy")
+    if callable(builder):
+        return dict(builder({"use_proxy": "off"} if private else None) or {})
+    return {"trust_env": False, **net_proxy.httpx_proxy(None)}
+
+
 def _local_lan_token() -> str:
     """本机自己的局域网口令：服务端 clone 要取自己 /output 上的绝对地址时用。"""
     enabled = deps.get("LAN_AUTH_ENABLED")
@@ -1007,7 +1017,6 @@ async def localize_media_urls(urls: List[str], share_url: str = "", request: Opt
 
     if pending:
         ssl_context = deps.get("_SSL_CONTEXT", True)
-        trust_env = bool(deps.get("_TRUST_ENV", False))
         timeout = _media_client_timeout()
         semaphore = asyncio.Semaphore(MEDIA_CONCURRENCY)
         budget = {"bytes": 0}
@@ -1019,9 +1028,8 @@ async def localize_media_urls(urls: List[str], share_url: str = "", request: Opt
                     return _media_fail(url, "超过本次累计下载上限")
                 try:
                     # 局域网素材强制直连：系统代理只对公网地址生效
-                    trust_env_here = trust_env and not is_private_media_url(url)
-                    async with httpx.AsyncClient(http2=False, verify=ssl_context,
-                                                 trust_env=trust_env_here, timeout=timeout) as client:
+                    async with httpx.AsyncClient(http2=False, verify=ssl_context, timeout=timeout,
+                                                 **_media_client_proxy(is_private_media_url(url))) as client:
                         ok, temp_path, size, content_type, error = await asyncio.wait_for(
                             _download_media_file(client, url, token, remaining),
                             media_file_deadline(MEDIA_MAX_FILE_BYTES) + MEDIA_TIMEOUT_SECONDS)
@@ -1134,14 +1142,12 @@ async def localize_private_media_url(url: str) -> str:
     if cached:
         return cached
     ssl_context = deps.get("_SSL_CONTEXT", True)
-    trust_env = bool(deps.get("_TRUST_ENV", False))
     timeout = _media_client_timeout()
     temp_path = ""
     try:
         # 私网素材强制直连：系统代理只对公网地址生效
-        trust_env_here = trust_env and not is_private_media_url(text)
-        async with httpx.AsyncClient(http2=False, verify=ssl_context,
-                                     trust_env=trust_env_here, timeout=timeout) as client:
+        async with httpx.AsyncClient(http2=False, verify=ssl_context, timeout=timeout,
+                                     **_media_client_proxy(True)) as client:
             status, temp_path, _size, content_type, error = await asyncio.wait_for(
                 _download_media_file(client, text, _url_token(text)),
                 media_file_deadline(MEDIA_MAX_FILE_BYTES) + MEDIA_TIMEOUT_SECONDS)

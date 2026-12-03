@@ -42,6 +42,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from server import net_proxy
 from server.routes import assets as assets_routes
 from server.routes.deps import deps
 
@@ -169,8 +170,12 @@ def _ssl_context() -> Any:
     return deps.get("_SSL_CONTEXT", True)
 
 
-def _trust_env() -> bool:
-    return bool(deps.get("_TRUST_ENV", False))
+def _client_proxy_params() -> Dict[str, Any]:
+    """页面素材抓取同样走显式代理（跟随「使用系统代理」开关），不让 httpx 解析 NO_PROXY。"""
+    builder = deps.get("provider_httpx_proxy")
+    if callable(builder):
+        return dict(builder(None) or {})
+    return {"trust_env": False, **net_proxy.httpx_proxy(None)}
 
 
 def _new_http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
@@ -178,9 +183,9 @@ def _new_http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         http2=False,
         verify=_ssl_context(),
-        trust_env=_trust_env(),
         timeout=timeout,
         follow_redirects=False,
+        **_client_proxy_params(),
         headers={
             "User-Agent": BROWSER_UA,
             "Accept": "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5",
