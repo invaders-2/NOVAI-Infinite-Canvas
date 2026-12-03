@@ -69131,6 +69131,7 @@ _deps.bind(
     make_asset_library_item=make_asset_library_item,
     remove_asset_library_file=remove_asset_library_file,
     asset_library_media_kind=asset_library_media_kind,
+    asset_library_safe_extension=asset_library_safe_extension,
     asset_library_workflow_category=asset_library_workflow_category,
     make_workflow_library_item_from_bytes=make_workflow_library_item_from_bytes,
     get_api_provider=get_api_provider,
@@ -69178,6 +69179,18 @@ _deps.bind(
 )
 from server.routes.assets import router as _assets_router
 app.include_router(_assets_router)
+
+# --- 群晖网盘素材源（HQT 定制版）：状态 / 浏览 / 缩略图 / 原文 / 上传 / 建文件夹 / 复制入库 / 搜索 ---
+# 能力边界只有取素材、存素材、建文件夹；路由层错误统一映射成 4xx/5xx 的中文 detail。
+from server.nas import NasError as _NasError  # noqa: E402
+
+async def _nas_exception_handler(request, exc):
+    return JSONResponse(status_code=int(getattr(exc, "status_code", 502) or 502),
+                        content={"detail": str(exc)})
+
+app.add_exception_handler(_NasError, _nas_exception_handler)
+from server.routes.nas import router as _nas_router  # noqa: E402
+app.include_router(_nas_router)
 
 # --- 局域网画布分享（T49）：链接 / 权限 / 只读快照 / 克隆，数据落 DATA_DIR/canvas_shares.json ---
 _deps.bind(LOAD_CANVAS=load_canvas, SAVE_CANVAS=save_canvas, REQUIRE_CANVAS_ACCESS=require_canvas_access,
@@ -69236,6 +69249,22 @@ _deps.bind(
 )
 from server.routes.agents import router as _agents_router
 app.include_router(_agents_router)
+
+# --- 群晖网盘助手工具：列目录 / 检索 / 下载到本次 run 的 uploads 目录 / 回传（只读 + 上传 + 建文件夹）---
+# 运行上下文（run_id、uploads_dir、本地素材白名单）由 main 注入，工具模块不反向 import main。
+from server.nas import tools as _nas_tools  # noqa: E402
+_nas_tool_entries = _nas_tools.build_tool_entries(
+    current_run_id=_agent_run_current_skill_run_id,
+    run_uploads_dir=_agents_store.run_uploads_dir,
+    fallback_uploads_dir=lambda: os.path.join(DATA_DIR, "agent_outputs", "_manual", "uploads"),
+    resolve_local_file=output_file_from_url,
+    allowed_roots=lambda: (OUTPUT_DIR, ASSETS_DIR, LOCAL_UPLOAD_DIR,
+                           os.path.join(DATA_DIR, "agent_outputs")),
+    search_dirs=lambda: (LOCAL_UPLOAD_DIR, OUTPUT_DIR, ASSETS_DIR),
+)
+AGENT_TOOLS.update(_nas_tool_entries)
+# 能力运行时的文件/智能体也走同一份工具目录（它的 run uploads 目录由 FilesRunContext 提供）
+_AGENT_FILE_TOOLS.update(_nas_tool_entries)
 
 # --- OpenClaw 按需安装引导：检测 / 安装（SSE）/ 取消。命令与地址来自 config/openclaw.json ---
 from server.routes.openclaw_setup import router as _openclaw_setup_router

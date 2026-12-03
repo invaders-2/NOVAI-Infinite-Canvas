@@ -247,10 +247,11 @@ class ThumbCache:
 
     @staticmethod
     def _touch(path: Path) -> None:
-        # 只更新 atime 供 LRU，不动 mtime；路由可以用本地 mtime 做稳定 ETag
+        # 只更新 atime 供 LRU，mtime 必须按纳秒原样写回：传浮点秒会改写 st_mtime_ns，
+        # 路由用本地 mtime_ns 做 ETag，命中缓存时 ETag 会无故变化。
         try:
             stat = path.stat()
-            os.utime(path, (time.time(), stat.st_mtime))
+            os.utime(path, ns=(time.time_ns(), stat.st_mtime_ns))
         except OSError:
             pass
 
