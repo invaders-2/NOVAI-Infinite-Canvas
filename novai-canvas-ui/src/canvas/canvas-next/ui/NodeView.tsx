@@ -207,7 +207,8 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   if (node.kind === "image") {
     // 网盘引用：网格只加载缩略图，原图（单张约 25MB）等真正用到时再按 nasPath 去取
     if (node.source === "nas") {
-      const src = node.thumbUrl || out?.frame || out?.url || "";
+      // 明确给了空 thumbUrl（压缩包等不支持的类型）就保持空，不回落到原图去白拉一次
+      const src = node.thumbUrl !== undefined ? node.thumbUrl : (out?.frame || out?.url || "");
       if (src) return <MediaImg src={src} alpha={false} px={node.w} play={p.hover} nodeId={node.id} nodeW={node.w} nodeH={node.h} failText="网盘缩略图暂时取不到，稍后重试" />;
       return <div className="ph" data-nas-offline><Icon name="image" /><span>网盘缩略图暂时取不到，稍后重试</span></div>;
     }

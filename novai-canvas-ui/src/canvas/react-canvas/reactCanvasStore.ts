@@ -217,7 +217,7 @@ export function sanitizeDoc(raw: unknown): CanvasDoc | null {
       // 网盘引用：这三个字段是「保存 / 重载后引用还在」的关键，sanitize 时不能按未知字段丢掉
       ...(n.source === "nas" ? { source: "nas" as const } : {}),
       ...(typeof n.nasPath === "string" && n.nasPath.trim() ? { nasPath: n.nasPath.trim().slice(0, MAX_NODE_URL_CHARS) } : {}),
-      ...(typeof n.thumbUrl === "string" && n.thumbUrl.trim() ? { thumbUrl: n.thumbUrl.trim().slice(0, MAX_NODE_URL_CHARS) } : {}),
+      ...(typeof n.thumbUrl === "string" && (n.thumbUrl.trim() || n.source === "nas") ? { thumbUrl: n.thumbUrl.trim().slice(0, MAX_NODE_URL_CHARS) } : {}),
       ...(Array.isArray(n.variants) ? { variants: n.variants.filter((value): value is string => typeof value === "string").slice(0, 20) } : {}),
       ...(Array.isArray(n.clips) ? { clips: sanitizeClips(n.clips) } : {}),
       ...(n.scene && typeof n.scene === "object" ? { scene: sanitizeScene(n.scene) } : {}),

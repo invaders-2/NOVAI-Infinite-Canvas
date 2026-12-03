@@ -23,7 +23,8 @@ type NasKind = "image" | "video" | "audio" | "file";
 
 export type NasAsset = {
   nasPath: string;
-  thumbUrl: string;
+  /** undefined = 载荷整个缺省（老后端，回退拼地址）；"" = 明确不支持缩略图（压缩包等），保持空 */
+  thumbUrl?: string;
   url: string;
   name: string;
   kind: NasKind;
@@ -46,9 +47,11 @@ function normalize(raw: unknown): NasAsset | null {
   const kind: NasKind = kindText === "image" || kindText === "video" || kindText === "audio" ? kindText : "file";
   const width = Number(row.width);
   const height = Number(row.height);
+  // 与 web 端 entryThumb 同口径：字段缺省才回退拼缩略图地址；明确给了空串 / null（压缩包等不支持的类型）就保持空
+  const hasThumbField = Object.prototype.hasOwnProperty.call(row, "thumbUrl");
   return {
     nasPath,
-    thumbUrl: text(row.thumbUrl, 8000),
+    thumbUrl: hasThumbField ? text(row.thumbUrl, 8000) : undefined,
     url: text(row.url, 8000),
     name: text(row.name, 200),
     kind,
@@ -91,7 +94,8 @@ function originOf(asset: NasAsset): string {
 }
 
 function thumbOf(asset: NasAsset): string {
-  return asset.thumbUrl || "/api/nas/thumb?p=" + encodeURIComponent(asset.nasPath) + "&s=sm";
+  if (asset.thumbUrl === undefined) return "/api/nas/thumb?p=" + encodeURIComponent(asset.nasPath) + "&s=sm";
+  return asset.thumbUrl;
 }
 
 function titleOf(asset: NasAsset): string {

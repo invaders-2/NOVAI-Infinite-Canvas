@@ -190,7 +190,7 @@ function convertNode(item: unknown, index: number): CanvasNode | null {
     // 网盘引用节点：服务端返回的节点对象原样带上，重载后才能继续按 nasPath 取原图
     ...(raw.source === "nas" ? { source: "nas" as const } : {}),
     ...(typeof raw.nasPath === "string" && raw.nasPath.trim() ? { nasPath: raw.nasPath.trim() } : {}),
-    ...(typeof raw.thumbUrl === "string" && raw.thumbUrl.trim() ? { thumbUrl: raw.thumbUrl.trim() } : {}),
+    ...(typeof raw.thumbUrl === "string" && (raw.thumbUrl.trim() || raw.source === "nas") ? { thumbUrl: raw.thumbUrl.trim() } : {}),
     ...(Array.isArray(raw.variants) ? { variants: raw.variants.map(String) } : {}),
     ...(Array.isArray(raw.clips) ? { clips: raw.clips } : {}),
     ...(raw.scene && typeof raw.scene === "object" ? { scene: raw.scene } : {}),
@@ -259,7 +259,7 @@ export function docToServerDoc(doc: CanvasDoc): Row {
       ...(node.originalUrl ? { originalUrl: node.originalUrl } : {}),
       ...(node.source === "nas" ? { source: node.source } : {}),
       ...(node.nasPath ? { nasPath: node.nasPath } : {}),
-      ...(node.thumbUrl ? { thumbUrl: node.thumbUrl } : {}),
+      ...(typeof node.thumbUrl === "string" && (node.thumbUrl || node.source === "nas") ? { thumbUrl: node.thumbUrl } : {}),
       ...(node.variants ? { variants: node.variants } : {}),
       ...(node.clips ? { clips: node.clips } : {}),
       ...(node.scene ? { scene: node.scene } : {}),
