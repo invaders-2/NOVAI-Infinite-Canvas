@@ -4,7 +4,8 @@
 - 只运行技能目录（skills_dir/<skill_id>/）里的文件，路径解析后必须仍在该目录内（拒绝 .. / 绝对路径 / 符号链接逃逸）；
 - 只认 .py / .sh / .js / .mjs / .cjs；
 - 工作目录 = 技能目录，超时强杀整个进程组；stdout/stderr 完整返回（调用方落文件，只把前一段回给模型）；
-- 环境变量去掉 KEY / TOKEN / SECRET / PASSWORD 一类，避免脚本拿到用户的接口密钥；
+- 环境变量去掉 KEY / TOKEN / SECRET / PASSWORD 一类，避免脚本拿到用户的接口密钥；唯一例外是运行内置技能包时
+  由宿主注入的 FE_* 配置（run_script 的 extra_env，来源见 main.py 的 _agent_skill_script_env，用户装的技能永远不注入）；
 - 产物只收输出目录（参数里写 {output_dir} 或读环境变量 NOVAI_SKILL_OUTPUT_DIR）。
 纯标准库，不依赖 main.py。
 """
@@ -32,6 +33,7 @@ MAX_OUTPUT_FILES = 40
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 _SECRET_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|CREDENTIAL|AUTH)", re.I)
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MISSING_MODULE_RE = re.compile(r"No module named ['\"]([A-Za-z0-9_.\-]+)['\"]")
 
@@ -214,8 +216,28 @@ def _interpreter(kind: str) -> List[str]:
     return [exe]
 
 
-def _safe_env(output_dir: str, root: str) -> Dict[str, str]:
+def _normalize_extra_env(extra_env: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """宿主注入的内置技能包配置：变量名限定字母/数字/下划线，值转 str，不接受 None。"""
+    if not extra_env:
+        return {}
+    if not isinstance(extra_env, dict):
+        raise ScriptError("extra_env 必须是环境变量字典", code="invalid_args")
+    normalized: Dict[str, str] = {}
+    for name, value in extra_env.items():
+        key = str(name or "")
+        if not _ENV_NAME_RE.match(key):
+            raise ScriptError("注入的环境变量名不合法：%s" % (key or "<空>"), code="invalid_args")
+        if value is None:
+            raise ScriptError("注入的环境变量 %s 不能是 null" % key, code="invalid_args")
+        normalized[key] = str(value)
+    return normalized
+
+
+def _safe_env(output_dir: str, root: str, extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not _SECRET_RE.search(k)}
+    # 唯一例外：内置技能包由宿主注入的配置（main.py 的 _agent_skill_script_env）。
+    # 用户自己安装的技能不会走到这里——extra_env 只由内置包的调用方决定；固定变量在下面覆盖，注入项改不了运行参数。
+    env.update(extra_env or {})
     env["NOVAI_SKILL_OUTPUT_DIR"] = output_dir
     env["NOVAI_SKILL_DIR"] = root
     env["PYTHONIOENCODING"] = "utf-8"
@@ -231,9 +253,10 @@ def clip_head(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 
 
 def run_script(skill_id: str, script: str, args: Any, output_dir: str,
-               timeout: Optional[int] = None) -> Dict[str, Any]:
+               timeout: Optional[int] = None, extra_env: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     path = resolve_script(skill_id, script)
     root = os.path.realpath(package_dir(skill_id))
+    safe_extra = _normalize_extra_env(extra_env)
     argv = normalize_args(args)
     os.makedirs(output_dir, exist_ok=True)
     argv = [a.replace("{output_dir}", output_dir).replace("{skill_dir}", root) for a in argv]
@@ -247,7 +270,7 @@ def run_script(skill_id: str, script: str, args: Any, output_dir: str,
     else:
         popen_kw["creationflags"] = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                                      | getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    proc = subprocess.Popen(cmd, cwd=root, env=_safe_env(output_dir, root), stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen(cmd, cwd=root, env=_safe_env(output_dir, root, safe_extra), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kw)
     timed_out = False
     try:

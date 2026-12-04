@@ -210,7 +210,8 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   if (node.kind === "text") {
     if (p.editing) return <TextEditor node={node} onCommit={p.onTextCommit} />;
     // 版本条（hist>1 才出现）浮在右上角：文本节点给它留一条顶边，避免盖住第一行正文
-    if (out?.text) return <div className="ntext md-wrap" style={g.hist.length > 1 ? { paddingTop: 34 } : undefined}><Markdown text={out.text} /></div>;
+    // 正文里的 @{节点id} 渲染成带缩略图的胶囊（编辑态走 TextEditor / TextDoc，仍是原文）
+    if (out?.text) return <div className="ntext md-wrap" style={g.hist.length > 1 ? { paddingTop: 34 } : undefined}><Markdown text={out.text} mentions /></div>;
     return <div className="ph" data-short={node.h < PH_SHORT_H ? "" : undefined}><Icon name="text" /><span>双击直接书写，或在下方写指令让模型生成</span></div>;
   }
   if (node.kind === "video") {

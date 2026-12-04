@@ -198,7 +198,7 @@ def test_complete_responses_passes_provider_to_record(tmp_path, monkeypatch):
                             "message": {"role": "assistant", "content": "收到"},
                             "finish_reason": "stop"}],
                "usage": {"prompt_tokens": 700, "completion_tokens": 50}}
-    monkeypatch.setattr(compat, "_upstream_client", lambda: _nonstream_client(payload))
+    monkeypatch.setattr(compat, "_upstream_client", lambda *_args, **_kwargs: _nonstream_client(payload))
 
     async def scenario():
         return await openai_responses.complete_responses(
@@ -225,7 +225,7 @@ def test_route_rejects_unpriced_model_before_any_upstream_call(tmp_path, monkeyp
                                                        "no-such-model-at-all"))
     upstream_calls = []
 
-    def _forbidden_client():
+    def _forbidden_client(*_args, **_kwargs):
         upstream_calls.append(1)
         raise AssertionError("未知价目模型不能请求上游")
 
@@ -261,7 +261,7 @@ def test_auto_compaction_request_is_not_exempt_from_the_spend_gate(tmp_path, mon
     monkeypatch.setattr(compat, "_provider_config", lambda provider_id: {})
     upstream_calls = []
 
-    def _forbidden_client():
+    def _forbidden_client(*_args, **_kwargs):
         upstream_calls.append(1)
         raise AssertionError("压缩请求被守卫拒绝时不能请求上游")
 

@@ -1053,6 +1053,138 @@ def status(data_root: str) -> Dict[str, Any]:
     }
 
 
+# ── 状态 / 人话原因（设置页修复通道用）────────────────────────────────────
+# 下载失败时 component.py 的 detail 可能带下载地址、本地临时目录、压缩包成员名；
+# 这些只进日志，接口 / 界面只拿下面这层打过码的短文案。
+PUBLIC_DETAIL_MAX = 160
+_URL_RE = re.compile(r"(?:https?|file)://\S+", re.IGNORECASE)
+_WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\[^\s，。；：\"'）)]*")
+_POSIX_PATH_RE = re.compile(r"(?:~?/(?:[\w.\-]+/)+[\w.\-]*)")
+_SPACE_RE = re.compile(r"\s+")
+
+# 失败码 -> 给用户看的一句话（不泄露来源地址 / 路径 / 哈希）
+FAILURE_REASONS = {
+    "data_root_missing": "没有可写的数据目录",
+    "platform_unsupported": "当前系统没有对应的组件",
+    "platform_unavailable": "当前系统没有对应的组件",
+    "manifest_missing": "没有配置可用的下载源",
+    "manifest_invalid": "下载源清单不可用",
+    "manifest_too_large": "下载源清单格式不对",
+    "version_mismatch": "下载源与当前版本不匹配",
+    "url_scheme": "下载地址不安全，已拒绝",
+    "duplicate_platform": "下载源清单格式不对",
+    "archive_too_large": "组件包超过大小限制",
+    "archive_unreadable": "组件包无法读取",
+    "unsafe_archive_path": "组件包内容不安全，已拒绝安装",
+    "unsafe_archive_entry": "组件包内容不安全，已拒绝安装",
+    "binary_missing": "组件包内容不完整",
+    "download_failed": "网络不可用",
+    "sha256_mismatch": "组件包校验失败",
+    "size_mismatch": "组件包校验失败",
+    "signature_invalid": "组件签名校验失败",
+    "install_failed": "本地安装失败",
+    "io_error": "本地写入失败",
+    "state_write_failed": "本地写入失败",
+    "notice_write_failed": "本地写入失败",
+    "license_write_failed": "本地写入失败",
+}
+
+
+def public_detail(value: Any) -> str:
+    """把错误 detail 变成可以给界面看的短文案：去掉 URL / 本地路径，截断换行。"""
+    text = _SPACE_RE.sub(" ", str(value or "")).strip()
+    if not text:
+        return ""
+    text = _URL_RE.sub("[下载地址]", text)
+    text = _WIN_PATH_RE.sub("[本地路径]", text)
+    text = _POSIX_PATH_RE.sub("[本地路径]", text)
+    if len(text) > PUBLIC_DETAIL_MAX:
+        text = text[:PUBLIC_DETAIL_MAX - 3].rstrip() + "..."
+    return text
+
+
+def failure_reason(code: Any, detail: Any = "") -> str:
+    """先看 detail 里的网络特征，再看失败码，最后按关键词兜底。始终返回人话（中文）。
+
+    单独看码不够：网络错误在 ensure_component 里会落成通用的 io_error，
+    只有 detail 才知道是连不上。
+    """
+    key = str(code or "").strip()
+    text = str(detail or "").lower()
+    if any(word in text for word in ("connection refused", "timed out", "timeout",
+                                     "urlopen", "network", "name or service",
+                                     "getaddrinfo", "无法连接", "超时", "网络")):
+        return "网络不可用"
+    if "404" in text or "not found" in text:
+        return "下载源暂时不可用"
+    if "permission" in text or "denied" in text or "权限" in text:
+        return "本地写入失败"
+    if "sha256" in text or "size" in text:
+        return "组件包校验失败"
+    if "manifest" in text or "清单" in text:
+        return "下载源清单不可用"
+    if key in FAILURE_REASONS:
+        return FAILURE_REASONS[key]
+    return "暂时无法安装"
+
+
+def _installed_source_label(source: Any) -> str:
+    """active.json 的 source 是下载 URL，只翻成人话来源，原地址不外露。"""
+    text = str(source or "").strip().lower()
+    if not text:
+        return ""
+    if "modelscope" in text:
+        return "ModelScope"
+    if "github" in text:
+        return "GitHub"
+    if "gitee" in text:
+        return "Gitee"
+    if "127.0.0.1" in text or "localhost" in text or "::1" in text:
+        return "本地测试源"
+    return "在线下载"
+
+
+def installed_report(data_root: str) -> Dict[str, Any]:
+    """已安装组件的事实（不含路径 / 下载地址），给状态接口用。"""
+    state = read_active(data_root)
+    binary = installed_bin(data_root, full=False)
+    version = str(state.get("version") or "")
+    return {
+        "installed": bool(binary),
+        "version": version,
+        "expected_version": CODEX_COMPONENT_VERSION,
+        "platform": str(state.get("platform") or ""),
+        "installed_at": str(state.get("installed_at") or ""),
+        "source_label": _installed_source_label(state.get("source")),
+    }
+
+
+def missing_component_summary(data_root: str, env: Optional[Dict[str, str]] = None,
+                             last_result: Optional[Dict[str, Any]] = None) -> str:
+    """codex_not_found 时给 engine status 的 codex.detail 用的安全摘要。
+
+    只说「哪一层没找到 + 上次失败的人话原因」，不提 URL、绝对路径、文件名。
+    """
+    source_env = env if isinstance(env, dict) else os.environ
+    # config 在模块顶部 import component（解析顺序需要），这里延迟 import 避免循环依赖
+    from server.agent_engine import config as engine_config
+    parts = []  # type: List[str]
+    parts.append("随包组件未找到" if not engine_config.bundled_bin(source_env) else "随包组件不可用")
+    parts.append("在线组件已安装但不可用" if read_active(data_root) else "在线组件未安装")
+    last = last_result if isinstance(last_result, dict) else {}
+    if last:
+        if last.get("ok") is False:
+            reason = str(last.get("reason") or "").strip() or failure_reason(
+                last.get("code"), last.get("detail"))
+            parts.append("上次补下载失败：%s" % reason)
+        elif last.get("ok") is True:
+            parts.append("上次补下载成功但组件仍不可用")
+    else:
+        parts.append("还没有自动补下载记录")
+    parts.append("可以在设置里手动安装")
+    return "；".join(parts)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m server.agent_engine.component",

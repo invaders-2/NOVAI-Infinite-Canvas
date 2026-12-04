@@ -155,7 +155,7 @@ assert.strictEqual('nsfw' in model.defaultParams('video', plainSpec), false, '�
 
 // ---- 8. 请求链路：nsfw_check 只在该能力模型 + 开启时下发 ----
 /** 直接调 backend.generate 截 /api/canvas-video 的请求体（fetch 桩，不真外呼） */
-async function videoRequest(backendMod, spec, patch) {
+async function videoRequest(backendMod, spec, patch, extra) {
     const calls = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, init = {}) => {
@@ -171,6 +171,7 @@ async function videoRequest(backendMod, spec, patch) {
             canvasId: 'c1', nodeId: 'n1', kind: 'video', model: spec,
             prompt: '海边日落', resolvedPrompt: '海边日落',
             params: { ...model.defaultParams('video', spec), ...patch }, inputs: [],
+            ...(extra || {}),
         }, () => {}, new AbortController().signal);
         const create = calls.find((call) => call.key === 'POST /api/canvas-video?async=1');
         assert.ok(create && create.body, '要发出视频建任务请求');
@@ -209,6 +210,22 @@ async function videoRequest(backendMod, spec, patch) {
 
     const durationEdge = await videoRequest(backendMod, magiSpec, { dur: 30 });
     assert.strictEqual(durationEdge.duration, 30, '30 秒原样下发');
+
+    // ---- 8.1 生成方式（mode）必须随请求下发：后端靠它决定 omni_reference_task_type ----
+    // 用户报错现场：参考生视频 + >2 张图，通用分支不带 mode → 后端当成首尾帧 → 上游 400
+    assert.strictEqual(base.mode, 'text_to_video', '默认文生视频：mode 发接口值 text_to_video');
+    const reference = await videoRequest(backendMod, magiSpec, { mode: '参考生视频' });
+    assert.strictEqual(reference.mode, 'reference_to_video', '参考生视频 → reference_to_video（后端据此补 omni_reference_task_type=reference）');
+    const firstFrame = await videoRequest(backendMod, magiSpec, { mode: '首帧' });
+    assert.strictEqual(firstFrame.mode, 'image_to_video', '首帧 → image_to_video（首尾帧语义，不发 reference）');
+    const startEnd = await videoRequest(backendMod, magiSpec, { mode: '首尾帧' });
+    assert.strictEqual(startEnd.mode, 'start_end_to_video', '首尾帧 → start_end_to_video');
+    // 面板按 caps.modes 限制，请求层再兜一层：模型没声明的方式不发（交给后端按输入推断）
+    const unsupported = await videoRequest(backendMod, magiSpec, { mode: '视频编辑' });
+    assert.strictEqual('mode' in unsupported, false, 'magi-2 不支持视频编辑：不硬发 mode');
+    // engine 已按有效输入修正过方式时以它为准（req.videoMode）
+    const engineMode = await videoRequest(backendMod, magiSpec, { mode: '文生视频' }, { videoMode: { name: '参考生视频', api: 'reference_to_video' } });
+    assert.strictEqual(engineMode.mode, 'reference_to_video', 'req.videoMode（engine 修正后的方式）优先');
 
     // ---- 9. 面板接线（源码断言：改样式/组件时防回归）----
     const panel = read('novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx');

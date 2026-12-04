@@ -77,7 +77,7 @@ class CompatToolCallTests(unittest.TestCase):
                 patch.object(openai_compat, "_resolve_upstream",
                              lambda provider_id, model_id: ("https://example.invalid/v1", {}, "agnes-2.5-flash")), \
                 patch.object(openai_compat, "_upstream_client",
-                             lambda: _FakeClient(_completion(tool_calls))):
+                             lambda *_args, **_kwargs: _FakeClient(_completion(tool_calls))):
             return asyncio.run(openai_compat.chat_completions(_FakeRequest(payload), "Bearer test-key"))
 
     def test_tool_calls_are_forwarded(self):

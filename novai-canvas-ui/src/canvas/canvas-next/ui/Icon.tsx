@@ -45,6 +45,10 @@ const LUCIDE_PATHS = Object.fromEntries(
 /** 业务名 → 内联子元素。PromptEditor 拿它拼 mentions 里的内联 svg */
 export const ICON_PATHS: Record<IconName, string> = { ...HAND_DRAWN, ...LUCIDE_PATHS };
 
+/** contentEditable 的 HTML 字符串 / 剪贴板拿不到 JSX：内联 svg 和 <Icon> 同一套路径与描边 */
+export const iconSvgMarkup = (name: IconName, size = 12) =>
+    '<svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || ICON_PATHS.x) + "</svg>";
+
 const HTML = new Map<string, { __html: string }>();
 const html = (name: IconName) => { let h = HTML.get(name); if (!h) { h = { __html: ICON_PATHS[name] }; HTML.set(name, h); } return h; };
 

@@ -20,7 +20,7 @@ import { useCtl, useS } from "../ui/ctx";
 import {
   TEXT_OUTPUT_MODES, applyUnifiedValues, buildGenerationApproveSteps, buildUnifiedPlan, clampRowParams,
   countOptions, countPlan, durationOptions, findExplicitPlanModel, generationReady, groupPlanSteps, imageRatioOptions, imageResolutionOptions, maxBatchOf,
-  mjWithVersion, pruneUnifiedValues, readAudioRowParams, readPlanParams, readTextRowParams, rowFromNodeParams,
+  mjWithVersion, planRatioValue, pruneUnifiedValues, readAudioRowParams, readPlanParams, readTextRowParams, rowFromNodeParams,
   splitModelId, stepCardKind, unifiedValueCount, videoModeOptions, videoRatioOptions, videoResOptions,
   type ApproveRow, type AudioRowParams, type CardKind, type PlanStep, type StepKindGroup, type TriState, type UnifiedGroup, type UnifiedItem,
   type UnifiedPlan,
@@ -114,6 +114,11 @@ function initRow(step: PlanStep, kind: CardKind | null, models: ModelSpec[], pro
   // 模型：步骤里显式写过的优先，其次预选（上次在这类用过的 → 助手默认）；两种都还能用户自己改
   if ((kind === "image" || kind === "video") && !row.modelId) {
     row.modelId = findExplicitPlanModel(step, kind, models)?.id || presetModelId;
+  }
+  // 节点上的「自适应」和模型清单里的 auto 是同一档：统一成清单写法，比例弹层才会高亮当前项
+  if (kind === "image" || kind === "video") {
+    const spec = models.find((m) => m.id === row.modelId && m.kind === kind);
+    row.ratio = planRatioValue(kind, row.ratio, kind === "image" ? imageRatioOptions(spec) : videoRatioOptions(spec));
   }
   return row;
 }
@@ -341,6 +346,11 @@ export function GenerationCard({ plan, models, busy, onApprove, onDiscard, onFoc
       const kind = kinds[i];
       if (!kind) return r;
       const fromNode = WITHOUT_UNDEFINED(rowFromNodeParams(kind, nodeParamsOf(steps[i])) as Record<string, unknown>);
+      // 节点的「自适应」也归一成模型清单的写法，别把行里已经归一好的值又改回去
+      if (fromNode.ratio !== undefined && (kind === "image" || kind === "video")) {
+        const spec = models.find((m) => m.id === r.modelId && m.kind === kind);
+        fromNode.ratio = planRatioValue(kind, fromNode.ratio, kind === "image" ? imageRatioOptions(spec) : videoRatioOptions(spec));
+      }
       const patch: Record<string, unknown> = {};
       for (const field of SYNC_KEYS) {
         const value = fromNode[field as string];

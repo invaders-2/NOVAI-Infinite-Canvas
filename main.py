@@ -74,6 +74,7 @@ from server.agents import canvas_cli as _agent_canvas_cli
 from server.agents import tools as _agent_file_tools
 from server import asset_meta as _asset_meta
 from server import upstream_user as _upstream_user
+from server import net_proxy as _net_proxy
 # 阶段一的三个新模块（上下文引擎 / 运行转录 / 按需读取工具）。包一层 try：
 # 裁剪安装或缺文件时不让后端起不来，开关打开时再如实报错。
 try:
@@ -3148,7 +3149,7 @@ def normalize_provider_max_concurrency(value) -> int:
     return max(0, min(16, number))
 
 def normalize_provider_use_proxy(value) -> str:
-    """auto = 跟随全局 NOVAI_USE_PROXY；on = 这个平台走系统代理；off = 这个平台直连。"""
+    """auto = 跟随设置页「使用系统代理」开关；on = 这个平台强制走系统代理；off = 这个平台直连。"""
     mode = str(value if value is not None else "auto").strip().lower()
     if mode in {"1", "true", "yes", "on"}:
         return "on"
@@ -3156,14 +3157,27 @@ def normalize_provider_use_proxy(value) -> str:
         return "off"
     return "auto"
 
-def provider_trust_env(provider) -> bool:
-    """httpx 的 trust_env：按平台的代理开关决定是否读取系统代理（HTTP(S)_PROXY）。"""
+def provider_proxy_url(provider, force_proxy: bool = False) -> Optional[str]:
+    """模型/API 请求该用的代理地址；None = 显式直连。
+    auto 只在开关打开时探测系统代理（含 macOS 的 scutil 配置，不只是环境变量），
+    开关关闭必须真直连；Lovart 这类必须走代理的网关传 force_proxy=True。"""
     mode = normalize_provider_use_proxy((provider or {}).get("use_proxy") if isinstance(provider, dict) else None)
-    if mode == "on":
-        return True
     if mode == "off":
-        return False
-    return _TRUST_ENV
+        return None
+    if mode == "auto" and not force_proxy and not _TRUST_ENV:
+        return None
+    try:
+        return _net_proxy.detect_system_proxy()
+    except Exception as exc:
+        print(f"[net] 探测系统代理失败，本次按直连处理：{exc}")
+        return None
+
+def provider_httpx_proxy(provider, force_proxy: bool = False) -> Dict[str, Any]:
+    """httpx 客户端参数：trust_env 恒为 False（不让 httpx 解析 NO_PROXY/系统配置），
+    有代理用 proxy=，直连用 mounts=None 显式关掉。"""
+    params: Dict[str, Any] = {"trust_env": False}
+    params.update(_net_proxy.httpx_proxy(provider_proxy_url(provider, force_proxy=force_proxy)))
+    return params
 
 class _NoProviderSlot:
     async def __aenter__(self):
@@ -4900,7 +4914,11 @@ def bundled_codex_available(env: Optional[Dict[str, str]] = None) -> bool:
 
 def codex_component_backfill(sources: Optional[List[str]] = None,
                              log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
-    """按清单补下载（同步、可单测）：成功即停，失败只返回原因，绝不抛异常。"""
+    """按清单补下载（同步、可单测）：成功即停，失败只返回原因，绝不抛异常。
+
+    attempts 里同时留 code / reason：状态接口只回这两项和打过码的 detail，
+    原始地址与临时路径只进日志（见 component.public_detail）。
+    """
     from server.agent_engine import component as engine_component
     note = log or (lambda text: print(f"[update] {text}", flush=True))
     attempts: List[Dict[str, Any]] = []
@@ -4911,31 +4929,95 @@ def codex_component_backfill(sources: Optional[List[str]] = None,
             result = engine_component.ensure_component(_DATA_ROOT, url, log=note)
         except Exception as exc:  # noqa: BLE001 —— 补下载失败不影响更新结果
             logging.exception("补下载 Codex 组件异常（%s）：%s", source, exc)
-            attempts.append({"source": source, "ok": False, "detail": str(exc)})
+            attempts.append({"source": source, "ok": False, "code": "exception",
+                             "reason": engine_component.failure_reason("exception", str(exc)),
+                             "detail": engine_component.public_detail(str(exc))})
             continue
-        attempts.append({"source": source, "ok": bool(result.get("ok")),
-                         "detail": str(result.get("detail") or "")})
-        if result.get("ok"):
+        ok = bool(result.get("ok"))
+        code = "" if ok else str(result.get("code") or "")
+        detail = str(result.get("detail") or "")
+        attempts.append({"source": source, "ok": ok, "code": code,
+                         "reason": "" if ok else engine_component.failure_reason(code, detail),
+                         "detail": engine_component.public_detail(detail)})
+        if ok:
             note(f"Codex 组件已就绪（来源 {source}）：{result.get('path') or ''}")
             return {"ok": True, "source": source, "path": str(result.get("path") or ""),
                     "attempts": attempts}
     detail = "；".join(f"{row['source']}：{row['detail']}" for row in attempts if not row["ok"])
+    failed = [row for row in attempts if not row["ok"]]
+    last = failed[-1] if failed else {}
     note(f"补下载 Codex 组件失败（下次再试）：{detail or '没有可用清单地址'}")
-    return {"ok": False, "source": "", "path": "", "attempts": attempts, "detail": detail}
+    return {"ok": False, "source": "", "path": "", "attempts": attempts, "detail": detail,
+            "code": str(last.get("code") or ""),
+            "reason": str(last.get("reason") or "")}
 
 
 def _run_codex_component_backfill(sources: Optional[List[str]] = None) -> None:
+    """后台线程主体：跑完补下载后把结果落盘，并结束「安装中」标记。"""
+    result = None  # type: Optional[Dict[str, Any]]
     try:
-        codex_component_backfill(sources)
+        result = codex_component_backfill(sources)
+        record_codex_backfill_result(result)
     except Exception as exc:  # noqa: BLE001 —— 后台线程里的兜底：只记日志
         logging.exception("后台补下载 Codex 组件失败：%s", exc)
+        record_codex_backfill_result({"ok": False, "attempts": [],
+                                      "detail": str(exc)})
+    finally:
+        _finish_component_job(result)
+
+
+# 后台补下载的进程内状态：设置页轮询「安装中 / 最近结果」，同时挡住并发下两次。
+_COMPONENT_JOB_LOCK = Lock()
+_COMPONENT_JOB = {"running": False, "started_at": 0.0, "finished_at": 0.0,
+                  "tag": "", "sources": [], "last_result": None}
+
+
+def _begin_component_job(tag: str, sources: List[str]) -> bool:
+    with _COMPONENT_JOB_LOCK:
+        if _COMPONENT_JOB.get("running"):
+            return False
+        _COMPONENT_JOB.update(running=True, started_at=time.time(), finished_at=0.0,
+                              tag=str(tag or ""), sources=list(sources or []),
+                              last_result=None)
+        return True
+
+
+def _finish_component_job(result: Optional[Dict[str, Any]] = None) -> None:
+    with _COMPONENT_JOB_LOCK:
+        _COMPONENT_JOB.update(running=False, finished_at=time.time(),
+                              last_result=result if isinstance(result, dict) else None)
+
+
+def component_job_snapshot() -> Dict[str, Any]:
+    """安装任务快照（不返回数据目录 / 下载地址）。"""
+    with _COMPONENT_JOB_LOCK:
+        return {"running": bool(_COMPONENT_JOB.get("running")),
+                "started_at": float(_COMPONENT_JOB.get("started_at") or 0.0),
+                "finished_at": float(_COMPONENT_JOB.get("finished_at") or 0.0),
+                "tag": str(_COMPONENT_JOB.get("tag") or ""),
+                "sources": list(_COMPONENT_JOB.get("sources") or [])}
+
+
+def reset_component_job_for_tests() -> None:
+    """单测用：清掉「安装中」标记，避免假的线程主体把状态留在 running。"""
+    with _COMPONENT_JOB_LOCK:
+        _COMPONENT_JOB.update(running=False, started_at=0.0, finished_at=0.0,
+                              tag="", sources=[], last_result=None)
 
 
 def _spawn_codex_backfill(sources: Optional[List[str]] = None, tag: str = "update") -> bool:
-    """更新收尾与启动自检共用：起 daemon 线程，不阻塞调用方，也不弹窗。"""
-    thread = Thread(target=_run_codex_component_backfill, args=(list(sources or FALLBACK_SOURCES),),
-                    name="codex-component-backfill", daemon=True)
-    thread.start()
+    """更新收尾 / 启动自检 / 手动修复共用：起 daemon 线程，不阻塞调用方，也不弹窗。"""
+    planned = list(sources or FALLBACK_SOURCES)
+    if not _begin_component_job(tag, planned):
+        print(f"[{tag}] 已有助手组件安装任务在跑，跳过重复启动", flush=True)
+        return False
+    try:
+        thread = Thread(target=_run_codex_component_backfill, args=(planned,),
+                        name="codex-component-backfill", daemon=True)
+        thread.start()
+    except Exception:
+        _finish_component_job(None)
+        raise
     print(f"[{tag}] 后台补下载随包 NOVAI agent 组件（下载完之前引擎回落旧版）", flush=True)
     return True
 
@@ -4989,14 +5071,10 @@ def read_codex_backfill_state() -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _record_codex_backfill_attempt() -> None:
-    """落一次尝试时间（失败也算）：节流只挡「重复失败」，不挡第一次。"""
+def _write_codex_backfill_state(state: Dict[str, Any]) -> None:
     path = codex_backfill_state_path()
     if not path:
         return
-    state = read_codex_backfill_state()
-    state["last_attempt_at"] = time.time()
-    state["attempts"] = int(state.get("attempts") or 0) + 1
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.tmp-{os.getpid()}"
@@ -5005,7 +5083,110 @@ def _record_codex_backfill_attempt() -> None:
             handle.write("\n")
         os.replace(tmp, path)
     except OSError as exc:
-        logging.warning("记录 Codex 组件补下载尝试时间失败（不影响启动）：%s", exc)
+        logging.warning("记录 Codex 组件补下载状态失败（不影响使用）：%s", exc)
+
+
+def _record_codex_backfill_attempt() -> None:
+    """落一次尝试时间（失败也算）：节流只挡「重复失败」，不挡第一次。"""
+    if not codex_backfill_state_path():
+        return
+    state = read_codex_backfill_state()
+    state["last_attempt_at"] = time.time()
+    state["attempts"] = int(state.get("attempts") or 0) + 1
+    _write_codex_backfill_state(state)
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _public_backfill_last_result(value: Any) -> Optional[Dict[str, Any]]:
+    """状态接口只回打过码的最近结果（旧状态文件 / 手改文件也过一遍）。"""
+    if not isinstance(value, dict):
+        return None
+    from server.agent_engine import component as engine_component
+    attempts = []  # type: List[Dict[str, Any]]
+    for row in value.get("attempts") or []:
+        if not isinstance(row, dict):
+            continue
+        ok = bool(row.get("ok"))
+        detail = engine_component.public_detail(row.get("detail"))
+        code = "" if ok else str(row.get("code") or "")
+        attempts.append({"source": str(row.get("source") or ""), "ok": ok,
+                         "code": code,
+                         "reason": "" if ok else (str(row.get("reason") or "")
+                                                  or engine_component.failure_reason(code, detail)),
+                         "detail": "" if ok else detail})
+    ok = bool(value.get("ok"))
+    detail = engine_component.public_detail(value.get("detail"))
+    code = "" if ok else str(value.get("code") or "")
+    return {
+        "ok": ok,
+        "source": str(value.get("source") or ""),
+        "at": _safe_float(value.get("at")),
+        "reason": "" if ok else (str(value.get("reason") or "")
+                                 or engine_component.failure_reason(code, detail)),
+        "attempts": attempts,
+    }
+
+
+def _summary_last_result(state: Dict[str, Any],
+                         last: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """老版本只记了尝试时间、没记结果：摘要里如实说明，不假装没尝试过。"""
+    if last:
+        return last
+    if _safe_float((state or {}).get("last_attempt_at")) > 0:
+        return {"ok": False, "reason": "旧版本没有记录失败原因"}
+    return None
+
+
+def record_codex_backfill_result(result: Optional[Dict[str, Any]]) -> None:
+    """补下载结束（成功 / 失败）都落一份可读结果，供设置页显示「上次失败原因」。
+
+    只写来源名、稳定失败码、人话原因和打过码的 detail；下载地址 / 绝对路径既不进状态
+    文件，也不进接口 / 界面。
+    """
+    if not codex_backfill_state_path():
+        return
+    from server.agent_engine import component as engine_component
+    state = read_codex_backfill_state()
+    now = time.time()
+    attempts = []  # type: List[Dict[str, Any]]
+    for row in (result or {}).get("attempts") or []:
+        if not isinstance(row, dict):
+            continue
+        ok = bool(row.get("ok"))
+        code = "" if ok else str(row.get("code") or "")
+        detail = engine_component.public_detail(row.get("detail"))
+        attempts.append({"source": str(row.get("source") or ""), "ok": ok,
+                         "code": code,
+                         "reason": "" if ok else (str(row.get("reason") or "")
+                                                  or engine_component.failure_reason(code, detail)),
+                         "detail": "" if ok else detail})
+    ok = bool((result or {}).get("ok"))
+    raw_detail = engine_component.public_detail((result or {}).get("detail"))
+    raw_code = "" if ok else str((result or {}).get("code") or "")
+    reason = "" if ok else (str((result or {}).get("reason") or "")
+                            or engine_component.failure_reason(raw_code, raw_detail))
+    state["last_result"] = {"ok": ok,
+                            "source": str((result or {}).get("source") or ""),
+                            "at": now, "reason": reason,
+                            "code": raw_code, "detail": raw_detail,
+                            "attempts": attempts}
+    state["last_finished_at"] = now
+    if not ok:
+        state["last_failure_at"] = now
+    _write_codex_backfill_state(state)
 
 
 def codex_backfill_throttled(now: Optional[float] = None) -> bool:
@@ -5104,6 +5285,96 @@ def start_codex_component_backfill_on_startup(env: Optional[Dict[str, str]] = No
     print("[Agent] 没有随包自带 / 已安装的引擎组件，启动后台补下载（失败只记日志，下次启动再试）",
           flush=True)
     return _spawn_codex_backfill(list(FALLBACK_SOURCES), tag="Agent")
+
+
+def codex_component_status() -> Dict[str, Any]:
+    """设置页「安装 / 修复」的数据源：已装组件 + 解析来源 + 最近一次补下载结果。
+
+    不联网、不改盘；失败原因只回人话 + 打过码的 detail，绝对路径 / 下载地址不外露。
+    """
+    from server.agent_engine import component as engine_component
+    from server.agent_engine import config as engine_config
+    from server.agent_engine import manager as engine_manager
+    root = str(_DATA_ROOT or "")
+    state = read_codex_backfill_state()
+    last = _public_backfill_last_result(state.get("last_result"))
+    job = component_job_snapshot()
+    avail = engine_manager.availability(None)
+    available = bool(avail.get("available"))
+    reason = "" if available else str(avail.get("reason") or "codex_not_found")
+    resolved = engine_config.codex_source_info(None, root)
+    bundled_path = engine_config.bundled_bin(os.environ)
+    bundled_version = engine_config.bundled_version(os.environ, bundled_path) if bundled_path else ""
+    installed = engine_component.installed_report(root)
+    summary = ""
+    if not available and reason == "codex_not_found":
+        summary = engine_component.missing_component_summary(
+            root, os.environ, _summary_last_result(state, last))
+    return {
+        "ok": True,
+        "engine": {"available": available, "reason": reason},
+        "reason": reason,
+        "summary": summary,
+        "component": installed,
+        "bundled": {"present": bool(bundled_path), "version": bundled_version},
+        "resolved": {"source": str(resolved.get("source") or ""),
+                     "source_label": str(resolved.get("source_label") or ""),
+                     "version": str(resolved.get("version") or "")},
+        "expected_version": engine_component.CODEX_COMPONENT_VERSION,
+        "platform": engine_component.current_platform(),
+        "backfill": {
+            "last_attempt_at": _safe_float(state.get("last_attempt_at")),
+            "attempts": _safe_int(state.get("attempts")),
+            "last_result": last,
+            "throttled": bool(codex_backfill_throttled()),
+            "retry_seconds": CODEX_BACKFILL_RETRY_SECONDS,
+            "auto_plan": codex_backfill_startup_plan(),
+            "running": bool(job.get("running")),
+            "started_at": _safe_float(job.get("started_at")),
+            "finished_at": _safe_float(job.get("finished_at")),
+            "tag": str(job.get("tag") or ""),
+        },
+        "can_install": not bool(job.get("running")),
+    }
+
+
+def start_codex_component_install(sources: Optional[List[str]] = None) -> Dict[str, Any]:
+    """手动「安装 / 修复」：后台线程复用 codex_component_backfill，立刻返回。
+
+    与启动自检不同，这里不看 NOVAI_CODEX_BACKFILL / 是否安装版：用户点了就试一次，
+    也不受 6 小时节流限制。状态与结果由 codex_component_status 轮询。
+    """
+    from server.agent_engine import component as engine_component
+    job = component_job_snapshot()
+    if job.get("running"):
+        return {"started": False, "already_running": True,
+                "message": "正在安装助手组件，请稍候"}
+    try:
+        installed = engine_component.installed_bin(_DATA_ROOT)
+    except Exception:  # noqa: BLE001 —— 探测失败就当没装，交给下载流程自己判
+        installed = ""
+    if installed:
+        return {"started": False, "already_installed": True,
+                "message": "助手组件已就绪，无需重复安装"}
+    planned = list(sources or FALLBACK_SOURCES)
+    if not codex_component_manifest_urls(planned):
+        return {"started": False, "reason": "no_manifest",
+                "message": "没有可用的组件下载源，请检查网络后重试"}
+    _record_codex_backfill_attempt()
+    started = _spawn_codex_backfill(planned, tag="manual")
+    return {"started": bool(started),
+            "already_running": not started,
+            "sources": planned,
+            "message": "已开始下载安装助手组件" if started else "已有安装任务在跑，请稍候"}
+
+
+def _agent_component_missing_summary() -> str:
+    """给 engine status 的 codex.detail 用的安全摘要（只由 manager 在 codex_not_found 时调用）。"""
+    from server.agent_engine import component as engine_component
+    state = read_codex_backfill_state()
+    last = _public_backfill_last_result(state.get("last_result"))
+    return engine_component.missing_component_summary(
+        str(_DATA_ROOT or ""), os.environ, _summary_last_result(state, last))
 
 
 @app.post("/api/update-from-github")
@@ -9414,7 +9685,7 @@ async def codex_prepare_local_media(ref_url):
         temp_paths.append(path)
         return path, temp_paths
     if text.startswith(("http://", "https://")):
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
             response = await client.get(text)
             response.raise_for_status()
             clean_path = urllib.parse.urlparse(text).path
@@ -10531,7 +10802,7 @@ async def jimeng_prepare_local_media(ref_url, kind="image"):
         temp_paths.append(path)
         return path, temp_paths
     if text.startswith(("http://", "https://")):
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0), follow_redirects=True) as client:
             response = await client.get(text)
             response.raise_for_status()
             clean_path = urllib.parse.urlparse(text).path
@@ -13935,8 +14206,8 @@ def download_video_url_to_temp(url: str, timeout: float = 120.0) -> str:
         return path
     part_path = f"{path}.{uuid.uuid4().hex[:8]}.part"
     try:
-        with httpx.Client(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV,
-                          timeout=timeout, follow_redirects=True) as client:
+        with httpx.Client(http2=False, verify=_SSL_CONTEXT, timeout=timeout,
+                          follow_redirects=True, **provider_httpx_proxy(None)) as client:
             with client.stream("GET", text) as response:
                 response.raise_for_status()
                 with open(part_path, "wb") as fp:
@@ -14036,7 +14307,7 @@ async def video_reference_to_frame_data_urls(value, max_frames=6, max_size=768):
         fd, cleanup_path = tempfile.mkstemp(prefix="canvas_llm_video_", suffix=suffix)
         os.close(fd)
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)) as client:
                 response = await client.get(value)
                 response.raise_for_status()
                 with open(cleanup_path, "wb") as f:
@@ -14422,9 +14693,9 @@ async def apimart_upload_post(client, upload_url, headers, file_tuple, timeout=6
         try:
             if attempt == 0:
                 return await client.post(upload_url, headers=headers, files=files, timeout=timeout)
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV,
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
                 timeout=httpx.Timeout(connect=20.0, read=max(120.0, float(timeout)), write=120.0, pool=20.0),
-                follow_redirects=True,
+                follow_redirects=True, **provider_httpx_proxy(None),
             ) as fresh:
                 return await fresh.post(upload_url, headers=headers, files=files, timeout=timeout)
         except Exception as e:
@@ -15606,7 +15877,7 @@ async def submit_apimart_avatar_asset(provider, public_url: str, name: str, kind
         "group": {"name": (group_name or name or "数字人素材")[:60]},
         "assets": [{"url": public_url, "name": (name or "asset")[:60]}],
     }
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=120) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=120, **provider_httpx_proxy(provider)) as client:
         resp = await client.post(register_url, headers=api_headers(provider=provider), json=body, timeout=120)
         if resp.status_code not in (200, 201):
             raise HTTPException(status_code=502, detail=f"APIMart 数字人注册失败（{resp.status_code}）：{resp.text[:300]}")
@@ -15626,7 +15897,7 @@ async def check_apimart_avatar_task(provider, task_id: str) -> Dict[str, Any]:
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
     task_url = f"{base_url}/v1/tasks/{task_id}"
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=60) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=60, **provider_httpx_proxy(provider)) as client:
         resp = await client.get(task_url, headers=api_headers(provider=provider), timeout=60)
         if resp.status_code not in (200, 201):
             raise HTTPException(status_code=502, detail=f"查询审核状态失败（{resp.status_code}）：{resp.text[:200]}")
@@ -15749,7 +16020,7 @@ async def volcengine_ensure_asset_group(client, project_name: str, group_name: s
 async def submit_volcengine_avatar_asset(public_url: str, name: str, kind: str,
                                          project_name: str = "default", group_name: str = "") -> str:
     """把公网可访问素材提交到火山 Ark 私域素材库（异步）。返回 Asset Id 作为任务 ID。"""
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=120) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=120, **provider_httpx_proxy(None)) as client:
         group_id = await volcengine_ensure_asset_group(client, project_name, group_name)
         created = await volcengine_ark_asset_call(client, "CreateAsset", {
             "GroupId": group_id,
@@ -15765,7 +16036,7 @@ async def submit_volcengine_avatar_asset(public_url: str, name: str, kind: str,
 
 async def check_volcengine_avatar_task(asset_id: str, project_name: str = "default") -> Dict[str, Any]:
     """查询一次火山素材状态。返回 {status: Active/Processing/Failed, asset_uri, detail}。"""
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=60) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=60, **provider_httpx_proxy(None)) as client:
         info = await volcengine_ark_asset_call(client, "GetAsset", {
             "Id": asset_id,
             "ProjectName": (project_name or "default").strip() or "default",
@@ -15815,7 +16086,7 @@ async def upload_video_to_litterbox(path: str, source_url: str) -> Dict[str, str
     time_value = os.getenv("LITTERBOX_TIME", "72h").strip() or "72h"
     ct = content_type_for_path(path)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
             with open(path, "rb") as fh:
                 files = {"fileToUpload": (os.path.basename(path), fh, ct)}
                 data = {"reqtype": "fileupload", "time": time_value}
@@ -15835,7 +16106,7 @@ async def upload_video_to_temp_sh(path: str, source_url: str) -> Dict[str, str]:
     upload_url = os.getenv("TEMP_SH_UPLOAD_URL", "https://temp.sh/upload").strip() or "https://temp.sh/upload"
     ct = content_type_for_path(path)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
             with open(path, "rb") as fh:
                 files = {"file": (os.path.basename(path), fh, ct)}
                 response = await client.post(upload_url, files=files)
@@ -15856,7 +16127,7 @@ async def upload_video_to_uguu(path: str, source_url: str) -> Dict[str, str]:
     upload_url = os.getenv("UGUU_UPLOAD_URL", "https://uguu.se/upload.php?output=text").strip() or "https://uguu.se/upload.php?output=text"
     ct = content_type_for_path(path)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0), follow_redirects=True) as client:
             with open(path, "rb") as fh:
                 files = {"files[]": (os.path.basename(path), fh, ct)}
                 response = await client.post(upload_url, files=files)
@@ -15887,7 +16158,7 @@ async def verify_cloud_media_direct_url(url: str) -> Dict[str, Any]:
         return check
     head = b""
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0), follow_redirects=True) as client:
             async with client.stream("GET", str(url)) as response:
                 check["status"] = response.status_code
                 check["content_type"] = str(response.headers.get("content-type") or "")
@@ -15982,7 +16253,7 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
     value = rewrite_runninghub_file_url(value)
     try:
         timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True) as client:
             response = await client.get(value)
             response.raise_for_status()
             content_type = response.headers.get("Content-Type", "")
@@ -16084,8 +16355,9 @@ async def _write_generated_image(image_data, path):
         last_exc = None
         for attempt in (1, 2):
             try:
-                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV,
-                                             timeout=timeout, follow_redirects=True) as client:
+                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
+                                             timeout=timeout, follow_redirects=True,
+                                             **provider_httpx_proxy(None)) as client:
                     response = await client.get(url)
                     response.raise_for_status()
                     with open(path, "wb") as handle:
@@ -16308,7 +16580,7 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
             "User-Agent": "ComfyUI-API-Modelscope/1.0",
             "Accept": "video/*,application/octet-stream,*/*;q=0.8",
         }
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True, headers=headers) as client:
             response = await client.get(url)
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").lower()
@@ -17653,7 +17925,7 @@ async def generate_modelscope_provider_image(prompt, size, model, reference_imag
         payload["image_url"] = refs
 
     api_root = modelscope_image_api_root()
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=AI_REQUEST_TIMEOUT) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=AI_REQUEST_TIMEOUT) as client:
         submit_res = await client.post(f"{api_root}/images/generations", headers=headers, json=payload)
         submit_res.raise_for_status()
         raw = submit_res.json()
@@ -17860,7 +18132,7 @@ async def generate_gemini_provider_image(prompt, size, model, reference_images=N
     }
     # 中转站连上游走本机代理，代理偶发抖动就是一次 ConnectTimeout，这里允许连接阶段重试
     retry_context = f"生图 provider={(provider or {}).get('id') or 'comfly'} model={model_name}"
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=httpx.Timeout(connect=30.0, read=1800.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=httpx.Timeout(connect=30.0, read=1800.0, write=120.0, pool=20.0)) as client:
         response = await with_connect_retries(
             lambda: client.post(endpoint, headers=api_headers(provider=provider), json=body),
             context=retry_context,
@@ -17885,13 +18157,10 @@ def lovart_base_url(provider=None):
     base_url = str((provider or {}).get("base_url") or LOVART_DEFAULT_BASE_URL).strip().rstrip("/")
     return base_url or LOVART_DEFAULT_BASE_URL
 
-def lovart_trust_env(provider) -> bool:
-    # Lovart 网关在海外且被 Cloudflare 挡直连：默认必须走系统代理，实测直连只会 ConnectError
-    mode = normalize_provider_use_proxy((provider or {}).get("use_proxy") if isinstance(provider, dict) else None)
-    return mode != "off"
-
 def lovart_http_client(provider, timeout):
-    return httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=lovart_trust_env(provider), timeout=timeout)
+    # Lovart 网关在海外且被 Cloudflare 挡直连：默认必须走系统代理，实测直连只会 ConnectError
+    return httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=timeout,
+                             **provider_httpx_proxy(provider, force_proxy=True))
 
 def lovart_openapi_user_agent():
     # 上游可能按 UA 做来源校验，报 Mac 串会露馅
@@ -18527,7 +18796,7 @@ async def generate_volcengine_provider_image(prompt, size, model, reference_imag
     images = [value for value in images if value]
     if images:
         body["image"] = images
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0)) as client:
         response = await client.post(endpoint, headers=api_headers(provider=provider), json=body)
         response.raise_for_status()
         raw = response.json()
@@ -18822,7 +19091,7 @@ def runninghub_registry_model_from_id(model_id, output_type=""):
 async def fetch_runninghub_llm_models(provider=None):
     headers = runninghub_api_headers(provider)
     errors = []
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=20, follow_redirects=True) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=20, follow_redirects=True, **provider_httpx_proxy(provider)) as client:
         for url in RUNNINGHUB_LLM_MODELS_URLS:
             try:
                 resp = await client.get(url, headers=headers)
@@ -18849,7 +19118,7 @@ async def fetch_runninghub_model_registry(provider=None, include_fallback=True, 
     errors = []
     source = ""
     items = []
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30, follow_redirects=True) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, follow_redirects=True, **provider_httpx_proxy(provider)) as client:
         for source_name, url in urls:
             try:
                 if source_name == "local":
@@ -19467,7 +19736,7 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
         if height and "height" in names:
             return height
         return None
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=timeout, **provider_httpx_proxy(provider)) as client:
         uploaded = []
         for ref in (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]:
             ref_url = ref.get("url") if isinstance(ref, dict) else ref
@@ -19576,7 +19845,7 @@ async def generate_runninghub_provider_image(prompt, size, model, reference_imag
     quality_field = runninghub_schema_field(params, "quality")
     if quality_field:
         body["quality"] = runninghub_schema_value(quality_field, "medium")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=1800.0, write=180.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=1800.0, write=180.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         image_urls = []
         for ref in (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]:
             url = await runninghub_upload_reference(client, provider, ref)
@@ -19646,7 +19915,7 @@ async def generate_runninghub_video(payload, provider):
         body["generateAudio"] = bool(payload.generate_audio)
     if runninghub_schema_field(params, "watermark"):
         body["watermark"] = bool(payload.watermark)
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=VIDEO_POLL_TIMEOUT) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=VIDEO_POLL_TIMEOUT, **provider_httpx_proxy(provider)) as client:
         image_urls = []
         for ref in (payload.images or [])[:10]:
             ref_url = getattr(ref, "url", "") or ""
@@ -19754,7 +20023,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
         size = capped_size
     request_timeout = httpx.Timeout(connect=30.0, read=1800.0, write=120.0, pool=20.0) if (is_gpt2 or is_apimart or image_request_mode in {"openai-json", "openai-video-proxy", "openai-responses"}) else AI_REQUEST_TIMEOUT
     retry_context = f"生图 provider={provider['id']} model={model}"
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=request_timeout) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=request_timeout) as client:
         response = None
         async def post_openai_edits(edit_files=None):
             data = {"model": model, "prompt": prompt, "size": size}
@@ -20306,7 +20575,7 @@ async def decide_chat_agent_action(payload, conversation, refs):
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
     upstream_messages = chat_agent_router_messages(payload, conversation, refs, has_previous_image)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
             req_body = {"model": model, "messages": upstream_messages}
             if is_apimart_provider(provider_cfg):
                 req_body["stream"] = False
@@ -20349,7 +20618,7 @@ async def stream_chat_agent_decision(payload, conversation, refs, decision_out):
     content_parts = []
     reasoning_parts = []
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
             if is_apimart_provider(provider_cfg):
                 # APIMart 不支持流式：仍然整包拿回来，拿到后一次性转发思考内容
                 response = await client.post(
@@ -20451,7 +20720,7 @@ async def build_chat_text_reply(payload, conversation):
         if msg:
             upstream_messages.append(msg)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
             req_body = {"model": model, "messages": upstream_messages}
             if is_apimart:
                 req_body["stream"] = False
@@ -22961,7 +23230,7 @@ async def analyze_image_subject(raw_url: str):
             {"type": "text", "text": "分析这张图片的主体，只返回 JSON。"},
             {"type": "image_url", "image_url": {"url": ref_url}},
         ]
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(None)) as client:
             response = await client.post(
                 f"{chat_base}/chat/completions",
                 headers=chat_hdrs,
@@ -23102,7 +23371,7 @@ async def image_matting(payload: ImageMattingRequest):
             with open(result_path, "rb") as f:
                 img_bytes = f.read()
         else:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0)) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0)) as client:
                 resp = await client.get(result_url)
                 resp.raise_for_status()
                 img_bytes = resp.content
@@ -25076,7 +25345,7 @@ async def runninghub_app_info(webappId: str = ""):
     provider = runninghub_provider()
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, f"/api/webapp/apiCallDemo?apiKey={urllib.parse.quote(api_key)}&webappId={urllib.parse.quote(webapp_id)}")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.get(url, headers=runninghub_app_headers(False))
             raw = response.json()
@@ -25107,7 +25376,7 @@ async def runninghub_submit(payload: RunningHubSubmitRequest):
     if instance_type:
         body["instanceType"] = instance_type
     url = runninghub_endpoint_url(provider, "/task/openapi/ai-app/run")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet), json=body)
             raw = response.json()
@@ -25143,7 +25412,7 @@ async def runninghub_workflow_submit(payload: RunningHubWorkflowSubmitRequest):
         else:
             body["workflow"] = str(workflow_payload)
     url = runninghub_endpoint_url(provider, "/task/openapi/create")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet), json=body)
             raw = response.json()
@@ -25167,7 +25436,7 @@ async def runninghub_workflow_info(workflowId: str = ""):
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, "/api/openapi/getJsonApiFormat")
     body = {"apiKey": api_key, "workflowId": workflow_id}
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True), json=body)
             raw = response.json()
@@ -25254,7 +25523,7 @@ async def fetch_runninghub_workflow(payload: RunningHubWorkflowConfig):
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, "/api/openapi/getJsonApiFormat")
     body = {"apiKey": api_key, "workflowId": workflow_id}
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True), json=body)
             raw = response.json()
@@ -25326,7 +25595,7 @@ async def runninghub_query(taskId: str = ""):
     provider = runninghub_provider()
     api_key = runninghub_api_key(provider)
     url = runninghub_endpoint_url(provider, "/task/openapi/outputs")
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0)) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0), **provider_httpx_proxy(provider)) as client:
         try:
             response = await client.post(url, headers=runninghub_app_headers(True), json={"apiKey": api_key, "taskId": task_id})
             raw = response.json()
@@ -25367,7 +25636,7 @@ async def runninghub_upload_asset(payload: RunningHubUploadAssetRequest):
     filename = "asset.bin"
     content_type = "application/octet-stream"
     content = b""
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=httpx.Timeout(connect=20.0, read=240.0, write=240.0, pool=20.0), follow_redirects=True) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=httpx.Timeout(connect=20.0, read=240.0, write=240.0, pool=20.0), follow_redirects=True, **provider_httpx_proxy(provider)) as client:
         path = runninghub_local_asset_path(source_url)
         if path:
             filename = os.path.basename(path)
@@ -27796,7 +28065,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
         raise HTTPException(status_code=400, detail=f"请先填写或保存 {key_name}")
     url = upstream_models_url(base_url, protocol)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
             resp = await client.get(url, headers=upstream_model_headers(api_key, protocol, url))
             if resp.status_code in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location") or resp.headers.get("location") or ""
@@ -27844,7 +28113,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
     except httpx.HTTPError as e:
         if protocol == "volcengine":
             try:
-                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
                     detected, probe = await probe_volcengine_auto_detect(client, base_url, api_key)
                     if detected:
                         message = f"{probe.get('message') or '方舟任务接口可达'}；但模型列表请求失败。请按实际方舟控制台模型名称手动填写视频模型。"
@@ -27884,7 +28153,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
         raise HTTPException(status_code=400, detail="请先填写或保存 API Key")
     if protocol == "volcengine":
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
                 task_ok, task_probe = await probe_volcengine_task_endpoint(client, base_url, api_key)
                 if task_ok:
                     return {
@@ -27915,7 +28184,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
     tasks_base = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     probe_url = f"{tasks_base}/tasks/healthcheck_probe_do_not_submit"
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env({"use_proxy": payload.use_proxy}), timeout=15) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy({"use_proxy": payload.use_proxy}), timeout=15) as client:
             resp = await client.get(probe_url, headers=_upstream_user.apply_upstream_user_header(
                 {"Authorization": bearer_auth_value(api_key), "Accept": "application/json"}, probe_url))
             try:
@@ -28047,7 +28316,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
         raise HTTPException(status_code=400, detail=f"请先填写或保存 {key_name}")
     url = upstream_models_url(base_url, protocol)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             resp = await client.get(url, headers=upstream_model_headers(api_key, protocol, url))
             endpoint_label = "/v1beta/models" if protocol == "gemini" else "/api/v3/models" if protocol == "volcengine" else "/openapi/v2/models" if protocol == "runninghub" else "/v1/models"
             if resp.status_code in (301, 302, 303, 307, 308):
@@ -28098,7 +28367,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
     except httpx.HTTPError as e:
         if protocol == "volcengine":
             try:
-                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=15) as client:
+                async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=15, **provider_httpx_proxy(None)) as client:
                     detected, probe = await probe_volcengine_auto_detect(client, base_url, api_key)
                     if detected:
                         payload = volcengine_default_model_payload(
@@ -28396,7 +28665,7 @@ async def query_image_task(payload: ImageTaskQueryRequest):
         api_key = runninghub_api_key(provider)
         url = runninghub_endpoint_url(provider, "/task/openapi/outputs")
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0)) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0)) as client:
                 response = await client.post(url, headers=runninghub_app_headers(True), json={"apiKey": api_key, "taskId": task_id})
                 response.raise_for_status()
                 raw = response.json()
@@ -28455,7 +28724,7 @@ async def query_image_task(payload: ImageTaskQueryRequest):
             raise HTTPException(status_code=502, detail=f"查询 RunningHub 任务失败：{exc}") from exc
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             raw = await fetch_image_task_payload(client, task_id, provider)
     except httpx.HTTPStatusError as exc:
         log_net_error(f"查询生图任务 HTTP状态错误 provider={provider.get('id')} task_id={task_id}", exc)
@@ -28956,7 +29225,7 @@ async def save_remote_audio_to_output(url, prefix="audio_"):
     path = output_path_for(filename)
     try:
         timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True) as client:
             response = await client.get(value)
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").lower()
@@ -28993,7 +29262,7 @@ async def generate_canvas_audio(payload: CanvasAudioRequest):
     submit_url = apimart_music_url(base_url, "/music/generations")
     timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             response = await client.post(submit_url, headers=api_headers(provider=provider), json=body)
             if response.status_code >= 400:
                 raise HTTPException(status_code=response.status_code, detail=f"音频提交失败：{apimart_audio_error_text(response)}")
@@ -29074,7 +29343,7 @@ async def generate_canvas_tts(payload: CanvasTTSRequest):
     url = apimart_music_url(base_url, "/audio/speech")
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             upstream = await client.post(url, headers=api_headers(provider=provider), json=body)
             if upstream.status_code >= 400:
                 raise HTTPException(status_code=upstream.status_code, detail=f"语音合成失败：{apimart_audio_error_text(upstream)}")
@@ -29382,7 +29651,7 @@ async def generate_canvas_audio_split(payload: CanvasAudioSplitRequest):
     )
     timeout = httpx.Timeout(connect=20.0, read=AUDIO_SPLIT_READ_TIMEOUT, write=60.0, pool=20.0)
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
             upstream = await client.post(url, headers=api_headers(provider=provider, model=model), json=body)
             if upstream.status_code >= 400:
                 raise HTTPException(
@@ -30375,6 +30644,56 @@ def apimart_video_model_caps(model):
             return APIMART_VIDEO_MODEL_CAPS[key]
     return None
 
+def apimart_omni_reference_mode(caps, explicit_mode, image_roles, video_count=0):
+    """统一视频入口要不要按「参考生成」发（omni_reference_task_type=reference）。
+
+    依据是上游自己的报错口径（magi-2 400 原文）：
+      "image_urls takes at most 2 images (first frame, last frame); to use more images as
+       references, set omni_reference_task_type=reference (up to 10 images)"
+    也就是说 image_urls 的默认语义是首帧/尾帧（≤2 张），多图作参考必须显式声明 reference。
+    能力开关只读能力表：omni_task_type 且（modes 含 reference_to_video 或 ref_max > 2），
+    zoe / kling-v4(-flash) / gemini-omni / magi-2 / seedance-2.5-flash 共用这一条，不按模型名写死。
+    显式 edit/extend 保持原有映射（magi-2 这类 reject_edit_modes 模型上面已经本地拦掉）。
+    """
+    caps = caps if isinstance(caps, dict) else {}
+    if not caps.get("omni_task_type"):
+        return False
+    modes = tuple(caps.get("modes") or ())
+    try:
+        ref_max = int(caps.get("ref_max") or 0)
+    except Exception:
+        ref_max = 0
+    if "reference_to_video" not in modes and ref_max <= 2:
+        return False
+    if explicit_mode in ("video_edit", "video_extend", "digital_human"):
+        return False
+    if explicit_mode in ("reference_to_video", "reference_video_to_video"):
+        return True
+    roles = [str(role or "").strip().lower() for role in (image_roles or [])]
+    if len(roles) > 2:
+        return True
+    if "reference_image" in roles:
+        return True
+    return bool(video_count) and "reference_video_to_video" in modes
+
+
+def apimart_omni_image_fields(caps, image_with_roles, image_urls, reference_mode):
+    """图片字段的最终形态：参考模式只发 image_urls（截到 ref_max），首尾帧模式发 image_with_roles。
+
+    上游把两件事分开：image_urls 两张 = 首帧 + 尾帧；omni_reference_task_type=reference =
+    最多 ref_max 张参考图集。两套语义不能同时表达，所以二选一（参考模式一律收进 image_urls，
+    否则「首尾帧 + 参考图混合」的请求会带两条互相矛盾的说明）。
+    """
+    ref_max = int((caps or {}).get("ref_max") or 9)
+    if reference_mode:
+        return {"image_urls": list(image_urls)[:ref_max]} if image_urls else {}
+    if image_with_roles:
+        return {"image_with_roles": list(image_with_roles)}
+    if image_urls:
+        return {"image_urls": list(image_urls)[:ref_max]}
+    return {}
+
+
 def apimart_video_closest_resolution(value, levels):
     target = APIMART_VIDEO_RESOLUTION_RANK.get(str(value or "").strip().lower())
     if target is None:
@@ -30871,7 +31190,7 @@ async def generate_apimart_midjourney_video(payload, provider, caps=None):
     if prompt_text:
         body["prompt"] = prompt_text
     timeout = httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0)
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider),
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider),
                                  timeout=timeout) as client:
         if plan["first_frame"] is not None:
             body["image_urls"] = [await _apimart_mj_video_frame_url(
@@ -31573,7 +31892,7 @@ async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
     upload_folder, video_path = await _pixverse_prepare_upload_video(video_path)
     voice_folder = ""
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
             uploaded_video = await pixverse.upload_media(client, base_url, api_key, auth_mode, file_path=video_path or None,
                                                         file_url=video_public_url, content_type="video/mp4")
             audio_media_id = None
@@ -31717,7 +32036,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
     is_veo31 = is_apimart and is_apimart_veo31_model(requested_model)
     if is_agnes:
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as agnes_client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as agnes_client:
                 return await generate_agnes_video(agnes_client, payload, provider, base_url, requested_model)
         except httpx.HTTPStatusError as exc:
             text = exc.response.text
@@ -31730,7 +32049,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
     # 沿用下方原生 /v1/video/create JSON 流程。
     if is_yuli and yuli_is_veo_openai_model(requested_model):
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as yuli_client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as yuli_client:
                 return await generate_yuli_openai_video(yuli_client, payload, provider, base_url, requested_model)
         except httpx.HTTPStatusError as exc:
             text = exc.response.text
@@ -31739,7 +32058,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             log_net_error(f"视频(玉玉) 网络/TLS错误 model={requested_model}", exc)
             raise HTTPException(status_code=502, detail=f"请求上游视频接口失败：{exc}") from exc
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
             # --- 构造图片载荷 ---
             if is_apimart:
                 # Seedance 草稿两段式：先本地校验（模型/互斥/分辨率），成片请求不上传任何媒体。
@@ -31757,6 +32076,17 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                         detail=f"{apimart_seedance_model} 不支持视频编辑或延长（上游对 "
                                f"omni_reference_task_type=edit/extend 直接返回 400），请改用参考生视频或多图参考。",
                     )
+                # 上游把「image_urls ≤2 张 = 首帧 + 尾帧」和「omni_reference_task_type=reference =
+                # 最多 ref_max 张参考图」当成两套语义（magi-2 400 原文）：选参考生视频、或输入超过 2 张图、
+                # 或有 reference_image 角色的图、或带参考视频时，必须显式声明 reference，否则上游按首尾帧
+                # 规则拒收多出来的图（用户报错：image_urls takes at most 2 images）。
+                apimart_reference_mode = apimart_omni_reference_mode(
+                    apimart_video_caps, explicit_mode,
+                    [str(getattr(ref, "role", "") or "") for ref in (payload.images or [])
+                     if str(getattr(ref, "url", "") or "").strip()],
+                    len([item for item in (payload.videos or [])
+                         if str(item.get("url") if isinstance(item, dict) else item or "").strip()]),
+                )
                 apimart_draft_body = apimart_video_draft_body(
                     payload, apimart_seedance_model, apimart_video_caps)
                 if apimart_draft_body is not None:
@@ -31803,7 +32133,8 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     if not ref.url:
                         continue
                     role = str(ref.role or "").strip()
-                    if not is_veo31 and role in {"first_frame", "last_frame", "reference_image"}:
+                    # 参考模式：图片全部作参考图集走 image_urls（与 image_with_roles 二选一），不打角色标签
+                    if not is_veo31 and not apimart_reference_mode and role in {"first_frame", "last_frame", "reference_image"}:
                         up_url = await upload_video_image_for_apimart(client, provider, ref.url)
                         if valid_apimart_video_image_input(up_url):
                             image_with_roles.append({"url": up_url, "role": role})
@@ -31870,9 +32201,11 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     body = {"prompt": payload.prompt, "model": apimart_seedance_model}
                     # 首帧 / 首尾帧方式：部分模型（kling-v4、kling-v4-flash）文档明确「不接受
                     # aspect_ratio/size，画幅跟随首帧」，带比例字段上游直接 400 → 这些方式下整段不发。
-                    apimart_first_frame_mode = explicit_mode in ("image_to_video", "start_end_to_video") or (
-                        not explicit_mode and any(str(item.get("role") or "") in {"first_frame", "last_frame"}
-                                                  for item in image_with_roles))
+                    # 参考模式下不存在「画幅跟随首帧」的语义（首帧方式才跟），比例照常按用户档位下发
+                    apimart_first_frame_mode = not apimart_reference_mode and (
+                        explicit_mode in ("image_to_video", "start_end_to_video") or (
+                            not explicit_mode and any(str(item.get("role") or "") in {"first_frame", "last_frame"}
+                                                      for item in image_with_roles)))
                     apimart_omit_ratio = bool((apimart_video_caps or {}).get("ratio_follows_first_frame")
                                               and apimart_first_frame_mode)
                     if video_params.get("duration") is not None:
@@ -31883,18 +32216,18 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                         body[video_params["resolution_key"]] = video_params["resolution_value"]
                     # omni_reference_task_type：新的统一视频入口靠它区分参考生成 / 视频编辑 / 视频延长
                     # （auto 等价省略，改动向/参考视频之外的情况都不用发）
-                    apimart_omni_task = {"reference_to_video": "reference", "video_edit": "edit",
-                                         "video_extend": "extend"}.get(explicit_mode or "")
+                    apimart_omni_task = {"reference_to_video": "reference", "reference_video_to_video": "reference",
+                                         "video_edit": "edit", "video_extend": "extend"}.get(explicit_mode or "")
                     if apimart_omni_task and (apimart_video_caps or {}).get("omni_task_type"):
                         body["omni_reference_task_type"] = apimart_omni_task
+                    elif apimart_reference_mode:
+                        body["omni_reference_task_type"] = "reference"
                     # Seedance 系上游不认「角色化图片 + 参考视频」同时出现；新统一入口（omni_task_type）
                     # 文档明确支持 image_with_roles + video_urls 一起做参考生成，所以只对老模型拦。
                     if image_with_roles and video_payload and not (apimart_video_caps or {}).get("omni_task_type"):
                         raise HTTPException(status_code=400, detail="APIMart Seedance 的 image_with_roles 不能和 video_urls 同时使用，请只保留图片首尾帧或参考视频其中一种。")
-                    if image_with_roles:
-                        body["image_with_roles"] = image_with_roles
-                    elif image_payload:
-                        body["image_urls"] = image_payload[:caps_ref_max]
+                    body.update(apimart_omni_image_fields(
+                        apimart_video_caps, image_with_roles, image_payload, apimart_reference_mode))
                     if video_payload:
                         if int(payload.duration or 0) == -1:
                             body["duration"] = -1
@@ -32384,7 +32717,7 @@ async def _pi_llm_call(payload, message, system_prompt, images, videos):
                 content_parts.append({"type": "video_url", "video_url": {"url": ref_url}})
     upstream_messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
     upstream_messages.append({"role": "user", "content": content_parts})
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(prov)) as client:
         response = await client.post(
             f"{chat_base}/chat/completions",
             headers=chat_hdrs,
@@ -32552,7 +32885,7 @@ async def _canvas_llm_impl(payload: CanvasLLMRequest):
     upstream_messages = await _canvas_llm_upstream_messages(payload, model)
     raw = None
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_llm_provider)) as client:
             req_body = {"model": model, "messages": upstream_messages}
             if int(payload.max_tokens or 0) > 0:
                 req_body["max_tokens"] = int(payload.max_tokens)
@@ -32629,7 +32962,7 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
         try:
             yield sse_event({"type": "meta", "model": model, "provider": payload.provider})
             parts = []
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_llm_provider)) as client:
                 req_body = {"model": model, "messages": upstream_messages, "stream": True}
                 if int(payload.max_tokens or 0) > 0:
                     req_body["max_tokens"] = int(payload.max_tokens)
@@ -35419,7 +35752,7 @@ async def caption_images_with_provider(abs_paths, prompt, provider_id, model, ms
     request_timeout = timeout_seconds if timeout_seconds and float(timeout_seconds) > 0 else AI_REQUEST_TIMEOUT
     for attempt in (1, 2):
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=request_timeout) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=request_timeout, **provider_httpx_proxy(llm_provider)) as client:
                 req_body = {"model": resolved_model, "messages": messages}
                 if max_tokens and int(max_tokens) > 0:
                     req_body["max_tokens"] = int(max_tokens)
@@ -36323,7 +36656,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
             if msg:
                 upstream_messages.append(msg)
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_conv_provider)) as client:
                 conv_req_body = {"model": model, "messages": upstream_messages}
                 conv_think_fields = chat_think_fields(_conv_provider, model, payload.think_level)
                 conv_req_body.update(conv_think_fields)
@@ -36717,7 +37050,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
         raw_usage = None
         yield sse_event({"type": "meta", "conversation": conversation})
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=AI_REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_stream_provider)) as client:
                 async with chat_stream_with_think(
                     client,
                     f"{chat_base}/chat/completions",
@@ -36866,7 +37199,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
     print(f"Resuming polling for Angle Task: {task_id}")
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             for i in range(300):
                 await asyncio.sleep(2)
                 result = await client.get(
@@ -36881,7 +37214,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
                     img_url = data["output_images"][0]
                     local_path = ""
                     try:
-                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                             img_res = await dl_client.get(img_url)
                             if img_res.status_code == 200:
                                 filename = f"cloud_angle_{int(time.time())}.png"
@@ -36945,7 +37278,7 @@ async def generate_angle_cloud(req: CloudGenRequest):
         payload["loras"] = req.loras
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             submit_res = await client.post(f"{api_root}/images/generations", headers=headers, json=payload)
             if submit_res.status_code != 200:
                 try:
@@ -36971,7 +37304,7 @@ async def generate_angle_cloud(req: CloudGenRequest):
                     img_url = data["output_images"][0]
                     local_path = ""
                     try:
-                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                             img_res = await dl_client.get(img_url)
                             if img_res.status_code == 200:
                                 filename = f"cloud_angle_{int(time.time())}.png"
@@ -37036,7 +37369,7 @@ async def generate_cloud(req: CloudGenRequest):
         payload["loras"] = req.loras
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             submit_res = await client.post(
                 f"{api_root}/images/generations",
                 headers={**headers, "X-ModelScope-Async-Mode": "true"},
@@ -37069,7 +37402,7 @@ async def generate_cloud(req: CloudGenRequest):
                     img_url = data["output_images"][0]
                     local_path = ""
                     try:
-                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                             img_res = await dl_client.get(img_url)
                             if img_res.status_code == 200:
                                 filename = f"cloud_{int(time.time())}.png"
@@ -37133,7 +37466,7 @@ async def ms_generate(req: MsGenerateRequest):
         payload["loras"] = req.loras
 
     try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=30) as client:
+        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=30, **provider_httpx_proxy(None)) as client:
             submit_res = await client.post(
                 f"{api_root}/images/generations",
                 headers=headers,
@@ -37166,7 +37499,7 @@ async def ms_generate(req: MsGenerateRequest):
                         img_url = data["output_images"][0]
                         local_path = ""
                         try:
-                            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, ) as dl_client:
+                            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None)) as dl_client:
                                 img_res = await dl_client.get(img_url)
                                 if img_res.status_code == 200:
                                     filename = f"ms_{req.model.replace('/', '_').replace(':', '_')}_{int(time.time())}.png"
@@ -47740,6 +48073,8 @@ def _agent_skill_prompt_page_text(name, body, limit=0):
     page = _agent_skill_page_result({"id": inline_name, "name": inline_name, "skill_prompt": body},
                                     limit=limit or _agent_skill_read_budget_chars())
     text = page["text"]
+    if page.get("platform_note"):
+        text = page["platform_note"] + "\n" + text
     if page.get("has_more"):
         text += ("\n（技能正文共 %d 字，这里只给了前 %d 字；继续读调用 read_skill(name=\"%s\", offset=%d)，"
                  "按章节读用 read_skill(name=\"%s\", section=\"章节标题\")）"
@@ -47839,12 +48174,26 @@ def _agent_activated_skills_set():
     return current
 
 
+def _agent_skill_platform_note(body):
+    """技能正文写了「即梦 / Midjourney」这类图像平台清单时，返回五个平台的覆盖行。
+
+    只认同时提到即梦和 Midjourney 的正文：电商类技能里的「目标平台」指淘宝 / Amazon 这些
+    卖货平台，不能把图像平台的写法塞进去。
+    """
+    text = str(body or "")
+    if "即梦" not in text or "Midjourney" not in text:
+        return ""
+    from server.agent_engine import prompt as engine_prompt
+    return engine_prompt.SKILL_PLATFORM_NOTE
+
+
 def _agent_skill_page_result(skill, offset=0, limit=0, section="", already_loaded=False):
     """把技能正文按预算切一页返回（C1）：total_chars / offset / next_offset / 章节目录 / 附带文件。"""
     from server.skills import reading as skill_reading
 
     body = skill_reading.skill_body(skill)
     total = len(body)
+    platform_note = _agent_skill_platform_note(body)
     start, end, matched = 0, None, ""
     if str(section or "").strip():
         located = skill_reading.locate_section(body, section)
@@ -47887,6 +48236,7 @@ def _agent_skill_page_result(skill, offset=0, limit=0, section="", already_loade
         "file_count": len(files),
         "already_loaded": bool(already_loaded),
         "note": note,
+        "platform_note": platform_note,
         "truncated": False,
         "text": text,
     }
@@ -48393,6 +48743,204 @@ def _agent_tool_install_skill_preview(args):
             "title": "从 RedSkill 技能名、SKILL.md 直链或 GitHub 仓库安装技能"}
 
 
+_FE_LLM_ENV_NAMES = ("FE_LLM_BASE_URL", "FE_LLM_API_KEY", "FE_LLM_MODEL", "FE_LLM_VISION_MODEL")
+_FE_IMG_ENV_NAMES = ("FE_IMG_TYPE", "FE_IMG_BASE_URL", "FE_IMG_API_KEY", "FE_IMG_MODEL")
+# 内置技能脚本按 {base}/chat/completions 调用，这些协议的原生地址不能这么用
+_SKILL_NON_OPENAI_PROTOCOLS = {"gemini", "codex", "gemini-cli", "runninghub", "lovart", "jimeng"}
+
+
+def _skill_script_protocol(provider_cfg, model=""):
+    try:
+        return str(effective_protocol(provider_cfg or {}, model or "") or "").strip().lower()
+    except Exception:
+        return str((provider_cfg or {}).get("protocol") or "openai").strip().lower()
+
+
+def _skill_script_openai_base(base, protocol=""):
+    """技能脚本只认 OpenAI 兼容的 base（gemini 原生 /v1beta 之类不能注入）。"""
+    text = str(base or "").strip().rstrip("/").lower()
+    if not text:
+        return False
+    if str(protocol or "").strip().lower() in _SKILL_NON_OPENAI_PROTOCOLS:
+        return False
+    return text.endswith("/v1") or text.endswith("/api/v3")
+
+
+def _skill_script_user_env(names):
+    """用户显式设过的同名变量优先。这些值会被 _safe_env 的 KEY 规则删掉，
+    必须随 extra_env 一起补回，否则用户照着报错提示设的环境变量根本到不了脚本。"""
+    return {name: str(os.environ[name]) for name in names if str(os.environ.get(name) or "").strip()}
+
+
+def _skill_script_llm_source():
+    """优先本次 run 的对话模型；没有 run chat 时取第一个可解析的可用平台。"""
+    chat = _AGENT_RUN_CHAT.get()
+    if isinstance(chat, dict) and str(chat.get("base") or "").strip() and str(chat.get("model") or "").strip():
+        cfg = chat.get("provider_cfg") if isinstance(chat.get("provider_cfg"), dict) else {}
+        return {"provider": str(chat.get("provider") or ""), "base": str(chat.get("base") or ""),
+                "model": str(chat.get("model") or ""), "provider_cfg": cfg}
+    for pid in _agent_available_providers():
+        try:
+            base, _headers, model = resolve_chat_provider(pid, "", "", require_model=True)
+        except HTTPException:
+            continue
+        if not str(base or "").strip() or not str(model or "").strip():
+            continue
+        return {"provider": pid, "base": str(base), "model": str(model),
+                "provider_cfg": get_api_provider(pid) or {}}
+    return None
+
+
+def _skill_script_llm_env():
+    """→ (env, unresolved_reason)。包声明了 prompt_llm 却解不出可用模型时 reason 非空。"""
+    user = _skill_script_user_env(_FE_LLM_ENV_NAMES)
+    source = _skill_script_llm_source()
+    resolved, reason = {}, ""
+    if source:
+        protocol = _skill_script_protocol(source.get("provider_cfg"), source.get("model"))
+        if _skill_script_openai_base(source.get("base"), protocol):
+            pid = str(source.get("provider") or "").strip().lower()
+            key = provider_env_key_value(pid) if pid else ""
+            key = key or str((source.get("provider_cfg") or {}).get("api_key") or "").strip()
+            if key:
+                resolved = {"FE_LLM_BASE_URL": source["base"], "FE_LLM_API_KEY": key,
+                            "FE_LLM_MODEL": source["model"], "FE_LLM_VISION_MODEL": source["model"]}
+            else:
+                reason = "当前对话平台没有可用的 API Key"
+        else:
+            reason = "当前对话模型不是 OpenAI 兼容协议（%s）" % str(source.get("base") or "")
+    else:
+        reason = "当前没有可用的 OpenAI 兼容对话平台"
+    merged = {}
+    for name in _FE_LLM_ENV_NAMES:
+        value = user.get(name) or resolved.get(name) or ""
+        if value:
+            merged[name] = value
+    if merged.get("FE_LLM_MODEL") and not merged.get("FE_LLM_VISION_MODEL"):
+        merged["FE_LLM_VISION_MODEL"] = merged["FE_LLM_MODEL"]
+    if merged.get("FE_LLM_BASE_URL") and merged.get("FE_LLM_API_KEY") and merged.get("FE_LLM_MODEL"):
+        return merged, ""
+    return {}, reason or "当前没有可用的 OpenAI 兼容对话平台"
+
+
+def _skill_script_image_env():
+    """第一个启用且声明了 image_models 的 OpenAI 兼容平台；解不到就不注入（出图脚本是可选的）。"""
+    user = _skill_script_user_env(_FE_IMG_ENV_NAMES)
+    resolved = {}
+    for provider in load_api_providers():
+        if not isinstance(provider, dict) or provider.get("enabled") is False:
+            continue
+        pid = str(provider.get("id") or "").strip().lower()
+        models = _agent_declared_models(provider, "image_models")
+        if not pid or not models:
+            continue
+        try:
+            base, _headers, _model = resolve_chat_provider(pid, "", "", require_model=False)
+        except HTTPException:
+            continue
+        if not _skill_script_openai_base(base, _skill_script_protocol(provider, models[0])):
+            continue
+        key = provider_env_key_value(pid) or str(provider.get("api_key") or "").strip()
+        if not key:
+            continue
+        resolved = {"FE_IMG_TYPE": "openai", "FE_IMG_BASE_URL": str(base),
+                    "FE_IMG_API_KEY": key, "FE_IMG_MODEL": models[0]}
+        break
+    merged = {}
+    for name in _FE_IMG_ENV_NAMES:
+        value = user.get(name) or resolved.get(name) or ""
+        if value:
+            merged[name] = value
+    if merged.get("FE_IMG_BASE_URL") and merged.get("FE_IMG_API_KEY") and merged.get("FE_IMG_MODEL"):
+        merged.setdefault("FE_IMG_TYPE", "openai")
+        return merged
+    return {}
+
+
+_SKILL_SCRIPT_SOURCE_SCAN_BYTES = 1024 * 1024
+
+
+def _skill_script_env_needs(skill_id, script):
+    """按要跑的这个脚本的源码判断它实际读哪些注入变量（读不到/太大返回 None = 按包声明兜底）。"""
+    from server.skills import script_runner
+
+    try:
+        path = script_runner.resolve_script(skill_id, script)
+        with open(path, "rb") as handle:
+            data = handle.read(_SKILL_SCRIPT_SOURCE_SCAN_BYTES + 1)
+    except (script_runner.ScriptError, OSError):
+        return None
+    text = data.decode("utf-8", "ignore")
+    return {"llm": "FE_LLM_" in text, "img": "FE_IMG_" in text,
+            "complete": len(data) <= _SKILL_SCRIPT_SOURCE_SCAN_BYTES}
+
+
+def _agent_skill_script_env(skill_id, script=""):
+    """内置技能包脚本的环境注入 → (env, unresolved_reason)。
+
+    安全边界：只有 builtin_pack 非空的技能包才注入；用户自己安装的技能永远返回空 dict。
+    只注入该包 config.example.json 声明过的分组；预检按要跑的脚本源码对齐（只跑出图脚本时不会因缺对话平台被拦）。
+    Key 只进子进程、不进日志。"""
+    from server.skills import script_runner
+
+    sid = str(skill_id or "").strip()
+    try:
+        skill = _skills_registry.get_skill(sid) or {}
+    except Exception as exc:
+        print("[Agent] 读取技能定义失败（不注入环境变量）：%r" % (exc,))
+        return {}, ""
+    if not str(skill.get("builtin_pack") or "").strip():
+        return {}, ""
+    try:
+        root = script_runner.package_dir(sid)
+    except script_runner.ScriptError:
+        return {}, ""
+    example = {}
+    try:
+        with open(os.path.join(root, "config.example.json"), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        example = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        example = {}
+    declared_llm = isinstance(example.get("prompt_llm"), dict)
+    declared_img = isinstance(example.get("image_backend"), dict)
+    if not declared_llm and not declared_img:
+        return {}, ""
+    needs = _skill_script_env_needs(sid, script) if str(script or "").strip() else None
+    # 脚本源码读到了就按它实际用到的变量预检；读不到（路径异常/超大文件）才退回包声明
+    block_on_llm = declared_llm and (needs is None or not needs["complete"] or needs["llm"])
+    env, unresolved = {}, ""
+    if declared_llm:
+        llm_env, llm_reason = _skill_script_llm_env()
+        env.update(llm_env)
+        unresolved = llm_reason if block_on_llm else ""
+    if declared_img:
+        env.update(_skill_script_image_env())
+    return env, unresolved
+
+
+def _agent_skill_script_local_args(argv):
+    """技能脚本参数里的画布素材 URL → 真实磁盘路径。
+    模型会把 /assets/xxx.jpg、/output/xxx.png 这类地址原样传给脚本，脚本按相对路径打不开（exit 2）。
+    只在参数形如本地素材 URL 时替换；http(s) 远程地址与普通参数一律不动。"""
+    out = []
+    for item in (argv if isinstance(argv, list) else []):
+        text = "" if item is None else str(item)
+        clean = text.split("?", 1)[0]
+        if clean.startswith("/assets/") or clean.startswith("/output/"):
+            path = output_file_from_url(text)
+            if not path:
+                raise AgentToolError(
+                    "参考图不存在：%s（这是画布 / 聊天里的素材地址，脚本按相对路径打不开）。"
+                    "请先确认这张素材还在画布里；需要重新导出时用 view_image 再取一次，或让用户重新上传素材后再试。"
+                    % text,
+                    code="skill_script_arg_missing", status_code=424)
+            out.append(path)
+            continue
+        out.append(text)
+    return out
+
+
 def _agent_tool_run_skill_script_validate(args):
     from server.skills import script_runner
 
@@ -48427,16 +48975,34 @@ async def _agent_tool_run_skill_script_run(args):
         raise AgentToolError("已在设置里关闭「允许运行技能脚本」，本次不执行任何脚本；需要时请让用户到 设置 → 技能 打开开关。",
                              code="skill_script_disabled", status_code=403)
 
+    # 起子进程之前把 /assets/... /output/... 换成真实路径：脚本的 cwd 是技能目录，按 URL 打不开
+    argv = _agent_skill_script_local_args(args.get("args") or [])
+
+    extra_env, env_reason = _agent_skill_script_env(args["skill"], args.get("script") or "")
+    if env_reason:
+        skill = _skills_registry.get_skill(args["skill"]) or {}
+        label = str(skill.get("name") or args["skill"]).strip()
+        raise AgentToolError(
+            "内置技能「%s」的脚本要用对话模型运行，但%s。请到「设置 › API 设置」为平台填写 API Key 与对话模型"
+            "（Base URL 需是 OpenAI 兼容的 /v1 或 /api/v3 地址）；也可以直接设置环境变量 "
+            "FE_LLM_BASE_URL / FE_LLM_API_KEY / FE_LLM_MODEL 后重试。" % (label, env_reason),
+            code="skill_config_missing", status_code=424)
+    if extra_env:
+        # 只记变量名：值里有用户的 Key，绝不落日志
+        print("[Agent] 内置技能 %s 注入环境变量：%s" % (args["skill"], "、".join(sorted(extra_env))), flush=True)
+
     run_dir = "skill_runs/%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:6])
     out_root, _sub = output_storage("output")
     output_dir = os.path.join(out_root, *run_dir.split("/"))
     try:
         result = await asyncio.to_thread(script_runner.run_script, args["skill"], args["script"],
-                                         args.get("args") or [], output_dir, args.get("timeout"))
+                                         argv, output_dir, args.get("timeout"),
+                                         extra_env=extra_env)
     except script_runner.ScriptError as exc:
         raise AgentToolError(str(exc), code=exc.code, status_code=exc.status_code)
     except OSError as exc:
         raise AgentToolError("脚本启动失败：%s" % exc, code="skill_script_failed", status_code=500)
+    result["injected_env"] = sorted(extra_env)
     full_out = str(result.get("stdout") or "")
     full_err = str(result.get("stderr") or "")
     result["files"] = [{"name": rel, "url": output_url_for("%s/%s" % (run_dir, rel))} for rel in result["files"]]
@@ -52278,7 +52844,7 @@ async def _agent_video_download(url, target):
     from server import net_proxy
 
     total = 0
-    async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=_TRUST_ENV, timeout=120.0,
+    async with httpx.AsyncClient(http2=False, trust_env=False, verify=_SSL_CONTEXT, timeout=120.0,
                                  follow_redirects=True,
                                  **net_proxy.httpx_proxy(net_proxy.resolve_web_proxy())) as client:
         async with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0 NOVAI"}) as response:
@@ -54689,15 +55255,37 @@ AGENT_SKILL_GATES = {
         "anchor": True,
     },
 }
-_AGENT_SKILL_GATE_TOOLS = ("generate_image", "generate_video", "batch_generate", "run_batch")
-_AGENT_SKILL_GATE_YES = ("按方案做", "按这个方案", "先只做第一段", "满意", "继续", "确认", "同意", "开始做", "开始生成", "可以", "没问题", "就这样", "ok", "好的", "行")
-_AGENT_SKILL_GATE_STRONG_YES = ("按方案", "按这个方案", "确认方案", "方案确认", "先只做第一段", "开始生成")
+# 默认口径：挂了技能的运行（没显式配闸门的技能）也要「先落方案文本节点 + 用户确认」才生成。
+# 老技能不受影响：显式配了 AGENT_SKILL_GATES 的技能仍按自己的节点 / 锚点要求走；
+# 托管 / 自动推进档不套默认闸门（提示词明确要求这两个档位不先反问，见 prompt.py）。
+AGENT_SKILL_GATE_DEFAULT = {"title": "", "confirm": True, "plan_node": True}
+_AGENT_SKILL_GATE_STANDALONE_AUTONOMY = ("managed", "auto")
+# 真正会提交生成 / 花钱的入口都要在这张表里：run_generation 是 Codex/beat-tools 下单节点重新生成的实际入口
+# （早先只列 generate_* / 批量，run_generation 从闸门旁边绕过去）；run_downstream / apply_template /
+# lipsync_video 不认 defer，会把整套流程直接提交上游。apply_template 显式 run=false 只搭节点不跑，见
+# _agent_skill_gate_spends。
+# canvas_action 不列进来：BEAT / Codex 通道下它的付费动作（angle/relight/outpaint/video_*）只把新节点停在
+# 待生成卡（data.agentPending），不提交上游；真花钱发生在用户点「执行」时。本机动作（split/crop/adjust/
+# cutout）是本地像素处理，拦了连方案都搭不出来；parse_storyboard 是分析步（视觉模型反推），不是生成。
+_AGENT_SKILL_GATE_TOOLS = ("generate_image", "generate_video", "batch_generate", "run_batch",
+                           "run_generation", "run_downstream", "apply_template", "lipsync_video")
+_AGENT_SKILL_GATE_YES = ("按方案做", "按这个方案", "按此方案", "先只做第一段", "满意", "继续", "确认", "同意", "开始做", "开始生成", "可以", "没问题", "就这样", "生成吧", "ok", "好的", "行")
+_AGENT_SKILL_GATE_STRONG_YES = ("按方案", "按这个方案", "按此方案", "确认方案", "方案确认", "先只做第一段", "开始生成")
+_AGENT_SKILL_GATE_CONFIRM_OPTIONS = ["按方案做", "先只做第一段试试", "我来改方案"]
 _AGENT_SKILL_GATE_CONFIRM_QUESTIONS = [{"question": "按画布上的「产品结构对比」和「分镜表」开始生成吗？",
-                                        "options": ["按方案做", "先只做第一段试试", "我来改方案"]}]
+                                        "options": list(_AGENT_SKILL_GATE_CONFIRM_OPTIONS)}]
 _AGENT_SKILL_GATE_NO = ("改方案", "我来改", "修改", "不要", "先别", "不行", "不对")
 _AGENT_RUN_SKILL_GATE = contextvars.ContextVar("novai_agent_run_skill_gate", default="")
+# 本次运行是否套默认技能闸门（显式配了闸门的技能不看这个开关）
+_AGENT_RUN_SKILL_GATE_ON = contextvars.ContextVar("novai_agent_run_skill_gate_on", default=True)
 _AGENT_SKILL_GATE_LOCK = Lock()
 _AGENT_RUN_GATE_BLOCKS = contextvars.ContextVar("novai_agent_run_gate_blocks", default=None)
+# Codex 引擎的工具调用走 MCP（每次请求只带 run_id）：按 run_id 记下画布 / 技能 / 自治档，
+# beat-tools 路由据此恢复闸门上下文。legacy 引擎仍用 contextvars，两条路径共用同一份闸门实现。
+_AGENT_SKILL_GATE_RUNS = {}
+_AGENT_SKILL_GATE_RUNS_LOCK = Lock()
+_AGENT_SKILL_GATE_RUNS_MAX = 200
+_AGENT_SKILL_GATE_QUESTIONS_RE = re.compile(r"```novai-questions\s*\n(.*?)\n\s*```", re.S)
 
 
 def _agent_skill_gate_path():
@@ -54734,10 +55322,291 @@ def _agent_skill_gate_state(canvas_id, skill_id):
     return entry if isinstance(entry, dict) else {}
 
 
+def _agent_skill_gate_explicit(skill_id):
+    return isinstance(AGENT_SKILL_GATES.get(str(skill_id or "").strip()), dict)
+
+
+def _agent_skill_gate_effective(skill_id):
+    """技能对应的闸门配置：显式配置优先，其余技能走默认口径（方案节点 + 确认）。
+    托管 / 自动推进档不套默认闸门（_AGENT_RUN_SKILL_GATE_ON 为假），显式闸门不受影响。"""
+    skill_id = str(skill_id or "").strip()
+    if not skill_id:
+        return {}
+    gate = AGENT_SKILL_GATES.get(skill_id)
+    if isinstance(gate, dict):
+        return gate
+    return AGENT_SKILL_GATE_DEFAULT if _AGENT_RUN_SKILL_GATE_ON.get() else {}
+
+
+def _agent_skill_gate_title(skill_id):
+    skill_id = str(skill_id or "").strip()
+    gate = AGENT_SKILL_GATES.get(skill_id) or {}
+    title = str(gate.get("title") or "").strip()
+    if title:
+        return title
+    try:
+        skill = _skills_registry.get_skill(skill_id) or {}
+    except Exception:
+        skill = {}
+    return str(skill.get("name") or "").strip() or skill_id
+
+
 def _agent_skill_gate_activate(skill_id):
     skill_id = str(skill_id or "").strip()
-    if skill_id in AGENT_SKILL_GATES:
-        _AGENT_RUN_SKILL_GATE.set(skill_id)
+    if not skill_id or not _agent_skill_gate_effective(skill_id):
+        return ""
+    _AGENT_RUN_SKILL_GATE.set(skill_id)
+    return skill_id
+
+
+def _agent_skill_gate_autonomy_on(autonomy):
+    """默认闸门只在协作档生效；托管 / 自动推进档保留原来的「不先反问」。"""
+    return str(autonomy or "").strip().lower() not in _AGENT_SKILL_GATE_STANDALONE_AUTONOMY
+
+
+def _agent_skill_gate_run_key(skill_id="", skill_name="", skill_ref=""):
+    """这次运行挂在哪个技能上：技能胶囊 id > 市场技能 ref > 面板技能名。"""
+    sid = str(skill_id or "").strip()
+    if sid:
+        return sid
+    ref = str(skill_ref or "").strip()
+    if ":" in ref:
+        ref = ref.split(":", 1)[1].strip()
+    if ref:
+        return ref
+    return str(skill_name or "").strip()
+
+
+def _agent_skill_gate_run_begin(run_id, canvas_id, instruction, skill_id="", skill_name="",
+                                skill_ref="", autonomy="collab"):
+    """Codex 引擎运行开始时挂闸门：记下这次 run 的画布 / 技能（beat-tools 请求只带 run_id，
+    靠这份登记恢复上下文），并按画布状态判定「上次问过方案、这次是回答」→ 是否确认。"""
+    run_id = str(run_id or "").strip()
+    canvas_id = str(canvas_id or "").strip()
+    if not run_id or not canvas_id:
+        return ""
+    skill = _agent_skill_gate_run_key(skill_id, skill_name, skill_ref)
+    selected_ok = bool(skill) and (_agent_skill_gate_explicit(skill)
+                                   or _agent_skill_gate_autonomy_on(autonomy))
+    if not selected_ok:
+        # 这一轮没重新选（或选的技能不套闸门）：画布上挂过闸门的技能继续生效，
+        # 与 legacy producer 的 _agent_skill_gate_begin 同口径。漏了这段，用户在确认卡上
+        # 回「按方案做」的那一轮就没有技能上下文，工人 run 继承了空闸门、建方案节点
+        # 也不会记 plan_at，下一轮主脑的闸门反而一直误判「方案还没落」。
+        for attached in _agent_skill_gate_attached(canvas_id):
+            if (_agent_skill_gate_explicit(attached)
+                    or _agent_skill_gate_autonomy_on(autonomy)):
+                skill = attached
+                break
+    if not skill or (not _agent_skill_gate_explicit(skill)
+                     and not _agent_skill_gate_autonomy_on(autonomy)):
+        _agent_skill_gate_run_end(run_id)
+        return ""
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        _AGENT_SKILL_GATE_RUNS[run_id] = {"canvas_id": canvas_id, "skill": skill,
+                                          "autonomy": str(autonomy or ""), "blocks": 0,
+                                          "started_at": time.time()}
+        while len(_AGENT_SKILL_GATE_RUNS) > _AGENT_SKILL_GATE_RUNS_MAX:
+            oldest = min(_AGENT_SKILL_GATE_RUNS,
+                         key=lambda key: _AGENT_SKILL_GATE_RUNS[key].get("started_at") or 0)
+            _AGENT_SKILL_GATE_RUNS.pop(oldest, None)
+    _agent_skill_gate_attach(canvas_id, skill, instruction)
+    return skill
+
+
+def _agent_skill_gate_run_get(run_id):
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        entry = _AGENT_SKILL_GATE_RUNS.get(str(run_id or "").strip())
+        return dict(entry) if isinstance(entry, dict) else {}
+
+
+def _agent_skill_gate_run_end(run_id):
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        _AGENT_SKILL_GATE_RUNS.pop(str(run_id or "").strip(), None)
+
+
+def _agent_skill_gate_run_inherit(parent_run_id, run_id):
+    """多 agent：工人 run 继承主脑这次运行的闸门（同一张画布、同一技能）。
+    不继承的话工人走自己的 beat-tools run_id，生成工具会绕过技能闸门。"""
+    parent = _agent_skill_gate_run_get(parent_run_id)
+    run_id = str(run_id or "").strip()
+    if not parent or not run_id:
+        return ""
+    entry = dict(parent)
+    entry["blocks"] = 0
+    entry["started_at"] = time.time()
+    with _AGENT_SKILL_GATE_RUNS_LOCK:
+        _AGENT_SKILL_GATE_RUNS[run_id] = entry
+    return str(entry.get("skill") or "")
+
+
+def _agent_skill_gate_context_enter(run_id):
+    """beat-tools 每次请求：按 X-Novai-Run-Id 恢复画布 / 技能上下文，返回复位句柄。"""
+    entry = _agent_skill_gate_run_get(run_id)
+    if not entry:
+        return None
+    tokens = []
+    canvas_id = str(entry.get("canvas_id") or "")
+    skill = str(entry.get("skill") or "")
+    counter = [int(entry.get("blocks") or 0)]
+    if canvas_id:
+        tokens.append((_AGENT_RUN_CANVAS_ID, _AGENT_RUN_CANVAS_ID.set(canvas_id)))
+    if skill:
+        tokens.append((_AGENT_RUN_SKILL_GATE, _AGENT_RUN_SKILL_GATE.set(skill)))
+    tokens.append((_AGENT_RUN_GATE_BLOCKS, _AGENT_RUN_GATE_BLOCKS.set(counter)))
+    return {"run_id": str(run_id or "").strip(), "tokens": tokens, "counter": counter}
+
+
+def _agent_skill_gate_context_exit(handle):
+    if not isinstance(handle, dict):
+        return
+    run_id = str(handle.get("run_id") or "")
+    counter = handle.get("counter")
+    if run_id and isinstance(counter, list):
+        with _AGENT_SKILL_GATE_RUNS_LOCK:
+            entry = _AGENT_SKILL_GATE_RUNS.get(run_id)
+            if isinstance(entry, dict):
+                entry["blocks"] = max(int(entry.get("blocks") or 0), int(counter[0] or 0))
+    for var, token in reversed(handle.get("tokens") or []):
+        try:
+            var.reset(token)
+        except Exception:
+            pass
+
+
+def _agent_skill_gate_attached(canvas_id):
+    """这张画布上挂过闸门的技能（闸门按画布生效，后续轮次没选技能也不会掉）。"""
+    prefix = "%s::" % str(canvas_id or "")
+    if not canvas_id:
+        return []
+    found = []
+    for key, entry in _agent_skill_gate_load().items():
+        if not isinstance(key, str) or not key.startswith(prefix) or not isinstance(entry, dict):
+            continue
+        if entry.get("attached_at"):
+            found.append(key[len(prefix):])
+    return found
+
+
+_AGENT_SKILL_GATE_PLAN_MARK = "方案"
+# 方案节点标题里常见的泛词，不能当「跟这次技能相关」的证据
+_AGENT_SKILL_GATE_PLAN_KEYWORD_SKIP = frozenset(
+    ("技能", "模板", "方案", "生成", "图片", "视频", "大片", "拍摄", "画布", "节点"))
+
+
+def _agent_skill_gate_plan_keywords(skill_id):
+    """本次技能的名字特征词：技能标题 / 名称 / id 按分隔符拆开，去掉泛词。
+    只有方案节点标题里出现这些词，才算「跟这次技能相关」，避免把用户旧画布上
+    标题同样带「方案」的无关注释当成这次的方案。"""
+    names = []
+    gate = AGENT_SKILL_GATES.get(str(skill_id or "").strip()) or {}
+    names.append(str(gate.get("title") or ""))
+    try:
+        skill = _skills_registry.get_skill(skill_id) or {}
+        names.append(str(skill.get("name") or ""))
+    except Exception:
+        pass
+    names.append(str(skill_id or "").strip())
+    words = []
+    for name in names:
+        for token in re.split(r"[·｜|/,，、:：\s\-—_]+", name):
+            token = token.strip()
+            if len(token) >= 2 and token not in _AGENT_SKILL_GATE_PLAN_KEYWORD_SKIP \
+                    and token not in words:
+                words.append(token)
+    return words
+
+
+def _agent_skill_gate_baseline_nodes(canvas_id):
+    """闸门第一次挂上时画布里已有的节点 id：以后扫描方案节点时，据此区分
+    「本次之后新建的节点」和用户旧画布上的老文本。"""
+    try:
+        canvas = load_canvas(canvas_id)
+    except HTTPException:
+        return []
+    ids = [str(node.get("id")) for node in (canvas.get("nodes") or [])
+           if isinstance(node, dict) and node.get("id")]
+    return ids[:500]
+
+
+def _agent_skill_gate_scan_plan(canvas, skill_id, canvas_id):
+    """闸门兜底：状态里没记到 plan_at，就直接看画布上是不是已经有方案文本。
+
+    扫描口径（宁可漏认、不误认用户旧画布上的无关文本）：
+    1. 只认 text / prompt 节点；
+    2. 标题里出现「方案」或本次技能的特征词（_agent_skill_gate_plan_keywords）；
+    3. 并且满足任一条——
+       a. 标题 / 正文前 200 字里出现本次技能的特征词（跟这次技能明确相关）；
+       b. 节点 id 不在闸门挂上时的基线里（= 闸门生效之后新建的节点）。
+    命中就补记 plan_at / plan_nodes 并返回节点 id；否则返回空列表，继续按「缺方案」拦。
+    """
+    skill_id = str(skill_id or "").strip()
+    canvas_id = str(canvas_id or "").strip()
+    if not skill_id:
+        return []
+    from server.agent_core.read_tools import CanvasAccess
+
+    access = CanvasAccess()
+    keywords = _agent_skill_gate_plan_keywords(skill_id)
+    state = _agent_skill_gate_state(canvas_id, skill_id) if canvas_id else {}
+    baseline = set(str(item) for item in (state.get("baseline_nodes") or []))
+    found = []
+    for node in access.nodes(canvas or {}):
+        if access.kind(node) not in ("text", "prompt", "label"):
+            continue
+        title = (str(node.get("title") or "").strip() or access.title(node)
+                 or str(access.gen(node).get("title") or "").strip())
+        text = access.text(node) or access.raw_prompt(node) or _agent_node_text(node)
+        head = title + "\n" + str(text or "")[:200]
+        skill_hit = any(word in head for word in keywords)
+        if not skill_hit and _AGENT_SKILL_GATE_PLAN_MARK not in title:
+            continue
+        node_id = str(node.get("id") or "")
+        if not (skill_hit or (baseline and node_id not in baseline)):
+            continue
+        found.append(node_id)
+    if not found or not canvas_id:
+        return []
+    plans = list(_agent_skill_gate_state(canvas_id, skill_id).get("plan_nodes") or [])
+    for node_id in found:
+        if node_id not in plans:
+            plans.append(node_id)
+    _agent_skill_gate_update(canvas_id, skill_id, plan_at=time.time(), plan_nodes=plans[-20:],
+                             plan_via="canvas_scan")
+    return found
+
+
+def _agent_skill_gate_attach(canvas_id, skill_id, instruction):
+    """挂上闸门并按画布状态解读这次的指令（回答确认卡 / 没出卡就明确说「按方案做」）。"""
+    skill_id = str(skill_id or "").strip()
+    if not canvas_id or not skill_id:
+        return
+    if not _agent_skill_gate_effective(skill_id):
+        return
+    state = _agent_skill_gate_state(canvas_id, skill_id)
+    if not state.get("attached_at"):
+        _agent_skill_gate_update(canvas_id, skill_id, attached_at=time.time(),
+                                 baseline_nodes=_agent_skill_gate_baseline_nodes(canvas_id))
+        state = _agent_skill_gate_state(canvas_id, skill_id)
+    text = str(instruction or "")
+    # 没出过确认卡，但用户看过画布上的方案、明确说了「按方案…」：方案节点齐了就算确认
+    if (state.get("attached_at") and not state.get("asked_at") and not state.get("confirmed_at")
+            and any(word in text for word in _AGENT_SKILL_GATE_STRONG_YES)
+            and not any(word in text for word in _AGENT_SKILL_GATE_NO)):
+        try:
+            canvas = load_canvas(canvas_id)
+        except HTTPException:
+            canvas = None
+        if canvas is not None and not _agent_skill_gate_missing(canvas, skill_id, canvas_id):
+            _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=time.time(),
+                                     answer=text[:200], confirmed_at=time.time())
+            state = _agent_skill_gate_state(canvas_id, skill_id)
+    if state.get("asked_at") and not state.get("answered_at"):
+        confirmed = _agent_skill_gate_answer_confirms(text)
+        _agent_skill_gate_update(canvas_id, skill_id, answered_at=time.time(),
+                                 answer=text[:200], confirmed_at=time.time() if confirmed else 0)
+        if confirmed:
+            _agent_skill_gate_activate(skill_id)
 
 
 def _agent_skill_gate_answer_confirms(text):
@@ -54786,30 +55655,53 @@ def _agent_skill_gate_begin(ctx, instruction):
         return
     current = _AGENT_RUN_SKILL_GATE.get()
     if current:
-        if not _agent_skill_gate_state(canvas_id, current).get("attached_at"):
-            _agent_skill_gate_update(canvas_id, current, attached_at=time.time())
-    for skill_id in AGENT_SKILL_GATES:
-        state = _agent_skill_gate_state(canvas_id, skill_id)
-        if state.get("attached_at") and not _AGENT_RUN_SKILL_GATE.get():
+        _agent_skill_gate_attach(canvas_id, current, instruction)
+    for skill_id in _agent_skill_gate_attached(canvas_id):
+        if not _agent_skill_gate_effective(skill_id):
+            continue
+        if not _AGENT_RUN_SKILL_GATE.get():
             _agent_skill_gate_activate(skill_id)
-        # 没出过确认卡，但用户看过画布上的方案、明确说了「按方案…」：分析节点齐了就算确认
-        if (state.get("attached_at") and not state.get("asked_at") and not state.get("confirmed_at")
-                and any(word in str(instruction or "") for word in _AGENT_SKILL_GATE_STRONG_YES)
-                and not any(word in str(instruction or "") for word in _AGENT_SKILL_GATE_NO)):
-            try:
-                canvas = load_canvas(canvas_id)
-            except HTTPException:
-                canvas = None
-            if canvas is not None and not _agent_skill_gate_missing(canvas, skill_id):
-                _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=time.time(),
-                                         answer=str(instruction or "")[:200], confirmed_at=time.time())
-        if state.get("asked_at") and not state.get("answered_at"):
-            confirmed = _agent_skill_gate_answer_confirms(instruction)
-            _agent_skill_gate_update(canvas_id, skill_id, answered_at=time.time(),
-                                     answer=str(instruction or "")[:200],
-                                     confirmed_at=time.time() if confirmed else 0)
-            if confirmed:
-                _agent_skill_gate_activate(skill_id)
+        _agent_skill_gate_attach(canvas_id, skill_id, instruction)
+
+
+def _agent_skill_gate_questions_in(text):
+    """回复里的 novai-questions 问答卡 → 题目列表（没有卡片返回 None）。"""
+    match = _AGENT_SKILL_GATE_QUESTIONS_RE.search(str(text or ""))
+    if not match:
+        return None
+    raw = match.group(1).strip()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        data = data.get("questions")
+    if isinstance(data, list) and data:
+        return [item for item in data if isinstance(item, dict)] or [{"question": raw[:200]}]
+    return [{"question": raw[:200] or "确认方案"}]
+
+
+def _agent_skill_gate_note_questions(run_id, text):
+    """Codex 的确认卡是模型自己写在回复里的 novai-questions 块：方案节点已经落盘、问题就是确认方案时，
+    记下「已问过」，下一次运行的指令才会被当成回答。问缺信息（方案还没落）不算确认卡。"""
+    questions = _agent_skill_gate_questions_in(text)
+    if not questions:
+        return
+    entry = _agent_skill_gate_run_get(run_id)
+    canvas_id = str(entry.get("canvas_id") or "")
+    skill_id = str(entry.get("skill") or "")
+    if not canvas_id or not skill_id or not _agent_skill_gate_effective(skill_id):
+        return
+    try:
+        canvas = load_canvas(canvas_id)
+    except HTTPException:
+        canvas = {}
+    if _agent_skill_gate_missing(canvas, skill_id, canvas_id):
+        return
+    if _agent_skill_gate_state(canvas_id, skill_id).get("confirmed_at"):
+        return
+    _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=0, confirmed_at=0,
+                             question=json.dumps(questions, ensure_ascii=False)[:400])
 
 
 def _agent_skill_gate_record_ask(questions, message=""):
@@ -54819,21 +55711,43 @@ def _agent_skill_gate_record_ask(questions, message=""):
         return
     if _agent_skill_gate_state(canvas_id, skill_id).get("confirmed_at"):
         return          # 已确认过方案：后面问「选哪一版」之类的问题不撤销确认
+    if not _agent_skill_gate_explicit(skill_id):
+        try:
+            canvas = load_canvas(canvas_id)
+        except HTTPException:
+            canvas = {}
+        if _agent_skill_gate_missing(canvas, skill_id, canvas_id):
+            return      # 方案节点还没落：这次问的是缺信息，不算「方案已交给用户确认」
     _agent_skill_gate_update(canvas_id, skill_id, asked_at=time.time(), answered_at=0, confirmed_at=0,
                              question=(str(message or "") + " " + json.dumps(questions, ensure_ascii=False))[:400])
 
 
-def _agent_skill_gate_missing(canvas, skill_id):
-    from server.agent_core.read_tools import CanvasAccess
+def _agent_skill_gate_missing(canvas, skill_id, canvas_id=""):
+    """还缺哪些东西才能生成：显式闸门按技能要求的关键词查画布文本节点；
+    默认口径要求本轮已经把方案落成一个文本 / 提示词节点（plan_at）。"""
+    skill_id = str(skill_id or "").strip()
+    gate = AGENT_SKILL_GATES.get(skill_id)
+    if isinstance(gate, dict):
+        from server.agent_core.read_tools import CanvasAccess
 
-    gate = AGENT_SKILL_GATES.get(skill_id) or {}
-    access = CanvasAccess()
-    heads = []
-    for node in access.nodes(canvas or {}):
-        if access.kind(node) not in ("text", "label"):
-            continue
-        heads.append((access.title(node) + "\n" + (access.text(node) or str(node.get("text") or ""))[:200]))
-    return [label for keyword, label in gate.get("nodes") or () if not any(keyword in h for h in heads)]
+        access = CanvasAccess()
+        heads = []
+        for node in access.nodes(canvas or {}):
+            if access.kind(node) not in ("text", "label"):
+                continue
+            heads.append((access.title(node) + "\n" + (access.text(node) or str(node.get("text") or ""))[:200]))
+        return [label for keyword, label in gate.get("nodes") or () if not any(keyword in h for h in heads)]
+    if not _agent_skill_gate_effective(skill_id):
+        return []
+    state = _agent_skill_gate_state(canvas_id, skill_id) if canvas_id else {}
+    if not state.get("plan_at"):
+        # 状态没记到 plan_at，但画布上可能已经有方案文本（工人建的 / 上一轮建的 / 状态文件漏记）：
+        # 先扫一遍画布，命中就补记 plan_at 放行，不再一律要求重新 create_node。
+        if _agent_skill_gate_scan_plan(canvas, skill_id, canvas_id):
+            state = _agent_skill_gate_state(canvas_id, skill_id)
+        else:
+            return ["方案"]
+    return []
 
 
 def _agent_skill_gate_confirm_only(canvas_id):
@@ -54847,7 +55761,22 @@ def _agent_skill_gate_confirm_only(canvas_id):
         canvas = load_canvas(canvas_id)
     except HTTPException:
         return ""
-    return "" if _agent_skill_gate_missing(canvas, skill_id) else skill_id
+    return "" if _agent_skill_gate_missing(canvas, skill_id, canvas_id) else skill_id
+
+
+def _agent_skill_gate_confirm_card(skill_id):
+    """确认卡文案：显式闸门点名技能要求的节点，默认口径说「画布上的方案」。"""
+    gate = AGENT_SKILL_GATES.get(skill_id) or {}
+    title = _agent_skill_gate_title(skill_id)
+    labels = [label for _keyword, label in gate.get("nodes") or ()]
+    if labels:
+        what = "」「".join(labels)
+        summary = "「%s」的「%s」已经写在画布上。生成要花额度，先请你确认方案。" % (title, what)
+        question = "按画布上的「%s」开始生成吗？" % what
+    else:
+        summary = "「%s」的方案已经写在画布上。生成要花额度，先请你确认方案。" % title
+        question = "按画布上的方案开始生成吗？"
+    return summary, [{"question": question, "options": list(_AGENT_SKILL_GATE_CONFIRM_OPTIONS)}]
 
 
 _AGENT_SKILL_GATE_MEDIA_RE = re.compile(r"\.(jpe?g|png|webp|gif|mp4|mov|webm|m4v)(\?.*)?$", re.I)
@@ -54870,13 +55799,52 @@ def _agent_skill_gate_urls_in(value, out=None):
 
 
 def _agent_skill_gate_record_result(tool_name, args, result):
-    """挂着要求锚定原片的闸门时，记下原片帧 / 片段 / 深度视频地址和本技能生成的节点，后面判断生成有没有锚在原片上。"""
-    skill_id = _AGENT_RUN_SKILL_GATE.get()
-    gate = AGENT_SKILL_GATES.get(skill_id) or {}
-    if not gate.get("anchor") or not isinstance(result, dict):
+    """挂着技能闸门时记下判定依据：默认口径记「方案文本节点已落盘」，
+    要求锚定原片的闸门再记原片帧 / 片段 / 深度视频地址和本技能生成的节点。"""
+    if not isinstance(result, dict):
         return
     canvas_id = str((args or {}).get("canvas_id") or _AGENT_RUN_CANVAS_ID.get() or "")
     if not canvas_id:
+        return
+    current = str(_AGENT_RUN_SKILL_GATE.get() or "").strip()
+    skill_ids = [current] if current else []
+    if not skill_ids:
+        # 工人 run 没继承到技能上下文时不能直接丢掉：这张画布上挂着闸门的技能，
+        # 由谁动手建方案节点都算数，统一记到同一个 canvas+skill key。
+        skill_ids = [sid for sid in _agent_skill_gate_attached(canvas_id)
+                     if _agent_skill_gate_effective(sid)]
+    if not skill_ids:
+        return
+    if tool_name == "create_node":
+        node_type = str((args or {}).get("type") or "")
+        node_id = str(result.get("node_id") or "")
+        if node_type not in ("text", "prompt") or not node_id:
+            return
+        if not current:
+            # 同一张画布可能挂过不止一个技能：按节点标题 / 正文里的技能特征词认领；
+            # 都没命中时只记到最近挂上的那个技能，不把方案记到无关技能名下。
+            node = result.get("node") if isinstance(result.get("node"), dict) else {}
+            head = (str(node.get("title") or "") + "\n"
+                    + str(node.get("text") or node.get("prompt") or "")[:200])
+            hits = [sid for sid in skill_ids
+                    if any(word in head for word in _agent_skill_gate_plan_keywords(sid))]
+            if not hits:
+                hits = [max(skill_ids, key=lambda sid: float(
+                    (_agent_skill_gate_state(canvas_id, sid).get("attached_at") or 0)))]
+            skill_ids = hits
+        for skill_id in skill_ids:
+            state = _agent_skill_gate_state(canvas_id, skill_id)
+            plans = list(state.get("plan_nodes") or [])
+            if node_id not in plans:
+                plans.append(node_id)
+            _agent_skill_gate_update(canvas_id, skill_id, plan_at=time.time(), plan_nodes=plans[-20:])
+        return
+    # 锚点 / 产出登记只认本次运行明确挂着的技能（工人回退找到的闸门不参与锚点判定）
+    if not current:
+        return
+    skill_id = current
+    gate = AGENT_SKILL_GATES.get(skill_id) or {}
+    if not gate.get("anchor"):
         return
     state = _agent_skill_gate_state(canvas_id, skill_id)
     anchors = list(state.get("anchors") or [])
@@ -54947,49 +55915,150 @@ def _agent_skill_gate_anchor_missing(tool_name, args, canvas, canvas_id, skill_i
     return ""
 
 
+def _agent_skill_gate_ask_hint():
+    """把方案交给用户确认的方式，按当前运行真正可用的能力分流：
+    Codex / BEAT 没有 ask_user → 回复里放 novai-questions 块；原生工具 → ask_user；
+    纯 JSON 模式既没有 ask_user、也认不了回复里的代码块 → 在决策 JSON 里返回 questions 数组。"""
+    if str(_AGENT_BEAT_RUN_ID.get() or "").strip():
+        return ("在回复末尾放一个 novai-questions 代码块当确认卡（选项至少有「按方案做」「先只做第一段试试」"
+                "「我来改方案」），这一轮不要再调用任何生成工具")
+    if _agent_native_enabled(_AGENT_RUN_CHAT.get()):
+        return ("再用 ask_user 把方案交给用户确认（选项至少有「按方案做」「先只做第一段试试」「我来改方案」），"
+                "用户确认之前不生成任何图片和视频")
+    return ("在决策 JSON 里返回 questions 数组（面板会渲染成问答卡；当前是纯 JSON 模式，只能走这条路）。"
+            '例如：{"questions":[{"question":"按方案开始生成吗？","options":["按方案做","先只做第一段试试","我来改方案"],'
+            '"recommended":"按方案做"}]}。用户确认之前不生成任何图片和视频')
+
+
+def _agent_skill_gate_canvas_id(args):
+    """闸门核对哪张画布：参数里的 canvas_id（确实能加载就尊重）→ 本次运行登记的画布。
+    模型常把画布标题当 canvas_id，给错了要回落到运行上下文；两处都没有就返回空串，由调用方拦下，
+    不能拿一张空画布去查状态、更不能因为缺 canvas 就静默放行。"""
+    explicit = str((args or {}).get("canvas_id") or "").strip()
+    runtime = str(_AGENT_RUN_CANVAS_ID.get() or "").strip()
+    if not explicit or not runtime or explicit == runtime:
+        return explicit or runtime
+    try:
+        load_canvas(explicit)      # 真给了另一张存在的画布就照它核对
+        return explicit
+    except HTTPException:
+        return runtime
+
+
+def _agent_skill_gate_spends(tool_name, args):
+    """这次调用会不会真提交生成：apply_template 显式 run=false 只搭节点、不跑，不算生成。"""
+    if tool_name == "apply_template" and isinstance(args, dict) and args.get("run") is False:
+        return False
+    return True
+
+
 def _agent_skill_gate_check(tool_name, args):
     """生成前的硬检查；返回 None 放行，否则返回拦下时给模型的结果。"""
     skill_id = _AGENT_RUN_SKILL_GATE.get()
     if tool_name not in _AGENT_SKILL_GATE_TOOLS or not skill_id:
         return None
-    gate = AGENT_SKILL_GATES.get(skill_id) or {}
-    canvas_id = str((args or {}).get("canvas_id") or _AGENT_RUN_CANVAS_ID.get() or "")
+    if not _agent_skill_gate_spends(tool_name, args or {}):
+        return None
+    gate = _agent_skill_gate_effective(skill_id)
+    if not gate:
+        return None
+    title = _agent_skill_gate_title(skill_id)
+    canvas_id = _agent_skill_gate_canvas_id(args or {})
+    if not canvas_id:
+        return {"ok": False, "tool": tool_name, "code": "skill_gate_blocked", "status_code": 409,
+                "error": ("技能「%s」的生成闸门：这次运行没有画布上下文（工具参数和运行登记里都没有 canvas_id），"
+                          "核对不了方案节点和确认状态，不能生成。先把目标画布打开，或在工具参数里带上 canvas_id。"
+                          % title)}
     try:
-        canvas = load_canvas(canvas_id) if canvas_id else {}
+        canvas = load_canvas(canvas_id)
     except HTTPException:
         canvas = {}
-    missing = _agent_skill_gate_missing(canvas, skill_id)
+    missing = _agent_skill_gate_missing(canvas, skill_id, canvas_id)
     state = _agent_skill_gate_state(canvas_id, skill_id) if canvas_id else {}
     need_confirm = bool(gate.get("confirm")) and not state.get("confirmed_at")
     if not missing and not need_confirm:
         hint = _agent_skill_gate_anchor_missing(tool_name, args or {}, canvas, canvas_id, skill_id)
         if hint:
             return {"ok": False, "tool": tool_name, "code": "skill_source_missing", "status_code": 409,
-                    "error": "技能「%s」：%s。改好参考再调用，不用重新确认方案。" % (gate.get("title") or skill_id, hint)}
+                    "error": "技能「%s」：%s。改好参考再调用，不用重新确认方案。" % (title, hint)}
         return None
     todo = []
     if missing:
-        todo.append("先用 create_node(type=text) 写好%s（标题要带这几个字），按技能逐项写出判定和依据" %
-                    "、".join("「%s」" % m for m in missing))
+        if AGENT_SKILL_GATES.get(skill_id):
+            todo.append("先用 create_node(type=text) 写好%s（标题要带这几个字），按技能逐项写出判定和依据" %
+                        "、".join("「%s」" % m for m in missing))
+        else:
+            todo.append("先用 create_node(type=text 或 prompt) 把要交付的方案写成画布上的文本节点"
+                        "（标题写清「方案」，正文放提示词 / 张数 / 比例 / 镜头等要点），让用户能在画布上直接看到")
     if need_confirm:
         if state.get("answered_at") and not state.get("confirmed_at"):
-            todo.append("用户上次没有确认方案（回答：%s），按用户意见改分镜表后再用 ask_user 确认一次" %
+            todo.append("用户上次没有确认方案（回答：%s），按用户意见改方案节点后再确认一次" %
                         (state.get("answer") or "空"))
         else:
-            todo.append("再用 ask_user 把方案交给用户确认（选项至少有「按方案做」「先只做第一段试试」「我来改方案」），"
-                        "用户确认之前不生成任何图片和视频")
+            todo.append(_agent_skill_gate_ask_hint())
     counter = _AGENT_RUN_GATE_BLOCKS.get()
     if counter is None:
         counter = [0]
         _AGENT_RUN_GATE_BLOCKS.set(counter)
     counter[0] += 1
-    error = "技能「%s」的生成闸门：还不能生成。%s。不花钱的步骤（读视频、写分析、本机深度、审查）可以继续做。" % (
-        gate.get("title") or skill_id, "；".join(todo))
+    error = "技能「%s」的生成闸门：还不能生成。%s。不花钱的步骤（写节点、读画布、审查）可以继续做。" % (
+        title, "；".join(todo))
     if counter[0] >= 2:
-        error = ("本轮已被生成闸门拦下 %d 次：换提示词、换参数、换成别的生成工具都会被拦，不要再调用任何生成工具。"
-                 "下一步只能做上面缺的事（写节点 / ask_user）。" % counter[0]) + error
+        error = ("本轮已被生成闸门拦下 %d 次：换提示词、换参数、换成别的生成工具都会被拦。"
+                 "这一轮不要再调用任何生成工具，只能 create_node 写方案节点或返回 questions（问答卡）；"
+                 "缺哪一步就只补哪一步。" % counter[0]) + error
     return {"ok": False, "tool": tool_name, "code": "skill_gate_blocked", "status_code": 409, "error": error}
 
+
+_AGENT_SKILL_GATE_SOFT_BLOCK_CODES = ("skill_gate_blocked", "skill_source_missing")
+
+
+def _agent_skill_gate_blocked_code(result):
+    """生成闸门拦下的结果（不是真失败）：不能画成红色失败步骤。"""
+    return isinstance(result, dict) and str(result.get("code") or "") in _AGENT_SKILL_GATE_SOFT_BLOCK_CODES
+
+
+def _agent_step_failure_event(index, tool, result, error_text, code, retryable):
+    """步骤失败事件。闸门拦下不算失败步骤：返回 None，调用方不 emit（不出红卡 / 重试入口）。"""
+    if _agent_skill_gate_blocked_code(result):
+        return None
+    return {"index": index, "tool": tool, "ok": False, "error": error_text,
+            "code": code, "retryable": retryable,
+            # 工具明确在要参数 / 消歧义：模型改道即可，清单不当成真失败
+            "recoverable": bool(result.get("recoverable"))}
+
+
+def _agent_skill_gate_round_stop(canvas_id, round_results):
+    """本轮被生成闸门拦下（缺方案 / 只差确认）→ 结束本轮的收尾信息，不让整轮变成红色失败。
+
+    只差用户确认 → 服务端直接出确认卡；否则（例如方案节点还没落）如实说明缺什么，
+    附问答卡让用户点一下继续。参考图没锚上（skill_source_missing）是可改的提示，交给模型下一轮改，不在这里收尾。"""
+    if not any(isinstance(r, dict) and str(r.get("code") or "") == "skill_gate_blocked"
+               for r in (round_results or [])):
+        return None
+    canvas_id = str(canvas_id or "")
+    skill_id = str(_AGENT_RUN_SKILL_GATE.get() or "")
+    if not skill_id:
+        return None
+    confirm_skill = _agent_skill_gate_confirm_only(canvas_id) if canvas_id else ""
+    if confirm_skill:
+        summary, questions = _agent_skill_gate_confirm_card(confirm_skill)
+        _agent_skill_gate_record_ask(questions, summary)
+        return {"kind": "confirm", "status": "ok", "summary": summary, "questions": questions}
+    missing = []
+    if canvas_id:
+        try:
+            canvas = load_canvas(canvas_id)
+        except HTTPException:
+            canvas = {}
+        missing = _agent_skill_gate_missing(canvas, skill_id, canvas_id)
+    title = _agent_skill_gate_title(skill_id)
+    reason = ("还缺%s" % "、".join("「%s」" % m for m in missing)) if missing else "这轮生成还不满足技能要求"
+    summary = "「%s」的生成闸门把这轮生成拦下了：%s。先停在这里，没有再重试生成。" % (title, reason)
+    questions = [{"question": "接下来怎么继续？",
+                  "options": ["我现在按技能写方案节点", "我先自己改画布", "换个说法重来"],
+                  "recommended": "我现在按技能写方案节点"}]
+    return {"kind": "questions", "status": "ok", "summary": summary, "questions": questions}
 
 
 # ---------------------------------------------------------------------------
@@ -56442,7 +57511,7 @@ async def agent_generate_plan(canvas_id, instruction, context, provider="comfly"
         user_text += "\n请返回计划 JSON。"
         upstream_messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
         try:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, trust_env=provider_trust_env(provider_cfg),
+            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg),
                                          timeout=AI_REQUEST_TIMEOUT) as client:
                 req_body = {"model": mdl, "messages": upstream_messages}
                 if is_apimart_provider(provider_cfg):
@@ -56457,14 +57526,28 @@ async def agent_generate_plan(canvas_id, instruction, context, provider="comfly"
             last_detail = f"请求上游模型接口出错：{exc}"
             continue
         text = text_from_chat_response(raw)
-        json_text = _agent_extract_json(text)
-        if not json_text:
-            last_detail = f"模型返回的不是合法 JSON：{(text or '')[:200]}"
-            continue
-        try:
-            plan = _agent_json_loads(json_text)
-        except Exception as exc:
-            last_detail = f"JSON 解析错误：{exc}"
+        plan = None
+        detail = ""
+        for attempt in (0, 1):
+            json_text = _agent_extract_json(text)
+            if not json_text:
+                detail = f"模型返回的不是合法 JSON：{(text or '')[:200]}"
+            else:
+                try:
+                    plan = _agent_json_loads(json_text)
+                except Exception as exc:
+                    detail = f"JSON 解析错误：{exc}"
+                else:
+                    break
+            if attempt == 0:
+                # 模型这轮输出坏了先让它自修一次；修不好仍按原逻辑换下一个平台
+                try:
+                    text = await _agent_repair_json_once(selection, text, detail)
+                except AgentRunError as exc:
+                    detail = f"{detail}；JSON 自修复请求失败：{exc.message}"
+                    break
+        if plan is None:
+            last_detail = detail or "模型返回的不是合法 JSON"
             continue
         if not isinstance(plan, dict):
             last_detail = "模型返回的不是对象"
@@ -59927,6 +61010,10 @@ def _agent_thread_steps_from_history(history):
     for rec in history or []:
         if not isinstance(rec, dict):
             continue
+        if _agent_skill_gate_blocked_code(rec):
+            # 生成闸门拦下不是失败步骤：回放时不画红卡 / 不显示「重试这一步」。
+            # 模型在运行中的 history / results 里照样能看到闸门原文。
+            continue
         description = str(rec.get("description") or "")[:AGENT_THREAD_STEP_DESC_MAX]
         step = {"index": rec.get("index"), "tool": str(rec.get("tool") or ""),
                 "args": rec.get("args") if isinstance(rec.get("args"), dict) else {},
@@ -61545,7 +62632,7 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
     """一次非流式 HTTP 请求（单独抽出来，外层用总时长兜底）。"""
     async with httpx.AsyncClient(
             http2=False, verify=_SSL_CONTEXT,
-            trust_env=provider_trust_env(chat.get("provider_cfg")),
+            **provider_httpx_proxy(chat.get("provider_cfg")),
             timeout=_agent_chat_timeout()) as client:
         body = {"model": chat["model"], "messages": messages}
         body.update(think_fields)
@@ -62313,7 +63400,7 @@ async def _agent_run_stream_chat(chat, messages, tools=None):
                                               read=max(first_timeout, idle_timeout),
                                               write=30.0, pool=15.0)
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
-                                     trust_env=provider_trust_env(chat.get("provider_cfg")),
+                                     **provider_httpx_proxy(chat.get("provider_cfg")),
                                      timeout=stream_client_timeout) as client:
             async with chat_stream_with_think(client, f"{chat['base']}/chat/completions",
                                               chat["headers"], body, think_fields) as (response, _sent_body):
@@ -62458,7 +63545,7 @@ async def _agent_run_stream_text(chat, messages):
                                               read=max(first_timeout, idle_timeout),
                                               write=30.0, pool=15.0)
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
-                                     trust_env=provider_trust_env(chat.get("provider_cfg")),
+                                     **provider_httpx_proxy(chat.get("provider_cfg")),
                                      timeout=stream_client_timeout) as client:
             async with chat_stream_with_think(client, f"{chat['base']}/chat/completions",
                                               chat["headers"], body, think_fields) as (response, _sent_body):
@@ -62556,6 +63643,48 @@ async def _agent_run_json_chat(chat, messages):
         if message:
             _agent_stream_publish([{"type": _agent_stream.DELTA_CONTENT, "text": message}], counters)
     return text
+
+
+_AGENT_JSON_REPAIR_SYSTEM = "你是 JSON 修复器。"
+_AGENT_JSON_REPAIR_PROMPT = (
+    "下面这段内容本来应该是模型返回的一轮决策 JSON，但解析失败了：%s\n"
+    "请只输出修正后的合法 JSON，不要解释、不要代码围栏；若内容不完整请按原意补全。\n\n%s"
+)
+
+
+async def _agent_repair_json_once(chat, broken_text, error):
+    """决策 JSON 坏了：把坏原文（最多 2 万字）交回模型自修一次。
+
+    调用方保证最多一次（不递归）；复用 _agent_run_json_chat，上游 HTTP / 超时错误原样抛。"""
+    reason = str(getattr(error, "message", "") or error or "").strip()[:300]
+    broken = str(broken_text or "")[:20000]
+    print(f"[Agent] 决策 JSON 解析失败，让模型自修一次：{reason[:160]}", flush=True)
+    messages = [
+        {"role": "system", "content": _AGENT_JSON_REPAIR_SYSTEM},
+        {"role": "user", "content": _AGENT_JSON_REPAIR_PROMPT % (reason, broken)},
+    ]
+    return await _agent_run_json_chat(chat, messages)
+
+
+async def _agent_run_parse_round_with_repair(chat, text):
+    """JSON 决策入口：第一次 bad_model_json 先自修一次，仍失败才抛（带原始解析错误）。
+
+    只对 code=="bad_model_json" 生效，最多一次；provider_http_error 等原样抛。"""
+    try:
+        return _agent_run_parse_round(text)
+    except AgentRunError as exc:
+        if exc.code != "bad_model_json":
+            raise
+        first_error = str(exc.message or "")
+        repaired = await _agent_repair_json_once(chat, text, exc)
+        try:
+            return _agent_run_parse_round(repaired)
+        except AgentRunError as again:
+            if again.code != "bad_model_json":
+                raise
+            raise AgentRunError(
+                f"{again.message}（自修复后仍解析失败；原始错误：{first_error}）",
+                code="bad_model_json")
 
 
 async def _agent_raw_with_stream(chat, messages, tools):
@@ -62701,9 +63830,9 @@ async def _agent_run_decide(chat, system, user_content, canvas_id, tools_json_te
             if exc.code in ("provider_http_error", "provider_error"):
                 _AGENT_NATIVE_DENY.add(_agent_chat_vision_key(chat))
                 print(f"[Agent] {_agent_chat_vision_key(chat)} 不支持原生工具调用，改用 JSON 方式：{exc.message[:120]}")
-            return _agent_run_parse_round(text)
+            return await _agent_run_parse_round_with_repair(chat, text)
     text = await _agent_run_json_chat(chat, [{"role": "system", "content": system}, {"role": "user", "content": user_content}])
-    return _agent_run_parse_round(text)
+    return await _agent_run_parse_round_with_repair(chat, text)
 
 
 def _agent_v2_native_messages(messages, tools_json_text=""):
@@ -62775,9 +63904,9 @@ async def _agent_run_decide_v2(chat, messages, canvas_id, tools_json_text="", to
             if exc.code in ("provider_http_error", "provider_error"):
                 _AGENT_NATIVE_DENY.add(_agent_chat_vision_key(chat))
                 print(f"[Agent] {_agent_chat_vision_key(chat)} 不支持原生工具调用，改用 JSON 方式：{exc.message[:120]}")
-            return _agent_run_parse_round(text)
+            return await _agent_run_parse_round_with_repair(chat, text)
     text = await _agent_run_json_chat(chat, messages)
-    return _agent_run_parse_round(text)
+    return await _agent_run_parse_round_with_repair(chat, text)
 
 
 def _agent_run_persist_session(session, status, message, history, rounds, steps_executed,
@@ -62846,6 +63975,8 @@ def _agent_skill_prompt_block(skill_id):
     if usage:
         parts.append(usage)
     parts.append("—— 以下技能说明必须遵守 ——")
+    if page.get("platform_note"):
+        parts.append(page["platform_note"])
     parts.append(page["text"])
     if page.get("has_more"):
         titles = "、".join(item["title"] for item in (page.get("sections") or [])[:12])
@@ -62880,7 +64011,8 @@ def _agent_store_skill_manual(skill_ref):
         return ""
     pseudo = {"id": name, "name": name, "skill_prompt": body}
     page = _agent_skill_page_result(pseudo, limit=_agent_skill_read_budget_chars(), already_loaded=True)
-    manual = "【技能执行手册】\n" + page["text"]
+    manual = "【技能执行手册】\n" + (page.get("platform_note") + "\n" if page.get("platform_note") else "") \
+        + page["text"]
     if page.get("has_more"):
         manual += ("\n\n（技能正文共 %d 字，这里只给了前 %d 字；继续读调用 activate_skill(name=\"%s\", "
                    "offset=%d)，按章节读调用 read_skill(name=\"%s\", section=\"章节标题\")）"
@@ -65871,6 +67003,8 @@ async def _agent_run_producer(req, queue, bus=None):
     chat = req["chat"]
     run_chat_token = _AGENT_RUN_CHAT.set(chat)      # 反图优先用本次 run 的对话模型读图
     if canvas_run:
+        # 默认闸门只在协作档生效（托管 / 自动推进保持「不先反问」）；显式闸门不看这个开关
+        _AGENT_RUN_SKILL_GATE_ON.set(_agent_skill_gate_autonomy_on(_agent_run_autonomy(req)))
         _agent_skill_gate_begin(ctx, instruction)
     _AGENT_BEAT_RUN.set(str(req.get("renderer") or "") == "beat")
     max_steps = _agent_run_normalize_max_steps(req.get("max_steps"))
@@ -65968,6 +67102,8 @@ async def _agent_run_producer(req, queue, bus=None):
     # 阶段四·3：挂起 / 恢复（开关关闭时 suspended 一直 False，行为与现状逐字一致）
     suspended = False
     waiting_user_marker = False
+    # 闸门收尾的问答卡：等 finally 把整段消息拼完再附在最后，避免被「失败记录」等尾注挡在后面
+    gate_questions_pending = None
     resume_state = (req.get("_resume_state")
                     if (_agent_v2_runstate_enabled() and isinstance(req.get("_resume_state"), dict))
                     else None)
@@ -66787,6 +67923,22 @@ async def _agent_run_producer(req, queue, bus=None):
                                               "units": units, "description": step["description"]})
                     continue
                 resolved_args = _agent_fill_batch_table_inputs(tool, resolved_args, results)
+                # 技能闸门在出 step_start 之前先判：拦下的生成不是失败步骤，也不给前端留一个一直转圈的步骤。
+                # 这里拦下就直接 continue，不会再进 agent_execute_step 重复扣一次闸门计数。
+                gate_block = _agent_skill_gate_check(tool, resolved_args)
+                if gate_block:
+                    gate_error = str(gate_block.get("error") or "技能生成闸门拦下了这一步")
+                    gate_code = str(gate_block.get("code") or "skill_gate_blocked")
+                    fail_counts[signature] = fail_counts.get(signature, 0) + 1
+                    history.append({"index": index, "tool": tool, "args": resolved_args, "ok": False,
+                                    "description": description, "error": gate_error, "code": gate_code,
+                                    "retryable": False, "duration_ms": 0})
+                    _v2_add_result(rounds, tool, resolved_args, False, error=gate_error, code=gate_code,
+                                   description=description)
+                    results.append(gate_block)
+                    last_error = f"第 {rounds} 轮第 {index} 步（{tool}）被生成闸门拦下：{gate_error}（code={gate_code}）"
+                    ctx.record_step(index, tool, description, False, error=gate_error)
+                    continue
                 emit("step_start", {"index": index, "tool": tool, "args": resolved_args,
                                     "description": description,
                                     "command": _agent_command_preview(tool, resolved_args)})
@@ -66881,27 +68033,23 @@ async def _agent_run_producer(req, queue, bus=None):
                                    description=description)
                     last_error = f"第 {rounds} 轮第 {index} 步（{tool}）失败：{error_text}（code={code}）"
                     ctx.record_step(index, tool, description, False, error=error_text)
-                    emit("step_result", {"index": index, "tool": tool, "ok": False, "error": error_text,
-                                         "code": code, "retryable": retryable,
-                                         # 工具明确在要参数 / 消歧义：模型改道即可，清单不当成真失败
-                                         "recoverable": bool(result.get("recoverable"))})
+                    failure_event = _agent_step_failure_event(index, tool, result, error_text, code, retryable)
+                    if failure_event:
+                        emit("step_result", failure_event)
             _agent_timing_log("tools", run_id, rounds,
                               (time.monotonic() - round_tools_started) * 1000.0, chat.get("model"))
             if budget_blocked:
                 break               # 已经发过 budget_required，本轮到此为止
-            # 技能闸门：本轮生成被拦、而且只差用户确认 → 服务端直接出确认卡结束本轮（实测模型被拦后只会换提示词重试）
-            if any(isinstance(r, dict) and r.get("code") == "skill_gate_blocked"
-                   for r in results[round_results_start:]):
-                gate_skill = _agent_skill_gate_confirm_only(str(context_id or ""))
-                if gate_skill:
-                    gate_title = (AGENT_SKILL_GATES.get(gate_skill) or {}).get("title") or gate_skill
-                    summary_text = ("「%s」的分析和分镜已经写在画布上（「产品结构对比」「分镜表」节点）。"
-                                    "生成要花额度，先请你确认方案。" % gate_title)
-                    _agent_skill_gate_record_ask(_AGENT_SKILL_GATE_CONFIRM_QUESTIONS, summary_text)
-                    emit("message", {"text": summary_text})
-                    status = "ok"
-                    message = _agent_message_with_questions(summary_text, _AGENT_SKILL_GATE_CONFIRM_QUESTIONS)
-                    break
+            # 技能闸门：本轮生成被拦 → 不当成失败步骤。只差确认就出确认卡；
+            # 否则（例如方案节点还没落）结束本轮 run（status=ok）并附问答卡，别让模型反复换参数重试生成。
+            gate_stop = _agent_skill_gate_round_stop(str(context_id or ""), results[round_results_start:])
+            if gate_stop:
+                emit("message", {"text": gate_stop.get("summary") or ""})
+                status = gate_stop["status"]
+                message = gate_stop.get("summary") or ""
+                gate_questions_pending = gate_stop.get("questions") or None
+                waiting_user_marker = True
+                break
             # BEAT：本轮交给画布跑的节点，等它们出结果（或失败）再进下一轮，模型才能看到结果接着做
             def _queued(obj, depth=0):
                 # canvas_cli 会把工具结果再包一层：往里找两层
@@ -67147,6 +68295,9 @@ async def _agent_run_producer(req, queue, bus=None):
                 parts.append("失败记录：" + "；".join(step_fail_notes[-4:]))
             final_message = " ".join(p for p in parts if p).strip() or \
                 f"Agent 运行结束：执行 {steps_executed} 步，共 {rounds} 轮"
+            if gate_questions_pending:
+                # 问答卡固定在最后：面板按回复末尾的 novai-questions 块渲染
+                final_message = _agent_message_with_questions(final_message, gate_questions_pending)
             if runstate_on:
                 _agent_run_state_update(
                     run_id,
@@ -67276,7 +68427,8 @@ async def _agent_run_producer(req, queue, bus=None):
             queue.put_nowait(None)
 
 
-# --- Codex 常驻引擎接线：/api/agent/run 默认走 Codex，找不到程序 / 启动失败 / 握手失败回落内置 ---
+# --- 引擎接线：/api/agent/run 默认走内置循环；显式 NOVAI_AGENT_ENGINE=codex 才走 Codex，
+# 找不到程序 / 启动失败 / 握手失败回落内置 ---
 # 引擎模块不 import main：这里把总线、运行登记、令牌与设置一次性注入；运行相关的
 # 审批 / 中断路由在 server/routes/agent_engine.py，启动时 include_router。
 from server.agent_engine import locks as _agent_locks
@@ -67320,6 +68472,13 @@ _agent_engine_manager.bind(
     tidy_layout=lambda req, bus: _agent_codex_tidy_layout(req, bus),
     # 用户可见回复清洗：运行开始 / done 前各读一次画布的「节点 id → 标题」
     canvas_id_titles=lambda canvas_id: _agent_reply_id_titles(canvas_id),
+    # 技能闸门：Codex 的确认卡是回复里的 novai-questions 块，收尾时据此记「已问过方案」；
+    # 运行结束清掉 run 登记。legacy 引擎的同类逻辑在 _agent_run_producer 里。
+    skill_gate_questions=lambda run_id, text: _agent_skill_gate_note_questions(run_id, text),
+    skill_gate_end=lambda run_id: _agent_skill_gate_run_end(run_id),
+    skill_gate_inherit=lambda parent_run_id, run_id: _agent_skill_gate_run_inherit(parent_run_id, run_id),
+    # 引擎状态里的 codex.detail：codex_not_found 时换成安全摘要（不暴露 URL / 路径）
+    component_summary=_agent_component_missing_summary,
     log=lambda text: print(text, flush=True),
 )
 
@@ -67486,6 +68645,7 @@ async def agent_run(payload: AgentRunRequest, request: Request):
     # C1/C2：记下这次运行的模型窗口与指令（Codex 的 MCP 子进程没有 _AGENT_RUN_CHAT，只能按 run_id 找回）
     _agent_run_skill_context_remember(run_id, chat, instruction)
     # C4：用户选了技能（skill_id / 市场 skill_ref / 面板技能胶囊）时，事件流先给一行「正在按《xxx》执行」
+    inline_name = ""
     if payload.skill_prompt:
         inline_name = _agent_inline_skill_register(payload.skill_name or "面板技能", payload.skill_prompt, run_id)
         _agent_run_skill_record(run_id, inline_name, payload.skill_name or inline_name)
@@ -67500,13 +68660,19 @@ async def agent_run(payload: AgentRunRequest, request: Request):
                 ref_name = ref[len(prefix):].strip()
                 break
         _agent_run_skill_record(run_id, ref_name, ref_name)
+    # Codex 的工具调用走 MCP（每次请求只带 X-Novai-Run-Id）：运行级挂闸门并登记，
+    # beat-tools 路由据此恢复画布 / 技能上下文；legacy 回落时 producer 会再按 ctx 挂一次（幂等）。
+    _agent_skill_gate_run_begin(run_id, canvas_id, instruction, skill_id,
+                                payload.skill_name or inline_name, payload.skill_ref or "",
+                                bus.get("autonomy") or "collab")
     if _agent_v2_autonomy_enabled():
         _agent_run_state_write(run_id, {"run_id": run_id, "canvas_id": canvas_id,
                                         "autonomy": bus["autonomy"],
                                         "budget": req.get("budget") or {},
                                         "updated_at": time.time()})
     # 驱动放到后台任务里跑：连接断开不取消它，否则断流恢复根本等不到后续事件。
-    # 默认 Codex（常驻 app-server），不可用 / 启动失败时引擎自己发 engine_fallback 并回落内置循环。
+    # 默认内置循环；显式 NOVAI_AGENT_ENGINE=codex 才走 Codex，不可用 / 启动失败时引擎自己发
+    # engine_fallback 并回落内置循环。
     bus["task"] = asyncio.create_task(_agent_engine_manager.drive_run(req, bus))
     headers = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no",
                # 连接还没收到 run_start 就断了时，前端也能拿到 run_id 去续传
@@ -68108,11 +69274,16 @@ async def agent_regenerate(payload: AgentRegenerateRequest, request: Request):
 # --- T05 素材路由接入（依赖全部定义完后才 bind）---
 from server.routes.deps import deps as _deps
 _deps.bind(
+    # 助手组件状态 / 手动安装（设置页「安装 / 修复」；路由模块不 import main）
+    AGENT_COMPONENT_STATUS=codex_component_status,
+    AGENT_COMPONENT_INSTALL=start_codex_component_install,
     # 24 个常量（21 个快照 + 3 个 getter）
     _DATA_ROOT=_DATA_ROOT, BASE_DIR=BASE_DIR, OUTPUT_DIR=OUTPUT_DIR, ASSETS_DIR=ASSETS_DIR,
     ASSET_LIBRARY_DIR=ASSET_LIBRARY_DIR, CANVAS_DIR=CANVAS_DIR, CONVERSATION_DIR=CONVERSATION_DIR,
     STATIC_DIR=STATIC_DIR, WORKFLOW_DIR=WORKFLOW_DIR, DATA_DIR=DATA_DIR, MEDIA_PREVIEW_DIR=MEDIA_PREVIEW_DIR,
     _SSL_CONTEXT=_SSL_CONTEXT, _TRUST_ENV=_TRUST_ENV, AVATAR_SUPPORTED_PLATFORMS=AVATAR_SUPPORTED_PLATFORMS,
+    # 媒体下载/上传路由（素材导入、分享媒体本机化、页面导入、社区发布包）也用同一份显式代理口径
+    provider_httpx_proxy=provider_httpx_proxy,
     VOLCENGINE_DEFAULT_PROJECT_NAME=VOLCENGINE_DEFAULT_PROJECT_NAME, VIDEO_POLL_TIMEOUT=VIDEO_POLL_TIMEOUT,
     PROMPT_BUILTIN_CATEGORY_IDS=PROMPT_BUILTIN_CATEGORY_IDS, SHARED_FOLDERS_LOCK=SHARED_FOLDERS_LOCK,
     SHARED_MEDIA_EXTS=SHARED_MEDIA_EXTS, DEFAULT_STORAGE_DIRS=DEFAULT_STORAGE_DIRS, STORAGE_IMAGE_EXTS=STORAGE_IMAGE_EXTS,
@@ -68282,6 +69453,9 @@ _deps.bind(
     load_api_providers=load_api_providers,
     get_primary_provider_id=get_primary_provider_id,
     resolve_chat_provider=resolve_chat_provider,
+    # 助手出网（/v1/chat/completions、/v1/responses 的上游请求）与这里同口径：
+    # 按平台 use_proxy 显式代理 / 直连，不再让 httpx 的 trust_env 去解析 NO_PROXY。
+    provider_httpx_proxy=provider_httpx_proxy,
     # /v1/responses 的推理参数要按「平台 + 单模型覆盖」判定实际协议，复用同一份解析
     effective_protocol=effective_protocol,
     is_apimart_provider=is_apimart_provider,
@@ -68345,6 +69519,9 @@ _deps.bind(
     AGENT_LOCAL_IMAGE_EXTS=LOCAL_IMAGE_IMPORT_EXTS,
     AGENT_BEAT_DEFER_GEN=_AGENT_BEAT_DEFER_GEN,
     AGENT_MANAGED_SPEND_BLOCK=_agent_managed_spend_block,
+    # 技能生成闸门：beat-tools 每次请求按 run_id 恢复画布 / 技能上下文（Codex 没有 legacy producer 的上下文）
+    AGENT_SKILL_GATE_ENTER=_agent_skill_gate_context_enter,
+    AGENT_SKILL_GATE_EXIT=_agent_skill_gate_context_exit,
 )
 from server.routes.agent_beat_tools import router as _agent_beat_tools_router
 app.include_router(_agent_beat_tools_router)

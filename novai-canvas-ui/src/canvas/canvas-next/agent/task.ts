@@ -202,6 +202,13 @@ export function taskToolSteps(snapshot: AgentTaskSnapshot): ToolStep[] {
     else if (/succeeded|verification_passed|verification_applied/.test(type)) step.state = "done";
     else if (/denied|blocked|failed|abandoned|revoke|not_applied|unknown_effect/.test(type)) step.state = "error";
   }
+  // 任务已经结束却还在「进行中 / 待执行」的步骤（生成被闸门拦下、运行中断、占位行没等到结果）：
+  // 不再按运行中渲染，否则整条处理过程会一直转圈、收起态也永远显示「正在做」。
+  if (TASK_UI_SETTLED.has(String(snapshot.status || ""))) {
+    for (const step of steps) {
+      if (step.state === "run" || step.state === "wait") step.state = "skip";
+    }
+  }
   return steps;
 }
 
@@ -259,6 +266,12 @@ export function taskChecklist(snapshot: AgentTaskSnapshot): TaskChecklistItem[] 
             item.state = (payload as { recoverable?: unknown }).recoverable === true ? "info" : "failed";
         }
     }
+    // 任务已经结束：没等到结果的步骤回到「待办」，别在清单里一直转圈
+    if (TASK_UI_SETTLED.has(String(snapshot.status || ""))) {
+        for (const item of items) {
+            if (item.state === "run") item.state = "todo";
+        }
+    }
     return items;
 }
 
@@ -310,6 +323,12 @@ export function taskReviews(snapshot: AgentTaskSnapshot): AgentReview[] {
   });
 }
 
+/** worker 事件里的 started_at / ended_at 是 epoch 秒；0 / 非数字 = 没有这个时间，返回 0 不硬编 */
+function epochMs(value: unknown): number {
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0;
+}
+
 /** 多 agent（worker 事件）：按 id 归并，同一 agent 后来的行覆盖前面的；没有事件返回空数组 */
 export function taskWorkers(snapshot: AgentTaskSnapshot): AgentWorker[] {
   const out: AgentWorker[] = [];
@@ -322,12 +341,21 @@ export function taskWorkers(snapshot: AgentTaskSnapshot): AgentWorker[] {
     const id = String(payload.id || payload.worker_id || "").trim() || "worker:" + out.length;
     const progressRaw = Number(payload.progress);
     const progress = Number.isFinite(progressRaw) ? Math.max(0, Math.min(100, progressRaw <= 1 ? progressRaw * 100 : progressRaw)) : undefined;
+    // 后端 worker_event 的 started_at / ended_at 是 epoch 秒（没开始 / 没结束时为 0）：面板据此算「已用时」，
+    // 不拿本地收到快照的时间冒充满打满算的开工时间。
+    const startedAt = epochMs(payload.started_at);
+    const endedAt = epochMs(payload.ended_at);
     const row: AgentWorker = {
       id,
       title: String(payload.title || payload.name || "").trim() || "工作 agent",
       status: String(payload.status || "").trim(),
       line: String(payload.line || "").trim(),
       ...(progress === undefined ? {} : { progress }),
+      ...(String(payload.stage || "").trim() ? { stage: String(payload.stage || "").trim() } : {}),
+      ...(String(payload.reason || "").trim() ? { reason: String(payload.reason || "").trim() } : {}),
+      ...(startedAt ? { startedAt } : {}),
+      ...(endedAt ? { endedAt } : {}),
+      ...(String(payload.error || "").trim() ? { error: String(payload.error || "").trim() } : {}),
     };
     const hit = byId.get(id);
     if (hit) { Object.assign(hit, row); continue; }
@@ -493,7 +521,7 @@ export function modelShortName(ref: string): string {
 /** 退回旧版引擎的原因：只认后端给的 reason 代码，detail 可能带内部组件名，不直接展示 */
 const FALLBACK_REASON_TEXT: Record<string, string> = {
   forced_legacy: "已在设置里切换为旧版",
-  codex_not_found: "缺少新版助手组件",
+  codex_not_found: "助手组件未就绪，请在设置里安装或修复",
   codex_home_failed: "新版助手准备失败",
   codex_spawn_failed: "新版助手启动失败",
   codex_handshake_failed: "新版助手连接失败",

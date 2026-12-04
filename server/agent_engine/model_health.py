@@ -57,6 +57,23 @@ _NON_CAPABILITY_HINTS = (
     "unauthorized", "401", "forbidden", "403", "502", "503", "504", "500",
     "econnreset", "connection", "network", "用户中断", "cancelled", "canceled", "aborted",
 )
+# NOVAI 自己的本地/运行令牌被拒：既不是上游、也不是 key、更不是模型的问题，是这次运行
+# 已经结束（或助手会话被回收）。单独归一类，避免气泡把「运行已结束」说成「模型没权限」。
+_SESSION_HINTS = (
+    "invalid local token", "invalid api key", "运行已结束或模型令牌已失效",
+    "运行令牌不能用于旧工具接口", "run_not_active",
+)
+# 本机 httpx 客户端造不出来（NO_PROXY 里写 [::1]，httpx 0.28 解析即抛 InvalidURL）：
+# 请求根本没发出去，既不是上游、也不是模型的问题，气泡要说「本机代理设置有问题」。
+_LOCAL_PROXY_HINTS = (
+    "invalidurl", "invalid port", "no_proxy", "[::1]", "本机代理设置",
+)
+# 模型这次吐出的决策 JSON 自己坏了（截断 / 缺逗号 / 不是 JSON）：不是网络、也不是能力问题。
+# 这些措辞只来自 NOVAI 自己的解析失败提示，所以放在「网络 / 限流」排除之前判断——
+# 坏 JSON 正文里可能出现 connection / timeout 这类词，不能被误判成网络问题。
+_MODEL_OUTPUT_HINTS = (
+    "json 解析失败", "不是合法 json", "返回的不是 json", "方案解析不了",
+)
 _PLATFORM_HINTS = (
     "402", "403", "欠费", "overdue", "quota", "余额", "insufficient", "forbidden",
 )
@@ -98,11 +115,17 @@ def path() -> str:
 
 
 def classify_failure(status: Any, message: Any) -> str:
-    """一次失败属于哪一类："" / "capability" / "platform" / "model"。
+    """一次失败属于哪一类："" / "capability" / "platform" / "model" / "session" / "local_proxy" / "model_output"。
 
     · capability：上游说这个模型不支持工具 / 不支持某参数 / 模型不存在 —— 只有这类才写健康标记；
     · platform：平台欠费 / 额度不足 / 402 / 403 —— 不是模型的锅，不写标记（换 key 就好）；
     · model：401 这类单模型的权限 / 不存在 —— 也不写标记（可能是 key 权限，不一定是能力）；
+    · session：NOVAI 自己的运行令牌被拒（运行已结束 / 会话被回收）—— 也不写标记，
+      气泡话术是「重新发一次」，不是「换模型 / 换 key」；
+    · local_proxy：本机 httpx 客户端造不出来（NO_PROXY 含 [::1] 等）—— 请求没发出去，
+      气泡话术是「检查代理设置 / 清理 NO_PROXY」，也不是「网络或上游不太稳定」；
+    · model_output：模型这次返回的决策 JSON 坏了（截断 / 缺逗号 / 不是 JSON）—— 也不是网络，
+      气泡话术是「格式不完整，重试一次通常就好」；不写标记（修好 JSON 就行，不是能力问题）；
     · ""：网络、超时、429、5xx、用户中断 —— 不记。
 
     参数 message 可以是上游报错正文，也可以是整段事件 JSON 里的任意文本。
@@ -115,6 +138,16 @@ def classify_failure(status: Any, message: Any) -> str:
         code = int(str(status or "").strip())
     except (TypeError, ValueError):
         code = 0
+    # NOVAI 自己的令牌被拒（/v1/responses 401）：运行已结束，先归 session，别再往下判成
+    # 「这个模型没权限」——那会把用户引到换 key / 换模型上。
+    if any(hint in low for hint in _SESSION_HINTS):
+        return "session"
+    # 本机代理 / 客户端构造失败：请求没发出去，别归成「网络或上游不太稳定」
+    if any(hint in low for hint in _LOCAL_PROXY_HINTS):
+        return "local_proxy"
+    # 模型输出自己坏了：不是网络、不是能力，重试一次通常就好
+    if any(hint in low for hint in _MODEL_OUTPUT_HINTS):
+        return "model_output"
     # 用户中断 / 网络 / 限流：先排除（这些文本里也可能出现 not supported）
     if any(hint in low for hint in _NON_CAPABILITY_HINTS):
         # 例外：401/403/402 明确是账号/额度问题，归到 platform / model，不写标记
@@ -381,12 +414,19 @@ def suggestion_for(model: Any, now: Optional[float] = None) -> Dict[str, Any]:
 
 
 def failure_sentence(kind: Any, model: Any = "") -> str:
-    """非能力类失败给用户的一句话（气泡用）；不带 HTTP 码、不带上游 JSON。"""
+    """非能力类失败给用户的一句话（气泡用）；不带 HTTP 码、不带上游 JSON；model_output 也不说成网络问题。"""
     label = str(model or "").split("::")[-1].strip() or "这个模型"
     value = str(kind or "").strip()
+    if value == "session":
+        return "这次运行已经结束了（或助手会话被回收），重新发一次就好；不用改模型或 key。"
     if value == "platform":
         return "这一轮没跑通：平台那边拒绝了（额度或权限问题），换一把 key 或稍后再试。"
     if value == "model":
         return "这一轮没跑通：%s 没有权限（可能是这把 key 的权限配置）。" % label
+    if value == "local_proxy":
+        return ("这一轮没跑通：本机代理设置有问题（NO_PROXY 含 [::1] 等写法会让请求在发出去之前就失败）。"
+                "请到 设置 → 网络 → 使用系统代理 检查，或清理 NO_PROXY 后重试。")
+    if value == "model_output":
+        return "这一轮没跑通：模型这次返回的内容格式不完整（不是网络问题），重试一次通常就好。"
     return "这一轮没跑通：网络或上游不太稳定，稍后再试一次。"
 

@@ -26,10 +26,10 @@ python tools/agent_eval/agent_eval.py --source-data "<数据目录>" --cases ang
 要比较两个引擎，先各自用独立端口 + 独立数据目录起后端，再用 `--base-url` 走真实 HTTP：
 
 ```bash
-# Codex：不设 NOVAI_AGENT_ENGINE（默认引擎）
-NOVAI_PORT=3921 NOVAI_DATA_DIR=/tmp/novai-eval-codex python3 main.py
+# Codex：显式启用（2026-12 软回退后默认引擎是 legacy）
+NOVAI_PORT=3921 NOVAI_DATA_DIR=/tmp/novai-eval-codex NOVAI_AGENT_ENGINE=codex python3 main.py
 
-# legacy：强制内置引擎
+# legacy：默认就是内置引擎（显式写上更直观）
 NOVAI_PORT=3922 NOVAI_DATA_DIR=/tmp/novai-eval-legacy NOVAI_AGENT_ENGINE=legacy python3 main.py
 
 python3 tools/agent_eval/agent_eval.py --base-url http://127.0.0.1:3921 \

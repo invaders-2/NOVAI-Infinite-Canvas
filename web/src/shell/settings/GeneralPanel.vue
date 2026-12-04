@@ -1,7 +1,7 @@
 <script setup>
 // 通用：窗口行为 / 启动 / 数据目录 / 存储与缓存 / 语音转写 / 更新
 // 语音转写是本次新增卡（旧外壳 /legacy 的设置弹窗没有这一项）
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
 import SetCard from './SetCard.vue';
 import SetRow from './SetRow.vue';
 import NvSwitch from '../../components/NvSwitch.vue';
@@ -11,7 +11,7 @@ import { toast } from '../../lib/store.js';
 import { pyApi, getGeneralSettings } from '../../lib/env.js';
 import { upd, setSource } from '../../lib/update.js';
 import { formatBytes } from '../../lib/format.js';
-import { engineStatusView } from './engineStatus.js';
+import { engineStatusView, componentRepairView, componentInstallMessage, componentInstallLabel } from './engineStatus.js';
 
 const KEY = 'studio_general_settings';
 const g = reactive({ closeToTray: true, showTray: true, autoStart: false, restoreWindow: true, autoCheckUpdate: true });
@@ -382,15 +382,119 @@ function setWorkerLimit(value) {
         '已调整同时运行的 agent 上限');
 }
 
-/* 引擎状态：打开设置页拉一次；接口不可用就静默不显示，不弹错 */
+/* 引擎状态：打开设置页拉一次；接口不可用就静默不显示，不弹错。
+   组件缺失（codex_not_found）时再拉组件状态，给出「安装 / 修复」入口；安装期间轮询。 */
 const engineState = ref(null);
+const repair = reactive({ loading: false, status: null, installing: false, hint: '', error: '', done: '' });
+const repairView = computed(() => componentRepairView(repair.status));
+const repairLabel = computed(() => componentInstallLabel(repairView.value));
+const repairStateText = computed(() => {
+    if (repair.loading && !repair.status) return '正在读取组件状态…';
+    if (!repair.status) return '读取不到组件状态；直接点「安装 / 修复」也会尝试下载。';
+    const view = repairView.value;
+    if (view.running) return '正在安装助手组件…';
+    const parts = [view.installed
+        ? ('已安装' + (view.installedVersion ? ' ' + view.installedVersion : ''))
+        : '未安装'];
+    if (view.bundled) parts.push('随包组件' + (view.bundledVersion ? ' ' + view.bundledVersion : '') + ' 可用');
+    if (view.installed && view.sourceLabel) parts.push('来源 ' + view.sourceLabel);
+    return parts.join(' · ');
+});
+let repairTimer = null;
+
+function stopRepairPolling() {
+    if (repairTimer) { clearInterval(repairTimer); repairTimer = null; }
+}
+function startRepairPolling() {
+    if (repairTimer) return;
+    repairTimer = setInterval(pollRepair, 3000);
+}
+
+async function refreshComponentStatus() {
+    repair.loading = true;
+    try {
+        const r = await fetch('/api/agent/engine/component/status', { headers: { Accept: 'application/json' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        repair.status = await r.json();
+        const view = componentRepairView(repair.status);
+        if (view.running) {
+            repair.installing = true;
+            repair.hint = '正在下载并安装，通常需要几分钟；完成后会自动启用，不用重启。';
+            startRepairPolling();
+        } else if (repair.installing) {
+            repair.installing = false;
+            stopRepairPolling();
+            if (view.available || view.installed) {
+                repair.hint = '';
+                repair.error = '';
+                repair.done = '助手组件已就绪，新引擎已启用';
+                toast('助手组件已就绪', { icon: 'check' });
+                await refreshEngineState();
+            } else if (view.lastFailed) {
+                repair.hint = '';
+                repair.error = '安装没有完成：' + view.lastReason + '。可以再试一次。';
+            }
+        }
+    } catch (e) {
+        repair.status = null;
+    } finally {
+        repair.loading = false;
+    }
+}
+
+async function pollRepair() {
+    if (!repair.installing) { stopRepairPolling(); return; }
+    await refreshComponentStatus();
+}
+
+async function installComponent() {
+    if (repair.installing) return;
+    repair.installing = true;
+    repair.error = '';
+    repair.done = '';
+    repair.hint = '正在启动安装…';
+    try {
+        const r = await fetch('/api/agent/engine/component/install', { method: 'POST', headers: { Accept: 'application/json' } });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error((data && data.detail) || ('HTTP ' + r.status));
+        repair.hint = componentInstallMessage(data);
+        if (data.status) repair.status = data.status;
+        const view = componentRepairView(repair.status);
+        if (view.running || data.started === true) { startRepairPolling(); return; }
+        repair.installing = false;
+        if (String(data.reason || '') === 'no_manifest') {
+            repair.hint = '';
+            repair.error = '没有可用的组件下载源，请检查网络后重试。';
+            return;
+        }
+        if (view.installed || data.already_installed) {
+            repair.done = '助手组件已就绪';
+            await refreshEngineState();
+            return;
+        }
+        repair.error = '没有开始安装，请稍后重试。';
+    } catch (e) {
+        repair.installing = false;
+        repair.hint = '';
+        repair.error = '启动安装失败，请稍后重试。';
+        toast('启动安装失败，请稍后重试', { danger: true, icon: 'alert' });
+    }
+}
+
 async function refreshEngineState() {
     try {
         const r = await fetch('/api/agent/engine/status', { headers: { Accept: 'application/json' } });
         if (!r.ok) throw new Error('HTTP ' + r.status);
         engineState.value = engineStatusView(await r.json());
-    } catch (e) { engineState.value = null; }
+    } catch (e) {
+        engineState.value = null;
+        stopRepairPolling();
+        return;
+    }
+    if (engineState.value && engineState.value.needsComponent) await refreshComponentStatus();
 }
+
+onUnmounted(stopRepairPolling);
 
 /* 联网代理：画布助手的 web_search / fetch_url 走哪条线路。auto = 由后端读系统代理，
    direct = 不走代理，url = 自定义地址（存后端 settings.json，所有客户端共用）。
@@ -602,6 +706,26 @@ onMounted(() => {
                 <span v-if="engineState.reason"> · {{ engineState.reason }}</span>
             </p>
         </SetCard>
+        <SetCard v-if="engineState && engineState.needsComponent" title="助手组件未就绪" desc="新版助手需要一份独立的运行组件；可以在这里安装或修复，完成后自动启用，不用重启。">
+            <SetRow label="当前状态" :desc="repairStateText">
+                <span class="asr-badge" :class="repairView.installed ? 'user' : 'env'" data-engine-component-state>
+                    {{ repairView.installed ? '已安装' : '未安装' }}
+                </span>
+            </SetRow>
+            <SetRow v-if="repairView.lastFailed" label="上次安装" :desc="'没有完成：' + repairView.lastReason + '；可以再试一次'">
+                <span class="muted">失败</span>
+            </SetRow>
+            <SetRow label="安装" desc="会下载并校验助手组件；安装期间旧版助手照常可用">
+                <button type="button" class="nv-btn sm primary" :disabled="repair.installing || repairView.running" data-engine-component-install @click="installComponent">
+                    <span v-if="repair.installing || repairView.running" class="spin sm"></span>
+                    <NvIcon v-else name="download" />
+                    {{ repair.installing ? '正在安装…' : repairLabel }}
+                </button>
+            </SetRow>
+            <p v-if="repair.hint" class="engine-repair-note" data-engine-component-hint>{{ repair.hint }}</p>
+            <p v-if="repair.error" class="engine-repair-note error" data-engine-component-error role="alert">{{ repair.error }}</p>
+            <p v-if="repair.done" class="engine-repair-note done" data-engine-component-done>{{ repair.done }}</p>
+        </SetCard>
         <SetCard title="画布助手联网" desc="默认关闭。开启后仅允许搜索公开网页和读取网页正文，不允许访问内网或执行代码。">
             <SetRow label="允许联网搜索" desc="开启后画布助手可使用 web_search 和 fetch_url；MCP 与生成接口不受影响">
                 <NvSwitch :model-value="webAccess" label="允许画布助手联网搜索" @update:model-value="saveWebAccess" />
@@ -684,6 +808,9 @@ onMounted(() => {
 .path { flex: 1; min-width: 0; height: 32px; padding: 0 12px; border-radius: var(--radius-md); background: var(--solid); display: flex; align-items: center; font: 400 12px/1 var(--font-mono); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .muted { color: var(--ink-4); font-size: 12px; }
 .engine-state { margin: 10px 0 0; padding: 0 2px; color: var(--ink-3); font: 400 11.5px/1.6 var(--font-sans); }
+.engine-repair-note { margin: 10px 0 0; padding: 0 2px; color: var(--ink-3); font: 400 11.5px/1.6 var(--font-sans); word-break: break-word; }
+.engine-repair-note.error { color: var(--danger); }
+.engine-repair-note.done { color: var(--ink-2); }
 .loc-badge { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 8px; background: var(--solid); font: 400 11.5px/1 var(--font-sans); color: var(--ink-2); }
 .loc-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-4); }
 .loc-badge.config::before { background: var(--accent); }

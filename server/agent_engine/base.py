@@ -2,8 +2,9 @@
 """AgentEngine：Codex app-server 与内置循环共用的一套接口。
 
 为什么要有这层：
-- /api/agent/run 现在默认走 Codex（常驻 app-server），找不到程序 / 启动失败 / 握手失败时
-  自动回落到原来的内置循环；两条路产生同一批任务事件，前端不需要区分引擎。
+- /api/agent/run 默认走内置循环；显式 NOVAI_AGENT_ENGINE=codex 才启用 Codex（常驻
+  app-server），找不到程序 / 启动失败 / 握手失败时自动回落到内置循环；
+  两条路产生同一批任务事件，前端不需要区分引擎。
 - 以后接 opencode / Claude Code 时只加一个实现，不改路由与总线。
 
 事件口径：引擎只允许产出「现有任务总线」认识的名称（THOUGHT / MESSAGE / STEP_START ...），

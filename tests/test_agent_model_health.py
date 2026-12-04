@@ -57,6 +57,102 @@ class HealthStoreTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(model_health.classify_failure(400, text), want)
 
+    def test_real_2026_12_02_failure_is_capability(self):
+        """2026-12-02 两轮失败的真实报文（含 Codex 的 stream disconnected 前缀）。
+
+        证据：agent_threads/7ab8b3f067c845959f2ee14db0ede070.json 里 run_053e1cd513ae4c0b /
+        run_f209311044334167 的 error_detail；上游点名 param=reasoning_effort。
+        """
+        real = (
+            "NOVAI 运行失败：stream disconnected before completion: 上游接口错误（HTTP 400）："
+            r'''{"error":{"message":"Function tools with reasoning_effort are not supported for '''
+            r'''gpt-6.2-astra in /v1/chat/completions. To use function tools, use /v1/responses '''
+            r'''or set reasoning_effort to 'none'.","type":"invalid_request_error","param":'''
+            r'''"reasoning_effort","code":null}}'''
+        )
+        self.assertEqual(model_health.classify_failure(400, real), "capability")
+        self.assertEqual(model_health.failure_reason_text(real),
+                         "上游说这个模型和助手用的参数不兼容")
+
+    def test_network_failure_is_not_called_parameter_incompatible(self):
+        """流中断 / 超时 / 连接失败不能被说成「参数不兼容」（用户 2026-12-02 的抱怨点）。"""
+        texts = (
+            "NOVAI 运行失败：stream disconnected before completion",
+            "stream disconnected - retrying sampling request (5/5 in 2.9s)...",
+            "请求上游接口失败：ConnectError: Connection refused",
+            "请求上游接口超时：ReadTimeout",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(model_health.classify_failure(None, text), "")
+                self.assertNotIn("参数", model_health.failure_sentence("", "p::gpt-6.2-astra"))
+                self.assertNotIn("参数", model_health.failure_reason_text(text))
+
+    def test_local_client_construction_failure_is_local_proxy_not_network(self):
+        """NO_PROXY 含 [::1] 时 httpx 构造客户端就抛，不能说成「网络或上游不太稳定」。
+
+        第四十轮实测：旧 openai_compat._upstream_client 用 trust_env=True，请求根本没发出去，
+        气泡却让用户「稍后再试一次」；用户看到的应该是指向本机代理设置的提示。
+        """
+        texts = (
+            "httpx.InvalidURL: Invalid port: ':1]'",
+            "请求上游接口失败：本机代理设置有问题（NO_PROXY 含 [::1] 等写法会让请求在发出去之前就失败）："
+            "Invalid port: ':1]'",
+            "NOVAI 运行失败：stream disconnected before completion: 本机代理设置有问题"
+            "（NO_PROXY 含 [::1] 等写法会让请求在发出去之前就失败）",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(model_health.classify_failure(None, text), "local_proxy")
+        sentence = model_health.failure_sentence("local_proxy", "apimart::gpt-5.5")
+        self.assertIn("本机代理设置有问题", sentence)
+        self.assertIn("NO_PROXY", sentence)
+        self.assertIn("设置 → 网络 → 使用系统代理", sentence)
+        self.assertNotIn("网络或上游不太稳定", sentence)
+        self.assertNotIn("稍后再试", sentence)
+        # 原文里的 httpx 报文不进气泡正文
+        self.assertNotIn("Invalid", sentence)
+
+    def test_model_output_failure_is_not_network(self):
+        """模型自己吐坏的决策 JSON 不能说成「网络或上游不太稳定」（2026-12-03 用户实测）。"""
+        text = ("模型 JSON 解析失败：Expecting ',' delimiter: line 1 column 2577 "
+                "(char 2576)")
+        self.assertEqual(model_health.classify_failure("", text), "model_output")
+        # 同一类的其它解析失败措辞也归 model_output
+        self.assertEqual(model_health.classify_failure(None, "模型返回的不是合法 JSON：x"),
+                         "model_output")
+        self.assertEqual(model_health.classify_failure(None, "模型在正文里写的方案解析不了"),
+                         "model_output")
+        sentence = model_health.failure_sentence("model_output", "apimart::gpt-5.6-sol")
+        self.assertIn("格式", sentence)
+        self.assertNotIn("网络或上游不太稳定", sentence)
+        self.assertNotIn("Expecting", sentence)
+        self.assertNotIn("char 2576", sentence)
+        self.assertNotIn("稍后再试一次", sentence)
+
+    def test_own_run_token_rejection_is_session_not_model_permission(self):
+        """NOVAI 自己的 /v1/responses 401（运行已结束 / 令牌失效）不能说成「模型没权限」。
+
+        这类文本里同时带 401 和上游 401 的措辞，以前落到 model：气泡让用户换 key / 换模型，
+        其实是这次运行已经结束，重新发一次就好。
+        """
+        texts = (
+            'stream disconnected before completion: 401 Unauthorized: '
+            '{"detail":"Invalid local token"}',
+            "401 Unauthorized",
+            "运行已结束或模型令牌已失效",
+            "运行令牌不能用于旧工具接口",
+        )
+        self.assertEqual(model_health.classify_failure(401, texts[0]), "session")
+        self.assertEqual(model_health.classify_failure(401, texts[2]), "session")
+        self.assertEqual(model_health.classify_failure(None, texts[3]), "session")
+        sentence = model_health.failure_sentence("session", "apimart::gpt-5.5")
+        self.assertIn("重新发一次", sentence)
+        self.assertNotIn("权限", sentence)
+        self.assertIn("不用改模型或 key", sentence)
+        # 不带 NOVAI 令牌特征的普通 401 仍按原来的 model 口径，不抢话术
+        self.assertEqual(model_health.classify_failure(None, texts[1]), "model")
+
     def test_non_capability_failures_are_not(self):
         cases = (
             ("403 欠费，余额不足", "platform"),
@@ -257,6 +353,33 @@ class FailureEventPayloadTests(unittest.TestCase):
         self.assertNotIn("model_health", data)
         self.assertIn("网络", data.get("message") or "")
         self.assertNotIn("timeout", data.get("message") or "")
+
+    def test_model_output_failure_bubble_says_format_not_network(self):
+        """模型 JSON 坏了：气泡说「格式不完整」，不是「网络或上游不太稳定」，也不写健康标记。"""
+        message = ("模型 JSON 解析失败：Expecting ',' delimiter: line 1 column 2577 "
+                   "(char 2576)")
+        data = self._fit(self._bus(), message=message)
+        text = str(data.get("message") or "")
+        self.assertNotIn("model_health", data, "模型输出坏了不是能力类")
+        self.assertIn("格式", text)
+        self.assertNotIn("网络或上游不太稳定", text)
+        self.assertNotIn("Expecting", text, "原始解析错误只进折叠区")
+        self.assertIn("Expecting", str(data.get("error_detail") or ""))
+        self.assertEqual(model_health.snapshot(), {}, "不写健康标记")
+
+    def test_local_proxy_failure_bubble_says_check_proxy_settings(self):
+        """本地客户端构造失败：气泡正文必须指向代理设置，不能是「网络或上游不太稳定」。"""
+        message = ("stream disconnected before completion: 本机代理设置有问题（NO_PROXY 含 [::1] "
+                   "等写法会让请求在发出去之前就失败）：Invalid port: ':1]'")
+        data = self._fit(self._bus(), message=message)
+        text = str(data.get("message") or "")
+        self.assertNotIn("model_health", data)
+        self.assertIn("本机代理设置有问题", text)
+        self.assertIn("设置 → 网络 → 使用系统代理", text)
+        self.assertNotIn("网络或上游不太稳定", text)
+        self.assertNotIn("Invalid", text, "上游/本机原始报文只进折叠区")
+        self.assertIn("Invalid", str(data.get("error_detail") or ""))
+        self.assertEqual(model_health.snapshot(), {}, "本机代理问题不是模型的锅，不写标记")
 
     def test_error_event_gets_model_health_even_without_done(self):
         """引擎级失败常常只发 error、不发 done（流中断）：提示信息必须挂在 error 上。"""

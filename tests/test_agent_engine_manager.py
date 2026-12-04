@@ -145,7 +145,7 @@ class FolderRejectEventTests(ManagerCase):
         return [data.get("code") for event, data in self.events if event == "error"]
 
     def _drive_offline(self, req):
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
                 mock.patch.object(config, "codex_argv",
                                   return_value=["/tmp/fake-codex", "app-server"]):
             return self.run_drive(req)
@@ -175,6 +175,23 @@ class FolderRejectEventTests(ManagerCase):
 
 class SelectionTests(ManagerCase):
 
+    def test_default_is_legacy_without_fallback_event(self):
+        old = os.environ.pop("NOVAI_AGENT_ENGINE", None)
+        try:
+            self.assertEqual(manager.requested_engine(), "legacy")
+            self.assertEqual(manager.forced_engine(), "")
+            avail = manager.availability(self.req())
+            self.assertEqual(avail["reason"], "legacy_default")
+            self.assertEqual(avail["forced"], "")
+            self.assertEqual(avail["requested"], "legacy")
+            bus = self.run_drive(self.req())
+        finally:
+            if old is not None:
+                os.environ["NOVAI_AGENT_ENGINE"] = old
+        self.assertEqual(self.legacy_calls[0]["run_id"], "run_mgr")
+        self.assertNotIn("engine_fallback", self.names())
+        self.assertTrue(bus.get("done"))
+
     def test_forced_legacy_skips_fallback_event(self):
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "legacy"}):
             self.assertEqual(manager.forced_engine(), "legacy")
@@ -185,7 +202,7 @@ class SelectionTests(ManagerCase):
         self.assertTrue(bus.get("done"))
 
     def test_missing_binary_falls_back_with_reason(self):
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
                 mock.patch.object(config, "codex_argv", return_value=[]):
             self.assertFalse(manager.availability(self.req())["available"])
             self.run_drive(self.req())
@@ -197,7 +214,7 @@ class SelectionTests(ManagerCase):
     def test_no_model_falls_back(self):
         req = self.req()
         req["chat"] = {}
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
                 mock.patch.object(config, "codex_argv",
                                   return_value=["/tmp/fake-codex", "app-server"]):
             avail = manager.availability(req)
@@ -205,7 +222,7 @@ class SelectionTests(ManagerCase):
 
     def test_no_token_falls_back(self):
         manager.bind(local_token=lambda: "")
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
                 mock.patch.object(config, "codex_argv",
                                   return_value=["/tmp/fake-codex", "app-server"]):
             avail = manager.availability(self.req())

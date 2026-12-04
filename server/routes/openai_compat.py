@@ -23,6 +23,7 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from server import net_proxy
 from server.routes.deps import deps
 from server.super_assistant import run_tokens
 from server.super_assistant import token as local_token
@@ -177,13 +178,42 @@ def _resolve_upstream(provider_id: str, model_id: str) -> Tuple[str, Dict[str, s
     return base, headers, model
 
 
-def _upstream_client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        http2=False,
-        verify=deps.get("_SSL_CONTEXT", True),
-        trust_env=bool(deps.get("_TRUST_ENV", False)),
-        timeout=float(deps.get("AI_REQUEST_TIMEOUT", 1800.0)),
-    )
+class LocalClientError(httpx.HTTPError):
+    """本机 httpx 客户端造不出来（典型：NO_PROXY 里写 [::1]，httpx 0.28 解析即抛 InvalidURL）。
+
+    这不是上游返回的错误，气泡不能说成「网络或上游不太稳定」；继承 HTTPError 是为了让
+    各调用点现有的 httpx.HTTPError 兜底把它们当一次失败收尾，而不是漏成 500 / 断流。
+    """
+
+
+def _proxy_client_kwargs(provider: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """代理参数与 main.provider_httpx_proxy 同口径（deps 注入，默认按全局开关）。
+
+    trust_env 恒为 False：不让 httpx 去解析 NO_PROXY（[::1] 会直接抛）；直连用 mounts=None
+    显式关掉，走代理用 proxy=。deps 没注入（单测 / 早期启动）时按直连处理。
+    """
+    builder = deps.get("provider_httpx_proxy")
+    if builder is None:
+        return {"trust_env": False, **net_proxy.httpx_proxy(None)}
+    try:
+        return dict(builder(provider) or {})
+    except Exception as exc:
+        print("[openai_compat] 解析平台代理失败，本次按直连处理：%s" % exc, flush=True)
+        return {"trust_env": False, **net_proxy.httpx_proxy(None)}
+
+
+def _upstream_client(provider: Optional[Dict[str, Any]] = None) -> httpx.AsyncClient:
+    try:
+        return httpx.AsyncClient(
+            http2=False,
+            verify=deps.get("_SSL_CONTEXT", True),
+            timeout=float(deps.get("AI_REQUEST_TIMEOUT", 1800.0)),
+            **_proxy_client_kwargs(provider),
+        )
+    except Exception as exc:
+        raise LocalClientError(
+            "本机代理设置有问题（NO_PROXY 含 [::1] 等写法会让请求在发出去之前就失败）：%s" % exc
+        ) from exc
 
 
 def _normalize_messages(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -312,6 +342,8 @@ async def chat_completions(request: Request, authorization: str = Header(default
     messages = _normalize_messages(payload)
     provider_id, requested_model = _resolve_target(payload.get("model"))
     base, headers, model = _resolve_upstream(provider_id, requested_model)
+    # 出网客户端按这个平台的 use_proxy 决定代理 / 直连（与 main.py 同口径，不走 trust_env）
+    provider = _provider_config(provider_id)
     stream = bool(payload.get("stream"))
     body: Dict[str, Any] = {"model": model, "messages": messages}
     if payload.get("temperature") is not None:
@@ -327,7 +359,8 @@ async def chat_completions(request: Request, authorization: str = Header(default
 
     if stream:
         body["stream"] = True
-        return StreamingResponse(_stream_upstream(base, headers, model, body), media_type="text/event-stream")
+        return StreamingResponse(_stream_upstream(base, headers, model, body, provider),
+                                 media_type="text/event-stream")
 
     is_apimart = deps.get("is_apimart_provider")
     if is_apimart is not None:
@@ -338,7 +371,7 @@ async def chat_completions(request: Request, authorization: str = Header(default
             pass
 
     try:
-        async with _upstream_client() as client:
+        async with _upstream_client(provider) as client:
             response = await client.post("%s/chat/completions" % base, headers=headers, json=body)
             response.raise_for_status()
             raw = response.json()
@@ -367,13 +400,14 @@ async def chat_completions(request: Request, authorization: str = Header(default
     }
 
 
-async def _stream_upstream(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any]) -> AsyncIterator[str]:
+async def _stream_upstream(base: str, headers: Dict[str, str], model: str, body: Dict[str, Any],
+                          provider: Optional[Dict[str, Any]] = None) -> AsyncIterator[str]:
     text_delta = deps.get("text_delta_from_chat_chunk")
     reasoning_delta = deps.get("reasoning_delta_from_chat_chunk")
     finish_reason = "stop"
     yield _chunk(model, {"role": "assistant", "content": ""})
     try:
-        async with _upstream_client() as client:
+        async with _upstream_client(provider) as client:
             async with client.stream("POST", "%s/chat/completions" % base, headers=headers, json=body) as response:
                 if response.status_code >= 400:
                     raw = await response.aread()

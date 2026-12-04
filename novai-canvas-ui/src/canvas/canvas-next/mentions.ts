@@ -30,13 +30,32 @@ export function parseMentions(prompt: string): Mention[] {
   while ((m = re.exec(prompt || ""))) out.push({ id: m[1], section: m[2] || undefined, start: m.index, end: m.index + m[0].length, raw: m[0] });
   return out;
 }
+
+/** 正文按 @ 记号切成「文字 / 引用」段；渲染层据此把引用换成胶囊。一次线性扫描，不做逐字符回调。 */
+export type TextMentionPart = { text: string } | { id: string; section?: string; raw: string };
+export function splitTextMentions(text: string): TextMentionPart[] {
+  const src = String(text || "");
+  if (!src) return [];
+  if (src.indexOf("@{") < 0) return [{ text: src }];
+  const out: TextMentionPart[] = [];
+  const re = new RegExp(MENTION_RE.source, "g");
+  let at = 0; let m: RegExpExecArray | null;
+  while ((m = re.exec(src))) {
+    if (m.index > at) out.push({ text: src.slice(at, m.index) });
+    out.push({ id: m[1], section: m[2] || undefined, raw: m[0] });
+    at = m.index + m[0].length;
+  }
+  if (at < src.length) out.push({ text: src.slice(at) });
+  return out;
+}
 export const mentionedIds = (prompt: string) => new Set(parseMentions(prompt).map((m) => m.id));
 export const hasMentions = (prompt: string) => parseMentions(prompt).length > 0;
 
 /** 能被 @ 的上游：生成类节点（图片 / 视频 / 音频 / 文本）或整个分组；表格走自己的逻辑 */
 export const mentionable = (n: CanvasNode | undefined) => !!n && (isGenKind(n.kind) || n.kind === "group");
 
-const nodeTitle = (n: CanvasNode) => (isGenKind(n.kind) ? genOf(n).title : n.text || n.kind);
+/** 引用胶囊 / 正文 @ 引用显示用的节点名（和后台「@标题」同一口径；表格标题存在 node.text 里） */
+export const nodeTitle = (n: CanvasNode) => (isGenKind(n.kind) ? genOf(n).title : n.text || n.kind);
 /** 显示用：记号换成「@标题」或「@标题·海报1」（找不到节点时保留「@已删除节点」） */
 export function plainPrompt(prompt: string, doc: CanvasDoc | { nodes: CanvasNode[] }): string {
   if (!prompt || prompt.indexOf("@{") < 0) return prompt || "";

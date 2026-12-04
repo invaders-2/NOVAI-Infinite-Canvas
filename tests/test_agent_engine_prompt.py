@@ -264,7 +264,24 @@ class PromptContractTests(unittest.TestCase):
                        "不要以「还没生成」为由"):
             self.assertIn(needle, text)
         self.assertIn("把这 N 张收成一组", text)
-        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-11-30-7")
+        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-12-03-1")
+
+    def test_skill_platform_options_are_five_and_spelled_out(self):
+        """技能问答卡的平台选项固定五个，并写明各平台提示词写法的差异。"""
+        text = self.text
+        for platform in engine_prompt.IMAGE_PLATFORMS:
+            self.assertIn(platform, text, platform)
+        self.assertIn("目标平台固定给这五个", text)
+        self.assertIn("不要只给两个", text)                 # 技能正文的旧两选一不能照抄
+        self.assertIn("用户已经点名过平台", text)             # 用户已给平台时不重复问
+        self.assertIn("即梦：中文自然语言提示词", text)
+        self.assertIn("Midjourney：英文提示词 + MJ 参数", text)
+        self.assertIn("不要写 `--ar` / `--no` 这类 MJ 参数", text)
+        self.assertIn("Nano Banana Pro 支持画面内文字", text)
+        # 技能注入路径用的覆盖行也必须是这五个平台
+        for platform in engine_prompt.IMAGE_PLATFORMS:
+            self.assertIn(platform, engine_prompt.SKILL_PLATFORM_NOTE, platform)
+        self.assertIn("优先于技能正文", engine_prompt.SKILL_PLATFORM_NOTE)
 
     def test_cost_note_replaces_per_tool_cost_suffixes(self):
         """第二十四轮：工具描述不再逐条标花不花额度，改由 baseInstructions 统一一句说明。"""
@@ -275,7 +292,10 @@ class PromptContractTests(unittest.TestCase):
             self.assertIn(needle, text)
         # 只加一句口径，别把旧规则的正文挤掉
         self.assertIn("## 怎么工作", text)
-        self.assertLess(len(text), 13000, "baseInstructions 只能小步增加，不能借机膨胀")
+        # 2026-12-02 加了「技能运行：关键项先问、方案落节点、确认后才生成」一节（约 700 字），
+        # 2026-12-03 又补了五个平台选项与各平台提示词写法（约 450 字），上限抬到 14600；
+        # 再加规则要先想清楚能不能精简旧内容。
+        self.assertLess(len(text), 14600, "baseInstructions 只能小步增加，不能借机膨胀")
 
     def test_old_contract_is_kept(self):
         for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",

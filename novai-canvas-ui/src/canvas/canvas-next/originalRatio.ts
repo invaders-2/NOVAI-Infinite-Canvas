@@ -6,7 +6,7 @@
  */
 import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
 import type { GenKind } from "./model";
-import { genOf, inputsOf, isGenKind, outOf } from "./model";
+import { expandGroupInputs, genOf, inputsOf, isGenKind, outOf } from "./model";
 import { isAdaptiveRatio, ratioOf, sizeRatioOf } from "./mediaFit";
 import { channelItemsForRow, mediaRefsIn, rolesOf, ROLE_META, tableChannels, tableOf } from "./table";
 
@@ -69,13 +69,18 @@ function oneTableSourceBox(doc: CanvasDoc, tableNode: CanvasNode): SourceBox | n
   return null;
 }
 
-/** 节点自己的结果 / 上游图片结果 / 表格第一行第一张图里，第一个有 URL 的源图（尺寸可能为 0，交给调用方异步量） */
-export function sourceBoxInDoc(doc: CanvasDoc, node: CanvasNode, kind: GenKind): SourceBox | null {
+/**
+ * 节点自己的结果 / 上游图片结果 / 表格第一行第一张图里，第一个有 URL 的源图（尺寸可能为 0，交给调用方异步量）。
+ * grouped=true 时把「分组 / 堆叠」输入展开到组内素材（生成请求本来就会展开，源图要和实际发送的输入同一批）。
+ */
+export function sourceBoxInDoc(doc: CanvasDoc, node: CanvasNode, kind: GenKind, opts?: { grouped?: boolean }): SourceBox | null {
   if (kind === "image") {
     const own = outOf(node);
     if (own?.url) return boxFrom(own.url, own.w, own.h);
   }
-  for (const ref of inputsOf(doc, node.id)) {
+  const raw = inputsOf(doc, node.id);
+  const inputs = opts?.grouped ? expandGroupInputs(doc, raw) : raw;
+  for (const ref of inputs) {
     const input = ref.node;
     if (!isGenKind(input.kind) || input.kind !== "image") continue;
     const out = outOf(input);

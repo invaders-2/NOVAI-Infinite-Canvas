@@ -287,6 +287,32 @@ class AgentRunWiringTests(unittest.TestCase):
         done = [data for name, data in frames if name == "done"][-1]
         self.assertEqual(done["message"], "legacy 兜底")
 
+    def test_default_run_uses_legacy_without_fallback_event(self):
+        calls = []
+
+        async def fake_legacy(req, bus):
+            calls.append(req.get("run_id"))
+            main._agent_run_bus_publish(bus, "done", {"run_id": req.get("run_id"), "status": "ok",
+                                                      "steps_executed": 0, "rounds": 0,
+                                                      "message": "default legacy", "failures": [],
+                                                      "changes": {}})
+            main._agent_run_bus_close(bus)
+
+        manager.bind(legacy_drive=fake_legacy)
+        old = os.environ.pop("NOVAI_AGENT_ENGINE", None)
+        try:
+            run_id, chunks = self.run_agent()
+        finally:
+            if old is not None:
+                os.environ["NOVAI_AGENT_ENGINE"] = old
+        frames = parse_sse(chunks)
+        names = [name for name, _ in frames]
+        self.assertNotIn("engine_fallback", names)
+        self.assertIn("done", names)
+        self.assertTrue(calls)
+        done = [data for name, data in frames if name == "done"][-1]
+        self.assertEqual(done["message"], "default legacy")
+
     def test_forced_legacy_has_no_fallback_event(self):
         calls = []
 

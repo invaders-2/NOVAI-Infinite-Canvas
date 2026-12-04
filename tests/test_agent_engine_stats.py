@@ -121,28 +121,91 @@ class StatsCase(unittest.TestCase):
 
 class DefaultEngineTests(unittest.TestCase):
 
-    def test_default_engine_is_codex(self):
-        with mock.patch.dict(os.environ, {manager.ENV_ENGINE: ""}):
+    def test_default_engine_is_legacy(self):
+        old = os.environ.pop(manager.ENV_ENGINE, None)
+        try:
+            self.assertEqual(manager.requested_engine(), "legacy")
+            self.assertEqual(manager.forced_engine(), "")
+        finally:
+            if old is not None:
+                os.environ[manager.ENV_ENGINE] = old
+
+    def test_explicit_codex_enables_codex(self):
+        with mock.patch.dict(os.environ, {manager.ENV_ENGINE: "codex"}):
             self.assertEqual(manager.requested_engine(), "codex")
+            self.assertEqual(manager.forced_engine(), "codex")
 
     def test_engine_env_is_case_and_space_tolerant(self):
         for value in ("legacy", " LEGACY ", "LeGaCy", "\tlegacy\n"):
             with mock.patch.dict(os.environ, {manager.ENV_ENGINE: value}):
                 self.assertEqual(manager.requested_engine(), "legacy", value)
                 self.assertEqual(manager.forced_engine(), "legacy", value)
-        for value in ("codex", " ", "", "auto", "legacy2"):
+        for value in ("codex", " CODEX ", "CoDeX\n"):
             with mock.patch.dict(os.environ, {manager.ENV_ENGINE: value}):
                 self.assertEqual(manager.requested_engine(), "codex", value)
+        for value in (" ", "", "auto", "legacy2", "codex2"):
+            with mock.patch.dict(os.environ, {manager.ENV_ENGINE: value}):
+                self.assertEqual(manager.requested_engine(), "legacy", value)
+
+
+class EngineStatusTests(unittest.TestCase):
+
+    def setUp(self):
+        manager.reset_for_tests()
+        self.addCleanup(manager.reset_for_tests)
+
+    def test_default_status_is_legacy_without_component_card(self):
+        old = os.environ.pop(manager.ENV_ENGINE, None)
+        try:
+            with mock.patch.object(config, "codex_argv",
+                                   return_value=["/tmp/fake-codex", "app-server"]):
+                data = manager.status()
+                avail = manager.availability(None)
+        finally:
+            if old is not None:
+                os.environ[manager.ENV_ENGINE] = old
+        self.assertEqual(data["requested"], "legacy")
+        self.assertEqual(data["forced"], "")
+        self.assertFalse(data["codex"]["available"])
+        self.assertEqual(data["codex"]["reason"], "legacy_default")
+        self.assertNotEqual(data["codex"]["reason"], "codex_not_found",
+                            "默认旧版不能让设置页显示「助手组件未就绪」")
+        self.assertTrue(data["legacy"]["by_default"])
+        self.assertEqual(avail["requested"], "legacy")
+        self.assertEqual(avail["forced"], "")
+        self.assertEqual(avail["reason"], "legacy_default")
+
+    def test_explicit_legacy_status_is_forced(self):
+        with mock.patch.dict(os.environ, {manager.ENV_ENGINE: "legacy"}):
+            data = manager.status()
+            avail = manager.availability(None)
+        self.assertEqual(data["requested"], "legacy")
+        self.assertEqual(data["forced"], "legacy")
+        self.assertFalse(data["legacy"]["by_default"])
+        self.assertEqual(avail["reason"], "forced_legacy")
+        self.assertEqual(avail["forced"], "legacy")
+
+    def test_explicit_codex_status_reports_codex(self):
+        with mock.patch.dict(os.environ, {manager.ENV_ENGINE: "codex"}), \
+                mock.patch.object(config, "codex_argv",
+                                  return_value=["/tmp/fake-codex", "app-server"]), \
+                mock.patch.object(manager, "codex_source", return_value={}):
+            data = manager.status()
+        self.assertEqual(data["requested"], "codex")
+        self.assertEqual(data["forced"], "codex")
+        self.assertTrue(data["codex"]["available"])
+        self.assertEqual(data["codex"]["reason"], "")
+        self.assertFalse(data["legacy"]["by_default"])
 
 
 class RunStatsTests(StatsCase):
 
-    def test_default_engine_really_uses_codex(self):
+    def test_codex_env_really_uses_codex(self):
         wrapper = make_wrapper(self.root, "basic", "basic", os.path.join(self.root, "a.log"))
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "",
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex",
                                           "NOVAI_AGENT_CODEX_CMD": wrapper}):
             self.run_drive(self.req())
-        self.assertFalse(self.legacy_calls, "默认应该走 Codex，不该回落内置")
+        self.assertFalse(self.legacy_calls, "显式 codex 应该走 Codex，不该回落内置")
         data = engine_stats.read_stats(self.root)
         self.assertEqual(data["total"], 1)
         self.assertEqual(data["engines"], {"codex": 1, "legacy": 0, "none": 0})
@@ -150,6 +213,19 @@ class RunStatsTests(StatsCase):
         self.assertEqual(data["recent"][-1]["engine"], "codex")
         self.assertEqual(data["recent"][-1]["source"], "env")
         self.assertEqual(data["recent"][-1]["run_id"], "run_stats")
+
+    def test_default_legacy_is_not_counted_as_forced(self):
+        old = os.environ.pop("NOVAI_AGENT_ENGINE", None)
+        try:
+            self.run_drive(self.req())
+        finally:
+            if old is not None:
+                os.environ["NOVAI_AGENT_ENGINE"] = old
+        self.assertNotIn("engine_fallback", self.names())
+        data = engine_stats.read_stats(self.root)
+        self.assertEqual(data["engines"]["legacy"], 1)
+        self.assertEqual(data["fallbacks"], {})
+        self.assertEqual(data["forced"], {}, "默认旧版不是用户主动切换，不计 forced")
 
     def test_forced_legacy_is_not_counted_as_fallback(self):
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": " LEGACY "}):
@@ -163,7 +239,7 @@ class RunStatsTests(StatsCase):
         self.assertEqual(data["forced"], {"legacy": 1})
 
     def test_missing_binary_records_fallback_reason(self):
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
                 mock.patch.object(config, "codex_argv", return_value=[]):
             self.run_drive(self.req())
         self.assertIn("engine_fallback", self.names())
@@ -176,7 +252,7 @@ class RunStatsTests(StatsCase):
         self.assertTrue(data["recent"][-1]["detail"])
 
     def test_fallback_reason_counts_accumulate_by_reason(self):
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
                 mock.patch.object(config, "codex_argv", return_value=[]):
             self.run_drive(self.req(run_id="run_a"))
             self.run_drive(self.req(run_id="run_b"))
@@ -184,7 +260,7 @@ class RunStatsTests(StatsCase):
         def unavailable(req):
             return {"available": False, "reason": "no_model", "detail": "没有模型"}
 
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": ""}), \
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_ENGINE": "codex"}), \
                 mock.patch.object(manager, "availability", side_effect=unavailable):
             self.run_drive(self.req(run_id="run_c"))
         data = engine_stats.read_stats(self.root)

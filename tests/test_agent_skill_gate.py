@@ -42,6 +42,9 @@ class SkillGateTests(unittest.TestCase):
         p2.start()
         self.addCleanup(p2.stop)
         self.tokens = [main._AGENT_RUN_CANVAS_ID.set("cv1"), main._AGENT_RUN_SKILL_GATE.set("")]
+        # 闸门拦下次数按运行隔离：别的用例留在这个线程里的计数不能漏进来
+        self.block_tokens = main._AGENT_RUN_GATE_BLOCKS.set([0])
+        self.addCleanup(main._AGENT_RUN_GATE_BLOCKS.reset, self.block_tokens)
         self.addCleanup(lambda: [main._AGENT_RUN_SKILL_GATE.reset(self.tokens[1]),
                                  main._AGENT_RUN_CANVAS_ID.reset(self.tokens[0])])
 
@@ -96,13 +99,16 @@ class SkillGateTests(unittest.TestCase):
         blocked = self.check("generate_image")
         self.assertEqual(blocked["code"], "skill_gate_blocked")
         self.assertIn("产品结构对比与节拍映射", blocked["error"])
-        self.assertIn("ask_user", blocked["error"])
+        # 默认（未开原生工具）走纯 JSON 模式：只能提示在决策 JSON 里返回 questions，不能再提 ask_user
+        self.assertIn('"questions"', blocked["error"])
+        self.assertNotIn("ask_user", blocked["error"])
         self.assertIsNone(main._agent_skill_gate_check("analyze_video", {"canvas_id": "cv1"}))
 
         self.canvas["nodes"] = [text_node("a", "产品结构对比与节拍映射\n..."), text_node("b", "分镜表\n段1…")]
         blocked = self.check()
         self.assertNotIn("产品结构对比与节拍映射」", blocked["error"])
-        self.assertIn("ask_user", blocked["error"])
+        self.assertEqual(blocked["code"], "skill_gate_blocked")
+        self.assertIn('"questions"', blocked["error"])
 
         # 模型问了方案 → 下一次运行用户回答「按方案做」才放行
         main._agent_skill_gate_record_ask([{"question": "按这个方案做吗？", "options": ["按方案做", "我来改方案"]}])
@@ -170,6 +176,33 @@ class SkillGateTests(unittest.TestCase):
         main._agent_skill_gate_begin(types.SimpleNamespace(canvas_id="cv1", skill_id=""), "按方案继续")
         self.assertIsNone(self.check())
         self.assertEqual(main._agent_skill_gate_confirm_only("cv1"), "")
+
+    def test_existing_plan_prompt_node_unblocks_default_gate(self):
+        """默认闸门：状态没记 plan_at，但画布上已有本次技能的 prompt 方案节点 → 扫描兜底认方案。"""
+        skill = "fashion-editorial"
+        main._agent_skill_gate_update("cv1", skill, attached_at=1.0)
+        main._agent_skill_gate_activate(skill)
+        self.canvas["nodes"] = [{"id": "p1", "type": "prompt", "title": "胶片暗房｜鞋履三镜拍摄方案",
+                                 "text": "三镜：全身 / 上脚近景 / 鞋履细节"}]
+        blocked = self.check("generate_image")
+        self.assertEqual(blocked["code"], "skill_gate_blocked")
+        self.assertNotIn("create_node", blocked["error"])
+        state = main._agent_skill_gate_state("cv1", skill)
+        self.assertTrue(state.get("plan_at"))
+        self.assertIn("p1", state.get("plan_nodes") or [])
+        main._agent_skill_gate_record_ask([{"question": "确认方案？"}])
+        main._agent_skill_gate_begin(types.SimpleNamespace(canvas_id="cv1", skill_id=""), "按方案做")
+        self.assertIsNone(self.check("generate_image"))
+
+    def test_unrelated_plan_text_does_not_unblock_default_gate(self):
+        skill = "fashion-editorial"
+        main._agent_skill_gate_update("cv1", skill, attached_at=1.0)
+        main._agent_skill_gate_activate(skill)
+        self.canvas["nodes"] = [{"id": "p_old", "type": "prompt", "title": "方案（旧备注）",
+                                 "text": "这是以前留下的无关备注"}]
+        blocked = self.check("generate_image")
+        self.assertIn("create_node", blocked["error"])
+        self.assertFalse(main._agent_skill_gate_state("cv1", skill).get("plan_at"))
 
     def test_answer_parser(self):
         self.assertTrue(main._agent_skill_gate_answer_confirms("先只做第一段试试"))

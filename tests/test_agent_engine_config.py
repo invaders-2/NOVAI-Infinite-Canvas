@@ -104,6 +104,35 @@ class RenderConfigTests(unittest.TestCase):
         source = engine_config.mcp_argv_tail(str(ROOT / "main.py"), "/l.py")
         self.assertEqual(source, ["/l.py", str(ROOT / "main.py"), "--mcp", "--engine"])
 
+    def test_user_mcp_servers_are_passed_to_codex(self):
+        """内置引擎能看到 mcp__<server>__<tool>，Codex 只读 config.toml：装好的 MCP 必须同步。"""
+        text = engine_config.render_config(
+            "http://127.0.0.1:3931", sys.executable, str(ROOT / "main.py"),
+            user_mcp_servers=[{"name": "photoshop", "type": "stdio", "enabled": True,
+                               "command": "/usr/bin/node", "args": ["/x/index.js"],
+                               "env": {"MPS_ENV": "1"}, "timeout": 600}])
+        self.assertIn('[mcp_servers."photoshop"]', text)
+        self.assertIn('command = "/usr/bin/node"', text)
+        self.assertIn('args = ["/x/index.js"]', text)
+        self.assertIn('env = { "MPS_ENV" = "1" }', text)
+        self.assertIn("tool_timeout_sec = 600", text)
+        # 新块插在 [shell_environment_policy] 之前，novai 那条照旧
+        self.assertLess(text.index('[mcp_servers."photoshop"]'),
+                        text.index("[shell_environment_policy]"))
+        self.assertIn("[mcp_servers.novai]", text)
+
+    def test_user_mcp_servers_skipped_when_disabled_or_http(self):
+        text = engine_config.render_config(
+            "http://127.0.0.1:3931", sys.executable, str(ROOT / "main.py"),
+            user_mcp_servers=[
+                {"name": "off", "type": "stdio", "enabled": False, "command": "/bin/x"},
+                {"name": "novai", "type": "stdio", "enabled": True, "command": "/bin/x"},
+                {"name": "web", "type": "http", "enabled": True, "url": "http://127.0.0.1:1"},
+            ])
+        self.assertNotIn('[mcp_servers."off"]', text)
+        self.assertNotIn('[mcp_servers."web"]', text)
+        self.assertEqual(text.count("[mcp_servers."), 1, "只剩引擎自己的 novai 那条")
+
     def test_toml_escaping(self):
         self.assertEqual(engine_config._toml_string('a"b\\c'), '"a\\"b\\\\c"')
         text = engine_config.render_config("http://127.0.0.1:1", "py", "", mcp_env_names=["A"])

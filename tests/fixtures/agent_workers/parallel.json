@@ -1,0 +1,144 @@
+{
+ "task": {
+  "taskId": "run_p1_f7f14c2481",
+  "goal": "",
+  "status": "RUNNING",
+  "modelConfigId": null,
+  "createdAt": 1796191975208,
+  "updatedAt": 1796191975208,
+  "workers": [
+   {
+    "worker_id": "wrk_039f55ee98_1",
+    "run_id": "wrk_039f55ee98_1",
+    "parent_run_id": "run_p1_f7f14c2481",
+    "task_id": "task_039f55ee98",
+    "status": "running",
+    "stage": "running",
+    "title": "出主图 · 清晨",
+    "error": "",
+    "slice": {
+     "total": 3,
+     "spent": 0,
+     "left": 3
+    }
+   },
+   {
+    "worker_id": "wrk_039f55ee98_2",
+    "run_id": "wrk_039f55ee98_2",
+    "parent_run_id": "run_p1_f7f14c2481",
+    "task_id": "task_039f55ee98",
+    "status": "queued",
+    "stage": "queued",
+    "title": "写详情页 · 6 屏",
+    "error": "",
+    "slice": {
+     "total": 3,
+     "spent": 0,
+     "left": 3
+    }
+   }
+  ]
+ },
+ "steps": [
+  {
+   "input": {
+    "type": "canvas.task.v1",
+    "canvasId": "c-p1-44473eb5"
+   }
+  }
+ ],
+ "events": [
+  {
+   "eventId": "run_p1_f7f14c2481:1",
+   "eventType": "worker",
+   "safePayload": {
+    "id": "wrk_039f55ee98_1",
+    "title": "出主图 · 清晨",
+    "status": "queued",
+    "line": "已排入执行",
+    "run_id": "wrk_039f55ee98_1",
+    "parent_run_id": "run_p1_f7f14c2481",
+    "task_id": "task_039f55ee98",
+    "worker_id": "wrk_039f55ee98_1",
+    "canvas_id": "c-p1-44473eb5",
+    "stage": "queued",
+    "slice": {
+     "total": 3,
+     "spent": 0,
+     "left": 3
+    },
+    "locks": {
+     "held": 1,
+     "waiting": 0
+    },
+    "engine": "codex",
+    "started_at": 1796191975.2140539,
+    "ended_at": 0.0,
+    "reason": ""
+   }
+  },
+  {
+   "eventId": "run_p1_f7f14c2481:2",
+   "eventType": "worker",
+   "safePayload": {
+    "id": "wrk_039f55ee98_1",
+    "title": "出主图 · 清晨",
+    "status": "running",
+    "line": "开始执行",
+    "run_id": "wrk_039f55ee98_1",
+    "parent_run_id": "run_p1_f7f14c2481",
+    "task_id": "task_039f55ee98",
+    "worker_id": "wrk_039f55ee98_1",
+    "canvas_id": "c-p1-44473eb5",
+    "stage": "running",
+    "slice": {
+     "total": 3,
+     "spent": 0,
+     "left": 3
+    },
+    "locks": {
+     "held": 1,
+     "waiting": 0
+    },
+    "engine": "codex",
+    "started_at": 1796191975.2140539,
+    "ended_at": 0.0,
+    "reason": ""
+   }
+  },
+  {
+   "eventId": "run_p1_f7f14c2481:3",
+   "eventType": "worker",
+   "safePayload": {
+    "id": "wrk_039f55ee98_2",
+    "title": "写详情页 · 6 屏",
+    "status": "queued",
+    "line": "已排入执行",
+    "run_id": "wrk_039f55ee98_2",
+    "parent_run_id": "run_p1_f7f14c2481",
+    "task_id": "task_039f55ee98",
+    "worker_id": "wrk_039f55ee98_2",
+    "canvas_id": "c-p1-44473eb5",
+    "stage": "queued",
+    "slice": {
+     "total": 3,
+     "spent": 0,
+     "left": 3
+    },
+    "locks": {
+     "held": 1,
+     "waiting": 0
+    },
+    "engine": "codex",
+    "started_at": 1796191975.219393,
+    "ended_at": 0.0,
+    "reason": ""
+   }
+  }
+ ],
+ "calls": [],
+ "artifacts": [],
+ "verifications": [],
+ "plan": null,
+ "error": null
+}

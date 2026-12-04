@@ -7,6 +7,8 @@ _agent_require_run_access（它按 bus 上记的 canvas_id 做画布权限校验
     POST /api/agent/runs/{run_id}/approval  {id, allow}
     POST /api/agent/runs/{run_id}/interrupt {message?}
     GET  /api/agent/engine/status
+    GET  /api/agent/engine/component/status   助手组件状态（已装 / 来源 / 最近一次补下载）
+    POST /api/agent/engine/component/install  手动安装 / 修复（后台线程，轮询上面的状态）
     GET  /api/agent/engine/stats    只读统计（按引擎 / 回退原因计数，跨重启保留）
     GET  /api/agent/engine/models   只列能调工具的模型，并标注能不能看图
     GET  /api/agent/model-route     自动档 / 强模型 / 对话模型设置（给设置页）
@@ -352,6 +354,43 @@ async def agent_engine_status(request: Request):
     codex["resolved_version"] = resolved
     codex["version"] = _codex_version() or resolved
     return data
+
+
+def _component_dep(name: str):
+    """组件状态 / 安装由 main 注入（路由模块不 import main）；没注入说明后端版本不匹配。"""
+    func = deps.get(name)
+    if not callable(func):
+        raise HTTPException(status_code=503, detail="助手组件管理接口未就绪")
+    return func
+
+
+@router.get("/api/agent/engine/component/status")
+async def agent_engine_component_status(request: Request):
+    """设置页「安装 / 修复」：已装组件、当前来源、最近一次补下载结果；不联网。"""
+    _local(request)
+    try:
+        return _component_dep("AGENT_COMPONENT_STATUS")()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=500, detail="读取助手组件状态失败，请稍后重试")
+
+
+@router.post("/api/agent/engine/component/install")
+async def agent_engine_component_install(request: Request):
+    """手动安装 / 修复：复用 main.codex_component_backfill，后台线程立刻返回。"""
+    _local(request)
+    try:
+        result = _component_dep("AGENT_COMPONENT_INSTALL")()
+        payload = {"ok": True}
+        if isinstance(result, dict):
+            payload.update(result)
+        payload["status"] = _component_dep("AGENT_COMPONENT_STATUS")()
+        return payload
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=500, detail="启动助手组件安装失败，请稍后重试")
 
 
 @router.get("/api/agent/engine/stats")

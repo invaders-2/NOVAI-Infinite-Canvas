@@ -338,5 +338,56 @@ class ListSkillsTests(unittest.TestCase):
         self.assertGreaterEqual(one["result"]["total"], 1)
 
 
+class SkillPlatformNoteTests(unittest.TestCase):
+    """技能正文写「即梦 / Midjourney」两选一时，注入路径用五个平台的引擎口径覆盖。"""
+
+    def test_old_platform_list_gets_five_option_override(self):
+        path = write_custom_skill("platform-skill",
+                                  "# 流程\n\n目标平台：即梦 / Midjourney\n缺平台默认即梦。")
+        try:
+            async def go():
+                return await main.agent_execute_step("activate_skill", {"name": "platform-skill"})
+            result = asyncio.run(go())
+            self.assertTrue(result["ok"], result)
+            note = result["result"]["platform_note"]
+            for platform in ("即梦", "Midjourney", "GPT（图像）", "Gemini（图像）", "Nano Banana Pro"):
+                self.assertIn(platform, note)
+            self.assertIn("优先于技能正文", note)
+            self.assertIn("不要只给两个", note)
+            # 模型读到的技能段落里也要先看到覆盖行（activate_skill 之外还有系统提示注入这条路）
+            token = set_model_window(32000)
+            try:
+                prompt = build_prompt("platform-skill")
+            finally:
+                main._AGENT_RUN_CHAT.reset(token)
+            self.assertIn("【平台清单（引擎口径，优先于技能正文）】", prompt)
+            self.assertIn("Nano Banana Pro", prompt)
+        finally:
+            os.remove(path)
+
+    def test_skill_without_platform_list_is_not_polluted(self):
+        path = write_custom_skill("no-platform-skill", "# 流程\n\n先写脚本，再出图。")
+        try:
+            async def go():
+                return await main.agent_execute_step("activate_skill", {"name": "no-platform-skill"})
+            result = asyncio.run(go())
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["result"]["platform_note"], "")
+        finally:
+            os.remove(path)
+
+    def test_ecommerce_target_platform_is_not_image_platform(self):
+        """电商技能的「目标平台 / 市场」是淘宝 / Amazon 这类卖货平台，不能塞图像平台清单。"""
+        path = write_custom_skill("ecommerce-skill", "# 流程\n\n目标平台 / 市场：淘宝、Amazon，主图 5 张。")
+        try:
+            async def go():
+                return await main.agent_execute_step("activate_skill", {"name": "ecommerce-skill"})
+            result = asyncio.run(go())
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["result"]["platform_note"], "")
+        finally:
+            os.remove(path)
+
+
 if __name__ == "__main__":
     unittest.main()

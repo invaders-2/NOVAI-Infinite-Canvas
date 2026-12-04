@@ -60,6 +60,15 @@ const qa = load('novai-canvas-ui/src/canvas/canvas-next/agent/qa.ts');
 const answer = qa.parseQuestions('先确认：\n```openarc-questions\n[{"question":"比例？","options":["16:9","9:16"]}]\n```');
 assert.strictEqual(answer.questions[0].options[1], '9:16');
 assert.strictEqual(answer.rest, '先确认：');
+// 技能问答卡：平台选项固定五个（即梦 / Midjourney / GPT（图像）/ Gemini（图像）/ Nano Banana Pro），
+// 前端解析不能把选项截断，推荐项也要原样保留。
+const platformCard = qa.parseQuestions('平台确认：\n```novai-questions\n' +
+    '[{"question":"提示词要用在哪个平台？","options":["即梦","Midjourney","GPT（图像）","Gemini（图像）","Nano Banana Pro"],' +
+    '"recommended":"即梦"}]\n```');
+assert.deepStrictEqual(platformCard.questions[0].options,
+    ['即梦', 'Midjourney', 'GPT（图像）', 'Gemini（图像）', 'Nano Banana Pro']);
+assert.strictEqual(platformCard.questions[0].recommended, '即梦');
+assert.strictEqual(platformCard.questions[0].q, '提示词要用在哪个平台？');
 
 const editor = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/ui/TimelineEditor.tsx'), 'utf8');
 const registry = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/ui/editors/registry.tsx'), 'utf8');

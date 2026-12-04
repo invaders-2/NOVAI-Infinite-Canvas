@@ -3437,6 +3437,40 @@
 .cn-root #agent.ap2-agent .ap2-subagent.is-bad .ap2-subagent-state { color: var(--bad); }
 .cn-root #agent.ap2-agent .ap2-subagent.is-wait { color: var(--fg3); }
 .cn-root #agent.ap2-agent .ap2-subagent.is-wait .ap2-subagent-name { color: var(--fg3); }
+/* 多 agent 实时口径：每秒推进的已用时 + 长时间没新动作时明说「仍在执行」；全部结束收成一行摘要。
+   层级只用留白 / 灰阶 / 字重，不画线框、不加边框。 */
+.cn-root #agent.ap2-agent .ap2-worker-item { min-width: 0; }
+.cn-root #agent.ap2-agent .ap2-subagent-run { flex: none; color: var(--fg3); font-size: 11px; }
+.cn-root #agent.ap2-agent .ap2-worker-act { padding: 0 0 1px 26px; overflow: hidden; color: var(--fg2); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-worker-act.is-bad { color: var(--bad); }
+.cn-root #agent.ap2-agent .ap2-subagent-elapsed {
+  flex: none;
+  color: var(--fg3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+}
+.cn-root #agent.ap2-agent .ap2-subagent-quiet {
+  padding: 0 0 2px 26px;
+  color: var(--fg3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+.cn-root #agent.ap2-agent .ap2-subagent-quiet::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--fg3);
+  vertical-align: middle;
+  opacity: .8;
+}
+.cn-root #agent.ap2-agent .ap2-workers-rows { display: flex; flex-direction: column; gap: 1px; padding-top: 1px; }
+.cn-root #agent.ap2-agent .ap2-workers-sum-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-root #agent.ap2-agent .ap2-workers-sum-text.is-bad { color: var(--bad); }
 @media (prefers-reduced-motion: reduce) {
   .cn-root #agent.ap2-agent .ap2-trc-row .ap2-trc-trigger .ap2-trc-caret,
   .cn-root #agent.ap2-agent .ap2-trc-chainchev { transition: none; }

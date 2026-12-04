@@ -347,13 +347,13 @@ class ManagerStatusTests(ResolveCase):
     def test_status_reports_source_label_and_versions(self):
         bundled = _bundled(self.bundle_dir, manifest={"version": "0.141.0"},
                            output="codex-cli 0.141.0")
-        env = {"NOVAI_AGENT_ENGINE": "", "NOVAI_CODEX_BUNDLED": bundled, "PATH": NO_PATH}
+        env = {"NOVAI_AGENT_ENGINE": "codex", "NOVAI_CODEX_BUNDLED": bundled, "PATH": NO_PATH}
         with self.patched(env), \
                 mock.patch.object(engine_config, "COMMON_CODEX_PATHS", ()):
             data = manager.status()
         codex = data["codex"]
         self.assertEqual(data["requested"], "codex")
-        self.assertEqual(data["forced"], "")
+        self.assertEqual(data["forced"], "codex", "显式启用 Codex 也算用户选择")
         self.assertEqual(codex["source"], "bundled")
         self.assertEqual(codex["source_label"], "随包自带")
         self.assertEqual(codex["path"], bundled)
@@ -383,7 +383,7 @@ class StatusRouteTests(ResolveCase):
     def test_status_route_exposes_source_fields(self):
         bundled = _bundled(self.bundle_dir, manifest={"version": "0.141.0"},
                            output="codex-cli 0.141.0")
-        env = {"NOVAI_AGENT_ENGINE": "", "NOVAI_CODEX_BUNDLED": bundled, "PATH": NO_PATH}
+        env = {"NOVAI_AGENT_ENGINE": "codex", "NOVAI_CODEX_BUNDLED": bundled, "PATH": NO_PATH}
         with self.patched(env), \
                 mock.patch.object(engine_config, "COMMON_CODEX_PATHS", ()), \
                 mock.patch.object(route, "_codex_version", return_value="codex-cli 0.142.0"):
@@ -398,7 +398,7 @@ class StatusRouteTests(ResolveCase):
 
     def test_codex_version_probes_the_resolved_binary(self):
         bundled = _bundled(self.bundle_dir, output="codex-cli 0.150.0")
-        env = {"NOVAI_AGENT_ENGINE": "", "NOVAI_CODEX_BUNDLED": bundled, "PATH": NO_PATH}
+        env = {"NOVAI_AGENT_ENGINE": "codex", "NOVAI_CODEX_BUNDLED": bundled, "PATH": NO_PATH}
         with self.patched(env), \
                 mock.patch.object(engine_config, "COMMON_CODEX_PATHS", ()):
             value = route._codex_version()
