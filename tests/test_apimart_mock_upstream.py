@@ -282,7 +282,8 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.output_dir, url.split("/assets/output/", 1)[1])), url)
 
     def generate_image(self, model, refs=None, quality="", size="1024x1024", background="auto", n=1,
-                       midjourney_version="", midjourney_hd=False, skill="", length="", series_images=0):
+                       midjourney_version="", midjourney_hd=False, skill="", length="", series_images=0,
+                       resolution=None):
         refs = [{"url": "/assets/output/ref.png", "kind": "image"}] if refs is None else refs
 
         async def run():
@@ -290,7 +291,7 @@ class ApimartMockUpstreamTests(unittest.TestCase):
                 prompt="mock", size=size, quality=quality, model=model,
                 reference_images=refs, provider_id=self.provider_id, background=background, n=n,
                 midjourney_version=midjourney_version, midjourney_hd=midjourney_hd,
-                skill=skill, length=length, series_images=series_images)
+                skill=skill, length=length, series_images=series_images, resolution=resolution)
             return image_data, await main.save_ai_image_to_output(image_data, prefix="mock_")
         return asyncio.run(run())
 
@@ -315,6 +316,12 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertEqual(body.get("size"), "3:4")
         for field in ("width", "height", "mask_url", "skill", "background"):
             self.assertNotIn(field, body)
+
+    def test_explicit_resolution_tier_wins_over_pixel_inference(self):
+        # P1-1 后端侧分辨率：前端传 caps 档位（1.5K）时，APIMart 请求体必须用它，而不是从 1024x1024 反推。
+        self.generate_image("flux-3-image-klein", refs=[], size="1024x1024", resolution="1.5K")
+        body = self.image_body("flux-3-image-klein")
+        self.assertEqual(body.get("resolution"), "1.5K")
 
     def test_kling_v4_image_standard_keeps_nine(self):
         # 标准模式 n 1–9：后端不许把 n 钳到 4（也不能被旧的 8 张上限吞掉）

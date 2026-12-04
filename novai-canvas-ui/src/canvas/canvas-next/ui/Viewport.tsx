@@ -12,10 +12,11 @@ import { Edges } from "./Edges";
 import { addMenu, blankMenu, nodeMenu, portMenu, onNodeAct } from "./menus";
 import { NodeView } from "./NodeView";
 import { isSplitNode } from "./SplitNode";
-import { ICON_PATHS } from "./Icon";
+import { Icon, ICON_PATHS } from "./Icon";
 import { placeItem, saveNodeToLibraryDrop } from "./Library";
 import { closePop } from "./overlay";
 import { dropSourceUrls } from "./sourceDrop";
+import { hasNasAssets, nasAssetsFromDataTransfer, placeNasAssets } from "./nasDrop";
 import { addToStack, hiddenIds, isStack, stackItems } from "../stack";
 import { addToTimeline, clipable } from "../playlist";
 import { growGroupFrames, growOwnerFrames, memberIdsDeep, minGroupSize, reconcileGroups } from "../groupFit";
@@ -58,9 +59,23 @@ function paintNodeDrag(doc: CanvasDoc, pos: Map<string, { x: number; y: number }
   }
   paintEdges(doc, new Set(pos.keys()), pos);
 }
+/** 灰框的位置来自文档里选中节点的并集，拖动中不写文档，所以把这一批节点的位移补到它的合成层上 */
+function paintSelBox(doc: CanvasDoc, sel: Set<string>, pos: Map<string, { x: number; y: number }>) {
+  const el = document.querySelector<HTMLElement>(".selbox"); if (!el) return;
+  let x = Infinity, y = Infinity, tx = Infinity, ty = Infinity;
+  for (const n of doc.nodes) {
+    if (!sel.has(n.id)) continue;
+    const p = pos.get(n.id) || n;
+    x = Math.min(x, n.x); y = Math.min(y, n.y + 24);
+    tx = Math.min(tx, p.x); ty = Math.min(ty, p.y + 24);
+  }
+  if (!isFinite(x) || !isFinite(tx)) return;
+  el.style.transform = `translate(${tx - x}px,${ty - y}px)`;
+}
 /** 节点回原位时边也要一起还原，否则冻结/落库后线还停在拖到的位置 */
 function clearNodeDrag(doc: CanvasDoc, pos: Map<string, { x: number; y: number }>) {
   for (const id of pos.keys()) { const el = document.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(id)}"]`); if (el) el.style.transform = ""; }
+  const box = document.querySelector<HTMLElement>(".selbox"); if (box) box.style.transform = "";
   paintEdges(doc, new Set(pos.keys()));
 }
 let trackpadUntil = 0;
@@ -111,9 +126,12 @@ export function Viewport() {
   const setGuides = (g: Guide[]) => { if (!g.length && !guidesRef.current) return; guidesRef.current = g.length; setGuidesState(g); };
   /** 拖动节点经过的堆叠（松开就放进去） */
   const [dropStack, setDropStack] = useState<string | null>(null); const dropRef = useRef<string | null>(null);
+  /** 拖网盘素材悬停画布：给一层磨砂提示，别让用户不知道松手会落成引用节点 */
+  const [nasHint, setNasHint] = useState(false); const nasHintRef = useRef(false);
   // 把一张图片节点拖到表格的图片单元格（首帧 / 尾帧 / 参考图列）上：松手后图填进单元格，节点回到原位
   const cellRef = useRef<HTMLElement | null>(null);
   const ghostRef = useRef<HTMLElement | null>(null); const assetOverRef = useRef(false); const assetFolderRef = useRef<string | null>(null); const assetFolderIdRef = useRef<string | null>(null);
+  const nasOverRef = useRef(false); const nasDirRef = useRef(""); const nasWritableRef = useRef(false); const nasHoverKeyRef = useRef("");
   /** 选中普通分组时顺手把「比组内成员还小」的旧框归一（只扩不缩；用户主动拉大的框不动） */
   const groupNormKey = useRef("");
   useEffect(() => {
@@ -132,6 +150,12 @@ export function Viewport() {
     ghostRef.current?.remove(); ghostRef.current = null;
     assetOverRef.current = false; assetFolderRef.current = null; assetFolderIdRef.current = null;
   };
+  const clearNasDrop = () => {
+    if (nasHoverKeyRef.current) {
+      window.dispatchEvent(new CustomEvent("cn:nas-node-hover", { detail: { over: false } }));
+    }
+    nasHoverKeyRef.current = ""; nasOverRef.current = false; nasDirRef.current = ""; nasWritableRef.current = false;
+  };
   const showGhost = (id: string, x: number, y: number) => {
     const n = store.node(id); if (!n) return;
     let el = ghostRef.current;
@@ -145,6 +169,19 @@ export function Viewport() {
   };
   const markAssetDrop = (id: string, x: number, y: number) => {
     const hit = document.elementFromPoint(x, y) as HTMLElement | null;
+    const nasPanel = hit?.closest("[data-nas-drop-target]") as HTMLElement | null;
+    if (nasPanel) {
+      clearAssetDrop();
+      const dir = String(nasPanel.dataset.nasDir || "");
+      const writable = nasPanel.dataset.nasWritable === "1";
+      const key = dir + "\u0000" + (writable ? "1" : "0");
+      if (key !== nasHoverKeyRef.current) {
+        nasHoverKeyRef.current = key; nasOverRef.current = true; nasDirRef.current = dir; nasWritableRef.current = writable;
+        window.dispatchEvent(new CustomEvent("cn:nas-node-hover", { detail: { over: true, dir, writable } }));
+      }
+      return;
+    }
+    clearNasDrop();
     const over = !!hit?.closest("#drawer .lib-shell");
     assetOverRef.current = over;
     if (!over) { clearAssetDrop(); return; }
@@ -181,7 +218,7 @@ export function Viewport() {
   useLayoutEffect(() => {
     const store = ctl.store; const world = worldRef.current; const vp = vpRef.current;
     if (!world || !vp) return;
-    let raf = 0; let zinv = ""; let zoomedOut = false; let farOut = false;
+    let raf = 0; let zinv = ""; let zui = ""; let zoomedOut = false; let farOut = false;
     const apply = () => {
       raf = 0;
       const v = store.state.view;
@@ -193,6 +230,10 @@ export function Viewport() {
       const raw = 1 / v.k;
       const z = raw <= 1 ? "1" : (Math.round(raw * 24) / 24).toFixed(3);
       if (z !== zinv) { zinv = z; world.style.setProperty("--zinv", z); }
+      // 界面级浮层（分组 / 堆叠工具条）用精确 1/k：不受名字那套 max(1,…) 钳制影响。
+      // 和 --zinv 同一次 rAF 写入，不额外触发 React 渲染。
+      const zu = raw.toFixed(5);
+      if (zu !== zui) { zui = zu; world.style.setProperty("--zui", zu); }
       // 只有缩小态才给分组 / 堆叠名字加「压过相邻节点 + 按节点屏幕宽度截断」两条规则（跨过 k=1 切一次，
       // 不是每帧写）：k≥1 时分组 / 堆叠的标题和改动前逐像素一致。
       const isZoomedOut = z !== "1";
@@ -396,7 +437,7 @@ export function Viewport() {
       const onX = lines.some((g) => g.axis === "x"), onY = lines.some((g) => g.axis === "y");
       setGuides(lines);
       const pos = new Map(d.orig.map((o) => { let x = o.x + dx + gx, y = o.y + dy + gy; if (st.ui.snap) { if (!onX) x = Math.round(x / 20) * 20; if (!onY) y = Math.round(y / 20) * 20; } return [o.id, { x: Math.round(x), y: Math.round(y) }]; }));
-      d.pos = pos; paintNodeDrag(st.doc, pos);
+      d.pos = pos; paintNodeDrag(st.doc, pos); paintSelBox(st.doc, st.ui.sel, pos);
       markAssetDrop(d.orig[0].id, e.clientX, e.clientY);
       const ids = new Set(d.orig.map((o) => o.id));
       const over = (d.orig.some((o) => isStack(store.node(o.id))) ? null : stackUnder(e.clientX, e.clientY, ids)) || timelineUnder(e.clientX, e.clientY, ids);
@@ -437,6 +478,8 @@ export function Viewport() {
     // 否则选中态（工具条 / 面板 / 选中描边 / 加号 / 多选条）会一直不出来
     if (store.state.ui.marquee) store.setUI({ marquee: false });
     const d = drag.current; if (!d) return; drag.current = null; setPanning(false); const st = store.state;
+    const nasDrop = nasOverRef.current;
+    clearNasDrop();
     if (d.kind === "asset") {
       const over = d.moved && assetOverRef.current;
       const folder = assetFolderRef.current; const folderId = assetFolderIdRef.current;
@@ -455,6 +498,15 @@ export function Viewport() {
       return;
     }
     if (d.kind === "node") { markComposerDrop(null); clearNodeGhost(); }
+    if (d.kind === "node" && d.moved && nasDrop) {
+      if (d.pos) clearNodeDrag(st.doc, d.pos);
+      const orig = new Map(d.orig.map((o) => [o.id, o]));
+      store.mutate((doc) => ({ ...doc, nodes: doc.nodes.map((n) => { const o = orig.get(n.id); return o ? { ...n, x: o.x, y: o.y } : n; }) }), { history: false });
+      setGuides([]); store.setUI({ dragging: false }); dropRef.current = null; setDropStack(null); markCell(null);
+      clearAssetDrop();
+      window.dispatchEvent(new CustomEvent("cn:nas-node-drop", { detail: { ids: d.orig.map((o) => o.id) } }));
+      return;
+    }
     if (d.kind === "node" && d.moved && assetOverRef.current) {
       const id = d.orig[0].id; const folder = assetFolderRef.current; const folderId = assetFolderIdRef.current;
       if (d.pos) clearNodeDrag(st.doc, d.pos);
@@ -505,11 +557,13 @@ export function Viewport() {
     }
   }, [store, ctl]);
 
-  /** 一次 drop 的落点处理：素材库拖拽 → 文件 → 在线素材 URL。@vp 与下面的文档级兜底共用 */
+  /** 一次 drop 的落点处理：素材库拖拽 → 网盘引用 → 文件 → 在线素材 URL。@vp 与下面的文档级兜底共用 */
   const dropPayload = useCallback((e: { clientX: number; clientY: number; dataTransfer: DataTransfer | null }) => {
     const at = ctl.toWorld(e.clientX, e.clientY);
     const lib = (window as unknown as { __novaiLibDrag?: Parameters<typeof placeItem>[1] }).__novaiLibDrag;
     if (lib) { delete (window as unknown as { __novaiLibDrag?: unknown }).__novaiLibDrag; void placeItem(ctl, lib, { x: e.clientX, y: e.clientY }); return; }
+    // 网盘素材必须最先接住：载荷里同时写了 text/uri-list 兜底，走 dropSourceUrls 会被 import-urls 复制一份图
+    if (hasNasAssets(e.dataTransfer)) { placeNasAssets(store, at, nasAssetsFromDataTransfer(e.dataTransfer)); return; }
     const files = [...(e.dataTransfer?.files || [])];
     // addFiles 内部逐文件兜错；这里再兜一层，任何漏网的 reject 也要说出来 —— 不能「拖进去毫无反应」
     if (files.length) void addFiles(store, files, at).catch((error) => store.toast(`${files.map((f) => f.name).join("、")} 上传失败：${error instanceof Error ? error.message : "未知错误"}`, 9000));
@@ -527,6 +581,31 @@ export function Viewport() {
     document.addEventListener("dragover", allow); document.addEventListener("drop", onDrop);
     return () => { document.removeEventListener("dragover", allow); document.removeEventListener("drop", onDrop); };
   }, [dropPayload]);
+
+  // 拖网盘素材悬停画布时的磨砂提示：dragover 只在移动时刷新，用空闲计时退出；
+  // 拖出窗口 / 松手 / 取消都要立刻收起，别把提示留在画布上
+  useEffect(() => {
+    let timer = 0;
+    const hide = () => { window.clearTimeout(timer); if (nasHintRef.current) { nasHintRef.current = false; setNasHint(false); } };
+    const show = (e: DragEvent) => {
+      if (!hasNasAssets(e.dataTransfer)) return;
+      if (!nasHintRef.current) { nasHintRef.current = true; setNasHint(true); }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(hide, 1400);
+    };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) hide(); };
+    document.addEventListener("dragover", show);
+    document.addEventListener("dragleave", leave);
+    document.addEventListener("drop", hide);
+    document.addEventListener("dragend", hide);
+    window.addEventListener("blur", hide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("dragover", show); document.removeEventListener("dragleave", leave);
+      document.removeEventListener("drop", hide); document.removeEventListener("dragend", hide);
+      window.removeEventListener("blur", hide);
+    };
+  }, []);
 
   // 滚轮分三种：触控板捏合 / 真鼠标滚轮 = 缩放，触控板双指滑动 = 平移（与老画布 ReactCanvas 同一套判据）
   useEffect(() => {
@@ -649,6 +728,7 @@ export function Viewport() {
         </div>
         <PeerCursors />
       </div>
+      {nasHint ? <div className="nas-drop-hint" aria-hidden="true"><Icon name="folder" /><span>松手放入网盘素材</span><em>引用模式 · 只记网盘路径，不占画布空间</em></div> : null}
       {marq ? <div id="marquee" style={{ display: "block", left: marq.x, top: marq.y, width: marq.w, height: marq.h }} /> : null}
     </div>
   );

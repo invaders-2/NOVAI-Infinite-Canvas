@@ -56,7 +56,7 @@ export type MjVideoSpec = {
 };
 export type ImageParams = { model: string; ratio: string; size: string; /** 尺寸档（1K/2K/4K，来自方案卡 settings；原图比例按它算显式 WxH） */ resolution?: string; /** 「原图比例」选中的显式 WxH（不填则沿用尺寸档） */ sourceSize?: string; count: number; search: boolean; style: string; camera: CameraParams; mj?: MjParams; /** 质量档（后端 caps.qualities 里的一档）；不填 / auto = 不传 = 上游默认 */ quality?: string; /** 先思考（只有 caps.thinking_mode 的模型有）；undefined = 不传，交给模型决定 */ thinking?: boolean; /** 输出格式（后端 caps.output_formats）：gif / svg；不填 = 静态图（不发字段） */ outputFormat?: "gif" | "svg"; /** GIF 帧数（只有 outputFormat=gif 时下发）；不填 = caps 默认 9 */ frameCount?: number; /** GIF 每帧时长 ms（只有 outputFormat=gif 时下发）；不填 = 200 */ frameDuration?: number; /** 背景（后端 caps.native_background / caps.background）：不填 = 不传字段（跟随上游默认）；transparent 只给原生透明背景的模型，auto / opaque 只给 mai 这类声明了枚举的模型 */ background?: "transparent" | "auto" | "opaque"; /** 长图用途（后端 caps.skill，kling-v4-long-image 必填）：ecommerce / webpage */ skill?: string; /** 长图篇幅（后端 caps.length，只在 skill=ecommerce 生效）：short / medium / long */ length?: string; /** 系列模式张数（后端 caps.series，kling-v4-image 2–4）：不填 = 按普通 n 张出 */ seriesImages?: number };
 export type VideoMode = "文生视频" | "首帧" | "首尾帧" | "参考生视频" | "视频编辑" | "视频延长" | "参考视频生视频" | "数字人";
-export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: string; dur: number; sound: boolean; times: number; /** 多镜头（高级设置） */ multiShot?: boolean; /** 生成模式（4K / 标准 / 专业…，仅规格声明的模型可用） */ genMode?: string; /** 极速模式（仅规格声明的模型可用） */ turbo?: boolean; /** 草稿模式（Seedance 两段式）：先按草稿档出 480p，满意后再出成片；只有 caps.draft 的模型可用 */ draft?: boolean; /** 成片步：草稿任务 id（这一段只发 model + draft_task_id + resolution，其余字段后端会忽略） */ draftTaskId?: string;
+export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: string; dur: number; sound: boolean; times: number; /** 固定种子（只有 caps.seed 的模型有）：0–2147483647；空 = 随机 */ seed?: number; /** 水印（只有 caps.watermark 的模型有）：只有明确开才随请求下发 */ watermark?: boolean; /** 多镜头（高级设置） */ multiShot?: boolean; /** 生成模式（4K / 标准 / 专业…，仅规格声明的模型可用） */ genMode?: string; /** 极速模式（仅规格声明的模型可用） */ turbo?: boolean; /** 草稿模式（Seedance 两段式）：先按草稿档出 480p，满意后再出成片；只有 caps.draft 的模型可用 */ draft?: boolean; /** 成片步：草稿任务 id（这一段只发 model + draft_task_id + resolution，其余字段后端会忽略） */ draftTaskId?: string;
   /** Midjourney 图生视频（只有 caps.mj_video 的模型带，其它模型一律不下发）：运动幅度 low / high */
   motion?: string;
   /** MJ 上游 batch_size（1/2/4）：一次出 N 条，费用按 N 倍计 */
@@ -70,7 +70,7 @@ export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: 
   /** 内容审核开关（只有 caps 带该布尔位的模型才有）：只在打开时发 nsfw_check，默认不带 */
   nsfw?: boolean; };
 export type TextParams = { model: string; search: boolean; /** 输出：文本 / 多维表格 / 分镜表 */ output?: "text" | "table" | "storyboard"; /** 模型强度档位（后端 model_caps.think 里的一档）；不填 = 不传 = 模型默认 */ think?: string };
-export type AudioParams = { model: string; kind: string; dur: string };
+export type AudioParams = { model: string; kind: string; dur: string; /** TTS 音色（caps 的 voices）：空 = 用模型默认 / 后端兜底 */ voice?: string };
 export type ParamsOf<K extends GenKind> = K extends "image" ? ImageParams : K extends "video" ? VideoParams : K extends "text" ? TextParams : AudioParams;
 export type AnyParams = ImageParams | VideoParams | TextParams | AudioParams;
 
@@ -179,6 +179,8 @@ export type ModelSpec = {
   promptOnly?: boolean;
   // video
   modes?: VideoMode[]; res?: string[]; durs?: number[]; audio?: boolean; times?: number[]; multiShot?: boolean;
+  /** 固定种子能力（后端 caps.seed）：没有这个字段 = 面板不给入口 */ seed?: boolean;
+  /** 水印开关能力（后端 caps.watermark）：没有这个字段 = 面板不给入口 */ watermark?: boolean;
   /** 声音默认开（后端 caps.audio_default_on）：新建节点 / 切到该模型时音频开关默认打开 */
   audioDefaultOn?: boolean;
   /** 参考上限（后端 caps.ref_max / video_ref_max / audio_ref_max）：面板按上限提示，缺哪条不提哪条 */
@@ -211,6 +213,10 @@ export type ModelSpec = {
   think?: string[];
   // audio
   kinds?: string[]; adurs?: string[];
+  /** TTS 音色（后端 audio caps 的 voices）：空数组 = 后端没声明，面板不给音色入口 */ voices?: string[];
+  /** 平台当前生图模式（/api/config 的 provider.image_request_mode）：openai-video-proxy 时很多参数被后端忽略 */ imageRequestMode?: string;
+  /** caps 这次没拿到（超时 / 请求失败）：面板把参数标成「能力未校验」，后台重试拿到后会重载 */ capsUnverified?: boolean;
+  /** 参考图上限不是 caps 声明的，而是按名字猜的：面板标「参考图上限未验证」 */ refsInferred?: boolean;
   /**
    * 规格来源：`spec` = 后端适配器给了 uiSpec（以它为准）；`guess` = 没规格，按模型名套 PRESETS 兜底（面板显示「未验证」）。
    * 可选能力（联网 / 风格 / 摄影机 / 批量 / 参考图上限）只在 spec 里出现才算支持。
@@ -352,7 +358,7 @@ export function videoRefHint(model: ModelSpec | null | undefined): string {
   const count = (value: unknown) => { const n = Math.floor(Number(value)); return Number.isFinite(n) && n > 0 ? n : 0; };
   const images = count(model?.imageRefMax); const videos = count(model?.videoRefMax); const audios = count(model?.audioRefMax);
   const parts: string[] = [];
-  if (images) parts.push("图 ≤" + images);
+  if (images) parts.push("图 ≤" + images + (model?.refsInferred ? "（上限未声明，保守值）" : ""));
   if (videos) parts.push("视频 ≤" + videos);
   if (audios) parts.push("音频 ≤" + audios);
   if (!parts.length) return "";
@@ -381,6 +387,64 @@ export function videoResChoices(model: ModelSpec | null | undefined): string[] {
 export function videoTimesLabel(times: unknown): string {
   const n = Math.round(Number(times));
   return (Number.isFinite(n) && n > 0 ? n : 1) + "×";
+}
+
+/* ---------- 图片分辨率档位（后端 caps.resolutions 原样下发，前端不再换算像素） ---------- */
+/** 后端认的图片档位字面值（0.5K / 768SQ / 1K / 1.5K / 2K / 3K / 4K / 8K）：原样大写比较 */
+const IMAGE_TIER_RE = /^(0\.5K|768SQ|1K|1\.5K|2K|3K|4K|8K)$/i;
+export const IMAGE_RESOLUTION_TIERS = ["0.5K", "768SQ", "1K", "1.5K", "2K", "3K", "4K", "8K"] as const;
+/** 面板参数里的档位：优先 params.resolution（方案卡写入），否则 params.size；认不出返回空串 */
+export function imageResolutionTier(params: unknown): string {
+  const p = (params || {}) as { resolution?: unknown; size?: unknown };
+  const text = String(p.resolution ?? p.size ?? "").trim();
+  return IMAGE_TIER_RE.test(text) ? text.toUpperCase() : "";
+}
+/** 模型声明的档位（caps.resolutions 原样，转大写去重）；没有声明返回空数组 */
+export function imageResolutionTiers(model: ModelSpec | null | undefined): string[] {
+  return [...new Set((model?.sizes || []).map((item) => String(item || "").trim().toUpperCase()).filter((item) => IMAGE_TIER_RE.test(item)))];
+}
+/** 面板所选档位 → 这个模型真正会用的档位（不在列表里按数值取最近一档；认不出返回首选） */
+export function finalImageResolution(model: ModelSpec | null | undefined, selected: unknown): string {
+  const tiers = imageResolutionTiers(model);
+  if (!tiers.length) return imageResolutionTier({ size: selected });
+  const want = String(selected ?? "").trim().toUpperCase();
+  if (tiers.includes(want)) return want;
+  const num = (value: string) => (value === "768SQ" ? 768 : Number.parseFloat(value) * 1000) || 0;
+  const target = num(want) || 0;
+  if (!target) return tiers[0];
+  return tiers.reduce((a, b) => (Math.abs(num(b) - target) < Math.abs(num(a) - target) ? b : a), tiers[0]);
+}
+/** 提示文案：面板所选档位 vs 最终档位（两者一致时不显示） */
+export function imageTierNote(model: ModelSpec | null | undefined, selected: unknown): string {
+  const tiers = imageResolutionTiers(model);
+  const chosen = imageResolutionTier({ size: selected }) || String(selected ?? "").trim().toUpperCase();
+  if (!tiers.length || !chosen) return "";
+  const final = finalImageResolution(model, chosen);
+  return final && final !== chosen ? `面板所选 ${chosen} · 最终 ${final}` : "";
+}
+/**
+ * 后端 size_notice 的旧文案（「已按 X 生成（原请求 Y）」）→ 面板口径：
+ * 「面板所选 Y · 最终 X（说明）」。认不出的文案原样返回，不吞后端信息。
+ */
+export function formatSizeNotice(text: unknown): string {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  const tier = /已按\s*([^，,；;）)]+?)\s*生成[（(]原请求\s*([^）)]+)[）)]/;
+  const ratio = /该模型不支持\s*([^，,；;]+?)[，,]\s*已用\s*([^\s，,；;]+?)\s*生成/;
+  const parts: string[] = [];
+  const m = tier.exec(raw);
+  if (m) parts.push(`面板所选 ${m[2].trim()} · 最终 ${m[1].trim()}`);
+  const r = ratio.exec(raw);
+  if (r) parts.push(`比例所用 ${r[1].trim()} → ${r[2].trim()}`);
+  return parts.length ? parts.join("；") : raw;
+}
+
+/* ---------- 视频「原图比例」：保留 caps 的原始取值（auto / adaptive 都原样发给后端） ---------- */
+const AUTO_RATIO_RE = /^(auto|adaptive|自适应|自动|source)$/i;
+export function isAutoRatioValue(value: unknown): boolean { return AUTO_RATIO_RE.test(String(value ?? "").trim()); }
+/** caps 里表示「原图比例」的那个原始取值（auto / adaptive），没有返回空串 */
+export function autoRatioToken(ratios: string[] | undefined | null): string {
+  return (ratios || []).map((item) => String(item || "").trim()).find((item) => AUTO_RATIO_RE.test(item)) || "";
 }
 
 export const STYLES: Array<[string, string]> = [["无", "var(--s2)"], ["电影感", "linear-gradient(#000 0 12%,#24404a 12% 88%,#000 88%)"], ["胶片", "linear-gradient(135deg,#6b4a2f,#c79a6a)"], ["极简棚拍", "linear-gradient(#f3f3f3,#cfcfd4)"], ["赛博", "linear-gradient(135deg,#3b0a5c,#0ff3)"], ["水彩", "linear-gradient(135deg,#f6c1c9,#b8e0f6)"], ["3D 渲染", "radial-gradient(circle at 30% 30%,#fff,#777 60%,#222)"], ["国潮", "linear-gradient(135deg,#7a0d0d,#e2b84d)"]];
@@ -640,7 +704,7 @@ const DEFAULTS: Record<GenKind, Partial<ModelSpec>> = {
 };
 /** 后端模型行 → 前端能力表。kind 由 capabilities 决定，能力细节按名字套预设。 */
 /** 服务商适配器给的面板规格（canvas/models 的 uiSpec）里，前端认的字段 */
-const UI_KEYS = ["ratios", "sizes", "batch", "batchUnknown", "maxRefs", "refNote", "i2i", "res", "durs", "modes", "audio", "times", "kinds", "adurs", "search", "style", "camera", "multiShot", "genModes", "turbo", "mj", "qualities", "thinkingMode", "promptOnly", "outputFormats", "gifFrames", "nativeBackground", "series", "skill", "length", "backgroundAllowed", "sendSize", "exactSizePair", "minSide", "sizeStep", "draft", "draftRes", "draftFinals", "draftExpiresDays", "mjVideo", "audioDefaultOn", "imageRefMax", "videoRefMax", "audioRefMax", "nsfw", "ratioFollowsFirstFrame"] as const;
+const UI_KEYS = ["ratios", "sizes", "batch", "batchUnknown", "maxRefs", "refNote", "i2i", "res", "durs", "modes", "audio", "times", "seed", "watermark", "kinds", "adurs", "voices", "refsInferred", "capsUnverified", "search", "style", "camera", "multiShot", "genModes", "turbo", "mj", "qualities", "thinkingMode", "promptOnly", "outputFormats", "gifFrames", "nativeBackground", "series", "skill", "length", "backgroundAllowed", "sendSize", "exactSizePair", "minSide", "sizeStep", "draft", "draftRes", "draftFinals", "draftExpiresDays", "mjVideo", "audioDefaultOn", "imageRefMax", "videoRefMax", "audioRefMax", "nsfw", "ratioFollowsFirstFrame"] as const;
 function fromProvider(kind: GenKind, ui?: Record<string, unknown> | null): Partial<ModelSpec> {
   if (!ui || typeof ui !== "object" || (ui.kind && ui.kind !== kind)) return {};
   const out: Record<string, unknown> = {};
@@ -690,8 +754,13 @@ export function specFor(row: { configId: string; label: string; vendor?: string;
   // 后端显式给的 specSource 优先，但『标了 spec 却没带可用规格』不许冒充已验证
   const declared = row.specSource === "spec" || row.specSource === "guess" ? row.specSource : null;
   const specSource: "spec" | "guess" = declared === "guess" || (declared === "spec" && !hasSpec) || (!declared && !hasSpec) ? "guess" : "spec";
-  return {
+  const merged = {
     secs: 10, tags: [], ...DEFAULTS[row.kind], ...base,
+    // 有 caps 但没声明 durations：这个模型没有时长档，不能拿同类型通用表补一个 5s/10s（面板会显示假档位、请求却带不上）
+    ...(row.kind === "video" && hasSpec && !Object.prototype.hasOwnProperty.call(prov, "durs") ? { durs: undefined } : {}),
+    // 音频同理：caps 有这条但没声明类型 / 时长时，不拿通用表补「音乐 / 15s」，面板只显示后端真的给了的项
+    ...(row.kind === "audio" && hasSpec && !Object.prototype.hasOwnProperty.call(prov, "kinds") ? { kinds: undefined } : {}),
+    ...(row.kind === "audio" && hasSpec && !Object.prototype.hasOwnProperty.call(prov, "adurs") ? { adurs: undefined } : {}),
     // 风格 / 摄影机：显式布尔（没有 uiSpec 声明就是 false，前端据此决定是否给入口）
     ...(row.kind === "image" ? { style: (base as Partial<ModelSpec>).style === true, camera: (base as Partial<ModelSpec>).camera === true } : {}),
     id: row.configId, name: row.label, vendor: row.vendor || "", kind: row.kind,
@@ -703,7 +772,8 @@ export function specFor(row: { configId: string; label: string; vendor?: string;
       vision: row.vision ?? (hasSpec ? false : /vl|vision|gemini|gpt-4o|gpt-5|claude|qwen.*vl/i.test(row.label)),
       search: typeof prov.search === "boolean" ? prov.search : !hasSpec && (row.search ?? /gemini|search|联网/i.test(row.label)),
     } : {}),
-  } as ModelSpec;
+  };
+  return merged as ModelSpec;
 }
 
 /** 节点参数的深拷贝：camera / mj 是嵌套对象，两个节点共用引用时改一个会串到另一个。 */
@@ -754,8 +824,11 @@ export function defaultParams(kind: GenKind, m?: ModelSpec): AnyParams {
     return { model, ratio: m?.ratios?.includes("3:4") ? "3:4" : m?.ratios?.[0] || "1:1", size: m?.sizes?.includes("2K") ? "2K" : m?.sizes?.[0] || "1K", count, search: false, style: "无", camera: { ...DEFAULT_CAMERA }, ...(skill ? { skill } : {}), ...(length ? { length } : {}) };
   }
   if (kind === "video") {
-    // MJ 图生视频没有画幅字段（caps 的 ratios 为空）：默认就表达成「原图比例」
-    const rawRatio = mjVideoSpec(m) && !(m?.ratios || []).length ? "adaptive" : m?.ratios?.[0] || "16:9";
+    // 《原图比例》保留 caps 的原始取值：caps 里是 auto 就发 auto（grok / flux 这类只认 auto），不能统一改写成 adaptive。
+    // MJ 图生视频没有画幅字段（caps 的 ratios 为空）：默认就表达成「原图比例」。
+    const capsRatios = m?.ratios || [];
+    // 默认仍取 caps 的第一档（顺序由后端定）；「原图比例」在用户选中 / 换模型时保留 caps 原值
+    const rawRatio = capsRatios[0] || (mjVideoSpec(m) ? "adaptive" : "");
     // 没有「文生视频」的模型（MJ 图生视频只有「首帧」）：默认就用它支持的第一种方式，别先发一个必然 400 的方式
     const modes = m?.modes || [];
     const mode: VideoMode = modes.length && !modes.includes("文生视频") ? modes[0] : "文生视频";
@@ -763,21 +836,27 @@ export function defaultParams(kind: GenKind, m?: ModelSpec): AnyParams {
     const mjTier = mjVideoDefaultTier(m);
     const res = mjTier && (m?.res || []).includes(mjTier) ? mjTier : m?.res?.includes("720p") ? "720p" : m?.res?.[0] || "720p";
     // 声音默认开只听 caps.audio_default_on（缺字段 = 沿用默认关）；内容审核有该能力位时默认关
-    return { model, mode, ratio: /^(auto|adaptive|自适应)$/i.test(rawRatio) ? "adaptive" : rawRatio, res, dur: defaultVideoDuration(m), sound: m?.audio === true && m?.audioDefaultOn === true, times: 1, ...(m?.nsfw ? { nsfw: false } : {}), ...(mjVideoSpec(m) ? { motion: mjVideoMotion(m), mjBatch: mjVideoBatch(m), animateMode: "manual" } : {}) };
+    return { model, mode, ratio: rawRatio, res, dur: defaultVideoDuration(m), sound: m?.audio === true && m?.audioDefaultOn === true, times: 1, ...(m?.nsfw ? { nsfw: false } : {}), ...(mjVideoSpec(m) ? { motion: mjVideoMotion(m), mjBatch: mjVideoBatch(m), animateMode: "manual" } : {}) };
   }
   if (kind === "text") return { model, search: false, output: "text" };
-  return { model, kind: m?.kinds?.[0] || "音乐", dur: m?.adurs?.[0] || "自适应" };
+  // 有 caps 但没声明类型 / 时长的音频模型：不补「音乐 / 自适应」这种按名字猜的值，空着由后端决定
+  return { model, kind: m?.kinds?.[0] || "", dur: m?.adurs?.[0] || "", ...(m?.voices?.length ? { voice: m.voices[0] } : {}) };
 }
 
 /** 档位按数值取最接近（1080p 切到只有 480p/720p 的模型 → 720p，而不是第一个） */
-const tierNum = (x: string) => { const s = String(x).toLowerCase(); const k = /([0-9.]+)\s*k/.exec(s); if (k) return Number(k[1]) * 1000; const p = /([0-9]+)\s*p/.exec(s); if (p) return Number(p[1]) * 1.5; const mp = /([0-9.]+)\s*mp/.exec(s); return mp ? Number(mp[1]) * 1000 : NaN; };
+const tierNum = (x: string) => { const s = String(x).toLowerCase(); const sq = /([0-9.]+)\s*sq/.exec(s); if (sq) return Number(sq[1]); const k = /([0-9.]+)\s*k/.exec(s); if (k) return Number(k[1]) * 1000; const p = /([0-9]+)\s*p/.exec(s); if (p) return Number(p[1]) * 1.5; const mp = /([0-9.]+)\s*mp/.exec(s); return mp ? Number(mp[1]) * 1000 : NaN; };
 const nearestTier = (list: string[], want: string) => { const t = tierNum(want); return Number.isFinite(t) ? list.reduce((a, b) => (Math.abs(tierNum(b) - t) < Math.abs(tierNum(a) - t) ? b : a), list[0]) : list[0]; };
 
 /** 切换模型时把不再支持的参数收回到合法值 */
 export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParams {
   if (kind === "image") {
     const q = { ...(p as ImageParams), camera: { ...(p as ImageParams).camera }, model: m.id };
-    if (m.ratios && m.ratios.length && !m.ratios.includes(q.ratio)) q.ratio = m.ratios[0];
+    // 比例：auto / 自适应 / adaptive 是同一档，但要以 caps 的原始取值下发（caps 只认 auto 的模型不能收到「自适应」）
+    if (m.ratios && m.ratios.length) {
+      const autoTokens = m.ratios.filter((r) => isAutoRatioValue(r));
+      if (isAutoRatioValue(q.ratio)) q.ratio = autoTokens[0] || m.ratios[0];
+      else if (!m.ratios.includes(q.ratio)) q.ratio = m.ratios[0];
+    }
     if (m.sizes && m.sizes.length && !m.sizes.includes(q.size)) q.size = nearestTier(m.sizes, q.size);
     if (m.batch && !m.batch.includes(q.count)) q.count = m.batch[0];
     // Midjourney：从别的模型切过来时按「一次 4 张候选」起步（batch 降序，batch[0] = 4）；
@@ -801,6 +880,10 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
     const outputFormat = outputFormatForRequest(q.outputFormat);
     const outputFormats = (Array.isArray(m.outputFormats) ? m.outputFormats : []).map((item) => String(item ?? "").trim().toLowerCase());
     if (outputFormat && outputFormats.includes(outputFormat)) q.outputFormat = outputFormat; else delete q.outputFormat;
+    // SVG 上游强制 n=1（后端也会钳）：面板上的张数跟着同步，不留在 2/4
+    if (outputFormatForRequest(q.outputFormat) === "svg") q.count = 1;
+    // openai-video-proxy：一次只回一张、张数 / 质量 / 背景等参数被后端忽略 —— 张数固定 1
+    if (m.imageRequestMode === "openai-video-proxy") q.count = 1;
     // GIF 帧参数只跟 gif 一起存在：非 gif 一律删掉（请求 / 持久化都不留），gif 时按 caps 夹成合法值
     if (outputFormatForRequest(q.outputFormat) === "gif") {
       q.frameCount = gifFrameCountFor(q.frameCount, m);
@@ -833,18 +916,30 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
   }
   if (kind === "video") {
     const q = { ...(p as VideoParams), model: m.id };
-    const auto = (value: unknown) => /^(auto|adaptive|自适应)$/i.test(String(value || ""));
+    const auto = (value: unknown) => isAutoRatioValue(value);
     const ratios = m.ratios || [];
-    if (auto(q.ratio)) {
-      if (ratios.some(auto)) q.ratio = "adaptive";
-      else if (ratios.length) q.ratio = ratios[0];
+    // caps 明确给空数组（ratios=()）：这个模型没有画幅字段 —— 清空而不是留着上一家的 16:9，面板也不渲染比例
+    if (Array.isArray(m.ratios) && !ratios.length) {
+      q.ratio = "";
+    } else if (auto(q.ratio)) {
+      // 保留 caps 的原始取值（auto / adaptive），不能统一改写成 adaptive：只认 auto 的模型会发成 1:1
+      q.ratio = autoRatioToken(ratios) || ratios[0] || "";
     } else if (ratios.length && !ratios.some((r) => auto(r) ? auto(q.ratio) : String(r) === String(q.ratio))) {
       q.ratio = ratios[0];
     }
     if (m.res && m.res.length && !m.res.includes(q.res)) q.res = nearestTier(m.res, q.res);
     q.dur = clampVideoDuration(m, q.dur);
     if (m.modes && m.modes.length && !m.modes.includes(q.mode)) q.mode = m.modes[0];
-    if (!(m.times || [1]).includes(q.times || 1)) q.times = 1;
+    // 次数：只在 caps 声明的档位里取（没声明 / 只有 1 档就固定 1，面板不渲染这个控件）
+    const timesList = (m.times || []).filter((n) => Number.isFinite(Number(n)) && Number(n) >= 1).map(Number);
+    if (!timesList.includes(Math.floor(Number(q.times) || 1))) q.times = timesList.includes(1) ? 1 : (timesList[0] ?? 1);
+    // 固定种子 / 水印只属于声明该能力位的模型：别家模型上残留的值一律清掉
+    if (!m.seed) delete q.seed;
+    else if (q.seed !== undefined && q.seed !== null && String(q.seed).trim() !== "") {
+      const seed = Math.floor(Number(q.seed));
+      if (Number.isFinite(seed) && seed >= 0 && seed <= 2147483647) q.seed = seed; else delete q.seed;
+    } else delete q.seed;
+    if (!m.watermark) delete q.watermark; else q.watermark = q.watermark === true;
     // 声音默认开：从别的模型切过来按新模型的默认起步；已经是这个模型就保留用户自己的开关
     if (m.audio && m.audioDefaultOn && String((p as VideoParams).model || "") !== m.id) q.sound = true;
     if (!m.audio) q.sound = false;
@@ -880,7 +975,18 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
     if (think) q.think = think; else delete q.think;
     return q;
   }
-  const q = { ...(p as AudioParams), model: m.id }; if (m.kinds && m.kinds.length && !m.kinds.includes(q.kind)) q.kind = m.kinds[0]; if (m.adurs && m.adurs.length && !m.adurs.includes(q.dur)) q.dur = m.adurs[0]; return q;
+  const q = { ...(p as AudioParams), model: m.id };
+  const kinds = m.kinds || [];
+  if (!kinds.length) q.kind = "";
+  else if (!kinds.includes(q.kind)) q.kind = kinds[0];
+  const adurs = m.adurs || [];
+  if (!adurs.length) q.dur = "";
+  else if (!adurs.includes(q.dur)) q.dur = adurs[0];
+  // 音色：只有 caps 声明了 voices 才留；换模型后不在列表里就收到第一档
+  const voices = m.voices || [];
+  if (!voices.length) delete q.voice;
+  else if (!voices.includes(String(q.voice || ""))) q.voice = voices[0];
+  return q;
 }
 
 /**

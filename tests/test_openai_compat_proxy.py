@@ -43,6 +43,7 @@ from server.routes.deps import deps  # noqa: E402
 from server.super_assistant import token as local_token  # noqa: E402
 
 NO_PROXY_WITH_IPV6_BRACKET = "localhost,127.0.0.1,::1,[::1]"
+DETECTED_PROXY = "http://127.0.0.1:7897"
 MODEL_KEY = "compat-proxy-test-key"
 
 
@@ -171,7 +172,11 @@ class BrokenNoProxyConstructionTests(unittest.TestCase):
 
     def test_bare_httpx_trust_env_still_crashes(self):
         """根因锁定：旧写法 trust_env=True 在这个环境下构造即抛。"""
-        with patch.dict(os.environ, {"NO_PROXY": NO_PROXY_WITH_IPV6_BRACKET}):
+        # 同时给代理变量：httpx 0.29 只配了 NO_PROXY、没有代理时根本不走代理解析，
+        # 这个断言会静默失效；补上代理后 0.28 / 0.29 的行为一致
+        with patch.dict(os.environ, {"NO_PROXY": NO_PROXY_WITH_IPV6_BRACKET,
+                                     "HTTPS_PROXY": DETECTED_PROXY,
+                                     "HTTP_PROXY": DETECTED_PROXY}):
             with self.assertRaises(httpx.InvalidURL):
                 httpx.AsyncClient(trust_env=True)
 

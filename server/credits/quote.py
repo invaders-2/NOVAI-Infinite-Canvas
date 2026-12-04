@@ -390,6 +390,8 @@ def estimate(kind: str, model: Any = "", params: Optional[Dict[str, Any]] = None
         "profit_usd": round(profit_credits * config.usd_per_credit(), 10),
         "matched_spec": matched_spec,
         "pricing_fallback": bool(fallback),
+        # 报价接口显式标记：true = 没有拿到该模型的逐档定价，按类型最高价保守估价（不上便宜价）
+        "conservative": pricing_source == "conservative",
         "unmapped": unmapped,
         "pricing_source": pricing_source,
         "estimate_mode": "conservative" if conservative else "spec",
@@ -409,4 +411,5 @@ def estimate(kind: str, model: Any = "", params: Optional[Dict[str, Any]] = None
     result.update(extra)
     if pricing_source == "conservative":
         result["fallback_model"] = str(record.get("id") or "")
+        result["conservative_reason"] = "价目表没有该模型的定价，已按该类型最高价保守估价"
     return result

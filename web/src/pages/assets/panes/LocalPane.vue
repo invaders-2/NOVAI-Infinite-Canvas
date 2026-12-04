@@ -13,6 +13,7 @@ import LocalDetail from './LocalDetail.vue';
 import { S, ask, run, captionProviders, captionModels, setCaptionProvider, setCaptionModel, writeCaptionSettings } from '../lib/state.js';
 import { assetKind, assetKindLabel, assetKindName, formatFileSize } from '../lib/util.js';
 import { useProgressive, useMarquee } from '../lib/compose.js';
+import { writeAssetDrag } from '../lib/drag.js';
 import * as U from '../lib/local.js';
 
 const X = U.U;
@@ -128,10 +129,10 @@ async function renameFolder() {
             <div ref="scroller" class="am-scroll" @pointerdown="marq.down">
                 <div class="am-grid">
                     <UploadCard ref="uploader" title="上传本地素材" sub="松开即可上传" accept="image/*,video/*,audio/*" @files="U.upload" />
-                    <AssetCard v-for="it in prog.visible.value" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || '本地素材'" renamable
+                    <AssetCard v-for="it in prog.visible.value" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || '本地素材'" renamable draggable
                                :meta="assetKindLabel(it) + ' · ' + formatFileSize(it.size) + (assetKind(it) === 'image' && String(it.caption || '').trim() ? ' · 有提示词' : '')"
                                :active="detail && detail.id === it.id" :checked="X.ids.has(it.id)" :manage="X.manage"
-                               @select="U.clickCard" @toggle="U.toggleSelect" @rename="startRename">
+                               @select="U.clickCard" @toggle="U.toggleSelect" @rename="startRename" @dragstart="(e) => writeAssetDrag(e, it)">
                         <template v-if="X.renaming === it.id" #name>
                             <input ref="renameEl" v-model="renameText" class="ren" type="text" aria-label="素材名称" @click.stop @pointerdown.stop
                                    @keydown.enter.prevent="finishRename(true)" @keydown.esc.prevent.stop="finishRename(false)" @blur="finishRename(true)">

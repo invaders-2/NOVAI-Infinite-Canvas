@@ -11,6 +11,7 @@ import { buildFolderTree, categoryOwners, matchFixedFolders, rowKeyIntent, type 
 import { genOf, outOf, uid, type AssetRef, type GenKind } from "../model";
 import { openCharacterLibrary } from "./CharacterLibrary";
 import { useCtl, type Ctl } from "./ctx";
+import { NasLibrary } from "./NasLibrary";
 import { AnimateIcon } from "./AnimateIcon";
 import { Icon, type IconName } from "./Icon";
 import { openModal, openPop } from "./overlay";
@@ -64,7 +65,8 @@ export async function placeItem(ctl: Ctl, it: GItem, at?: { x: number; y: number
   store.addNodes([n], [], { select: true }); store.toast("已放到画布");
 }
 
-function scopeOf(it: GItem, scope: "personal" | "local") {
+function scopeOf(it: GItem, scope: "personal" | "local" | "nas") {
+  if (scope === "nas") return false;
   const local = it.categoryIds.some((id) => id.startsWith("local:"));
   const nonLocal = it.categoryIds.some((id) => id !== "all" && !id.startsWith("local:"));
   return scope === "local" ? local : nonLocal;
@@ -108,7 +110,7 @@ export function LibrarySection({ q }: { q: string }) {
   const ctl = useCtl(); const cmd = cmdOf();
   const [items, setItems] = useState<GItem[]>([]); const [cats, setCats] = useState<GCat[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
-  const [scope, setScope] = useState<"personal" | "local">("personal");
+  const [scope, setScope] = useState<"personal" | "local" | "nas">(() => (cmd ? "personal" : "nas"));
   const [query, setQuery] = useState(q || "");
   const [type, setType] = useState("all"); const [productId, setProductId] = useState<string | null>(null);
   // 手风琴：展开的文件夹（可同时开多个）；showAll = 已点过「显示全部」的文件夹
@@ -218,8 +220,27 @@ export function LibrarySection({ q }: { q: string }) {
     }, { root, rootMargin: "240px" });
     io.observe(el); return () => io.disconnect();
   }, [shown.length, visible, hasMore, loadingMore, offset]);
-  if (!cmd) return <div className="lib-shell"><div className="lib-empty">素材库只在桌面版可用</div></div>;
   const close = () => { ctl.store.setUI({ drawer: null }); };
+  const scopeTabs = <div className="lib-scope" role="tablist" aria-label="素材来源">
+    <button role="tab" aria-selected={scope === "personal"} className={scope === "personal" ? "on" : ""} data-lib-source="personal" onClick={() => setScope("personal")}>个人</button>
+    <button role="tab" aria-selected={scope === "local"} className={scope === "local" ? "on" : ""} data-lib-source="local" onClick={() => setScope("local")}>本地</button>
+    <button role="tab" aria-selected={scope === "nas"} className={scope === "nas" ? "on" : ""} data-lib-source="nas" onClick={() => setScope("nas")}>网盘</button>
+  </div>;
+  const libHead = (right?: ReactElement) => <div className="lib-head">
+    <button className="ib" aria-label="收起素材库" onClick={close}><Icon name="left" size="s" /></button>
+    <b>素材库</b><span className="sp" />{right}
+  </div>;
+  if (scope === "nas") return <div className="lib-shell">
+    {libHead()}
+    {scopeTabs}
+    <NasLibrary />
+  </div>;
+  if (!cmd) return <div className="lib-shell">
+    {libHead()}
+    {scopeTabs}
+    <div className="lib-empty">素材库只在桌面版可用</div>
+    <div className="lib-empty" style={{ paddingTop: 0 }}>切到「网盘」可以直接浏览网盘素材</div>
+  </div>;
   const preview = (it: GItem) => openModal((cl) => <AssetPreview it={it} onClose={cl} />, "asset-preview-modal");
   const menu = (it: GItem, e: MouseEvent) => {
     e.preventDefault(); e.stopPropagation(); setSelected(it.url);
@@ -299,8 +320,11 @@ export function LibrarySection({ q }: { q: string }) {
   const topFolders = folders.filter((f) => !f.parentKey);
   const gridTitle = searching ? "搜索结果" : product ? product.name + " · 产品角度" : "全部素材";
   return <div className="lib-shell">
-    <div className="lib-head"><button className="ib" aria-label="收起素材库" onClick={close}><Icon name="left" size="s" /></button><b>素材库</b><span className="sp" /><button className="lib-ai" data-lib-ai onClick={() => openCharacterLibrary(ctl)}><Icon name="user" size="xs" />AI 角色</button><button className="ib" aria-label="上传素材" onClick={upload}><Icon name="plus" size="s" /></button></div>
-    <div className="lib-scope"><button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>个人</button><button className={scope === "local" ? "on" : ""} onClick={() => setScope("local")}>本地</button></div>
+    {libHead(<>
+      <button className="lib-ai" data-lib-ai onClick={() => openCharacterLibrary(ctl)}><Icon name="user" size="xs" />AI 角色</button>
+      <button className="ib" aria-label="上传素材" onClick={upload}><Icon name="plus" size="s" /></button>
+    </>)}
+    {scopeTabs}
     <div className="lib-search"><Icon name="search" size="xs" /><input value={query} placeholder="搜名称或 AI 标签，如「白色运动鞋」" onChange={(e) => setQuery(e.target.value)} />{query ? <button className="ib" aria-label="清空搜索" onClick={() => setQuery("")}><Icon name="x" size="xs" /></button> : null}<AnimateIcon asChild><button className="ib" aria-label="刷新" onClick={() => setTick((t) => t + 1)}><Icon name="history" size="xs" /></button></AnimateIcon></div>
     {err ? <div className="lib-empty">{err}<button className="linkbtn" onClick={() => setTick((t) => t + 1)}>重试</button></div> : null}
     {busy && !items.length ? <div className="lib-empty">正在读取全局素材…</div> : null}
@@ -510,12 +534,31 @@ function SaveLibraryDialog({ ctl, nodes, onClose }: { ctl: Ctl; nodes: CanvasNod
   </div>;
 }
 
+function remoteLibraryUrl(raw: string): boolean {
+  let value = String(raw || "").trim();
+  for (let i = 0; i < 3; i++) {
+    if (!/^\/api\/media-preview\?/i.test(value)) break;
+    const inner = new URLSearchParams(value.split("?")[1] || "").get("url");
+    if (!inner) break;
+    value = decodeURIComponent(inner);
+  }
+  if (!value) return false;
+  if (value.startsWith("data:") || value.startsWith("blob:")) return false;
+  if (/^\/(assets|output)\//i.test(value)) return false;
+  if (/^(novai-asset:|openarc-asset:|openarc-resource:|resource:\/\/)/i.test(value)) return false;
+  return true;
+}
+
 export async function saveNodeToLibraryDrop(ctl: Ctl, id: string, folderName?: string | null, folderId?: string | null) {
   const cmd = cmdOf(); const store = ctl.store;
   if (!cmd) { store.toast("资产库只在桌面版里可用"); return; }
   const n = store.node(id); if (!n) return;
   const o = outOf(n);
   if (!o?.url && !o?.text) { store.toast("这个节点还没有结果"); return; }
+  if (o.url && remoteLibraryUrl(o.url)) {
+    store.toast("这个素材是远程 / 网盘引用，不能直接存入本地素材库；请拖到网盘面板，或先复制到本地素材库", 6200);
+    return;
+  }
   const list = await cmd({ type: "canvas/assetLibrary/list" }).catch(() => null);
   let libs: Lib[] = list && list.ok ? list.libraries || [] : [];
   if (!libs.length) {

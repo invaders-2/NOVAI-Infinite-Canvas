@@ -14,6 +14,7 @@ import { S, run, setTab } from '../lib/state.js';
 import { assetKind, assetKindLabel, assetKindName, shortDate } from '../lib/util.js';
 import { uniqueItems } from '../lib/canvas.js';
 import { useProgressive, useMarquee } from '../lib/compose.js';
+import { writeAssetDrag } from '../lib/drag.js';
 import * as A from '../lib/library.js';
 
 const L = A.L;
@@ -83,9 +84,9 @@ function move(target) { if (target) run(A.moveSelected(target)); }
             <div ref="scroller" class="am-scroll" @pointerdown="marq.down">
                 <div class="am-grid">
                     <UploadCard title="上传到当前分组" sub="图片 / 视频 / 音频" accept="image/*,video/*,audio/*" :disabled="!A.activeCat()" @files="upload" />
-                    <AssetCard v-for="it in prog.visible.value" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || 'asset'"
+                    <AssetCard v-for="it in prog.visible.value" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || 'asset'" draggable
                                :meta="assetKindLabel(it) + ' · ' + shortDate(it.created_at)" :active="detail && detail.id === it.id" :checked="L.ids.has(it.id)" :manage="L.manage"
-                               @select="A.clickCard" @toggle="A.toggleSelect" />
+                               @select="A.clickCard" @toggle="A.toggleSelect" @dragstart="(e) => writeAssetDrag(e, it)" />
                     <ProgressiveMore v-if="prog.rest.value" :key="prog.shown.value" :rest="prog.rest.value" @more="prog.more" />
                     <div v-if="!items.length" class="am-emptybox">
                         {{ emptyText }}

@@ -4,7 +4,8 @@
  *   1) 请求组装：四类下游（文本 / 图片 / 视频 / 音频）读上游；refMode 残留不再静默丢输入；
  *      表格行节点（data.frozen + rowText）用当前提示词重建请求（请求预览与实际发送同一个函数）。
  *   2) 失败信息：未知码（含 FAILED）主行透出后端可读 message，原始码留在 errCode。
- *   3) 尺寸钳制：GPT-Image 家族 4K 16:9 的 4096x2304 必须缩到上限内（与 main.py 同一套口径）。
+ *   3) 尺寸钳制：GPT-Image 家族 4K 16:9 的 4096x2304 必须缩到上限内（与 main.py 同一套口径）；
+ *      caps 声明了分辨率档的模型改发 resolution（档位直发，不在这里换算像素）。
  *   4) Midjourney 提示词清洗：单行、去 markdown、去 --（与 main.py 输出对拍）。
  *
  *   node tests/test_canvas_gen_pipe.js
@@ -429,7 +430,9 @@ assert.strictEqual(optimize.pickOptimizerModel(TEXT_MODELS, { kind: 'image', mod
 
 // ── 7. 接线：前端请求组装真的用上了这些（静态断言） ─────────────────────────
 const backendSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/novaiBackend.ts'), 'utf8');
-assert(/requestImageSize\(req\.model, imageSize\(req\.params as ImageParams\)\)/.test(backendSrc), '图片请求组装要经过尺寸钳制');
+assert(/const size = tierMode \? imageSize\(imageParams, true\) : await requestImageSize\(req\.model, imageSize\(imageParams\)\)/.test(backendSrc),
+    '图片请求组装：caps 声明分辨率档时只发比例串 + resolution（档位直发、像素由后端换算），没有档位能力的模型才走尺寸钳制');
+assert(/tierMode \? capsTier : undefined/.test(backendSrc), '档位走 resolution 字段下发：前端不再把档位反推成 WxH 发出去（c74a0398）');
 assert(/promptForModel\(req\.model, req\.resolvedPrompt\)/.test(backendSrc), '图片请求组装要经过 MJ 提示词清洗');
 assert(/clampImageSize\(size, \{ maxLongEdge/.test(backendSrc), '尺寸钳制读 /api/model-caps 的像素上限');
 const panelSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx'), 'utf8');

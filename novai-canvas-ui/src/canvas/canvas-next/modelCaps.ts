@@ -26,6 +26,15 @@ export type ModelCapsItem = {
   audio_ref_max?: unknown;
   durations?: unknown;
   modes?: unknown;
+  /** 视频「一次几条」档位（后端 caps.times）：缺字段 = 没有这个能力，面板隐藏次数控件 */
+  times?: unknown;
+  /** 固定种子开关（后端 caps.seed）：true 才给入口 */
+  seed?: unknown;
+  /** 水印开关（后端 caps.watermark）：true 才给入口 */
+  watermark?: unknown;
+  /** 音频类型 / 时长 / 音色（后端 audio caps：kinds / durations / voices） */
+  kinds?: unknown;
+  voices?: unknown;
   /** 质量档（后端能力表声明的接口值，如 low / medium / high）；没声明 = 不下发 */
   qualities?: unknown;
   /** 先思考开关（目前只有 wan2.7-image 族会声明 true）；没声明 = 不支持 */
@@ -260,8 +269,9 @@ export function normalizeCapsRatio(value: string): string {
   return AUTO_RATIO.test(value) ? "自适应" : value;
 }
 
+/** caps 的比例原样保留（视频 auto / adaptive 是两种不同取值，不能归一成「自适应」再发出去） */
 function ratios(value: unknown): string[] {
-  return [...new Set(strings(value).map(normalizeCapsRatio))];
+  return [...new Set(strings(value))];
 }
 
 function resolutions(value: unknown, kind: "image" | "video" | "audio"): string[] {
@@ -293,8 +303,9 @@ export function modelCapsUi(kind: "image" | "video" | "audio", item: ModelCapsIt
   // 视频的 maxRefs 在前端统计的是图片参考（engine.rolesFor / table.planRow 的 refs 都是 image），
   // 后端视频表里 ref_max 才是图片参考上限（video_ref_max 是视频参考上限），所以视频也优先 ref_max、缺了才兜底。
   const firstField = (...values: unknown[]): unknown => values.find((v) => v !== undefined && v !== null && !(typeof v === "string" && !v.trim()));
+  // 视频的 maxRefs 统计的是「图片参考」，权威字段只有 ref_max；video_ref_max 是视频参考上限，别拿来冒充图片上限
   const refCap = kind === "image" ? firstField(item.ref_max, item.maxRefs, item.max_refs)
-    : kind === "video" ? firstField(item.ref_max, item.video_ref_max, item.maxRefs, item.max_refs)
+    : kind === "video" ? firstField(item.ref_max, item.maxRefs, item.max_refs)
     : firstField(item.audio_ref_max, item.maxRefs, item.max_refs);
   const maxRefs = Number(refCap);
   if (Number.isFinite(maxRefs) && maxRefs >= 0) ui.maxRefs = Math.floor(maxRefs);
@@ -346,12 +357,26 @@ export function modelCapsUi(kind: "image" | "video" | "audio", item: ModelCapsIt
     const sizeStep = Math.floor(Number(item.size_step));
     if (Number.isFinite(minSide) && minSide > 0) ui.minSide = minSide;
     if (Number.isFinite(sizeStep) && sizeStep > 0) ui.sizeStep = sizeStep;
+  } else if (kind === "audio") {
+    // 音频能力（后端新增的 audio caps 条目）：类型 / 时长 / 音色都按原样透传，前端不再按模型名猜
+    if (Array.isArray(item.kinds)) ui.kinds = strings(item.kinds);
+    if (Array.isArray(item.durations)) ui.adurs = [...new Set(strings(item.durations))];
+    if (Array.isArray(item.voices)) ui.voices = [...new Set(strings(item.voices))];
+    if (item.audio === true) ui.audio = true;
   } else {
     if (Array.isArray(item.resolutions)) ui.res = resolutions(item.resolutions, kind);
     if (Array.isArray(item.durations)) {
       // -1 = 模型自选时长（后端 caps 的约定，如 seedance-2.5）；不能当脏值过滤掉，否则面板没有「自动」
       ui.durs = [...new Set(strings(item.durations).map(Number).filter((n) => Number.isFinite(n) && (n > 0 || n === -1)))].sort((a, b) => a - b);
     }
+    // 一次几条（只认后端声明）：没声明 / 只有 1 档时面板不出现次数控件
+    if (Array.isArray(item.times)) {
+      const list = [...new Set(strings(item.times).map(Number).filter((n) => Number.isInteger(n) && n >= 1))].sort((a, b) => a - b);
+      if (list.length) ui.times = list;
+    }
+    // 固定种子 / 水印：只有明确 true 才是能力位（缺字段 = 面板不给入口，请求也不带）
+    if (item.seed === true) ui.seed = true;
+    if (item.watermark === true) ui.watermark = true;
     if (Array.isArray(item.modes)) ui.modes = normalizeCapsModes(item.modes);
     // 原生音频开关：只有后端明确说「能出声音且能开关」才落进 ui（缺字段 = 面板不给这个入口）
     if (item.audio === true) ui.audio = true;
@@ -393,9 +418,12 @@ export function modelCapsUi(kind: "image" | "video" | "audio", item: ModelCapsIt
 export function mergeCapsReferenceCapability(kind: "image" | "video" | "audio", ui: Record<string, unknown> | null, fallback: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
   if (!ui || !fallback) return ui;
   const out = { ...ui };
+  let inferred = false;
   for (const key of kind === "image" ? ["maxRefs", "i2i", "refNote"] : ["maxRefs", "refNote"]) {
-    if (out[key] === undefined && fallback[key] !== undefined) out[key] = fallback[key];
+    if (out[key] === undefined && fallback[key] !== undefined) { out[key] = fallback[key]; inferred = true; }
   }
+  // caps 没声明 ref_max 时贴上的参考上限是「按名字猜的」：面板要标「参考图上限未验证」，不能冒充已验证
+  if (inferred) out.refsInferred = true;
   return out;
 }
 

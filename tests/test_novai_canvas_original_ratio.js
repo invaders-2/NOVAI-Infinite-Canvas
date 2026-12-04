@@ -51,8 +51,8 @@ assert.ok(plan.planParamsSummary([videoStep], [videoSpec]).includes('原图比�
 const videoPatched = plan.patchPlanStep(videoStep, 'video', [videoSpec], { ratio: '自适应' });
 assert.strictEqual(videoPatched.args.ratio, 'adaptive');
 const clampedVideo = model.clampParams('video', { model: videoSpec.id, mode: '文生视频', ratio: 'adaptive', res: '720p', dur: 5, sound: false, times: 1 }, videoSpec);
-assert.strictEqual(clampedVideo.ratio, 'adaptive', '换模型时 adaptive 仍被识别为原图比例，不被收回普通比例');
-assert.strictEqual(model.defaultParams('video', videoSpec).ratio, 'adaptive', '默认选中 adaptive 的模型也写接口值');
+assert.strictEqual(clampedVideo.ratio, '自适应', '换模型时 adaptive 仍被识别为原图比例，并按 caps 原值「自适应」下发，不被收回普通比例（c74a0398）');
+assert.strictEqual(model.defaultParams('video', videoSpec).ratio, '自适应', '默认取 caps 第一档原值：caps 写「自适应」就是「自适应」，写 auto 才发 auto');
 
 const imageSpec = model.specFor({ configId: 'i::m', label: 'img', kind: 'image', ui: { ratios: ['自适应', '1:1'], sizes: ['1K', '2K'], batch: [1] }, specSource: 'spec' });
 const imageStep = { tool: 'generate_image', args: { canvas_id: 'c', provider: 'i', model: 'm', ratio: '自适应', size: '1024x1024', count: 1 } };
@@ -70,7 +70,7 @@ assert.ok(panel.includes('videoRatioChoices') && panel.includes('ratio: videoRat
 // 方案卡的比例选择已改成 #pop 格子（PlanRatioField，逻辑在 PlanParamPickers.tsx）
 const pickers = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/agent/PlanParamPickers.tsx'), 'utf8');
 assert.ok(pickers.includes('ratioDisplayLabel(value)') && card.includes('PlanRatioField'), '方案卡比例弹层把自适应显示为原图比例');
-assert.ok(backend.includes('params.sourceSize') && backend.includes('/auto|自适应|source/i.test(params.ratio)'), '生成请求使用原图显式 WxH，不再落 1:1');
+assert.ok(backend.includes('if (/auto|自适应|source/i.test(params.ratio)) return "auto";') && backend.includes('{ ratio: "auto" }'), '生成请求里的原图比例一律发 auto（后端按参考图算像素），不再落 1:1');
 // 量不到源图尺寸时发 auto 交给后端按参考图算，别再硬塞 1:1 的像素尺寸（方案卡 / 助手自动运行走的正是这条路）
 assert.ok(backend.includes('return "auto";'), '没有源图尺寸时 size 发 auto，不落 1:1');
 assert.ok(backend.includes('{ ratio: "auto" }'), '请求带上 ratio=auto，后端才能按参考图算尺寸');
@@ -87,10 +87,10 @@ function singleRequest(params) {
   return req && req.params;
 }
 const adaptiveReq = singleRequest({ model: imageSpec2.id, ratio: '自适应', size: '1K', count: 1 });
-assert.strictEqual(adaptiveReq.sourceSize, '1024x768', '单节点原图比例：按上游 800×600 写显式 WxH');
-assert.strictEqual(adaptiveReq.size, '1024x768', '单节点原图比例：size 就是显式 WxH，不再是尺寸档');
+assert.strictEqual(adaptiveReq.sourceSize, '1024x768', '单节点原图比例：按上游 800×600 记 1024×768 比例备忘');
+assert.strictEqual(adaptiveReq.size, '1K', '单节点原图比例：size 保持尺寸档（请求按原图比例发 auto，前端不再改写显式 WxH）');
 const adaptiveReq2k = singleRequest({ model: imageSpec2.id, ratio: '自适应', resolution: '2K', size: '2K', count: 1 });
-assert.strictEqual(adaptiveReq2k.size, '2048x1536', '单节点原图比例：2K 档按长边 2048 等比');
+assert.strictEqual(adaptiveReq2k.size, '2K', '单节点原图比例：2K 档仍发档位串，像素由后端按参考图算');
 const fixedReq = singleRequest({ model: imageSpec2.id, ratio: '1:1', size: '1K', count: 1 });
 assert.strictEqual(fixedReq.sourceSize, undefined, '显式比例不写 sourceSize');
 assert.strictEqual(fixedReq.size, '1K', '显式比例保持尺寸档，交给后端换算');

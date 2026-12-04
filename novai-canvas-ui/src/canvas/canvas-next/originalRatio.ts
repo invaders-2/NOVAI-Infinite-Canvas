@@ -117,7 +117,7 @@ export function declaredRatio(params: unknown): number | null {
   return isAdaptiveRatio(p.ratio) ? sizeRatioOf(p.sourceSize) : null;
 }
 
-export const SOURCE_TIER_LONG: Record<string, number> = { "1K": 1024, "2K": 2048, "3K": 3072, "4K": 4096 };
+export const SOURCE_TIER_LONG: Record<string, number> = { "0.5K": 512, "768SQ": 768, "1K": 1024, "1.5K": 1536, "2K": 2048, "3K": 3072, "4K": 4096, "8K": 8192 };
 
 /** 按源图比例 + 尺寸档长边算显式 WxH（2K 横图 800×600 → 2048×1536） */
 export function sourceSizeForTier(source: SourceBox | null | undefined, tier: string): string {

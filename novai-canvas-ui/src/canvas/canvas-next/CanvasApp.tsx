@@ -164,11 +164,13 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
       <div id="app">
         <div id="stage">
           <Viewport />
-          <div className="cn-topfx" aria-hidden="true"><i /><i /><i /><i /></div>
           <div id="layer"><Chrome /><SelectionUI /><Editors /></div>
           <StackFocusHost />
         </div>
         <AgentPanel draft={draft ?? agentDraft} />
+        {/* 顶部磨砂挂在 #app 上，而不是会随助手开合同步变窄的 #stage：
+            跨过整窗、到助手卡片底下为止，不在助手左缘留竖直硬边。z-index 12 < #agent 的 50，压在卡片下面。 */}
+        <div className="cn-topfx" aria-hidden="true"><i /><i /><i /><i /></div>
       </div>
       <input type="file" ref={fileRef} accept={UPLOAD_ACCEPT} multiple hidden onChange={(e) => { const el = e.target; const files = [...(el.files || [])]; el.value = ""; el.accept = UPLOAD_ACCEPT; const o = uploadOpts.current; void addFiles(store, files, o.at || ctl.center(), { target: o.target, linkTo: o.linkTo, replace: o.replace }); }} />
       <Toasts />

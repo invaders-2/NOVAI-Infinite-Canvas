@@ -333,5 +333,7 @@ def test_413_still_shrinks_tier_by_tier(monkeypatch, tmp_path):
         object(), _provider(), "/assets/output/online_413.jpg"))
     assert result.startswith("ERR:")
     assert "413" in result and "最后一档" in result, result
-    assert len(calls) == len(main.APIMART_UPLOAD_TIERS)
+    # P2-6：apib.ai 官方 host 首档放宽；原图在放宽预算内时会先发「原图」再逐档压缩
+    assert len(calls) in (len(main.apimart_upload_tiers(PROVIDER["base_url"])),
+                          len(main.apimart_upload_tiers(PROVIDER["base_url"])) + 1)
     assert calls[-1] < calls[0]

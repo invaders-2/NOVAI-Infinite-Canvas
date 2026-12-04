@@ -11,6 +11,7 @@ import CanvasDetail from './CanvasDetail.vue';
 import { S, run } from '../lib/state.js';
 import { assetKind, assetKindName, canvasAssetKindLabel } from '../lib/util.js';
 import { useProgressive, useMarquee } from '../lib/compose.js';
+import { writeAssetDrag } from '../lib/drag.js';
 import * as K from '../lib/canvas.js';
 
 const C = K.C;
@@ -100,18 +101,18 @@ const modelValue = computed(() => (C.model && C.model !== '__none__' && !models.
 
             <div ref="scroller" class="am-scroll" @pointerdown="marq.down">
                 <div v-if="flat" class="am-grid">
-                    <AssetCard v-for="it in progFlat.visible.value" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || 'canvas asset'" badge
+                    <AssetCard v-for="it in progFlat.visible.value" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || 'canvas asset'" badge draggable
                                :meta="canvasAssetKindLabel(it) + ' · ' + (it.canvas_title || '未命名画布')" :active="detail && detail.id === it.id" :checked="C.ids.has(it.id)" :manage="C.manage"
-                               @select="K.clickCard" @toggle="K.toggleSelect" />
+                               @select="K.clickCard" @toggle="K.toggleSelect" @dragstart="(e) => writeAssetDrag(e, it)" />
                     <ProgressiveMore v-if="progFlat.rest.value" :key="progFlat.shown.value" :rest="progFlat.rest.value" @more="progFlat.more" />
                 </div>
                 <div v-else class="am-groups">
                     <section v-for="g in progGroups.visible.value" :key="g.key" class="am-grp">
                         <div class="am-gh"><b :title="g.title">{{ g.title }}</b><span>{{ g.subtitle }}</span><small>{{ g.items.length }} 个资产</small></div>
                         <div class="am-grid">
-                            <AssetCard v-for="it in g.items" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || 'canvas asset'" badge
+                            <AssetCard v-for="it in g.items" :key="it.id" :card-id="it.id" :url="it.url" :kind="assetKind(it)" :name="it.name || 'canvas asset'" badge draggable
                                        :meta="canvasAssetKindLabel(it) + ' · ' + (it.canvas_title || '未命名画布')" :active="detail && detail.id === it.id" :checked="C.ids.has(it.id)" :manage="C.manage"
-                                       @select="K.clickCard" @toggle="K.toggleSelect" />
+                                       @select="K.clickCard" @toggle="K.toggleSelect" @dragstart="(e) => writeAssetDrag(e, it)" />
                         </div>
                     </section>
                     <ProgressiveMore v-if="progGroups.rest.value" :key="progGroups.shown.value" :rest="progGroups.rest.value" @more="progGroups.more" />

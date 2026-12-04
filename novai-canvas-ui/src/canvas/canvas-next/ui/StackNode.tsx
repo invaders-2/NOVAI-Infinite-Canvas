@@ -17,7 +17,7 @@ import { cardOf, groupLabel, isStack, stackCover, stackCoverKey, stackItems, tak
 import { useCtl, useS, type Ctl } from "./ctx";
 import { Icon } from "./Icon";
 import { saveNodesToLibrary } from "./Library";
-import { FloatMenuBar, FloatMenuButton } from "./FloatMenu";
+import { dockFloatingToolbar, FloatMenuBar, FloatMenuButton } from "./FloatMenu";
 import { downloadMany } from "./menus";
 import { closeModal, ModalHead, openModal } from "./overlay";
 import { ThumbImage } from "./thumb";
@@ -117,6 +117,18 @@ export function StackBody({ node }: { node: CanvasNode }) {
     addEventListener("resize", measure);
     return () => { window.clearTimeout(settle); ro?.disconnect(); removeEventListener("resize", measure); };
   }, [hover, dragging, viewK, ctl, store]);
+  useEffect(() => {
+    if (!hover || dragging) return;
+    const wrap = wrapRef.current; if (!wrap) return;
+    let raf = 0;
+    const measure = () => { raf = 0; dockFloatingToolbar(wrap, store.state.view.k); };
+    measure();
+    const kick = requestAnimationFrame(measure);
+    const settle = window.setTimeout(measure, 80);
+    const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(measure); });
+    window.addEventListener("resize", measure);
+    return () => { off(); cancelAnimationFrame(kick); window.clearTimeout(settle); if (raf) cancelAnimationFrame(raf); window.removeEventListener("resize", measure); };
+  }, [hover, dragging, store]);
   const items = () => stackItems(store.state.doc, store.node(node.id) || node);
   const front = cover[0];
   return <div className="stack-body" ref={ref} onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}>

@@ -260,10 +260,31 @@ export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(functi
 
 export type FloatMenuProps = FloatMenuBarProps;
 
-/** 自带定位的一版（分组工具栏 / 多选条）：浮在节点正上方、居中、按 --zinv 反向缩放 */
+/** 自带定位的一版（分组工具栏 / 多选条）：浮在节点正上方、居中、按 --zui 反向缩放 */
 export const FloatMenu = forwardRef<HTMLDivElement, FloatMenuProps>(function FloatMenu({ className, style, ...rest }, ref) {
   return <FloatMenuBar ref={ref} {...rest} className={"cn-fm-anchored" + (className ? " " + className : "")} style={style} />;
 });
+
+/** 贴顶时把节点上方的工具条翻到下方；两边都放不下就把回拉量写进 --dock-shift（本地 px）。 */
+export function dockFloatingToolbar(host: HTMLElement | null, k: number) {
+  const node = host?.closest(".node") as HTMLElement | null;
+  const stage = document.getElementById("stage");
+  const bar = host ? (host.classList.contains("cn-fm") ? host : host.querySelector<HTMLElement>(".cn-fm")) : null;
+  if (!host || !node || !stage || !bar) return;
+  const sr = stage.getBoundingClientRect();
+  const nr = node.getBoundingClientRect();
+  if (nr.bottom < sr.top || nr.top > sr.bottom) return;
+  const margin = 8;
+  host.removeAttribute("data-dock");
+  host.style.removeProperty("--dock-shift");
+  const above = bar.getBoundingClientRect();
+  if ((!above.width && !above.height) || above.top >= sr.top + margin) return;
+  host.dataset.dock = "below";
+  const belowBottom = nr.bottom + 8 + above.height;
+  if (belowBottom <= sr.bottom - margin) return;
+  const shift = Math.max(0, (belowBottom - (sr.bottom - margin)) / Math.max(.001, k));
+  if (shift > .5) host.style.setProperty("--dock-shift", shift.toFixed(2) + "px");
+}
 
 export type FloatMenuButtonProps = {
   icon: IconName;

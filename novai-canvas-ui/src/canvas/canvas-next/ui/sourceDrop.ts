@@ -14,6 +14,7 @@
  * 不是 { http, blobs, video } —— 本文件里的 GuestDragInfo 只是解析后的内部结构，别照它改桥。
  */
 import { fitSourceBox } from "../mediaFit";
+import { hasNasAssets, nasAssetsFromDataTransfer, placeNasAssets } from "./nasDrop";
 import type { CanvasStore } from "../store";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 
@@ -736,6 +737,8 @@ async function placeImported(store: CanvasStore, at: { x: number; y: number }, r
 
 /** drop 事件统一入口：有文件走原有上传，没有文件按「桌面字节 → 地址下载 → 页面字节 → 登录态下载」落节点 */
 export async function dropSourceUrls(store: CanvasStore, at: { x: number; y: number }, dt: DataTransfer | null) {
+  // 网盘引用：载荷里带自定义 MIME 时绝不能落到 import-urls（那会把 /api/nas/file 复制一份到本地素材库）
+  if (hasNasAssets(dt)) { placeNasAssets(store, at, nasAssetsFromDataTransfer(dt)); return; }
   let urls = urlsFromDataTransfer(dt);
   let blobs = blobUrlsFromDataTransfer(dt);
   let drag: GuestDragInfo = { http: [], blobs: [], pageUrl: "", video: false };

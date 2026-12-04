@@ -183,7 +183,8 @@ assert(genPanel.includes('id="ntb"') && genPanel.includes('compensate'), '#ntb �
 assert(genPanel.includes('className="float enter ntb-empty-upload"'), '空图片节点仍是单独的单按钮条');
 assert(genPanel.includes('const ty = a.y - sr.top - 60;'), '#ntb 顶部偏移改成 -60（50 高 dock）');
 assert(chrome.includes('id="multibar"'), '#multibar 保留');
-assert(legacy.includes('<FloatMenu show={visible} data={{ "data-gt-tools": node.id }}>'), '分组工具条仍用 FloatMenu');
+assert(legacy.includes('<FloatMenu ref={barRef} show={visible} data={{ "data-gt-tools": node.id }}>'), '分组工具条仍用 FloatMenu（974c717f 起挂 barRef 做屏幕常量尺寸定位）');
+assert(legacy.includes('dockFloatingToolbar(host, store.state.view.k)'), '分组工具条按屏幕常量尺寸贴边 / 贴顶翻转，不随画布缩放变小');
 assert(stack.includes('className="stack-tools"'), '.stack-tools 保留');
 for (const hook of ['"data-tb"', '"data-tip"']) assert(genPanel.includes(hook), '#ntb 保留 ' + hook);
 assert(chrome.includes('"data-mb"'), '#multibar 保留 data-mb');

@@ -77,11 +77,21 @@
     scale: max(1, min(var(--zinv, 1), 3));
 }
 
-/* 分组工具栏（.gnode 里的那一版）要和反向缩放的分组名字错开：名字放大到 24×min(--zinv,6.5) 高，
-   工具条按同一份额外高度整体上移，并从底边向上放大（不往节点 / 名字上压）；k≥1 时位移为 0，位置不变 */
+/* 分组工具栏（.gnode 里的那一版）：屏幕常量尺寸，底边贴节点上方。
+   --zui = 精确 1/k：放大时按 1/k 缩回去，缩小时放大，最终屏幕上恒定；--zinv 仍只服务名字。
+   bottom 也乘 1/k，屏幕间距才是 5px；k<1 时名字向上溢出节点，额外让出 24×(1-k) 的屏幕高度。
+   --dock-shift 是贴顶被裁时的本地回拉量，由 dockFloatingToolbar 写。 */
 .cn-root .gnode > .cn-fm-anchored {
+    top: auto;
+    bottom: calc(100% + 5px * var(--zui, 1) + (min(var(--zinv, 1), 6.5) - 1) * 24px - var(--dock-shift, 0px));
     transform-origin: 50% 100%;
-    translate: -50% calc(3px - (min(var(--zinv, 1), 6.5) - 1) * 24px);
+    translate: -50% 0;
+    scale: var(--zui, 1);
+}
+.cn-root .gnode > .cn-fm-anchored[data-dock="below"] {
+    top: calc(100% + 8px * var(--zui, 1) - var(--dock-shift, 0px));
+    bottom: auto;
+    transform-origin: 50% 0;
 }
 
 /* 折叠态是 36×36 的方块：min-width 兜住图标，展开时靠内距 + 标签把它撑开（宽度连续，不写死） */

@@ -320,8 +320,12 @@ class MidjourneySpeedStylizeTests(unittest.TestCase):
             raise RuntimeError("stop-after-capture")
 
         with mock.patch.object(main, "generate_ai_image", new=fake_generate):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(main.HTTPException) as caught:
                 asyncio.run(main.build_online_image_result(payload))
+        # b0f3c3f0（P2-7 单批失败不丢已成功图片）起，全部失败时首个异常被包成 502，
+        # 原始文案留在 detail 里；形参绑定断言保持不动
+        self.assertEqual(caught.exception.status_code, 502, caught.exception.detail)
+        self.assertIn("stop-after-capture", caught.exception.detail)
         # 按形参名断言，不依赖位置：generate_ai_image 的形参顺序会随功能演进（本轮尾部加了
         # skill / length / series_images，旧断言 args[-2]/args[-1] 会错位到 length/series_images）
         bound = inspect.signature(main.generate_ai_image).bind(*captured["args"], **captured["kwargs"])

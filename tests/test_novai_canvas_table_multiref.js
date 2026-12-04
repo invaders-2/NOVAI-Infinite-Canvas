@@ -289,9 +289,11 @@ const withDownstream = (doc, tableId, kind = 'image') => ({
     eq(fallbackSpec.maxRefs, 4, '缺 ref_max 时仍按原有官方 / 名字预设回落');
     eq(caps.mergeCapsReferenceCapability('image', refUi, { maxRefs: 20, i2i: true }).maxRefs, 14, 'caps 值优先于名字预设（officialImageUi 不会盖掉）');
     // 视频：前端 maxRefs 统计的是图片参考（rolesFor / planRow 的 refs 都是 image），后端 ref_max 才是图片上限；
-    // video_ref_max 是视频参考上限，只在没有 ref_max 时兜底（证据 main.py APIMART_VIDEO_MODEL_CAPS.seedance-2-5）
+    // video_ref_max 是视频参考上限（ui.videoRefMax），不再拿来冒充图片上限（c74a0398：caps 没声明 ref_max
+    // 就把 maxRefs 留给名字预设兜底并标未验证，而不是拿视频上限顶替）
     eq(caps.modelCapsUi('video', { kind: 'video', ratios: ['16:9'], ref_max: 30, video_ref_max: 10 }).maxRefs, 30, '视频 caps 的 ref_max（图片参考）优先');
-    eq(caps.modelCapsUi('video', { kind: 'video', ratios: ['16:9'], video_ref_max: 10 }).maxRefs, 10, '视频只给 video_ref_max 时兜底');
+    eq(caps.modelCapsUi('video', { kind: 'video', ratios: ['16:9'], video_ref_max: 10 }).maxRefs, undefined, '视频只给 video_ref_max 时 maxRefs 不编（video_ref_max 不是图片参考上限）');
+    eq(caps.modelCapsUi('video', { kind: 'video', ratios: ['16:9'], video_ref_max: 10 }).videoRefMax, 10, 'video_ref_max 单独落到 ui.videoRefMax');
     eq(caps.modelCapsUi('audio', { audio_ref_max: 7 }).maxRefs, 7, '音频 audio_ref_max 也接线到 maxRefs');
     const backendSrc = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/novaiBackend.ts'), 'utf8');
     ok(backendSrc.includes('modelCapsUi("audio"'), 'listModels 里音频也调用 modelCapsUi（audio_ref_max 不再丢）');

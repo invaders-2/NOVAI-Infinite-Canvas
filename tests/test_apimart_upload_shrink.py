@@ -99,7 +99,8 @@ def test_413_downgrades_then_succeeds(monkeypatch, big_png_bytes):
     url = asyncio.run(main.upload_image_for_apimart(object(), _provider(), _data_url(big_png_bytes)))
     assert url == "https://getapib.org/image/uploaded_ok"
     assert len(calls) == 2
-    assert calls[0][1] <= main.APIMART_UPLOAD_TIERS[0][0]
+    # P2-6：apib.ai 是官方 host，首档走放宽后的 APIMART_UPLOAD_MAX_BYTES（默认 3MB）
+    assert calls[0][1] <= main.apimart_upload_tiers(_provider()["base_url"])[0][0]
     assert calls[1][1] < calls[0][1]
     assert calls[0][2] == calls[1][2] == "image/jpeg"
 
@@ -136,7 +137,8 @@ def test_all_413_reports_tiers(monkeypatch, big_png_bytes):
     assert "最后一档" in result
     assert "900KB/2048px" in result
     assert "256KB/1024px" in result
-    assert len(calls) == len(main.APIMART_UPLOAD_TIERS)
+    # 官方 host 首档 + 原有 900KB 阶梯，总共比第三方多一档
+    assert len(calls) == len(main.apimart_upload_tiers(_provider()["base_url"]))
     assert f"{calls[-1]} 字节" in result
 
 

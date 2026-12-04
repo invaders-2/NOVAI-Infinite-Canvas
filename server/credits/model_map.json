@@ -852,6 +852,33 @@
    "quality": "",
    "note": ""
   },
+  "apimart|video|veo3.1-fast": {
+   "provider": "apimart",
+   "kind": "video",
+   "model": "veo3.1-fast",
+   "target": "veo3.1-fast-ext（veo3.1-fast）",
+   "mode": "direct",
+   "quality": "",
+   "note": "2026-12-04 补：定价接口 curl 确证 veo3.1-fast 在售；价目快照 key 是 veo3.1-fast-ext（veo3.1-fast）"
+  },
+  "apimart|video|veo3.1-quality": {
+   "provider": "apimart",
+   "kind": "video",
+   "model": "veo3.1-quality",
+   "target": "veo3.1-quality-ext（veo3.1-quality）",
+   "mode": "direct",
+   "quality": "",
+   "note": "2026-12-04 补：定价接口 curl 确证在售；映射到价目快照的同名 key"
+  },
+  "apimart|video|veo3.1-lite": {
+   "provider": "apimart",
+   "kind": "video",
+   "model": "veo3.1-lite",
+   "target": "veo3.1-lite-ext（veo3.1-lite）",
+   "mode": "direct",
+   "quality": "",
+   "note": "2026-12-04 补：定价接口 curl 确证在售；映射到价目快照的同名 key"
+  },
   "apimart|video|seedance-2.5": {
    "provider": "apimart",
    "kind": "video",
@@ -860,6 +887,24 @@
    "mode": "direct",
    "quality": "",
    "note": ""
+  },
+  "apimart|video|seedance-2-5-flash": {
+   "provider": "apimart",
+   "kind": "video",
+   "model": "seedance-2-5-flash",
+   "target": "seedance-2-5-flash",
+   "mode": "direct",
+   "quality": "",
+   "note": "2026-12-04 补：内置视频模型 seedance-2-5-flash 的价目 key 与上游 ID 不同，直连价目（GET /api/pricing/model 免鉴权实测）"
+  },
+  "apimart|video|seedance-2.5-flash": {
+   "provider": "apimart",
+   "kind": "video",
+   "model": "seedance-2.5-flash",
+   "target": "seedance-2-5-flash",
+   "mode": "direct",
+   "quality": "",
+   "note": "点号写法的兼容别名，映射到价目里的 seedance-2-5-flash"
   },
   "apimart|audio|flowmusic": {
    "provider": "apimart",
@@ -1315,8 +1360,8 @@
  "coverage": {
   "configured_models": 123,
   "builtin_models": 18,
-  "total_entries": 142,
-  "direct": 27,
+  "total_entries": 147,
+  "direct": 32,
   "proxy": 100,
   "conservative": 5,
   "postpaid": 10,

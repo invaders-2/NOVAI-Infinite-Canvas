@@ -40,7 +40,7 @@ const magiUi = caps.modelCapsUi('video', MAGI_CAPS);
 const magiSpec = model.specFor({ configId: 'apimart::magi-2', label: 'magi-2', vendor: 'APIMART', kind: 'video', ui: magiUi, specSource: 'spec' });
 
 // ---- 1. caps → ui / spec ----
-assert.deepStrictEqual(magiUi.ratios, ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '自适应'], '6 个比例 + auto → 自适应');
+assert.deepStrictEqual(magiUi.ratios, ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'auto'], '6 个比例 + auto → 原样保留 caps 的 auto（不再归一成「自适应」：请求要按 caps 原值下发，c74a0398）');
 assert.deepStrictEqual(magiUi.res, ['1080p'], '分辨率只有 1080p');
 assert.deepStrictEqual(magiUi.durs, Array.from({ length: 27 }, (_, i) => i + 4), '时长 4–30 逐秒都在（不是 5/10 两档）');
 assert.deepStrictEqual(magiUi.modes, ['文生视频', '首帧', '首尾帧', '参考生视频'], '四种方式，没有视频编辑 / 视频延长');
@@ -122,10 +122,10 @@ assert.strictEqual(model.clampVideoDuration(magiSpec, -1), 4, '无关的 -1 收�
 assert.strictEqual(model.clampVideoDuration(magiSpec, 2.5), 4, '小数按最近整秒收口');
 
 // ---- 4. 比例：图生视频方式丢 21:9（只看 caps 的 ratio_follows_first_frame）----
-assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '文生视频'), ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '自适应'], '文生视频 6 个 + auto 全给');
-assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '参考生视频'), ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '自适应'], '参考生视频也全给');
-assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '首帧'), ['16:9', '9:16', '1:1', '4:3', '3:4', '自适应'], '图生视频（首帧）不出现 21:9');
-assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '首尾帧'), ['16:9', '9:16', '1:1', '4:3', '3:4', '自适应'], '首尾帧同样不出现 21:9');
+assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '文生视频'), ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'auto'], '文生视频 6 个 + auto 全给（原图比例保留 caps 原值 auto）');
+assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '参考生视频'), ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'auto'], '参考生视频也全给（同样是 caps 原值）');
+assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '首帧'), ['16:9', '9:16', '1:1', '4:3', '3:4', 'auto'], '图生视频（首帧）不出现 21:9，原图比例仍是 caps 的 auto');
+assert.deepStrictEqual(model.videoRatioOptions(magiSpec, '首尾帧'), ['16:9', '9:16', '1:1', '4:3', '3:4', 'auto'], '首尾帧同样不出现 21:9，保留 auto');
 assert.strictEqual(model.videoRatioFollowsFirstFrame(magiSpec, '首帧'), true, '首帧方式画幅跟随首帧（面板提示一句）');
 assert.strictEqual(model.videoRatioFollowsFirstFrame(magiSpec, '文生视频'), false, '文生视频不跟首帧');
 const noFollowSpec = model.specFor({ configId: 'apimart::kling-v4', label: 'kling-v4', vendor: 'APIMART', kind: 'video', ui: caps.modelCapsUi('video', { provider: 'apimart', model: 'kling-v4', kind: 'video', ratios: ['16:9', '21:9'], resolutions: ['720p'], durations: [5] }), specSource: 'spec' });

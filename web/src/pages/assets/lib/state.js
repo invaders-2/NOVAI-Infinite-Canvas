@@ -3,7 +3,7 @@
 import { reactive } from 'vue';
 import { apiJson } from './util.js';
 
-export const MEDIA_TABS = ['assets', 'canvas-assets', 'local'];
+export const MEDIA_TABS = ['assets', 'canvas-assets', 'local', 'nas'];
 const LAST_MEDIA_TAB_KEY = 'asset_manager_media_source_v1';
 const LOCAL_CAPTION_SETTINGS_KEY = 'asset_manager_local_caption_settings_v1';
 

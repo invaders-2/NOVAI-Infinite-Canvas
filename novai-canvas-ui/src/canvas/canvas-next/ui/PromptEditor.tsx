@@ -7,7 +7,7 @@
  *   · 引用文本节点时可以选它里面的一段（海报1 / 镜头2…）。
  * 提示词仍存成纯文本，胶囊对应 `@{节点id}` 记号（见 mentions.ts）。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { connect, title } from "../actions";
@@ -45,6 +45,12 @@ export type PromptEditorProps = {
   onSlash?: () => void;
 };
 
+/** 缩略图 / 输入菜单直接操作编辑器里的引用胶囊（复用编辑器自己的 DOM 与光标逻辑） */
+export type PromptEditorHandle = {
+  /** 在光标处插入新胶囊（编辑器没焦点时追加到末尾）；同一个节点可以重复插入 */
+  insertMention: (id: string, section?: string) => void;
+};
+
 const svg = (name: keyof typeof ICON_PATHS) => `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name]}</svg>`;
 const kindIcon = (k: string): keyof typeof ICON_PATHS => (k === "image" ? "image" : k === "video" ? "video" : k === "audio" ? "audio" : k === "group" ? "layers" : "text");
 
@@ -74,7 +80,7 @@ function serialize(root: HTMLElement): string {
   return out;
 }
 
-export function PromptEditor(props: PromptEditorProps) {
+export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function PromptEditor(props, handleRef) {
   const { node, value, placeholder, className } = props;
   const ctl = useCtl(); const store = ctl.store;
   const doc = useS((s) => s.doc);
@@ -259,6 +265,19 @@ export function PromptEditor(props: PromptEditorProps) {
     r.collapse(true); s.removeAllRanges(); s.addRange(r);
   };
 
+  /** 胶囊插好后的收尾：量宽度、把光标稳在「胶囊 + 分隔空格」后面、播完入场动画 */
+  const settleChip = (chip: HTMLElement) => {
+    fitChip(chip); requestAnimationFrame(remeasure);
+    // 下一帧再确认一次：有的输入法/浏览器会在同一帧把光标挪回组字处；用户已经开始打字就不动
+    requestAnimationFrame(() => {
+      if (!ref.current || document.activeElement !== ref.current || !chip.parentNode) return;
+      const s = getSelection(); if (!s || !s.rangeCount || !s.isCollapsed) return;
+      const a = s.anchorNode; const sep = chip.nextSibling;
+      if (a === sep && s.anchorOffset >= 1) return; // 已经在「胶囊 + 空格」之后（可能还打了一个字）：别覆盖
+      if (a === ref.current || a === sep || a === chip) placeAfterChip(chip);
+    });
+    setTimeout(() => ref.current?.querySelectorAll(".pm-in").forEach((c) => c.classList.remove("pm-in")), 260);
+  };
   /** 在 @ 的位置插入一个上游引用胶囊 */
   const insertChip = (id: string, section?: string) => {
     const el = ref.current!; const m = menu;
@@ -273,20 +292,35 @@ export function PromptEditor(props: PromptEditorProps) {
     const sp = document.createTextNode("\u00a0");
     const after = document.createRange(); after.setStartAfter(chip); after.collapse(true);
     after.insertNode(sp);
-    fitChip(chip); requestAnimationFrame(remeasure);
     el.normalize();
     placeAfterChip(chip);
     emit({ mention: true });
-    // 下一帧再确认一次：有的输入法/浏览器会在同一帧把光标挪回组字处；用户已经开始打字就不动
-    requestAnimationFrame(() => {
-      if (!ref.current || document.activeElement !== ref.current || !chip.parentNode) return;
-      const s = getSelection(); if (!s || !s.rangeCount || !s.isCollapsed) return;
-      const a = s.anchorNode; const sep = chip.nextSibling;
-      if (a === sep && s.anchorOffset >= 1) return; // 已经在「胶囊 + 空格」之后（可能还打了一个字）：别覆盖
-      if (a === ref.current || a === sep || a === chip) placeAfterChip(chip);
-    });
-    setTimeout(() => el.querySelectorAll(".pm-in").forEach((c) => c.classList.remove("pm-in")), 260);
+    settleChip(chip);
   };
+  /** 缩略图 / 输入菜单用：在光标处插入新胶囊（编辑器没焦点时追加到末尾）；同一个节点可以重复插入 */
+  const insertMention = (id: string, section?: string) => {
+    const el = ref.current; if (!el) return;
+    commitComposing(); setMenu(null);
+    const s = getSelection();
+    const focused = document.activeElement === el;
+    let r: Range;
+    // 编辑器有焦点时按当前光标 / 选区插入（选中文字就替换掉）；没焦点追加到末尾
+    if (focused && s && s.rangeCount && el.contains(s.anchorNode) && el.contains(s.focusNode)) r = s.getRangeAt(0).cloneRange();
+    else { r = document.createRange(); r.selectNodeContents(el); r.collapse(false); }
+    el.focus({ preventScroll: true });
+    r.deleteContents();
+    const chip = chipEl(id, section, true);
+    r.insertNode(chip);
+    const sp = document.createTextNode("\u00a0");
+    const after = document.createRange(); after.setStartAfter(chip); after.collapse(true);
+    after.insertNode(sp);
+    el.normalize();
+    placeAfterChip(chip);
+    emit({ mention: true });
+    settleChip(chip);
+  };
+  useImperativeHandle(handleRef, () => ({ insertMention }));
+
   const insertText = (t: string) => {
     const el = ref.current!; const m = menu;
     commitComposing();
@@ -470,7 +504,7 @@ export function PromptEditor(props: PromptEditorProps) {
     {menu ? createPortal(<MentionMenu key={menu.mark.at} node={node} ins={mentionIns} value={value} x={menu.x} y={menu.y} onPick={pick} onClose={() => closeMenu()} />, document.querySelector(".cn-root") || document.body) : null}
     {hover ? createPortal(<ChipPreview key={hover.id} id={hover.id} sec={hover.sec} rect={hover.rect} ins={mentionIns} onKeep={cancelLeave} onDrop={scheduleLeave} onPin={pinPreview} onClose={clearPreview} />, document.querySelector(".cn-root") || document.body) : null}
   </>;
-}
+});
 
 /* ---------- 光标保存 / 恢复（按纯文本偏移，胶囊算 1 个字符） ---------- */
 function saveCaret(root: HTMLElement): number | null {

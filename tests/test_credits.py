@@ -66,6 +66,14 @@ _PROVIDER_PATCHES = []
 
 _counter = {"n": 0}
 
+# P1-2 成员闸门：member 请求必须精确命中已启用的 apimart，不再回落 primary。
+# 积分测试的用户都是 member，所以这里给成员用例补一个最小的 APIMart 平台。
+MEMBER_PROVIDERS = [{
+    "id": "apimart", "name": "APIMART", "base_url": "https://apib.ai", "protocol": "apimart",
+    "enabled": True, "image_models": ["flux-3-image-klein"], "chat_models": ["gpt-4o-mini"],
+    "video_models": ["seedance-2.5", "veo3-fast"], "audio_models": ["suno", "gpt-4o-mini-tts"],
+}]
+
 
 def create_named_user(balance: float = 0.0, prefix: str = "credit_u"):
     _counter["n"] += 1
@@ -722,6 +730,13 @@ class ChargeLifecycleTests(unittest.TestCase):
 
 
 class GlobalPostpaidTests(unittest.TestCase):
+    def setUp(self):
+        self._providers = mock.patch.object(main, "load_api_providers", return_value=MEMBER_PROVIDERS)
+        self._providers.start()
+
+    def tearDown(self):
+        self._providers.stop()
+
     @classmethod
     def setUpClass(cls):
         os.environ["CREDIT_BILLING_MODE"] = "postpaid"
@@ -1166,6 +1181,13 @@ class ProviderVisibilityTests(unittest.TestCase):
 
 
 class ApiIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self._providers = mock.patch.object(main, "load_api_providers", return_value=MEMBER_PROVIDERS)
+        self._providers.start()
+
+    def tearDown(self):
+        self._providers.stop()
+
     def test_generation_returns_402_then_charges(self):
         """打桩上游生图，验证：余额不足 402；充值后成功扣费并返回 credits。"""
         uid, username, password = create_named_user(0)
