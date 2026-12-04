@@ -109,6 +109,7 @@ class NasNotFoundError(NasError):
 
 class NasPermissionError(NasError):
     status_code = 403
+    error_code = "permission_denied"
 
 
 class NasWriteDisabledError(NasError):
@@ -299,6 +300,10 @@ class SynologyClient:
         LOGGER.warning("NAS API 调用失败 api=%s code=%s", api or "-", code)
         if self._is_session_error(code):
             raise NasAuthError("网盘登录状态已失效，请稍后重试", code=code)
+        if str(api or "").startswith("SYNO.FileStation.") and code in (401, 402, 403):
+            # 登录已经成功，但 FileStation 对虚拟根 / 无权限等情况会返回 401；
+            # 这不是密码错，不能映射成 auth_failed。
+            raise NasPermissionError("账号无权访问该路径（群晖错误代码 %s）" % code, code=code)
         if code in (401, 402):
             raise NasAuthError("网盘账号或密码不正确", code=code)
         if code == 403:
@@ -420,6 +425,30 @@ class SynologyClient:
         )
         files = data.get("files") or []
         entries = [_entry_from_raw(item) for item in files if isinstance(item, dict)]
+        try:
+            total = int(data.get("total") or len(entries))
+        except (TypeError, ValueError):
+            total = len(entries)
+        return {"entries": entries, "total": total}
+
+    def list_shares(self, offset: int = 0, limit: int = 1000) -> Dict[str, Any]:
+        """列共享盘（虚拟根 / 不能用 list，必须用 list_share）。"""
+        try:
+            offset = max(0, int(offset))
+            limit = int(limit)
+        except (TypeError, ValueError):
+            raise NasInvalidPathError("分页参数不合法") from None
+        limit = max(1, min(ENTRY_PAGE_LIMIT, limit))
+        data = self._json_call(
+            "SYNO.FileStation.List", "list_share",
+            params={
+                "offset": offset,
+                "limit": limit,
+                "additional": json.dumps(["size", "type", "time"], ensure_ascii=False),
+            },
+        )
+        shares = data.get("shares") or []
+        entries = [_entry_from_raw(item) for item in shares if isinstance(item, dict)]
         try:
             total = int(data.get("total") or len(entries))
         except (TypeError, ValueError):

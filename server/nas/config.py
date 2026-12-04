@@ -169,7 +169,7 @@ class NasConfig:
     cache_dir: Path = DEFAULT_CACHE_DIR
     thumb_max_mb: int = 512
     concurrency: int = 4
-    session: str = "webui"
+    session: str = "FileStation"
     env_file: Optional[Path] = None
     search_roots: Tuple[Tuple[str, str], ...] = DEFAULT_SEARCH_ROOT_SPECS
     index_concurrency: int = 4
@@ -257,7 +257,7 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         cache_dir=cache_dir,
         thumb_max_mb=_as_int(values.get("NAS_THUMB_MAX_MB"), 512, 16, 10240),
         concurrency=_as_int(values.get("NAS_CONCURRENCY"), 4, 1, 16),
-        session=str(values.get("NAS_SESSION") or "webui").strip() or "webui",
+        session=str(values.get("NAS_SESSION") or "FileStation").strip() or "FileStation",
         env_file=file_path,
         search_roots=_parse_search_roots(values.get("NAS_SEARCH_ROOTS")),
         index_concurrency=_as_int(values.get("NAS_INDEX_CONCURRENCY"), 4, 1, 8),
