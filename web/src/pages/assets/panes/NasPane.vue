@@ -31,7 +31,9 @@ const currentName = computed(() => (isSearch.value ? `搜索「${NAS.query.trim(
 const subtitle = computed(() => {
     if (isSearch.value) {
         if (NAS.searching) return '正在搜索…';
-        return `命中 ${NAS.searchTotal} 个文件` + (NAS.index.running ? ' · 索引建立中' : '');
+        const shown = files.value.length;
+        const capped = NAS.searchTotal > shown ? `（显示前 ${shown} 条）` : '';
+        return `命中 ${NAS.searchTotal} 个文件${capped}` + (NAS.index.running ? ' · 索引建立中' : '');
     }
     if (!NAS.status) return NAS.statusError || '网盘来源还没有接入';
     if (!NAS.status.enabled) return '当前版本未启用网盘来源';

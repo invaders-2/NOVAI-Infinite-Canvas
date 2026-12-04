@@ -343,9 +343,16 @@ function applyIndexState(data) {
     if (!data || typeof data !== 'object') return;
     const raw = (data.index && typeof data.index === 'object') ? data.index : (data.scan && typeof data.scan === 'object' ? data.scan : null);
     const running = data.indexing === true || data.scanning === true || !!(raw && (raw.running === true || raw.active === true));
-    const scanned = finiteNumber(raw && raw.scanned, raw && raw.files, raw && raw.indexed, data.scanned, data.scanned_files, data.indexed);
+    // 后端 /api/nas/status 的 index 里是 scanned_files（已扫文件数）
+    const scanned = finiteNumber(raw && raw.scanned_files, raw && raw.scanned, raw && raw.indexed, data.scanned_files, data.scanned, raw && raw.files, data.indexed);
     if (!running && !scanned) return;
     NAS.index = { running, scanned, at: Date.now() };
+}
+// 扫描中过一段时间回读一次状态，扫完把「索引建立中」收掉（最小间隔 15s，避免每次搜索都 ping 网盘）
+export function maybeRefreshIndex() {
+    if (!NAS.index.running) return;
+    if (Date.now() - Number(NAS.index.at || 0) < 15000) return;
+    void loadStatus();
 }
 export function statusText() {
     if (!NAS.ready) return '正在连接…';
@@ -497,6 +504,7 @@ async function runSearch(keyword, token) {
         applyIndexState(data);
         NAS.searchEntries = (Array.isArray(data.entries) ? data.entries : []).filter(e => !isDir(e));
         NAS.searchTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : NAS.searchEntries.length;
+        maybeRefreshIndex();
     } catch (err) {
         if (token !== searchSeq || keyword !== NAS.query.trim()) return;
         NAS.searchEntries = [];
