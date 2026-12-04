@@ -9,12 +9,25 @@ import AssetCard from '../parts/AssetCard.vue';
 import MediaThumb from '../parts/MediaThumb.vue';
 import NasTree from './NasTree.vue';
 import NasDetail from './NasDetail.vue';
-import { ask, run } from '../lib/state.js';
+import { ask, run, setStatus } from '../lib/state.js';
 import { shortDate } from '../lib/util.js';
+import { readAssetDrag, hasAssetDrag, hasFileDrag, dragTypes } from '../lib/drag.js';
 import * as N from '../lib/nas.js';
 
 const NAS = N.NAS;
 const picker = ref(null);
+// 拖拽上传：只在素材根内、可写、且没有正在跑的一批时允许
+const dragActive = ref(false);
+let dragDepth = 0;
+const dropReason = computed(() => {
+    if (!usable.value) return '网盘暂时不可用，不能上传';
+    if (!inRoot.value) return '这里是只读浏览，请回到素材根再上传';
+    if (!writable.value) return '网盘当前不可写入，暂时不能上传';
+    if (NAS.uploading) return '正在上传，请等这一批完成';
+    return '';
+});
+const canDrop = computed(() => !dropReason.value);
+const dropTargetName = computed(() => (NAS.crumbs.length ? NAS.crumbs[NAS.crumbs.length - 1].name : '当前目录'));
 const files = computed(() => N.visibleEntries());
 const dirEntries = computed(() => (isSearch.value ? [] : NAS.entries.filter(N.isDir)));
 const detail = computed(() => N.selectedEntry());
@@ -108,6 +121,63 @@ async function newFolder() {
     const name = await ask({ title: '新建文件夹', desc: '在当前目录下新建一个文件夹；重名时网盘会自动改名保存。', input: true, value: '新建文件夹', placeholder: '文件夹名称', ok: '新建' });
     if (name != null) run(N.createFolder(name), '新建文件夹失败');
 }
+function hasNasDrag(dataTransfer) { return dragTypes(dataTransfer).includes('application/x-nas-asset'); }
+function isUploadDrag(event) {
+    const dt = event && event.dataTransfer;
+    if (!dt) return false;
+    return hasFileDrag(dt) || hasAssetDrag(dt) || hasNasDrag(dt);
+}
+function onDragEnter(event) {
+    if (!isUploadDrag(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    dragActive.value = true;
+}
+function onDragOver(event) {
+    if (!isUploadDrag(event)) return;
+    event.preventDefault();
+    // 即使是只读目录也要接住 drop 再给中文提示：设成 none 时部分浏览器不会派发 drop 事件
+    try { event.dataTransfer.dropEffect = 'copy'; } catch (err) { /* 老浏览器忽略 */ }
+    if (!dragActive.value) dragActive.value = true;
+}
+function onDragLeave(event) {
+    if (!isUploadDrag(event)) return;
+    // 移进子元素也会触发 dragleave：relatedTarget 还在区域内就不算离开
+    const related = event.relatedTarget;
+    if (related && event.currentTarget && event.currentTarget.contains(related)) return;
+    resetDrag();
+}
+function resetDrag() {
+    dragDepth = 0;
+    dragActive.value = false;
+}
+function onDrop(event) {
+    event.preventDefault();
+    const relevant = isUploadDrag(event);
+    const dt = event.dataTransfer;
+    const files = dt ? [...(dt.files || [])] : [];
+    const nasDrag = hasNasDrag(dt) && !files.length;
+    const assets = nasDrag ? [] : readAssetDrag(dt);
+    resetDrag();
+    if (!relevant) return;
+    if (!canDrop.value) {
+        const text = dropReason.value || '当前目录不能上传';
+        setStatus(text);
+        N.note(text, 'error');
+        return;
+    }
+    if (nasDrag && !assets.length) {
+        N.note('这是网盘里的素材，已经在网盘里了，不用再上传', 'error');
+        return;
+    }
+    if (NAS.uploading) {
+        N.note('正在上传，请等这一批完成', 'error');
+        return;
+    }
+    if (files.length) { run(N.uploadFiles(files), '上传失败'); return; }
+    if (assets.length) { run(N.uploadFromAssets(assets), '上传失败'); return; }
+    setStatus('没有读到可上传的文件');
+}
 function retry() { run(N.retry(), '读取网盘失败'); }
 function goRoot() { run(N.goRoot(), '读取网盘根目录失败'); }
 onMounted(() => { void N.ensureLoaded(); });
@@ -176,7 +246,9 @@ onMounted(() => { void N.ensureLoaded(); });
                 </div>
             </div>
 
-            <div class="am-scroll">
+            <div class="am-drop" :class="{ 'is-over': dragActive, 'is-blocked': dragActive && !canDrop }"
+                 @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+                <div class="am-scroll">
                 <div v-if="stateView" class="am-state">
                     <NvIcon :name="stateView.icon" />
                     <b>{{ stateView.title }}</b>
@@ -270,6 +342,13 @@ onMounted(() => { void N.ensureLoaded(); });
                         </div>
                     </div>
                 </template>
+                </div>
+
+                <div v-if="dragActive" class="am-dropveil">
+                    <NvIcon :name="canDrop ? 'upload' : 'lock'" />
+                    <b>{{ canDrop ? `松开上传到「${dropTargetName}」` : (dropReason || '当前目录不能上传') }}</b>
+                    <span>{{ canDrop ? '图片 / 视频 / 压缩包等都可以，重名会自动改名保存' : '上传只在素材根内可用' }}</span>
+                </div>
             </div>
 
             <input ref="picker" type="file" multiple accept="image/*,video/*,audio/*,.psd,.ai,.eps,.pdf,.tif,.tiff,.zip" hidden @change="onPick">

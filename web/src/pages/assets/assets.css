@@ -66,6 +66,8 @@
 .am-tr.par b { font-weight: 500; }
 .am-tr.sub { padding-left: 30px; } .am-tr.sub .nv-i { width: 14px; height: 14px; }
 .am-tr.is-on { background: var(--fill-2); }
+.am-tr.is-drop { background: var(--fill-2); }
+.am-tr.is-drop .nv-i { color: var(--ink); }
 .am-tr.is-on b { font-weight: 500; } .am-tr.is-on .nv-i { color: var(--ink); }
 .am-tacts { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px 0 6px 26px; }
 .am-tacts button { height: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; display: inline-flex; align-items: center; gap: 4px; font: 400 11.5px/1 var(--font-sans); color: var(--ink-2); white-space: nowrap; cursor: pointer; }
@@ -285,6 +287,16 @@
 .am-state b { font: 500 14px/20px var(--font-sans); }
 .am-state span { max-width: 380px; font: 400 12px/19px var(--font-sans); color: var(--ink-3); }
 .am-state .acts { display: flex; gap: 8px; margin-top: 6px; }
+/* 拖拽上传：内容区 dropzone + 磨砂提示（不画描边） */
+.am-drop { position: relative; flex: 1 1 auto !important; min-height: 0; display: flex; flex-direction: column; }
+.am-dropveil { position: absolute; inset: 4px; z-index: 8; border-radius: 18px; background: var(--glass-strong); backdrop-filter: var(--material-regular); -webkit-backdrop-filter: var(--material-regular); box-shadow: var(--shadow-float); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; pointer-events: none; }
+.am-dropveil .nv-i { width: 28px; height: 28px; color: var(--ink-2); }
+.am-dropveil b { font: 500 14px/20px var(--font-sans); }
+.am-dropveil span { max-width: 460px; font: 400 12px/19px var(--font-sans); color: var(--ink-3); }
+.am-drop.is-over:not(.is-blocked) .am-dropveil { box-shadow: var(--shadow-lift); }
+.am-drop.is-over:not(.is-blocked) .am-dropveil .nv-i { color: var(--ink); }
+.am-drop.is-blocked .am-dropveil .nv-i { color: var(--ink-3); }
+
 /* 搜索：范围说明 + 索引建立中提示 */
 .am-searchhint { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: -8px; font: 400 11.5px/16px var(--font-sans); color: var(--ink-3); }
 .am-searchhint > .nv-i { width: 12px; height: 12px; color: var(--ink-4); flex: none; }

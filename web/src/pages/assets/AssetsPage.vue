@@ -22,7 +22,8 @@ import { U, afterLoad as localAfterLoad } from './lib/local.js';
 import { C, uniqueItems, afterLoad as canvasAfterLoad } from './lib/canvas.js';
 import { P } from './lib/prompts.js';
 import { W, resetToDefault as resetWorkflows } from './lib/workflows.js';
-import { NAS, loadStatus as loadNasStatus, refresh as refreshNas } from './lib/nas.js';
+import { NAS, loadStatus as loadNasStatus, refresh as refreshNas, ensureLoaded as ensureNasLoaded, uploadFromAssets as uploadAssetsToNas } from './lib/nas.js';
+import { readAssetDrag, hasAssetDrag } from './lib/drag.js';
 
 const isMedia = computed(() => MEDIA_TABS.includes(S.tab));
 const counts = computed(() => ({
@@ -49,6 +50,38 @@ const SOURCES = computed(() => {
     return list;
 });
 watch(nasVisible, ok => { if (!ok && S.tab === 'nas') setTab('canvas-assets'); });
+
+// 资产库 / 本地上传的卡片和网盘不在同一个面板里，拖拽过程中切不了页：
+// 所以左侧「网盘」来源也做成投放目标——把素材拖到它上面，切到网盘并上传到当前目录。
+const nasDropActive = ref(false);
+function isNasAssetDrag(event) { return hasAssetDrag(event && event.dataTransfer); }
+function onNasDragEnter(event) {
+    if (!isNasAssetDrag(event)) return;
+    event.preventDefault();
+    nasDropActive.value = true;
+}
+function onNasDragOver(event) {
+    if (!isNasAssetDrag(event)) return;
+    event.preventDefault();
+    try { event.dataTransfer.dropEffect = 'copy'; } catch (err) { /* 忽略 */ }
+    nasDropActive.value = true;
+}
+function onNasDragLeave(event) {
+    if (!isNasAssetDrag(event)) return;
+    const related = event.relatedTarget;
+    if (related && event.currentTarget && event.currentTarget.contains(related)) return;
+    nasDropActive.value = false;
+}
+async function onNasDrop(event) {
+    if (!isNasAssetDrag(event)) return;
+    event.preventDefault();
+    nasDropActive.value = false;
+    const assets = readAssetDrag(event.dataTransfer);
+    if (!assets.length) return;
+    setTab('nas');
+    await ensureNasLoaded();
+    run(uploadAssetsToNas(assets), '上传失败');
+}
 
 function clearSelections() { L.ids.clear(); U.ids.clear(); C.ids.clear(); P.ids.clear(); W.ids.clear(); }
 async function refresh() {
@@ -134,7 +167,11 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="isMedia" class="am-src" role="group" aria-label="素材来源">
                 <span class="am-srch">来源</span>
-                <button v-for="x in SOURCES" :key="x.id" type="button" class="am-tr" :class="{ 'is-on': S.tab === x.id }" :title="x.title" :aria-pressed="S.tab === x.id" @click="setTab(x.id)">
+                <button v-for="x in SOURCES" :key="x.id" type="button" class="am-tr" :class="{ 'is-on': S.tab === x.id, 'is-drop': x.id === 'nas' && nasDropActive }"
+                        :title="x.id === 'nas' ? x.title + '；也可以把资产库 / 本地上传的素材拖到这里上传' : x.title" :aria-pressed="S.tab === x.id"
+                        @click="setTab(x.id)"
+                        @dragenter="x.id === 'nas' && onNasDragEnter($event)" @dragover="x.id === 'nas' && onNasDragOver($event)"
+                        @dragleave="x.id === 'nas' && onNasDragLeave($event)" @drop="x.id === 'nas' && onNasDrop($event)">
                     <NvIcon :name="x.icon" /><b>{{ x.label }}</b><span class="n">{{ counts[x.id] || '' }}</span>
                 </button>
             </div>

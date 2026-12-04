@@ -697,9 +697,72 @@ function uploadMessage(count, rows, list, dir) {
     if (renamed) return `已上传 ${count} 个文件，其中 ${renamed} 个重名已自动改名保存`;
     return `已上传 ${count} 个文件到「${baseName(dir)}」`;
 }
+// 当前目录能不能接收上传：必须可写、在素材根内、且没有正在跑的一批
+export function canUploadHere() {
+    return !!(NAS.status && NAS.status.writable && isWithinMaterialRoot(NAS.path || NAS.root));
+}
+// 素材库条目的 name 常常没有后缀（例如「lib_xxx_武星」），上传前从 URL / MIME 补一个，网盘侧才能当图片处理
+function withFileExtension(name, url, mime) {
+    const base = String(name || 'asset').trim() || 'asset';
+    if (/\.[a-z0-9]{1,8}$/i.test(base)) return base;
+    let ext = '';
+    try {
+        const last = new URL(url, location.origin).pathname.split('/').pop() || '';
+        const match = last.match(/\.([a-z0-9]{1,8})$/i);
+        if (match) ext = '.' + match[1].toLowerCase();
+    } catch (err) { /* 非法 URL 就按 MIME 推 */ }
+    if (!ext) {
+        const byMime = {
+            'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif',
+            'video/mp4': '.mp4', 'video/webm': '.webm', 'audio/mpeg': '.mp3', 'audio/wav': '.wav',
+        };
+        ext = byMime[String(mime || '').toLowerCase()] || '';
+    }
+    return base + ext;
+}
+async function fetchAssetFile(item) {
+    let res;
+    try {
+        res = await fetch(item.url, { credentials: 'same-origin' });
+    } catch (err) {
+        throw new Error('读取素材失败（网络不可达）');
+    }
+    if (!res.ok) throw new Error('读取素材失败（HTTP ' + res.status + '）');
+    const blob = await res.blob();
+    if (!blob.size) throw new Error('读取到的素材是空文件');
+    const name = withFileExtension(item.name, item.url, blob.type);
+    return new File([blob], name, { type: blob.type || 'application/octet-stream' });
+}
+// 从素材库卡片（或任意同页拖拽源）来的 URL：先取成 blob，再走同一个上传接口拿进度
+export async function uploadFromAssets(items) {
+    const list = Array.isArray(items) ? items.filter(item => item && item.url) : [];
+    if (!list.length) return false;
+    if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return false; }
+    if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能上传'); return false; }
+    if (NAS.uploading) { setStatus('正在上传，请等这一批完成'); return false; }
+    const files = [];
+    const failed = [];
+    for (let index = 0; index < list.length; index += 1) {
+        const item = list[index];
+        setStatus(`正在读取素材 ${index + 1}/${list.length}：${item.name || ''}`);
+        try {
+            files.push(await fetchAssetFile(item));
+        } catch (err) {
+            failed.push(`${item.name || item.url}（${err.message || '读取失败'}）`);
+        }
+    }
+    if (!files.length) {
+        setStatus(`读不到要上传的素材：${failed[0] || '未知原因'}`);
+        note(`读不到要上传的素材：${failed[0] || '未知原因'}`, 'error');
+        return false;
+    }
+    if (failed.length) setStatus(`有 ${failed.length} 个素材读取失败，继续上传其余 ${files.length} 个`);
+    return uploadFiles(files);
+}
 export function uploadFiles(files) {
     if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return Promise.resolve(false); }
     if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能上传'); return Promise.resolve(false); }
+    if (NAS.uploading) { setStatus('正在上传，请等这一批完成'); return Promise.resolve(false); }
     const list = mediaFiles(files);
     if (!list.length) { setStatus('没有可上传的图片/视频文件'); return Promise.resolve(false); }
     const dir = NAS.path || NAS.root;
