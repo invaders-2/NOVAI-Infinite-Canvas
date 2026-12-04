@@ -941,7 +941,25 @@ export function createNovaiBackend(): CanvasBackend {
       channel?.addEventListener("message", invalidate);
       window.addEventListener("message", invalidate);
       window.addEventListener("focus", invalidate);
-      return () => { channel?.removeEventListener("message", invalidate); channel?.close(); window.removeEventListener("message", invalidate); window.removeEventListener("focus", invalidate); };
+      // 管理后台上架 / 下架模型后，客户端最多 15 秒内自动刷新（只在页面可见时轻量比对模型清单）。
+      let lastSignature = "";
+      const readSignature = async () => {
+        try {
+          const response = await fetch("/api/models", { headers: { Accept: "application/json" } });
+          if (!response.ok) return "";
+          const data = await response.json();
+          return JSON.stringify([data.image_models, data.chat_models, data.video_models, data.audio_models]);
+        } catch { return ""; }
+      };
+      void readSignature().then((value) => { lastSignature = value; });
+      const timer = window.setInterval(async () => {
+        if (document.visibilityState !== "visible") return;
+        const signature = await readSignature();
+        if (!signature) return;
+        if (lastSignature && signature !== lastSignature) invalidate();
+        lastSignature = signature;
+      }, 15000);
+      return () => { clearInterval(timer); channel?.removeEventListener("message", invalidate); channel?.close(); window.removeEventListener("message", invalidate); window.removeEventListener("focus", invalidate); };
     },
     loadDoc: load,
     async renameCanvas(canvasId, title) {

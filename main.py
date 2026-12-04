@@ -28,6 +28,7 @@ import random
 import secrets
 import sys
 import subprocess
+import threading
 import time
 import inspect
 import traceback
@@ -3283,8 +3284,62 @@ def _apimart_model_lists() -> Dict[str, Any]:
         "audio_models": [str(item) for item in (provider.get("audio_models") or []) if str(item or "").strip()],
     }
 
+_CLOUD_MODELS_CACHE: Dict[str, Any] = {"token": "", "at": 0.0, "data": None, "refreshing": False}
+_CLOUD_MODELS_TTL_SECONDS = 10
+
+
+def _fetch_cloud_model_lists(token: str) -> Optional[Dict[str, Any]]:
+    """向网关要「已上架」模型清单（管理员上架 on / canary 后才会有）。失败返回 None。"""
+    base = cloud_account.gateway_base_url()
+    if not base:
+        return None
+    try:
+        response = httpx.get(
+            base.rstrip("/") + "/v1/account/models",
+            headers={"Authorization": "Bearer " + str(token or ""), "Accept": "application/json"},
+            timeout=2.5,
+        )
+        if response.status_code != 200:
+            return None
+        data = response.json() or {}
+        out: Dict[str, Any] = {}
+        for key in ("image_models", "chat_models", "video_models", "audio_models"):
+            values = []
+            for item in data.get(key) or []:
+                name = str(item or "").strip()
+                if name and name not in values:
+                    values.append(name)
+            out[key] = values
+        return out
+    except Exception:
+        return None
+
+
+def _refresh_cloud_model_lists(token: str) -> None:
+    try:
+        data = _fetch_cloud_model_lists(token)
+        if data is not None:
+            _CLOUD_MODELS_CACHE.update(token=token, at=time.time(), data=data)
+    finally:
+        _CLOUD_MODELS_CACHE["refreshing"] = False
+
+
 def novai_cloud_model_lists() -> Dict[str, Any]:
-    """NOVAI 积分平台的模型清单：沿用 APIMart 的清单；用户没配 APIMart 时用它内置的模型目录。"""
+    """NOVAI 积分平台的模型清单：只取网关已上架的模型，10 秒缓存，后台刷新不阻塞请求。
+
+    网关暂时取不到时退回原有口径（APIMart 清单 / 内置模型目录），不影响本地使用。
+    """
+    token = cloud_account.token()
+    if token and cloud_account.is_credits_mode():
+        cache = _CLOUD_MODELS_CACHE
+        data = cache.get("data")
+        if cache.get("token") == token and data and time.time() - float(cache.get("at") or 0) < _CLOUD_MODELS_TTL_SECONDS:
+            return {key: list(value) for key, value in data.items()}
+        if not cache.get("refreshing"):
+            cache["refreshing"] = True
+            threading.Thread(target=_refresh_cloud_model_lists, args=(token,), daemon=True).start()
+        if cache.get("token") == token and data:
+            return {key: list(value) for key, value in data.items()}
     lists = _apimart_model_lists()
     if any(lists.values()):
         return lists
@@ -27345,9 +27400,15 @@ async def model_caps_api(request: Request):
 
 @app.get("/api/models")
 async def ai_models(request: Request):
-    models = _all_provider_model_lists() if _is_admin_actor(request) else _apimart_model_lists()
+    if _is_admin_actor(request):
+        models = _all_provider_model_lists()
+    elif cloud_account.is_credits_mode():
+        # 积分模式：客户端只看到网关「已上架」的模型（管理员上架后 10 秒内下发）
+        models = novai_cloud_model_lists()
+    else:
+        models = _apimart_model_lists()
     return {"chat_models": models["chat_models"], "image_models": models["image_models"],
-            "video_models": models["video_models"]}
+            "video_models": models["video_models"], "audio_models": models.get("audio_models") or []}
 
 @app.get("/api/provider-registry")
 async def provider_registry(request: Request):
