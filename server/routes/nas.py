@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""群晖网盘素材 HTTP 接口（挂载在 /api/nas 下）。
+"""群晖 / WebDAV 网盘素材 HTTP 接口（挂载在 /api/nas 下）。
 
-只提供：状态 / 浏览 / 缩略图 / 原文下载 / 上传 / 建文件夹 / 复制入库 / 搜索。
-没有删除、改名、移动、覆盖：上传固定走群晖的 overwrite=rename（重名自动加后缀），
-本文件也不调用群晖的删除 / 改名 / 移动 / 改权限类接口。
+所有既有接口都接受 source=<id>（缺省内置源）；内置源继续沿用 NAS_ROOT / NAS_SEARCH_ROOTS，
+用户自建源按自己的 root 工作。只提供读、上传、建文件夹；没有删除/改名/移动/覆盖。
 """
 from __future__ import annotations
 
@@ -18,29 +17,20 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from server.nas import (
-    NasDisabledError,
-    NasError,
-    NasNotFoundError,
-    NasRangeError,
-    NasUnavailableError,
-    NasWriteDisabledError,
-    get_client,
-    get_config,
-    get_index,
-    get_thumb,
-    is_supported_thumb_path,
-    is_under_root,
-)
+from server.nas import NasError, NasInvalidPathError, NasNotFoundError, NasRangeError,     NasUnavailableError, NasDisabledError, NasWriteDisabledError, get_client, get_config,     get_index, get_thumb, is_supported_thumb_path, is_under_root
+from server.nas import providers as nas_providers
+from server.nas import runtime as nas_runtime
+from server.nas import sources as nas_sources
 from server.nas.service import (
-    download_to_path,
+    download_provider_to_path,
     is_excluded_path,
-    location_fields,
     maybe_start_index_scan,
     public_entry,
     resolve_read_target,
     resolve_target,
     search_entries,
+    search_source_entries,
+    source_location_fields,
 )
 from server.routes.deps import deps
 
@@ -50,13 +40,27 @@ _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _IMPORT_FOLDER = "网盘素材"
 
 
-def _with_thumb(entry: Dict[str, Any], with_location: bool = False) -> Dict[str, Any]:
-    item = public_entry(entry, with_location=with_location)
+# ---------------------------------------------------------------------------
+# 源 / 条目辅助
+# ---------------------------------------------------------------------------
+def _source(source_id: Any = ""):
+    try:
+        return nas_runtime.get_record_and_provider(source_id)
+    except NasInvalidPathError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _with_thumb(entry: Dict[str, Any], with_location: bool = False,
+                source: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    item = public_entry(entry, with_location=with_location, source=source)
+    if source and source.get("id"):
+        item["source_id"] = str(source["id"])
     item["thumb_url"] = None
     if not item["isdir"] and is_supported_thumb_path(item["path"]):
-        item["thumb_url"] = (
-            "/api/nas/thumb?p=%s&s=sm" % urllib.parse.quote(item["path"], safe="")
-        )
+        url = "/api/nas/thumb?p=%s&s=sm" % urllib.parse.quote(item["path"], safe="")
+        if source and source.get("id"):
+            url += "&source=" + urllib.parse.quote(str(source["id"]), safe="")
+        item["thumb_url"] = url
     return item
 
 
@@ -80,6 +84,49 @@ def _crumbs(path: str, root: str) -> List[Dict[str, str]]:
         current = current + "/" + segment
         crumbs.append({"name": segment, "path": current})
     return crumbs
+
+
+def _source_crumbs(record: Dict[str, Any], target: str, root: str) -> List[Dict[str, str]]:
+    if record.get("builtin"):
+        return _crumbs(target, root)
+    crumbs: List[Dict[str, str]] = [{"name": str(record.get("name") or "网盘"), "path": root}]
+    if target == root:
+        return crumbs
+    current = root.rstrip("/")
+    for segment in target[len(root):].strip("/").split("/"):
+        if not segment:
+            continue
+        current += "/" + segment
+        crumbs.append({"name": segment, "path": current})
+    return crumbs
+
+
+def _index_payload(source_id: str) -> Dict[str, Any]:
+    try:
+        index = get_index()
+        state = index.scan_state(source_id)
+        stats = index.stats(source_id)
+        return {
+            "running": bool(state.get("running")),
+            "scanned_dirs": int(state.get("scanned_dirs") or 0),
+            "scanned_files": int(state.get("scanned_files") or 0),
+            "queued_dirs": int(state.get("queued_dirs") or 0),
+            "started_at": state.get("started_at"),
+            "finished_at": state.get("finished_at"),
+            "last_finished_at": state.get("last_finished_at"),
+            "cancelled": bool(state.get("cancelled")),
+            "complete": bool(state.get("complete", True)),
+            "errors": int(state.get("errors_count") or 0),
+            "error_samples": state.get("errors") or [],
+            "entries": int(stats.get("total") or 0),
+            "files": int(stats.get("files") or 0),
+            "directories": int(stats.get("directories") or 0),
+            "shares": stats.get("shares") or {},
+            "db_bytes": int(stats.get("db_bytes") or 0),
+            "last_stats": state.get("last_stats") or {},
+        }
+    except Exception as exc:
+        return {"running": False, "error": exc.__class__.__name__}
 
 
 def _parse_range(value: str):
@@ -111,43 +158,32 @@ def _content_disposition(name: str) -> str:
 # 状态
 # ---------------------------------------------------------------------------
 @router.get("/status")
-def nas_status():
+def nas_status(source: str = ""):
     config = get_config()
+    record, provider = _source(source)
     body = config.as_public_dict()
+    body.update({
+        "source_id": record.get("id"),
+        "source_name": record.get("name"),
+        "kind": record.get("kind"),
+        "builtin": bool(record.get("builtin")),
+        "root": nas_runtime.source_root(record),
+        "writable": bool(config.enabled and config.allow_write),
+        "search_roots": [
+            {"name": name, "path": path}
+            for name, path in nas_runtime.source_search_roots(record)
+        ],
+    })
     reachable = False
     if config.enabled:
         try:
-            reachable = bool(get_client().ping())
+            reachable = bool(provider.ping())
         except NasError:
             reachable = False
-        if reachable:
+        if reachable and record.get("builtin"):
             maybe_start_index_scan()
     body["reachable"] = reachable
-    try:
-        index = get_index()
-        state = index.scan_state()
-        stats = index.stats()
-        body["index"] = {
-            "running": bool(state.get("running")),
-            "scanned_dirs": int(state.get("scanned_dirs") or 0),
-            "scanned_files": int(state.get("scanned_files") or 0),
-            "queued_dirs": int(state.get("queued_dirs") or 0),
-            "started_at": state.get("started_at"),
-            "finished_at": state.get("finished_at"),
-            "last_finished_at": state.get("last_finished_at"),
-            "cancelled": bool(state.get("cancelled")),
-            "complete": bool(state.get("complete", True)),
-            "errors": int(state.get("errors_count") or 0),
-            "error_samples": state.get("errors") or [],
-            "entries": int(stats.get("total") or 0),
-            "files": int(stats.get("files") or 0),
-            "directories": int(stats.get("directories") or 0),
-            "shares": stats.get("shares") or {},
-            "db_bytes": int(stats.get("db_bytes") or 0),
-            "last_stats": state.get("last_stats") or {},
-        }
-    except Exception as exc:
-        body["index"] = {"running": False, "error": exc.__class__.__name__}
+    body["index"] = _index_payload(str(record.get("id") or ""))
     return body
 
 
@@ -155,71 +191,78 @@ def nas_status():
 # 浏览 / 搜索
 # ---------------------------------------------------------------------------
 @router.get("/browse")
-def nas_browse(path: str = "", offset: int = Query(0, ge=0),
+def nas_browse(source: str = "", path: str = "", offset: int = Query(0, ge=0),
                limit: int = Query(100, ge=1, le=1000), sort: str = "name"):
-    # 空 path 仍表示素材源根（保持旧行为）；搜索共享盘内的路径直接给绝对路径
-    config, target = resolve_read_target(path or get_config().root)
-    client = get_client()
+    config = get_config()
+    record, provider = _source(source)
+    target = nas_runtime.source_read_target(record, path)
     try:
-        result = client.list_dir(target, offset=offset, limit=limit, sort=sort)
+        result = provider.list_dir(target, offset=offset, limit=limit, sort=sort)
     except (NasUnavailableError, NasNotFoundError):
-        # 群晖对「offset 超过总数」返回的是 404 HTML 错误页（客户端会当成 5xx），
-        # 这里用一次轻量探测区分「翻过头了」和「网盘真的不可用」。
         if offset <= 0:
             raise
-        probe = client.list_dir(target, offset=0, limit=1, sort=sort)
+        probe = provider.list_dir(target, offset=0, limit=1, sort=sort)
         total = int(probe.get("total") or 0)
         if offset < total:
             raise
         result = {"entries": [], "total": total}
+
     raw_entries = result.get("entries") or []
     visible = [item for item in raw_entries if not is_excluded_path(item.get("path"))]
     hidden_on_page = len(raw_entries) - len(visible)
     total = max(0, int(result.get("total") or 0) - hidden_on_page)
 
-    # 素材根内保持原来的面包屑（素材 / …）；搜索共享盘内从「电商云盘 / 外包共享网盘」起。
-    if is_under_root(target, config.root):
-        crumb_root = config.root
+    root = nas_runtime.source_root(record)
+    if record.get("builtin"):
+        if is_under_root(target, config.root):
+            crumb_root = config.root
+        else:
+            match = config.search_root_for_path(target)
+            crumb_root = match[1] if match else config.root
+        crumbs = _crumbs(target, crumb_root)
+        is_root = target == config.root or any(
+            target == share_root for _name, share_root in config.search_roots)
     else:
-        match = config.search_root_for_path(target)
-        crumb_root = match[1] if match else config.root
-    if target == crumb_root:
+        crumb_root = root
+        crumbs = _source_crumbs(record, target, root)
+        is_root = target == root
+    parent = "" if target == crumb_root else posixpath.dirname(target)
+    if parent == "/":
         parent = ""
-    else:
-        parent = posixpath.dirname(target)
-        if parent == "/":
-            parent = ""
-
-    location = location_fields(target, config)
-    is_root = target == config.root or any(
-        target == root for _name, root in config.search_roots)
+    location = source_location_fields(record, target)
     return {
         "path": target,
+        "source_id": record.get("id"),
         "share": location.get("share") or "",
         "rel": location.get("rel") or "",
         "is_root": bool(is_root),
         "parent": parent,
-        "crumbs": _crumbs(target, crumb_root),
+        "crumbs": crumbs,
         "total": total,
-        "entries": [_with_thumb(item, with_location=True) for item in visible],
+        "entries": [_with_thumb(item, with_location=True, source=record) for item in visible],
     }
 
 
 @router.get("/search")
-def nas_search(q: str = "", offset: int = Query(0, ge=0),
+def nas_search(source: str = "", q: str = "", offset: int = Query(0, ge=0),
                limit: int = Query(200, ge=1, le=1000),
                include_dirs: bool = Query(True)):
-    if not get_config().enabled:
-        raise NasDisabledError("群晖网盘功能未启用")
-    entries, total, source = search_entries(
-        q, limit=limit, offset=offset, include_dirs=bool(include_dirs))
+    record, provider = _source(source)
+    if record.get("builtin"):
+        entries, total, origin = search_entries(
+            q, limit=limit, offset=offset, include_dirs=bool(include_dirs))
+    else:
+        entries, total, origin = search_source_entries(
+            record, provider, q, limit=limit, offset=offset,
+            include_dirs=bool(include_dirs))
     return {
-        "entries": [_with_thumb(item, with_location=True) for item in entries],
+        "entries": [_with_thumb(item, with_location=True, source=record) for item in entries],
         "total": int(total),
         "offset": int(offset),
         "limit": int(limit),
         "include_dirs": bool(include_dirs),
-        "source": source,
+        "source_id": record.get("id"),
+        "source": origin,
     }
 
 
@@ -227,13 +270,15 @@ def nas_search(q: str = "", offset: int = Query(0, ge=0),
 # 缩略图 / 原文
 # ---------------------------------------------------------------------------
 @router.get("/thumb")
-def nas_thumb(request: Request, p: str = Query(...), s: str = "sm"):
+def nas_thumb(request: Request, p: str = Query(...), s: str = "sm", source: str = ""):
     if s not in ("sm", "md"):
         raise HTTPException(status_code=400, detail="缩略图尺寸只支持 sm 或 md")
-    _config, target = resolve_read_target(p)
+    record, provider = _source(source)
+    target = nas_runtime.source_read_target(record, p)
     if not is_supported_thumb_path(target):
         raise HTTPException(status_code=415, detail="该文件类型不支持缩略图（只支持图片和视频）")
-    local_path, mime = get_thumb(target, s)
+    local_path, mime = get_thumb(
+        target, s, client=provider, source_id=str(record.get("id") or ""))
     try:
         stat = os.stat(local_path)
     except OSError:
@@ -250,9 +295,9 @@ def nas_thumb(request: Request, p: str = Query(...), s: str = "sm"):
 
 
 @router.get("/file")
-def nas_file(request: Request, p: str = Query(...)):
-    _config, target = resolve_read_target(p)
-    client = get_client()
+def nas_file(request: Request, p: str = Query(...), source: str = ""):
+    record, provider = _source(source)
+    target = nas_runtime.source_read_target(record, p)
     range_header = request.headers.get("range") or ""
     parsed = _parse_range(range_header) if range_header else None
     start = end = None
@@ -260,15 +305,14 @@ def nas_file(request: Request, p: str = Query(...)):
     if parsed:
         start, end = parsed
         if start is None:
-            info = client.stat(target)
+            info = provider.stat(target)
             known_total = int(info.get("size") or 0)
             if known_total <= 0 or end is None:
                 raise NasRangeError("请求的字节范围超出文件大小")
-            # 后缀 Range（bytes=-N）：N 大于文件时按 RFC 返回整个文件
             start = max(0, known_total - end)
             end = known_total - 1
 
-    stream = client.open_stream(target, start=start, end=end)
+    stream = provider.open_stream(target, start=start, end=end)
     headers = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, max-age=0",
@@ -296,13 +340,16 @@ def nas_file(request: Request, p: str = Query(...)):
 # 写：上传 / 建文件夹（没有删除、改名、移动、覆盖）
 # ---------------------------------------------------------------------------
 @router.post("/upload")
-def nas_upload(dir: str = Form(""), files: List[UploadFile] = File(...)):
-    config, target_dir = resolve_target(dir)
+def nas_upload(request: Request, source: str = Form(""), dir: str = Form(""),
+               files: List[UploadFile] = File(...)):
+    source = source or request.query_params.get("source", "")
+    config = get_config()
     if not config.allow_write:
         raise NasWriteDisabledError("网盘写入未开启")
     if not files:
         raise HTTPException(status_code=400, detail="没有收到要上传的文件")
-    client = get_client()
+    record, provider = _source(source)
+    target_dir = nas_runtime.source_write_target(record, dir)
     rows: List[Dict[str, Any]] = []
     first_error: Optional[NasError] = None
     for upload in files:
@@ -312,7 +359,7 @@ def nas_upload(dir: str = Form(""), files: List[UploadFile] = File(...)):
             continue
         try:
             upload.file.seek(0)
-            result = client.upload(target_dir, original, upload.file)
+            result = provider.put(target_dir, original, upload.file)
             row = {
                 "ok": True,
                 "name": result.get("name") or original,
@@ -333,42 +380,52 @@ def nas_upload(dir: str = Form(""), files: List[UploadFile] = File(...)):
         status_code = int(getattr(first_error, "status_code", 502) or 502)
         detail = str(first_error) if first_error is not None else "上传失败"
         raise HTTPException(status_code=status_code, detail="上传失败：%s" % detail)
-    return {"ok": True, "dir": target_dir, "files": rows}
+    return {"ok": True, "dir": target_dir, "source_id": record.get("id"), "files": rows}
 
 
 @router.post("/mkdir")
-def nas_mkdir(payload: Dict[str, Any] = Body(...)):
+def nas_mkdir(request: Request, payload: Dict[str, Any] = Body(...)):
+    payload = payload or {}
+    payload["source"] = str(payload.get("source") or request.query_params.get("source", ""))
+    config = get_config()
+    if not config.allow_write:
+        raise NasWriteDisabledError("网盘写入未开启")
     raw = str((payload or {}).get("path") or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="新文件夹路径不能为空")
-    config, target = resolve_target(raw)
-    if target == config.root:
-        raise HTTPException(status_code=400, detail="不能在素材根目录上建同名文件夹")
+    record, provider = _source((payload or {}).get("source") or "")
+    target = nas_runtime.source_write_target(record, raw)
+    root = nas_runtime.source_root(record)
+    if target == root:
+        raise HTTPException(status_code=400, detail="不能在网盘源根目录上建同名文件夹")
     parent = posixpath.dirname(target) or "/"
     name = posixpath.basename(target)
     if not name:
         raise HTTPException(status_code=400, detail="新文件夹名称不能为空")
     try:
-        result = get_client().create_folder(parent, name)
+        result = provider.mkdir(parent, name)
     except NasError as exc:
         if getattr(exc, "code", None) == 417:
             raise HTTPException(status_code=409, detail="同名文件夹已存在") from exc
         raise
-    return {"ok": True, "path": result.get("path") or target, "name": result.get("name") or name}
+    return {"ok": True, "path": result.get("path") or target,
+            "name": result.get("name") or name, "source_id": record.get("id")}
 
 
 # ---------------------------------------------------------------------------
 # 复制入库：下载到本地临时文件，再复用画布素材库的落库逻辑
 # ---------------------------------------------------------------------------
 @router.post("/import")
-def nas_import(payload: Dict[str, Any] = Body(...)):
-    raw = str((payload or {}).get("path") or "").strip()
+def nas_import(request: Request, payload: Dict[str, Any] = Body(...)):
+    payload = payload or {}
+    payload["source"] = str(payload.get("source") or request.query_params.get("source", ""))
+    raw = str(payload.get("path") or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="要入库的网盘文件路径不能为空")
-    # 复制入库对 NAS 是纯读取（写的是画布本地素材库），按读口径放行搜索共享盘
-    config, target = resolve_read_target(raw)
-    client = get_client()
-    entry = client.stat(target)
+    config = get_config()
+    record, provider = _source((payload or {}).get("source") or "")
+    target = nas_runtime.source_read_target(record, raw)
+    entry = provider.stat(target)
     if entry.get("isdir"):
         raise HTTPException(status_code=400, detail="目录不能复制进素材库")
     media_kind = deps.asset_library_media_kind(target)
@@ -389,7 +446,6 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
                else deps.find_asset_library(lib, library_id))
     if not library:
         raise HTTPException(status_code=404, detail="素材库不存在")
-
     if category_id:
         category, error = _assets_routes._resolve_asset_library_target_category(
             lib, library, category_id, media_kind)
@@ -403,7 +459,7 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
     fd, temp_path = tempfile.mkstemp(prefix="nas-import-", suffix=ext, dir=tmp_dir)
     os.close(fd)
     try:
-        size = download_to_path(target, temp_path)
+        size = download_provider_to_path(provider, target, temp_path)
         if size <= 0:
             raise HTTPException(status_code=502, detail="网盘文件下载失败（文件为空）")
         _dest_name, item = deps.make_asset_library_item(
@@ -412,6 +468,7 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
         )
         item["source"] = "nas"
         item["nas_path"] = target
+        item["nas_source"] = record.get("id")
         item["nas_mtime"] = int(entry.get("mtime") or 0)
         item["size"] = size
         _assets_routes._apply_item_meta(lib, item, category, "", "")
@@ -431,6 +488,7 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
         "library_id": library.get("id"),
         "category_id": category.get("id"),
         "nas_path": target,
+        "source_id": record.get("id"),
     }
 
 
@@ -438,7 +496,7 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
 # 索引：显式触发 / 中断（全盘扫描不在请求线程里跑，也不默认自动跑）
 # ---------------------------------------------------------------------------
 @router.post("/index/scan")
-def nas_index_scan(payload: Optional[Dict[str, Any]] = Body(default=None)):
+def nas_index_scan(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)):
     config = get_config()
     if not config.enabled:
         raise NasDisabledError("群晖网盘功能未启用")
@@ -448,14 +506,125 @@ def nas_index_scan(payload: Optional[Dict[str, Any]] = Body(default=None)):
     incremental = payload.get("incremental", True)
     if not isinstance(incremental, bool):
         incremental = str(incremental).strip().lower() not in ("0", "false", "no", "off")
+    record, provider = _source(
+        payload.get("source") or request.query_params.get("source", ""))
     index = get_index()
-    started = index.scan_async(root=raw_path or None, roots=roots, incremental=incremental)
-    return {"ok": bool(started), "index": index.scan_state()}
+    if record.get("builtin"):
+        started = index.scan_async(root=raw_path or None, roots=roots, incremental=incremental)
+    else:
+        root = nas_runtime.source_root(record)
+        target = nas_runtime.source_read_target(record, raw_path) if raw_path else root
+        targets = [{"path": target, "share": str(record.get("name") or "网盘"), "root": root}]
+        started = index.scan_async(
+            targets=targets, source_id=str(record.get("id") or ""),
+            provider=provider, incremental=incremental)
+    return {"ok": bool(started), "index": index.scan_state(str(record.get("id") or ""))}
 
 
 @router.post("/index/cancel")
-def nas_index_cancel():
+def nas_index_cancel(source: str = ""):
     if not get_config().enabled:
         raise NasDisabledError("群晖网盘功能未启用")
+    record = nas_runtime.get_record(source or "")
     index = get_index()
-    return {"ok": True, "index": index.cancel_scan()}
+    return {"ok": True, "index": index.cancel_scan(str(record.get("id") or ""))}
+
+
+# ---------------------------------------------------------------------------
+# 用户自建存储源
+# ---------------------------------------------------------------------------
+@router.get("/sources")
+def nas_sources_list():
+    config = get_config()
+    return {"sources": nas_sources.list_sources(nas_runtime.owner_id()),
+            "max": int(config.max_sources)}
+
+
+@router.post("/sources")
+def nas_sources_create(payload: Dict[str, Any] = Body(...)):
+    try:
+        record = nas_sources.create_source(nas_runtime.owner_id(), payload or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    nas_providers.invalidate(str(record.get("id") or ""))
+    return {"source": nas_sources.public_source(record)}
+
+
+@router.put("/sources/{source_id}")
+def nas_sources_update(source_id: str, payload: Dict[str, Any] = Body(...)):
+    current = nas_sources.get_source(source_id, nas_runtime.owner_id())
+    if not current:
+        raise HTTPException(status_code=404, detail="网盘源不存在或没有权限")
+    if current.get("builtin"):
+        raise HTTPException(status_code=403, detail="内置源不可修改")
+    try:
+        record = nas_sources.update_source(source_id, nas_runtime.owner_id(), payload or {})
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not record:
+        raise HTTPException(status_code=404, detail="网盘源不存在或没有权限")
+    nas_providers.invalidate(source_id)
+    if (current.get("root") != record.get("root")
+            or current.get("kind") != record.get("kind")
+            or current.get("base_url") != record.get("base_url")):
+        get_index().delete_source(source_id)
+    return {"source": nas_sources.public_source(record)}
+
+
+@router.delete("/sources/{source_id}")
+def nas_sources_delete(source_id: str):
+    try:
+        record = nas_sources.delete_source(source_id, nas_runtime.owner_id())
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not record:
+        raise HTTPException(status_code=404, detail="网盘源不存在或没有权限")
+    nas_providers.invalidate(source_id)
+    get_index().delete_source(source_id)
+    return {"ok": True, "id": record.get("id")}
+
+
+@router.post("/sources/test")
+def nas_sources_test_draft(payload: Dict[str, Any] = Body(...)):
+    """未保存也能测试连接：只校验 + 临时 provider.test，不写库、不回显 secret。"""
+    config = get_config()
+    try:
+        data = nas_sources.validate_draft(payload or {}, config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    source = {
+        "id": "draft",
+        "name": str((payload or {}).get("name") or "测试源")[:60],
+        "kind": data["kind"],
+        "base_url": data["base_url"],
+        "root": data["root"],
+        "username": data["username"],
+        "secret": data["secret"],
+        "options": data["options"],
+        "builtin": False,
+        "updated_at": 0,
+    }
+    try:
+        provider = nas_providers.build_provider(source)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        result = provider.test()
+    finally:
+        try:
+            provider.close()
+        except Exception:
+            pass
+    return result
+
+
+@router.post("/sources/{source_id}/test")
+def nas_sources_test(source_id: str):
+    record, provider = _source(source_id)
+    result = provider.test()
+    nas_sources.set_status(source_id, bool(result.get("ok")), str(result.get("message") or ""))
+    result["source_id"] = record.get("id")
+    result["status"] = "ok" if result.get("ok") else "error"
+    return result

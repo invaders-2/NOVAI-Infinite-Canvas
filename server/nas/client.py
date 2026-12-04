@@ -218,10 +218,12 @@ class SynologyClient:
     """单账号群晖客户端；线程安全，单账号并发受 NAS_CONCURRENCY 限制。"""
 
     def __init__(self, config: Optional[NasConfig] = None,
-                 session: Optional[requests.Session] = None):
+                 session: Optional[requests.Session] = None,
+                 verify: bool = False):
         self.config = config or get_config()
         self._session = session or requests.Session()
-        self._session.verify = False
+        # 兼容既有自签群晖（默认 False）；用户自建源按 verify_tls 显式传值
+        self._session.verify = bool(verify)
         # 内网直连，别让 HTTP(S)_PROXY 把 10.x 流量带去外部代理
         self._session.trust_env = False
         self._session.headers.update({"User-Agent": "NOVAI-NAS/1.0"})

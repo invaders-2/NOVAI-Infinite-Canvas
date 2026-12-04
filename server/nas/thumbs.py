@@ -62,7 +62,8 @@ class ThumbCache:
     # ------------------------------------------------------------------
     # 公共入口
     # ------------------------------------------------------------------
-    def get(self, path: str, size: str = "sm") -> Tuple[str, str]:
+    def get(self, path: str, size: str = "sm", client: Any = None,
+            source_id: str = "") -> Tuple[str, str]:
         target = normalize_nas_path(path)
         size_key = str(size or "sm").strip().lower()
         if size_key not in THUMB_SIZES:
@@ -70,11 +71,12 @@ class ThumbCache:
         profile = THUMB_SIZES[size_key]
         if not is_supported_thumb_path(target):
             raise NasThumbError("该文件类型不支持缩略图")
-        entry = self._stat(target)
+        entry = self._stat(target, client=client, source_id=source_id)
         if entry.get("isdir"):
             raise NasThumbError("目录不能生成缩略图")
         mtime = int(entry.get("mtime") or 0)
-        digest = hashlib.sha1(target.encode("utf-8")).hexdigest()
+        digest = hashlib.sha1(
+            (str(source_id or "") + "\x00" + target).encode("utf-8")).hexdigest()
         cache_path = self.root / ("%s_%s_%d.jpg" % (digest, size_key, mtime))
         if cache_path.is_file() and cache_path.stat().st_size > 0:
             self._touch(cache_path)
@@ -85,7 +87,8 @@ class ThumbCache:
             if cache_path.is_file() and cache_path.stat().st_size > 0:
                 self._touch(cache_path)
                 return str(cache_path), "image/jpeg"
-            self._build(target, cache_path, size_key, profile)
+            self._build(target, cache_path, size_key, profile,
+                        client=client, source_id=source_id)
         self.enforce_limit()
         if not cache_path.is_file():
             raise NasThumbError("缩略图生成失败")
@@ -95,14 +98,15 @@ class ThumbCache:
     # 生成
     # ------------------------------------------------------------------
     def _build(self, path: str, cache_path: Path, size_key: str,
-               profile: Dict[str, Any]) -> None:
+               profile: Dict[str, Any], client: Any = None,
+               source_id: str = "") -> None:
         ext = posixpath.splitext(path)[1].lower() or ".bin"
         token = uuid.uuid4().hex
         source_path = self.tmp_dir / ("%s.src%s" % (token, ext))
         output_path = self.tmp_dir / ("%s.out.jpg" % token)
         stream = None
         try:
-            stream = self.client.open_stream(path)
+            stream = (client or self.client).open_stream(path)
             with open(source_path, "wb") as handle:
                 for chunk in stream.iter_content(1024 * 1024):
                     handle.write(chunk)
@@ -224,17 +228,19 @@ class ThumbCache:
     # ------------------------------------------------------------------
     # 缓存
     # ------------------------------------------------------------------
-    def _stat(self, path: str) -> Dict[str, Any]:
+    def _stat(self, path: str, client: Any = None,
+              source_id: str = "") -> Dict[str, Any]:
+        cache_key = str(source_id or "") + "\x00" + path
         now = time.monotonic()
         with self._stat_lock:
-            cached = self._stat_cache.get(path)
+            cached = self._stat_cache.get(cache_key)
             if cached and now - cached[0] < STAT_TTL_SECONDS:
                 return cached[1]
-        entry = self.client.stat(path)
+        entry = (client or self.client).stat(path)
         with self._stat_lock:
             if len(self._stat_cache) > 2048:
                 self._stat_cache.clear()
-            self._stat_cache[path] = (now, entry)
+            self._stat_cache[cache_key] = (now, entry)
         return entry
 
     def _key_lock(self, key: str) -> threading.Lock:
@@ -313,11 +319,12 @@ _CACHE_LOCK = threading.Lock()
 _DEFAULT_CACHE: Optional[ThumbCache] = None
 
 
-def get_thumb(path: str, size: str = "sm") -> Tuple[str, str]:
-    """返回 (本地缩略图路径, mime)。"""
+def get_thumb(path: str, size: str = "sm", client: Any = None,
+              source_id: str = "") -> Tuple[str, str]:
+    """返回 (本地缩略图路径, mime)。client/source_id 用于用户自建源隔离缓存。"""
     global _DEFAULT_CACHE
     with _CACHE_LOCK:
         if _DEFAULT_CACHE is None:
             _DEFAULT_CACHE = ThumbCache()
         cache = _DEFAULT_CACHE
-    return cache.get(path, size)
+    return cache.get(path, size, client=client, source_id=source_id)

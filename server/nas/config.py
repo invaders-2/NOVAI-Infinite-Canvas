@@ -167,6 +167,8 @@ class NasConfig:
     index_concurrency: int = 4
     index_auto_scan: bool = False
     index_delay_ms: int = 0
+    max_sources: int = 3
+    block_loopback: bool = True
 
     @property
     def thumb_max_bytes(self) -> int:
@@ -251,6 +253,8 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         index_concurrency=_as_int(values.get("NAS_INDEX_CONCURRENCY"), 4, 1, 8),
         index_auto_scan=_as_bool(values.get("NAS_INDEX_AUTO_SCAN"), False),
         index_delay_ms=_as_int(values.get("NAS_INDEX_DELAY_MS"), 0, 0, 5000),
+        max_sources=_as_int(values.get("NAS_MAX_SOURCES"), 3, 1, 20),
+        block_loopback=_as_bool(values.get("NAS_BLOCK_LOOPBACK"), True),
     )
 
 

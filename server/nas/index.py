@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""SQLite 素材索引与多共享盘增量扫描。
+"""SQLite 素材索引与多源增量扫描。
 
-搜索范围来自 NAS_SEARCH_ROOTS（默认整盘 电商云盘 + 外包共享网盘）；写根仍是 NAS_ROOT，
-索引表额外记录 share（共享盘）/ rel（相对共享盘的路径）/ root（共享盘根），用于展示
-「哪个盘 + 哪一层目录」。扫描排除 #recycle、@eaDir 和以 . 开头的隐藏项，只写变更行。
-
-约定：
-- 扫描只能通过 scan_async() 在后台线程触发，绝不在请求线程里递归扫盘；
-- 并发上限取 NAS_INDEX_CONCURRENCY（默认 4），并受 NAS_CONCURRENCY 限制；
-- 可中断：cancel_scan() 后当前批次结束即停，已写入的增量记录保留，下次扫描继续；
-- 进度：scan_state() 返回已扫目录/文件数、排队目录数、开始/结束时间、上次完成时间。
+一个库同时存内置源（source_id=builtin）和用户自建源（source_id=src_xxx）；
+主键是 (source_id, path)，不同源的相同路径不会互相覆盖。扫描仍只在后台线程，
+有并发上限、可取消、有进度；内置源继续按 NAS_SEARCH_ROOTS 扫两个共享盘，
+用户源默认只扫它自己的 root。
 """
 from __future__ import annotations
 
@@ -38,7 +33,8 @@ LOGGER = logging.getLogger("novai.nas")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
-    path TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL DEFAULT 'builtin',
+    path TEXT NOT NULL,
     parent TEXT NOT NULL,
     name TEXT NOT NULL,
     ext TEXT NOT NULL DEFAULT '',
@@ -47,10 +43,12 @@ CREATE TABLE IF NOT EXISTS entries (
     isdir INTEGER NOT NULL DEFAULT 0,
     share TEXT NOT NULL DEFAULT '',
     rel TEXT NOT NULL DEFAULT '',
-    root TEXT NOT NULL DEFAULT ''
+    root TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (source_id, path)
 );
-CREATE INDEX IF NOT EXISTS idx_entries_parent ON entries(parent);
+CREATE INDEX IF NOT EXISTS idx_entries_parent ON entries(source_id, parent);
 CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name);
+CREATE INDEX IF NOT EXISTS idx_entries_share ON entries(share);
 CREATE TABLE IF NOT EXISTS scan_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -59,10 +57,11 @@ CREATE TABLE IF NOT EXISTS scan_meta (
 
 EXCLUDED_NAMES = {"#recycle", "@eadir"}
 ERROR_CAP = 100
+BUILTIN_SOURCE_ID = "builtin"
 
 
 class _ScanCancelled(Exception):
-    """内部信号：目录列到一半被取消，不能把这批结果当成完整目录写库。"""
+    pass
 
 
 def _like_escape(text: str) -> str:
@@ -117,7 +116,7 @@ class NasIndex:
         self._init_db()
 
     # ------------------------------------------------------------------
-    # 数据库
+    # 数据库 / 迁移
     # ------------------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(str(self.db_path), timeout=10)
@@ -125,20 +124,27 @@ class NasIndex:
         connection.execute("PRAGMA busy_timeout=5000")
         return connection
 
+    @staticmethod
+    def _columns(connection: sqlite3.Connection) -> Dict[str, int]:
+        return {row[1]: int(row[5] or 0) for row in connection.execute("PRAGMA table_info(entries)")}
+
     def _init_db(self) -> None:
         connection = self._connect()
         try:
             connection.execute("PRAGMA journal_mode=WAL")
+            columns = self._columns(connection)
+            if columns and ("source_id" not in columns or columns.get("source_id") != 1
+                            or columns.get("path") != 2):
+                self._migrate_to_source_schema(connection, columns)
             connection.executescript(SCHEMA)
-            self._ensure_columns(connection)
-            connection.execute("CREATE INDEX IF NOT EXISTS idx_entries_share ON entries(share)")
-            connection.execute("CREATE INDEX IF NOT EXISTS idx_entries_rel ON entries(rel)")
-            # 兼容旧库：路径里任何一段是 #recycle / @eaDir / 隐藏项都清掉，不能只按叶子名清
             connection.execute(
-                "DELETE FROM entries WHERE "
-                "path LIKE '%/.%' OR "
-                "lower(path) LIKE '%/#recycle/%' OR lower(path) LIKE '%/#recycle' OR "
-                "lower(path) LIKE '%/@eadir/%' OR lower(path) LIKE '%/@eadir'"
+                "UPDATE OR IGNORE scan_meta SET key = 'last_scan:builtin' WHERE key = 'last_scan'"
+            )
+            connection.execute(
+                "DELETE FROM entries WHERE name LIKE '.%' OR lower(name) IN ('#recycle', '@eadir') "
+                "OR path LIKE '%/.%' OR lower(path) LIKE '%/#recycle/%' "
+                "OR lower(path) LIKE '%/#recycle' OR lower(path) LIKE '%/@eadir/%' "
+                "OR lower(path) LIKE '%/@eadir'"
             )
             self._backfill_locations(connection)
             connection.execute("DELETE FROM entries WHERE share IS NULL OR share = ''")
@@ -146,30 +152,42 @@ class NasIndex:
         finally:
             connection.close()
 
-    @staticmethod
-    def _ensure_columns(connection: sqlite3.Connection) -> None:
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(entries)")}
-        additions = (
-            ("share", "TEXT NOT NULL DEFAULT ''"),
-            ("rel", "TEXT NOT NULL DEFAULT ''"),
-            ("root", "TEXT NOT NULL DEFAULT ''"),
+    def _migrate_to_source_schema(self, connection: sqlite3.Connection,
+                                  columns: Dict[str, int]) -> None:
+        """旧库（path 单主键）迁移到 (source_id, path) 复合主键，旧行归内置源。"""
+        LOGGER.info("NAS 索引升级为多源结构")
+        connection.execute("ALTER TABLE entries RENAME TO entries_legacy")
+        connection.executescript(SCHEMA)
+        share_expr = "share" if "share" in columns else "''"
+        rel_expr = "rel" if "rel" in columns else "''"
+        root_expr = "root" if "root" in columns else "''"
+        source_expr = "'builtin'" if "source_id" not in columns else "source_id"
+        connection.execute(
+            "INSERT INTO entries(source_id, path, parent, name, ext, size, mtime, isdir, share, rel, root) "
+            "SELECT %s, path, parent, name, ext, size, mtime, isdir, %s, %s, %s FROM entries_legacy"
+            % (source_expr, share_expr, rel_expr, root_expr)
         )
-        for name, ddl in additions:
-            if name not in columns:
-                connection.execute("ALTER TABLE entries ADD COLUMN %s %s" % (name, ddl))
+        connection.execute("DROP TABLE entries_legacy")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entries_parent ON entries(source_id, parent)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entries_share ON entries(share)")
+        connection.commit()
 
     def _backfill_locations(self, connection: sqlite3.Connection) -> None:
-        """旧库只有 path：按当前搜索根补 share/rel/root，补不到的旧条目后面会被清掉。"""
         for share, root in self.config.search_roots:
             prefix = _subtree_pattern(root)
             connection.execute(
                 "UPDATE entries SET share = ?, root = ?, "
                 "rel = CASE WHEN path = ? THEN '' ELSE substr(path, ?) END "
-                "WHERE (share IS NULL OR share = '') AND (path = ? OR path LIKE ? ESCAPE '\\')",
+                "WHERE source_id = 'builtin' AND (share IS NULL OR share = '') "
+                "AND (path = ? OR path LIKE ? ESCAPE '\\')",
                 (share, root, root, len(root) + 2, root, prefix),
             )
 
-    def _persist_last_scan(self, stats: Dict[str, Any]) -> None:
+    def _persist_last_scan(self, source_id: str, stats: Dict[str, Any]) -> None:
         payload = {
             key: stats.get(key) for key in (
                 "roots", "scanned_dirs", "scanned_files", "directories", "files",
@@ -182,20 +200,22 @@ class NasIndex:
             try:
                 with connection:
                     connection.execute(
-                        "INSERT OR REPLACE INTO scan_meta(key, value) VALUES('last_scan', ?)",
-                        (json.dumps(payload, ensure_ascii=False),),
+                        "INSERT OR REPLACE INTO scan_meta(key, value) VALUES(?, ?)",
+                        ("last_scan:" + str(source_id or BUILTIN_SOURCE_ID),
+                         json.dumps(payload, ensure_ascii=False)),
                     )
             finally:
                 connection.close()
         except sqlite3.Error as exc:
             LOGGER.warning("NAS 索引完成状态写入失败：%s", exc.__class__.__name__)
 
-    def _load_last_scan(self) -> Dict[str, Any]:
+    def _load_last_scan(self, source_id: str) -> Dict[str, Any]:
         try:
             connection = self._connect()
             try:
                 row = connection.execute(
-                    "SELECT value FROM scan_meta WHERE key = 'last_scan'"
+                    "SELECT value FROM scan_meta WHERE key = ?",
+                    ("last_scan:" + str(source_id or BUILTIN_SOURCE_ID),),
                 ).fetchone()
             finally:
                 connection.close()
@@ -219,7 +239,6 @@ class NasIndex:
             raw_targets = [root]
         else:
             raw_targets = [path for _name, path in self.config.search_roots]
-
         targets: List[Dict[str, str]] = []
         seen = set()
         for item in raw_targets:
@@ -246,6 +265,7 @@ class NasIndex:
     def _state_snapshot(self, stats: Dict[str, Any]) -> Dict[str, Any]:
         errors = stats.get("errors") or []
         return {
+            "source_id": str(stats.get("source_id") or BUILTIN_SOURCE_ID),
             "roots": [dict(item) for item in (stats.get("roots") or [])],
             "scanned_dirs": int(stats.get("scanned_dirs") or 0),
             "scanned_files": int(stats.get("scanned_files") or 0),
@@ -275,66 +295,68 @@ class NasIndex:
     def _finish_state(self, stats: Dict[str, Any]) -> None:
         self._set_state(stats, running=False)
 
-    def scan_state(self) -> Dict[str, Any]:
+    def scan_state(self, source_id: Any = BUILTIN_SOURCE_ID) -> Dict[str, Any]:
+        wanted = str(source_id or BUILTIN_SOURCE_ID)
         with self._state_lock:
             state = dict(self._scan_state)
-        if not state:
+        if not state or str(state.get("source_id") or "") != wanted:
             state = {
-                "roots": [], "scanned_dirs": 0, "scanned_files": 0,
-                "directories": 0, "files": 0, "queued_dirs": 0,
-                "changed": 0, "removed": 0, "errors_count": 0, "errors": [],
-                "started_at": None, "finished_at": None, "elapsed_ms": 0,
-                "complete": True, "cancelled": False,
+                "source_id": wanted, "roots": [], "scanned_dirs": 0, "scanned_files": 0,
+                "directories": 0, "files": 0, "queued_dirs": 0, "changed": 0,
+                "removed": 0, "errors_count": 0, "errors": [], "started_at": None,
+                "finished_at": None, "elapsed_ms": 0, "complete": True,
+                "cancelled": False,
             }
         thread = self._scan_thread
         state["running"] = bool(thread is not None and thread.is_alive())
-        last = self._load_last_scan()
+        last = self._load_last_scan(wanted)
         state["last_finished_at"] = last.get("finished_at")
         state["last_stats"] = last
         return state
 
-    def cancel_scan(self) -> Dict[str, Any]:
+    def cancel_scan(self, source_id: Any = None) -> Dict[str, Any]:
         self._cancel_event.set()
-        return self.scan_state()
+        return self.scan_state(source_id or BUILTIN_SOURCE_ID)
 
     # ------------------------------------------------------------------
     # 扫描
     # ------------------------------------------------------------------
+    def _targets_for_source(self, source: Dict[str, Any]) -> List[Dict[str, str]]:
+        root = normalize_nas_path(source.get("root") or "/")
+        share = str(source.get("name") or "网盘")
+        return [{"path": root, "share": share, "root": root}]
+
     def scan(self, root: Any = None, incremental: bool = True,
-             roots: Any = None) -> Dict[str, Any]:
-        if not self.config.enabled:
+             roots: Any = None, source_id: str = BUILTIN_SOURCE_ID,
+             provider: Any = None, share_name: str = "",
+             targets: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
+        if not self.config.enabled and provider is None:
             raise NasDisabledError("群晖网盘功能未启用")
-        targets = self._resolve_scan_targets(root=root, roots=roots)
+        if targets is None:
+            targets = self._resolve_scan_targets(root=root, roots=roots)
         if not self._scan_lock.acquire(blocking=False):
             raise NasError("索引扫描已在进行中")
         self._cancel_event.clear()
         started = time.monotonic()
         stats: Dict[str, Any] = {
+            "source_id": str(source_id or BUILTIN_SOURCE_ID),
             "roots": [dict(item) for item in targets],
-            "directories": 0,
-            "files": 0,
-            "scanned_dirs": 0,
-            "scanned_files": 0,
-            "queued_dirs": 0,
-            "changed": 0,
-            "removed": 0,
-            "errors": [],
-            "started_at": time.time(),
-            "finished_at": None,
-            "elapsed_ms": 0,
-            "complete": True,
-            "cancelled": False,
+            "directories": 0, "files": 0, "scanned_dirs": 0, "scanned_files": 0,
+            "queued_dirs": 0, "changed": 0, "removed": 0, "errors": [],
+            "started_at": time.time(), "finished_at": None, "elapsed_ms": 0,
+            "complete": True, "cancelled": False,
         }
         self._update_state(stats)
         queue: List[Tuple[str, str, str]] = []
         try:
             if not incremental:
                 for target in targets:
-                    self._clear_subtree(target["path"])
+                    self._clear_subtree(target["path"], source_id)
             for target in targets:
                 stats["changed"] += self._sync_root(
-                    target["path"], target["share"], target["root"])
+                    target["path"], target["share"], target["root"], source_id)
             queue = [(item["path"], item["share"], item["root"]) for item in targets]
+            lister = (provider.list_dir if provider is not None else self.client.list_dir)
             visited = set()
             workers = max(1, min(
                 4,
@@ -352,7 +374,7 @@ class NasIndex:
                         batch.append(item)
                     if not batch:
                         break
-                    futures = {pool.submit(self._list_all, item[0]): item for item in batch}
+                    futures = {pool.submit(self._list_all, item[0], lister): item for item in batch}
                     for future in as_completed(futures):
                         if self._cancel_event.is_set():
                             break
@@ -377,7 +399,7 @@ class NasIndex:
                                 stats["files"] += 1
                                 stats["scanned_files"] += 1
                         changed, removed = self._sync_directory(
-                            path, entries, share, share_root)
+                            path, entries, share, share_root, source_id)
                         stats["changed"] += changed
                         stats["removed"] += removed
                         for subdir in subdirs:
@@ -400,9 +422,8 @@ class NasIndex:
             stats["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             stats["finished_at"] = time.time()
             self._finish_state(stats)
-            # 有少量目录权限错误也算「这一轮扫完了」：记录完成时间，complete/errors 如实保留
             if not stats.get("cancelled"):
-                self._persist_last_scan(stats)
+                self._persist_last_scan(stats["source_id"], stats)
             self._scan_lock.release()
         return stats
 
@@ -413,11 +434,11 @@ class NasIndex:
             LOGGER.warning("NAS 索引扫描目录失败：%s（%s）", path, error)
         stats["complete"] = False
 
-    def _list_all(self, directory: str) -> List[Dict[str, Any]]:
+    def _list_all(self, directory: str, lister: Any) -> List[Dict[str, Any]]:
         entries: List[Dict[str, Any]] = []
         offset = 0
         while True:
-            page = self.client.list_dir(directory, offset=offset, limit=1000, sort="name")
+            page = lister(directory, offset=offset, limit=1000, sort="name")
             batch = page["entries"]
             total = int(page.get("total") or 0)
             for item in batch:
@@ -430,7 +451,7 @@ class NasIndex:
                 raise _ScanCancelled()
         return entries
 
-    def _sync_root(self, path: str, share: str, share_root: str) -> int:
+    def _sync_root(self, path: str, share: str, share_root: str, source_id: str) -> int:
         clean = str(path or "").rstrip("/") or "/"
         name = posixpath.basename(clean) or clean
         parent = posixpath.dirname(clean) or "/"
@@ -438,20 +459,22 @@ class NasIndex:
         connection = self._connect()
         try:
             row = connection.execute(
-                "SELECT share, rel, root FROM entries WHERE path = ?", (clean,)
+                "SELECT share, rel, root FROM entries WHERE source_id = ? AND path = ?",
+                (source_id, clean),
             ).fetchone()
             with connection:
                 if row is None:
                     connection.execute(
-                        "INSERT INTO entries(path, parent, name, ext, size, mtime, isdir, "
-                        "share, rel, root) VALUES (?, ?, ?, '', 0, 0, 1, ?, ?, ?)",
-                        (clean, parent, name, share, rel, share_root),
+                        "INSERT INTO entries(source_id, path, parent, name, ext, size, mtime, isdir, "
+                        "share, rel, root) VALUES (?, ?, ?, ?, '', 0, 0, 1, ?, ?, ?)",
+                        (source_id, clean, parent, name, share, rel, share_root),
                     )
                     return 1
                 if (row["share"], row["rel"], row["root"]) != (share, rel, share_root):
                     connection.execute(
-                        "UPDATE entries SET share = ?, rel = ?, root = ? WHERE path = ?",
-                        (share, rel, share_root, clean),
+                        "UPDATE entries SET share = ?, rel = ?, root = ? "
+                        "WHERE source_id = ? AND path = ?",
+                        (share, rel, share_root, source_id, clean),
                     )
                     return 1
             return 0
@@ -459,15 +482,15 @@ class NasIndex:
             connection.close()
 
     def _sync_directory(self, directory: str, entries: List[Dict[str, Any]],
-                        share: str, share_root: str) -> Tuple[int, int]:
+                        share: str, share_root: str, source_id: str) -> Tuple[int, int]:
         connection = self._connect()
         changed = 0
         removed = 0
         try:
             existing = {}
             for row in connection.execute(
-                "SELECT path, name, ext, size, mtime, isdir, share, rel, root "
-                "FROM entries WHERE parent = ?", (directory,)
+                "SELECT path, name, ext, size, mtime, isdir, share, rel, root FROM entries "
+                "WHERE source_id = ? AND parent = ?", (source_id, directory)
             ):
                 existing[row["path"]] = dict(row)
             seen = set()
@@ -487,9 +510,9 @@ class NasIndex:
                     old = existing.get(path)
                     if old is None:
                         connection.execute(
-                            "INSERT INTO entries(path, parent, name, ext, size, mtime, isdir, "
-                            "share, rel, root) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (path, directory, name, ext, size, mtime, isdir,
+                            "INSERT INTO entries(source_id, path, parent, name, ext, size, mtime, isdir, "
+                            "share, rel, root) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (source_id, path, directory, name, ext, size, mtime, isdir,
                              share, rel, share_root),
                         )
                         changed += 1
@@ -501,33 +524,49 @@ class NasIndex:
                     if old_values != values:
                         connection.execute(
                             "UPDATE entries SET name = ?, ext = ?, size = ?, mtime = ?, "
-                            "isdir = ?, share = ?, rel = ?, root = ? WHERE path = ?",
-                            (name, ext, size, mtime, isdir, share, rel, share_root, path),
+                            "isdir = ?, share = ?, rel = ?, root = ? "
+                            "WHERE source_id = ? AND path = ?",
+                            (name, ext, size, mtime, isdir, share, rel, share_root,
+                             source_id, path),
                         )
                         changed += 1
                 for stale_path, old in existing.items():
                     if stale_path in seen:
                         continue
                     if int(old["isdir"]):
-                        self._delete_subtree(connection, stale_path)
+                        self._delete_subtree(connection, stale_path, source_id)
                     else:
-                        connection.execute("DELETE FROM entries WHERE path = ?", (stale_path,))
+                        connection.execute(
+                            "DELETE FROM entries WHERE source_id = ? AND path = ?",
+                            (source_id, stale_path),
+                        )
                     removed += 1
         finally:
             connection.close()
         return changed, removed
 
-    def _delete_subtree(self, connection: sqlite3.Connection, path: str) -> None:
+    def _delete_subtree(self, connection: sqlite3.Connection, path: str,
+                        source_id: str) -> None:
         connection.execute(
-            "DELETE FROM entries WHERE path = ? OR path LIKE ? ESCAPE '\\'",
-            (path, _subtree_pattern(path)),
+            "DELETE FROM entries WHERE source_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
+            (source_id, path, _subtree_pattern(path)),
         )
 
-    def _clear_subtree(self, path: str) -> None:
+    def _clear_subtree(self, path: str, source_id: str) -> None:
         connection = self._connect()
         try:
             with connection:
-                self._delete_subtree(connection, path)
+                self._delete_subtree(connection, path, source_id)
+        finally:
+            connection.close()
+
+    def delete_source(self, source_id: str) -> None:
+        connection = self._connect()
+        try:
+            with connection:
+                connection.execute("DELETE FROM entries WHERE source_id = ?", (str(source_id),))
+                connection.execute("DELETE FROM scan_meta WHERE key = ?",
+                                   ("last_scan:" + str(source_id),))
         finally:
             connection.close()
 
@@ -536,7 +575,8 @@ class NasIndex:
     # ------------------------------------------------------------------
     def search(self, keyword: Any, limit: int = 200, offset: int = 0,
                shares: Optional[List[str]] = None,
-               include_dirs: bool = True) -> Dict[str, Any]:
+               include_dirs: bool = True,
+               source_ids: Optional[List[str]] = None) -> Dict[str, Any]:
         text = str(keyword or "").strip()
         if not text:
             return {"entries": [], "total": 0}
@@ -548,30 +588,33 @@ class NasIndex:
             offset = max(0, int(offset))
         except (TypeError, ValueError):
             offset = 0
-        allowed = [name for name, _root in self.config.search_roots
-                   if shares is None or name in shares]
-        if not allowed:
+        ids = [str(item) for item in (source_ids if source_ids is not None else [BUILTIN_SOURCE_ID])]
+        ids = list(dict.fromkeys(ids))
+        if not ids:
             return {"entries": [], "total": 0}
-
-        placeholders = ",".join("?" for _ in allowed)
+        placeholders = ",".join("?" for _ in ids)
         pattern = "%" + _like_escape(text) + "%"
         prefix = _like_escape(text) + "%"
-        where = "name LIKE ? ESCAPE '\\' AND share IN (%s)" % placeholders
+        where = "name LIKE ? ESCAPE '\\' AND source_id IN (%s)" % placeholders
+        params: List[Any] = [pattern] + ids
+        if shares:
+            share_placeholders = ",".join("?" for _ in shares)
+            where += " AND share IN (%s)" % share_placeholders
+            params.extend(str(item) for item in shares)
         if not include_dirs:
             where += " AND isdir = 0"
-        base_params: List[Any] = [pattern] + allowed
         connection = self._connect()
         try:
             total = int(connection.execute(
-                "SELECT COUNT(1) FROM entries WHERE " + where, base_params
+                "SELECT COUNT(1) FROM entries WHERE " + where, params
             ).fetchone()[0])
             rows = connection.execute(
-                "SELECT path, name, isdir, size, mtime, share, rel FROM entries "
+                "SELECT source_id, path, name, isdir, size, mtime, share, rel FROM entries "
                 "WHERE " + where + " "
                 "ORDER BY CASE WHEN lower(name) = lower(?) THEN 0 "
                 "WHEN lower(name) LIKE lower(?) ESCAPE '\\' THEN 1 ELSE 2 END, "
                 "length(name) ASC, lower(name) ASC, path ASC LIMIT ? OFFSET ?",
-                base_params + [text, prefix, limit, offset],
+                params + [text, prefix, limit, offset],
             ).fetchall()
         finally:
             connection.close()
@@ -584,6 +627,7 @@ class NasIndex:
                 "isdir": bool(row["isdir"]),
                 "size": int(row["size"] or 0),
                 "mtime": int(row["mtime"] or 0),
+                "source_id": str(row["source_id"] or ""),
                 "share": str(row["share"] or ""),
                 "rel": rel,
                 "dir": posixpath.dirname(rel) if rel else "",
@@ -591,20 +635,25 @@ class NasIndex:
         return {"entries": entries, "total": total}
 
     def query(self, keyword: Any, limit: int = 200) -> List[Dict[str, Any]]:
-        """兼容旧调用：只返回条目列表。"""
         return self.search(keyword, limit=limit).get("entries") or []
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(self, source_id: Optional[str] = None) -> Dict[str, Any]:
         connection = self._connect()
         try:
-            total = int(connection.execute("SELECT COUNT(1) FROM entries").fetchone()[0])
-            directories = int(
-                connection.execute("SELECT COUNT(1) FROM entries WHERE isdir = 1").fetchone()[0]
-            )
+            where = ""
+            params: List[Any] = []
+            if source_id:
+                where = " WHERE source_id = ?"
+                params = [str(source_id)]
+            total = int(connection.execute(
+                "SELECT COUNT(1) FROM entries" + where, params).fetchone()[0])
+            directories = int(connection.execute(
+                "SELECT COUNT(1) FROM entries" + (where or "") +
+                (" AND " if where else " WHERE ") + "isdir = 1", params).fetchone()[0])
             shares = {
                 str(row[0] or ""): int(row[1])
                 for row in connection.execute(
-                    "SELECT share, COUNT(1) FROM entries GROUP BY share"
+                    "SELECT share, COUNT(1) FROM entries" + where + " GROUP BY share", params
                 )
             }
         finally:
@@ -626,36 +675,40 @@ class NasIndex:
     # 后台扫描
     # ------------------------------------------------------------------
     def scan_async(self, root: Any = None, roots: Any = None,
-                   incremental: bool = True) -> bool:
-        if not self.config.enabled:
+                   incremental: bool = True, source_id: str = BUILTIN_SOURCE_ID,
+                   provider: Any = None, share_name: str = "",
+                   targets: Optional[List[Dict[str, str]]] = None) -> bool:
+        if not self.config.enabled and provider is None:
             raise NasDisabledError("群晖网盘功能未启用")
-        targets = self._resolve_scan_targets(root=root, roots=roots)
+        if targets is None:
+            targets = self._resolve_scan_targets(root=root, roots=roots)
         with self._async_lock:
             if self._scan_thread is not None and self._scan_thread.is_alive():
                 return False
-            self._scan_state = {
+            stats = {
+                "source_id": str(source_id or BUILTIN_SOURCE_ID),
                 "roots": [dict(item) for item in targets],
                 "scanned_dirs": 0, "scanned_files": 0, "directories": 0, "files": 0,
                 "queued_dirs": 0, "changed": 0, "removed": 0, "errors_count": 0,
                 "errors": [], "started_at": time.time(), "finished_at": None,
                 "elapsed_ms": 0, "complete": True, "cancelled": False, "running": True,
             }
+            self._set_state(stats, running=True)
 
             def runner() -> None:
                 try:
-                    self.scan(root=root, roots=roots, incremental=incremental)
+                    self.scan(targets=targets, source_id=source_id, provider=provider,
+                              incremental=incremental, share_name=share_name)
                 except NasError as exc:
                     with self._state_lock:
                         self._scan_state.update({
-                            "running": False,
-                            "finished_at": time.time(),
+                            "running": False, "finished_at": time.time(),
                             "error": "%s: %s" % (exc.__class__.__name__, exc),
                         })
                 except Exception as exc:
                     with self._state_lock:
                         self._scan_state.update({
-                            "running": False,
-                            "finished_at": time.time(),
+                            "running": False, "finished_at": time.time(),
                             "error": exc.__class__.__name__,
                         })
 
@@ -663,6 +716,13 @@ class NasIndex:
                 target=runner, name="nas-index-scan", daemon=True)
             self._scan_thread.start()
             return True
+
+    def scan_source_async(self, source: Dict[str, Any], provider: Any,
+                          incremental: bool = True) -> bool:
+        targets = self._targets_for_source(source)
+        return self.scan_async(
+            targets=targets, source_id=str(source.get("id") or ""),
+            provider=provider, incremental=incremental)
 
 
 _INDEX_LOCK = threading.Lock()

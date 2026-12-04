@@ -69183,6 +69183,8 @@ app.include_router(_assets_router)
 # --- 群晖网盘素材源（HQT 定制版）：状态 / 浏览 / 缩略图 / 原文 / 上传 / 建文件夹 / 复制入库 / 搜索 ---
 # 能力边界只有取素材、存素材、建文件夹；路由层错误统一映射成 4xx/5xx 的中文 detail。
 from server.nas import NasError as _NasError  # noqa: E402
+from server.nas import sources as _nas_sources  # noqa: E402
+_nas_sources.set_data_dir(DATA_DIR)
 
 async def _nas_exception_handler(request, exc):
     return JSONResponse(status_code=int(getattr(exc, "status_code", 502) or 502),

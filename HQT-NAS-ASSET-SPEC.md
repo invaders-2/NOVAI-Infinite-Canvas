@@ -143,3 +143,69 @@ nas_upload(local_path, dir?)    # 可写时回传网盘
 5. 前端能看到目录树和缩略图墙，拖一张进画布生成引用节点并可正常显示
 6. 助手工具能搜到并 fetch 一张图，落到 run uploads 目录
 7. 上传到 `素材/_smoke/` 成功，清理后目录恢复为空
+
+## 10. 用户自建存储源（2026-12-04 用户确认：素材库加"网盘设置"弹窗）
+
+### 目标
+把网盘从"环境变量写死的一套配置"改成**用户自己在素材库里添加的存储源**：地址、账号、密码、根目录都由用户填；不限群晖，标准 WebDAV 即可接入其它网盘/NAS。
+
+### 打底约定（已与用户确认）
+- 每个登录用户添加自己的源，**互相不可见**（按 owner 隔离）
+- 默认最多 3 个源（\`NAS_MAX_SOURCES\` 可调）
+- 协议先做两种：\`webdav\`（通用）与 \`dsm\`（群晖私有，体验更好）
+- 密码**加密存服务端**、接口永不回显、删除源时连带删凭证与索引
+- 公司那台群晖作为**内置源**（所有人默认可见、只读不可删），地址/账号来自服务器环境配置
+- 仍不许删除/改名/移动/覆盖；写操作受源自身权限与 \`NAS_ALLOW_WRITE\` 双重约束
+
+### 数据模型
+\`server/nas/sources.py\`，SQLite 表 \`sources\`：
+\`\`\`
+id TEXT PK            # src_xxx
+owner_id INTEGER|null # null = 内置源
+name TEXT             # 用户起的名字
+kind TEXT             # webdav | dsm
+base_url TEXT         # https://host:port
+root TEXT             # 根目录（可为 / 或 /电商云盘/视觉部/...）
+username TEXT
+secret BLOB           # 加密后的密码/令牌，永不外传
+options TEXT          # json: verify_tls, timeout, ...
+created_at / updated_at
+\`\`\`
+- 加密：\`server/nas/crypto.py\`，密钥文件放数据目录（\`\`.nas-key\`，权限 600，首次自动生成）；用 AES-GCM（\`cryptography\` 已在依赖则直接用，否则加到 requirements）
+- 接口返回体永远不含 \`secret\`，只回 \`has_secret: true\`
+
+### 提供方抽象
+\`server/nas/providers/\`：\`base.py\` 定义接口，\`dsm.py\` 包装现有 \`SynologyClient\`，\`webdav.py\` 用 requests 实现：
+\`\`\`python
+list_dir(path, offset=0, limit=200) -> {entries:[{name,path,isdir,size,mtime,type}], total}
+stat(path) -> entry
+open_stream(path, start=None, end=None) -> (bytes 迭代器, mime, size, supports_range)
+put(dir_path, filename, data) -> {ok, path, name}   # 重名自动改名，绝不覆盖
+mkdir(parent, name) -> {ok, path}
+test() -> {ok, folders:int, message:str}
+\`\`\`
+WebDAV：\`PROPFIND\`(Depth:1) 列目录、\`GET\` 读、\`PUT\` 写、\`MKCOL\` 建目录；XML 解析要兼容 \`D:/d:\` 两种命名空间；分页靠 offset/limit 在客户端切。
+
+### 接口
+\`\`\`
+GET    /api/nas/sources                 -> {sources:[{id,name,kind,base_url,root,username,builtin,has_secret,status}], max}
+POST   /api/nas/sources                 -> 新增（body 含 secret）
+PUT    /api/nas/sources/{id}            -> 编辑（secret 为空表示不改）
+DELETE /api/nas/sources/{id}            -> 删除（内置源禁止）
+POST   /api/nas/sources/{id}/test       -> {ok, folders, message}
+\`\`\`
+现有 browse/thumb/file/upload/mkdir/import/search/status 全部接受 \`source=<id>\`，缺省用内置源。
+
+### 索引
+索引表加 \`source_id\`，按源隔离；搜索限定在用户可访问的源。内置源继续按 \`NAS_SEARCH_ROOTS\`；用户自建源默认只索引它自己的 \`root\`。
+
+### SSRF 与证书
+- 拒绝 \`file://\`、\`gopher://\` 等非 http(s) 协议；默认拒绝 \`127.0.0.0/8\`、\`::1\`、\`169.254.169.254\` 等元数据/环回地址（\`NAS_BLOCK_LOOPBACK=true\`），内网私有段允许（必须，否则连不上公司 NAS）
+- \`verify_tls\` 默认 true；自签证书需用户显式关闭，前端给红字风险提示
+- 连接超时与并发上限复用现有 \`NAS_CONCURRENCY\`
+
+### 前端（素材库）
+- 左侧"来源"里"网盘"行右侧加齿轮 → 打开「网盘设置」弹窗
+- 弹窗内：已添加源列表（名称/地址/状态点，内置源标"内置"且不可删）、添加/编辑表单（名称、类型、地址、账号、密码、根目录、跳过证书校验）、「测试连接」按钮（成功显示发现的目录数，失败给具体原因）
+- 保存后网盘来源立即切到该源；切换源后浏览/搜索/上传都作用于该源
+- 密码保存后显示为圆点，编辑时留空表示不修改
