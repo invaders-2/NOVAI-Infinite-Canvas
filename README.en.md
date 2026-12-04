@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent plan and act on its own.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.16" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.18" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/docs.html">Docs</a></p>
 
