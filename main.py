@@ -63875,6 +63875,20 @@ def _agent_timing_log(stage, run_id="", round_no=0, elapsed_ms=0.0, model=""):
           f"elapsed_ms={float(elapsed_ms):.0f} model={model or '-'}", flush=True)
 
 
+def _agent_run_deterministic_failure_sentence(exc, chat=None):
+    """确定性失败（提示词超过网关的内容审核 / 长度上限）给一句人话；不是这类就返回空串。
+
+    这类错误重试不会变好：等「连续两轮」再停既白跑一轮，又会让用户看到
+    「模型连续两轮不可用」——那句话留给真正的连续失败。口径复用 model_health。
+    """
+    from server.agent_engine import model_health
+
+    text = str(getattr(exc, "message", exc) or "")
+    if model_health.classify_failure(None, text) != "prompt_too_long":
+        return ""
+    return model_health.failure_sentence("prompt_too_long", str((chat or {}).get("model") or ""))
+
+
 def _agent_model_call_failure_note(note):
     """这条失败记录是不是「模型调用失败」（超时 / 上游报错 / 连续不可用）。
 
@@ -64036,6 +64050,12 @@ def _agent_stream_available(chat):
 
 def _agent_stream_note_denied(chat, exc):
     """记下「这个模型流式用不了」，并说明原因；网络抖动不算（下次还会再试流式）。"""
+    # 提示词过长是上游的内容 / 长度上限（确定性），不是流式能力问题：记进 TTL 只会让
+    # 之后的请求白白降级成非流式，下一次还是同样的 400。
+    from server.agent_engine import model_health
+
+    if model_health.classify_failure(None, getattr(exc, "message", exc)) == "prompt_too_long":
+        return
     code = str(getattr(exc, "code", "") or "")
     if code not in ("provider_http_error", "provider_error", "stream_unsupported", "empty_model_reply",
                     "stream_timeout"):
@@ -65542,8 +65562,11 @@ def _agent_run_record_model_fit(bus, data):
         if status == "failed":
             text = " ".join(str(part or "").strip()
                             for part in (payload.get("message"), payload.get("error")) if part)
-            kind = model_health.classify_failure(payload.get("status_code"), text) if text.strip() else ""
-            raw = text.strip()[:MODEL_ERROR_DETAIL_MAX]
+            # 引擎自己判定的失败类别优先（此时 message 已经是人话，从文本反推会判成网络问题）；
+            # 没带类别时仍按原文归类。
+            kind = str(payload.get("failure_kind") or "").strip() or (
+                model_health.classify_failure(payload.get("status_code"), text) if text.strip() else "")
+            raw = str(payload.get("error_detail") or text).strip()[:MODEL_ERROR_DETAIL_MAX]
             # 第三十四轮：失败收尾事件直接带上「给用户看的那句话 + 折叠用的原文 + 换谁」，
             # 前端只读结构不做文本解析（上一轮靠 m.error 判断，引擎级失败根本没这个字段）。
             data = data if isinstance(data, dict) else {}
@@ -67740,6 +67763,7 @@ async def _agent_run_producer(req, queue, bus=None):
     run_id_token = _AGENT_RUN_ID.set(run_id)
     emit_token = _AGENT_RUN_EMIT.set(emit)
     status, message, limit_reason = "failed", "", ""
+    failure_kind = ""            # 确定性失败的机器可读类别（prompt_too_long），收尾富化时用它保住人话
     steps_executed, rounds = 0, 0
     steer_count = 0          # 本 run 已投放的插话条数（事件 id 用它编号，跨轮不重复）
     no_progress_rounds = 0
@@ -68270,6 +68294,17 @@ async def _agent_run_producer(req, queue, bus=None):
                 except AgentRunError as exc:
                     last_error = exc.message
                     fail_notes.append(f"第 {rounds} 轮模型调用失败：{exc.message}")
+                    stop_sentence = _agent_run_deterministic_failure_sentence(exc, chat)
+                    if stop_sentence:
+                        # 提示词过长是确定性的：再跑一轮只会被同一句话挡回来，所以当场收尾，
+                        # 不占用 no_progress_rounds（那是给网络 / 5xx 这类可能自愈的失败用的）。
+                        status = "failed"
+                        failure_kind = "prompt_too_long"
+                        message = stop_sentence
+                        emit("error", {"message": exc.message, "code": exc.code,
+                                       "failure_kind": failure_kind,
+                                       "error_detail": exc.message[:MODEL_ERROR_DETAIL_MAX]})
+                        break
                     no_progress_rounds += 1
                     print(f"[Agent] run {run_id} round={rounds} 连续 {no_progress_rounds} 轮"
                           f"没有新工具执行、也没有新生成（empty_rounds）", flush=True)
@@ -69003,6 +69038,11 @@ async def _agent_run_producer(req, queue, bus=None):
                             # L3：失败明细只在这里（运行明细）给，回复正文与线程摘要都不带
                             "failures": [str(item) for item in fail_notes],
                             "changes": changes}
+            if failure_kind:
+                # message 已经是人话，这里把类别和原文单独带上：收尾富化按类别说话，
+                # 原文只进折叠区（否则它会被当成「网络或上游不太稳定」）。
+                done_payload["failure_kind"] = failure_kind
+                done_payload["error_detail"] = last_error[:MODEL_ERROR_DETAIL_MAX]
             done_payload.update(ctx.done_extra(session, undo_log, plan_payload))
             if _agent_v2_suggestions_enabled():
                 done_payload["suggestions"] = list(done_suggestions)
