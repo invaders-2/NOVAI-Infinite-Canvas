@@ -297,8 +297,8 @@ def build_tool_entries(*, current_run_id: Optional[Callable[[], str]] = None,
         },
         "nas_search": {
             "description": "按文件名关键词搜索群晖网盘（只读）。搜索范围是「电商云盘」和「外包共享网盘」全部目录，"
-                           "优先用本地索引；返回匹配项的完整 path，以及 share（哪个盘）/ rel（相对该盘的路径）/ dir（所在目录）。"
-                           "拿到文件 path 后用 nas_fetch 下载到本地。",
+                           "优先用本地索引；返回匹配项（文件和目录都有）的完整 path，以及 share（哪个盘）/"
+                           " rel（相对该盘的路径）/ dir（所在目录）。拿到文件 path 后用 nas_fetch 下载到本地。",
             "schema": {"type": "object", "properties": {
                 "keyword": {"type": "string", "description": "文件名关键词（例如 黄梦婕、主图、海报）"},
                 "limit": {"type": "integer", "description": "最多返回多少条，默认 50，上限 500"}},

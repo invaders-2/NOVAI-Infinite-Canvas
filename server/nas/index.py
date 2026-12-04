@@ -535,7 +535,8 @@ class NasIndex:
     # 查询
     # ------------------------------------------------------------------
     def search(self, keyword: Any, limit: int = 200, offset: int = 0,
-               shares: Optional[List[str]] = None) -> Dict[str, Any]:
+               shares: Optional[List[str]] = None,
+               include_dirs: bool = True) -> Dict[str, Any]:
         text = str(keyword or "").strip()
         if not text:
             return {"entries": [], "total": 0}
@@ -556,6 +557,8 @@ class NasIndex:
         pattern = "%" + _like_escape(text) + "%"
         prefix = _like_escape(text) + "%"
         where = "name LIKE ? ESCAPE '\\' AND share IN (%s)" % placeholders
+        if not include_dirs:
+            where += " AND isdir = 0"
         base_params: List[Any] = [pattern] + allowed
         connection = self._connect()
         try:

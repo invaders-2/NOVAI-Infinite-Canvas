@@ -30,9 +30,12 @@ from server.nas import (
     get_index,
     get_thumb,
     is_supported_thumb_path,
+    is_under_root,
 )
 from server.nas.service import (
     download_to_path,
+    is_excluded_path,
+    location_fields,
     maybe_start_index_scan,
     public_entry,
     resolve_read_target,
@@ -154,7 +157,8 @@ def nas_status():
 @router.get("/browse")
 def nas_browse(path: str = "", offset: int = Query(0, ge=0),
                limit: int = Query(100, ge=1, le=1000), sort: str = "name"):
-    config, target = resolve_target(path)
+    # 空 path 仍表示素材源根（保持旧行为）；搜索共享盘内的路径直接给绝对路径
+    config, target = resolve_read_target(path or get_config().root)
     client = get_client()
     try:
         result = client.list_dir(target, offset=offset, limit=limit, sort=sort)
@@ -168,26 +172,53 @@ def nas_browse(path: str = "", offset: int = Query(0, ge=0),
         if offset < total:
             raise
         result = {"entries": [], "total": total}
+    raw_entries = result.get("entries") or []
+    visible = [item for item in raw_entries if not is_excluded_path(item.get("path"))]
+    hidden_on_page = len(raw_entries) - len(visible)
+    total = max(0, int(result.get("total") or 0) - hidden_on_page)
+
+    # 素材根内保持原来的面包屑（素材 / …）；搜索共享盘内从「电商云盘 / 外包共享网盘」起。
+    if is_under_root(target, config.root):
+        crumb_root = config.root
+    else:
+        match = config.search_root_for_path(target)
+        crumb_root = match[1] if match else config.root
+    if target == crumb_root:
+        parent = ""
+    else:
+        parent = posixpath.dirname(target)
+        if parent == "/":
+            parent = ""
+
+    location = location_fields(target, config)
+    is_root = target == config.root or any(
+        target == root for _name, root in config.search_roots)
     return {
         "path": target,
-        "parent": _parent_of(target, config.root),
-        "crumbs": _crumbs(target, config.root),
-        "total": int(result.get("total") or 0),
-        "entries": [_with_thumb(item) for item in result.get("entries") or []],
+        "share": location.get("share") or "",
+        "rel": location.get("rel") or "",
+        "is_root": bool(is_root),
+        "parent": parent,
+        "crumbs": _crumbs(target, crumb_root),
+        "total": total,
+        "entries": [_with_thumb(item, with_location=True) for item in visible],
     }
 
 
 @router.get("/search")
 def nas_search(q: str = "", offset: int = Query(0, ge=0),
-               limit: int = Query(200, ge=1, le=1000)):
+               limit: int = Query(200, ge=1, le=1000),
+               include_dirs: bool = Query(True)):
     if not get_config().enabled:
         raise NasDisabledError("群晖网盘功能未启用")
-    entries, total, source = search_entries(q, limit=limit, offset=offset)
+    entries, total, source = search_entries(
+        q, limit=limit, offset=offset, include_dirs=bool(include_dirs))
     return {
         "entries": [_with_thumb(item, with_location=True) for item in entries],
         "total": int(total),
         "offset": int(offset),
         "limit": int(limit),
+        "include_dirs": bool(include_dirs),
         "source": source,
     }
 
@@ -334,7 +365,8 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
     raw = str((payload or {}).get("path") or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="要入库的网盘文件路径不能为空")
-    config, target = resolve_read_target(raw)
+    # 复制入库虽然写在本地库，但按用户的写入口径仍只认素材源根
+    config, target = resolve_target(raw)
     client = get_client()
     entry = client.stat(target)
     if entry.get("isdir"):

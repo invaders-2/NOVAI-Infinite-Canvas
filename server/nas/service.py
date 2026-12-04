@@ -35,10 +35,26 @@ SCAN_DELAY_SECONDS = 15.0
 _SCAN_LOCK = threading.Lock()
 _LAST_SCAN_REQUEST = 0.0
 _SCAN_PENDING = False
+EXCLUDED_NAMES = {"#recycle", "@eadir"}
+
+
+def is_excluded_name(name: Any) -> bool:
+    text = str(name or "")
+    if not text:
+        return False
+    return text.startswith(".") or text.lower() in EXCLUDED_NAMES
+
+
+def is_excluded_path(path: Any) -> bool:
+    try:
+        target = normalize_nas_path(path)
+    except NasInvalidPathError:
+        return True
+    return any(is_excluded_name(part) for part in target.split("/") if part)
 
 
 def resolve_target(raw: Any) -> Tuple[NasConfig, str]:
-    """写 / 浏览路径：只允许 NAS_ROOT 之下；空值表示素材根目录。"""
+    """写路径（上传 / 建目录 / 复制入库）：只允许 NAS_ROOT 之下；空值表示素材根目录。"""
     config = get_config()
     text = str(raw or "").strip() or config.root
     target = normalize_nas_path(text)
@@ -54,6 +70,8 @@ def resolve_read_target(raw: Any) -> Tuple[NasConfig, str]:
     if not text:
         raise NasInvalidPathError("网盘路径不能为空")
     target = normalize_nas_path(text)
+    if is_excluded_path(target):
+        raise NasInvalidPathError("不能读取 #recycle / @eaDir / 隐藏目录")
     if is_under_root(target, config.root):
         return config, target
     if config.search_root_for_path(target):
@@ -120,7 +138,8 @@ def public_entry(entry: Dict[str, Any], with_location: bool = False) -> Dict[str
     return item
 
 
-def search_entries(keyword: Any, limit: int = 200, offset: int = 0
+def search_entries(keyword: Any, limit: int = 200, offset: int = 0,
+                   include_dirs: bool = True
                    ) -> Tuple[List[Dict[str, Any]], int, str]:
     """搜索两个共享盘：本地索引优先；索引完全为空时才回退群晖搜索。
 
@@ -142,7 +161,8 @@ def search_entries(keyword: Any, limit: int = 200, offset: int = 0
     index = None
     try:
         index = get_index()
-        result = index.search(text, limit=limit, offset=offset)
+        result = index.search(text, limit=limit, offset=offset,
+                              include_dirs=include_dirs)
         total = int(result.get("total") or 0)
         entries = [
             item for item in (result.get("entries") or [])
@@ -165,7 +185,7 @@ def search_entries(keyword: Any, limit: int = 200, offset: int = 0
             continue
         for item in chunk:
             path = str(item.get("path") or "")
-            if item.get("isdir") or not path or path in seen:
+            if (not include_dirs and item.get("isdir")) or not path or path in seen:
                 continue
             if not is_under_root(path, root):
                 continue
