@@ -32,6 +32,7 @@ _DATA_DIR: Optional[Path] = None
 _DB_READY = False
 _SESSION_LOCK = threading.Lock()
 _SESSION_SECRETS: Dict[Any, Dict[str, Any]] = {}
+_SESSION_LOCKS: set = set()
 
 
 def set_data_dir(path: Any) -> None:
@@ -156,10 +157,31 @@ def clear_owner_secrets(owner_id: Any) -> None:
         for key in list(_SESSION_SECRETS):
             if key[1] == scope:
                 _SESSION_SECRETS.pop(key, None)
+        for key in list(_SESSION_LOCKS):
+            if key[1] == scope:
+                _SESSION_LOCKS.discard(key)
 
 
 def has_session_secret(source_id: Any, owner_id: Any) -> bool:
     return bool(get_session_secret(source_id, owner_id))
+
+
+def set_session_lock(source_id: Any, owner_id: Any) -> None:
+    key = _session_key(source_id, owner_id)
+    with _SESSION_LOCK:
+        _SESSION_LOCKS.add(key)
+
+
+def has_session_lock(source_id: Any, owner_id: Any) -> bool:
+    key = _session_key(source_id, owner_id)
+    with _SESSION_LOCK:
+        return key in _SESSION_LOCKS
+
+
+def clear_session_lock(source_id: Any, owner_id: Any) -> None:
+    key = _session_key(source_id, owner_id)
+    with _SESSION_LOCK:
+        _SESSION_LOCKS.discard(key)
 
 
 def sync_builtin(config: Optional[NasConfig] = None) -> None:
@@ -199,8 +221,9 @@ def _row_record(row: sqlite3.Row, with_secret: bool = False,
     builtin = row["owner_id"] is None
     keys = set(row.keys())
     store_secret = bool(row["store_secret"]) if "store_secret" in keys else True
+    session_locked = has_session_lock(row["id"], owner_id)
     session_secret = "" if store_secret else get_session_secret(row["id"], owner_id)
-    locked = bool(not builtin and not store_secret and not session_secret)
+    locked = bool(not builtin and (session_locked or (not store_secret and not session_secret)))
     record = {
         "id": str(row["id"]),
         "owner_id": row["owner_id"],
@@ -220,7 +243,9 @@ def _row_record(row: sqlite3.Row, with_secret: bool = False,
         "updated_at": int(row["updated_at"] or 0),
     }
     if with_secret:
-        if builtin or store_secret:
+        if locked:
+            record["secret"] = ""
+        elif builtin or store_secret:
             record["secret"] = crypto.decrypt(row["secret"], str(data_dir()))
         else:
             record["secret"] = session_secret
@@ -480,6 +505,7 @@ def update_source(source_id: Any, owner_id: Any, payload: Dict[str, Any],
     if not sets:
         return current
     clear_session_secret(source_id, owner_id)
+    clear_session_lock(source_id, owner_id)
     sets.append("updated_at = ?")
     params.append(int(time.time()))
     params.append(str(current["id"]))
@@ -512,6 +538,7 @@ def delete_source(source_id: Any, owner_id: Any) -> Optional[Dict[str, Any]]:
     finally:
         connection.close()
     clear_session_secret(current["id"], owner_id)
+    clear_session_lock(current["id"], owner_id)
     return current
 
 

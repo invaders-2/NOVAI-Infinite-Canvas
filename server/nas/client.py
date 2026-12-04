@@ -630,6 +630,67 @@ class SynologyClient:
             self._raise_api_error(payload, "SYNO.FileStation.Upload")
         raise NasAuthError("网盘登录状态已失效，请稍后重试", code=last_code)
 
+    def copy(self, source_path: str, dest_folder_path: str) -> Dict[str, Any]:
+        """启动 CopyMove 复制任务，返回 taskid；不覆盖、不删源。"""
+        if not self.config.allow_write:
+            raise NasWriteDisabledError("网盘写入未开启")
+        source = normalize_nas_path(source_path)
+        dest = normalize_nas_path(dest_folder_path)
+        data = self._json_call(
+            "SYNO.FileStation.CopyMove", "start",
+            params={
+                "path": json.dumps([source], ensure_ascii=False),
+                "dest_folder_path": dest,
+                "overwrite": "false",
+                "remove_src": "false",
+                "wait": "false",
+            },
+        )
+        taskid = str(data.get("taskid") or "")
+        if not taskid:
+            raise NasError("群晖未返回复制任务号")
+        return {"taskid": taskid}
+
+    def delete(self, path: str) -> Dict[str, Any]:
+        """删除到群晖回收站（不传 skip_recycle）。"""
+        if not self.config.allow_write:
+            raise NasWriteDisabledError("网盘写入未开启")
+        target = normalize_nas_path(path)
+        data = self._json_call(
+            "SYNO.FileStation.Delete", "start",
+            params={
+                "path": json.dumps([target], ensure_ascii=False),
+                "recursive": "true",
+                "wait": "false",
+            },
+        )
+        taskid = str(data.get("taskid") or "")
+        if not taskid:
+            raise NasError("群晖未返回删除任务号")
+        return {"taskid": taskid}
+
+    def delete_status(self, taskid: str) -> Dict[str, Any]:
+        try:
+            return self._json_call(
+                "SYNO.FileStation.Delete", "status",
+                params={"taskid": str(taskid)},
+            )
+        except NasError as exc:
+            if getattr(exc, "code", None) == 599:
+                return {"finished": True, "missing": True}
+            raise
+
+    def copy_status(self, taskid: str) -> Dict[str, Any]:
+        try:
+            return self._json_call(
+                "SYNO.FileStation.CopyMove", "status",
+                params={"taskid": str(taskid)},
+            )
+        except NasError as exc:
+            if getattr(exc, "code", None) == 599:
+                return {"finished": True, "missing": True}
+            raise
+
     def create_folder(self, parent_path: str, name: str) -> Dict[str, Any]:
         if not self.config.allow_write:
             raise NasWriteDisabledError("网盘写入未开启")

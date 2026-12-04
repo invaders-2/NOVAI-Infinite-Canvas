@@ -179,6 +179,7 @@ class NasConfig:
     block_loopback: bool = True
     builtin_enabled: bool = True
     secret_ttl_hours: int = 12
+    allow_delete: bool = True
 
     @property
     def thumb_max_bytes(self) -> int:
@@ -211,6 +212,7 @@ class NasConfig:
             "enabled": self.enabled,
             "root": self.root,
             "writable": bool(self.enabled and self.allow_write),
+            "allow_delete": bool(self.allow_delete),
             "search_roots": [
                 {"name": name, "path": path} for name, path in self.search_roots
             ],
@@ -267,6 +269,7 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         block_loopback=_as_bool(values.get("NAS_BLOCK_LOOPBACK"), True),
         builtin_enabled=_as_bool(values.get("NAS_BUILTIN_ENABLED"), True),
         secret_ttl_hours=_as_int(values.get("NAS_SECRET_TTL_HOURS"), 12, 1, 168),
+        allow_delete=_as_bool(values.get("NAS_ALLOW_DELETE"), True),
     )
 
 

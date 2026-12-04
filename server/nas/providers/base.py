@@ -32,6 +32,12 @@ class BaseProvider:
     def mkdir(self, parent_path: str, name: str) -> Dict[str, Any]:
         raise NotImplementedError
 
+    def copy(self, from_path: str, to_dir: str) -> Dict[str, Any]:
+        raise NotImplementedError("当前网盘源不支持复制")
+
+    def delete(self, path: str) -> Dict[str, Any]:
+        raise NotImplementedError("当前网盘源不支持删除")
+
     def search(self, keyword: str, path: Any = None, limit: int = 500):
         return []
 

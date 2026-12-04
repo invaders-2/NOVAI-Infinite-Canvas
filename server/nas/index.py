@@ -560,6 +560,24 @@ class NasIndex:
         finally:
             connection.close()
 
+    def remove_path(self, source_id: str, path: str) -> None:
+        """删除某条路径及其子树（只删索引行，不碰网盘文件）。"""
+        sid = str(source_id or BUILTIN_SOURCE_ID)
+        target = str(path or "")
+        if not target:
+            return
+        connection = self._connect()
+        try:
+            with connection:
+                prefix = target.rstrip("/") + "/"
+                connection.execute(
+                    "DELETE FROM entries WHERE source_id = ? AND "
+                    "(path = ? OR (length(path) > ? AND substr(path, 1, ?) = ?))",
+                    (sid, target, len(prefix), len(prefix), prefix),
+                )
+        finally:
+            connection.close()
+
     def delete_source(self, source_id: str) -> None:
         connection = self._connect()
         try:

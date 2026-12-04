@@ -17,10 +17,16 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from server.nas import NasError, NasAuthError, NasInvalidPathError, NasNotFoundError, NasRangeError,     NasUnavailableError, NasDisabledError, NasWriteDisabledError, get_client, get_config,     get_index, get_thumb, is_supported_thumb_path, is_under_root
+from server.nas import (
+    NasError, NasAuthError, NasInvalidPathError, NasNotFoundError,
+    NasPermissionError, NasRangeError, NasUnavailableError, NasDisabledError,
+    NasWriteDisabledError, get_client, get_config, get_index, get_thumb,
+    is_supported_thumb_path, is_under_root,
+)
 from server.nas import providers as nas_providers
 from server.nas import runtime as nas_runtime
 from server.nas import sources as nas_sources
+from server.nas import uploads as nas_uploads
 from server.nas.service import (
     download_provider_to_path,
     is_excluded_path,
@@ -55,6 +61,15 @@ def _with_thumb(entry: Dict[str, Any], with_location: bool = False,
     item = public_entry(entry, with_location=with_location, source=source)
     if source and source.get("id"):
         item["source_id"] = str(source["id"])
+    item["can_delete"] = False
+    if (source and source.get("id") and not item.get("isdir")
+            and not source.get("builtin") and not source.get("readonly")):
+        try:
+            item["can_delete"] = nas_uploads.can_delete(
+                source["id"], item.get("path"), nas_runtime.owner_id(),
+                item.get("size"), item.get("mtime"))
+        except Exception:
+            item["can_delete"] = False
     item["thumb_url"] = None
     if not item["isdir"] and is_supported_thumb_path(item["path"]):
         url = "/api/nas/thumb?p=%s&s=sm" % urllib.parse.quote(item["path"], safe="")
@@ -362,6 +377,7 @@ def nas_upload(request: Request, source: str = Form(""), dir: str = Form(""),
     if record.get("builtin") or record.get("readonly"):
         raise HTTPException(status_code=403, detail="公共素材库是只读的，不能上传")
     target_dir = nas_runtime.source_write_target(record, dir)
+    owner = nas_runtime.owner_id()
     rows: List[Dict[str, Any]] = []
     first_error: Optional[NasError] = None
     for upload in files:
@@ -383,6 +399,14 @@ def nas_upload(request: Request, source: str = Form(""), dir: str = Form(""),
             if isinstance(size, int):
                 row["size"] = size
             rows.append(row)
+            try:
+                info = provider.stat(row["path"])
+                sha1 = nas_uploads.sha1_fileobj(upload.file)
+                nas_uploads.record_upload(
+                    record.get("id"), row["path"], owner,
+                    info.get("size") or 0, info.get("mtime") or 0, sha1)
+            except Exception:
+                nas_uploads.LOGGER.warning("上传台账写入失败：%s", row.get("path"))
         except NasError as exc:
             if first_error is None:
                 first_error = exc
@@ -393,6 +417,122 @@ def nas_upload(request: Request, source: str = Form(""), dir: str = Form(""),
         detail = str(first_error) if first_error is not None else "上传失败"
         raise HTTPException(status_code=status_code, detail="上传失败：%s" % detail)
     return {"ok": True, "dir": target_dir, "source_id": record.get("id"), "files": rows}
+
+
+@router.post("/delete")
+def nas_delete(request: Request, payload: Dict[str, Any] = Body(...)):
+    payload = payload or {}
+    source = str(payload.get("source") or request.query_params.get("source", ""))
+    config = get_config()
+    if not config.allow_delete:
+        raise HTTPException(status_code=403, detail="删除功能已关闭")
+    record, provider = _source(source)
+    if record.get("builtin") or record.get("readonly"):
+        raise HTTPException(status_code=403, detail="公共素材库是只读的，不能删除")
+    if str(record.get("kind") or "") != "dsm":
+        raise HTTPException(status_code=400, detail="当前仅支持群晖 DSM 源删除")
+    raw_paths = payload.get("paths")
+    if isinstance(raw_paths, str):
+        raw_paths = [raw_paths]
+    if not isinstance(raw_paths, list) or not raw_paths:
+        raise HTTPException(status_code=400, detail="paths 不能为空")
+    if len(raw_paths) > 100:
+        raise HTTPException(status_code=400, detail="一次最多删除 100 个路径")
+    owner = nas_runtime.owner_id()
+    deleted: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    forbidden = False
+    for raw in raw_paths:
+        raw_text = str(raw or "").strip()
+        if not raw_text:
+            skipped.append({"path": raw_text, "reason": "路径不能为空"})
+            continue
+        try:
+            path = nas_runtime.source_write_target(record, raw_text)
+        except NasInvalidPathError as exc:
+            skipped.append({"path": raw_text, "reason": str(exc)})
+            continue
+        ledger = nas_uploads.get_upload(record.get("id"), path)
+        if ledger and ledger.get("deleted_at"):
+            skipped.append({"path": path, "reason": "该文件已删除，无需重复删除"})
+            continue
+        try:
+            info = provider.stat(path)
+        except NasNotFoundError:
+            skipped.append({"path": path, "reason": "文件不存在，可能已被删除"})
+            continue
+        except NasPermissionError:
+            skipped.append({"path": path, "reason": "账号在该目录没有删除权限"})
+            forbidden = True
+            continue
+        if info.get("isdir"):
+            skipped.append({"path": path, "reason": "只能删除文件"})
+            forbidden = True
+            continue
+        if not nas_uploads.can_delete(record.get("id"), path, owner,
+                                      info.get("size"), info.get("mtime")):
+            if not ledger:
+                reason = "没有上传记录，不能删除"
+            elif int(ledger.get("owner_id") or 0) != int(nas_sources.owner_scope(owner)):
+                reason = "只能删除自己上传的文件"
+            else:
+                reason = "文件内容已变化，不能删除"
+            skipped.append({"path": path, "reason": reason})
+            forbidden = True
+            continue
+        try:
+            provider.delete(path)
+        except NasPermissionError as exc:
+            skipped.append({"path": path, "reason": "账号在该目录没有删除权限"})
+            forbidden = True
+            continue
+        except NasAuthError:
+            raise
+        nas_uploads.mark_deleted(record.get("id"), path)
+        nas_uploads.audit_delete(owner, record.get("id"), path)
+        try:
+            get_index().remove_path(record.get("id"), path)
+        except Exception:
+            pass
+        deleted.append({"path": path, "size": int(info.get("size") or 0),
+                        "mtime": int(info.get("mtime") or 0)})
+    if not deleted and forbidden:
+        raise HTTPException(status_code=403, detail="只能删除自己上传的文件")
+    return {"ok": True, "deleted": deleted, "skipped": skipped}
+
+
+@router.post("/copy")
+def nas_copy(request: Request, payload: Dict[str, Any] = Body(...)):
+    payload = payload or {}
+    source = str(payload.get("source") or request.query_params.get("source", ""))
+    config = get_config()
+    if not config.allow_write:
+        raise NasWriteDisabledError("网盘写入未开启")
+    record, provider = _source(source)
+    if record.get("builtin") or record.get("readonly"):
+        raise HTTPException(status_code=403, detail="公共素材库是只读的，不能复制")
+    if str(record.get("kind") or "") != "dsm":
+        raise HTTPException(status_code=400, detail="当前仅支持群晖 DSM 源复制")
+    raw_from = str(payload.get("from") or "").strip()
+    raw_to = str(payload.get("to_dir") or "").strip()
+    if not raw_from or not raw_to:
+        raise HTTPException(status_code=400, detail="复制源路径和目标目录不能为空")
+    source_path = nas_runtime.source_write_target(record, raw_from)
+    target_dir = nas_runtime.source_write_target(record, raw_to)
+    try:
+        result = provider.copy(source_path, target_dir)
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    owner = nas_runtime.owner_id()
+    try:
+        nas_uploads.record_provider_tree(
+            provider, record.get("id"), owner,
+            str(result.get("path") or ""), bool(result.get("isdir")))
+    except Exception:
+        nas_uploads.LOGGER.warning("复制台账写入失败：%s", result.get("path"))
+    result["source_id"] = record.get("id")
+    result["to_dir"] = target_dir
+    return result
 
 
 @router.post("/mkdir")
@@ -634,6 +774,20 @@ def nas_sources_test_draft(payload: Dict[str, Any] = Body(...)):
     return result
 
 
+@router.post("/sources/{source_id}/lock")
+def nas_sources_lock(source_id: str):
+    owner = nas_runtime.owner_id()
+    record = nas_sources.get_source(source_id, owner, with_secret=False)
+    if not record:
+        raise HTTPException(status_code=404, detail="网盘源不存在或没有权限")
+    if record.get("builtin"):
+        raise HTTPException(status_code=403, detail="公共素材库不需要退出")
+    nas_sources.set_session_lock(source_id, owner)
+    nas_sources.clear_session_secret(source_id, owner)
+    nas_providers.invalidate(source_id)
+    return {"ok": True, "locked": True}
+
+
 @router.post("/sources/{source_id}/unlock")
 def nas_sources_unlock(source_id: str, payload: Dict[str, Any] = Body(...)):
     owner = nas_runtime.owner_id()
@@ -642,8 +796,8 @@ def nas_sources_unlock(source_id: str, payload: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=404, detail="网盘源不存在或没有权限")
     if record.get("builtin"):
         raise HTTPException(status_code=403, detail="公共素材库不需要解锁")
-    if record.get("store_secret"):
-        raise HTTPException(status_code=400, detail="该网盘源已保存密码，无需解锁")
+    if not record.get("locked"):
+        raise HTTPException(status_code=400, detail="该网盘源未锁定，无需解锁")
     secret = str((payload or {}).get("secret") or "")
     if not secret:
         raise HTTPException(status_code=400, detail="解锁密码不能为空")
@@ -672,7 +826,9 @@ def nas_sources_unlock(source_id: str, payload: Dict[str, Any] = Body(...)):
             pass
     if not result.get("ok"):
         raise NasAuthError(str(result.get("message") or "解锁失败：账号或密码不正确"))
-    nas_sources.set_session_secret(source_id, owner, secret)
+    nas_sources.clear_session_lock(source_id, owner)
+    if not record.get("store_secret"):
+        nas_sources.set_session_secret(source_id, owner, secret)
     nas_sources.set_status(source_id, True, "unlocked")
     nas_providers.invalidate(source_id)
     updated = nas_sources.get_source(source_id, owner, with_secret=False) or record
