@@ -1,3 +1,5 @@
+> **本仓库 main 只保留产品介绍与下载入口。** 客户端源码与开发说明在 release 分支维护；安装包请到 [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases) 下载。
+
 <div align="center">
 
 <picture>

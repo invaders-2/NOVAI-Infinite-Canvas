@@ -1,3 +1,5 @@
+> **This main branch keeps only the product introduction and downloads.** Client source and development docs are maintained on release branches; installers are available on [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases).
+
 <div align="center">
 
 <picture>
