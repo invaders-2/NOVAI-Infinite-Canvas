@@ -219,6 +219,8 @@ function packHasEstimate(pack) {
     return pack && (pack.estImages !== null || pack.estVideos !== null);
 }
 
+const hasAnyPackEstimate = computed(() => packs.value.some(packHasEstimate));
+
 async function loadPacks() {
     packsLoading.value = true;
     packsError.value = '';
@@ -498,8 +500,11 @@ onBeforeUnmount(() => {
             </template>
 
             <div class="rc-notes">
-                <span>支付后自动到账，由 Creem 安全收款。</span>
-                <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
+                <p v-if="hasAnyPackEstimate" class="rc-est-note">按 Seedream 5.5 图片与 Seedance 2.5 的 5 秒视频实价估算，积分全部模型通用，实际以所选模型和分辨率为准。</p>
+                <div class="rc-note-row">
+                    <span>支付后自动到账，由 Creem 安全收款。</span>
+                    <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
+                </div>
             </div>
 
             <!-- 下方：账单 / 帮助 -->
@@ -773,6 +778,12 @@ onBeforeUnmount(() => {
 .rc-notes {
     margin: 28px 0 64px; text-align: center;
     font: 400 12px/1.6 var(--font-sans); color: var(--ink-4);
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.rc-est-note {
+    margin: 0; font: 400 12px/1.6 var(--font-sans); color: var(--ink-3);
+}
+.rc-note-row {
     display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
 }
 .rc-note-link {

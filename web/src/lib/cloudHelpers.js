@@ -101,6 +101,22 @@ export function debtLineMessage(account) {
     return '';
 }
 
+export const PAUSE_PHRASE = '已暂停生成';
+
+/** 拆分含「已暂停生成」的提示文案，便于仅将该字样标为警示红。 */
+export function splitPauseHighlight(text) {
+    const str = String(text || '');
+    if (!str) return [];
+    const parts = str.split(PAUSE_PHRASE);
+    if (parts.length === 1) return [{ text: str, paused: false }];
+    const out = [];
+    parts.forEach((chunk, idx) => {
+        if (chunk) out.push({ text: chunk, paused: false });
+        if (idx < parts.length - 1) out.push({ text: PAUSE_PHRASE, paused: true });
+    });
+    return out;
+}
+
 export function isOrderPaid(order) {
     if (!order || typeof order !== 'object') return false;
     const status = String(order.status || '').toLowerCase();

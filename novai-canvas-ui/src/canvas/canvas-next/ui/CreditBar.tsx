@@ -27,6 +27,18 @@ function CoinIcon() {
   );
 }
 
+function renderPauseHighlight(text: string) {
+  const token = "已暂停生成";
+  const parts = text.split(token);
+  if (parts.length === 1) return text;
+  return parts.map((chunk, idx) => (
+    <span key={idx}>
+      {chunk}
+      {idx < parts.length - 1 ? <span className="cn-credit-pause-inline">{token}</span> : null}
+    </span>
+  ));
+}
+
 export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
   const { account, activeQuote } = useCloudAccount();
   const [open, setOpen] = useState(false);
@@ -129,7 +141,7 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
         </>
       ) : (
         <>
-          {isPausedState ? <div className="cn-credit-note">{arrearsNote}</div> : null}
+          {isPausedState ? <div className="cn-credit-note">{renderPauseHighlight(arrearsNote)}</div> : null}
 
           <div className={"cn-credit-bal" + (isPausedState ? " neg" : "")}>
             <b className="tnum">{formatCredits(account.balance)}</b>

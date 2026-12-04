@@ -10,7 +10,7 @@ import {
     chargeStatusLabel, cloud, loadCharges, loadCloud, logoutCloud, setCloudMode,
 } from '../../lib/cloud.js';
 import {
-    debtLineMessage, formatApproxUsd, formatCredits, isRefundedCharge,
+    debtLineMessage, formatApproxUsd, formatCredits, isRefundedCharge, splitPauseHighlight,
 } from '../../lib/cloudHelpers.js';
 import { openCloudLogin, openRechargePage } from '../../lib/store.js';
 
@@ -23,6 +23,7 @@ const balanceText = computed(() => (cloud.balance === null ? '—' : formatCredi
 const usdText = computed(() => formatApproxUsd(cloud.balance, cloud.usdPerCredit));
 const monthUsedText = computed(() => formatCredits(cloud.monthUsedCredits || 0));
 const debtMessage = computed(() => debtLineMessage(cloud));
+const debtParts = computed(() => splitPauseHighlight(debtMessage.value));
 const modeDisabled = computed(() => !cloud.loggedIn || cloud.modeBusy);
 
 function timeText(ts) {
@@ -113,7 +114,12 @@ onMounted(async () => {
                 <span class="mcx-month mono">· 本月已用 {{ monthUsedText }}</span>
             </div>
 
-            <p v-if="debtMessage" class="mcx-debt" role="alert">{{ debtMessage }}</p>
+            <p v-if="debtMessage" class="mcx-debt" role="alert">
+                <template v-for="(seg, idx) in debtParts" :key="idx">
+                    <span v-if="seg.paused" class="mcx-pause">{{ seg.text }}</span>
+                    <template v-else>{{ seg.text }}</template>
+                </template>
+            </p>
 
             <p v-if="!debtMessage && insufficient" class="mcx-warn">积分不足，充值后继续生成；也可以先切到「自带 Key」。</p>
             <p v-else-if="cloud.mode === 'credits'" class="mcx-hint">生成会从云端余额按次扣积分，本机不再重复计费。</p>
@@ -187,12 +193,13 @@ onMounted(async () => {
 .mcx-dot { color: var(--ink-4); }
 .mcx-balance { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .mcx-num { font: 500 30px/36px var(--font-mono); color: var(--ink); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.mcx-num.neg { color: var(--danger); }
+.mcx-num.neg { color: var(--ink); }
 .mcx-unit { font: 500 12px/18px var(--font-sans); color: var(--ink-3); }
 .mcx-usd { font: 400 12px/18px var(--font-mono); color: var(--ink-4); font-variant-numeric: tabular-nums; }
 .mcx-month { font: 400 12px/18px var(--font-mono); color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.mcx-debt { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--danger); }
-.mcx-warn { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--danger); }
+.mcx-debt { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--ink-2); }
+.mcx-pause { color: var(--danger); }
+.mcx-warn { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--ink-2); }
 .mcx-links { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
 .mcx-act {
     padding: 2px 0; border: 0; background: none; color: var(--ink);

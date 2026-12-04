@@ -241,27 +241,28 @@
 .cn-root #tr .ib svg.i{width:16px;height:16px;stroke-width:1.5}
 .cn-root #tr #usage{position:relative;width:auto;min-width:32px;height:30px;padding:0 9px 0 7px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:12.5px;font-weight:500;letter-spacing:-.01em;color:var(--fg);background:transparent;border:0;transition:background-color 140ms var(--e-std),transform 120ms var(--e-std),color 140ms var(--e-std)}
 .cn-root #tr #usage:hover{background:var(--hover)}
-.cn-root #tr #usage.is-open{background:rgba(var(--ink),.1)}
+.cn-root #tr #usage.is-open{background:transparent}
 .cn-root #tr #usage:active{transform:scale(.95)}
 .cn-root #tr #usage .cn-credit-coin{width:15px;height:15px;stroke-width:1.6;flex:none}
 .cn-root #tr #usage .cn-credit-num{font:500 12.5px/1 var(--mono);font-variant-numeric:tabular-nums}
 .cn-root #tr #usage .cn-credit-pause{margin-left:2px;font:500 11.5px/1 var(--font);color:var(--bad);white-space:nowrap}
 .cn-root #tr #usage .cn-credit-word{font:500 12.5px/1 var(--font);color:var(--fg);white-space:nowrap}
 .cn-root #tr #usage .cn-credit-word.is-key{font-weight:400;color:var(--fg2)}
-.cn-root #tr #usage .cn-credit-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--bad);pointer-events:none}
+.cn-root #tr #usage .cn-credit-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--fg2);pointer-events:none}
 /* 画布右上角 NOVAI 积分浮层：磨砂玻璃 + 柔和投影，不画 1px 描边 */
 .cn-root .cn-credit-pop{position:fixed;right:max(16px,calc(16px + var(--cn-chrome-right,0px)));top:calc(var(--cn-chrome-top,16px) + env(safe-area-inset-top,0px) + 46px);width:min(300px,calc(100vw - 32px));padding:18px;border:0;border-radius:20px;background:color-mix(in srgb,var(--panel) 84%,transparent);-webkit-backdrop-filter:blur(44px) saturate(180%);backdrop-filter:blur(44px) saturate(180%);box-shadow:0 36px 90px -24px rgba(0,0,0,.78),0 10px 28px rgba(0,0,0,.32);z-index:62;transform-origin:top right;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-6px) scale(.98);transition:opacity 150ms var(--e-std),transform 190ms var(--e-std),visibility 0s linear 190ms}
 .cn-root[data-theme=light] .cn-credit-pop{background:rgba(255,255,255,.88);box-shadow:0 32px 80px -24px rgba(0,0,0,.22),0 8px 22px rgba(0,0,0,.08)}
 .cn-root .cn-credit-pop.is-open{opacity:1;visibility:visible;pointer-events:auto;transform:none;transition:opacity 150ms var(--e-std),transform 190ms var(--e-std),visibility 0s}
 .cn-root .cn-credit-pop h3{margin:0;font:500 13px/1 var(--font);letter-spacing:.01em;color:var(--fg)}
 .cn-root .cn-credit-sub{margin:12px 0 0;font:400 12.5px/1.5 var(--font);color:var(--fg2)}
-.cn-root .cn-credit-note{margin-top:10px;font:400 12px/1.5 var(--font);color:var(--bad)}
+.cn-root .cn-credit-note{margin-top:10px;font:400 12px/1.5 var(--font);color:var(--fg2)}
+.cn-root .cn-credit-pause-inline{color:var(--bad)}
 .cn-root .cn-credit-bal{margin-top:14px;display:flex;align-items:baseline;gap:6px}
 .cn-root .cn-credit-bal b{font:600 30px/1 var(--mono);letter-spacing:-.03em;color:var(--fg);font-variant-numeric:tabular-nums}
-.cn-root .cn-credit-bal.neg b{color:var(--bad)}
+.cn-root .cn-credit-bal.neg b{color:var(--fg)}
 .cn-root .cn-credit-bal span{font:400 12px/1 var(--font);color:var(--fg3)}
 .cn-root .cn-credit-bal em{margin-left:auto;font:400 12px/1 var(--mono);font-style:normal;color:var(--fg3);font-variant-numeric:tabular-nums}
-.cn-root .cn-credit-low{margin-top:9px;font:400 12px/1.5 var(--font);color:var(--bad)}
+.cn-root .cn-credit-low{margin-top:9px;font:400 12px/1.5 var(--font);color:var(--fg2)}
 .cn-root .cn-credit-used{margin-top:10px;font:400 11.5px/1 var(--font);color:var(--fg3)}
 .cn-root .cn-credit-list{margin-top:14px;display:flex;flex-direction:column;gap:9px}
 .cn-root .cn-credit-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font:400 12px/1.4 var(--font);color:var(--fg2)}

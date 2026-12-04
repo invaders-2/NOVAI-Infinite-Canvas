@@ -182,7 +182,7 @@ async function main() {
         assert.strictEqual(pDisabled.available, false);
     });
 
-    await check('欠费 / 拒付 / paused 文案精确匹配定稿', () => {
+    await check('欠费 / 拒付 / paused 文案精确匹配定稿，且仅「已暂停生成」标红片段拆分正确', () => {
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: -20, paused: true, disputeDebtCredits: 50 }),
             '账户有拒付，请联系 NOVAI'
@@ -199,6 +199,16 @@ async function main() {
             helpers.debtLineMessage({ loggedIn: true, balance: 100, paused: false, disputeDebtCredits: 0 }),
             ''
         );
+        const segs = helpers.splitPauseHighlight('账户欠费 20 积分，已暂停生成，请联系 support@novai.club');
+        assert.deepStrictEqual(segs, [
+            { text: '账户欠费 20 积分，', paused: false },
+            { text: '已暂停生成', paused: true },
+            { text: '，请联系 support@novai.club', paused: false },
+        ]);
+        const disputeSegs = helpers.splitPauseHighlight('账户有拒付，请联系 NOVAI');
+        assert.deepStrictEqual(disputeSegs, [
+            { text: '账户有拒付，请联系 NOVAI', paused: false },
+        ]);
     });
 
     console.log('[3] 画布右上角六态、paused 拦截生成、402 原话透出、构建产物');
@@ -238,12 +248,17 @@ async function main() {
         assert.ok(creditBarTsx.includes('登录'), '未登录态含「登录」');
     });
 
-    await check('充值页包含返回软件、老网关 404 账单兜底「暂无记录」、先 4 档 + 查看更多档位', () => {
+    await check('充值页包含返回软件、老网关 404 账单兜底「暂无记录」、先 4 档 + 查看更多档位与估算说明', () => {
         const cloudJs = read('web/src/lib/cloud.js');
         assert.ok(rechargeVue.includes('返回软件'), '应有「返回软件」');
         assert.ok(rechargeVue.includes('查看更多档位'), '应有「查看更多档位」');
         assert.ok(rechargeVue.includes('暂无记录'), '老网关 404 账单显示「暂无记录」');
         assert.ok(/e\.status === 404/.test(cloudJs) && /ordersUnsupported/.test(rechargeVue), '应处理订单接口 404 降级');
+        assert.ok(
+            rechargeVue.includes('按 Seedream 5.5 图片与 Seedance 2.5 的 5 秒视频实价估算，积分全部模型通用，实际以所选模型和分辨率为准。'),
+            '充值页应含估算说明行'
+        );
+        assert.ok(/v-if="hasAnyPackEstimate"/.test(rechargeVue), '无预计产出时隐藏估算说明行');
         assert.ok(loginGateVue.includes('先用自带 Key 继续'), '登录门应有「先用自带 Key 继续」');
         assert.ok(meCreditsVue.includes('本月已用'), '我的页积分块应显示「本月已用」');
     });

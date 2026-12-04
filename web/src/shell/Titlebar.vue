@@ -8,7 +8,7 @@ import { navigate, closeCanvas } from '../lib/bridge.js';
 import { pyApi, getGeneralSettings } from '../lib/env.js';
 import { cloud, loadCharges, loadCloud } from '../lib/cloud.js';
 import {
-    debtLineMessage, formatApproxUsd, formatCredits, isRefundedCharge,
+    debtLineMessage, formatApproxUsd, formatCredits, isRefundedCharge, splitPauseHighlight,
 } from '../lib/cloudHelpers.js';
 
 // 2026-11 重做：侧栏下线，主导航放进标题栏正中（首页 / 画布 / 素材库 / 应用市场 / 我的）
@@ -54,6 +54,7 @@ const creditWrapRef = ref(null);
 let hoverCloseTimer = 0;
 
 const debtMessage = computed(() => debtLineMessage(cloud));
+const debtParts = computed(() => splitPauseHighlight(debtMessage.value));
 const hasWarnDot = computed(() => {
     if (!cloud.loggedIn) return false;
     if (debtMessage.value) return true;
@@ -216,7 +217,12 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
                         <div class="tb-pop-eyebrow">NOVAI 积分</div>
 
                         <template v-if="cloud.loggedIn">
-                            <p v-if="debtMessage" class="tb-pop-debt" role="alert">{{ debtMessage }}</p>
+                            <p v-if="debtMessage" class="tb-pop-debt" role="alert">
+                                <template v-for="(seg, idx) in debtParts" :key="idx">
+                                    <span v-if="seg.paused" class="tb-pop-pause">{{ seg.text }}</span>
+                                    <template v-else>{{ seg.text }}</template>
+                                </template>
+                            </p>
                             <div class="tb-pop-bal">
                                 <b class="tb-pop-num mono" :class="{ neg: isNegative }">{{ balanceText }}</b>
                                 <span class="tb-pop-unit">积分</span>
@@ -281,7 +287,7 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
 /* 积分硬币按钮 + 磨砂余额浮层 */
 .tb-credit-wrap { position: relative; display: flex; align-items: center; }
-.tb-warn-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); pointer-events: none; }
+.tb-warn-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-2); pointer-events: none; }
 .tb-pop {
     position: absolute; top: calc(100% + 10px); right: -32px; z-index: 70;
     width: min(292px, calc(100vw - 28px)); padding: 18px; border: 0; border-radius: 24px;
@@ -291,10 +297,11 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
     transform-origin: top right; user-select: text; -webkit-user-select: text;
 }
 .tb-pop-eyebrow { font: 500 12px/16px var(--font-sans); color: var(--ink-3); }
-.tb-pop-debt { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--danger); }
+.tb-pop-debt { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--ink-2); }
+.tb-pop-pause { color: var(--danger); }
 .tb-pop-bal { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .tb-pop-num { font: 600 28px/32px var(--font-mono); letter-spacing: -0.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
-.tb-pop-num.neg { color: var(--danger); }
+.tb-pop-num.neg { color: var(--ink); }
 .tb-pop-unit { font: 500 12px/16px var(--font-sans); color: var(--ink-3); }
 .tb-pop-usd { font: 400 12px/16px var(--font-mono); font-style: normal; color: var(--ink-4); font-variant-numeric: tabular-nums; }
 .tb-pop-sub { margin: -4px 0 2px; font: 400 12px/16px var(--font-sans); color: var(--ink-3); font-variant-numeric: tabular-nums; }
