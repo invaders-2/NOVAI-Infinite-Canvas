@@ -8,7 +8,7 @@ import {
     clearByokGate,
     dismissByokGate,
     normalizeCloudMe,
-    normalizeRechargePack,
+    prepareRechargePacks,
 } from './cloudHelpers.js';
 
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
@@ -305,7 +305,7 @@ export async function fetchRechargePacks() {
     return {
         configured: data.configured !== false,
         baseUrl: String(data.base_url || '').replace(/\/+$/, ''),
-        packs: list.map(normalizeRechargePack).filter(item => item.code),
+        packs: prepareRechargePacks(list),
     };
 }
 

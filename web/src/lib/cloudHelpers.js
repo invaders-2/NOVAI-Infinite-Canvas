@@ -39,21 +39,81 @@ export function normalizeCloudMe(raw) {
     };
 }
 
-/** 归一化单个充值档位，老网关不返回 est_images / est_videos 时一律保留 null。 */
+export const DEFAULT_POPULAR_AMOUNT_USD = 20;
+export const PRIMARY_PACK_LIMIT = 4;
+
+/** 归一化单个充值档位：
+ *  - 老网关不返回 est_images / est_videos 时一律保留 null；
+ *  - 网关未返回 popular / recommended 时保留 null，由 prepareRechargePacks 决定默认高亮。 */
 export function normalizeRechargePack(raw) {
     const item = raw && typeof raw === 'object' ? raw : {};
+    const hasPopularField =
+        (item.popular !== undefined && item.popular !== null)
+        || (item.recommended !== undefined && item.recommended !== null);
     return {
         code: String(item.code || ''),
         amountUsd: finiteNumberOrZero(item.amount_usd),
         credits: finiteNumberOrZero(item.credits),
         label: String(item.label || ''),
         badge: String(item.badge || ''),
-        popular: !!(item.popular || item.recommended),
+        popular: hasPopularField ? !!(item.popular || item.recommended) : null,
         configured: item.configured !== false,
         available: item.available !== false,
         estImages: positiveFiniteOrNull(item.est_images),
         estVideos: positiveFiniteOrNull(item.est_videos),
     };
+}
+
+/** 整理网关下发的充值档位列表（客户端不写死任何档位，网关给几档就保留几档）：
+ *  1. 过滤缺少 code 的项，保留 available=false 项（置灰不隐藏）；
+ *  2. 按 amount_usd 从小到大稳定排序；
+ *  3. 网关任意档位显式给了 popular/recommended 时以网关为准；否则把 amount_usd=20 标为 popular。 */
+export function prepareRechargePacks(rawList) {
+    const list = Array.isArray(rawList) ? rawList : [];
+    const normalized = list
+        .map((raw, idx) => ({ pack: normalizeRechargePack(raw), idx }))
+        .filter(entry => entry.pack.code);
+
+    normalized.sort((a, b) => {
+        if (a.pack.amountUsd !== b.pack.amountUsd) return a.pack.amountUsd - b.pack.amountUsd;
+        if (a.pack.credits !== b.pack.credits) return a.pack.credits - b.pack.credits;
+        return a.idx - b.idx;
+    });
+
+    const gatewaySpecifiedPopular = normalized.some(entry => typeof entry.pack.popular === 'boolean');
+    let fallbackAssigned = false;
+
+    return normalized.map(({ pack }) => {
+        let popular = false;
+        if (gatewaySpecifiedPopular) {
+            popular = pack.popular === true;
+        } else if (!fallbackAssigned && Math.abs(pack.amountUsd - DEFAULT_POPULAR_AMOUNT_USD) < 0.005) {
+            popular = true;
+            fallbackAssigned = true;
+        }
+        return { ...pack, popular };
+    });
+}
+
+/** 分组为前 4 档（直接展示）与其余档位（展开展示），不丢弃任何档位。 */
+export function splitRechargePacks(packs, primaryLimit = PRIMARY_PACK_LIMIT) {
+    const list = Array.isArray(packs) ? packs : [];
+    const limit = Math.max(0, Number(primaryLimit) || 0);
+    return {
+        primary: list.slice(0, limit),
+        extra: list.slice(limit),
+    };
+}
+
+export function rechargePackBadge(pack) {
+    if (!pack) return '';
+    if (pack.badge) return pack.badge;
+    if (pack.popular) return '最多人选';
+    return '';
+}
+
+export function isRechargePackAvailable(pack, packsConfigured = true) {
+    return !!(packsConfigured && pack && pack.available !== false);
 }
 
 export function formatCredits(value) {

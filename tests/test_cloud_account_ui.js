@@ -94,7 +94,7 @@ async function main() {
         let cleared = 0;
         const poller = helpers.createOrderPoller({
             orderId: 'ord_paid_1',
-            checkOrder: async () => ({ paid: true, credits: 1820, balance: 2420 }),
+            checkOrder: async () => ({ paid: true, credits: 1882, balance: 2482 }),
             onPaid: res => { paidResult = res; },
             setIntervalFn: () => 42,
             clearIntervalFn: () => { cleared += 1; },
@@ -102,7 +102,7 @@ async function main() {
         poller.start();
         const status = await poller.pollOnce();
         assert.strictEqual(status, 'paid');
-        assert.deepStrictEqual(paidResult, { paid: true, credits: 1820, balance: 2420 });
+        assert.deepStrictEqual(paidResult, { paid: true, credits: 1882, balance: 2482 });
         assert.strictEqual(cleared, 1);
     });
 
@@ -151,10 +151,20 @@ async function main() {
         assert.strictEqual(newMe.monthUsedCredits, 320);
     });
 
+    const REAL_SIX_PACKS = [
+        { code: 'pack_440', amount_usd: 5, credits: 440, label: '$5 · 440 积分', est_images: 258, est_videos: 3, configured: true, available: true },
+        { code: 'pack_921', amount_usd: 10, credits: 921, label: '$10 · 921 积分', est_images: 541, est_videos: 6, configured: true, available: true },
+        { code: 'pack_1882', amount_usd: 20, credits: 1882, label: '$20 · 1882 积分', est_images: 1107, est_videos: 13, configured: true, available: true },
+        { code: 'pack_4765', amount_usd: 50, credits: 4765, label: '$50 · 4765 积分', est_images: 2802, est_videos: 33, configured: true, available: true },
+        { code: 'pack_9570', amount_usd: 100, credits: 9570, label: '$100 · 9570 积分', est_images: 5629, est_videos: 68, configured: true, available: true },
+        { code: 'pack_19180', amount_usd: 200, credits: 19180, label: '$200 · 19180 积分', est_images: 11282, est_videos: 136, configured: true, available: true },
+    ];
+
     await check('normalizeRechargePack 缺 est_images / est_videos 或为 null 时保持 null', () => {
         const pOld = helpers.normalizeRechargePack({ code: 'pack_440', amount_usd: 5, credits: 440, available: true });
         assert.strictEqual(pOld.estImages, null);
         assert.strictEqual(pOld.estVideos, null);
+        assert.strictEqual(pOld.popular, null);
 
         const pNull = helpers.normalizeRechargePack({
             code: 'pack_440', amount_usd: 5, credits: 440, available: true,
@@ -163,23 +173,98 @@ async function main() {
         assert.strictEqual(pNull.estImages, null);
         assert.strictEqual(pNull.estVideos, null);
 
-        const pFull = helpers.normalizeRechargePack({
-            code: 'pack_440', amount_usd: 5, credits: 440, available: true,
-            est_images: 110, est_videos: 22,
-        });
-        assert.strictEqual(pFull.estImages, 110);
-        assert.strictEqual(pFull.estVideos, 22);
+        const pFull = helpers.normalizeRechargePack(REAL_SIX_PACKS[0]);
+        assert.strictEqual(pFull.estImages, 258);
+        assert.strictEqual(pFull.estVideos, 3);
         assert.strictEqual(pFull.available, true);
 
         const pOmitAvail = helpers.normalizeRechargePack({
-            code: 'pack_900', amount_usd: 10, credits: 900,
+            code: 'pack_921', amount_usd: 10, credits: 921, est_images: 541, est_videos: 6,
         });
         assert.strictEqual(pOmitAvail.available, true);
 
         const pDisabled = helpers.normalizeRechargePack({
-            code: 'pack_off', amount_usd: 10, credits: 900, available: false,
+            code: 'pack_19180', amount_usd: 200, credits: 19180, est_images: 11282, est_videos: 136, available: false,
         });
         assert.strictEqual(pDisabled.available, false);
+    });
+
+    await check('六档按 amount_usd 升序排序且完整保留（前 4 档直接展示、后 2 档归入展开）', () => {
+        const scrambled = [
+            REAL_SIX_PACKS[4], // $100
+            REAL_SIX_PACKS[2], // $20
+            REAL_SIX_PACKS[5], // $200
+            REAL_SIX_PACKS[0], // $5
+            REAL_SIX_PACKS[3], // $50
+            REAL_SIX_PACKS[1], // $10
+        ];
+        const prepared = helpers.prepareRechargePacks(scrambled);
+        assert.deepStrictEqual(
+            prepared.map(p => [p.code, p.amountUsd, p.credits, p.estImages, p.estVideos]),
+            [
+                ['pack_440', 5, 440, 258, 3],
+                ['pack_921', 10, 921, 541, 6],
+                ['pack_1882', 20, 1882, 1107, 13],
+                ['pack_4765', 50, 4765, 2802, 33],
+                ['pack_9570', 100, 9570, 5629, 68],
+                ['pack_19180', 200, 19180, 11282, 136],
+            ]
+        );
+        const { primary, extra } = helpers.splitRechargePacks(prepared);
+        assert.deepStrictEqual(primary.map(p => p.code), ['pack_440', 'pack_921', 'pack_1882', 'pack_4765']);
+        assert.deepStrictEqual(extra.map(p => p.code), ['pack_9570', 'pack_19180']);
+        assert.strictEqual(primary.length + extra.length, 6);
+
+        // 网关若返回超过 6 档也不丢弃任何一档
+        const seven = helpers.prepareRechargePacks([
+            ...REAL_SIX_PACKS,
+            { code: 'pack_50000', amount_usd: 500, credits: 50000, label: '$500 · 50000 积分', available: true },
+        ]);
+        const splitSeven = helpers.splitRechargePacks(seven);
+        assert.strictEqual(splitSeven.primary.length, 4);
+        assert.strictEqual(splitSeven.extra.length, 3);
+        assert.strictEqual(splitSeven.extra[2].code, 'pack_50000');
+    });
+
+    await check('网关未给 popular 时默认将 $20 标「最多人选」；网关给了 popular 时以网关为准', () => {
+        const defaultMarked = helpers.prepareRechargePacks(REAL_SIX_PACKS);
+        const defaultPopular = defaultMarked.filter(p => p.popular).map(p => p.code);
+        assert.deepStrictEqual(defaultPopular, ['pack_1882']);
+        assert.strictEqual(helpers.rechargePackBadge(defaultMarked[2]), '最多人选');
+        assert.strictEqual(helpers.rechargePackBadge(defaultMarked[0]), '');
+
+        // 网关指定 $50 为 popular：不再默认标 $20
+        const gatewayMarked = helpers.prepareRechargePacks(
+            REAL_SIX_PACKS.map(p => (p.code === 'pack_4765' ? { ...p, popular: true } : p))
+        );
+        assert.deepStrictEqual(gatewayMarked.filter(p => p.popular).map(p => p.code), ['pack_4765']);
+        assert.strictEqual(helpers.rechargePackBadge(gatewayMarked.find(p => p.code === 'pack_4765')), '最多人选');
+        assert.strictEqual(helpers.rechargePackBadge(gatewayMarked.find(p => p.code === 'pack_1882')), '');
+
+        // 网关显式全部 popular: false：客户端不擅自给 $20 打标
+        const gatewayNone = helpers.prepareRechargePacks(
+            REAL_SIX_PACKS.map(p => ({ ...p, popular: false }))
+        );
+        assert.deepStrictEqual(gatewayNone.filter(p => p.popular), []);
+    });
+
+    await check('available=false 档位保留不隐藏、判定为不可购并在充值页置灰禁用', () => {
+        const withDisabled = helpers.prepareRechargePacks(
+            REAL_SIX_PACKS.map(p => (p.code === 'pack_19180' ? { ...p, available: false } : p))
+        );
+        assert.strictEqual(withDisabled.length, 6, '不可购档位不能被过滤隐藏');
+        const pack200 = withDisabled.find(p => p.code === 'pack_19180');
+        const pack20 = withDisabled.find(p => p.code === 'pack_1882');
+        assert.ok(pack200, 'pack_19180 仍保留在列表');
+        assert.strictEqual(helpers.isRechargePackAvailable(pack200, true), false);
+        assert.strictEqual(helpers.isRechargePackAvailable(pack20, true), true);
+        assert.strictEqual(helpers.isRechargePackAvailable(pack20, false), false);
+
+        const rechargeSrc = read('web/src/pages/recharge/RechargePage.vue');
+        assert.ok(/disabled:\s*!packAvailable\(pack\)/.test(rechargeSrc), '不可购卡片需绑定 disabled 置灰样式类');
+        assert.ok(/\.rc-card\.disabled\b/.test(rechargeSrc), '应定义 .rc-card.disabled 置灰样式');
+        assert.ok(/:disabled="!packAvailable\(pack\)\s*\|\|\s*buyBusy"/.test(rechargeSrc), '不可购档位购买按钮应禁用');
+        assert.ok(rechargeSrc.includes('暂未开放'), '不可购档位按钮应显示「暂未开放」');
     });
 
     await check('欠费 / 拒付 / paused 文案精确匹配定稿，且仅「已暂停生成」标红片段拆分正确', () => {

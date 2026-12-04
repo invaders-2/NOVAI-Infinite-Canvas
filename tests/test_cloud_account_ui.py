@@ -222,7 +222,7 @@ class CloudAccountUITest(unittest.TestCase):
             "order_id": "ord_20261204_01",
             "created_at": "2026-12-04T10:00:00Z",
             "amount_usd": 20,
-            "credits": 1820,
+            "credits": 1882,
             "status": "paid",
             "status_label": "已到账",
             "refunded_credits": 0,

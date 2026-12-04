@@ -29,10 +29,18 @@ from server.cloud import routes as cloud_routes  # noqa: E402
 GATEWAY = "http://gateway.recharge.test"
 TOKEN = "tok-recharge-0123456789"
 PACKS = [
-    {"code": "pack_440", "amount_usd": 5, "credits": 440, "label": "$5",
-     "configured": True, "available": True},
-    {"code": "pack_19180", "amount_usd": 200, "credits": 19180, "label": "$200",
-     "configured": False, "available": False},
+    {"code": "pack_440", "amount_usd": 5, "credits": 440, "label": "$5 · 440 积分",
+     "est_images": 258, "est_videos": 3, "configured": True, "available": True},
+    {"code": "pack_921", "amount_usd": 10, "credits": 921, "label": "$10 · 921 积分",
+     "est_images": 541, "est_videos": 6, "configured": True, "available": True},
+    {"code": "pack_1882", "amount_usd": 20, "credits": 1882, "label": "$20 · 1882 积分",
+     "est_images": 1107, "est_videos": 13, "configured": True, "available": True},
+    {"code": "pack_4765", "amount_usd": 50, "credits": 4765, "label": "$50 · 4765 积分",
+     "est_images": 2802, "est_videos": 33, "configured": True, "available": True},
+    {"code": "pack_9570", "amount_usd": 100, "credits": 9570, "label": "$100 · 9570 积分",
+     "est_images": 5629, "est_videos": 68, "configured": True, "available": True},
+    {"code": "pack_19180", "amount_usd": 200, "credits": 19180, "label": "$200 · 19180 积分",
+     "est_images": 11282, "est_videos": 136, "configured": False, "available": False},
 ]
 
 

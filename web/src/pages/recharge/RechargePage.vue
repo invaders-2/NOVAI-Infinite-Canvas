@@ -22,8 +22,11 @@ import {
     formatCredits,
     formatPackUsd,
     isOrderPaid,
+    isRechargePackAvailable,
     isRefundedCharge,
     pollingTimeoutMessage,
+    rechargePackBadge,
+    splitRechargePacks,
 } from '../../lib/cloudHelpers.js';
 import { closeRechargePage, openCloudLogin, state, toast } from '../../lib/store.js';
 
@@ -90,8 +93,9 @@ const FAQS = [
 let poller = null;
 let pollBaseline = null;
 
-const primaryPacks = computed(() => packs.value.slice(0, 4));
-const extraPacks = computed(() => packs.value.slice(4));
+const packGroups = computed(() => splitRechargePacks(packs.value));
+const primaryPacks = computed(() => packGroups.value.primary);
+const extraPacks = computed(() => packGroups.value.extra);
 const balanceText = computed(() => (cloud.balance === null ? '—' : formatCredits(cloud.balance)));
 const monthUsedText = computed(() => formatCredits(cloud.monthUsedCredits));
 const debtLine = computed(() => debtLineMessage(cloud));
@@ -210,9 +214,11 @@ async function copyText(text, label = '已复制') {
 }
 
 function packBadge(pack) {
-    if (pack.badge) return pack.badge;
-    if (pack.popular) return '最多人选';
-    return '';
+    return rechargePackBadge(pack);
+}
+
+function packAvailable(pack) {
+    return isRechargePackAvailable(pack, packsConfigured.value);
 }
 
 function packHasEstimate(pack) {
@@ -309,7 +315,7 @@ function startOrderPolling(order) {
 }
 
 async function buyPack(pack) {
-    if (!pack || !packsConfigured.value || !pack.available || buyBusy.value) return;
+    if (!packAvailable(pack) || buyBusy.value) return;
     if (!cloud.loggedIn) {
         openCloudLogin();
         return;
@@ -441,7 +447,12 @@ onBeforeUnmount(() => {
 
             <!-- 前四档 -->
             <div v-if="primaryPacks.length" class="rc-packs">
-                <article v-for="pack in primaryPacks" :key="pack.code" class="rc-card" :class="{ popular: !!packBadge(pack) }">
+                <article
+                    v-for="pack in primaryPacks"
+                    :key="pack.code"
+                    class="rc-card"
+                    :class="{ popular: !!packBadge(pack), disabled: !packAvailable(pack) }"
+                    :aria-disabled="!packAvailable(pack) ? 'true' : undefined">
                     <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
                     <div class="rc-clabel">{{ pack.label || '积分包' }}</div>
                     <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
@@ -456,9 +467,9 @@ onBeforeUnmount(() => {
                         <li><NvIcon name="check" />生成失败自动退回</li>
                     </ul>
                     <button type="button" class="rc-buy"
-                        :disabled="!packsConfigured || !pack.available || buyBusy"
+                        :disabled="!packAvailable(pack) || buyBusy"
                         @click="buyPack(pack)">
-                        {{ buyBusy ? '正在创建订单…' : (packsConfigured && pack.available ? '购买' : '暂未开放') }}
+                        {{ buyBusy ? '正在创建订单…' : (packAvailable(pack) ? '购买' : '暂未开放') }}
                     </button>
                 </article>
             </div>
@@ -468,7 +479,12 @@ onBeforeUnmount(() => {
                 <div class="rc-more" :class="{ open: moreOpen }" :aria-hidden="!moreOpen">
                     <div class="rc-more-in">
                         <div class="rc-packs rc-packs-extra" :class="{ 'is-pair': extraPacks.length === 2 }">
-                            <article v-for="pack in extraPacks" :key="pack.code" class="rc-card" :class="{ popular: !!packBadge(pack) }">
+                            <article
+                                v-for="pack in extraPacks"
+                                :key="pack.code"
+                                class="rc-card"
+                                :class="{ popular: !!packBadge(pack), disabled: !packAvailable(pack) }"
+                                :aria-disabled="!packAvailable(pack) ? 'true' : undefined">
                                 <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
                                 <div class="rc-clabel">{{ pack.label || '积分包' }}</div>
                                 <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
@@ -483,9 +499,9 @@ onBeforeUnmount(() => {
                                     <li><NvIcon name="check" />生成失败自动退回</li>
                                 </ul>
                                 <button type="button" class="rc-buy"
-                                    :disabled="!packsConfigured || !pack.available || buyBusy"
+                                    :disabled="!packAvailable(pack) || buyBusy"
                                     @click="buyPack(pack)">
-                                    {{ buyBusy ? '正在创建订单…' : (packsConfigured && pack.available ? '购买' : '暂未开放') }}
+                                    {{ buyBusy ? '正在创建订单…' : (packAvailable(pack) ? '购买' : '暂未开放') }}
                                 </button>
                             </article>
                         </div>
@@ -716,13 +732,23 @@ onBeforeUnmount(() => {
 }
 .rc-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .rc-card.popular { box-shadow: var(--shadow-lift); }
+.rc-card.popular .rc-clabel { padding-right: 72px; }
+.rc-card.disabled {
+    opacity: 0.56;
+    box-shadow: var(--shadow-float);
+}
+.rc-card.disabled:hover { transform: none; box-shadow: var(--shadow-float); }
+.rc-card.disabled .rc-cprice,
+.rc-card.disabled .rc-csub,
+.rc-card.disabled .rc-cul { color: var(--ink-3); }
+.rc-card.disabled .rc-badge { background: var(--fill-2); color: var(--ink-3); }
 .rc-badge {
     position: absolute; top: 18px; right: 18px;
     padding: 3px 9px; border-radius: 999px;
     background: var(--accent); color: var(--on-accent);
     font: 500 11px/1.3 var(--font-sans);
 }
-.rc-clabel { font: 500 13px/1 var(--font-sans); color: var(--ink-3); }
+.rc-clabel { font: 500 13px/1.3 var(--font-sans); color: var(--ink-3); }
 .rc-cprice {
     margin: 14px 0 6px; font: 600 38px/1 var(--font-mono); letter-spacing: -0.03em;
     display: flex; align-items: baseline; gap: 2px;
@@ -750,7 +776,7 @@ onBeforeUnmount(() => {
 }
 .rc-buy:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--shadow-lift); opacity: 0.92; }
 .rc-buy:active:not(:disabled) { transform: scale(0.985); }
-.rc-buy:disabled { opacity: 0.4; cursor: default; transform: none; box-shadow: none; }
+.rc-buy:disabled { background: var(--fill-2); color: var(--ink-4); opacity: 1; cursor: default; transform: none; box-shadow: none; }
 
 /* 更多档位折叠 */
 .rc-more {
