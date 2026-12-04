@@ -31,6 +31,8 @@ ACCOUNT_FILE_NAME = "cloud_account.json"
 MODE_FILE_NAME = "cloud_mode.json"
 ACCOUNT_FILE_MODE = 0o600
 BASE_URL_ENV = "NOVAI_CLOUD_BASE_URL"
+# 正式商业客户端默认连 NOVAI 云网关；本机调试/自建仍可用环境变量或登录时保存的地址覆盖。
+DEFAULT_BASE_URL = "https://api.novai.club"
 USD_PER_CREDIT = 0.01
 
 _LOCK = threading.Lock()
@@ -189,11 +191,12 @@ def email() -> str:
 
 
 def gateway_base_url() -> str:
-    """网关地址：环境变量优先（上线后统一配），其次取保存令牌时用的地址。"""
+    """网关地址：环境变量优先，其次取保存令牌时用的地址，最后回落正式云网关。"""
     env = _clean_base_url(os.environ.get(BASE_URL_ENV))
     if env:
         return env
-    return _clean_base_url(load_account().get("base_url"))
+    saved = _clean_base_url(load_account().get("base_url"))
+    return saved or DEFAULT_BASE_URL
 
 
 def configured() -> bool:
