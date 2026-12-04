@@ -860,10 +860,14 @@ class CodexEngine(AgentEngine):
         # D6：弱模型多加载一层补丁（别偷懒 / 别只交计划），强模型只有基础规则
         from server.agent_engine import multi_agent as _multi_agent
         enabled_now = _multi_agent.enabled()
+        # 云端网关（APIMart）对单次提示词有约 1 万字符上限：给云端模型用精简版，
+        # 否则 1.4 万字符的固定规则会让「你好」也报 prompt_too_long。
+        cloud_provider = str(self.spec.provider or "").strip().lower() == "novai-cloud"
         instructions = engine_prompt.render_agents_md(
             strong=self.spec.model_tier == "strong",
             multi_agent=enabled_now, role=str(self.spec.role or ""),
-            single=bool(enabled_now and not str(self.spec.role or "")))
+            single=bool(enabled_now and not str(self.spec.role or "")),
+            compact=cloud_provider)
         developer = ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
                      "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
                      "不要只描述打算怎么做。\n"

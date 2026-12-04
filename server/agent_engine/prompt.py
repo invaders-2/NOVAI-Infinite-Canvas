@@ -400,8 +400,18 @@ WEAK_MODEL_PATCH = """## 弱模型补丁（只在弱模型上加载）
 """
 
 
+def _compact_canvas_knowledge(text: str) -> str:
+    """云端小上限模型（约 1 万字符）用的精简版：把最长的「画布知识」换成一句工具指引。"""
+    start = text.find("## 画布知识（BEAT）")
+    end = text.find("## 整理 / 排版", start)
+    if start < 0 or end <= start:
+        return text
+    short = "## 画布知识（精简）\n\n画布读写一律用 novai_* MCP 工具；工具参数与返回值就是权威说明，不要先猜。\n\n"
+    return text[:start] + short + text[end:]
+
+
 def render_agents_md(strong: bool = False, multi_agent: bool = False,
-                     role: str = "", single: bool = False) -> str:
+                     role: str = "", single: bool = False, compact: bool = False) -> str:
     """渲染 baseInstructions 正文：基础规则 + 多 agent 段（按当前开关 / 角色）+ 弱模型补丁。
 
     函数名沿用历史调用点（codex._thread_params / 测试），它已经不写 AGENTS.md：
@@ -417,5 +427,7 @@ def render_agents_md(strong: bool = False, multi_agent: bool = False,
     elif str(role or "") != "worker":
         text = text + "\n" + MULTI_AGENT_BRAIN
     if strong:
-        return text
-    return text + "\n" + WEAK_MODEL_PATCH_MARKER + "\n" + WEAK_MODEL_PATCH
+        result = text
+    else:
+        result = text + "\n" + WEAK_MODEL_PATCH_MARKER + "\n" + WEAK_MODEL_PATCH
+    return _compact_canvas_knowledge(result) if compact else result

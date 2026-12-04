@@ -59,6 +59,13 @@ _NON_CAPABILITY_HINTS = (
 )
 # NOVAI 自己的本地/运行令牌被拒：既不是上游、也不是 key、更不是模型的问题，是这次运行
 # 已经结束（或助手会话被回收）。单独归一类，避免气泡把「运行已结束」说成「模型没权限」。
+_PROMPT_LONG_HINTS = (
+    "prompt_too_long",
+    "提示词过长",
+    "prompt too long",
+    "context_length_exceeded",
+    "maximum context length",
+)
 _SESSION_HINTS = (
     "invalid local token", "invalid api key", "运行已结束或模型令牌已失效",
     "运行令牌不能用于旧工具接口", "run_not_active",
@@ -138,6 +145,9 @@ def classify_failure(status: Any, message: Any) -> str:
         code = int(str(status or "").strip())
     except (TypeError, ValueError):
         code = 0
+    # 上游说提示词/上下文太长：不是网络、不是能力，单独给一句可操作的话
+    if any(hint in low for hint in _PROMPT_LONG_HINTS):
+        return "prompt_too_long"
     # NOVAI 自己的令牌被拒（/v1/responses 401）：运行已结束，先归 session，别再往下判成
     # 「这个模型没权限」——那会把用户引到换 key / 换模型上。
     if any(hint in low for hint in _SESSION_HINTS):
@@ -428,5 +438,8 @@ def failure_sentence(kind: Any, model: Any = "") -> str:
                 "请到 设置 → 网络 → 使用系统代理 检查，或清理 NO_PROXY 后重试。")
     if value == "model_output":
         return "这一轮没跑通：模型这次返回的内容格式不完整（不是网络问题），重试一次通常就好。"
+    if value == "prompt_too_long":
+        return ("这一轮没跑通：上下文太长（提示词 + 对话历史超过了这个模型的上限）。"
+                "精简指令、少挂几个引用，或新建对话再试。")
     return "这一轮没跑通：网络或上游不太稳定，稍后再试一次。"
 
