@@ -10,6 +10,7 @@ import PlatformSwitcher from './api/parts/PlatformSwitcher.vue';
 import ProtocolUpdateDialog from './api/parts/ProtocolUpdateDialog.vue';
 import { createApiStore, providerGroupOf } from './api/core/useApiStore.js';
 import { hasUsableKey, isCliProtocol } from './api/core/helpers.js';
+import { openCloudLogin } from '../../lib/store.js';
 import VendorLogo from '../../components/VendorLogo.vue';
 
 const store = createApiStore();
@@ -20,7 +21,7 @@ provide('apiInline', true);
 const open = ref(false);
 const list = computed(() => store.sortedProviders());
 const GROUP = { builtin: '内置', custom: '自定义', cli: '本机 CLI' };
-const PROTO = { openai: 'OpenAI 兼容', apimart: '异步任务协议', runninghub: '应用与工作流', volcengine: '火山方舟', lovart: 'Lovart', jimeng: '本机 CLI', codex: '本机 CLI', 'gemini-cli': '本机 CLI' };
+const PROTO = { openai: 'OpenAI 兼容', apimart: '异步任务协议', jimeng: '本机 CLI', codex: '本机 CLI', 'gemini-cli': '本机 CLI' };
 function protoLabel(p) { return PROTO[String(p.protocol || '').toLowerCase()] || GROUP[providerGroupOf(p)] || 'OpenAI 兼容'; }
 function models(p) {
     const parts = [['图片', p.image_models], ['视频', p.video_models], ['对话', p.chat_models], ['音频', p.audio_models]]
@@ -39,8 +40,7 @@ function openUpdate(id) { store.openUpdate(id); }
 
 function openProvider(id) { store.select(id); open.value = true; }
 function openView(view) {
-    if (view === 'recommend') store.openRecommend();
-    else if (view === 'storage') store.showStorage();
+    if (view === 'storage') store.showStorage();
     else if (view === 'cli') { S.view = 'provider'; setTimeout(() => { S.cliFlash++; }, 260); }
     open.value = true;
 }
@@ -72,6 +72,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
                 <template v-if="S.loadFailed"><span>API 平台加载失败</span><button type="button" class="nv-btn sm" @click="store.load()">重试</button></template>
                 <template v-else><div class="nv-skel"></div><div class="nv-skel"></div><div class="nv-skel"></div></template>
             </div>
+            <div v-else-if="!list.length" class="empty nv-glass">
+                <b>还没有平台</b>
+                <p>新增一个 API 平台并填入 Key，就能在画布和模型列表里调用它。</p>
+                <div class="eacts">
+                    <button type="button" class="nv-btn sm primary" @click="addNew"><NvIcon name="plus" />新增平台</button>
+                    <button type="button" class="nv-btn sm" @click="openCloudLogin()"><NvIcon name="cloud" />登录 NOVAI</button>
+                </div>
+            </div>
             <button v-for="p in list" v-else :key="p.id" type="button" class="row" @click="openProvider(p.id)">
                 <span class="lead">
                     <NvIcon v-if="providerGroupOf(p) === 'cli'" name="terminal" />
@@ -88,8 +96,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
                 <NvIcon name="chevr" class="chev" />
             </button>
         </SetCard>
-        <SetCard title="更多" desc="推荐平台一键套用；即梦 / GPT / Antigravity 走本机登录态，不需要 Key。">
-            <button type="button" class="row" @click="openView('recommend')"><span class="lead"><NvIcon name="sparkles" /></span><span class="tx"><b>推荐 API</b><small>已验证可用的平台，选一个填 Key 即可开始生成</small></span><NvIcon name="chevr" class="chev" /></button>
+        <SetCard title="更多" desc="即梦 / GPT / Antigravity 走本机登录态，不需要 Key。">
             <button type="button" class="row" @click="openView('cli')"><span class="lead"><NvIcon name="terminal" /></span><span class="tx"><b>CLI 设置</b><small>即梦 / GPT / Antigravity，使用本机登录态</small></span><NvIcon name="chevr" class="chev" /></button>
             <button type="button" class="row" @click="openView('storage')"><span class="lead"><NvIcon name="folder" /></span><span class="tx"><b>生成文件目录</b><small>生成的图片、视频保存在哪里，修改后需重启生效</small></span><NvIcon name="chevr" class="chev" /></button>
         </SetCard>
@@ -139,6 +146,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
 .ld { display: flex; flex-direction: column; gap: 8px; padding: 10px; font: 400 12.5px/18px var(--font-sans); color: var(--ink-2); }
 .ld .nv-skel { height: 44px; border-radius: 10px; }
 .ld .nv-btn { align-self: flex-start; }
+.empty { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 6px 4px; padding: 28px 20px; border-radius: 14px; text-align: center; }
+.empty b { font: 500 13px/19px var(--font-sans); color: var(--ink); }
+.empty p { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--ink-3); }
+.eacts { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 
 /* 管理弹窗：压在设置弹窗（2200）之上，低于 API 面板自己的对话框（2300）和下拉（2400） */
 .apm-scrim { position: fixed; inset: 0; z-index: 2260; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--scrim); font-family: var(--font-sans); color: var(--ink); }

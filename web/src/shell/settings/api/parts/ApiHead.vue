@@ -1,5 +1,5 @@
 <script setup>
-// 页头：面包屑 / 标题 + 平台切换下拉 / 地址行 / 右侧操作。三个视图（平台、推荐 API、输出目录）共用
+// 页头：面包屑 / 标题 + 平台切换下拉 / 地址行 / 右侧操作。平台详情与存储设置共用
 import { ref, inject, onMounted, onBeforeUnmount } from 'vue';
 import AIcon from './AIcon.vue';
 import PlatformSwitcher from './PlatformSwitcher.vue';

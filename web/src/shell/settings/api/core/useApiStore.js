@@ -4,15 +4,13 @@ import { reactive, computed, watch } from 'vue';
 import { toast, t } from '../../../../lib/store.js';
 import { broadcast } from '../../../../lib/bridge.js';
 import {
-    API_PROTOCOLS, BUILTIN_IDS, CLI_PROVIDER_PRESETS, FIXED_PROTOCOL_PROVIDER_IDS, MS_BUILTIN_IMAGE_MODELS,
-    RH_DEFAULT_BASE_URL, VOLCENGINE_DEFAULT_BASE_URL, VOLCENGINE_DEFAULT_PROJECT_NAME, VOLCENGINE_DEFAULT_REGION, ONBOARDING_GUIDES,
+    API_PROTOCOLS, BUILTIN_IDS, CLI_PROVIDER_PRESETS, FIXED_PROTOCOL_PROVIDER_IDS,
     modelListKey,
 } from './constants.js';
 import {
     unique, normalizeId, deriveIdFromName, normalizeMaxConcurrency, normalizeUseProxy, normalizeImageRequestMode, normalizeImageEditRoute,
-    normalizeLoraStrength, isCliProtocol, isFixedProvider, isLovartContext, applyCliProtocolDefaults, applyLovartProtocolDefaults,
-    applyJimengModels, lockedRecommendedApi, applyLockedRecommendedProtocol, normalizeRhEntries, modelDisplayName, modelStillUsed,
-    applyRegistryPresets,
+    isCliProtocol, isFixedProvider, applyCliProtocolDefaults,
+    applyJimengModels, modelDisplayName, modelStillUsed,
 } from './helpers.js';
 import { installNetwork } from './apiNetwork.js';
 import { installProtocolUpdates } from './protocolUpdates.js';
@@ -25,7 +23,7 @@ export function broadcastStudioApiChange(type = 'providers-changed') {
     try { broadcast(message); } catch (e) {}
 }
 
-const ORDER = ['modelscope', 'runninghub', 'volcengine', 'lovart'];
+const ORDER = ['comfly'];
 export function providerGroupOf(item) { return isFixedProvider(item) ? 'builtin' : isCliProtocol(item.protocol) ? 'cli' : 'custom'; }
 
 export function createApiStore() {
@@ -34,8 +32,8 @@ export function createApiStore() {
         selectedId: '',
         loaded: false,
         loadFailed: false,
-        view: 'provider',          // provider | recommend | storage
-        form: { name: '', base: '', protocol: 'openai', imageMode: 'openai', maxConc: 0, useProxy: 'auto', key: '', rhFree: '', rhWallet: '' },
+        view: 'provider',          // provider | storage
+        form: { name: '', base: '', protocol: 'openai', imageMode: 'openai', maxConc: 0, useProxy: 'auto', key: '' },
         keyRevealed: false,
         verify: null,              // { state, loading, blocks:[{tone,text}], raw:{code,json} }
         connResults: {},           // { [providerId]: { state, ms, count, protocol, text } }
@@ -48,8 +46,6 @@ export function createApiStore() {
         fetchHint: null,           // { kind:'ok'|'error', text }
         modelGroup: 'all',
         modelSearch: '',
-        recommendFilter: 'all',
-        recommendOpen: -1,
         switcherOpen: false,
         stuck: false,              // 内容滚动后页头吸顶样式
         cliFlash: 0,               // 「新增平台 → 本机 CLI」时闪一下 CLI 快捷按钮
@@ -78,35 +74,20 @@ export function createApiStore() {
     const flags = computed(() => {
         const it = item.value;
         const p = protocolNow.value;
-        const locked = it ? lockedRecommendedApi(it) : null;
-        const isLovart = isLovartContext(it, S.form.protocol);
         const isCli = isCliProtocol(p);
         const id = it && it.id;
         return {
-            locked,
-            isLovart,
             isCli,
-            isMs: id === 'modelscope',
-            isRh: id === 'runninghub',
-            isVolc: id === 'volcengine' || p === 'volcengine',
             isJimeng: p === 'jimeng',
             isCodex: p === 'codex',
             isGeminiCli: p === 'gemini-cli',
-            protocolLocked: !!it && (FIXED_PROTOCOL_PROVIDER_IDS.has(id) || !!locked),
-            protocolTitle: locked ? '推荐平台使用固定协议' : (it && FIXED_PROTOCOL_PROVIDER_IDS.has(id) ? '内置平台使用固定协议' : ''),
-            imageModeLocked: !!locked || id === 'modelscope' || id === 'runninghub' || id === 'volcengine' || isLovart || isCli,
-            imageModeTitle: locked ? '推荐平台使用固定图片协议' : '',
-            showKeyTile: !isCli && !isLovart,
+            protocolLocked: !!it && FIXED_PROTOCOL_PROVIDER_IDS.has(id),
+            protocolTitle: it && FIXED_PROTOCOL_PROVIDER_IDS.has(id) ? '内置平台使用固定协议' : '',
+            imageModeLocked: isCli,
+            imageModeTitle: '',
+            showKeyTile: !isCli,
             deletable: !!it && !isFixedProvider(it),
         };
-    });
-    // 新用户引导：内置 ModelScope / RunningHub 还没填 Key 时用引导卡替代完整设置
-    const onboarding = computed(() => {
-        const it = item.value;
-        if (!it || S.view !== 'provider' || !ONBOARDING_GUIDES[it.id]) return '';
-        if (it.id === 'modelscope' && !it.has_key) return 'modelscope';
-        if (it.id === 'runninghub' && !it.has_key && !it.has_wallet_key) return 'runninghub';
-        return '';
     });
 
     /* ── 确认弹窗（替代旧 confirm()） ── */
@@ -130,33 +111,17 @@ export function createApiStore() {
         const f = S.form;
         f.name = it.name || '';
         f.base = it.base_url || '';
-        const locked = lockedRecommendedApi(it);
-        if (locked) applyLockedRecommendedProtocol(it);
-        f.protocol = it.id === 'runninghub' ? 'runninghub' : it.id === 'volcengine' ? 'volcengine' : it.id === 'lovart' ? 'lovart' : (it.protocol || 'openai');
+        f.protocol = it.protocol || 'openai';
         f.maxConc = normalizeMaxConcurrency(it.max_concurrency);
         f.useProxy = normalizeUseProxy(it.use_proxy);
         f.imageMode = normalizeImageRequestMode(it.image_request_mode);
-        f.key = ''; f.rhFree = ''; f.rhWallet = '';
+        f.key = '';
         S.keyRevealed = false;
         S.verify = null;
         const p = String(f.protocol || '').toLowerCase();
-        if (it.id === 'runninghub') ensureRunningHubLists(it);
-        if (it.id === 'volcengine' || p === 'volcengine') {
-            it.base_url = it.base_url || VOLCENGINE_DEFAULT_BASE_URL;
-            it.protocol = 'volcengine';
-            it.volcengine_project_name = it.volcengine_project_name || VOLCENGINE_DEFAULT_PROJECT_NAME;
-            it.volcengine_region = it.volcengine_region || VOLCENGINE_DEFAULT_REGION;
-            f.base = f.base || it.base_url;
-        }
         if (p === 'jimeng') { it.base_url = ''; it.protocol = 'jimeng'; applyJimengModels(it); }
         if (p === 'codex') applyCliProtocolDefaults(it, 'codex');
         if (p === 'gemini-cli') applyCliProtocolDefaults(it, 'gemini-cli');
-        if (isLovartContext(it, f.protocol)) { applyLovartProtocolDefaults(it); f.base = it.base_url; }
-    }
-    function ensureRunningHubLists(it) {
-        if (!it) return;
-        it.rh_apps = normalizeRhEntries(it.rh_apps || [], 'app');
-        it.rh_workflows = normalizeRhEntries(it.rh_workflows || [], 'workflow');
     }
 
     /* ── syncEditor：表单写回当前平台 ── */
@@ -168,60 +133,38 @@ export function createApiStore() {
         it.id = BUILTIN_IDS.has(it.id) ? it.id : deriveIdFromName(f.name, it.id, S.providers);
         if (oldId !== it.id) S.selectedId = it.id;
         it.name = f.name.trim() || it.id;
-        const locked = lockedRecommendedApi(it);
-        const proto = locked ? locked.protocol
-            : it.id === 'modelscope' ? 'openai'
-            : it.id === 'runninghub' ? 'runninghub'
-            : it.id === 'volcengine' ? 'volcengine'
-            : it.id === 'lovart' ? 'lovart'
-            : (f.protocol || 'openai');
+        const proto = f.protocol || 'openai';
         it.base_url = isCliProtocol(proto) ? '' : f.base.trim();
         it.protocol = proto;
-        const isLovart = isLovartContext(it, proto);
-        const fixedMode = it.id === 'modelscope' || it.id === 'runninghub' || it.id === 'volcengine' || isLovart || isCliProtocol(proto);
-        it.image_request_mode = normalizeImageRequestMode(fixedMode ? 'openai' : locked ? locked.image_request_mode : (f.imageMode || it.image_request_mode));
+        const fixedMode = isCliProtocol(proto);
+        it.image_request_mode = normalizeImageRequestMode(fixedMode ? 'openai' : (f.imageMode || it.image_request_mode));
         it.image_edit_route = normalizeImageEditRoute(fixedMode ? 'general' : it.image_edit_route);
         it.image_generation_endpoint = '';
         it.image_edit_endpoint = '';
         it.max_concurrency = normalizeMaxConcurrency(f.maxConc);
         it.use_proxy = normalizeUseProxy(f.useProxy);
-        it.rh_apps = normalizeRhEntries(it.rh_apps || [], 'app');
-        it.rh_workflows = normalizeRhEntries(it.rh_workflows || [], 'workflow');
         const key = f.key.trim();
         if (key) it.api_key = key;
-        if (it.id === 'runninghub') {
-            if (f.rhFree.trim()) it.api_key = f.rhFree.trim();
-            if (f.rhWallet.trim()) it.wallet_api_key = f.rhWallet.trim();
-        }
-        if (it.id === 'volcengine') {
-            it.volcengine_project_name = it.volcengine_project_name || VOLCENGINE_DEFAULT_PROJECT_NAME;
-            it.volcengine_region = it.volcengine_region || VOLCENGINE_DEFAULT_REGION;
-        }
-        // Lovart 的 AK / SK / 自动确认由 LovartPanel 直接写到 provider 对象上（lovart_access_key 等）
-        if (isLovart) applyLovartProtocolDefaults(it);
     }
 
     /* ── 协议 / 图片接口 / 并发 / 代理 ── */
     function setProtocol(value) {
         const it = provider();
-        if (!it || it.id === 'modelscope' || it.id === 'runninghub' || it.id === 'volcengine') return;
+        if (!it) return;
         S.form.protocol = value;
-        if (applyLockedRecommendedProtocol(it)) { S.form.protocol = it.protocol; S.form.imageMode = it.image_request_mode; return; }
         const v = String(value || 'openai').toLowerCase();
         it.protocol = API_PROTOCOLS.includes(v) ? v : 'openai';
         if (isCliProtocol(it.protocol)) it.base_url = '';
         applyCliProtocolDefaults(it, it.protocol);
-        if (it.protocol === 'lovart') applyLovartProtocolDefaults(it, true);
         // 协议会改变整个表单（CLI 面板、默认模型、Key 占位）：重载表单，但保留已输入的 Key / 名称 / 地址
-        const keep = { key: S.form.key, rhFree: S.form.rhFree, rhWallet: S.form.rhWallet, name: S.form.name, base: S.form.base };
+        const keep = { key: S.form.key, name: S.form.name, base: S.form.base };
         loadForm();
-        Object.assign(S.form, { key: keep.key, rhFree: keep.rhFree, rhWallet: keep.rhWallet, name: keep.name });
-        if (!isCliProtocol(it.protocol) && it.protocol !== 'lovart') S.form.base = keep.base;
+        Object.assign(S.form, { key: keep.key, name: keep.name });
+        if (!isCliProtocol(it.protocol)) S.form.base = keep.base;
     }
     function setImageMode(value) {
         const it = provider();
         if (!it) return;
-        if (applyLockedRecommendedProtocol(it)) { S.form.protocol = it.protocol; S.form.imageMode = it.image_request_mode; return; }
         S.form.imageMode = normalizeImageRequestMode(value);
         it.image_request_mode = S.form.imageMode;
     }
@@ -234,12 +177,10 @@ export function createApiStore() {
         if (typeof api.loadProtocolUpdates === 'function') api.loadProtocolUpdates();
         try {
             const data = await fetch('/api/providers').then(r => r.json());
-            applyRegistryPresets(data.registry_presets);
             S.providers = data.providers || [];
             syncOverridesBaseline(S.providers);
             S.selectedId = (sortedProviders()[0] || {}).id || '';
             loadForm();
-            S.view = 'recommend';     // 旧页面进入时默认展示推荐 API
             S.loaded = true; S.loadFailed = false;
             markClean();
         } catch (e) {
@@ -247,11 +188,10 @@ export function createApiStore() {
             toast(t('api.loadFailed', 'API 平台加载失败'), { danger: true, icon: 'alert' });
         }
     }
-    // 子面板（RunningHub / CLI / Lovart）emit changed：重新拉取平台列表，保持当前选中
+    // CLI 子面板 emit changed：重新拉取平台列表，保持当前选中
     async function reload() {
         try {
             const data = await fetch('/api/providers').then(r => r.json());
-            applyRegistryPresets(data.registry_presets);
             const keep = S.selectedId;
             S.providers = data.providers || [];
             syncOverridesBaseline(S.providers);
@@ -263,12 +203,11 @@ export function createApiStore() {
         } catch (e) { toast(t('api.loadFailed', 'API 平台加载失败'), { danger: true, icon: 'alert' }); }
     }
     function payloadOf(p) {
-        const lovart = isLovartContext(p, p.protocol);
         return {
             id: p.id,
             name: p.name,
             base_url: p.base_url,
-            protocol: p.id === 'modelscope' ? 'openai' : p.id === 'runninghub' ? 'runninghub' : p.id === 'volcengine' ? 'volcengine' : p.id === 'lovart' ? 'lovart' : (p.protocol || 'openai'),
+            protocol: p.protocol || 'openai',
             image_request_mode: p.image_request_mode || 'openai',
             image_edit_route: p.image_edit_route || 'general',
             image_generation_endpoint: p.image_generation_endpoint || '',
@@ -286,26 +225,8 @@ export function createApiStore() {
             model_protocols: (p.model_protocols && typeof p.model_protocols === 'object') ? p.model_protocols : {},
             // 能力覆盖：设置页的 SizeOverridesCard 里可视化编辑，保存时原样带回（字段与合并规则见 SIZE_OVERRIDES.md）
             size_overrides: (p.size_overrides && typeof p.size_overrides === 'object') ? p.size_overrides : {},
-            ms_loras: p.id === 'modelscope' ? (p.ms_loras || []) : [],
-            ms_defaults_version: p.id === 'modelscope' ? (p.ms_defaults_version || 1) : 0,
-            rh_apps: p.id === 'runninghub' ? (p.rh_apps || []) : [],
-            rh_workflows: p.id === 'runninghub' ? (p.rh_workflows || []) : [],
-            volcengine_project_name: p.id === 'volcengine' ? (p.volcengine_project_name || VOLCENGINE_DEFAULT_PROJECT_NAME) : '',
-            volcengine_region: p.id === 'volcengine' ? (p.volcengine_region || VOLCENGINE_DEFAULT_REGION) : '',
-            volcengine_access_key_id: p.volcengine_access_key_id || undefined,
-            volcengine_secret_access_key: p.volcengine_secret_access_key || undefined,
-            lovart_auto_confirm: lovart ? p.lovart_auto_confirm === true : false,
-            lovart_project_id: lovart ? (p.lovart_project_id || '') : '',
-            lovart_access_key: lovart ? (p.lovart_access_key || undefined) : undefined,
-            lovart_secret_key: lovart ? (p.lovart_secret_key || undefined) : undefined,
             api_key: p.api_key || undefined,
-            wallet_api_key: p.wallet_api_key || undefined,
             clear_key: p._clearKey === true,
-            clear_wallet_key: p._clearWalletKey === true,
-            clear_volcengine_access_key_id: p._clearVolcengineAccessKey === true,
-            clear_volcengine_secret_access_key: p._clearVolcengineSecretKey === true,
-            clear_lovart_access_key: lovart && p._clearLovartAccessKey === true,
-            clear_lovart_secret_key: lovart && p._clearLovartSecretKey === true,
         };
     }
     // 能力覆盖（size_overrides）没变就不用多打一次 /api/ai/size-policy：
@@ -317,17 +238,11 @@ export function createApiStore() {
     function syncOverridesBaseline(list) { overridesOnServer = overridesSnapshot(list); }
     function normalizeBeforeSave(p) {
         p.id = normalizeId(p.id);
-        applyLockedRecommendedProtocol(p);
-        p.protocol = p.id === 'runninghub' ? 'runninghub' : p.id === 'volcengine' ? 'volcengine'
-            : API_PROTOCOLS.includes(String(p.protocol || '').toLowerCase()) ? String(p.protocol).toLowerCase() : 'openai';
+        p.protocol = API_PROTOCOLS.includes(String(p.protocol || '').toLowerCase()) ? String(p.protocol).toLowerCase() : 'openai';
         const cli = isCliProtocol(p.protocol);
-        const lovart = isLovartContext(p, p.protocol);
-        const fixed = p.id === 'modelscope' || p.id === 'runninghub' || p.id === 'volcengine' || lovart || cli;
-        p.image_request_mode = normalizeImageRequestMode(fixed ? 'openai' : p.image_request_mode);
-        p.image_edit_route = normalizeImageEditRoute(fixed ? 'general' : p.image_edit_route);
+        p.image_request_mode = normalizeImageRequestMode(cli ? 'openai' : p.image_request_mode);
+        p.image_edit_route = normalizeImageEditRoute(cli ? 'general' : p.image_edit_route);
         if (cli) applyCliProtocolDefaults(p, p.protocol);
-        if (lovart) applyLovartProtocolDefaults(p);
-        if (p.id === 'runninghub') p.base_url = p.base_url || RH_DEFAULT_BASE_URL;
         p.image_generation_endpoint = '';
         p.image_edit_endpoint = '';
         p.image_models = unique(p.image_models || []);
@@ -342,16 +257,6 @@ export function createApiStore() {
             if (raw && label && label !== raw) names[raw] = label;
         });
         p.model_names = names;
-        p.rh_apps = normalizeRhEntries(p.rh_apps || [], 'app');
-        p.rh_workflows = normalizeRhEntries(p.rh_workflows || [], 'workflow');
-        p.ms_loras = (Array.isArray(p.ms_loras) ? p.ms_loras : []).map(l => ({
-            id: String(l.id || '').trim(),
-            name: String(l.name || l.id || '').trim(),
-            target_model: String(l.target_model || '').trim(),
-            strength: normalizeLoraStrength(l.strength ?? 0.8),
-            enabled: l.enabled !== false,
-            note: String(l.note || '').trim(),
-        })).filter(l => l.id && l.target_model);
     }
     async function save() {
         syncEditor();
@@ -400,25 +305,6 @@ export function createApiStore() {
         it._clearKey = true;
         if (await save()) S.form.key = '';
     }
-    async function saveRhKeyOnly(kind) {
-        const it = provider(); if (!it || it.id !== 'runninghub') return;
-        const key = (kind === 'wallet' ? S.form.rhWallet : S.form.rhFree).trim();
-        if (!key) { toast('请输入 Key', { danger: true, icon: 'alert' }); return; }
-        syncEditor();
-        if (await save()) { if (kind === 'wallet') S.form.rhWallet = ''; else S.form.rhFree = ''; }
-    }
-    async function clearRhKeyOnly(kind) {
-        const it = provider(); if (!it || it.id !== 'runninghub') return;
-        if (!(await ask({ title: t('api.clearKeyTitle', '清除 Key'), desc: t('api.confirmClearKey', '确认清除当前 Key？'), ok: '清除' }))) return;
-        if (kind === 'wallet') it._clearWalletKey = true; else it._clearKey = true;
-        if (await save()) { if (kind === 'wallet') S.form.rhWallet = ''; else S.form.rhFree = ''; }
-    }
-    async function saveOnboardingRunningHubKey() {
-        if (!S.form.rhFree.trim()) { toast(t('api.rhEnterCoinAlert', '请输入 RH币 API Key'), { danger: true, icon: 'alert' }); return; }
-        const it = provider(); if (!it || it.id !== 'runninghub') return;
-        syncEditor();
-        if (await save()) { S.form.rhFree = ''; S.form.rhWallet = ''; }
-    }
     async function pasteKey() {
         try {
             const text = String(await navigator.clipboard.readText() || '').trim();
@@ -452,7 +338,6 @@ export function createApiStore() {
         loadForm();
     }
     function chooseAddProvider(kind) {
-        if (kind === 'recommend') { openRecommend(); return; }
         if (kind === 'cli') { S.cliFlash++; return; }
         addProvider();
         if (kind === 'apimart') setProtocol('apimart');
@@ -515,8 +400,6 @@ export function createApiStore() {
         if (await save()) toast(`已将「${target.name || target.id}」设为首选平台`, { icon: 'check' });
     }
     /* ── 视图切换 ── */
-    function openRecommend() { S.switcherOpen = false; S.view = 'recommend'; }
-    function closeRecommend() { S.view = 'provider'; loadForm(); }
     function showStorage() { S.switcherOpen = false; S.view = 'storage'; }
     /* ── 模型列表 ── */
     let uid = 0;
@@ -591,33 +474,16 @@ export function createApiStore() {
         S.pickerOpen = false;
         toast(`已应用 · 生图 ${image.length} / LLM ${chat.length} / 视频 ${video.length} / 音频 ${audio.length}，点保存生效`, { icon: 'check' });
     }
-    /* ── ModelScope LoRA ── */
-    function addLora() {
-        const it = provider(); if (!it || it.id !== 'modelscope') return;
-        if (!Array.isArray(it.ms_loras)) it.ms_loras = [];
-        it.ms_loras.push({ id: '', name: '', target_model: (it.image_models || [])[0] || MS_BUILTIN_IMAGE_MODELS[0], strength: 0.8, enabled: true, note: '' });
-    }
-    function updateLora(index, field, value) {
-        const it = provider(); if (!it || it.id !== 'modelscope' || !Array.isArray(it.ms_loras)) return;
-        const l = it.ms_loras[index]; if (!l) return;
-        if (field === 'strength') l.strength = normalizeLoraStrength(value); else l[field] = value;
-    }
-    function removeLora(index) {
-        const it = provider(); if (!it || it.id !== 'modelscope' || !Array.isArray(it.ms_loras)) return;
-        it.ms_loras.splice(index, 1);
-    }
-
     const api = {
-        S, item, flags, onboarding, protocolNow,
+        S, item, flags, protocolNow,
         provider, sortedProviders, visibleProviders,
         ask, answer, markClean,
         loadForm, syncEditor, setProtocol, setImageMode, setMaxConc, setUseProxy,
         load, reload, save,
-        saveKeyOnly, clearKeyOnly, saveRhKeyOnly, clearRhKeyOnly, saveOnboardingRunningHubKey, pasteKey,
+        saveKeyOnly, clearKeyOnly, pasteKey,
         select, addProvider, chooseAddProvider, addCliProvider, deleteProvider, moveProvider, setPrimary,
-        openRecommend, closeRecommend, showStorage,
-        rowKeys, addModel, updateModel, updateModelProtocol, removeModel, applyPicker,
-        addLora, updateLora, removeLora, resetFetched,
+        showStorage,
+        rowKeys, addModel, updateModel, updateModelProtocol, removeModel, applyPicker, resetFetched,
     };
     installNetwork(api);
     installProtocolUpdates(api);

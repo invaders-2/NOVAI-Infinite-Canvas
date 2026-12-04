@@ -339,7 +339,13 @@ class CloudAccountTests(unittest.TestCase):
     def test_own_key_mode_keeps_original_providers(self):
         cloud_account.clear_account()
         cloud_account.set_mode("own_key")
+        # 商业版不再预置平台：用例显式放一个自定义平台，才能验证 own_key 模式不注入云平台
+        main.save_api_providers([{
+            "id": "my-openai", "name": "我的平台", "base_url": "https://api.example.com/v1",
+            "protocol": "openai", "enabled": True,
+        }])
         ids = [p["id"] for p in main.load_api_providers()]
+        self.assertEqual(ids, ["my-openai"])
         self.assertNotIn(cloud_account.CLOUD_PROVIDER_ID, ids)
         self.assertNotEqual(main.get_api_provider_exact(ids[0])["id"], cloud_account.CLOUD_PROVIDER_ID)
         # 没登录时也不会悄悄用云平台：provider 不变，Key 仍按各平台自己的环境变量取

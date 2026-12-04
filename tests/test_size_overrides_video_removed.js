@@ -63,7 +63,7 @@ function providerFixture() {
 function buildPayloadOf() {
     const src = read(STORE);
     const start = src.indexOf('function payloadOf(p) {');
-    const tail = src.indexOf('clear_lovart_secret_key: lovart && p._clearLovartSecretKey === true,', start);
+    const tail = src.indexOf('clear_key: p._clearKey === true,', start);
     const close = src.indexOf('\n    }', tail);
     if (start < 0 || tail < 0 || close < 0) throw new Error('useApiStore.js 里找不到完整的 payloadOf()');
     const fnSrc = src.slice(start, close + 6);

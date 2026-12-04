@@ -1,4 +1,4 @@
-// API 设置三块子面板（RunningHub / CLI / Lovart）共用的小工具。
+// API 设置 CLI 子面板共用的小工具。
 import { ref } from 'vue';
 import { broadcast } from '../../../../lib/bridge.js';
 

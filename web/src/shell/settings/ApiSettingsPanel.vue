@@ -1,14 +1,14 @@
 <script setup>
 // 设置 → API 设置（重写自 static/api-settings.html + static/js/api-settings.js）。
-// 三个视图：平台详情 / 推荐 API（进入时默认）/ 存储设置·输出目录；页头标题旁的下拉切换平台。
-// 子面板（同事负责）：api/RunningHubPanel.vue、api/CliPanel.vue、api/LovartPanel.vue，
-// props { provider, providers, save }（RunningHubPanel 另传 section="entries"，两把 RH Key 在本面板的 KeyTile 里），emit dirty（布尔，显示「未保存」）。
+// 两个视图：平台详情 / 存储设置·输出目录；页头标题旁的下拉切换平台。
+// 子面板（同事负责）：api/CliPanel.vue，props { provider, providers }，emit dirty（布尔，显示「未保存」）。
 import { ref, provide, onMounted } from 'vue';
+import AIcon from './api/parts/AIcon.vue';
 import ProviderView from './api/parts/ProviderView.vue';
-import RecommendView from './api/parts/RecommendView.vue';
 import StorageView from './api/parts/StorageView.vue';
 import ApiConfirm from './api/parts/ApiConfirm.vue';
 import { createApiStore } from './api/core/useApiStore.js';
+import { openCloudLogin } from '../../lib/store.js';
 
 // 2026-11：设置里的「API 与模型」先显示平台总览，点平台再打开管理弹窗；弹窗和总览共用同一个 store（由总览传进来）
 const props = defineProps({ store: { type: Object, default: null } });
@@ -43,8 +43,16 @@ onMounted(() => { if (!props.store || !S.loaded) store.load(); });
             </template>
         </div>
         <Transition v-else name="view" mode="out-in" @enter="onViewEnter">
-            <RecommendView v-if="S.view === 'recommend'" key="recommend" />
-            <StorageView v-else-if="S.view === 'storage'" key="storage" />
+            <StorageView v-if="S.view === 'storage'" key="storage" />
+            <div v-else-if="!S.providers.length" key="empty" class="empty nv-glass">
+                <div class="eic"><AIcon name="plug" /></div>
+                <b>还没有 API 平台</b>
+                <p>新增一个平台并填入 API Key，就能在画布和模型列表里调用它。</p>
+                <div class="eacts">
+                    <button type="button" class="nv-btn sm primary" @click="store.addProvider()"><AIcon name="plus" />新增平台</button>
+                    <button type="button" class="nv-btn sm" @click="openCloudLogin()"><AIcon name="cloud" />登录 NOVAI</button>
+                </div>
+            </div>
             <ProviderView v-else :key="'p:' + S.selectedId" />
         </Transition>
         <ApiConfirm :state="S.confirm" @done="store.answer" />
@@ -60,6 +68,12 @@ onMounted(() => { if (!props.store || !S.loaded) store.load(); });
 .sk1 { height: 54px; width: 40%; border-radius: 12px; }
 .skrow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .skrow .nv-skel { height: 120px; border-radius: 14px; }
+.empty { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 12px; padding: 56px 28px; border-radius: 18px; text-align: center; }
+.eic { width: 44px; height: 44px; border-radius: 13px; background: var(--fill-2); display: inline-flex; align-items: center; justify-content: center; color: var(--ink-2); margin-bottom: 4px; }
+.eic .nv-i { width: 20px; height: 20px; }
+.empty b { font: 500 15px/22px var(--font-sans); color: var(--ink); }
+.empty p { margin: 0; max-width: 320px; font: 400 12.5px/19px var(--font-sans); color: var(--ink-3); }
+.eacts { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .view-enter-active { transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-out); }
 .view-leave-active { transition: opacity 120ms linear; }
 .view-enter-from { opacity: 0; transform: translateY(6px); }

@@ -1,5 +1,5 @@
 <script setup>
-// 平台切换下拉（旧左侧平台栏）：搜索、分组列表（自定义 / CLI 可拖拽排序）、新增平台（类型菜单）、推荐 API、CLI 快捷添加、存储设置入口、设为首选
+// 平台切换下拉（旧左侧平台栏）：搜索、分组列表（自定义 / CLI 可拖拽排序）、新增平台（类型菜单）、CLI 快捷添加、存储设置入口、设为首选
 import { ref, computed, inject, watch, nextTick, onMounted } from 'vue';
 import AIcon from './AIcon.vue';
 import VendorLogo from '../../../../components/VendorLogo.vue';
@@ -19,8 +19,7 @@ const cliEl = ref(null);
 const flash = ref(false);
 
 const GROUP_LABEL = { builtin: '内置平台', custom: '自定义', cli: '本机 CLI' };
-const FIXED_PILL = { modelscope: 'OpenAI', runninghub: 'RH', volcengine: 'Ark' };
-function pill(p) { return FIXED_PILL[p.id] || (p.id === 'runninghub' ? 'RH' : String(p.protocol || 'openai').toUpperCase()); }
+function pill(p) { return String(p.protocol || 'openai').toUpperCase(); }
 function meta(p) {
     const n = (p.image_models || []).length + (p.chat_models || []).length + (p.video_models || []).length + (p.audio_models || []).length;
     if (!hasUsableKey(p)) return '未配置 Key';
@@ -110,13 +109,11 @@ onMounted(() => { if (!props.inline) setTimeout(() => searchEl.value && searchEl
 
         <div class="foot">
             <button type="button" class="nv-btn sm primary addbtn" :class="{ on: addOpen }" :aria-expanded="addOpen" @click="addOpen = !addOpen"><AIcon name="plus" />{{ t('api.addProvider', '新增平台') }}</button>
-            <button type="button" class="nv-btn sm" :class="{ cur: S.view === 'recommend' }" @click="store.openRecommend(); emit('close')"><AIcon name="sparkles" />{{ t('api.recommendApi', '推荐API') }}</button>
             <Transition name="menu">
                 <div v-if="addOpen" class="addmenu nv-menu" role="menu">
                     <button type="button" class="opt" role="menuitem" @click="choose('openai')"><AIcon name="bolt" /><span><b>OpenAI 兼容</b><em>大多数中转站与官方 API</em></span></button>
                     <button type="button" class="opt" role="menuitem" @click="choose('apimart')"><AIcon name="clock" /><span><b>异步任务协议</b><em>提交任务后轮询结果，如 APIMart</em></span></button>
                     <button type="button" class="opt" role="menuitem" @click="choose('cli')"><AIcon name="terminal" /><span><b>本机 CLI</b><em>即梦 / GPT / Antigravity，使用本机登录态</em></span></button>
-                    <button type="button" class="opt" role="menuitem" @click="choose('recommend')"><AIcon name="sparkles" /><span><b>从推荐 API 选择</b><em>一键套用已验证的平台配置</em></span></button>
                 </div>
             </Transition>
         </div>
@@ -178,9 +175,8 @@ onMounted(() => { if (!props.inline) setTimeout(() => searchEl.value && searchEl
 .prow:hover .setprim, .setprim:focus-visible { opacity: 1; }
 .setprim:hover { background: var(--fill-2); color: var(--ink); }
 .none { padding: 18px 10px; font: 400 12px/16px var(--font-sans); color: var(--ink-3); text-align: center; }
-.foot { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px 2px 2px; }
+.foot { position: relative; display: grid; grid-template-columns: 1fr; gap: 6px; padding: 8px 2px 2px; }
 .foot .nv-btn { width: 100%; }
-.foot .nv-btn.cur { background: var(--fill-3); }
 .addmenu { position: absolute; left: 2px; right: 2px; bottom: calc(100% + 6px); z-index: 2; min-width: 0; padding: 6px; }
 .opt { display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border: 0; border-radius: 10px; background: transparent; text-align: left; cursor: pointer; color: var(--ink); }
 .opt:hover, .opt:focus-visible { background: var(--fill-1); outline: none; }

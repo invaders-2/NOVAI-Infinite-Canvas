@@ -55,6 +55,15 @@ from server.credits import api as credits_api  # noqa: E402
 ADMIN_USER = os.environ["NOVAI_ADMIN_USER"]
 ADMIN_PASS = os.environ["NOVAI_ADMIN_PASSWORD"]
 
+# 商业版默认平台已清空：计费/生成用例显式构造一个 apimart 平台，不再依赖内置种子。
+TEST_APIMART_PROVIDER = {
+    "id": "apimart", "name": "APIMART", "base_url": "https://apib.ai", "protocol": "apimart",
+    "enabled": True, "primary": True,
+    "image_models": ["flux-3-image-klein"], "chat_models": ["gpt-4o-mini"],
+    "video_models": ["seedance-2.5"], "audio_models": ["suno"],
+}
+_PROVIDER_PATCHES = []
+
 _counter = {"n": 0}
 
 
@@ -107,6 +116,14 @@ def admin_client() -> TestClient:
 def setUpModule():
     set_auth(True)
     auth_service.bootstrap_admin()
+    # 只在本测试进程内显式提供平台清单，不写用户 data/api_providers.json
+    global _PROVIDER_PATCHES
+    _PROVIDER_PATCHES = [
+        mock.patch.object(main, "load_api_providers", side_effect=lambda: [dict(TEST_APIMART_PROVIDER)]),
+        mock.patch.object(main, "load_api_providers_raw", side_effect=lambda: [dict(TEST_APIMART_PROVIDER)]),
+    ]
+    for patcher in _PROVIDER_PATCHES:
+        patcher.start()
 
 
 class SchemaAndAdminTests(unittest.TestCase):
@@ -1104,8 +1121,9 @@ class ProviderVisibilityTests(unittest.TestCase):
             self.assertEqual(config["image_models"], ["flux-3-image-klein"])
             admin = admin_client()
             admin_providers = admin.get("/api/providers").json()["providers"]
-            self.assertIn("lovart", [item["id"] for item in admin_providers])
-            self.assertIn("modelscope", [item["id"] for item in admin_providers])
+            # 商业版设置页不再出现这四个内置平台：下发视图必须过滤（老用户磁盘数据仍保留）
+            self.assertNotIn("lovart", [item["id"] for item in admin_providers])
+            self.assertNotIn("modelscope", [item["id"] for item in admin_providers])
 
     def test_member_non_apimart_generation_forbidden(self):
         uid, username, password = create_named_user(0)
@@ -1134,14 +1152,15 @@ class ProviderVisibilityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 402, response.text)
         self.assertEqual(response.json().get("code"), "INSUFFICIENT_CREDITS")
 
-    def test_auth_off_keeps_all_providers(self):
+    def test_auth_off_keeps_visible_providers(self):
         set_auth(False)
         try:
             client = TestClient(main.app)
             with mock.patch.object(main, "load_api_providers", return_value=self.FAKE_PROVIDERS):
                 providers = client.get("/api/providers").json()["providers"]
-                self.assertGreaterEqual(len(providers), 3)
-                self.assertIn("lovart", [item["id"] for item in providers])
+                # 四个内置平台不下发；本地模式只看到用户自己新增的可见平台
+                self.assertEqual([item["id"] for item in providers], ["apimart"])
+                self.assertNotIn("lovart", [item["id"] for item in providers])
         finally:
             set_auth(True)
 
@@ -1331,6 +1350,8 @@ def tearDownModule():
     # 单个套件跑完留下的临时目录由系统清理，和其他 python 测试套件的行为保持一致。
     # 退出时把 auth 开关清干净：本套件用 NOVAI_AUTH_DISABLED=1 关鉴权，留着会让后续套件
     # （如 test_lan_account_owner）以为「登录体系未启用」而失败；默认 optional 即可。
+    for patcher in _PROVIDER_PATCHES:
+        patcher.stop()
     os.environ.pop("NOVAI_AUTH_DISABLED", None)
     os.environ.pop("NOVAI_AUTH_ENABLED", None)
     os.environ.pop("NOVAI_AUTH_MODE", None)

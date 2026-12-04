@@ -49,7 +49,7 @@ assertKeeps(legacyBody, '旧版 api-settings.js saveProviders()');
 const vueBody = sliceBetween(
     vue,
     'function payloadOf(p) {',
-    "clear_lovart_secret_key: lovart && p._clearLovartSecretKey === true,",
+    'clear_key: p._clearKey === true,',
     '新版 useApiStore.js'
 );
 assertKeeps(vueBody, '新版 useApiStore.js payloadOf()');

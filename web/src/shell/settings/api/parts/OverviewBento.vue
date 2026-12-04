@@ -1,10 +1,9 @@
 <script setup>
-// 平台概览（便当格）：连接状态 / API Key / 平台信息 / 协议 / 图片接口 / 同时生成 / 系统代理 / 平台专属（CLI / Lovart 面板）
+// 平台概览（便当格）：连接状态 / API Key / 平台信息 / 协议 / 图片接口 / 同时生成 / 系统代理 / 平台专属（CLI 面板）
 import { computed, inject, ref, watch, nextTick } from 'vue';
 import AIcon from './AIcon.vue';
 import KeyTile from './KeyTile.vue';
 import CliPanel from '../CliPanel.vue';
-import LovartPanel from '../LovartPanel.vue';
 import { t } from '../../../../lib/store.js';
 import { PROTOCOL_LABELS, IMAGE_MODE_LABELS, PROXY_LABELS, CONCURRENCY_STEPS, BUILTIN_IDS, EXAMPLE_BASE_URL } from '../core/constants.js';
 import { deriveIdFromName, normalizeMaxConcurrency } from '../core/helpers.js';
@@ -23,7 +22,7 @@ function opts(values, current, locked, labels) {
     else if (!list.includes(current)) list = [current, ...list];
     return list.map(v => ({ v, label: labels[v] || v }));
 }
-const protoOpts = computed(() => opts(['openai', 'apimart', 'gemini', 'volcengine'], S.form.protocol, fl.value.protocolLocked, PROTOCOL_LABELS));
+const protoOpts = computed(() => opts(['openai', 'apimart', 'gemini'], S.form.protocol, fl.value.protocolLocked, PROTOCOL_LABELS));
 const modeOpts = computed(() => opts(['openai', 'openai-json', 'openai-video-proxy', 'openai-responses'], S.form.imageMode, fl.value.imageModeLocked, IMAGE_MODE_LABELS));
 const proxyOpts = computed(() => opts(['auto', 'on', 'off'], S.form.useProxy, false, PROXY_LABELS));
 function pickProto(v) { if (!fl.value.protocolLocked && v !== S.form.protocol) store.setProtocol(v); }
@@ -53,7 +52,7 @@ const isApimart = computed(() => {
 const apimartHint = computed(() => isApimart.value && !!((it.value && it.value.has_key) || S.form.key.trim()));
 /* 平台专属面板（同事负责的组件）：显示条件与旧 renderEditor 一致 */
 const cliKind = computed(() => fl.value.isJimeng ? 'jimeng' : fl.value.isCodex ? 'codex' : fl.value.isGeminiCli ? 'gemini' : '');
-const showExtra = computed(() => !!cliKind.value || fl.value.isLovart);
+const showExtra = computed(() => !!cliKind.value);
 
 const conn = computed(() => {
     const r = it.value ? S.connResults[it.value.id] : null;
@@ -92,7 +91,7 @@ watch(() => S.focusName, () => nextTick(() => { if (nameEl.value) nameEl.value.f
             </div>
         </div>
 
-        <!-- API Key（CLI / Lovart 不需要） -->
+        <!-- API Key（CLI 不需要） -->
         <KeyTile v-if="fl.showKeyTile" />
 
         <!-- 平台信息 -->
@@ -102,13 +101,8 @@ watch(() => S.focusName, () => nextTick(() => { if (nameEl.value) nameEl.value.f
                 <input ref="nameEl" v-model="S.form.name" class="inp" type="text" placeholder="Comfly">
             </label>
             <label v-if="!fl.isCli" class="fld"><span>{{ t('api.baseUrl', '请求地址') }}</span>
-                <input v-model="S.form.base" class="inp mono" type="text" :placeholder="EXAMPLE_BASE_URL" :disabled="fl.isLovart" :title="fl.isLovart ? 'Lovart 使用固定网关地址' : ''">
+                <input v-model="S.form.base" class="inp mono" type="text" :placeholder="EXAMPLE_BASE_URL">
             </label>
-            <div v-if="fl.isMs" class="hints">
-                <span>{{ t('api.msChinaEndpoint', '国内默认请求地址：') }}<code>https://api-inference.modelscope.cn/v1</code></span>
-                <span>{{ t('api.msGlobalEndpoint', '国外使用请求地址：') }}<code>https://api-inference.modelscope.ai/v1</code></span>
-            </div>
-            <div v-if="fl.isRh" class="hints"><span>国外地址：<code>https://www.runninghub.ai</code></span></div>
             <div v-if="apimartHint" class="hints">
                 <span>国内请求地址：<code>https://apib.ai</code></span>
                 <div class="bases">
@@ -161,10 +155,9 @@ watch(() => S.focusName, () => nextTick(() => { if (nameEl.value) nameEl.value.f
             <div class="sub">国内平台可设为直连，海外平台可强制走代理</div>
         </div>
 
-        <!-- 平台专属：本机 CLI / Lovart（同事负责的面板） -->
+        <!-- 平台专属：本机 CLI（同事负责的面板） -->
         <div v-if="showExtra" class="tile s4 extra">
             <CliPanel v-if="cliKind" :key="cliKind + it.id" :kind="cliKind" :provider="it" :providers="S.providers" @dirty="emitChild.dirty" />
-            <LovartPanel v-if="fl.isLovart" :key="'lovart' + it.id" :provider="it" :providers="S.providers" :save="store.save" :base-url="S.form.base" @dirty="emitChild.dirty" @save="store.save()" />
         </div>
     </section>
 </template>

@@ -1,8 +1,7 @@
-"""F2 回归：不再向用户配置下发内置 RunningHub 默认工作流；老配置里遗留的空壳记录会被清理。
+"""商业版不再预置 RunningHub：默认平台清单为空，老配置里的 RunningHub 条目原样保留。
 
-背景：这两个内置默认工作流（2058541134623891458 / 2058554058318897153）在上游已失效，
-配置里只有 id、没有参数，画布打开时预取 /api/runninghub/workflows/{id} 必然 404。
-用户自己配置过（带 fields/workflowJson）的同 id 工作流必须原样保留。
+strip_runninghub_legacy_default_workflows 仍然保留（历史数据可在别处显式清理），
+但 merge_default_api_providers 不再调用它，也不会清理或改写老用户配置。
 """
 import sys
 import unittest
@@ -18,11 +17,8 @@ def legacy_empty(workflow_id, title):
 
 class RunningHubDefaultWorkflowRemovalTests(unittest.TestCase):
 
-    def test_default_provider_emits_no_builtin_workflows(self):
-        provider = next(p for p in main.default_api_providers() if p["id"] == "runninghub")
-        self.assertEqual(provider.get("rh_workflows"), [])
-        # 默认 AI 应用不受影响
-        self.assertEqual(provider.get("rh_apps"), main.RUNNINGHUB_DEFAULT_APPS)
+    def test_default_provider_does_not_seed_runninghub(self):
+        self.assertNotIn("runninghub", [p["id"] for p in main.default_api_providers()])
 
     def test_legacy_empty_entries_are_stripped(self):
         entries = [
@@ -36,7 +32,7 @@ class RunningHubDefaultWorkflowRemovalTests(unittest.TestCase):
         entry = {"id": "2058541134623891458", "workflowId": "2058541134623891458", "workflowJson": {"1": {}}}
         self.assertEqual(main.strip_runninghub_legacy_default_workflows([entry]), [entry])
 
-    def test_configured_provider_legacy_entries_are_cleaned_on_load(self):
+    def test_configured_provider_entries_are_preserved_on_merge(self):
         persisted = [
             {
                 "id": "runninghub",
@@ -52,7 +48,9 @@ class RunningHubDefaultWorkflowRemovalTests(unittest.TestCase):
         ]
         merged = main.merge_default_api_providers(persisted)
         rh = next(p for p in merged if p["id"] == "runninghub")
-        self.assertEqual(rh.get("rh_workflows"), [])
+        self.assertEqual(rh.get("rh_workflows"), persisted[0]["rh_workflows"])
+        self.assertEqual(rh.get("rh_apps"), [])
+        self.assertEqual(len(merged), 1)
 
 
 if __name__ == "__main__":

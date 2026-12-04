@@ -53,9 +53,7 @@ function add() {
 <template>
     <section ref="rootEl" class="mblk">
         <div class="hd">
-            <div class="tx"><b>{{ title }}</b><span>{{ hint }}</span>
-                <span v-if="kind === 'image' && it && it.id === 'modelscope'" class="ex">{{ t('api.msModelExample', '模型名称示意：') }}<code>Tongyi-MAI/Z-Image-Turbo</code></span>
-            </div>
+            <div class="tx"><b>{{ title }}</b><span>{{ hint }}</span></div>
             <button type="button" class="nv-btn sm ghost add" title="手动填写模型 ID，不依赖上游拉取" @click="add"><AIcon name="plus" />{{ t('api.customModel', '自定义模型') }}</button>
         </div>
         <TransitionGroup tag="div" name="mrow" class="rows">
@@ -92,8 +90,6 @@ function add() {
 .tx { flex: 1; min-width: 0; }
 .tx b { display: block; font: 500 13px/18px var(--font-sans); }
 .tx span { display: block; font: 400 11px/15px var(--font-sans); color: var(--ink-3); }
-.tx .ex { margin-top: 2px; }
-.ex code { font: 400 10.5px/1 var(--font-mono); color: var(--ink-2); }
 .add { height: 26px; padding: 0 8px; flex: none; }
 .rows { position: relative; display: flex; flex-direction: column; gap: 6px; }
 .mrow { display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; border-radius: 9px; background: var(--solid); min-width: 0; min-height: 36px; }

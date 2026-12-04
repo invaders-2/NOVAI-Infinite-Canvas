@@ -1,9 +1,8 @@
 <script setup>
-// 模型列表：拉取模型 / 选择模型、拉取结果提示、分类页签（带滑块）+ 搜索、生图 / 聊天 / 视频 / 音频四组，ModelScope 附 LoRA 管理
+// 模型列表：拉取模型 / 选择模型、拉取结果提示、分类页签（带滑块）+ 搜索、生图 / 聊天 / 视频 / 音频四组
 import { computed, inject, ref, watch, nextTick, onMounted } from 'vue';
 import AIcon from './AIcon.vue';
 import ModelBlock from './ModelBlock.vue';
-import LoraBlock from './LoraBlock.vue';
 import { t } from '../../../../lib/store.js';
 import { MODEL_KINDS } from '../core/constants.js';
 import { useGlide } from '../../../../lib/glide.js';
@@ -11,7 +10,6 @@ import { useGlide } from '../../../../lib/glide.js';
 const store = inject('apiStore');
 const S = store.S;
 const it = store.item;
-const fl = store.flags;
 const tabsEl = ref(null);
 const glide = useGlide(tabsEl, 'button');
 
@@ -36,7 +34,7 @@ onMounted(() => nextTick(glide.refresh));
                 <span>{{ t('api.modelsDesc', '从上游 API 自动拉取所有可用模型并按类型分类（image / chat / video / audio）') }}</span>
             </div>
             <div class="ta">
-                <button type="button" class="nv-btn sm primary" :disabled="fl.isLovart || S.fetching" :title="fl.isLovart ? 'Lovart 使用内置工具清单，不支持拉取模型' : ''" @click="store.fetchModels()">
+                <button type="button" class="nv-btn sm primary" :disabled="S.fetching" @click="store.fetchModels()">
                     <span v-if="S.fetching" class="spin xs"></span><AIcon v-else name="cloudown" />{{ S.fetching ? t('api.fetchingModels', '拉取中...') : t('api.fetchModels', '拉取模型') }}
                 </button>
                 <button type="button" class="nv-btn sm" :disabled="!S.pickerReady" @click="store.openPicker()"><AIcon name="listcheck" />{{ t('api.selectModels', '选择模型') }}</button>
@@ -57,7 +55,6 @@ onMounted(() => nextTick(glide.refresh));
         <div class="grid" :class="{ single: S.modelGroup !== 'all' }">
             <ModelBlock v-for="b in blocks" :key="b.kind" :kind="b.kind" :title="t(b.titleKey, b.title)" :hint="t(b.hintKey, b.hint)" />
         </div>
-        <LoraBlock v-if="fl.isMs" />
     </section>
 </template>
 

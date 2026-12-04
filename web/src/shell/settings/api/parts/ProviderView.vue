@@ -1,19 +1,16 @@
 <script setup>
-// 平台详情：页头（未保存 / 首选 / 删除 / 保存 / 测试连接）+ 新手引导卡 或 概览便当格 + RunningHub 应用与工作流 + 模型列表 + 能力覆盖
+// 平台详情：页头（未保存 / 首选 / 删除 / 保存 / 测试连接）+ 概览便当格 + 模型列表 + 能力覆盖
 import { computed, inject } from 'vue';
 import AIcon from './AIcon.vue';
 import ApiHead from './ApiHead.vue';
 import OverviewBento from './OverviewBento.vue';
-import OnboardingCard from './OnboardingCard.vue';
 import ModelsSection from './ModelsSection.vue';
 import SizeOverridesCard from './SizeOverridesCard.vue';
 import ModelPicker from './ModelPicker.vue';
-import RunningHubPanel from '../RunningHubPanel.vue';
 import { t } from '../../../../lib/store.js';
 import { isFixedProvider, isCliProtocol } from '../core/helpers.js';
 
 const store = inject('apiStore');
-const emitChild = inject('apiChildEvents');
 const S = store.S;
 const it = store.item;
 const fl = store.flags;
@@ -38,23 +35,18 @@ const unsaved = computed(() => S.dirty || S.childDirty);
             <template #badges>
                 <Transition name="fade"><span v-if="unsaved" class="unsaved"><i></i>未保存</span></Transition>
                 <span v-if="it && it.primary" class="prim" :title="t('api.currentPrimary', '当前首选')"><AIcon name="star" />{{ t('api.primaryBadge', '首选') }}</span>
-                <button v-else-if="it && !store.onboarding.value" type="button" class="setprim" :disabled="S.saving" @click="store.setPrimary(it.id)"><AIcon name="star" />{{ t('api.setPrimary', '设为首选') }}</button>
+                <button v-else-if="it" type="button" class="setprim" :disabled="S.saving" @click="store.setPrimary(it.id)"><AIcon name="star" />{{ t('api.setPrimary', '设为首选') }}</button>
             </template>
-            <template v-if="!store.onboarding.value" #actions>
+            <template #actions>
                 <button v-if="fl.deletable" type="button" class="nv-icon-btn sm" title="删除平台" aria-label="删除平台" @click="store.deleteProvider()"><AIcon name="trash" /></button>
                 <button type="button" class="nv-btn sm" :disabled="S.saving" @click="store.save()"><span v-if="S.saving" class="spin xs"></span><AIcon v-else name="save" />{{ t('api.save', '保存') }}</button>
                 <button type="button" class="nv-btn sm primary" :disabled="S.testing" title="验证地址与 Key，并自动识别接口协议" @click="store.testProviderConnection()"><span v-if="S.testing" class="spin xs"></span><AIcon v-else name="plug" />{{ S.testing ? t('api.testingUrl', '验证中...') : '测试连接' }}</button>
             </template>
         </ApiHead>
 
-        <OnboardingCard v-if="store.onboarding.value" :kind="store.onboarding.value" />
-        <template v-else>
-            <OverviewBento />
-            <!-- RH 两把 Key 在概览的 API Key 卡里，这里只渲染「应用与工作流」 -->
-            <RunningHubPanel v-if="fl.isRh" :key="'rh' + it.id" section="entries" :provider="it" :providers="S.providers" :save="store.save" @dirty="emitChild.dirty" @save="store.save()" />
-            <ModelsSection />
-            <SizeOverridesCard />
-        </template>
+        <OverviewBento />
+        <ModelsSection />
+        <SizeOverridesCard />
         <ModelPicker />
     </div>
 </template>

@@ -2479,162 +2479,16 @@ def bearer_auth_value(value):
     token = strip_auth_scheme(value, "Bearer")
     return f"Bearer {token}" if token else ""
 
+# 商业版设置页不再出现这四个内置平台；仅为兼容老用户数据保留协议调用代码
+HIDDEN_BUILTIN_PROVIDER_IDS = frozenset({"modelscope", "runninghub", "volcengine", "lovart"})
+
 def default_api_providers():
-    # 独立入口平台强制保留，其他平台均可自定义增删
-    return [
-        {
-            "id": "modelscope",
-            "name": "ModelScope",
-            "base_url": MODELSCOPE_CHAT_BASE_URL,
-            "protocol": "openai",
-            "image_request_mode": "openai",
-            "image_generation_endpoint": "",
-            "image_edit_endpoint": "",
-            "enabled": True,
-            "primary": False,
-            "image_models": MODELSCOPE_DEFAULT_IMAGE_MODELS,
-            "chat_models": MODELSCOPE_CHAT_MODELS,
-            "video_models": [],
-            "ms_loras": MODELSCOPE_DEFAULT_LORAS,
-            "ms_defaults_version": MODELSCOPE_DEFAULTS_VERSION,
-        },
-        {
-            "id": "runninghub",
-            "name": "RunningHub",
-            "base_url": RUNNINGHUB_DEFAULT_BASE_URL,
-            "protocol": "runninghub",
-            "image_request_mode": "openai",
-            "image_generation_endpoint": "",
-            "image_edit_endpoint": "",
-            "enabled": True,
-            "primary": False,
-            "image_models": [],
-            "chat_models": [],
-            "video_models": [],
-            "ms_loras": [],
-            "ms_defaults_version": 0,
-            "rh_apps": RUNNINGHUB_DEFAULT_APPS,
-            "rh_workflows": [],
-        },
-        {
-            "id": "volcengine",
-            "name": "火山引擎",
-            "base_url": VOLCENGINE_DEFAULT_BASE_URL,
-            "protocol": "volcengine",
-            "image_request_mode": "openai",
-            "image_generation_endpoint": "",
-            "image_edit_endpoint": "",
-            "enabled": True,
-            "primary": False,
-            "image_models": [],
-            "chat_models": [],
-            "video_models": [],
-            "ms_loras": [],
-            "ms_defaults_version": 0,
-            "volcengine_project_name": VOLCENGINE_DEFAULT_PROJECT_NAME,
-            "volcengine_region": VOLCENGINE_DEFAULT_REGION,
-        },
-        {
-            "id": "lovart",
-            "name": "Lovart",
-            "base_url": LOVART_DEFAULT_BASE_URL,
-            "protocol": "lovart",
-            "image_request_mode": "openai",
-            "image_generation_endpoint": "",
-            "image_edit_endpoint": "",
-            "enabled": True,
-            "primary": False,
-            "image_models": LOVART_DEFAULT_IMAGE_MODELS,
-            "chat_models": LOVART_DEFAULT_CHAT_MODELS,
-            "video_models": LOVART_DEFAULT_VIDEO_MODELS,
-            "ms_loras": [],
-            "ms_defaults_version": 0,
-            "lovart_auto_confirm": False,
-            "lovart_project_id": "",
-            "lovart_unlimited": False,
-        },
-    ]
+    # 商业版不再预置任何平台；平台由管理员/用户自行新增
+    return []
 
 def merge_default_api_providers(providers, inject_missing=True):
+    """老配置原样透传：商业版不再预置平台，inject_missing 仅为兼容既有调用方保留。"""
     merged = [dict(item) for item in providers]
-    # 强制保留独立入口平台（不再强制 comfly）
-    ms_default = next((d for d in default_api_providers() if d["id"] == "modelscope"), None)
-    if ms_default:
-        current = next((item for item in merged if item.get("id") == "modelscope"), None)
-        if not current:
-            if inject_missing:
-                merged.append(ms_default)
-        else:
-            if not current.get("base_url"):
-                current["base_url"] = ms_default["base_url"]
-            seeded_version = int(current.get("ms_defaults_version") or 0)
-            if seeded_version < MODELSCOPE_DEFAULTS_VERSION:
-                image_models = model_list_from_values([*MODELSCOPE_DEFAULT_IMAGE_MODELS, *(current.get("image_models") or [])])
-                # 不再预置默认聊天模型；顺手清理历史版本自动铺进去的那批（用户并未自己配置）
-                chat_models = model_list_from_values([m for m in (current.get("chat_models") or []) if m not in _MODELSCOPE_LEGACY_DEFAULT_CHAT_MODELS])
-                loras = normalize_ms_loras([*MODELSCOPE_DEFAULT_LORAS, *(current.get("ms_loras") or [])])
-                current["image_models"] = image_models
-                current["chat_models"] = chat_models
-                current["ms_loras"] = loras
-                current["ms_defaults_version"] = MODELSCOPE_DEFAULTS_VERSION
-    rh_default = load_static_runninghub_provider() or next((d for d in default_api_providers() if d["id"] == "runninghub"), None)
-    if rh_default:
-        current = next((item for item in merged if item.get("id") == "runninghub"), None)
-        if not current:
-            if inject_missing:
-                merged.append(rh_default)
-        else:
-            if not current.get("base_url"):
-                current["base_url"] = rh_default["base_url"]
-            if not current.get("protocol") or current.get("protocol") == "openai":
-                current["protocol"] = "runninghub"
-            current["image_models"] = model_list_from_values(current.get("image_models") or [])
-            current["chat_models"] = model_list_from_values(current.get("chat_models") or [])
-            current["video_models"] = model_list_from_values(current.get("video_models") or [])
-            current["rh_apps"] = merge_runninghub_system_entries(rh_default.get("rh_apps") or [], current.get("rh_apps") or [], "app")
-            current["rh_workflows"] = strip_runninghub_legacy_default_workflows(
-                merge_runninghub_system_entries(rh_default.get("rh_workflows") or [], current.get("rh_workflows") or [], "workflow")
-            )
-    volc_default = next((d for d in default_api_providers() if d["id"] == "volcengine"), None)
-    if volc_default:
-        current = next((item for item in merged if item.get("id") == "volcengine"), None)
-        legacy = next((item for item in merged if item.get("id") != "volcengine" and str(item.get("protocol") or "").lower() == "volcengine"), None)
-        if not current:
-            if legacy:
-                legacy_image_models = model_list_from_values(legacy.get("image_models") or [])
-                legacy_video_models = model_list_from_values(legacy.get("video_models") or [])
-                current = {
-                    **volc_default,
-                    "base_url": legacy.get("base_url") or volc_default["base_url"],
-                    "image_models": legacy_image_models or model_list_from_values(volc_default.get("image_models") or []),
-                    "chat_models": model_list_from_values(legacy.get("chat_models") or []),
-                    "video_models": legacy_video_models,
-                }
-                merged.append(current)
-            elif inject_missing:
-                merged.append(volc_default)
-        else:
-            if not current.get("base_url"):
-                current["base_url"] = volc_default["base_url"]
-            current["protocol"] = "volcengine"
-            current["volcengine_project_name"] = str(current.get("volcengine_project_name") or VOLCENGINE_DEFAULT_PROJECT_NAME).strip() or VOLCENGINE_DEFAULT_PROJECT_NAME
-            current["volcengine_region"] = str(current.get("volcengine_region") or VOLCENGINE_DEFAULT_REGION).strip() or VOLCENGINE_DEFAULT_REGION
-    lovart_default = next((d for d in default_api_providers() if d["id"] == "lovart"), None)
-    if lovart_default:
-        current = next((item for item in merged if item.get("id") == "lovart"), None)
-        if not current:
-            # Lovart 与前端固定平台列表一致，必须无条件补上：否则老用户升级后设置页看不到入口
-            merged.append(lovart_default)
-        else:
-            if not current.get("base_url"):
-                current["base_url"] = lovart_default["base_url"]
-            current["protocol"] = "lovart"
-            current["lovart_auto_confirm"] = bool(current.get("lovart_auto_confirm", False))
-            current["lovart_project_id"] = str(current.get("lovart_project_id") or "").strip()
-            current["lovart_unlimited"] = bool(current.get("lovart_unlimited", False))
-            current["image_models"] = model_list_from_values(current.get("image_models") or [])
-            current["chat_models"] = model_list_from_values([*(current.get("chat_models") or []), *LOVART_DEFAULT_CHAT_MODELS])
-            current["video_models"] = model_list_from_values(current.get("video_models") or [])
     # 即梦 CLI 不再是强制保留的默认平台：仅在用户已添加了即梦协议的平台时，规范化其默认模型/地址。
     for current in merged:
         if not is_jimeng_provider(current):
@@ -3097,6 +2951,20 @@ def normalize_provider(item):
         provider["size_overrides"] = size_overrides
     return provider
 
+def preserve_hidden_builtin_providers(payload, stored):
+    """保存设置页时补回被省略的内置平台：前端已不展示这四个，一次保存不能把老用户配置删掉。
+
+    payload / stored 都是平台字典列表；payload 明确提交的 id 以 payload 为准，不重复补。
+    补回的条目按 normalize_provider 规整，但不改 primary、不动 env / Key。
+    """
+    submitted = {str((p or {}).get("id") or "").strip().lower() for p in payload or []}
+    kept = list(payload or [])
+    for item in stored or []:
+        provider_id = str((item or {}).get("id") or "").strip().lower()
+        if provider_id in HIDDEN_BUILTIN_PROVIDER_IDS and provider_id not in submitted:
+            kept.append(normalize_provider(item))
+    return kept
+
 def normalize_protocol_version(value) -> int:
     """已应用的协议/配置更新版本（整数，默认 0）。只由 apply 接口推进，不能手填。"""
     try:
@@ -3476,20 +3344,27 @@ def public_registry_presets() -> List[Dict[str, Any]]:
     return presets
 
 def get_primary_provider_id(providers=None):
-    """返回当前首选 provider 的 id；优先 primary=True 的，否则取第一个非 modelscope 的，再次取第一个。"""
+    """返回当前首选 provider 的 id，只在设置页可见（非隐藏内置）且启用的平台里选：
+    优先 primary=True，其次优先有可用 Key 的，再退回第一个可见平台。
+    没有可见平台时：积分模式回落 novai-cloud；否则按磁盘顺序取第一个，保证老用户生成链路不因首选解析而崩。"""
     providers = providers if providers is not None else load_api_providers()
-    primary = next((p for p in providers if p.get("primary") and p.get("enabled", True)), None)
+    visible = [
+        p for p in providers
+        if str((p or {}).get("id") or "").strip() not in HIDDEN_BUILTIN_PROVIDER_IDS
+        and p.get("enabled", True)
+    ]
+    primary = next((p for p in visible if p.get("primary")), None)
     if primary:
         return primary["id"]
 
-    # 自动补进来的平台（如 Lovart）可能还没配密钥，不能让它顶掉用户真正在用的平台
-    keyed = [p for p in providers if p.get("enabled", True) and provider_has_usable_key(p)]
-    keyed_non_ms = next((p for p in keyed if p["id"] != "modelscope"), None) or (keyed[0] if keyed else None)
-    if keyed_non_ms:
-        return keyed_non_ms["id"]
-    non_ms = next((p for p in providers if p["id"] != "modelscope" and p.get("enabled", True)), None)
-    if non_ms:
-        return non_ms["id"]
+    keyed = next((p for p in visible if provider_has_usable_key(p)), None)
+    if keyed:
+        return keyed["id"]
+    if visible:
+        return visible[0]["id"]
+    if cloud_account.is_credits_mode():
+        return cloud_account.CLOUD_PROVIDER_ID
+    # 只剩被隐藏的内置平台（老用户配置）：不改写数据，按磁盘顺序挑第一个
     return providers[0]["id"] if providers else "modelscope"
 
 def get_api_provider(provider_id="comfly"):
@@ -9146,8 +9021,8 @@ def provider_protocol(provider):
 
 # 单模型可覆盖的协议（仅 OpenAI / Gemini，二者可共用同一站点的 Base URL + Key）
 PER_MODEL_PROTOCOL_OPTIONS = {"openai", "gemini"}
-# 协议固定、不支持单模型覆盖的内置平台
-FIXED_PROTOCOL_PROVIDER_IDS = {"modelscope", "volcengine", "jimeng", "runninghub", "lovart"}
+# 协议固定、不支持单模型覆盖的内置平台（与前端 constants 对齐：只剩即梦）
+FIXED_PROTOCOL_PROVIDER_IDS = {"jimeng"}
 
 def normalize_model_protocols(value):
     """规整 {模型名: 协议} 覆盖表，仅保留 openai/gemini。"""
@@ -25990,7 +25865,9 @@ async def ai_config(request: Request):
     admin = _is_admin_actor(request)
     preferred_chat_model = next((m for m in CHAT_MODELS if m == "gpt-5.5"), CHAT_MODELS[0] if CHAT_MODELS else CHAT_MODEL)
     visible_ids = {MEMBER_PROVIDER_ID, cloud_account.CLOUD_PROVIDER_ID}
-    providers = public_api_providers() if admin else [p for p in public_api_providers() if p.get("id") in visible_ids]
+    # 四个内置平台商业版不再下发；成员分支本来就只留 apimart / novai-cloud
+    all_providers = [p for p in public_api_providers() if p.get("id") not in HIDDEN_BUILTIN_PROVIDER_IDS]
+    providers = all_providers if admin else [p for p in all_providers if p.get("id") in visible_ids]
     # 只调整下发视图：磁盘上的 data/api_providers.json 保持用户原样
     for provider in providers:
         provider["video_models"] = provider_view_video_models(provider, provider.get("video_models"))
@@ -27118,8 +26995,13 @@ async def provider_registry(request: Request):
 @app.get("/api/providers")
 async def api_providers(request: Request):
     # registry_presets：注册表里的供应商识别信息与默认模型（不含密钥），前端推荐卡片按 id 取用
-    # novai-cloud 是内置积分平台（不可在 API 设置里编辑），只在 /api/config 的下发视图里出现
-    visible = [p for p in public_api_providers() if p.get("id") != cloud_account.CLOUD_PROVIDER_ID]
+    # novai-cloud 是内置积分平台（不可在 API 设置里编辑），只在 /api/config 的下发视图里出现；
+    # 四个内置平台商业版不再展示，老用户磁盘数据仍保留（只在保存时回填，不在这里下发）
+    visible = [
+        p for p in public_api_providers()
+        if p.get("id") != cloud_account.CLOUD_PROVIDER_ID
+        and p.get("id") not in HIDDEN_BUILTIN_PROVIDER_IDS
+    ]
     if _is_admin_actor(request):
         return {"providers": visible, "registry_presets": public_registry_presets()}
     providers = [p for p in visible if p.get("id") == MEMBER_PROVIDER_ID]
@@ -27213,11 +27095,15 @@ async def save_providers(payload: List[ApiProviderPayload]):
         winner = primary_indices[-1]
         for i, p in enumerate(providers):
             p["primary"] = (i == winner)
+    # 设置页前端列表已不含这四个平台：把磁盘上被省略的条目补回，避免一次保存删掉老用户配置。
+    # 补回放在 primary 归一之后，保留原条目的 primary / 环境变量不动。
+    providers = preserve_hidden_builtin_providers(providers, load_api_providers())
     save_api_providers(providers)
     if env_updates:
         update_env_values(env_updates)
         reload_env_globals()   # 立即将最新 env 值同步回模块全局变量，无需重启
-    return {"providers": [public_provider(p) for p in providers]}
+    # 保存应答也按下发视图过滤：前端会用这里的列表替换本地 state，不能把隐藏平台又带回去
+    return {"providers": [public_provider(p) for p in providers if p.get("id") not in HIDDEN_BUILTIN_PROVIDER_IDS]}
 
 # --- 供应商协议/配置更新（内置更新包，按需增量合并；GET 无更新时 items=[] 而不是 404） ---
 class ProtocolUpdateApplyPayload(BaseModel):
