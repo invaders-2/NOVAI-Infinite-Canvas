@@ -454,7 +454,6 @@ onBeforeUnmount(() => {
                     :class="{ popular: !!packBadge(pack), disabled: !packAvailable(pack) }"
                     :aria-disabled="!packAvailable(pack) ? 'true' : undefined">
                     <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
-                    <div class="rc-clabel">{{ pack.label || '积分包' }}</div>
                     <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
                     <div class="rc-csub">到账 {{ formatCredits(pack.credits) }} 积分</div>
                     <div v-if="packHasEstimate(pack)" class="rc-cest">
@@ -486,7 +485,6 @@ onBeforeUnmount(() => {
                                 :class="{ popular: !!packBadge(pack), disabled: !packAvailable(pack) }"
                                 :aria-disabled="!packAvailable(pack) ? 'true' : undefined">
                                 <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
-                                <div class="rc-clabel">{{ pack.label || '积分包' }}</div>
                                 <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
                                 <div class="rc-csub">到账 {{ formatCredits(pack.credits) }} 积分</div>
                                 <div v-if="packHasEstimate(pack)" class="rc-cest">
@@ -732,7 +730,7 @@ onBeforeUnmount(() => {
 }
 .rc-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .rc-card.popular { box-shadow: var(--shadow-lift); }
-.rc-card.popular .rc-clabel { padding-right: 72px; }
+.rc-card.popular .rc-cprice { padding-right: 72px; }
 .rc-card.disabled {
     opacity: 0.56;
     box-shadow: var(--shadow-float);
@@ -748,9 +746,8 @@ onBeforeUnmount(() => {
     background: var(--accent); color: var(--on-accent);
     font: 500 11px/1.3 var(--font-sans);
 }
-.rc-clabel { font: 500 13px/1.3 var(--font-sans); color: var(--ink-3); }
 .rc-cprice {
-    margin: 14px 0 6px; font: 600 38px/1 var(--font-mono); letter-spacing: -0.03em;
+    margin: 0 0 6px; font: 600 38px/1 var(--font-mono); letter-spacing: -0.03em;
     display: flex; align-items: baseline; gap: 2px;
 }
 .rc-cprice .cur { font-size: 20px; font-weight: 500; color: var(--ink-3); }
