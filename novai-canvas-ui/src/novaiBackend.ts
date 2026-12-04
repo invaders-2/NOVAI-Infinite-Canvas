@@ -1,7 +1,7 @@
 import { hostRoot } from "./novaiBridgeRoot";
 import type { CanvasBackend, CanvasTask, ChatMessage, DepthModelStatus, EditRequest, GenEvent, GenRequest, GenResult, LoadedDoc, MattingModelStatus, SavedDoc, UpscaleResult, UpscaleRuntimeStatus } from "./canvas/canvas-next/backend/types";
 import { GenError } from "./canvas/canvas-next/backend/types";
-import { defaultParams, draftActive, draftFinalActive, draftFinalResolution, draftRes, gifFrameFieldsForRequest, mjVideoAnimateMode, mjVideoBatch, mjVideoInputError, mjVideoMotion, mjVideoSpec, mjVideoTier, mjVideoType, outputFormatForRequest, qualityForRequest, ratioWH, specFor, thinkingForRequest, VMODES, withGen, type GenOutput, type ImageParams, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./canvas/canvas-next/model";
+import { defaultParams, draftActive, draftFinalActive, draftFinalResolution, draftRes, gifFrameFieldsForRequest, imageResolutionTier, mjVideoAnimateMode, mjVideoBatch, mjVideoInputError, mjVideoMotion, mjVideoSpec, mjVideoTier, mjVideoType, outputFormatForRequest, qualityForRequest, ratioWH, specFor, thinkingForRequest, VMODES, withGen, type GenOutput, type ImageParams, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./canvas/canvas-next/model";
 import { emptyDoc, hasContent, readDoc, sanitizeDoc, type CanvasDoc, type CanvasNode, type NodeKind } from "./canvas/react-canvas/reactCanvasStore";
 import { queueLocalMirror } from "./canvas/canvas-next/localMirror";
 import { clampImageSize, clampMaiSize, indexModelCaps, mergeCapsReferenceCapability, modelCapsKey, modelCapsUi, type ModelCapsItem } from "./canvas/canvas-next/modelCaps";
@@ -53,17 +53,36 @@ const loadImageSize = (src: string) => new Promise<{ w: number; h: number } | nu
   im.src = src;
 });
 
-function errorText(data: any, fallback: string): string {
-  const detail = data?.detail ?? data?.error ?? data?.message;
+function detailText(detail: any): string {
   if (typeof detail === "string") return detail;
+  // FastAPI 422：detail 是 [{loc: ["body","prompt"], msg: "..."}]，把字段位置一起拼出来
+  if (Array.isArray(detail)) {
+    const rows = detail.map((item: any) => {
+      if (typeof item === "string") return item.trim();
+      const loc = Array.isArray(item?.loc) ? item.loc.filter((part: unknown) => part !== "body" && part !== "query" && part !== "path").map(String).join(".") : "";
+      const msg = String(item?.msg || item?.message || item?.detail || "").trim();
+      if (!msg) return "";
+      return loc ? loc + "：" + msg : msg;
+    }).filter(Boolean);
+    if (rows.length) return rows.join("；");
+  }
   if (detail && typeof detail.message === "string") return detail.message;
-  return fallback;
+  if (detail && typeof detail.error === "string") return detail.error;
+  return "";
+}
+
+function errorText(data: any, fallback: string): string {
+  return detailText(data?.detail ?? data?.error ?? data?.message) || fallback;
 }
 
 async function request(path: string, init?: RequestInit): Promise<any> {
   const response = await fetch(path, init);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new GenError(String(data?.detail?.error || data?.error || `HTTP_${response.status}`), errorText(data, `请求失败（${response.status}）`));
+  if (!response.ok) {
+    // 422 的 detail 是数组：拼上字段位置（msg + loc），别只显示「请求失败（422）」
+    const code = typeof data?.detail?.error === "string" ? data.detail.error : typeof data?.error === "string" ? data.error : `HTTP_${response.status}`;
+    throw new GenError(code, errorText(data, `请求失败（${response.status}）`));
+  }
   return data;
 }
 
@@ -285,17 +304,27 @@ function metaOf(canvas: Row): CanvasMeta {
   };
 }
 
-function imageSize(params: ImageParams): string {
-  // 原图比例：面板 / 引擎已按源图比例 + 尺寸档算好显式 WxH，直接用，不能再回落到 1:1
-  const sourceSize = String(params.sourceSize || "").trim();
-  if (/auto|自适应|source/i.test(params.ratio) && /^\d+x\d+$/.test(sourceSize)) return sourceSize;
-  // 量不到源图尺寸（远程素材 / 方案卡直接运行还没量过）：发 auto，让后端按参考图真实比例算，
-  // 别在这里硬塞一个 1:1 的像素尺寸 —— 那等于把「原图比例」改成了方图
+/**
+ * 图片请求的 size。
+ *   · 原图比例：一律发 auto，让后端按参考图真实比例算（不再把档位换算成长边像素，避免 3K → 4K 这类反推错误）；
+ *   · tierMode（caps 声明了分辨率档）：只发比例串，档位单独走 resolution 字段，后端按档位换算像素；
+ *   · 其它模型：保持老的「比例 × 档位长边」像素换算（服务商没有档位能力表，像素是唯一可行口径）。
+ */
+function imageSize(params: ImageParams, tierMode = false): string {
   if (/auto|自适应|source/i.test(params.ratio)) return "auto";
-  const long = /4k/i.test(params.size) ? 4096 : /2k/i.test(params.size) ? 2048 : 1024;
+  if (tierMode) return String(params.ratio || "").trim() || "auto";
+  const long = /8k/i.test(params.size) ? 8192 : /4k/i.test(params.size) ? 4096 : /3k/i.test(params.size) ? 3072 : /1\.5k/i.test(params.size) ? 1536 : /768sq/i.test(params.size) ? 768 : /0\.5k/i.test(params.size) ? 512 : /2k/i.test(params.size) ? 2048 : 1024;
   const ratio = /auto|自适应|source/i.test(params.ratio) ? "1:1" : params.ratio;
   const [w, h] = ratioWH(ratio, long);
   return `${w}x${h}`;
+}
+
+/** caps 声明的图片档位里找这一档（大小写不敏感），返回 caps 里的原始字符串；没有返回空串 */
+function capsImageTierValue(caps: ModelCapsItem | undefined, tier: string): string {
+  if (!caps || !Array.isArray(caps.resolutions) || !tier) return "";
+  const want = tier.trim().toUpperCase();
+  const hit = (caps.resolutions as unknown[]).find((item) => String(item ?? "").trim().toUpperCase() === want);
+  return hit === undefined ? "" : String(hit);
 }
 
 async function pollTask(taskId: string, path: "image" | "video", signal: AbortSignal, onEvent: (event: GenEvent) => void, estimate: number): Promise<Row> {
@@ -328,7 +357,7 @@ export function outputsFromTaskResult(kind: "image" | "video", taskId: string, r
   return rows.map((row: any) => ({ url: urlOf(row), frame: row?.poster || row?.thumbnail || undefined, dur: Number(row?.duration) || meta.dur, res: meta.res, meta: { model: meta.model || "", at, runId: taskId } })).filter((output: GenOutput) => output.url);
 }
 
-async function createImageTask(req: GenRequest | EditRequest, prompt: string, params: ImageParams, references: Row[], signal: AbortSignal, onEvent: (event: GenEvent) => void, sizeOverride?: string, countOverride?: number, caps?: ModelCapsItem): Promise<GenOutput[]> {
+async function createImageTask(req: GenRequest | EditRequest, prompt: string, params: ImageParams, references: Row[], signal: AbortSignal, onEvent: (event: GenEvent) => void, sizeOverride?: string, countOverride?: number, caps?: ModelCapsItem, resolution?: string): Promise<GenOutput[]> {
   const selected = splitModel(req.model?.id || "");
   // 质量档 / 先思考：只有用户在面板上明确选了才下发；不传 = 跟随上游默认
   const quality = qualityForRequest(params.quality);
@@ -364,16 +393,23 @@ async function createImageTask(req: GenRequest | EditRequest, prompt: string, pa
   const mjSpeed = isMidjourneyModel ? String(params.mj?.speed || "fast") : "";
   // 0 = 未指定，不发；只有面板上真选过数字才下发
   const mjStylize = isMidjourneyModel && typeof params.mj?.stylize === "number" ? params.mj.stylize : 0;
+  // SVG 上游强制 n=1；openai-video-proxy 一次只回一张 —— 请求里也按 1 发，别让面板 / 后端对不上
+  const svgOutput = !transparent && outputFormatForRequest(params.outputFormat) === "svg";
+  const proxyMode = req.model?.imageRequestMode === "openai-video-proxy";
+  const n = seriesImages || svgOutput || proxyMode ? 1 : Math.max(1, Math.floor(countOverride ?? (Number(params.count) || 1)));
   const body = {
     prompt: prompt || "编辑参考图片",
     provider_id: selected.provider,
     model: selected.model,
     size: sizeOverride || imageSize(params),
+    // 分辨率档位（caps 原样字符串）：后端按它换算像素，前端不再反推；没有档位能力的模型不发这个字段
+    ...(resolution ? { resolution } : {}),
     // 原图比例：把 auto 一起告诉后端 —— size 发成 auto 时它按参考图算；发成显式像素时它也不用再猜
     ...(/auto|自适应|source/i.test(params.ratio) ? { ratio: "auto" } : {}),
     // 张数上限由调用方按 caps 的 n_max 收（见 requestImageCount）；这里只兜底脏值，不再硬钳 4。
-    // 系列模式生效时上游要求 n 必须为 1（n>1 直接 400），张数由 series_images 决定
-    n: seriesImages ? 1 : Math.max(1, Math.floor(countOverride ?? (Number(params.count) || 1))),
+    // 系列模式生效时上游要求 n 必须为 1（n>1 直接 400），张数由 series_images 决定；
+    // SVG / openai-video-proxy 同样固定 1
+    n,
     reference_images: references,
     ...(skill ? { skill } : {}),
     ...(length ? { length } : {}),
@@ -413,6 +449,19 @@ export function createNovaiBackend(): CanvasBackend {
   let builtinCapsCache: Promise<Map<string, ModelCapsItem>> | null = null;
   let configCache: Promise<Row> | null = null;
   let capsCache: Promise<Map<string, ModelCapsItem>> | null = null;
+  /** caps 这次没拿到（超时 / 请求失败）：面板据此标「能力未校验」，后台请求拿到后触发重载 */
+  let capsStale = false;
+  /** caps 请求失败 / 空响应时的一次性异步重试（不让首屏等；重试回来会触发重载） */
+  let capsRetry = 0;
+  const capsListeners = new Set<() => void>();
+  /** caps 后到：作废模型列表缓存并通知上层重载（面板的「能力未校验」标记随之消失） */
+  const notifyCaps = () => { modelCache = null; for (const cb of [...capsListeners]) { try { cb(); } catch { /* 单个订阅者失败不影响其它 */ } } };
+  /** 能力表失败后延迟重试一次（只重试一次，避免接口长期 404 时无限打） */
+  const scheduleCapsRetry = () => {
+    if (capsRetry >= 1) return;
+    capsRetry += 1;
+    setTimeout(() => { capsCache = null; void loadCaps(); }, 1500);
+  };
 
   const config = () => {
     // config 失败 = 这次拿到的平台 / 模型清单不可信：两份 caps 缓存（默认 + include_builtin）一起丢掉，
@@ -421,19 +470,33 @@ export function createNovaiBackend(): CanvasBackend {
     return configCache;
   };
 
-  /** 后端权威模型规格：best-effort，失败/404/超时都返回空表；缓存与 config 一起失效 */
+  /**
+   * 后端权威模型规格：best-effort，但超时不再「整轮退回按名字猜」——
+   * 超过 1 秒先把空表交给模型列表（不让首屏等），原请求继续在后台跑；
+   * 拿到真数据后替换缓存、作废模型列表并通知面板重载（capsStale 控制「能力未校验」标记）。
+   */
   const loadCaps = (): Promise<Map<string, ModelCapsItem>> => {
     if (capsCache) return capsCache;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), MODEL_CAPS_TIMEOUT_MS);
-    capsCache = fetch("/api/model-caps", { signal: controller.signal, headers: { Accept: "application/json" } })
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const slow = new Promise<Map<string, ModelCapsItem>>((resolve) => {
+      timer = setTimeout(() => { capsStale = true; resolve(new Map()); }, MODEL_CAPS_TIMEOUT_MS);
+    });
+    const fresh = fetch("/api/model-caps", { headers: { Accept: "application/json" } })
       .then(async (response) => {
-        if (!response.ok) return new Map<string, ModelCapsItem>();
+        if (!response.ok) { capsStale = true; scheduleCapsRetry(); return new Map<string, ModelCapsItem>(); }
         const data = await response.json().catch(() => ({}));
-        return indexModelCaps(data?.items);
+        const map = indexModelCaps(data?.items);
+        if (map.size) {
+          capsStale = false;
+          capsRetry = 0;
+          capsCache = Promise.resolve(map);
+          notifyCaps();
+        } else { capsStale = true; scheduleCapsRetry(); }
+        return map;
       })
-      .catch(() => new Map<string, ModelCapsItem>())
-      .finally(() => clearTimeout(timer));
+      .catch(() => { capsStale = true; scheduleCapsRetry(); return new Map<string, ModelCapsItem>(); })
+      .finally(() => { if (timer) clearTimeout(timer); });
+    capsCache = Promise.race([fresh, slow]);
     return capsCache;
   };
 
@@ -773,6 +836,7 @@ export function createNovaiBackend(): CanvasBackend {
         const capsPromise = loadCaps();
         const cfg = await config();
         const caps = await capsPromise;
+        const capsStaleNow = capsStale && caps.size === 0;
         const out: ModelSpec[] = [];
         const seen = new Set<string>();
         const providers = (Array.isArray(cfg.api_providers) ? cfg.api_providers : []).filter((provider: Row) => {
@@ -789,8 +853,11 @@ export function createNovaiBackend(): CanvasBackend {
             for (const value of models) {
               const name = String(value || "").trim();
               const id = modelId(providerId, name);
-              if (!name || seen.has(id)) continue;
-              seen.add(id);
+              // 同一个模型可能同时登记在 image_models 和 video_models：去重 key 必须带 kind，
+              // 否则后一个类型被吞掉，视频 / 图片节点里根本选不到它
+              const dedupe = kind + "::" + id;
+              if (!name || seen.has(dedupe)) continue;
+              seen.add(dedupe);
               // 音频也要接 audio_ref_max：caps 里 kind=audio 的条目前端同样要翻成 maxRefs
               const hasCaps = kind === "image" || kind === "video" || kind === "audio";
               const capsItem = hasCaps ? caps.get(modelCapsKey(providerId, name)) : undefined;
@@ -806,7 +873,12 @@ export function createNovaiBackend(): CanvasBackend {
               const ui = capsUi || (kind === "image" ? officialImageUi(name) : null);
               // 模型强度档位的真值源：/api/config 里 provider.model_caps[模型名].think（后端没下发 = 不支持，面板不给入口）
               const think = kind === "text" ? provider?.model_caps?.[name]?.think : undefined;
-              out.push(specFor({ configId: id, label: name, vendor: String(provider.name || providerId), kind, local: /local|ollama|comfy|本机/i.test(providerId), think, vision: kind === "text" && /vl|vision|gemini|gpt-4o|gpt-5|claude|qwen/i.test(name), ui, specSource: ui ? "spec" : undefined }));
+              const spec = specFor({ configId: id, label: name, vendor: String(provider.name || providerId), kind, local: /local|ollama|comfy|本机/i.test(providerId), think, vision: kind === "text" && /vl|vision|gemini|gpt-4o|gpt-5|claude|qwen/i.test(name), ui, specSource: ui ? "spec" : undefined });
+              // 平台生图模式（/api/config 的 provider.image_request_mode）：openai-video-proxy 时很多参数被后端忽略，面板据此隐藏
+              if (kind === "image" && provider.image_request_mode) spec.imageRequestMode = String(provider.image_request_mode).trim().toLowerCase();
+              // caps 这次超时 / 失败：按名字猜出来的参数标「能力未校验」，后台拿到真 caps 后触发重载
+              if (capsStaleNow && !capsUi && !ui) spec.capsUnverified = true;
+              out.push(spec);
             }
           }
         }
@@ -815,10 +887,11 @@ export function createNovaiBackend(): CanvasBackend {
         //    （或用户从清单里删过）时，这些模型只有参数没有入口，这里补上让节点编辑器选得到。
         // ② 用户在下拉「全部可用模型」里挑的上游模型（modelExtras，本机记录，删掉即还原）。
         const providerById = new Map(providers.map((provider: Row) => [String(provider.id || "comfly"), provider]));
-        const knownLower = new Set(out.map((model) => model.id.toLowerCase()));
+        // 去重 key 带 kind：同一模型同时在 image / video 清单里时两个类型都要保留入口
+        const knownLower = new Set(out.map((model) => model.kind + "::" + model.id.toLowerCase()));
         const appendCandidate = (provider: Row, providerId: string, kind: "image" | "video", name: string, capsItem?: ModelCapsItem) => {
           const id = modelId(providerId, name);
-          if (knownLower.has(id.toLowerCase())) return undefined;
+          if (knownLower.has(kind + "::" + id.toLowerCase())) return undefined;
           const vendor = String(provider.name || providerId);
           let ui = modelCapsUi(kind, capsItem);
           if (ui) {
@@ -828,7 +901,8 @@ export function createNovaiBackend(): CanvasBackend {
             ui = mergeCapsReferenceCapability(kind, ui, { ...guessed, ...(official || {}) });
           }
           const spec = specFor({ configId: id, label: name, vendor, kind, ui, specSource: ui ? "spec" : "guess" });
-          knownLower.add(id.toLowerCase());
+          if (kind === "image" && provider.image_request_mode) spec.imageRequestMode = String(provider.image_request_mode).trim().toLowerCase();
+          knownLower.add(kind + "::" + id.toLowerCase());
           out.push(spec);
           return spec;
         };
@@ -857,8 +931,12 @@ export function createNovaiBackend(): CanvasBackend {
       modelCache.catch(() => { modelCache = null; });
       return modelCache;
     },
+    onCapsUpdated(cb) {
+      capsListeners.add(cb);
+      return () => { capsListeners.delete(cb); };
+    },
     onModelsChanged(cb) {
-      const invalidate = () => { modelCache = null; configCache = null; capsCache = null; builtinCapsCache = null; cb(); };
+      const invalidate = () => { modelCache = null; configCache = null; capsCache = null; builtinCapsCache = null; capsStale = false; capsRetry = 0; cb(); };
       const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("studio-api") : null;
       channel?.addEventListener("message", invalidate);
       window.addEventListener("message", invalidate);
@@ -922,9 +1000,17 @@ export function createNovaiBackend(): CanvasBackend {
         const prompt = promptForModel(req.model, req.resolvedPrompt);
         const selected = splitModel(req.model.id);
         const capsItem = await capsItemFor(selected.provider, selected.model);
-        const size = await requestImageSize(req.model, imageSize(req.params as ImageParams));
-        const n = await requestImageCount(req.model, (req.params as ImageParams).count);
-        return { outputs: await createImageTask(req, prompt, req.params as ImageParams, refs.filter((ref) => ref.kind === "image"), signal, onEvent, size, n, capsItem) };
+        const imageParams = req.params as ImageParams;
+        // 档位直发：面板选的是 caps 的哪一档就发哪一档（"0.5K"/"768SQ"/1.5K/3K/8K 都原样），不再换算成长边像素；
+        // 精确像素模型（GPT-Image / mai 的 exact_size_pair）仍要像素，不能只发比例串
+        const tier = imageResolutionTier(imageParams);
+        const capsRow = capsItem as (ModelCapsItem & { exact_size?: unknown }) | undefined;
+        const needsPixels = capsRow?.exact_size === true || capsItem?.exact_size_pair === true || Math.floor(Number(capsItem?.min_side)) > 0;
+        const capsTier = needsPixels ? "" : capsImageTierValue(capsItem, tier);
+        const tierMode = !!capsTier;
+        const size = tierMode ? imageSize(imageParams, true) : await requestImageSize(req.model, imageSize(imageParams));
+        const n = await requestImageCount(req.model, imageParams.count);
+        return { outputs: await createImageTask(req, prompt, imageParams, refs.filter((ref) => ref.kind === "image"), signal, onEvent, size, n, capsItem, tierMode ? capsTier : undefined) };
       }
       if (req.kind === "video") {
         const selected = splitModel(req.model.id);
@@ -987,9 +1073,15 @@ export function createNovaiBackend(): CanvasBackend {
           provider_id: selected.provider,
           model: selected.model,
           ...(videoModeApi ? { mode: videoModeApi } : {}),
-          duration: params.dur,
-          aspect_ratio: params.ratio,
+          // 时长档缺失（caps 没声明 durations）= 由模型决定：请求里不带 duration，底栏也显示「自动」
+          ...((req.model.durs || []).length ? { duration: params.dur } : {}),
+          // 比例为空（caps.ratios=()）= 模型没有画幅字段：不发 aspect_ratio，免得把空串塞给上游
+          ...(String(params.ratio || "").trim() ? { aspect_ratio: params.ratio } : {}),
           ...(declaresResolution ? { resolution: draftStage ? draftRes(params, req.model) : params.res } : {}),
+          // 固定种子 / 水印：只有 caps 声明了能力位的模型才带
+          ...(req.model.seed && params.seed !== undefined && params.seed !== null && String(params.seed).trim() !== "" ? { seed: Math.floor(Number(params.seed)) } : {}),
+          // 水印：开 = 明确发 true；关 = 发 false（MiniMax-H3 在 1080P 下连 false 都不许带，用分辨率避让）
+          ...(req.model.watermark ? (params.watermark === true ? { watermark: true } : /^1080/i.test(String(params.res || "")) ? {} : { watermark: false }) : {}),
           images: refs.filter((ref) => ref.kind === "image"),
           videos: refs.filter((ref) => ref.kind === "video").map((ref) => ({ url: ref.url, role: ref.role })),
           audios: refs.filter((ref) => ref.kind === "audio").map((ref) => ref.url),
@@ -1003,20 +1095,28 @@ export function createNovaiBackend(): CanvasBackend {
           ...(req.canvasId ? { canvas_id: req.canvasId } : {}),
           ...(req.nodeId ? { node_id: req.nodeId } : {}),
         };
-        let task: Row;
-        let result: Row;
+        // 次数（caps.times）：真正按次数循环发请求，不依赖后端认不认 times 字段；成片 / MJ 视频不循环（各自有自己的批次概念）
+        const allowedTimes = (req.model.times || []).filter((n) => Number.isFinite(Number(n)) && Number(n) >= 1).map(Number);
+        const wantedTimes = Math.max(1, Math.floor(Number(params.times) || 1));
+        const copies = mjVideo || draftFinal || !allowedTimes.includes(wantedTimes) ? 1 : wantedTimes;
+        let result: Row = {};
+        let lastTaskId = "";
+        const outputs: GenOutput[] = [];
         try {
-          task = await request("/api/canvas-video?async=1", { ...jsonBody(body), signal });
-          if (!task.task_id) throw new GenError("NO_TASK", "视频任务没有返回任务 ID");
-          onEvent({ type: "started", runId: String(task.task_id) });
-          result = await pollTask(String(task.task_id), "video", signal, onEvent, req.model.secs || 120);
+          for (let copy = 0; copy < copies; copy++) {
+            const task = await request("/api/canvas-video?async=1", { ...jsonBody(body), signal });
+            if (!task.task_id) throw new GenError("NO_TASK", "视频任务没有返回任务 ID");
+            lastTaskId = String(task.task_id);
+            onEvent({ type: "started", runId: lastTaskId });
+            result = await pollTask(String(task.task_id), "video", signal, onEvent, req.model.secs || 120);
+            outputs.push(...outputsFromTaskResult("video", String(task.task_id), result, { model: req.model.name, dur: params.dur, res: draftStage ? draftRes(params, req.model) : params.res }));
+          }
         } catch (error) {
           if (mjVideo) throw mjVideoError(error);
           if (draftFinal) throw draftFinalError(error);
           if (draftStage) throw draftStageError(error);
           throw error;
         }
-        const outputs = outputsFromTaskResult("video", String(task.task_id), result, { model: req.model.name, dur: params.dur, res: draftStage ? draftRes(params, req.model) : params.res });
         // 草稿任务 id 只认后端返回体的 task_id（不是画布任务 id）；出成片时原样发回
         const draftTaskId = draftStage ? String(result?.task_id || "").trim() : "";
         const withDraft = draftTaskId ? outputs.map((output) => ({ ...output, draftTaskId })) : outputs;
@@ -1029,15 +1129,22 @@ export function createNovaiBackend(): CanvasBackend {
           }
           throw new GenError("NO_OUTPUT", "生成结果缺少视频地址");
         }
-        return { outputs: withDraft, runId: String(task.task_id) };
+        return { outputs: withDraft, runId: lastTaskId };
       }
       const selected = splitModel(req.model.id);
       const params = req.params as any;
-      const tts = /tts|speech|voice|gpt-audio|audio-preview/i.test(selected.model);
+      const tts = /tts|speech|voice|gpt-audio|audio-preview/i.test(selected.model) || (req.model.kinds || []).some((item) => /tts|speech|配音|voice/i.test(String(item || "")));
       const endpoint = tts ? "/api/canvas-tts" : "/api/canvas-audio";
+      // 音色：caps 的 voices 第一项作默认（不再写死 alloy）；模型没声明时交给后端默认
+      const voices = (req.model.voices || []).map((item) => String(item || "").trim()).filter(Boolean);
+      const voice = String(params.voice || "").trim() || voices[0] || "";
+      // 时长：caps 没声明就由模型决定（不发字段）；flowmusic 认后端 CanvasAudioRequest.length，其它音乐模型认 duration
+      const dur = Number.parseInt(String(params.dur ?? ""), 10);
+      const seconds = Number.isFinite(dur) && dur > 0 ? dur : 0;
+      const flowMusic = /flowmusic/i.test(selected.model);
       const payload = tts
-        ? { input: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, voice: "alloy", response_format: "wav" }
-        : { prompt: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, custom: params.kind === "音乐", instrumental: false, duration: Number.parseInt(params.dur) || null };
+        ? { input: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, ...(voice ? { voice } : {}), response_format: "wav" }
+        : { prompt: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, custom: params.kind === "音乐", instrumental: false, ...(seconds ? (flowMusic ? { length: seconds } : { duration: seconds }) : {}) };
       const result = await request(endpoint, { ...jsonBody(payload), signal });
       const outputs = (Array.isArray(result.audios) ? result.audios : []).map((row: any) => ({ url: urlOf(row), dur: Number(row?.duration) || undefined, meta: { model: req.model.name, at: Date.now() } })).filter((output: GenOutput) => output.url);
       if (!outputs.length) throw new GenError("NO_OUTPUT", "生成结果缺少音频地址");

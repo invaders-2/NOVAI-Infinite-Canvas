@@ -215,6 +215,8 @@ export interface CanvasBackend {
   listModels(): Promise<ModelSpec[]>;
   /** 模型目录失效信号（设置页增删 / 启停 / 改名模型后）。实现方在缓存作废时回调，返回取消订阅函数。 */
   onModelsChanged?(cb: () => void): () => void;
+  /** 能力表（/api/model-caps）后到：首屏超时先按名字猜，后台拿到真数据后回调让上层重载 */
+  onCapsUpdated?(cb: () => void): () => void;
   loadDoc(canvasId: string): Promise<LoadedDoc>;
   readAuthoritativeDoc?(canvasId: string): Promise<LoadedDoc>;
   saveDoc(canvasId: string, doc: CanvasDoc, baseVersion: number | null): Promise<SavedDoc>;

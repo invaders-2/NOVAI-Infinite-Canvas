@@ -12,7 +12,7 @@ import type { CanvasDoc, CanvasEdge, CanvasNode } from "../react-canvas/reactCan
 import type { CanvasBackend } from "./backend/types";
 import { resolveModelForParams } from "./agent/modelResolve";
 import { changedCount, mergeDocByNode } from "./docMerge";
-import { genOf, isGenKind, newNode, outOf, pinMissingModelIds, uid, withGen, type AnyParams, type GenData, type GenKind, type ModelSpec } from "./model";
+import { clampParams, genOf, isGenKind, newNode, outOf, pinMissingModelIds, uid, withGen, type AnyParams, type GenData, type GenKind, type ModelSpec } from "./model";
 import { resumeCanvasTasks } from "./engine";
 import { refitNodeBox } from "./mediaFit";
 import { declaredRatio, wantedRatio } from "./originalRatio";
@@ -142,6 +142,7 @@ export class CanvasStore {
   private toastTimers = new Set<ReturnType<typeof setTimeout>>();
   private toastSeq = 0;
   private modelOff: (() => void) | null = null;
+  private capsOff: (() => void) | null = null;
 
   constructor(backend: CanvasBackend, canvasId: string, name = "未命名画布") {
     this.backend = backend;
@@ -199,6 +200,8 @@ export class CanvasStore {
     this.watchModelDirectory();
     // 旧画布：模型列表到了之后，把缺 model / model 失效的节点一次性写死（不提示、不进撤销）
     this.migrateMissingModelIds();
+    // 模型清单刷新后按新规格重算一次参数（档位 / 次数 / 种子这些只属于当前模型）
+    this.reclampParams();
     if (loaded.error) this.toast(`画布已从本机副本打开（${loaded.error}）`);
     if (loaded.migrated) this.toast("这张画布来自旧版本，已按新格式打开；原始内容保留了备份");
     // 离开画布时后端任务可能还在跑：载入后按节点上记着的 taskId 接上（后台跑，不挡首屏）
@@ -206,14 +209,40 @@ export class CanvasStore {
   }
   /** 设置页增删 / 启停模型后，后端作废缓存并通知；这里只重拉下拉用的 models，文档与撤销栈不动。 */
   private watchModelDirectory() {
-    if (this.modelOff || typeof this.backend.onModelsChanged !== "function") return;
-    this.modelOff = this.backend.onModelsChanged(() => { void this.reloadModels(); });
+    if (!this.modelOff && typeof this.backend.onModelsChanged === "function") this.modelOff = this.backend.onModelsChanged(() => { void this.reloadModels(); });
+    // 能力表首屏超时先按名字猜；后台拿到真 caps 后重载模型并重算现有节点的参数（不再停在猜测值上）
+    if (!this.capsOff && typeof this.backend.onCapsUpdated === "function") this.capsOff = this.backend.onCapsUpdated(() => { void this.reloadModels(); });
   }
   async reloadModels() {
     const models = await this.backend.listModels().catch(() => this.state.models);
     this.set({ models });
     // 打开时模型列表还是空的，等它异步回来后再补跑一次迁移（幂等，已写死的不动）
     this.migrateMissingModelIds();
+    // 模型清单刷新 / 能力表后到 / 迁移改模型之后，按新规格把现有节点的参数再收一遍，别停在旧模型的档位上
+    this.reclampParams();
+  }
+
+  /**
+   * 对文档里所有生成节点跑一次 clampParams（清单刷新 / 迁移后用）：
+   * 档位 / 比例 / 时长 / 次数 / 种子 / 音色这些只属于当前模型的值按新规格收敛；没有变化不动文档、不产生撤销。
+   */
+  reclampParams(): boolean {
+    if (this.disposed || !this.state.models.length) return false;
+    let changed = false;
+    const nodes = this.state.doc.nodes.map((n) => {
+      if (!isGenKind(n.kind)) return n;
+      const g = genOf(n);
+      const m = this.modelOf(n);
+      if (!m) return n;
+      const next = clampParams(n.kind, g.params, m);
+      if (JSON.stringify(next) === JSON.stringify(g.params)) return n;
+      changed = true;
+      return withGen(n, { params: next });
+    });
+    if (!changed) return false;
+    this.set({ doc: { ...this.state.doc, nodes } });
+    this.scheduleSave();
+    return true;
   }
 
   /**
@@ -347,6 +376,7 @@ export class CanvasStore {
     if (this.disposeFlight) return this.disposeFlight;
     this.disposed = true;
     this.modelOff?.(); this.modelOff = null;
+    this.capsOff?.(); this.capsOff = null;
     for (const timer of this.toastTimers) clearTimeout(timer);
     this.toastTimers.clear();
     this.listeners.clear();

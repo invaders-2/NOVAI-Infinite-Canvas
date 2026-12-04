@@ -12,7 +12,7 @@ import { mentionable, mentionedIds, remapMention, unmentionedInputs } from "../m
 import { PromptEditor } from "./PromptEditor";
 import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, type RunOpts } from "../engine";
 import { mjHdAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
-import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
+import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -88,13 +88,26 @@ export function SelectionUI() {
     const tbEl = tbRef.current, gpEl = gpRef.current, srEl = srRef.current;
     if (!node || (!tbEl && !gpEl)) return;
     const sr = ctl.rect(); const a = ctl.toScreen(node.x, node.y), b = ctl.toScreen(node.x + node.w, node.y + 24 + node.h);
-    const cx = (a.x + b.x) / 2 - sr.left; let tb: { left: number; top: number } | null = null, gp: { left: number; top: number } | null = null;
+    const cx = (a.x + b.x) / 2 - sr.left; let tb: { left: number; top: number } | null = null, gp: { left: number; top: number; width?: number } | null = null;
     // 左侧竖排工具栏（#lb）所在的高度范围内，浮层不压到它上面：左边界让到工具栏右侧
     const lb = (tbEl || gpEl)?.closest(".cn-root")?.querySelector("#lb")?.getBoundingClientRect();
     const minLeft = (top: number, h: number) => (lb && lb.width && top < lb.bottom - sr.top && top + h > lb.top - sr.top ? Math.max(8, lb.right - sr.left + 8) : 8);
     if (tbEl) { const tw = tbEl.offsetWidth, th = tbEl.offsetHeight; const ty = a.y - sr.top - 60; const top = Math.max(8, ty); tb = ty > sr.height - 60 || b.y < sr.top ? { left: -9999, top: -9999 } : { left: clamp(cx - tw / 2, minLeft(top, th), sr.width - tw - 8), top }; }
     const srH = srEl ? srEl.offsetHeight + 10 : 0; let strip: { left: number; top: number; width: number } | null = null;
-    if (gpEl) { const gw = gpEl.offsetWidth, gh = gpEl.offsetHeight; let top = b.y - sr.top + 14 + srH; const safeB = gpEl.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */ if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB); gp = { left: clamp(cx - gw / 2, minLeft(top, gh), sr.width - gw - 8), top }; if (srEl) strip = { left: gp.left, top: gp.top - srH, width: gw }; }
+    if (gpEl) {
+      const gh = gpEl.offsetHeight;
+      // 宽度按容器（#stage）算：左侧竖排工具栏会让 left 至少让到它右边，居中后再把宽度收进剩余空间，
+      // 否则窄屏 / 助手面板打开时 right 会越出 #stage 被 overflow:hidden 裁掉，发送键点不到
+      const natural = Math.min(640, Math.max(280, sr.width - 16));
+      let width = natural;
+      let top = b.y - sr.top + 14 + srH;
+      const safeB = gpEl.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */
+      if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB);
+      let left = clamp(cx - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
+      if (left + width > sr.width - 8) width = Math.max(240, sr.width - left - 8);
+      gp = { left, top, ...(width < natural ? { width } : {}) };
+      if (srEl) strip = { left, top: top - srH, width };
+    }
     setBox(tbEl, tb); setBox(gpEl, gp); setBox(srEl, strip);
   };
   useLayoutEffect(() => { applyRef.current(); });
@@ -509,11 +522,31 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const warns: string[] = [];
   if (!m) warns.push(`还没有可用的${TYPE_LABEL[kind]}模型，请在 设置 › 模型 里添加。`);
   if (m && kind === "image" && imgIns.length && !m.i2i) warns.push(`${m.name} 不支持参考图，${imgIns.length} 张图片输入不会发送。`);
-  else if (m && kind === "image" && imgIns.length > (m.maxRefs || 0)) warns.push(`${m.name} 最多接收 ${m.maxRefs} 张参考图，按连线顺序只发送前 ${m.maxRefs} 张。`);
+  else if (m && kind === "image" && imgIns.length > (m.maxRefs || 0)) warns.push(m.refsInferred
+    ? `${m.name} 的参考图上限服务商没有声明（按名字估 ${m.maxRefs} 张）：本次按最保守的 ${m.maxRefs} 张发送，超出部分不会带。`
+    : `${m.name} 最多接收 ${m.maxRefs} 张参考图，按连线顺序只发送前 ${m.maxRefs} 张。`);
   if (m && kind === "text" && imgIns.length && !m.vision) warns.push(`${m.name} 不读图片，${imgIns.length} 张图片输入会被忽略。`);
   if (kind === "video") { const vp = p as VideoParams; if (["视频编辑", "视频延长", "参考视频生视频"].includes(vp.mode) && !ins.some((x) => x.node.kind === "video") && !tables.length && !(m && mentionedIds(g.prompt).has(node.id) && selfInputRole(kind, p, m, imgIns.length))) warns.push(`「${vp.mode}」需要连入一段视频。`); if (vp.mode === "数字人" && !(imgIns.length && ins.some((x) => x.node.kind === "audio"))) warns.push("「数字人」需要 1 张人像和 1 段音频。"); if (imgIns.length && vp.mode === "文生视频") warns.push("当前是文生视频，图片输入不会发送。切到「首帧」可以用上第 1 张图。"); if (m?.mjVideo && !imgIns.length) warns.push("Midjourney 图生视频需要一张首帧图：把一张图片连到「首帧」（文档不支持文生视频）。"); }
   // 音频节点的输入现在会带一条「来源」连线（媒体节点再生成时自己也是输入），但音频模型还不收音频 / 图片参考
   if (kind === "audio" && ins.some((x) => x.node.kind !== "text" && x.node.kind !== "table")) warns.push("音频模型还不支持把音频 / 图片输入当参考：这条连线只表示来源，不会随请求发送。");
+  // 视频参考图上限：只认 caps 的 ref_max；没声明时给保守值并明确说「未声明」，不能把按名字猜的 2 张说成已验证
+  if (kind === "video" && m) {
+    const vpRef = p as VideoParams;
+    const refCap = Math.floor(Number(m.imageRefMax ?? m.maxRefs ?? 0)) || 0;
+    if (vpRef.mode === "参考生视频" && imgIns.length > refCap && refCap > 0) {
+      warns.push(m.refsInferred
+        ? `${m.name} 没有声明参考图上限（按保守值 ${refCap} 张）：当前方式最多接收 ${refCap} 张，超出的 ${imgIns.length - refCap} 张不会发送。`
+        : `当前方式最多接收 ${refCap} 张参考图，超出的 ${imgIns.length - refCap} 张不会发送。`);
+    } else if (vpRef.mode === "参考生视频" && m.refsInferred && imgIns.length) {
+      warns.push(`参考图上限未校验（服务商未声明），面板按保守值 ${refCap} 张发送；实际以服务端为准。`);
+    } else if (vpRef.mode === "首帧" && imgIns.length > 1) {
+      warns.push("「首帧」方式只用第 1 张图，其余参考图不会发送；要发多张请切到「参考生视频」。");
+    } else if (vpRef.mode === "首尾帧" && imgIns.length > 2) {
+      warns.push("「首尾帧」方式只用前 2 张图，其余参考图不会发送。");
+    }
+  }
+  // openai-video-proxy：后端只转提示词 + 画幅 + 参考图，其它参数一律被忽略，面板据此隐藏
+  if (kind === "image" && m?.imageRequestMode === "openai-video-proxy") warns.push("当前平台生图走 openai-video-proxy 代理：只发送提示词 + 画幅 + 参考图（≤6 张），质量 / 背景 / 输出格式 / 风格 / 摄影机 / 联网 / 张数会被后端忽略，这些入口已隐藏。");
   // 提示词里 @ 了本节点，但当前模型 / 生成方式不收自己这条结果：说清楚，别让人以为发了
   if (m && (kind === "image" || kind === "video") && mentionedIds(g.prompt).has(node.id)) {
     const live = ins.filter((x) => !ignored.has(x.edge.id));
@@ -530,8 +563,11 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   }
 
   const set = (patch: Partial<typeof p>) => store.patchGen(node.id, (gg) => ({ params: { ...gg.params, ...patch } as typeof p }));
-  const send = () => { commitPrompt(draft); if (beforeSend && !beforeSend()) return; if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return; runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); }); };
-  const est = m ? (kind === "image" ? `约 ${m.secs * ((p as ImageParams).count || 1)}s` : `约 ${m.secs}s`) : "";
+  const send = () => {
+    // 视频只连图、没有提示词：后端 422，前端先说清楚（表格批量有自己的行提示词，不拦）
+    if (kind === "video" && !draft.trim() && !tables.length && !promptOnlyModel(m)) { store.toast("视频需要一句提示词"); return; }
+    commitPrompt(draft); if (beforeSend && !beforeSend()) return; if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return; runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); }); };
+  const est = m ? (kind === "image" ? `约 ${m.secs * ((p as ImageParams).count || 1)}s` : kind === "video" ? `约 ${m.secs * Math.max(1, Math.floor(Number((p as VideoParams).times) || 1))}s` : `约 ${m.secs}s`) : "";
 
   // 输入芯片拖动排序
   const chipDrag = useRef<{ moved: boolean } | null>(null);
@@ -579,6 +615,10 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     // （第 2 张图按 last_frame 发 end_url，后端自动升级 start_end_* 档位）
     const mjVideo = m?.mjVideo || null;
     const hasLast = (m?.modes || []).includes("首尾帧") || mjVideo?.supportsEndFrame === true;
+    // 比例 / 时长 / 次数：caps 没声明对应档位就不渲染那一项（不显示假值，也不发空字段）
+    const vRatioOptions = videoRatioOptions(m, vp.mode);
+    const hasDurationTiers = (m?.durs || []).length > 0;
+    const timesChoices = (m?.times || []).map(Number).filter((n) => Number.isFinite(n) && n > 1);
     // 首/尾帧只放模式真正指定成帧的图片（rolesFor 按生成方式给角色）；其它连进来的图片和视频
     // 都当作普通输入，在首尾帧旁边以缩略图列出，不再顶替帧位。
     const first = imgs.find((x) => roles.get(x.edge.id) === "first_frame");
@@ -624,8 +664,8 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         {slot("first", "首帧", first)}
         {hasLast ? <><button className="vp-swap tipB" data-p="vswap" data-fram-swap data-tip="交换首尾帧" disabled={busy || !first || !last} onClick={swap}><Icon name="branch" size="xs" /></button>{slot("last", "尾帧", last)}</> : null}
         {/* 连进来的图片 / 视频：在首尾帧旁边以缩略图列出（视频带播放角标），点一下定位到画布节点 */}
-        {others.map((x) => { const src = srcOf(x.node); return (
-          <button key={x.edge.id} className="vp-thumb has vp-in" data-in={x.edge.id} aria-label={title(x.node)} disabled={busy}
+        {others.map((x) => { const src = srcOf(x.node); const dropped = ignored.has(x.edge.id); return (
+          <button key={x.edge.id} className={"vp-thumb has vp-in" + (dropped ? " ignored" : "")} data-in={x.edge.id} data-dropped={dropped ? "1" : undefined} aria-label={dropped ? `「${title(x.node)}」超出当前方式的参考上限，这次不会发送` : title(x.node)} disabled={busy} title={dropped ? "超出参考上限，这次不会发送" : undefined}
             onClick={() => { peekOff(); ctl.focusNode(x.node.id); }}
             onPointerEnter={(e) => peekOn(x.node.id, e.currentTarget)} onPointerLeave={peekOff}>
             {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
@@ -654,21 +694,20 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         <button className="vp-model" data-p="model" onClick={(e) => paramPop(ctl, node, "model", e.currentTarget)} title={m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}>{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}</button>
         <span className="vp-between" />
         {promptOnly
-          ? ((m?.ratios || []).length ? <button className="vp-vals" data-p="vratio" disabled={busy} title="比例：点开调整（该模型只返回提示词）" onClick={(e) => paramPop(ctl, node, "vratio", e.currentTarget)}><span data-vval="ratio">{videoRatioLabel(vp.ratio)}</span></button> : null)
+          ? (vRatioOptions.length ? <button className="vp-vals" data-p="vratio" disabled={busy} title="比例：点开调整（该模型只返回提示词）" onClick={(e) => paramPop(ctl, node, "vratio", e.currentTarget)}><span data-vval="ratio">{videoRatioLabel(vp.ratio)}</span></button> : null)
           : <button className="vp-vals" data-p="vset" disabled={busy} title={m ? `${m.name} 的参数：点开调整` : "还没有可用的视频模型"} onClick={(e) => paramPop(ctl, node, "vset", e.currentTarget)}>
           <span data-vval="mode">{vp.mode}</span>
-          <i>·</i>
-          <span data-vval="ratio">{videoRatioLabel(vp.ratio)}</span>
+          {vRatioOptions.length ? <><i>·</i><span data-vval="ratio">{videoRatioLabel(vp.ratio)}</span></> : null}
           <i>·</i>
           <span data-vval="res">{draftActive(vp, m) ? `草稿 ${draftResolution(m)}` : videoResLabel(vp.res)}</span>
           <i>·</i>
-          <span data-vval="dur">{videoDurLabel(vp.dur)}</span>
+          <span data-vval="dur">{hasDurationTiers ? videoDurLabel(vp.dur) : "自动"}</span>
         </button>}
         <span className="grow" />
         {promptOnly ? null : <button className={"vp-audio tipT" + (vp.sound ? " on" : "")} data-p="vaudio" data-tip={vp.sound ? "音频：开" : "音频：关"} disabled={busy || !m?.audio} onClick={() => set({ sound: !vp.sound })}><Icon name="audio" size="s" /></button>}
         <button className="vp-audio" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => togglePromptPresets(ctl, node.id, e.currentTarget)}><AiContentGeneratorIcon size={14} /></button>
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="vp-audio opt" />
-        {promptOnly ? null : <button className="vp-times tnum" data-p="vtimes" disabled={busy || !m || (m.times || [1]).length < 2} onClick={(e) => paramPop(ctl, node, "vtimes", e.currentTarget)}>{videoTimesLabel(vp.times)}</button>}
+        {!promptOnly && timesChoices.length ? <button className="vp-times tnum" data-p="vtimes" title={`一次生成 ${videoTimesLabel(vp.times)}：按次数循环发请求，每条约 ${m?.secs || 0}s`} disabled={busy} onClick={(e) => paramPop(ctl, node, "vtimes", e.currentTarget)}>{videoTimesLabel(vp.times)}</button> : null}
         {run
           ? <button className="vp-send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
           : <button className="vp-send" data-p="send" title={"生成 " + keyHint("promptSend")} onClick={send}><AnimatedSendIcon size={16} /></button>}
@@ -678,7 +717,16 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const pill = (k: string, content: React.ReactNode, on = false, extraCls = "") => <button key={"p-" + k} className={"pill" + (on ? " on" : "") + (extraCls ? " " + extraCls : "")} data-p={k} onClick={(e) => paramPop(ctl, node, k, e.currentTarget)}>{content}</button>;
   const vline = (k: string) => <span key={k} className="vline" />;
   const foot: React.ReactNode[] = [];
-  if (kind === "audio") { const ap = p as AudioParams; foot.push(pill("model", <><Icon name="sparkle" size="s" />{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}<Icon name="down" size="xs" /></>), vline("v1"), pill("akind", <><Icon name="audio" size="s" />{ap.kind}</>), vline("v2"), pill("adur", <>{ap.dur}</>)); }
+  if (kind === "audio") {
+    const ap = p as AudioParams;
+    const voices = m?.voices || [];
+    const durs = m?.adurs || [];
+    foot.push(pill("model", <><Icon name="sparkle" size="s" />{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}<Icon name="down" size="xs" /></>), vline("v1"), pill("akind", <><Icon name="audio" size="s" />{ap.kind}</>));
+    // 时长只渲染 caps 声明过的档位；没声明就交给模型决定（不显示一个 5s 之类的假值）
+    if (durs.length) foot.push(vline("v2"), pill("adur", <>{ap.dur}</>));
+    // 音色只渲染 caps 声明的 voices（TTS 不再写死 alloy）
+    if (voices.length) foot.push(vline("v3"), pill("avoice", <><Icon name="audio" size="s" />{ap.voice || voices[0]}</>));
+  }
   // 图片 / 文本：TapNow 式单行文本（模型 ｜ 比例 · 尺寸 · 次数 · 风格 · 摄影机），点哪段开哪段弹层，能力不丢
   // 没模型时节段灰显（仍可点开看有哪些档位，弹层里的控件是禁用的）
   const seg = (k: string, label: React.ReactNode, on = false, muted = !m, disabled = false) => <button key={"seg-" + k} className={"gp-seg" + (on ? " on" : "") + (muted ? " muted" : "")} data-p={k} data-seg={k} disabled={disabled} title={muted ? "还没有可用的模型，添加后可调" : disabled ? "系列模式开启中，张数由系列张数决定" : undefined} onClick={(e) => paramPop(ctl, node, k, e.currentTarget)}>{label}</button>;
@@ -686,13 +734,16 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const gline: React.ReactNode[] = [<button key="seg-model" className="gp-seg model" data-p="model" data-seg="model" onClick={(e) => paramPop(ctl, node, "model", e.currentTarget)}>{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}</button>];
   if (kind === "image") {
     const ip = p as ImageParams;
+    // openai-video-proxy：后端只转提示词 + 画幅 + 参考图，质量 / 背景 / 输出格式 / 风格 / 摄影机 / 联网 / 张数都被忽略
+    const proxy = m?.imageRequestMode === "openai-video-proxy";
+    const svgOn = outputFormatForRequest(ip.outputFormat) === "svg";
     const formats = outputFormatOptions(m);
     // 质量档 / 先思考：只看后端 caps（qualities > 1 档才有质量档；thinking_mode 为真才有开关）
-    if (qualityLevelsFor(m).length > 1) gline.push(gdot("cqual"), <button key="seg-quality" className={"gp-seg" + (isQualityDefault(ip.quality) ? "" : " on")} data-p="quality" data-seg="quality"
+    if (!proxy && qualityLevelsFor(m).length > 1) gline.push(gdot("cqual"), <button key="seg-quality" className={"gp-seg" + (isQualityDefault(ip.quality) ? "" : " on")} data-p="quality" data-seg="quality"
       aria-label={"质量：" + (isQualityDefault(ip.quality) ? "默认" : qualityLabel(ip.quality))}
       title={"质量（" + (m?.name || "") + "）：" + (isQualityDefault(ip.quality) ? "默认（跟随上游）" : qualityLabel(ip.quality))}
       onClick={(e) => paramPop(ctl, node, "quality", e.currentTarget)}>质量{isQualityDefault(ip.quality) ? "" : " " + qualityLabel(ip.quality)}</button>);
-    if (thinkingAvailable(m)) gline.push(gdot("cthinking"), <button key="seg-thinking" className={"gp-seg" + (ip.thinking === true || ip.thinking === false ? " on" : "")} data-p="thinking" data-seg="thinking"
+    if (!proxy && thinkingAvailable(m)) gline.push(gdot("cthinking"), <button key="seg-thinking" className={"gp-seg" + (ip.thinking === true || ip.thinking === false ? " on" : "")} data-p="thinking" data-seg="thinking"
       aria-label={"先思考：" + (ip.thinking === true ? "开" : ip.thinking === false ? "关" : "默认")}
       title={"先思考（" + (m?.name || "") + "）：" + (ip.thinking === true ? "开：先想再画" : ip.thinking === false ? "关：直接出图" : "默认（模型决定）")}
       onClick={(e) => paramPop(ctl, node, "thinking", e.currentTarget)}>先思考{ip.thinking === true ? " 开" : ip.thinking === false ? " 关" : " 默认"}</button>);
@@ -709,25 +760,26 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     gline.push(<span key="gp-bar1" className="gp-bar" />);
     // send_size=false 的模型（kling-v4-long-image）：后端不收 size / aspect_ratio，面板不为它渲染比例 / 尺寸
     if (m?.sendSize !== false) {
-      gline.push(seg("ratio", <>{/^(auto|adaptive|自适应)$/i.test(ip.ratio) ? "原图比例" : ip.ratio} · {ip.size}{!bgOn && formats.length ? " · " + outputFormatShortLabel(ip.outputFormat) : ""}{bgOn ? " · 透明" : ""}</>), gdot("c1"));
+      gline.push(seg("ratio", <>{/^(auto|adaptive|自适应)$/i.test(ip.ratio) ? "原图比例" : ip.ratio}{proxy ? " · 代理" : " · " + (ip.size || ip.resolution || "")}{!proxy && !bgOn && formats.length ? " · " + outputFormatShortLabel(ip.outputFormat) : ""}{!proxy && bgOn ? " · 透明" : ""}</>), gdot("c1"));
     }
-    gline.push(seg("count", <>{ip.count}×</>, false, !m, seriesOn));
+    // SVG 上游强制 n=1；代理模式一次只回一张：不渲染张数控件，避免面板显示的数字和实际请求不一致
+    if (!proxy && !svgOn) gline.push(seg("count", <>{ip.count}×</>, false, !m, seriesOn));
     if (skills.length) gline.push(gdot("cskill"), seg("skill", <>用途 {LONG_SKILL_LABEL[skill] || skill}</>, true));
     if (lengths.length && skill === "ecommerce") gline.push(gdot("clength"), seg("length", <>{LONG_LENGTH_LABEL[length] || "篇幅"}</>));
     if (seriesOption.length) gline.push(gdot("cseries"), seg("series", <>{seriesOn ? `系列 ${seriesCount} 张` : "系列模式"}</>, seriesOn));
     if (gifOn) gline.push(gdot("cgif"), seg("gifframes", <>{gifFrameCountFor(ip.frameCount, m)} 帧 · {gifFrameDurationFor(ip.frameDuration, m)}ms</>));
     if (m?.mj) gline.push(gdot("cmj"), seg("mj", <>{mjSummary(ip.mj)}</>, !!(ip.mj && (ip.mj.version || ip.mj.hd || typeof ip.mj.stylize === "number" || (ip.mj.speed && ip.mj.speed !== "fast")))));
     // 风格 / 摄影机按「模型真的会转发」才渲染（没有能力就不给入口，不置灰）
-    if (m?.style) gline.push(gdot("c2"), <button key="chip-style" ref={styleRef} type="button" data-p="style" data-chip="style"
+    if (!proxy && m?.style) gline.push(gdot("c2"), <button key="chip-style" ref={styleRef} type="button" data-p="style" data-chip="style"
       className={"gp-chip style" + (ip.style !== "无" ? " on" : "")} title="风格仅基于图片生效" onClick={() => setStyleOpen(true)}>
       <span className="ic"><StyleGlyph /></span><span className="lbl">{ip.style === "无" ? "风格" : ip.style}</span>
     </button>);
-    if (m?.camera) gline.push(gdot("c3"), <button key="chip-camera" ref={camRef} type="button" data-p="camera" data-chip="camera"
+    if (!proxy && m?.camera) gline.push(gdot("c3"), <button key="chip-camera" ref={camRef} type="button" data-p="camera" data-chip="camera"
       className={"gp-chip cam" + (ip.camera.on ? " on" : "")} title={ip.camera.on ? cameraSummary(ip.camera) : "摄影机控制"} onClick={openCamera}>
       <span className="ic"><CamGlyph kind="chip" /></span><span className="lbl">{ip.camera.on ? CAMERAS.body[Math.max(0, Math.min(CAMERAS.body.length - 1, ip.camera.body))] : "摄影机控制"}</span>
       {ip.camera.on ? <span className="x" data-rm-camera role="button" aria-label="清空摄影机组合" onClick={(e) => { e.stopPropagation(); clearCamera(); }}><Icon name="x" size="xs" /></span> : null}
     </button>);
-    if (ip.search) gline.push(gdot("c4"), <span key="gp-net" className="gp-seg on" data-seg="search">联网</span>);
+    if (!proxy && ip.search) gline.push(gdot("c4"), <span key="gp-net" className="gp-seg on" data-seg="search">联网</span>);
   }
   if (kind === "text") {
     const tp = p as TextParams;
@@ -1138,9 +1190,9 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
       items={list.filter((x) => vendorOf(x) === vendor)}
       label={(x) => x.name}
       onPick={(x) => { close(); store.rememberModel(kind, x.id); store.patchGen(node.id, (gg) => ({ params: clampParams(kind, gg.params, x) })); if (kind === "video") afterInputsChanged(store, node.id); }}
-      renderItem={(x) => <><VendorLogo name={x.vendor} model={x.name} size={14} /><span style={{ flex: 1 }}><span style={{ display: "flex", gap: 6, alignItems: "center" }}>{x.name}{x.tags.map((t) => <span key={t} className={"tag" + (t === "NEW" ? " new" : "")}>{t}</span>)}{x.specSource === "guess" ? <span className="tag" data-spec-source="guess" title="服务商没有提供该模型的参数规格，下面的比例 / 档位 / 选项是按模型名推断的，以实际生成为准">未验证</span> : null}{x.extra ? <span className="tag" data-model-origin="extra" title="在这台设备的下拉里加的：设置里的模型清单没有它，删掉本地记录即还原">清单外</span> : x.unlisted ? <span className="tag" data-model-origin="builtin" title="后端有该模型的参数规格，但没登记进「设置 → API」的模型清单">内置</span> : null}</span>
+      renderItem={(x) => <><VendorLogo name={x.vendor} model={x.name} size={14} /><span style={{ flex: 1 }}><span style={{ display: "flex", gap: 6, alignItems: "center" }}>{x.name}{x.tags.map((t) => <span key={t} className={"tag" + (t === "NEW" ? " new" : "")}>{t}</span>)}{x.specSource === "guess" ? <span className="tag" data-spec-source="guess" title="服务商没有提供该模型的参数规格，下面的比例 / 档位 / 选项是按模型名推断的，以实际生成为准">未验证</span> : null}{x.capsUnverified ? <span className="tag" data-spec-source="stale" title="能力表（/api/model-caps）这次超时没拿到：下面的参数是按模型名兜底的，后台拿到后会重载">能力未校验</span> : null}{x.refsInferred ? <span className="tag" data-refs-inferred title="服务商没有声明参考图上限：面板按保守值处理，实际能力以服务端为准">参考图未验证</span> : null}{x.extra ? <span className="tag" data-model-origin="extra" title="在这台设备的下拉里加的：设置里的模型清单没有它，删掉本地记录即还原">清单外</span> : x.unlisted ? <span className="tag" data-model-origin="builtin" title="后端有该模型的参数规格，但没登记进「设置 → API」的模型清单">内置</span> : null}</span>
         {kind === "video" ? <span className="mtags">{x.res?.length && !x.tags.some((t) => t.toLowerCase() === x.res![x.res!.length - 1].toLowerCase()) ? <span className="tag">{x.res[x.res.length - 1]}</span> : null}{x.durs?.length ? <span className="tag tnum">{videoDurationTagLabel(x.durs)}</span> : null}{x.audio ? <span className="tag"><Icon name="audio" size="xs" /></span> : null}<span className="tag">{(x.modes || []).length} 种方式</span></span> : null}
-        <span className="d">{x.vendor}{kind === "image" ? ` · ${x.i2i ? "最多 " + x.maxRefs + " 张参考图" : "仅文生图"}` : kind === "video" ? "" : kind === "text" ? (x.vision ? " · 能读图" : " · 只读文字") : ""}{x.specSource === "guess" ? " · 参数按名字推断" : ""}</span></span></>}
+        <span className="d">{x.vendor}{kind === "image" ? ` · ${x.i2i ? "最多 " + x.maxRefs + " 张参考图" + (x.refsInferred ? "（上限未验证）" : "") : "仅文生图"}` : kind === "video" ? "" : kind === "text" ? (x.vision ? " · 能读图" : " · 只读文字") : ""}{x.specSource === "guess" ? " · 参数按名字推断" : ""}</span></span></>}
       searchPlaceholder="搜索模型"
       searchable
     />, "up", "left", "model-pop combo-pop");
@@ -1175,6 +1227,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
       {ctl.host.openModelSettings ? <button className="mi" data-k="open-models" onClick={() => { close(); ctl.host.openModelSettings?.(); }}><Icon name="settings" size="s" />打开模型设置</button> : null}
       <div className="msep" />
     </> : null}
+    {!dis && mm.capsUnverified ? <div className="gp-nomodel" data-caps-unverified><Icon name="alert" size="s" /><span>能力未校验：能力表（/api/model-caps）这次没拿到，下面的参数是按模型名兜底的；后台拿到真数据后会自动重载。</span></div> : null}
     {render(close)}
   </>, "up", "left", cls ? "param-pop " + cls : "param-pop");
   if (k === "think") return pop((close) => {
@@ -1283,13 +1336,19 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   if (k === "count") return pop((close) => {
     // 张数选项按 caps 的 n_max 展开（modelCaps.ts 的 ui.batch），从多到少排；上限未知时只给 1
     const options = mm.batchUnknown ? [1] : [...(mm.batch?.length ? mm.batch : [1])].sort((a, b) => b - a);
-    return <><div className="mh">一次生成几张</div>{options.map((c) => <button key={c} className={"mi" + ((cur().g.params as ImageParams).count === c ? " on" : "")} disabled={dis || !mm.batch?.includes(c)} onClick={() => { close(); set({ count: c }); }}>{c}×<span className="k">{!dis && mm.batch?.includes(c) ? (c > 1 ? (store.state.ui.batchMode === "stack" ? "堆叠在本节点" : "铺开成新节点") : "") : "该模型不支持"}</span></button>)}
+    // SVG 上游强制 n=1；openai-video-proxy 一次只回一张：面板不能还让选 2 / 4
+    const oneOnly = outputFormatForRequest((cur().g.params as ImageParams).outputFormat) === "svg" || mm.imageRequestMode === "openai-video-proxy";
+    return <><div className="mh">一次生成几张</div>{options.map((c) => <button key={c} className={"mi" + ((cur().g.params as ImageParams).count === c ? " on" : "")} disabled={dis || !mm.batch?.includes(c) || (oneOnly && c > 1)} onClick={() => { close(); set({ count: c }); }}>{c}×<span className="k">{!dis && mm.batch?.includes(c) ? (oneOnly && c > 1 ? "SVG / 代理模式固定 1 张" : c > 1 ? (store.state.ui.batchMode === "stack" ? "堆叠在本节点" : "铺开成新节点") : "") : "该模型不支持"}</span></button>)}
       {/* MJ 上游一次就回 4 张单图、只扣一次费：这里选的只是「取几张进画布」，不是发几次任务 */}
       {mm.mj ? <div className="mh">上游一次出 4 张候选 + 1 张四宫格，这里决定入画布几张；四宫格免费附带</div> : null}
       {seriesCounts(mm).includes(Math.floor(Number((cur().g.params as ImageParams).seriesImages)) || 0) ? <div className="mh">系列模式开启中：张数由「系列模式」决定，这里选的张数不会下发</div> : null}
     </>;
   });
-  if (k === "vtimes") return pop((close) => <><div className="mh">一次生成几条</div>{[4, 2, 1].map((c) => <button key={c} className={"mi" + (((cur().g.params as VideoParams).times || 1) === c ? " on" : "")} disabled={dis || !(mm.times || [1]).includes(c)} onClick={() => { close(); set({ times: c }); }}>{c}×<span className="k">{!dis && (mm.times || [1]).includes(c) ? (c > 1 ? "每条单独计费" : "") : "该模型不支持"}</span></button>)}</>);
+  if (k === "vtimes") return pop((close) => {
+    // 只列 caps 声明的次数档（没有 times 的模型面板根本不渲染这个入口）
+    const choices = [...new Set((mm.times || []).map(Number).filter((n) => Number.isFinite(n) && n >= 1))].sort((a, b) => b - a);
+    return <><div className="mh">一次生成几条</div>{choices.map((c) => <button key={c} className={"mi" + (((cur().g.params as VideoParams).times || 1) === c ? " on" : "")} disabled={dis} onClick={() => { close(); set({ times: c }); }}>{c}×<span className="k">{c > 1 ? `按次数循环发 ${c} 次请求` : "只发一次"}</span></button>)}</>;
+  });
   // 生成方式只列这个模型真支持的：caps.modes 里没有的（如 magi-2 的视频编辑 / 延长）不渲染，更不下发
   if (k === "mode") return pop((close) => <><div className="mh">生成方式 · 会按输入自动选择</div>{((Object.keys(VMODES) as Array<keyof typeof VMODES>).filter((x) => (mm.modes || []).includes(x))).map((x) => <button key={x} className={"mi" + ((cur().g.params as VideoParams).mode === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ mode: x }); }}><span style={{ flex: 1 }}>{x}<span className="d">{x === "参考生视频" ? "最多 " + mm.maxRefs + " 张参考图" : VMODES[x].need}</span></span><span className="k tnum">{VMODES[x].api}</span></button>)}</>);
   if (k === "vratio") return pop(() => <VRatioPop node={node} m={mm} disabled={dis} />);
@@ -1305,7 +1364,8 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   if (k === "vturbo") return pop((close) => <><div className="mh">加速（极速模式）</div><div className="seg"><button className={(cur().g.params as VideoParams).turbo ? "on" : ""} disabled={dis} onClick={() => { close(); set({ turbo: true }); }}>开</button><button className={!(cur().g.params as VideoParams).turbo ? "on" : ""} disabled={dis} onClick={() => { close(); set({ turbo: false }); }}>关</button></div></>);
   if (k === "vaudio") return pop((close) => <><div className="mh">音频</div><div className="seg"><button className={(cur().g.params as VideoParams).sound ? "on" : ""} disabled={dis} onClick={() => { close(); set({ sound: true }); }}>开</button><button className={!(cur().g.params as VideoParams).sound ? "on" : ""} disabled={dis} onClick={() => { close(); set({ sound: false }); }}>关</button></div></>);
   if (k === "akind") return pop((close) => <><div className="mh">类型</div>{(mm.kinds || []).map((x) => <button key={x} className={"mi" + ((cur().g.params as AudioParams).kind === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ kind: x }); }}>{x}</button>)}</>);
-  if (k === "adur") return pop((close) => <><div className="mh">时长</div>{(mm.adurs || []).map((x) => <button key={x} className={"mi" + ((cur().g.params as AudioParams).dur === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ dur: x }); }}>{x}</button>)}</>);
+  if (k === "adur") return pop((close) => <><div className="mh">时长</div>{(mm.adurs || []).map((x) => <button key={x} className={"mi" + ((cur().g.params as AudioParams).dur === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ dur: x }); }}>{x}</button>)}{!(mm.adurs || []).length ? <div className="mh">该模型没有声明时长档：由模型决定，请求里不带时长</div> : null}</>);
+  if (k === "avoice") return pop((close) => <><div className="mh">音色</div>{(mm.voices || []).map((x) => <button key={x} className={"mi" + (((cur().g.params as AudioParams).voice || (mm.voices || [])[0]) === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ voice: x }); }}>{x}</button>)}</>);
   if (k === "output") return pop((close) => <><div className="mh">输出</div>{OUTPUT_MODES.map(([v, l, d]) => <button key={v} className={"mi" + (((cur().g.params as TextParams).output || "text") === v ? " on" : "")} disabled={dis} onClick={() => { close(); set({ output: v }); }}><span className="ic"><Icon name={v === "text" ? "text" : "grid"} size="s" /></span><span>{l}<span className="d">{d}</span></span></button>)}</>);
 }
 
@@ -1411,21 +1471,28 @@ function RatioPop({ node, model, disabled = false }: { node: CanvasNode; model?:
   const set = (patch: Partial<ImageParams>) => store.patchGen(node.id, (g) => ({ params: { ...(g.params as ImageParams), ...patch } }));
   const shape = (r: string) => ratioShape(r, 20);
   const chooseRatio = (raw: string) => {
-    const ratio = normRatio(raw);
-    if (ratio === "自适应" && !hasSource) return;
-    set({ ratio, sourceSize: ratio === "自适应" ? sourceSizeForTier(source, p.size) : "" });
+    // 原样保存 caps 的取值（auto / adaptive / 自适应 不再统一改写），请求按 caps 原值下发
+    const ratio = String(raw || "").trim();
+    if (isAutoRatioValue(ratio) && !hasSource) return;
+    set({ ratio, sourceSize: isAutoRatioValue(ratio) ? sourceSizeForTier(source, p.size || p.resolution || "1K") : "" });
   };
-  const chooseSize = (size: string) => set({ size, ...(p.ratio === "自适应" && source ? { sourceSize: sourceSizeForTier(source, size) } : {}) });
-  const ratios = [...new Set((m.ratios || []).map(normRatio))];
+  const chooseSize = (size: string) => set({ size, resolution: size, ...(isAutoRatioValue(p.ratio) && source ? { sourceSize: sourceSizeForTier(source, size) } : {}) });
+  const ratios = [...new Set((m.ratios || []).map((r) => String(r || "").trim()).filter(Boolean))];
   const formats = outputFormatOptions(m);
   const format = outputFormatForRequest(p.outputFormat);
   // 透明背景和 GIF / SVG 互斥（透明只能出 PNG）：开着透明背景时不显示输出格式区块
   const transparent = p.background === "transparent";
+  // openai-video-proxy：后端只按 size 反推 aspect_ratio，分辨率档位 / 背景 / 输出格式 / 联网都不会生效
+  const proxy = m.imageRequestMode === "openai-video-proxy";
+  const tierNote = imageTierNote(m, p.size || p.resolution);
   return <>
-    <div className="mh">分辨率</div>
-    <OptCards cols={(m.sizes || []).length} items={(m.sizes || []).map((s) => ({ key: s, label: s, on: p.size === s, disabled, pick: () => chooseSize(s) }))} />
-    {m.exactSizePair || m.minSide || m.sizeStep ? <div className="gp-note" data-mai-size><Icon name="help" size="s" /><span>精确像素：宽高各自 ≥{m.minSide || 768}、{m.sizeStep || 32} 的倍数向下取（1000 → 992），总像素 ≤4194304；请求里按宽高成对下发，档位算出的尺寸会自动收进范围。</span></div> : null}
-    {(m.backgroundAllowed || []).length ? <>
+    {proxy ? <div className="gp-note" data-proxy-note><Icon name="help" size="s" /><span>当前平台生图走 openai-video-proxy 代理：只发送提示词 + 画幅 + 参考图，分辨率档位 / 背景 / 输出格式 / 联网 / 张数都会被后端忽略，这里只保留比例。</span></div> : <>
+      <div className="mh">分辨率</div>
+      <OptCards cols={(m.sizes || []).length} items={(m.sizes || []).map((s) => ({ key: s, label: s, on: (p.size || p.resolution) === s, disabled, pick: () => chooseSize(s) }))} />
+      {tierNote ? <div className="gp-note" data-tier-note><Icon name="alert" size="s" /><span>{tierNote}（服务端按能力收敛）</span></div> : null}
+    </>}
+    {!proxy && (m.exactSizePair || m.minSide || m.sizeStep) ? <div className="gp-note" data-mai-size><Icon name="help" size="s" /><span>精确像素：宽高各自 ≥{m.minSide || 768}、{m.sizeStep || 32} 的倍数向下取（1000 → 992），总像素 ≤4194304；请求里按宽高成对下发，档位算出的尺寸会自动收进范围。</span></div> : null}
+    {!proxy && (m.backgroundAllowed || []).length ? <>
       <div className="mh">背景</div>
       <div className="seg" data-p="background-model">
         {(m.backgroundAllowed || []).map((value) => {
@@ -1435,7 +1502,7 @@ function RatioPop({ node, model, disabled = false }: { node: CanvasNode; model?:
         })}
       </div>
     </> : null}
-    {m.nativeBackground ? <>
+    {!proxy && m.nativeBackground ? <>
       <div className="mh">背景</div>
       <div className="seg" data-p="background">
         <button className={transparent ? "" : "on"} data-background="default" disabled={disabled} onClick={() => set({ background: undefined })}>默认</button>
@@ -1444,14 +1511,14 @@ function RatioPop({ node, model, disabled = false }: { node: CanvasNode; model?:
     </> : null}
     <div className="mh">比例</div>
     <OptCards cols={4} items={ratios.map((r) => {
-      const needSource = r === "自适应" && !hasSource;
-      return { key: r, label: ratioDisplayLabel(r), shape: shape(r), on: p.ratio === r, disabled: disabled || needSource, title: needSource ? "需要有参考图或节点已有图" : undefined, pick: () => chooseRatio(r) };
+      const needSource = isAutoRatioValue(r) && !hasSource;
+      return { key: r, label: ratioDisplayLabel(r), shape: shape(r), on: sameVideoRatio(p.ratio, r), disabled: disabled || needSource, title: needSource ? "需要有参考图或节点已有图" : undefined, pick: () => chooseRatio(r) };
     })} />
-    {m.search ? <><div className="mh">联网搜索</div><div className="seg"><button className={p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: true })}>开</button><button className={!p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: false })}>关</button></div></> : null}
-    {!transparent && formats.length ? <>
+    {!proxy && m.search ? <><div className="mh">联网搜索</div><div className="seg"><button className={p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: true })}>开</button><button className={!p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: false })}>关</button></div></> : null}
+    {!proxy && !transparent && formats.length ? <>
       <div className="mh">输出格式</div>
       <div className="seg" data-p="output-format">
-        {formats.map((f) => <button key={f.value || "static"} className={format === f.value ? "on" : ""} disabled={disabled} title={OUTPUT_FORMAT_TIP[f.value]} onClick={() => f.value ? set({ outputFormat: f.value, background: undefined }) : set({ outputFormat: undefined })}>{f.label}</button>)}
+        {formats.map((f) => <button key={f.value || "static"} className={format === f.value ? "on" : ""} disabled={disabled} title={OUTPUT_FORMAT_TIP[f.value]} onClick={() => f.value ? set({ outputFormat: f.value, background: undefined, ...(f.value === "svg" ? { count: 1 } : {}) }) : set({ outputFormat: undefined })}>{f.label}</button>)}
       </div>
     </> : null}
     {format === "gif" ? <GifFrameRows model={m} params={p} disabled={disabled} onPatch={set} /> : null}
@@ -1510,6 +1577,7 @@ function VideoSetPop({ node, m, disabled = false }: { node: CanvasNode; m: Model
     <div className="vset-model"><span className="n">{m.name}</span>{m.specSource === "guess" ? <span className="d">参数按名字推断</span> : <span className="d">这个模型支持的参数</span>}</div>
     {modes.length ? <><div className="mh">生成方式</div><div className="seg wrap">{modes.map((x) => <button key={x} data-vopt={"mode:" + x} className={p.mode === x ? "on" : ""} disabled={disabled} title={VMODES[x].need} onClick={() => set({ mode: x })}>{x}</button>)}</div></> : null}
     {refHint ? <div className="vset-note" data-vset-refs={[m.imageRefMax, m.videoRefMax, m.audioRefMax].map((n) => Number(n) || 0).join("/")}>{refHint}</div> : null}
+    {m.refsInferred ? <div className="vset-note" data-vset-refs-unverified>参考图上限服务商没有声明：按保守值 {m.maxRefs} 张发送（实际以服务端为准，超出部分不会发送）</div> : null}
     {(m.res || []).length ? <>
       {resChoices.length ? <>
         <div className="mh">{(m.mjVideo ? "视频规格" : "分辨率") + (draftOn ? "（草稿阶段固定 " + fixedDraftRes + "）" : "")}</div>
@@ -1527,6 +1595,26 @@ function VideoSetPop({ node, m, disabled = false }: { node: CanvasNode; m: Model
     </div>
     {m.mjVideo ? <MjVideoRows node={node} m={m} p={p} disabled={disabled} /> : null}
     {m.audio ? <><div className="mh">生成音频</div><div className="seg"><button data-vopt="sound:on" className={p.sound ? "on" : ""} disabled={disabled} onClick={() => set({ sound: true })}>开启</button><button data-vopt="sound:off" className={!p.sound ? "on" : ""} disabled={disabled} onClick={() => set({ sound: false })}>关闭</button></div></> : null}
+    {/* 固定种子：只有 caps.seed 的模型才出现；留空 = 随机（不带 seed 字段） */}
+    {m.seed ? <div className="draft-mode vseed" data-p="vseed" data-seed={p.seed ?? ""}>
+      <span className="tx">
+        <span className="t">固定种子</span>
+        <span className="d">相同种子结果更接近（不保证一致）；留空 = 随机</span>
+      </span>
+      <input className="vseed-in" type="number" min={0} max={2147483647} step={1} inputMode="numeric" placeholder="随机" aria-label="固定种子"
+        value={p.seed === undefined || p.seed === null ? "" : String(p.seed)} disabled={disabled}
+        onChange={(e) => { const raw = e.target.value.trim(); if (!raw) { set({ seed: undefined }); return; } const n = Math.floor(Number(raw)); if (Number.isFinite(n) && n >= 0 && n <= 2147483647) set({ seed: n }); }}
+        onKeyDown={(e) => e.stopPropagation()} />
+    </div> : null}
+    {/* 水印：只有 caps.watermark 的模型才出现；发送 true / false 明确开关 */}
+    {m.watermark ? <div className="draft-mode" data-p="vwatermark" data-watermark data-on={p.watermark ? "" : undefined} onClick={() => { if (!disabled) set({ watermark: p.watermark !== true }); }}>
+      <span className="tx">
+        <span className="t">水印</span>
+        <span className="d">{p.watermark ? "会在成片上加水印" : "默认关：成片不带水印"}</span>
+      </span>
+      <button type="button" className={"sw" + (p.watermark ? " on" : "")} role="switch" aria-checked={p.watermark === true} aria-label="水印" disabled={disabled}
+        onClick={(event) => { event.stopPropagation(); set({ watermark: p.watermark !== true }); }} />
+    </div> : null}
     {/* 内容审核开关：只有 caps 带这个布尔位的模型才出现（默认关，只有打开时才随请求发 nsfw_check） */}
     {m.nsfw ? <div className="draft-mode" data-p="vnsfw" data-nsfw data-on={p.nsfw ? "" : undefined} onClick={() => { if (!disabled) set({ nsfw: p.nsfw !== true }); }}>
       <span className="tx">
@@ -1589,18 +1677,26 @@ function DurPop({ node, m, disabled = false }: { node: CanvasNode; m: ModelSpec;
   return <DurationSlider node={node} model={m} disabled={disabled} />;
 }
 
-/** 视频比例（带形状预览，与图片比例弹层一致） */
-function videoRatioValue(value: string): string { return /^(auto|adaptive|自适应)$/i.test(String(value || "")) ? "adaptive" : String(value || ""); }
+/**
+ * 视频比例：取值原样保留 caps 的字面值（auto 就存 auto、adaptive 就存 adaptive）。
+ * 以前统一归一成 adaptive，caps 只认 auto 的模型（grok-imagine-1-5-video / flux-3-video）会把 auto 当未知值、发成 1:1。
+ */
+function videoRatioValue(value: unknown): string { return String(value ?? "").trim(); }
+/** 选项按「语义」去重：auto / adaptive / 自适应 只出现一次，但保留 caps 里的原始取值 */
 function videoRatioChoices(list: string[]): Array<{ value: string; label: string }> {
   const out: Array<{ value: string; label: string }> = [];
+  let autoSeen = false;
   for (const raw of list) {
     const value = videoRatioValue(raw);
-    if (!value || out.some((x) => x.value === value)) continue;
+    if (!value) continue;
+    if (isAutoRatioValue(value)) { if (autoSeen) continue; autoSeen = true; }
+    else if (out.some((x) => x.value === value)) continue;
     out.push({ value, label: ratioDisplayLabel(value) });
   }
   return out;
 }
-function sameVideoRatio(a: unknown, b: unknown): boolean { return videoRatioValue(String(a || "")) === videoRatioValue(String(b || "")); }
+/** auto / adaptive / 自适应 视为同一档；其它按字面值比较 */
+function sameVideoRatio(a: unknown, b: unknown): boolean { return isAutoRatioValue(a) ? isAutoRatioValue(b) : videoRatioValue(a) === videoRatioValue(b); }
 
 function VRatioPop({ node, m, disabled = false }: { node: CanvasNode; m: ModelSpec; disabled?: boolean }) {
   const store = useCtl().store; const p = useNodeParams<VideoParams>(node);

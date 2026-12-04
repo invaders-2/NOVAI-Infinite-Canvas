@@ -16,7 +16,7 @@ import { applyElements, elementInputs, referenceInputs } from "./elements";
 import { nodeError } from "./errorText";
 import { excludeSelfRefsFlag, filterSelfRefs } from "./agent/selfRefs";
 import { autoSelfUrl, materialUrlOf, mentionedIds, plainPrompt, remapMention, replaceSourceInput, resolveMentions, selfSourceOf, sourceIdOf, sourceInputsOf, unmentionedInputs, type SentRef } from "./mentions";
-import { autoVideoMode, clamp, cloneParams, draftActive, draftRes, expandGroupInputs, genOf, inputsOf, isGenKind, mjVideoSpec, outOf, outputsOf, refsIn, textOf, uid, videoModeForCounts, videoModeMissingInput, VMODES, withGen, type GenKind, type GenOutput, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./model";
+import { autoVideoMode, clamp, cloneParams, draftActive, draftRes, expandGroupInputs, formatSizeNotice, genOf, inputsOf, isGenKind, mjVideoSpec, outOf, outputsOf, refsIn, textOf, uid, videoModeForCounts, videoModeMissingInput, VMODES, withGen, type GenKind, type GenOutput, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./model";
 import type { CanvasStore } from "./store";
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, planRepairPrompt, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 
@@ -115,7 +115,8 @@ export function buildRequest(store: CanvasStore, node: CanvasNode, row?: BatchRo
     // 拿到真实源图就按它重算：节点上残留的旧 sourceSize（上一次 1:1 / 换了参考图）不能盖过这一版的实际参考图
     const box = selfBox || sourceBoxInDoc(doc, node, node.kind, { grouped: true });
     const explicit = box ? sourceSizeForTier(box, tier) : "";
-    if (explicit) eff = { ...(eff as Record<string, unknown>), sourceSize: explicit, size: explicit } as typeof eff;
+    // 只记比例备忘，不再把档位换算成显式像素：图片请求按 resolution 档位字符串下发（见 novaiBackend 的 imageSize）
+    if (explicit) eff = { ...(eff as Record<string, unknown>), sourceSize: explicit } as typeof eff;
   }
   // 原图比例（自适应）在批量行里拿不到源图：row.media 的图不是节点 doc 输入，wantedRatio 只能看出 1:1。
   // 这里按「这一行第一张图的真实像素」算显式 WxH（再回落生成节点自己的上游图），写进该行 params.sourceSize/size。
@@ -132,7 +133,7 @@ export function buildRequest(store: CanvasStore, node: CanvasNode, row?: BatchRo
       const box = sourceBoxInDoc(doc, node, node.kind, { grouped: true });
       explicit = box ? sourceSizeForTier(box, tier) : "";
     }
-    if (explicit) eff = { ...(eff as Record<string, unknown>), sourceSize: explicit, ...(node.kind === "image" ? { size: explicit } : {}) } as typeof eff;
+    if (explicit) eff = { ...(eff as Record<string, unknown>), sourceSize: explicit } as typeof eff;
   }
   const allIns = inputsOf(doc, node.id);
   const skip = unmentionedInputs(node, allIns);
@@ -453,7 +454,8 @@ async function applyRunResult(store: CanvasStore, id: string, kind: GenKind, out
   applyOutputs(store, id, measured);
   // 后端提示尺寸被收敛（如 GIF 每帧尺寸按拼版上限缩小）：写回成功后 toast 一次，别让用户以为「选了 2K 却拿到小图」
   const sizeNotice = measured.map((o) => String(o.meta?.notice || "").trim()).find(Boolean) || "";
-  if (sizeNotice) store.toast(sizeNotice, 6000);
+  // 后端旧文案「已按 X 生成（原请求 Y）」统一改成「面板所选 Y · 最终 X」
+  if (sizeNotice) store.toast(formatSizeNotice(sizeNotice), 6000);
   return measured;
 }
 

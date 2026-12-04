@@ -298,7 +298,7 @@
 .cn-root[data-theme=light] #ntb.ntb-empty-upload{background:rgba(255,255,255,.96);box-shadow:0 24px 64px rgba(0,0,0,.14),0 8px 20px rgba(0,0,0,.10)}
 .cn-root[data-theme=light] #ntb.ntb-empty-upload .ib{color:var(--fg)}
 .cn-root[data-theme=light] #ntb.ntb-empty-upload .ib:hover{background:rgba(0,0,0,.06)}
-.cn-root #gp{width:min(640px,calc(100vw - 32px));border-radius:20px;background:color-mix(in srgb,var(--panel) 88%,transparent);-webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);box-shadow:var(--glass-shadow);z-index:25;display:flex;flex-direction:column}
+.cn-root #gp{width:min(640px,calc(100% - 16px));max-height:calc(100% - 16px);overflow-y:auto;overflow-x:hidden;border-radius:20px;background:color-mix(in srgb,var(--panel) 88%,transparent);-webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);box-shadow:var(--glass-shadow);z-index:25;display:flex;flex-direction:column}
 .cn-root .gp-in{display:flex;align-items:center;gap:6px;padding:12px 12px 4px;flex-wrap:wrap}
 .cn-root .gp-in .sq{flex:0 0 40px;width:40px;height:40px;min-width:40px;min-height:40px;max-width:40px;max-height:40px;aspect-ratio:1;border-radius:10px;display:grid;place-items:center;background:var(--sunken);color:var(--fg2)}
 .cn-root .gp-in .sq:hover{background:var(--hover);color:var(--hi)}
@@ -377,7 +377,7 @@
 .cn-root .mb-btn.danger{color:var(--bad)}
 .cn-root .mb-btn:disabled{opacity:.45;cursor:not-allowed}
 .cn-root .mb-btn.icon-only{width:26px;height:26px;padding:0;justify-content:center}
-.cn-root #gp.gp-video{width:min(640px,calc(100vw - 32px));padding:10px}
+.cn-root #gp.gp-video{width:min(640px,calc(100% - 16px));max-height:calc(100% - 16px);padding:10px}
 .cn-root .vp-top{display:flex;align-items:center;gap:6px;padding:2px 0 8px}
 .cn-root .vp-pick{flex:none;width:40px;height:40px;border-radius:9px;display:grid;place-items:center;background:var(--sunken);color:var(--fg2)}
 .cn-root .vp-pick:hover,.cn-root .vp-pick.on{background:var(--hover);color:var(--hi)}
@@ -393,9 +393,16 @@
 .cn-root .vp-object:hover:not(:disabled){background:var(--hover);color:var(--hi)}
 .cn-root .vp-object:disabled{opacity:.45;cursor:not-allowed}
 .cn-root .vp-thumb:disabled,.cn-root .vp-swap:disabled{opacity:.45;cursor:not-allowed}
+/* 超出当前方式参考上限的图：灰显 + 不发送（点击仍可定位节点） */
+.cn-root .vp-thumb.vp-in.ignored{opacity:.32}
+.cn-root .vp-thumb.vp-in.ignored:hover{opacity:.5}
 .cn-root .vp-prompt{display:block;width:100%;min-height:92px;max-height:220px;resize:vertical;border:0;background:transparent;color:var(--fg);font:inherit;font-size:13px;line-height:1.55;padding:2px 2px 10px;outline:none}
 .cn-root .vp-prompt::placeholder{color:var(--fg3)}
-.cn-root .vp-foot{display:flex;align-items:center;gap:8px;padding-top:8px;border-top:0}
+/* 底栏可换行：窄屏 / 助手面板打开时，发送键不许被 nowrap 挤出可视区 */
+.cn-root .vp-foot{display:flex;align-items:center;gap:8px;padding-top:8px;border-top:0;flex-wrap:wrap;row-gap:6px;min-width:0}
+.cn-root .vp-foot>.vp-model{flex-shrink:1}
+.cn-root .vp-foot>.vp-vals{min-width:0;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.cn-root .vp-foot>.vp-send{margin-left:auto}
 .cn-root .vp-foot .grow{flex:1;min-width:0}
 .cn-root .vp-audio{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--fg3);background:var(--sunken);transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std)}
 .cn-root .vp-audio:hover{background:var(--hover);color:var(--fg)}
@@ -477,6 +484,11 @@
 .cn-root .draft-mode:hover:not([data-locked]) .t{color:var(--fg)}
 .cn-root .draft-mode[data-locked]{opacity:.5;cursor:default}
 .cn-root .draft-mode[data-locked] .sw{cursor:default}
+/* 固定种子：同一行里的数字输入（暗色软底，不画描边） */
+.cn-root .draft-mode.vseed{cursor:default}
+.cn-root .draft-mode .vseed-in{flex:none;width:96px;height:28px;padding:0 8px;border:0;border-radius:8px;background:var(--sunken);color:var(--fg);font:12px/1 var(--font);font-variant-numeric:tabular-nums;text-align:right;outline:none}
+.cn-root .draft-mode .vseed-in::placeholder{color:var(--fg3)}
+.cn-root .draft-mode .vseed-in:disabled{opacity:.5}
 .cn-root .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px}
 /* GIF 帧参数（输出格式 = GIF 时才出现）：数值控件沿用 sunken 底、不加边框 */
 .cn-root .gif-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 10px}
