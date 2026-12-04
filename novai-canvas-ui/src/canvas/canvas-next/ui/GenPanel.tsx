@@ -4,15 +4,15 @@
  * 上游连着多维表格时，面板中间出现「生成输入」逐行列表与批量设置。
  */
 import { hostRoot } from "../../../novaiBridgeRoot";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addMention, afterInputsChanged, connect, title } from "../actions";
-import { mentionable, mentionedIds, remapMention, unmentionedInputs } from "../mentions";
-import { PromptEditor } from "./PromptEditor";
+import { mentionable, mentionedIds, parseMentions, remapMention, unmentionedInputs } from "../mentions";
+import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, type RunOpts } from "../engine";
 import { mjHdAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
-import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
+import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -479,6 +479,14 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const optsRef = useRef<HTMLDivElement>(null); const [fit, setFit] = useState(true);
   useLayoutEffect(() => { const o = optsRef.current; if (o) setFit(o.scrollWidth <= o.clientWidth + 1); });
   const [draft, setDraft] = useState(g.prompt); const lastId = useRef(node.id);
+  /** 缩略图直接操作提示词里的引用胶囊 */
+  const edRef = useRef<PromptEditorHandle>(null);
+  /** 每个上游在 draft 里被整节点 @ 了几次（@{id#段落} 不算）；只用于提示文案，不参与插入判断 */
+  const refCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    parseMentions(draft).forEach((m) => { if (!m.section) map.set(m.id, (map.get(m.id) || 0) + 1); });
+    return map;
+  }, [draft]);
   /** 鼠标停在哪个输入缩略图上：上方浮出它的完整预览（分组 / 堆叠列出全部成员）；按下拖动时收起 */
   const [peek, setPeek] = useState<{ id: string; el: HTMLElement } | null>(null);
   const peekTimer = useRef(0);
@@ -571,13 +579,19 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
 
   // 输入芯片拖动排序
   const chipDrag = useRef<{ moved: boolean } | null>(null);
-  const onChipDown = (e: React.PointerEvent, edgeId: string) => {
-    if ((e.target as HTMLElement).closest("[data-rm]")) return; e.stopPropagation();
-    const chip = e.currentTarget as HTMLElement; const box = chip.parentElement!; const chips = [...box.querySelectorAll<HTMLElement>(".chip-in")];
+  const onChipDown = (e: React.PointerEvent, edgeId: string, nodeId: string) => {
+    if ((e.target as HTMLElement).closest("[data-rm]")) return;
+    e.stopPropagation();
+    const chip = e.currentTarget as HTMLElement;
+    // 每次都把上一次挂在 DOM 上的拖动 / 松手回调清掉：右键的 pointerup 不能复用左键留下的回调
+    chip.onpointerup = null; chip.onpointermove = null; chipDrag.current = null;
+    if (e.button !== 0) return; // 右键交给 onContextMenu
+    e.preventDefault(); // 不抢编辑器焦点：单击要按当前光标位置插入
+    const box = chip.parentElement!; const chips = [...box.querySelectorAll<HTMLElement>(".chip-in")];
     const from = chips.indexOf(chip); const rects = chips.map((c) => c.getBoundingClientRect()); const step = rects.length > 1 ? rects[1].left - rects[0].left : 46;
     let moved = false, to = from; const sx = e.clientX; chip.setPointerCapture(e.pointerId); chipDrag.current = { moved: false };
     chip.onpointermove = (ev) => { const dx = ev.clientX - sx; if (!moved && Math.abs(dx) < 4) return; if (!moved) { moved = true; chipDrag.current!.moved = true; chip.classList.add("dragging"); chips.forEach((c) => c !== chip && c.classList.add("shift")); } chip.style.transform = `translateX(${dx}px) scale(1.06)`; to = clamp(Math.round(from + dx / step), 0, chips.length - 1); chips.forEach((c, i) => { if (c === chip) return; let off = 0; if (from < to && i > from && i <= to) off = -step; if (from > to && i < from && i >= to) off = step; c.style.transform = off ? `translateX(${off}px)` : ""; }); };
-    chip.onpointerup = () => { chip.onpointermove = null; chips.forEach((c) => { c.style.transform = ""; c.classList.remove("shift", "dragging"); }); if (!moved) { chipDrag.current = null; chipMenu(edgeId, chip); return; } setTimeout(() => (chipDrag.current = null), 50); if (to !== from) { const list = allIns.map((x) => x.edge.id); const [it] = list.splice(from, 1); list.splice(to, 0, it); store.reorderInputs(node.id, list); afterInputsChanged(store, node.id); store.toast(`「${title(store.node(allIns[from].node.id)!)}」移到第 ${to + 1} 位`); } };
+    chip.onpointerup = () => { chip.onpointerup = null; chip.onpointermove = null; chips.forEach((c) => { c.style.transform = ""; c.classList.remove("shift", "dragging"); }); if (!moved) { chipDrag.current = null; edRef.current?.insertMention(nodeId); return; } setTimeout(() => (chipDrag.current = null), 50); if (to !== from) { const list = allIns.map((x) => x.edge.id); const [it] = list.splice(from, 1); list.splice(to, 0, it); store.reorderInputs(node.id, list); afterInputsChanged(store, node.id); store.toast(`「${title(store.node(allIns[from].node.id)!)}」移到第 ${to + 1} 位`); } };
   };
   const chipMenu = (edgeId: string, anchor: Element) => {
     const x = allIns.find((y) => y.edge.id === edgeId)!; const i = allIns.indexOf(x); const src = x.node;
@@ -586,7 +600,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <div className="mh">输入 {i + 1} · {title(src)}</div>
       <button className="mi" disabled={i === 0} onClick={() => { close(); move(-1); }}><Icon name="up" size="s" />前移一位</button>
       <button className="mi" disabled={i === allIns.length - 1} onClick={() => { close(); move(1); }}><Icon name="down" size="s" />后移一位</button>
-      {mentionable(src) ? <button className="mi" data-k="mention" onClick={() => { close(); commitPrompt(draft); addMention(store, node.id, src.id); ctl.focusPrompt(); }}><Icon name="link" size="s" />在提示词里 @ 引用</button> : null}
+      {mentionable(src) ? <button className="mi" data-k="mention" onClick={() => { close(); edRef.current?.insertMention(src.id); }}><Icon name="link" size="s" />在提示词里 @ 引用</button> : null}
       <button className="mi" onClick={() => { close(); ctl.focusNode(src.id); }}><Icon name="search" size="s" />在画布中定位</button>
       <button className="mi danger" onClick={() => { close(); store.removeEdge(edgeId); afterInputsChanged(store, node.id); }}><Icon name="x" size="s" />移除这个输入</button>
     </>);
@@ -626,6 +640,12 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     const frameIds = new Set([first?.edge.id, last?.edge.id].filter(Boolean) as string[]);
     const others = ins.filter((x) => !frameIds.has(x.edge.id));
     const dropRef = (x: typeof imgs[number]) => { store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除「${title(x.node)}」`); };
+    /** 视频「其它输入」：左键点缩略图 = 插入 / 重复插入 @ 引用，原来的定位 / 移除改到右键菜单 */
+    const inputMenu = (x: InputRef, anchor: Element) => openPop(anchor, (close) => <>
+      <div className="mh">{title(x.node)}</div>
+      <button className="mi" onClick={() => { close(); ctl.focusNode(x.node.id); }}><Icon name="search" size="s" />在画布中定位</button>
+      <button className="mi danger" onClick={() => { close(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="s" />移除这个输入</button>
+    </>, "down", "left");
     const addMenu = (anchor: Element) => openPop(anchor, (close) => <>
       <button className="mi" onClick={() => { close(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
       <button className="mi" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:upload", { detail: { at: { x: node.x - 360, y: node.y + 120 }, linkTo: node.id } })); }}><Icon name="upload" size="s" />上传图片</button>
@@ -640,6 +660,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           openPop(e.currentTarget, (close) => <>
             <div className="mh">{label} · {title(x.node)}</div>
             <button className="mi" onClick={() => { close(); ctl.focusNode(x.node.id); }}><Icon name="search" size="s" />在画布中定位</button>
+            <button className="mi" data-k="mention" onClick={() => { close(); edRef.current?.insertMention(x.node.id); }}><Icon name="link" size="s" />在提示词里 @ 引用</button>
             <button className="mi" onClick={() => { close(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库换一张</button>
             <button className="mi danger" onClick={() => { close(); dropRef(x); }}><Icon name="x" size="s" />移除这张</button>
           </>, "down", "left");
@@ -663,20 +684,24 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         <button className={"vp-pick tipB" + (pick === node.id ? " on" : "")} data-p="vpick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
         {slot("first", "首帧", first)}
         {hasLast ? <><button className="vp-swap tipB" data-p="vswap" data-fram-swap data-tip="交换首尾帧" disabled={busy || !first || !last} onClick={swap}><Icon name="branch" size="xs" /></button>{slot("last", "尾帧", last)}</> : null}
-        {/* 连进来的图片 / 视频：在首尾帧旁边以缩略图列出（视频带播放角标），点一下定位到画布节点 */}
-        {others.map((x) => { const src = srcOf(x.node); const dropped = ignored.has(x.edge.id); return (
-          <button key={x.edge.id} className={"vp-thumb has vp-in" + (dropped ? " ignored" : "")} data-in={x.edge.id} data-dropped={dropped ? "1" : undefined} aria-label={dropped ? `「${title(x.node)}」超出当前方式的参考上限，这次不会发送` : title(x.node)} disabled={busy} title={dropped ? "超出参考上限，这次不会发送" : undefined}
-            onClick={() => { peekOff(); ctl.focusNode(x.node.id); }}
+        {/* 连进来的图片 / 视频：在首尾帧旁边以缩略图列出（视频带播放角标）。左键点一下插入 / 重复插入 @ 引用，定位和移除在右键菜单 */}
+        {others.map((x) => { const src = srcOf(x.node); const dropped = ignored.has(x.edge.id); const cnt = refCounts.get(x.node.id) || 0; return (
+          <button key={x.edge.id} className={"vp-thumb has vp-in" + (dropped ? " ignored" : "")} data-in={x.edge.id} data-dropped={dropped ? "1" : undefined}
+            aria-label={(dropped ? "超出当前方式的参考上限，这次不会发送；" : "") + (cnt ? `已引用 ${cnt} 次，点一下再插入一个：` : "点一下，在提示词里 @ 引用（可重复）：") + title(x.node)}
+            title={cnt ? "已引用 " + cnt + " 次 · 再点插入一个" : "点一下，在提示词里 @ 引用（可重复）" + (dropped ? " · 这次不会发送" : "")} disabled={busy}
+            onPointerDown={(e) => { if (e.button !== 0) { e.stopPropagation(); return; } e.preventDefault(); }}
+            onPointerUp={(e) => { if (e.button !== 0 || (e.target as HTMLElement).closest("[data-rm]")) return; e.stopPropagation(); peekOff(); if (mentionable(x.node)) edRef.current?.insertMention(x.node.id); }}
+            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); peekOff(); inputMenu(x, e.currentTarget); }}
             onPointerEnter={(e) => peekOn(x.node.id, e.currentTarget)} onPointerLeave={peekOff}>
             {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
-            <span className="x" onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
+            <span className="x" data-rm onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
           </button>); })}
         <button className="vp-add tipB" data-p="addin" data-tip="添加参考图" onClick={(e) => addMenu(e.currentTarget)}><Icon name="plus" size="s" /></button>
         {peekView}
         <button className={"vp-pick tipB" + (preview ? " on" : "")} data-p="preview" data-tip="请求预览：看看这次会发给后端什么" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="s" /></button>
         {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
       </div>
-      <PromptEditor node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} />
+      <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} />
       {promptOnly ? <div className="gp-note" data-prompt-only role="note"><Icon name="brain" size="s" /><span>该模型只返回提示词，不产视频：需再把结果喂给 MiniMax-H3 生成视频。</span></div> : null}
       {mjVideo ? <div className="gp-note" data-mj-video-note role="note"><Icon name="image" size="s" /><span>{[
         "Midjourney 图生视频：首帧图必填（不支持文生视频），只收 1 张",
@@ -796,9 +821,10 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   return <>
     <div className="gp-in">
       <button className={"sq tipT" + (pick === node.id ? " on" : "")} data-p="pick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
-      {ins.map((x) => { const src = srcOf(x.node); return (
-        <button key={x.edge.id} className={"sq chip-in" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (ignored.has(x.edge.id) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id} aria-label={unm.has(x.edge.id) ? `「${title(x.node)}」没有在提示词里 @ 引用，这次不会发送` : title(x.node)} draggable={false}
-          onPointerDown={(e) => { peekOff(); onChipDown(e, x.edge.id); }} onPointerEnter={(e) => { store.setUI({ hlEdge: x.edge.id, hlNode: x.node.id }); peekOn(x.node.id, e.currentTarget); }} onPointerLeave={() => { store.setUI({ hlEdge: null, hlNode: null }); peekOff(); }}>
+      {ins.map((x) => { const src = srcOf(x.node); const cnt = refCounts.get(x.node.id) || 0; const runTip = unm.has(x.edge.id) ? " · 这次不会发送" : ""; return (
+        <button key={x.edge.id} className={"sq chip-in" + " tipT" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (ignored.has(x.edge.id) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id}
+          data-tip={cnt ? `已引用 ${cnt} 次 · 再点插入一个` : "点一下，在提示词里 @ 引用（可重复）" + runTip} aria-label={unm.has(x.edge.id) ? `「${title(x.node)}」没有在提示词里 @ 引用，这次不会发送` : title(x.node)} draggable={false}
+          onPointerDown={(e) => { peekOff(); onChipDown(e, x.edge.id, x.node.id); }} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); peekOff(); chipMenu(x.edge.id, e.currentTarget); }} onPointerEnter={(e) => { store.setUI({ hlEdge: x.edge.id, hlNode: x.node.id }); peekOn(x.node.id, e.currentTarget); }} onPointerLeave={() => { store.setUI({ hlEdge: null, hlNode: null }); peekOff(); }}>
           {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
           <span className="ord">{x.order + 1}</span>
           <span className="x" data-rm={x.edge.id} onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
@@ -812,7 +838,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <button className={"linkbtn" + (preview ? " on" : "")} data-p="preview" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="xs" />请求预览</button>
       {peekView}
     </div>
-    <PromptEditor node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? () => slashMenu(document.getElementById("gpPrompt") as HTMLElement) : undefined} />
+    <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? () => slashMenu(document.getElementById("gpPrompt") as HTMLElement) : undefined} />
     {tables.length ? <BatchPanel node={node} /> : null}
     {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
     {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
