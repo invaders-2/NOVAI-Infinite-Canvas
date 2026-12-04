@@ -215,9 +215,12 @@ async function openPerms(c) {
    · 云账号登录态读 lib/cloud.js 的 cloud（/api/cloud/me），令牌只在本机后端；
    · 上传 = 本机打包画布+素材→网关；恢复 = 下载→校验→导入，成功后网关副本自动删除；
    · 冲突规则在后端：同 id / 同名保留两份，新画布名追加「(恢复 MM-DD)」。 */
-const pendingTransfers = ref([]);     // 云端待恢复
+const pendingTransfers = ref([]);     // 云端副本（含本机已有的）
+// 本机已有这张画布（local_exists）的不提示恢复，只留「删除云端副本」入口；画布被删掉后会自动重新提示。
+const pendingNew = computed(() => pendingTransfers.value.filter(item => !item.localExists));
+const localCopies = computed(() => pendingTransfers.value.filter(item => item.localExists));
 const cloudNames = computed(() => {
-    const names = pendingTransfers.value.map(item => item.name).filter(Boolean);
+    const names = pendingNew.value.map(item => item.name).filter(Boolean);
     if (!names.length) return '';
     return names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : '');
 });
@@ -275,13 +278,14 @@ function askUploadCloud(c) {
 }
 
 async function restoreCloudTransfers() {
-    if (restoreBusy.value || !pendingTransfers.value.length) return;
+    const todo = pendingNew.value.slice();
+    if (restoreBusy.value || !todo.length) return;
     restoreBusy.value = true;
-    const total = pendingTransfers.value.length;
+    const total = todo.length;
     const failed = [];
     let done = 0;
-    for (let i = 0; i < pendingTransfers.value.length; i++) {
-        const item = pendingTransfers.value[i];
+    for (let i = 0; i < todo.length; i++) {
+        const item = todo[i];
         restoreText.value = '正在恢复（' + (i + 1) + '/' + total + '）…';
         try {
             await restoreCanvasFromCloud(item.transferId);
@@ -311,7 +315,7 @@ function askDeleteCloudCopies() {
         run: async () => {
             deleteCloudBusy.value = true;
             const failed = [];
-            for (const item of pendingTransfers.value) {
+            for (const item of pendingTransfers.value.slice()) {
                 try { await deleteCanvasTransfer(item.transferId); } catch (e) { failed.push(item.name || '未知'); }
             }
             deleteCloudBusy.value = false;
@@ -580,10 +584,17 @@ onBeforeUnmount(() => {
             <div v-if="cloud.loggedIn && pendingTransfers.length" class="cl-cloud" role="status">
                 <span class="ic"><NvIcon name="cloud" :size="18" /></span>
                 <div class="tx">
-                    <b>有 {{ pendingTransfers.length }} 份云端画布待恢复</b>
-                    <span v-if="cloudNames">{{ cloudNames }} · 恢复成功后会自动删除云端副本</span>
+                    <template v-if="pendingNew.length">
+                        <b>有 {{ pendingNew.length }} 份云端画布待恢复</b>
+                        <span v-if="cloudNames">{{ cloudNames }} · 恢复成功后会自动删除云端副本</span>
+                        <span v-if="localCopies.length">本机已上传备份：{{ localCopies.length }} 份（可删除云端副本）</span>
+                    </template>
+                    <template v-else>
+                        <b>本机已上传备份：{{ localCopies.length }} 份</b>
+                        <span>这些画布本机已经有了，不需要恢复；可删除云端副本释放云端空间</span>
+                    </template>
                 </div>
-                <button type="button" class="nv-btn sm" :disabled="restoreBusy || deleteCloudBusy" @click="restoreCloudTransfers">
+                <button v-if="pendingNew.length" type="button" class="nv-btn sm" :disabled="restoreBusy || deleteCloudBusy" @click="restoreCloudTransfers">
                     <span v-if="restoreBusy" class="spin"></span>
                     <NvIcon v-else name="download" />
                     {{ restoreBusy ? (restoreText || '恢复中…') : '恢复' }}

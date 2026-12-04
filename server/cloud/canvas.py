@@ -47,15 +47,19 @@ router = APIRouter(prefix="/api/cloud/canvas")
 
 _BuildBundle = Callable[[str], Dict[str, Any]]
 _RestoreBundle = Callable[[str], Dict[str, Any]]
+_CanvasExists = Callable[[str], bool]
 _build_bundle: Optional[_BuildBundle] = None
 _restore_bundle: Optional[_RestoreBundle] = None
+_canvas_exists: Optional[_CanvasExists] = None
 
 
-def install(app, build_bundle: _BuildBundle, restore_bundle: _RestoreBundle) -> None:
-    """由 main.py 注入打包 / 还原实现并挂路由（打包逻辑依赖 main 里的 _backup_*）。"""
-    global _build_bundle, _restore_bundle
+def install(app, build_bundle: _BuildBundle, restore_bundle: _RestoreBundle,
+            canvas_exists: Optional[_CanvasExists] = None) -> None:
+    """由 main.py 注入打包 / 还原 / 本机画布存在判断并挂路由（都依赖 main 里的实现）。"""
+    global _build_bundle, _restore_bundle, _canvas_exists
     _build_bundle = build_bundle
     _restore_bundle = restore_bundle
+    _canvas_exists = canvas_exists
     app.include_router(router)
 
 
@@ -167,8 +171,20 @@ async def cloud_canvas_transfers():
             await drop_session("canvas_transfers")
         return _fail(error)
     items = data.get("items") if isinstance(data, dict) else None
+    clean_items = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        canvas_id = str(entry.get("canvas_id") or "")
+        # 本机已有这张画布（且没进回收站）→ 不需要提示恢复；画布被删后自然变回 false
+        try:
+            entry["local_exists"] = bool(_canvas_exists(canvas_id)) if _canvas_exists and canvas_id else False
+        except Exception:  # noqa: BLE001 - 判断失败按「本机没有」处理，让用户仍可恢复
+            entry["local_exists"] = False
+        clean_items.append(entry)
     return {
-        "items": items if isinstance(items, list) else [],
+        "items": clean_items,
         "quota": data.get("quota") if isinstance(data.get("quota"), dict) else {},
     }
 

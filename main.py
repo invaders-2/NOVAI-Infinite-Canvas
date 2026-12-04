@@ -22298,8 +22298,20 @@ def _canvas_transfer_restore(zip_path: str) -> Dict[str, Any]:
     }
 
 
+def _canvas_transfer_local_exists(canvas_id: str) -> bool:
+    """本机是否已有这张画布（回收站里的不算「已有」，删掉后应重新提示恢复）。"""
+    clean = re.sub(r"[^A-Za-z0-9_-]", "", str(canvas_id or ""))
+    if not clean:
+        return False
+    path = os.path.join(CANVAS_DIR, clean + ".json")
+    if not os.path.isfile(path):
+        return False
+    return not _backup_canvas_json_in_trash(path)
+
+
 from server.cloud import canvas as _cloud_canvas  # noqa: E402
-_cloud_canvas.install(app, build_bundle=_canvas_transfer_build, restore_bundle=_canvas_transfer_restore)
+_cloud_canvas.install(app, build_bundle=_canvas_transfer_build, restore_bundle=_canvas_transfer_restore,
+                      canvas_exists=_canvas_transfer_local_exists)
 
 
 @app.post("/api/backup/import/apply")

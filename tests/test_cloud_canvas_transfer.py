@@ -331,6 +331,33 @@ def test_roundtrip_upload_download_restore(api, logged_in):
     assert logged_in.items == {}
 
 
+def test_transfers_marks_local_exists_and_clears_after_delete(api, logged_in):
+    """本机已上传的副本标 local_exists，避免同机提示「待恢复」；画布删掉后变回 false。"""
+    seed_asset()
+    write_canvas("c-local", "本机已有")
+    uploaded = upload(api, "c-local")
+    assert uploaded.status_code == 200, uploaded.text
+
+    items = api.get("/api/cloud/canvas/transfers").json()["items"]
+    assert len(items) == 1
+    assert items[0]["local_exists"] is True
+
+    # 进回收站（软删）→ 本机算「没有」，应重新提示恢复
+    local = os.path.join(main.CANVAS_DIR, "c-local.json")
+    with open(local, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    data["deleted_at"] = 1700000001000
+    with open(local, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    items = api.get("/api/cloud/canvas/transfers").json()["items"]
+    assert items[0]["local_exists"] is False
+
+    # 画布文件不存在同样是 false
+    os.remove(local)
+    items = api.get("/api/cloud/canvas/transfers").json()["items"]
+    assert items[0]["local_exists"] is False
+
+
 def test_restore_keeps_both_copies(api, logged_in):
     seed_asset()
     write_canvas("c-dup", "冲突画布")

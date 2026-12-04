@@ -412,6 +412,7 @@ function mapCanvasTransfer(item) {
         size: Number(item && item.size) || 0,
         createdAt: toUnixSeconds(item && item.created_at),
         expiresAt: toUnixSeconds(item && item.expires_at),
+        localExists: item && item.local_exists === true,   // 本机已有这张画布（不用提示恢复）
     };
 }
 
