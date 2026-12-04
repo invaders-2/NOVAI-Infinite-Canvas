@@ -6,7 +6,8 @@
  * 缩略图只认后端返回的 thumb_url：null 代表压缩包等没有缩略图，这里显示文件占位，绝不自己拼地址。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { useCtl } from "./ctx";
+import { libraryNodeBox } from "../libraryAssets";
+import { useCtl, type Ctl } from "./ctx";
 import { Icon, type IconName } from "./Icon";
 import { NAS_ASSET_MIME, placeNasAssets, type NasAsset } from "./nasDrop";
 import "./nas-library.css";
@@ -74,6 +75,21 @@ type SearchResult = {
     files_total?: number;
 };
 type IndexProgress = { running: boolean; files: number; dirs: number; total: number };
+type ImportState = "busy" | "ok";
+type LibraryItem = {
+    url?: string;
+    name?: string;
+    kind?: string;
+    nas_path?: string;
+    natural_w?: number;
+    natural_h?: number;
+    width?: number;
+    height?: number;
+};
+type ImportResult = { ok?: boolean; url?: string; item?: LibraryItem };
+type AssetLibraryResponse = {
+    library?: { libraries?: Array<{ categories?: Array<{ items?: LibraryItem[] }> }> };
+};
 type TreeChild = { name: string; path: string };
 type TreeState = {
     expanded: Record<string, boolean>;
@@ -142,6 +158,10 @@ const numberOf = (value: unknown): number | null => {
     return Number.isFinite(number) && number >= 0 ? number : null;
 };
 const recordOf = (value: unknown): Record<string, unknown> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const isUnderRootPath = (target: string, root: string) => {
+    const base = String(root || "").replace(/\/+$/, "");
+    return !!base && (target === base || target.startsWith(base + "/"));
+};
 
 /**
  * 搜索结果定位：优先用后端新增的 share / dir，老接口则从绝对 path 里认出共享盘。
@@ -228,10 +248,12 @@ function messageOf(error: unknown) {
     if (error instanceof Error && error.message) return error.message;
     return ERROR_TEXT.error;
 }
-async function nasRequest<T>(url: string): Promise<T> {
+async function nasRequest<T>(url: string, init?: RequestInit): Promise<T> {
     let response: Response;
     try {
-        response = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
+        const headers = new Headers(init?.headers);
+        if (!headers.has("Accept")) headers.set("Accept", "application/json");
+        response = await fetch(url, { ...init, credentials: "same-origin", headers });
     } catch {
         throw fail("net", ERROR_TEXT.net);
     }
@@ -251,6 +273,20 @@ async function nasRequest<T>(url: string): Promise<T> {
     return (data || {}) as T;
 }
 function normalizedCrumbs(data: BrowseResult, root: string, path: string): NasCrumb[] {
+    // 搜索能进两个共享盘，外部目录的面包屑必须从盘名开始，不沿用素材根的那一份。
+    if (root && path !== root && !isUnderRootPath(path, root)) {
+        const share = SHARES.find((name) => path === "/" + name || path.startsWith("/" + name + "/"));
+        if (share) {
+            const shareRoot = "/" + share;
+            const out: NasCrumb[] = [{ name: share, path: shareRoot }];
+            let current = shareRoot;
+            path.slice(shareRoot.length).split("/").filter(Boolean).forEach((segment) => {
+                current += "/" + segment;
+                out.push({ name: segment, path: current });
+            });
+            return out;
+        }
+    }
     if (Array.isArray(data.crumbs) && data.crumbs.length) {
         return data.crumbs.map((crumb) => ({ name: String(crumb.name || baseName(crumb.path)), path: String(crumb.path || "") })).filter((crumb) => crumb.path);
     }
@@ -290,15 +326,74 @@ function assetOf(entry: NasEntry): NasAsset {
     };
 }
 
+function measureCopied(url: string, kind: "image" | "video"): Promise<{ w: number; h: number } | null> {
+    if (!url) return Promise.resolve(null);
+    if (kind === "image") {
+        return new Promise((ok) => {
+            const image = new Image();
+            image.onload = () => ok(image.naturalWidth > 0 && image.naturalHeight > 0 ? { w: image.naturalWidth, h: image.naturalHeight } : null);
+            image.onerror = () => ok(null);
+            image.src = url;
+        });
+    }
+    return new Promise((ok) => {
+        const video = document.createElement("video");
+        video.preload = "metadata";
+        video.onloadedmetadata = () => ok(video.videoWidth > 0 && video.videoHeight > 0 ? { w: video.videoWidth, h: video.videoHeight } : null);
+        video.onerror = () => ok(null);
+        video.src = url;
+    });
+}
+
+async function findImportedCopy(path: string): Promise<LibraryItem | null> {
+    try {
+        const data = await nasRequest<AssetLibraryResponse>("/api/asset-library");
+        for (const library of data.library?.libraries || []) {
+            for (const category of library.categories || []) {
+                for (const item of category.items || []) {
+                    if (item && String(item.nas_path || "") === path && String(item.url || "")) return item;
+                }
+            }
+        }
+    } catch {
+        /* 老后端 / 临时读不到素材库时不挡 import，交给后端自己去重 */
+    }
+    return null;
+}
+
+/** 复制入库成功后落一个普通本地素材节点（没有 source:nas，URL 是 /assets/library/...）。 */
+async function placeCopiedAsset(ctl: Ctl, entry: NasEntry, url: string, item: LibraryItem | null): Promise<void> {
+    const kind = kindOf(entry);
+    if (kind !== "image" && kind !== "video" && kind !== "audio") return;
+    let width = Number(item?.natural_w || item?.width) || 0;
+    let height = Number(item?.natural_h || item?.height) || 0;
+    if ((!width || !height) && kind !== "audio") {
+        const measured = await measureCopied(url, kind);
+        if (measured) { width = measured.w; height = measured.h; }
+    }
+    const box = libraryNodeBox(width, height, kind);
+    const center = ctl.center();
+    const node = ctl.store.newNode(kind, center.x - box.w / 2, center.y - box.h / 2, {
+        title: String(item?.name || entry.name || "素材").slice(0, 120),
+        uploaded: true,
+        w: box.w,
+        h: box.h,
+        hist: [{ url, ...(width && height ? { w: width, h: height } : {}) }],
+    });
+    ctl.store.addNodes([node], [], { select: true });
+}
+
 /** 单张缩略图坏了只换它自己，不让整面墙出现破图 */
-function NasCard({ entry, selected, multi, showLocation, onOpen, onToggle, onPlace, onDragStart }: {
+function NasCard({ entry, selected, multi, showLocation, importState, onOpen, onToggle, onPlace, onImport, onDragStart }: {
     entry: NasEntry;
     selected: boolean;
     multi: boolean;
     showLocation: boolean;
+    importState?: ImportState;
     onOpen: (entry: NasEntry) => void;
     onToggle: (entry: NasEntry) => void;
     onPlace: (entry: NasEntry) => void;
+    onImport: (entry: NasEntry) => void;
     onDragStart: (event: ReactDragEvent<HTMLDivElement>, entry: NasEntry) => void;
 }) {
     const [broken, setBroken] = useState(false);
@@ -354,6 +449,19 @@ function NasCard({ entry, selected, multi, showLocation, onOpen, onToggle, onPla
                 <span className="lib-nas-loc-tail">{location.tail}</span>
             </> : null}
         </span> : null}
+        {dir ? null : <button type="button"
+            className={"lib-nas-pin" + (importState ? " " + importState : "")}
+            data-nas-import={entry.path}
+            data-nas-import-state={importState || "idle"}
+            title={importState === "busy" ? "正在复制入库…" : importState === "ok" ? "已复制到本地素材库" : "固定到画布（复制入库）"}
+            aria-label={importState === "busy" ? "正在复制入库" : importState === "ok" ? "已复制到本地素材库" : "固定到画布（复制入库）"}
+            disabled={importState === "busy" || importState === "ok"}
+            draggable={false}
+            onPointerDown={(event) => event.stopPropagation()}
+            onDragStart={(event) => event.preventDefault()}
+            onClick={(event) => { event.stopPropagation(); onImport(entry); }}>
+            {importState === "busy" ? <span className="lib-nas-spin" aria-hidden="true" /> : <Icon name={importState === "ok" ? "check" : "pin"} size="xs" />}
+        </button>}
     </div>;
 }
 
@@ -376,6 +484,7 @@ export function NasLibrary() {
     const [searchError, setSearchError] = useState("");
     const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
+    const [importState, setImportState] = useState<Record<string, ImportState>>({});
     const [multi, setMulti] = useState(false);
     const [tree, setTree] = useState<TreeState>(() => ({ ...EMPTY_TREE, expanded: {}, loaded: {}, loading: {}, order: {} }));
     const [treeError, setTreeError] = useState("");
@@ -384,6 +493,8 @@ export function NasLibrary() {
     const searchSeq = useRef(0);
     const rootRef = useRef("");
     const lastPlaced = useRef<{ path: string; at: number } | null>(null);
+    const importedRef = useRef<Record<string, string>>({});
+    const importingRef = useRef<Set<string>>(new Set());
 
     const browse = useCallback(async (target: string) => {
         const seq = ++browseSeq.current;
@@ -520,7 +631,7 @@ export function NasLibrary() {
         setSearching(true);
         setSearchError("");
         try {
-            const data = await nasRequest<SearchResult>("/api/nas/search?q=" + encodeURIComponent(word) + "&limit=200");
+            const data = await nasRequest<SearchResult>("/api/nas/search?q=" + encodeURIComponent(word) + "&limit=200&include_dirs=true");
             if (seq !== searchSeq.current) return;
             const list = Array.isArray(data.entries) ? data.entries : [];
             setSearchEntries(list);
@@ -575,6 +686,49 @@ export function NasLibrary() {
     }, []);
 
     const clearSelection = useCallback(() => setSelected(new Set()), []);
+
+    const copyToLibrary = useCallback(async (entry: NasEntry) => {
+        const path = String(entry.path || "");
+        if (!path || importingRef.current.has(path)) return;
+        if (importedRef.current[path]) { ctl.store.toast("已经在素材库里了"); return; }
+        const kind = kindOf(entry);
+        if (kind === "file") { ctl.store.toast("该文件类型不能复制进素材库（只支持图片 / 视频 / 音频）", 4200); return; }
+        importingRef.current.add(path);
+        setImportState((prev) => ({ ...prev, [path]: "busy" }));
+        try {
+            const existing = await findImportedCopy(path);
+            if (existing?.url) {
+                importedRef.current[path] = String(existing.url);
+                setImportState((prev) => ({ ...prev, [path]: "ok" }));
+                ctl.store.toast("已经在素材库里了");
+                return;
+            }
+            const data = await nasRequest<ImportResult>("/api/nas/import", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ path }),
+            });
+            const url = String(data.url || data.item?.url || "");
+            if (!url) throw new Error("复制入库没有返回素材地址");
+            importedRef.current[path] = url;
+            setImportState((prev) => ({ ...prev, [path]: "ok" }));
+            try {
+                await placeCopiedAsset(ctl, entry, url, data.item || null);
+                ctl.store.toast("已复制一份到本地素材库");
+            } catch {
+                ctl.store.toast("已复制到本地素材库，但放到画布失败，请到素材库手动添加", 6000);
+            }
+        } catch (err) {
+            setImportState((prev) => {
+                const next = { ...prev };
+                delete next[path];
+                return next;
+            });
+            ctl.store.toast("复制入库失败：" + messageOf(err), 6000);
+        } finally {
+            importingRef.current.delete(path);
+        }
+    }, [ctl]);
 
     const selectedEntries = useMemo(
         () => (query.trim() ? searchEntries : entries).filter((entry) => selected.has(entry.path) && !isDir(entry)),
@@ -641,7 +795,8 @@ export function NasLibrary() {
     const shownTotal = query.trim() ? searchTotal : total;
     const currentName = query.trim() ? "搜索结果" : baseName(path) || "素材";
     const canLoadMore = !query.trim() && entries.length < total;
-    const statusLabel = status ? (!status.enabled ? "未开启" : !status.reachable ? "离线" : status.writable ? "可写" : "只读") : "未接入";
+    const outsideRoot = !!path && !!root && !isUnderRootPath(path, root);
+    const statusLabel = status ? (!status.enabled ? "未开启" : !status.reachable ? "离线" : outsideRoot ? "只读" : status.writable ? "可写" : "只读") : "未接入";
     const treeCrumb = crumbs.length ? crumbs : root ? [{ name: baseName(root) || "素材", path: root }] : [];
 
     if (statusLoading && !status) return <div className="lib-nas-pane" data-nas-pane><div className="lib-empty">正在连接网盘…</div></div>;
@@ -704,6 +859,9 @@ export function NasLibrary() {
                         title={crumb.name} onClick={() => navigate(crumb.path)}>{crumb.name}</button>
                 </span>)}
             </nav>
+            {outsideRoot ? <button type="button" className="lib-nas-rootback" data-nas-back-root onClick={() => navigate(root)}>
+                <Icon name="back" size="xs" />回到素材根
+            </button> : null}
             {selectedEntries.length ? <div className="lib-nas-actions" data-nas-selection>
                 <span>已选 {selectedEntries.length} 个</span>
                 <span className="sp" />
@@ -730,8 +888,9 @@ export function NasLibrary() {
             {loading && !entries.length ? <div className="lib-empty">正在读取网盘…</div> : null}
             <div className={"lib-nas-grid" + (query.trim() ? " search" : "")} data-nas-grid>
                 {list.map((entry) => <NasCard key={entry.path} entry={entry} selected={selected.has(entry.path)} multi={multi}
-                    showLocation={!!query.trim()}
-                    onOpen={(row) => navigate(row.path)} onToggle={toggle} onPlace={(row) => place([row])} onDragStart={startDrag} />)}
+                    showLocation={!!query.trim()} importState={importState[entry.path]}
+                    onOpen={(row) => navigate(row.path)} onToggle={toggle} onPlace={(row) => place([row])}
+                    onImport={(row) => void copyToLibrary(row)} onDragStart={startDrag} />)}
             </div>
             {!loading && !list.length && !error && !searchError ? <div className="lib-empty" data-nas-empty>
                 {query.trim()
