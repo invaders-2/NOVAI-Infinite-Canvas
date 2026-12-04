@@ -34,7 +34,9 @@ const dropTargetName = computed(() => (NAS.crumbs.length ? NAS.crumbs[NAS.crumbs
 const files = computed(() => N.visibleEntries());
 const dirEntries = computed(() => (isSearch.value ? [] : NAS.entries.filter(N.isDir)));
 const detail = computed(() => N.selectedEntry());
-const isSearch = computed(() => !!NAS.query.trim());
+const isSearch = computed(() => !!NAS.searchMode);
+const crumbs = computed(() => N.displayCrumbs());
+const searchSessionActive = computed(() => !!NAS.searchSession && !NAS.searchMode);
 const usable = computed(() => N.nasUsable());
 const currentSource = computed(() => sourceById(NAS.sourceId || N.getActiveSourceId()));
 const currentExited = computed(() => !!currentSource.value && isExited(currentSource.value));
@@ -142,7 +144,16 @@ async function doDelete() {
 function onGlobalDown(event) {
     if (ctxOpen.value && !(event.target && event.target.closest && event.target.closest('.am-ctx'))) closeCtx();
 }
-function onGlobalKey(event) { if (event.key === 'Escape') closeCtx(); }
+function onGlobalKey(event) {
+    if (event.key !== 'Escape') return;
+    if (ctxOpen.value) { closeCtx(); return; }
+    // 弹窗 / 确认框自己处理 Esc，别同时把搜索结果切走
+    if (document.querySelector('.ns-panel, .nu-panel, .am-ask, .am-pscrim')) return;
+    if (NAS.searchSession && !NAS.searchMode) {
+        event.preventDefault();
+        N.returnToSearch();
+    }
+}
 const currentName = computed(() => (isSearch.value ? `搜索「${NAS.query.trim()}」` : (NAS.crumbs.length ? NAS.crumbs[NAS.crumbs.length - 1].name : '素材')));
 const subtitle = computed(() => {
     if (isSearch.value) {
@@ -207,7 +218,7 @@ function locOf(entry) { return N.entryLocationSegments(entry); }
 function onSearchClick(entry, event) {
     const id = N.entryId(entry);
     // 搜索里的文件夹直接进入（后端已允许浏览两个搜索根）；文件只做选中
-    if (N.isDir(entry)) { run(N.browse(id, 0), '打开文件夹失败'); return; }
+    if (N.isDir(entry)) { run(N.openSearchFolder(entry), '打开文件夹失败'); return; }
     if (NAS.multi) { N.toggleSelect(id); return; }
     N.clickCard(id, event);
 }
@@ -319,10 +330,15 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="am-crumbs-row">
+                <button v-if="searchSessionActive" type="button" class="am-searchback" title="返回搜索结果" aria-label="返回搜索结果" @click="N.returnToSearch()">
+                    <NvIcon name="arrowl" />
+                </button>
                 <nav v-if="!isSearch" class="am-crumbs" aria-label="网盘路径">
-                    <template v-for="(crumb, index) in NAS.crumbs" :key="crumb.path || index">
-                        <button type="button" class="am-crumb" :class="{ 'is-cur': index === NAS.crumbs.length - 1 }" :disabled="index === NAS.crumbs.length - 1 || !usable" @click="N.browse(crumb.path, 0)">{{ crumb.name || '素材' }}</button>
-                        <NvIcon v-if="index < NAS.crumbs.length - 1" name="chevr" />
+                    <template v-for="(crumb, index) in crumbs" :key="crumb.path || index">
+                        <button type="button" class="am-crumb" :class="{ 'is-cur': index === crumbs.length - 1 && !crumb.virtual, 'is-search': crumb.virtual }"
+                                :disabled="(!crumb.virtual && index === crumbs.length - 1) || !usable"
+                                @click="crumb.virtual ? N.returnToSearch() : N.browse(crumb.path, 0)">{{ crumb.name || '素材' }}</button>
+                        <NvIcon v-if="index < crumbs.length - 1" name="chevr" />
                     </template>
                 </nav>
                 <div v-else class="am-crumbs">

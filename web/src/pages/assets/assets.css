@@ -255,6 +255,11 @@
 .am-crumb:hover { background: var(--fill-1); color: var(--ink); }
 .am-crumb.is-cur { color: var(--ink); font-weight: 500; cursor: default; }
 .am-crumb.is-cur:hover { background: transparent; color: var(--ink); }
+.am-crumb.is-search { background: var(--fill-1); color: var(--ink); font-weight: 500; }
+.am-crumb.is-search:hover { background: var(--fill-2); color: var(--ink); }
+.am-searchback { width: 26px; height: 26px; border: 0; border-radius: 7px; background: var(--fill-1); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
+.am-searchback:hover { background: var(--fill-2); color: var(--ink); }
+.am-searchback .nv-i { width: 13px; height: 13px; }
 .am-ro { flex: none; margin-left: auto; font: 400 10.5px/1 var(--font-mono); letter-spacing: .04em; color: var(--ink-3); }
 .am-backroot { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 0; border-radius: 7px; background: var(--fill-1); color: var(--ink-2); font: 500 11.5px/1 var(--font-sans); white-space: nowrap; cursor: pointer; margin-left: auto; flex: none; transition: background var(--duration-fast), color var(--duration-fast); }
 .am-backroot:hover { background: var(--fill-2); color: var(--ink); }

@@ -41,6 +41,8 @@ export const NAS = reactive({
     error: '',
     errorKind: '',         // offline | denied | missing | badpath | error
     query: '',
+    searchMode: false,     // 正在展示搜索结果（不是“输入框里有词”）
+    searchSession: null,   // 从搜索结果进入目录时记住：{ keyword, entries, total, sourceId, share, rootPath, at }
     searching: false,
     searchEntries: [],
     searchTotal: 0,
@@ -488,13 +490,32 @@ export async function browse(path, offset = 0, options = {}) {
         return;
     }
     // 自动加载（首次进入 / 手动刷新）不抢用户正在用的搜索：慢一步返回的目录不能把搜索词清掉
-    if (options.auto && NAS.query.trim()) return;
+    if (options.auto && NAS.searchMode) return;
     const token = ++navSeq;
     NAS.loading = true;
     NAS.error = '';
     NAS.errorKind = '';
-    if (!options.keepSearch) {
+    if (options.fromSearch) {
+        // 从搜索结果点进目录：记住这次搜索，输入框里的词和结果集都保留，靠「搜索结果」面包屑返回
+        const keyword = NAS.query.trim();
+        const share = shareRootOf(target);
+        NAS.searchSession = {
+            keyword,
+            entries: NAS.searchEntries.slice(),
+            total: NAS.searchTotal,
+            sourceId: activeSourceId,
+            share: share ? share.path : '',
+            rootPath: target,
+            at: Date.now(),
+        };
+        NAS.searchMode = false;
+    } else if (!NAS.searchMode && NAS.searchSession && withinSearchSession(target)) {
+        // 从这次搜索进入的共享盘里继续浏览，保留搜索会话
+        NAS.searchMode = false;
+    } else if (!options.keepSearch) {
         NAS.query = '';
+        NAS.searchMode = false;
+        NAS.searchSession = null;
         NAS.searchEntries = [];
         NAS.searchTotal = 0;
         NAS.searching = false;
@@ -566,6 +587,8 @@ export async function activateSource(id) {
     NAS.total = 0;
     NAS.offset = 0;
     NAS.query = '';
+    NAS.searchMode = false;
+    NAS.searchSession = null;
     NAS.searchEntries = [];
     NAS.searchTotal = 0;
     NAS.searching = false;
@@ -618,6 +641,8 @@ export function setQuery(value) {
     clearTimeout(searchTimer);
     searchSeq += 1;
     if (!NAS.query.trim()) {
+        NAS.searchMode = false;
+        NAS.searchSession = null;
         NAS.searchEntries = [];
         NAS.searchTotal = 0;
         NAS.searching = false;
@@ -625,6 +650,9 @@ export function setQuery(value) {
         if (!NAS.path) void browse(NAS.root, 0);
         return;
     }
+    // 输入新词 = 新搜索，旧的“搜索结果”会话作废
+    NAS.searchMode = true;
+    NAS.searchSession = null;
     // 搜索一开始就作废在途的目录浏览，避免慢的 browse 返回后把搜索词清掉（用户刚输入就被弹回目录）
     navSeq += 1;
     NAS.loading = false;
@@ -633,10 +661,45 @@ export function setQuery(value) {
     searchTimer = setTimeout(() => { void runSearch(NAS.query.trim(), token); }, 350);
 }
 export function clearQuery() { setQuery(''); }
+export const SEARCH_CRUMB_PATH = '__search_results__';
+function withinSearchSession(target) {
+    const session = NAS.searchSession;
+    if (!session) return false;
+    const base = String(session.share || session.rootPath || '').replace(/\/+$/, '');
+    const path = String(target || '');
+    if (!base || !path) return false;
+    if (base === '/') return path.startsWith('/');
+    return path === base || path.startsWith(base + '/');
+}
+// 搜索结果里点文件夹：保留搜索会话，目录用普通浏览展示
+export function openSearchFolder(entry) {
+    if (!entry || !isDir(entry)) return Promise.resolve(false);
+    return browse(entry.path, 0, { fromSearch: true });
+}
+// 回到搜索结果：先立刻还原上次结果，再按同一个词重新拉一次
+export function returnToSearch() {
+    const session = NAS.searchSession;
+    if (!session) return false;
+    NAS.query = session.keyword;
+    NAS.searchMode = true;
+    NAS.searchEntries = Array.isArray(session.entries) ? session.entries.slice() : [];
+    NAS.searchTotal = Number(session.total) || NAS.searchEntries.length;
+    NAS.searching = true;
+    clearTimeout(searchTimer);
+    const token = ++searchSeq;
+    void runSearch(session.keyword, token);
+    return true;
+}
+export function displayCrumbs() {
+    const crumbs = Array.isArray(NAS.crumbs) ? NAS.crumbs : [];
+    if (!NAS.searchSession || NAS.searchMode) return crumbs;
+    return [{ name: '搜索结果', path: SEARCH_CRUMB_PATH, virtual: true }, ...crumbs];
+}
 async function runSearch(keyword, token) {
     try {
         const data = await request(`/api/nas/search?q=${enc(keyword)}&limit=500` + sourceQuery());
         if (token !== searchSeq || keyword !== NAS.query.trim()) return;
+        NAS.searchMode = true;
         applyIndexState(data);
         // 搜索结果保留文件夹（可以点进去），但显式标 dir / 以 / 结尾的脏数据仍过滤掉
         NAS.searchEntries = (Array.isArray(data.entries) ? data.entries : [])
@@ -655,7 +718,7 @@ async function runSearch(keyword, token) {
 
 /* ───────── 选择 ───────── */
 export function visibleEntries() {
-    return NAS.query.trim() ? NAS.searchEntries : NAS.entries.filter(e => !isDir(e));
+    return NAS.searchMode ? NAS.searchEntries : NAS.entries.filter(e => !isDir(e));
 }
 export function selectedEntry() {
     const list = visibleEntries();
