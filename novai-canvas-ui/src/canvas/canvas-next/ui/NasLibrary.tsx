@@ -11,7 +11,22 @@ import { Icon, type IconName } from "./Icon";
 import { NAS_ASSET_MIME, placeNasAssets, type NasAsset } from "./nasDrop";
 import "./nas-library.css";
 
-type NasStatus = { enabled: boolean; root: string; reachable: boolean; writable: boolean };
+type NasStatus = {
+    enabled: boolean;
+    root: string;
+    reachable: boolean;
+    writable: boolean;
+    /** /api/nas/status 的索引进度（新版后端才有；老接口缺省时按 null 处理） */
+    index?: {
+        running?: boolean;
+        scanned_files?: number;
+        scanned_dirs?: number;
+        files?: number;
+        directories?: number;
+        complete?: boolean;
+        error?: string;
+    };
+};
 type NasCrumb = { name: string; path: string };
 type NasEntry = {
     name: string;
@@ -23,6 +38,10 @@ type NasEntry = {
     thumb_url?: string | null;
     width?: number;
     height?: number;
+    /** 搜索跨共享盘后新增：所在盘 / 相对该盘的路径 / 所在目录的 rel 路径。老后端没有这些字段。 */
+    share?: string;
+    rel?: string;
+    dir?: string;
 };
 type BrowseResult = {
     path?: string;
@@ -31,7 +50,30 @@ type BrowseResult = {
     total?: number;
     entries?: NasEntry[];
 };
-type SearchResult = { entries?: NasEntry[]; total?: number };
+type SearchResult = {
+    entries?: NasEntry[];
+    total?: number;
+    source?: string;
+    index?: unknown;
+    scan?: unknown;
+    progress?: unknown;
+    index_status?: unknown;
+    scan_status?: unknown;
+    index_state?: unknown;
+    indexing?: unknown;
+    scanning?: unknown;
+    scanned_files?: number;
+    files_scanned?: number;
+    scanned?: number;
+    indexed_files?: number;
+    indexed?: number;
+    scanned_dirs?: number;
+    dirs_scanned?: number;
+    directories_scanned?: number;
+    total_files?: number;
+    files_total?: number;
+};
+type IndexProgress = { running: boolean; files: number; dirs: number; total: number };
 type TreeChild = { name: string; path: string };
 type TreeState = {
     expanded: Record<string, boolean>;
@@ -92,6 +134,83 @@ const formatSize = (size: number) => {
     return (value / Math.pow(1024, index)).toFixed(index ? 1 : 0) + " " + units[index];
 };
 const formatEntryTip = (entry: NasEntry) => [entry.name, entryKindLabel(entry), formatSize(entry.size)].filter(Boolean).join(" · ");
+const SHARES = ["电商云盘", "外包共享网盘"];
+const textOf = (value: unknown) => typeof value === "string" ? value.trim() : "";
+const numberOf = (value: unknown): number | null => {
+    if (value === null || value === undefined || value === "") return null;
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? number : null;
+};
+const recordOf = (value: unknown): Record<string, unknown> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+/**
+ * 搜索结果定位：优先用后端新增的 share / dir，老接口则从绝对 path 里认出共享盘。
+ * 卡片很窄，显示“盘 + 首层目录 … 最后一层目录”，完整路径放 title / data 属性，避免同名分不清。
+ */
+type EntryLocation = { full: string; head: string; tail: string; more: boolean };
+function entryLocation(entry: NasEntry): EntryLocation {
+    let share = textOf(entry.share);
+    let dir = textOf(entry.dir);
+    const rel = textOf(entry.rel);
+    if (!dir && rel) {
+        const cut = rel.lastIndexOf("/");
+        dir = cut > 0 ? rel.slice(0, cut) : "";
+    }
+    const path = String(entry.path || "").replace(/^\/+/, "");
+    if (!share) {
+        for (const known of SHARES) {
+            if (path === known) { share = known; break; }
+            if (path.startsWith(known + "/")) {
+                share = known;
+                if (!dir) {
+                    const relative = path.slice(known.length + 1);
+                    const cut = relative.lastIndexOf("/");
+                    dir = cut > 0 ? relative.slice(0, cut) : "";
+                }
+                break;
+            }
+        }
+    }
+    const segments = dir.split("/").filter(Boolean);
+    const parts = share ? [share, ...segments] : (segments.length ? segments : path.split("/").filter(Boolean));
+    if (!parts.length) parts.push("网盘");
+    const headCount = parts.length >= 3 ? 2 : 1;
+    return {
+        full: parts.join(" / "),
+        head: parts.slice(0, headCount).join(" / "),
+        tail: parts[parts.length - 1],
+        more: parts.length > headCount + 1,
+    };
+}
+
+/** 兼容不同后端字段形状；没有索引进度字段时返回 null（老接口不报错）。 */
+function indexProgressOf(data: unknown): IndexProgress | null {
+    const root = (data || {}) as SearchResult & Partial<NasStatus> & Record<string, unknown>;
+    const candidates = [root.index, root.scan, root.progress, root.index_status, root.scan_status, root.index_state, root.indexing, root.scanning]
+        .map(recordOf)
+        .filter((item): item is Record<string, unknown> => !!item);
+    const raw: Record<string, unknown> = candidates.find((item) => (
+        "running" in item || "scanning" in item || "active" in item || "scanned_files" in item ||
+        "files_scanned" in item || "scanned" in item || "indexed_files" in item || "indexed" in item
+    )) || candidates[0] || {};
+    const pick = (...keys: string[]): unknown => {
+        for (const key of keys) {
+            if (raw[key] !== undefined && raw[key] !== null) return raw[key];
+            if (root[key] !== undefined && root[key] !== null) return root[key];
+        }
+        return undefined;
+    };
+    const files = numberOf(pick("scanned_files", "files_scanned", "scanned", "indexed_files", "indexed", "files"));
+    const dirs = numberOf(pick("scanned_dirs", "dirs_scanned", "directories_scanned", "directories", "dirs")) ?? 0;
+    const total = numberOf(pick("total_files", "files_total")) ?? (raw.total !== undefined ? numberOf(raw.total) : null) ?? 0;
+    const runningValue = pick("running", "scanning", "active", "indexing");
+    const stateText = String(pick("status", "state") || "").toLowerCase();
+    const running = runningValue === true || Number(runningValue) === 1
+        || String(runningValue || "").toLowerCase() === "true"
+        || ["running", "scanning", "indexing", "active"].includes(stateText);
+    if (!running && files === null) return null;
+    return { running, files: files ?? 0, dirs, total };
+}
 
 function fail(kind: string, message: string): NasError {
     const error = new Error(message) as NasError;
@@ -172,10 +291,11 @@ function assetOf(entry: NasEntry): NasAsset {
 }
 
 /** 单张缩略图坏了只换它自己，不让整面墙出现破图 */
-function NasCard({ entry, selected, multi, onOpen, onToggle, onPlace, onDragStart }: {
+function NasCard({ entry, selected, multi, showLocation, onOpen, onToggle, onPlace, onDragStart }: {
     entry: NasEntry;
     selected: boolean;
     multi: boolean;
+    showLocation: boolean;
     onOpen: (entry: NasEntry) => void;
     onToggle: (entry: NasEntry) => void;
     onPlace: (entry: NasEntry) => void;
@@ -185,6 +305,7 @@ function NasCard({ entry, selected, multi, onOpen, onToggle, onPlace, onDragStar
     const dir = isDir(entry);
     const kind = kindOf(entry);
     const thumb = entryThumb(entry);
+    const location = showLocation ? entryLocation(entry) : null;
     const showThumb = !dir && !broken && !!thumb && (kind === "image" || kind === "video");
     const choose = (modifier: boolean) => {
         if (dir) onOpen(entry);
@@ -207,7 +328,8 @@ function NasCard({ entry, selected, multi, onOpen, onToggle, onPlace, onDragStar
         data-nas-dir={dir ? "1" : "0"}
         data-nas-kind={dir ? "dir" : kind}
         data-nas-has-thumb={thumb ? "1" : "0"}
-        title={formatEntryTip(entry)}
+        data-nas-location={location?.full}
+        title={[formatEntryTip(entry), location?.full].filter(Boolean).join("\n")}
         aria-pressed={selected}
         aria-label={(dir ? "打开文件夹 " : "放上画布 ") + entry.name}
         onClick={(event) => { event.stopPropagation(); choose(event.metaKey || event.ctrlKey || event.shiftKey); }}
@@ -224,6 +346,14 @@ function NasCard({ entry, selected, multi, onOpen, onToggle, onPlace, onDragStar
             {dir ? <span className="lib-nas-go" aria-hidden="true"><Icon name="right" size="xs" /></span> : null}
         </span>
         <span className="lib-nas-name">{entry.name}</span>
+        {location ? <span className="lib-nas-loc" title={location.full}>
+            <span className="lib-nas-loc-head">{location.head}</span>
+            {location.tail !== location.head ? <>
+                <span className="lib-nas-loc-sep">/</span>
+                {location.more ? <><span className="lib-nas-loc-ell">…</span><span className="lib-nas-loc-sep">/</span></> : null}
+                <span className="lib-nas-loc-tail">{location.tail}</span>
+            </> : null}
+        </span> : null}
     </div>;
 }
 
@@ -244,6 +374,7 @@ export function NasLibrary() {
     const [searchEntries, setSearchEntries] = useState<NasEntry[]>([]);
     const [searchTotal, setSearchTotal] = useState(0);
     const [searchError, setSearchError] = useState("");
+    const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [multi, setMulti] = useState(false);
     const [tree, setTree] = useState<TreeState>(() => ({ ...EMPTY_TREE, expanded: {}, loaded: {}, loading: {}, order: {} }));
@@ -314,6 +445,7 @@ export function NasLibrary() {
             };
             rootRef.current = root;
             setStatus(next);
+            setIndexProgress(indexProgressOf(data));
             if (!next.enabled) {
                 setStatusError("网盘来源已关闭，请联系管理员开启 NAS_ENABLED");
                 return;
@@ -334,6 +466,22 @@ export function NasLibrary() {
     }, [browse]);
 
     useEffect(() => { void connect(); }, [connect]);
+
+    // 索引扫描跑在后台；搜索接口不带进度，轮询 /status 让“已扫 N 个文件”持续往前走。
+    const pollIndex = useCallback(async () => {
+        try {
+            const data = await nasRequest<Partial<NasStatus>>("/api/nas/status");
+            const progress = indexProgressOf(data);
+            if (progress) setIndexProgress(progress);
+        } catch {
+            /* 进度读不到不影响搜索；保持上一帧的提示 */
+        }
+    }, []);
+    useEffect(() => {
+        if (!indexProgress?.running) return;
+        const timer = window.setInterval(() => { void pollIndex(); }, 2500);
+        return () => window.clearInterval(timer);
+    }, [indexProgress?.running, pollIndex]);
 
     const loadTree = useCallback(async (target: string) => {
         setTree((prev) => ({ ...prev, loading: { ...prev.loading, [target]: true } }));
@@ -377,6 +525,8 @@ export function NasLibrary() {
             const list = Array.isArray(data.entries) ? data.entries : [];
             setSearchEntries(list);
             setSearchTotal(Number.isFinite(Number(data.total)) ? Number(data.total) : list.length);
+            const progress = indexProgressOf(data);
+            if (progress) setIndexProgress(progress);
         } catch (err) {
             if (seq !== searchSeq.current) return;
             setSearchEntries([]);
@@ -522,6 +672,12 @@ export function NasLibrary() {
                     onKeyDown={(event) => event.stopPropagation()} />
                 {query ? <button className="ib" aria-label="清空搜索" onClick={() => setQuery("")}><Icon name="x" size="xs" /></button> : null}
             </div>
+            <div className="lib-nas-scope" data-nas-search-scope>搜索范围：电商云盘 + 外包共享网盘</div>
+            {indexProgress?.running ? <div className="lib-nas-index" data-nas-index>
+                <span className="lib-nas-index-dot" aria-hidden="true" />
+                <span>正在建立搜索索引…</span>
+                <em>已扫 {indexProgress.files} 个文件{indexProgress.total ? "（共 " + indexProgress.total + " 个）" : ""}</em>
+            </div> : null}
             <div className="lib-nas-tree" role="tree" aria-label="网盘目录" data-nas-tree>
                 {treeRows.map((row) => {
                     const open = !!tree.expanded[row.path];
@@ -572,12 +728,17 @@ export function NasLibrary() {
                 <button className="btn solid" data-nas-search-retry onClick={() => { const word = query.trim(); if (word) void runSearch(word); }}>重试</button>
             </div> : null}
             {loading && !entries.length ? <div className="lib-empty">正在读取网盘…</div> : null}
-            <div className="lib-nas-grid" data-nas-grid>
+            <div className={"lib-nas-grid" + (query.trim() ? " search" : "")} data-nas-grid>
                 {list.map((entry) => <NasCard key={entry.path} entry={entry} selected={selected.has(entry.path)} multi={multi}
+                    showLocation={!!query.trim()}
                     onOpen={(row) => navigate(row.path)} onToggle={toggle} onPlace={(row) => place([row])} onDragStart={startDrag} />)}
             </div>
             {!loading && !list.length && !error && !searchError ? <div className="lib-empty" data-nas-empty>
-                {query.trim() ? "没有找到和「" + query.trim() + "」匹配的网盘素材" : "这个文件夹是空的"}
+                {query.trim()
+                    ? (indexProgress?.running
+                        ? "搜索索引还在建立（已扫 " + indexProgress.files + " 个文件），请稍后再搜一次"
+                        : "没有找到和「" + query.trim() + "」匹配的网盘素材")
+                    : "这个文件夹是空的"}
             </div> : null}
             {canLoadMore && !query.trim() ? <button type="button" className="linkbtn lib-nas-more" disabled={loadingMore} onClick={() => void loadMore()}>
                 {loadingMore ? "正在加载更多…" : "再加载 " + Math.min(PAGE, total - entries.length) + " 个"}
