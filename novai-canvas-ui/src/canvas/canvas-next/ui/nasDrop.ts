@@ -1,7 +1,7 @@
 /**
  * 网盘素材拖进画布（来源：web/src/pages/assets 素材页）。
  *
- * 素材页起拖时写 application/x-nas-asset，载荷是单个节点对象或对象数组（见 HQT-NAS-ASSET-SPEC.md）。
+ * 素材页起拖时写 application/x-nas-asset，载荷是单个节点对象或对象数组（见网盘素材接口规格）。
  * 这里把每条都落成「引用节点」：只记 source / nasPath / thumbUrl，网格只加载缩略图，
  * 用到原图时再按 nasPath 取 —— 不复制文件，不占画布空间。
  *

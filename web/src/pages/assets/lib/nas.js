@@ -1,5 +1,5 @@
 // 网盘素材源（群晖 NAS）：状态 / 目录树懒加载 / 分页浏览 / 搜索 / 多选 / 引用拖拽 / 复制入库 / 上传。
-// 接口契约见 HQT-NAS-ASSET-SPEC.md 第 5 节；单张相机原图约 25MB，所以列表和网格一律只碰 thumb_url，
+// 接口契约见网盘素材接口规格第 5 节；单张相机原图约 25MB，所以列表和网格一律只碰 thumb_url，
 // 原图地址只在拖拽载荷 / 下载 / 上传回显里出现。
 // 后端未就绪时可用前端 mock 开关预览（不改后端）：
 //   localStorage.setItem('novai_nas_mock','1')，或 ?nasMock=ok|offline|denied|empty|missing。
@@ -1158,7 +1158,7 @@ function mockAllFiles() {
 }
 // 前端 mock 的「自建源」数据，便于后端未就绪时预览设置弹窗
 let mockSources = [
-    { id: 'src_builtin', name: '公司群晖', kind: 'dsm', base_url: 'https://10.25.128.253:5001', root: MOCK_ROOT, username: 'hqt-nas', builtin: true, has_secret: true, store_secret: true, locked: false, status: 'ok', options: { verify_tls: false } },
+    { id: 'src_builtin', name: '公司群晖', kind: 'dsm', base_url: 'https://nas.example.com:5001', root: MOCK_ROOT, username: 'nas-user', builtin: true, has_secret: true, store_secret: true, locked: false, status: 'ok', options: { verify_tls: false } },
     { id: 'src_demo', name: '我的私有云', kind: 'webdav', base_url: 'https://demo.example.com/dav', root: '/', username: 'me', builtin: false, has_secret: true, store_secret: true, locked: false, status: 'ok', options: { verify_tls: true } },
 ];
 let mockSourceSeq = 1;

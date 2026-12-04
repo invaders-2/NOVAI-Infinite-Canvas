@@ -1,5 +1,5 @@
 // 用户自建网盘源：列表 / 新增 / 编辑 / 删除 / 测试连接，以及当前源的切换。
-// 接口契约见 HQT-NAS-ASSET-SPEC.md 第 10 节；老后端没有这些接口时按"不支持"降级。
+// 接口契约见网盘素材接口规格第 10 节；老后端没有这些接口时按"不支持"降级。
 import { reactive } from 'vue';
 import { nasApi, setStoredSource, getActiveSourceId, activateSource, AUTH_GUIDE } from './nas.js';
 import { setStatus } from './state.js';
