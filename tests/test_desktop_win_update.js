@@ -263,29 +263,45 @@ function loadFreeBackendPort(options) {
     ok(/!insertmacro MUI_PAGE_DIRECTORY/.test(nsi), '传统 installer.nsi 也有目录页（同样可选目录）');
     ok(String(pkg.build.win.artifactName).indexOf('NOVAI-Electron-Setup-') === 0, 'artifactName 不变');
 
-    console.log('[6] Windows 更新源顺序：镜像 → GitHub，且只切一次');
-    const feedSrc = ['updateFeedOrder', 'nextUntriedFeed', 'applyUpdateFeed'].map((name) => topLevelFunction(main, name)).join('\n');
+    console.log('[6] Windows 更新源顺序：网关 → 魔搭 → GitHub，且只切一次');
+    const feedSrc = ['updateMirrorSources', 'updateFeedOrder', 'updateFeedUrl', 'nextUntriedFeed', 'applyUpdateFeed'].map((name) => topLevelFunction(main, name)).join('\n');
     const feedLogs = [];
     let lastFeed = null;
-    const feedApi = vm.runInNewContext(feedSrc + '\n;({ updateFeedOrder, nextUntriedFeed, applyUpdateFeed })', {
-        UPDATE_MIRROR_URL: 'https://mirror.example/electron-release',
+    const feedApi = vm.runInNewContext(feedSrc + '\n;({ updateMirrorSources, updateFeedOrder, updateFeedUrl, nextUntriedFeed, applyUpdateFeed })', {
+        MODELSCOPE_MIRROR_URL: 'https://mirror.example/electron-release',
+        GATEWAY_MIRROR_URL: 'https://gateway.example/updates',
+        UPDATE_MIRROR_OVERRIDE: '',
         UPDATE_GITHUB_FEED: { provider: 'github', owner: 'invaders-2', repo: 'NOVAI-Infinite-Canvas' },
         autoUpdater: { setFeedURL: (config) => { lastFeed = config; } },
         clog: (area, msg) => feedLogs.push(area + ':' + msg),
     });
     const winFeeds = feedApi.updateFeedOrder('win32');
-    ok(winFeeds.length === 2 && winFeeds[0].source === 'mirror' && winFeeds[0].config.provider === 'generic', 'win32 先试镜像 generic feed');
-    ok(winFeeds[0].config.url === 'https://mirror.example/electron-release', '镜像 feed 地址指向 electron-release');
-    ok(winFeeds[1].source === 'github' && winFeeds[1].config.provider === 'github' && winFeeds[1].config.owner === 'invaders-2', 'win32 失败回退 GitHub');
+    ok(winFeeds.length === 3 && winFeeds[0].source === 'gateway' && winFeeds[0].config.provider === 'generic', 'win32 先试自建网关 generic feed');
+    ok(winFeeds[0].config.url === 'https://gateway.example/updates', '网关 feed 地址指向 /updates');
+    ok(winFeeds[1].source === 'modelscope' && winFeeds[1].config.url === 'https://mirror.example/electron-release', 'win32 第二源是魔搭 electron-release');
+    ok(winFeeds[2].source === 'github' && winFeeds[2].config.provider === 'github' && winFeeds[2].config.owner === 'invaders-2', '最后回退 GitHub');
     const macFeeds = feedApi.updateFeedOrder('darwin');
-    ok(macFeeds[0].source === 'github' && macFeeds[1].source === 'mirror', '其它平台保持 GitHub 优先');
-    const attempted = new Set(['mirror']);
-    ok(feedApi.nextUntriedFeed(winFeeds, attempted) === winFeeds[1], '镜像失败后下一个是 GitHub');
+    ok(macFeeds.length === 3 && macFeeds[0].source === 'modelscope' && macFeeds[1].source === 'gateway' && macFeeds[2].source === 'github', '其它平台魔搭 → 网关 → GitHub');
+    const attempted = new Set(['gateway']);
+    ok(feedApi.nextUntriedFeed(winFeeds, attempted) === winFeeds[1], '网关失败后下一个是魔搭');
+    attempted.add('modelscope');
+    ok(feedApi.nextUntriedFeed(winFeeds, attempted) === winFeeds[2], '魔搭失败后下一个是 GitHub');
     attempted.add('github');
-    ok(feedApi.nextUntriedFeed(winFeeds, attempted) === null, '两个源都试过后不再切换（防死循环）');
+    ok(feedApi.nextUntriedFeed(winFeeds, attempted) === null, '三个源都试过后不再切换（防死循环）');
     ok(feedApi.nextUntriedFeed(winFeeds, new Set()) === winFeeds[0], '空集合返回第一个源');
     feedApi.applyUpdateFeed(winFeeds[0]);
-    ok(lastFeed === winFeeds[0].config && feedLogs.some((m) => m.indexOf('更新源=国内镜像') >= 0 && m.indexOf('mirror.example') >= 0), '切换 feed 时记录源与地址');
+    ok(lastFeed === winFeeds[0].config && feedLogs.some((m) => m.indexOf('更新源=自建网关') >= 0 && m.indexOf('gateway.example') >= 0), '切换 feed 时记录源与地址');
+    const overrideApi = vm.runInNewContext(feedSrc + '\n;({ updateMirrorSources, updateFeedOrder, updateFeedUrl, nextUntriedFeed, applyUpdateFeed })', {
+        MODELSCOPE_MIRROR_URL: 'https://mirror.example/electron-release',
+        GATEWAY_MIRROR_URL: 'https://gateway.example/updates',
+        UPDATE_MIRROR_OVERRIDE: 'https://offline.example/electron-release',
+        UPDATE_GITHUB_FEED: { provider: 'github', owner: 'invaders-2', repo: 'NOVAI-Infinite-Canvas' },
+        autoUpdater: { setFeedURL: (config) => { lastFeed = config; } },
+        clog: (area, msg) => feedLogs.push(area + ':' + msg),
+    });
+    const overrideFeeds = overrideApi.updateFeedOrder('darwin');
+    ok(overrideFeeds[0].config.url === 'https://offline.example/electron-release' && overrideFeeds[0].label === '自测镜像', 'NOVAI_UPDATE_MIRROR 覆盖首个镜像源（离线自测）');
+    ok(overrideFeeds[1].source === 'gateway' && overrideFeeds[2].source === 'github', '覆盖首个镜像源后其余顺序不变');
 
     const setupSrc = topLevelFunction(main, 'setupAutoUpdate');
     ok(/updateFeedOrder\(process\.platform\)/.test(setupSrc), 'setupAutoUpdate 按平台取更新源顺序');
@@ -293,7 +309,7 @@ function loadFreeBackendPort(options) {
     ok(!/switchedToMirror/.test(setupSrc), '不再使用「切了就不回退」的布尔开关');
     ok(/更新失败（源=/.test(setupSrc), '失败日志写明是哪个源');
     ok(/切换到 ' \+ next\.label \+ ' 重试一次/.test(setupSrc), '切换日志写明目标源');
-    ok(/所有更新源均失败/.test(setupSrc), '两个源都失败时记录汇总日志');
+    ok(/所有更新源均失败/.test(setupSrc), '所有源都失败时记录汇总日志');
     const availableBlock = setupSrc.slice(setupSrc.indexOf("autoUpdater.on('update-available'"), setupSrc.indexOf("autoUpdater.on('download-progress'"));
     ok(/startUpdateDownload\(info\)/.test(availableBlock), '切源后重新发现更新会自动续下（不再让用户点一次）');
 

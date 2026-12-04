@@ -3843,11 +3843,33 @@ function revealMainWindow() {
   }, 260);
 }
 
-// 更新镜像：优先我们自己的网关（NOVAI 云服务器），失败再回 GitHub。
-// 产物由发布流程放到服务器 <DATA_DIR>/updates/，网关用 /updates/<文件名> 下发。
-const UPDATE_MIRROR_URL = process.env.NOVAI_UPDATE_MIRROR || 'https://api.novai.club/updates';
-const MAC_MIRROR_MANIFEST_URL = UPDATE_MIRROR_URL + '/latest-mac.yml';
+// 更新镜像：魔搭国内下载快，先走魔搭，失败再回自建网关，最后 GitHub。
+// 产物由发布流程同步到魔搭 electron-release/ 与服务器 <DATA_DIR>/updates/。
+const MODELSCOPE_MIRROR_URL = 'https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release';
+const GATEWAY_MIRROR_URL = 'https://api.novai.club/updates';
+const UPDATE_MIRROR_OVERRIDE = process.env.NOVAI_UPDATE_MIRROR || '';
 const UPDATE_GITHUB_FEED = { provider: 'github', owner: 'invaders-2', repo: 'NOVAI-Infinite-Canvas' };
+
+// Windows 的安装包以网关为主，其它平台魔搭优先；NOVAI_UPDATE_MIRROR 只覆盖首个镜像源（离线自测）。
+function updateMirrorSources(platform) {
+  const mirrors = platform === 'win32'
+    ? [
+      { source: 'gateway', label: '自建网关', base: GATEWAY_MIRROR_URL },
+      { source: 'modelscope', label: '魔搭', base: MODELSCOPE_MIRROR_URL },
+    ]
+    : [
+      { source: 'modelscope', label: '魔搭', base: MODELSCOPE_MIRROR_URL },
+      { source: 'gateway', label: '自建网关', base: GATEWAY_MIRROR_URL },
+    ];
+  if (UPDATE_MIRROR_OVERRIDE) {
+    mirrors[0] = { source: mirrors[0].source, label: '自测镜像', base: UPDATE_MIRROR_OVERRIDE };
+  }
+  return mirrors;
+}
+
+function mirrorManifestUrl(base) {
+  return String(base || '').replace(/\/+$/, '') + '/latest-mac.yml';
+}
 
 function updaterSupported() {
   return !!(app.isPackaged && autoUpdater);
@@ -4103,28 +4125,46 @@ function fetchUpdateManifest(url, timeoutMs) {
   });
 }
 
-async function resolveMirrorMacUpdate(currentVersion) {
-  const text = await fetchUpdateManifest(MAC_MIRROR_MANIFEST_URL, 15000);
-  const picked = pickMirrorMacUpdate(text, currentVersion, UPDATE_MIRROR_URL);
-  if (picked.ok) clog('updater', '镜像 latest-mac.yml 可用: v' + picked.version + ' → ' + picked.url);
-  else clog('updater', '镜像 latest-mac.yml 不可用: ' + picked.reason);
-  return picked;
+async function resolveMirrorMacUpdate(currentVersion, mirror) {
+  const source = mirror || updateMirrorSources('darwin')[0];
+  const manifestUrl = mirrorManifestUrl(source.base);
+  let text = '';
+  try {
+    text = await fetchUpdateManifest(manifestUrl, 15000);
+  } catch (err) {
+    return { ok: false, reason: 'manifest 拉取失败（' + manifestUrl + '）: ' + String(err && err.message || err) };
+  }
+  const picked = pickMirrorMacUpdate(text, currentVersion, source.base);
+  if (picked.ok) {
+    clog('updater', source.label + ' latest-mac.yml 可用（' + manifestUrl + '）: v' + picked.version + ' → ' + picked.url);
+    return Object.assign({ source: source.source, label: source.label }, picked);
+  }
+  return Object.assign({}, picked, { reason: 'manifest（' + manifestUrl + '）: ' + picked.reason });
 }
 
-// 先镜像后 GitHub：镜像 manifest / 下载 / 校验任何一步失败都回退 GitHub 原逻辑，
-// 抛错只可能来自 GitHub 分支。
-async function withMacUpdateSource(mirrorAttempt, githubAttempt) {
-  let reason = '';
-  try {
-    const mirror = await mirrorAttempt();
-    if (mirror && mirror.ok) return mirror;
-    reason = (mirror && mirror.reason) || 'mirror-unavailable';
-  } catch (err) {
-    reason = String(err && err.message || err);
+// 按给定顺序逐个来源尝试（镜像在前、GitHub 最后），每个来源只试一次；
+// 全部失败时抛出最后一个来源的错误，交给上层按原有失败提示处理。
+async function withMacUpdateSource(attempts) {
+  const list = Array.isArray(attempts) ? attempts : [];
+  const reasons = [];
+  let lastError = null;
+  for (let i = 0; i < list.length; i += 1) {
+    const attempt = list[i];
+    try {
+      const result = await attempt.run();
+      if (result && result.ok) return result;
+      const reason = (result && result.reason) || 'unavailable';
+      reasons.push(attempt.source + ': ' + reason);
+      clog('updater', attempt.label + ' 更新不可用: ' + reason);
+    } catch (err) {
+      lastError = err;
+      const reason = String(err && err.message || err);
+      reasons.push(attempt.source + ': ' + reason);
+      clog('updater', attempt.label + ' 更新不可用: ' + reason);
+    }
   }
-  clog('updater', '镜像更新不可用，回退 GitHub: ' + reason);
-  const github = await githubAttempt();
-  return Object.assign({ source: 'github' }, github || {});
+  if (lastError) throw lastError;
+  return { ok: false, reason: reasons.join('; ') || 'no-source' };
 }
 
 // 下载并校验一个来源的 zip（镜像和 GitHub 共用），校验失败抛错由上层决定是否回退。
@@ -4191,42 +4231,53 @@ async function prepareMacUpdate(info) {
       zipPath: overrideZip,
     };
   }
-  // 先试国内镜像（github.com 常被 reset），镜像任何一步失败都回退现有 GitHub 逻辑。
-  const prepared = await withMacUpdateSource(async () => {
-    const mirror = await resolveMirrorMacUpdate(app.getVersion());
-    if (!mirror.ok) return mirror;
-    const mirrorZip = await prepareMacZip({
-      source: 'mirror',
-      version: mirror.version,
-      zipUrl: mirror.url,
-      sha512: mirror.sha512,
-      size: mirror.size,
-    });
-    return { ok: true, source: 'mirror', version: mirror.version, zipPath: mirrorZip };
-  }, async () => {
-    if (!info) throw new Error('缺少更新信息');
-    const githubVersion = String(info.version || '');
-    const updateTag = info && info.tag;   // electron-updater 给的真实 Release tag，如 v2.0.03
-    const zipFile = macUpdater.pickMacZipFile(info && info.files);
-    if (!zipFile) throw new Error('更新信息里没有 zip 安装包');
-    const zipUrl = macUpdater.resolveMacZipUrl(zipFile.url, githubVersion, updateTag);
-    // 主地址用真实 tag；下载返回非 2xx 时，再用「版本号补零」的 tag 兜底试一次
-    const altUrls = [];
-    const altTag = macUpdater.releaseTagFromVersion(githubVersion);
-    if (altTag) {
-      const altUrl = macUpdater.resolveMacZipUrl(zipFile.url, githubVersion, altTag);
-      if (altUrl && altUrl !== zipUrl) altUrls.push(altUrl);
-    }
-    const githubZip = await prepareMacZip({
-      source: 'github',
-      version: githubVersion,
-      zipUrl: zipUrl,
-      altUrls: altUrls,
-      sha512: zipFile.sha512,
-      size: zipFile.size,
-    });
-    return { ok: true, source: 'github', version: githubVersion, zipPath: githubZip };
+  // 魔搭 → 自建网关 → GitHub；每个来源的 manifest / 下载 / 校验失败都再试下一个。
+  const attempts = updateMirrorSources('darwin').map((mirror) => ({
+    source: mirror.source,
+    label: mirror.label,
+    run: async () => {
+      const resolved = await resolveMirrorMacUpdate(app.getVersion(), mirror);
+      if (!resolved.ok) return resolved;
+      const mirrorZip = await prepareMacZip({
+        source: mirror.source,
+        version: resolved.version,
+        zipUrl: resolved.url,
+        sha512: resolved.sha512,
+        size: resolved.size,
+      });
+      return { ok: true, source: mirror.source, version: resolved.version, zipPath: mirrorZip };
+    },
+  }));
+  attempts.push({
+    source: 'github',
+    label: 'GitHub',
+    run: async () => {
+      if (!info) throw new Error('缺少更新信息');
+      const githubVersion = String(info.version || '');
+      const updateTag = info && info.tag;   // electron-updater 给的真实 Release tag，如 v2.0.03
+      const zipFile = macUpdater.pickMacZipFile(info && info.files);
+      if (!zipFile) throw new Error('更新信息里没有 zip 安装包');
+      const zipUrl = macUpdater.resolveMacZipUrl(zipFile.url, githubVersion, updateTag);
+      // 主地址用真实 tag；下载返回非 2xx 时，再用「版本号补零」的 tag 兜底试一次
+      const altUrls = [];
+      const altTag = macUpdater.releaseTagFromVersion(githubVersion);
+      if (altTag) {
+        const altUrl = macUpdater.resolveMacZipUrl(zipFile.url, githubVersion, altTag);
+        if (altUrl && altUrl !== zipUrl) altUrls.push(altUrl);
+      }
+      const githubZip = await prepareMacZip({
+        source: 'github',
+        version: githubVersion,
+        zipUrl: zipUrl,
+        altUrls: altUrls,
+        sha512: zipFile.sha512,
+        size: zipFile.size,
+      });
+      return { ok: true, source: 'github', version: githubVersion, zipPath: githubZip };
+    },
   });
+  const prepared = await withMacUpdateSource(attempts);
+  if (!prepared || !prepared.ok) throw new Error('所有更新源均不可用: ' + ((prepared && prepared.reason) || 'unknown'));
   const version = String(prepared.version || '');
   const zipPath = String(prepared.zipPath || '');
   clog('updater', '本次 macOS 更新源=' + prepared.source + '，版本=' + (version || '') + '，安装包=' + zipPath);
@@ -4505,12 +4556,22 @@ function ensureAppUpdateConfig() {
   }
 }
 
-// 更新源顺序：Windows 上 GitHub Releases 常被 reset、镜像里的 exe 也可能没同步，
-// 镜像优先、失败回退 GitHub；其它平台保持原来的 GitHub 优先。
+// 更新源顺序：macOS/Linux 魔搭优先，Windows 网关优先，都失败再回退 GitHub。
 function updateFeedOrder(platform) {
-  const mirror = { source: 'mirror', label: '国内镜像', config: { provider: 'generic', url: UPDATE_MIRROR_URL } };
-  const github = { source: 'github', label: 'GitHub', config: UPDATE_GITHUB_FEED };
-  return platform === 'win32' ? [mirror, github] : [github, mirror];
+  const feeds = updateMirrorSources(platform).map((mirror) => ({
+    source: mirror.source,
+    label: mirror.label,
+    config: { provider: 'generic', url: mirror.base },
+  }));
+  feeds.push({ source: 'github', label: 'GitHub', config: UPDATE_GITHUB_FEED });
+  return feeds;
+}
+
+function updateFeedUrl(feed) {
+  const config = (feed && feed.config) || {};
+  if (config.url) return String(config.url);
+  if (config.owner && config.repo) return 'https://github.com/' + config.owner + '/' + config.repo;
+  return '';
 }
 
 // 返回下一个还没试过的更新源（null = 都试过了）。每个源最多切一次，避免死循环。
@@ -4524,7 +4585,8 @@ function nextUntriedFeed(order, attemptedSources) {
 
 function applyUpdateFeed(feed) {
   autoUpdater.setFeedURL(feed.config);
-  clog('updater', '更新源=' + feed.label + '（' + feed.source + '）' + (feed.config.url ? ': ' + feed.config.url : ''));
+  const url = updateFeedUrl(feed);
+  clog('updater', '更新源=' + feed.label + '（' + feed.source + '）' + (url ? ': ' + url : ''));
 }
 
 function setupAutoUpdate() {
@@ -4619,7 +4681,7 @@ function setupAutoUpdate() {
     const stageLabel = { checking: '检查更新', available: '检查更新', downloading: '下载更新包', downloaded: '安装更新', installing: '安装更新' }[failedStage] || '检查更新';
     const installPhase = failedStage === 'downloaded' || failedStage === 'installing';
     const rawError = String(err && err.message || err);
-    clog('updater', '[' + stageLabel + '] 更新失败（源=' + currentFeed.label + '）: ' + rawError);
+    clog('updater', '[' + stageLabel + '] 更新失败（源=' + currentFeed.label + '，' + updateFeedUrl(currentFeed) + '）: ' + rawError);
     // 当前源失败时切到下一个还没试过的源再试一次（每个源只切一次，避免死循环）；
     // 安装阶段失败时包已下好，重试下载没有意义。
     if (!installPhase) {
@@ -4627,7 +4689,7 @@ function setupAutoUpdate() {
       if (next) {
         attemptedSources.add(next.source);
         try {
-          clog('updater', '更新源 ' + currentFeed.label + ' 失败，切换到 ' + next.label + ' 重试一次');
+          clog('updater', '更新源 ' + currentFeed.label + ' 失败，切换到 ' + next.label + ' 重试一次（' + updateFeedUrl(next) + '）');
           currentFeed = next;
           applyUpdateFeed(next);
           updateStage = 'checking';
@@ -4639,7 +4701,7 @@ function setupAutoUpdate() {
           clog('updater', '切换更新源到 ' + next.label + ' 失败: ' + (e && e.message || e));
         }
       }
-      clog('updater', '所有更新源均失败（已尝试: ' + Array.from(attemptedSources).join(', ') + '）');
+      clog('updater', '所有更新源均失败（已尝试 ' + attemptedSources.size + '/' + feedOrder.length + ' 个: ' + Array.from(attemptedSources).join(', ') + '）');
     }
     manualUpdateCheck = false;
     stopDownloadProgressTicker();

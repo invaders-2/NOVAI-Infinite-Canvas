@@ -296,25 +296,43 @@ const goodSha = crypto.createHash('sha512').update(fs.readFileSync(hashFile)).di
     const withSource = vm.runInNewContext(mainFunction('withMacUpdateSource') + '\nwithMacUpdateSource', {
         clog: (area, msg) => fallbackLogs.push(area + ':' + msg),
     });
-    const mirrorOk = await withSource(async () => ({ ok: true, source: 'mirror', version: '2.0.5', zipPath: '/tmp/m.zip' }), async () => { throw new Error('不该走 GitHub'); });
-    ok(mirrorOk.source === 'mirror' && mirrorOk.version === '2.0.5', '镜像可用时不回退 GitHub');
-    let githubCalled = 0;
-    const notNewer = await withSource(async () => ({ ok: false, reason: 'mirror-not-newer: 2.0.5 <= 2.0.5' }), async () => { githubCalled += 1; return { ok: true, version: '2.0.5', zipPath: '/tmp/g.zip' }; });
-    ok(notNewer.source === 'github' && githubCalled === 1, '镜像版本不新时回退 GitHub');
-    ok(fallbackLogs.some((m) => m.indexOf('回退 GitHub') >= 0), '回退 GitHub 写日志');
+    const attempt = (source, run) => ({ source: source, label: source, run: run });
+    let gatewayCalls = 0;
     let githubCalls = 0;
-    const threw = await withSource(async () => { throw new Error('HTTP 404'); }, async () => { githubCalls += 1; return { ok: true, version: '2.0.5', zipPath: '/tmp/g.zip' }; });
-    ok(threw.source === 'github' && githubCalls === 1, '镜像 manifest/下载抛错时回退 GitHub');
+    const mirrorOk = await withSource([
+        attempt('modelscope', async () => ({ ok: true, source: 'modelscope', version: '2.0.5', zipPath: '/tmp/m.zip' })),
+        attempt('gateway', async () => { gatewayCalls += 1; throw new Error('不该走网关'); }),
+        attempt('github', async () => { githubCalls += 1; throw new Error('不该走 GitHub'); }),
+    ]);
+    ok(mirrorOk.source === 'modelscope' && mirrorOk.version === '2.0.5' && gatewayCalls === 0 && githubCalls === 0, '魔搭可用时不回退网关/GitHub');
+    const notNewer = await withSource([
+        attempt('modelscope', async () => ({ ok: false, reason: 'modelscope-not-newer: 2.0.5 <= 2.0.5' })),
+        attempt('gateway', async () => { gatewayCalls += 1; return { ok: true, source: 'gateway', version: '2.0.5', zipPath: '/tmp/gw.zip' }; }),
+        attempt('github', async () => { githubCalls += 1; throw new Error('不该走 GitHub'); }),
+    ]);
+    ok(notNewer.source === 'gateway' && gatewayCalls === 1 && githubCalls === 0, '魔搭不可用时切到自建网关');
+    const threw = await withSource([
+        attempt('modelscope', async () => { throw new Error('HTTP 404'); }),
+        attempt('gateway', async () => { throw new Error('HTTP 500'); }),
+        attempt('github', async () => { githubCalls += 1; return { ok: true, source: 'github', version: '2.0.5', zipPath: '/tmp/g.zip' }; }),
+    ]);
+    ok(threw.source === 'github' && githubCalls === 1, '两个镜像都失败后回退 GitHub');
+    ok(fallbackLogs.some((m) => m.indexOf('modelscope 更新不可用') >= 0) && fallbackLogs.some((m) => m.indexOf('gateway 更新不可用') >= 0), '每个失败的源都写日志');
     let githubError = '';
     try {
-        await withSource(async () => ({ ok: false, reason: 'manifest 404' }), async () => { throw new Error('GitHub reset'); });
+        await withSource([
+            attempt('modelscope', async () => ({ ok: false, reason: 'manifest 404' })),
+            attempt('gateway', async () => ({ ok: false, reason: 'manifest 404' })),
+            attempt('github', async () => { throw new Error('GitHub reset'); }),
+        ]);
     } catch (err) { githubError = err.message; }
     ok(githubError === 'GitHub reset', 'GitHub 也失败时把 GitHub 错误抛给上层（走原有失败提示）');
 
     const prepareFn = mainFunction('prepareMacUpdate');
-    ok(/withMacUpdateSource\(/.test(prepareFn), 'prepareMacUpdate 先镜像后 GitHub');
-    ok(/resolveMirrorMacUpdate\(app\.getVersion\(\)\)/.test(prepareFn), '镜像 manifest 用当前版本判断');
-    ok(/source: 'mirror'/.test(prepareFn) && /source: 'github'/.test(prepareFn), '两个来源都传给 prepareMacZip');
+    ok(/withMacUpdateSource\(attempts\)/.test(prepareFn), 'prepareMacUpdate 依次尝试镜像与 GitHub');
+    ok(/updateMirrorSources\('darwin'\)/.test(prepareFn), 'macOS 按魔搭 → 自建网关构造镜像源');
+    ok(/resolveMirrorMacUpdate\(app\.getVersion\(\), mirror\)/.test(prepareFn), '镜像 manifest 用当前版本判断');
+    ok(/source: mirror\.source/.test(prepareFn) && /source: 'github'/.test(prepareFn), '镜像与 GitHub 来源都传给 prepareMacZip');
     ok(/本次 macOS 更新源=/.test(prepareFn), '日志记录最终使用的更新源');
     const startFn = mainFunction('startMacSelfUpdate');
     ok(/prepareMacUpdate\(info \|\| pendingUpdateInfo\)/.test(startFn) && /installMacPreparedUpdate\(prepared/.test(startFn), 'startMacSelfUpdate 复用已下载 zip 并走两阶段安装');
@@ -322,7 +340,10 @@ const goodSha = crypto.createHash('sha512').update(fs.readFileSync(hashFile)).di
     const prepFn = mainFunction('prepareMacZip');
     ok(/downloadMacUpdateZip\(attemptUrls\[attempt\], zipPath, expectedSha, expectedSize\)/.test(prepFn), '镜像和 GitHub 复用 downloadMacUpdateZip');
     ok(/verifySha512\(zipPath, expectedSha\)/.test(prepFn) && /大小校验失败/.test(prepFn), '下载后校验 sha512 / size');
-    ok(/MAC_MIRROR_MANIFEST_URL/.test(read('desktop/main.js')), '镜像 manifest 地址已定义');
+    const mainSrc = read('desktop/main.js');
+    ok(/MODELSCOPE_MIRROR_URL = 'https:\/\/modelscope\.cn\/models\/bllack\/NOVAI-releases\/resolve\/master\/electron-release'/.test(mainSrc), '魔搭镜像地址已定义');
+    ok(/GATEWAY_MIRROR_URL = 'https:\/\/api\.novai\.club\/updates'/.test(mainSrc), '自建网关镜像地址已定义');
+    ok(/mirrorManifestUrl\(base\)/.test(mainSrc), '镜像 manifest 地址由 mirrorManifestUrl 拼出');
 
     console.log('');
     if (fails.length) {
