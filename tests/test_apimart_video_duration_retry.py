@@ -126,6 +126,24 @@ def test_general_branch_retries_once_with_clamped_duration(monkeypatch, capsys):
     assert "[apimart-video] duration 4 被上游拒绝，按上游区间 5-15 自动改为 5 重试" in capsys.readouterr().out
 
 
+def test_submit_429_is_retried_with_backoff(monkeypatch):
+    monkeypatch.setattr(main, "rate_limit_retry_delay", lambda *args: 0.0)
+    client, _uploads, result = _run_video(monkeypatch, [
+        _response(429, {"error": {"message": "rate limit exceeded"}}),
+        _response(200, {"videos": ["https://cdn.example/out.mp4"]}),
+    ], model="minimax-h3")
+    assert result["videos"] == ["/output/video_stub.mp4"]
+    assert len(client.posts) == 2, "429 是明确没被处理，必须退避重发"
+
+
+def test_muse_video_submit_sends_idempotency_key(monkeypatch):
+    client, _uploads, result = _run_video(
+        monkeypatch, [_response(200, {"videos": ["https://cdn.example/out.mp4"]})],
+        model="muse-video-ext")
+    assert result["videos"] == ["/output/video_stub.mp4"]
+    assert client.posts[0]["headers"].get("Idempotency-Key"), "muse-video-ext 文档明确支持 Idempotency-Key"
+
+
 def test_veo31_branch_also_gets_duration_retry(monkeypatch):
     veo_text = '{"error":{"message":"duration must be an integer between 5 and 15 seconds; got 4"}}'
     client, uploads, result = _run_video(monkeypatch, [
@@ -165,7 +183,8 @@ def test_non_duration_400_is_not_retried(monkeypatch):
     )
     with pytest.raises(HTTPException) as exc_info:
         asyncio.run(main._canvas_video_run_unlimited(payload))
-    assert "上游视频接口错误" in str(exc_info.value.detail)
+    # P2-1/2/3：APIMart 400 invalid_request 统一走中文分类文案
+    assert "APIMart 请求参数不合法" in str(exc_info.value.detail)
     assert len(client.posts) == 1, "非时长类 400 不许重试"
     assert len(uploads) == 1
 

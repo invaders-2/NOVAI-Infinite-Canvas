@@ -116,15 +116,22 @@ class ModelCapsBuiltinTests(unittest.TestCase):
             all_builtin_ids.update(ids)
         for ids in main.APIMART_BUILTIN_MODEL_IDS["chat"].values():
             all_builtin_ids.update(ids)
+        for ids in main.APIMART_BUILTIN_MODEL_IDS.get("audio", {}).values():
+            all_builtin_ids.update(ids)
         for item in extra:
             self.assertEqual(item["provider"], "apimart")
-            self.assertIn(item["kind"], ("chat", "image", "video"))
+            self.assertIn(item["kind"], ("chat", "image", "video", "audio"))
             self.assertIn(item["model"], all_builtin_ids)
             if item["kind"] == "chat":
                 # chat 没有参数文档：只下发空档位（不编造比例/分辨率/时长）
                 self.assertEqual(item["ratios"], [], item["model"])
                 self.assertEqual(item["resolutions"], [], item["model"])
                 self.assertEqual(item["durations"], [], item["model"])
+                # P2-12：include_builtin 的未验证 chat 模型必须带 unverified 标记
+                self.assertIs(item.get("unverified"), True, item["model"])
+                continue
+            if item["kind"] == "audio":
+                self.assertTrue(item.get("kinds"), item["model"])
                 continue
             # prompt_only 的模型（MiniMax-H3-Context-IR）只有 modes/prompt_only，没有档位
             self.assertTrue(item.get("prompt_only") or item.get("ratios") or item.get("resolutions")

@@ -3345,6 +3345,25 @@ def member_provider(provider, default: str = MEMBER_PROVIDER_ID) -> str:
         raise ProviderNotAllowed(value)
     return MEMBER_PROVIDER_ID
 
+def member_apimart_provider(providers=None) -> Dict[str, Any]:
+    """成员请求唯一可用的平台：必须精确命中已启用的 apimart，缺失时明确报错，绝不回落 primary。"""
+    items = list(providers if providers is not None else load_api_providers())
+    provider = next(
+        (p for p in items if str((p or {}).get("id") or "").strip().lower() == MEMBER_PROVIDER_ID),
+        None,
+    )
+    if not provider:
+        raise HTTPException(
+            status_code=503,
+            detail="未配置 APIMart 平台：当前账号只能使用 APIMart，请管理员在 API 设置里添加并启用 APIMart 平台。",
+        )
+    if provider.get("enabled") is False:
+        raise HTTPException(
+            status_code=503,
+            detail="APIMart 平台已被禁用：当前账号只能使用 APIMart，请管理员在 API 设置里启用后再试。",
+        )
+    return provider
+
 
 def _all_provider_model_lists() -> Dict[str, Any]:
     lists: Dict[str, List[str]] = {"chat_models": [], "image_models": [], "video_models": [], "audio_models": []}
@@ -3423,6 +3442,10 @@ def get_primary_provider_id(providers=None):
 def get_api_provider(provider_id="comfly"):
     providers = load_api_providers()
     target = (provider_id or "").strip().lower()
+    # P1-2：成员请求 target=apimart 时必须精确命中；平台缺失/禁用时 503，不能偷偷回落到 primary。
+    # auth 关闭（本地模式）与管理员保持旧行为：找不到 apimart 才回退首选平台。
+    if target == MEMBER_PROVIDER_ID and not _is_admin_actor():
+        return member_apimart_provider(providers)
     # 兼容旧的 "comfly" 硬编码：若 comfly 不存在或未指定，回退到首选 provider
     if not target or not any(p["id"] == target for p in providers):
         target = get_primary_provider_id(providers)
@@ -5535,6 +5558,9 @@ class OnlineImageRequest(BaseModel):
     provider_id: str = "comfly"
     model: str = ""
     size: str = "1024x1024"
+    # P1-1 后端侧分辨率：前端按 /api/model-caps 的 caps 档位原样传（0.5K/768SQ/1K/1.5K/2K/3K/4K/8K）；
+    # APIMart 分支优先用它，不再从像素反推；没传（None）保持旧逻辑。
+    resolution: Optional[str] = None
     # 比例提示（如 ratio=自适应/原图比例）：size 是 auto/空 时按源图真实比例算尺寸
     ratio: str = ""
     quality: str = "auto"
@@ -9026,6 +9052,13 @@ def detect_image_request_mode(base_url="", models=None):
     return ""
 
 def effective_image_request_mode(provider, model=""):
+    # P2-10：APIMart 平台被误配成 openai-video-proxy 时，提交/查询都强制回 APIMart 协议；
+    # 否则会提交到 /v1/videos，而任务查询又走 APIMart 的 /v1/tasks/{id}，两边接不上。
+    if is_apimart_provider(provider) and normalize_image_request_mode(
+            (provider or {}).get("image_request_mode")) == "openai-video-proxy":
+        print(f"[APIMART] provider={(provider or {}).get('id')} 配置了 openai-video-proxy，"
+              "但协议是 APIMart；已强制使用 APIMart 分支", flush=True)
+        return "openai"
     detected = detect_image_request_mode((provider or {}).get("base_url"), [model])
     if detected:
         return detected
@@ -10797,12 +10830,16 @@ IMAGE_TASK_FAILED_STATUSES = {"FAILURE", "FAILED", "FAIL", "ERROR", "ERRORED", "
 
 def image_task_url_for_provider(provider, task_id):
     base_url = (provider.get("base_url") if provider else AI_BASE_URL).rstrip("/")
-    # 异步生图（openai-video-proxy）模式优先于 apimart 协议判断：
-    # 提交走 /v1/videos，轮询必须走 /v1/videos/{id}；否则 protocol=apimart 的平台会错走 /v1/tasks/{id}
+    # P2-10：provider 已经判定为 APIMart 时，任务查询必须走 APIMart 的 /tasks/{id}；
+    # 即使平台被误配成 openai-video-proxy（提交走 /v1/videos），轮询也不能跟着走 /videos/{id}。
+    if is_apimart_provider(provider):
+        mode = normalize_image_request_mode((provider or {}).get("image_request_mode"))
+        if mode == "openai-video-proxy":
+            print(f"[APIMART] provider={provider.get('id') if provider else ''} 被配置成 openai-video-proxy，"
+                  "但 APIMart 任务查询固定走 /tasks/{id}；已强制使用 APIMart 分支", flush=True)
+        return f"{base_url}/tasks/{task_id}" if base_url.endswith("/v1") else f"{base_url}/v1/tasks/{task_id}"
     if normalize_image_request_mode((provider or {}).get("image_request_mode")) == "openai-video-proxy":
         return f"{base_url}/videos/{task_id}" if base_url.endswith("/v1") else f"{base_url}/v1/videos/{task_id}"
-    if is_apimart_provider(provider):
-        return f"{base_url}/tasks/{task_id}" if base_url.endswith("/v1") else f"{base_url}/v1/tasks/{task_id}"
     return f"{base_url}/images/tasks/{task_id}" if base_url.endswith("/v1") else f"{base_url}/v1/images/tasks/{task_id}"
 
 def image_task_data(payload):
@@ -10818,6 +10855,217 @@ def image_task_fail_reason(payload):
     task_data = image_task_data(payload)
     error = task_data.get("error") if isinstance(task_data.get("error"), dict) else {}
     return task_data.get("fail_reason") or task_data.get("message") or error.get("message") or (payload.get("message") if isinstance(payload, dict) else "") or "生图任务失败"
+
+# ── APIMart 错误分类（P2-1/2/3）────────────────────────────────────────────────
+# 上游把「余额不足 / 额度用尽 / 限流 / 内容审核 / 参数不合法 / 鉴权失败」混在 4xx/5xx 和
+# 200 的任务失败体里，统一在这里翻成中文文案 + 合理状态码；认不出时保留调用方原兜底。
+_GENERATION_CLIENT_DISCONNECT = contextvars.ContextVar("novai_generation_client_disconnect", default=None)
+
+def _apimart_error_body_text(body) -> str:
+    if body is None:
+        return ""
+    if isinstance(body, (dict, list)):
+        try:
+            return json.dumps(body, ensure_ascii=False)[:2000]
+        except Exception:
+            return str(body)[:2000]
+    text = getattr(body, "text", None)
+    if text is not None:
+        return str(text)[:2000]
+    return str(body)[:2000]
+
+def _apimart_error_message(body) -> str:
+    payload = body
+    if not isinstance(payload, (dict, list)):
+        raw = getattr(body, "json", None)
+        if callable(raw):
+            try:
+                payload = raw()
+            except Exception:
+                payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            for key in ("message", "detail", "code"):
+                value = str(error.get(key) or "").strip()
+                if value:
+                    return value
+        for key in ("message", "detail", "fail_reason", "msg", "error"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+def classify_apimart_error(status, body):
+    """把 APIMart 上游错误归一成 (HTTP 状态码, 中文文案)；无法归类返回 None。
+
+    覆盖审计要求的 6 类：401 鉴权、402 余额、403 额度、429 限流、内容审核、invalid_request。
+    调用方拿不到明确类别时保留原有兜底文案，不要一律改 502。"""
+    try:
+        code = int(status) if status is not None else 0
+    except (TypeError, ValueError):
+        code = 0
+    # 5xx 是上游服务异常，原文里出现 rate limit / invalid_request 也不能改判成 4xx；
+    # 交给调用方保留原有 5xx 兜底（轮询层已经把 5xx 当可重试的查询失败处理）。
+    if 500 <= code < 600:
+        return None
+    text = _apimart_error_body_text(body)
+    lower = text.lower()
+    message = _apimart_error_message(body)
+    original = f"上游原文：{message[:200]}" if message else ""
+
+    if code == 401 or any(token in lower for token in (
+            "invalid api key", "invalid_api_key", "incorrect api key", "unauthorized")):
+        detail = "APIMart 鉴权失败（401）：API Key 无效、已过期或没有该模型的权限，请到 API 设置里更新后再试。"
+        return 401, f"{detail} {original}".strip()
+    if code == 402 or any(token in lower for token in (
+            "insufficient balance", "insufficient_balance", "insufficient funds", "balance is not enough",
+            "insufficient_user_quota", "余额不足")):
+        detail = "APIMart 账户余额不足（402）：请到 APIMart 控制台充值后重试。"
+        return 402, f"{detail} {original}".strip()
+    if any(token in lower for token in (
+            "nsfw_content_detected", "content moderation", "content_moderation", "moderation_blocked",
+            "moderation_flag", "安全策略", "内容审核")):
+        detail = ("APIMart 内容审核未通过：提示词或参考素材触发了上游内容审核（nsfw_content_detected / "
+                  "content moderation）。请调整提示词、去掉敏感或真人素材后重试。")
+        return 400, f"{detail} {original}".strip()
+    if code == 429 or any(token in lower for token in ("rate limit", "rate_limit", "too many requests")):
+        detail = "APIMart 请求过于频繁（429）：已按指数退避重试仍未恢复，请稍后再试。"
+        return 429, f"{detail} {original}".strip()
+    if code == 403 or any(token in lower for token in (
+            "insufficient_quota", "exceeded your current quota", "billing_hard_limit", "quota", "额度")):
+        detail = "APIMart 账号额度不足或无权使用该模型（403 quota）：请到控制台确认余额/额度，或换一个已开通的模型。"
+        return 403, f"{detail} {original}".strip()
+    if code == 400 or any(token in lower for token in (
+            "invalid_request", "invalid request", "invalid_request_error", "参数不合法", "参数错误")):
+        detail = "APIMart 请求参数不合法（invalid_request）：请检查提示词、尺寸/分辨率、时长或参考素材后重试。"
+        return 400, f"{detail} {original}".strip()
+    return None
+
+# ── 统一轮询 GET（P1-1）───────────────────────────────────────────────────────
+# 429/5xx/TransportError 都只是「这次查询没成功」，不是「任务失败」：
+# 指数退避重试（默认 3 次）后仍失败才抛 PollError，由调用方区分网络失败与任务 status=failed。
+APIMART_POLL_MAX_ATTEMPTS = 3
+APIMART_POLL_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504, 520, 522, 524})
+APIMART_POLL_RETRY_BASE_DELAY = 1.0
+APIMART_POLL_RETRY_MAX_DELAY = 20.0
+
+class PollError(Exception):
+    def __init__(self, kind: str, detail: str, status=None, attempts: int = 0) -> None:
+        super().__init__(detail)
+        self.kind = str(kind or "network")
+        self.detail = str(detail or "")
+        self.status = int(status) if status is not None else None
+        self.attempts = int(attempts or 0)
+
+class PollClientDisconnected(Exception):
+    pass
+
+def poll_retry_after_seconds(response) -> float:
+    """优先读上游 Retry-After（秒）；不是数字就当没有，交给指数退避。"""
+    try:
+        header = str(response.headers.get("retry-after") or "").strip()
+    except Exception:
+        header = ""
+    if not header:
+        return 0.0
+    try:
+        return max(0.0, float(header.split(";", 1)[0].strip()))
+    except (TypeError, ValueError):
+        return 0.0
+
+def poll_retry_delay(response, attempt: int) -> float:
+    server_delay = poll_retry_after_seconds(response) if response is not None else 0.0
+    delay = server_delay or (APIMART_POLL_RETRY_BASE_DELAY * (2 ** int(attempt)))
+    return min(APIMART_POLL_RETRY_MAX_DELAY, max(0.2, delay)) + random.uniform(0, 0.2)
+
+async def _poll_client_gone(disconnect_check) -> bool:
+    if disconnect_check is None:
+        return False
+    try:
+        value = disconnect_check()
+        if inspect.isawaitable(value):
+            value = await value
+        return bool(value)
+    except Exception:
+        return False
+
+async def poll_get_json(client, url, headers=None, *, context="任务", attempts=None,
+                        retry_statuses=None, disconnect_check=None, params=None):
+    """轮询用 GET JSON：429（读 Retry-After）/5xx/httpx.TransportError 指数退避重试。
+
+    返回解析后的 JSON；连续失败超过 attempts（默认 3 次）才抛 PollError。
+    客户端断开时抛 PollClientDisconnected（调用方随后停止轮询，不再访问上游）。"""
+    tries = max(1, int(attempts or APIMART_POLL_MAX_ATTEMPTS))
+    statuses = set(retry_statuses or APIMART_POLL_RETRY_STATUSES)
+    check = disconnect_check if disconnect_check is not None else _GENERATION_CLIENT_DISCONNECT.get()
+    last_error = None
+    for attempt in range(tries):
+        if await _poll_client_gone(check):
+            raise PollClientDisconnected(f"客户端已断开，停止轮询{context}")
+        try:
+            response = await client.get(url, headers=headers, params=params)
+        except httpx.TransportError as exc:
+            last_error = PollError("network", f"{type(exc).__name__}: {exc}", None, attempt + 1)
+            if attempt + 1 < tries:
+                delay = poll_retry_delay(None, attempt)
+                print(f"[POLL-RETRY] {context} 网络失败（{type(exc).__name__}: {exc}），{delay:.1f}s 后重试 "
+                      f"{attempt + 2}/{tries}", flush=True)
+                await asyncio.sleep(delay)
+                continue
+            raise last_error from exc
+        except httpx.HTTPError as exc:
+            raise PollError("http", f"{type(exc).__name__}: {exc}", None, attempt + 1) from exc
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status in statuses:
+            last_error = PollError(
+                "rate_limited" if status == 429 else "upstream",
+                f"HTTP {status}: {_apimart_error_body_text(response)[:300]}", status, attempt + 1)
+            if attempt + 1 < tries:
+                delay = poll_retry_delay(response, attempt)
+                print(f"[POLL-RETRY] {context} 上游 {status}，{delay:.1f}s 后重试 {attempt + 2}/{tries}", flush=True)
+                await asyncio.sleep(delay)
+                continue
+            raise last_error
+        if status >= 400:
+            raise PollError("http", f"HTTP {status}: {_apimart_error_body_text(response)[:300]}", status, attempt + 1)
+        try:
+            return response.json()
+        except ValueError as exc:
+            last_error = PollError(
+                "invalid_json", f"HTTP {status} 返回非 JSON：{_apimart_error_body_text(response)[:300]}",
+                status, attempt + 1)
+            if attempt + 1 < tries:
+                delay = poll_retry_delay(None, attempt)
+                print(f"[POLL-RETRY] {context} 返回非 JSON，{delay:.1f}s 后重试 {attempt + 2}/{tries}", flush=True)
+                await asyncio.sleep(delay)
+                continue
+            raise last_error from exc
+    raise last_error or PollError("network", f"查询{context}失败", None, tries)
+
+def poll_error_exception(exc, context="任务", provider=None):
+    """PollError / 客户端断开 → 对前端可读的 HTTPException；网络失败与任务失败文案不同。"""
+    if isinstance(exc, PollClientDisconnected):
+        return HTTPException(status_code=499, detail=f"客户端已断开，已停止轮询{context}。")
+    if not isinstance(exc, PollError):
+        return HTTPException(status_code=502, detail=f"查询{context}失败：{exc}")
+    if exc.kind == "network":
+        return HTTPException(
+            status_code=503,
+            detail=(f"查询{context}网络失败：连续 {max(1, exc.attempts)} 次请求未成功（{exc.detail}）。"
+                    f"这不代表生成失败——任务可能仍在上游进行，请稍后用 task_id 查询。"))
+    if exc.kind == "rate_limited":
+        return HTTPException(
+            status_code=503,
+            detail=(f"查询{context}被上游限流（429），已指数退避重试 {max(1, exc.attempts)} 次仍未恢复，"
+                    f"请稍后重试。任务可能仍在上游进行。"))
+    if exc.kind == "invalid_json":
+        return HTTPException(status_code=502, detail=f"查询{context}失败：上游返回了非 JSON 内容（{exc.detail}）。")
+    classified = classify_apimart_error(exc.status, exc.detail) if provider is not None else None
+    if classified:
+        return HTTPException(status_code=classified[0], detail=f"{classified[1]}（{context}）")
+    status_code = exc.status if exc.status and 400 <= exc.status < 500 else 502
+    return HTTPException(status_code=status_code, detail=f"查询{context}失败（{exc.detail}）。")
 
 async def httpx_request_with_transient_retries(client, method, url, attempts=2, retry_delay=1.2, **kwargs):
     attempts = max(1, int(attempts or 1))
@@ -10916,32 +11164,37 @@ async def with_connect_retries(send, context="", attempts=IMAGE_CONNECT_RETRY_AT
             await asyncio.sleep(delay + random.uniform(0, 0.2))
             attempt += 1
 
-async def fetch_image_task_payload(client, task_id, provider=None):
+async def fetch_image_task_payload(client, task_id, provider=None, disconnect_check=None):
     task_url = image_task_url_for_provider(provider, task_id)
-    response = await httpx_request_with_transient_retries(
-        client,
-        "GET",
-        task_url,
-        attempts=3,
-        headers=api_headers(provider=provider),
-    )
-    response.raise_for_status()
-    return response.json()
+    try:
+        return await poll_get_json(
+            client,
+            task_url,
+            headers=api_headers(provider=provider),
+            context=f"生图任务 {task_id}",
+            retry_statuses={429, 500, 502, 503, 504, 520, 522, 524},
+            disconnect_check=disconnect_check,
+        )
+    except PollClientDisconnected as exc:
+        raise HTTPException(status_code=499, detail="客户端已断开，已停止轮询生图任务。") from exc
+    except PollError as exc:
+        raise poll_error_exception(exc, f"生图任务 {task_id}", provider) from exc
 
-async def wait_for_image_task(client, task_id, provider=None):
+async def wait_for_image_task(client, task_id, provider=None, disconnect_check=None):
     is_apimart = is_apimart_provider(provider)
     timeout = APIMART_IMAGE_TASK_TIMEOUT if is_apimart else IMAGE_TASK_TIMEOUT
     interval = APIMART_IMAGE_POLL_INTERVAL if is_apimart else IMAGE_POLL_INTERVAL
     initial_delay = APIMART_IMAGE_INITIAL_POLL_DELAY if is_apimart else 0
     deadline = time.monotonic() + timeout
     last_payload = {}
+    check = disconnect_check if disconnect_check is not None else _GENERATION_CLIENT_DISCONNECT.get()
     while time.monotonic() < deadline:
         if initial_delay:
             await asyncio.sleep(min(initial_delay, max(0.0, deadline - time.monotonic())))
             initial_delay = 0
             if time.monotonic() >= deadline:
                 break
-        last_payload = await fetch_image_task_payload(client, task_id, provider)
+        last_payload = await fetch_image_task_payload(client, task_id, provider, check)
         status = image_task_status(last_payload)
         if not status:
             try:
@@ -10952,7 +11205,11 @@ async def wait_for_image_task(client, task_id, provider=None):
         if status in IMAGE_TASK_SUCCESS_STATUSES:
             return last_payload
         if status in IMAGE_TASK_FAILED_STATUSES:
-            raise HTTPException(status_code=502, detail=f"生图任务失败：{image_task_fail_reason(last_payload)}")
+            reason = image_task_fail_reason(last_payload)
+            classified = classify_apimart_error(None, last_payload) if is_apimart else None
+            if classified:
+                raise HTTPException(status_code=classified[0], detail=classified[1])
+            raise HTTPException(status_code=502, detail=f"生图任务失败：{reason}")
         await asyncio.sleep(min(interval, max(0.0, deadline - time.monotonic())))
     raw_text = json.dumps(last_payload, ensure_ascii=False)[:800] if last_payload else ""
     extra = f"，最后响应：{raw_text}" if raw_text else ""
@@ -14373,6 +14630,41 @@ APIMART_UPLOAD_TIERS = (
     (384_000, 1280),
     (256_000, 1024),
 )
+# P2-6：官方 host（api.apimart.ai / apib.ai）没有第三方 nginx 的 1MB 硬限制，放宽首档预算；
+# 第三方兼容站照旧走 900KB 阶梯，防止把官方的大文件预算套到只收 1MB 的中转站上。
+APIMART_UPLOAD_MAX_BYTES_ENV = "APIMART_UPLOAD_MAX_BYTES"
+APIMART_UPLOAD_MAX_SIDE_ENV = "APIMART_UPLOAD_MAX_SIDE"
+APIMART_UPLOAD_DEFAULT_MAX_BYTES = 3_000_000
+APIMART_UPLOAD_DEFAULT_MAX_SIDE = 3072
+
+def is_apimart_official_upload_host(base_url="") -> bool:
+    """官方域名才放宽上传预算；第三方兼容站（自定义 Base URL）保持 900KB 阶梯。"""
+    try:
+        host = urllib.parse.urlsplit(str(base_url or "").strip()).netloc.lower().split(":", 1)[0]
+    except Exception:
+        host = ""
+    if not host:
+        return False
+    if host in {"apimart.ai", "www.apimart.ai", "api.apimart.ai", "apib.ai", "www.apib.ai", "api.apib.ai"}:
+        return True
+    return host.endswith(".apimart.ai") or host.endswith(".apib.ai")
+
+def apimart_upload_tiers(base_url=""):
+    tiers = list(APIMART_UPLOAD_TIERS)
+    if is_apimart_official_upload_host(base_url):
+        try:
+            budget = int(os.getenv(APIMART_UPLOAD_MAX_BYTES_ENV, str(APIMART_UPLOAD_DEFAULT_MAX_BYTES)))
+        except (TypeError, ValueError):
+            budget = APIMART_UPLOAD_DEFAULT_MAX_BYTES
+        try:
+            max_side = int(os.getenv(APIMART_UPLOAD_MAX_SIDE_ENV, str(APIMART_UPLOAD_DEFAULT_MAX_SIDE)))
+        except (TypeError, ValueError):
+            max_side = APIMART_UPLOAD_DEFAULT_MAX_SIDE
+        budget = max(100_000, budget)
+        max_side = max(256, max_side)
+        # 首档用官方放宽预算；仍被 413 时继续按第三方 900KB 阶梯降级。
+        tiers = [(budget, max_side)] + [item for item in APIMART_UPLOAD_TIERS if item[0] < budget]
+    return tuple(tiers)
 
 def apimart_jpeg_payload(img, budget: int, max_dim: int, stem: str):
     """把 PIL 图压成 budget 字节以内的 RGB JPEG：带 alpha 先铺白底，长边不超过 max_dim。"""
@@ -14404,9 +14696,11 @@ def apimart_jpeg_payload(img, budget: int, max_dim: int, stem: str):
             raise ValueError(f"图片压缩到 {budget} 字节以内失败")
         frame = frame.resize((max(1, frame.size[0] // 2), max(1, frame.size[1] // 2)), Image.LANCZOS)
 
-def apimart_upload_payload_variants(path=None, data=None, mime="", name_hint="image"):
-    """按 APIMART_UPLOAD_TIERS 依次产出 (filename, bytes, content_type, 档位说明)。
-    原图已在首档上限内就原样作为第一档；之后每档都重新缩尺寸并编码 JPEG，供 413 时逐档降级。"""
+def apimart_upload_payload_variants(path=None, data=None, mime="", name_hint="image", base_url=""):
+    """按平台档位依次产出 (filename, bytes, content_type, 档位说明)。
+    官方 APIMart host 用放宽后的首档（APIMART_UPLOAD_MAX_BYTES / APIMART_UPLOAD_MAX_SIDE）；
+    第三方兼容站保持 900KB 阶梯。原图已在首档上限内就原样作为第一档；之后逐档缩尺寸。"""
+    tiers = apimart_upload_tiers(base_url)
     if path is not None:
         size = os.path.getsize(path)
         stem = os.path.splitext(os.path.basename(path))[0]
@@ -14414,7 +14708,7 @@ def apimart_upload_payload_variants(path=None, data=None, mime="", name_hint="im
         data = data or b""
         size = len(data)
         stem = name_hint
-    top_budget = APIMART_UPLOAD_TIERS[0][0]
+    top_budget = tiers[0][0]
     if size <= top_budget and (path is not None or (mime or "").lower() in ("image/png", "image/jpeg", "image/webp")):
         if path is not None:
             with open(path, "rb") as fh:
@@ -14426,13 +14720,13 @@ def apimart_upload_payload_variants(path=None, data=None, mime="", name_hint="im
     source = path if path is not None else BytesIO(data)
     with Image.open(source) as opened:
         img = opened.copy()
-    for budget, max_dim in APIMART_UPLOAD_TIERS:
+    for budget, max_dim in tiers:
         filename, payload, content_type = apimart_jpeg_payload(img, budget, max_dim, stem)
         yield filename, payload, content_type, f"{budget // 1000}KB/{max_dim}px"
 
-def apimart_upload_file_payload(path: str):
+def apimart_upload_file_payload(path: str, base_url: str = ""):
     """Return (filename, bytes, content_type) of the first upload tier for a local image path."""
-    for filename, content, content_type, _tier in apimart_upload_payload_variants(path=path):
+    for filename, content, content_type, _tier in apimart_upload_payload_variants(path=path, base_url=base_url):
         return filename, content, content_type
     raise ValueError("图片无法读取")
 
@@ -14467,9 +14761,9 @@ def extract_apimart_asset_url(payload):
             return found
     return ""
 
-def apimart_upload_payload_from_bytes(data: bytes, mime: str, name_hint: str = "image"):
+def apimart_upload_payload_from_bytes(data: bytes, mime: str, name_hint: str = "image", base_url: str = ""):
     """把内存中的图片字节按首个上传档位压缩为可上传 payload。"""
-    for filename, content, content_type, _tier in apimart_upload_payload_variants(data=data, mime=mime, name_hint=name_hint):
+    for filename, content, content_type, _tier in apimart_upload_payload_variants(data=data, mime=mime, name_hint=name_hint, base_url=base_url):
         return filename, content, content_type
     raise ValueError("图片无法读取")
 
@@ -14895,7 +15189,7 @@ async def upload_image_for_apimart(client, provider, ref_url: str, prefer_temp_h
                         except OSError:
                             pass
                 print(f"临时图床不可用，回退 APIMart 上传（temp-host）：{temp_host_error}")
-            variants = apimart_upload_payload_variants(data=raw, mime=mime, name_hint="canvas_image")
+            variants = apimart_upload_payload_variants(data=raw, mime=mime, name_hint="canvas_image", base_url=base_url)
             resp, attempts = await apimart_upload_with_shrink(client, upload_url, api_headers(json_body=False, provider=provider), variants)
             if resp.status_code in (200, 201):
                 rj = resp.json()
@@ -14953,7 +15247,7 @@ async def upload_image_for_apimart(client, provider, ref_url: str, prefer_temp_h
                 temp_host_error = f"异常：{exc}"
             print(f"临时图床不可用，回退 APIMart 上传（temp-host）：{temp_host_error}")
         try:
-            variants = apimart_upload_payload_variants(path=path)
+            variants = apimart_upload_payload_variants(path=path, base_url=base_url)
             resp, attempts = await apimart_upload_with_shrink(client, upload_url, api_headers(json_body=False, provider=provider), variants)
             if resp.status_code in (200, 201):
                 rj = resp.json()
@@ -19757,11 +20051,11 @@ async def generate_runninghub_video(payload, provider):
         local_urls = [await save_remote_video_to_output(url, prefix="rh_video_") for url in urls]
         return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
 
-async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0):
+async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None):
     async with provider_slot(get_api_provider(provider_id)):
-        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images)
+        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images, resolution, disconnect_check)
 
-async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0):
+async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None):
     provider = get_api_provider(provider_id)
     if reference_images:
         # 私网素材（对方电脑 / 旧克隆漏网的局域网地址）先落本机，绝不把 http://192.168.x.x 发给上游
@@ -19816,6 +20110,12 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             prompt, size, image_refs, provider, midjourney_version, midjourney_hd,
             midjourney_speed or "fast", midjourney_stylize, n)
     image_request_mode = effective_image_request_mode(provider, model)
+    # P2-10：APIMart 平台被误配成 openai-video-proxy 时，提交也不能走 /v1/videos；
+    # 否则任务会提交到错误端点、后续轮询用 APIMart 的 /tasks/{id} 也接不上。日志留痕后强制回 APIMart 分支。
+    if is_apimart and image_request_mode == "openai-video-proxy":
+        print(f"[APIMART] provider={provider.get('id')} 配置了 openai-video-proxy，但协议是 APIMart；"
+              "已强制走 APIMart 图片生成分支", flush=True)
+        image_request_mode = "openai"
     # 到这里已经是「没有平台专属组装函数」的通用分支（apimart 的非默认 image_request_mode 也走这里）：
     # 用与助手链路同一套 caps 兜一次尺寸收敛，避免同一条尺寸在两条链路上被两套口径处理。
     # GIF 的尺寸按「每帧」重新收敛（见 APIMart 分支），不先按静态图口径缩一次。
@@ -19913,9 +20213,16 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             apimart_size, _base_resolution = apimart_size_resolution(size)
             # 能力表 + 协议更新包下发的参数覆盖（编辑器看到什么，生成就按什么收敛）
             apimart_caps = apimart_image_caps_for(provider, model) or {}
-            resolution = apimart_image_resolution_from_size_for_model(size, model, caps=apimart_caps)
+            # P1-1 后端侧分辨率：前端按 caps 档位原样传 resolution（0.5K/768SQ/1K/1.5K/2K/3K/4K/8K）；
+            # 传了就以它为准（仍按模型上限收敛），没传才保留旧的「从像素反推」逻辑。
+            requested_resolution_tier = str(resolution or "").strip().upper()
+            if requested_resolution_tier:
+                resolution = apimart_image_resolution_for_model(model, requested_resolution_tier, caps=apimart_caps)
+                apimart_requested_resolution = requested_resolution_tier
+            else:
+                resolution = apimart_image_resolution_from_size_for_model(size, model, caps=apimart_caps)
+                apimart_requested_resolution = _base_resolution
             apimart_requested_ratio = apimart_size
-            apimart_requested_resolution = _base_resolution
             # GIF 的 size 是「每帧」像素：上游只收 16 的倍数，且按帧数拼版后整版仍要满足上限。
             # 透明背景会把输出格式强制回 png，这种组合按静态图口径走。
             gif_selected = (normalize_image_output_format(output_format) == "gif"
@@ -20188,7 +20495,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             if not task_id:
                 raise
         try:
-            task_result = await wait_for_image_task(client, task_id, provider)
+            task_result = await wait_for_image_task(client, task_id, provider, disconnect_check)
             return extract_image(task_result), task_result
         except HTTPException as exc:
             setattr(exc, "upstream_task_id", task_id)
@@ -26004,7 +26311,8 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
                    native_background=False, audio=False, series=None, skill=None, length=None,
                    background=None, send_size=None, exact_size_pair=False, min_side=None, size_step=None,
                    draft=False, draft_resolution=None, draft_final_resolutions=None, draft_expires_days=None,
-                   audio_default_on=False, ratio_follows_first_frame=False, nsfw_check=False):
+                   audio_default_on=False, ratio_follows_first_frame=False, nsfw_check=False,
+                   seed=False, watermark=False, times=None, kinds=None, voices=None):
     """caps 条目：n_max / modes 用「字段缺失 = 后端不掌握」的表达，不再下发 null/空占位。
     max_long_edge / max_pixels / min_pixels 只给「精确像素生成」的模型（目前是 GPT-Image 家族）：
     前端据此在组装请求时就把尺寸钳进上游上限。"""
@@ -26134,6 +26442,18 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
     if nsfw_check:
         # 布尔能力标记：上游收 nsfw_check（内容审核开关，默认关；只有文档确证、请求体能拼的模型才声明）
         payload["nsfw_check"] = True
+    # 视频条目：seed / watermark 是「上游收这个参数」的能力位；times 是「一次生成几条」的候选值。
+    if seed:
+        payload["seed"] = True
+    if watermark:
+        payload["watermark"] = True
+    if times is not None:
+        payload["times"] = _caps_int_list(times)
+    # 音频条目：kinds 是用途（音乐/配音/音效），voices 是预置音色；拿不到就不下发空占位。
+    if kinds is not None:
+        payload["kinds"] = _caps_list(kinds)
+    if voices is not None:
+        payload["voices"] = _caps_list(voices)
     return payload
 
 
@@ -26213,8 +26533,24 @@ def apimart_video_audio_field(table):
     return field if field in ("generate_audio", "audio") else ""
 
 
+def apimart_audio_normalized_name(model="") -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(model or "").strip().lower()).strip("-")
+
+def apimart_audio_model_caps(provider, model=""):
+    """APIMart 音频模型能力：只认表里有的 model，按最长 key 命中；不认识返回 None（不编）。"""
+    if not is_apimart_provider(provider):
+        return None
+    name = apimart_audio_normalized_name(model)
+    if not name:
+        return None
+    best_key = ""
+    for key in APIMART_AUDIO_MODEL_CAPS:
+        if key in name and len(key) > len(best_key):
+            best_key = key
+    return dict(APIMART_AUDIO_MODEL_CAPS[best_key]) if best_key else None
+
 def model_caps_for(provider, model, kind):
-    """(平台, 模型, image/video) 的权威规格；没有明确规格表就返回 None（不猜）。"""
+    """(平台, 模型, image/video/audio) 的权威规格；没有明确规格表就返回 None（不猜）。"""
     provider = _model_caps_provider_config(provider)
     pid = str(provider.get("id") or "").strip().lower()
     protocol = str(provider.get("protocol") or "").strip().lower()
@@ -26224,7 +26560,7 @@ def model_caps_for(provider, model, kind):
     if not lower:
         return None
     is_agnes = "apihub.agnes-ai.com" in base_url or lower.startswith(("agnes-image-", "agnes-video-"))
-    is_apimart = pid == MEMBER_PROVIDER_ID or protocol == "apimart" or "apib.ai" in base_url
+    is_apimart = is_apimart_provider(provider)
     if kind == "chat":
         # 只有内置 chat 清单（仅定价接口/定价页证据的 7 个）下发极小 caps：它们没有参数文档，
         # 用空档位让「全部可用模型」能列出，绝不编造比例/分辨率/时长。
@@ -26330,7 +26666,10 @@ def model_caps_for(provider, model, kind):
                                     draft_final_resolutions=table.get("draft_final_resolutions"),
                                     draft_expires_days=table.get("draft_expires_days"),
                                     batch=table.get("batch"),
-                                    mj_video=table.get("mj_video"))
+                                    mj_video=table.get("mj_video"),
+                                    seed=bool(table.get("seed")),
+                                    watermark=bool(table.get("watermark")),
+                                    times=table.get("times") or [1])
             # 更新包覆盖优先：modes/durations/ratios/resolutions/n_max 直接替换内置推导值
             payload["durations"] = _caps_int_list(override.get("durations")) if "durations" in override else payload.get("durations", [])
             if "modes" in override:
@@ -26358,6 +26697,17 @@ def model_caps_for(provider, model, kind):
                                  durations=durations, modes=volc_modes,
                                  audio="seedance-2" in re.sub(r"[^a-z0-9]+", "-", lower))
         return None
+    if kind == "audio":
+        # 音频只认 APIMart（suno / flowmusic / gpt-4o-mini-tts 等）；非 APIMart 平台没有这份权威表。
+        if not is_apimart:
+            return None
+        table = apimart_audio_model_caps(provider, name)
+        if not table:
+            return None
+        return _caps_payload([], [], n_max=1,
+                             kinds=table.get("kinds"),
+                             durations=table.get("durations"),
+                             voices=table.get("voices"))
     return None
 
 
@@ -26572,6 +26922,11 @@ APIMART_BUILTIN_MODEL_IDS = {
         "veo3-1-lite": ("veo3.1-lite",),
         "omni-flash-ext": ("Omni-Flash-Ext",),
     },
+    "audio": {
+        "suno": ("suno",),
+        "flowmusic": ("flowmusic",),
+        "gpt-4o-mini-tts": ("gpt-4o-mini-tts",),
+    },
 }
 
 
@@ -26589,10 +26944,17 @@ def _model_caps_builtin_items(provider, seen, registered):
     if not pid:
         return []
     out = []
-    for kind in ("chat", "image", "video"):
-        table = APIMART_IMAGE_MODEL_CAPS if kind == "image" else APIMART_VIDEO_MODEL_CAPS
+    for kind in ("chat", "image", "video", "audio"):
+        if kind == "image":
+            table = APIMART_IMAGE_MODEL_CAPS
+        elif kind == "video":
+            table = APIMART_VIDEO_MODEL_CAPS
+        elif kind == "audio":
+            table = APIMART_AUDIO_MODEL_CAPS
+        else:
+            table = {}
         normalize = apimart_image_caps_key if kind == "image" else apimart_video_normalized_name
-        if kind == "chat":
+        if kind in ("chat", "audio"):
             normalize = _model_caps_chat_key
         for caps_key, models in (APIMART_BUILTIN_MODEL_IDS.get(kind) or {}).items():
             if kind != "chat" and caps_key not in table:
@@ -26605,7 +26967,12 @@ def _model_caps_builtin_items(provider, seen, registered):
                 if not caps:
                     continue
                 seen.add(key)
-                out.append({"provider": pid, "model": model, "kind": kind, **caps, "builtin": True})
+                item = {"provider": pid, "model": model, "kind": kind, **caps, "builtin": True}
+                # P2-12：include_builtin=1 补进来的 chat 模型只有定价页/定价接口证据，没有参数文档；
+                # 明确标 unverified，前端不要当成「已验证可用」的对话模型展示。
+                if kind == "chat":
+                    item["unverified"] = True
+                out.append(item)
     return out
 
 
@@ -26621,11 +26988,13 @@ def _model_caps_items(admin=True, include_builtin=False):
             continue
         if not admin and pid != MEMBER_PROVIDER_ID:
             continue
-        registered = {"chat": set(), "image": set(), "video": set()}
+        registered = {"chat": set(), "image": set(), "video": set(), "audio": set()}
         for model in _caps_list(provider.get("chat_models") or []):
             registered["chat"].add(str(model).strip().lower())
-        for kind, field in (("image", "image_models"), ("video", "video_models")):
-            normalize = apimart_image_caps_key if kind == "image" else apimart_video_normalized_name
+        for kind, field in (("image", "image_models"), ("video", "video_models"), ("audio", "audio_models")):
+            normalize = (apimart_image_caps_key if kind == "image"
+                         else _model_caps_chat_key if kind == "audio"
+                         else apimart_video_normalized_name)
             models = _caps_list(provider.get(field) or [])
             if kind == "image":
                 single = str(provider.get("image_model") or "").strip()
@@ -26655,8 +27024,8 @@ def _model_caps_items(admin=True, include_builtin=False):
                 continue
             seen.add(key)
             items.append({"provider": pid, "model": model, "kind": kind, **caps})
-        # 能力表里有、清单没登记的模型（只对 APIMart 协议补，别的协议不编造模型）
-        if include_builtin and str(provider.get("protocol") or "").strip().lower() == "apimart":
+        # 能力表里有、清单没登记的模型（只对 APIMart 补，别的协议不编造模型）
+        if include_builtin and is_apimart_provider(provider):
             builtin_items.extend(_model_caps_builtin_items(provider, seen, registered))
     # 内置条统一追加在末尾：与「已登记 items」的顺序完全解耦，默认响应永远是它的前缀
     items.extend(builtin_items)
@@ -28306,7 +28675,7 @@ def http_error_detail(exc):
     readable = _HTTP_ERROR_READABLE.get(name)
     return f"{name}（{readable}）" if readable else name
 
-async def build_online_image_result(payload: OnlineImageRequest):
+async def build_online_image_result(payload: OnlineImageRequest, disconnect_check=None):
     provider = get_api_provider(payload.provider_id)
     model = preferred_image_model(provider, payload.model)
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
@@ -28367,7 +28736,7 @@ async def build_online_image_result(payload: OnlineImageRequest):
             payload.frame_count, payload.frame_duration_ms, payload.svg_model,
             getattr(payload, "midjourney_speed", ""), getattr(payload, "midjourney_stylize", 0),
             getattr(payload, "skill", ""), getattr(payload, "length", ""),
-            getattr(payload, "series_images", 0))
+            getattr(payload, "series_images", 0), getattr(payload, "resolution", None), disconnect_check)
         try:
             image_items = extract_images(raw_item) if isinstance(raw_item, dict) else [image_data]
         except HTTPException:
@@ -28387,8 +28756,10 @@ async def build_online_image_result(payload: OnlineImageRequest):
                 local_items.append(meta)
         return local_urls, local_items, raw_item, notice
     try:
-        # 每批按模型上限发；请求 4 张、模型一次只能 1 张时就是 4 次单张请求，不是 1 张
-        generated = await asyncio.gather(*(generate_one(step) for step in request_batches))
+        # 每批按模型上限发；请求 4 张、模型一次只能 1 张时就是 4 次单张请求，不是 1 张。
+        # P2-7：单批失败不能把已经成功并落盘的图片一起丢掉——return_exceptions 收齐结果，
+        # 成功的照常返回，失败项转成 warnings；全部失败才按第一个错误报错。
+        generated = await asyncio.gather(*(generate_one(step) for step in request_batches), return_exceptions=True)
     except httpx.HTTPStatusError as exc:
         log_net_error(f"生图 HTTP状态错误 provider={provider.get('id')} model={model} size={payload.size}", exc)
         text = exc.response.text or ''
@@ -28400,6 +28771,34 @@ async def build_online_image_result(payload: OnlineImageRequest):
         retried = int(getattr(exc, "connect_retry_count", 0) or 0)
         suffix = f"（已重试 {retried} 次）" if retried else ""
         raise HTTPException(status_code=502, detail=f"请求上游生图接口失败{suffix}：{http_error_detail(exc)}") from exc
+
+    successes = [item for item in generated if not isinstance(item, BaseException)]
+    failures = [item for item in generated if isinstance(item, BaseException)]
+    if not successes:
+        first = failures[0] if failures else None
+        if isinstance(first, HTTPException):
+            raise first
+        if isinstance(first, httpx.HTTPStatusError):
+            text = first.response.text or ''
+            friendly = friendly_image_error_detail(text, payload.size, model)
+            raise HTTPException(status_code=first.response.status_code,
+                                detail=friendly or f"上游生图接口错误：{text[:300]}") from first
+        if isinstance(first, httpx.HTTPError):
+            raise HTTPException(status_code=502,
+                                detail=f"请求上游生图接口失败：{http_error_detail(first)}") from first
+        if isinstance(first, BaseException):
+            raise HTTPException(status_code=502, detail=f"生图失败：{first}") from first
+        provider_name = provider.get("name") or provider["id"]
+        raise HTTPException(status_code=502, detail=f"{provider_name} 没有返回图片")
+    generated = successes
+    partial_errors = []
+    for failure in failures:
+        if isinstance(failure, HTTPException):
+            partial_errors.append(str(failure.detail or failure))
+        elif isinstance(failure, httpx.HTTPStatusError):
+            partial_errors.append(f"HTTP {failure.response.status_code}: {(failure.response.text or '')[:160]}")
+        else:
+            partial_errors.append(f"{type(failure).__name__}: {failure}")
 
     local_urls = [url for urls, _items, _raw, _notice in generated for url in (urls or []) if url]
     local_items = [item for _urls, items, _raw, _notice in generated for item in (items or []) if item.get("url")]
@@ -28430,28 +28829,39 @@ async def build_online_image_result(payload: OnlineImageRequest):
     _attach_upstream_cost(result, raw)
     if size_notice:
         result["size_notice"] = size_notice
+    if partial_errors:
+        # 部分失败：已成功的图照常落盘返回，前端用 warnings 提示「有几批没出来」；不整体报错。
+        result["warnings"] = [f"有 {len(partial_errors)} 批图片生成失败（其余批次已成功）：{text}"
+                             for text in partial_errors]
+        result["failed_requests"] = len(partial_errors)
+        result["partial_failure"] = True
     save_to_history(result)
     if GLOBAL_LOOP:
         asyncio.run_coroutine_threadsafe(manager.broadcast_new_image(result), GLOBAL_LOOP)
     return result
 
 @app.post("/api/online-image")
-async def online_image(payload: OnlineImageRequest):
+async def online_image(payload: OnlineImageRequest, request: Request):
     payload.provider_id = member_provider(payload.provider_id)
-    provider = get_api_provider(payload.provider_id)
+    # P2-8（安全部分）：同步生成接口轮询期间客户端一旦断开就停止访问上游；不改异步任务链路。
+    disconnect_token = _GENERATION_CLIENT_DISCONNECT.set(request.is_disconnected)
     try:
-        model = preferred_image_model(provider, payload.model)
-    except HTTPException:
-        model = str(payload.model or "")
-    charge = credits_charge_start("image", model, _credits_image_params(payload),
-                                 provider=payload.provider_id)
-    try:
-        result = await build_online_image_result(payload)
-    except Exception:
-        credits_charge_refund(charge, "image_failed")
-        raise
-    credits = credits_charge_settle(charge, result=result)
-    return credits_attach(result, credits)
+        provider = get_api_provider(payload.provider_id)
+        try:
+            model = preferred_image_model(provider, payload.model)
+        except HTTPException:
+            model = str(payload.model or "")
+        charge = credits_charge_start("image", model, _credits_image_params(payload),
+                                     provider=payload.provider_id)
+        try:
+            result = await build_online_image_result(payload)
+        except Exception:
+            credits_charge_refund(charge, "image_failed")
+            raise
+        credits = credits_charge_settle(charge, result=result)
+        return credits_attach(result, credits)
+    finally:
+        _GENERATION_CLIENT_DISCONNECT.reset(disconnect_token)
 
 @app.post("/api/image-task-query")
 async def query_image_task(payload: ImageTaskQueryRequest):
@@ -28719,6 +29129,16 @@ APIMART_TTS_DEFAULT_MODEL = "gpt-4o-mini-tts"
 APIMART_TTS_MAX_INPUT = 4096
 APIMART_TTS_VOICES = ("alloy", "echo", "fable", "onyx", "nova", "shimmer")
 APIMART_TTS_FORMATS = ("wav", "opus", "aac", "flac", "pcm")
+# /api/model-caps 的音频条目数据源（只收现有 APIMart 音频模型定义）：
+#   suno       —— 音乐，文档明确 duration 10–360 秒；无预置音色
+#   flowmusic  —— 音乐；目录没有写时长/音色上限，留空不编
+#   gpt-4o-mini-tts —— 配音，音色取 /v1/audio/speech 的 6 个预置值
+# 音效（sounds）在现有模型里没有独立 model ID，不硬造条目。
+APIMART_AUDIO_MODEL_CAPS = {
+    "suno": {"kinds": ("音乐",), "durations": tuple(range(10, 361))},
+    "flowmusic": {"kinds": ("音乐",)},
+    "gpt-4o-mini-tts": {"kinds": ("配音",), "voices": APIMART_TTS_VOICES},
+}
 APIMART_TTS_FORMAT_EXTS = {"wav": ".wav", "opus": ".opus", "aac": ".aac", "flac": ".flac", "pcm": ".pcm"}
 APIMART_TTS_SPEED_MIN = 0.25
 APIMART_TTS_SPEED_MAX = 4.0
@@ -28741,7 +29161,9 @@ def apimart_audio_submit_body(model, payload):
             body["style"] = style
         if getattr(payload, "instrumental", False):
             body["instrumental"] = True
-        if getattr(payload, "duration", None):
+        # P2-13：文档口径 duration 只在 custom=true（自定义歌词/结构）时下发；
+        # 非自定义模式带上会被 suno 当成非法参数，保持默认时长即可。
+        if bool(getattr(payload, "custom", False)) and getattr(payload, "duration", None):
             body["duration"] = int(payload.duration)
         if audio_format:
             body["audio_format"] = audio_format
@@ -28979,27 +29401,35 @@ def save_tts_audio_to_output(content, ext=".wav", prefix="tts_"):
     return output_url_for(filename)
 
 
-async def apimart_wait_music_task(client, provider, base_url, task_id):
+async def apimart_wait_music_task(client, provider, base_url, task_id, disconnect_check=None):
     url = apimart_music_task_url(base_url, task_id)
     deadline = time.monotonic() + APIMART_MUSIC_TIMEOUT
     delay = APIMART_MUSIC_FIRST_DELAY
     last_payload = {}
+    check = disconnect_check if disconnect_check is not None else _GENERATION_CLIENT_DISCONNECT.get()
     while time.monotonic() < deadline:
         await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
         delay = APIMART_MUSIC_POLL_INTERVAL
-        response = await client.get(url, headers=api_headers(provider=provider))
-        if response.status_code >= 400:
-            raise HTTPException(status_code=response.status_code, detail=f"查询音频任务失败：{apimart_audio_error_text(response)}")
+        if await _poll_client_gone(check):
+            raise HTTPException(status_code=499, detail="客户端已断开，已停止轮询音频任务。")
         try:
-            raw = response.json()
-        except ValueError:
-            raw = {"message": response.text[:300]}
+            raw = await poll_get_json(
+                client, url, headers=api_headers(provider=provider),
+                context=f"音频任务 {task_id}", disconnect_check=check,
+            )
+        except PollClientDisconnected as exc:
+            raise HTTPException(status_code=499, detail="客户端已断开，已停止轮询音频任务。") from exc
+        except PollError as exc:
+            raise poll_error_exception(exc, f"音频任务 {task_id}", provider) from exc
         last_payload = raw
         data = apimart_music_data(raw)
         status = str(data.get("status") or "").upper()
         if status in APIMART_MUSIC_SUCCESS_STATUSES:
             return raw
         if status in APIMART_MUSIC_FAILED_STATUSES:
+            classified = classify_apimart_error(None, raw)
+            if classified:
+                raise HTTPException(status_code=classified[0], detail=classified[1])
             raise HTTPException(status_code=502, detail=f"音频任务失败：{apimart_music_fail_reason(raw)}")
         if apimart_music_audio_urls(raw) and status not in APIMART_MUSIC_FAILED_STATUSES:
             return raw
@@ -29059,8 +29489,14 @@ async def generate_canvas_audio(payload: CanvasAudioRequest):
     timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)
     try:
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
-            response = await client.post(submit_url, headers=api_headers(provider=provider), json=body)
+            response = await with_connect_retries(
+                lambda: client.post(submit_url, headers=api_headers(provider=provider), json=body),
+                context=f"音频提交 provider={provider.get('id')} model={model}",
+            )
             if response.status_code >= 400:
+                classified = classify_apimart_error(response.status_code, response)
+                if classified:
+                    raise HTTPException(status_code=classified[0], detail=classified[1])
                 raise HTTPException(status_code=response.status_code, detail=f"音频提交失败：{apimart_audio_error_text(response)}")
             try:
                 raw = response.json()
@@ -29094,18 +29530,22 @@ async def generate_canvas_audio(payload: CanvasAudioRequest):
 
 
 @app.post("/api/canvas-audio")
-async def canvas_audio(payload: CanvasAudioRequest):
+async def canvas_audio(payload: CanvasAudioRequest, request: Request):
     payload.provider_id = member_provider(payload.provider_id)
     model = str(payload.model or "").strip() or "suno"
     charge = credits_charge_start("audio", model, _credits_audio_params(payload),
                                  provider=payload.provider_id)
+    disconnect_token = _GENERATION_CLIENT_DISCONNECT.set(request.is_disconnected)
     try:
-        result = await generate_canvas_audio(payload)
-    except Exception:
-        credits_charge_refund(charge, "audio_failed")
-        raise
-    credits = credits_charge_settle(charge, result=result)
-    return credits_attach(result, credits)
+        try:
+            result = await generate_canvas_audio(payload)
+        except Exception:
+            credits_charge_refund(charge, "audio_failed")
+            raise
+        credits = credits_charge_settle(charge, result=result)
+        return credits_attach(result, credits)
+    finally:
+        _GENERATION_CLIENT_DISCONNECT.reset(disconnect_token)
 
 def apimart_tts_duration_seconds(content, fmt=""):
     """WAV 直接从文件头读时长；其它格式返回 None（后付费估算会用字符数兜底并标 estimated）。"""
@@ -29140,8 +29580,14 @@ async def generate_canvas_tts(payload: CanvasTTSRequest):
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     try:
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
-            upstream = await client.post(url, headers=api_headers(provider=provider), json=body)
+            upstream = await with_connect_retries(
+                lambda: client.post(url, headers=api_headers(provider=provider), json=body),
+                context=f"语音合成 provider={provider.get('id')} model={body.get('model')}",
+            )
             if upstream.status_code >= 400:
+                classified = classify_apimart_error(upstream.status_code, upstream)
+                if classified:
+                    raise HTTPException(status_code=classified[0], detail=classified[1])
                 raise HTTPException(status_code=upstream.status_code, detail=f"语音合成失败：{apimart_audio_error_text(upstream)}")
             content_type = str(upstream.headers.get("Content-Type") or "")
             content = upstream.content or b""
@@ -29183,18 +29629,22 @@ async def generate_canvas_tts(payload: CanvasTTSRequest):
 
 
 @app.post("/api/canvas-tts")
-async def canvas_tts(payload: CanvasTTSRequest):
+async def canvas_tts(payload: CanvasTTSRequest, request: Request):
     payload.provider_id = member_provider(payload.provider_id)
     model = str(payload.model or "").strip() or APIMART_TTS_DEFAULT_MODEL
     params = {"rows": 1, "text": str(payload.input or ""), "characters": len(str(payload.input or ""))}
     charge = credits_charge_start("audio", model, params, provider=payload.provider_id)
+    disconnect_token = _GENERATION_CLIENT_DISCONNECT.set(request.is_disconnected)
     try:
-        result = await generate_canvas_tts(payload)
-    except Exception:
-        credits_charge_refund(charge, "tts_failed")
-        raise
-    credits = credits_charge_settle(charge, result=result)
-    return credits_attach(result, credits)
+        try:
+            result = await generate_canvas_tts(payload)
+        except Exception:
+            credits_charge_refund(charge, "tts_failed")
+            raise
+        credits = credits_charge_settle(charge, result=result)
+        return credits_attach(result, credits)
+    finally:
+        _GENERATION_CLIENT_DISCONNECT.reset(disconnect_token)
 
 # ── 音频智能切分：自然语言 / 语义 → 时间段 ────────────────────────────────────
 # 前端拿到时间段只做「预览 + 确认」，真正的切片在浏览器本地完成；这里只负责让模型把
@@ -29900,7 +30350,7 @@ def humanize_video_task_failure(reason) -> str:
         )
     return f"视频生成任务失败：{text}"
 
-async def wait_for_video_task(client, provider, task_id, submit_url=""):
+async def wait_for_video_task(client, provider, task_id, submit_url="", disconnect_check=None):
     base_url = video_api_root(provider)
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -29908,22 +30358,28 @@ async def wait_for_video_task(client, provider, task_id, submit_url=""):
     deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
     delay = max(2.0, IMAGE_POLL_INTERVAL)
     last_payload = {}
+    check = disconnect_check if disconnect_check is not None else _GENERATION_CLIENT_DISCONNECT.get()
     while time.monotonic() < deadline:
         await asyncio.sleep(delay)
+        if await _poll_client_gone(check):
+            raise HTTPException(status_code=499, detail="客户端已断开，已停止轮询视频任务。")
         raw = None
         last_error = None
         for task_url in task_urls:
             try:
-                response = await client.get(task_url, headers=api_headers(provider=provider))
-                response.raise_for_status()
-                raw = response.json()
+                raw = await poll_get_json(
+                    client, task_url, headers=api_headers(provider=provider),
+                    context=f"视频任务 {task_id}", disconnect_check=check,
+                )
                 break
-            except Exception as exc:
+            except PollClientDisconnected as exc:
+                raise HTTPException(status_code=499, detail="客户端已断开，已停止轮询视频任务。") from exc
+            except PollError as exc:
                 last_error = exc
                 continue
         if raw is None:
             if last_error:
-                raise last_error
+                raise poll_error_exception(last_error, f"视频任务 {task_id}", provider) from last_error
             raise HTTPException(status_code=502, detail=f"视频任务查询失败：{task_id}")
         last_payload = raw
         task_data = (
@@ -29941,6 +30397,9 @@ async def wait_for_video_task(client, provider, task_id, submit_url=""):
         if status in VIDEO_TASK_FAILURE_STATUSES:
             error = task_data.get("error") if isinstance(task_data.get("error"), dict) else {}
             reason = task_data.get("fail_reason") or task_data.get("message") or error.get("message") or raw.get("error") or raw.get("message") or str(raw)
+            classified = classify_apimart_error(None, raw) if is_apimart_provider(provider) else None
+            if classified:
+                raise HTTPException(status_code=classified[0], detail=classified[1])
             raise HTTPException(status_code=502, detail=humanize_video_task_failure(reason))
         delay = min(delay * 1.6, 12)
     raise HTTPException(status_code=504, detail=f"视频生成任务超时：{last_payload or task_id}")
@@ -29993,7 +30452,8 @@ APIMART_VIDEO_MODEL_CAPS = {
     # muse-video-ext（REPORT A.3，文档确证）：约 10 秒 / 720p / 带声音 / ≤9 张参考图 / 支持 Idempotency-Key。
     # 文档没写画幅枚举 -> 不下发比例字段；时长按「约 10 秒」收敛到固定 10；参考图上限与通用 image_urls[:9] 一致。
     "muse-video-ext": {
-        # 文档确证 7 个比例（「自动」不下发）、720p、约 10 秒、≤9 张参考图。
+        # 文档确证 7 个比例（「自动」不下发）、720p、约 10 秒、≤9 张参考图；支持 Idempotency-Key。
+        "idempotency": True,
         "durations": (10,), "ratio_key": "aspect_ratio",
         "ratios": ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"),
         "resolution_key": "resolution", "resolutions": ("720p",),
@@ -31548,7 +32008,7 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
 TASK_RUNNERS["run_canvas_video_task"] = run_canvas_video_task
 
 @app.post("/api/canvas-video")
-async def canvas_video(payload: CanvasVideoRequest, async_mode: bool = Query(False, alias="async")):
+async def canvas_video(payload: CanvasVideoRequest, request: Request, async_mode: bool = Query(False, alias="async")):
     payload.provider_id = member_provider(payload.provider_id)
     """视频生成入口（V2 Phase 1 任务化适配，平台分发逻辑不动）。
     默认同步模式：请求内联执行并返回原响应结构（前端零改动），同时记录完整任务证据链；
@@ -31594,7 +32054,12 @@ async def canvas_video(payload: CanvasVideoRequest, async_mode: bool = Query(Fal
             response["credits"] = charge.get("credits")
         return response
     task_set_status(task["id"], "running")
-    result = await run_canvas_video_task(task["id"], payload)
+    # P2-8（安全部分）：同步视频轮询期间客户端断开就停止查询上游；异步任务不受影响。
+    disconnect_token = _GENERATION_CLIENT_DISCONNECT.set(request.is_disconnected)
+    try:
+        result = await run_canvas_video_task(task["id"], payload)
+    finally:
+        _GENERATION_CLIENT_DISCONNECT.reset(disconnect_token)
     if isinstance(result, dict) and result.get("jimeng_pending"):
         if charge:
             result = {**result, "credits": charge.get("credits")}
@@ -32343,13 +32808,26 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             for idx, candidate_url in enumerate(submit_urls):
                 submit_url = candidate_url
                 is_last = idx == total_candidates - 1
-                response = await client.post(submit_url, headers=api_headers(provider=provider), json=body)
+                # P2-8：幂等键沿用图片链路的写法（单次 UUID），只对能力表明确支持的视频模型下发，
+                # 保证 429/连接失败重试时不会重复建视频。
+                submit_headers = api_headers(provider=provider)
+                if is_apimart and (apimart_video_caps or {}).get("idempotency"):
+                    submit_headers["Idempotency-Key"] = str(uuid.uuid4())
+                # 提交也走连接阶段 + 429 退避（与图片 with_connect_retries 同一口径）；
+                # 两次重发都是同一个 JSON body，不涉及文件句柄，不会重复上传参考素材。
+                response = await with_connect_retries(
+                    lambda: client.post(submit_url, headers=submit_headers, json=body),
+                    context=f"视频提交 provider={provider.get('id')} model={payload.model}",
+                )
                 last_response = response
                 # 上游时长区间可能比本地能力表更严；图片已经上传好，复用同一个 body 重试一次不会重复上传或重复建视频
                 if (is_apimart and not duration_retried and response.status_code == 400
                         and apimart_video_duration_retry_body(body, response.text)):
                     duration_retried = True
-                    response = await client.post(submit_url, headers=api_headers(provider=provider), json=body)
+                    response = await with_connect_retries(
+                        lambda: client.post(submit_url, headers=submit_headers, json=body),
+                        context=f"视频提交(时长重试) provider={provider.get('id')} model={payload.model}",
+                    )
                     last_response = response
                 if response.status_code >= 400:
                     # 404/405（或直接返回网页 HTML）通常表示该平台不支持这个端点路径——
@@ -32405,6 +32883,14 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
         except NameError:
             requested_model = payload.model or ""
         provider_name = provider.get('name') or provider['id']
+        try:
+            _apimart_submit = bool(is_apimart)
+        except NameError:
+            _apimart_submit = False
+        classified = classify_apimart_error(exc.response.status_code, exc.response) if _apimart_submit else None
+        # 鉴权 / 余额 / 额度 / 限流 / 内容审核这几类先给准确文案；参数类错误留给下面更具体的模型提示
+        if classified and (classified[0] in (401, 402, 403, 429) or "内容审核" in classified[1]):
+            raise HTTPException(status_code=classified[0], detail=classified[1]) from exc
         # 1) 模型名不在上游支持范围 → 从错误信息里抽取合法列表展示
         valid_models_match = re.search(r"not in\s*\[([^\]]+)\]", text)
         if valid_models_match:
@@ -32454,6 +32940,8 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                 f"  3. 如果只是想做文生视频，先去掉参考图只保留文字提示词测试。"
             )
             raise HTTPException(status_code=exc.response.status_code, detail=hint) from exc
+        if classified:
+            raise HTTPException(status_code=classified[0], detail=classified[1]) from exc
         raise HTTPException(status_code=exc.response.status_code, detail=f"上游视频接口错误：{text}") from exc
     except httpx.HTTPError as exc:
         log_net_error(f"视频 网络/TLS错误 provider={provider.get('id')} model={payload.model}", exc)

@@ -40,6 +40,9 @@ OPTIONAL_KEYS = {
     "audio_default_on", "ratio_follows_first_frame", "nsfw_check",
     # mj_video：Midjourney 图生视频的能力位（虚拟视频模型 midjourney-video 独有）
     "mj_video",
+    # 2026-12-04 能力表下发：视频 seed / watermark / times；音频 kinds / voices；
+    # include_builtin=1 的内置 chat 模型 unverified 标记
+    "seed", "watermark", "times", "kinds", "voices", "unverified",
 }
 
 
