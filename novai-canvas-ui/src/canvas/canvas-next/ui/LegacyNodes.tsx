@@ -21,7 +21,7 @@ import { ThumbImg } from "./thumb";
 import { downloadMany } from "./menus";
 import { runnableIds, runNodes, saveAsTemplate } from "./StackNode";
 import { openPop } from "./overlay";
-import { FloatMenu, FloatMenuButton } from "./FloatMenu";
+import { dockFloatingToolbar, FloatMenu, FloatMenuButton } from "./FloatMenu";
 import { keyHint } from "./shortcuts";
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
@@ -53,14 +53,28 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
   const count = useS((s) => runnableIds(store, [s.doc.nodes.find((x) => x.id === node.id) || node]).length);
   const kids = (node.children || []).filter((id) => store.node(id)).length;
   const visible = !dragging && (show || !!b);
+  const barRef = useRef<HTMLDivElement>(null);
   const color = groupColor(node);
   const pick = (c: string) => setGroupColor(store, node.id, c);
+  useEffect(() => {
+    if (!visible) return;
+    const host = barRef.current; if (!host) return;
+    let raf = 0;
+    const measure = () => { raf = 0; dockFloatingToolbar(host, store.state.view.k); };
+    measure();
+    // 选中和 setView 可能同一帧到达：等世界 transform 落地再量一次，避免按上一档位置翻转。
+    const kick = requestAnimationFrame(measure);
+    const settle = window.setTimeout(measure, 80);
+    const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(measure); });
+    window.addEventListener("resize", measure);
+    return () => { off(); cancelAnimationFrame(kick); window.clearTimeout(settle); if (raf) cancelAnimationFrame(raf); window.removeEventListener("resize", measure); };
+  }, [visible, store]);
   const download = () => {
     const doc = store.state.doc;
     const items = [...memberIdsDeep(doc, [node.id])].map((id) => store.node(id)).filter((n): n is CanvasNode => !!n && n.kind !== "group");
     void downloadMany(items, store, groupLabel(node));
   };
-  return <FloatMenu show={visible} data={{ "data-gt-tools": node.id }}>
+  return <FloatMenu ref={barRef} show={visible} data={{ "data-gt-tools": node.id }}>
     {b ? <>
       <span className="cn-fm-count tnum" data-gt="prog">运行中 {b.done + b.failed}/{b.total}</span>
       <FloatMenuButton icon="x" label="停止" title={b.stopped ? "正在停止" : "停止这次一键运行"} disabled={b.stopped} data={{ "data-gt": "stop" }} onClick={(e) => { stop(e); stopGroup(store, node.id); }} />

@@ -1625,7 +1625,8 @@
    margin-left 由 StackNode 按屏幕坐标换算成本地 px 写进来，所以这里不能加 transition（会量到中间值）。
    pointer-events:none 是必须的：条隐藏时 wrapper 仍占着那块盒子，会挡住它后面的画布交互；
    条本身 .cn-fm.on 会显式改回 auto，按钮照常可点 */
-.cn-root .stack-tools-wrap{position:absolute;left:50%;bottom:calc(100% + 34px + (min(var(--zinv,1),6.5) - 1) * 24px);transform-origin:50% 100%;transform:translate(-50%) scale(max(1,min(var(--zinv,1),3)));z-index:6;pointer-events:none}
+.cn-root .stack-tools-wrap{position:absolute;left:50%;bottom:calc(100% + 24px + 10px * var(--zui,1) + (min(var(--zinv,1),6.5) - 1) * 24px - var(--dock-shift,0px));transform-origin:50% 100%;transform:translate(-50%) scale(var(--zui,1));z-index:6;pointer-events:none}
+.cn-root .stack-tools-wrap[data-dock=below]{top:calc(100% + 8px * var(--zui,1) - var(--dock-shift,0px));bottom:auto;transform-origin:50% 0}
 /* 40px 桥接挂在条自己身上：条可见（.cn-fm.on）时它才可命中，隐藏时不会在节点头顶留一条隐形悬停带 */
 .cn-root .stack-tools:after{content:"";position:absolute;left:0;right:0;top:100%;height:40px}
 /* 堆叠工具条常压在封面图上：按小工具条「加厚底」配方，模糊和两层柔和投影都保留，不描边；只影响这一条 */

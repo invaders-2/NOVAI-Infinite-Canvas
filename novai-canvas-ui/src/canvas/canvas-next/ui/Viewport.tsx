@@ -218,7 +218,7 @@ export function Viewport() {
   useLayoutEffect(() => {
     const store = ctl.store; const world = worldRef.current; const vp = vpRef.current;
     if (!world || !vp) return;
-    let raf = 0; let zinv = ""; let zoomedOut = false; let farOut = false;
+    let raf = 0; let zinv = ""; let zui = ""; let zoomedOut = false; let farOut = false;
     const apply = () => {
       raf = 0;
       const v = store.state.view;
@@ -230,6 +230,10 @@ export function Viewport() {
       const raw = 1 / v.k;
       const z = raw <= 1 ? "1" : (Math.round(raw * 24) / 24).toFixed(3);
       if (z !== zinv) { zinv = z; world.style.setProperty("--zinv", z); }
+      // 界面级浮层（分组 / 堆叠工具条）用精确 1/k：不受名字那套 max(1,…) 钳制影响。
+      // 和 --zinv 同一次 rAF 写入，不额外触发 React 渲染。
+      const zu = raw.toFixed(5);
+      if (zu !== zui) { zui = zu; world.style.setProperty("--zui", zu); }
       // 只有缩小态才给分组 / 堆叠名字加「压过相邻节点 + 按节点屏幕宽度截断」两条规则（跨过 k=1 切一次，
       // 不是每帧写）：k≥1 时分组 / 堆叠的标题和改动前逐像素一致。
       const isZoomedOut = z !== "1";
