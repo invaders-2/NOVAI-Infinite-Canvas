@@ -609,12 +609,6 @@ export function toggleMulti() {
 export async function importEntry(entry) {
     const path = entryId(entry);
     if (!path || NAS.importing[path] === 'busy') return;
-    // 复制入库只能从素材根复制：搜索命中的其它共享盘文件直接说明情况，别让后端报 400
-    if (!isWithinMaterialRoot(path)) {
-        setStatus('该文件在素材根之外，暂时不能复制入库；可以直接拖进画布引用');
-        note('该文件在素材根之外，暂时不能复制入库；可以直接拖进画布引用', 'error');
-        return;
-    }
     NAS.importing = { ...NAS.importing, [path]: 'busy' };
     setStatus(`正在把「${entryName(entry)}」固定到画布素材库...`);
     try {
