@@ -3,35 +3,79 @@
 //   未登录：邮箱 → 发验证码（60 秒倒计时）→ 6 位码 → 登录；
 //   已登录：邮箱、余额（积分）、最近用量（模型 / 积分 / 时间 / 状态）、退出登录；
 //   模式切换：NOVAI 积分 ↔ 自带 Key 一行文字 + 开关；
-//   积分不足：一行提示 + 「去充值」（充值页下一阶段做，先占位）。
+//   积分不足 / 欠费：一行提示 + 「去充值」；
+//   充值弹层：档位全由网关下发（/api/cloud/recharge/packs），下单后把 checkout_url 交给系统浏览器，
+//   再每 5 秒查一次余额、最多 3 分钟；到账、超时、卸载、关弹层都会停掉定时器。
 // 令牌只在本机后端，这里永远拿不到；接口失败一律显示人话，不抛给外壳。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
 import {
-    chargeKindLabel, chargeStatusLabel, cloud, loadCharges, loadCloud,
-    logoutCloud, sendCode, setCloudMode, verifyCode,
+    chargeKindLabel, chargeStatusLabel, cloud, createRecharge, fetchRechargePacks,
+    loadCharges, loadCloud, logoutCloud, sendCode, setCloudMode, verifyCode,
 } from '../../lib/cloud.js';
 
 const email = ref('');
 const code = ref('');
 const error = ref('');
 const notice = ref('');
-const rechargeOpen = ref(false);
 
-const balanceText = computed(() => {
-    if (cloud.balance === null) return '—';
-    const value = Number(cloud.balance);
-    if (!Number.isFinite(value)) return '—';
-    return Math.abs(value % 1) < 0.005 ? String(Math.round(value)) : value.toFixed(1);
-});
-const usdText = computed(() => {
+/* ── 充值弹层 ── */
+const rechargeOpen = ref(false);
+const packs = ref([]);
+const packsConfigured = ref(true);
+const packsLoading = ref(false);
+const packsError = ref('');
+const refundUrl = ref('');
+const selectedCode = ref('');
+const buyBusy = ref(false);
+const checkoutUrl = ref('');
+const payState = ref('');          // '' | 'waiting' | 'paid' | 'timeout'
+const payDelta = ref(0);
+const payError = ref('');
+
+const POLL_INTERVAL = 5000;
+const POLL_WINDOW = 3 * 60 * 1000;
+let pollTimer = 0;
+let pollDeadline = 0;
+let pollBaseline = null;
+
+function creditText(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '0';
+    return Math.abs(number % 1) < 0.005 ? String(Math.round(number)) : number.toFixed(1);
+}
+function usdText(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '0';
+    return Math.abs(number % 1) < 0.005 ? String(Math.round(number)) : number.toFixed(2);
+}
+
+const balanceText = computed(() => (cloud.balance === null ? '—' : creditText(cloud.balance)));
+const usdTextOfBalance = computed(() => {
     if (cloud.balance === null) return '';
     const usd = Number(cloud.balance) * Number(cloud.usdPerCredit || 0.01);
     return usd > 0 ? '≈ $' + usd.toFixed(2) : '';
 });
 const insufficient = computed(() => cloud.loggedIn && cloud.balance !== null && Number(cloud.balance) <= 0);
+const negative = computed(() => cloud.loggedIn && cloud.balance !== null && Number(cloud.balance) < 0);
+const owesText = computed(() => '账户欠费 ' + creditText(Math.abs(Number(cloud.balance))) + ' 积分，已暂停生成，请联系 support@novai.club');
 const modeDisabled = computed(() => !cloud.loggedIn || cloud.modeBusy);
 const sendingText = computed(() => (cloud.sending ? '发送中…' : '发送验证码'));
+
+function isUsable(pack) {
+    return packsConfigured.value && !!pack && !!pack.available;
+}
+const selectedPack = computed(() => {
+    const pack = packs.value.find(item => item.code === selectedCode.value) || null;
+    return pack && isUsable(pack) ? pack : null;
+});
+const buyLabel = computed(() => {
+    if (buyBusy.value) return '正在创建订单…';
+    if (payState.value === 'waiting') return '等待支付到账…';
+    const pack = selectedPack.value;
+    if (!pack) return '选择档位';
+    return '购买 ' + creditText(pack.credits) + ' 积分 · $' + usdText(pack.amountUsd);
+});
 
 function timeText(ts) {
     if (!ts) return '';
@@ -112,9 +156,115 @@ async function toggleMode() {
 }
 
 function useOwnKey() {
-    rechargeOpen.value = false;
+    closeRecharge();
     if (cloud.mode !== 'own_key') toggleMode();
 }
+
+/* ── 充值：档位 → 下单 → 系统浏览器 → 轮询余额 ── */
+function openRecharge() {
+    rechargeOpen.value = true;
+    payError.value = '';
+    payState.value = '';
+    payDelta.value = 0;
+    loadPacks();
+}
+
+async function loadPacks() {
+    if (packsLoading.value) return;
+    packsLoading.value = true;
+    packsError.value = '';
+    try {
+        const data = await fetchRechargePacks();
+        packs.value = data.packs;
+        packsConfigured.value = data.configured;
+        refundUrl.value = data.baseUrl ? data.baseUrl + '/refund' : '';
+        const usable = data.packs.filter(isUsable);
+        const kept = usable.some(item => item.code === selectedCode.value);
+        selectedCode.value = kept ? selectedCode.value : (usable[0] ? usable[0].code : '');
+    } catch (e) {
+        packsError.value = normalizeError(e);
+    } finally {
+        packsLoading.value = false;
+    }
+}
+
+function closeRecharge() {
+    rechargeOpen.value = false;
+    stopPolling();
+}
+
+// 桌面端 window.open 由主进程 setWindowOpenHandler 交给系统浏览器；网页版就是新标签
+function openCheckout(url) {
+    const target = String(url || '').trim();
+    if (!/^https?:\/\//i.test(target)) return;
+    try { window.open(target, '_blank', 'noopener'); } catch (e) {}
+}
+
+function reopenCheckout() {
+    openCheckout(checkoutUrl.value);
+}
+
+function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = 0; }
+}
+
+function startPolling() {
+    stopPolling();
+    pollDeadline = Date.now() + POLL_WINDOW;
+    pollTimer = setInterval(pollOnce, POLL_INTERVAL);
+}
+
+async function pollOnce() {
+    if (!rechargeOpen.value) { stopPolling(); return; }
+    if (Date.now() > pollDeadline) {
+        stopPolling();
+        payState.value = 'timeout';
+        return;
+    }
+    const before = pollBaseline;
+    try {
+        await loadCloud({ force: true });
+    } catch (e) {
+        return;      // 网络抖一下不影响下一轮
+    }
+    if (before === null || cloud.balance === null) return;
+    const delta = Number(cloud.balance) - Number(before);
+    if (delta <= 0.0001) return;
+    stopPolling();
+    payDelta.value = Math.round(delta * 100) / 100;
+    payState.value = 'paid';
+    notice.value = '已到账 +' + creditText(payDelta.value) + ' 积分';
+    loadCharges(true);
+}
+
+async function buy() {
+    const pack = selectedPack.value;
+    if (!pack || buyBusy.value || payState.value === 'waiting') return;
+    payError.value = '';
+    payState.value = '';
+    payDelta.value = 0;
+    buyBusy.value = true;
+    try {
+        const order = await createRecharge({ pack_code: pack.code });
+        if (!order.checkoutUrl) throw new Error('没拿到支付页地址，请稍后重试');
+        checkoutUrl.value = order.checkoutUrl;
+        pollBaseline = cloud.balance;
+        payState.value = 'waiting';
+        openCheckout(order.checkoutUrl);
+        startPolling();
+    } catch (e) {
+        payError.value = normalizeError(e);   // 402 / 503 的中文说明原样显示
+    } finally {
+        buyBusy.value = false;
+    }
+}
+
+function onSheetKeydown(e) {
+    if (!rechargeOpen.value || e.key !== 'Escape') return;
+    e.stopPropagation();
+    closeRecharge();
+}
+window.addEventListener('keydown', onSheetKeydown, true);
 
 onMounted(async () => {
     await loadCloud();
@@ -124,7 +274,10 @@ onMounted(async () => {
     }
 });
 
-onBeforeUnmount(() => { rechargeOpen.value = false; });
+onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onSheetKeydown, true);
+    closeRecharge();
+});
 </script>
 
 <template>
@@ -176,12 +329,13 @@ onBeforeUnmount(() => { rechargeOpen.value = false; });
             <div class="mcx-balance">
                 <b class="mcx-num mono">{{ balanceText }}</b>
                 <span class="mcx-unit">积分</span>
-                <span v-if="usdText" class="mcx-usd mono">{{ usdText }}</span>
-                <button v-if="insufficient" type="button" class="nv-btn sm mcx-recharge" @click="rechargeOpen = true">
+                <span v-if="usdTextOfBalance" class="mcx-usd mono">{{ usdTextOfBalance }}</span>
+                <button v-if="insufficient" type="button" class="nv-btn sm mcx-recharge" @click="openRecharge">
                     <NvIcon name="wallet" />去充值
                 </button>
             </div>
-            <p v-if="insufficient" class="mcx-warn">积分不足，充值后继续生成；也可以先切到「自带 Key」。</p>
+            <p v-if="negative" class="mcx-warn">{{ owesText }}</p>
+            <p v-else-if="insufficient" class="mcx-warn">积分不足，充值后继续生成；也可以先切到「自带 Key」。</p>
             <p v-else-if="cloud.mode === 'credits'" class="mcx-hint">生成会从云端余额按次扣积分，本机不再重复计费。</p>
             <p v-else class="mcx-hint">当前用自带 Key，积分余额保留不动。</p>
 
@@ -215,18 +369,67 @@ onBeforeUnmount(() => { rechargeOpen.value = false; });
         <p v-else-if="notice && cloud.loggedIn" class="mcx-msg">{{ notice }}</p>
 
         <Teleport to="#nv-layer">
-            <div v-if="rechargeOpen" class="mcx-scrim" @click="rechargeOpen = false"></div>
-            <div v-if="rechargeOpen" class="mcx-sheet" role="dialog" aria-label="充值 NOVAI 积分">
-                <div class="mcx-sh">
-                    <b>充值 NOVAI 积分</b>
-                    <button type="button" class="mcx-x" aria-label="关闭" @click="rechargeOpen = false"><NvIcon name="x" /></button>
+            <Transition name="mcx-sheet">
+                <div v-if="rechargeOpen" class="mcx-wrap" @mousedown.self="closeRecharge">
+                    <div class="mcx-sheet" role="dialog" aria-modal="true" aria-label="充值 NOVAI 积分">
+                        <div class="mcx-sh">
+                            <b>充值 NOVAI 积分</b>
+                            <button type="button" class="mcx-x" aria-label="关闭" @click="closeRecharge"><NvIcon name="x" /></button>
+                        </div>
+
+                        <div class="mcx-cur">
+                            <span class="mcx-hint">当前余额</span>
+                            <b class="mcx-cur-n mono">{{ balanceText }}</b>
+                            <span class="mcx-unit">积分</span>
+                        </div>
+
+                        <p v-if="!packsConfigured && packs.length" class="mcx-hint">
+                            充值暂未开放，可以先切到「自带 Key」继续创作。
+                        </p>
+                        <p v-if="packsLoading && !packs.length" class="mcx-hint">正在读取充值档位…</p>
+                        <p v-else-if="packsError" class="mcx-msg err" role="alert">
+                            {{ packsError }}
+                            <button type="button" class="mcx-link" @click="loadPacks">重试</button>
+                        </p>
+
+                        <div v-if="packs.length" class="mcx-packs" role="radiogroup" aria-label="选择充值档位">
+                            <button v-for="pack in packs" :key="pack.code" type="button" class="mcx-pack"
+                                :class="{ on: selectedCode === pack.code, off: !isUsable(pack) }"
+                                role="radio" :aria-checked="selectedCode === pack.code"
+                                :disabled="!isUsable(pack)" :title="isUsable(pack) ? '' : '该档位暂未开放'"
+                                @click="selectedCode = pack.code">
+                                <span class="mcx-amt mono">${{ usdText(pack.amountUsd) }}</span>
+                                <span class="mcx-cred mono">{{ creditText(pack.credits) }} 积分</span>
+                            </button>
+                        </div>
+
+                        <p v-if="payError" class="mcx-msg err" role="alert">{{ payError }}</p>
+                        <p v-else-if="payState === 'waiting'" class="mcx-pay" role="status" aria-live="polite">
+                            <span class="spin mcx-spin"></span>
+                            <span>已打开支付页，正在等待到账（每 5 秒查询，最多 3 分钟）</span>
+                            <button type="button" class="mcx-link" @click="reopenCheckout">重新打开支付页</button>
+                        </p>
+                        <p v-else-if="payState === 'paid'" class="mcx-pay paid" role="status" aria-live="polite">
+                            <NvIcon name="check" />
+                            <span>已到账 +{{ creditText(payDelta) }} 积分</span>
+                        </p>
+                        <p v-else-if="payState === 'timeout'" class="mcx-pay warn" role="status" aria-live="polite">
+                            <span>付款后积分未到账？请联系 support@novai.club</span>
+                        </p>
+
+                        <div class="mcx-shf">
+                            <button v-if="payState === 'paid'" type="button" class="nv-btn primary" @click="closeRecharge">完成</button>
+                            <button v-else type="button" class="nv-btn primary"
+                                :disabled="!selectedPack || buyBusy || payState === 'waiting'" @click="buy">{{ buyLabel }}</button>
+                        </div>
+
+                        <p class="mcx-fine">
+                            积分售出后不支持退款；重复扣款或付款后未到账请联系 support@novai.club
+                            <template v-if="refundUrl">· <a class="mcx-fine-link" :href="refundUrl" target="_blank" rel="noopener">退款政策</a></template>
+                        </p>
+                    </div>
                 </div>
-                <p class="mcx-hint">充值页正在开发中，下一阶段上线。现在可以先切到「自带 Key」继续创作。</p>
-                <div class="mcx-shf">
-                    <button type="button" class="nv-btn" @click="useOwnKey">切到自带 Key</button>
-                    <button type="button" class="nv-btn primary" @click="rechargeOpen = false">知道了</button>
-                </div>
-            </div>
+            </Transition>
         </Teleport>
     </section>
 </template>
@@ -292,19 +495,67 @@ onBeforeUnmount(() => { rechargeOpen.value = false; });
 /* 已退款：数字划掉 + 灰掉（状态列已写「已退款」，这里只补一眼可读的「这钱没扣」） */
 .mcx-cost.refunded { color: var(--ink-3); text-decoration: line-through; text-decoration-thickness: 1px; text-decoration-color: var(--ink-3); }
 .mcx-time { text-align: right; color: var(--ink-4); }
-.mcx-scrim { position: fixed; inset: 0; z-index: 79; background: var(--scrim); backdrop-filter: blur(2px); }
+
+/* ── 充值弹层：磨砂底 + 柔和投影，内容文字优先 ── */
+.mcx-wrap {
+    position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 24px;
+    background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin);
+}
 .mcx-sheet {
-    position: fixed; z-index: 80; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    width: min(420px, calc(100vw - 48px)); padding: 20px; border-radius: var(--radius-xl);
-    background: var(--solid); box-shadow: var(--shadow-dialog); display: flex; flex-direction: column; gap: 12px;
-    animation: mcx-pop 220ms var(--ease-out);
+    width: min(640px, 100%); max-height: calc(100vh - 48px); overflow: auto;
+    padding: 20px; border-radius: var(--radius-xl);
+    background: var(--solid); box-shadow: var(--shadow-dialog);
+    display: flex; flex-direction: column; gap: 12px;
+    color: var(--ink); font-family: var(--font-sans);
 }
 .mcx-sh { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .mcx-sh b { font: 600 14px/20px var(--font-sans); color: var(--ink); }
-.mcx-x { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-3); cursor: pointer; transition: background 160ms var(--ease-out), color 160ms var(--ease-out); }
-.mcx-x:hover { background: var(--fill-1); color: var(--ink); }
+.mcx-x { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: var(--radius-sm); background: var(--fill-1); color: var(--ink-3); cursor: pointer; transition: background 160ms var(--ease-out), color 160ms var(--ease-out), transform 160ms var(--ease-out); }
+.mcx-x:hover { background: var(--fill-2); color: var(--ink); }
+.mcx-x:active { transform: scale(0.94); }
+.mcx-cur { display: flex; align-items: baseline; gap: 6px; }
+.mcx-cur-n { font: 500 18px/24px var(--font-mono); color: var(--ink); }
+.mcx-packs {
+    display: flex; flex-wrap: wrap; gap: 8px;
+}
+.mcx-pack {
+    flex: 1 1 88px; min-width: 88px;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+    padding: 10px 12px; border: 0; border-radius: var(--radius-md);
+    background: var(--fill-1); color: var(--ink); text-align: left; cursor: pointer;
+    transition: background 160ms var(--ease-out), color 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+.mcx-pack:hover { background: var(--fill-2); }
+.mcx-pack:active { transform: scale(0.98); }
+.mcx-pack:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+.mcx-pack.on { background: var(--accent); color: var(--on-accent); }
+.mcx-pack.on:hover { background: var(--accent); }
+.mcx-pack.off { background: var(--fill-1); color: var(--ink-4); cursor: default; transform: none; }
+.mcx-amt { font: 500 15px/20px var(--font-mono); letter-spacing: -0.01em; }
+.mcx-cred { font: 400 11px/15px var(--font-mono); color: var(--ink-3); }
+.mcx-pack.on .mcx-cred { color: var(--on-accent); opacity: 0.72; }
+.mcx-pay { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; font: 400 12px/18px var(--font-sans); color: var(--ink-2); }
+.mcx-pay.paid { color: var(--success); }
+.mcx-pay.warn { color: var(--danger); }
+.mcx-pay .nv-i { width: 14px; height: 14px; }
+.mcx-spin { width: 13px; height: 13px; flex: none; color: var(--ink-3); }
 .mcx-shf { display: flex; justify-content: flex-end; gap: 8px; }
-@keyframes mcx-pop { from { opacity: 0; transform: translate(-50%, -48%) scale(0.97); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+.mcx-fine { margin: 0; font: 400 11px/17px var(--font-sans); color: var(--ink-4); }
+.mcx-fine-link { color: var(--ink-3); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; transition: color 160ms var(--ease-out); }
+.mcx-fine-link:hover { color: var(--ink); }
+/* 弹层进出用 transition（可被中途打断），不是 keyframes：200-240ms 内落定 */
+.mcx-sheet-enter-active { transition: opacity 200ms var(--ease-out); }
+.mcx-sheet-enter-active .mcx-sheet { transition: transform 240ms var(--ease-sheet), opacity 240ms var(--ease-sheet); }
+.mcx-sheet-leave-active { transition: opacity 160ms var(--ease-out); }
+.mcx-sheet-leave-active .mcx-sheet { transition: transform 160ms var(--ease-out), opacity 160ms var(--ease-out); }
+.mcx-sheet-enter-from { opacity: 0; }
+.mcx-sheet-leave-to { opacity: 0; }
+.mcx-sheet-enter-from .mcx-sheet { opacity: 0; transform: scale(0.98) translateY(8px); }
+.mcx-sheet-leave-to .mcx-sheet { opacity: 0; transform: scale(0.99) translateY(4px); }
+@media (prefers-reduced-motion: reduce) {
+    .mcx-sheet-enter-active .mcx-sheet, .mcx-sheet-leave-active .mcx-sheet { transition: opacity 160ms var(--ease-out); }
+    .mcx-sheet-enter-from .mcx-sheet, .mcx-sheet-leave-to .mcx-sheet { transform: none; }
+}
 @media (max-width: 720px) {
     .mcx-item { grid-template-columns: minmax(0, 1fr) 44px 52px; }
     .mcx-kind, .mcx-time { display: none; }

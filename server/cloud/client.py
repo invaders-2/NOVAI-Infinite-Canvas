@@ -11,6 +11,10 @@
     GET  /v1/account/quote?kind=&model=&...          → {model, kind, credits, matched_spec}
     POST /v1/account/logout
 
+积分包充值（六档 Creem 积分包，前缀是 /v1/recharge，不在 account 下）：
+    GET  /v1/recharge/packs                          → {packs:[{code, amount_usd, credits, label, configured, available}], configured}
+    POST /v1/recharge/checkout   {pack_code|credits|amount_usd}  → {order_id, checkout_url, amount_usd, credits, est_credits, pack_code}
+
 错误统一抛 CloudError，payload 就是回给前端的 JSON：
     401 → CLOUD_SESSION_EXPIRED（登录已过期）
     402 → INSUFFICIENT_CREDITS（积分不足，带 estimate / balance）
@@ -20,7 +24,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 import httpx
 
@@ -29,6 +33,8 @@ from server.cloud import account
 REQUEST_TIMEOUT = httpx.Timeout(connect=8.0, read=20.0, write=20.0, pool=8.0)
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
+ACCOUNT_PREFIX = "/v1/account"
+RECHARGE_PREFIX = "/v1/recharge"
 
 # 与主程序的「网络」开关同一口径（main.refresh_network_settings 里注入）：
 # 默认不走系统代理、校验证书；用户在设置里打开「使用系统代理 / 跳过 SSL 校验」才跟随
@@ -71,10 +77,6 @@ def _base() -> str:
     if base.endswith("/v1"):
         base = base[:-3].rstrip("/")
     return base
-
-
-def _account_url(path: str) -> str:
-    return _base() + "/v1/account" + path
 
 
 def _json_or_text(response: httpx.Response) -> Any:
@@ -160,8 +162,10 @@ def _trim(value: float) -> str:
 
 async def _request(method: str, path: str, body: Optional[Dict[str, Any]] = None,
                    params: Optional[Dict[str, Any]] = None, token: str = "",
-                   timeout: Optional[httpx.Timeout] = None) -> Dict[str, Any]:
-    url = _account_url(path)
+                   timeout: Optional[httpx.Timeout] = None,
+                   prefix: str = ACCOUNT_PREFIX,
+                   error_mapper: Optional[Callable[..., CloudError]] = None) -> Dict[str, Any]:
+    url = _base() + prefix + path
     headers = {"Accept": "application/json"}
     token = str(token or "").strip()
     if token:
@@ -174,7 +178,7 @@ async def _request(method: str, path: str, body: Optional[Dict[str, Any]] = None
         raise CloudError(503, "cloud_unreachable", "%s（%s）" % (MSG_UNREACHABLE, type(exc).__name__)) from exc
     payload = _json_or_text(response)
     if response.status_code >= 400:
-        raise map_status(response.status_code, payload, response.headers)
+        raise (error_mapper or map_status)(response.status_code, payload, response.headers)
     return payload if isinstance(payload, dict) else {"data": payload}
 
 
@@ -212,3 +216,24 @@ async def quote(token: str, params: Dict[str, Any]) -> Dict[str, Any]:
 
 async def logout(token: str) -> Dict[str, Any]:
     return await _request("POST", "/logout", token=token)
+
+
+def recharge_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    """充值档位没配（503）是业务状态：状态码与中文说明原样透出，不并成 502。"""
+    error = map_status(status_code, payload, headers)
+    status = int(status_code or 0)
+    text = _error_text(payload)
+    if status >= 500 and text:
+        data = payload if isinstance(payload, dict) else {}
+        return CloudError(status, str(data.get("code") or error.code), text, error.extra)
+    return error
+
+
+async def recharge_packs(token: str) -> Dict[str, Any]:
+    return await _request("GET", "/packs", token=token, prefix=RECHARGE_PREFIX,
+                          error_mapper=recharge_error)
+
+
+async def recharge(token: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/checkout", body=dict(payload or {}), token=token,
+                          prefix=RECHARGE_PREFIX, error_mapper=recharge_error)

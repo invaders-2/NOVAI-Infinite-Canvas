@@ -10,6 +10,8 @@
     GET  /api/cloud/quote?kind=&model=&...
     POST /api/cloud/logout                          同时删除本机令牌
     GET/PUT /api/cloud/mode                         credits | own_key
+    GET  /api/cloud/recharge/packs                  六档积分包（网关增减档不用改客户端）
+    POST /api/cloud/recharge      {pack_code|credits|amount_usd}    三选一，返回 checkout_url
 
 前端永远拿不到 token；401 一律清掉本机令牌（7 天会话过期后重新登录）。
 """
@@ -42,6 +44,12 @@ class VerifyRequest(BaseModel):
 
 class ModeRequest(BaseModel):
     mode: str = ""
+
+
+class RechargeRequest(BaseModel):
+    pack_code: str = ""
+    credits: Optional[float] = None
+    amount_usd: Optional[float] = None
 
 
 def _fail(error: CloudError) -> JSONResponse:
@@ -206,6 +214,42 @@ async def cloud_quote(request: Request):
         "credits": data.get("credits"),
         "matched_spec": data.get("matched_spec"),
     }
+
+
+@router.get("/recharge/packs")
+async def cloud_recharge_packs():
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        data = await client.recharge_packs(account.token())
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("recharge_packs")
+        return _fail(error)
+    body = dict(data)
+    body["base_url"] = account.gateway_base_url()
+    return body
+
+
+@router.post("/recharge")
+async def cloud_recharge(payload: RechargeRequest):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    body: Dict[str, Any] = {}
+    if str(payload.pack_code or "").strip():
+        body["pack_code"] = str(payload.pack_code).strip()
+    elif payload.credits is not None:
+        body["credits"] = payload.credits
+    elif payload.amount_usd is not None:
+        body["amount_usd"] = payload.amount_usd
+    if not body:
+        return _fail(CloudError(400, "recharge_pack_missing", "请选择要充值的积分档位"))
+    try:
+        return await client.recharge(account.token(), body)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("recharge")
+        return _fail(error)
 
 
 @router.post("/logout")

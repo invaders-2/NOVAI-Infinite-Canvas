@@ -233,6 +233,40 @@ export async function quoteCredits(params) {
     }
 }
 
+/** 六档积分包：档位、金额、积分、是否可买全由网关下发，客户端不写死任何一档。 */
+export async function fetchRechargePacks() {
+    const data = await request('/api/cloud/recharge/packs');
+    const list = Array.isArray(data.packs) ? data.packs : [];
+    return {
+        configured: data.configured !== false,
+        // 退款政策等静态页挂在网关基址下，后端从现有 cloud 配置取，前端不写死域名
+        baseUrl: String(data.base_url || '').replace(/\/+$/, ''),
+        packs: list.map(item => ({
+            code: String((item && item.code) || ''),
+            amountUsd: Number(item && item.amount_usd) || 0,
+            credits: Number(item && item.credits) || 0,
+            label: String((item && item.label) || ''),
+            configured: !!(item && item.configured !== false),
+            available: !!(item && item.available),
+        })).filter(item => item.code),
+    };
+}
+
+/** 下单：body 三选一 {pack_code} / {credits} / {amount_usd}；返回 checkout_url 交给系统浏览器打开。 */
+export async function createRecharge(payload) {
+    const data = await request('/api/cloud/recharge', {
+        method: 'POST', body: JSON.stringify(payload || {}),
+    });
+    const credits = Number(data.credits !== null && data.credits !== undefined ? data.credits : data.est_credits);
+    return {
+        orderId: String(data.order_id || ''),
+        checkoutUrl: String(data.checkout_url || ''),
+        amountUsd: Number(data.amount_usd) || 0,
+        credits: Number.isFinite(credits) ? credits : 0,
+        packCode: String(data.pack_code || ''),
+    };
+}
+
 export function chargeKindLabel(kind) {
     const map = { image: '图片', video: '视频', chat: '对话', audio: '音频', text: '对话', speech: '语音' };
     return map[String(kind || '').toLowerCase()] || '生成';
