@@ -59,9 +59,23 @@ function paintNodeDrag(doc: CanvasDoc, pos: Map<string, { x: number; y: number }
   }
   paintEdges(doc, new Set(pos.keys()), pos);
 }
+/** 灰框的位置来自文档里选中节点的并集，拖动中不写文档，所以把这一批节点的位移补到它的合成层上 */
+function paintSelBox(doc: CanvasDoc, sel: Set<string>, pos: Map<string, { x: number; y: number }>) {
+  const el = document.querySelector<HTMLElement>(".selbox"); if (!el) return;
+  let x = Infinity, y = Infinity, tx = Infinity, ty = Infinity;
+  for (const n of doc.nodes) {
+    if (!sel.has(n.id)) continue;
+    const p = pos.get(n.id) || n;
+    x = Math.min(x, n.x); y = Math.min(y, n.y + 24);
+    tx = Math.min(tx, p.x); ty = Math.min(ty, p.y + 24);
+  }
+  if (!isFinite(x) || !isFinite(tx)) return;
+  el.style.transform = `translate(${tx - x}px,${ty - y}px)`;
+}
 /** 节点回原位时边也要一起还原，否则冻结/落库后线还停在拖到的位置 */
 function clearNodeDrag(doc: CanvasDoc, pos: Map<string, { x: number; y: number }>) {
   for (const id of pos.keys()) { const el = document.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(id)}"]`); if (el) el.style.transform = ""; }
+  const box = document.querySelector<HTMLElement>(".selbox"); if (box) box.style.transform = "";
   paintEdges(doc, new Set(pos.keys()));
 }
 let trackpadUntil = 0;
@@ -419,7 +433,7 @@ export function Viewport() {
       const onX = lines.some((g) => g.axis === "x"), onY = lines.some((g) => g.axis === "y");
       setGuides(lines);
       const pos = new Map(d.orig.map((o) => { let x = o.x + dx + gx, y = o.y + dy + gy; if (st.ui.snap) { if (!onX) x = Math.round(x / 20) * 20; if (!onY) y = Math.round(y / 20) * 20; } return [o.id, { x: Math.round(x), y: Math.round(y) }]; }));
-      d.pos = pos; paintNodeDrag(st.doc, pos);
+      d.pos = pos; paintNodeDrag(st.doc, pos); paintSelBox(st.doc, st.ui.sel, pos);
       markAssetDrop(d.orig[0].id, e.clientX, e.clientY);
       const ids = new Set(d.orig.map((o) => o.id));
       const over = (d.orig.some((o) => isStack(store.node(o.id))) ? null : stackUnder(e.clientX, e.clientY, ids)) || timelineUnder(e.clientX, e.clientY, ids);
