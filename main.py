@@ -3741,6 +3741,13 @@ async def assets_fallback_middleware(request, call_next):
 CLOUD_ERROR_PATH_EXCLUDE = ("/api/cloud/", "/api/auth/", "/api/lan/", "/api/admin/")
 
 
+def _cloud_402_raw_detail(exc: httpx.HTTPStatusError) -> Optional[str]:
+    """积分模式下网关返回 402 时保留原始响应体，让中间件按网关原话透出给用户，不被本地友好文案吞掉。"""
+    if getattr(exc, "response", None) is not None and exc.response.status_code == 402 and cloud_account.is_credits_mode():
+        return (exc.response.text or "").strip()
+    return None
+
+
 def _cloud_upstream_error_payload(payload):
     """网关的 {"code":"INSUFFICIENT_CREDITS",...} 有时被包在 detail 字符串里，尽量捞出来。"""
     if not isinstance(payload, dict):
@@ -20728,6 +20735,9 @@ async def build_chat_text_reply(payload, conversation):
             response.raise_for_status()
             raw = response.json()
     except httpx.HTTPStatusError as exc:
+        raw_402 = _cloud_402_raw_detail(exc)
+        if raw_402 is not None:
+            raise HTTPException(status_code=402, detail=raw_402) from exc
         body = exc.response.text or ""
         friendly = friendly_chat_error_detail(body, model, provider_cfg)
         raise HTTPException(status_code=exc.response.status_code, detail=friendly or f"上游接口错误：{body}") from exc
@@ -28595,6 +28605,9 @@ async def build_online_image_result(payload: OnlineImageRequest):
         generated = await asyncio.gather(*(generate_one(step) for step in request_batches))
     except httpx.HTTPStatusError as exc:
         log_net_error(f"生图 HTTP状态错误 provider={provider.get('id')} model={model} size={payload.size}", exc)
+        raw_402 = _cloud_402_raw_detail(exc)
+        if raw_402 is not None:
+            raise HTTPException(status_code=402, detail=raw_402) from exc
         text = exc.response.text or ''
         friendly = friendly_image_error_detail(text, payload.size, model)
         detail = friendly or f"上游生图接口错误：{text[:300]}"
@@ -32603,6 +32616,9 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             local_urls = [await save_remote_video_to_output(url) for url in urls]
             return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
     except httpx.HTTPStatusError as exc:
+        raw_402 = _cloud_402_raw_detail(exc)
+        if raw_402 is not None:
+            raise HTTPException(status_code=402, detail=raw_402) from exc
         text = exc.response.text
         try:
             requested_model = body.get("model", "") or payload.model or ""
@@ -32907,6 +32923,9 @@ async def _canvas_llm_impl(payload: CanvasLLMRequest):
                 raise HTTPException(status_code=502, detail="上游接口返回了空响应")
             raw = response.json()
     except httpx.HTTPStatusError as exc:
+        raw_402 = _cloud_402_raw_detail(exc)
+        if raw_402 is not None:
+            raise HTTPException(status_code=402, detail=raw_402) from exc
         body = exc.response.text or ""
         friendly = friendly_chat_error_detail(body, model, _llm_provider)
         raise HTTPException(status_code=exc.response.status_code, detail=friendly or f"上游接口错误：{body}") from exc
@@ -36576,6 +36595,9 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
             image_data, raw = await generate_ai_image(payload.message, image_size, payload.quality, model, image_refs, provider["id"])
             local_url = await save_ai_image_to_output(image_data, prefix="chat_")
         except httpx.HTTPStatusError as exc:
+            raw_402 = _cloud_402_raw_detail(exc)
+            if raw_402 is not None:
+                raise HTTPException(status_code=402, detail=raw_402) from exc
             text = exc.response.text or ""
             detail = friendly_image_error_detail(text, image_size, model) or f"上游生图接口错误：{text[:300]}"
             raise HTTPException(status_code=exc.response.status_code, detail=detail) from exc
@@ -36672,6 +36694,9 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
                 response.raise_for_status()
                 raw = response.json()
         except httpx.HTTPStatusError as exc:
+            raw_402 = _cloud_402_raw_detail(exc)
+            if raw_402 is not None:
+                raise HTTPException(status_code=402, detail=raw_402) from exc
             body = exc.response.text or ""
             friendly = friendly_chat_error_detail(body, model, _conv_provider)
             raise HTTPException(status_code=exc.response.status_code, detail=friendly or f"上游接口错误：{body}") from exc
@@ -36748,6 +36773,9 @@ async def chat_agent(payload: ChatRequest, request: Request, x_user_id: str = He
                 local_urls.append(await save_ai_image_to_output(image_data, prefix="chat_"))
                 raw_items.append(raw)
         except httpx.HTTPStatusError as exc:
+            raw_402 = _cloud_402_raw_detail(exc)
+            if raw_402 is not None:
+                raise HTTPException(status_code=402, detail=raw_402) from exc
             text = exc.response.text or ""
             detail = friendly_image_error_detail(text, image_size, model) or f"上游生图接口错误：{text[:300]}"
             raise HTTPException(status_code=exc.response.status_code, detail=detail) from exc

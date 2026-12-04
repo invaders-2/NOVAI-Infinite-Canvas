@@ -1,16 +1,22 @@
 // NOVAI 云账号 / 积分（海外版阶段 2）
 //   · 前端只调本机 /api/cloud/*，令牌只在本机后端（NOVAI_DATA_DIR/cloud_account.json），这里永远拿不到；
 //   · 模式两种：credits（NOVAI 积分，走网关扣云端积分）/ own_key（自带 Key，维持原样）；
-//   · 所有接口都可能失败（没配网关、网关重启、7 天令牌过期），一律兜底成人话，不让「我的」页崩。
+//   · 所有接口都可能失败（没配网关、网关重启、7 天令牌过期、老网关缺字段/404），一律优雅兜底。
 import { reactive } from 'vue';
+import { broadcast } from './bridge.js';
+import {
+    clearByokGate,
+    dismissByokGate,
+    normalizeCloudMe,
+    normalizeRechargePack,
+} from './cloudHelpers.js';
 
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 
 function explain(status, data) {
-    const code = data && data.code;
     const detail = data && (typeof data.detail === 'string' ? data.detail : '');
     if (detail && detail !== 'Not Found') return detail;
-    if (status === 404) return '这个版本还不支持 NOVAI 积分，请更新到最新版';
+    if (status === 404) return '当前服务端暂未提供该能力';
     if (status === 402) return '积分不足，请充值后重试';
     if (status === 401) return '登录已过期，请重新登录 NOVAI 账号';
     if (status === 429) return '操作太频繁，请稍后再试';
@@ -48,6 +54,9 @@ export const cloud = reactive({
     mode: 'own_key',
     expired: false,
     offline: false,
+    paused: false,
+    disputeDebtCredits: 0,
+    monthUsedCredits: 0,
     error: '',
     // 登录流程
     sending: false,
@@ -63,6 +72,36 @@ export const cloud = reactive({
 
 let cooldownTimer = 0;
 let loadToken = 0;
+
+function emitCloudUpdated() {
+    broadcast({ type: 'novai:cloud-updated' });
+    try { window.dispatchEvent(new CustomEvent('novai:cloud-updated')); } catch (e) {}
+}
+
+function applyNormalizedMe(norm) {
+    cloud.loggedIn = norm.loggedIn;
+    cloud.email = norm.email;
+    cloud.balance = norm.balance;
+    cloud.usdPerCredit = norm.usdPerCredit;
+    cloud.mode = norm.mode;
+    cloud.expired = norm.expired;
+    cloud.offline = norm.offline;
+    cloud.paused = norm.paused;
+    cloud.disputeDebtCredits = norm.disputeDebtCredits;
+    cloud.monthUsedCredits = norm.monthUsedCredits;
+}
+
+function clearLocalSession({ expired = false } = {}) {
+    cloud.loggedIn = false;
+    cloud.email = '';
+    cloud.balance = null;
+    cloud.mode = 'own_key';
+    cloud.paused = false;
+    cloud.disputeDebtCredits = 0;
+    cloud.monthUsedCredits = 0;
+    cloud.charges = [];
+    cloud.expired = expired;
+}
 
 function stopCooldown() {
     if (cooldownTimer) { clearInterval(cooldownTimer); cooldownTimer = 0; }
@@ -88,19 +127,13 @@ export function resetCloudFlow() {
 /** 读登录态 + 模式。force=false 时只在没读过 / 需要刷新时请求。 */
 export async function loadCloud({ force = false } = {}) {
     if (cloud.loaded && !force) return cloud;
-    if (cloud.loading) return cloud;
+    if (cloud.loading && !force) return cloud;
     cloud.loading = true;
     const token = ++loadToken;
     try {
         const me = await request('/api/cloud/me');
         if (token !== loadToken) return cloud;
-        cloud.loggedIn = !!me.logged_in;
-        cloud.email = String(me.email || '');
-        cloud.balance = typeof me.balance === 'number' ? me.balance : null;
-        cloud.usdPerCredit = Number(me.usd_per_credit) > 0 ? Number(me.usd_per_credit) : 0.01;
-        cloud.mode = me.mode === 'credits' ? 'credits' : 'own_key';
-        cloud.expired = !!me.expired;
-        cloud.offline = !!me.offline;
+        applyNormalizedMe(normalizeCloudMe(me));
         cloud.error = '';
         cloud.loaded = true;
     } catch (e) {
@@ -139,17 +172,21 @@ export async function verifyCode(email, code) {
         const data = await request('/api/cloud/email/verify', {
             method: 'POST', body: JSON.stringify({ email: String(email || '').trim(), code: String(code || '').trim() }),
         });
-        cloud.loggedIn = true;
-        cloud.email = String(data.email || email || '');
-        cloud.balance = typeof data.balance === 'number' ? data.balance : null;
-        cloud.usdPerCredit = Number(data.usd_per_credit) > 0 ? Number(data.usd_per_credit) : cloud.usdPerCredit;
-        cloud.mode = data.mode === 'credits' ? 'credits' : 'own_key';
+        const norm = normalizeCloudMe({
+            ...data,
+            logged_in: true,
+            email: data.email || email,
+            usd_per_credit: data.usd_per_credit || cloud.usdPerCredit,
+        });
+        applyNormalizedMe(norm);
         cloud.expired = false;
         cloud.sent = false;
         stopCooldown();
         cloud.cooldown = 0;
         cloud.loaded = true;
-        await loadCharges(true);
+        dismissByokGate();
+        await Promise.allSettled([loadCloud({ force: true }), loadCharges(true)]);
+        emitCloudUpdated();
         return data;
     } finally {
         cloud.verifying = false;
@@ -158,16 +195,13 @@ export async function verifyCode(email, code) {
 
 export async function logoutCloud() {
     await request('/api/cloud/logout', { method: 'POST', body: '{}' });
-    cloud.loggedIn = false;
-    cloud.email = '';
-    cloud.balance = null;
-    cloud.mode = 'own_key';
-    cloud.charges = [];
-    cloud.expired = false;
+    clearLocalSession({ expired: false });
+    clearByokGate();
     resetCloudFlow();
+    emitCloudUpdated();
 }
 
-/** 切换模式：credits / own_key。切换后重读一次余额（网关可能刚被扣过）。 */
+/** 切换模式：credits / own_key。切换后重读一次余额与用量。 */
 export async function setCloudMode(mode) {
     if (cloud.modeBusy) return cloud.mode;
     cloud.modeBusy = true;
@@ -176,38 +210,69 @@ export async function setCloudMode(mode) {
             method: 'PUT', body: JSON.stringify({ mode }),
         });
         cloud.mode = data.mode === 'credits' ? 'credits' : 'own_key';
-        if (cloud.mode === 'credits') await loadCharges(true);
+        if (cloud.mode === 'credits' && cloud.loggedIn) {
+            await Promise.allSettled([loadCloud({ force: true }), loadCharges(true)]);
+        }
+        emitCloudUpdated();
         return cloud.mode;
     } finally {
         cloud.modeBusy = false;
     }
 }
 
-export async function loadCharges(force = false) {
+function toUnixSeconds(value) {
+    if (value === null || value === undefined || value === '') return 0;
+    if (typeof value === 'number') {
+        if (!Number.isFinite(value) || value <= 0) return 0;
+        return value > 1e12 ? Math.floor(value / 1000) : value;
+    }
+    const str = String(value).trim();
+    if (!str) return 0;
+    const num = Number(str);
+    if (Number.isFinite(num) && num > 0) {
+        return num > 1e12 ? Math.floor(num / 1000) : num;
+    }
+    const parsed = Date.parse(str);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed / 1000) : 0;
+}
+
+function mapChargeItem(item) {
+    return {
+        id: String((item && item.id) || ''),
+        model: String((item && item.model) || ''),
+        kind: String((item && item.kind) || ''),
+        status: String((item && item.status) || ''),
+        credits: Number(item && item.credits) || 0,
+        createdAt: toUnixSeconds(item && item.created_at),
+        settledAt: toUnixSeconds(item && item.settled_at),
+    };
+}
+
+export async function fetchCloudCharges(limit = 50) {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(Number(limit) || 50)));
+    try {
+        const data = await request('/api/cloud/charges?limit=' + safeLimit);
+        const list = Array.isArray(data.charges) ? data.charges : [];
+        if (typeof data.balance === 'number') cloud.balance = data.balance;
+        return list.map(mapChargeItem);
+    } catch (e) {
+        if (e.status === 401) {
+            clearLocalSession({ expired: true });
+            emitCloudUpdated();
+        }
+        throw e;
+    }
+}
+
+export async function loadCharges(force = false, limit = 8) {
     if (!cloud.loggedIn) return cloud.charges;
     if (cloud.chargesLoading && !force) return cloud.charges;
     cloud.chargesLoading = true;
     cloud.chargesError = '';
     try {
-        const data = await request('/api/cloud/charges?limit=8');
-        const list = Array.isArray(data.charges) ? data.charges : [];
-        cloud.charges = list.map(item => ({
-            id: String((item && item.id) || ''),
-            model: String((item && item.model) || ''),
-            kind: String((item && item.kind) || ''),
-            status: String((item && item.status) || ''),
-            credits: Number(item && item.credits) || 0,
-            createdAt: Number(item && item.created_at) || 0,
-            settledAt: Number(item && item.settled_at) || 0,
-        }));
-        if (typeof data.balance === 'number') cloud.balance = data.balance;
+        cloud.charges = await fetchCloudCharges(limit);
     } catch (e) {
-        if (e.status === 401) {
-            cloud.loggedIn = false;
-            cloud.expired = true;
-            cloud.balance = null;
-            cloud.mode = 'own_key';
-        } else {
+        if (e.status !== 401) {
             cloud.chargesError = e.message || '读取用量失败';
         }
     } finally {
@@ -233,38 +298,88 @@ export async function quoteCredits(params) {
     }
 }
 
-/** 六档积分包：档位、金额、积分、是否可买全由网关下发，客户端不写死任何一档。 */
+/** 充值档位：档位、金额、积分、折算张数/条数全由网关下发，客户端不写死任何一档。 */
 export async function fetchRechargePacks() {
     const data = await request('/api/cloud/recharge/packs');
     const list = Array.isArray(data.packs) ? data.packs : [];
     return {
         configured: data.configured !== false,
-        // 退款政策等静态页挂在网关基址下，后端从现有 cloud 配置取，前端不写死域名
         baseUrl: String(data.base_url || '').replace(/\/+$/, ''),
-        packs: list.map(item => ({
-            code: String((item && item.code) || ''),
-            amountUsd: Number(item && item.amount_usd) || 0,
-            credits: Number(item && item.credits) || 0,
-            label: String((item && item.label) || ''),
-            configured: !!(item && item.configured !== false),
-            available: !!(item && item.available),
-        })).filter(item => item.code),
+        packs: list.map(normalizeRechargePack).filter(item => item.code),
     };
 }
 
 /** 下单：body 三选一 {pack_code} / {credits} / {amount_usd}；返回 checkout_url 交给系统浏览器打开。 */
 export async function createRecharge(payload) {
-    const data = await request('/api/cloud/recharge', {
-        method: 'POST', body: JSON.stringify(payload || {}),
-    });
-    const credits = Number(data.credits !== null && data.credits !== undefined ? data.credits : data.est_credits);
-    return {
-        orderId: String(data.order_id || ''),
-        checkoutUrl: String(data.checkout_url || ''),
-        amountUsd: Number(data.amount_usd) || 0,
-        credits: Number.isFinite(credits) ? credits : 0,
-        packCode: String(data.pack_code || ''),
-    };
+    try {
+        const data = await request('/api/cloud/recharge', {
+            method: 'POST', body: JSON.stringify(payload || {}),
+        });
+        const credits = Number(data.credits !== null && data.credits !== undefined ? data.credits : data.est_credits);
+        return {
+            orderId: String(data.order_id || ''),
+            checkoutUrl: String(data.checkout_url || ''),
+            amountUsd: Number(data.amount_usd) || 0,
+            credits: Number.isFinite(credits) ? credits : 0,
+            packCode: String(data.pack_code || ''),
+        };
+    } catch (e) {
+        if (e.status === 401) {
+            clearLocalSession({ expired: true });
+            emitCloudUpdated();
+        }
+        throw e;
+    }
+}
+
+/** 充值订单列表：老网关返回 404 时静默退回空数组，绝不报错。 */
+export async function fetchRechargeOrders(limit = 50) {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(Number(limit) || 50)));
+    try {
+        const data = await request('/api/cloud/recharge/orders?limit=' + safeLimit);
+        const list = Array.isArray(data.orders) ? data.orders : (Array.isArray(data.items) ? data.items : []);
+        return {
+            unsupported: false,
+            orders: list.map(item => ({
+                orderId: String((item && (item.order_id || item.id)) || ''),
+                packCode: String((item && item.pack_code) || ''),
+                label: String((item && item.label) || ''),
+                amountUsd: Number(item && item.amount_usd) || 0,
+                credits: Number(item && item.credits) || 0,
+                refundedCredits: Number(item && item.refunded_credits) || 0,
+                status: String((item && item.status) || ''),
+                statusLabel: String((item && item.status_label) || ''),
+                createdAt: toUnixSeconds(item && item.created_at),
+                paidAt: toUnixSeconds(item && item.paid_at),
+            })),
+        };
+    } catch (e) {
+        if (e.status === 404) {
+            return { unsupported: true, orders: [] };
+        }
+        if (e.status === 401) {
+            clearLocalSession({ expired: true });
+            emitCloudUpdated();
+            return { unsupported: false, unauthorized: true, orders: [] };
+        }
+        throw e;
+    }
+}
+
+/** 单笔充值订单状态：老网关 404 返回 null（由上层退回余额轮询）；401 清登录态并抛出。 */
+export async function fetchRechargeOrder(orderId) {
+    const id = String(orderId || '').trim();
+    if (!id) return null;
+    try {
+        return await request('/api/cloud/recharge/orders/' + encodeURIComponent(id));
+    } catch (e) {
+        if (e.status === 404) return null;
+        if (e.status === 401) {
+            clearLocalSession({ expired: true });
+            emitCloudUpdated();
+        }
+        throw e;
+    }
 }
 
 export function chargeKindLabel(kind) {
@@ -273,6 +388,15 @@ export function chargeKindLabel(kind) {
 }
 
 export function chargeStatusLabel(status) {
-    const map = { settled: '已结算', pending: '进行中', failed: '已退款', refunded: '已退款', canceled: '已取消', cancelled: '已取消' };
-    return map[String(status || '').toLowerCase()] || '已结算';
+    const map = { settled: '已扣费', pending: '进行中', failed: '已退款', refunded: '已退款', canceled: '已取消', cancelled: '已取消' };
+    return map[String(status || '').toLowerCase()] || '已扣费';
+}
+
+export function orderStatusLabel(status) {
+    const map = {
+        paid: '已到账', completed: '已到账', succeeded: '已到账', credited: '已到账',
+        pending: '待支付', created: '待支付',
+        refunded: '已退款', disputed: '有拒付', failed: '未完成', expired: '已过期', canceled: '已取消', cancelled: '已取消',
+    };
+    return map[String(status || '').toLowerCase()] || '处理中';
 }

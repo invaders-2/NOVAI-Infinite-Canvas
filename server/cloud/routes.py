@@ -12,6 +12,8 @@
     GET/PUT /api/cloud/mode                         credits | own_key
     GET  /api/cloud/recharge/packs                  六档积分包（网关增减档不用改客户端）
     POST /api/cloud/recharge      {pack_code|credits|amount_usd}    三选一，返回 checkout_url
+    GET  /api/cloud/recharge/orders?limit=50        本人充值订单列表（按时间倒序）
+    GET  /api/cloud/recharge/orders/{order_id}      单笔充值订单状态（到账轮询）
 
 前端永远拿不到 token；401 一律清掉本机令牌（7 天会话过期后重新登录）。
 """
@@ -120,6 +122,44 @@ async def cloud_email_verify(payload: VerifyRequest):
     }
 
 
+def _number_or_zero(value: Any) -> float:
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_gpt_image_2_model(model: Any) -> bool:
+    name = str(model or "").strip().lower()
+    if "::" in name:
+        name = name.split("::")[-1]
+    return name.startswith("gpt-image-2")
+
+
+def _extract_me_extras(data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """兼容线上旧网关：dispute_debt_credits / paused / month_used_credits 缺失时按 0 / False 处理。"""
+    raw_paused = data.get("paused") if "paused" in data else user.get("paused")
+    raw_dispute = (
+        data.get("dispute_debt_credits")
+        if "dispute_debt_credits" in data
+        else user.get("dispute_debt_credits")
+    )
+    raw_month = (
+        data.get("month_used_credits")
+        if "month_used_credits" in data
+        else user.get("month_used_credits")
+    )
+    return {
+        "paused": bool(raw_paused) if raw_paused is not None else False,
+        "dispute_debt_credits": _number_or_zero(raw_dispute),
+        "month_used_credits": _number_or_zero(raw_month),
+    }
+
+
 @router.get("/me")
 async def cloud_me():
     if not account.token():
@@ -129,6 +169,9 @@ async def cloud_me():
             "balance": None,
             "usd_per_credit": account.USD_PER_CREDIT,
             "mode": account.mode(),
+            "paused": False,
+            "dispute_debt_credits": 0,
+            "month_used_credits": 0,
         }
     try:
         data = await client.me(account.token())
@@ -141,6 +184,9 @@ async def cloud_me():
                 "balance": None,
                 "usd_per_credit": account.USD_PER_CREDIT,
                 "mode": account.mode(),
+                "paused": False,
+                "dispute_debt_credits": 0,
+                "month_used_credits": 0,
                 "expired": True,
             }
         # 网关暂时连不上：登录态仍在本机，余额未知（前端显示「—」而不是把人踢下线）
@@ -150,17 +196,27 @@ async def cloud_me():
             "balance": None,
             "usd_per_credit": account.USD_PER_CREDIT,
             "mode": account.mode(),
+            "paused": False,
+            "dispute_debt_credits": 0,
+            "month_used_credits": 0,
             "offline": True,
             "detail": error.detail,
         }
     user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    extras = _extract_me_extras(data, user)
+    balance_val = data.get("balance")
+    if balance_val is None and "balance_credits" in data:
+        balance_val = data.get("balance_credits")
     return {
         "logged_in": True,
         "email": str(data.get("email") or account.email()),
-        "balance": data.get("balance"),
+        "balance": balance_val,
         "usd_per_credit": data.get("usd_per_credit") or account.USD_PER_CREDIT,
         "user": user,
         "mode": account.mode(),
+        "paused": extras["paused"],
+        "dispute_debt_credits": extras["dispute_debt_credits"],
+        "month_used_credits": extras["month_used_credits"],
     }
 
 
@@ -202,6 +258,10 @@ async def cloud_quote(request: Request):
         params["model"] = str(params["model"]).split("::")[-1]
     if not params.get("model") or not params.get("kind"):
         return _fail(CloudError(400, "quote_params_missing", "缺少 kind 或 model"))
+    # gpt-image-2 系列报价一律按 4K 档报，防止低档报价与实际结算不符
+    if _is_gpt_image_2_model(params["model"]):
+        params["resolution"] = "4K"
+        params["size"] = "4K"
     try:
         data = await client.quote(account.token(), params)
     except CloudError as error:
@@ -249,6 +309,33 @@ async def cloud_recharge(payload: RechargeRequest):
     except CloudError as error:
         if error.status_code == 401:
             await _drop_session("recharge")
+        return _fail(error)
+
+
+@router.get("/recharge/orders")
+async def cloud_recharge_orders(limit: int = 50):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        return await client.recharge_orders(account.token(), limit)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("recharge_orders")
+        return _fail(error)
+
+
+@router.get("/recharge/orders/{order_id}")
+async def cloud_recharge_order(order_id: str):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    clean_id = str(order_id or "").strip()
+    if not clean_id or len(clean_id) > 128 or "/" in clean_id or ".." in clean_id:
+        return _fail(CloudError(400, "invalid_order_id", "订单号无效"))
+    try:
+        return await client.recharge_order(account.token(), clean_id)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("recharge_order")
         return _fail(error)
 
 

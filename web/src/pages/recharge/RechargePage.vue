@@ -1,0 +1,981 @@
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import NvIcon from '../../components/NvIcon.vue';
+import {
+    chargeStatusLabel,
+    cloud,
+    createRecharge,
+    fetchCloudCharges,
+    fetchRechargeOrder,
+    fetchRechargeOrders,
+    fetchRechargePacks,
+    loadCharges,
+    loadCloud,
+    orderStatusLabel,
+} from '../../lib/cloud.js';
+import {
+    POLL_INTERVAL_MS,
+    POLL_MAX_MS,
+    createOrderPoller,
+    debtLineMessage,
+    formatCountdown,
+    formatCredits,
+    formatPackUsd,
+    isOrderPaid,
+    isRefundedCharge,
+    pollingTimeoutMessage,
+} from '../../lib/cloudHelpers.js';
+import { closeRechargePage, openCloudLogin, state, toast } from '../../lib/store.js';
+
+const lowerRef = ref(null);
+const activeTab = ref('billing'); // 'billing' | 'help'
+const billSub = ref('orders');    // 'orders' | 'usage'
+const moreOpen = ref(false);
+
+// 档位数据（全由网关下发，客户端不写死任何档位/价格/折算）
+const packs = ref([]);
+const packsConfigured = ref(true);
+const packsLoading = ref(false);
+const packsError = ref('');
+const baseUrl = ref('');
+
+// 订单 & 用量（账单）
+const orders = ref([]);
+const ordersLoading = ref(false);
+const ordersUnsupported = ref(false);
+const charges = ref([]);
+const chargesLoading = ref(false);
+const selectedMonth = ref('');
+const openRowKey = ref('');
+
+// 支付流程：'' | 'waiting' | 'paid' | 'timeout'
+const flowState = ref('');
+const buyBusy = ref(false);
+const buyError = ref('');
+const activeOrder = ref({ orderId: '', checkoutUrl: '', credits: 0, amountUsd: 0 });
+const helpShown = ref(false);
+const remainingMs = ref(POLL_MAX_MS);
+const paidCredits = ref(0);
+const timeoutMsg = ref('');
+
+// 帮助折叠
+const openFaq = ref(0);
+const FAQS = [
+    {
+        q: '积分怎么扣？',
+        a: '只在生成真正出图、出视频或完成对话时按次结算。具体价格看所选模型与规格，画布上每次生成前都能看到估算。',
+    },
+    {
+        q: '积分会过期吗？',
+        a: '不会。充值的积分永久有效，跨月不清空，直到用完为止。',
+    },
+    {
+        q: '生成失败会扣积分吗？',
+        a: '不会。上游失败、超时或被中断，系统会自动退回积分，退回的记录在账单里会标成「已退款」。',
+    },
+    {
+        q: '充值后多久到账？',
+        a: 'Creem 支付成功后通常几秒钟自动到账，不需要刷新页面。超过 3 分钟仍未到账，把订单号发给支持邮箱处理。',
+    },
+    {
+        q: '支持哪些支付方式？',
+        a: '由 Creem 托管收银台，支持常见信用卡与借记卡，具体方式以收银台页面为准。',
+    },
+    {
+        q: '可以退款吗？',
+        a: '积分属于即时到账的数字消耗品，售出后不支持退款；重复扣款或付款后未到账请联系支持邮箱。',
+    },
+];
+
+let poller = null;
+let pollBaseline = null;
+
+const primaryPacks = computed(() => packs.value.slice(0, 4));
+const extraPacks = computed(() => packs.value.slice(4));
+const balanceText = computed(() => (cloud.balance === null ? '—' : formatCredits(cloud.balance)));
+const monthUsedText = computed(() => formatCredits(cloud.monthUsedCredits));
+const debtLine = computed(() => debtLineMessage(cloud));
+const refundUrl = computed(() => (baseUrl.value ? baseUrl.value + '/refund' : ''));
+const countdownText = computed(() => formatCountdown(remainingMs.value));
+
+function monthKeyFromTs(ts) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
+
+function currentMonthKey() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
+
+function formatMonthLabel(key) {
+    const [y, m] = String(key || '').split('-');
+    if (!y || !m) return key;
+    return y + ' 年 ' + Number(m) + ' 月';
+}
+
+function formatDateTime(ts) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    const d = new Date(n * 1000);
+    if (Number.isNaN(d.getTime())) return '—';
+    const pad = v => String(v).padStart(2, '0');
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+const monthOptions = computed(() => {
+    const set = new Set([currentMonthKey()]);
+    orders.value.forEach(o => { const k = monthKeyFromTs(o.createdAt); if (k) set.add(k); });
+    charges.value.forEach(c => { const k = monthKeyFromTs(c.createdAt); if (k) set.add(k); });
+    return Array.from(set).sort().reverse();
+});
+
+const filteredOrders = computed(() => {
+    if (!selectedMonth.value) return orders.value;
+    return orders.value.filter(o => {
+        const k = monthKeyFromTs(o.createdAt);
+        return !k || k === selectedMonth.value;
+    });
+});
+
+const filteredCharges = computed(() => {
+    if (!selectedMonth.value) return charges.value;
+    return charges.value.filter(c => {
+        const k = monthKeyFromTs(c.createdAt);
+        return !k || k === selectedMonth.value;
+    });
+});
+
+const orderSummary = computed(() => {
+    let usd = 0;
+    let cr = 0;
+    filteredOrders.value.forEach(o => {
+        if (isOrderPaid(o)) {
+            usd += Number(o.amountUsd) || 0;
+            cr += Number(o.credits) || 0;
+        }
+    });
+    return { usd: formatPackUsd(usd), credits: formatCredits(cr) };
+});
+
+const usageSummary = computed(() => {
+    let used = 0;
+    filteredCharges.value.forEach(c => {
+        if (!isRefundedCharge(c)) used += Number(c.credits) || 0;
+    });
+    return { used: formatCredits(used), count: filteredCharges.value.length };
+});
+
+function toggleTheme() {
+    const next = state.theme === 'dark' ? 'light' : 'dark';
+    try {
+        if (window.StudioTheme) { window.StudioTheme.set(next); return; }
+    } catch (e) {}
+    state.theme = next;
+    document.documentElement.classList.toggle('theme-dark', next === 'dark');
+}
+
+function stopPolling() {
+    if (poller) { poller.stop(); poller = null; }
+}
+
+function openExternal(url) {
+    const target = String(url || '').trim();
+    if (!/^https?:\/\//i.test(target)) return;
+    try { window.open(target, '_blank', 'noopener'); } catch (e) {}
+}
+
+function onRefundClick() {
+    if (refundUrl.value) {
+        openExternal(refundUrl.value);
+    } else {
+        toast('积分售出后不支持退款；重复扣款或未到账请联系 support@novai.club');
+    }
+}
+
+async function copyText(text, label = '已复制') {
+    const v = String(text || '').trim();
+    if (!v) return;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(v);
+        }
+        toast(label);
+    } catch (e) {
+        toast(label + '：' + v);
+    }
+}
+
+function packBadge(pack) {
+    if (pack.badge) return pack.badge;
+    if (pack.popular) return '最多人选';
+    return '';
+}
+
+function packHasEstimate(pack) {
+    return pack && (pack.estImages !== null || pack.estVideos !== null);
+}
+
+async function loadPacks() {
+    packsLoading.value = true;
+    packsError.value = '';
+    try {
+        const res = await fetchRechargePacks();
+        packs.value = res.packs;
+        packsConfigured.value = res.configured;
+        baseUrl.value = res.baseUrl;
+    } catch (e) {
+        packsError.value = String((e && e.message) || '读取充值档位失败');
+    } finally {
+        packsLoading.value = false;
+    }
+}
+
+async function loadBilling() {
+    if (!cloud.loggedIn) {
+        orders.value = [];
+        charges.value = [];
+        return;
+    }
+    ordersLoading.value = true;
+    chargesLoading.value = true;
+    try {
+        const res = await fetchRechargeOrders(50);
+        ordersUnsupported.value = !!res.unsupported;
+        orders.value = Array.isArray(res.orders) ? res.orders : [];
+    } catch (e) {
+        orders.value = [];
+    } finally {
+        ordersLoading.value = false;
+    }
+    try {
+        charges.value = await fetchCloudCharges(50);
+    } catch (e) {
+        charges.value = [];
+    } finally {
+        chargesLoading.value = false;
+    }
+}
+
+function startOrderPolling(order) {
+    stopPolling();
+    remainingMs.value = POLL_MAX_MS;
+    poller = createOrderPoller({
+        orderId: order.orderId,
+        intervalMs: POLL_INTERVAL_MS,
+        maxMs: POLL_MAX_MS,
+        checkOrder: async (orderId) => {
+            const detail = await fetchRechargeOrder(orderId);
+            if (detail !== null) {
+                if (isOrderPaid(detail)) {
+                    await loadCloud({ force: true });
+                    const credited = Number(detail.credits) || Number(order.credits) || 0;
+                    return { paid: true, credits: credited };
+                }
+                return { paid: false };
+            }
+            // 老网关尚未提供 /v1/recharge/orders/{id}（404）时，回落到余额轮询
+            await loadCloud({ force: true });
+            if (pollBaseline !== null && cloud.balance !== null) {
+                const delta = Number(cloud.balance) - Number(pollBaseline);
+                if (delta > 0.0001) {
+                    return { paid: true, credits: Math.round(delta * 100) / 100 };
+                }
+            }
+            return { paid: false };
+        },
+        onTick: (left) => { remainingMs.value = left; },
+        onPaid: async (res) => {
+            paidCredits.value = Number(res && res.credits) || Number(order.credits) || 0;
+            flowState.value = 'paid';
+            await Promise.allSettled([loadCloud({ force: true }), loadCharges(true), loadBilling()]);
+        },
+        onTimeout: (info) => {
+            timeoutMsg.value = (info && info.message) || pollingTimeoutMessage(order.orderId);
+            flowState.value = 'timeout';
+        },
+        onUnauthorized: () => {
+            flowState.value = '';
+            toast('登录已过期，请重新登录 NOVAI 账号', { danger: true });
+            openCloudLogin();
+        },
+    });
+    poller.start();
+}
+
+async function buyPack(pack) {
+    if (!pack || !packsConfigured.value || !pack.available || buyBusy.value) return;
+    if (!cloud.loggedIn) {
+        openCloudLogin();
+        return;
+    }
+    buyBusy.value = true;
+    buyError.value = '';
+    helpShown.value = false;
+    try {
+        const order = await createRecharge({ pack_code: pack.code });
+        if (!order.checkoutUrl) throw new Error('没拿到支付页地址，请稍后重试');
+        activeOrder.value = order;
+        pollBaseline = cloud.balance;
+        flowState.value = 'waiting';
+        openExternal(order.checkoutUrl);
+        startOrderPolling(order);
+    } catch (e) {
+        if (e && e.status === 401) {
+            toast('登录已过期，请重新登录 NOVAI 账号', { danger: true });
+            openCloudLogin();
+        } else {
+            buyError.value = String((e && e.message) || '创建订单失败，请稍后重试');
+        }
+    } finally {
+        buyBusy.value = false;
+    }
+}
+
+function retryPolling() {
+    if (!activeOrder.value.orderId) {
+        flowState.value = '';
+        return;
+    }
+    flowState.value = 'waiting';
+    startOrderPolling(activeOrder.value);
+}
+
+function exitFlow() {
+    stopPolling();
+    flowState.value = '';
+    helpShown.value = false;
+    loadCloud({ force: true });
+    loadBilling();
+}
+
+function backToApp() {
+    stopPolling();
+    closeRechargePage();
+}
+
+function toggleRow(key) {
+    openRowKey.value = openRowKey.value === key ? '' : key;
+}
+
+function applySection(section, scroll = false) {
+    if (section === 'help') activeTab.value = 'help';
+    else activeTab.value = 'billing';
+    if (scroll && (section === 'billing' || section === 'help')) {
+        nextTick(() => {
+            if (lowerRef.value && typeof lowerRef.value.scrollIntoView === 'function') {
+                lowerRef.value.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        });
+    }
+}
+
+function onKeydown(e) {
+    if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (flowState.value) exitFlow();
+        else backToApp();
+    }
+}
+
+watch(() => state.rechargeSection, (sec) => {
+    applySection(sec, true);
+});
+
+onMounted(async () => {
+    selectedMonth.value = currentMonthKey();
+    window.addEventListener('keydown', onKeydown, true);
+    applySection(state.rechargeSection, state.rechargeSection !== 'packs');
+    await loadCloud({ force: true });
+    await Promise.allSettled([loadPacks(), loadBilling()]);
+});
+
+onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onKeydown, true);
+    stopPolling();
+});
+</script>
+
+<template>
+    <div class="rc-page" :class="{ 'is-mac': state.desktop === 'mac' }" role="region" aria-label="充值积分">
+        <header class="rc-bar">
+            <button type="button" class="rc-back" @click="backToApp">
+                <NvIcon name="back" />
+                <span>返回软件</span>
+            </button>
+            <button type="button" class="rc-theme" :title="state.theme === 'dark' ? '切换浅色' : '切换深色'" @click="toggleTheme">
+                <NvIcon :name="state.theme === 'dark' ? 'sun' : 'moon'" />
+                <span>{{ state.theme === 'dark' ? '切换浅色' : '切换深色' }}</span>
+            </button>
+        </header>
+
+        <!-- 主体：档位 + 账单 / 帮助 -->
+        <main v-show="!flowState" class="rc-wrap">
+            <section class="rc-hero">
+                <h1>充值积分</h1>
+                <p class="rc-lead">一次充值，全模型通用，按次结算</p>
+                <p class="rc-bal-line">
+                    <template v-if="cloud.loggedIn">
+                        当前余额 <b class="mono">{{ balanceText }}</b> 积分 · 本月已用 <span class="mono">{{ monthUsedText }}</span>
+                    </template>
+                    <template v-else>
+                        登录后即可购买并使用云端积分 ·
+                        <button type="button" class="rc-inline-link" @click="openCloudLogin">登录 NOVAI</button>
+                    </template>
+                </p>
+                <p v-if="debtLine" class="rc-debt" role="alert">{{ debtLine }}</p>
+            </section>
+
+            <p v-if="buyError" class="rc-err-banner" role="alert">{{ buyError }}</p>
+            <p v-else-if="packsError" class="rc-err-banner" role="alert">
+                {{ packsError }}
+                <button type="button" class="rc-inline-link" @click="loadPacks">重试</button>
+            </p>
+            <p v-else-if="!packsConfigured && packs.length" class="rc-info-banner">充值暂未开放，可以先使用「自带 Key」继续创作。</p>
+            <p v-else-if="packsLoading && !packs.length" class="rc-info-banner">正在读取充值档位…</p>
+
+            <!-- 前四档 -->
+            <div v-if="primaryPacks.length" class="rc-packs">
+                <article v-for="pack in primaryPacks" :key="pack.code" class="rc-card" :class="{ popular: !!packBadge(pack) }">
+                    <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
+                    <div class="rc-clabel">{{ pack.label || '积分包' }}</div>
+                    <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
+                    <div class="rc-csub">到账 {{ formatCredits(pack.credits) }} 积分</div>
+                    <div v-if="packHasEstimate(pack)" class="rc-cest">
+                        <span v-if="pack.estImages !== null">约 {{ formatCredits(pack.estImages) }} 张图</span>
+                        <span v-if="pack.estVideos !== null">约 {{ formatCredits(pack.estVideos) }} 条 5 秒视频</span>
+                    </div>
+                    <ul class="rc-cul">
+                        <li><NvIcon name="check" />全部模型可用</li>
+                        <li><NvIcon name="check" />支付后自动到账</li>
+                        <li><NvIcon name="check" />生成失败自动退回</li>
+                    </ul>
+                    <button type="button" class="rc-buy"
+                        :disabled="!packsConfigured || !pack.available || buyBusy"
+                        @click="buyPack(pack)">
+                        {{ buyBusy ? '正在创建订单…' : (packsConfigured && pack.available ? '购买' : '暂未开放') }}
+                    </button>
+                </article>
+            </div>
+
+            <!-- 更多档位（第 5 档起） -->
+            <template v-if="extraPacks.length">
+                <div class="rc-more" :class="{ open: moreOpen }" :aria-hidden="!moreOpen">
+                    <div class="rc-more-in">
+                        <div class="rc-packs rc-packs-extra" :class="{ 'is-pair': extraPacks.length === 2 }">
+                            <article v-for="pack in extraPacks" :key="pack.code" class="rc-card" :class="{ popular: !!packBadge(pack) }">
+                                <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
+                                <div class="rc-clabel">{{ pack.label || '积分包' }}</div>
+                                <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
+                                <div class="rc-csub">到账 {{ formatCredits(pack.credits) }} 积分</div>
+                                <div v-if="packHasEstimate(pack)" class="rc-cest">
+                                    <span v-if="pack.estImages !== null">约 {{ formatCredits(pack.estImages) }} 张图</span>
+                                    <span v-if="pack.estVideos !== null">约 {{ formatCredits(pack.estVideos) }} 条 5 秒视频</span>
+                                </div>
+                                <ul class="rc-cul">
+                                    <li><NvIcon name="check" />全部模型可用</li>
+                                    <li><NvIcon name="check" />支付后自动到账</li>
+                                    <li><NvIcon name="check" />生成失败自动退回</li>
+                                </ul>
+                                <button type="button" class="rc-buy"
+                                    :disabled="!packsConfigured || !pack.available || buyBusy"
+                                    @click="buyPack(pack)">
+                                    {{ buyBusy ? '正在创建订单…' : (packsConfigured && pack.available ? '购买' : '暂未开放') }}
+                                </button>
+                            </article>
+                        </div>
+                    </div>
+                </div>
+                <div class="rc-more-btn-wrap">
+                    <button type="button" class="rc-more-btn" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
+                        <span>{{ moreOpen ? '收起更多档位' : '查看更多档位' }}</span>
+                        <NvIcon name="chev" :class="{ rot: moreOpen }" />
+                    </button>
+                </div>
+            </template>
+
+            <div class="rc-notes">
+                <span>支付后自动到账，由 Creem 安全收款。</span>
+                <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
+            </div>
+
+            <!-- 下方：账单 / 帮助 -->
+            <section ref="lowerRef" class="rc-lower">
+                <div class="rc-tabs" role="tablist">
+                    <button type="button" class="rc-tab" :class="{ on: activeTab === 'billing' }" role="tab" :aria-selected="activeTab === 'billing'" @click="activeTab = 'billing'">账单</button>
+                    <button type="button" class="rc-tab" :class="{ on: activeTab === 'help' }" role="tab" :aria-selected="activeTab === 'help'" @click="activeTab = 'help'">帮助</button>
+                </div>
+
+                <!-- 账单 -->
+                <div v-show="activeTab === 'billing'" class="rc-pane">
+                    <div class="rc-bill-bar">
+                        <select v-model="selectedMonth" class="rc-select" aria-label="选择月份">
+                            <option v-for="m in monthOptions" :key="m" :value="m">{{ formatMonthLabel(m) }}</option>
+                        </select>
+                        <div class="rc-seg" role="tablist">
+                            <button type="button" :class="{ on: billSub === 'orders' }" @click="billSub = 'orders'">充值订单</button>
+                            <button type="button" :class="{ on: billSub === 'usage' }" @click="billSub = 'usage'">积分消耗</button>
+                        </div>
+                    </div>
+
+                    <!-- 充值订单 -->
+                    <div v-if="billSub === 'orders'">
+                        <p class="rc-sum">
+                            <template v-if="filteredOrders.length">
+                                本月充值 <b>${{ orderSummary.usd }}</b> · 到账 <b>{{ orderSummary.credits }} 积分</b>
+                            </template>
+                            <template v-else>本月充值 <b>$0</b> · 到账 <b>0 积分</b></template>
+                        </p>
+                        <p v-if="ordersLoading && !orders.length" class="rc-empty">正在读取…</p>
+                        <p v-else-if="!cloud.loggedIn || ordersUnsupported || !filteredOrders.length" class="rc-empty">暂无记录</p>
+                        <div v-else class="rc-rows">
+                            <div v-for="(o, idx) in filteredOrders" :key="o.orderId || idx" class="rc-row" :class="{ open: openRowKey === ('o-' + (o.orderId || idx)) }">
+                                <button type="button" class="rc-row-head" @click="toggleRow('o-' + (o.orderId || idx))">
+                                    <span class="rc-rmain">{{ o.label || (formatCredits(o.credits) + ' 积分') }}</span>
+                                    <span class="rc-ramt">${{ formatPackUsd(o.amountUsd) }}</span>
+                                    <span class="rc-rtime">{{ formatDateTime(o.createdAt) }}</span>
+                                    <span class="rc-rst">{{ o.statusLabel || orderStatusLabel(o.status) }}</span>
+                                    <span class="rc-rchev"><NvIcon name="chev" /></span>
+                                </button>
+                                <div class="rc-rdet">
+                                    <div class="rc-rdet-in">
+                                        <span>订单号 <span class="mono">{{ o.orderId || '—' }}</span></span>
+                                        <span>到账 <span class="mono">{{ formatCredits(o.credits) }} 积分</span></span>
+                                        <span>支付方式 Creem</span>
+                                        <button type="button" class="rc-inline-link" @click="onRefundClick">退款政策</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 积分消耗 -->
+                    <div v-else>
+                        <p class="rc-sum">本月消耗 <b>{{ usageSummary.used }} 积分</b> · {{ usageSummary.count }} 笔</p>
+                        <p v-if="chargesLoading && !charges.length" class="rc-empty">正在读取…</p>
+                        <p v-else-if="!cloud.loggedIn || !filteredCharges.length" class="rc-empty">暂无记录</p>
+                        <div v-else class="rc-rows">
+                            <div v-for="(c, idx) in filteredCharges" :key="c.id || idx" class="rc-row" :class="{ open: openRowKey === ('c-' + (c.id || idx)) }">
+                                <button type="button" class="rc-row-head" @click="toggleRow('c-' + (c.id || idx))">
+                                    <span class="rc-rmain mono">{{ c.model || '生成' }}</span>
+                                    <span class="rc-ramt" :class="{ ref: isRefundedCharge(c) }">−{{ formatCredits(c.credits) }}</span>
+                                    <span class="rc-rtime">{{ formatDateTime(c.createdAt) }}</span>
+                                    <span class="rc-rst" :class="{ mut: isRefundedCharge(c) }">{{ chargeStatusLabel(c.status) }}</span>
+                                    <span class="rc-rchev"><NvIcon name="chev" /></span>
+                                </button>
+                                <div class="rc-rdet">
+                                    <div class="rc-rdet-in">
+                                        <span>模型 <span class="mono">{{ c.model || '—' }}</span></span>
+                                        <span>扣除 <span class="mono" :class="{ ref: isRefundedCharge(c) }">{{ formatCredits(c.credits) }} 积分</span></span>
+                                        <span>状态 {{ chargeStatusLabel(c.status) }}</span>
+                                        <button type="button" class="rc-inline-link" @click="onRefundClick">退款政策</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 帮助 -->
+                <div v-show="activeTab === 'help'" class="rc-pane">
+                    <div class="rc-faqs">
+                        <div v-for="(item, idx) in FAQS" :key="idx" class="rc-faq" :class="{ open: openFaq === idx }">
+                            <button type="button" class="rc-faq-q" :aria-expanded="openFaq === idx" @click="openFaq = openFaq === idx ? -1 : idx">
+                                <span>{{ item.q }}</span>
+                                <NvIcon name="chev" />
+                            </button>
+                            <div class="rc-faq-a"><div><p>{{ item.a }}</p></div></div>
+                        </div>
+                    </div>
+
+                    <div class="rc-contact">
+                        <div class="rc-cleft">
+                            <span class="rc-clbl">联系支持</span>
+                            <span class="rc-cmail">support@novai.club</span>
+                        </div>
+                        <div class="rc-cright">
+                            <button type="button" class="rc-copy-btn" @click="copyText('support@novai.club', '已复制邮箱')">
+                                <NvIcon name="copy" /><span>复制</span>
+                            </button>
+                            <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- 支付流程：等待 / 到账 / 超时 -->
+        <section v-if="flowState" class="rc-flow" role="status" aria-live="polite">
+            <div v-if="flowState === 'waiting'" class="rc-flow-card">
+                <div class="rc-spinner" aria-hidden="true"></div>
+                <h2>已打开 Creem 收银台</h2>
+                <p>支付完成后积分自动到账</p>
+                <div class="rc-timer mono">{{ countdownText }}</div>
+                <div class="rc-flow-acts">
+                    <button type="button" class="rc-btn-pill" @click="openExternal(activeOrder.checkoutUrl)">重新打开支付页</button>
+                    <button type="button" class="rc-btn-ghost" @click="helpShown = !helpShown">支付遇到问题</button>
+                </div>
+                <div v-if="helpShown" class="rc-flow-help">
+                    <span>订单号 <b class="mono">{{ activeOrder.orderId || '—' }}</b></span>
+                    <button v-if="activeOrder.orderId" type="button" class="rc-inline-link" @click="copyText(activeOrder.orderId, '已复制订单号')">复制</button>
+                    <p>3 分钟仍未到账请把订单号发到 support@novai.club</p>
+                </div>
+                <button type="button" class="rc-flow-back" @click="exitFlow">返回档位</button>
+            </div>
+
+            <div v-else-if="flowState === 'paid'" class="rc-flow-card">
+                <div class="rc-check-lg"><NvIcon name="check" /></div>
+                <h2>+{{ formatCredits(paidCredits) }} 积分已到账</h2>
+                <p>新余额 <b class="mono">{{ balanceText }}</b> 积分</p>
+                <div class="rc-flow-acts">
+                    <button type="button" class="rc-btn-pill" @click="exitFlow">继续</button>
+                </div>
+            </div>
+
+            <div v-else-if="flowState === 'timeout'" class="rc-flow-card">
+                <div class="rc-warn-icon"><NvIcon name="alert" /></div>
+                <h2>暂未查询到到账</h2>
+                <p class="rc-timeout-msg">{{ timeoutMsg || pollingTimeoutMessage(activeOrder.orderId) }}</p>
+                <div v-if="activeOrder.orderId" class="rc-order-box">
+                    <span>订单号 <b class="mono">{{ activeOrder.orderId }}</b></span>
+                    <button type="button" class="rc-inline-link" @click="copyText(activeOrder.orderId, '已复制订单号')">复制订单号</button>
+                </div>
+                <div class="rc-flow-acts">
+                    <button type="button" class="rc-btn-pill" @click="retryPolling">继续查询</button>
+                    <button type="button" class="rc-btn-ghost" @click="exitFlow">返回档位</button>
+                </div>
+            </div>
+        </section>
+    </div>
+</template>
+
+<style scoped>
+.rc-page {
+    position: fixed; inset: 0; z-index: 2450;
+    background: var(--bg); color: var(--ink);
+    font-family: var(--font-sans);
+    overflow-y: auto;
+    -webkit-font-smoothing: antialiased;
+}
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* 顶栏 */
+.rc-bar {
+    position: sticky; top: 0; z-index: 20; height: 52px;
+    padding: 0 28px; display: flex; align-items: center; justify-content: space-between;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%);
+}
+.rc-page.is-mac .rc-bar { padding-left: 84px; }
+.rc-back, .rc-theme {
+    border: 0; background: none; color: var(--ink-3);
+    font: 500 13px/1 var(--font-sans); cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 10px; border-radius: 999px;
+    transition: color 150ms var(--ease-out), background 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.rc-back :deep(.nv-i), .rc-theme :deep(.nv-i) { width: 15px; height: 15px; }
+.rc-back:hover, .rc-theme:hover { color: var(--ink); background: var(--fill-1); }
+.rc-back:active, .rc-theme:active { transform: scale(0.96); }
+
+.rc-wrap { max-width: 1040px; margin: 0 auto; padding: 36px 28px 96px; }
+.rc-hero { text-align: center; margin-bottom: 44px; }
+.rc-hero h1 { margin: 0; font: 600 32px/1.2 var(--font-sans); letter-spacing: -0.025em; }
+.rc-lead { margin: 10px 0 0; font: 400 15px/1.5 var(--font-sans); color: var(--ink-3); }
+.rc-bal-line { margin: 14px 0 0; font: 400 13px/1.5 var(--font-sans); color: var(--ink-3); }
+.rc-bal-line b { color: var(--ink); font-weight: 500; }
+.rc-debt { margin: 10px 0 0; font: 400 12px/1.5 var(--font-sans); color: var(--danger); }
+
+.rc-err-banner, .rc-info-banner {
+    text-align: center; margin: 0 0 20px; font: 400 13px/1.5 var(--font-sans); color: var(--ink-3);
+}
+.rc-err-banner { color: var(--danger); }
+.rc-inline-link {
+    border: 0; background: none; padding: 0; color: var(--ink-2);
+    font: 500 12px/1 var(--font-sans); cursor: pointer;
+    text-decoration: underline; text-underline-offset: 3px;
+    transition: color 150ms var(--ease-out);
+}
+.rc-inline-link:hover { color: var(--ink); }
+
+/* 档位卡片（无描边，实心表面 + 柔和阴影，对齐 recharge.html） */
+.rc-packs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.rc-card {
+    position: relative; background: var(--solid); border-radius: 22px; padding: 26px 22px 22px;
+    display: flex; flex-direction: column;
+    box-shadow: var(--shadow-float);
+    transition: transform 220ms var(--ease-out), box-shadow 220ms var(--ease-out);
+}
+.rc-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
+.rc-card.popular { box-shadow: var(--shadow-lift); }
+.rc-badge {
+    position: absolute; top: 18px; right: 18px;
+    padding: 3px 9px; border-radius: 999px;
+    background: var(--accent); color: var(--on-accent);
+    font: 500 11px/1.3 var(--font-sans);
+}
+.rc-clabel { font: 500 13px/1 var(--font-sans); color: var(--ink-3); }
+.rc-cprice {
+    margin: 14px 0 6px; font: 600 38px/1 var(--font-mono); letter-spacing: -0.03em;
+    display: flex; align-items: baseline; gap: 2px;
+}
+.rc-cprice .cur { font-size: 20px; font-weight: 500; color: var(--ink-3); }
+.rc-csub { font: 400 13px/1.4 var(--font-mono); color: var(--ink-2); }
+.rc-cest {
+    margin-top: 14px; padding-top: 12px;
+    display: flex; flex-direction: column; gap: 4px;
+    font: 400 12px/1.4 var(--font-sans); color: var(--ink-3);
+}
+.rc-cul {
+    list-style: none; margin: 18px 0 22px; padding: 0;
+    display: flex; flex-direction: column; gap: 8px;
+    font: 400 12px/1.5 var(--font-sans); color: var(--ink-2); flex: 1;
+}
+.rc-cul li { display: flex; align-items: center; gap: 8px; }
+.rc-cul :deep(.nv-i) { width: 13px; height: 13px; color: var(--ink-3); flex: none; }
+
+.rc-buy {
+    width: 100%; height: 42px; border: 0; border-radius: 999px;
+    background: var(--accent); color: var(--on-accent);
+    font: 500 14px/1 var(--font-sans); cursor: pointer;
+    transition: opacity 150ms var(--ease-out), box-shadow 180ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.rc-buy:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--shadow-lift); opacity: 0.92; }
+.rc-buy:active:not(:disabled) { transform: scale(0.985); }
+.rc-buy:disabled { opacity: 0.4; cursor: default; transform: none; box-shadow: none; }
+
+/* 更多档位折叠 */
+.rc-more {
+    display: grid; grid-template-rows: 0fr; opacity: 0;
+    transition: grid-template-rows 280ms var(--ease-sheet), opacity 220ms var(--ease-out), margin-top 280ms var(--ease-sheet);
+    margin-top: 0;
+}
+.rc-more.open { grid-template-rows: 1fr; opacity: 1; margin-top: 16px; }
+.rc-more-in { overflow: hidden; padding: 4px 2px 10px; margin: -4px -2px -10px; }
+.rc-packs-extra.is-pair .rc-card:first-child { grid-column: 2; }
+.rc-packs-extra.is-pair .rc-card:nth-child(2) { grid-column: 3; }
+
+.rc-more-btn-wrap { text-align: center; margin-top: 22px; }
+.rc-more-btn {
+    border: 0; background: none; color: var(--ink-3);
+    font: 500 13px/1 var(--font-sans); cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 14px; border-radius: 999px;
+    transition: color 150ms var(--ease-out), background 150ms var(--ease-out);
+}
+.rc-more-btn:hover { color: var(--ink); background: var(--fill-1); }
+.rc-more-btn :deep(.nv-i) { width: 14px; height: 14px; transition: transform 220ms var(--ease-out); }
+.rc-more-btn :deep(.nv-i.rot) { transform: rotate(180deg); }
+
+.rc-notes {
+    margin: 28px 0 64px; text-align: center;
+    font: 400 12px/1.6 var(--font-sans); color: var(--ink-4);
+    display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+}
+.rc-note-link {
+    border: 0; background: none; padding: 0; color: var(--ink-3);
+    font: 400 12px/1.4 var(--font-sans); cursor: pointer;
+    text-decoration: underline; text-underline-offset: 2px;
+    transition: color 150ms var(--ease-out);
+}
+.rc-note-link:hover { color: var(--ink); }
+
+/* 账单 / 帮助 */
+.rc-lower { max-width: 760px; margin: 0 auto; }
+.rc-tabs { display: flex; align-items: center; gap: 28px; margin-bottom: 24px; }
+.rc-tab {
+    position: relative; border: 0; background: none; padding: 8px 0;
+    font: 500 15px/1 var(--font-sans); color: var(--ink-3); cursor: pointer;
+    transition: color 150ms var(--ease-out);
+}
+.rc-tab:hover { color: var(--ink); }
+.rc-tab.on { color: var(--ink); font-weight: 600; }
+.rc-tab.on::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0;
+    height: 2px; border-radius: 2px; background: var(--ink);
+}
+
+.rc-bill-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; margin-bottom: 18px;
+}
+.rc-select {
+    height: 34px; padding: 0 28px 0 12px; border: 0; border-radius: 10px;
+    background-color: var(--fill-1); color: var(--ink);
+    font: 500 13px/34px var(--font-sans); cursor: pointer; outline: none;
+    appearance: none; -webkit-appearance: none;
+    background-image: var(--select-caret, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"));
+    background-repeat: no-repeat; background-position: calc(100% - 10px) 50%; background-size: 11px;
+    transition: background-color 150ms var(--ease-out);
+}
+.rc-select:hover { background-color: var(--fill-2); }
+
+.rc-seg {
+    display: inline-flex; padding: 3px; border-radius: 999px; background: var(--fill-1); gap: 2px;
+}
+.rc-seg button {
+    height: 28px; padding: 0 14px; border: 0; border-radius: 999px;
+    background: transparent; color: var(--ink-3);
+    font: 500 12px/1 var(--font-sans); cursor: pointer;
+    transition: background 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+.rc-seg button.on { background: var(--solid); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+
+.rc-sum { margin: 0 0 14px; font: 400 13px/1.5 var(--font-sans); color: var(--ink-3); }
+.rc-sum b { color: var(--ink); font-weight: 500; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.rc-empty { padding: 36px 0; text-align: center; font: 400 13px/1.5 var(--font-sans); color: var(--ink-4); margin: 0; }
+
+.rc-rows { display: flex; flex-direction: column; gap: 4px; }
+.rc-row { border-radius: 12px; transition: background 150ms var(--ease-out); }
+.rc-row:hover { background: var(--fill-1); }
+.rc-row.open { background: var(--fill-1); }
+.rc-row-head {
+    width: 100%; border: 0; background: none; padding: 12px 14px;
+    display: grid; grid-template-columns: minmax(0, 1.8fr) 88px 110px 72px 18px;
+    align-items: center; gap: 12px; cursor: pointer; text-align: left;
+    font: 400 13px/1.4 var(--font-sans); color: var(--ink);
+}
+.rc-rmain { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-ramt { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.rc-ramt.ref { color: var(--ink-3); text-decoration: line-through; }
+.rc-rtime { text-align: right; color: var(--ink-4); font: 400 12px/1 var(--font-mono); }
+.rc-rst { text-align: right; color: var(--ink-3); font-size: 12px; }
+.rc-rst.mut { color: var(--ink-4); }
+.rc-rchev { display: flex; justify-content: flex-end; color: var(--ink-4); }
+.rc-rchev :deep(.nv-i) { width: 14px; height: 14px; transition: transform 200ms var(--ease-out); }
+.rc-row.open .rc-rchev :deep(.nv-i) { transform: rotate(180deg); }
+
+.rc-rdet {
+    display: grid; grid-template-rows: 0fr;
+    transition: grid-template-rows 220ms var(--ease-out);
+}
+.rc-row.open .rc-rdet { grid-template-rows: 1fr; }
+.rc-rdet-in {
+    overflow: hidden; padding: 0 14px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
+    font: 400 12px/1.6 var(--font-sans); color: var(--ink-3);
+}
+.rc-row.open .rc-rdet-in { padding: 0 14px 14px; }
+.rc-rdet-in .ref { text-decoration: line-through; }
+
+/* 帮助 FAQ */
+.rc-faqs { display: flex; flex-direction: column; gap: 4px; margin-bottom: 28px; }
+.rc-faq { border-radius: 14px; transition: background 150ms var(--ease-out); }
+.rc-faq:hover, .rc-faq.open { background: var(--fill-1); }
+.rc-faq-q {
+    width: 100%; border: 0; background: none; padding: 14px 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    font: 500 14px/1.4 var(--font-sans); color: var(--ink); cursor: pointer; text-align: left;
+}
+.rc-faq-q :deep(.nv-i) { width: 15px; height: 15px; color: var(--ink-3); flex: none; transition: transform 200ms var(--ease-out); }
+.rc-faq.open .rc-faq-q :deep(.nv-i) { transform: rotate(180deg); }
+.rc-faq-a { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 220ms var(--ease-out); }
+.rc-faq.open .rc-faq-a { grid-template-rows: 1fr; }
+.rc-faq-a > div { overflow: hidden; }
+.rc-faq-a p { margin: 0; padding: 0 16px 14px; font: 400 13px/1.65 var(--font-sans); color: var(--ink-2); }
+
+.rc-contact {
+    padding: 18px 20px; border-radius: 16px;
+    background: var(--glass); backdrop-filter: blur(24px) saturate(150%); -webkit-backdrop-filter: blur(24px) saturate(150%);
+    box-shadow: var(--shadow-float);
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+}
+.rc-cleft { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.rc-clbl { font: 500 13px/1 var(--font-sans); color: var(--ink-3); }
+.rc-cmail { font: 500 14px/1 var(--font-mono); color: var(--ink); }
+.rc-cright { display: flex; align-items: center; gap: 14px; }
+.rc-copy-btn {
+    height: 30px; padding: 0 12px; border: 0; border-radius: 999px;
+    background: var(--fill-1); color: var(--ink);
+    font: 500 12px/1 var(--font-sans); cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: background 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.rc-copy-btn :deep(.nv-i) { width: 13px; height: 13px; }
+.rc-copy-btn:hover { background: var(--fill-2); }
+.rc-copy-btn:active { transform: scale(0.96); }
+
+/* 支付等待 / 成功 / 超时流程 */
+.rc-flow {
+    min-height: calc(100vh - 52px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 40px 24px 80px;
+}
+.rc-flow-card {
+    width: 100%; max-width: 420px;
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+}
+.rc-spinner {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 2.5px solid var(--fill-2); border-top-color: var(--ink);
+    animation: rc-spin 760ms linear infinite; margin-bottom: 22px;
+}
+@keyframes rc-spin { to { transform: rotate(360deg); } }
+
+.rc-check-lg {
+    width: 48px; height: 48px; border-radius: 50%;
+    background: var(--accent); color: var(--on-accent);
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 20px;
+}
+.rc-check-lg :deep(.nv-i) { width: 22px; height: 22px; }
+.rc-warn-icon {
+    width: 48px; height: 48px; border-radius: 50%;
+    background: var(--danger-fill); color: var(--danger);
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 20px;
+}
+.rc-warn-icon :deep(.nv-i) { width: 22px; height: 22px; }
+
+.rc-flow-card h2 { margin: 0; font: 600 24px/1.25 var(--font-sans); letter-spacing: -0.02em; }
+.rc-flow-card p { margin: 8px 0 0; font: 400 14px/1.6 var(--font-sans); color: var(--ink-3); }
+.rc-timeout-msg { color: var(--danger); }
+.rc-timer { margin-top: 16px; font: 500 20px/1 var(--font-mono); color: var(--ink-2); }
+
+.rc-flow-acts { margin-top: 28px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.rc-btn-pill {
+    height: 44px; padding: 0 24px; border: 0; border-radius: 999px;
+    background: var(--accent); color: var(--on-accent);
+    font: 500 14px/1 var(--font-sans); cursor: pointer;
+    transition: opacity 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.rc-btn-pill:hover { opacity: 0.9; }
+.rc-btn-pill:active { transform: scale(0.97); }
+.rc-btn-ghost {
+    height: 44px; padding: 0 20px; border: 0; border-radius: 999px;
+    background: var(--fill-1); color: var(--ink);
+    font: 500 14px/1 var(--font-sans); cursor: pointer;
+    transition: background 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.rc-btn-ghost:hover { background: var(--fill-2); }
+.rc-btn-ghost:active { transform: scale(0.97); }
+
+.rc-flow-help, .rc-order-box {
+    margin-top: 20px; padding: 14px 16px; border-radius: 14px;
+    background: var(--fill-1); font: 400 12px/1.6 var(--font-sans); color: var(--ink-2);
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.rc-flow-help p { margin: 2px 0 0; font-size: 12px; color: var(--ink-3); }
+.rc-flow-back {
+    margin-top: 20px; border: 0; background: none; color: var(--ink-3);
+    font: 500 13px/1 var(--font-sans); cursor: pointer; padding: 6px 10px;
+}
+.rc-flow-back:hover { color: var(--ink); }
+
+@media (max-width: 900px) {
+    .rc-packs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rc-packs-extra.is-pair .rc-card:first-child,
+    .rc-packs-extra.is-pair .rc-card:nth-child(2) { grid-column: auto; }
+}
+@media (max-width: 600px) {
+    .rc-packs { grid-template-columns: 1fr; }
+    .rc-row-head { grid-template-columns: minmax(0, 1fr) 72px 64px 18px; }
+    .rc-rtime { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .rc-card, .rc-more, .rc-rdet, .rc-faq-a { transition: none; }
+}
+</style>

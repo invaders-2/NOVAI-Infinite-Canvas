@@ -239,7 +239,40 @@
 /* 右上角一排无底色线性按钮：只有悬停才浮出半透明软底，不再有白底胶囊 */
 .cn-root #tr .ib{width:32px;height:32px;border-radius:9px;padding:0;background:transparent;color:var(--fgd)}
 .cn-root #tr .ib svg.i{width:16px;height:16px;stroke-width:1.5}
-.cn-root #tr #usage{width:auto;min-width:32px;padding:0 7px;display:flex;align-items:center;justify-content:center;gap:4px;font-size:12px;font-weight:500;letter-spacing:-.02em}
+.cn-root #tr #usage{position:relative;width:auto;min-width:32px;height:30px;padding:0 9px 0 7px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:12.5px;font-weight:500;letter-spacing:-.01em;color:var(--fg);background:transparent;border:0;transition:background-color 140ms var(--e-std),transform 120ms var(--e-std),color 140ms var(--e-std)}
+.cn-root #tr #usage:hover{background:var(--hover)}
+.cn-root #tr #usage.is-open{background:rgba(var(--ink),.1)}
+.cn-root #tr #usage:active{transform:scale(.95)}
+.cn-root #tr #usage .cn-credit-coin{width:15px;height:15px;stroke-width:1.6;flex:none}
+.cn-root #tr #usage .cn-credit-num{font:500 12.5px/1 var(--mono);font-variant-numeric:tabular-nums}
+.cn-root #tr #usage .cn-credit-pause{margin-left:2px;font:500 11.5px/1 var(--font);color:var(--bad);white-space:nowrap}
+.cn-root #tr #usage .cn-credit-word{font:500 12.5px/1 var(--font);color:var(--fg);white-space:nowrap}
+.cn-root #tr #usage .cn-credit-word.is-key{font-weight:400;color:var(--fg2)}
+.cn-root #tr #usage .cn-credit-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--bad);pointer-events:none}
+/* 画布右上角 NOVAI 积分浮层：磨砂玻璃 + 柔和投影，不画 1px 描边 */
+.cn-root .cn-credit-pop{position:fixed;right:max(16px,calc(16px + var(--cn-chrome-right,0px)));top:calc(var(--cn-chrome-top,16px) + env(safe-area-inset-top,0px) + 46px);width:min(300px,calc(100vw - 32px));padding:18px;border:0;border-radius:20px;background:color-mix(in srgb,var(--panel) 84%,transparent);-webkit-backdrop-filter:blur(44px) saturate(180%);backdrop-filter:blur(44px) saturate(180%);box-shadow:0 36px 90px -24px rgba(0,0,0,.78),0 10px 28px rgba(0,0,0,.32);z-index:62;transform-origin:top right;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-6px) scale(.98);transition:opacity 150ms var(--e-std),transform 190ms var(--e-std),visibility 0s linear 190ms}
+.cn-root[data-theme=light] .cn-credit-pop{background:rgba(255,255,255,.88);box-shadow:0 32px 80px -24px rgba(0,0,0,.22),0 8px 22px rgba(0,0,0,.08)}
+.cn-root .cn-credit-pop.is-open{opacity:1;visibility:visible;pointer-events:auto;transform:none;transition:opacity 150ms var(--e-std),transform 190ms var(--e-std),visibility 0s}
+.cn-root .cn-credit-pop h3{margin:0;font:500 13px/1 var(--font);letter-spacing:.01em;color:var(--fg)}
+.cn-root .cn-credit-sub{margin:12px 0 0;font:400 12.5px/1.5 var(--font);color:var(--fg2)}
+.cn-root .cn-credit-note{margin-top:10px;font:400 12px/1.5 var(--font);color:var(--bad)}
+.cn-root .cn-credit-bal{margin-top:14px;display:flex;align-items:baseline;gap:6px}
+.cn-root .cn-credit-bal b{font:600 30px/1 var(--mono);letter-spacing:-.03em;color:var(--fg);font-variant-numeric:tabular-nums}
+.cn-root .cn-credit-bal.neg b{color:var(--bad)}
+.cn-root .cn-credit-bal span{font:400 12px/1 var(--font);color:var(--fg3)}
+.cn-root .cn-credit-bal em{margin-left:auto;font:400 12px/1 var(--mono);font-style:normal;color:var(--fg3);font-variant-numeric:tabular-nums}
+.cn-root .cn-credit-low{margin-top:9px;font:400 12px/1.5 var(--font);color:var(--bad)}
+.cn-root .cn-credit-used{margin-top:10px;font:400 11.5px/1 var(--font);color:var(--fg3)}
+.cn-root .cn-credit-list{margin-top:14px;display:flex;flex-direction:column;gap:9px}
+.cn-root .cn-credit-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font:400 12px/1.4 var(--font);color:var(--fg2)}
+.cn-root .cn-credit-model{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cn-root .cn-credit-meta{flex:none;display:inline-flex;align-items:baseline}
+.cn-root .cn-credit-amt{font:500 12px/1 var(--mono);color:var(--fg);font-variant-numeric:tabular-nums}
+.cn-root .cn-credit-when{margin-left:8px;font:400 11px/1 var(--font);font-style:normal;color:var(--fg3);font-variant-numeric:tabular-nums}
+.cn-root .cn-credit-cta{margin-top:16px;width:100%;height:36px;border-radius:999px;background:var(--solid);color:var(--on-solid);font:500 13px/1 var(--font);display:flex;align-items:center;justify-content:center;transition:transform 160ms var(--e-std),opacity 140ms var(--e-std)}
+.cn-root .cn-credit-cta:hover{opacity:.92;transform:translateY(-1px)}
+.cn-root .cn-credit-cta:active{transform:scale(.98)}
+@media (prefers-reduced-motion:reduce){.cn-root #tr #usage,.cn-root .cn-credit-pop,.cn-root .cn-credit-cta{transition:none}}
 .cn-root #tr .peers{height:32px}
 /* 顶部渐变磨砂：和首页标题栏同款配方，越往下越清楚，没有硬边。
    只在桌面外壳里出现（根节点 has-topfx）；z-index 低于浮层（.float 20 / 弹层 60 / 弹窗 70），不接事件 */
@@ -319,6 +352,7 @@
 .cn-root #gpPrompt{width:100%;min-height:64px;max-height:180px;resize:none;padding:8px 16px;font-size:14px;line-height:1.55}
 .cn-root #gpPrompt::placeholder{color:var(--fg3)}
 .cn-root .gp-warn{margin:0 12px 6px;padding:7px 10px;border-radius:10px;background:#ffd60a14;color:var(--warn-fg);font-size:12px;display:flex;gap:8px;align-items:flex-start}
+.cn-root .gp-warn.cloud-block{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}
 .cn-root .gp-warn svg{margin-top:1px}
 /* 面板里的一行说明（不是警告，如「该模型只返回提示词」）：靠留白和软底分层，不画线 */
 .cn-root .gp-note{margin:0 12px 6px;padding:7px 10px;border-radius:10px;background:var(--s0);color:var(--fg2);font-size:12px;display:flex;gap:8px;align-items:flex-start}
@@ -336,7 +370,7 @@
 .cn-root .gp-act .mic:hover{background:var(--hover);color:var(--fg)}
 .cn-root .gp-act .est{flex:none;display:flex;align-items:center;height:32px;padding:0 10px;border-radius:16px;background:var(--sunken);color:var(--fg2);font-size:12px;line-height:1;white-space:nowrap}
 /* NOVAI 积分：预估积分跟耗时同一颗药丸的样式，数字用等宽，不抢发送键的视觉重量 */
-.cn-root .gp-act .gp-quote{flex:none;display:flex;align-items:center;height:32px;padding:0 10px;border-radius:16px;background:var(--sunken);color:var(--fg2);font-size:12px;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:default}
+.cn-root .gp-act .gp-quote,.cn-root .vp-foot .gp-quote{flex:none;display:flex;align-items:center;height:32px;padding:0 10px;border-radius:16px;background:var(--sunken);color:var(--fg2);font-size:12px;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:default}
 .cn-root .gp-act .send{flex:none;box-shadow:0 1px 2px #00000029}
 .cn-root #gp{container-type:inline-size}
 @container (max-width:540px){.pill .lbl{display:none}.pill{padding:0 8px}}

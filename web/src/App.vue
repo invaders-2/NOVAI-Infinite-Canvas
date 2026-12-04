@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Titlebar from './shell/Titlebar.vue';
 import CanvasChrome from './shell/CanvasChrome.vue';
 import LegacyStage from './shell/LegacyStage.vue';
@@ -19,9 +19,13 @@ import UpdateReminder from './shell/UpdateReminder.vue';
 import StorageMigrationPrompt from './shell/StorageMigrationPrompt.vue';
 import Welcome from './shell/Welcome.vue';
 import AuthDialog from './shell/AuthDialog.vue';
+import CloudLoginGate from './shell/CloudLoginGate.vue';
+import RechargePage from './pages/recharge/RechargePage.vue';
 import { auth, loadAuth, standaloneView } from './lib/auth.js';
+import { cloud, loadCharges, loadCloud } from './lib/cloud.js';
+import { isByokGateDismissed } from './lib/cloudHelpers.js';
 import { initUpdates } from './lib/update.js';
-import { state, closeCommunityPublish, closeCommunityDetail, bumpCommunity } from './lib/store.js';
+import { state, closeCommunityPublish, closeCommunityDetail, bumpCommunity, openCloudLogin } from './lib/store.js';
 import { broadcast } from './lib/bridge.js';
 
 const isCanvas = computed(() => state.active === 'canvas' && state.canvasOpen);
@@ -47,11 +51,36 @@ function onPublished() {
 }
 // /login、/reset：只显示登录 / 找回密码界面（必须登录模式下没登录会被送到这里），不加载外壳
 const standalone = standaloneView();
+function onExternalCloudUpdated() {
+    loadCloud({ force: true }).then(() => {
+        if (cloud.loggedIn) loadCharges(true);
+    });
+}
+function onPageFocus(e) {
+    if (e && e.detail && e.detail.id === 'me') {
+        loadCloud({ force: true }).then(() => {
+            if (cloud.loggedIn) loadCharges(true);
+        });
+    }
+}
 onMounted(() => {
     document.documentElement.classList.remove('studio-route-booting');
     if (standalone) return;
     initUpdates();
     loadAuth();
+    window.addEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
+    window.addEventListener('novai-page-focus', onPageFocus);
+    loadCloud().then(() => {
+        if (cloud.loggedIn) {
+            loadCharges();
+        } else if (!isByokGateDismissed()) {
+            openCloudLogin();
+        }
+    });
+});
+onBeforeUnmount(() => {
+    window.removeEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
+    window.removeEventListener('novai-page-focus', onPageFocus);
 });
 </script>
 
@@ -84,6 +113,8 @@ onMounted(() => {
         <!-- 老用户首次启动问一次「要不要把数据迁到安装目录」 -->
         <StorageMigrationPrompt />
         <Welcome v-if="intro" :mode="intro" @close="intro = ''" />
+        <RechargePage v-if="state.rechargeOpen" />
+        <CloudLoginGate v-if="state.cloudLoginOpen" />
         <AuthDialog v-if="auth.dialog" />
         <ToastHost />
     </div>

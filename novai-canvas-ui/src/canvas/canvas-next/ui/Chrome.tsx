@@ -31,6 +31,7 @@ import { MENTION_RE, mentionToken, plainPrompt } from "../mentions";
 import { useCtl, useS, type Ctl } from "./ctx";
 import { EdgeBadge } from "./Edges";
 import { AnimateIcon } from "./AnimateIcon";
+import { CreditBar } from "./CreditBar";
 import { FloatMenu, FloatMenuButton } from "./FloatMenu";
 import { Icon, Logo } from "./Icon";
 import { BeatAvatar } from "./BeatAvatar";
@@ -82,7 +83,7 @@ export function Chrome() {
         <button className="mi" data-ext="models" onClick={() => { close(); if (ctl.host.openModelSettings) ctl.host.openModelSettings(); else store.toast("模型与 API 要在桌面版里打开"); }}><Icon name="settings" size="s" />模型与 API</button>
       </>, "down", "right")}><Icon name="plug" /></button>
       {ctl.host.features?.organization === false ? null : <button id="orgBtn" className="ib tipB" data-tip="社区 · 组织治理" aria-label="社区" onClick={() => { if (ctl.host.openApp) ctl.host.openApp("organization"); else store.toast("社区 / 组织治理要在桌面版里打开"); }}><Icon name="share" /></button>}
-      <button id="usage" className="ib tipB" data-tip="本画布模型调用" onClick={(e) => { const c: Record<string, number> = { image: 0, video: 0, text: 0, audio: 0 }; runs.forEach((r) => (c[r.type] = (c[r.type] || 0) + 1)); openPop(e.currentTarget, () => <><div className="mh">本画布模型调用</div>{(["image", "video", "text", "audio"] as GenKind[]).map((k) => <div key={k} className="row"><span>{TYPE_LABEL[k]}</span><b className="tnum">{c[k]} 次</b></div>)}<div className="msep" /><div className="row" style={{ color: "var(--fg3)", fontSize: 12 }}><span>按模型服务商的用量计费</span></div></>, "down", "right"); }}><Icon name="bolt" /><span className="tnum">{runs.length}</span></button>
+      <CreditBar onToast={(msg) => store.toast(msg)} />
       {peers.length ? <div className="peers tipB" data-tip={`${peers.length + 1} 人在线`}>{peers.slice(0, 3).map((p, i) => <span key={p.id} className="pav">{(p.name || "协")[0]}{i === 2 && peers.length > 3 ? "+" : ""}</span>)}<span className="pav me">{ctl.host.user?.initial || "我"}</span></div> : null}
       {ctl.host.features?.share === false ? null : <AnimateIcon asChild><button id="shareBtn" className="ib tipB" data-tip="分享画布" onClick={(e) => ctl.host.openShare ? ctl.host.openShare() : shareMenu(ctl, e.currentTarget)}><Icon name="share" /></button></AnimateIcon>}
       <button id="themeBtn" className="ib tipB" data-tip={ui.theme === "light" ? "深色模式" : "浅色模式"} aria-label="切换深浅色" onClick={() => toggleCanvasTheme(ctl)}><Icon name={ui.theme === "light" ? "sun" : "moon"} /></button>

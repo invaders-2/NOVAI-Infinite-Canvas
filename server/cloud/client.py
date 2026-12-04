@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Callable, Dict, Optional
+from urllib.parse import quote as url_quote
 
 import httpx
 
@@ -122,20 +123,24 @@ def map_status(status_code: int, payload: Any, headers: Any = None) -> CloudErro
     if status == 402:
         estimate = _number(data.get("estimate"))
         balance = _number(data.get("balance"))
-        text = MSG_INSUFFICIENT + "，请在「我的 → NOVAI 积分」充值后重试"
-        if estimate is not None and balance is not None:
-            text = "%s：本次需要 %s 积分，当前余额 %s 积分" % (
-                MSG_INSUFFICIENT, _trim(estimate), _trim(balance))
-        elif estimate is not None:
-            text = "%s：本次需要 %s 积分" % (MSG_INSUFFICIENT, _trim(estimate))
-        elif balance is not None:
-            text = "%s：当前余额 %s 积分，请充值后重试" % (MSG_INSUFFICIENT, _trim(balance))
+        if upstream_text:
+            text = upstream_text
+        else:
+            text = MSG_INSUFFICIENT + "，请在「我的 → NOVAI 积分」充值后重试"
+            if estimate is not None and balance is not None:
+                text = "%s：本次需要 %s 积分，当前余额 %s 积分" % (
+                    MSG_INSUFFICIENT, _trim(estimate), _trim(balance))
+            elif estimate is not None:
+                text = "%s：本次需要 %s 积分" % (MSG_INSUFFICIENT, _trim(estimate))
+            elif balance is not None:
+                text = "%s：当前余额 %s 积分，请充值后重试" % (MSG_INSUFFICIENT, _trim(balance))
         extra: Dict[str, Any] = {"recharge_required": True}
         if estimate is not None:
             extra["estimate"] = estimate
         if balance is not None:
             extra["balance"] = balance
-        return CloudError(402, "INSUFFICIENT_CREDITS", text, extra)
+        code = str(data.get("code") or "INSUFFICIENT_CREDITS")
+        return CloudError(402, code, text, extra)
     if status == 429:
         retry_after = _number(data.get("retry_after"))
         if retry_after is None and headers is not None:
@@ -236,4 +241,15 @@ async def recharge_packs(token: str) -> Dict[str, Any]:
 
 async def recharge(token: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     return await _request("POST", "/checkout", body=dict(payload or {}), token=token,
+                          prefix=RECHARGE_PREFIX, error_mapper=recharge_error)
+
+
+async def recharge_orders(token: str, limit: Any = 50) -> Dict[str, Any]:
+    return await _request("GET", "/orders", params={"limit": _limit(limit)}, token=token,
+                          prefix=RECHARGE_PREFIX, error_mapper=recharge_error)
+
+
+async def recharge_order(token: str, order_id: str) -> Dict[str, Any]:
+    safe_id = url_quote(str(order_id or "").strip(), safe="")
+    return await _request("GET", "/orders/" + safe_id, token=token,
                           prefix=RECHARGE_PREFIX, error_mapper=recharge_error)

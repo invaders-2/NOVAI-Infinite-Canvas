@@ -3,12 +3,16 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
 import NvLogo from '../components/NvLogo.vue';
 import GooeyNav from './GooeyNav.vue';
-import { state, t } from '../lib/store.js';
+import { state, t, openCloudLogin, openRechargePage } from '../lib/store.js';
 import { navigate, closeCanvas } from '../lib/bridge.js';
 import { pyApi, getGeneralSettings } from '../lib/env.js';
+import { cloud, loadCharges, loadCloud } from '../lib/cloud.js';
+import {
+    debtLineMessage, formatApproxUsd, formatCredits, isRefundedCharge,
+} from '../lib/cloudHelpers.js';
 
 // 2026-11 重做：侧栏下线，主导航放进标题栏正中（首页 / 画布 / 素材库 / 应用市场 / 我的）
-// 账户拆成两块：身份资料进「我的」页，主题 / 设置留在标题栏右上角
+// 账户拆成两块：身份资料进「我的」页，主题 / 积分 / 设置留在标题栏右上角
 const NAV = [
     { id: 'home', i18n: 'nav.home', label: '首页', icon: 'home' },
     { id: 'canvas', i18n: 'nav.canvas', label: '画布', icon: 'canvas' },
@@ -38,8 +42,93 @@ function toggleTheme() {
     document.documentElement.classList.toggle('theme-dark', next === 'dark');
 }
 function openSettings() {
+    closeCreditPop();
     state.settingsTab = 'general';
     state.settingsOpen = true;
+}
+
+/* ── 标题栏硬币按钮 + 余额浮层 ── */
+const creditPopOpen = ref(false);
+const creditPopPinned = ref(false);
+const creditWrapRef = ref(null);
+let hoverCloseTimer = 0;
+
+const debtMessage = computed(() => debtLineMessage(cloud));
+const hasWarnDot = computed(() => {
+    if (!cloud.loggedIn) return false;
+    if (debtMessage.value) return true;
+    return cloud.mode === 'credits' && cloud.balance !== null && Number(cloud.balance) <= 0;
+});
+const isNegative = computed(() => cloud.loggedIn && cloud.balance !== null && Number(cloud.balance) < 0);
+const balanceText = computed(() => (cloud.balance === null ? '—' : formatCredits(cloud.balance)));
+const usdText = computed(() => formatApproxUsd(cloud.balance, cloud.usdPerCredit));
+const monthUsedText = computed(() => formatCredits(cloud.monthUsedCredits || 0));
+const recentCharges = computed(() => (cloud.charges || []).slice(0, 2));
+
+function shortTime(ts) {
+    if (!ts) return '';
+    const d = new Date(Number(ts) * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function shortCost(item) {
+    const n = Number(item && item.credits) || 0;
+    return n > 0 ? '−' + formatCredits(n) + ' 积分' : '—';
+}
+
+function clearHoverTimer() {
+    if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = 0; }
+}
+function openCreditPop(pinned = false) {
+    clearHoverTimer();
+    creditPopOpen.value = true;
+    if (pinned) creditPopPinned.value = true;
+    if (!cloud.loaded && !cloud.loading) {
+        loadCloud().then(() => { if (cloud.loggedIn && !cloud.charges.length) loadCharges(); });
+    } else if (cloud.loggedIn && !cloud.charges.length && !cloud.chargesLoading) {
+        loadCharges();
+    }
+}
+function closeCreditPop() {
+    clearHoverTimer();
+    creditPopOpen.value = false;
+    creditPopPinned.value = false;
+}
+function onCreditEnter() {
+    clearHoverTimer();
+    openCreditPop(false);
+}
+function onCreditLeave() {
+    if (creditPopPinned.value) return;
+    clearHoverTimer();
+    hoverCloseTimer = setTimeout(() => { creditPopOpen.value = false; }, 200);
+}
+function onCreditClick() {
+    if (creditPopOpen.value && creditPopPinned.value) {
+        closeCreditPop();
+    } else {
+        openCreditPop(true);
+    }
+}
+function goRecharge(section = 'packs') {
+    closeCreditPop();
+    openRechargePage(section);
+}
+function goLogin() {
+    closeCreditPop();
+    openCloudLogin();
+}
+function onDocPointerDown(e) {
+    if (!creditPopOpen.value) return;
+    const el = creditWrapRef.value;
+    if (el && el.contains(e.target)) return;
+    closeCreditPop();
+}
+function onDocKeydown(e) {
+    if (e.key === 'Escape' && creditPopOpen.value) {
+        closeCreditPop();
+    }
 }
 
 function call(name, ...args) { const a = pyApi(); if (a && typeof a[name] === 'function') { try { a[name](...args); } catch (e) {} } }
@@ -51,7 +140,7 @@ function closeWindow() {
 // pywebview 下 -webkit-app-region 不生效：mousedown 走原生桥拖窗口
 function dragStart(e) {
     if (e.button !== 0) return;
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button, .tb-pop')) return;
     // macOS 红绿灯区域留给原生按钮（与 launcher.py 灯位常数一致）
     if (state.desktop === 'mac' && e.clientX >= 1 && e.clientX <= 65 && e.clientY >= 14 && e.clientY <= 38) return;
     const a = pyApi();
@@ -82,8 +171,19 @@ function onMove(e) {
     if (!raf) { raf = true; requestAnimationFrame(() => { raf = false; call('update_frameless_resize', dx, dy); }); }
 }
 function onUp() { if (!resizing.value) return; resizing.value = ''; call('end_frameless_resize'); }
-onMounted(() => { window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp); });
-onBeforeUnmount(() => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); });
+onMounted(() => {
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+    window.addEventListener('keydown', onDocKeydown);
+});
+onBeforeUnmount(() => {
+    clearHoverTimer();
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    document.removeEventListener('pointerdown', onDocPointerDown, true);
+    window.removeEventListener('keydown', onDocKeydown);
+});
 const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 </script>
 
@@ -99,11 +199,54 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
                 <button type="button" class="tb-btn close" title="关闭" @click="closeWindow"><NvIcon name="x" /></button>
             </template>
         </div>
-        <!-- 2026-11：主题 / 设置回到标题栏右上角（Windows 让开窗口按钮，mac 贴右侧，网页版留 16px） -->
+        <!-- 主题 / 积分 / 设置：标题栏右上角（Windows 让开窗口按钮，mac 贴右侧，网页版留 16px） -->
         <div class="tb-right">
             <button type="button" class="tb-btn" :title="state.theme === 'dark' ? '切换浅色' : '切换深色'" :aria-label="state.theme === 'dark' ? '切换浅色' : '切换深色'" @click="toggleTheme">
                 <NvIcon :name="state.theme === 'dark' ? 'moon' : 'sun'" />
             </button>
+            <div ref="creditWrapRef" class="tb-credit-wrap" @mouseenter="onCreditEnter" @mouseleave="onCreditLeave">
+                <button type="button" class="tb-btn tb-credit-btn" :class="{ 'is-open': creditPopOpen }"
+                    title="NOVAI 积分" aria-label="NOVAI 积分" :aria-expanded="creditPopOpen"
+                    @click="onCreditClick">
+                    <NvIcon name="coins" />
+                    <i v-if="hasWarnDot" class="tb-warn-dot" aria-hidden="true"></i>
+                </button>
+                <Transition name="tb-pop">
+                    <div v-if="creditPopOpen" class="tb-pop" role="dialog" aria-label="NOVAI 积分余额">
+                        <div class="tb-pop-eyebrow">NOVAI 积分</div>
+
+                        <template v-if="cloud.loggedIn">
+                            <p v-if="debtMessage" class="tb-pop-debt" role="alert">{{ debtMessage }}</p>
+                            <div class="tb-pop-bal">
+                                <b class="tb-pop-num mono" :class="{ neg: isNegative }">{{ balanceText }}</b>
+                                <span class="tb-pop-unit">积分</span>
+                                <em v-if="usdText" class="tb-pop-usd mono">{{ usdText }}</em>
+                            </div>
+                            <p class="tb-pop-sub">本月已用 {{ monthUsedText }} 积分</p>
+
+                            <ul v-if="recentCharges.length" class="tb-pop-list">
+                                <li v-for="item in recentCharges" :key="item.id || (item.model + '-' + item.createdAt)"
+                                    class="tb-pop-item" :class="{ refunded: isRefundedCharge(item) }">
+                                    <span class="tb-pop-model mono">{{ item.model || '生成' }}</span>
+                                    <span class="tb-pop-meta mono">{{ shortCost(item) }}<template v-if="shortTime(item.createdAt)"> · {{ shortTime(item.createdAt) }}</template></span>
+                                </li>
+                            </ul>
+
+                            <button type="button" class="tb-pop-cta" @click="goRecharge('packs')">去充值</button>
+                            <div class="tb-pop-foot">
+                                <button type="button" class="tb-pop-link" @click="goRecharge('billing')">账单</button>
+                                <span class="tb-pop-sep" aria-hidden="true">·</span>
+                                <button type="button" class="tb-pop-link" @click="goRecharge('help')">帮助</button>
+                            </div>
+                        </template>
+
+                        <template v-else>
+                            <p class="tb-pop-guest">未登录 · 当前使用自带 Key</p>
+                            <button type="button" class="tb-pop-cta" @click="goLogin">登录</button>
+                        </template>
+                    </div>
+                </Transition>
+            </div>
             <button type="button" class="tb-btn" title="设置" aria-label="设置" @click="openSettings"><NvIcon name="settings" /></button>
         </div>
     </header>
@@ -123,18 +266,71 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 .tb-brand :deep(svg) { width: 18px; height: 18px; }
 /* 主导航搬进 GooeyNav.vue（液体胶囊层 + 导航项都在那边） */
 .tb-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
-/* 主题 / 设置：垂直居中在 --tbh 里，Windows 右移 120px 让开最小化 / 最大化 / 关闭 */
+/* 主题 / 积分 / 设置：垂直居中在 --tbh 里，Windows 右移 120px 让开最小化 / 最大化 / 关闭 */
 .tb-right { position: absolute; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 2px; z-index: 4; -webkit-app-region: no-drag; }
 .tb.is-mac .tb-right { right: 14px; }
 .tb.is-windows .tb-right { right: 120px; }
 .tb.is-web .tb-right { right: 16px; }
-.tb-btn { width: 30px; height: 30px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-3); display: flex; align-items: center; justify-content: center; cursor: pointer;
+.tb-btn { position: relative; width: 30px; height: 30px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-3); display: flex; align-items: center; justify-content: center; cursor: pointer;
     transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), transform var(--duration-instant); }
 .tb-btn .nv-i { width: 15px; height: 15px; }
-.tb-btn:hover { background: var(--fill-1); color: var(--ink); }
+.tb-btn:hover, .tb-btn.is-open { background: var(--fill-1); color: var(--ink); }
 .tb-btn:active { transform: scale(.94); }
 .tb-btn.close:hover { background: var(--danger); color: #fff; }
 .tb-gap { width: 8px; }
+
+/* 积分硬币按钮 + 磨砂余额浮层 */
+.tb-credit-wrap { position: relative; display: flex; align-items: center; }
+.tb-warn-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); pointer-events: none; }
+.tb-pop {
+    position: absolute; top: calc(100% + 10px); right: -32px; z-index: 70;
+    width: min(292px, calc(100vw - 28px)); padding: 18px; border: 0; border-radius: 24px;
+    background: var(--glass-strong); backdrop-filter: var(--material-thick); -webkit-backdrop-filter: var(--material-thick);
+    box-shadow: var(--shadow-dialog); color: var(--ink);
+    display: flex; flex-direction: column; gap: 10px;
+    transform-origin: top right; user-select: text; -webkit-user-select: text;
+}
+.tb-pop-eyebrow { font: 500 12px/16px var(--font-sans); color: var(--ink-3); }
+.tb-pop-debt { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--danger); }
+.tb-pop-bal { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.tb-pop-num { font: 600 28px/32px var(--font-mono); letter-spacing: -0.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.tb-pop-num.neg { color: var(--danger); }
+.tb-pop-unit { font: 500 12px/16px var(--font-sans); color: var(--ink-3); }
+.tb-pop-usd { font: 400 12px/16px var(--font-mono); font-style: normal; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+.tb-pop-sub { margin: -4px 0 2px; font: 400 12px/16px var(--font-sans); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.tb-pop-guest { margin: 2px 0 4px; font: 400 13px/20px var(--font-sans); color: var(--ink-2); }
+.tb-pop-list { list-style: none; margin: 2px 0 4px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tb-pop-item { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font: 400 12px/16px var(--font-sans); }
+.tb-pop-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); min-width: 0; }
+.tb-pop-meta { flex: none; color: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tb-pop-item.refunded .tb-pop-meta { color: var(--ink-4); text-decoration: line-through; }
+.tb-pop-cta {
+    width: 100%; height: 36px; border: 0; border-radius: var(--radius-pill);
+    background: var(--accent); color: var(--on-accent);
+    font: 500 13px/1 var(--font-sans); cursor: pointer;
+    transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-instant) var(--ease-out);
+}
+.tb-pop-cta:hover { opacity: 0.9; }
+.tb-pop-cta:active { transform: scale(0.98); }
+.tb-pop-cta:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+.tb-pop-foot { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 2px; }
+.tb-pop-link {
+    border: 0; background: none; padding: 2px 4px; color: var(--ink-3);
+    font: 500 12px/16px var(--font-sans); cursor: pointer;
+    transition: color var(--duration-fast) var(--ease-out);
+}
+.tb-pop-link:hover { color: var(--ink); }
+.tb-pop-sep { color: var(--ink-4); font-size: 12px; }
+
+.tb-pop-enter-active { transition: opacity 180ms var(--ease-out), transform 200ms var(--ease-out); }
+.tb-pop-leave-active { transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out); }
+.tb-pop-enter-from, .tb-pop-leave-to { opacity: 0; transform: translateY(-6px) scale(0.98); }
+
+@media (prefers-reduced-motion: reduce) {
+    .tb-pop-enter-active, .tb-pop-leave-active { transition: opacity 120ms var(--ease-out); }
+    .tb-pop-enter-from, .tb-pop-leave-to { transform: none; }
+}
+
 /* 窄窗口：导航只留图标 */
 @media (max-width: 760px) { .tb-brand span { display: none; } }
 .rs { position: fixed; z-index: 2090; }

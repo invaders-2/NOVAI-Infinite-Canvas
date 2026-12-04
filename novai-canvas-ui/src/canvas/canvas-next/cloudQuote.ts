@@ -7,6 +7,10 @@ const TIMEOUT_MS = 3000;
 
 const cache = new Map<string, number | null>();
 
+export function clearCreditsQuoteCache() {
+  cache.clear();
+}
+
 export type QuoteParams = { size?: string; n?: number; duration?: number; quality?: string };
 
 /** provider::model → 模型名；网关按模型估价，provider 段不需要 */

@@ -87,6 +87,11 @@ function readableMessage(err: unknown, raw: unknown): string {
 export function nodeError(err: unknown): { err: string; errCode?: string } {
   const raw = err instanceof Error ? err.message : err;
   const code = err instanceof GenError ? err.code : errorCode(raw);
+  // 402 积分/余额/暂停类错误：网关已给出明确可读原因，必须原样透传给用户，禁止被本地兜底文案覆盖
+  if (err instanceof GenError && code === "HTTP_402") {
+    const rawMsg = clean(raw);
+    if (rawMsg) return { err: rawMsg, errCode: code };
+  }
   const byCode = errorTextFor(code);
   // 码表里没有这个码时，再看消息串能不能认出网络/限流这类具体原因（原始码仍然照旧保留）
   const byMsg = byCode === FALLBACK_TEXT ? errorTextFor(errorCode(raw)) : byCode;

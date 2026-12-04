@@ -13,6 +13,7 @@ import { GenError, type CanvasTask, type GenInput, type GenRequest } from "./bac
 import { fitMediaBox, isAdaptiveRatio, ratioOf, refitNodeBox } from "./mediaFit";
 import { batchSourceSize, sourceBoxInDoc, sourceSizeForTier, wantedRatio } from "./originalRatio";
 import { applyElements, elementInputs, referenceInputs } from "./elements";
+import { cloudGenerationBlockReason, getCloudAccount, notifyParentCloudUpdated, refreshCloudAccount } from "./cloudState";
 import { nodeError } from "./errorText";
 import { excludeSelfRefsFlag, filterSelfRefs } from "./agent/selfRefs";
 import { autoSelfUrl, materialUrlOf, mentionedIds, plainPrompt, remapMention, replaceSourceInput, resolveMentions, selfSourceOf, sourceIdOf, sourceInputsOf, unmentionedInputs, type SentRef } from "./mentions";
@@ -283,6 +284,8 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
   if (store.state.runtime[id]) return false;
   const doc = store.state.doc;
   if (!store.backend.available()) { store.toast("未连接桌面后端，无法生成"); return false; }
+  const cloudBlock = cloudGenerationBlockReason(getCloudAccount());
+  if (cloudBlock) { store.toast(cloudBlock); return false; }
   const m = store.modelOf(node);
   if (!m) { store.toast(`还没有可用的${node.kind === "text" ? "文本" : node.kind === "image" ? "图片" : node.kind === "video" ? "视频" : "音频"}模型，请在设置 › 模型里添加`); return false; }
   const g = genOf(node);
@@ -432,7 +435,10 @@ async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, la
       if (Object.keys(patch).length) store.patchGen(id, patch);
     }
     store.logRun({ node: id, title: label || genOf(node).title, type: node.kind as GenKind, model: req.model.name, status: stopped ? "stopped" : "error", secs: Math.round((performance.now() - t0) / 1000), error: errCode ? errCode + " " + msg : msg });
+    if (errCode === "HTTP_402" && msg) store.toast(msg);
     return false;
+  } finally {
+    void refreshCloudAccount().then(() => notifyParentCloudUpdated());
   }
 }
 

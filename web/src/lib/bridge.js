@@ -3,7 +3,7 @@
 //               providers-changed / workflows-changed / comfy-instances-changed（设置变更转发）
 //               cloud_status / canvas_updated（发给当前页）/ asset_library_updated（发给所有页）
 //   页面 → 外壳：navigate {route, canvasId?} / settings-iframe-overlay {open}
-import { state, PAGE_IDS, rememberActive } from './store.js';
+import { state, PAGE_IDS, rememberActive, openCloudLogin, openRechargePage } from './store.js';
 
 const listeners = { overlay: [] };
 export function onSettingsOverlay(fn) { listeners.overlay.push(fn); }
@@ -157,6 +157,20 @@ function onMessage(event) {
     // 画布首次挂载后要顶部安全区（mac 红绿灯 / Windows 右上三键）
     if (d.type === 'novai:canvas-chrome-request') {
         replyCanvasChrome(event.source);
+        return;
+    }
+    // 画布右上角余额弹层触发独立充值页 / 登录门槛 / 云状态刷新
+    if (d.type === 'novai:open-recharge') {
+        const sec = typeof d.section === 'string' ? d.section : (typeof d.tab === 'string' ? d.tab : 'packs');
+        openRechargePage(sec);
+        return;
+    }
+    if (d.type === 'novai:open-cloud-login') {
+        openCloudLogin();
+        return;
+    }
+    if (d.type === 'novai:cloud-updated') {
+        try { window.dispatchEvent(new CustomEvent('novai:cloud-external-updated')); } catch (e) {}
         return;
     }
     forwardStudioApiChange(d);

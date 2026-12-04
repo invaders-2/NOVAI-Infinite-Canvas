@@ -37,6 +37,7 @@ import { displaySrc } from "../stack";
 import { OptCards, normRatio, ratioShape } from "./OptCards";
 import { OptimizeButton } from "./OptimizeButton";
 import { creditsQuote, quoteModelOf, type QuoteParams } from "../cloudQuote";
+import { cloudGenerationBlockReason, setActiveQuote, useCloudAccount } from "../cloudState";
 import { DurationSlider } from "./DurationSlider";
 import { EffortSlider } from "./EffortSlider";
 import { useEditorState } from "./editors/registry";
@@ -530,8 +531,10 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     warns.push(`webpage（网页长图）暂不支持参考图，后端会直接报错：改成「电商长图」或去掉 ${imgIns.length} 张参考图。`);
   }
 
+  const { account: cloudAccount } = useCloudAccount();
+  const cloudBlockReason = cloudGenerationBlockReason(cloudAccount);
   const set = (patch: Partial<typeof p>) => store.patchGen(node.id, (gg) => ({ params: { ...gg.params, ...patch } as typeof p }));
-  const send = () => { commitPrompt(draft); if (beforeSend && !beforeSend()) return; if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return; runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); }); };
+  const send = () => { if (cloudBlockReason) { store.toast(cloudBlockReason); return; } commitPrompt(draft); if (beforeSend && !beforeSend()) return; if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return; runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); }); };
   const est = m ? (kind === "image" ? `约 ${m.secs * ((p as ImageParams).count || 1)}s` : `约 ${m.secs}s`) : "";
   // NOVAI 积分：只在网关回得出预估时才显示（自带 Key / 未登录 / 拿不到价 → 整块隐藏）
   const quoteInput = (() => {
@@ -663,6 +666,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       {tables.length ? <BatchPanel node={node} /> : null}
       {draftActive(vp, m) ? <div className="gp-note" data-draft-note role="note"><Icon name="video" size="s" /><span>{["草稿 " + draftResolution(m) + " · 成片可选 " + (draftFinalResolutions(m).join(" 或 ") || "（未声明）") + (draftExpiresDays(m) ? " · 草稿 " + draftExpiresDays(m) + " 天有效" : " · 草稿有效期以服务端为准") + "；草稿出片后在节点上点「出成片」选档位", "其它分辨率已禁用（草稿阶段固定该档）"].join("；")}</span></div> : null}
       {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
+      {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
     {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
       {preview ? <div className="gp-prev"><pre>{JSON.stringify(previewOf(ctl, node), null, 2)}</pre></div> : null}
       <div className="vp-foot">
@@ -683,10 +687,11 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         {promptOnly ? null : <button className={"vp-audio tipT" + (vp.sound ? " on" : "")} data-p="vaudio" data-tip={vp.sound ? "音频：开" : "音频：关"} disabled={busy || !m?.audio} onClick={() => set({ sound: !vp.sound })}><Icon name="audio" size="s" /></button>}
         <button className="vp-audio" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => togglePromptPresets(ctl, node.id, e.currentTarget)}><AiContentGeneratorIcon size={14} /></button>
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="vp-audio opt" />
+        {quoteInput ? <CreditsQuote kind={quoteInput.kind} model={quoteInput.model} params={quoteInput.params} /> : null}
         {promptOnly ? null : <button className="vp-times tnum" data-p="vtimes" disabled={busy || !m || (m.times || [1]).length < 2} onClick={(e) => paramPop(ctl, node, "vtimes", e.currentTarget)}>{videoTimesLabel(vp.times)}</button>}
         {run
           ? <button className="vp-send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
-          : <button className="vp-send" data-p="send" title={"生成 " + keyHint("promptSend")} onClick={send}><AnimatedSendIcon size={16} /></button>}
+          : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={16} /></button>}
       </div>
     </>;
   }
@@ -776,6 +781,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     <PromptEditor node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? () => slashMenu(document.getElementById("gpPrompt") as HTMLElement) : undefined} />
     {tables.length ? <BatchPanel node={node} /> : null}
     {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
+    {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
     {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
     {preview ? <div className="gp-prev"><pre>{JSON.stringify(previewOf(ctl, node), null, 2)}</pre></div> : null}
     <div className="gp-foot">
@@ -789,7 +795,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         {/* 没配模型时 est 为空：不渲染空药丸（否则看起来像没渲染完），也不占位 */}
         {est ? <span className="est tnum" title="预计耗时">{est}{m?.local ? " · 本机" : ""}</span> : null}
         {run ? <button className="send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
-          : <button className="send" data-p="send" title={"生成 " + keyHint("promptSend")} onClick={send}><AnimatedSendIcon size={16} /></button>}
+          : <button className="send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={16} /></button>}
       </div>
     </div>
     {kind === "image" && camOpen ? <CamLayer node={node} anchor={camRef.current} onClose={() => setCamOpen(false)} /> : null}
@@ -1890,15 +1896,24 @@ export const PROMPT_SHORTCUTS: PromptShortcut[] = [
 /* ---------------- NOVAI 积分：生成按钮旁的预估积分 ---------------- */
 /** 拿不到价（自带 Key / 未登录 / 网关没回）就什么都不渲染——不显示 0，也不占位。 */
 function CreditsQuote({ kind, model, params }: { kind: string; model: string; params: QuoteParams }) {
+  const { account } = useCloudAccount();
   const [credits, setCredits] = useState<number | null>(null);
   const key = JSON.stringify(params || {});
   useEffect(() => {
     let alive = true;
     const timer = window.setTimeout(() => {
-      creditsQuote(kind, model, params).then((value) => { if (alive) setCredits(value); });
+      creditsQuote(kind, model, params).then((value) => {
+        if (!alive) return;
+        setCredits(value);
+        setActiveQuote(value);
+      });
     }, 320);
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [kind, model, key]);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      setActiveQuote(null);
+    };
+  }, [kind, model, key, account.loggedIn, account.mode]);
   if (credits === null) return null;
   return <span className="gp-quote" data-credits={credits} title={`按当前参数预估 ${credits} 积分，以实际结算为准`}>≈ {credits} 积分</span>;
 }

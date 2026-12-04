@@ -40,6 +40,9 @@ export const state = reactive({
     lang: (window.StudioI18n && window.StudioI18n.lang && window.StudioI18n.lang()) || 'zh',
     settingsOpen: false,
     settingsTab: 'general',
+    cloudLoginOpen: false,
+    rechargeOpen: false,
+    rechargeSection: 'packs',  // 'packs' | 'billing' | 'help'
     desktop: '',            // '' 网页 | 'windows' 无边框 | 'mac' 原生透明标题栏
     // 社区（局域网版）：发布弹窗请求 / 待打开的作品 / 发布克隆后的刷新标记
     communityPublish: null,  // { kind: 'canvas'|'skill'|'prompt', sourceId, itemId, title }
@@ -85,6 +88,15 @@ export function closeCommunityDetail() { state.communityItem = ''; }
 export function openCommunityAuthor(itemId) { state.communityAuthor = String(itemId || ''); }
 export function closeCommunityAuthor() { state.communityAuthor = ''; }
 export function bumpCommunity() { state.communityRefresh += 1; }
+
+// ── NOVAI 云账号登录门槛 & 独立充值页 ──
+export function openCloudLogin() { state.cloudLoginOpen = true; }
+export function closeCloudLogin() { state.cloudLoginOpen = false; }
+export function openRechargePage(section = 'packs') {
+    state.rechargeSection = section === 'billing' || section === 'help' ? section : 'packs';
+    state.rechargeOpen = true;
+}
+export function closeRechargePage() { state.rechargeOpen = false; }
 
 export function t(key, fallback) {
     void state.lang; // 让模板对语言切换有反应

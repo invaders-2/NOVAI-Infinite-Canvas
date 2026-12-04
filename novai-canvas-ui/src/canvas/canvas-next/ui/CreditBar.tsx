@@ -1,0 +1,207 @@
+/**
+ * 画布右上角 NOVAI 积分入口与磨砂浮层（对标 design/canvas.html）。
+ * 6 种状态：normal / low / arrears / dispute / guest / byok。
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  computeCreditViewState,
+  formatApproxUsd,
+  formatChargeTime,
+  formatCredits,
+  openShellLogin,
+  openShellRecharge,
+  refreshCloudAccount,
+  switchToCreditsMode,
+  useCloudAccount,
+} from "../cloudState";
+import { closePop } from "./overlay";
+
+function CoinIcon() {
+  return (
+    <svg className="i cn-credit-coin" viewBox="0 0 24 24" aria-hidden="true">
+      <ellipse cx="12" cy="7" rx="6.5" ry="2.8" />
+      <path d="M5.5 7v4.9c0 1.55 2.91 2.8 6.5 2.8s6.5-1.25 6.5-2.8V7" />
+      <path d="M5.5 11.9v4.9c0 1.55 2.91 2.8 6.5 2.8s6.5-1.25 6.5-2.8v-4.9" />
+    </svg>
+  );
+}
+
+export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
+  const { account, activeQuote } = useCloudAccount();
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+
+  const viewState = computeCreditViewState(account, activeQuote);
+  const isGuest = viewState === "guest";
+  const isByok = viewState === "byok";
+  const isPausedState = viewState === "arrears" || viewState === "dispute";
+  const isLow = viewState === "low";
+  const tip = isGuest ? "登录 NOVAI" : isByok ? "自带 Key" : "NOVAI 积分";
+
+  const close = useCallback(() => setOpen(false), []);
+
+  const toggle = useCallback(() => {
+    closePop();
+    setOpen((prev) => {
+      const next = !prev;
+      if (next) void refreshCloudAccount();
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (btnRef.current?.contains(target) || popRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  const handleSwitchToCredits = async () => {
+    const ok = await switchToCreditsMode();
+    if (ok) {
+      onToast?.("已切到 NOVAI 积分");
+      setOpen(false);
+    } else {
+      onToast?.("切换失败，请稍后重试");
+    }
+  };
+
+  const portalHost = btnRef.current?.closest(".cn-root") ?? null;
+
+  const arrearsNote =
+    viewState === "dispute"
+      ? "账户有拒付，请联系 NOVAI"
+      : account.balance < 0
+        ? `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@novai.club`
+        : "账户已暂停生成，请联系 support@novai.club";
+
+  const popover = (
+    <div
+      ref={popRef}
+      id="creditPop"
+      className={"cn-credit-pop" + (open ? " is-open" : "")}
+      data-credit-state={viewState}
+      role="dialog"
+      aria-label="NOVAI 积分"
+      aria-hidden={!open}
+    >
+      <h3>NOVAI 积分</h3>
+
+      {isGuest ? (
+        <>
+          <p className="cn-credit-sub">未登录 · 当前使用自带 Key</p>
+          <button
+            type="button"
+            className="cn-credit-cta"
+            onClick={() => {
+              close();
+              openShellLogin();
+            }}
+          >
+            登录 NOVAI
+          </button>
+        </>
+      ) : isByok ? (
+        <>
+          <p className="cn-credit-sub">当前使用自带 Key</p>
+          <button
+            type="button"
+            className="cn-credit-cta"
+            disabled={account.switching}
+            onClick={() => void handleSwitchToCredits()}
+          >
+            {account.switching ? "切换中…" : "切到 NOVAI 积分"}
+          </button>
+        </>
+      ) : (
+        <>
+          {isPausedState ? <div className="cn-credit-note">{arrearsNote}</div> : null}
+
+          <div className={"cn-credit-bal" + (isPausedState ? " neg" : "")}>
+            <b className="tnum">{formatCredits(account.balance)}</b>
+            <span>积分</span>
+            {!isPausedState ? <em className="tnum">{formatApproxUsd(account.balance)}</em> : null}
+          </div>
+
+          {isLow ? (
+            <div className="cn-credit-low">
+              {account.balance <= 0 ? "余额不足，生成已暂停" : "余额偏低，建议充值"}
+            </div>
+          ) : null}
+
+          <div className="cn-credit-used tnum">本月已用 {formatCredits(account.monthUsed)}</div>
+
+          {account.charges.length > 0 ? (
+            <div className="cn-credit-list">
+              {account.charges.slice(0, 2).map((row) => (
+                <div key={row.id} className="cn-credit-row">
+                  <span className="cn-credit-model">{row.model}</span>
+                  <span className="cn-credit-meta tnum">
+                    <b className="cn-credit-amt">−{formatCredits(row.credits)}</b>
+                    {row.createdAt ? <i className="cn-credit-when">{formatChargeTime(row.createdAt)}</i> : null}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            className="cn-credit-cta"
+            onClick={() => {
+              close();
+              openShellRecharge("packs");
+            }}
+          >
+            去充值
+          </button>
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        id="usage"
+        type="button"
+        className={"ib tipB cn-credit-btn" + (open ? " is-open" : "")}
+        data-credit-state={viewState}
+        data-tip={tip}
+        aria-label={tip}
+        aria-expanded={open}
+        aria-controls="creditPop"
+        onClick={toggle}
+      >
+        {!isGuest && !isByok ? (
+          <>
+            <CoinIcon />
+            <span className="cn-credit-num tnum">{formatCredits(account.balance)}</span>
+            {isPausedState ? <span className="cn-credit-pause">已暂停生成</span> : null}
+            {isLow ? <i className="cn-credit-dot" aria-hidden="true" /> : null}
+          </>
+        ) : (
+          <span className={"cn-credit-word" + (isByok ? " is-key" : "")}>
+            {isByok ? "自带 Key" : "登录"}
+          </span>
+        )}
+      </button>
+      {portalHost ? createPortal(popover, portalHost) : null}
+    </>
+  );
+}
