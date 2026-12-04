@@ -7,7 +7,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { libraryNodeBox } from "../libraryAssets";
-import { useCtl, type Ctl } from "./ctx";
+import { genOf, outOf } from "../model";
+import { useCtl, useS, type Ctl } from "./ctx";
 import { Icon, type IconName } from "./Icon";
 import { NAS_ASSET_MIME, placeNasAssets, type NasAsset } from "./nasDrop";
 import "./nas-library.css";
@@ -90,6 +91,9 @@ type ImportResult = { ok?: boolean; url?: string; item?: LibraryItem };
 type AssetLibraryResponse = {
     library?: { libraries?: Array<{ categories?: Array<{ items?: LibraryItem[] }> }> };
 };
+type UploadFileResult = { ok?: boolean; name?: string; path?: string; original?: string; renamed?: boolean; error?: string; size?: number };
+type UploadResponse = { ok?: boolean; dir?: string; files?: UploadFileResult[]; detail?: unknown; message?: string };
+type UploadProgress = { total: number; percent: number };
 type TreeChild = { name: string; path: string };
 type TreeState = {
     expanded: Record<string, boolean>;
@@ -383,6 +387,51 @@ async function placeCopiedAsset(ctl: Ctl, entry: NasEntry, url: string, item: Li
     ctl.store.addNodes([node], [], { select: true });
 }
 
+const MIME_EXT: Record<string, string> = {
+    "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif",
+    "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "video/x-matroska": "mkv",
+    "audio/mpeg": "mp3", "audio/wav": "wav", "audio/ogg": "ogg", "audio/mp4": "m4a",
+};
+
+function uploadExtension(blob: Blob, url: string, kind: string): string {
+    const byType = MIME_EXT[String(blob.type || "").split(";")[0].trim().toLowerCase()];
+    if (byType) return byType;
+    const byUrl = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase();
+    return byUrl || (kind === "video" ? "mp4" : "png");
+}
+
+function uploadFileName(title: string, blob: Blob, url: string, kind: string): string {
+    const ext = uploadExtension(blob, url, kind);
+    const base = String(title || "画布素材")
+        .replace(/[\\/:*?"<>|]+/g, "_")
+        .replace(/\.[^.]+$/, "")
+        .trim()
+        .slice(0, 60) || "画布素材";
+    return base + "." + ext;
+}
+
+function uploadToNas(dir: string, files: File[], onProgress: (percent: number) => void): Promise<{ status: number; data: UploadResponse | null }> {
+    return new Promise((resolve, reject) => {
+        const form = new FormData();
+        form.append("dir", dir);
+        files.forEach((file) => form.append("files", file, file.name));
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/nas/upload");
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable && event.total > 0) onProgress(Math.round(event.loaded / event.total * 100));
+        };
+        xhr.onload = () => {
+            let data: UploadResponse | null = null;
+            try { data = JSON.parse(xhr.responseText || "{}") as UploadResponse; } catch { data = null; }
+            resolve({ status: xhr.status, data });
+        };
+        xhr.onerror = () => reject(fail("net", ERROR_TEXT.net));
+        xhr.onabort = () => reject(fail("error", "上传已取消"));
+        xhr.send(form);
+    });
+}
+
 /** 单张缩略图坏了只换它自己，不让整面墙出现破图 */
 function NasCard({ entry, selected, multi, showLocation, importState, onOpen, onToggle, onPlace, onImport, onDragStart }: {
     entry: NasEntry;
@@ -467,6 +516,8 @@ function NasCard({ entry, selected, multi, showLocation, importState, onOpen, on
 
 export function NasLibrary() {
     const ctl = useCtl();
+    const canvasSel = useS((state) => state.ui.sel);
+    const canvasNodes = useS((state) => state.doc.nodes);
     const [status, setStatus] = useState<NasStatus | null>(null);
     const [statusLoading, setStatusLoading] = useState(true);
     const [statusError, setStatusError] = useState("");
@@ -485,6 +536,8 @@ export function NasLibrary() {
     const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [importState, setImportState] = useState<Record<string, ImportState>>({});
+    const [uploading, setUploading] = useState<UploadProgress | null>(null);
+    const [dropActive, setDropActive] = useState(false);
     const [multi, setMulti] = useState(false);
     const [tree, setTree] = useState<TreeState>(() => ({ ...EMPTY_TREE, expanded: {}, loaded: {}, loading: {}, order: {} }));
     const [treeError, setTreeError] = useState("");
@@ -495,6 +548,9 @@ export function NasLibrary() {
     const lastPlaced = useRef<{ path: string; at: number } | null>(null);
     const importedRef = useRef<Record<string, string>>({});
     const importingRef = useRef<Set<string>>(new Set());
+    const uploadBusyRef = useRef(false);
+    const dragDepthRef = useRef(0);
+    const fileInputRef = useRef<HTMLInputElement>(null);
 
     const browse = useCallback(async (target: string) => {
         const seq = ++browseSeq.current;
@@ -734,6 +790,7 @@ export function NasLibrary() {
         () => (query.trim() ? searchEntries : entries).filter((entry) => selected.has(entry.path) && !isDir(entry)),
         [query, searchEntries, entries, selected],
     );
+    const pickedNodes = useMemo(() => canvasNodes.filter((node) => canvasSel.has(node.id)), [canvasNodes, canvasSel]);
 
     const startDrag = useCallback((event: ReactDragEvent<HTMLDivElement>, entry: NasEntry) => {
         const pool = selected.has(entry.path) && selected.size > 1
@@ -779,6 +836,8 @@ export function NasLibrary() {
     }, [loading, loadingMore, path, entries, total]);
 
     const root = status?.root || "";
+    const outsideRoot = !!path && !!root && !isUnderRootPath(path, root);
+    const canWrite = !!status?.enabled && status.reachable && status.writable && !!path && !outsideRoot;
     const treeRows = useMemo(() => {
         if (!root) return [] as Array<{ name: string; path: string; depth: number }>;
         const out: Array<{ name: string; path: string; depth: number }> = [];
@@ -791,17 +850,120 @@ export function NasLibrary() {
         return out;
     }, [root, tree]);
 
+    const uploadFiles = useCallback(async (files: File[]) => {
+        if (!files.length) return;
+        if (!canWrite) { ctl.store.toast("只读浏览，回到素材根再上传", 4200); return; }
+        if (uploadBusyRef.current) { ctl.store.toast("正在上传，请稍候", 3200); return; }
+        const dir = path;
+        uploadBusyRef.current = true;
+        setUploading({ total: files.length, percent: 0 });
+        try {
+            const { status, data } = await uploadToNas(dir, files, (percent) => {
+                setUploading((prev) => prev ? { ...prev, percent } : { total: files.length, percent });
+            });
+            if (status < 200 || status >= 300) {
+                const detail = data && (typeof data.detail === "string" ? data.detail : (data.detail as { message?: string } | undefined)?.message || data.message);
+                const kind = kindOfStatus(status);
+                throw fail(kind, typeof detail === "string" && detail ? detail : ERROR_TEXT[kind]);
+            }
+            const rows = Array.isArray(data?.files) ? data.files : [];
+            const failedRows = rows.filter((row) => row.ok === false);
+            const success = rows.length ? rows.filter((row) => row.ok !== false).length : files.length;
+            if (!success) throw fail("error", failedRows[0]?.error || "上传失败");
+            const renamed = rows.filter((row) => row.renamed === true
+                || (!!row.path && !!row.original && baseName(row.path) !== row.original)).length;
+            let message = "已上传 " + success + " 个文件到「" + (baseName(data?.dir || dir) || "当前目录") + "」";
+            if (renamed) message += "，" + renamed + " 个重名已自动改名";
+            if (failedRows.length) message += "，" + failedRows.length + " 个失败（" + (failedRows[0].error || "未知原因") + "）";
+            ctl.store.toast(message, failedRows.length ? 6000 : 4200);
+            await browse(dir);
+        } catch (err) {
+            ctl.store.toast("上传失败：" + messageOf(err), 6000);
+        } finally {
+            uploadBusyRef.current = false;
+            setUploading(null);
+        }
+    }, [browse, canWrite, ctl, path]);
+
+    const saveSelectedNodes = useCallback(async () => {
+        if (uploadBusyRef.current) { ctl.store.toast("正在上传，请稍候", 3200); return; }
+        if (!canWrite) { ctl.store.toast("只读浏览，回到素材根再上传", 4200); return; }
+        const files: File[] = [];
+        const failed: string[] = [];
+        for (const node of pickedNodes) {
+            if (node.kind !== "image" && node.kind !== "video") continue;
+            const output = outOf(node);
+            const url = String(output?.url || "");
+            const title = genOf(node).title || node.kind;
+            if (!url) { failed.push(title); continue; }
+            try {
+                const response = await fetch(url, { credentials: "same-origin" });
+                if (!response.ok) throw new Error("HTTP " + response.status);
+                const blob = await response.blob();
+                if (!blob.size) throw new Error("空文件");
+                const name = uploadFileName(title, blob, url, node.kind);
+                files.push(new File([blob], name, { type: blob.type || (node.kind === "video" ? "video/mp4" : "image/png") }));
+            } catch {
+                failed.push(title);
+            }
+        }
+        if (!files.length) {
+            ctl.store.toast(failed.length ? "读取选中素材失败：" + failed.slice(0, 3).join("、") : "选中的节点没有可上传的图片 / 视频", 6000);
+            return;
+        }
+        await uploadFiles(files);
+        if (failed.length) ctl.store.toast("有 " + failed.length + " 个节点读取失败：" + failed.slice(0, 3).join("、"), 6000);
+    }, [canWrite, ctl, pickedNodes, uploadFiles]);
+
+    const isFileDrag = (event: ReactDragEvent<HTMLDivElement>) => Array.from(event.dataTransfer?.types || []).includes("Files");
+    const onPaneDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
+        if (!isFileDrag(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dragDepthRef.current += 1;
+        setDropActive(true);
+    };
+    const onPaneDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+        if (!isFileDrag(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = canWrite ? "copy" : "none";
+    };
+    const onPaneDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+        if (!isFileDrag(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (!dragDepthRef.current) setDropActive(false);
+    };
+    const onPaneDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+        if (!isFileDrag(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dragDepthRef.current = 0;
+        setDropActive(false);
+        if (!canWrite) { ctl.store.toast("只读浏览，回到素材根再上传", 4200); return; }
+        const files = Array.from(event.dataTransfer?.files || []);
+        if (files.length) void uploadFiles(files);
+    };
+
     const list = query.trim() ? searchEntries : entries;
     const shownTotal = query.trim() ? searchTotal : total;
     const currentName = query.trim() ? "搜索结果" : baseName(path) || "素材";
     const canLoadMore = !query.trim() && entries.length < total;
-    const outsideRoot = !!path && !!root && !isUnderRootPath(path, root);
     const statusLabel = status ? (!status.enabled ? "未开启" : !status.reachable ? "离线" : outsideRoot ? "只读" : status.writable ? "可写" : "只读") : "未接入";
     const treeCrumb = crumbs.length ? crumbs : root ? [{ name: baseName(root) || "素材", path: root }] : [];
 
     if (statusLoading && !status) return <div className="lib-nas-pane" data-nas-pane><div className="lib-empty">正在连接网盘…</div></div>;
 
-    return <div className="lib-nas-pane" data-nas-pane>
+    return <div className={"lib-nas-pane" + (dropActive ? " drop" : "")} data-nas-pane data-nas-drop-zone
+        onDragEnter={onPaneDragEnter} onDragOver={onPaneDragOver} onDragLeave={onPaneDragLeave} onDrop={onPaneDrop}>
+        <input ref={fileInputRef} type="file" multiple hidden data-nas-file-input
+            onChange={(event) => {
+                const files = Array.from(event.target.files || []);
+                event.target.value = "";
+                if (files.length) void uploadFiles(files);
+            }} />
         {statusError ? <div className="lib-nas-state" data-nas-error>
             <Icon name="alert" size="s" />
             <span>{statusError}</span>
@@ -816,6 +978,10 @@ export function NasLibrary() {
                     onClick={() => { setMulti((on) => { const next = !on; if (!next) clearSelection(); return next; }); }}>
                     {multi ? "退出多选" : "多选"}
                 </button>
+                {canWrite ? <button type="button" className="ib" title="上传到当前目录" aria-label="上传到当前目录" data-nas-upload-btn
+                    disabled={!!uploading} onClick={() => fileInputRef.current?.click()}>
+                    <Icon name="upload" size="xs" />
+                </button> : null}
                 <button type="button" className="ib" title="刷新网盘" aria-label="刷新网盘" onClick={() => { if (path) void browse(path); else void connect(); }}>
                     <Icon name="history" size="xs" />
                 </button>
@@ -828,6 +994,19 @@ export function NasLibrary() {
                 {query ? <button className="ib" aria-label="清空搜索" onClick={() => setQuery("")}><Icon name="x" size="xs" /></button> : null}
             </div>
             <div className="lib-nas-scope" data-nas-search-scope>搜索范围：电商云盘 + 外包共享网盘</div>
+            {outsideRoot ? <div className="lib-nas-readonly" data-nas-readonly>
+                <Icon name="eye" size="xs" />只读浏览，回到素材根再上传
+            </div> : null}
+            {uploading ? <div className="lib-nas-upload" data-nas-upload-progress>
+                <div className="lib-nas-upload-txt"><span>正在上传 {uploading.total} 个文件…</span><em>{uploading.percent}%</em></div>
+                <i><b style={{ width: uploading.percent + "%" }} /></i>
+            </div> : null}
+            {canWrite && pickedNodes.length ? <div className="lib-nas-nodesave" data-nas-save-row>
+                <span>已选 {pickedNodes.length} 个画布节点</span>
+                <button type="button" className="btn solid" data-nas-save-nodes disabled={!!uploading} onClick={() => void saveSelectedNodes()}>
+                    {uploading ? "上传中…" : "存入网盘"}
+                </button>
+            </div> : null}
             {indexProgress?.running ? <div className="lib-nas-index" data-nas-index>
                 <span className="lib-nas-index-dot" aria-hidden="true" />
                 <span>正在建立搜索索引…</span>
@@ -903,5 +1082,10 @@ export function NasLibrary() {
                 {loadingMore ? "正在加载更多…" : "再加载 " + Math.min(PAGE, total - entries.length) + " 个"}
             </button> : null}
         </> : null}
+        {dropActive ? <div className={"lib-nas-dropmask" + (canWrite ? " ready" : " off")} data-nas-drop-mask>
+            <Icon name="upload" size="s" />
+            <b>{canWrite ? "松手上传到当前目录" : "只读浏览，回到素材根再上传"}</b>
+            <em>{canWrite ? "「" + (baseName(path) || "素材") + "」" : "外部目录只读"}</em>
+        </div> : null}
     </div>;
 }
