@@ -3294,12 +3294,20 @@ def _fetch_cloud_model_lists(token: str) -> Optional[Dict[str, Any]]:
     if not base:
         return None
     try:
-        response = httpx.get(
-            base.rstrip("/") + "/v1/account/models",
-            headers={"Authorization": "Bearer " + str(token or ""), "Accept": "application/json"},
-            timeout=2.5,
-        )
-        if response.status_code != 200:
+        response = None
+        # 某些机器的 NO_PROXY 带 [::1] 会让 httpx 解析代理失败：先按环境走，失败再直连重试一次。
+        for trust_env in (True, False):
+            try:
+                response = httpx.get(
+                    base.rstrip("/") + "/v1/account/models",
+                    headers={"Authorization": "Bearer " + str(token or ""), "Accept": "application/json"},
+                    timeout=2.5,
+                    trust_env=trust_env,
+                )
+                break
+            except Exception:
+                continue
+        if response is None or response.status_code != 200:
             return None
         data = response.json() or {}
         out: Dict[str, Any] = {}
