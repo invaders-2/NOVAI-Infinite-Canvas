@@ -71,6 +71,10 @@ async function copyPath() {
                     <div class="am-sech"><b>引用使用</b></div>
                     <div class="am-gp">拖到画布 = 引用节点：画布只记 source / nasPath / thumbUrl，网格走缩略图，用到原图时后端再按需取。</div>
                 </div>
+                <div v-if="N.entryDirSegments(item).length" class="am-sec">
+                    <div class="am-sech"><b>搜索位置</b></div>
+                    <div class="am-url">{{ N.entryLocation(item) }}</div>
+                </div>
                 <div v-if="folder" class="am-sec">
                     <div class="am-sech"><b>所在目录</b></div>
                     <div class="am-url">{{ folder }}</div>

@@ -6,6 +6,7 @@ import { ref, computed, onMounted } from 'vue';
 import NvIcon from '../../../components/NvIcon.vue';
 import AmTools from '../parts/AmTools.vue';
 import AssetCard from '../parts/AssetCard.vue';
+import MediaThumb from '../parts/MediaThumb.vue';
 import NasTree from './NasTree.vue';
 import NasDetail from './NasDetail.vue';
 import { ask, run } from '../lib/state.js';
@@ -28,7 +29,10 @@ const canPrev = computed(() => NAS.offset > 0);
 const canNext = computed(() => NAS.offset + NAS.limit < NAS.total);
 const currentName = computed(() => (isSearch.value ? `搜索「${NAS.query.trim()}」` : (NAS.crumbs.length ? NAS.crumbs[NAS.crumbs.length - 1].name : '素材')));
 const subtitle = computed(() => {
-    if (isSearch.value) return NAS.searching ? '正在搜索…' : `命中 ${NAS.searchTotal} 个文件`;
+    if (isSearch.value) {
+        if (NAS.searching) return '正在搜索…';
+        return `命中 ${NAS.searchTotal} 个文件` + (NAS.index.running ? ' · 索引建立中' : '');
+    }
     if (!NAS.status) return NAS.statusError || '网盘来源还没有接入';
     if (!NAS.status.enabled) return '当前版本未启用网盘来源';
     if (!NAS.status.reachable) return '网盘离线，暂时读不到素材';
@@ -53,7 +57,10 @@ const stateView = computed(() => {
 });
 // 空态分三种：真的空 / 只有子文件夹 / 搜索没命中。只有第一种才说「这个目录还是空的」
 const emptyView = computed(() => {
-    if (isSearch.value) return { kind: 'search', icon: 'search', title: '没有找到匹配的文件', desc: `网盘里没有名称匹配「${NAS.query.trim()}」的文件，换个关键词，或返回浏览。` };
+    if (isSearch.value) {
+        const indexing = NAS.index.running ? '索引还在建立，刚放进去的素材可能暂时搜不到。' : '';
+        return { kind: 'search', icon: 'search', title: '没有找到匹配的文件', desc: `网盘里没有名称匹配「${NAS.query.trim()}」的文件，换个关键词，或返回浏览。${indexing}` };
+    }
     if (dirEntries.value.length) {
         return {
             kind: 'dirs',
@@ -68,17 +75,18 @@ function openDir(dir) {
     if (!dir || !dir.path) return;
     run(N.browse(dir.path, 0), '打开文件夹失败');
 }
+// 元信息只放类型/大小/时间；搜索结果的位置在列表第二行单独显示
 function metaOf(entry) {
     const parts = [N.entryKindLabel(entry), N.entrySizeText(entry)].filter(Boolean);
-    if (isSearch.value) parts.push(N.baseName(parentOf(entry)));
     const date = shortDate(Number(entry.mtime || 0) * 1000);
     if (date && date !== '未知') parts.push(date);
     return parts.join(' · ');
 }
-function parentOf(entry) {
-    const path = String((entry && entry.path) || '');
-    const cut = path.lastIndexOf('/');
-    return cut > 0 ? path.slice(0, cut) : '';
+function locOf(entry) { return N.entryLocationSegments(entry); }
+function onSearchClick(entry, event) {
+    const id = N.entryId(entry);
+    if (NAS.multi) { N.toggleSelect(id); return; }
+    N.clickCard(id, event);
 }
 function importingOf(entry) { return NAS.importing[N.entryId(entry)] || ''; }
 function onPick(event) {
@@ -108,6 +116,14 @@ onMounted(() => { void N.ensureLoaded(); });
                     <span v-if="NAS.uploading" class="am-spin"></span><NvIcon v-else name="upload" />{{ NAS.uploading ? '上传中 ' + NAS.uploading.percent + '%' : '上传到此目录' }}
                 </button>
                 <AmTools />
+            </div>
+
+            <div class="am-searchhint">
+                <NvIcon name="search" />
+                <span>搜索范围：电商云盘 + 外包共享网盘</span>
+                <span v-if="NAS.index.running" class="idx">
+                    <span class="am-spin"></span>索引建立中{{ NAS.index.scanned ? `（已扫 ${NAS.index.scanned} 个文件）` : '' }}，结果可能还不全
+                </span>
             </div>
 
             <div class="am-crumbs-row">
@@ -176,6 +192,39 @@ onMounted(() => { void N.ensureLoaded(); });
                             <button type="button" class="nv-btn sm" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
                         </template>
                     </div>
+                </div>
+                <div v-else-if="isSearch" class="am-srlist">
+                    <article v-for="entry in files" :key="N.entryId(entry)" class="am-sritem"
+                             :class="{ act: detail && N.entryId(detail) === N.entryId(entry), pick: NAS.ids.has(N.entryId(entry)) }"
+                             :draggable="true" @dragstart="N.startDrag($event, N.entryId(entry))" @dragend="N.endDrag" @click="onSearchClick(entry, $event)">
+                        <span v-if="NAS.multi" class="am-srck" :class="{ on: NAS.ids.has(N.entryId(entry)) }">
+                            <NvIcon v-if="NAS.ids.has(N.entryId(entry))" name="check" />
+                        </span>
+                        <div class="am-cm am-srthumb">
+                            <MediaThumb :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :label="N.entryKindLabel(entry)" />
+                        </div>
+                        <div class="am-srmain">
+                            <div class="nm" :title="N.entryName(entry)">{{ N.entryName(entry) }}</div>
+                            <div class="am-srloc" :title="N.entryLocation(entry)">
+                                <NvIcon :name="N.entryShare(entry) ? 'cloud' : 'folder'" />
+                                <template v-for="(seg, index) in locOf(entry)" :key="index">
+                                    <span class="seg" :class="{ shr: index === 0 && N.entryShare(entry) }">{{ seg }}</span>
+                                    <span v-if="index < locOf(entry).length - 1" class="sep">/</span>
+                                </template>
+                            </div>
+                            <div class="am-srmeta">{{ metaOf(entry) }}</div>
+                        </div>
+                        <div class="am-sract">
+                            <button type="button" class="am-ib" :class="{ ok: importingOf(entry) === 'ok' }"
+                                    :title="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
+                                    :aria-label="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
+                                    :disabled="importingOf(entry) === 'busy' || importingOf(entry) === 'ok'"
+                                    @pointerdown.stop @click.stop="N.importEntry(entry)">
+                                <span v-if="importingOf(entry) === 'busy'" class="am-spin"></span>
+                                <NvIcon v-else :name="importingOf(entry) === 'ok' ? 'check' : 'pin'" />
+                            </button>
+                        </div>
+                    </article>
                 </div>
                 <template v-else>
                     <div v-if="dirEntries.length" class="am-dirhint">

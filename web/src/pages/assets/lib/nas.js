@@ -38,6 +38,8 @@ export const NAS = reactive({
     nodes: {},             // path -> { name, path, expanded, loaded, loading }
     order: {},             // parentPath -> [childPath]
     treeCheck: null,       // 每次展开/浏览后的层级自检结果
+    // 索引扫描状态（后端可选字段，缺省就当未知；只在搜索区提示"索引建立中"）
+    index: { running: false, scanned: 0, at: 0 },
     uploading: null,       // { total, percent }
     importing: {},         // path -> 'busy' | 'ok'
     dragging: '',
@@ -88,6 +90,39 @@ export function cardKind(entry) { return entryKind(entry) === 'other' ? 'text' :
 export function entryKindLabel(entry) {
     return ({ image: '图片', video: '视频', audio: '音频', other: '文件' })[entryKind(entry)] || '文件';
 }
+// 搜索结果的位置信息（后端新字段 share / rel / dir；老后端没有就按路径退化，不报错）
+export function entryShare(entry) { return String((entry && entry.share) || '').trim(); }
+function splitSegments(value) { return String(value || '').split('/').filter(Boolean); }
+export function entryDirSegments(entry) {
+    if (!entry) return [];
+    const share = entryShare(entry);
+    let dir = entry.dir;
+    if (dir === undefined || dir === null || dir === '') {
+        const rel = String(entry.rel || '');
+        if (rel) {
+            const parts = splitSegments(rel);
+            parts.pop();
+            dir = parts.join('/');
+        }
+    }
+    const segs = splitSegments(dir);
+    if (share) return [share, ...segs];
+    return segs;
+}
+// 列表里展示的层级：优先新字段；没有就退化成「相对素材根的目录」（至少能看出在哪一层）
+export function entryLocationSegments(entry) {
+    const segs = entryDirSegments(entry);
+    if (segs.length) return segs;
+    const path = String((entry && entry.path) || '');
+    const dir = path.slice(0, path.lastIndexOf('/'));
+    const root = String(NAS.root || '');
+    if (dir && root && dir.startsWith(root)) {
+        const rest = splitSegments(dir.slice(root.length));
+        return [baseName(root) || '素材', ...rest];
+    }
+    return dir ? [baseName(dir)] : [];
+}
+export function entryLocation(entry) { return entryLocationSegments(entry).join(' / '); }
 export function entrySizeText(entry) {
     const size = Number((entry && entry.size) || 0);
     if (!size) return '';
@@ -281,6 +316,7 @@ async function runLoadStatus() {
         NAS.root = NAS.status.root;
         NAS.statusError = '';
         NAS.statusKind = '';
+        applyIndexState(data);
         if (!NAS.nodes[NAS.root]) resetTree(NAS.root);
     } catch (err) {
         NAS.status = null;
@@ -294,6 +330,23 @@ async function runLoadStatus() {
 }
 export function ensureStatus() { return NAS.ready ? Promise.resolve(NAS.status) : loadStatus(); }
 export function nasUsable() { return !!(NAS.status && NAS.status.enabled && NAS.status.reachable); }
+// 索引扫描状态：兼容几种常见写法（index / scan 对象或顶层 indexing / scanned），后端没给就当未知
+function finiteNumber(...values) {
+    for (const value of values) {
+        if (value === null || value === undefined || value === '') continue;
+        const num = Number(value);
+        if (Number.isFinite(num)) return num;
+    }
+    return 0;
+}
+function applyIndexState(data) {
+    if (!data || typeof data !== 'object') return;
+    const raw = (data.index && typeof data.index === 'object') ? data.index : (data.scan && typeof data.scan === 'object' ? data.scan : null);
+    const running = data.indexing === true || data.scanning === true || !!(raw && (raw.running === true || raw.active === true));
+    const scanned = finiteNumber(raw && raw.scanned, raw && raw.files, raw && raw.indexed, data.scanned, data.scanned_files, data.indexed);
+    if (!running && !scanned) return;
+    NAS.index = { running, scanned, at: Date.now() };
+}
 export function statusText() {
     if (!NAS.ready) return '正在连接…';
     if (!NAS.status) return '未接入';
@@ -318,9 +371,13 @@ function normalizeCrumbs(crumbs, path) {
     return out;
 }
 export function childPaths(path) { return NAS.order[String(path || '')] || []; }
+let navSeq = 0;   // 导航代次：browse 返回时如果已经被搜索/新导航取代，就丢弃这次结果
 export async function browse(path, offset = 0, options = {}) {
     const target = String(path || NAS.root || '');
     if (!target || NAS.loading) return;
+    // 自动加载（首次进入 / 手动刷新）不抢用户正在用的搜索：慢一步返回的目录不能把搜索词清掉
+    if (options.auto && NAS.query.trim()) return;
+    const token = ++navSeq;
     NAS.loading = true;
     NAS.error = '';
     NAS.errorKind = '';
@@ -332,6 +389,7 @@ export async function browse(path, offset = 0, options = {}) {
     }
     try {
         const data = await request(`/api/nas/browse?path=${enc(target)}&offset=${Math.max(0, Number(offset) || 0)}&limit=${NAS.limit}&sort=${NAS.sort}`);
+        if (token !== navSeq) return;
         const resolved = String(data.path || target);
         const entries = Array.isArray(data.entries) ? data.entries.filter(Boolean) : [];
         NAS.path = resolved;
@@ -345,6 +403,7 @@ export async function browse(path, offset = 0, options = {}) {
         applyDirs(resolved, entries);
         selfCheckTree();
     } catch (err) {
+        if (token !== navSeq) return;
         NAS.entries = [];
         NAS.total = 0;
         NAS.path = target;
@@ -354,7 +413,7 @@ export async function browse(path, offset = 0, options = {}) {
         if (node) node.expanded = false;
         selfCheckTree();
     } finally {
-        NAS.loading = false;
+        if (token === navSeq) NAS.loading = false;
     }
 }
 export async function toggleNode(target) {
@@ -380,7 +439,7 @@ export async function toggleNode(target) {
 export async function refresh() {
     await loadStatus();
     if (!nasUsable()) return;
-    await browse(NAS.path || NAS.root, 0);
+    await browse(NAS.path || NAS.root, 0, { auto: true });
 }
 export async function retry() {
     await loadStatus();
@@ -405,37 +464,46 @@ export function downloadEntry(entry) {
 export async function ensureLoaded() {
     await ensureStatus();
     if (!nasUsable()) return;
-    if (!NAS.path && !NAS.entries.length && !NAS.loading) await browse(NAS.root, 0);
+    if (!NAS.path && !NAS.entries.length && !NAS.loading) await browse(NAS.root, 0, { auto: true });
 }
 
 /* ───────── 搜索 ───────── */
 let searchTimer = 0;
+let searchSeq = 0;   // 搜索代次：连续输入时只认最后一次
 export function setQuery(value) {
     NAS.query = String(value == null ? '' : value);
     clearTimeout(searchTimer);
+    searchSeq += 1;
     if (!NAS.query.trim()) {
         NAS.searchEntries = [];
         NAS.searchTotal = 0;
         NAS.searching = false;
+        // 还没真正列过目录就直接搜索了：清空搜索后补一次根目录
+        if (!NAS.path) void browse(NAS.root, 0);
         return;
     }
+    // 搜索一开始就作废在途的目录浏览，避免慢的 browse 返回后把搜索词清掉（用户刚输入就被弹回目录）
+    navSeq += 1;
+    NAS.loading = false;
+    const token = searchSeq;
     NAS.searching = true;
-    searchTimer = setTimeout(() => { void runSearch(NAS.query.trim()); }, 350);
+    searchTimer = setTimeout(() => { void runSearch(NAS.query.trim(), token); }, 350);
 }
 export function clearQuery() { setQuery(''); }
-async function runSearch(keyword) {
+async function runSearch(keyword, token) {
     try {
         const data = await request(`/api/nas/search?q=${enc(keyword)}&limit=500`);
-        if (keyword !== NAS.query.trim()) return;
+        if (token !== searchSeq || keyword !== NAS.query.trim()) return;
+        applyIndexState(data);
         NAS.searchEntries = (Array.isArray(data.entries) ? data.entries : []).filter(e => !isDir(e));
         NAS.searchTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : NAS.searchEntries.length;
     } catch (err) {
-        if (keyword !== NAS.query.trim()) return;
+        if (token !== searchSeq || keyword !== NAS.query.trim()) return;
         NAS.searchEntries = [];
         NAS.searchTotal = 0;
         setStatus(`搜索失败：${err.message || '未知错误'}`);
     } finally {
-        if (keyword === NAS.query.trim()) NAS.searching = false;
+        if (token === searchSeq) NAS.searching = false;
     }
 }
 
@@ -688,6 +756,14 @@ function mockBrowse(rel, path, offset, limit) {
     const all = [...dirs, ...mockFilesIn(rel, path)];
     return { path, parent: rel ? path.slice(0, path.lastIndexOf('/')) : '', crumbs: mockCrumbs(path), total: all.length, entries: all.slice(offset, offset + limit) };
 }
+// 搜索结果模拟后端新字段：share=盘、rel=相对盘路径、dir=所在目录（相对盘）
+function mockWithLocation(entry) {
+    const share = '电商云盘';
+    const sharePrefix = '/' + share;
+    const rel = entry.path.startsWith(sharePrefix) ? entry.path.slice(sharePrefix.length) : '/' + entry.name;
+    const cut = rel.lastIndexOf('/');
+    return { ...entry, share, rel, dir: cut > 0 ? rel.slice(0, cut) : '/' };
+}
 function mockAllFiles() {
     const out = [];
     Object.keys(MOCK_COUNTS).forEach(rel => {
@@ -716,8 +792,9 @@ async function mockRequest(mode, url, options = {}) {
     }
     if (path === '/api/nas/search') {
         const keyword = String(parsed.searchParams.get('q') || '').trim().toLowerCase();
-        const hits = mockAllFiles().filter(f => f.name.toLowerCase().includes(keyword));
-        return { entries: hits.slice(0, 500), total: hits.length };
+        const hits = mockAllFiles().filter(f => f.name.toLowerCase().includes(keyword)).map(mockWithLocation);
+        // 模拟后端新字段：share / rel / dir + 索引扫描中
+        return { entries: hits.slice(0, 500), total: hits.length, indexing: true, scanned: 1280 };
     }
     if (path === '/api/nas/mkdir') {
         await sleep(260);

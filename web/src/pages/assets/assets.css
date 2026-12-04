@@ -280,6 +280,36 @@
 .am-state b { font: 500 14px/20px var(--font-sans); }
 .am-state span { max-width: 380px; font: 400 12px/19px var(--font-sans); color: var(--ink-3); }
 .am-state .acts { display: flex; gap: 8px; margin-top: 6px; }
+/* 搜索：范围说明 + 索引建立中提示 */
+.am-searchhint { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: -8px; font: 400 11.5px/16px var(--font-sans); color: var(--ink-3); }
+.am-searchhint > .nv-i { width: 12px; height: 12px; color: var(--ink-4); flex: none; }
+.am-searchhint > span:first-of-type { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.am-searchhint .idx { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--ink-2); white-space: nowrap; }
+.am-searchhint .idx .am-spin { width: 11px; height: 11px; }
+
+/* 搜索结果列表：文件名 + 盘 / 目录层级 + 类型大小；缩略图、拖拽、固定与浏览态一致 */
+.am-srlist { display: flex; flex-direction: column; gap: 2px; }
+.am-sritem { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 7px 8px 7px 7px; border-radius: 12px; cursor: pointer; transition: background var(--duration-fast); }
+.am-sritem:hover { background: var(--fill-1); }
+.am-sritem.act { background: var(--fill-2); }
+.am-srck { width: 20px; height: 20px; border-radius: 6px; background: var(--fill-2); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--on-accent); }
+.am-srck.on { background: var(--accent); color: var(--on-accent); }
+.am-srck .nv-i { width: 12px; height: 12px; }
+.am-srthumb { width: 56px; height: 56px; border-radius: 10px; flex: none; }
+.am-srmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.am-srmain .nm { font: 500 12.5px/17px var(--font-sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.am-srloc { display: flex; align-items: center; gap: 3px; min-width: 0; font: 400 11px/15px var(--font-sans); color: var(--ink-3); white-space: nowrap; overflow: hidden; }
+.am-srloc .nv-i { width: 12px; height: 12px; color: var(--ink-4); flex: none; }
+.am-srloc .seg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.am-srloc .seg.shr { color: var(--ink); font-weight: 500; flex: none; max-width: 120px; }
+.am-srloc .sep { color: var(--ink-4); flex: none; }
+.am-srmeta { font: 400 11px/15px var(--font-sans); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.am-sract { display: flex; gap: 4px; flex: none; }
+.am-sract .am-ib { width: 30px; height: 30px; background: var(--fill-1); }
+.am-sract .am-ib:hover { background: var(--fill-2); }
+.am-sract .am-ib.ok { background: var(--accent); color: var(--on-accent); }
+.am-sract .am-ib:disabled { background: var(--fill-1); color: var(--ink-4); cursor: default; }
+
 .am-foldlist { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 520px; margin-top: 2px; }
 .am-folderchip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--fill-1); color: var(--ink); font: 400 12px/1 var(--font-sans); cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
 .am-folderchip:hover { background: var(--fill-2); }
