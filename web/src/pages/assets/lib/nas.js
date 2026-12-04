@@ -65,6 +65,7 @@ export const NAS = reactive({
     importing: {},         // path -> 'busy' | 'ok'
     dragging: '',
     notice: null,          // 面板内可见的操作结果（上传 / 固定 / 新建文件夹），几秒后自动收起
+    clipboard: null,       // 右键复制的本地剪贴板：{ sourceId, fromDir, items:[{path,name}] }
 });
 
 // 状态点只有悬停才看得到，上传 / 固定这类要"做完有话说"的结果额外在面板里露一条
@@ -786,6 +787,110 @@ function uploadMessage(count, rows, list, dir) {
     if (renamed) return `已上传 ${count} 个文件，其中 ${renamed} 个重名已自动改名保存`;
     return `已上传 ${count} 个文件到「${baseName(dir)}」`;
 }
+// 右键「复制」：只记路径，不复制文件；粘贴时再让后端做 CopyMove
+export function copyEntries(entries) {
+    const list = (Array.isArray(entries) ? entries : []).filter(entry => entry && entry.path);
+    if (!list.length) return false;
+    NAS.clipboard = {
+        sourceId: activeSourceId,
+        fromDir: NAS.path || NAS.root,
+        items: list.map(entry => ({ path: String(entry.path), name: entryName(entry) })),
+        at: Date.now(),
+    };
+    note(`已复制 ${list.length} 项，进入目标目录后右键粘贴`, 'ok');
+    return true;
+}
+export function clipboardItems() { return NAS.clipboard ? NAS.clipboard.items : []; }
+export function clipboardFromDir() { return NAS.clipboard ? NAS.clipboard.fromDir : ''; }
+export async function pasteClipboard() {
+    const clip = NAS.clipboard;
+    if (!clip || !clip.items.length) { setStatus('剪贴板是空的'); return false; }
+    if (NAS.builtin) { setStatus('公共素材库只读，不能粘贴'); return false; }
+    if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入，不能粘贴'); return false; }
+    if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能粘贴'); return false; }
+    if (clip.sourceId && activeSourceId && clip.sourceId !== activeSourceId) { setStatus('不能跨网盘粘贴'); return false; }
+    const toDir = NAS.path || NAS.root;
+    const paths = clip.items.map(item => item.path);
+    const baseBody = { to_dir: toDir };
+    if (activeSourceId) baseBody.source = activeSourceId;
+    setStatus(`正在复制 ${paths.length} 项...`);
+    let copied = 0;
+    const failed = [];
+    let lastError = null;
+    for (const path of paths) {
+        try {
+            // 后端 copy 一次只接受一个 from 字符串；多选逐条调用
+            await request('/api/nas/copy', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...baseBody, from: path }),
+            });
+            copied += 1;
+        } catch (err) {
+            lastError = err;
+            failed.push({ path, reason: err && err.message ? err.message : '复制失败' });
+        }
+    }
+    if (!copied) {
+        const message = lastError && lastError.nasKind === 'missing'
+            ? '当前后端还不支持复制'
+            : (lastError && lastError.message ? lastError.message : '粘贴失败');
+        setStatus(`粘贴失败：${message}`);
+        note(`粘贴失败：${message}`, 'error');
+        return false;
+    }
+    if (failed.length) {
+        note(`已复制 ${copied} 项，重名已自动改名；${failed.length} 项失败：${failed[0].reason}`, 'error');
+        setStatus(`已复制 ${copied} 项，${failed.length} 项失败`);
+    } else {
+        note(`已复制 ${copied} 项，重名已自动改名`, 'ok');
+        setStatus(`已复制 ${copied} 项`);
+    }
+    await browse(toDir, 0);
+    return true;
+}
+// 删除：只允许后端标了 can_delete 的条目；移到群晖回收站，不做永久删除
+export async function deleteEntries(entries) {
+    const list = (Array.isArray(entries) ? entries : []).filter(entry => entry && entry.path && entry.can_delete === true);
+    if (!list.length) { setStatus('没有可删除的条目'); return false; }
+    if (NAS.builtin) { setStatus('公共素材库只读，不能删除'); return false; }
+    if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入，不能删除'); return false; }
+    if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能删除'); return false; }
+    const paths = list.map(entry => String(entry.path));
+    const body = { paths };
+    if (activeSourceId) body.source = activeSourceId;
+    setStatus('正在移到群晖回收站...');
+    try {
+        const data = await request('/api/nas/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const deleted = Array.isArray(data.deleted) ? data.deleted : [];
+        const skipped = Array.isArray(data.skipped) ? data.skipped : [];
+        const count = deleted.length || Number(data.deleted_count || 0) || Math.max(0, paths.length - skipped.length);
+        if (skipped.length) {
+            const reasonText = skipped
+                .slice(0, 3)
+                .map(item => `${baseName(item.path || '') || item.path || '条目'}（${item.reason || '未删除'}）`)
+                .join('；');
+            note(`已移到回收站 ${count} 项；跳过 ${skipped.length} 项：${reasonText}`, 'error');
+            setStatus(`已删除 ${count} 项，跳过 ${skipped.length} 项`);
+        } else {
+            note(`已移到回收站 ${count} 项，可在群晖里恢复`, 'ok');
+            setStatus(`已移到回收站 ${count} 项`);
+        }
+        await browse(NAS.path || NAS.root, 0);
+        return { ok: true, deleted: count, skipped: skipped.length };
+    } catch (err) {
+        const message = err && err.nasKind === 'missing'
+            ? '当前后端还不支持删除'
+            : (err && err.message ? err.message : '删除失败');
+        setStatus(`删除失败：${message}`);
+        note(`删除失败：${message}`, 'error');
+        return false;
+    }
+}
 // 当前目录能不能接收上传：必须可写、在素材根内、且没有正在跑的一批
 export function canUploadHere() {
     return !!(NAS.status && NAS.status.writable && !NAS.builtin && isWithinMaterialRoot(NAS.path || NAS.root));
@@ -951,6 +1056,7 @@ function mockFilesIn(rel, path) {
             mtime: 1764000000 - index * 86400,
             type: video ? 'video' : 'image',
             thumb_url: mockThumb(index + rel.length, name),
+            can_delete: index === 1,
         };
     });
 }
@@ -1086,6 +1192,18 @@ async function mockRequest(mode, url, options = {}) {
     if (path === '/api/nas/mkdir') {
         await sleep(260);
         return { ok: true };
+    }
+    if (path === '/api/nas/copy') {
+        await sleep(420);
+        const body = JSON.parse(options.body || '{}');
+        const from = Array.isArray(body.from) ? body.from : (body.from ? [body.from] : []);
+        return { ok: true, copied: from.length, files: from.map(item => ({ path: item })) };
+    }
+    if (path === '/api/nas/delete') {
+        await sleep(420);
+        const body = JSON.parse(options.body || '{}');
+        const paths = Array.isArray(body.paths) ? body.paths : [];
+        return { ok: true, deleted: paths.map(item => ({ path: item })), skipped: [] };
     }
     if (path === '/api/nas/import') {
         await sleep(320);

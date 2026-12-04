@@ -261,6 +261,17 @@
 .am-backroot:disabled { color: var(--ink-4); cursor: default; }
 .am-backroot .nv-i { width: 12px; height: 12px; }
 .am-backroot + .am-ro { margin-left: 8px; }
+.am-authbtn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 0; border-radius: 7px; background: var(--fill-1); color: var(--ink-2); font: 500 11.5px/1 var(--font-sans); white-space: nowrap; cursor: pointer; margin-left: auto; flex: none; transition: background var(--duration-fast), color var(--duration-fast); }
+.am-authbtn:hover { background: var(--fill-2); color: var(--ink); }
+.am-authbtn:disabled { color: var(--ink-4); cursor: default; }
+.am-authbtn .nv-i { width: 12px; height: 12px; }
+.am-ctx { position: fixed; z-index: 2400; min-width: 184px; padding: 4px; border-radius: 10px; background: var(--glass-strong); backdrop-filter: var(--material-thick); -webkit-backdrop-filter: var(--material-thick); box-shadow: var(--shadow-float); color: var(--ink); }
+.am-ctx-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--ink); font: 400 12px/1 var(--font-sans); text-align: left; cursor: pointer; transition: background var(--duration-fast); }
+.am-ctx-item:hover { background: var(--fill-1); }
+.am-ctx-item.danger { color: var(--danger); }
+.am-ctx-item .nv-i { width: 13px; height: 13px; color: var(--ink-3); flex: none; }
+.am-ctx-item.danger .nv-i { color: var(--danger); }
+.am-ctx-item em { margin-left: auto; font: 400 10.5px/1 var(--font-mono); font-style: normal; color: var(--ink-3); }
 
 .am-tr .am-caret { width: 18px; height: 18px; margin-left: -4px; border: 0; padding: 0; border-radius: 5px; background: transparent; color: var(--ink-4); display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast), transform var(--duration-base) var(--ease-out); }
 .am-tr .am-caret:hover { background: var(--fill-2); color: var(--ink); }

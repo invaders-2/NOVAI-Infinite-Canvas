@@ -2,7 +2,7 @@
 // 「素材 / 网盘」：左目录树 + 中间缩略图墙（每页 100，面包屑 + 搜索）+ 右侧详情。
 // 进画布只有拖拽引用（引用节点带 source/nasPath/thumbUrl）；卡片图钉 = 固定到画布（复制入库）。
 // 能力边界只有「看 / 传 / 建文件夹」：界面上不出现删除、改名、移动、覆盖，同名上传由后端自动改名。
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import NvIcon from '../../../components/NvIcon.vue';
 import AmTools from '../parts/AmTools.vue';
 import AssetCard from '../parts/AssetCard.vue';
@@ -13,6 +13,7 @@ import { ask, run, setStatus } from '../lib/state.js';
 import { shortDate } from '../lib/util.js';
 import { readAssetDrag, hasAssetDrag, hasFileDrag, dragTypes } from '../lib/drag.js';
 import * as N from '../lib/nas.js';
+import { sourceById, isBuiltin, isExited, needsLogin, exitSource, openUnlock } from '../lib/nasSources.js';
 
 const NAS = N.NAS;
 const picker = ref(null);
@@ -21,6 +22,7 @@ const dragActive = ref(false);
 let dragDepth = 0;
 const dropReason = computed(() => {
     if (!usable.value) return '网盘暂时不可用，不能上传';
+    if (currentNeedsLogin.value) return '已退出网盘，请先点「重新登录」再上传';
     if (NAS.builtin) return '公共素材库只读，请添加自己的网盘后再上传';
     if (!inRoot.value) return '这里是只读浏览，请回到素材根再上传';
     if (!writable.value) return '网盘当前不可写入，暂时不能上传';
@@ -34,7 +36,11 @@ const dirEntries = computed(() => (isSearch.value ? [] : NAS.entries.filter(N.is
 const detail = computed(() => N.selectedEntry());
 const isSearch = computed(() => !!NAS.query.trim());
 const usable = computed(() => N.nasUsable());
-const writable = computed(() => !!(NAS.status && NAS.status.writable));
+const currentSource = computed(() => sourceById(NAS.sourceId || N.getActiveSourceId()));
+const currentExited = computed(() => !!currentSource.value && isExited(currentSource.value));
+const currentNeedsLogin = computed(() => !!currentSource.value && needsLogin(currentSource.value));
+// 退出登录后先收起写操作，重新登录再放开
+const writable = computed(() => !!(NAS.status && NAS.status.writable) && !currentNeedsLogin.value);
 // 当前位置是否在素材根内：搜索盘里的目录是只读浏览，写操作入口全部隐藏
 const inRoot = computed(() => N.isWithinMaterialRoot(NAS.path));
 const searchDirs = computed(() => (isSearch.value ? files.value.filter(N.isDir).length : 0));
@@ -50,6 +56,93 @@ const page = computed(() => Math.floor(NAS.offset / NAS.limit) + 1);
 const pages = computed(() => Math.max(1, Math.ceil(NAS.total / NAS.limit)));
 const canPrev = computed(() => NAS.offset > 0);
 const canNext = computed(() => NAS.offset + NAS.limit < NAS.total);
+const authBusy = ref(false);
+async function onAuthClick() {
+    const source = currentSource.value;
+    if (!source || isBuiltin(source) || authBusy.value) return;
+    if (needsLogin(source)) { openUnlock(source, true); return; }
+    authBusy.value = true;
+    try { await exitSource(source); } finally { authBusy.value = false; }
+}
+// 右键菜单：复制 / 粘贴 / 新建文件夹（删除本期不做）
+const ctxOpen = ref(false);
+const ctxX = ref(0);
+const ctxY = ref(0);
+const ctxEntry = ref(null);
+const ctxCopyCount = computed(() => (ctxEntry.value ? copyTargets().length : 0));
+const deleteTargetsList = computed(() => (ctxEntry.value ? deleteTargets() : []));
+const ctxDeleteCount = computed(() => deleteTargetsList.value.length);
+const canDelete = computed(() => {
+    const list = deleteTargetsList.value;
+    return list.length > 0 && list.every(entry => entry.can_delete === true) && !NAS.builtin && writable.value && inRoot.value && !isSearch.value;
+});
+const canPaste = computed(() => {
+    if (isSearch.value || !writable.value || !inRoot.value || NAS.builtin) return false;
+    const clip = NAS.clipboard;
+    if (!clip || !clip.items.length) return false;
+    if (clip.sourceId && NAS.sourceId && clip.sourceId !== NAS.sourceId) return false;
+    const toDir = NAS.path || NAS.root;
+    return clip.fromDir !== toDir;
+});
+const canMkdir = computed(() => !isSearch.value && writable.value && inRoot.value && !NAS.builtin);
+function selectedTargets() {
+    const entry = ctxEntry.value;
+    if (!entry) return [];
+    const selected = files.value.filter(item => NAS.ids.has(N.entryId(item)));
+    if (selected.length > 1 && NAS.ids.has(N.entryId(entry))) return selected;
+    return [entry];
+}
+function copyTargets() { return selectedTargets(); }
+function deleteTargets() {
+    // 后端只给 can_delete=true 的条目入口；混选里有别人上传的就整组不显示删除
+    return selectedTargets().filter(entry => entry && entry.can_delete === true);
+}
+function openCtx(event, entry) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    if (entry) {
+        if (!NAS.ids.has(N.entryId(entry))) N.clickCard(N.entryId(entry));
+        ctxEntry.value = entry;
+    } else {
+        ctxEntry.value = null;
+    }
+    if (!entry && !canPaste.value && !canMkdir.value) return;
+    const x = event && event.clientX ? event.clientX : 24;
+    const y = event && event.clientY ? event.clientY : 24;
+    ctxX.value = Math.max(8, Math.min(x, window.innerWidth - 190));
+    ctxY.value = Math.max(8, Math.min(y, window.innerHeight - 150));
+    ctxOpen.value = true;
+}
+function closeCtx() { ctxOpen.value = false; ctxEntry.value = null; }
+function doCopy() {
+    if (!ctxCopyCount.value) return;
+    N.copyEntries(copyTargets());
+    closeCtx();
+}
+function doPaste() {
+    closeCtx();
+    void N.pasteClipboard();
+}
+function doMkdir() {
+    closeCtx();
+    newFolder();
+}
+async function doDelete() {
+    const targets = deleteTargetsList.value.filter(entry => entry.can_delete === true);
+    if (!targets.length || !canDelete.value) return;
+    closeCtx();
+    const ok = await ask({
+        title: targets.length > 1 ? `删除 ${targets.length} 项？` : `删除「${N.entryName(targets[0])}」？`,
+        desc: '会把选中的文件移到群晖回收站，可在群晖里恢复；不是永久删除。只能删除自己上传的文件。',
+        ok: '移到回收站',
+        danger: true,
+    });
+    if (!ok) return;
+    await N.deleteEntries(targets);
+}
+function onGlobalDown(event) {
+    if (ctxOpen.value && !(event.target && event.target.closest && event.target.closest('.am-ctx'))) closeCtx();
+}
+function onGlobalKey(event) { if (event.key === 'Escape') closeCtx(); }
 const currentName = computed(() => (isSearch.value ? `搜索「${NAS.query.trim()}」` : (NAS.crumbs.length ? NAS.crumbs[NAS.crumbs.length - 1].name : '素材')));
 const subtitle = computed(() => {
     if (isSearch.value) {
@@ -65,7 +158,7 @@ const subtitle = computed(() => {
     if (NAS.error) return '读取失败';
     // 计数口径和内容区对齐：项 = 文件夹 + 文件；单页时把拆分明示出来，避免「7 项」却显示空的矛盾
     const split = pages.value <= 1 ? `（${dirEntries.value.length} 个文件夹 · ${files.value.length} 个文件）` : '';
-    const access = NAS.builtin ? '公共素材库 · 只读' : (inRoot.value ? (NAS.status.writable ? '可写' : '只读') : '只读浏览（素材根之外）');
+    const access = currentNeedsLogin.value ? '已退出，重新登录后可用' : (NAS.builtin ? '公共素材库 · 只读' : (inRoot.value ? (NAS.status.writable ? '可写' : '只读') : '只读浏览（素材根之外）'));
     return `${NAS.total} 项${split} · 第 ${page.value}/${pages.value} 页 · ${access}`;
 });
 // 三种必须说清楚的停摆状态：未接入 / 离线 / 无权限（另有目录不存在与通用失败）
@@ -187,7 +280,19 @@ function onDrop(event) {
 }
 function retry() { run(N.retry(), '读取网盘失败'); }
 function goRoot() { run(N.goRoot(), '读取网盘根目录失败'); }
-onMounted(() => { void N.ensureLoaded(); });
+onMounted(() => {
+    void N.ensureLoaded();
+    window.addEventListener('pointerdown', onGlobalDown, true);
+    window.addEventListener('keydown', onGlobalKey, true);
+    window.addEventListener('scroll', closeCtx, true);
+    window.addEventListener('resize', closeCtx);
+});
+onBeforeUnmount(() => {
+    window.removeEventListener('pointerdown', onGlobalDown, true);
+    window.removeEventListener('keydown', onGlobalKey, true);
+    window.removeEventListener('scroll', closeCtx, true);
+    window.removeEventListener('resize', closeCtx);
+});
 </script>
 
 <template>
@@ -228,6 +333,10 @@ onMounted(() => { void N.ensureLoaded(); });
                 <button v-if="!inRoot && !isSearch" type="button" class="am-backroot" :disabled="blocked" @click="N.browse(NAS.root, 0)">
                     <NvIcon name="home" />回到素材根
                 </button>
+                <button v-if="currentSource && !isBuiltin(currentSource)" type="button" class="am-authbtn" :disabled="authBusy" :title="currentNeedsLogin ? '输入一次密码重新登录' : '退出后需要重新登录；不会删除网盘源'" @click="onAuthClick">
+                    <NvIcon :name="currentNeedsLogin ? 'key' : 'lock'" />{{ currentNeedsLogin ? '重新登录' : '退出网盘' }}
+                </button>
+                <span v-if="currentExited" class="am-ro">已退出 · 点「重新登录」继续</span>
                 <span v-if="NAS.builtin && !isSearch" class="am-ro">公共素材库 · 只读，不能上传</span>
                 <span v-else-if="!inRoot && !isSearch" class="am-ro">素材根之外 · 只读浏览</span>
                 <span v-else-if="NAS.status && !NAS.status.writable && usable" class="am-ro">只读</span>
@@ -256,7 +365,7 @@ onMounted(() => { void N.ensureLoaded(); });
 
             <div class="am-drop" :class="{ 'is-over': dragActive, 'is-blocked': dragActive && !canDrop }"
                  @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
-                <div class="am-scroll">
+                <div class="am-scroll" @contextmenu.prevent="openCtx($event, null)">
                 <div v-if="stateView" class="am-state">
                     <NvIcon :name="stateView.icon" />
                     <b>{{ stateView.title }}</b>
@@ -289,7 +398,8 @@ onMounted(() => { void N.ensureLoaded(); });
                 </div>
                 <div v-else-if="isSearch" class="am-srlist">
                     <article v-for="entry in files" :key="N.entryId(entry)" class="am-sritem" :class="{ act: detail && N.entryId(detail) === N.entryId(entry), pick: NAS.ids.has(N.entryId(entry)), dir: N.isDir(entry) }"
-                             :draggable="!N.isDir(entry)" @dragstart="N.startDrag($event, N.entryId(entry))" @dragend="N.endDrag" @click="onSearchClick(entry, $event)">
+                             :draggable="!N.isDir(entry)" @dragstart="N.startDrag($event, N.entryId(entry))" @dragend="N.endDrag" @click="onSearchClick(entry, $event)"
+                             @contextmenu.prevent.stop="openCtx($event, entry)">
                         <span v-if="NAS.multi && !N.isDir(entry)" class="am-srck" :class="{ on: NAS.ids.has(N.entryId(entry)) }">
                             <NvIcon v-if="NAS.ids.has(N.entryId(entry))" name="check" />
                         </span>
@@ -325,8 +435,9 @@ onMounted(() => { void N.ensureLoaded(); });
                     <div v-if="dirEntries.length" class="am-dirhint">
                         <NvIcon name="folder" /><span>还有 {{ dirEntries.length }} 个子文件夹，在左侧目录树里展开查看</span>
                     </div>
-                    <div class="am-grid">
+                    <div class="am-grid" @contextmenu.prevent="openCtx($event, null)">
                         <AssetCard v-for="entry in files" :key="N.entryId(entry)" :card-id="N.entryId(entry)"
+                                   @contextmenu.prevent.stop="openCtx($event, entry)"
                                    :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :meta="metaOf(entry)" :label="N.entryKindLabel(entry)"
                                    draggable :active="detail && N.entryId(detail) === N.entryId(entry)" :checked="NAS.ids.has(N.entryId(entry))" :manage="NAS.multi"
                                    @select="N.clickCard" @toggle="N.toggleSelect" @dragstart="N.startDrag" @dragend="N.endDrag">
@@ -351,6 +462,23 @@ onMounted(() => { void N.ensureLoaded(); });
                     </div>
                 </template>
                 </div>
+
+                <Teleport to="#nv-layer">
+                    <div v-if="ctxOpen" class="am-ctx" :style="{ left: ctxX + 'px', top: ctxY + 'px' }" role="menu" @pointerdown.stop @contextmenu.prevent>
+                        <button v-if="ctxCopyCount" type="button" class="am-ctx-item" role="menuitem" @click="doCopy">
+                            <NvIcon name="copy" /><span>复制</span><em>{{ ctxCopyCount }} 项</em>
+                        </button>
+                        <button v-if="canPaste" type="button" class="am-ctx-item" role="menuitem" @click="doPaste">
+                            <NvIcon name="paste" /><span>粘贴</span><em>{{ N.clipboardItems().length }} 项</em>
+                        </button>
+                        <button v-if="canMkdir" type="button" class="am-ctx-item" role="menuitem" @click="doMkdir">
+                            <NvIcon name="folderplus" /><span>新建文件夹</span>
+                        </button>
+                        <button v-if="canDelete" type="button" class="am-ctx-item danger" role="menuitem" @click="doDelete">
+                            <NvIcon name="trash" /><span>删除</span><em>移入回收站</em>
+                        </button>
+                    </div>
+                </Teleport>
 
                 <div v-if="dragActive" class="am-dropveil">
                     <NvIcon :name="canDrop ? 'upload' : 'lock'" />

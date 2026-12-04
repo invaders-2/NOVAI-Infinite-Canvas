@@ -21,8 +21,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true));
                 <form class="nu-panel" role="dialog" aria-modal="true" aria-label="解锁网盘" @submit.prevent="submit">
                     <div class="nu-head">
                         <div class="tt">
-                            <h3>解锁网盘</h3>
-                            <p>「{{ SRC.unlock.name }}」没有保存密码，输入一次后本次会话可用（约 12 小时）。</p>
+                            <h3>{{ SRC.unlock.title || '解锁网盘' }}</h3>
+                            <p>{{ SRC.unlock.desc || ('「' + SRC.unlock.name + '」没有保存密码，输入一次后本次会话可用（约 12 小时）。') }}</p>
                         </div>
                         <button type="button" class="nv-icon-btn sm round" aria-label="关闭" @click="close"><NvIcon name="x" /></button>
                     </div>

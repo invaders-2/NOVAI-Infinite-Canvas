@@ -6,7 +6,7 @@ import MenuSelect from './MenuSelect.vue';
 import {
     SRC, load, closeModal, selectSource, startAdd, startEdit, cancelForm, saveForm,
     useSource, removeSource, testSource, selectedSource, isBuiltin, kindLabel, sourceTone, sourceStatusText,
-    sourceName, isLocked, openUnlock, lockSource,
+    sourceName, isLocked, openUnlock, isExited, needsLogin, exitSource,
 } from '../lib/nasSources.js';
 
 const kindOptions = [
@@ -29,7 +29,7 @@ function close() { closeModal(); }
 function use(source) { void useSource(source); }
 function remove(source) { void removeSource(source); }
 function unlock(source) { openUnlock(source, true); }
-function lock(source) { void lockSource(source); }
+function exit(source) { void exitSource(source); }
 function testDetail() { void testSource('detail'); }
 function testForm() { void testSource('form'); }
 </script>
@@ -62,12 +62,17 @@ function testForm() { void testSource('form'); }
                                 <b>已添加 <em>{{ SRC.sources.length }}</em></b>
                                 <button type="button" class="am-ib" title="刷新" aria-label="刷新" @click="load(true)"><NvIcon name="refresh" /></button>
                             </div>
-                            <button v-for="source in SRC.sources" :key="source.id" type="button" class="ns-src" :class="{ on: SRC.selectedId === source.id }" @click="selectSource(source.id)">
+                            <div v-for="source in SRC.sources" :key="source.id" class="ns-src" :class="{ on: SRC.selectedId === source.id }"
+                                 role="button" tabindex="0" @click="selectSource(source.id)" @keydown.enter="selectSource(source.id)" @keydown.space.prevent="selectSource(source.id)">
                                 <span class="ns-dot" :class="sourceTone(source)" :title="'状态：' + sourceStatusText(source)"></span>
-                                <span class="ns-nm">{{ sourceName(source) }}<em v-if="isLocked(source)" class="ns-lock">未解锁</em><em v-if="source.id === SRC.activeId" class="ns-use">使用中</em></span>
+                                <span class="ns-nm">{{ sourceName(source) }}<em v-if="isExited(source)" class="ns-lock">已退出</em><em v-else-if="isLocked(source)" class="ns-lock">未解锁</em><em v-if="source.id === SRC.activeId && !isExited(source)" class="ns-use">使用中</em></span>
                                 <span v-if="isBuiltin(source)" class="nv-badge">内置</span>
+                                <button v-if="!isBuiltin(source)" type="button" class="ns-quick" :title="needsLogin(source) ? '重新登录' : '退出网盘'" :aria-label="needsLogin(source) ? '重新登录' : '退出网盘'"
+                                        @click.stop="needsLogin(source) ? unlock(source) : exit(source)">
+                                    <NvIcon :name="needsLogin(source) ? 'key' : 'lock'" />
+                                </button>
                                 <small :title="source.base_url">{{ source.base_url }}</small>
-                            </button>
+                            </div>
                             <p v-if="SRC.error" class="ns-hint danger">{{ SRC.error }}</p>
                             <button type="button" class="ns-add" :disabled="!canAdd" @click="startAdd"><NvIcon name="plus" />添加网盘</button>
                             <p class="ns-hint">{{ canAdd ? '自定义网盘最多 ' + SRC.max + ' 个（内置源不占名额）' : '自定义网盘已达到 ' + SRC.max + ' 个上限' }}</p>
@@ -133,7 +138,8 @@ function testForm() { void testSource('form'); }
                                         <b>{{ sourceName(selected) }}</b>
                                         <span>{{ kindLabel(selected.kind) }}<template v-if="isBuiltin(selected)"> · 公共只读库</template></span>
                                     </div>
-                                    <span v-if="isLocked(selected)" class="nv-badge danger">未解锁</span>
+                                    <span v-if="isExited(selected)" class="nv-badge danger">已退出</span>
+                                    <span v-else-if="isLocked(selected)" class="nv-badge danger">未解锁</span>
                                     <span v-else-if="selected.id === SRC.activeId" class="nv-badge strong">使用中</span>
                                 </div>
                                 <div class="ns-kv">
@@ -142,7 +148,7 @@ function testForm() { void testSource('form'); }
                                     <div><span>密码</span><b>{{ selected.store_secret === false ? (isLocked(selected) ? '未保存（使用前解锁）' : '本次会话已解锁') : (selected.has_secret ? '••••••' : '未保存') }}</b></div>
                                     <div><span>根目录</span><b>{{ selected.root || '/' }}</b></div>
                                     <div><span>证书校验</span><b :class="{ danger: selected.options && selected.options.verify_tls === false }">{{ selected.options && selected.options.verify_tls === false ? '已跳过（有风险）' : '正常校验' }}</b></div>
-                                    <div><span>状态</span><b class="ns-status"><span class="ns-dot" :class="isLocked(selected) ? 'bad' : sourceTone(selected)"></span>{{ isLocked(selected) ? '未解锁' : sourceStatusText(selected) }}</b></div>
+                                    <div><span>状态</span><b class="ns-status"><span class="ns-dot" :class="isExited(selected) || isLocked(selected) ? 'bad' : sourceTone(selected)"></span>{{ isExited(selected) ? '已退出' : isLocked(selected) ? '未解锁' : sourceStatusText(selected) }}</b></div>
                                 </div>
                                 <div class="ns-detail-test">
                                     <button type="button" class="nv-btn sm" :disabled="SRC.testing" @click="testDetail">
@@ -151,9 +157,9 @@ function testForm() { void testSource('form'); }
                                     <span v-if="testResult" class="ns-result" :class="{ ok: testResult.ok, danger: !testResult.ok }">{{ testResult.text }}</span>
                                 </div>
                                 <div class="ns-actions">
-                                    <button v-if="isLocked(selected)" type="button" class="nv-btn sm primary" @click="unlock(selected)"><NvIcon name="lock" />解锁并使用</button>
+                                    <button v-if="needsLogin(selected)" type="button" class="nv-btn sm primary" @click="unlock(selected)"><NvIcon name="key" />重新登录</button>
                                     <button v-else-if="selected.id !== SRC.activeId" type="button" class="nv-btn sm primary" @click="use(selected)"><NvIcon name="check" />切换到这个网盘</button>
-                                    <button v-if="selected.store_secret === false && !isLocked(selected) && !isBuiltin(selected)" type="button" class="nv-btn sm" @click="lock(selected)"><NvIcon name="key" />退出解锁</button>
+                                    <button v-if="!isBuiltin(selected) && !needsLogin(selected)" type="button" class="nv-btn sm" @click="exit(selected)"><NvIcon name="lock" />退出网盘</button>
                                     <template v-if="!isBuiltin(selected)">
                                         <button type="button" class="nv-btn sm" @click="startEdit(selected)"><NvIcon name="pencil" />编辑</button>
                                         <button type="button" class="nv-btn sm danger" :disabled="SRC.deleting" @click="remove(selected)">
@@ -162,9 +168,9 @@ function testForm() { void testSource('form'); }
                                     </template>
                                 </div>
                                 <p v-if="isBuiltin(selected)" class="ns-hint">公共素材库由服务器统一配置，只读，不能修改或删除，也不能上传 / 新建文件夹；可以测试连接。</p>
+                                <p v-else-if="isExited(selected)" class="ns-hint">已退出网盘。退出只清登录会话，不会删除源或密码；点「重新登录」输入一次密码即可继续。</p>
                                 <p v-else-if="isLocked(selected)" class="ns-hint">这个网盘不保存密码；输入一次后本次会话可用（约 12 小时），过期后需要重新解锁。</p>
-                                <p v-else-if="selected.store_secret === false" class="ns-hint">已解锁，本次会话可用；点「退出解锁」后下次使用要重新输入密码。</p>
-                                <p v-else-if="SRC.pendingDelete === selected.id" class="ns-hint danger">再点一次「确认删除」会删除这个网盘和它的登录凭证。</p>
+                                <p v-else-if="SRC.pendingDelete === selected.id" class="ns-hint danger">再点一次「确认删除」会真正删除这个网盘和它的登录凭证；只想退出登录请点「退出网盘」。</p>
                             </template>
 
                             <div v-else class="ns-empty">
@@ -192,7 +198,11 @@ h3 { margin: 0; font: 500 16px/24px var(--font-sans); letter-spacing: -.01em; }
 .ns-lh { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px 2px; }
 .ns-lh b { font: 500 12px/1 var(--font-sans); }
 .ns-lh b em { font: 400 11px/1 var(--font-mono); font-style: normal; color: var(--ink-3); margin-left: 4px; }
-.ns-src { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 7px; width: 100%; padding: 8px 9px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; transition: background var(--duration-fast); }
+.ns-src { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 7px; width: 100%; padding: 8px 9px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; transition: background var(--duration-fast); }
+.ns-src:focus-visible { outline: none; background: var(--fill-1); }
+.ns-quick { width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-3); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
+.ns-quick:hover { background: var(--fill-2); color: var(--ink); }
+.ns-quick .nv-i { width: 12px; height: 12px; }
 .ns-src:hover { background: var(--fill-1); }
 .ns-src.on { background: var(--fill-2); }
 .ns-src small { grid-column: 2 / -1; min-width: 0; font: 400 10.5px/14px var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -541,6 +541,9 @@ export function NasLibrary() {
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [importState, setImportState] = useState<Record<string, ImportState>>({});
     const [uploading, setUploading] = useState<UploadProgress | null>(null);
+    const [mkdirOpen, setMkdirOpen] = useState(false);
+    const [mkdirDraft, setMkdirDraft] = useState("");
+    const [mkdirBusy, setMkdirBusy] = useState(false);
     const [dropActive, setDropActive] = useState(false);
     const [nodeDrop, setNodeDrop] = useState<{ dir: string; writable: boolean } | null>(null);
     const [multi, setMulti] = useState(false);
@@ -845,6 +848,31 @@ export function NasLibrary() {
     const root = status?.root || "";
     const outsideRoot = !!path && !!root && !isUnderRootPath(path, root);
     const canWrite = !!status?.enabled && status.reachable && status.writable && !!path && !outsideRoot;
+    const sourceId = status?.source_id || "";
+    const createFolder = useCallback(async () => {
+        const name = mkdirDraft.trim();
+        if (!name || !canWrite || mkdirBusy) return;
+        const parent = path.replace(/\/+$/, "");
+        const target = parent + "/" + name;
+        setMkdirBusy(true);
+        try {
+            const body: Record<string, unknown> = { path: target };
+            if (sourceId) body.source = sourceId;
+            await nasRequest("/api/nas/mkdir", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            });
+            setMkdirOpen(false);
+            setMkdirDraft("");
+            ctl.store.toast("已新建文件夹「" + name + "」");
+            await browse(path);
+        } catch (err) {
+            ctl.store.toast("新建文件夹失败：" + messageOf(err), 4200);
+        } finally {
+            setMkdirBusy(false);
+        }
+    }, [mkdirDraft, mkdirBusy, canWrite, path, sourceId, ctl, browse]);
     const treeRows = useMemo(() => {
         if (!root) return [] as Array<{ name: string; path: string; depth: number }>;
         const out: Array<{ name: string; path: string; depth: number }> = [];
@@ -1023,6 +1051,10 @@ export function NasLibrary() {
                     onClick={() => { setMulti((on) => { const next = !on; if (!next) clearSelection(); return next; }); }}>
                     {multi ? "退出多选" : "多选"}
                 </button>
+                {canWrite ? <button type="button" className="ib" title="新建文件夹" aria-label="新建文件夹" data-nas-mkdir-btn
+                    disabled={!!uploading || mkdirBusy} onClick={() => { setMkdirDraft("新建文件夹"); setMkdirOpen(true); }}>
+                    <Icon name="plus" size="xs" />
+                </button> : null}
                 {canWrite ? <button type="button" className="ib" title="上传到当前目录" aria-label="上传到当前目录" data-nas-upload-btn
                     disabled={!!uploading} onClick={() => fileInputRef.current?.click()}>
                     <Icon name="upload" size="xs" />
@@ -1031,6 +1063,14 @@ export function NasLibrary() {
                     <Icon name="history" size="xs" />
                 </button>
             </div>
+            {mkdirOpen ? <form className="lib-nas-mkdir" data-nas-mkdir-form onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
+                <Icon name="folder" size="xs" />
+                <input autoFocus placeholder="文件夹名称" aria-label="文件夹名称" value={mkdirDraft}
+                    onChange={(event) => setMkdirDraft(event.target.value)}
+                    onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Escape") setMkdirOpen(false); }} />
+                <button type="submit" className="btn solid" disabled={mkdirBusy || !mkdirDraft.trim()}>{mkdirBusy ? "创建中…" : "确定"}</button>
+                <button type="button" className="ib" aria-label="取消新建文件夹" onClick={() => setMkdirOpen(false)}><Icon name="x" size="xs" /></button>
+            </form> : null}
             <div className="lib-search lib-nas-search">
                 <Icon name="search" size="xs" />
                 <input value={query} placeholder="搜索网盘素材" aria-label="搜索网盘素材" data-nas-search

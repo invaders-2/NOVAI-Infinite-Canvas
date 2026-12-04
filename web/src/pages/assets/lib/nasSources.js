@@ -8,12 +8,20 @@ const SOURCES_URL = '/api/nas/sources';
 const enc = value => encodeURIComponent(String(value == null ? '' : value));
 // 后端还没有 /lock 时，"退出解锁"先锁在本浏览器会话（sessionStorage），UI 仍会要求重新输入密码
 const LOCAL_LOCK_KEY = 'novai_nas_local_locked';
+const LOCAL_EXITED_KEY = 'novai_nas_exited';
 function readLocalLocks() {
     try { return new Set(JSON.parse(sessionStorage.getItem(LOCAL_LOCK_KEY) || '[]')); } catch (err) { return new Set(); }
 }
-const localLocks = readLocalLocks();
+const localLocks = reactive(readLocalLocks());
 function saveLocalLocks() {
     try { sessionStorage.setItem(LOCAL_LOCK_KEY, JSON.stringify([...localLocks])); } catch (err) { /* 忽略 */ }
+}
+function readLocalExited() {
+    try { return new Set(JSON.parse(sessionStorage.getItem(LOCAL_EXITED_KEY) || '[]')); } catch (err) { return new Set(); }
+}
+const localExited = reactive(readLocalExited());
+function saveLocalExited() {
+    try { sessionStorage.setItem(LOCAL_EXITED_KEY, JSON.stringify([...localExited])); } catch (err) { /* 忽略 */ }
 }
 
 function emptyForm() {
@@ -38,6 +46,8 @@ export function isLocked(source) {
     if (!source || source.store_secret !== false) return false;
     return source.locked === true || localLocks.has(source.id);
 }
+export function isExited(source) { return !!(source && localExited.has(source.id)); }
+export function needsLogin(source) { return isLocked(source) || isExited(source); }
 
 export const SRC = reactive({
     open: false,
@@ -60,7 +70,7 @@ export const SRC = reactive({
     deleting: false,
     flash: '',
     testTarget: '',      // 'form' | 'detail'
-    unlock: { open: false, sourceId: '', name: '', secret: '', busy: false, error: '', thenUse: false },
+    unlock: { open: false, sourceId: '', name: '', secret: '', busy: false, error: '', thenUse: false, title: '解锁网盘', desc: '' },
 });
 
 export function isBuiltin(source) { return !!(source && (source.builtin === true || source.owner_id === null)); }
@@ -115,6 +125,8 @@ export async function load(force = false) {
         SRC.max = Number(data.max || 3) || 3;
         [...localLocks].forEach(id => { if (!SRC.sources.some(item => item.id === id)) localLocks.delete(id); });
         saveLocalLocks();
+        [...localExited].forEach(id => { if (!SRC.sources.some(item => item.id === id)) localExited.delete(id); });
+        saveLocalExited();
         if (!SRC.selectedId || !sourceById(SRC.selectedId)) SRC.selectedId = (SRC.sources[0] && SRC.sources[0].id) || '';
         // 当前源失效（被删 / 换账号）时回退到内置源或第一个源
         if (!sourceById(SRC.activeId)) {
@@ -250,7 +262,7 @@ export async function saveForm() {
 export async function useSource(source) {
     if (!source || !source.id) return false;
     const fresh = sourceById(source.id) || source;
-    if (isLocked(fresh)) {
+    if (needsLogin(fresh)) {
         openUnlock(fresh, true);
         return false;
     }
@@ -260,6 +272,7 @@ export async function useSource(source) {
     return true;
 }
 export function openUnlock(source, thenUse = false) {
+    const exited = isExited(source);
     SRC.unlock = {
         open: true,
         sourceId: source && source.id ? source.id : '',
@@ -268,6 +281,10 @@ export function openUnlock(source, thenUse = false) {
         busy: false,
         error: '',
         thenUse: !!thenUse,
+        title: exited ? '重新登录网盘' : '解锁网盘',
+        desc: exited
+            ? `「${sourceName(source)}」已退出，输入一次密码重新登录（本次会话可用）。`
+            : `「${sourceName(source)}」没有保存密码，输入一次后本次会话可用（约 12 小时）。`,
     };
 }
 export function closeUnlock() {
@@ -293,11 +310,13 @@ export async function submitUnlock() {
         const target = sourceById(id);
         if (target) target.locked = false;
         localLocks.delete(id);
+        localExited.delete(id);
         saveLocalLocks();
+        saveLocalExited();
         unlock.open = false;
         unlock.secret = '';
         unlock.busy = false;
-        SRC.flash = `已解锁「${target ? sourceName(target) : unlock.name}」，本次会话可用`;
+        SRC.flash = `已重新登录「${target ? sourceName(target) : unlock.name}」，本次会话可用`;
         setStatus('网盘已解锁');
         if (target && (unlock.thenUse || target.id === SRC.activeId)) {
             await activateSource(target.id);
@@ -305,10 +324,44 @@ export async function submitUnlock() {
         }
         return true;
     } catch (err) {
+        // store_secret=true 的源 lock 后，部分后端会回“已保存密码，无需解锁”：视为直接重新登录
+        if (err && err.status === 400 && /无需解锁|已保存密码/.test(String(err.message || ''))) {
+            localExited.delete(unlock.sourceId);
+            saveLocalExited();
+            unlock.open = false;
+            unlock.busy = false;
+            await load(true);
+            const target = sourceById(unlock.sourceId);
+            if (target && (unlock.thenUse || target.id === SRC.activeId)) {
+                await activateSource(target.id);
+                SRC.activeId = target.id;
+            }
+            SRC.flash = `已重新登录「${target ? sourceName(target) : unlock.name}」`;
+            return true;
+        }
         unlock.error = err && err.message ? humanize(err.message) : '解锁失败';
         unlock.busy = false;
         return false;
     }
+}
+export async function exitSource(source) {
+    if (!source || !source.id || isBuiltin(source)) return false;
+    const id = source.id;
+    try {
+        await nasApi(`${SOURCES_URL}/${enc(id)}/lock`, { method: 'POST' });
+    } catch (err) {
+        // 老后端没有 /lock：先退出当前浏览器会话，UI 同样要求重新登录
+        if (!(err && err.nasKind === 'missing')) {
+            SRC.saveError = err && err.message ? err.message : '退出网盘失败';
+            return false;
+        }
+    }
+    localExited.add(id);
+    saveLocalExited();
+    await load(true);
+    SRC.flash = `已退出「${sourceName(source)}」，用的时候点「重新登录」`;
+    setStatus('已退出网盘');
+    return true;
 }
 async function leaveLockedActive(source) {
     if (!source || source.id !== SRC.activeId) return;
@@ -355,7 +408,9 @@ export async function removeSource(source) {
     try {
         await nasApi(`${SOURCES_URL}/${enc(source.id)}`, { method: 'DELETE' });
         localLocks.delete(source.id);
+        localExited.delete(source.id);
         saveLocalLocks();
+        saveLocalExited();
         const wasActive = source.id === SRC.activeId;
         SRC.pendingDelete = '';
         await load(true);

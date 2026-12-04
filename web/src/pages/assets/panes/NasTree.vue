@@ -4,12 +4,17 @@
 import { computed } from 'vue';
 import NvIcon from '../../../components/NvIcon.vue';
 import * as N from '../lib/nas.js';
+import { sourceById, isExited } from '../lib/nasSources.js';
 
 const NAS = N.NAS;
 // 行由 lib 统一展开：顺序来自每个目录自己的子目录列表，缩进 = 相对网盘根的路径段数，
 // 不再用「节点里遍历 children」的递归深度，避免某次错挂把同级目录缩进到别人子级
 const rows = computed(() => N.treeRows());
 const usable = computed(() => N.nasUsable());
+const exited = computed(() => {
+    const source = sourceById(NAS.sourceId || N.getActiveSourceId());
+    return !!source && isExited(source);
+});
 function open(node) {
     if (!usable.value) return;
     void N.browse(node.path, 0);
@@ -24,7 +29,7 @@ function caret(node) {
     <aside class="am-nav">
         <div class="am-ph">
             <div class="pt"><b>网盘目录</b><span>{{ NAS.root || '群晖 NAS' }}</span></div>
-            <div class="pa"><span class="nv-badge" :class="{ danger: NAS.errorKind === 'denied' || (NAS.status && !NAS.status.reachable) }">{{ NAS.errorKind === 'denied' ? '无权限' : N.statusText() }}</span></div>
+            <div class="pa"><span class="nv-badge" :class="{ danger: exited || NAS.errorKind === 'denied' || (NAS.status && !NAS.status.reachable) }">{{ exited ? '已退出' : (NAS.errorKind === 'denied' ? '无权限' : N.statusText()) }}</span></div>
         </div>
         <template v-if="rows.length">
             <div v-for="row in rows" :key="row.node.path || '__root__'" class="am-tr" :class="{ par: row.depth === 0, 'is-on': row.node.path === NAS.path }"
