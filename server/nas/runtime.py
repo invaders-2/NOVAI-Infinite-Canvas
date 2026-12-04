@@ -9,7 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from server.routes.deps import deps
 
 from . import sources
-from .config import NasConfig, NasInvalidPathError, get_config, is_under_root, normalize_nas_path
+from .config import (NasConfig, NasInvalidPathError, NasLockedError,
+                     get_config, is_under_root, normalize_nas_path)
 from .providers import get_provider
 from .service import is_excluded_path, resolve_read_target, resolve_target
 
@@ -37,6 +38,8 @@ def get_record(source_id: Any = "", owner: Any = None,
 def get_record_and_provider(source_id: Any = "", owner: Any = None
                             ) -> Tuple[Dict[str, Any], Any]:
     record = get_record(source_id, owner=owner, with_secret=True)
+    if record.get("locked"):
+        raise NasLockedError("该网盘源已锁定，请先输入密码解锁")
     return record, get_provider(record)
 
 

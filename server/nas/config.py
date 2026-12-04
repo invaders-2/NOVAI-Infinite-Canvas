@@ -30,9 +30,11 @@ class NasError(Exception):
 
     message 是给前端看的中文提示，不包含账号、密码或 sid。
     status_code 是路由层可以直接采用的 HTTP 状态码建议。
+    error_code 是给前端分支用的稳定机器码（locked / auth_failed / ...）。
     """
 
     status_code = 502
+    error_code = "nas_error"
 
     def __init__(self, message: str, code: Optional[int] = None):
         super().__init__(message)
@@ -45,6 +47,12 @@ class NasConfigError(NasError):
 
 class NasInvalidPathError(NasError):
     status_code = 400
+    error_code = "invalid_path"
+
+
+class NasLockedError(NasError):
+    status_code = 401
+    error_code = "locked"
 
 
 def normalize_nas_path(path: Any) -> str:
@@ -169,6 +177,8 @@ class NasConfig:
     index_delay_ms: int = 0
     max_sources: int = 3
     block_loopback: bool = True
+    builtin_enabled: bool = True
+    secret_ttl_hours: int = 12
 
     @property
     def thumb_max_bytes(self) -> int:
@@ -255,6 +265,8 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         index_delay_ms=_as_int(values.get("NAS_INDEX_DELAY_MS"), 0, 0, 5000),
         max_sources=_as_int(values.get("NAS_MAX_SOURCES"), 3, 1, 20),
         block_loopback=_as_bool(values.get("NAS_BLOCK_LOOPBACK"), True),
+        builtin_enabled=_as_bool(values.get("NAS_BUILTIN_ENABLED"), True),
+        secret_ttl_hours=_as_int(values.get("NAS_SECRET_TTL_HOURS"), 12, 1, 168),
     )
 
 

@@ -69187,8 +69187,13 @@ from server.nas import sources as _nas_sources  # noqa: E402
 _nas_sources.set_data_dir(DATA_DIR)
 
 async def _nas_exception_handler(request, exc):
-    return JSONResponse(status_code=int(getattr(exc, "status_code", 502) or 502),
-                        content={"detail": str(exc)})
+    status = int(getattr(exc, "status_code", 502) or 502)
+    code = str(getattr(exc, "error_code", "nas_error") or "nas_error")
+    message = str(exc)
+    if status == 401 and code == "auth_failed" and "二步验证" not in message:
+        message += "。如果开启了群晖二步验证，请使用应用专用密码"
+    return JSONResponse(status_code=status,
+                        content={"detail": message, "code": code})
 
 app.add_exception_handler(_NasError, _nas_exception_handler)
 from server.routes.nas import router as _nas_router  # noqa: E402

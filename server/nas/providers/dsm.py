@@ -6,9 +6,9 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Dict, List, Tuple
 
-from ..client import SynologyClient
+from ..client import NasAuthError, SynologyClient
 from ..config import NasConfig, NasError, get_config
-from .base import BaseProvider
+from .base import AUTH_HINT, BaseProvider
 
 
 class DSMProvider(BaseProvider):
@@ -56,6 +56,9 @@ class DSMProvider(BaseProvider):
     def test(self) -> Dict[str, Any]:
         try:
             page = self.client.list_dir(self.root, offset=0, limit=200, sort="name")
+        except NasAuthError as exc:
+            return {"ok": False, "folders": 0, "code": "auth_failed",
+                    "message": ("%s。%s" % (exc, AUTH_HINT)).strip("。")}
         except NasError as exc:
             return {"ok": False, "folders": 0, "message": str(exc)}
         folders = sum(1 for item in page.get("entries") or [] if item.get("isdir"))

@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from server.nas import NasError, NasInvalidPathError, NasNotFoundError, NasRangeError,     NasUnavailableError, NasDisabledError, NasWriteDisabledError, get_client, get_config,     get_index, get_thumb, is_supported_thumb_path, is_under_root
+from server.nas import NasError, NasAuthError, NasInvalidPathError, NasNotFoundError, NasRangeError,     NasUnavailableError, NasDisabledError, NasWriteDisabledError, get_client, get_config,     get_index, get_thumb, is_supported_thumb_path, is_under_root
 from server.nas import providers as nas_providers
 from server.nas import runtime as nas_runtime
 from server.nas import sources as nas_sources
@@ -160,23 +160,33 @@ def _content_disposition(name: str) -> str:
 @router.get("/status")
 def nas_status(source: str = ""):
     config = get_config()
-    record, provider = _source(source)
+    try:
+        record = nas_runtime.get_record(source or "")
+    except NasInvalidPathError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    locked = bool(record.get("locked"))
     body = config.as_public_dict()
     body.update({
         "source_id": record.get("id"),
         "source_name": record.get("name"),
         "kind": record.get("kind"),
         "builtin": bool(record.get("builtin")),
+        "readonly": bool(record.get("readonly")),
+        "locked": locked,
+        "has_secret": bool(record.get("has_secret")),
+        "store_secret": bool(record.get("store_secret", True)),
         "root": nas_runtime.source_root(record),
-        "writable": bool(config.enabled and config.allow_write),
+        "writable": bool(config.enabled and config.allow_write
+                         and not record.get("readonly") and not locked),
         "search_roots": [
             {"name": name, "path": path}
             for name, path in nas_runtime.source_search_roots(record)
         ],
     })
     reachable = False
-    if config.enabled:
+    if config.enabled and not locked:
         try:
+            provider = nas_providers.get_provider(record)
             reachable = bool(provider.ping())
         except NasError:
             reachable = False
@@ -349,6 +359,8 @@ def nas_upload(request: Request, source: str = Form(""), dir: str = Form(""),
     if not files:
         raise HTTPException(status_code=400, detail="没有收到要上传的文件")
     record, provider = _source(source)
+    if record.get("builtin") or record.get("readonly"):
+        raise HTTPException(status_code=403, detail="公共素材库是只读的，不能上传")
     target_dir = nas_runtime.source_write_target(record, dir)
     rows: List[Dict[str, Any]] = []
     first_error: Optional[NasError] = None
@@ -394,6 +406,8 @@ def nas_mkdir(request: Request, payload: Dict[str, Any] = Body(...)):
     if not raw:
         raise HTTPException(status_code=400, detail="新文件夹路径不能为空")
     record, provider = _source((payload or {}).get("source") or "")
+    if record.get("builtin") or record.get("readonly"):
+        raise HTTPException(status_code=403, detail="公共素材库是只读的，不能建文件夹")
     target = nas_runtime.source_write_target(record, raw)
     root = nas_runtime.source_root(record)
     if target == root:
@@ -618,6 +632,52 @@ def nas_sources_test_draft(payload: Dict[str, Any] = Body(...)):
         except Exception:
             pass
     return result
+
+
+@router.post("/sources/{source_id}/unlock")
+def nas_sources_unlock(source_id: str, payload: Dict[str, Any] = Body(...)):
+    owner = nas_runtime.owner_id()
+    record = nas_sources.get_source(source_id, owner, with_secret=False)
+    if not record:
+        raise HTTPException(status_code=404, detail="网盘源不存在或没有权限")
+    if record.get("builtin"):
+        raise HTTPException(status_code=403, detail="公共素材库不需要解锁")
+    if record.get("store_secret"):
+        raise HTTPException(status_code=400, detail="该网盘源已保存密码，无需解锁")
+    secret = str((payload or {}).get("secret") or "")
+    if not secret:
+        raise HTTPException(status_code=400, detail="解锁密码不能为空")
+    draft = {
+        "id": record.get("id"),
+        "name": record.get("name"),
+        "kind": record.get("kind"),
+        "base_url": record.get("base_url"),
+        "root": record.get("root"),
+        "username": record.get("username") or "",
+        "secret": secret,
+        "options": record.get("options") or {},
+        "builtin": False,
+        "updated_at": record.get("updated_at") or 0,
+    }
+    try:
+        provider = nas_providers.build_provider(draft)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        result = provider.test()
+    finally:
+        try:
+            provider.close()
+        except Exception:
+            pass
+    if not result.get("ok"):
+        raise NasAuthError(str(result.get("message") or "解锁失败：账号或密码不正确"))
+    nas_sources.set_session_secret(source_id, owner, secret)
+    nas_sources.set_status(source_id, True, "unlocked")
+    nas_providers.invalidate(source_id)
+    updated = nas_sources.get_source(source_id, owner, with_secret=False) or record
+    return {"ok": True, "source": nas_sources.public_source(updated),
+            "locked": False, "message": "解锁成功"}
 
 
 @router.post("/sources/{source_id}/test")

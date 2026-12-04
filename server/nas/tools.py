@@ -265,6 +265,8 @@ def build_tool_entries(*, current_run_id: Optional[Callable[[], str]] = None,
         source_path = _resolve_local_source(args.get("local_path"))
         try:
             record, provider = nas_runtime.get_record_and_provider(args.get("source"))
+            if record.get("builtin") or record.get("readonly"):
+                raise HTTPException(status_code=403, detail="公共素材库是只读的，不能上传")
             target_dir = nas_runtime.source_write_target(record, args.get("dir"))
         except NasError as exc:
             raise _http_error(exc) from exc

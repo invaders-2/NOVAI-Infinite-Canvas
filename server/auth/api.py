@@ -144,7 +144,16 @@ def login(payload: LoginPayload, request: Request, response: Response) -> Dict[s
 
 @router.post("/api/auth/logout")
 def logout(request: Request, response: Response) -> Dict[str, Any]:
-    service.logout(request.cookies.get(service.COOKIE_NAME, ""))
+    token = request.cookies.get(service.COOKIE_NAME, "")
+    user = service.session_user(token) if token else None
+    service.logout(token)
+    # 解锁的网盘凭证只放进程内存：登出即失效
+    if user:
+        try:
+            from server.nas import sources as _nas_sources
+            _nas_sources.clear_owner_secrets(user.get("id"))
+        except Exception:
+            pass
     response.delete_cookie(service.COOKIE_NAME, path="/")
     return {"ok": True}
 

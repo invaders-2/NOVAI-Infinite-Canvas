@@ -24,12 +24,14 @@ from . import crypto
 from .config import NasConfig, get_config, normalize_nas_path
 
 BUILTIN_ID = "builtin"
-BUILTIN_NAME = "内置群晖"
+BUILTIN_NAME = "公共素材库"
 SOURCE_KINDS = ("webdav", "dsm")
 
 _LOCK = threading.Lock()
 _DATA_DIR: Optional[Path] = None
 _DB_READY = False
+_SESSION_LOCK = threading.Lock()
+_SESSION_SECRETS: Dict[Any, Dict[str, Any]] = {}
 
 
 def set_data_dir(path: Any) -> None:
@@ -79,12 +81,17 @@ def _init_db() -> None:
                     secret BLOB,
                     options TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'unknown',
+                    store_secret INTEGER NOT NULL DEFAULT 1,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_sources_owner ON sources(owner_id);
                 """
             )
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(sources)")}
+            if "store_secret" not in columns:
+                connection.execute(
+                    "ALTER TABLE sources ADD COLUMN store_secret INTEGER NOT NULL DEFAULT 1")
             connection.commit()
             _DB_READY = True
         finally:
@@ -102,21 +109,78 @@ def owner_scope(owner_id: Any) -> int:
         return 0
 
 
+def _session_key(source_id: Any, owner_id: Any) -> Any:
+    return (str(source_id or ""), owner_scope(owner_id))
+
+
+def set_session_secret(source_id: Any, owner_id: Any, secret: Any,
+                       ttl_hours: Optional[int] = None) -> None:
+    """只把解锁密码放进程内存；按 owner 保存，默认 12 小时后失效。"""
+    text = str(secret or "")
+    if not text:
+        clear_session_secret(source_id, owner_id)
+        return
+    config = get_config()
+    ttl = int(ttl_hours if ttl_hours is not None else config.secret_ttl_hours)
+    key = _session_key(source_id, owner_id)
+    with _SESSION_LOCK:
+        _SESSION_SECRETS[key] = {
+            "secret": text,
+            "expires_at": time.time() + max(60, ttl * 3600),
+        }
+
+
+def get_session_secret(source_id: Any, owner_id: Any) -> str:
+    key = _session_key(source_id, owner_id)
+    now = time.time()
+    with _SESSION_LOCK:
+        item = _SESSION_SECRETS.get(key)
+        if not item:
+            return ""
+        if float(item.get("expires_at") or 0) <= now:
+            _SESSION_SECRETS.pop(key, None)
+            return ""
+        return str(item.get("secret") or "")
+
+
+def clear_session_secret(source_id: Any, owner_id: Any) -> None:
+    key = _session_key(source_id, owner_id)
+    with _SESSION_LOCK:
+        _SESSION_SECRETS.pop(key, None)
+
+
+def clear_owner_secrets(owner_id: Any) -> None:
+    """登出时清掉该 owner 的所有解锁凭证。"""
+    scope = owner_scope(owner_id)
+    with _SESSION_LOCK:
+        for key in list(_SESSION_SECRETS):
+            if key[1] == scope:
+                _SESSION_SECRETS.pop(key, None)
+
+
+def has_session_secret(source_id: Any, owner_id: Any) -> bool:
+    return bool(get_session_secret(source_id, owner_id))
+
+
 def sync_builtin(config: Optional[NasConfig] = None) -> None:
     config = config or get_config()
     now = int(time.time())
-    secret = crypto.encrypt(config.passwd, str(data_dir()))
-    options = json.dumps({"verify_tls": False, "timeout": 30}, ensure_ascii=False)
     connection = _connect()
     try:
         with connection:
+            if not config.builtin_enabled:
+                connection.execute("DELETE FROM sources WHERE id = ?", (BUILTIN_ID,))
+                return
+            secret = crypto.encrypt(config.passwd, str(data_dir()))
+            options = json.dumps({"verify_tls": False, "timeout": 30}, ensure_ascii=False)
             connection.execute(
                 "INSERT INTO sources(id, owner_id, name, kind, base_url, root, username, "
-                "secret, options, status, created_at, updated_at) "
-                "VALUES (?, NULL, ?, 'dsm', ?, ?, ?, ?, ?, 'unknown', ?, ?) "
+                "secret, options, status, store_secret, created_at, updated_at) "
+                "VALUES (?, NULL, ?, 'dsm', ?, ?, ?, ?, ?, 'unknown', 1, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, "
                 "base_url=excluded.base_url, root=excluded.root, username=excluded.username, "
-                "secret=excluded.secret, options=excluded.options, updated_at=excluded.updated_at",
+                "secret=excluded.secret, options=excluded.options, store_secret=1, "
+                "updated_at=excluded.updated_at",
                 (BUILTIN_ID, BUILTIN_NAME, config.base_url, config.root, config.account,
                  secret or None, options, now, now),
             )
@@ -124,13 +188,19 @@ def sync_builtin(config: Optional[NasConfig] = None) -> None:
         connection.close()
 
 
-def _row_record(row: sqlite3.Row, with_secret: bool = False) -> Dict[str, Any]:
+def _row_record(row: sqlite3.Row, with_secret: bool = False,
+                owner_id: Any = None) -> Dict[str, Any]:
     try:
         options = json.loads(row["options"] or "{}")
     except ValueError:
         options = {}
     if not isinstance(options, dict):
         options = {}
+    builtin = row["owner_id"] is None
+    keys = set(row.keys())
+    store_secret = bool(row["store_secret"]) if "store_secret" in keys else True
+    session_secret = "" if store_secret else get_session_secret(row["id"], owner_id)
+    locked = bool(not builtin and not store_secret and not session_secret)
     record = {
         "id": str(row["id"]),
         "owner_id": row["owner_id"],
@@ -140,14 +210,20 @@ def _row_record(row: sqlite3.Row, with_secret: bool = False) -> Dict[str, Any]:
         "root": str(row["root"]),
         "username": str(row["username"] or ""),
         "has_secret": bool(row["secret"]),
+        "store_secret": store_secret,
+        "locked": locked,
         "options": options,
         "status": str(row["status"] or "unknown"),
-        "builtin": row["owner_id"] is None,
+        "builtin": builtin,
+        "readonly": builtin,
         "created_at": int(row["created_at"] or 0),
         "updated_at": int(row["updated_at"] or 0),
     }
     if with_secret:
-        record["secret"] = crypto.decrypt(row["secret"], str(data_dir()))
+        if builtin or store_secret:
+            record["secret"] = crypto.decrypt(row["secret"], str(data_dir()))
+        else:
+            record["secret"] = session_secret
     return record
 
 
@@ -160,7 +236,10 @@ def public_source(record: Dict[str, Any]) -> Dict[str, Any]:
         "root": record.get("root"),
         "username": record.get("username") or "",
         "builtin": bool(record.get("builtin")),
+        "readonly": bool(record.get("readonly")),
         "has_secret": bool(record.get("has_secret")),
+        "store_secret": bool(record.get("store_secret", True)),
+        "locked": bool(record.get("locked")),
         "status": record.get("status") or "unknown",
         "options": {
             "verify_tls": bool((record.get("options") or {}).get("verify_tls", True)),
@@ -173,23 +252,33 @@ def public_source(record: Dict[str, Any]) -> Dict[str, Any]:
 
 def list_sources(owner_id: Any = None) -> List[Dict[str, Any]]:
     _init_db()
+    config = get_config()
     scope = owner_scope(owner_id)
     connection = _connect()
     try:
-        rows = connection.execute(
-            "SELECT * FROM sources WHERE owner_id IS NULL OR owner_id = ? "
-            "ORDER BY CASE WHEN owner_id IS NULL THEN 0 ELSE 1 END, created_at ASC",
-            (scope,),
-        ).fetchall()
+        if config.builtin_enabled:
+            rows = connection.execute(
+                "SELECT * FROM sources WHERE owner_id IS NULL OR owner_id = ? "
+                "ORDER BY CASE WHEN owner_id IS NULL THEN 0 ELSE 1 END, created_at ASC",
+                (scope,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM sources WHERE owner_id = ? ORDER BY created_at ASC",
+                (scope,),
+            ).fetchall()
     finally:
         connection.close()
-    return [public_source(_row_record(row)) for row in rows]
+    return [public_source(_row_record(row, owner_id=owner_id)) for row in rows]
 
 
 def get_source(source_id: Any, owner_id: Any = None,
                with_secret: bool = True) -> Optional[Dict[str, Any]]:
     _init_db()
     wanted = str(source_id or "").strip() or BUILTIN_ID
+    config = get_config()
+    if wanted == BUILTIN_ID and not config.builtin_enabled:
+        return None
     scope = owner_scope(owner_id)
     connection = _connect()
     try:
@@ -200,7 +289,7 @@ def get_source(source_id: Any, owner_id: Any = None,
         return None
     if row["owner_id"] is not None and int(row["owner_id"]) != scope:
         return None
-    return _row_record(row, with_secret=with_secret)
+    return _row_record(row, with_secret=with_secret, owner_id=owner_id)
 
 
 def count_user_sources(owner_id: Any = None) -> int:
@@ -286,6 +375,11 @@ def _validate_payload(payload: Dict[str, Any], config: NasConfig,
         out["root"] = normalize_root(payload.get("root"))
     if not partial or "username" in payload:
         out["username"] = str(payload.get("username") or "").strip()[:200]
+    if not partial or "store_secret" in payload:
+        store_secret = payload.get("store_secret", True)
+        if isinstance(store_secret, str):
+            store_secret = store_secret.strip().lower() in ("1", "true", "yes", "on")
+        out["store_secret"] = bool(store_secret)
     if ("options" in payload or "verify_tls" in payload or "timeout" in payload
             or not partial):
         options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
@@ -327,19 +421,22 @@ def create_source(owner_id: Any, payload: Dict[str, Any],
     if count_user_sources(owner_id) >= max(1, int(config.max_sources)):
         raise ValueError("最多只能添加 %d 个网盘源" % max(1, int(config.max_sources)))
     secret = str(payload.get("secret") or "")
+    store_secret = bool(data.get("store_secret", True))
     now = int(time.time())
     source_id = "src_" + uuid.uuid4().hex[:12]
-    encrypted = crypto.encrypt(secret, str(data_dir())) if secret else None
+    encrypted = (crypto.encrypt(secret, str(data_dir()))
+                 if secret and store_secret else None)
     connection = _connect()
     try:
         with connection:
             connection.execute(
                 "INSERT INTO sources(id, owner_id, name, kind, base_url, root, username, "
-                "secret, options, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?)",
+                "secret, options, status, store_secret, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?)",
                 (source_id, owner_scope(owner_id), data["name"], data["kind"],
                  data["base_url"], data["root"], data["username"], encrypted,
-                 json.dumps(data["options"], ensure_ascii=False), now, now),
+                 json.dumps(data["options"], ensure_ascii=False),
+                 1 if store_secret else 0, now, now),
             )
     finally:
         connection.close()
@@ -365,13 +462,24 @@ def update_source(source_id: Any, owner_id: Any, payload: Dict[str, Any],
     if "options" in data:
         sets.append("options = ?")
         params.append(json.dumps(data["options"], ensure_ascii=False))
+    store_changed = "store_secret" in data
+    effective_store = bool(data.get("store_secret", current.get("store_secret", True)))
+    if store_changed:
+        sets.append("store_secret = ?")
+        params.append(1 if effective_store else 0)
     secret = payload.get("secret")
     if isinstance(secret, str) and secret.strip():
-        sets.append("secret = ?")
-        params.append(crypto.encrypt(secret, str(data_dir())))
-        sets.append("status = 'unknown'")
+        if effective_store:
+            sets.append("secret = ?")
+            params.append(crypto.encrypt(secret, str(data_dir())))
+            sets.append("status = 'unknown'")
+        else:
+            sets.append("secret = NULL")
+    elif store_changed and not effective_store:
+        sets.append("secret = NULL")
     if not sets:
         return current
+    clear_session_secret(source_id, owner_id)
     sets.append("updated_at = ?")
     params.append(int(time.time()))
     params.append(str(current["id"]))
@@ -403,6 +511,7 @@ def delete_source(source_id: Any, owner_id: Any) -> Optional[Dict[str, Any]]:
             )
     finally:
         connection.close()
+    clear_session_secret(current["id"], owner_id)
     return current
 
 

@@ -100,6 +100,7 @@ class NasUnavailableError(NasError):
 
 class NasAuthError(NasError):
     status_code = 401
+    error_code = "auth_failed"
 
 
 class NasNotFoundError(NasError):
@@ -112,6 +113,7 @@ class NasPermissionError(NasError):
 
 class NasWriteDisabledError(NasError):
     status_code = 403
+    error_code = "write_disabled"
 
 
 class NasRangeError(NasError):

@@ -24,7 +24,7 @@ from ..client import (
     NasUnavailableError,
     guess_mime,
 )
-from .base import BaseProvider
+from .base import AUTH_HINT, BaseProvider
 
 PROPFIND_BODY = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -313,8 +313,9 @@ class WebDAVProvider(BaseProvider):
     def test(self) -> Dict[str, Any]:
         try:
             page = self.list_dir(self.root, offset=0, limit=200)
-        except NasAuthError:
-            return {"ok": False, "folders": 0, "message": "账号或密码不正确"}
+        except NasAuthError as exc:
+            return {"ok": False, "folders": 0, "code": "auth_failed",
+                    "message": ("%s。%s" % (exc, AUTH_HINT)).strip("。")}
         except NasPermissionError:
             return {"ok": False, "folders": 0, "message": "账号没有根目录权限"}
         except NasError as exc:

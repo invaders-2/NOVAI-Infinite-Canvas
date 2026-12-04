@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+AUTH_HINT = "如果开启了群晖二步验证，请使用应用专用密码"
+
 
 class BaseProvider:
     """所有提供方的最小接口；路径统一是网盘内的绝对 POSIX 路径。"""
