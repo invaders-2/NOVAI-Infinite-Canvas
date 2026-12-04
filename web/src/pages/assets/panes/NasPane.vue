@@ -38,6 +38,11 @@ const writable = computed(() => !!(NAS.status && NAS.status.writable));
 const inRoot = computed(() => N.isWithinMaterialRoot(NAS.path));
 const searchDirs = computed(() => (isSearch.value ? files.value.filter(N.isDir).length : 0));
 const searchFiles = computed(() => files.value.length - searchDirs.value);
+const searchScopeText = computed(() => {
+    const roots = NAS.searchRoots || [];
+    if (!roots.length) return '电商云盘 + 外包共享网盘';
+    return roots.map(item => item.name).join(' + ');
+});
 // 浏览失败（无权限 / 目录没了 / 离线）时先把写操作按钮收起来，避免点了只报错
 const blocked = computed(() => !usable.value || !!NAS.error);
 const page = computed(() => Math.floor(NAS.offset / NAS.limit) + 1);
@@ -200,7 +205,7 @@ onMounted(() => { void N.ensureLoaded(); });
 
             <div class="am-searchhint">
                 <NvIcon name="search" />
-                <span>搜索范围：电商云盘 + 外包共享网盘</span>
+                <span>搜索范围：{{ searchScopeText }}</span>
                 <span v-if="NAS.index.running" class="idx">
                     <span class="am-spin"></span>索引建立中{{ NAS.index.scanned ? `（已扫 ${NAS.index.scanned} 个文件）` : '' }}，结果可能还不全
                 </span>

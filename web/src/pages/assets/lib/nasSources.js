@@ -66,8 +66,7 @@ function describeTest(data) {
     const ok = payload.ok !== false;
     if (ok) {
         const folders = Number(payload.folders != null ? payload.folders : (payload.directories != null ? payload.directories : 0));
-        const suffix = payload.message ? `（${payload.message}）` : '';
-        return { ok: true, text: `连接正常，发现 ${Number.isFinite(folders) ? folders : 0} 个目录${suffix}` };
+        return { ok: true, text: `连接正常，发现 ${Number.isFinite(folders) ? folders : 0} 个目录` };
     }
     return { ok: false, text: humanize(payload.message || payload.detail) };
 }
@@ -265,6 +264,7 @@ export async function testSource(target = 'form') {
             data = await requestTest(SRC.selectedId, null);
         }
         SRC.testResult = describeTest(data);
+        if (SRC.testResult.ok) void load(true);
     } catch (err) {
         if (err && err.nasKind === 'missing') {
             SRC.testResult = { ok: false, text: '这个版本还不支持测试连接，请先保存后再试' };

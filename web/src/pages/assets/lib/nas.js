@@ -49,6 +49,7 @@ export const NAS = reactive({
     multi: false,
     // 目录树：节点按路径存在 NAS.nodes 里，父子关系一律由 path 推导；
     // NAS.order[目录] 存后端列目录的顺序。以前「节点里塞 children」的写法一旦 find 失败就会把同级目录挂到别人下面。
+    sourceName: '',        // 当前存储源名称（根目录是 / 时用它做面包屑第一段）
     nodes: {},             // path -> { name, path, expanded, loaded, loading }
     order: {},             // parentPath -> [childPath]
     treeCheck: null,       // 每次展开/浏览后的层级自检结果
@@ -90,15 +91,30 @@ export function shareRootOf(path) {
     const target = String(path || '');
     if (!target) return null;
     return searchRoots().find(root => {
-        const base = String(root.path || '').replace(/\/+$/, '');
-        return base && (target === base || target.startsWith(base + '/'));
+        const base = normalizeRootPath(root.path);
+        if (!base) return false;
+        if (base === '/') return target.startsWith('/');
+        return target === base || target.startsWith(base + '/');
     }) || null;
 }
 // 素材根内是正常浏览 + 可写；两个搜索盘内是只读浏览；其余路径一律不进
+// 面包屑 / 目录树第一段：用户源根目录是 / 时用源名，素材根用「素材」
+export function rootLabel() {
+    const root = normalizeRootPath(NAS.root);
+    if (root === '/') return NAS.sourceName || '素材';
+    return baseName(root) || NAS.sourceName || '素材';
+}
+export function normalizeRootPath(value) {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    const trimmed = text.replace(/\/+$/, '');
+    return trimmed || '/';
+}
 export function isWithinMaterialRoot(path) {
-    const root = String(NAS.root || '').replace(/\/+$/, '');
+    const root = normalizeRootPath(NAS.root);
     const target = String(path || '');
     if (!root || !target) return false;
+    if (root === '/') return target.startsWith('/');
     return target === root || target.startsWith(root + '/');
 }
 export function isBrowsablePath(path) {
@@ -107,7 +123,7 @@ export function isBrowsablePath(path) {
 // 面包屑：素材根内从素材开始；搜索盘内从盘名开始（电商云盘 / 视觉部 / …）
 export function crumbsFor(path) {
     const target = String(path || '');
-    const root = String(NAS.root || '').replace(/\/+$/, '');
+    const root = normalizeRootPath(NAS.root);
     const build = (base, label) => {
         const out = [{ name: label, path: base }];
         let current = base;
@@ -117,7 +133,7 @@ export function crumbsFor(path) {
         });
         return out;
     };
-    if (isWithinMaterialRoot(target)) return build(root, baseName(root) || '素材');
+    if (isWithinMaterialRoot(target)) return build(root, rootLabel());
     const share = shareRootOf(target);
     if (share) return build(String(share.path).replace(/\/+$/, ''), share.name || baseName(share.path));
     return target ? [{ name: baseName(target) || target, path: target }] : [];
@@ -274,10 +290,11 @@ export function parentPathOf(path) {
 }
 // 缩进层级 = 相对网盘根的路径段数；渲染和自检都只用这一个口径
 export function pathDepth(path) {
-    const root = String(NAS.root || '');
+    const root = normalizeRootPath(NAS.root);
     const target = String(path || '');
     if (!target || target === root) return 0;
     if (!root || !target.startsWith(root)) return 1;
+    if (root === '/') return target.split('/').filter(Boolean).length;
     return target.slice(root.length).split('/').filter(Boolean).length;
 }
 export function treeNodeAt(path) { return NAS.nodes[String(path || '')] || null; }
@@ -288,12 +305,12 @@ function ensureNode(path, name) {
     return NAS.nodes[key];
 }
 function resetTree(root) {
-    const key = String(root || '').replace(/\/+$/, '') || '/';
+    const key = normalizeRootPath(root);
     NAS.root = key;
     NAS.nodes = {};
     NAS.order = {};
     NAS.treeCheck = null;
-    NAS.nodes[key] = { name: baseName(key) || '素材', path: key, expanded: true, loaded: false, loading: false };
+    NAS.nodes[key] = { name: rootLabel(), path: key, expanded: true, loaded: false, loading: false };
 }
 // 打开深层目录时把根到它的祖先补齐并展开；顺序缺失的先按路径顺序兜底，真正列目录后会换成后端顺序
 function expandPath(path) {
@@ -382,6 +399,7 @@ async function runLoadStatus() {
             writable: data.writable === true,
         };
         NAS.root = NAS.status.root;
+        NAS.sourceName = String(data.source_name || '');
         NAS.searchRoots = Array.isArray(data.search_roots)
             ? data.search_roots.filter(item => item && item.path).map(item => ({
                 name: String(item.name || baseName(item.path)),
