@@ -22,7 +22,9 @@ from server.auth import passwords, ratelimit, store
 from server.auth.errors import AuthError
 
 COOKIE_NAME = "novai_session"
-SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
+SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
+# 滑动续期：活跃用户每次访问把会话续到 30 天后；最多每小时写一次库，避免每个请求都写。
+SESSION_SLIDING_RENEW_SECONDS = 60 * 60
 VALID_ROLES = ("admin", "team", "user")
 # \w 在 Unicode 下包含中文，手机号/邮箱/中文昵称都能当用户名
 USERNAME_RE = re.compile(r"^[\w.@+-]{3,32}$", re.UNICODE)
@@ -227,12 +229,17 @@ def _issue_session(user_id: int, ip: str = "", ua: str = "") -> str:
 def session_user(token: str) -> Optional[Dict[str, Any]]:
     if not token:
         return None
-    row = store.get_session(session_token_hash(token))
+    token_hash = session_token_hash(token)
+    row = store.get_session(token_hash)
     if not row:
         return None
-    if int(row["expires_at"]) <= now_seconds():
+    now = now_seconds()
+    if int(row["expires_at"]) <= now:
         store.delete_session(row["token_hash"])
         return None
+    # 滑动续期：剩余不足「30 天 − 1 小时」时续到 30 天后（活跃用户永不重登，闲置 30 天才过期）。
+    if int(row["expires_at"]) < now + SESSION_TTL_SECONDS - SESSION_SLIDING_RENEW_SECONDS:
+        store.touch_session(token_hash, now + SESSION_TTL_SECONDS)
     user = store.get_user_by_id(int(row["user_id"]))
     if not user or str(user.get("status")) != "active":
         return None

@@ -302,6 +302,16 @@ def delete_session(token_hash: str) -> None:
         conn.close()
 
 
+def touch_session(token_hash: str, expires_at: int) -> None:
+    """滑动续期：只改过期时间，不动 ip / ua。"""
+    conn = connect()
+    try:
+        conn.execute("UPDATE sessions SET expires_at = ? WHERE token_hash = ?",
+                     (int(expires_at), str(token_hash)))
+    finally:
+        conn.close()
+
+
 def delete_expired_sessions(now: int) -> int:
     conn = connect()
     try:
