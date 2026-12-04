@@ -57690,7 +57690,133 @@ _super_token.get_local_token()
 _agent_brain_tools.sync(AGENT_TOOLS)
 
 
-def _agent_build_tools_catalog(run_id: Any = ""):
+# 云端平台（apimart 等）的工具目录是文本塞进 system 提示词，MCP 一多就会顶爆网关的内容审核上限。
+# 所以模型目录（slim_mcp=True）里小服务器照旧给完整 schema，大服务器只给名字 + 一句描述，
+# 真要用时再 mcp_tool_schema 现取；对外接口目录（/api/agent/tools）不瘦身，MCP 条目保持原样。
+_AGENT_MCP_CATALOG_FULL_TOOLS = 8
+_AGENT_MCP_CATALOG_DESC_CHARS = 80
+_AGENT_MCP_CATALOG_DESC_CHARS_TIGHT = 40
+_AGENT_TOOL_CATALOG_MAX_CHARS = 120000
+_AGENT_MCP_SCHEMA_TOOL = "mcp_tool_schema"
+_AGENT_MCP_SCHEMA_MAX_CHARS = 8000
+
+
+def _agent_mcp_server_of(tool_name):
+    """从 mcp__<server>__<tool> 拆出服务器名（registry 按这个格式拼名字）。"""
+    prefix = _mcp_registry.AGENT_TOOL_PREFIX
+    text = str(tool_name or "")
+    if not text.startswith(prefix):
+        return ""
+    return text[len(prefix):].partition("__")[0]
+
+
+def _agent_slim_mcp_catalog(entries):
+    """大 MCP 服务器只留 name + 描述前 80 字（schema 不进目录）；<= 8 个工具的小服务器逐字保留。
+
+    大服务器另补一条 note：告诉模型调用前先用 mcp_tool_schema 取参数结构，不然删了 schema
+    模型只会瞎猜参数。
+    """
+    groups = {}
+    for item in entries or []:
+        groups.setdefault(_agent_mcp_server_of(item.get("name")), []).append(item)
+    out = []
+    for server, rows in groups.items():
+        if not server or len(rows) <= _AGENT_MCP_CATALOG_FULL_TOOLS:
+            out.extend(rows)
+            continue
+        for item in rows:
+            # 只留 name + 描述前 80 字：schema / cost / source 都不进目录，129 个工具才压得下来
+            out.append({"name": item.get("name"),
+                        "description": str(item.get("description") or "")[:_AGENT_MCP_CATALOG_DESC_CHARS]})
+        out.append({"name": "mcp_tool_schema_hint__%s" % server, "note": True,
+                    "description": ("MCP 服务 %s 有 %d 个工具，这里只列名字和一句描述（这条说明不是工具）；"
+                                    "调用前先 mcp_tool_schema(server=\"%s\", tool=\"...\") 取参数结构。"
+                                    % (server, len(rows), server))})
+    return out
+
+
+def _agent_tool_catalog_chars(catalog):
+    return len(json.dumps(catalog, ensure_ascii=False))
+
+
+def _agent_fit_tool_catalog_size(catalog):
+    """目录体积保险：先砍 MCP 描述到 40 字，仍超就只留名字；每一档都打日志说明原因，不静默截断。"""
+    size = _agent_tool_catalog_chars(catalog)
+    if size <= _AGENT_TOOL_CATALOG_MAX_CHARS:
+        return catalog
+    for limit in (_AGENT_MCP_CATALOG_DESC_CHARS_TIGHT, 0):
+        trimmed = []
+        for item in catalog:
+            # 只认 MCP 工具（瘦身后没有 source 字段，用名字前缀）；note 是给人看的说明，砍掉反而
+            # 让模型不知道怎么取 schema
+            if item.get("note") or not str(item.get("name") or "").startswith(
+                    _mcp_registry.AGENT_TOOL_PREFIX):
+                trimmed.append(item)
+                continue
+            row = dict(item)
+            row.pop("schema", None)
+            row["description"] = str(row.get("description") or "")[:limit]
+            trimmed.append(row)
+        catalog = trimmed
+        new_size = _agent_tool_catalog_chars(catalog)
+        print("[Agent] 工具目录过大（%d 字符 > %d），MCP 工具描述%s；降级后 %d 字符"
+              % (size, _AGENT_TOOL_CATALOG_MAX_CHARS,
+                 ("砍到 %d 字符" % limit) if limit else "只留工具名", new_size), flush=True)
+        size = new_size
+        if size <= _AGENT_TOOL_CATALOG_MAX_CHARS:
+            return catalog
+    return catalog
+
+
+def _agent_mcp_schema_validate(args):
+    data = args if isinstance(args, dict) else {}
+    server = str(data.get("server") or "").strip()
+    tool = str(data.get("tool") or "").strip()
+    if not server or not tool:
+        raise AgentToolError("server 与 tool 都要填：server 是 MCP 服务名，tool 是该服务里的工具名",
+                             code="mcp_schema_args_missing", recoverable=True)
+    return {"server": server, "tool": tool}
+
+
+def _agent_mcp_schema_run(args):
+    """按 server + tool 取回完整 schema：目录里省掉的那部分，模型需要时现取。"""
+    data = args if isinstance(args, dict) else {}
+    server = str(data.get("server") or "").strip()
+    tool = str(data.get("tool") or "").strip()
+    name = "%s%s__%s" % (_mcp_registry.AGENT_TOOL_PREFIX, server, tool)
+    entries = _mcp_registry.agent_tool_entries() if _mcp_registry.enabled() else []
+    for item in entries:
+        if str(item.get("name") or "") != name:
+            continue
+        payload = {"name": name, "server": server, "tool": tool,
+                   "description": str(item.get("description") or ""),
+                   "schema": item.get("schema") if isinstance(item.get("schema"), dict)
+                   else {"type": "object"}}
+        text = json.dumps(payload, ensure_ascii=False)
+        if len(text) > _AGENT_MCP_SCHEMA_MAX_CHARS:
+            text = text[:_AGENT_MCP_SCHEMA_MAX_CHARS] + "…（已截断）"
+        return text
+    hint = "找不到 MCP 工具 %s。" % name
+    if not _mcp_registry.enabled():
+        hint += "MCP 总开关没开：请到 设置 → 插件 → MCP 服务 打开。"
+    else:
+        hint += "确认 server 与 tool 拼写；可用名字以工具目录里列出的为准。"
+    raise AgentToolError(hint, code="mcp_tool_not_found", recoverable=True)
+
+
+AGENT_TOOLS[_AGENT_MCP_SCHEMA_TOOL] = {
+    "description": ("取一个 MCP 工具的参数结构（server + tool）。MCP 工具较多时目录里只留名字和"
+                    "一句描述，准备调用某个 MCP 工具前先用它取完整 schema 再调用。"),
+    "schema": {"type": "object", "properties": {
+        "server": {"type": "string", "description": "MCP 服务名（工具名里 mcp__ 与 __ 之间那段）"},
+        "tool": {"type": "string", "description": "该服务里的工具名（工具名最后一段）"}},
+        "required": ["server", "tool"]},
+    "validate": _agent_mcp_schema_validate, "run": _agent_mcp_schema_run,
+    "mutates_canvas": False,
+}
+
+
+def _agent_build_tools_catalog(run_id: Any = "", slim_mcp: bool = False):
     # 读取工具在 import 时按默认值注册进 AGENT_TOOLS；运行时显式 NOVAI_AGENT_V2_READ_TOOLS=0 也要从目录里拿掉
     hidden = set()
     if _agent_read_tools is not None and not _agent_v2_read_tools_enabled():
@@ -57720,15 +57846,27 @@ def _agent_build_tools_catalog(run_id: Any = ""):
                         "cost": "free", "source": "web"}
                        for name, entry in _agent_web_tool_entries().items())
     # MCP 工具（mcp__<server>__<tool>）：未启用时 registry 返回空列表，目录与原来逐字一致
-    catalog.extend({"name": item["name"], "description": item["description"], "schema": item["schema"],
-                    "cost": "unknown", "source": "mcp"}
-                   for item in _mcp_registry.agent_tool_entries())
+    mcp_entries = _mcp_registry.agent_tool_entries()
+    if slim_mcp and mcp_entries:
+        # 瘦身结果已经是目录形状：大服务器只有 name + description，小服务器仍是完整条目
+        catalog.extend(_agent_slim_mcp_catalog(mcp_entries))
+    else:
+        for item in mcp_entries:
+            # 顺序与原来一致；没有 schema 的条目不写这个键
+            row = {"name": item["name"], "description": item["description"]}
+            if item.get("schema") is not None:
+                row["schema"] = item["schema"]
+            row["cost"] = item.get("cost") or "unknown"
+            row["source"] = "mcp"
+            catalog.append(row)
     # G1 角色裁剪放在最后：主脑只留 9 个（web / mcp__ 也不给），工人和单 agent（role 为空）去掉编排工具。
     # 开关开着、这次分流到 single 时也要裁：否则目录里还挂着 7 个编排工具，模型会白调 dispatch_worker 吃 403。
     role = _agent_brain_tools.role_for_run(run_id) if run_id else ""
     keep = set(_agent_brain_tools.catalog_names_for_role(
         role, [item["name"] for item in catalog]))
     catalog = [item for item in catalog if item["name"] in keep]
+    if slim_mcp:
+        catalog = _agent_fit_tool_catalog_size(catalog)
     return catalog
 
 
@@ -65062,7 +65200,8 @@ class _CanvasRunContext(_AgentRunContext):
         return tools
 
     def tool_catalog(self):
-        catalog = _agent_build_tools_catalog()
+        # 给模型看的目录要瘦身（MCP 大服务器只留名字 + 一句描述），对外接口目录保持原样
+        catalog = _agent_build_tools_catalog(slim_mcp=True)
         if self._beat():
             catalog = [item for item in catalog if item.get("name") not in _AGENT_BEAT_UNSUPPORTED_TOOLS]
         # 画布助手也能产出交付物：把只读表格 + 写 HTML/Excel 的文件工具并进目录
