@@ -3843,8 +3843,9 @@ function revealMainWindow() {
   }, 260);
 }
 
-// 镜像更新地址：CI 把产物同步到 bllack/NOVAI-releases 模型仓库的 electron-release/ 目录。
-const UPDATE_MIRROR_URL = 'https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release';
+// 更新镜像：优先我们自己的网关（NOVAI 云服务器），失败再回 GitHub。
+// 产物由发布流程放到服务器 <DATA_DIR>/updates/，网关用 /updates/<文件名> 下发。
+const UPDATE_MIRROR_URL = process.env.NOVAI_UPDATE_MIRROR || 'https://api.novai.club/updates';
 const MAC_MIRROR_MANIFEST_URL = UPDATE_MIRROR_URL + '/latest-mac.yml';
 const UPDATE_GITHUB_FEED = { provider: 'github', owner: 'invaders-2', repo: 'NOVAI-Infinite-Canvas' };
 
