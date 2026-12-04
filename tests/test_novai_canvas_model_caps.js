@@ -26,7 +26,7 @@ const imageCaps = {
     ratios: ['auto', '1:1', '3:4'], resolutions: ['1k', '2k'], n_max: 10, max_refs: 5,
 };
 const imageUi = caps.modelCapsUi('image', imageCaps);
-assert.deepStrictEqual(imageUi.ratios, ['自适应', '1:1', '3:4'], 'auto → 自适应');
+assert.deepStrictEqual(imageUi.ratios, ['auto', '1:1', '3:4'], '原图比例保留 caps 的原始取值 auto（不再归一成「自适应」：request 要按 caps 原值下发，c74a0398）');
 assert.deepStrictEqual(imageUi.sizes, ['1K', '2K'], '分辨率统一大写');
 assert.deepStrictEqual(imageUi.batch, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'n_max=10 展开到 10（不再硬钳 8）');
 assert.strictEqual(imageUi.maxRefs, 5, 'max_refs 有就填');
@@ -34,7 +34,7 @@ assert.strictEqual('i2i' in imageUi, false, '没有的能力不编');
 
 const imageSpec = model.specFor({ configId: 'apimart::gemini-3-pro-image-preview', label: 'gemini-3-pro-image-preview', vendor: 'APIMART', kind: 'image', ui: imageUi, specSource: 'spec' });
 assert.strictEqual(imageSpec.specSource, 'spec', '拉到 caps → 已验证规格');
-assert.deepStrictEqual(imageSpec.ratios, ['自适应', '1:1', '3:4']);
+assert.deepStrictEqual(imageSpec.ratios, ['auto', '1:1', '3:4'], 'specFor 原样保留 caps 比例');
 assert.deepStrictEqual(imageSpec.sizes, ['1K', '2K']);
 assert.deepStrictEqual(imageSpec.batch, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 assert.strictEqual(imageSpec.maxRefs, 5);
@@ -78,13 +78,13 @@ const videoUi = caps.modelCapsUi('video', {
     ratios: ['adaptive', '16:9', '9:16'], resolutions: ['720P', '1080P'], durations: [10, 5, 5],
     modes: ['text_to_video', 'image_to_video', '不存在的模式'], qualities: ['standard'],
 });
-assert.deepStrictEqual(videoUi.ratios, ['自适应', '16:9', '9:16']);
+assert.deepStrictEqual(videoUi.ratios, ['adaptive', '16:9', '9:16'], '视频原图比例保留 caps 原值 adaptive（与图片的 auto 是两种取值）');
 assert.deepStrictEqual(videoUi.res, ['720p', '1080p']);
 assert.deepStrictEqual(videoUi.durs, [5, 10], '时长去重排序');
 assert.deepStrictEqual(videoUi.modes, ['文生视频', '首帧'], '接口值翻译成 VMODES 中文名，未知名丢弃');
 const videoSpec = model.specFor({ configId: 'apimart::seedance-2.5', label: 'seedance-2.5', vendor: 'APIMART', kind: 'video', ui: videoUi, specSource: 'spec' });
 assert.strictEqual(videoSpec.specSource, 'spec');
-assert.deepStrictEqual(videoSpec.ratios, ['自适应', '16:9', '9:16']);
+assert.deepStrictEqual(videoSpec.ratios, ['adaptive', '16:9', '9:16']);
 assert.deepStrictEqual(videoSpec.res, ['720p', '1080p']);
 assert.deepStrictEqual(videoSpec.durs, [5, 10]);
 assert.deepStrictEqual(videoSpec.modes, ['文生视频', '首帧']);
@@ -100,7 +100,7 @@ const klingV4 = caps.modelCapsUi('video', {
             'video_edit', 'video_extend', 'reference_video_to_video'],
     ref_max: 9, video_ref_max: 3, audio_ref_max: 3, n_max: 1,
 });
-assert.deepStrictEqual(klingV4.ratios, ['16:9', '9:16', '1:1', '21:9', '自适应'], 'auto → 自适应');
+assert.deepStrictEqual(klingV4.ratios, ['16:9', '9:16', '1:1', '21:9', 'auto'], 'auto 原样保留：上游只认 auto 的模型不能收到「自适应」');
 assert.deepStrictEqual(klingV4.res, ['720p', '1080p'], 'V4 用 resolution 档位（不是 std/pro）');
 assert.deepStrictEqual(klingV4.durs, Array.from({ length: 28 }, (_, i) => i + 3), '3–30 秒全给');
 assert.deepStrictEqual(klingV4.modes, ['文生视频', '首帧', '首尾帧', '参考生视频',
@@ -269,7 +269,7 @@ const imageStep = { tool: 'generate_image', args: { canvas_id: 'c', prompt: '鞋
 const read = plan.readPlanParams(imageStep, 'image', [imageSpec]);
 assert.strictEqual(read.ratio, '9:16', '原步骤值先保留');
 const fixed = plan.patchPlanStep(imageStep, 'image', [imageSpec], { modelConfigId: imageSpec.id });
-assert.strictEqual(fixed.args.ratio, '自适应', '新模型不支持 9:16 → 纠正到第一个合法比例（caps 里 auto 排第一）');
+assert.strictEqual(fixed.args.ratio, 'auto', '新模型不支持 9:16 → 纠正到第一个合法比例（caps 里 auto 排第一，按 caps 原值写回）');
 assert.strictEqual('size' in fixed.args, false, '自适应不写显式 size');
 assert.strictEqual(fixed.args.count, 4, '新模型 batch 1..8 支持 4 张，保持');
 const strictSpec = model.specFor({ configId: 'apimart::strict-image', label: 'strict-image', vendor: 'APIMART', kind: 'image', ui: { ratios: ['1:1', '3:4'], sizes: ['1K'], batch: [1, 2] }, specSource: 'spec' });
@@ -278,7 +278,7 @@ assert.strictEqual(strictFixed.args.ratio, '1:1', '没有 auto 的模型纠正�
 assert.strictEqual(strictFixed.args.size, '1024x1024', '分辨率落到新模型的 1K');
 // task-25 起：切模型也不许把请求张数改小；batch=[1,2] 时保留 4 张，执行层拆成 2 次每次 2
 assert.strictEqual(strictFixed.args.count, 4, '切模型保留请求张数（执行层按新模型档位拆组）');
-assert.deepStrictEqual(plan.imageRatioOptions(imageSpec), ['自适应', '1:1', '3:4'], '卡片比例来自 ModelSpec');
+assert.deepStrictEqual(plan.imageRatioOptions(imageSpec), ['auto', '1:1', '3:4'], '卡片比例来自 ModelSpec，原图比例保留 caps 原值 auto');
 assert.deepStrictEqual(plan.imageResolutionOptions(imageSpec), ['1K', '2K'], '卡片分辨率来自 ModelSpec');
 assert.deepStrictEqual(plan.countOptions(imageSpec), [1, 2, 3, 4, 5, 6, 7, 8], '卡片张数来自 ModelSpec.batch');
 const videoCapsSpec = videoSpec;
@@ -450,7 +450,7 @@ assert.ok(genPanel.includes('seriesCounts') && genPanel.includes('data-series') 
 assert.ok(genPanel.includes('if (m?.sendSize !== false)') && genPanel.includes('send_size=false 的模型'), 'send_size=false 的模型不渲染比例 / 尺寸段');
 assert.ok(genPanel.includes('data-mai-size') && genPanel.includes('data-p="background-model"') && genPanel.includes('backgroundAllowed'), 'mai 有背景枚举与精确像素说明');
 assert.ok(backend.includes('clampMaiSize(size, { minSide: Number(item.min_side)') && !/clampMaiSize\([^)]*maxLongEdge/.test(backend), 'mai 走 clampMaiSize，不复用 clampImageSize');
-assert.ok(backend.includes('series_images: seriesImages') && backend.includes('n: seriesImages ? 1 :'), '系列生效时请求体 n 恒为 1，张数走 series_images');
+assert.ok(backend.includes('...(seriesImages ? { series_images: seriesImages } : {})') && backend.includes('const n = seriesImages || svgOutput || proxyMode ? 1 :'), '系列生效时请求体 n 恒为 1，张数走 series_images');
 assert.ok(backend.includes('...(skill ? { skill } : {})') && backend.includes('...(length ? { length } : {})'), 'skill / length 只在该模型 caps 声明时下发');
 assert.ok(backend.includes('fetch("/api/model-caps"'), 'listModels 会 best-effort 拉 /api/model-caps');
 assert.ok(backend.includes('MODEL_CAPS_TIMEOUT_MS = 1000') && backend.includes('AbortController'), '接口带短超时，不拖死模型列表');
@@ -475,7 +475,7 @@ assert.ok(card.includes('explicitSpec.specSource !== "spec"'), '提示按 ModelS
 assert.ok(backend.includes('outputFormatForRequest') && backend.includes('output_format: outputFormat'), '生成请求只对 gif / svg 下发 output_format');
 assert.ok(genPanel.includes('data-p="output-format"') && genPanel.includes('输出格式'), '图片参数弹层有「输出格式」段');
 assert.strictEqual(genPanel.includes('data-seg="background"'), false, '底栏不再有独立的「背景」段');
-assert.ok(genPanel.includes('{m.nativeBackground ? <>') && genPanel.includes('data-p="background"') && genPanel.includes('data-background="default"') && genPanel.includes('data-background="transparent"'), '透明背景入口在「比例 · 尺寸」弹层里，只由 caps.nativeBackground 控制');
+assert.ok(genPanel.includes('{!proxy && m.nativeBackground ? <>') && genPanel.includes('data-p="background"') && genPanel.includes('data-background="default"') && genPanel.includes('data-background="transparent"'), '透明背景入口在「比例 · 尺寸」弹层里，只由 caps.nativeBackground 控制（代理模式隐藏）');
 assert.ok(genPanel.includes('set({ background: "transparent", outputFormat: undefined })'), '开透明背景时连带清掉输出格式');
 assert.ok(genPanel.includes('" · 透明"'), '比例摘要显示「 · 透明」状态');
 assert.ok(backend.includes('params.background === "transparent"') && backend.includes('background: "transparent"'), '生成请求按透明背景下发 background 字段');
@@ -561,7 +561,7 @@ async function imageRequestBody(backendMod, name, patch) {
     assert.strictEqual('length' in longWebpage, false, 'webpage 不带 length（上游只在 ecommerce 收）');
 
     const maiBody = await imageRequestBody(backendMod, 'mai-image-2.7', { ratio: '自适应', sourceSize: '1000x1000', background: 'opaque' });
-    assert.strictEqual(maiBody.size, '992x992', 'mai 精确像素 1000→992 后才发（后端再转 width/height）');
+    assert.strictEqual(maiBody.size, 'auto', '原图比例一律发 size=auto：像素由后端按参考图真实比例算，再经 normalize_mai_image_size 收进 mai 口径（前端不再转 1000→992，c74a0398）');
     assert.strictEqual(maiBody.background, 'opaque', '背景枚举按用户选的发');
     assert.strictEqual(maiBody.n, 1, 'mai 固定 1 张');
 
@@ -571,7 +571,7 @@ async function imageRequestBody(backendMod, name, patch) {
     assert.strictEqual('series_images' in otherBody, false, '不属于新模型的 series_images 不发');
     assert.strictEqual('background' in otherBody, false, '没有 background 枚举的模型不发 background');
 
-    console.log('[PASS] 2026-11-25 新字段请求体：series_images / skill / length / background / mai 精确像素');
+    console.log('[PASS] 2026-11-25 新字段请求体：series_images / skill / length / background / mai 原图比例发 auto');
     // 草稿两段式的请求体依赖上一个 fetch 桩收尾，串行跑（两个桩同时接管 globalThis.fetch 会互相踩）
     await runDraftBodyTests();
 })().catch((error) => {

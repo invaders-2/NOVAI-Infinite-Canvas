@@ -476,7 +476,8 @@ const runToTable = async (world, output, replies) => {
     eq(caps.modelCapsUi('image', { ref_max: 0 }).maxRefs, 0, 'ref_max=0 保留 0（不合法成 fallback）');
     eq(caps.modelCapsUi('image', { ref_max: '  ', maxRefs: 3 }).maxRefs, 3, 'ref_max 是空白串 → 回落旧字段 maxRefs');
     eq(caps.modelCapsUi('video', { ref_max: 30, video_ref_max: 10, audio_ref_max: 10, modes: ['text_to_video'] }).maxRefs, 30, 'seedance 风格 caps（ref_max 30 / video_ref_max 10）→ 图片参考上限 30');
-    eq(caps.modelCapsUi('video', { video_ref_max: 10 }).maxRefs, 10, '视频没有 ref_max 时回落 video_ref_max');
+    eq(caps.modelCapsUi('video', { video_ref_max: 10 }).maxRefs, undefined, '视频没有 ref_max 时不拿 video_ref_max 冒充图片参考上限（video_ref_max 只是视频参考上限，c74a0398）');
+    eq(caps.modelCapsUi('video', { video_ref_max: 10 }).videoRefMax, 10, 'video_ref_max 单独落到 ui.videoRefMax');
     eq(caps.modelCapsUi('video', { max_refs: 3 }).maxRefs, 3, '视频最后回落 max_refs');
     eq(caps.modelCapsUi('audio', { audio_ref_max: 7 }).maxRefs, 7, '音频 audio_ref_max → maxRefs');
     eq(caps.mergeCapsReferenceCapability('image', caps.modelCapsUi('image', { ref_max: 14 }), { maxRefs: 20, i2i: true, refNote: 'x' }).maxRefs, 14, 'caps 的 14 不会被 officialImageUi 的 20 覆盖');

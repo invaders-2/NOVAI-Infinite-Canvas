@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 批量生成「原图比例」：按行取源图真实像素算显式尺寸，不静默变 1:1（不走真实生成）
+/* 批量生成「原图比例」：按行取源图真实像素算比例备忘尺寸（请求按档位 / auto 下发），不静默变 1:1（不走真实生成）
    跑法：node tests/test_novai_canvas_batch_source_size.js */
 'use strict';
 const path = require('path');
@@ -23,7 +23,7 @@ assert.strictEqual(ratio.batchSourceSize([], '2K'), '', '无图 → 空（调用
 assert.strictEqual(ratio.batchSourceSize([], '2K', '1024x1024'), '1024x1024', '无图可给回退值');
 assert.strictEqual(ratio.batchSourceSize([{ kind: 'image', url: '/a.png' }], '2K'), '', '有图但没量到像素 → 空，不瞎猜');
 
-/* 2) buildRequest 批量行：params.sourceSize / size 是这一行源图的显式尺寸 */
+/* 2) buildRequest 批量行：params.sourceSize 记这一行源图的比例备忘（请求不再写死像素 size） */
 const model = { id: 'm::m1', name: 'm1', vendor: 'm', kind: 'image', tags: [], secs: 10, i2i: true, maxRefs: 4, batch: [1] };
 const imageNode = (id, extra) => ({ id, kind: 'image', x: 0, y: 0, w: 200, h: 200, data: { gen: { title: id, prompt: '', params: {}, hist: [], order: [], ...extra } } });
 const gen = imageNode('g1', { title: '行节点', prompt: '写点东西', params: { ratio: 'auto', resolution: '2K' }, order: ['e1'] });
@@ -33,8 +33,8 @@ const storeWith = (doc) => ({ state: { doc, canvasId: 'c1' }, modelOf: () => mod
 const doc = { nodes: [gen, src], edges: [{ id: 'e1', from: 'img1', to: 'g1' }] };
 const req = buildRequest(storeWith(doc), gen, row);
 assert.ok(req, '批量行能组装请求');
-assert.strictEqual(req.params.sourceSize, '2048x1536', '行请求带这一行源图的显式尺寸（sourceSize）');
-assert.strictEqual(req.params.size, '2048x1536', '行请求 params.size 也是显式尺寸');
+assert.strictEqual(req.params.sourceSize, '2048x1536', '行请求带这一行源图算出的比例备忘尺寸（sourceSize）');
+assert.strictEqual(req.params.size, undefined, '行请求不再把档位换算成显式像素塞进 params.size：图片请求按 resolution 档位下发，原图比例发 auto（novaiBackend.imageSize）');
 const want = ratio.wantedRatio(doc, gen, 'image', req.params);
 assert.ok(want && Math.abs(want - 4 / 3) < 1e-6, '比例按源图 4:3（不再回落 1:1）');
 
@@ -48,7 +48,7 @@ const lonelyReq = buildRequest(storeWith({ nodes: [lonelyGen], edges: [] }), lon
 assert.ok(lonelyReq && !lonelyReq.params.sourceSize, '没有行图也没有上游图：正常组装请求，不带 sourceSize，不崩');
 const engineSrc = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/engine.ts'), 'utf8');
 assert.ok(engineSrc.includes('这一行没有参考图，原图比例按 1:1 生成'), 'journal 里有「没有参考图」的提醒');
-assert.ok(engineSrc.includes('batchSourceSize(sized, tier)'), 'runTableBatch 路径用 batchSourceSize 算显式尺寸');
+assert.ok(engineSrc.includes('batchSourceSize(sized, tier)'), 'runTableBatch 路径用 batchSourceSize 算比例备忘尺寸');
 
 /* 4) 显式比例不受影响 */
 const explicitGen = imageNode('g2', { prompt: 'x', params: { ratio: '3:4', resolution: '2K' }, order: [] });

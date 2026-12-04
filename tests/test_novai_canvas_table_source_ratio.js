@@ -120,8 +120,8 @@ const edge = (from, to) => ({ id: 'e-' + from + '-' + to, from, to });
 {
     const panel = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx'), 'utf8');
     assert.ok(panel.includes('useSourceBox(node, "image")'), '比例弹层用 useSourceBox 取源图');
-    assert.ok(panel.includes('const needSource = r === "自适应" && !hasSource'), '原图比例仍然在没有源图时禁用');
-    assert.ok(panel.includes('sourceSizeForTier(source, p.size)'), '选中原图比例时按源图 + 档位写显式 WxH');
+    assert.ok(panel.includes('const needSource = isAutoRatioValue(r) && !hasSource'), '原图比例仍然在没有源图时禁用（判定走 isAutoRatioValue：caps 原值 auto / adaptive / 自适应 都算原图比例）');
+    assert.ok(panel.includes('sourceSizeForTier(source, p.size || p.resolution || "1K")'), '选中原图比例时按源图 + 档位记比例备忘（sourceSize；请求 size 发 auto）');
     const src = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/originalRatio.ts'), 'utf8');
     assert.ok(src.includes('function tableSourceBox'), 'originalRatio 里有表格来源回退');
     assert.ok(src.includes('return kind === "image" ? tableSourceBox(doc, node) : null'), '表格来源只对图片节点生效');

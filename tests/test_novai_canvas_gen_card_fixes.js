@@ -4,8 +4,9 @@
  *   1) 生成卡默认展开：历史消息首次渲染展开、用户手动收起后保持收起、方案卡保持原来的默认收起；
  *   2) 卡片选「原图比例」（自适应）后不被夹成 1:1：
  *      卡片行 ratio=自适应 + 2048×1536 参考图 → 执行的 settings 仍是原图比例
- *      → 套进节点后 engine 按参考图真实像素算显式 WxH（2K → 2048×1536，4:3），不是 1024×1024 方图；
- *      视频首帧同理：比例保持 adaptive（跟随首帧），显式尺寸按首帧 4:3 记进 sourceSize。
+ *      → 套进节点后 engine 按参考图真实像素算 sourceSize（2K → 2048×1536，4:3）当比例备忘；
+ *      图片请求发 size=auto（后端按参考图算像素）、有档位能力时再按 resolution 档位换算，不是 1024×1024 方图；
+ *      视频首帧同理：比例保持 adaptive（跟随首帧），比例备忘按首帧 4:3 记进 sourceSize。
  *   node tests/test_novai_canvas_gen_card_fixes.js
  */
 'use strict';
@@ -136,7 +137,7 @@ const isAdaptive = (value) => /^(自适应|自动|auto|adaptive|source)$/i.test(
     assert.strictEqual(normalized.ratio, 'auto', '读节点参数时把「自适应」归一成 auto');
 }
 
-// 2c) 套进节点后 engine 按参考图真实像素算显式 WxH（2K 档 4:3 → 2048×1536）
+// 2c) 套进节点后 engine 按参考图真实像素算比例备忘（2K 档 4:3 → 2048×1536）；请求 size 保持档位串
 {
     const approved = planParams.buildGenerationApproveSteps([imageStep], [cardRow({ modelId: imageSpecAuto.id, ratio: '自适应', resolution: '2K' })], [imageSpecAuto], imageNodes);
     const params = applyImageSettings(approved[0].args.settings, { model: imageSpecAuto.id, ratio: '1:1', size: '2K', count: 1 });
@@ -144,9 +145,9 @@ const isAdaptive = (value) => /^(自适应|自动|auto|adaptive|source)$/i.test(
     const gen = genNode(params);
     const req = engine.buildRequest(storeOf(docOf(refNode, gen), imageSpecAuto), gen);
     assert.ok(req, '能组装请求');
-    assert.strictEqual(req.params.sourceSize, '2048x1536', '按参考图 4:3 算 2K 显式尺寸（不是 1024×1024）');
-    assert.strictEqual(req.params.size, '2048x1536', '请求 size 就是显式 WxH（novaiBackend.imageSize 会原样发它）');
-    assert.notStrictEqual(req.params.size, '1024x1024', '不再掉回 1:1 方图');
+    assert.strictEqual(req.params.sourceSize, '2048x1536', '按参考图 4:3 算 2K 比例备忘尺寸（面板 / 预览按它算比例，不是 1024×1024）');
+    assert.strictEqual(req.params.size, '2K', '请求 size 保持档位串（2K）：档位改走 resolution 字段、像素由后端换算，前端不再反推 WxH（c74a0398）');
+    assert.notStrictEqual(req.params.ratio, '1:1', '原图比例不回落 1:1 方图');
 }
 
 // 2d) 节点上残留旧 sourceSize（上一次 1:1）也要按这一版参考图重算
@@ -190,12 +191,12 @@ const isAdaptive = (value) => /^(自适应|自动|auto|adaptive|source)$/i.test(
     assert.ok(switched.ratio === undefined || switched.ratio === 'adaptive', '视频换模型仍保持原图比例，实际：' + switched.ratio);
 }
 
-// 2h) 最终请求口径：novaiBackend 的原图比例分支优先用 sourceSize（图片），视频 body 发 params.ratio
+// 2h) 最终请求口径：novaiBackend 的原图比例一律发 auto（后端按参考图算像素），视频 body 发 params.ratio
 {
     const backend = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/novaiBackend.ts'), 'utf8');
-    assert.ok(backend.includes('if (/auto|自适应|source/i.test(params.ratio) && /^\\d+x\\d+$/.test(sourceSize)) return sourceSize;'), '图片请求优先发显式 WxH');
-    assert.ok(backend.includes('return "auto";'), '量不到源图尺寸才发 auto，不再硬塞 1:1');
+    assert.ok(backend.includes('if (/auto|自适应|source/i.test(params.ratio)) return "auto";'), '原图比例一律发 auto：像素交给后端按参考图真实比例算（前端不再转发显式 WxH）');
+    assert.ok(!backend.includes('params.sourceSize'), '请求组装不再读取 sourceSize（sourceSize 只剩前端比例备忘）');
     assert.ok(backend.includes('aspect_ratio: params.ratio'), '视频请求的比例字段用节点参数（adaptive = 跟首帧）');
 }
 
-console.log('[PASS] 待生成卡片：默认展开/收起保持 9 条 + 原图比例 settings/节点/请求 15 条 全部通过');
+console.log('[PASS] 待生成卡片：默认展开/收起保持 9 条 + 原图比例 settings/节点/请求 全部通过');
