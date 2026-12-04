@@ -365,8 +365,8 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
     raw = str((payload or {}).get("path") or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="要入库的网盘文件路径不能为空")
-    # 复制入库虽然写在本地库，但按用户的写入口径仍只认素材源根
-    config, target = resolve_target(raw)
+    # 复制入库对 NAS 是纯读取（写的是画布本地素材库），按读口径放行搜索共享盘
+    config, target = resolve_read_target(raw)
     client = get_client()
     entry = client.stat(target)
     if entry.get("isdir"):
