@@ -1,5 +1,3 @@
-> **本仓库 main 只保留产品介绍与下载入口。** 客户端源码与开发说明在 release 分支维护；安装包请到 [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases) 下载。
-
 <div align="center">
 
 <picture>
@@ -11,31 +9,15 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.06" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.16" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
-<p><a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/docs.html">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
+<p><a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/docs.html">帮助文档</a></p>
 
 <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
 </div>
 
 **NOVAI 2.0** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，模型按需切换。
-
----
-
-## 目录
-
-- [界面预览](#界面预览)
-- [软件介绍](#软件介绍)
-- [功能亮点](#功能亮点)
-- [快速开始](#快速开始)
-- [AI 模型](#ai-模型)
-- [更新与镜像](#更新与镜像)
-- [桌面客户端（Electron）](#桌面客户端electron)
-- [人脸合规与换脸](#人脸合规与换脸)
-- [常见问题](#常见问题)
-- [最近更新](#最近更新)
-- [许可证](#许可证)
 
 ---
 
@@ -49,12 +31,12 @@
 | 画布助手 | 模型菜单 |
 |:---:|:---:|
 | <img src="static/images/screenshots/agent.png" width="440" alt="画布助手" /> | <img src="static/images/screenshots/models.png" width="440" alt="模型菜单" /> |
-| 一句话下达任务，实时执行与结果审查 | 供应商与模型列表、模型强度滑块 |
+| 一句话下达任务，实时执行与结果审查 | 模型列表与强度滑块 |
 
 | 图片工作台 |
 |:---:|
 | <img src="static/images/screenshots/studio.png" width="900" alt="图片工作台" /> |
-| 结果审查：逐张看问题、定位画布、重新生成 |
+| 逐张审查、定位画布、重新生成 |
 
 | 设置 | 暗色主题 |
 |:---:|:---:|
@@ -69,7 +51,7 @@ NOVAI 是一个把 AI 生成能力放进同一张无限画布的工作台。图�
 
 2.0 的画布助手是一个真正会动手的 Agent。说清目标后，它会在多轮里规划步骤、给出计划卡片、等你确认，然后自己建节点、连线、跑生成、查任务；每一步都在画布上实时可见，跑完可以整体回滚。生图与搜图结果进入图片工作台版式，逐张审查、定位问题、重新生成。
 
-模型侧内置 ModelScope 免费额度，装好即用；也可以接入自己的 OpenAI 兼容中转、APIMart、Gemini、火山方舟、RunningHub、命令行工具与 Lovart 设计代理。桌面端用 Electron 封装，自带 Chromium、支持三源自动更新；配合 Photoshop 面板、Chrome 扩展与局域网好友，创作、采集、协作串在一条线上。
+桌面端用 Electron 封装，自带 Chromium，Windows 与 macOS 开箱即用；配合 Photoshop 面板、Chrome 扩展与局域网好友，创作、采集、协作串在一条线上。
 
 ---
 
@@ -95,11 +77,10 @@ NOVAI 是一个把 AI 生成能力放进同一张无限画布的工作台。图�
 
 ### 模型与生成
 
-- **ModelScope 免费开箱**：内置免费额度，装好即可生成图片、视频与对话，不用先配 Key。
-- **多平台接入**：OpenAI 兼容中转、APIMart、Gemini 原生、火山方舟、RunningHub、即梦 / Codex / Antigravity 等 CLI、Lovart 设计代理。
+- **多协议接入**：支持 OpenAI 兼容接口（含 APIMart 异步协议）、Gemini 原生、即梦 / GPT / Antigravity CLI；在「API 设置」里新增平台并填入自己的 Key 就能用。
 - **模型强度与质量滑块**：首页、画布助手、节点参数共用同一根「更快 ↔ 更强」滑块，带推荐档与一键恢复默认；「质量」档同样是滑块。
-- **磨砂玻璃模型菜单**：两级浮层，二级贴在供应商左侧弹出，鼠标划过供应商直接切换，亮暗两套一致。
 - **只显示已配置的平台**：没填 Key 的供应商不会出现在生成节点里，也不会被当成默认平台。
+- **统一的尺寸与档位策略**：生图比例、分辨率、视频时长按上游能力自动收窄，避免提交了上游不支持、必然失败的参数。
 
 ### 编辑与本地能力
 
@@ -108,19 +89,16 @@ NOVAI 是一个把 AI 生成能力放进同一张无限画布的工作台。图�
 - **人脸模糊**：本地 YuNet 检测，一键模糊视频中的全部人脸。
 - **调色与无损编辑**：光线、颜色、曲线、细节、效果五组参数，拖拽分割线对比原图；无损编辑直接改颜色与局部效果，不重新生成。
 
-### 客户端与扩展
+### 桌面客户端与扩展
 
-- **Electron 桌面端**：自带 Chromium，Windows / macOS / Linux 通用；与网页版共用数据目录，支持三源自动更新，macOS 可自替换更新。
+- **Electron 桌面端**：自带 Chromium，Windows / macOS 通用；与网页版共用数据目录，支持自动更新。
 - **Photoshop 面板**：素材连接器，画布素材与 Photoshop 文档之间直接取用。
 - **Chrome 扩展**：本地素材导入，网页上的素材一键进画布。
 - **局域网好友与聊天**：6 位短好友码 + UDP 自动发现，加好友后文字与画布互发，新消息右下角提醒。
-- **账号与个人资料**：昵称与头像可自定义，全站统一显示；好友、资料、主题、设置集中在用户菜单。
 
 ---
 
-## 快速开始
-
-### 下载安装
+## 下载安装
 
 无需安装 Python、无需配置环境。到 [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases) 按平台选择安装包：
 
@@ -131,259 +109,22 @@ NOVAI 是一个把 AI 生成能力放进同一张无限画布的工作台。图�
 | macOS | `NOVAI-Setup-<版本>.dmg` | 传统安装版，拖入「应用程序」 |
 | macOS | `NOVAI-<版本>-arm64.dmg` | Electron 版，自带 Chromium 与自动更新 |
 
-**Windows**：双击安装包按引导完成 → 双击桌面「NOVAI」→ 浏览器自动打开 `http://127.0.0.1:3000/`。
+**Windows**：双击安装包按引导完成 → 双击桌面「NOVAI」→ 浏览器自动打开本机界面。
 
-> **Windows Electron 版是「仅当前用户安装」，安装时可以自己选安装目录**：默认装在当前用户目录，向导里可以改到 D 盘等可写目录；安装程序不申请管理员提权，也不要以管理员身份运行去装「所有用户 / Program Files」——那样在线静默更新会写不进安装目录。之后的版本升级仍然静默覆盖到你选的那个目录，不会重新弹向导；`%APPDATA%\NOVAI` 里的画布与配置不受影响。
+> **Windows Electron 版是「仅当前用户安装」**：默认装在当前用户目录，向导里可以改到其它可写目录；安装程序不申请管理员提权。之后的版本升级会静默覆盖到同一个目录，画布与配置不受影响。
 
-**macOS**：打开 DMG，把 `NOVAI.app` 拖进「应用程序」→ 双击启动 → 浏览器自动打开 `http://127.0.0.1:3000/`。
+**macOS**：打开 DMG，把 `NOVAI.app` 拖进「应用程序」→ 双击启动。
 
-两种安装包装完共用同一份数据目录，可随时互换，详见[桌面客户端（Electron）](#桌面客户端electron)。
-
-> **macOS 首次打开提示「未识别的开发者」或「已损坏」是正常现象**：安装包没有 Apple 开发者签名，这是 Gatekeeper 的安全拦截，不是文件损坏。任选一种处理：
-> - 右键点 `NOVAI.app` →「打开」→ 再点一次「打开」；
-> - 系统设置 → 隐私与安全性 → 点「仍要打开」；
-> - 终端执行 `sudo xattr -rd com.apple.quarantine /Applications/NOVAI.app`。
->
-> 想先确认下载完整：`shasum -a 256 NOVAI-<版本>-arm64.dmg`（对照 Release 页的 sha256）或 `hdiutil verify <dmg>`。清掉隔离后仍报「已损坏」，再补一步 `sudo codesign --force --deep --sign - /Applications/NOVAI.app`。
-
-### 数据目录与卸载
-
-**Windows Electron 版（`NOVAI-Electron-Setup-*.exe`）默认把用户数据放在安装目录**（安装时选的目录，默认在当前用户目录下）：
-
-| 位置（相对安装目录） | 内容 |
-|------|------|
-| `data\` | 画布、设置、账号、聊天记录、局域网好友 |
-| `assets\` | 素材库里的图片 / 视频 / 音频 |
-| `output\` | 生成结果、导出文件 |
-| `history.json` | 操作历史 |
-| `API\` | 模型密钥与接口配置（`API\.env` 等） |
-
-- **覆盖安装 / 在线静默更新不会动这些目录**：安装程序替换程序文件之前会先把它们挪到安装目录旁边的暂存目录，装完再放回；安装中途取消也会放回。万一个别情况下安装程序被强行结束，数据会在安装目录旁边的 `<安装目录>.novai-data-keep-*` 暂存目录里，手动把它移回安装目录即可。
-- **卸载会先问「保留数据（默认）/ 一并删除」**：选保留时卸载只删程序文件，数据留在原安装目录，卸载完成会弹窗说明路径（`data`、`assets`、`output`、`API`、`history.json` 都还在）；选一并删除会同时清掉安装目录里的这些数据和 `%APPDATA%\NOVAI`（稳定配置与老用户数据），但**不会**动 config 里 `data_root` 指向的外部自定义目录；选取消则退出，不卸载。静默卸载 / 安装包升级一律按保留处理，不弹窗。想继续用，重新装回原目录即可。
-- **彻底删除**：先退出 NOVAI，再把整个安装目录（含上述数据）删掉即可。
-- **传统 Windows 安装版（`NOVAI-Setup-*.exe`）**：数据同样在安装目录（`INSTALL_DIR\data` 等），覆盖安装不会清掉；卸载脚本也会弹「保留 / 一并删除」三选一，选保留就把数据留在安装目录。
-- 更早版本的数据可能在 `%APPDATA%\NOVAI`；确认新安装目录里的内容完整后，可以手动删掉旧目录。
-
-**macOS**：数据在 `~/NOVAI`，删掉 `NOVAI.app` 不影响数据；彻底删除时再执行 `rm -rf ~/NOVAI`。
-
-**Linux（AppImage / deb / snap）**：这几种是只读安装（AppImage 是自包含只读文件、运行时有 `APPIMAGE` 环境变量，deb 由包管理器装到 `/usr`，snap 装在只读挂载点），程序目录不可写，数据回落到 `~/NOVAI`；如果是解压后放到可写目录的便携用法，则和 Windows 一样「程序装在哪，数据就在哪」，数据默认跟安装目录走。只读安装卸载后数据仍在 `~/NOVAI`，彻底删除时执行 `rm -rf ~/NOVAI`；可写安装彻底删除时删掉整个安装目录即可。
-
-### 源码运行
-
-```bash
-git clone https://github.com/invaders-2/NOVAI-Infinite-Canvas.git
-cd NOVAI-Infinite-Canvas
-pip install -r requirements.txt
-python main.py
-```
-
-要求 Python 3.10+，默认访问 `http://127.0.0.1:3000/`。端口由环境变量 `NOVAI_PORT` 控制（默认 3000）：
-
-```bash
-NOVAI_PORT=3001 python main.py
-```
-
----
-
-## AI 模型
-
-内置 **ModelScope** 免费 API，装好即可使用：
-
-| 类型 | 模型 | 说明 |
-|------|------|------|
-| 对话 | Qwen3-235B | 通义千问旗舰，逻辑推理 / 写作 |
-| 对话 | Qwen3-VL-235B | 多模态，可分析图片 |
-| 生图 | Qwen-Image-2512 | 中文文字渲染最优，海报 Banner 首选 |
-| 生图 | FLUX.2-klein-9B | 画面质感最好 |
-| 生图 | Z-Image-Turbo | 1-2 秒快速出图 |
-| 生图 | Qwen-Image-Edit-2511 | 说话就能改图 |
-| 视频 | agnes-video-2.5 | 免费视频生成 |
-
-模型清单会随上游更新，以上为当前内置推荐。
-
-除免费额度外，「API 设置 → 新增平台」可以接入自己账号的平台。模型名按平台各自维护，不会互相替换：
-
-| 协议 | 平台 |
-|------|------|
-| OpenAI 兼容 | 各类中转 / 官方兼容接口（gpt-image、Nano Banana 等）；预置推荐 Agnes AI、EXELLOME、FHL、VIP-GPT |
-| 异步协议 | APIMart |
-| Gemini 原生 | Google Gemini（图像走 `/v1beta`） |
-| 方舟 / Ark | 火山引擎（豆包 Seedream 生图、Seedance 视频） |
-| RunningHub | OpenAPI 工作流 |
-| 命令行 | 即梦 CLI、OpenAI Codex CLI、Antigravity CLI |
-| 设计代理 | Lovart（Access Key / Secret Key 签名接入） |
-
-平台下拉只显示**已配置 Key** 的供应商；没配 Key 的平台不会出现在生成节点里，也不会被当成默认平台。
-
----
-
-## 更新与镜像
-
-安装包与更新下载地址：
-
-| 平台 | 地址 |
-|------|------|
-| GitHub | https://github.com/invaders-2/NOVAI-Infinite-Canvas |
-| Gitee | https://gitee.com/invaders/novai |
-| ModelScope | https://modelscope.cn/models/bllack/NOVAI-releases |
-
-启动后会自动检查三个源的最新版本，推送更新通知并支持一键升级。ModelScope 仓库的 `electron-release/` 目录存放安装包，客户端国内自动更新也走这里。
-
-> **Gitee 分卷说明**：Gitee 免费版附件有 100MB 单文件限制，安装包已分卷上传（`.part00` / `.part01`），下载后先合并再安装：
-> - Windows（CMD）：`copy /b NOVAI-Setup-*.exe.part00 + NOVAI-Setup-*.exe.part01 NOVAI-Setup-*.exe`
-> - macOS（终端）：`cat NOVAI-Setup-*.dmg.part00 NOVAI-Setup-*.dmg.part01 > NOVAI-Setup-*.dmg`
-> - 或直接到 [GitHub Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases) 下载免合并的完整安装包
-
-Electron 桌面端的自动更新顺序是 GitHub Releases（主源）→ ModelScope 镜像（国内检查失败时自动切换）→ Gitee Release（人工下载兜底）。下载过程显示百分比，下载或替换失败自动回滚，应用保持原版本可用；macOS 从 2.0.03 起支持自替换更新。
-
-### 更新说明与素材（发版流程）
-
-更新弹窗里的内容来自仓库根的 `update-notes.json`，打包时同步成后端 `/api/changelog` 读的 `static/update-notes.json`：
-
-1. **写 notes**：`update-notes.json` 里 `versions[0]` 就是这一版（最新的写在最前面）。`changes` 每项可以是一句话，也可以带一段动态演示：
-
-   ```json
-   {
-     "text": "更新改为后台静默下载，下载完成后右下角提示",
-     "media": {
-       "type": "gif",
-       "src": "/static/updates/2.0.07/update-card.gif",
-       "caption": "下载完成后右下角提示，可立即重启或退出时安装"
-     }
-   }
-   ```
-
-   `media.type` 只能是 `image` / `gif` / `video`；`src` 必须以 `http://`、`https://`、`/static/`、`/assets/` 开头且不超过 300 字符；`caption` 不超过 100 字符。不合法时后端只丢掉这条的媒体、保留文字，同步脚本则直接报错，避免把坏素材发出去。
-2. **放素材**：演示文件放进 `static/updates/<版本号>/`，文件名用英文小写加连字符（例：`update-card.gif`），notes 里的 `src` 写成 `/static/updates/<版本号>/<文件>`。
-3. **跑同步**：`python3 tools/sync_update_notes.py`（CI 打包流程也会跑），把最新一版转成 `static/update-notes.json`；它只读 `versions[0]`，所以别把还没发布的版本排在前面。
-4. **上传三源**：GitHub Releases、ModelScope（`electron-release/`）、Gitee 三处的 `update-notes.json` 与素材一起更新。客户端按 GitHub → ModelScope → Gitee 取说明，某源拿不到就自动换下一个。
-
-素材规范：
-
-| 项 | 要求 |
-|------|------|
-| 格式与大小 | gif ≤ 8MB、mp4 ≤ 20MB；更大的演示改用外链视频 |
-| 播放行为 | 静音、自动播放、循环，不依赖点击播放 |
-| 画面比例 | 16:9 或 4:3，画面里不要带桌面窗口边框 |
-| 存放路径 | `/static/updates/<版本号>/<文件>` |
-
-示例素材 `static/updates/2.0.07/update-card.gif` 只是占位图（可用 `python3 tools/make_update_placeholder_gif.py 2.0.07` 重新生成），发版时替换成真实录屏。
-
-### 版本号怎么改
-
-版本真相源只有根目录的 `VERSION`（给人看的显示串，如 `2.0.07`）。一条命令改三处：
-
-```bash
-python3 tools/bump_version.py 2.0.08          # 只打印将要改什么（dry-run）
-python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop/.version / desktop/package.json
-```
-
-打包时 `desktop/scripts/sync-version.js`（`npm run dist` 已自动调用）会把 `VERSION` 归一化成合法 semver 写进 `desktop/package.json`（`2.0.08` → `2.0.8`，electron-updater 只认 semver），同时把显示串原样写进 `desktop/.version`（打包成后端读的 `backend/VERSION`）。
-
-**发版三件套（顺序固定）**：
-
-1. `python3 tools/bump_version.py <新版本> --write` —— 改 VERSION / `.version` / package.json，并自动把 `static/*.html` 里的 `?v=` 缓存版本号刷成 `<VERSION>.<被引用文件 mtime>`（不刷新的话，发版后断言 `?v=旧版本` 的测试会集体变红；想跳过加 `--no-static`，也可单独跑 `tools/refresh_static_versions.py`，默认 dry-run、加 `--write` 落盘，只改 `?v=` 的值，重复跑幂等）。
-2. 在根 `update-notes.json` 顶部补一条同版本说明，再跑 `python3 tools/sync_update_notes.py`。
-3. `python3 tools/check_version_consistency.py` 必须输出 OK（更新说明与 `VERSION` 不一致时它只警告，不算失败）。
-
-### 用户看到的更新流程
-
-发现新版本后在后台静默下载，不打断当前操作；下载完成后右下角弹出提示，可以选「立即重启更新」或「退出时自动安装」；下次打开应用时已经装好，并展示这次的更新说明（带动态演示）。
-
----
-
-## 桌面客户端（Electron）
-
-- **自带 Chromium 渲染内核**：Windows / macOS / Linux 行为一致，不再受系统 WebView 差异影响。
-- **与网页版数据完全互通**：共用 3000 端口和同一份数据目录（Windows `%APPDATA%/NOVAI`、macOS `~/NOVAI`），画布、配置、对话记录直接共享；正式版正在运行时自动复用其后端，不会双开端口。
-- **三源自动更新**：GitHub Releases 主源，国内检查失败自动切 ModelScope 镜像，Gitee Release 提供人工下载兜底。
-- **macOS 自替换更新**：下载新版本后自动退出、替换应用、清 quarantine 并重新打开；失败自动回滚。
-- **Windows 安装包内置 ffmpeg / ffprobe**：视频探测、缩略图、转封装，以及**视频云压缩 / 时间线剪辑导出**都不再依赖用户机器预装（GPL 静态版，含 libx264 / libx265，压缩与导出可直接用；两个 exe 解压后共约 324MB、安装包约 +120~150MB；macOS / Linux 仍用系统 ffmpeg）。
-- 源码与构建说明见 `desktop/README.md`。
-
----
-
-## 人脸合规与换脸
-
-NOVAI 的视频编辑基于火山引擎 Seedance 2.0。平台对**未经授权的真人肖像**有严格的内容安全审核，参考素材必须走以下三条合规通道之一：
-
-| 通道 | 适用场景 | 说明 |
-|------|---------|------|
-| **A · 已授权真人素材** | 换特定真人（艺人 / 模特） | 方舟体验中心 → 真人人像 → 建资产组 → 真人扫码认证 → 拿 Asset ID → `asset://` 引用 |
-| **B · 信任模型产物**（推荐） | AI 脸 + AI 视频 | Seedance 视频 / Seedream 图，同账号 30 天内直接可作参考，零门槛不拦截 |
-| **C · 预置虚拟人像库** | 不需要指定真人 | 平台免费虚拟人像，零合规风险 |
-
-**拦截规则**：网上下载的含人脸视频、自己拍摄的真人素材、其他平台生成的 AI 人脸，全部拦截。解决方案：
-
-1. **目标脸**用 Seedream 5.0 lite 生成（30 天信任期）；
-2. **参考视频**里的人脸先用 NOVAI「人脸模糊」处理（智能画布 → 选中视频节点 → 工具栏「人脸模糊」）。
-
-**换脸提示词模板**：
-
-```text
-严格编辑 视频1：将 视频1 中人物的面部替换为 图片1 中的人脸，
-面部细节参考 图片2（特写）。动作、走位、场景、运镜、光线
-全部保持不变，只修改面部。新脸与原脸型、光影自然融合，
-表情跟随原动作。保持无字幕，不要生成水印。
-```
-
-> 换衣服、换场景、换人物同理：把「面部替换为图片1中的人脸」换成对应对象，保持「全部保持不变，只修改…」句式。参考素材配置：`视频1` 作动作骨架、`图片1` 作目标参考、`图片2` 作细节特写（可选）。
-
----
-
-## 常见问题
-
-| 平台 | 问题 | 解决方法 |
-|------|------|---------|
-| Windows | 安装后打不开 | 检查防火墙是否拦截，尝试以管理员身份运行 |
-| Windows | 端口 3000 被占用 | 关闭占用程序，或启动前设置 `NOVAI_PORT=3001`（旧脚本的 `DEPLOY_RUN_PORT` 是别名） |
-| Windows | 依赖安装失败 | 确认已安装 Python 3.10+ 并勾选「Add Python to PATH」 |
-| Windows | 杀毒软件误报 | 将 NOVAI 安装目录加入杀毒软件信任白名单 |
-| 全平台 | 界面字太小 / 想更大 | 设置 → 外观 → 界面缩放：**自动 = 100%**（按 1:1 显示，不再随窗口大小猜测）；需要更大可手动选 115% / 125% |
-| macOS | 「无法打开，因为它来自未识别的开发者」 | 未签名安装包的正常提示：右键 App →「打开」→「打开」；或 系统设置 → 隐私与安全性 →「仍要打开」 |
-| macOS | 「已损坏，无法打开」 | 先用 `shasum -a 256` / `hdiutil verify` 确认下载完整，再 `sudo xattr -rd com.apple.quarantine /Applications/NOVAI.app`；仍报错补 `sudo codesign --force --deep --sign - /Applications/NOVAI.app` |
-| macOS | 端口 3000 被占用 | `lsof -i :3000` 找到进程后 `kill <PID>`，或设置 `NOVAI_PORT=3001` |
-| macOS | 源码运行依赖问题 | `python3 --version` 确认 3.10+，再 `pip3 install -r requirements.txt` |
+> **macOS 首次打开提示「未识别的开发者」或「已损坏」是正常现象**：安装包没有 Apple 开发者签名，这是 Gatekeeper 的安全拦截，不是文件损坏。可右键「打开」，或在「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 ---
 
 ## 最近更新
 
-### v2.0.06 · 2026-11-09
-
-- **技能安装**：画布助手支持任意 HTTPS 的 SKILL.md 直链和 RedSkill 技能名（`redskill:<名>`），自动取包、校验 sha256、内联 references；带 `version`/`author` 等扩展字段的 SKILL.md 也能正常导入。
-- **应用市场**：官方技能需在市场「添加」后才可用；新增 4 个 RedSkill 技能（中文名 + 真人时装封面）；技能详情改用竖版海报；「在新画布里使用」改为打开 BEAT 画布。
-- **画布助手**：技能列表带缩略图（/ 面板、我的技能、管理技能），删掉「/」自动收起面板；旧智能画布节点在 BEAT 不再降级成便签。
-- **更新体验**：Windows 更新前彻底释放后端端口（外部占用的也会清理）、一键静默安装并自动拉起、下载进度可见；mac/Windows 更新源改为镜像优先、失败回退 GitHub；修复设置里「一键更新」进度不刷新。
-- **媒体上传**：本地图片/视频优先走临时图床，尽量不消耗 APIMart 上传额度；大图压到 2048px / 900KB、大视频压到 720p 再上传，失败自动回退原文件。
-- **Windows 内置 FFmpeg**：安装包自带 FFmpeg（GPL 静态版，含 libx264）与 FFprobe，视频压缩、时间线剪辑与切分不再依赖用户机器环境；随包附带许可证与源码说明。
-
-### v2.0.05 · 2026-11-08
-
-- **GIF 动图输出**：生图可选 2–16 帧与每帧时长，每帧尺寸按上游拼版上限自动缩小，出图后会提示实际尺寸。
-- **SVG 矢量输出**：自动补上游必需的文本模型参数，产出无脚本、无外链的静态 .svg。
-- **语音输入**：画布节点提示词与画布助手输入框都能说话转文字；设置 → 通用新增「语音转写」，平台与模型自选，未选择时跟随画布助手模型。
-- **应用市场**：官方技能默认不再自动启用，需到市场添加（卸载只停用、不删本地文件）；新增 4 个 RedSkill 技能（带封面）。
-- **首页导航**：选中块改成液态玻璃，跟随指针滑动、去掉实底胶囊；市场竖版封面不再被压成窄条。
-
-### v2.0.04 · 2026-11-08
-
-- **模型强度滑块**：首页、画布助手和节点参数都能在同一根滑块上调「更快 ↔ 更强」，带推荐档与一键恢复默认；「质量」档也换成同款滑块。
-- **画布助手图片工作台**：生图结果与联网搜图换成工作台版式，结果审查可逐张看问题、定位到画布、重新生成；参考图可按来源筛选、多选加入画布。
-- **待发送队列**：助手忙时最多排队 5 条指令，可编辑、可插队立即发送。
-- **一键重生成**：审查发现不合格时直接问「要重新生成吗」，可一键重做所有有问题的图。
-- **联网搜图七站**：花瓣、堆糖、必应、360、必应国际、Pinterest、ArtStation，并支持跟随系统代理。
-- **磨砂玻璃模型菜单**：两级浮层，二级贴在供应商左侧弹出，鼠标划过供应商直接切换，亮暗两套都是磨砂底。
-
-完整历史、安装包与校验值见 [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases)。
+每个版本的改动、安装包与校验值见 [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases)。
 
 ---
 
 ## 许可证
 
-本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布。
-
-- **可以免费使用**：个人学习、研究、爱好项目、教学、公益与非营利组织，以及修改源码自用；
-- **商业用途需要授权**：在公司业务中使用、对外提供收费服务或产品、打包出售、集成进商业软件、用衍生品获利等，都必须先取得作者的书面授权；
-- **保留声明**：分发原版或修改版时，须保留本许可文本与版权声明。
-- **第三方组件**：Windows 安装包内含 FFmpeg / FFprobe（[BtbN FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) 的 **GPL 静态构建**，含 libx264 / libx265，未修改）。按 GPLv3 分发义务，许可原文随包位于安装目录 `resources/bin/win/LICENSE.txt`；同目录 `SOURCE.txt` 写明构建版本与源码获取地址（https://github.com/FFmpeg/FFmpeg ，版本行 `N-<号>-g<提交>` 即对应 commit；构建脚本见 https://github.com/BtbN/FFmpeg-Builds ）。
+[PolyForm Noncommercial License 1.0.0](LICENSE)
