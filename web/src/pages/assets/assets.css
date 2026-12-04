@@ -21,6 +21,11 @@
 .am-seg3 button:hover { color: var(--ink); }
 .am-seg3 button.on { background: var(--solid); color: var(--ink); box-shadow: var(--shadow-float); }
 .am-src { display: flex; flex-direction: column; gap: 2px; }
+.am-srcrow { position: relative; }
+.am-tr.has-gear { padding-right: 36px; }
+.am-srcgear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-3); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
+.am-srcgear:hover { background: var(--fill-2); color: var(--ink); }
+.am-srcgear .nv-i { width: 13px; height: 13px; }
 .am-srch { padding: 0 10px 4px; font: 400 11px/14px var(--font-sans); color: var(--ink-3); }
 .am-cols > .am-nav { margin-top: var(--rail-h); }
 .am-ct .am-tools { margin-left: 2px; }

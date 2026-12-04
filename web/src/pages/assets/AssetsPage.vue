@@ -13,6 +13,7 @@ import NasPane from './panes/NasPane.vue';
 import PromptsPane from './panes/PromptsPane.vue';
 import WorkflowsPane from './panes/WorkflowsPane.vue';
 import PrefsModal from './parts/PrefsModal.vue';
+import NasSettings from './parts/NasSettings.vue';
 import Lightbox from './parts/Lightbox.vue';
 import AskDialog from './parts/AskDialog.vue';
 import { S, MEDIA_TABS, setTab, lastMediaTab, loadAll, softReload, loadProviders, run } from './lib/state.js';
@@ -22,8 +23,9 @@ import { U, afterLoad as localAfterLoad } from './lib/local.js';
 import { C, uniqueItems, afterLoad as canvasAfterLoad } from './lib/canvas.js';
 import { P } from './lib/prompts.js';
 import { W, resetToDefault as resetWorkflows } from './lib/workflows.js';
-import { NAS, loadStatus as loadNasStatus, refresh as refreshNas, ensureLoaded as ensureNasLoaded, uploadFromAssets as uploadAssetsToNas } from './lib/nas.js';
+import { NAS, refresh as refreshNas, ensureLoaded as ensureNasLoaded, uploadFromAssets as uploadAssetsToNas } from './lib/nas.js';
 import { readAssetDrag, hasAssetDrag } from './lib/drag.js';
+import { ensureLoaded as ensureNasSources, openModal as openNasSettingsModal } from './lib/nasSources.js';
 
 const isMedia = computed(() => MEDIA_TABS.includes(S.tab));
 const counts = computed(() => ({
@@ -54,6 +56,7 @@ watch(nasVisible, ok => { if (!ok && S.tab === 'nas') setTab('canvas-assets'); }
 // 资产库 / 本地上传的卡片和网盘不在同一个面板里，拖拽过程中切不了页：
 // 所以左侧「网盘」来源也做成投放目标——把素材拖到它上面，切到网盘并上传到当前目录。
 const nasDropActive = ref(false);
+function openNasSettings() { void openNasSettingsModal(); }
 function isNasAssetDrag(event) { return hasAssetDrag(event && event.dataTransfer); }
 function onNasDragEnter(event) {
     if (!isNasAssetDrag(event)) return;
@@ -91,7 +94,8 @@ async function refresh() {
     resetWorkflows();
     canvasAfterLoad();
     clearSelections();
-    // 网盘自己一套状态：重新读 status，停在网盘页时顺带重列当前目录
+    // 网盘：先确保源列表已加载（决定 source=<id>），再读 status / 当前目录
+    await ensureNasSources().catch(() => {});
     run(refreshNas(), '网盘刷新失败');
 }
 function pruneAfterSoft() {
@@ -132,7 +136,6 @@ function onFocus(e) {
 let channel = null;
 onMounted(() => {
     refresh();
-    loadNasStatus();
     window.addEventListener('message', onMessage);
     window.addEventListener('novai-page-focus', onFocus);
     window.addEventListener('am-clear-selection', clearSelections);
@@ -167,13 +170,16 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="isMedia" class="am-src" role="group" aria-label="素材来源">
                 <span class="am-srch">来源</span>
-                <button v-for="x in SOURCES" :key="x.id" type="button" class="am-tr" :class="{ 'is-on': S.tab === x.id, 'is-drop': x.id === 'nas' && nasDropActive }"
-                        :title="x.id === 'nas' ? x.title + '；也可以把资产库 / 本地上传的素材拖到这里上传' : x.title" :aria-pressed="S.tab === x.id"
-                        @click="setTab(x.id)"
-                        @dragenter="x.id === 'nas' && onNasDragEnter($event)" @dragover="x.id === 'nas' && onNasDragOver($event)"
-                        @dragleave="x.id === 'nas' && onNasDragLeave($event)" @drop="x.id === 'nas' && onNasDrop($event)">
-                    <NvIcon :name="x.icon" /><b>{{ x.label }}</b><span class="n">{{ counts[x.id] || '' }}</span>
-                </button>
+                <div v-for="x in SOURCES" :key="x.id" class="am-srcrow">
+                    <button type="button" class="am-tr" :class="{ 'is-on': S.tab === x.id, 'is-drop': x.id === 'nas' && nasDropActive, 'has-gear': x.id === 'nas' }"
+                            :title="x.id === 'nas' ? x.title + '；也可以把资产库 / 本地上传的素材拖到这里上传' : x.title" :aria-pressed="S.tab === x.id"
+                            @click="setTab(x.id)"
+                            @dragenter="x.id === 'nas' && onNasDragEnter($event)" @dragover="x.id === 'nas' && onNasDragOver($event)"
+                            @dragleave="x.id === 'nas' && onNasDragLeave($event)" @drop="x.id === 'nas' && onNasDrop($event)">
+                        <NvIcon :name="x.icon" /><b>{{ x.label }}</b><span class="n">{{ counts[x.id] || '' }}</span>
+                    </button>
+                    <button v-if="x.id === 'nas'" type="button" class="am-srcgear" title="网盘设置" aria-label="网盘设置" @click.stop="openNasSettings"><NvIcon name="settings" /></button>
+                </div>
             </div>
         </div>
 
@@ -185,6 +191,7 @@ onBeforeUnmount(() => {
         <WorkflowsPane v-else />
 
         <PrefsModal />
+        <NasSettings />
         <Lightbox />
         <AskDialog />
     </div>

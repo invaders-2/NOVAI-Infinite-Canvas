@@ -8,6 +8,20 @@ import { setStatus, softReload } from './state.js';
 
 const MOCK_KEY = 'novai_nas_mock';
 const MOCK_ROOT = '/电商云盘/视觉部/---视觉部内部AI---/素材';
+// 当前使用的存储源（用户自建源 / 内置源）。选中后所有接口都带 source=<id>。
+const SOURCE_KEY = 'novai_nas_source_v1';
+function readStoredSource() {
+    try { return String(localStorage.getItem(SOURCE_KEY) || ''); } catch (err) { return ''; }
+}
+let activeSourceId = readStoredSource();
+export function getActiveSourceId() { return activeSourceId; }
+export function sourceQuery() { return activeSourceId ? '&source=' + enc(activeSourceId) : ''; }
+export function sourceParam() { return activeSourceId ? { source: activeSourceId } : {}; }
+export function setStoredSource(id) {
+    activeSourceId = String(id || '');
+    try { localStorage.setItem(SOURCE_KEY, activeSourceId); } catch (err) { /* 忽略隐私模式 */ }
+    NAS.sourceId = activeSourceId;
+}
 
 export const NAS = reactive({
     ready: false,          // 是否已拉过 /api/nas/status
@@ -41,6 +55,8 @@ export const NAS = reactive({
     // 索引扫描状态（后端可选字段，缺省就当未知；只在搜索区提示"索引建立中"）
     index: { running: false, scanned: 0, at: 0 },
     searchRoots: [],       // 后端 /status 返回的两个搜索共享盘 [{name, path}]
+    sourceId: activeSourceId, // 当前存储源 id（空 = 内置默认源）
+    sourcesSupported: null,   // /api/nas/sources 是否可用：null 未探测 / true / false
     uploading: null,       // { total, percent }
     importing: {},         // path -> 'busy' | 'ok'
     dragging: '',
@@ -110,8 +126,8 @@ export function entryId(entry) { return String((entry && entry.path) || ''); }
 export function entryName(entry) { return String((entry && (entry.name || entry.path)) || '网盘素材'); }
 export function baseName(path) { return String(path || '').split('/').filter(Boolean).pop() || '素材'; }
 export function enc(v) { return encodeURIComponent(String(v == null ? '' : v)); }
-export function thumbUrl(path, size = 'sm') { return `/api/nas/thumb?p=${enc(path)}&s=${size}`; }
-export function fileUrl(path) { return `/api/nas/file?p=${enc(path)}`; }
+export function thumbUrl(path, size = 'sm') { return `/api/nas/thumb?p=${enc(path)}&s=${size}` + sourceQuery(); }
+export function fileUrl(path) { return `/api/nas/file?p=${enc(path)}` + sourceQuery(); }
 export function entryThumb(entry, size = 'sm') {
     if (!entry || isDir(entry)) return '';
     // 后端是把 thumb_url 字段固定返回的：null / 空串 = 压缩包这类不支持缩略图的类型，
@@ -246,6 +262,9 @@ async function request(url, options = {}) {
     return data || {};
 }
 
+// 给「网盘设置」用的通用请求出口（走同一套错误映射 / mock 开关）
+export function nasApi(url, options = {}) { return request(url, options); }
+
 /* ───────── 状态 ───────── */
 export function parentPathOf(path) {
     const target = String(path || '');
@@ -352,7 +371,7 @@ export function loadStatus() {
 }
 async function runLoadStatus() {
     try {
-        const data = await request('/api/nas/status');
+        const data = await request('/api/nas/status' + (activeSourceId ? '?source=' + enc(activeSourceId) : ''));
         const root = String(data.root || '');
         // 没有根目录就说明后端还没真正接上（或 NAS_ROOT 没配），按未接入处理，免得整页空转
         if (!root) throw nasError('missing', '后端还没有返回网盘根目录（NAS_ROOT），这个来源暂时不可用');
@@ -441,7 +460,7 @@ export async function browse(path, offset = 0, options = {}) {
         NAS.searching = false;
     }
     try {
-        const data = await request(`/api/nas/browse?path=${enc(target)}&offset=${Math.max(0, Number(offset) || 0)}&limit=${NAS.limit}&sort=${NAS.sort}`);
+        const data = await request(`/api/nas/browse?path=${enc(target)}&offset=${Math.max(0, Number(offset) || 0)}&limit=${NAS.limit}&sort=${NAS.sort}` + sourceQuery());
         if (token !== navSeq) return;
         const resolved = String(data.path || target);
         const entries = Array.isArray(data.entries) ? data.entries.filter(Boolean) : [];
@@ -490,6 +509,33 @@ export async function toggleNode(target) {
     }
 }
 // 手动刷新 / 外壳广播时先重读 status：来源可能被后端关掉，这时不能再拿旧状态去列目录
+// 切换存储源：清空当前源的所有状态，再按新源重读状态 / 根目录
+export async function activateSource(id) {
+    setStoredSource(id);
+    NAS.ready = false;
+    NAS.status = null;
+    NAS.statusError = '';
+    NAS.statusKind = '';
+    NAS.nodes = {};
+    NAS.order = {};
+    NAS.treeCheck = null;
+    NAS.path = '';
+    NAS.parent = '';
+    NAS.crumbs = [];
+    NAS.entries = [];
+    NAS.total = 0;
+    NAS.offset = 0;
+    NAS.query = '';
+    NAS.searchEntries = [];
+    NAS.searchTotal = 0;
+    NAS.searching = false;
+    NAS.ids = new Set();
+    NAS.sel = '';
+    NAS.error = '';
+    NAS.errorKind = '';
+    await loadStatus();
+    if (nasUsable()) await browse(NAS.root, 0, { auto: true });
+}
 export async function refresh() {
     await loadStatus();
     if (!nasUsable()) return;
@@ -506,7 +552,7 @@ export async function goRoot() { await browse(NAS.root, 0); }
 export function downloadEntry(entry) {
     if (!entry || isDir(entry)) return;
     const link = document.createElement('a');
-    link.href = `/api/nas/file?p=${enc(entry.path)}`;
+    link.href = fileUrl(entry.path);
     link.download = entryName(entry);
     link.rel = 'noopener';
     document.body.appendChild(link);
@@ -546,7 +592,7 @@ export function setQuery(value) {
 export function clearQuery() { setQuery(''); }
 async function runSearch(keyword, token) {
     try {
-        const data = await request(`/api/nas/search?q=${enc(keyword)}&limit=500`);
+        const data = await request(`/api/nas/search?q=${enc(keyword)}&limit=500` + sourceQuery());
         if (token !== searchSeq || keyword !== NAS.query.trim()) return;
         applyIndexState(data);
         // 搜索结果保留文件夹（可以点进去），但显式标 dir / 以 / 结尾的脏数据仍过滤掉
@@ -615,7 +661,7 @@ export async function importEntry(entry) {
         await request('/api/nas/import', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path }),
+            body: JSON.stringify({ path, ...sourceParam() }),
         });
         NAS.importing = { ...NAS.importing, [path]: 'ok' };
         setStatus(`已固定到画布素材库：${entryName(entry)}`);
@@ -648,7 +694,7 @@ export async function createFolder(name) {
         await request('/api/nas/mkdir', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: target }),
+            body: JSON.stringify({ path: target, ...sourceParam() }),
         });
         setStatus(`已新建文件夹：${folder}`);
         note(`已新建文件夹：${folder}`);
@@ -790,6 +836,7 @@ export function uploadFiles(files) {
         }
         const form = new FormData();
         form.append('dir', dir);
+        if (activeSourceId) form.append('source', activeSourceId);
         list.forEach(file => form.append('files', file));
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/nas/upload');
@@ -894,10 +941,60 @@ function mockAllFiles() {
     });
     return out;
 }
+// 前端 mock 的「自建源」数据，便于后端未就绪时预览设置弹窗
+let mockSources = [
+    { id: 'src_builtin', name: '公司群晖', kind: 'dsm', base_url: 'https://10.25.128.253:5001', root: MOCK_ROOT, username: 'hqt-nas', builtin: true, has_secret: true, status: 'ok', options: { verify_tls: false } },
+    { id: 'src_demo', name: '我的私有云', kind: 'webdav', base_url: 'https://demo.example.com/dav', root: '/', username: 'me', builtin: false, has_secret: true, status: 'ok', options: { verify_tls: true } },
+];
+let mockSourceSeq = 1;
+function mockSourcesPayload() {
+    return { sources: mockSources.map(item => ({ ...item, secret: undefined })), max: 3 };
+}
+function mockSourceTest(body) {
+    const payload = body || {};
+    const base = String(payload.base_url || '');
+    if (!base) return { ok: false, message: '请填写地址' };
+    if (/bad|fail|wrong/i.test(base)) return { ok: false, message: '账号或密码不正确' };
+    return { ok: true, folders: 12, message: payload.kind === 'dsm' ? '群晖 DSM' : 'WebDAV' };
+}
 async function mockRequest(mode, url, options = {}) {
     await sleep(180);
     const parsed = new URL(url, location.origin);
     const path = parsed.pathname;
+    const method = String((options && options.method) || 'GET').toUpperCase();
+    if (path === '/api/nas/sources') {
+        if (method === 'GET') return mockSourcesPayload();
+        if (method === 'POST') {
+            const body = JSON.parse(options.body || '{}');
+            const item = {
+                id: 'src_mock_' + (++mockSourceSeq), name: body.name || '新网盘', kind: body.kind || 'webdav',
+                base_url: body.base_url || '', root: body.root || '/', username: body.username || '',
+                builtin: false, has_secret: !!body.secret, status: 'idle', options: body.options || { verify_tls: true },
+            };
+            mockSources = [...mockSources, item];
+            return { ok: true, id: item.id, source: item };
+        }
+    }
+    if (path === '/api/nas/sources/test' && method === 'POST') {
+        return mockSourceTest(JSON.parse(options.body || '{}'));
+    }
+    const sourceMatch = path.match(/^\/api\/nas\/sources\/([^/]+)(\/test)?$/);
+    if (sourceMatch) {
+        const id = decodeURIComponent(sourceMatch[1]);
+        const target = mockSources.find(item => item.id === id);
+        if (!target) throw nasError('missing', '网盘源不存在');
+        if (sourceMatch[2]) return mockSourceTest({ ...target, ...(options.body ? JSON.parse(options.body) : {}) });
+        if (method === 'PUT') {
+            const body = JSON.parse(options.body || '{}');
+            Object.assign(target, body, { has_secret: body.secret ? true : target.has_secret });
+            return { ok: true, source: target };
+        }
+        if (method === 'DELETE') {
+            if (target.builtin) throw nasError('denied', '内置网盘不能删除');
+            mockSources = mockSources.filter(item => item.id !== id);
+            return { ok: true };
+        }
+    }
     if (path === '/api/nas/status') {
         if (mode === 'missing') throw nasError('missing', ERROR_TEXT.net);
         if (mode === 'disabled') return { enabled: false, root: MOCK_ROOT, reachable: true, writable: false };
