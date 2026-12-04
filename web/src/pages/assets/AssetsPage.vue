@@ -14,6 +14,7 @@ import PromptsPane from './panes/PromptsPane.vue';
 import WorkflowsPane from './panes/WorkflowsPane.vue';
 import PrefsModal from './parts/PrefsModal.vue';
 import NasSettings from './parts/NasSettings.vue';
+import NasUnlock from './parts/NasUnlock.vue';
 import Lightbox from './parts/Lightbox.vue';
 import AskDialog from './parts/AskDialog.vue';
 import { S, MEDIA_TABS, setTab, lastMediaTab, loadAll, softReload, loadProviders, run } from './lib/state.js';
@@ -23,9 +24,9 @@ import { U, afterLoad as localAfterLoad } from './lib/local.js';
 import { C, uniqueItems, afterLoad as canvasAfterLoad } from './lib/canvas.js';
 import { P } from './lib/prompts.js';
 import { W, resetToDefault as resetWorkflows } from './lib/workflows.js';
-import { NAS, refresh as refreshNas, ensureLoaded as ensureNasLoaded, uploadFromAssets as uploadAssetsToNas } from './lib/nas.js';
+import { NAS, getActiveSourceId, refresh as refreshNas, ensureLoaded as ensureNasLoaded, uploadFromAssets as uploadAssetsToNas } from './lib/nas.js';
 import { readAssetDrag, hasAssetDrag } from './lib/drag.js';
-import { ensureLoaded as ensureNasSources, openModal as openNasSettingsModal } from './lib/nasSources.js';
+import { SRC, ensureLoaded as ensureNasSources, openModal as openNasSettingsModal, sourceById, openUnlock } from './lib/nasSources.js';
 
 const isMedia = computed(() => MEDIA_TABS.includes(S.tab));
 const counts = computed(() => ({
@@ -52,6 +53,12 @@ const SOURCES = computed(() => {
     return list;
 });
 watch(nasVisible, ok => { if (!ok && S.tab === 'nas') setTab('canvas-assets'); });
+// 不保存密码的源：浏览到 401 / 状态未解锁时，弹一次密码输入框
+watch([() => NAS.locked, () => SRC.loaded], ([locked, loaded]) => {
+    if (!locked || !loaded || SRC.unlock.open) return;
+    const source = sourceById(getActiveSourceId());
+    if (source && source.store_secret === false) openUnlock(source, false);
+});
 
 // 资产库 / 本地上传的卡片和网盘不在同一个面板里，拖拽过程中切不了页：
 // 所以左侧「网盘」来源也做成投放目标——把素材拖到它上面，切到网盘并上传到当前目录。
@@ -192,6 +199,7 @@ onBeforeUnmount(() => {
 
         <PrefsModal />
         <NasSettings />
+        <NasUnlock />
         <Lightbox />
         <AskDialog />
     </div>

@@ -21,6 +21,7 @@ const dragActive = ref(false);
 let dragDepth = 0;
 const dropReason = computed(() => {
     if (!usable.value) return '网盘暂时不可用，不能上传';
+    if (NAS.builtin) return '公共素材库只读，请添加自己的网盘后再上传';
     if (!inRoot.value) return '这里是只读浏览，请回到素材根再上传';
     if (!writable.value) return '网盘当前不可写入，暂时不能上传';
     if (NAS.uploading) return '正在上传，请等这一批完成';
@@ -64,7 +65,7 @@ const subtitle = computed(() => {
     if (NAS.error) return '读取失败';
     // 计数口径和内容区对齐：项 = 文件夹 + 文件；单页时把拆分明示出来，避免「7 项」却显示空的矛盾
     const split = pages.value <= 1 ? `（${dirEntries.value.length} 个文件夹 · ${files.value.length} 个文件）` : '';
-    const access = inRoot.value ? (NAS.status.writable ? '可写' : '只读') : '只读浏览（素材根之外）';
+    const access = NAS.builtin ? '公共素材库 · 只读' : (inRoot.value ? (NAS.status.writable ? '可写' : '只读') : '只读浏览（素材根之外）');
     return `${NAS.total} 项${split} · 第 ${page.value}/${pages.value} 页 · ${access}`;
 });
 // 三种必须说清楚的停摆状态：未接入 / 离线 / 无权限（另有目录不存在与通用失败）
@@ -95,6 +96,7 @@ const emptyView = computed(() => {
             desc: '点下面的文件夹名字，或展开左侧目录树继续查看。',
         };
     }
+    if (NAS.builtin) return { kind: 'empty', icon: 'lock', title: '公共素材库是只读的', desc: '这里不能上传或新建文件夹；点左上角「网盘设置」添加自己的网盘后，就能在自己的网盘里上传。' };
     return { kind: 'empty', icon: 'folder', title: '这个目录还是空的', desc: '可以点右上角「上传到此目录」把素材放进来，或先用「新建文件夹」建一个目录。' };
 });
 function openDir(dir) {
@@ -196,8 +198,8 @@ onMounted(() => { void N.ensureLoaded(); });
                 <div class="ch"><b>{{ currentName }}</b><span>{{ subtitle }}</span></div>
                 <label class="nv-field"><NvIcon name="search" /><input :value="NAS.query" type="search" placeholder="搜索网盘素材" aria-label="搜索网盘素材" @input="N.setQuery($event.target.value)"></label>
                 <button type="button" class="nv-btn sm" :class="{ primary: NAS.multi }" :disabled="blocked || !files.length" @click="N.toggleMulti()"><NvIcon name="list" />{{ NAS.multi ? '完成多选' : '多选' }}</button>
-                <button v-if="writable && inRoot" type="button" class="nv-btn sm" :disabled="blocked || isSearch" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
-                <button v-if="writable && inRoot" type="button" class="nv-btn sm primary" :disabled="blocked || !!NAS.uploading" @click="picker && picker.click()">
+                <button v-if="writable && inRoot && !NAS.builtin" type="button" class="nv-btn sm" :disabled="blocked || isSearch" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
+                <button v-if="writable && inRoot && !NAS.builtin" type="button" class="nv-btn sm primary" :disabled="blocked || !!NAS.uploading" @click="picker && picker.click()">
                     <span v-if="NAS.uploading" class="am-spin"></span><NvIcon v-else name="upload" />{{ NAS.uploading ? '上传中 ' + NAS.uploading.percent + '%' : '上传到此目录' }}
                 </button>
                 <AmTools />
@@ -226,7 +228,8 @@ onMounted(() => { void N.ensureLoaded(); });
                 <button v-if="!inRoot && !isSearch" type="button" class="am-backroot" :disabled="blocked" @click="N.browse(NAS.root, 0)">
                     <NvIcon name="home" />回到素材根
                 </button>
-                <span v-if="!inRoot && !isSearch" class="am-ro">素材根之外 · 只读浏览</span>
+                <span v-if="NAS.builtin && !isSearch" class="am-ro">公共素材库 · 只读，不能上传</span>
+                <span v-else-if="!inRoot && !isSearch" class="am-ro">素材根之外 · 只读浏览</span>
                 <span v-else-if="NAS.status && !NAS.status.writable && usable" class="am-ro">只读</span>
             </div>
 
@@ -278,7 +281,7 @@ onMounted(() => { void N.ensureLoaded(); });
                         <template v-if="isSearch">
                             <button type="button" class="nv-btn sm" @click="N.clearQuery()"><NvIcon name="arrowl" />返回浏览</button>
                         </template>
-                        <template v-else-if="writable && inRoot && !blocked">
+                        <template v-else-if="writable && inRoot && !blocked && !NAS.builtin">
                             <button type="button" class="nv-btn sm primary" @click="picker && picker.click()"><NvIcon name="upload" />上传到此目录</button>
                             <button type="button" class="nv-btn sm" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
                         </template>

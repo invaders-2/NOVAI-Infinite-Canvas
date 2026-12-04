@@ -58,6 +58,9 @@ export const NAS = reactive({
     searchRoots: [],       // 后端 /status 返回的两个搜索共享盘 [{name, path}]
     sourceId: activeSourceId, // 当前存储源 id（空 = 内置默认源）
     sourcesSupported: null,   // /api/nas/sources 是否可用：null 未探测 / true / false
+    builtin: false,           // 当前源是否内置公共库（只读，不能上传/新建文件夹）
+    locked: false,            // 当前源未解锁（不保存密码时，需要输入一次密码）
+    lockMessage: '',
     uploading: null,       // { total, percent }
     importing: {},         // path -> 'busy' | 'ok'
     dragging: '',
@@ -237,11 +240,13 @@ export function referenceNode(entry) {
 }
 
 /* ───────── 请求 / 错误映射 ───────── */
-function nasError(kind, message) {
+function nasError(kind, message, status = 0) {
     const err = new Error(message || '网盘操作失败');
     err.nasKind = kind;
+    err.status = status;
     return err;
 }
+export const AUTH_GUIDE = '如果群晖开启了二步验证，请到 DSM → 个人设置 → 安全性 → 应用专用密码 生成一个密码填这里';
 const ERROR_TEXT = {
     offline: '网盘离线或连接失败，请检查内网连接与 NAS 电源后再试',
     denied: '没有权限访问这个目录，请联系管理员开通网盘账号权限',
@@ -271,9 +276,18 @@ async function request(url, options = {}) {
     const type = String(res.headers.get('content-type') || '');
     if (type.includes('json')) data = await res.json().catch(() => null);
     if (!res.ok) {
-        const detail = data && (data.detail || data.message);
+        let detail = data && (data.detail || data.message);
         const kind = kindOfStatus(res.status);
-        throw nasError(kind, detail || ERROR_TEXT[kind]);
+        // 401 往往是开了群晖二步验证：密码不是应用专用密码。别只回一句"密码错误"。
+        if (res.status === 401) {
+            const base = detail || '账号或密码不正确';
+            detail = /应用专用密码/.test(base) ? base : `${base}。${AUTH_GUIDE}`;
+            if (!String(url).includes('/sources')) {
+                NAS.locked = true;
+                NAS.lockMessage = detail;
+            }
+        }
+        throw nasError(kind, detail || ERROR_TEXT[kind], res.status);
     }
     return data || {};
 }
@@ -397,7 +411,12 @@ async function runLoadStatus() {
             root,
             reachable: data.reachable !== false,
             writable: data.writable === true,
+            builtin: data.builtin === true,
+            locked: data.locked === true,
         };
+        NAS.builtin = data.builtin === true;
+        NAS.locked = data.locked === true;
+        NAS.lockMessage = '';
         NAS.root = NAS.status.root;
         NAS.sourceName = String(data.source_name || '');
         NAS.searchRoots = Array.isArray(data.search_roots)
@@ -413,6 +432,8 @@ async function runLoadStatus() {
     } catch (err) {
         NAS.status = null;
         NAS.statusKind = err.nasKind || 'net';
+        NAS.locked = err.status === 401;
+        NAS.lockMessage = NAS.locked ? (err.message || '') : '';
         NAS.statusError = err.nasKind === 'missing'
             ? '后端还没有提供网盘接口（/api/nas/status），这个来源暂时不可用'
             : (err.message || ERROR_TEXT.net);
@@ -551,6 +572,9 @@ export async function activateSource(id) {
     NAS.sel = '';
     NAS.error = '';
     NAS.errorKind = '';
+    NAS.builtin = false;
+    NAS.locked = false;
+    NAS.lockMessage = '';
     await loadStatus();
     if (nasUsable()) await browse(NAS.root, 0, { auto: true });
 }
@@ -703,6 +727,7 @@ export async function importEntry(entry) {
 export async function createFolder(name) {
     const folder = String(name || '').trim();
     if (!folder) return false;
+    if (NAS.builtin) { setStatus('公共素材库只读，不能新建文件夹；请先添加自己的网盘'); return false; }
     if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return false; }
     if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能新建文件夹'); return false; }
     const parent = NAS.path || NAS.root;
@@ -763,8 +788,9 @@ function uploadMessage(count, rows, list, dir) {
 }
 // 当前目录能不能接收上传：必须可写、在素材根内、且没有正在跑的一批
 export function canUploadHere() {
-    return !!(NAS.status && NAS.status.writable && isWithinMaterialRoot(NAS.path || NAS.root));
+    return !!(NAS.status && NAS.status.writable && !NAS.builtin && isWithinMaterialRoot(NAS.path || NAS.root));
 }
+export function isBuiltinSource() { return !!NAS.builtin; }
 // 素材库条目的 name 常常没有后缀（例如「lib_xxx_武星」），上传前从 URL / MIME 补一个，网盘侧才能当图片处理
 function withFileExtension(name, url, mime) {
     const base = String(name || 'asset').trim() || 'asset';
@@ -801,6 +827,7 @@ async function fetchAssetFile(item) {
 export async function uploadFromAssets(items) {
     const list = Array.isArray(items) ? items.filter(item => item && item.url) : [];
     if (!list.length) return false;
+    if (NAS.builtin) { setStatus('公共素材库只读，不能上传；请先添加自己的网盘'); return false; }
     if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return false; }
     if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能上传'); return false; }
     if (NAS.uploading) { setStatus('正在上传，请等这一批完成'); return false; }
@@ -824,6 +851,7 @@ export async function uploadFromAssets(items) {
     return uploadFiles(files);
 }
 export function uploadFiles(files) {
+    if (NAS.builtin) { setStatus('公共素材库只读，不能上传；请先添加自己的网盘'); return Promise.resolve(false); }
     if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return Promise.resolve(false); }
     if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能上传'); return Promise.resolve(false); }
     if (NAS.uploading) { setStatus('正在上传，请等这一批完成'); return Promise.resolve(false); }
@@ -961,8 +989,8 @@ function mockAllFiles() {
 }
 // 前端 mock 的「自建源」数据，便于后端未就绪时预览设置弹窗
 let mockSources = [
-    { id: 'src_builtin', name: '公司群晖', kind: 'dsm', base_url: 'https://10.25.128.253:5001', root: MOCK_ROOT, username: 'hqt-nas', builtin: true, has_secret: true, status: 'ok', options: { verify_tls: false } },
-    { id: 'src_demo', name: '我的私有云', kind: 'webdav', base_url: 'https://demo.example.com/dav', root: '/', username: 'me', builtin: false, has_secret: true, status: 'ok', options: { verify_tls: true } },
+    { id: 'src_builtin', name: '公司群晖', kind: 'dsm', base_url: 'https://10.25.128.253:5001', root: MOCK_ROOT, username: 'hqt-nas', builtin: true, has_secret: true, store_secret: true, locked: false, status: 'ok', options: { verify_tls: false } },
+    { id: 'src_demo', name: '我的私有云', kind: 'webdav', base_url: 'https://demo.example.com/dav', root: '/', username: 'me', builtin: false, has_secret: true, store_secret: true, locked: false, status: 'ok', options: { verify_tls: true } },
 ];
 let mockSourceSeq = 1;
 function mockSourcesPayload() {
@@ -987,7 +1015,8 @@ async function mockRequest(mode, url, options = {}) {
             const item = {
                 id: 'src_mock_' + (++mockSourceSeq), name: body.name || '新网盘', kind: body.kind || 'webdav',
                 base_url: body.base_url || '', root: body.root || '/', username: body.username || '',
-                builtin: false, has_secret: !!body.secret, status: 'idle', options: body.options || { verify_tls: true },
+                builtin: false, has_secret: !!body.secret, store_secret: body.store_secret !== false,
+                locked: body.store_secret === false, status: 'idle', options: body.options || { verify_tls: true },
             };
             mockSources = [...mockSources, item];
             return { ok: true, id: item.id, source: item };
@@ -996,15 +1025,29 @@ async function mockRequest(mode, url, options = {}) {
     if (path === '/api/nas/sources/test' && method === 'POST') {
         return mockSourceTest(JSON.parse(options.body || '{}'));
     }
-    const sourceMatch = path.match(/^\/api\/nas\/sources\/([^/]+)(\/test)?$/);
+    const sourceMatch = path.match(/^\/api\/nas\/sources\/([^/]+)(\/(test|unlock|lock))?$/);
     if (sourceMatch) {
         const id = decodeURIComponent(sourceMatch[1]);
         const target = mockSources.find(item => item.id === id);
         if (!target) throw nasError('missing', '网盘源不存在');
-        if (sourceMatch[2]) return mockSourceTest({ ...target, ...(options.body ? JSON.parse(options.body) : {}) });
+        if (sourceMatch[3] === 'test') return mockSourceTest({ ...target, ...(options.body ? JSON.parse(options.body) : {}) });
+        if (sourceMatch[3] === 'unlock') {
+            const body = JSON.parse(options.body || '{}');
+            if (!String(body.secret || '').trim()) throw nasError('denied', '请输入密码', 401);
+            if (/wrong|bad/i.test(String(body.secret))) throw nasError('denied', '账号或密码不正确', 401);
+            target.locked = false;
+            target.has_secret = false;
+            return { ok: true, locked: false };
+        }
+        if (sourceMatch[3] === 'lock') {
+            if (target.store_secret === false) target.locked = true;
+            return { ok: true, locked: !!target.locked };
+        }
         if (method === 'PUT') {
             const body = JSON.parse(options.body || '{}');
             Object.assign(target, body, { has_secret: body.secret ? true : target.has_secret });
+            if (body.store_secret === false) { target.store_secret = false; target.locked = true; }
+            if (body.store_secret === true) { target.store_secret = true; target.locked = false; }
             return { ok: true, source: target };
         }
         if (method === 'DELETE') {
@@ -1016,12 +1059,19 @@ async function mockRequest(mode, url, options = {}) {
     if (path === '/api/nas/status') {
         if (mode === 'missing') throw nasError('missing', ERROR_TEXT.net);
         if (mode === 'disabled') return { enabled: false, root: MOCK_ROOT, reachable: true, writable: false };
-        return { enabled: true, root: MOCK_ROOT, reachable: mode !== 'offline', writable: true };
+        const active = mockSources.find(item => item.id === (parsed.searchParams.get('source') || '')) || mockSources[0];
+        return {
+            enabled: true, root: MOCK_ROOT, reachable: mode !== 'offline', writable: true,
+            builtin: !!(active && active.builtin), locked: !!(active && active.locked),
+            source_name: active ? active.name : '',
+        };
     }
     if (mode === 'disabled') throw nasError('missing', '网盘来源已关闭');
     if (mode === 'offline') throw nasError('offline', ERROR_TEXT.offline);
     if (mode === 'denied') throw nasError('denied', ERROR_TEXT.denied);
     if (path === '/api/nas/browse') {
+        const activeSource = mockSources.find(item => item.id === (parsed.searchParams.get('source') || ''));
+        if (activeSource && activeSource.locked) throw nasError('denied', '网盘未解锁，请输入密码后再试', 401);
         const target = parsed.searchParams.get('path') || MOCK_ROOT;
         const rel = target === MOCK_ROOT ? '' : target.startsWith(MOCK_ROOT + '/') ? target.slice(MOCK_ROOT.length) : null;
         if (rel === null) throw nasError('missing', ERROR_TEXT.missing);

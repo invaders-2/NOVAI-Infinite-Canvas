@@ -1,14 +1,42 @@
 // 用户自建网盘源：列表 / 新增 / 编辑 / 删除 / 测试连接，以及当前源的切换。
 // 接口契约见 HQT-NAS-ASSET-SPEC.md 第 10 节；老后端没有这些接口时按"不支持"降级。
 import { reactive } from 'vue';
-import { nasApi, setStoredSource, getActiveSourceId, activateSource } from './nas.js';
+import { nasApi, setStoredSource, getActiveSourceId, activateSource, AUTH_GUIDE } from './nas.js';
 import { setStatus } from './state.js';
 
 const SOURCES_URL = '/api/nas/sources';
 const enc = value => encodeURIComponent(String(value == null ? '' : value));
+// 后端还没有 /lock 时，"退出解锁"先锁在本浏览器会话（sessionStorage），UI 仍会要求重新输入密码
+const LOCAL_LOCK_KEY = 'novai_nas_local_locked';
+function readLocalLocks() {
+    try { return new Set(JSON.parse(sessionStorage.getItem(LOCAL_LOCK_KEY) || '[]')); } catch (err) { return new Set(); }
+}
+const localLocks = readLocalLocks();
+function saveLocalLocks() {
+    try { sessionStorage.setItem(LOCAL_LOCK_KEY, JSON.stringify([...localLocks])); } catch (err) { /* 忽略 */ }
+}
 
 function emptyForm() {
-    return { id: '', name: '', kind: 'webdav', base_url: '', username: '', secret: '', root: '', verify_tls: true, builtin: false };
+    return { id: '', name: '', kind: 'webdav', base_url: '', username: '', secret: '', root: '', verify_tls: true, builtin: false, store_secret: true };
+}
+// 老后端没有 store_secret / locked 字段时按"记住密码、已解锁"处理
+function normalizeSource(source) {
+    if (!source || !source.id) return source;
+    const storeSecret = source.store_secret !== false;
+    return {
+        ...source,
+        store_secret: storeSecret,
+        locked: storeSecret ? false : (source.locked === true || localLocks.has(source.id)),
+    };
+}
+export function sourceName(source) {
+    if (!source) return '网盘';
+    if (isBuiltin(source)) return '公共素材库 · 只读';
+    return source.name || source.base_url || '未命名网盘';
+}
+export function isLocked(source) {
+    if (!source || source.store_secret !== false) return false;
+    return source.locked === true || localLocks.has(source.id);
 }
 
 export const SRC = reactive({
@@ -32,6 +60,7 @@ export const SRC = reactive({
     deleting: false,
     flash: '',
     testTarget: '',      // 'form' | 'detail'
+    unlock: { open: false, sourceId: '', name: '', secret: '', busy: false, error: '', thenUse: false },
 });
 
 export function isBuiltin(source) { return !!(source && (source.builtin === true || source.owner_id === null)); }
@@ -53,7 +82,9 @@ export function sourceTone(source) {
 }
 function humanize(message) {
     const text = String(message || '');
-    if (/401|403|unauthor|forbidden|密码|凭证|credential|auth/i.test(text)) return '账号或密码不正确';
+    if (/401|403|unauthor|forbidden|密码|凭证|credential|auth|应用专用密码/i.test(text)) {
+        return /应用专用密码/.test(text) ? text : `账号或密码不正确。${AUTH_GUIDE}`;
+    }
     if (/cert|ssl|tls|证书|verify/i.test(text)) return '证书校验失败；自签证书可以勾选「跳过证书校验」再试一次';
     if (/timeout|timed out|超时/i.test(text)) return '连接超时，请检查地址和网络';
     if (/refused|connect|unreachable|无法连接|无法访问/i.test(text)) return '地址连不上，请检查协议、端口和网络';
@@ -80,8 +111,10 @@ export async function load(force = false) {
     try {
         const data = await nasApi(SOURCES_URL);
         SRC.supported = true;
-        SRC.sources = (Array.isArray(data.sources) ? data.sources : []).filter(item => item && item.id);
+        SRC.sources = (Array.isArray(data.sources) ? data.sources : []).filter(item => item && item.id).map(normalizeSource);
         SRC.max = Number(data.max || 3) || 3;
+        [...localLocks].forEach(id => { if (!SRC.sources.some(item => item.id === id)) localLocks.delete(id); });
+        saveLocalLocks();
         if (!SRC.selectedId || !sourceById(SRC.selectedId)) SRC.selectedId = (SRC.sources[0] && SRC.sources[0].id) || '';
         // 当前源失效（被删 / 换账号）时回退到内置源或第一个源
         if (!sourceById(SRC.activeId)) {
@@ -153,6 +186,7 @@ export function startEdit(source) {
         root: source.root || '/',
         verify_tls: !(source.options && source.options.verify_tls === false),
         builtin: false,
+        store_secret: source.store_secret !== false,
     };
     SRC.hasSecret = source.has_secret !== false;
     SRC.testResult = null;
@@ -179,6 +213,7 @@ export async function saveForm() {
             root: String(form.root || '/').trim() || '/',
             username: String(form.username || '').trim(),
             options: { verify_tls: !!form.verify_tls },
+            store_secret: form.store_secret !== false,
         };
         if (String(form.secret || '').length) body.secret = String(form.secret);
         const saved = SRC.mode === 'edit' && form.id
@@ -188,7 +223,6 @@ export async function saveForm() {
         await load(true);
         const target = savedId ? sourceById(savedId) : null;
         if (target) {
-            await useSource(target);
             SRC.selectedId = target.id;
             SRC.mode = 'edit';
             SRC.form.id = target.id;
@@ -196,7 +230,13 @@ export async function saveForm() {
             SRC.form.secret = '';
             SRC.hasSecret = target.has_secret !== false;
             SRC.testResult = null;
-            SRC.flash = `已保存并切换到「${target.name || target.base_url}」`;
+            if (isLocked(target)) {
+                // 不保存密码：先不切换，显示"未解锁"；点使用时再输入密码
+                SRC.flash = `已保存「${sourceName(target)}」，使用前需要输入一次密码`;
+            } else {
+                await useSource(target);
+                SRC.flash = `已保存并切换到「${sourceName(target)}」`;
+            }
         }
         setStatus('网盘设置已保存');
         return true;
@@ -209,10 +249,104 @@ export async function saveForm() {
 }
 export async function useSource(source) {
     if (!source || !source.id) return false;
+    const fresh = sourceById(source.id) || source;
+    if (isLocked(fresh)) {
+        openUnlock(fresh, true);
+        return false;
+    }
     await activateSource(source.id);
     SRC.activeId = source.id;
-    SRC.flash = `已切换到「${source.name || source.base_url}」`;
+    SRC.flash = `已切换到「${sourceName(source)}」`;
     return true;
+}
+export function openUnlock(source, thenUse = false) {
+    SRC.unlock = {
+        open: true,
+        sourceId: source && source.id ? source.id : '',
+        name: sourceName(source),
+        secret: '',
+        busy: false,
+        error: '',
+        thenUse: !!thenUse,
+    };
+}
+export function closeUnlock() {
+    SRC.unlock.open = false;
+    SRC.unlock.secret = '';
+    SRC.unlock.error = '';
+    SRC.unlock.busy = false;
+}
+export async function submitUnlock() {
+    const unlock = SRC.unlock;
+    if (!unlock.open || unlock.busy) return false;
+    if (!String(unlock.secret || '').trim()) { unlock.error = '请输入密码'; return false; }
+    unlock.busy = true;
+    unlock.error = '';
+    try {
+        await nasApi(`${SOURCES_URL}/${enc(unlock.sourceId)}/unlock`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ secret: String(unlock.secret) }),
+        });
+        const id = unlock.sourceId;
+        await load(true);
+        const target = sourceById(id);
+        if (target) target.locked = false;
+        localLocks.delete(id);
+        saveLocalLocks();
+        unlock.open = false;
+        unlock.secret = '';
+        unlock.busy = false;
+        SRC.flash = `已解锁「${target ? sourceName(target) : unlock.name}」，本次会话可用`;
+        setStatus('网盘已解锁');
+        if (target && (unlock.thenUse || target.id === SRC.activeId)) {
+            await activateSource(target.id);
+            SRC.activeId = target.id;
+        }
+        return true;
+    } catch (err) {
+        unlock.error = err && err.message ? humanize(err.message) : '解锁失败';
+        unlock.busy = false;
+        return false;
+    }
+}
+async function leaveLockedActive(source) {
+    if (!source || source.id !== SRC.activeId) return;
+    const fallback = SRC.sources.find(item => item.id !== source.id && !isBuiltin(item) && !isLocked(item))
+        || SRC.sources.find(isBuiltin)
+        || SRC.sources.find(item => item.id !== source.id && !isLocked(item))
+        || null;
+    if (fallback) {
+        await activateSource(fallback.id);
+        SRC.activeId = fallback.id;
+    }
+}
+export async function lockSource(source) {
+    if (!source || !source.id || isBuiltin(source)) return false;
+    try {
+        await nasApi(`${SOURCES_URL}/${enc(source.id)}/lock`, { method: 'POST' });
+        await load(true);
+        const target = sourceById(source.id);
+        if (target) target.locked = true;
+        await leaveLockedActive(source);
+        SRC.flash = `已退出解锁「${sourceName(source)}」，下次使用需要重新输入密码`;
+        setStatus('已退出解锁');
+        return true;
+    } catch (err) {
+        // 老后端没有 /lock：锁在当前浏览器会话，UI 同样会要求重新输入密码
+        if (err && err.nasKind === 'missing') {
+            localLocks.add(source.id);
+            saveLocalLocks();
+            const target = sourceById(source.id);
+            if (target) target.locked = true;
+            await leaveLockedActive(source);
+            SRC.flash = `已退出解锁「${sourceName(source)}」（当前浏览器会话），下次使用需要重新输入密码`;
+            setStatus('已退出解锁');
+            return true;
+        }
+        SRC.saveError = err && err.message ? err.message : '退出解锁失败';
+        return false;
+    }
 }
 export async function removeSource(source) {
     if (!source || isBuiltin(source) || SRC.deleting) return;
@@ -220,6 +354,8 @@ export async function removeSource(source) {
     SRC.deleting = true;
     try {
         await nasApi(`${SOURCES_URL}/${enc(source.id)}`, { method: 'DELETE' });
+        localLocks.delete(source.id);
+        saveLocalLocks();
         const wasActive = source.id === SRC.activeId;
         SRC.pendingDelete = '';
         await load(true);
