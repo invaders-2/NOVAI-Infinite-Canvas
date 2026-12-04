@@ -11,6 +11,7 @@ import { buildFolderTree, categoryOwners, matchFixedFolders, rowKeyIntent, type 
 import { genOf, outOf, uid, type AssetRef, type GenKind } from "../model";
 import { openCharacterLibrary } from "./CharacterLibrary";
 import { useCtl, type Ctl } from "./ctx";
+import { NasLibrary } from "./NasLibrary";
 import { AnimateIcon } from "./AnimateIcon";
 import { Icon, type IconName } from "./Icon";
 import { openModal, openPop } from "./overlay";
@@ -64,7 +65,8 @@ export async function placeItem(ctl: Ctl, it: GItem, at?: { x: number; y: number
   store.addNodes([n], [], { select: true }); store.toast("已放到画布");
 }
 
-function scopeOf(it: GItem, scope: "personal" | "local") {
+function scopeOf(it: GItem, scope: "personal" | "local" | "nas") {
+  if (scope === "nas") return false;
   const local = it.categoryIds.some((id) => id.startsWith("local:"));
   const nonLocal = it.categoryIds.some((id) => id !== "all" && !id.startsWith("local:"));
   return scope === "local" ? local : nonLocal;
@@ -108,7 +110,7 @@ export function LibrarySection({ q }: { q: string }) {
   const ctl = useCtl(); const cmd = cmdOf();
   const [items, setItems] = useState<GItem[]>([]); const [cats, setCats] = useState<GCat[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
-  const [scope, setScope] = useState<"personal" | "local">("personal");
+  const [scope, setScope] = useState<"personal" | "local" | "nas">(() => (cmd ? "personal" : "nas"));
   const [query, setQuery] = useState(q || "");
   const [type, setType] = useState("all"); const [productId, setProductId] = useState<string | null>(null);
   // 手风琴：展开的文件夹（可同时开多个）；showAll = 已点过「显示全部」的文件夹
@@ -218,8 +220,27 @@ export function LibrarySection({ q }: { q: string }) {
     }, { root, rootMargin: "240px" });
     io.observe(el); return () => io.disconnect();
   }, [shown.length, visible, hasMore, loadingMore, offset]);
-  if (!cmd) return <div className="lib-shell"><div className="lib-empty">素材库只在桌面版可用</div></div>;
   const close = () => { ctl.store.setUI({ drawer: null }); };
+  const scopeTabs = <div className="lib-scope" role="tablist" aria-label="素材来源">
+    <button role="tab" aria-selected={scope === "personal"} className={scope === "personal" ? "on" : ""} data-lib-source="personal" onClick={() => setScope("personal")}>个人</button>
+    <button role="tab" aria-selected={scope === "local"} className={scope === "local" ? "on" : ""} data-lib-source="local" onClick={() => setScope("local")}>本地</button>
+    <button role="tab" aria-selected={scope === "nas"} className={scope === "nas" ? "on" : ""} data-lib-source="nas" onClick={() => setScope("nas")}>网盘</button>
+  </div>;
+  const libHead = (right?: ReactElement) => <div className="lib-head">
+    <button className="ib" aria-label="收起素材库" onClick={close}><Icon name="left" size="s" /></button>
+    <b>素材库</b><span className="sp" />{right}
+  </div>;
+  if (scope === "nas") return <div className="lib-shell">
+    {libHead()}
+    {scopeTabs}
+    <NasLibrary />
+  </div>;
+  if (!cmd) return <div className="lib-shell">
+    {libHead()}
+    {scopeTabs}
+    <div className="lib-empty">素材库只在桌面版可用</div>
+    <div className="lib-empty" style={{ paddingTop: 0 }}>切到「网盘」可以直接浏览网盘素材</div>
+  </div>;
   const preview = (it: GItem) => openModal((cl) => <AssetPreview it={it} onClose={cl} />, "asset-preview-modal");
   const menu = (it: GItem, e: MouseEvent) => {
     e.preventDefault(); e.stopPropagation(); setSelected(it.url);
@@ -299,8 +320,11 @@ export function LibrarySection({ q }: { q: string }) {
   const topFolders = folders.filter((f) => !f.parentKey);
   const gridTitle = searching ? "搜索结果" : product ? product.name + " · 产品角度" : "全部素材";
   return <div className="lib-shell">
-    <div className="lib-head"><button className="ib" aria-label="收起素材库" onClick={close}><Icon name="left" size="s" /></button><b>素材库</b><span className="sp" /><button className="lib-ai" data-lib-ai onClick={() => openCharacterLibrary(ctl)}><Icon name="user" size="xs" />AI 角色</button><button className="ib" aria-label="上传素材" onClick={upload}><Icon name="plus" size="s" /></button></div>
-    <div className="lib-scope"><button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>个人</button><button className={scope === "local" ? "on" : ""} onClick={() => setScope("local")}>本地</button></div>
+    {libHead(<>
+      <button className="lib-ai" data-lib-ai onClick={() => openCharacterLibrary(ctl)}><Icon name="user" size="xs" />AI 角色</button>
+      <button className="ib" aria-label="上传素材" onClick={upload}><Icon name="plus" size="s" /></button>
+    </>)}
+    {scopeTabs}
     <div className="lib-search"><Icon name="search" size="xs" /><input value={query} placeholder="搜名称或 AI 标签，如「白色运动鞋」" onChange={(e) => setQuery(e.target.value)} />{query ? <button className="ib" aria-label="清空搜索" onClick={() => setQuery("")}><Icon name="x" size="xs" /></button> : null}<AnimateIcon asChild><button className="ib" aria-label="刷新" onClick={() => setTick((t) => t + 1)}><Icon name="history" size="xs" /></button></AnimateIcon></div>
     {err ? <div className="lib-empty">{err}<button className="linkbtn" onClick={() => setTick((t) => t + 1)}>重试</button></div> : null}
     {busy && !items.length ? <div className="lib-empty">正在读取全局素材…</div> : null}

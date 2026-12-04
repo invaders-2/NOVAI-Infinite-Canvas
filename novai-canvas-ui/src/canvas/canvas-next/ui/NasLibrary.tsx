@@ -1,0 +1,587 @@
+/**
+ * 网盘素材源：目录树懒加载 + 面包屑 + 缩略图墙 + 搜索。
+ *
+ * 这是画布抽屉里的第三个来源，只依赖同源 /api/nas，不依赖桌面通道（window.novai.canvas.command）。
+ * 点文件 = 用 placeNasAssets 落成引用节点（source: "nas" / nasPath / thumbUrl），批量的错位排布。
+ * 缩略图只认后端返回的 thumb_url：null 代表压缩包等没有缩略图，这里显示文件占位，绝不自己拼地址。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCtl } from "./ctx";
+import { Icon, type IconName } from "./Icon";
+import { NAS_ASSET_MIME, placeNasAssets, type NasAsset } from "./nasDrop";
+import "./nas-library.css";
+
+type NasStatus = { enabled: boolean; root: string; reachable: boolean; writable: boolean };
+type NasCrumb = { name: string; path: string };
+type NasEntry = {
+    name: string;
+    path: string;
+    isdir: boolean;
+    size: number;
+    mtime: number;
+    type: string;
+    thumb_url?: string | null;
+    width?: number;
+    height?: number;
+};
+type BrowseResult = {
+    path?: string;
+    parent?: string;
+    crumbs?: NasCrumb[];
+    total?: number;
+    entries?: NasEntry[];
+};
+type SearchResult = { entries?: NasEntry[]; total?: number };
+type TreeChild = { name: string; path: string };
+type TreeState = {
+    expanded: Record<string, boolean>;
+    loaded: Record<string, boolean>;
+    loading: Record<string, boolean>;
+    order: Record<string, TreeChild[]>;
+};
+type NasError = Error & { nasKind?: string };
+
+const PAGE = 100;
+const EMPTY_TREE: TreeState = { expanded: {}, loaded: {}, loading: {}, order: {} };
+const ERROR_TEXT: Record<string, string> = {
+    offline: "网盘离线或连接失败，请检查内网连接与 NAS 电源后再试",
+    denied: "没有权限访问这个目录，请联系管理员开通网盘账号权限",
+    missing: "这个目录在网盘上已经不存在了",
+    badpath: "目录路径不合法",
+    net: "连不上后端网盘服务，请确认服务已启动",
+    error: "网盘操作失败",
+};
+
+const isDir = (entry: NasEntry) => entry.isdir === true || String(entry.type || "").toLowerCase() === "dir";
+const baseName = (path: string) => String(path || "").split("/").filter(Boolean).pop() || "";
+const extOf = (name: string) => {
+    const match = /\.([^./]+)$/.exec(String(name || ""));
+    return match ? match[1].toUpperCase().slice(0, 4) : "";
+};
+const kindOf = (entry: NasEntry): "image" | "video" | "audio" | "file" => {
+    const declared = String(entry.type || "").toLowerCase();
+    if (declared === "image" || declared === "video" || declared === "audio") return declared;
+    const name = String(entry.name || entry.path || "");
+    if (/\.(mp4|webm|mov|m4v|mkv|avi|flv|wmv|mpe?g)(\?|#|$)/i.test(name)) return "video";
+    if (/\.(mp3|wav|flac|ogg|m4a|aac|aiff|ape)(\?|#|$)/i.test(name)) return "audio";
+    if (/\.(png|jpe?g|webp|gif|bmp|avif|heic|heif|tiff?|svg)(\?|#|$)/i.test(name)) return "image";
+    return "file";
+};
+const iconOf = (entry: NasEntry): IconName => {
+    if (isDir(entry)) return "folder";
+    const kind = kindOf(entry);
+    return kind === "image" ? "image" : kind === "video" ? "video" : kind === "audio" ? "audio" : "text";
+};
+const entryThumb = (entry: NasEntry) => {
+    if (!entry || isDir(entry)) return "";
+    return entry.thumb_url ? String(entry.thumb_url) : "";
+};
+const entryKindLabel = (entry: NasEntry) => {
+    if (isDir(entry)) return "文件夹";
+    const kind = kindOf(entry);
+    if (kind === "image") return "图片";
+    if (kind === "video") return "视频";
+    if (kind === "audio") return "音频";
+    return extOf(entry.name) || "文件";
+};
+const formatSize = (size: number) => {
+    const value = Number(size) || 0;
+    if (!value) return "";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const index = Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)));
+    return (value / Math.pow(1024, index)).toFixed(index ? 1 : 0) + " " + units[index];
+};
+const formatEntryTip = (entry: NasEntry) => [entry.name, entryKindLabel(entry), formatSize(entry.size)].filter(Boolean).join(" · ");
+
+function fail(kind: string, message: string): NasError {
+    const error = new Error(message) as NasError;
+    error.nasKind = kind;
+    return error;
+}
+function kindOfStatus(status: number) {
+    if (status === 401 || status === 403) return "denied";
+    if (status === 404) return "missing";
+    if (status === 400) return "badpath";
+    if (status === 502 || status === 503 || status === 504) return "offline";
+    return "error";
+}
+function messageOf(error: unknown) {
+    if (error instanceof Error && error.message) return error.message;
+    return ERROR_TEXT.error;
+}
+async function nasRequest<T>(url: string): Promise<T> {
+    let response: Response;
+    try {
+        response = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    } catch {
+        throw fail("net", ERROR_TEXT.net);
+    }
+    let data: Record<string, unknown> | null = null;
+    try {
+        if (String(response.headers.get("content-type") || "").includes("json")) {
+            data = await response.json();
+        }
+    } catch {
+        data = null;
+    }
+    if (!response.ok) {
+        const detail = data && (typeof data.detail === "string" ? data.detail : (data.detail as { message?: string } | undefined)?.message || data.message);
+        const kind = kindOfStatus(response.status);
+        throw fail(kind, typeof detail === "string" && detail ? detail : ERROR_TEXT[kind]);
+    }
+    return (data || {}) as T;
+}
+function normalizedCrumbs(data: BrowseResult, root: string, path: string): NasCrumb[] {
+    if (Array.isArray(data.crumbs) && data.crumbs.length) {
+        return data.crumbs.map((crumb) => ({ name: String(crumb.name || baseName(crumb.path)), path: String(crumb.path || "") })).filter((crumb) => crumb.path);
+    }
+    if (!root || !path.startsWith(root)) return [{ name: baseName(path) || "素材", path }];
+    const out: NasCrumb[] = [{ name: baseName(root) || "素材", path: root }];
+    let current = root;
+    path.slice(root.length).split("/").filter(Boolean).forEach((segment) => {
+        current = current.replace(/\/$/, "") + "/" + segment;
+        out.push({ name: segment, path: current });
+    });
+    return out;
+}
+function dirsOf(entries: NasEntry[]): TreeChild[] {
+    const seen = new Set<string>();
+    const out: TreeChild[] = [];
+    for (const entry of entries) {
+        const path = String(entry.path || "");
+        if (!path || !isDir(entry) || seen.has(path)) continue;
+        seen.add(path);
+        out.push({ name: String(entry.name || baseName(path)), path });
+    }
+    return out;
+}
+function assetOf(entry: NasEntry): NasAsset {
+    const kind = kindOf(entry);
+    return {
+        nasPath: String(entry.path || ""),
+        // 字段永远带上：后端明确给 null（压缩包等）时就是空字符串，不落回自己拼的 thumb 地址
+        thumbUrl: entryThumb(entry),
+        url: "/api/nas/file?p=" + encodeURIComponent(String(entry.path || "")),
+        name: String(entry.name || baseName(entry.path) || "网盘素材"),
+        kind: kind === "file" ? "file" : kind,
+        size: Number(entry.size) || 0,
+        mtime: Number(entry.mtime) || 0,
+        width: Number(entry.width) > 0 ? Number(entry.width) : null,
+        height: Number(entry.height) > 0 ? Number(entry.height) : null,
+    };
+}
+
+/** 单张缩略图坏了只换它自己，不让整面墙出现破图 */
+function NasCard({ entry, selected, multi, onOpen, onToggle, onPlace, onDragStart }: {
+    entry: NasEntry;
+    selected: boolean;
+    multi: boolean;
+    onOpen: (entry: NasEntry) => void;
+    onToggle: (entry: NasEntry) => void;
+    onPlace: (entry: NasEntry) => void;
+    onDragStart: (event: ReactDragEvent<HTMLDivElement>, entry: NasEntry) => void;
+}) {
+    const [broken, setBroken] = useState(false);
+    const dir = isDir(entry);
+    const kind = kindOf(entry);
+    const thumb = entryThumb(entry);
+    const showThumb = !dir && !broken && !!thumb && (kind === "image" || kind === "video");
+    const choose = (modifier: boolean) => {
+        if (dir) onOpen(entry);
+        else if (modifier || multi) onToggle(entry);
+        else onPlace(entry);
+    };
+    const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (dir) onOpen(entry);
+        else if (multi) onToggle(entry);
+        else onPlace(entry);
+    };
+    return <div
+        role="button"
+        tabIndex={0}
+        className={"lib-nas-card" + (dir ? " dir" : "") + (selected ? " on" : "")}
+        data-nas-path={entry.path}
+        data-nas-dir={dir ? "1" : "0"}
+        data-nas-kind={dir ? "dir" : kind}
+        data-nas-has-thumb={thumb ? "1" : "0"}
+        title={formatEntryTip(entry)}
+        aria-pressed={selected}
+        aria-label={(dir ? "打开文件夹 " : "放上画布 ") + entry.name}
+        onClick={(event) => { event.stopPropagation(); choose(event.metaKey || event.ctrlKey || event.shiftKey); }}
+        onDoubleClick={(event) => { event.stopPropagation(); if (dir) onOpen(entry); else onPlace(entry); }}
+        onKeyDown={onKeyDown}
+        draggable={!dir}
+        onDragStart={(event) => { if (dir) { event.preventDefault(); return; } onDragStart(event, entry); }}
+    >
+        <span className="lib-nas-thumb">
+            {showThumb ? <img src={thumb} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} /> : <span className="lib-nas-ph" data-nas-placeholder>
+                <Icon name={iconOf(entry)} size="s" />
+                <em>{entryKindLabel(entry)}</em>
+            </span>}
+            {dir ? <span className="lib-nas-go" aria-hidden="true"><Icon name="right" size="xs" /></span> : null}
+        </span>
+        <span className="lib-nas-name">{entry.name}</span>
+    </div>;
+}
+
+export function NasLibrary() {
+    const ctl = useCtl();
+    const [status, setStatus] = useState<NasStatus | null>(null);
+    const [statusLoading, setStatusLoading] = useState(true);
+    const [statusError, setStatusError] = useState("");
+    const [path, setPath] = useState("");
+    const [crumbs, setCrumbs] = useState<NasCrumb[]>([]);
+    const [entries, setEntries] = useState<NasEntry[]>([]);
+    const [total, setTotal] = useState(0);
+    const [loading, setLoading] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [error, setError] = useState("");
+    const [query, setQuery] = useState("");
+    const [searching, setSearching] = useState(false);
+    const [searchEntries, setSearchEntries] = useState<NasEntry[]>([]);
+    const [searchTotal, setSearchTotal] = useState(0);
+    const [searchError, setSearchError] = useState("");
+    const [selected, setSelected] = useState<Set<string>>(() => new Set());
+    const [multi, setMulti] = useState(false);
+    const [tree, setTree] = useState<TreeState>(() => ({ ...EMPTY_TREE, expanded: {}, loaded: {}, loading: {}, order: {} }));
+    const [treeError, setTreeError] = useState("");
+    const browseSeq = useRef(0);
+    const statusSeq = useRef(0);
+    const searchSeq = useRef(0);
+    const rootRef = useRef("");
+    const lastPlaced = useRef<{ path: string; at: number } | null>(null);
+
+    const browse = useCallback(async (target: string) => {
+        const seq = ++browseSeq.current;
+        setLoading(true);
+        setError("");
+        setQuery("");
+        setSearchEntries([]);
+        setSearchTotal(0);
+        setSearching(false);
+        setSearchError("");
+        setSelected(new Set());
+        try {
+            const data = await nasRequest<BrowseResult>("/api/nas/browse?path=" + encodeURIComponent(target) + "&offset=0&limit=" + PAGE + "&sort=name");
+            if (seq !== browseSeq.current) return;
+            const resolved = String(data.path || target);
+            const nextEntries = Array.isArray(data.entries) ? data.entries : [];
+            const nextCrumbs = normalizedCrumbs(data, rootRef.current, resolved);
+            setPath(resolved);
+            setCrumbs(nextCrumbs);
+            setEntries(nextEntries);
+            setTotal(Number.isFinite(Number(data.total)) ? Number(data.total) : nextEntries.length);
+            setTree((prev) => {
+                const expanded = { ...prev.expanded };
+                for (const crumb of nextCrumbs) expanded[crumb.path] = true;
+                expanded[resolved] = true;
+                return {
+                    expanded,
+                    loaded: { ...prev.loaded, [resolved]: true },
+                    loading: { ...prev.loading, [resolved]: false },
+                    order: { ...prev.order, [resolved]: dirsOf(nextEntries) },
+                };
+            });
+            setTreeError("");
+        } catch (err) {
+            if (seq !== browseSeq.current) return;
+            setEntries([]);
+            setTotal(0);
+            setError(messageOf(err));
+        } finally {
+            if (seq === browseSeq.current) setLoading(false);
+        }
+    }, []);
+
+    const connect = useCallback(async () => {
+        const seq = ++statusSeq.current;
+        setStatusLoading(true);
+        setStatusError("");
+        setTreeError("");
+        try {
+            const data = await nasRequest<Partial<NasStatus>>("/api/nas/status");
+            if (seq !== statusSeq.current) return;
+            const root = String(data.root || "").trim();
+            if (!root) throw fail("missing", "后端还没有返回网盘根目录（NAS_ROOT），这个来源暂时不可用");
+            const next: NasStatus = {
+                enabled: data.enabled !== false,
+                root,
+                reachable: data.reachable !== false,
+                writable: data.writable === true,
+            };
+            rootRef.current = root;
+            setStatus(next);
+            if (!next.enabled) {
+                setStatusError("网盘来源已关闭，请联系管理员开启 NAS_ENABLED");
+                return;
+            }
+            if (!next.reachable) {
+                setStatusError(ERROR_TEXT.offline);
+                return;
+            }
+            setTree({ expanded: { [root]: true }, loaded: {}, loading: {}, order: {} });
+            await browse(root);
+        } catch (err) {
+            if (seq !== statusSeq.current) return;
+            setStatus(null);
+            setStatusError(messageOf(err));
+        } finally {
+            if (seq === statusSeq.current) setStatusLoading(false);
+        }
+    }, [browse]);
+
+    useEffect(() => { void connect(); }, [connect]);
+
+    const loadTree = useCallback(async (target: string) => {
+        setTree((prev) => ({ ...prev, loading: { ...prev.loading, [target]: true } }));
+        setTreeError("");
+        try {
+            const data = await nasRequest<BrowseResult>("/api/nas/browse?path=" + encodeURIComponent(target) + "&offset=0&limit=200&sort=name");
+            const dirs = dirsOf(Array.isArray(data.entries) ? data.entries : []);
+            setTree((prev) => ({
+                expanded: { ...prev.expanded, [target]: true },
+                loaded: { ...prev.loaded, [target]: true },
+                loading: { ...prev.loading, [target]: false },
+                order: { ...prev.order, [target]: dirs },
+            }));
+        } catch (err) {
+            setTree((prev) => ({ ...prev, loading: { ...prev.loading, [target]: false } }));
+            setTreeError(messageOf(err));
+        }
+    }, []);
+
+    const navigate = useCallback((target: string) => {
+        setQuery("");
+        void browse(target);
+    }, [browse]);
+
+    const toggleTree = useCallback((target: string) => {
+        if (tree.expanded[target]) {
+            setTree((prev) => ({ ...prev, expanded: { ...prev.expanded, [target]: false } }));
+            return;
+        }
+        setTree((prev) => ({ ...prev, expanded: { ...prev.expanded, [target]: true } }));
+        if (!tree.loaded[target]) void loadTree(target);
+    }, [tree.expanded, tree.loaded, loadTree]);
+
+    const runSearch = useCallback(async (word: string) => {
+        const seq = ++searchSeq.current;
+        setSearching(true);
+        setSearchError("");
+        try {
+            const data = await nasRequest<SearchResult>("/api/nas/search?q=" + encodeURIComponent(word) + "&limit=200");
+            if (seq !== searchSeq.current) return;
+            const list = Array.isArray(data.entries) ? data.entries : [];
+            setSearchEntries(list);
+            setSearchTotal(Number.isFinite(Number(data.total)) ? Number(data.total) : list.length);
+        } catch (err) {
+            if (seq !== searchSeq.current) return;
+            setSearchEntries([]);
+            setSearchTotal(0);
+            setSearchError(messageOf(err));
+        } finally {
+            if (seq === searchSeq.current) setSearching(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        const word = query.trim();
+        if (!word) {
+            searchSeq.current += 1;
+            setSearchEntries([]);
+            setSearchTotal(0);
+            setSearching(false);
+            setSearchError("");
+            return;
+        }
+        const timer = window.setTimeout(() => { void runSearch(word); }, 320);
+        return () => window.clearTimeout(timer);
+    }, [query, runSearch]);
+
+    const place = useCallback((rows: NasEntry[]) => {
+        const files = rows.filter((entry) => !isDir(entry));
+        if (!files.length) return;
+        const now = Date.now();
+        if (files.length === 1) {
+            // 双击会先来一次 click 再来一次 dblclick：600ms 内同一张只落一次，避免画布上出现两个节点
+            if (lastPlaced.current && lastPlaced.current.path === files[0].path && now - lastPlaced.current.at < 600) return;
+            lastPlaced.current = { path: files[0].path, at: now };
+        }
+        placeNasAssets(ctl.store, ctl.center(), files.map(assetOf));
+        setSelected(new Set());
+        setMulti(false);
+    }, [ctl]);
+
+    const toggle = useCallback((entry: NasEntry) => {
+        setSelected((prev) => {
+            const next = new Set(prev);
+            if (next.has(entry.path)) next.delete(entry.path);
+            else next.add(entry.path);
+            return next;
+        });
+    }, []);
+
+    const clearSelection = useCallback(() => setSelected(new Set()), []);
+
+    const selectedEntries = useMemo(
+        () => (query.trim() ? searchEntries : entries).filter((entry) => selected.has(entry.path) && !isDir(entry)),
+        [query, searchEntries, entries, selected],
+    );
+
+    const startDrag = useCallback((event: ReactDragEvent<HTMLDivElement>, entry: NasEntry) => {
+        const pool = selected.has(entry.path) && selected.size > 1
+            ? (query.trim() ? searchEntries : entries).filter((row) => selected.has(row.path) && !isDir(row))
+            : [entry];
+        const assets = pool.filter((row) => !isDir(row)).map(assetOf);
+        if (!assets.length) return;
+        const payload = assets.length === 1 ? assets[0] : assets;
+        try {
+            event.dataTransfer.effectAllowed = "copy";
+            event.dataTransfer.setData(NAS_ASSET_MIME, JSON.stringify(payload));
+            event.dataTransfer.setData("text/uri-list", assets.map((asset) => new URL(asset.url, location.origin).href).join("\n"));
+            event.dataTransfer.setData("text/plain", assets.map((asset) => asset.name).join("\n"));
+        } catch {
+            /* 老浏览器允许忽略自定义 MIME，画布仍能按 URL 兜底 */
+        }
+    }, [selected, query, searchEntries, entries]);
+
+    const loadMore = useCallback(async () => {
+        if (loading || loadingMore || !path || entries.length >= total) return;
+        setLoadingMore(true);
+        setError("");
+        try {
+            const offset = entries.length;
+            const data = await nasRequest<BrowseResult>("/api/nas/browse?path=" + encodeURIComponent(path) + "&offset=" + offset + "&limit=" + PAGE + "&sort=name");
+            const nextRows = Array.isArray(data.entries) ? data.entries : [];
+            setEntries((prev) => {
+                const seen = new Set(prev.map((row) => row.path));
+                return prev.concat(nextRows.filter((row) => !seen.has(row.path)));
+            });
+            setTotal(Number.isFinite(Number(data.total)) ? Number(data.total) : entries.length + nextRows.length);
+            setTree((prev) => {
+                const merged = (prev.order[path] || []).slice();
+                const seen = new Set(merged.map((row) => row.path));
+                for (const row of dirsOf(nextRows)) if (!seen.has(row.path)) { seen.add(row.path); merged.push(row); }
+                return { ...prev, order: { ...prev.order, [path]: merged } };
+            });
+        } catch (err) {
+            setError(messageOf(err));
+        } finally {
+            setLoadingMore(false);
+        }
+    }, [loading, loadingMore, path, entries, total]);
+
+    const root = status?.root || "";
+    const treeRows = useMemo(() => {
+        if (!root) return [] as Array<{ name: string; path: string; depth: number }>;
+        const out: Array<{ name: string; path: string; depth: number }> = [];
+        const walk = (target: string, depth: number, name: string) => {
+            out.push({ name, path: target, depth });
+            if (!tree.expanded[target]) return;
+            for (const child of tree.order[target] || []) walk(child.path, depth + 1, child.name);
+        };
+        walk(root, 0, baseName(root) || "素材");
+        return out;
+    }, [root, tree]);
+
+    const list = query.trim() ? searchEntries : entries;
+    const shownTotal = query.trim() ? searchTotal : total;
+    const currentName = query.trim() ? "搜索结果" : baseName(path) || "素材";
+    const canLoadMore = !query.trim() && entries.length < total;
+    const statusLabel = status ? (!status.enabled ? "未开启" : !status.reachable ? "离线" : status.writable ? "可写" : "只读") : "未接入";
+    const treeCrumb = crumbs.length ? crumbs : root ? [{ name: baseName(root) || "素材", path: root }] : [];
+
+    if (statusLoading && !status) return <div className="lib-nas-pane" data-nas-pane><div className="lib-empty">正在连接网盘…</div></div>;
+
+    return <div className="lib-nas-pane" data-nas-pane>
+        {statusError ? <div className="lib-nas-state" data-nas-error>
+            <Icon name="alert" size="s" />
+            <span>{statusError}</span>
+            <button className="btn solid" data-nas-retry onClick={() => void connect()}>重试</button>
+        </div> : null}
+        {!statusError && status ? <>
+            <div className="lib-nas-bar">
+                <span className={"lib-nas-state-dot" + (status.reachable ? " ok" : " off")} aria-hidden="true" />
+                <span className="lib-nas-state-text" data-nas-status>{statusLabel}</span>
+                <span className="sp" />
+                <button type="button" className={"lib-nas-multi" + (multi ? " on" : "")} data-nas-multi aria-pressed={multi}
+                    onClick={() => { setMulti((on) => { const next = !on; if (!next) clearSelection(); return next; }); }}>
+                    {multi ? "退出多选" : "多选"}
+                </button>
+                <button type="button" className="ib" title="刷新网盘" aria-label="刷新网盘" onClick={() => { if (path) void browse(path); else void connect(); }}>
+                    <Icon name="history" size="xs" />
+                </button>
+            </div>
+            <div className="lib-search lib-nas-search">
+                <Icon name="search" size="xs" />
+                <input value={query} placeholder="搜索网盘素材" aria-label="搜索网盘素材" data-nas-search
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => event.stopPropagation()} />
+                {query ? <button className="ib" aria-label="清空搜索" onClick={() => setQuery("")}><Icon name="x" size="xs" /></button> : null}
+            </div>
+            <div className="lib-nas-tree" role="tree" aria-label="网盘目录" data-nas-tree>
+                {treeRows.map((row) => {
+                    const open = !!tree.expanded[row.path];
+                    const busy = !!tree.loading[row.path];
+                    return <div key={row.path} role="treeitem" aria-expanded={open} aria-selected={row.path === path}
+                        className={"lib-nas-trow" + (open ? " open" : "") + (row.path === path ? " on" : "")}
+                        data-nas-tree-path={row.path} style={{ paddingLeft: 2 + row.depth * 14 }}>
+                        <button type="button" className={"lib-nas-tchev" + (busy ? " busy" : "")} aria-label={open ? "收起目录" : "展开目录"}
+                            onClick={(event) => { event.stopPropagation(); toggleTree(row.path); }}>
+                            <Icon name="right" size="xs" />
+                        </button>
+                        <button type="button" className="lib-nas-tname" title={row.name} onClick={() => navigate(row.path)}>
+                            <Icon name="folder" size="xs" />
+                            <span>{row.name}</span>
+                        </button>
+                    </div>;
+                })}
+                {treeError ? <div className="lib-nas-treeerr">{treeError}</div> : null}
+            </div>
+            <nav className="lib-nas-crumbs" aria-label="网盘位置">
+                {treeCrumb.map((crumb, index) => <span className="lib-nas-crumb" key={crumb.path + ":" + index}>
+                    {index ? <Icon name="right" size="xs" /> : null}
+                    <button type="button" className={index === treeCrumb.length - 1 ? "on" : ""} data-nas-crumb={crumb.path}
+                        title={crumb.name} onClick={() => navigate(crumb.path)}>{crumb.name}</button>
+                </span>)}
+            </nav>
+            {selectedEntries.length ? <div className="lib-nas-actions" data-nas-selection>
+                <span>已选 {selectedEntries.length} 个</span>
+                <span className="sp" />
+                <button type="button" className="linkbtn" onClick={clearSelection}>清除</button>
+                <button type="button" className="btn solid" data-nas-place onClick={() => place(selectedEntries)}>放上画布</button>
+            </div> : null}
+            <div className="lib-nas-gridhead">
+                <b>{currentName}</b>
+                <em>{shownTotal}</em>
+                <span className="sp" />
+                {query && searching ? <span className="lib-nas-tip">正在搜索…</span> : null}
+            </div>
+            {error ? <div className="lib-nas-state" data-nas-browse-error>
+                <Icon name="alert" size="s" />
+                <span>{error}</span>
+                <button className="btn solid" data-nas-retry onClick={() => { if (path) void browse(path); else void connect(); }}>重试</button>
+                {path && root && path !== root ? <button className="linkbtn" onClick={() => navigate(root)}>回到根目录</button> : null}
+            </div> : null}
+            {searchError ? <div className="lib-nas-state" data-nas-search-error>
+                <Icon name="alert" size="s" />
+                <span>{searchError}</span>
+                <button className="btn solid" data-nas-search-retry onClick={() => { const word = query.trim(); if (word) void runSearch(word); }}>重试</button>
+            </div> : null}
+            {loading && !entries.length ? <div className="lib-empty">正在读取网盘…</div> : null}
+            <div className="lib-nas-grid" data-nas-grid>
+                {list.map((entry) => <NasCard key={entry.path} entry={entry} selected={selected.has(entry.path)} multi={multi}
+                    onOpen={(row) => navigate(row.path)} onToggle={toggle} onPlace={(row) => place([row])} onDragStart={startDrag} />)}
+            </div>
+            {!loading && !list.length && !error && !searchError ? <div className="lib-empty" data-nas-empty>
+                {query.trim() ? "没有找到和「" + query.trim() + "」匹配的网盘素材" : "这个文件夹是空的"}
+            </div> : null}
+            {canLoadMore && !query.trim() ? <button type="button" className="linkbtn lib-nas-more" disabled={loadingMore} onClick={() => void loadMore()}>
+                {loadingMore ? "正在加载更多…" : "再加载 " + Math.min(PAGE, total - entries.length) + " 个"}
+            </button> : null}
+        </> : null}
+    </div>;
+}

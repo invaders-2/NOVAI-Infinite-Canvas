@@ -1,0 +1,66 @@
+/* 素材库抽屉里的「网盘」来源：目录树 / 面包屑 / 缩略图墙。
+   只用软底、间距和投影分层，不画描边；缩略图只走后端 thumb_url，没有就显示占位。 */
+
+.cn-root .lib-nas-pane{display:flex;flex-direction:column;gap:6px;min-height:0;padding-bottom:4px}
+.cn-root .lib-nas-bar{display:flex;align-items:center;gap:5px;height:26px;padding:0 2px;flex:none;color:var(--fg3);font-size:11px}
+.cn-root .lib-nas-bar .sp{flex:1}
+.cn-root .lib-nas-state-dot{width:6px;height:6px;border-radius:50%;background:#ff9f0a;flex:none}
+.cn-root .lib-nas-state-dot.ok{background:#34c759}
+.cn-root .lib-nas-state-dot.off{background:#ff453a}
+.cn-root .lib-nas-state-text{font-variant-numeric:tabular-nums}
+.cn-root .lib-nas-multi{height:22px;padding:0 8px;border-radius:7px;background:var(--sunken);color:var(--fg3);font-size:11px}
+.cn-root .lib-nas-multi:hover{background:var(--hover);color:var(--fg)}
+.cn-root .lib-nas-multi.on{background:var(--s1);color:var(--fg)}
+.cn-root .lib-nas-multi:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(var(--ink),.22)}
+.cn-root .lib-nas-search{margin-top:1px}
+.cn-root .lib-nas-tree{max-height:132px;overflow-y:auto;padding:3px;border-radius:10px;background:var(--sunken);flex:none;scrollbar-width:thin}
+.cn-root .lib-nas-trow{display:flex;align-items:center;gap:1px;height:25px;border-radius:7px;color:var(--fg3);min-width:0}
+.cn-root .lib-nas-trow:hover{background:color-mix(in srgb,var(--ink) 5%,transparent);color:var(--fg2)}
+.cn-root .lib-nas-trow.on{background:var(--s1);color:var(--fg)}
+.cn-root .lib-nas-tchev{width:19px;height:19px;flex:none;display:grid;place-items:center;color:var(--fg3);border-radius:5px}
+.cn-root .lib-nas-tchev:hover{color:var(--fg)}
+.cn-root .lib-nas-tchev svg{transition:transform .16s cubic-bezier(.2,0,0,1)}
+.cn-root .lib-nas-trow.open>.lib-nas-tchev svg{transform:rotate(90deg)}
+.cn-root .lib-nas-tchev.busy{opacity:.45}
+.cn-root .lib-nas-tname{display:flex;align-items:center;gap:5px;min-width:0;flex:1;height:100%;padding:0 5px 0 0;color:inherit;text-align:left;font-size:11.5px;border-radius:6px}
+.cn-root .lib-nas-tname span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cn-root .lib-nas-tname:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(var(--ink),.18)}
+.cn-root .lib-nas-treeerr{padding:4px 6px;color:var(--bad);font-size:10.5px;line-height:1.35}
+.cn-root .lib-nas-crumbs{display:flex;align-items:center;gap:1px;overflow-x:auto;padding:0 2px;flex:none;scrollbar-width:none;color:var(--fg3)}
+.cn-root .lib-nas-crumbs::-webkit-scrollbar{display:none;width:0;height:0}
+.cn-root .lib-nas-crumb{display:inline-flex;align-items:center;gap:1px;flex:none;min-width:0}
+.cn-root .lib-nas-crumb button{height:23px;max-width:132px;padding:0 4px;border-radius:6px;color:var(--fg3);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .lib-nas-crumb button:hover{background:var(--sunken);color:var(--fg2)}
+.cn-root .lib-nas-crumb button.on{background:var(--sunken);color:var(--fg);font-weight:600}
+.cn-root .lib-nas-actions{position:sticky;bottom:0;z-index:3;display:flex;align-items:center;gap:7px;padding:7px 9px;border-radius:11px;background:color-mix(in srgb,var(--panel) 92%,transparent);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);box-shadow:0 8px 26px rgba(0,0,0,.24);color:var(--fg2);font-size:11.5px}
+.cn-root .lib-nas-actions .sp{flex:1}
+.cn-root .lib-nas-actions .btn{height:26px;font-size:11.5px}
+.cn-root .lib-nas-gridhead{display:flex;align-items:center;gap:6px;padding:7px 2px 0;flex:none;min-width:0}
+.cn-root .lib-nas-gridhead b{font-size:12.5px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .lib-nas-gridhead em{font-style:normal;color:var(--fg3);font-size:11px;font-variant-numeric:tabular-nums;flex:none}
+.cn-root .lib-nas-gridhead .sp{flex:1}
+.cn-root .lib-nas-tip{color:var(--fg3);font-size:10.5px;white-space:nowrap}
+.cn-root .lib-nas-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-content:start;padding-top:2px}
+.cn-root .lib-nas-card{position:relative;display:flex;flex-direction:column;gap:3px;min-width:0;overflow:hidden;border-radius:9px;background:var(--sunken);cursor:pointer;text-align:left;transition:background .16s ease}
+.cn-root .lib-nas-card:hover{background:var(--hover)}
+.cn-root .lib-nas-card:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(var(--ink),.28)}
+.cn-root .lib-nas-thumb{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:1;overflow:hidden;background:var(--s2);color:var(--fg3)}
+.cn-root .lib-nas-card.dir .lib-nas-thumb{background:color-mix(in srgb,var(--s1) 74%,var(--s2))}
+.cn-root .lib-nas-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.cn-root .lib-nas-ph{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;padding:4px;text-align:center}
+.cn-root .lib-nas-ph .i{width:18px;height:18px}
+.cn-root .lib-nas-ph em{max-width:100%;padding:0 2px;font-style:normal;font-size:9px;line-height:1.1;letter-spacing:.3px;color:var(--fg3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .lib-nas-card.dir .lib-nas-ph .i{width:21px;height:21px;color:var(--fg2)}
+.cn-root .lib-nas-name{display:block;min-width:0;padding:0 5px 4px;color:var(--fg2);font-size:10px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .lib-nas-card:hover .lib-nas-name,.cn-root .lib-nas-card.on .lib-nas-name{color:var(--fg)}
+.cn-root .lib-nas-card.on{background:var(--s1)}
+.cn-root .lib-nas-card.on .lib-nas-thumb{background:color-mix(in srgb,var(--hi) 16%,var(--s2))}
+.cn-root .lib-nas-card.on::after{content:"";position:absolute;left:6px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--hi);box-shadow:0 1px 4px rgba(0,0,0,.28);z-index:2}
+.cn-root .lib-nas-go{position:absolute;right:4px;bottom:4px;width:17px;height:17px;display:grid;place-items:center;border-radius:5px;background:color-mix(in srgb,var(--panel) 82%,transparent);color:var(--fg3)}
+.cn-root .lib-nas-state{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:14px 8px;color:var(--fg3);font-size:11.5px;line-height:1.5}
+.cn-root .lib-nas-state>svg{flex:none;color:var(--bad)}
+.cn-root .lib-nas-state>span{flex:1;min-width:140px}
+.cn-root .lib-nas-state .btn{height:26px;font-size:11.5px}
+.cn-root .lib-nas-more{align-self:center;padding:6px 8px;font-size:11px;color:var(--fg3)}
+.cn-root .lib-nas-more:disabled{opacity:.5;cursor:default}
+@media (max-width:380px){.cn-root .lib-nas-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
