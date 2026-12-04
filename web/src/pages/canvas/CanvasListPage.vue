@@ -218,7 +218,6 @@ async function openPerms(c) {
 const pendingTransfers = ref([]);     // 云端副本（含本机已有的）
 // 本机已有这张画布（local_exists）的不提示恢复，只留「删除云端副本」入口；画布被删掉后会自动重新提示。
 const pendingNew = computed(() => pendingTransfers.value.filter(item => !item.localExists));
-const localCopies = computed(() => pendingTransfers.value.filter(item => item.localExists));
 const cloudNames = computed(() => {
     const names = pendingNew.value.map(item => item.name).filter(Boolean);
     if (!names.length) return '';
@@ -581,20 +580,13 @@ onBeforeUnmount(() => {
             </section>
 
             <!-- 云端待恢复提示条（新电脑登录后出现） -->
-            <div v-if="cloud.loggedIn && pendingTransfers.length" class="cl-cloud" role="status">
+            <div v-if="cloud.loggedIn && pendingNew.length" class="cl-cloud" role="status">
                 <span class="ic"><NvIcon name="cloud" :size="18" /></span>
                 <div class="tx">
-                    <template v-if="pendingNew.length">
-                        <b>有 {{ pendingNew.length }} 份云端画布待恢复</b>
-                        <span v-if="cloudNames">{{ cloudNames }} · 恢复成功后会自动删除云端副本</span>
-                        <span v-if="localCopies.length">本机已上传备份：{{ localCopies.length }} 份（可删除云端副本）</span>
-                    </template>
-                    <template v-else>
-                        <b>本机已上传备份：{{ localCopies.length }} 份</b>
-                        <span>这些画布本机已经有了，不需要恢复；可删除云端副本释放云端空间</span>
-                    </template>
+                    <b>有 {{ pendingNew.length }} 份云端画布待恢复</b>
+                    <span v-if="cloudNames">{{ cloudNames }} · 恢复成功后会自动删除云端副本</span>
                 </div>
-                <button v-if="pendingNew.length" type="button" class="nv-btn sm" :disabled="restoreBusy || deleteCloudBusy" @click="restoreCloudTransfers">
+                <button type="button" class="nv-btn sm" :disabled="restoreBusy || deleteCloudBusy" @click="restoreCloudTransfers">
                     <span v-if="restoreBusy" class="spin"></span>
                     <NvIcon v-else name="download" />
                     {{ restoreBusy ? (restoreText || '恢复中…') : '恢复' }}
