@@ -534,12 +534,31 @@ function SaveLibraryDialog({ ctl, nodes, onClose }: { ctl: Ctl; nodes: CanvasNod
   </div>;
 }
 
+function remoteLibraryUrl(raw: string): boolean {
+  let value = String(raw || "").trim();
+  for (let i = 0; i < 3; i++) {
+    if (!/^\/api\/media-preview\?/i.test(value)) break;
+    const inner = new URLSearchParams(value.split("?")[1] || "").get("url");
+    if (!inner) break;
+    value = decodeURIComponent(inner);
+  }
+  if (!value) return false;
+  if (value.startsWith("data:") || value.startsWith("blob:")) return false;
+  if (/^\/(assets|output)\//i.test(value)) return false;
+  if (/^(novai-asset:|openarc-asset:|openarc-resource:|resource:\/\/)/i.test(value)) return false;
+  return true;
+}
+
 export async function saveNodeToLibraryDrop(ctl: Ctl, id: string, folderName?: string | null, folderId?: string | null) {
   const cmd = cmdOf(); const store = ctl.store;
   if (!cmd) { store.toast("资产库只在桌面版里可用"); return; }
   const n = store.node(id); if (!n) return;
   const o = outOf(n);
   if (!o?.url && !o?.text) { store.toast("这个节点还没有结果"); return; }
+  if (o.url && remoteLibraryUrl(o.url)) {
+    store.toast("这个素材是远程 / 网盘引用，不能直接存入本地素材库；请拖到网盘面板，或先复制到本地素材库", 6200);
+    return;
+  }
   const list = await cmd({ type: "canvas/assetLibrary/list" }).catch(() => null);
   let libs: Lib[] = list && list.ok ? list.libraries || [] : [];
   if (!libs.length) {

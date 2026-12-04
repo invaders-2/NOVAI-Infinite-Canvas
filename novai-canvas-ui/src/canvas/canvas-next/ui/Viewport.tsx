@@ -117,6 +117,7 @@ export function Viewport() {
   // 把一张图片节点拖到表格的图片单元格（首帧 / 尾帧 / 参考图列）上：松手后图填进单元格，节点回到原位
   const cellRef = useRef<HTMLElement | null>(null);
   const ghostRef = useRef<HTMLElement | null>(null); const assetOverRef = useRef(false); const assetFolderRef = useRef<string | null>(null); const assetFolderIdRef = useRef<string | null>(null);
+  const nasOverRef = useRef(false); const nasDirRef = useRef(""); const nasWritableRef = useRef(false); const nasHoverKeyRef = useRef("");
   /** 选中普通分组时顺手把「比组内成员还小」的旧框归一（只扩不缩；用户主动拉大的框不动） */
   const groupNormKey = useRef("");
   useEffect(() => {
@@ -135,6 +136,12 @@ export function Viewport() {
     ghostRef.current?.remove(); ghostRef.current = null;
     assetOverRef.current = false; assetFolderRef.current = null; assetFolderIdRef.current = null;
   };
+  const clearNasDrop = () => {
+    if (nasHoverKeyRef.current) {
+      window.dispatchEvent(new CustomEvent("cn:nas-node-hover", { detail: { over: false } }));
+    }
+    nasHoverKeyRef.current = ""; nasOverRef.current = false; nasDirRef.current = ""; nasWritableRef.current = false;
+  };
   const showGhost = (id: string, x: number, y: number) => {
     const n = store.node(id); if (!n) return;
     let el = ghostRef.current;
@@ -148,6 +155,19 @@ export function Viewport() {
   };
   const markAssetDrop = (id: string, x: number, y: number) => {
     const hit = document.elementFromPoint(x, y) as HTMLElement | null;
+    const nasPanel = hit?.closest("[data-nas-drop-target]") as HTMLElement | null;
+    if (nasPanel) {
+      clearAssetDrop();
+      const dir = String(nasPanel.dataset.nasDir || "");
+      const writable = nasPanel.dataset.nasWritable === "1";
+      const key = dir + "\u0000" + (writable ? "1" : "0");
+      if (key !== nasHoverKeyRef.current) {
+        nasHoverKeyRef.current = key; nasOverRef.current = true; nasDirRef.current = dir; nasWritableRef.current = writable;
+        window.dispatchEvent(new CustomEvent("cn:nas-node-hover", { detail: { over: true, dir, writable } }));
+      }
+      return;
+    }
+    clearNasDrop();
     const over = !!hit?.closest("#drawer .lib-shell");
     assetOverRef.current = over;
     if (!over) { clearAssetDrop(); return; }
@@ -440,6 +460,8 @@ export function Viewport() {
     // 否则选中态（工具条 / 面板 / 选中描边 / 加号 / 多选条）会一直不出来
     if (store.state.ui.marquee) store.setUI({ marquee: false });
     const d = drag.current; if (!d) return; drag.current = null; setPanning(false); const st = store.state;
+    const nasDrop = nasOverRef.current;
+    clearNasDrop();
     if (d.kind === "asset") {
       const over = d.moved && assetOverRef.current;
       const folder = assetFolderRef.current; const folderId = assetFolderIdRef.current;
@@ -458,6 +480,15 @@ export function Viewport() {
       return;
     }
     if (d.kind === "node") { markComposerDrop(null); clearNodeGhost(); }
+    if (d.kind === "node" && d.moved && nasDrop) {
+      if (d.pos) clearNodeDrag(st.doc, d.pos);
+      const orig = new Map(d.orig.map((o) => [o.id, o]));
+      store.mutate((doc) => ({ ...doc, nodes: doc.nodes.map((n) => { const o = orig.get(n.id); return o ? { ...n, x: o.x, y: o.y } : n; }) }), { history: false });
+      setGuides([]); store.setUI({ dragging: false }); dropRef.current = null; setDropStack(null); markCell(null);
+      clearAssetDrop();
+      window.dispatchEvent(new CustomEvent("cn:nas-node-drop", { detail: { ids: d.orig.map((o) => o.id) } }));
+      return;
+    }
     if (d.kind === "node" && d.moved && assetOverRef.current) {
       const id = d.orig[0].id; const folder = assetFolderRef.current; const folderId = assetFolderIdRef.current;
       if (d.pos) clearNodeDrag(st.doc, d.pos);
