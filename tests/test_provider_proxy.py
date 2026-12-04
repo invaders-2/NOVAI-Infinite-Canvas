@@ -34,7 +34,11 @@ class NoProxyEnvCrashTests(unittest.TestCase):
     """NO_PROXY 含 [::1] 时 httpx 的 trust_env 解析会抛 InvalidURL；出网客户端不能再走这条路。"""
 
     def test_httpx_trust_env_crashes_on_ipv6_bracket(self):
-        with patch.dict(os.environ, {"NO_PROXY": NO_PROXY_WITH_IPV6_BRACKET}):
+        # 同时给代理变量：httpx 0.29 只配了 NO_PROXY、没有代理时根本不走代理解析，
+        # 这个断言会静默失效；补上代理后 0.28 / 0.29 的行为一致
+        with patch.dict(os.environ, {"NO_PROXY": NO_PROXY_WITH_IPV6_BRACKET,
+                                     "HTTPS_PROXY": DETECTED_PROXY,
+                                     "HTTP_PROXY": DETECTED_PROXY}):
             with self.assertRaises(httpx.InvalidURL):
                 httpx.Client(trust_env=True)
 
