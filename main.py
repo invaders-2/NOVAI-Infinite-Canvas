@@ -63875,18 +63875,26 @@ def _agent_timing_log(stage, run_id="", round_no=0, elapsed_ms=0.0, model=""):
           f"elapsed_ms={float(elapsed_ms):.0f} model={model or '-'}", flush=True)
 
 
-def _agent_run_deterministic_failure_sentence(exc, chat=None):
+# 真实原因是网关的内容审核长度上限，不是模型上下文：model_health 那句「上下文太长」是给
+# 图片 / 视频路径用的，照搬会把用户引到「精简上下文」而不是「把这次发出去的内容拆短」。
+_AGENT_RUN_PROMPT_TOO_LONG_SENTENCE = (
+    "这一轮没跑通：这次发出去的内容太长，被网关的内容审核上限挡住了（不是模型能力问题）。"
+    "把指令拆短一点，或新建对话再试一次。"
+)
+
+
+def _agent_run_deterministic_failure_sentence(exc):
     """确定性失败（提示词超过网关的内容审核 / 长度上限）给一句人话；不是这类就返回空串。
 
-    这类错误重试不会变好：等「连续两轮」再停既白跑一轮，又会让用户看到
-    「模型连续两轮不可用」——那句话留给真正的连续失败。口径复用 model_health。
+    「连续两轮」再停既白跑一轮，又会让用户看到「模型连续两轮不可用」——那句话留给真正的
+    连续失败；类别判定复用 model_health，不另抄一份提示词。
     """
     from server.agent_engine import model_health
 
     text = str(getattr(exc, "message", exc) or "")
     if model_health.classify_failure(None, text) != "prompt_too_long":
         return ""
-    return model_health.failure_sentence("prompt_too_long", str((chat or {}).get("model") or ""))
+    return _AGENT_RUN_PROMPT_TOO_LONG_SENTENCE
 
 
 def _agent_model_call_failure_note(note):
@@ -65564,7 +65572,8 @@ def _agent_run_record_model_fit(bus, data):
                             for part in (payload.get("message"), payload.get("error")) if part)
             # 引擎自己判定的失败类别优先（此时 message 已经是人话，从文本反推会判成网络问题）；
             # 没带类别时仍按原文归类。
-            kind = str(payload.get("failure_kind") or "").strip() or (
+            explicit_kind = str(payload.get("failure_kind") or "").strip()
+            kind = explicit_kind or (
                 model_health.classify_failure(payload.get("status_code"), text) if text.strip() else "")
             raw = str(payload.get("error_detail") or text).strip()[:MODEL_ERROR_DETAIL_MAX]
             # 第三十四轮：失败收尾事件直接带上「给用户看的那句话 + 折叠用的原文 + 换谁」，
@@ -65592,7 +65601,9 @@ def _agent_run_record_model_fit(bus, data):
             sentence = model_health.failure_sentence(kind, model_id)
             if raw:
                 data["error_detail"] = raw
-            data["message"] = sentence
+            if not explicit_kind:
+                # 引擎自己给了类别时，message 已经是它裁好的话术（例如网关内容审核上限），照用
+                data["message"] = sentence
             return
         if status != "ok":
             return
@@ -68294,14 +68305,14 @@ async def _agent_run_producer(req, queue, bus=None):
                 except AgentRunError as exc:
                     last_error = exc.message
                     fail_notes.append(f"第 {rounds} 轮模型调用失败：{exc.message}")
-                    stop_sentence = _agent_run_deterministic_failure_sentence(exc, chat)
+                    stop_sentence = _agent_run_deterministic_failure_sentence(exc)
                     if stop_sentence:
                         # 提示词过长是确定性的：再跑一轮只会被同一句话挡回来，所以当场收尾，
                         # 不占用 no_progress_rounds（那是给网络 / 5xx 这类可能自愈的失败用的）。
                         status = "failed"
                         failure_kind = "prompt_too_long"
                         message = stop_sentence
-                        emit("error", {"message": exc.message, "code": exc.code,
+                        emit("error", {"message": message, "code": exc.code,
                                        "failure_kind": failure_kind,
                                        "error_detail": exc.message[:MODEL_ERROR_DETAIL_MAX]})
                         break

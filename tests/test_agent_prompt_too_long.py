@@ -4,7 +4,7 @@
 2026-12-04 线上：画布助手问「你好」被 NOVAI 网关的内容审核长度上限 400 挡回
 （{"code":"prompt_too_long","detail":"提示词过长"}），旧逻辑记成 empty_rounds 再跑一轮，
 界面显示「模型连续两轮不可用，已停止：上游模型接口错误 …」。这条路径要：
-  1) 一轮就停，message 用 model_health.failure_sentence("prompt_too_long") 的人话；
+  1) 一轮就停，message 说清是网关内容审核上限（不是模型上下文 / 能力问题）；
   2) 真正的上游 500 / 网络错误仍走原来的两轮逻辑；
   3) 不写 agent_stream_failures.json 的流式 TTL（它不是流式能力问题）。
 """
@@ -121,16 +121,18 @@ class PromptTooLongStopsOnceTests(unittest.TestCase):
         self.assertEqual(len(result["calls"]), 1, "确定性错误不该再跑第二轮")
         done = next(item["data"] for item in reversed(result["events"])
                     if item["event"] == "done")
-        sentence = model_health.failure_sentence("prompt_too_long", "gpt-6.2-sol")
+        message = done["message"]
         self.assertEqual(done["status"], "failed")
-        self.assertEqual(done["message"], sentence)
         self.assertEqual(done.get("failure_kind"), "prompt_too_long")
-        self.assertNotIn("连续两轮", done["message"])
-        self.assertNotIn("prompt_too_long", done["message"])
-        self.assertNotIn("上游模型接口错误", done["message"])
+        self.assertIn("太长", message)
+        self.assertIn("内容审核", message)
+        self.assertNotIn("上下文太长", message, "真实原因是网关内容审核上限，不是模型上下文")
+        self.assertNotIn("连续两轮", message)
+        self.assertNotIn("prompt_too_long", message)
+        self.assertNotIn("上游模型接口错误", message)
         self.assertIn("上游模型接口错误", done.get("error_detail") or "")
         state = main._agent_run_state_read(result["req"]["run_id"])
-        self.assertEqual(state.get("message"), sentence, "运行状态里也不能再是原文")
+        self.assertEqual(state.get("message"), message, "运行状态里也不能再是原文")
         self.assertEqual(state.get("status_reason"), "failed")
         self.assertEqual(model_health.snapshot(), {}, "提示词过长不是模型能力问题，不写健康标记")
 
