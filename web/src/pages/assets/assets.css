@@ -249,6 +249,11 @@
 .am-crumb.is-cur { color: var(--ink); font-weight: 500; cursor: default; }
 .am-crumb.is-cur:hover { background: transparent; color: var(--ink); }
 .am-ro { flex: none; margin-left: auto; font: 400 10.5px/1 var(--font-mono); letter-spacing: .04em; color: var(--ink-3); }
+.am-backroot { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 0; border-radius: 7px; background: var(--fill-1); color: var(--ink-2); font: 500 11.5px/1 var(--font-sans); white-space: nowrap; cursor: pointer; margin-left: auto; flex: none; transition: background var(--duration-fast), color var(--duration-fast); }
+.am-backroot:hover { background: var(--fill-2); color: var(--ink); }
+.am-backroot:disabled { color: var(--ink-4); cursor: default; }
+.am-backroot .nv-i { width: 12px; height: 12px; }
+.am-backroot + .am-ro { margin-left: 8px; }
 
 .am-tr .am-caret { width: 18px; height: 18px; margin-left: -4px; border: 0; padding: 0; border-radius: 5px; background: transparent; color: var(--ink-4); display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast), transform var(--duration-base) var(--ease-out); }
 .am-tr .am-caret:hover { background: var(--fill-2); color: var(--ink); }
@@ -296,6 +301,11 @@
 .am-srck.on { background: var(--accent); color: var(--on-accent); }
 .am-srck .nv-i { width: 12px; height: 12px; }
 .am-srthumb { width: 56px; height: 56px; border-radius: 10px; flex: none; }
+.am-srdir { display: flex; align-items: center; justify-content: center; background: var(--fill-1); }
+.am-srdir .nv-i { width: 22px; height: 22px; color: var(--ink-3); }
+.am-srgo { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--ink-4); flex: none; }
+.am-srgo .nv-i { width: 14px; height: 14px; }
+.am-sritem.dir .nm { font-weight: 500; }
 .am-srmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .am-srmain .nm { font: 500 12.5px/17px var(--font-sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .am-srloc { display: flex; align-items: center; gap: 3px; min-width: 0; font: 400 11px/15px var(--font-sans); color: var(--ink-3); white-space: nowrap; overflow: hidden; }

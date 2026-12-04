@@ -40,6 +40,7 @@ export const NAS = reactive({
     treeCheck: null,       // 每次展开/浏览后的层级自检结果
     // 索引扫描状态（后端可选字段，缺省就当未知；只在搜索区提示"索引建立中"）
     index: { running: false, scanned: 0, at: 0 },
+    searchRoots: [],       // 后端 /status 返回的两个搜索共享盘 [{name, path}]
     uploading: null,       // { total, percent }
     importing: {},         // path -> 'busy' | 'ok'
     dragging: '',
@@ -61,6 +62,50 @@ const AUDIO_RE = /\.(mp3|wav|flac|ogg|m4a|aac|aiff|ape)(\?|#|$)/i;
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif|tiff?|svg)(\?|#|$)/i;
 
 export function isDir(entry) { return !!entry && (entry.isdir === true || String(entry.type || '').toLowerCase() === 'dir'); }
+// 两个搜索共享盘：后端 /status 会返回，老后端没给就用约定值兜底
+const DEFAULT_SEARCH_ROOTS = [
+    { name: '电商云盘', path: '/电商云盘' },
+    { name: '外包共享网盘', path: '/外包共享网盘' },
+];
+export function searchRoots() {
+    return (NAS.searchRoots && NAS.searchRoots.length) ? NAS.searchRoots : DEFAULT_SEARCH_ROOTS;
+}
+export function shareRootOf(path) {
+    const target = String(path || '');
+    if (!target) return null;
+    return searchRoots().find(root => {
+        const base = String(root.path || '').replace(/\/+$/, '');
+        return base && (target === base || target.startsWith(base + '/'));
+    }) || null;
+}
+// 素材根内是正常浏览 + 可写；两个搜索盘内是只读浏览；其余路径一律不进
+export function isWithinMaterialRoot(path) {
+    const root = String(NAS.root || '').replace(/\/+$/, '');
+    const target = String(path || '');
+    if (!root || !target) return false;
+    return target === root || target.startsWith(root + '/');
+}
+export function isBrowsablePath(path) {
+    return isWithinMaterialRoot(path) || !!shareRootOf(path);
+}
+// 面包屑：素材根内从素材开始；搜索盘内从盘名开始（电商云盘 / 视觉部 / …）
+export function crumbsFor(path) {
+    const target = String(path || '');
+    const root = String(NAS.root || '').replace(/\/+$/, '');
+    const build = (base, label) => {
+        const out = [{ name: label, path: base }];
+        let current = base;
+        target.slice(base.length).split('/').filter(Boolean).forEach(segment => {
+            current = current + '/' + segment;
+            out.push({ name: segment, path: current });
+        });
+        return out;
+    };
+    if (isWithinMaterialRoot(target)) return build(root, baseName(root) || '素材');
+    const share = shareRootOf(target);
+    if (share) return build(String(share.path).replace(/\/+$/, ''), share.name || baseName(share.path));
+    return target ? [{ name: baseName(target) || target, path: target }] : [];
+}
 export function entryId(entry) { return String((entry && entry.path) || ''); }
 export function entryName(entry) { return String((entry && (entry.name || entry.path)) || '网盘素材'); }
 export function baseName(path) { return String(path || '').split('/').filter(Boolean).pop() || '素材'; }
@@ -77,6 +122,7 @@ export function entryThumb(entry, size = 'sm') {
 export function entryUrl(entry) { return isDir(entry) ? '' : fileUrl(entry.path); }
 export function entryKind(entry) {
     if (!entry) return 'image';
+    if (isDir(entry)) return 'dir';
     const declared = String(entry.type || '').toLowerCase();
     if (declared === 'image' || declared === 'video' || declared === 'audio') return declared;
     const name = entryName(entry);
@@ -88,7 +134,7 @@ export function entryKind(entry) {
 // 卡片 / 缩略图组件只认识 image|video|audio|text，未知文件按文本图标兜底
 export function cardKind(entry) { return entryKind(entry) === 'other' ? 'text' : entryKind(entry); }
 export function entryKindLabel(entry) {
-    return ({ image: '图片', video: '视频', audio: '音频', other: '文件' })[entryKind(entry)] || '文件';
+    return ({ image: '图片', video: '视频', audio: '音频', other: '文件', dir: '文件夹' })[entryKind(entry)] || '文件';
 }
 // 搜索结果的位置信息（后端新字段 share / rel / dir；老后端没有就按路径退化，不报错）
 export function entryShare(entry) { return String((entry && entry.share) || '').trim(); }
@@ -124,6 +170,7 @@ export function entryLocationSegments(entry) {
 }
 export function entryLocation(entry) { return entryLocationSegments(entry).join(' / '); }
 export function entrySizeText(entry) {
+    if (isDir(entry)) return '';   // 群晖给目录的 size 没有意义，不显示
     const size = Number((entry && entry.size) || 0);
     if (!size) return '';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -246,6 +293,8 @@ function expandPath(path) {
     });
 }
 function applyDirs(parentPath, entries) {
+    // 搜索盘里的外部目录不进目录树：树只表达素材根，不强行展开 / 高亮，面包屑负责显示位置
+    if (!isWithinMaterialRoot(parentPath)) return;
     expandPath(parentPath);
     const node = ensureNode(parentPath);
     if (node) { node.expanded = true; node.loaded = true; }
@@ -314,6 +363,12 @@ async function runLoadStatus() {
             writable: data.writable === true,
         };
         NAS.root = NAS.status.root;
+        NAS.searchRoots = Array.isArray(data.search_roots)
+            ? data.search_roots.filter(item => item && item.path).map(item => ({
+                name: String(item.name || baseName(item.path)),
+                path: String(item.path).replace(/\/+$/, ''),
+            }))
+            : [];
         NAS.statusError = '';
         NAS.statusKind = '';
         applyIndexState(data);
@@ -363,25 +418,16 @@ export function statusText() {
 }
 
 /* ───────── 浏览 ───────── */
-function normalizeCrumbs(crumbs, path) {
-    if (Array.isArray(crumbs) && crumbs.length) {
-        return crumbs.map(c => ({ name: String(c.name || ''), path: String(c.path || '') }));
-    }
-    const root = String(NAS.root || '');
-    if (!root || !String(path || '').startsWith(root)) return [{ name: '素材', path: String(path || '') }];
-    const out = [{ name: '素材', path: root }];
-    let cur = root;
-    String(path).slice(root.length).split('/').filter(Boolean).forEach(seg => {
-        cur = cur.replace(/\/$/, '') + '/' + seg;
-        out.push({ name: seg, path: cur });
-    });
-    return out;
-}
 export function childPaths(path) { return NAS.order[String(path || '')] || []; }
 let navSeq = 0;   // 导航代次：browse 返回时如果已经被搜索/新导航取代，就丢弃这次结果
 export async function browse(path, offset = 0, options = {}) {
     const target = String(path || NAS.root || '');
     if (!target || NAS.loading) return;
+    // 浏览允许素材根与两个搜索盘；其它路径直接给中文提示，不发请求
+    if (!isBrowsablePath(target)) {
+        setStatus('该目录不在素材根或搜索共享盘内，暂时不能进入');
+        return;
+    }
     // 自动加载（首次进入 / 手动刷新）不抢用户正在用的搜索：慢一步返回的目录不能把搜索词清掉
     if (options.auto && NAS.query.trim()) return;
     const token = ++navSeq;
@@ -401,7 +447,8 @@ export async function browse(path, offset = 0, options = {}) {
         const entries = Array.isArray(data.entries) ? data.entries.filter(Boolean) : [];
         NAS.path = resolved;
         NAS.parent = String(data.parent || '');
-        NAS.crumbs = normalizeCrumbs(data.crumbs, resolved);
+        // 面包屑自己算：素材根内从「素材」开始，搜索盘内从盘名开始（后端 crumbs 只认素材根）
+        NAS.crumbs = crumbsFor(resolved);
         NAS.entries = entries;
         NAS.total = Number.isFinite(Number(data.total)) ? Number(data.total) : entries.length;
         NAS.offset = Math.max(0, Number(offset) || 0);
@@ -502,7 +549,9 @@ async function runSearch(keyword, token) {
         const data = await request(`/api/nas/search?q=${enc(keyword)}&limit=500`);
         if (token !== searchSeq || keyword !== NAS.query.trim()) return;
         applyIndexState(data);
-        NAS.searchEntries = (Array.isArray(data.entries) ? data.entries : []).filter(e => !isDir(e));
+        // 搜索结果保留文件夹（可以点进去），但显式标 dir / 以 / 结尾的脏数据仍过滤掉
+        NAS.searchEntries = (Array.isArray(data.entries) ? data.entries : [])
+            .filter(entry => entry && (isDir(entry) || !String(entry.path || '').endsWith('/')));
         NAS.searchTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : NAS.searchEntries.length;
         maybeRefreshIndex();
     } catch (err) {
@@ -560,6 +609,12 @@ export function toggleMulti() {
 export async function importEntry(entry) {
     const path = entryId(entry);
     if (!path || NAS.importing[path] === 'busy') return;
+    // 复制入库只能从素材根复制：搜索命中的其它共享盘文件直接说明情况，别让后端报 400
+    if (!isWithinMaterialRoot(path)) {
+        setStatus('该文件在素材根之外，暂时不能复制入库；可以直接拖进画布引用');
+        note('该文件在素材根之外，暂时不能复制入库；可以直接拖进画布引用', 'error');
+        return;
+    }
     NAS.importing = { ...NAS.importing, [path]: 'busy' };
     setStatus(`正在把「${entryName(entry)}」固定到画布素材库...`);
     try {
@@ -591,6 +646,7 @@ export async function createFolder(name) {
     const folder = String(name || '').trim();
     if (!folder) return false;
     if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return false; }
+    if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能新建文件夹'); return false; }
     const parent = NAS.path || NAS.root;
     const target = parent.replace(/\/$/, '') + '/' + folder;
     setStatus(`正在新建文件夹「${folder}」...`);
@@ -649,6 +705,7 @@ function uploadMessage(count, rows, list, dir) {
 }
 export function uploadFiles(files) {
     if (!NAS.status || !NAS.status.writable) { setStatus('网盘当前不可写入'); return Promise.resolve(false); }
+    if (!isWithinMaterialRoot(NAS.path || NAS.root)) { setStatus('素材根之外是只读浏览，不能上传'); return Promise.resolve(false); }
     const list = mediaFiles(files);
     if (!list.length) { setStatus('没有可上传的图片/视频文件'); return Promise.resolve(false); }
     const dir = NAS.path || NAS.root;

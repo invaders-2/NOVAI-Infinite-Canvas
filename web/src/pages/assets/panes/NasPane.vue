@@ -21,6 +21,10 @@ const detail = computed(() => N.selectedEntry());
 const isSearch = computed(() => !!NAS.query.trim());
 const usable = computed(() => N.nasUsable());
 const writable = computed(() => !!(NAS.status && NAS.status.writable));
+// 当前位置是否在素材根内：搜索盘里的目录是只读浏览，写操作入口全部隐藏
+const inRoot = computed(() => N.isWithinMaterialRoot(NAS.path));
+const searchDirs = computed(() => (isSearch.value ? files.value.filter(N.isDir).length : 0));
+const searchFiles = computed(() => files.value.length - searchDirs.value);
 // 浏览失败（无权限 / 目录没了 / 离线）时先把写操作按钮收起来，避免点了只报错
 const blocked = computed(() => !usable.value || !!NAS.error);
 const page = computed(() => Math.floor(NAS.offset / NAS.limit) + 1);
@@ -32,8 +36,9 @@ const subtitle = computed(() => {
     if (isSearch.value) {
         if (NAS.searching) return '正在搜索…';
         const shown = files.value.length;
-        const capped = NAS.searchTotal > shown ? `（显示前 ${shown} 条）` : '';
-        return `命中 ${NAS.searchTotal} 个文件${capped}` + (NAS.index.running ? ' · 索引建立中' : '');
+        const capped = NAS.searchTotal > shown;
+        const split = capped ? `（显示前 ${shown} 条）` : `（${searchDirs.value} 个文件夹 · ${searchFiles.value} 个文件）`;
+        return `命中 ${NAS.searchTotal} 项${split}` + (NAS.index.running ? ' · 索引建立中' : '');
     }
     if (!NAS.status) return NAS.statusError || '网盘来源还没有接入';
     if (!NAS.status.enabled) return '当前版本未启用网盘来源';
@@ -41,7 +46,8 @@ const subtitle = computed(() => {
     if (NAS.error) return '读取失败';
     // 计数口径和内容区对齐：项 = 文件夹 + 文件；单页时把拆分明示出来，避免「7 项」却显示空的矛盾
     const split = pages.value <= 1 ? `（${dirEntries.value.length} 个文件夹 · ${files.value.length} 个文件）` : '';
-    return `${NAS.total} 项${split} · 第 ${page.value}/${pages.value} 页 · ${NAS.status.writable ? '可写' : '只读'}`;
+    const access = inRoot.value ? (NAS.status.writable ? '可写' : '只读') : '只读浏览（素材根之外）';
+    return `${NAS.total} 项${split} · 第 ${page.value}/${pages.value} 页 · ${access}`;
 });
 // 三种必须说清楚的停摆状态：未接入 / 离线 / 无权限（另有目录不存在与通用失败）
 const stateView = computed(() => {
@@ -87,6 +93,8 @@ function metaOf(entry) {
 function locOf(entry) { return N.entryLocationSegments(entry); }
 function onSearchClick(entry, event) {
     const id = N.entryId(entry);
+    // 搜索里的文件夹直接进入（后端已允许浏览两个搜索根）；文件只做选中
+    if (N.isDir(entry)) { run(N.browse(id, 0), '打开文件夹失败'); return; }
     if (NAS.multi) { N.toggleSelect(id); return; }
     N.clickCard(id, event);
 }
@@ -113,8 +121,8 @@ onMounted(() => { void N.ensureLoaded(); });
                 <div class="ch"><b>{{ currentName }}</b><span>{{ subtitle }}</span></div>
                 <label class="nv-field"><NvIcon name="search" /><input :value="NAS.query" type="search" placeholder="搜索网盘素材" aria-label="搜索网盘素材" @input="N.setQuery($event.target.value)"></label>
                 <button type="button" class="nv-btn sm" :class="{ primary: NAS.multi }" :disabled="blocked || !files.length" @click="N.toggleMulti()"><NvIcon name="list" />{{ NAS.multi ? '完成多选' : '多选' }}</button>
-                <button v-if="writable" type="button" class="nv-btn sm" :disabled="blocked || isSearch" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
-                <button v-if="writable" type="button" class="nv-btn sm primary" :disabled="blocked || !!NAS.uploading" @click="picker && picker.click()">
+                <button v-if="writable && inRoot" type="button" class="nv-btn sm" :disabled="blocked || isSearch" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
+                <button v-if="writable && inRoot" type="button" class="nv-btn sm primary" :disabled="blocked || !!NAS.uploading" @click="picker && picker.click()">
                     <span v-if="NAS.uploading" class="am-spin"></span><NvIcon v-else name="upload" />{{ NAS.uploading ? '上传中 ' + NAS.uploading.percent + '%' : '上传到此目录' }}
                 </button>
                 <AmTools />
@@ -140,7 +148,11 @@ onMounted(() => { void N.ensureLoaded(); });
                     <span class="am-crumb is-cur">搜索结果</span>
                     <button type="button" class="am-crumb" @click="N.clearQuery()">返回浏览</button>
                 </div>
-                <span v-if="NAS.status && !NAS.status.writable && usable" class="am-ro">只读</span>
+                <button v-if="!inRoot && !isSearch" type="button" class="am-backroot" :disabled="blocked" @click="N.browse(NAS.root, 0)">
+                    <NvIcon name="home" />回到素材根
+                </button>
+                <span v-if="!inRoot && !isSearch" class="am-ro">素材根之外 · 只读浏览</span>
+                <span v-else-if="NAS.status && !NAS.status.writable && usable" class="am-ro">只读</span>
             </div>
 
             <div v-if="NAS.notice" class="am-notice" :class="NAS.notice.kind">
@@ -189,20 +201,20 @@ onMounted(() => { void N.ensureLoaded(); });
                         <template v-if="isSearch">
                             <button type="button" class="nv-btn sm" @click="N.clearQuery()"><NvIcon name="arrowl" />返回浏览</button>
                         </template>
-                        <template v-else-if="writable && !blocked">
+                        <template v-else-if="writable && inRoot && !blocked">
                             <button type="button" class="nv-btn sm primary" @click="picker && picker.click()"><NvIcon name="upload" />上传到此目录</button>
                             <button type="button" class="nv-btn sm" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
                         </template>
                     </div>
                 </div>
                 <div v-else-if="isSearch" class="am-srlist">
-                    <article v-for="entry in files" :key="N.entryId(entry)" class="am-sritem"
-                             :class="{ act: detail && N.entryId(detail) === N.entryId(entry), pick: NAS.ids.has(N.entryId(entry)) }"
-                             :draggable="true" @dragstart="N.startDrag($event, N.entryId(entry))" @dragend="N.endDrag" @click="onSearchClick(entry, $event)">
-                        <span v-if="NAS.multi" class="am-srck" :class="{ on: NAS.ids.has(N.entryId(entry)) }">
+                    <article v-for="entry in files" :key="N.entryId(entry)" class="am-sritem" :class="{ act: detail && N.entryId(detail) === N.entryId(entry), pick: NAS.ids.has(N.entryId(entry)), dir: N.isDir(entry) }"
+                             :draggable="!N.isDir(entry)" @dragstart="N.startDrag($event, N.entryId(entry))" @dragend="N.endDrag" @click="onSearchClick(entry, $event)">
+                        <span v-if="NAS.multi && !N.isDir(entry)" class="am-srck" :class="{ on: NAS.ids.has(N.entryId(entry)) }">
                             <NvIcon v-if="NAS.ids.has(N.entryId(entry))" name="check" />
                         </span>
-                        <div class="am-cm am-srthumb">
+                        <div v-if="N.isDir(entry)" class="am-cm am-srthumb am-srdir"><NvIcon name="folder" /></div>
+                        <div v-else class="am-cm am-srthumb">
                             <MediaThumb :url="N.entryThumb(entry, 'sm')" :thumb="N.entryThumb(entry, 'sm')" :kind="N.cardKind(entry)" :name="N.entryName(entry)" :label="N.entryKindLabel(entry)" />
                         </div>
                         <div class="am-srmain">
@@ -217,7 +229,8 @@ onMounted(() => { void N.ensureLoaded(); });
                             <div class="am-srmeta">{{ metaOf(entry) }}</div>
                         </div>
                         <div class="am-sract">
-                            <button type="button" class="am-ib" :class="{ ok: importingOf(entry) === 'ok' }"
+                            <span v-if="N.isDir(entry)" class="am-srgo" title="进入文件夹"><NvIcon name="chevr" /></span>
+                            <button v-else type="button" class="am-ib" :class="{ ok: importingOf(entry) === 'ok' }"
                                     :title="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
                                     :aria-label="importingOf(entry) === 'ok' ? '已固定到画布素材库' : '固定到画布（复制入库）'"
                                     :disabled="importingOf(entry) === 'busy' || importingOf(entry) === 'ok'"
