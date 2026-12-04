@@ -27,6 +27,7 @@ from server.nas import (
     NasWriteDisabledError,
     get_client,
     get_config,
+    get_index,
     get_thumb,
     is_supported_thumb_path,
 )
@@ -34,6 +35,7 @@ from server.nas.service import (
     download_to_path,
     maybe_start_index_scan,
     public_entry,
+    resolve_read_target,
     resolve_target,
     search_entries,
 )
@@ -45,8 +47,8 @@ _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _IMPORT_FOLDER = "网盘素材"
 
 
-def _with_thumb(entry: Dict[str, Any]) -> Dict[str, Any]:
-    item = public_entry(entry)
+def _with_thumb(entry: Dict[str, Any], with_location: bool = False) -> Dict[str, Any]:
+    item = public_entry(entry, with_location=with_location)
     item["thumb_url"] = None
     if not item["isdir"] and is_supported_thumb_path(item["path"]):
         item["thumb_url"] = (
@@ -118,6 +120,31 @@ def nas_status():
         if reachable:
             maybe_start_index_scan()
     body["reachable"] = reachable
+    try:
+        index = get_index()
+        state = index.scan_state()
+        stats = index.stats()
+        body["index"] = {
+            "running": bool(state.get("running")),
+            "scanned_dirs": int(state.get("scanned_dirs") or 0),
+            "scanned_files": int(state.get("scanned_files") or 0),
+            "queued_dirs": int(state.get("queued_dirs") or 0),
+            "started_at": state.get("started_at"),
+            "finished_at": state.get("finished_at"),
+            "last_finished_at": state.get("last_finished_at"),
+            "cancelled": bool(state.get("cancelled")),
+            "complete": bool(state.get("complete", True)),
+            "errors": int(state.get("errors_count") or 0),
+            "error_samples": state.get("errors") or [],
+            "entries": int(stats.get("total") or 0),
+            "files": int(stats.get("files") or 0),
+            "directories": int(stats.get("directories") or 0),
+            "shares": stats.get("shares") or {},
+            "db_bytes": int(stats.get("db_bytes") or 0),
+            "last_stats": state.get("last_stats") or {},
+        }
+    except Exception as exc:
+        body["index"] = {"running": False, "error": exc.__class__.__name__}
     return body
 
 
@@ -151,13 +178,16 @@ def nas_browse(path: str = "", offset: int = Query(0, ge=0),
 
 
 @router.get("/search")
-def nas_search(q: str = "", limit: int = Query(200, ge=1, le=1000)):
+def nas_search(q: str = "", offset: int = Query(0, ge=0),
+               limit: int = Query(200, ge=1, le=1000)):
     if not get_config().enabled:
         raise NasDisabledError("群晖网盘功能未启用")
-    entries, source = search_entries(q, limit=limit)
+    entries, total, source = search_entries(q, limit=limit, offset=offset)
     return {
-        "entries": [_with_thumb(item) for item in entries],
-        "total": len(entries),
+        "entries": [_with_thumb(item, with_location=True) for item in entries],
+        "total": int(total),
+        "offset": int(offset),
+        "limit": int(limit),
         "source": source,
     }
 
@@ -169,7 +199,7 @@ def nas_search(q: str = "", limit: int = Query(200, ge=1, le=1000)):
 def nas_thumb(request: Request, p: str = Query(...), s: str = "sm"):
     if s not in ("sm", "md"):
         raise HTTPException(status_code=400, detail="缩略图尺寸只支持 sm 或 md")
-    _config, target = resolve_target(p)
+    _config, target = resolve_read_target(p)
     if not is_supported_thumb_path(target):
         raise HTTPException(status_code=415, detail="该文件类型不支持缩略图（只支持图片和视频）")
     local_path, mime = get_thumb(target, s)
@@ -190,7 +220,7 @@ def nas_thumb(request: Request, p: str = Query(...), s: str = "sm"):
 
 @router.get("/file")
 def nas_file(request: Request, p: str = Query(...)):
-    _config, target = resolve_target(p)
+    _config, target = resolve_read_target(p)
     client = get_client()
     range_header = request.headers.get("range") or ""
     parsed = _parse_range(range_header) if range_header else None
@@ -304,7 +334,7 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
     raw = str((payload or {}).get("path") or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="要入库的网盘文件路径不能为空")
-    config, target = resolve_target(raw)
+    config, target = resolve_read_target(raw)
     client = get_client()
     entry = client.stat(target)
     if entry.get("isdir"):
@@ -370,3 +400,30 @@ def nas_import(payload: Dict[str, Any] = Body(...)):
         "category_id": category.get("id"),
         "nas_path": target,
     }
+
+
+# ---------------------------------------------------------------------------
+# 索引：显式触发 / 中断（全盘扫描不在请求线程里跑，也不默认自动跑）
+# ---------------------------------------------------------------------------
+@router.post("/index/scan")
+def nas_index_scan(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    config = get_config()
+    if not config.enabled:
+        raise NasDisabledError("群晖网盘功能未启用")
+    payload = payload or {}
+    raw_path = str(payload.get("path") or "").strip()
+    roots = payload.get("roots")
+    incremental = payload.get("incremental", True)
+    if not isinstance(incremental, bool):
+        incremental = str(incremental).strip().lower() not in ("0", "false", "no", "off")
+    index = get_index()
+    started = index.scan_async(root=raw_path or None, roots=roots, incremental=incremental)
+    return {"ok": bool(started), "index": index.scan_state()}
+
+
+@router.post("/index/cancel")
+def nas_index_cancel():
+    if not get_config().enabled:
+        raise NasDisabledError("群晖网盘功能未启用")
+    index = get_index()
+    return {"ok": True, "index": index.cancel_scan()}

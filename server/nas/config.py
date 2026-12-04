@@ -8,16 +8,21 @@
 from __future__ import annotations
 
 import os
+import posixpath
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_FILE = Path.home() / ".hqt-nas.env"
 DEFAULT_BASE_URL = "https://10.25.128.253:5001"
 DEFAULT_ROOT = "/电商云盘/视觉部/---视觉部内部AI---/素材"
 DEFAULT_CACHE_DIR = REPO_ROOT / ".nas-cache"
+# 搜索范围：两个共享盘全部；写根仍只看 NAS_ROOT
+DEFAULT_SEARCH_ROOTS = ("电商云盘", "外包共享网盘")
+DEFAULT_SEARCH_ROOT_SPECS = tuple((name, "/" + name) for name in DEFAULT_SEARCH_ROOTS)
 
 
 class NasError(Exception):
@@ -94,6 +99,32 @@ def _as_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, number))
 
 
+def _parse_search_roots(value: Any) -> Tuple[Tuple[str, str], ...]:
+    """NAS_SEARCH_ROOTS：逗号分隔的共享盘名或绝对路径，默认两个共享盘。"""
+    text = str(value or "").strip() or ",".join(DEFAULT_SEARCH_ROOTS)
+    roots: List[Tuple[str, str]] = []
+    seen = set()
+    for token in re.split(r"[,;，；\n]+", text):
+        part = token.strip()
+        if not part:
+            continue
+        raw = part if part.startswith("/") else "/" + part
+        try:
+            path = normalize_nas_path(raw)
+        except NasInvalidPathError as exc:
+            raise NasConfigError("NAS_SEARCH_ROOTS 配置不合法：%s" % part) from exc
+        if path == "/":
+            raise NasConfigError("NAS_SEARCH_ROOTS 不能是整个 NAS 根目录 /")
+        if path in seen:
+            continue
+        seen.add(path)
+        name = posixpath.basename(path.rstrip("/")) or path
+        roots.append((name, path))
+    if not roots:
+        raise NasConfigError("NAS_SEARCH_ROOTS 不能为空")
+    return tuple(roots)
+
+
 def _read_env_file(path: Path) -> Dict[str, str]:
     values: Dict[str, str] = {}
     try:
@@ -132,6 +163,10 @@ class NasConfig:
     concurrency: int = 4
     session: str = "webui"
     env_file: Optional[Path] = None
+    search_roots: Tuple[Tuple[str, str], ...] = DEFAULT_SEARCH_ROOT_SPECS
+    index_concurrency: int = 4
+    index_auto_scan: bool = False
+    index_delay_ms: int = 0
 
     @property
     def thumb_max_bytes(self) -> int:
@@ -141,12 +176,33 @@ class NasConfig:
     def credentials_configured(self) -> bool:
         return bool(self.account and self.passwd)
 
+    @property
+    def search_root_paths(self) -> List[str]:
+        return [path for _name, path in self.search_roots]
+
+    def search_root_for_path(self, path: Any) -> Optional[Tuple[str, str]]:
+        """返回路径所属的 (共享盘名, 共享盘根)；取最长匹配，嵌套配置也能正确归属。"""
+        try:
+            target = normalize_nas_path(path)
+        except NasInvalidPathError:
+            return None
+        best: Optional[Tuple[str, str]] = None
+        for name, root in self.search_roots:
+            if is_under_root(target, root):
+                if best is None or len(root) > len(best[1]):
+                    best = (name, root)
+        return best
+
     def as_public_dict(self) -> Dict[str, Any]:
         """给 /api/nas/status 用的安全字段，绝不包含凭据。"""
         return {
             "enabled": self.enabled,
             "root": self.root,
             "writable": bool(self.enabled and self.allow_write),
+            "search_roots": [
+                {"name": name, "path": path} for name, path in self.search_roots
+            ],
+            "index_concurrency": int(min(self.index_concurrency, self.concurrency)),
         }
 
 
@@ -191,6 +247,10 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         concurrency=_as_int(values.get("NAS_CONCURRENCY"), 4, 1, 16),
         session=str(values.get("NAS_SESSION") or "webui").strip() or "webui",
         env_file=file_path,
+        search_roots=_parse_search_roots(values.get("NAS_SEARCH_ROOTS")),
+        index_concurrency=_as_int(values.get("NAS_INDEX_CONCURRENCY"), 4, 1, 8),
+        index_auto_scan=_as_bool(values.get("NAS_INDEX_AUTO_SCAN"), False),
+        index_delay_ms=_as_int(values.get("NAS_INDEX_DELAY_MS"), 0, 0, 5000),
     )
 
 

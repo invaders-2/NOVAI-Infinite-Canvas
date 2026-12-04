@@ -3,6 +3,7 @@
 """网盘素材的共享读写逻辑（HTTP 路由与助手工具共用）。
 
 只做取素材、存素材、建文件夹；本模块不封装任何删除 / 改名 / 移动 / 覆盖能力。
+读路径可以落在 NAS_ROOT 或两个搜索共享盘内；写路径只认 NAS_ROOT。
 """
 from __future__ import annotations
 
@@ -29,7 +30,6 @@ LOGGER = logging.getLogger("novai.nas")
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".aiff", ".ape"}
 SCAN_INTERVAL_SECONDS = 600.0
-# 状态接口只负责「预约」一次后台扫描：延迟启动，避免用户刚打开素材页时和目录浏览抢网盘并发
 SCAN_DELAY_SECONDS = 15.0
 
 _SCAN_LOCK = threading.Lock()
@@ -38,13 +38,49 @@ _SCAN_PENDING = False
 
 
 def resolve_target(raw: Any) -> Tuple[NasConfig, str]:
-    """规范化路径并校验它在 NAS_ROOT 之下；空值表示素材根目录。"""
+    """写 / 浏览路径：只允许 NAS_ROOT 之下；空值表示素材根目录。"""
     config = get_config()
     text = str(raw or "").strip() or config.root
     target = normalize_nas_path(text)
     if not is_under_root(target, config.root):
         raise NasInvalidPathError("只能访问网盘素材根目录内的路径")
     return config, target
+
+
+def resolve_read_target(raw: Any) -> Tuple[NasConfig, str]:
+    """读路径：NAS_ROOT 或任一搜索共享盘内都放行（搜索命中项要能看缩略图、下原图）。"""
+    config = get_config()
+    text = str(raw or "").strip()
+    if not text:
+        raise NasInvalidPathError("网盘路径不能为空")
+    target = normalize_nas_path(text)
+    if is_under_root(target, config.root):
+        return config, target
+    if config.search_root_for_path(target):
+        return config, target
+    raise NasInvalidPathError("只能读取素材根或搜索共享盘内的路径")
+
+
+def is_under_search_roots(path: Any, config: NasConfig) -> bool:
+    return config.search_root_for_path(path) is not None
+
+
+def location_fields(path: Any, config: Any = None) -> Dict[str, str]:
+    """返回 (share, rel, dir)：哪个共享盘、相对该盘的路径、所在目录的 rel。"""
+    cfg = config or get_config()
+    text = str(path or "").strip()
+    if not text:
+        return {"share": "", "rel": "", "dir": ""}
+    try:
+        target = normalize_nas_path(text)
+    except NasInvalidPathError:
+        return {"share": "", "rel": "", "dir": ""}
+    match = cfg.search_root_for_path(target)
+    if not match:
+        return {"share": "", "rel": "", "dir": ""}
+    share, root = match
+    rel = "" if target == root else target[len(root):].lstrip("/")
+    return {"share": share, "rel": rel, "dir": posixpath.dirname(rel) if rel else ""}
 
 
 def media_type(path: str) -> str:
@@ -58,7 +94,7 @@ def media_type(path: str) -> str:
     return "file"
 
 
-def public_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+def public_entry(entry: Dict[str, Any], with_location: bool = False) -> Dict[str, Any]:
     """把群晖条目 / 索引行整理成前端与模型共用的结构。"""
     path = str((entry or {}).get("path") or "")
     name = str((entry or {}).get("name") or posixpath.basename(path) or "")
@@ -71,7 +107,7 @@ def public_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         mtime = int((entry or {}).get("mtime") or 0)
     except (TypeError, ValueError):
         mtime = 0
-    return {
+    item = {
         "name": name,
         "path": path,
         "isdir": isdir,
@@ -79,43 +115,64 @@ def public_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         "mtime": mtime,
         "type": "dir" if isdir else media_type(name or path),
     }
+    if with_location:
+        item.update(location_fields(path))
+    return item
 
 
-def search_entries(keyword: Any, limit: int = 200) -> Tuple[List[Dict[str, Any]], str]:
-    """搜索素材：本地索引优先，索引没有命中时才回退群晖搜索。
+def search_entries(keyword: Any, limit: int = 200, offset: int = 0
+                   ) -> Tuple[List[Dict[str, Any]], int, str]:
+    """搜索两个共享盘：本地索引优先；索引完全为空时才回退群晖搜索。
 
-    返回 (entries, source)。source 为 index / nas，便于排查；条目只保留 NAS_ROOT 之下的。
+    返回 (entries, total, source)。total 是索引里的命中总数，支持 offset/limit 分页。
     """
     config = get_config()
     text = str(keyword or "").strip()
     if not text:
-        return [], "index"
+        return [], 0, "index"
     try:
         limit = max(1, min(1000, int(limit)))
     except (TypeError, ValueError):
         limit = 200
-
-    entries: List[Dict[str, Any]] = []
     try:
-        hits = get_index().query(text, limit=limit)
-        entries = [item for item in hits if is_under_root(item.get("path"), config.root)]
-    except Exception as exc:
-        # 索引坏了不应该让搜索整体失败：退回群晖搜索
-        LOGGER.warning("NAS 索引查询失败：%s", exc.__class__.__name__)
-        entries = []
-    if entries:
-        return entries[:limit], "index"
+        offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        offset = 0
 
+    index = None
     try:
-        raw = get_client().search(text, path=config.root, limit=limit)
+        index = get_index()
+        result = index.search(text, limit=limit, offset=offset)
+        total = int(result.get("total") or 0)
         entries = [
-            item for item in raw
-            if is_under_root(item.get("path"), config.root) and not item.get("isdir")
+            item for item in (result.get("entries") or [])
+            if is_under_search_roots(item.get("path"), config)
         ]
-        return entries[:limit], "nas"
-    except NasError as exc:
-        LOGGER.warning("NAS 搜索兜底失败：%s", exc.__class__.__name__)
-        return [], "index"
+        # 索引一旦有内容就不再回退群晖搜索：全盘 Search 很慢且不稳定，不能用来兜小范围未索引
+        if total > 0 or int(index.stats().get("total") or 0) > 0:
+            return entries, total, "index"
+    except Exception as exc:
+        LOGGER.warning("NAS 索引查询失败：%s", exc.__class__.__name__)
+
+    # 索引还是空的（首次使用）：按两个共享盘做一次兜底搜索
+    raw: List[Dict[str, Any]] = []
+    seen = set()
+    for _name, root in config.search_roots:
+        try:
+            chunk = get_client().search(text, path=root, limit=min(1000, limit + offset))
+        except NasError as exc:
+            LOGGER.warning("NAS 搜索兜底失败（%s）：%s", _name, exc.__class__.__name__)
+            continue
+        for item in chunk:
+            path = str(item.get("path") or "")
+            if item.get("isdir") or not path or path in seen:
+                continue
+            if not is_under_root(path, root):
+                continue
+            seen.add(path)
+            raw.append(item)
+    raw.sort(key=lambda item: (str(item.get("name") or "").lower(), str(item.get("path") or "")))
+    return raw[offset:offset + limit], len(raw), "nas"
 
 
 def download_to_path(path: str, dest_path: str, chunk_size: int = 1024 * 1024) -> int:
@@ -145,7 +202,10 @@ def unique_local_path(folder: str, filename: str) -> str:
 
 
 def maybe_start_index_scan() -> None:
-    """请求线程里只预约一次后台增量扫描，绝不在这里扫盘。"""
+    """只有显式打开 NAS_INDEX_AUTO_SCAN 时才预约全盘后台扫描；默认不自动跑。"""
+    config = get_config()
+    if not config.index_auto_scan:
+        return
     global _LAST_SCAN_REQUEST, _SCAN_PENDING
     now = time.monotonic()
     if now - _LAST_SCAN_REQUEST < SCAN_INTERVAL_SECONDS:

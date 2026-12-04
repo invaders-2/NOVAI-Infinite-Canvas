@@ -21,6 +21,7 @@ from .config import NasError, get_config, is_under_root
 from .service import (
     download_to_path,
     public_entry,
+    resolve_read_target,
     resolve_target,
     search_entries,
     unique_local_path,
@@ -188,21 +189,21 @@ def build_tool_entries(*, current_run_id: Optional[Callable[[], str]] = None,
         if not get_config().enabled:
             raise HTTPException(status_code=503, detail="群晖网盘功能未启用")
         try:
-            entries, source = await asyncio.to_thread(
-                search_entries, args.get("keyword"), args.get("limit") or 50)
+            entries, total, source = await asyncio.to_thread(
+                search_entries, args.get("keyword"), args.get("limit") or 50, 0)
         except NasError as exc:
             raise _http_error(exc) from exc
         return {
             "keyword": args.get("keyword"),
-            "total": len(entries),
+            "total": int(total),
             "source": source,
-            "entries": [public_entry(item) for item in entries],
+            "entries": [public_entry(item, with_location=True) for item in entries],
         }
 
     async def run_fetch(args: Dict[str, Any]) -> Dict[str, Any]:
         dest = ""
         try:
-            _config, target = resolve_target(args.get("path"))
+            _config, target = resolve_read_target(args.get("path"))
             entry = await asyncio.to_thread(get_client().stat, target)
             if entry.get("isdir"):
                 raise HTTPException(status_code=400, detail="目录不能下载；请用 nas_list 继续浏览到文件")
@@ -295,8 +296,9 @@ def build_tool_entries(*, current_run_id: Optional[Callable[[], str]] = None,
             "mutates_canvas": False,
         },
         "nas_search": {
-            "description": "按文件名关键词搜索群晖网盘素材（只读）。优先用本地索引，索引没有命中才回退网盘搜索；"
-                           "返回匹配项的完整 path（文件与目录都有）。拿到文件 path 后用 nas_fetch 下载到本地。",
+            "description": "按文件名关键词搜索群晖网盘（只读）。搜索范围是「电商云盘」和「外包共享网盘」全部目录，"
+                           "优先用本地索引；返回匹配项的完整 path，以及 share（哪个盘）/ rel（相对该盘的路径）/ dir（所在目录）。"
+                           "拿到文件 path 后用 nas_fetch 下载到本地。",
             "schema": {"type": "object", "properties": {
                 "keyword": {"type": "string", "description": "文件名关键词（例如 黄梦婕、主图、海报）"},
                 "limit": {"type": "integer", "description": "最多返回多少条，默认 50，上限 500"}},
@@ -308,7 +310,8 @@ def build_tool_entries(*, current_run_id: Optional[Callable[[], str]] = None,
         },
         "nas_fetch": {
             "description": "把群晖网盘里的一个文件下载到本次运行的 uploads 目录（只读网盘，不改动网盘）。"
-                           "返回本地绝对路径 path 与可访问 url；后续生图 / 生视频的参考素材可以直接用这个本地路径。"
+                           "搜索命中的「外包共享网盘」文件也支持下载。返回本地绝对路径 path 与可访问 url；"
+                           "后续生图 / 生视频的参考素材可以直接用这个本地路径。"
                            "path 必须是 nas_list / nas_search 返回的完整文件路径；目录不能下载。",
             "schema": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "网盘文件的完整路径"},
