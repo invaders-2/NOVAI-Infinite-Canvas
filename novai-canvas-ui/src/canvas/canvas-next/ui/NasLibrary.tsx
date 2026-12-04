@@ -79,6 +79,7 @@ type SearchResult = {
     files_total?: number;
 };
 type IndexProgress = { running: boolean; files: number; dirs: number; total: number };
+type SearchSession = { query: string; entries: NasEntry[]; total: number; error: string };
 type ImportState = "busy" | "ok";
 type LibraryItem = {
     url?: string;
@@ -537,6 +538,7 @@ export function NasLibrary() {
     const [searchEntries, setSearchEntries] = useState<NasEntry[]>([]);
     const [searchTotal, setSearchTotal] = useState(0);
     const [searchError, setSearchError] = useState("");
+    const [searchSession, setSearchSession] = useState<SearchSession | null>(null);
     const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [importState, setImportState] = useState<Record<string, ImportState>>({});
@@ -552,6 +554,7 @@ export function NasLibrary() {
     const browseSeq = useRef(0);
     const statusSeq = useRef(0);
     const searchSeq = useRef(0);
+    const restoredSearchRef = useRef("");
     const rootRef = useRef("");
     const lastPlaced = useRef<{ path: string; at: number } | null>(null);
     const importedRef = useRef<Record<string, string>>({});
@@ -678,10 +681,43 @@ export function NasLibrary() {
         }
     }, []);
 
-    const navigate = useCallback((target: string) => {
+    const navigate = useCallback((target: string, options?: { clearSearch?: boolean }) => {
+        if (options?.clearSearch) setSearchSession(null);
         setQuery("");
         void browse(target);
     }, [browse]);
+
+    const openSearchResult = useCallback((entry: NasEntry) => {
+        if (!isDir(entry)) return;
+        const word = query.trim();
+        if (word) setSearchSession({ query: word, entries: searchEntries, total: searchTotal, error: searchError });
+        void browse(entry.path);
+    }, [browse, query, searchEntries, searchTotal, searchError]);
+
+    const returnToSearch = useCallback(() => {
+        const session = searchSession;
+        if (!session) return;
+        setSearchSession(null);
+        restoredSearchRef.current = session.query;
+        setQuery(session.query);
+        setSearchEntries(session.entries);
+        setSearchTotal(session.total);
+        setSearchError(session.error);
+        setSelected(new Set());
+    }, [searchSession]);
+
+    useEffect(() => {
+        if (!searchSession) return;
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            if (document.querySelector("[data-nas-mkdir-form], .modal, #pop")) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            returnToSearch();
+        };
+        window.addEventListener("keydown", onKey, true);
+        return () => window.removeEventListener("keydown", onKey, true);
+    }, [searchSession, returnToSearch]);
 
     const toggleTree = useCallback((target: string) => {
         if (tree.expanded[target]) {
@@ -718,12 +754,15 @@ export function NasLibrary() {
         const word = query.trim();
         if (!word) {
             searchSeq.current += 1;
+            restoredSearchRef.current = "";
             setSearchEntries([]);
             setSearchTotal(0);
             setSearching(false);
             setSearchError("");
             return;
         }
+        if (restoredSearchRef.current === word) { restoredSearchRef.current = ""; return; }
+        setSearchSession(null);
         const timer = window.setTimeout(() => { void runSearch(word); }, 320);
         return () => window.clearTimeout(timer);
     }, [query, runSearch]);
@@ -1015,6 +1054,7 @@ export function NasLibrary() {
     const list = query.trim() ? searchEntries : entries;
     const shownTotal = query.trim() ? searchTotal : total;
     const currentName = query.trim() ? "搜索结果" : baseName(path) || "素材";
+    const showSearchBack = !!searchSession;
     const canLoadMore = !query.trim() && entries.length < total;
     const statusLabel = status ? (!status.enabled ? "未开启" : !status.reachable ? "离线" : outsideRoot ? "只读" : status.writable ? "可写" : "只读") : "未接入";
     const treeCrumb = crumbs.length ? crumbs : root ? [{ name: baseName(root) || "素材", path: root }] : [];
@@ -1108,7 +1148,7 @@ export function NasLibrary() {
                             onClick={(event) => { event.stopPropagation(); toggleTree(row.path); }}>
                             <Icon name="right" size="xs" />
                         </button>
-                        <button type="button" className="lib-nas-tname" title={row.name} onClick={() => navigate(row.path)}>
+                        <button type="button" className="lib-nas-tname" title={row.name} onClick={() => navigate(row.path, { clearSearch: true })}>
                             <Icon name="folder" size="xs" />
                             <span>{row.name}</span>
                         </button>
@@ -1117,13 +1157,23 @@ export function NasLibrary() {
                 {treeError ? <div className="lib-nas-treeerr">{treeError}</div> : null}
             </div>
             <nav className="lib-nas-crumbs" aria-label="网盘位置">
+                {showSearchBack ? <>
+                    <button type="button" className="lib-nas-searchback" data-nas-search-back
+                        aria-label="返回搜索结果" title="返回搜索结果" onClick={returnToSearch}>
+                        <Icon name="back" size="xs" />
+                    </button>
+                    <span className="lib-nas-crumb">
+                        <button type="button" className="search" data-nas-search-return
+                            title="返回搜索结果" onClick={returnToSearch}>搜索结果</button>
+                    </span>
+                </> : null}
                 {treeCrumb.map((crumb, index) => <span className="lib-nas-crumb" key={crumb.path + ":" + index}>
-                    {index ? <Icon name="right" size="xs" /> : null}
+                    {index || showSearchBack ? <Icon name="right" size="xs" /> : null}
                     <button type="button" className={index === treeCrumb.length - 1 ? "on" : ""} data-nas-crumb={crumb.path}
                         title={crumb.name} onClick={() => navigate(crumb.path)}>{crumb.name}</button>
                 </span>)}
             </nav>
-            {outsideRoot ? <button type="button" className="lib-nas-rootback" data-nas-back-root onClick={() => navigate(root)}>
+            {outsideRoot ? <button type="button" className="lib-nas-rootback" data-nas-back-root onClick={() => navigate(root, { clearSearch: true })}>
                 <Icon name="back" size="xs" />回到素材根
             </button> : null}
             {selectedEntries.length ? <div className="lib-nas-actions" data-nas-selection>
@@ -1142,7 +1192,7 @@ export function NasLibrary() {
                 <Icon name="alert" size="s" />
                 <span>{error}</span>
                 <button className="btn solid" data-nas-retry onClick={() => { if (path) void browse(path); else void connect(); }}>重试</button>
-                {path && root && path !== root ? <button className="linkbtn" onClick={() => navigate(root)}>回到根目录</button> : null}
+                {path && root && path !== root ? <button className="linkbtn" onClick={() => navigate(root, { clearSearch: true })}>回到根目录</button> : null}
             </div> : null}
             {searchError ? <div className="lib-nas-state" data-nas-search-error>
                 <Icon name="alert" size="s" />
@@ -1153,7 +1203,7 @@ export function NasLibrary() {
             <div className={"lib-nas-grid" + (query.trim() ? " search" : "")} data-nas-grid>
                 {list.map((entry) => <NasCard key={entry.path} entry={entry} selected={selected.has(entry.path)} multi={multi}
                     showLocation={!!query.trim()} importState={importState[entry.path]}
-                    onOpen={(row) => navigate(row.path)} onToggle={toggle} onPlace={(row) => place([row])}
+                    onOpen={(row) => { if (query.trim()) openSearchResult(row); else navigate(row.path); }} onToggle={toggle} onPlace={(row) => place([row])}
                     onImport={(row) => void copyToLibrary(row)} onDragStart={startDrag} />)}
             </div>
             {!loading && !list.length && !error && !searchError ? <div className="lib-empty" data-nas-empty>
