@@ -754,8 +754,13 @@ export function specFor(row: { configId: string; label: string; vendor?: string;
   // 后端显式给的 specSource 优先，但『标了 spec 却没带可用规格』不许冒充已验证
   const declared = row.specSource === "spec" || row.specSource === "guess" ? row.specSource : null;
   const specSource: "spec" | "guess" = declared === "guess" || (declared === "spec" && !hasSpec) || (!declared && !hasSpec) ? "guess" : "spec";
-  return {
+  const merged = {
     secs: 10, tags: [], ...DEFAULTS[row.kind], ...base,
+    // 有 caps 但没声明 durations：这个模型没有时长档，不能拿同类型通用表补一个 5s/10s（面板会显示假档位、请求却带不上）
+    ...(row.kind === "video" && hasSpec && !Object.prototype.hasOwnProperty.call(prov, "durs") ? { durs: undefined } : {}),
+    // 音频同理：caps 有这条但没声明类型 / 时长时，不拿通用表补「音乐 / 15s」，面板只显示后端真的给了的项
+    ...(row.kind === "audio" && hasSpec && !Object.prototype.hasOwnProperty.call(prov, "kinds") ? { kinds: undefined } : {}),
+    ...(row.kind === "audio" && hasSpec && !Object.prototype.hasOwnProperty.call(prov, "adurs") ? { adurs: undefined } : {}),
     // 风格 / 摄影机：显式布尔（没有 uiSpec 声明就是 false，前端据此决定是否给入口）
     ...(row.kind === "image" ? { style: (base as Partial<ModelSpec>).style === true, camera: (base as Partial<ModelSpec>).camera === true } : {}),
     id: row.configId, name: row.label, vendor: row.vendor || "", kind: row.kind,
@@ -767,7 +772,8 @@ export function specFor(row: { configId: string; label: string; vendor?: string;
       vision: row.vision ?? (hasSpec ? false : /vl|vision|gemini|gpt-4o|gpt-5|claude|qwen.*vl/i.test(row.label)),
       search: typeof prov.search === "boolean" ? prov.search : !hasSpec && (row.search ?? /gemini|search|联网/i.test(row.label)),
     } : {}),
-  } as ModelSpec;
+  };
+  return merged as ModelSpec;
 }
 
 /** 节点参数的深拷贝：camera / mj 是嵌套对象，两个节点共用引用时改一个会串到另一个。 */
@@ -833,7 +839,8 @@ export function defaultParams(kind: GenKind, m?: ModelSpec): AnyParams {
     return { model, mode, ratio: rawRatio, res, dur: defaultVideoDuration(m), sound: m?.audio === true && m?.audioDefaultOn === true, times: 1, ...(m?.nsfw ? { nsfw: false } : {}), ...(mjVideoSpec(m) ? { motion: mjVideoMotion(m), mjBatch: mjVideoBatch(m), animateMode: "manual" } : {}) };
   }
   if (kind === "text") return { model, search: false, output: "text" };
-  return { model, kind: m?.kinds?.[0] || "音乐", dur: m?.adurs?.[0] || "自适应", ...(m?.voices?.length ? { voice: m.voices[0] } : {}) };
+  // 有 caps 但没声明类型 / 时长的音频模型：不补「音乐 / 自适应」这种按名字猜的值，空着由后端决定
+  return { model, kind: m?.kinds?.[0] || "", dur: m?.adurs?.[0] || "", ...(m?.voices?.length ? { voice: m.voices[0] } : {}) };
 }
 
 /** 档位按数值取最接近（1080p 切到只有 480p/720p 的模型 → 720p，而不是第一个） */
@@ -969,8 +976,12 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
     return q;
   }
   const q = { ...(p as AudioParams), model: m.id };
-  if (m.kinds && m.kinds.length && !m.kinds.includes(q.kind)) q.kind = m.kinds[0];
-  if (m.adurs && m.adurs.length && !m.adurs.includes(q.dur)) q.dur = m.adurs[0];
+  const kinds = m.kinds || [];
+  if (!kinds.length) q.kind = "";
+  else if (!kinds.includes(q.kind)) q.kind = kinds[0];
+  const adurs = m.adurs || [];
+  if (!adurs.length) q.dur = "";
+  else if (!adurs.includes(q.dur)) q.dur = adurs[0];
   // 音色：只有 caps 声明了 voices 才留；换模型后不在列表里就收到第一档
   const voices = m.voices || [];
   if (!voices.length) delete q.voice;

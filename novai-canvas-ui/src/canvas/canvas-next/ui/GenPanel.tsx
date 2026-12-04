@@ -721,7 +721,9 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     const ap = p as AudioParams;
     const voices = m?.voices || [];
     const durs = m?.adurs || [];
-    foot.push(pill("model", <><Icon name="sparkle" size="s" />{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}<Icon name="down" size="xs" /></>), vline("v1"), pill("akind", <><Icon name="audio" size="s" />{ap.kind}</>));
+    foot.push(pill("model", <><Icon name="sparkle" size="s" />{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}<Icon name="down" size="xs" /></>));
+    // 类型 / 时长 / 音色都只渲染 caps 真的声明过的项（没有就不留死控件）
+    if ((m?.kinds || []).length) foot.push(vline("v1"), pill("akind", <><Icon name="audio" size="s" />{ap.kind || (m!.kinds![0])}</>));
     // 时长只渲染 caps 声明过的档位；没声明就交给模型决定（不显示一个 5s 之类的假值）
     if (durs.length) foot.push(vline("v2"), pill("adur", <>{ap.dur}</>));
     // 音色只渲染 caps 声明的 voices（TTS 不再写死 alloy）
