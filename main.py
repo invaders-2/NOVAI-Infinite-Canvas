@@ -21673,7 +21673,7 @@ def _backup_name_path(name: str) -> str:
     return path
 
 
-def _backup_write_zip(target: str, entries: List[Tuple[str, str]], manifest: Dict[str, Any], progress_from=0, progress_to=100, label="正在打包") -> int:
+def _backup_write_zip(target: str, entries: List[Tuple[str, str]], manifest: Dict[str, Any], progress_from=0, progress_to=100, label="正在打包", quiet=False) -> int:
     total_bytes = sum((os.path.getsize(p) if os.path.isfile(p) else 0) for p, _ in entries) or 1
     done = 0
     tmp = target + ".part"
@@ -21688,7 +21688,7 @@ def _backup_write_zip(target: str, entries: List[Tuple[str, str]], manifest: Dic
                     done += os.path.getsize(abs_path)
                 except FileNotFoundError:
                     continue
-                if i % 20 == 0:
+                if not quiet and i % 20 == 0:
                     pct = progress_from + (progress_to - progress_from) * done / total_bytes
                     _backup_set(percent=round(min(progress_to, pct), 1), message=f"{label}（{i + 1}/{len(entries)}）")
         os.replace(tmp, target)
@@ -22006,6 +22006,112 @@ def _backup_merge_projects(zf: zipfile.ZipFile, overwrite: bool) -> int:
     return added
 
 
+def _backup_extract_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, dest: str) -> None:
+    """把 zip 里一个条目流式写到 dest（先写 .restore-part 再原子替换）。"""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".restore-part"
+    with zf.open(info) as src, open(tmp, "wb") as out:
+        shutil.copyfileobj(src, out, 4 * 1024 * 1024)
+    os.replace(tmp, dest)
+
+
+def _backup_asset_dest(arc: str) -> str:
+    """zip 内 assets/… 与 output/… 对应的本机落点；不认识的返回空串。"""
+    kind, _, rel = str(arc or "").partition("/")
+    if kind not in ("assets", "output"):
+        return ""
+    rel = _backup_safe_rel(rel)
+    if not rel:
+        return ""
+    root = ASSETS_DIR if kind == "assets" else OUTPUT_DIR
+    return os.path.join(root, *rel.split("/"))
+
+
+def _backup_restore_asset(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Dict[str, Any]) -> None:
+    """导入素材：本机已有同名文件一律跳过（备份/云端恢复共用）。"""
+    dest = _backup_asset_dest(info.filename)
+    if not dest:
+        return
+    if os.path.exists(dest):
+        stats["assets_skipped"] += 1
+        return
+    _backup_extract_member(zf, info, dest)
+    stats["assets_added"] += 1
+
+
+def _canvas_title_taken(title: str, exclude_id: str = "") -> bool:
+    """本机是否存在同名画布（只看没进回收站的）。"""
+    wanted = str(title or "").strip()
+    if not wanted:
+        return False
+    try:
+        names = os.listdir(CANVAS_DIR)
+    except OSError:
+        return False
+    for name in names:
+        if not name.endswith(".json") or name[:-5] == exclude_id:
+            continue
+        try:
+            with open(os.path.join(CANVAS_DIR, name), "r", encoding="utf-8") as f:
+                other = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(other, dict) or other.get("deleted_at"):
+            continue
+        if str(other.get("title") or "").strip() == wanted:
+            return True
+    return False
+
+
+def _backup_restore_canvas(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Dict[str, Any], mode: str = "backup"):
+    """把一个画布 json 落到本机。
+    mode="backup"：与原有备份导入语义一致（同 id 内容相同跳过，不同另存「（备份）」副本）；
+    mode="transfer"：云端恢复的冲突规则（同 id 或同名一律另存「(恢复 MM-DD)」副本，绝不静默覆盖），
+                     返回落盘后的画布数据，供恢复流程回填版本快照。"""
+    try:
+        data = json.loads(zf.read(info).decode("utf-8"))
+    except Exception:
+        return None
+    if mode == "transfer":
+        title = str(data.get("title") or "").strip() or "未命名画布"
+        basename = os.path.basename(info.filename)
+        canvas_id = str(data.get("id") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", canvas_id or ""):
+            canvas_id = re.sub(r"[^A-Za-z0-9_-]", "", basename[:-5] if basename.endswith(".json") else basename)
+        if not canvas_id:
+            canvas_id = uuid.uuid4().hex
+        data["id"] = canvas_id
+        conflict = os.path.isfile(canvas_path(canvas_id)) or _canvas_title_taken(title, canvas_id)
+        if conflict:
+            data["id"] = uuid.uuid4().hex
+            data["title"] = f"{title} (恢复 {time.strftime('%m-%d')})"
+        with CANVAS_LOCK:
+            write_json_atomic(canvas_path(data["id"]), data, ensure_ascii=False, indent=2)
+        stats["canvases_copied" if conflict else "canvases_added"] += 1
+        return data
+    local = os.path.join(CANVAS_DIR, os.path.basename(info.filename))
+    if os.path.isfile(local):
+        try:
+            with open(local, "r", encoding="utf-8") as f:
+                same = _backup_canvas_digest(json.load(f)) == _backup_canvas_digest(data)
+        except Exception:
+            same = False
+        if same:
+            stats["canvases_skipped"] += 1
+            return None
+        # 同一个画布两边都改过：不覆盖本机，另存一份副本
+        data["id"] = uuid.uuid4().hex
+        data["title"] = f"{data.get('title') or '画布'}（备份）"
+        with CANVAS_LOCK:
+            write_json_atomic(canvas_path(data["id"]), data, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+        stats["canvases_copied"] += 1
+        return None
+    with CANVAS_LOCK:
+        write_json_atomic(local, data, ensure_ascii=False, indent=2)
+    stats["canvases_added"] += 1
+    return None
+
+
 def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
     item = _backup_imports.get(token)
     if not item or not os.path.isfile(item["path"]):
@@ -22014,7 +22120,6 @@ def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
     _backup_set(percent=1, message="正在给本机数据做恢复前备份")
     safety = _backup_build({"assets": "none", "include_keys": True, "include_versions": False}, "pre-restore")
     _backup_set(percent=8, message="正在恢复")
-    roots = {"assets": ASSETS_DIR, "output": OUTPUT_DIR}
     stats = {"canvases_added": 0, "canvases_copied": 0, "canvases_skipped": 0, "assets_added": 0, "assets_skipped": 0,
              "files_added": 0, "files_replaced": 0, "projects_added": 0, "safety_backup": safety.get("name")}
     with zipfile.ZipFile(item["path"]) as zf:
@@ -22022,54 +22127,15 @@ def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
         total = sum(i.file_size for i in infos) or 1
         done = 0
 
-        def extract_to(info, dest):
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            tmp = dest + ".restore-part"
-            with zf.open(info) as src, open(tmp, "wb") as out:
-                shutil.copyfileobj(src, out, 4 * 1024 * 1024)
-            os.replace(tmp, dest)
-
         for n, info in enumerate(infos):
             arc = info.filename
             done += info.file_size
             if n % 20 == 0:
                 _backup_set(percent=round(8 + 90 * done / total, 1), message=f"正在恢复（{n + 1}/{len(infos)}）")
             if arc.startswith(("assets/", "output/")):
-                kind, _, rel = arc.partition("/")
-                rel = _backup_safe_rel(rel)
-                if not rel:
-                    continue
-                dest = os.path.join(roots[kind], *rel.split("/"))
-                if os.path.exists(dest):
-                    stats["assets_skipped"] += 1
-                    continue
-                extract_to(info, dest)
-                stats["assets_added"] += 1
+                _backup_restore_asset(zf, info, stats)
             elif arc.startswith("data/canvases/") and arc.count("/") == 2 and arc.endswith(".json"):
-                try:
-                    data = json.loads(zf.read(info).decode("utf-8"))
-                except Exception:
-                    continue
-                local = os.path.join(CANVAS_DIR, os.path.basename(arc))
-                if os.path.isfile(local):
-                    try:
-                        with open(local, "r", encoding="utf-8") as f:
-                            same = _backup_canvas_digest(json.load(f)) == _backup_canvas_digest(data)
-                    except Exception:
-                        same = False
-                    if same:
-                        stats["canvases_skipped"] += 1
-                        continue
-                    # 同一个画布两边都改过：不覆盖本机，另存一份副本
-                    data["id"] = uuid.uuid4().hex
-                    data["title"] = f"{data.get('title') or '画布'}（备份）"
-                    with CANVAS_LOCK:
-                        write_json_atomic(canvas_path(data["id"]), data, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
-                    stats["canvases_copied"] += 1
-                else:
-                    with CANVAS_LOCK:
-                        write_json_atomic(local, data, ensure_ascii=False, indent=2)
-                    stats["canvases_added"] += 1
+                _backup_restore_canvas(zf, info, stats)
             elif arc.startswith("data/"):
                 rel = _backup_safe_rel(arc[5:])
                 if not rel or rel == "projects.json" or rel.split("/")[0] in BACKUP_DATA_SKIP_DIRS - {"canvas_versions"} or rel in BACKUP_DATA_SKIP_FILES:
@@ -22079,10 +22145,10 @@ def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
                 if os.path.exists(dest):
                     # 顶层的设置 / 库文件：勾了覆盖才替换；子目录里的记录文件（对话、分镜…）按文件名合并，不覆盖
                     if top_level and overwrite_settings:
-                        extract_to(info, dest)
+                        _backup_extract_member(zf, info, dest)
                         stats["files_replaced"] += 1
                     continue
-                extract_to(info, dest)
+                _backup_extract_member(zf, info, dest)
                 stats["files_added"] += 1
             elif arc.startswith("root/"):
                 rel = arc[5:]
@@ -22092,7 +22158,7 @@ def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
                 if os.path.exists(dest) and not overwrite_settings:
                     continue
                 replaced = os.path.exists(dest)
-                extract_to(info, dest)
+                _backup_extract_member(zf, info, dest)
                 stats["files_replaced" if replaced else "files_added"] += 1
         stats["projects_added"] = _backup_merge_projects(zf, overwrite_settings)
     try:
@@ -22106,6 +22172,134 @@ def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
             pass
     _backup_imports.pop(token, None)
     return stats
+
+
+# ===== 云端画布搬运（客户端侧）：单画布打包 / 还原，复用上面的备份实现 =====
+# 打包格式与备份完全一致（manifest.json + data/canvases/… + data/canvas_versions/… + assets/…），
+# 所以打包走 _backup_write_zip、素材引用收集走 _backup_referenced_assets、还原走 _backup_restore_*。
+CANVAS_TRANSFER_KIND = "canvas-transfer"
+CANVAS_TRANSFER_TMP_PREFIX = "cloud-upload-"
+
+
+def _canvas_transfer_entries(canvas_id: str) -> List[Tuple[str, str]]:
+    """(绝对路径, zip 内路径)：画布 json + 它的版本快照 + 画布/快照引用的本地素材。"""
+    path = canvas_path(canvas_id)
+    if not os.path.isfile(path):
+        raise cloud_client.CloudError(404, "canvas_not_found", "画布不存在")
+    entries: List[Tuple[str, str]] = [(path, "data/canvases/" + os.path.basename(path))]
+    try:
+        vdir = canvas_versions_dir(canvas_id)
+    except HTTPException:
+        vdir = ""
+    if vdir and os.path.isdir(vdir):
+        for name in sorted(os.listdir(vdir)):
+            if re.fullmatch(r"v\d+\.json", name):
+                entries.append((os.path.join(vdir, name), "data/canvas_versions/%s/%s" % (canvas_id, name)))
+    assets = _backup_referenced_assets(entries)
+    entries.extend((abs_path, arc) for arc, abs_path in sorted(assets.items()))
+    return entries
+
+
+def _canvas_transfer_build(canvas_id: str) -> Dict[str, Any]:
+    """打包单张画布，返回 {path, size, sha256, canvas_name}；调用方负责删掉 path。"""
+    clean = re.sub(r"[^a-zA-Z0-9_-]", "", str(canvas_id or ""))
+    if not clean:
+        raise cloud_client.CloudError(400, "invalid_canvas_id", "画布 ID 无效")
+    entries = _canvas_transfer_entries(clean)
+    try:
+        with open(entries[0][0], "r", encoding="utf-8") as f:
+            canvas = json.load(f)
+    except Exception as exc:  # noqa: BLE001
+        raise cloud_client.CloudError(500, "canvas_unreadable", "画布读取失败，请重试") from exc
+    name = str(canvas.get("title") or "").strip() or "未命名画布"
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    target = os.path.join(BACKUP_DIR, "%s%s.zip" % (CANVAS_TRANSFER_TMP_PREFIX, uuid.uuid4().hex[:12]))
+    manifest = {
+        "format": BACKUP_FORMAT,
+        "kind": CANVAS_TRANSFER_KIND,
+        "created_at": now_ms(),
+        "app_version": current_app_version() if callable(globals().get("current_app_version")) else APP_VERSION,
+        "platform": sys.platform,
+        "canvas": {"id": clean, "name": name},
+        "counts": {
+            "canvases": 1,
+            "assets": sum(1 for _, arc in entries if arc.startswith(("assets/", "output/"))),
+            "data_files": len(entries),
+        },
+    }
+    try:
+        _backup_write_zip(target, entries, manifest, 0, 100, label="正在打包画布", quiet=True)
+    except Exception:
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        raise
+    return {
+        "path": target,
+        "size": os.path.getsize(target),
+        "sha256": cloud_client.sha256_file(target),
+        "canvas_name": name,
+        "app_version": manifest["app_version"],
+    }
+
+
+def _canvas_transfer_restore(zip_path: str) -> Dict[str, Any]:
+    """解包并导入一张云画布：素材只补缺、画布冲突保留两份，返回 {canvas_id, name, files}。"""
+    try:
+        zf = zipfile.ZipFile(zip_path)
+    except zipfile.BadZipFile as exc:
+        raise cloud_client.CloudError(400, "canvas_package_invalid", "云端画布包已损坏，无法恢复") from exc
+    with zf:
+        try:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise cloud_client.CloudError(400, "canvas_package_invalid", "云端画布包已损坏，无法恢复") from exc
+        if not isinstance(manifest, dict) or manifest.get("format") != BACKUP_FORMAT:
+            raise cloud_client.CloudError(400, "canvas_package_invalid", "云端画布包格式不受支持")
+        stats: Dict[str, Any] = {"canvases_added": 0, "canvases_copied": 0, "canvases_skipped": 0,
+                                 "assets_added": 0, "assets_skipped": 0}
+        infos = [i for i in zf.infolist() if not i.is_dir() and i.filename != "manifest.json"]
+        canvas = None
+        for info in infos:
+            arc = info.filename
+            if arc.startswith(("assets/", "output/")):
+                _backup_restore_asset(zf, info, stats)
+            elif arc.startswith("data/canvases/") and arc.count("/") == 2 and arc.endswith(".json"):
+                canvas = _backup_restore_canvas(zf, info, stats, mode="transfer")
+        if not isinstance(canvas, dict) or not canvas.get("id"):
+            raise cloud_client.CloudError(400, "canvas_package_invalid", "云端画布包里没有画布数据")
+        versions = 0
+        for info in infos:
+            matched = re.match(r"^data/canvas_versions/[^/]+/(v\d+\.json)$", info.filename)
+            if not matched:
+                continue
+            try:
+                payload = json.loads(zf.read(info).decode("utf-8"))
+            except Exception:
+                continue
+            snapshot = payload.get("canvas_snapshot") if isinstance(payload, dict) else None
+            if isinstance(snapshot, dict):
+                snapshot["id"] = canvas["id"]
+                snapshot["title"] = canvas.get("title")
+                payload["canvas_snapshot"] = snapshot
+            try:
+                vdir = canvas_versions_dir(canvas["id"])
+                os.makedirs(vdir, exist_ok=True)
+                write_bytes_atomic(os.path.join(vdir, matched.group(1)),
+                                   json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                versions += 1
+            except Exception as exc:  # noqa: BLE001
+                print(f"云端画布版本快照恢复失败（不影响画布） {canvas['id']}: {exc}")
+    return {
+        "canvas_id": canvas["id"],
+        "name": str(canvas.get("title") or "未命名画布"),
+        "files": 1 + stats["assets_added"] + versions,
+    }
+
+
+from server.cloud import canvas as _cloud_canvas  # noqa: E402
+_cloud_canvas.install(app, build_bundle=_canvas_transfer_build, restore_bundle=_canvas_transfer_restore)
 
 
 @app.post("/api/backup/import/apply")

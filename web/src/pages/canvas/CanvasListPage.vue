@@ -6,8 +6,16 @@
 // 改进：删除改为「立即删除 + 5 秒撤销」；复制画布会连同节点和连线一起复制（旧版只建了同名空画布）。
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
-import { state, toast } from '../../lib/store.js';
+import { openCloudLogin, state, toast } from '../../lib/store.js';
 import { auth } from '../../lib/auth.js';
+import {
+    cloud,
+    deleteCanvasTransfer,
+    fetchCanvasTransfers,
+    loadCloud,
+    restoreCanvasFromCloud,
+    uploadCanvasToCloud,
+} from '../../lib/cloud.js';
 import { openCanvasUrl } from '../../lib/bridge.js';
 import { assetPreviewUrl } from '../assets/lib/util.js';
 
@@ -203,6 +211,117 @@ async function openPerms(c) {
     }
 }
 
+/* ───────── 云端画布搬运（新电脑登录后提示恢复；上传用卡片菜单） ─────────
+   · 云账号登录态读 lib/cloud.js 的 cloud（/api/cloud/me），令牌只在本机后端；
+   · 上传 = 本机打包画布+素材→网关；恢复 = 下载→校验→导入，成功后网关副本自动删除；
+   · 冲突规则在后端：同 id / 同名保留两份，新画布名追加「(恢复 MM-DD)」。 */
+const pendingTransfers = ref([]);     // 云端待恢复
+const cloudNames = computed(() => {
+    const names = pendingTransfers.value.map(item => item.name).filter(Boolean);
+    if (!names.length) return '';
+    return names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : '');
+});
+const uploadBusy = ref('');           // 正在上传的画布 id
+const restoreBusy = ref(false);       // 正在批量恢复
+const deleteCloudBusy = ref(false);   // 正在批量删云端副本
+const restoreText = ref('');          // 「正在恢复（1/3）…」
+
+async function ensureCloudLogin() {
+    if (!cloud.loaded) { try { await loadCloud(); } catch (e) { /* 读不到按未登录处理 */ } }
+    return !!cloud.loggedIn;
+}
+
+async function refreshCloudTransfers() {
+    if (!cloud.loggedIn) { pendingTransfers.value = []; return; }
+    try {
+        const data = await fetchCanvasTransfers();
+        pendingTransfers.value = data.items || [];
+    } catch (e) {
+        // 列表读不到（网关抖 / 未登录）不打扰用户，保留已有提示
+    }
+}
+
+async function syncCloud() {
+    try { await loadCloud(); } catch (e) { /* 旧后端 / 离线：不提示 */ }
+    await refreshCloudTransfers();
+}
+
+function askUploadCloud(c) {
+    closeMenus();
+    ensureCloudLogin().then(ok => {
+        if (!ok) {
+            toast('请先登录 NOVAI 账号');
+            openCloudLogin();
+            return;
+        }
+        confirm.value = {
+            title: '上传「' + (c.title || '未命名画布') + '」到云端？',
+            desc: '会把这张画布用到的图片 / 视频素材一起打包上传，体积大时需要等一会儿。上传后可在另一台电脑登录 NOVAI 恢复。',
+            ok: '上传',
+            run: async () => {
+                uploadBusy.value = c.id;
+                try {
+                    await uploadCanvasToCloud(c.id);
+                    toast('已上传，在另一台电脑登录后会提示恢复', { icon: 'cloudup' });
+                    await refreshCloudTransfers();
+                } catch (e) {
+                    toast((e && e.message) || '上传失败，请稍后重试', { danger: true, icon: 'alert', duration: 5000 });
+                } finally {
+                    uploadBusy.value = '';
+                }
+            },
+        };
+    });
+}
+
+async function restoreCloudTransfers() {
+    if (restoreBusy.value || !pendingTransfers.value.length) return;
+    restoreBusy.value = true;
+    const total = pendingTransfers.value.length;
+    const failed = [];
+    let done = 0;
+    for (let i = 0; i < pendingTransfers.value.length; i++) {
+        const item = pendingTransfers.value[i];
+        restoreText.value = '正在恢复（' + (i + 1) + '/' + total + '）…';
+        try {
+            await restoreCanvasFromCloud(item.transferId);
+            done += 1;
+        } catch (e) {
+            failed.push((e && e.message) || item.name || '恢复失败');
+        }
+    }
+    restoreText.value = '';
+    restoreBusy.value = false;
+    await loadAll();
+    await refreshCloudTransfers();
+    if (done) toast('已恢复 ' + done + ' 份云端画布', { icon: 'download' });
+    if (failed.length) {
+        toast('有 ' + failed.length + ' 份恢复失败：' + failed[0] + '（云端副本仍在，可重试）',
+            { danger: true, icon: 'alert', duration: 6000 });
+    }
+}
+
+function askDeleteCloudCopies() {
+    if (deleteCloudBusy.value || !pendingTransfers.value.length) return;
+    const total = pendingTransfers.value.length;
+    confirm.value = {
+        title: '删除 ' + total + ' 份云端副本？',
+        desc: '删除后无法再从云端恢复这些画布，本机画布不受影响。',
+        ok: '删除云端副本',
+        run: async () => {
+            deleteCloudBusy.value = true;
+            const failed = [];
+            for (const item of pendingTransfers.value) {
+                try { await deleteCanvasTransfer(item.transferId); } catch (e) { failed.push(item.name || '未知'); }
+            }
+            deleteCloudBusy.value = false;
+            await refreshCloudTransfers();
+            if (failed.length) toast('有 ' + failed.length + ' 份云端副本没删掉，请重试', { danger: true, icon: 'alert' });
+            else toast('已删除云端副本', { icon: 'trash' });
+        },
+    };
+}
+
 function startRename(c) {
     closeMenus();
     rename.value = { id: c.id, value: c.title || '' };
@@ -374,9 +493,11 @@ function restartSlides() { clearInterval(slideTimer); slideTimer = setInterval((
 
 /* ───────── 生命周期 ───────── */
 const visible = computed(() => state.active === 'canvas' && !state.canvasOpen);
-watch(visible, v => { if (v) { loadAll(); restartSlides(); } else clearInterval(slideTimer); });
+watch(visible, v => { if (v) { loadAll(); restartSlides(); refreshCloudTransfers(); } else clearInterval(slideTimer); });
 // 登录 / 退出：列表范围跟着变（登录=自己的+共享的；未登录=本机全量），共享入口同步显示/隐藏
 watch(() => auth.loggedIn, () => { probeAuth(); loadAll(); });
+// 云账号登录 / 退出：待恢复提示条跟着刷新（新电脑登录后这里会出现「有 N 份云端画布待恢复」）
+watch(() => cloud.loggedIn, () => { refreshCloudTransfers(); });
 
 // 滚到底部附近自动加载下一批（沿用素材库 ProgressiveMore 的哨兵思路）
 const moreEl = ref(null);
@@ -406,6 +527,7 @@ async function onOpenId(e) {
 onMounted(() => {
     loadAll();
     probeAuth();
+    syncCloud();
     if (visible.value) restartSlides();
     if (typeof IntersectionObserver === 'function') {
         moreIO = new IntersectionObserver(entries => {
@@ -453,6 +575,21 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
             </section>
+
+            <!-- 云端待恢复提示条（新电脑登录后出现） -->
+            <div v-if="cloud.loggedIn && pendingTransfers.length" class="cl-cloud" role="status">
+                <span class="ic"><NvIcon name="cloud" :size="18" /></span>
+                <div class="tx">
+                    <b>有 {{ pendingTransfers.length }} 份云端画布待恢复</b>
+                    <span v-if="cloudNames">{{ cloudNames }} · 恢复成功后会自动删除云端副本</span>
+                </div>
+                <button type="button" class="nv-btn sm" :disabled="restoreBusy || deleteCloudBusy" @click="restoreCloudTransfers">
+                    <span v-if="restoreBusy" class="spin"></span>
+                    <NvIcon v-else name="download" />
+                    {{ restoreBusy ? (restoreText || '恢复中…') : '恢复' }}
+                </button>
+                <button type="button" class="nv-btn sm ghost danger-t" :disabled="restoreBusy || deleteCloudBusy" @click="askDeleteCloudCopies">删除云端副本</button>
+            </div>
 
             <!-- 工具条 -->
             <div class="cl-bar">
@@ -505,6 +642,7 @@ onBeforeUnmount(() => {
                         <img v-for="(u, k) in thumbsOf(c)" :key="k" :src="thumbSrc(u)" alt="" loading="lazy" decoding="async" fetchpriority="low" width="480" height="300" @error="onThumbError(c, u)">
                         <span v-if="!thumbsOf(c).length" class="cl-blank"><NvIcon name="grid9" :size="22" /></span>
                         <span v-if="!manage" class="nv-badge" :class="c.kind === 'smart' ? 'strong' : 'on-image'">{{ c.kind === 'smart' ? '旧版' : '智能画布' }}</span>
+                        <span v-if="uploadBusy === c.id" class="nv-badge cl-busy">上传中…</span>
                     </button>
                     <div v-if="!manage" class="cl-more-wrap">
                         <button type="button" class="cl-more" aria-label="更多操作" :aria-expanded="menuFor === c.id" @click.stop="toggleMenu(c.id)"><NvIcon name="more" /></button>
@@ -513,6 +651,8 @@ onBeforeUnmount(() => {
                                 <button type="button" class="nv-menu-item" role="menuitem" @click="startRename(c)"><NvIcon name="pencil" />重命名</button>
                                 <button type="button" class="nv-menu-item" role="menuitem" @click="duplicate(c)"><NvIcon name="copy" />复制画布</button>
                                 <button v-if="permsOn" type="button" class="nv-menu-item" role="menuitem" @click="openPerms(c)"><NvIcon name="hand" />权限</button>
+                                <div class="nv-menu-sep"></div>
+                                <button type="button" class="nv-menu-item" role="menuitem" @click="askUploadCloud(c)"><NvIcon name="cloudup" />上传到云端</button>
                                 <div class="nv-menu-sep"></div>
                                 <button type="button" class="nv-menu-item danger" role="menuitem" @click="remove(c)"><NvIcon name="trash" />删除</button>
                             </div>
@@ -612,6 +752,14 @@ onBeforeUnmount(() => {
 .cl-dots button { width: 18px; height: 18px; border: 0; padding: 0; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .cl-dots i { width: 5px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.5); transition: width var(--duration-base) var(--ease-out), background var(--duration-base); }
 .cl-dots button.on i { width: 14px; background: #fff; }
+
+/* 云端待恢复提示条 */
+.cl-cloud { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--fill-1); }
+.cl-cloud .ic { flex: none; width: 32px; height: 32px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--fill-2); color: var(--ink-2); }
+.cl-cloud .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.cl-cloud .tx b { font: 500 13px/18px var(--font-sans); color: var(--ink); }
+.cl-cloud .tx span { font: 400 11.5px/16px var(--font-sans); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-busy { position: absolute; right: 10px; bottom: 10px; z-index: 2; }
 
 /* 工具条 */
 .cl-bar { position: relative; z-index: 10; display: flex; align-items: center; gap: 8px; }

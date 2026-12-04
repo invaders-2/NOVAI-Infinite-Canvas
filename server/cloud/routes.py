@@ -74,6 +74,11 @@ async def _drop_session(reason: str = "") -> None:
         pass
 
 
+async def drop_session(reason: str = "") -> None:
+    """401 统一收口；canvas 等 /api/cloud/* 子模块复用同一套退出逻辑。"""
+    await _drop_session(reason)
+
+
 @router.post("/email/send")
 async def cloud_email_send(payload: EmailRequest):
     email = _clean_email(payload.email)

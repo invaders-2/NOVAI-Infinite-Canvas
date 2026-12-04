@@ -400,3 +400,93 @@ export function orderStatusLabel(status) {
     };
     return map[String(status || '').toLowerCase()] || '处理中';
 }
+
+/* ───────── 云端画布搬运：上传 / 待恢复列表 / 恢复 / 删除云端副本 ─────────
+   令牌只在本机后端；前端拿到的是转移记录的元信息，不含任何密钥。
+   401 统一清登录态并抛出（页面提示「请先登录 NOVAI 账号」）。 */
+function mapCanvasTransfer(item) {
+    return {
+        transferId: String((item && (item.transfer_id || item.id)) || ''),
+        canvasId: String((item && item.canvas_id) || ''),
+        name: String((item && (item.canvas_name || item.name)) || '未命名画布'),
+        size: Number(item && item.size) || 0,
+        createdAt: toUnixSeconds(item && item.created_at),
+        expiresAt: toUnixSeconds(item && item.expires_at),
+    };
+}
+
+function rethrowCanvasRequestError(e) {
+    if (e && e.status === 401) {
+        clearLocalSession({ expired: true });
+        emitCloudUpdated();
+    }
+    return e;
+}
+
+/** 上传一张画布（后端打包 + 上传网关，大画布带素材可能到分钟级）。 */
+export async function uploadCanvasToCloud(canvasId) {
+    const id = String(canvasId || '').trim();
+    if (!id) throw new Error('缺少画布 ID');
+    try {
+        const data = await request('/api/cloud/canvas/upload', {
+            method: 'POST', body: JSON.stringify({ canvas_id: id }),
+        });
+        return {
+            transferId: String(data.transfer_id || ''),
+            size: Number(data.size) || 0,
+            expiresAt: toUnixSeconds(data.expires_at),
+        };
+    } catch (e) {
+        throw rethrowCanvasRequestError(e);
+    }
+}
+
+/** 云端待恢复列表（网关透传）。 */
+export async function fetchCanvasTransfers() {
+    try {
+        const data = await request('/api/cloud/canvas/transfers');
+        const list = Array.isArray(data.items) ? data.items : [];
+        const quota = data.quota && typeof data.quota === 'object' ? data.quota : {};
+        return {
+            items: list.map(mapCanvasTransfer).filter(item => item.transferId),
+            quota: {
+                usedBytes: Number(quota.used_bytes) || 0,
+                limitBytes: Number(quota.limit_bytes) || 0,
+                count: Number(quota.count) || list.length,
+                limitCount: Number(quota.limit_count) || 0,
+            },
+        };
+    } catch (e) {
+        throw rethrowCanvasRequestError(e);
+    }
+}
+
+/** 恢复一份云端画布；成功后后端自动删除云端副本。 */
+export async function restoreCanvasFromCloud(transferId) {
+    const id = String(transferId || '').trim();
+    if (!id) throw new Error('缺少云端副本编号');
+    try {
+        const data = await request('/api/cloud/canvas/restore', {
+            method: 'POST', body: JSON.stringify({ transfer_id: id }),
+        });
+        return {
+            canvasId: String(data.canvas_id || ''),
+            name: String(data.name || '未命名画布'),
+            files: Number(data.files) || 0,
+        };
+    } catch (e) {
+        throw rethrowCanvasRequestError(e);
+    }
+}
+
+/** 删除云端副本（幂等）。 */
+export async function deleteCanvasTransfer(transferId) {
+    const id = String(transferId || '').trim();
+    if (!id) throw new Error('缺少云端副本编号');
+    try {
+        return await request('/api/cloud/canvas/transfers/' + encodeURIComponent(id), { method: 'DELETE' });
+    } catch (e) {
+        throw rethrowCanvasRequestError(e);
+    }
+}
+

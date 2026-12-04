@@ -47,6 +47,7 @@ const MAP = {
     close: 'x',
     cloud: 'cloud',
     cloudown: 'cloud-download',
+    cloudup: 'cloud-upload',
     code: 'code-xml',
     coins: 'coins',
     copy: 'copy',

@@ -23,7 +23,9 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import quote as url_quote
 
@@ -32,10 +34,14 @@ import httpx
 from server.cloud import account
 
 REQUEST_TIMEOUT = httpx.Timeout(connect=8.0, read=20.0, write=20.0, pool=8.0)
+# 画布包可能到 GB 级：上传 / 下载单独放宽读写超时，连接超时保持 8 秒
+TRANSFER_TIMEOUT = httpx.Timeout(connect=8.0, read=600.0, write=600.0, pool=8.0)
+TRANSFER_CHUNK = 4 * 1024 * 1024
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
 ACCOUNT_PREFIX = "/v1/account"
 RECHARGE_PREFIX = "/v1/recharge"
+CANVAS_TRANSFER_PREFIX = "/v1/cloud/canvas"
 
 # 与主程序的「网络」开关同一口径（main.refresh_network_settings 里注入）：
 # 默认不走系统代理、校验证书；用户在设置里打开「使用系统代理 / 跳过 SSL 校验」才跟随
@@ -253,3 +259,111 @@ async def recharge_order(token: str, order_id: str) -> Dict[str, Any]:
     safe_id = url_quote(str(order_id or "").strip(), safe="")
     return await _request("GET", "/orders/" + safe_id, token=token,
                           prefix=RECHARGE_PREFIX, error_mapper=recharge_error)
+
+
+# ===== 画布云端搬运（网关 /v1/cloud/canvas/transfers，见 dsh指令-云端画布搬运-1205.md 第二节） =====
+MSG_CANVAS_TOO_LARGE = "画布太大，无法上传"
+MSG_CANVAS_QUOTA = "云端存储空间不足，请先删除云端副本再试"
+
+
+def sha256_file(path: str) -> str:
+    """流式算文件 sha256（画布包可能很大，不许一次读进内存）。"""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(TRANSFER_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def transfer_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    """画布搬运的状态码 → 人话：413 包过大、409 配额超限，其余沿用通用映射。"""
+    status = int(status_code or 0)
+    if status == 413:
+        return CloudError(413, "canvas_too_large", MSG_CANVAS_TOO_LARGE)
+    if status == 409:
+        return CloudError(409, "transfer_quota_exceeded", MSG_CANVAS_QUOTA)
+    return map_status(status, payload, headers)
+
+
+def _transfer_url(path: str) -> str:
+    return _base() + CANVAS_TRANSFER_PREFIX + path
+
+
+def _transfer_headers(token: str, accept: str = "application/json") -> Dict[str, str]:
+    return {"Accept": accept, "Authorization": "Bearer " + str(token or "").strip()}
+
+
+def _transfer_id(value: Any) -> str:
+    clean = str(value or "").strip()
+    if not clean or len(clean) > 128 or "/" in clean or ".." in clean:
+        raise CloudError(400, "invalid_transfer_id", "云端副本编号无效")
+    return url_quote(clean, safe="")
+
+
+def _unreachable(exc: Exception) -> CloudError:
+    return CloudError(503, "cloud_unreachable", "%s（%s）" % (MSG_UNREACHABLE, type(exc).__name__))
+
+
+async def canvas_transfer_create(token: str, file_path: str, canvas_id: str, canvas_name: str,
+                                 sha256: str, size: int, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """multipart 上传画布 zip；httpx 从文件对象流式读，不整包进内存。"""
+    fields = {
+        "canvas_id": str(canvas_id or ""),
+        "canvas_name": str(canvas_name or ""),
+        "sha256": str(sha256 or ""),
+        "size": str(int(size or 0)),
+    }
+    if meta:
+        fields["meta"] = json.dumps(meta, ensure_ascii=False)
+    try:
+        with open(file_path, "rb") as fh:
+            async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                         verify=_VERIFY) as http:
+                response = await http.post(
+                    _transfer_url("/transfers"),
+                    data=fields,
+                    files={"file": (os.path.basename(file_path) or "canvas.zip", fh, "application/zip")},
+                    headers=_transfer_headers(token),
+                )
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    payload = _json_or_text(response)
+    if response.status_code >= 400:
+        raise transfer_error(response.status_code, payload, response.headers)
+    return payload if isinstance(payload, dict) else {"data": payload}
+
+
+async def canvas_transfers(token: str) -> Dict[str, Any]:
+    return await _request("GET", "/transfers", token=token, prefix=CANVAS_TRANSFER_PREFIX,
+                          error_mapper=transfer_error)
+
+
+async def canvas_transfer_download(token: str, transfer_id: str, dest_path: str) -> int:
+    """流式下载到 dest_path（先写 .part 再原子替换），返回文件字节数。"""
+    url = _transfer_url("/transfers/" + _transfer_id(transfer_id) + "/download")
+    tmp = dest_path + ".part"
+    try:
+        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            async with http.stream("GET", url, headers=_transfer_headers(token, "application/zip")) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                    raise transfer_error(response.status_code, _json_or_text(response), response.headers)
+                with open(tmp, "wb") as out:
+                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                        out.write(chunk)
+        os.replace(tmp, dest_path)
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return os.path.getsize(dest_path)
+
+
+async def canvas_transfer_delete(token: str, transfer_id: str) -> Dict[str, Any]:
+    return await _request("DELETE", "/transfers/" + _transfer_id(transfer_id), token=token,
+                          prefix=CANVAS_TRANSFER_PREFIX, error_mapper=transfer_error)
