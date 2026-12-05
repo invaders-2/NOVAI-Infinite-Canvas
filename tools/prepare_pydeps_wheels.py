@@ -91,13 +91,21 @@ def download_wheels(variant: str, python_version: str, dest: Path, index_url: st
         cmd += ["--index-url", index_url]
     if trusted:
         cmd += ["--trusted-host", trusted]
+    target_abi = "cp" + python_version.replace(".", "")
+    runtime_version = "%d.%d" % sys.version_info[:2]
     if variant != host_variant():
         platform_tag = WHEEL_PLATFORM.get(variant)
         if not platform_tag:
             fail("未知目标平台：" + variant)
         warn("跨平台下载 %s 的轮子（在 %s 上）；最稳的做法是在目标平台/CI 矩阵里构建" % (variant, host_variant()))
         cmd += ["--platform", platform_tag, "--python-version", python_version,
-                "--implementation", "cp", "--abi", "cp" + python_version.replace(".", "")]
+                "--implementation", "cp", "--abi", target_abi]
+    elif python_version and python_version != runtime_version:
+        # 构建 Python 与后端二进制不是同一版本时（例如本机 python3 是 3.12、NOVAI_BUILD_PYTHON 是
+        # 3.11），不指定 --python-version 会下载错 ABI 的 wheel；平台仍用本机。
+        warn("构建机 Python %s 与目标后端 Python %s 不同：按 cp%s 下载轮子" % (
+            runtime_version, python_version, python_version.replace(".", "")))
+        cmd += ["--python-version", python_version, "--implementation", "cp", "--abi", target_abi]
     cmd += PACKAGES
     info("下载轮子：" + " ".join(cmd))
     started = time.time()
@@ -164,8 +172,9 @@ def main(argv=None):
 
     variant = args.variant or host_variant()
     backend = Path(args.backend_dir).expanduser().resolve()
-    if not (backend / "main.py").is_file():
-        fail("不是后端目录（没有 main.py）：" + str(backend))
+    # PyInstaller 产物没有 main.py，只有 NOVAI / NOVAI.exe；两种后端目录都要能生成清单。
+    if not any((backend / name).is_file() for name in ("main.py", "NOVAI", "NOVAI.exe")):
+        fail("不是后端目录（没有 main.py / NOVAI 二进制）：" + str(backend))
     upload = Path(args.upload_dir).expanduser().resolve() if args.upload_dir else \
         ROOT / "build" / "pydeps-upload" / (variant + "-py" + args.python.replace(".", ""))
     if args.force and not args.offline and upload.exists():

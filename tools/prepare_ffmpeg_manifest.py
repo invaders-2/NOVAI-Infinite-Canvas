@@ -78,8 +78,9 @@ def main(argv=None):
         fail("本机是 %s，不能把本机的 ffmpeg 当成 %s 的构建；请在目标平台/CI 上生成（如实跳过，不许冒充）"
              % (host, variant))
     backend = Path(args.backend_dir).expanduser().resolve()
-    if not (backend / "main.py").is_file():
-        fail("不是后端目录（没有 main.py）：" + str(backend))
+    # PyInstaller 产物没有 main.py，只有 NOVAI / NOVAI.exe；两种后端目录都要能生成清单。
+    if not any((backend / name).is_file() for name in ("main.py", "NOVAI", "NOVAI.exe")):
+        fail("不是后端目录（没有 main.py / NOVAI 二进制）：" + str(backend))
     ffmpeg = Path(args.ffmpeg).expanduser().resolve()
     if not ffmpeg.is_file():
         fail("找不到 ffmpeg：" + str(ffmpeg))

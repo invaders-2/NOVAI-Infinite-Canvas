@@ -120,6 +120,72 @@ function recordSignedEngine(resources, engineBin) {
     }
 }
 
+// PyInstaller 后端（Resources/backend）：二进制 + 一堆 .dylib/.so 默认都没有签名。
+// 由内到外逐个签；主二进制带上 entitlements（disable-library-validation）——按需下载到
+// <数据目录>/pydeps 的 onnxruntime/cv2 .so 不是安装包签过的，没有这条会被 hardened runtime 拒载。
+// 收集 Mach-O 文件，但跳过 .framework 目录（它的内部由 codesign 按 bundle 一次签）。
+function collectMachOFilesOutsideFrameworks(dir, out) {
+    let entries = [];
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+        return out;
+    }
+    for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+            if (/\.framework$/.test(entry.name)) continue;
+            collectMachOFilesOutsideFrameworks(full, out);
+        } else if (entry.isFile() && isMachO(full)) {
+            out.push(full);
+        }
+    }
+    return out;
+}
+
+function collectFrameworks(dir, out) {
+    let entries = [];
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+        return out;
+    }
+    for (const entry of entries) {
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        const full = path.join(dir, entry.name);
+        if (/\.framework$/.test(entry.name)) {
+            out.push(full);
+            continue;
+        }
+        collectFrameworks(full, out);
+    }
+    return out;
+}
+
+// PyInstaller 后端（Resources/backend）：二进制 + 一堆 .dylib/.so 默认都没有签名。
+// 由内到外逐个签；主二进制带上 entitlements（disable-library-validation）——按需下载到
+// <数据目录>/pydeps 的 onnxruntime/cv2 .so 不是安装包签过的，没有这条会被 hardened runtime 拒载。
+function signBackendTree(resources, identity, entitlements, signed) {
+    const backend = path.join(resources, 'backend');
+    if (!fs.existsSync(backend)) return;
+    const binaryName = 'NOVAI';
+    const mainBinary = path.join(backend, binaryName);
+    const files = collectMachOFilesOutsideFrameworks(backend, []).sort((a, b) => depthOf(b) - depthOf(a));
+    for (const file of files) {
+        const options = (file === mainBinary && entitlements) ? { entitlements: entitlements } : {};
+        signTarget(identity, file, options);
+        signed.push(file);
+    }
+    // Python.framework 是标准 bundle（根上的 Python / Resources 是相对软链接）：整包签一次，
+    // codesign --deep 校验才认；逐个签里面的文件会报 bundle format is ambiguous。
+    const bundles = collectFrameworks(backend, []).sort((a, b) => depthOf(b) - depthOf(a));
+    bundles.forEach((bundle) => {
+        signTarget(identity, bundle, {});
+        signed.push(bundle);
+    });
+}
+
 function signMacAppInsideOut(appPath, identity, options) {
     const opts = options || {};
     const contents = path.join(appPath, 'Contents');
@@ -142,6 +208,10 @@ function signMacAppInsideOut(appPath, identity, options) {
                 + engineBin);
         }
     }
+
+    // ①-2 PyInstaller 后端：Resources/backend 下的二进制与 .so/.dylib 全部由内到外先签。
+    //     顺序要在签 .app 之前，否则资源封条里是未签名的嵌套代码，--deep 校验不过。
+    signBackendTree(resources, identity, opts.entitlements, signed);
 
     // ② 嵌套代码：helper .app 的内部可执行文件 → helper.app；framework 内部 Mach-O → framework。
     let entries = [];

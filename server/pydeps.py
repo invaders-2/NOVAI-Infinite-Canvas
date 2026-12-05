@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import importlib.util
 import json
 import os
@@ -27,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 MODULES = [
     {"module": "numpy", "package": "numpy"},
@@ -248,6 +250,87 @@ def _sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def _frozen() -> bool:
+    """PyInstaller 打包后 sys.executable 是后端二进制本身，既不能跑 pip 也不能 -c。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def _wheel_member_target(filename: str, target_dir: str) -> str:
+    """wheel 内文件 -> --target 安装后的路径（纯解压，不依赖 pip）。
+
+    大多数轮子是「包名/文件」；少数带 <name>-<ver>.data/<scheme>/...，按 pip 的 scheme 映射。
+    """
+    parts = [part for part in str(filename or "").replace("\\", "/").split("/") if part not in ("", ".")]
+    if not parts or parts[0] == "__MACOSX":
+        return ""
+    if parts[0].endswith(".data") and len(parts) >= 3:
+        scheme, rest = parts[1], parts[2:]
+        if scheme in ("purelib", "platlib", "data"):
+            base = target_dir
+        elif scheme == "scripts":
+            base = os.path.join(target_dir, "bin")
+        elif scheme == "headers":
+            base = os.path.join(target_dir, "include")
+        else:
+            return ""
+    else:
+        rest = parts
+        base = target_dir
+    if not rest:
+        return ""
+    dest = os.path.normpath(os.path.join(base, *rest))
+    root = os.path.normpath(target_dir)
+    if dest != root and not dest.startswith(root + os.sep):
+        raise RuntimeError("组件包内容越界：%s" % filename)
+    return dest
+
+
+def _extract_wheels(wheels, target_dir: str) -> int:
+    """把 wheel 直接解压到 target_dir（等价于 pip install --no-deps --target）。
+
+    为什么不用 pip：PyInstaller 二进制里没有 pip，sys.executable 也不是解释器；
+    这四个库都是普通 wheel（没有安装钩子/编译步骤），解压即可用。
+    """
+    count = 0
+    for wheel in wheels:
+        with zipfile.ZipFile(wheel) as archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                dest = _wheel_member_target(info.filename, target_dir)
+                if not dest:
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with archive.open(info) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                mode = (info.external_attr >> 16) & 0o777
+                if mode:
+                    try:
+                        os.chmod(dest, mode)
+                    except OSError:
+                        pass
+                count += 1
+    return count
+
+
+def _forget_modules(modules) -> None:
+    """导入失败后清掉半加载的模块，用户重试时不会被残留状态卡住。"""
+    for name in list(sys.modules):
+        if any(name == module or name.startswith(module + ".") for module in modules):
+            sys.modules.pop(name, None)
+
+
+def _verify_imports_inprocess(modules) -> dict:
+    """二进制模式下在同一个进程里真的 import 一次（替代 python -c 子进程）。"""
+    bad = {}
+    for name in modules:
+        try:
+            importlib.import_module(name)
+        except Exception as err:  # noqa: BLE001 - 失败原因要给用户看
+            bad[name] = type(err).__name__ + ": " + str(err)[:160]
+    return bad
+
+
 def _verify_imports(target_dir: str, modules) -> dict:
     code = (
         "import importlib, json\n"
@@ -294,21 +377,35 @@ def _install_worker(manifest: dict, sources: dict) -> None:
                 message="正在下载 %s %s" % (item.get("package"), item.get("version")),
             )
             wheels.append(_download(item, download_dir, sources, progress))
-        _set_state(state="installing", percent=95, message="正在安装 AI 组件…", current="pip install")
-        env = os.environ.copy()
-        env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
-        env["PIP_NO_INPUT"] = "1"
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--upgrade",
-             "--disable-pip-version-check", "--no-warn-script-location", "--target", target] + wheels,
-            capture_output=True, text=True, timeout=1800, env=env,
-        )
-        if result.returncode != 0:
-            tail = ((result.stdout or "") + (result.stderr or "")).strip().splitlines()[-12:]
-            raise RuntimeError("安装 AI 组件失败：%s" % " / ".join(tail))
-        add_to_sys_path()
-        bad = _verify_imports(target, [item["module"] for item in MODULES])
+        if _frozen():
+            # 二进制里没有 pip：四个库都是普通 wheel，直接解压到 --target 等价位置。
+            _set_state(state="installing", percent=95, message="正在安装 AI 组件…", current="解压组件")
+            try:
+                _extract_wheels(wheels, target)
+                add_to_sys_path()
+                bad = _verify_imports_inprocess([item["module"] for item in MODULES])
+            except Exception:
+                shutil.rmtree(target, ignore_errors=True)
+                raise
+        else:
+            _set_state(state="installing", percent=95, message="正在安装 AI 组件…", current="pip install")
+            env = os.environ.copy()
+            env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+            env["PIP_NO_INPUT"] = "1"
+            result = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--upgrade",
+                 "--disable-pip-version-check", "--no-warn-script-location", "--target", target] + wheels,
+                capture_output=True, text=True, timeout=1800, env=env,
+            )
+            if result.returncode != 0:
+                tail = ((result.stdout or "") + (result.stderr or "")).strip().splitlines()[-12:]
+                raise RuntimeError("安装 AI 组件失败：%s" % " / ".join(tail))
+            add_to_sys_path()
+            bad = _verify_imports(target, [item["module"] for item in MODULES])
         if bad:
+            if _frozen():
+                shutil.rmtree(target, ignore_errors=True)
+                _forget_modules([item["module"] for item in MODULES])
             raise RuntimeError("组件装好了但导入失败：%s" % json.dumps(bad, ensure_ascii=False))
         shutil.rmtree(download_dir, ignore_errors=True)
         _set_state(state="done", percent=100, message="AI 组件已就绪", current="",

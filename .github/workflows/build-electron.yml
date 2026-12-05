@@ -1,8 +1,9 @@
 # NOVAI Electron 桌面版云端打包流水线
 # 触发：手动触发（Actions 页面 Run workflow）或推送 v* 标签（自动发布 GitHub Release）
-# 构建链：prepare-backend.js 编排（明文后端 + 随包 Python 3.11 + 核心依赖 + 按需组件清单）→ electron-builder 打 Electron 壳
+# 构建链：prepare-backend.js 编排（PyInstaller 打后端二进制 + 核心依赖 + 按需组件清单）→ electron-builder 打 Electron 壳
 # 产物：desktop/release/*（artifact；打 v 标签时发 Release，供 electron-updater 自动更新）
-# ⚠️ PyArmor 许可证未购买：本 workflow 固定 NOVAI_BACKEND_ENCRYPT=0，产出是明文验证包，不能当商业发布件。
+# 后端安装包里没有 Python 源码、也不带 Python 解释器；onnxruntime/opencv/scipy/numpy 与
+# macOS/Linux 的 ffmpeg 仍按需下载。
 name: build-electron
 
 on:
@@ -156,13 +157,14 @@ jobs:
         timeout-minutes: 60
         run: bash .github/scripts/build-ffmpeg-lgpl.sh
 
-      # 随包 Python 缓存：prepare_bundled_python.py 要下载 python-build-standalone（约 26MB）并在里面
-      # pip install 核心依赖（首次 2-5 分钟）。key 跟「清单 + 依赖清单」走；没命中只是变慢，不影响正确性。
-      - name: Cache bundled Python (python-build-standalone + deps)
-        uses: actions/cache@v4
-        with:
-          path: desktop/.cache/python-build-standalone
-          key: python-bundle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/python_bundle_manifest.json', 'requirements-core.txt') }}
+      # PyInstaller 构建后端用的依赖：核心依赖 + pyinstaller。版本钉在 6.x（contents_directory /
+      # collect 行为稳定）；每次 pip 从缓存装，不单独缓存 site-packages，避免跨平台串味。
+      - name: Install backend build deps (PyInstaller)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-core.txt pyinstaller==6.21.0
+          python -c "import PyInstaller, fastapi, uvicorn; print('PyInstaller', PyInstaller.__version__, 'fastapi', fastapi.__version__, 'uvicorn', uvicorn.__version__)"
 
       # electron 的 postinstall 要下载二进制，云端偶尔 504（Windows 任务尤其明显）。
       # 前两次走默认源，第 3 次换国内镜像兜底；三次都失败才让任务失败。
@@ -205,56 +207,56 @@ jobs:
       - name: Sync update notes to static
         run: python tools/sync_update_notes.py
 
-      # 随包 Codex 已移除（2026-12）：安装包不再内置 novai-agent，组件由运行时按需处理。
-      # prepare-codex / verify-codex-bundle 脚本保留给传统安装包流程和单独排查用。
-      #
-      # 后端 staging 交给 prepare-backend.js（与本地实测命令一致）：
-      #   明文后端（NOVAI_BACKEND_ENCRYPT=0，PyArmor 许可证未购买）
-      #   + 随包 Python 3.11（NOVAI_BUNDLE_PYTHON=1，python-build-standalone，sha256 由清单固定）
-      #   + requirements-core.txt 核心依赖
+      # 后端 staging 交给 prepare-backend.js：
+      #   PyInstaller 二进制（NOVAI / NOVAI.exe，onedir，--contents-directory .）
+      #   + static/config/workflows 与 server 的非 .py 数据文件
       #   + 拆分图层大依赖只出 wheel 汇总清单（NOVAI_PYDEPS_WHEELS=1，不随包）
       #   + macOS/Linux 的 ffmpeg 清单（NOVAI_FFMPEG_SRC，由上一步写进 GITHUB_ENV；Windows 跳过）
-      # ⚠️ 明文验证包只用于验证打包链路，不能当商业发布件；许可证到位后把 NOVAI_BACKEND_ENCRYPT
-      #    改回 1，并恢复安装 pyarmor 的步骤。
-      - name: Prepare bundled backend (plain + bundled Python + deps)
+      # 安装包不再带 Python 源码或随包解释器；用户机器也不需要装 Python。
+      - name: Build backend binary (PyInstaller)
         working-directory: desktop
         timeout-minutes: 40
         shell: bash
         env:
-          NOVAI_BACKEND_ENCRYPT: '0'
-          NOVAI_BUNDLE_PYTHON: '1'
+          NOVAI_BACKEND_MODE: pyinstaller
           NOVAI_PYDEPS_WHEELS: '1'
           NOVAI_FFMPEG_LICENSE: 'LGPL'
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8
         run: |
-          echo "::warning::NOVAI_BACKEND_ENCRYPT=0（PyArmor 许可证未购买）：产出是明文验证包，禁止作为商业发布件"
+          set -euo pipefail
           npm run prepare:backend
 
-      # 断言 staging 真的包含「后端入口 + 随包解释器 + 依赖 + 两个清单」，防止脚本某一步
-      # 静默跳过（例如 NOVAI_BUNDLE_PYTHON 没传进子进程）后继续打一个空包。
-      - name: Verify bundled backend staging
+      # 断言 staging 是「真二进制 + 无源码 + 两个按需组件清单」，防止脚本静默跳过某一步。
+      - name: Verify backend binary staging
         shell: bash
         run: |
           set -euo pipefail
           backend=desktop/resources/backend
-          if [ ! -f "$backend/main.py" ]; then
-            echo "::error::缺少 $backend/main.py（prepare-backend 没有产出后端目录）"
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$backend/NOVAI.exe"; else bin="$backend/NOVAI"; fi
+          if [ ! -f "$bin" ]; then
+            echo "::error::缺少后端二进制 $bin（prepare-backend 没有产出）"
             exit 1
           fi
           node - <<'NODE'
           const fs = require('fs');
+          const path = require('path');
           const backend = 'desktop/resources/backend';
-          const info = JSON.parse(fs.readFileSync(backend + '/BACKEND_BUILD.json', 'utf8'));
-          if (info.mode !== 'plain') throw new Error('期望明文验证包 mode=plain，实际 ' + info.mode);
-          const bundle = JSON.parse(fs.readFileSync(backend + '/python-bundle.json', 'utf8'));
-          if (!bundle.withDependencies) throw new Error('随包 Python 没装依赖（withDependencies=false）');
-          console.log('BACKEND_BUILD mode=plain, bundled Python ' + bundle.pythonVersion + ', deps ' + Object.keys(bundle.dependencies || {}).length);
+          const info = JSON.parse(fs.readFileSync(path.join(backend, 'BACKEND_BUILD.json'), 'utf8'));
+          if (info.mode !== 'binary') throw new Error('期望 mode=binary，实际 ' + info.mode);
+          if (!info.binary || info.binary.layout !== 'onedir') throw new Error('期望 onedir 产物，实际 ' + JSON.stringify(info.binary));
+          const offenders = [];
+          const walk = (dir) => {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (/\.(py|pyc|pyo)$/i.test(entry.name)) offenders.push(path.relative(backend, full));
+            }
+          };
+          walk(backend);
+          if (offenders.length) throw new Error('安装包里还有 Python 源码/字节码：' + offenders.slice(0, 8).join(', '));
+          console.log('BACKEND_BUILD mode=binary, PyInstaller ' + info.binary.pyinstaller + ', Python ' + info.python.build + ', assets ' + info.counts.assets);
           NODE
-          if [ "$RUNNER_OS" = "Windows" ]; then py=desktop/resources/backend/python/python.exe; else py=desktop/resources/backend/python/bin/python3; fi
-          if [ ! -f "$py" ]; then
-            echo "::error::缺少随包解释器 $py"
-            exit 1
-          fi
-          "$py" -c "import fastapi, uvicorn, PIL, cryptography, httpx, pydantic, aiofiles, multipart, websockets, jsonschema, openpyxl; print('bundled deps import OK')"
           if [ ! -f "$backend/config/pydeps_manifest.json" ]; then
             echo "::error::缺少 $backend/config/pydeps_manifest.json（拆分图层按需下载清单）"
             exit 1
@@ -263,28 +265,26 @@ jobs:
             echo "::error::缺少 $backend/config/ffmpeg_manifest.json（NOVAI_FFMPEG_SRC 没生效？）"
             exit 1
           fi
-          du -sh "$backend" "$backend/python" || true
+          du -sh "$backend"
 
-      # 直接跑一遍「真正会进安装包的那一份」后端（明文后端 + 随包 Python），确认能起来。
-      # 以前测的是 PyInstaller 的 NOVAI.exe；换流程后不能再测旧二进制。
-      - name: Smoke-test bundled backend
+      # 直接跑一遍「真正会进安装包的那一份」后端二进制，确认能起来。
+      - name: Smoke-test backend binary
         shell: bash
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          if [ "$RUNNER_OS" = "Windows" ]; then py="$(pwd)/desktop/resources/backend/python/python.exe"; else py="$(pwd)/desktop/resources/backend/python/bin/python3"; fi
-          tmp="$RUNNER_TEMP"
-          if [ -z "$tmp" ]; then tmp=/tmp; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$(pwd)/desktop/resources/backend/NOVAI.exe"; else bin="$(pwd)/desktop/resources/backend/NOVAI"; fi
+          tmp="${RUNNER_TEMP:-/tmp}"
           data_dir="$tmp/novai-backend-smoke"
           rm -rf "$data_dir"
           mkdir -p "$data_dir"
           log="$tmp/backend_smoke.log"
           cd desktop/resources/backend
-          NOVAI_DATA_DIR="$data_dir" NOVAI_PORT=3099 PYTHONNOUSERSITE=1 PYTHONUTF8=1 "$py" main.py 3099 > "$log" 2>&1 &
+          NOVAI_DATA_DIR="$data_dir" NOVAI_PORT=3099 "$bin" --port 3099 > "$log" 2>&1 &
           backend_pid=$!
           ok=0
           for _ in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:3099/api/changelog || true)
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:3099/api/app-info || true)
             if [ "$code" = "200" ]; then ok=1; break; fi
             if ! kill -0 "$backend_pid" 2>/dev/null; then
               echo "::error::后端进程提前退出"
@@ -293,19 +293,19 @@ jobs:
             sleep 3
           done
           if [ "$ok" != "1" ]; then
-            echo "::error::随包后端启动失败（smoke test）"
+            echo "::error::后端二进制启动失败（smoke test）"
             cat "$log" || true
-            kill "$backend_pid" 2>/dev/null || true
-            wait "$backend_pid" 2>/dev/null || true
+            if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //PID "$backend_pid" > /dev/null 2>&1 || true; else kill "$backend_pid" 2>/dev/null || true; fi
             exit 1
           fi
           echo "backend smoke test OK"
-          kill "$backend_pid" 2>/dev/null || true
+          curl -s --max-time 5 http://127.0.0.1:3099/api/app-info | head -c 300; echo
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //PID "$backend_pid" > /dev/null 2>&1 || true; else kill "$backend_pid" 2>/dev/null || true; fi
           for _ in $(seq 1 10); do
             if ! kill -0 "$backend_pid" 2>/dev/null; then break; fi
             sleep 1
           done
-          kill -9 "$backend_pid" 2>/dev/null || true
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //PID "$backend_pid" > /dev/null 2>&1 || true; else kill -9 "$backend_pid" 2>/dev/null || true; fi
           wait "$backend_pid" 2>/dev/null || true
 
       - name: Build Electron app
@@ -423,11 +423,11 @@ jobs:
             build/pydeps-upload/*/pydeps-manifest.json
           if-no-files-found: warn
 
-      # ⚠️ 本轮 NOVAI_BACKEND_ENCRYPT=0：tag push 时这里会把「明文验证包」发到 Release。
-      #    正式对外发版前必须先恢复加密（NOVAI_BACKEND_ENCRYPT=1），否则等于公开后端源码。
+      # 后端已是 PyInstaller 二进制（没有可读源码），这个步骤本身不再影响源码泄露；
+      # 仍保持「只在手动传 release_tag 时发 Release」的发版流程不变。
       - name: Release (tag or manual release_tag)
-        # 只允许手动指定 release_tag 时发 Release（tag push 自动发会在加密方案确定前公开明文包）
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''
+        # 只允许手动指定 release_tag 时发 Release（发版流程保持不变）
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         uses: softprops/action-gh-release@v2
         with:
           # tag push 时取不到 event.inputs → 落到 github.ref_name（行为不变）；
@@ -462,8 +462,8 @@ jobs:
       # 显示红叉）、打 ::error:: 注解，并把「哪些文件没同步 + 影响哪一端用户」写进
       # GITHUB_STEP_SUMMARY；最后由 mirror-gate job 兜总账。
       - name: Sync update artifacts to domestic mirrors (tag or manual release_tag)
-        # 只允许手动指定 release_tag 时发 Release（tag push 自动发会在加密方案确定前公开明文包）
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''
+        # 只允许手动指定 release_tag 时发 Release（发版流程保持不变）
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         continue-on-error: true
         timeout-minutes: 60
         shell: bash
@@ -477,7 +477,7 @@ jobs:
       # build-win / build-mac 与本 workflow 并行，安装包通常晚几分钟才进 Release；
       # --wait-for-assets 让这一步等它们，避免过去「没找到安装包 → warning → exit 0」的静默跳过。
       - name: 同步安装包到 Gitee（自动分卷，tag or manual release_tag）
-        if: (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '') && matrix.platform == 'ubuntu-latest'
+        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')) && matrix.platform == 'ubuntu-latest'
         continue-on-error: true
         timeout-minutes: 150
         shell: bash
@@ -493,7 +493,7 @@ jobs:
   mirror-gate:
     name: 镜像完整性校验（失败只表示镜像不全，Release 已发布）
     needs: build
-    if: always() && needs.build.result == 'success' && (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+    if: always() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

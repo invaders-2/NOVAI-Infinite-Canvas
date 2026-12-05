@@ -5364,6 +5364,14 @@ def _agent_component_missing_summary() -> str:
 
 @app.post("/api/update-from-github")
 def update_from_github(req: UpdateRequest = UpdateRequest()):
+    # 安装版是 PyInstaller 整包替换（Electron 更新流程）：这里再往安装目录写源码/静态文件
+    # 只会把只读的 .app 写坏。桌面端本来就不走这个接口（web/src/lib/update.js），浏览器版照旧。
+    if getattr(sys, "frozen", False):
+        raise HTTPException(
+            status_code=409,
+            detail="这是安装版的内置后端，不支持后端源码热更新：请在客户端设置里检查更新，"
+                   "由安装包整体替换（失败会自动回滚）。",
+        )
     if not UPDATE_LOCK.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="正在更新中，请稍后再试")
     staging_root = ""
@@ -5609,6 +5617,12 @@ class RollbackRequest(BaseModel):
 
 @app.post("/api/update-rollback")
 def rollback_update(req: RollbackRequest):
+    if getattr(sys, "frozen", False):
+        raise HTTPException(
+            status_code=409,
+            detail="这是安装版的内置后端，没有源码更新备份可回滚：更新回滚由客户端完成"
+                   "（新版起不来时会自动回滚到上一个安装包）。",
+        )
     if not req.name:
         raise HTTPException(status_code=400, detail="缺少备份名称")
     if not UPDATE_LOCK.acquire(blocking=False):

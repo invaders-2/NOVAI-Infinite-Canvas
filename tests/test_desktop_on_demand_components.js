@@ -3,7 +3,7 @@
  * 随包 Python / 按需大依赖 / on-demand ffmpeg 的接线回归（零依赖）。
  *
  * 背景：安装包从「用户自己装 Python + 大依赖 + ffmpeg」改成：
- *   · 随包固定版本 Python（python-build-standalone 3.11）+ 核心依赖；
+ *   · 后端用 PyInstaller 打成二进制（不含源码，用户机器不需要 Python）；
  *   · onnxruntime / cv2 / scipy / numpy 第一次用拆分图层时按清单下载到 <数据目录>/pydeps；
  *   · macOS/Linux 的 ffmpeg 第一次用时按清单下载到 <数据目录>/bin/ffmpeg；
  *   · Windows 的 ffmpeg / 随包 Codex 策略不变（Codex 已移除）。
@@ -38,7 +38,8 @@ for (const name of ['onnxruntime', 'opencv-python-headless', 'scipy', 'numpy']) 
 for (const name of ['onnxruntime', 'opencv-python-headless', 'scipy']) {
     ok(full.indexOf(name) >= 0, 'requirements.txt（开发用）仍保留 ' + name);
 }
-ok(exists('tools/prepare_bundled_python.py') && exists('tools/prepare_pydeps_wheels.py'), '两个构建脚本都在');
+ok(exists('tools/build_backend_binary.py') && exists('tools/prepare_pydeps_wheels.py'), '二进制构建与大依赖汇总脚本都在');
+ok(exists('tools/prepare_bundled_python.py'), '旧流程（pyarmor + 随包 Python）脚本仍在');
 
 console.log('[2] 后端：按需下载模块与接口');
 const pydeps = readText('server/pydeps.py');
@@ -61,15 +62,17 @@ ok(mainPy.indexOf('server.routes.pydeps') >= 0 && mainPy.indexOf('server.routes.
 
 console.log('[3] 构建：prepare-backend 接线');
 const prep = readText('desktop/scripts/prepare-backend.js');
-ok(/prepare_bundled_python\.py/.test(prep), '构建会准备随包 Python');
+ok(/build_backend_binary\.py/.test(prep), '默认构建会打 PyInstaller 二进制');
+ok(/prepare_bundled_python\.py/.test(prep), 'pyarmor 旧流程仍可准备随包 Python');
 ok(/prepare_pydeps_wheels\.py/.test(prep), '构建会汇总拆分大依赖 wheel');
 ok(/NOVAI_PYDEPS_WHEELS/.test(prep), '有跳过 wheel 汇总的开关');
 ok(/NOVAI_FFMPEG_SRC/.test(prep), 'ffmpeg 清单需要 NOVAI_FFMPEG_SRC');
 ok(/NOVAI_FFMPEG_SRC/.test(prep) && /没设 NOVAI_FFMPEG_SRC/.test(prep), '没配 ffmpeg 源时告警而不是假装成功');
 
-console.log('[4] main.js：随包 Python 优先 + 环境隔离');
+console.log('[4] main.js：二进制优先 + 旧流程 Python 回退');
 const mainJs = readText('desktop/main.js');
-ok(mainJs.indexOf("path.join(cwd, 'python', win ? 'python.exe' : 'bin/python3')") >= 0, '优先用 resources/backend/python');
+ok(mainJs.indexOf('resolveBackendBinary') >= 0, '优先启动 Resources/backend 二进制');
+ok(mainJs.indexOf("path.join(cwd, 'python', win ? 'python.exe' : 'bin/python3')") >= 0, '旧流程仍用 resources/backend/python');
 ok(mainJs.indexOf('PYTHONNOUSERSITE') >= 0, '随包 Python 屏蔽用户 site-packages');
 
 console.log('[5] 前端：拆分 / ffmpeg 的询问弹层');

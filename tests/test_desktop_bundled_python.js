@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /*
- * 桌面端「随包 Python」接线回归测试（零依赖）。
+ * 桌面端「随包 Python」接线回归测试（零依赖）——只覆盖旧流程 NOVAI_BACKEND_MODE=pyarmor。
  *
- * 背景：安装包改用 PyArmor 加密后端后，运行时要绑定固定的 CPython 次版本；用户机器可能
- * 没装 Python 或版本不符。方案是把 python-build-standalone 的固定版本 + requirements
- * 依赖装进 resources/backend/python，main.js 优先用它，开发态继续用系统 Python。
+ * 背景：商业包默认已改为 PyInstaller 二进制（见 test_desktop_backend_binary.js）；这里保留
+ * PyArmor 旧流程的回归：运行时绑定固定 CPython 次版本，用 python-build-standalone +
+ * requirements 装进 resources/backend/python，main.js 在 pyarmor 产物里优先用它，
+ * 开发态 / 二进制模式仍用系统 Python 或二进制本身。
  *
- * 这个测试盯住：清单/版本/sha256 不被写错、prepare-backend 默认在加密包带随包 Python、
+ * 这个测试盯住：清单/版本/sha256 不被写错、prepare-backend 在 pyarmor 模式仍带随包 Python、
  * main.js 的查找顺序与 PYTHONNOUSERSITE 等环境清理不被删掉。
  */
 'use strict';
@@ -57,7 +58,7 @@ ok(/python-build-standalone|缓存命中/.test(py), '有下载缓存逻辑');
 ok(py.indexOf('python/bin/python3') >= 0 && py.indexOf('python/python.exe') >= 0, 'macOS/Linux 与 Windows 的解释器路径都覆盖');
 ok(/backend_dir \/ "main\.py"/.test(py) || /main\.py/.test(py), '会检查目标目录确实是后端目录');
 
-console.log('[3] prepare-backend.js：加密包默认带随包 Python');
+console.log('[3] prepare-backend.js：pyarmor 旧流程默认带随包 Python');
 const prep = readText('desktop/scripts/prepare-backend.js');
 ok(/NOVAI_BUNDLE_PYTHON/.test(prep), '读 NOVAI_BUNDLE_PYTHON 开关');
 ok(/truthy\(process\.env\.NOVAI_BUNDLE_PYTHON,\s*encrypt\)/.test(prep), '默认跟随加密模式（加密包默认带）');

@@ -200,9 +200,16 @@ def normalize_args(args: Any) -> List[str]:
 
 def _interpreter(kind: str) -> List[str]:
     if kind == "python":
-        exe = sys.executable or shutil.which("python3") or shutil.which("python")
+        # PyInstaller 打包后 sys.executable 是后端二进制本身，拿它跑脚本只会再起一个后端
+        # （端口冲突、输出也不是脚本结果）。这里改用本机 Python；没有就明确报错。
+        exe = "" if getattr(sys, "frozen", False) else sys.executable
+        exe = exe or shutil.which("python3") or shutil.which("python") or ""
         if not exe:
-            raise ScriptError("本机没有可用的 Python，无法运行 .py 脚本", code="interpreter_missing", status_code=424)
+            raise ScriptError(
+                "这是安装版，后端没有内置 Python，无法运行技能里的 .py 脚本："
+                "请改用 .js（需 Node.js）或 .sh 脚本，或安装 Python 3 后重试",
+                code="interpreter_missing", status_code=424,
+            )
         return [exe, "-X", "utf8"]
     if kind == "bash":
         exe = shutil.which("bash") or ("/bin/bash" if os.path.exists("/bin/bash") else "")

@@ -52,7 +52,8 @@ ok(exists('tools/verify_backend_staging.py'), 'tools/verify_backend_staging.py �
 ok(exists('desktop/scripts/prepare-backend.js'), 'desktop/scripts/prepare-backend.js 存在');
 const prepJs = readText('desktop/scripts/prepare-backend.js');
 ok(/NOVAI_BACKEND_ENCRYPT/.test(prepJs), 'prepare-backend.js 读 NOVAI_BACKEND_ENCRYPT 开关');
-ok(/truthy\(process\.env\.NOVAI_BACKEND_ENCRYPT,\s*true\)/.test(prepJs), 'NOVAI_BACKEND_ENCRYPT 默认开启（默认加密）');
+ok(/return 'pyinstaller'/.test(prepJs), '未指定模式时默认 PyInstaller（无源码、免 Python）');
+ok(/truthy\(legacy,\s*true\)/.test(prepJs), 'NOVAI_BACKEND_ENCRYPT=1/0 仍映射到 pyarmor/plain 旧流程');
 ok(/--plain/.test(prepJs), '关掉加密时走 --plain（不加密暂存，仅内部测试/开源构建）');
 ok(/assertNoPlaintextPython/.test(prepJs), '加密模式下有「产物不许有明文 .py」的兜底自检');
 const toolPy = readText('tools/encrypt_backend.py');

@@ -130,7 +130,9 @@ function resolveBackendBinary() {
     if (!base) return null;
     for (const name of binNames) {
       const p = path.join(base, name);
-      if (fs.existsSync(p)) return p;
+      try {
+        if (fs.statSync(p).isFile()) return p;
+      } catch (_) {}
     }
   }
   return null;
@@ -629,7 +631,17 @@ function startBackend(port) {
 
     if (binary) {
       const cwd = path.dirname(binary);
-      backendProc = spawn(binary, ['--port', String(port)], { cwd, env: backendEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      if (buildInfo && buildInfo.info && buildInfo.info.mode === 'binary') {
+        clog('boot', '后端形态: PyInstaller 二进制（不含 Python 源码，不需要本机 Python）'
+          + (buildInfo.info.binary && buildInfo.info.binary.layout ? '，layout=' + buildInfo.info.binary.layout : ''));
+      }
+      backendProc = spawn(binary, ['--port', String(port)], {
+        cwd,
+        env: backendEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // Windows 上 PyInstaller 是 console 子系统：不隐藏会闪一个黑窗。
+        windowsHide: process.platform === 'win32',
+      });
       backendProc.stdout.on('data', logBackend);
       backendProc.stderr.on('data', logBackend);
       backendProc.on('exit', (code, signal) => {
