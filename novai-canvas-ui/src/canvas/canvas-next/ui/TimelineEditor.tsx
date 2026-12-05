@@ -75,15 +75,68 @@ const isFfmpegMissing = (err: unknown) => {
   const msg = err instanceof Error ? err.message : String(err || "");
   return msg.includes("FFMPEG_MISSING") || msg.includes(FFMPEG_MISSING_MESSAGE);
 };
-/** 本机没有 ffmpeg：用现成的居中弹层给两条路（换浏览器录制 / 知道了），不只弹一行 toast 就结束 */
-const ffmpegMissingModal = (onWebm: () => void) => openModal((close) => (
+/** ffmpeg 组件按需下载（macOS/Linux 不随包）：确认 → 轮询进度 → 装完自动重试原来的导出。 */
+function FfmpegDownload({ close, onWebm, onRetry }: { close: () => void; onWebm: () => void; onRetry: () => void }) {
+  const [info, setInfo] = useState<{ total_mb?: number; sources_ready?: boolean } | null>(null);
+  const [phase, setPhase] = useState<"ask" | "downloading" | "error">("ask");
+  const [percent, setPercent] = useState(0);
+  const [error, setError] = useState("");
+  const timer = useRef<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/media/ffmpeg", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data) => { if (alive) setInfo(data); })
+      .catch(() => { if (alive) setInfo({}); });
+    return () => { alive = false; if (timer.current !== null) window.clearInterval(timer.current); };
+  }, []);
+  const start = async () => {
+    setPhase("downloading");
+    setError("");
+    try {
+      const res = await fetch("/api/media/ffmpeg/install", { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || body.ok === false) throw new Error(body.message || "下载失败");
+    } catch (err) {
+      setPhase("error");
+      setError(err instanceof Error ? err.message : "下载失败");
+      return;
+    }
+    timer.current = window.setInterval(async () => {
+      try {
+        const s = await (await fetch("/api/media/ffmpeg/status", { cache: "no-store" })).json();
+        setPercent(Number(s.percent) || 0);
+        if (s.state === "done") {
+          if (timer.current !== null) { window.clearInterval(timer.current); timer.current = null; }
+          close();
+          onRetry();
+        } else if (s.state === "error") {
+          if (timer.current !== null) { window.clearInterval(timer.current); timer.current = null; }
+          setPhase("error");
+          setError(String(s.message || s.error || "下载失败"));
+        }
+      } catch { /* 轮询失败不影响状态，下一轮再试 */ }
+    }, 800);
+  };
+  const size = Math.max(1, Math.round(Number(info?.total_mb) || 0));
+  return (
+    <>
+      <p>{phase === "error" ? error : phase === "downloading" ? ("正在下载 ffmpeg 组件… " + percent + "%") : info ? ("安装包不再内置 ffmpeg：下载约 " + size + " MB 的组件后就能在本机合成 MP4（只下载一次）。") : "正在检查 ffmpeg 组件…"}</p>
+      {phase === "downloading" ? <div className="sdep-bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i style={{ width: percent + "%" }} /></div> : null}
+      {info && info.sources_ready === false ? <p className="sdep-err">当前安装包没有配置 ffmpeg 下载源，暂时不能下载。</p> : null}
+      <div className="fd-foot">
+        <button className="btn" data-ffmpeg-dismiss onClick={close}>稍后</button>
+        <button className="btn" data-ffmpeg-webm onClick={() => { close(); onWebm(); }}>改用浏览器录制（WebM）</button>
+        <button className="btn solid" data-ffmpeg-install disabled={phase === "downloading" || (info != null && info.sources_ready === false)} onClick={start}>{phase === "error" ? "重试下载" : "下载组件"}</button>
+      </div>
+    </>
+  );
+}
+/** 本机没有 ffmpeg：弹窗询问是否下载组件（也可改用浏览器录制），装完自动重试 */
+const ffmpegMissingModal = (onWebm: () => void, onRetry: () => void) => openModal((close) => (
   <div className="folder-dialog" data-ffmpeg-missing>
     <div className="fd-head"><b>本机缺少 ffmpeg</b><button className="ib" aria-label="关闭" onClick={close}><Icon name="x" size="s" /></button></div>
-    <p>{FFMPEG_MISSING_MESSAGE}</p>
-    <div className="fd-foot">
-      <button className="btn" data-ffmpeg-dismiss onClick={close}>知道了</button>
-      <button className="btn solid" data-ffmpeg-webm onClick={() => { close(); onWebm(); }}>改用浏览器录制（WebM）</button>
-    </div>
+    <FfmpegDownload close={close} onWebm={onWebm} onRetry={onRetry} />
   </div>
 ), "folder-dialog-modal");
 type Drag = { id: string; ids: Set<string>; mode: "move" | "l" | "r" | "roll" | "slip" | "slide"; dt: number; snap: number | null };
@@ -1116,7 +1169,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
       }
       await recordCanvasWebM();
     } catch (err) {
-      if (isFfmpegMissing(err)) { ffmpegMissingModal(() => void recordCanvasWebM()); return; }
+      if (isFfmpegMissing(err)) { ffmpegMissingModal(() => void recordCanvasWebM(), () => void exportToCanvas()); return; }
       store.toast("导出失败：" + (err instanceof Error ? err.message : "未知错误"), 6000);
     }
     finally { setBusy(null); }
@@ -1147,7 +1200,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
         downloadTimelineBlob(blob, novaiName("webm")); store.toast("已导出 WebM");
       }
     } catch (err) {
-      if (isFfmpegMissing(err)) { ffmpegMissingModal(() => void exportIt("webm")); return; }
+      if (isFfmpegMissing(err)) { ffmpegMissingModal(() => void exportIt("webm"), () => void exportIt(fmtKind, preset)); return; }
       store.toast("导出失败：" + (err instanceof Error ? err.message : "未知错误"), 6000);
     }
     finally { setBusy(null); }

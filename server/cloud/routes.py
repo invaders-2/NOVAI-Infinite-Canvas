@@ -5,6 +5,10 @@
     POST /api/cloud/email/send   {email}
     POST /api/cloud/email/verify {email, code}      成功后保存令牌并自动切到积分模式
     GET  /api/cloud/me                              → {logged_in, email, balance, mode}
+    GET  /api/cloud/profile                         → 网关云端资料 {profile: {...}}
+    PUT  /api/cloud/profile {nickname, avatar}      → 同结构
+    GET  /api/cloud/server                          → 当前网关地址 / 默认地址 / 是否自定义
+    PUT  /api/cloud/server  {base_url}              保存自定义网关，并清掉旧令牌要求重新登录
     GET  /api/cloud/transactions?limit=
     GET  /api/cloud/charges?limit=
     GET  /api/cloud/quote?kind=&model=&...
@@ -46,6 +50,15 @@ class VerifyRequest(BaseModel):
 
 class ModeRequest(BaseModel):
     mode: str = ""
+
+
+class ProfileRequest(BaseModel):
+    nickname: str = ""
+    avatar: str = ""
+
+
+class ServerRequest(BaseModel):
+    base_url: str = ""
 
 
 class RechargeRequest(BaseModel):
@@ -225,6 +238,75 @@ async def cloud_me():
     }
 
 
+MAX_NICKNAME = 40
+MAX_AVATAR_CHARS = 4 * 1024 * 1024
+
+
+def _clean_nickname(value: Any) -> str:
+    name = str(value or "").strip()
+    if not name:
+        raise CloudError(400, "invalid_nickname", "昵称不能为空")
+    if len(name) > MAX_NICKNAME:
+        raise CloudError(400, "invalid_nickname", "昵称最多 %d 个字" % MAX_NICKNAME)
+    return name
+
+
+def _clean_avatar(value: Any) -> str:
+    avatar = str(value or "")
+    if len(avatar) > MAX_AVATAR_CHARS:
+        raise CloudError(400, "avatar_too_large", "头像太大了，请换一张小一点的")
+    return avatar
+
+
+def _profile_body(data: Dict[str, Any]) -> Dict[str, Any]:
+    """网关契约是 {profile: {...}}；兼容直接回资料字段的旧网关。"""
+    profile = data.get("profile") if isinstance(data, dict) else None
+    if not isinstance(profile, dict):
+        keys = ("user_id", "nickname", "avatar", "updated_at")
+        if isinstance(data, dict) and any(key in data for key in keys):
+            profile = data
+        else:
+            raise CloudError(502, "cloud_bad_response", "云服务没有返回资料，请重试")
+    return {"profile": profile}
+
+
+@router.get("/profile")
+async def cloud_profile():
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        data = await client.profile(account.token())
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("profile")
+        return _fail(error)
+    try:
+        return _profile_body(data)
+    except CloudError as error:
+        return _fail(error)
+
+
+@router.put("/profile")
+async def cloud_update_profile(payload: ProfileRequest):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        nickname = _clean_nickname(payload.nickname)
+        avatar = _clean_avatar(payload.avatar)
+    except CloudError as error:
+        return _fail(error)
+    try:
+        data = await client.update_profile(account.token(), nickname, avatar)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("profile")
+        return _fail(error)
+    try:
+        return _profile_body(data)
+    except CloudError as error:
+        return _fail(error)
+
+
 @router.get("/transactions")
 async def cloud_transactions(limit: int = client.DEFAULT_LIMIT):
     if not account.token():
@@ -382,3 +464,29 @@ async def cloud_set_mode(payload: ModeRequest):
     except (OSError, ValueError) as exc:
         return _fail(CloudError(500, "cloud_save_failed", "保存模式失败：%s" % exc))
     return {"mode": account.mode()}
+
+
+@router.get("/server")
+async def cloud_server():
+    return {
+        "base_url": account.gateway_base_url(),
+        "default": account.DEFAULT_BASE_URL,
+        "custom": bool(account.saved_server_url()),
+        "env_override": bool(account.env_base_url()),
+    }
+
+
+@router.put("/server")
+async def cloud_set_server(payload: ServerRequest):
+    try:
+        url = account.normalize_base_url(payload.base_url)
+    except ValueError:
+        return _fail(CloudError(400, "invalid_server_url",
+                                "服务器地址必须是 http:// 或 https:// 开头的完整地址"))
+    try:
+        account.save_server_url(url)
+    except (OSError, ValueError) as exc:
+        return _fail(CloudError(500, "cloud_save_failed", "保存服务器地址失败：%s" % exc))
+    # 换服务器后旧令牌不再可信：清掉，让用户重新登录到新地址
+    account.clear_account()
+    return {"ok": True, "base_url": account.gateway_base_url(), "relogin_required": True}

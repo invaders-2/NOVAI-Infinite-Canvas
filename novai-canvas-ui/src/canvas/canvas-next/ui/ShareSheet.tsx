@@ -141,7 +141,7 @@ function ShareMenuBody({ ctl, close }: { ctl: Ctl; close: () => void }) {
     <div className="mh">分享这张画布</div>
     <button className="mi" data-share-entry="link" onClick={() => setView("share")}>
       <span className="ic"><Icon name="link" size="s" /></span>
-      <span>分享链接<span className="d">同一局域网的电脑 / 手机可直接打开</span></span>
+      <span>分享链接<span className="d">生成链接，发给好友或用另一台设备打开</span></span>
     </button>
     <button className="mi" data-share-entry="open" onClick={() => setView("open")}>
       <span className="ic"><Icon name="folder" size="s" /></span>
@@ -274,6 +274,7 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
   const canvasId = useS((s) => s.canvasId);
   const canvasName = useS((s) => s.name);
   const [share, setShare] = useState<ShareLinkPayload | null>(null);
+  const [cloud, setCloud] = useState(false);
   const [permission, setPermission] = useState<SharePermission>("view");
   const [days, setDays] = useState(7);
   const [loading, setLoading] = useState(true);
@@ -283,9 +284,21 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
 
   useEffect(() => {
     let alive = true;
-    fetch("/api/canvas-share/by-canvas/" + encodeURIComponent(canvasId), { headers: { Accept: "application/json" } })
-      .then((response) => response.ok ? response.json() : null)
-      .then((data) => {
+    const load = async () => {
+      let isCloud = false;
+      try {
+        const me = await fetch("/api/cloud/me", { headers: { Accept: "application/json" } }).then((r) => r.ok ? r.json() : null);
+        isCloud = !!me?.logged_in;
+      } catch { isCloud = false; }
+      if (!alive) return;
+      setCloud(isCloud);
+      if (isCloud) setPermission("link");
+      const endpoint = isCloud
+        ? "/api/cloud/share/by-canvas/" + encodeURIComponent(canvasId)
+        : "/api/canvas-share/by-canvas/" + encodeURIComponent(canvasId);
+      try {
+        const response = await fetch(endpoint, { headers: { Accept: "application/json" } });
+        const data = response.ok ? await response.json() : null;
         if (!alive) return;
         const current = (data?.share || null) as ShareLinkPayload | null;
         setShare(current);
@@ -294,11 +307,15 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
           if (current.expires_at) {
             const left = Math.max(1, Math.round((current.expires_at - Date.now()) / 86400000));
             setDays([1, 7, 30].includes(left) ? left : 7);
-          } else setDays(0);
+          } else setDays(isCloud ? 30 : 0);
         }
-        setLoading(false);
-      })
-      .catch(() => { if (alive) { setLoading(false); setError("读取分享设置失败，稍后重试"); } });
+      } catch {
+        if (alive) setError("读取分享设置失败，稍后重试");
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+    void load();
     return () => { alive = false; };
   }, [canvasId]);
 
@@ -306,15 +323,21 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
     if (busy) return;
     setBusy(true); setError("");
     try {
-      const response = await fetch("/api/canvas-share", {
+      // 云端没有「更新同一个 token」：重新生成前先撤销旧链接，避免旧分享继续有效
+      if (cloud && share?.token) {
+        await fetch("/api/cloud/share/" + encodeURIComponent(share.token), { method: "DELETE" }).catch(() => null);
+      }
+      const response = await fetch(cloud ? "/api/cloud/share/create" : "/api/canvas-share", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ canvas_id: canvasId, permission, expires_in_days: days, owner_name: ctl.host.user?.name || "本机用户" }),
+        body: JSON.stringify(cloud
+          ? { canvas_id: canvasId, permission, expires_in_days: days }
+          : { canvas_id: canvasId, permission, expires_in_days: days, owner_name: ctl.host.user?.name || "本机用户" }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) { setError(String(data?.detail || "生成分享链接失败")); return; }
       setShare(data.share as ShareLinkPayload);
-      ctl.store.toast("分享链接已就绪");
+      ctl.store.toast(cloud ? "云端分享链接已就绪" : "分享链接已就绪");
     } catch {
       setError("生成分享链接失败，检查网络后重试");
     } finally {
@@ -322,23 +345,25 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
     }
   };
 
-  const copy = async () => {
-    const url = share?.url || "";
-    if (!url) return;
+  const copyValue = async (value: string, label: string, selector: string) => {
+    if (!value) return;
     try {
-      await navigator.clipboard.writeText(url);
-      ctl.store.toast("分享链接已复制");
+      await navigator.clipboard.writeText(value);
+      ctl.store.toast(label + "已复制");
     } catch {
-      const input = document.querySelector<HTMLInputElement>("[data-share-url]");
-      if (input) { input.focus(); input.select(); try { document.execCommand("copy"); ctl.store.toast("分享链接已复制"); } catch { ctl.store.toast("复制失败，请手动选中复制"); } }
+      const input = document.querySelector<HTMLInputElement>(selector);
+      if (input) { input.focus(); input.select(); try { document.execCommand("copy"); ctl.store.toast(label + "已复制"); } catch { ctl.store.toast("复制失败，请手动选中复制"); } }
     }
   };
+  const copy = () => void copyValue(share?.url || "", "分享链接", "[data-share-url]");
 
   const revoke = async () => {
     if (busy) return;
     setBusy(true); setError("");
     try {
-      await fetch("/api/canvas-share/by-canvas/" + encodeURIComponent(canvasId), { method: "DELETE" });
+      await fetch(cloud && share?.token
+        ? "/api/cloud/share/" + encodeURIComponent(share.token)
+        : "/api/canvas-share/by-canvas/" + encodeURIComponent(canvasId), { method: "DELETE" });
       setShare(null); setRevoking(false);
       ctl.store.toast("已撤销分享，之前的链接立即失效");
     } catch {
@@ -351,21 +376,26 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
   return <div className="nshare" data-share-panel>
     <div className="mh" style={{ display: "flex", alignItems: "center", gap: 6 }}>
       <button className="ib" style={{ width: 22, height: 22 }} aria-label="返回" onClick={back}><Icon name="back" size="s" /></button>
-      分享链接 · 局域网
+      分享链接 · {cloud ? "云端" : "局域网"}
     </div>
-    <div className="nshare-hint" style={{ paddingTop: 2 }}>{canvasName || "这张画布"} · 同一局域网内可直接打开，不上公网</div>
+    <div className="nshare-hint" style={{ paddingTop: 2 }}>{canvasName || "这张画布"} · {cloud ? "生成云端只读分享，登录 NOVAI 的用户可打开" : "同一局域网内可直接打开，不上公网"}</div>
     <div className="nshare-row">
       <span>权限</span>
       <div className="seg">
-        <button className={permission === "view" ? "on" : ""} data-share-perm="view" onClick={() => setPermission("view")}>仅查看</button>
-        <button className={permission === "clone" ? "on" : ""} data-share-perm="clone" onClick={() => setPermission("clone")}>可克隆</button>
-        <button className={permission === "template" ? "on" : ""} data-share-perm="template" onClick={() => setPermission("template")}>可存模板</button>
+        {cloud ? <>
+          <button className={permission === "link" ? "on" : ""} data-share-perm="link" onClick={() => setPermission("link")}>所有登录用户</button>
+          <button className={permission === "friends" ? "on" : ""} data-share-perm="friends" onClick={() => setPermission("friends")}>仅好友</button>
+        </> : <>
+          <button className={permission === "view" ? "on" : ""} data-share-perm="view" onClick={() => setPermission("view")}>仅查看</button>
+          <button className={permission === "clone" ? "on" : ""} data-share-perm="clone" onClick={() => setPermission("clone")}>可克隆</button>
+          <button className={permission === "template" ? "on" : ""} data-share-perm="template" onClick={() => setPermission("template")}>可存模板</button>
+        </>}
       </div>
     </div>
     <div className="nshare-row">
       <span>有效期</span>
       <div className="seg">
-        {EXPIRES.map((entry) => <button key={entry.value} className={days === entry.value ? "on" : ""} data-share-days={entry.value} onClick={() => setDays(entry.value)}>{entry.label}</button>)}
+        {EXPIRES.filter((entry) => !cloud || entry.value > 0).map((entry) => <button key={entry.value} className={days === entry.value ? "on" : ""} data-share-days={entry.value} onClick={() => setDays(entry.value)}>{entry.label}</button>)}
       </div>
     </div>
     {error ? <div className="nshare-err" role="alert">{error}</div> : null}
@@ -375,16 +405,21 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
     </div> : null}
     {share ? <>
       <div className="nshare-link">
-        <input data-share-url readOnly value={share.url} onFocus={(e) => e.currentTarget.select()} aria-label="分享链接" />
-        <button className="nshare-btn" data-share-copy onClick={() => void copy()}><Icon name="copy" size="xs" />复制</button>
+        <input data-share-url readOnly value={share.url} onFocus={(e) => e.currentTarget.select()} aria-label={cloud ? "网页分享链接" : "分享链接"} />
+        <button className="nshare-btn" data-share-copy onClick={() => void copy()}><Icon name="copy" size="xs" />{cloud ? "复制网页" : "复制"}</button>
       </div>
-      <div className="nshare-hint">{permissionLabel(share.permission)} · {share.expires_at ? "到期自动失效" : "永久有效"} · 打开后可直接只读浏览</div>
+      {cloud ? <div className="nshare-link">
+        <input data-share-deep-link readOnly value={share.deep_link || ("novai://share/" + share.token)} onFocus={(e) => e.currentTarget.select()} aria-label="客户端深链" />
+        <button className="nshare-btn" data-share-copy-deep onClick={() => void copyValue(share.deep_link || ("novai://share/" + share.token), "客户端深链", "[data-share-deep-link]")}><Icon name="copy" size="xs" />复制深链</button>
+      </div> : null}
+      <div className="nshare-hint">{permissionLabel(share.permission)} · {share.expires_at ? "到期自动失效" : "永久有效"} · {cloud ? "也可以发给好友在客户端里打开" : "打开后可直接只读浏览"}</div>
+      {cloud ? <div className="nshare-hint">分享包上限 1GB · 默认 7 天后自动失效</div> : null}
       <div className="msep" />
       {revoking ? <div className="nshare-foot">
         <button className="nshare-btn" onClick={() => setRevoking(false)}>取消</button>
         <button className="nshare-btn danger" data-share-revoke-ok disabled={busy} onClick={() => void revoke()}>确认撤销</button>
       </div> : <div className="nshare-foot">
-        <button className="nshare-btn" data-share-update disabled={busy} onClick={() => void createOrUpdate()}>{busy ? "更新中…" : "更新设置"}</button>
+        <button className="nshare-btn" data-share-update disabled={busy} onClick={() => void createOrUpdate()}>{busy ? "更新中…" : cloud ? "重新生成" : "更新设置"}</button>
         <button className="nshare-btn danger" data-share-revoke onClick={() => setRevoking(true)}>撤销分享</button>
       </div>}
     </> : null}
@@ -399,14 +434,14 @@ function OpenByLink({ ctl, close, back }: { ctl: Ctl; close: () => void; back: (
     if (parsed.error) { setError(parsed.error); return; }
     close();
     // 裸 token / 本机链接 → 原同源路径；远端链接带上完整 URL，预览时由本机后端代取
-    window.dispatchEvent(new CustomEvent("novai:share-preview", { detail: { token: parsed.token, url: parsed.url } }));
+    window.dispatchEvent(new CustomEvent("novai:share-preview", { detail: { token: parsed.token, url: parsed.url, cloud: parsed.cloud } }));
   };
   return <div className="nshare" data-share-open>
     <div className="mh" style={{ display: "flex", alignItems: "center", gap: 6 }}>
       <button className="ib" style={{ width: 22, height: 22 }} aria-label="返回" onClick={back}><Icon name="back" size="s" /></button>
       打开分享链接
     </div>
-    <input className="nshare-input" data-share-input autoFocus value={value} placeholder="粘贴分享链接，例如 http://192.168.1.8:3000/static/canvas.html?share=…" onChange={(e) => { setValue(e.target.value); setError(""); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") open(); }} />
+    <input className="nshare-input" data-share-input autoFocus value={value} placeholder="粘贴分享链接，例如 https://api.novai.club/s/… 或 novai://share/…" onChange={(e) => { setValue(e.target.value); setError(""); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") open(); }} />
     {error ? <div className="nshare-err" role="alert">{error}</div> : null}
     <div className="nshare-hint">只读预览，不会改动对方的画布；有克隆权限时可把节点放进当前画布。</div>
     <div className="nshare-foot">
@@ -419,14 +454,15 @@ function OpenByLink({ ctl, close, back }: { ctl: Ctl; close: () => void; back: (
 export function ShareLinkHost() {
   const ctl = useCtl();
   const theme = useS((s) => s.ui.theme);
-  const [target, setTarget] = useState<{ token: string; url: string } | null>(null);
+  const [target, setTarget] = useState<{ token: string; url: string; cloud: boolean } | null>(null);
   useEffect(() => {
     const on = (event: Event) => {
       const detail = (event as CustomEvent).detail;
-      if (typeof detail === "string") { if (detail) setTarget({ token: detail, url: "" }); return; }
+      if (typeof detail === "string") { if (detail) setTarget({ token: detail, url: "", cloud: /^[0-9a-f]{32}$/.test(detail) }); return; }
       const token = typeof detail?.token === "string" ? detail.token : "";
       const url = typeof detail?.url === "string" ? detail.url : "";
-      if (token) setTarget({ token, url });
+      const cloud = !!detail?.cloud || /^[0-9a-f]{32}$/.test(token);
+      if (token) setTarget({ token, url, cloud });
     };
     window.addEventListener("novai:share-preview", on);
     return () => window.removeEventListener("novai:share-preview", on);
@@ -448,7 +484,7 @@ export function ShareLinkHost() {
   };
   return createPortal(
     <div className="cn-root" data-theme={theme} style={{ position: "fixed", inset: 0, zIndex: 80 }}>
-      <ShareView token={target.token} shareUrl={target.url} mode="embed" onClose={close} onCloneDoc={cloneToCanvas} />
+      <ShareView token={target.token} shareUrl={target.url} cloud={target.cloud} mode="embed" onClose={close} onCloneDoc={cloneToCanvas} />
     </div>,
     document.body,
   );

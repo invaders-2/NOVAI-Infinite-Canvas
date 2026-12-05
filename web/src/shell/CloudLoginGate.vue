@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
 import NvLogo from '../components/NvLogo.vue';
-import { cloud, fetchRechargePacks, loadCloud, resetCloudFlow, sendCode, verifyCode } from '../lib/cloud.js';
+import { cloud, cloudServer, fetchRechargePacks, loadCloud, loadCloudServer, resetCloudFlow, sendCode, verifyCode } from '../lib/cloud.js';
 import { dismissByokGate } from '../lib/cloudHelpers.js';
 import { closeCloudLogin, state, toast } from '../lib/store.js';
 
@@ -20,6 +20,8 @@ const canGoBack = computed(() => step.value === 'form' || step.value === 'code')
 const resendLabel = computed(() => (cloud.cooldown > 0 ? '重新发送 ' + cloud.cooldown + ' 秒' : '重新发送'));
 const termsUrl = computed(() => (baseUrl.value ? baseUrl.value + '/terms' : ''));
 const privacyUrl = computed(() => (baseUrl.value ? baseUrl.value + '/privacy' : ''));
+// 登录门不暴露服务器地址：只区分官方 / 自定义；改地址在 设置 → 通用 → 云服务
+const serverLabel = computed(() => (cloudServer.custom || cloudServer.envOverride ? '自定义服务器' : 'NOVAI 官方服务器'));
 
 function toggleTheme() {
     const next = state.theme === 'dark' ? 'light' : 'dark';
@@ -118,6 +120,7 @@ function onKeydown(e) {
 onMounted(async () => {
     window.addEventListener('keydown', onKeydown, true);
     if (cloud.email && !email.value) email.value = cloud.email;
+    loadCloudServer();
     try {
         const res = await fetchRechargePacks();
         if (res && res.baseUrl) baseUrl.value = res.baseUrl;
@@ -140,6 +143,11 @@ onBeforeUnmount(() => {
             <NvIcon name="back" />
             <span>返回</span>
         </button>
+
+        <p class="clg-server">
+            <NvIcon name="cloud" />
+            <span>{{ serverLabel }}</span>
+        </p>
 
         <main class="clg-stage">
             <!-- Step 1: Welcome -->
@@ -221,6 +229,8 @@ onBeforeUnmount(() => {
     font: 500 12px/1 var(--font-sans); cursor: pointer;
     display: inline-flex; align-items: center; gap: 6px;
     transition: background 150ms var(--ease-out), color 150ms var(--ease-out), transform 120ms var(--ease-out);
+    /* 落在 Titlebar 52px 拖动区内，不显式 no-drag 会在 Electron 里点不动 */
+    -webkit-app-region: no-drag;
 }
 .clg-theme :deep(.nv-i) { width: 14px; height: 14px; }
 .clg-theme:hover { background: var(--fill-2); color: var(--ink); }
@@ -236,6 +246,21 @@ onBeforeUnmount(() => {
 }
 .clg-back :deep(.nv-i) { width: 15px; height: 15px; }
 .clg-back:hover { color: var(--ink); background: var(--fill-1); }
+
+/* 当前云服务器：只读小字，改地址去 设置 → 通用 → 云服务 */
+.clg-server {
+    position: fixed; left: 50%; bottom: 32px; z-index: 3;
+    transform: translateX(-50%);
+    margin: 0; display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 999px;
+    background: var(--fill-1); color: var(--ink-4);
+    font: 400 11.5px/1 var(--font-sans);
+    max-width: min(480px, calc(100vw - 48px));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    -webkit-app-region: no-drag;
+}
+.clg-server :deep(.nv-i) { width: 12px; height: 12px; flex: none; }
+.clg-server span { overflow: hidden; text-overflow: ellipsis; }
 
 .clg-stage {
     position: relative; width: 100%; max-width: 400px; min-height: 360px;

@@ -9,6 +9,8 @@ import { toast } from '../lib/store.js';
 const props = defineProps({
     nickname: { type: String, default: '' },
     avatar: { type: String, default: '' },
+    // 云端资料：只把选好的头像交回上层（由上层 PUT /api/cloud/profile），不写本地 lan 文件
+    remote: { type: Boolean, default: false },
 });
 const emit = defineEmits(['close', 'saved']);
 
@@ -246,6 +248,11 @@ async function save() {
     error.value = '';
     saving.value = true;
     try {
+        if (props.remote) {
+            emit('saved', { nickname, avatar: avatarDraft.value });
+            emit('close');
+            return;
+        }
         const res = await fetch('/api/lan/me', {
             method: 'PUT',
             credentials: 'same-origin',

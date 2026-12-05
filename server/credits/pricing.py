@@ -200,13 +200,21 @@ def pick_image_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = N
     if quality in ("auto", "标准", "default"):
         quality = ""
     target = _resolution_for_area(width * height) if width and height else ""
+    if not target:
+        # 只给 resolution 不给像素的模型（gpt-image-2.6-ext 的 1k/2k/4k、kling-v4-long-image 的
+        # 1K/2K、kling-v4-image 的 2K/4K/8K）：不看这个参数就会永远落到第一档，4K/8K 按 1K 卖。
+        target = _resolution_of(str(params.get("resolution") or ""))
+    # 档位后缀：midjourney 的 quality、kling-v4-long-image 的 length/skill（ecommerce 时
+    # short/medium/long、webpage 模式）。少认一个就按最便宜那档卖，长图能差 3 倍。
+    labels = [quality] + [str(params.get(key) or "").strip().lower()
+                          for key in ("length", "skill")]
     ranked: List[Tuple[float, Dict[str, Any]]] = []
     for tier in tiers:
         spec = _spec_norm(tier.get("spec"))
         score = 0.0
         if spec in ("default", "默认"):
             score += 1
-        if quality and _quality_suffix_match(spec, quality):
+        if any(label and _quality_suffix_match(spec, label) for label in labels):
             score += 40
         spec_res = _resolution_of(spec)
         if target and spec_res:

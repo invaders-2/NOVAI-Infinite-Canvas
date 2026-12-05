@@ -25,8 +25,9 @@ import { auth, loadAuth, standaloneView } from './lib/auth.js';
 import { cloud, loadCharges, loadCloud } from './lib/cloud.js';
 import { isByokGateDismissed } from './lib/cloudHelpers.js';
 import { initUpdates } from './lib/update.js';
+import { initDeepLink } from './lib/deepLink.js';
 import { state, closeCommunityPublish, closeCommunityDetail, bumpCommunity, openCloudLogin } from './lib/store.js';
-import { broadcast } from './lib/bridge.js';
+import { broadcast, openCanvasUrl } from './lib/bridge.js';
 
 const isCanvas = computed(() => state.active === 'canvas' && state.canvasOpen);
 // 2026-11 重做：左侧导航下线，主导航进标题栏。画布编辑器打开时整条标题栏隐藏（mac / Windows / 网页一致），
@@ -63,10 +64,17 @@ function onPageFocus(e) {
         });
     }
 }
+function onOpenCloudShare(e) {
+    const token = String(e?.detail?.token || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(token)) return;
+    openCanvasUrl('/static/canvas.html?share=' + encodeURIComponent(token) + '&cloud=1');
+}
 onMounted(() => {
     document.documentElement.classList.remove('studio-route-booting');
     if (standalone) return;
     initUpdates();
+    window.addEventListener('novai:open-cloud-share', onOpenCloudShare);
+    initDeepLink();
     loadAuth();
     window.addEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
     window.addEventListener('novai-page-focus', onPageFocus);
@@ -79,6 +87,7 @@ onMounted(() => {
     });
 });
 onBeforeUnmount(() => {
+    window.removeEventListener('novai:open-cloud-share', onOpenCloudShare);
     window.removeEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
     window.removeEventListener('novai-page-focus', onPageFocus);
 });

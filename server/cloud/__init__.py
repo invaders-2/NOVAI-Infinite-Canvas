@@ -7,9 +7,11 @@
 令牌只存在本机 DATA_DIR/cloud_account.json，前端只通过本机的 /api/cloud/* 读状态。
 
 模块分工：
-    account.py  令牌 / 模式 / 网关地址的本地状态（600、不进备份、不下发前端）
-    client.py   账号接口的 httpx 客户端 + 错误映射（401 / 402 → 人话）
-    routes.py   本机代理接口 /api/cloud/*
+    account.py    令牌 / 模式 / 网关地址的本地状态（600、不进备份、不下发前端）
+    client.py     账号接口的 httpx 客户端 + 错误映射（401 / 402 → 人话）
+    routes.py     本机代理接口 /api/cloud/*
+    community.py  云端社区代理 /api/cloud/community/*（发布打包上传 / 克隆下载还原）
+    friends.py    云端好友代理 /api/cloud/friends/*、/api/cloud/presence/heartbeat
 """
 from __future__ import annotations
 

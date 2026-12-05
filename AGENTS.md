@@ -35,6 +35,7 @@ AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山
   - 页面注册表在 `web/src/lib/store.js` 的 `PAGES`：重写完一页就把它的 `legacy` 换成 `native` 组件。
   - 设计系统 tokens / 组件样式在 `web/src/styles/ds.css`（与画布效果图同源），图标在 `web/src/lib/icons.js`（线性 1.5）。
 - 缩进 4 空格；JS 用 IIFE 隔离模块；CSS 走 CSS 变量 + Tailwind CDN（另有 `vendor/` 本地资源）。
+- **全屏浮层 / 独立页的交互控件要显式写 `-webkit-app-region: no-drag`**：`Titlebar.vue` 的 `.tb` 是固定在窗口顶部 52px 的 drag 区（画布是 `CanvasChrome.vue` 的 12px `.cc-drag`），Electron 按矩形合并/扣减算拖动区，**不会因为上面盖了一层全屏浮层就把点击让出来**。所以任何 z-index 更高的页面/弹层，只要按钮、输入框这类要点的控件落在顶部 52px（画布 12px）这条带子里，必须自己声明 `no-drag`，否则点击被当成拖窗口吃掉；这种失效**只在 Electron 里出现，浏览器与 CDP 合成事件都测不出来**（踩过：充值页「返回软件」点不动，2026-12）。
 - **重建静态资源后要刷新缓存号**：`npm run build`（web / canvas-ui / novai-canvas-ui）会改产物 mtime，`static/*.html` 里的 `?v=` 仍是旧值，同版本号下老用户会继续吃缓存。跑 `python3 tools/refresh_static_versions.py --write`（默认 dry-run，幂等，只改 `?v=`），再确认 dry-run 为 0 处。发版时 `tools/bump_version.py --write` 会自动做这一步。
 
 ## 设计约束（UI，硬规则）

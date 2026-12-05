@@ -11,7 +11,7 @@ import VendorLogo from '../../components/VendorLogo.vue';
 import NvVeilBg from '../../components/NvVeilBg.vue';
 import EffortSlider from '../../components/EffortSlider.vue';
 import { state, toast, openCommunityDetail } from '../../lib/store.js';
-import { authorInitial, avatarImage, avatarText, coverUrl, fmtCount, kindMeta } from '../../lib/community.js';
+import { authorInitial, avatarImage, avatarText, communityApi, coverUrl, fmtCount, isCloudCommunity, kindMeta } from '../../lib/community.js';
 import { openCanvasUrl, navigate } from '../../lib/bridge.js';
 import { CATS, TEMPLATES, TEMPLATE_MAP, SEED_PREFIX } from './templates.js';
 import TemplatePreview from './TemplatePreview.vue';
@@ -817,15 +817,15 @@ function openPreview(t) { preview.value = t; }
 
 /* ───────── 社区精选（局域网版）：精选不足 4 张用最新补，没有在线节点也没有缓存时整块隐藏 ───────── */
 const community = ref({ items: [], creators: 0 });
+const communityCloud = computed(() => isCloudCommunity());
 const communityBroken = ref(new Set());
+watch(communityCloud, () => { community.value = { items: [], creators: 0 }; loadCommunity(); });
 async function loadCommunity() {
     try {
-        const [hotRes, feedRes] = await Promise.all([
-            fetch('/api/community/featured', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
-            fetch('/api/community/feed?sort=latest', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
+        const [hot, feed] = await Promise.all([
+            communityApi('/featured').catch(() => ({ items: [] })),
+            communityApi('/feed?sort=latest').catch(() => ({ items: [] })),
         ]);
-        const hot = hotRes.ok ? await hotRes.json() : { items: [] };
-        const feed = feedRes.ok ? await feedRes.json() : { items: [] };
         const items = (Array.isArray(hot.items) ? hot.items : []).slice(0, 4);
         if (items.length < 4) {
             const seen = new Set(items.map(it => it.id));
@@ -1102,7 +1102,7 @@ onBeforeUnmount(() => {
                 <section v-if="community.items.length" class="hp-com">
                     <div class="hp-com-head">
                         <h2>社区精选</h2>
-                        <span class="lan"><span class="dot" aria-hidden="true"></span>局域网内 {{ community.creators }} 位创作者在线</span>
+                        <span class="lan"><span class="dot" aria-hidden="true"></span>{{ communityCloud ? '全站公开作品' : '局域网内 ' + community.creators + ' 位创作者在线' }}</span>
                         <span class="sp"></span>
                         <button type="button" class="hp-com-more" @click="navigate('community')">查看更多<NvIcon name="chevr" /></button>
                     </div>
@@ -1115,7 +1115,7 @@ onBeforeUnmount(() => {
                             </span>
                             <b>{{ it.title }}</b>
                             <span class="meta">
-                                <span class="au"><span class="av"><img v-if="communityAvatarImg(it)" :src="communityAvatarImg(it)" alt="" @error="markCommunityAvatar(it.id)" /><template v-else>{{ communityAvatarText(it) }}</template></span>{{ communityAuthor(it).nickname || '局域网用户' }}</span>
+                                <span class="au"><span class="av"><img v-if="communityAvatarImg(it)" :src="communityAvatarImg(it)" alt="" @error="markCommunityAvatar(it.id)" /><template v-else>{{ communityAvatarText(it) }}</template></span>{{ communityAuthor(it).nickname || (communityCloud ? 'NOVAI 用户' : '局域网用户') }}</span>
                                 <span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span>
                             </span>
                         </button>

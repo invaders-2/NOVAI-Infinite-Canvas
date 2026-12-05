@@ -1,5 +1,10 @@
-// 社区（局域网版）前端公共件：接口封装 + 类型标签 + 时间 / 体积 / 计数格式化。
-// 后端契约见 server/routes/community.py：本机接口 /api/community/*，公开接口 /api/community/public/*。
+// 社区前端公共件：接口封装 + 类型标签 + 时间 / 体积 / 计数格式化。
+// 登录 NOVAI 云账号后走云端社区 /api/cloud/community/*（全站共享、先审后发）；
+// 未登录保持局域网版 /api/community/*（开源版行为不变）。
+import { cloud, loadCloud } from './cloud.js';
+
+export const LAN_PREFIX = '/api/community';
+export const CLOUD_PREFIX = '/api/cloud/community';
 
 export const KINDS = ['canvas', 'skill', 'prompt'];
 
@@ -13,23 +18,76 @@ export const CATEGORIES = ['电商', '海报', '人像', '分镜视频', '角色
 
 export function kindMeta(kind) { return KIND_META[kind] || KIND_META.canvas; }
 
-export async function communityApi(path, options = {}) {
+/** 等云登录态就绪：社区页可能在 App 的 /api/cloud/me 返回之前就开始请求。 */
+export async function ensureCloudState() {
+    if (!cloud.loaded && (!cloud.error || cloud.loading)) {
+        try { await loadCloud(); } catch (e) { /* 读不到按未登录处理 */ }
+    }
+    return !!cloud.loggedIn;
+}
+
+/** 当前是否走云端社区（同步读，模板 / 封面地址用）。 */
+export function isCloudCommunity() { return !!cloud.loggedIn; }
+
+/** 来源选择这类只在本机数据里的接口永远走局域网前缀（云端作品包也由本机打包）。 */
+function isLocalOnly(path) {
+    return /^\/source(?:[?#]|$)/.test(path) || /^\/settings(?:[?#]|$)/.test(path);
+}
+
+/** 本地「我的发布」路径 → 云端同义接口；云端契约用 /items/{id}/unlist|relist|delete。 */
+function cloudRequest(path, method) {
+    const clean = String(path || '');
+    const match = clean.match(/^\/mine\/([^/?#]+)(\/unlist|\/relist)?$/);
+    if (!match) return { path: clean, method };
+    const id = match[1];
+    if (match[2]) return { path: '/items/' + id + match[2], method };
+    if (String(method || '').toUpperCase() === 'DELETE') return { path: '/items/' + id + '/delete', method: 'POST' };
+    return { path: '/items/' + id, method };
+}
+
+async function requestCommunity(prefix, path, options, cloudMode) {
     const opts = { credentials: 'same-origin', headers: { Accept: 'application/json' }, ...options };
     if (opts.body && typeof opts.body !== 'string' && !(opts.body instanceof FormData)) {
         opts.headers = { ...opts.headers, 'Content-Type': 'application/json' };
         opts.body = JSON.stringify(opts.body);
     }
-    const response = await fetch('/api/community' + path, opts);
+    if (opts.method) opts.method = String(opts.method).toUpperCase();
+    const response = await fetch(prefix + path, opts);
     let body = null;
     try { body = await response.json(); } catch (e) { body = null; }
     if (!response.ok) {
+        // 云端会话过期：后端已清令牌，前端同步一次登录态，页面会切回局域网并显示登录引导
+        if (response.status === 401 && cloudMode) {
+            try { await loadCloud({ force: true }); } catch (e) { /* 读不到就保持现状 */ }
+        }
         const detail = (body && body.detail) || ('请求失败（' + response.status + '）');
         const error = new Error(typeof detail === 'string' ? detail : '请求失败');
         error.status = response.status;
         error.body = body;
+        error.code = (body && body.code) || '';
+        error.cloud = !!cloudMode;
         throw error;
     }
     return body || {};
+}
+
+/** 社区接口入口：登录云账号打云端，否则保持局域网版调用方式不变。 */
+export async function communityApi(path, options = {}) {
+    const cloudMode = await ensureCloudState();
+    const useCloud = cloudMode && !isLocalOnly(path);
+    if (!useCloud) return requestCommunity(LAN_PREFIX, path, options, false);
+    const routed = cloudRequest(path, options.method);
+    return requestCommunity(CLOUD_PREFIX, routed.path, { ...options, method: routed.method }, true);
+}
+
+/** 永远走本机局域网接口：来源选择这类只在本机数据里的能力。 */
+export function localCommunityApi(path, options = {}) {
+    return requestCommunity(LAN_PREFIX, path, options, false);
+}
+
+/** 401：需要登录 NOVAI 账号（页面据此显示登录引导，而不是报错闪白）。 */
+export function needsCloudLogin(error) {
+    return !!(error && error.status === 401 && error.cloud === true);
 }
 
 export function ago(value) {
@@ -64,12 +122,16 @@ export function fmtCount(value) {
     return (num / 10000).toFixed(1).replace(/\.0$/, '') + 'w';
 }
 
-/** 作品封面地址：自己的包 / 别人的缓存都走本机代理，作者离线时不会闪白。 */
+/** 作品封面地址：云端走带令牌的封面代理，局域网走本机缓存；作者离线时不会闪白。 */
 export function coverUrl(item) {
     const id = item && item.id;
     if (!id) return '';
     const stamp = Number((item && item.package_updated_at) || (item && item.updated_at) || 0);
     if (!item.cover) return '';
+    const cloudItem = item.cloud === true || (item.cloud === undefined && isCloudCommunity());
+    if (cloudItem) {
+        return '/api/cloud/community/items/' + encodeURIComponent(id) + '/cover?v=' + stamp;
+    }
     return '/api/community/cover/' + encodeURIComponent(id) + '?v=' + stamp;
 }
 

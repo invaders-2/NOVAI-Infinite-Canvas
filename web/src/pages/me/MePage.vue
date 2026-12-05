@@ -5,34 +5,57 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import NvIcon from '../../components/NvIcon.vue';
 import MeProfileDialog from './MeProfileDialog.vue';
 import MeCredits from './MeCredits.vue';
-import { closeCommunityAuthor, openCommunityDetail, openCommunityPublish, state, toast } from '../../lib/store.js';
-import { ago, coverUrl as itemCover, communityApi, fmtCount, kindMeta } from '../../lib/community.js';
+import { closeCommunityAuthor, openCloudLogin, openCommunityDetail, openCommunityPublish, state, toast } from '../../lib/store.js';
+import { ago, coverUrl as itemCover, communityApi, fmtCount, isCloudCommunity, kindMeta } from '../../lib/community.js';
 import { broadcast, frameEl, navigate, openCanvasUrl } from '../../lib/bridge.js';
 import { diagnosticsText, loadDiagnostics, ownIps, probeState, summarize, summarizeText } from '../../lib/lanDiagnostics.js';
+import { cloud, fetchCloudProfile, loadCloud } from '../../lib/cloud.js';
+import {
+    acceptFriendRequest,
+    addFriend as addFriendApi,
+    listFriendRequests,
+    listFriends,
+    loadFriendCode as fetchFriendCode,
+    rejectFriendRequest,
+    removeFriend as removeFriendApi,
+    sendPresenceHeartbeat,
+} from '../../lib/friends.js';
 
 const readonly = computed(() => !!state.communityAuthor);
+const cloudMode = computed(() => isCloudCommunity());
 const AUTHOR = { canvas: 'canvas', skill: 'skill', prompt: 'prompt' };
 
 /* ───────── 身份 / 主页 ───────── */
 const lanMe = ref(null);
+const cloudProfile = ref(null);  // /api/cloud/profile（登录 NOVAI 云账号后才有）
 const mine = ref(null);          // /api/community/profile
 const author = ref(null);        // 只读：别人的主页
 const authorOnline = ref(true);
 const coverBroken = ref(false);
 const editOpen = ref(false);
 
+const cloudActive = computed(() => !!(cloud.loggedIn && cloudProfile.value));
+const cloudNickname = computed(() => (cloudActive.value ? String(cloudProfile.value.nickname || '') : ''));
 const displayName = computed(() => {
-    if (readonly.value) return String((author.value && author.value.author && author.value.author.nickname) || '局域网用户');
-    return String((lanMe.value && lanMe.value.nickname) || (mine.value && mine.value.author && mine.value.author.nickname) || '本机用户');
+    if (readonly.value) return String((author.value && author.value.author && author.value.author.nickname) || (cloudMode.value ? 'NOVAI 用户' : '局域网用户'));
+    return String(cloudNickname.value || (lanMe.value && lanMe.value.nickname) || (mine.value && mine.value.author && mine.value.author.nickname) || '本机用户');
 });
 const accountPayload = computed(() => (readonly.value ? (author.value && author.value.author) || {} : (lanMe.value || {})));
-const friendCode = computed(() => String((lanMe.value && lanMe.value.friend_code) || ''));
+// 云端资料优先；云资料没拉到时继续用本地 LAN 资料，两边互不写回
+const avatarValue = computed(() => {
+    if (!readonly.value && cloudActive.value) return String(cloudProfile.value.avatar || '');
+    return String(accountPayload.value.avatar || '');
+});
+const cloudFriendCode = ref('');
+const friendCode = computed(() => (cloudMode.value
+    ? String(cloudFriendCode.value || '')
+    : String((lanMe.value && lanMe.value.friend_code) || '')));
 const avatarSrc = computed(() => {
-    const avatar = String(accountPayload.value.avatar || '');
+    const avatar = String(avatarValue.value || '');
     return avatar.startsWith('data:') ? avatar : '';
 });
 const avatarText = computed(() => {
-    const avatar = String(accountPayload.value.avatar || '');
+    const avatar = String(avatarValue.value || '');
     if (avatar && !avatar.startsWith('data:')) return [...avatar].slice(0, 2).join('');
     return [...displayName.value][0] || '我';
 });
@@ -85,7 +108,9 @@ const TABS = computed(() => {
 });
 const SORTS = [{ id: 'latest', label: '最新' }, { id: 'oldest', label: '最早' }];
 const KINDS = [{ id: '', label: '全部类型' }, { id: 'canvas', label: '画布' }, { id: 'skill', label: '技能' }, { id: 'prompt', label: '提示词' }];
-const STATUSES = [{ id: '', label: '全部状态' }, { id: 'published', label: '已发布' }, { id: 'unlisted', label: '已下架' }, { id: 'reported', label: '被举报' }];
+const LAN_STATUSES = [{ id: '', label: '全部状态' }, { id: 'published', label: '已发布' }, { id: 'unlisted', label: '已下架' }, { id: 'reported', label: '被举报' }];
+const CLOUD_STATUSES = [{ id: '', label: '全部状态' }, { id: 'pending', label: '审核中' }, { id: 'approved', label: '已通过' }, { id: 'rejected', label: '被驳回' }, { id: 'unlisted', label: '已下架' }];
+const statuses = computed(() => (cloudMode.value ? CLOUD_STATUSES : LAN_STATUSES));
 const openMenu = ref('');
 
 const sourceList = computed(() => {
@@ -96,15 +121,40 @@ const sourceList = computed(() => {
     return works.value;
 });
 function wrapRemote(item) { return { ...item, mineItem: false }; }
+function canRelist(item) {
+    if (cloudMode.value) return item.status === 'unlisted' || item.status === 'rejected';
+    return item.status === 'unlisted';
+}
+function relistLabel(item) {
+    if (cloudMode.value && item.status === 'rejected') return '重新提交审核';
+    return '重新上架';
+}
+function statusBadge(item) {
+    if (cloudMode.value) {
+        const status = String(item.status || 'pending');
+        if (status === 'pending') return { text: '审核中', cls: 'wait' };
+        if (status === 'rejected') return { text: '被驳回', cls: 'rep' };
+        if (status === 'unlisted') return { text: '已下架', cls: 'offs' };
+        return { text: '已通过', cls: 'ok' };
+    }
+    const reports = Number((item.stats || {}).reports) || 0;
+    if (reports > 0) return { text: '举报 ' + reports, cls: 'rep' };
+    if (item.status === 'unlisted') return { text: '已下架', cls: 'offs' };
+    return { text: '已发布', cls: 'ok' };
+}
 const visibleList = computed(() => {
     const keyword = q.value.trim().toLowerCase();
     let list = sourceList.value.filter(item => {
         if (!item || !item.id) return false;
         if (kindFilter.value && item.kind !== kindFilter.value) return false;
         if (!readonly.value && tab.value === 'published' && statusFilter.value) {
-            const reports = Number((item.stats || {}).reports) || 0;
-            if (statusFilter.value === 'reported' && reports <= 0) return false;
-            if (statusFilter.value !== 'reported' && item.status !== statusFilter.value) return false;
+            if (cloudMode.value) {
+                if (item.status !== statusFilter.value) return false;
+            } else {
+                const reports = Number((item.stats || {}).reports) || 0;
+                if (statusFilter.value === 'reported' && reports <= 0) return false;
+                if (statusFilter.value !== 'reported' && item.status !== statusFilter.value) return false;
+            }
         }
         if (keyword) {
             const hay = [item.title, item.desc, (item.author || {}).nickname].join(' ').toLowerCase();
@@ -141,6 +191,10 @@ const addOpen = ref(false);
 const addCode = ref('');
 const addBusy = ref(false);
 const inviteCopied = ref(false);
+const friendRequests = reactive({ incoming: [], outgoing: [] });
+const requestBusy = ref('');
+let heartbeatTimer = 0;
+const REQUEST_STATUS = { pending: '等待对方同意', accepted: '对方已同意', rejected: '对方已拒绝' };
 
 /* ───────── 网络诊断（按需请求：只有好友浮层里有离线好友、或用户主动打开时才算） ───────── */
 const diagOpen = ref(false);
@@ -244,13 +298,79 @@ function probeForFriend(friend) {
 
 async function loadFriends() {
     try {
-        const response = await fetch('/api/lan/friends', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-        if (!response.ok) return;
-        const data = await response.json();
+        const data = await listFriends();
         friends.value = (Array.isArray(data && data.friends) ? data.friends : []).filter(f => f && f.id);
-    } catch (e) { /* 旧后端没有 LAN 接口：好友做空态 */ }
+    } catch (e) { /* 旧后端没有好友接口 / 云端离线：好友做空态 */ }
+}
+async function loadCloudFriendCode() {
+    if (!cloudMode.value) { cloudFriendCode.value = ''; return; }
+    try { cloudFriendCode.value = await fetchFriendCode(); }
+    catch (e) { cloudFriendCode.value = ''; }
+}
+async function loadFriendRequests() {
+    try {
+        const data = await listFriendRequests();
+        friendRequests.incoming = Array.isArray(data.incoming) ? data.incoming : [];
+        friendRequests.outgoing = Array.isArray(data.outgoing) ? data.outgoing : [];
+    } catch (e) {
+        friendRequests.incoming = [];
+        friendRequests.outgoing = [];
+    }
+}
+function requestStatusText(request) {
+    return REQUEST_STATUS[String((request && request.status) || 'pending')] || '已处理';
+}
+async function acceptRequest(request) {
+    if (requestBusy.value) return;
+    requestBusy.value = String(request.id || '');
+    try {
+        await acceptFriendRequest(request.id);
+        toast('已添加好友');
+        await Promise.all([loadFriends(), loadFriendRequests()]);
+    } catch (e) {
+        toast(e.message || '同意失败', { danger: true });
+    } finally {
+        requestBusy.value = '';
+    }
+}
+async function rejectRequest(request) {
+    if (requestBusy.value) return;
+    requestBusy.value = String(request.id || '');
+    try {
+        await rejectFriendRequest(request.id);
+        toast('已拒绝好友申请');
+        await loadFriendRequests();
+    } catch (e) {
+        toast(e.message || '拒绝失败', { danger: true });
+    } finally {
+        requestBusy.value = '';
+    }
+}
+async function deleteFriend(friend) {
+    if (!friend || !friend.id) return;
+    if (typeof window !== 'undefined' && !window.confirm('删除好友 ' + (friend.nickname || '这位用户') + '？')) return;
+    try {
+        await removeFriendApi(friend.id);
+        toast('已删除好友');
+        await loadFriends();
+    } catch (e) {
+        toast(e.message || '删除失败', { danger: true });
+    }
+}
+function stopHeartbeat() {
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = 0; }
+}
+function startHeartbeat() {
+    stopHeartbeat();
+    if (!cloudMode.value) return;
+    sendPresenceHeartbeat().catch(() => {});
+    heartbeatTimer = setInterval(() => {
+        if (!cloudMode.value) { stopHeartbeat(); return; }
+        sendPresenceHeartbeat().catch(() => {});
+    }, 45000);
 }
 async function loadFriendWorks() {
+    if (cloudMode.value) return;
     await Promise.all(friends.value.filter(f => f.online).map(async friend => {
         if (friendWorks[friend.id] !== undefined) return;
         try {
@@ -262,6 +382,10 @@ async function loadFriendWorks() {
 function toggleFriends() {
     friendsOpen.value = !friendsOpen.value;
     if (!friendsOpen.value) return;
+    loadFriends();
+    loadFriendRequests();
+    loadCloudFriendCode();
+    if (cloudMode.value) return;
     loadFriendWorks();
     // 只有存在离线好友时才去探测：没有离线好友就完全不请求诊断接口
     if (friends.value.some(friend => friend && !friend.online)) ensureDiagnostics(false);
@@ -276,6 +400,10 @@ function friendAvatarText(friend) {
     return [...String((friend && friend.nickname) || '友')][0];
 }
 function friendStateText(friend) {
+    if (cloudMode.value) {
+        const unread = Number((friend && friend.unread) || 0);
+        return ((friend && friend.online) ? '在线' : '离线') + (unread > 0 ? ' · ' + unread + ' 条未读' : '');
+    }
     if (friend && friend.online) {
         const count = friendWorks[friend.id];
         return '在线' + (count === null || count === undefined ? '' : ' · ' + count + ' 件作品');
@@ -298,18 +426,16 @@ async function addFriend() {
     if (!code) return;
     addBusy.value = true;
     try {
-        const response = await fetch('/api/lan/friends', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            credentials: 'same-origin',
-            body: JSON.stringify({ code }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(String(data && data.detail || '加好友失败'));
-        toast('已添加好友');
+        const data = await addFriendApi(code);
+        if (data && data.pending) {
+            toast('已发送好友申请，等对方同意');
+            await loadFriendRequests();
+        } else {
+            toast('已添加好友');
+            await loadFriends();
+        }
         addCode.value = '';
         addOpen.value = false;
-        await loadFriends();
     } catch (e) {
         toast(e.message || '加好友失败', { danger: true });
     } finally {
@@ -458,16 +584,21 @@ function editWork(item) {
 }
 async function toggleUnlist(item) {
     openMenu.value = '';
-    const unlisted = item.status === 'unlisted';
+    const relist = canRelist(item);
     try {
-        await communityApi('/mine/' + encodeURIComponent(item.id) + (unlisted ? '/relist' : '/unlist'), { method: 'POST' });
-        toast(unlisted ? '已重新上架到社区' : '已从社区下架');
+        await communityApi('/mine/' + encodeURIComponent(item.id) + (relist ? '/relist' : '/unlist'), { method: 'POST' });
+        if (cloudMode.value) {
+            toast(relist ? (item.status === 'rejected' ? '已重新提交审核' : '已重新上架') : '已从社区下架');
+        } else {
+            toast(relist ? '已重新上架到社区' : '已从社区下架');
+        }
         await loadWorks();
     } catch (e) { toast(e.message || '操作失败', { danger: true }); }
 }
 async function removeWork(item) {
     openMenu.value = '';
-    if (!window.confirm('删除后社区里就没有这个作品了（源画布 / 技能不会被删除），继续吗？')) return;
+    const where = cloudMode.value ? '云端社区' : '社区';
+    if (!window.confirm('删除后' + where + '里就没有这个作品了（源画布 / 技能不会被删除），继续吗？')) return;
     try {
         await communityApi('/mine/' + encodeURIComponent(item.id), { method: 'DELETE' });
         toast('已删除发布');
@@ -483,6 +614,16 @@ async function loadMe() {
         const data = await response.json();
         if (data && data.me) lanMe.value = data.me;
     } catch (e) { /* 旧后端没有 LAN 接口：退回本机用户 */ }
+}
+async function loadCloudProfile() {
+    try {
+        await loadCloud();
+        if (!cloud.loggedIn) { cloudProfile.value = null; return; }
+        cloudProfile.value = await fetchCloudProfile();
+    } catch (e) {
+        // 网关没就绪 / 未登录：退回本地资料显示，不拿云端数据覆盖本地
+        cloudProfile.value = null;
+    }
 }
 async function loadWorks() {
     loading.value = true;
@@ -531,14 +672,16 @@ async function loadAuthor() {
 
 async function loadAll() {
     if (readonly.value) { await loadAuthor(); return; }
-    await Promise.all([loadMe(), loadProfile(), loadWorks(), loadFriends()]);
+    await Promise.all([loadMe(), loadCloudProfile(), loadProfile(), loadWorks(), loadFriends()]);
+    await loadCloudFriendCode();
+    if (friendsOpen.value) loadFriendRequests();
     if (tab.value !== 'published') loadTabList(tab.value);
 }
 function closeAuthor() { closeCommunityAuthor(); tab.value = 'published'; loadAll(); }
 
 function onFocusPage(event) {
     if (!event.detail || event.detail.id !== 'me') return;
-    if (readonly.value) loadAuthor(); else { loadMe(); loadProfile(); loadWorks(); loadFriends(); }
+    if (readonly.value) loadAuthor(); else { loadMe(); loadCloudProfile(); loadProfile(); loadWorks(); loadFriends(); loadCloudFriendCode(); }
 }
 function onDocDown(event) {
     const insideFriends = !!(event.target.closest && event.target.closest('.mp-frwrap'));
@@ -571,14 +714,27 @@ watch(() => state.communityRefresh, () => {
 watch(() => state.communityAuthor, () => { loadAll(); });
 // 离开「我的」页时退出别人的主页视角，下次进来还是自己的主页
 watch(() => state.active, id => { if (id !== 'me' && readonly.value) closeCommunityAuthor(); });
+// 登录 / 退出云账号：数据源从云端换回局域网（或反过来），整页重拉
+watch(() => cloudMode.value, () => {
+    statusFilter.value = '';
+    likes.value = [];
+    favorites.value = [];
+    clones.value = [];
+    friendRequests.incoming = [];
+    friendRequests.outgoing = [];
+    startHeartbeat();
+    loadAll();
+});
 
 onMounted(() => {
     loadAll();
+    startHeartbeat();
     window.addEventListener('novai-page-focus', onFocusPage);
     document.addEventListener('mousedown', onDocDown, true);
     document.addEventListener('keydown', onKey);
 });
 onBeforeUnmount(() => {
+    stopHeartbeat();
     clearTimeout(diagCopyTimer);
     window.removeEventListener('novai-page-focus', onFocusPage);
     document.removeEventListener('mousedown', onDocDown, true);
@@ -595,7 +751,7 @@ onBeforeUnmount(() => {
                     <div v-if="coverMenu" class="mp-menu mp-covermenu">
                         <button type="button" @click="uploadCover"><NvIcon name="upload" />上传图片<small>建议 2400×500</small></button>
                         <button type="button" @click="openAssetPicker"><NvIcon name="library" />从素材库选择</button>
-                        <button type="button" :disabled="!coverSource" @click="openFocus"><NvIcon name="crop" />调整位置</button>
+                        <button v-if="!cloudMode" type="button" :disabled="!coverSource" @click="openFocus"><NvIcon name="crop" />调整位置</button>
                         <button type="button" @click="resetCover"><NvIcon name="refresh" />恢复默认</button>
                     </div>
                 </Transition>
@@ -634,6 +790,7 @@ onBeforeUnmount(() => {
             </h1>
             <p class="mp-sub">
                 <template v-if="readonly">局域网里的创作者</template>
+                <template v-else-if="cloudActive">NOVAI 云账号{{ cloud.email ? ' · ' + cloud.email : '' }}</template>
                 <template v-else>好友码 <span class="mono">{{ friendCode || '—' }}</span> · 局域网身份</template>
             </p>
 
@@ -654,13 +811,28 @@ onBeforeUnmount(() => {
                             <div class="mp-fh">
                                 <b>好友 <span class="mono">{{ friends.length }}</span></b>
                                 <span class="mp-fhacts">
-                                    <button type="button" class="nv-btn sm" @click="openDiagnostics"><NvIcon name="wifi" />网络诊断</button>
+                                    <button v-if="!cloudMode" type="button" class="nv-btn sm" @click="openDiagnostics"><NvIcon name="wifi" />网络诊断</button>
                                     <button type="button" class="nv-btn sm" @click="addOpen = !addOpen"><NvIcon name="plus" />添加好友</button>
                                 </span>
                             </div>
+                            <div v-if="!cloudMode" class="mp-flogin">
+                                <span>登录 NOVAI 账号，和全站用户加好友</span>
+                                <button type="button" class="mp-copy" @click="openCloudLogin()">登录</button>
+                            </div>
                             <div v-if="addOpen" class="mp-add">
-                                <input v-model="addCode" class="nv-field mp-inp" placeholder="粘贴好友码，例如 NOVAI-483920" @keydown.enter="addFriend" />
+                                <input v-model="addCode" class="nv-field mp-inp" :placeholder="cloudMode ? '粘贴好友码，例如 NOVAI-123456' : '粘贴好友码，例如 NOVAI-483920'" @keydown.enter="addFriend" />
                                 <button type="button" class="nv-btn sm primary" :disabled="addBusy || !addCode.trim()" @click="addFriend">{{ addBusy ? '添加中…' : '添加' }}</button>
+                            </div>
+                            <div v-if="friendRequests.incoming.length || friendRequests.outgoing.length" class="mp-freq">
+                                <div class="mp-freqhd">好友申请</div>
+                                <div v-for="request in friendRequests.incoming" :key="'in-' + request.id" class="mp-freqrow">
+                                    <span class="fx"><b>{{ (request.from || {}).nickname || 'NOVAI 用户' }}</b><small>请求加你为好友</small></span>
+                                    <button type="button" class="nv-btn sm primary" :disabled="requestBusy === String(request.id)" @click="acceptRequest(request)">同意</button>
+                                    <button type="button" class="nv-btn sm" :disabled="requestBusy === String(request.id)" @click="rejectRequest(request)">拒绝</button>
+                                </div>
+                                <div v-for="request in friendRequests.outgoing" :key="'out-' + request.id" class="mp-freqrow out">
+                                    <span class="fx"><b>{{ (request.to || {}).nickname || 'NOVAI 用户' }}</b><small>{{ requestStatusText(request) }}</small></span>
+                                </div>
                             </div>
                             <div v-if="!friends.length" class="mp-fempty">还没有好友，用好友码加一个</div>
                             <div v-for="friend in friends" :key="friend.id" class="mp-frow">
@@ -672,6 +844,7 @@ onBeforeUnmount(() => {
                                 <span class="fx"><b>{{ friend.nickname || '好友' }}</b><small>{{ friendStateText(friend) }}</small></span>
                                 <button type="button" class="nv-btn sm" @click="openFriendProfile(friend)">主页</button>
                                 <button type="button" class="nv-btn sm" @click="openFriendChat(friend)">消息<span v-if="Number(friend.unread) > 0" class="mp-unread mono">{{ friend.unread }}</span></button>
+                                <button type="button" class="mp-frdel" title="删除好友" aria-label="删除好友" @click="deleteFriend(friend)"><NvIcon name="trash" /></button>
                             </div>
                             <div class="mp-ff">
                                 <span>我的好友码 <span class="mono">{{ friendCode || '—' }}</span></span>
@@ -703,7 +876,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="!readonly && tab === 'published'" class="mp-ddwrap">
                     <select v-model="statusFilter" class="mp-dd" aria-label="状态">
-                        <option v-for="entry in STATUSES" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
+                        <option v-for="entry in statuses" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
                     </select>
                 </div>
                 <label class="mp-search"><input v-model="q" type="search" placeholder="输入作品名称" autocomplete="off" aria-label="搜索作品名称" /><NvIcon name="search" /></label>
@@ -724,9 +897,7 @@ onBeforeUnmount(() => {
                         <span v-else class="ph"><NvIcon :name="kindMeta(item.kind).icon" /></span>
                         <span class="kind"><NvIcon :name="kindMeta(item.kind).icon" />{{ kindMeta(item.kind).label }}</span>
                         <span v-if="!readonly && tab === 'published'" class="bd">
-                            <span v-if="Number((item.stats || {}).reports) > 0" class="rep"><NvIcon name="alert" />举报 {{ (item.stats || {}).reports }}</span>
-                            <span v-else-if="item.status === 'unlisted'" class="offs">已下架</span>
-                            <span v-else class="ok">已发布</span>
+                            <span :class="statusBadge(item).cls"><NvIcon v-if="statusBadge(item).cls === 'rep' && !cloudMode" name="alert" />{{ statusBadge(item).text }}</span>
                         </span>
                         <span v-else-if="readonly && !item.online" class="bd"><span class="offs">作者离线</span></span>
                     </button>
@@ -734,17 +905,18 @@ onBeforeUnmount(() => {
                         <button type="button" class="mp-morebtn" :aria-label="'更多操作 ' + item.title" @click="openMenu = openMenu === item.id ? '' : item.id"><NvIcon name="more" /></button>
                         <Transition name="mp-pop">
                             <div v-if="openMenu === item.id" class="mp-menu mp-moremenu">
-                                <button type="button" @click="editWork(item)"><NvIcon name="pencil" />编辑信息</button>
-                                <button type="button" @click="toggleUnlist(item)"><NvIcon :name="item.status === 'unlisted' ? 'up' : 'eyeoff'" />{{ item.status === 'unlisted' ? '重新上架' : '从社区下架' }}</button>
+                                <button v-if="!cloudMode" type="button" @click="editWork(item)"><NvIcon name="pencil" />编辑信息</button>
+                                <button type="button" @click="toggleUnlist(item)"><NvIcon :name="canRelist(item) ? 'up' : 'eyeoff'" />{{ canRelist(item) ? relistLabel(item) : '从社区下架' }}</button>
                                 <button type="button" class="danger" @click="removeWork(item)"><NvIcon name="trash" />删除发布</button>
                             </div>
                         </Transition>
                     </div>
                     <button type="button" class="mp-title" @click="openDetail(item)">{{ item.title }}</button>
                     <span class="mp-meta">
-                        <span class="mono">{{ 'v' + (item.version || 1) + ' · ' + (ago(item.updated_at || item.created_at) || '刚刚') }}</span>
+                        <span class="mono">{{ (cloudMode ? '' : 'v' + (item.version || 1) + ' · ') + (ago(item.updated_at || item.created_at) || '刚刚') }}</span>
                         <span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((item.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((item.stats || {}).clones) }}</span></span>
                     </span>
+                    <span v-if="!readonly && tab === 'published' && cloudMode && item.status === 'rejected' && item.reject_reason" class="mp-reject">驳回原因：{{ item.reject_reason }}</span>
                 </div>
             </div>
         </div>
@@ -830,7 +1002,7 @@ onBeforeUnmount(() => {
             </Transition>
         </Teleport>
 
-        <MeProfileDialog v-if="editOpen" :me="lanMe || {}" @close="editOpen = false" @saved="next => { if (next) lanMe = next; loadProfile(); broadcast({ type: 'novai:profile' }); }" />
+        <MeProfileDialog v-if="editOpen" :me="lanMe || {}" @close="editOpen = false" @saved="next => { if (next) lanMe = next; loadCloudProfile(); loadProfile(); broadcast({ type: 'novai:profile' }); }" />
     </div>
 </template>
 
@@ -886,7 +1058,7 @@ onBeforeUnmount(() => {
 .mp-frbtn { flex-direction: row; align-items: baseline; gap: 6px; cursor: pointer; }
 .mp-frbtn.open { background: var(--fill-2); }
 .mp-frbtn .mp-frchev { width: 12px; height: 12px; color: var(--ink-3); align-self: center; }
-.mp-friends { position: absolute; left: 0; top: calc(100% + 8px); z-index: 7; width: 372px; padding: 12px; border-radius: 16px; background: color-mix(in srgb, var(--solid) 88%, transparent); backdrop-filter: blur(44px) saturate(190%); -webkit-backdrop-filter: blur(44px) saturate(190%); box-shadow: var(--shadow-pop); }
+.mp-friends { position: absolute; left: 0; bottom: calc(100% + 8px); top: auto; z-index: 7; width: 372px; max-height: min(560px, calc(100vh - 140px)); overflow-y: auto; padding: 12px; border-radius: 16px; background: color-mix(in srgb, var(--solid) 88%, transparent); backdrop-filter: blur(44px) saturate(190%); -webkit-backdrop-filter: blur(44px) saturate(190%); box-shadow: var(--shadow-pop); }
 .mp-fh { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 8px; font: 600 13px/18px var(--font-sans); }
 .mp-fhacts { display: flex; align-items: center; gap: 6px; }
 .mp-add { display: flex; gap: 6px; padding-bottom: 8px; }
@@ -904,6 +1076,20 @@ onBeforeUnmount(() => {
 .mp-ff { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 2px 0; padding: 10px 8px 2px; border-radius: 10px; background: var(--fill-1); font: 400 11.5px/16px var(--font-sans); color: var(--ink-3); }
 .mp-copy { border: 0; background: var(--fill-1); color: var(--ink); height: 24px; padding: 0 10px; border-radius: 12px; font: 500 11.5px/1 var(--font-sans); cursor: pointer; }
 .mp-copy:hover { background: var(--fill-2); }
+/* 云账号引导 / 好友申请：不抢视线，只用一条浅底 */
+.mp-flogin { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; background: var(--fill-1); color: var(--ink-3); font: 400 11.5px/17px var(--font-sans); }
+.mp-flogin span { flex: 1; min-width: 0; }
+.mp-freq { margin: 0 0 8px; padding: 6px 0 2px; }
+.mp-freqhd { padding: 0 2px 4px; color: var(--ink-3); font: 500 11px/16px var(--font-sans); }
+.mp-freqrow { display: flex; align-items: center; gap: 6px; padding: 5px 2px; }
+.mp-freqrow .fx { flex: 1; min-width: 0; }
+.mp-freqrow b { display: block; font: 500 12px/17px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-freqrow small { display: block; font: 400 10.5px/15px var(--font-sans); color: var(--ink-3); }
+.mp-freqrow .nv-btn { height: 26px; border-radius: 13px; padding: 0 10px; }
+.mp-freqrow.out { opacity: .82; }
+.mp-frdel { width: 26px; height: 26px; flex: none; border: 0; border-radius: 13px; background: transparent; color: var(--ink-4); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.mp-frdel:hover { background: var(--danger-fill); color: var(--danger); }
+.mp-frdel .nv-i { width: 13px; height: 13px; }
 
 /* 分隔只靠留白（不加发丝线） */
 .mp-sep { height: 0; margin: 22px 0 6px; }
@@ -945,6 +1131,9 @@ onBeforeUnmount(() => {
 .mp-cv .bd .ok, .mp-cv .bd .offs, .mp-cv .bd .rep { height: 20px; padding: 0 8px; border-radius: 10px; font: 400 10.5px/20px var(--font-sans); display: inline-flex; align-items: center; gap: 3px; background: rgba(0,0,0,.36); backdrop-filter: blur(10px); color: #fff; }
 .mp-cv .bd .offs { background: rgba(0,0,0,.5); color: rgba(255,255,255,.82); }
 .mp-cv .bd .rep { background: rgba(180,35,24,.86); }
+.mp-cv .bd .wait { background: rgba(0,0,0,.36); color: rgba(255,255,255,.9); }
+.mp-reject { display: block; margin-top: 4px; font: 400 11px/16px var(--font-sans); color: var(--danger); }
+.mp-reject + .mp-title { margin-top: 2px; }
 .mp-cv .bd .rep .nv-i { width: 10px; height: 10px; }
 .mp-more { position: absolute; right: 8px; top: 8px; z-index: 3; }
 .mp-morebtn { width: 26px; height: 26px; border: 0; border-radius: 13px; background: rgba(0,0,0,.32); backdrop-filter: blur(12px); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; transition: opacity .16s; }

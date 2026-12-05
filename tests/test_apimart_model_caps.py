@@ -157,7 +157,11 @@ class ApimartNewImageModels20261125Tests(unittest.TestCase):
 
     def test_mai_image_2_7_caps(self):
         caps = main.APIMART_IMAGE_MODEL_CAPS["mai-image-2-7"]
-        self.assertEqual(caps["ratios"], ())          # 任意整数比例 1:4–4:1，不收敛
+        # 上游收「任意整数比 1:4–4:1」但不收 auto（auto_aspect_ratio 直接 400）→ 按文档枚举，
+        # 面板只给这 13 个比例，绝不出现「自动」；枚举外的整数比上游其实也收，这里只是不进下拉。
+        self.assertEqual(caps["ratios"], ("1:4", "1:2", "9:21", "9:16", "2:3", "3:4", "1:1",
+                                          "4:3", "3:2", "16:9", "21:9", "2:1", "4:1"))
+        self.assertNotIn("auto", caps["ratios"])
         self.assertEqual(caps["resolutions"], ("1K", "2K"))
         self.assertEqual(caps["n_max"], 1)
         self.assertEqual(caps["ref_max"], 5)
@@ -470,6 +474,48 @@ class ApimartMagi2CapsTests(unittest.TestCase):
             "audio_default_on": True, "ratio_follows_first_frame": True, "nsfw_check": True})
         self.assertEqual(normalized, {"audio_default_on": True, "ratio_follows_first_frame": True,
                                       "nsfw_check": True})
+
+
+
+class ApimartDelta20261206CapsTests(unittest.TestCase):
+    """2026-12-06 文档增量：gpt-image-2.6-ext 放开 2K/4K、flux-3-image 五档、MiniMax-H3-Lite 新增。"""
+
+    provider = {"id": "apimart", "protocol": "apimart", "base_url": "https://api.apimart.ai"}
+
+    def test_gpt_image_2_6_ext_resolutions(self):
+        caps = main.APIMART_IMAGE_MODEL_CAPS["gpt-image-2-6-ext"]
+        # 旧文档只 1k（2k/4k 403）；2026-12-06 起 1k/2k/4k 全开且按档位计价
+        self.assertEqual(("1K", "2K", "4K"), tuple(caps["resolutions"]))
+        self.assertEqual(1, caps["n_max"])
+
+    def test_flux_3_image_five_resolution_tiers(self):
+        # 768sq / 1k / 1.5k / 2k / 4k：档位决定计费档，两个 flux 都是同一组
+        for key in ("flux-3-image", "flux-3-image-klein"):
+            self.assertEqual(("768SQ", "1K", "1.5K", "2K", "4K"),
+                             tuple(main.APIMART_IMAGE_MODEL_CAPS[key]["resolutions"]), key)
+
+    def test_h3_lite_caps_table(self):
+        table = main.APIMART_VIDEO_MODEL_CAPS["minimax-h3-lite"]
+        self.assertEqual((4, 15), tuple(table["duration"]))
+        self.assertEqual(("480P", "768P"), tuple(table["resolutions"]))
+        self.assertEqual("aspect_ratio", table["ratio_key"])
+        self.assertEqual(("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"), tuple(table["ratios"]))
+        self.assertTrue(table["ratio_follows_first_frame"])
+        self.assertEqual((9, 3, 3), (table["ref_max"], table["video_ref_max"], table["audio_ref_max"]))
+        for mode in ("video_edit", "video_extend"):
+            self.assertNotIn(mode, table["modes"])
+
+    def test_h3_lite_payload_and_case_sensitive_id(self):
+        caps = main.model_caps_for(self.provider, "MiniMax-H3-Lite", "video") or {}
+        self.assertEqual(["480P", "768P"], caps["resolutions"])
+        self.assertEqual(list(range(4, 16)), caps["durations"])
+        self.assertTrue(caps["ratio_follows_first_frame"])
+        self.assertEqual(("MiniMax-H3-Lite",), main.APIMART_BUILTIN_MODEL_IDS["video"]["minimax-h3-lite"])
+        # 最长 key 命中：h3-lite 不能落到 "minimax-h3" 那条（768P/2K、4–15 的另一种能力）
+        lite = main.apimart_video_model_caps("MiniMax-H3-Lite")
+        plain = main.apimart_video_model_caps("MiniMax-H3")
+        self.assertIs(lite, main.APIMART_VIDEO_MODEL_CAPS["minimax-h3-lite"])
+        self.assertIs(plain, main.APIMART_VIDEO_MODEL_CAPS["minimax-h3"])
 
 
 if __name__ == "__main__":

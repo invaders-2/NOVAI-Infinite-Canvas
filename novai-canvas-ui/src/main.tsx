@@ -29,6 +29,8 @@ addEventListener("keydown", () => markInputMode("keyboard"), true);
 const params = new URLSearchParams(location.search);
 const canvasId = params.get("id") || params.get("canvas") || "";
 const shareToken = params.get("share") || "";
+// 云端分享 token 是 32 位 hex；局域网分享是 48 位。外壳打开深链时也会显式带 cloud=1。
+const cloudShare = params.get("cloud") === "1" || /^[0-9a-f]{32}$/.test(shareToken);
 
 function navigate(route: string) {
   if (window.parent && window.parent !== window) window.parent.postMessage({ type: "navigate", route }, location.origin);
@@ -135,7 +137,7 @@ function NovaiCanvas() {
 }
 
 /** 独立分享页：跟着外壳 / 系统深浅色走，外壳切主题时实时更新 */
-function ShareRoot({ token }: { token: string }) {
+function ShareRoot({ token, cloud }: { token: string; cloud: boolean }) {
   const [theme, setTheme] = useState<"dark" | "light">(() => (shellDark() ? "dark" : "light"));
   useEffect(() => {
     const sync = () => setTheme(shellDark() ? "dark" : "light");
@@ -144,11 +146,11 @@ function ShareRoot({ token }: { token: string }) {
     window.addEventListener("message", sync);
     return () => { media.removeEventListener?.("change", sync); window.removeEventListener("message", sync); };
   }, []);
-  return <SharePage token={token} theme={theme} />;
+  return <SharePage token={token} theme={theme} cloud={cloud} />;
 }
 
 syncTheme();
 const root = document.getElementById("root")!;
-if (shareToken) createRoot(root).render(<ShareRoot token={shareToken} />);
+if (shareToken) createRoot(root).render(<ShareRoot token={shareToken} cloud={cloudShare} />);
 else if (canvasId) createRoot(root).render(<NovaiCanvas />);
 else createRoot(root).render(<div className="novai-canvas-error"><h2>没有指定要打开的画布</h2><button onClick={backToList}>返回画布列表</button></div>);

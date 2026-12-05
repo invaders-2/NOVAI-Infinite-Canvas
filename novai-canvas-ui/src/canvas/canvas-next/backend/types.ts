@@ -15,7 +15,7 @@ export type GenInput = {
   /** 1 起的序号，等于连线顺序 */
   order: number;
   /** 输入在这次生成里的角色 */
-  role: "reference" | "first_frame" | "last_frame" | "source_video" | "reference_video" | "driving_audio" | "portrait" | "context";
+  role: "reference" | "first_frame" | "last_frame" | "source_video" | "reference_video" | "driving_audio" | "portrait" | "context" | "style" | "subject";
   url?: string;
   text?: string;
 };

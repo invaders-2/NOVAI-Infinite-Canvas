@@ -22,12 +22,29 @@ import type { CanvasStore } from "./store";
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, planRepairPrompt, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 
 /* ---------- 请求组装 ---------- */
+/**
+ * 长图模型的 webpage 模式：参考图只能当角色图（style / subject 各 ≤1，上游字段 image_with_roles），
+ * 不能走 image_urls。角色是用户在面板「角色图」里按节点指定的，没指定的图不发。
+ */
+export function webpageRoleMode(m: ModelSpec | undefined, p: unknown): boolean {
+  if (!m || !(m.skill || []).some((item) => String(item).toLowerCase() === "webpage")) return false;
+  return String((p as ImageParams | undefined)?.skill || "").toLowerCase() === "webpage";
+}
 export function rolesFor(kind: GenKind, p: unknown, m: ModelSpec | undefined, ins: ReturnType<typeof inputsOf>) {
   const roles = new Map<string, GenInput["role"]>(); const ignored = new Set<string>();
   const imgs = ins.filter((x) => x.node.kind === "image");
+  const webpage = kind === "image" && webpageRoleMode(m, p);
+  const pickedRoles = webpage ? ((p as ImageParams).refRoles || {}) : {};
   for (const x of ins) {
     if (x.node.kind === "text" || x.node.kind === "table") { roles.set(x.edge.id, "context"); continue; }
-    if (kind === "image") { if (x.node.kind !== "image" || !m?.i2i || imgs.indexOf(x) >= (m?.maxRefs ?? 0)) ignored.add(x.edge.id); else roles.set(x.edge.id, "reference"); continue; }
+    if (kind === "image") {
+      if (webpage) {
+        const role = pickedRoles.style === x.node.id ? "style" : pickedRoles.subject === x.node.id ? "subject" : null;
+        if (x.node.kind === "image" && role) roles.set(x.edge.id, role); else ignored.add(x.edge.id);
+        continue;
+      }
+      if (x.node.kind !== "image" || !m?.i2i || imgs.indexOf(x) >= (m?.maxRefs ?? 0)) ignored.add(x.edge.id); else roles.set(x.edge.id, "reference"); continue;
+    }
     if (kind === "text") { if (x.node.kind === "image" && m?.vision) roles.set(x.edge.id, "reference"); else ignored.add(x.edge.id); continue; }
     if (kind === "audio") { ignored.add(x.edge.id); continue; }
     const mode = (p as VideoParams).mode; const i = imgs.indexOf(x);
@@ -48,7 +65,7 @@ export function rolesFor(kind: GenKind, p: unknown, m: ModelSpec | undefined, in
   }
   return { roles, ignored };
 }
-export const ROLE_LABEL: Record<GenInput["role"], string> = { reference: "参考", first_frame: "首帧", last_frame: "尾帧", source_video: "源视频", reference_video: "参考视频", driving_audio: "驱动音频", portrait: "人像", context: "上下文" };
+export const ROLE_LABEL: Record<GenInput["role"], string> = { reference: "参考", first_frame: "首帧", last_frame: "尾帧", source_video: "源视频", reference_video: "参考视频", driving_audio: "驱动音频", portrait: "人像", context: "上下文", style: "风格图", subject: "主体图" };
 
 /** 把 @节点·段落 换成段落原文、@{节点} 换成「图1」/原文；没被引用的上游文本作为上下文附在后面 */
 export function resolvePrompt(doc: CanvasDoc, node: CanvasNode, extra = "", sent?: SentRef[]): string {

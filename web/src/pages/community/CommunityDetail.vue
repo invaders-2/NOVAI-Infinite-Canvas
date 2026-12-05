@@ -6,8 +6,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
 import CommunityCanvasPreview from './CommunityCanvasPreview.vue';
 import LikeBurst from '../../components/community/LikeBurst.vue';
-import { ago, avatarImage, avatarText, authorInitial, communityApi, coverUrl, describeCloneResult, fmtCount, fmtSize, kindMeta } from '../../lib/community.js';
-import { bumpCommunity, openCommunityAuthor, state, toast } from '../../lib/store.js';
+import { ago, avatarImage, avatarText, authorInitial, communityApi, coverUrl, describeCloneResult, fmtCount, fmtSize, isCloudCommunity, kindMeta, needsCloudLogin } from '../../lib/community.js';
+import { bumpCommunity, openCloudLogin, openCommunityAuthor, state, toast } from '../../lib/store.js';
 import { navigate, openCanvasUrl } from '../../lib/bridge.js';
 
 const props = defineProps({ itemId: { type: String, required: true } });
@@ -15,6 +15,7 @@ const emit = defineEmits(['close']);
 
 const loading = ref(true);
 const failed = ref('');
+const needLogin = ref(false);
 const data = ref(null);
 const busy = ref('');
 const liked = ref(false);
@@ -30,6 +31,7 @@ const item = computed(() => (data.value && data.value.item) || null);
 const payload = computed(() => (data.value && data.value.payload) || {});
 const summary = computed(() => (data.value && data.value.summary) || {});
 const kind = computed(() => (item.value && item.value.kind) || 'canvas');
+const cloudMode = computed(() => isCloudCommunity());
 const online = computed(() => !!(data.value && data.value.online));
 const mine = computed(() => !!(data.value && data.value.mine));
 const author = computed(() => (item.value && item.value.author) || {});
@@ -125,6 +127,7 @@ const canClone = computed(() => !!(item.value && item.value.allow_clone !== fals
 async function load() {
     loading.value = true;
     failed.value = '';
+    needLogin.value = false;
     cloneConfirm.value = false;
     try {
         const body = await communityApi('/items/' + encodeURIComponent(props.itemId));
@@ -132,7 +135,12 @@ async function load() {
         liked.value = !!body.liked;
         favorited.value = !!body.favorited;
     } catch (e) {
-        failed.value = e.message || '作品打不开，作者可能已经离线';
+        if (needsCloudLogin(e)) {
+            needLogin.value = true;
+            failed.value = '';
+        } else {
+            failed.value = e.message || '作品打不开，作者可能已经离线';
+        }
     } finally {
         loading.value = false;
     }
@@ -215,8 +223,12 @@ async function report(reason) {
     moreOpen.value = false;
     try {
         await communityApi('/items/' + encodeURIComponent(props.itemId) + '/report', { method: 'POST', body: { reason } });
-        bumpCommunity();
-        toast('已举报，本机不再显示这个作品');
+        if (cloudMode.value) {
+            toast('已提交举报，我们会尽快处理');
+        } else {
+            bumpCommunity();
+            toast('已举报，本机不再显示这个作品');
+        }
         emit('close');
     } catch (e) {
         toast(e.message || '举报失败', { danger: true });
@@ -268,6 +280,12 @@ watch(() => props.itemId, load);
         <div class="cd" role="dialog" aria-modal="true" :aria-label="(item && item.title) || '作品详情'">
             <div class="cd-left">
                 <div v-if="loading" class="cd-loading">正在打开作品…</div>
+                <div v-else-if="needLogin" class="cd-fail">
+                    <NvIcon name="cloud" />
+                    <b>需要登录 NOVAI 账号</b>
+                    <span>登录后就能浏览云端社区的作品</span>
+                    <button type="button" class="nv-btn primary sm" @click="openCloudLogin()">登录 NOVAI</button>
+                </div>
                 <div v-else-if="failed" class="cd-fail">
                     <NvIcon name="alert" />
                     <b>作品打不开</b>
@@ -320,7 +338,7 @@ watch(() => props.itemId, load);
                         <img v-if="avatarSrc" :src="avatarSrc" alt="" @error="avatarBroken = true" />
                         <template v-else>{{ avatarText(author) || authorInitial(author) }}</template>
                     </button>
-                    <button type="button" class="nm" @click="openAuthor">{{ author.nickname || '局域网用户' }}</button>
+                    <button type="button" class="nm" @click="openAuthor">{{ author.nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</button>
                     <span class="dot" :class="{ off: !online }" aria-hidden="true"></span>
                     <small>{{ publishedText }}</small>
                 </div>
@@ -387,6 +405,7 @@ watch(() => props.itemId, load);
 .cd-loading, .cd-fail { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--ink-3); font: 400 12.5px/18px var(--font-sans); }
 .cd-fail .nv-i { width: 22px; height: 22px; }
 .cd-fail b { font: 500 14px/20px var(--font-sans); color: var(--ink); }
+.cd-fail .nv-btn { margin-top: 10px; }
 .cd-text { height: 100%; overflow-y: auto; padding: 30px 34px 40px; background: var(--solid); }
 /* 素材缺失常驻说明：加厚磨砂底 + 柔和投影，不描边 */
 .cd-warn { position: relative; z-index: 3; flex: none; display: flex; align-items: flex-start; gap: 8px; margin: 12px 14px 0; padding: 9px 12px; border-radius: 12px;

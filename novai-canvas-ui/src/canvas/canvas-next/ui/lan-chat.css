@@ -81,6 +81,8 @@
 .cn-root .lan-msg.me .lan-bubble{background:var(--solid);color:var(--on-solid);border-bottom-right-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.18)}
 .cn-root .lan-meta{display:flex;align-items:center;gap:8px;padding:2px 4px 0;font-size:10.5px;color:var(--fg3)}
 .cn-root .lan-pending{font-size:10.5px;color:var(--bad);opacity:.85}
+.cn-root .lan-read{font-size:10.5px;color:var(--fg3);opacity:.8}
+.cn-root .lan-read[data-lan-read="0"]{opacity:.45}
 .cn-root .lan-retry{font-size:10.5px;color:var(--bad);padding:0 4px;border-radius:6px}
 .cn-root .lan-retry:hover{background:color-mix(in srgb,var(--bad) 12%,transparent)}
 
@@ -98,6 +100,8 @@
 .cn-root .lan-card-txt small{font-size:11px;color:var(--fg3)}
 
 /* 输入区 */
+.cn-root .lan-cloud-tip{margin:0 14px 2px;font-size:10px;line-height:14px;color:var(--fg3);text-align:right}
+.cn-root .lan-uploading{margin:0 14px 2px;font-size:10.5px;line-height:15px;color:var(--fg2);text-align:right}
 .cn-root .lan-composer{display:flex;align-items:flex-end;gap:4px;flex:none;margin:0 10px 10px;padding:6px 6px 6px 12px;border-radius:16px;
   background:color-mix(in srgb,var(--card) 88%,transparent);box-shadow:0 2px 10px rgba(0,0,0,.12)}
 .cn-root .lan-composer textarea{flex:1;min-width:0;max-height:96px;min-height:28px;padding:6px 0;resize:none;background:transparent;
@@ -190,6 +194,15 @@
 .cn-root .lan-media-fail{display:grid;place-items:center;min-width:120px;min-height:84px;padding:14px;
   border-radius:12px;background:var(--sunken);color:var(--fg3);font-size:11.5px;line-height:1.5;text-align:center}
 .cn-root .lan-caption{margin-top:2px;max-width:220px}
+.cn-root .lan-file{display:flex;align-items:center;gap:10px;min-width:210px;max-width:280px;padding:10px 12px;border:0;border-radius:14px;background:var(--card);color:var(--fg);text-align:left;cursor:pointer}
+.cn-root .lan-msg.me .lan-file{background:var(--solid);color:var(--on-solid);box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.cn-root .lan-file:disabled{cursor:default;opacity:.72}
+.cn-root .lan-file-ic{display:grid;place-items:center;width:32px;height:32px;flex:none;border-radius:10px;background:var(--fill-1)}
+.cn-root .lan-file-ic .nv-i{width:15px;height:15px}
+.cn-root .lan-file-tx{flex:1;min-width:0}
+.cn-root .lan-file-tx b{display:block;font-weight:500;font-size:12.5px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .lan-file-tx small{display:block;font-weight:400;font-size:10.5px;line-height:15px;opacity:.65}
+.cn-root .lan-file-dl{flex:none;opacity:.55}
 .cn-root .lan-list[data-drop="1"]{background:color-mix(in srgb,var(--solid) 6%,transparent);border-radius:14px}
 
 /* 输入区：附件按钮与「发送中…」提示 */

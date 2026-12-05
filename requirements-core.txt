@@ -1,0 +1,18 @@
+# 随包 Python 里只装「后端跑起来必需」的核心依赖（体积敏感）。
+# 大库 onnxruntime / opencv-python-headless / scipy / numpy 不随包，用户第一次用拆分图层时
+# 由 /api/split/deps 按需下载安装（见 server/pydeps.py、config/pydeps_manifest.json）。
+fastapi>=0.100
+uvicorn[standard]>=0.23
+requests>=2.28
+cryptography>=41
+aiofiles>=22.1
+pydantic>=2.0
+python-multipart>=0.0.6
+httpx>=0.24
+socksio>=1.0
+pillow>=9.0
+pystray>=0.19
+qrcode>=7.4
+jsonschema>=4.0
+openpyxl>=3.1
+websockets>=12

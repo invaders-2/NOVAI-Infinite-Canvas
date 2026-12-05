@@ -6,6 +6,8 @@
     POST /v1/account/email/send      {email}        → {ok, expires_in, cooldown}
     POST /v1/account/email/verify    {email, code}   → {token, user, email, balance, is_new}
     GET  /v1/account/me                              → {user, email, balance, usd_per_credit}
+    GET  /v1/account/profile                         → {profile: {user_id, nickname, avatar, updated_at}}
+    PUT  /v1/account/profile    {nickname, avatar}   → 同结构
     GET  /v1/account/transactions?limit=             → {balance, transactions:[...]}
     GET  /v1/account/charges?limit=                  → {charges:[...]}
     GET  /v1/account/quote?kind=&model=&...          → {model, kind, credits, matched_spec}
@@ -26,8 +28,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import quote as url_quote
+from urllib.parse import quote as url_quote, unquote, urlsplit
 
 import httpx
 
@@ -213,6 +216,14 @@ async def me(token: str) -> Dict[str, Any]:
     return await _request("GET", "/me", token=token)
 
 
+async def profile(token: str) -> Dict[str, Any]:
+    return await _request("GET", "/profile", token=token)
+
+
+async def update_profile(token: str, nickname: str, avatar: str) -> Dict[str, Any]:
+    return await _request("PUT", "/profile", {"nickname": nickname, "avatar": avatar}, token=token)
+
+
 async def transactions(token: str, limit: Any = DEFAULT_LIMIT) -> Dict[str, Any]:
     return await _request("GET", "/transactions", params={"limit": _limit(limit)}, token=token)
 
@@ -367,3 +378,528 @@ async def canvas_transfer_download(token: str, transfer_id: str, dest_path: str)
 async def canvas_transfer_delete(token: str, transfer_id: str) -> Dict[str, Any]:
     return await _request("DELETE", "/transfers/" + _transfer_id(transfer_id), token=token,
                           prefix=CANVAS_TRANSFER_PREFIX, error_mapper=transfer_error)
+
+# ===== 云端好友 / 在线心跳（/v1/friends、/v1/presence，见 server/cloud/friends.py） =====
+FRIENDS_PREFIX = "/v1/friends"
+PRESENCE_PREFIX = "/v1/presence"
+SHARE_PREFIX = "/v1/share"
+FRIENDS_CODE_MESSAGES = {
+    "invalid_target": "不能添加自己为好友",
+    "already_friends": "你们已经是好友了",
+    "code_not_found": "没有找到这个好友码",
+    "not_friends": "你们还不是好友",
+    "invalid_text": "消息内容不合法",
+    "invalid_message": "消息内容不合法",
+    "request_not_found": "好友请求不存在",
+    "forbidden_request": "只有收件人可以处理这个请求",
+    "request_resolved": "好友请求已处理",
+    "too_many_messages": "消息发得太频繁，请稍后再试",
+    "media_expired": "文件已过期",
+    "invalid_media": "附件不存在或已过期，请重新发送",
+    "media_missing": "文件还没上传完成，请重试",
+    "media_mismatch": "文件与上传记录不一致，请重新发送",
+    "media_size_mismatch": "文件大小校验失败，请重新发送",
+    "sha256_mismatch": "文件校验失败，请重新发送",
+    "payload_too_large": "文件超过 1GB 上限，无法发送",
+    "invalid_content_type": "文件类型不支持",
+    "invalid_size": "文件大小不合法",
+    "invalid_sha256": "文件校验信息不合法，请重新发送",
+    "use_cos_upload": "当前部署要求对象存储直传，请升级客户端后重试",
+    "forbidden": "没有权限查看这个文件",
+    "storage_unavailable": "云端文件存储暂时不可用，请稍后重试",
+}
+
+
+def friends_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    """好友接口的状态码 → 中文；未知 code 沿用通用映射。"""
+    data = payload if isinstance(payload, dict) else {}
+    code = str(data.get("code") or "").strip()
+    if code in FRIENDS_CODE_MESSAGES:
+        return CloudError(int(status_code or 400), code, FRIENDS_CODE_MESSAGES[code])
+    return map_status(status_code, payload, headers)
+
+
+async def friends_call(method: str, path: str, token: str,
+                       body: Optional[Dict[str, Any]] = None,
+                       params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return await _request(method, path, body=body, params=params, token=token,
+                          prefix=FRIENDS_PREFIX, error_mapper=friends_error)
+
+
+async def presence_heartbeat(token: str) -> Dict[str, Any]:
+    return await _request("POST", "/heartbeat", token=token, prefix=PRESENCE_PREFIX,
+                          error_mapper=friends_error)
+
+
+SHARE_CODE_MESSAGES = {
+    "share_expired": "分享已过期",
+    "invalid_title": "标题需 1-40 个字",
+    "invalid_permission": "权限只能是 link 或 friends",
+    "invalid_expires": "有效期只能是 1-90 天",
+    "invalid_size": "分享包大小不合法",
+    "invalid_sha256": "分享包校验信息不合法",
+    "payload_too_large": "分享包超过 1GB 上限，无法上传",
+    "not_found": "分享链接无效或已被撤销",
+    "forbidden": "没有权限查看这个分享",
+    "already_cloned": "这个分享已经克隆过了",
+    "storage_unavailable": "云端存储暂时不可用，请稍后重试",
+}
+
+
+def share_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    data = payload if isinstance(payload, dict) else {}
+    code = str(data.get("code") or "").strip()
+    if int(status_code or 0) == 410 and not code:
+        code = "share_expired"
+    detail = str(data.get("detail") or data.get("message") or "").strip()
+    message = SHARE_CODE_MESSAGES.get(code) or detail or "云端分享操作失败，请稍后重试"
+    return CloudError(int(status_code or 0), code or "share_error", message)
+
+
+def _share_token(value: Any) -> str:
+    clean = str(value or "").strip().lower()
+    if not re.match(r"^[0-9a-f]{32}$", clean):
+        raise CloudError(400, "invalid_share_token", "分享令牌不合法")
+    return clean
+
+
+async def share_ticket(token: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/ticket", body=dict(body or {}), token=token,
+                          prefix=SHARE_PREFIX, error_mapper=share_error)
+
+
+async def share_complete(token: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/complete", body=dict(body or {}), token=token,
+                          prefix=SHARE_PREFIX, error_mapper=share_error)
+
+
+async def share_meta(token: str, share_token: str) -> Dict[str, Any]:
+    clean = _share_token(share_token)
+    return await _request("GET", "/" + clean + "/meta", token=token, prefix=SHARE_PREFIX,
+                          error_mapper=share_error)
+
+
+async def share_clone(token: str, share_token: str) -> Dict[str, Any]:
+    clean = _share_token(share_token)
+    return await _request("POST", "/" + clean + "/clone", body={}, token=token,
+                          prefix=SHARE_PREFIX, error_mapper=share_error)
+
+
+async def share_revoke(token: str, share_token: str) -> Dict[str, Any]:
+    clean = _share_token(share_token)
+    return await _request("DELETE", "/" + clean, token=token, prefix=SHARE_PREFIX,
+                          error_mapper=share_error)
+
+
+async def share_mine(token: str) -> Dict[str, Any]:
+    return await _request("GET", "/mine", token=token, prefix=SHARE_PREFIX,
+                          error_mapper=share_error)
+
+
+async def share_put_file(token: str, url: str, headers: Any, file_path: str) -> int:
+    """上传分享包：COS 绝对地址直传；本地模式相对地址拼网关 base 并带 Bearer。"""
+    text = str(url or "").strip()
+    parsed = urlsplit(text)
+    if text.startswith("/"):
+        target = _base() + text
+        need_auth = True
+    elif parsed.scheme in ("http", "https") and parsed.netloc:
+        target = text
+        need_auth = False
+    else:
+        raise CloudError(502, "share_bad_upload_url", "云端返回了无效上传地址，请稍后重试")
+    try:
+        size = os.path.getsize(file_path)
+    except OSError as exc:
+        raise CloudError(500, "share_package_missing", "分享包读不出来，请重试") from exc
+    safe_headers: Dict[str, str] = {str(key): str(value) for key, value in (headers or {}).items()}
+    safe_headers["Content-Length"] = str(size)
+    if need_auth:
+        safe_headers["Authorization"] = "Bearer " + str(token or "").strip()
+    try:
+        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            response = await http.put(target, content=_file_chunks(file_path), headers=safe_headers)
+    except httpx.HTTPError as exc:
+        raise CloudError(503, "share_unreachable", "连不上云端存储，请检查网络后重试") from exc
+    if response.status_code < 200 or response.status_code >= 300:
+        data = _json_or_text(response)
+        if response.status_code >= 400:
+            raise share_error(response.status_code, data, response.headers)
+        raise CloudError(502, "share_upload_failed", "分享包上传失败，请重试")
+    return response.status_code
+
+
+async def share_download(token: str, share_token: str, dest_path: str) -> Any:
+    """下载分享 zip：手动跟随 302（第二跳不带令牌）。"""
+    clean = _share_token(share_token)
+    url = _base() + SHARE_PREFIX + "/" + clean
+    tmp = dest_path + ".part"
+    content_type = "application/zip"
+    filename = ""
+    try:
+        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
+            response = await http.send(http.build_request("GET", url, headers=headers), stream=True)
+            hops = 0
+            try:
+                while response.is_redirect:
+                    location = response.headers.get("location")
+                    await response.aclose()
+                    if hops >= 3:
+                        raise CloudError(502, "share_bad_redirect", "云端分享跳转次数过多，请稍后重试")
+                    response = await http.send(
+                        http.build_request("GET", _safe_redirect_url(location), headers={"Accept": "*/*"}),
+                        stream=True)
+                    hops += 1
+                if response.status_code >= 400:
+                    await response.aread()
+                    raise share_error(response.status_code, _json_or_text(response), response.headers)
+                content_type = str(response.headers.get("content-type") or content_type)
+                filename = _disposition_filename(response.headers.get("content-disposition"))
+                with open(tmp, "wb") as out:
+                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                        out.write(chunk)
+            finally:
+                await response.aclose()
+        os.replace(tmp, dest_path)
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return content_type, filename
+
+
+async def friends_media_ticket(token: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/media/ticket", body=dict(body or {}), token=token,
+                          prefix=FRIENDS_PREFIX, error_mapper=friends_error)
+
+
+async def friends_media_complete(token: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/media/complete", body=dict(body or {}), token=token,
+                          prefix=FRIENDS_PREFIX, error_mapper=friends_error)
+
+
+def _friends_media_id(value: Any) -> str:
+    clean = str(value or "").strip().lower()
+    if not clean or not re.match(r"^[0-9a-f]{16,64}$", clean):
+        raise CloudError(400, "invalid_media_id", "附件编号不合法")
+    return clean
+
+
+async def friends_media_put(token: str, url: str, headers: Any, file_path: str) -> int:
+    """上传好友附件：COS 预签名绝对地址直传；本地模式是网关相对地址，要带 Bearer。"""
+    text = str(url or "").strip()
+    parsed = urlsplit(text)
+    if text.startswith("/"):
+        target = _base() + text
+        need_auth = True
+    elif parsed.scheme in ("http", "https") and parsed.netloc:
+        target = text
+        need_auth = False
+    else:
+        raise CloudError(502, "friends_bad_upload_url", "云端返回了无效上传地址，请稍后重试")
+    try:
+        size = os.path.getsize(file_path)
+    except OSError as exc:
+        raise CloudError(500, "friends_media_missing", "附件读不出来，请重新选择") from exc
+    safe_headers: Dict[str, str] = {str(key): str(value) for key, value in (headers or {}).items()}
+    safe_headers["Content-Length"] = str(size)
+    if need_auth:
+        safe_headers["Authorization"] = "Bearer " + str(token or "").strip()
+    try:
+        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            response = await http.put(target, content=_file_chunks(file_path), headers=safe_headers)
+    except httpx.HTTPError as exc:
+        raise CloudError(503, "friends_media_unreachable",
+                         "连不上云端文件存储，请检查网络后重试（%s）" % type(exc).__name__) from exc
+    if response.status_code < 200 or response.status_code >= 300:
+        data = _json_or_text(response)
+        if response.status_code >= 400:
+            raise friends_error(response.status_code, data, response.headers)
+        raise CloudError(502, "friends_media_upload_failed", "上传附件失败，请重试")
+    return response.status_code
+
+
+def _disposition_filename(value: Any) -> str:
+    text = str(value or "")
+    match = re.search(r"filename\*=UTF-8''([^;]+)", text, re.IGNORECASE)
+    if match:
+        return unquote(match.group(1).strip().strip('"'))
+    match = re.search(r'filename="?([^";]+)"?', text, re.IGNORECASE)
+    return match.group(1).strip() if match else ""
+
+
+async def friends_media_download(token: str, media_id: str, dest_path: str) -> Any:
+    """下载好友附件：手动跟随 302（第二跳不带令牌），返回 (content_type, filename)。"""
+    clean = _friends_media_id(media_id)
+    url = _base() + FRIENDS_PREFIX + "/media/" + url_quote(clean, safe="")
+    tmp = dest_path + ".part"
+    content_type = "application/octet-stream"
+    filename = ""
+    try:
+        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            auth_headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
+            request = http.build_request("GET", url, headers=auth_headers)
+            response = await http.send(request, stream=True)
+            hops = 0
+            try:
+                while response.is_redirect:
+                    location = response.headers.get("location")
+                    await response.aclose()
+                    if hops >= 3:
+                        raise CloudError(502, "friends_bad_redirect", "云端文件跳转次数过多，请稍后重试")
+                    next_request = http.build_request("GET", _safe_redirect_url(location), headers={"Accept": "*/*"})
+                    response = await http.send(next_request, stream=True)
+                    hops += 1
+                if response.status_code >= 400:
+                    await response.aread()
+                    raise friends_error(response.status_code, _json_or_text(response), response.headers)
+                content_type = str(response.headers.get("content-type") or content_type)
+                filename = _disposition_filename(response.headers.get("content-disposition"))
+                with open(tmp, "wb") as out:
+                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                        out.write(chunk)
+            finally:
+                await response.aclose()
+        os.replace(tmp, dest_path)
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return content_type, filename
+
+
+# ===== 云端社区（/v1/community，见 server/cloud/community.py） =====
+COMMUNITY_PREFIX = "/v1/community"
+MSG_COMMUNITY_TOO_LARGE = "作品包超过 500MB，暂时传不上去"
+MSG_COMMUNITY_PACKAGE_MISSING = "作品包不存在或已失效"
+
+
+COMMUNITY_CODE_MESSAGES = {
+    "cos_publish_requires_ticket": "云端已启用对象存储直传，请升级客户端后重新发布",
+    "cos_not_configured": "当前云端未启用对象存储，请稍后重试",
+    "package_missing": "作品包还没传到云端存储，请重新发布",
+    "cover_missing": "封面还没传到云端存储，请重新发布",
+    "sha256_mismatch": "作品包校验失败，请重新发布",
+    "package_size_mismatch": "作品包大小校验失败，请重新发布",
+    "cover_size_mismatch": "封面大小校验失败，请重新发布",
+    "item_not_ready": "作品还没上传完成，请稍后再试",
+    "invalid_key": "作品包与发布票据不匹配，请重新发布",
+    "storage_unavailable": "云端存储暂时不可用，请稍后重试",
+    "cos_storage_unavailable": "云端存储暂时不可用，请稍后重试",
+}
+
+
+def community_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    """社区的状态码 → 人话：413 说作品包太大，对象存储相关 code 给明确中文。"""
+    data = payload if isinstance(payload, dict) else {}
+    code = str(data.get("code") or "").strip()
+    if int(status_code or 0) == 413:
+        if code == "cover_too_large":
+            return CloudError(413, code, "封面不能超过 512KB，请换一张小一点的")
+        return CloudError(413, "community_too_large", MSG_COMMUNITY_TOO_LARGE)
+    if code in COMMUNITY_CODE_MESSAGES:
+        return CloudError(int(status_code or 400), code, COMMUNITY_CODE_MESSAGES[code])
+    return map_status(status_code, payload, headers)
+
+
+async def community_call(method: str, path: str, token: str,
+                         body: Optional[Dict[str, Any]] = None,
+                         params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return await _request(method, path, body=body, params=params, token=token,
+                          prefix=COMMUNITY_PREFIX, error_mapper=community_error)
+
+
+def _community_id(value: Any) -> str:
+    clean = str(value or "").strip()
+    if not clean or len(clean) > 128 or "/" in clean or ".." in clean:
+        raise CloudError(400, "invalid_item_id", "作品 ID 不合法")
+    return url_quote(clean, safe="")
+
+
+async def community_upload(token: str, zip_path: str, cover_path: str,
+                           payload: Dict[str, Any]) -> Dict[str, Any]:
+    """multipart 上传作品包；zip / 封面都从文件对象流式读，不整包进内存。"""
+    handle = open(zip_path, "rb")
+    cover_handle = None
+    try:
+        files = {"file": (os.path.basename(zip_path) or "item.zip", handle, "application/zip")}
+        if cover_path and os.path.isfile(cover_path):
+            cover_handle = open(cover_path, "rb")
+            files["cover"] = (os.path.basename(cover_path), cover_handle, "image/webp")
+        try:
+            async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                         verify=_VERIFY) as http:
+                response = await http.post(
+                    _base() + COMMUNITY_PREFIX + "/publish",
+                    data={"payload": json.dumps(payload or {}, ensure_ascii=False)},
+                    files=files,
+                    headers={"Accept": "application/json",
+                             "Authorization": "Bearer " + str(token or "").strip()},
+                )
+        except httpx.HTTPError as exc:
+            raise _unreachable(exc) from exc
+    finally:
+        handle.close()
+        if cover_handle is not None:
+            cover_handle.close()
+    data = _json_or_text(response)
+    if response.status_code >= 400:
+        raise community_error(response.status_code, data, response.headers)
+    return data if isinstance(data, dict) else {"data": data}
+
+
+def _safe_redirect_url(location: Any) -> str:
+    """302 Location 只允许 http(s)，别把本机令牌或文件路径带出去。"""
+    text = str(location or "").strip()
+    parsed = urlsplit(text)
+    if not text or parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise CloudError(502, "cloud_bad_redirect", "云端存储返回了无效地址，请稍后重试")
+    return text
+
+
+async def _open_community_stream(http: httpx.AsyncClient, url: str, headers: Any):
+    request = http.build_request("GET", url, headers=headers or {})
+    return await http.send(request, stream=True)
+
+
+async def community_download(token: str, item_id: str, dest_path: str) -> int:
+    """流式下载作品 zip 到 dest_path（先写 .part 再原子替换），返回字节数。
+
+    COS 模式网关会 302 到预签名 URL：跟随跳转，但第二跳不带 Authorization，
+    令牌只属于 NOVAI 网关，绝不发给对象存储。
+    """
+    url = _base() + COMMUNITY_PREFIX + "/items/" + _community_id(item_id) + "/package"
+    tmp = dest_path + ".part"
+    try:
+        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            auth_headers = {"Accept": "application/zip",
+                            "Authorization": "Bearer " + str(token or "").strip()}
+            response = await _open_community_stream(http, url, auth_headers)
+            hops = 0
+            try:
+                while response.is_redirect:
+                    location = response.headers.get("location")
+                    await response.aclose()
+                    if hops >= 3:
+                        raise CloudError(502, "cloud_bad_redirect", "云端存储跳转次数过多，请稍后重试")
+                    response = await _open_community_stream(http, _safe_redirect_url(location),
+                                                            {"Accept": "application/zip"})
+                    hops += 1
+                if response.status_code >= 400:
+                    await response.aread()
+                    raise community_error(response.status_code, _json_or_text(response), response.headers)
+                with open(tmp, "wb") as out:
+                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                        out.write(chunk)
+            finally:
+                await response.aclose()
+        os.replace(tmp, dest_path)
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return os.path.getsize(dest_path)
+
+
+async def community_cover(token: str, item_id: str) -> Any:
+    """取作品封面（网关限制 512KB，读进内存返回 (bytes, content_type)）。
+
+    COS 模式跟随 302，但不把 Authorization 带到对象存储。
+    """
+    url = _base() + COMMUNITY_PREFIX + "/items/" + _community_id(item_id) + "/cover"
+    headers = {"Accept": "image/*", "Authorization": "Bearer " + str(token or "").strip()}
+    try:
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            response = await http.get(url, headers=headers)
+            hops = 0
+            while response.is_redirect:
+                location = response.headers.get("location")
+                if hops >= 3:
+                    raise CloudError(502, "cloud_bad_redirect", "云端存储跳转次数过多，请稍后重试")
+                response = await http.get(_safe_redirect_url(location), headers={"Accept": "image/*"})
+                hops += 1
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    if response.status_code >= 400:
+        raise community_error(response.status_code, _json_or_text(response), response.headers)
+    return response.content, str(response.headers.get("content-type") or "image/webp")
+
+
+async def community_config(token: str) -> Dict[str, Any]:
+    return await _request("GET", "/config", token=token, prefix=COMMUNITY_PREFIX,
+                          error_mapper=community_error)
+
+
+async def community_publish_ticket(token: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/publish/ticket", body=dict(body or {}), token=token,
+                          prefix=COMMUNITY_PREFIX, error_mapper=community_error)
+
+
+async def community_publish_complete(token: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/publish/complete", body=dict(body or {}), token=token,
+                          prefix=COMMUNITY_PREFIX, error_mapper=community_error)
+
+
+async def _file_chunks(path: str):
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(TRANSFER_CHUNK)
+            if not chunk:
+                return
+            yield chunk
+
+
+async def community_put_file(url: str, headers: Any, file_path: str) -> int:
+    """按发布票据流式 PUT 到对象存储（带票据 headers，不带本机令牌）。"""
+    parsed = urlsplit(str(url or ""))
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise CloudError(502, "community_bad_upload_url", "云端存储返回了无效上传地址，请稍后重试")
+    try:
+        size = os.path.getsize(file_path)
+    except OSError as exc:
+        raise CloudError(500, "community_package_missing", "作品包读不出来，请重新发布") from exc
+    safe_headers: Dict[str, str] = {str(key): str(value) for key, value in (headers or {}).items()}
+    safe_headers["Content-Length"] = str(size)
+    try:
+        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
+                                     verify=_VERIFY) as http:
+            response = await http.put(str(url), content=_file_chunks(file_path),
+                                      headers=safe_headers)
+    except httpx.HTTPError as exc:
+        raise CloudError(503, "community_storage_unreachable",
+                         "连不上云端存储，请检查网络后重试（%s）" % type(exc).__name__) from exc
+    if response.status_code < 200 or response.status_code >= 300:
+        if 300 <= response.status_code < 400:
+            detail = "上传地址已跳转，请重新发布"
+        elif response.status_code == 403:
+            detail = "云端存储拒绝上传（签名无效或已过期），请重新发布"
+        elif response.status_code == 404:
+            detail = "上传地址已过期，请重新发布"
+        elif response.status_code == 413:
+            detail = "作品包超过云端存储上限，无法上传"
+        else:
+            text = _error_text(_json_or_text(response))
+            detail = "上传作品到云端存储失败"
+            if text:
+                detail = "%s：%s" % (detail, text[:200])
+        raise CloudError(502, "community_storage_upload_failed", detail)
+    return response.status_code

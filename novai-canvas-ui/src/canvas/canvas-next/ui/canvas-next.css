@@ -3688,3 +3688,44 @@ body:has([data-tabledoc]) #pop{z-index:90}
    改成 text-bottom 与正文同一条中线（实测差 0.7px）；名字放宽到 7em，超长才淡出。助手输入框另有自己的规则。 */
 .cn-root .pm-ed .pm-chip{vertical-align:text-bottom}
 .cn-root .pm-ed .pm-chip .pm-t{max-width:7em}
+
+/* ---------- 按需下载组件的弹层（拆分图层大依赖 / ffmpeg） ----------
+ * 沿用画布弹层的磨砂玻璃底：半透明底 + backdrop-filter + 柔和投影，不用 1px 描边。 */
+.ie-dialog.sdep {
+  width: min(460px, 92vw);
+  height: auto;
+  min-height: 0;
+}
+.sdep-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 18px 6px;
+}
+.sdep-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--cn-text, #1b1b1f);
+}
+.sdep-body .sdep-dim { color: var(--cn-dim, #6b6b73); }
+.sdep-body .sdep-err { color: #c23b3b; }
+.sdep-bar {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(120, 120, 132, 0.16);
+}
+.sdep-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6f9cff, #9b7bff);
+  transition: width 0.25s ease;
+}
+.sdep-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 4px 18px 16px;
+}

@@ -3,8 +3,8 @@
 // 数据全部来自真实接口：/api/community/feed（本机 + 在线节点 + 离线缓存）与 /api/community/featured。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
-import { closeCommunityDetail, openCommunityDetail, openCommunityPublish, state, toast, bumpCommunity } from '../../lib/store.js';
-import { ago, authorInitial, avatarImage, avatarText, communityApi, coverUrl, describeCloneResult, fmtCount, kindMeta } from '../../lib/community.js';
+import { closeCommunityDetail, openCloudLogin, openCommunityDetail, openCommunityPublish, state, toast, bumpCommunity } from '../../lib/store.js';
+import { ago, authorInitial, avatarImage, avatarText, communityApi, coverUrl, describeCloneResult, fmtCount, isCloudCommunity, kindMeta, needsCloudLogin } from '../../lib/community.js';
 import { openCanvasUrl } from '../../lib/bridge.js';
 
 const TABS = [
@@ -30,7 +30,9 @@ const counts = ref({ all: 0, canvas: 0, skill: 0, prompt: 0 });
 const creators = ref(0);
 const featured = ref([]);
 const cloning = ref('');
+const needLogin = ref(false);
 
+const cloudMode = computed(() => isCloudCommunity());
 const filtering = computed(() => !!q.value.trim());
 const canvasItems = computed(() => items.value.filter(it => it.kind === 'canvas'));
 const skillItems = computed(() => items.value.filter(it => it.kind === 'skill'));
@@ -41,12 +43,14 @@ const offlineNodes = computed(() => nodes.value.filter(node => node && node.onli
 const nodesOnlyEmpty = computed(() => isEmpty.value && !filtering.value && nodes.value.length > 0);
 const emptyTitle = computed(() => {
     if (filtering.value) return '没有找到「' + q.value.trim() + '」';
+    if (cloudMode.value) return '社区里还没有公开作品';
     if (nodesOnlyEmpty.value) return '同一网络发现 ' + nodes.value.length + ' 台机器，但都连不上或版本过旧';
     if (sort.value === 'hot' || sort.value === 'clones') return '还没有人点赞或克隆';
     return '社区里还没有作品';
 });
 const emptyHint = computed(() => {
     if (filtering.value) return '换个关键词试试，或者自己发布一个作品';
+    if (cloudMode.value) return '发布作品，审核通过后所有 NOVAI 用户都能看到并克隆';
     if (nodesOnlyEmpty.value) {
         return offlineNodes.value.length
             ? '让对方在「系统设置 → 隐私与安全性 → 本地网络」里允许 NOVAI，确认两边都是最新版本，再点「重新发现」'
@@ -70,6 +74,7 @@ function countOf(kind) { return (counts.value && counts.value[kind]) || 0; }
 async function load() {
     loading.value = true;
     failed.value = '';
+    needLogin.value = false;
     try {
         const kind = TABS.find(t => t.id === tab.value)?.kind || '';
         const params = new URLSearchParams();
@@ -87,7 +92,12 @@ async function load() {
         featured.value = Array.isArray(hot.items) ? hot.items : [];
         if (!featured.value.length) featured.value = items.value.slice(0, 5);
     } catch (e) {
-        failed.value = e.message || '社区加载失败';
+        if (needsCloudLogin(e)) {
+            needLogin.value = true;
+            failed.value = '';
+        } else {
+            failed.value = e.message || '社区加载失败';
+        }
         items.value = [];
         nodes.value = [];
     } finally {
@@ -102,6 +112,8 @@ watch(q, () => {
 });
 watch([tab, sort], load);
 watch(() => state.communityRefresh, load);
+// 登录 / 退出云账号后立刻换数据源（云端作品流 ↔ 局域网作品流）
+watch(() => cloudMode.value, () => { needLogin.value = false; load(); });
 function onFocus(event) { if (event.detail && event.detail.id === 'community') load(); }
 
 /* ── 本周精选轮播（复用应用市场那套 3D coverflow） ── */
@@ -207,12 +219,21 @@ onBeforeUnmount(() => {
             <header class="cm-head">
                 <div class="ttl">
                     <h1>社区</h1>
-                    <p>看看同一网络里的大家在做什么，喜欢就克隆到自己的画布</p>
+                    <p>{{ cloudMode ? '看看全站创作者在做什么，喜欢就克隆到自己的画布' : '看看同一网络里的大家在做什么，喜欢就克隆到自己的画布' }}</p>
                 </div>
                 <span class="sp"></span>
                 <label class="cm-search"><NvIcon name="search" /><input v-model="q" type="search" placeholder="搜索画布、技能、提示词" autocomplete="off" aria-label="搜索社区"></label>
                 <button type="button" class="cm-pub" @click="publish"><NvIcon name="upload" />发布作品</button>
             </header>
+
+            <!-- 未登录云账号：局域网社区照常可用，同时给一个登录入口 -->
+            <section v-if="!cloudMode" class="cm-login">
+                <span class="tx">
+                    <span class="ic"><NvIcon name="cloud" /></span>
+                    <span class="cp"><b>登录 NOVAI 账号，加入全站社区</b><small>作品先审核再公开，所有 NOVAI 用户都能看到；不登录仍可用局域网社区。</small></span>
+                </span>
+                <button type="button" class="nv-btn sm primary" @click="openCloudLogin()">登录 NOVAI</button>
+            </section>
 
             <!-- 本周精选轮播 -->
             <section v-if="cfCards.length && tab === 'discover' && !filtering" class="cm-hero">
@@ -223,8 +244,8 @@ onBeforeUnmount(() => {
                         <span class="t">
                             <span class="k">{{ meta(it).label }}</span>
                             <b>{{ it.title }}</b>
-                            <small>{{ it.desc || '来自 ' + ((it.author || {}).nickname || '局域网用户') }}</small>
-                            <span class="au"><span class="av">{{ aText(it) }}</span>{{ (it.author || {}).nickname || '局域网用户' }}<span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span></span>
+                            <small>{{ it.desc || '来自 ' + ((it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户')) }}</small>
+                            <span class="au"><span class="av">{{ aText(it) }}</span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}<span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span></span>
                         </span>
                         <button type="button" class="cfb" @click="cloneItem(it, $event)"><NvIcon name="copy" />克隆</button>
                     </div>
@@ -253,6 +274,11 @@ onBeforeUnmount(() => {
                 <div class="nv-skel big"></div>
                 <div class="row"><div class="nv-skel"></div><div class="nv-skel"></div><div class="nv-skel"></div><div class="nv-skel"></div></div>
             </div>
+            <div v-else-if="needLogin" class="cm-empty">
+                <b>登录状态已过期</b>
+                <span>重新登录 NOVAI 账号后就能继续浏览云端社区</span>
+                <button type="button" class="nv-btn primary sm" @click="openCloudLogin()">重新登录</button>
+            </div>
             <div v-else-if="failed" class="cm-empty"><b>{{ failed }}</b><span>请确认 NOVAI 服务正在运行</span><button type="button" class="nv-btn sm" @click="load">重试</button></div>
             <div v-else-if="isEmpty" class="cm-empty">
                 <b>{{ emptyTitle }}</b>
@@ -277,7 +303,7 @@ onBeforeUnmount(() => {
                             </span>
                             <b>{{ it.title }}</b>
                             <span class="meta">
-                                <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || '局域网用户' }}</span>
+                                <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</span>
                                 <span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span>
                             </span>
                         </button>
@@ -298,7 +324,7 @@ onBeforeUnmount(() => {
                                 <b>{{ it.title }}</b>
                                 <small>{{ it.desc || '点开看技能说明' }}</small>
                                 <span class="sku">
-                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || '局域网用户' }}</span>
+                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</span>
                                     <span class="cl"><NvIcon name="copy" />克隆 <em class="mono">{{ fmtCount((it.stats || {}).clones) }}</em></span>
                                 </span>
                             </span>
@@ -320,7 +346,7 @@ onBeforeUnmount(() => {
                                 <b>{{ it.title }}</b>
                                 <p>{{ it.desc || '点开看完整提示词' }}</p>
                                 <span class="pf">
-                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || '局域网用户' }}</span>
+                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</span>
                                     <span class="cl"><NvIcon name="copy" />克隆 <em class="mono">{{ fmtCount((it.stats || {}).clones) }}</em></span>
                                 </span>
                             </span>
@@ -354,6 +380,18 @@ onBeforeUnmount(() => {
 .cm-pub { height: 34px; padding: 0 16px; border: 0; border-radius: 17px; background: var(--accent); color: var(--on-accent); font: 500 12.5px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .cm-pub:hover { opacity: .9; }
 .cm-pub .nv-i { width: 13px; height: 13px; }
+
+/* 未登录云账号的登录引导：一小条磨砂卡片，不抢作品流的位置 */
+.cm-login { display: flex; align-items: center; gap: 12px; margin-top: 18px; padding: 12px 14px; border-radius: 14px;
+    background: color-mix(in srgb, var(--solid) 92%, transparent); backdrop-filter: blur(44px) saturate(190%); -webkit-backdrop-filter: blur(44px) saturate(190%);
+    box-shadow: var(--shadow-float); }
+.cm-login .tx { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.cm-login .ic { width: 30px; height: 30px; flex: none; border-radius: 15px; background: var(--fill-1); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; }
+.cm-login .ic .nv-i { width: 15px; height: 15px; }
+.cm-login .cp { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cm-login b { font: 500 12.5px/18px var(--font-sans); color: var(--ink); }
+.cm-login small { font: 400 11.5px/17px var(--font-sans); color: var(--ink-3); }
+.cm-login .nv-btn { flex: none; }
 
 /* 轮播：与应用市场同一套参数（宽 36.3%、步长 103.6%、后倾 12deg、缩放 .91） */
 .cm-hero { margin-top: 24px; }

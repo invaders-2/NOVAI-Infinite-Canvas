@@ -11,6 +11,9 @@
 模式文件 DATA_DIR/cloud_mode.json：{"mode": "credits" | "own_key"}。
 credits = 走 NOVAI 积分（网关）；own_key = 用户自己的平台 Key。没令牌时 mode 一律按 own_key 生效。
 
+服务器配置文件 DATA_DIR/cloud_server.json：{"base_url": "https://..."}，用户自己填的网关地址；
+和令牌文件分开，退出登录 / 令牌过期都不会把它删掉。
+
 Python 3.9 约束：注解只用 Optional/Dict/List，禁止 X | Y。
 """
 from __future__ import annotations
@@ -20,6 +23,7 @@ import os
 import threading
 import time
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 CLOUD_PROVIDER_ID = "novai-cloud"
 CLOUD_PROVIDER_NAME = "NOVAI 积分"
@@ -29,7 +33,9 @@ MODE_OWN_KEY = "own_key"
 MODES = (MODE_CREDITS, MODE_OWN_KEY)
 ACCOUNT_FILE_NAME = "cloud_account.json"
 MODE_FILE_NAME = "cloud_mode.json"
+SERVER_FILE_NAME = "cloud_server.json"
 ACCOUNT_FILE_MODE = 0o600
+MAX_BASE_URL_LENGTH = 300
 BASE_URL_ENV = "NOVAI_CLOUD_BASE_URL"
 # 正式商业客户端默认连 NOVAI 云网关；本机调试/自建仍可用环境变量或登录时保存的地址覆盖。
 DEFAULT_BASE_URL = "https://api.novai.club"
@@ -40,7 +46,8 @@ _DATA_DIR = ""
 # 读缓存：get_api_provider / provider_env_key_value 在模型循环里会被调很多次，
 # 每次读两个小 json 也要几百次 syscall。按 mtime 失效（写入走原子替换，mtime 一定变）。
 _CACHE: Dict[str, Any] = {"account_mtime": None, "account": None,
-                          "mode_mtime": None, "mode": None}
+                          "mode_mtime": None, "mode": None,
+                          "server_mtime": None, "server": None}
 
 
 def set_data_dir(path: str) -> None:
@@ -62,6 +69,10 @@ def account_file() -> str:
 
 def mode_file() -> str:
     return _path(MODE_FILE_NAME)
+
+
+def server_file() -> str:
+    return _path(SERVER_FILE_NAME)
 
 
 def _read_json(path: str) -> Dict[str, Any]:
@@ -190,11 +201,60 @@ def email() -> str:
     return _clean(load_account().get("email"))
 
 
+def normalize_base_url(value: Any) -> str:
+    """校验并规范化用户填的服务器地址；不合法抛 ValueError（调用方转 400）。"""
+    text = _clean_base_url(value)
+    if not text:
+        raise ValueError("base_url is empty")
+    if len(text) > MAX_BASE_URL_LENGTH or any(ch.isspace() for ch in text):
+        raise ValueError("base_url is not a valid http(s) URL")
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("base_url must start with http:// or https://")
+    if parsed.username or parsed.password:
+        raise ValueError("base_url must not contain credentials")
+    scheme = parsed.scheme + "://"
+    if not text.lower().startswith(scheme):
+        raise ValueError("base_url must start with http:// or https://")
+    return scheme + text[len(scheme):]
+
+
+def env_base_url() -> str:
+    """环境变量指定的网关（调试 / 自建），没设返回空串。"""
+    return _clean_base_url(os.environ.get(BASE_URL_ENV))
+
+
+def saved_server_url() -> str:
+    """用户自己保存的服务器地址；没保存过返回空串（文件坏了也按没有处理）。"""
+    raw = _clean_base_url((_read_json_cached(server_file(), "server") or {}).get("base_url"))
+    if not raw:
+        return ""
+    try:
+        return normalize_base_url(raw)
+    except ValueError:
+        return ""
+
+
+def save_server_url(value: Any) -> str:
+    """写服务器地址文件（和令牌分开）；不合法抛 ValueError。"""
+    url = normalize_base_url(value)
+    if not _DATA_DIR:
+        raise OSError("cloud data dir is not set")
+    with _LOCK:
+        _write_private_json(server_file(), {"base_url": url, "saved_at": int(time.time())})
+        _CACHE["server_mtime"] = None
+        _CACHE["server"] = None
+    return url
+
+
 def gateway_base_url() -> str:
-    """网关地址：环境变量优先，其次取保存令牌时用的地址，最后回落正式云网关。"""
-    env = _clean_base_url(os.environ.get(BASE_URL_ENV))
+    """网关地址：环境变量 > 用户保存的服务器 > 登录令牌里的地址 > 正式云网关。"""
+    env = env_base_url()
     if env:
         return env
+    custom = saved_server_url()
+    if custom:
+        return custom
     saved = _clean_base_url(load_account().get("base_url"))
     return saved or DEFAULT_BASE_URL
 

@@ -12,6 +12,7 @@ import { pyApi, getGeneralSettings } from '../../lib/env.js';
 import { upd, setSource } from '../../lib/update.js';
 import { formatBytes } from '../../lib/format.js';
 import { engineStatusView, componentRepairView, componentInstallMessage, componentInstallLabel } from './engineStatus.js';
+import { cloudServer, loadCloudServer, saveCloudServer } from '../../lib/cloud.js';
 
 const KEY = 'studio_general_settings';
 const g = reactive({ closeToTray: true, showTray: true, autoStart: false, restoreWindow: true, autoCheckUpdate: true });
@@ -590,6 +591,83 @@ async function saveNetwork(key, value) {
     refreshNetwork();
 }
 
+/* 云服务：网关地址。保存后后端会清掉旧令牌（避免 token 发到新服务器），必须重新登录。 */
+const cloudSrvDraft = ref('');
+const cloudSrvBusy = ref(false);
+const cloudSrvSaved = ref('');
+async function refreshCloudServer() {
+    await loadCloudServer({ force: true });
+    if (!cloudSrvDraft.value) cloudSrvDraft.value = cloudServer.baseUrl || cloudServer.defaultUrl;
+}
+async function saveCloudServerUrl() {
+    if (cloudSrvBusy.value) return;
+    const url = String(cloudSrvDraft.value || '').trim();
+    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+        toast('请填写 http:// 或 https:// 开头的完整地址', { danger: true, icon: 'alert' });
+        return;
+    }
+    cloudSrvBusy.value = true;
+    cloudSrvSaved.value = '';
+    try {
+        await saveCloudServer(url);
+        cloudSrvDraft.value = cloudServer.baseUrl || url;
+        cloudSrvSaved.value = '服务器地址已更新，请重新登录 NOVAI 账号';
+        toast('服务器地址已更新，请重新登录 NOVAI 账号', { icon: 'check', duration: 6000 });
+    } catch (e) {
+        toast((e && e.message) || '保存服务器地址失败', { danger: true, icon: 'alert' });
+    } finally {
+        cloudSrvBusy.value = false;
+    }
+}
+function useDefaultCloudServer() {
+    cloudSrvDraft.value = cloudServer.defaultUrl || cloudServer.baseUrl || '';
+    cloudSrvSaved.value = '';
+}
+
+/* 组件状态（轻量）：ffmpeg / 拆分大依赖的下载源与是否可用，插在「云服务」卡片里，不新增大卡片。 */
+const components = reactive({ loaded: false, ffmpeg: null, deps: null });
+async function refreshComponents() {
+    try {
+        const [ffmpeg, deps] = await Promise.all([
+            fetch('/api/media/ffmpeg', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+            fetch('/api/split/deps', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        components.ffmpeg = ffmpeg;
+        components.deps = deps;
+    } catch (_) {
+        components.ffmpeg = null;
+        components.deps = null;
+    }
+    components.loaded = true;
+}
+const ffmpegComponentText = computed(() => {
+    if (!components.loaded) return '正在读取组件状态…';
+    const ff = components.ffmpeg;
+    if (!ff) return '读取不到状态（后端未响应）';
+    const source = ff.base_url || ff.default_base_url || '';
+    const sourceText = source ? '下载源：' + source + (ff.using_default ? '（默认）' : '') : '下载源：未配置';
+    if (ff.installed) return '已安装' + (ff.version ? ' · v' + ff.version : '') + ' · ' + sourceText;
+    return (ff.sources_ready ? '未安装（用到时下载' + (ff.total_mb ? '约 ' + ff.total_mb + ' MB' : '') + '）' : '未安装 · 下载源不可用') + ' · ' + sourceText;
+});
+const splitComponentText = computed(() => {
+    if (!components.loaded) return '正在读取组件状态…';
+    const deps = components.deps;
+    if (!deps) return '读取不到状态（后端未响应）';
+    // 已安装时也要能看出体积/版本；PyPI 回退分支 base_url 为空，不能再说「未配置」
+    const source = deps.source === 'pypi' ? 'PyPI' : '默认镜像';
+    const wheels = Array.isArray(deps.wheels) ? deps.wheels : [];
+    const versions = Array.from(new Set(wheels.map((item) => String(item && item.version || '').trim()).filter(Boolean)));
+    const versionText = versions.length
+        ? ' · 版本 ' + versions.slice(0, 2).join(' / ') + (versions.length > 2 ? ' 等' : '')
+        : '';
+    if (!deps.missing || !deps.missing.length) {
+        const sizeText = deps.total_mb ? ' · 约 ' + deps.total_mb + ' MB' : '';
+        return '已安装' + sizeText + versionText + ' · 下载源：' + source;
+    }
+    return '缺 ' + deps.missing.length + ' 项' + (deps.total_mb ? '（约 ' + deps.total_mb + ' MB）' : '')
+        + ' · 用到时下载 · 下载源：' + source;
+});
+
 const SOURCES = [{ value: 'github', label: 'GitHub' }, { value: 'gitee', label: 'Gitee' }, { value: 'modelscope', label: '国内镜像' }];
 
 onMounted(() => {
@@ -604,6 +682,8 @@ onMounted(() => {
     refreshEngineState();
     loadPromptOptimize();
     refreshPromptOptimize();
+    refreshCloudServer();
+    refreshComponents();
     const a = pyApi();
     if (a && a.get_data_dir) a.get_data_dir().then(p => { if (p) dataDir.value = p; }).catch(() => {});
 });
@@ -749,6 +829,21 @@ onMounted(() => {
                 <NvSwitch :model-value="network.skip_ssl_verify" label="跳过 SSL 校验" @update:model-value="v => saveNetwork('skip_ssl_verify', v)" />
             </SetRow>
         </SetCard>
+        <SetCard title="云服务" desc="登录 NOVAI 账号、积分充值背后的服务器地址。默认官方地址；自定义服务器仅填你自己信任的地址。">
+            <SetRow label="服务器地址" :desc="cloudServer.envOverride ? '当前由环境变量 NOVAI_CLOUD_BASE_URL 指定，这里的修改会被环境变量覆盖' : '默认 ' + cloudServer.defaultUrl + '；修改后旧登录令牌会被清掉'">
+                <label class="nv-field cs-url"><input v-model="cloudSrvDraft" type="text" placeholder="https://你的服务器地址" aria-label="云服务器地址" autocomplete="off" spellcheck="false" /></label>
+                <button type="button" class="nv-btn sm ghost" :disabled="cloudSrvBusy" @click="useDefaultCloudServer">恢复默认</button>
+                <button type="button" class="nv-btn sm" :disabled="cloudSrvBusy" @click="saveCloudServerUrl">{{ cloudSrvBusy ? '保存中…' : '保存' }}</button>
+            </SetRow>
+            <SetRow label="当前生效" desc="保存新地址后需要重新登录 NOVAI 账号">
+                <span class="cs-badge" :class="{ custom: cloudServer.custom }"><NvIcon name="cloud" />{{ cloudServer.baseUrl || '—' }}</span>
+            </SetRow>
+            <SetRow label="视频组件 ffmpeg" :desc="ffmpegComponentText">
+                <button type="button" class="nv-btn sm ghost" @click="refreshComponents">刷新</button>
+            </SetRow>
+            <SetRow label="拆分组件" :desc="splitComponentText" />
+            <p v-if="cloudSrvSaved" class="cs-note">{{ cloudSrvSaved }}</p>
+        </SetCard>
         <SetCard title="语音转写（口播 / 语音输入）" desc="视频口播和画布助手的语音输入都用这里的平台与模型把录音转成文字；未选择时跟随画布助手模型。">
             <SetRow label="转写平台" desc="只列出已配置且含对话模型的平台">
                 <span class="asr-sel">
@@ -839,4 +934,11 @@ onMounted(() => {
 .asr-badge.env::before { background: var(--danger); }
 .asr-badge.config::before { background: var(--ink-3); }
 .opt-badge.manual::before { background: var(--accent); }
+/* 云服务：地址输入 + 当前生效徽标；只用留白与磨砂底，不画描边 */
+.cs-url { width: 260px; }
+.cs-url input { font-family: var(--font-mono); font-size: 12px; }
+.cs-badge { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; height: 28px; padding: 0 12px; border-radius: 9px; background: var(--solid); font: 400 11.5px/1 var(--font-mono); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cs-badge .nv-i { width: 13px; height: 13px; color: var(--ink-3); flex: none; }
+.cs-badge.custom .nv-i { color: var(--accent); }
+.cs-note { margin: 10px 0 0; padding: 0 2px; color: var(--ink-2); font: 400 11.5px/1.6 var(--font-sans); }
 </style>

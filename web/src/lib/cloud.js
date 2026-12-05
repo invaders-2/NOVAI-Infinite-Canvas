@@ -72,6 +72,8 @@ export const cloud = reactive({
 
 let cooldownTimer = 0;
 let loadToken = 0;
+// 同一个登录态只请求一次：社区 / 画布等页面会在登录态就绪前发请求，await 这个 Promise 即可
+let loadPromise = null;
 
 function emitCloudUpdated() {
     broadcast({ type: 'novai:cloud-updated' });
@@ -124,26 +126,32 @@ export function resetCloudFlow() {
     cloud.cooldown = 0;
 }
 
-/** 读登录态 + 模式。force=false 时只在没读过 / 需要刷新时请求。 */
-export async function loadCloud({ force = false } = {}) {
-    if (cloud.loaded && !force) return cloud;
-    if (cloud.loading && !force) return cloud;
+/** 读登录态 + 模式。force=false 时只在没读过 / 需要刷新时请求；并发调用共享同一个 Promise。 */
+export function loadCloud({ force = false } = {}) {
+    if (cloud.loaded && !force) return Promise.resolve(cloud);
+    if (loadPromise && !force) return loadPromise;
     cloud.loading = true;
     const token = ++loadToken;
-    try {
-        const me = await request('/api/cloud/me');
-        if (token !== loadToken) return cloud;
-        applyNormalizedMe(normalizeCloudMe(me));
-        cloud.error = '';
-        cloud.loaded = true;
-    } catch (e) {
-        if (token !== loadToken) return cloud;
-        cloud.error = e.message || '读取 NOVAI 账号失败';
-        cloud.loggedIn = false;
-    } finally {
-        if (token === loadToken) cloud.loading = false;
-    }
-    return cloud;
+    loadPromise = (async () => {
+        try {
+            const me = await request('/api/cloud/me');
+            if (token !== loadToken) return cloud;
+            applyNormalizedMe(normalizeCloudMe(me));
+            cloud.error = '';
+            cloud.loaded = true;
+        } catch (e) {
+            if (token !== loadToken) return cloud;
+            cloud.error = e.message || '读取 NOVAI 账号失败';
+            cloud.loggedIn = false;
+        } finally {
+            if (token === loadToken) {
+                cloud.loading = false;
+                loadPromise = null;
+            }
+        }
+        return cloud;
+    })();
+    return loadPromise;
 }
 
 export async function sendCode(email) {
@@ -199,6 +207,94 @@ export async function logoutCloud() {
     clearByokGate();
     resetCloudFlow();
     emitCloudUpdated();
+}
+
+/* ───────── 云端资料（昵称 / 头像）─────────
+   只走本机代理 /api/cloud/profile；未登录时后端回 401，调用方按「用本地资料」处理，
+   绝不把云端资料写回本地 lan 文件。 */
+function normalizeCloudProfile(raw) {
+    const profile = raw && typeof raw === 'object' ? raw : {};
+    return {
+        userId: profile.user_id === undefined ? '' : profile.user_id,
+        nickname: String(profile.nickname || ''),
+        avatar: String(profile.avatar || ''),
+        updatedAt: Number(profile.updated_at) || 0,
+    };
+}
+
+export async function fetchCloudProfile() {
+    try {
+        const data = await request('/api/cloud/profile');
+        return normalizeCloudProfile(data && data.profile);
+    } catch (e) {
+        if (e.status === 401) {
+            clearLocalSession({ expired: true });
+            emitCloudUpdated();
+        }
+        throw e;
+    }
+}
+
+export async function saveCloudProfile(payload) {
+    try {
+        const data = await request('/api/cloud/profile', {
+            method: 'PUT',
+            body: JSON.stringify({
+                nickname: String((payload && payload.nickname) || '').trim(),
+                avatar: String((payload && payload.avatar) || ''),
+            }),
+        });
+        return normalizeCloudProfile(data && data.profile);
+    } catch (e) {
+        if (e.status === 401) {
+            clearLocalSession({ expired: true });
+            emitCloudUpdated();
+        }
+        throw e;
+    }
+}
+
+/* ───────── 云服务器地址（设置页 / 登录门）─────────
+   默认官方地址；用户可以改成自己信任的网关，保存后旧令牌会被后端清掉，必须重新登录。 */
+export const cloudServer = reactive({
+    loaded: false,
+    loading: false,
+    baseUrl: '',
+    // 地址不在前端写死：登录门显示「NOVAI 官方服务器 / 自定义服务器」，设置页从 /api/cloud/server 取完整地址
+    defaultUrl: '',
+    custom: false,
+    envOverride: false,
+    error: '',
+});
+
+export async function loadCloudServer({ force = false } = {}) {
+    if (cloudServer.loading && !force) return cloudServer;
+    if (cloudServer.loaded && !force) return cloudServer;
+    cloudServer.loading = true;
+    try {
+        const data = await request('/api/cloud/server');
+        cloudServer.baseUrl = String(data.base_url || '').replace(/\/+$/, '');
+        cloudServer.defaultUrl = String(data.default || cloudServer.defaultUrl).replace(/\/+$/, '');
+        cloudServer.custom = data.custom === true;
+        cloudServer.envOverride = data.env_override === true;
+        cloudServer.error = '';
+        cloudServer.loaded = true;
+    } catch (e) {
+        cloudServer.error = e.message || '读取云服务器地址失败';
+    } finally {
+        cloudServer.loading = false;
+    }
+    return cloudServer;
+}
+
+export async function saveCloudServer(baseUrl) {
+    const data = await request('/api/cloud/server', {
+        method: 'PUT',
+        body: JSON.stringify({ base_url: String(baseUrl || '').trim() }),
+    });
+    await loadCloudServer({ force: true });
+    await loadCloud({ force: true });
+    return data;
 }
 
 /** 切换模式：credits / own_key。切换后重读一次余额与用量。 */

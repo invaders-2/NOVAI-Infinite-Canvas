@@ -76,6 +76,7 @@ from server.agents import tools as _agent_file_tools
 from server import asset_meta as _asset_meta
 from server import upstream_user as _upstream_user
 from server import net_proxy as _net_proxy
+from server.media_encode import h264_encode_args  # noqa: E402
 # 阶段一的三个新模块（上下文引擎 / 运行转录 / 按需读取工具）。包一层 try：
 # 裁剪安装或缺文件时不让后端起不来，开关打开时再如实报错。
 try:
@@ -152,7 +153,8 @@ _UPDATE_SESSION.verify = _SSL_VERIFY
 
 # ---------- ffmpeg / ffprobe 定位 ----------
 # Windows 安装包自带 GPL 静态版 ffmpeg/ffprobe（打进 resources/bin/win，Electron 主进程通过
-# FFMPEG_PATH/FFPROBE_PATH 告知后端）。GPL 构建含 libx264，故云压缩 / 剪辑导出可用（LGPL 版不含）。
+# FFMPEG_PATH/FFPROBE_PATH 告知后端）。Windows 随包 GPL 构建含 libx264；mac/Linux 走按需下载的 LGPL 构建，
+# 编码器由 server/media_encode.py 按平台选择（VideoToolbox / VAAPI），不再硬编码 libx264。
 # macOS/Linux 包不含内置二进制，最终仍回退到系统 PATH，行为不变。
 def _existing_executable(path: Optional[str]) -> Optional[str]:
     if not path:
@@ -217,6 +219,12 @@ def _bundled_ffmpeg_dirs() -> List[str]:
     if app_dir:
         for tag in tags:
             add(os.path.join(app_dir, "..", "bin", tag))
+    # 用户数据目录里按需下载的 ffmpeg（server/ffbin.py 装到 <dataDir>/bin/ffmpeg）
+    data_dir = (os.environ.get("NOVAI_DATA_DIR") or "").strip()
+    if data_dir:
+        add(os.path.join(data_dir, "bin", "ffmpeg"))
+        for tag in tags:
+            add(os.path.join(data_dir, "bin", tag))
     meipass = str(getattr(sys, "_MEIPASS", "") or "")
     if meipass:
         for tag in tags:
@@ -3621,6 +3629,15 @@ _install_credits(app)
 # --- NOVAI 云账号 / 积分（海外版阶段 2）：本机代理接口 /api/cloud/*，令牌只在本机后端 ---
 from server.cloud import routes as _cloud_routes  # noqa: E402
 app.include_router(_cloud_routes.router)
+# 云端社区：/api/cloud/community/*（登录云账号后前端切到这里；未登录 401，前端回退局域网版）
+from server.cloud import community as _cloud_community  # noqa: E402
+app.include_router(_cloud_community.router)
+# 云端好友 / 在线心跳：/api/cloud/friends/*、/api/cloud/presence/heartbeat
+from server.cloud import friends as _cloud_friends  # noqa: E402
+app.include_router(_cloud_friends.router)
+# 云端画布分享：/api/cloud/share/*
+from server.cloud import share as _cloud_share  # noqa: E402
+app.include_router(_cloud_share.router)
 
 
 @app.exception_handler(cloud_client.CloudError)
@@ -14159,8 +14176,8 @@ def volcengine_trim_video_to_seconds(value: str, max_seconds: float = 15.2) -> s
                     ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                     "-i", path,
                     "-t", str(target),
-                    "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
-                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    *h264_encode_args(preset="veryfast",
+                                      video_filter="scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30"),
                     "-c:a", "aac", "-b:a", "128k",
                     "-movflags", "+faststart",
                     trimmed_path,
@@ -14222,8 +14239,8 @@ def volcengine_mute_video(value: str) -> str:
                     ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                     "-i", path,
                     "-an",
-                    "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
-                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    *h264_encode_args(preset="veryfast",
+                                      video_filter="scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30"),
                     "-movflags", "+faststart",
                     muted_path,
                 ],
@@ -14330,7 +14347,7 @@ def segment_video_file(src_path: str, out_dir: str, index: int, start: float, du
                     "-i", src_path,
                     "-t", f"{duration:.3f}",
                     "-an",
-                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    *h264_encode_args(preset="veryfast"),
                     "-movflags", "+faststart",
                     clip_path,
                 ],
@@ -15569,10 +15586,8 @@ def compress_video_tier(ffmpeg: str, path: str, width: int, height: int, max_edg
     cmd = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
         "-i", path,
-        "-vf", compression_scale_filter(width, height, max_edge),
-        "-c:v", "libx264", "-crf", str(crf),
-        "-preset", VIDEO_CLOUD_COMPRESS_PRESET,
-        "-pix_fmt", "yuv420p",
+        *h264_encode_args(crf=crf, preset=VIDEO_CLOUD_COMPRESS_PRESET,
+                          video_filter=compression_scale_filter(width, height, max_edge)),
     ] + list(audio_args) + ["-movflags", "+faststart", temp_path]
     try:
         proc = subprocess.run(
@@ -17363,7 +17378,8 @@ def is_apimart_official_image_model(model=""):
     return value.endswith("-official") or value == "nano-banana-pro"
 
 # 官方文档逐模型给出 size 允许比例 / resolution 允许档位 / n 上限 / mask_url 与 base64 参考图支持；
-# 表里只收文档明确写死的集合，任意比例（如 mai-image 的 1:4~4:1）留空表示不收敛。
+# 表里只收文档明确写死的集合，任意比例留空表示不收敛（mai 的 1:4~4:1 已按文档枚举成 13 个比例，
+# 因为它的 auto 一定 400，留空会让面板给出「自动」这种必错项）。
 #
 # 家族匹配（apimart_image_model_caps 按「最长 key 是模型名子串」匹配，这是有意的，不是字符串撞车）：
 #   * gpt-image-2.5-flare / gpt-image-2.5-sunburst 是上游同一个 gpt-image-2.5 家族的不同出图版本，
@@ -17435,9 +17451,11 @@ APIMART_IMAGE_MODEL_CAPS = {
     # ext 与 flare/sunburst 能力不同，必须分开三条：ext 只支持 1k、n 仅 1；flare/sunburst 支持 1k/2k/4k、n 1–4。
     # 匹配规则是按最长 key 命中，所以 "gpt-image-2-6-*" 会先于 "gpt-image-2" 命中，不会误用老家族表。
     "gpt-image-2-6-ext": {
-        # size 接受 auto + 10 种比例（文档明确 1024x1024 会 400）；resolution 只有 1k，2k/4k 上游 403 model_price_not_configured
+        # size 接受 auto + 10 种比例（文档明确 1024x1024 会 400）；
+        # resolution 2026-12-06 起 1k/2k/4k 全开且按档位逐张计价（L5416），不再只有 1k
+        # （旧文档写 2k/4k 会 403 model_price_not_configured）。2k/4k 时参考图不能是 GIF/BMP（L5474）。
         "ratios": ("auto", "1:1", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "21:9"),
-        "resolutions": ("1K",), "n_max": 1, "mask_url": False, "base64_refs": True,
+        "resolutions": ("1K", "2K", "4K"), "n_max": 1, "mask_url": False, "base64_refs": True,
         "ref_max": 16, "qualities": ("auto", "low", "medium", "high", "xhigh", "max"),
         "quality_levels_documented": True, "official_fallback": False,
         "output_formats": ("png", "jpeg", "webp", "svg", "gif"),
@@ -17547,14 +17565,17 @@ APIMART_IMAGE_MODEL_CAPS = {
         "official_fallback": False,
     },
     # MAI Image 2.7 / 2.7-flash（L11145 起，同一页声明两版能力与参数完全一致 → 一条家族条目，
-    # 最长 key 命中让 -flash 复用同一条）：size 收「任意整数比例 1:4–4:1」或像素宽高，不收 auto；
+    # 最长 key 命中让 -flash 复用同一条）：size 收「任意整数比例 1:4–4:1」或像素宽高，**不收 auto**
+    # （auto_aspect_ratio:true 直接 400）→ 比例按文档枚举（1:4/1:2/9:21/9:16/2:3/3:4/1:1/4:3/3:2/16:9/
+    # 21:9/2:1/4:1），枚举外的整数比上游其实也收，但编辑器只给这 13 个，免得面板出现「自动」这种必 400 的项；
     # resolution 只有 1K(默认)/2K，且只在 size 是比例时生效；width/height 成对时优先级最高。
     # 像素约束与 GPT-Image 的 3840 长边规则不同：两边 ≥768、总像素 ≤4194304、各自向下取 32 的倍数
     # （1000x1000 → 992x992），所以用 min_side/size_step 这套独立口径，不复用 max_long_edge。
     # n 固定 1；参考图 ≤5（URL 或 data:image data URI，图生图时 size/resolution/width/height 全失效）；
     # background 只有 auto|opaque（transparent 传了 400）；quality/style/output_format/mask_url 上游忽略。
     "mai-image-2-7": {
-        "ratios": (), "resolutions": ("1K", "2K"), "n_max": 1,
+        "ratios": ("1:4", "1:2", "9:21", "9:16", "2:3", "3:4", "1:1", "4:3", "3:2", "16:9", "21:9", "2:1", "4:1"),
+        "resolutions": ("1K", "2K"), "n_max": 1,
         "mask_url": False, "base64_refs": True, "ref_max": 5,
         "background": ("auto", "opaque"), "exact_size": True, "exact_size_pair": True,
         "min_side": 768, "max_pixels": 4194304, "size_step": 32, "official_fallback": False,
@@ -17614,9 +17635,11 @@ APIMART_IMAGE_MODEL_CAPS = {
         "ratios": ("auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9", "9:21"),
         "resolutions": ("1K", "2K", "4K"), "n_max": 1, "mask_url": False, "base64_refs": True, "official_fallback": False,
     },
+    # flux-3-image（文档 2026-12-06 L505/L853）：分辨率 768sq/1k/1.5k/2k/4k 五档，且档位决定计费档；
+    # 比例 15 个 + auto，size 是 aspect_ratio 的兼容别名（像素 size 400）。
     "flux-3-image": {
         "ratios": ("auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"),
-        "resolutions": ("1K", "2K", "4K"), "n_max": 1, "mask_url": True, "base64_refs": True, "ref_max": 10, "official_fallback": False,
+        "resolutions": ("768SQ", "1K", "1.5K", "2K", "4K"), "n_max": 1, "mask_url": True, "base64_refs": True, "ref_max": 10, "official_fallback": False,
     },
     "flux-3-image-klein": {
         "ratios": ("auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"),
@@ -20431,6 +20454,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
                 body["n"] = max(1, min(int(n or 1), int(apimart_caps.get("n_max") or 1)))
             # skill / length（kling-v4-long-image）：skill 必填，空值按 ecommerce；
             # length 只在 ecommerce 下发（webpage 传了 400），空值按文档默认 medium
+            apimart_webpage_roles = False
             apimart_skills = [str(item).strip().lower() for item in (apimart_caps.get("skill") or ())
                               if str(item).strip()]
             if apimart_skills:
@@ -20441,14 +20465,25 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
                 if apimart_lengths and body["skill"] == "ecommerce":
                     apimart_length = str(length or "").strip().lower()
                     body["length"] = apimart_length if apimart_length in apimart_lengths else "medium"
-                # webpage 模式的参考图必须走 image_with_roles(style|subject)，而通用链路只会发 image_urls；
-                # 发错字段既可能 400 也可能被忽略却照常按参考图计费 → 这里明确拒绝，不静默发错
+                # webpage 模式的参考图必须走 image_with_roles(style|subject 各 ≤1)，不能走 image_urls
+                # （发错字段既可能 400 也可能被忽略却照常按参考图计费）；角色由前端在「角色图」里指定，
+                # 没标角色的图一律本地报错，不静默丢掉。
                 if body["skill"] == "webpage" and image_refs:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"{model} 的 webpage 模式参考图必须走 image_with_roles（style / subject 各 ≤1），"
-                               "编辑器暂未提供该入口：请改用 ecommerce 模式，或去掉参考图后重试。",
-                    )
+                    role_list = [str(ref.get("role") or "").strip().lower() for ref in image_refs]
+                    bad = [role for role in role_list if role not in ("style", "subject")]
+                    if bad:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"{model} 的 webpage 模式参考图只能作风格图（style）或主体图（subject）："
+                                   "每张图都要指定角色，请回到节点面板的「角色图」里选，或去掉参考图。",
+                        )
+                    if role_list.count("style") > 1 or role_list.count("subject") > 1:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"{model} 的 webpage 模式最多 1 张风格图 + 1 张主体图，当前风格图 "
+                                   f"{role_list.count('style')} 张、主体图 {role_list.count('subject')} 张。",
+                        )
+                    apimart_webpage_roles = True
             # background 枚举（mai：只有 auto|opaque，transparent 传了 400）→ 白名单外的值退回 auto
             apimart_backgrounds = [str(item).strip().lower() for item in (apimart_caps.get("background") or ())
                                    if str(item).strip()]
@@ -20491,6 +20526,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             if image_refs:
                 if apimart_remote_required:
                     remote_urls = []
+                    remote_roles = []
                     for ref in selected_refs:
                         up_url = await upload_image_for_apimart(client, provider, ref.get("url", ""))
                         if not str(up_url or "").strip().lower().startswith(("http://", "https://")):
@@ -20500,13 +20536,21 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
                                 detail=f"{model} 参考图必须上传成公网可访问的图片 URL：{invalid_video_image_preview(ref.get('url', ''))}\n原因：{reason}",
                             )
                         remote_urls.append(up_url)
-                    body["image_urls"] = remote_urls
+                        remote_roles.append(str(ref.get("role") or "").strip().lower())
+                    if apimart_webpage_roles:
+                        # webpage 模式只认角色图（style / subject）：字段名换掉，不发 image_urls
+                        body["image_with_roles"] = [
+                            {"url": url, "role": role} for url, role in zip(remote_urls, remote_roles)
+                        ]
+                    else:
+                        body["image_urls"] = remote_urls
                 else:
                     apimart_inputs = await apimart_image_reference_inputs(client, provider, selected_refs, body)
                     body["image_urls"] = apimart_inputs
                     apimart_remote_inputs = bool(apimart_inputs) and all(
                         str(url).startswith(("http://", "https://")) for url in apimart_inputs)
-                body["image_urls"] = sanitize_apimart_image_urls(body["image_urls"], selected_refs)
+                if not apimart_webpage_roles:
+                    body["image_urls"] = sanitize_apimart_image_urls(body["image_urls"], selected_refs)
             if mask_refs:
                 if not apimart_caps.get("mask_url"):
                     raise HTTPException(status_code=400, detail=f"{model} 不支持 mask_url 蒙版局部重绘。")
@@ -21404,8 +21448,8 @@ async def video_blur_faces(payload: VideoBlurFacesRequest):
         if not ffmpeg_bin:
             raise RuntimeError("未找到 ffmpeg，无法把模糊后的视频编码为 mp4")
         subprocess.run(
-            [ffmpeg_bin, "-y", "-i", tmp_path, "-c:v", "libx264", "-preset", "fast",
-             "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path],
+            [ffmpeg_bin, "-y", "-i", tmp_path, *h264_encode_args(preset="fast", crf=20),
+             "-movflags", "+faststart", out_path],
             check=True, capture_output=True)
         try:
             os.remove(tmp_path)
@@ -22465,14 +22509,14 @@ async def video_concat(payload: VideoConcatRequest):
             part = os.path.join(tmpdir, f"part_{index:03d}.mp4")
             if preserve_audio:
                 cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
-                       "-map", "0:v:0", "-map", "0:a:0", "-vf", vf,
-                       "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                       "-map", "0:v:0", "-map", "0:a:0",
+                       *h264_encode_args(preset="veryfast", video_filter=vf),
                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", part]
             else:
                 cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
                        "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                       "-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-shortest",
-                       "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                       "-map", "0:v:0", "-map", "1:a:0", "-shortest",
+                       *h264_encode_args(preset="veryfast", video_filter=vf),
                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", part]
             proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=600)
             if proc.returncode != 0:
@@ -22782,7 +22826,7 @@ def _timeline_render_sync(payload, sources, tmpdir):
             final_v = "[vsub]"
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *inputs, "-filter_complex", ";".join(graph),
                "-map", final_v, "-map", "[aout]", "-t", f"{total:.3f}",
-               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", str(fps),
+               *h264_encode_args(preset="veryfast", crf=20, allow_vaapi=False), "-r", str(fps),
                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out_path]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
 
@@ -24950,9 +24994,9 @@ def _video_upscale_worker(task_id: str) -> None:
                 [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                  "-framerate", f"{fps:.6f}", "-start_number", "1",
                  "-i", os.path.join(frames_up, "frame_%05d.png"),
-                 "-vf", f"scale={target_width}:{target_height}:flags=lanczos,setsar=1",
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-                 "-pix_fmt", "yuv420p", "-r", f"{fps:.6f}", "-an", part_path],
+                 *h264_encode_args(preset="veryfast", crf=18,
+                                   video_filter=f"scale={target_width}:{target_height}:flags=lanczos,setsar=1"),
+                 "-r", f"{fps:.6f}", "-an", part_path],
                 os.path.join(chunk_root, "encode.log"),
                 timeout=3600,
             )
@@ -27248,6 +27292,8 @@ APIMART_BUILTIN_MODEL_IDS = {
         "kling-v4": ("kling-v4",),
         "kling-v4-flash": ("kling-v4-flash",),
         "minimax-h3": ("MiniMax-H3",),
+        # 上游模型 ID 大小写敏感：正文里的正式写法是 MiniMax-H3-Lite（小写会 model_not_found）
+        "minimax-h3-lite": ("MiniMax-H3-Lite",),
         "minimax-h3-max": ("MiniMax-H3-Max",),
         "minimax-h3-context-ir": ("MiniMax-H3-Context-IR",),
         "minimax-hailuo-2-3": ("MiniMax-Hailuo-2.3",),
@@ -30962,6 +31008,24 @@ APIMART_VIDEO_MODEL_CAPS = {
         "generate_audio": False, "watermark": True, "seed": False,
         "image_with_roles": True, "video_urls": True, "audio_urls": True,
     },
+    # MiniMax-H3-Lite（文档 2026-12-06 新增页 L41461 起）：480P/768P（默认 768P，也接受 480/768），
+    # 时长 4–15 整秒（默认 5）；文生/参考生支持 21:9、16:9（默认）、4:3、1:1、3:4、9:16，
+    # 首帧/首尾帧跟随输入画幅（传 adaptive/auto 反而 400）→ ratio_follows_first_frame；
+    # 参考素材：图（含 image_with_roles）≤9、视频 ≤3（各 2–15 秒、合计 ≤15）、音频 ≤3（必须配 1 图或 1 视频）；
+    # 没有 edit/extend（modes 只到大参考生视频）。模型 ID 大小写敏感：内置清单用的是上游正式写法
+    # MiniMax-H3-Lite，别改小写（上游会回 model_not_found）。
+    "minimax-h3-lite": {
+        "duration": (4, 15), "ratio_key": "aspect_ratio",
+        "ratios": ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"),
+        "resolution_key": "resolution", "resolutions": ("480P", "768P"),
+        "resolution_aliases": {"480": "480P", "768": "768P", "1080p": "768P", "720p": "768P"},
+        "generate_audio": False, "watermark": False, "seed": False,
+        "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "ratio_follows_first_frame": True,
+        "ref_max": 9, "video_ref_max": 3, "audio_ref_max": 3,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video",
+                  "reference_to_video", "reference_video_to_video"),
+    },
     "minimax-hailuo-2-3": {
         "durations": (6, 10), "ratio_key": None, "ratios": (),
         "resolution_key": "resolution", "resolutions": ("768p", "1080p"),
@@ -32478,8 +32542,8 @@ async def _pixverse_prepare_upload_video(path):
     folder = tempfile.mkdtemp(prefix="novai-pixverse-upload-")
     output = os.path.join(folder, "upload.mp4")
     proc = await asyncio.to_thread(subprocess.run, [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                                                   "-i", path, "-vf", "scale=540:-2", "-c:v", "libx264",
-                                                   "-b:v", "400k", "-maxrate", "440k", "-bufsize", "880k",
+                                                   "-i", path, *h264_encode_args(video_filter="scale=540:-2", bitrate="400k"),
+                                                   "-maxrate", "440k", "-bufsize", "880k",
                                                    "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart", output],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode != 0 or not os.path.isfile(output):
@@ -40863,8 +40927,8 @@ async def export_minimax_timeline(payload: MiniMaxTimelineExportRequest):
                 cmd = [
                     ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                     "-ss", f"{start:.3f}", "-t", f"{trim_duration:.3f}", "-i", src,
-                    "-map", "0:v:0", "-map", "0:a:0", "-vf", normalize_video,
-                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    "-map", "0:v:0", "-map", "0:a:0",
+                    *h264_encode_args(preset="veryfast", video_filter=normalize_video),
                     "-c:a", "aac", "-ar", "48000", "-ac", "2",
                     "-movflags", "+faststart", part_path,
                 ]
@@ -40873,8 +40937,8 @@ async def export_minimax_timeline(payload: MiniMaxTimelineExportRequest):
                     ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                     "-ss", f"{start:.3f}", "-t", f"{trim_duration:.3f}", "-i", src,
                     "-f", "lavfi", "-t", f"{trim_duration:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                    "-map", "0:v:0", "-map", "1:a:0", "-vf", normalize_video, "-shortest",
-                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    "-map", "0:v:0", "-map", "1:a:0", "-shortest",
+                    *h264_encode_args(preset="veryfast", video_filter=normalize_video),
                     "-c:a", "aac", "-ar", "48000", "-ac", "2",
                     "-movflags", "+faststart", part_path,
                 ]
@@ -70400,6 +70464,14 @@ _auth_service.set_asset_hooks(purge=purge_user_asset_data, impact=asset_account_
 
 from server.routes.split_layers import router as _split_layers_router
 app.include_router(_split_layers_router)
+
+# 拆分图层大依赖（numpy/scipy/cv2/onnxruntime）按需下载：/api/split/deps*
+from server.routes.pydeps import router as _pydeps_router  # noqa: E402
+app.include_router(_pydeps_router)
+
+# macOS/Linux 的 ffmpeg 按需下载：/api/media/ffmpeg*
+from server.routes.ffbin import router as _ffbin_router  # noqa: E402
+app.include_router(_ffbin_router)
 
 # PS 精修桥：HTTP 取回只导出素材（画布由前端写），Agent 工具才由服务端建节点
 from server.integrations import photoshop_bridge as _ps_bridge  # noqa: E402

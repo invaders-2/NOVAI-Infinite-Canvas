@@ -832,6 +832,13 @@ def build_package(item_id: str, kind: str, source: Dict[str, Any], options: Dict
     return package
 
 
+def build_package_to(dest: str, item_id: str, kind: str,
+                     source: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
+    """把发布包打到指定目录（云端社区用：临时目录，不落本机社区包）。"""
+    os.makedirs(dest, exist_ok=True)
+    return _build_package_into(dest, item_id, kind, source, options)
+
+
 def _staging_dir(final_dest: str, item_id: str) -> str:
     parent = os.path.dirname(final_dest)
     os.makedirs(parent, exist_ok=True)
@@ -974,13 +981,17 @@ def read_cached_package(item_id: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def validate_package(package: Any, item_id: str) -> Dict[str, Any]:
-    """别的节点发来的包：校验 schema / 类型 / 体积，不合法抛 ValueError。"""
+def validate_package(package: Any, item_id: str, strict_id: bool = True) -> Dict[str, Any]:
+    """别的节点发来的包：校验 schema / 类型 / 体积，不合法抛 ValueError。
+
+    云端社区的包在上传时就带了客户端临时 item_id，云端作品 ID 与之不同；
+    云端克隆按包内自带的 item_id 解析媒体，所以传 strict_id=False 只跳过这一条比对。
+    """
     if not isinstance(package, dict):
         raise ValueError("发布包格式不对")
     if int(package.get("schema") or 0) != store.SCHEMA_VERSION:
         raise ValueError("发布包版本不支持")
-    if str(package.get("item_id") or "") != item_id:
+    if strict_id and str(package.get("item_id") or "") != item_id:
         raise ValueError("发布包与作品 ID 不匹配")
     kind = str(package.get("kind") or "")
     if kind not in store.KINDS:

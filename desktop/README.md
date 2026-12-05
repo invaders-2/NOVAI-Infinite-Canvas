@@ -123,11 +123,52 @@ Windows 安装包自带 **ffmpeg / ffprobe**（[BtbN FFmpeg-Builds](https://gith
 - 发现新版本弹窗询问 → 下载 → 下载完成弹窗询问重启安装。
 - 发布新版本：`npm run dist:publish`（需仓库 `GITHUB_TOKEN` 权限），把 `latest-mac.yml` / `latest.yml` 一并上传。
 
-## 关于打包后端
+## 关于打包后端（随包 Python + 按需组件）
 
-`build.extraResources` 会将 `main.py` + `requirements.txt` 复制进安装包 `resources/backend/`。
-运行时按顺序找后端：**bundled 二进制**（`resources/backend/NOVAI(.exe)`，可用根目录 `build-desktop.py` 预打包）→ **系统 Python 跑 main.py**。
-> 完全免 Python 分发：先 `build-desktop.py` 生成后端 exe 放入 `desktop/resources/backend/` 再 `npm run dist:win`。
+`build.extraResources` 只取 `desktop/resources/backend` 一个目录；这个目录由打包前
+`scripts/prepare-backend.js` 调三个脚本生成，**不再**把仓库源码/大依赖直接拷进安装包：
+
+1. `tools/encrypt_backend.py` —— 组装后端目录。
+   - `NOVAI_BACKEND_ENCRYPT=1`（默认）：PyArmor 加密 `main.py` / `prompt_intelligence.py` /
+     `server/`，连同 `static/`、`config/`、`workflows/` 的非代码资源一起组装；产物里没有明文
+     `.py`，打包前还会再扫一遍。需要 `pip install pyarmor` + 支持大脚本的许可证（试用版
+     `main.py` 会 `ERROR out of license`）。
+   - `NOVAI_BACKEND_ENCRYPT=0`：同一布局复制明文源码，**只允许内部测试 / 开源构建**。
+2. `tools/prepare_bundled_python.py` —— 随包固定版本 Python。
+   - 默认在加密构建时开启（`NOVAI_BUNDLE_PYTHON=0` 可关）：python-build-standalone
+     3.11.18（清单 `tools/python_bundle_manifest.json`，按平台 + sha256 固定），装进
+     `resources/backend/python/`，只装 `requirements-core.txt` 的核心依赖。
+   - 缓存：`desktop/.cache/python-build-standalone/`（下载包 + 装好依赖的可运行目录），
+     `NOVAI_PYTHON_OFFLINE=1` 时只用缓存；`NOVAI_PYTHON_CACHE` 可改目录。
+   - 运行时 `main.js` 优先用这个解释器（`resources/backend/python/bin/python3` 或
+     `python\\python.exe`），开发态仍用系统 Python。
+3. `tools/prepare_pydeps_wheels.py` —— 拆分图层的大依赖（onnxruntime / opencv-python-headless /
+   scipy / numpy）。**不随包**：构建时把 7 个 wheel（含传递依赖，当前 macOS arm64 共 71.3MB）
+   汇总到 `build/pydeps-upload/<平台>-py311/`，并把 `config/pydeps_manifest.json`（文件名 +
+   版本 + sha256 + 大小）打进安装包；用户第一次点「拆分图层」时弹窗询问，确认后由
+   `server/pydeps.py` 下载安装到 `<数据目录>/pydeps`。下载地址用 `NOVAI_PYDEPS_BASE_URL`
+   指向上传目录；没配时回退 PyPI 直连（同样按清单校验 sha256，风险见下）。
+4. macOS / Linux 的 ffmpeg —— Windows 仍随包内置；mac/Linux 改为按需下载（避开 GPL 分发）：
+   - 默认下载源是 **https://updates.novai.club/ffmpeg**（可用 `NOVAI_FFMPEG_BASE_URL` 覆盖）；
+     客户端按清单里的文件名拼 `<base>/<filename>`，所以三平台可以混放：
+     `ffmpeg-darwin-arm64.tar.gz` / `ffmpeg-darwin-x64.tar.gz` / `ffmpeg-win32-x64.tar.gz` /
+     `ffmpeg-linux-x64.tar.gz`。部署时把 `build/ffmpeg-upload/<variant>/` 里的 tar.gz 传到该目录即可；
+     每组里的 `ffmpeg-manifest.json` 随安装包走（`config/ffmpeg_manifest.json`），远端不依赖它，
+     混放时也不会互相覆盖。
+   - 只放合法授权的 **LGPL 静态构建**（mac/Linux）；Windows 继续随包 GPL ffmpeg（含 libx264）。
+
+随包 Codex（`vendor/novai-agent`）已从安装包移除（2026-12）；打包脚本不再调用
+`prepare-codex.js`，`afterPack` 在产物里没有随包引擎时会跳过校验。
+
+打包机依赖：Python 3.9+、`pip install pyarmor`、PyArmor 许可证、可访问 GitHub release
+（随包 Python）与 PyPI / 内网镜像（大依赖 wheel）。开发态 `npm start` / `electron .` 不经过
+这些步骤，仍直接用仓库源码和系统 Python。
+
+> 完全免 Python 分发：先 `build-desktop.py` 生成后端 exe 放入 `desktop/resources/backend/`
+> 再 `npm run dist:win`（与随包 Python 二选一）。
+
+> 测试注意：`desktop/resources/backend` 是打包前生成的 staging（已在 .gitignore）。跑全量 node 测试前请先移走/删除它——
+> 旧 staging 里的画布构建产物会让 `test_novai_upscale_scope` 等静态扫描误报；`npm run pack` 会自动重建。
 
 ## 已知说明
 

@@ -20,6 +20,21 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
+from server.media_encode import _quality_from_crf
+
+
+def assert_h264_codec(cmd, crf):
+    """编码器按平台选：Windows=libx264+crf，macOS=VideoToolbox+q:v，Linux=libx264 或 VAAPI。"""
+    if sys.platform.startswith("win"):
+        assert "libx264" in cmd
+        assert cmd[cmd.index("-crf") + 1] == str(crf)
+        assert cmd[cmd.index("-preset") + 1] == "veryfast"
+    elif sys.platform == "darwin":
+        assert "h264_videotoolbox" in cmd
+        assert "-crf" not in cmd and "-preset" not in cmd
+        assert cmd[cmd.index("-q:v") + 1] == str(_quality_from_crf(crf))
+    else:
+        assert ("libx264" in cmd) or ("h264_vaapi" in cmd)
 
 PROVIDER = {"id": "apimart", "name": "APIMART", "base_url": "https://apib.ai", "use_proxy": "off"}
 CLOUD_URL = "https://a.uguu.se/compressed.mp4"
@@ -154,10 +169,9 @@ def test_large_video_compresses_and_uploads_temp_product(monkeypatch, tmp_path, 
     assert uploads[0]["size"] == 512 and uploads[0]["bytes"] == b"x" * 512
     assert not os.path.exists(temp_path), "上传完成后必须删除压缩临时文件"
     cmd = ffmpeg.commands[0]
-    assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "26"
-    assert cmd[cmd.index("-preset") + 1] == "veryfast"
     assert cmd[cmd.index("-vf") + 1] == "scale='min(1280,iw)':-2"
-    assert "libx264" in cmd and "aac" in cmd and cmd[cmd.index("-b:a") + 1] == "128k"
+    assert_h264_codec(cmd, 26)
+    assert "aac" in cmd and cmd[cmd.index("-b:a") + 1] == "128k"
     out = capsys.readouterr().out
     assert "原 4096 字节 1920x1080 10.0s" in out, out
     assert "压缩后 512 字节" in out, out
@@ -432,9 +446,9 @@ def test_compression_ladder_stops_at_first_tier_within_budget(monkeypatch, tmp_p
     assert result == CLOUD_URL
     assert ffmpeg.run_calls == 2, "首档仍超预算，要重压下一档就停"
     first, second = ffmpeg.commands
-    assert first[first.index("-crf") + 1] == "26"
+    assert_h264_codec(first, 26)
     assert first[first.index("-vf") + 1] == "scale='min(1280,iw)':-2"
-    assert second[second.index("-crf") + 1] == "30"
+    assert_h264_codec(second, 30)
     assert second[second.index("-vf") + 1] == "scale='min(960,iw)':-2"
     assert uploads[0]["size"] == 900, "用第一档 ≤ 预算的产物"
     assert not os.path.exists(first[-1]), "逐级重压时要删掉上一档临时文件"

@@ -10,7 +10,7 @@ import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addMention, afterInputsChanged, connect, title } from "../actions";
 import { mentionable, mentionedIds, parseMentions, remapMention, unmentionedInputs } from "../mentions";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
-import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, type RunOpts } from "../engine";
+import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
 import { mjHdAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
 import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
@@ -814,6 +814,12 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     if (!proxy && !svgOn) gline.push(seg("count", <>{ip.count}×</>, false, !m, seriesOn));
     if (skills.length) gline.push(gdot("cskill"), seg("skill", <>用途 {LONG_SKILL_LABEL[skill] || skill}</>, true));
     if (lengths.length && skill === "ecommerce") gline.push(gdot("clength"), seg("length", <>{LONG_LENGTH_LABEL[length] || "篇幅"}</>));
+    // webpage 模式：参考图只能当角色图（1 风格 + 1 主体），入口在底栏这一颗
+    if (webpageRoleMode(m, ip)) {
+      const pickedRoles = ip.refRoles || {};
+      const roleCount = (pickedRoles.style ? 1 : 0) + (pickedRoles.subject ? 1 : 0);
+      gline.push(gdot("croles"), seg("refroles", <>角色图{roleCount ? " " + roleCount + "/2" : ""}</>, roleCount > 0));
+    }
     if (seriesOption.length) gline.push(gdot("cseries"), seg("series", <>{seriesOn ? `系列 ${seriesCount} 张` : "系列模式"}</>, seriesOn));
     if (gifOn) gline.push(gdot("cgif"), seg("gifframes", <>{gifFrameCountFor(ip.frameCount, m)} 帧 · {gifFrameDurationFor(ip.frameDuration, m)}ms</>));
     if (m?.mj) gline.push(gdot("cmj"), seg("mj", <>{mjSummary(ip.mj)}</>, !!(ip.mj && (ip.mj.version || ip.mj.hd || typeof ip.mj.stylize === "number" || (ip.mj.speed && ip.mj.speed !== "fast")))));
@@ -850,11 +856,11 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           <span className="ord">{x.order + 1}</span>
           <span className="x" data-rm={x.edge.id} onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
         </button>); })}
-      {kind === "image" && String((p as ImageParams).skill || "").toLowerCase() === "webpage" ? null : <button className="sq tipT" data-p="addin" data-tip="添加输入" onClick={(e) => openPop(e.currentTarget, (close) => <>
+      <button className="sq tipT" data-p="addin" data-tip="添加输入" onClick={(e) => openPop(e.currentTarget, (close) => <>
         <button className="mi" onClick={() => { close(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
         <button className="mi" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:upload", { detail: { at: { x: node.x - 360, y: node.y + 120 }, linkTo: node.id } })); }}><Icon name="upload" size="s" />上传图片</button>
         <button className="mi" onClick={() => { close(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
-      </>)}><Icon name="plus" size="s" /></button>}
+      </>)}><Icon name="plus" size="s" /></button>
       <span className="grow" />
       <button className={"linkbtn" + (preview ? " on" : "")} data-p="preview" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="xs" />请求预览</button>
       {peekView}
@@ -1344,7 +1350,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
       <div className="mh">用途 · {mm.name}</div>
       {skills.map((value) => <button key={value} className={"mi" + (picked === value ? " on" : "")} data-skill={value} aria-pressed={picked === value} onClick={() => { close(); set(value === "webpage" ? { skill: value, length: undefined } : { skill: value }); }}>
         <span className="ic"><Icon name="layout" size="s" /></span>
-        <span>{LONG_SKILL_LABEL[value] || value}<span className="d">{value === "webpage" ? "网页长图：暂不支持参考图" : "电商长图：可用参考图（≤" + (mm.maxRefs || 3) + " 张）"}</span></span>
+        <span>{LONG_SKILL_LABEL[value] || value}<span className="d">{value === "webpage" ? "网页长图：参考图按角色给（1 张风格图 + 1 张主体图）" : "电商长图：可用参考图（≤" + (mm.maxRefs || 3) + " 张）"}</span></span>
         {picked === value ? <span className="k"><Icon name="check" size="s" /></span> : null}
       </button>)}
     </>;
@@ -1379,6 +1385,37 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
         <span>关闭系列模式<span className="d">按张数一次出</span></span>
         {currentSeries ? null : <span className="k"><Icon name="check" size="s" /></span>}
       </button>
+    </>;
+  });
+  if (k === "refroles") return pop((close) => {
+    // webpage 模式的参考图按角色发（上游 image_with_roles）：风格图 / 主体图各 ≤1，其余输入不发
+    const picked = (cur().g.params as ImageParams).refRoles || {};
+    const images = inputsOf(store.state.doc, node.id).filter((x) => x.node.kind === "image");
+    const choose = (role: "style" | "subject", id: string) => {
+      const other = role === "style" ? "subject" : "style";
+      set({ refRoles: { ...picked, [role]: id || undefined, ...(picked[other] === id ? { [other]: undefined } : {}) } });
+      afterInputsChanged(store, node.id);
+    };
+    const rows: Array<["style" | "subject", string, string]> = [
+      ["style", "风格图", "定画风与配色，最多 1 张"],
+      ["subject", "主体图", "定画面主体（产品/人物），最多 1 张"],
+    ];
+    return <>
+      <div className="mh">角色图 · 网页长图</div>
+      <div className="gp-note" data-role-note><Icon name="help" size="s" /><span>网页长图的参考图按角色下发：风格图、主体图各最多 1 张，没指定角色的输入不会发送。</span></div>
+      {rows.map(([role, label, desc]) => <div key={role} data-role-group={role}>
+        <div className="mh">{label}</div>
+        {images.length ? images.map((x) => <button key={role + ":" + x.node.id} className={"mi" + (picked[role] === x.node.id ? " on" : "")} data-role={role} data-node={x.node.id} aria-pressed={picked[role] === x.node.id} onClick={() => { close(); choose(role, x.node.id); }}>
+          <span className="ic"><Icon name="image" size="s" /></span>
+          <span>{title(x.node)}<span className="d">{desc}</span></span>
+          {picked[role] === x.node.id ? <span className="k"><Icon name="check" size="s" /></span> : null}
+        </button>) : <div className="row"><span style={{ color: "var(--fg3)", fontSize: 12 }}>先连一张图片进来</span></div>}
+        <button className={"mi" + (picked[role] ? "" : " on")} data-role-off={role} aria-pressed={!picked[role]} onClick={() => { close(); choose(role, ""); }}>
+          <span className="ic"><Icon name="x" size="s" /></span>
+          <span>不用{label}</span>
+          {picked[role] ? null : <span className="k"><Icon name="check" size="s" /></span>}
+        </button>
+      </div>)}
     </>;
   });
   if (k === "ratio") return pop(() => <RatioPop node={node} model={mm} disabled={dis} />);

@@ -6,6 +6,8 @@ dist/
 
 # 随包引擎二进制与下载缓存：构建时由 scripts/prepare-codex.js 生成，绝不进 git
 vendor/novai-agent/
+# 打包前由 scripts/prepare-backend.js 生成（PyArmor 加密产物或明文暂存），来源随构建变化，不进 git
+resources/backend/
 # 旧版目录（升级前留下的），同样不要提交
 vendor/codex/
 .cache/

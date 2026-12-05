@@ -56,15 +56,140 @@ const subs = new Set<() => void>();
 const setSe = (v: SeState) => { se = v; subs.forEach((l) => l()); };
 const useSeState = () => useSyncExternalStore((l) => { subs.add(l); return () => { subs.delete(l); }; }, () => se);
 
-/** 工具条「拆分图层」→ 打开拆分弹窗 */
-export function openSplitEditor(id: string, mode: SplitMode) { setSe({ id, mode }); }
+/* ---------- 大依赖按需下载的闸门 ----------
+ * 安装包只带核心依赖；onnxruntime / cv2 / scipy / numpy 第一次用拆分图层时按需下载。
+ * 点「拆分」先调 /api/split/deps：齐全就直接开；缺就弹窗问一次，确认后显示进度，
+ * 装完自动继续拆。UI 仍是画布内的磨砂玻璃弹层（无 1px 描边）。 */
+type SplitDepsInfo = {
+  missing?: string[];
+  installed?: string[];
+  total_mb?: number;
+  sources_ready?: boolean;
+  source?: string;
+};
+type SplitGate = {
+  id: string;
+  mode: SplitMode;
+  phase: "checking" | "ask" | "installing" | "error";
+  deps: SplitDepsInfo | null;
+  percent: number;
+  error: string;
+} | null;
+let splitGate: SplitGate = null;
+let splitPollTimer: number | null = null;
+const gateSubs = new Set<() => void>();
+const setSplitGate = (value: SplitGate) => { splitGate = value; gateSubs.forEach((fn) => fn()); };
+const useSplitGate = () => useSyncExternalStore(
+  (listener) => { gateSubs.add(listener); return () => { gateSubs.delete(listener); }; },
+  () => splitGate,
+);
+function stopSplitPoll() {
+  if (splitPollTimer !== null) { window.clearInterval(splitPollTimer); splitPollTimer = null; }
+}
+function continueSplit(id: string, mode: SplitMode) {
+  stopSplitPoll();
+  setSplitGate(null);
+  setSe({ id, mode });
+}
+async function installSplitDeps(id: string, mode: SplitMode) {
+  setSplitGate({ id, mode, phase: "installing", deps: splitGate?.deps || null, percent: 0, error: "" });
+  try {
+    const res = await fetch("/api/split/deps/install", { method: "POST" });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok === false) throw new Error(body.message || "下载组件失败");
+  } catch (err) {
+    setSplitGate({ id, mode, phase: "error", deps: splitGate?.deps || null, percent: 0, error: err instanceof Error ? err.message : "下载组件失败" });
+    return;
+  }
+  stopSplitPoll();
+  splitPollTimer = window.setInterval(async () => {
+    try {
+      const res = await fetch("/api/split/deps/status", { cache: "no-store" });
+      const s = await res.json();
+      if (s.state === "done") { continueSplit(id, mode); return; }
+      if (s.state === "error") {
+        stopSplitPoll();
+        setSplitGate({ id, mode, phase: "error", deps: splitGate?.deps || null, percent: 0, error: String(s.message || s.error || "下载失败") });
+        return;
+      }
+      setSplitGate({ id, mode, phase: "installing", deps: splitGate?.deps || null, percent: Number(s.percent) || 0, error: "" });
+    } catch { /* 轮询失败不改变状态，下一轮再试 */ }
+  }, 800);
+}
+
+/** 工具条「拆分图层」→ 先检查大依赖，再打开拆分弹窗 */
+export function openSplitEditor(id: string, mode: SplitMode) {
+  setSplitGate({ id, mode, phase: "checking", deps: null, percent: 0, error: "" });
+  fetch("/api/split/deps", { cache: "no-store" })
+    .then((res) => res.json())
+    .then((deps: SplitDepsInfo) => {
+      if (!deps || !Array.isArray(deps.missing) || deps.missing.length === 0) {
+        continueSplit(id, mode);
+        return;
+      }
+      setSplitGate({ id, mode, phase: "ask", deps, percent: 0, error: "" });
+    })
+    .catch(() => setSplitGate({ id, mode, phase: "error", deps: null, percent: 0, error: "连不上后端，稍后再试" }));
+}
+
+function SplitDepsGate() {
+  const gate = useSplitGate();
+  if (!gate) return null;
+  const { id, mode, phase, deps, percent, error } = gate;
+  const close = () => { stopSplitPoll(); setSplitGate(null); };
+  const size = Math.max(1, Math.round(Number(deps?.total_mb) || 0));
+  const missing = (deps?.missing || []).join("、");
+  return (
+    <div className="ie-scrim" data-split-deps-gate="1" onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) close(); }}>
+      <div className="ie-dialog sdep" role="dialog" aria-modal="true" aria-label="拆分图层需要 AI 组件">
+        <div className="ie-head">
+          <button className="ib" data-split-deps="close" data-tip="关闭" aria-label="关闭" onClick={close}><Icon name="x" /></button>
+          <span className="ie-title">拆分图层需要 AI 组件</span>
+          <span className="ie-hint">{phase === "installing" ? "正在下载安装…" : phase === "checking" ? "正在检查组件…" : ""}</span>
+          <span className="ie-sp" />
+        </div>
+        <div className="ie-body sdep-body">
+          {phase === "checking" ? <p>正在检查本机组件…</p> : null}
+          {phase === "ask" ? (
+            <>
+              <p>拆分图层需要下载约 <b>{size} MB</b> 的 AI 组件（{missing}）。</p>
+              <p className="sdep-dim">只下载一次，装在本机数据目录；不装也不影响画布其它功能。</p>
+              {deps && deps.sources_ready === false ? <p className="sdep-err">当前安装包没有配置组件下载源，暂时不能下载。</p> : null}
+            </>
+          ) : null}
+          {phase === "installing" ? (
+            <>
+              <div className="sdep-bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i style={{ width: percent + "%" }} /></div>
+              <p className="sdep-dim">已下载 {percent}%，完成后会自动继续拆分。</p>
+            </>
+          ) : null}
+          {phase === "error" ? <p className="sdep-err">{error || "下载失败，请重试"}</p> : null}
+        </div>
+        <div className="sdep-foot">
+          <button className="btn" data-split-deps="cancel" onClick={close}>取消</button>
+          <button
+            className="btn solid"
+            data-split-deps="install"
+            disabled={phase === "installing" || (phase === "ask" && deps?.sources_ready === false)}
+            onClick={() => { void installSplitDeps(id, mode); }}
+          >{phase === "error" ? "重试下载" : "现在下载"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /* ---------- 编辑层 ---------- */
 export function SplitEditorLayer() {
   const st = useSeState();
-  if (!st) return null;
-  return <SplitEditor key={st.id + ":" + st.mode} id={st.id} mode={st.mode} />;
+  return (
+    <>
+      {st ? <SplitEditor key={st.id + ":" + st.mode} id={st.id} mode={st.mode} /> : null}
+      <SplitDepsGate />
+    </>
+  );
 }
+
 
 function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   const ctl = useCtl();

@@ -21,6 +21,8 @@ export type ShareViewProps = {
   mode: "page" | "embed";
   /** 用户粘贴的原始分享链接（裸令牌时为空）：远端链接才走本机代取与媒体本地化 */
   shareUrl?: string;
+  /** 云端分享：经本机 /api/cloud/share/* 拉包、克隆也走本机代理 */
+  cloud?: boolean;
   onClose?: () => void;
   /** 画布内打开时：把（已本地化的）doc 追加到当前画布；返回落地数量，null 表示失败 */
   onCloneDoc?: (doc: CanvasDoc, stats: MediaStats) => { nodes: number; edges: number } | null;
@@ -49,9 +51,9 @@ function goBack() {
   location.href = appBasePath() || "/static/canvas-list.html";
 }
 
-export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareViewProps) {
+export function ShareView({ token, mode, shareUrl, cloud, onClose, onCloneDoc }: ShareViewProps) {
   const clean = useMemo(() => parseShareToken(token), [token]);
-  const remote = useMemo(() => isRemoteShareUrl(shareUrl), [shareUrl]);
+  const remote = useMemo(() => !cloud && isRemoteShareUrl(shareUrl), [cloud, shareUrl]);
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState<"" | "clone" | "template">("");
@@ -65,7 +67,14 @@ export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareV
     if (!clean) { setState({ kind: "error", status: 404, message: shareErrorMessage(404) }); return; }
     setState({ kind: "loading" });
     setPendingCanvasId("");
-    const request = remote
+    const request = cloud
+      ? fetch("/api/cloud/share/" + encodeURIComponent(clean), { headers: { Accept: "application/json" } })
+        .then(async (response) => {
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw Object.assign(new Error(String(data?.detail || "")), { status: response.status, detail: String(data?.detail || "") });
+          return data as ShareSnapshot;
+        })
+      : remote
       ? fetch("/api/lan/share-preview?url=" + encodeURIComponent(String(shareUrl || "")), { headers: { Accept: "application/json" } })
         .then(async (response) => {
           const data = await response.json().catch(() => ({}));
@@ -84,10 +93,13 @@ export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareV
       .catch((error: any) => {
         if (!alive) return;
         const status = Number(error?.status) || 0;
-        setState({ kind: "error", status, message: shareErrorMessage(status, String(error?.detail || error?.message || "")) });
+        const message = cloud && status === 401
+          ? "请先登录 NOVAI 账号，再打开云端分享"
+          : shareErrorMessage(status, String(error?.detail || error?.message || ""));
+        setState({ kind: "error", status, message });
       });
     return () => { alive = false; };
-  }, [clean, remote, shareUrl, reloadKey]);
+  }, [clean, remote, cloud, shareUrl, reloadKey]);
 
   // 大画布代取可能几十秒：显示已等待秒数，超过 5s 给一句「画布较大，请稍候」
   useEffect(() => {
@@ -125,7 +137,7 @@ export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareV
 
   /** 克隆 / 存模板前先把远端媒体取到本机（本机链接没有 http 媒体，直接跳过） */
   const localize = async (doc: CanvasDoc) => {
-    const result = await localizeDocMedia(doc, remote ? String(shareUrl || "") : "");
+    const result = await localizeDocMedia(doc, remote || cloud ? String(shareUrl || "") : "");
     if (result.error) setNote(result.error);
     return result;
   };
@@ -146,7 +158,7 @@ export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareV
       return;
     }
     try {
-      const response = await fetch("/api/canvas-share/" + encodeURIComponent(clean) + "/clone", { method: "POST", headers: { "Content-Type": "application/json" } });
+      const response = await fetch("/api/" + (cloud ? "cloud/share/" : "canvas-share/") + encodeURIComponent(clean) + "/clone", { method: "POST", headers: { "Content-Type": "application/json" } });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) { setBusy(""); setNote(shareErrorMessage(response.status, String(data?.detail || ""))); return; }
       const id = String(data?.canvas_id || "");
@@ -183,7 +195,7 @@ export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareV
   if (state.kind === "loading") {
     return <div className="novai-canvas-error" data-share-loading>
       <h2>正在打开分享…</h2>
-      <p style={{ color: "#6e6e73", fontSize: 13 }}>{remote ? "正在从对方的电脑读取画布" : "正在读取画布"}{elapsed > 0 ? "（已等待 " + elapsed + " 秒）" : "…"}</p>
+      <p style={{ color: "#6e6e73", fontSize: 13 }}>{cloud ? "正在从云端读取画布" : remote ? "正在从对方的电脑读取画布" : "正在读取画布"}{elapsed > 0 ? "（已等待 " + elapsed + " 秒）" : "…"}</p>
       {elapsed >= 5 ? <p style={{ color: "#6e6e73", fontSize: 12 }}>画布较大，请稍候</p> : null}
     </div>;
   }
@@ -202,7 +214,7 @@ export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareV
     <TemplatePreview
       entry={{ id: clean, name: title, doc: preview }}
       onClose={close}
-      note={note || ("只读分享 · 分享者：" + ownerName + (remote ? "（另一台电脑）" : ""))}
+      note={note || ("只读分享 · 分享者：" + ownerName + (cloud ? "（云端）" : remote ? "（另一台电脑）" : ""))}
       busy={!!busy}
       actions={<>
         <span className="tplpv-chip" data-share-permission={snapshot?.share.permission}>{permissionLabel(snapshot?.share.permission)}</span>
@@ -215,6 +227,6 @@ export function ShareView({ token, mode, shareUrl, onClose, onCloneDoc }: ShareV
 }
 
 /** 独立分享页（main.tsx 在 URL 带 share= 时渲染）：套 .cn-root 才有画布主题变量。 */
-export function SharePage({ token, theme }: { token: string; theme: "dark" | "light" }) {
-  return <div className="cn-root" data-theme={theme} style={{ position: "fixed", inset: 0 }}><ShareView token={token} mode="page" /></div>;
+export function SharePage({ token, theme, cloud }: { token: string; theme: "dark" | "light"; cloud?: boolean }) {
+  return <div className="cn-root" data-theme={theme} style={{ position: "fixed", inset: 0 }}><ShareView token={token} mode="page" cloud={cloud} /></div>;
 }

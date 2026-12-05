@@ -1,7 +1,8 @@
 # NOVAI Electron 桌面版云端打包流水线
 # 触发：手动触发（Actions 页面 Run workflow）或推送 v* 标签（自动发布 GitHub Release）
-# 构建链：PyInstaller 打后端二进制（免 Python 分发）→ electron-builder 打 Electron 壳
+# 构建链：prepare-backend.js 编排（明文后端 + 随包 Python 3.11 + 核心依赖 + 按需组件清单）→ electron-builder 打 Electron 壳
 # 产物：desktop/release/*（artifact；打 v 标签时发 Release，供 electron-updater 自动更新）
+# ⚠️ PyArmor 许可证未购买：本 workflow 固定 NOVAI_BACKEND_ENCRYPT=0，产出是明文验证包，不能当商业发布件。
 name: build-electron
 
 on:
@@ -140,36 +141,28 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install Python deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+      # macOS / Linux 的 ffmpeg 不随包（避开 GPL 分发），改为 LGPL 静态构建 + 客户端按需下载。
+      # 现场从源码编，版本/源码 sha256 钉在 .github/scripts/build-ffmpeg-lgpl.sh。
+      # 编译约 10-20 分钟，prefix 用 actions/cache 缓存；脚本命中缓存时只做 LGPL 校验、跳过编译。
+      - name: Cache LGPL ffmpeg build (macOS/Linux)
+        if: matrix.platform != 'windows-latest'
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-prefix
+          key: ffmpeg-lgpl-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/build-ffmpeg-lgpl.sh', '.github/scripts/verify-ffmpeg-lgpl.sh') }}
 
-      - name: Build backend binary (PyInstaller)
-        shell: bash
-        run: |
-          mkdir -p desktop/resources/backend
-          # server/protocols/*.json 是数据文件，不带 --add-data 的话打不进 PyInstaller 包
-          if [ "$RUNNER_OS" = "Windows" ]; then SEP=";"; else SEP=":"; fi
-          pyinstaller --onefile --console -y --name NOVAI \
-            --hidden-import=uvicorn.logging \
-            --hidden-import=uvicorn.loops.auto \
-            --hidden-import=uvicorn.protocols.http.auto \
-            --hidden-import=fastapi --hidden-import=aiofiles --hidden-import=pydantic \
-            --hidden-import=python_multipart --hidden-import=httpx --hidden-import=PIL \
-            --hidden-import=requests --hidden-import=uvicorn.protocols.websockets.auto \
-            --hidden-import=uvicorn.lifespan.on --hidden-import=websockets \
-            --add-data "server${SEP}server" \
-            main.py
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cp dist/NOVAI.exe desktop/resources/backend/NOVAI.exe
-          else
-            cp dist/NOVAI desktop/resources/backend/NOVAI
-          fi
-          # 注意：resources/backend 里只能放后端二进制本身。
-          # VERSION/requirements.txt 已由 package.json 的 extraResources 从
-          # .version / ../requirements.txt 拷到同一目标路径，再拷一份会因
-          # 目标重名（EEXIST hard link 冲突）导致 mac/linux 打包失败。
+      - name: Build LGPL ffmpeg (macOS/Linux)
+        if: matrix.platform != 'windows-latest'
+        timeout-minutes: 60
+        run: bash .github/scripts/build-ffmpeg-lgpl.sh
+
+      # 随包 Python 缓存：prepare_bundled_python.py 要下载 python-build-standalone（约 26MB）并在里面
+      # pip install 核心依赖（首次 2-5 分钟）。key 跟「清单 + 依赖清单」走；没命中只是变慢，不影响正确性。
+      - name: Cache bundled Python (python-build-standalone + deps)
+        uses: actions/cache@v4
+        with:
+          path: desktop/.cache/python-build-standalone
+          key: python-bundle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/python_bundle_manifest.json', 'requirements-core.txt') }}
 
       # electron 的 postinstall 要下载二进制，云端偶尔 504（Windows 任务尤其明显）。
       # 前两次走默认源，第 3 次换国内镜像兜底；三次都失败才让任务失败。
@@ -202,54 +195,6 @@ jobs:
             exit 1
           fi
 
-      # 把 OpenAI Codex CLI 落到 desktop/vendor/codex/<platform>/：只带本平台那一份，
-      # sha256/字节数必须与 server/agent_engine/component.py 的 COMPONENT_ARTIFACTS 一致，
-      # 不符直接非 0 退出（缺件的包等于交付失败，不许静默跳过）。
-      # mac 两个 arch 都准备（runner 架构不同时 electron-builder 默认只打本机架构，多准备一份不伤）；
-      # win 只准备 win32-x64（与 package.json 的 win target 一致）；linux 不随包 Codex。
-      - name: Prepare bundled Codex (macOS)
-        if: matrix.platform == 'macos-latest'
-        working-directory: desktop
-        shell: bash
-        run: |
-          node scripts/prepare-codex.js --platform darwin-arm64
-          node scripts/prepare-codex.js --platform darwin-x64
-
-      - name: Prepare bundled Codex (Windows)
-        if: matrix.platform == 'windows-latest'
-        working-directory: desktop
-        shell: bash
-        run: node scripts/prepare-codex.js --platform win32-x64
-
-      # 把 PyInstaller 后端二进制登记进 electron-builder 的 extraResources，
-      # 使安装包内 Resources/backend 包含可执行后端（目标机免 Python）。
-      - name: Register backend binary for electron-builder
-        working-directory: desktop
-        run: |
-          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));const ext=p.build.extraResources||[];if(!ext.some(e=>e.to==='backend' && e.from==='resources/backend')){ext.push({from:'resources/backend',to:'backend'});p.build.extraResources=ext;fs.writeFileSync('package.json',JSON.stringify(p,null,2));}console.log('registered');"
-
-      - name: Smoke-test bundled backend (windows)
-        if: matrix.platform == 'windows-latest'
-        shell: bash
-        run: |
-          ./desktop/resources/backend/NOVAI.exe --port 3099 > backend_smoke.log 2>&1 &
-          BE=$!
-          ok=0
-          # 用 /api/changelog 做存活探针（static 在 electron-builder 阶段才就位，此步只有 NOVAI.exe）
-          for i in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:3099/api/changelog || true)
-            if [ "$code" = "200" ]; then ok=1; break; fi
-            sleep 3
-          done
-          if [ "$ok" != "1" ]; then
-            echo "::error::bundled backend failed to start (smoke test)"
-            cat backend_smoke.log || true
-            kill $BE 2>/dev/null || true
-            exit 1
-          fi
-          echo "backend smoke test OK"
-          kill $BE 2>/dev/null || true
-
       # 包装前对齐版本与更新内容：desktop/package.json 的 version 必须是合法 semver
       # （VERSION 是显示串，可能写成 2.0.02），static/update-notes.json 也要跟上根文件，
       # 否则更新完弹窗仍显示旧版本内容。
@@ -259,6 +204,109 @@ jobs:
 
       - name: Sync update notes to static
         run: python tools/sync_update_notes.py
+
+      # 随包 Codex 已移除（2026-12）：安装包不再内置 novai-agent，组件由运行时按需处理。
+      # prepare-codex / verify-codex-bundle 脚本保留给传统安装包流程和单独排查用。
+      #
+      # 后端 staging 交给 prepare-backend.js（与本地实测命令一致）：
+      #   明文后端（NOVAI_BACKEND_ENCRYPT=0，PyArmor 许可证未购买）
+      #   + 随包 Python 3.11（NOVAI_BUNDLE_PYTHON=1，python-build-standalone，sha256 由清单固定）
+      #   + requirements-core.txt 核心依赖
+      #   + 拆分图层大依赖只出 wheel 汇总清单（NOVAI_PYDEPS_WHEELS=1，不随包）
+      #   + macOS/Linux 的 ffmpeg 清单（NOVAI_FFMPEG_SRC，由上一步写进 GITHUB_ENV；Windows 跳过）
+      # ⚠️ 明文验证包只用于验证打包链路，不能当商业发布件；许可证到位后把 NOVAI_BACKEND_ENCRYPT
+      #    改回 1，并恢复安装 pyarmor 的步骤。
+      - name: Prepare bundled backend (plain + bundled Python + deps)
+        working-directory: desktop
+        timeout-minutes: 40
+        shell: bash
+        env:
+          NOVAI_BACKEND_ENCRYPT: '0'
+          NOVAI_BUNDLE_PYTHON: '1'
+          NOVAI_PYDEPS_WHEELS: '1'
+          NOVAI_FFMPEG_LICENSE: 'LGPL'
+        run: |
+          echo "::warning::NOVAI_BACKEND_ENCRYPT=0（PyArmor 许可证未购买）：产出是明文验证包，禁止作为商业发布件"
+          npm run prepare:backend
+
+      # 断言 staging 真的包含「后端入口 + 随包解释器 + 依赖 + 两个清单」，防止脚本某一步
+      # 静默跳过（例如 NOVAI_BUNDLE_PYTHON 没传进子进程）后继续打一个空包。
+      - name: Verify bundled backend staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          backend=desktop/resources/backend
+          if [ ! -f "$backend/main.py" ]; then
+            echo "::error::缺少 $backend/main.py（prepare-backend 没有产出后端目录）"
+            exit 1
+          fi
+          node - <<'NODE'
+          const fs = require('fs');
+          const backend = 'desktop/resources/backend';
+          const info = JSON.parse(fs.readFileSync(backend + '/BACKEND_BUILD.json', 'utf8'));
+          if (info.mode !== 'plain') throw new Error('期望明文验证包 mode=plain，实际 ' + info.mode);
+          const bundle = JSON.parse(fs.readFileSync(backend + '/python-bundle.json', 'utf8'));
+          if (!bundle.withDependencies) throw new Error('随包 Python 没装依赖（withDependencies=false）');
+          console.log('BACKEND_BUILD mode=plain, bundled Python ' + bundle.pythonVersion + ', deps ' + Object.keys(bundle.dependencies || {}).length);
+          NODE
+          if [ "$RUNNER_OS" = "Windows" ]; then py=desktop/resources/backend/python/python.exe; else py=desktop/resources/backend/python/bin/python3; fi
+          if [ ! -f "$py" ]; then
+            echo "::error::缺少随包解释器 $py"
+            exit 1
+          fi
+          "$py" -c "import fastapi, uvicorn, PIL, cryptography, httpx, pydantic, aiofiles, multipart, websockets, jsonschema, openpyxl; print('bundled deps import OK')"
+          if [ ! -f "$backend/config/pydeps_manifest.json" ]; then
+            echo "::error::缺少 $backend/config/pydeps_manifest.json（拆分图层按需下载清单）"
+            exit 1
+          fi
+          if [ "$RUNNER_OS" != "Windows" ] && [ ! -f "$backend/config/ffmpeg_manifest.json" ]; then
+            echo "::error::缺少 $backend/config/ffmpeg_manifest.json（NOVAI_FFMPEG_SRC 没生效？）"
+            exit 1
+          fi
+          du -sh "$backend" "$backend/python" || true
+
+      # 直接跑一遍「真正会进安装包的那一份」后端（明文后端 + 随包 Python），确认能起来。
+      # 以前测的是 PyInstaller 的 NOVAI.exe；换流程后不能再测旧二进制。
+      - name: Smoke-test bundled backend
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then py="$(pwd)/desktop/resources/backend/python/python.exe"; else py="$(pwd)/desktop/resources/backend/python/bin/python3"; fi
+          tmp="$RUNNER_TEMP"
+          if [ -z "$tmp" ]; then tmp=/tmp; fi
+          data_dir="$tmp/novai-backend-smoke"
+          rm -rf "$data_dir"
+          mkdir -p "$data_dir"
+          log="$tmp/backend_smoke.log"
+          cd desktop/resources/backend
+          NOVAI_DATA_DIR="$data_dir" NOVAI_PORT=3099 PYTHONNOUSERSITE=1 PYTHONUTF8=1 "$py" main.py 3099 > "$log" 2>&1 &
+          backend_pid=$!
+          ok=0
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:3099/api/changelog || true)
+            if [ "$code" = "200" ]; then ok=1; break; fi
+            if ! kill -0 "$backend_pid" 2>/dev/null; then
+              echo "::error::后端进程提前退出"
+              break
+            fi
+            sleep 3
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::随包后端启动失败（smoke test）"
+            cat "$log" || true
+            kill "$backend_pid" 2>/dev/null || true
+            wait "$backend_pid" 2>/dev/null || true
+            exit 1
+          fi
+          echo "backend smoke test OK"
+          kill "$backend_pid" 2>/dev/null || true
+          for _ in $(seq 1 10); do
+            if ! kill -0 "$backend_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          kill -9 "$backend_pid" 2>/dev/null || true
+          wait "$backend_pid" 2>/dev/null || true
 
       - name: Build Electron app
         working-directory: desktop
@@ -299,28 +347,7 @@ jobs:
           export_nonempty APPLE_API_ISSUER "${IN_APPLE_API_ISSUER:-}"
           npx electron-builder ${{ matrix.builder }} --publish never
 
-      # 断言安装包里真的带了本平台那一份 Codex：恰好一个可执行文件 + sha256/size 等于
-      # COMPONENT_ARTIFACTS + 没有别的平台副本。缺件/串平台让 job 失败（安装包发出去也没法用）。
-      - name: Verify bundled Codex (macOS)
-        if: matrix.platform == 'macos-latest'
-        working-directory: desktop
-        shell: bash
-        run: |
-          if [ "$(uname -m)" = "arm64" ]; then
-            platform=darwin-arm64
-            dir=release/mac-arm64
-          else
-            platform=darwin-x64
-            dir=release/mac
-          fi
-          ls -d release/mac* 2>/dev/null || true
-          node scripts/verify-codex-bundle.js --platform "$platform" --dir "$dir"
-
-      - name: Verify bundled Codex (Windows)
-        if: matrix.platform == 'windows-latest'
-        working-directory: desktop
-        shell: bash
-        run: node scripts/verify-codex-bundle.js --platform win32-x64 --dir release/win-unpacked
+      # 安装包里已不再有 novai-agent（随包 Codex 移除），这里不再做随包引擎断言。
 
       # 断言安装包产物（win-unpacked）里真的有 ffmpeg/ffprobe，而不是只下载到了工作区。
       - name: Smoke-test bundled ffmpeg in package (windows)
@@ -372,7 +399,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NOVAI-electron
+          name: NOVAI-electron-${{ matrix.platform }}
           path: |
             desktop/release/*.dmg
             desktop/release/*.zip
@@ -383,6 +410,21 @@ jobs:
             desktop/release/latest*.yml
           if-no-files-found: warn
 
+      # LGPL ffmpeg 下载包 / 拆分依赖 wheel 是「按需下载」的发布物，跟安装包分开上传，
+      # 供手工同步到 updates.novai.club/ffmpeg 与 NOVAI_PYDEPS_BASE_URL。Windows 没有 ffmpeg 包。
+      - name: Upload on-demand assets (ffmpeg / pydeps)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVAI-on-demand-${{ matrix.platform }}
+          path: |
+            build/ffmpeg-upload/*/*.tar.gz
+            build/ffmpeg-upload/*/ffmpeg-manifest.json
+            build/pydeps-upload/*/*.whl
+            build/pydeps-upload/*/pydeps-manifest.json
+          if-no-files-found: warn
+
+      # ⚠️ 本轮 NOVAI_BACKEND_ENCRYPT=0：tag push 时这里会把「明文验证包」发到 Release。
+      #    正式对外发版前必须先恢复加密（NOVAI_BACKEND_ENCRYPT=1），否则等于公开后端源码。
       - name: Release (tag or manual release_tag)
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         uses: softprops/action-gh-release@v2

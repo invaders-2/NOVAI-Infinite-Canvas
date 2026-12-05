@@ -682,11 +682,14 @@ onBeforeUnmount(() => {
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
 /* 顶栏 */
+/* 顶栏压在 Titlebar 的 52px 拖动区上，开着充值页时 Electron 仍按 Titlebar 的矩形吞点击：
+   .rc-bar 自己声明 drag 让空白处继续能拖窗口，两个按钮必须显式 no-drag 才会收到 click */
 .rc-bar {
     position: sticky; top: 0; z-index: 20; height: 52px;
     padding: 0 28px; display: flex; align-items: center; justify-content: space-between;
     background: color-mix(in srgb, var(--bg) 82%, transparent);
     backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%);
+    -webkit-app-region: drag;
 }
 .rc-page.is-mac .rc-bar { padding-left: 84px; }
 .rc-back, .rc-theme {
@@ -695,6 +698,7 @@ onBeforeUnmount(() => {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 6px 10px; border-radius: 999px;
     transition: color 150ms var(--ease-out), background 150ms var(--ease-out), transform 120ms var(--ease-out);
+    -webkit-app-region: no-drag;
 }
 .rc-back :deep(.nv-i), .rc-theme :deep(.nv-i) { width: 15px; height: 15px; }
 .rc-back:hover, .rc-theme:hover { color: var(--ink); background: var(--fill-1); }

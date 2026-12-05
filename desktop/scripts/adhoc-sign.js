@@ -196,8 +196,17 @@ function printVerification(appPath) {
 }
 
 module.exports = async function afterPack(context) {
-    // ① 缺件/串平台/哈希不符 → 抛出，electron-builder 非 0 退出。
-    verify.assertPackedCodex(context);
+    // ① 随包 Codex 已移除（2026-12）：安装包不再内置 vendor/novai-agent，组件改由运行时按需。
+    //    只有在产物里确实带了随包引擎（例如手工放回）时才校验缺件/串平台/哈希，避免误伤。
+    const bundledCandidates = [
+        path.join(context.appOutDir, 'Contents', 'Resources', bundleSpec.bundleDir),
+        path.join(context.appOutDir, 'resources', bundleSpec.bundleDir),
+    ];
+    if (bundledCandidates.some((dir) => fs.existsSync(dir))) {
+        verify.assertPackedCodex(context);
+    } else {
+        console.log('[adhoc-sign] 未随包 Codex（已改为运行时按需），跳过随包引擎校验');
+    }
 
     if (process.platform !== 'darwin') return;
     if (context.electronPlatformName !== 'darwin' && context.electronPlatformName !== 'mas') return;

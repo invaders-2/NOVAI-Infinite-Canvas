@@ -5,13 +5,15 @@
 import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore";
 import type { PreviewDocNode } from "./TemplatePreview";
 
-export type SharePermission = "view" | "clone" | "template";
+export type SharePermission = "view" | "clone" | "template" | "link" | "friends";
 
 export type ShareLinkPayload = {
   token: string;
   canvas_id?: string;
   title?: string;
   url: string;
+  web_url?: string;
+  deep_link?: string;
   permission: SharePermission;
   can_clone: boolean;
   can_save_template: boolean;
@@ -48,6 +50,8 @@ export type ParsedShareLink = {
   host: string;
   /** 有链接且主机/端口不是本机 → 需要走本机后端代取 */
   remote: boolean;
+  /** novai://share/<token>、/s/<token>、/v1/share/<token>、/api/cloud/share/<token> 走云端代理 */
+  cloud: boolean;
   error: string;
 };
 
@@ -60,12 +64,16 @@ function defaultLocalHost(): string {
  * 裸 token 或同源链接走本机原路径；其它主机（含同机不同端口）标记 remote，交给 /api/lan/share-preview 代取。
  */
 export function parseShareLink(input: unknown, localHost?: string): ParsedShareLink {
-  const empty: ParsedShareLink = { token: "", url: "", origin: "", host: "", remote: false, error: "" };
+  const empty: ParsedShareLink = { token: "", url: "", origin: "", host: "", remote: false, cloud: false, error: "" };
   const text = typeof input === "string" ? input.trim() : "";
   if (!text) return { ...empty, error: "请先粘贴分享链接" };
   const host = String(localHost === undefined ? defaultLocalHost() : localHost || "").toLowerCase();
   if (/^[A-Za-z0-9_-]{16,}$/.test(text)) {
-    return { ...empty, token: text };
+    return { ...empty, token: text, cloud: false };
+  }
+  const deep = /^novai:\/\/share\/([0-9a-f]{32})$/i.exec(text);
+  if (deep) {
+    return { ...empty, token: deep[1].toLowerCase(), url: text, cloud: true };
   }
   const hasScheme = /^https?:\/\//i.test(text);
   const protocolRelative = text.startsWith("//");
@@ -76,7 +84,15 @@ export function parseShareLink(input: unknown, localHost?: string): ParsedShareL
     return { ...empty, error: "这不像一条分享链接，检查后重试" };
   }
   const pathOnly = !hasScheme && !protocolRelative;
+  let cloud = false;
   let token = parsed.searchParams.get("share") || "";
+  if (!token) {
+    const cloudMatch = /\/(?:s|v1\/share|api\/cloud\/share)\/([0-9a-f]{32})\/?$/i.exec(parsed.pathname || "");
+    if (cloudMatch) {
+      token = cloudMatch[1];
+      cloud = true;
+    }
+  }
   if (!token) {
     const match = /\/api\/canvas-share\/([A-Za-z0-9_-]{16,})\/?$/.exec(parsed.pathname || "");
     if (match) token = match[1];
@@ -84,16 +100,22 @@ export function parseShareLink(input: unknown, localHost?: string): ParsedShareL
   token = cleanToken(token);
   if (!token) return { ...empty, error: "分享链接里没有有效的画布令牌" };
   // 只给 ?share=… / /api/canvas-share/<token> 这种路径时按本机同源处理，避免误走代取
-  if (pathOnly) return { ...empty, token };
+  if (pathOnly) return { ...empty, token, cloud };
   const remote = !!host && parsed.host.toLowerCase() !== host;
   return {
     token,
     url: parsed.href,
     origin: parsed.origin,
     host: parsed.host.toLowerCase(),
-    remote,
+    remote: cloud ? false : remote,
+    cloud,
     error: "",
   };
+}
+
+/** 云端分享链接（含 novai:// 深链与网关 /s、/v1/share、本机 /api/cloud/share） */
+export function isCloudShareUrl(input: unknown, localHost?: string): boolean {
+  return parseShareLink(input, localHost).cloud;
 }
 
 /** 有完整 URL 且主机（带端口）不是本机 → 走代取 */
@@ -125,6 +147,8 @@ function cleanToken(value: string): string {
 }
 
 export function permissionLabel(permission: SharePermission | string | undefined): string {
+  if (permission === "link") return "所有登录用户可看 · 可克隆";
+  if (permission === "friends") return "仅好友可看 · 可克隆";
   if (permission === "clone") return "可克隆到画布";
   if (permission === "template") return "可存为模板";
   return "仅查看";

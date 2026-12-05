@@ -144,6 +144,31 @@ contextBridge.exposeInMainWorld('novaiUpdater', {
   retryInstall: () => ipcRenderer.invoke('novai:update-retry'),
 });
 
+// ---------- 自定义协议：novai://share/<token> ----------
+// 主进程投递 { type:'share', token, id, at }；preload 在页面脚本执行前就挂好监听并缓存最后一次，
+// 页面晚注册 onShareOpen 时补发一次；启动时也可以调用 takePending() 主动取（防 did-finish-load 竞态）。
+const deepLinkListeners = new Set();
+let lastDeepLink = null;
+function emitDeepLink(payload) {
+  const intent = payload && typeof payload === 'object' ? payload : null;
+  if (!intent || intent.type !== 'share' || typeof intent.token !== 'string') return;
+  if (!/^[0-9a-f]{32}$/i.test(intent.token)) return;
+  lastDeepLink = intent;
+  deepLinkListeners.forEach((listener) => { try { listener(intent); } catch (_) {} });
+}
+ipcRenderer.on('novai:deep-link', (event, payload) => emitDeepLink(payload));
+contextBridge.exposeInMainWorld('NOVAI_DEEP_LINK', {
+  // 返回取消订阅函数；晚于事件注册时会补发最后一次（页面按 id 去重）
+  onShareOpen: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (intent) => { try { cb(intent); } catch (_) {} };
+    deepLinkListeners.add(listener);
+    if (lastDeepLink) queueMicrotask(() => listener(lastDeepLink));
+    return () => { try { deepLinkListeners.delete(listener); } catch (_) {} };
+  },
+  takePending: () => ipcRenderer.invoke('novai:deep-link-take'),
+});
+
 // 低层桥：iframe 子页面注入脚本通过 window.parent.postMessage 转发到这里
 contextBridge.exposeInMainWorld('__novaiBridge', {
   invoke: (method, payload) => ipcRenderer.invoke('novai:' + method, payload),
@@ -189,6 +214,8 @@ function forwardSourceEvent(ipcChannel, messageType) {
 }
 forwardSourceEvent('novai:source-view-closed', 'novai:source-view-close');
 forwardSourceEvent('novai:source-custom-request', 'novai:source-custom-request');
+// 自定义协议也广播给 iframe（画布里的分享入口可以同样监听 novai:deep-link）
+forwardSourceEvent('novai:deep-link', 'novai:deep-link');
 
 // 触发 pywebviewready（与 pywebview 的真实事件名一致）
 try {

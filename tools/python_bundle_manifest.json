@@ -1,0 +1,27 @@
+{
+  "_comment": "随包 Python（python-build-standalone）的固定版本清单：构建脚本 tools/prepare_bundled_python.py 按平台从这里取资产名和 sha256。升级 Python 只改这里（release / pythonVersion / asset / sha256），并同步桌面端文档。资产是 install_only_stripped（去符号，体积更小）。",
+  "schema": 1,
+  "release": "20261201",
+  "releaseUrl": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261201",
+  "downloadPrefix": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201",
+  "pythonVersion": "3.11.18",
+  "abi": "cp311",
+  "variants": {
+    "darwin-arm64": {
+      "asset": "cpython-3.11.18+20261201-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "8397e5fe7591681a0634ecaf77667dd0ed318929ffbe7c913551f4983d16c9e2"
+    },
+    "darwin-x64": {
+      "asset": "cpython-3.11.18+20261201-x86_64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "bfd91068a368367026203f9a78b7992328bc573cc71f9177c551bcc7c7803939"
+    },
+    "win32-x64": {
+      "asset": "cpython-3.11.18+20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "2d16757ea05436136798e235dd87ba3f92fc8691d77c9898e6746f26379430c3"
+    },
+    "linux-x64": {
+      "asset": "cpython-3.11.18+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "7fd4150a294393de06f419a5b4f4b76ade73ca6f8e976efc3363e7fe5a2044b2"
+    }
+  }
+}

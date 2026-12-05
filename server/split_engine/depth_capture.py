@@ -12,6 +12,7 @@ import numpy as np
 
 from . import config
 from .media_bin import ffprobe_path
+from server.media_encode import h264_encode_args
 
 MODEL_FILENAME = "depth_anything_v2_small_int8.onnx"
 INFER_SIZE = 518
@@ -216,8 +217,9 @@ def capture_video(ffmpeg: str, src: str, dst: str, *, max_seconds: float = 0.0,
     ]
     if keep_audio and _has_audio(ffmpeg, src, ffprobe):
         encode += ["-i", src, "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k", "-shortest"]
-    encode += ["-vf", "scale=%d:%d" % (width, height), "-c:v", "libx264",
-               "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", dst]
+    encode += h264_encode_args(crf=18, ffmpeg_path=ffmpeg,
+                               video_filter="scale=%d:%d" % (width, height))
+    encode += ["-movflags", "+faststart", dst]
 
     frame_bytes = INFER_SIZE * INFER_SIZE * 3
     total_estimate = max(1, int(round(duration * fps))) if duration > 0 else 0

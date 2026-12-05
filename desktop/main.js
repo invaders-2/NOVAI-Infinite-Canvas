@@ -17,6 +17,7 @@ const { resolveBaseUrl } = require('./cloud-config');
 const { trayIconCandidates, firstExistingTrayIcon } = require('./tray-icon');
 const updateState = require('./update-state');
 const { applyBundledCodexEnv } = require('./codex-bundled');
+const deepLink = require('./deep-link');
 
 // 窗口被切到后台/被别的 app 遮住时不让 Chromium 停画：否则切回来那一瞬整窗要重新栅格化，
 // 画布这种满是玻璃层（backdrop-filter）的界面会明显闪一下。
@@ -133,6 +134,33 @@ function resolveBackendBinary() {
     }
   }
   return null;
+}
+
+// 后端产物自述（tools/encrypt_backend.py 生成）：mode = encrypted | plain；
+// python.required 是 PyArmor 运行时绑定的 CPython 次版本（运行时只能由同一次版本的 Python 加载）。
+// 开发态用源码跑后端，没有这个文件，readBackendBuildInfo 返回 null。
+function readBackendBuildInfo() {
+  const candidates = [];
+  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'backend'));
+  candidates.push(path.join(__dirname, '..'));
+  for (const dir of candidates) {
+    try {
+      const info = JSON.parse(fs.readFileSync(path.join(dir, 'BACKEND_BUILD.json'), 'utf8'));
+      if (info && typeof info === 'object') return { dir: dir, info: info };
+    } catch (_) {}
+  }
+  return null;
+}
+
+function pythonVersionOf(cmd) {
+  try {
+    const result = spawnSync(cmd, ['-c', 'import sys;print("%d.%d" % sys.version_info[:2])'], { timeout: 8000, encoding: 'utf8' });
+    if (result.status !== 0) return null;
+    const version = String(result.stdout || '').trim();
+    return /^\d+\.\d+$/.test(version) ? version : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 // Windows 安装包内置 GPL 静态版 ffmpeg/ffprobe（打包后位于 resources/bin/win；含 libx264，压缩 / 导出可用）。
@@ -421,15 +449,25 @@ function resolvesPythonDeps(cmd, spec) {
   }
 }
 
-function resolvePython(cwd, backendEnv) {
+// 选后端解释器：先要求能 import fastapi/uvicorn；加密后端再要求 CPython 次版本与 PyArmor 运行时一致
+// （PyArmor 的运行时按 CPython 次版本编译，版本不符时只会抛一句看不懂的 ImportError）。
+function pickBackendPython(cwd, backendEnv, requiredVersion) {
   const candidates = [];
-  const push = (value) => {
-    if (value && candidates.indexOf(value) < 0 && (value.indexOf('/') < 0 && value.indexOf('\\\\') < 0 || fs.existsSync(value))) {
-      candidates.push(value);
+  const push = (value, bundled) => {
+    if (!value || candidates.some((item) => item.cmd === value)) return;
+    if (value.indexOf('/') >= 0 || value.indexOf('\\') >= 0) {
+      if (!fs.existsSync(value)) return;
     }
+    candidates.push({ cmd: value, bundled: !!bundled });
   };
-  if (process.env.NOVAI_PYTHON) push(process.env.NOVAI_PYTHON);
   const win = process.platform === 'win32';
+  // 随包 Python 优先：加密/商业包不再依赖用户机器的 Python，CPython 次版本与 PyArmor 运行时一致
+  // （安装包里的 resources/backend/python，由 tools/prepare_bundled_python.py 准备）。
+  if (cwd) {
+    push(path.join(cwd, 'python', win ? 'python.exe' : 'bin/python3'), true);
+    push(path.join(cwd, 'python', win ? 'python.exe' : 'bin/python3.11'), true);
+  }
+  if (process.env.NOVAI_PYTHON) push(process.env.NOVAI_PYTHON);
   if (cwd) {
     push(path.join(cwd, 'venv', win ? 'Scripts\\python.exe' : 'bin/python3'));
     push(path.join(cwd, '.venv', win ? 'Scripts\\python.exe' : 'bin/python3'));
@@ -444,21 +482,36 @@ function resolvePython(cwd, backendEnv) {
   push(win ? 'python' : 'python3');
 
   let fallback = null;
-  for (const cmd of candidates) {
-    const core = resolvesPythonDeps(cmd, 'fastapi, uvicorn');
-    if (!core) continue;
-    if (!fallback) fallback = cmd;
+  let mismatched = null;
+  for (const candidate of candidates) {
+    const cmd = candidate.cmd;
+    if (!resolvesPythonDeps(cmd, 'fastapi, uvicorn')) continue;
+    const version = requiredVersion ? pythonVersionOf(cmd) : null;
+    if (requiredVersion && version !== requiredVersion) {
+      if (!mismatched) mismatched = { cmd: cmd, version: version, bundled: candidate.bundled };
+      continue;
+    }
+    if (!fallback) fallback = candidate;
     if (resolvesPythonDeps(cmd, 'cv2, onnxruntime')) {
-      clog('boot', '选择后端 Python（含本地拆分组件）: ' + cmd);
-      return cmd;
+      clog('boot', '选择后端 Python' + (candidate.bundled ? '（随包）' : '') + '（含本地拆分组件）: ' + cmd + (version ? '（Python ' + version + '）' : ''));
+      return { cmd: cmd, version: version, matched: true, hasDeps: true, bundled: candidate.bundled };
     }
   }
   if (fallback) {
-    clog('boot', '警告：没有找到带 cv2/onnxruntime 的 Python，拆分图层会退化为矩形裁切；已用 ' + fallback);
-    return fallback;
+    clog('boot', '警告：没有找到带 cv2/onnxruntime 的 Python，拆分图层会退化为矩形裁切；已用 ' + fallback.cmd);
+    return { cmd: fallback.cmd, version: requiredVersion ? pythonVersionOf(fallback.cmd) : null, matched: true, hasDeps: true, bundled: fallback.bundled };
+  }
+  if (mismatched) {
+    clog('boot', '没有找到加密后端要求的 Python ' + requiredVersion + '：候选 ' + mismatched.cmd
+      + (mismatched.version ? '（Python ' + mismatched.version + '）' : '（版本未知）'));
+    return { cmd: mismatched.cmd, version: mismatched.version, matched: false, hasDeps: true, bundled: mismatched.bundled };
   }
   clog('boot', '警告：没有找到可用 Python（缺 fastapi），后端可能起不来');
-  return win ? 'python' : 'python3';
+  return { cmd: win ? 'python' : 'python3', version: null, matched: !requiredVersion, hasDeps: false, bundled: false };
+}
+
+function resolvePython(cwd, backendEnv) {
+  return pickBackendPython(cwd, backendEnv, '').cmd;
 }
 
 // ---------- 启动后端 ----------
@@ -469,6 +522,17 @@ function startBackend(port) {
     backendPort = port;
     const mainPy = resolveMainPy();
     const binary = resolveBackendBinary();
+    const buildInfo = readBackendBuildInfo();
+    const encryptedBackend = !!(buildInfo && buildInfo.info && buildInfo.info.mode === 'encrypted');
+    const requiredPython = encryptedBackend && buildInfo.info.python
+      ? String(buildInfo.info.python.required || '')
+      : '';
+    if (buildInfo) {
+      clog('boot', '后端产物: ' + buildInfo.dir + '（' + String(buildInfo.info.mode || '?')
+        + (encryptedBackend ? '，PyArmor ' + String((buildInfo.info.pyarmor || {}).version || '?')
+          + '，Python ' + requiredPython : '')
+        + (buildInfo.info.revision ? '，rev ' + buildInfo.info.revision : '') + '）');
+    }
 
     // 后端环境：数据/输出/素材写入用户数据目录（可写、独立于 .app、升级不丢）；
     // 资源目录（static/workflows）按 NOVAI_APP_DIR 定位（打包后为 app 内 backend 目录）。
@@ -585,7 +649,35 @@ function startBackend(port) {
     }
 
     const cwd = path.dirname(mainPy);
-    const pythonCmd = resolvePython(cwd, backendEnv);
+    // 加密产物：PyArmor 运行时目录必须和 main.py 同级，否则入口第一行 import 就会失败。
+    if (encryptedBackend && buildInfo.info.runtime
+        && !fs.existsSync(path.join(cwd, String(buildInfo.info.runtime)))) {
+      const missing = '安装包里的后端缺少 PyArmor 运行时目录 ' + buildInfo.info.runtime + '（' + buildInfo.dir + '）。';
+      clog('boot', missing);
+      return reject(new Error(missing));
+    }
+    const selected = pickBackendPython(cwd, backendEnv, requiredPython);
+    if (requiredPython && selected.matched !== true) {
+      const detail = '安装包里的后端已用 PyArmor 加密，运行时绑定 Python ' + requiredPython
+        + (buildInfo.info.python && buildInfo.info.python.build ? '（构建自 ' + buildInfo.info.python.build + '）' : '')
+        + '；当前可用解释器 ' + selected.cmd
+        + (selected.version ? ' 是 Python ' + selected.version : ' 版本未知') + '，'
+        + (selected.hasDeps ? '版本不匹配' : '也缺少 requirements.txt 里的依赖')
+        + (selected.bundled ? '（随包 Python 与加密后端版本不一致，属于安装包构建错误）' : '')
+        + '。请安装 Python ' + requiredPython + ' 并 pip install -r requirements.txt，或用匹配的 Python 重新打包。';
+      clog('boot', detail);
+      if (app.isPackaged) dialog.showErrorBox('NOVAI 后端无法启动', detail);
+      return reject(new Error(detail));
+    }
+    if (encryptedBackend) backendEnv.NOVAI_BACKEND_ENCRYPTED = '1';
+    if (selected.bundled) {
+      // 随包 Python 用自己的 site-packages；清掉可能把它指到别处/加载用户包的变量。
+      delete backendEnv.PYTHONHOME;
+      delete backendEnv.PYTHONPATH;
+      backendEnv.PYTHONNOUSERSITE = '1';
+      clog('boot', '使用随包 Python: ' + selected.cmd + '（不依赖本机 Python）');
+    }
+    const pythonCmd = selected.cmd;
     const args = [mainPy, String(port)];
     backendProc = spawn(pythonCmd, args, { cwd, env: backendEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     backendProc.stdout.on('data', logBackend);
@@ -900,6 +992,49 @@ function showMainWindow() {
   clog('win', '没有可显示的窗口，且应用地址尚未确定（可能仍在启动）');
   return false;
 }
+
+// ---------- 自定义协议：novai://share/<token> ----------
+// macOS 由 open-url 送进来；Windows/Linux 走首启 argv 或 second-instance 的 argv。
+// 解析/去重放在 desktop/deep-link.js（纯函数，脚本级可测）。这里只负责：
+// 记住意图、聚焦或重建窗口、等渲染进程就绪后投递、并在启动时补一次 take（防竞态）。
+let rendererReady = false;
+const deepLinkController = deepLink.createDeepLinkController({
+  send: (channel, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  },
+  showWindow: () => showMainWindow(),
+});
+
+function handleDeepLink(raw, source) {
+  try {
+    const intent = deepLinkController.handle(raw, { source: source });
+    if (!intent) {
+      clog('deeplink', '忽略无效链接（' + source + '）: ' + String(raw || '').slice(0, 160));
+      return null;
+    }
+    clog('deeplink', '收到 ' + intent.type + ' 链接（' + source + '）: ' + intent.token.slice(0, 8) + '…');
+    // 窗口已经加载过就直接发；还在启动/重载就等 did-finish-load 再 flush
+    if (rendererReady) flushDeepLink('即时投递');
+    return intent;
+  } catch (err) {
+    clog('deeplink', '处理链接失败（' + source + '）: ' + ((err && err.message) || err));
+    return null;
+  }
+}
+
+function flushDeepLink(reason) {
+  try {
+    if (deepLinkController.flush()) clog('deeplink', '已投递到渲染进程（' + reason + '）');
+  } catch (err) {
+    clog('deeplink', '投递链接失败（' + reason + '）: ' + ((err && err.message) || err));
+  }
+}
+
+// macOS：应用未启动时双击/浏览器打开链接，系统会在 ready 之前触发 open-url
+app.on('open-url', (event, url) => {
+  try { event.preventDefault(); } catch (_) {}
+  handleDeepLink(url, 'open-url');
+});
 
 // ---------- iframe 子页面迷你桥注入 ----------
 const IFRAME_SHIM = `(function(){
@@ -2952,6 +3087,8 @@ if (process.env.NOVAI_MAIN_LIB_ONLY === '1') {
 }
 
 function registerIpc() {
+  // 渲染进程启动时主动取一次待打开的分享：事件可能早于它的监听注册（did-finish-load 竞态）。
+  ipcMain.handle('novai:deep-link-take', () => deepLinkController.take());
   // 内嵌站点拖拽时由 source-drag-preload 回传被拖元素；只接受当前 source view 的消息
   ipcMain.on('novai:guest-drag', (event, payload) => {
     try {
@@ -3520,6 +3657,8 @@ function flushInstallFailureNotice() {
 }
 
 function onMainWindowLoaded() {
+  rendererReady = true;
+  flushDeepLink('did-finish-load');
   markBootSuccess();
   if (appliedStage) setTimeout(flushAppliedStage, 1200);
   setTimeout(flushInstallFailureNotice, 1400);
@@ -4913,6 +5052,7 @@ function saveWindowBg(color) {
 
 function createWindow(url) {
   appBaseUrl = url;
+  rendererReady = false;
   clog('win', '创建窗口，加载 ' + url);
   const chrome = platformWindowChrome(process.platform);
   let workArea = null;
@@ -5058,14 +5198,40 @@ if (!gotLock) {
   clog('lock', '已有实例在运行，本实例退出');
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    // 用户又双击了一次图标：隐藏的窗口要 show/focus，已被销毁的要重建。
+  app.on('second-instance', (event, argv) => {
+    // 用户又双击了一次图标（或从浏览器点 novai:// 链接）：先看命令行里有没有协议链接。
     clog('lock', '收到第二次启动请求，唤起已有实例');
+    try {
+      const link = deepLink.findDeepLinkArg(argv || []);
+      if (link) handleDeepLink(link, 'second-instance');
+    } catch (err) {
+      clog('deeplink', '解析 second-instance 参数失败: ' + ((err && err.message) || err));
+    }
     if (!showMainWindow()) clog('lock', '第二次启动时还没有可用窗口（应用可能仍在启动中）');
   });
 
   app.whenReady().then(async () => {
     dataDir = resolveDataDir();
+    // 自定义协议：打包后注册 novai://；开发态不注册，避免把系统协议指到 Electron 调试二进制。
+    // 放在 dataDir 之后：whenReady 第一句保持 resolveDataDir（tests/test_window_bounds.js 的既有断言），
+    // 且协议注册/首启参数解析本来就不依赖 dataDir。
+    if (app.isPackaged) {
+      try {
+        const ok = app.setAsDefaultProtocolClient('novai');
+        clog('deeplink', '注册 novai:// 协议: ' + (ok ? '成功' : '系统未接受（可能未签名/被其它包占用）'));
+      } catch (err) {
+        clog('deeplink', '注册 novai:// 协议失败: ' + ((err && err.message) || err));
+      }
+    } else {
+      clog('deeplink', '开发态不注册系统协议；可用 electron . novai://share/<token> 或 second-instance 测试');
+    }
+    // 首启参数（Windows/Linux 双击链接或命令行启动）
+    try {
+      const startupLink = deepLink.findDeepLinkArg(process.argv);
+      if (startupLink) handleDeepLink(startupLink, 'startup-argv');
+    } catch (err) {
+      clog('deeplink', '解析启动参数失败: ' + ((err && err.message) || err));
+    }
     // 用户手动双击安装包时（不走自动更新），向导默认目录取自这条登记，启动即校正成当前程序目录。
     syncInstallLocationRegistry();
     // 启动自检：升级后首启标记 applied、累加 bootAttempts、判断要不要回滚；新版起不来时先回滚再继续。

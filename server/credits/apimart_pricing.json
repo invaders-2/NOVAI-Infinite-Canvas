@@ -6,13 +6,13 @@
   "captured_html_sha256": "47aeca884b6c57893655e397e07d4f80ec214ef753591c7da55cc7bcc43789e4",
   "parsed_at": "2026-10-24T01:36:46+0800",
   "credit_usd": 0.1,
-  "note": "构建期解析产物，运行时不联网；价格单位 USD/计费单位，credits = usd / 0.1。2026-11-18 增量条目（seedance-2-5-flash、midjourney@video、midjourney@video-720p、gpt-5.6-sol 与 seedance-2.5 的 4K 档）的 source 标为 api:pricing/model@2026-11-18，数值取自文档的 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（kling-v4-image、kling-v4-long-image、mai-image-2.7、mai-image-2.7-flash、veo3.1-quality-ext、veo3.1-lite-ext）的 source 标为 api:pricing/model@2026-11-25，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（gpt-audio-mini、gpt-4o-mini-tts、whisper-1）的 source 标为 api:pricing/model@2026-11-26（2026-11-26 实测），whisper-1 是 per_minute 单位、接口只给 price_per_minute=0.006 单档（gold=official）；增量条目（magi-2, apimart-zoe, kling-v4-flash, gpt-image-2.6-ext, gpt-image-2.6-flare, gpt-image-2.6-sunburst, minimax-h3-image, minimax-h3-image-highspeed, muse-video-ext, gemini-omni-1.2-flash, gemini-omni-1.2-flash-ext, claude-fable-5.2, gemini-3-pro-preview-nothinking, gemini-4-carbon, gemini-4-hydrogen, gemini-4-neon, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, qwen4-max）的 source 标为 api:pricing/model@2026-11-26，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；结构不支持的缺口（未落价）：muse-image-ext；claude-haiku-4-5 / claude-sonnet-4-5 / claude-opus-4-5 三个基础 ID 用 alias_map 指到日期版（GET /api/pricing/model 的 resolved_from 实测分别指向 claude-*-4-5-2025xxxx、rates/effective_rates 与已有条目逐档一致，故不新增 models 行）；2026-11-27 别名收口：veo3.1-fast-ext 自映射 -> veo3.1-fast-ext（veo3.1-fast）；veo3.1-quality-ext 删自映射（已有 models 行，直查命中）；veo3.1-lite-ext 删自映射（已有 models 行，直查命中）；清掉指向 7 个已下线 ID 的别名键 17 个：seedance-1-5-pro, seedance15pro, deepseek-r1-250528, deepseekr1250528, deepseek-v3-0324, deepseekv30324, deepseek-v3.2-exp, deepseekv32exp, gemini-2.5-flash-lite, gemini25flashlite, gpt-5-chat-latest, gpt5chatlatest, gpt-5.2-codex, gpt52codex, deepseekv3.2exp, gemini2.5flashlite, gpt5.2codex。models 行保持不动（历史价档），只是不再被任何存活别名指向"
+  "note": "构建期解析产物，运行时不联网；价格单位 USD/计费单位，credits = usd / 0.1。2026-11-18 增量条目（seedance-2-5-flash、midjourney@video、midjourney@video-720p、gpt-5.6-sol 与 seedance-2.5 的 4K 档）的 source 标为 api:pricing/model@2026-11-18，数值取自文档的 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（kling-v4-image、kling-v4-long-image、mai-image-2.7、mai-image-2.7-flash、veo3.1-quality-ext、veo3.1-lite-ext）的 source 标为 api:pricing/model@2026-11-25，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（gpt-audio-mini、gpt-4o-mini-tts、whisper-1）的 source 标为 api:pricing/model@2026-11-26（2026-11-26 实测），whisper-1 是 per_minute 单位、接口只给 price_per_minute=0.006 单档（gold=official）；增量条目（magi-2, apimart-zoe, kling-v4-flash, gpt-image-2.6-ext, gpt-image-2.6-flare, gpt-image-2.6-sunburst, minimax-h3-image, minimax-h3-image-highspeed, muse-video-ext, gemini-omni-1.2-flash, gemini-omni-1.2-flash-ext, claude-fable-5.2, gemini-3-pro-preview-nothinking, gemini-4-carbon, gemini-4-hydrogen, gemini-4-neon, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, qwen4-max）的 source 标为 api:pricing/model@2026-11-26，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；结构不支持的缺口（未落价）：muse-image-ext；claude-haiku-4-5 / claude-sonnet-4-5 / claude-opus-4-5 三个基础 ID 用 alias_map 指到日期版（GET /api/pricing/model 的 resolved_from 实测分别指向 claude-*-4-5-2025xxxx、rates/effective_rates 与已有条目逐档一致，故不新增 models 行）；2026-11-27 别名收口：veo3.1-fast-ext 自映射 -> veo3.1-fast-ext（veo3.1-fast）；veo3.1-quality-ext 删自映射（已有 models 行，直查命中）；veo3.1-lite-ext 删自映射（已有 models 行，直查命中）；清掉指向 7 个已下线 ID 的别名键 17 个：seedance-1-5-pro, seedance15pro, deepseek-r1-250528, deepseekr1250528, deepseek-v3-0324, deepseekv30324, deepseek-v3.2-exp, deepseekv32exp, gemini-2.5-flash-lite, gemini25flashlite, gpt-5-chat-latest, gpt5chatlatest, gpt-5.2-codex, gpt52codex, deepseekv3.2exp, gemini2.5flashlite, gpt5.2codex。models 行保持不动（历史价档），只是不再被任何存活别名指向；2026-12-06 增量：新增 MiniMax-H3-Lite（480P/768P 按秒，取 Model Pricing API 实测 resolution_prices：480P=0.025、768P=0.04，gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；文档写明「参考视频与输出同价」，故 480P-input/768P-input 按同价逐档落行；前 5 张参考图免费、超出 $0.02/张 不进价目，报价侧不建模）；7 个文档已下线 ID（gpt-5.2-codex、gpt-image-1-official、gpt-image-1.5-official、imagen-4.0-apimart、seedance-1-5-pro、seedance-2.0-face、seedance-2.0-fast-face）标 status=removed（价档保留、不自动下架，下架需人工确认）"
  },
  "coverage": {
-  "models_total": 372,
+  "models_total": 373,
   "by_category": {
    "image": 61,
-   "video": 65,
+   "video": 66,
    "chat": 200,
    "audio": 46
   },
@@ -3894,6 +3894,9 @@
    "specification": "token"
   },
   "gpt-image-1-official": {
+   "status": "removed",
+   "docs_removed_at": "2026-12-06",
+   "docs_removed_note": "APIMart 文档 2026-12-06 起不再收录；能否调用=未知。价档保留、不自动下架，下架需人工确认",
    "id": "gpt-image-1-official",
    "name": "gpt-image-1-official",
    "category": "image",
@@ -4335,6 +4338,9 @@
    "specification": "image"
   },
   "gpt-image-1.5-official": {
+   "status": "removed",
+   "docs_removed_at": "2026-12-06",
+   "docs_removed_note": "APIMart 文档 2026-12-06 起不再收录；能否调用=未知。价档保留、不自动下架，下架需人工确认",
    "id": "gpt-image-1.5-official",
    "name": "gpt-image-1.5-official",
    "category": "image",
@@ -10571,6 +10577,9 @@
    "specification": "image"
   },
   "imagen-4.0-apimart": {
+   "status": "removed",
+   "docs_removed_at": "2026-12-06",
+   "docs_removed_note": "APIMart 文档 2026-12-06 起不再收录；能否调用=未知。价档保留、不自动下架，下架需人工确认",
    "id": "imagen-4.0-apimart",
    "name": "imagen-4.0-apimart",
    "category": "image",
@@ -13979,6 +13988,121 @@
    ],
    "token_rates": {}
   },
+  "MiniMax-H3-Lite": {
+   "id": "MiniMax-H3-Lite",
+   "name": "MiniMax-H3-Lite",
+   "category": "video",
+   "billing": "per_second",
+   "spec_dimension": "resolution_duration",
+   "aliases": [],
+   "tiers": [
+    {
+     "spec": "480P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.025,
+      "credits": 0.25
+     },
+     "platinum": {
+      "usd": 0.02375,
+      "credits": 0.2375
+     },
+     "diamond": {
+      "usd": 0.0225,
+      "credits": 0.225
+     },
+     "official": {
+      "usd": 0.025,
+      "credits": 0.25
+     },
+     "source": "api:pricing/model@2026-12-06",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "480P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.025,
+      "credits": 0.25
+     },
+     "platinum": {
+      "usd": 0.02375,
+      "credits": 0.2375
+     },
+     "diamond": {
+      "usd": 0.0225,
+      "credits": 0.225
+     },
+     "official": {
+      "usd": 0.025,
+      "credits": 0.25
+     },
+     "source": "api:pricing/model@2026-12-06",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "768P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.04,
+      "credits": 0.4
+     },
+     "platinum": {
+      "usd": 0.038,
+      "credits": 0.38
+     },
+     "diamond": {
+      "usd": 0.036,
+      "credits": 0.36
+     },
+     "official": {
+      "usd": 0.04,
+      "credits": 0.4
+     },
+     "source": "api:pricing/model@2026-12-06",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "768P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.04,
+      "credits": 0.4
+     },
+     "platinum": {
+      "usd": 0.038,
+      "credits": 0.38
+     },
+     "diamond": {
+      "usd": 0.036,
+      "credits": 0.36
+     },
+     "official": {
+      "usd": 0.04,
+      "credits": 0.4
+     },
+     "source": "api:pricing/model@2026-12-06",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    }
+   ],
+   "token_rates": {}
+  },
   "MiniMax-Hailuo-02": {
    "id": "MiniMax-Hailuo-02",
    "name": "MiniMax-Hailuo-02",
@@ -14728,6 +14852,9 @@
    "token_rates": {}
   },
   "seedance-1-5-pro": {
+   "status": "removed",
+   "docs_removed_at": "2026-12-06",
+   "docs_removed_note": "APIMart 文档 2026-12-06 起不再收录；能否调用=未知。价档保留、不自动下架，下架需人工确认",
    "id": "seedance-1-5-pro",
    "name": "seedance-1-5-pro",
    "category": "video",
@@ -14992,6 +15119,9 @@
    "token_rates": {}
   },
   "seedance-2.0-face": {
+   "status": "removed",
+   "docs_removed_at": "2026-12-06",
+   "docs_removed_note": "APIMart 文档 2026-12-06 起不再收录；能否调用=未知。价档保留、不自动下架，下架需人工确认",
    "id": "seedance-2.0-face",
    "name": "seedance-2.0-face",
    "category": "video",
@@ -15129,6 +15259,9 @@
    "token_rates": {}
   },
   "seedance-2.0-fast-face": {
+   "status": "removed",
+   "docs_removed_at": "2026-12-06",
+   "docs_removed_note": "APIMart 文档 2026-12-06 起不再收录；能否调用=未知。价档保留、不自动下架，下架需人工确认",
    "id": "seedance-2.0-fast-face",
    "name": "seedance-2.0-fast-face",
    "category": "video",
@@ -28850,6 +28983,9 @@
    }
   },
   "gpt-5.2-codex": {
+   "status": "removed",
+   "docs_removed_at": "2026-12-06",
+   "docs_removed_note": "APIMart 文档 2026-12-06 起不再收录；能否调用=未知。价档保留、不自动下架，下架需人工确认",
    "id": "gpt-5.2-codex",
    "name": "gpt-5.2-codex",
    "category": "chat",
@@ -44109,6 +44245,8 @@
   "minimax-h3-context-ir": "MiniMax-H3-Context-IR",
   "minimaxh3contextir": "MiniMax-H3-Context-IR",
   "minimax-h3-max": "MiniMax-H3-Max",
+  "minimax-h3-lite": "MiniMax-H3-Lite",
+  "minimaxh3lite": "MiniMax-H3-Lite",
   "minimaxh3max": "MiniMax-H3-Max",
   "minimax-h3-regeneration": "MiniMax-H3-Regeneration",
   "minimaxh3regeneration": "MiniMax-H3-Regeneration",

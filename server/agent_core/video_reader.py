@@ -20,6 +20,8 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
 from __future__ import annotations
 
+from server.media_encode import h264_encode_args
+
 import json
 import math
 import os
@@ -232,8 +234,8 @@ def extract_clip(ffmpeg: str, path: str, target: str, start: float, end: float) 
     if os.path.isfile(target):
         return target
     command = [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-ss", "%.3f" % start, "-i", path,
-               "-t", "%.3f" % span, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", target]
+               "-t", "%.3f" % span, *h264_encode_args(crf=20, ffmpeg_path=ffmpeg),
+               "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", target]
     completed = _run(command, timeout=300)
     if completed.returncode != 0 or not os.path.isfile(target):
         raise VideoReadError("截取参考片段失败：%s" % (completed.stderr or "").strip()[:200])

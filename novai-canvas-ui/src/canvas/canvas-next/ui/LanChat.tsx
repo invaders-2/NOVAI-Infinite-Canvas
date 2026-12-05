@@ -15,7 +15,7 @@ import { useCtl, useS } from "./ctx";
 import { Icon } from "./Icon";
 import { AnimatedSendIcon } from "./AnimatedSendIcon";
 import { TemplatePreview } from "./TemplatePreview";
-import { previewDocOf, shareErrorMessage } from "./shareDoc";
+import { permissionLabel, previewDocOf, shareErrorMessage } from "./shareDoc";
 import { localizeDocMedia, mediaStatsText, type MediaStats } from "./shareMedia";
 import { AvatarCrop } from "./AvatarCrop";
 import {
@@ -27,12 +27,18 @@ import {
   appendNotices, clearFriendNotices, noticeMessages, noticePreviewOf, planNoticeFetches, NOTICE_LEAVE, NOTICE_TTL,
   type LanNoticeItem, type LanNoticeMessage, type NoticePollState,
 } from "./lanNotice";
+import {
+  addCloudFriend, cloudHeartbeat, cloudMediaKind, getCloudSession, listCloudFriends, listCloudMessages, listCloudRequests,
+  markCloudRead, refreshCloudSession, removeCloudFriend, respondCloudRequest, saveCloudProfile, sendCloudMessage,
+  compressCloudImage, uploadCloudMedia,
+} from "./lanCloud";
 import "./lan-chat.css";
 
 type LanRequests = { incoming: LanFriendRequest[]; outgoing: LanFriendRequest[] };
 
 type Snapshot = {
   ready: boolean;
+  cloud: boolean;
   me: LanMe | null;
   friends: LanFriend[];
   messages: LanMessage[];
@@ -47,8 +53,8 @@ type Snapshot = {
 };
 
 const EMPTY: Snapshot = {
-  ready: false, me: null, friends: [], messages: [], requests: { incoming: [], outgoing: [] }, open: false, view: "list",
-  activeId: "", previewUrl: "", sending: false, notice: "", error: "",
+  ready: false, cloud: false, me: null, friends: [], messages: [], requests: { incoming: [], outgoing: [] },
+  open: false, view: "list", activeId: "", previewUrl: "", sending: false, notice: "", error: "",
 };
 
 let snapshot: Snapshot = EMPTY;
@@ -90,14 +96,42 @@ async function api(path: string, init?: RequestInit): Promise<ApiResult> {
   }
 }
 
+/** 云端 / 局域网切换时清会话与列表，避免数字 id 与字符串 id 串在一起 */
+function applyCloudMode(cloud: boolean): void {
+  if (snapshot.cloud === cloud) return;
+  // 两种模式的消息 id 不是一套：切模式时把游标 / 忽略记录一起清掉
+  lastRequestStatus.clear();
+  ignoredRequests.clear();
+  for (const key of Object.keys(lastReadAt)) delete lastReadAt[key];
+  setLan({
+    cloud,
+    me: null,
+    friends: [],
+    messages: [],
+    requests: { incoming: [], outgoing: [] },
+    view: "list",
+    activeId: "",
+    error: "",
+    notice: "",
+  });
+}
+
 async function loadMe(): Promise<void> {
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  if (session.loggedIn) {
+    setLan({ me: session.me, ready: true, error: "" });
+    return;
+  }
   const result = await api("/api/lan/me");
   if (result.ok) setLan({ me: result.data?.me || null, ready: true, error: "" });
   else setLan({ ready: true, error: result.error });
 }
 
 async function loadFriends(quiet = true): Promise<void> {
-  const result = await api("/api/lan/friends");
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  const result = session.loggedIn ? await listCloudFriends() : await api("/api/lan/friends");
   // 成功只更新列表：发送失败后紧接着也会刷新好友，不能顺手把报错清掉
   if (result.ok) setLan({ friends: Array.isArray(result.data?.friends) ? result.data.friends : [] });
   else if (!quiet) setLan({ error: result.error });
@@ -124,7 +158,9 @@ const lastRequestStatus = new Map<string, string>();
 
 /** 好友请求轮询：失败静默，绝不往 error 里塞（每 5s 弹一次红字比不提示更糟） */
 async function loadRequests(): Promise<void> {
-  const result = await api("/api/lan/friend-requests");
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  const result = session.loggedIn ? await listCloudRequests() : await api("/api/lan/friend-requests");
   if (!result.ok) return;
   const data = result.data || {};
   const incoming: LanFriendRequest[] = Array.isArray(data.incoming) ? data.incoming : [];
@@ -145,10 +181,13 @@ async function loadRequests(): Promise<void> {
 
 /** 同意 / 拒绝本机收到的好友请求；卡片和列表顶部那一行共用 */
 async function respondToRequest(request: LanFriendRequest, accept: boolean): Promise<boolean> {
-  const result = await api(
-    "/api/lan/friend-requests/" + encodeURIComponent(request.id) + (accept ? "/accept" : "/reject"),
-    { method: "POST" },
-  );
+  const session = await refreshCloudSession();
+  const result = session.loggedIn
+    ? await respondCloudRequest(request.id, accept)
+    : await api(
+      "/api/lan/friend-requests/" + encodeURIComponent(request.id) + (accept ? "/accept" : "/reject"),
+      { method: "POST" },
+    );
   if (!result.ok) {
     notify(result.error || "操作失败，稍后再试");
     return false;
@@ -161,8 +200,36 @@ async function respondToRequest(request: LanFriendRequest, accept: boolean): Pro
   return true;
 }
 
+/** 云端 since_id 游标：当前会话里最大的数字消息 id（云端消息 id 是数字，本地是字符串，两者不混用） */
+function cloudMessageCursor(): number {
+  let max = 0;
+  for (const message of snapshot.messages) {
+    const value = Number(message.id);
+    if (Number.isFinite(value) && value > max) max = value;
+  }
+  return max;
+}
+
+/** 已读回执：网关没有单独的已读事件，只能定期整段拉一次让 read 标记更新 */
+let lastCloudReceiptAt = 0;
+
 async function loadMessages(friendId: string, after = 0): Promise<void> {
   if (!friendId) return;
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  if (session.loggedIn) {
+    // 云端默认 since_id 增量；有自己发的消息还没被读时，每 8s 整段拉一次刷新已读标记
+    const cursor = cloudMessageCursor();
+    const hasUnreadReceipt = snapshot.messages.some((m) => m.dir === "out" && !m.read);
+    const fullSync = !cursor || (hasUnreadReceipt && Date.now() - lastCloudReceiptAt > 8000);
+    if (fullSync) lastCloudReceiptAt = Date.now();
+    const result = await listCloudMessages(friendId, fullSync ? 0 : cursor);
+    if (!result.ok) { setLan({ error: result.error }); return; }
+    const incoming: LanMessage[] = Array.isArray(result.data?.messages) ? result.data.messages : [];
+    if (!incoming.length) return;
+    setLan({ messages: mergeLanMessages(snapshot.messages, incoming) });
+    return;
+  }
   const result = await api("/api/lan/messages?with=" + encodeURIComponent(friendId) + "&after=" + (after || 0));
   if (!result.ok) { setLan({ error: result.error }); return; }
   const incoming: LanMessage[] = Array.isArray(result.data?.messages) ? result.data.messages : [];
@@ -188,9 +255,16 @@ async function markRead(friendId: string): Promise<void> {
   const stamp = Date.now();
   if (stamp - (lastReadAt[friendId] || 0) < 2000) return;
   lastReadAt[friendId] = stamp;
-  const result = await api("/api/lan/messages/read", { method: "POST", body: JSON.stringify({ friend_id: friendId }) });
+  const session = await refreshCloudSession();
+  const result = session.loggedIn
+    ? await markCloudRead(friendId)
+    : await api("/api/lan/messages/read", { method: "POST", body: JSON.stringify({ friend_id: friendId }) });
   if (result.ok) {
-    setLan({ friends: snapshot.friends.map((f) => (f.id === friendId ? { ...f, unread: 0 } : f)) });
+    setLan({
+      friends: snapshot.friends.map((f) => (f.id === friendId ? { ...f, unread: 0 } : f)),
+      // 收进来的消息已经看过了，避免 4s 轮询每次都重复 markRead
+      messages: snapshot.messages.map((m) => (m.dir === "in" ? { ...m, read: true } : m)),
+    });
   }
 }
 
@@ -237,6 +311,7 @@ type SendInput = {
   share_url?: string;
   canvas_title?: string;
   message_id?: string;
+  media_id?: string;
   media_url?: string;
   media_name?: string;
   media_size?: number;
@@ -245,6 +320,35 @@ type SendInput = {
 async function sendToFriend(friendId: string, input: SendInput): Promise<ApiResult> {
   if (!friendId) return { ok: false, status: 0, data: null, error: "好友不存在，可能已经被删除" };
   setLan({ sending: true, error: "" });
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  if (session.loggedIn) {
+    if (input.kind && !["text", "canvas", "image", "video", "file"].includes(input.kind)) {
+      const error = "消息类型不支持";
+      setLan({ sending: false, error });
+      notify(error);
+      return { ok: false, status: 0, data: null, error };
+    }
+    if ((input.kind === "image" || input.kind === "video" || input.kind === "file") && !input.media_id) {
+      const error = "附件还没上传完成，请重试";
+      setLan({ sending: false, error });
+      notify(error);
+      return { ok: false, status: 0, data: null, error };
+    }
+    const cloudResult = await sendCloudMessage(friendId, input);
+    if (!cloudResult.ok) {
+      setLan({ sending: false, error: cloudResult.error });
+      notify(cloudResult.error);
+      await loadMessages(friendId);
+      void loadFriends();
+      return { ok: false, status: cloudResult.status, data: null, error: cloudResult.error };
+    }
+    const message = cloudResult.data?.message;
+    if (message) setLan({ messages: mergeLanMessages(snapshot.messages, [message]), sending: false, error: "" });
+    else setLan({ sending: false, error: "" });
+    void loadFriends();
+    return { ok: true, status: cloudResult.status, data: { message }, error: "" };
+  }
   const result = await api("/api/lan/friends/" + encodeURIComponent(friendId) + "/send", {
     method: "POST",
     body: JSON.stringify({
@@ -286,16 +390,16 @@ function mediaKindOf(file: File): "image" | "video" | "" {
 }
 
 /** 粘贴 / 拖拽过来的文件：优先 items（拖拽时 files 常是空的） */
-function mediaFilesOf(data: DataTransfer | null): File[] {
+function mediaFilesOf(data: DataTransfer | null, allowFiles = false): File[] {
   if (!data) return [];
   const files: File[] = [];
   for (const item of Array.from(data.items || [])) {
     if (item.kind !== "file") continue;
     const file = item.getAsFile();
-    if (file && mediaKindOf(file)) files.push(file);
+    if (file && (allowFiles || mediaKindOf(file))) files.push(file);
   }
   if (files.length) return files;
-  return Array.from(data.files || []).filter((file) => !!mediaKindOf(file));
+  return Array.from(data.files || []).filter((file) => allowFiles || !!mediaKindOf(file));
 }
 
 /** 上传到本机后端，拿到局域网可访问的绝对地址；失败给一句中文原因 */
@@ -338,10 +442,18 @@ function LanCanvasPreview({ url, onClose, onCloneDoc }: {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState<"" | "clone" | "template">("");
 
+  const cloudToken = (() => {
+    const match = /(?:^|\/)v1\/share\/([0-9a-f]{32})\/?$/.exec(String(url || ""));
+    return match ? match[1] : "";
+  })();
+
   useEffect(() => {
     let alive = true;
     setState({ kind: "loading" });
-    fetch("/api/lan/share-preview?url=" + encodeURIComponent(url), { headers: { Accept: "application/json" } })
+    const request = cloudToken
+      ? fetch("/api/cloud/share/" + encodeURIComponent(cloudToken), { headers: { Accept: "application/json" } })
+      : fetch("/api/lan/share-preview?url=" + encodeURIComponent(url), { headers: { Accept: "application/json" } });
+    request
       .then(async (response) => {
         const data = await response.json().catch(() => ({}));
         if (!alive) return;
@@ -349,7 +461,7 @@ function LanCanvasPreview({ url, onClose, onCloneDoc }: {
           setState({ kind: "error", message: shareErrorMessage(response.status, String(data?.detail || "")) });
           return;
         }
-        const snapshot = absolutizeSnapshot(data?.snapshot, url);
+        const snapshot = cloudToken ? data : absolutizeSnapshot(data?.snapshot, url);
         const converted = serverDocToDoc({
           nodes: snapshot?.canvas?.nodes || [],
           connections: snapshot?.canvas?.connections || [],
@@ -363,7 +475,7 @@ function LanCanvasPreview({ url, onClose, onCloneDoc }: {
       })
       .catch(() => { if (alive) setState({ kind: "error", message: shareErrorMessage(0) }); });
     return () => { alive = false; };
-  }, [url]);
+  }, [url, cloudToken]);
 
   const preview = useMemo(() => (state.kind === "ready" ? previewDocOf(state.doc) : { nodes: [], edges: [] }), [state]);
   const snapshot = state.kind === "ready" ? state.snapshot : null;
@@ -415,7 +527,7 @@ function LanCanvasPreview({ url, onClose, onCloneDoc }: {
     note={note || ("只读分享 · 来自 " + ownerName)}
     busy={!!busy}
     actions={<>
-      <span className="tplpv-chip" data-share-permission={permission}>{permission === "template" ? "可存为模板" : permission === "clone" ? "可克隆到画布" : "仅查看"}</span>
+      <span className="tplpv-chip" data-share-permission={permission}>{permissionLabel(permission)}</span>
       {canSaveTemplate ? <button type="button" className="tplpv-btn" data-share-template disabled={!!busy} onClick={() => void saveTemplate()}>{busy === "template" ? "保存中…" : "保存为模板"}</button> : null}
       {canClone ? <button type="button" className="tplpv-btn pri" data-share-clone disabled={!!busy} onClick={() => clone()}>{busy === "clone" ? "克隆中…" : "克隆到画布"}</button> : null}
     </>}
@@ -440,7 +552,7 @@ export function LanButton() {
   const online = onlineCount(snap.friends);
   const tip = snap.friends.length
     ? "好友 · " + online + "/" + snap.friends.length + " 在线" + (unread ? " · " + unread + " 条未读" : "")
-    : "好友 · 局域网加好友聊天";
+    : snap.cloud ? "好友 · 云端加好友聊天" : "好友 · 局域网加好友聊天";
   return <button id="lanBtn" className={"ib tipR" + (snap.open ? " on" : "")} data-tip={tip} aria-label="好友" data-lan-unread={unread || undefined} onClick={togglePanel}>
     <Icon name="user" />
     {unreadDot(unread)}
@@ -527,6 +639,8 @@ export function LanChatHost() {
   const [brokenMedia, setBrokenMedia] = useState<Record<string, boolean>>({});
   /** 正拖着文件进会话区：只改底色提示，不加描边 */
   const [dropActive, setDropActive] = useState(false);
+  /** 云附件压缩 / 上传状态：大文件要看得见进度，别像卡死 */
+  const [uploading, setUploading] = useState<{ name: string; percent: number; phase: "compress" | "upload" } | null>(null);
   /** 列表顶部请求行正在同意 / 拒绝的 request.id */
   const [requestBusy, setRequestBusy] = useState("");
   /** 本次会话内上传过的原图；确认裁切后才留，用于「重新裁切」 */
@@ -605,6 +719,16 @@ export function LanChatHost() {
     return () => window.removeEventListener("resize", place);
   }, [snap.open]);
 
+  // 云端在线心跳：云账号登录时 45s 一次；退出登录后 snap.cloud=false，effect 自动清掉
+  useEffect(() => {
+    if (!snap.cloud) return;
+    let alive = true;
+    const beat = () => { if (alive && !document.hidden) void cloudHeartbeat(); };
+    beat();
+    const timer = setInterval(beat, 45000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [snap.cloud]);
+
   // 我的资料：每次打开浮层同步一次（昵称/头像可能被另一台机器或另一个页面改过）
   // 好友与好友请求同频 5s 轮询；请求失败静默（loadRequests 内部吞掉）
   useEffect(() => {
@@ -612,7 +736,13 @@ export function LanChatHost() {
     void loadFriends(false);
     void loadRequests();
     // 窗口 / 画布 iframe 不可见时跳过（原来最小化了也每 5s 打两个接口），重新可见时立刻补一次
-    const poll = () => { if (document.hidden) return; void loadFriends(); void loadRequests(); };
+    const poll = () => {
+      if (document.hidden) return;
+      // 登录/退出云账号后 me 会被清空：下一轮补拉，头像/昵称/好友码跟着换
+      if (!snapshot.me) void loadMe();
+      void loadFriends();
+      void loadRequests();
+    };
     const timer = setInterval(poll, 5000);
     document.addEventListener("visibilitychange", poll);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", poll); };
@@ -628,8 +758,13 @@ export function LanChatHost() {
       if (now - lastAt < 300) return;
       lastAt = now;
       const friendId = String(data.friendId || "").trim();
-      if (/^[A-Za-z0-9_-]{1,64}$/.test(friendId)) openChat(friendId);
-      else void openChatEntry();
+      if (/^[A-Za-z0-9_-]{1,64}$/.test(friendId)) {
+        void (async () => {
+          const session = await refreshCloudSession();
+          applyCloudMode(session.loggedIn);
+          openChat(friendId);
+        })();
+      } else void openChatEntry();
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -690,10 +825,99 @@ export function LanChatHost() {
     setBrokenMedia((prev) => (prev[messageId] ? prev : { ...prev, [messageId]: true }));
   };
 
-  /** 选文件 / 粘贴 / 拖拽都走这里：先传本机后端拿局域网地址，再按 image|video 发出去 */
+  const formatBytes = (value: number) => {
+    const size = Number(value) || 0;
+    if (!size) return "";
+    if (size < 1024) return size + " B";
+    if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+    return (size / 1024 / 1024).toFixed(1) + " MB";
+  };
+
+  /** 云 / 局域网附件都走这里：先请求一次拿状态，410 给「文件已过期」，图片新窗口看，其它文件下载 */
+  const openMedia = async (message: LanMessage) => {
+    const url = String(message.media_url || "");
+    if (!url) { notify("附件不可用"); return; }
+    // 大文件直接交给浏览器流式下载，别把 1GB 先读进组件内存
+    if (message.kind === "file" && (Number(message.media_size) || 0) > 64 * 1024 * 1024) {
+      notify("正在下载 " + (message.media_name || "文件") + "…");
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = message.media_name || "novai-file";
+      anchor.rel = "noopener";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return;
+    }
+    try {
+      if (message.kind === "file") notify("正在下载 " + (message.media_name || "文件") + "…");
+      const response = await fetch(url, { credentials: "same-origin", headers: { Accept: "*/*" } });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        const detail = String(data?.detail || "");
+        notify(response.status === 410 || /过期/.test(detail) ? "文件已过期" : (detail || "文件打不开，请稍后重试"));
+        return;
+      }
+      if (message.kind === "image") {
+        window.open(url, "_blank");
+        return;
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = message.media_name || "novai-file";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+    } catch {
+      notify("文件打不开，请稍后重试");
+    }
+  };
+
+  /** 选文件 / 粘贴 / 拖拽都走这里：局域网传本机代理，云模式走好友附件票据 → 直传 → 发消息 */
   const sendMediaFiles = async (files: File[]) => {
     const friendId = snap.activeId;
     if (!friendId || snap.sending) return;
+    if (snap.cloud) {
+      const usable = files.filter((file) => file && file.size > 0);
+      if (!usable.length) return;
+      setLan({ sending: true, error: "" });
+      for (const file of usable) {
+        let prepared = file;
+        const needsCompress = file.type.startsWith("image/") && file.size > 2 * 1024 * 1024;
+        if (needsCompress) {
+          setUploading({ name: file.name, percent: 0, phase: "compress" });
+          prepared = await compressCloudImage(file);
+        }
+        setUploading({ name: prepared.name, percent: 0, phase: "upload" });
+        const uploaded = await uploadCloudMedia(prepared, (percent) => {
+          setUploading({ name: prepared.name, percent, phase: "upload" });
+        });
+        const media = uploaded.data?.media;
+        if (!uploaded.ok || !media) {
+          setUploading(null);
+          setLan({ sending: false, error: uploaded.error });
+          notify(uploaded.error);
+          return;
+        }
+        if (needsCompress && prepared.size < file.size) {
+          notify("图片已压缩到 " + (prepared.size / 1024 / 1024).toFixed(1) + "MB");
+        }
+        const sent = await sendToFriend(friendId, {
+          kind: cloudMediaKind(media),
+          media_id: media.id,
+          media_url: media.url,
+          media_name: media.name,
+          media_size: media.size,
+        });
+        setUploading(null);
+        if (!sent.ok) { setLan({ sending: false }); return; }
+      }
+      setLan({ sending: false });
+      return;
+    }
     const usable = files.filter((file) => !!mediaKindOf(file));
     if (!usable.length) { notify("只能发图片或视频"); return; }
     setLan({ sending: true, error: "" });
@@ -733,6 +957,33 @@ export function LanChatHost() {
     const canvasId = String(ctl.store.state.canvasId || "");
     if (!canvasId) { notify("当前没有打开的画布，先打开一张再发"); return; }
     setLan({ sending: true, error: "" });
+    if (snap.cloud) {
+      try {
+        const response = await fetch("/api/cloud/share/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ canvas_id: canvasId, permission: "friends", expires_in_days: 7 }),
+        });
+        const data = await response.json().catch(() => ({}));
+        const share = data?.share || null;
+        if (!response.ok || !share?.token) {
+          const message = String(data?.detail || "生成云端画布分享失败");
+          setLan({ sending: false, error: message });
+          notify(message);
+          return;
+        }
+        await sendToFriend(snap.activeId, {
+          kind: "canvas",
+          share_url: "/v1/share/" + String(share.token),
+          canvas_title: String(ctl.store.state.name || share.title || "当前画布"),
+        });
+        return;
+      } catch {
+        setLan({ sending: false, error: "生成云端画布分享失败，检查网络后重试" });
+        notify("生成云端画布分享失败，检查网络后重试");
+        return;
+      }
+    }
     const result = await api("/api/canvas-share", {
       method: "POST",
       body: JSON.stringify({ canvas_id: canvasId, permission: "template", expires_in_days: 7, owner_name: snap.me?.nickname || "本机用户" }),
@@ -753,9 +1004,18 @@ export function LanChatHost() {
 
   const addFriend = async () => {
     const parsed = parseFriendCode(codeDraft);
-    if (!parsed) { setLan({ error: "好友码格式不对：应为 6 位数字 ID（如 483920），或旧的 NOVAI-IP:端口-口令" }); return; }
+    if (!parsed) {
+      setLan({ error: snap.cloud
+        ? "好友码格式不对：云端好友码形如 NOVAI-123456"
+        : "好友码格式不对：应为 6 位数字 ID（如 483920），或旧的 NOVAI-IP:端口-口令" });
+      return;
+    }
     setLan({ sending: true, error: "", notice: "" });
-    const result = await api("/api/lan/friends", { method: "POST", body: JSON.stringify({ code: codeDraft.trim() }) });
+    const session = await refreshCloudSession();
+    applyCloudMode(session.loggedIn);
+    const result = session.loggedIn
+      ? await addCloudFriend(codeDraft.trim())
+      : await api("/api/lan/friends", { method: "POST", body: JSON.stringify({ code: codeDraft.trim() }) });
     if (!result.ok) { setLan({ sending: false, error: result.error }); return; }
     // 新版本对方在线时只是「投递了请求」（pending），旧版本才直接成为好友
     const friend = result.data?.friend as LanFriend | undefined;
@@ -777,6 +1037,21 @@ export function LanChatHost() {
   const saveMe = async () => {
     const nickname = name.trim();
     if (!nickname) { setLan({ error: "昵称不能为空" }); return; }
+    const session = await refreshCloudSession();
+    applyCloudMode(session.loggedIn);
+    if (session.loggedIn) {
+      if (avatarDraft && !/^(data:image\/|https?:\/\/)/i.test(avatarDraft)) {
+        setLan({ error: "云端头像只支持上传图片，不支持 emoji" });
+        return;
+      }
+      const result = await saveCloudProfile(nickname, avatarDraft);
+      if (!result.ok) { setLan({ error: result.error }); return; }
+      setLan({ me: getCloudSession().me || snapshot.me, error: "", notice: "已保存昵称和头像" });
+      notify("已保存昵称和头像");
+      window.dispatchEvent(new Event("novai:profile-local"));
+      void loadFriends();
+      return;
+    }
     const result = await api("/api/lan/me", { method: "PUT", body: JSON.stringify({ nickname, avatar: avatarDraft }) });
     if (!result.ok) { setLan({ error: result.error }); return; }
     setLan({ me: result.data?.me || snapshot.me, error: "", notice: "已保存昵称和头像" });
@@ -814,12 +1089,20 @@ export function LanChatHost() {
     }
   };
 
-  const copyCode = () => void copyValue(snap.me?.friend_code || "", "6 位数字好友码已复制，发给对方即可加你", "[data-lan-code]");
+  const copyCode = () => void copyValue(
+    snap.me?.friend_code || "",
+    snap.cloud ? "NOVAI 好友码已复制，发给对方即可加你" : "6 位数字好友码已复制，发给对方即可加你",
+    "[data-lan-code]",
+  );
   const copyDirectCode = () => void copyValue(snap.me?.direct_code || "", "直连好友码已复制，发给对方粘贴即可", "[data-lan-direct-code]");
   const copyId = () => void copyValue(snap.me?.code || "", "我的 ID 已复制");
 
   const removeFriend = async (friend: LanFriend) => {
-    const result = await api("/api/lan/friends/" + encodeURIComponent(friend.id), { method: "DELETE" });
+    const session = await refreshCloudSession();
+    applyCloudMode(session.loggedIn);
+    const result = session.loggedIn
+      ? await removeCloudFriend(friend.id)
+      : await api("/api/lan/friends/" + encodeURIComponent(friend.id), { method: "DELETE" });
     if (!result.ok) { setLan({ error: result.error }); return; }
     setLan({ view: "list", activeId: "", messages: [], error: "" });
     await loadFriends(false);
@@ -867,7 +1150,7 @@ export function LanChatHost() {
       <span className="lan-friend-main">
         <span className="lan-friend-name">{friend.nickname}</span>
         <span className="lan-friend-status">
-          {friend.code ? <span className="lan-friend-code">#{friend.code}</span> : null}
+          {friend.code ? <span className="lan-friend-code">{friend.code.startsWith("NOVAI-") ? friend.code : "#" + friend.code}</span> : null}
           <span className="lan-friend-sub">{friendStatusLabel(friend)}</span>
         </span>
       </span>
@@ -889,8 +1172,8 @@ export function LanChatHost() {
                 : snap.view === "add" ? "加好友"
                   : snap.view === "me" ? "我的资料"
                     : "好友"}
-              {snap.view === "chat" ? <small className={active?.online ? "on" : ""}>{active?.code ? "#" + active.code + " · " : ""}{friendStatusLabel(active)}</small>
-                : snap.view === "list" ? <small>{"局域网 · " + onlineCount(snap.friends) + "/" + snap.friends.length + " 在线"}</small> : null}
+              {snap.view === "chat" ? <small className={active?.online ? "on" : ""}>{active?.code ? (active.code.startsWith("NOVAI-") ? active.code : "#" + active.code) + " · " : ""}{friendStatusLabel(active)}</small>
+                : snap.view === "list" ? <small>{(snap.cloud ? "云端" : "局域网") + " · " + onlineCount(snap.friends) + "/" + snap.friends.length + " 在线"}</small> : null}
             </span>
             {snap.view === "chat" ? (
               <button className="lan-ib" aria-label="删除好友" data-lan-remove onClick={() => { if (active) void removeFriend(active); }}><Icon name="trash" size="s" /></button>
@@ -933,7 +1216,7 @@ export function LanChatHost() {
                 <div className="lan-empty">
                   <span className="lan-empty-ic"><Icon name="user" /></span>
                   <b>还没有好友</b>
-                  <span>和对方各自打开 NOVAI，交换 6 位数字好友 ID 就能聊天、发画布。</span>
+                  <span>{snap.cloud ? "把 NOVAI 好友码发给对方，对方同意后就能聊天、发画布分享。" : "和对方各自打开 NOVAI，交换 6 位数字好友 ID 就能聊天、发画布。"}</span>
                   <button className="lan-btn pri" onClick={() => setLan({ view: "add" })}>用好友码加好友</button>
                 </div>
               )}
@@ -951,7 +1234,7 @@ export function LanChatHost() {
                 }}
                 onDragLeave={() => setDropActive(false)}
                 onDrop={(e) => {
-                  const files = mediaFilesOf(e.dataTransfer);
+                  const files = mediaFilesOf(e.dataTransfer, snap.cloud);
                   if (!files.length) return;
                   e.preventDefault();
                   setDropActive(false);
@@ -988,12 +1271,24 @@ export function LanChatHost() {
                               : (
                                 <button type="button" className="lan-media" disabled={!message.media_url}
                                   aria-label={message.media_name ? "查看图片 " + message.media_name : "查看图片"}
-                                  onClick={() => { if (message.media_url) window.open(message.media_url, "_blank"); }}>
+                                  onClick={() => void openMedia(message)}>
                                   {message.media_url && !brokenMedia[message.id]
                                     ? <img src={message.media_url} alt={message.media_name || "图片"} loading="lazy" onError={() => markBroken(message.id)} />
                                     : <span className="lan-media-fail">图片加载失败</span>}
                                 </button>
                               )}
+                            {String(message.text || "").trim() ? <div className="lan-bubble lan-caption">{message.text}</div> : null}
+                          </div>
+                        ) : message.kind === "file" ? (
+                          <div className={"lan-media-wrap" + (message.dir === "out" ? " me" : "")} data-lan-file={message.id}>
+                            <button type="button" className="lan-file" disabled={!message.media_url} onClick={() => void openMedia(message)}>
+                              <span className="lan-file-ic"><Icon name="text" size="s" /></span>
+                              <span className="lan-file-tx">
+                                <b>{message.media_name || "文件"}</b>
+                                <small>{formatBytes(Number(message.media_size) || 0) || "点击下载"}</small>
+                              </span>
+                              <span className="lan-file-dl"><Icon name="download" size="xs" /></span>
+                            </button>
                             {String(message.text || "").trim() ? <div className="lan-bubble lan-caption">{message.text}</div> : null}
                           </div>
                         ) : (
@@ -1003,6 +1298,9 @@ export function LanChatHost() {
                           <span>{messageTimeLabel(message.ts)}</span>
                           {messageDeliveryLabel(message.status)
                             ? <span className="lan-pending" data-lan-pending={message.status}>{messageDeliveryLabel(message.status)}</span>
+                            : null}
+                          {snap.cloud && message.dir === "out"
+                            ? <span className="lan-read" data-lan-read={message.read ? "1" : "0"}>{message.read ? "已读" : "未读"}</span>
                             : null}
                           {message.status === "failed" || message.status === "pending"
                             ? <button className="lan-retry" data-lan-retry onClick={() => void retry(message)}>重发</button>
@@ -1014,6 +1312,10 @@ export function LanChatHost() {
                   );
                 }) : <div className="lan-empty small"><span>还没有消息，打个招呼吧</span></div>}
               </div>
+              {snap.cloud ? <div className="lan-cloud-tip">云端附件 7 天后过期</div> : null}
+              {uploading ? <div className="lan-uploading" data-lan-uploading>
+                {uploading.phase === "compress" ? "图片压缩中…" : uploading.percent >= 1 ? "上传完成，正在发送…" : "上传中" + (uploading.percent > 0 ? " " + Math.round(uploading.percent * 100) + "%" : "…")}
+              </div> : null}
               <div className="lan-composer">
                 <textarea
                   ref={composerRef}
@@ -1023,7 +1325,7 @@ export function LanChatHost() {
                   placeholder={active?.online ? "发消息给 " + (active?.nickname || "好友") + "，Enter 发送" : "对方离线也能发，连上后会收到"}
                   onChange={(e) => { setDraft(e.target.value); if (snap.error) setLan({ error: "" }); }}
                   onPaste={(e) => {
-                    const files = mediaFilesOf(e.clipboardData);
+                    const files = mediaFilesOf(e.clipboardData, snap.cloud);
                     if (!files.length) return;
                     e.preventDefault();
                     void sendMediaFiles(files);
@@ -1033,9 +1335,11 @@ export function LanChatHost() {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submitText(); }
                   }}
                 />
-                <input ref={mediaFileRef} type="file" accept="image/*,video/*" multiple hidden data-lan-media-input
+                <input ref={mediaFileRef} type="file" accept={snap.cloud
+                  ? "image/*,video/*,audio/*,application/pdf,text/plain,application/zip,.pdf,.txt,.zip"
+                  : "image/*,video/*"} multiple hidden data-lan-media-input
                   onChange={(e) => { const files = Array.from(e.target.files || []); e.target.value = ""; void sendMediaFiles(files); }} />
-                <button className="lan-ib" data-lan-attach data-tip="发图片或视频" aria-label="发送图片或视频" title="发送图片或视频"
+                <button className="lan-ib" data-lan-attach data-tip={snap.cloud ? "发图片 / 视频 / 文件" : "发图片或视频"} aria-label="发送附件" title="发送附件"
                   disabled={snap.sending} onClick={() => mediaFileRef.current?.click()}><Icon name="image" size="s" /></button>
                 <button className="lan-ib" data-lan-send-canvas data-tip="把当前画布发给对方" aria-label="发送当前画布" title="把当前画布发给对方" disabled={snap.sending} onClick={() => void sendCanvas()}><Icon name="layout" size="s" /></button>
                 {snap.sending ? <span className="lan-sending" data-lan-sending>发送中…</span> : null}
@@ -1046,8 +1350,10 @@ export function LanChatHost() {
 
           {snap.view === "add" ? (
             <div className="lan-body" data-lan-view="add">
-              <div className="lan-hint">让对方在「好友 → 我的资料」里复制 6 位数字好友码（如 483920），粘贴到这里。两台电脑要在同一个局域网。自动发现不到时，可以让对方发「直连好友码」（NOVAI-IP:端口-口令），整串粘贴进来。</div>
-              <input className="lan-input" data-lan-code-input autoFocus value={codeDraft} placeholder="123456"
+              <div className="lan-hint">{snap.cloud
+                ? "让对方在「好友 → 我的资料」里复制 NOVAI 好友码（NOVAI-123456），粘贴到这里即可发送好友申请。"
+                : "让对方在「好友 → 我的资料」里复制 6 位数字好友码（如 483920），粘贴到这里。两台电脑要在同一个局域网。自动发现不到时，可以让对方发「直连好友码」（NOVAI-IP:端口-口令），整串粘贴进来。"}</div>
+              <input className="lan-input" data-lan-code-input autoFocus value={codeDraft} placeholder={snap.cloud ? "NOVAI-123456" : "123456"}
                 onChange={(e) => { setCodeDraft(e.target.value); if (snap.error) setLan({ error: "" }); }}
                 onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") void addFriend(); }} />
               <div className="lan-foot">
@@ -1074,32 +1380,42 @@ export function LanChatHost() {
                           ? (avatarSource
                             ? <button type="button" className="lan-avatar-file lan-avatar-recrop" data-lan-avatar-recrop onClick={recrop}>重新裁切</button>
                             : <span className="lan-avatar-file" data-lan-avatar-file>已上传图片</span>)
-                          : <input className="lan-input" data-lan-avatar value={avatarDraft} maxLength={8} placeholder="🐼" onChange={(e) => setAvatarDraft(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />}
+                          : snap.cloud
+                            ? <span className="lan-avatar-file">云端头像请上传图片</span>
+                            : <input className="lan-input" data-lan-avatar value={avatarDraft} maxLength={8} placeholder="🐼" onChange={(e) => setAvatarDraft(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />}
                         <button type="button" className="lan-btn" data-lan-avatar-upload disabled={avatarBusy} onClick={() => avatarFileRef.current?.click()}>{avatarBusy ? "处理中…" : "上传图片"}</button>
                         {isDataAvatar(avatarDraft) ? <button type="button" className="lan-btn" data-lan-avatar-remove onClick={removeAvatar}>移除</button> : null}
                         <input ref={avatarFileRef} type="file" accept="image/*" hidden data-lan-avatar-input onChange={(e) => { const file = e.target.files?.[0] || null; e.target.value = ""; void pickAvatar(file); }} />
                       </div>
                     </div>
                   </div>
-                  <div className="lan-ident">
-                    <span className="lan-ident-label">我的 ID</span>
-                    <button type="button" className="lan-ident-code" data-lan-my-id={snap.me?.code || ""} title="点击复制我的 ID" onClick={() => copyId()}>
-                      <b>{snap.me?.code || "读取中…"}</b>
-                      <Icon name="copy" size="xs" />
-                    </button>
-                  </div>
-                  <label className="lan-label">我的好友码（6 位数字）</label>
+                  {!snap.cloud ? (
+                    <div className="lan-ident">
+                      <span className="lan-ident-label">我的 ID</span>
+                      <button type="button" className="lan-ident-code" data-lan-my-id={snap.me?.code || ""} title="点击复制我的 ID" onClick={() => copyId()}>
+                        <b>{snap.me?.code || "读取中…"}</b>
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
+                  ) : null}
+                  <label className="lan-label">{snap.cloud ? "我的好友码" : "我的好友码（6 位数字）"}</label>
                   <div className="lan-code">
                     <input data-lan-code readOnly value={snap.me?.friend_code || "读取中…"} onFocus={(e) => e.currentTarget.select()} />
                     <button className="lan-btn" data-lan-copy onClick={() => void copyCode()}><Icon name="copy" size="xs" />复制</button>
                   </div>
-                  <div className="lan-hint">同一局域网内会自动发现对方；把上面的 6 位数字好友码发给对方，对方加你之后两边互相可见。</div>
-                  <label className="lan-label">直连好友码</label>
-                  <div className="lan-code">
-                    <input data-lan-direct-code readOnly value={snap.me?.direct_code || "读取中…"} onFocus={(e) => e.currentTarget.select()} />
-                    <button className="lan-btn" data-lan-direct-copy onClick={() => void copyDirectCode()}><Icon name="copy" size="xs" />复制</button>
-                  </div>
-                  <div className="lan-hint">这个码带本机地址和口令，只发给要加好友的人；自动发现不到时把整串发给对方，对方在「加好友」里粘贴即可。</div>
+                  <div className="lan-hint">{snap.cloud
+                    ? "把上面的 NOVAI 好友码发给对方，对方加你（或你加对方）并同意后，就能聊天、发画布分享。云端好友跨网络可用。"
+                    : "同一局域网内会自动发现对方；把上面的 6 位数字好友码发给对方，对方加你之后两边互相可见。"}</div>
+                  {!snap.cloud ? (
+                    <>
+                      <label className="lan-label">直连好友码</label>
+                      <div className="lan-code">
+                        <input data-lan-direct-code readOnly value={snap.me?.direct_code || "读取中…"} onFocus={(e) => e.currentTarget.select()} />
+                        <button className="lan-btn" data-lan-direct-copy onClick={() => void copyDirectCode()}><Icon name="copy" size="xs" />复制</button>
+                      </div>
+                      <div className="lan-hint">这个码带本机地址和口令，只发给要加好友的人；自动发现不到时把整串发给对方，对方在「加好友」里粘贴即可。</div>
+                    </>
+                  ) : null}
                   <div className="lan-foot">
                     <button className="lan-btn" data-lan-back onClick={() => setLan({ view: "list", error: "" })}>返回</button>
                     <button className="lan-btn pri" data-lan-save disabled={!name.trim()} onClick={() => void saveMe()}>保存</button>
@@ -1169,6 +1485,8 @@ export function LanNoticeHost() {
   }, []);
 
   useEffect(() => {
+    // 云端消息 id 是数字、按 since_id 增量，和这里的 ts 游标不是一套；本轮先不弹云端通知卡片
+    if (snap.cloud) return;
     const chattingWith = snap.open && snap.view === "chat" ? snap.activeId : "";
     const plan = planNoticeFetches(pollState.current, snap.friends, chattingWith);
     pollState.current = plan.state;
@@ -1198,7 +1516,7 @@ export function LanNoticeHost() {
         .catch(() => {})
         .finally(() => { fetching.current.delete(job.friendId); });
     }
-  }, [snap.friends, snap.open, snap.view, snap.activeId]);
+  }, [snap.cloud, snap.friends, snap.open, snap.view, snap.activeId]);
 
   const openFromNotice = (friendId: string) => {
     for (const item of items) if (item.friendId === friendId) clearTimer(item.messageId);
@@ -1206,7 +1524,7 @@ export function LanNoticeHost() {
     openChat(friendId);
   };
 
-  if (!items.length) return null;
+  if (snap.cloud || !items.length) return null;
 
   return createPortal(
     <div className="cn-root lan-root" data-theme={theme}>
@@ -1279,7 +1597,7 @@ export function LanRequestHost() {
                 <b className="lan-req-title">{requestPreview(request)}</b>
                 <button type="button" className="lan-req-x" aria-label="关闭提醒" onClick={() => dismiss(request.id)}><Icon name="x" size="xs" /></button>
               </div>
-              <p className="lan-req-note">同意后你们可以互相发消息、图片和视频。</p>
+              <p className="lan-req-note">{snap.cloud ? "同意后你们可以互相发文字消息和画布分享。" : "同意后你们可以互相发消息、图片和视频。"}</p>
               <div className="lan-req-acts">
                 <button type="button" className="lan-btn" data-lan-request-reject={request.id} disabled={pending} onClick={() => void respond(request, false)}>拒绝</button>
                 <button type="button" className="lan-btn pri" data-lan-request-accept={request.id} disabled={pending} onClick={() => void respond(request, true)}>同意</button>

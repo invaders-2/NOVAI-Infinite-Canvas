@@ -349,11 +349,26 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertNotIn("length", body)   # webpage 传 length 直接 400
         self.assertNotIn("size", body)
 
-    def test_kling_v4_long_image_webpage_with_refs_is_rejected(self):
+    def test_kling_v4_long_image_webpage_refs_require_roles(self):
+        # webpage 的参考图只能当角色图（style / subject）：没标角色的图本地就拒，不静默发 image_urls
         with self.assertRaises(main.HTTPException) as ctx:
             self.generate_image("kling-v4-long-image", size="1024x1024", skill="webpage")
         self.assertEqual(ctx.exception.status_code, 400)
-        self.assertIn("image_with_roles", str(ctx.exception.detail))
+        self.assertIn("角色", str(ctx.exception.detail))
+
+    def test_kling_v4_long_image_webpage_roles_body(self):
+        # 带角色的参考图走 image_with_roles（各 ≤1），不能同时发 image_urls / size
+        refs = [
+            {"url": "/assets/output/ref.png", "kind": "image", "role": "style"},
+            {"url": "/assets/output/ref.png", "kind": "image", "role": "subject"},
+        ]
+        self.generate_image("kling-v4-long-image", refs=refs, size="1024x1024", skill="webpage")
+        body = self.image_body("kling-v4-long-image")
+        self.assertEqual(body.get("skill"), "webpage")
+        self.assertEqual([item["role"] for item in body.get("image_with_roles") or []], ["style", "subject"])
+        self.assertTrue(all(str(item.get("url", "")).startswith("http") for item in body["image_with_roles"]))
+        for field in ("image_urls", "size", "aspect_ratio", "width", "height", "mask_url", "length"):
+            self.assertNotIn(field, body)
 
     def test_mai_image_sends_width_height_pair(self):
         # 精确像素走 width/height 成对下发，且按 MAI 口径收（1000x1000 → 992x992）

@@ -124,6 +124,13 @@ def connect() -> sqlite3.Connection:
     user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
     if "avatar" not in user_columns:
         conn.execute("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+    # 云账号资料（昵称/头像更新时间）：与商业仓根 server/auth/store.py 的迁移保持一致。
+    # 网关部署时 core 指向公开仓库克隆，profile.py / friends.py 会读这两列；老库在这里补列，
+    # 新库建表后也会立刻补上，默认就是「未设置」，不用回填。
+    if "nickname" not in user_columns:
+        conn.execute("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
+    if "profile_updated_at" not in user_columns:
+        conn.execute("ALTER TABLE users ADD COLUMN profile_updated_at INTEGER NOT NULL DEFAULT 0")
     return conn
 
 

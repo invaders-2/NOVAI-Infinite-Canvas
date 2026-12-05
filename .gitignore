@@ -141,3 +141,8 @@ desktop/resources/
 # Windows 安装包内置 ffmpeg（CI 下载 BtbN GPL 静态版；二进制不入库，mac/linux 不用）
 desktop/vendor/ffmpeg/
 tools/agent_eval/reports/
+# 构建期生成的组件清单（工具默认写进 backend staging；误用仓库根 config/ 时也不进 git）
+config/ffmpeg_manifest.json
+config/pydeps_manifest.json
+# PyArmor 失败时自己写的崩溃日志
+pyarmor.bug.log

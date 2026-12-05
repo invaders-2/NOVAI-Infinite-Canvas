@@ -9,6 +9,7 @@ import DeleteAccountDialog from './DeleteAccountDialog.vue';
 import { bumpCommunity, toast } from '../../lib/store.js';
 import { communityApi } from '../../lib/community.js';
 import { auth, getAuthSettings, setInviteRequired, createInvite, logout as authLogout, openAuth } from '../../lib/auth.js';
+import { cloud, fetchCloudProfile, loadCloud, saveCloudProfile } from '../../lib/cloud.js';
 
 const props = defineProps({ me: { type: Object, default: () => ({}) } });
 const emit = defineEmits(['close', 'saved']);
@@ -20,6 +21,10 @@ const avatarOpen = ref(false);
 const credits = ref(null);
 
 const me = computed(() => (auth.loggedIn ? auth.user : null));
+// 登录 NOVAI 云账号后，昵称/头像走云端；未登录维持本地 /api/lan/me
+const cloudLoggedIn = computed(() => !!cloud.loggedIn);
+const cloudProfile = ref(null);
+const cloudLoading = ref(false);
 const authOn = computed(() => !!(me.value && me.value.username));
 const accountsOn = computed(() => auth.mode !== 'off');
 const roleText = computed(() => ({ admin: '管理员', team: '团队', user: '普通用户' }[(me.value && me.value.role) || ''] || '用户'));
@@ -38,10 +43,31 @@ const creditText = computed(() => {
 });
 
 watch(() => props.me, next => {
-    if (!next) return;
+    if (!next || cloud.loggedIn) return;
     nickname.value = String(next.nickname || '');
     avatar.value = String(next.avatar || '');
 });
+
+/** 已登录云账号：打开时拉云端资料覆盖本地显示；拉不到就保持现有值（保存仍走云端）。 */
+async function loadCloudProfile() {
+    if (cloudLoading.value) return;
+    cloudLoading.value = true;
+    try {
+        await loadCloud();
+        for (let i = 0; i < 20 && cloud.loading; i++) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        if (!cloud.loggedIn) return;
+        const profile = await fetchCloudProfile();
+        cloudProfile.value = profile;
+        nickname.value = String(profile.nickname || '');
+        avatar.value = String(profile.avatar || '');
+    } catch (e) {
+        // 网关没就绪 / 离线：不挡编辑，保存时会给出明确错误
+    } finally {
+        cloudLoading.value = false;
+    }
+}
 
 async function save() {
     if (saving.value) return;
@@ -49,6 +75,14 @@ async function save() {
     if (!name) { toast('昵称不能为空', { danger: true }); return; }
     saving.value = true;
     try {
+        if (cloudLoggedIn.value) {
+            const profile = await saveCloudProfile({ nickname: name, avatar: avatar.value || '' });
+            cloudProfile.value = profile;
+            toast('资料已保存到 NOVAI 账号');
+            emit('saved', null);
+            emit('close');
+            return;
+        }
         const response = await fetch('/api/lan/me', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -69,7 +103,10 @@ async function save() {
 
 function onAvatarSaved(next) {
     avatarOpen.value = false;
-    if (next && typeof next === 'object') avatar.value = String(next.avatar || '');
+    if (!(next && typeof next === 'object')) return;
+    avatar.value = String(next.avatar || '');
+    // 云端模式只把头像交回本弹窗，等用户点「保存」再 PUT 云端；不写本地 lan 文件
+    if (cloudLoggedIn.value) return;
     emit('saved', next);
 }
 
@@ -158,6 +195,7 @@ onMounted(() => {
     document.addEventListener('keydown', onKey);
     loadCredits();
     loadBlocked();
+    loadCloudProfile();
 });
 </script>
 
@@ -178,7 +216,8 @@ onMounted(() => {
                     </span>
                     <div class="tx">
                         <b>头像与昵称</b>
-                        <small>局域网里的人会看到这个名字，好友码不会变</small>
+                        <small v-if="cloudLoggedIn">已登录 NOVAI 账号，昵称和头像保存到云端，本机资料不变</small>
+                        <small v-else>局域网里的人会看到这个名字，好友码不会变</small>
                     </div>
                     <button type="button" class="nv-btn sm" @click="avatarOpen = true">换头像</button>
                 </div>
@@ -238,7 +277,7 @@ onMounted(() => {
                 <button type="button" class="nv-btn" @click="emit('close')">取消</button>
                 <button type="button" class="nv-btn primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
             </footer>
-            <ProfileDialog v-if="avatarOpen" :nickname="nickname" :avatar="avatar" @close="avatarOpen = false" @saved="onAvatarSaved" />
+            <ProfileDialog v-if="avatarOpen" :nickname="nickname" :avatar="avatar" :remote="cloudLoggedIn" @close="avatarOpen = false" @saved="onAvatarSaved" />
             <DeleteAccountDialog v-if="deleteOpen" :username="myName" @close="deleteOpen = false" />
         </div>
     </Teleport>

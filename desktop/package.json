@@ -1,9 +1,9 @@
 {
   "name": "novai-desktop",
-  "version": "2.0.22",
+  "version": "2.0.23",
   "description": "NOVAI 无限画布 AI 创作平台 — 桌面客户端 (Electron)",
   "main": "main.js",
-  "homepage": "https://github.com/invaders-2/NOVAI",
+  "homepage": "https://www.novai.club",
   "author": {
     "name": "NOVAI",
     "email": "271007236+invaders-2@users.noreply.github.com"
@@ -16,13 +16,14 @@
     "prepare:codex": "node scripts/prepare-codex.js",
     "prepare:codex:mac": "node scripts/prepare-codex.js --platform darwin-$(node -p process.arch)",
     "prepare:codex:win": "node scripts/prepare-codex.js --platform win32-x64",
+    "prepare:backend": "node scripts/prepare-backend.js",
     "verify:codex": "node scripts/verify-codex-bundle.js",
     "verify:mac-sign": "node scripts/verify-mac-sign.js",
-    "pack": "node scripts/sync-version.js && node scripts/prepare-codex.js && electron-builder --dir",
-    "dist": "node scripts/sync-version.js && node scripts/prepare-codex.js && electron-builder",
-    "dist:mac": "node scripts/sync-version.js && node scripts/prepare-codex.js --platform darwin-$(node -p process.arch) && electron-builder --mac",
-    "dist:win": "node scripts/sync-version.js && node scripts/prepare-codex.js --platform win32-x64 && electron-builder --win",
-    "dist:linux": "node scripts/sync-version.js && electron-builder --linux",
+    "pack": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --dir",
+    "dist": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder",
+    "dist:mac": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --mac",
+    "dist:win": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --win",
+    "dist:linux": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
     "test": "node --test __tests__/test_update_state.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js",
     "test:update": "node --test __tests__/test_update_state.js",
@@ -46,6 +47,7 @@
       "codex-component.js",
       "codex-bundled.js",
       "preload.js",
+      "deep-link.js",
       "source-drag-preload.js",
       "update-state.js",
       "splash.html",
@@ -53,6 +55,14 @@
     ],
     "afterPack": "scripts/adhoc-sign.js",
     "afterSign": "scripts/notarize.js",
+    "protocols": [
+      {
+        "name": "NOVAI 分享链接",
+        "schemes": [
+          "novai"
+        ]
+      }
+    ],
     "extraResources": [
       {
         "from": "resources/app-update.yml",
@@ -79,34 +89,6 @@
         "to": "backend"
       },
       {
-        "from": "../main.py",
-        "to": "backend/main.py"
-      },
-      {
-        "from": "../prompt_intelligence.py",
-        "to": "backend/prompt_intelligence.py"
-      },
-      {
-        "from": "../requirements.txt",
-        "to": "backend/requirements.txt"
-      },
-      {
-        "from": "../static",
-        "to": "backend/static"
-      },
-      {
-        "from": "../server",
-        "to": "backend/server"
-      },
-      {
-        "from": "../config",
-        "to": "backend/config"
-      },
-      {
-        "from": "../workflows",
-        "to": "backend/workflows"
-      },
-      {
         "from": ".version",
         "to": "backend/VERSION"
       }
@@ -126,12 +108,7 @@
       "gatekeeperAssess": false,
       "entitlements": "scripts/entitlements.mac.plist",
       "entitlementsInherit": "scripts/entitlements.mac.plist",
-      "extraResources": [
-        {
-          "from": "vendor/novai-agent/darwin-${arch}",
-          "to": "novai-agent"
-        }
-      ],
+      "extraResources": [],
       "extendInfo": {
         "NSMicrophoneUsageDescription": "NOVAI 需要用麦克风把你说的话转成文字，填进画布助手。",
         "NSLocalNetworkUsageDescription": "NOVAI 需要在局域网内发现并连接好友的电脑。"
@@ -148,10 +125,6 @@
         {
           "from": "vendor/ffmpeg/win",
           "to": "bin/win"
-        },
-        {
-          "from": "vendor/novai-agent/win32-${arch}",
-          "to": "novai-agent"
         }
       ],
       "target": [

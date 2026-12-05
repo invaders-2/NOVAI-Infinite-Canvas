@@ -30,7 +30,7 @@ export type LanFriend = {
   added_by: string;
 };
 
-export type LanMessageKind = "text" | "canvas" | "image" | "video";
+export type LanMessageKind = "text" | "canvas" | "image" | "video" | "file";
 /** pending = 没送出去，已落库，等对方上线由后端自动补发 */
 export type LanMessageStatus = "sent" | "failed" | "pending" | "received";
 export type LanMessage = {
@@ -40,6 +40,7 @@ export type LanMessage = {
   share_url: string;
   canvas_title: string;
   /** 图片 / 视频消息才有：本机 /api/lan/media/<id> 的绝对地址 */
+  media_id?: string;
   media_url?: string;
   media_name?: string;
   media_size?: number;
@@ -103,7 +104,14 @@ export function mergeLanMessages(current: LanMessage[], incoming: LanMessage[]):
   const byId = new Map<string, LanMessage>();
   for (const item of Array.isArray(current) ? current : []) if (item && item.id) byId.set(item.id, item);
   for (const item of Array.isArray(incoming) ? incoming : []) if (item && item.id) byId.set(item.id, item);
-  return [...byId.values()].sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0) || String(a.id).localeCompare(String(b.id)));
+  const numericId = (id: string) => /^\d+$/.test(String(id || ""));
+  return [...byId.values()].sort((a, b) => {
+    const byTime = (Number(a.ts) || 0) - (Number(b.ts) || 0);
+    if (byTime) return byTime;
+    // 云端消息 id 是数字：同一秒内按数值排，不能按字符串（"10" < "9"）
+    if (numericId(a.id) && numericId(b.id)) return Number(a.id) - Number(b.id);
+    return String(a.id).localeCompare(String(b.id));
+  });
 }
 
 /** 好友列表里所有未读之和（入口红点） */
@@ -131,6 +139,7 @@ export function isDataAvatar(avatar: unknown): boolean {
 export function mediaKindLabel(kind: unknown): string {
   if (kind === "image") return "[图片]";
   if (kind === "video") return "[视频]";
+  if (kind === "file") return "[文件]";
   return "";
 }
 
@@ -233,9 +242,13 @@ export function shareTokenOf(url: unknown): string {
   if (!text) return "";
   try {
     const parsed = new URL(text, "http://local");
+    const cloud = /\/(?:s|v1\/share|api\/cloud\/share)\/([0-9a-f]{32})\/?$/i.exec(parsed.pathname || "");
+    if (cloud) return cloud[1];
     const token = parsed.searchParams.get("share") || "";
     return /^[A-Za-z0-9_-]{16,}$/.test(token) ? token : "";
   } catch {
+    const cloud = /\/(?:s|v1\/share|api\/cloud\/share)\/([0-9a-f]{32})\/?$/i.exec(text);
+    if (cloud) return cloud[1];
     const match = /[?&]share=([^&#\s]+)/.exec(text);
     return match ? match[1] : "";
   }

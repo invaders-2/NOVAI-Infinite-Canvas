@@ -5,7 +5,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import NvIcon from '../NvIcon.vue';
 import { toast } from '../../lib/store.js';
-import { ago, CATEGORIES, communityApi, fmtSize, KINDS, kindMeta } from '../../lib/community.js';
+import { ago, CATEGORIES, communityApi, ensureCloudState, fmtSize, KINDS, kindMeta, localCommunityApi } from '../../lib/community.js';
+import { cloud } from '../../lib/cloud.js';
 
 const props = defineProps({ request: { type: Object, required: true } });
 const emit = defineEmits(['close', 'done']);
@@ -15,6 +16,7 @@ const kind = ref(props.request && props.request.kind ? props.request.kind : 'can
 const sourceId = ref((props.request && props.request.sourceId) || '');
 const itemId = ref((props.request && props.request.itemId) || '');
 const editMode = computed(() => !!itemId.value);
+const cloudMode = computed(() => !!cloud.loggedIn);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -102,7 +104,7 @@ async function loadSource() {
     loading.value = true;
     error.value = '';
     try {
-        const data = await communityApi('/source?kind=' + encodeURIComponent(kind.value) + '&source_id=' + encodeURIComponent(sourceId.value));
+        const data = await localCommunityApi('/source?kind=' + encodeURIComponent(kind.value) + '&source_id=' + encodeURIComponent(sourceId.value));
         source.value = data.source || null;
         const s = source.value || {};
         form.title = String(props.request.title || s.title || '').slice(0, 60);
@@ -134,8 +136,9 @@ async function loadExisting() {
 }
 
 async function loadSettings() {
+    if (cloudMode.value) { visible.value = true; return; }
     try {
-        const data = await communityApi('/settings');
+        const data = await localCommunityApi('/settings');
         visible.value = data.visible !== false;
     } catch (e) { visible.value = true; }
 }
@@ -143,7 +146,7 @@ async function loadSettings() {
 async function toggleVisible() {
     const next = !visible.value;
     try {
-        const data = await communityApi('/settings', { method: 'PUT', body: { visible: next } });
+        const data = await localCommunityApi('/settings', { method: 'PUT', body: { visible: next } });
         visible.value = data.visible !== false;
         toast(visible.value ? '已开启局域网社区可见' : '已关闭局域网社区可见，别人看不到你的作品');
     } catch (e) {
@@ -187,12 +190,20 @@ function missingFromDetail(text) {
     return match ? Number(match[1]) : 0;
 }
 
+function packageCoverUrl() {
+    if (!itemId.value) return '';
+    return cloudMode.value
+        ? '/api/cloud/community/items/' + encodeURIComponent(itemId.value) + '/cover'
+        : '/api/community/cover/' + encodeURIComponent(itemId.value);
+}
+
 async function send(overrides) {
     if (saving.value) return;
     if (!form.title.trim()) { toast('给作品起个名字', { danger: true }); return; }
     saving.value = true;
     error.value = '';
     try {
+        const useCloud = await ensureCloudState();
         const body = {
             kind: kind.value,
             source_id: sourceId.value,
@@ -208,6 +219,11 @@ async function send(overrides) {
         if (editMode.value) {
             const data = await communityApi('/mine/' + encodeURIComponent(itemId.value), { method: 'PATCH', body });
             toast('发布信息已更新');
+            emit('done', data.item || null);
+        } else if (useCloud) {
+            // 云端：本机打包 → 后端上传网关 → 先审后发
+            const data = await communityApi('/publish', { method: 'POST', body });
+            toast('已提交，等待审核');
             emit('done', data.item || null);
         } else {
             const data = await communityApi('/publish', { method: 'POST', body });
@@ -313,7 +329,7 @@ onBeforeUnmount(() => {
         <div class="pd-scrim" @click="emit('close')"></div>
         <div class="pd" role="dialog" aria-modal="true" aria-label="发布到社区">
             <header class="pd-h">
-                <h2>{{ editMode ? '编辑发布信息' : '发布到社区' }}</h2>
+                <h2>{{ editMode ? '编辑发布信息' : (cloudMode ? '发布到云端社区' : '发布到社区') }}</h2>
                 <span class="sp"></span>
                 <button type="button" class="pd-x" aria-label="关闭" @click="emit('close')"><NvIcon name="x" /></button>
             </header>
@@ -347,7 +363,7 @@ onBeforeUnmount(() => {
                     <div class="pd-src">
                         <span class="cv">
                             <img v-if="form.cover && form.cover !== '@package'" :src="thumb(form.cover)" alt="" />
-                            <img v-else-if="form.cover === '@package' && source" :src="'/api/community/cover/' + itemId" alt="" />
+                            <img v-else-if="form.cover === '@package' && source" :src="packageCoverUrl()" alt="" />
                             <NvIcon v-else :name="kindMeta(kind).icon" />
                         </span>
                         <div class="tx">
@@ -383,7 +399,7 @@ onBeforeUnmount(() => {
                         <textarea v-model="form.desc" class="pd-input pd-area" rows="3" maxlength="400" placeholder="说说它做什么、怎么用"></textarea>
                     </label>
 
-                    <div class="pd-two">
+                    <div class="pd-two" :class="{ 'pd-one': cloudMode }">
                         <div class="pd-row pd-col">
                             <span class="pd-label">分类</span>
                             <div class="pd-dd">
@@ -397,7 +413,7 @@ onBeforeUnmount(() => {
                                 </Transition>
                             </div>
                         </div>
-                        <div class="pd-row pd-col">
+                        <div v-if="!cloudMode" class="pd-row pd-col">
                             <span class="pd-label">标签</span>
                             <div class="pd-tags">
                                 <span v-for="tag in form.tags" :key="tag" class="pd-tag">{{ tag }}<button type="button" :aria-label="'删除标签 ' + tag" @click="removeTag(tag)"><NvIcon name="x" /></button></span>
@@ -413,7 +429,7 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div class="pd-opts">
-                        <div class="pd-opt">
+                        <div v-if="!cloudMode" class="pd-opt">
                             <div><b>允许克隆</b><small>关闭后别人只能查看，不能复制到自己的画布</small></div>
                             <button type="button" class="nv-switch" :class="{ 'is-on': form.allow_clone }" :aria-pressed="form.allow_clone" aria-label="允许克隆" @click="form.allow_clone = !form.allow_clone"></button>
                         </div>
@@ -423,7 +439,8 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
 
-                    <div v-if="visible" class="pd-vis"><span class="dot" aria-hidden="true"></span>局域网可见已开启 · 同一网络里打开 NOVAI 的人能在社区看到它。API Key 和本机路径不会被发布。</div>
+                    <div v-if="cloudMode" class="pd-vis"><span class="dot" aria-hidden="true"></span>提交后由 NOVAI 审核，通过后所有登录用户都能看到。API Key 和本机路径不会被发布。</div>
+                    <div v-else-if="visible" class="pd-vis"><span class="dot" aria-hidden="true"></span>局域网可见已开启 · 同一网络里打开 NOVAI 的人能在社区看到它。API Key 和本机路径不会被发布。</div>
                     <div v-else class="pd-vis off">
                         <span class="dot" aria-hidden="true"></span>
                         <span class="tx">现在别人看不到你的作品。打开「在局域网社区中可见」后，社区里的同事才能看到并克隆。</span>
@@ -451,7 +468,7 @@ onBeforeUnmount(() => {
                 <button v-if="step === 'form' && !props.request.sourceId" type="button" class="nv-btn" @click="step = 'pick'">返回</button>
                 <span class="sp"></span>
                 <button type="button" class="nv-btn" @click="emit('close')">取消</button>
-                <button v-if="step === 'form'" type="button" class="nv-btn primary" :disabled="saving || loading || isEmptyCanvas || !!blocked" :title="isEmptyCanvas ? '这张画布还是空的，先做点东西再发布' : (blocked ? '先在上面选一种发布方式' : '')" @click="submit">{{ saving ? '发布中…' : (editMode ? '保存' : '发布') }}</button>
+                <button v-if="step === 'form'" type="button" class="nv-btn primary" :disabled="saving || loading || isEmptyCanvas || !!blocked" :title="isEmptyCanvas ? '这张画布还是空的，先做点东西再发布' : (blocked ? '先在上面选一种发布方式' : '')" @click="submit">{{ saving ? (cloudMode ? '提交中…' : '发布中…') : (editMode ? '保存' : (cloudMode ? '提交审核' : '发布')) }}</button>
             </footer>
         </div>
     </Teleport>
@@ -520,6 +537,7 @@ html.theme-dark .pd { background: color-mix(in srgb, #1a1a1a 90%, transparent); 
 .pd-cv.up .nv-i { width: 14px; height: 14px; }
 .pd-cv.up:hover { background: var(--fill-2); color: var(--ink); }
 .pd-two { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }
+.pd-two.pd-one { grid-template-columns: minmax(0, 1fr); }
 .pd-col { flex-direction: column; gap: 0; }
 .pd-col .pd-label { width: auto; padding-top: 0; margin-bottom: 6px; }
 .pd-dd { position: relative; }
