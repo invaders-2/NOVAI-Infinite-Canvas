@@ -276,7 +276,9 @@ python3 tools/bump_version.py 2.0.08          # 只打印将要改什么（dry-r
 python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop/.version / desktop/package.json
 ```
 
-打包时 `desktop/scripts/sync-version.js`（`npm run dist` 已自动调用）会把 `VERSION` 归一化成合法 semver 写进 `desktop/package.json`（`2.0.08` → `2.0.8`，electron-updater 只认 semver），同时把显示串原样写进 `desktop/.version`（打包成后端读的 `backend/VERSION`）。
+打包时 `desktop/scripts/sync-version.js`（`npm run dist` 已自动调用）会把 `VERSION` 归一化成合法 semver 写进 `desktop/package.json`（`2.0.08` → `2.0.8`，electron-updater 只认 semver），同时把显示串原样写进 `desktop/.version`（只为旧流程与版本一致性校验保留）。
+
+后端读的 `backend/VERSION` 只有一份来源：`tools/build_backend_binary.py` 直接读根 `VERSION` 写进 `desktop/resources/backend/VERSION`，electron-builder 只整目录拷 `resources/backend`。**不要再在 `desktop/package.json` 的 `extraResources` 里单独加 `.version → backend/VERSION`**——两个来源落同一目标会让 macOS/Linux 打包直接 `EEXIST`（第 77/78 次构建就是这么挂的）。`prepare-backend` 打包前会校验这个文件存在且等于根 `VERSION`。
 
 **发版三件套（顺序固定）**：
 

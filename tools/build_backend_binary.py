@@ -13,6 +13,9 @@ PyInstaller 归档（字节码仍可反编译，但不再有可读源码），�
       - server/*.py 的 __file__ 也在 backend/server 下，Path(__file__).parents[2] 仍是 backend；
     这样静态资源只需放一份，不必在 _internal 与 extraResources 之间复制。
 
+安装包里的 backend/VERSION 由这里从仓库根 VERSION 写入，是后端读版本的唯一来源
+（desktop/.version 只用于旧流程与版本一致性校验，不再单独打一份到 backend/VERSION）。
+
 大依赖 onnxruntime / opencv / scipy / numpy 明确排除，不随包；用户第一次用拆分图层时由
 server/pydeps.py 下载到 <NOVAI_DATA_DIR>/pydeps（这里排除 + 产物自检双重保证）。
 
@@ -42,6 +45,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "desktop" / "resources" / "backend"
+VERSION_SRC = ROOT / "VERSION"
 BUILD_INFO = "BACKEND_BUILD.json"
 BINARY_NAME = "NOVAI"
 SKIP_DIRS = {"__pycache__", ".git", ".pytest_cache", "node_modules", ".cache", "__pypackages__"}
@@ -175,9 +179,19 @@ def walk_files(base: Path):
         yield path
 
 
+def root_version() -> str:
+    """安装后后端读的 VERSION，唯一来源是仓库根 VERSION（backend/VERSION 只此一份）。"""
+    try:
+        text = VERSION_SRC.read_text(encoding="utf-8")
+    except OSError as err:
+        fail("读不到根 VERSION：" + str(VERSION_SRC) + "（" + str(err) + "）")
+    line = (text.strip().splitlines() or [""])[0].strip()
+    if not line:
+        fail("根 VERSION 是空的：" + str(VERSION_SRC))
+    return line
+
+
 def destination_for(path: Path, out: Path) -> Path:
-    if path == ROOT / "desktop" / ".version":
-        return out / "VERSION"
     return out / path.relative_to(ROOT)
 
 
@@ -190,9 +204,6 @@ def collect_payload() -> list:
             fail("缺少源目录: " + folder)
         for path in walk_files(base):
             payload.append(path)
-    version = ROOT / "desktop" / ".version"
-    if version.is_file():
-        payload.append(version)
     return payload
 
 
@@ -539,10 +550,9 @@ def main(argv=None) -> int:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
             asset_count += 1
-        if not (stage / "VERSION").is_file():
-            version = ROOT / "desktop" / ".version"
-            if version.is_file():
-                shutil.copy2(version, stage / "VERSION")
+        # backend/VERSION 只写一份，来源固定为根 VERSION：desktop/.version 曾是第二份来源，
+        # electron-builder 同时把两者打到 backend/VERSION 时直接 EEXIST（第 77/78 次构建）。
+        (stage / "VERSION").write_text(root_version() + "\n", encoding="utf-8")
 
         # main.py 启动时会 os.makedirs(BASE_DIR/apps)：安装包内 .app 目录可能只读，
         # 空目录不会被 extraResources 带上，这里先建好占位。
@@ -580,6 +590,7 @@ def main(argv=None) -> int:
     info("完成：%s 形态，用时 %.0f 秒，backend 目录 %.1f MB -> %s" % (
         args.mode, time.time() - started, size_mb, out))
     info("二进制: " + str(out / BINARY_NAME) + "（hidden imports %d 个）" % len(hidden))
+    info("backend/VERSION: " + root_version() + "（唯一来源是仓库根 VERSION）")
     info("Python %s（PyInstaller %s），不含 onnxruntime/cv2/scipy/numpy（走 pydeps 按需下载）" % (
         py_info["build"], pyinstaller))
     return 0

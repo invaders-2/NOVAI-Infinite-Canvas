@@ -139,6 +139,9 @@ Windows 安装包自带 **ffmpeg / ffprobe**（[BtbN FFmpeg-Builds](https://gith
    - 历史流程仍保留：`NOVAI_BACKEND_MODE=pyarmor`（PyArmor 加密 + 可选随包 Python，见
      `tools/encrypt_backend.py` / `tools/prepare_bundled_python.py`）与 `plain`（明文，仅内部
      测试 / 开源构建）。
+   - `backend/VERSION`（后端启动时读的版本）只由根 `VERSION` 写一次，就在这个目录里；
+     `prepare-backend` 打包前会断言它等于根 `VERSION`。**不要再往 `extraResources` 加
+     `.version → backend/VERSION`**：两个来源落同一目标会让 macOS/Linux 打包 `EEXIST`（第 77/78 次构建）。
 2. `tools/prepare_pydeps_wheels.py` —— 拆分图层的大依赖（onnxruntime / opencv-python-headless /
    scipy / numpy）。**不随包**：构建时把 7 个 wheel（含传递依赖，当前 macOS arm64 共 71.3MB）
    汇总到 `build/pydeps-upload/<平台>-py311/`，并把 `config/pydeps_manifest.json`（文件名 +

@@ -22,6 +22,9 @@ on:
         default: ''
         type: string
   push:
+    # 修复分支推送触发等价三平台构建（只上传 artifact，不发布；默认分支没有该 workflow，故用精确分支名）
+    branches:
+      - 'fix/desktop-packaging-1206'
     tags:
       - 'v*'
 
@@ -267,46 +270,31 @@ jobs:
           fi
           du -sh "$backend"
 
-      # 直接跑一遍「真正会进安装包的那一份」后端二进制，确认能起来。
-      - name: Smoke-test backend binary
+      # 直接跑一遍「真正会进安装包的那一份」后端二进制，确认能起来，再收尾。
+      # 收尾必须分平台、且每一步都有时限：
+      #   · Windows：Git Bash 的 $! 不是 Windows PID，交给 taskkill 会被静默吞掉，末尾无时限的
+      #     wait 就一直挂着（第 78 次 Windows 构建卡在这里）→ 改用 Start-Process -PassThru 拿原生
+      #     PID / 进程树 + Stop-Process（taskkill 仅兜底且检查退出码）。
+      #   · macOS/Linux：沿用 kill，但就绪与收尾各自设等待上限。
+      # 两个脚本在清理失败时都会打印 PID / 进程状态 / 后端日志，并以非零退出。
+      - name: Smoke-test backend binary (macOS/Linux)
+        if: matrix.platform != 'windows-latest'
         shell: bash
         timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          if [ "$RUNNER_OS" = "Windows" ]; then bin="$(pwd)/desktop/resources/backend/NOVAI.exe"; else bin="$(pwd)/desktop/resources/backend/NOVAI"; fi
-          tmp="${RUNNER_TEMP:-/tmp}"
-          data_dir="$tmp/novai-backend-smoke"
-          rm -rf "$data_dir"
-          mkdir -p "$data_dir"
-          log="$tmp/backend_smoke.log"
-          cd desktop/resources/backend
-          NOVAI_DATA_DIR="$data_dir" NOVAI_PORT=3099 "$bin" --port 3099 > "$log" 2>&1 &
-          backend_pid=$!
-          ok=0
-          for _ in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:3099/api/app-info || true)
-            if [ "$code" = "200" ]; then ok=1; break; fi
-            if ! kill -0 "$backend_pid" 2>/dev/null; then
-              echo "::error::后端进程提前退出"
-              break
-            fi
-            sleep 3
-          done
-          if [ "$ok" != "1" ]; then
-            echo "::error::后端二进制启动失败（smoke test）"
-            cat "$log" || true
-            if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //PID "$backend_pid" > /dev/null 2>&1 || true; else kill "$backend_pid" 2>/dev/null || true; fi
-            exit 1
-          fi
-          echo "backend smoke test OK"
-          curl -s --max-time 5 http://127.0.0.1:3099/api/app-info | head -c 300; echo
-          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //PID "$backend_pid" > /dev/null 2>&1 || true; else kill "$backend_pid" 2>/dev/null || true; fi
-          for _ in $(seq 1 10); do
-            if ! kill -0 "$backend_pid" 2>/dev/null; then break; fi
-            sleep 1
-          done
-          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //PID "$backend_pid" > /dev/null 2>&1 || true; else kill -9 "$backend_pid" 2>/dev/null || true; fi
-          wait "$backend_pid" 2>/dev/null || true
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
+        run: bash .github/scripts/smoke-backend.sh "$(pwd)/desktop/resources/backend/NOVAI"
+
+      - name: Smoke-test backend binary (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
+        # 单引号：YAML 双引号里 \r / \b 是转义字符，Windows 路径必须字面量
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File .github/scripts/smoke-backend.ps1 -Binary 'desktop\resources\backend\NOVAI.exe'
 
       - name: Build Electron app
         working-directory: desktop

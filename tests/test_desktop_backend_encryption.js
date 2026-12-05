@@ -35,7 +35,11 @@ ok(extra.some((item) => item === 'resources/backend->backend'), 'extraResources 
 for (const entry of ['../main.py', '../prompt_intelligence.py', '../server', '../config', '../workflows', '../static', '../requirements.txt']) {
     ok(!extra.some((item) => item.indexOf(entry + '->') === 0), 'extraResources 不再包含 ' + entry);
 }
-ok(extra.some((item) => item === '.version->backend/VERSION'), 'VERSION 仍落到 backend/VERSION');
+// backend/VERSION 只由 resources/backend 自带（build_backend_binary.py 从根 VERSION 写入）。
+// 以前这里再单独打一份 .version 到 backend/VERSION，两个来源撞同一目标 → electron-builder EEXIST（第 77/78 次构建）。
+ok(!extra.some((item) => item === '.version->backend/VERSION'), '不再单独打 .version 到 backend/VERSION（单一份 VERSION 来源）');
+const extraTargets = extra.map((item) => item.split('->')[1]).filter(Boolean);
+ok(extraTargets.length === new Set(extraTargets).size, 'extraResources 目标路径互不重复（EEXIST 防线）');
 
 console.log('[2] 打包脚本先准备 backend');
 for (const name of ['pack', 'dist', 'dist:mac', 'dist:win', 'dist:linux']) {

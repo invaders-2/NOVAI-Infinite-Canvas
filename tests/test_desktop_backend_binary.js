@@ -83,13 +83,48 @@ const pkg = JSON.parse(readText('desktop/package.json'));
 const extra = (pkg.build && pkg.build.extraResources) || [];
 ok(extra.some((item) => item.from === 'resources/backend' && item.to === 'backend'), 'extraResources 指向 resources/backend');
 ok(!extra.some((item) => /python/i.test(String(item.from || ''))), 'extraResources 没有随包 Python 目录');
-ok(extra.some((item) => item.from === '.version' && item.to === 'backend/VERSION'), '保留 .version');
+ok(!extra.some((item) => item.from === '.version' && item.to === 'backend/VERSION'),
+    'backend/VERSION 只来自 resources/backend（不再单独打 .version，否则 EEXIST）');
+const extraTargets = extra.map((item) => String(item.to || '')).filter(Boolean);
+ok(extraTargets.length === new Set(extraTargets).size, 'extraResources 目标路径互不重复');
+const prepJs = readText('desktop/scripts/prepare-backend.js');
+ok(prepJs.indexOf('assertVersionMatchesRoot') >= 0, '打包前校验 backend/VERSION 与根 VERSION 一致');
+const buildPy = readText('tools/build_backend_binary.py');
+ok(/VERSION_SRC = ROOT \/ "VERSION"/.test(buildPy), 'backend/VERSION 的唯一来源是仓库根 VERSION');
+ok(/\(stage \/ "VERSION"\)\.write_text\(root_version\(\)/.test(buildPy), '组装时用根 VERSION 写 backend/VERSION');
 const wf = readText('.github/workflows/build-electron.yml');
 ok(wf.indexOf('pyinstaller') >= 0, 'workflow 安装 PyInstaller');
 ok(wf.indexOf('NOVAI_BACKEND_MODE') >= 0, 'workflow 显式指定后端模式');
 ok(wf.indexOf('NOVAI_BUNDLE_PYTHON') < 0, 'workflow 不再准备随包 Python');
 ok(!/Prepare bundled backend/.test(wf), '旧的「随包 Python 组装」步骤已移除');
 ok(wf.indexOf('resources/backend/NOVAI') >= 0, 'workflow 对二进制后端做存在性断言');
+// 第 78 次 Windows 卡在收尾：Git Bash 的 PID 交给 taskkill 被吞，末尾无时限 wait 一直挂着。
+ok(wf.indexOf('smoke-backend.sh') >= 0 && wf.indexOf('smoke-backend.ps1') >= 0, 'smoke 收尾按平台走独立脚本');
+ok(wf.indexOf('//F //T') < 0 && !/taskkill\.exe|\btaskkill \/T/.test(wf), 'workflow 不再自己 taskkill 收尾（交给 Windows 原生句柄脚本）');
+ok(!/wait "\$backend_pid"/.test(wf), 'smoke 不再用无时限的 wait');
+const smokeSh = readText('.github/scripts/smoke-backend.sh');
+ok(smokeSh.indexOf('NOVAI_SMOKE_STOP_TIMEOUT') >= 0 && smokeSh.indexOf('cleanup') >= 0, 'POSIX smoke 收尾有等待上限');
+ok(smokeSh.indexOf('exit 1') >= 0, 'POSIX smoke 收尾失败非零退出');
+const smokePs = readText('.github/scripts/smoke-backend.ps1');
+for (const token of ['Start-Process', '-PassThru', 'Stop-Process', 'Win32_Process', 'taskkill.exe', 'PYTHONIOENCODING', 'exit $exitCode']) {
+    ok(smokePs.indexOf(token) >= 0, 'Windows smoke 含：' + token);
+}
+// 审查返工：目录安全（不许删调用者目录，自己建临时目录）
+ok(smokeSh.indexOf('mktemp -d') >= 0, 'POSIX smoke 自己创建临时目录');
+ok(!/rm -rf "\$\{data_dir\}"/.test(smokeSh), '不再 rm -rf 调用者传入的数据目录');
+ok(smokeSh.indexOf('own_data_dir') >= 0 && smokeSh.indexOf('run_root') >= 0, '只删本次运行自己创建的目录');
+ok(smokeSh.indexOf('非空，拒绝启动') >= 0, '调用者目录非空时直接失败');
+ok(smokeSh.indexOf('abs_path') >= 0, '目录先转绝对路径再 cd（收尾不会指到别处）');
+// 审查返工：Windows 收尾整体时限 + 枚举失败即失败 + taskkill 有预算、打存活 PID
+ok(smokePs.indexOf('Start-Job') >= 0 && smokePs.indexOf('Wait-Job') >= 0, 'Windows smoke 用 job 给查询/外部命令设超时');
+ok(smokePs.indexOf('enumBudget') >= 0, '进程树枚举最多占整体时限的一半');
+ok(smokePs.indexOf('confirmDeadline') >= 0 && smokePs.indexOf('reserve') >= 0, '收尾确认给 taskkill 留出预算');
+ok(smokePs.indexOf('进程树枚举失败，无法确认子进程，收尾失败') >= 0, '枚举失败视为收尾失败（不静默降级）');
+ok(smokePs.indexOf('taskkill /T /F 兜底目标') >= 0, 'taskkill 兜底目标是仍存活的 PID');
+const detailStart = smokePs.indexOf('function Get-ProcessDetail');
+const detailEnd = smokePs.indexOf('function Write-ProcessDetails');
+const detailBody = detailStart >= 0 && detailEnd > detailStart ? smokePs.slice(detailStart, detailEnd) : '';
+ok(detailBody.length > 0 && detailBody.indexOf('Get-CimInstance') < 0, '失效诊断不再同步查 CIM（只用 Get-Process）');
 
 console.log('');
 console.log('PyInstaller 后端回归：' + pass + ' 项通过' + (fails.length ? ('，失败 ' + fails.length + ' 项') : ''));

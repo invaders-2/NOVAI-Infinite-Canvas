@@ -139,6 +139,38 @@ function assertBinaryStaging(info) {
     return { binary: expected, launch: (info.binary || {}).launch || ['--port'] };
 }
 
+// 安装后后端读的是 <backend>/VERSION（main.py 的 current_app_version）。它只该由
+// build_backend_binary.py 从根 VERSION 写进来；electron-builder 若再单独打一份 .version 到
+// 同一目标就会 EEXIST（第 77/78 次构建）。这里把「只有一份、且等于根 VERSION」变成打包前置条件。
+function assertVersionMatchesRoot() {
+    const versionFile = path.join(outDir, 'VERSION');
+    let installed = null;
+    try {
+        installed = String(fs.readFileSync(versionFile, 'utf8')).split(/\r?\n/)[0].trim();
+    } catch (err) {
+        console.error('[prepare-backend] 缺少后端版本文件 ' + versionFile
+            + '（安装后后端会读不到版本）：' + ((err && err.message) || err));
+        process.exit(1);
+    }
+    let expected = '';
+    try {
+        expected = String(fs.readFileSync(path.join(repoRoot, 'VERSION'), 'utf8')).split(/\r?\n/)[0].trim();
+    } catch (err) {
+        console.error('[prepare-backend] 读不到根 VERSION：' + ((err && err.message) || err));
+        process.exit(1);
+    }
+    if (!expected) {
+        console.error('[prepare-backend] 根 VERSION 是空的：' + path.join(repoRoot, 'VERSION'));
+        process.exit(1);
+    }
+    if (installed !== expected) {
+        console.error('[prepare-backend] backend/VERSION（' + installed + '）与根 VERSION（'
+            + expected + '）不一致：安装后后端会显示错误版本');
+        process.exit(1);
+    }
+    return installed;
+}
+
 function preparePydepsWheels(python, pythonVersion) {
     if (!truthy(process.env.NOVAI_PYDEPS_WHEELS, true)) {
         console.warn('[prepare-backend] ⚠️ NOVAI_PYDEPS_WHEELS=0：安装包不带 pydeps_manifest.json，用户无法按需下载拆分组件');
@@ -197,6 +229,7 @@ if (mode === 'pyinstaller') {
     runStep('PyInstaller 打后端二进制', python, args);
     const info = assertBuildInfo('binary');
     const staging = assertBinaryStaging(info);
+    const version = assertVersionMatchesRoot();
     assertNoPlaintextPython(outDir);
     preparePydepsWheels(python, String((info.python || {}).required || ''));
     prepareFfmpegManifest(python);
@@ -206,7 +239,7 @@ if (mode === 'pyinstaller') {
     console.log('[prepare-backend] 就绪：' + outDir + '（mode=binary，' + staging.binary
         + '，PyInstaller ' + String((info.binary || {}).pyinstaller || '?')
         + ' / Python ' + String((info.python || {}).build || '?')
-        + '，资源 ' + (counts.assets || '?') + ' 个，不含 Python 源码）');
+        + '，资源 ' + (counts.assets || '?') + ' 个，VERSION ' + version + '，不含 Python 源码）');
     process.exit(0);
 }
 
