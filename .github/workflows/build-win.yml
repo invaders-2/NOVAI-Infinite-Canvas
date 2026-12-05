@@ -6,9 +6,7 @@ name: build-win
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
+  # tag push 触发已停用：旧 PyInstaller 流程会在同一 Release 推旧格式包，发版统一走 build-electron
 
 permissions:
   contents: write

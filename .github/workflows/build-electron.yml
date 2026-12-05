@@ -426,7 +426,8 @@ jobs:
       # ⚠️ 本轮 NOVAI_BACKEND_ENCRYPT=0：tag push 时这里会把「明文验证包」发到 Release。
       #    正式对外发版前必须先恢复加密（NOVAI_BACKEND_ENCRYPT=1），否则等于公开后端源码。
       - name: Release (tag or manual release_tag)
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        # 只允许手动指定 release_tag 时发 Release（tag push 自动发会在加密方案确定前公开明文包）
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
           # tag push 时取不到 event.inputs → 落到 github.ref_name（行为不变）；
@@ -461,7 +462,8 @@ jobs:
       # 显示红叉）、打 ::error:: 注解，并把「哪些文件没同步 + 影响哪一端用户」写进
       # GITHUB_STEP_SUMMARY；最后由 mirror-gate job 兜总账。
       - name: Sync update artifacts to domestic mirrors (tag or manual release_tag)
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        # 只允许手动指定 release_tag 时发 Release（tag push 自动发会在加密方案确定前公开明文包）
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''
         continue-on-error: true
         timeout-minutes: 60
         shell: bash
@@ -475,7 +477,7 @@ jobs:
       # build-win / build-mac 与本 workflow 并行，安装包通常晚几分钟才进 Release；
       # --wait-for-assets 让这一步等它们，避免过去「没找到安装包 → warning → exit 0」的静默跳过。
       - name: 同步安装包到 Gitee（自动分卷，tag or manual release_tag）
-        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')) && matrix.platform == 'ubuntu-latest'
+        if: (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '') && matrix.platform == 'ubuntu-latest'
         continue-on-error: true
         timeout-minutes: 150
         shell: bash
@@ -491,7 +493,7 @@ jobs:
   mirror-gate:
     name: 镜像完整性校验（失败只表示镜像不全，Release 已发布）
     needs: build
-    if: always() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''))
+    if: always() && needs.build.result == 'success' && (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
