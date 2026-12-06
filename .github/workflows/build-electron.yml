@@ -22,9 +22,9 @@ on:
         default: ''
         type: string
   push:
-    # 修复分支推送触发等价三平台构建（只上传 artifact，不发布；默认分支没有该 workflow，故用精确分支名）
+    # 发布候选分支推送触发等价三平台构建（只上传 artifact，不发布；默认分支没有该 workflow，故用精确分支名）
     branches:
-      - 'fix/desktop-packaging-1206'
+      - 'release-2.0.25'
     tags:
       - 'v*'
 
