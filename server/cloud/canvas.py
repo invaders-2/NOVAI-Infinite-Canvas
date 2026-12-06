@@ -25,12 +25,13 @@ import shutil
 import tempfile
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server.cloud.isolation import require_host_owner
 from server.cloud.routes import drop_session
 
 CANVAS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -43,7 +44,7 @@ MSG_CHECKSUM = "云端画布包校验失败，请重新上传"
 MSG_RESTORE_FAILED = "恢复失败，云端副本仍在，可重试"
 MSG_UNAVAILABLE = "云端画布功能尚未就绪"
 
-router = APIRouter(prefix="/api/cloud/canvas")
+router = APIRouter(prefix="/api/cloud/canvas", dependencies=[Depends(require_host_owner)])
 
 _BuildBundle = Callable[[str], Dict[str, Any]]
 _RestoreBundle = Callable[[str], Dict[str, Any]]

@@ -5,6 +5,10 @@
 分享包由本机生成：share.json（只读快照）+ media/*（画布引用的本机素材）。
 网关只存 zip；预览 / 克隆都经本机后端拉包、解包、把媒体换成本机代理地址。
 
+素材入口按「当前账号 + 当前网关」在线判权（每次请求都问网关 meta，不复用旧结果）：
+撤销 / 过期立刻清本机缓存包并拒绝；素材响应 no-store，浏览器不能复用未重新校验的响应。
+网关连不上、无法确认时明确拒绝，不回退到包里的旧 permission。
+
     POST   /api/cloud/share/create                {canvas_id, permission, expires_in_days}
     GET    /api/cloud/share/by-canvas/{canvas_id}  -> {share|null}
     GET    /api/cloud/share/mine                   -> 网关我的分享
@@ -32,18 +36,20 @@ import uuid
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server.cloud.isolation import require_host_owner
+from server.local_host import is_remote_caller
 from server.cloud.routes import drop_session
 from server.community import packager
 from server.routes import canvas_share as lan_share
 
-router = APIRouter(prefix="/api/cloud")
+router = APIRouter(prefix="/api/cloud", dependencies=[Depends(require_host_owner)])
 MSG_LOGIN_REQUIRED = "请先登录 NOVAI 账号"
 SHARE_SCHEMA = "novai-cloud-share/1"
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -67,6 +73,22 @@ class CreateShareRequest(BaseModel):
 
 def _fail(error: CloudError) -> JSONResponse:
     return JSONResponse(status_code=error.status_code, content=error.payload())
+
+
+MSG_FRIENDS_ONLY = "这是「仅好友」分享：在分享者的电脑上无法确认好友身份，请在你自己的 NOVAI 里登录后打开"
+
+
+def _require_share_permission(permission: Any) -> None:
+    """仅好友分享按实际访问者判权：宿主云令牌只代表分享者本人。
+
+    网关的 friends 判权拿的是宿主账号（viewer == 分享者本人），局域网访客借这台机器
+    访问时会被当成好友——所以非本机访问者只能看 permission=link 的公开链接。
+    """
+    if not is_remote_caller():
+        return
+    if str(permission or "link").strip().lower() == "link":
+        return
+    raise CloudError(403, "friends_only", MSG_FRIENDS_ONLY)
 
 
 def _login_required() -> CloudError:
@@ -139,6 +161,52 @@ def _package_json(path: str) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# --- 分享当前授权状态（网关权威，每次在线确认）---
+# 分享包一旦下载就会留在本机，包里写死的 permission / expires_at 会一直生效；撤销只清当前
+# 分享映射，缓存素材还能被继续返回，于是同一份分享出现两个失效时间。这里在返回素材前按
+# 「当前账号 + 当前网关」在线问一次网关（meta）：撤销、换账号、换网关都立刻反映，
+# 不复用上一次的授权结果。连不上、无法确认时明确拒绝，不回退到包里的旧权限。
+MSG_SHARE_STATE_UNVERIFIED = "暂时无法确认这个分享是否仍然有效（云端连不上），已拒绝返回缓存素材"
+
+
+def _purge_package_cache(token: str = "") -> None:
+    """撤销 / 过期后把这一份分享的 zip 与解包目录删掉，素材入口不再命中。"""
+    clean = str(token or "").strip()
+    if not clean:
+        return
+    for path in (os.path.join(_cache_root(), clean + ".zip"), _load_package_dir(clean)):
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            elif os.path.isfile(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+
+async def _verified_share_state(token: str) -> Dict[str, Any]:
+    """返回网关此刻确认过的分享状态：{permission, expires_at}。
+
+    不做跨请求缓存：授权边界是「当前账号 + 当前网关」，切换账号或网关后必须重新判权；
+    返回素材前先在线授权，撤销才能立即生效。
+    网关回复 404（撤销）/ 410（过期）原样上抛，同时清掉已下载的包；
+    连不上或其它异常一律按「无法确认」拒绝（503 share_state_unverified），不静默放行。
+    """
+    clean = str(token or "")
+    try:
+        meta = await _meta(clean)
+    except CloudError as error:
+        if error.status_code in (502, 503, 504):
+            raise CloudError(503, "share_state_unverified", MSG_SHARE_STATE_UNVERIFIED) from error
+        raise
+    except Exception as exc:  # noqa: BLE001 - 无法确认授权时一律拒绝
+        raise CloudError(503, "share_state_unverified", MSG_SHARE_STATE_UNVERIFIED) from exc
+    return {
+        "permission": str(meta.get("permission") or "link").strip().lower(),
+        "expires_at": int(meta.get("expires_at") or 0),
+    }
+
+
 def _extract_zip(zip_path: str, target: str) -> None:
     tmp = target + ".tmp-" + uuid.uuid4().hex[:8]
     shutil.rmtree(tmp, ignore_errors=True)
@@ -193,10 +261,18 @@ async def _ensure_package(token: str) -> str:
 
 
 async def _meta(token: str) -> Dict[str, Any]:
-    data = await client.share_meta(account.token(), token)
+    try:
+        data = await client.share_meta(account.token(), token)
+    except CloudError as error:
+        if error.status_code in (404, 410):
+            # 已撤销 / 已过期：本机缓存包不能再留着，否则素材入口会继续命中
+            _purge_package_cache(token)
+        raise
     share = data.get("share") if isinstance(data.get("share"), dict) else {}
     if not share:
         raise CloudError(502, "share_meta_invalid", "云端没有返回分享信息")
+    # 查看 / meta / 克隆都经过这里：仅好友分享先按实际访问者判权，再决定要不要拉包
+    _require_share_permission(share.get("permission"))
     return share
 
 
@@ -259,8 +335,12 @@ def _forget(canvas_id: str = "", token: str = "") -> None:
     changed = False
     for key, item in list(data.items()):
         if (canvas_id and key == str(canvas_id)) or (token and str((item or {}).get("token") or "") == token):
+            removed_token = str((item or {}).get("token") or "")
             data.pop(key, None)
             changed = True
+            # 撤销 / 过期时顺手清掉这一份分享的包：素材入口不能继续命中旧缓存
+            if removed_token:
+                _purge_package_cache(removed_token)
     if changed:
         _write_map(data)
 
@@ -556,6 +636,8 @@ async def cloud_share_revoke(token: str):
     try:
         token = _safe_token(token)
         await client.share_revoke(token_value, token)
+        # 先清缓存再清映射：即使这份分享不是在本机创建的（映射里没有），也要让素材立刻失效
+        _purge_package_cache(token)
         _forget(token=token)
         return {"ok": True}
     except CloudError as error:
@@ -573,6 +655,12 @@ async def cloud_share_media(token: str, filename: str):
         name = os.path.basename(str(filename or ""))
         if not name or not _safe_member("media/" + name):
             raise CloudError(404, "media_not_found", "素材不存在")
+        # 先按网关当前状态确认授权（撤销 / 过期里任一失效都拒绝），再读本机缓存包
+        state = await _verified_share_state(token)
+        _require_share_permission(state.get("permission"))
+        if int(state.get("expires_at") or 0) and int(state["expires_at"]) <= _now():
+            _purge_package_cache(token)
+            raise CloudError(410, "share_expired", "分享已过期")
         package_dir = await _ensure_package(token)
         package = _package_json(os.path.join(package_dir, "share.json"))
         if int(package.get("expires_at") or 0) and int(package["expires_at"]) <= _now():
@@ -581,8 +669,9 @@ async def cloud_share_media(token: str, filename: str):
         if not os.path.isfile(path):
             raise CloudError(404, "media_not_found", "素材不存在")
         content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        # 素材授权每次都要在线确认，浏览器不能复用上一次的响应（撤销后必须立刻拿不到）
         return FileResponse(path, media_type=content_type, filename=name,
                             content_disposition_type="inline",
-                            headers={"Cache-Control": "private, max-age=300"})
+                            headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"})
     except CloudError as error:
         return _fail(error)

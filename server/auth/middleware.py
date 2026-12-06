@@ -16,7 +16,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import Request
@@ -24,6 +24,9 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from server import upstream_user
 from server.auth import service, tenant
+from server.auth.errors import AuthError
+from server import local_host
+from server.local_host import is_loopback_request
 
 PUBLIC_EXACT_PATHS = frozenset({
     "/login",
@@ -49,7 +52,7 @@ SETTINGS_EXACT_PATHS = frozenset({
     "/api/config/storage",
     "/api/pick-folder",
 })
-SETTINGS_PREFIXES = ("/api/settings/", "/api/providers/")
+SETTINGS_PREFIXES = ("/api/settings/", "/api/providers/", "/api/config/storage/")
 
 
 def is_admin_only_settings(path: str, method: str = "GET") -> bool:
@@ -65,6 +68,43 @@ def is_admin_only_settings(path: str, method: str = "GET") -> bool:
     if value == "/api/providers" and str(method or "").upper() in ("PUT", "POST", "PATCH", "DELETE"):
         return True
     return False
+
+
+def _current_user(request: Request, user: Optional[dict] = None) -> Optional[dict]:
+    if isinstance(user, dict):
+        return user
+    state_user = getattr(request.state, "auth_user", None)
+    if isinstance(state_user, dict):
+        return state_user
+    return _session_user(request)
+
+
+def settings_access_denial(request: Request, user: Optional[dict] = None) -> Optional[Tuple[int, str, str]]:
+    """敏感设置接口的判定：管理员放行；可选登录模式下本机（设备主人）免登录放行；其余拒绝。
+
+    返回 (status_code, detail, code)，放行返回 None。auth off 由调用方先行处理。
+    可选登录（桌面版默认）也必须走这里：以前提前放行发生在管理员判定之前，
+    局域网访客只要拿到整机口令（或本机成员）就能改平台 Key / 存储目录。
+    """
+    actor = _current_user(request, user)
+    if actor:
+        if str(actor.get("role")) == "admin":
+            return None
+        return (403, "需要管理员权限", "forbidden")
+    if service.auth_mode() == "optional" and is_loopback_request(request):
+        return None
+    return (401, "未登录或会话已过期", "unauthorized")
+
+
+def require_settings_admin(request: Request) -> None:
+    """路由内第二道检查（纵深防御）：中间件漏判时这里仍然拒绝，401/403 形状与中间件一致。"""
+    if service.auth_mode() == "off":
+        return None
+    denial = settings_access_denial(request)
+    if denial:
+        status_code, detail, code = denial
+        raise AuthError(detail, status_code, code)
+    return None
 
 
 def is_public_path(path: str) -> bool:
@@ -159,11 +199,14 @@ async def _call_with_tenant(user, request: Request, call_next: Any):
 
 
 async def auth_guard(request: Request, call_next: Any):
-    """请求级用户标识：上游用量网关按人记账要用，鉴权各分支（含 auth 关闭）之前就得绑。"""
+    """请求级用户标识 / 调用者来源：上游用量网关按人记账、宿主云凭据判定都要用，
+    鉴权各分支（含 auth 关闭）之前就得绑。"""
     token = upstream_user.bind_request(request.headers.get("x-user-id", ""))
+    caller_token = local_host.bind_request(request)
     try:
         return await _auth_guard(request, call_next)
     finally:
+        local_host.reset_request(caller_token)
         upstream_user.reset_request(token)
 
 
@@ -204,6 +247,14 @@ async def _auth_guard(request: Request, call_next: Any):
                     )
             return await call_next(request)
 
+        # API 设置接口：仅 admin（可选登录模式下本机设备主人免登录放行）。
+        # 必须先于「可选登录提前放行」判定：默认桌面模式与 required 模式同一口径，未授权一律拒绝。
+        if path.startswith("/api/") and is_admin_only_settings(path, request.method):
+            denial = settings_access_denial(request, user)
+            if denial:
+                status_code, detail, code = denial
+                return JSONResponse(status_code=status_code, content={"detail": detail, "code": code})
+
         # optional（默认）：登录只带身份（新建画布 / 素材归属、租户目录），不拦截、不按账号隔离页面。
         if mode != "required":
             return await call_next(request)
@@ -214,19 +265,6 @@ async def _auth_guard(request: Request, call_next: Any):
                 return RedirectResponse(url=_login_redirect(path), status_code=302)
             if str(user.get("role")) != "admin":
                 return RedirectResponse(url="/", status_code=302)
-
-        # API 设置接口：仅 admin；auth-off 已在上方提前放行，保持旧行为
-        if path.startswith("/api/") and is_admin_only_settings(path, request.method):
-            if not user:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "未登录或会话已过期", "code": "unauthorized"},
-                )
-            if str(user.get("role")) != "admin":
-                return JSONResponse(
-                    status_code=403,
-                    content={"detail": "需要管理员权限", "code": "forbidden"},
-                )
 
         if is_public_path(path):
             return await call_next(request)

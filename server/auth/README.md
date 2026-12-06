@@ -254,14 +254,37 @@
 - 中间件对 auth-on 的以下入口统一要求 `role=admin`，非 admin 返回 403
   `{"detail":"需要管理员权限","code":"forbidden"}`：
   - `/api/settings/*`（输出目录 / 存储 / ASR）
-  - `/api/config/token`、`/api/config/storage`、`/api/pick-folder`
+  - `/api/config/token`、`/api/config/storage`（含 `/rollback`、`/install-offer`）、`/api/pick-folder`
   - `/api/providers/{...}`（测试连接 / 探测 / 拉模型 / Lovart 模式 / 子路径）
   - `PUT/POST/PATCH/DELETE /api/providers`（保存供应商）
+- 2026-12 修正：管理员判定移到「可选登录提前放行」**之前**，optional 模式与 required 模式同一口径。
+  唯一例外是 **optional 模式下的本机回环请求**（无会话也放行）：桌面版默认形态没有登录步骤，
+  本机物理持有者就是设备主人；required 模式仍然必须登录。局域网来源一律按会话角色判定。
+- 纵深防御：上述路由在路由内还会再调一次 `middleware.require_settings_admin`，
+  中间件漏判（例如以后新增了子路径）时同样拒绝，响应形状与中间件一致。
 - 只读列表接口不受影响：`/api/models`、`/api/config`、`GET /api/providers`、`/api/provider-registry`
   （生成页、素材页仍可用）。
 - 旧静态页 `/static/api-settings.html`：未登录 302 `/login?next=...`；登录成员 302 回 `/`；
   admin 200。
 - auth-off：中间件提前放行，以上接口/页面保持旧行为。
+
+### 宿主云账号只服务本机（2026-12）
+
+- 云令牌在进程里（`DATA_DIR/cloud_account.json`），积分模式下所有生成入口都用它上游；
+  局域网来访者拿到整机口令就能花宿主的积分。现在按「调用者来源」判定（中间件把是否本机
+  绑到请求上下文，`server/local_host.py`）：
+  - `/api/cloud/*` 只放行本机；局域网只放行单张画布的公开分享查看 / 克隆
+    （见 `server/cloud/isolation.py`）；
+  - 文本 / 图片 / 视频 / 音频 / 反推等生成入口一律不许动用宿主云令牌（403 `host_only`）；
+  - 自带 Key 模式的生成不受影响（局域网照旧用这台机器配的平台 Key）。
+- 云分享的 `permission=friends` 按实际访问者判权：非本机访客只能看 `permission=link`
+  的公开链接，friends 返回 403 `friends_only`（网关的 friends 判权认的是宿主账号，
+  不隔离就等于访客借宿主身份看好友分享）。本机（分享者本人）不受影响。
+- 云分享素材返回前按「当前账号 + 当前网关」在线判权（每次请求都问网关 meta，不复用
+  上一次的授权结果）：撤销 / 过期立即生效（同时清掉已下载的包与包目录），切换账号或网关
+  会重新判权；素材响应 `Cache-Control: no-store`，浏览器不能复用未重新校验的响应。
+  网关连不上、无法确认授权时返回 503 `share_state_unverified`，不回退到缓存素材。
+- 单张局域网画布分享（`/api/canvas-share/<token>`）仍走自己的令牌限权路径，未改。
 
 ### 本轮明确未做（下一轮）
 

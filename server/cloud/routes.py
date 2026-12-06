@@ -20,20 +20,24 @@
     GET  /api/cloud/recharge/orders/{order_id}      单笔充值订单状态（到账轮询）
 
 前端永远拿不到 token；401 一律清掉本机令牌（7 天会话过期后重新登录）。
+
+只有本机（设备主人）能用这套接口；局域网来访者只放行单张画布的分享查看 / 克隆，
+其余 403（host_only）——令牌在进程里，等于宿主账号，见 server/cloud/isolation.py。
 """
 from __future__ import annotations
 
 import re
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server.cloud.isolation import require_host_owner
 
-router = APIRouter(prefix="/api/cloud")
+router = APIRouter(prefix="/api/cloud", dependencies=[Depends(require_host_owner)])
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 QUOTE_KEYS = ("kind", "model", "size", "quality", "duration", "n", "resolution", "aspect", "prompt_length")
