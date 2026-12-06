@@ -233,7 +233,9 @@ class CloudAccountTests(unittest.TestCase):
         resp = api.post("/api/cloud/email/send", json={"email": "not-an-email"})
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json()["code"], "invalid_email")
-        self.assertEqual(GATEWAY.requests(), [])
+        # 只看发码接口：其它测试的 credits 后台请求可能在此期间才到达桩网关
+        self.assertEqual(GATEWAY.requests("/v1/account/email/send"), [])
+        self.assertEqual(GATEWAY.requests("/v1/account/email/verify"), [])
 
     # ── me / 明细透传 ──────────────────────────────────────────────────────
     def test_me_and_usage_passthrough(self):
@@ -416,6 +418,208 @@ class CloudAccountTests(unittest.TestCase):
             self.assertFalse(any(arc.endswith(cloud_account.ACCOUNT_FILE_NAME) for arc in arcs),
                              "cloud_account.json 混进了备份清单（include_keys=%s）" % include_keys)
             self.assertIn(cloud_account.ACCOUNT_FILE_NAME, main.BACKUP_DATA_SKIP_FILES)
+
+class CloudPasswordTests(unittest.TestCase):
+    """可选密码登录 / 忘记密码重置（本机 /api/cloud 代理，网关用桩）。"""
+
+    def setUp(self):
+        GATEWAY.reset()
+        cloud_account.clear_account()
+        try:
+            cloud_account.set_mode("own_key")
+        except (OSError, ValueError):
+            pass
+
+    def tearDown(self):
+        cloud_account.clear_account()
+        try:
+            cloud_account.set_mode("own_key")
+        except (OSError, ValueError):
+            pass
+
+    def test_password_ops_need_login_and_forward_token(self):
+        api = client()
+        # 未登录：本机直接拦，不打网关
+        blocked = api.post("/api/cloud/password/set", json={"password": "novai-pass-1"})
+        self.assertEqual(blocked.status_code, 401, blocked.text)
+        self.assertEqual(blocked.json()["code"], "CLOUD_SESSION_EXPIRED")
+        self.assertEqual(GATEWAY.requests("/v1/account/password"), [])
+
+        reset_session()
+        GATEWAY.route("/v1/account/password/set", 200, {"ok": True})
+        GATEWAY.route("/v1/account/password/change", 200, {"ok": True})
+        GATEWAY.route("/v1/account/password/remove", 200, {"ok": True})
+        set_resp = api.post("/api/cloud/password/set", json={"password": "novai-pass-1"})
+        self.assertEqual(set_resp.status_code, 200, set_resp.text)
+        self.assertEqual(set_resp.json(), {"ok": True, "password_set": True})
+        change_resp = api.post("/api/cloud/password/change",
+                               json={"old_password": "novai-pass-1", "new_password": "novai-pass-2"})
+        self.assertEqual(change_resp.status_code, 200, change_resp.text)
+        remove_resp = api.post("/api/cloud/password/remove", json={"old_password": "novai-pass-2"})
+        self.assertEqual(remove_resp.status_code, 200, remove_resp.text)
+        self.assertEqual(remove_resp.json(), {"ok": True, "password_set": False})
+
+        calls = GATEWAY.requests("/v1/account/password")
+        self.assertEqual([item[1] for item in calls],
+                         ["/v1/account/password/set", "/v1/account/password/change", "/v1/account/password/remove"])
+        self.assertEqual([json.loads(item[3]) for item in calls], [
+            {"password": "novai-pass-1"},
+            {"old_password": "novai-pass-1", "new_password": "novai-pass-2"},
+            {"old_password": "novai-pass-2"},
+        ])
+        self.assertTrue(all(item[2].get("Authorization") == "Bearer " + TOKEN for item in calls))
+
+    def test_local_password_length_check_skips_gateway(self):
+        reset_session()
+        too_short = client().post("/api/cloud/password/set", json={"password": "1234567"})
+        self.assertEqual(too_short.status_code, 400, too_short.text)
+        self.assertEqual(too_short.json()["code"], "invalid_password")
+        self.assertEqual(GATEWAY.requests("/v1/account/password"), [])
+
+    def test_password_login_saves_token_like_verify(self):
+        GATEWAY.route("/v1/account/login/password", 200, {
+            "token": "tok-from-password-login", "user": {"id": 42},
+            "email": EMAIL, "balance": 33.5, "is_new": False,
+        })
+        resp = client().post("/api/cloud/login/password", json={"email": EMAIL, "password": "novai-pass-1"})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertTrue(body["logged_in"])
+        self.assertEqual(body["email"], EMAIL)
+        self.assertEqual(body["balance"], 33.5)
+        self.assertEqual(body["mode"], "credits")
+        self.assertEqual(cloud_account.token(), "tok-from-password-login")
+        self.assertEqual(cloud_account.mode(), "credits")
+        calls = GATEWAY.requests("/v1/account/login/password")
+        self.assertEqual(json.loads(calls[0][3]), {"email": EMAIL, "password": "novai-pass-1"})
+        # 登录接口不带令牌（还没登录）
+        self.assertNotIn("Authorization", calls[0][2])
+
+    def test_password_login_401_is_bad_credentials_not_session_expired(self):
+        GATEWAY.route("/v1/account/login/password", 401,
+                      {"code": "invalid_credentials", "detail": "邮箱或密码不正确"})
+        resp = client().post("/api/cloud/login/password", json={"email": EMAIL, "password": "nope"})
+        self.assertEqual(resp.status_code, 401, resp.text)
+        self.assertEqual(resp.json()["code"], "invalid_credentials")
+        self.assertEqual(resp.json()["detail"], "邮箱或密码不正确")
+
+    def test_password_login_rate_limited_keeps_retry_after(self):
+        GATEWAY.route("/v1/account/login/password", 429,
+                      {"code": "login_rate_limited", "detail": "登录尝试过于频繁，请 900 秒后再试", "retry_after": 900})
+        resp = client().post("/api/cloud/login/password", json={"email": EMAIL, "password": "nope"})
+        self.assertEqual(resp.status_code, 429, resp.text)
+        self.assertEqual(resp.json()["code"], "login_rate_limited")
+        self.assertEqual(resp.json()["retry_after"], 900)
+
+    def test_reset_request_is_always_ok_and_confirm_drops_local_token(self):
+        api = client()
+        # 不存在的邮箱网关也回 ok，本地不报错
+        GATEWAY.route("/v1/account/password/reset/request", 200, {"ok": True})
+        requested = api.post("/api/cloud/password/reset/request", json={"email": "nobody@novai.test"})
+        self.assertEqual(requested.status_code, 200, requested.text)
+        self.assertEqual(requested.json()["ok"], True)
+        self.assertEqual(requested.json()["cooldown"], 60)
+
+        # 重置码位数不对：本机拦，不打网关
+        bad = api.post("/api/cloud/password/reset/confirm",
+                       json={"email": EMAIL, "code": "12", "new_password": "novai-pass-9"})
+        self.assertEqual(bad.status_code, 400, bad.text)
+        self.assertEqual(bad.json()["code"], "invalid_code")
+        self.assertEqual(GATEWAY.requests("/v1/account/password/reset/confirm"), [])
+
+        GATEWAY.route("/v1/account/password/reset/confirm", 200, {"ok": True})
+        reset_session()
+        self.assertTrue(os.path.exists(cloud_account.account_file()))
+        confirmed = api.post("/api/cloud/password/reset/confirm",
+                             json={"email": EMAIL, "code": "123456", "new_password": "novai-pass-9"})
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertFalse(confirmed.json()["logged_in"])
+        # 网关重置会作废全部会话，本机令牌同时删掉
+        self.assertFalse(os.path.exists(cloud_account.account_file()))
+        self.assertEqual(cloud_account.mode(), "own_key")
+        calls = GATEWAY.requests("/v1/account/password/reset/confirm")
+        self.assertEqual(json.loads(calls[0][3]),
+                         {"email": EMAIL, "code": "123456", "new_password": "novai-pass-9"})
+
+    def test_profile_password_set_is_passed_through(self):
+        reset_session()
+        GATEWAY.route("/v1/account/profile", 200, {"profile": {"user_id": 42, "password_set": True}})
+        resp = client().get("/api/cloud/profile")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIs(resp.json()["profile"]["password_set"], True)
+
+
+class CloudConsentTests(unittest.TestCase):
+    """登录门条款同意留痕（本机 /api/cloud/consent，网关用桩）。"""
+
+    def setUp(self):
+        GATEWAY.reset()
+        cloud_account.clear_account()
+        try:
+            cloud_account.set_mode("own_key")
+        except (OSError, ValueError):
+            pass
+
+    def tearDown(self):
+        cloud_account.clear_account()
+        try:
+            cloud_account.set_mode("own_key")
+        except (OSError, ValueError):
+            pass
+
+    def test_consent_needs_login_and_forwards_token(self):
+        api = client()
+        blocked = api.post("/api/cloud/consent",
+                           json={"version": "2026-12-06", "policies": ["terms"]})
+        self.assertEqual(blocked.status_code, 401, blocked.text)
+        self.assertEqual(blocked.json()["code"], "CLOUD_SESSION_EXPIRED")
+        self.assertEqual(GATEWAY.requests("/v1/account/consent"), [])
+
+        reset_session()
+        GATEWAY.route("/v1/account/consent", 200, {"ok": True, "consented_at": 1767000000})
+        body = {"version": "2026-12-06", "policies": ["terms", "privacy", "refund", "acceptable"]}
+        resp = api.post("/api/cloud/consent", json=body)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json(), {"ok": True, "consented_at": 1767000000})
+        calls = GATEWAY.requests("/v1/account/consent")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "POST")
+        self.assertEqual(json.loads(calls[0][3]), body)
+        self.assertEqual(calls[0][2].get("Authorization"), "Bearer " + TOKEN)
+
+    def test_unknown_policy_is_rejected_locally(self):
+        reset_session()
+        resp = client().post("/api/cloud/consent",
+                             json={"version": "2026-12-06", "policies": ["terms", "unknown"]})
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertEqual(resp.json()["code"], "invalid_consent")
+        self.assertEqual(GATEWAY.requests("/v1/account/consent"), [])
+
+    def test_get_consent_passthrough_and_401_drops_session(self):
+        reset_session()
+        consent = {
+            "version": "2026-12-06",
+            "policies": ["terms", "privacy", "refund", "acceptable"],
+            "consented_at": 1767000000,
+        }
+        GATEWAY.route("/v1/account/consent", 200, {"consent": consent})
+        api = client()
+        resp = api.get("/api/cloud/consent")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json(), {"consent": consent})
+        calls = GATEWAY.requests("/v1/account/consent")
+        self.assertEqual(calls[0][0], "GET")
+        self.assertEqual(calls[0][2].get("Authorization"), "Bearer " + TOKEN)
+
+        # 401：本机令牌一起清掉，模式退回自带 Key
+        GATEWAY.route("/v1/account/consent", 401, {"code": "unauthorized", "detail": "未登录"})
+        expired = api.post("/api/cloud/consent",
+                           json={"version": "2026-12-06",
+                                 "policies": ["terms", "privacy", "refund", "acceptable"]})
+        self.assertEqual(expired.status_code, 401, expired.text)
+        self.assertEqual(expired.json()["code"], "CLOUD_SESSION_EXPIRED")
+        self.assertFalse(os.path.exists(cloud_account.account_file()))
+        self.assertEqual(cloud_account.mode(), "own_key")
 
 
 if __name__ == "__main__":

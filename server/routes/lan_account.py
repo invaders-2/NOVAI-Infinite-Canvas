@@ -23,7 +23,7 @@
 
 契约：
     GET    /api/lan/me                         -> {me: {...}}（含 code / friend_code）
-    PUT    /api/lan/me                         {nickname, avatar} -> {me}
+    PUT    /api/lan/me                         {nickname?, avatar?, profile?} -> {me}
     GET    /api/lan/discover                   -> {peers: [{code, nickname, avatar, online}]}
     GET    /api/lan/ping                       可选 X-NOVAI-Friend-Token -> {ok, account_id, nickname, version, can_receive, authorized}
     GET    /api/lan/friends                    -> {friends: [...]}（含 online / unread）
@@ -100,6 +100,10 @@ SEND_TIMEOUT = 1.8                # 投递消息比 ping 宽一点：含建连 +
 RETRY_INTERVAL = 3.0              # 待补发消息的后台重试间隔
 ONLINE_CACHE_MS = 3000            # 缓存 3s：配前端 5s 轮询，最迟 8s 变离线
 MAX_NICKNAME = 40
+MAX_PROFILE_BIO = 200
+MAX_PROFILE_LINKS = 5
+MAX_PROFILE_LINK = 300
+MAX_PROFILE_TEXT = 60
 MAX_TEXT = 4000
 MAX_AVATAR_BYTES = 200 * 1024
 MAX_URL = 2048
@@ -183,8 +187,9 @@ _PROBE_LOCK = threading.Lock()
 
 
 class MeUpdateRequest(BaseModel):
-    nickname: str = ""
-    avatar: str = ""
+    nickname: Optional[str] = None
+    avatar: Optional[str] = None
+    profile: Optional[Dict[str, Any]] = None
 
 
 class FriendAddRequest(BaseModel):
@@ -947,11 +952,72 @@ def direct_code_of(account: Dict[str, Any]) -> str:
     return "NOVAI-%s:%s-%s" % (ip, _port(), token)
 
 
+def profile_payload(account: Dict[str, Any]) -> Dict[str, Any]:
+    raw = account.get("profile")
+    source = raw if isinstance(raw, dict) else {}
+    links: List[str] = []
+    raw_links = source.get("social_links")
+    if isinstance(raw_links, list):
+        for item in raw_links:
+            text = str(item or "").strip()[:MAX_PROFILE_LINK]
+            if text and text not in links:
+                links.append(text)
+            if len(links) >= MAX_PROFILE_LINKS:
+                break
+    return {
+        "bio": str(source.get("bio") or "").strip()[:MAX_PROFILE_BIO],
+        "social_links": links,
+        "country": str(source.get("country") or "").strip()[:MAX_PROFILE_TEXT],
+        "city": str(source.get("city") or "").strip()[:MAX_PROFILE_TEXT],
+        "profession": str(source.get("profession") or "").strip()[:MAX_PROFILE_TEXT],
+    }
+
+
+def _merge_profile(current: Any, incoming: Dict[str, Any]) -> Dict[str, Any]:
+    merged = profile_payload({"profile": current})
+    if "bio" in incoming:
+        bio = str(incoming.get("bio") or "").strip()
+        if len(bio) > MAX_PROFILE_BIO:
+            raise HTTPException(status_code=400, detail="个人简介最多 200 字")
+        merged["bio"] = bio
+    if "social_links" in incoming:
+        raw_links = incoming.get("social_links")
+        if raw_links is None:
+            raw_links = []
+        if not isinstance(raw_links, (list, tuple)):
+            raise HTTPException(status_code=400, detail="社交链接格式不正确")
+        links: List[str] = []
+        for item in raw_links:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            if len(text) > MAX_PROFILE_LINK:
+                raise HTTPException(status_code=400, detail="社交链接每条最多 300 字")
+            if text not in links:
+                links.append(text)
+        if len(links) > MAX_PROFILE_LINKS:
+            raise HTTPException(status_code=400, detail="社交媒体最多 5 条")
+        merged["social_links"] = links
+    for key, message in (
+        ("country", "国家 / 地区最多 60 字"),
+        ("city", "城市最多 60 字"),
+        ("profession", "身份 / 职业最多 60 字"),
+    ):
+        if key not in incoming:
+            continue
+        text = str(incoming.get(key) or "").strip()
+        if len(text) > MAX_PROFILE_TEXT:
+            raise HTTPException(status_code=400, detail=message)
+        merged[key] = text
+    return merged
+
+
 def me_payload(account: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": str(account.get("id") or ""),
         "nickname": str(account.get("nickname") or DEFAULT_NICKNAME),
         "avatar": str(account.get("avatar") or DEFAULT_AVATAR),
+        "profile": profile_payload(account),
         "code": account_code(account),
         "friend_code": friend_code_of(account),
         "direct_code": direct_code_of(account),
@@ -2407,11 +2473,15 @@ def get_me(request: Request) -> Dict[str, Any]:
 @with_owner
 def put_me(payload: MeUpdateRequest, request: Request) -> Dict[str, Any]:
     account = load_account()
-    nickname = _sanitize_text(payload.nickname, MAX_NICKNAME)
-    if not nickname:
-        raise HTTPException(status_code=400, detail="昵称不能为空")
-    account["nickname"] = nickname
-    account["avatar"] = _sanitize_avatar(payload.avatar)
+    if payload.nickname is not None:
+        nickname = _sanitize_text(payload.nickname, MAX_NICKNAME)
+        if not nickname:
+            raise HTTPException(status_code=400, detail="昵称不能为空")
+        account["nickname"] = nickname
+    if payload.avatar is not None:
+        account["avatar"] = _sanitize_avatar(payload.avatar)
+    if payload.profile is not None:
+        account["profile"] = _merge_profile(account.get("profile"), payload.profile)
     account["updated_at"] = now_ms()
     save_account(account)
     return {"me": me_payload(account)}

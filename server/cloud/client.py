@@ -5,9 +5,14 @@
 网关接口（与 APIMart 同协议，账号部分是本项目自定）：
     POST /v1/account/email/send      {email}        → {ok, expires_in, cooldown}
     POST /v1/account/email/verify    {email, code}   → {token, user, email, balance, is_new}
+    POST /v1/account/login/password  {email, password} → 与 email/verify 同结构（可选密码登录）
+    POST /v1/account/password/set|change|remove      → {ok}（需要令牌）
+    POST /v1/account/password/reset/request|confirm  → {ok}（免登录，重置码走邮箱）
     GET  /v1/account/me                              → {user, email, balance, usd_per_credit}
-    GET  /v1/account/profile                         → {profile: {user_id, nickname, avatar, updated_at}}
-    PUT  /v1/account/profile    {nickname, avatar}   → 同结构
+    POST /v1/account/consent    {version, policies}  → {ok, consented_at}（登录后留痕条款同意）
+    GET  /v1/account/consent                         → {consent: {...} | null}
+    GET  /v1/account/profile                         → {profile: {user_id, nickname, avatar, bio, social_links, country, city, profession, updated_at}}
+    PUT  /v1/account/profile    {任意子集}            → 同结构（只改传了的字段）
     GET  /v1/account/transactions?limit=             → {balance, transactions:[...]}
     GET  /v1/account/charges?limit=                  → {charges:[...]}
     GET  /v1/account/quote?kind=&model=&...          → {model, kind, credits, matched_spec}
@@ -29,7 +34,7 @@ import hashlib
 import json
 import os
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote as url_quote, unquote, urlsplit
 
 import httpx
@@ -45,6 +50,7 @@ MAX_LIMIT = 100
 ACCOUNT_PREFIX = "/v1/account"
 RECHARGE_PREFIX = "/v1/recharge"
 CANVAS_TRANSFER_PREFIX = "/v1/cloud/canvas"
+PROFILE_UPDATE_FIELDS = ("bio", "social_links", "country", "city", "profession")
 
 # 与主程序的「网络」开关同一口径（main.refresh_network_settings 里注入）：
 # 默认不走系统代理、校验证书；用户在设置里打开「使用系统代理 / 跳过 SSL 校验」才跟随
@@ -220,8 +226,22 @@ async def profile(token: str) -> Dict[str, Any]:
     return await _request("GET", "/profile", token=token)
 
 
-async def update_profile(token: str, nickname: str, avatar: str) -> Dict[str, Any]:
-    return await _request("PUT", "/profile", {"nickname": nickname, "avatar": avatar}, token=token)
+async def update_profile(
+    token: str,
+    nickname: Optional[str] = None,
+    avatar: Optional[str] = None,
+    fields: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """任意子集部分更新：只把传了的字段放进请求体，没传的字段网关不改。"""
+    body: Dict[str, Any] = {}
+    if nickname is not None:
+        body["nickname"] = nickname
+    if avatar is not None:
+        body["avatar"] = avatar
+    for key in PROFILE_UPDATE_FIELDS:
+        if fields and key in fields and fields[key] is not None:
+            body[key] = fields[key]
+    return await _request("PUT", "/profile", body, token=token)
 
 
 async def transactions(token: str, limit: Any = DEFAULT_LIMIT) -> Dict[str, Any]:
@@ -238,6 +258,68 @@ async def quote(token: str, params: Dict[str, Any]) -> Dict[str, Any]:
 
 async def logout(token: str) -> Dict[str, Any]:
     return await _request("POST", "/logout", token=token)
+
+
+# ===== 条款同意（登录门勾选后留痕，见 web/src/lib/terms.js）=====
+async def record_consent(token: str, version: str, policies: List[str]) -> Dict[str, Any]:
+    return await _request("POST", "/consent", {"version": version, "policies": list(policies)}, token=token)
+
+
+async def consent(token: str) -> Dict[str, Any]:
+    return await _request("GET", "/consent", token=token)
+
+
+# ===== 可选密码登录 / 忘记密码重置（网关 novai_gateway/account_password.py）=====
+# 密码规则与网关一致：8-128 个字符（网关 server.auth.service.validate_password）。
+PASSWORD_MIN = 8
+PASSWORD_MAX = 128
+MSG_PASSWORD_INVALID = "密码长度需为 8-128 个字符"
+
+
+def password_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    """匿名密码接口的 401 是「账号或密码不对」，不是 7 天会话过期，不能并成 CLOUD_SESSION_EXPIRED。"""
+    data = payload if isinstance(payload, dict) else {}
+    status = int(status_code or 0)
+    code = str(data.get("code") or "").strip()
+    text = _error_text(payload)
+    if status == 401:
+        return CloudError(401, code or "invalid_credentials", text or "邮箱或密码不正确")
+    if status == 429:
+        retry_after = _number(data.get("retry_after"))
+        if retry_after is None and headers is not None:
+            retry_after = _number(headers.get("retry-after"))
+        extra = {"retry_after": int(retry_after)} if retry_after is not None else {}
+        return CloudError(429, code or "login_rate_limited", text or "登录尝试过于频繁，请稍后重试", extra)
+    return map_status(status_code, payload, headers)
+
+
+async def set_password(token: str, password: str) -> Dict[str, Any]:
+    return await _request("POST", "/password/set", {"password": password}, token=token)
+
+
+async def change_password(token: str, old_password: str, new_password: str) -> Dict[str, Any]:
+    return await _request("POST", "/password/change",
+                          {"old_password": old_password, "new_password": new_password}, token=token)
+
+
+async def remove_password(token: str, old_password: str) -> Dict[str, Any]:
+    return await _request("POST", "/password/remove", {"old_password": old_password}, token=token)
+
+
+async def password_login(email: str, password: str) -> Dict[str, Any]:
+    return await _request("POST", "/login/password", {"email": email, "password": password},
+                          error_mapper=password_error)
+
+
+async def request_password_reset(email: str) -> Dict[str, Any]:
+    return await _request("POST", "/password/reset/request", {"email": email},
+                          error_mapper=password_error)
+
+
+async def confirm_password_reset(email: str, code: str, new_password: str) -> Dict[str, Any]:
+    return await _request("POST", "/password/reset/confirm",
+                          {"email": email, "code": code, "new_password": new_password},
+                          error_mapper=password_error)
 
 
 def recharge_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:

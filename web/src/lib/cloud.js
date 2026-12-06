@@ -4,6 +4,7 @@
 //   · 所有接口都可能失败（没配网关、网关重启、7 天令牌过期、老网关缺字段/404），一律优雅兜底。
 import { reactive } from 'vue';
 import { broadcast } from './bridge.js';
+import { consentBody } from './terms.js';
 import {
     clearByokGate,
     dismissByokGate,
@@ -49,6 +50,7 @@ export const cloud = reactive({
     // 登录态（后端 /api/cloud/me）
     loggedIn: false,
     email: '',
+    userId: '',             // 云端 user_id（来自 /api/cloud/profile，分享主页链接要用）
     balance: null,          // null = 读不到（离线 / 未登录）
     usdPerCredit: 0.01,
     mode: 'own_key',
@@ -63,6 +65,10 @@ export const cloud = reactive({
     verifying: false,
     sent: false,            // 验证码已发出
     cooldown: 0,            // 60 秒倒计时
+    // 可选密码登录 / 忘记密码重置（倒计时与验证码分开，两个步骤互不打断）
+    passwordBusy: false,    // 密码登录进行中
+    resetSending: false,    // 重置码发送中
+    resetCooldown: 0,
     // 用量
     charges: [],
     chargesLoading: false,
@@ -71,6 +77,7 @@ export const cloud = reactive({
 });
 
 let cooldownTimer = 0;
+let resetCooldownTimer = 0;
 let loadToken = 0;
 // 同一个登录态只请求一次：社区 / 画布等页面会在登录态就绪前发请求，await 这个 Promise 即可
 let loadPromise = null;
@@ -96,6 +103,7 @@ function applyNormalizedMe(norm) {
 function clearLocalSession({ expired = false } = {}) {
     cloud.loggedIn = false;
     cloud.email = '';
+    cloud.userId = '';
     cloud.balance = null;
     cloud.mode = 'own_key';
     cloud.paused = false;
@@ -120,10 +128,27 @@ function startCooldown(seconds) {
     }, 1000);
 }
 
+function stopResetCooldown() {
+    if (resetCooldownTimer) { clearInterval(resetCooldownTimer); resetCooldownTimer = 0; }
+}
+
+function startResetCooldown(seconds) {
+    stopResetCooldown();
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    cloud.resetCooldown = total;
+    if (!total) return;
+    resetCooldownTimer = setInterval(() => {
+        cloud.resetCooldown = Math.max(0, cloud.resetCooldown - 1);
+        if (!cloud.resetCooldown) stopResetCooldown();
+    }, 1000);
+}
+
 export function resetCloudFlow() {
     cloud.sent = false;
     stopCooldown();
     cloud.cooldown = 0;
+    stopResetCooldown();
+    cloud.resetCooldown = 0;
 }
 
 /** 读登录态 + 模式。force=false 时只在没读过 / 需要刷新时请求；并发调用共享同一个 Promise。 */
@@ -174,31 +199,149 @@ export async function sendCode(email) {
     }
 }
 
+/* 登录成功后的统一收尾：验证码登录与密码登录共用。
+   后端已经存好令牌，这里只把前端登录态刷新成刚拿到的账号。 */
+async function applyLoginSuccess(data, email) {
+    const norm = normalizeCloudMe({
+        ...data,
+        logged_in: true,
+        email: data.email || email,
+        usd_per_credit: data.usd_per_credit || cloud.usdPerCredit,
+    });
+    applyNormalizedMe(norm);
+    cloud.expired = false;
+    cloud.sent = false;
+    stopCooldown();
+    cloud.cooldown = 0;
+    stopResetCooldown();
+    cloud.resetCooldown = 0;
+    cloud.loaded = true;
+    dismissByokGate();
+    await Promise.allSettled([loadCloud({ force: true }), loadCharges(true)]);
+    // 登录已成功：条款同意异步留痕，网关失败 / 老网关没这接口都只告警，不回滚登录
+    void recordLoginConsent();
+    emitCloudUpdated();
+}
+
+/* 登录成功后把「已同意四份条款」留痕到网关（本机代理 POST /api/cloud/consent）。
+   失败不抛：登录结果不受影响。 */
+async function recordLoginConsent() {
+    try {
+        return await request('/api/cloud/consent', {
+            method: 'POST', body: JSON.stringify(consentBody()),
+        });
+    } catch (e) {
+        console.warn('[cloud] 记录条款同意失败（登录不受影响）：', e && e.message ? e.message : e);
+        return null;
+    }
+}
+
 export async function verifyCode(email, code) {
     cloud.verifying = true;
     try {
         const data = await request('/api/cloud/email/verify', {
             method: 'POST', body: JSON.stringify({ email: String(email || '').trim(), code: String(code || '').trim() }),
         });
-        const norm = normalizeCloudMe({
-            ...data,
-            logged_in: true,
-            email: data.email || email,
-            usd_per_credit: data.usd_per_credit || cloud.usdPerCredit,
-        });
-        applyNormalizedMe(norm);
-        cloud.expired = false;
-        cloud.sent = false;
-        stopCooldown();
-        cloud.cooldown = 0;
-        cloud.loaded = true;
-        dismissByokGate();
-        await Promise.allSettled([loadCloud({ force: true }), loadCharges(true)]);
-        emitCloudUpdated();
+        await applyLoginSuccess(data, email);
         return data;
     } finally {
         cloud.verifying = false;
     }
+}
+
+/* 可选密码登录：成功后的令牌保存、登录态刷新与验证码登录完全一致（都在本机后端做）。 */
+export async function passwordLogin(email, password) {
+    cloud.passwordBusy = true;
+    try {
+        const data = await request('/api/cloud/login/password', {
+            method: 'POST',
+            body: JSON.stringify({ email: String(email || '').trim(), password: String(password == null ? '' : password) }),
+        });
+        await applyLoginSuccess(data, email);
+        return data;
+    } finally {
+        cloud.passwordBusy = false;
+    }
+}
+
+/* 密码管理：三个接口都由本机代理带令牌转发；参数为空时后端才校验长度，
+   这里只在明显不合法（少于 8 位）时提前拦截，免得白跑一次请求。 */
+function passwordBody(payload) {
+    const body = {};
+    Object.keys(payload || {}).forEach(key => {
+        body[key] = String(payload[key] == null ? '' : payload[key]);
+    });
+    return body;
+}
+
+function rethrowPasswordError(e) {
+    if (e && e.status === 401 && e.code !== 'invalid_credentials') {
+        clearLocalSession({ expired: true });
+        emitCloudUpdated();
+    }
+    return e;
+}
+
+export async function setPassword(password) {
+    try {
+        return await request('/api/cloud/password/set', {
+            method: 'POST', body: JSON.stringify(passwordBody({ password })),
+        });
+    } catch (e) {
+        throw rethrowPasswordError(e);
+    }
+}
+
+export async function changePassword(oldPassword, newPassword) {
+    try {
+        return await request('/api/cloud/password/change', {
+            method: 'POST', body: JSON.stringify(passwordBody({ old_password: oldPassword, new_password: newPassword })),
+        });
+    } catch (e) {
+        throw rethrowPasswordError(e);
+    }
+}
+
+export async function removePassword(oldPassword) {
+    try {
+        return await request('/api/cloud/password/remove', {
+            method: 'POST', body: JSON.stringify(passwordBody({ old_password: oldPassword })),
+        });
+    } catch (e) {
+        throw rethrowPasswordError(e);
+    }
+}
+
+/** 发重置码：网关恒定成功（不暴露邮箱是否存在），返回倒计时秒数。 */
+export async function requestPasswordReset(email) {
+    cloud.resetSending = true;
+    try {
+        const data = await request('/api/cloud/password/reset/request', {
+            method: 'POST', body: JSON.stringify({ email: String(email || '').trim() }),
+        });
+        startResetCooldown(data.cooldown || 60);
+        return data;
+    } catch (e) {
+        if (e.code === 'rate_limited' && e.data && e.data.retry_after) {
+            startResetCooldown(e.data.retry_after);
+        }
+        throw e;
+    } finally {
+        cloud.resetSending = false;
+    }
+}
+
+/** 确认重置：成功后网关作废该账号全部会话，本机令牌也一并清掉。 */
+export async function confirmPasswordReset(email, code, newPassword) {
+    const data = await request('/api/cloud/password/reset/confirm', {
+        method: 'POST',
+        body: JSON.stringify(passwordBody({ email, code, new_password: newPassword })),
+    });
+    stopResetCooldown();
+    cloud.resetCooldown = 0;
+    clearLocalSession({ expired: false });
+    emitCloudUpdated();
+    return data;
 }
 
 export async function logoutCloud() {
@@ -209,23 +352,39 @@ export async function logoutCloud() {
     emitCloudUpdated();
 }
 
-/* ───────── 云端资料（昵称 / 头像）─────────
+/* ───────── 云端资料（昵称 / 头像 / 简介 / 社交 / 地区 / 职业）─────────
    只走本机代理 /api/cloud/profile；未登录时后端回 401，调用方按「用本地资料」处理，
    绝不把云端资料写回本地 lan 文件。 */
 function normalizeCloudProfile(raw) {
     const profile = raw && typeof raw === 'object' ? raw : {};
+    const links = Array.isArray(profile.social_links)
+        ? profile.social_links.map(link => String(link || '').trim()).filter(Boolean).slice(0, 5)
+        : [];
     return {
-        userId: profile.user_id === undefined ? '' : profile.user_id,
+        userId: profile.user_id === undefined || profile.user_id === null ? '' : String(profile.user_id),
         nickname: String(profile.nickname || ''),
         avatar: String(profile.avatar || ''),
+        bio: String(profile.bio || ''),
+        social_links: links,
+        country: String(profile.country || ''),
+        city: String(profile.city || ''),
+        profession: String(profile.profession || ''),
+        // 是否设过登录密码（网关 GET /v1/account/profile 的 password_set）
+        passwordSet: profile.password_set === true || profile.password_set === 1,
         updatedAt: Number(profile.updated_at) || 0,
     };
+}
+
+function applyCloudProfile(raw) {
+    const profile = normalizeCloudProfile(raw);
+    cloud.userId = profile.userId;
+    return profile;
 }
 
 export async function fetchCloudProfile() {
     try {
         const data = await request('/api/cloud/profile');
-        return normalizeCloudProfile(data && data.profile);
+        return applyCloudProfile(data && data.profile);
     } catch (e) {
         if (e.status === 401) {
             clearLocalSession({ expired: true });
@@ -235,16 +394,32 @@ export async function fetchCloudProfile() {
     }
 }
 
+/** 任意子集部分更新：只在 payload 里出现了的字段才会发给网关。 */
+function cloudProfileBody(payload) {
+    const source = payload && typeof payload === 'object' ? payload : {};
+    const body = {};
+    if (source.nickname !== undefined) body.nickname = String(source.nickname || '').trim();
+    if (source.avatar !== undefined) body.avatar = String(source.avatar || '');
+    if (source.bio !== undefined) body.bio = String(source.bio || '');
+    if (source.social_links !== undefined) {
+        body.social_links = (Array.isArray(source.social_links) ? source.social_links : [])
+            .map(link => String(link || '').trim())
+            .filter(Boolean)
+            .slice(0, 5);
+    }
+    for (const key of ['country', 'city', 'profession']) {
+        if (source[key] !== undefined) body[key] = String(source[key] || '').trim();
+    }
+    return body;
+}
+
 export async function saveCloudProfile(payload) {
     try {
         const data = await request('/api/cloud/profile', {
             method: 'PUT',
-            body: JSON.stringify({
-                nickname: String((payload && payload.nickname) || '').trim(),
-                avatar: String((payload && payload.avatar) || ''),
-            }),
+            body: JSON.stringify(cloudProfileBody(payload)),
         });
-        return normalizeCloudProfile(data && data.profile);
+        return applyCloudProfile(data && data.profile);
     } catch (e) {
         if (e.status === 401) {
             clearLocalSession({ expired: true });

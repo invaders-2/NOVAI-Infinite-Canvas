@@ -4,9 +4,15 @@
 
     POST /api/cloud/email/send   {email}
     POST /api/cloud/email/verify {email, code}      成功后保存令牌并自动切到积分模式
+    POST /api/cloud/login/password {email, password} 可选密码登录，登录态处理与 email/verify 完全相同
+    POST /api/cloud/password/set|change|remove      设置 / 修改 / 移除登录密码（需要令牌）
+    POST /api/cloud/password/reset/request {email}  发重置码（网关恒定成功，不暴露邮箱是否存在）
+    POST /api/cloud/password/reset/confirm {email, code, new_password}
     GET  /api/cloud/me                              → {logged_in, email, balance, mode}
     GET  /api/cloud/profile                         → 网关云端资料 {profile: {...}}
-    PUT  /api/cloud/profile {nickname, avatar}      → 同结构
+    PUT  /api/cloud/profile {任意子集}              → 同结构（只改传了的字段）
+    POST /api/cloud/consent {version, policies}     登录后留痕条款同意（网关 /v1/account/consent）
+    GET  /api/cloud/consent                         → {consent: {...} | null}
     GET  /api/cloud/server                          → 当前网关地址 / 默认地址 / 是否自定义
     PUT  /api/cloud/server  {base_url}              保存自定义网关，并清掉旧令牌要求重新登录
     GET  /api/cloud/transactions?limit=
@@ -27,7 +33,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -41,6 +47,8 @@ router = APIRouter(prefix="/api/cloud", dependencies=[Depends(require_host_owner
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 QUOTE_KEYS = ("kind", "model", "size", "quality", "duration", "n", "resolution", "aspect", "prompt_length")
+# 登录门同意的四份条款（与 web/src/lib/terms.js 的 TERM_POLICIES 一致）
+CONSENT_POLICIES = ("terms", "privacy", "refund", "acceptable")
 
 
 class EmailRequest(BaseModel):
@@ -52,17 +60,51 @@ class VerifyRequest(BaseModel):
     code: str = ""
 
 
+class PasswordRequest(BaseModel):
+    password: str = ""
+
+
+class PasswordChangeRequest(BaseModel):
+    old_password: str = ""
+    new_password: str = ""
+
+
+class PasswordRemoveRequest(BaseModel):
+    old_password: str = ""
+
+
+class PasswordLoginRequest(BaseModel):
+    email: str = ""
+    password: str = ""
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    email: str = ""
+    code: str = ""
+    new_password: str = ""
+
+
 class ModeRequest(BaseModel):
     mode: str = ""
 
 
 class ProfileRequest(BaseModel):
-    nickname: str = ""
-    avatar: str = ""
+    nickname: Optional[str] = None
+    avatar: Optional[str] = None
+    bio: Optional[str] = None
+    social_links: Optional[List[str]] = None
+    country: Optional[str] = None
+    city: Optional[str] = None
+    profession: Optional[str] = None
 
 
 class ServerRequest(BaseModel):
     base_url: str = ""
+
+
+class ConsentRequest(BaseModel):
+    version: str = ""
+    policies: List[str] = []
 
 
 class RechargeRequest(BaseModel):
@@ -110,19 +152,11 @@ async def cloud_email_send(payload: EmailRequest):
     }
 
 
-@router.post("/email/verify")
-async def cloud_email_verify(payload: VerifyRequest):
-    email = _clean_email(payload.email)
-    code = str(payload.code or "").strip()
-    if not re.fullmatch(r"\d{4,8}", code):
-        return _fail(CloudError(400, "invalid_code", "请输入邮件里的验证码"))
-    try:
-        data = await client.verify_email(email, code)
-    except CloudError as error:
-        return _fail(error)
+def _save_login(data: Dict[str, Any], email: str) -> Dict[str, Any]:
+    """email/verify 与 login/password 共用：存本机令牌、自动切积分模式、回最小登录态。"""
     token = str(data.get("token") or "").strip()
     if not token:
-        return _fail(CloudError(502, "cloud_bad_response", "云服务没有返回登录令牌，请重试"))
+        raise CloudError(502, "cloud_bad_response", "云服务没有返回登录令牌，请重试")
     user = data.get("user") if isinstance(data.get("user"), dict) else {}
     try:
         account.save_account(
@@ -133,7 +167,7 @@ async def cloud_email_verify(payload: VerifyRequest):
         )
         account.set_mode(account.MODE_CREDITS)
     except (OSError, ValueError) as exc:
-        return _fail(CloudError(500, "cloud_save_failed", "保存登录状态失败：%s" % exc))
+        raise CloudError(500, "cloud_save_failed", "保存登录状态失败：%s" % exc) from exc
     return {
         "logged_in": True,
         "email": str(data.get("email") or email),
@@ -142,6 +176,138 @@ async def cloud_email_verify(payload: VerifyRequest):
         "is_new": bool(data.get("is_new")),
         "mode": account.mode(),
     }
+
+
+@router.post("/email/verify")
+async def cloud_email_verify(payload: VerifyRequest):
+    email = _clean_email(payload.email)
+    code = str(payload.code or "").strip()
+    if not re.fullmatch(r"\d{4,8}", code):
+        return _fail(CloudError(400, "invalid_code", "请输入邮件里的验证码"))
+    try:
+        data = await client.verify_email(email, code)
+    except CloudError as error:
+        return _fail(error)
+    try:
+        return _save_login(data, email)
+    except CloudError as error:
+        return _fail(error)
+
+
+# ===== 可选密码登录 / 忘记密码重置 =====
+RESET_CODE_RE = re.compile(r"^\d{6}$")
+RESET_COOLDOWN = 60
+
+
+def _clean_password(value: Any, label: str = "密码") -> str:
+    """长度与网关一致（8-128）；不 strip —— 密码里的空格也算密码的一部分。"""
+    text = str(value if value is not None else "")
+    if len(text) < client.PASSWORD_MIN or len(text) > client.PASSWORD_MAX:
+        raise CloudError(400, "invalid_password", "%s需为 8-128 个字符" % label)
+    return text
+
+
+@router.post("/login/password")
+async def cloud_login_password(payload: PasswordLoginRequest):
+    email = _clean_email(payload.email)
+    password = str(payload.password if payload.password is not None else "")
+    if not password:
+        return _fail(CloudError(400, "invalid_password", "请输入密码"))
+    if len(password) > client.PASSWORD_MAX:
+        return _fail(CloudError(400, "invalid_password", client.MSG_PASSWORD_INVALID))
+    try:
+        data = await client.password_login(email, password)
+    except CloudError as error:
+        return _fail(error)
+    try:
+        return _save_login(data, email)
+    except CloudError as error:
+        return _fail(error)
+
+
+@router.post("/password/set")
+async def cloud_password_set(payload: PasswordRequest):
+    token = account.token()
+    if not token:
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        password = _clean_password(payload.password)
+    except CloudError as error:
+        return _fail(error)
+    try:
+        await client.set_password(token, password)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("password_set")
+        return _fail(error)
+    return {"ok": True, "password_set": True}
+
+
+@router.post("/password/change")
+async def cloud_password_change(payload: PasswordChangeRequest):
+    token = account.token()
+    if not token:
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    old_password = str(payload.old_password if payload.old_password is not None else "")
+    if not old_password:
+        return _fail(CloudError(400, "bad_password", "请输入旧密码"))
+    try:
+        new_password = _clean_password(payload.new_password, "新密码")
+    except CloudError as error:
+        return _fail(error)
+    try:
+        await client.change_password(token, old_password, new_password)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("password_change")
+        return _fail(error)
+    return {"ok": True, "password_set": True}
+
+
+@router.post("/password/remove")
+async def cloud_password_remove(payload: PasswordRemoveRequest):
+    token = account.token()
+    if not token:
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    old_password = str(payload.old_password if payload.old_password is not None else "")
+    if not old_password:
+        return _fail(CloudError(400, "bad_password", "请输入旧密码"))
+    try:
+        await client.remove_password(token, old_password)
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("password_remove")
+        return _fail(error)
+    return {"ok": True, "password_set": False}
+
+
+@router.post("/password/reset/request")
+async def cloud_password_reset_request(payload: EmailRequest):
+    email = _clean_email(payload.email)
+    try:
+        await client.request_password_reset(email)
+    except CloudError as error:
+        return _fail(error)
+    return {"ok": True, "cooldown": RESET_COOLDOWN}
+
+
+@router.post("/password/reset/confirm")
+async def cloud_password_reset_confirm(payload: PasswordResetConfirmRequest):
+    email = _clean_email(payload.email)
+    code = str(payload.code or "").strip()
+    if not RESET_CODE_RE.match(code):
+        return _fail(CloudError(400, "invalid_code", "请输入邮件里的 6 位重置码"))
+    try:
+        new_password = _clean_password(payload.new_password, "新密码")
+    except CloudError as error:
+        return _fail(error)
+    try:
+        await client.confirm_password_reset(email, code, new_password)
+    except CloudError as error:
+        return _fail(error)
+    # 网关重置成功会作废该账号的全部会话：本机令牌一起删掉，免得之后的请求一路 401
+    await _drop_session("password_reset_confirm")
+    return {"ok": True, "logged_in": False}
 
 
 def _number_or_zero(value: Any) -> float:
@@ -244,6 +410,10 @@ async def cloud_me():
 
 MAX_NICKNAME = 40
 MAX_AVATAR_CHARS = 4 * 1024 * 1024
+MAX_BIO = 200
+MAX_SOCIAL_LINKS = 5
+MAX_SOCIAL_LINK_CHARS = 300
+MAX_LOCATION_CHARS = 60
 
 
 def _clean_nickname(value: Any) -> str:
@@ -260,6 +430,37 @@ def _clean_avatar(value: Any) -> str:
     if len(avatar) > MAX_AVATAR_CHARS:
         raise CloudError(400, "avatar_too_large", "头像太大了，请换一张小一点的")
     return avatar
+
+
+def _clean_profile_fields(body: Dict[str, Any]) -> Dict[str, Any]:
+    fields: Dict[str, Any] = {}
+    if "bio" in body:
+        bio = str(body.get("bio") or "").strip()
+        if len(bio) > MAX_BIO:
+            raise CloudError(400, "invalid_bio", "个人简介最多 %d 个字" % MAX_BIO)
+        fields["bio"] = bio
+    if "social_links" in body:
+        raw = body.get("social_links")
+        if not isinstance(raw, list):
+            raise CloudError(400, "invalid_social_links", "社交链接格式不对")
+        links: List[str] = []
+        for item in raw:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            if len(text) > MAX_SOCIAL_LINK_CHARS:
+                raise CloudError(400, "invalid_social_links", "社交链接每条最多 %d 个字" % MAX_SOCIAL_LINK_CHARS)
+            links.append(text)
+        if len(links) > MAX_SOCIAL_LINKS:
+            raise CloudError(400, "invalid_social_links", "社交媒体最多 %d 条" % MAX_SOCIAL_LINKS)
+        fields["social_links"] = links
+    for key, label in (("country", "地区"), ("city", "城市"), ("profession", "职业")):
+        if key in body:
+            text = str(body.get(key) or "").strip()
+            if len(text) > MAX_LOCATION_CHARS:
+                raise CloudError(400, "invalid_" + key, "%s最多 %d 个字" % (label, MAX_LOCATION_CHARS))
+            fields[key] = text
+    return fields
 
 
 def _profile_body(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -294,13 +495,15 @@ async def cloud_profile():
 async def cloud_update_profile(payload: ProfileRequest):
     if not account.token():
         return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    body = payload.model_dump(exclude_unset=True)
     try:
-        nickname = _clean_nickname(payload.nickname)
-        avatar = _clean_avatar(payload.avatar)
+        nickname = None if body.get("nickname") is None else _clean_nickname(body.get("nickname"))
+        avatar = None if body.get("avatar") is None else _clean_avatar(body.get("avatar"))
+        fields = _clean_profile_fields(body)
     except CloudError as error:
         return _fail(error)
     try:
-        data = await client.update_profile(account.token(), nickname, avatar)
+        data = await client.update_profile(account.token(), nickname, avatar, fields)
     except CloudError as error:
         if error.status_code == 401:
             await _drop_session("profile")
@@ -445,6 +648,55 @@ async def cloud_logout():
     except (ValueError, OSError):
         pass
     return {"ok": True, "logged_in": False, "mode": account.mode()}
+
+
+# ===== 条款同意（登录门勾选后留痕；重置密码不记）=====
+def _clean_consent(payload: ConsentRequest) -> Dict[str, Any]:
+    version = str(payload.version or "").strip()
+    if not version or len(version) > 32:
+        raise CloudError(400, "invalid_consent", "条款版本不正确")
+    policies: List[str] = []
+    for item in payload.policies or []:
+        name = str(item or "").strip()
+        if not name:
+            continue
+        if name not in CONSENT_POLICIES:
+            raise CloudError(400, "invalid_consent", "条款清单不正确")
+        if name not in policies:
+            policies.append(name)
+    if not policies:
+        raise CloudError(400, "invalid_consent", "条款清单不能为空")
+    return {"version": version, "policies": policies}
+
+
+@router.post("/consent")
+async def cloud_record_consent(payload: ConsentRequest):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        body = _clean_consent(payload)
+    except CloudError as error:
+        return _fail(error)
+    try:
+        data = await client.record_consent(account.token(), body["version"], body["policies"])
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("consent")
+        return _fail(error)
+    return {"ok": bool(data.get("ok", True)), "consented_at": data.get("consented_at")}
+
+
+@router.get("/consent")
+async def cloud_consent():
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        data = await client.consent(account.token())
+    except CloudError as error:
+        if error.status_code == 401:
+            await _drop_session("consent")
+        return _fail(error)
+    return {"consent": data.get("consent")}
 
 
 @router.get("/mode")

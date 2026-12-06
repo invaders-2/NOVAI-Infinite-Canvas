@@ -11,6 +11,8 @@ const props = defineProps({
     avatar: { type: String, default: '' },
     // 云端资料：只把选好的头像交回上层（由上层 PUT /api/cloud/profile），不写本地 lan 文件
     remote: { type: Boolean, default: false },
+    // 从设置弹窗（z-index 2200）里打开时要传一个更高的层级，否则会被设置盖住
+    layer: { type: Number, default: 0 },
 });
 const emit = defineEmits(['close', 'saved']);
 
@@ -289,7 +291,7 @@ onBeforeUnmount(() => {
 
 <template>
     <Teleport to="#nv-layer">
-        <div class="pd-scrim" @mousedown.self="close">
+        <div class="pd-scrim" :style="layer ? { zIndex: layer } : null" @mousedown.self="close">
             <div class="pd" role="dialog" aria-modal="true" aria-labelledby="pd-title">
                 <div class="pd-hd">
                     <h3 id="pd-title">我的资料</h3>
@@ -349,7 +351,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 弹窗层级介于用户菜单（1500）和设置弹窗（2200）之间：设置弹窗永远能盖住它 */
+/* 弹窗层级介于用户菜单（1500）和设置弹窗（2200）之间：设置弹窗永远能盖住它。
+   「我的」页正常走这个默认值；设置里的「用户」面板从设置内部打开，用 layer 属性显式抬高。 */
 .pd-scrim { position: fixed; inset: 0; z-index: 1700; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 16px; color: var(--ink); font-family: var(--font-sans); }
 .pd { width: 440px; max-width: 100%; max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 0; border-radius: 20px; background: var(--solid); color: var(--ink); box-shadow: var(--shadow-dialog); overflow: hidden; animation: pd-in .2s var(--ease-out); }
 @keyframes pd-in { from { opacity: 0; transform: translateY(6px) scale(.99); } }

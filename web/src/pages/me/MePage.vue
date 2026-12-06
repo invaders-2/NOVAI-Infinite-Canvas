@@ -9,7 +9,7 @@ import { closeCommunityAuthor, openCloudLogin, openCommunityDetail, openCommunit
 import { ago, coverUrl as itemCover, communityApi, fmtCount, isCloudCommunity, kindMeta } from '../../lib/community.js';
 import { broadcast, frameEl, navigate, openCanvasUrl } from '../../lib/bridge.js';
 import { diagnosticsText, loadDiagnostics, ownIps, probeState, summarize, summarizeText } from '../../lib/lanDiagnostics.js';
-import { cloud, fetchCloudProfile, loadCloud } from '../../lib/cloud.js';
+import { cloud, cloudServer, fetchCloudProfile, loadCloud, loadCloudServer } from '../../lib/cloud.js';
 import {
     acceptFriendRequest,
     addFriend as addFriendApi,
@@ -28,6 +28,7 @@ const AUTHOR = { canvas: 'canvas', skill: 'skill', prompt: 'prompt' };
 /* ───────── 身份 / 主页 ───────── */
 const lanMe = ref(null);
 const cloudProfile = ref(null);  // /api/cloud/profile（登录 NOVAI 云账号后才有）
+const cloudUserId = ref('');      // 云端 user_id，分享弹层的 /u/{user_id} 用
 const mine = ref(null);          // /api/community/profile
 const author = ref(null);        // 只读：别人的主页
 const authorOnline = ref(true);
@@ -564,15 +565,25 @@ async function pickAsset(item) {
 
 /* ───────── 分享主页 ── */
 const shareOpen = ref(false);
+// 登录云端才有公网主页：{网关地址}/u/{user_id}，网关地址取 /api/cloud/server，不写死域名
+const cloudHomeLink = computed(() => {
+    const gateway = String(cloudServer.baseUrl || cloudServer.defaultUrl || '').replace(/\/+$/, '');
+    if (!cloud.loggedIn || !cloudUserId.value || !gateway) return '';
+    return gateway + '/u/' + encodeURIComponent(cloudUserId.value);
+});
 async function copyText(text, label) {
     try { await navigator.clipboard.writeText(text); toast(label + '已复制'); }
     catch (e) { toast('复制失败，请手动记下：' + text); }
 }
 function copyFriendCode() { shareOpen.value = false; copyText(friendCode.value, '好友码'); }
+function copyCloudHome() {
+    shareOpen.value = false;
+    copyText(cloudHomeLink.value, '云端主页链接');
+}
 function copyHomeAddress() {
     shareOpen.value = false;
     const host = location.host || '本机';
-    copyText('http://' + host + '/', '主页地址');
+    copyText('http://' + host + '/', cloud.loggedIn ? '本机地址' : '主页地址');
 }
 
 /* ───────── 作品操作 ───────── */
@@ -618,12 +629,23 @@ async function loadMe() {
 async function loadCloudProfile() {
     try {
         await loadCloud();
-        if (!cloud.loggedIn) { cloudProfile.value = null; return; }
-        cloudProfile.value = await fetchCloudProfile();
+        if (!cloud.loggedIn) { cloudProfile.value = null; cloudUserId.value = ''; return; }
+        const profile = await fetchCloudProfile();
+        cloudProfile.value = profile;
+        cloudUserId.value = String(profile.userId || '');
     } catch (e) {
         // 网关没就绪 / 未登录：退回本地资料显示，不拿云端数据覆盖本地
         cloudProfile.value = null;
+        cloudUserId.value = '';
     }
+}
+
+function onProfileSaved(next) {
+    if (next && next.cloud === true) cloudProfile.value = next.profile || null;
+    else if (next) lanMe.value = next;
+    loadCloudProfile();
+    loadProfile();
+    broadcast({ type: 'novai:profile' });
 }
 async function loadWorks() {
     loading.value = true;
@@ -672,7 +694,7 @@ async function loadAuthor() {
 
 async function loadAll() {
     if (readonly.value) { await loadAuthor(); return; }
-    await Promise.all([loadMe(), loadCloudProfile(), loadProfile(), loadWorks(), loadFriends()]);
+    await Promise.all([loadMe(), loadCloudServer(), loadCloudProfile(), loadProfile(), loadWorks(), loadFriends()]);
     await loadCloudFriendCode();
     if (friendsOpen.value) loadFriendRequests();
     if (tab.value !== 'published') loadTabList(tab.value);
@@ -774,8 +796,9 @@ onBeforeUnmount(() => {
                             <button type="button" class="mp-pill" @click="shareOpen = !shareOpen"><NvIcon name="share" />分享主页</button>
                             <Transition name="mp-pop">
                                 <div v-if="shareOpen" class="mp-menu mp-sharemenu">
+                                    <button v-if="cloudHomeLink" type="button" @click="copyCloudHome"><NvIcon name="cloud" />复制云端主页链接</button>
                                     <button type="button" @click="copyFriendCode"><NvIcon name="copy" />复制好友码<small class="mono">{{ friendCode }}</small></button>
-                                    <button type="button" @click="copyHomeAddress"><NvIcon name="link" />复制主页地址</button>
+                                    <button type="button" @click="copyHomeAddress"><NvIcon name="link" />{{ cloud.loggedIn ? '复制本机地址（局域网）' : '复制主页地址' }}</button>
                                 </div>
                             </Transition>
                         </div>
@@ -1002,7 +1025,7 @@ onBeforeUnmount(() => {
             </Transition>
         </Teleport>
 
-        <MeProfileDialog v-if="editOpen" :me="lanMe || {}" @close="editOpen = false" @saved="next => { if (next) lanMe = next; loadCloudProfile(); loadProfile(); broadcast({ type: 'novai:profile' }); }" />
+        <MeProfileDialog v-if="editOpen" :me="lanMe || {}" @close="editOpen = false" @saved="onProfileSaved" />
     </div>
 </template>
 
@@ -1042,7 +1065,7 @@ onBeforeUnmount(() => {
 .mp-pill.pri:hover { opacity: .9; }
 .mp-pill .nv-i { width: 13px; height: 13px; }
 .mp-share { position: relative; }
-.mp-sharemenu { position: absolute; right: 0; top: calc(100% + 6px); }
+.mp-sharemenu { position: absolute; right: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, calc(100vw - 32px)); }
 
 .mp-name { margin: 14px 0 0; font: 600 22px/28px var(--font-sans); letter-spacing: -.015em; display: flex; align-items: center; gap: 8px; }
 .mp-viewer { height: 20px; padding: 0 8px; border-radius: 10px; background: var(--fill-1); color: var(--ink-3); font: 400 11px/20px var(--font-sans); }

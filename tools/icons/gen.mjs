@@ -134,6 +134,7 @@ const MAP = {
     send: 'send',
     server: 'server',
     settings: 'settings',
+    share: 'share-2',
     shield: 'shield',
     size: 'move-horizontal',
     sliders: 'sliders-horizontal',

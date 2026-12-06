@@ -4,6 +4,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
 import GeneralPanel from './settings/GeneralPanel.vue';
+import UserPanel from './settings/UserPanel.vue';
 import BackupPanel from './settings/BackupPanel.vue';
 import AppearancePanel from './settings/AppearancePanel.vue';
 import AboutPanel from './settings/AboutPanel.vue';
@@ -23,6 +24,7 @@ const GROUPS = [
         { id: 'general', icon: 'monitor', i18n: 'common.general', label: '通用', desc: '窗口、启动、缓存、网络和更新。', descKey: 'common.generalDesc' },
         { id: 'appearance', icon: 'palette', i18n: 'common.appearance', label: '外观', desc: '主题、语言与界面缩放。', descKey: 'common.appearanceDesc' },
         { id: 'memory', icon: 'brain', i18n: 'common.memory', label: '记忆', desc: '长期记忆会由服务端自动带进对话与生成请求。', descKey: 'common.memoryDesc' },
+        { id: 'user', icon: 'user', label: '用户', desc: '头像、个人资料与登录密码。' },
     ] },
     { id: 'create', label: '创作能力', tabs: [
         { id: 'api-settings', icon: 'key', label: 'API 与模型', desc: '平台地址、Key 和模型列表。点一个平台打开管理窗口。' },
@@ -176,6 +178,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                     <div v-else class="c-body">
                         <Transition name="panel" mode="out-in">
                             <GeneralPanel v-if="tab.id === 'general'" />
+                            <UserPanel v-else-if="tab.id === 'user'" />
                             <MemoryPanel v-else-if="tab.id === 'memory'" />
                             <ApiOverview v-else-if="tab.id === 'api-settings'" />
                             <PluginsPanel v-else-if="tab.id === 'mcp'" />
