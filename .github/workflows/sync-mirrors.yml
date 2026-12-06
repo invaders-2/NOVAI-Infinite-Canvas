@@ -71,7 +71,7 @@ jobs:
             --pattern 'latest*.yml' --pattern '*.blockmap' \
             --pattern '*.AppImage' --pattern '*.deb' \
             --pattern 'NOVAI-*-arm64.dmg' --pattern 'NOVAI-*-arm64-mac.zip' \
-            --pattern 'NOVAI-Electron-Setup.*.exe'
+            --pattern 'NOVAI-Electron-Setup-*.exe'
           ls -la desktop/release
 
       - name: 同步到 ModelScope（Gitee 大文件由 gitee-installers 分卷负责）
