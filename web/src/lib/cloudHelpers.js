@@ -131,14 +131,6 @@ export function formatPackUsd(value) {
     return Math.abs(num % 1) < 0.005 ? String(Math.round(num)) : num.toFixed(2);
 }
 
-export function formatApproxUsd(balance, usdPerCredit = 0.01) {
-    if (balance === null || balance === undefined) return '';
-    const num = Number(balance);
-    if (!Number.isFinite(num) || num < 0) return '';
-    const rate = Number(usdPerCredit) > 0 ? Number(usdPerCredit) : 0.01;
-    return '≈ $' + (num * rate).toFixed(2);
-}
-
 export function isRefundedCharge(item) {
     return REFUNDED_CHARGE_STATUSES.has(String((item && item.status) || '').toLowerCase());
 }

@@ -134,12 +134,6 @@ export function formatCredits(value: number): string {
   });
 }
 
-export function formatApproxUsd(credits: number): string {
-  const n = Number(credits);
-  if (!Number.isFinite(n) || n < 0) return "";
-  return `≈ $${(n / 100).toFixed(2)}`;
-}
-
 export function formatChargeTime(raw: string | number, nowMs = Date.now()): string {
   if (raw === "" || raw === null || raw === undefined) return "";
   let ts = NaN;

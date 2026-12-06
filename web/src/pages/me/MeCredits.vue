@@ -1,7 +1,7 @@
 <script setup>
 // 「我的」页的 NOVAI 积分块：
 //   未登录：引导打开全屏登录门槛（不内嵌表单），不登录也可继续用自带 Key；
-//   已登录：邮箱 · 退出登录、大字余额（含 ≈ $ 与 本月已用）、欠费/拒付/暂停红字提示、
+//   已登录：邮箱 · 退出登录、大字余额与本月已用、欠费/拒付/暂停红字提示、
 //   模式切换（NOVAI 积分 ↔ 自带 Key）、三字链（充值 · 账单 · 帮助 → 打开独立充值页）、最近用量。
 // 令牌只在本机后端，这里永远拿不到；接口失败一律显示人话，不抛给外壳。
 import { computed, onMounted, ref } from 'vue';
@@ -10,7 +10,7 @@ import {
     chargeStatusLabel, cloud, loadCharges, loadCloud, logoutCloud, setCloudMode,
 } from '../../lib/cloud.js';
 import {
-    debtLineMessage, formatApproxUsd, formatCredits, isRefundedCharge, splitPauseHighlight,
+    debtLineMessage, formatCredits, isRefundedCharge, splitPauseHighlight,
 } from '../../lib/cloudHelpers.js';
 import { openCloudLogin, openRechargePage } from '../../lib/store.js';
 
@@ -20,7 +20,6 @@ const notice = ref('');
 const isNegative = computed(() => cloud.loggedIn && cloud.balance !== null && Number(cloud.balance) < 0);
 const insufficient = computed(() => cloud.loggedIn && cloud.balance !== null && Number(cloud.balance) <= 0);
 const balanceText = computed(() => (cloud.balance === null ? '—' : formatCredits(cloud.balance)));
-const usdText = computed(() => formatApproxUsd(cloud.balance, cloud.usdPerCredit));
 const monthUsedText = computed(() => formatCredits(cloud.monthUsedCredits || 0));
 const debtMessage = computed(() => debtLineMessage(cloud));
 const debtParts = computed(() => splitPauseHighlight(debtMessage.value));
@@ -110,7 +109,6 @@ onMounted(async () => {
             <div class="mcx-balance">
                 <b class="mcx-num mono" :class="{ neg: isNegative }">{{ balanceText }}</b>
                 <span class="mcx-unit">积分</span>
-                <span v-if="usdText" class="mcx-usd mono">{{ usdText }}</span>
                 <span class="mcx-month mono">· 本月已用 {{ monthUsedText }}</span>
             </div>
 
@@ -195,7 +193,6 @@ onMounted(async () => {
 .mcx-num { font: 500 30px/36px var(--font-mono); color: var(--ink); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .mcx-num.neg { color: var(--ink); }
 .mcx-unit { font: 500 12px/18px var(--font-sans); color: var(--ink-3); }
-.mcx-usd { font: 400 12px/18px var(--font-mono); color: var(--ink-4); font-variant-numeric: tabular-nums; }
 .mcx-month { font: 400 12px/18px var(--font-mono); color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .mcx-debt { margin: 0; font: 400 12px/18px var(--font-sans); color: var(--ink-2); }
 .mcx-pause { color: var(--danger); }

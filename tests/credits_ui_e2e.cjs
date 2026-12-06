@@ -7,12 +7,15 @@
  * 默认自己拉起 tests/credits_mock_server.cjs（auth-on:8893 / auth-off:8894），
  * 也可以用 NOVAI_BASE 指向已经跑着的 mock 服务（auth-off 用 NOVAI_BASE_OFF）。
  *
+ * 单独跑账户页（当前 V2 外壳已去掉旧侧栏，1/2 段会先超时）：
+ *   CREDITS_E2E_ACCOUNT_ONLY=1 node tests/credits_ui_e2e.cjs
+ *
  * 覆盖：
  *   1. 画布右上角积分胶囊：余额格式、暗/亮主题、窄屏单行、不压用户胶囊
  *   2. 胶囊 popover：余额 + 管理员分配 + 最近 5 条流水 + 关闭
  *   3. SSE 推送后数字实时变（不刷新页面），popover 里的余额同时变
  *   4. V2 侧栏账户菜单：展开有「积分 x / 管理员分配」，收起不占位
- *   5. 账户页积分卡片：余额、USD 等值、最近 20 条流水、空状态
+ *   5. 账户页积分卡片：余额、最近 20 条流水、空状态（余额旁不再有 USD 等值，也没有固定美元费率）
  *   6. 管理后台：积分列 + 行内分配、分配成功刷新行余额 + toast、余额不足显示后端 detail
  *   7. 节点生成（全量后付费）：提交提示「生成后按实际用量扣费 · 预计约 X」/ 完成「已扣 X · 余额 Y」（可为负）/
  *      0 余额图片·文本·视频可提交且无「积分不足」/ 流式穿透 + 结算 / 失败「未产生扣费」
@@ -38,6 +41,8 @@ const BASE_OFF = process.env.NOVAI_BASE_OFF || ('http://127.0.0.1:' + PORT_OFF);
 const ADMIN = { username: 'admin', password: 'admin12345' };
 const MEMBER = { username: 'member', password: 'member-pass-123' };
 const VIEWPORT = { width: 1600, height: 1000 };
+/* V2 外壳改版后旧侧栏用例会先超时；置 1 可跳过画布/侧栏与管理后台，只跑账户页与空状态。 */
+const ACCOUNT_ONLY = process.env.CREDITS_E2E_ACCOUNT_ONLY === '1';
 
 const results = { base: BASE, baseOff: BASE_OFF, startedAt: new Date().toISOString(), checks: {}, metrics: {}, shots: {}, pageErrors: [] };
 let failed = 0;
@@ -121,6 +126,18 @@ function readText(page, selector) {
     }, selector);
 }
 
+/* 账户页余额旁已无 USD 等值、也没有固定美元费率：元素不存在时按「不存在」记录，不抛错。 */
+function readAccountUsdState(page) {
+    return page.evaluate(() => {
+        const pageText = document.body ? String(document.body.innerText || '') : '';
+        return {
+            count: document.querySelectorAll('#credits-usd').length,
+            hasApproxUsd: /≈\s*\$/.test(pageText),
+            hasFixedUsdRate: /[0-9]+\s*积分\s*=\s*\$\s*[0-9]/.test(pageText)
+        };
+    });
+}
+
 async function waitText(page, value, timeoutMs) {
     const deadline = Date.now() + (timeoutMs || 6000);
     while (Date.now() < deadline) {
@@ -197,6 +214,7 @@ async function shot(page, name) {
     const browser = await chromium.launch(executablePath ? { executablePath: executablePath } : {});
 
     try {
+        if (!ACCOUNT_ONLY) {
         /* ───────────────────────────────────────────── 1. 画布右上角胶囊 + popover + SSE */
         await resetMock(BASE);
         const hud = await loginContext(browser, MEMBER);
@@ -643,6 +661,7 @@ async function shot(page, name) {
         results.pageErrors.push(...shell.errors);
         check('V2 外壳无 JS 报错', shell.errors.length === 0, shell.errors.slice(0, 3));
         await shell.context.close();
+        }
 
         /* ───────────────────────────────────────────── 3. 账户页 */
         await resetMock(BASE);
@@ -651,10 +670,16 @@ async function shot(page, name) {
         await account.page.waitForTimeout(1200);
         const accountState = await account.page.evaluate(() => {
             const card = document.querySelector('#credits');
+            const cardText = card ? String(card.innerText || '') : '';
+            const pageText = document.body ? String(document.body.innerText || '') : '';
             return {
                 balance: document.querySelector('#credits-balance').textContent.trim(),
-                usd: document.querySelector('#credits-usd').textContent.trim(),
                 hint: document.querySelector('#credits-hint').textContent.trim(),
+                usdCount: document.querySelectorAll('#credits-usd').length,
+                hasApproxUsd: /≈\s*\$/.test(cardText),
+                pageHasApproxUsd: /≈\s*\$/.test(pageText),
+                hasFixedUsdRate: /[0-9]+\s*积分\s*=\s*\$\s*[0-9]/.test(cardText),
+                pageHasFixedUsdRate: /[0-9]+\s*积分\s*=\s*\$\s*[0-9]/.test(pageText),
                 rows: document.querySelectorAll('.credit-row').length,
                 firstRow: (document.querySelector('.credit-row') || {}).innerText || '',
                 cardVisible: Boolean(card) && card.getBoundingClientRect().height > 0,
@@ -666,7 +691,13 @@ async function shot(page, name) {
         results.metrics.account = accountState;
         check('账户页积分卡片可见', accountState.cardVisible);
         check('账户页余额 12.50', accountState.balance === '12.50', accountState.balance);
-        check('账户页 USD 等值 ≈ $1.25', accountState.usd === '≈ $1.25', accountState.usd);
+        check('账户页没有余额 USD 等值（无 #credits-usd / 无 ≈ $）',
+            accountState.usdCount === 0 && !accountState.hasApproxUsd && !accountState.pageHasApproxUsd,
+            { usdCount: accountState.usdCount, hasApproxUsd: accountState.hasApproxUsd, pageHasApproxUsd: accountState.pageHasApproxUsd });
+        check('账户页没有固定美元费率文案（如 1 积分 = $0.10）',
+            !accountState.hasFixedUsdRate && !accountState.pageHasFixedUsdRate,
+            { hasFixedUsdRate: accountState.hasFixedUsdRate, pageHasFixedUsdRate: accountState.pageHasFixedUsdRate });
+        check('账户页保留管理员分配说明', accountState.hint.indexOf('由管理员分配') >= 0, accountState.hint);
         check('账户页流水 20 条上限（此例 8 条）', accountState.rows === 8, accountState.rows);
         check('账户页流水显示 2 位小数金额（−0.01 / +0.02）',
             accountState.amounts.indexOf('−0.01') >= 0 && accountState.amounts.indexOf('+0.02') >= 0, accountState.amounts);
@@ -679,7 +710,9 @@ async function shot(page, name) {
         });
         await account.page.waitForTimeout(600);
         check('账户页余额随 SSE 更新且保留 2 位（97.49）', (await readText(account.page, '#credits-balance')) === '97.49', await readText(account.page, '#credits-balance'));
-        check('账户页 USD 等值跟着 97.49（≈ $9.75）', (await readText(account.page, '#credits-usd')) === '≈ $9.75', await readText(account.page, '#credits-usd'));
+        const usdAfterSse = await readAccountUsdState(account.page);
+        check('账户页没有余额 USD 等值（97.49 时仍无 ≈ $）', usdAfterSse.count === 0 && !usdAfterSse.hasApproxUsd, usdAfterSse);
+        check('账户页 97.49 时仍无固定美元费率', !usdAfterSse.hasFixedUsdRate, usdAfterSse);
         await shot(account.page, '04b-account-credits-decimals');
         await fetch(BASE + '/__mock/balance', {
             method: 'POST',
@@ -687,10 +720,11 @@ async function shot(page, name) {
             body: JSON.stringify({ userId: 2, balance: 0.09 })
         });
         await account.page.waitForTimeout(600);
-        check('账户页余额显示 2 位小数（0.09 / ≈ $0.01）',
+        const usdAtSmall = await readAccountUsdState(account.page);
+        check('账户页余额显示 2 位小数（0.09，无 ≈ $、无固定美元费率）',
             (await readText(account.page, '#credits-balance')) === '0.09' &&
-            (await readText(account.page, '#credits-usd')) === '≈ $0.01',
-            { balance: await readText(account.page, '#credits-balance'), usd: await readText(account.page, '#credits-usd') });
+            usdAtSmall.count === 0 && !usdAtSmall.hasApproxUsd && !usdAtSmall.hasFixedUsdRate,
+            { balance: await readText(account.page, '#credits-balance'), usd: usdAtSmall });
         await shot(account.page, '04c-account-precision');
         await fetch(BASE + '/__mock/balance', {
             method: 'POST',
@@ -698,10 +732,11 @@ async function shot(page, name) {
             body: JSON.stringify({ userId: 2, balance: -0.09 })
         });
         await account.page.waitForTimeout(600);
-        check('账户页显示负余额（-0.09 / ≈ -$0.01）',
+        const usdAtNegative = await readAccountUsdState(account.page);
+        check('账户页显示负余额（-0.09，无 ≈ $、无固定美元费率）',
             (await readText(account.page, '#credits-balance')) === '-0.09' &&
-            (await readText(account.page, '#credits-usd')) === '≈ -$0.01',
-            { balance: await readText(account.page, '#credits-balance'), usd: await readText(account.page, '#credits-usd') });
+            usdAtNegative.count === 0 && !usdAtNegative.hasApproxUsd && !usdAtNegative.hasFixedUsdRate,
+            { balance: await readText(account.page, '#credits-balance'), usd: usdAtNegative });
         await shot(account.page, '04d-account-negative');
         results.pageErrors.push(...account.errors);
         check('账户页无 JS 报错', account.errors.length === 0, account.errors.slice(0, 3));
@@ -718,6 +753,7 @@ async function shot(page, name) {
         check('账户页空状态', emptyState.balance === '100.00' && emptyState.empty.indexOf('还没有积分记录') >= 0, emptyState);
         await empty.context.close();
 
+        if (!ACCOUNT_ONLY) {
         /* ───────────────────────────────────────────── 4. 管理后台分配 */
         await resetMock(BASE);
         const admin = await loginContext(browser, ADMIN);
@@ -843,6 +879,7 @@ async function shot(page, name) {
         results.pageErrors.push(...off.errors);
         check('auth-off 页面无 JS 报错', off.errors.length === 0, off.errors.slice(0, 3));
         await off.context.close();
+        }
     } catch (error) {
         failed += 1;
         results.fatal = String((error && error.stack) || error);

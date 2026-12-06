@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   computeCreditViewState,
-  formatApproxUsd,
   formatChargeTime,
   formatCredits,
   openShellLogin,
@@ -146,7 +145,6 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
           <div className={"cn-credit-bal" + (isPausedState ? " neg" : "")}>
             <b className="tnum">{formatCredits(account.balance)}</b>
             <span>积分</span>
-            {!isPausedState ? <em className="tnum">{formatApproxUsd(account.balance)}</em> : null}
           </div>
 
           {isLow ? (

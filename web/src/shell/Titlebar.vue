@@ -8,7 +8,7 @@ import { navigate, closeCanvas } from '../lib/bridge.js';
 import { pyApi, getGeneralSettings } from '../lib/env.js';
 import { cloud, loadCharges, loadCloud } from '../lib/cloud.js';
 import {
-    debtLineMessage, formatApproxUsd, formatCredits, isRefundedCharge, splitPauseHighlight,
+    debtLineMessage, formatCredits, isRefundedCharge, splitPauseHighlight,
 } from '../lib/cloudHelpers.js';
 
 // 2026-11 重做：侧栏下线，主导航放进标题栏正中（首页 / 画布 / 素材库 / 应用市场 / 我的）
@@ -62,7 +62,6 @@ const hasWarnDot = computed(() => {
 });
 const isNegative = computed(() => cloud.loggedIn && cloud.balance !== null && Number(cloud.balance) < 0);
 const balanceText = computed(() => (cloud.balance === null ? '—' : formatCredits(cloud.balance)));
-const usdText = computed(() => formatApproxUsd(cloud.balance, cloud.usdPerCredit));
 const monthUsedText = computed(() => formatCredits(cloud.monthUsedCredits || 0));
 const recentCharges = computed(() => (cloud.charges || []).slice(0, 2));
 
@@ -226,7 +225,6 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
                             <div class="tb-pop-bal">
                                 <b class="tb-pop-num mono" :class="{ neg: isNegative }">{{ balanceText }}</b>
                                 <span class="tb-pop-unit">积分</span>
-                                <em v-if="usdText" class="tb-pop-usd mono">{{ usdText }}</em>
                             </div>
                             <p class="tb-pop-sub">本月已用 {{ monthUsedText }} 积分</p>
 
@@ -303,7 +301,6 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 .tb-pop-num { font: 600 28px/32px var(--font-mono); letter-spacing: -0.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
 .tb-pop-num.neg { color: var(--ink); }
 .tb-pop-unit { font: 500 12px/16px var(--font-sans); color: var(--ink-3); }
-.tb-pop-usd { font: 400 12px/16px var(--font-mono); font-style: normal; color: var(--ink-4); font-variant-numeric: tabular-nums; }
 .tb-pop-sub { margin: -4px 0 2px; font: 400 12px/16px var(--font-sans); color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .tb-pop-guest { margin: 2px 0 4px; font: 400 13px/20px var(--font-sans); color: var(--ink-2); }
 .tb-pop-list { list-style: none; margin: 2px 0 4px; padding: 0; display: flex; flex-direction: column; gap: 6px; }

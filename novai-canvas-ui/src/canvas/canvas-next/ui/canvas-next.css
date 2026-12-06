@@ -261,7 +261,6 @@
 .cn-root .cn-credit-bal b{font:600 30px/1 var(--mono);letter-spacing:-.03em;color:var(--fg);font-variant-numeric:tabular-nums}
 .cn-root .cn-credit-bal.neg b{color:var(--fg)}
 .cn-root .cn-credit-bal span{font:400 12px/1 var(--font);color:var(--fg3)}
-.cn-root .cn-credit-bal em{margin-left:auto;font:400 12px/1 var(--mono);font-style:normal;color:var(--fg3);font-variant-numeric:tabular-nums}
 .cn-root .cn-credit-low{margin-top:9px;font:400 12px/1.5 var(--font);color:var(--fg2)}
 .cn-root .cn-credit-used{margin-top:10px;font:400 11.5px/1 var(--font);color:var(--fg3)}
 .cn-root .cn-credit-list{margin-top:14px;display:flex;flex-direction:column;gap:9px}
