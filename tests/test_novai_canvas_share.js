@@ -31,7 +31,7 @@ function loadTs(entry) {
 }
 
 function testShareDoc() {
-    const { parseShareToken, parseShareLink, isRemoteShareUrl, previewDocOf, permissionLabel, shareErrorMessage } = loadTs('novai-canvas-ui/src/canvas/canvas-next/ui/shareDoc.ts');
+    const { parseShareToken, parseShareLink, isRemoteShareUrl, previewDocOf, permissionLabel, shareErrorMessage, shareRequestError } = loadTs('novai-canvas-ui/src/canvas/canvas-next/ui/shareDoc.ts');
 
     const token = 'qQo0CAug0xD9Rf76R2uoBQAblLVIoVH1794018389419';
     assert.equal(parseShareToken('http://192.168.1.8:3000/static/canvas.html?share=' + token), token);
@@ -59,6 +59,17 @@ function testShareDoc() {
     assert.ok(shareErrorMessage(504, '').includes('超时'));
     assert.ok(shareErrorMessage(502, '').includes('局域网'));
     assert.ok(shareErrorMessage(502, '对方离线').includes('对方离线'));
+
+    // 分享设置（生成 / 撤销 / 替换）失败：服务端 detail 优先，其次中文兜底，且都带「重试」语义
+    assert.equal(shareRequestError(500, '网关限流'), '网关限流');
+    assert.ok(shareRequestError(500, '').includes('稍后重试'));
+    assert.ok(shareRequestError(0, '').includes('检查网络'));
+    assert.ok(shareRequestError(401, '').includes('登录状态已过期'));
+    assert.ok(shareRequestError(403, '').includes('没有权限'));
+    assert.ok(shareRequestError(404, '').includes('刷新后再试'));
+    assert.ok(shareRequestError(429, '').includes('太频繁'));
+    assert.ok(shareRequestError(400, '').includes('重试'));
+    assert.ok(shareRequestError(502, '').includes('稍后重试'));
 
     // T53：完整 URL / ?share= / /api/canvas-share/<token> / 裸 token 三种输入
     const local = '192.168.1.5:3000';
@@ -139,6 +150,141 @@ function testShareDoc() {
 
     assert.deepEqual(previewDocOf(null), { nodes: [], edges: [] });
     console.log('[share-doc] 纯函数用例通过');
+}
+
+function testSharePending() {
+    const {
+        accountKeyOf, pendingStorageKey, readPendingRevokes, writePendingRevokes,
+        pendingEntryOf, recordPendingRevoke, revokeOutcome, applyRevokeOutcome,
+        revokeFailureText, pendingStatusLabel, responseDetail, pendingHasRoom, MAX_PENDING_REVOKES,
+        isDefiniteCreateFailure, createAttemptStorageKey, createAttemptResolved,
+        readPendingCreateAttempt, writePendingCreateAttempt,
+    } = loadTs('novai-canvas-ui/src/canvas/canvas-next/ui/sharePending.ts');
+
+    assert.equal(accountKeyOf({ logged_in: true, email: ' A@Test.com ', user: { id: 7 } }), 'email:a@test.com');
+    assert.equal(accountKeyOf({ logged_in: true, user: { id: 7 } }), 'id:7');
+    assert.equal(accountKeyOf({ logged_in: false, email: 'a@test.com' }), '');
+    assert.equal(accountKeyOf(null), '');
+    assert.equal(accountKeyOf('x'), '');
+
+    const storage = (() => {
+        const map = new Map();
+        return {
+            getItem: (key) => (map.has(key) ? map.get(key) : null),
+            setItem: (key, value) => { map.set(key, String(value)); },
+            removeItem: (key) => { map.delete(key); },
+            keys: () => Array.from(map.keys()),
+        };
+    })();
+    const canvas = 'share-e2e';
+    const keyA = pendingStorageKey('email:a@test.com', canvas);
+    const keyB = pendingStorageKey('email:b@test.com', canvas);
+    assert.ok(keyA.includes('email%3Aa%40test.com') && keyA.endsWith(':' + canvas), keyA);
+    assert.notEqual(keyA, keyB, '不同账号的待撤销记录必须分开存');
+
+    const token = 'a'.repeat(32);
+    const second = 'b'.repeat(32);
+    const first = pendingEntryOf({ token, url: 'https://api.novai.club/s/' + token }, 0, '', 1000);
+    assert.equal(first.recorded_at, 1000);
+    let list = recordPendingRevoke([], first);
+    list = recordPendingRevoke(list, pendingEntryOf({ token, url: first.url }, 404, 'not_found', 5000));
+    assert.equal(list.length, 1, '同一令牌只留一条');
+    assert.equal(list[0].recorded_at, 1000, '保留第一次记录时间');
+    assert.equal(list[0].last_status, 404);
+
+    writePendingRevokes(storage, 'email:a@test.com', canvas, list);
+    assert.equal(storage.keys().length, 1);
+    const restored = readPendingRevokes(storage, 'email:a@test.com', canvas);
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].token, token);
+    assert.equal(restored[0].last_status, 404);
+    assert.deepEqual(readPendingRevokes(storage, 'email:b@test.com', canvas), [], '切账号不能读到别人的待撤销记录');
+
+    // 坏数据 / 坏条目不能把面板带崩
+    storage.setItem(keyA, '{oops');
+    assert.deepEqual(readPendingRevokes(storage, 'email:a@test.com', canvas), []);
+    storage.setItem(keyA, JSON.stringify({ v: 1, items: [{ token: 'short', url: 'x' }, first, { token: second, url: 'https://x/' + second }] }));
+    const cleaned = readPendingRevokes(storage, 'email:a@test.com', canvas);
+    assert.equal(cleaned.length, 2, '无效令牌丢弃，有效条目保留');
+
+    // 上限 20：读盘不静默丢记录；满额时拒绝新增（已有令牌可以更新）
+    assert.equal(MAX_PENDING_REVOKES, 20);
+    const full = Array.from({ length: 20 }, (_, i) => pendingEntryOf({ token: String(i).padStart(16, '0'), url: 'https://x/' + i }));
+    assert.equal(pendingHasRoom(full, 'new-token-000000'), false);
+    assert.equal(pendingHasRoom(full, full[0].token), true);
+    const extra = pendingEntryOf({ token: 'new-token-000000', url: 'https://x/new' });
+    const refused = recordPendingRevoke(full, extra);
+    assert.equal(refused.length, 20, '满额时不能为了新增丢旧记录');
+    assert.ok(refused.every((item) => item.token !== extra.token));
+    const updated = recordPendingRevoke(full, { ...full[0], last_status: 404, last_detail: 'not_found' });
+    assert.equal(updated.length, 20);
+    assert.equal(updated[0].last_status, 404);
+
+    // 旧数据若超过 20 条，读出来也要全部保留，交给面板可见处理
+    const many = Array.from({ length: 25 }, (_, i) => pendingEntryOf({ token: String(i).padStart(16, '0'), url: 'https://x/' + i }));
+    writePendingRevokes(storage, 'email:a@test.com', canvas, many);
+    assert.equal(readPendingRevokes(storage, 'email:a@test.com', canvas).length, 25);
+
+    writePendingRevokes(storage, 'email:a@test.com', canvas, []);
+    assert.deepEqual(readPendingRevokes(storage, 'email:a@test.com', canvas), []);
+    assert.equal(storage.keys().length, 0, '清空后移除存储键');
+
+    // 写入结果必须可判定：没存储 / 写入抛错时不能假装已持久化
+    assert.equal(writePendingRevokes(storage, 'email:a@test.com', canvas, [first]), true);
+    writePendingRevokes(storage, 'email:a@test.com', canvas, []);
+    const brokenStorage = {
+        getItem: () => { throw new Error('blocked'); },
+        setItem: () => { throw new Error('blocked'); },
+        removeItem: () => { throw new Error('blocked'); },
+    };
+    assert.equal(writePendingRevokes(brokenStorage, 'email:a@test.com', canvas, [first]), false);
+    assert.equal(writePendingRevokes(null, 'email:a@test.com', canvas, [first]), false);
+
+    // 创建核对标记：按账号隔离、可恢复、可清除
+    const marker = { before_token: token, started_at: 1234567890 };
+    assert.notEqual(createAttemptStorageKey('email:a@test.com', canvas), createAttemptStorageKey('email:b@test.com', canvas));
+    assert.equal(writePendingCreateAttempt(storage, 'email:a@test.com', canvas, marker), true);
+    assert.deepEqual(readPendingCreateAttempt(storage, 'email:a@test.com', canvas), marker);
+    assert.equal(readPendingCreateAttempt(storage, 'email:b@test.com', canvas), null);
+    assert.equal(readPendingCreateAttempt(brokenStorage, 'email:a@test.com', canvas), null);
+    assert.equal(writePendingCreateAttempt(brokenStorage, 'email:a@test.com', canvas, marker), false);
+    assert.equal(writePendingCreateAttempt(null, 'email:a@test.com', canvas, marker), false);
+    writePendingCreateAttempt(storage, 'email:a@test.com', canvas, null);
+    assert.equal(readPendingCreateAttempt(storage, 'email:a@test.com', canvas), null);
+
+    // 旧映射（等于 before_token）不能算创建已被证实；新令牌/首次创建有当前令牌才算
+    assert.equal(createAttemptResolved(marker, token), false);
+    assert.equal(createAttemptResolved(marker, second), true);
+    assert.equal(createAttemptResolved({ before_token: '', started_at: 1 }, second), true);
+    assert.equal(createAttemptResolved({ before_token: '', started_at: 1 }, ''), false);
+    assert.equal(createAttemptResolved(marker, ''), false);
+
+    // 只有参数/鉴权/权限等明确失败能证明「没创建」；代理 5xx / 408 / 425 一律当结果未知
+    for (const status of [400, 401, 403, 404, 409, 413, 422, 429]) {
+        assert.equal(isDefiniteCreateFailure(status), true, '应明确失败：' + status);
+    }
+    for (const status of [0, 408, 425, 500, 502, 503, 504, 499]) {
+        assert.equal(isDefiniteCreateFailure(status), false, '应结果未知：' + status);
+    }
+
+    // 只有明确 2xx 才算撤销成功；404 / 403 / 断网都必须保留
+    assert.equal(revokeOutcome(true, 200).kind, 'revoked');
+    assert.equal(revokeOutcome(false, 404).kind, 'kept');
+    assert.equal(revokeOutcome(false, 403).kind, 'kept');
+    assert.equal(revokeOutcome(false, 0).kind, 'kept');
+    const kept404 = applyRevokeOutcome([first], token, revokeOutcome(false, 404, '分享不存在或已撤销'));
+    assert.equal(kept404.length, 1, '404 不能清除待撤销状态');
+    assert.equal(kept404[0].last_status, 404);
+    assert.equal(applyRevokeOutcome([first], token, revokeOutcome(true, 200)).length, 0);
+    assert.ok(revokeFailureText(404, '').includes('无法确认'));
+    assert.ok(revokeFailureText(403, '').includes('作者'));
+    assert.ok(revokeFailureText(0, '').includes('无法确认'));
+    assert.equal(pendingStatusLabel(404), '无法确认');
+    assert.equal(pendingStatusLabel(403), '无权撤销');
+    assert.equal(pendingStatusLabel(0), '未确认');
+    assert.equal(responseDetail({ detail: '网关限流' }), '网关限流');
+    assert.equal(responseDetail({ detail: { code: 1 } }), '');
+    console.log('[share-pending] 待撤销持久化 / 404 语义用例通过');
 }
 
 function testShareMedia() {
@@ -223,6 +369,7 @@ function testBackend() {
 }
 
 testShareDoc();
+testSharePending();
 testShareMedia();
 testBackend();
 console.log('[share] T49 分享测试全部通过');

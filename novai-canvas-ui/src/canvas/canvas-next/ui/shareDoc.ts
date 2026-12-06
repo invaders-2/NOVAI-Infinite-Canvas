@@ -251,6 +251,22 @@ export function previewDocOf(doc: CanvasDoc | null | undefined): { nodes: Previe
   return { nodes, edges };
 }
 
+/**
+ * 分享设置（生成 / 撤销 / 替换）请求失败的中文原因：服务端 detail 优先，其次按状态码；
+ * 文案一律是可重试的，调用方再补「旧链接是否仍然可用」这类后果。
+ */
+export function shareRequestError(status: number, detail?: string): string {
+  const text = String(detail || "").trim();
+  if (status === 0) return "连不上 NOVAI 服务，检查网络后重试";
+  if (status === 401) return text || "登录状态已过期，重新登录后再试";
+  if (status === 403) return text || "没有权限执行这个操作";
+  if (status === 404) return text || "这条分享已经不存在，刷新后再试";
+  if (status === 409) return text || "分享状态刚刚变过，刷新后再试";
+  if (status === 429) return "操作太频繁，等几秒再试";
+  if (status >= 400 && status < 500) return text || "请求没有被接受，检查后重试";
+  return text || "服务器暂时出了点问题，稍后重试";
+}
+
 /** 分享页/克隆前的错误文案：400 格式 / 401 口令 / 403 权限 / 404 撤销 / 410 过期 / 502 离线。 */
 export function shareErrorMessage(status: number, detail?: string): string {
   const text = String(detail || "").trim();
