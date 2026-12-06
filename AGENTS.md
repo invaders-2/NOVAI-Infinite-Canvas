@@ -63,6 +63,7 @@ AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山
 - **发版素材走固定管线**：更新说明写根 `update-notes.json`（changes 每项可带 media）→ `python3 tools/sync_update_notes.py` 生成 `static/update-notes.json` → 上传三源。占位动图用 `python3 tools/make_update_placeholder_gif.py <版本>`。素材规范与上传步骤见 `README.md`「更新说明与素材（发版流程）」。
 - **改完更新链路必须跑**：`cd desktop && npm run test:update`，以及 `node --test tests/test_desktop_{update_bridge,win_update,mac_updater}.js`。这三个回归测试断言的就是新流程，产品行为改了要同步改断言，**不许删断言换绿灯**。
 - 设计依据与验收记录见 `_verification-update-flow/evidence.md`；这条链路还没做过真机安装包升级实测（2026-11 当时的遗留项），发版前必须补一次真机升级验证。
+- **发版固定流程**（升版 → 推送分支 + 云端三端打包 → 正式 v 标签发布 → 更新网关同步收尾，含本次 2.0.24 的经验）只维护在 [`docs/RELEASE_CLIENT.md`](docs/RELEASE_CLIENT.md)，本文件不重复。推送、发版、生产同步分别需要 Boss 授权。
 
 ## 文档（按需读，不要预先全读）
 
