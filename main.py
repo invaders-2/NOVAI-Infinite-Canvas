@@ -57,7 +57,7 @@ import httpx
 import ssl
 from PIL import Image, ImageOps, ImageStat
 from io import BytesIO
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Header, Request
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -1336,19 +1336,10 @@ refresh_network_settings()
 # 本机 loopback（桌面版 / Chrome 扩展 / PS 面板）永远放行；局域网来源必须带口令。
 # 口令存 data/security.json（0600）；可用 NOVAI_LAN_TOKEN 覆盖，NOVAI_LAN_AUTH=0 整体关闭。
 SECURITY_FILE = os.path.join(DATA_DIR, "security.json")
-LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+# 回环判定只留一份（server/local_host.py）：鉴权、云账号隔离、机器级动作共用同一口径。
+from server.local_host import LOOPBACK_HOSTS, is_loopback_host, is_remote_caller  # noqa: E402
 _lan_token_cache: Optional[str] = None
 LAN_COOKIE_NAME = "novai_lan_token"
-
-
-def is_loopback_host(host) -> bool:
-    """客户端是否来自本机回环（含 TestClient）。空值按非回环处理。"""
-    value = str(host or "").strip().lower()
-    if not value:
-        return False
-    if value in LOOPBACK_HOSTS:
-        return True
-    return value.startswith("127.")
 
 
 def lan_auth_enabled() -> bool:
@@ -2420,10 +2411,18 @@ def read_api_env_value(key: str) -> str:
         return ""
     return ""
 
+def _block_host_cloud_credentials() -> None:
+    """非本机调用者不得动用宿主云令牌：生成链路的统一闸口（口径见 server/cloud/isolation.py）。"""
+    from server.cloud import isolation as cloud_isolation
+    cloud_isolation.require_host_credentials()
+
+
 def provider_env_key_value(provider_id: str) -> str:
     provider_id = str(provider_id or "").strip().lower()
     # 内置的 NOVAI 积分平台没有 API Key：Key 就是云账号令牌（只在本机 DATA_DIR 里）
     if provider_id == cloud_account.CLOUD_PROVIDER_ID:
+        # 宿主云令牌 = 宿主账号：局域网来访者拿它生成等于花宿主的积分
+        _block_host_cloud_credentials()
         return cloud_account.token()
     env_key = provider_key_env(provider_id)
     key = os.getenv(env_key, "") or read_api_env_value(env_key)
@@ -2460,10 +2459,17 @@ def lovart_secret_key_value() -> str:
     return os.getenv(env_key, "") or read_api_env_value(env_key)
 
 def provider_has_usable_key(provider) -> bool:
-    """供应商是否配齐了可用密钥：Lovart 用 AK/SK，其余走 key_env 命名约定。"""
+    """供应商是否配齐了可用密钥：Lovart 用 AK/SK，其余走 key_env 命名约定。
+
+    只读探测（模型描述 / 可选平台列表）：非本机调用者问云平台时按「没有 Key」处理，
+    不在这里抛 403——真正的生成入口由 provider_env_key_value / get_api_provider 拒绝。
+    """
     if provider.get("id") == "lovart" or str(provider.get("protocol") or "").strip().lower() == "lovart":
         return bool(lovart_access_key_value()) and bool(lovart_secret_key_value())
-    return bool(provider_env_key_value(provider.get("id") or ""))
+    try:
+        return bool(provider_env_key_value(provider.get("id") or ""))
+    except _AuthError:
+        return False
 
 def volcengine_provider_api_key(explicit_key: str = "") -> str:
     explicit_key = str(explicit_key or "").strip()
@@ -3345,7 +3351,8 @@ def novai_cloud_model_lists() -> Dict[str, Any]:
 
     网关暂时取不到时退回原有口径（APIMart 清单 / 内置模型目录），不影响本地使用。
     """
-    token = cloud_account.token()
+    # 非本机调用者不借宿主令牌拉模型清单：清单不敏感，但不要用宿主的云身份去请求网关
+    token = "" if is_remote_caller() else cloud_account.token()
     if token and cloud_account.is_credits_mode():
         cache = _CLOUD_MODELS_CACHE
         data = cache.get("data")
@@ -3459,10 +3466,13 @@ def get_primary_provider_id(providers=None):
 
 def get_api_provider(provider_id="comfly"):
     target = (provider_id or "").strip().lower()
-    # 积分模式：生成/对话/助手的模型调用全部走网关（本机 CLI 协议用自己的登录态，不强行改道）
+    # 积分模式：生成/对话/助手的模型调用全部走网关（本机 CLI 协议用自己的登录态，不强行改道）。
+    # 网关用的是宿主云令牌，非本机调用者一律拒绝（2026-12 审查：常规生成入口同样要隔离）。
     if cloud_account.is_credits_mode() and target not in ("codex", "gemini-cli"):
+        _block_host_cloud_credentials()
         return novai_cloud_provider()
     if target == cloud_account.CLOUD_PROVIDER_ID:
+        _block_host_cloud_credentials()
         return novai_cloud_provider()
     providers = load_api_providers()
     # P1-2：成员请求 target=apimart 时必须精确命中；平台缺失/禁用时 503，不能偷偷回落到 primary。
@@ -3482,6 +3492,7 @@ def get_api_provider(provider_id="comfly"):
 def get_api_provider_exact(provider_id: str):
     target = (provider_id or "").strip().lower()
     if target == cloud_account.CLOUD_PROVIDER_ID:
+        _block_host_cloud_credentials()
         return novai_cloud_provider()
     providers = load_api_providers()
     provider = next((p for p in providers if p["id"] == target), None)
@@ -3605,6 +3616,7 @@ from server import collab as _canvas_collab  # noqa: E402
 from server import asset_acl as _asset_acl  # noqa: E402
 from server import share_links as _share_links  # noqa: E402
 from server.auth import service as _auth_service  # noqa: E402
+from server.auth import middleware as _auth_middleware  # noqa: E402
 from server.auth import passwords as _share_passwords  # noqa: E402
 _set_auth_data_dir(DATA_DIR)
 _set_auth_static_dir(STATIC_DIR)
@@ -8431,6 +8443,9 @@ def api_headers(json_body=True, provider=None, model=""):
     if provider:
         if is_codex_provider(provider) or is_gemini_cli_provider(provider):
             raise HTTPException(status_code=400, detail="CLI 协议使用本机登录态，不需要 API Key。当前入口应走对应 CLI 专用通道。")
+        # 纵深防御：provider 可能不是经 get_api_provider 选出来的，这里再挡一次宿主云令牌
+        if str(provider.get("id") or "") == cloud_account.CLOUD_PROVIDER_ID:
+            _block_host_cloud_credentials()
         api_key = provider_env_key_value(provider["id"])
         provider_name = provider.get("name") or provider["id"]
         if not api_key:
@@ -27712,7 +27727,12 @@ async def api_providers(request: Request):
     presets = [p for p in public_registry_presets() if str((p or {}).get("id") or "") == MEMBER_PROVIDER_ID]
     return {"providers": providers, "registry_presets": presets}
 
-@app.put("/api/providers")
+def _require_settings_admin(request: Request) -> None:
+    """敏感设置接口的第二道检查（纵深防御）：口径见 server/auth/middleware.py。"""
+    _auth_middleware.require_settings_admin(request)
+
+
+@app.put("/api/providers", dependencies=[Depends(_require_settings_admin)])
 async def save_providers(payload: List[ApiProviderPayload]):
     providers = []
     env_updates = {}
@@ -27820,11 +27840,11 @@ def _protocol_update_visible_providers(request: Request):
         return providers
     return [p for p in providers if str(p.get("id") or "") == MEMBER_PROVIDER_ID]
 
-@app.get("/api/providers/protocol-updates")
+@app.get("/api/providers/protocol-updates", dependencies=[Depends(_require_settings_admin)])
 async def get_provider_protocol_updates(request: Request):
     return {"items": _protocol_updates.build_updates_view(_protocol_update_visible_providers(request))}
 
-@app.post("/api/providers/protocol-update/apply")
+@app.post("/api/providers/protocol-update/apply", dependencies=[Depends(_require_settings_admin)])
 async def apply_provider_protocol_update(payload: ProtocolUpdateApplyPayload, request: Request):
     """把某平台的更新包增量合并进 data/api_providers.json：只加模型/按需覆盖协议字段，不删不改 Key 与自定义名。"""
     provider_id = str(payload.provider_id or "").strip().lower()
@@ -27870,7 +27890,7 @@ async def apply_provider_protocol_update(payload: ProtocolUpdateApplyPayload, re
 
 # --- ModelScope Token (从 env 读取，不再支持通过 UI 修改) ---
 
-@app.get("/api/config/token")
+@app.get("/api/config/token", dependencies=[Depends(_require_settings_admin)])
 async def get_global_token():
     # 优先读 env，回退到 global_config.json（兼容旧数据）
     saved_token = modelscope_api_key()
@@ -27895,7 +27915,7 @@ async def get_global_token():
 class OutputDirPayload(BaseModel):
     output_dir: str = ""
 
-@app.post("/api/pick-folder")
+@app.post("/api/pick-folder", dependencies=[Depends(_require_settings_admin)])
 async def api_pick_folder():
     """弹出原生文件夹选择对话框，返回所选路径。"""
     try:
@@ -27921,12 +27941,12 @@ def output_dir_setting() -> Dict[str, Any]:
         "is_custom": bool(custom and os.path.isdir(custom)),
     }
 
-@app.get("/api/settings/output-dir")
+@app.get("/api/settings/output-dir", dependencies=[Depends(_require_settings_admin)])
 async def api_get_output_dir():
     """返回当前自定义输出目录设置。空字符串表示使用默认路径。"""
     return output_dir_setting()
 
-@app.put("/api/settings/output-dir")
+@app.put("/api/settings/output-dir", dependencies=[Depends(_require_settings_admin)])
 async def api_set_output_dir(payload: OutputDirPayload):
     """设置自定义输出目录（仅影响生成的图片/视频）。空字符串恢复默认。"""
     new_dir = str(payload.output_dir or "").strip()
@@ -27960,13 +27980,13 @@ async def api_set_output_dir(payload: OutputDirPayload):
     return {"output_dir": expanded, "effective_output_dir": expanded, "message": "输出目录已更新，重启后生效"}
 
 
-@app.get("/api/settings/skill-scripts")
+@app.get("/api/settings/skill-scripts", dependencies=[Depends(_require_settings_admin)])
 async def api_get_skill_scripts():
     """是否禁止技能包脚本执行（默认允许；true 时 run_skill_script 一律拒绝）。"""
     return {"disabled": skill_scripts_disabled()}
 
 
-@app.put("/api/settings/skill-scripts")
+@app.put("/api/settings/skill-scripts", dependencies=[Depends(_require_settings_admin)])
 async def api_set_skill_scripts(data: Dict[str, Any]):
     """全局开关：禁止 / 允许运行技能脚本。只改设置文件，不改任何已装技能。"""
     cfg = load_settings()
@@ -27997,11 +28017,11 @@ def _network_settings_detail():
         "ssl_source": "env" if env_skip else ("user" if "skip_ssl_verify" in cfg else "default"),
     }
 
-@app.get("/api/settings/network")
+@app.get("/api/settings/network", dependencies=[Depends(_require_settings_admin)])
 async def api_get_network_settings():
     return _network_settings_detail()
 
-@app.put("/api/settings/network")
+@app.put("/api/settings/network", dependencies=[Depends(_require_settings_admin)])
 async def api_set_network_settings(payload: NetworkSettingsPayload):
     """设置页「网络」开关：走系统代理 / 跳过 SSL 校验。只改写 settings.json 的对应键，保存即生效。"""
     cfg = load_settings()
@@ -28014,13 +28034,13 @@ async def api_set_network_settings(payload: NetworkSettingsPayload):
     refresh_network_settings()
     return _network_settings_detail()
 
-@app.get("/api/settings/asr")
+@app.get("/api/settings/asr", dependencies=[Depends(_require_settings_admin)])
 async def api_get_asr_settings():
     """当前生效的语音转写平台/模型；source = env | user | config | none（表示生效值来自哪一层）。"""
     from server.integrations.video_sources import asr_settings_detail
     return asr_settings_detail()
 
-@app.put("/api/settings/asr")
+@app.put("/api/settings/asr", dependencies=[Depends(_require_settings_admin)])
 async def api_set_asr_settings(payload: AsrSettingsPayload):
     """设置视频口播转写用的平台与对话模型；两者都为空 = 关闭。只改写 settings.json 的 asr 键，其它键原样保留。"""
     from server.integrations.video_sources import asr_settings_detail
@@ -28161,13 +28181,13 @@ async def storage_settings_payload() -> Dict[str, Any]:
     }
 
 
-@app.get("/api/settings/storage")
+@app.get("/api/settings/storage", dependencies=[Depends(_require_settings_admin)])
 async def api_get_storage_settings():
     """存储用量与上限：预览缓存 / 画布版本 / 数据目录 / 输出目录。"""
     return await storage_settings_payload()
 
 
-@app.put("/api/settings/storage")
+@app.put("/api/settings/storage", dependencies=[Depends(_require_settings_admin)])
 async def api_set_storage_settings(request: Request):
     """更新存储上限：preview_limit_files / preview_limit_mb（0=该维度不清理）、canvas_version_limit（最小 1）。"""
     try:
@@ -28263,13 +28283,57 @@ def protocol_from_payload(payload):
     protocol = str(getattr(payload, "protocol", "") or "openai").strip().lower()
     return protocol if protocol in SUPPORTED_PROVIDER_PROTOCOLS else "openai"
 
+def normalized_service_url(value) -> str:
+    """请求地址归一化：scheme://host[:port]/path，忽略大小写、末尾斜杠与查询串。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        return ""
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return "%s://%s%s" % (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"))
+
+
+def saved_provider_base_url(provider_id: str) -> str:
+    """已保存平台配置里的请求地址；平台不存在或没配地址返回空串。"""
+    target = str(provider_id or "").strip().lower()
+    if not target:
+        return ""
+    try:
+        providers = load_api_providers()
+    except Exception:
+        return ""
+    for provider in providers:
+        if str((provider or {}).get("id") or "").strip().lower() == target:
+            return str(provider.get("base_url") or "").strip()
+    return ""
+
+
+def saved_key_bound_to(provider_id: str, base_url: str) -> bool:
+    """已保存的 Key 只许发往它自己配置的服务地址：payload 换了地址就不回落。
+
+    否则「测试连接」传一个自定义 base_url + 平台 id，就能把本机保存的 Key 送到任意主机。
+    """
+    saved = saved_provider_base_url(provider_id)
+    if not saved:
+        return False
+    return normalized_service_url(saved) == normalized_service_url(base_url)
+
+
 def api_key_from_payload(payload, protocol: str = ""):
     explicit = str(getattr(payload, "api_key", "") or "").strip()
     provider_id = str(getattr(payload, "provider_id", "") or "").strip().lower()
     protocol = str(protocol or protocol_from_payload(payload) or "").strip().lower()
     if explicit:
         return explicit
+    base_url = str(getattr(payload, "base_url", "") or "").strip()
     if provider_id:
+        # 目的地不是这个平台已配置的地址时，不回落已保存的 Key（凭据与地址绑定）
+        if base_url and not saved_key_bound_to(provider_id, base_url):
+            return ""
         if provider_id == "runninghub":
             value = os.getenv(runninghub_wallet_key_env(), "")
             if value:
@@ -28278,6 +28342,8 @@ def api_key_from_payload(payload, protocol: str = ""):
         if value:
             return value
     if protocol == "volcengine":
+        if base_url and not saved_key_bound_to("volcengine", base_url):
+            return ""
         return volcengine_provider_api_key("")
     return ""
 
@@ -28563,7 +28629,7 @@ def apply_provider_registry_model_defaults(base_url, grouped, ids):
     ids = sorted(set(ids))
     return grouped, ids
 
-@app.post("/api/providers/test-connection")
+@app.post("/api/providers/test-connection", dependencies=[Depends(_require_settings_admin)])
 async def test_provider_connection(payload: TestConnectionPayload):
     """测试请求地址是否可用：调上游 /v1/models。验证通过时同时把模型清单按类别返回，避免再调一次拉取接口。"""
     protocol = protocol_from_payload(payload)
@@ -28722,7 +28788,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
                 pass
         return {"ok": False, "status": 0, "message": (str(e) or f"连接上游失败（{type(e).__name__}），请检查请求地址与网络")[:300]}
 
-@app.post("/api/providers/probe-async")
+@app.post("/api/providers/probe-async", dependencies=[Depends(_require_settings_admin)])
 async def probe_async_endpoint(payload: TestConnectionPayload):
     """验证异步协议：用假 task_id 请求 GET /v1/tasks/{fake_id}。
     收到 400 Invalid task ID = 端点存在且 Key 有效；401/403 = Key 无效；404/连接失败 = 不支持异步端点。"""
@@ -28910,7 +28976,14 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
         raise HTTPException(status_code=400, detail="请先填写请求地址")
     if not re.match(r"^https?://", base_url):
         raise HTTPException(status_code=400, detail="请求地址必须以 http:// 或 https:// 开头")
-    api_key = volcengine_provider_api_key(api_key) if protocol == "volcengine" else (api_key or "").strip()
+    if protocol == "volcengine":
+        # 已保存的方舟 Key 只发给它自己配置的地址：换了地址就按「没填 Key」处理
+        explicit_key = str(api_key or "").strip()
+        api_key = explicit_key or (
+            volcengine_provider_api_key("") if saved_key_bound_to("volcengine", base_url) else ""
+        )
+    else:
+        api_key = str(api_key or "").strip()
     if not api_key:
         key_name = "方舟 API Key" if protocol == "volcengine" else "API Key"
         raise HTTPException(status_code=400, detail=f"请先填写或保存 {key_name}")
@@ -29016,14 +29089,14 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
         "message": f"找到 {len(ids)} 个模型（图像 {len(grouped['image'])} / 对话 {len(grouped['chat'])} / 视频 {len(grouped['video'])} / 音频 {len(grouped['audio'])}）{f'（{skipped_note}）' if skipped_note else ''}",
     }
 
-@app.post("/api/providers/fetch-models")
+@app.post("/api/providers/fetch-models", dependencies=[Depends(_require_settings_admin)])
 async def fetch_upstream_models_from_payload(payload: TestConnectionPayload):
     """按页面当前表单值拉取模型，支持新增平台未保存时直接使用临时 Base URL / Key。"""
     protocol = protocol_from_payload(payload)
     api_key = api_key_from_payload(payload, protocol)
     return await fetch_models_from_upstream(payload.base_url, api_key, protocol, payload.image_request_mode)
 
-@app.get("/api/providers/{provider_id}/fetch-models")
+@app.get("/api/providers/{provider_id}/fetch-models", dependencies=[Depends(_require_settings_admin)])
 async def fetch_upstream_models(provider_id: str):
     """从已保存的上游 OpenAI 兼容接口拉取 /v1/models 列表，按名称智能分类为 image/chat/video。"""
     provider = get_api_provider_exact(provider_id)
@@ -29046,7 +29119,7 @@ class LovartModePayload(BaseModel):
     lovart_access_key: str = ""
     lovart_secret_key: str = ""
 
-@app.post("/api/providers/lovart/mode")
+@app.post("/api/providers/lovart/mode", dependencies=[Depends(_require_settings_admin)])
 async def set_lovart_mode(payload: LovartModePayload):
     provider = lovart_provider_config()
     base_url = str(payload.base_url or "").strip().rstrip("/")
@@ -32477,6 +32550,9 @@ async def canvas_video(payload: CanvasVideoRequest, request: Request, async_mode
     # 先预扣再建任务：余额不足直接 402，不创建 task，不走异常删除路径。
     try:
         charge_provider = get_api_provider(payload.provider_id)
+    except _AuthError:
+        # 宿主云凭据拒绝要原样抛给调用方（403 host_only），不能当成「没有可用平台」吞掉
+        raise
     except Exception:
         charge_provider = None
     charge_model, charge_params, charge_estimate = video_model, None, None
@@ -34517,6 +34593,8 @@ async def canvas_analyze_media(payload: CanvasAnalyzeMediaRequest):
             else:
                 text, used_model = await caption_image_with_provider(
                     media_paths[0], prompt, provider_id, model, max_tokens=CANVAS_ANALYZE_MAX_TOKENS)
+        except _AuthError:
+            raise
         except HTTPException as exc:
             raise canvas_analyze_mapped_error(exc) from exc
         except Exception as exc:
@@ -40021,21 +40099,21 @@ def storage_location_rollback() -> Dict[str, Any]:
         "restart_required": True,
     }
 
-@app.get("/api/config/storage")
+@app.get("/api/config/storage", dependencies=[Depends(_require_settings_admin)])
 async def get_storage_path():
     return await asyncio.to_thread(storage_location_info)
 
-@app.post("/api/config/storage")
+@app.post("/api/config/storage", dependencies=[Depends(_require_settings_admin)])
 async def set_storage_path(data: dict):
     return await asyncio.to_thread(storage_location_move, data or {})
 
-@app.post("/api/config/storage/rollback")
+@app.post("/api/config/storage/rollback", dependencies=[Depends(_require_settings_admin)])
 async def rollback_storage_path():
     return await asyncio.to_thread(storage_location_rollback)
 
 # 老用户首次启动的一次性提示：回答「要不要把数据迁到安装目录」（keep / migrate）。
 # 回答写进稳定配置，迁移失败不写 → 下次启动还能再问。
-@app.post("/api/config/storage/install-offer")
+@app.post("/api/config/storage/install-offer", dependencies=[Depends(_require_settings_admin)])
 async def answer_storage_install_offer(data: dict):
     return await asyncio.to_thread(storage_install_offer_answer, data or {})
 

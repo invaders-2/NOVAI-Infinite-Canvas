@@ -29,16 +29,17 @@ import os
 import tempfile
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, File, UploadFile
+from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server.cloud.isolation import require_host_owner
 from server.cloud.routes import drop_session
 
-router = APIRouter(prefix="/api/cloud")
+router = APIRouter(prefix="/api/cloud", dependencies=[Depends(require_host_owner)])
 MSG_LOGIN_REQUIRED = "请先登录 NOVAI 账号"
 MAX_MEDIA_BYTES = 1024 * 1024 * 1024
 MEDIA_ALLOWED_EXACT = ("video/mp4", "video/webm", "application/pdf", "text/plain",

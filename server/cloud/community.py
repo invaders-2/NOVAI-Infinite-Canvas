@@ -41,17 +41,18 @@ import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server.cloud.isolation import require_host_owner
 from server.cloud.routes import drop_session
 from server.community import packager, store, transport
 from server.community.restore import clone_canvas, clone_prompt, clone_skill
 
-router = APIRouter(prefix="/api/cloud/community")
+router = APIRouter(prefix="/api/cloud/community", dependencies=[Depends(require_host_owner)])
 
 ITEM_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 # 别人的包不可全信：解压后最多 1GB / 5000 个文件，防压缩炸弹把用户磁盘写满
