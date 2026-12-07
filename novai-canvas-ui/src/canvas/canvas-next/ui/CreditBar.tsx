@@ -2,7 +2,7 @@
  * 画布右上角 NOVAI 积分入口与磨砂浮层（对标 design/canvas.html）。
  * 6 种状态：normal / low / arrears / dispute / guest / byok。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   computeCreditViewState,
@@ -38,11 +38,43 @@ function renderPauseHighlight(text: string) {
   ));
 }
 
+/** 弹窗紧贴积分按钮下方 8px、右缘对齐，并夹在视口左右安全边距内（窗口过窄或按钮靠左时不越界）。 */
+export function computeCreditPopPos(anchorRect: { right: number; bottom: number }, popWidth: number, viewportWidth: number): { top: number; left: number } {
+  const top = Math.round(anchorRect.bottom + 8);
+  const left = Math.round(Math.max(12, Math.min(anchorRect.right - popWidth, viewportWidth - popWidth - 12)));
+  return { top, left };
+}
+
 export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
   const { account, activeQuote } = useCloudAccount();
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
+
+  const syncPos = useCallback(() => {
+    const btn = btnRef.current;
+    if (!btn) return;
+    const width = popRef.current?.offsetWidth || 300;
+    setPos(computeCreditPopPos(btn.getBoundingClientRect(), width, window.innerWidth));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    syncPos();
+    window.addEventListener("resize", syncPos);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncPos) : null;
+    if (observer) {
+      const stage = document.getElementById("stage");
+      if (stage) observer.observe(stage);
+      const rail = btnRef.current?.closest("#tr");
+      if (rail) observer.observe(rail);
+    }
+    return () => {
+      window.removeEventListener("resize", syncPos);
+      observer?.disconnect();
+    };
+  }, [open, syncPos]);
 
   const viewState = computeCreditViewState(account, activeQuote);
   const isGuest = viewState === "guest";
@@ -109,6 +141,7 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
       role="dialog"
       aria-label="NOVAI 积分"
       aria-hidden={!open}
+      style={pos ? { top: pos.top, left: pos.left, right: "auto" } : undefined}
     >
       <h3>NOVAI 积分</h3>
 
