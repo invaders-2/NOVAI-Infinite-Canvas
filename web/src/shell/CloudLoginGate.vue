@@ -4,7 +4,8 @@ import NvIcon from '../components/NvIcon.vue';
 import NvLogo from '../components/NvLogo.vue';
 import { cloud, confirmPasswordReset, loadCloud, passwordLogin, requestPasswordReset, resetCloudFlow, sendCode, verifyCode } from '../lib/cloud.js';
 import { dismissByokGate } from '../lib/cloudHelpers.js';
-import { closeCloudLogin, toast } from '../lib/store.js';
+import { pyApi, getGeneralSettings } from '../lib/env.js';
+import { closeCloudLogin, state, toast } from '../lib/store.js';
 import { TERMS } from '../lib/terms.js';
 
 const step = ref('welcome'); // 'welcome' | 'form' | 'code' | 'done' | 'password' | 'reset'
@@ -39,6 +40,8 @@ const passwordInput = ref(null);
 const resetEmailInput = ref(null);
 const resetCodeInput = ref(null);
 
+/* 发验证码 / 重置密码 / 输入验证码三步才有邮件验证码，页脚提醒只在这三步出现 */
+const hintStep = computed(() => step.value === 'form' || step.value === 'reset' || step.value === 'code');
 const resendLabel = computed(() => (cloud.cooldown > 0 ? '重新发送 ' + cloud.cooldown + ' 秒' : '重新发送'));
 const resetLabel = computed(() => (cloud.resetCooldown > 0 ? '重新发送 ' + cloud.resetCooldown + ' 秒' : '发送重置码'));
 
@@ -134,6 +137,34 @@ function go(nextStep) {
             if (target) target.focus();
         }
     });
+}
+
+/* 登录闸门盖住整屏（fixed + z-index 2500），标题栏的窗口按钮被它挡住，这里自己补一套：
+   拖动条 / 最小化 / 最大化 / 关闭，逻辑与 Titlebar.vue 一致，只是选择器和红绿灯区域按本组件调整 */
+const winKind = computed(() => state.desktop === 'windows' ? 'windows' : state.desktop === 'mac' ? 'mac' : 'web');
+
+function call(name, ...args) { const a = pyApi(); if (a && typeof a[name] === 'function') { try { a[name](...args); } catch (e) {} } }
+function closeWindow() {
+    const a = pyApi(); if (!a) return;
+    // 关窗行为跟随「通用 · 关闭时最小化到托盘」
+    if (getGeneralSettings().closeToTray !== false) call('close'); else call('quit_app');
+}
+// pywebview 下 -webkit-app-region 不生效：mousedown 走原生桥拖窗口
+function dragStart(e) {
+    if (e.button !== 0) return;
+    if (e.target.closest('button, .clg-win')) return;
+    // macOS 红绿灯区域留给原生按钮（系统画在页面之上）
+    if (state.desktop === 'mac' && e.clientX >= 1 && e.clientX <= 68 && e.clientY >= 12 && e.clientY <= 40) return;
+    const a = pyApi();
+    if (a && typeof a.start_window_drag === 'function') {
+        e.preventDefault();
+        try { a.start_window_drag(); } catch (err) {}
+        // Electron 主进程靠定时器跟随光标，必须 mouseup 收尾，否则松手后窗口还会继续跟
+        if (typeof a.end_window_drag === 'function') {
+            const stop = () => { window.removeEventListener('mouseup', stop); try { a.end_window_drag(); } catch (err) {} };
+            window.addEventListener('mouseup', stop);
+        }
+    }
 }
 
 function continueByok() {
@@ -302,6 +333,13 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="clg" role="dialog" aria-modal="true" aria-label="登录 NOVAI">
+        <!-- 闸门整屏盖住标题栏，所以自绘一条 44px 拖动条（低于 48px 上内边距，不压表单）；mac 红绿灯由系统画 -->
+        <div v-if="winKind !== 'web'" class="clg-drag" @mousedown="dragStart" aria-hidden="true"></div>
+        <div v-if="winKind === 'windows'" class="clg-win">
+            <button type="button" class="clg-win-btn" title="最小化" aria-label="最小化" @click="call('minimize')"><NvIcon name="winmin" /></button>
+            <button type="button" class="clg-win-btn" title="最大化" aria-label="最大化" @click="call('maximize')"><NvIcon name="winmax" /></button>
+            <button type="button" class="clg-win-btn close" title="关闭" aria-label="关闭" @click="closeWindow"><NvIcon name="x" /></button>
+        </div>
         <main class="clg-stage">
             <!-- Step 1: Welcome -->
             <section class="clg-panel clg-welcome" :class="{ on: step === 'welcome' }" :aria-hidden="step !== 'welcome'">
@@ -434,6 +472,9 @@ onBeforeUnmount(() => {
             </section>
         </main>
 
+        <!-- 验证码 / 重置密码三步共用的页脚提醒：单独一行，绝对定位贴底，不参与面板居中布局 -->
+        <p v-if="hintStep" class="clg-hint">如未收到，请检查垃圾邮件箱</p>
+
         <!-- 站内读条款：从勾选行点条款名打开；Esc / 点遮罩 / 右上关闭都关 -->
         <div v-if="termKey" class="clg-term" :class="{ on: termOpen }">
             <div class="clg-term-scrim" @click="closeTerm"></div>
@@ -475,6 +516,16 @@ onBeforeUnmount(() => {
     position: relative; width: 100%; max-width: 400px; min-height: 360px;
     display: grid; place-items: center;
 }
+
+/* 标题栏被闸门盖住，这里自绘拖动条与 Windows 窗口按钮（44px < 48px 上内边距，永不压到控件） */
+.clg-drag { position: absolute; top: 0; left: 0; right: 0; height: 44px; z-index: 1; -webkit-app-region: drag; }
+.clg-win { position: absolute; top: 7px; right: 10px; z-index: 2; display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
+.clg-win-btn { position: relative; width: 30px; height: 30px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-3); display: flex; align-items: center; justify-content: center; cursor: pointer;
+    transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), transform var(--duration-instant); }
+.clg-win-btn :deep(.nv-i) { width: 15px; height: 15px; }
+.clg-win-btn:hover { background: var(--fill-1); color: var(--ink); }
+.clg-win-btn:active { transform: scale(.94); }
+.clg-win-btn.close:hover { background: var(--danger); color: #fff; }
 .clg-panel {
     grid-area: 1 / 1; width: 100%;
     display: flex; flex-direction: column; align-items: center; text-align: center;
@@ -651,6 +702,13 @@ onBeforeUnmount(() => {
 }
 .clg-resend button:hover:not(:disabled) { color: var(--ink); }
 .clg-resend button:disabled { color: var(--ink-4); cursor: default; }
+
+.clg-hint {
+    position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%);
+    margin: 0;
+    font: 400 12px/1.5 var(--font-sans);
+    color: var(--ink-4);
+}
 
 .clg-check {
     width: 44px; height: 44px; border-radius: 50%;
