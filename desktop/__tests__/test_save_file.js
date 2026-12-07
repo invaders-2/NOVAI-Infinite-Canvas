@@ -5,15 +5,21 @@
  *   node desktop/__tests__/test_save_file.js
  *
  * 覆盖：按真实媒体类型生成 filters（视频/音频/图片优先，其它只给全部文件）、
- *       保存面板追加后缀后的路径纠正、mp3/png 这类正常文件名不被误伤。
+ *       保存面板追加后缀后的路径纠正、mp3/png 这类正常文件名不被误伤；
+ *       Windows 下载落盘的文件名净化（非法字符/末尾点号空格/保留设备名/超长截断）、
+ *       重名自动 (1)(2) 不覆盖、下载目录可写探测、本机下载链接识别。
  */
 'use strict';
 
 const assert = require('assert');
+const os = require('os');
 
 // 让 main.js 只导出纯函数，不走 Electron 生命周期（见 main.js 里的同名开关）。
 process.env.NOVAI_MAIN_LIB_ONLY = '1';
-const { saveDialogFilters, correctSavedFilePath } = require('../main.js');
+const {
+    saveDialogFilters, correctSavedFilePath, sanitizeDownloadFilename,
+    resolveSafeDownloadPath, isLocalDownloadUrl, isDirWritable,
+} = require('../main.js');
 
 const ALL_FILES = { name: '全部文件', extensions: ['*'] };
 
@@ -106,6 +112,83 @@ check('原始文件名没有扩展名时原样返回', () => {
 check('目录里的点号不会被当成扩展名', () => {
     assert.strictEqual(correctSavedFilePath('/Users/me/my.folder/clip.mp4', 'x.mp4'), '/Users/me/my.folder/clip.mp4');
     assert.strictEqual(correctSavedFilePath('/Users/me/my.folder/clip', 'x.mp4'), '/Users/me/my.folder/clip.mp4');
+});
+
+console.log('[save-file] sanitizeDownloadFilename');
+
+check('Windows 非法字符换成下划线（路径分隔符也算）', () => {
+    assert.strictEqual(sanitizeDownloadFilename('a\\b/c:d*e?f"g<h>i|j.mp4'), 'a_b_c_d_e_f_g_h_i_j.mp4');
+    assert.strictEqual(sanitizeDownloadFilename('bad\x00name\x1f.png'), 'bad_name_.png');
+});
+
+check('末尾点号与空格被去掉', () => {
+    assert.strictEqual(sanitizeDownloadFilename('clip.mp4...'), 'clip.mp4');
+    assert.strictEqual(sanitizeDownloadFilename('clip.mp4. . '), 'clip.mp4');
+    assert.strictEqual(sanitizeDownloadFilename('video  '), 'video');
+});
+
+check('Windows 保留设备名前面加下划线（忽略大小写与后缀）', () => {
+    assert.strictEqual(sanitizeDownloadFilename('CON.mp4'), '_CON.mp4');
+    assert.strictEqual(sanitizeDownloadFilename('nul.png'), '_nul.png');
+    assert.strictEqual(sanitizeDownloadFilename('LPT9'), '_LPT9');
+    assert.strictEqual(sanitizeDownloadFilename('COM1.tar.gz'), '_COM1.tar.gz');
+});
+
+check('正常文件名不被误伤', () => {
+    assert.strictEqual(sanitizeDownloadFilename('video_52480844dd.mp4'), 'video_52480844dd.mp4');
+    assert.strictEqual(sanitizeDownloadFilename('console.mp4'), 'console.mp4');
+    assert.strictEqual(sanitizeDownloadFilename('a.b.mp4'), 'a.b.mp4');
+});
+
+check('超长中文名截断到 120 字符并保住扩展名', () => {
+    const safe = sanitizeDownloadFilename('超长文件名'.repeat(40) + '.mp4');
+    assert.ok(safe.endsWith('.mp4'), safe);
+    assert.strictEqual(safe.length, 124);
+    assert.strictEqual(safe, safe.replace(/[\\/:*?"<>|]/g, '_'));
+    assert.strictEqual(sanitizeDownloadFilename('长'.repeat(200) + '.m4a').slice(-4), '.m4a');
+});
+
+check('空名字回退默认名', () => {
+    assert.strictEqual(sanitizeDownloadFilename(''), 'NOVAI-download');
+    assert.strictEqual(sanitizeDownloadFilename('   '), 'NOVAI-download');
+    assert.strictEqual(sanitizeDownloadFilename(null, 'fallback.png'), 'fallback.png');
+});
+
+console.log('[save-file] resolveSafeDownloadPath');
+
+check('重名自动 (1) / (2)，扩展名保留在最后', () => {
+    assert.strictEqual(resolveSafeDownloadPath('/d', 'file.mp4', () => false), '/d/file.mp4');
+    assert.strictEqual(resolveSafeDownloadPath('/d', 'file.mp4', (p) => p === '/d/file.mp4'), '/d/file (1).mp4');
+    assert.strictEqual(
+        resolveSafeDownloadPath('/d', 'file.mp4', (p) => p === '/d/file.mp4' || p === '/d/file (1).mp4'),
+        '/d/file (2).mp4'
+    );
+});
+
+check('落盘文件名同样净化，不能穿越目录', () => {
+    assert.strictEqual(resolveSafeDownloadPath('/d', '../../x.mp4', () => false), '/d/.._.._x.mp4');
+    assert.strictEqual(resolveSafeDownloadPath('/d', 'CON.mp4', () => false), '/d/_CON.mp4');
+});
+
+check('目录可写探测不抛异常', () => {
+    assert.strictEqual(isDirWritable(os.tmpdir()), true);
+    assert.strictEqual(isDirWritable('/definitely/not/here-' + process.pid), false);
+    assert.strictEqual(isDirWritable(''), false);
+});
+
+console.log('[save-file] isLocalDownloadUrl');
+
+check('本机 /api/download-output 与 /api/backup/download/ 算本机下载', () => {
+    assert.strictEqual(isLocalDownloadUrl('http://127.0.0.1:3000/api/download-output?url=x', 'http://127.0.0.1:3000'), true);
+    assert.strictEqual(isLocalDownloadUrl('http://localhost:3000/api/download-output?url=x', ''), true);
+    assert.strictEqual(isLocalDownloadUrl('http://localhost:3000/api/backup/download/a.zip', 'http://127.0.0.1:3000'), true);
+});
+
+check('外链 / 别的路径 / 非法值都不算本机下载', () => {
+    assert.strictEqual(isLocalDownloadUrl('https://evil.example.com/api/download-output?url=x', 'http://127.0.0.1:3000'), false);
+    assert.strictEqual(isLocalDownloadUrl('http://127.0.0.1:3000/api/other', 'http://127.0.0.1:3000'), false);
+    assert.strictEqual(isLocalDownloadUrl('javascript:alert(1)', 'http://127.0.0.1:3000'), false);
+    assert.strictEqual(isLocalDownloadUrl('', 'http://127.0.0.1:3000'), false);
 });
 
 console.log('');

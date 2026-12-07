@@ -280,6 +280,31 @@ async function clipVideoBlob(blob: Blob, opts: { name: string; inSec: number; ou
 const saveBlob = (blob: Blob, file: string) => { const a = document.createElement("a"); const u = URL.createObjectURL(blob); a.href = u; a.download = file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60_000); };
 const fileBase = (n: CanvasNode) => (genOf(n).title || "novai").replace(/[\\/:*?"<>|]/g, "_");
 
+const MEDIA_EXT_BY_MIME: Record<string, string> = {
+  "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg",
+  "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/x-matroska": "mkv",
+  "audio/mpeg": "mp3", "audio/mp3": "mp3",
+  "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+  "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "m4a",
+  "audio/ogg": "ogg", "audio/flac": "flac",
+};
+const MEDIA_FILE_EXTS = new Set([...Object.values(MEDIA_EXT_BY_MIME), "bmp", "jpeg", "m4v", "mkv", "avi", "mov", "aac", "flac"]);
+
+/** MIME / URL 后缀 / 节点类型 → 合法媒体扩展名（不带点）。绝不产出 .xwav / .xm4a / .octetstream 这种 Windows 打不开的后缀。 */
+export function normalizeMediaExt(mime: string, url: string, kind: string): string {
+  const type = String(mime || "").split(";")[0].trim().toLowerCase();
+  const byMime = MEDIA_EXT_BY_MIME[type];
+  if (byMime) return byMime;
+  // MIME 缺失 / octet-stream / 不认识时：先看 URL 后缀，再按节点类型兜底
+  const clean = String(url || "").split(/[?#]/)[0];
+  const hit = /\.([a-z0-9]{1,8})$/i.exec(clean);
+  const byUrl = hit ? hit[1].toLowerCase() : "";
+  if (byUrl && MEDIA_FILE_EXTS.has(byUrl)) return byUrl;
+  if (kind === "video") return "mp4";
+  if (kind === "audio") return "mp3";
+  return "png";
+}
+
 /** 取节点当前结果的字节：资源库引用 / 远程地址先换成可取的地址，按类型补扩展名 */
 export async function nodeFile(n: CanvasNode, store?: CanvasStore): Promise<{ blob: Blob; name: string; ext: string } | null> {
   if (!isGenKind(n.kind)) return null;
@@ -288,8 +313,11 @@ export async function nodeFile(n: CanvasNode, store?: CanvasStore): Promise<{ bl
   let url = o.url || o.frame || ""; if (!url) return null;
   if (isAssetRef(url)) { const d = store ? await store.backend.resolveAsset(url) : null; if (!d) throw new Error("资源不可用"); url = d; }
   else if (/^https?:\/\//i.test(url) && store?.backend.importRemote) { const ref = await store.backend.importRemote(store.state.canvasId, url, name); const d = isAssetRef(ref) ? await store.backend.resolveAsset(ref) : null; if (d) url = d; }
-  const blob = await (await fetch(url)).blob();
-  const ext = (blob.type.split("/")[1] || (n.kind === "video" ? "mp4" : n.kind === "audio" ? "mp3" : "png")).replace("jpeg", "jpg").replace("quicktime", "mov").replace("mpeg", "mp3").replace(/[^a-z0-9]/g, "");
+  // 以前不看状态码：401/404/502 的 JSON 错误体会被原样存成损坏的 .png / .mp4 / .mp3
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  const blob = await response.blob();
+  const ext = normalizeMediaExt(blob.type || response.headers.get("content-type") || "", url, n.kind);
   return { blob, name, ext };
 }
 

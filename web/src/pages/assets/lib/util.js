@@ -134,7 +134,8 @@ export function downloadUrl(url, filename = 'download') {
     const link = document.createElement('a');
     link.href = url;
     link.download = filename || '';
-    link.target = '_blank';
+    // 不能加 target="_blank"：Electron 会把它交给外部浏览器，没有登录态会 401；
+    // 当前窗口 a.click() 才带登录态并走主进程 will-download 落盘。
     document.body.appendChild(link);
     link.click();
     link.remove();

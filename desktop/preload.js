@@ -216,6 +216,8 @@ forwardSourceEvent('novai:source-view-closed', 'novai:source-view-close');
 forwardSourceEvent('novai:source-custom-request', 'novai:source-custom-request');
 // 自定义协议也广播给 iframe（画布里的分享入口可以同样监听 novai:deep-link）
 forwardSourceEvent('novai:deep-link', 'novai:deep-link');
+// 原生下载结果（成功/中断都推）：失败必须让用户看见，不能像 a[download] 那样静默
+forwardSourceEvent('novai:download-done', 'novai:download-done');
 
 // 触发 pywebviewready（与 pywebview 的真实事件名一致）
 try {

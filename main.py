@@ -16543,6 +16543,7 @@ _MEDIA_DOWNLOAD_LOCK = threading.Lock()
 _MEDIA_DOWNLOAD_LIMITS = {"max_connections": 32, "max_keepalive_connections": 16}
 _MEDIA_IMAGE_CHUNK_SIZE = 64 * 1024
 _MEDIA_VIDEO_CHUNK_SIZE = 256 * 1024
+_MEDIA_AUDIO_CHUNK_SIZE = 128 * 1024
 _MEDIA_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=20.0, read=VIDEO_POLL_TIMEOUT, write=60.0, pool=20.0)
 _MEDIA_STAGE_NOTIFIER: contextvars.ContextVar = contextvars.ContextVar(
     "novai_media_stage_notifier", default=None)
@@ -16614,6 +16615,23 @@ def _notify_media_stage(stage: str) -> None:
         print(f"媒体阶段回调失败（忽略）: {stage} {exc}")
 
 
+# Windows 杀软实时扫描会短暂占住刚写完的 .part 文件，裸 os.replace 直接抛 PermissionError，
+# 产物就从任务结果里消失。最多 4 次、间隔 0.05 / 0.15 / 0.30s，仍失败才把异常抛给调用方。
+_REPLACE_RETRY_DELAYS = (0.05, 0.15, 0.30)
+
+
+async def _replace_file_with_retry(src, dst):
+    for attempt in range(len(_REPLACE_RETRY_DELAYS) + 1):
+        try:
+            os.replace(src, dst)
+            return dst
+        except (PermissionError, OSError) as exc:
+            if attempt >= len(_REPLACE_RETRY_DELAYS):
+                raise
+            print(f"媒体落盘重试 {attempt + 1}/{len(_REPLACE_RETRY_DELAYS)}: {src} -> {dst} ({exc})")
+            await asyncio.sleep(_REPLACE_RETRY_DELAYS[attempt])
+
+
 async def save_ai_image_to_output(image_data, prefix="online_", category="output"):
     # 上游直接把图片以 data URI 返回（中转站常见）时按 base64 落盘；否则 httpx.get(data:...)
     # 必然失败并被原样返回，任务结果里会塞进几百 KB 的 data URI，/assets/output/ 下没有文件。
@@ -16658,7 +16676,7 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
         if extension != ".png":
             filename = filename[:-4] + extension
             path = output_path_for(filename, category)
-        os.replace(tmp_path, path)
+        await _replace_file_with_retry(tmp_path, path)
         return output_url_for(filename, category)
     except Exception as e:
         print(f"保存上游图片失败: {e}; url={value}")
@@ -30184,39 +30202,67 @@ def audio_extension_for_url(url):
     return ext if ext in APIMART_AUDIO_EXTS else ""
 
 
+_AUDIO_CONTENT_TYPE_EXTS = (
+    ("mpeg", ".mp3"), ("mp3", ".mp3"),
+    ("mp4", ".m4a"), ("m4a", ".m4a"), ("aac", ".m4a"), ("x-m4a", ".m4a"),
+    ("wav", ".wav"), ("wave", ".wav"),
+    ("ogg", ".ogg"), ("flac", ".flac"),
+)
+
+
+def _audio_extension_for_content_type(content_type):
+    value = str(content_type or "").lower()
+    for token, ext in _AUDIO_CONTENT_TYPE_EXTS:
+        if token in value:
+            return ext
+    return ""
+
+
 async def save_remote_audio_to_output(url, prefix="audio_"):
-    """下载上游音频到输出目录，返回本地 /assets/output/ 地址；失败抛 HTTPException。"""
+    """下载上游音频到输出目录，返回本地 /assets/output/ 地址；失败抛 HTTPException（与基线一致）。"""
     value = str(url or "").strip()
     if value.startswith(("/output/", "/assets/")):
         return value
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return value
     ext = audio_extension_for_url(value) or ".mp3"
-    filename = f"{prefix}{uuid.uuid4().hex[:10]}{ext}"
+    stem = f"{prefix}{uuid.uuid4().hex[:10]}"
+    filename = f"{stem}{ext}"
     path = output_path_for(filename)
+    # 与图片/视频同一条链路：连接池 + 流式分块写 .part，成功后带重试改名，避免半截文件被当成产物
+    tmp_path = path + ".part"
     try:
         timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True) as client:
-            response = await client.get(value)
+        headers = {"Accept": "audio/*,application/octet-stream,*/*;q=0.8"}
+        async with media_download_client().stream("GET", value, headers=headers, timeout=timeout) as response:
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").lower()
-            if "mpeg" in content_type or "mp3" in content_type:
-                ext = ".mp3"
-            elif "mp4" in content_type or "m4a" in content_type or "aac" in content_type:
-                ext = ".m4a"
-            elif "wav" in content_type or "x-wav" in content_type:
-                ext = ".wav"
-            elif "ogg" in content_type:
-                ext = ".ogg"
-            if ext != os.path.splitext(filename)[1].lower():
-                filename = f"{prefix}{uuid.uuid4().hex[:10]}{ext}"
+            if "text/html" in content_type or "application/json" in content_type:
+                raise RuntimeError(f"unexpected audio content type: {content_type}")
+            detected_ext = _audio_extension_for_content_type(content_type)
+            if detected_ext and detected_ext != ext:
+                ext = detected_ext
+                filename = f"{stem}{ext}"
                 path = output_path_for(filename)
-            with open(path, "wb") as f:
-                f.write(response.content)
-            if os.path.getsize(path) <= 0:
-                raise RuntimeError("empty audio response")
-            return output_url_for(filename)
+            with open(tmp_path, "wb") as f:
+                async for chunk in response.aiter_bytes(_MEDIA_AUDIO_CHUNK_SIZE):
+                    if chunk:
+                        f.write(chunk)
+        if os.path.getsize(tmp_path) <= 0:
+            raise RuntimeError("empty audio response")
+        await _replace_file_with_retry(tmp_path, path)
+        return output_url_for(filename)
     except Exception as exc:
         print(f"保存上游音频失败: {exc}; url={value}")
+        # 不能静默降级成上游 URL：调用方会当成成功照常扣积分，而那个地址可能已过期/不可直连
         raise HTTPException(status_code=502, detail=f"保存音频失败：{exc}") from exc
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
 
 
 async def generate_canvas_audio(payload: CanvasAudioRequest):

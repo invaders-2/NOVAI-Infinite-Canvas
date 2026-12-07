@@ -89,11 +89,17 @@ _WINDOWS_SETTINGS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Set
 
 
 def parse_windows_proxy_server(value: Any) -> Optional[str]:
-    """ProxyServer 有两种写法：`host:port` 和 `http=host:port;https=host:port`。"""
+    """ProxyServer 有两种写法：`host:port` 和 `http=host:port;https=host:port`。
+
+    注意：注册表里的 https= 是「HTTPS 流量经这个 HTTP CONNECT 代理」，代理本身不是 TLS 端点。
+    以前拼成 https://host:port，httpx 会先跟本地 HTTP 代理握手 TLS，直接
+    WRONG_VERSION_NUMBER，所有上游媒体下载全挂。这里统一用 http scheme；只有原值自带
+    协议头（https=https://host:port）时才尊重它写的协议。
+    """
     text = str(value or "").strip()
     if not text:
         return None
-    if "://" in text:
+    if "://" in text and "=" not in text:
         return _proxy_url(text)
     if "=" not in text:
         return _proxy_url("http://" + text)
@@ -105,11 +111,13 @@ def parse_windows_proxy_server(value: Any) -> Optional[str]:
         key = key.strip().lower()
         if key and raw.strip():
             mapping[key] = raw.strip()
-    for key, scheme in (("http", "http"), ("https", "https"), ("socks", "socks5h")):
-        if mapping.get(key):
-            proxy = _proxy_url(f"{scheme}://{mapping[key]}")
-            if proxy:
-                return proxy
+    for key, scheme in (("http", "http"), ("https", "http"), ("socks", "socks5h")):
+        raw = mapping.get(key)
+        if not raw:
+            continue
+        proxy = _proxy_url(raw if "://" in raw else f"{scheme}://{raw}")
+        if proxy:
+            return proxy
     return None
 
 

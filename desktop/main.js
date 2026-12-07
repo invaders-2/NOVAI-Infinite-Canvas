@@ -19,6 +19,34 @@ const updateState = require('./update-state');
 const { applyBundledCodexEnv } = require('./codex-bundled');
 const deepLink = require('./deep-link');
 
+// 单测会用到的常量：导出函数被单独 require 时也要能取到（放在出口之前，避免 TDZ）。
+const SAVE_FILE_KINDS = [
+  { name: '视频', mime: 'video/', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi'] },
+  { name: '音频', mime: 'audio/', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] },
+  { name: '图片', mime: 'image/', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
+];
+const DOWNLOAD_MAX_BASENAME = 120;
+const WINDOWS_RESERVED_NAMES = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+]);
+
+// 单测（desktop/__tests__/test_save_file.js）只 require 这几个纯函数：带了这个开关就不
+// 往下走 Electron 生命周期（app.commandLine / whenReady 都不碰），正常启动完全不受影响。
+// 纯函数是函数声明、会被提升，所以这个出口可以放在最前面。
+if (process.env.NOVAI_MAIN_LIB_ONLY === '1') {
+  module.exports = {
+    saveDialogFilters,
+    correctSavedFilePath,
+    sanitizeDownloadFilename,
+    resolveSafeDownloadPath,
+    isDirWritable,
+    isLocalDownloadUrl,
+  };
+  return;
+}
+
 // 窗口被切到后台/被别的 app 遮住时不让 Chromium 停画：否则切回来那一瞬整窗要重新栅格化，
 // 画布这种满是玻璃层（backdrop-filter）的界面会明显闪一下。
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
@@ -3042,15 +3070,10 @@ function prefetchGuestDragImage(payload) {
 }
 
 // ---------- 保存文件：对话框过滤器 / 落盘路径 ----------
+// 过滤器常量（SAVE_FILE_KINDS）提到文件顶部：NOVAI_MAIN_LIB_ONLY 出口在最前面，单测要能取到。
 // macOS 保存面板会用「当前选中的过滤器扩展名」去补全文件名：过滤器写死成图片时，
 // video_xxx.mp4 会被存成 video_xxx.mp4.png（Format 还显示「图片」）。
 // 过滤器必须跟真实媒体类型走，落盘前再把扩展名纠回原样兜底。
-
-const SAVE_FILE_KINDS = [
-  { name: '视频', mime: 'video/', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi'] },
-  { name: '音频', mime: 'audio/', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] },
-  { name: '图片', mime: 'image/', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
-];
 
 function fileExtension(name) {
   const match = /\.([a-z0-9]+)$/i.exec(String(name || '').split(/[?#]/)[0]);
@@ -3091,11 +3114,151 @@ function correctSavedFilePath(filePath, filename) {
   }
 }
 
-// 单测（desktop/__tests__/test_save_file.js）只 require 这两个纯函数；
-// 带了这个开关就不再往下走 Electron 生命周期，正常启动完全不受影响。
-if (process.env.NOVAI_MAIN_LIB_ONLY === '1') {
-  module.exports = { saveDialogFilters, correctSavedFilePath };
-  return;
+// ---------- 下载落盘：文件名净化 / 重名避让 / 目录可写探测 / 本机下载识别 ----------
+// Windows 真机上「点了下载没反应 / 存出 CON.mp4 打不开 / 同名覆盖」都出在这几个点上，
+// 全部抽成纯函数便于单测（不启动 Electron）。
+
+// 只在末尾是真扩展名时拆「主名 + 扩展名」：a.b.mp4 拆成 a.b / .mp4，路径里的点不吃亏。
+function splitDownloadName(name) {
+  const text = String(name || '');
+  const match = /^(.*?)(\.[a-z0-9]{1,15})$/i.exec(text);
+  if (!match || !match[1]) return { base: text, ext: '' };
+  return { base: match[1], ext: match[2] };
+}
+
+function sanitizeDownloadFilename(name, fallback = 'NOVAI-download') {
+  const scrub = (value) => String(value === undefined || value === null ? '' : value)
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/[. ]+$/, '');
+  let text = scrub(name);
+  if (!text) text = scrub(fallback) || 'NOVAI-download';
+  let { base, ext } = splitDownloadName(text);
+  // Windows 保留设备名忽略大小写与后缀（CON.mp4 / nul.png 都打不开）：命中就在主名前加下划线
+  const deviceStem = base.split('.')[0].replace(/\s/g, '').toUpperCase();
+  if (WINDOWS_RESERVED_NAMES.has(deviceStem)) base = '_' + base;
+  // 主名截断但保住扩展名：Win 260 字符路径上限下，中文名很容易超
+  if (base.length > DOWNLOAD_MAX_BASENAME) {
+    base = base.slice(0, DOWNLOAD_MAX_BASENAME).replace(/[. ]+$/, '');
+  }
+  if (!base) base = 'NOVAI-download';
+  return base + ext;
+}
+
+function resolveSafeDownloadPath(dir, filename, existsSyncFn) {
+  const folder = String(dir || '');
+  const exists = typeof existsSyncFn === 'function' ? existsSyncFn : (target) => fs.existsSync(target);
+  const safeName = sanitizeDownloadFilename(filename);
+  const first = path.join(folder, safeName);
+  if (!exists(first)) return first;
+  // 同名不覆盖：name (1).ext、name (2).ext …（保留扩展名，不能把 mp4 变成 mp4.1）
+  const { base, ext } = splitDownloadName(safeName);
+  for (let index = 1; index <= 999; index += 1) {
+    const candidate = path.join(folder, base + ' (' + index + ')' + ext);
+    if (!exists(candidate)) return candidate;
+  }
+  return path.join(folder, base + ' (' + Date.now() + ')' + ext);
+}
+
+// 探针写+删一次：Defender 受控文件夹访问 / OneDrive 占位 / 只读盘都在这一步暴露，且绝不抛异常
+function isDirWritable(dir) {
+  const folder = String(dir || '');
+  if (!folder) return false;
+  let probe = '';
+  try {
+    if (!fs.statSync(folder).isDirectory()) return false;
+    probe = path.join(folder, '.novai-download-probe-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+    fs.writeFileSync(probe, 'novai');
+    fs.unlinkSync(probe);
+    return true;
+  } catch (_) {
+    try { if (probe) fs.unlinkSync(probe); } catch (_e) {}
+    return false;
+  }
+}
+
+function isLoopbackHost(host) {
+  const value = String(host || '').toLowerCase();
+  return value === '127.0.0.1' || value === 'localhost' || value === '::1' || value === '[::1]';
+}
+
+function parseHttpUrl(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function isAppDownloadPath(pathname) {
+  const target = String(pathname || '');
+  return target === '/api/download-output'
+    || target.startsWith('/api/download-output/')
+    || target.startsWith('/api/backup/download/');
+}
+
+// 本机下载链接（127.0.0.1 / localhost 的 /api/download-output 与 /api/backup/download/）：
+// 必须留在带登录态的 Electron session 里下载，不能踢给没有 Cookie 的外部浏览器。
+function isLocalDownloadUrl(targetUrl, appOrigin) {
+  const target = parseHttpUrl(targetUrl);
+  if (!target) return false;
+  if (!isAppDownloadPath(target.pathname)) return false;
+  const origin = parseHttpUrl(appOrigin);
+  if (origin && origin.origin === target.origin) return true;
+  return isLoopbackHost(target.hostname);
+}
+
+// ---------- 原生下载接管（will-download 全局只注册一次） ----------
+let downloadHandlerInstalled = false;
+
+function downloadTargetPath(safeName) {
+  try {
+    const downloadsDir = app.getPath('downloads');
+    if (downloadsDir && isDirWritable(downloadsDir)) {
+      return resolveSafeDownloadPath(downloadsDir, safeName);
+    }
+    clog('download', '系统下载目录不可写，改为弹「另存为」: ' + String(downloadsDir || '(空)'));
+  } catch (err) {
+    clog('download', '读取系统下载目录失败，改为弹「另存为」: ' + ((err && err.message) || err));
+  }
+  return '';
+}
+
+function installDownloadHandler() {
+  if (downloadHandlerInstalled) return;
+  downloadHandlerInstalled = true;
+  session.defaultSession.on('will-download', (event, item, webContents) => {
+    const safeName = sanitizeDownloadFilename(item.getFilename() || 'NOVAI-download');
+    const targetPath = downloadTargetPath(safeName);
+    if (targetPath) {
+      // 默认静默落到系统下载目录，同名自动加 (1)，绝不覆盖已有文件
+      item.setSavePath(targetPath);
+    } else {
+      // 下载目录不可写：交给系统「另存为」，用户手选的路径通常能绕过 Defender 受控文件夹访问
+      item.setSaveDialogOptions({ title: '保存文件', defaultPath: safeName, filters: saveDialogFilters(safeName, '') });
+    }
+    item.once('done', (doneEvent, state) => {
+      const savePath = item.getSavePath() || '';
+      const bytes = Number(item.getReceivedBytes()) || 0;
+      clog('download', 'state=' + String(state) + ' bytes=' + bytes + ' name=' + safeName
+        + ' path=' + (savePath || '(未落盘)'));
+      // 失败（含 interrupted）必须回推渲染进程：以前 a[download] 静默失败，页面还报「已下载」
+      try {
+        const target = webContents && !webContents.isDestroyed()
+          ? webContents
+          : (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
+        if (target && !target.isDestroyed()) {
+          target.send('novai:download-done', {
+            ok: state === 'completed', state: state, path: savePath, filename: safeName,
+          });
+        }
+      } catch (err) {
+        clog('download', '回推下载结果失败: ' + ((err && err.message) || err));
+      }
+    });
+  });
+  clog('download', '已注册 will-download 接管（下载目录不可写时弹「另存为」）');
 }
 
 function registerIpc() {
@@ -5167,6 +5330,17 @@ function createWindow(url) {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    // 本机下载链接留在带登录态的 Electron session 里下载：踢给外部 Edge/Chrome 没有登录
+    // Cookie/Token，/api/download-output 与 /api/backup/download/ 会直接 401。
+    if (target && isLocalDownloadUrl(target, appBaseUrl)) {
+      clog('download', '拦截本机下载链接，改走 Electron 下载: ' + target.slice(0, 200));
+      try {
+        mainWindow.webContents.downloadURL(target);
+      } catch (err) {
+        clog('download', '触发 Electron 下载失败: ' + ((err && err.message) || err));
+      }
+      return { action: 'deny' };
+    }
     if (target && target.startsWith('http')) shell.openExternal(target);
     return { action: 'deny' };
   });
@@ -5254,6 +5428,7 @@ if (!gotLock) {
     // did-finish-load 会复位到 100%，在线素材 native 视图 / API 弹窗按设计尺寸显示。
     installApplicationMenuWithoutZoom();
     installWebviewSecurityPolicy();
+    installDownloadHandler();
     registerIpc();
     // 托盘不依赖窗口与后端：先建好，窗口创建失败/被关闭时用户仍能打开或退出应用。
     createTray();

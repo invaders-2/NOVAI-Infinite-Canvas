@@ -26,7 +26,7 @@ import { cloud, loadCharges, loadCloud } from './lib/cloud.js';
 import { isByokGateDismissed } from './lib/cloudHelpers.js';
 import { initUpdates } from './lib/update.js';
 import { initDeepLink } from './lib/deepLink.js';
-import { state, closeCommunityPublish, closeCommunityDetail, bumpCommunity, openCloudLogin } from './lib/store.js';
+import { state, closeCommunityPublish, closeCommunityDetail, bumpCommunity, openCloudLogin, toast } from './lib/store.js';
 import { broadcast, openCanvasUrl } from './lib/bridge.js';
 
 const isCanvas = computed(() => state.active === 'canvas' && state.canvasOpen);
@@ -64,6 +64,14 @@ function onPageFocus(e) {
         });
     }
 }
+// 主进程原生下载结束（will-download）：成功不打扰，失败/中断必须出声，否则用户以为已经下载了
+function onDownloadDone(e) {
+    const d = e?.detail || {};
+    if (d.ok) return;
+    const name = String(d.filename || '').trim() || '文件';
+    const why = d.state === 'interrupted' ? '下载中断' : d.state === 'cancelled' ? '已取消下载' : '下载失败';
+    toast(why + '：' + name + '，请检查下载目录是否可写后重试', { danger: true, icon: 'alert', duration: 6000 });
+}
 function onOpenCloudShare(e) {
     const token = String(e?.detail?.token || '').trim().toLowerCase();
     if (!/^[0-9a-f]{32}$/.test(token)) return;
@@ -78,6 +86,7 @@ onMounted(() => {
     loadAuth();
     window.addEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
     window.addEventListener('novai-page-focus', onPageFocus);
+    window.addEventListener('novai:download-done', onDownloadDone);
     loadCloud().then(() => {
         if (cloud.loggedIn) {
             loadCharges();
@@ -90,6 +99,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('novai:open-cloud-share', onOpenCloudShare);
     window.removeEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
     window.removeEventListener('novai-page-focus', onPageFocus);
+    window.removeEventListener('novai:download-done', onDownloadDone);
 });
 </script>
 

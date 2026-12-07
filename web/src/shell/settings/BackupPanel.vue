@@ -100,7 +100,16 @@ async function reveal(name) {
     try { await j(await fetch('/api/backup/reveal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name || '' }) })); }
     catch (e) { toast('打开文件夹失败：' + e.message, { danger: true, icon: 'alert' }); }
 }
-function download(name) { window.open('/api/backup/download/' + encodeURIComponent(name), '_blank'); }
+function download(name) {
+    // 不走 window.open(..., '_blank')：Electron 里会被踢给外部浏览器，没有登录 Cookie 会 401。
+    const link = document.createElement('a');
+    link.href = '/api/backup/download/' + encodeURIComponent(name);
+    link.download = name || '';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+}
 async function del(name) {
     if (deleteArm.value !== name) {
         deleteArm.value = name; clearTimeout(armTimer);
