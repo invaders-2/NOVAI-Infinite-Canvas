@@ -152,9 +152,10 @@ const withDownstream = (doc, tableId, kind = 'image') => ({
 
     /* ---------- [2] 规划遍失败：从行文本推断模式，行数仍按逐行组 ---------- */
     console.log('[2] 规划遍失败 → 行文本证据兜底');
-    const store2 = await runToTable(multiRefDoc(), ['抱歉，我无法给出规划', '仍然不行', table4]);
-    eq(store2.backend.prompts.length, 3, '规划失败会重试一次，再走单遍出表');
-    ok(store2.backend.prompts[1].includes('JSON'), '规划重试只要 JSON（rowCount + inputGroups）');
+    const store2 = await runToTable(multiRefDoc(), ['抱歉，我无法给出规划', table4]);
+    eq(store2.backend.prompts.length, 2, '规划失败不再重试：直接单遍出表（规划 + 生成 = 2 次请求）');
+    ok(!store2.backend.prompts.some((p) => p.includes('上一次的规划不是合法 JSON')), '规划失败不发 planRepairPrompt（少一次独立扣费）');
+    ok(store2.backend.prompts[1].includes('请把结果整理为可逐行执行的生成任务'), '第 2 个请求就是出表遍（没有 plan 也照常出表）');
     const tbl2 = store2.state.doc.nodes.find((n) => n.kind === 'table');
     const t2 = table.tableOf(tbl2);
     eq(t2.rows.length, 3, '模型给了 4 行 → 按推断出的逐行组裁到 3 行（产品不再被拆行）');
@@ -165,7 +166,7 @@ const withDownstream = (doc, tableId, kind = 'image') => ({
 
     /* ---------- [3] 没有证据时保持既有默认（沿用），不按组名乱猜 ---------- */
     console.log('[3] 没有输入组证据 → 沿用默认不变');
-    const store3 = await runToTable(multiRefDoc(), ['没有规划', '没有规划', table4Plain]);
+    const store3 = await runToTable(multiRefDoc(), ['没有规划', table4Plain]);
     const tbl3 = store3.state.doc.nodes.find((n) => n.kind === 'table');
     const t3 = table.tableOf(tbl3);
     eq(t3.rows.length, 4, '没有证据 → 不补不裁（保持模型行数）');

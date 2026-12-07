@@ -439,7 +439,8 @@ const runToTable = async (docIn, output, replies = [tableJson]) => {
     const storeF = new FakeStore({ ...productNodes, comments: [] }, textSpec);
     storeF.backend = storeF.backendFor('抱歉，我无法给出 JSON 规划', JSON.stringify({ kind: 'table', version: 1, columns: ['画面'], rows: [['一'], ['二'], ['三'], ['四']] }));
     ok(await engine.runTextToTable(storeF, 't1'), '规划失败也能出表');
-    eq(storeF.backend.prompts.length, 3, '规划失败后重试一次规划（只要 JSON），再走单遍（规划 + 重试 + 生成）');
+    eq(storeF.backend.prompts.length, 2, '规划失败不再重试：直接单遍出表（规划 + 生成 = 2 次请求）');
+    ok(!storeF.backend.prompts.some((p) => p.includes('上一次的规划不是合法 JSON')), '规划失败不发 planRepairPrompt');
     const tblF = storeF.state.doc.nodes.find((n) => n.kind === 'table');
     eq(table.tableOf(tblF).rows.length, 4, '没有 plan → 不补不裁，按模型行数');
     ok(!table.tableOf(tblF).inputModes, '没有 plan → 不写模式，回落沿用');

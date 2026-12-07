@@ -296,7 +296,7 @@ const runToTable = async (world, output, replies) => {
         eq(rows[0].media.map((m) => m.channelId), ['input-1', 'input-2', 'input-2', 'input-2', 'input-3', 'input-4', 'input-4', 'input-4', 'input-4'], '每张图带着来源通道编号，供 refOrder 用');
     }
     {
-        // 规划失败（含重试）但有行文本证据 → 仍 3 行
+        // 规划失败（不再重试）但有行文本证据 → 仍 3 行
         const world = mkWorld();
         const rowsWithEvidence = [
             '场景 1：输入 1 第 1 张；人物三视图输入 2 整组；模特姿势输入 3 整组；产品多角度输入 4 整组',
@@ -304,9 +304,10 @@ const runToTable = async (world, output, replies) => {
             '场景 3：输入 1 第 3 张；人物三视图输入 2 整组；模特姿势输入 3 整组；产品多角度输入 4 整组',
             '多余的第 4 行',
         ];
-        const res = await runToTable(world, 'table', ['这不是 JSON 规划', '还不是 JSON', tableJson(['画面'], rowsWithEvidence.map((r) => [r]))]);
+        const res = await runToTable(world, 'table', ['这不是 JSON 规划', tableJson(['画面'], rowsWithEvidence.map((r) => [r]))]);
         const t = table.tableOf(res.table);
-        eq(res.store.backend.prompts.length, 3, '规划失败重试一次（规划 + 重试 + 生成 = 3 次请求）');
+        eq(res.store.backend.prompts.length, 2, '规划失败不再重试（规划 + 生成 = 2 次请求）');
+        ok(!res.store.backend.prompts.some((p) => p.includes('上一次的规划不是合法 JSON')), '规划失败不发 planRepairPrompt');
         eq(t.rows.length, 3, '规划失败但行文本有证据：仍裁到 3 行');
         eq(t.inputModes, { 'input-1': 'sequence', 'input-2': 'all', 'input-3': 'all', 'input-4': 'all' }, '行文本证据推断出 4 条通道模式');
         ok(res.store.toasts.join(' ').includes('行数对齐到 3 行'), 'toast 说明按素材对齐到 3 行');
@@ -314,7 +315,7 @@ const runToTable = async (world, output, replies) => {
     {
         // 完全无证据 → 保持模型行数 + 沿用（老板截图场景不许回归）
         const world = mkWorld([2, 5]);
-        const res = await runToTable(world, 'table', ['no json', 'no json', tableJson(['画面'], [['1'], ['2'], ['3'], ['4'], ['5']])]);
+        const res = await runToTable(world, 'table', ['no json', tableJson(['画面'], [['1'], ['2'], ['3'], ['4'], ['5']])]);
         const t = table.tableOf(res.table);
         eq(t.rows.length, 5, '无证据：保持模型给的 5 行');
         eq(t.inputModes, undefined, '无证据：不写 inputModes');
@@ -330,7 +331,7 @@ const runToTable = async (world, output, replies) => {
         eq(tSb.rows.length, 5, '分镜表：行数 = 镜头数，不被逐行通道裁');
         ok(tSb.columns.includes('首帧') && tSb.columns.includes('尾帧'), '分镜表：追加首帧 / 尾帧图片列');
         const world2 = mkWorld();
-        const resSb2 = await runToTable(world2, 'storyboard', ['no json', 'no json', tableJson(['镜头', '画面'], [['1', '输入 1 第 1 张'], ['2', 'b']])]);
+        const resSb2 = await runToTable(world2, 'storyboard', ['no json', tableJson(['镜头', '画面'], [['1', '输入 1 第 1 张'], ['2', 'b']])]);
         const tSb2 = table.tableOf(resSb2.table);
         eq(tSb2.inputModes, undefined, '分镜表没有声明时不做行文本推断（模式沿用）');
         eq(tSb2.inputModesAuto, [], '分镜表没声明也写 inputModesAuto=[]（新格式标记）');
@@ -501,7 +502,7 @@ const runToTable = async (world, output, replies) => {
         const dotVersion = fs.readFileSync(path.join(root, 'desktop/.version'), 'utf8').trim();
         eq(version, dotVersion, 'VERSION 与 desktop/.version 同步（' + version + '）');
         const built = fs.readFileSync(path.join(root, 'static/novai-canvas/canvas.js'), 'utf8');
-        ['参考图顺序', 'inputModesAuto', '不在这次提示词组里的输入通道', '上一次的规划不是合法 JSON', '规划没解析出来，重试一次', '只发送', '整组（第', '自身参考图占', '名额已被生成节点自身的参考图占满'].forEach((needle) => {
+        ['参考图顺序', 'inputModesAuto', '不在这次提示词组里的输入通道', '两次都没通过校验', '已全部生成完成，重新生成将消耗对应积分', '只发送', '整组（第', '自身参考图占', '名额已被生成节点自身的参考图占满'].forEach((needle) => {
             ok(built.includes(needle), 'canvas.js 含新逻辑串「' + needle + '」');
         });
         const indexHtml = fs.readFileSync(path.join(root, 'static/novai-canvas/index.html'), 'utf8');
@@ -522,7 +523,8 @@ const runToTable = async (world, output, replies) => {
         const tableSrc = readSrc('novai-canvas-ui/src/canvas/canvas-next/table.ts');
         ['inferChannelModesFromRows', 'groupMembersDeep', 'inputModesAuto', 'refOrderText', 'tableInputWarnings', 'batchInputWarnings', 'cutDetail'].forEach((needle) => ok(tableSrc.includes(needle), 'table.ts 含 ' + needle));
         const engineSrc = readSrc('novai-canvas-ui/src/canvas/canvas-next/engine.ts');
-        ['planRepairPrompt', 'pinSourceOrder', 'inferChannelModesFromRows', 'refOrderText', 'tableInputWarnings', 'perRowRowCount(needChannels'].forEach((needle) => ok(engineSrc.includes(needle), 'engine.ts 含 ' + needle));
+        ['preferNonStream', 'TABLE_FORMAT_INVALID', 'pinSourceOrder', 'inferChannelModesFromRows', 'refOrderText', 'tableInputWarnings', 'perRowRowCount(needChannels'].forEach((needle) => ok(engineSrc.includes(needle), 'engine.ts 含 ' + needle));
+        ok(!engineSrc.includes('planRepairPrompt'), 'engine.ts 不再调用 planRepairPrompt（规划失败直接单遍出表）');
         const genPanelSrc = readSrc('novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx');
         ok(genPanelSrc.includes('batchInputWarnings'), 'GenPanel 常驻显示表格输入告警');
         const css = readSrc('novai-canvas-ui/src/canvas/canvas-next/ui/canvas-next.css');
