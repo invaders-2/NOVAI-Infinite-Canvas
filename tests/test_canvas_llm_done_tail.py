@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,9 +57,18 @@ class _StreamMockHandler(BaseHTTPRequestHandler):
         data = self.server.sse_frames.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(data)))
+        hold_open = bool(getattr(self.server, "hold_open", False))
+        if hold_open:
+            # 不写 Content-Length：响应体到连接关闭才结束。发完帧后既不补数据也不关连接，
+            # 模拟「上游已经发过 [DONE] 但连接挂着」的真实情况（服务端排空必须有时间上限）。
+            self.send_header("Connection", "close")
+        else:
+            self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        self.wfile.flush()
+        if hold_open:
+            time.sleep(6)
 
 
 def apimart_provider(**overrides) -> dict:
@@ -100,6 +110,7 @@ class DoneTailTests(unittest.TestCase):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _StreamMockHandler)
         cls.server.requests = []
         cls.server.sse_frames = ""
+        cls.server.hold_open = False
         cls.server.log_lock = threading.Lock()
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -113,6 +124,7 @@ class DoneTailTests(unittest.TestCase):
         cls.thread.join(timeout=5)
 
     def setUp(self) -> None:
+        self.server.hold_open = False
         self.tmpdir = tempfile.mkdtemp(prefix="novai-done-tail-")
         self._orig_providers_file = main.API_PROVIDERS_FILE
         main.API_PROVIDERS_FILE = os.path.join(self.tmpdir, "api_providers.json")
@@ -128,11 +140,11 @@ class DoneTailTests(unittest.TestCase):
         main.API_PROVIDERS_FILE = self._orig_providers_file
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    def _run_stream(self) -> list:
+    def _run_stream(self, charge=None) -> list:
         async def run():
             response = await main._canvas_llm_stream_impl(
                 main.CanvasLLMRequest(message="hi", provider="apimart", model="gpt-4o-mini"),
-                charge=None)
+                charge=charge)
             chunks = []
             async for chunk in response.body_iterator:
                 chunks.append(chunk.decode("utf-8") if isinstance(chunk, bytes) else str(chunk))
@@ -180,6 +192,38 @@ class DoneTailTests(unittest.TestCase):
         )
         events = self._run_stream()
         self.assertEqual(self._done_text(events), "前半尾包", "同帧尾包不能丢")
+
+    def test_upstream_holds_connection_open_after_done(self) -> None:
+        """[DONE] 后上游既不补数据也不关连接：排空必须有时间上限，3 秒内正常收尾并结算。
+
+        旧实现（排空没有超时）会一直等下一行，只能等读超时才收尾，期间 SSE 不结束也不结算。
+        """
+        self.server.hold_open = True
+        self.server.sse_frames = (
+            'data: {"choices":[{"delta":{"content":"前半"}}]}\n\n'
+            'data: [DONE]\n\n'
+            'data: {"choices":[{"delta":{"content":"尾包"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
+        )
+        calls = {"settle": 0, "refund": 0}
+
+        def settle(*_args, **_kwargs):
+            calls["settle"] += 1
+            return {}
+
+        def refund(*_args, **_kwargs):
+            calls["refund"] += 1
+            return {}
+
+        started = time.monotonic()
+        with patch.object(main, "credits_charge_settle", side_effect=settle), \
+                patch.object(main, "credits_charge_refund", side_effect=refund):
+            events = self._run_stream(charge=object())
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 3.0, "上游挂住连接时必须在 3 秒内收尾（被读超时兜底会表现为积分迟迟不刷新）：%.2fs" % elapsed)
+        self.assertEqual(self._done_text(events), "前半尾包", "已经到达的尾包仍要读全")
+        self.assertIn("done", [e.get("type") for e in events], "仍要正常吐出 done 事件")
+        self.assertEqual(calls["settle"], 1, "正常收尾要结算（不能卡住不结算）")
+        self.assertEqual(calls["refund"], 0, "正常收尾不该走退款")
 
     def test_plain_stream_without_tail_is_unchanged(self) -> None:
         """没有尾包的普通流：done 文本仍然正确，行为不变。"""

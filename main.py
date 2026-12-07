@@ -33850,9 +33850,12 @@ async def canvas_llm(payload: CanvasLLMRequest):
 
 
 # 有的中转站在 data: [DONE] 之后（或同一帧尾部）还会补一条 usage / 空 choices 事件。
-# 以前读到 [DONE] 直接 break，尾包被丢掉；这里改成标记后继续排空，但最多再读这么多行，
-# 万一上游不关连接也不会把响应卡住（不引入新的阻塞）。
-_CANVAS_LLM_STREAM_DONE_DRAIN_LINES = 32
+# 以前读到 [DONE] 直接 break，尾包被丢掉，网关只能按兜底估价结算；但排空也不能无限等：
+# 每行最多等 _CANVAS_LLM_STREAM_DONE_LINE_TIMEOUT 秒，整段排空不超过 _CANVAS_LLM_STREAM_DONE_DRAIN_SECONDS 秒，
+# 上游发完 [DONE] 既不补数据也不关连接时，最多多等这么久就正常收尾（不会卡到读超时）。
+_CANVAS_LLM_STREAM_DONE_LINE_TIMEOUT = 1.2
+_CANVAS_LLM_STREAM_DONE_DRAIN_SECONDS = 2.0
+_CANVAS_LLM_STREAM_DONE_DRAIN_MAX_LINES = 32
 
 
 async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
@@ -33911,9 +33914,26 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
                         completed = True
                         yield sse_event({"type": "done", "text": "".join(parts).strip(), "model": model})
                         return
+                    # [DONE] 之后继续排空尾包，但每一行都有超时、整段也有总时长上限：
+                    # 上游不补数据也不关连接时最多多等 _CANVAS_LLM_STREAM_DONE_DRAIN_SECONDS 秒就收尾。
+                    lines = response.aiter_lines()
                     saw_done = False
                     drained = 0
-                    async for line in response.aiter_lines():
+                    drain_deadline = 0.0
+                    while True:
+                        try:
+                            if saw_done:
+                                remaining = drain_deadline - time.monotonic()
+                                if remaining <= 0 or drained >= _CANVAS_LLM_STREAM_DONE_DRAIN_MAX_LINES:
+                                    break
+                                line = await asyncio.wait_for(
+                                    lines.__anext__(),
+                                    timeout=min(_CANVAS_LLM_STREAM_DONE_LINE_TIMEOUT, remaining),
+                                )
+                            else:
+                                line = await lines.__anext__()
+                        except (StopAsyncIteration, asyncio.TimeoutError):
+                            break
                         line = (line or "").strip()
                         if not line:
                             continue
@@ -33922,11 +33942,10 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
                         if line == "[DONE]":
                             # 不立即 break：尾包（usage 等）可能紧跟在同一帧后面，丢了就让网关只能按兜底估价结算
                             saw_done = True
+                            drain_deadline = time.monotonic() + _CANVAS_LLM_STREAM_DONE_DRAIN_SECONDS
                             continue
                         if saw_done:
                             drained += 1
-                            if drained > _CANVAS_LLM_STREAM_DONE_DRAIN_LINES:
-                                break
                         try:
                             chunk = json.loads(line)
                         except json.JSONDecodeError:
