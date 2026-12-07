@@ -13,6 +13,10 @@
     PUT  /api/cloud/profile {任意子集}              → 同结构（只改传了的字段）
     POST /api/cloud/consent {version, policies}     登录后留痕条款同意（网关 /v1/account/consent）
     GET  /api/cloud/consent                         → {consent: {...} | null}
+    GET  /api/cloud/deletion/status                 自助注销：可申请性 / 拦截原因 / 余额 / 是否设了密码
+    POST /api/cloud/deletion/send-code              注销验证码（邮箱二次校验）
+    POST /api/cloud/deletion/request {password|email_code, confirm_forfeit_credits, reason}
+    POST /api/cloud/deletion/cancel                 撤回注销申请（审核期间冻结立刻解除）
     GET  /api/cloud/server                          → 当前网关地址 / 默认地址 / 是否自定义
     PUT  /api/cloud/server  {base_url}              保存自定义网关，并清掉旧令牌要求重新登录
     GET  /api/cloud/transactions?limit=
@@ -111,6 +115,13 @@ class RechargeRequest(BaseModel):
     pack_code: str = ""
     credits: Optional[float] = None
     amount_usd: Optional[float] = None
+
+
+class DeletionRequest(BaseModel):
+    password: Optional[str] = None
+    email_code: Optional[str] = None
+    confirm_forfeit_credits: bool = False
+    reason: str = ""
 
 
 def _fail(error: CloudError) -> JSONResponse:
@@ -328,6 +339,12 @@ def _is_gpt_image_2_model(model: Any) -> bool:
     return name.startswith("gpt-image-2")
 
 
+def _deletion_status_value(data: Dict[str, Any], user: Dict[str, Any]) -> str:
+    """网关 /v1/account/me 的 deletion_status（"" / "pending"）；旧网关没这字段就按 "" 处理。"""
+    raw = data.get("deletion_status") if "deletion_status" in data else user.get("deletion_status")
+    return str(raw or "").strip().lower()
+
+
 def _extract_me_extras(data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """兼容线上旧网关：dispute_debt_credits / paused / month_used_credits 缺失时按 0 / False 处理。"""
     raw_paused = data.get("paused") if "paused" in data else user.get("paused")
@@ -360,6 +377,7 @@ async def cloud_me():
             "paused": False,
             "dispute_debt_credits": 0,
             "month_used_credits": 0,
+            "deletion_status": "",
         }
     try:
         data = await client.me(account.token())
@@ -375,6 +393,7 @@ async def cloud_me():
                 "paused": False,
                 "dispute_debt_credits": 0,
                 "month_used_credits": 0,
+                "deletion_status": "",
                 "expired": True,
             }
         # 网关暂时连不上：登录态仍在本机，余额未知（前端显示「—」而不是把人踢下线）
@@ -387,6 +406,7 @@ async def cloud_me():
             "paused": False,
             "dispute_debt_credits": 0,
             "month_used_credits": 0,
+            "deletion_status": "",
             "offline": True,
             "detail": error.detail,
         }
@@ -405,6 +425,7 @@ async def cloud_me():
         "paused": extras["paused"],
         "dispute_debt_credits": extras["dispute_debt_credits"],
         "month_used_credits": extras["month_used_credits"],
+        "deletion_status": _deletion_status_value(data, user),
     }
 
 
@@ -697,6 +718,139 @@ async def cloud_consent():
             await _drop_session("consent")
         return _fail(error)
     return {"consent": data.get("consent")}
+
+
+# ===== 用户自助注销账号（本机代理 → 网关 /v1/account/deletion/*）=====
+DELETION_MAX_REASON = 200
+DELETION_ACTIVE_STATUSES = ("pending", "rejected")
+
+
+def _deletion_request_row(data: Any) -> Optional[Dict[str, Any]]:
+    """网关的申请单：{request: {...}} 或直接一行；只保留前端要展示的字段。"""
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("request")
+    if not isinstance(raw, dict):
+        raw = data if ("status" in data and ("id" in data or "created_at" in data)) else None
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "id": raw.get("id") or raw.get("request_id") or "",
+        "status": str(raw.get("status") or "").strip().lower(),
+        "reason": str(raw.get("reason") or ""),
+        "review_note": str(raw.get("review_note") or ""),
+        "created_at": raw.get("created_at") or 0,
+        "reviewed_at": raw.get("reviewed_at") or 0,
+        "reviewed_by": str(raw.get("reviewed_by") or ""),
+    }
+
+
+def _deletion_active_status(row: Optional[Dict[str, Any]]) -> str:
+    value = str((row or {}).get("status") or "").strip().lower()
+    return value if value in DELETION_ACTIVE_STATUSES else ""
+
+
+def _deletion_status_body(data: Any) -> Dict[str, Any]:
+    """status 响应归一化：老字段 / 缺字段都给默认值，前端不必再判空。"""
+    raw = data if isinstance(data, dict) else {}
+    request = _deletion_request_row(raw)
+    total = _number_or_zero(raw.get("total_balance"))
+    return {
+        "status": _deletion_active_status(request),
+        "can_request": raw.get("can_request") is not False,
+        "blocked_code": str(raw.get("blocked_code") or ""),
+        "blocked_detail": str(raw.get("blocked_detail") or ""),
+        "total_balance": total,
+        "creem_balance": _number_or_zero(raw.get("creem_balance")),
+        "local_balance": _number_or_zero(raw.get("local_balance")),
+        "has_credits": raw.get("has_credits") is True or total > 1e-9,
+        "has_password": raw.get("has_password") is True,
+        "request": request,
+    }
+
+
+def _deletion_result_body(data: Any, default_status: str = "") -> Dict[str, Any]:
+    raw = data if isinstance(data, dict) else {}
+    request = _deletion_request_row(raw)
+    return {
+        "ok": bool(raw.get("ok", True)),
+        "status": _deletion_active_status(request) or default_status,
+        "request": request,
+    }
+
+
+def _deletion_send_code_cooldown(data: Any) -> int:
+    value = data.get("cooldown") if isinstance(data, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 60
+    return max(0, int(value))
+
+
+@router.get("/deletion/status")
+async def cloud_deletion_status():
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        data = await client.deletion_status(account.token())
+    except CloudError as error:
+        if error.status_code == 401 and error.code == "CLOUD_SESSION_EXPIRED":
+            await _drop_session("deletion_status")
+        return _fail(error)
+    return _deletion_status_body(data)
+
+
+@router.post("/deletion/send-code")
+async def cloud_deletion_send_code():
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        data = await client.deletion_send_code(account.token())
+    except CloudError as error:
+        if error.status_code == 401 and error.code == "CLOUD_SESSION_EXPIRED":
+            await _drop_session("deletion_send_code")
+        return _fail(error)
+    return {"ok": bool(data.get("ok", True)), "cooldown": _deletion_send_code_cooldown(data)}
+
+
+@router.post("/deletion/request")
+async def cloud_deletion_request(payload: DeletionRequest):
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    password = str(payload.password if payload.password is not None else "")
+    email_code = str(payload.email_code or "").strip()
+    reason = str(payload.reason or "").strip()
+    if not password and not email_code:
+        return _fail(CloudError(400, "deletion_identity_required", "请输入当前密码或邮箱验证码"))
+    if len(reason) > DELETION_MAX_REASON:
+        return _fail(CloudError(400, "invalid_reason", "注销原因最多 %d 个字" % DELETION_MAX_REASON))
+    body: Dict[str, Any] = {
+        "confirm_forfeit_credits": bool(payload.confirm_forfeit_credits),
+        "reason": reason,
+    }
+    if password:
+        body["password"] = password
+    if email_code:
+        body["email_code"] = email_code
+    try:
+        data = await client.deletion_request(account.token(), body)
+    except CloudError as error:
+        if error.status_code == 401 and error.code == "CLOUD_SESSION_EXPIRED":
+            await _drop_session("deletion_request")
+        return _fail(error)
+    return _deletion_result_body(data, "pending")
+
+
+@router.post("/deletion/cancel")
+async def cloud_deletion_cancel():
+    if not account.token():
+        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
+    try:
+        data = await client.deletion_cancel(account.token())
+    except CloudError as error:
+        if error.status_code == 401 and error.code == "CLOUD_SESSION_EXPIRED":
+            await _drop_session("deletion_cancel")
+        return _fail(error)
+    return _deletion_result_body(data)
 
 
 @router.get("/mode")

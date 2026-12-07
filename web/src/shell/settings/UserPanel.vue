@@ -7,9 +7,12 @@ import NvIcon from '../../components/NvIcon.vue';
 import SetCard from './SetCard.vue';
 import SetRow from './SetRow.vue';
 import ProfileDialog from '../ProfileDialog.vue';
+import CloudDeleteAccountDialog from './CloudDeleteAccountDialog.vue';
 import {
-    cloud, changePassword, fetchCloudProfile, loadCloud, removePassword, saveCloudProfile, setPassword,
+    cloud, cancelAccountDeletion, changePassword, fetchCloudProfile, fetchDeletionStatus,
+    loadCloud, removePassword, saveCloudProfile, setPassword,
 } from '../../lib/cloud.js';
+import { formatDeletionTime } from '../../lib/cloudHelpers.js';
 import { openCloudLogin, toast } from '../../lib/store.js';
 import { broadcast } from '../../lib/bridge.js';
 
@@ -328,17 +331,62 @@ function onKeydown(e) {
     }
 }
 
+/* ── 注销账号（只在登录后出现在最底部；网关老版本没这能力时给升级提示） ── */
+const deleteOpen = ref(false);
+const deletionBusy = ref(false);
+const deletionPending = computed(() => cloud.deletionStatus === 'pending');
+const deletionRejected = computed(() => cloud.deletionStatus === 'rejected');
+const deletionSince = computed(() => formatDeletionTime(cloud.deletionRequest && cloud.deletionRequest.createdAt));
+const deletionRejectNote = computed(() => String((cloud.deletionRequest && cloud.deletionRequest.reviewNote) || '').trim());
+const deletionNote = computed(() => {
+    if (cloud.deletionUnsupported) return cloud.deletionError || '当前网关版本暂不支持注销，请升级服务端';
+    if (cloud.deletionLoading) return '正在读取注销状态…';
+    if (cloud.deletionError) return cloud.deletionError;
+    return '注销后账号与数据将永久删除、无法恢复；审核通过前可随时撤回。';
+});
+
+async function loadDeletionStatus() {
+    if (!cloud.loggedIn) return;
+    try {
+        await fetchDeletionStatus();
+    } catch (e) {
+        // 读不到状态也允许点进去：弹窗里会给出网关的具体原因
+    }
+}
+
+async function withdrawDeletion() {
+    if (deletionBusy.value) return;
+    deletionBusy.value = true;
+    try {
+        await cancelAccountDeletion();
+        toast('已撤回注销申请，账号恢复正常使用');
+    } catch (e) {
+        toast(e.message || '撤回失败，请稍后重试', { danger: true });
+    } finally {
+        deletionBusy.value = false;
+    }
+}
+
+function onDeletionSubmitted() {
+    loadDeletionStatus();
+}
+
 watch(() => cloud.loggedIn, loggedIn => {
     if (!ready.value) return;
     loadProfile();
     loadPasswordState();
-    if (!loggedIn) sheet.value = '';
+    if (loggedIn) loadDeletionStatus();
+    if (!loggedIn) {
+        sheet.value = '';
+        deleteOpen.value = false;
+    }
 });
 
 onMounted(async () => {
     window.addEventListener('keydown', onKeydown, true);
     await loadCloud();
     await Promise.all([loadProfile(), loadPasswordState()]);
+    await loadDeletionStatus();
 });
 onUnmounted(() => window.removeEventListener('keydown', onKeydown, true));
 </script>
@@ -453,7 +501,33 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true));
             </template>
         </SetCard>
 
+        <section v-if="ready && cloud.loggedIn" class="up-danger" aria-label="注销账号">
+            <div class="up-danger-tx">
+                <template v-if="deletionPending">
+                    <b class="up-danger-t">注销申请审核中{{ deletionSince ? '（提交于 ' + deletionSince + '）' : '' }}</b>
+                    <p class="up-danger-d">期间暂停生成、充值与发布；撤回后立刻恢复。</p>
+                </template>
+                <template v-else-if="deletionRejected">
+                    <b class="up-danger-t">上次注销申请已被驳回{{ deletionRejectNote ? '：' + deletionRejectNote : '' }}</b>
+                    <p class="up-danger-d">可以补充信息后重新申请。</p>
+                </template>
+                <template v-else>
+                    <b class="up-danger-t">注销账号</b>
+                    <p class="up-danger-d">{{ deletionNote }}</p>
+                </template>
+            </div>
+            <div class="up-danger-act">
+                <button v-if="deletionPending" type="button" class="nv-btn sm" :disabled="deletionBusy" @click="withdrawDeletion">
+                    {{ deletionBusy ? '撤回中…' : '撤回申请' }}
+                </button>
+                <button v-else type="button" class="nv-btn sm danger" :disabled="cloud.deletionUnsupported" @click="deleteOpen = true">
+                    {{ deletionRejected ? '重新申请注销' : '申请注销账号' }}
+                </button>
+            </div>
+        </section>
+
         <ProfileDialog v-if="avatarOpen" :nickname="nickname" :avatar="avatar" remote :layer="2300" @close="avatarOpen = false" @saved="onAvatarSaved" />
+        <CloudDeleteAccountDialog v-if="deleteOpen" @close="deleteOpen = false" @submitted="onDeletionSubmitted" />
 
         <Teleport to="#nv-layer">
             <Transition name="up-fade">
@@ -547,6 +621,17 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true));
 .up-note { font: 400 11.5px/16px var(--font-sans); color: var(--ink-4); }
 
 .up-loading { font: 400 12px/1 var(--font-sans); color: var(--ink-4); }
+
+.up-danger { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-top: 34px; padding: 0 2px; }
+.up-danger-tx { min-width: 0; }
+.up-danger-t { display: block; font: 500 12.5px/18px var(--font-sans); color: var(--ink-2); }
+.up-danger-d { margin: 3px 0 0; font: 400 11.5px/17px var(--font-sans); color: var(--ink-4); }
+.up-danger-act { flex: none; padding-top: 1px; }
+.up-danger-act .nv-btn { height: 30px; border-radius: 15px; padding: 0 14px; font-size: 12px; }
+.up-danger-act .nv-btn.danger:hover { background: color-mix(in srgb, var(--danger) 12%, var(--fill-1)); }
+@media (max-width: 620px) {
+    .up-danger { flex-direction: column; gap: 10px; }
+}
 
 .up-scrim {
     position: fixed; inset: 0; z-index: 2330;

@@ -269,6 +269,53 @@ async def consent(token: str) -> Dict[str, Any]:
     return await _request("GET", "/consent", token=token)
 
 
+# ===== 用户自助注销账号（网关 /v1/account/deletion/*，见 dsh指令-管理后台终稿1比1重构与账号注销审核-1207.md）=====
+DELETION_PREFIX = "/v1/account/deletion"
+MSG_DELETION_UNSUPPORTED = "当前网关版本暂不支持注销，请升级服务端"
+
+
+def deletion_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    """注销接口：网关 400 / 401 / 403 / 409 的 code 与中文说明原样透传，老网关 404 换成升级提示。
+
+    401 有两种来源：网关说「未登录 / 会话过期」用本机统一码 CLOUD_SESSION_EXPIRED（前端据此清登录态）；
+    密码 / 邮箱验证码错误也是 401，这种保留网关 code，别把用户登录态一起踢掉。
+    """
+    status = int(status_code or 0)
+    data = payload if isinstance(payload, dict) else {}
+    code = str(data.get("code") or "").strip()
+    text = _error_text(payload)
+    if status == 404:
+        return CloudError(404, "deletion_unsupported", MSG_DELETION_UNSUPPORTED)
+    if status == 401:
+        if not code or code == "unauthorized":
+            return CloudError(401, "CLOUD_SESSION_EXPIRED", text or MSG_SESSION_EXPIRED)
+        return CloudError(401, code, text or "身份校验未通过，请重新输入")
+    if status in (400, 403, 409, 422):
+        mapped = 400 if status == 422 else status
+        return CloudError(mapped, code or "deletion_failed", text or "注销操作未完成，请稍后重试")
+    return map_status(status_code, payload, headers)
+
+
+async def deletion_status(token: str) -> Dict[str, Any]:
+    return await _request("GET", "/deletion/status", token=token,
+                          prefix=ACCOUNT_PREFIX, error_mapper=deletion_error)
+
+
+async def deletion_send_code(token: str) -> Dict[str, Any]:
+    return await _request("POST", "/deletion/send-code", {}, token=token,
+                          prefix=ACCOUNT_PREFIX, error_mapper=deletion_error)
+
+
+async def deletion_request(token: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await _request("POST", "/deletion/request", body=dict(body or {}), token=token,
+                          prefix=ACCOUNT_PREFIX, error_mapper=deletion_error)
+
+
+async def deletion_cancel(token: str) -> Dict[str, Any]:
+    return await _request("POST", "/deletion/cancel", {}, token=token,
+                          prefix=ACCOUNT_PREFIX, error_mapper=deletion_error)
+
+
 # ===== 可选密码登录 / 忘记密码重置（网关 novai_gateway/account_password.py）=====
 # 密码规则与网关一致：8-128 个字符（网关 server.auth.service.validate_password）。
 PASSWORD_MIN = 8

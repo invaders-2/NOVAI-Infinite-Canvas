@@ -71,9 +71,12 @@ const formEnd = me.indexOf('</div>\n\n                <!-- 只保留社区');
 assert.ok(emailAt > 0 && formEnd > emailAt, ME + ' 邮箱字段之后直接是弹窗结尾');
 assert.ok(!/pe-frow[\s\S]*id="pe-email"[\s\S]*pe-frow/.test(me.slice(emailAt)), ME + ' 邮箱字段后没有被删区块残留的表单行');
 
-// 构建产物里也不能再出现旧账户文案
+// 构建产物里也不能再出现旧账户文案。
+// 「注销账号」自 2026-12 起是设置 → 用户里的新能力（web/src/shell/settings/UserPanel.vue +
+// CloudDeleteAccountDialog.vue，见 tests/test_cloud_account_deletion_ui.js），不再算旧账户区，
+// 这里只守编辑资料旧账户区专属的文案与类名；ME 源码级检查仍在上面第 50 行。
 const v2 = distText('static/v2', ['.js', '.css', '.html']);
-for (const token of ['开放注册', '生成并复制', '注销账号', '管理后台', 'pe-account', '删除账号和名下画布']) {
+for (const token of ['开放注册', '生成并复制', '管理后台', 'pe-account', '删除账号和名下画布']) {
     assert.ok(!v2.includes(token), 'static/v2 构建产物不再包含「' + token + '」');
 }
 assert.ok(v2.length > 1000, 'static/v2 构建产物非空');

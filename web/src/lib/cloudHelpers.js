@@ -36,6 +36,8 @@ export function normalizeCloudMe(raw) {
         paused: !!me.paused,
         disputeDebtCredits: Math.max(0, finiteNumberOrZero(me.dispute_debt_credits)),
         monthUsedCredits: Math.max(0, finiteNumberOrZero(me.month_used_credits)),
+        // 网关 /v1/account/me 只给轻量标记（"" / "pending"）；rejected 等详情要走 deletion/status
+        deletionStatus: String(me.deletion_status || '').toLowerCase() === 'pending' ? 'pending' : '',
     };
 }
 
@@ -289,4 +291,63 @@ export function dismissByokGate(storage = defaultStorage()) {
 
 export function clearByokGate(storage = defaultStorage()) {
     try { if (storage) storage.removeItem(BYOK_GATE_KEY); } catch (e) {}
+}
+
+/* ───────── 账号注销（本机代理 /api/cloud/deletion/*）─────────
+   网关 /v1/account/deletion/status 是 snake_case 且老版本可能缺字段；这里统一转成界面用的
+   camelCase 并给安全默认值：不可申请、余额 0、没设密码（默认走邮箱验证码）。 */
+const DELETION_ACTIVE_STATUSES = ['pending', 'rejected'];
+
+export function normalizeDeletionStatus(raw) {
+    const data = raw && typeof raw === 'object' ? raw : {};
+    const rawRequest = data.request && typeof data.request === 'object' ? data.request : null;
+    const request = rawRequest ? {
+        id: rawRequest.id === undefined || rawRequest.id === null ? '' : String(rawRequest.id),
+        status: String(rawRequest.status || '').toLowerCase(),
+        reason: String(rawRequest.reason || ''),
+        reviewNote: String(rawRequest.review_note || ''),
+        reviewedBy: String(rawRequest.reviewed_by || ''),
+        createdAt: finiteNumberOrZero(rawRequest.created_at),
+        reviewedAt: finiteNumberOrZero(rawRequest.reviewed_at),
+    } : null;
+    const status = request && DELETION_ACTIVE_STATUSES.includes(request.status) ? request.status : '';
+    const totalBalance = finiteNumberOrZero(data.total_balance);
+    return {
+        status,
+        canRequest: data.can_request !== false && status !== 'pending',
+        blockedCode: String(data.blocked_code || ''),
+        blockedDetail: String(data.blocked_detail || ''),
+        totalBalance,
+        rechargeBalance: finiteNumberOrZero(data.creem_balance),
+        bonusBalance: finiteNumberOrZero(data.local_balance),
+        hasCredits: data.has_credits === true || totalBalance > 1e-9,
+        hasPassword: data.has_password === true,
+        request,
+    };
+}
+
+/** 余分作废确认文案（Boss 规则 2 的原文，积分数字按当前总额现算）。 */
+export function deletionForfeitText(totalBalance) {
+    return '我已知晓：注销审核通过后，剩余的 ' + formatCredits(finiteNumberOrZero(totalBalance))
+        + ' 积分将清零作废、不退不补，且账号与数据无法恢复';
+}
+
+/** 三条提交前置条件：没被拦截 + 有余分必须勾选确认 + 身份二校验已填。 */
+export function canSubmitDeletion(input = {}) {
+    const data = input && typeof input === 'object' ? input : {};
+    if (data.blockedCode || data.canRequest === false) return false;
+    if (finiteNumberOrZero(data.totalBalance) > 1e-9 && data.creditsConfirmed !== true) return false;
+    if (data.identityMode === 'password') return String(data.password || '').length > 0;
+    return /^\d{6}$/.test(String(data.emailCode || '').trim());
+}
+
+/** 网关时间戳（秒；兼容毫秒）→ 本地「2026-12-07 14:30」；无效值返回空串。 */
+export function formatDeletionTime(value) {
+    let seconds = Number(value);
+    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    if (seconds > 1e12) seconds = Math.floor(seconds / 1000);
+    const date = new Date(seconds * 1000);
+    const pad = num => String(num).padStart(2, '0');
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+        + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
 }

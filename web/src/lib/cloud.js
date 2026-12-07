@@ -9,6 +9,7 @@ import {
     clearByokGate,
     dismissByokGate,
     normalizeCloudMe,
+    normalizeDeletionStatus,
     prepareRechargePacks,
 } from './cloudHelpers.js';
 
@@ -74,6 +75,12 @@ export const cloud = reactive({
     chargesLoading: false,
     chargesError: '',
     modeBusy: false,
+    // 账号注销（/api/cloud/deletion/*）
+    deletionStatus: '',        // '' | 'pending' | 'rejected'
+    deletionRequest: null,     // 现有申请单：{ id, status, reason, reviewNote, createdAt, reviewedAt }
+    deletionUnsupported: false, // 老网关没有注销接口（404）
+    deletionError: '',
+    deletionLoading: false,
 });
 
 let cooldownTimer = 0;
@@ -98,6 +105,8 @@ function applyNormalizedMe(norm) {
     cloud.paused = norm.paused;
     cloud.disputeDebtCredits = norm.disputeDebtCredits;
     cloud.monthUsedCredits = norm.monthUsedCredits;
+    // /me 只带 pending；rejected 等详情由 fetchDeletionStatus 的 status 接口负责，这里不清空它
+    if (norm.deletionStatus) cloud.deletionStatus = norm.deletionStatus;
 }
 
 function clearLocalSession({ expired = false } = {}) {
@@ -111,6 +120,10 @@ function clearLocalSession({ expired = false } = {}) {
     cloud.monthUsedCredits = 0;
     cloud.charges = [];
     cloud.expired = expired;
+    cloud.deletionStatus = '';
+    cloud.deletionRequest = null;
+    cloud.deletionUnsupported = false;
+    cloud.deletionError = '';
 }
 
 function stopCooldown() {
@@ -759,6 +772,94 @@ export async function deleteCanvasTransfer(transferId) {
         return await request('/api/cloud/canvas/transfers/' + encodeURIComponent(id), { method: 'DELETE' });
     } catch (e) {
         throw rethrowCanvasRequestError(e);
+    }
+}
+
+/* ───────── 账号注销（本机代理 /api/cloud/deletion/*，网关 /v1/account/deletion/*）─────────
+   令牌只在本机后端；老网关没有这 4 个接口时本机回 404，提示「当前网关版本暂不支持注销，请升级服务端」。
+   提交 / 撤回成功后都重读一次登录态并广播 novai:cloud-updated，外壳与画布里的余额条同步刷新。 */
+function rethrowDeletionError(e) {
+    // 只有「会话真的过期」才清登录态：密码 / 验证码错误的 401 保留账号
+    if (e && e.status === 401 && e.code === 'CLOUD_SESSION_EXPIRED') {
+        clearLocalSession({ expired: true });
+        emitCloudUpdated();
+    }
+    return e;
+}
+
+function applyDeletionStatus(norm) {
+    cloud.deletionStatus = norm.status;
+    cloud.deletionRequest = norm.request;
+    cloud.deletionUnsupported = false;
+    cloud.deletionError = '';
+    return norm;
+}
+
+/** 注销状态：能否申请 / 拦截原因 / 双池余额 / 是否设了密码 / 现有申请单。 */
+export async function fetchDeletionStatus() {
+    cloud.deletionLoading = true;
+    try {
+        return applyDeletionStatus(normalizeDeletionStatus(await request('/api/cloud/deletion/status')));
+    } catch (e) {
+        if (e && e.status === 404) {
+            cloud.deletionUnsupported = true;
+            cloud.deletionStatus = '';
+            cloud.deletionRequest = null;
+            cloud.deletionError = String(e.message || '当前网关版本暂不支持注销，请升级服务端');
+            return { ...normalizeDeletionStatus({}), unsupported: true, error: cloud.deletionError };
+        }
+        cloud.deletionError = String((e && e.message) || '读取注销状态失败，请稍后重试');
+        throw rethrowDeletionError(e);
+    } finally {
+        cloud.deletionLoading = false;
+    }
+}
+
+/** 发注销验证码（邮箱二次校验）；返回 { ok, cooldown } 供弹窗做 60 秒倒计时。 */
+export async function sendDeletionCode() {
+    try {
+        return await request('/api/cloud/deletion/send-code', { method: 'POST', body: '{}' });
+    } catch (e) {
+        throw rethrowDeletionError(e);
+    }
+}
+
+/** 提交注销申请：密码 / 邮箱验证码二选一 + 余分作废确认 + 选填原因。 */
+export async function requestAccountDeletion({ password = '', emailCode = '', confirmForfeitCredits = false, reason = '' } = {}) {
+    const body = {
+        confirm_forfeit_credits: confirmForfeitCredits === true,
+        reason: String(reason || '').trim().slice(0, 200),
+    };
+    if (String(password || '')) body.password = String(password);
+    const code = String(emailCode || '').trim();
+    if (code) body.email_code = code;
+    try {
+        const data = await request('/api/cloud/deletion/request', { method: 'POST', body: JSON.stringify(body) });
+        const norm = normalizeDeletionStatus({ request: data && data.request });
+        cloud.deletionStatus = norm.status || 'pending';
+        cloud.deletionRequest = norm.request;
+        cloud.deletionUnsupported = false;
+        cloud.deletionError = '';
+        await loadCloud({ force: true });
+        emitCloudUpdated();
+        return data;
+    } catch (e) {
+        throw rethrowDeletionError(e);
+    }
+}
+
+/** 撤回注销申请：网关把 pending 置为 cancelled，账号立刻解冻。 */
+export async function cancelAccountDeletion() {
+    try {
+        const data = await request('/api/cloud/deletion/cancel', { method: 'POST', body: '{}' });
+        cloud.deletionStatus = '';
+        cloud.deletionRequest = null;
+        cloud.deletionError = '';
+        await loadCloud({ force: true });
+        emitCloudUpdated();
+        return data;
+    } catch (e) {
+        throw rethrowDeletionError(e);
     }
 }
 
