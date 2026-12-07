@@ -83,7 +83,7 @@ class ModelRoutePayload(BaseModel):
     light: Optional[str] = Field(None, max_length=200)
     # 软黑名单恢复：只恢复确实在表里的，未知 id 忽略
     unfit_restore: List[str] = []
-    # 多 agent 并行：None = 这次不动（兼容只存 auto/strong 的旧前端）
+    # 多 agent 并行：旧客户端兼容字段，已不生效（开关只认环境变量 NOVAI_AGENT_MULTI_AGENT）
     multi_agent: Optional[bool] = None
     # 同时跑的 agent 上限：1~3，不传 = 不动
     worker_limit: Optional[int] = Field(None, ge=1, le=3)
@@ -639,13 +639,13 @@ def _model_route_models(settings: Optional[Dict[str, Any]] = None) -> List[Dict[
 
 
 def _multi_agent_value(data: Dict[str, Any]) -> bool:
-    """生效值：环境变量优先，其次 settings.agent_multi_agent（显式 false 才关），默认开。"""
+    """生效值：只认环境变量 NOVAI_AGENT_MULTI_AGENT，默认关，与 multi_agent.enabled() 一致。
+
+    data 保留参数位（旧调用方），不参与判断：settings 里的 agent_multi_agent 不再生效，
+    否则旧版设置页写进去的 true 会让升级后的用户关不掉多 agent。
+    """
     raw = str(os.environ.get(multi_agent.ENV_FLAG) or "").strip().lower()
-    if raw in ("0", "false", "no", "off"):
-        return False
-    if raw in ("1", "true", "yes", "on"):
-        return True
-    return data.get(SETTING_MULTI_AGENT) is not False
+    return raw in ("1", "true", "yes", "on")
 
 
 def _resolved_models(data: Dict[str, Any],
@@ -746,7 +746,8 @@ async def agent_model_route_put(payload: ModelRoutePayload, request: Request):
 
     auto=false 时删除键（默认关，不写 false 污染配置）；strong="" 时删除键；
     light 不传 = 不动（旧设置页兼容），light="" 时删除键；
-    multi_agent 不传 = 不动，传 true/false 就显式落进 settings（默认开，只有 false 才关）。
+    multi_agent / worker_limit 仍可传（旧客户端请求体兼容），但多 agent 只认环境变量
+    NOVAI_AGENT_MULTI_AGENT，传什么都不落盘；顺手 pop 掉旧版本写进去的脏键。
     strong / light 必须是清单里的 provider::model，否则 400 invalid_strong_model /
     invalid_light_model；但「与 settings 里的旧值相同」的值不校验（模型被删 / 供应商停用后，
     前端回传旧值改另一档不能被挡住），空串清空照旧允许。
@@ -788,8 +789,9 @@ async def agent_model_route_put(payload: ModelRoutePayload, request: Request):
             settings[model_profile.SETTING_LIGHT_MODEL] = light
         else:
             settings.pop(model_profile.SETTING_LIGHT_MODEL, None)
-    if payload.multi_agent is not None:
-        settings[SETTING_MULTI_AGENT] = bool(payload.multi_agent)
+    # 多 agent 已默认关闭、只认环境变量：旧客户端传的 multi_agent 不再落盘，
+    # 并清掉旧版本写进去的脏键，避免老用户升级后被 settings.json 锁死在多 agent。
+    settings.pop(SETTING_MULTI_AGENT, None)
     if payload.worker_limit is not None:
         settings[SETTING_WORKER_LIMIT] = int(payload.worker_limit)
     _save_settings_file(settings)

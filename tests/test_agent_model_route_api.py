@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -23,9 +24,18 @@ if str(ROOT) not in sys.path:
 
 from server.routes import agent_engine as route  # noqa: E402
 from server.agent_engine import eval_spend
+from server.agent_engine import multi_agent  # noqa: E402
 from server.routes import openai_compat as compat  # noqa: E402
 from server.routes.deps import deps  # noqa: E402
 from server.super_assistant import token as local_token  # noqa: E402
+
+
+@contextmanager
+def env_unset(name):
+    """真正的「未设置环境变量」：patch.dict 保存/恢复整个 environ，pop 掉这个键。"""
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop(name, None)
+        yield
 
 
 def make_request(host="127.0.0.1"):
@@ -101,40 +111,58 @@ class ModelRouteApiTests(unittest.TestCase):
         self.assertTrue(row["supports_tools"])
         self.assertGreater(row["context_window"], 0)
 
-    def test_multi_agent_defaults_on_and_round_trips(self):
-        data = asyncio.run(route.agent_model_route_get(make_request()))
-        self.assertTrue(data["multi_agent"], "多 agent 默认开")
-        result = asyncio.run(route.agent_model_route_put(
-            route.ModelRoutePayload(auto=False, strong="", multi_agent=False),
-            make_request()))
-        self.assertFalse(result["multi_agent"])
-        self.assertIs(self.read_settings()["agent_multi_agent"], False)
-        result = asyncio.run(route.agent_model_route_put(
-            route.ModelRoutePayload(auto=False, strong="", multi_agent=True),
-            make_request()))
-        self.assertTrue(result["multi_agent"])
-        # 老前端只传 auto/strong：multi_agent 不传 = 不动
-        asyncio.run(route.agent_model_route_put(
-            route.ModelRoutePayload(auto=True, strong=""), make_request()))
-        self.assertIs(self.read_settings()["agent_multi_agent"], True)
+    def test_multi_agent_defaults_off_and_ignores_old_settings(self):
+        with env_unset(multi_agent.ENV_FLAG):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+            self.assertFalse(data["multi_agent"], "多 agent 默认关")
+            self.write_settings({"agent_multi_agent": True})
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+            self.assertFalse(data["multi_agent"], "旧 settings.json 里的 true 不再生效")
+
+    def test_put_multi_agent_is_compat_only_and_cleans_dirty_key(self):
+        with env_unset(multi_agent.ENV_FLAG):
+            self.write_settings({"agent_multi_agent": True, "keep_me": 1})
+            result = asyncio.run(route.agent_model_route_put(
+                route.ModelRoutePayload(auto=False, strong="", multi_agent=True),
+                make_request()))
+            self.assertFalse(result["multi_agent"], "传 true 也不能反向开启")
+            saved = self.read_settings()
+            self.assertNotIn("agent_multi_agent", saved, "旧脏键被顺手清理")
+            self.assertEqual(saved["keep_me"], 1, "其它设置原样保留")
+            result = asyncio.run(route.agent_model_route_put(
+                route.ModelRoutePayload(auto=True, strong="", multi_agent=False),
+                make_request()))
+            self.assertFalse(result["multi_agent"])
+            self.assertNotIn("agent_multi_agent", self.read_settings())
 
     def test_worker_limit_defaults_and_saves(self):
-        data = asyncio.run(route.agent_model_route_get(make_request()))
-        self.assertEqual(data["worker_limit"], 2)
-        saved = asyncio.run(route.agent_model_route_put(
-            route.ModelRoutePayload(auto=False, strong="", worker_limit=3), make_request()))
-        self.assertEqual(saved["worker_limit"], 3)
-        self.assertEqual(self.read_settings()["agent_worker_limit"], 3)
+        with env_unset(multi_agent.ENV_FLAG):
+            data = asyncio.run(route.agent_model_route_get(make_request()))
+            self.assertEqual(data["worker_limit"], 2)
+            saved = asyncio.run(route.agent_model_route_put(
+                route.ModelRoutePayload(auto=False, strong="", worker_limit=3), make_request()))
+            self.assertEqual(saved["worker_limit"], 3)
+            self.assertEqual(self.read_settings()["agent_worker_limit"], 3)
+            self.assertNotIn("agent_multi_agent", self.read_settings(),
+                             "存 worker_limit 不会把多 agent 写回去")
 
-    def test_multi_agent_env_overrides_setting(self):
+    def test_multi_agent_only_env_variable_opens_it(self):
         self.write_settings({"agent_multi_agent": True})
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_MULTI_AGENT": "0"}):
             data = asyncio.run(route.agent_model_route_get(make_request()))
         self.assertFalse(data["multi_agent"])
-        self.write_settings({"agent_multi_agent": False})
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_MULTI_AGENT": "1"}):
             data = asyncio.run(route.agent_model_route_get(make_request()))
-        self.assertTrue(data["multi_agent"])
+        self.assertTrue(data["multi_agent"], "只有环境变量能开")
+
+    def test_multi_agent_value_matches_engine_switch(self):
+        with env_unset(multi_agent.ENV_FLAG):
+            self.assertFalse(route._multi_agent_value({"agent_multi_agent": True}))
+            self.assertEqual(route._multi_agent_value({"agent_multi_agent": True}),
+                             multi_agent.enabled())
+        with mock.patch.dict(os.environ, {"NOVAI_AGENT_MULTI_AGENT": "1"}):
+            self.assertTrue(route._multi_agent_value({}))
+            self.assertEqual(route._multi_agent_value({}), multi_agent.enabled())
 
     def test_get_reads_chat_and_auto_from_settings(self):
         self.write_settings({"agent_chat_model": "apim::gpt-4o",

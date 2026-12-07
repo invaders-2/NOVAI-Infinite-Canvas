@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """多 agent（B 交付）P0 的开关与 worker 事件字段约定。
 
-P0 只做「节点锁 + 预算切片 + 统一撤销」。开关优先级：环境变量 NOVAI_AGENT_MULTI_AGENT
-（=0/false/no/off 关，=1/true/yes/on 开）> 设置 settings.agent_multi_agent（显式 false 才关）>
-默认开。关闭时锁不建库、写不拦、切片不记，行为与现在一致。
+P0 只做「节点锁 + 预算切片 + 统一撤销」。开关规则：默认关闭；只有显式设置环境变量
+NOVAI_AGENT_MULTI_AGENT=1/true/yes/on 时启用（=0/false/no/off 或未设置一律关）。
+不再读取 settings.agent_multi_agent：旧版设置页曾把 true 写进 settings.json，商业积分版
+默认关掉多 agent 后，继续信任它会让人关不掉。关闭时锁不建库、写不拦、切片不记，行为与现在一致。
 
 worker 事件沿用现有事件名 worker（不新增事件名），字段按设计稿 §6.2 定稿：
     id / title / status / line / run_id / parent_run_id / task_id / worker_id /
@@ -17,28 +18,15 @@ import os
 from typing import Any, Dict, Optional
 
 ENV_FLAG = "NOVAI_AGENT_MULTI_AGENT"
-SETTING_MULTI_AGENT = "agent_multi_agent"
 
 _OFF_VALUES = ("0", "false", "no", "off")
 _ON_VALUES = ("1", "true", "yes", "on")
-_SETTINGS_LOADER = None  # type: Any
 
 
 def configure(settings_loader: Any = None) -> None:
-    """main 启动时注入 load_settings；没注入时 enabled() 只按环境变量 + 默认开。"""
-    global _SETTINGS_LOADER
-    _SETTINGS_LOADER = settings_loader
+    """保留注入口（main 启动时调用）；开关只认环境变量，注入的 settings 不再参与判断。"""
+    return None
 
-
-def _settings() -> Dict[str, Any]:
-    loader = _SETTINGS_LOADER
-    if not callable(loader):
-        return {}
-    try:
-        value = loader()
-    except Exception:
-        return {}
-    return value if isinstance(value, dict) else {}
 
 ROLE_BRAIN = "brain"
 ROLE_WORKER = "worker"
@@ -79,13 +67,15 @@ def enabled_for_run(run_id: Any = "") -> bool:
 
 
 def enabled() -> bool:
-    """环境变量优先；其次 settings.agent_multi_agent（显式 false 才关）；都没设默认开。"""
+    """默认关闭；只有显式设置 NOVAI_AGENT_MULTI_AGENT=1/true/yes/on 才开启。
+
+    不再看 settings.agent_multi_agent（旧版设置页写进去的 true 不能反向开启），
+    避免老用户升级后没有开关、却被旧 settings.json 锁死在多 agent 模式。
+    """
     raw = str(os.environ.get(ENV_FLAG) or "").strip().lower()
     if raw in _OFF_VALUES:
         return False
-    if raw in _ON_VALUES:
-        return True
-    return _settings().get(SETTING_MULTI_AGENT) is not False
+    return raw in _ON_VALUES
 
 
 def normalize_status(raw: Any, default: str = STATUS_RUNNING) -> str:

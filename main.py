@@ -58152,8 +58152,9 @@ from server.super_assistant import run_tokens as _run_tokens
 from server.super_assistant import token as _super_token
 
 _agent_budget.set_settings_reader(load_settings)
-# 多 agent 开关：环境变量优先，其次 settings.agent_multi_agent（显式 false 才关），默认开。
-# 每次 sync / 每次运行开始都会现读，所以设置页切换不用重启。
+# 多 agent 开关：默认关闭，只有显式设置环境变量 NOVAI_AGENT_MULTI_AGENT=1/true/yes/on 才开启；
+# settings.agent_multi_agent 不再生效（旧版本写进去的 true 不能反向开启）。
+# 每次 sync / 每次运行开始都会现读，改环境变量后重启生效。
 from server.agent_engine import multi_agent as _agent_multi_agent
 _agent_multi_agent.configure(load_settings)
 _super_token.get_local_token()

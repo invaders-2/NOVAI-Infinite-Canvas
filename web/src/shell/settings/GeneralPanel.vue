@@ -320,7 +320,7 @@ async function saveWebAccess(value) {
 /* 画布助手 · 模型：自动选模型（按任务复杂度在便宜 / 强档之间挑）与强模型指定。
    存后端 settings、所有客户端共用；改了立即 PUT，失败回滚显示。 */
 const MODEL_ROUTE = '/api/agent/model-route';
-const route = reactive({ auto: false, strong: '', multiAgent: true, workerLimit: 2, ready: false, loading: true });
+const route = reactive({ auto: false, strong: '', ready: false, loading: true });
 const routeModels = ref([]);
 const routeSaving = ref(false);
 const routeHint = computed(() => route.ready ? '' : route.loading ? '读取中…' : '当前后端未提供');
@@ -328,8 +328,6 @@ function applyModelRoute(d) {
     const v = d || {};
     route.auto = v.auto === true;
     route.strong = String(v.strong || '');
-    route.multiAgent = v.multi_agent !== false;
-    route.workerLimit = Number(v.worker_limit) || 2;
     routeModels.value = (Array.isArray(v.models) ? v.models : [])
         .map(m => ({ id: String((m && m.id) || ''), model: String((m && (m.model || m.id)) || ''), provider: String((m && m.provider) || '') }))
         .filter(m => m.id);
@@ -348,13 +346,12 @@ async function refreshModelRoute() {
 }
 async function commitModelRoute(next, okText) {
     if (routeSaving.value) return;
-    const prev = { auto: route.auto, strong: route.strong, multiAgent: route.multiAgent, workerLimit: route.workerLimit };
+    const prev = { auto: route.auto, strong: route.strong };
     route.auto = next.auto === true;
     route.strong = String(next.strong || '');
-    if (next.multiAgent !== undefined) route.multiAgent = next.multiAgent === true;
     routeSaving.value = true;
     try {
-        const r = await fetch(MODEL_ROUTE, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto: next.auto === true, strong: String(next.strong || ''), multi_agent: route.multiAgent === true, worker_limit: route.workerLimit }) });
+        const r = await fetch(MODEL_ROUTE, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto: next.auto === true, strong: String(next.strong || '') }) });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error((d && (d.message || d.detail)) || 'HTTP ' + r.status);
         applyModelRoute(d);
@@ -362,8 +359,6 @@ async function commitModelRoute(next, okText) {
     } catch (e) {
         route.auto = prev.auto;
         route.strong = prev.strong;
-        route.multiAgent = prev.multiAgent;
-        route.workerLimit = prev.workerLimit;
         toast('保存模型设置失败' + (e && e.message ? '：' + e.message : ''), { danger: true, icon: 'alert' });
     }
     routeSaving.value = false;
@@ -373,14 +368,6 @@ function toggleAutoRoute(value) {
 }
 function pickStrongModel(id) {
     commitModelRoute({ auto: route.auto, strong: id }, id ? '已设置强模型' : '已取消指定强模型');
-}
-function toggleMultiAgent(value) {
-    commitModelRoute({ auto: route.auto, strong: route.strong, multiAgent: value === true },
-        value ? '已开启多 agent 并行' : '已关闭多 agent 并行');
-}
-function setWorkerLimit(value) {
-    commitModelRoute({ auto: route.auto, strong: route.strong, workerLimit: Number(value) || 2 },
-        '已调整同时运行的 agent 上限');
 }
 
 /* 引擎状态：打开设置页拉一次；接口不可用就静默不显示，不弹错。
@@ -757,20 +744,6 @@ onMounted(() => {
             <SetRow label="自动选模型" desc="按任务复杂度在便宜模型和强模型之间自动选，默认关；关着时用当前默认模型">
                 <span v-if="routeHint" class="muted">{{ routeHint }}</span>
                 <NvSwitch v-else :model-value="route.auto" :disabled="routeSaving" label="自动选模型" @update:model-value="toggleAutoRoute" />
-            </SetRow>
-            <SetRow label="多 agent 并行" desc="用多个 agent 并行处理任务，默认开；关闭后由主 agent 依次完成，简单任务会更快些">
-                <span v-if="routeHint" class="muted">{{ routeHint }}</span>
-                <NvSwitch v-else :model-value="route.multiAgent" :disabled="routeSaving" label="多 agent 并行" @update:model-value="toggleMultiAgent" />
-            </SetRow>
-            <SetRow label="同时运行的 agent 上限" desc="1~3，默认 2；调高会更快，但并发写同一张画布时更容易等锁">
-                <span class="asr-sel">
-                    <select :value="route.workerLimit" :disabled="!route.ready || routeSaving" aria-label="同时运行的 agent 上限" @change="setWorkerLimit($event.target.value)">
-                        <option :value="1">1</option>
-                        <option :value="2">2</option>
-                        <option :value="3">3</option>
-                    </select>
-                    <NvIcon name="chev" />
-                </span>
             </SetRow>
             <SetRow label="强模型" desc="自动判定任务复杂时用它；不指定就用默认模型，自动关着也能先选好">
                 <span class="asr-sel">

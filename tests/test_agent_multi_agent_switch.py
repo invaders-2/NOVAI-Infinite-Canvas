@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""多 agent 开关：默认开、环境变量优先、设置显式 false 才关、sync 按现值挂/摘工具。
+"""多 agent 开关：默认关、只有 NOVAI_AGENT_MULTI_AGENT=1/true/yes/on 才开、
+旧 settings.json 的 agent_multi_agent 不再生效、sync 按现值挂/摘工具。
 
 运行中途切开关不影响正在跑的运行，另有 manager 层的快照用例
 （tests/test_agent_multi_agent_engine.py）。
@@ -7,6 +8,7 @@
 import os
 import sys
 import unittest
+from contextlib import contextmanager
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,15 +22,23 @@ from server.agent_engine import task_budget  # noqa: E402
 FLAG = multi_agent.ENV_FLAG
 
 
+@contextmanager
+def env_unset(name):
+    """真正的「未设置环境变量」：patch.dict 保存/恢复整个 environ，pop 掉这个键。"""
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop(name, None)
+        yield
+
+
 class SwitchTests(unittest.TestCase):
 
     def tearDown(self):
         multi_agent.configure(None)
 
-    def test_default_is_on(self):
-        with mock.patch.dict(os.environ, {FLAG: ""}):
+    def test_default_is_off(self):
+        with env_unset(FLAG):
             multi_agent.configure(None)
-            self.assertTrue(multi_agent.enabled())
+            self.assertFalse(multi_agent.enabled(), "未设环境变量时默认关")
 
     def test_env_off_and_on(self):
         for raw in ("0", "false", "no", "off", "FALSE"):
@@ -37,17 +47,20 @@ class SwitchTests(unittest.TestCase):
         for raw in ("1", "true", "yes", "on", "TRUE"):
             with mock.patch.dict(os.environ, {FLAG: raw}):
                 self.assertTrue(multi_agent.enabled(), raw)
+        for raw in ("", "maybe", "2"):
+            with mock.patch.dict(os.environ, {FLAG: raw}):
+                self.assertFalse(multi_agent.enabled(), raw)
 
-    def test_settings_false_turns_off_but_absence_stays_on(self):
-        with mock.patch.dict(os.environ, {FLAG: ""}):
+    def test_settings_never_enable_multi_agent(self):
+        with env_unset(FLAG):
+            multi_agent.configure(lambda: {"agent_multi_agent": True})
+            self.assertFalse(multi_agent.enabled(), "旧 settings.json 的 true 不能反向开启")
             multi_agent.configure(lambda: {"agent_multi_agent": False})
             self.assertFalse(multi_agent.enabled())
-            multi_agent.configure(lambda: {"agent_multi_agent": True})
-            self.assertTrue(multi_agent.enabled())
             multi_agent.configure(lambda: {})
-            self.assertTrue(multi_agent.enabled())
+            self.assertFalse(multi_agent.enabled())
 
-    def test_env_wins_over_settings(self):
+    def test_only_env_variable_switches_and_settings_never_override(self):
         with mock.patch.dict(os.environ, {FLAG: "0"}):
             multi_agent.configure(lambda: {"agent_multi_agent": True})
             self.assertFalse(multi_agent.enabled())
@@ -55,12 +68,12 @@ class SwitchTests(unittest.TestCase):
             multi_agent.configure(lambda: {"agent_multi_agent": False})
             self.assertTrue(multi_agent.enabled())
 
-    def test_settings_loader_failure_falls_back_to_on(self):
+    def test_settings_loader_failure_stays_off(self):
         def boom():
             raise RuntimeError("settings broken")
-        with mock.patch.dict(os.environ, {FLAG: ""}):
+        with env_unset(FLAG):
             multi_agent.configure(boom)
-            self.assertTrue(multi_agent.enabled())
+            self.assertFalse(multi_agent.enabled())
 
     def test_enabled_for_run_uses_run_snapshot(self):
         with mock.patch.dict(os.environ, {FLAG: "0"}):
