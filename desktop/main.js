@@ -26,6 +26,8 @@ const SAVE_FILE_KINDS = [
   { name: '图片', mime: 'image/', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
 ];
 const DOWNLOAD_MAX_BASENAME = 120;
+// 跨版本启动清一次 HTTP 磁盘缓存（只清 HTTP 缓存；cookies / localStorage / 登录态绝不碰）
+const HTTP_CACHE_VERSION_FILE = 'last-http-cache-version.txt';
 const WINDOWS_RESERVED_NAMES = new Set([
   'CON', 'PRN', 'AUX', 'NUL',
   'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
@@ -43,8 +45,43 @@ if (process.env.NOVAI_MAIN_LIB_ONLY === '1') {
     resolveSafeDownloadPath,
     isDirWritable,
     isLocalDownloadUrl,
+    shouldClearHttpCache,
+    clearHttpCacheIfVersionChanged,
+    httpCacheVersionFile,
   };
   return;
+}
+
+/** 版本文件路径（拿不到 userData 时返回空串，调用方直接跳过） */
+function httpCacheVersionFile() {
+  try { return path.join(app.getPath('userData'), HTTP_CACHE_VERSION_FILE); } catch (_) { return ''; }
+}
+
+/** 纯判断：记录的版本号与当前版本不一致（或没记录）就该清一次 */
+function shouldClearHttpCache(currentVersion, storedVersion) {
+  const current = String(currentVersion || '').trim();
+  if (!current) return false;
+  return String(storedVersion || '').trim() !== current;
+}
+
+/**
+ * 跨版本启动清一次 HTTP 磁盘缓存，成功后把当前版本写进版本文件。
+ * 只调用传进来的 clearCache（生产是 session.defaultSession.clearCache），
+ * 不动 cookies / localStorage / 登录态。返回是否真的清了。
+ */
+async function clearHttpCacheIfVersionChanged(options) {
+  const opts = options || {};
+  const version = String(opts.version || '').trim();
+  const file = String(opts.file || '').trim();
+  if (!version || !file || typeof opts.clearCache !== 'function') return false;
+  let stored = opts.stored;
+  if (stored === undefined) {
+    try { stored = fs.readFileSync(file, 'utf8'); } catch (_) { stored = ''; }
+  }
+  if (!shouldClearHttpCache(version, stored)) return false;
+  await opts.clearCache();
+  try { fs.writeFileSync(file, version + '\n', 'utf8'); } catch (_) { /* 写不进去下次再清一次，不影响启动 */ }
+  return true;
 }
 
 // 窗口被切到后台/被别的 app 遮住时不让 Chromium 停画：否则切回来那一瞬整窗要重新栅格化，
@@ -5423,6 +5460,18 @@ if (!gotLock) {
     // 启动自检：升级后首启标记 applied、累加 bootAttempts、判断要不要回滚；新版起不来时先回滚再继续。
     const boot = beginUpdateBoot();
     if (boot && boot.rollback) await performUpdateRollback();
+    // 跨版本启动先清一次 HTTP 磁盘缓存：否则本地残留的旧静态资源 / 旧接口响应会让编辑器继续吃旧参数。
+    // 只清 HTTP 缓存；cookies / localStorage / 登录态一律不动（异常只记日志，不阻断启动）。
+    try {
+      const cleared = await clearHttpCacheIfVersionChanged({
+        version: app.getVersion(),
+        file: httpCacheVersionFile(),
+        clearCache: () => session.defaultSession.clearCache(),
+      });
+      if (cleared) clog('boot', '版本变化：已清 HTTP 缓存（仅缓存，登录态保留）');
+    } catch (err) {
+      clog('boot', '清 HTTP 缓存失败（继续启动）: ' + ((err && err.message) || err));
+    }
     createSplashWindow(boot);
     // 默认菜单里的 Zoom role 先移除：即使上次会话把页面缩放到 125%，新版本启动时
     // did-finish-load 会复位到 100%，在线素材 native 视图 / API 弹窗按设计尺寸显示。

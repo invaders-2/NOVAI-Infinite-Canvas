@@ -316,9 +316,11 @@ def _validate_update(entry: Any) -> Optional[dict]:
 
 def load_protocol_updates(force: bool = False) -> Dict[str, List[dict]]:
     """按 provider_id 分组的更新包（按 version 升序）。任何异常都降级为空表。"""
-    global _cache
+    global _cache, _bundled_max_version
     if _cache is not None and not force:
         return _cache
+    if force:
+        _bundled_max_version = None
     payload = _read_json(PROTOCOL_UPDATES_FILE)
     grouped: Dict[str, List[dict]] = {}
     if isinstance(payload, dict) and payload.get("format") == UPDATES_FORMAT:
@@ -335,6 +337,28 @@ def load_protocol_updates(force: bool = False) -> Dict[str, List[dict]]:
         items.sort(key=lambda item: int(item.get("version") or 0))
     _cache = grouped
     return _cache
+
+
+_bundled_max_version: Optional[int] = None
+
+
+def bundled_max_version() -> int:
+    """随包 protocol_updates.json 里最大的 version 号（只读，进程内缓存）。
+
+    旧版写入用户数据目录的 model_caps_overrides 是不是「历史快照」以它为基准：
+    比它小的协议版本已经落后于当前客户端自带的代码表。
+    """
+    global _bundled_max_version
+    if _bundled_max_version is None:
+        highest = 0
+        for items in load_protocol_updates().values():
+            for item in items:
+                try:
+                    highest = max(highest, int(item.get("version") or 0))
+                except (TypeError, ValueError):
+                    continue
+        _bundled_max_version = highest
+    return _bundled_max_version
 
 
 def updates_for(provider_id: Any, force: bool = False) -> List[dict]:

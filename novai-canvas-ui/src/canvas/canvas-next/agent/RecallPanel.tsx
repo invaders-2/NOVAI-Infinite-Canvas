@@ -73,6 +73,8 @@ function RecallSearch({ canvasId, threadId }: { canvasId: string; threadId: stri
                     onChange={(event) => { typed.current = event.target.value; setQuery(event.target.value); }}
                     onKeyDown={(event) => {
                         event.stopPropagation();
+                        // 中文输入法选词的回车不能触发搜索（isComposing / keyCode 229 都算组字中）
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                         if (event.key === "Enter") { event.preventDefault(); void run(query); return; }
                         if (event.key === "Escape" && query) { event.preventDefault(); setQuery(""); }
                     }} />

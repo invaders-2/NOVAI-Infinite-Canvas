@@ -3309,7 +3309,7 @@ _CLOUD_MODELS_CACHE: Dict[str, Any] = {"token": "", "at": 0.0, "data": None, "re
 _CLOUD_MODELS_TTL_SECONDS = 10
 
 
-def _fetch_cloud_model_lists(token: str) -> Optional[Dict[str, Any]]:
+def _fetch_cloud_model_lists(token: str, timeout: float = 2.5) -> Optional[Dict[str, Any]]:
     """向网关要「已上架」模型清单（管理员上架 on / canary 后才会有）。失败返回 None。"""
     base = cloud_account.gateway_base_url()
     if not base:
@@ -3322,7 +3322,7 @@ def _fetch_cloud_model_lists(token: str) -> Optional[Dict[str, Any]]:
                 response = httpx.get(
                     base.rstrip("/") + "/v1/account/models",
                     headers={"Authorization": "Bearer " + str(token or ""), "Accept": "application/json"},
-                    timeout=2.5,
+                    timeout=timeout,
                     trust_env=trust_env,
                 )
                 break
@@ -3344,11 +3344,20 @@ def _fetch_cloud_model_lists(token: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _store_cloud_model_lists(token: str, data: Dict[str, Any]) -> None:
+    """写入云端清单缓存；内容变了立刻作废 /api/model-caps 的聚合缓存（否则编辑器最长 120 秒还是旧参数）。"""
+    cache = _CLOUD_MODELS_CACHE
+    changed = cache.get("token") != token or cache.get("data") != data
+    cache.update(token=token, at=time.time(), data=data)
+    if changed:
+        invalidate_model_caps_cache()
+
+
 def _refresh_cloud_model_lists(token: str) -> None:
     try:
         data = _fetch_cloud_model_lists(token)
         if data is not None:
-            _CLOUD_MODELS_CACHE.update(token=token, at=time.time(), data=data)
+            _store_cloud_model_lists(token, data)
     finally:
         _CLOUD_MODELS_CACHE["refreshing"] = False
 
@@ -3367,6 +3376,14 @@ def novai_cloud_model_lists() -> Dict[str, Any]:
             return {key: list(value) for key, value in data.items()}
         if not cache.get("refreshing"):
             cache["refreshing"] = True
+            if data is None:
+                # 冷启动（升级后首次打开）先极短超时同步拉一次：首屏就别拿磁盘上的旧模型清单；
+                # 失败/超时立刻转后台刷新，继续按旧清单兜底，不阻塞首屏。
+                synced = _fetch_cloud_model_lists(token, timeout=1.5)
+                if synced is not None:
+                    cache["refreshing"] = False
+                    _store_cloud_model_lists(token, synced)
+                    return {key: list(value) for key, value in synced.items()}
             threading.Thread(target=_refresh_cloud_model_lists, args=(token,), daemon=True).start()
         if cache.get("token") == token and data:
             return {key: list(value) for key, value in data.items()}
@@ -17921,6 +17938,46 @@ def _provider_caps_overrides(provider) -> Dict[str, Dict[str, Any]]:
     return normalize_model_caps_overrides(provider.get("model_caps_overrides"))
 
 
+def _provider_protocol_version(provider) -> int:
+    """平台记录里的协议版本号（未写 / 非数字按 0 处理）。"""
+    try:
+        return max(0, int((provider or {}).get("protocol_version") or 0))
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+def _builtin_caps_table_for(kind, model):
+    """代码内置能力表（不含磁盘覆盖）；不是内置表里的模型返回 None。"""
+    if kind == "image":
+        return apimart_image_model_caps(model)
+    if kind == "video":
+        return apimart_video_model_caps(model)
+    return None
+
+
+def _caps_override_is_historical(provider, kind, model) -> bool:
+    """磁盘上的 model_caps_overrides 是不是「旧随包协议」留下的历史快照。
+
+    Windows NSIS 升级会保留 data/api_providers.json：里面是旧客户端随包 protocol_updates.json
+    写下的参数，字段级合并会把新版代码表压回旧值。随包最大版本号（bundled_max_version）
+    就是「当前客户端自带协议」的基准：
+      * pv == 0：没写版本（老文件 / 测试里的显式覆盖）→ 保持覆盖优先；
+      * pv > bundled：在线热更新比随包新 → 覆盖优先；
+      * pv == bundled：覆盖就是这个随包版本写下的，与代码表同源 → 覆盖优先（既有行为不变）；
+      * 0 < pv < bundled：旧客户端留下的快照，代码表已经更新 → 只让覆盖补空字段。
+    """
+    if not _builtin_caps_table_for(kind, model):
+        return False
+    version = _provider_protocol_version(provider)
+    if version <= 0:
+        return False
+    try:
+        bundled = int(_protocol_updates.bundled_max_version() or 0)
+    except Exception:
+        return False
+    return 0 < version < bundled
+
+
 def _caps_override_for(provider, model, kind) -> Dict[str, Any]:
     key = str(model or "").strip().lower()
     if not key:
@@ -17930,7 +17987,15 @@ def _caps_override_for(provider, model, kind) -> Dict[str, Any]:
         return {}
     if str(info.get("kind") or "image") != kind:
         return {}
-    return dict(info.get("caps") or {})
+    override = dict(info.get("caps") or {})
+    if not override:
+        return {}
+    if _caps_override_is_historical(provider, kind, model):
+        # 旧随包快照：代码表已经更新过的字段一律以代码表为准，覆盖只补代码表缺的（或空值的）键
+        table = _builtin_caps_table_for(kind, model) or {}
+        return {field: value for field, value in override.items()
+                if field not in table or table.get(field) in (None, "", (), [], {})}
+    return override
 
 
 def _merge_caps_table(table, override):
@@ -26809,7 +26874,16 @@ def _model_caps_config_signature():
         ))
     except Exception:
         overrides = ()
-    return (base, overrides)
+    # 云端模型清单（网关最新上架）：冷启动先落旧值、后台拉到新清单后必须让聚合缓存失效，
+    # 所以把清单内容的稳定摘要算进指纹（用摘要而不是时间戳，内容没变就不白清缓存）。
+    cloud = _CLOUD_MODELS_CACHE
+    cloud_models = cloud.get("data") if isinstance(cloud.get("data"), dict) else {}
+    cloud_digest = tuple(
+        (key, tuple(str(item) for item in (cloud_models.get(key) or [])))
+        for key in ("image_models", "chat_models", "video_models", "audio_models")
+    )
+    return (base, overrides, bool(cloud_account.is_credits_mode()),
+            str(cloud.get("token") or "")[:12], cloud_digest)
 
 
 def _caps_list(values):
@@ -27651,7 +27725,9 @@ def _model_caps_items(admin=True, include_builtin=False):
         pid = str(provider.get("id") or "").strip()
         if not pid:
             continue
-        if not admin and pid != MEMBER_PROVIDER_ID:
+        # 与 /api/config 的 visible_ids 同一口径：普通商业版用户也要拿到 novai-cloud 的权威参数，
+        # 否则编辑器只能退回前端按名字猜的写死旧参数
+        if not admin and pid not in (MEMBER_PROVIDER_ID, cloud_account.CLOUD_PROVIDER_ID):
             continue
         registered = {"chat": set(), "image": set(), "video": set(), "audio": set()}
         for model in _caps_list(provider.get("chat_models") or []):

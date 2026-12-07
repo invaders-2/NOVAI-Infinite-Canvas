@@ -468,6 +468,55 @@ export function createNovaiBackend(): CanvasBackend {
     setTimeout(() => { capsCache = null; void loadCaps(); }, 1500);
   };
 
+  /**
+   * 云端清单换了、caps 还是上一轮缓存（后端冷启动先落旧清单）时要补一次：
+   * 发现 novai-cloud 已上架的模型在 caps 里查不到 → 节流重拉一次 /api/model-caps，
+   * 条目集合变了才换缓存并 notifyCaps()（编辑器据此热更新参数）。
+   * 只在这一页生命周期里最多试 3 次，避免接口一直不返回时打成死循环。
+   */
+  const CLOUD_CAPS_REFRESH_LIMIT = 3;
+  const CLOUD_CAPS_REFRESH_DELAY_MS = 1200;
+  let cloudCapsRefreshCount = 0;
+  let cloudCapsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const capsKeysSignature = (map: Map<string, ModelCapsItem>): string => Array.from(map.keys()).sort().join("\u0001");
+  const cloudModelsMissingCaps = (providers: Row[], caps: Map<string, ModelCapsItem>): string[] => {
+    const missing: string[] = [];
+    for (const provider of providers) {
+      if (String(provider.id || "") !== "novai-cloud") continue;
+      for (const field of ["image_models", "video_models", "audio_models"]) {
+        const names = Array.isArray(provider[field]) ? (provider[field] as unknown[]) : [];
+        for (const value of names) {
+          const name = String(value || "").trim();
+          if (name && !caps.has(modelCapsKey("novai-cloud", name))) missing.push(name);
+        }
+      }
+    }
+    return missing;
+  };
+  const refreshCapsForMissingCloudModels = (missing: string[]) => {
+    if (!missing.length || cloudCapsRefreshCount >= CLOUD_CAPS_REFRESH_LIMIT || cloudCapsRefreshTimer) return;
+    cloudCapsRefreshCount += 1;
+    // 给后端一点时间跑完「后台刷新云端清单 → 作废 caps 缓存」，再来读
+    cloudCapsRefreshTimer = setTimeout(() => {
+      cloudCapsRefreshTimer = null;
+      void (async () => {
+        try {
+          const response = await fetch("/api/model-caps", { headers: { Accept: "application/json" } });
+          if (!response.ok) return;
+          const data = await response.json().catch(() => ({}));
+          const fresh = indexModelCaps(data?.items);
+          if (!fresh.size) return;
+          const before = await (capsCache || Promise.resolve(new Map<string, ModelCapsItem>())).catch(() => null);
+          if (before && capsKeysSignature(before) === capsKeysSignature(fresh)) return;
+          capsCache = Promise.resolve(fresh);
+          capsStale = false;
+          capsRetry = 0;
+          notifyCaps();
+        } catch { /* 下次打开还会再试；不会把失败钉进缓存 */ }
+      })();
+    }, CLOUD_CAPS_REFRESH_DELAY_MS);
+  };
+
   const config = () => {
     // config 失败 = 这次拿到的平台 / 模型清单不可信：两份 caps 缓存（默认 + include_builtin）一起丢掉，
     // 否则下一次打开读到的还是按上一个平台算出来的参数
@@ -863,6 +912,9 @@ export function createNovaiBackend(): CanvasBackend {
           const local = /local|ollama|comfy|本机/i.test(String(provider.id || provider.name || ""));
           return provider.has_key === true || provider.has_wallet_key === true || local || ["jimeng", "codex", "gemini-cli"].includes(protocol);
         });
+        // 云端清单（/api/config）可能已经上架新模型，而 /api/model-caps 还是旧缓存：
+        // 缺条就补一次后台重拉（单次节流），拿到新 caps 后 notifyCaps() 让编辑器热更新参数。
+        refreshCapsForMissingCloudModels(cloudModelsMissingCaps(providers, caps));
         for (const provider of providers) {
           const providerId = String(provider.id || "comfly");
           const groups: Array<["text" | "image" | "video" | "audio", string]> = [["text", "chat_models"], ["image", "image_models"], ["video", "video_models"], ["audio", "audio_models"]];
@@ -954,7 +1006,7 @@ export function createNovaiBackend(): CanvasBackend {
       return () => { capsListeners.delete(cb); };
     },
     onModelsChanged(cb) {
-      const invalidate = () => { modelCache = null; configCache = null; capsCache = null; builtinCapsCache = null; capsStale = false; capsRetry = 0; cb(); };
+      const invalidate = () => { modelCache = null; configCache = null; capsCache = null; builtinCapsCache = null; capsStale = false; capsRetry = 0; cloudCapsRefreshCount = 0; cb(); };
       const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("studio-api") : null;
       channel?.addEventListener("message", invalidate);
       window.addEventListener("message", invalidate);

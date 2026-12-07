@@ -69,6 +69,8 @@ export function MentionPalette({ nodes, onNode, onRef }: { nodes: CanvasNode[]; 
   return <div className="mention-palette ap2-mention">
     <div className="pal-s"><Icon name="search" size="s" /><input autoFocus aria-label="搜索引用" placeholder="搜索画布节点、应用或素材" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => {
       e.stopPropagation();
+      // 中文输入法组字期间（含 Chromium 的 keyCode 229）的回车/方向键交给输入法自己处理
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const next = (active + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % Math.max(1, choices.length); setActive(next); listRef.current?.children[next]?.scrollIntoView({ block: "nearest" }); }
       // → 展开 / ← 收起当前高亮的分组 / 堆叠（输入框里有字时让给光标移动）
       const cur = choices[active];

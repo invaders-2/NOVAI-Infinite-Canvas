@@ -59,6 +59,8 @@ export function SlashPalette({ a, webOn, webPlugin, skillIcon, onCommand, onPick
   };
   const onKeyDown = (event: React.KeyboardEvent) => {
     event.stopPropagation();
+    // 中文输入法组字期间的回车（isComposing / keyCode 229）是选词，不是提交
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!rows.length) return;

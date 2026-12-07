@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../ui/Icon";
 import { answerOf, applyRecommendations, hasRecommendation, togglePick, type QaCard } from "./qa";
+import { qaOtherInputHandlers, withDraftMerged, withOtherValue } from "./qaOtherInput";
 import "./message-cards.css";
 
 /** 默认先铺 4 个选项，多的收进「更多 N 个」 */
@@ -46,6 +47,16 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
   const q = card.questions[qi];
   const options = q?.options || [];
   const other = card.other || [];
+  /* 输入框本地 draft：组字期间只改它，绝不把拼音写回父级受控状态（中文上屏会被回写成字母） */
+  const [draft, setDraft] = useState(other[qi] || "");
+  const composing = useRef(false);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  /* 切题 / 重新出题 / 外部值变了才回填；组字期间一律不回写 */
+  useEffect(() => {
+    if (composing.current) return;
+    setDraft(other[qi] || "");
+  }, [qi, qKey, other[qi]]);
   const picked = card.picks?.[qi] || [];
   const multi = q?.multi === true;
   const last = qi >= total - 1;
@@ -57,23 +68,44 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
 
   const put = (next: QaCard) => { latest.current = next; onChange(next); };
   const nextQuestion = () => { setMore(false); setActive(qi + 1); };
+  /** 提交前先把输入框里刚落下的 draft 并进当前题：刚打完字直接点「继续 / 提交回答」不能丢最后几个字 */
+  const commitDraft = () => {
+    const merged = withDraftMerged(latest.current, qi, draftRef.current, total);
+    if (merged !== latest.current) put(merged);
+    return merged;
+  };
   const pick = (option: string) => {
     if (busy) return;
-    const next = togglePick(latest.current, qi, option);
+    const next = togglePick(commitDraft(), qi, option);
     if (multi) { put(next); return; }
     if (last) { onDone(next); return; }
     put(next);
     nextQuestion();
   };
-  const goOn = () => { if (busy) return; if (last) onDone(latest.current); else nextQuestion(); };
-  const setOther = (value: string) => {
-    const base = latest.current;
-    put({ ...base, other: (base.other || []).map((text, index) => (index === qi ? value : text)) });
+  const goOn = () => {
+    if (busy) return;
+    const merged = commitDraft();
+    if (last) onDone(merged); else nextQuestion();
   };
+  const setOther = (value: string) => {
+    // base.other 可能比题数短（老卡片 / 切过题）：按 Math.max(total, 现有长度) 补齐空串再写
+    put(withOtherValue(latest.current, qi, value, total));
+  };
+  const otherInput = qaOtherInputHandlers({
+    composing,
+    writeDraft: (value) => { draftRef.current = value; setDraft(value); },
+    commit: (value) => setOther(value),
+    submit: () => goOn(),
+  });
   const onOtherKey = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    goOn();
+    const native = event.nativeEvent;
+    otherInput.onKeyDown({
+      key: event.key,
+      isComposing: native.isComposing,
+      keyCode: event.keyCode,
+      preventDefault: () => event.preventDefault(),
+      stopPropagation: () => event.stopPropagation(),
+    });
   };
   /** 跳过：后端给了推荐就按推荐项提交（没答的题补上推荐），没给推荐保持原来的跳过 */
   const skip = () => {
@@ -120,9 +152,12 @@ export function QaCardView({ card, busy, hideQuestion, onChange, onDone, onSkip 
     {options.length > OPTION_FOLD ? <button className="ap2-qa-more" type="button" disabled={busy} onClick={() => setMore((value) => !value)}>
       {more ? "收起" : "更多 " + (options.length - OPTION_FOLD) + " 个"}
     </button> : null}
-    <input className="ap2-qa-other" type="text" value={other[qi] || ""} placeholder="其他（可不填）"
+    <input className="ap2-qa-other" type="text" value={draft} placeholder="其他（可不填）"
       aria-label="其他（可不填）" disabled={busy}
-      onChange={(event) => setOther(event.target.value)} onKeyDown={onOtherKey} />
+      onCompositionStart={() => otherInput.onCompositionStart()}
+      onCompositionEnd={(event) => otherInput.onCompositionEnd(event.currentTarget.value)}
+      onChange={(event) => otherInput.onChange(event.target.value, event.nativeEvent as InputEvent)}
+      onKeyDown={onOtherKey} />
     <div className="ap2-qa-foot">
       {multi ? <button className="ap2-qa-next" type="button" disabled={busy} onClick={goOn}>{last ? "提交回答" : "继续"}</button> : null}
       <button className="ap2-qa-skip" type="button" disabled={busy} onClick={skip}>{confirm ? "先不重做，继续" : canRecommend ? "跳过，按推荐来" : "跳过，你来决定"}</button>
