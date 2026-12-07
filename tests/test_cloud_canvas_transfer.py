@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import httpx
@@ -34,6 +35,8 @@ _TMP_DATA = tempfile.mkdtemp(prefix="novai-canvas-transfer-test-")
 os.environ["NOVAI_DATA_DIR"] = _TMP_DATA
 os.environ.setdefault("NOVAI_ADMIN_USER", "admin")
 os.environ.setdefault("NOVAI_ADMIN_PASSWORD", "test-pass-123")
+os.environ["NOVAI_REGISTER_IP_LIMIT"] = "1000"
+os.environ["NOVAI_REGISTER_GLOBAL_LIMIT"] = "1000"
 
 import main  # noqa: E402
 from server.cloud import account as cloud_account  # noqa: E402
@@ -252,13 +255,17 @@ def canvas_titles():
     return titles
 
 
-def seed_version(canvas_id: str, version: int = 1) -> None:
+def seed_version(canvas_id: str, version: int = 1, images=None, owner_id=None) -> None:
     vdir = os.path.join(main.CANVAS_VERSIONS_DIR, canvas_id)
     os.makedirs(vdir, exist_ok=True)
+    snapshot = {"id": canvas_id, "title": "版本里的标题",
+                "nodes": [{"id": "n1", "images": images or ["/assets/pic.png"]}]}
+    if owner_id is not None:
+        snapshot["owner_id"] = owner_id
     payload = {
         "version": version,
         "saved_at": 1700000000000,
-        "canvas_snapshot": {"id": canvas_id, "title": "版本里的标题", "nodes": [{"id": "n1", "images": ["/assets/pic.png"]}]},
+        "canvas_snapshot": snapshot,
         "note": "",
     }
     with open(os.path.join(vdir, "v%d.json" % version), "w", encoding="utf-8") as f:
@@ -498,4 +505,176 @@ def test_backup_export_import_semantics_unchanged():
     assert stats["canvases_copied"] == 1
     assert read_canvas("c-backup")["title"] == "本机改过"
     assert len(os.listdir(main.CANVAS_DIR)) == 2
+
+
+# ===== 本地登录态下的云端恢复：画布必须出现在 /api/canvases 里 =====
+
+PASS = "test-pass-123"
+
+
+def register_local(api, prefix: str = "local") -> int:
+    """在同一个 TestClient 上注册本地账号（自带 cookie），返回 /api/auth/me 的真实用户 id。"""
+    name = prefix + uuid.uuid4().hex[:8]
+    registered = api.post("/api/auth/register", json={"username": name, "password": PASS})
+    assert registered.status_code == 200, registered.text
+    me = api.get("/api/auth/me")
+    assert me.status_code == 200, me.text
+    assert me.json()["logged_in"] is True
+    return int(me.json()["id"])
+
+
+def listed_canvases(api) -> list:
+    response = api.get("/api/canvases")
+    assert response.status_code == 200, response.text
+    return response.json()["canvases"]
+
+
+def listed_canvas(api, canvas_id: str):
+    return next((item for item in listed_canvases(api) if item.get("id") == canvas_id), None)
+
+
+def read_version(canvas_id: str, version: int = 1) -> dict:
+    path = os.path.join(main.CANVAS_VERSIONS_DIR, canvas_id, "v%d.json" % version)
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def test_restore_visible_without_source_owner(api, logged_in):
+    """本地已登录 + 源画布没有 owner_id：恢复后归属当前账号并出现在画布列表。"""
+    user_id = register_local(api)
+    seed_asset()
+    write_canvas("c-login-plain", "登录后恢复")
+    uploaded = upload(api, "c-login-plain")
+    assert uploaded.status_code == 200, uploaded.text
+    transfer_id = uploaded.json()["transfer_id"]
+    os.remove(os.path.join(main.CANVAS_DIR, "c-login-plain.json"))
+
+    restored = api.post("/api/cloud/canvas/restore", json={"transfer_id": transfer_id})
+    assert restored.status_code == 200, restored.text
+    canvas_id = restored.json()["canvas_id"]
+
+    item = listed_canvas(api, canvas_id)
+    assert item is not None, api.get("/api/canvases").text
+    assert item["owner_id"] == user_id
+    assert api.get("/api/canvases/" + canvas_id).status_code == 200
+
+
+def test_restore_overrides_foreign_owner_id(api, logged_in):
+    """本地已登录 + 源画布带旧电脑的 owner_id=99：恢复后归属当前账号。"""
+    user_id = register_local(api)
+    seed_asset()
+    write_canvas("c-login-foreign", "别人机器上的", {"owner_id": 99})
+    uploaded = upload(api, "c-login-foreign")
+    assert uploaded.status_code == 200, uploaded.text
+    transfer_id = uploaded.json()["transfer_id"]
+    os.remove(os.path.join(main.CANVAS_DIR, "c-login-foreign.json"))
+
+    restored = api.post("/api/cloud/canvas/restore", json={"transfer_id": transfer_id})
+    assert restored.status_code == 200, restored.text
+    canvas_id = restored.json()["canvas_id"]
+
+    item = listed_canvas(api, canvas_id)
+    assert item is not None, api.get("/api/canvases").text
+    assert item["owner_id"] == user_id
+    assert api.get("/api/canvases/" + canvas_id).status_code == 200
+
+
+def test_restore_without_login_then_claimed_on_register(logged_in):
+    """未登本地账号恢复带旧 owner_id 的画布：先清空归属，同机注册后自动认领。"""
+    anon = TestClient(main.app)
+    seed_asset()
+    write_canvas("c-anon-claim", "未登录恢复", {"owner_id": 99})
+    uploaded = upload(anon, "c-anon-claim")
+    assert uploaded.status_code == 200, uploaded.text
+    transfer_id = uploaded.json()["transfer_id"]
+    os.remove(os.path.join(main.CANVAS_DIR, "c-anon-claim.json"))
+
+    restored = anon.post("/api/cloud/canvas/restore", json={"transfer_id": transfer_id})
+    assert restored.status_code == 200, restored.text
+    canvas_id = restored.json()["canvas_id"]
+    assert read_canvas(canvas_id).get("owner_id") in (None, "")
+
+    user_id = register_local(anon, prefix="claim")
+    item = listed_canvas(anon, canvas_id)
+    assert item is not None, anon.get("/api/canvases").text
+    assert item["owner_id"] == user_id
+
+
+def test_restore_moves_canvas_to_top_of_unpinned(api, logged_in):
+    """源画布 updated_at 很旧时，恢复后仍排在所有非置顶画布第一位。"""
+    user_id = register_local(api)
+    write_canvas("c-order-source", "很久以前", {"owner_id": user_id, "updated_at": 1700000000000})
+    uploaded = upload(api, "c-order-source")
+    assert uploaded.status_code == 200, uploaded.text
+    transfer_id = uploaded.json()["transfer_id"]
+    os.remove(os.path.join(main.CANVAS_DIR, "c-order-source.json"))
+    write_canvas("c-order-newer", "本机更新的", {"owner_id": user_id, "updated_at": 1750000000000})
+    write_canvas("c-order-pinned", "置顶的", {"owner_id": user_id, "updated_at": 1700000000000, "pinned": True})
+
+    restored = api.post("/api/cloud/canvas/restore", json={"transfer_id": transfer_id})
+    assert restored.status_code == 200, restored.text
+    canvas_id = restored.json()["canvas_id"]
+
+    canvases = listed_canvases(api)
+    ids = [item["id"] for item in canvases]
+    assert ids[0] == "c-order-pinned", ids
+    unpinned = [item["id"] for item in canvases if not item.get("pinned")]
+    assert unpinned[0] == canvas_id, ids
+
+
+def test_transfers_local_exists_ignores_other_owner(api, logged_in):
+    """本机同 id 画布属于别人时不能算「本机已有」，恢复要按冲突规则另存副本。"""
+    user_id = register_local(api)
+    write_canvas("c-owner-guard", "别人的画布", {"owner_id": 99})
+    uploaded = upload(api, "c-owner-guard")
+    assert uploaded.status_code == 200, uploaded.text
+    transfer_id = uploaded.json()["transfer_id"]
+
+    items = api.get("/api/cloud/canvas/transfers").json()["items"]
+    assert len(items) == 1
+    assert items[0]["local_exists"] is False
+
+    restored = api.post("/api/cloud/canvas/restore", json={"transfer_id": transfer_id})
+    assert restored.status_code == 200, restored.text
+    copy_id = restored.json()["canvas_id"]
+    assert copy_id != "c-owner-guard"
+    item = listed_canvas(api, copy_id)
+    assert item is not None, api.get("/api/canvases").text
+    assert item["owner_id"] == user_id
+    assert listed_canvas(api, "c-owner-guard") is None
+
+
+def test_restore_remaps_tenant_asset_paths(api, logged_in):
+    """旧电脑 users/99 的素材恢复到当前账号：落文件 + 改画布与版本快照里的 URL。"""
+    user_id = register_local(api)
+    old_dir = os.path.join(main.ASSETS_DIR, "users", "99")
+    os.makedirs(old_dir, exist_ok=True)
+    with open(os.path.join(old_dir, "pic.png"), "wb") as f:
+        f.write(PNG_BYTES)
+    write_canvas("c-tenant-asset", "租户素材", {
+        "owner_id": 99,
+        "nodes": [{"id": "n1", "type": "image", "images": ["/assets/users/99/pic.png"]}],
+    })
+    seed_version("c-tenant-asset", images=["/assets/users/99/pic.png"], owner_id=99)
+    uploaded = upload(api, "c-tenant-asset")
+    assert uploaded.status_code == 200, uploaded.text
+    transfer_id = uploaded.json()["transfer_id"]
+    os.remove(os.path.join(main.CANVAS_DIR, "c-tenant-asset.json"))
+    shutil.rmtree(os.path.join(main.CANVAS_VERSIONS_DIR, "c-tenant-asset"), ignore_errors=True)
+    shutil.rmtree(os.path.join(main.ASSETS_DIR, "users"), ignore_errors=True)
+
+    restored = api.post("/api/cloud/canvas/restore", json={"transfer_id": transfer_id})
+    assert restored.status_code == 200, restored.text
+    canvas_id = restored.json()["canvas_id"]
+    expected = "/assets/users/%d/pic.png" % user_id
+
+    assert os.path.isfile(os.path.join(main.ASSETS_DIR, "users", str(user_id), "pic.png"))
+    canvas = read_canvas(canvas_id)
+    assert canvas["owner_id"] == user_id
+    assert canvas["nodes"][0]["images"] == [expected]
+    snapshot = read_version(canvas_id)["canvas_snapshot"]
+    assert snapshot["owner_id"] == user_id
+    assert snapshot["nodes"][0]["images"] == [expected]
+    assert listed_canvas(api, canvas_id) is not None
+    assert api.get(expected).status_code == 200
 

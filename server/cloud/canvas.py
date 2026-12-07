@@ -25,7 +25,7 @@ import shutil
 import tempfile
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -47,20 +47,24 @@ MSG_UNAVAILABLE = "云端画布功能尚未就绪"
 router = APIRouter(prefix="/api/cloud/canvas", dependencies=[Depends(require_host_owner)])
 
 _BuildBundle = Callable[[str], Dict[str, Any]]
-_RestoreBundle = Callable[[str], Dict[str, Any]]
-_CanvasExists = Callable[[str], bool]
+_RestoreBundle = Callable[..., Dict[str, Any]]
+_CanvasExists = Callable[..., bool]
+_OwnerOf = Callable[[Any], Optional[int]]
 _build_bundle: Optional[_BuildBundle] = None
 _restore_bundle: Optional[_RestoreBundle] = None
 _canvas_exists: Optional[_CanvasExists] = None
+_owner_of: Optional[_OwnerOf] = None
 
 
 def install(app, build_bundle: _BuildBundle, restore_bundle: _RestoreBundle,
-            canvas_exists: Optional[_CanvasExists] = None) -> None:
+            canvas_exists: Optional[_CanvasExists] = None,
+            owner_of: Optional[_OwnerOf] = None) -> None:
     """由 main.py 注入打包 / 还原 / 本机画布存在判断并挂路由（都依赖 main 里的实现）。"""
-    global _build_bundle, _restore_bundle, _canvas_exists
+    global _build_bundle, _restore_bundle, _canvas_exists, _owner_of
     _build_bundle = build_bundle
     _restore_bundle = restore_bundle
     _canvas_exists = canvas_exists
+    _owner_of = owner_of
     app.include_router(router)
 
 
@@ -102,6 +106,20 @@ def _cleanup(path: str) -> None:
 
 def _remove_tree(path: str) -> None:
     shutil.rmtree(path, ignore_errors=True)
+
+
+def _request_owner_id(request: Any) -> Optional[int]:
+    """当前请求的本地登录用户 ID；回调缺失或抛异常一律当「没登录」，不让它把接口打挂。"""
+    if _owner_of is None or request is None:
+        return None
+    try:
+        value = _owner_of(request)
+    except Exception:  # noqa: BLE001 - 归属只影响可见性，读不到就按本机模式走
+        return None
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _gateway_item(transfer_id: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -161,10 +179,11 @@ async def cloud_canvas_upload(payload: UploadRequest):
 
 
 @router.get("/transfers")
-async def cloud_canvas_transfers():
+async def cloud_canvas_transfers(request: Request):
     token = account.token()
     if not token:
         return _fail(_login_required())
+    owner_id = _request_owner_id(request)
     try:
         data = await client.canvas_transfers(token)
     except CloudError as error:
@@ -178,9 +197,9 @@ async def cloud_canvas_transfers():
             continue
         entry = dict(item)
         canvas_id = str(entry.get("canvas_id") or "")
-        # 本机已有这张画布（且没进回收站）→ 不需要提示恢复；画布被删后自然变回 false
+        # 本机已有这张画布（且没进回收站、归属当前账号）→ 不需要提示恢复；画布被删后自然变回 false
         try:
-            entry["local_exists"] = bool(_canvas_exists(canvas_id)) if _canvas_exists and canvas_id else False
+            entry["local_exists"] = bool(_canvas_exists(canvas_id, owner_id)) if _canvas_exists and canvas_id else False
         except Exception:  # noqa: BLE001 - 判断失败按「本机没有」处理，让用户仍可恢复
             entry["local_exists"] = False
         clean_items.append(entry)
@@ -191,7 +210,7 @@ async def cloud_canvas_transfers():
 
 
 @router.post("/restore")
-async def cloud_canvas_restore(payload: RestoreRequest):
+async def cloud_canvas_restore(payload: RestoreRequest, request: Request):
     token = account.token()
     if not token:
         return _fail(_login_required())
@@ -200,6 +219,7 @@ async def cloud_canvas_restore(payload: RestoreRequest):
         return _fail(CloudError(400, "invalid_transfer_id", "云端副本编号无效"))
     if _restore_bundle is None:
         return _fail(CloudError(503, "canvas_transfer_unavailable", MSG_UNAVAILABLE))
+    owner_id = _request_owner_id(request)
     try:
         listed = await client.canvas_transfers(token)
     except CloudError as error:
@@ -231,7 +251,7 @@ async def cloud_canvas_restore(payload: RestoreRequest):
         if expected_sha and expected_sha != actual_sha:
             return _fail(CloudError(502, "canvas_checksum_mismatch", MSG_CHECKSUM))
         try:
-            result = await asyncio.to_thread(_restore_bundle, zip_path)
+            result = await asyncio.to_thread(_restore_bundle, zip_path, owner_id)
         except CloudError:
             raise
         except Exception as exc:  # noqa: BLE001

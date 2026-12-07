@@ -51,7 +51,7 @@ async function getJSON(url, opts) {
     return r.json();
 }
 async function loadAll() {
-    try { const d = await getJSON('/api/canvases'); canvases.value = d.canvases || []; } catch (e) { /* 服务没起来时保留旧数据 */ }
+    try { const d = await getJSON('/api/canvases', { cache: 'no-store' }); canvases.value = d.canvases || []; } catch (e) { /* 服务没起来时保留旧数据 */ }
     loaded.value = true;
     loadTrash();
 }
@@ -295,9 +295,13 @@ async function restoreCloudTransfers() {
     }
     restoreText.value = '';
     restoreBusy.value = false;
+    if (done && query.value) query.value = '';
     await loadAll();
     await refreshCloudTransfers();
-    if (done) toast('已恢复 ' + done + ' 份云端画布', { icon: 'download' });
+    if (done) {
+        window.dispatchEvent(new Event('novai-canvas-focus'));
+        toast('已恢复 ' + done + ' 份云端画布', { icon: 'download' });
+    }
     if (failed.length) {
         toast('有 ' + failed.length + ' 份恢复失败：' + failed[0] + '（云端副本仍在，可重试）',
             { danger: true, icon: 'alert', duration: 6000 });

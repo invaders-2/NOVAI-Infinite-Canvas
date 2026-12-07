@@ -22100,9 +22100,15 @@ def _backup_asset_dest(arc: str) -> str:
     return os.path.join(root, *rel.split("/"))
 
 
-def _backup_restore_asset(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Dict[str, Any]) -> None:
+def _backup_restore_asset(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Dict[str, Any],
+                          asset_remap: Optional[Dict[str, str]] = None) -> None:
     """导入素材：本机已有同名文件一律跳过（备份/云端恢复共用）。"""
-    dest = _backup_asset_dest(info.filename)
+    arc = info.filename
+    if asset_remap:
+        matched = re.match(r"^assets/users/([^/]+)/", arc)
+        if matched and matched.group(1) in asset_remap:
+            arc = "assets/users/%s/%s" % (asset_remap[matched.group(1)], arc[matched.end():])
+    dest = _backup_asset_dest(arc)
     if not dest:
         return
     if os.path.exists(dest):
@@ -22136,7 +22142,33 @@ def _canvas_title_taken(title: str, exclude_id: str = "") -> bool:
     return False
 
 
-def _backup_restore_canvas(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Dict[str, Any], mode: str = "backup"):
+def _backup_align_canvas_owner(data: Dict[str, Any], owner_id: Optional[int]) -> None:
+    """导入的画布归属对齐到当前本地账号；未登录就清掉源机器带来的 owner_id。
+
+    不清会出两种错：登录态下列表按 owner_id 过滤直接看不到；未登录时残留的旧归属会让
+    下次登录的认领逻辑跳过它（一旦被某个账号占住，别的账号永远拿不回来）。
+    """
+    if owner_id is not None:
+        data["owner_id"] = int(owner_id)
+    else:
+        data.pop("owner_id", None)
+
+
+def _rewrite_asset_owner_urls(value: Any, mapping: Dict[str, str]) -> Any:
+    """递归替换 JSON 里所有字符串中的素材前缀（只做精确前缀替换，不猜别的路径）。"""
+    if isinstance(value, dict):
+        return {key: _rewrite_asset_owner_urls(item, mapping) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rewrite_asset_owner_urls(item, mapping) for item in value]
+    if isinstance(value, str):
+        for old, new in mapping.items():
+            value = value.replace(old, new)
+        return value
+    return value
+
+
+def _backup_restore_canvas(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Dict[str, Any], mode: str = "backup",
+                           owner_id: Optional[int] = None, asset_url_map: Optional[Dict[str, str]] = None):
     """把一个画布 json 落到本机。
     mode="backup"：与原有备份导入语义一致（同 id 内容相同跳过，不同另存「（备份）」副本）；
     mode="transfer"：云端恢复的冲突规则（同 id 或同名一律另存「(恢复 MM-DD)」副本，绝不静默覆盖），
@@ -22145,6 +22177,8 @@ def _backup_restore_canvas(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Di
         data = json.loads(zf.read(info).decode("utf-8"))
     except Exception:
         return None
+    if asset_url_map:
+        data = _rewrite_asset_owner_urls(data, asset_url_map)
     if mode == "transfer":
         title = str(data.get("title") or "").strip() or "未命名画布"
         basename = os.path.basename(info.filename)
@@ -22154,12 +22188,19 @@ def _backup_restore_canvas(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Di
         if not canvas_id:
             canvas_id = uuid.uuid4().hex
         data["id"] = canvas_id
+        _backup_align_canvas_owner(data, owner_id)
+        data.pop("deleted_at", None)
+        now = now_ms()
+        data["updated_at"] = now
+        if not data.get("created_at"):
+            data["created_at"] = now
         conflict = os.path.isfile(canvas_path(canvas_id)) or _canvas_title_taken(title, canvas_id)
         if conflict:
             data["id"] = uuid.uuid4().hex
             data["title"] = f"{title} (恢复 {time.strftime('%m-%d')})"
         with CANVAS_LOCK:
             write_json_atomic(canvas_path(data["id"]), data, ensure_ascii=False, indent=2)
+        _invalidate_canvas_record(os.path.basename(canvas_path(data["id"])))
         stats["canvases_copied" if conflict else "canvases_added"] += 1
         return data
     local = os.path.join(CANVAS_DIR, os.path.basename(info.filename))
@@ -22175,17 +22216,21 @@ def _backup_restore_canvas(zf: zipfile.ZipFile, info: zipfile.ZipInfo, stats: Di
         # 同一个画布两边都改过：不覆盖本机，另存一份副本
         data["id"] = uuid.uuid4().hex
         data["title"] = f"{data.get('title') or '画布'}（备份）"
+        _backup_align_canvas_owner(data, owner_id)
         with CANVAS_LOCK:
             write_json_atomic(canvas_path(data["id"]), data, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+        _invalidate_canvas_record(os.path.basename(canvas_path(data["id"])))
         stats["canvases_copied"] += 1
         return None
+    _backup_align_canvas_owner(data, owner_id)
     with CANVAS_LOCK:
         write_json_atomic(local, data, ensure_ascii=False, indent=2)
+    _invalidate_canvas_record(os.path.basename(local))
     stats["canvases_added"] += 1
     return None
 
 
-def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
+def _backup_apply(token: str, overwrite_settings: bool, owner_id: Optional[int] = None) -> Dict[str, Any]:
     item = _backup_imports.get(token)
     if not item or not os.path.isfile(item["path"]):
         raise RuntimeError("备份文件已失效，请重新选择")
@@ -22208,7 +22253,7 @@ def _backup_apply(token: str, overwrite_settings: bool) -> Dict[str, Any]:
             if arc.startswith(("assets/", "output/")):
                 _backup_restore_asset(zf, info, stats)
             elif arc.startswith("data/canvases/") and arc.count("/") == 2 and arc.endswith(".json"):
-                _backup_restore_canvas(zf, info, stats)
+                _backup_restore_canvas(zf, info, stats, owner_id=owner_id)
             elif arc.startswith("data/"):
                 rel = _backup_safe_rel(arc[5:])
                 if not rel or rel == "projects.json" or rel.split("/")[0] in BACKUP_DATA_SKIP_DIRS - {"canvas_versions"} or rel in BACKUP_DATA_SKIP_FILES:
@@ -22317,7 +22362,27 @@ def _canvas_transfer_build(canvas_id: str) -> Dict[str, Any]:
     }
 
 
-def _canvas_transfer_restore(zip_path: str) -> Dict[str, Any]:
+def _canvas_transfer_asset_remap(infos: List[zipfile.ZipInfo], owner_id: Optional[int]) -> Dict[str, str]:
+    """包内租户素材目录 → 当前本地账号：{旧 uid: 新 uid}；同一个或非数字的不动。"""
+    if owner_id is None:
+        return {}
+    target = int(owner_id)
+    remap: Dict[str, str] = {}
+    for info in infos:
+        matched = re.match(r"^assets/users/([^/]+)/", info.filename)
+        if not matched:
+            continue
+        old_uid = matched.group(1)
+        try:
+            if int(old_uid) == target:
+                continue
+        except (TypeError, ValueError):
+            continue
+        remap[old_uid] = str(target)
+    return remap
+
+
+def _canvas_transfer_restore(zip_path: str, owner_id: Optional[int] = None) -> Dict[str, Any]:
     """解包并导入一张云画布：素材只补缺、画布冲突保留两份，返回 {canvas_id, name, files}。"""
     try:
         zf = zipfile.ZipFile(zip_path)
@@ -22333,13 +22398,18 @@ def _canvas_transfer_restore(zip_path: str) -> Dict[str, Any]:
         stats: Dict[str, Any] = {"canvases_added": 0, "canvases_copied": 0, "canvases_skipped": 0,
                                  "assets_added": 0, "assets_skipped": 0}
         infos = [i for i in zf.infolist() if not i.is_dir() and i.filename != "manifest.json"]
+        # 先按包内素材算出新旧租户目录映射并落盘，再落画布，画布与快照里的 URL 才能一起改写
+        asset_remap = _canvas_transfer_asset_remap(infos, owner_id)
+        asset_url_map = {"/assets/users/%s/" % old: "/assets/users/%s/" % new for old, new in asset_remap.items()}
+        for info in infos:
+            if info.filename.startswith(("assets/", "output/")):
+                _backup_restore_asset(zf, info, stats, asset_remap)
         canvas = None
         for info in infos:
             arc = info.filename
-            if arc.startswith(("assets/", "output/")):
-                _backup_restore_asset(zf, info, stats)
-            elif arc.startswith("data/canvases/") and arc.count("/") == 2 and arc.endswith(".json"):
-                canvas = _backup_restore_canvas(zf, info, stats, mode="transfer")
+            if arc.startswith("data/canvases/") and arc.count("/") == 2 and arc.endswith(".json"):
+                canvas = _backup_restore_canvas(zf, info, stats, mode="transfer", owner_id=owner_id,
+                                                asset_url_map=asset_url_map)
         if not isinstance(canvas, dict) or not canvas.get("id"):
             raise cloud_client.CloudError(400, "canvas_package_invalid", "云端画布包里没有画布数据")
         versions = 0
@@ -22351,10 +22421,13 @@ def _canvas_transfer_restore(zip_path: str) -> Dict[str, Any]:
                 payload = json.loads(zf.read(info).decode("utf-8"))
             except Exception:
                 continue
+            if asset_url_map:
+                payload = _rewrite_asset_owner_urls(payload, asset_url_map)
             snapshot = payload.get("canvas_snapshot") if isinstance(payload, dict) else None
             if isinstance(snapshot, dict):
                 snapshot["id"] = canvas["id"]
                 snapshot["title"] = canvas.get("title")
+                _backup_align_canvas_owner(snapshot, owner_id)
                 payload["canvas_snapshot"] = snapshot
             try:
                 vdir = canvas_versions_dir(canvas["id"])
@@ -22371,29 +22444,39 @@ def _canvas_transfer_restore(zip_path: str) -> Dict[str, Any]:
     }
 
 
-def _canvas_transfer_local_exists(canvas_id: str) -> bool:
-    """本机是否已有这张画布（回收站里的不算「已有」，删掉后应重新提示恢复）。"""
+def _canvas_transfer_local_exists(canvas_id: str, owner_id: Optional[int] = None) -> bool:
+    """本机是否已有这张画布（回收站里的不算「已有」，删掉后应重新提示恢复）。
+    登录态只看自己的：别人的同 ID 画布不可见，不能挡掉恢复提示。"""
     clean = re.sub(r"[^A-Za-z0-9_-]", "", str(canvas_id or ""))
     if not clean:
         return False
     path = os.path.join(CANVAS_DIR, clean + ".json")
     if not os.path.isfile(path):
         return False
-    return not _backup_canvas_json_in_trash(path)
+    if _backup_canvas_json_in_trash(path):
+        return False
+    if owner_id is None:
+        return True
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return False
+    return _canvas_owner_id(data) == int(owner_id)
 
 
 from server.cloud import canvas as _cloud_canvas  # noqa: E402
 _cloud_canvas.install(app, build_bundle=_canvas_transfer_build, restore_bundle=_canvas_transfer_restore,
-                      canvas_exists=_canvas_transfer_local_exists)
+                      canvas_exists=_canvas_transfer_local_exists, owner_of=current_canvas_owner_id)
 
 
 @app.post("/api/backup/import/apply")
-def backup_import_apply(req: BackupImportApplyRequest):
+def backup_import_apply(req: BackupImportApplyRequest, request: Request):
     if _backup_busy():
         raise HTTPException(status_code=409, detail="已有备份或恢复任务在进行")
     if req.token not in _backup_imports:
         raise HTTPException(status_code=404, detail="备份文件已失效，请重新选择")
-    job = _backup_run("import", _backup_apply, req.token, req.overwrite_settings)
+    job = _backup_run("import", _backup_apply, req.token, req.overwrite_settings, current_canvas_owner_id(request))
     return {"job": job}
 
 
