@@ -109,4 +109,12 @@
 .cn-root .lib-nas-state .btn{height:26px;font-size:11.5px}
 .cn-root .lib-nas-more{align-self:center;padding:6px 8px;font-size:11px;color:var(--fg3)}
 .cn-root .lib-nas-more:disabled{opacity:.5;cursor:default}
+/* 还没添加网盘：克制的引导块（软底 + 间距，不画描边、不叠卡片） */
+.cn-root .lib-nas-onboard{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;margin-top:8px;padding:26px 14px;border-radius:12px;background:var(--sunken);text-align:center;color:var(--fg3)}
+.cn-root .lib-nas-onboard>svg{width:22px;height:22px;color:var(--fg3)}
+.cn-root .lib-nas-onboard b{font-size:12.5px;font-weight:600;color:var(--fg)}
+.cn-root .lib-nas-onboard span{max-width:252px;font-size:11px;line-height:1.5;color:var(--fg3)}
+.cn-root .lib-nas-onboard-acts{display:flex;align-items:center;gap:6px;margin-top:4px}
+.cn-root .lib-nas-onboard-acts .btn{height:26px;font-size:11.5px}
+.cn-root .lib-nas-onboard em{font-style:normal;font-size:10.5px;line-height:1.4;color:var(--fg3)}
 @media (max-width:380px){.cn-root .lib-nas-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

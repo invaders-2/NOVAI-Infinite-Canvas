@@ -100,6 +100,9 @@
 .am-tag.on { background: var(--accent); color: var(--on-accent); }
 .am-pills .am-tag { height: 24px; }
 .am-temp { padding: 4px 10px 6px 30px; font: 400 11.5px/16px var(--font-sans); color: var(--ink-4); }
+/* 未配置网盘时的左栏空态：一行提示 + 一个轻量按钮，不额外加卡片 */
+.am-temp-cta { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 6px 10px 6px 10px; }
+.am-temp-cta .nv-btn { margin-left: 0; }
 .am-hint { padding: 12px 10px 0; font: 400 11px/16px var(--font-sans); color: var(--ink-4); }
 .am-navsep { height: 12px; }
 .am-mono { font: 400 10.5px/14px var(--font-mono); letter-spacing: .04em; color: var(--ink-3); }
@@ -308,6 +311,17 @@
 .am-state b { font: 500 14px/20px var(--font-sans); }
 .am-state span { max-width: 380px; font: 400 12px/19px var(--font-sans); color: var(--ink-3); }
 .am-state .acts { display: flex; gap: 8px; margin-top: 6px; }
+/* 未配置引导的 3 条纯文字步骤：编号 + 间距，无卡片无描边 */
+.am-steps { margin: 2px 0 0; padding: 0; list-style: none; counter-reset: amstep; display: flex; flex-direction: column; gap: 7px; max-width: 420px; text-align: left; }
+.am-steps li { position: relative; padding-left: 22px; font: 400 12px/19px var(--font-sans); color: var(--ink-2); counter-increment: amstep; }
+.am-steps li::before {
+    content: counter(amstep);
+    position: absolute; left: 0; top: 1px;
+    width: 16px; height: 16px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--fill-2); color: var(--ink-3);
+    font: 400 10px/1 var(--font-mono);
+}
 /* 拖拽上传：内容区 dropzone + 磨砂提示（不画描边） */
 .am-drop { position: relative; flex: 1 1 auto !important; min-height: 0; display: flex; flex-direction: column; }
 .am-dropveil { position: absolute; inset: 4px; z-index: 8; border-radius: 18px; background: var(--glass-strong); backdrop-filter: var(--material-regular); -webkit-backdrop-filter: var(--material-regular); box-shadow: var(--shadow-float); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; pointer-events: none; }

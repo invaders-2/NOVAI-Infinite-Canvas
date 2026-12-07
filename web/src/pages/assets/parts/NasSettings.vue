@@ -17,6 +17,7 @@ const selected = computed(() => selectedSource());
 // 上限只算用户自建源，内置源不占用户名额
 const userCount = computed(() => SRC.sources.filter(item => !isBuiltin(item)).length);
 const canAdd = computed(() => userCount.value < SRC.max);
+const hasBuiltin = computed(() => SRC.sources.some(isBuiltin));
 const testResult = computed(() => SRC.testResult);
 const AUTH_GUIDE = '群晖开启了二步验证时，请到 DSM → 个人设置 → 安全性 → 应用专用密码，生成一个密码填在这里。';
 function onKey(event) {
@@ -42,7 +43,8 @@ function testForm() { void testSource('form'); }
                     <div class="ns-head">
                         <div class="tt">
                             <h3>网盘设置</h3>
-                            <p>添加你自己的 WebDAV / 群晖网盘；每个账号只看得到自己的源，内置源只读。</p>
+                            <p v-if="hasBuiltin">添加你自己的 WebDAV / 群晖网盘；每个账号只看得到自己的源，内置源只读。</p>
+                            <p v-else>添加你自己的 WebDAV 或群晖网盘；每个账号只看得到自己的源，最多 {{ SRC.max }} 个。</p>
                         </div>
                         <button type="button" class="nv-icon-btn sm round" aria-label="关闭" @click="close"><NvIcon name="x" /></button>
                     </div>
@@ -106,7 +108,7 @@ function testForm() { void testSource('form'); }
                                         <span>{{ SRC.form.store_secret === false ? '不保存密码：保存后显示「未解锁」，每次会话第一次使用需要输入一次密码。' : '密码加密保存在服务器，打开网盘就能直接浏览。' }}</span>
                                     </div>
                                 </div>
-                                <label class="ns-fld"><span>根目录</span><input v-model="SRC.form.root" class="am-inp" type="text" placeholder="/ 或 /电商云盘/视觉部/.../素材" /></label>
+                                <label class="ns-fld"><span>根目录</span><input v-model="SRC.form.root" class="am-inp" type="text" placeholder="/ 或 /素材" /></label>
                                 <div class="ns-tls">
                                     <button type="button" class="nv-switch" :class="{ 'is-on': !SRC.form.verify_tls }" role="switch" :aria-checked="!SRC.form.verify_tls ? 'true' : 'false'" aria-label="跳过证书校验" @click="SRC.form.verify_tls = !SRC.form.verify_tls"></button>
                                     <div class="ns-tlst">
@@ -120,7 +122,7 @@ function testForm() { void testSource('form'); }
                                         <span v-if="SRC.testing && SRC.testTarget === 'form'" class="am-spin"></span><NvIcon v-else name="plug" />{{ SRC.testing && SRC.testTarget === 'form' ? '测试中' : '测试连接' }}
                                     </button>
                                     <span v-if="testResult" class="ns-result" :class="{ ok: testResult.ok, danger: !testResult.ok }">{{ testResult.text }}</span>
-                                    <span v-else class="ns-hint">测试的是已保存的配置，改完请先保存</span>
+                                    <span v-else class="ns-hint">填好地址与账号密码后，可直接点「测试连接」验证</span>
                                 </div>
 
                                 <p v-if="SRC.saveError" class="ns-hint danger">{{ SRC.saveError }}</p>

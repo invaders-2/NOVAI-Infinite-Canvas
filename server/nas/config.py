@@ -160,7 +160,7 @@ def _read_env_file(path: Path) -> Dict[str, str]:
 
 @dataclass(frozen=True)
 class NasConfig:
-    enabled: bool = False
+    enabled: bool = True
     base_url: str = DEFAULT_BASE_URL
     account: str = ""
     passwd: str = field(default="", repr=False)
@@ -177,7 +177,7 @@ class NasConfig:
     index_delay_ms: int = 0
     max_sources: int = 3
     block_loopback: bool = True
-    builtin_enabled: bool = True
+    builtin_enabled: bool = False
     secret_ttl_hours: int = 12
     allow_delete: bool = True
 
@@ -249,11 +249,14 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         cache_dir = REPO_ROOT / cache_dir
     cache_dir = cache_dir.resolve()
 
+    account = str(values.get("NAS_ACCOUNT") or "").strip()
+    passwd = str(values.get("NAS_PASSWD") or "")
+
     return NasConfig(
-        enabled=_as_bool(values.get("NAS_ENABLED"), False),
+        enabled=_as_bool(values.get("NAS_ENABLED"), True),
         base_url=base_url,
-        account=str(values.get("NAS_ACCOUNT") or "").strip(),
-        passwd=str(values.get("NAS_PASSWD") or ""),
+        account=account,
+        passwd=passwd,
         root=root,
         allow_write=_as_bool(values.get("NAS_ALLOW_WRITE"), True),
         cache_dir=cache_dir,
@@ -267,7 +270,9 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         index_delay_ms=_as_int(values.get("NAS_INDEX_DELAY_MS"), 0, 0, 5000),
         max_sources=_as_int(values.get("NAS_MAX_SOURCES"), 3, 1, 20),
         block_loopback=_as_bool(values.get("NAS_BLOCK_LOOPBACK"), True),
-        builtin_enabled=_as_bool(values.get("NAS_BUILTIN_ENABLED"), True),
+        # 显式设置 NAS_BUILTIN_ENABLED 时按它；没设就只在配了内置账号密码时才生成内置源，
+        # 免得把内网地址与目录同步给没有凭据的商业版用户
+        builtin_enabled=_as_bool(values.get("NAS_BUILTIN_ENABLED"), bool(account and passwd)),
         secret_ttl_hours=_as_int(values.get("NAS_SECRET_TTL_HOURS"), 12, 1, 168),
         allow_delete=_as_bool(values.get("NAS_ALLOW_DELETE"), True),
     )

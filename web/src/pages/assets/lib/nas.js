@@ -85,13 +85,15 @@ const AUDIO_RE = /\.(mp3|wav|flac|ogg|m4a|aac|aiff|ape)(\?|#|$)/i;
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif|tiff?|svg)(\?|#|$)/i;
 
 export function isDir(entry) { return !!entry && (entry.isdir === true || String(entry.type || '').toLowerCase() === 'dir'); }
-// 两个搜索共享盘：后端 /status 会返回，老后端没给就用约定值兜底
+// 两个搜索共享盘属于内置源；自建源 / 未配置时只认后端返回的范围，绝不兜底暴露内部盘名
 const DEFAULT_SEARCH_ROOTS = [
     { name: '电商云盘', path: '/电商云盘' },
     { name: '外包共享网盘', path: '/外包共享网盘' },
 ];
 export function searchRoots() {
-    return (NAS.searchRoots && NAS.searchRoots.length) ? NAS.searchRoots : DEFAULT_SEARCH_ROOTS;
+    const roots = NAS.searchRoots || [];
+    if (!roots.length && NAS.builtin) return DEFAULT_SEARCH_ROOTS;
+    return roots;
 }
 export function shareRootOf(path) {
     const target = String(path || '');
@@ -403,35 +405,77 @@ export function loadStatus() {
     statusPromise = runLoadStatus().finally(() => { statusPromise = null; });
     return statusPromise;
 }
+// 还没有添加任何网盘：200 + configured=false 是正常空态，不是接口不存在，也不是离线
+function applyUnconfiguredStatus(data) {
+    NAS.status = {
+        enabled: data.enabled !== false,
+        configured: false,
+        root: '',
+        reachable: false,
+        writable: false,
+        builtin: false,
+        locked: false,
+    };
+    NAS.builtin = false;
+    NAS.locked = false;
+    NAS.lockMessage = '';
+    NAS.root = '';
+    NAS.sourceName = '';
+    NAS.searchRoots = [];
+    NAS.nodes = {};
+    NAS.order = {};
+    NAS.treeCheck = null;
+    NAS.entries = [];
+    NAS.total = 0;
+    NAS.path = '';
+    NAS.parent = '';
+    NAS.crumbs = [];
+    NAS.statusError = '';
+    NAS.statusKind = '';
+}
+function applyConfiguredStatus(data) {
+    const root = String(data.root || '');
+    // 有源但后端没给根目录，说明配置本身坏了（例如 NAS_ROOT 不合法），按未接入处理
+    if (!root) throw nasError('missing', '后端还没有返回网盘根目录（NAS_ROOT），这个来源暂时不可用');
+    NAS.status = {
+        enabled: data.enabled !== false,
+        configured: true,
+        root,
+        reachable: data.reachable !== false,
+        writable: data.writable === true,
+        builtin: data.builtin === true,
+        locked: data.locked === true,
+    };
+    NAS.builtin = data.builtin === true;
+    NAS.locked = data.locked === true;
+    NAS.lockMessage = '';
+    NAS.root = NAS.status.root;
+    NAS.sourceName = String(data.source_name || '');
+    NAS.searchRoots = Array.isArray(data.search_roots)
+        ? data.search_roots.filter(item => item && item.path).map(item => ({
+            name: String(item.name || baseName(item.path)),
+            path: String(item.path).replace(/\/+$/, ''),
+        }))
+        : [];
+    NAS.statusError = '';
+    NAS.statusKind = '';
+    applyIndexState(data);
+    if (!NAS.nodes[NAS.root]) resetTree(NAS.root);
+}
+
 async function runLoadStatus() {
     try {
-        const data = await request('/api/nas/status' + (activeSourceId ? '?source=' + enc(activeSourceId) : ''));
-        const root = String(data.root || '');
-        // 没有根目录就说明后端还没真正接上（或 NAS_ROOT 没配），按未接入处理，免得整页空转
-        if (!root) throw nasError('missing', '后端还没有返回网盘根目录（NAS_ROOT），这个来源暂时不可用');
-        NAS.status = {
-            enabled: data.enabled !== false,
-            root,
-            reachable: data.reachable !== false,
-            writable: data.writable === true,
-            builtin: data.builtin === true,
-            locked: data.locked === true,
-        };
-        NAS.builtin = data.builtin === true;
-        NAS.locked = data.locked === true;
-        NAS.lockMessage = '';
-        NAS.root = NAS.status.root;
-        NAS.sourceName = String(data.source_name || '');
-        NAS.searchRoots = Array.isArray(data.search_roots)
-            ? data.search_roots.filter(item => item && item.path).map(item => ({
-                name: String(item.name || baseName(item.path)),
-                path: String(item.path).replace(/\/+$/, ''),
-            }))
-            : [];
-        NAS.statusError = '';
-        NAS.statusKind = '';
-        applyIndexState(data);
-        if (!NAS.nodes[NAS.root]) resetTree(NAS.root);
+        let data;
+        try {
+            data = await request('/api/nas/status' + (activeSourceId ? '?source=' + enc(activeSourceId) : ''));
+        } catch (err) {
+            // 更新用户可能还留着已不存在的源（例如旧内置源）：清掉本地记录，按默认源重拉一次
+            if (!activeSourceId || !err || err.nasKind !== 'missing') throw err;
+            setStoredSource('');
+            data = await request('/api/nas/status');
+        }
+        if (data.configured === false) applyUnconfiguredStatus(data);
+        else applyConfiguredStatus(data);
     } catch (err) {
         NAS.status = null;
         NAS.statusKind = err.nasKind || 'net';
@@ -445,7 +489,11 @@ async function runLoadStatus() {
     return NAS.status;
 }
 export function ensureStatus() { return NAS.ready ? Promise.resolve(NAS.status) : loadStatus(); }
-export function nasUsable() { return !!(NAS.status && NAS.status.enabled && NAS.status.reachable); }
+// 已接入且配置过的源；未配置（还没添加网盘）也返回 false，面板走引导态而不是"离线"
+export function nasConfigured() { return !!(NAS.status && NAS.status.configured !== false); }
+export function nasUsable() {
+    return !!(NAS.status && NAS.status.enabled && NAS.status.configured !== false && NAS.status.reachable);
+}
 // 索引扫描状态：兼容几种常见写法（index / scan 对象或顶层 indexing / scanned），后端没给就当未知
 function finiteNumber(...values) {
     for (const value of values) {
@@ -474,6 +522,7 @@ export function statusText() {
     if (!NAS.ready) return '正在连接…';
     if (!NAS.status) return '未接入';
     if (!NAS.status.enabled) return '已关闭';
+    if (NAS.status.configured === false) return '未配置';
     if (!NAS.status.reachable) return '离线';
     return NAS.status.writable ? '可写' : '只读';
 }
@@ -558,7 +607,7 @@ export async function toggleNode(target) {
     if (node.loaded || node.loading) { selfCheckTree(); return; }
     node.loading = true;
     try {
-        const data = await request(`/api/nas/browse?path=${enc(node.path)}&offset=0&limit=500&sort=name`);
+        const data = await request(`/api/nas/browse?path=${enc(node.path)}&offset=0&limit=500&sort=name` + sourceQuery());
         applyDirs(node.path, Array.isArray(data.entries) ? data.entries : []);
         node.loaded = true;
     } catch (err) {

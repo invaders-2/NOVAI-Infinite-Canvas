@@ -13,7 +13,7 @@ import { ask, run, setStatus } from '../lib/state.js';
 import { shortDate } from '../lib/util.js';
 import { readAssetDrag, hasAssetDrag, hasFileDrag, dragTypes } from '../lib/drag.js';
 import * as N from '../lib/nas.js';
-import { sourceById, isBuiltin, isExited, needsLogin, exitSource, openUnlock } from '../lib/nasSources.js';
+import { sourceById, isBuiltin, isExited, needsLogin, exitSource, openUnlock, openAddModal } from '../lib/nasSources.js';
 
 const NAS = N.NAS;
 const picker = ref(null);
@@ -38,6 +38,9 @@ const isSearch = computed(() => !!NAS.searchMode);
 const crumbs = computed(() => N.displayCrumbs());
 const searchSessionActive = computed(() => !!NAS.searchSession && !NAS.searchMode);
 const usable = computed(() => N.nasUsable());
+// 还没添加任何网盘：不算故障，走「连接你的网盘」引导 + 一步到位的新增表单
+const configured = computed(() => N.nasConfigured());
+function addNas() { void openAddModal(); }
 const currentSource = computed(() => sourceById(NAS.sourceId || N.getActiveSourceId()));
 const currentExited = computed(() => !!currentSource.value && isExited(currentSource.value));
 const currentNeedsLogin = computed(() => !!currentSource.value && needsLogin(currentSource.value));
@@ -154,7 +157,12 @@ function onGlobalKey(event) {
         N.returnToSearch();
     }
 }
-const currentName = computed(() => (isSearch.value ? `搜索「${NAS.query.trim()}」` : (NAS.crumbs.length ? NAS.crumbs[NAS.crumbs.length - 1].name : '素材')));
+const currentName = computed(() => {
+    if (isSearch.value) return `搜索「${NAS.query.trim()}」`;
+    if (NAS.crumbs.length) return NAS.crumbs[NAS.crumbs.length - 1].name;
+    // 还没添加网盘时标题叫「网盘」，不要掉到「素材」上误导成资产库
+    return configured.value ? '素材' : '网盘';
+});
 const subtitle = computed(() => {
     if (isSearch.value) {
         if (NAS.searching) return '正在搜索…';
@@ -165,6 +173,7 @@ const subtitle = computed(() => {
     }
     if (!NAS.status) return NAS.statusError || '网盘来源还没有接入';
     if (!NAS.status.enabled) return '当前版本未启用网盘来源';
+    if (NAS.status.configured === false) return '支持 WebDAV（飞牛 / 坚果云 / Alist / Nextcloud 等）与群晖 DSM';
     if (!NAS.status.reachable) return '网盘离线，暂时读不到素材';
     if (NAS.error) return '读取失败';
     // 计数口径和内容区对齐：项 = 文件夹 + 文件；单页时把拆分明示出来，避免「7 项」却显示空的矛盾
@@ -174,10 +183,16 @@ const subtitle = computed(() => {
 });
 // 三种必须说清楚的停摆状态：未接入 / 离线 / 无权限（另有目录不存在与通用失败）
 const stateView = computed(() => {
-    if (!NAS.ready) return { icon: 'cloud', title: '正在连接网盘…', desc: '正在读取群晖网盘状态，请稍候。', kind: 'loading' };
+    if (!NAS.ready) return { icon: 'cloud', title: '正在连接网盘…', desc: '正在读取网盘状态，请稍候。', kind: 'loading' };
     if (!NAS.status) return { icon: 'cloud', title: '网盘来源还没有接入', desc: NAS.statusError || '后端还没有提供 /api/nas/status，接入后这里才会显示网盘素材。', kind: 'unready' };
     if (!NAS.status.enabled) return { icon: 'cloud', title: '网盘来源已关闭', desc: '当前版本没有启用网盘素材源（NAS_ENABLED=false），其它素材来源不受影响。', kind: 'unready' };
-    if (!NAS.status.reachable) return { icon: 'wifi', title: '网盘离线', desc: '连不上群晖网盘，请检查内网连接和 NAS 电源，然后点重试。', kind: 'offline' };
+    if (NAS.status.configured === false) return {
+        icon: 'cloud',
+        title: '连接你的网盘',
+        desc: '支持 WebDAV 与群晖 DSM，连接后可在这里浏览、搜索、上传素材，并直接拖进画布使用。',
+        kind: 'unconfigured',
+    };
+    if (!NAS.status.reachable) return { icon: 'wifi', title: '网盘离线', desc: '连不上网盘，请检查地址、账号与网络，然后点重试。', kind: 'offline' };
     if (NAS.error) {
         if (NAS.errorKind === 'denied') return { icon: 'lock', title: '没有权限访问这个目录', desc: NAS.error, kind: 'denied' };
         if (NAS.errorKind === 'missing') return { icon: 'folder', title: '目录已经不存在了', desc: NAS.error, kind: 'missing' };
@@ -312,7 +327,7 @@ onBeforeUnmount(() => {
         <section class="am-main" :class="{ 'manage-on': NAS.multi }">
             <div class="am-ct am-ct-nas">
                 <div class="ch"><b>{{ currentName }}</b><span>{{ subtitle }}</span></div>
-                <label class="nv-field"><NvIcon name="search" /><input :value="NAS.query" type="search" placeholder="搜索网盘素材" aria-label="搜索网盘素材" @input="N.setQuery($event.target.value)"></label>
+                <label v-if="configured" class="nv-field"><NvIcon name="search" /><input :value="NAS.query" type="search" placeholder="搜索网盘素材" aria-label="搜索网盘素材" @input="N.setQuery($event.target.value)"></label>
                 <button type="button" class="nv-btn sm" :class="{ primary: NAS.multi }" :disabled="blocked || !files.length" @click="N.toggleMulti()"><NvIcon name="list" />{{ NAS.multi ? '完成多选' : '多选' }}</button>
                 <button v-if="writable && inRoot && !NAS.builtin" type="button" class="nv-btn sm" :disabled="blocked || isSearch" @click="newFolder"><NvIcon name="folderplus" />新建文件夹</button>
                 <button v-if="writable && inRoot && !NAS.builtin" type="button" class="nv-btn sm primary" :disabled="blocked || !!NAS.uploading" @click="picker && picker.click()">
@@ -321,7 +336,7 @@ onBeforeUnmount(() => {
                 <AmTools />
             </div>
 
-            <div class="am-searchhint">
+            <div v-if="configured" class="am-searchhint">
                 <NvIcon name="search" />
                 <span>搜索范围：{{ searchScopeText }}</span>
                 <span v-if="NAS.index.running" class="idx">
@@ -346,7 +361,7 @@ onBeforeUnmount(() => {
                     <span class="am-crumb is-cur">搜索结果</span>
                     <button type="button" class="am-crumb" @click="N.clearQuery()">返回浏览</button>
                 </div>
-                <button v-if="!inRoot && !isSearch" type="button" class="am-backroot" :disabled="blocked" @click="N.browse(NAS.root, 0)">
+                <button v-if="configured && !inRoot && !isSearch" type="button" class="am-backroot" :disabled="blocked" @click="N.browse(NAS.root, 0)">
                     <NvIcon name="home" />回到素材根
                 </button>
                 <button v-if="currentSource && !isBuiltin(currentSource)" type="button" class="am-authbtn" :disabled="authBusy" :title="currentNeedsLogin ? '输入一次密码重新登录' : '退出后需要重新登录；不会删除网盘源'" @click="onAuthClick">
@@ -354,7 +369,7 @@ onBeforeUnmount(() => {
                 </button>
                 <span v-if="currentExited" class="am-ro">已退出 · 点「重新登录」继续</span>
                 <span v-if="NAS.builtin && !isSearch" class="am-ro">公共素材库 · 只读，不能上传</span>
-                <span v-else-if="!inRoot && !isSearch" class="am-ro">素材根之外 · 只读浏览</span>
+                <span v-else-if="configured && !inRoot && !isSearch" class="am-ro">素材根之外 · 只读浏览</span>
                 <span v-else-if="NAS.status && !NAS.status.writable && usable" class="am-ro">只读</span>
             </div>
 
@@ -386,7 +401,15 @@ onBeforeUnmount(() => {
                     <NvIcon :name="stateView.icon" />
                     <b>{{ stateView.title }}</b>
                     <span>{{ stateView.desc }}</span>
-                    <div class="acts">
+                    <ol v-if="stateView.kind === 'unconfigured'" class="am-steps">
+                        <li>准备好网盘地址（WebDAV 地址或群晖 DSM 地址）、登录账号和密码</li>
+                        <li>点下方「添加网盘」填写信息，建议先点「测试连接」确认可连通</li>
+                        <li>保存后即自动切换，最多可添加 3 个网盘，每个账号独立保存</li>
+                    </ol>
+                    <div v-if="stateView.kind === 'unconfigured'" class="acts">
+                        <button type="button" class="nv-btn sm primary" @click="addNas"><NvIcon name="plus" />添加网盘</button>
+                    </div>
+                    <div v-else class="acts">
                         <button type="button" class="nv-btn sm" @click="retry"><NvIcon name="refresh" />重试</button>
                         <button v-if="stateView.kind === 'denied' || stateView.kind === 'missing'" type="button" class="nv-btn sm" @click="goRoot"><NvIcon name="home" />回到网盘根目录</button>
                     </div>

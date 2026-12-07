@@ -16,11 +16,14 @@ import "./nas-library.css";
 
 type NasStatus = {
     enabled: boolean;
+    /** 后端 200 + configured=false = 还没添加任何网盘（不是接口不存在，也不是离线） */
+    configured?: boolean;
     root: string;
     reachable: boolean;
     writable: boolean;
     source_id?: string;
     source_name?: string;
+    search_roots?: Array<{ name?: string; path?: string }>;
     /** /api/nas/status 的索引进度（新版后端才有；老接口缺省时按 null 处理） */
     index?: {
         running?: boolean;
@@ -109,6 +112,22 @@ type NasError = Error & { nasKind?: string };
 
 const PAGE = 100;
 const EMPTY_TREE: TreeState = { expanded: {}, loaded: {}, loading: {}, order: {} };
+/** 素材库选中的网盘源，和 web 素材库共用同一个 key；读不到就由后端按账号取默认源 */
+const SOURCE_KEY = "novai_nas_source_v1";
+const readStoredSource = () => {
+    try { return String(localStorage.getItem(SOURCE_KEY) || ""); } catch { return ""; }
+};
+const clearStoredSource = () => {
+    try { localStorage.removeItem(SOURCE_KEY); } catch { /* 隐私模式忽略 */ }
+};
+const withSource = (url: string, source: string) => {
+    if (!source) return url;
+    return url + (url.includes("?") ? "&" : "?") + "source=" + encodeURIComponent(source);
+};
+const shareRootsOf = (data: { search_roots?: Array<{ name?: string; path?: string }> }): string[] =>
+    (Array.isArray(data.search_roots) ? data.search_roots : [])
+        .map((item) => String((item && item.path) || "").replace(/\/+$/, ""))
+        .filter(Boolean);
 const ERROR_TEXT: Record<string, string> = {
     offline: "网盘离线或连接失败，请检查内网连接与 NAS 电源后再试",
     denied: "没有权限访问这个目录，请联系管理员开通网盘账号权限",
@@ -158,7 +177,6 @@ const formatSize = (size: number) => {
     return (value / Math.pow(1024, index)).toFixed(index ? 1 : 0) + " " + units[index];
 };
 const formatEntryTip = (entry: NasEntry) => [entry.name, entryKindLabel(entry), formatSize(entry.size)].filter(Boolean).join(" · ");
-const SHARES = ["电商云盘", "外包共享网盘"];
 const textOf = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const numberOf = (value: unknown): number | null => {
     if (value === null || value === undefined || value === "") return null;
@@ -176,7 +194,7 @@ const isUnderRootPath = (target: string, root: string) => {
  * 卡片很窄，显示“盘 + 首层目录 … 最后一层目录”，完整路径放 title / data 属性，避免同名分不清。
  */
 type EntryLocation = { full: string; head: string; tail: string; more: boolean };
-function entryLocation(entry: NasEntry): EntryLocation {
+function entryLocation(entry: NasEntry, shareRoots: string[]): EntryLocation {
     let share = textOf(entry.share);
     let dir = textOf(entry.dir);
     const rel = textOf(entry.rel);
@@ -184,18 +202,16 @@ function entryLocation(entry: NasEntry): EntryLocation {
         const cut = rel.lastIndexOf("/");
         dir = cut > 0 ? rel.slice(0, cut) : "";
     }
-    const path = String(entry.path || "").replace(/^\/+/, "");
+    const path = String(entry.path || "");
     if (!share) {
-        for (const known of SHARES) {
-            if (path === known) { share = known; break; }
-            if (path.startsWith(known + "/")) {
-                share = known;
-                if (!dir) {
-                    const relative = path.slice(known.length + 1);
-                    const cut = relative.lastIndexOf("/");
-                    dir = cut > 0 ? relative.slice(0, cut) : "";
-                }
-                break;
+        // 盘名 / 搜索范围都来自 /api/nas/status 的 search_roots，不再写死内置共享盘
+        const hit = shareRoots.find((root) => path === root || path.startsWith(root + "/"));
+        if (hit) {
+            share = baseName(hit);
+            if (!dir) {
+                const relative = path.slice(hit.length).replace(/^\/+/, "");
+                const cut = relative.lastIndexOf("/");
+                dir = cut > 0 ? relative.slice(0, cut) : "";
             }
         }
     }
@@ -280,13 +296,12 @@ async function nasRequest<T>(url: string, init?: RequestInit): Promise<T> {
     }
     return (data || {}) as T;
 }
-function normalizedCrumbs(data: BrowseResult, root: string, path: string): NasCrumb[] {
-    // 搜索能进两个共享盘，外部目录的面包屑必须从盘名开始，不沿用素材根的那一份。
+function normalizedCrumbs(data: BrowseResult, root: string, path: string, shareRoots: string[]): NasCrumb[] {
+    // 搜索范围之外的目录（内置源的共享盘）面包屑从搜索根开始，不沿用素材根的那一份。
     if (root && path !== root && !isUnderRootPath(path, root)) {
-        const share = SHARES.find((name) => path === "/" + name || path.startsWith("/" + name + "/"));
-        if (share) {
-            const shareRoot = "/" + share;
-            const out: NasCrumb[] = [{ name: share, path: shareRoot }];
+        const shareRoot = shareRoots.find((item) => path === item || path.startsWith(item + "/"));
+        if (shareRoot) {
+            const out: NasCrumb[] = [{ name: baseName(shareRoot), path: shareRoot }];
             let current = shareRoot;
             path.slice(shareRoot.length).split("/").filter(Boolean).forEach((segment) => {
                 current += "/" + segment;
@@ -318,13 +333,13 @@ function dirsOf(entries: NasEntry[]): TreeChild[] {
     }
     return out;
 }
-function assetOf(entry: NasEntry): NasAsset {
+function assetOf(entry: NasEntry, source: string): NasAsset {
     const kind = kindOf(entry);
     return {
         nasPath: String(entry.path || ""),
         // 字段永远带上：后端明确给 null（压缩包等）时就是空字符串，不落回自己拼的 thumb 地址
         thumbUrl: entryThumb(entry),
-        url: "/api/nas/file?p=" + encodeURIComponent(String(entry.path || "")),
+        url: withSource("/api/nas/file?p=" + encodeURIComponent(String(entry.path || "")), source),
         name: String(entry.name || baseName(entry.path) || "网盘素材"),
         kind: kind === "file" ? "file" : kind,
         size: Number(entry.size) || 0,
@@ -438,11 +453,12 @@ function uploadToNas(dir: string, files: File[], source: string, onProgress: (pe
 }
 
 /** 单张缩略图坏了只换它自己，不让整面墙出现破图 */
-function NasCard({ entry, selected, multi, showLocation, importState, onOpen, onToggle, onPlace, onImport, onDragStart }: {
+function NasCard({ entry, selected, multi, showLocation, shareRoots, importState, onOpen, onToggle, onPlace, onImport, onDragStart }: {
     entry: NasEntry;
     selected: boolean;
     multi: boolean;
     showLocation: boolean;
+    shareRoots: string[];
     importState?: ImportState;
     onOpen: (entry: NasEntry) => void;
     onToggle: (entry: NasEntry) => void;
@@ -454,7 +470,7 @@ function NasCard({ entry, selected, multi, showLocation, importState, onOpen, on
     const dir = isDir(entry);
     const kind = kindOf(entry);
     const thumb = entryThumb(entry);
-    const location = showLocation ? entryLocation(entry) : null;
+    const location = showLocation ? entryLocation(entry, shareRoots) : null;
     const showThumb = !dir && !broken && !!thumb && (kind === "image" || kind === "video");
     const choose = (modifier: boolean) => {
         if (dir) onOpen(entry);
@@ -551,11 +567,14 @@ export function NasLibrary() {
     const [multi, setMulti] = useState(false);
     const [tree, setTree] = useState<TreeState>(() => ({ ...EMPTY_TREE, expanded: {}, loaded: {}, loading: {}, order: {} }));
     const [treeError, setTreeError] = useState("");
+    const [settingsTip, setSettingsTip] = useState("");
     const browseSeq = useRef(0);
     const statusSeq = useRef(0);
     const searchSeq = useRef(0);
     const restoredSearchRef = useRef("");
     const rootRef = useRef("");
+    const shareRootsRef = useRef<string[]>([]);
+    const sourceRef = useRef<string>(readStoredSource());
     const lastPlaced = useRef<{ path: string; at: number } | null>(null);
     const importedRef = useRef<Record<string, string>>({});
     const importingRef = useRef<Set<string>>(new Set());
@@ -574,11 +593,11 @@ export function NasLibrary() {
         setSearchError("");
         setSelected(new Set());
         try {
-            const data = await nasRequest<BrowseResult>("/api/nas/browse?path=" + encodeURIComponent(target) + "&offset=0&limit=" + PAGE + "&sort=name");
+            const data = await nasRequest<BrowseResult>(withSource("/api/nas/browse?path=" + encodeURIComponent(target) + "&offset=0&limit=" + PAGE + "&sort=name", sourceRef.current));
             if (seq !== browseSeq.current) return;
             const resolved = String(data.path || target);
             const nextEntries = Array.isArray(data.entries) ? data.entries : [];
-            const nextCrumbs = normalizedCrumbs(data, rootRef.current, resolved);
+            const nextCrumbs = normalizedCrumbs(data, rootRef.current, resolved, shareRootsRef.current);
             setPath(resolved);
             setCrumbs(nextCrumbs);
             setEntries(nextEntries);
@@ -610,16 +629,48 @@ export function NasLibrary() {
         setStatusLoading(true);
         setStatusError("");
         setTreeError("");
+        setSettingsTip("");
         try {
-            const data = await nasRequest<Partial<NasStatus>>("/api/nas/status");
+            const wanted = sourceRef.current;
+            let data: Partial<NasStatus>;
+            try {
+                data = await nasRequest<Partial<NasStatus>>(withSource("/api/nas/status", wanted));
+            } catch (err) {
+                // 本机记着的源已被删 / 换了账号：清掉失效记录，退回后端默认源再拉一次
+                if (wanted && (err as NasError).nasKind === "missing") {
+                    clearStoredSource();
+                    sourceRef.current = "";
+                    data = await nasRequest<Partial<NasStatus>>("/api/nas/status");
+                } else {
+                    throw err;
+                }
+            }
             if (seq !== statusSeq.current) return;
+            const configured = data.configured !== false;
+            shareRootsRef.current = shareRootsOf(data);
             const root = String(data.root || "").trim();
+            if (!configured) {
+                // 还没添加网盘：正常空态，不抛 NAS_ROOT 错、不提管理员开关
+                rootRef.current = "";
+                setStatus({ enabled: data.enabled !== false, configured: false, root: "", reachable: false, writable: false });
+                setIndexProgress(null);
+                setEntries([]);
+                setCrumbs([]);
+                setPath("");
+                setTotal(0);
+                setSelected(new Set());
+                setTree({ expanded: {}, loaded: {}, loading: {}, order: {} });
+                return;
+            }
             if (!root) throw fail("missing", "后端还没有返回网盘根目录（NAS_ROOT），这个来源暂时不可用");
             const next: NasStatus = {
                 enabled: data.enabled !== false,
+                configured: true,
                 root,
                 reachable: data.reachable !== false,
                 writable: data.writable === true,
+                // 搜索范围原样保留后端的名字（内置共享盘 / 自建源名），只用来展示，不再写死
+                search_roots: Array.isArray(data.search_roots) ? data.search_roots : [],
                 ...(typeof data.source_id === "string" && data.source_id ? { source_id: data.source_id } : {}),
                 ...(typeof data.source_name === "string" && data.source_name ? { source_name: data.source_name } : {}),
             };
@@ -647,10 +698,53 @@ export function NasLibrary() {
 
     useEffect(() => { void connect(); }, [connect]);
 
+    // 素材库换了网盘（另一个同源页面写 localStorage）或窗口重新获得焦点：立刻跟着切到新源
+    const syncSource = useCallback(() => {
+        const next = readStoredSource();
+        if (next === sourceRef.current) return false;
+        sourceRef.current = next;
+        setStatus(null);
+        setStatusError("");
+        setEntries([]);
+        setCrumbs([]);
+        setPath("");
+        setTotal(0);
+        setSelected(new Set());
+        setTree({ expanded: {}, loaded: {}, loading: {}, order: {} });
+        void connect();
+        return true;
+    }, [connect]);
+    useEffect(() => {
+        const onStorage = (event: StorageEvent) => {
+            if (event.key && event.key !== SOURCE_KEY) return;
+            syncSource();
+        };
+        window.addEventListener("storage", onStorage);
+        window.addEventListener("focus", syncSource);
+        return () => {
+            window.removeEventListener("storage", onStorage);
+            window.removeEventListener("focus", syncSource);
+        };
+    }, [syncSource]);
+
+    const shareRoots = useMemo(() => shareRootsOf(status || {}), [status]);
+    // 未配置引导的主按钮：让外壳切到素材库并直接打开「添加网盘」；独立窗口里没有 parent 就只给提示
+    const openNasSettings = () => {
+        try {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({ type: "novai:open-nas-settings", add: true }, location.origin);
+                return;
+            }
+        } catch {
+            /* 跨域父窗口：退回提示 */
+        }
+        setSettingsTip("请到素材库「网盘」里添加网盘，回来点「刷新」即可");
+    };
+
     // 索引扫描跑在后台；搜索接口不带进度，轮询 /status 让“已扫 N 个文件”持续往前走。
     const pollIndex = useCallback(async () => {
         try {
-            const data = await nasRequest<Partial<NasStatus>>("/api/nas/status");
+            const data = await nasRequest<Partial<NasStatus>>(withSource("/api/nas/status", sourceRef.current));
             const progress = indexProgressOf(data);
             if (progress) setIndexProgress(progress);
         } catch {
@@ -667,7 +761,7 @@ export function NasLibrary() {
         setTree((prev) => ({ ...prev, loading: { ...prev.loading, [target]: true } }));
         setTreeError("");
         try {
-            const data = await nasRequest<BrowseResult>("/api/nas/browse?path=" + encodeURIComponent(target) + "&offset=0&limit=200&sort=name");
+            const data = await nasRequest<BrowseResult>(withSource("/api/nas/browse?path=" + encodeURIComponent(target) + "&offset=0&limit=200&sort=name", sourceRef.current));
             const dirs = dirsOf(Array.isArray(data.entries) ? data.entries : []);
             setTree((prev) => ({
                 expanded: { ...prev.expanded, [target]: true },
@@ -733,7 +827,7 @@ export function NasLibrary() {
         setSearching(true);
         setSearchError("");
         try {
-            const data = await nasRequest<SearchResult>("/api/nas/search?q=" + encodeURIComponent(word) + "&limit=200&include_dirs=true");
+            const data = await nasRequest<SearchResult>(withSource("/api/nas/search?q=" + encodeURIComponent(word) + "&limit=200&include_dirs=true", sourceRef.current));
             if (seq !== searchSeq.current) return;
             const list = Array.isArray(data.entries) ? data.entries : [];
             setSearchEntries(list);
@@ -776,7 +870,7 @@ export function NasLibrary() {
             if (lastPlaced.current && lastPlaced.current.path === files[0].path && now - lastPlaced.current.at < 600) return;
             lastPlaced.current = { path: files[0].path, at: now };
         }
-        placeNasAssets(ctl.store, ctl.center(), files.map(assetOf));
+        placeNasAssets(ctl.store, ctl.center(), files.map((entry) => assetOf(entry, sourceRef.current)));
         setSelected(new Set());
         setMulti(false);
     }, [ctl]);
@@ -811,7 +905,7 @@ export function NasLibrary() {
             const data = await nasRequest<ImportResult>("/api/nas/import", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ path }),
+                body: JSON.stringify(sourceRef.current ? { path, source: sourceRef.current } : { path }),
             });
             const url = String(data.url || data.item?.url || "");
             if (!url) throw new Error("复制入库没有返回素材地址");
@@ -845,7 +939,7 @@ export function NasLibrary() {
         const pool = selected.has(entry.path) && selected.size > 1
             ? (query.trim() ? searchEntries : entries).filter((row) => selected.has(row.path) && !isDir(row))
             : [entry];
-        const assets = pool.filter((row) => !isDir(row)).map(assetOf);
+        const assets = pool.filter((row) => !isDir(row)).map((row) => assetOf(row, sourceRef.current));
         if (!assets.length) return;
         const payload = assets.length === 1 ? assets[0] : assets;
         try {
@@ -864,7 +958,7 @@ export function NasLibrary() {
         setError("");
         try {
             const offset = entries.length;
-            const data = await nasRequest<BrowseResult>("/api/nas/browse?path=" + encodeURIComponent(path) + "&offset=" + offset + "&limit=" + PAGE + "&sort=name");
+            const data = await nasRequest<BrowseResult>(withSource("/api/nas/browse?path=" + encodeURIComponent(path) + "&offset=" + offset + "&limit=" + PAGE + "&sort=name", sourceRef.current));
             const nextRows = Array.isArray(data.entries) ? data.entries : [];
             setEntries((prev) => {
                 const seen = new Set(prev.map((row) => row.path));
@@ -887,7 +981,6 @@ export function NasLibrary() {
     const root = status?.root || "";
     const outsideRoot = !!path && !!root && !isUnderRootPath(path, root);
     const canWrite = !!status?.enabled && status.reachable && status.writable && !!path && !outsideRoot;
-    const sourceId = status?.source_id || "";
     const createFolder = useCallback(async () => {
         const name = mkdirDraft.trim();
         if (!name || !canWrite || mkdirBusy) return;
@@ -896,7 +989,7 @@ export function NasLibrary() {
         setMkdirBusy(true);
         try {
             const body: Record<string, unknown> = { path: target };
-            if (sourceId) body.source = sourceId;
+            if (sourceRef.current) body.source = sourceRef.current;
             await nasRequest("/api/nas/mkdir", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -911,7 +1004,7 @@ export function NasLibrary() {
         } finally {
             setMkdirBusy(false);
         }
-    }, [mkdirDraft, mkdirBusy, canWrite, path, sourceId, ctl, browse]);
+    }, [mkdirDraft, mkdirBusy, canWrite, path, ctl, browse]);
     const treeRows = useMemo(() => {
         if (!root) return [] as Array<{ name: string; path: string; depth: number }>;
         const out: Array<{ name: string; path: string; depth: number }> = [];
@@ -929,11 +1022,10 @@ export function NasLibrary() {
         if (!canWrite) { ctl.store.toast("只读浏览，回到素材根再上传", 4200); return; }
         if (uploadBusyRef.current) { ctl.store.toast("正在上传，请稍候", 3200); return; }
         const dir = path;
-        const sourceId = status?.source_id || "";
         uploadBusyRef.current = true;
         setUploading({ total: files.length, percent: 0 });
         try {
-            const { status: httpStatus, data } = await uploadToNas(dir, files, sourceId, (percent) => {
+            const { status: httpStatus, data } = await uploadToNas(dir, files, sourceRef.current, (percent) => {
                 setUploading((prev) => prev ? { ...prev, percent } : { total: files.length, percent });
             });
             if (httpStatus < 200 || httpStatus >= 300) {
@@ -958,7 +1050,7 @@ export function NasLibrary() {
             uploadBusyRef.current = false;
             setUploading(null);
         }
-    }, [browse, canWrite, ctl, path, status?.source_id]);
+    }, [browse, canWrite, ctl, path]);
 
     const uploadNodes = useCallback(async (nodes: CanvasNode[]) => {
         if (uploadBusyRef.current) { ctl.store.toast("正在上传，请稍候", 3200); return; }
@@ -1056,7 +1148,8 @@ export function NasLibrary() {
     const currentName = query.trim() ? "搜索结果" : baseName(path) || "素材";
     const showSearchBack = !!searchSession;
     const canLoadMore = !query.trim() && entries.length < total;
-    const statusLabel = status ? (!status.enabled ? "未开启" : !status.reachable ? "离线" : outsideRoot ? "只读" : status.writable ? "可写" : "只读") : "未接入";
+    const statusLabel = status ? (!status.enabled ? "未开启" : status.configured === false ? "未配置" : !status.reachable ? "离线" : outsideRoot ? "只读" : status.writable ? "可写" : "只读") : "未接入";
+    const searchScope = shareRoots.map((item) => baseName(item)).filter(Boolean).join(" + ") || String(status?.source_name || "");
     const treeCrumb = crumbs.length ? crumbs : root ? [{ name: baseName(root) || "素材", path: root }] : [];
     const dropReady = nodeDrop ? nodeDrop.writable : canWrite;
     const dropTitle = nodeDrop
@@ -1067,6 +1160,22 @@ export function NasLibrary() {
         : (canWrite ? "「" + (baseName(path) || "素材") + "」" : "外部目录只读");
 
     if (statusLoading && !status) return <div className="lib-nas-pane" data-nas-pane><div className="lib-empty">正在连接网盘…</div></div>;
+
+    // 还没有添加任何网盘：清晰的中文配置引导，不报"来源已关闭 / 联系管理员"
+    if (status && status.configured === false) {
+        return <div className="lib-nas-pane" data-nas-pane data-nas-unconfigured>
+            <div className="lib-nas-onboard" data-nas-onboard>
+                <Icon name="plug" size="s" />
+                <b>还没有添加网盘</b>
+                <span>支持 WebDAV 与群晖 DSM。去素材库添加网盘后，就能在画布里直接浏览、搜索和拖拽使用。</span>
+                <div className="lib-nas-onboard-acts">
+                    <button type="button" className="btn solid" data-nas-open-settings onClick={openNasSettings}>去添加网盘</button>
+                    <button type="button" className="linkbtn" data-nas-retry onClick={() => { if (!syncSource()) void connect(); }}>刷新</button>
+                </div>
+                {settingsTip ? <em data-nas-onboard-tip>{settingsTip}</em> : null}
+            </div>
+        </div>;
+    }
 
     return <div className={"lib-nas-pane" + (dropActive ? " drop" : "")} data-nas-pane data-nas-drop-zone
         data-nas-drop-target="" data-nas-dir={path} data-nas-writable={canWrite ? "1" : "0"}
@@ -1099,7 +1208,7 @@ export function NasLibrary() {
                     disabled={!!uploading} onClick={() => fileInputRef.current?.click()}>
                     <Icon name="upload" size="xs" />
                 </button> : null}
-                <button type="button" className="ib" title="刷新网盘" aria-label="刷新网盘" onClick={() => { if (path) void browse(path); else void connect(); }}>
+                <button type="button" className="ib" title="刷新网盘" aria-label="刷新网盘" onClick={() => { if (syncSource()) return; if (path) void browse(path); else void connect(); }}>
                     <Icon name="history" size="xs" />
                 </button>
             </div>
@@ -1118,7 +1227,7 @@ export function NasLibrary() {
                     onKeyDown={(event) => event.stopPropagation()} />
                 {query ? <button className="ib" aria-label="清空搜索" onClick={() => setQuery("")}><Icon name="x" size="xs" /></button> : null}
             </div>
-            <div className="lib-nas-scope" data-nas-search-scope>搜索范围：电商云盘 + 外包共享网盘</div>
+            {searchScope ? <div className="lib-nas-scope" data-nas-search-scope>搜索范围：{searchScope}</div> : null}
             {outsideRoot ? <div className="lib-nas-readonly" data-nas-readonly>
                 <Icon name="eye" size="xs" />只读浏览，回到素材根再上传
             </div> : null}
@@ -1202,7 +1311,7 @@ export function NasLibrary() {
             {loading && !entries.length ? <div className="lib-empty">正在读取网盘…</div> : null}
             <div className={"lib-nas-grid" + (query.trim() ? " search" : "")} data-nas-grid>
                 {list.map((entry) => <NasCard key={entry.path} entry={entry} selected={selected.has(entry.path)} multi={multi}
-                    showLocation={!!query.trim()} importState={importState[entry.path]}
+                    showLocation={!!query.trim()} shareRoots={shareRoots} importState={importState[entry.path]}
                     onOpen={(row) => { if (query.trim()) openSearchResult(row); else navigate(row.path); }} onToggle={toggle} onPlace={(row) => place([row])}
                     onImport={(row) => void copyToLibrary(row)} onDragStart={startDrag} />)}
             </div>

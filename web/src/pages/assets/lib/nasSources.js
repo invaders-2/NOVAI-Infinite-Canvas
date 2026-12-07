@@ -159,6 +159,13 @@ export async function openModal() {
         if (current) selectSource(current.id);
     }
 }
+// 空态 / 引导里的一步到位：打开设置弹窗并直接进「添加网盘」表单
+export async function openAddModal() {
+    await openModal();
+    if (SRC.supported === false) return;
+    const used = SRC.sources.filter(item => !isBuiltin(item)).length;
+    if (used < SRC.max) startAdd();
+}
 export function closeModal() {
     SRC.open = false;
     SRC.mode = '';
@@ -418,7 +425,13 @@ export async function removeSource(source) {
         SRC.mode = '';
         if (wasActive) {
             const fallback = SRC.sources.find(isBuiltin) || SRC.sources[0] || null;
-            await useSource(fallback);
+            if (fallback) {
+                await useSource(fallback);
+            } else {
+                // 删掉最后一个源：清空当前源并按默认源重拉状态，面板立刻回到未配置引导
+                await activateSource('');
+                SRC.activeId = '';
+            }
         }
         SRC.flash = '已删除该网盘';
         setStatus('已删除网盘源');

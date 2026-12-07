@@ -175,13 +175,39 @@ def _content_disposition(name: str) -> str:
 @router.get("/status")
 def nas_status(source: str = ""):
     config = get_config()
-    try:
-        record = nas_runtime.get_record(source or "")
-    except NasInvalidPathError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    wanted = str(source or "").strip()
+    if wanted:
+        # 显式指定源时保持原行为：不存在 / 无权访问一律 404，不回退到别的源
+        try:
+            record = nas_runtime.get_record(wanted)
+        except NasInvalidPathError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    else:
+        record = nas_runtime.resolve_default_record()
+        if record is None:
+            # 还没有任何可用源：200 + configured=false，让前端显示配置引导而不是"接口不存在"
+            body = config.as_public_dict()
+            body.update({
+                "configured": False,
+                "source_id": "",
+                "source_name": "",
+                "kind": "",
+                "builtin": False,
+                "readonly": False,
+                "locked": False,
+                "has_secret": False,
+                "store_secret": True,
+                "root": "",
+                "writable": False,
+                "reachable": False,
+                "search_roots": [],
+                "index": {"running": False, "entries": 0, "files": 0, "directories": 0},
+            })
+            return body
     locked = bool(record.get("locked"))
     body = config.as_public_dict()
     body.update({
+        "configured": True,
         "source_id": record.get("id"),
         "source_name": record.get("name"),
         "kind": record.get("kind"),

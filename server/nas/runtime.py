@@ -25,11 +25,32 @@ def owner_id() -> Optional[int]:
     return None
 
 
+def resolve_default_record(owner: Any = None,
+                           with_secret: bool = True) -> Optional[Dict[str, Any]]:
+    """没指定源时用哪个：内置源（仅开启时）优先，否则取该 owner 的第一个自建源。"""
+    scope = owner_id() if owner is None else owner
+    config = get_config()
+    if config.builtin_enabled:
+        builtin = sources.get_source(sources.BUILTIN_ID, scope, with_secret=with_secret)
+        if builtin:
+            return builtin
+    first = next((item for item in sources.list_sources(scope)
+                  if not item.get("builtin")), None)
+    if not first:
+        return None
+    return sources.get_source(first.get("id"), scope, with_secret=with_secret)
+
+
 def get_record(source_id: Any = "", owner: Any = None,
                with_secret: bool = True) -> Dict[str, Any]:
-    record = sources.get_source(source_id or sources.BUILTIN_ID,
-                                owner_id() if owner is None else owner,
-                                with_secret=with_secret)
+    scope = owner_id() if owner is None else owner
+    # 空 source 只代表「当前账号的默认源」，不再等价于内置源；显式 ID 仍严格按 owner 校验
+    if not str(source_id or "").strip():
+        record = resolve_default_record(scope, with_secret=with_secret)
+        if not record:
+            raise NasInvalidPathError("还没有添加网盘，请先在网盘设置中添加")
+        return record
+    record = sources.get_source(source_id, scope, with_secret=with_secret)
     if not record:
         raise NasInvalidPathError("网盘源不存在或没有权限")
     return record

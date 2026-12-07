@@ -169,6 +169,15 @@ function onMessage(event) {
         openCloudLogin();
         return;
     }
+    // 画布 / 其它页面要求打开素材库「网盘」设置（add=true 时直接进新增表单）：
+    // 先切页并把意图记到全局，页面挂载后再消费，避免 iframe 里的按钮点不开
+    if (d.type === 'novai:open-nas-settings') {
+        const detail = { add: !!d.add };
+        window.__novaiPendingNasSettings = detail;
+        navigate('asset-manager');
+        window.dispatchEvent(new CustomEvent('novai:open-nas-settings', { detail }));
+        return;
+    }
     if (d.type === 'novai:cloud-updated') {
         try { window.dispatchEvent(new CustomEvent('novai:cloud-external-updated')); } catch (e) {}
         return;

@@ -4,7 +4,7 @@
 import { computed } from 'vue';
 import NvIcon from '../../../components/NvIcon.vue';
 import * as N from '../lib/nas.js';
-import { sourceById, isExited } from '../lib/nasSources.js';
+import { sourceById, isExited, openAddModal } from '../lib/nasSources.js';
 
 const NAS = N.NAS;
 // 行由 lib 统一展开：顺序来自每个目录自己的子目录列表，缩进 = 相对网盘根的路径段数，
@@ -15,6 +15,17 @@ const exited = computed(() => {
     const source = sourceById(NAS.sourceId || N.getActiveSourceId());
     return !!source && isExited(source);
 });
+// 还没添加网盘：中性徽章 + 简短空态，不按故障标红
+const unconfigured = computed(() => !!(NAS.status && NAS.status.configured === false));
+const badgeText = computed(() => {
+    if (unconfigured.value) return '未配置';
+    if (exited.value) return '已退出';
+    if (NAS.errorKind === 'denied') return '无权限';
+    return N.statusText();
+});
+const badgeDanger = computed(() => !unconfigured.value
+    && (exited.value || NAS.errorKind === 'denied' || !!(NAS.status && NAS.status.enabled && !NAS.status.reachable)));
+function addNas() { void openAddModal(); }
 function open(node) {
     if (!usable.value) return;
     void N.browse(node.path, 0);
@@ -28,8 +39,8 @@ function caret(node) {
 <template>
     <aside class="am-nav">
         <div class="am-ph">
-            <div class="pt"><b>网盘目录</b><span>{{ NAS.root || '群晖 NAS' }}</span></div>
-            <div class="pa"><span class="nv-badge" :class="{ danger: exited || NAS.errorKind === 'denied' || (NAS.status && !NAS.status.reachable) }">{{ exited ? '已退出' : (NAS.errorKind === 'denied' ? '无权限' : N.statusText()) }}</span></div>
+            <div class="pt"><b>网盘目录</b><span>{{ NAS.root || (unconfigured ? '未添加网盘' : '网盘') }}</span></div>
+            <div class="pa"><span class="nv-badge" :class="{ danger: badgeDanger }">{{ badgeText }}</span></div>
         </div>
         <template v-if="rows.length">
             <div v-for="row in rows" :key="row.node.path || '__root__'" class="am-tr" :class="{ par: row.depth === 0, 'is-on': row.node.path === NAS.path }"
@@ -45,7 +56,11 @@ function caret(node) {
                 <NvIcon :name="row.depth ? 'folder' : 'cloud'" /><b>{{ row.node.name }}</b>
             </div>
         </template>
+        <div v-else-if="unconfigured" class="am-temp am-temp-cta">
+            <span>还没有添加网盘，添加后在这里展开目录</span>
+            <button type="button" class="nv-btn sm" @click="addNas"><NvIcon name="plus" />添加网盘</button>
+        </div>
         <div v-else class="am-temp">{{ usable ? '正在读取网盘目录…' : '网盘暂不可用' }}</div>
-        <div class="am-hint">只加载展开的层级。这里可以浏览、上传、新建文件夹，更多管理操作请到群晖网盘里做。</div>
+        <div class="am-hint">只加载展开的层级。这里可以浏览、上传、新建文件夹，更多管理操作请到网盘服务端进行。</div>
     </aside>
 </template>

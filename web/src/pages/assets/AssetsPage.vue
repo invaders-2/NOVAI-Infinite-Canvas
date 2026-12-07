@@ -26,7 +26,7 @@ import { P } from './lib/prompts.js';
 import { W, resetToDefault as resetWorkflows } from './lib/workflows.js';
 import { NAS, getActiveSourceId, refresh as refreshNas, ensureLoaded as ensureNasLoaded, uploadFromAssets as uploadAssetsToNas } from './lib/nas.js';
 import { readAssetDrag, hasAssetDrag } from './lib/drag.js';
-import { SRC, ensureLoaded as ensureNasSources, openModal as openNasSettingsModal, sourceById, openUnlock } from './lib/nasSources.js';
+import { SRC, ensureLoaded as ensureNasSources, openModal as openNasSettingsModal, openAddModal, sourceById, openUnlock } from './lib/nasSources.js';
 
 const isMedia = computed(() => MEDIA_TABS.includes(S.tab));
 const counts = computed(() => ({
@@ -37,9 +37,10 @@ const counts = computed(() => ({
 // 网盘来源：状态还没拿到时先按「可用」显示，拿到 enabled=false 再收起；离线只影响这一块，不影响其它来源
 const nasVisible = computed(() => !NAS.status || NAS.status.enabled !== false);
 const nasTitle = computed(() => {
-    if (!NAS.status) return '群晖网盘素材源（后端未接入，点开有提示）';
-    if (!NAS.status.reachable) return '群晖网盘当前离线，点开可重试';
-    return NAS.status.writable ? '浏览群晖网盘里的素材，拖进画布即引用，可上传与新建文件夹' : '浏览群晖网盘里的素材，拖进画布即引用（只读）';
+    if (!NAS.status) return '网盘素材源（后端未接入，点开有提示）';
+    if (NAS.status.configured === false) return '连接你自己的 WebDAV 或群晖网盘，浏览、搜索并上传素材';
+    if (!NAS.status.reachable) return '网盘当前离线，点开可重试';
+    return NAS.status.writable ? '浏览网盘里的素材，拖进画布即引用，可上传与新建文件夹' : '浏览网盘里的素材，拖进画布即引用（只读）';
 });
 // 登录后素材按账号隔离：资产库只显示自己的；本地上传落自己的 users/{uid}，所以叫「我的上传」
 const SOURCES = computed(() => {
@@ -64,6 +65,17 @@ watch([() => NAS.locked, () => SRC.loaded], ([locked, loaded]) => {
 // 所以左侧「网盘」来源也做成投放目标——把素材拖到它上面，切到网盘并上传到当前目录。
 const nasDropActive = ref(false);
 function openNasSettings() { void openNasSettingsModal(); }
+// 画布抽屉「去添加网盘」/ 其它页面转发过来的意图：切到网盘并打开设置（add=true 直接进新增表单）
+function consumeNasSettingsIntent(add) {
+    setTab('nas');
+    if (add) void openAddModal();
+    else void openNasSettingsModal();
+}
+function onOpenNasSettings(event) {
+    const detail = (event && event.detail) || {};
+    window.__novaiPendingNasSettings = null;
+    consumeNasSettingsIntent(detail.add === true);
+}
 function isNasAssetDrag(event) { return hasAssetDrag(event && event.dataTransfer); }
 function onNasDragEnter(event) {
     if (!isNasAssetDrag(event)) return;
@@ -143,6 +155,13 @@ function onFocus(e) {
 let channel = null;
 onMounted(() => {
     refresh();
+    window.addEventListener('novai:open-nas-settings', onOpenNasSettings);
+    // 切页是异步挂载的：bridge 派发的事件可能早于本组件 mount，所以 mount 后再消费一次全局意图
+    const pending = window.__novaiPendingNasSettings;
+    if (pending) {
+        window.__novaiPendingNasSettings = null;
+        consumeNasSettingsIntent(!!pending.add);
+    }
     window.addEventListener('message', onMessage);
     window.addEventListener('novai-page-focus', onFocus);
     window.addEventListener('am-clear-selection', clearSelections);
@@ -155,6 +174,7 @@ onMounted(() => {
     }
 });
 onBeforeUnmount(() => {
+    window.removeEventListener('novai:open-nas-settings', onOpenNasSettings);
     window.removeEventListener('message', onMessage);
     window.removeEventListener('novai-page-focus', onFocus);
     window.removeEventListener('am-clear-selection', clearSelections);
