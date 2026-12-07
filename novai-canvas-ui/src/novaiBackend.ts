@@ -131,6 +131,8 @@ function splitModel(id: string): { provider: string; model: string } {
 }
 
 const warnedLegacyTypes = new Set<string>();
+/** 非流式结构化对话（表格规划 / 出表 / 修复）的输出上限：整份表格 JSON 用得上，也给网关一个明确的计价上限 */
+const STRUCTURED_CHAT_MAX_TOKENS = 8192;
 
 function legacyKind(raw: Row): NodeKind {
   if (NODE_KINDS.has(raw.kind)) return raw.kind;
@@ -538,7 +540,11 @@ export function createNovaiBackend(): CanvasBackend {
     }
   };
 
-  const chat = async (req: { canvasId: string; configId?: string; effort?: "auto" | "low" | "high"; /** 模型强度档位（low/mid/high/xhigh/max）；空 = 不传 = 模型默认 */ thinkLevel?: string; messages: ChatMessage[]; images?: string[] }, onDelta: (full: string) => void, signal: AbortSignal): Promise<string> => {
+  /**
+   * 对话。默认走流式（节点上边生成边显示）；preferNonStream = 整份结构化结果（表格规划 / 出表 / 修复），
+   * 直接 POST /api/canvas-llm 并带 max_tokens，稳定拿到上游 usage，不靠 SSE 尾包。
+   */
+  const chat = async (req: { canvasId: string; configId?: string; effort?: "auto" | "low" | "high"; /** 模型强度档位（low/mid/high/xhigh/max）；空 = 不传 = 模型默认 */ thinkLevel?: string; messages: ChatMessage[]; images?: string[]; /** 非流式（结构化 JSON 专用），默认 8192 */ preferNonStream?: boolean; maxTokens?: number }, onDelta: (full: string) => void, signal: AbortSignal): Promise<string> => {
     // "auto" 只有新版任务运行时认（见 novaiBridge 的 task/run）；老对话接口退回默认模型，不发一个叫 auto 的模型过去
     const selected = splitModel(req.configId === "auto" ? "" : req.configId || "");
     const lastIndex = req.messages.map((message) => message.role).lastIndexOf("user");
@@ -546,6 +552,7 @@ export function createNovaiBackend(): CanvasBackend {
     const system = req.messages.filter((message) => message.role === "system").map((message) => textContent(message.content)).join("\n");
     const history = req.messages.filter((_, index) => index !== lastIndex && req.messages[index].role !== "system").map((message) => ({ role: message.role, content: textContent(message.content) }));
     const images = await Promise.all((req.images || []).map((url) => url.startsWith("data:") ? uploadAsset(url, "对话参考图") : Promise.resolve(url)));
+    const nonStream = req.preferNonStream === true;
     const body = {
       message: textContent(last?.content || "") || "请继续",
       system_prompt: system || "You are a helpful assistant.",
@@ -557,7 +564,15 @@ export function createNovaiBackend(): CanvasBackend {
       no_prompt_intelligence: true,
       // 空串 = 不传 = 默认；后端映射到上游 reasoning_effort / thinking budget，不支持时安全降级
       ...(req.thinkLevel ? { think_level: req.thinkLevel } : {}),
+      // 结构化出表要一整份 JSON：非流式 + 明确的输出上限，别让「流式尾包没收全」影响结算口径
+      ...(nonStream ? { max_tokens: Math.max(1, Math.floor(Number(req.maxTokens) || STRUCTURED_CHAT_MAX_TOKENS)) } : {}),
     };
+    if (nonStream) {
+      const data = await request("/api/canvas-llm", { ...jsonBody(body), signal });
+      const text = String(data.text || "");
+      onDelta(text);
+      return text;
+    }
     const response = await fetch("/api/canvas-llm/stream", { ...jsonBody(body), signal });
     if (response.status === 409 || !response.body) {
       const data = await request("/api/canvas-llm", { ...jsonBody(body), signal });
@@ -1007,7 +1022,7 @@ export function createNovaiBackend(): CanvasBackend {
     async generate(req, onEvent, signal): Promise<GenResult> {
       if (req.kind === "text") {
         const context = req.inputs.filter((input) => input.text).map((input) => `【输入 ${input.order + 1}：${input.title}】\n${input.text}`).join("\n\n");
-        const text = await chat({ canvasId: req.canvasId, configId: req.model.id, thinkLevel: (req.params as TextParams).think, messages: [{ role: "user", content: (context ? context + "\n\n" : "") + (req.resolvedPrompt || "请整理上面的输入") }], images: req.model.vision ? req.inputs.filter((input) => input.kind === "image" && input.url).map((input) => input.url!) : [] }, (full) => onEvent({ type: "text", text: full }), signal);
+        const text = await chat({ canvasId: req.canvasId, configId: req.model.id, thinkLevel: (req.params as TextParams).think, messages: [{ role: "user", content: (context ? context + "\n\n" : "") + (req.resolvedPrompt || "请整理上面的输入") }], images: req.model.vision ? req.inputs.filter((input) => input.kind === "image" && input.url).map((input) => input.url!) : [], ...(req.preferNonStream ? { preferNonStream: true } : {}) }, (full) => onEvent({ type: "text", text: full }), signal);
         return { outputs: [{ text, meta: { model: req.model.name, at: Date.now() } }] };
       }
       // 成片步只发草稿任务 id + 目标档位：输入素材一个都不上传（后端也会清空这些字段，UI 不制造"它们生效"的错觉）

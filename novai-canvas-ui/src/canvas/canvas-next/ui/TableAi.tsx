@@ -16,6 +16,7 @@ import {
 } from "../tableAi";
 import { callTableLlm, tableLlmConfig, TABLE_AI_SYSTEM_DEFAULT, type TableLlmConfig } from "../tableLlm";
 import { isGenKind } from "../model";
+import { notifyParentCloudUpdated, refreshCloudAccount } from "../cloudState";
 import type { CanvasStore } from "../store";
 import { openModal, ModalHead } from "./overlay";
 import { Icon } from "./Icon";
@@ -234,9 +235,9 @@ export async function runAiColumn(store: CanvasStore, nodeId: string, column: nu
       try {
         let text = await callTableLlm(cfg, prompt, frames.length ? { images: frames.map((f) => f.url) } : {});
         parsed = parseAiValues(text, batch.rows);
-        // 只有「整批解析不出可用结果」才补发一次；缺行属于逐行失败，交给「重试该行」
+        // 只有「整批解析不出可用结果」才补发一次（纯文本、显式不带图）；缺行属于逐行失败，交给「重试该行」
         if (!parsed.parsed || !parsed.applied.length) {
-          text = await callTableLlm(cfg, aiValuesRepairPrompt(prompt, text, false));
+          text = await callTableLlm(cfg, aiValuesRepairPrompt(prompt, text, false), { images: [] });
           parsed = parseAiValues(text, batch.rows);
         }
       } catch (error) {
@@ -269,6 +270,8 @@ export async function runAiColumn(store: CanvasStore, nodeId: string, column: nu
     run.stopped = run.stopped || stopped();
     patchRun(nodeId, run);
     if (!run.done && run.error) store.toast(run.error, 6000);
+    // 智能列这一列跑完就刷余额：顶部积分立刻反映扣费（与 execute() 一致）
+    void refreshCloudAccount().then(() => notifyParentCloudUpdated());
   }
   return run.done > 0;
 }
@@ -309,6 +312,52 @@ export function installTableAiGlobals(store: CanvasStore) {
     event.stopImmediatePropagation();
     undoAiNode(globalsStore, latest.nodeId);
   }, true);
+}
+
+/* ---------- 选区批量改：请求 + 校验（不含 UI） ---------- */
+
+/**
+ * 选区批量改的 LLM 请求与结果校验，返回可应用的差异与提示。
+ * 每批最多补发一次修复，且修复遍显式不带图（纯文本）；错误都是给用户看的中文。
+ */
+export async function requestSelectionPreview(store: CanvasStore, nodeId: string, sel: TableSelection, instruction: string): Promise<{ changes: AiDiffChange[]; note: string[] }> {
+  const node = store.node(nodeId);
+  if (!node) throw new Error("表格已不存在");
+  const t = tableOf(node);
+  const ready = tableLlmConfig(t, store.modelsOf("text"));
+  if (!ready.ok) throw new Error(ready.reason);
+  const patch = selectionPatch(t, sel);
+  if (!patch.values.some((line) => line.some((v) => String(v || "").trim()))) throw new Error("选中的格子都是空的，没什么可改写");
+  const prompt = batchRewritePrompt(instruction, patch);
+  let text = await callTableLlm(ready.cfg, prompt);
+  let parsed: AiParseResult = parseAiValues(text, selectionRows(sel));
+  if (!parsed.parsed || !parsed.applied.length) {
+    text = await callTableLlm(ready.cfg, aiValuesRepairPrompt(prompt, text, true), { images: [] });
+    parsed = parseAiValues(text, selectionRows(sel));
+  }
+  if (!parsed.parsed) throw new Error("模型返回的内容不是可解析的 JSON");
+  const fresh = store.node(nodeId);
+  if (!fresh) throw new Error("表格已不存在");
+  const freshTable = tableOf(fresh);
+  const cells: Array<{ row: number; column: number; value: string }> = [];
+  let ignored = 0;
+  parsed.applied.forEach((item) => {
+    const row = Number(item.row);
+    const col = item.col === undefined ? (sel.c0 === sel.c1 ? sel.c0 + 1 : 0) : Number(item.col);
+    if (!col || row - 1 < sel.r0 || row - 1 > sel.r1 || col - 1 < sel.c0 || col - 1 > sel.c1) { ignored += 1; return; }
+    const raw = (freshTable.rows[row - 1] || [])[col - 1];
+    if (isMediaRef(raw)) { ignored += 1; return; }
+    cells.push({ row, column: col, value: item.value });
+  });
+  if (!cells.length) throw new Error(ignored ? "模型返回的格子都不在选区里" : "模型没有返回可用的改写结果");
+  const after = setCells(freshTable, cells);
+  const changes = diffTables(freshTable, after).map((change) => ({ ...change, included: true }));
+  if (!changes.length) throw new Error("模型返回的内容和原文相同，没有可应用的改动");
+  const note: string[] = [];
+  if (ignored) note.push("有 " + ignored + " 处返回不在选区或落在图片格，已忽略");
+  if (parsed.missing.length) note.push("有 " + parsed.missing.length + " 行没有返回改写结果");
+  if (parsed.invalid.length) note.push("有 " + parsed.invalid.length + " 项返回不合法");
+  return { changes, note };
 }
 
 /* ---------- 选区工具条 ---------- */
@@ -370,52 +419,14 @@ export function TableAiToolbar({ store, nodeId, table, sel, rootRef, gridRef, bu
     if (!canRun) return;
     setRunning(true);
     try {
-      const node = store.node(nodeId);
-      if (!node) return;
-      const t = tableOf(node);
-      const ready = tableLlmConfig(t, store.modelsOf("text"));
-      if (!ready.ok) { store.toast(ready.reason, 5000); return; }
-      const patch = selectionPatch(t, sel);
-      if (!patch.values.some((line) => line.some((v) => String(v || "").trim()))) { store.toast("选中的格子都是空的，没什么可改写"); return; }
-      const prompt = batchRewritePrompt(typed, patch);
-      let parsed: AiParseResult;
-      try {
-        let text = await callTableLlm(ready.cfg, prompt);
-        parsed = parseAiValues(text, selectionRows(sel));
-        if (!parsed.parsed || !parsed.applied.length) {
-          text = await callTableLlm(ready.cfg, aiValuesRepairPrompt(prompt, text, true));
-          parsed = parseAiValues(text, selectionRows(sel));
-        }
-      } catch (error) {
-        throw new Error(errText(error));
-      }
-      if (!parsed.parsed) throw new Error("模型返回的内容不是可解析的 JSON");
-      const fresh = store.node(nodeId);
-      if (!fresh) throw new Error("表格已不存在");
-      const freshTable = tableOf(fresh);
-      const cells: Array<{ row: number; column: number; value: string }> = [];
-      let ignored = 0;
-      parsed.applied.forEach((item) => {
-        const row = Number(item.row);
-        const col = item.col === undefined ? (sel.c0 === sel.c1 ? sel.c0 + 1 : 0) : Number(item.col);
-        if (!col || row - 1 < sel.r0 || row - 1 > sel.r1 || col - 1 < sel.c0 || col - 1 > sel.c1) { ignored += 1; return; }
-        const raw = (freshTable.rows[row - 1] || [])[col - 1];
-        if (isMediaRef(raw)) { ignored += 1; return; }
-        cells.push({ row, column: col, value: item.value });
-      });
-      if (!cells.length) throw new Error(ignored ? "模型返回的格子都不在选区里" : "模型没有返回可用的改写结果");
-      const after = setCells(freshTable, cells);
-      const changes = diffTables(freshTable, after).map((change) => ({ ...change, included: true }));
-      if (!changes.length) throw new Error("模型返回的内容和原文相同，没有可应用的改动");
-      const note: string[] = [];
-      if (ignored) note.push("有 " + ignored + " 处返回不在选区或落在图片格，已忽略");
-      if (parsed.missing.length) note.push("有 " + parsed.missing.length + " 行没有返回改写结果");
-      if (parsed.invalid.length) note.push("有 " + parsed.invalid.length + " 项返回不合法");
+      const { changes, note } = await requestSelectionPreview(store, nodeId, sel, typed);
       openAiPreviewModal(store, nodeId, changes, note);
     } catch (error) {
       store.toast(errText(error), 6000);
     } finally {
       setRunning(false);
+      // 批量改写这一轮可能已经扣费：结束（成功 / 失败 / 取消）都刷一次云端余额
+      void refreshCloudAccount().then(() => notifyParentCloudUpdated());
     }
   };
 

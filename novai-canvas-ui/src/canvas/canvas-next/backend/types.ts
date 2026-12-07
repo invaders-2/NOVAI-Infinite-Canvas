@@ -37,6 +37,11 @@ export type GenRequest = {
   selfSrc?: string | null;
   /** 视频：TapNow modelType */
   videoMode?: { name: VideoMode; api: string };
+  /**
+   * 文本节点：这次要整份结构化结果（表格规划 / 出表 / 修复），走非流式 POST /api/canvas-llm。
+   * 非流式才能稳定拿到上游 usage，也不会因为流式尾包没收全让网关按兜底估价结算。
+   */
+  preferNonStream?: boolean;
 };
 
 export type GenEvent =
@@ -231,8 +236,8 @@ export interface CanvasBackend {
   cancelTask?(taskId: string): Promise<void>;
   /** 图片编辑，返回新版本（原图保留在历史里） */
   editImage(req: EditRequest, onEvent: (e: GenEvent) => void, signal: AbortSignal): Promise<GenOutput>;
-  /** Agent / 提示词润色用的对话（流式）；返回完整文本 */
-  chat(req: { canvasId: string; configId?: string; effort?: "auto" | "low" | "high"; /** 模型强度档位键（low/mid/high/xhigh/max）；空 = 不传 = 模型默认 */ thinkLevel?: string; messages: ChatMessage[]; /** 附图（novai-asset / data / https），只发给能看图的模型 */ images?: string[] }, onDelta: (full: string) => void, signal: AbortSignal): Promise<string>;
+  /** Agent / 提示词润色用的对话（默认流式）；preferNonStream = 结构化 JSON 走非流式接口。返回完整文本 */
+  chat(req: { canvasId: string; configId?: string; effort?: "auto" | "low" | "high"; /** 模型强度档位键（low/mid/high/xhigh/max）；空 = 不传 = 模型默认 */ thinkLevel?: string; messages: ChatMessage[]; /** 附图（novai-asset / data / https），只发给能看图的模型 */ images?: string[]; /** 非流式（结构化出表 / 规划 / 修复），默认带 max_tokens 8192 */ preferNonStream?: boolean; maxTokens?: number }, onDelta: (full: string) => void, signal: AbortSignal): Promise<string>;
   runAgentTask?(req: { goal: string; context: CanvasAgentContext }): Promise<{ ok: boolean; taskId?: string; status?: string; error?: string }>;
   /** 托管授权：提交 / 补充预算（平台 + 模型 + 生成次数上限） */
   postAgentBudget?(runId: string, budget: Record<string, unknown>): Promise<{ ok: boolean; error?: string }>;

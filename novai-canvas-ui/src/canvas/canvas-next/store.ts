@@ -130,6 +130,16 @@ export class CanvasStore {
   readonly backend: CanvasBackend;
   /** 视频截帧（批量「镜头串联」用）：CanvasApp 接上编辑器里的截帧实现；测试里换成桩 */
   grabFrame: ((nodeId: string, at: "first" | "last") => Promise<string>) | null = null;
+  /**
+   * 破坏性操作的确认（中文提示，例如整表重跑）：默认走浏览器 confirm；
+   * 宿主 / 测试可以换成自己的确认框。返回 false = 用户取消。
+   */
+  confirmAction: (message: string) => boolean | Promise<boolean> = (message) => {
+    try {
+      if (typeof window !== "undefined" && typeof window.confirm === "function") return window.confirm(message);
+    } catch { /* 弹窗被拦截：不静默吞掉操作，按确认处理 */ }
+    return true;
+  };
   private listeners = new Set<Listener>();
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveFlight: Promise<void> | null = null;

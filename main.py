@@ -33849,6 +33849,12 @@ async def canvas_llm(payload: CanvasLLMRequest):
     return credits_attach(result, settled)
 
 
+# 有的中转站在 data: [DONE] 之后（或同一帧尾部）还会补一条 usage / 空 choices 事件。
+# 以前读到 [DONE] 直接 break，尾包被丢掉；这里改成标记后继续排空，但最多再读这么多行，
+# 万一上游不关连接也不会把响应卡住（不引入新的阻塞）。
+_CANVAS_LLM_STREAM_DONE_DRAIN_LINES = 32
+
+
 async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
     """流式版 /api/canvas-llm：token 一到就往前端推（SSE），节点上边生成边显示。
     支持标准 OpenAI 兼容供应商与 APIMart；codex / gemini-cli / lovart 这些 agent 型供应商
@@ -33905,6 +33911,8 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
                         completed = True
                         yield sse_event({"type": "done", "text": "".join(parts).strip(), "model": model})
                         return
+                    saw_done = False
+                    drained = 0
                     async for line in response.aiter_lines():
                         line = (line or "").strip()
                         if not line:
@@ -33912,7 +33920,13 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
                         if line.startswith("data:"):
                             line = line[5:].strip()
                         if line == "[DONE]":
-                            break
+                            # 不立即 break：尾包（usage 等）可能紧跟在同一帧后面，丢了就让网关只能按兜底估价结算
+                            saw_done = True
+                            continue
+                        if saw_done:
+                            drained += 1
+                            if drained > _CANVAS_LLM_STREAM_DONE_DRAIN_LINES:
+                                break
                         try:
                             chunk = json.loads(line)
                         except json.JSONDecodeError:

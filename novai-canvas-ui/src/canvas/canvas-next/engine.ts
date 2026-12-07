@@ -19,7 +19,7 @@ import { excludeSelfRefsFlag, filterSelfRefs } from "./agent/selfRefs";
 import { autoSelfUrl, materialUrlOf, mentionedIds, plainPrompt, remapMention, replaceSourceInput, resolveMentions, selfSourceOf, sourceIdOf, sourceInputsOf, unmentionedInputs, type SentRef } from "./mentions";
 import { autoVideoMode, clamp, cloneParams, draftActive, draftRes, expandGroupInputs, formatSizeNotice, genOf, inputsOf, isGenKind, mjVideoSpec, outOf, outputsOf, refsIn, textOf, uid, videoModeForCounts, videoModeMissingInput, VMODES, withGen, type GenKind, type GenOutput, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./model";
 import type { CanvasStore } from "./store";
-import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, planRepairPrompt, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
+import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 
 /* ---------- 请求组装 ---------- */
 /**
@@ -295,6 +295,8 @@ export type RunOpts = {
   excludeSelfRefs?: boolean;
   /** 画布助手「在这张基础上改」：后端写在 data.agentRun.referenceImages / data.agentPendingReferenceImages 里的参考图 */
   referenceImages?: string[];
+  /** 表格批量：整表已全部跑完时允许直接重跑（确认过的那一次才传），不传则先弹确认 */
+  allowFullRerun?: boolean;
 };
 
 export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}): Promise<boolean> {
@@ -778,32 +780,33 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
   store.patchGen(id, { err: undefined, errCode: undefined });
   store.setRun(id, { status: "running", progress: .02, abort, startedAt: Date.now() });
   let requestBase = base;
-  const send = async (prompt: string) => (await store.backend.generate({ ...requestBase, resolvedPrompt: prompt, inputs: requestBase.inputs.filter((x) => x.kind !== "text") }, (e) => { if (e.type === "progress") store.patchRun(id, { progress: clamp(e.progress, .02, .98) }); if (e.type === "text") store.patchRun(id, { stream: "正在整理表格…\n" + e.text.slice(-400) }); }, abort.signal)).outputs[0]?.text || "";
-  const call = async (prompt: string, withoutImagesPrompt = prompt) => {
-    try { return await send(prompt); }
+  // 结构化出表走非流式（preferNonStream）：整份 JSON 本来就要等齐，非流式才能稳定拿到上游 usage，
+  // 不会因为流式尾包没收全让网关按兜底估价结算。
+  // textOnly = 这一遍只发文字（规划 / 格式修复 / 补行）：把图片从请求里剔掉，不顺带把整组素材再传一遍。
+  const send = async (prompt: string, opts: { textOnly?: boolean } = {}) => {
+    const inputs = (opts.textOnly ? requestBase.inputs.filter((x) => x.kind !== "image") : requestBase.inputs).filter((x) => x.kind !== "text");
+    return (await store.backend.generate({ ...requestBase, preferNonStream: true, resolvedPrompt: prompt, inputs }, (e) => { if (e.type === "progress") store.patchRun(id, { progress: clamp(e.progress, .02, .98) }); if (e.type === "text") store.patchRun(id, { stream: "正在整理表格…\n" + e.text.slice(-400) }); }, abort.signal)).outputs[0]?.text || "";
+  };
+  const call = async (prompt: string, withoutImagesPrompt = prompt, opts: { textOnly?: boolean } = {}) => {
+    try { return await send(prompt, opts); }
     catch (err) {
       const code = err instanceof GenError ? err.code : String((err as { code?: unknown })?.code || "");
-      if (code !== "PROVIDER_PROTOCOL_ERROR" || abort.signal.aborted || !requestBase.inputs.some((x) => x.kind === "image")) throw err;
+      if (code !== "PROVIDER_PROTOCOL_ERROR" || opts.textOnly || abort.signal.aborted || !requestBase.inputs.some((x) => x.kind === "image")) throw err;
       requestBase = { ...requestBase, inputs: requestBase.inputs.filter((x) => x.kind !== "image") };
       store.patchRun(id, { stream: "供应商未接受图片输入，正在改用文字出表…" });
-      return send(withoutImagesPrompt);
+      return send(withoutImagesPrompt, { textOnly: true });
     }
   };
   try {
     // 把每个素材来源（= 输入通道）连同张数告诉模型
     const sourceBrief = sources.map((ch) => ({ name: ch.title, count: ch.items.length }));
-    // 规划遍（旧版 buildListPlanPrompt）：先单独要一份「每组怎么用」；解析失败 / 请求失败都重试一次（只要 JSON），
-    // 还不行才退回单遍出表（通道模式交给行文本证据推断）
+    // 规划遍（旧版 buildListPlanPrompt）：先单独要一份「每组怎么用」。这一遍只发文字（组名 + 张数够了），
+    // 且不再发规划修复提示词做二次重试：一次没解析出来就直接按单遍出表（模式交给行文本证据推断），
+    // 少一次带整组图的请求就少一次独立扣费。
     let plan: ListPlan | null = null;
     if (sources.length) {
-      const askPlan = async (prompt: string, withoutImagesPrompt: string) => parseListPlan(await call(prompt, withoutImagesPrompt));
-      try { plan = await askPlan(planPrompt(task, mode, sourceBrief), planPrompt(taskWithoutImages, mode, sourceBrief)); }
+      try { plan = parseListPlan(await call(planPrompt(task, mode, sourceBrief), planPrompt(taskWithoutImages, mode, sourceBrief), { textOnly: true })); }
       catch { plan = null; }
-      if (!plan && !abort.signal.aborted) {
-        store.patchRun(id, { stream: "规划没解析出来，重试一次…" });
-        try { plan = await askPlan(planRepairPrompt(task, mode, sourceBrief), planRepairPrompt(taskWithoutImages, mode, sourceBrief)); }
-        catch { plan = null; }
-      }
       if (!plan) store.patchRun(id, { stream: "规划没拿到，按单遍出表…" });
     }
     const planText = plan ? planTextOf(plan, sourceBrief) : "";
@@ -819,10 +822,15 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
       plans = mergeInputGroups(reply.inputGroups, plans);
     } catch {
       store.patchRun(id, { stream: "表格格式校验未通过，正在修复…" });
-      raw = await call(repairPrompt(raw));
-      const reply = parseReply(raw);
-      t = reply.table;
-      plans = mergeInputGroups(reply.inputGroups, plans);
+      // 整轮只修一次、且修复遍只发纯文本（不把图片再发一遍）；修完还解析不出来就报清楚，不继续级联补发
+      raw = await call(repairPrompt(raw), undefined, { textOnly: true });
+      try {
+        const reply = parseReply(raw);
+        t = reply.table;
+        plans = mergeInputGroups(reply.inputGroups, plans);
+      } catch {
+        throw new GenError("TABLE_FORMAT_INVALID", "模型返回的表格格式两次都没通过校验：请重试一次，或换一个更稳的文本模型");
+      }
     }
     const doc = store.state.doc;
     const existing = doc.nodes.find((n) => n.kind === "table" && tableOf(n).sourceId === id);
@@ -886,7 +894,7 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
       else if (t.rows.length < need) {
         store.patchRun(id, { stream: `行数比素材少，正在补到 ${need} 行…` });
         try {
-          const fixed = parseReply(await call(growRowsPrompt(t, need)));
+          const fixed = parseReply(await call(growRowsPrompt(t, need), undefined, { textOnly: true }));
           if (fixed.table.rows.length > t.rows.length) t = fixed.table;
         } catch { /* 补行修复失败就按素材补空行，不阻断出表 */ }
         if (t.rows.length > need) { t = trimTableRows(t, need); trimmed = true; }
@@ -939,6 +947,9 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
     if (!stopped) store.patchGen(id, { err: msg, errCode });
     store.logRun({ node: id, title: g.title, type: "text", model: m.name, status: stopped ? "stopped" : "error", secs: 0, error: errCode ? errCode + " " + msg : msg });
     return false;
+  } finally {
+    // 出表这一轮只要发过请求就可能扣费：结束（成功 / 失败 / 中止）都刷一次云端余额，顶部积分即时更新
+    void refreshCloudAccount().then(() => notifyParentCloudUpdated());
   }
 }
 
@@ -976,6 +987,14 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   const chain = gen.kind === "video" && !!settings.chain;
   // 续跑：上次 journal 里没完成的行（且仍在本次范围内）
   const resumable = journal && journal.rows.some((r) => r.status !== "completed") ? journal : null;
+  // 上次整表已经全部跑完、这次又点了生成（resumable == null 且有旧 journal 全 completed）：
+  // 以前是静默清空 journal 全量重跑，误触就会把整张表重新扣一遍费。这里先中文确认，
+  // 取消直接返回 false 且不发任何请求；确认（或调用方显式传 allowFullRerun）才继续。
+  // 有未完成 / 失败行时走续跑，照旧自动接上，不弹确认。
+  if (!resumable && journal && journal.rows.length && journal.rows.every((r) => r.status === "completed") && !opts.allowFullRerun) {
+    const ok = await store.confirmAction(`这 ${todo.length} 行已全部生成完成，重新生成将消耗对应积分，是否全部重跑？`);
+    if (!ok) { store.toast("已取消：没有重新生成，积分未消耗"); return false; }
+  }
   // 每行复制一份再改：下面按 taskId 对账要改 status / taskId，不能改到文档里那份 journal
   const jr: BatchJournal = resumable
     ? { ...resumable, rows: resumable.rows.map((r) => ({ ...r, status: r.status === "running" ? "pending" : r.status })) }
