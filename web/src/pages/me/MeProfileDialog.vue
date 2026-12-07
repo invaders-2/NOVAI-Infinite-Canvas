@@ -1,14 +1,11 @@
 <script setup>
-// 编辑资料弹窗（M4）：资料表单（昵称 / 简介 / 社交 / 地区 / 职业）、头像与账户设置。
-// 头像走既有的 ProfileDialog（取景裁切 + 压到 200KB），账户相关沿用 lib/auth.js 与旧页面一致的接口。
+// 编辑资料弹窗（M4）：资料表单（昵称 / 简介 / 社交 / 地区 / 职业）与头像。
+// 头像走既有的 ProfileDialog（取景裁切 + 压到 200KB）；账号相关操作已搬到右上角积分浮层与设置「用户」页。
 import { computed, onMounted, ref, watch } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
-import NvSwitch from '../../components/NvSwitch.vue';
 import ProfileDialog from '../../shell/ProfileDialog.vue';
-import DeleteAccountDialog from './DeleteAccountDialog.vue';
-import { bumpCommunity, state, toast } from '../../lib/store.js';
+import { bumpCommunity, toast } from '../../lib/store.js';
 import { communityApi } from '../../lib/community.js';
-import { auth, getAuthSettings, setInviteRequired, createInvite, logout as authLogout, openAuth } from '../../lib/auth.js';
 import { cloud, fetchCloudProfile, loadCloud, saveCloudProfile } from '../../lib/cloud.js';
 
 const REGIONS = [
@@ -60,28 +57,16 @@ const city = ref(String(storedProfile.city || ''));
 const profession = ref(String(storedProfile.profession || ''));
 const saving = ref(false);
 const avatarOpen = ref(false);
-const credits = ref(null);
 
-const me = computed(() => (auth.loggedIn ? auth.user : null));
 // 登录 NOVAI 云账号后，昵称/头像走云端；未登录维持本地 /api/lan/me
 const cloudLoggedIn = computed(() => !!cloud.loggedIn);
 const cloudProfile = ref(null);
 const cloudLoading = ref(false);
-const authOn = computed(() => !!(me.value && me.value.username));
-const accountsOn = computed(() => auth.mode !== 'off');
-const roleText = computed(() => ({ admin: '管理员', team: '团队', user: '普通用户' }[(me.value && me.value.role) || ''] || '用户'));
-// 注销成功后 auth.user 会立刻清空，模板里不能再直接读 me.username
-const myName = computed(() => String((me.value && me.value.username) || ''));
-const isAdmin = computed(() => !!(me.value && me.value.role === 'admin'));
 const avatarSrc = computed(() => (String(avatar.value || '').startsWith('data:') ? avatar.value : ''));
 const avatarText = computed(() => {
     const text = String(avatar.value || '').trim();
     if (text && !text.startsWith('data:')) return [...text].slice(0, 2).join('');
     return [...(nickname.value.trim() || '我')][0];
-});
-const creditText = computed(() => {
-    const value = Number(credits.value && credits.value.balance);
-    return Number.isFinite(value) ? value.toFixed(2) : '';
 });
 const emailText = computed(() => (cloudLoggedIn.value ? String(cloud.email || '') : ''));
 const emailNote = computed(() => (cloudLoggedIn.value ? '用于登录，暂不支持在此修改。' : '登录 NOVAI 账号后显示登录邮箱'));
@@ -209,68 +194,6 @@ function onAvatarSaved(next) {
     emit('saved', next);
 }
 
-/* ── 账户 ── */
-function go(path) { location.assign(path); }
-/** 修改密码 / 我的账户：统一打开设置里的「用户」面板（先关掉本弹窗，避免叠两层）。 */
-function openUserSettings() {
-    emit('close');
-    state.settingsTab = 'user';
-    state.settingsOpen = true;
-}
-async function doLogout() {
-    await authLogout();
-    toast('已退出登录');
-    emit('close');
-}
-
-/* ── 管理员：开放注册 / 邀请码 ── */
-const openReg = ref(false);
-const regBusy = ref(false);
-const lastInvite = ref('');
-const deleteOpen = ref(false);
-watch(isAdmin, async yes => {
-    if (!yes) return;
-    try { openReg.value = !(await getAuthSettings()).invite_required; } catch (e) { /* 读不到就保持默认 */ }
-}, { immediate: true });
-async function toggleOpenReg(value) {
-    if (regBusy.value) return;
-    regBusy.value = true;
-    const previous = openReg.value;
-    openReg.value = value;
-    try {
-        const required = await setInviteRequired(!value);
-        openReg.value = !required;
-        toast(required ? '已改为凭邀请码注册' : '已开放注册，不需要邀请码');
-    } catch (e) {
-        openReg.value = previous;
-        toast(e.message || '保存失败', { danger: true });
-    } finally {
-        regBusy.value = false;
-    }
-}
-async function newInvite() {
-    try {
-        const invite = await createInvite({ uses: 1, days: 7, role: 'user' });
-        lastInvite.value = invite && invite.code ? String(invite.code) : '';
-        if (!lastInvite.value) return;
-        try { await navigator.clipboard.writeText(lastInvite.value); toast('邀请码已复制：' + lastInvite.value); }
-        catch (e) { toast('邀请码：' + lastInvite.value + '（没能自动复制，请手动记下）'); }
-    } catch (e) {
-        toast(e.message || '生成失败', { danger: true });
-    }
-}
-
-async function loadCredits() {
-    if (window.NOVAI_CREDITS) { credits.value = window.NOVAI_CREDITS.state; return; }
-    try {
-        const response = await fetch('/api/credits/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (!data || data.auth_enabled === false || typeof data.balance === 'undefined' || data.enabled === false) return;
-        credits.value = { balance: Number(data.balance) || 0 };
-    } catch (e) { /* 积分关闭或不可用：不展示 */ }
-}
-
 /* ── 已屏蔽的作者：这里可以解除（接口 POST /api/community/block blocked:false） ── */
 const blocked = ref([]);
 const unblocking = ref('');
@@ -298,7 +221,6 @@ async function unblock(entry) {
 function onKey(event) { if (event.key === 'Escape') emit('close'); }
 onMounted(() => {
     document.addEventListener('keydown', onKey);
-    loadCredits();
     loadBlocked();
     loadCloudProfile();
 });
@@ -389,49 +311,14 @@ onMounted(() => {
                     </div>
                 </div>
 
-                <section class="pe-account">
-                    <div class="pe-acct-hd">账户</div>
-                    <div class="pe-rows">
-                        <div v-if="authOn && creditText" class="pe-row-line"><span>积分</span><b class="pe-credit mono">{{ creditText }}</b></div>
-                        <template v-if="authOn">
-                            <div class="pe-row-line"><span>{{ me.username }} · {{ roleText }}</span><button type="button" class="nv-btn sm" @click="openUserSettings">我的账户</button></div>
-                            <div class="pe-row-line"><span>修改密码</span><button type="button" class="nv-btn sm" @click="openUserSettings">去修改</button></div>
-                            <div v-if="isAdmin" class="pe-row-line"><span>管理后台</span><button type="button" class="nv-btn sm" @click="go('/admin')">打开</button></div>
-                            <div class="pe-row-line"><span>退出登录</span><button type="button" class="nv-btn sm danger" @click="doLogout">退出</button></div>
-                        </template>
-                        <template v-else-if="accountsOn">
-                            <div class="pe-row-line"><span>未登录 · 不登录也能照常本机使用，登录后可用共享、协作等账号功能</span>
-                                <span class="acts"><button type="button" class="nv-btn sm" @click="openAuth('register')">注册</button><button type="button" class="nv-btn sm primary" @click="openAuth('login')">登录</button></span>
-                            </div>
-                        </template>
-                        <div v-else class="pe-row-line"><span>本机模式 · 数据只存在这台电脑</span></div>
+                <!-- 只保留社区「已屏蔽的作者」：解除屏蔽是社区功能，账号相关操作已搬到积分浮层与设置。 -->
+                <section v-if="blocked.length" class="pe-blocked">
+                    <div class="pe-blocked-hd">已屏蔽的作者 · {{ blocked.length }}</div>
+                    <div v-for="entry in blocked" :key="entry.account_id" class="pe-blocked-row">
+                        <span class="tx"><b>{{ entry.nickname || '未知作者' }}</b><small class="mono">{{ entry.account_id }}</small></span>
+                        <button type="button" class="nv-btn sm" :disabled="unblocking === entry.account_id" @click="unblock(entry)">{{ unblocking === entry.account_id ? '解除中…' : '解除' }}</button>
                     </div>
-
-                    <div v-if="blocked.length" class="pe-blocked">
-                        <div class="pe-blocked-hd">已屏蔽的作者 · {{ blocked.length }}</div>
-                        <div v-for="entry in blocked" :key="entry.account_id" class="pe-blocked-row">
-                            <span class="tx"><b>{{ entry.nickname || '未知作者' }}</b><small class="mono">{{ entry.account_id }}</small></span>
-                            <button type="button" class="nv-btn sm" :disabled="unblocking === entry.account_id" @click="unblock(entry)">{{ unblocking === entry.account_id ? '解除中…' : '解除' }}</button>
-                        </div>
-                        <p class="pe-blocked-note">解除后这位作者的作品会重新出现在社区里。</p>
-                    </div>
-
-                    <div v-if="isAdmin" class="pe-admin">
-                        <div class="pe-row-line">
-                            <span class="two">开放注册<small>打开后不需要邀请码；关闭时凭邀请码注册</small></span>
-                            <NvSwitch :model-value="openReg" label="开放注册" :disabled="regBusy" @update:model-value="toggleOpenReg" />
-                        </div>
-                        <div class="pe-row-line">
-                            <span class="two">邀请码<small>{{ lastInvite ? '刚生成：' + lastInvite + '（7 天内可用 1 次）' : '生成一个 7 天内可用 1 次的邀请码' }}</small></span>
-                            <button type="button" class="nv-btn sm" @click="newInvite">生成并复制</button>
-                        </div>
-                    </div>
-
-                    <!-- 注销：单独放最下面，弱化样式 + 危险色，不和正常操作并排 -->
-                    <div v-if="authOn" class="pe-danger">
-                        <button type="button" id="delete-account-open" class="pe-danger-link" @click="deleteOpen = true">注销账号</button>
-                        <small>永久删除账号和名下画布，不可恢复</small>
-                    </div>
+                    <p class="pe-blocked-note">解除后这位作者的作品会重新出现在社区里。</p>
                 </section>
             </div>
             <footer class="pe-f">
@@ -439,7 +326,6 @@ onMounted(() => {
                 <button type="button" class="nv-btn primary pe-save" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
             </footer>
             <ProfileDialog v-if="avatarOpen" :nickname="nickname" :avatar="avatar" :remote="cloudLoggedIn" @close="avatarOpen = false" @saved="onAvatarSaved" />
-            <DeleteAccountDialog v-if="deleteOpen" :username="myName" @close="deleteOpen = false" />
         </div>
     </Teleport>
 </template>
@@ -512,16 +398,6 @@ html.theme-dark .pe, [data-theme=dark] .pe { background: rgba(24, 24, 24, 0.95);
 .pe-plus:disabled { color: var(--ink-4); cursor: default; }
 .pe-plus:disabled:hover { background: transparent; }
 
-.pe-account { display: flex; flex-direction: column; gap: 10px; }
-.pe-acct-hd { font: 500 12px/16px var(--font-sans); color: var(--ink-3); }
-.pe-rows { display: flex; flex-direction: column; gap: 2px; }
-.pe-row-line { display: flex; align-items: center; gap: 10px; min-height: 34px; font: 400 12.5px/18px var(--font-sans); color: var(--ink-2); }
-.pe-row-line > span:first-child { flex: 1; min-width: 0; }
-.pe-row-line .two { display: flex; flex-direction: column; gap: 2px; color: var(--ink); }
-.pe-row-line .two small { font: 400 11px/16px var(--font-sans); color: var(--ink-3); }
-.pe-row-line .acts { display: flex; gap: 6px; flex: none; }
-.pe-credit { flex: none; font: 500 12.5px/1 var(--font-mono); color: var(--ink-2); }
-.pe-admin { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
 .pe-blocked { display: flex; flex-direction: column; gap: 6px; }
 .pe-blocked-hd { font: 500 12px/18px var(--font-sans); color: var(--ink-2); }
 .pe-blocked-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px; background: var(--fill-1); }
@@ -529,10 +405,6 @@ html.theme-dark .pe, [data-theme=dark] .pe { background: rgba(24, 24, 24, 0.95);
 .pe-blocked-row b { display: block; font: 500 12.5px/17px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pe-blocked-row small { display: block; font: 400 10.5px/14px var(--font-mono); color: var(--ink-4); }
 .pe-blocked-note { margin: 2px 0 0; font: 400 11px/16px var(--font-sans); color: var(--ink-4); }
-.pe-danger { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; padding: 4px 2px 2px; }
-.pe-danger-link { border: 0; background: transparent; padding: 0; color: var(--danger); font: 500 12.5px/20px var(--font-sans); cursor: pointer; }
-.pe-danger-link:hover { text-decoration: underline; }
-.pe-danger small { font: 400 11px/16px var(--font-sans); color: var(--ink-4); }
 
 .pe-f { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 40px 28px; }
 .pe-cancel { border: 0; background: none; padding: 8px 4px; color: var(--ink-3); font: 500 13px/20px var(--font-sans); cursor: pointer; transition: color var(--duration-fast) var(--ease-out); }

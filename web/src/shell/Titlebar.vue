@@ -3,10 +3,10 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
 import NvLogo from '../components/NvLogo.vue';
 import GooeyNav from './GooeyNav.vue';
-import { state, t, openCloudLogin, openRechargePage } from '../lib/store.js';
+import { state, t, openCloudLogin, openRechargePage, toast } from '../lib/store.js';
 import { navigate, closeCanvas } from '../lib/bridge.js';
 import { pyApi, getGeneralSettings } from '../lib/env.js';
-import { cloud, loadCharges, loadCloud } from '../lib/cloud.js';
+import { cloud, loadCharges, loadCloud, logoutCloud } from '../lib/cloud.js';
 import {
     debtLineMessage, formatCredits, isRefundedCharge, splitPauseHighlight,
 } from '../lib/cloudHelpers.js';
@@ -118,6 +118,27 @@ function goRecharge(section = 'packs') {
 function goLogin() {
     closeCreditPop();
     openCloudLogin();
+}
+/** 账号设置：关掉积分浮层，直接落在设置弹窗的「用户」页（资料 / 密码都在那儿）。 */
+function openAccountSettings() {
+    closeCreditPop();
+    state.settingsTab = 'user';
+    state.settingsOpen = true;
+}
+// logoutCloud() 内部会 broadcast novai:cloud-updated，已打开的画布 iframe 收到后自己重读登录态
+const logoutBusy = ref(false);
+async function doLogoutAccount() {
+    if (logoutBusy.value) return;
+    logoutBusy.value = true;
+    try {
+        await logoutCloud();
+        closeCreditPop();
+        toast('已退出登录');
+    } catch (e) {
+        toast('退出失败，请稍后重试', { danger: true });
+    } finally {
+        logoutBusy.value = false;
+    }
 }
 function onDocPointerDown(e) {
     if (!creditPopOpen.value) return;
@@ -238,9 +259,13 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
                             <button type="button" class="tb-pop-cta" @click="goRecharge('packs')">去充值</button>
                             <div class="tb-pop-foot">
+                                <button type="button" class="tb-pop-link" @click="openAccountSettings">账号设置</button>
+                                <span class="tb-pop-sep" aria-hidden="true">·</span>
                                 <button type="button" class="tb-pop-link" @click="goRecharge('billing')">账单</button>
                                 <span class="tb-pop-sep" aria-hidden="true">·</span>
                                 <button type="button" class="tb-pop-link" @click="goRecharge('help')">帮助</button>
+                                <span class="tb-pop-sep" aria-hidden="true">·</span>
+                                <button type="button" class="tb-pop-link is-exit" :disabled="logoutBusy" @click="doLogoutAccount">{{ logoutBusy ? '退出中…' : '退出登录' }}</button>
                             </div>
                         </template>
 
@@ -324,6 +349,9 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
     transition: color var(--duration-fast) var(--ease-out);
 }
 .tb-pop-link:hover { color: var(--ink); }
+.tb-pop-link:disabled { color: var(--ink-4); cursor: default; }
+/* 退出项：常态与其他文字链同级，悬停才透出柔和危险色（不做填充底色，保持极简） */
+.tb-pop-link.is-exit:hover { color: var(--danger); }
 .tb-pop-sep { color: var(--ink-4); font-size: 12px; }
 
 .tb-pop-enter-active { transition: opacity 180ms var(--ease-out), transform 200ms var(--ease-out); }

@@ -229,6 +229,45 @@ export function openShellLogin() {
   return false;
 }
 
+/** 画布浮层「账号设置」：让外壳打开设置弹窗的「用户」页（web/src/lib/bridge.js 的 open-settings 监听）。 */
+export function openShellAccountSettings() {
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "open-settings", tab: "user" }, location.origin);
+      return true;
+    }
+  } catch { /* ignore */ }
+  window.open("/v2?settings=user", "_blank", "noopener");
+  return false;
+}
+
+let logoutInflight: Promise<boolean> | null = null;
+
+/** 退出 NOVAI 账号：防重入；成功后清报价缓存、重读登录态并通知外壳同步（与外壳退出同一套结果）。 */
+export function logoutCloudAccount(): Promise<boolean> {
+  if (logoutInflight) return logoutInflight;
+  logoutInflight = (async () => {
+    try {
+      const res = await fetch("/api/cloud/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        credentials: "same-origin",
+        body: "{}",
+      });
+      if (!res.ok) return false;
+      clearCreditsQuoteCache();
+      await refreshCloudAccount();
+      notifyParentCloudUpdated();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      logoutInflight = null;
+    }
+  })();
+  return logoutInflight;
+}
+
 export async function refreshCloudAccount(): Promise<CloudAccountSnapshot> {
   if (inflight) return inflight;
   inflight = (async () => {

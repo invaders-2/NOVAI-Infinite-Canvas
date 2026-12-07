@@ -8,6 +8,8 @@ import {
   computeCreditViewState,
   formatChargeTime,
   formatCredits,
+  logoutCloudAccount,
+  openShellAccountSettings,
   openShellLogin,
   openShellRecharge,
   refreshCloudAccount,
@@ -49,6 +51,7 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
   const { account, activeQuote } = useCloudAccount();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [logoutBusy, setLogoutBusy] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,6 +115,22 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open]);
+
+  const handleLogout = async () => {
+    if (logoutBusy) return;
+    setLogoutBusy(true);
+    try {
+      const ok = await logoutCloudAccount();
+      if (ok) {
+        setOpen(false);
+        onToast?.("已退出登录");
+      } else {
+        onToast?.("退出失败，请稍后重试");
+      }
+    } finally {
+      setLogoutBusy(false);
+    }
+  };
 
   const handleSwitchToCredits = async () => {
     const ok = await switchToCreditsMode();
@@ -214,6 +233,31 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
           </button>
         </>
       )}
+
+      {/* 已登录（积分 / 低余额 / 欠费 / 拒付 / 自带 Key）都在底部给一条账号操作；未登录不显示 */}
+      {!isGuest ? (
+        <div className="cn-credit-acts">
+          <button
+            type="button"
+            className="cn-credit-act"
+            onClick={() => {
+              close();
+              openShellAccountSettings();
+            }}
+          >
+            账号设置
+          </button>
+          <span className="cn-credit-act-sep" aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="cn-credit-act is-exit"
+            disabled={logoutBusy}
+            onClick={() => void handleLogout()}
+          >
+            {logoutBusy ? "退出中…" : "退出登录"}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 
