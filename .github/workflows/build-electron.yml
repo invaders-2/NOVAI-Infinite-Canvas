@@ -26,6 +26,7 @@ on:
     branches:
       - 'release-2.0.25'
       - 'feat/account-terms-password-2.0.26'
+      - 'release-2.0.27'
     tags:
       - 'v*'
 
