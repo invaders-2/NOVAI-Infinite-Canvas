@@ -695,6 +695,11 @@ async def shutdown_event():
         _video_upscale_shutdown_cleanup()
     except Exception as exc:
         print(f"[VideoUpscale] 退出清理失败：{exc}")
+    # 媒体下载连接池：在服务自己的事件循环里关掉，避免退出时留下未关闭连接
+    try:
+        await close_media_download_clients()
+    except Exception as exc:
+        print(f"[Media] 退出清理下载连接池失败：{exc}")
 
 @app.websocket("/ws/stats")
 async def websocket_endpoint(websocket: WebSocket, client_id: str = None):
@@ -2255,9 +2260,11 @@ COMFYUI_HISTORY_TIMEOUT = int(float(os.getenv("COMFYUI_HISTORY_TIMEOUT", "1800")
 # 导致 generate() 不返回、画布卡片一直转圈拿不到结果。给得足够大以容纳大视频/大图的正常下载。
 COMFYUI_DOWNLOAD_TIMEOUT = float(os.getenv("COMFYUI_DOWNLOAD_TIMEOUT", "120"))
 APIMART_IMAGE_TASK_TIMEOUT = float(os.getenv("APIMART_IMAGE_TASK_TIMEOUT", "1800"))
-APIMART_IMAGE_POLL_INTERVAL = float(os.getenv("APIMART_IMAGE_POLL_INTERVAL", "3"))
-APIMART_IMAGE_INITIAL_POLL_DELAY = float(os.getenv("APIMART_IMAGE_INITIAL_POLL_DELAY", "5"))
+APIMART_IMAGE_POLL_INTERVAL = float(os.getenv("APIMART_IMAGE_POLL_INTERVAL", "2"))
+APIMART_IMAGE_INITIAL_POLL_DELAY = float(os.getenv("APIMART_IMAGE_INITIAL_POLL_DELAY", "2"))
 VIDEO_POLL_TIMEOUT = float(os.getenv("VIDEO_POLL_TIMEOUT", "1800"))
+# 视频轮询退避上限（秒）：上游刚出片最多晚这么久被发现。原来退避到 12 秒，等于凭空多等十几秒。
+VIDEO_POLL_MAX_INTERVAL = max(1.0, float(os.getenv("VIDEO_POLL_MAX_INTERVAL", "4")))
 ONLINE_IMAGE_PROMPT_MAX_LENGTH = int(os.getenv("ONLINE_IMAGE_PROMPT_MAX_LENGTH", "20000"))
 VIDEO_PROMPT_MAX_LENGTH = int(os.getenv("VIDEO_PROMPT_MAX_LENGTH", "4000"))
 LLM_MESSAGE_MAX_LENGTH = int(os.getenv("LLM_MESSAGE_MAX_LENGTH", "20000"))
@@ -5791,13 +5798,13 @@ class ImageTaskQueryRequest(BaseModel):
 #        /api/tasks 新 API 原样透出完整状态机。
 #   * 持久化：data/tasks/tasks-YYYY-MM-DD.json 按创建日期分片；启动全量载入内存，
 #     每次状态转换即写回对应分片（服务重启不丢任务、可查历史）。
-#   * 队列：asyncio.Queue + N 个 worker（NOVAI_TASK_WORKERS 环境变量，默认 2），真实排队执行。
+#   * 队列：asyncio.Queue + N 个 worker（NOVAI_TASK_WORKERS 环境变量，默认 8），真实排队执行。
 #   * 重试：仅"网络层/传输层错误 且 尚未提交上游"可自动重试（限 2 次）；
 #     已提交上游的任务只支持手动重试（防重复扣费）。
 #   * 证据链：transitions[]（每次转换带时间戳/错误）+ timing + provider_task_id + retry_count。
 #   * 阶段说明：当前生成链路（build_online_image_result / generate / canvas_video_run）
-#     为聚合调用，上游产物下载在 provider_processing 阶段内完成，"downloading" 状态
-#     保留给未来可独立观测下载阶段的 runner；"saving" = 结果登记/持久化阶段（真实落盘）。
+#     为聚合调用，上游产物落盘前的下载由 runner 通过 on_stage 回调推进到 "downloading"；
+#     "saving" = 结果登记/持久化阶段（真实落盘）。
 # ============================================================================
 from fastapi import Query  # noqa: E402
 
@@ -5805,7 +5812,7 @@ TASK_DIR = os.path.join(DATA_DIR, "tasks")
 TASK_STORE: Dict[str, Dict[str, Any]] = {}
 TASK_STORE_LOCK = Lock()
 TASK_QUEUE = None  # 延迟到 task_engine_start() 在正确事件循环里创建，规避「attached to a different loop」
-TASK_WORKER_COUNT = max(1, int(os.getenv("NOVAI_TASK_WORKERS", "2")))
+TASK_WORKER_COUNT = max(1, int(os.getenv("NOVAI_TASK_WORKERS", "8")))
 TASK_AUTO_RETRY_MAX = 2                       # 网络层自动重试上限（未提交上游时）
 TASK_MAX_PAYLOAD_VALUE_LEN = 200 * 1024       # 单个参数值持久化上限（防超大 workflow JSON 撑爆分片）
 TASK_RUNNERS: Dict[str, Any] = {}             # runner 注册表：runner_name -> async runner(task_id, payload)
@@ -6418,14 +6425,29 @@ def task_list(status: str = "", task_type: str = "", ts_from: float = 0, ts_to: 
 
 
 def _task_legacy_status(task: dict) -> str:
-    """legacy 端点（canvas-image-tasks / canvas-comfy-tasks）只认
-    queued/running/succeeded/failed/jimeng_pending：新状态向下兼容映射。"""
+    """legacy 端点（canvas-image-tasks / canvas-comfy-tasks / canvas-tasks）只认
+    queued/running/succeeded/failed/jimeng_pending：新状态向下兼容映射。
+    中间态（provider_processing / downloading / saving）一律并到 running —— 画布续跑只认四种状态，
+    真实阶段由调用方另带 raw_status 透出。"""
     s = task.get("status") or "queued"
     if s == "retry":
         return "queued"
     if s == "cancelled":
         return "failed"
+    if s in ("provider_processing", "downloading", "saving"):
+        return "running"
     return s
+
+
+def _task_download_stage(task_id: str):
+    """runner 的 on_stage 回调：上游产物开始下载时把任务推进到 downloading。
+
+    状态机 provider_processing → downloading → saving 是原生合法转换；并发下载只推一次
+    （task_set_status 对同状态幂等，重复调用只刷新时间戳）。"""
+    def notify(stage):
+        if str(stage) == "downloading":
+            task_set_status(task_id, "downloading")
+    return notify
 
 
 async def task_engine_start():
@@ -16513,6 +16535,85 @@ async def upload_local_video_to_cloud(ref_url: str, service: str = "auto", path_
 async def upload_local_video_to_temp_sh(ref_url: str) -> Dict[str, str]:
     return await upload_local_video_to_cloud(ref_url, "auto")
 
+# --- 媒体下载连接池（图片/视频产物落盘共用） ---
+# 每个产物新建 AsyncClient 要重做 TCP+TLS 握手；多图/多视频时这一项就占掉一大半下载耗时。
+# 缓存键 = 当前事件循环 + 代理口径 + SSL 口径：换 loop 或改了代理/证书设置就重建，绝不跨 loop 复用。
+_MEDIA_DOWNLOAD_CLIENTS: Dict[Tuple[int, str, int], httpx.AsyncClient] = {}
+_MEDIA_DOWNLOAD_LOCK = threading.Lock()
+_MEDIA_DOWNLOAD_LIMITS = {"max_connections": 32, "max_keepalive_connections": 16}
+_MEDIA_IMAGE_CHUNK_SIZE = 64 * 1024
+_MEDIA_VIDEO_CHUNK_SIZE = 256 * 1024
+_MEDIA_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=20.0, read=VIDEO_POLL_TIMEOUT, write=60.0, pool=20.0)
+_MEDIA_STAGE_NOTIFIER: contextvars.ContextVar = contextvars.ContextVar(
+    "novai_media_stage_notifier", default=None)
+
+
+def _media_proxy_key(proxy_params: Dict[str, Any]) -> str:
+    """代理口径的稳定指纹：有代理用地址，直连用 mounts 关代理的形态。"""
+    proxy = proxy_params.get("proxy")
+    if proxy:
+        return str(proxy)
+    return "direct"
+
+
+def media_download_client() -> httpx.AsyncClient:
+    """当前事件循环 + 代理口径下复用的媒体下载客户端（首次取用时创建）。"""
+    loop = asyncio.get_running_loop()
+    proxy_params = provider_httpx_proxy(None)
+    key = (id(loop), _media_proxy_key(proxy_params), id(_SSL_CONTEXT))
+    with _MEDIA_DOWNLOAD_LOCK:
+        client = _MEDIA_DOWNLOAD_CLIENTS.get(key)
+        if client is not None and not client.is_closed:
+            return client
+        client = httpx.AsyncClient(
+            http2=False, verify=_SSL_CONTEXT, timeout=_MEDIA_DOWNLOAD_TIMEOUT,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=int(_MEDIA_DOWNLOAD_LIMITS["max_connections"]),
+                                max_keepalive_connections=int(_MEDIA_DOWNLOAD_LIMITS["max_keepalive_connections"])),
+            **proxy_params,
+        )
+        _MEDIA_DOWNLOAD_CLIENTS[key] = client
+        return client
+
+
+async def close_media_download_clients() -> None:
+    """关闭并清空缓存（应用退出 / 测试收尾）；关不掉的只记日志，别影响主流程。"""
+    with _MEDIA_DOWNLOAD_LOCK:
+        clients = list(_MEDIA_DOWNLOAD_CLIENTS.values())
+        _MEDIA_DOWNLOAD_CLIENTS.clear()
+    for client in clients:
+        try:
+            await client.aclose()
+        except Exception as exc:
+            print(f"关闭媒体下载连接池失败（忽略）: {exc}")
+
+
+def _media_stage_set(on_stage) -> Optional[contextvars.Token]:
+    """把阶段回调挂到当前 context：gather 出的子任务会继承同一份 context。"""
+    if not callable(on_stage):
+        return None
+    return _MEDIA_STAGE_NOTIFIER.set(on_stage)
+
+
+def _media_stage_reset(token: Optional[contextvars.Token]) -> None:
+    if token is not None:
+        try:
+            _MEDIA_STAGE_NOTIFIER.reset(token)
+        except Exception:
+            pass
+
+
+def _notify_media_stage(stage: str) -> None:
+    notify = _MEDIA_STAGE_NOTIFIER.get()
+    if not callable(notify):
+        return
+    try:
+        notify(stage)
+    except Exception as exc:
+        # 阶段提示失败绝不能影响产物落盘
+        print(f"媒体阶段回调失败（忽略）: {stage} {exc}")
+
+
 async def save_ai_image_to_output(image_data, prefix="online_", category="output"):
     # 上游直接把图片以 data URI 返回（中转站常见）时按 base64 落盘；否则 httpx.get(data:...)
     # 必然失败并被原样返回，任务结果里会塞进几百 KB 的 data URI，/assets/output/ 下没有文件。
@@ -16534,25 +16635,38 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
     if value.startswith("/output/") or value.startswith("/assets/"):
         return value
     value = rewrite_runninghub_file_url(value)
+    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
+    # 先写临时文件，判出真实扩展名后再改名：流式读时扩展名要靠首块魔数定，不能边写边定名。
+    tmp_path = path + ".part"
     try:
-        timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True) as client:
-            response = await client.get(value)
+        async with media_download_client().stream("GET", value, timeout=timeout) as response:
             response.raise_for_status()
             content_type = response.headers.get("Content-Type", "")
             # Content-Type 缺失或 octet-stream 时按 URL 扩展名兜底，别把 svg/gif 存成 .png；
             # 两者都判不出时再看前 512 字节魔数（SVG/GIF 常常以 octet-stream 返回）。
             extension = image_output_extension(content_type, value)
-            if extension == ".png":
-                extension = image_output_extension_from_bytes(response.content[:512]) or extension
-            if extension != ".png":
-                filename = filename[:-4] + extension
-                path = output_path_for(filename, category)
-            with open(path, "wb") as f:
-                f.write(response.content)
-            return output_url_for(filename, category)
+            head = b""
+            with open(tmp_path, "wb") as f:
+                async for chunk in response.aiter_bytes(_MEDIA_IMAGE_CHUNK_SIZE):
+                    if not chunk:
+                        continue
+                    if len(head) < 512:
+                        head = (head + chunk)[:512]
+                    f.write(chunk)
+        if extension == ".png":
+            extension = image_output_extension_from_bytes(head) or extension
+        if extension != ".png":
+            filename = filename[:-4] + extension
+            path = output_path_for(filename, category)
+        os.replace(tmp_path, path)
+        return output_url_for(filename, category)
     except Exception as e:
         print(f"保存上游图片失败: {e}; url={value}")
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
         return value
 
 # --- 能力运行时的生图执行器（复用 NOVAI 既有生图链路） ---
@@ -16863,8 +16977,7 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
             "User-Agent": "ComfyUI-API-Modelscope/1.0",
             "Accept": "video/*,application/octet-stream,*/*;q=0.8",
         }
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=timeout, follow_redirects=True, headers=headers) as client:
-            response = await client.get(url)
+        async with media_download_client().stream("GET", url, headers=headers, timeout=timeout) as response:
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").lower()
             if "text/html" in content_type or "application/json" in content_type:
@@ -16886,7 +16999,9 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
                 filename = f"{stem}.flv"
                 path = output_path_for(filename, category)
             with open(path, "wb") as f:
-                f.write(response.content)
+                async for chunk in response.aiter_bytes(_MEDIA_VIDEO_CHUNK_SIZE):
+                    if chunk:
+                        f.write(chunk)
             if os.path.getsize(path) <= 0:
                 raise RuntimeError("empty video response")
             return output_url_for(filename, category)
@@ -16898,6 +17013,22 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
         except Exception:
             pass
         return url
+
+
+async def save_videos_concurrently(urls, prefix="video_", category="output"):
+    """多产物并发落盘：输出顺序与入参一致；单个失败仍回退原 URL（与串行版语义相同）。"""
+    items = [url for url in (urls or [])]
+    if not items:
+        return []
+    _notify_media_stage("downloading")
+    results = await asyncio.gather(
+        *(save_remote_video_to_output(url, prefix=prefix, category=category) for url in items),
+        return_exceptions=True,
+    )
+    # 串行版靠 save 函数内部兜底返回原 URL；并发时把意外异常也压成原 URL，别让一个坏地址拖垮整批
+    return [items[index] if isinstance(result, BaseException) else result
+            for index, result in enumerate(results)]
+
 
 def parse_size_pair(size):
     match = re.fullmatch(r"\s*(\d+)\s*[xX*]\s*(\d+)\s*", str(size or ""))
@@ -20240,7 +20371,7 @@ async def generate_runninghub_video(payload, provider):
             urls = [url for url in outputs if str(url).startswith(("http://", "https://", "/output/", "/assets/"))]
         if not urls:
             raise HTTPException(status_code=502, detail=f"RunningHub 视频生成成功但没有返回视频：{result}")
-        local_urls = [await save_remote_video_to_output(url, prefix="rh_video_") for url in urls]
+        local_urls = await save_videos_concurrently(urls, prefix="rh_video_")
         return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
 
 async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None):
@@ -29266,7 +29397,7 @@ def http_error_detail(exc):
     readable = _HTTP_ERROR_READABLE.get(name)
     return f"{name}（{readable}）" if readable else name
 
-async def build_online_image_result(payload: OnlineImageRequest, disconnect_check=None):
+async def build_online_image_result(payload: OnlineImageRequest, disconnect_check=None, on_stage=None):
     provider = get_api_provider(payload.provider_id)
     model = preferred_image_model(provider, payload.model)
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
@@ -29337,20 +29468,34 @@ async def build_online_image_result(payload: OnlineImageRequest, disconnect_chec
         # MJ 的四宫格只是「赠品」：URL 在 raw 里单标一下，落盘后给这张图打 mj_grid，
         # 前端要标注「四宫格」时能用；其它 provider 的 raw 没有这个键，行为不变。
         grid_source = str((raw_item or {}).get("mj_grid_url") or "").strip() if isinstance(raw_item, dict) else ""
-        for item in image_items:
+
+        async def save_one(item):
             local_url = await save_ai_image_to_output(item, prefix="online_")
-            if local_url:
-                local_urls.append(local_url)
-                meta = image_output_meta(local_url, item)
-                if grid_source and str(item.get("value") or "").strip() == grid_source:
-                    meta["mj_grid"] = True
-                local_items.append(meta)
+            if not local_url:
+                return None
+            meta = image_output_meta(local_url, item)
+            if grid_source and str(item.get("value") or "").strip() == grid_source:
+                meta["mj_grid"] = True
+            return local_url, meta
+
+        # 多图并发下载：gather 结果顺序与 image_items 一致，落盘后再按顺序收拢
+        if image_items:
+            _notify_media_stage("downloading")
+        saved = await asyncio.gather(*(save_one(item) for item in image_items))
+        for entry in saved:
+            if entry:
+                local_urls.append(entry[0])
+                local_items.append(entry[1])
         return local_urls, local_items, raw_item, notice
     try:
         # 每批按模型上限发；请求 4 张、模型一次只能 1 张时就是 4 次单张请求，不是 1 张。
         # P2-7：单批失败不能把已经成功并落盘的图片一起丢掉——return_exceptions 收齐结果，
         # 成功的照常返回，失败项转成 warnings；全部失败才按第一个错误报错。
-        generated = await asyncio.gather(*(generate_one(step) for step in request_batches), return_exceptions=True)
+        stage_token = _media_stage_set(on_stage)
+        try:
+            generated = await asyncio.gather(*(generate_one(step) for step in request_batches), return_exceptions=True)
+        finally:
+            _media_stage_reset(stage_token)
     except httpx.HTTPStatusError as exc:
         log_net_error(f"生图 HTTP状态错误 provider={provider.get('id')} model={model} size={payload.size}", exc)
         raw_402 = _cloud_402_raw_detail(exc)
@@ -29596,7 +29741,7 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest):
     # 进入上游调用（含素材上传与生成）：此后不允许自动重试（防重复扣费）
     task_set_status(task_id, "provider_processing", extra={"submitted_to_provider": True})
     try:
-        result = await build_online_image_result(payload)
+        result = await build_online_image_result(payload, on_stage=_task_download_stage(task_id))
     except JimengPendingError as exc:
         # 即梦云端还在排队：标记为 jimeng_pending，前端据 submit_id 持久续查（任务未丢失）
         info = jimeng_pending_payload(exc)
@@ -30587,6 +30732,8 @@ async def get_canvas_image_task(task_id: str):
         raise HTTPException(status_code=404, detail="画布任务不存在，可能服务已重启或任务已过期")
     out = dict(task)
     out["status"] = _task_legacy_status(task)
+    # 真实阶段（provider_processing / downloading / saving）另走 raw_status，供前端显示「下载中」
+    out["raw_status"] = task.get("status") or ""
     if task.get("status") == "cancelled":
         out["error"] = out.get("error") or "任务已取消"
     if task.get("status") == "jimeng_pending":
@@ -30649,7 +30796,8 @@ async def get_task_detail(task_id: str):
     task = task_get(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
-    return task
+    # status 就是真实状态机状态；raw_status 与它同值，只为两个详情端点字段口径一致
+    return {**task, "raw_status": task.get("status") or ""}
 
 @app.post("/api/tasks/{task_id}/retry")
 async def retry_task(task_id: str):
@@ -30999,7 +31147,8 @@ async def wait_for_video_task(client, provider, task_id, submit_url="", disconne
             if classified:
                 raise HTTPException(status_code=classified[0], detail=classified[1])
             raise HTTPException(status_code=502, detail=humanize_video_task_failure(reason))
-        delay = min(delay * 1.6, 12)
+        # 退避上限压到 VIDEO_POLL_MAX_INTERVAL（默认 4 秒）：上游刚出片最多晚 4 秒被发现，不再白等 12 秒
+        delay = min(delay * 1.4, max(1.0, VIDEO_POLL_MAX_INTERVAL))
     raise HTTPException(status_code=504, detail=f"视频生成任务超时：{last_payload or task_id}")
 
 def apimart_video_size(size):
@@ -32084,7 +32233,7 @@ async def generate_apimart_midjourney_video(payload, provider, caps=None):
         urls = apimart_mj_video_output_urls(result) or video_output_urls(result)
         if not urls:
             raise HTTPException(status_code=502, detail=f"Midjourney 视频任务成功但没有返回视频：{str(result)[:500]}")
-        local_urls = [await save_remote_video_to_output(url) for url in urls]
+        local_urls = await save_videos_concurrently(urls)
     plan_note = {"video_type": plan["video_type"], "tier": plan["tier"],
                  "batch_size": int(plan["batch"]), "motion": plan["motion"],
                  "animate_mode": plan["animate_mode"]}
@@ -32400,7 +32549,7 @@ async def generate_agnes_video(client, payload, provider, base_url, requested_mo
     urls = video_output_urls(result)
     if not urls:
         raise HTTPException(status_code=502, detail=f"Agnes 视频生成成功但没有返回视频：{result}")
-    local_urls = [await save_remote_video_to_output(url) for url in urls]
+    local_urls = await save_videos_concurrently(urls)
     return {"videos": local_urls, "task_id": task_id or video_id, "video_id": video_id or None, "raw": result}
 
 # ---- 玉玉API（yuli.host）OpenAI 视频格式：/v1/videos（multipart，支持 seconds 时长）----
@@ -32502,7 +32651,7 @@ async def generate_yuli_openai_video(client, payload, provider, base_url, reques
     urls = video_output_urls(result)
     if not urls:
         raise HTTPException(status_code=502, detail=f"视频生成成功但没有返回视频：{result}")
-    local_urls = [await save_remote_video_to_output(url) for url in urls]
+    local_urls = await save_videos_concurrently(urls)
     return {"videos": local_urls, "task_id": task_id, "raw": result}
 
 def volcengine_video_prompt_text(prompt, aspect_ratio="", duration=None):
@@ -32584,7 +32733,7 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
     平台分发逻辑不动（canvas_video_run 原样）。"""
     task_set_status(task_id, "provider_processing", extra={"submitted_to_provider": True})
     try:
-        result = await canvas_video_run(payload)
+        result = await canvas_video_run(payload, on_stage=_task_download_stage(task_id))
     except Exception as exc:
         detail = getattr(exc, "detail", None) or str(exc)
         task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=getattr(exc, "status_code", 500))
@@ -32686,9 +32835,13 @@ async def canvas_video(payload: CanvasVideoRequest, request: Request, async_mode
     credits = (task_get(task["id"]) or {}).get("credits") or (charge.get("credits") if charge else None)
     return credits_attach({**result, "task_id": task["id"]}, credits)
 
-async def canvas_video_run(payload: CanvasVideoRequest):
+async def canvas_video_run(payload: CanvasVideoRequest, on_stage=None):
     async with provider_slot(get_api_provider(payload.provider_id)):
-        return await _canvas_video_run_unlimited(payload)
+        stage_token = _media_stage_set(on_stage)
+        try:
+            return await _canvas_video_run_unlimited(payload)
+        finally:
+            _media_stage_reset(stage_token)
 
 def is_pixverse_provider(provider) -> bool:
     return str(provider.get("id") or "").strip().lower() == "pixverse" or str(provider.get("protocol") or "").strip().lower() == "pixverse"
@@ -33493,7 +33646,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             urls = video_output_urls(result)
             if not urls:
                 raise HTTPException(status_code=502, detail=f"视频生成成功但没有返回视频：{result}")
-            local_urls = [await save_remote_video_to_output(url) for url in urls]
+            local_urls = await save_videos_concurrently(urls)
             return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
     except httpx.HTTPStatusError as exc:
         raw_402 = _cloud_402_raw_detail(exc)
@@ -41997,7 +42150,7 @@ async def generate_tudou_video(client, payload, provider, base_url, requested_mo
     urls = tudou_video_result_urls(result)
     if not urls:
         raise HTTPException(status_code=502, detail=f"土豆视频任务完成但未返回视频地址：{str(result)[:400]}")
-    return {"videos": [await save_remote_video_to_output(url, prefix="tudou_video_") for url in urls], "task_id": task_id, "raw": result}
+    return {"videos": await save_videos_concurrently(urls, prefix="tudou_video_"), "task_id": task_id, "raw": result}
 
 def tudou_grok_video_seconds(duration):
     allowed = (6, 10, 12, 16, 20)
@@ -42070,7 +42223,7 @@ async def generate_tudou_grok_video(client, payload, provider, base_url, request
     result = raw if video_output_urls(raw) else await wait_for_video_task(client, provider, task_id, f"{base_url}/v1/videos") if task_id else raw
     urls = video_output_urls(result)
     if urls:
-        videos = [await save_remote_video_to_output(url, prefix="tudou_grok_video_") for url in urls]
+        videos = await save_videos_concurrently(urls, prefix="tudou_grok_video_")
     elif task_id:
         videos = [await download_tudou_grok_video_content(client, provider, base_url, task_id)]
     else:

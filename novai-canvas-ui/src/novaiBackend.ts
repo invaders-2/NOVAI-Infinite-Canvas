@@ -338,10 +338,13 @@ async function pollTask(taskId: string, path: "image" | "video", signal: AbortSi
     // 任务留在后端继续跑，回来按节点上记着的 taskId 接上
     if (signal.aborted) throw new GenError("STOPPED", "已停止");
     const data = await request(path === "image" ? `/api/canvas-image-tasks/${encodeURIComponent(taskId)}` : `/api/tasks/${encodeURIComponent(taskId)}`);
-    onEvent({ type: "progress", progress: Math.min(.95, (Date.now() - started) / (estimate * 1000)) });
+    // 上游已经出图/出片、只在下载产物时，进度直接顶到 0.92，别让用户以为上游还在生成
+    const stage = String(data?.raw_status || data?.status || "");
+    const progress = Math.min(.95, (Date.now() - started) / (estimate * 1000));
+    onEvent({ type: "progress", progress: stage === "downloading" ? Math.max(.92, progress) : progress });
     if (data.status === "succeeded") return data.result || {};
     if (data.status === "failed" || data.status === "cancelled") throw new GenError(data.status === "cancelled" ? "STOPPED" : "FAILED", String(data.error || "生成失败"));
-    await sleep(1200);
+    await sleep(800);
   }
   throw new GenError("TIMEOUT", `生成超时（${Math.round(limitMs / 60000)} 分钟）`);
 }
