@@ -1,8 +1,9 @@
 # NOVAI 官网维护说明（SITE.md）
 
-最后更新：2026-12-05
+最后更新：2026-12-08
 基线提交：310f9de4（gh-pages / site/novai-club-1204）
-对应客户端版本：2.0.18（novai-client/VERSION、novai-client/desktop/package.json:3）
+对应客户端版本：2.0.28（novai-client/VERSION、novai-client/desktop/package.json:3）
+docs.html：2026-12-08 全面改版到 v2.0.28（见第 8 节）；release.json：同日刷新到 v2.0.28
 
 本页遵守一条原则：**原官网的素材、文案、数字、版式全部保持基线原样**。只改下载区、页脚年份和假 SDK 那段示例内容。其他任何"看起来可以优化"的地方都没有动。
 
@@ -172,3 +173,83 @@ fixture 测试（_verify/resolver-fixture-result.json）：
 4. docs.html 的更新日志仍停在 v2.0.05（只改了两处链接与侧栏版本）；安装包表格仍保留传统 Setup dmg 行，未删。
 5. 原官网外链素材（cloudfront / unpkg）按 Boss 要求原样保留；如果这些 CDN 失效，页面会缺图/缺视频，这是保留原素材的代价，不属于本次改动引入的问题。
 6. 未 commit / push；release.json、SITE.md、_verify 是本次新增的未跟踪文件。
+
+---
+
+## 8. 2026-12-08：docs.html 全面改版到 v2.0.28
+
+### 8.1 改了什么
+
+| 文件 | 改动 |
+| --- | --- |
+| docs.html | 整页重写：按《NOVAI 使用教程（2.0.28 · 图文版）》定稿的 9 章 + 第 10 节更新日志重排；侧栏目录、正文与更新日志全部换成 v2.0.28 口径 |
+| docs-screenshots/2.0.28/ | 新增 14 张 2.0.28 实拍标注图（fig-01 ~ fig-14），正文按相对路径引用；旧 docs-screenshots/ 原样保留未删（避免外链 404） |
+| release.json | 刷新为 GitHub Releases 最新快照，首条 v2.0.28 |
+| SITE.md | 本节 |
+
+index.html、posters/、templates/、website/ 均未改动。
+
+### 8.2 docs.html 结构（10 节，锚点与侧栏一一对应）
+
+```
+#start        导读（官网 / 最新版 / 客服 + fig-03）
+#install      1 官网下载与安装（三端 v2.0.28 表 + fig-01 + Gatekeeper / SmartScreen 避坑）
+#login        2 登录账号（邮箱验证码 / 密码 + fig-02 + 云端积分 vs 自带 Key 对照表）
+#ui           3 界面总览（6 大模块总表 + fig-03 + fig-04）
+#canvas       4 无限画布（fig-05）
+#image        4.1 生成图片（fig-06 + 参数表 + 两条可复制示范词）
+#video        4.2 生成视频（fig-07 + 5 类方式表 + 运镜示范词）
+#audio        4.3 生成音频（fig-08）
+#text         4.4 文本与多节点串联（fig-09 + fig-10）
+#batch        4.5 多维表格批量出片 + 剪辑时间线
+#agent        5 AI 画布助手（fig-11 + 6 要素指令模板可复制）
+#assets       6.1 素材库与网盘（fig-12）
+#market       6.2 应用市场（PS 精修 / 技能）
+#community    6.3 社区、云端搬运与分享 3 档权限表
+#credits      7 积分、设置与备份（fig-13 + fig-14）
+#shortcuts    8 快捷键速查表
+#faq          9 常见问题速查表
+#changelog    10 更新日志（v2.0.28 ~ v2.0.23，取自 novai-client/update-notes.json）
+```
+
+### 8.3 交互与视觉
+
+- 单文件静态页，零外部请求：无 CDN、无 Web 字体、无 GitHub API，只有 <a> 外链（不发起请求）。
+- 默认深色，右上角可切浅色（localStorage 记忆）；沿用 NOVAI 黑白灰克制风格，无 1px 硬描边，用底色层次 + 柔和投影区分表格与提示块。
+- 已去掉旧版的 `scroll-snap-type: y mandatory`（长图文滚动卡顿的根因）。
+- 左侧目录随滚动高亮；≤860px 变抽屉目录（遮罩点击 / Esc 关闭），无横向滚动。
+- 14 张截图点击放大 Lightbox（Esc / 点遮罩 / 关闭按钮退出）；6 要素模板、xattr 放行命令、三条示范提示词均带一键复制（1.5 秒「已复制」反馈，clipboard 失败回退 execCommand）。
+- 表格在窄屏改为容器内横向滚动（页面本身不横向滚动）。
+
+### 8.4 release.json 刷新
+
+- 来源：`https://api.github.com/repos/invaders-2/NOVAI-Infinite-Canvas/releases?per_page=10`（2026-12-08 拉取，服务器侧执行）。
+- 格式沿用第 4 节裁剪版：`tag_name` / `published_at` / `assets[].name` / `assets[].browser_download_url`，跳过 draft / prerelease。
+- 当前 10 条：v2.0.28、v2.0.26、v2.0.25、v2.0.24、v2.0.22、v2.0.21、v2.0.20、v2.0.19、v2.0.18、v2.0.17（v2.0.27 与 v2.0.23 未在 GitHub 发 Release，属正常）。
+- 实测 index.html 三端徽标：macOS v2.0.28（NOVAI-2.0.28-arm64.dmg）、Windows v2.0.28（NOVAI-Electron-Setup-2.0.28.exe）、Linux v2.0.28（NOVAI-2.0.28.AppImage）。
+
+### 8.5 验收（端口 4188，Playwright，1440×900 与 390×844）
+
+| 项目 | 桌面 1440 | 手机 390 |
+| --- | --- | --- |
+| console error | 0 | 0 |
+| page error | 0 | 0 |
+| 失败请求 / 4xx-5xx | 0 | 0 |
+| 外站请求 | 0 | 0 |
+| 14 张图 complete + naturalWidth>0 | 15/15（fig-03 用了两次） | 15/15 |
+| 页面横向滚动 | scrollWidth 1440 = innerWidth | scrollWidth 390 = innerWidth |
+
+- Lightbox：点图打开、Esc 关闭、body overflow 复原，均 pass。
+- 复制按钮：6 要素模板、xattr 命令点后均变「已复制」，读回剪贴板内容一致。
+- 目录：点 #changelog 落在 88px 且高亮 #changelog；点 #canvas 高亮 #canvas。
+- 主题：dark → light → dark 往返正常。
+- 内容红线：`grep -i codex` = 0；`RunningHub|Lovart|v2.0.05|v2.0.18|NOVAI-Setup-|火山引擎` = 0；旧图引用 = 0。
+
+### 8.6 截图与证据
+
+- `_verify/docs-2.0.28/`（不 commit）：desktop-first-screen、desktop-canvas、desktop-changelog、desktop-lightbox、desktop-light-theme、desktop-install-table、desktop-login、desktop-template、desktop-install-warn、desktop-shortcuts、desktop-faq、desktop-image-params、mobile-first-screen、mobile-drawer、mobile-shortcuts、mobile-credits、mobile-template、index-download-v2.0.28，以及 `verify-report.json`。
+
+### 8.7 注意
+
+1. `docs-screenshots/2.0.28/fig-01-download.png` 是 2.0.28 定稿实拍图，图内官网下载按钮上的版本徽标拍到时显示 v2.0.26（截图早于 GitHub Release v2.0.28 发布，页面读的是旧 release.json）。按指令原样使用，未做任何像素修改；线上 release.json 刷新后该处会显示 v2.0.28。
+2. 本次只改静态站点，未 push、未合并 gh-pages / main、未部署；合并与发布需 Boss 点头。

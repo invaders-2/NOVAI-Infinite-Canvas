@@ -1,8 +1,384 @@
 [
   {
+    "tag_name": "v2.0.28",
+    "published_at": "2026-12-08T01:59:51Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/latest-linux.yml"
+      },
+      {
+        "name": "latest-mac.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/latest-mac.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.28-arm64-mac.zip",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/NOVAI-2.0.28-arm64-mac.zip"
+      },
+      {
+        "name": "NOVAI-2.0.28-arm64-mac.zip.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/NOVAI-2.0.28-arm64-mac.zip.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.28-arm64.dmg",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/NOVAI-2.0.28-arm64.dmg"
+      },
+      {
+        "name": "NOVAI-2.0.28-arm64.dmg.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/NOVAI-2.0.28-arm64.dmg.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.28.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/NOVAI-2.0.28.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.28_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/novai-desktop_2.0.28_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.28.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/NOVAI-Electron-Setup-2.0.28.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.28.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.28/NOVAI-Electron-Setup-2.0.28.exe.blockmap"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.0.26",
+    "published_at": "2026-12-06T16:04:00Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/latest-linux.yml"
+      },
+      {
+        "name": "latest-mac.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/latest-mac.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.26-arm64-mac.zip",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/NOVAI-2.0.26-arm64-mac.zip"
+      },
+      {
+        "name": "NOVAI-2.0.26-arm64-mac.zip.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/NOVAI-2.0.26-arm64-mac.zip.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.26-arm64.dmg",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/NOVAI-2.0.26-arm64.dmg"
+      },
+      {
+        "name": "NOVAI-2.0.26-arm64.dmg.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/NOVAI-2.0.26-arm64.dmg.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.26.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/NOVAI-2.0.26.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.26_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/novai-desktop_2.0.26_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.26.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/NOVAI-Electron-Setup-2.0.26.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.26.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.26/NOVAI-Electron-Setup-2.0.26.exe.blockmap"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.0.25",
+    "published_at": "2026-12-06T14:24:07Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/latest-linux.yml"
+      },
+      {
+        "name": "latest-mac.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/latest-mac.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.25-arm64-mac.zip",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/NOVAI-2.0.25-arm64-mac.zip"
+      },
+      {
+        "name": "NOVAI-2.0.25-arm64-mac.zip.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/NOVAI-2.0.25-arm64-mac.zip.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.25-arm64.dmg",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/NOVAI-2.0.25-arm64.dmg"
+      },
+      {
+        "name": "NOVAI-2.0.25-arm64.dmg.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/NOVAI-2.0.25-arm64.dmg.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.25.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/NOVAI-2.0.25.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.25_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/novai-desktop_2.0.25_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.25.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/NOVAI-Electron-Setup-2.0.25.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.25.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.25/NOVAI-Electron-Setup-2.0.25.exe.blockmap"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.0.24",
+    "published_at": "2026-12-06T05:47:06Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/latest-linux.yml"
+      },
+      {
+        "name": "latest-mac.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/latest-mac.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.24-arm64-mac.zip",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/NOVAI-2.0.24-arm64-mac.zip"
+      },
+      {
+        "name": "NOVAI-2.0.24-arm64-mac.zip.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/NOVAI-2.0.24-arm64-mac.zip.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.24-arm64.dmg",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/NOVAI-2.0.24-arm64.dmg"
+      },
+      {
+        "name": "NOVAI-2.0.24-arm64.dmg.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/NOVAI-2.0.24-arm64.dmg.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.24.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/NOVAI-2.0.24.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.24_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/novai-desktop_2.0.24_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.24.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/NOVAI-Electron-Setup-2.0.24.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.24.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.24/NOVAI-Electron-Setup-2.0.24.exe.blockmap"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.0.22",
+    "published_at": "2026-12-04T16:17:29Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/latest-linux.yml"
+      },
+      {
+        "name": "latest-mac.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/latest-mac.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.22-arm64-mac.zip",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-2.0.22-arm64-mac.zip"
+      },
+      {
+        "name": "NOVAI-2.0.22-arm64-mac.zip.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-2.0.22-arm64-mac.zip.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.22-arm64.dmg",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-2.0.22-arm64.dmg"
+      },
+      {
+        "name": "NOVAI-2.0.22-arm64.dmg.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-2.0.22-arm64.dmg.blockmap"
+      },
+      {
+        "name": "NOVAI-2.0.22.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-2.0.22.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.22_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/novai-desktop_2.0.22_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.22.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-Electron-Setup-2.0.22.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.22.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-Electron-Setup-2.0.22.exe.blockmap"
+      },
+      {
+        "name": "NOVAI-Setup-2.0.22.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.22/NOVAI-Setup-2.0.22.exe"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.0.21",
+    "published_at": "2026-12-04T16:08:25Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.21/latest-linux.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.21/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.21.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.21/NOVAI-2.0.21.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.21_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.21/novai-desktop_2.0.21_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.21.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.21/NOVAI-Electron-Setup-2.0.21.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.21.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.21/NOVAI-Electron-Setup-2.0.21.exe.blockmap"
+      },
+      {
+        "name": "NOVAI-Setup-2.0.21.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.21/NOVAI-Setup-2.0.21.exe"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.0.20",
+    "published_at": "2026-12-04T15:59:02Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/latest-linux.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.20.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/NOVAI-2.0.20.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.20_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/novai-desktop_2.0.20_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.20.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/NOVAI-Electron-Setup-2.0.20.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.20.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/NOVAI-Electron-Setup-2.0.20.exe.blockmap"
+      },
+      {
+        "name": "NOVAI-Setup-2.0.20.dmg",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/NOVAI-Setup-2.0.20.dmg"
+      },
+      {
+        "name": "NOVAI-Setup-2.0.20.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.20/NOVAI-Setup-2.0.20.exe"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.0.19",
+    "published_at": "2026-12-04T15:58:36Z",
+    "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/latest-linux.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/latest.yml"
+      },
+      {
+        "name": "NOVAI-2.0.19.AppImage",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/NOVAI-2.0.19.AppImage"
+      },
+      {
+        "name": "novai-desktop_2.0.19_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/novai-desktop_2.0.19_amd64.deb"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.19.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/NOVAI-Electron-Setup-2.0.19.exe"
+      },
+      {
+        "name": "NOVAI-Electron-Setup-2.0.19.exe.blockmap",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/NOVAI-Electron-Setup-2.0.19.exe.blockmap"
+      },
+      {
+        "name": "NOVAI-Setup-2.0.19.dmg",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/NOVAI-Setup-2.0.19.dmg"
+      },
+      {
+        "name": "NOVAI-Setup-2.0.19.exe",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.19/NOVAI-Setup-2.0.19.exe"
+      }
+    ]
+  },
+  {
     "tag_name": "v2.0.18",
     "published_at": "2026-12-04T15:39:49Z",
     "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/latest-linux.yml"
+      },
+      {
+        "name": "latest-mac.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/latest-mac.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/latest.yml"
+      },
       {
         "name": "NOVAI-2.0.18-arm64-mac.zip",
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/NOVAI-2.0.18-arm64-mac.zip"
@@ -24,6 +400,10 @@
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/NOVAI-2.0.18.AppImage"
       },
       {
+        "name": "novai-desktop_2.0.18_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/novai-desktop_2.0.18_amd64.deb"
+      },
+      {
         "name": "NOVAI-Electron-Setup-2.0.18.exe",
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/NOVAI-Electron-Setup-2.0.18.exe"
       },
@@ -34,22 +414,6 @@
       {
         "name": "NOVAI-Setup-2.0.18.exe",
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/NOVAI-Setup-2.0.18.exe"
-      },
-      {
-        "name": "latest-linux.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/latest-linux.yml"
-      },
-      {
-        "name": "latest-mac.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/latest-mac.yml"
-      },
-      {
-        "name": "latest.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/latest.yml"
-      },
-      {
-        "name": "novai-desktop_2.0.18_amd64.deb",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.18/novai-desktop_2.0.18_amd64.deb"
       }
     ]
   },
@@ -57,6 +421,18 @@
     "tag_name": "v2.0.17",
     "published_at": "2026-12-04T15:36:36Z",
     "assets": [
+      {
+        "name": "latest-linux.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/latest-linux.yml"
+      },
+      {
+        "name": "latest-mac.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/latest-mac.yml"
+      },
+      {
+        "name": "latest.yml",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/latest.yml"
+      },
       {
         "name": "NOVAI-2.0.17-arm64-mac.zip",
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/NOVAI-2.0.17-arm64-mac.zip"
@@ -78,6 +454,10 @@
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/NOVAI-2.0.17.AppImage"
       },
       {
+        "name": "novai-desktop_2.0.17_amd64.deb",
+        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/novai-desktop_2.0.17_amd64.deb"
+      },
+      {
         "name": "NOVAI-Electron-Setup-2.0.17.exe",
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/NOVAI-Electron-Setup-2.0.17.exe"
       },
@@ -92,134 +472,6 @@
       {
         "name": "NOVAI-Setup-2.0.17.exe",
         "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/NOVAI-Setup-2.0.17.exe"
-      },
-      {
-        "name": "latest-linux.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/latest-linux.yml"
-      },
-      {
-        "name": "latest-mac.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/latest-mac.yml"
-      },
-      {
-        "name": "latest.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/latest.yml"
-      },
-      {
-        "name": "novai-desktop_2.0.17_amd64.deb",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.17/novai-desktop_2.0.17_amd64.deb"
-      }
-    ]
-  },
-  {
-    "tag_name": "v2.0.16",
-    "published_at": "2026-12-04T15:28:10Z",
-    "assets": [
-      {
-        "name": "NOVAI-2.0.16-arm64-mac.zip",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-2.0.16-arm64-mac.zip"
-      },
-      {
-        "name": "NOVAI-2.0.16-arm64-mac.zip.blockmap",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-2.0.16-arm64-mac.zip.blockmap"
-      },
-      {
-        "name": "NOVAI-2.0.16-arm64.dmg",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-2.0.16-arm64.dmg"
-      },
-      {
-        "name": "NOVAI-2.0.16-arm64.dmg.blockmap",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-2.0.16-arm64.dmg.blockmap"
-      },
-      {
-        "name": "NOVAI-2.0.16.AppImage",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-2.0.16.AppImage"
-      },
-      {
-        "name": "NOVAI-Electron-Setup-2.0.16.exe",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-Electron-Setup-2.0.16.exe"
-      },
-      {
-        "name": "NOVAI-Electron-Setup-2.0.16.exe.blockmap",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-Electron-Setup-2.0.16.exe.blockmap"
-      },
-      {
-        "name": "NOVAI-Setup-2.0.16.exe",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/NOVAI-Setup-2.0.16.exe"
-      },
-      {
-        "name": "latest-linux.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/latest-linux.yml"
-      },
-      {
-        "name": "latest-mac.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/latest-mac.yml"
-      },
-      {
-        "name": "latest.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/latest.yml"
-      },
-      {
-        "name": "novai-desktop_2.0.16_amd64.deb",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.16/novai-desktop_2.0.16_amd64.deb"
-      }
-    ]
-  },
-  {
-    "tag_name": "v2.0.15",
-    "published_at": "2026-12-04T12:20:32Z",
-    "assets": [
-      {
-        "name": "NOVAI-2.0.15-arm64-mac.zip",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-2.0.15-arm64-mac.zip"
-      },
-      {
-        "name": "NOVAI-2.0.15-arm64-mac.zip.blockmap",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-2.0.15-arm64-mac.zip.blockmap"
-      },
-      {
-        "name": "NOVAI-2.0.15-arm64.dmg",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-2.0.15-arm64.dmg"
-      },
-      {
-        "name": "NOVAI-2.0.15-arm64.dmg.blockmap",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-2.0.15-arm64.dmg.blockmap"
-      },
-      {
-        "name": "NOVAI-2.0.15.AppImage",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-2.0.15.AppImage"
-      },
-      {
-        "name": "NOVAI-Electron-Setup-2.0.15.exe",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-Electron-Setup-2.0.15.exe"
-      },
-      {
-        "name": "NOVAI-Electron-Setup-2.0.15.exe.blockmap",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-Electron-Setup-2.0.15.exe.blockmap"
-      },
-      {
-        "name": "NOVAI-Setup-2.0.15.dmg",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-Setup-2.0.15.dmg"
-      },
-      {
-        "name": "NOVAI-Setup-2.0.15.exe",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/NOVAI-Setup-2.0.15.exe"
-      },
-      {
-        "name": "latest-linux.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/latest-linux.yml"
-      },
-      {
-        "name": "latest-mac.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/latest-mac.yml"
-      },
-      {
-        "name": "latest.yml",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/latest.yml"
-      },
-      {
-        "name": "novai-desktop_2.0.15_amd64.deb",
-        "browser_download_url": "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.15/novai-desktop_2.0.15_amd64.deb"
       }
     ]
   }
