@@ -9,7 +9,7 @@
 
 <p>Generate images, video, audio and text on an infinite canvas, wire them into node workflows, and let the AI canvas assistant plan the work and carry it out on its own.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.28" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.28" alt="release: v2.0.28" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://www.novai.club/docs.html">Docs</a></p>
 
@@ -25,17 +25,17 @@
 
 | Home | Infinite Canvas · Node Workflow |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png" width="440" alt="Infinite Canvas · Node Workflow" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.28" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png?v=2.0.28" width="440" alt="Infinite Canvas · Node Workflow" /> |
 | One sentence to start, recent canvases and handpicked templates | Reference, generated image and video nodes wired into one pipeline |
 
 | AI Canvas Assistant | Assets & Network Drives |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png" width="440" alt="AI Canvas Assistant" /> | <img src="static/images/screenshots/assets.png" width="440" alt="Assets & Network Drives" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.28" width="440" alt="AI Canvas Assistant" /> | <img src="static/images/screenshots/assets.png?v=2.0.28" width="440" alt="Assets & Network Drives" /> |
 | Plans the steps itself, every step visible on the canvas | Personal assets, category filters and WebDAV / NAS drives |
 
 | App Market | Dark Theme |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png" width="440" alt="App Market" /> | <img src="static/images/screenshots/dark.png" width="440" alt="Dark Theme" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.28" width="440" alt="App Market" /> | <img src="static/images/screenshots/dark.png?v=2.0.28" width="440" alt="Dark Theme" /> |
 | Creative skills and Photoshop integration, added in one click | The same canvas in dark frosted glass |
 
 ---

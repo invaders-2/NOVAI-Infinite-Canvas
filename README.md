@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片、视频、音频与文本，用节点串联工作流；AI 画布助手一句话就能自己规划、动手，把整条创作流程跑完。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.28" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.28" alt="release: v2.0.28" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://www.novai.club/docs.html">帮助文档</a></p>
 
@@ -25,17 +25,17 @@
 
 | 首页 | 无限画布 · 节点工作流 |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png" width="440" alt="无限画布 · 节点工作流" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.28" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.28" width="440" alt="无限画布 · 节点工作流" /> |
 | 一句话开干，最近画布与精选模板 | 参考图、生图与视频节点连成一条流水线 |
 
 | AI 画布助手 | 素材库与网盘 |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png" width="440" alt="素材库与网盘" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.28" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.28" width="440" alt="素材库与网盘" /> |
 | 自己规划、逐步执行，每一步都在画布上可见 | 个人素材、分类筛选与 WebDAV / NAS 网盘 |
 
 | 应用市场 | 暗色主题 |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png" width="440" alt="暗色主题" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.28" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.28" width="440" alt="暗色主题" /> |
 | 创作技能与 Photoshop 联动，一键加到助手 | 深色磨砂玻璃下的同一张画布 |
 
 ---
