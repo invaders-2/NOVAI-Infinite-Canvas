@@ -7,51 +7,46 @@
 
 <h1>NOVAI · Infinite Canvas AI Creation Platform</h1>
 
-<p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent plan and act on its own.</p>
+<p>Generate images, video, audio and text on an infinite canvas, wire them into node workflows, and let the AI canvas assistant plan the work and carry it out on its own.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.18" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.28" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
-<p><a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://invaders-2.github.io/NOVAI-Infinite-Canvas/docs.html">Docs</a></p>
+<p><a href="https://www.novai.club">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://www.novai.club/docs.html">Docs</a></p>
 
 <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 </div>
 
-**NOVAI 2.0** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the agent is the operator, and models swap on demand.
+**NOVAI 2.0.28** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the assistant is the operator, and images, video, audio and text mix freely.
 
 ---
 
 ## Screenshots
 
-| Home | Smart Canvas |
+| Home | Infinite Canvas · Node Workflow |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png" width="440" alt="Smart Canvas" /> |
-| Default model, recent canvases and templates | Node-based workflows |
+| <img src="static/images/screenshots/home.png" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png" width="440" alt="Infinite Canvas · Node Workflow" /> |
+| One sentence to start, recent canvases and handpicked templates | Reference, generated image and video nodes wired into one pipeline |
 
-| Canvas Agent | Model Menu |
+| AI Canvas Assistant | Assets & Network Drives |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png" width="440" alt="Canvas Agent" /> | <img src="static/images/screenshots/models.png" width="440" alt="Model Menu" /> |
-| One sentence in, live execution and result review | Model list with the effort slider |
+| <img src="static/images/screenshots/agent.png" width="440" alt="AI Canvas Assistant" /> | <img src="static/images/screenshots/assets.png" width="440" alt="Assets & Network Drives" /> |
+| Plans the steps itself, every step visible on the canvas | Personal assets, category filters and WebDAV / NAS drives |
 
-| Image Studio |
-|:---:|
-| <img src="static/images/screenshots/studio.png" width="900" alt="Image Studio" /> |
-| Inspect each image, locate it on the canvas, regenerate |
-
-| Settings | Dark Theme |
+| App Market | Dark Theme |
 |:---:|:---:|
-| <img src="static/images/screenshots/settings.png" width="440" alt="Settings" /> | <img src="static/images/screenshots/dark.png" width="440" alt="Dark Theme" /> |
-| General, appearance, memory and API settings | The same frosted glass in dark theme |
+| <img src="static/images/screenshots/market.png" width="440" alt="App Market" /> | <img src="static/images/screenshots/dark.png" width="440" alt="Dark Theme" /> |
+| Creative skills and Photoshop integration, added in one click | The same canvas in dark frosted glass |
 
 ---
 
 ## Introduction
 
-NOVAI is a workbench that puts AI generation onto one infinite canvas. Images, videos, text and groups are all nodes: drag them, resize them, connect them. Generations land on the canvas as nodes, and upstream results flow straight downstream. Posters, batch image runs, storyboards and clip edits all happen on the same canvas.
+NOVAI puts AI generation onto one infinite canvas. Images, videos, audio, text, 3D and groups are all nodes: drag them, resize them, connect them. Generations land on the canvas as nodes, and upstream results flow straight downstream. Posters, batch image runs, storyboards and clip edits all happen on the same canvas.
 
-In 2.0 the canvas assistant is a real acting agent. State a goal and it plans across multiple turns, hands you a plan card, waits for confirmation, then creates nodes, wires them, runs generations and checks tasks on its own — every step visible on the canvas, and the whole run can be rolled back. Image and web-search results open in an image-studio layout for per-image review, problem locating and regeneration.
+The canvas assistant is a real acting agent. State a goal and it plans across multiple turns, hands you a plan card, waits for confirmation, then creates nodes, wires them, runs generations and checks tasks on its own — every step visible on the canvas and the whole run can be rolled back. Results can be reviewed image by image, located back on the canvas and regenerated in one click.
 
-The desktop build wraps everything in Electron with its own Chromium for Windows and macOS. A Photoshop panel, a Chrome extension and LAN friends keep creation, capture and collaboration on one line.
+The desktop build wraps everything in Electron with its own bundled runtime for Windows, macOS and Linux. Together with the asset library, the app market and cloud sharing, creation, sourcing and collaboration stay on one line.
 
 ---
 
@@ -59,42 +54,45 @@ The desktop build wraps everything in Electron with its own Chromium for Windows
 
 ### Canvas & Nodes
 
-- **Infinite canvas** — images, videos, text and groups are all nodes; zoom and pan without limits, and stop shuttling files between tools.
-- **Node workflows** — chain image, video and LLM nodes into a pipeline where upstream results feed downstream, so a repetitive multi-step job is configured once and reused.
-- **Results land on canvas, @ brings them back** — generations become nodes automatically; type @ in the input (an inline chip in 2.0, and you can drag nodes, groups or stacks straight into the input) to use any node as reference material.
-- **Template library** — portraits, e-commerce sets, multi-angle shots, posters, storyboards, try-on, white background and social covers, applied in one click.
-- **Table-driven batch production** — one table drives batch image or video generation with per-row assets, prompts and real progress, stoppable at any time, with a single result node per batch.
-- **Storyboards and editing timeline** — split a reference video into a storyboard by segment length and generate row by row; arrange clips on the editing timeline and export.
+- **Infinite canvas** — image, video, audio, text, 3D and group nodes placed freely; zoom and pan without limits, and stop shuttling files between tools.
+- **Node workflows** — chain nodes into a pipeline where upstream results feed downstream, so a repetitive multi-step job is configured once and reused.
+- **Results land on canvas, @ brings them back** — generations become nodes automatically; type @ in the input (an inline chip, and you can drag nodes, groups or stacks straight into the input) to use any node as reference material.
+- **Template library** — e-commerce sets, posters, social covers, portraits, try-on, storyboards and character sheets, applied in one click.
+- **Table-driven batch production** — one table drives batch image or video generation with per-row assets, prompts and real progress, stoppable at any time, with shot chaining across rows.
+- **Editing timeline** — arrange video clips, stills and background music in order, trim the duration and export a finished film.
 
-### Canvas Agent
+### AI Canvas Assistant
 
-- **Real multi-turn planning** — state a goal and the model plans and executes (create nodes, connect them, run generations, check tasks); plan mode shows a plan card and the impact of the change before anything runs.
-- **Image studio and result review** — generations and web-search results open in a studio layout where you inspect each image, locate it on the canvas and regenerate it; references can be filtered by source and multi-selected into the canvas.
-- **One-click regeneration** — when review finds problems, a single prompt asks whether to regenerate, and every problematic image can be redone at once.
+- **Real multi-turn planning** — state a goal and the model plans and executes (create nodes, connect them, run generations, check tasks).
+- **Plan card before action** — it shows the plan and its impact first, and only starts once you confirm; modes cover collaborative, auto-advance and managed runs.
+- **Every step visible, whole run reversible** — the process shows up on the canvas as it happens, and one action rolls the change back.
+- **Result review and one-click regeneration** — inspect each image, locate it on the canvas and regenerate the problematic ones.
 - **Send queue** — up to five instructions can wait while the assistant is busy; edit them or move one to the front.
-- **Seven web image sources** — Huaban, Duitang, Bing, 360, Bing International, Pinterest and ArtStation, with system-proxy support.
-- **Skills, memory and rollback** — browse and import built-in skills, keep preferences across sessions in the memory library, and roll back any run as a whole.
-
-### Models & Generation
-
-- **Multiple protocols** — OpenAI-compatible endpoints (including the APIMart async protocol), native Gemini, and Jimeng / GPT / Antigravity CLIs; add a provider and its key under API Settings.
-- **Effort and quality sliders** — the home page, canvas agent and node parameters share one "faster ↔ stronger" slider with recommended stops and a one-click reset; quality uses the same control.
-- **Only configured providers are shown** — providers without a key never appear in generation nodes and are never treated as the default.
-- **Consistent size and tier rules** — image ratios, resolutions and video durations are narrowed to what the upstream model supports, so you do not submit parameters that are bound to fail.
+- **Multi-source web image search** — Huaban, Duitang, Bing, 360, Bing International, Pinterest and ArtStation, with system-proxy support.
+- **Skills and cross-session memory** — browse and import skills, and keep preferences across sessions in the memory library.
 
 ### Editing & Local Tools
 
-- **Matting** — green-screen matting through the image API by default; high-quality matting runs local RMBG-2.0 inference with edge refinement (about 349MB on first use).
-- **HD upscale** — local Real-ESRGAN upscales to 2K / 4K, falling back to high-quality scaling when the image is already close to the target (about 50MB on first use).
-- **Face blur** — local YuNet detection blurs every face in a video in one click.
+- **Matting** — green-screen matting through the image API by default; high-quality matting runs a local model with edge refinement.
+- **HD upscale** — local upscaling to 2K / 4K, falling back to high-quality scaling when the image is already close to the target.
+- **Face blur** — local face detection blurs every face in a video in one click.
 - **Color and lossless editing** — light, color, curves, detail and effects with a draggable before/after split; lossless editing changes color and local effects without regenerating.
+- **Layer splitting** — install the component on demand and separate a finished image into editable layers.
 
-### Desktop & Extensions
+### Assets, Ecosystem & Collaboration
 
-- **Electron desktop app** — bundled Chromium for Windows and macOS, sharing its data directory with the web build and supporting automatic updates.
-- **Photoshop panel** — a material connector between canvas assets and Photoshop documents.
-- **Chrome extension** — import local assets and send web images to the canvas in one click.
-- **LAN friends and chat** — six-character friend codes with UDP discovery; exchange text and canvases, with new-message reminders.
+- **Asset library** — four sources (asset library, canvas output, local uploads, network drives) with custom categories and batch management.
+- **Network drives** — mount WebDAV / NAS and drag images into the canvas read-only, without downloading them first.
+- **App market** — add official or market skills to the assistant in one click, or turn on the Photoshop integration to send a canvas image out for retouching and bring it back.
+- **Cloud community** — browse public canvases, skills and prompts from everyone, and clone what you like into your own version.
+- **Cloud canvas transfer and restore** — upload a canvas and pull it back on another computer after signing in to the same account.
+- **Cloud friends and share links** — add friends by code and send canvas cards in chat; share links offer view-only, cloneable and save-as-template permissions with their own expiry.
+
+### Desktop Client
+
+- **Electron desktop app** — ships with its own runtime, so there is no Python to install and no environment to configure.
+- **Ready on all three platforms** — Windows, macOS and Linux installers, each opening straight into a native window.
+- **Automatic updates** — new versions download in the background and finish with a single restart.
 
 ---
 
@@ -104,22 +102,33 @@ No Python, no environment setup. Pick your installer on [Releases](https://githu
 
 | Platform | Installer | Notes |
 |------|--------|------|
-| Windows | `NOVAI-Setup-<version>.exe` | Classic installer, small download |
-| Windows | `NOVAI-Electron-Setup-<version>.exe` | Electron build with a bundled Chromium, custom install directory and auto-update |
-| macOS | `NOVAI-Setup-<version>.dmg` | Classic installer, drag into Applications |
-| macOS | `NOVAI-<version>-arm64.dmg` | Electron build with a bundled Chromium and auto-update |
+| macOS (Apple Silicon, arm64) | `NOVAI-<version>-arm64.dmg` | Drag into Applications; runtime included |
+| Windows (64-bit) | `NOVAI-Electron-Setup-<version>.exe` | Custom install directory, bundled runtime and auto-update |
+| Linux (x86_64) | `NOVAI-<version>.AppImage` / `novai-desktop_<version>_amd64.deb` | AppImage runs without installing; the deb uses the system package manager |
 
-**Windows** — run the installer, then launch NOVAI from the desktop; the local interface opens in your browser.
+**Windows** — run the installer, then launch NOVAI from the desktop icon; it opens directly as a native desktop window.
 
-> **The Windows Electron build installs for the current user only** — it defaults to your user directory and lets you pick any writable folder. The installer does not request administrator elevation, and later updates silently overwrite the same folder without touching your canvases or settings.
+> **The Windows build installs for the current user only** — it defaults to your user directory and lets you pick any writable folder. The installer does not request administrator elevation, and later updates silently overwrite the same folder without touching your canvases or settings.
 
 **macOS** — open the DMG, drag `NOVAI.app` into Applications, then launch it.
 
-> **"Unidentified developer" or "damaged" on first launch is expected** — the installer is not signed with an Apple developer certificate. This is Gatekeeper, not a corrupted file. Right-click and choose Open, or allow it under System Settings → Privacy & Security.
+> **"Unidentified developer" or "damaged" on first launch is expected** — the installer is not signed with an Apple developer certificate. This is Gatekeeper, not a corrupted file. Right-click and choose Open, or allow it under System Settings → Privacy & Security; you can also run `sudo xattr -rd com.apple.quarantine /Applications/NOVAI.app` in Terminal.
+
+**Linux** — make the AppImage executable and run it, or install the deb with your package manager and launch NOVAI from the application menu.
+
+The full illustrated and video tutorial is in the [docs](https://www.novai.club/docs.html).
 
 ---
 
 ## Updates
+
+**v2.0.28**
+
+- The account popover in the top-right corner gains "Account settings" and "Sign out" shortcuts, reachable from both the main window and the canvas; Settings → User now supports self-service account deletion, with review progress and a withdraw option.
+- After an upgrade the local cache is refreshed once and the latest cloud model capabilities are synced, so resolutions, ratios, durations, reference limits and draft support of newly listed models apply immediately without signing you out.
+- Fixed a Chinese input method problem in the assistant's question card: pinyin no longer turns back into Latin letters before it is committed, and pressing Enter to pick a candidate is no longer submitted as the answer.
+- Fixed the account popover drifting into a corner of the window after opening the assistant sidebar; it now always opens next to its icon.
+- The node editor's bottom bar is cleaner with redundant labels removed and a more prominent send button; the canvas assistant now defaults to no multi-agent parallelism, so replies are faster.
 
 Release notes, installers and checksums for every version are on [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases).
 
