@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NOVAI — 给创作者的 AI 画布</title>
+<link rel="canonical" href="https://www.novai.club/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://www.novai.club/">
+<meta property="og:title" content="NOVAI — 给创作者的 AI 画布">
+<meta property="og:description" content="连线 AI 节点，构建自动化创作流水线。图像、视频、语言模型 —— 一个无限画布自由调用。">
+<meta property="og:image" content="https://www.novai.club/posters/hero.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html { font-size: 16px; -webkit-font-smoothing: antialiased; }
@@ -137,36 +144,7 @@ nav .logo-text { font-size: 16px; font-weight: 700; color: #dcdcdc; }
 .router-img { width: 100%; border-radius: 20px; border: 1px solid rgba(255,255,255,0.05); }
 .router-cta { text-align: center; margin-top: 24px; }
 
-/* Code block */
-.code-wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
-.code-container {
-  background: #131416;
-  border-radius: 20px;
-  border: 1px solid rgba(255,255,255,0.05);
-  overflow: hidden;
-}
-.code-tabs { display: flex; gap: 0; border-bottom: 1px solid #1b1e23; }
-.code-tab {
-  padding: 14px 20px;
-  font-size: 14px; font-weight: 400;
-  color: #818a9d;
-  cursor: pointer; background: none; border: none;
-  transition: color 0.15s;
-}
-.code-tab:hover { color: #cdd1d6; }
-.code-tab.active { color: #fff; border-bottom: 1px solid #fff; margin-bottom: -1px; }
-.code-header {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 14px 16px 14px 20px;
-  border-bottom: 1px solid #1b1e23;
-}
-.code-lang-tabs { display: flex; gap: 4px; }
-.code-lang { padding: 4px 12px; font-size: 14px; color: #818a9d; cursor: pointer; background: none; border: none; border-radius: 4px; }
-.code-lang.active { color: #fff; }
-.code-copy { font-size: 14px; color: #818a9d; cursor: pointer; background: none; border: none; }
-.code-copy:hover { color: #fff; }
-.code-body { padding: 24px 20px; }
-.code-body pre { font-size: 14px; line-height: 1.7; font-family: "SF Mono", "Cascadia Code", "Fira Code", Menlo, Consolas, monospace; color: rgba(255,255,255,0.85); overflow-x: auto; }
+
 
 /* Models section — asymmetric header */
 .models-header {
@@ -267,7 +245,8 @@ nav .logo-text { font-size: 16px; font-weight: 700; color: #dcdcdc; }
 .cta-section { text-align: center; padding: 120px 24px 80px; }
 .cta-section h2 { font-size: 38px; font-weight: 400; letter-spacing: -0.95px; line-height: 1.1; color: #fff; margin-bottom: 12px; }
 .cta-section p { font-size: 20px; font-weight: 400; color: #cdd1d6; margin-bottom: 32px; }
-.cta-section .btns { display: flex; gap: 10px; justify-content: center; }
+.cta-section .btns { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.cta-section .dl-ver { margin-left: 6px; font-size: 12px; font-weight: 400; opacity: 0.72; }
 .cta-section .cta-hint { font-size: 14px; font-weight: 400; color: #818a9d; margin: 20px 0 0; }
 .cta-section .cta-hint a { color: #cdd1d6; text-decoration: none; }
 .cta-section .cta-hint a:hover { color: #fff; }
@@ -387,89 +366,6 @@ footer .flinks { display: flex; gap: 16px; }
   <img class="router-img" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/landing/model-routers/model-router-diagram-2x.png" alt="">
   <div class="router-cta">
     <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn btn-outline">View on GitHub &rarr;</a>
-  </div>
-</div>
-
-<!-- Seamless Integration -->
-<div class="section-header">
-  <p class="section-label">Developer Experience</p>
-  <h2>Seamless Integration</h2>
-  <p>从画布到本地，从本地到云端。完全开源，自由定制。</p>
-</div>
-<div class="code-wrap">
-  <div class="code-container">
-    <div class="code-tabs">
-      <button class="code-tab active">模型</button>
-      <button class="code-tab">工作流</button>
-      <button class="code-tab">扩展</button>
-    </div>
-    <div class="code-header">
-      <div class="code-lang-tabs">
-        <button class="code-lang active">Python</button>
-        <button class="code-lang">TypeScript</button>
-      </div>
-      <button class="code-copy">复制代码</button>
-    </div>
-    <div class="code-body" id="code-body">
-<pre data-tab="模型" data-lang="Python"># Install NOVAI
-pip install novai
-
-# Generate an image
-from novai import Canvas
-canvas = Canvas()
-node = canvas.add_model("stable-diffusion-xl")
-result = node.generate("A cyberpunk city at dusk")
-result.save("output.png")</pre>
-<pre data-tab="模型" data-lang="TypeScript" style="display:none">// Install NOVAI
-// npm install @novai/sdk
-
-import { Canvas } from "@novai/sdk";
-const canvas = new Canvas();
-const node = canvas.addModel("stable-diffusion-xl");
-const result = await node.generate("A cyberpunk city at dusk");
-result.save("output.png");</pre>
-<pre data-tab="工作流" data-lang="Python" style="display:none"># Create an AI pipeline
-from novai import Workflow
-
-wf = Workflow()
-wf.add_node("input", "text_prompt")
-wf.add_node("process", "stable-diffusion-xl")
-wf.add_node("output", "image_saver")
-wf.connect("input", "process")
-wf.connect("process", "output")
-
-wf.run("A futuristic city")
-# Outputs to /output/result.png</pre>
-<pre data-tab="工作流" data-lang="TypeScript" style="display:none">import { Workflow } from "@novai/sdk";
-
-const wf = new Workflow();
-wf.addNode("input", "text_prompt");
-wf.addNode("process", "stable-diffusion-xl");
-wf.addNode("output", "image_saver");
-wf.connect("input", "process");
-wf.connect("process", "output");
-
-await wf.run("A futuristic city");</pre>
-<pre data-tab="Extensions" data-lang="Python" style="display:none"># Register a custom node
-from novai import Extension, NodeRegistry
-
-@NodeRegistry.register("my-filter")
-class MyFilter(Extension):
-    def process(self, image):
-        # Apply custom filter
-        return image.invert().blur(2)
-
-# Now use in canvas:
-canvas.add_model("my-filter")</pre>
-<pre data-tab="Extensions" data-lang="TypeScript" style="display:none">import { Extension, registerNode } from "@novai/sdk";
-
-@registerNode("my-filter")
-class MyFilter extends Extension {
-  process(image: Image) {
-    return image.invert().blur(2);
-  }
-}</pre>
-    </div>
   </div>
 </div>
 
@@ -657,15 +553,16 @@ class MyFilter extends Extension {
   <h2>AI into Your Workflow</h2>
   <p>免费下载，无需注册。代码开源，数据不外传。</p>
   <div class="btns">
-    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.07/NOVAI-2.0.7-arm64.dmg" class="btn btn-white">macOS 下载</a>
-    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.07/NOVAI-Electron-Setup-2.0.7.exe" class="btn btn-subtle">Windows 下载</a>
+    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-white" data-platform="macos">macOS 下载<span class="dl-ver" data-ver="macos" hidden></span></a>
+    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-subtle" data-platform="windows">Windows 下载<span class="dl-ver" data-ver="windows" hidden></span></a>
+    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-subtle" data-platform="linux">Linux 下载<span class="dl-ver" data-ver="linux" hidden></span></a>
   </div>
-  <p class="cta-hint">当前版本 v2.0.07 · 全部版本：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> · 国内下载：<a href="https://gitee.com/invaders/novai/releases" target="_blank" rel="noopener">Gitee</a>（安装包为分卷，需按说明合并）· <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a></p>
+  <p class="cta-hint">macOS 安装包为 Apple Silicon（arm64）· 全部版本：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> · 国内下载：<a href="https://gitee.com/invaders/novai/releases" target="_blank" rel="noopener">Gitee</a>（安装包为分卷，需按说明合并）· <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a></p>
 </div>
 
 <footer>
   <div class="finner">
-    <span>&copy; 2025 NOVAI</span>
+    <span>&copy; 2026 NOVAI</span>
     <div class="flinks">
       <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener">GitHub</a>
       <a href="https://gitee.com/invaders/novai" target="_blank" rel="noopener">Gitee</a>
@@ -676,39 +573,7 @@ class MyFilter extends Extension {
 </footer>
 
 <script>
-const tabs = document.querySelectorAll('.code-tab');
-const langs = document.querySelectorAll('.code-lang');
-const pres = document.querySelectorAll('#code-body pre');
 
-function updateCode() {
-  const activeTab = document.querySelector('.code-tab.active')?.textContent;
-  const activeLang = document.querySelector('.code-lang.active')?.textContent;
-  pres.forEach(pre => {
-    const match = pre.dataset.tab === activeTab && pre.dataset.lang === activeLang;
-    pre.style.display = match ? 'block' : 'none';
-  });
-}
-
-tabs.forEach(tab => {
-  tab.addEventListener('click', () => {
-    tabs.forEach(t => t.classList.remove('active'));
-    tab.classList.add('active');
-    updateCode();
-  });
-});
-
-langs.forEach(lang => {
-  lang.addEventListener('click', () => {
-    langs.forEach(l => l.classList.remove('active'));
-    lang.classList.add('active');
-    updateCode();
-  });
-});
-
-document.querySelector('.code-copy').addEventListener('click', () => {
-  const visible = Array.from(pres).find(p => p.style.display !== 'none');
-  if (visible) navigator.clipboard.writeText(visible.textContent);
-});
 
 // 模型卡片水平滚动：鼠标滚轮 deltaY -> scrollLeft
 const modelCards = document.querySelector('.model-cards');
@@ -723,6 +588,147 @@ if (modelCards) {
     e.preventDefault();
   }, { passive: false });
 }
+
+(function () {
+  "use strict";
+
+  var RELEASE_URL = "release.json";
+  var downloadSection = document.getElementById("download");
+  var started = false;
+
+  function assetFor(assets, patterns, blocked) {
+    for (var p = 0; p < patterns.length; p += 1) {
+      for (var i = 0; i < assets.length; i += 1) {
+        var name = String(assets[i] && assets[i].name || "");
+        if (!patterns[p].test(name)) continue;
+        if (blocked.some(function (re) { return re.test(name); })) continue;
+        return assets[i];
+      }
+    }
+    return null;
+  }
+
+  function resolve(releases) {
+    var result = { macos: null, windows: null, linux: null };
+    var macPatterns = [/^NOVAI-.*-(?:arm64|universal)\.dmg$/i, /\.dmg$/i, /^NOVAI-.*-mac\.zip$/i];
+    var winPatterns = [/^NOVAI-Electron-Setup-.*\.exe$/i, /\.exe$/i];
+    var linuxPatterns = [/\.AppImage$/i, /\.deb$/i];
+    var blocked = [/\.blockmap$/i, /\.yml$/i, /\.json$/i, /\.txt$/i];
+
+    releases.forEach(function (release) {
+      if (!release || release.draft || release.prerelease) return;
+      var assets = Array.isArray(release.assets) ? release.assets : [];
+      if (!assets.length) return;
+      if (!result.macos) {
+        var mac = assetFor(assets, macPatterns, blocked);
+        if (mac) result.macos = { asset: mac, version: release.tag_name };
+      }
+      if (!result.windows) {
+        var win = assetFor(assets, winPatterns, blocked);
+        if (win) result.windows = { asset: win, version: release.tag_name };
+      }
+      if (!result.linux) {
+        var linux = assetFor(assets, linuxPatterns, blocked);
+        if (linux) result.linux = { asset: linux, version: release.tag_name };
+      }
+    });
+    return result;
+  }
+
+  var PLATFORM_NAMES = { macos: "macOS", windows: "Windows", linux: "Linux" };
+
+  function versionLabel(tag) {
+    return "v" + String(tag || "").replace(/^v/i, "");
+  }
+
+  function apply(result) {
+    Object.keys(result).forEach(function (platform) {
+      var item = result[platform];
+      var card = document.querySelector('[data-platform="' + platform + '"]');
+      if (!card || !item || !item.asset || !item.asset.browser_download_url) return;
+      var badge = card.querySelector('[data-ver="' + platform + '"]');
+      card.href = item.asset.browser_download_url;
+      card.setAttribute("aria-label", "下载 " + PLATFORM_NAMES[platform] + " 版 " + versionLabel(item.version));
+      if (badge) {
+        badge.textContent = versionLabel(item.version);
+        badge.hidden = false;
+      }
+    });
+  }
+
+  function loadReleaseData() {
+    return new Promise(function (resolveData) {
+      if (!window.Worker || !window.Blob || !window.URL) { resolveData(null); return; }
+      var url;
+      try { url = new URL(RELEASE_URL, document.baseURI).href; } catch (error) { resolveData(null); return; }
+
+      var workerSource = [
+        "self.onmessage = function (event) {",
+        "  fetch(event.data, { cache: \"no-store\", credentials: \"same-origin\" })",
+        "    .then(function (response) {",
+        "      if (!response.ok) throw new Error(\"HTTP \" + response.status);",
+        "      return response.json();",
+        "    })",
+        "    .then(function (data) { self.postMessage({ ok: true, data: data }); })",
+        "    .catch(function (error) { self.postMessage({ ok: false, error: String(error && error.message || error) }); });",
+        "};"
+      ].join("\n");
+
+      var objectUrl = null;
+      var worker = null;
+      var settled = false;
+      var timer = null;
+
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        if (timer) window.clearTimeout(timer);
+        if (worker) { try { worker.terminate(); } catch (error) {} }
+        if (objectUrl) { try { URL.revokeObjectURL(objectUrl); } catch (error) {} }
+        resolveData(value);
+      }
+
+      try {
+        objectUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+        worker = new Worker(objectUrl);
+      } catch (error) {
+        finish(null);
+        return;
+      }
+
+      timer = window.setTimeout(function () { finish(null); }, 3000);
+      worker.onmessage = function (event) {
+        var payload = event.data || {};
+        finish(payload.ok && Array.isArray(payload.data) ? payload.data : null);
+      };
+      worker.onerror = function () { finish(null); };
+      try { worker.postMessage(url); } catch (error) { finish(null); }
+    });
+  }
+
+  function load() {
+    if (started) return;
+    started = true;
+    loadReleaseData().then(function (data) {
+      if (!Array.isArray(data) || !data.length) return;
+      apply(resolve(data));
+    }).catch(function () {});
+  }
+
+  if (downloadSection) {
+    if ("IntersectionObserver" in window) {
+      var observer = new IntersectionObserver(function (entries) {
+        if (entries.some(function (entry) { return entry.isIntersecting; })) {
+          observer.disconnect();
+          load();
+        }
+      }, { rootMargin: "320px 0px" });
+      observer.observe(downloadSection);
+    } else {
+      load();
+    }
+  }
+})();
 </script>
 
 </body>
