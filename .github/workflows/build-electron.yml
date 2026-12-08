@@ -27,6 +27,7 @@ on:
       - 'release-2.0.25'
       - 'feat/account-terms-password-2.0.26'
       - 'release-2.0.27'
+      - 'release-2.0.28'
     tags:
       - 'v*'
 
