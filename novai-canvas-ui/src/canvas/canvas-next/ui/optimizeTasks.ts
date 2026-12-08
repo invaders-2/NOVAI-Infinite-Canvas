@@ -8,7 +8,7 @@
 import { FALLBACK_TEXT, nodeError } from "../errorText";
 import { genOf, inputsOf } from "../model";
 import { relinkMentions } from "../mentions";
-import { buildOptimizeMessages, canOptimize, cleanOptimized, optimizeContext, pickOptimizerModel, unmaskRefs } from "../promptOptimize";
+import { buildOptimizeMessages, canOptimize, cleanOptimized, isVisionUnsupportedError, optimizeContext, pickOptimizerModel, unmaskRefs } from "../promptOptimize";
 import type { CanvasStore } from "../store";
 
 export type OptimizeApply = (text: string) => void;
@@ -70,11 +70,14 @@ export function startOptimize(store: CanvasStore, nodeId: string, opts: StartOpt
   const ctx = optimizeContext(store, live);
   if (!canOptimize(ctx)) { store.toast("先写一点提示词，或给节点连上输入"); return; }
   const needVision = !!ctx.own?.image || ctx.upstream.some((s) => s.image);
-  // 设置里单独选过的「优化提示词模型」优先；没设置时和原来一样用文本默认模型
-  const preferId = store.optimizeModel()?.id || store.defaultModel("text")?.id;
+  // 只有用户显式选过优化模型 / 文本默认模型时才传 preferId：defaultModel("text") 在没设置时
+  // 也会返回列表第一个，传进去会把「需要看图时优先挑能看图的模型」压掉。
+  const storedDefault = store.defaultModelId("text");
+  const preferId = store.optimizeModel()?.id
+    || (storedDefault && store.modelsOf("text").some((m) => m.id === storedDefault) ? storedDefault : undefined);
   const tm = pickOptimizerModel(store.state.models, ctx, needVision, preferId);
   if (!tm) { store.toast("还没有可用的文本模型，请在 设置 › 模型 里添加"); return; }
-  const { messages, images } = buildOptimizeMessages(ctx, !!tm.vision);
+  const visionImages = needVision && tm.vision !== false ? buildOptimizeMessages(ctx, true).images : [];
   // 兜底：模型万一没保住占位符而是写回了「@标题」，再按标题换回记号（本节点也一起给）
   const ups = [...inputsOf(store.state.doc, nodeId).map((x) => x.node), live];
   const relink = (t: string, appendMissing: boolean) => {
@@ -96,19 +99,39 @@ export function startOptimize(store: CanvasStore, nodeId: string, opts: StartOpt
     task.apply?.(text);
   };
 
+  // 模型强度只属于节点所选的那个模型：改写用的模型和它一致时才带（别把 A 模型的档位塞给 B）
+  const nodeThink = String((genOf(live).params as { think?: string }).think || "");
+  const thinkLevel = tm.id === store.modelOf(live)?.id ? nodeThink : "";
+  const send = (withVision: boolean) => {
+    const { messages, images } = buildOptimizeMessages(ctx, withVision);
+    return store.backend.chat({ canvasId: store.state.canvasId, configId: tm.id, thinkLevel: thinkLevel || undefined, messages, images },
+      (full) => stream(relink(full, false).text), controller.signal);
+  };
+
   void (async () => {
     try {
-      // 模型强度只属于节点所选的那个模型：改写用的模型和它一致时才带（别把 A 模型的档位塞给 B）
-      const nodeThink = String((genOf(live).params as { think?: string }).think || "");
-      const thinkLevel = tm.id === store.modelOf(live)?.id ? nodeThink : "";
-      const out = await store.backend.chat({ canvasId: store.state.canvasId, configId: tm.id, thinkLevel: thinkLevel || undefined, messages, images },
-        (full) => stream(relink(full, false).text), controller.signal);
+      let out: string;
+      let visionRefused = false;
+      if (visionImages.length > 0) {
+        try {
+          out = await send(true);
+        } catch (e) {
+          // 只有上游明确拒图才退回纯文字重试；取消、网络、限流、余额问题照原样报错
+          if (controller.signal.aborted || !isVisionUnsupportedError(e)) throw e;
+          task.draft = task.before; task.apply?.(task.before);
+          out = await send(false);
+          visionRefused = true;
+        }
+      } else {
+        out = await send(false);
+      }
       if (controller.signal.aborted) throw new Error("STOPPED");
       const { text, missing } = relink(out, true); if (!text) throw new Error("EMPTY");
       if (!store.node(nodeId)) return;
       store.patchGen(nodeId, { prompt: text }, { history: true });
       task.draft = text; task.apply?.(text);
-      store.toast(`已用 ${esc(tm.name)} 优化提示词${needVision && !tm.vision ? "（该模型看不了图，只参考了文字）" : ""}${missing.length ? `（${missing.length} 个引用模型没保住，已补回末尾）` : ""}${opts.undoHint ? `，${opts.undoHint} 可撤销` : ""}`, 3600);
+      const visionNote = visionRefused ? "（该模型不支持图片输入，已改按文字优化）" : "";
+      store.toast(`已用 ${esc(tm.name)} 优化提示词${visionNote}${missing.length ? `（${missing.length} 个引用模型没保住，已补回末尾）` : ""}${opts.undoHint ? `，${opts.undoHint} 可撤销` : ""}`, 3600);
     } catch (e) {
       if (controller.signal.aborted) {
         // 节点没了（删除 / 撤销）就安静收尾：没有提示词可恢复，也不该说「已停止」

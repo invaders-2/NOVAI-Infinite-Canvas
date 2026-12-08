@@ -104,6 +104,15 @@ type Listener = () => void;
 const DEFAULT_MODEL_KEY = (canvasId: string, kind: GenKind) => "novai:canvas:model:" + canvasId + ":" + kind;
 /** 「优化提示词」的模型是全画布共用的一套文本模型，不跟 canvasId 走 */
 const OPTIMIZE_MODEL_KEY = "novai:canvas:optimize-model";
+/** 设置 → 常规 →「提示词优化」的历史存储（{provider, model}）：和画布的 optimize-model 双向同步 */
+const PROMPT_OPTIMIZE_KEY = "novai_prompt_optimize";
+
+/** provider::model → 设置页存的 {provider, model}；不是完整 id 时返回 null */
+function splitOptimizeModelId(id: string): { provider: string; model: string } | null {
+  const at = id.indexOf("::");
+  if (at <= 0 || at + 2 >= id.length) return null;
+  return { provider: id.slice(0, at), model: id.slice(at + 2) };
+}
 
 /**
  * 空状态节点（还没有结果）的宽高跟着面板里选的比例走，改比例就立刻摆正，不用等生成。
@@ -497,11 +506,30 @@ export class CanvasStore {
    * 失效 id 不在这里删：模型可能只是暂时没加载，删掉会让用户的显式选择无声丢失，交给设置页重选。
    */
   optimizeModel(): ModelSpec | undefined {
-    const id = readMigratedKey(OPTIMIZE_MODEL_KEY) || "";
-    return id ? this.modelsOf("text").find((m) => m.id === id) : undefined;
+    const list = this.modelsOf("text");
+    const stored = readMigratedKey(OPTIMIZE_MODEL_KEY) || "";
+    if (stored) return list.find((m) => m.id === stored);
+    // 设置页只写 novai_prompt_optimize：没有画布键时按 provider::model 匹配，避免两处设置断链
+    try {
+      const saved = JSON.parse(localStorage.getItem(PROMPT_OPTIMIZE_KEY) || "{}") as { provider?: unknown; model?: unknown };
+      const provider = String(saved?.provider || "");
+      const model = String(saved?.model || "");
+      if (!provider || !model) return undefined;
+      return list.find((m) => m.id === provider + "::" + model);
+    } catch { return undefined; }
   }
   rememberOptimizeModel(id: string) {
     try { if (id) localStorage.setItem(OPTIMIZE_MODEL_KEY, id); else removeMigratedKey(OPTIMIZE_MODEL_KEY); } catch { /* 忽略 */ }
+    // 设置页读的是 novai_prompt_optimize：这里同步写一份，改画布不会把设置页显示改回去
+    try {
+      if (id) {
+        const parts = splitOptimizeModelId(id);
+        if (parts) localStorage.setItem(PROMPT_OPTIMIZE_KEY, JSON.stringify(parts));
+        else localStorage.removeItem(PROMPT_OPTIMIZE_KEY);
+      } else {
+        localStorage.setItem(PROMPT_OPTIMIZE_KEY, JSON.stringify({ provider: "", model: "" }));
+      }
+    } catch { /* 忽略 */ }
   }
   /**
    * 节点自己的模型：只认 params.model 里写死的 id，不再回落到「按类型记住的默认模型」。

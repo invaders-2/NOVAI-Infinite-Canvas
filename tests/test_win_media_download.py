@@ -11,7 +11,9 @@
   3) save_remote_audio_to_output 复用 media_download_client() 流式分块写 .part 再改名，
      正确识别 audio/x-wav / audio/mpeg / audio/mp4，且不留下临时文件；
   4) 音频拒绝 text/html / application/json 与网络异常时抛 HTTPException(502)（与基线契约一致），
-     且 .part 临时文件不留残留。
+     且 .part 临时文件不留残留；
+  5) 两段式流式打包下载：prepare 落临时 zip（ZIP_STORED）并回 token，download-file 流它、响应后删包；
+     过期 token / 跨账号 token 一律 404，全部条目失败给可读原因且不留残留。
 
 跑法：
     python3 -m pytest tests/test_win_media_download.py -q
@@ -23,7 +25,11 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
+import urllib.parse
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,7 +43,10 @@ os.environ.pop("NOVAI_AUTH_ENABLED", None)
 os.environ.pop("NOVAI_AUTH_DISABLED", None)
 
 import main  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
 from server import net_proxy  # noqa: E402
+from server.routes import assets  # noqa: E402
 
 
 def tearDownModule():
@@ -269,6 +278,192 @@ class AudioStreamingDownloadTest(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 502)
         added = set(os.listdir(_output_dir())) - before
         self.assertFalse([name for name in added if name.endswith(".part")], added)
+
+
+# ---------------------------------------------------------------------------
+# 5) 两段式流式打包下载（prepare -> download-file）
+# ---------------------------------------------------------------------------
+def _write_output_media(name, body):
+    folder, _subdir = main.output_storage("output")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name), "wb") as handle:
+        handle.write(body)
+    return "/output/" + name
+
+
+def _client():
+    return TestClient(main.app)
+
+
+class CanvasDownloadPrepareTest(unittest.TestCase):
+    def test_local_items_and_token_download(self):
+        image_url = _write_output_media("NOVAI-下载图.png", b"\x89PNG-test-bytes")
+        video_url = _write_output_media("NOVAI-下载片段.mp4", b"\x00\x00\x00\x18ftypmp42")
+        audio_url = _write_output_media("NOVAI-配音.mp3", b"ID3\x04test")
+        client = _client()
+        response = client.post("/api/canvas-assets/download-prepare", json={
+            "filename": "NOVAI-打包-20261208",
+            "items": [
+                {"url": image_url, "name": "图片.png", "kind": "image"},
+                {"url": video_url, "kind": "video"},
+                {"url": audio_url, "name": "配音.mp3", "kind": "audio"},
+                {"text": "这是说明文本", "name": "说明"},
+            ],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["count"], 4)
+        self.assertEqual(payload["failed"], [])
+        self.assertEqual(payload["filename"], "NOVAI-打包-20261208.zip")
+        self.assertTrue(payload["download_url"].startswith("/api/canvas-assets/download-file/"))
+        token = payload["token"]
+        zip_path = assets._DOWNLOAD_PACKAGES[token]["path"]
+        self.assertTrue(os.path.isfile(zip_path))
+
+        download = client.get(payload["download_url"])
+        self.assertEqual(download.status_code, 200, download.text)
+        self.assertEqual(download.headers["content-type"], "application/zip")
+        disposition = download.headers["content-disposition"]
+        self.assertIn("attachment", disposition)
+        self.assertIn(urllib.parse.quote("NOVAI-打包-20261208.zip"), disposition)
+        with zipfile.ZipFile(BytesIO(download.content)) as bundle:
+            self.assertEqual(
+                sorted(bundle.namelist()),
+                sorted(["图片.png", "NOVAI-下载片段.mp4", "配音.mp3", "说明.md"]),
+            )
+            for info in bundle.infolist():
+                self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(bundle.read("图片.png"), b"\x89PNG-test-bytes")
+            self.assertEqual(bundle.read("说明.md").decode("utf-8"), "这是说明文本")
+        self.assertNotIn(token, assets._DOWNLOAD_PACKAGES)
+        self.assertFalse(os.path.exists(zip_path), "响应结束后临时 zip 必须删掉")
+        self.assertFalse(os.path.isdir(os.path.dirname(zip_path)), "包的临时目录也要一起收掉")
+
+    def test_expired_token_is_rejected(self):
+        client = _client()
+        response = client.post("/api/canvas-assets/download-prepare",
+                               json={"items": [{"text": "过期内容", "name": "过期"}]})
+        self.assertEqual(response.status_code, 200, response.text)
+        token = response.json()["token"]
+        with assets._DOWNLOAD_LOCK:
+            assets._DOWNLOAD_PACKAGES[token]["expires_at"] = time.time() - 1
+        download = client.get(f"/api/canvas-assets/download-file/{token}")
+        self.assertEqual(download.status_code, 404)
+        self.assertNotIn(token, assets._DOWNLOAD_PACKAGES)
+
+    def test_token_belongs_to_owner(self):
+        client = _client()
+        with patch.object(assets, "_owner_id", return_value=1):
+            response = client.post("/api/canvas-assets/download-prepare",
+                                   json={"items": [{"text": "别人的包", "name": "私有"}]})
+        self.assertEqual(response.status_code, 200, response.text)
+        token = response.json()["token"]
+        with patch.object(assets, "_owner_id", return_value=2):
+            download = client.get(f"/api/canvas-assets/download-file/{token}")
+        self.assertEqual(download.status_code, 404)
+        self.assertIn(token, assets._DOWNLOAD_PACKAGES, "别人的 token 不能被这次请求销毁")
+        with patch.object(assets, "_owner_id", return_value=1):
+            own = client.get(f"/api/canvas-assets/download-file/{token}")
+        self.assertEqual(own.status_code, 200, own.text)
+        self.assertNotIn(token, assets._DOWNLOAD_PACKAGES)
+
+    def test_all_items_failed_reports_reason_and_leaves_nothing(self):
+        client = _client()
+        base_dir = tempfile.mkdtemp(prefix="novai-download-test-", dir=_TMP_DATA)
+        self.addCleanup(shutil.rmtree, base_dir, True)
+        with patch.object(assets, "_download_temp_dir",
+                          lambda: tempfile.mkdtemp(prefix="novai-download-", dir=base_dir)):
+            response = client.post("/api/canvas-assets/download-prepare", json={
+                "items": [
+                    {"url": "/output/NOVAI-不存在-1.png", "name": "不存在.png"},
+                    {"url": "/assets/output/NOVAI-不存在-2.mp4", "name": "也不存在.mp4"},
+                ],
+            })
+        self.assertEqual(response.status_code, 404, response.text)
+        detail = response.json()["detail"]
+        self.assertIn("没有可下载的文件", detail)
+        self.assertIn("不存在.png", detail)
+        self.assertEqual(assets._DOWNLOAD_PACKAGES, {})
+        self.assertEqual(os.listdir(base_dir), [], "失败时不能留下临时包")
+
+
+class _FakeDownloadStreamResponse:
+    """只实现流式接口：远程条目一旦回退成整段读取就会 AttributeError。"""
+
+    def __init__(self, owner, body, content_type):
+        self._owner = owner
+        self._body = body
+        self.headers = {"content-type": content_type}
+
+    def raise_for_status(self):
+        return None
+
+    async def aiter_bytes(self, chunk_size=None):
+        self._owner.chunk_sizes.append(chunk_size)
+        size = int(chunk_size or 64 * 1024)
+        for start in range(0, len(self._body), size):
+            yield self._body[start:start + size]
+
+
+class _FakeDownloadStreamCtx:
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _FakeDownloadClient:
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+        self.chunk_sizes = []
+        self.closed = False
+
+    def stream(self, method, url, headers=None):
+        self.calls.append({"method": method, "url": url})
+        body, content_type = self.routes[url]
+        return _FakeDownloadStreamCtx(_FakeDownloadStreamResponse(self, body, content_type))
+
+    async def aclose(self):
+        self.closed = True
+
+
+class RemoteDownloadPackageTest(unittest.TestCase):
+    def test_remote_media_enters_zip_and_html_fails_alone(self):
+        image = b"\x89PNG\r\n\x1a\n" + b"\x01" * (300 * 1024)
+        routes = {
+            "http://media.test/NOVAI-remote.png": (image, "image/png"),
+            "http://media.test/NOVAI-expired.html": (b"<html>expired</html>", "text/html"),
+        }
+        fake = _FakeDownloadClient(routes)
+        client = _client()
+        with patch.object(assets, "_download_client", lambda: fake):
+            response = client.post("/api/canvas-assets/download-prepare", json={
+                "items": [
+                    {"url": "http://media.test/NOVAI-remote.png", "name": "远程图片.png"},
+                    {"url": "http://media.test/NOVAI-expired.html", "name": "过期链接.png"},
+                    {"text": "文本条目", "name": "备注"},
+                ],
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["count"], 2)
+        self.assertEqual([item["name"] for item in payload["failed"]], ["过期链接.png"])
+        self.assertIn("不是媒体文件", payload["failed"][0]["error"])
+        self.assertEqual(fake.chunk_sizes, [assets._DOWNLOAD_CHUNK_BYTES])
+        self.assertEqual(fake.calls[0]["method"], "GET")
+        self.assertTrue(fake.closed)
+        download = client.get(payload["download_url"])
+        self.assertEqual(download.status_code, 200, download.text)
+        with zipfile.ZipFile(BytesIO(download.content)) as bundle:
+            self.assertEqual(sorted(bundle.namelist()), ["备注.md", "远程图片.png"])
+            self.assertEqual(bundle.read("远程图片.png"), image)
+        self.assertNotIn(payload["token"], assets._DOWNLOAD_PACKAGES)
 
 
 if __name__ == "__main__":

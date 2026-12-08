@@ -88,6 +88,38 @@ export function unmaskRefs(text: string, mask: RefMask, opts: { appendMissing?: 
   return { text: out, missing: missing.filter(Boolean) };
 }
 
+/**
+ * 上游明确说「不支持图片 / 视觉 / 多模态输入」时才为真。
+ * 超时、401/402、429、5xx、用户取消都不是能力问题，不能误判成「看不了图」。
+ */
+export function isVisionUnsupportedError(error: unknown): boolean {
+  const parts: string[] = [];
+  const push = (value: unknown) => {
+    if (typeof value === "string" && value.trim()) parts.push(value);
+    else if (typeof value === "number") parts.push(String(value));
+  };
+  if (error instanceof Error) push(error.message);
+  if (error && typeof error === "object") {
+    const row = error as Record<string, unknown>;
+    for (const key of ["message", "detail", "err", "error", "errCode", "code", "reason", "body"]) push(row[key]);
+  } else {
+    push(error);
+  }
+  const text = parts.join("\n");
+  if (!text) return false;
+  return [
+    /does not support image/i,
+    /not support(?:ed|s)?[\s\S]{0,60}?(?:image|vision|multimodal)/i,
+    /unsupported[\s\S]{0,60}?(?:image|vision|content.?type)/i,
+    /image_url[\s\S]{0,60}?(?:not support|invalid|unsupported)/i,
+    /cannot (?:read|process|view) (?:the )?image/i,
+    /model is not multimodal/i,
+    /(?:vision|image)[\s\S]{0,40}?not (?:supported|available|enabled)/i,
+    /不支持(?:图片|图像|视觉|多模态)/,
+    /看不了图/,
+  ].some((re) => re.test(text));
+}
+
 export type OptimizeSource = { title: string; kind: string; role?: string; text?: string; image?: string };
 export type OptimizeContext = {
   kind: GenKind;

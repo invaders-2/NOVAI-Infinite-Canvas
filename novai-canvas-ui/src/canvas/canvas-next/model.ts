@@ -767,9 +767,9 @@ export function specFor(row: { configId: string; label: string; vendor?: string;
     ...(row.local ? { local: true } : {}),
     ...(thinkLevels.length ? { think: thinkLevels } : {}),
     specSource,
-    // 能读图：能力表（row.vision）是后端声明的，不是名字猜的；联网：规格里有才算，没规格才按名字猜
+    // 能读图：只有能力表显式标 false 才禁用，文本模型默认按可读图处理（新模型不该被名字白名单误伤）；联网：规格里有才算，没规格才按名字猜
     ...(row.kind === "text" ? {
-      vision: row.vision ?? (hasSpec ? false : /vl|vision|gemini|gpt-4o|gpt-5|claude|qwen.*vl/i.test(row.label)),
+      vision: row.vision !== false,
       search: typeof prov.search === "boolean" ? prov.search : !hasSpec && (row.search ?? /gemini|search|联网/i.test(row.label)),
     } : {}),
   };

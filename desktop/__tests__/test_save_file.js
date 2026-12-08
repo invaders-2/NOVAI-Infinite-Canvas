@@ -13,12 +13,13 @@
 
 const assert = require('assert');
 const os = require('os');
+const path = require('path');
 
 // 让 main.js 只导出纯函数，不走 Electron 生命周期（见 main.js 里的同名开关）。
 process.env.NOVAI_MAIN_LIB_ONLY = '1';
 const {
     saveDialogFilters, correctSavedFilePath, sanitizeDownloadFilename,
-    resolveSafeDownloadPath, isLocalDownloadUrl, isDirWritable,
+    resolveSafeDownloadPath, buildSaveDialogDefaultPath, isLocalDownloadUrl, isDirWritable,
 } = require('../main.js');
 
 const ALL_FILES = { name: '全部文件', extensions: ['*'] };
@@ -59,6 +60,20 @@ check('图片：第一项是「图片」，png 排首位', () => {
     const filters = saveDialogFilters('b.png', 'data:image/png;base64,AAA');
     assert.strictEqual(filters[0].name, '图片');
     assert.deepStrictEqual(filters[0].extensions, ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
+});
+
+check('压缩包：zip 文件名第一项是「压缩包」，扩展名含 zip', () => {
+    const filters = saveDialogFilters('NOVAI-20261208-150000.zip', 'application/zip');
+    assert.strictEqual(filters[0].name, '压缩包');
+    assert.ok(filters[0].extensions.indexOf('zip') >= 0);
+    assert.deepStrictEqual(filters[1], ALL_FILES);
+});
+
+check('文档：md 文件名第一项是「文档」，text/markdown 也认', () => {
+    const filters = saveDialogFilters('NOVAI-notes.md', 'text/markdown');
+    assert.strictEqual(filters[0].name, '文档');
+    assert.ok(filters[0].extensions.indexOf('md') >= 0);
+    assert.strictEqual(saveDialogFilters('a.txt', 'text/plain')[0].name, '文档');
 });
 
 check('其它类型只给「全部文件」', () => {
@@ -154,6 +169,28 @@ check('空名字回退默认名', () => {
     assert.strictEqual(sanitizeDownloadFilename(null, 'fallback.png'), 'fallback.png');
 });
 
+console.log('[save-file] buildSaveDialogDefaultPath');
+
+check('上次保存目录可写时优先用它', () => {
+    assert.strictEqual(
+        buildSaveDialogDefaultPath('/last', 'a.mp4', '/downloads', (dir) => dir === '/last'),
+        path.join('/last', 'a.mp4')
+    );
+});
+
+check('上次保存目录不可写时回落到系统下载目录', () => {
+    assert.strictEqual(
+        buildSaveDialogDefaultPath('/last', 'a.mp4', '/downloads', (dir) => dir === '/downloads'),
+        path.join('/downloads', 'a.mp4')
+    );
+});
+
+check('两个目录都不可用时只返回安全文件名', () => {
+    assert.strictEqual(buildSaveDialogDefaultPath('/last', 'a.mp4', '/downloads', () => false), 'a.mp4');
+    assert.strictEqual(buildSaveDialogDefaultPath('', 'a.mp4', '', () => true), 'a.mp4');
+    assert.strictEqual(buildSaveDialogDefaultPath('', 'a.mp4', '/downloads', (dir) => dir === '/downloads'), path.join('/downloads', 'a.mp4'));
+});
+
 console.log('[save-file] resolveSafeDownloadPath');
 
 check('重名自动 (1) / (2)，扩展名保留在最后', () => {
@@ -182,6 +219,20 @@ check('本机 /api/download-output 与 /api/backup/download/ 算本机下载', (
     assert.strictEqual(isLocalDownloadUrl('http://127.0.0.1:3000/api/download-output?url=x', 'http://127.0.0.1:3000'), true);
     assert.strictEqual(isLocalDownloadUrl('http://localhost:3000/api/download-output?url=x', ''), true);
     assert.strictEqual(isLocalDownloadUrl('http://localhost:3000/api/backup/download/a.zip', 'http://127.0.0.1:3000'), true);
+});
+
+check('画布素材下载文件（带 token）算本机下载', () => {
+    assert.strictEqual(
+        isLocalDownloadUrl('http://127.0.0.1:3000/api/canvas-assets/download-file/abc', 'http://127.0.0.1:3000'),
+        true
+    );
+});
+
+check('外链拼同一个路径不算本机下载（token 不能带 Cookie 外发）', () => {
+    assert.strictEqual(
+        isLocalDownloadUrl('https://evil.example.com/api/canvas-assets/download-file/abc', 'http://127.0.0.1:3000'),
+        false
+    );
 });
 
 check('外链 / 别的路径 / 非法值都不算本机下载', () => {

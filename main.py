@@ -46,6 +46,7 @@ import zipfile
 import mimetypes
 import tempfile
 import math
+import ipaddress
 import shlex
 import functools
 import html
@@ -21394,7 +21395,28 @@ def view_image(filename: str, type: str = "input", subfolder: str = ""):
                 return FileResponse(local_path, media_type=content_type_for_path(local_path))
     raise HTTPException(status_code=404, detail="Image not found on any available backend")
 
-@app.get("/api/download-output")
+# 用户要的就是文本（name 带这些后缀 / inline=true）时，上游回 text/html、application/json 是正常内容
+_DOWNLOAD_TEXT_SUFFIXES = frozenset({".txt", ".md", ".json", ".csv", ".html", ".htm", ".xml", ".log"})
+
+def download_output_proxy(url: str) -> Optional[str]:
+    """远程素材下载该走的代理：跟随「使用系统代理」开关，但本机 / 局域网地址必须直连。
+    显式探测系统代理，是因为 macOS 的代理只写在 scutil 里，环境变量里读不到。"""
+    try:
+        host = (urllib.parse.urlsplit(str(url or "")).hostname or "").strip().lower().strip("[]")
+    except ValueError:
+        return None
+    if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local"):
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and (address.is_private or address.is_loopback or address.is_link_local):
+        return None
+    return provider_proxy_url(None)
+
+# HEAD 由 api_route 一并声明：FileResponse 对 HEAD 只发头，远程分支自己处理（见下）
+@app.api_route("/api/download-output", methods=["GET", "HEAD"])
 def download_output(request: Request, url: str, name: str = "", inline: bool = False):
     url = rewrite_runninghub_file_url(url)
     path = output_file_from_url(url)
@@ -21402,11 +21424,17 @@ def download_output(request: Request, url: str, name: str = "", inline: bool = F
         path = local_media_file_by_basename(filename_from_media_url(url, ""))
     if path:
         filename = sanitize_export_filename(os.path.basename(name) if name else os.path.basename(path), os.path.basename(path))
+        if name and not os.path.splitext(filename)[1]:
+            # 前端给的展示名常常没有后缀（NOVAI-20261208-150000），不补真实后缀会被系统当成未知文件
+            real_ext = os.path.splitext(path)[1]
+            if real_ext:
+                filename = filename + real_ext
         return FileResponse(path, media_type=content_type_for_path(path), filename=None if inline else filename)
     # 远程文件：流式代理，绝不把整段视频/大文件读进内存（否则多个视频同时代理会撑爆内存、拖垮单进程服务）。
     parsed = urllib.parse.urlparse(str(url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(status_code=400, detail="无效的下载地址")
+    proxy_url = download_output_proxy(url)
     try:
         upstream_headers = {"User-Agent": "ComfyUI-API-Modelscope/1.0"}
         range_header = request.headers.get("range")
@@ -21415,6 +21443,9 @@ def download_output(request: Request, url: str, name: str = "", inline: bool = F
         upstream = _NO_PROXY_SESSION.get(
             url, stream=True, timeout=(10, 60),
             headers=upstream_headers,
+            # 代理地址显式传入：requests 自己读不到 macOS 的系统代理；不给代理时也要写 None，
+            # 免得环境变量里的 HTTP(S)_PROXY 偷偷把内网地址也代理掉（会连不上 NAS / 本机端口）
+            proxies={"http": proxy_url, "https": proxy_url} if proxy_url else {"http": None, "https": None},
         )
         upstream.raise_for_status()
     except requests.RequestException as exc:
@@ -21422,6 +21453,14 @@ def download_output(request: Request, url: str, name: str = "", inline: bool = F
     content_type = upstream.headers.get("content-type") or "application/octet-stream"
     fallback = filename_from_media_url(url, "download.bin")
     filename = sanitize_export_filename(os.path.basename(name) if name else fallback, fallback)
+    upstream_type = str(content_type).split(";", 1)[0].strip().lower()
+    if (upstream_type in ("text/html", "application/json") and not inline
+            and os.path.splitext(filename)[1].lower() not in _DOWNLOAD_TEXT_SUFFIXES):
+        # 过期 / 防盗链 / 登录页都是 200 + 一页 HTML：当成媒体下发，客户端只会拿到打不开的“视频”
+        upstream.close()
+        raise HTTPException(status_code=502, detail=(
+            f"远程返回的不是媒体文件（{upstream_type}），可能是链接已过期、需要登录或被防盗链拦截；"
+            "请重新生成或直接打开原链接确认"))
     disposition = "inline" if inline else "attachment"
     headers = {"Content-Disposition": f"{disposition}; filename*=UTF-8''{urllib.parse.quote(filename)}"}
     content_length = upstream.headers.get("content-length")
@@ -21431,6 +21470,12 @@ def download_output(request: Request, url: str, name: str = "", inline: bool = F
         value = upstream.headers.get(key)
         if value:
             headers["-".join(part.capitalize() for part in key.split("-"))] = value
+
+    if request.method == "HEAD":
+        # 只探测大小/类型：拿到上游头就断开，不能为了一次 HEAD 把整段视频拉下来
+        status_code = upstream.status_code
+        upstream.close()
+        return Response(status_code=status_code, media_type=content_type, headers=headers)
 
     def stream_remote():
         try:

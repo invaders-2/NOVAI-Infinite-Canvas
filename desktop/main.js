@@ -24,6 +24,8 @@ const SAVE_FILE_KINDS = [
   { name: '视频', mime: 'video/', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi'] },
   { name: '音频', mime: 'audio/', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] },
   { name: '图片', mime: 'image/', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
+  { name: '压缩包', mime: 'application/zip', extensions: ['zip'] },
+  { name: '文档', mime: 'text/', extensions: ['md', 'txt', 'json'] },
 ];
 const DOWNLOAD_MAX_BASENAME = 120;
 // 跨版本启动清一次 HTTP 磁盘缓存（只清 HTTP 缓存；cookies / localStorage / 登录态绝不碰）
@@ -44,6 +46,7 @@ if (process.env.NOVAI_MAIN_LIB_ONLY === '1') {
     sanitizeDownloadFilename,
     resolveSafeDownloadPath,
     isDirWritable,
+    buildSaveDialogDefaultPath,
     isLocalDownloadUrl,
     shouldClearHttpCache,
     clearHttpCacheIfVersionChanged,
@@ -1124,11 +1127,15 @@ const IFRAME_SHIM = `(function(){
     var p = pending[e.data.seq];
     if (p) { delete pending[e.data.seq]; p.resolve(e.data.result); }
   });
-  // 被动事件通道：main preload 广播 { type:'novai:source-*', payload }，
-  // 这里转成 document 上的 CustomEvent，画布页可 document.addEventListener(type) 监听。
+  // 被动事件通道：main preload 把主进程事件广播成 { type:'novai:*', payload }，
+  // 这里转成 document / window 上的 CustomEvent，画布页可 addEventListener(type) 监听。
+  // 下载结果和自定义协议也要进 iframe，否则画布里的链接下载完收不到回调。
   window.addEventListener('message', function(e){
-    if (!e.data || typeof e.data.type !== 'string' || e.data.type.indexOf('novai:source-') !== 0) return;
-    try { document.dispatchEvent(new CustomEvent(e.data.type, { detail: e.data.payload })); } catch(_) {}
+    if (!e.data || typeof e.data.type !== 'string') return;
+    var type = e.data.type;
+    if (type.indexOf('novai:source-') !== 0 && type !== 'novai:download-done' && type !== 'novai:deep-link') return;
+    try { document.dispatchEvent(new CustomEvent(type, { detail: e.data.payload })); } catch(_) {}
+    try { window.dispatchEvent(new CustomEvent(type, { detail: e.data.payload })); } catch(_) {}
   });
   function call(method, payload) {
     return new Promise(function(resolve){
@@ -3213,6 +3220,49 @@ function isDirWritable(dir) {
   }
 }
 
+// 上次成功保存的目录：下次「另存为」默认打开这里，用户不用每次重新翻目录。
+// 只是体验记忆，写在 userData 下，不进设置页、也不进备份。
+const LAST_DOWNLOAD_DIR_FILE = 'last-download-dir.txt';
+
+function lastDownloadDirFile() {
+  try { return path.join(app.getPath('userData'), LAST_DOWNLOAD_DIR_FILE); } catch (_) { return ''; }
+}
+
+function readLastDownloadDir() {
+  const file = lastDownloadDirFile();
+  if (!file) return '';
+  try {
+    return String(fs.readFileSync(file, 'utf8') || '').trim();
+  } catch (_) {
+    return '';
+  }
+}
+
+function writeLastDownloadDir(dir) {
+  const file = lastDownloadDirFile();
+  const folder = String(dir || '').trim();
+  if (!file || !folder) return;
+  try { fs.writeFileSync(file, folder); } catch (_) {}
+}
+
+function safeDownloadsDir() {
+  try { return app.getPath('downloads') || ''; } catch (_) { return ''; }
+}
+
+// 「另存为」默认路径：上次保存目录 → 系统下载目录 → 只有文件名（目录交给系统定）
+function buildSaveDialogDefaultPath(preferredDir, safeName, fallbackDir, isWritableFn) {
+  const writable = typeof isWritableFn === 'function' ? isWritableFn : isDirWritable;
+  const candidates = [preferredDir, fallbackDir];
+  for (let index = 0; index < candidates.length; index += 1) {
+    const folder = String(candidates[index] || '');
+    if (!folder) continue;
+    try {
+      if (writable(folder)) return path.join(folder, safeName);
+    } catch (_) {}
+  }
+  return safeName;
+}
+
 function isLoopbackHost(host) {
   const value = String(host || '').toLowerCase();
   return value === '127.0.0.1' || value === 'localhost' || value === '::1' || value === '[::1]';
@@ -3232,7 +3282,8 @@ function isAppDownloadPath(pathname) {
   const target = String(pathname || '');
   return target === '/api/download-output'
     || target.startsWith('/api/download-output/')
-    || target.startsWith('/api/backup/download/');
+    || target.startsWith('/api/backup/download/')
+    || target.startsWith('/api/canvas-assets/download-file/');
 }
 
 // 本机下载链接（127.0.0.1 / localhost 的 /api/download-output 与 /api/backup/download/）：
@@ -3249,45 +3300,33 @@ function isLocalDownloadUrl(targetUrl, appOrigin) {
 // ---------- 原生下载接管（will-download 全局只注册一次） ----------
 let downloadHandlerInstalled = false;
 
-function downloadTargetPath(safeName) {
-  try {
-    const downloadsDir = app.getPath('downloads');
-    if (downloadsDir && isDirWritable(downloadsDir)) {
-      return resolveSafeDownloadPath(downloadsDir, safeName);
-    }
-    clog('download', '系统下载目录不可写，改为弹「另存为」: ' + String(downloadsDir || '(空)'));
-  } catch (err) {
-    clog('download', '读取系统下载目录失败，改为弹「另存为」: ' + ((err && err.message) || err));
-  }
-  return '';
-}
-
 function installDownloadHandler() {
   if (downloadHandlerInstalled) return;
   downloadHandlerInstalled = true;
   session.defaultSession.on('will-download', (event, item, webContents) => {
     const safeName = sanitizeDownloadFilename(item.getFilename() || 'NOVAI-download');
-    const targetPath = downloadTargetPath(safeName);
-    if (targetPath) {
-      // 默认静默落到系统下载目录，同名自动加 (1)，绝不覆盖已有文件
-      item.setSavePath(targetPath);
-    } else {
-      // 下载目录不可写：交给系统「另存为」，用户手选的路径通常能绕过 Defender 受控文件夹访问
-      item.setSaveDialogOptions({ title: '保存文件', defaultPath: safeName, filters: saveDialogFilters(safeName, '') });
-    }
+    // 每次下载都交给系统「另存为」：路径、覆盖确认、取消都由 macOS / Windows 原生面板决定，
+    // 绝不静默写系统下载目录（2.0.27 就是静默落盘把系统另存为压掉了）。
+    const defaultPath = buildSaveDialogDefaultPath(readLastDownloadDir(), safeName, safeDownloadsDir(), isDirWritable);
+    item.setSaveDialogOptions({ title: '保存文件', defaultPath, filters: saveDialogFilters(safeName, item.getMimeType() || '') });
     item.once('done', (doneEvent, state) => {
       const savePath = item.getSavePath() || '';
       const bytes = Number(item.getReceivedBytes()) || 0;
+      if (state === 'completed' && savePath) writeLastDownloadDir(path.dirname(savePath));
       clog('download', 'state=' + String(state) + ' bytes=' + bytes + ' name=' + safeName
         + ' path=' + (savePath || '(未落盘)'));
-      // 失败（含 interrupted）必须回推渲染进程：以前 a[download] 静默失败，页面还报「已下载」
+      // 成功 / 取消 / 失败（含 interrupted）都回推：页面据此区分「用户取消」与「真失败」
       try {
         const target = webContents && !webContents.isDestroyed()
           ? webContents
           : (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
         if (target && !target.isDestroyed()) {
           target.send('novai:download-done', {
-            ok: state === 'completed', state: state, path: savePath, filename: safeName,
+            ok: state === 'completed',
+            cancelled: state === 'cancelled',
+            state: state,
+            path: savePath,
+            filename: safeName,
           });
         }
       } catch (err) {
@@ -3295,7 +3334,7 @@ function installDownloadHandler() {
       }
     });
   });
-  clog('download', '已注册 will-download 接管（下载目录不可写时弹「另存为」）');
+  clog('download', '已注册 will-download 接管（每次下载弹系统「另存为」，默认落在上次保存目录）');
 }
 
 function registerIpc() {

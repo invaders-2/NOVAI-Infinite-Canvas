@@ -64,13 +64,13 @@ function onPageFocus(e) {
         });
     }
 }
-// 主进程原生下载结束（will-download）：成功不打扰，失败/中断必须出声，否则用户以为已经下载了
+// 主进程原生下载结束（will-download）：成功和用户主动取消都不打扰，只有真失败/中断才出声
 function onDownloadDone(e) {
     const d = e?.detail || {};
-    if (d.ok) return;
+    if (d.ok || d.cancelled || d.state === 'cancelled') return;
     const name = String(d.filename || '').trim() || '文件';
-    const why = d.state === 'interrupted' ? '下载中断' : d.state === 'cancelled' ? '已取消下载' : '下载失败';
-    toast(why + '：' + name + '，请检查下载目录是否可写后重试', { danger: true, icon: 'alert', duration: 6000 });
+    const why = d.state === 'interrupted' ? '下载中断' : '下载失败';
+    toast(why + '：' + name + '，请检查保存位置后重试', { danger: true, icon: 'alert', duration: 6000 });
 }
 function onOpenCloudShare(e) {
     const token = String(e?.detail?.token || '').trim().toLowerCase();

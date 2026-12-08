@@ -7,10 +7,11 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import time
 import urllib.parse
 import uuid
 import zipfile
-from io import BytesIO
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -18,6 +19,7 @@ from PIL import Image
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from server import asset_meta
 from server import net_proxy
@@ -122,6 +124,11 @@ class CanvasAssetDownloadRequest(BaseModel):
     urls: List[str] = []
     items: List[Dict[str, Any]] = []
     filename: str = "canvas-output-images.zip"
+
+
+class CanvasAssetDownloadPrepareRequest(BaseModel):
+    items: List[Dict[str, Any]] = []
+    filename: str = ""
 
 
 class LocalAssetCaptionRequest(BaseModel):
@@ -2397,11 +2404,13 @@ async def check_canvas_assets(payload: CanvasAssetCheckRequest):
 
 @router.post("/canvas-assets/download")
 async def download_canvas_assets(payload: CanvasAssetDownloadRequest):
-    buffer = BytesIO()
+    # 几百 MB 的包不能再整包待在内存里：超过 16MB 自动滚到系统临时文件，读完再按原样一次性回给旧调用方
+    buffer = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
     used_names = set()
     count = 0
     raw_items = payload.items or [{"url": url} for url in payload.urls]
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+    # 图片 / 视频 / 音频本身已经压缩过，再 deflate 只会白烧 CPU 和内存，包也不会小多少
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
         for raw in raw_items[:1000]:
             if isinstance(raw, dict):
                 text = str(raw.get("url") or "").strip()
@@ -2445,14 +2454,270 @@ async def download_canvas_assets(payload: CanvasAssetDownloadRequest):
                 zf.writestr(archive_name, content)
             count += 1
     if count <= 0:
-        raise HTTPException(status_code=404, detail="没有可下载的本地图片")
+        buffer.close()
+        raise HTTPException(status_code=404, detail="没有可下载的文件")
     buffer.seek(0)
+    try:
+        package = buffer.read()
+    finally:
+        buffer.close()
     filename = re.sub(r'[\\/:*?"<>|]+', "_", payload.filename or "canvas-output-images.zip")
     if not filename.lower().endswith(".zip"):
         filename += ".zip"
     encoded = urllib.parse.quote(filename)
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"}
-    return Response(buffer.getvalue(), media_type="application/zip", headers=headers)
+    return Response(package, media_type="application/zip", headers=headers)
+
+
+# --- 两段式流式打包下载：prepare 回 token，download-file 再流这个 zip ---
+# 一次响应里现打包，几百 MB 的视频会把内存和连接一起占死；拆成两段后打包结果落系统临时目录，
+# 打包失败能独立报错，下载阶段只读文件、可断点重试。
+_DOWNLOAD_TTL_SECONDS = 600
+_DOWNLOAD_MAX_ITEMS = 500
+_DOWNLOAD_MAX_REMOTE_BYTES = 200 * 1024 * 1024
+_DOWNLOAD_CHUNK_BYTES = 256 * 1024
+_DOWNLOAD_PACKAGES: Dict[str, Dict[str, Any]] = {}
+_DOWNLOAD_LOCK = threading.Lock()
+
+
+def _download_temp_dir() -> str:
+    """每个包独占一个临时目录：测试可 monkeypatch，线上也不会和系统其它临时文件混在一起。"""
+    return tempfile.mkdtemp(prefix="novai-download-")
+
+
+def _download_drop_package(entry) -> None:
+    """删包文件并收掉它的临时目录；删不掉就当垃圾留在系统临时目录，不能影响响应。"""
+    path = str(entry.get("path") or "") if isinstance(entry, dict) else ""
+    if not path:
+        return
+    folder = os.path.dirname(path)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    try:
+        os.rmdir(folder)
+    except OSError:
+        pass
+
+
+def _download_sweep_expired() -> None:
+    """惰性清理：每次打包顺手收掉过期包，token 注册表不会随进程一直长。"""
+    now = time.time()
+    with _DOWNLOAD_LOCK:
+        expired = [token for token, entry in _DOWNLOAD_PACKAGES.items()
+                   if float(entry.get("expires_at") or 0) <= now]
+        dropped = [_DOWNLOAD_PACKAGES.pop(token) for token in expired]
+    for entry in dropped:
+        _download_drop_package(entry)
+
+
+def _download_drop_token(token: str) -> None:
+    """响应彻底发完才删：FileResponse 还在读这个 zip，提前删会让下载断在半路。"""
+    with _DOWNLOAD_LOCK:
+        entry = _DOWNLOAD_PACKAGES.pop(token, None)
+    _download_drop_package(entry)
+
+
+def _download_unique_name(name: str, used) -> str:
+    stem, ext = os.path.splitext(name)
+    candidate = name
+    index = 2
+    while candidate in used:
+        candidate = f"{stem}-{index}{ext}"
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
+def _download_item_name(entry: Dict[str, Any], fallback: str) -> str:
+    # 先取 basename 再净化：name 里带 ../ 或盘符时不能把条目写到包外
+    name = deps.sanitize_export_filename(os.path.basename(str(entry.get("name") or "").strip()), fallback)
+    return fallback if not name.strip(".") else name
+
+
+def _download_text_entry_name(name: str) -> str:
+    return name if os.path.splitext(name)[1] else f"{name}.md"
+
+
+def _download_client() -> httpx.AsyncClient:
+    """远程条目用的客户端：与素材导入同一份代理口径；测试直接 monkeypatch 这里替掉整个网络。"""
+    return httpx.AsyncClient(
+        http2=False,
+        verify=deps._SSL_CONTEXT,
+        follow_redirects=True,
+        timeout=httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0),
+        headers={"User-Agent": "NOVAI-Download-Packager/1.0"},
+        **_media_client_proxy(),
+    )
+
+
+async def _download_remote_to_file(client, url: str, chunk_path: str) -> None:
+    """远程条目流式落到临时分块文件：单条 200MB 封顶，别让一条坏链接把磁盘写满。"""
+    total = 0
+    headers = {"Accept": "image/*,video/*,audio/*,*/*;q=0.5"}
+    async with client.stream("GET", url, headers=headers) as response:
+        response.raise_for_status()
+        content_type = str(response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if content_type in ("text/html", "application/json"):
+            # 过期 / 防盗链的地址会以 200 回一页 HTML，当成素材存进去只会得到一个打不开的文件
+            raise RuntimeError(f"上游返回的不是媒体文件（{content_type}）")
+        with open(chunk_path, "wb") as handle:
+            async for chunk in response.aiter_bytes(_DOWNLOAD_CHUNK_BYTES):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > _DOWNLOAD_MAX_REMOTE_BYTES:
+                    raise RuntimeError("超过单条 200MB 上限")
+                handle.write(chunk)
+    if total <= 0:
+        raise RuntimeError("文件内容为空")
+
+
+def _download_failure_text(exc: Exception) -> str:
+    status = int(getattr(getattr(exc, "response", None), "status_code", 0) or 0)
+    if status:
+        return f"下载失败：HTTP {status}"
+    detail = str(exc).strip()
+    if not detail:
+        return type(exc).__name__
+    return f"{type(exc).__name__} {detail}"[:200]
+
+
+@router.post("/canvas-assets/download-prepare")
+async def prepare_canvas_assets_download(payload: CanvasAssetDownloadPrepareRequest):
+    items = list(payload.items or [])
+    if len(items) > _DOWNLOAD_MAX_ITEMS:
+        raise HTTPException(status_code=400,
+                            detail=f"一次最多打包 {_DOWNLOAD_MAX_ITEMS} 个文件，请分批下载")
+    owner = _owner_id()
+    _download_sweep_expired()
+    temp_dir = _download_temp_dir()
+    zip_path = os.path.join(temp_dir, f"novai-{uuid.uuid4().hex}.zip")
+    used_names = set()
+    failed: List[Dict[str, str]] = []
+    count = 0
+    client = None
+    try:
+        try:
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
+                for index, raw in enumerate(items, start=1):
+                    entry = raw if isinstance(raw, dict) else {"url": str(raw or "")}
+                    url = str(entry.get("url") or "").strip()
+                    text = "" if entry.get("text") is None else str(entry.get("text"))
+                    label = str(entry.get("name") or url or f"第 {index} 项")
+                    if not url and text:
+                        archive_name = _download_unique_name(
+                            _download_text_entry_name(_download_item_name(entry, f"text-{index}")), used_names)
+                        try:
+                            zf.writestr(archive_name, text.encode("utf-8"))
+                            count += 1
+                        except Exception as exc:
+                            failed.append({"name": archive_name, "error": f"写入失败：{exc}"})
+                        continue
+                    if not url:
+                        failed.append({"name": label, "error": "缺少 url 或 text"})
+                        continue
+                    if not _url_readable(url):
+                        failed.append({"name": label, "error": "无权访问该文件"})
+                        continue
+                    is_remote = url.lower().startswith(("http://", "https://"))
+                    # 远程地址不查本地同名文件：同名就悄悄换成另一份内容，用户会拿到错的素材
+                    local_path = None if is_remote else (
+                        deps.output_file_from_url(url)
+                        or deps.local_media_file_by_basename(deps.filename_from_media_url(url, "")))
+                    if local_path and os.path.isfile(local_path):
+                        archive_name = _download_unique_name(
+                            _download_item_name(entry, os.path.basename(local_path)), used_names)
+                        try:
+                            zf.write(local_path, archive_name)
+                            count += 1
+                        except Exception as exc:
+                            failed.append({"name": archive_name, "error": f"写入失败：{exc}"})
+                        continue
+                    if not is_remote:
+                        failed.append({"name": label, "error": "本地文件不存在"})
+                        continue
+                    archive_name = _download_unique_name(
+                        _download_item_name(entry, deps.filename_from_media_url(url, f"file-{index}.bin")),
+                        used_names)
+                    chunk_path = os.path.join(temp_dir, f"chunk-{uuid.uuid4().hex}.part")
+                    try:
+                        if client is None:
+                            client = _download_client()
+                        await _download_remote_to_file(client, url, chunk_path)
+                        zf.write(chunk_path, archive_name)
+                        count += 1
+                    except Exception as exc:
+                        failed.append({"name": archive_name, "error": _download_failure_text(exc)})
+                    finally:
+                        try:
+                            os.remove(chunk_path)
+                        except OSError:
+                            pass
+        finally:
+            if client is not None:
+                await client.aclose()
+    except BaseException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    if count <= 0:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        reasons = "；".join(f"{item['name']}：{item['error']}" for item in failed[:3])
+        raise HTTPException(status_code=404,
+                            detail=f"没有可下载的文件：{reasons or '没有可打包的条目'}")
+    filename = deps.sanitize_export_filename(str(payload.filename or "").strip(), "NOVAI-download.zip")
+    if not filename.lower().endswith(".zip"):
+        filename += ".zip"
+    token = uuid.uuid4().hex
+    with _DOWNLOAD_LOCK:
+        _DOWNLOAD_PACKAGES[token] = {
+            "path": zip_path,
+            "filename": filename,
+            "owner_id": owner,
+            "expires_at": time.time() + _DOWNLOAD_TTL_SECONDS,
+            "count": count,
+        }
+    return {
+        "ok": True,
+        "token": token,
+        "download_url": f"/api/canvas-assets/download-file/{token}",
+        "filename": filename,
+        "count": count,
+        "failed": failed,
+    }
+
+
+@router.get("/canvas-assets/download-file/{token}")
+def download_canvas_asset_package(token: str):
+    owner = _owner_id()
+    now = time.time()
+    entry = None
+    stale = None
+    with _DOWNLOAD_LOCK:
+        record = _DOWNLOAD_PACKAGES.get(token)
+        if record is not None and float(record.get("expires_at") or 0) <= now:
+            stale = _DOWNLOAD_PACKAGES.pop(token, None)
+        elif record is not None and record.get("owner_id") == owner:
+            entry = dict(record)
+    if stale is not None:
+        _download_drop_package(stale)
+    if entry is not None and not os.path.isfile(str(entry.get("path") or "")):
+        with _DOWNLOAD_LOCK:
+            _DOWNLOAD_PACKAGES.pop(token, None)
+        _download_drop_package(entry)
+        entry = None
+    # 不存在 / 已过期 / 别人的包一律同一个 404：token 不能变成探测别人文件的入口
+    if entry is None:
+        raise HTTPException(status_code=404, detail="下载链接已失效，请重新打包")
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(entry['filename'])}"}
+    return FileResponse(
+        entry["path"],
+        media_type="application/zip",
+        filename=None,
+        headers=headers,
+        background=BackgroundTask(_download_drop_token, token),
+    )
 
 
 # ===== storage 族 =====

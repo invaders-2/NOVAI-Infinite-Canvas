@@ -249,6 +249,8 @@ function pickAsrModel(model) { if (asr.provider && model) saveAsr(asr.provider, 
 /* 提示词优化（图片/视频节点）：纯前端偏好，不走后端 —— 画布 iframe 同源共享 localStorage，
    画布的调用链是同步函数，等不了接口。存储 {"provider":"","model":""}，空串表示自动。 */
 const PROMPT_OPTIMIZE_KEY = 'novai_prompt_optimize';
+/* 画布「优化提示词」用的键（provider::model）：设置页与画布共用同一份选择 */
+const CANVAS_OPTIMIZE_KEY = 'novai:canvas:optimize-model';
 const promptOptimize = reactive({ provider: '', model: '' });
 const promptOptimizeProviders = ref([]);
 const promptOptimizePlatforms = computed(() => promptOptimizeProviders.value
@@ -270,16 +272,32 @@ function loadPromptOptimize() {
         promptOptimize.provider = String(saved.provider || '');
         promptOptimize.model = String(saved.model || '');
     } catch (e) { promptOptimize.provider = ''; promptOptimize.model = ''; }
+    // 画布端只改过 novai:canvas:optimize-model 时，设置页要跟着显示，不能两处各说各的
+    if (!promptOptimize.provider || !promptOptimize.model) {
+        try {
+            const canvasId = String(localStorage.getItem(CANVAS_OPTIMIZE_KEY) || '');
+            const at = canvasId.indexOf('::');
+            if (at > 0) {
+                promptOptimize.provider = canvasId.slice(0, at);
+                promptOptimize.model = canvasId.slice(at + 2);
+            }
+        } catch (e) {}
+    }
 }
 function savePromptOptimize() {
     try { localStorage.setItem(PROMPT_OPTIMIZE_KEY, JSON.stringify({ provider: promptOptimize.provider || '', model: promptOptimize.model || '' })); } catch (e) {}
+    try {
+        if (promptOptimize.provider && promptOptimize.model) localStorage.setItem(CANVAS_OPTIMIZE_KEY, promptOptimize.provider + '::' + promptOptimize.model);
+        else localStorage.removeItem(CANVAS_OPTIMIZE_KEY);
+    } catch (e) {}
 }
 async function refreshPromptOptimize() {
     try {
-        const r = await fetch('/api/providers');
+        const r = await fetch('/api/config');
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const d = await r.json();
-        promptOptimizeProviders.value = (d && d.providers) || [];
+        promptOptimizeProviders.value = ((d && d.api_providers) || [])
+            .filter(p => p && p.enabled !== false && (p.chat_models || []).length);
     } catch (e) { promptOptimizeProviders.value = []; return; }
     /* 平台被删/停用/清空对话模型后画布本来就会回退，这里同步落回「自动」，免得下拉框空着一个值 */
     if (promptOptimize.provider && !promptOptimizePlatforms.value.some(p => p.id === promptOptimize.provider)) {

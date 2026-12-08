@@ -4,7 +4,7 @@ import { hostRoot } from "../../../novaiBridgeRoot";
 import { isAssetRef } from "../../canvasAssetRefs";
 import { plainPrompt } from "../mentions";
 import { createElementFrom, elementRefsOf } from "./Elements";
-import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
+import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addFiles, alignSelection, connect, copySelection, deleteSelection, duplicate, extractCurrentVersion, hasClip, paste, spreadHistory, title } from "../actions";
 import { runChain, runNode } from "../engine";
 import { cloneParams, genOf, inputsOf, isGenKind, outOf, trimIsFull, trimLabel, TYPE_ICON, uid, withGen, type GenKind, NODE_DEFAULT_SIZE } from "../model";
@@ -305,6 +305,112 @@ export function normalizeMediaExt(mime: string, url: string, kind: string): stri
   return "png";
 }
 
+/** 跨源远程地址走本机流式代理：渲染进程直接 fetch 会被 CORS 拦下 */
+export function fetchableMediaUrl(url: string): string {
+  const text = String(url || "").trim();
+  if (!/^https?:\/\//i.test(text)) return text;
+  try {
+    const page = typeof window !== "undefined" && window.location ? window.location.href : "http://localhost/";
+    const target = new URL(text, page);
+    if (target.origin !== new URL(page).origin) return "/api/download-output?url=" + encodeURIComponent(text) + "&inline=1";
+  } catch { /* 解析失败就按原地址取 */ }
+  return text;
+}
+
+/** 桌面桥（pywebview / Electron shim）：只有它有主进程的下载完成回执 */
+function hasDesktopBridge(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return !!(window as unknown as { pywebview?: unknown }).pywebview
+      || !!(window.parent && (window.parent as unknown as { pywebview?: unknown }).pywebview);
+  } catch { return false; }
+}
+
+export type DesktopDownloadResult =
+  | { status: "completed"; path?: string; filename: string }
+  | { status: "cancelled"; filename: string }
+  | { status: "failed"; state?: string; filename: string }
+  | { status: "browser"; filename: string };
+
+/**
+ * 触发下载并等桌面主进程真正落盘：成功给路径、取消/失败给原因；浏览器没有回执，触发后直接返回 browser。
+ * 只认这次的文件名，避免同一时间多个下载串台。
+ */
+export function waitDesktopDownload(expectedFile: string, trigger: () => void | Promise<void>, timeoutMs = 10 * 60 * 1000): Promise<DesktopDownloadResult> {
+  if (!hasDesktopBridge()) return Promise.resolve().then(trigger).then(() => ({ status: "browser" as const, filename: expectedFile }));
+  return new Promise<DesktopDownloadResult>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      window.removeEventListener("novai:download-done", onDone as EventListener);
+      document.removeEventListener("novai:download-done", onDone as EventListener);
+    };
+    const finish = (data: Record<string, unknown>) => {
+      cleanup();
+      if (data.ok === true) resolve({ status: "completed", path: typeof data.path === "string" ? data.path : undefined, filename: String(data.filename || expectedFile) });
+      else if (data.cancelled === true || data.state === "cancelled") resolve({ status: "cancelled", filename: String(data.filename || expectedFile) });
+      else resolve({ status: "failed", state: typeof data.state === "string" ? data.state : undefined, filename: String(data.filename || expectedFile) });
+    };
+    const onDone = (event: Event) => {
+      const data = (event as CustomEvent).detail;
+      if (!data || typeof data !== "object") return;
+      if (data.filename && expectedFile && data.filename !== expectedFile) return;
+      finish(data as Record<string, unknown>);
+    };
+    window.addEventListener("novai:download-done", onDone as EventListener);
+    document.addEventListener("novai:download-done", onDone as EventListener);
+    timer = setTimeout(() => finish({ state: "timeout" }), timeoutMs);
+    Promise.resolve().then(trigger).catch(() => finish({ state: "error" }));
+  });
+}
+
+function triggerAnchor(href: string, fileName: string) {
+  const link = document.createElement("a");
+  link.href = href; link.download = fileName; link.rel = "noopener";
+  document.body.appendChild(link); link.click(); link.remove();
+}
+
+/** 先探活再弹保存框：401/404/502 或 text/html 错误页绝不能进系统下载 */
+async function probeDirectMedia(url: string): Promise<string> {
+  const response = await fetch("/api/download-output?url=" + encodeURIComponent(url) + "&inline=1", { method: "HEAD" });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  const type = String(response.headers.get("content-type") || "").toLowerCase();
+  if (type.startsWith("text/html") || type.startsWith("application/json")) throw new Error("返回的不是媒体文件");
+  return type;
+}
+
+async function directDownload(url: string, kind: string) {
+  const contentType = await probeDirectMedia(url);
+  const fileName = novaiName(normalizeMediaExt(contentType, url, kind));
+  const href = "/api/download-output?url=" + encodeURIComponent(url) + "&name=" + encodeURIComponent(fileName);
+  const result = await waitDesktopDownload(fileName, () => triggerAnchor(href, fileName));
+  return { fileName, result };
+}
+
+function reportDownload(store: CanvasStore | undefined, result: DesktopDownloadResult, name: string) {
+  if (!store || result.status === "cancelled") return;
+  if (result.status === "completed") store.toast(result.path ? `已保存到 ${shortenPath(result.path)}` : `已下载「${result.filename || name}」`);
+  else if (result.status === "failed") store.toast(`下载失败：${result.filename || name}`, 6000);
+  else store.toast(`已下载「${name}」`);
+}
+
+/** 堆叠 / 分组递归展开成可下载的成员（嵌套分组也展开，按 id 去重） */
+function expandDownloadNodes(nodes: CanvasNode[], doc: CanvasDoc): CanvasNode[] {
+  const seen = new Set<string>(); const out: CanvasNode[] = [];
+  const walk = (node: CanvasNode) => {
+    if (!node || seen.has(node.id)) return;
+    seen.add(node.id);
+    if (isStack(node)) { for (const child of stackItems(doc, node)) walk(child); return; }
+    if (node.kind === "group") {
+      for (const id of node.children || []) { const child = doc.nodes.find((x) => x.id === id); if (child) walk(child); }
+      return;
+    }
+    out.push(node);
+  };
+  nodes.forEach(walk);
+  return out;
+}
+
 /** 取节点当前结果的字节：资源库引用 / 远程地址先换成可取的地址，按类型补扩展名 */
 export async function nodeFile(n: CanvasNode, store?: CanvasStore): Promise<{ blob: Blob; name: string; ext: string } | null> {
   if (!isGenKind(n.kind)) return null;
@@ -312,7 +418,8 @@ export async function nodeFile(n: CanvasNode, store?: CanvasStore): Promise<{ bl
   if (o.text && !o.url) return { blob: new Blob([o.text], { type: "text/markdown" }), name, ext: "md" };
   let url = o.url || o.frame || ""; if (!url) return null;
   if (isAssetRef(url)) { const d = store ? await store.backend.resolveAsset(url) : null; if (!d) throw new Error("资源不可用"); url = d; }
-  else if (/^https?:\/\//i.test(url) && store?.backend.importRemote) { const ref = await store.backend.importRemote(store.state.canvasId, url, name); const d = isAssetRef(ref) ? await store.backend.resolveAsset(ref) : null; if (d) url = d; }
+  // 远程地址由本机代理转取：渲染进程直连会撞 CORS（importRemote 是空实现，原样返回远程 URL）
+  url = fetchableMediaUrl(url);
   // 以前不看状态码：401/404/502 的 JSON 错误体会被原样存成损坏的 .png / .mp4 / .mp3
   const response = await fetch(url);
   if (!response.ok) throw new Error("HTTP " + response.status);
@@ -322,56 +429,121 @@ export async function nodeFile(n: CanvasNode, store?: CanvasStore): Promise<{ bl
 }
 
 /**
- * 批量下载（TapNow：多选 / 堆叠「全部下载」）：堆叠展开成成员，有结果的节点打成一个 zip。
- * 只有一个文件时直接下载；没有结果的节点跳过并说明。
+ * 批量下载（TapNow：多选 / 堆叠 / 分组「全部下载」）：成员递归展开，有结果的节点打成一个 zip。
+ * 优先走后端流式打包（不把大视频堆进渲染进程）；前端独有素材或旧后端才回退内存打包。
  */
 export async function downloadMany(nodes: CanvasNode[], store: CanvasStore, zipName?: string) {
-  const doc = store.state.doc; const seen = new Set<string>(); const list: CanvasNode[] = [];
-  for (const n of nodes) for (const m of isStack(n) ? stackItems(doc, n) : [n]) if (!seen.has(m.id)) { seen.add(m.id); list.push(m); }
+  const doc = store.state.doc;
+  const list = expandDownloadNodes(nodes, doc);
   const withOut = list.filter((n) => isGenKind(n.kind) && outOf(n));
   const skipped = list.length - withOut.length;
   if (!withOut.length) { store.toast("选中的节点还没有可下载的结果"); return; }
   if (withOut.length === 1) { await download(withOut[0], store); return; }
-  store.toast(`正在打包 ${withOut.length} 个文件…`);
-  const files: Array<{ name: string; data: Blob }> = []; const failed: string[] = [];
   const ts = stamp();
-  for (const n of withOut) {
-    try { const f = await nodeFile(n, store); if (f) files.push({ name: novaiEntry(f.ext, files.length, withOut.length, ts), data: f.blob }); else failed.push(title(n)); }
-    catch { failed.push(title(n)); }
+  const wanted = zipName || novaiZipName(ts);
+  const zipFile = wanted.toLowerCase().endsWith(".zip") ? wanted : wanted + ".zip";
+  const items: Array<{ url?: string; text?: string; name: string; kind?: string }> = [];
+  let frontOnly = false;
+  withOut.forEach((n, index) => {
+    const o = outOf(n)!;
+    const ext = o.text && !o.url ? "md" : normalizeMediaExt("", o.url || o.frame || "", n.kind);
+    const name = novaiEntry(ext, index, withOut.length, ts);
+    if (o.text && !o.url) { items.push({ text: o.text, name, kind: "text" }); return; }
+    const url = o.url || o.frame || "";
+    if (!url || /^(?:data:|blob:|novai-asset:|openarc-asset:)/i.test(url)) { frontOnly = true; items.push({ url, name, kind: n.kind }); return; }
+    items.push({ url, name, kind: n.kind });
+  });
+  let prepared: { download_url: string; filename: string; count: number; failed: unknown[] } | null = null;
+  let prepareError = "";
+  if (!frontOnly) {
+    store.toast(`正在打包 ${withOut.length} 个文件…`);
+    try {
+      const response = await fetch("/api/canvas-assets/download-prepare", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: zipFile, items }),
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok || data.ok !== true || typeof data.download_url !== "string") {
+        prepareError = String(data.detail || ("HTTP " + response.status));
+      } else {
+        prepared = {
+          download_url: String(data.download_url),
+          filename: String(data.filename || zipFile),
+          count: Number(data.count) || 0,
+          failed: Array.isArray(data.failed) ? data.failed : [],
+        };
+      }
+    } catch (error) {
+      prepareError = error instanceof Error ? error.message : String(error);
+    }
   }
-  if (!files.length) { store.toast("下载失败：结果都取不到"); return; }
+  if (prepared) {
+    const job = prepared;
+    const result = await waitDesktopDownload(job.filename, () => triggerAnchor(job.download_url, job.filename));
+    if (result.status === "cancelled") return;
+    if (result.status === "failed") { store.toast(`下载失败：${result.filename}`, 6000); return; }
+    const failedCount = job.failed.length;
+    const notes = [skipped ? `${skipped} 个没有结果已跳过` : "", failedCount ? `${failedCount} 个文件读取失败已跳过` : ""].filter(Boolean).join("；");
+    const head = result.status === "completed" && result.path ? `已保存到 ${shortenPath(result.path)}` : `已打包下载 ${job.count} 个文件`;
+    store.toast(`${head}${notes ? "；" + notes : ""}`, notes ? 6000 : 2600);
+    return;
+  }
+  // 离线 / 旧后端 / 前端独有素材：回退内存打包（nodeFile 已走 fetchableMediaUrl 防 CORS）
+  const files: Array<{ name: string; data: Blob }> = []; const failed: string[] = [];
+  for (const n of withOut) {
+    try {
+      const f = await nodeFile(n, store);
+      if (f) files.push({ name: novaiEntry(f.ext, files.length, withOut.length, ts), data: f.blob });
+      else failed.push(title(n));
+    } catch (error) { failed.push(title(n) + (error instanceof Error ? `（${error.message}）` : "")); }
+  }
+  if (!files.length) {
+    const reason = failed[0] || prepareError;
+    store.toast("下载失败：" + (reason || "结果都取不到"), 6000);
+    return;
+  }
   const zip = await makeZip(files);
-  saveBlob(zip, novaiZipName(ts));
+  const result = await waitDesktopDownload(zipFile, () => saveBlob(zip, zipFile));
+  if (result.status === "cancelled") return;
+  if (result.status === "failed") { store.toast(`下载失败：${result.filename || zipFile}`, 6000); return; }
   const notes = [skipped ? `${skipped} 个没有结果已跳过` : "", failed.length ? `${failed.length} 个读取失败（${failed.slice(0, 3).join("、")}${failed.length > 3 ? "…" : ""}）` : ""].filter(Boolean).join("；");
   store.toast(`已打包下载 ${files.length} 个文件${notes ? "；" + notes : ""}`, notes ? 6000 : 2600);
 }
 
-/** 下载节点结果：资源库引用 / 远程地址先取成字节，按类型补扩展名（Electron 里 a[download] 只认能直接取到的地址） */
+/** 下载节点结果：能直连后端的一律走流式原生下载（大视频不进内存），其余才取字节保存 */
 export async function download(n: CanvasNode, store?: CanvasStore) {
-  if (!outOf(n)) return;
-  const save = (blob: Blob, ext: string) => saveBlob(blob, novaiName(ext));
+  const o = outOf(n); if (!o) return;
+  const rawUrl = String(o.url || o.frame || "");
+  const direct = !!rawUrl && !isAssetRef(rawUrl) && /^(?:\/output\/|\/assets\/|https?:\/\/)/i.test(rawUrl);
   try {
-    const f = await nodeFile(n, store); if (!f) return;
-    const { blob, ext } = f;
-    if (ext === "md") return save(blob, ext);
-    const o = outOf(n)!;
+    if ((o.text && !o.url) || !direct) {
+      const f = await nodeFile(n, store); if (!f) return;
+      const fileName = novaiName(f.ext);
+      const result = await waitDesktopDownload(fileName, () => saveBlob(f.blob, fileName));
+      reportDownload(store, result, fileName);
+      return;
+    }
     const trim = n.kind === "video" ? o.trim : undefined;
     // 视频设了「使用区间」：先让主进程 ffmpeg 真裁；没有 ffmpeg / 裁剪失败再退回完整下载（如实说明，不静默）
     if (trim && !trimIsFull(o.dur, trim)) {
-      const clipped = await clipVideoBlob(blob, { name: novaiName(ext), inSec: trim.in, outSec: trim.out });
+      const f = await nodeFile(n, store); if (!f) return;
+      const clipName = novaiName(f.ext);
+      const clipped = await clipVideoBlob(f.blob, { name: clipName, inSec: trim.in, outSec: trim.out });
       if (clipped.ok) {
         const dur = clipped.duration > 0 ? clipped.duration.toFixed(1) : "?";
         store?.toast("已导出 " + trimLabel(trim) + " 片段（" + dur + "s）→ " + shortenPath(clipped.path), 9000);
         return;
       }
-      save(blob, ext);
+      const { fileName, result } = await directDownload(rawUrl, n.kind);
+      if (result.status === "failed") { reportDownload(store, result, fileName); return; }
+      if (result.status === "cancelled") return;
       const why = clipped.error === "FFMPEG_MISSING" ? "本机没有 ffmpeg"
         : clipped.error === "NO_BRIDGE" ? "当前页面没有桌面桥"
         : "裁剪失败（" + ((clipped as { detail?: string }).detail || clipped.error) + "）";
-      store?.toast("已下载完整视频「" + novaiName(ext) + "」：" + why + "；区间 " + trimLabel(trim) + " 仅用于预览/截帧", 9000);
+      store?.toast("已下载完整视频「" + fileName + "」：" + why + "；区间 " + trimLabel(trim) + " 仅用于预览/截帧", 9000);
       return;
     }
-    save(blob, ext);
-    store?.toast(`已下载「${novaiName(ext)}」`);
+    const { fileName, result } = await directDownload(rawUrl, n.kind);
+    reportDownload(store, result, fileName);
   } catch (err) { store?.toast("下载失败：" + (err instanceof Error ? err.message : "未知错误")); }
 }

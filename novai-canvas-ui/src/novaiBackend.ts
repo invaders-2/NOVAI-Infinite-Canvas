@@ -941,9 +941,12 @@ export function createNovaiBackend(): CanvasBackend {
                 capsUi = mergeCapsReferenceCapability(kind, capsUi, { ...guessed, ...(official || {}) });
               }
               const ui = capsUi || (kind === "image" ? officialImageUi(name) : null);
-              // 模型强度档位的真值源：/api/config 里 provider.model_caps[模型名].think（后端没下发 = 不支持，面板不给入口）
-              const think = kind === "text" ? provider?.model_caps?.[name]?.think : undefined;
-              const spec = specFor({ configId: id, label: name, vendor: String(provider.name || providerId), kind, local: /local|ollama|comfy|本机/i.test(providerId), think, vision: kind === "text" && /vl|vision|gemini|gpt-4o|gpt-5|claude|qwen/i.test(name), ui, specSource: ui ? "spec" : undefined });
+              // 强度档位与能否读图的真值源：/api/config 的 model_caps[模型名]。
+              // 没显式下发 vision 时文本模型一律按可读图处理：从名字猜只会把新模型误标成看不了图。
+              const capsEntry = kind === "text" ? provider?.model_caps?.[name] : undefined;
+              const think = capsEntry?.think;
+              const vision = typeof capsEntry?.vision === "boolean" ? capsEntry.vision : kind === "text" ? true : undefined;
+              const spec = specFor({ configId: id, label: name, vendor: String(provider.name || providerId), kind, local: /local|ollama|comfy|本机/i.test(providerId), think, vision, ui, specSource: ui ? "spec" : undefined });
               // 平台生图模式（/api/config 的 provider.image_request_mode）：openai-video-proxy 时很多参数被后端忽略，面板据此隐藏
               if (kind === "image" && provider.image_request_mode) spec.imageRequestMode = String(provider.image_request_mode).trim().toLowerCase();
               // caps 这次超时 / 失败：按名字猜出来的参数标「能力未校验」，后台拿到真 caps 后触发重载
