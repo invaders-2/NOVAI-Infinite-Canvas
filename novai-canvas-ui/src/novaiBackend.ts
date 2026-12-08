@@ -603,7 +603,7 @@ export function createNovaiBackend(): CanvasBackend {
     const last = lastIndex >= 0 ? req.messages[lastIndex] : req.messages[req.messages.length - 1];
     const system = req.messages.filter((message) => message.role === "system").map((message) => textContent(message.content)).join("\n");
     const history = req.messages.filter((_, index) => index !== lastIndex && req.messages[index].role !== "system").map((message) => ({ role: message.role, content: textContent(message.content) }));
-    const images = await Promise.all((req.images || []).map((url) => url.startsWith("data:") ? uploadAsset(url, "对话参考图") : Promise.resolve(url)));
+    const images = await Promise.all((req.images || []).map((url) => (url.startsWith("data:") || isInternalMediaUrl(url)) ? uploadAsset(url, "对话参考图") : Promise.resolve(url)));
     const nonStream = req.preferNonStream === true;
     const body = {
       message: textContent(last?.content || "") || "请继续",
@@ -669,7 +669,40 @@ export function createNovaiBackend(): CanvasBackend {
     return result;
   };
 
+  const INTERNAL_MEDIA_RE = /^\/api\/nas\/file\?/i;
+  const internalMediaCache = new Map<string, Promise<string>>();
+  const isInternalMediaUrl = (url: string) => INTERNAL_MEDIA_RE.test(String(url || ""));
+
+  /**
+   * 网盘引用节点只存 /api/nas/file 地址，而后端参考图只认本地 /output、/assets。
+   * 真正用到原图（生成 / 抠图 / 对话）时先把字节取回落成本地素材，拖入时仍然是引用模式。
+   */
+  async function materializeInternalMedia(url: string, name: string): Promise<string> {
+    const cached = internalMediaCache.get(url);
+    if (cached) return cached;
+    const task = (async () => {
+      let response: Response;
+      try {
+        response = await fetch(url, { credentials: "same-origin" });
+      } catch {
+        throw new GenError("NAS_ASSET_UNREADABLE", "网盘素材读取失败：连接不上 NOVAI 服务，请稍后重试");
+      }
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const detail = detailText(data?.detail ?? data?.error);
+        throw new GenError("NAS_ASSET_UNREADABLE", `网盘素材读取失败：${detail || "HTTP " + response.status}。请确认网盘在线、文件还在后重试`);
+      }
+      const blob = await response.blob();
+      if (!blob.size) throw new GenError("NAS_ASSET_UNREADABLE", "网盘素材是空文件，无法使用");
+      return uploadAssetFile(blob, name || "网盘素材");
+    })();
+    internalMediaCache.set(url, task);
+    task.catch(() => { if (internalMediaCache.get(url) === task) internalMediaCache.delete(url); });
+    return task;
+  }
+
   const uploadAsset = async (dataUrl: string, name: string): Promise<string> => {
+    if (isInternalMediaUrl(dataUrl)) return materializeInternalMedia(dataUrl, name);
     if (!dataUrl.startsWith("data:")) return dataUrl;
     const data = await request("/api/ai/upload-base64", jsonBody({ data: dataUrl, name, content_type: dataUrl.slice(5).split(";", 1)[0] }));
     const url = urlOf(data.files?.[0]);
@@ -698,6 +731,11 @@ export function createNovaiBackend(): CanvasBackend {
    */
   const localMediaPath = async (sourceUrl: string, verb = "抠图"): Promise<string> => {
     if (isLocalMediaUrl(sourceUrl)) return sourceUrl;
+    if (isInternalMediaUrl(sourceUrl)) {
+      const ref = await uploadAsset(sourceUrl, `${verb}原图`);
+      if (isLocalMediaUrl(ref)) return ref;
+      throw new GenError("MATTING_SOURCE_UNAVAILABLE", `网盘素材上传失败，请确认网盘在线后重试`);
+    }
     if (/^https?:\/\//i.test(sourceUrl)) {
       const abs = new URL(sourceUrl);
       if (typeof location !== "undefined" && abs.origin === location.origin && isLocalMediaUrl(abs.pathname)) return abs.pathname + abs.search;
