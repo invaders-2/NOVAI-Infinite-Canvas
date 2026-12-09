@@ -210,7 +210,7 @@ def test_missing_role_without_keyword_is_decoration(upstream, loaded, fake_matte
 
 
 def test_matte_unavailable_falls_back_to_rect_with_warning(upstream, loaded, monkeypatch):
-    reason = "本地抠图模型未下载（找不到 rmbg_2.0.onnx）"
+    reason = "本地抠图模型未下载（找不到 birefnet_1024.onnx）"
     monkeypatch.setattr(matting, "foreground_rgba", lambda image: (None, reason))
     upstream.layers = [
         {"name": "model", "type": "image", "role": "object", "bbox": OBJECT_BBOX},
