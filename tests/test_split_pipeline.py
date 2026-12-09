@@ -526,3 +526,24 @@ def test_normal_subject_coverage_is_not_filtered(monkeypatch, vision_upstream):
     result = pipeline.run(_loaded(), allow_cloud=True, want_text=True)
     assert any(layer.role == "subject" for layer in result.layers)
     assert not any("抠图结果异常" in line for line in result.warnings), result.warnings
+
+def test_empty_image_layers_are_dropped(vision_upstream):
+    """没有像素的图层（alpha 全 0、空道具/空文字）不能进 layers。"""
+    vision_upstream.layers = [
+        {"name": "background", "type": "image", "role": "background", "bbox": [0, 0, W, H]},
+        {"name": "model", "type": "image", "role": "subject", "bbox": list(SUBJECT)},
+        {"name": "标题", "type": "text", "role": "text", "text": "限时 5 折",
+         "bbox": list(TEXT_BOX), "style": {"color": "#FFFFFF", "fontSize": 20}},
+        # 落在文字字形范围内的小道具框：抠图 alpha 为 0，扣掉字形后整层没有像素
+        {"name": "空道具", "type": "image", "role": "prop", "bbox": [100, 42, 20, 10]},
+    ]
+    result = pipeline.run(_loaded(), allow_cloud=True, want_text=True)
+    names = [layer.name for layer in result.layers]
+    assert not any("道具" in name for name in names), names
+    roles = [layer.role for layer in result.layers]
+    assert "background" in roles and "subject" in roles and "text" in roles
+    assert any("空图层" in line for line in result.warnings), result.warnings
+    for layer in result.layers:
+        if layer.role == "background":
+            continue
+        assert int((np.asarray(layer.image)[..., 3] > 0).sum()) > 0, layer.name

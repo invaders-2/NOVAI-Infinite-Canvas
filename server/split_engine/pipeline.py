@@ -744,6 +744,33 @@ def _build_background(
     return layer, fill_kind
 
 
+def _layer_has_pixels(layer: Layer) -> bool:
+    """图层有没有可见像素：alpha 全 0（或没有 alpha 通道）的层不该返回给画布。"""
+    try:
+        rgba = np.asarray(layer.image)
+    except Exception:  # noqa: BLE001 - 读不出像素就当空层处理
+        return False
+    if rgba.ndim != 3 or rgba.shape[2] != 4:
+        return True
+    return bool((rgba[..., 3] > 0).any())
+
+
+def _drop_empty_layers(layers: List[Layer], warnings: List[str]) -> List[Layer]:
+    """收尾统一过滤：空主体/空道具/空文字层（alpha 全 0、PNG 只有几百字节）直接丢弃。
+
+    背景层必须保留；其余层一个有效像素都没有时，画布上点上去什么都没有，只添乱。"""
+    kept: List[Layer] = []
+    dropped = 0
+    for layer in layers:
+        if layer.role == semantics.ROLE_BACKGROUND or _layer_has_pixels(layer):
+            kept.append(layer)
+        else:
+            dropped += 1
+    if dropped:
+        warnings.append("已丢弃 %d 个空图层（没有任何像素）" % dropped)
+    return kept
+
+
 def _limit_layers(layers: List[Layer], max_layers: int, warnings: List[str]) -> List[Layer]:
     if len(layers) <= max_layers:
         return layers
@@ -938,6 +965,7 @@ def _run_steps(
         layers.append(background)
     layers.extend(object_layers)
     layers.extend(text_layers)
+    layers = _drop_empty_layers(layers, warnings)
     if len(layers) < 2:
         warnings.append("可拆分出的图层不足 2 层，已回退为原图整层")
         rgb = loaded.original_rgb()
