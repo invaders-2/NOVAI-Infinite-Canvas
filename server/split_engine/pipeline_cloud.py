@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import math
+import os
 import tempfile
 import threading
 import time
@@ -868,6 +869,142 @@ def _ocr_with_retry(candidates: List[Layer], ctx: Context) -> Optional[Dict[int,
     return merged
 
 
+# ---------------------------------------------------------------- 文字擦除（压在主体上的字）
+# 模型有时既把文字单独给一层、又把同一份文字像素留在人物/物件层上（实测：羽绒服海报的大标题）。
+# 官方分层没有这一步，所以这里补一次「擦字补全」调用：把该层所在的源图区域送去重绘掉文字，
+# 只在「原 alpha ∩ 文字层 alpha」的像素上换新图，轮廓和其它像素一点不动。
+TEXT_ERASE_ENV = "SPLIT_TEXT_ERASE"
+TEXT_ERASE_MIN_OVERLAP = 200          # 与文字层重叠少于这么多像素就不处理
+TEXT_ERASE_MARGIN = 24                # 送给模型的区域往外扩一点，补全更有上下文
+TEXT_ERASE_PROMPT = (
+    "Remove all overlaid typography from this image and reconstruct what it covered "
+    "(clothing, skin, product or background behind it). Keep the subject, pose, colors, "
+    "lighting and everything else exactly as they are: do not redraw, restyle, crop, "
+    "sharpen or add anything."
+)
+
+
+def text_erase_enabled() -> bool:
+    raw = (os.environ.get(TEXT_ERASE_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def canvas_mask(layer: Layer, width: int, height: int) -> np.ndarray:
+    """把层的 alpha 摊回原图画布坐标（层的 image 已裁到 bbox）。"""
+    mask = np.zeros((height, width), dtype=bool)
+    x, y, w, h = layer.bbox
+    alpha = np.asarray(layer.image.convert("RGBA").getchannel("A"), dtype=np.uint8) > 128
+    x0, y0 = max(0, int(x)), max(0, int(y))
+    hh = min(int(h), alpha.shape[0], height - y0)
+    ww = min(int(w), alpha.shape[1], width - x0)
+    if hh > 0 and ww > 0:
+        mask[y0:y0 + hh, x0:x0 + ww] |= alpha[:hh, :ww]
+    return mask
+
+
+def text_erase_targets(layers: List[Layer], width: int, height: int) -> List[Layer]:
+    """哪些非文字层身上还压着文字（需要送去擦字）。"""
+    texts = [layer for layer in layers if layer.kind == "text" and str(layer.text or "").strip()]
+    if not texts:
+        return []
+    text_mask = np.zeros((height, width), dtype=bool)
+    for layer in texts:
+        text_mask |= canvas_mask(layer, width, height)
+    if not text_mask.any():
+        return []
+    targets: List[Layer] = []
+    for layer in layers:
+        if layer.kind == "text" or layer.role == semantics.ROLE_BACKGROUND:
+            continue
+        if int((canvas_mask(layer, width, height) & text_mask).sum()) >= TEXT_ERASE_MIN_OVERLAP:
+            targets.append(layer)
+    return targets
+
+
+def _erase_one(ctx: Context, layer: Layer, text_mask: np.ndarray) -> Optional[float]:
+    """送去擦一次字，成功返回上游花费；失败返回 None（保留原像素）。"""
+    if ctx.client is None:
+        return None
+    width, height = int(ctx.width), int(ctx.height)
+    ox, oy = ctx.origin
+    x, y, w, h = layer.bbox
+    lx, ly = int(x - ox), int(y - oy)
+    margin = TEXT_ERASE_MARGIN
+    x0 = max(0, lx - margin); y0 = max(0, ly - margin)
+    x1 = min(width, lx + int(w) + margin); y1 = min(height, ly + int(h) + margin)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    crop = Image.fromarray(np.ascontiguousarray(ctx.work_rgb[y0:y1, x0:x1]), "RGB")
+    buffer = io.BytesIO()
+    crop.save(buffer, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    body = {
+        "model": ctx.model,
+        "prompt": TEXT_ERASE_PROMPT,
+        "image_urls": [data_uri],
+        "resolution": ctx.resolution,
+        "n": 1,
+        "nsfw_check": True,
+    }
+    try:
+        task_id = ctx.client.submit(body)
+    except UpstreamError as exc:
+        ctx.warnings.append("擦字补全没提交成功（%s），这层保留原像素" % str(exc.message)[:80])
+        return None
+    result = ctx.client.poll(task_id, interval=config.poll_interval(),
+                             timeout_s=config.poll_timeout(), should_cancel=ctx.should_cancel)
+    if result.get("failed") or result.get("cancelled") or not result.get("images"):
+        ctx.warnings.append("擦字补全没有结果，这层保留原像素")
+        return None
+    try:
+        raw = ctx.client.download(str(result["images"][0]))
+        patched = Image.open(io.BytesIO(raw)).convert("RGB").resize((x1 - x0, y1 - y0), Image.LANCZOS)
+    except Exception as exc:  # noqa: BLE001 - 补全图坏了就退回原像素
+        logger.warning("擦字结果读不出来：%s", exc)
+        ctx.warnings.append("擦字补全结果读不出来，这层保留原像素")
+        return None
+    pixels = np.asarray(layer.image.convert("RGBA")).copy()
+    patch = np.asarray(patched)
+    layer_mask = canvas_mask(layer, width, height)
+    region = np.zeros((height, width), dtype=bool)
+    region[y0:y1, x0:x1] = True
+    update = region & layer_mask & text_mask
+    if not update.any():
+        return None
+    # 只换「层内」且「压着字」的像素；往外扩 2px 盖住抗锯齿边
+    update = ndimage.binary_dilation(update, np.ones((5, 5), dtype=bool)) & layer_mask & region
+    ys, xs = np.nonzero(update)
+    pixels[ys - ly, xs - lx, :3] = patch[ys - y0, xs - x0]
+    layer.image = Image.fromarray(np.ascontiguousarray(pixels), "RGBA")
+    cost = result.get("cost")
+    return float(cost) if isinstance(cost, (int, float)) else None
+
+
+def erase_baked_text(ctx: Context, layers: List[Layer]) -> None:
+    """把压在人物/物件层上的文字擦掉并补全（每层一次出图）。"""
+    if not text_erase_enabled() or ctx.client is None:
+        return
+    width, height = int(ctx.width), int(ctx.height)
+    targets = text_erase_targets(layers, width, height)
+    if not targets:
+        return
+    texts = [layer for layer in layers if layer.kind == "text" and str(layer.text or "").strip()]
+    text_mask = np.zeros((height, width), dtype=bool)
+    for layer in texts:
+        text_mask |= canvas_mask(layer, width, height)
+    erased = 0
+    cost = 0.0
+    for layer in targets:
+        got = _erase_one(ctx, layer, text_mask)
+        if got is None:
+            continue
+        erased += 1
+        cost += float(got or 0.0)
+    if erased:
+        ctx.upstream_cost = float(ctx.upstream_cost or 0.0) + cost
+        ctx.warnings.append("已把压在主体上的文字擦掉并补全（%d 层）" % erased)
+
+
 def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     if not ctx.want_text or not layers:
         return
@@ -970,6 +1107,8 @@ def build_layers(ctx: Context, images: Images) -> Tuple[List[Layer], List[str]]:
         ctx.warnings.append("前景层没拆出来，只保留背景层")
         failed.append("subject")
     _apply_ocr(ctx, object_layers, failed)
+    # 文字层识别出来之后，把「还压着字」的人物/物件层送去擦字补全（每层一次出图）
+    erase_baked_text(ctx, object_layers)
     # 部分步骤重试也要返回完整图层组：前端把结果并回同一个组，缺层会删掉原来那几层
     layers = [background_layer] + object_layers
     layers = _order_and_limit(ctx, layers)

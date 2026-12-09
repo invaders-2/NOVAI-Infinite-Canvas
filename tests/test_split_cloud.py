@@ -690,6 +690,27 @@ def test_quote_own_key_available_with_apimart_and_model(monkeypatch, api_client)
     assert body["model"] == config.split_image_model()
 
 
+def test_text_erase_targets_flag_layers_with_baked_text(monkeypatch):
+    """文字层压在人物层上 → 这个人物层要送去擦字；没有重叠 / 开关关掉都不处理。"""
+    from server.split_engine.layer_types import Layer
+
+    def layer(name, kind, role, bbox, size, text=""):
+        image = Image.new("RGBA", size, (255, 255, 255, 255))
+        return Layer(name=name, kind=kind, role=role, bbox=bbox, image=image, text=text or None, id=name)
+
+    subject = layer("subject", "image", "subject", (100, 100, 200, 200), (200, 200))
+    title = layer("title", "text", "text", (150, 150, 100, 40), (100, 40), text="山野入冬")
+    props = layer("prop", "image", "prop", (600, 600, 50, 50), (50, 50))
+    targets = pipeline_cloud.text_erase_targets([subject, title, props], 1080, 1440)
+    assert targets == [subject], targets
+
+    assert pipeline_cloud.text_erase_targets([subject, props], 1080, 1440) == [], "没有文字层就不擦"
+    monkeypatch.setenv("SPLIT_TEXT_ERASE", "0")
+    assert pipeline_cloud.text_erase_enabled() is False, "环境变量可以关掉擦字"
+    monkeypatch.setenv("SPLIT_TEXT_ERASE", "1")
+    assert pipeline_cloud.text_erase_enabled() is True
+
+
 def test_ocr_retries_single_image_when_batch_returns_empty(monkeypatch):
     """推理模型一次看多张图会返回空：一批失败后要拆成单张再问，别整单文字丢掉。"""
     calls = []
