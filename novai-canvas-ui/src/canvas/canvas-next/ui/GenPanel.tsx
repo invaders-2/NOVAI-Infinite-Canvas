@@ -40,6 +40,7 @@ import { cloudGenerationBlockReason, useCloudAccount } from "../cloudState";
 import { DurationSlider } from "./DurationSlider";
 import { EffortSlider } from "./EffortSlider";
 import { useEditorState } from "./editors/registry";
+import { startAutoSplit } from "./editors/autoSplit";
 import { draftToFinal, draftToFinalTask, smartClip, trimToNode } from "../videoTools";
 import { videoAiMenu } from "./VideoTools";
 import { sourceVideoOf } from "./TableViews";
@@ -385,10 +386,11 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   if (running) items = node.kind === "video"
     ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))]
     : [<span key="e" className="est" data-running="1">{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))];
-  // 图片工具条只留 局部重绘 / 调色 / 无损改图 + 更多；裁剪 / 旋转、涂鸦（文字 / 马赛克）、多角度、重打光、白膜、
-  // 拆分图层、快速切分、扩图 / 擦除 / 标注 / 抠图 / 旋转 / 增强 / 调整像素都在「更多」里（registry.tsx MoreMenu，
+  // 图片工具条：局部重绘 / 调色 / 无损改图 / 拆分图层 + 更多；裁剪 / 旋转、涂鸦（文字 / 马赛克）、多角度、重打光、白膜、
+  // 快速切分、扩图 / 擦除 / 标注 / 抠图 / 旋转 / 增强 / 调整像素都在「更多」里（registry.tsx MoreMenu，
   // 和条上按钮走同一套 openEditor / setEd 路由；2.0.08 收窄时漏过裁剪、涂鸦，已补回）。
-  else if (node.kind === "image") items = [B("mask", "brush", "局部重绘"), B("adjust", "palette", "调色"), B("lossless", "edit", "无损改图"), B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
+  // 拆分图层提到第一层：点了直接自动拆（startAutoSplit）；「更多」里只剩「自定义拆分」，自动拆分不再有第二个入口。
+  else if (node.kind === "image") items = [B("mask", "brush", "局部重绘"), B("adjust", "palette", "调色"), B("lossless", "edit", "无损改图"), B("layersplit", "layers", "拆分图层：直接拆成图层组，放在原图右边", "拆分图层", () => startAutoSplit(store, node.id)), B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
   else if (node.kind === "text") items = [bgBtn(), tagBtn(), <span key="s" className="vsep" />, B("copy", "copy", "复制全部", "", async () => { try { await navigator.clipboard.writeText(textOf(node)); store.toast("已复制全部内容"); } catch { store.toast("剪贴板不可用"); } }), B("lib", "libadd", "保存到素材库", "", (el) => { const r = el.getBoundingClientRect(); void saveNodeToLibrary(ctl, node, { x: r.left, y: r.bottom + 6 }); }), B("full", "expand", "全屏编辑", "", () => window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: node.id })))];
   else if (node.kind === "video" && out) items = [
     // TapNow 视频工具栏：修剪 / 智能切镜 / AI 编辑（替换·移除·续写·重拍）/ 截帧 / 更多 ┃ 标签 ┃ 保存素材库 / 下载 / 全屏

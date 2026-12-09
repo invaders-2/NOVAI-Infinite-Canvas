@@ -13,7 +13,7 @@ import { frameOf, isFrame, memberIdsDeep } from "./groupFit";
 import { withGroupColor } from "./groupStyle";
 import { addToTimeline } from "./playlist";
 import { convertImageToPng, planImageUpload } from "./imageUpload";
-import { layerMetaOf, refreshLayerTextPng, withLayerMeta } from "./layerGroup";
+import { layerMetaOf, withLayerMeta } from "./layerGroup";
 
 /** 连线；成功后选中下游节点，并按输入自动切换视频生成方式 */
 export function connect(store: CanvasStore, from: string, to: string, opts: { quiet?: boolean; select?: boolean } = {}): CanvasEdge | null {
@@ -483,10 +483,7 @@ export function commitText(store: CanvasStore, id: string, text: string) {
   const g = genOf(n); const cur = g.hist[g.hi]?.text || "";
   if (cur === text) return;
   store.patchGen(id, { hist: [...g.hist.slice(0, Math.max(0, g.hist.length - (g.manual ? 1 : 0))), { text }], hi: Math.max(0, g.hist.length - (g.manual ? 1 : 0)), manual: true }, { history: true });
-  // 图层组里的文字层：记下改过的字（合成 / 导出按新字现画），预览 PNG 异步重画
+  // 图层组里的文字层：记下改过的字（显示退回可编辑文字，合成 / 导出按新字现画）
   const lm = layerMetaOf(n);
-  if (lm && lm.type === "text") {
-    store.updateNode(id, (x) => withLayerMeta(x, { text, textEdited: true }), { history: false });
-    void refreshLayerTextPng(store, id);
-  }
+  if (lm && lm.type === "text") store.updateNode(id, (x) => withLayerMeta(x, { text, textEdited: true }), { history: false });
 }

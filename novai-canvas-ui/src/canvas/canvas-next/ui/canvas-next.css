@@ -902,7 +902,7 @@
 .cn-root .drawer{animation:drawerIn var(--d-std) var(--e-std)}
 .cn-root .drawer.still{animation:none}
 .cn-root #ebadge:not([hidden]){animation:riseIn var(--d-quick) var(--e-std)}
-.cn-root .node.enter{animation:nodeIn var(--d-quick) var(--e-std)}
+.cn-root .node.enter{animation:nodeIn var(--d-quick) var(--e-std) backwards;animation-delay:var(--enter-delay,0ms)}
 .cn-root .node.leave{animation:nodeOut .12s var(--e-exit) forwards;pointer-events:none}
 .cn-root .node.dragging .nbody{box-shadow:0 18px 40px #0000008c}
 .cn-root .node.noconn{opacity:.4;transition:opacity var(--d-quick)}
@@ -1192,6 +1192,11 @@
 .cn-root .cn-card small{color:var(--fg3);font-size:12px}
 @media(prefers-reduced-motion:reduce){
   .cn-root *{animation-duration:.001ms!important;transition-duration:.001ms!important}
+  /* 图层错开入场也不延迟：prefers-reduced-motion 下不排队等 */
+  .cn-root .node.enter{animation-delay:0ms!important}
+  /* 图层组：选中软环 / 悬停降透明直接切换（总则已把时长压到 0，这里点名，改了总则也不会漏） */
+  .cn-root .gnode.layergroup>.lgrace,
+  .cn-root #world .node.layernode{transition:none!important}
   .cn-root .nhead .runsig{animation:none;opacity:.55}
   .cn-root .send.busy .ring svg{animation:spin 1.6s linear infinite!important}
 }
@@ -3757,21 +3762,26 @@ body:has([data-tabledoc]) #pop{z-index:90}
    注意裁的是 .gbody 而不是 .gnode：.rz 缩放手柄和输出端口挂在节点外面，裁 .gnode 会把它们一起切掉。 */
 .cn-root .gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}
 
-/* ---------- 自动拆分：源图下方的一行临时进度 ----------
-   绝对定位在画布上（不占节点布局、不挤动其它节点），屏幕坐标不随 #world 缩放；
-   临时状态不接收指针事件，不挡拖动 / 选中。磨砂玻璃底 + 柔和投影，浅色 / 深色都靠画布变量。 */
-.cn-root .as-row{position:absolute;z-index:8;pointer-events:none;display:flex;flex-direction:column;gap:6px;width:216px;padding:8px 10px;border-radius:12px;
-  background:color-mix(in srgb,var(--panel) 86%,transparent);
-  -webkit-backdrop-filter:blur(18px) saturate(180%);backdrop-filter:blur(18px) saturate(180%);
-  box-shadow:var(--glass-shadow);animation:asRowIn var(--d-quick) var(--e-std)}
-@keyframes asRowIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
-.cn-root .as-text{display:flex;align-items:center;gap:6px;font-size:12px;line-height:1.4;color:var(--fg1)}
-.cn-root .as-text>span:first-child{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cn-root .as-pct{flex:0 0 auto;color:var(--fg3);font-size:11px}
-.cn-root .as-bar{height:2px;border-radius:999px;overflow:hidden;background:rgba(var(--ink),.16)}
-.cn-root .as-bar i{display:block;height:100%;border-radius:999px;background:var(--hi);transition:width .5s linear}
-.cn-root .as-err{color:var(--bad)}
-@media (prefers-reduced-motion:reduce){.cn-root .as-row{animation:none}.cn-root .as-bar i{transition:none}}
+/* 图层组选中：跟组框一圈 12px 圆角的软环（半透明底 + 柔和投影，不画 1px 实线），选中时 120ms 淡入。
+   位置对齐 .gbody（标题条 24px 以下），不参与裁切也不吃指针。 */
+.cn-root .gnode.layergroup>.lgrace{position:absolute;left:0;right:0;top:24px;bottom:0;border-radius:12px;pointer-events:none;z-index:2;
+  background:rgba(var(--ink),.04);
+  box-shadow:0 0 0 2px rgba(var(--ink),.14),0 18px 44px -18px rgba(0,0,0,.4);
+  opacity:0;transition:opacity 120ms var(--e-std)}
+.cn-root .gnode.layergroup.sel.chrome>.lgrace{opacity:1}
+.cn-root[data-theme=light] .gnode.layergroup>.lgrace{box-shadow:0 0 0 2px rgba(var(--ink),.10),0 16px 36px -18px rgba(0,0,0,.16)}
+
+/* 指针停在某一层时，其它层降到 60%：认层不被旁边的层抢注意力；隐藏层（.layer-off 的 .32）本来就更淡，不参与 */
+.cn-root #world .node.layernode{transition:opacity 120ms var(--e-std)}
+.cn-root #world:has(.node.layernode:hover) .node.layernode:not(:hover):not(.layer-off){opacity:.6}
+
+/* 图层组工具条的四颗文字按钮：标签常显（图标 + 文字并排），只有「更多」保持折叠的图标按钮。
+   折叠 / 展开内距都按 12px 算，展开前后宽度一致，滑块不会跟着跳。 */
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"],
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"].is-open,
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"]:focus-visible{padding:0 12px}
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"] .cn-fm-label{display:inline;max-width:max-content;margin-left:6px;opacity:1;transform:none;filter:none;transition:none}
+
 .cn-root .layer-row{display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 6px 4px 8px;border-radius:9px;cursor:pointer;-webkit-app-region:no-drag}
 .cn-root .layer-row:hover,.cn-root .layer-row:focus-within{background:rgba(var(--ink),.06)}
 .cn-root .layer-row.off .layer-name{color:var(--fg3);text-decoration:line-through}

@@ -2,10 +2,11 @@
 'use strict';
 /**
  * 智能画布BEAT（canvas-next）的「拆分图层」改版：
- *   C-1 自动拆分不再弹编辑器：更多 → 拆分图层 ▸ → 自动拆分 → 直接 POST /api/canvas/split，源图下方一行进度，
- *       成功后落图层组（toast「已拆成 N 层，放在原图右边」）；自定义拆分保持框选 + 编辑器。
+ *   C-1 自动拆分不再弹编辑器，入口提到图片工具条第一层（data-tb="layersplit"）→ 直接 POST /api/canvas/split，
+ *       先建占位节点（生成同款运行态），成功后原地换成图层组（toast「已拆成 N 层，放在原图右边」）；
+ *       「更多 → 拆分图层 ▸」里只留「自定义拆分」（框选 + 编辑器），自动拆分只有工具条那一个入口。
  *   C-2 图层组在画布上的样子：组框标题「图层组 · N 层」、显示圆角 12（导出 / 合成仍是直角）、
- *       组工具条四项（精修 / 合成 / 导出 PSD / 解散成图片）+ 更多（图层面板等）。
+ *       组工具条四项文字按钮（精修 / 合成 / 导出 PSD / 解散）+ 更多（图层面板等）、选中软环 / 悬停降透明 / 解散平移动效。
  *   C-3 精修 = 铺满画布的三栏浮层壳 + refine 协议（init 带 mode:"refine" 与 layers，保存写回原组）。
  *   B-3 同一次拆分会话只留一个图层组（再次收到结果时替换上一个组）。
  * 只读源码 / 构建产物做断言，不需要跑浏览器。
@@ -27,36 +28,38 @@ const canvasCss = read(ui + '/canvas-next.css');
 const editors = read(ui + '/Editors.tsx');
 const tool = read('static/tools/split-layers/index.html');
 
-/* ---------- C-1 入口：「更多 → 拆分图层 ▸」自动 / 自定义 ---------- */
+/* ---------- C-1 入口：图片工具条第一层「拆分图层」自动拆 + 「更多 → 拆分图层 ▸」只剩自定义 ---------- */
 const gen = read(ui + '/GenPanel.tsx');
 const imgRow = gen.split('\n').find((l) => l.includes('B("mask"') && l.includes('B("more"'));
 assert(imgRow, '找到图片节点工具条那一行');
-assert(!imgRow.includes('B("split"'), '「拆分图层」不在工具条上（已收进「更多」菜单）');
-assert(reg.includes('data-k="layersplit-menu"') && reg.includes('<Icon name="layers" size="s" />拆分图层'), '「更多」菜单里有「拆分图层 ▸」行');
+assert(imgRow.includes('B("layersplit", "layers"'), '图片工具条第一层有「拆分图层」（图标 layers、data-tb=layersplit）');
+assert(imgRow.includes('"拆分图层"'), '「拆分图层」按钮文案是「拆分图层」');
+assert(imgRow.includes('startAutoSplit(store, node.id)'), '点「拆分图层」直接自动拆：调 startAutoSplit(store, id)');
+assert(gen.includes('import { startAutoSplit } from "./editors/autoSplit"'), 'GenPanel 引入 autoSplit 模块');
+assert(!imgRow.includes('B("split"'), '「快速切分」仍不在工具条上（还在「更多」里）');
+assert(reg.includes('data-k="layersplit-menu"') && reg.includes('<Icon name="layers" size="s" />拆分图层'), '「更多」菜单里仍有「拆分图层 ▸」行');
 assert(reg.includes('data-k="layersplit-flyout"'), '拆分图层有二级浮层');
-assert(reg.includes('import { startAutoSplit } from "./autoSplit"'), 'registry 引入 autoSplit 模块');
-assert(reg.includes('startAutoSplit(store, id)'), '「自动拆分」调 startAutoSplit(store, id)');
+assert(!reg.includes('startAutoSplit'), '「更多」里不再有自动拆分（自动拆分只有工具条那一个入口）');
+assert(!reg.includes('data-split-mode="auto"'), '二级浮层里删掉了「自动拆分」项');
 assert(!reg.includes('openSplitEditor(id, "auto")'), '「自动拆分」不再打开拆分编辑器');
 assert(reg.includes('openSplitEditor(id, "custom")'), '「自定义拆分」保持原样：打开编辑器');
-assert(editors.includes('AutoSplitLayer'), 'Editors 里渲染自动拆分的进度行');
+assert(!editors.includes('AutoSplitLayer'), 'Editors 里不再挂自动拆分的进度行（运行态改用占位节点）');
 
-/* ---------- C-1 自动拆分模块：一次性 POST + 四段进度 + 失败原因 ---------- */
+/* ---------- C-1 自动拆分模块：占位节点 + 生成同款运行态 + 失败原因 ---------- */
 assert(auto.includes('fetch("/api/canvas/split"') && auto.includes('method: "POST"'), '直接 POST /api/canvas/split');
 assert(auto.includes('const body: Record<string, unknown> = { mode: "auto", text: true, fill: "auto" };'), '请求体 {mode:"auto", text:true, fill:"auto"}');
 assert(auto.includes('const assetRef = assetPathOf(url) || assetPathOf(raw);') && auto.includes('body.assetRef = assetRef;'), '能拿到画布素材路径就走 assetRef');
 assert(auto.includes('body.image = (await toDataUrl(url, null)).image;'), '拿不到 assetRef 才把源图转 dataURL 走 image 字段');
 assert(auto.includes('ensureSplitDeps'), '沿用大依赖检查（GET /api/split/deps → SplitDepsGate → 装完继续）');
-assert(auto.includes('if (auto && !auto.error) return;'), '请求期间再点直接忽略');
-assert(auto.includes('store.setUI({ sel: new Set(), edge: null });') && auto.includes('提示词输入条'), '开拆时收起选中（否则节点下方的 .gp-in 输入条会盖住进度行）');
-assert(auto.includes('export const AUTO_STAGES = ["识别图层和文字", "抠出主体", "提取文字", "补全背景"];'), '四段阶段文案');
-assert(auto.includes('const STEP_MS = 1100;') && auto.includes('const MAX_PERCENT = 92;'), '每 ~1.1s 前进一档、到 92% 停住等响应');
-assert(auto.includes('className="as-bar"') && auto.includes('aria-valuenow={st.percent}'), '进度条带 2px 轨道 + 无障碍读数');
-assert(auto.includes('const left = Math.round(node.x * view.k + view.x);'), '进度行贴源图下方（绝对定位，不占布局）');
-assert(auto.includes('const top = Math.round((node.y + 24 + node.h) * view.k + view.y + 8);'), '进度行在节点正文下缘 8px');
+assert(auto.includes('if (!store.state.runtime[existing.id]) void runSplit(store, existing.id, id);'), '请求期间再点直接忽略');
+assert(!auto.includes('store.setUI({ sel: new Set(), edge: null });'), '开拆不再清空选中（压在节点下方的进度行已删除）');
+assert(auto.includes('store.setRun(') && auto.includes('const RUN_LABEL = "拆分中";') && auto.includes('label: RUN_LABEL'), '占位节点进入生成同款运行态，文案「拆分中」');
+assert(auto.includes('signal: abort.signal'), 'abort signal 进 fetch（停止能真的中断请求）');
+assert(!auto.includes('setInterval') && !auto.includes('as-bar') && !auto.includes('.as-row'), '删掉定时器假进度 / 进度行');
 assert(auto.includes('/failed to fetch|networkerror|load failed|fetch|network/i.test(msg)) return "连不上后端";'), '连不上后端时说人话');
 assert(auto.includes('function serverErrorOf(payload: unknown): string {')
   && auto.includes('const err = (payload as { error?: { message?: unknown } } | null)?.error;'), '失败原因取后端 error.message');
-assert(auto.includes('const gid = createLayerGroup(store, id, payload as unknown as SplitResult, "auto");'), '成功后落图层组（mode = auto）');
+assert(auto.includes('createLayerGroup(store, sourceId, payload as unknown as SplitResult, "auto", { placeholderId: pid })'), '成功后占位节点原地换成图层组（mode = auto）');
 assert(lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '成功 toast 固定文案「已拆成 N 层，放在原图右边」');
 
 /* ---------- 对话框外壳：铺满画布区域的浮层（不再记忆窗口尺寸） ---------- */
@@ -130,14 +133,19 @@ const exportFn = lg.slice(lg.indexOf('export async function exportLayerGroup'), 
 assert(!/borderRadius|border-radius|roundRect/.test(exportFn), '导出（PNG / PSD / ZIP）不引入圆角');
 assert(!/borderRadius|border-radius/.test(lg), 'layerGroup.ts 里没有任何圆角处理');
 
-/* ---------- C-2 组工具条四项 + 更多 ---------- */
+/* ---------- C-2 组工具条四项文字按钮 + 更多 ---------- */
 assert(legacy.includes('data-gt": "refine"') && legacy.includes('label="精修"'), '组工具条有「精修」');
 assert(legacy.includes('data-gt": "composite"') && legacy.includes('label="合成"'), '组工具条有「合成」');
 assert(legacy.includes('data-gt": "export-psd"') && legacy.includes('label="导出 PSD"'), '组工具条有「导出 PSD」');
-assert(legacy.includes('data-gt": "dissolve"') && legacy.includes('label="解散成图片"'), '组工具条有「解散成图片」');
-assert(legacy.includes('void placeCompositeNode(store, node.id)'), '合成 = placeCompositeNode');
+assert(legacy.includes('data-gt": "dissolve"') && legacy.includes('label="解散"'), '组工具条第 4 项叫「解散」');
+assert(!legacy.includes('label="解散成图片"'), '旧文案「解散成图片」已改名');
+assert((legacy.match(/"data-fm-text": "1"/g) || []).length === 4, '四项都是文字按钮（data-fm-text 常显标签），只有「更多」是图标按钮');
+assert(canvasCss.includes('.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"] .cn-fm-label{display:inline;max-width:max-content'), '文字按钮的 label 常显（不靠悬停展开）');
+assert(legacy.includes('composeLayerNode(store, node.id)') && legacy.includes('await placeCompositeNode(store, gid)'), '合成 = 先播收拢再 placeCompositeNode');
+assert(legacy.includes('const COMPOSITE_MS = 150;'), '合成收拢 150ms');
+assert(legacy.includes('reducedMotion() ? [] : collapseLayers(store, gid)'), 'reduced-motion 下合成不收拢，直接落图');
 assert(legacy.includes('void exportLayerGroup(store, node.id, "psd")'), '导出 PSD = exportLayerGroup(store, gid, "psd")');
-assert(legacy.includes('void dissolveLayerGroup(store, node.id)'), '解散成图片 = dissolveLayerGroup');
+assert(legacy.includes('void dissolveLayerGroup(store, node.id)'), '解散 = dissolveLayerGroup');
 assert(legacy.includes('import { dissolveLayerGroup, exportLayerGroup,'), 'LegacyNodes 引入 dissolveLayerGroup');
 assert(lg.includes('export function dissolveLayerGroup(store: CanvasStore, gid: string): boolean {'), 'layerGroup.ts 有 dissolveLayerGroup');
 assert(lg.includes('delete data.layerMeta;') && lg.includes('if (lm.hidden === true) data.layerHidden = true;'), '解散清掉 layerMeta、保留显隐');
@@ -154,9 +162,23 @@ assert(legacy.includes('data-gt="ungroup"'), '取消分组也留在「更多」�
 assert(read(ui + '/Viewport.tsx').includes('syncMovedLayerBboxes(store.state.doc, d.orig.map((o) => o.id))'), 'Viewport 松手后把拖动写回 bbox');
 assert(lg.includes('const x = Math.round((n.x - origin.x) / lm.scale);'), '层拖动按组缩放换算回原图坐标');
 
+/* ---------- C-4 动效：选中软环 / 悬停降透明 / 解散平移 / 合成收拢 / reduced-motion ---------- */
+const nodeView = read(ui + '/NodeView.tsx');
+assert(nodeView.includes('<span className="lgrace"') && canvasCss.includes('.cn-root .gnode.layergroup>.lgrace{'), '图层组选中有一圈 12px 圆角的软环');
+assert(canvasCss.includes('border-radius:12px;pointer-events:none;z-index:2') && canvasCss.includes('opacity:0;transition:opacity 120ms var(--e-std)'), '软环 12px 圆角 + 选中 120ms 淡入');
+assert(!/lgrace[^}]*border:1px/.test(canvasCss) && !/lgrace[^}]*outline:1px/.test(canvasCss), '软环不画 1px 实线（半透明底 + 柔和投影）');
+assert(canvasCss.includes('#world:has(.node.layernode:hover) .node.layernode:not(:hover):not(.layer-off){opacity:.6}'), '悬停某层，其它层降到 60%（隐藏层不参与）');
+assert(canvasCss.includes('.cn-root #world .node.layernode{transition:opacity 120ms var(--e-std)}'), '降透明过渡 120ms');
+assert(lg.includes('const dissolveFly = new Map<string, LayerBBox>();') && lg.includes('export function takeLayerFly(id: string): LayerBBox | null'), '解散前把每层的旧显示框记进 fly 表');
+assert(lg.includes('const fly = !reducedMotion();') && lg.includes('if (fly && !png) dissolveFly.set(n.id, box);'), 'reduced-motion 下不写 fly 表');
+assert(nodeView.includes('const from = takeLayerFly(node.id);') && nodeView.includes('const DISSOLVE_MS = 200;'), 'NodeView 读走旧框做 200ms 平移');
+assert(canvasCss.includes('.cn-root #world .node.layernode{transition:none!important}'), 'reduced-motion 下软环 / 降透明直接切换');
+assert(!lg.includes('type === "text" ? { text, style:'), '不再只给文字层存 style');
+assert(lg.includes('...(isObj(layer.style) ? { style: layer.style as LayerStyle } : {}),') && !lg.includes("{ text, style:"), '图片层也保留 style（精修调过的调色 / 变换写回不丢）');
+
 /* ---------- B-3 同一次拆分会话只留一个图层组 ---------- */
 assert(lg.includes('function withoutLayerGroupsFor(doc: CanvasDoc, sourceId: string, except?: string)'), '有「先删掉同一个源图的旧图层组」的逻辑');
-assert(lg.includes('const kept = withoutLayerGroupsFor(doc, sourceId);'), 'createLayerGroup 建组前先替换旧组');
+assert(lg.includes('const kept = withoutLayerGroupsFor(doc, sourceId).filter((n) => n.id !== opts.placeholderId);'), 'createLayerGroup 建组前先替换旧组（连同自动拆分的占位节点一起换掉）');
 assert(lg.includes('nodes: [...kept, group, ...nodes],'), '替换后只追加一个新组（再次导入不会堆出第二个组）');
 assert(lg.includes('if (g && g.sourceNodeId === sourceId && n.id !== except) dead.add(n.id);'), '旧组连同它的层节点一起被换掉');
 
@@ -165,17 +187,16 @@ const built = read('static/novai-canvas/canvas.js');
 const builtCss = read('static/novai-canvas/canvas.css');
 assert(built.includes('startAutoSplit') || built.includes('已拆成'), '构建产物包含新的自动拆分');
 assert(built.includes('已拆成') && built.includes('层，放在原图右边'), '构建产物包含「已拆成 N 层，放在原图右边」');
-for (const stage of ['识别图层和文字', '抠出主体', '提取文字', '补全背景']) assert(built.includes(stage), '构建产物包含阶段文案「' + stage + '」');
-assert(built.includes('as-row') && built.includes('as-bar'), '构建产物包含进度行 / 进度条');
+assert(built.includes('拆分中'), '构建产物包含运行态文案「拆分中」');
+assert(!built.includes('as-row') && !builtCss.includes('.as-row{'), '构建产物不再有进度行');
 assert(built.includes('连不上后端'), '构建产物包含失败提示文案');
-assert(built.includes('解散成图片') && built.includes('已解散成'), '构建产物包含解散成图片');
+assert(built.includes('已解散成'), '构建产物包含解散完成提示（文案改成「解散」后仍在）');
 assert(built.includes('精修图层'), '构建产物包含精修模式标题');
 assert(built.includes('拆分完成，结果已放到画布上的新节点'), '构建产物包含「只存合成图」旧提示');
 assert(built.includes('已写回画布上的图层组'), '构建产物包含图层组写回提示');
 assert(built.includes('layers:h.layers'), '构建产物 init 里带 layers（精修协议）');
-assert(builtCss.includes('.as-row{') && builtCss.includes('.as-bar{height:2px'), '构建产物 CSS 带进度行 / 2px 进度条');
 assert(builtCss.includes('.gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}'), '构建产物 CSS 带组框 12px 圆角');
 assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
-console.log('[PASS] 拆分图层改版：自动拆分直连后端（进度行 / 失败原因 / 落组）/ 组框「图层组 · N 层」+ 12px 显示圆角 / 组工具条四项（精修 · 合成 · 导出 PSD · 解散成图片）/ 精修铺满浮层 + refine 协议 / 再次拆分只留一个组 / 构建产物');
+console.log('[PASS] 拆分图层改版：自动拆分直连后端（工具条第一层「拆分图层」/ 占位节点 / 失败原因 / 落组，更多里只剩自定义）/ 组框「图层组 · N 层」+ 12px 显示圆角 / 组工具条四项文字按钮（精修 · 合成 · 导出 PSD · 解散）+ 更多 / 选中软环 + 悬停降透明 + 解散 200ms 平移 + 合成 150ms 收拢（reduced-motion 归零）/ 精修铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');

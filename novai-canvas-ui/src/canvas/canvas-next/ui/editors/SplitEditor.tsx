@@ -15,12 +15,14 @@ import { fitMediaBox } from "../../mediaFit";
 import { outOf, uid } from "../../model";
 import type { CanvasStore } from "../../store";
 import type { CanvasNode } from "../../../react-canvas/reactCanvasStore";
-import { useCtl, useS } from "../ctx";
+import { useCtl, useS, type Ctl } from "../ctx";
 import { Icon } from "../Icon";
 import {
-  createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, syncLayerGroupFromEditor,
+  applyLayerAlphaToResult, createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, syncLayerGroupFromEditor,
   type LayerBBox, type LayerStyle, type SplitResult,
 } from "../../layerGroup";
+import { OutpaintFrame } from "./OutpaintFrame";
+import { useAssetUrl } from "../useAsset";
 import { toDataUrl } from "./sourceToDataUrl";
 
 const TOOL_PAGE = "/static/tools/split-layers/index.html";
@@ -31,6 +33,18 @@ const TOOL_SRC = "novai-split-editor";
 const HOST_SRC = "novai-split-host";
 /** 编辑器加载失败不会回消息：等 15s 仍未 ready 就提示重试 */
 const READY_TIMEOUT_MS = 15000;
+
+/** 工具页 iframe 的缓存号：页面里已经在加载的 canvas.js 带 ?v=，取同一个版本；
+ *  取不到再看 window.__NV_VERSION__，都没有就不加（不写死版本号）。 */
+function canvasAssetVersion(): string {
+  try {
+    const src = document.querySelector<HTMLScriptElement>('script[src*="/static/novai-canvas/canvas.js"]')?.src || "";
+    const m = /[?&]v=([^&#]+)/.exec(src);
+    if (m?.[1]) return decodeURIComponent(m[1]);
+  } catch { /* 取不到就退后备 */ }
+  const v = (window as unknown as { __NV_VERSION__?: unknown }).__NV_VERSION__;
+  return typeof v === "string" || typeof v === "number" ? String(v) : "";
+}
 
 /** 画布图片地址里能直接交给后端读原图的素材路径（/assets /output，同源绝对地址也行） */
 export function assetPathOf(raw: string): string {
@@ -65,6 +79,17 @@ let se: SeState = null;
 const subs = new Set<() => void>();
 const setSe = (v: SeState) => { se = v; subs.forEach((l) => l()); };
 const useSeState = () => useSyncExternalStore((l) => { subs.add(l); return () => { subs.delete(l); }; }, () => se);
+
+/* ---------- 扩图框（关掉精修浮层后仍要有人挂着它） ----------
+ * 扩图要关掉编辑器才能看见画布，所以这个浮层不能挂在会卸载的 SplitEditor 里；
+ * 与 setSe 一样放模块级状态，由常驻的 SplitEditorLayer 渲染。
+ * 画布自己打开扩图的入口（registry 的 setEd）没有对外导出，这里直接用现成的
+ * OutpaintFrame + runAgentImageAction("outpaint")，结果再按层 alpha 贴回。 */
+type OpFlow = { kind: "outpaint"; nodeId: string; key: number } | null;
+let opFlow: OpFlow = null;
+const opSubs = new Set<() => void>();
+const setOpFlow = (v: OpFlow) => { opFlow = v; opSubs.forEach((l) => l()); };
+const useOpFlow = () => useSyncExternalStore((l) => { opSubs.add(l); return () => { opSubs.delete(l); }; }, () => opFlow);
 
 /* ---------- 大依赖按需下载的闸门 ----------
  * 安装包只带核心依赖；onnxruntime / cv2 / scipy / numpy 第一次用拆分图层时按需下载。
@@ -245,11 +270,52 @@ export function SplitEditorLayer() {
   return (
     <>
       {st ? <SplitEditor key={st.id + ":" + st.mode} id={st.id} mode={st.mode} /> : null}
+      <SplitLayerOpLayer />
       <SplitDepsGate />
     </>
   );
 }
 
+
+/** 单层工具的浮层宿主：目前只有扩图框（Esc / 取消关掉，不消耗生成） */
+function SplitLayerOpLayer() {
+  const flow = useOpFlow();
+  const ctl = useCtl();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && opFlow) { e.preventDefault(); e.stopPropagation(); setOpFlow(null); }
+    };
+    addEventListener("keydown", onKey, true);
+    return () => removeEventListener("keydown", onKey, true);
+  }, []);
+  if (!flow) return null;
+  const nodeId = flow.nodeId;
+  const close = () => setOpFlow(null);
+  return <OutpaintLayer key={flow.key} ctl={ctl} nodeId={nodeId} onClose={close} />;
+}
+
+function OutpaintLayer({ ctl, nodeId, onClose }: { ctl: Ctl; nodeId: string; onClose: () => void }) {
+  const store = ctl.store;
+  const node = useS((s) => s.doc.nodes.find((n) => n.id === nodeId));
+  const source = useAssetUrl(node ? outOf(node)?.url || "" : "");
+  if (!node) return null;
+  return <OutpaintFrame
+    ctl={ctl} n={node} source={source} onClose={onClose}
+    onApply={(png, ext) => {
+      onClose();
+      // 透明边模型只能从画面看到，提示词里再点明每边扩了多少
+      const pc = (v: number) => Math.round(v * 100);
+      const note = `各边扩展：左 ${pc(ext.l)}%、上 ${pc(ext.t)}%、右 ${pc(ext.r)}%、下 ${pc(ext.b)}%`;
+      void (async () => {
+        // 动态 import：registry 也 import 本文件（openSplitEditor），避免静态循环依赖
+        const { runAgentImageAction } = await import("./registry");
+        const r = await runAgentImageAction(store, nodeId, { op: "outpaint", source_url: png, params: { note } });
+        if (!r.ok) { store.toast(r.err || "扩图失败"); return; }
+        // 编辑结果按该层原遮罩裁一遍再装回 bbox（和生成写回同一条规则）
+        await applyLayerAlphaToResult(store, nodeId);
+      })();
+    }} />;
+}
 
 function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   const ctl = useCtl();
@@ -258,7 +324,11 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   const docNode = useS((s) => s.doc).nodes.find((x) => x.id === id);
   const theme = useS((s) => s.ui.theme);
   // iframe 地址只在挂载时算一次：跟着 theme 重算会让 iframe 整个重载，主题改用消息同步
-  const [page] = useState(() => TOOL_PAGE + TOOL_QUERY + encodeURIComponent(store.state.ui.theme));
+  const [page] = useState(() => {
+    const base = TOOL_PAGE + TOOL_QUERY + encodeURIComponent(store.state.ui.theme);
+    const version = canvasAssetVersion();
+    return version ? base + "&v=" + encodeURIComponent(version) : base;
+  });
   const [ready, setReady] = useState(false);
   const [stalled, setStalled] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -290,6 +360,32 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     store.toast("拆分图层失败：" + message);
     close();
   };
+
+  /**
+   * 工具页把「单层工具 / 替换图片」交回宿主：按 layerMeta.layerId 在打开时那个组里找节点，
+   * 先关精修浮层（否则新编辑器 / 文件选择会叠在浮层里），再走画布现有的入口。
+   */
+  function runLayerOp(op: string, layerId: string) {
+    if (!refine) return;
+    const gid = groupRef.current;
+    if (!gid) { store.toast("图层组已经不在画布上了"); return; }
+    const node = layerNodesOf(store.state.doc, gid).find((n) => layerMetaOf(n)?.layerId === layerId);
+    if (!node) { store.toast("画布上找不到这一层，可能已经被删掉了"); return; }
+    setSe(null);
+    ctl.focusNode(node.id);
+    // 走画布自己的编辑器入口（Editors.tsx 监听 cn:editor → registry.openEditor），不跨模块直连
+    const edit = (kind: string) => window.dispatchEvent(new CustomEvent("cn:editor", { detail: { kind, id: node.id } }));
+    if (op === "modify") { edit("lossless"); return; }
+    if (op === "inpaint") { edit("mask"); return; }
+    if (op === "crop") { edit("crop"); return; }
+    if (op === "cutout") { edit("cutout"); return; }
+    if (op === "outpaint") { setOpFlow({ kind: "outpaint", nodeId: node.id, key: Date.now() }); return; }
+    if (op === "replace") {
+      window.dispatchEvent(new CustomEvent("cn:upload", { detail: { replace: node.id, at: { x: node.x + node.w + 40, y: node.y } } }));
+      return;
+    }
+    store.toast("画布还没有接上这个动作");
+  }
 
   /* 挂载：解析源图并压成 dataURL，等 iframe ready 再发 init */
   useEffect(() => {
@@ -441,7 +537,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
-      const d = e.data as { source?: string; type?: string; message?: string; image?: unknown; width?: unknown; height?: unknown; layers?: unknown; saveMode?: unknown; warnings?: unknown } | null;
+      const d = e.data as { source?: string; type?: string; message?: string; image?: unknown; width?: unknown; height?: unknown; layers?: unknown; saveMode?: unknown; warnings?: unknown; op?: unknown; layerId?: unknown } | null;
       if (!d || d.source !== TOOL_SRC) return;
       if (d.type === "ready") {
         readyRef.current = true;
@@ -451,6 +547,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
         return;
       }
       if (d.type === "split-result") { onSplitResult(d as unknown as SplitResult); return; }
+      if (d.type === "layer-op") { runLayerOp(String(d.op || ""), String(d.layerId || "")); return; }
       if (d.type === "save") { void save(d); return; }
       if (d.type === "close") { close(); return; }
       if (d.type === "error") { fail(typeof d.message === "string" && d.message ? d.message : "拆分失败"); return; }

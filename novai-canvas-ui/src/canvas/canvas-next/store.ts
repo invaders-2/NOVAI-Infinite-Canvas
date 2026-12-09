@@ -18,7 +18,7 @@ import { refitNodeBox } from "./mediaFit";
 import { declaredRatio, wantedRatio } from "./originalRatio";
 
 export type View = { x: number; y: number; k: number };
-export type RunState = { status: "running"; progress: number; runId?: string; stream?: string; abort: AbortController; startedAt: number; batch?: { done: number; total: number } };
+export type RunState = { status: "running"; progress: number; runId?: string; stream?: string; abort: AbortController; startedAt: number; batch?: { done: number; total: number }; /** 运行中的文案：不传 = 「生成中」；拆分占位节点用「拆分中」 */ label?: string };
 /** 一键运行（分组 / 多选）：进度。key = 分组 id，多选时为 "sel:" + 节点 id */
 export type BatchRunState = { key: string; label: string; total: number; done: number; failed: number; queued: string[]; stopped: boolean; startedAt: number };
 export type RunLog = {

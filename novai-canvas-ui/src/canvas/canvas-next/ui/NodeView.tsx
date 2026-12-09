@@ -18,7 +18,7 @@ import { isGifUrl, thumbStep, useGifPoster, useThumbnailUrl } from "./useThumbna
 import { previewThumbUrl } from "../table";
 import { AudioBody } from "./AudioBody";
 import { isSplitNode, SplitNodeBody } from "./SplitNode";
-import { isLayerGroup, layerHiddenOf, layerMetaOf } from "../layerGroup";
+import { isLayerGroup, isSplitPlaceholder, layerHiddenOf, layerMetaOf, takeLayerFly } from "../layerGroup";
 import { useAssetUrl } from "./useAsset";
 import { useMediaUrl } from "./useMedia";
 import { useCtl, useS } from "./ctx";
@@ -51,6 +51,8 @@ const PH_SHORT_H = 120;
 
 /** 换比例时尺寸过渡的时长：短到不挡手，又足以让人看出「框是跟着比例变的」 */
 const RATIO_ANIM_MS = 220;
+/** 解散时层从组框里的位置平移到自己位置的时长 */
+const DISSOLVE_MS = 200;
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** 面板里选的比例原文；只用来判断「这次渲染是不是换了比例」，没有 ratio 参数的节点给空串 */
 const ratioTextOf = (node: CanvasNode) => (isGenKind(node.kind) ? String((genOf(node).params as { ratio?: unknown }).ratio ?? "") : "");
@@ -64,10 +66,12 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
   const [hoverNode, setHoverNode] = useState(false);
   // 「解析」中的节点：纯界面态（store.ui.parsing），只借文本生成中的骨架 / 脉冲点，不动运行时
   const parsing = useS((s) => s.ui.parsing.has(node.id));
-  useEffect(() => { const t = setTimeout(() => { enterRef.current = false; setEntering(false); }, 200); return () => clearTimeout(t); }, []);
   const lm = layerMetaOf(node);
+  // 拆分出来的层按 背景 → 主体 → 文字 错开入场（enterDelay）；enter 类要留到这段动画播完再摘，否则会被半路掐断
+  const enterDelay = lm?.enterDelay || 0;
+  useEffect(() => { const t = setTimeout(() => { enterRef.current = false; setEntering(false); }, 200 + enterDelay); return () => clearTimeout(t); }, [enterDelay]);
   const cls = ["node", entering ? "enter" : "", p.sel ? "sel" : "", p.chrome ? "chrome" : "", run ? "running" : "", p.drop ? "drop" : "", p.noconn ? "noconn" : "", p.hl ? "hl" : "", p.queued && !run ? "queued" : "", lm ? "layernode" : "", layerHiddenOf(node) ? "layer-off" : ""].filter(Boolean).join(" ");
-  const style = { left: node.x, top: node.y, width: node.w };
+  const style = { left: node.x, top: node.y, width: node.w, ...(enterDelay ? { ["--enter-delay" as string]: enterDelay + "ms" } : {}) };
   const flyOut = useFlyOut(node.id, node.x, node.y, node.w, node.h);
   const rootEl = useRef<HTMLDivElement | null>(null);
   const ref = (el: HTMLDivElement | null) => { rootEl.current = el; flyOut(el); };
@@ -89,6 +93,21 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
     boxAnim.current.w = el.animate([{ width: prev.w + "px" }, { width: node.w + "px" }], timing);
     boxAnim.current.h = body.animate([{ height: prev.h + "px" }, { height: node.h + "px" }], timing);
   }, [node]);
+  // 解散：这一帧从「图层」变回普通节点时，把解散前记下的旧框读走，从组框里的位置平移到自己位置。
+  // 数据层在 dissolveLayerGroup 里写表（reduced-motion 不写），这里只负责播。
+  const wasLayer = useRef(!!lm);
+  useLayoutEffect(() => {
+    const before = wasLayer.current;
+    wasLayer.current = !!lm;
+    if (!before || lm) return;
+    const from = takeLayerFly(node.id);
+    const el = rootEl.current;
+    if (!from || !el || reducedMotion()) return;
+    const scale = Math.max(.2, Math.min(1.5, from.w / Math.max(1, node.w)));
+    const dx = from.x + from.w / 2 - (node.x + node.w / 2);
+    const dy = from.y + from.h / 2 - (node.y + node.h / 2);
+    el.animate([{ transform: `translate(${dx}px,${dy}px) scale(${scale})` }, { transform: "none" }], { duration: DISSOLVE_MS, easing: "cubic-bezier(.2,0,0,1)" });
+  }, [node, lm]);
   if (node.kind === "table") return (
     <div ref={ref} className={cls + " tnode-wrap"} data-id={node.id} style={style}>
       <TableNodeBody node={node} sel={p.sel} />
@@ -110,6 +129,8 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         {/* 组框不再画虚线（描边不表达层级）：只用一层 90% 透明的底色标区域，选中时底色加深；
             项目里 .node.sel .nbody 的通用选中描边也一并关掉，组的选中只靠底色 */}
         <div className="nbody gbody" style={{ height: node.h, border: "none", outline: "none", background: groupBackground(node, p.sel) }}><GroupBody node={node} /></div>
+        {/* 图层组选中：跟组框一圈 12px 圆角的软环（半透明底 + 柔和投影，不是 1px 描边），选中时 120ms 淡入 */}
+        {isLayerGroup(node) ? <span className="lgrace" aria-hidden="true" /> : null}
         <div className="rz" data-rz title="拖动调整大小" />
         <Ports h={node.h} only="out" />
       </div>
@@ -163,7 +184,8 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         {p.queued && !running ? <span className="qbadge" data-queued><span className="runsig" />排队中</span> : null}
         {g.err && !running ? (() => {
           // 主行只出现人话（engine 写入的 err），原始码单独一行灰字；没有可用模型时重试禁用并说明原因
-          const blocked = retryBlockedReason(g.errCode || "", !!p.modelName);
+          // 拆分占位节点不靠模型重试：没有模型也不能把「重试」灰掉
+          const blocked = isSplitPlaceholder(node) ? null : retryBlockedReason(g.errCode || "", !!p.modelName);
           return <div className="nerr" data-nerr>
             <b>提示</b>
             <span data-nerr-text>{g.err}</span>
@@ -206,7 +228,7 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   const { node, out, running, parsing } = p; const g = genOf(node);
   // 文本节点生成中 / 「解析」取画面期间：同 TapNow 用骨架线（解析没有流式内容，一直是骨架）
   if ((running || parsing) && node.kind === "text") return p.run?.stream ? <div className="ntext md-wrap streaming"><Markdown streaming text={p.run.stream} /></div> : <TextSkeleton />;
-  if (running) return <><Loading /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : "生成中"}</span></>;
+  if (running) return <><Loading /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : p.run?.label || "生成中"}</span></>;
   if (node.kind === "image") {
     // 图层组里的层：只按原 bbox 的比例装图（contain），不裁切；隐藏层淡出但仍可选中
     const lm = layerMetaOf(node);
@@ -222,11 +244,11 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
     return <div className="ph" data-short={node.h < PH_SHORT_H ? "" : undefined}><Icon name="image" /><span>{g.uploaded ? "拖入或上传图片" : "选中后在下方描述要生成的画面"}</span></div>;
   }
   if (node.kind === "text") {
-    // 文字层：画布上直接显示后端给的字形 PNG（双击切可编辑文字）；改过字就按 text / style 重画
+    // 文字层：没改过字显示后端给的字形 PNG；改过字（textEdited）就退回可编辑文字，双击继续改
     const lm = layerMetaOf(node);
     if (lm && lm.type === "text") {
       if (p.editing) return <TextEditor node={node} onCommit={p.onTextCommit} />;
-      if (lm.png) return <MediaImg src={lm.png} alpha={false} layer px={node.w} play={false} nodeId={node.id} nodeW={node.w} nodeH={node.h} />;
+      if (!lm.textEdited && lm.png) return <MediaImg src={lm.png} alpha={false} layer px={node.w} play={false} nodeId={node.id} nodeW={node.w} nodeH={node.h} />;
       return <div className="ntext layer-text">{(out?.text ?? lm.text) || ""}</div>;
     }
     if (p.editing) return <TextEditor node={node} onCommit={p.onTextCommit} />;

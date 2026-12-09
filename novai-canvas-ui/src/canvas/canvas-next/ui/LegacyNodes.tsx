@@ -28,6 +28,43 @@ import { keyHint } from "./shortcuts";
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
+/** 合成时各层收拢的时长（往组框中心平移 + 轻微缩小 + 淡出，播完再落新图片节点） */
+const COMPOSITE_MS = 150;
+const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** 画布上这个 id 的节点元素：层是独立的 .node，不在组框 DOM 里，只能按 data-id 找 */
+function nodeElOf(id: string): HTMLElement | null {
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>("#world .node"))) if (el.dataset.id === id) return el;
+  return null;
+}
+
+/** 收拢动画：返回这批动画，落图后再 cancel，层就回到原样（合成失败也一样） */
+function collapseLayers(store: ReturnType<typeof useCtl>["store"], gid: string): Animation[] {
+  const group = nodeElOf(gid); if (!group) return [];
+  const gr = group.getBoundingClientRect();
+  const cx = gr.left + gr.width / 2, cy = gr.top + gr.height / 2;
+  // 层在自己的局部坐标里动，屏幕位移要除回画布缩放
+  const k = store.state.view.k || 1;
+  const out: Animation[] = [];
+  for (const n of layerNodesOf(store.state.doc, gid)) {
+    const el = nodeElOf(n.id); if (!el) continue;
+    const r = el.getBoundingClientRect();
+    const dx = (cx - (r.left + r.width / 2)) / k, dy = (cy - (r.top + r.height / 2)) / k;
+    out.push(el.animate(
+      [{ transform: "none", opacity: 1 }, { transform: `translate(${dx}px,${dy}px) scale(.94)`, opacity: 0 }],
+      { duration: COMPOSITE_MS, easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" },
+    ));
+  }
+  return out;
+}
+
+/** 组合成按钮：先播 150ms 收拢，再按原图分辨率合成落节点；reduced-motion 直接落 */
+async function composeLayerNode(store: ReturnType<typeof useCtl>["store"], gid: string) {
+  const anims = reducedMotion() ? [] : collapseLayers(store, gid);
+  if (anims.length) await new Promise((ok) => window.setTimeout(ok, COMPOSITE_MS));
+  try { await placeCompositeNode(store, gid); } finally { anims.forEach((a) => a.cancel()); }
+}
+
 /* ---------------- 便签 ---------------- */
 export function NoteBody({ node }: { node: CanvasNode }) {
   const store = useCtl().store; const [v, setV] = useState(node.text || "");
@@ -86,10 +123,11 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
   };
   return <FloatMenu ref={barRef} show={visible} data={{ "data-gt-tools": node.id }}>
     {layerGroup ? <>
-      <FloatMenuButton icon="edit" label="精修" title="以精修模式打开编辑器，把组里现有图层原样带进去" data={{ "data-gt": "refine" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
-      <FloatMenuButton icon="image" label="合成" title="按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite" }} onClick={(e) => { stop(e); void placeCompositeNode(store, node.id); }} />
-      <FloatMenuButton icon="download" label="导出 PSD" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
-      <FloatMenuButton icon="x" label="解散成图片" title="每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />
+      {/* 图层组这四颗是文字按钮（图标 + 文字并排、标签常显，data-fm-text 由 canvas-next.css 点亮）；「更多」保持折叠的图标按钮 */}
+      <FloatMenuButton icon="edit" label="精修" title="以精修模式打开编辑器，把组里现有图层原样带进去" data={{ "data-gt": "refine", "data-fm-text": "1" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
+      <FloatMenuButton icon="image" label="合成" title="按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite", "data-fm-text": "1" }} onClick={(e) => { stop(e); void composeLayerNode(store, node.id); }} />
+      <FloatMenuButton icon="download" label="导出 PSD" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd", "data-fm-text": "1" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
+      <FloatMenuButton icon="x" label="解散" title="每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve", "data-fm-text": "1" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />
       <FloatMenuButton icon="more" label="更多" title="图层列表（显隐 / 层序）/ 导出 PNG / ZIP / 取消分组" data={{ "data-gt": "more" }} onClick={openMore} />
     </> : b ? <>
       <span className="cn-fm-count tnum" data-gt="prog">运行中 {b.done + b.failed}/{b.total}</span>

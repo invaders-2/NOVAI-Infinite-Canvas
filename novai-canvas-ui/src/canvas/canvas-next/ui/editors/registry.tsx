@@ -29,7 +29,6 @@ import { ComboMenu } from "../combo";
 // 在这里 import 一次即可 —— registry 随画布常驻，笔刷圆圈不用等扩图框打开才加载样式。
 import "./editors.css";
 import { openSplitEditor } from "./SplitEditor";
-import { startAutoSplit } from "./autoSplit";
 
 /** 画笔大小范围（px）：圆圈直径 = 实际笔迹直径 = 这个值 */
 const BRUSH_MIN = 4; const BRUSH_MAX = 120;
@@ -624,6 +623,8 @@ export function openPointEdit(id: string) { setEd({ type: "mask", id, mode: "ann
 export function openEditor(ctl: Ctl, kind: string, id: string, anchor?: Element) {
   const store = ctl.store; const n = store.node(id); if (!n) return;
   if (kind === "crop") return setEd({ type: "crop", id });
+  // 抠图：精修编辑器里的「抠图 / 重新抠图」按层下发，复用「更多」里同一条抠图流程
+  if (kind === "cutout") return void startCutout(ctl, id);
   if (kind === "markup") return setEd({ type: "markup", id });
   if (kind === "rotate") return void transformImage(store, id, "cw");
   if (kind === "mask") return setEd({ type: "mask", id, mode: "redraw" });
@@ -767,7 +768,7 @@ function MoreMenu({ ctl, id, n, close }: { ctl: Ctl; id: string; n: CanvasNode; 
     </div> : null}
     {fly.key === "layersplit" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="layersplit-flyout"
       onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
-      <button className="mi" data-split-mode="auto" title="直接拆到原图右边，不打开编辑器" onClick={() => { close(); startAutoSplit(store, id); }}>自动拆分</button>
+      {/* 自动拆分已经在图片工具条第一层（GenPanel 的 data-tb="layersplit"），这里只留自定义拆分，不开第二个入口 */}
       <button className="mi" data-split-mode="custom" title="框选区域并描述，只拆你圈出的部分" onClick={() => { close(); openSplitEditor(id, "custom"); }}>自定义拆分</button>
     </div> : null}
     {fly.key === "enhance" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="enhance-flyout"

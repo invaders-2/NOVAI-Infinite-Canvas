@@ -24,6 +24,8 @@ import { isStack, stackItems, stackSelection, unstack } from "../stack";
 import { groupLabel, runNodes, saveAsTemplate } from "./StackNode";
 import { makeZip } from "../zip";
 import { novaiEntry, novaiName, novaiZipName, stamp } from "./downloadName";
+import { isSplitPlaceholder } from "../layerGroup";
+import { closeAutoSplit, retryAutoSplit } from "./editors/autoSplit";
 
 type At = Element | { x: number; y: number };
 export const ITEMS: Array<[GenKind | "table", string, string]> = [["text", "文本", "脚本、广告词、品牌文案"], ["image", "图片", "宣传图、海报、封面"], ["video", "视频", "宣传视频、动画、电影"], ["audio", "音频", "音乐、配音、音效"], ["table", "多维表格", "逐行批量：一行一条生成任务"]];
@@ -220,9 +222,10 @@ export function blankMenu(ctl: Ctl, at: { x: number; y: number }, w: { x: number
 
 export function onNodeAct(ctl: Ctl, n: CanvasNode, act: string, e: React.SyntheticEvent) {
   const store = ctl.store; e.stopPropagation();
-  if (act === "errok") { store.patchGen(n.id, { err: undefined, errCode: undefined }); return; }
+  // 拆分占位节点的「关闭 / 重试」：重试重新发这次拆分，关闭把占位节点删掉（不走生成通道）
+  if (act === "errok") { if (isSplitPlaceholder(n)) { closeAutoSplit(store, n.id); return; } store.patchGen(n.id, { err: undefined, errCode: undefined }); return; }
   // 重试：清错误后按节点当前参数重跑（与右键「运行到此」同一入口）
-  if (act === "erretry") { store.patchGen(n.id, { err: undefined, errCode: undefined }); void runNode(store, n.id); return; }
+  if (act === "erretry") { if (isSplitPlaceholder(n)) { retryAutoSplit(store, n.id); return; } store.patchGen(n.id, { err: undefined, errCode: undefined }); void runNode(store, n.id); return; }
   if (act === "fav") { const fav = !genOf(n).fav; store.patchGen(n.id, { fav }); store.toast(fav ? `已收藏「${title(n)}」到素材库` : "已取消收藏"); return; }
   if (act === "replace") {
     // hover 的「替换」：只换媒体，节点本身（位置/尺寸/连线/提示词/参数）都不动

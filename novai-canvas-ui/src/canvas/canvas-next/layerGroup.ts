@@ -38,6 +38,8 @@ export type LayerMeta = {
   hidden?: boolean;
   /** 文字被改过：合成时不再用后端字形 PNG，改用当前 text / style 现画 */
   textEdited?: boolean;
+  /** 入场错开（ms）：同一次拆分的层按 背景 → 主体 → 文字 依次推迟出现 */
+  enterDelay?: number;
   /** 重生成时用来保留该层 alpha 的原始遮罩图 */
   alphaUrl?: string;
 };
@@ -107,6 +109,7 @@ export function layerMetaOf(n: CanvasNode | null | undefined): LayerMeta | null 
     ...(isObj(raw.style) ? { style: raw.style as LayerStyle } : {}),
     ...(raw.hidden === true ? { hidden: true } : {}),
     ...(raw.textEdited === true ? { textEdited: true } : {}),
+    ...(raw.enterDelay != null && Number.isFinite(Number(raw.enterDelay)) ? { enterDelay: Math.max(0, Math.round(num(raw.enterDelay))) } : {}),
     ...(typeof raw.alphaUrl === "string" ? { alphaUrl: raw.alphaUrl } : {}),
   };
 }
@@ -157,6 +160,33 @@ export function withLayerGroup(n: CanvasNode, patch: Partial<LayerGroupMeta>): C
 export function groupOrigin(g: CanvasNode): { x: number; y: number } {
   return { x: g.x, y: g.y + LAYER_HEADER_H };
 }
+
+/**
+ * 图层组在画布上的框：源图右边 80px、顶边对齐、宽高同源图。
+ * 自动拆分的占位节点与最终的组框都从这里取，避免两处各算一遍后位置跳一下。
+ */
+export function layerGroupBox(source: CanvasNode): LayerBBox {
+  return {
+    x: Math.round(source.x + source.w + 80),
+    y: Math.round(source.y),
+    w: Math.max(1, Math.round(source.w)),
+    h: Math.max(1, Math.round(source.h)),
+  };
+}
+
+/* ---------- 自动拆分的占位节点 ---------- */
+/**
+ * 占位节点仍是 image（能选中 / 拖动 / 删除），只在 data 上记一个「为哪张源图在拆」。
+ * 运行态走 store.runtime，不占文档；成功后原地换成图层组，失败时挂 err 遮罩。
+ */
+export const SPLIT_PLACEHOLDER = "splitPlaceholder";
+export function splitPlaceholderOf(n: CanvasNode | null | undefined): { sourceId: string } | null {
+  if (!n) return null;
+  const raw = dataOf(n)[SPLIT_PLACEHOLDER];
+  if (!isObj(raw) || typeof raw.sourceId !== "string" || !raw.sourceId) return null;
+  return { sourceId: raw.sourceId };
+}
+export const isSplitPlaceholder = (n: CanvasNode | null | undefined): boolean => !!splitPlaceholderOf(n);
 
 /** 层节点在画布上的框（位置 = 组原点 + bbox × scale，尺寸同比例） */
 export function layerDisplayBox(lm: LayerMeta, origin: { x: number; y: number }) {
@@ -213,7 +243,10 @@ function draftOf(store: CanvasStore, gid: string, sourceId: string, layer: Split
     bbox, z: num(layer.z, index * 10), role: String(layer.role || ""), srcW, srcH, scale, type, name,
     ...(typeof layer.png === "string" ? { png: layer.png } : {}),
     ...(typeof layer.thumb === "string" ? { thumb: layer.thumb } : {}),
-    ...(type === "text" ? { text, style: isObj(layer.style) ? (layer.style as LayerStyle) : {} } : {}),
+    // 图片层也保留 style：精修里调过的调色 / 变换（亮度 / 对比度 / 饱和度、不透明度、缩放、旋转）写回组时不能丢，
+    // 否则重开精修读数又变回 0
+    ...(isObj(layer.style) ? { style: layer.style as LayerStyle } : {}),
+    ...(type === "text" ? { text } : {}),
     ...(type === "image" && typeof layer.png === "string" ? { alphaUrl: layer.png } : {}),
     ...(layer.visible === false ? { hidden: true } : {}),
   };
@@ -249,8 +282,17 @@ function withoutLayerGroupsFor(doc: CanvasDoc, sourceId: string, except?: string
   });
 }
 
-/** 拆解结果 → 源图右侧的图层组（整组一次落盘，只记一次撤销） */
-export function createLayerGroup(store: CanvasStore, sourceId: string, result: SplitResult, mode: string): string | null {
+/** 层的入场先后：背景 → 主体 / 道具 / 标识 → 文字 */
+const enterRank = (meta: LayerMeta) => (meta.role === "background" ? 0 : meta.type === "text" ? 2 : 1);
+/** 相邻两层入场错开的时间 */
+export const LAYER_ENTER_STAGGER_MS = 60;
+
+/**
+ * 拆解结果 → 源图右侧的图层组（整组一次落盘）。
+ * 自动拆分带 placeholderId：占位节点在这次 mutate 里被原地换掉，位置不跳；
+ * 撤销快照在占位节点创建时已经存过（见 autoSplit.tsx），所以这里不再另存，撤销一步回到「没有占位、没有组」。
+ */
+export function createLayerGroup(store: CanvasStore, sourceId: string, result: SplitResult, mode: string, opts: { placeholderId?: string } = {}): string | null {
   const source = store.node(sourceId);
   if (!source) return null;
   const srcW = Math.max(1, Math.round(num(result.width)));
@@ -259,10 +301,11 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
   if (srcW <= 1 || srcH <= 1 || !layers.length) return null;
   const scale = Math.max(0.02, source.w / srcW);
   const gid = uid("g");
+  // 组框与占位节点共用 layerGroupBox：框的位置 / 尺寸就是源图的框，成功替换时占位节点原地不动
+  const box = layerGroupBox(source);
   const group: CanvasNode = {
     id: gid, kind: "group",
-    x: Math.round(source.x + source.w + 80), y: Math.round(source.y),
-    w: Math.max(1, Math.round(srcW * scale)), h: Math.max(1, Math.round(srcH * scale)),
+    x: box.x, y: box.y, w: box.w, h: box.h,
     text: groupTitle(layers.length),
     children: [],
     data: {
@@ -277,11 +320,15 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
   };
   const sorted = [...layers].sort((a, b) => num(a.z) - num(b.z));
   const drafts = sorted.map((layer, index) => draftOf(store, gid, sourceId, layer, index, srcW, srcH, scale));
+  // 背景先出现、其次主体、最后文字；层数多时按 60ms 一档往后错，reduced-motion 下延迟被 CSS 归零
+  [...drafts]
+    .sort((a, b) => enterRank(a.meta) - enterRank(b.meta) || a.meta.z - b.meta.z)
+    .forEach((draft, index) => { if (index > 0) draft.meta.enterDelay = index * LAYER_ENTER_STAGGER_MS; });
   const nodes = drafts.map((draft) => makeLayerNode(store, draft, group));
   group.children = nodes.map((n) => n.id);
-  store.snapshot();
+  if (!opts.placeholderId) store.snapshot();
   store.mutate((doc) => {
-    const kept = withoutLayerGroupsFor(doc, sourceId);
+    const kept = withoutLayerGroupsFor(doc, sourceId).filter((n) => n.id !== opts.placeholderId);
     const keptIds = new Set(kept.map((n) => n.id));
     return {
       ...doc,
@@ -313,7 +360,6 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
   const sorted = [...layers].sort((a, b) => num(a.z) - num(b.z));
   const nextNodes: CanvasNode[] = [];
   const keepIds = new Set<string>();
-  const textChanged: string[] = [];
   sorted.forEach((layer, index) => {
     const draft = draftOf(store, gid, meta.sourceNodeId, layer, index, srcW, srcH, scale);
     const prev = existing.get(draft.meta.layerId);
@@ -324,7 +370,7 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
         const text = draft.text || "";
         const current = outOf(node)?.text || "";
         const edited = current !== text || !!layerMetaOf(prev)?.textEdited;
-        if (current !== text) { node = withGen(node, { hist: [{ text }], hi: 0, manual: true }); textChanged.push(node.id); }
+        if (current !== text) node = withGen(node, { hist: [{ text }], hi: 0, manual: true });
         node = withLayerMeta({ ...node, text }, { ...draft.meta, text, textEdited: edited, png: draft.meta.png || layerMetaOf(prev)?.png });
       } else {
         const url = draft.meta.png || draft.meta.thumb || layerMetaOf(prev)?.png || "";
@@ -354,11 +400,23 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
     nodes: [...doc.nodes.filter((n) => !oldIds.has(n.id) && n.id !== gid), nextGroup, ...nextNodes],
     edges: doc.edges.filter((e) => !remove.has(e.from) && !remove.has(e.to)),
   }), { history: false });
-  for (const id of textChanged) void refreshLayerTextPng(store, id);
   return true;
 }
 
 /* ---------- 解散成图片 ---------- */
+
+/**
+ * 解散的平移动画：解散前把每层的旧显示框记下来，NodeView 在「图层 → 普通节点」那一帧读走，
+ * 从组框里的位置平移到落定位置（200ms），不瞬间跳。reduced-motion 下不写表，NodeView 也直接不播。
+ */
+const dissolveFly = new Map<string, LayerBBox>();
+const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** 读走一次解散前的位置（没有 = 这次不用播） */
+export function takeLayerFly(id: string): LayerBBox | null {
+  const v = dissolveFly.get(id);
+  dissolveFly.delete(id);
+  return v || null;
+}
 
 /**
  * 解散成图片：每层变成画布上独立的节点（清掉 layerMeta），组框删掉，整组只记一次撤销。
@@ -371,12 +429,16 @@ export function dissolveLayerGroup(store: CanvasStore, gid: string): boolean {
   const layers = layerNodesOf(store.state.doc, gid);
   if (!layers.length) { store.toast("图层组里没有图层"); return false; }
   const origin = groupOrigin(group);
+  const fly = !reducedMotion();
+  if (fly) dissolveFly.clear();
   /** 原节点 id → 解散后的节点（文字层会换成新的图片节点，id 也就换了） */
   const replaced = new Map<string, CanvasNode>();
   for (const n of layers) {
     const lm = layerMetaOf(n)!;
     const box = layerDisplayBox(lm, origin);
     const png = lm.type === "text" ? lm.png || "" : "";
+    // id 留下的层（图片层 / 没字形 PNG 的文字层）记下旧框，NodeView 收到后播 200ms 平移
+    if (fly && !png) dissolveFly.set(n.id, box);
     if (png) {
       const made = store.newNode("image", box.x, box.y, {
         title: lm.name, w: box.w, h: box.h, uploaded: true,
@@ -777,26 +839,6 @@ export function syncMovedLayerBboxes(doc: CanvasDoc, moved: string[]): CanvasDoc
     return withLayerMeta(n, { bbox: { ...lm.bbox, x, y } });
   });
   return changed ? { ...doc, nodes } : doc;
-}
-
-/** 文字层改字后重画预览 PNG（上传成素材再写回 layerMeta，文档不塞 data URL） */
-export async function refreshLayerTextPng(store: CanvasStore, layerId: string): Promise<void> {
-  const node = store.node(layerId);
-  const lm = layerMetaOf(node);
-  if (!node || !lm || lm.type !== "text") return;
-  const text = outOf(node)?.text ?? lm.text ?? "";
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, lm.bbox.w);
-  canvas.height = Math.max(1, lm.bbox.h);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  drawLayerText(ctx, text, lm.style, { x: 0, y: 0, w: canvas.width, h: canvas.height });
-  const blob = await canvasToBlob(canvas);
-  if (!blob) return;
-  try {
-    const url = await uploadBlob(store, blob, `${lm.name || "文字"}.png`);
-    if (url && store.node(layerId)) store.updateNode(layerId, (n) => withLayerMeta(n, { png: url, text }), { history: false });
-  } catch { /* 预览更新失败不影响文字本身；合成时会按 text 现画 */ }
 }
 
 /**
