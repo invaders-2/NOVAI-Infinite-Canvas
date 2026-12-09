@@ -1255,7 +1255,7 @@ state.backend.base=(function(){
   if(/127\.0\.0\.1:8788|localhost:8788/.test(saved)) saved='';
   return saved||defaultBase();
 })();
-state.backend.splitPath='/api/split';
+state.backend.splitPath='/api/canvas/split';
 var EMBED=/[?&]embed=1/.test(location.search);
 if(EMBED) document.documentElement.classList.add('embed');
 var INLINE=/[?&]inline=1/.test(location.search);
@@ -1366,7 +1366,7 @@ function stopSplit(){
   hideResultLoading(true);
   if(jobId!==''){
     try{
-      apiFetch(String(state.backend.splitPath||'/api/split')+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobId:jobId})},5000);
+      apiFetch(String(state.backend.splitPath||'/api/canvas/split')+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobId:jobId})},5000);
     }catch(e){}
   }
   toast(jobId!==''?'已停止这次拆分，云端任务已取消':'已停止这次拆分','',2400);
@@ -1408,7 +1408,7 @@ function postSplit(mode,prompt,selection,signal){
   else body.image=state.image.dataURL;
   if(prompt) body.prompt=prompt;
   if(selection) body.selection={x:Math.round(selection.x),y:Math.round(selection.y),w:Math.round(selection.w),h:Math.round(selection.h)};
-  var url=String(state.backend.splitPath||'/api/split');
+  var url=String(state.backend.splitPath||'/api/canvas/split');
   var opts={ method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body) };
   if(signal) opts.signal=signal;
   return fetch(apiURL(url),opts).then(function(res){
@@ -3421,7 +3421,7 @@ function renderFontList(){
   }
 }
 function loadFontsFromBackend(silent){
-  var path=String(state.backend.splitPath||'/api/split').replace(/\/+$/,'')+'/fonts';
+  var path=String(state.backend.splitPath||'/api/canvas/split').replace(/\/+$/,'')+'/fonts';
   return apiFetch(path,{headers:{'Accept':'application/json'},cache:'no-store'},10000).then(function(res){
     if(!res.ok) throw new Error('HTTP '+res.status);
     return res.json();
