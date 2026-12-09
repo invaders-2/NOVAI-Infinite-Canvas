@@ -58,7 +58,9 @@ def test_hr_timeout_disables_hr_for_this_process(clean_state):
         sizes.append(size)
         if size > 1024:
             time.sleep(0.3)
-        return np.zeros((64, 64), np.float32)
+        alpha = np.zeros((64, 64), np.float32)
+        alpha[:20, :] = 1.0   # 31% 前景：正常主体，不能被退化保护误杀
+        return alpha
 
     clean_state.setattr(matting, "_run", fake_run)
     alpha, note = matting.segment(_loaded())
@@ -110,3 +112,35 @@ def test_missing_model_reports_readable_reason(clean_state):
     alpha, reason = matting.segment(_loaded())
     assert alpha is None
     assert "抠图模型未下载" in reason
+
+def test_alpha_coverage_and_degenerate_bounds():
+    """退化判据：正常人物/合影/商品在 20%~90%；几乎整图（>97%）或几乎没有前景（<0.2%）判退化。"""
+    assert matting.alpha_coverage(np.zeros((10, 10), np.float32)) == 0.0
+    assert matting.alpha_coverage(np.ones((10, 10), np.float32)) == 1.0
+
+    def mask(ratio):
+        flat = np.zeros(100 * 100, np.float32)
+        flat[: int(round(ratio * 100 * 100))] = 1.0
+        return flat.reshape(100, 100)
+
+    for ratio in (0.2, 0.35, 0.5, 0.75, 0.9):
+        assert not matting.is_degenerate(mask(ratio)), ratio
+    assert not matting.is_degenerate(mask(matting.DEGENERATE_COVERAGE_MIN + 0.001))
+    assert matting.is_degenerate(mask(0.98))
+    assert matting.is_degenerate(mask(matting.DEGENERATE_COVERAGE_MIN / 2))
+    assert matting.is_degenerate(mask(0.0))
+
+
+def test_segment_marks_degenerate_alpha(clean_state):
+    clean_state.setattr(matting, "_find_file", lambda name: "/tmp/%s" % name)
+    clean_state.setattr(config, "matting_variant", lambda: "base")
+    clean_state.setattr(matting, "_session", lambda entry: (object(), ""))
+    clean_state.setattr(matting, "_run", lambda *args, **kwargs: np.ones((32, 32), np.float32))
+    alpha, reason = matting.segment(_loaded())
+    assert alpha is None
+    assert "抠图结果异常" in reason and "几乎整图" in reason
+
+    clean_state.setattr(matting, "_run", lambda *args, **kwargs: np.zeros((32, 32), np.float32))
+    alpha, reason = matting.segment(_loaded())
+    assert alpha is None
+    assert "抠图结果异常" in reason and "几乎没有前景" in reason

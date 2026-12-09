@@ -312,6 +312,35 @@ def _recognize_cloud(
     return entries, []
 
 
+def _block_entries(
+    loaded: LoadedImage,
+    region_mask: np.ndarray,
+    warnings: List[str],
+) -> List[Entry]:
+    """现有启发式的色块兜底：抠图不可用/退化时至少还能出可独立摆放的色块层。"""
+    entries: List[Entry] = []
+    try:
+        from . import regions
+
+        rgb = np.asarray(loaded.work.convert("RGB"))
+        work_h, work_w = rgb.shape[:2]
+        blocks = regions.extract_blocks(rgb, region_mask, max_blocks=2, min_ratio=0.03)
+        for index, block in enumerate(blocks, start=1):
+            x, y, w, h = (int(v) for v in block["bbox"])
+            # 覆盖几乎整张画布的「色块」其实就是背景本身，单独成层只会在移动时露出重影
+            if work_w * work_h and (w * h) / float(work_w * work_h) > 0.95:
+                continue
+            entries.append(
+                Entry(kind="image", role=semantics.ROLE_DECORATION,
+                      bbox=(x, y, w, h), name="色块 %d" % index)
+            )
+    except Exception as exc:  # noqa: BLE001 - 色块兜底失败不阻断拆解
+        warnings.append("本地色块拆分失败（%s）" % str(exc)[:120])
+    if not entries:
+        warnings.append("未找到稳定色块，只保留背景与文字层")
+    return entries
+
+
 def _recognize_local(
     loaded: LoadedImage,
     alpha_work: Optional[np.ndarray],
@@ -323,25 +352,16 @@ def _recognize_local(
 ) -> Tuple[List[Entry], List[str]]:
     warnings: List[str] = []
     entries: List[Entry] = []
+    degenerate = (matte_reason or "").startswith("抠图结果异常")
     if alpha_work is not None:
         entries.extend(_object_entries_from_alpha(alpha_work, region_mask))
         if not entries:
             warnings.append("本地抠图没有找到主体，已只保留背景与文字层")
     else:
-        # 抠图不可用时仍然尝试用本地色块兜底，避免整张图只能出一层
-        warnings.append("本地抠图模型不可用（%s），已退回色块拆分" % (matte_reason or "原因未知"))
-        try:
-            from . import regions
-
-            rgb = np.asarray(loaded.work.convert("RGB"))
-            blocks = regions.extract_blocks(rgb, region_mask, max_blocks=2, min_ratio=0.03)
-            for index, block in enumerate(blocks, start=1):
-                entries.append(
-                    Entry(kind="image", role=semantics.ROLE_DECORATION,
-                          bbox=tuple(block["bbox"]), name="色块 %d" % index)
-                )
-        except Exception as exc:  # noqa: BLE001 - 色块兜底失败不阻断拆解
-            warnings.append("本地色块拆分失败（%s）" % str(exc)[:120])
+        # 抠图不可用/退化时仍然尝试用本地色块兜底，避免整张图只能出一层
+        if not degenerate:
+            warnings.append("本地抠图模型不可用（%s），已退回色块拆分" % (matte_reason or "原因未知"))
+        entries.extend(_block_entries(loaded, region_mask, warnings))
     if want_text and lines:
         entries.extend(_text_entries_from_lines(lines, region_mask))
     elif want_text and not ocr_available:
@@ -357,7 +377,16 @@ def _safe_matte(loaded: LoadedImage, warnings: List[str]) -> Tuple[Optional[np.n
         warnings.append("抠图没成功（%s），主体层改用矩形拆分" % str(exc)[:120])
         return None, "抠图异常"
     if alpha is None:
-        return None, note or "抠图不可用"
+        reason = note or "抠图不可用"
+        if reason.startswith("抠图结果异常"):
+            # 退化（几乎整图/几乎没有前景）：不产出主体层，背景洞也不会变成整图
+            warnings.append(reason)
+        return None, reason
+    # 双保险：segment 内部已经拦过退化，这里再判一次（monkeypatch/其它引擎直接给 alpha 也不会漏）
+    degenerate = matting.degenerate_reason(alpha)
+    if degenerate:
+        warnings.append(degenerate)
+        return None, degenerate
     if note:
         warnings.append(note)
     return alpha, ""
@@ -429,28 +458,33 @@ def _open_cloud(
 def _build_object_layers(
     loaded: LoadedImage,
     entries: List[Entry],
-    alpha_work: np.ndarray,
+    alpha_work: Optional[np.ndarray],
     _region_mask_orig: np.ndarray,
     warnings: List[str],
 ) -> Tuple[List[Layer], np.ndarray]:
-    """第 1 步：主体/道具/标识在原图分辨率上出透明层，并累计背景要补的洞。"""
+    """第 1 步：主体/道具/标识在原图分辨率上出透明层，并累计背景要补的洞。
+
+    alpha_work 为空（抠图缺失/退化）时只出矩形层（色块/场景），不产出主体层、不挖背景洞。"""
     width, height = loaded.width, loaded.height
     alphas: List[Layer] = []
     hole = np.zeros((height, width), dtype=bool)
     object_entries = [entry for entry in entries if entry.role in OBJECT_ROLES or entry.role in RECT_ROLES]
     if not object_entries:
         return [], hole
-    rgba_orig, refine_reason = matting.refine_on_original(loaded, alpha_work)
-    if rgba_orig is None:
-        warnings.append("主体边缘精修没成功（%s），已改用粗遮罩" % (refine_reason or "没有前景"))
-        alpha_orig = matting.upscale_alpha(alpha_work, width, height)
-        rgb_orig = loaded.original_rgb()
-        rgba_orig = np.dstack([rgb_orig, np.clip(alpha_orig * 255.0 + 0.5, 0, 255).astype(np.uint8)])
-    alpha_orig = rgba_orig[..., 3]
-    solid = alpha_orig > 0
+    rgba_orig = None
+    alpha_orig = None
     labels = None
-    if solid.any():
-        labels, _count = ndimage.label(solid)
+    if alpha_work is not None:
+        rgba_orig, refine_reason = matting.refine_on_original(loaded, alpha_work)
+        if rgba_orig is None:
+            warnings.append("主体边缘精修没成功（%s），已改用粗遮罩" % (refine_reason or "没有前景"))
+            alpha_orig = matting.upscale_alpha(alpha_work, width, height)
+            rgb_orig = loaded.original_rgb()
+            rgba_orig = np.dstack([rgb_orig, np.clip(alpha_orig * 255.0 + 0.5, 0, 255).astype(np.uint8)])
+        alpha_orig = rgba_orig[..., 3]
+        solid = alpha_orig > 0
+        if solid.any():
+            labels, _count = ndimage.label(solid)
     for entry in object_entries:
         seed = _clamp_box(
             _scale_box(entry.bbox, loaded.up_x, loaded.up_y), width, height
@@ -461,6 +495,9 @@ def _build_object_layers(
                 rgb = loaded.original_rgb()[y:y + h, x:x + w]
                 layer_rgba = np.dstack([rgb, np.full((h, w), 255, dtype=np.uint8)])
                 bbox = (x, y, w, h)
+            elif alpha_orig is None:
+                # 没有可用 alpha：退化时宁可不出实体层，也不要拿整图当主体
+                continue
             else:
                 keep = None
                 if labels is not None:
@@ -825,16 +862,22 @@ def _run_steps(
         warnings.extend(rec_warnings)
         if ctx is not None:
             engine = "local"
+    degenerate = alpha_work is None and str(matte_reason or "").startswith("抠图结果异常")
+    if degenerate:
+        # 抠图退化（几乎整图/几乎没有前景）：主体框一个都不要，避免整图主体层 + 整图背景洞；
+        # 用现有启发式的色块层兜底，背景洞只来自文字遮罩。
+        entries = [entry for entry in entries if entry.role not in OBJECT_ROLES]
+        if not any(entry.role in RECT_ROLES for entry in entries):
+            entries.extend(_block_entries(loaded, region_mask, warnings))
     timings["recognizeMs"] = int(round((time.perf_counter() - step_started) * 1000))
 
     step_started = time.perf_counter()
     object_layers: List[Layer] = []
     hole = np.zeros((height, width), dtype=bool)
     try:
-        if alpha_work is not None:
-            object_layers, hole = _build_object_layers(
-                loaded, entries, alpha_work, region_mask, warnings
-            )
+        object_layers, hole = _build_object_layers(
+            loaded, entries, alpha_work, region_mask, warnings
+        )
     except Exception as exc:  # noqa: BLE001 - 第 1 步失败不连坐第 2/3 步
         logger.exception("第 1 步（分割主体）失败")
         warnings.append("主体分割没成功（%s），已跳过主体层" % str(exc)[:120])

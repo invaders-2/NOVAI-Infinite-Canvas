@@ -45,6 +45,13 @@ _PROVIDER_LABELS = {
     "CPUExecutionProvider": "CPU",
 }
 
+# 抠图退化判据（2026-12-09 抠图对比的实测证据）：插画类图上 BiRefNet_HR 前景覆盖率 99.9%
+# （整张图都当前景）、HR-matting 只有 2.0%（几乎把主体全删）、文字海报 matting 输出 0；
+# 正常的人像/合影/商品/插画主体在 20%~90%。取 97% 与 0.2% 两端：正常图不会碰到，
+# 退化（几乎整图 / 几乎没有前景）必被拦住，这时不产出主体层、背景洞也不会变成整图。
+DEGENERATE_COVERAGE_MAX = 0.97
+DEGENERATE_COVERAGE_MIN = 0.002
+
 _SESSION_LOCK = threading.Lock()
 _SESSIONS = {}
 _STATES = {}
@@ -279,6 +286,32 @@ def _infer_variant(entry, work) -> tuple:
         return None, "%s 推理失败（%s）" % (label, str(exc)[:120])
 
 
+def alpha_coverage(alpha) -> float:
+    """前景像素占比（alpha > 0.5），用于判断抠图是否退化成整图/空图。"""
+    arr = np.asarray(alpha, dtype=np.float32)
+    if arr.size == 0:
+        return 0.0
+    return float((arr > 0.5).mean())
+
+
+def is_degenerate(alpha) -> bool:
+    """近乎整图（>97%）或几乎没有前景（<0.2%）都算退化：这两端正常素材不会出现。"""
+    coverage = alpha_coverage(alpha)
+    return coverage > DEGENERATE_COVERAGE_MAX or coverage < DEGENERATE_COVERAGE_MIN
+
+
+def degenerate_reason(alpha) -> str:
+    """退化时返回一行中文原因（给 warnings 用），正常返回空串。"""
+    coverage = alpha_coverage(alpha)
+    if coverage > DEGENERATE_COVERAGE_MAX:
+        label = "几乎整图"
+    elif coverage < DEGENERATE_COVERAGE_MIN:
+        label = "几乎没有前景"
+    else:
+        return ""
+    return "抠图结果异常（%s，前景占 %.1f%%），已改用色块启发式" % (label, coverage * 100.0)
+
+
 def _info_line() -> str:
     if not _ACTIVE_INFO:
         return ""
@@ -301,11 +334,16 @@ def segment(loaded: LoadedImage) -> tuple:
             alpha_work = cv2.resize(
                 alpha, (work_w, work_h), interpolation=cv2.INTER_LINEAR
             )
+            alpha_work = np.clip(alpha_work, 0.0, 1.0).astype(np.float32)
+            reason = degenerate_reason(alpha_work)
+            if reason:
+                logger.warning("拆分抠图：%s 退化，%s", entry["label"], reason)
+                return None, reason
             notes = [item for item in reasons if item]
             info = _info_line()
             if info:
                 notes.append(info)
-            return np.clip(alpha_work, 0.0, 1.0).astype(np.float32), "；".join(notes)
+            return alpha_work, "；".join(notes)
         if reason:
             reasons.append(reason)
     return None, "；".join(reasons) or "本地抠图模型不可用"

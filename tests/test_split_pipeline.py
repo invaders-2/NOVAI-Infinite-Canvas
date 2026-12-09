@@ -489,3 +489,40 @@ def test_local_path_outside_assets_is_rejected(monkeypatch, tmp_path):
     response = client.post("/api/canvas/split", json={"path": str(outside)})
     assert response.status_code == 403
     assert "素材目录" in response.json()["error"]["message"]
+
+@pytest.mark.parametrize("alpha_value,label", [(1.0, "几乎整图"), (0.0, "几乎没有前景")])
+def test_degenerate_alpha_keeps_background_and_hole_small(monkeypatch, alpha_value, label, vision_upstream):
+    """抠图退化（整图前景 / 全空）时：不出主体层、有中文 warning、背景洞不接近整图。"""
+    monkeypatch.setattr(
+        matting, "segment",
+        lambda _loaded: (np.full((H, W), alpha_value, np.float32), ""),
+    )
+    result = pipeline.run(_loaded(), allow_cloud=True, want_text=True)
+    roles = [layer.role for layer in result.layers]
+    assert "subject" not in roles and "prop" not in roles and "logo" not in roles
+    assert "background" in roles
+    assert any("抠图结果异常" in line and label in line for line in result.warnings), result.warnings
+
+    background = next(layer for layer in result.layers if layer.role == "background")
+    bg = np.asarray(background.image)[..., :3]
+    orig = np.asarray(_loaded().source.convert("RGB"))
+    changed = np.abs(bg.astype(np.int16) - orig.astype(np.int16)).max(axis=2) > 0
+    ratio = float(changed.mean())
+    assert ratio < 0.3, "退化时背景洞不能接近整图（实际 %.1f%%）" % (ratio * 100)
+    for layer in result.layers:
+        if layer.role == "background":
+            continue
+        _, _, layer_w, layer_h = layer.bbox
+        assert layer_w * layer_h <= 0.95 * W * H, "%s 占了整图" % layer.name
+
+
+def test_normal_subject_coverage_is_not_filtered(monkeypatch, vision_upstream):
+    """正常主体（本用例前景占 21.9%）不能被退化保护误杀。"""
+    alpha = np.zeros((H, W), np.float32)
+    x, y, w, h = SUBJECT
+    alpha[y:y + h, x:x + w] = 1.0
+    assert 0.2 <= matting.alpha_coverage(alpha) <= 0.9
+    assert not matting.is_degenerate(alpha)
+    result = pipeline.run(_loaded(), allow_cloud=True, want_text=True)
+    assert any(layer.role == "subject" for layer in result.layers)
+    assert not any("抠图结果异常" in line for line in result.warnings), result.warnings
