@@ -8,7 +8,7 @@ import { dropNestedIds, frameOf, memberIdsDeep, ownerOf, strayInFrame } from "..
 import { groupLabel } from "../stack";
 import { GROUP_COLOR_LABEL, groupColor } from "../groupStyle";
 import { layoutGroupMembers, setGroupColor } from "../actions";
-import { exportLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, moveLayerOrder, placeCompositeNode, toggleLayerHidden } from "../layerGroup";
+import { dissolveLayerGroup, exportLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, moveLayerOrder, placeCompositeNode, toggleLayerHidden } from "../layerGroup";
 import { useEffect, useRef, useState } from "react";
 import { Model3DViewer } from "../../react-canvas/Model3DViewer";
 import { Scene3D } from "../../react-canvas/Scene3D";
@@ -22,6 +22,7 @@ import { ThumbImg } from "./thumb";
 import { downloadMany } from "./menus";
 import { runnableIds, runNodes, saveAsTemplate } from "./StackNode";
 import { openPop } from "./overlay";
+import { openSplitRefine } from "./editors/SplitEditor";
 import { dockFloatingToolbar, FloatMenu, FloatMenuButton } from "./FloatMenu";
 import { keyHint } from "./shortcuts";
 
@@ -78,25 +79,18 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
     void downloadMany(items, store, groupLabel(node));
   };
   const layerGroup = layerGroupOf(node);
-  const openLayers = (e: React.MouseEvent) => {
+  /** 图层组的更多：图层面板（显隐 / 层序）入口留在这里，别把功能丢了 */
+  const openMore = (e: React.MouseEvent) => {
     stop(e);
-    openPop(e.currentTarget, (close) => <LayerPanel store={store} gid={node.id} close={close} />, "up");
-  };
-  const openExport = (e: React.MouseEvent) => {
-    stop(e);
-    openPop(e.currentTarget, (close) => <>
-      <div className="mh">导出「{groupLabel(node)}」</div>
-      <button className="mi" data-gx="png" onClick={() => { close(); void exportLayerGroup(store, node.id, "png"); }}><Icon name="image" size="s" />PNG（合成图）<span className="d">原图分辨率</span></button>
-      <button className="mi" data-gx="psd" onClick={() => { close(); void exportLayerGroup(store, node.id, "psd"); }}><Icon name="layers" size="s" />PSD（每层带位置）</button>
-      <button className="mi" data-gx="zip" onClick={() => { close(); void exportLayerGroup(store, node.id, "zip"); }}><Icon name="download" size="s" />ZIP（各层 PNG + layers.json）</button>
-    </>, "up");
+    openPop(e.currentTarget, (close) => <LayerGroupMore store={store} gid={node.id} close={close} />, "up");
   };
   return <FloatMenu ref={barRef} show={visible} data={{ "data-gt-tools": node.id }}>
     {layerGroup ? <>
-      <FloatMenuButton icon="layers" label="图层" title="图层列表：显隐 / 层序" data={{ "data-gt": "layers" }} onClick={openLayers} />
+      <FloatMenuButton icon="edit" label="精修" title="以精修模式打开编辑器，把组里现有图层原样带进去" data={{ "data-gt": "refine" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
       <FloatMenuButton icon="image" label="合成" title="按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite" }} onClick={(e) => { stop(e); void placeCompositeNode(store, node.id); }} />
-      <FloatMenuButton icon="download" label="导出" title="导出 PNG / PSD / ZIP" data={{ "data-gt": "export" }} onClick={openExport} />
-      <FloatMenuButton icon="x" label="取消分组" title="只解散分组框，图层节点留在画布上" data={{ "data-gt": "ungroup" }} onClick={(e) => { stop(e); ungroup(store, node.id); }} />
+      <FloatMenuButton icon="download" label="导出 PSD" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
+      <FloatMenuButton icon="x" label="解散成图片" title="每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />
+      <FloatMenuButton icon="more" label="更多" title="图层列表（显隐 / 层序）/ 导出 PNG / ZIP / 取消分组" data={{ "data-gt": "more" }} onClick={openMore} />
     </> : b ? <>
       <span className="cn-fm-count tnum" data-gt="prog">运行中 {b.done + b.failed}/{b.total}</span>
       <FloatMenuButton icon="x" label="停止" title={b.stopped ? "正在停止" : "停止这次一键运行"} disabled={b.stopped} data={{ "data-gt": "stop" }} onClick={(e) => { stop(e); stopGroup(store, node.id); }} />
@@ -122,6 +116,22 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
     </>}
   </FloatMenu>;
 }
+/**
+ * 图层组的「更多」：图层面板入口 + 其余导出 + 取消分组。
+ * 面板在同一个弹层里切视图（再开一个 openPop 会把父菜单顶掉），切进去后「完成」回到画布。
+ */
+function LayerGroupMore({ store, gid, close }: { store: ReturnType<typeof useCtl>["store"]; gid: string; close: () => void }) {
+  const [list, setList] = useState(false);
+  if (list) return <LayerPanel store={store} gid={gid} close={close} />;
+  return <>
+    <div className="mh">图层组</div>
+    <button className="mi" data-gt="layers" onClick={() => setList(true)}><Icon name="layers" size="s" />图层列表（显隐 / 层序）</button>
+    <button className="mi" data-gx="png" onClick={() => { close(); void exportLayerGroup(store, gid, "png"); }}><Icon name="image" size="s" />PNG（合成图）<span className="d">原图分辨率</span></button>
+    <button className="mi" data-gx="zip" onClick={() => { close(); void exportLayerGroup(store, gid, "zip"); }}><Icon name="download" size="s" />ZIP（各层 PNG + layers.json）</button>
+    <button className="mi" data-gt="ungroup" onClick={() => { close(); ungroup(store, gid); }}><Icon name="x" size="s" />取消分组</button>
+  </>;
+}
+
 /** 图层组的面板：显隐 / 层序（列表从上到下 = 从最上层到最下层） */
 function LayerPanel({ store, gid, close }: { store: ReturnType<typeof useCtl>["store"]; gid: string; close: () => void }) {
   const doc = useS((s) => s.doc);

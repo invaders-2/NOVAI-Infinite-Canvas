@@ -18,7 +18,7 @@ import { isGifUrl, thumbStep, useGifPoster, useThumbnailUrl } from "./useThumbna
 import { previewThumbUrl } from "../table";
 import { AudioBody } from "./AudioBody";
 import { isSplitNode, SplitNodeBody } from "./SplitNode";
-import { isLayerGroup, layerMetaOf } from "../layerGroup";
+import { isLayerGroup, layerHiddenOf, layerMetaOf } from "../layerGroup";
 import { useAssetUrl } from "./useAsset";
 import { useMediaUrl } from "./useMedia";
 import { useCtl, useS } from "./ctx";
@@ -66,7 +66,7 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
   const parsing = useS((s) => s.ui.parsing.has(node.id));
   useEffect(() => { const t = setTimeout(() => { enterRef.current = false; setEntering(false); }, 200); return () => clearTimeout(t); }, []);
   const lm = layerMetaOf(node);
-  const cls = ["node", entering ? "enter" : "", p.sel ? "sel" : "", p.chrome ? "chrome" : "", run ? "running" : "", p.drop ? "drop" : "", p.noconn ? "noconn" : "", p.hl ? "hl" : "", p.queued && !run ? "queued" : "", lm ? "layernode" : "", lm?.hidden ? "layer-off" : ""].filter(Boolean).join(" ");
+  const cls = ["node", entering ? "enter" : "", p.sel ? "sel" : "", p.chrome ? "chrome" : "", run ? "running" : "", p.drop ? "drop" : "", p.noconn ? "noconn" : "", p.hl ? "hl" : "", p.queued && !run ? "queued" : "", lm ? "layernode" : "", layerHiddenOf(node) ? "layer-off" : ""].filter(Boolean).join(" ");
   const style = { left: node.x, top: node.y, width: node.w };
   const flyOut = useFlyOut(node.id, node.x, node.y, node.w, node.h);
   const rootEl = useRef<HTMLDivElement | null>(null);

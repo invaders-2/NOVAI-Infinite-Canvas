@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * 智能画布BEAT（canvas-next）的「拆分图层」：工具条入口 → 全屏编辑对话框（和无损改图 / 调色同一套壳）
- * → 保存时上传承合图 → 源图右边建普通图片节点 + 连线。
+ * 智能画布BEAT（canvas-next）的「拆分图层」改版：
+ *   C-1 自动拆分不再弹编辑器：更多 → 拆分图层 ▸ → 自动拆分 → 直接 POST /api/canvas/split，源图下方一行进度，
+ *       成功后落图层组（toast「已拆成 N 层，放在原图右边」）；自定义拆分保持框选 + 编辑器。
+ *   C-2 图层组在画布上的样子：组框标题「图层组 · N 层」、显示圆角 12（导出 / 合成仍是直角）、
+ *       组工具条四项（精修 / 合成 / 导出 PSD / 解散成图片）+ 更多（图层面板等）。
+ *   C-3 精修 = 铺满画布的三栏浮层壳 + refine 协议（init 带 mode:"refine" 与 layers，保存写回原组）。
+ *   B-3 同一次拆分会话只留一个图层组（再次收到结果时替换上一个组）。
  * 只读源码 / 构建产物做断言，不需要跑浏览器。
  */
 const fs = require('fs');
@@ -12,84 +17,165 @@ const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 const ui = 'novai-canvas-ui/src/canvas/canvas-next/ui';
+const lg = read('novai-canvas-ui/src/canvas/canvas-next/layerGroup.ts');
+const reg = read(ui + '/editors/registry.tsx');
+const se = read(ui + '/editors/SplitEditor.tsx');
+const auto = read(ui + '/editors/autoSplit.tsx');
+const legacy = read(ui + '/LegacyNodes.tsx');
+const css = read(ui + '/editors/editors.css');
+const canvasCss = read(ui + '/canvas-next.css');
+const editors = read(ui + '/Editors.tsx');
+const tool = read('static/tools/split-layers/index.html');
 
-/* ---------- 「更多」菜单入口：拆分图层 ▸ 浮层（自动 / 自定义），不再建「拆分结果」节点 ---------- */
+/* ---------- C-1 入口：「更多 → 拆分图层 ▸」自动 / 自定义 ---------- */
 const gen = read(ui + '/GenPanel.tsx');
 const imgRow = gen.split('\n').find((l) => l.includes('B("mask"') && l.includes('B("more"'));
 assert(imgRow, '找到图片节点工具条那一行');
 assert(!imgRow.includes('B("split"'), '「拆分图层」不在工具条上（已收进「更多」菜单）');
-const reg = read(ui + '/editors/registry.tsx');
 assert(reg.includes('data-k="layersplit-menu"') && reg.includes('<Icon name="layers" size="s" />拆分图层'), '「更多」菜单里有「拆分图层 ▸」行');
 assert(reg.includes('data-k="layersplit-flyout"'), '拆分图层有二级浮层');
-assert(!reg.includes('startSplitNode(ctl, id, mode)'), '拆分浮层不再调用 startSplitNode');
-assert(reg.includes('openSplitEditor(id, "auto")') && reg.includes('openSplitEditor(id, "custom")'), '浮层两项分别打开自动 / 自定义拆分弹窗');
+assert(reg.includes('import { startAutoSplit } from "./autoSplit"'), 'registry 引入 autoSplit 模块');
+assert(reg.includes('startAutoSplit(store, id)'), '「自动拆分」调 startAutoSplit(store, id)');
+assert(!reg.includes('openSplitEditor(id, "auto")'), '「自动拆分」不再打开拆分编辑器');
+assert(reg.includes('openSplitEditor(id, "custom")'), '「自定义拆分」保持原样：打开编辑器');
+assert(editors.includes('AutoSplitLayer'), 'Editors 里渲染自动拆分的进度行');
 
-/* ---------- 宿主层：对话框挂进 Editors ---------- */
-const editors = read(ui + '/Editors.tsx');
-assert(editors.includes('SplitEditorLayer'), 'Editors 里渲染 SplitEditorLayer');
+/* ---------- C-1 自动拆分模块：一次性 POST + 四段进度 + 失败原因 ---------- */
+assert(auto.includes('fetch("/api/canvas/split"') && auto.includes('method: "POST"'), '直接 POST /api/canvas/split');
+assert(auto.includes('const body: Record<string, unknown> = { mode: "auto", text: true, fill: "auto" };'), '请求体 {mode:"auto", text:true, fill:"auto"}');
+assert(auto.includes('const assetRef = assetPathOf(url) || assetPathOf(raw);') && auto.includes('body.assetRef = assetRef;'), '能拿到画布素材路径就走 assetRef');
+assert(auto.includes('body.image = (await toDataUrl(url, null)).image;'), '拿不到 assetRef 才把源图转 dataURL 走 image 字段');
+assert(auto.includes('ensureSplitDeps'), '沿用大依赖检查（GET /api/split/deps → SplitDepsGate → 装完继续）');
+assert(auto.includes('if (auto && !auto.error) return;'), '请求期间再点直接忽略');
+assert(auto.includes('store.setUI({ sel: new Set(), edge: null });') && auto.includes('提示词输入条'), '开拆时收起选中（否则节点下方的 .gp-in 输入条会盖住进度行）');
+assert(auto.includes('export const AUTO_STAGES = ["识别图层和文字", "抠出主体", "提取文字", "补全背景"];'), '四段阶段文案');
+assert(auto.includes('const STEP_MS = 1100;') && auto.includes('const MAX_PERCENT = 92;'), '每 ~1.1s 前进一档、到 92% 停住等响应');
+assert(auto.includes('className="as-bar"') && auto.includes('aria-valuenow={st.percent}'), '进度条带 2px 轨道 + 无障碍读数');
+assert(auto.includes('const left = Math.round(node.x * view.k + view.x);'), '进度行贴源图下方（绝对定位，不占布局）');
+assert(auto.includes('const top = Math.round((node.y + 24 + node.h) * view.k + view.y + 8);'), '进度行在节点正文下缘 8px');
+assert(auto.includes('/failed to fetch|networkerror|load failed|fetch|network/i.test(msg)) return "连不上后端";'), '连不上后端时说人话');
+assert(auto.includes('function serverErrorOf(payload: unknown): string {')
+  && auto.includes('const err = (payload as { error?: { message?: unknown } } | null)?.error;'), '失败原因取后端 error.message');
+assert(auto.includes('const gid = createLayerGroup(store, id, payload as unknown as SplitResult, "auto");'), '成功后落图层组（mode = auto）');
+assert(lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '成功 toast 固定文案「已拆成 N 层，放在原图右边」');
 
-const se = read(ui + '/editors/SplitEditor.tsx');
+/* ---------- 对话框外壳：铺满画布区域的浮层（不再记忆窗口尺寸） ---------- */
 assert(se.includes('"/static/tools/split-layers/index.html"'), 'iframe 指向内置拆分编辑器');
 assert(se.includes('?embed=1&inline=1&theme='), 'iframe 带 embed / inline / theme 参数');
 assert(se.includes('encodeURIComponent'), 'theme 进 iframe 前编码');
 assert(se.includes('"novai-split-editor"') && se.includes('"novai-split-host"'), '双向 postMessage 的 source 常量');
-assert(se.includes('type: "init"') && se.includes('image: prepared.image'), 'ready 后发 init（源图 / 尺寸 / 模式 / 接口）');
+assert(se.includes('className="ie-scrim"') && se.includes('className="ie-dialog split"'), 'ie-scrim + 全屏面板');
+assert(se.includes('className="ie-frame"'), 'iframe 填满浮层');
+assert(!se.includes('SIZE_KEY') && !se.includes('DEFAULT_SIZE') && !se.includes('MIN_SIZE'), '删掉 SIZE_KEY 那套窗口尺寸记忆');
+assert(!se.includes('startResize') && !se.includes('ie-resize'), '删掉右下角拖拽改尺寸');
+assert(!se.includes('localStorage'), '不再往 localStorage 写窗口尺寸');
+assert(css.includes('.cn-root .ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px);}'), '拆分 / 精修面板铺满画布区域');
+assert(!css.includes('1100px') && !css.includes('.ie-resize'), '旧的 1100×800 小窗与尺寸把手样式已删除');
+assert(se.includes('e.key === "Escape"') && se.includes('setSe(null)'), 'Esc / ✕ 关闭不保存');
 assert(se.includes('apiPath: API_PATH') && se.includes('/api/canvas/split'), '接口走 /api/canvas/split');
-assert(se.includes('d.type === "save"'), '处理工具页 save');
-assert(se.includes('d.type === "close"'), '处理工具页 close');
-assert(se.includes('importAsset'), '保存时把合成图上传成素材（不把 data URL 写进文档）');
-assert(se.includes('uid("e")') && se.includes('from: live.id'), '结果节点接一条源图 → 结果的连线');
-assert(se.includes('e.key === "Escape"'), 'Esc 关闭弹窗');
+assert(se.includes('d.type === "save"') && se.includes('d.type === "close"'), '处理工具页 save / close');
 
-/* ---------- 对话框外壳与 CSS ---------- */
-assert(se.includes('className="ie-scrim"') && se.includes('className="ie-dialog split"'), '复用无损改图 / 调色的对话框壳');
-const css = read(ui + '/editors/editors.css');
-assert(css.includes('.cn-root .ie-dialog.split{position:relative;width:1100px;height:800px;'), '拆分弹窗默认 1100×800（不铺满）');
-assert(css.includes('max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);'), '弹窗最大不超过视口 - 32');
-assert(css.includes('.cn-root .ie-resize{'), '右下角有尺寸把手');
-assert(se.includes('onPointerDown={startResize}'), '把手接到拖动改尺寸');
-assert(se.includes('DEFAULT_SIZE = { w: 1100, h: 800 }') && se.includes('MIN_SIZE = { w: 900, h: 620 }'), '默认 / 最小尺寸常量');
-assert(se.includes('localStorage.setItem(SIZE_KEY'), '松手后记住用户调过的尺寸');
-assert(se.includes('JSON.parse(localStorage.getItem(SIZE_KEY)'), '下次打开沿用上次尺寸');
-assert(se.includes('clampSize(from.w + (ev.clientX - startX)'), '拖动右下角按位移改宽高');
-assert(se.includes('addEventListener("resize", onResize)'), '浏览器窗口变小时把弹窗收回可视区');
+/* ---------- C-3 精修模式协议 ---------- */
+assert(se.includes('export type SplitMode = "auto" | "custom" | "refine";'), 'mode 支持 refine');
+assert(se.includes('export function openSplitEditor(id: string, mode: SplitMode)'), 'openSplitEditor(id, mode) 支持 refine');
+assert(se.includes('export function openSplitRefine(gid: string)') && se.includes('setSe({ id: gid, mode: "refine" })'), 'openSplitRefine(gid) 打开精修');
+assert(se.includes('function refineSourceOf(store: CanvasStore, gid: string)'), '精修从组里取源图 / 尺寸 / 现有层');
+assert(se.includes('const image = meta.sourceUrl || (src ? outOf(src)?.url || "" : "");'), '源图 = 组的 sourceUrl（兜底源节点当前图）');
+assert(se.includes('width: Math.max(1, meta.srcW), height: Math.max(1, meta.srcH)'), '画板按原图尺寸（层 bbox 是原图像素）');
+assert(se.includes('id: lm.layerId, name: lm.name, type: lm.type, role: lm.role, z: lm.z,'), '层字段：id / name / type / role / z');
+assert(se.includes('bbox: { x: lm.bbox.x, y: lm.bbox.y, w: lm.bbox.w, h: lm.bbox.h },'), '层字段：bbox {x,y,w,h}');
+assert(se.includes('style: lm.style || {},') && se.includes('visible: !lm.hidden,'), '层字段：style + visible = !hidden');
+assert(se.includes('...(prepared.layers && prepared.layers.length ? { layers: prepared.layers } : {})'), 'init 带 layers（页面收到就采用、跳过自动拆分）');
+assert(se.includes('assetRef: prepared.assetRef, mode, apiBase: location.origin'), 'init 带 mode（精修时是 "refine"）');
+assert(se.includes('groupRef.current = id;'), '精修保存写回打开时那个组');
+assert(se.includes('syncLayerGroupFromEditor(store, gid, { width: w, height: h, layers })'), '保存写回图层组');
+assert(se.includes('const sourceId = refine ? layerGroupOf(store.node(id))?.sourceNodeId || id : id;'), '精修时落位锚点回到源图');
+assert(se.includes('refine ? "精修图层" : "拆分图层"'), '精修模式标题是「精修图层」');
+assert(legacy.includes('openSplitRefine(node.id)'), '组工具条「精修」接 openSplitRefine');
 
 /* ---------- 原图直通：不再缩到长边 2000，改传 assetRef 给后端读原图 ---------- */
-const tool = read('static/tools/split-layers/index.html');
-assert(!se.includes('MAX_SIDE'), '拆分弹窗不再把源图缩到长边 2000');
-assert(se.includes('assetRef: prepared.assetRef'), 'init 把画布素材路径交给工具页');
-assert(se.includes('assetPathOf(url)') && se.includes('toDataUrl(url, null)'), '能拿到 /assets /output 就传 assetRef，拿不到才退原尺寸 dataURL');
+assert(!se.includes('MAX_SIDE'), '不再把源图缩到长边 2000');
+assert(se.includes('export function assetPathOf'), 'assetPathOf 导出（自动拆分复用同一套判定）');
+assert(se.includes('assetRef: prepared.assetRef') && se.includes('toDataUrl(url, null)'), '能拿到 /assets /output 就传 assetRef，拿不到才退原尺寸 dataURL');
 assert(tool.includes('state.backend.assetRef') && tool.includes('body.assetRef=state.backend.assetRef'), '工具页把 assetRef 原样发给 /api/canvas/split');
 assert(!tool.includes('compressDataURL'), '工具页不再压缩源图');
 
 /* ---------- 拆完留在画布：源图右侧的图层组 ---------- */
-assert(se.includes('createLayerGroup(store, id, payload, mode)'), '拆解结果落成画布上的图层组');
-assert(se.includes('d.type === "split-result"'), '工具页回传图层结果后建组');
-assert(se.includes('syncLayerGroupFromEditor(store, gid'), '保存写回画布上的图层组');
-assert(se.includes('d.saveMode === "image"') && tool.includes('只存合成图'), '另给「只存合成图」保持旧行为');
-const lg = read('novai-canvas-ui/src/canvas/canvas-next/layerGroup.ts');
-for (const fn of ['createLayerGroup', 'syncLayerGroupFromEditor', 'compositeLayerCanvas', 'placeCompositeNode', 'exportLayerGroup', 'syncMovedLayerBboxes', 'applyLayerAlphaToResult']) {
+assert(se.includes('createLayerGroup(store, id, payload, mode)'), '工具页回传 split-result 后落图层组');
+assert(se.includes('d.type === "split-result"'), '监听工具页 split-result');
+assert(se.includes('d.saveMode === "image"') && tool.includes('只存合成图'), '「只存合成图」保持旧行为');
+for (const fn of ['createLayerGroup', 'syncLayerGroupFromEditor', 'dissolveLayerGroup', 'compositeLayerCanvas', 'placeCompositeNode', 'exportLayerGroup', 'syncMovedLayerBboxes', 'applyLayerAlphaToResult']) {
   assert(lg.includes('export function ' + fn) || lg.includes('export async function ' + fn), '图层组模块有 ' + fn);
 }
 assert(lg.includes('layerMeta') && lg.includes('sourceNodeId') && lg.includes('bbox') && lg.includes('srcW'), '图层节点记 layerMeta（groupId / sourceNodeId / bbox / z / role / srcW / srcH）');
 assert(lg.includes('"psd"') && lg.includes('import("ag-psd")') && lg.includes('writePsd'), 'PSD 复用 ag-psd，每层带位置');
 assert(lg.includes('makeZip') && lg.includes('layers.json'), 'ZIP 导出各层 PNG + layers.json');
 
-/* ---------- 组工具条：图层 / 合成 / 导出 ---------- */
-const legacy = read(ui + '/LegacyNodes.tsx');
-assert(legacy.includes('data-gt": "composite"') && legacy.includes('data-gt": "export"'), '图层组工具条有「合成」「导出」');
-assert(legacy.includes('data-gt": "layers"') && legacy.includes('data-layer-eye') && legacy.includes('data-layer-up'), '图层列表能隐藏 / 调层序');
-assert(legacy.includes('LayerPanel'), '图层面板复用画布内的磨砂弹层');
+/* ---------- C-2 组框标题「图层组 · N 层」+ 导出文件名不受影响 ---------- */
+assert(lg.includes('const groupTitle = (count: number) => `图层组 · ${count} 层`;'), '组框标题固定「图层组 · N 层」');
+assert(lg.includes('text: groupTitle(layers.length),'), 'createLayerGroup 用组内层数当标题');
+assert(lg.includes('text: groupTitle(nextNodes.length),'), 'syncLayerGroupFromEditor 写回后标题跟着层数变');
+assert(lg.includes('function groupFileName(store: CanvasStore, group: CanvasNode): string {'), '导出 / 合成文件名单独取（safeName 会剥掉「图层组 · 」前缀）');
+assert(lg.includes('const base = groupFileName(store, group);'), '导出用 groupFileName，不会变成「N 层.psd」');
+assert(lg.includes('const name = `${groupFileName(store, group)} 合成.png`;'), '合成图文件名同样用 groupFileName');
+
+/* ---------- C-2 显示圆角 12，只影响显示；合成 / 导出仍是直角 ---------- */
+assert(canvasCss.includes('.cn-root .gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}'), '组框显示容器 12px 圆角 + 裁切');
+assert(canvasCss.includes('裁切只影响画面显示') && canvasCss.includes('按原图分辨率、直角输出，不读这里'), '注明只影响显示，合成 / 导出不受影响');
+assert(canvasCss.includes('.cn-root .node.gnode.layergroup{z-index:0}'), '组框层级没变');
+assert(canvasCss.includes('.cn-root .node.layernode>.nbody{background:transparent!important;outline:0!important;box-shadow:none!important;border-radius:12px!important;overflow:hidden}'), '层节点显示也裁成 12px 圆角');
+const compositeFn = lg.slice(lg.indexOf('export async function compositeLayerCanvas'), lg.indexOf('const downloadBlob'));
+assert(!/borderRadius|border-radius|roundRect|clip\(/.test(compositeFn), '合成不引入圆角 / 裁切');
+const exportFn = lg.slice(lg.indexOf('export async function exportLayerGroup'), lg.indexOf('/* ---------- 单层操作'));
+assert(!/borderRadius|border-radius|roundRect/.test(exportFn), '导出（PNG / PSD / ZIP）不引入圆角');
+assert(!/borderRadius|border-radius/.test(lg), 'layerGroup.ts 里没有任何圆角处理');
+
+/* ---------- C-2 组工具条四项 + 更多 ---------- */
+assert(legacy.includes('data-gt": "refine"') && legacy.includes('label="精修"'), '组工具条有「精修」');
+assert(legacy.includes('data-gt": "composite"') && legacy.includes('label="合成"'), '组工具条有「合成」');
+assert(legacy.includes('data-gt": "export-psd"') && legacy.includes('label="导出 PSD"'), '组工具条有「导出 PSD」');
+assert(legacy.includes('data-gt": "dissolve"') && legacy.includes('label="解散成图片"'), '组工具条有「解散成图片」');
+assert(legacy.includes('void placeCompositeNode(store, node.id)'), '合成 = placeCompositeNode');
+assert(legacy.includes('void exportLayerGroup(store, node.id, "psd")'), '导出 PSD = exportLayerGroup(store, gid, "psd")');
+assert(legacy.includes('void dissolveLayerGroup(store, node.id)'), '解散成图片 = dissolveLayerGroup');
+assert(legacy.includes('import { dissolveLayerGroup, exportLayerGroup,'), 'LegacyNodes 引入 dissolveLayerGroup');
+assert(lg.includes('export function dissolveLayerGroup(store: CanvasStore, gid: string): boolean {'), 'layerGroup.ts 有 dissolveLayerGroup');
+assert(lg.includes('delete data.layerMeta;') && lg.includes('if (lm.hidden === true) data.layerHidden = true;'), '解散清掉 layerMeta、保留显隐');
+assert(lg.includes('const box = layerDisplayBox(lm, origin);') && lg.includes('replaced.set(n.id, { ...n, x: box.x, y: box.y, w: box.w, h: box.h, data });'), '解散位置 = 组原点 + bbox × scale，层序不变');
+assert(lg.includes('store.snapshot();') && lg.includes('已解散成 ${layers.length} 张图片'), '解散整组只记一次撤销');
+assert(read(ui + '/NodeView.tsx').includes('layerHiddenOf(node) ? "layer-off" : ""'), '解散后隐藏的层仍然是淡出的');
+/* 图层面板入口别丢（挪进「更多」，功能还在） */
+assert(legacy.includes('data-gt="layers"') && legacy.includes('data-layer-eye') && legacy.includes('data-layer-up') && legacy.includes('data-layer-down'), '图层列表还能隐藏 / 调层序');
+assert(legacy.includes('function LayerGroupMore(') && legacy.includes('<LayerPanel store={store} gid={gid} close={close} />'), '图层面板挂在「更多」里，入口没丢');
+assert(legacy.includes('data-gt": "more"') && legacy.includes('label="更多"'), '组工具条有「更多」');
+assert(legacy.includes('data-gx="png"') && legacy.includes('data-gx="zip"'), 'PNG / ZIP 导出留在「更多」里');
+assert(legacy.includes('data-gt="ungroup"'), '取消分组也留在「更多」里');
+/* 单层可拖动：位置按原图坐标换算（Viewport 已有调用） */
+assert(read(ui + '/Viewport.tsx').includes('syncMovedLayerBboxes(store.state.doc, d.orig.map((o) => o.id))'), 'Viewport 松手后把拖动写回 bbox');
+assert(lg.includes('const x = Math.round((n.x - origin.x) / lm.scale);'), '层拖动按组缩放换算回原图坐标');
+
+/* ---------- B-3 同一次拆分会话只留一个图层组 ---------- */
+assert(lg.includes('function withoutLayerGroupsFor(doc: CanvasDoc, sourceId: string, except?: string)'), '有「先删掉同一个源图的旧图层组」的逻辑');
+assert(lg.includes('const kept = withoutLayerGroupsFor(doc, sourceId);'), 'createLayerGroup 建组前先替换旧组');
+assert(lg.includes('nodes: [...kept, group, ...nodes],'), '替换后只追加一个新组（再次导入不会堆出第二个组）');
+assert(lg.includes('if (g && g.sourceNodeId === sourceId && n.id !== except) dead.add(n.id);'), '旧组连同它的层节点一起被换掉');
 
 /* ---------- 构建产物 ---------- */
-const builtNow = read('static/novai-canvas/canvas.js');
-assert(builtNow.includes('已写回画布上的图层组'), '构建产物包含图层组写回提示');
-assert(builtNow.includes('图层组 · '), '构建产物包含图层组命名');
-assert(builtNow.includes('图层组放到源图右边'), '构建产物包含图层组落位提示');
 const built = read('static/novai-canvas/canvas.js');
-assert(built.includes('拆分完成，结果已放到画布上的新节点'), '构建产物包含拆分弹窗保存提示');
-assert(built.includes('拆完点编辑器里的「保存」'), '构建产物包含拆分弹窗头部提示');
 const builtCss = read('static/novai-canvas/canvas.css');
-assert(builtCss.includes('.ie-dialog.split'), '构建产物 CSS 包含拆分弹窗尺寸');
+assert(built.includes('startAutoSplit') || built.includes('已拆成'), '构建产物包含新的自动拆分');
+assert(built.includes('已拆成') && built.includes('层，放在原图右边'), '构建产物包含「已拆成 N 层，放在原图右边」');
+for (const stage of ['识别图层和文字', '抠出主体', '提取文字', '补全背景']) assert(built.includes(stage), '构建产物包含阶段文案「' + stage + '」');
+assert(built.includes('as-row') && built.includes('as-bar'), '构建产物包含进度行 / 进度条');
+assert(built.includes('连不上后端'), '构建产物包含失败提示文案');
+assert(built.includes('解散成图片') && built.includes('已解散成'), '构建产物包含解散成图片');
+assert(built.includes('精修图层'), '构建产物包含精修模式标题');
+assert(built.includes('拆分完成，结果已放到画布上的新节点'), '构建产物包含「只存合成图」旧提示');
+assert(built.includes('已写回画布上的图层组'), '构建产物包含图层组写回提示');
+assert(built.includes('layers:h.layers'), '构建产物 init 里带 layers（精修协议）');
+assert(builtCss.includes('.as-row{') && builtCss.includes('.as-bar{height:2px'), '构建产物 CSS 带进度行 / 2px 进度条');
+assert(builtCss.includes('.gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}'), '构建产物 CSS 带组框 12px 圆角');
+assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
+assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
-console.log('[PASS] 拆分图层：工具条入口 / 可调尺寸弹窗 / assetRef 原图直通 / 拆完落图层组 / 保存写回 / 合成导出 / 构建产物');
+console.log('[PASS] 拆分图层改版：自动拆分直连后端（进度行 / 失败原因 / 落组）/ 组框「图层组 · N 层」+ 12px 显示圆角 / 组工具条四项（精修 · 合成 · 导出 PSD · 解散成图片）/ 精修铺满浮层 + refine 协议 / 再次拆分只留一个组 / 构建产物');

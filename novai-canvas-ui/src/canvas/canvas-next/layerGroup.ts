@@ -133,6 +133,12 @@ export function layerGroupOf(n: CanvasNode | null | undefined): LayerGroupMeta |
 
 export const isLayerGroup = (n: CanvasNode | null | undefined): boolean => !!layerGroupOf(n);
 
+/** 层是不是隐藏的：拆分组里的层看 layerMeta.hidden，解散成图片的层看 data.layerHidden（解散后没有 layerMeta） */
+export function layerHiddenOf(n: CanvasNode | null | undefined): boolean {
+  if (!n) return false;
+  return layerMetaOf(n)?.hidden === true || dataOf(n).layerHidden === true;
+}
+
 export function withLayerMeta(n: CanvasNode, patch: Partial<LayerMeta>): CanvasNode {
   const cur = layerMetaOf(n);
   const next: LayerMeta = { ...(cur || {
@@ -173,6 +179,19 @@ export function layerNodesOf(doc: CanvasDoc, gid: string): CanvasNode[] {
 }
 
 const safeName = (raw: string) => (String(raw || "图层组").replace(/[\\/:*?"<>|]+/g, "_").replace(/^图层组 · /, "").trim() || "图层组").slice(0, 48);
+
+/** 组框标题固定成「图层组 · N 层」：层数跟着组里实际层数走（拆分 / 精修写回都一样） */
+const groupTitle = (count: number) => `图层组 · ${count} 层`;
+
+/**
+ * 合成图 / 导出用的文件名。组框标题是「图层组 · N 层」，safeName 剥掉前缀只剩「N 层」不能当名字，
+ * 所以文件名仍取源图标题（源图删了就退回「图层组」）。
+ */
+function groupFileName(store: CanvasStore, group: CanvasNode): string {
+  const meta = layerGroupOf(group);
+  const src = meta && meta.sourceNodeId ? store.node(meta.sourceNodeId) : null;
+  return safeName(src ? genOf(src).title : "");
+}
 
 function clampBBox(raw: SplitLayer["bbox"], srcW: number, srcH: number): LayerBBox {
   const w = Math.max(1, Math.min(srcW, Math.round(num(raw?.w, srcW))));
@@ -244,7 +263,7 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
     id: gid, kind: "group",
     x: Math.round(source.x + source.w + 80), y: Math.round(source.y),
     w: Math.max(1, Math.round(srcW * scale)), h: Math.max(1, Math.round(srcH * scale)),
-    text: `图层组 · ${genOf(source).title || "拆解"}`,
+    text: groupTitle(layers.length),
     children: [],
     data: {
       layerGroup: {
@@ -272,7 +291,7 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
   }, { history: false });
   store.setUI({ sel: new Set([gid]), edge: null });
   const warn = (result.warnings || []).filter(Boolean)[0] || "";
-  store.toast(`已拆出 ${nodes.length} 层，图层组放到源图右边${warn ? " · " + warn : ""}`, warn ? 6000 : 3200);
+  store.toast(`已拆成 ${nodes.length} 层，放在原图右边${warn ? " · " + warn : ""}`, warn ? 6000 : 3200);
   return gid;
 }
 
@@ -323,6 +342,7 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
   const remove = new Set([...oldIds].filter((id) => !keepIds.has(id)));
   const nextGroup: CanvasNode = {
     ...group,
+    text: groupTitle(nextNodes.length),
     children: nextNodes.map((n) => n.id),
     w: Math.round(srcW * scale),
     h: Math.round(srcH * scale),
@@ -335,6 +355,57 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
     edges: doc.edges.filter((e) => !remove.has(e.from) && !remove.has(e.to)),
   }), { history: false });
   for (const id of textChanged) void refreshLayerTextPng(store, id);
+  return true;
+}
+
+/* ---------- 解散成图片 ---------- */
+
+/**
+ * 解散成图片：每层变成画布上独立的节点（清掉 layerMeta），组框删掉，整组只记一次撤销。
+ * 位置按原图坐标还原 = 组原点 + bbox × 组缩放；层序 / 显隐都保留（隐藏的层解散后仍然是淡出的）。
+ * 文字层有后端字形 PNG 的换成图片节点（外观和组里一模一样、内容不丢）；没有 PNG 的留成可编辑文字节点。
+ */
+export function dissolveLayerGroup(store: CanvasStore, gid: string): boolean {
+  const group = store.node(gid);
+  if (!group || !layerGroupOf(group)) return false;
+  const layers = layerNodesOf(store.state.doc, gid);
+  if (!layers.length) { store.toast("图层组里没有图层"); return false; }
+  const origin = groupOrigin(group);
+  /** 原节点 id → 解散后的节点（文字层会换成新的图片节点，id 也就换了） */
+  const replaced = new Map<string, CanvasNode>();
+  for (const n of layers) {
+    const lm = layerMetaOf(n)!;
+    const box = layerDisplayBox(lm, origin);
+    const png = lm.type === "text" ? lm.png || "" : "";
+    if (png) {
+      const made = store.newNode("image", box.x, box.y, {
+        title: lm.name, w: box.w, h: box.h, uploaded: true,
+        hist: [{ url: png, w: lm.bbox.w, h: lm.bbox.h }],
+      });
+      replaced.set(n.id, { ...made, data: { ...dataOf(made), ...(lm.hidden ? { layerHidden: true } : {}) } });
+      continue;
+    }
+    const data = { ...dataOf(n) };
+    delete data.layerMeta;
+    if (lm.hidden === true) data.layerHidden = true;
+    replaced.set(n.id, { ...n, x: box.x, y: box.y, w: box.w, h: box.h, data });
+  }
+  store.snapshot();
+  store.mutate((doc) => {
+    const nodes: CanvasNode[] = [];
+    for (const n of doc.nodes) {
+      if (n.id === gid) continue;
+      const next = replaced.get(n.id);
+      if (next) { nodes.push(next); continue; }
+      // 组里还有没列出来的层（旧数据）：一并摘掉，别让图层节点成了孤儿
+      if (layerMetaOf(n)?.groupId === gid) continue;
+      nodes.push(n);
+    }
+    const kept = new Set(nodes.map((n) => n.id));
+    return { ...doc, nodes, edges: doc.edges.filter((e) => kept.has(e.from) && kept.has(e.to)) };
+  }, { history: false });
+  store.setUI({ sel: new Set(layers.map((n) => replaced.get(n.id)!.id)), edge: null });
+  store.toast(`已解散成 ${layers.length} 张图片`);
   return true;
 }
 
@@ -483,11 +554,11 @@ export async function placeCompositeNode(store: CanvasStore, gid: string): Promi
     if (!canvas) throw new Error("没有可合成的图层");
     const blob = await canvasToBlob(canvas);
     if (!blob) throw new Error("合成图编码失败");
-    const name = `${safeName(group.text)} 合成.png`;
+    const name = `${groupFileName(store, group)} 合成.png`;
     const url = await uploadBlob(store, blob, name);
     if (!url) throw new Error("合成图上传失败");
     const made = store.newNode("image", Math.round(group.x + group.w + 80), group.y + LAYER_HEADER_H, {
-      title: `${safeName(group.text)} 合成`, w: Math.max(160, Math.round(meta.srcW * meta.scale)), h: Math.max(120, Math.round(meta.srcH * meta.scale)),
+      title: `${groupFileName(store, group)} 合成`, w: Math.max(160, Math.round(meta.srcW * meta.scale)), h: Math.max(120, Math.round(meta.srcH * meta.scale)),
       hist: [{ url, w: meta.srcW, h: meta.srcH }], uploaded: true,
     });
     store.addNodes([made], [{ id: uid("e"), from: gid, to: made.id }], { select: true });
@@ -578,7 +649,7 @@ export async function exportLayerGroup(store: CanvasStore, gid: string, kind: "p
   const group = store.node(gid);
   const meta = layerGroupOf(group);
   if (!group || !meta) return false;
-  const base = safeName(group.text);
+  const base = groupFileName(store, group);
   try {
     if (kind === "png") {
       store.toast("正在导出 PNG…", 1400);

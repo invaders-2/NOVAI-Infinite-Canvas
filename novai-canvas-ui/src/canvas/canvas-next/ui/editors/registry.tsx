@@ -29,6 +29,7 @@ import { ComboMenu } from "../combo";
 // 在这里 import 一次即可 —— registry 随画布常驻，笔刷圆圈不用等扩图框打开才加载样式。
 import "./editors.css";
 import { openSplitEditor } from "./SplitEditor";
+import { startAutoSplit } from "./autoSplit";
 
 /** 画笔大小范围（px）：圆圈直径 = 实际笔迹直径 = 这个值 */
 const BRUSH_MIN = 4; const BRUSH_MAX = 120;
@@ -766,7 +767,7 @@ function MoreMenu({ ctl, id, n, close }: { ctl: Ctl; id: string; n: CanvasNode; 
     </div> : null}
     {fly.key === "layersplit" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="layersplit-flyout"
       onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
-      <button className="mi" data-split-mode="auto" title="自动识别图层和文字，先出结果再调" onClick={() => { close(); openSplitEditor(id, "auto"); }}>自动拆分</button>
+      <button className="mi" data-split-mode="auto" title="直接拆到原图右边，不打开编辑器" onClick={() => { close(); startAutoSplit(store, id); }}>自动拆分</button>
       <button className="mi" data-split-mode="custom" title="框选区域并描述，只拆你圈出的部分" onClick={() => { close(); openSplitEditor(id, "custom"); }}>自定义拆分</button>
     </div> : null}
     {fly.key === "enhance" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="enhance-flyout"

@@ -1,21 +1,26 @@
 /**
- * 拆分图层（弹窗）：工具条「拆分图层」→ 自动 / 自定义 → 全屏对话框里挂 static/tools/split-layers/index.html。
+ * 拆分图层（浮层）：工具条「拆分图层」→ 自定义拆分；图层组工具条「精修」→ 带着现有图层进编辑器。
+ * 自动拆分不再开编辑器：点「更多 → 拆分图层 ▸ → 自动拆分」直接在源图右边落图层组（见 autoSplit.tsx）。
  *
- * 为什么不再建「拆分结果」节点：拆分是一次性操作，节点会一直占画布、还要处理窗口拖动/最小尺寸；
- * 跟无损改图、调色统一成「弹窗里改完 → 保存落一个普通图片节点」，操作模型一致，编辑器也能铺满屏幕。
+ * 壳：ie-scrim + 铺满画布区域的磨砂面板，iframe 填满。不再记忆窗口尺寸（原来可拖右下角改大小的
+ * 1100×800 小窗已去掉），Esc / ✕ 关闭不保存。
  *
- * 协议：iframe ready → init（源图 / 尺寸 / 模式 / 后端地址）；
- *      save → 上传承合图 → 源图右边建普通图片节点 + 连线；close → 直接关窗，画布不留东西。
- * 旧的「拆分结果」节点（文档里已有 split 数据）仍由 SplitNode 渲染，本组件不碰。
+ * 协议：iframe ready → init（源图 / 尺寸 / 模式 / 后端地址；精修再多带 mode:"refine" + layers）；
+ *      save → 精修写回打开时那个图层组，其余照旧上传合成图建节点；split-result → 源图右边落图层组；
+ *      close → 直接关窗。旧的「拆分结果」节点（文档里已有 split 数据）仍由 SplitNode 渲染，本组件不碰。
  */
 import { isAssetRef } from "../../../canvasAssetRefs";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
 import { fitMediaBox } from "../../mediaFit";
 import { outOf, uid } from "../../model";
+import type { CanvasStore } from "../../store";
+import type { CanvasNode } from "../../../react-canvas/reactCanvasStore";
 import { useCtl, useS } from "../ctx";
 import { Icon } from "../Icon";
-import { createLayerGroup, syncLayerGroupFromEditor, type SplitResult } from "../../layerGroup";
+import {
+  createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, syncLayerGroupFromEditor,
+  type LayerBBox, type LayerStyle, type SplitResult,
+} from "../../layerGroup";
 import { toDataUrl } from "./sourceToDataUrl";
 
 const TOOL_PAGE = "/static/tools/split-layers/index.html";
@@ -28,7 +33,7 @@ const HOST_SRC = "novai-split-host";
 const READY_TIMEOUT_MS = 15000;
 
 /** 画布图片地址里能直接交给后端读原图的素材路径（/assets /output，同源绝对地址也行） */
-function assetPathOf(raw: string): string {
+export function assetPathOf(raw: string): string {
   if (!raw) return "";
   try {
     if (raw.startsWith("/")) return /^\/(assets|output)\//.test(raw) ? raw : "";
@@ -45,28 +50,15 @@ function imageSizeOf(url: string): Promise<{ w: number; h: number }> {
     img.src = url;
   });
 }
-/** 弹窗默认尺寸：比铺满小一档，够放下画板 + 196 图层栏；用户拖右下角可自己调 */
-const DEFAULT_SIZE = { w: 1100, h: 800 };
-const MIN_SIZE = { w: 900, h: 620 };
-const SIZE_KEY = "novai-split-editor-size";
 
-function clampSize(w: number, h: number) {
-  const maxW = Math.max(360, window.innerWidth - 32);
-  const maxH = Math.max(320, window.innerHeight - 32);
-  const minW = Math.min(MIN_SIZE.w, maxW);
-  const minH = Math.min(MIN_SIZE.h, maxH);
-  return { w: Math.round(Math.min(Math.max(w, minW), maxW)), h: Math.round(Math.min(Math.max(h, minH), maxH)) };
-}
+/** auto / custom = 从源图拆一遍；refine = 带着图层组里现有的层精修（不重新拆） */
+export type SplitMode = "auto" | "custom" | "refine";
 
-function loadSize() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SIZE_KEY) || "null") as { w?: unknown; h?: unknown } | null;
-    if (raw && Number(raw.w) > 0 && Number(raw.h) > 0) return clampSize(Number(raw.w), Number(raw.h));
-  } catch { /* 存储坏了就用默认 */ }
-  return clampSize(DEFAULT_SIZE.w, DEFAULT_SIZE.h);
-}
-
-export type SplitMode = "auto" | "custom";
+/** 精修发给工具页的一层（协议与工具页对齐：visible = !hidden） */
+export type RefineLayer = {
+  id: string; name: string; type: "image" | "text"; role: string; z: number;
+  bbox: LayerBBox; png: string; text: string; style: LayerStyle; visible: boolean;
+};
 
 type SeState = { id: string; mode: SplitMode } | null;
 let se: SeState = null;
@@ -76,8 +68,8 @@ const useSeState = () => useSyncExternalStore((l) => { subs.add(l); return () =>
 
 /* ---------- 大依赖按需下载的闸门 ----------
  * 安装包只带核心依赖；onnxruntime / cv2 / scipy / numpy 第一次用拆分图层时按需下载。
- * 点「拆分」先调 /api/split/deps：齐全就直接开；缺就弹窗问一次，确认后显示进度，
- * 装完自动继续拆。UI 仍是画布内的磨砂玻璃弹层（无 1px 描边）。 */
+ * 点「拆分 / 自动拆分」先调 /api/split/deps：齐全就直接走；缺就弹窗问一次，确认后显示进度，
+ * 装完自动继续。UI 仍是画布内的磨砂玻璃弹层（无 1px 描边）。 */
 type SplitDepsInfo = {
   missing?: string[];
   installed?: string[];
@@ -86,8 +78,6 @@ type SplitDepsInfo = {
   source?: string;
 };
 type SplitGate = {
-  id: string;
-  mode: SplitMode;
   phase: "checking" | "ask" | "installing" | "error";
   deps: SplitDepsInfo | null;
   percent: number;
@@ -95,6 +85,10 @@ type SplitGate = {
 } | null;
 let splitGate: SplitGate = null;
 let splitPollTimer: number | null = null;
+/** 依赖就绪后接着做的事：打开编辑器，或者直接开拆 */
+let gateResume: (() => void) | null = null;
+/** 用户取消依赖弹窗时的收尾（自动拆分要撤掉进度行） */
+let gateCancel: (() => void) | null = null;
 const gateSubs = new Set<() => void>();
 const setSplitGate = (value: SplitGate) => { splitGate = value; gateSubs.forEach((fn) => fn()); };
 const useSplitGate = () => useSyncExternalStore(
@@ -104,19 +98,30 @@ const useSplitGate = () => useSyncExternalStore(
 function stopSplitPoll() {
   if (splitPollTimer !== null) { window.clearInterval(splitPollTimer); splitPollTimer = null; }
 }
-function continueSplit(id: string, mode: SplitMode) {
+function continueSplit() {
   stopSplitPoll();
   setSplitGate(null);
-  setSe({ id, mode });
+  const go = gateResume;
+  gateResume = null;
+  gateCancel = null;
+  go?.();
 }
-async function installSplitDeps(id: string, mode: SplitMode) {
-  setSplitGate({ id, mode, phase: "installing", deps: splitGate?.deps || null, percent: 0, error: "" });
+function cancelSplitGate() {
+  stopSplitPoll();
+  gateResume = null;
+  const byUser = gateCancel;
+  gateCancel = null;
+  setSplitGate(null);
+  byUser?.();
+}
+async function installSplitDeps() {
+  setSplitGate({ phase: "installing", deps: splitGate?.deps || null, percent: 0, error: "" });
   try {
     const res = await fetch("/api/split/deps/install", { method: "POST" });
     const body = await res.json().catch(() => ({}));
     if (!res.ok || body.ok === false) throw new Error(body.message || "下载组件失败");
   } catch (err) {
-    setSplitGate({ id, mode, phase: "error", deps: splitGate?.deps || null, percent: 0, error: err instanceof Error ? err.message : "下载组件失败" });
+    setSplitGate({ phase: "error", deps: splitGate?.deps || null, percent: 0, error: err instanceof Error ? err.message : "下载组件失败" });
     return;
   }
   stopSplitPoll();
@@ -124,37 +129,74 @@ async function installSplitDeps(id: string, mode: SplitMode) {
     try {
       const res = await fetch("/api/split/deps/status", { cache: "no-store" });
       const s = await res.json();
-      if (s.state === "done") { continueSplit(id, mode); return; }
+      if (s.state === "done") { continueSplit(); return; }
       if (s.state === "error") {
         stopSplitPoll();
-        setSplitGate({ id, mode, phase: "error", deps: splitGate?.deps || null, percent: 0, error: String(s.message || s.error || "下载失败") });
+        setSplitGate({ phase: "error", deps: splitGate?.deps || null, percent: 0, error: String(s.message || s.error || "下载失败") });
         return;
       }
-      setSplitGate({ id, mode, phase: "installing", deps: splitGate?.deps || null, percent: Number(s.percent) || 0, error: "" });
+      setSplitGate({ phase: "installing", deps: splitGate?.deps || null, percent: Number(s.percent) || 0, error: "" });
     } catch { /* 轮询失败不改变状态，下一轮再试 */ }
   }, 800);
 }
 
-/** 工具条「拆分图层」→ 先检查大依赖，再打开拆分弹窗 */
-export function openSplitEditor(id: string, mode: SplitMode) {
-  setSplitGate({ id, mode, phase: "checking", deps: null, percent: 0, error: "" });
+/** 拆分类入口的统一前置：先查大依赖，缺就弹窗装，齐了 / 装完再执行 resume（用户取消走 onCancel） */
+export function ensureSplitDeps(resume: () => void, onCancel?: () => void) {
+  gateResume = resume;
+  gateCancel = onCancel || null;
+  setSplitGate({ phase: "checking", deps: null, percent: 0, error: "" });
   fetch("/api/split/deps", { cache: "no-store" })
     .then((res) => res.json())
     .then((deps: SplitDepsInfo) => {
       if (!deps || !Array.isArray(deps.missing) || deps.missing.length === 0) {
-        continueSplit(id, mode);
+        continueSplit();
         return;
       }
-      setSplitGate({ id, mode, phase: "ask", deps, percent: 0, error: "" });
+      setSplitGate({ phase: "ask", deps, percent: 0, error: "" });
     })
-    .catch(() => setSplitGate({ id, mode, phase: "error", deps: null, percent: 0, error: "连不上后端，稍后再试" }));
+    .catch(() => setSplitGate({ phase: "error", deps: null, percent: 0, error: "连不上后端，稍后再试" }));
+}
+
+/** 工具条「拆分图层」→ 先检查大依赖，再打开拆分浮层（自定义拆分 / 精修都走这里） */
+export function openSplitEditor(id: string, mode: SplitMode) {
+  ensureSplitDeps(() => setSe({ id, mode }));
+}
+
+/**
+ * 图层组工具条「精修」：把组里现有的层原样带进编辑器（不重新拆一遍）。
+ * id 传的是图层组，源图 / 原图尺寸 / 现有层由弹层自己从组里取（见 refineSourceOf）。
+ */
+export function openSplitRefine(gid: string) {
+  setSe({ id: gid, mode: "refine" });
+}
+
+/** 精修：从图层组里取出「原样带进编辑器」的东西（源图 / 原图尺寸 / 组里现有的层） */
+function refineSourceOf(store: CanvasStore, gid: string) {
+  const group = store.node(gid);
+  const meta = layerGroupOf(group);
+  if (!group || !meta) return null;
+  const src: CanvasNode | undefined = meta.sourceNodeId ? store.node(meta.sourceNodeId) : undefined;
+  const image = meta.sourceUrl || (src ? outOf(src)?.url || "" : "");
+  const layers: RefineLayer[] = layerNodesOf(store.state.doc, gid).map((n) => {
+    const lm = layerMetaOf(n)!;
+    return {
+      id: lm.layerId, name: lm.name, type: lm.type, role: lm.role, z: lm.z,
+      bbox: { x: lm.bbox.x, y: lm.bbox.y, w: lm.bbox.w, h: lm.bbox.h },
+      // 图片层用节点当前的图（重生成过也是最新的）；文字层用后端字形 PNG，没有就让页面按 text / style 现画
+      png: lm.type === "text" ? lm.png || "" : outOf(n)?.url || lm.png || "",
+      text: lm.text ?? outOf(n)?.text ?? "",
+      style: lm.style || {},
+      visible: !lm.hidden,
+    };
+  });
+  return { image, width: Math.max(1, meta.srcW), height: Math.max(1, meta.srcH), layers };
 }
 
 function SplitDepsGate() {
   const gate = useSplitGate();
   if (!gate) return null;
-  const { id, mode, phase, deps, percent, error } = gate;
-  const close = () => { stopSplitPoll(); setSplitGate(null); };
+  const { phase, deps, percent, error } = gate;
+  const close = cancelSplitGate;
   const size = Math.max(1, Math.round(Number(deps?.total_mb) || 0));
   const missing = (deps?.missing || []).join("、");
   return (
@@ -189,7 +231,7 @@ function SplitDepsGate() {
             className="btn solid"
             data-split-deps="install"
             disabled={phase === "installing" || (phase === "ask" && deps?.sources_ready === false)}
-            onClick={() => { void installSplitDeps(id, mode); }}
+            onClick={() => { void installSplitDeps(); }}
           >{phase === "error" ? "重试下载" : "现在下载"}</button>
         </div>
       </div>
@@ -212,21 +254,19 @@ export function SplitEditorLayer() {
 function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   const ctl = useCtl();
   const store = ctl.store;
-  const node = useS((s) => s.doc).nodes.find((x) => x.id === id);
+  const refine = mode === "refine";
+  const docNode = useS((s) => s.doc).nodes.find((x) => x.id === id);
   const theme = useS((s) => s.ui.theme);
   // iframe 地址只在挂载时算一次：跟着 theme 重算会让 iframe 整个重载，主题改用消息同步
   const [page] = useState(() => TOOL_PAGE + TOOL_QUERY + encodeURIComponent(store.state.ui.theme));
   const [ready, setReady] = useState(false);
   const [stalled, setStalled] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [prepared, setPrepared] = useState<{ image: string; width: number; height: number; assetRef: string } | null>(null);
-  const [size, setSize] = useState(loadSize);
-  /** 这次拆解落下的图层组：保存时写回它（只存合成图仍走旧路径） */
+  const [prepared, setPrepared] = useState<{ image: string; width: number; height: number; assetRef: string; layers?: RefineLayer[] } | null>(null);
+  /** 这次拆解 / 精修落下的图层组：保存时写回它（只存合成图仍走旧路径） */
   const groupRef = useRef<string | null>(null);
 
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const sizeRef = useRef(size);
-  sizeRef.current = size;
   const readyRef = useRef(false);
   const sentRef = useRef(false);
   const themeSentRef = useRef("");
@@ -241,36 +281,6 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     return true;
   };
 
-  /** 右下角拖动改尺寸：只在用户松手时写 localStorage，拖拽过程不刷存储 */
-  function startResize(e: ReactPointerEvent<HTMLDivElement>) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const from = sizeRef.current;
-    const move = (ev: PointerEvent) => {
-      const next = clampSize(from.w + (ev.clientX - startX), from.h + (ev.clientY - startY));
-      setSize(next);
-    };
-    const end = () => {
-      removeEventListener("pointermove", move);
-      removeEventListener("pointerup", end);
-      removeEventListener("pointercancel", end);
-      try { localStorage.setItem(SIZE_KEY, JSON.stringify(sizeRef.current)); } catch { /* 隐私模式写不进去就算了 */ }
-    };
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", end);
-    addEventListener("pointercancel", end);
-  }
-
-  // 浏览器窗口变小：把对话框收回可视区（不改用户存的尺寸）
-  useEffect(() => {
-    const onResize = () => setSize((s) => clampSize(s.w, s.h));
-    addEventListener("resize", onResize);
-    return () => removeEventListener("resize", onResize);
-  }, []);
-
   const close = () => {
     setSe(null);
     if (store.node(id)) ctl.focusNode(id);
@@ -284,6 +294,22 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   /* 挂载：解析源图并压成 dataURL，等 iframe ready 再发 init */
   useEffect(() => {
     aliveRef.current = true;
+    // 精修：源图 / 原图尺寸 / 现有层都从图层组里取，回写目标就是它自己
+    if (refine) {
+      const src = refineSourceOf(store, id);
+      if (!src || !src.image) { fail("图层组已经不在了"); return; }
+      groupRef.current = id;
+      setPrepared({ ...src, assetRef: assetPathOf(src.image) });
+      timeoutRef.current = window.setTimeout(() => {
+        if (readyRef.current || !aliveRef.current) return;
+        setStalled(true);
+      }, READY_TIMEOUT_MS);
+      return () => {
+        aliveRef.current = false;
+        if (timeoutRef.current) { clearTimeout(timeoutRef.current); timeoutRef.current = null; }
+      };
+    }
+    const node = docNode;
     if (!node) { fail("源图已经不在了"); return; }
     const raw = outOf(node)?.url || "";
     if (!raw) { fail("源图还没有图片"); return; }
@@ -328,7 +354,10 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     themeSentRef.current = resolved;
     send({
       type: "init", image: prepared.image, width: prepared.width, height: prepared.height,
-      assetRef: prepared.assetRef, mode, apiBase: location.origin, apiPath: API_PATH, title: "拆分结果", theme: resolved,
+      assetRef: prepared.assetRef, mode, apiBase: location.origin, apiPath: API_PATH,
+      title: refine ? "精修图层" : "拆分结果", theme: resolved,
+      // 精修：把组里现有的层交给工具页（页面收到非空 layers 就采用、跳过自动拆分）
+      ...(prepared.layers && prepared.layers.length ? { layers: prepared.layers } : {}),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, prepared, mode]);
@@ -346,6 +375,8 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
    * 弹窗继续开着做精修；保存时把编辑器里的图层写回这个组。
    */
   function onSplitResult(payload: SplitResult) {
+    // 精修是编辑已有图层，不重新拆：页面若误发 split-result 直接忽略（否则会把组当成源图再建一个组）
+    if (refine) return;
     if (!payload || !Array.isArray(payload.layers) || !payload.layers.length) return;
     const gid = createLayerGroup(store, id, payload, mode);
     if (gid) groupRef.current = gid;
@@ -361,7 +392,9 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     const onlyImage = d.saveMode === "image";
     const layers = Array.isArray(d.layers) ? (d.layers as SplitResult["layers"]) : null;
     const gid = groupRef.current;
-    const live = store.node(id);
+    // 精修时 id 是图层组，锚点节点要回到它的源图
+    const sourceId = refine ? layerGroupOf(store.node(id))?.sourceNodeId || id : id;
+    const live = store.node(sourceId);
     if (!live) { fail("源图已经不在了"); return; }
     const w = Math.round(Number(d.width) || 0);
     const h = Math.round(Number(d.height) || 0);
@@ -436,21 +469,20 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  if (!node) return null;
+  if (!docNode) return null;
 
   return <div className="ie-scrim" data-split-editor="1" onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !saving) setSe(null); }}>
-    <div className="ie-dialog split" role="dialog" aria-modal="true" aria-label="拆分图层" style={{ width: size.w, height: size.h }}>
+    <div className="ie-dialog split" role="dialog" aria-modal="true" aria-label={refine ? "精修图层" : "拆分图层"}>
       <div className="ie-head">
         <button className="ib" data-split="close" data-tip="关闭" aria-label="关闭" onClick={() => { if (!saving) setSe(null); }}><Icon name="x" /></button>
-        <span className="ie-title">拆分图层</span>
-        <span className="ie-hint">{saving ? "正在保存…" : ready ? "拆完点编辑器里的「保存」" : stalled ? "工具加载失败，请关闭后重试" : "工具加载中…"}</span>
+        <span className="ie-title">{refine ? "精修图层" : "拆分图层"}</span>
+        <span className="ie-hint">{saving ? "正在保存…" : ready ? (refine ? "改完点编辑器里的「保存」" : "拆完点编辑器里的「保存」") : stalled ? "工具加载失败，请关闭后重试" : "工具加载中…"}</span>
         <span className="ie-sp" />
       </div>
       <div className="ie-body">
-        <iframe ref={frameRef} className="ie-frame" title="拆分图层" src={page}
+        <iframe ref={frameRef} className="ie-frame" title={refine ? "精修图层" : "拆分图层"} src={page}
           allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="same-origin" />
         {!ready ? <div className="ie-load"><Icon name={stalled ? "alert" : "layers"} size="s" /><span>{stalled ? "拆分工具加载失败，请关闭后重试" : "拆分工具加载中…"}</span></div> : null}
-        <div className="ie-resize" role="button" aria-label="拖动调整大小" title="拖动调整大小" onPointerDown={startResize} />
       </div>
     </div>
   </div>;
