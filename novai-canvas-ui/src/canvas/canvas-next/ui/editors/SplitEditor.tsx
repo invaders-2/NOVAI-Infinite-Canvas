@@ -18,7 +18,7 @@ import type { CanvasNode } from "../../../react-canvas/reactCanvasStore";
 import { useCtl, useS, type Ctl } from "../ctx";
 import { Icon } from "../Icon";
 import {
-  applyLayerAlphaToResult, createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, syncLayerGroupFromEditor,
+  createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, markLayerWriteback, syncLayerGroupFromEditor,
   type LayerBBox, type LayerStyle, type SplitResult,
 } from "../../layerGroup";
 import { OutpaintFrame } from "./OutpaintFrame";
@@ -309,10 +309,11 @@ function OutpaintLayer({ ctl, nodeId, onClose }: { ctl: Ctl; nodeId: string; onC
       void (async () => {
         // 动态 import：registry 也 import 本文件（openSplitEditor），避免静态循环依赖
         const { runAgentImageAction } = await import("./registry");
+        // 扩图结果比原层大：写回时按结果自己的尺寸和 alpha 重算 bbox（标记由 registry 的写回消费），
+        // 不再在写回之后再按旧 alpha 裁一遍（那等于把扩出来的部分又裁掉）
+        markLayerWriteback(nodeId, "reshape");
         const r = await runAgentImageAction(store, nodeId, { op: "outpaint", source_url: png, params: { note } });
-        if (!r.ok) { store.toast(r.err || "扩图失败"); return; }
-        // 编辑结果按该层原遮罩裁一遍再装回 bbox（和生成写回同一条规则）
-        await applyLayerAlphaToResult(store, nodeId);
+        if (!r.ok) store.toast(r.err || "扩图失败");
       })();
     }} />;
 }
@@ -375,12 +376,15 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     ctl.focusNode(node.id);
     // 走画布自己的编辑器入口（Editors.tsx 监听 cn:editor → registry.openEditor），不跨模块直连
     const edit = (kind: string) => window.dispatchEvent(new CustomEvent("cn:editor", { detail: { kind, id: node.id } }));
-    if (op === "modify") { edit("lossless"); return; }
-    if (op === "inpaint") { edit("mask"); return; }
+    // 写回类别：keep = 轮廓不变，结果按旧 alpha 裁回原 bbox；reshape = 轮廓会变，按结果自己的尺寸和 alpha 落位
+    if (op === "modify") { markLayerWriteback(node.id, "keep"); edit("lossless"); return; }
+    if (op === "inpaint") { markLayerWriteback(node.id, "keep"); edit("mask"); return; }
     if (op === "crop") { edit("crop"); return; }
-    if (op === "cutout") { edit("cutout"); return; }
-    if (op === "outpaint") { setOpFlow({ kind: "outpaint", nodeId: node.id, key: Date.now() }); return; }
+    if (op === "cutout") { markLayerWriteback(node.id, "reshape"); edit("cutout"); return; }
+    if (op === "outpaint") { markLayerWriteback(node.id, "reshape"); setOpFlow({ kind: "outpaint", nodeId: node.id, key: Date.now() }); return; }
     if (op === "replace") {
+      // 替换的写回在 cn:upload → addFiles → replaceNodeMedia（actions.ts）；先打标记，替换结果按自己尺寸落位
+      markLayerWriteback(node.id, "reshape");
       window.dispatchEvent(new CustomEvent("cn:upload", { detail: { replace: node.id, at: { x: node.x + node.w + 40, y: node.y } } }));
       return;
     }

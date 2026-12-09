@@ -11,6 +11,7 @@ import { relit } from "../../backend/mockEdit";
 import { GenError, type EditOp, type MattingModelStatus, type UpscaleRuntimeStatus } from "../../backend/types";
 import { maskedStructureScore } from "../../whitemodelScore.js";
 import { clamp, clampTrim, genOf, outOf, uid, withGen, type GenOutput, type ModelSpec, type VideoTrim } from "../../model";
+import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, markLayerWriteback, takeLayerWriteback } from "../../layerGroup";
 import { fitMediaBox } from "../../mediaFit";
 import type { CanvasStore } from "../../store";
 import { useCtl, useS, type Ctl } from "../ctx";
@@ -251,6 +252,14 @@ async function applyVariant(store: CanvasStore, id: string, out: GenOutput, labe
     const box = o.w && o.h ? fitMediaBox(x.w, o.w, o.h) : null;
     return withGen({ ...x, ...(box ? { w: box.w, h: box.h } : {}) }, { hist: [...g.hist, o], hi: g.hist.length });
   }, { history: true });
+  // 图层组里的图片层：按这次写回的类别落位（reshape = 扩图 / 重新抠图 / 替换，用结果自己的尺寸和 alpha；
+  // keep = 局部重绘这类，仍按旧 alpha 裁回原 bbox）。写回已经存过撤销，这里不再另记，撤销一步回到操作前。
+  const writeback = takeLayerWriteback(id);
+  const layer = layerMetaOf(store.node(id));
+  if (writeback && layer) {
+    if (writeback === "reshape") void applyLayerReshapeResult(store, id, { w: Number(o.w) || 0, h: Number(o.h) || 0 }, { history: false });
+    else void applyLayerAlphaToResult(store, id, { quiet: true, history: false });
+  }
   // 后端换了请求尺寸规则但模型没有权威规格时，会在 meta.sizeNote 里说明一句，直接告诉用户
   const note = (out.meta as { sizeNote?: string } | undefined)?.sizeNote;
   if (!quiet) store.toast(`${label}完成${note ? "（" + note + "）" : ""}，原图保留在历史版本里（‹ › 切换）`);
@@ -437,6 +446,8 @@ async function startCutout(ctl: Ctl, id: string) {
   openModal((close) => <MattingModelModal ctl={ctl} id={id} initial={st} close={close} />, "mm");
 }
 function runCutout(ctl: Ctl, id: string) {
+  // 重新抠图换的是轮廓：结果按自己的尺寸和 alpha 落位，不能按旧 alpha 裁
+  markLayerWriteback(id, "reshape");
   return runEdit(ctl.store, id, "cutout", "抠图", {}, undefined, (err) => ctl.store.toast(err.message));
 }
 
@@ -823,6 +834,8 @@ function Outpaint({ ctl, n, onClose }: { ctl: Ctl; n: CanvasNode; onClose: () =>
     const pc = (v: number) => Math.round(v * 100);
     const tw = bw ? Math.round(bw * (1 + ext.l + ext.r)) : 0, th = bh ? Math.round(bh * (1 + ext.t + ext.b)) : 0;
     const prompt = `这张图四周已经是透明待补区域（各边扩展：左 ${pc(ext.l)}%、上 ${pc(ext.t)}%、右 ${pc(ext.r)}%、下 ${pc(ext.b)}%${bw && bh && tw && th ? `；原图 ${bw}×${bh}，目标 ${tw}×${th} 像素` : ""}）：请把透明区域自然延展补全，延续原图的透视、光照、阴影、风格和纹理，接缝自然过渡；原图已有内容保持不变。`;
+    // 扩图结果比原层大：按结果自己的尺寸和 alpha 重算 bbox（组框跟着长大），不按旧 alpha 裁
+    markLayerWriteback(n.id, "reshape");
     void runEdit(ctl.store, n.id, "outpaint", "扩图", { sourceUrl: png, params: { ext, prepadded: true }, prompt });
   };
   return <OutpaintFrame ctl={ctl} n={n} source={src} onClose={onClose} onApply={apply} />;

@@ -13,7 +13,7 @@ import { frameOf, isFrame, memberIdsDeep } from "./groupFit";
 import { withGroupColor } from "./groupStyle";
 import { addToTimeline } from "./playlist";
 import { convertImageToPng, planImageUpload } from "./imageUpload";
-import { layerMetaOf, withLayerMeta } from "./layerGroup";
+import { applyLayerReshapeResult, layerMetaOf, takeLayerWriteback, withLayerMeta } from "./layerGroup";
 
 /** 连线；成功后选中下游节点，并按输入自动切换视频生成方式 */
 export function connect(store: CanvasStore, from: string, to: string, opts: { quiet?: boolean; select?: boolean } = {}): CanvasEdge | null {
@@ -308,6 +308,7 @@ export async function addFiles(store: CanvasStore, files: File[], at: { x: numbe
 
 /**
  * 「替换」：只换当前版本的媒体（url / 封帧 / 宽高），节点位置、尺寸、连线、提示词、参数都不动。
+ * 例外：图层组里的层（精修编辑器发起的替换）按新图自己的尺寸与 alpha 重算这一层的 bbox，不按旧 bbox 拉伸。
  * mediaKind：这次要写进去的媒体类型。和节点类型不符时直接拒绝并说清原因——往图片节点塞视频、
  * 往视频节点塞音频都会把节点写坏。三个替换入口（节点「替换」菜单 / 拖别的节点过来 / 素材库点一条）
  * 都把类型传进来，守卫只写在这一处。文本 / 表格这类非媒体节点不拦（替换入口本身只对图片 / 视频 / 音频开放）。
@@ -318,9 +319,19 @@ export function replaceNodeMedia(store: CanvasStore, id: string, next: { url?: s
     store.toast(`不能把${TYPE_LABEL[mediaKind]}替换进${TYPE_LABEL[n.kind]}节点：这里只收${TYPE_LABEL[n.kind]}`, 5000);
     return false;
   }
-  store.patchGen(id, (g) => ({
+  const regen = (g: ReturnType<typeof genOf>) => ({
     hist: g.hist.map((h, i) => (i === g.hi ? { ...h, ...next, ...(n.kind === "video" && !next.frame ? { frame: h.frame || next.url } : {}) } : h)),
-  }), { history: true });
+  });
+  // 图层组里的层：替换是「不改轮廓也换图」的反例——新图自己的尺寸与 alpha 才是这一层的新轮廓，
+  // 不能按旧 bbox 拉伸（旧遮罩会裁掉换进来的画）。标记由精修编辑器在发起替换时打上，这里消费一次。
+  if (layerMetaOf(n) && takeLayerWriteback(id) === "reshape") {
+    store.snapshot();
+    store.patchGen(id, regen, { history: false });
+    void applyLayerReshapeResult(store, id, { w: next.w, h: next.h }, { history: false, quiet: true });
+    store.toast(`已替换「${title(n)}」的当前版本`);
+    return true;
+  }
+  store.patchGen(id, regen, { history: true });
   store.toast(`已替换「${title(n)}」的当前版本`);
   return true;
 }

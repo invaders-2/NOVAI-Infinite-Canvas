@@ -188,6 +188,26 @@ export function splitPlaceholderOf(n: CanvasNode | null | undefined): { sourceId
 }
 export const isSplitPlaceholder = (n: CanvasNode | null | undefined): boolean => !!splitPlaceholderOf(n);
 
+/** 拆分已中断的占位节点：载入画布时把没有运行态的占位标成失败，显示「拆分已中断」+ 重试 / 关闭 */
+export const SPLIT_INTERRUPTED_CODE = "SPLIT_INTERRUPTED";
+export const SPLIT_INTERRUPTED_TEXT = "拆分已中断";
+
+/**
+ * 载入修复：占位节点只活在当前会话的运行态里；刷新 / 关窗再来时它既没有运行态也没有结果，
+ * 留着就是一张空白「拆分图层」图片节点。统一补一条失败原因，让它走生成失败那套遮罩（可重试 / 关闭）。
+ * 已经带 err 的（上次就失败了）不动；不产生撤销、不触发保存抖动。
+ */
+export function repairSplitPlaceholders(store: CanvasStore): number {
+  let fixed = 0;
+  for (const node of store.state.doc.nodes) {
+    if (!splitPlaceholderOf(node)) continue;
+    if (genOf(node).err) continue;
+    store.patchGen(node.id, { err: SPLIT_INTERRUPTED_TEXT, errCode: SPLIT_INTERRUPTED_CODE }, { history: false });
+    fixed += 1;
+  }
+  return fixed;
+}
+
 /** 层节点在画布上的框（位置 = 组原点 + bbox × scale，尺寸同比例） */
 export function layerDisplayBox(lm: LayerMeta, origin: { x: number; y: number }) {
   return {
@@ -845,7 +865,7 @@ export function syncMovedLayerBboxes(doc: CanvasDoc, moved: string[]): CanvasDoc
  * 重生成写回：生成结果保留该层 alpha 后装回原 bbox。
  * 生成的是整张新图，这里按 bbox 铺满 → 用原层遮罩 destination-in 裁一遍 → 上传替换当前版本。
  */
-export async function applyLayerAlphaToResult(store: CanvasStore, layerId: string): Promise<void> {
+export async function applyLayerAlphaToResult(store: CanvasStore, layerId: string, opts: { quiet?: boolean; history?: boolean } = {}): Promise<void> {
   const node = store.node(layerId);
   const lm = layerMetaOf(node);
   if (!node || !lm || lm.type !== "image") return;
@@ -873,6 +893,141 @@ export async function applyLayerAlphaToResult(store: CanvasStore, layerId: strin
   const g = genOf(live);
   store.updateNode(layerId, (n) => withGen({ ...n, x: box.x, y: box.y, w: box.w, h: box.h }, {
     hist: g.hist.map((o, i) => (i === g.hi ? { ...o, url, w: lm.bbox.w, h: lm.bbox.h } : o)),
-  }), { history: true });
-  store.toast(`已按「${lm.name}」的透明区域贴回图层组`, 4200);
+  }), { history: opts.history !== false });
+  if (!opts.quiet) store.toast(`已按「${lm.name}」的透明区域贴回图层组`, 4200);
+}
+
+/* ---------- 扩图 / 重新抠图 / 替换：按结果自己的轮廓落位 ---------- */
+
+/**
+ * 单层写回的类别：一次消费即清（跟 dissolveFly 一样只放模块内存，不污染文档）。
+ *   keep    —— 无损改图 / 局部重绘 / 重新生成：轮廓不变，结果按旧 alpha 裁回原 bbox；
+ *   reshape —— 扩图 / 重新抠图 / 替换：结果自带新轮廓，按结果自己的尺寸与 alpha 重算 bbox。
+ */
+export type LayerWriteback = "keep" | "reshape";
+const layerWriteback = new Map<string, LayerWriteback>();
+export function markLayerWriteback(id: string, mode: LayerWriteback) { if (id) layerWriteback.set(id, mode); }
+export function takeLayerWriteback(id: string): LayerWriteback | null {
+  const v = layerWriteback.get(id) || null;
+  layerWriteback.delete(id);
+  return v;
+}
+
+const canDecodePixels = () => typeof document !== "undefined" && typeof Image !== "undefined";
+
+/** 写回结果图的真实像素：解不出图片就退回这次写回量到的尺寸（两个都拿不到 = 0，调用方不动层） */
+async function resultPixels(store: CanvasStore, url: string, hint: { w?: number; h?: number }): Promise<{ img: HTMLImageElement | null; w: number; h: number }> {
+  const img = canDecodePixels() ? await loadDrawable(store, url) : null;
+  const w = Math.max(0, Math.round(img?.naturalWidth || num(hint.w)));
+  const h = Math.max(0, Math.round(img?.naturalHeight || num(hint.h)));
+  return { img, w, h };
+}
+
+/** 结果图自带透明像素 = 已经有 alpha，直接用；整张不透明（JPEG / 无 alpha 的 PNG）返回 false */
+function hasTransparentPixel(img: HTMLImageElement | null): boolean {
+  if (!img || !canDecodePixels()) return true;
+  const w = img.naturalWidth, h = img.naturalHeight;
+  if (!w || !h) return true;
+  // 缩到 1024 以内扫 alpha 通道，够判断「有没有透明区」，不用把 4K 结果整张读进内存
+  const k = Math.min(1, 1024 / Math.max(w, h));
+  const cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+  try {
+    const c = document.createElement("canvas");
+    c.width = cw; c.height = ch;
+    const ctx = c.getContext("2d");
+    if (!ctx) return true;
+    ctx.drawImage(img, 0, 0, cw, ch);
+    const data = ctx.getImageData(0, 0, cw, ch).data;
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return true;
+  } catch { return true; }
+  return false;
+}
+
+/** 结果不透明：先走画布现有的本地抠图（和 registry.startCutout 同一个后端流程），拿到带 alpha 的版本 */
+async function cutoutAlphaUrl(store: CanvasStore, url: string): Promise<string> {
+  try {
+    const cut = await store.backend.editImage({ canvasId: store.state.canvasId, nodeId: "", op: "cutout", sourceUrl: url }, () => {}, new AbortController().signal);
+    const next = cut?.url || "";
+    if (!next || next === url) return "";
+    return next.startsWith("data:") ? (await store.backend.importAsset(store.state.canvasId, next, "抠图结果.png")) || next : next;
+  } catch { return ""; }
+}
+
+/**
+ * 扩图 / 重新抠图 / 替换的写回：结果像素尺寸就是该层新的 bbox（不往旧尺寸拉伸），
+ * 以原层中心为锚点重算 x / y（视觉位置不跳），组框跟着长大、允许超出（往左 / 上超出时整体平移回来）。
+ * 只记一次撤销、只 toast 一次；history:false 给「写回本身已经存过撤销」的调用方，保证撤销一步回到操作前。
+ */
+export async function applyLayerReshapeResult(store: CanvasStore, layerId: string, size: { w?: number; h?: number } = {}, opts: { history?: boolean; quiet?: boolean } = {}): Promise<void> {
+  const start = store.node(layerId);
+  const startMeta = layerMetaOf(start);
+  if (!start || !startMeta || startMeta.type !== "image") return;
+  const url = outOf(start)?.url || "";
+  if (!url) return;
+  const { img, w, h } = await resultPixels(store, url, size);
+  if (w <= 0 || h <= 0) return;
+  const placed = hasTransparentPixel(img) ? url : (await cutoutAlphaUrl(store, url)) || url;
+  // 量像素 / 抠图期间节点或组被删、被撤销：结果无处可落
+  const node = store.node(layerId);
+  const lm = layerMetaOf(node);
+  if (!node || !lm) return;
+  const group = store.node(lm.groupId);
+  const groupMeta = layerGroupOf(group);
+  const scale = lm.scale;
+  const bbox: LayerBBox = {
+    x: Math.round(lm.bbox.x + lm.bbox.w / 2 - w / 2),
+    y: Math.round(lm.bbox.y + lm.bbox.h / 2 - h / 2),
+    w, h,
+  };
+  // 组框按全部层的实际占用长大；原点取正文左上角，平移量按 scale 折算，各层视觉位置不变
+  let minX = 0, minY = 0;
+  let maxX = groupMeta ? groupMeta.srcW : bbox.x + bbox.w;
+  let maxY = groupMeta ? groupMeta.srcH : bbox.y + bbox.h;
+  for (const n of layerNodesOf(store.state.doc, lm.groupId)) {
+    const m = layerMetaOf(n)!;
+    const b = n.id === layerId ? bbox : m.bbox;
+    minX = Math.min(minX, b.x); minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h);
+  }
+  const wrap = !!groupMeta;
+  const dx = wrap && minX < 0 ? -minX : 0, dy = wrap && minY < 0 ? -minY : 0;
+  const srcW = Math.max(1, Math.round(maxX + dx)), srcH = Math.max(1, Math.round(maxY + dy));
+  const shift = (b: LayerBBox): LayerBBox => ({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h });
+  const nextBBox = shift(bbox);
+  const nextGroup: CanvasNode | null = group && groupMeta ? {
+    ...group,
+    x: Math.round(group.x - dx * scale), y: Math.round(group.y - dy * scale),
+    w: Math.max(1, Math.round(srcW * scale)), h: Math.max(1, Math.round(srcH * scale)),
+    data: { ...dataOf(group), layerGroup: { ...groupMeta, srcW, srcH } },
+  } : null;
+  const sizeChanged = w !== lm.bbox.w || h !== lm.bbox.h || dx !== 0 || dy !== 0;
+  if (opts.history !== false) store.snapshot();
+  store.mutate((doc) => ({
+    ...doc,
+    nodes: doc.nodes.map((n) => {
+      if (nextGroup && n.id === nextGroup.id) return nextGroup;
+      if (n.id === layerId) {
+        // 不 drawImage 拉伸：节点显示尺寸直接按新 bbox × scale，位置 = 组原点 + bbox × scale
+        const box = nextGroup
+          ? layerDisplayBox({ ...lm, bbox: nextBBox }, groupOrigin(nextGroup))
+          : {
+            x: Math.round(n.x - (w * scale - n.w) / 2), y: Math.round(n.y - (h * scale - n.h) / 2),
+            w: Math.max(1, Math.round(w * scale)), h: Math.max(1, Math.round(h * scale)),
+          };
+        const g = genOf(n);
+        const resized = withGen({ ...n, x: box.x, y: box.y, w: box.w, h: box.h }, g.hist.length
+          ? { hist: g.hist.map((o, i) => (i === g.hi ? { ...o, url: placed, w, h } : o)) }
+          : { hist: [{ url: placed, w, h }], hi: 0 });
+        // 该层往后的「保留 alpha」改成用新轮廓（重新抠图后不再是旧矩形）
+        return withLayerMeta(resized, { bbox: nextBBox, png: placed, alphaUrl: placed });
+      }
+      const m = layerMetaOf(n);
+      if (!m || m.groupId !== lm.groupId || (dx === 0 && dy === 0)) return n;
+      const moved = shift(m.bbox);
+      if (!nextGroup) return withLayerMeta(n, { bbox: moved });
+      const box = layerDisplayBox({ ...m, bbox: moved }, groupOrigin(nextGroup));
+      return withLayerMeta({ ...n, x: box.x, y: box.y, w: box.w, h: box.h }, { bbox: moved });
+    }),
+  }), { history: false });
+  if (sizeChanged && !opts.quiet) store.toast(`「${lm.name}」已按结果尺寸 ${w} × ${h} 落位`);
 }

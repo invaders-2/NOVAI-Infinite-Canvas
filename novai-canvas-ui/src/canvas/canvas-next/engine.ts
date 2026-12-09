@@ -19,7 +19,7 @@ import { excludeSelfRefsFlag, filterSelfRefs } from "./agent/selfRefs";
 import { autoSelfUrl, materialUrlOf, mentionedIds, plainPrompt, remapMention, replaceSourceInput, resolveMentions, selfSourceOf, sourceIdOf, sourceInputsOf, unmentionedInputs, type SentRef } from "./mentions";
 import { autoVideoMode, clamp, cloneParams, draftActive, draftRes, expandGroupInputs, formatSizeNotice, genOf, inputsOf, isGenKind, mjVideoSpec, outOf, outputsOf, refsIn, textOf, uid, videoModeForCounts, videoModeMissingInput, VMODES, withGen, type GenKind, type GenOutput, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./model";
 import type { CanvasStore } from "./store";
-import { applyLayerAlphaToResult, layerMetaOf } from "./layerGroup";
+import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, takeLayerWriteback } from "./layerGroup";
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 
 /* ---------- 请求组装 ---------- */
@@ -478,8 +478,14 @@ async function applyRunResult(store: CanvasStore, id: string, kind: GenKind, out
   // 后端没返回像素宽高时用真实文件兜底（失败 / 超时都只是原样返回，不阻塞写回）
   const measured = await Promise.all(outs.map((o) => measureOutput(store, kind, o)));
   applyOutputs(store, id, measured);
-  // 图层组里的图片层：生成结果按原层遮罩裁一遍再装回 bbox（保留该层 alpha）
-  if (kind === "image" && layerMetaOf(store.node(id))) void applyLayerAlphaToResult(store, id);
+  // 图层组里的图片层按这次写回的类别落位：扩图 / 重新抠图 / 替换（reshape）用结果自己的尺寸和 alpha 重算 bbox，
+  // 其余（keep：无损改图 / 局部重绘 / 重新生成，以及没打标记的老路径）仍按旧 alpha 裁回原 bbox。
+  const writeback = takeLayerWriteback(id);
+  const applied = (store.node(id) ? outOf(store.node(id)!) : null) || measured[measured.length - 1];
+  if (kind === "image" && layerMetaOf(store.node(id))) {
+    if (writeback === "reshape") void applyLayerReshapeResult(store, id, { w: Number(applied?.w) || 0, h: Number(applied?.h) || 0 }, { history: false });
+    else void applyLayerAlphaToResult(store, id);
+  }
   // 后端提示尺寸被收敛（如 GIF 每帧尺寸按拼版上限缩小）：写回成功后 toast 一次，别让用户以为「选了 2K 却拿到小图」
   const sizeNotice = measured.map((o) => String(o.meta?.notice || "").trim()).find(Boolean) || "";
   // 后端旧文案「已按 X 生成（原请求 Y）」统一改成「面板所选 Y · 最终 X」
