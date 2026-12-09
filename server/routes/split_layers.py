@@ -13,7 +13,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +24,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/api/canvas", tags=["split-layers"])
 logger = logging.getLogger("novai.split")
@@ -175,7 +178,7 @@ def split_fonts():
 
 
 @router.post("/split")
-def split_layers(payload: SplitRequest, request: Request):
+async def split_layers(payload: SplitRequest, request: Request):
     started = time.perf_counter()
     try:
         modules = _modules()
@@ -222,16 +225,37 @@ def split_layers(payload: SplitRequest, request: Request):
                 return _error("INVALID_ARGS", "selection 的 w/h 必须大于 0", 400)
             selection = _clamp_selection(payload.selection, loaded.width, loaded.height)
 
-        result = modules["pipeline"].run(
-            loaded,
-            mode=mode,
-            prompt=prompt,
-            selection=selection,
-            max_layers=max_layers,
-            want_text=payload.text if payload.text is not None else True,
-            force_cloud_fill=force_cloud,
-            allow_cloud=allow_cloud,
-        )
+        # 客户端断开（用户点停止 / 关页面 / 网络断）就是不要这次拆分了：
+        # 每 0.2s 问一次连接状态，断开后置位，流水线在下一步之前停下并主动 finish 拆解单，不多扣后续步骤。
+        cancel = threading.Event()
+
+        async def watch_disconnect() -> None:
+            while not cancel.is_set():
+                await asyncio.sleep(0.2)
+                if await request.is_disconnected():
+                    cancel.set()
+                    return
+
+        watcher = asyncio.create_task(watch_disconnect())
+        try:
+            result = await run_in_threadpool(
+                modules["pipeline"].run,
+                loaded,
+                mode=mode,
+                prompt=prompt,
+                selection=selection,
+                max_layers=max_layers,
+                want_text=payload.text if payload.text is not None else True,
+                force_cloud_fill=force_cloud,
+                allow_cloud=allow_cloud,
+                should_cancel=cancel.is_set,
+            )
+        finally:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
         if not result.layers:
             return _error("ENGINE_FAILED", "引擎未生成任何图层", 500)
 

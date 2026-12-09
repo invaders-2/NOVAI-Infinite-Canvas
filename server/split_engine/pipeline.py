@@ -15,7 +15,7 @@ import io
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -832,9 +832,16 @@ def _run_steps(
     force_cloud_fill: bool = False,
     allow_cloud: bool = True,
     state: Optional[Dict[str, Any]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> PipelineResult:
     state = state if state is not None else {}
     started = time.perf_counter()
+
+    def check_cancel() -> None:
+        """断开连接 / 主动停止：在下一个步骤开始前抛错，已经花的钱不再多扣后续步骤。"""
+        if should_cancel is not None and should_cancel():
+            raise SplitError("CANCELLED", "已取消", 499)
+
     warnings: List[str] = list(loaded.warnings)
     timings: Dict[str, int] = {}
     width, height = loaded.width, loaded.height
@@ -877,6 +884,8 @@ def _run_steps(
     if ctx is not None and ctx.bundle_id:
         state["bundle"] = ctx.bundle_id
 
+    # 拆解单已经建好：从这里开始每次进入下一步之前都问一次要不要停（取消也要走 run() 的 finish）
+    check_cancel()
     step_started = time.perf_counter()
     entries: List[Entry] = []
     engine = "local"
@@ -911,6 +920,7 @@ def _run_steps(
             entries.extend(_block_entries(loaded, region_mask, warnings))
     timings["recognizeMs"] = int(round((time.perf_counter() - step_started) * 1000))
 
+    check_cancel()
     step_started = time.perf_counter()
     object_layers: List[Layer] = []
     hole = np.zeros((height, width), dtype=bool)
@@ -924,6 +934,7 @@ def _run_steps(
         object_layers, hole = [], np.zeros((height, width), dtype=bool)
     timings["segmentMs"] = int(round((time.perf_counter() - step_started) * 1000))
 
+    check_cancel()
     step_started = time.perf_counter()
     text_layers: List[Layer] = []
     glyph_mask = np.zeros((height, width), dtype=bool)
@@ -948,6 +959,7 @@ def _run_steps(
             layer.image = Image.fromarray(np.ascontiguousarray(rgba), "RGBA")
         hole = hole | glyph_dilated
 
+    check_cancel()
     step_started = time.perf_counter()
     background: Optional[Layer] = None
     fill_kind = "local"
@@ -1024,8 +1036,9 @@ def run(
     want_text: bool = True,
     force_cloud_fill: bool = False,
     allow_cloud: bool = True,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> PipelineResult:
-    """流水线入口：无论成功还是失败都结束拆解单（主动释放预留，不靠网关 30 分钟过期）。"""
+    """流水线入口：无论成功、失败还是取消，都结束拆解单（主动释放预留，不靠网关 30 分钟过期）。"""
     state: Dict[str, Any] = {}
     try:
         return _run_steps(
@@ -1038,6 +1051,7 @@ def run(
             force_cloud_fill=force_cloud_fill,
             allow_cloud=allow_cloud,
             state=state,
+            should_cancel=should_cancel,
         )
     finally:
         bundle_id = str(state.get("bundle") or "")

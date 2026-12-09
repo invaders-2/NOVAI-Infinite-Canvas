@@ -441,6 +441,43 @@ def test_credits_mode_begin_404_falls_back_to_plain_calls(monkeypatch, credits):
     assert any(layer.role == "subject" for layer in result.layers)
     assert any("拆解单" in line for line in result.warnings)
 
+
+def test_cancel_right_after_begin_skips_chat_and_edits(monkeypatch, credits):
+    """begin 之后立刻取消：不再发识别 / 补全请求，但拆解单必须 finish（不靠网关过期释放）。"""
+    with _Gateway() as gateway:
+        _login_gateway(gateway)
+        with pytest.raises(SplitError) as caught:
+            pipeline.run(_loaded(), allow_cloud=True, want_text=True, should_cancel=lambda: True)
+    assert caught.value.code == "CANCELLED"
+    assert caught.value.message == "已取消"
+    assert gateway.paths() == ["/v1/split/begin", "/v1/split/finish"], gateway.paths()
+
+
+def test_cancel_after_recognition_skips_remaining_edits(monkeypatch, credits):
+    """识别之后取消：chat 不重复、后续补全（edits）不再发，finish 仍然调用。"""
+    checks = {"count": 0}
+
+    def should_cancel():
+        checks["count"] += 1
+        # 第 1 次（begin 之后）放行识别；第 2 次（分割主体之前）开始返回 True
+        return checks["count"] > 1
+
+    with _Gateway() as gateway:
+        _login_gateway(gateway)
+        with pytest.raises(SplitError) as caught:
+            pipeline.run(
+                _loaded(), allow_cloud=True, want_text=True,
+                force_cloud_fill=True, should_cancel=should_cancel,
+            )
+    assert caught.value.code == "CANCELLED"
+    assert gateway.paths() == [
+        "/v1/split/begin",
+        "/v1/chat/completions",
+        "/v1/split/finish",
+    ], gateway.paths()
+    assert checks["count"] >= 2
+
+
 def test_cloud_fill_erases_hole_and_sends_mask(monkeypatch, credits):
     """云端补全必须先抹掉洞内像素再带 mask 发送：模型原样退图时，洞内不能还是主体。"""
     with _Gateway(echo_edits=True) as gateway:
