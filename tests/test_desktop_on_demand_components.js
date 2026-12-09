@@ -58,7 +58,9 @@ for (const token of ['ffmpeg_manifest.json', 'NOVAI_FFMPEG_BASE_URL', 'FFMPEG_PA
 const ffRoutes = readText('server/routes/ffbin.py');
 ok(ffRoutes.indexOf('@router.get("/ffmpeg")') >= 0 && ffRoutes.indexOf('@router.post("/ffmpeg/install")') >= 0, 'ffmpeg 状态/安装接口');
 const mainPy = readText('main.py');
-ok(mainPy.indexOf('server.routes.pydeps') >= 0 && mainPy.indexOf('server.routes.ffbin') >= 0, 'main.py 挂载两个新路由');
+ok(mainPy.indexOf('server.routes.ffbin') >= 0, 'main.py 挂载 ffmpeg 按需下载路由');
+// 2026-12-09 拆分改走云端模型：大依赖不再按需下载，pydeps 路由不再挂载（文件保留）
+ok(mainPy.indexOf('server.routes.pydeps') < 0, 'main.py 不再挂载拆分大依赖路由');
 
 console.log('[3] 构建：prepare-backend 接线');
 const prep = readText('desktop/scripts/prepare-backend.js');
@@ -77,9 +79,9 @@ ok(mainJs.indexOf('PYTHONNOUSERSITE') >= 0, '随包 Python 屏蔽用户 site-pac
 
 console.log('[5] 前端：拆分 / ffmpeg 的询问弹层');
 const splitEditor = readText('novai-canvas-ui/src/canvas/canvas-next/ui/editors/SplitEditor.tsx');
-ok(splitEditor.indexOf('/api/split/deps') >= 0, '拆分前先查组件');
-ok(splitEditor.indexOf('/api/split/deps/install') >= 0 && splitEditor.indexOf('/api/split/deps/status') >= 0, '确认后下载并轮询进度');
-ok(splitEditor.indexOf('SplitDepsGate') >= 0, '有画布内询问弹层');
+// 2026-12-09 拆分改走云端模型：编辑器不再检查 / 下载本地大依赖（后端 pydeps 路由同步下线）
+ok(splitEditor.indexOf('/api/split/deps') < 0, '拆分前不再查本地组件');
+ok(splitEditor.indexOf('SplitDepsGate') < 0, '不再有拆分大依赖弹层');
 const timeline = readText('novai-canvas-ui/src/canvas/canvas-next/ui/TimelineEditor.tsx');
 ok(timeline.indexOf('/api/media/ffmpeg') >= 0 && timeline.indexOf('/api/media/ffmpeg/install') >= 0, '视频导出缺 ffmpeg 时走下载接口');
 ok(timeline.indexOf('FfmpegDownload') >= 0, 'ffmpeg 弹层组件存在');

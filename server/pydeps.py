@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""按需安装「拆分图层」需要的大依赖：onnxruntime / opencv-python-headless / scipy / numpy。
+"""【已下线 2026-12-09】按需安装「拆分图层」需要的大依赖。
+
+拆分改走云端模型后，本模块不再被 main.py 挂载（server/routes/pydeps.py 同步停用），
+安装包与更新清单里也不再包含这些依赖的下载来源。文件保留仅为回滚参考。
+
+以下为下线前的行为说明：
+按需安装「拆分图层」需要的大依赖：onnxruntime / opencv-python-headless / scipy / numpy。
 
 安装包只带 Python 解释器 + 核心依赖（fastapi/uvicorn/httpx/...），这四个大库不随包。
 用户第一次点「拆分图层」时前端先问一次，确认后由本模块把 wheel 下载到

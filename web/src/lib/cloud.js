@@ -249,6 +249,25 @@ async function recordLoginConsent() {
     }
 }
 
+/* 条款更新弹窗用：读网关留痕的最近一次同意。
+   没有记录返回 null；读不到（老网关 404 / 断网 / 未登录）返回 undefined，调用方不要提示。 */
+export async function fetchConsent() {
+    try {
+        const data = await request('/api/cloud/consent');
+        const consent = data && data.consent;
+        return consent && typeof consent === 'object' ? consent : null;
+    } catch (e) {
+        return undefined;
+    }
+}
+
+/* 用当前 TERM_VERSION 重新留痕（与登录门同一份 consentBody）；失败抛出由调用方提示。 */
+export function recordConsent() {
+    return request('/api/cloud/consent', {
+        method: 'POST', body: JSON.stringify(consentBody()),
+    });
+}
+
 export async function verifyCode(email, code) {
     cloud.verifying = true;
     try {

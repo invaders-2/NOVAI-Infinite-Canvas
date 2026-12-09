@@ -20,6 +20,7 @@ import StorageMigrationPrompt from './shell/StorageMigrationPrompt.vue';
 import Welcome from './shell/Welcome.vue';
 import AuthDialog from './shell/AuthDialog.vue';
 import CloudLoginGate from './shell/CloudLoginGate.vue';
+import TermsReconsent from './shell/TermsReconsent.vue';
 import RechargePage from './pages/recharge/RechargePage.vue';
 import { auth, loadAuth, standaloneView } from './lib/auth.js';
 import { cloud, loadCharges, loadCloud } from './lib/cloud.js';
@@ -134,6 +135,8 @@ onBeforeUnmount(() => {
         <Welcome v-if="intro" :mode="intro" @close="intro = ''" />
         <RechargePage v-if="state.rechargeOpen" />
         <CloudLoginGate v-if="state.cloudLoginOpen" />
+        <!-- 条款版本升级后：登录态就绪时比对网关留痕版本，旧了就弹一次重新勾选留痕 -->
+        <TermsReconsent />
         <AuthDialog v-if="auth.dialog" />
         <ToastHost />
     </div>

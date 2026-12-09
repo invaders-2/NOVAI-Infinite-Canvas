@@ -1518,6 +1518,87 @@
           "note": "v2 写 mj 时还没有 MJ 视频能力，合并按顶层字段整块替换、不补子键；补回后 /api/model-caps 的图片 midjourney 与代码表一致。"
         }
       ]
+    },
+    {
+      "provider_id": "apimart",
+      "name": "APIMart",
+      "version": 11,
+      "released_at": "2026-12-09",
+      "summary": "新增图像模型 gemini-nano-banana-3（Nano Banana 3）：1K/2K/4K/8K 四档、14 种宽高比、image_urls 最多 14 张、n 1–4（8K 时只能 1 张），支持原生透明背景与接口原生 layer_decomposition（一次出「1 张不透明背景 + 多张透明前景」，同画布对齐）。",
+      "docs_url": "https://docs.apimart.ai/cn/api-reference/images/gemini-nano-banana-3/generation",
+      "new_models": {
+        "chat": [],
+        "image": [
+          "gemini-nano-banana-3"
+        ],
+        "video": [],
+        "audio": []
+      },
+      "protocol_changes": [
+        {
+          "field": "image_layer_decomposition",
+          "from": "拆分图层靠前端多次调用 + 提示词约束",
+          "to": "gemini-nano-banana-3 请求体 layer_decomposition=true：第一张为不透明补全背景，其后每张为与原画布同尺寸、已对齐的透明前景 PNG",
+          "note": "2026-12-09 实测（_verification-split-cloud-1209/第0节-实测.md）：商品图 6 张、人像 4 张、带字海报 6 张，叠回位移均为 0,0。"
+        }
+      ],
+      "model_caps": [
+        {
+          "model": "gemini-nano-banana-3",
+          "kind": "image",
+          "caps": {
+            "ratios": [
+              "1:1",
+              "3:2",
+              "2:3",
+              "4:3",
+              "3:4",
+              "16:9",
+              "9:16",
+              "5:4",
+              "4:5",
+              "21:9",
+              "1:4",
+              "4:1",
+              "1:8",
+              "8:1"
+            ],
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K",
+              "8K"
+            ],
+            "n_max": 4,
+            "ref_max": 14,
+            "background": [
+              "auto",
+              "transparent",
+              "opaque"
+            ],
+            "native_background": true,
+            "layer_decomposition": true,
+            "nsfw_check": true,
+            "exact_size": false
+          }
+        }
+      ],
+      "parameter_changes": [
+        {
+          "model": "gemini-nano-banana-3",
+          "field": "n / resolution",
+          "from": "无该模型",
+          "to": "n 1–4；resolution=8K 时 n 只能 1",
+          "note": "8K 单张就是 67108864 像素，上游单次任务只收 1 张；面板在 8K 档要把张数钳到 1。"
+        },
+        {
+          "model": "gemini-nano-banana-3",
+          "field": "exact_size",
+          "from": "无该模型",
+          "to": "false（只收 size 比例 / auto + resolution 档位，不收精确像素）",
+          "note": "传 width/height 精确像素上游不认，尺寸由比例 + resolution 档位决定。"
+        }
+      ]
     }
   ]
 }

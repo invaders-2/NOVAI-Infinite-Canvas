@@ -46,8 +46,8 @@ CORE_REQUIREMENTS = ROOT / "requirements-core.txt"
 REQUIREMENTS = CORE_REQUIREMENTS if CORE_REQUIREMENTS.is_file() else ROOT / "requirements.txt"
 
 # 后端启动/常用功能真正要 import 的模块（requirements.txt 里的包名和 import 名不一致的在这里对上）
-# 随包只装核心依赖；onnxruntime/cv2/scipy/numpy 由 /api/split/deps 按需下载（server/pydeps.py），
-# 这里不检查它们，避免把「按需组件缺失」当成打包失败。
+# 随包只装核心依赖；拆分改走云端模型后（2026-12-09）不再需要 onnxruntime/cv2/scipy/numpy，
+# 下载清单（server/pydeps.py、/api/split/deps）已停用；这里永远不检查它们，避免把缺包当成打包失败。
 IMPORT_CHECKS = [
     "fastapi", "uvicorn", "requests", "cryptography", "aiofiles", "pydantic",
     "multipart", "httpx", "socksio", "PIL", "pystray", "qrcode", "jsonschema",

@@ -10,7 +10,7 @@
     {
       "id": "apimart",
       "kind": "provider",
-      "version": 1
+      "version": 2
     },
     {
       "id": "runninghub",
@@ -124,6 +124,11 @@
     },
     {
       "id": "agnes-video",
+      "kind": "model",
+      "version": 1
+    },
+    {
+      "id": "gemini-nano-banana-3",
       "kind": "model",
       "version": 1
     }

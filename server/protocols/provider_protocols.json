@@ -23,9 +23,9 @@
     {
       "id": "apimart",
       "label": "APIMart",
-      "version": 1,
+      "version": 2,
       "kind": "provider",
-      "summary": "APIMart 异步任务协议（提交后轮询取结果）。",
+      "summary": "APIMart 异步任务协议（提交后轮询取结果）。图像侧能力画像见 image_models。",
       "auth": {
         "type": "bearer",
         "header": "Authorization",
@@ -36,7 +36,46 @@
         "image",
         "video"
       ],
-      "docs": []
+      "docs": [],
+      "image_models": {
+        "gemini-nano-banana-3": {
+          "background": [
+            "auto",
+            "transparent",
+            "opaque"
+          ],
+          "resolutions": [
+            "1K",
+            "2K",
+            "4K",
+            "8K"
+          ],
+          "aspect_ratios": [
+            "1:1",
+            "3:2",
+            "2:3",
+            "4:3",
+            "3:4",
+            "16:9",
+            "9:16",
+            "5:4",
+            "4:5",
+            "21:9",
+            "1:4",
+            "4:1",
+            "1:8",
+            "8:1"
+          ],
+          "max_reference_images": 14,
+          "n_max": 4,
+          "n_max_by_resolution": {
+            "8K": 1
+          },
+          "exact_size": false,
+          "layer_decomposition": true,
+          "nsfw_check": true
+        }
+      }
     },
     {
       "id": "runninghub",

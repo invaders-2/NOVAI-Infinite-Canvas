@@ -140,7 +140,8 @@ def copy_assets():
             shutil.copytree(src, dst, ignore=COPY_IGNORE)
 
     # assets（排除 input/output/uploads + 测试图片/日志，安装后运行时创建）
-    # models（HD 高清放大运行时、BiRefNet 抠图模型等）按需下载，不打进安装包
+    # models（HD 高清放大运行时、深度动作捕捉模型）按需下载，不打进安装包；
+    # 抠图 / 补全模型（BiRefNet / LaMa）与拆分用的 onnxruntime 已下线，不再随包也不再按需下载
     ASSET_SKIP_ITEMS = {"input", "output", "uploads", "models"}
     ASSET_IGNORE = shutil.ignore_patterns("*.pyc", "__pycache__", "test-*.png", "tmp_*.png", "*.log")
     dst_assets = os.path.join(DIST_DESKTOP, "assets")

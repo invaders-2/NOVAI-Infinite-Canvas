@@ -1,6 +1,6 @@
 # 随包 Python 里只装「后端跑起来必需」的核心依赖（体积敏感）。
-# 大库 onnxruntime / opencv-python-headless / scipy / numpy 不随包，用户第一次用拆分图层时
-# 由 /api/split/deps 按需下载安装（见 server/pydeps.py、config/pydeps_manifest.json）。
+# 大库 onnxruntime / opencv-python-headless / scipy / numpy 不随包；拆分改走云端模型后
+# 也不再按需下载（/api/split/deps 与 server/pydeps.py 已于 2026-12-09 停用）。
 fastapi>=0.100
 uvicorn[standard]>=0.23
 requests>=2.28
