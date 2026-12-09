@@ -1378,7 +1378,7 @@ function setStatus(s,text){
 function checkHealth(){
   setStatus('checking','检测中');
   var t0=Date.now();
-  return apiFetch('/health',{headers:{'Accept':'application/json'},cache:'no-store'},2000).then(function(res){
+  return apiFetch(String(state.backend.splitPath||'/api/canvas/split')+'/health',{headers:{'Accept':'application/json'},cache:'no-store'},2000).then(function(res){
     if(!res.ok) throw new Error('HTTP '+res.status);
     return res.json();
   }).then(function(j){
