@@ -6080,8 +6080,15 @@ def task_set_status(task_id: str, status: str, error: str = None, status_code: i
             snapshot = json.loads(json.dumps(task, ensure_ascii=False, default=str))
         except Exception:
             snapshot = dict(task)
-    if status == "cancelled":
-        _task_credit_refund(task_id, "task_cancelled")
+    if status in TASK_TERMINAL_STATUSES:
+        # 终态统一判计费：有产物（含取消后上游仍出片）按实际结算，没产物全额退款；重复调用幂等
+        fresh = task_get(task_id) or {}
+        _task_credit_finalize(
+            task_id,
+            has_artifact=(status == "succeeded") or _task_has_artifact(fresh),
+            result=fresh.get("result"),
+            reason="task_%s" % status,
+        )
     _task_broadcast(snapshot)
     return True
 
@@ -6162,8 +6169,12 @@ def _task_restore_payload(task: dict):
 
 
 # ---------------------------------------------------------------- 积分计费：任务级小工具
-# 路由只负责 credits_charge_start；runner 完成/失败时用这里的 helper 结算/退款，
-# 扣费单 id 存在 task["credits_charge_id"] 里（随任务分片持久化，重启后仍能结算/退款）。
+# 路由只负责 credits_charge_start；任务到终态时统一走 _task_credit_finalize 判定：
+#   真有产物（成功，或取消后上游仍然出片）→ 按实际结算，不退款；
+#   没有产物（失败 / 超时 / 上游取消 / 从未提交）→ 全额退款。
+# 取消受理时不再立刻退款：上游没有取消接口，停止后仍可能出片，等终态再判才不会「退了钱又白拿片」。
+# 扣费单 id 存在 task["credits_charge_id"] 里（随任务分片持久化，重启后仍能结算/退款）；
+# 判定结果记在 task["credits_finalized"]，结算 / 退款本身也是幂等的（非 pending 单直接返回现状）。
 
 def _task_credit_charge_id(task_id: str) -> int:
     task = task_get(task_id) or {}
@@ -6173,17 +6184,73 @@ def _task_credit_charge_id(task_id: str) -> int:
         return 0
 
 
-def _task_credit_settle(task_id: str, result=None):
-    task = task_get(task_id) or {}
-    if task.get("cancel_requested") or task.get("status") in ("cancel_requested", "cancelled"):
-        return _task_credit_refund(task_id, "task_cancelled")
-    charge_id = _task_credit_charge_id(task_id)
+def _task_has_artifact(task: dict) -> bool:
+    """这次生成到底有没有真产物：图片 / 视频看产物地址，文本看正文，取消后补回的产物也算。"""
+    if not isinstance(task, dict):
+        return False
+    result = task.get("result")
+    if isinstance(result, dict):
+        kind = "video" if (task.get("kind") or task.get("type") or "") == "video" else "image"
+        if _task_restore_outputs(kind, result):
+            return True
+        # kind 标错 / 老任务：两种媒体结构都认一遍
+        if _task_restore_outputs("video", result) or _task_restore_outputs("image", result):
+            return True
+        if str(result.get("text") or result.get("prompt_text") or "").strip():
+            return True
+    restore = task.get("restore")
+    if isinstance(restore, dict) and restore.get("outputs"):
+        return True
+    return False
+
+
+def _task_credit_finalize(task_id: str, has_artifact: bool, result=None, reason: str = ""):
+    """任务终态的计费判定（幂等）：有产物按实际结算、没产物全额退款。云端积分模式无本地扣费单，空转。"""
+    from server.credits.integration import novai_cloud_credits_mode
+    if novai_cloud_credits_mode():
+        # 钱在网关：连历史遗留的本地扣费单也不在这里结算/退款
+        return None
+    charge_id = 0
+    with TASK_STORE_LOCK:
+        task = TASK_STORE.get(task_id)
+        if not task:
+            return None
+        if str(task.get("credits_finalized") or ""):
+            return task.get("credits")
+        try:
+            charge_id = int(task.get("credits_charge_id") or 0)
+        except (TypeError, ValueError):
+            charge_id = 0
+        # 云端积分模式 / auth-off / 没预扣：不建单、不结算、不退款（钱在网关时本机一行都不碰）
+        task["credits_finalized"] = "pending" if charge_id else "no_charge"
+        task["credits_finalized_at"] = time.time()
+        task["updated_at"] = time.time()
+        task_save(task)
     if not charge_id:
         return None
-    return credits_charge_settle(charge_id, result=result)
+    if has_artifact:
+        credits = credits_charge_settle(charge_id, result=result)
+    else:
+        credits = credits_charge_refund(charge_id, reason=reason or ("task_%s" % task_id))
+    with TASK_STORE_LOCK:
+        task = TASK_STORE.get(task_id)
+        if task is not None:
+            task["credits_finalized"] = "settled" if has_artifact else "refunded"
+            task["credits_finalized_at"] = time.time()
+            if credits is not None:
+                task["credits"] = credits
+            task["updated_at"] = time.time()
+            task_save(task)
+    return credits
+
+
+def _task_credit_settle(task_id: str, result=None):
+    """runner 拿到真结果时结算；取消后再出片也走这里（上游出片就按实际结算，不退）。"""
+    return _task_credit_finalize(task_id, True, result=result)
 
 
 def _task_credit_refund(task_id: str, reason: str = ""):
+    """直接退款（任务被删除等非终态转换用）；终态判定请走 _task_credit_finalize。"""
     charge_id = _task_credit_charge_id(task_id)
     if not charge_id:
         return None
@@ -6293,15 +6360,14 @@ async def task_run(task_id: str):
     if not task:
         return
     if task.get("cancel_requested") or task.get("status") == "cancel_requested":
+        # 取消受理时没有退款；没提交上游、没有产物，终态判定会全额退回
         task_set_status(task_id, "cancelled", error="任务已取消")
-        _task_credit_refund(task_id, "task_cancelled")
         return
     if task.get("status") != "queued":
         return
     runner = TASK_RUNNERS.get(task.get("runner") or "")
     if not runner:
         task_set_status(task_id, "failed", error=f"未知执行器: {task.get('runner')}")
-        _task_credit_refund(task_id, "runner_missing")
         return
     task_set_status(task_id, "running")
     try:
@@ -6312,13 +6378,11 @@ async def task_run(task_id: str):
         if t and t.get("status") not in TASK_TERMINAL_STATUSES and t.get("status") != "retry":
             detail = getattr(exc, "detail", None) or str(exc)
             task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=getattr(exc, "status_code", 500))
-            _task_credit_refund(task_id, "runner_exception")
     # 自动重试判定：runner 标记 retry（网络层错误）→ 未提交上游 且 次数未超限 才允许
     task = task_get(task_id)
     if task and task.get("status") == "retry":
         if task.get("submitted_to_provider") or (task.get("retry_count") or 0) >= TASK_AUTO_RETRY_MAX:
             task_set_status(task_id, "failed", error=(task.get("error") or "任务失败") + f"（已自动重试 {task.get('retry_count') or 0} 次）")
-            _task_credit_refund(task_id, "retry_exhausted")
         else:
             task_bump_retry(task_id)
             task_set_status(task_id, "queued")
@@ -6533,15 +6597,14 @@ async def task_cancel(task_id: str, body: Optional["TaskCancelRequest"] = None) 
         # 取消晚了一步（任务刚好在这中间跑完）：结果已经在任务里，照样按快照补回一次；已结算的扣费不动
         _task_register_restore(task_id, "video" if (latest.get("kind") or "") == "video" else "image",
                                latest.get("result"), snapshot, "deleted_after_success")
-    credits = None if ended_ok else _task_credit_refund(task_id, "task_cancelled")
+    # 取消受理时不再立刻退款：上游没有取消接口，停止后仍可能出片。
+    # 任务到终态时 _task_credit_finalize 统一判：有产物按实际结算、没产物全额退款。
     await task_provider_cancel(task_get(task_id))
     response = {
         "task_id": task_id,
         "status": (latest.get("status") or "cancel_requested"),
         "message": "取消请求已受理：排队中的任务不会再执行，运行中的任务将尽力停止",
     }
-    if credits is not None:
-        response["credits"] = credits
     return response
 
 
@@ -30093,7 +30156,6 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest):
         else:
             task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=status_code,
                             extra={"upstream_task_id": upstream_task_id or ""})
-            _task_credit_refund(task_id, "image_task_failed")
             await _agent_writeback_and_broadcast(task_id, "image", [], str(detail)[:300])
         return
     task_set_status(task_id, "saving")
@@ -33142,7 +33204,6 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
     except Exception as exc:
         detail = getattr(exc, "detail", None) or str(exc)
         task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=getattr(exc, "status_code", 500))
-        _task_credit_refund(task_id, "video_task_failed")
         await _agent_writeback_and_broadcast(task_id, "video", [], str(detail)[:300])
         raise
     if isinstance(result, dict) and result.get("jimeng_pending"):

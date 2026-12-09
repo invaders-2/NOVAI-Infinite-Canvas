@@ -54,7 +54,18 @@ def node_snapshot(node_id: str, title: str = "被删的图") -> dict:
 class DeletedNodeRestoreTests(unittest.TestCase):
     def setUp(self):
         self.client = fresh_client()
-        self.canvas_id = self.client.post("/api/canvases", json={"title": "删节点返图"}).json()["canvas"]["id"]
+        self.canvas_id = self._create_canvas()
+
+    def _create_canvas(self) -> str:
+        """建画布；如果这个进程里登录体系是开着的（和计费用例合并跑），先登录管理员再建。"""
+        resp = self.client.post("/api/canvases", json={"title": "删节点返图"})
+        if resp.status_code in (401, 403):
+            login = self.client.post("/api/auth/login", json={
+                "username": os.environ.get("NOVAI_ADMIN_USER", "admin"),
+                "password": os.environ.get("NOVAI_ADMIN_PASSWORD", "test-pass-123")})
+            if login.status_code == 200:
+                resp = self.client.post("/api/canvases", json={"title": "删节点返图"})
+        return resp.json()["canvas"]["id"]
 
     def _image_task(self, node_id: str = "node-del-1") -> dict:
         return main.task_create(
