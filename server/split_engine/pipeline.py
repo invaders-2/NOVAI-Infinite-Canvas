@@ -10,6 +10,8 @@ from __future__ import annotations
 - 任一步抛异常只写一条中文 warning，其余层照常返回；背景层永远在（补全失败就保留原背景）。
 """
 
+import base64
+import io
 import logging
 import time
 from dataclasses import dataclass, field
@@ -34,6 +36,8 @@ MAX_PROPS = 4
 GLYPH_DILATE = 3
 HOLE_DILATE = 3
 CLOUD_FILL_LONG_SIDE = 2048
+CLOUD_FILL_STEP = 64
+CLOUD_FILL_GRAY = 128
 
 OBJECT_ROLES = (semantics.ROLE_SUBJECT, semantics.ROLE_PROP, semantics.ROLE_LOGO)
 # 只有实体会从背景里挖洞；场景/装饰是画面的一部分，不挖
@@ -617,34 +621,44 @@ def _build_text_layers(
     return layers, glyph_mask
 
 
+def _cloud_send_size(width: int, height: int) -> Tuple[int, int]:
+    """发送尺寸：长边 <= CLOUD_FILL_LONG_SIDE，宽高各向下取到 CLOUD_FILL_STEP 的倍数。"""
+    scale = min(1.0, CLOUD_FILL_LONG_SIDE / float(max(width, height)))
+    send_w = max(CLOUD_FILL_STEP, int(width * scale) // CLOUD_FILL_STEP * CLOUD_FILL_STEP)
+    send_h = max(CLOUD_FILL_STEP, int(height * scale) // CLOUD_FILL_STEP * CLOUD_FILL_STEP)
+    return send_w, send_h
+
+
+def _png_data_url(image: Image.Image) -> str:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
 def _cloud_fill(
     loaded: LoadedImage,
     hole: np.ndarray,
     ctx: CloudContext,
     prompt: str,
 ) -> Tuple[Optional[np.ndarray], str]:
-    """云端高清补全：只把返回图洞内像素羽化贴回原图。"""
+    """云端高清补全：洞内抹中性灰 + 同尺寸 mask 一起发，返回图只把洞内像素羽化贴回原图。"""
     if not (ctx and ctx.want_fill and ctx.fill_model):
         return None, ""
     rgb = loaded.original_rgb()
     height, width = rgb.shape[:2]
-    box = _bbox_of(hole, pad=8)
-    if box is None:
+    if _bbox_of(hole, pad=8) is None:
         return None, ""
-    x, y, w, h = box
-    long_side = max(loaded.width, loaded.height)
-    scale = 1.0
-    if long_side > CLOUD_FILL_LONG_SIDE:
-        scale = CLOUD_FILL_LONG_SIDE / long_side
-    if scale >= 1.0:
-        sent = loaded.source if loaded.source is not None else loaded.work
-    else:
-        sent = loaded.work.resize(
-            (max(1, round(loaded.work.width * scale)),
-             max(1, round(loaded.work.height * scale))),
-            Image.LANCZOS,
-        )
-    image_ref = vision._encode(sent, 88)
+    send_w, send_h = _cloud_send_size(width, height)
+    sent = Image.fromarray(np.ascontiguousarray(rgb), "RGB")
+    if sent.size != (send_w, send_h):
+        sent = sent.resize((send_w, send_h), Image.LANCZOS)
+    sent_rgb = np.asarray(sent, dtype=np.uint8).copy()
+    hole_send = np.asarray(
+        Image.fromarray(hole.astype(np.uint8) * 255, "L").resize((send_w, send_h), Image.NEAREST)
+    ) > 127
+    sent_rgb[hole_send] = CLOUD_FILL_GRAY
+    image_ref = vision._encode(Image.fromarray(np.ascontiguousarray(sent_rgb), "RGB"), 88)
+    mask_ref = _png_data_url(Image.fromarray(np.where(hole_send, 255, 0).astype(np.uint8), "L"))
     fill_prompt = (
         "只补全被抹掉的区域：保持画面风格、光影、透视、背景纹理与原图一致，"
         "不要重画主体或文字，不要改变构图。"
@@ -654,14 +668,13 @@ def _cloud_fill(
     raw = cloud.image_edit(
         model=ctx.fill_model,
         prompt=fill_prompt,
-        size="%dx%d" % (loaded.width, loaded.height),
+        size="%dx%d" % (send_w, send_h),
         image=image_ref,
+        mask=mask_ref,
         bundle_id=ctx.bundle_id,
         gateway=ctx.gateway,
     )
-    import io as _io
-
-    with Image.open(_io.BytesIO(raw)) as generated:
+    with Image.open(io.BytesIO(raw)) as generated:
         generated = generated.convert("RGB")
         if generated.size != (width, height):
             generated = generated.resize((width, height), Image.LANCZOS)

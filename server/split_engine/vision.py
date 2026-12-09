@@ -428,6 +428,7 @@ def split(
             "model": cfg["model"],
             "temperature": 0.2,
             "stream": False,
+            "max_tokens": 2000,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},

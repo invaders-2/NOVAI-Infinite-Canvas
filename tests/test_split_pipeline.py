@@ -196,6 +196,14 @@ def test_bboxes_and_png_sizes_are_original_pixels(vision_upstream):
     assert background.bbox == (0, 0, W, H)
 
 
+def test_vision_chat_payload_carries_max_tokens(vision_upstream):
+    """网关把「不传 max_tokens」当成超限：拆解识别请求必须显式带 2000。"""
+    pipeline.run(_loaded(), allow_cloud=True, want_text=True)
+    chats = [call for call in vision_upstream.requests if call["path"] == "/v1/chat/completions"]
+    assert chats, [call["path"] for call in vision_upstream.requests]
+    assert chats[-1]["body"].get("max_tokens") == 2000
+
+
 def test_long_side_4000_layers_use_original_pixels(monkeypatch):
     side = 4000
     rgb = np.zeros((side, side, 3), np.uint8)
@@ -276,8 +284,10 @@ BUNDLE_SECRET = "spb_test_123"
 class _Gateway:
     """假网关：按路径记录调用顺序，begin 可按用例返回 402 / 404。"""
 
-    def __init__(self, begin_status=200):
+    def __init__(self, begin_status=200, echo_edits=False):
         self.begin_status = begin_status
+        # echo_edits=True 时 /v1/images/edits 把收到的 image 原样返回（模拟最坏情况：模型退图）
+        self.echo_edits = echo_edits
         self.calls = []
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -319,6 +329,12 @@ class _Gateway:
                     content = json.dumps({"layers": gateway._layers()}, ensure_ascii=False)
                     return self._json(200, {"choices": [{"message": {"content": content}}]})
                 if path == "/v1/images/edits":
+                    if gateway.echo_edits:
+                        sent = str(body.get("image") or "")
+                        encoded = base64.b64encode(
+                            base64.b64decode(sent.split(",", 1)[-1])
+                        ).decode()
+                        return self._json(200, {"data": [{"b64_json": encoded}]})
                     buffer = io.BytesIO()
                     Image.new("RGB", (W, H), (0, 200, 0)).save(buffer, format="PNG")
                     encoded = base64.b64encode(buffer.getvalue()).decode()
@@ -424,6 +440,41 @@ def test_credits_mode_begin_404_falls_back_to_plain_calls(monkeypatch, credits):
     assert result.engine == "cloud-plain"
     assert any(layer.role == "subject" for layer in result.layers)
     assert any("拆解单" in line for line in result.warnings)
+
+def test_cloud_fill_erases_hole_and_sends_mask(monkeypatch, credits):
+    """云端补全必须先抹掉洞内像素再带 mask 发送：模型原样退图时，洞内不能还是主体。"""
+    with _Gateway(echo_edits=True) as gateway:
+        _login_gateway(gateway)
+        result = pipeline.run(_loaded(), allow_cloud=True, want_text=True, force_cloud_fill=True)
+    assert result.fill == "cloud", result.warnings
+
+    edits = [call for call in gateway.calls if call["path"] == "/v1/images/edits"]
+    assert len(edits) == 1, gateway.paths()
+    body = edits[0]["body"]
+    assert body.get("mask"), "补全请求必须带 mask"
+    send_w, send_h = (int(part) for part in str(body["size"]).split("x"))
+    assert send_w % 64 == 0 and send_h % 64 == 0, body["size"]
+    assert max(send_w, send_h) <= pipeline.CLOUD_FILL_LONG_SIDE, body["size"]
+
+    mask = Image.open(io.BytesIO(base64.b64decode(str(body["mask"]).split(",", 1)[-1])))
+    assert mask.size == (send_w, send_h), mask.size
+    mask_px = np.asarray(mask.convert("L"))
+    cx = int((SUBJECT[0] + SUBJECT[2] / 2.0) * send_w / W)
+    cy = int((SUBJECT[1] + SUBJECT[3] / 2.0) * send_h / H)
+    assert mask_px[cy, cx] == 255, "洞内 mask 必须是白 255"
+    assert mask_px[0, 0] == 0, "洞外 mask 必须是 0"
+
+    orig = _image().astype(np.int16)
+    background = np.asarray(
+        next(layer for layer in result.layers if layer.role == "background").image
+    )[..., :3].astype(np.int16)
+    x, y, w, h = SUBJECT
+    inside = (slice(y + 2, y + h - 2), slice(x + 2, x + w - 2))
+    mad_inside = float(np.abs(background[inside] - orig[inside]).mean())
+    assert mad_inside > 20, "洞内应只剩发送前抹的灰色，实际平均绝对差 %.2f" % mad_inside
+    outside = (slice(H - 20, H), slice(0, 20))
+    assert np.array_equal(background[outside], orig[outside]), "洞外像素必须完全不变"
+
 
 # ───────────────────────── 路由：assetRef 输入 + 响应字段 ─────────────────────────
 def test_route_asset_ref_and_response_shape(monkeypatch, tmp_path):
