@@ -203,7 +203,16 @@ export function sanitizeDoc(raw: unknown): CanvasDoc | null {
     const size = NODE_SIZE[kind];
     // 表格按输入通道数横向展开，会比普通节点宽得多，单独放宽到 1600（其它节点仍 800）
     const maxW = kind === "table" ? 1600 : 800;
-    const box = fitNodeBox(n.w, n.h, maxW, size);
+    // 图层组的层节点尺寸必须严格等于 bbox × 组缩放：不能套用普通节点的 80×48 最小盒，
+    // 否则几十 px 的文字层会被撑成卡片、叠在其它层上（组框本身也只按原图比例定尺寸）。
+    const data = n.data && typeof n.data === "object" ? (n.data as Record<string, unknown>) : null;
+    const exactBox = !!(data && (data.layerMeta || data.layerGroup));
+    const box = exactBox
+      ? {
+          w: Math.max(1, Math.min(MAX_NODE_W, Math.round(Number(n.w) || size.w))),
+          h: Math.max(1, Math.min(MAX_NODE_H, Math.round(Number(n.h) || size.h))),
+        }
+      : fitNodeBox(n.w, n.h, maxW, size);
     nodes.push({
       id,
       kind,

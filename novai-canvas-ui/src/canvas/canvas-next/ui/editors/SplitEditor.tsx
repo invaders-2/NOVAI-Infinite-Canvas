@@ -15,6 +15,7 @@ import { fitMediaBox } from "../../mediaFit";
 import { outOf, uid } from "../../model";
 import { useCtl, useS } from "../ctx";
 import { Icon } from "../Icon";
+import { createLayerGroup, syncLayerGroupFromEditor, type SplitResult } from "../../layerGroup";
 import { toDataUrl } from "./sourceToDataUrl";
 
 const TOOL_PAGE = "/static/tools/split-layers/index.html";
@@ -25,8 +26,25 @@ const TOOL_SRC = "novai-split-editor";
 const HOST_SRC = "novai-split-host";
 /** 编辑器加载失败不会回消息：等 15s 仍未 ready 就提示重试 */
 const READY_TIMEOUT_MS = 15000;
-/** 源图长边上限：拆分层由后端处理，超过 2000 的图先缩（请求体和编辑器内存都省） */
-const MAX_SIDE = 2000;
+
+/** 画布图片地址里能直接交给后端读原图的素材路径（/assets /output，同源绝对地址也行） */
+function assetPathOf(raw: string): string {
+  if (!raw) return "";
+  try {
+    if (raw.startsWith("/")) return /^\/(assets|output)\//.test(raw) ? raw : "";
+    const u = new URL(raw, location.href);
+    if (u.origin !== location.origin) return "";
+    return /^\/(assets|output)\//.test(u.pathname) ? u.pathname + u.search : "";
+  } catch { return ""; }
+}
+function imageSizeOf(url: string): Promise<{ w: number; h: number }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ w: img.naturalWidth || 0, h: img.naturalHeight || 0 });
+    img.onerror = () => resolve({ w: 0, h: 0 });
+    img.src = url;
+  });
+}
 /** 弹窗默认尺寸：比铺满小一档，够放下画板 + 196 图层栏；用户拖右下角可自己调 */
 const DEFAULT_SIZE = { w: 1100, h: 800 };
 const MIN_SIZE = { w: 900, h: 620 };
@@ -201,8 +219,10 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   const [ready, setReady] = useState(false);
   const [stalled, setStalled] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [prepared, setPrepared] = useState<{ image: string; width: number; height: number } | null>(null);
+  const [prepared, setPrepared] = useState<{ image: string; width: number; height: number; assetRef: string } | null>(null);
   const [size, setSize] = useState(loadSize);
+  /** 这次拆解落下的图层组：保存时写回它（只存合成图仍走旧路径） */
+  const groupRef = useRef<string | null>(null);
 
   const frameRef = useRef<HTMLIFrameElement>(null);
   const sizeRef = useRef(size);
@@ -272,8 +292,16 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
       try {
         const url = isAssetRef(raw) ? (await store.backend.resolveAsset(raw)) || "" : raw;
         if (!url) throw new Error("源图地址解析失败");
-        const prep = await toDataUrl(url, MAX_SIDE);
-        if (alive && aliveRef.current) setPrepared(prep);
+        // 能拿到画布素材路径就把 assetRef 交给后端读原图；拿不到（素材引用 / 外链）才退 dataURL。
+        // 两条路都不再缩到 2000：拆解图层的像素来自原图，前端缩一次就等于永久丢细节。
+        const assetRef = assetPathOf(url) || assetPathOf(raw);
+        if (assetRef) {
+          const size = await imageSizeOf(assetRef);
+          if (alive && aliveRef.current) setPrepared({ image: url, width: size.w, height: size.h, assetRef });
+          return;
+        }
+        const prep = await toDataUrl(url, null);
+        if (alive && aliveRef.current) setPrepared({ ...prep, assetRef: "" });
       } catch (err) {
         if (alive && aliveRef.current) fail(err instanceof Error ? err.message : String(err));
       }
@@ -300,7 +328,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     themeSentRef.current = resolved;
     send({
       type: "init", image: prepared.image, width: prepared.width, height: prepared.height,
-      mode, apiBase: location.origin, apiPath: API_PATH, title: "拆分结果", theme: resolved,
+      assetRef: prepared.assetRef, mode, apiBase: location.origin, apiPath: API_PATH, title: "拆分结果", theme: resolved,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, prepared, mode]);
@@ -313,15 +341,49 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, theme]);
 
-  /** 保存：合成图先上传成素材，再在源图右侧建普通图片节点 + 连线（和无损改图一致） */
-  async function save(d: { image?: unknown; width?: unknown; height?: unknown }) {
+  /**
+   * 拆解结果先落画布：源图右侧建图层组（组框按源节点显示比例缩放，层节点位置 = 组原点 + bbox × 缩放）。
+   * 弹窗继续开着做精修；保存时把编辑器里的图层写回这个组。
+   */
+  function onSplitResult(payload: SplitResult) {
+    if (!payload || !Array.isArray(payload.layers) || !payload.layers.length) return;
+    const gid = createLayerGroup(store, id, payload, mode);
+    if (gid) groupRef.current = gid;
+  }
+
+  /**
+   * 保存：
+   *   · layers（默认）→ 写回画布上的图层组（文字 / 位置 / 层序 / 显隐跟随编辑器）
+   *   · image（编辑器里的「只存合成图」）→ 旧行为：合成图上传成素材，源图右边建图片节点 + 连线
+   */
+  async function save(d: { image?: unknown; width?: unknown; height?: unknown; layers?: unknown; saveMode?: unknown }) {
     if (savingRef.current) return;
-    const image = typeof d.image === "string" ? d.image : "";
-    if (!image.startsWith("data:image/")) { fail("编辑器没有回传有效的图片"); return; }
+    const onlyImage = d.saveMode === "image";
+    const layers = Array.isArray(d.layers) ? (d.layers as SplitResult["layers"]) : null;
+    const gid = groupRef.current;
     const live = store.node(id);
     if (!live) { fail("源图已经不在了"); return; }
     const w = Math.round(Number(d.width) || 0);
     const h = Math.round(Number(d.height) || 0);
+    if (!onlyImage && gid && store.node(gid) && layers && layers.length) {
+      savingRef.current = true;
+      setSaving(true);
+      try {
+        const ok = syncLayerGroupFromEditor(store, gid, { width: w, height: h, layers });
+        if (ok) {
+          store.toast("已写回画布上的图层组");
+          setSe(null);
+        } else {
+          store.toast("图层组已经不在画布上了，没有可写回的内容");
+        }
+      } finally {
+        savingRef.current = false;
+        if (aliveRef.current) setSaving(false);
+      }
+      return;
+    }
+    const image = typeof d.image === "string" ? d.image : "";
+    if (!image.startsWith("data:image/")) { fail("编辑器没有回传有效的图片"); return; }
     savingRef.current = true;
     setSaving(true);
     try {
@@ -346,7 +408,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
-      const d = e.data as { source?: string; type?: string; message?: string; image?: unknown; width?: unknown; height?: unknown } | null;
+      const d = e.data as { source?: string; type?: string; message?: string; image?: unknown; width?: unknown; height?: unknown; layers?: unknown; saveMode?: unknown; warnings?: unknown } | null;
       if (!d || d.source !== TOOL_SRC) return;
       if (d.type === "ready") {
         readyRef.current = true;
@@ -355,6 +417,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
         if (timeoutRef.current) { clearTimeout(timeoutRef.current); timeoutRef.current = null; }
         return;
       }
+      if (d.type === "split-result") { onSplitResult(d as unknown as SplitResult); return; }
       if (d.type === "save") { void save(d); return; }
       if (d.type === "close") { close(); return; }
       if (d.type === "error") { fail(typeof d.message === "string" && d.message ? d.message : "拆分失败"); return; }

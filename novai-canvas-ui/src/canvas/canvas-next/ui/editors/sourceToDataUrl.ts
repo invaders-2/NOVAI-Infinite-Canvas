@@ -1,5 +1,6 @@
 /**
- * 源图 → dataURL（长边压到 maxSide）：拆分 / 编辑工具都要把宿主图塞进 iframe，走同一份实现。
+ * 源图 → dataURL（长边压到 maxSide；传 null = 不缩，原图直接读）。
+ * 拆分 / 编辑工具都要把宿主图塞进 iframe，走同一份实现。
  * 画布里的地址可能是 novai-asset: 引用，调用方先解析成可 fetch 的地址再传进来。
  */
 function loadImage(src: string) {
@@ -20,7 +21,7 @@ function blobToDataUrl(blob: Blob) {
   });
 }
 
-export async function toDataUrl(url: string, maxSide: number) {
+export async function toDataUrl(url: string, maxSide: number | null) {
   const res = await fetch(url, { credentials: "same-origin" });
   if (!res.ok) throw new Error("图片读取失败（HTTP " + res.status + "）");
   const raw = await blobToDataUrl(await res.blob());
@@ -28,7 +29,7 @@ export async function toDataUrl(url: string, maxSide: number) {
   const sw = im.naturalWidth || 0;
   const sh = im.naturalHeight || 0;
   if (!sw || !sh) throw new Error("图片尺寸读取失败");
-  const scale = Math.min(1, maxSide / Math.max(sw, sh));
+  const scale = maxSide == null ? 1 : Math.min(1, maxSide / Math.max(sw, sh));
   if (scale >= 1) return { image: raw, width: sw, height: sh };
   const w = Math.max(1, Math.round(sw * scale));
   const h = Math.max(1, Math.round(sh * scale));

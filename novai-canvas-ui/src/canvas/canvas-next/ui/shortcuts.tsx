@@ -6,6 +6,7 @@
 import { alignSelection, copySelection, deleteSelection, duplicate } from "../actions";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { outOf } from "../model";
+import { syncMovedLayerBboxes } from "../layerGroup";
 import { hiddenIds, isStack, stackSelection } from "../stack";
 import type { CanvasStore } from "../store";
 import { openPointEdit } from "./editors/registry";
@@ -168,7 +169,7 @@ export const SHORTCUTS: Shortcut[] = [
       // 堆叠里的成员跟着堆叠一起移动（取消堆叠后相对位置不变）
       const moving = new Set(st.ui.sel); st.ui.sel.forEach((id) => { const g = store.node(id); if (isStack(g)) (g!.children || []).forEach((c) => moving.add(c)); });
       if (!e.repeat) store.snapshot();
-      store.mutate((doc) => ({ ...doc, nodes: doc.nodes.map((n) => (moving.has(n.id) ? { ...n, x: n.x + dx, y: n.y + dy } : n)) }));
+      store.mutate((doc) => syncMovedLayerBboxes({ ...doc, nodes: doc.nodes.map((n) => (moving.has(n.id) ? { ...n, x: n.x + dx, y: n.y + dy } : n)) }, [...moving]));
       return true;
     },
   },

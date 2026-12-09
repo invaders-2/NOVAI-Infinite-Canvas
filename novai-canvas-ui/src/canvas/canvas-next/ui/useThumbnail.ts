@@ -47,13 +47,15 @@ function thumbnail(src: string): Promise<string> {
  *   · 其它地址（外链、novai-asset:）→ 原样返回，交给调用方自己兜。
  *
  * cssWidth 传节点显示宽度（CSS px），按 2.5× 归一档位；不传时按默认卡宽算。
+ * raw = 不缩图、不加白底压平（图层组的层节点要原样保留 alpha）。
  */
-export function useThumbnailUrl(src: string, cssWidth = 320): string {
+export function useThumbnailUrl(src: string, cssWidth = 320, raw = false): string {
     const full = useAssetUrl(src);
     // 初始值直接取缩略图地址：若初始值用 full，节点挂载的第一帧会先按原图挂上 <img>，
     // 下一帧再换成缩略图——那次原图请求/解码虽然会被取消，但冷缓存首开和拖动时都是白花的
-    const [url, setUrl] = useState(() => previewThumbUrl(full, thumbStep(cssWidth)) || full);
+    const [url, setUrl] = useState(() => raw ? full : (previewThumbUrl(full, thumbStep(cssWidth)) || full));
     useEffect(() => {
+        if (raw) { setUrl(full); return; }
         const small = previewThumbUrl(full, thumbStep(cssWidth));
         if (small !== full) { setUrl(small); return; }
         if (!full.startsWith("data:image/")) { setUrl(full); return; }
@@ -69,7 +71,7 @@ export function useThumbnailUrl(src: string, cssWidth = 320): string {
             if (alive) setUrl(smallUrl);
         });
         return () => { alive = false; };
-    }, [full, cssWidth]);
+    }, [full, cssWidth, raw]);
     return url;
 }
 

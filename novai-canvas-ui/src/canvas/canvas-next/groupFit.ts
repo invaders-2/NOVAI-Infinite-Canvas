@@ -6,6 +6,7 @@
  */
 import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
 import { isStack } from "./stack";
+import { isLayerGroup } from "./layerGroup";
 
 export const GROUP_PAD = 28;
 type Box = { x: number; y: number; w: number; h: number };
@@ -55,7 +56,7 @@ export function dropNestedIds(doc: CanvasDoc, ids: string[]): string[] {
 export function minGroupSize(doc: CanvasDoc, id: string): { w: number; h: number } {
   const byId = new Map(doc.nodes.map((n) => [n.id, n]));
   const g = byId.get(id);
-  if (!g || g.kind !== "group" || isStack(g)) return { w: 0, h: 0 };
+  if (!g || g.kind !== "group" || isStack(g) || isLayerGroup(g)) return { w: 0, h: 0 };
   const members = [...memberIdsDeep(doc, [id])].map((x) => byId.get(x)).filter((n): n is CanvasNode => !!n);
   if (!members.length) return { w: 0, h: 0 };
   const f = frameOf(members);
@@ -68,7 +69,7 @@ export function growGroupFrames(doc: CanvasDoc, ids: Iterable<string>): CanvasDo
   const grown = new Map<string, CanvasNode>();
   for (const id of ids) {
     const g = byId.get(id);
-    if (!g || g.kind !== "group" || isStack(g)) continue;
+    if (!g || g.kind !== "group" || isStack(g) || isLayerGroup(g)) continue;
     const min = minGroupSize(doc, id);
     if (min.w <= g.w && min.h <= g.h) continue;
     grown.set(id, { ...g, w: Math.max(g.w, Math.round(min.w)), h: Math.max(g.h, Math.round(min.h)) });
@@ -114,7 +115,8 @@ export function strayInFrame(doc: CanvasDoc, ids: string[], box: Box): string[] 
  */
 export function reconcileGroups(doc: CanvasDoc, moved: string[]): CanvasDoc {
   const byId = new Map(doc.nodes.map((n) => [n.id, n]));
-  const frames = doc.nodes.filter(isFrame);
+  // 图层组的框由拆分结果决定（原点 = 层位置的基准），不参与普通分组的「拖进 / 拖出 / 扩框」
+  const frames = doc.nodes.filter(isFrame).filter((g) => !isLayerGroup(g));
   if (!frames.length) return doc;
   const draggedFrames = new Set(moved.filter((id) => isFrame(byId.get(id))));
   const kids = new Map(frames.map((g) => [g.id, [...(g.children || [])]]));
@@ -132,7 +134,7 @@ export function reconcileGroups(doc: CanvasDoc, moved: string[]): CanvasDoc {
   }
   // 框扩大到包住所有组员（只扩不缩）
   const nodes = doc.nodes.map((g) => {
-    if (!isFrame(g)) return g;
+    if (!isFrame(g) || isLayerGroup(g)) return g;
     const list = kids.get(g.id)!; const members = list.map((k) => byId.get(k)).filter((m): m is CanvasNode => !!m);
     let next = list.length !== (g.children || []).length || list.some((k, i) => k !== g.children![i]) ? { ...g, children: list } : g;
     if (members.length) {

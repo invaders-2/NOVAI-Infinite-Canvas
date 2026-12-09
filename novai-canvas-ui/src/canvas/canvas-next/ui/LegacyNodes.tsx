@@ -8,6 +8,7 @@ import { dropNestedIds, frameOf, memberIdsDeep, ownerOf, strayInFrame } from "..
 import { groupLabel } from "../stack";
 import { GROUP_COLOR_LABEL, groupColor } from "../groupStyle";
 import { layoutGroupMembers, setGroupColor } from "../actions";
+import { exportLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, moveLayerOrder, placeCompositeNode, toggleLayerHidden } from "../layerGroup";
 import { useEffect, useRef, useState } from "react";
 import { Model3DViewer } from "../../react-canvas/Model3DViewer";
 import { Scene3D } from "../../react-canvas/Scene3D";
@@ -40,6 +41,8 @@ export function NoteBody({ node }: { node: CanvasNode }) {
 /** 组框内只留一行计数（贴左上、标题下方）：操作都在组框上方的工具条里，长提示和重复按钮都去掉了 */
 export function GroupBody({ node }: { node: CanvasNode }) {
   const store = useCtl().store; const n = (node.children || []).filter((id) => store.node(id)).length;
+  // 图层组的计数在工具条的图层面板里，组框上不再压一行字（会盖住拆开的画面）
+  if (layerGroupOf(node)) return null;
   return <div className="lg-group" data-gcount style={{ top: 6, bottom: "auto" }}><span>{n} 个节点</span></div>;
 }
 /**
@@ -74,8 +77,27 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
     const items = [...memberIdsDeep(doc, [node.id])].map((id) => store.node(id)).filter((n): n is CanvasNode => !!n && n.kind !== "group");
     void downloadMany(items, store, groupLabel(node));
   };
+  const layerGroup = layerGroupOf(node);
+  const openLayers = (e: React.MouseEvent) => {
+    stop(e);
+    openPop(e.currentTarget, (close) => <LayerPanel store={store} gid={node.id} close={close} />, "up");
+  };
+  const openExport = (e: React.MouseEvent) => {
+    stop(e);
+    openPop(e.currentTarget, (close) => <>
+      <div className="mh">导出「{groupLabel(node)}」</div>
+      <button className="mi" data-gx="png" onClick={() => { close(); void exportLayerGroup(store, node.id, "png"); }}><Icon name="image" size="s" />PNG（合成图）<span className="d">原图分辨率</span></button>
+      <button className="mi" data-gx="psd" onClick={() => { close(); void exportLayerGroup(store, node.id, "psd"); }}><Icon name="layers" size="s" />PSD（每层带位置）</button>
+      <button className="mi" data-gx="zip" onClick={() => { close(); void exportLayerGroup(store, node.id, "zip"); }}><Icon name="download" size="s" />ZIP（各层 PNG + layers.json）</button>
+    </>, "up");
+  };
   return <FloatMenu ref={barRef} show={visible} data={{ "data-gt-tools": node.id }}>
-    {b ? <>
+    {layerGroup ? <>
+      <FloatMenuButton icon="layers" label="图层" title="图层列表：显隐 / 层序" data={{ "data-gt": "layers" }} onClick={openLayers} />
+      <FloatMenuButton icon="image" label="合成" title="按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite" }} onClick={(e) => { stop(e); void placeCompositeNode(store, node.id); }} />
+      <FloatMenuButton icon="download" label="导出" title="导出 PNG / PSD / ZIP" data={{ "data-gt": "export" }} onClick={openExport} />
+      <FloatMenuButton icon="x" label="取消分组" title="只解散分组框，图层节点留在画布上" data={{ "data-gt": "ungroup" }} onClick={(e) => { stop(e); ungroup(store, node.id); }} />
+    </> : b ? <>
       <span className="cn-fm-count tnum" data-gt="prog">运行中 {b.done + b.failed}/{b.total}</span>
       <FloatMenuButton icon="x" label="停止" title={b.stopped ? "正在停止" : "停止这次一键运行"} disabled={b.stopped} data={{ "data-gt": "stop" }} onClick={(e) => { stop(e); stopGroup(store, node.id); }} />
     </> : <>
@@ -100,6 +122,34 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
     </>}
   </FloatMenu>;
 }
+/** 图层组的面板：显隐 / 层序（列表从上到下 = 从最上层到最下层） */
+function LayerPanel({ store, gid, close }: { store: ReturnType<typeof useCtl>["store"]; gid: string; close: () => void }) {
+  const doc = useS((s) => s.doc);
+  const sorted = layerNodesOf(doc, gid);
+  const rows = [...sorted].reverse();
+  return <>
+    <div className="mh">图层 {sorted.length} 层</div>
+    {rows.map((n, i) => {
+      const lm = layerMetaOf(n)!;
+      const top = i === 0;
+      const bottom = i === rows.length - 1;
+      return <div className={"layer-row" + (lm.hidden ? " off" : "")} key={n.id} data-layer-id={n.id} data-layer-select={n.id}
+        onClick={(e) => { if ((e.target as HTMLElement).closest(".lr-btn")) return; stop(e); store.setUI({ sel: new Set([n.id]), edge: null }); }}>
+        <span className="layer-ic"><Icon name={lm.type === "text" ? "text" : "image"} size="s" /></span>
+        <span className="layer-name" title={lm.name}>{lm.name}</span>
+        <button className="lr-btn" data-layer-eye={n.id} title={lm.hidden ? "显示这一层" : "隐藏这一层（不参与合成 / 导出）"} aria-label={lm.hidden ? "显示这一层" : "隐藏这一层"}
+          onClick={(e) => { stop(e); toggleLayerHidden(store, n.id); }}><Icon name={lm.hidden ? "eye-off" : "eye"} size="s" /></button>
+        <button className="lr-btn" data-layer-up={n.id} title="上移一层" aria-label="上移一层" disabled={top}
+          onClick={(e) => { stop(e); moveLayerOrder(store, n.id, 1); }}><Icon name="chevron-up" size="s" /></button>
+        <button className="lr-btn" data-layer-down={n.id} title="下移一层" aria-label="下移一层" disabled={bottom}
+          onClick={(e) => { stop(e); moveLayerOrder(store, n.id, -1); }}><Icon name="chevron-down" size="s" /></button>
+      </div>;
+    })}
+    <div className="msep" />
+    <button className="mi" onClick={() => { close(); }}><Icon name="check" size="s" />完成</button>
+  </>;
+}
+
 /** 单次分组上限（TapNow 也是 50）：再多就不是分组而是整理画布了 */
 export const GROUP_MAX = 50;
 

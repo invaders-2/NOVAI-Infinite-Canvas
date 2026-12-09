@@ -1,0 +1,765 @@
+/**
+ * 画布「图层组」：拆解图层的画布侧模型 + 合成 / 导出（PNG / PSD / ZIP）+ 层序 / 显隐 / 重生成贴回。
+ *
+ * 为什么单独成模块：拆分弹窗（SplitEditor）、组工具条（GroupTools）、拖动（Viewport）、生成写回（engine）
+ * 都要读同一套 layerMeta 口径；散在四处会出现「弹窗写一种、工具条读另一种」的错位。
+ *
+ * 数据都放在节点 node.data 里（持久化 / 协作原样带 data）：
+ *   · 组节点  data.layerGroup = { sourceNodeId, sourceUrl, srcW, srcH, scale, engine, fill, warnings, createdAt }
+ *   · 层节点  data.layerMeta  = { groupId, sourceNodeId, layerId, bbox, z, role, srcW, srcH, scale, type, name, png, ... }
+ * bbox 一律是原图像素；节点位置 = 组原点 + bbox × scale，合成 / 导出按原图分辨率走 bbox。
+ */
+import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
+import type { CanvasStore } from "./store";
+import { genOf, outOf, uid, withGen } from "./model";
+import { makeZip } from "./zip";
+
+export type LayerBBox = { x: number; y: number; w: number; h: number };
+export type LayerStyle = Record<string, unknown>;
+
+export type LayerMeta = {
+  groupId: string;
+  sourceNodeId: string;
+  /** 后端图层 id（L1 / L2…）：弹窗保存时按它找回同一层 */
+  layerId: string;
+  bbox: LayerBBox;
+  z: number;
+  role: string;
+  srcW: number;
+  srcH: number;
+  scale: number;
+  type: "image" | "text";
+  name: string;
+  /** 图层 PNG（后端从原图裁出的 bbox 图，带 alpha） */
+  png?: string;
+  thumb?: string;
+  text?: string;
+  style?: LayerStyle;
+  hidden?: boolean;
+  /** 文字被改过：合成时不再用后端字形 PNG，改用当前 text / style 现画 */
+  textEdited?: boolean;
+  /** 重生成时用来保留该层 alpha 的原始遮罩图 */
+  alphaUrl?: string;
+};
+
+export type LayerGroupMeta = {
+  sourceNodeId: string;
+  sourceUrl: string;
+  srcW: number;
+  srcH: number;
+  scale: number;
+  engine?: string;
+  fill?: string;
+  /** 这次拆分用的模式（auto / custom）：只做记录，图层组行为一致 */
+  mode?: string;
+  warnings?: string[];
+  createdAt: number;
+};
+
+export type SplitLayer = {
+  id?: string; name?: string; type?: string; role?: string; z?: number;
+  bbox?: { x?: number; y?: number; w?: number; h?: number };
+  png?: string; thumb?: string; text?: string; style?: LayerStyle; visible?: boolean;
+};
+export type SplitResult = {
+  width?: number; height?: number; layers?: SplitLayer[]; warnings?: string[];
+  engine?: string; fill?: string;
+};
+
+/** 组框标题栏高度（NodeView 的 .nhead 是 24px；组原点取正文左上角） */
+export const LAYER_HEADER_H = 24;
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const dataOf = (n: CanvasNode): Record<string, unknown> => (isObj(n.data) ? { ...(n.data as Record<string, unknown>) } : {});
+const num = (v: unknown, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+
+function readBBox(raw: unknown): LayerBBox | null {
+  if (!isObj(raw)) return null;
+  const w = Math.round(num(raw.w));
+  const h = Math.round(num(raw.h));
+  if (w <= 0 || h <= 0) return null;
+  return { x: Math.round(num(raw.x)), y: Math.round(num(raw.y)), w, h };
+}
+
+export function layerMetaOf(n: CanvasNode | null | undefined): LayerMeta | null {
+  if (!n) return null;
+  const raw = dataOf(n).layerMeta;
+  if (!isObj(raw)) return null;
+  const bbox = readBBox(raw.bbox);
+  const groupId = typeof raw.groupId === "string" ? raw.groupId : "";
+  if (!groupId || !bbox) return null;
+  const type = raw.type === "text" ? "text" : "image";
+  return {
+    groupId,
+    sourceNodeId: typeof raw.sourceNodeId === "string" ? raw.sourceNodeId : "",
+    layerId: typeof raw.layerId === "string" ? raw.layerId : n.id,
+    bbox,
+    z: num(raw.z),
+    role: typeof raw.role === "string" ? raw.role : "",
+    srcW: Math.max(1, Math.round(num(raw.srcW))),
+    srcH: Math.max(1, Math.round(num(raw.srcH))),
+    scale: Math.max(0.0001, num(raw.scale, 1)),
+    type,
+    name: typeof raw.name === "string" && raw.name ? raw.name : genOf(n).title,
+    ...(typeof raw.png === "string" ? { png: raw.png } : {}),
+    ...(typeof raw.thumb === "string" ? { thumb: raw.thumb } : {}),
+    ...(typeof raw.text === "string" ? { text: raw.text } : {}),
+    ...(isObj(raw.style) ? { style: raw.style as LayerStyle } : {}),
+    ...(raw.hidden === true ? { hidden: true } : {}),
+    ...(raw.textEdited === true ? { textEdited: true } : {}),
+    ...(typeof raw.alphaUrl === "string" ? { alphaUrl: raw.alphaUrl } : {}),
+  };
+}
+
+export function layerGroupOf(n: CanvasNode | null | undefined): LayerGroupMeta | null {
+  if (!n || n.kind !== "group") return null;
+  const raw = dataOf(n).layerGroup;
+  if (!isObj(raw)) return null;
+  const srcW = Math.round(num(raw.srcW));
+  const srcH = Math.round(num(raw.srcH));
+  const scale = num(raw.scale);
+  if (srcW <= 0 || srcH <= 0 || scale <= 0) return null;
+  return {
+    sourceNodeId: typeof raw.sourceNodeId === "string" ? raw.sourceNodeId : "",
+    sourceUrl: typeof raw.sourceUrl === "string" ? raw.sourceUrl : "",
+    srcW, srcH, scale,
+    ...(typeof raw.engine === "string" ? { engine: raw.engine } : {}),
+    ...(typeof raw.fill === "string" ? { fill: raw.fill } : {}),
+    ...(typeof raw.mode === "string" ? { mode: raw.mode } : {}),
+    ...(Array.isArray(raw.warnings) ? { warnings: raw.warnings.filter((x): x is string => typeof x === "string") } : {}),
+    createdAt: num(raw.createdAt, Date.now()),
+  };
+}
+
+export const isLayerGroup = (n: CanvasNode | null | undefined): boolean => !!layerGroupOf(n);
+
+export function withLayerMeta(n: CanvasNode, patch: Partial<LayerMeta>): CanvasNode {
+  const cur = layerMetaOf(n);
+  const next: LayerMeta = { ...(cur || {
+    groupId: "", sourceNodeId: "", layerId: n.id, bbox: { x: 0, y: 0, w: Math.max(1, Math.round(n.w)), h: Math.max(1, Math.round(n.h)) },
+    z: 0, role: "", srcW: 1, srcH: 1, scale: 1, type: n.kind === "text" ? "text" : "image", name: genOf(n).title,
+  }), ...patch };
+  return { ...n, data: { ...dataOf(n), layerMeta: next } };
+}
+
+export function withLayerGroup(n: CanvasNode, patch: Partial<LayerGroupMeta>): CanvasNode {
+  const cur = layerGroupOf(n);
+  if (!cur) return n;
+  return { ...n, data: { ...dataOf(n), layerGroup: { ...cur, ...patch } } };
+}
+
+export function groupOrigin(g: CanvasNode): { x: number; y: number } {
+  return { x: g.x, y: g.y + LAYER_HEADER_H };
+}
+
+/** 层节点在画布上的框（位置 = 组原点 + bbox × scale，尺寸同比例） */
+export function layerDisplayBox(lm: LayerMeta, origin: { x: number; y: number }) {
+  return {
+    x: Math.round(origin.x + lm.bbox.x * lm.scale),
+    y: Math.round(origin.y + lm.bbox.y * lm.scale),
+    w: Math.max(1, Math.round(lm.bbox.w * lm.scale)),
+    h: Math.max(1, Math.round(lm.bbox.h * lm.scale)),
+  };
+}
+
+/** 某组内全部层节点（按 z 升序 = 从下往上） */
+export function layerNodesOf(doc: CanvasDoc, gid: string): CanvasNode[] {
+  const out: CanvasNode[] = [];
+  for (const n of doc.nodes) {
+    const lm = layerMetaOf(n);
+    if (lm && lm.groupId === gid) out.push(n);
+  }
+  return out.sort((a, b) => (layerMetaOf(a)?.z || 0) - (layerMetaOf(b)?.z || 0));
+}
+
+const safeName = (raw: string) => (String(raw || "图层组").replace(/[\\/:*?"<>|]+/g, "_").replace(/^图层组 · /, "").trim() || "图层组").slice(0, 48);
+
+function clampBBox(raw: SplitLayer["bbox"], srcW: number, srcH: number): LayerBBox {
+  const w = Math.max(1, Math.min(srcW, Math.round(num(raw?.w, srcW))));
+  const h = Math.max(1, Math.min(srcH, Math.round(num(raw?.h, srcH))));
+  const x = Math.max(0, Math.min(srcW - w, Math.round(num(raw?.x))));
+  const y = Math.max(0, Math.min(srcH - h, Math.round(num(raw?.y))));
+  return { x, y, w, h };
+}
+
+type NodeDraft = { meta: LayerMeta; text?: string };
+
+function draftOf(store: CanvasStore, gid: string, sourceId: string, layer: SplitLayer, index: number, srcW: number, srcH: number, scale: number): NodeDraft {
+  const bbox = clampBBox(layer.bbox, srcW, srcH);
+  const type: "image" | "text" = layer.type === "text" || layer.role === "text" ? "text" : "image";
+  const name = String(layer.name || (type === "text" ? layer.text || "文字层" : `图层 ${index + 1}`));
+  const text = String(layer.text ?? (type === "text" ? name : ""));
+  const meta: LayerMeta = {
+    groupId: gid, sourceNodeId: sourceId, layerId: String(layer.id || `L${index + 1}`),
+    bbox, z: num(layer.z, index * 10), role: String(layer.role || ""), srcW, srcH, scale, type, name,
+    ...(typeof layer.png === "string" ? { png: layer.png } : {}),
+    ...(typeof layer.thumb === "string" ? { thumb: layer.thumb } : {}),
+    ...(type === "text" ? { text, style: isObj(layer.style) ? (layer.style as LayerStyle) : {} } : {}),
+    ...(type === "image" && typeof layer.png === "string" ? { alphaUrl: layer.png } : {}),
+    ...(layer.visible === false ? { hidden: true } : {}),
+  };
+  return { meta, ...(type === "text" ? { text } : {}) };
+}
+
+function makeLayerNode(store: CanvasStore, draft: NodeDraft, group: CanvasNode): CanvasNode {
+  const origin = groupOrigin(group);
+  const box = layerDisplayBox(draft.meta, origin);
+  const isText = draft.meta.type === "text";
+  const node = isText
+    ? store.newNode("text", box.x, box.y, { title: draft.meta.name, w: box.w, h: box.h, hist: [{ text: draft.text || "" }], manual: true })
+    : store.newNode("image", box.x, box.y, {
+      title: draft.meta.name, w: box.w, h: box.h, uploaded: true,
+      hist: [{ url: draft.meta.png || draft.meta.thumb || "", w: draft.meta.bbox.w, h: draft.meta.bbox.h }],
+    });
+  const withMeta: CanvasNode = { ...node, data: { ...dataOf(node), layerMeta: draft.meta } };
+  return isText ? { ...withMeta, text: draft.text || "" } : withMeta;
+}
+
+/** 删掉某个源图之前拆出来的图层组（重新拆分时替换，不越堆越多） */
+function withoutLayerGroupsFor(doc: CanvasDoc, sourceId: string, except?: string): CanvasNode[] {
+  const dead = new Set<string>();
+  for (const n of doc.nodes) {
+    const g = layerGroupOf(n);
+    if (g && g.sourceNodeId === sourceId && n.id !== except) dead.add(n.id);
+  }
+  if (!dead.size) return doc.nodes;
+  return doc.nodes.filter((n) => {
+    if (dead.has(n.id)) return false;
+    const lm = layerMetaOf(n);
+    return !(lm && dead.has(lm.groupId));
+  });
+}
+
+/** 拆解结果 → 源图右侧的图层组（整组一次落盘，只记一次撤销） */
+export function createLayerGroup(store: CanvasStore, sourceId: string, result: SplitResult, mode: string): string | null {
+  const source = store.node(sourceId);
+  if (!source) return null;
+  const srcW = Math.max(1, Math.round(num(result.width)));
+  const srcH = Math.max(1, Math.round(num(result.height)));
+  const layers = Array.isArray(result.layers) ? result.layers.filter((l) => isObj(l)) : [];
+  if (srcW <= 1 || srcH <= 1 || !layers.length) return null;
+  const scale = Math.max(0.02, source.w / srcW);
+  const gid = uid("g");
+  const group: CanvasNode = {
+    id: gid, kind: "group",
+    x: Math.round(source.x + source.w + 80), y: Math.round(source.y),
+    w: Math.max(1, Math.round(srcW * scale)), h: Math.max(1, Math.round(srcH * scale)),
+    text: `图层组 · ${genOf(source).title || "拆解"}`,
+    children: [],
+    data: {
+      layerGroup: {
+        sourceNodeId: sourceId, sourceUrl: outOf(source)?.url || "",
+        srcW, srcH, scale, createdAt: Date.now(), mode,
+        ...(typeof result.engine === "string" ? { engine: result.engine } : {}),
+        ...(typeof result.fill === "string" ? { fill: result.fill } : {}),
+        ...(Array.isArray(result.warnings) ? { warnings: result.warnings.filter((x): x is string => typeof x === "string") } : {}),
+      } satisfies LayerGroupMeta,
+    },
+  };
+  const sorted = [...layers].sort((a, b) => num(a.z) - num(b.z));
+  const drafts = sorted.map((layer, index) => draftOf(store, gid, sourceId, layer, index, srcW, srcH, scale));
+  const nodes = drafts.map((draft) => makeLayerNode(store, draft, group));
+  group.children = nodes.map((n) => n.id);
+  store.snapshot();
+  store.mutate((doc) => {
+    const kept = withoutLayerGroupsFor(doc, sourceId);
+    const keptIds = new Set(kept.map((n) => n.id));
+    return {
+      ...doc,
+      nodes: [...kept, group, ...nodes],
+      edges: doc.edges.filter((e) => keptIds.has(e.from) && keptIds.has(e.to)),
+    };
+  }, { history: false });
+  store.setUI({ sel: new Set([gid]), edge: null });
+  const warn = (result.warnings || []).filter(Boolean)[0] || "";
+  store.toast(`已拆出 ${nodes.length} 层，图层组放到源图右边${warn ? " · " + warn : ""}`, warn ? 6000 : 3200);
+  return gid;
+}
+
+/** 弹窗精修后保存：把编辑器里的图层模型写回画布上的组（位置 / 文字 / 层序 / 显隐 / 替换图） */
+export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result: SplitResult): boolean {
+  const group = store.node(gid);
+  const meta = layerGroupOf(group);
+  if (!group || !meta) return false;
+  const srcW = Math.max(1, Math.round(num(result.width, meta.srcW)));
+  const srcH = Math.max(1, Math.round(num(result.height, meta.srcH)));
+  const layers = Array.isArray(result.layers) ? result.layers.filter((l) => isObj(l)) : [];
+  if (!layers.length) return false;
+  const scale = meta.scale;
+  const existing = new Map<string, CanvasNode>();
+  for (const n of layerNodesOf(store.state.doc, gid)) {
+    const lm = layerMetaOf(n)!;
+    existing.set(lm.layerId, n);
+  }
+  const sorted = [...layers].sort((a, b) => num(a.z) - num(b.z));
+  const nextNodes: CanvasNode[] = [];
+  const keepIds = new Set<string>();
+  const textChanged: string[] = [];
+  sorted.forEach((layer, index) => {
+    const draft = draftOf(store, gid, meta.sourceNodeId, layer, index, srcW, srcH, scale);
+    const prev = existing.get(draft.meta.layerId);
+    if (prev && layerMetaOf(prev)?.type === draft.meta.type) {
+      const box = layerDisplayBox(draft.meta, groupOrigin(group));
+      let node: CanvasNode = { ...prev, x: box.x, y: box.y, w: box.w, h: box.h };
+      if (draft.meta.type === "text") {
+        const text = draft.text || "";
+        const current = outOf(node)?.text || "";
+        const edited = current !== text || !!layerMetaOf(prev)?.textEdited;
+        if (current !== text) { node = withGen(node, { hist: [{ text }], hi: 0, manual: true }); textChanged.push(node.id); }
+        node = withLayerMeta({ ...node, text }, { ...draft.meta, text, textEdited: edited, png: draft.meta.png || layerMetaOf(prev)?.png });
+      } else {
+        const url = draft.meta.png || draft.meta.thumb || layerMetaOf(prev)?.png || "";
+        const out = outOf(node);
+        if (url && out?.url !== url) node = withGen(node, { hist: [{ ...(out || {}), url, w: draft.meta.bbox.w, h: draft.meta.bbox.h }], hi: 0, uploaded: true });
+        node = withLayerMeta(node, { ...draft.meta, png: url, alphaUrl: layerMetaOf(prev)?.alphaUrl || url });
+      }
+      nextNodes.push(node); keepIds.add(node.id);
+      return;
+    }
+    const made = makeLayerNode(store, draft, group);
+    nextNodes.push(made); keepIds.add(made.id);
+  });
+  const oldIds = new Set(layerNodesOf(store.state.doc, gid).map((n) => n.id));
+  const remove = new Set([...oldIds].filter((id) => !keepIds.has(id)));
+  const nextGroup: CanvasNode = {
+    ...group,
+    children: nextNodes.map((n) => n.id),
+    w: Math.round(srcW * scale),
+    h: Math.round(srcH * scale),
+    data: { ...dataOf(group), layerGroup: { ...meta, srcW, srcH, ...(Array.isArray(result.warnings) ? { warnings: result.warnings.filter((x): x is string => typeof x === "string") } : {}) } },
+  };
+  store.snapshot();
+  store.mutate((doc) => ({
+    ...doc,
+    nodes: [...doc.nodes.filter((n) => !oldIds.has(n.id) && n.id !== gid), nextGroup, ...nextNodes],
+    edges: doc.edges.filter((e) => !remove.has(e.from) && !remove.has(e.to)),
+  }), { history: false });
+  for (const id of textChanged) void refreshLayerTextPng(store, id);
+  return true;
+}
+
+/* ---------- 合成 ---------- */
+
+async function loadDrawable(store: CanvasStore, url: string): Promise<HTMLImageElement | null> {
+  if (!url) return null;
+  let src = url;
+  if (/^(novai-asset:|openarc-asset:)/.test(src)) src = (await store.backend.resolveAsset(src).catch(() => null)) || "";
+  if (!src) return null;
+  const load = (u: string) => new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = u;
+  });
+  if (/^(data:|blob:)/.test(src)) return load(src);
+  try {
+    const res = await fetch(src, { credentials: "same-origin" });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const obj = URL.createObjectURL(blob);
+    try { return await load(obj); } finally { setTimeout(() => URL.revokeObjectURL(obj), 1000); }
+  } catch { return null; }
+}
+
+const fontStack = (family: unknown) => {
+  const fam = String(family || "PingFang SC").replace(/["\\]/g, "").trim() || "PingFang SC";
+  return `"${fam}", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif`;
+};
+
+/** 文字层按后端 style 现画（字号 / 字重 / 对齐 / 行高 / 字距 / 颜色 / 描边都认） */
+export function drawLayerText(ctx: CanvasRenderingContext2D, text: string, style: LayerStyle | undefined, bbox: LayerBBox) {
+  const s = style || {};
+  const size = Math.max(1, num(s.fontSize, Math.round(bbox.h * 0.8)));
+  const weight = Math.max(100, Math.min(900, Math.round(num(s.fontWeight, 400))));
+  const italic = s.italic === true ? "italic " : "";
+  ctx.save();
+  const alpha = Math.max(0, Math.min(1, num(s.opacity, 1)));
+  ctx.globalAlpha = alpha;
+  const sx = Math.max(0.01, num(s.scaleX, 100) / 100);
+  const sy = Math.max(0.01, num(s.scaleY, 100) / 100);
+  if (sx !== 1 || sy !== 1) {
+    const cx = bbox.x + bbox.w / 2, cy = bbox.y + bbox.h / 2;
+    ctx.translate(cx, cy); ctx.scale(sx, sy); ctx.translate(-cx, -cy);
+  }
+  ctx.font = `${italic}${weight} ${size}px ${fontStack(s.fontFamily)}`;
+  if ("letterSpacing" in ctx) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${num(s.letterSpacing)}px`;
+  ctx.textBaseline = "top";
+  const align = s.align === "center" ? "center" : s.align === "right" ? "right" : "left";
+  ctx.textAlign = align;
+  const x = align === "center" ? bbox.x + bbox.w / 2 : align === "right" ? bbox.x + bbox.w : bbox.x;
+  const lh = size * Math.max(0.5, num(s.lineHeight, 1.15));
+  let raw = String(text ?? "");
+  if (s.transformCase === "upper") raw = raw.toUpperCase();
+  else if (s.transformCase === "lower") raw = raw.toLowerCase();
+  const lines = raw.split(/\r?\n/);
+  const strokeColor = typeof s.strokeColor === "string" && s.strokeColor && num(s.strokeWidth) > 0 ? s.strokeColor : "";
+  if (strokeColor) {
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = Math.max(1, num(s.strokeWidth) * 2);
+    ctx.lineJoin = "round";
+  }
+  ctx.fillStyle = typeof s.color === "string" && s.color ? s.color : "#FFFFFF";
+  lines.forEach((line, i) => {
+    const y = bbox.y + i * lh;
+    if (strokeColor) ctx.strokeText(line, x, y);
+    ctx.fillText(line, x, y);
+    if (s.underline || s.strike) {
+      const metrics = ctx.measureText(line);
+      const w = metrics.width;
+      const lx = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+      ctx.beginPath();
+      if (s.underline) { ctx.moveTo(lx, y + size * 1.05); ctx.lineTo(lx + w, y + size * 1.05); }
+      if (s.strike) { ctx.moveTo(lx, y + size * 0.55); ctx.lineTo(lx + w, y + size * 0.55); }
+      ctx.strokeStyle = ctx.fillStyle as string; ctx.lineWidth = Math.max(1, size * 0.06); ctx.stroke();
+    }
+  });
+  ctx.restore();
+}
+
+/** 图片层：按原 bbox 等比装进去（contain，居中），不裁剪 */
+function drawContain(ctx: CanvasRenderingContext2D, img: CanvasImageSource, bbox: LayerBBox) {
+  const iw = (img as HTMLImageElement).naturalWidth || (img as HTMLCanvasElement).width || bbox.w;
+  const ih = (img as HTMLImageElement).naturalHeight || (img as HTMLCanvasElement).height || bbox.h;
+  const scale = Math.min(bbox.w / Math.max(1, iw), bbox.h / Math.max(1, ih));
+  const w = Math.max(1, iw * scale), h = Math.max(1, ih * scale);
+  ctx.drawImage(img, bbox.x + (bbox.w - w) / 2, bbox.y + (bbox.h - h) / 2, w, h);
+}
+
+const canvasToBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => c.toBlob((b) => resolve(b), "image/png"));
+const blobToDataUrl = (b: Blob) => new Promise<string>((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result || "")); fr.onerror = () => reject(new Error("读取图片失败")); fr.readAsDataURL(b); });
+
+async function uploadBlob(store: CanvasStore, blob: Blob, name: string): Promise<string> {
+  const file = new File([blob], name, { type: blob.type || "image/png" });
+  if (typeof store.backend.importAssetFile === "function") return store.backend.importAssetFile(store.state.canvasId, file, name);
+  return store.backend.importAsset(store.state.canvasId, await blobToDataUrl(blob), name);
+}
+
+/** 按 z 序在原图分辨率合成；返回 canvas（透明底，隐藏层跳过） */
+export async function compositeLayerCanvas(store: CanvasStore, gid: string, opts: { includeHidden?: boolean } = {}): Promise<HTMLCanvasElement | null> {
+  const group = store.node(gid);
+  const meta = layerGroupOf(group);
+  if (!group || !meta) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = meta.srcW;
+  canvas.height = meta.srcH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const layers = layerNodesOf(store.state.doc, gid);
+  for (const node of layers) {
+    const lm = layerMetaOf(node)!;
+    if (lm.hidden && !opts.includeHidden) continue;
+    if (lm.type === "text") {
+      const text = outOf(node)?.text ?? lm.text ?? "";
+      if (!lm.textEdited && lm.png) {
+        const img = await loadDrawable(store, lm.png);
+        if (img) { ctx.drawImage(img, lm.bbox.x, lm.bbox.y, lm.bbox.w, lm.bbox.h); continue; }
+      }
+      drawLayerText(ctx, text, lm.style, lm.bbox);
+      continue;
+    }
+    const url = outOf(node)?.url || lm.png || "";
+    const img = await loadDrawable(store, url);
+    if (img) drawContain(ctx, img, lm.bbox);
+  }
+  return canvas;
+}
+
+const downloadBlob = (blob: Blob, file: string) => {
+  const a = document.createElement("a");
+  const u = URL.createObjectURL(blob);
+  a.href = u; a.download = file;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60_000);
+};
+
+/** 合成 → 新图片节点（连到图层组），放在组右侧 */
+export async function placeCompositeNode(store: CanvasStore, gid: string): Promise<CanvasNode | null> {
+  const group = store.node(gid);
+  const meta = layerGroupOf(group);
+  if (!group || !meta) return null;
+  store.toast("正在按原图分辨率合成…", 1600);
+  try {
+    const canvas = await compositeLayerCanvas(store, gid);
+    if (!canvas) throw new Error("没有可合成的图层");
+    const blob = await canvasToBlob(canvas);
+    if (!blob) throw new Error("合成图编码失败");
+    const name = `${safeName(group.text)} 合成.png`;
+    const url = await uploadBlob(store, blob, name);
+    if (!url) throw new Error("合成图上传失败");
+    const made = store.newNode("image", Math.round(group.x + group.w + 80), group.y + LAYER_HEADER_H, {
+      title: `${safeName(group.text)} 合成`, w: Math.max(160, Math.round(meta.srcW * meta.scale)), h: Math.max(120, Math.round(meta.srcH * meta.scale)),
+      hist: [{ url, w: meta.srcW, h: meta.srcH }], uploaded: true,
+    });
+    store.addNodes([made], [{ id: uid("e"), from: gid, to: made.id }], { select: true });
+    store.toast(`已合成 ${meta.srcW} × ${meta.srcH} 的图片，放到图层组右边`);
+    return made;
+  } catch (err) {
+    store.toast("合成失败：" + (err instanceof Error ? err.message : String(err)), 5000);
+    return null;
+  }
+}
+
+/* ---------- 导出 ---------- */
+
+/** 单层按 bbox 大小的位图（图片 / 文字都出 PNG） */
+async function layerBitmap(store: CanvasStore, node: CanvasNode, lm: LayerMeta): Promise<HTMLCanvasElement | null> {
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, lm.bbox.w);
+  c.height = Math.max(1, lm.bbox.h);
+  const ctx = c.getContext("2d");
+  if (!ctx) return null;
+  const local: LayerBBox = { x: 0, y: 0, w: c.width, h: c.height };
+  if (lm.type === "text") {
+    const text = outOf(node)?.text ?? lm.text ?? "";
+    if (!lm.textEdited && lm.png) {
+      const img = await loadDrawable(store, lm.png);
+      if (img) { ctx.drawImage(img, 0, 0, c.width, c.height); return c; }
+    }
+    drawLayerText(ctx, text, lm.style, local);
+    return c;
+  }
+  const img = await loadDrawable(store, outOf(node)?.url || lm.png || "");
+  if (img) drawContain(ctx, img, local);
+  return c;
+}
+
+function psFontName(style: LayerStyle | undefined): string {
+  const fam = String(style?.fontFamily || "PingFang SC").trim() || "PingFang SC";
+  const weight = Math.round(num(style?.fontWeight, 400));
+  const map: Record<string, string> = {
+    "PingFang SC": "PingFangSC-Regular", "Microsoft YaHei": "MicrosoftYaHei", "Noto Sans SC": "NotoSansSC-Regular",
+    "Noto Serif SC": "NotoSerifSC-Regular", "Alibaba PuHuiTi 3.0": "AlibabaPuHuiTi-3-55-Regular",
+    "Source Han Sans SC": "SourceHanSansSC-Regular", "Arial": "ArialMT", "Helvetica": "Helvetica",
+    "Georgia": "Georgia", "Times New Roman": "TimesNewRomanPSMT", "Inter": "Inter-Regular",
+  };
+  if (map[fam]) return map[fam];
+  const clean = fam.replace(/\s+/g, "").replace(/[^A-Za-z0-9-]/g, "");
+  return clean ? `${clean}-${weight >= 700 ? "Bold" : "Regular"}` : "ArialMT";
+}
+
+function psdColor(hex: unknown): { r: number; g: number; b: number; a: number } {
+  const raw = String(hex || "#FFFFFF").trim();
+  const m = /^#?([0-9a-f]{6})$/i.exec(raw) || /^#?([0-9a-f]{3})$/i.exec(raw);
+  if (!m) return { r: 255, g: 255, b: 255, a: 255 };
+  const full = m[1].length === 3 ? m[1].split("").map((x) => x + x).join("") : m[1];
+  const n = parseInt(full, 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 255 };
+}
+
+/** PSD 文字层（带可编辑文字 + 预览位图），位置与 bbox 对齐 */
+function textPsdLayer(name: string, text: string, style: LayerStyle | undefined, bbox: LayerBBox, imageData: ImageData, hidden: boolean) {
+  const s = style || {};
+  const size = Math.max(1, num(s.fontSize, Math.round(bbox.h * 0.8)));
+  const align = s.align === "center" ? "center" : s.align === "right" ? "right" : "left";
+  const x = align === "center" ? Math.round(bbox.x + bbox.w / 2) : align === "right" ? Math.round(bbox.x + bbox.w) : Math.round(bbox.x);
+  const textStyle: Record<string, unknown> = {
+    font: { name: psFontName(s) },
+    fontSize: size,
+    fillColor: psdColor(s.color),
+    tracking: Math.round(num(s.letterSpacing) / Math.max(1, size) * 1000),
+    leading: Math.round(size * Math.max(0.5, num(s.lineHeight, 1.15))),
+  };
+  if (typeof s.strokeColor === "string" && s.strokeColor && num(s.strokeWidth) > 0) {
+    textStyle.strokeColor = psdColor(s.strokeColor);
+    textStyle.outlineWidth = num(s.strokeWidth);
+  }
+  if (s.italic === true) (textStyle.font as { name: string }).name += "-Italic";
+  return {
+    name, hidden,
+    opacity: Math.round(255 * Math.max(0, Math.min(1, num(s.opacity, 1)))),
+    left: bbox.x, top: bbox.y, right: bbox.x + bbox.w, bottom: bbox.y + bbox.h,
+    imageData,
+    text: { text: String(text ?? ""), transform: [1, 0, 0, 1, x, Math.round(bbox.y)], style: textStyle, paragraphStyle: { justification: align } },
+  };
+}
+
+/** 导出：png（合成图）/ psd（每层带位置）/ zip（各层 PNG + layers.json） */
+export async function exportLayerGroup(store: CanvasStore, gid: string, kind: "png" | "psd" | "zip"): Promise<boolean> {
+  const group = store.node(gid);
+  const meta = layerGroupOf(group);
+  if (!group || !meta) return false;
+  const base = safeName(group.text);
+  try {
+    if (kind === "png") {
+      store.toast("正在导出 PNG…", 1400);
+      const canvas = await compositeLayerCanvas(store, gid);
+      if (!canvas) throw new Error("没有可导出的图层");
+      const blob = await canvasToBlob(canvas);
+      if (!blob) throw new Error("PNG 编码失败");
+      downloadBlob(blob, `${base}.png`);
+      store.toast(`已导出 ${base}.png（${meta.srcW} × ${meta.srcH}）`);
+      return true;
+    }
+    const layers = layerNodesOf(store.state.doc, gid);
+    if (!layers.length) throw new Error("图层组里没有图层");
+    if (kind === "zip") {
+      store.toast(`正在打包 ${layers.length} 个图层…`, 1600);
+      const files: Array<{ name: string; data: Blob | Uint8Array }> = [];
+      const manifest: Record<string, unknown>[] = [];
+      for (let i = 0; i < layers.length; i++) {
+        const lm = layerMetaOf(layers[i])!;
+        if (lm.hidden) continue;
+        const canvas = await layerBitmap(store, layers[i], lm);
+        if (!canvas) continue;
+        const blob = await canvasToBlob(canvas);
+        if (!blob) continue;
+        const file = `${String(i + 1).padStart(2, "0")}-${safeName(lm.name)}.png`;
+        files.push({ name: file, data: blob });
+        manifest.push({
+          id: lm.layerId, name: lm.name, type: lm.type, role: lm.role, z: lm.z,
+          bbox: lm.bbox, visible: !lm.hidden, file, ...(lm.type === "text" ? { text: outOf(layers[i])?.text ?? lm.text ?? "", style: lm.style } : {}),
+        });
+      }
+      if (!files.length) throw new Error("没有可导出的图层");
+      files.push({ name: "layers.json", data: new TextEncoder().encode(JSON.stringify({ width: meta.srcW, height: meta.srcH, source: meta.sourceUrl, layers: manifest }, null, 2)) });
+      const zip = await makeZip(files);
+      downloadBlob(zip, `${base}-图层.zip`);
+      store.toast(`已导出 ${files.length - 1} 层 PNG + layers.json`);
+      return true;
+    }
+    // PSD：画布尺寸 = 原图；每层按 bbox 落位，图片层是位图，文字层是可编辑文字 + 预览位图
+    store.toast(`正在生成 PSD（${layers.length} 层）…`, 2000);
+    const { writePsd } = await import("ag-psd");
+    const composite = await compositeLayerCanvas(store, gid);
+    if (!composite) throw new Error("没有可导出的图层");
+    const psd: Record<string, unknown> = {
+      width: meta.srcW, height: meta.srcH,
+      imageData: composite.getContext("2d")!.getImageData(0, 0, meta.srcW, meta.srcH),
+      children: [] as Record<string, unknown>[],
+    };
+    for (const node of layers) {
+      const lm = layerMetaOf(node)!;
+      const canvas = await layerBitmap(store, node, lm);
+      if (!canvas) continue;
+      const imageData = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+      if (lm.type === "text") {
+        (psd.children as Record<string, unknown>[]).push(textPsdLayer(lm.name, outOf(node)?.text ?? lm.text ?? "", lm.style, lm.bbox, imageData, !!lm.hidden));
+      } else {
+        (psd.children as Record<string, unknown>[]).push({
+          name: lm.name, hidden: !!lm.hidden, opacity: 255,
+          left: lm.bbox.x, top: lm.bbox.y, right: lm.bbox.x + lm.bbox.w, bottom: lm.bbox.y + lm.bbox.h,
+          imageData,
+        });
+      }
+    }
+    const out = writePsd(psd as never, { generateThumbnail: true });
+    downloadBlob(new Blob([out], { type: "image/vnd.adobe.photoshop" }), `${base}.psd`);
+    store.toast(`已导出 PSD（${(psd.children as unknown[]).length} 层，含位置）`);
+    return true;
+  } catch (err) {
+    store.toast(`导出失败：${err instanceof Error ? err.message : String(err)}`, 5000);
+    return false;
+  }
+}
+
+/* ---------- 单层操作 ---------- */
+
+export function toggleLayerHidden(store: CanvasStore, layerId: string) {
+  const node = store.node(layerId);
+  const lm = layerMetaOf(node);
+  if (!node || !lm) return;
+  store.updateNode(layerId, (n) => withLayerMeta(n, { hidden: !lm.hidden }), { history: true });
+  store.toast(lm.hidden ? `已显示「${lm.name}」` : `已隐藏「${lm.name}」（不参与合成 / 导出）`);
+}
+
+/** 调整层序：只换 z 与节点绘制顺序，位置不动 */
+export function moveLayerOrder(store: CanvasStore, layerId: string, dir: -1 | 1) {
+  const node = store.node(layerId);
+  const lm = layerMetaOf(node);
+  if (!node || !lm) return;
+  const sorted = layerNodesOf(store.state.doc, lm.groupId);
+  const index = sorted.findIndex((n) => n.id === layerId);
+  const target = index + dir;
+  if (index < 0 || target < 0 || target >= sorted.length) { store.toast(dir > 0 ? "已经是最上层" : "已经是最下层"); return; }
+  const arr = [...sorted];
+  [arr[index], arr[target]] = [arr[target], arr[index]];
+  const zOf = new Map(arr.map((n, i) => [n.id, (i + 1) * 10]));
+  const ids = new Set(arr.map((n) => n.id));
+  store.snapshot();
+  store.mutate((doc) => {
+    const byId = new Map(doc.nodes.filter((n) => ids.has(n.id)).map((n) => [n.id, withLayerMeta(n, { z: zOf.get(n.id) ?? 0 })]));
+    const slots: number[] = [];
+    doc.nodes.forEach((n, i) => { if (ids.has(n.id)) slots.push(i); });
+    const next = [...doc.nodes];
+    slots.forEach((slot, i) => { next[slot] = byId.get(arr[i].id)!; });
+    return { ...doc, nodes: next };
+  }, { history: false });
+  store.toast(dir > 0 ? `「${lm.name}」上移一层` : `「${lm.name}」下移一层`);
+}
+
+/** 拖完层节点后把新位置写回 bbox（拖的是整组时不写：相对位置没变） */
+export function syncMovedLayerBboxes(doc: CanvasDoc, moved: string[]): CanvasDoc {
+  if (!moved.length) return doc;
+  const movedSet = new Set(moved);
+  const groups = new Map(doc.nodes.filter((n) => n.kind === "group" && layerGroupOf(n)).map((n) => [n.id, n]));
+  let changed = false;
+  const nodes = doc.nodes.map((n) => {
+    const lm = layerMetaOf(n);
+    if (!lm || !movedSet.has(n.id) || movedSet.has(lm.groupId)) return n;
+    const group = groups.get(lm.groupId);
+    if (!group) return n;
+    const origin = groupOrigin(group);
+    const x = Math.round((n.x - origin.x) / lm.scale);
+    const y = Math.round((n.y - origin.y) / lm.scale);
+    if (x === lm.bbox.x && y === lm.bbox.y) return n;
+    changed = true;
+    return withLayerMeta(n, { bbox: { ...lm.bbox, x, y } });
+  });
+  return changed ? { ...doc, nodes } : doc;
+}
+
+/** 文字层改字后重画预览 PNG（上传成素材再写回 layerMeta，文档不塞 data URL） */
+export async function refreshLayerTextPng(store: CanvasStore, layerId: string): Promise<void> {
+  const node = store.node(layerId);
+  const lm = layerMetaOf(node);
+  if (!node || !lm || lm.type !== "text") return;
+  const text = outOf(node)?.text ?? lm.text ?? "";
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, lm.bbox.w);
+  canvas.height = Math.max(1, lm.bbox.h);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  drawLayerText(ctx, text, lm.style, { x: 0, y: 0, w: canvas.width, h: canvas.height });
+  const blob = await canvasToBlob(canvas);
+  if (!blob) return;
+  try {
+    const url = await uploadBlob(store, blob, `${lm.name || "文字"}.png`);
+    if (url && store.node(layerId)) store.updateNode(layerId, (n) => withLayerMeta(n, { png: url, text }), { history: false });
+  } catch { /* 预览更新失败不影响文字本身；合成时会按 text 现画 */ }
+}
+
+/**
+ * 重生成写回：生成结果保留该层 alpha 后装回原 bbox。
+ * 生成的是整张新图，这里按 bbox 铺满 → 用原层遮罩 destination-in 裁一遍 → 上传替换当前版本。
+ */
+export async function applyLayerAlphaToResult(store: CanvasStore, layerId: string): Promise<void> {
+  const node = store.node(layerId);
+  const lm = layerMetaOf(node);
+  if (!node || !lm || lm.type !== "image") return;
+  const out = outOf(node);
+  const alphaUrl = lm.alphaUrl || lm.png;
+  if (!out?.url || !alphaUrl || out.url === alphaUrl) return;
+  const [generated, alpha] = await Promise.all([loadDrawable(store, out.url), loadDrawable(store, alphaUrl)]);
+  if (!generated || !alpha) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, lm.bbox.w);
+  canvas.height = Math.max(1, lm.bbox.h);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.drawImage(generated, 0, 0, canvas.width, canvas.height);
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.drawImage(alpha, 0, 0, canvas.width, canvas.height);
+  const blob = await canvasToBlob(canvas);
+  if (!blob) return;
+  let url = "";
+  try { url = await uploadBlob(store, blob, `${lm.name || "图层"} 重生成.png`); } catch { return; }
+  const live = store.node(layerId);
+  if (!url || !live) return;
+  const group = store.node(lm.groupId);
+  const box = group ? layerDisplayBox(lm, groupOrigin(group)) : { x: live.x, y: live.y, w: live.w, h: live.h };
+  const g = genOf(live);
+  store.updateNode(layerId, (n) => withGen({ ...n, x: box.x, y: box.y, w: box.w, h: box.h }, {
+    hist: g.hist.map((o, i) => (i === g.hi ? { ...o, url, w: lm.bbox.w, h: lm.bbox.h } : o)),
+  }), { history: true });
+  store.toast(`已按「${lm.name}」的透明区域贴回图层组`, 4200);
+}

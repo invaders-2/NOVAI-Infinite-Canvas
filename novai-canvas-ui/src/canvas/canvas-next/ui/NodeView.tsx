@@ -18,6 +18,7 @@ import { isGifUrl, thumbStep, useGifPoster, useThumbnailUrl } from "./useThumbna
 import { previewThumbUrl } from "../table";
 import { AudioBody } from "./AudioBody";
 import { isSplitNode, SplitNodeBody } from "./SplitNode";
+import { isLayerGroup, layerMetaOf } from "../layerGroup";
 import { useAssetUrl } from "./useAsset";
 import { useMediaUrl } from "./useMedia";
 import { useCtl, useS } from "./ctx";
@@ -64,7 +65,8 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
   // 「解析」中的节点：纯界面态（store.ui.parsing），只借文本生成中的骨架 / 脉冲点，不动运行时
   const parsing = useS((s) => s.ui.parsing.has(node.id));
   useEffect(() => { const t = setTimeout(() => { enterRef.current = false; setEntering(false); }, 200); return () => clearTimeout(t); }, []);
-  const cls = ["node", entering ? "enter" : "", p.sel ? "sel" : "", p.chrome ? "chrome" : "", run ? "running" : "", p.drop ? "drop" : "", p.noconn ? "noconn" : "", p.hl ? "hl" : "", p.queued && !run ? "queued" : ""].filter(Boolean).join(" ");
+  const lm = layerMetaOf(node);
+  const cls = ["node", entering ? "enter" : "", p.sel ? "sel" : "", p.chrome ? "chrome" : "", run ? "running" : "", p.drop ? "drop" : "", p.noconn ? "noconn" : "", p.hl ? "hl" : "", p.queued && !run ? "queued" : "", lm ? "layernode" : "", lm?.hidden ? "layer-off" : ""].filter(Boolean).join(" ");
   const style = { left: node.x, top: node.y, width: node.w };
   const flyOut = useFlyOut(node.id, node.x, node.y, node.w, node.h);
   const rootEl = useRef<HTMLDivElement | null>(null);
@@ -102,7 +104,7 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
   );
   if (node.kind === "group") {
     return (
-      <div ref={ref} className={cls + " gnode"} data-id={node.id} style={style}>
+      <div ref={ref} className={cls + " gnode" + (isLayerGroup(node) ? " layergroup" : "")} data-id={node.id} style={style}>
         <div className="nhead"><span className="nhead-in"><Icon name="layers" size="xs" /><span className="t">{node.text && node.text !== "分组" ? node.text : "分组"}</span></span></div>
         <GroupTools node={node} show={p.sel && !!p.chrome} />
         {/* 组框不再画虚线（描边不表达层级）：只用一层 90% 透明的底色标区域，选中时底色加深；
@@ -142,6 +144,7 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
           <Icon name={TYPE_ICON[node.kind]} size="xs" /><span className="t">{g.title}</span>
           {node.kind === "video" ? <span className="kindtag" data-kindtag>视频</span> : null}
           {node.source === "nas" ? <span className="kindtag nasref" data-nasref>网盘引用</span> : null}
+          {lm ? <span className="kindtag layertag" data-layertag>{lm.type === "text" ? "文字层" : "图层"}</span> : null}
           {g.tag || g.pinned ? <i className="tagdot" title="颜色标记" style={{ background: tagColor(g.tag || "red")! }} /> : null}{g.agent ? <span className="pinmark">Agent</span> : null}
           {running ? <span className="st tnum" style={{ color: "var(--fg2)" }}>{run!.batch ? `${run!.batch.done}/${run!.batch.total}` : <i className="runsig" role="status" aria-label="生成中" />}</span>
             : parsing ? <span className="st tnum" style={{ color: "var(--fg2)" }}><i className="runsig" role="status" aria-label="解析中" /></span>
@@ -205,6 +208,9 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   if ((running || parsing) && node.kind === "text") return p.run?.stream ? <div className="ntext md-wrap streaming"><Markdown streaming text={p.run.stream} /></div> : <TextSkeleton />;
   if (running) return <><Loading /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : "生成中"}</span></>;
   if (node.kind === "image") {
+    // 图层组里的层：只按原 bbox 的比例装图（contain），不裁切；隐藏层淡出但仍可选中
+    const lm = layerMetaOf(node);
+    if (lm && out?.url) return <MediaImg src={out.url} alpha={false} layer px={node.w} play={p.hover} nodeId={node.id} nodeW={node.w} nodeH={node.h} />;
     // 网盘引用：网格只加载缩略图，原图（单张约 25MB）等真正用到时再按 nasPath 去取
     if (node.source === "nas") {
       // 明确给了空 thumbUrl（压缩包等不支持的类型）就保持空，不回落到原图去白拉一次
@@ -216,6 +222,13 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
     return <div className="ph" data-short={node.h < PH_SHORT_H ? "" : undefined}><Icon name="image" /><span>{g.uploaded ? "拖入或上传图片" : "选中后在下方描述要生成的画面"}</span></div>;
   }
   if (node.kind === "text") {
+    // 文字层：画布上直接显示后端给的字形 PNG（双击切可编辑文字）；改过字就按 text / style 重画
+    const lm = layerMetaOf(node);
+    if (lm && lm.type === "text") {
+      if (p.editing) return <TextEditor node={node} onCommit={p.onTextCommit} />;
+      if (lm.png) return <MediaImg src={lm.png} alpha={false} layer px={node.w} play={false} nodeId={node.id} nodeW={node.w} nodeH={node.h} />;
+      return <div className="ntext layer-text">{(out?.text ?? lm.text) || ""}</div>;
+    }
     if (p.editing) return <TextEditor node={node} onCommit={p.onTextCommit} />;
     // 版本条（hist>1 才出现）浮在右上角：文本节点给它留一条顶边，避免盖住第一行正文
     // 正文里的 @{节点id} 渲染成带缩略图的胶囊（编辑态走 TextEditor / TextDoc，仍是原文）
@@ -232,8 +245,8 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   return <div className="ph" data-short={node.h < PH_SHORT_H ? "" : undefined}><Icon name="audio" /><span>音乐、配音或音效</span></div>;
 }
 
-function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, failText = "资源不可用" }: { src: string; alpha: boolean; px: number; play: boolean; nodeId?: string; nodeW?: number; nodeH?: number; failText?: string }) {
-  const url = useThumbnailUrl(src, px); const [fresh, setFresh] = useState(true);
+function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, layer, failText = "资源不可用" }: { src: string; alpha: boolean; px: number; play: boolean; nodeId?: string; nodeW?: number; nodeH?: number; layer?: boolean; failText?: string }) {
+  const url = useThumbnailUrl(src, px, layer); const [fresh, setFresh] = useState(true);
 
   // 缩略图接口拿不到（老后端 / 素材被移走）时回退原图，别让节点变「资源不可用」
   const [fallback, setFallback] = useState(false);
@@ -251,7 +264,7 @@ function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, failText = "资�
   const shown = gif && play ? full : still;
   if (failed && !gif) return <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
   if (!shown) return gif ? null : <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
-  return <img src={shown} className={(alpha ? "alpha" : "") + (fresh ? " fresh" : "")} alt="" draggable={false} decoding="async"
+  return <img src={shown} className={(alpha ? "alpha " : "") + (layer ? "layer " : "") + (fresh ? "fresh" : "")} alt="" draggable={false} decoding="async"
     onError={() => { if (gif) { if (!play) setThumbBroken(true); return; } if (!fallback && url !== src) setFallback(true); else setFailed(true); }} />;
 }
 

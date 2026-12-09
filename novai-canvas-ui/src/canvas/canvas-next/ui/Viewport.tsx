@@ -18,6 +18,7 @@ import { closePop } from "./overlay";
 import { dropSourceUrls } from "./sourceDrop";
 import { hasNasAssets, nasAssetsFromDataTransfer, placeNasAssets } from "./nasDrop";
 import { addToStack, hiddenIds, isStack, stackItems } from "../stack";
+import { layerMetaOf, syncMovedLayerBboxes } from "../layerGroup";
 import { addToTimeline, clipable } from "../playlist";
 import { growGroupFrames, growOwnerFrames, memberIdsDeep, minGroupSize, reconcileGroups } from "../groupFit";
 import { bodyBox, snapToGuides, unionBox, type Box, type Guide } from "../snapGuides";
@@ -536,6 +537,8 @@ export function Viewport() {
     if (d.kind === "node" && d.moved) {
       clearAssetDrop();
       if (d.pos) { clearNodeDrag(st.doc, d.pos); store.mutate((doc) => ({ ...doc, nodes: doc.nodes.map((n) => (d.pos!.has(n.id) ? { ...n, ...d.pos!.get(n.id)! } : n)) }), { history: false }); }
+      // 图层组里的单层移动：位置写回 bbox（拖整组时不写，层与组的相对位置没变）
+      { const next = syncMovedLayerBboxes(store.state.doc, d.orig.map((o) => o.id)); if (next !== store.state.doc) store.mutate(() => next, { history: false }); }
       setGuides([]); store.setUI({ dragging: false }); dropRef.current = null; setDropStack(null);
       const cell = cellUnder(e.clientX, e.clientY, d.orig); markCell(null);
       if (cell && dropImageOnCell(store, cell.dataset.mcell!, d.orig[0].id, cell.dataset.multi === "1")) { const o = d.orig[0]; store.updateNode(o.id, (n) => ({ ...n, x: o.x, y: o.y })); return; }
@@ -565,6 +568,15 @@ export function Viewport() {
     // 网盘素材必须最先接住：载荷里同时写了 text/uri-list 兜底，走 dropSourceUrls 会被 import-urls 复制一份图
     if (hasNasAssets(e.dataTransfer)) { placeNasAssets(store, at, nasAssetsFromDataTransfer(e.dataTransfer)); return; }
     const files = [...(e.dataTransfer?.files || [])];
+    // 拖到图层节点上 = 替换这一层（按原 bbox 等比装进去）；拖到空白 / 其它节点仍按普通上传
+    if (files.length && files.some((f) => f.type.startsWith("image/"))) {
+      const under = document.elementFromPoint(e.clientX, e.clientY)?.closest(".node") as HTMLElement | null;
+      const target = under ? store.node(under.dataset.id || "") : undefined;
+      if (target && layerMetaOf(target)?.type === "image") {
+        void addFiles(store, files, at, { replace: target.id }).catch((error) => store.toast(`${files.map((f) => f.name).join("、")} 上传失败：${error instanceof Error ? error.message : "未知错误"}`, 9000));
+        return;
+      }
+    }
     // addFiles 内部逐文件兜错；这里再兜一层，任何漏网的 reject 也要说出来 —— 不能「拖进去毫无反应」
     if (files.length) void addFiles(store, files, at).catch((error) => store.toast(`${files.map((f) => f.name).join("、")} 上传失败：${error instanceof Error ? error.message : "未知错误"}`, 9000));
     else void dropSourceUrls(store, at, e.dataTransfer);
@@ -648,7 +660,7 @@ export function Viewport() {
     const nodeEl = tg.closest(".node") as HTMLElement | null;
     const tt = tg.closest(".nhead .t") as HTMLElement | null;
     if (tt && nodeEl) { renameInline(nodeEl.dataset.id!, tt); return; }
-    if (nodeEl) { const n = store.node(nodeEl.dataset.id)!; if (isStack(n)) { window.dispatchEvent(new CustomEvent("cn:stack", { detail: n.id })); return; } if (n.kind === "table") { /* 指针被画布捕获后双击到不了单元格：按位置找到单元格进入编辑 */ const cell = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest("[data-cell]") as HTMLElement | null; if (cell?.dataset.cell) { store.snapshot(); store.setUI({ editCell: cell.dataset.cell, sel: new Set([n.id]) }); } return; } if (n.kind === "text" && !tg.closest("[data-act]")) { window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: n.id })); return; } if (outOf(n)) window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: n.id })); return; }
+    if (nodeEl) { const n = store.node(nodeEl.dataset.id)!; if (isStack(n)) { window.dispatchEvent(new CustomEvent("cn:stack", { detail: n.id })); return; } if (n.kind === "table") { /* 指针被画布捕获后双击到不了单元格：按位置找到单元格进入编辑 */ const cell = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest("[data-cell]") as HTMLElement | null; if (cell?.dataset.cell) { store.snapshot(); store.setUI({ editCell: cell.dataset.cell, sel: new Set([n.id]) }); } return; } if (n.kind === "text" && layerMetaOf(n)?.type === "text") { store.snapshot(); store.setUI({ editText: n.id, sel: new Set([n.id]) }); return; } if (n.kind === "text" && !tg.closest("[data-act]")) { window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: n.id })); return; } if (outOf(n)) window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: n.id })); return; }
     if (tg.closest("[data-edge]")) return;
     const w = ctl.toWorld(e.clientX, e.clientY); addMenu(ctl, { x: e.clientX + 4, y: e.clientY + 4 }, w);
   };

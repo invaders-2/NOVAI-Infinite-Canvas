@@ -131,6 +131,9 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .rb-info{display:flex;align-items:baseline;gap:7px;white-space:nowrap}
 .rb-title{font-size:13px;font-weight:500}
 .rb-sub{font-size:12px;color:var(--muted)}
+.rb-warn{font-size:11.5px;line-height:1.3;color:#E8C56A;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.95}
+.rb-warn[hidden]{display:none}
+html.theme-light .rb-warn{color:#8A6A12}
 .rb-actions{display:flex;align-items:center;gap:2px}
 .bar-btn{height:36px;border-radius:9px;display:flex;align-items:center;gap:6px;padding:0 10px;font-size:12.5px;color:#DDDDE1}
 .bar-btn:hover{background:var(--hover);color:#fff}
@@ -1064,24 +1067,15 @@ function checkHealth(){
   });
 }
 function loadImage(src){ return new Promise(function(res,rej){ var im=new Image(); im.onload=function(){ res(im); }; im.onerror=function(){ rej(new Error('图片解码失败')); }; im.src=src; }); }
-function compressDataURL(url,maxEdge){
-  return loadImage(url).then(function(img){
-    var w=img.naturalWidth||img.width, h=img.naturalHeight||img.height;
-    if(Math.max(w,h)<=maxEdge) return {dataURL:url,w:w,h:h};
-    var s=maxEdge/Math.max(w,h);
-    var c=document.createElement('canvas');
-    c.width=Math.round(w*s); c.height=Math.round(h*s);
-    var ctx=c.getContext('2d'); ctx.drawImage(img,0,0,c.width,c.height);
-    return {dataURL:c.toDataURL('image/png'),w:c.width,h:c.height};
-  });
-}
 function postSplit(mode,prompt,selection){
-  return compressDataURL(state.image.dataURL,2000).then(function(packed){
-    var body={ image:packed.dataURL, mode:mode, maxLayers: mode==='custom'?24:16 };
-    if(prompt) body.prompt=prompt;
-    if(selection) body.selection={x:Math.round(selection.x),y:Math.round(selection.y),w:Math.round(selection.w),h:Math.round(selection.h)};
-    return apiFetch(state.backend.splitPath||'/api/split',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)},120000);
-  }).then(function(res){
+  /* 宿主能给出画布素材路径（assetRef）时后端直接读原图；没有就走 dataURL 旧路径。
+     两条都不在前端缩长边：图层像素要来自原图，缩一次就永久丢细节。 */
+  var body={ mode:mode, maxLayers: mode==='custom'?24:16 };
+  if(state.backend.assetRef) body.assetRef=state.backend.assetRef;
+  else body.image=state.image.dataURL;
+  if(prompt) body.prompt=prompt;
+  if(selection) body.selection={x:Math.round(selection.x),y:Math.round(selection.y),w:Math.round(selection.w),h:Math.round(selection.h)};
+  return apiFetch(state.backend.splitPath||'/api/split',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)},120000).then(function(res){
     return res.json().catch(function(){
       var e=new Error('后端响应不是 JSON'); e.apiError=true; throw e;
     }).then(function(j){
@@ -1316,7 +1310,7 @@ function layoutAll(){
 /* ---------- 结果节点（拆分时创建，关闭时移除） ---------- */
 var RESULT_NODE_HTML=
   '<div class="bar result-bar glass off" id="result-bar" data-testid="sl-result-toolbar">'
-+   '<div class="rb-info"><span class="rb-grip" aria-hidden="true"></span><span class="rb-title" id="rb-title">AI 拆分完成</span><span class="rb-sub" id="rb-sub">· 0 图层</span></div>'
++   '<div class="rb-info"><span class="rb-grip" aria-hidden="true"></span><span class="rb-title" id="rb-title">AI 拆分完成</span><span class="rb-sub" id="rb-sub">· 0 图层</span><span class="rb-warn" id="rb-warn" hidden></span></div>'
 +   '<div class="rb-zoom" role="group" aria-label="缩放">'
 +     '<button id="zoom-out" data-testid="sl-zoom-out" title="缩小" aria-label="缩小">−</button>'
 +     '<button id="zoom-pct" data-testid="sl-zoom-pct" title="适应窗口" aria-label="当前缩放，点击适应窗口">100%</button>'
@@ -1325,6 +1319,7 @@ var RESULT_NODE_HTML=
 +   '</div>'
 +   '<div class="rb-actions">'
 +     '<button class="bar-btn" id="save-btn" data-testid="sl-save"><span data-icon="save"></span><span>保存</span></button>'
++     '<button class="bar-btn" id="save-image-btn" data-testid="sl-save-image"><span data-icon="image"></span><span>只存合成图</span></button>'
 +     '<button class="bar-btn" id="export-psd" data-testid="sl-export"><span data-icon="layers"></span><span>导出 PSD</span></button>'
 +     '<button class="bar-btn" id="add-text" data-testid="sl-add-text"><span data-icon="type"></span><span>文字添加</span></button>'
 +     '<button class="bar-btn" id="split-again" data-testid="sl-split-again"><span data-icon="refresh"></span><span>重新拆分</span></button>'
@@ -1419,6 +1414,7 @@ function ensureResultNode(){
 function bindResultNode(n){
   $('#panel-download-all',n).addEventListener('click',downloadAll);
   var sb=$('#save-btn'); if(sb) sb.addEventListener('click',saveAsImageNode);
+  var sib=$('#save-image-btn',n); if(sib){ if(!EMBED){ sib.style.display='none'; } else { sib.addEventListener('click',saveCompositeOnly); } }
   var eb=$('#export-psd'); if(eb) eb.addEventListener('click',exportPsd);
   var ab=$('#add-text'); if(ab) ab.addEventListener('click',addTextLayer);
   var sa=$('#split-again'); if(sa) sa.addEventListener('click',function(){
@@ -1661,7 +1657,22 @@ function enterResult(mode,payload,remote){
   if(!state.localFonts.length) loadFontsFromBackend(true);
   layoutWorkspace();
   if(INLINE) inlineSetSourceHidden(true);
-  if(payload.warnings && payload.warnings.length) toast('后端提示：'+payload.warnings[0],'warn',3400);
+  var ws=(payload.warnings||[]).map(function(x){ return String(x||'').trim(); }).filter(Boolean);
+  var warnEl=$('#rb-warn');
+  if(warnEl){
+    if(ws.length){
+      warnEl.hidden=false;
+      warnEl.textContent=ws[0]+(ws.length>1?'（另有 '+(ws.length-1)+' 条）':'');
+      warnEl.title=ws.join('\n');
+    } else { warnEl.hidden=true; warnEl.textContent=''; }
+  }
+  if(ws.length) toast('后端提示：'+ws[0],'warn',3600);
+  if(EMBED){
+    embedPost('split-result',{
+      width:state.board.w, height:state.board.h, engine:state.engine,
+      warnings:ws, layers:layersForHost()
+    });
+  }
   if(remote) setStatus('online','已连接（'+state.engine+'）');
 }
 
@@ -3750,6 +3761,12 @@ function createSavedNode(dataURL,w,h){
   if(img) img.addEventListener('click',function(){ openImageViewer(dataURL); });
   layoutWorkspace();
 }
+function layersForHost(){
+  return state.layers.map(function(l){
+    return { id:l.id, name:l.name, type:l.type, role:l.role, z:l.z, bbox:l.bbox,
+      png:l.png, thumb:l.thumb, text:l.text, style:l.style, visible:l.visible!==false };
+  });
+}
 function saveAsImageNode(){
   if(!state.layers.length){ toast('还没有图层可保存','warn'); return; }
   if(state.saving) return;
@@ -3759,14 +3776,29 @@ function saveAsImageNode(){
     var dataURL=c.toDataURL('image/png');
     var w=state.board.w, h=state.board.h;
     if(EMBED){
-      embedPost('save',{ image:dataURL, width:w, height:h, layerCount:state.layers.length });
-      toast('已保存');
+      /* 保存 = 写回画布上的图层组；编辑器里的文字 / 位置 / 层序 / 显隐一起带回去 */
+      embedPost('save',{ image:dataURL, width:w, height:h, layerCount:state.layers.length, saveMode:'layers', layers:layersForHost() });
+      toast('已写回画布上的图层组');
       return;
     }
     closeResult(true);
     createSavedNode(dataURL,w,h);
     layoutWorkspace();
     toast('已保存为图片节点');
+  }).catch(function(e){
+    toast('保存失败：'+(e&&e.message||'未知错误'),'err',3000);
+  }).then(function(){ state.saving=false; });
+}
+/* 只存合成图：保持旧行为（宿主在源图右边建一张普通图片节点） */
+function saveCompositeOnly(){
+  if(!state.layers.length){ toast('还没有图层可保存','warn'); return; }
+  if(state.saving) return;
+  state.saving=true;
+  toast('正在合成图片…','',1200);
+  compositeCanvas().then(function(c){
+    var dataURL=c.toDataURL('image/png');
+    embedPost('save',{ image:dataURL, width:state.board.w, height:state.board.h, layerCount:state.layers.length, saveMode:'image' });
+    toast('已保存合成图');
   }).catch(function(e){
     toast('保存失败：'+(e&&e.message||'未知错误'),'err',3000);
   }).then(function(){ state.saving=false; });
@@ -4184,6 +4216,7 @@ function embedApplyInit(d){
   applyTheme(d.theme||THEME, d.canvasBg, d);
   if(d.apiBase!=null) state.backend.base=String(d.apiBase||'').replace(/\/+$/,'');
   if(d.apiPath) state.backend.splitPath=d.apiPath;
+  state.backend.assetRef=d.assetRef?String(d.assetRef):'';
   state.backend.state='online';
   state.backend.engine=d.engine||'beat';
   setStatus('online','已连接');
