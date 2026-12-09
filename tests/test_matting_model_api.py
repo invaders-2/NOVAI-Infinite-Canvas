@@ -1,4 +1,4 @@
-"""本地抠图（RMBG-2.0）后端契约：模型状态 / 下载（可重复调用、可取消）/ 未下载时的明确 400。
+"""本地抠图（BiRefNet）后端契约：模型状态 / 下载（可重复调用、可取消）/ 未下载时的明确 400。
 
 真实故障场景：前端「本地抠图」面板靠这几个字段渲染进度和文案；字段缺失或下载重复启动会让
 用户看到空白进度 / 两个线程抢同一个 .part。这里把契约钉住（不发真实外网下载、不跑推理）。
@@ -36,7 +36,7 @@ class MattingStatusTests(unittest.TestCase):
                     "error", "load_error", "downloading", "verifying", "runtime_ready", "available"):
             self.assertIn(key, s)
         self.assertFalse(s["downloaded"])
-        # 体积跟着下载变体走：macOS 下是 fp16（488MB，只有它能走 CoreML），其它平台仍是量化版 349MB
+        # 体积跟着下载变体走：各平台都是同一份 BiRefNet（约 928MB）
         spec = main._matting_download_spec()
         expected_mb = round(spec["size"] / 1024 / 1024)
         self.assertEqual(s["model_size_mb"], expected_mb)
@@ -45,13 +45,15 @@ class MattingStatusTests(unittest.TestCase):
         self.assertEqual(s["progress"], 0)
         self.assertEqual(s["downloaded_mb"], 0.0)
 
-    def test_quantized_size_on_cpu_platforms(self):
-        with unittest.mock.patch.object(main, "_matting_prefer_coreml", return_value=False), \
-                unittest.mock.patch.object(main, "_matting_model_downloaded", return_value=False), \
-                unittest.mock.patch.object(main, "_MODEL_DOWNLOAD_TASKS", {}):
-            s = run(main.matting_model_status())
-        self.assertEqual(s["model_size_mb"], 349)
-        self.assertEqual(s["variant"], "quantized")
+    def test_single_birefnet_variant_on_all_platforms(self):
+        # 换模型（2026-12-09）：RMBG-2.0（CC BY-NC）退役，macOS/Windows 都下载同一份 BiRefNet
+        for prefer_coreml in (True, False):
+            with unittest.mock.patch.object(main, "_matting_prefer_coreml", return_value=prefer_coreml), \
+                    unittest.mock.patch.object(main, "_matting_model_downloaded", return_value=False), \
+                    unittest.mock.patch.object(main, "_MODEL_DOWNLOAD_TASKS", {}):
+                s = run(main.matting_model_status())
+            self.assertEqual(s["model_size_mb"], round(main._MATTING_MODEL_SIZE / 1024 / 1024))
+            self.assertEqual(s["variant"], "birefnet")
 
     def test_downloaded_shows_full_progress(self):
         # 已下载完：downloaded_mb 以前会显示 0（进度 100 但已下 0MB 自相矛盾）

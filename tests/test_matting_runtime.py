@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
-"""本地抠图运行时选择：执行器（CoreML/CPU）、线程数、模型变体、老用户回落、CoreML 卡死兜底。
+"""本地抠图运行时选择：执行器（CoreML/CPU）、线程数、模型文件、CoreML 卡死兜底。
 
-真实故障场景（2026-11-28 实测）：
-- macOS 上量化模型跑 CPU 要 36.7~138.6s/张，助手 120s 超时直接算失败；
-- CoreML 上只有 fp16 能跑（1024 输入 20.9s），int8 量化版和 fp32 会卡死在 C++ 里（>150s 无输出）；
-- 所以「只有量化版时一律 CPU」「CoreML 建会话/推理都要有超时兜底」这两条是硬约束。
-不加载真模型、不跑真推理（那要几十秒且需要 349MB 文件）。
+2026-12-09 换模型：RMBG-2.0（CC BY-NC 4.0，非商用）从默认下载里拿掉，改 BiRefNet（MIT，
+1024 输入，约 928MB，公开 ONNX 导出）。原来「CoreML 只认 fp16 变体」的分支随之删除——
+BiRefNet 只有一份 fp32 ONNX，CoreML 能建会话就走 CoreML，卡死由超时兜底永久回落 CPU。
+不加载真模型、不跑真推理。
 """
 import sys
 import types
@@ -17,15 +16,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
 
+MODEL_NAME = "birefnet_1024.onnx"
+
 
 @pytest.fixture
 def models_dir(tmp_path, monkeypatch):
-    """把模型目录指到临时目录，并把各变体的期望大小压到几 KB。"""
+    """把模型目录指到临时目录，并把期望大小压到几 KB。"""
     monkeypatch.setattr(main, "_MODELS_DIR", str(tmp_path))
     monkeypatch.setattr(main, "BASE_DIR", str(tmp_path))
     # 期望大小要显著大于 1024：判定逻辑是「大小 >= 期望-1024」，太小就测不出截断
     monkeypatch.setattr(main, "_MATTING_MODEL_SIZE", 4096)
-    monkeypatch.setattr(main, "_MATTING_FP16_SIZE", 8192)
     monkeypatch.setattr(main, "_MATTING_SESSION", None)
     monkeypatch.setattr(main, "_MATTING_COREML_DISABLED", {"flag": False})
     monkeypatch.setitem(main._MATTING_ACTIVE, "provider", "")
@@ -79,37 +79,41 @@ class TestThreadCount:
 
 
 class TestModelVariant:
-    def test_fp16_first_on_coreml_platform(self, models_dir, monkeypatch):
+    def test_single_variant_is_birefnet(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
-        make_model(models_dir, "rmbg_2.0.onnx", 4096)
-        assert [name for name, _ in main._matting_model_paths()] == ["fp16", "quantized"]
-
-    def test_old_user_with_only_quantized_still_works(self, models_dir, monkeypatch):
-        monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0.onnx", 4096)
-        assert [name for name, _ in main._matting_model_paths()] == ["quantized"]
+        make_model(models_dir, MODEL_NAME, 4096)
+        assert [name for name, _ in main._matting_model_paths()] == ["birefnet"]
         assert main._matting_model_downloaded() is True
 
-    def test_cpu_platform_never_considers_fp16(self, models_dir, monkeypatch):
-        monkeypatch.setattr(main.sys, "platform", "win32")
-        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
-        make_model(models_dir, "rmbg_2.0.onnx", 4096)
-        assert [name for name, _ in main._matting_model_paths()] == ["quantized"]
-
-    def test_truncated_file_is_not_downloaded(self, models_dir, monkeypatch):
-        monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0.onnx", 512)   # 半截 .part 改名过来的损坏文件
+    def test_truncated_file_is_not_downloaded(self, models_dir):
+        make_model(models_dir, MODEL_NAME, 512)   # 半截 .part 改名过来的损坏文件
         assert main._matting_model_paths() == []
         assert main._matting_model_downloaded() is False
 
-    def test_download_spec_per_platform(self, models_dir, monkeypatch):
+    def test_legacy_rmbg_file_is_ignored(self, models_dir, monkeypatch):
+        # 老版本留下的 RMBG（CC BY-NC）不再参与：只有它时视为模型未下载
         monkeypatch.setattr(main.sys, "platform", "darwin")
-        assert main._matting_download_spec()["variant"] == "fp16"
-        monkeypatch.setattr(main.sys, "platform", "win32")
-        spec = main._matting_download_spec()
-        assert spec["variant"] == "quantized"
-        assert spec["path"].endswith("rmbg_2.0.onnx")
+        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        make_model(models_dir, "rmbg_2.0_fp16.onnx", 4096)
+        assert main._matting_model_paths() == []
+        assert main._matting_model_downloaded() is False
+
+    def test_download_spec_is_birefnet(self, models_dir, monkeypatch):
+        for platform in ("darwin", "win32"):
+            monkeypatch.setattr(main.sys, "platform", platform)
+            spec = main._matting_download_spec()
+            assert spec["variant"] == "birefnet"
+            assert spec["path"].endswith(MODEL_NAME)
+            assert spec["size"] == main._MATTING_MODEL_SIZE
+            assert len(spec["sha256"]) == 64
+
+    def test_cleanup_removes_legacy_rmbg_files(self, models_dir, monkeypatch):
+        legacy = [make_model(models_dir, name, 4096) for name in main._LEGACY_MATTING_MODEL_NAMES]
+        keep = make_model(models_dir, MODEL_NAME, 4096)
+        main._cleanup_old_matting_model()
+        for path in legacy:
+            assert not Path(path).exists()
+        assert Path(keep).exists()
 
 
 def fake_ort(calls, coreml_available=True, fail_coreml=False):
@@ -134,34 +138,26 @@ def fake_ort(calls, coreml_available=True, fail_coreml=False):
 
 
 class TestPlan:
-    def test_coreml_plan_when_fp16_present(self, models_dir, monkeypatch):
+    def test_coreml_plan_when_provider_available(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        make_model(models_dir, MODEL_NAME, 4096)
         plan = main._matting_plan(fake_ort([]))
-        assert plan["provider"] == "coreml" and plan["model"] == "fp16"
+        assert plan["provider"] == "coreml" and plan["model"] == "birefnet"
         assert plan["providers"][0][0] == "CoreMLExecutionProvider"
         assert plan["providers"][0][1]["ModelFormat"] == "MLProgram"
         assert plan["providers"][-1] == "CPUExecutionProvider"      # 兜底必须留着
 
-    def test_quantized_only_never_uses_coreml(self, models_dir, monkeypatch):
-        # 硬约束：int8 模型在 CoreML 上会卡死，只有量化版时必须走 CPU
-        monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0.onnx", 4096)
-        plan = main._matting_plan(fake_ort([]))
-        assert plan["provider"] == "cpu"
-        assert plan["providers"] == ["CPUExecutionProvider"]
-        assert plan["model_path"].endswith("rmbg_2.0.onnx")
-
     def test_coreml_disabled_flag_forces_cpu(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        make_model(models_dir, MODEL_NAME, 4096)
         monkeypatch.setattr(main, "_MATTING_COREML_DISABLED", {"flag": True})
         plan = main._matting_plan(fake_ort([]))
         assert plan["provider"] == "cpu"
+        assert plan["providers"] == ["CPUExecutionProvider"]
 
     def test_no_coreml_provider_available_falls_to_cpu(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        make_model(models_dir, MODEL_NAME, 4096)
         plan = main._matting_plan(fake_ort([], coreml_available=False))
         assert plan["provider"] == "cpu"
 
@@ -172,19 +168,19 @@ class TestPlan:
 class TestSessionBuild:
     def test_coreml_session_and_active_record(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        make_model(models_dir, MODEL_NAME, 4096)
         calls = []
         monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort(calls))
         sess = main._matting_session()
         assert sess is not None
-        assert calls[0]["path"].endswith("rmbg_2.0_fp16.onnx")
+        assert calls[0]["path"].endswith(MODEL_NAME)
         assert calls[0]["providers"][0][0] == "CoreMLExecutionProvider"
         assert main._MATTING_ACTIVE["provider"] == "coreml"
-        assert main._MATTING_ACTIVE["model"] == "rmbg_2.0_fp16.onnx"
+        assert main._MATTING_ACTIVE["model"] == MODEL_NAME
 
     def test_coreml_creation_failure_falls_back_to_cpu(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
-        make_model(models_dir, "rmbg_2.0_fp16.onnx", 8192)
+        make_model(models_dir, MODEL_NAME, 4096)
         calls = []
         module = fake_ort(calls, fail_coreml=True)
         plan = main._matting_plan(module)
@@ -195,7 +191,7 @@ class TestSessionBuild:
 
     def test_session_is_singleton_under_lock(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "win32")
-        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        make_model(models_dir, MODEL_NAME, 4096)
         calls = []
         monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort(calls))
         first = main._matting_session()
@@ -221,6 +217,22 @@ class TestRunWithTimeout:
             raise ValueError("nope")
         value, error = main._run_with_timeout(boom, 5)
         assert value is None and isinstance(error, ValueError)
+
+
+class TestOutputMask:
+    def test_sigmoid_applied_for_logits(self):
+        import numpy as np
+        logits = np.array([[[[-2.0, 0.0, 2.0]]]], np.float32)
+        mask = main._matting_mask_from_output(logits)
+        assert mask.shape == (1, 3)
+        assert mask[0, 0] < 0.2 and abs(float(mask[0, 1]) - 0.5) < 1e-6 and mask[0, 2] > 0.8
+
+    def test_probability_output_is_kept(self):
+        import numpy as np
+        probs = np.array([[[[0.1, 0.5, 0.9]]]], np.float32)
+        mask = main._matting_mask_from_output(probs)
+        assert mask.shape == (1, 3)
+        assert abs(float(mask[0, 1]) - 0.5) < 1e-6
 
 
 class TestInferFallback:
@@ -282,11 +294,11 @@ class TestPreflight:
         assert main._matting_preflight_error() == "本地抠图模型未下载"
 
     def test_missing_runtime_message(self, models_dir, monkeypatch):
-        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        make_model(models_dir, MODEL_NAME, 4096)
         monkeypatch.setattr(main, "_matting_runtime_ready", lambda: False)
         assert "onnxruntime" in main._matting_preflight_error()
 
     def test_ready_when_model_and_runtime_present(self, models_dir, monkeypatch):
-        make_model(models_dir, "rmbg_2.0.onnx", 4096)
+        make_model(models_dir, MODEL_NAME, 4096)
         monkeypatch.setattr(main, "_matting_runtime_ready", lambda: True)
         assert main._matting_preflight_error() == ""

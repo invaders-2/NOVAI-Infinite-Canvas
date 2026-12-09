@@ -54,7 +54,7 @@ AGENT_IMPORT_PATH = "/api/agent/import-files"
 CATALOG_CACHE_TTL = 60.0
 AGENT_CALL_TIMEOUT = 120.0
 # 本地重活要单独放宽：产品抠图（canvas_action action=cutout）实测单张冷启动 138.6s
-# （RMBG-2.0 349MB 模型加载 + 1024 推理 + 边缘精修），120s 会把 MCP 调用判成超时，
+# （BiRefNet 928MB 模型加载 + 1024 推理 + 边缘精修），120s 会把 MCP 调用判成超时，
 # 后端其实还在跑、节点后面才出现。cutout_batch 是 30 张 3 并发（实测约 3.5–5 分钟），给 600s。
 # 其它工具保持 120s，避免掩盖真正的卡死。
 # cutout_batch 一次最多 30 张：CoreML 串行实测 22s/张（30 张约 11–14 分钟），600s 不够，给 1800s

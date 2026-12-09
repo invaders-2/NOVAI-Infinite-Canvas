@@ -3,7 +3,7 @@
 /**
  * 深度动作捕捉的本地模型改为「按需下载」（2.0.08 安装版报缺少文件的修复）。
  *
- * 契约（照抠图那套 RMBG 下载链路）：
+ * 契约（照抠图那套 BiRefNet 下载链路）：
  * 1. 后端适配器：depthModelStatus / depthModelDownload / depthModelCancel 打最新的
  *    /api/video/depth-model/* 三条路由，字段与 MattingModelStatus 一致；400 报错能翻译成「去下载模型」。
  * 2. GenPanel 的 runDepthCapture：点之前先查 status —— 没下载就弹「本地深度模型」，下完自动接着提取；

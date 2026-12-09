@@ -961,7 +961,7 @@ if _DATA_ROOT_SOURCE == "default":
         _persist_default_data_root(_DATA_ROOT, _DEFAULT_ROOT_ORIGIN)
 print(f"[storage] 数据目录 {_DATA_ROOT}（来源 {_DATA_ROOT_SOURCE}），配置 {STORAGE_CONFIG_FILE}", flush=True)
 
-# 本地模型（RMBG 抠图、Real-ESRGAN 运行时）放用户数据目录：安装目录只读（Program Files、
+# 本地模型（BiRefNet 抠图、Real-ESRGAN 运行时）放用户数据目录：安装目录只读（Program Files、
 # 属主不是自己的 .app）时也能按需下载；开发态 _DATA_ROOT == BASE_DIR，落点与以前完全一致
 _MODELS_DIR = os.path.join(_DATA_ROOT, "assets", "models")
 
@@ -23283,7 +23283,7 @@ async def video_segments(payload: VideoSegmentsRequest):
 
 class ImageMattingRequest(BaseModel):
     url: str = ""            # 本地图片 URL（/assets/ 或 /output/ 开头）
-    mode: str = "api"        # api=生图API绿幕抠图（默认）；local=本地 RMBG-2.0 推理
+    mode: str = "api"        # api=生图API绿幕抠图（默认）；local=本地 BiRefNet 推理
 
 
 class ImageUpscaleRequest(BaseModel):
@@ -23291,17 +23291,13 @@ class ImageUpscaleRequest(BaseModel):
     target: str              # 必填：2k=长边2048；4k=长边4096（给默认值会让漏传的请求白跑一次超分）
 
 
-_MATTING_MODEL_PATH = os.path.join(_MODELS_DIR, "rmbg_2.0.onnx")
-_MATTING_MODEL_URL = "https://modelscope.cn/models/briaai/RMBG-2.0/resolve/master/onnx/model_quantized.onnx"
-_MATTING_MODEL_SIZE = 366087549  # 量化版约 349MB，用于无 Content-Length 时的进度估算
-_OLD_MATTING_MODEL_PATH = os.path.join(_MODELS_DIR, "rmbg_1.4.onnx")
-_MATTING_MODEL_SHA256 = "fcea23951a378f92634834888896cc1eec54655366ae6e949282646ce17c5420"  # 魔搭 LFS 的 X-Linked-Etag
-# fp16 变体（489MB）：CoreML 上比 int8 量化版快一个数量级，但只在文件已存在时用，
-# 不主动让老用户重下——老用户只有 rmbg_2.0.onnx 时照样走量化版
-_MATTING_FP16_PATH = os.path.join(_MODELS_DIR, "rmbg_2.0_fp16.onnx")
-_MATTING_FP16_URL = "https://modelscope.cn/models/briaai/RMBG-2.0/resolve/master/onnx/model_fp16.onnx"
-_MATTING_FP16_SIZE = 513576499
-_MATTING_FP16_SHA256 = "9dc47db40d113090ba5d7a13d8fcfd9ee4eda510ce92613219b2fe19da4746f6"  # 魔搭 LFS 的 X-Linked-Etag
+_MATTING_MODEL_PATH = os.path.join(_MODELS_DIR, "birefnet_1024.onnx")
+_MATTING_MODEL_URL = "https://huggingface.co/onnx-community/BiRefNet-ONNX/resolve/main/onnx/model.onnx"
+_MATTING_MODEL_SIZE = 972666916  # 约 928MB：BiRefNet 的公开 ONNX 导出（1024 输入）
+_MATTING_MODEL_SHA256 = "58f621f00f5d756097615970a88a791584600dcf7c45b18a0a6267535a1ebd3c"  # HF LFS 的 sha256
+# 许可证：RMBG-2.0 是 CC BY-NC 4.0（非商用），商业版从默认下载里拿掉，改 BiRefNet（MIT）。
+# 老用户盘上残留的 RMBG 模型在会话建立后清理（见 _cleanup_old_matting_model）。
+_LEGACY_MATTING_MODEL_NAMES = ("rmbg_1.4.onnx", "rmbg_2.0.onnx", "rmbg_2.0_fp16.onnx")
 _MATTING_SESSION = None
 _MATTING_SESSION_LOCK = Lock()
 _MATTING_ACTIVE = {"provider": "", "model": "", "threads": 0}
@@ -23345,10 +23341,14 @@ def _matting_runtime_missing_message() -> str:
 
 
 def _cleanup_old_matting_model():
-    if os.path.isfile(_OLD_MATTING_MODEL_PATH):
+    """清掉非商用许可（CC BY-NC）的 RMBG 模型文件：新版只用 BiRefNet。"""
+    for name in _LEGACY_MATTING_MODEL_NAMES:
+        path = _models_path(name)
+        if not os.path.isfile(path):
+            continue
         try:
-            os.remove(_OLD_MATTING_MODEL_PATH)
-            print(f"[Matting] 已删除旧版 RMBG-1.4 模型：{_OLD_MATTING_MODEL_PATH}")
+            os.remove(path)
+            print(f"[Matting] 已删除旧版非商用抠图模型：{path}")
         except OSError:
             pass
 
@@ -23380,19 +23380,14 @@ def _matting_thread_count() -> int:
 
 
 def _matting_model_paths():
-    """按优先级返回可用模型文件（只返回真实存在且大小合理的）。
+    """可用模型文件（只返回真实存在且大小合理的）。
 
-    CoreML 上 fp16 最快 → 优先 fp16；CPU 上 fp16 既慢又可能缺算子 → 只认量化版。
-    老用户只有 rmbg_2.0.onnx 时自然回落到它，不会因为新默认而坏。"""
-    variants = []
-    if _matting_prefer_coreml():
-        variants.append(("fp16", _models_path("rmbg_2.0_fp16.onnx"), _MATTING_FP16_SIZE))
-    variants.append(("quantized", _models_path("rmbg_2.0.onnx"), _MATTING_MODEL_SIZE))
-    paths = []
-    for name, path, expected in variants:
-        if os.path.isfile(path) and os.path.getsize(path) >= expected - 1024:
-            paths.append((name, path))
-    return paths
+    BiRefNet 只有一个公开 ONNX 变体（1024 输入）；宿主机自己导出的 HR 2048 版只在
+    图层拆解引擎（server/split_engine/matting.py）里用，不参与这里的抠图接口。"""
+    path = _models_path("birefnet_1024.onnx")
+    if os.path.isfile(path) and os.path.getsize(path) >= _MATTING_MODEL_SIZE - 1024:
+        return [("birefnet", path)]
+    return []
 
 
 def _matting_session_options(onnxruntime, threads: int):
@@ -23405,15 +23400,13 @@ def _matting_session_options(onnxruntime, threads: int):
 def _matting_plan(onnxruntime):
     """算一次会话方案：{"provider", "providers", "model_path", "threads", "label"}；没有模型返回 None。
 
-    关键取舍（2026-11-28 实测）：
-    - CoreML 上 **fp16 能跑**（1024 输入 20.9s/张），int8 量化版和 fp32 **会挂死**
-      （>150s 无输出、0% CPU，只在 macOS 出现）→ 只有 fp16 在盘上才允许走 CoreML；
-    - 只有量化版时一律 CPU（新默认线程数 null）→ 老用户 36.7s，虽然没到 10s 但比原来 138.6s 快 3.8 倍；
-    - Windows/Linux 没有 CoreML，自动 CPU。"""
+    BiRefNet 是 fp32 全精度 ONNX：macOS 上 CoreML 可用就走 CoreML（MLProgram 走 GPU/ANE），
+    卡死由 _create_matting_session 的超时兜底永久回落 CPU；Windows/Linux 走 CPU。
+    线程数默认交给 onnxruntime 自己定（NOVAI_MATTING_THREADS 可覆盖）。"""
     variants = _matting_model_paths()
     if not variants:
         return None
-    by_name = dict(variants)
+    name, path = variants[0]
     threads = _matting_thread_count()
     coreml_ok = False
     if _matting_prefer_coreml() and not _MATTING_COREML_DISABLED["flag"]:
@@ -23421,16 +23414,14 @@ def _matting_plan(onnxruntime):
             coreml_ok = "CoreMLExecutionProvider" in onnxruntime.get_available_providers()
         except Exception:
             coreml_ok = False
-    if coreml_ok and "fp16" in by_name:
-        # MLProgram 走 GPU/ANE（NeuralNetwork 是旧格式，实测明显更慢）
-        return {"provider": "coreml", "label": "coreml", "model": "fp16", "threads": threads,
-                "model_path": by_name["fp16"],
+    if coreml_ok:
+        return {"provider": "coreml", "label": "coreml", "model": name, "threads": threads,
+                "model_path": path,
                 "providers": [("CoreMLExecutionProvider",
                                {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL"}),
                               "CPUExecutionProvider"]}
-    model_name = "quantized" if "quantized" in by_name else "fp16"
-    return {"provider": "cpu", "label": "cpu", "model": model_name, "threads": threads,
-            "model_path": by_name[model_name], "providers": ["CPUExecutionProvider"]}
+    return {"provider": "cpu", "label": "cpu", "model": name, "threads": threads,
+            "model_path": path, "providers": ["CPUExecutionProvider"]}
 
 
 def _run_with_timeout(fn, timeout):
@@ -23495,7 +23486,7 @@ def _matting_infer(sess, arr):
 
 
 def _matting_session():
-    """RMBG-2.0 抠图推理会话（单例缓存）。模型未下载时返回 None，由接口层决定报 400。
+    """BiRefNet 抠图推理会话（单例缓存）。模型未下载时返回 None，由接口层决定报 400。
 
     首次建会话要几秒（CoreML 编译/加载模型），所以只允许在 to_thread 里调用；建会话加锁，
     建完的 InferenceSession.run 本身线程安全，可直接 2-3 张并发。"""
@@ -23531,8 +23522,21 @@ def _matting_session():
         return sess
 
 
+def _matting_mask_from_output(out):
+    """模型输出 → 0~1 alpha。BiRefNet 导出的是 logits（RMBG 已内置 sigmoid），按取值范围判断。"""
+    import numpy as np
+    arr = np.asarray(out, dtype=np.float32)
+    if arr.ndim == 4:
+        arr = arr[0, 0]
+    elif arr.ndim == 3:
+        arr = arr[0]
+    if float(arr.max()) > 1.5 or float(arr.min()) < -0.5:
+        arr = 1.0 / (1.0 + np.exp(-arr))
+    return np.clip(arr, 0.0, 1.0)
+
+
 def run_image_matting(src_path: str, out_path: str):
-    """本地 RMBG-2.0 抠图：读图 → 1024 推理 → mask 放大 → 原图引导修边 + 前景色去污染（server/matting_refine.py）→ 透明 PNG。"""
+    """本地 BiRefNet 抠图：读图 → 1024 推理 → mask 放大 → 原图引导修边 + 前景色去污染（server/matting_refine.py）→ 透明 PNG。"""
     import numpy as np
     import cv2
     from server import matting_refine as _mr
@@ -23548,7 +23552,7 @@ def run_image_matting(src_path: str, out_path: str):
     if sess is None:
         raise RuntimeError(_matting_unavailable_reason())
     out = _matting_infer(sess, arr)
-    mask = np.clip(out[0, 0].astype(np.float32), 0.0, 1.0)  # 此 ONNX 导出已内置 sigmoid
+    mask = _matting_mask_from_output(out)
     coarse = cv2.resize(mask, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
     rgba = _mr.mask_to_rgba(np.array(img), coarse)
     Image.fromarray(rgba, "RGBA").save(out_path)
@@ -23560,13 +23564,10 @@ def _matting_model_downloaded() -> bool:
 
 
 def _matting_download_spec():
-    """下载哪个变体：macOS 默认 fp16（只有它能在 CoreML 上跑，1024 输入 20.9s/张），
-    其它平台用原来的量化版（349MB，CPU 能跑）。老用户盘上已有量化版时 status 仍报已下载，
-    不会被迫重下；想换快的那份可手动删掉 models/rmbg_2.0.onnx 再点下载。"""
-    if _matting_prefer_coreml():
-        return {"variant": "fp16", "url": _MATTING_FP16_URL, "size": _MATTING_FP16_SIZE,
-                "sha256": _MATTING_FP16_SHA256, "path": _MATTING_FP16_PATH}
-    return {"variant": "quantized", "url": _MATTING_MODEL_URL, "size": _MATTING_MODEL_SIZE,
+    """下载 BiRefNet（MIT，1024 输入，约 928MB）：换掉非商用的 RMBG 后唯一的默认抠图模型。
+
+    CoreML 可用时同一份 fp32 模型也走 CoreML（卡死由会话超时兜底回落 CPU），不再分平台下两份。"""
+    return {"variant": "birefnet", "url": _MATTING_MODEL_URL, "size": _MATTING_MODEL_SIZE,
             "sha256": _MATTING_MODEL_SHA256, "path": _MATTING_MODEL_PATH}
 
 
@@ -23743,7 +23744,7 @@ async def matting_model_status():
 
 @app.post("/api/matting/model/download")
 async def matting_model_download():
-    """下载本地抠图模型（macOS 下 fp16 约 489MB，其它平台量化版约 349MB）。
+    """下载本地抠图模型（BiRefNet，约 928MB）。
     已在下载/已下载时直接返回；中断过的会接着下。"""
     task_id = "matting_model_download"
     task = _MODEL_DOWNLOAD_TASKS.get(task_id)
@@ -24200,7 +24201,7 @@ async def image_matting_analyze(payload: ImageMattingRequest):
 
 @app.post("/api/image/matting")
 async def image_matting(payload: ImageMattingRequest):
-    """图片抠图（透明 PNG）。mode=api（默认）：AI 分析主体 → 生图 API 绿幕 → 转透明；mode=local：本地 RMBG-2.0 推理。"""
+    """图片抠图（透明 PNG）。mode=api（默认）：AI 分析主体 → 生图 API 绿幕 → 转透明；mode=local：本地 BiRefNet 推理。"""
     raw_url = (payload.url or "").strip()
     if not raw_url:
         raise HTTPException(status_code=400, detail="缺少图片 URL")
@@ -24333,7 +24334,7 @@ def _region_has_object(img_bgr, mask_bin):
 
 
 def _local_subject_alpha(img_bgr):
-    """本地 RMBG-2.0 主体 alpha（0~255）。模型没下载或推理失败都返回 None，交给 GrabCut 兜底。"""
+    """本地 BiRefNet 主体 alpha（0~255）。模型没下载或推理失败都返回 None，交给 GrabCut 兜底。"""
     if not _matting_model_downloaded():
         return None
     try:
@@ -24348,7 +24349,7 @@ def _local_subject_alpha(img_bgr):
         arr = (arr - np.array([0.485, 0.456, 0.406], np.float32)) / np.array([0.229, 0.224, 0.225], np.float32)
         # 走统一的推理入口：CoreML 卡死时这里也会自动回落 CPU，不会把选区识别卡死
         out = _matting_infer(sess, arr.transpose(2, 0, 1)[None])
-        alpha = out[0, 0]
+        alpha = _matting_mask_from_output(out)
         h, w = img_bgr.shape[:2]
         alpha_img = Image.fromarray((alpha * 255).astype(np.uint8)).resize((w, h), Image.LANCZOS)
         return np.array(alpha_img)
