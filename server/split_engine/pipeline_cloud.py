@@ -44,8 +44,10 @@ MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_SENT_LONG_SIDE = 2560
 MAX_TEXTS = 12
 SUBJECT_RATIO = 0.12
-# 视觉模型一次看 3 张图最稳；8 张一起问容易返回空内容，一批失败只重试这一批
-OCR_BATCH = 3
+# 视觉模型一次看 2 张图最稳（推理模型多图容易把 token 全花在思考上返回空）
+OCR_BATCH = 2
+# 只有面积不超过画布 35% 的层才像文字块；整幅主体/背景一律不问
+OCR_MAX_AREA = 0.35
 # 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
 TEXT_GROUP_MAX_AREA = 0.12
 TEXT_GROUP_MAX_HEIGHT = 0.5
@@ -341,12 +343,12 @@ def _compose_rgba(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
 # ───────────────────────── OCR（文字层） ─────────────────────────
 OCR_SYSTEM = (
     "You are a typography analyzer for design layer extraction. Answer with one JSON object only, "
-    "no prose, no markdown."
+    "no prose, no markdown, no analysis."
 )
-OCR_REPLY = (
-    '{"items":[{"index":1,"text":"原文","fontSize":48,"fontWeight":700,"align":"left"},'
-    '{"index":2,"text":"","fontSize":0,"fontWeight":400,"align":"left"}]}'
-)
+# 只问「有没有字、字是什么」：字号/字重/对齐由像素估算（_text_style 本来就会兜底）。
+# 识别模型多是推理模型，字段越少、思考越短，才不会把 max_tokens 全花在推理上返回空。
+OCR_REPLY = '{"items":[{"index":1,"text":"原文\\n第二行"},{"index":2,"text":""}]}'
+OCR_KEYS = ("items", "layers", "results", "texts")
 
 
 def _crop_data_uri(layer: Layer) -> str:
@@ -410,8 +412,7 @@ def ocr_layers(
     instruction = (
         "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按白底合成）。"
         "逐个判断是不是可读文字：是 → text 填原文（保留换行用 \\n，没文字就填空串），"
-        "fontSize 用该元素里字形墨迹高度的像素值，fontWeight 取 400/500/600/700，align 取 left/center/right。"
-        "只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
+        "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
     )
     messages = [
         {"role": "system", "content": OCR_SYSTEM},
@@ -421,7 +422,14 @@ def ocr_layers(
         model, messages, bundle_id=bundle_id, max_tokens=VISION_MAX_TOKENS, gateway=gateway
     )
     parsed = _parse_json(content)
-    raw_items = parsed.get("items")
+    raw_items = None
+    for key in OCR_KEYS:
+        value = parsed.get(key)
+        if isinstance(value, list):
+            raw_items = value
+            break
+    if raw_items is None and isinstance(parsed.get("data"), list):
+        raw_items = parsed.get("data")
     if not isinstance(raw_items, list):
         return {}
     result: Dict[int, Dict[str, Any]] = {}
@@ -825,36 +833,59 @@ def _foreground_layers(ctx: Context, images: Images, failed: List[str]) -> List[
     return layers
 
 
+def _ocr_once(candidates: List[Layer], ctx: Context) -> Dict[int, Dict[str, Any]]:
+    return ocr_layers(
+        candidates,
+        model=ctx.vision_model,
+        bundle_id=ctx.bundle_id,
+        gateway=ctx.gateway if ctx.mode == "credits" else False,
+    )
+
+
+def _ocr_with_retry(candidates: List[Layer], ctx: Context) -> Optional[Dict[int, Dict[str, Any]]]:
+    """一批识别失败就重试一次；还失败就拆成单张再问（推理模型一次看多张常返回空）。"""
+    for _ in range(2):
+        try:
+            return _ocr_once(candidates, ctx)
+        except Exception:  # noqa: BLE001 - 重试 / 拆分后仍失败才算这批失败
+            time.sleep(0.4)
+    if len(candidates) <= 1:
+        return None
+    merged: Dict[int, Dict[str, Any]] = {}
+    for index, layer in enumerate(candidates):
+        got = None
+        for _ in range(2):
+            try:
+                got = _ocr_once([layer], ctx)
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(0.3)
+        if not got:
+            continue
+        item = got.get(0)
+        if isinstance(item, dict):
+            merged[index] = item
+    return merged
+
+
 def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     if not ctx.want_text or not layers:
         return
-    candidates = [layer for layer in layers if layer.kind == "image"][:8]
+    canvas_area = float(max(1, ctx.width * ctx.height))
+    # 只问「像文字层」的图：整幅主体/背景不可能是字，问它既贵又容易让模型返回空
+    candidates = [layer for layer in layers
+                  if layer.kind == "image" and float(layer.area) <= OCR_MAX_AREA * canvas_area][:8]
     if not candidates:
         return
-    # 一次塞 8 张图给视觉模型容易返回空内容（长图 + 多图时尤其明显）：
-    # 按 3 张一批问，某批失败就重试一次，别的批照常用 —— 一批坏了不该把整单文字全丢掉。
     info: Dict[int, Dict[str, Any]] = {}
     bad = 0
     for start in range(0, len(candidates), OCR_BATCH):
         batch = candidates[start:start + OCR_BATCH]
-        got = None
-        for attempt in range(2):
-            try:
-                got = ocr_layers(
-                    batch,
-                    model=ctx.vision_model,
-                    bundle_id=ctx.bundle_id,
-                    gateway=ctx.gateway if ctx.mode == "credits" else False,
-                )
-                break
-            except Exception as exc:  # noqa: BLE001 - OCR 失败不连坐主体层
-                if attempt:
-                    logger.warning("文字识别失败（第 %d 批）：%s", start // OCR_BATCH + 1, exc)
-                    ctx.warnings.append("文字识别没成功（%s），这批只保留图片层" % str(exc)[:100])
-                else:
-                    time.sleep(0.4)
+        got = _ocr_with_retry(batch, ctx)
         if got is None:
             bad += 1
+            logger.warning("文字识别失败（第 %d 批，%d 张）", start // OCR_BATCH + 1, len(batch))
+            ctx.warnings.append("文字识别没成功，这批只保留图片层")
             continue
         for rel, item in got.items():
             if isinstance(item, dict):

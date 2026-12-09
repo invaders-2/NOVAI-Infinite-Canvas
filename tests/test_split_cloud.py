@@ -690,6 +690,40 @@ def test_quote_own_key_available_with_apimart_and_model(monkeypatch, api_client)
     assert body["model"] == config.split_image_model()
 
 
+def test_ocr_retries_single_image_when_batch_returns_empty(monkeypatch):
+    """推理模型一次看多张图会返回空：一批失败后要拆成单张再问，别整单文字丢掉。"""
+    calls = []
+
+    def fake_ocr(candidates, **kwargs):
+        calls.append(len(candidates))
+        if len(candidates) > 1:
+            raise pipeline_cloud.cloud.SplitCloudError(502, "vision_empty", "识别服务返回了空内容")
+        return {0: {"index": 1, "text": "标题 %d" % len(calls)}}
+
+    monkeypatch.setattr(pipeline_cloud, "ocr_layers", fake_ocr)
+    monkeypatch.setattr(pipeline_cloud.time, "sleep", lambda *_: None)
+    from server.split_engine.layer_types import Layer
+
+    layers = []
+    for i in range(3):
+        image = Image.new("RGBA", (100, 40), (255, 255, 255, 255))
+        layers.append(Layer(name="L%d" % i, kind="image", role="subject", bbox=(0, 0, 100, 40),
+                            image=image, id="L%d" % i))
+    class _Loaded:
+        width = 1080
+        height = 1440
+
+    ctx = pipeline_cloud.Context(loaded=_Loaded(), plan=pipeline_cloud.plan_canvas(1080, 1440, "1K"),
+                                 work_rgb=None, width=1080, height=1440,
+                                 mode="credits", gateway=True, vision_model="m", want_text=True)
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, layers, failed)
+    texts = [layer.text for layer in layers if layer.kind == "text"]
+    assert texts, "拆成单张后要拿到文字"
+    assert failed == [], failed
+    assert calls[:2] == [2, 2], calls
+
+
 def test_quote_and_split_price_in_credits_mode(credits, api_client):
     credits.quote_credits = 42
     credits.quote_reserve = 58
