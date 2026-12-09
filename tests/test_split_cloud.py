@@ -514,6 +514,45 @@ def test_old_gateway_without_begin_falls_back_to_plain_calls(credits, workdir):
     assert any("拆解单" in text for text in result.warnings), result.warnings
 
 
+def test_text_group_merges_letters_into_one_layer():
+    """一张字层里每个字是独立连通区域：同高、排在一起 → 合成一层（LAIS 不该拆成 4 层）。"""
+    shape = (1152, 864)
+    letters = []
+    for x, w in ((68, 180), (300, 294), (656, 62), (783, 207)):
+        mask = np.zeros(shape, dtype=bool)
+        mask[26:270, x:x + w] = True
+        letters.append(mask)
+    merged = pipeline_cloud._text_group_mask(letters, shape)
+    assert merged is not None, "同排的四个字应该合成一层"
+    assert int(merged.sum()) == sum(int(m.sum()) for m in letters)
+
+
+def test_text_group_keeps_two_subjects_apart():
+    """两个主体各占一大块：面积远超文字组上限，不能被合成一层。"""
+    shape = (1152, 864)
+    a = np.zeros(shape, dtype=bool)
+    a[265:1152, 46:454] = True
+    b = np.zeros(shape, dtype=bool)
+    b[271:1152, 358:864] = True
+    assert pipeline_cloud._text_group_mask([a, b], shape) is None
+
+
+def test_text_group_rejects_mixed_heights_and_tall_stack():
+    """高矮差太多、或者竖着摊满半张图：不是一行文字，保持分开。"""
+    shape = (1152, 864)
+    big = np.zeros(shape, dtype=bool)
+    big[26:270, 68:248] = True
+    small = np.zeros(shape, dtype=bool)
+    small[60:90, 300:330] = True
+    assert pipeline_cloud._text_group_mask([big, small], shape) is None
+    top = np.zeros(shape, dtype=bool)
+    top[0:200, 100:300] = True
+    bottom = np.zeros(shape, dtype=bool)
+    bottom[900:1100, 100:300] = True
+    assert pipeline_cloud._text_group_mask([top, bottom], shape) is None
+    assert pipeline_cloud._text_group_mask([big], shape) is None, "只有一块就不用合"
+
+
 # ───────────────────────── 6. 刷新后 resume ─────────────────────────
 def _start_pending_job(upstream, workdir, job_id):
     """模拟「上一个进程已经提交任务、任务号已落盘」的状态，返回 job。"""

@@ -44,6 +44,14 @@ MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_SENT_LONG_SIDE = 2560
 MAX_TEXTS = 12
 SUBJECT_RATIO = 0.12
+# 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
+TEXT_GROUP_MAX_AREA = 0.12
+TEXT_GROUP_MAX_HEIGHT = 0.5
+TEXT_GROUP_MIN_SCALE = 0.25
+TEXT_GROUP_MAX_BAND = 0.5
+# 细小字组（英文小字/笔画细）：面积与高度都小、块数多 → 不精修，整组落一层
+SMALL_GROUP_MAX_AREA = 0.02
+SMALL_GROUP_MAX_HEIGHT = 0.12
 PNG_KEEP_BYTES = 8 * 1024 * 1024
 UPSTREAM_DIR = "upstream"
 SOURCE_FILE = "source.png"
@@ -238,6 +246,59 @@ def split_components(alpha: np.ndarray, small_ratio: float = 0.0) -> List[np.nda
     masks = [np.isin(labels, group) for group in groups]
     masks.sort(key=lambda mask: int(mask.sum()), reverse=True)
     return masks
+
+
+def _is_small_group(solid: np.ndarray, shape: Tuple[int, int]) -> bool:
+    """细小字组：面积小、高度矮、由多个连通小块组成（英文小字/笔画细的字层）。
+
+    精修里的去碎点会把这类整组删干净，所以它们直接按原始 alpha 落一层，OCR 再判断是不是文字。
+    """
+    if not solid.any():
+        return False
+    area = float(solid.mean())
+    if not (0.0 < area <= SMALL_GROUP_MAX_AREA):
+        return False
+    box = bbox_of(solid)
+    if box is None or box[3] > SMALL_GROUP_MAX_HEIGHT * shape[0]:
+        return False
+    labels, count = ndimage.label(solid, np.ones((3, 3), dtype=bool))
+    return count >= 3
+
+
+def _text_group_mask(masks: List[np.ndarray],
+                      shape: Tuple[int, int]) -> Optional[np.ndarray]:
+    """一整组文字不该按连通区域拆开：小、同高、排在一起的多块 → 合成一层。
+
+    原生分层里「每组文字各输出一张透明 PNG」，但一张字层里每个字是独立连通区域；
+    按区域拆会得到一个字母一层（LAIS 变 4 层，还挤掉后面的层）。这里只看形状：
+    每块面积小、字高接近、整体占的高度不超过画布一半，就当同一组文字处理。
+    """
+    if len(masks) < 2:
+        return None
+    total = float(shape[0] * shape[1])
+    areas = [int(mask.sum()) for mask in masks]
+    if not areas or max(areas) > TEXT_GROUP_MAX_AREA * total:
+        return None
+    boxes = [bbox_of(mask) for mask in masks]
+    if any(box is None for box in boxes):
+        return None
+    heights = [box[3] for box in boxes if box]
+    if not heights:
+        return None
+    tallest = max(heights)
+    shortest = min(heights)
+    if tallest > TEXT_GROUP_MAX_HEIGHT * shape[0]:
+        return None
+    if shortest < tallest * TEXT_GROUP_MIN_SCALE:
+        return None
+    top = min(box[1] for box in boxes if box)
+    bottom = max(box[1] + box[3] for box in boxes if box)
+    if (bottom - top) > TEXT_GROUP_MAX_BAND * shape[0]:
+        return None
+    merged = np.zeros(shape, dtype=bool)
+    for mask in masks:
+        merged |= mask
+    return merged
 
 
 def bbox_of(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
@@ -728,12 +789,27 @@ def _foreground_layers(ctx: Context, images: Images, failed: List[str]) -> List[
         alpha = crop_back_alpha(image, ctx.plan, ctx.width, ctx.height)
         if float(alpha.max() or 0.0) < 0.02:
             continue
+        # 先拿原始 alpha 判断是不是一整组文字：精修里的去碎点会把小字整组删掉，
+        # 所以文字组不精修、直接整组落一层（OCR 之后再决定它是不是文字层）。
+        raw_masks = split_components(alpha)
+        grouped = _text_group_mask(raw_masks, alpha.shape)
+        if grouped is None:
+            solid = alpha > 0.5
+            if _is_small_group(solid, alpha.shape):
+                grouped = solid
+        if grouped is not None:
+            group_alpha = np.where(grouped, alpha, 0.0).astype(np.float32)
+            layer = _copy_group_layer(_compose_rgba(ctx.work_rgb, group_alpha), grouped,
+                                      group_alpha, ctx.origin)
+            if layer is not None:
+                layer.role = semantics.ROLE_PROP
+                layers.append(layer)
+            continue
         refined = _refine_alpha(ctx.work_rgb, alpha)
         if not (refined > 0.5).any():
             continue
         rgba = _compose_rgba(ctx.work_rgb, refined)
-        masks = split_components(refined)
-        for mask in masks:
+        for mask in split_components(refined):
             layer = _copy_group_layer(rgba, mask, refined, ctx.origin)
             if layer is None:
                 continue
