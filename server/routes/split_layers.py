@@ -5,17 +5,18 @@
 - POST /api/canvas/split
 - GET  /api/canvas/split/files/{job_id}/{file_name}
 - GET  /api/canvas/split/health
+- GET  /api/canvas/split/fonts
 
-引擎在 server/split_engine/（由 split-layers/backend/engine 迁入，heuristic 全程离线），
-任务数据写 {NOVAI_DATA_DIR}/split_jobs/<jobId>/；图层 URL 是绝对地址、同源；
-不返回 credits（前端不展示积分）。
+流程在 server/split_engine/pipeline.py：分割主体 → 提取文字 → 补全背景，三步失败不连坐。
+输入支持 image（dataURL）/ assetRef（本机素材地址）/ path（同机素材文件）；
+返回 bbox 是原图整数像素，png 只裁到 bbox 大小、原图分辨率；不返回 credits（前端不展示积分）。
 """
 from __future__ import annotations
 
-import functools
 import logging
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Request
@@ -35,50 +36,55 @@ class SplitSelection(BaseModel):
 
 class SplitRequest(BaseModel):
     image: Optional[str] = None
+    # 画布素材地址（/assets/...、/output/... 或同源绝对地址）与同机素材路径
+    assetRef: Optional[str] = None
+    path: Optional[str] = None
     mode: Optional[str] = None
     prompt: Optional[str] = None
     selection: Optional[SplitSelection] = None
     maxLayers: Optional[int] = None
+    # 高清补全：local / cloud / auto（默认 auto：洞面积 > 15% 才走云端）
+    fill: Optional[str] = None
+    cloudFill: Optional[bool] = None
+    text: Optional[bool] = None
 
 
-@functools.lru_cache(maxsize=1)
-def _engine_modules() -> Dict[str, Any]:
+_MAIN_ROOTS_READY = {"done": False}
+
+
+def _register_main_roots() -> None:
+    """把主后端真实的 assets/output 目录告诉 split_engine（它的 data_root 可能不是主数据根）。"""
+    if _MAIN_ROOTS_READY["done"]:
+        return
+    _MAIN_ROOTS_READY["done"] = True
+    try:
+        from server.split_engine import image_io
+
+        roots = []
+        try:
+            import main as _main
+
+            roots.extend([Path(_main.ASSETS_DIR), Path(_main.OUTPUT_DIR)])
+        except Exception:  # noqa: BLE001 - 单独跑引擎时没有 main
+            pass
+        image_io.register_roots(roots)
+    except Exception:  # noqa: BLE001
+        logger.warning("注册素材目录失败", exc_info=True)
+
+
+def _modules() -> Dict[str, Any]:
     """延迟加载：numpy/scipy/Pillow 缺失时不影响 NOVAI 主服务启动。"""
-    from server.split_engine import (
-        config,
-        errors,
-        export,
-        heuristic,
-        image_io,
-        ocr,
-        store,
-        vision,
-    )
+    from server.split_engine import cloud, config, errors, export, image_io, pipeline, store
 
     return {
+        "cloud": cloud,
         "config": config,
         "errors": errors,
         "export": export,
-        "heuristic": heuristic,
         "image_io": image_io,
-        "ocr": ocr,
+        "pipeline": pipeline,
         "store": store,
-        "vision": vision,
     }
-
-
-@functools.lru_cache(maxsize=1)
-def _store_module():
-    from server.split_engine import store
-
-    return store
-
-
-@functools.lru_cache(maxsize=1)
-def _health_modules():
-    from server.split_engine import config, ocr
-
-    return config, ocr
 
 
 def _error(code: str, message: str, status: int) -> JSONResponse:
@@ -100,51 +106,6 @@ def _clamp_selection(selection: SplitSelection, width: int, height: int) -> Dict
     return {"x": int(round(x)), "y": int(round(y)), "w": int(round(w)), "h": int(round(h))}
 
 
-def _default_style() -> Dict[str, Any]:
-    return {
-        "color": "#FFFFFF",
-        "strokeColor": None,
-        "strokeWidth": 0,
-        "fontFamily": "Inter",
-        "fontWeight": 400,
-        "fontSize": 32,
-        "letterSpacing": 0,
-        "lineHeight": 1.1,
-        "align": "center",
-        "opacity": 1,
-    }
-
-
-def _run_engine(
-    engine: Dict[str, Any],
-    loaded,
-    mode: str,
-    prompt: str,
-    selection: Optional[Dict[str, int]],
-    max_layers: int,
-) -> tuple:
-    config = engine["config"]
-    warnings = list(loaded.warnings)
-    configured = config.effective_engine()
-    if config.engine_mode() == "vision" and not config.vision_ready():
-        warnings.append("SPLIT_ENGINE=vision 但未配置 vision 环境变量，已使用启发式引擎")
-
-    if configured == "vision":
-        try:
-            drafts, vision_warnings, engine_used = engine["vision"].split(
-                loaded, mode, prompt, selection, max_layers
-            )
-            return drafts, warnings + vision_warnings, engine_used
-        except Exception as exc:  # noqa: BLE001 - 任何失败都回退启发式
-            logger.warning("vision 引擎失败，回退启发式: %s", exc)
-            warnings.append("vision 引擎不可用（%s），已回退启发式引擎" % exc)
-
-    drafts, split_warnings, engine_used = engine["heuristic"].split(
-        loaded, mode, prompt, selection, max_layers, engine["ocr"].is_available()
-    )
-    return drafts, warnings + split_warnings, engine_used
-
-
 def _dedupe(items: List[str]) -> List[str]:
     seen = set()
     result: List[str] = []
@@ -155,18 +116,46 @@ def _dedupe(items: List[str]) -> List[str]:
     return result
 
 
+def _fill_mode(payload: SplitRequest) -> tuple:
+    """返回 (allow_cloud_auto, force_cloud)；fill 参数兼容 local/cloud/auto。"""
+    raw = str(payload.fill or "auto").strip().lower()
+    if raw not in ("local", "cloud", "auto"):
+        raw = "auto"
+    forced = bool(payload.cloudFill) or raw == "cloud"
+    return raw != "local", forced
+
+
 @router.get("/split/health")
 def split_health():
     try:
-        config, ocr = _health_modules()
+        from server.split_engine import cloud, config, matting, ocr
+
+        from server.split_engine import inpaint as inpaint_engine
     except Exception as exc:  # noqa: BLE001
         logger.exception("拆分引擎加载失败")
         return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    try:
+        manual = matting._manual_entry()
+        variant = "manual" if manual else config.matting_variant()
+        base_file = matting._find_file(matting.VARIANTS["base"]["file"])
+        hr_file = matting._find_file(matting.VARIANTS["hr"]["file"])
+        matting_ready = bool(base_file or hr_file or (manual and manual.get("path")))
+        inpaint_ready = bool(inpaint_engine._model_path()[0])
+    except Exception:  # noqa: BLE001 - 状态接口不能因为探测失败而 500
+        logger.warning("拆分引擎状态探测失败", exc_info=True)
+        variant, matting_ready, inpaint_ready = "unknown", False, False
     return {
         "ok": True,
         "engine": config.effective_engine(),
         "tesseract": ocr.is_available(),
         "vision": config.vision_ready(),
+        "cloud": {
+            "credits": cloud.credits_ready(),
+            "selfKey": cloud.self_key_vision_ready(),
+            "cloudFill": cloud.self_key_fill_ready(),
+        },
+        "matting": {"variant": variant, "ready": matting_ready},
+        "inpaint": {"ready": inpaint_ready},
     }
 
 
@@ -189,14 +178,14 @@ def split_fonts():
 def split_layers(payload: SplitRequest, request: Request):
     started = time.perf_counter()
     try:
-        engine = _engine_modules()
+        modules = _modules()
     except Exception as exc:  # noqa: BLE001
         logger.exception("拆分引擎加载失败")
         return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
 
-    split_error = engine["errors"].SplitError
-    if not payload.image or not payload.image.strip():
-        return _error("INVALID_ARGS", "缺少 image 字段（dataURL 或纯 base64）", 400)
+    split_error = modules["errors"].SplitError
+    if not any(str(value or "").strip() for value in (payload.image, payload.assetRef, payload.path)):
+        return _error("INVALID_ARGS", "缺少 image / assetRef / path（至少给一个）", 400)
 
     mode = (payload.mode or "auto").strip().lower()
     if mode not in {"auto", "custom"}:
@@ -209,10 +198,23 @@ def split_layers(payload: SplitRequest, request: Request):
     if mode == "custom" and not prompt and payload.selection is None:
         return _error("INVALID_ARGS", "custom 模式需要 prompt 或 selection 至少一个", 400)
 
+    max_available = 16 if mode == "auto" else 24
+    requested = payload.maxLayers
+    if requested is not None and (not isinstance(requested, int) or isinstance(requested, bool)):
+        return _error("INVALID_ARGS", "maxLayers 必须是整数", 400)
+    max_layers = min(max_available, max(2, int(requested or max_available)))
+    allow_cloud, force_cloud = _fill_mode(payload)
+
     try:
-        store = engine["store"]
+        store = modules["store"]
         store.prune()
-        loaded = engine["image_io"].load_image(payload.image)
+        _register_main_roots()
+        loaded = modules["image_io"].load_source(
+            image=payload.image,
+            asset_ref=payload.assetRef,
+            path=payload.path,
+            request_host=request.url.hostname or "",
+        )
 
         selection = None
         if payload.selection is not None:
@@ -220,16 +222,17 @@ def split_layers(payload: SplitRequest, request: Request):
                 return _error("INVALID_ARGS", "selection 的 w/h 必须大于 0", 400)
             selection = _clamp_selection(payload.selection, loaded.width, loaded.height)
 
-        max_available = 16 if mode == "auto" else 24
-        requested = payload.maxLayers
-        if requested is not None and (not isinstance(requested, int) or isinstance(requested, bool)):
-            return _error("INVALID_ARGS", "maxLayers 必须是整数", 400)
-        max_layers = min(max_available, max(2, int(requested or max_available)))
-
-        drafts, warnings, engine_used = _run_engine(
-            engine, loaded, mode, prompt, selection, max_layers
+        result = modules["pipeline"].run(
+            loaded,
+            mode=mode,
+            prompt=prompt,
+            selection=selection,
+            max_layers=max_layers,
+            want_text=payload.text if payload.text is not None else True,
+            force_cloud_fill=force_cloud,
+            allow_cloud=allow_cloud,
         )
-        if not drafts:
+        if not result.layers:
             return _error("ENGINE_FAILED", "引擎未生成任何图层", 500)
 
         job_id, job_dir = store.new_job()
@@ -237,18 +240,18 @@ def split_layers(payload: SplitRequest, request: Request):
         files_base = "%s/api/canvas/split/files/%s" % (base, job_id)
         layers: List[Dict[str, Any]] = []
         meta_layers: List[Dict[str, Any]] = []
-        for index, draft in enumerate(drafts, start=1):
-            layer_id = "L%d" % index
-            saved = engine["export"].save_layer(
-                job_dir, layer_id, draft.png, draft.bbox, loaded.width, loaded.height
+        for draft in result.layers:
+            layer_id = draft.id or "L%d" % (len(layers) + 1)
+            saved = modules["export"].save_layer(
+                job_dir, layer_id, draft.image, draft.bbox, result.width, result.height
             )
-            bbox = engine["export"].clamp_bbox(draft.bbox, loaded.width, loaded.height)
+            bbox = modules["export"].clamp_bbox(draft.bbox, result.width, result.height)
             layer: Dict[str, Any] = {
                 "id": layer_id,
                 "name": draft.name,
                 "type": draft.kind,
                 "role": draft.role,
-                "z": (index - 1) * 100,
+                "z": int(draft.z),
                 "bbox": {"x": bbox[0], "y": bbox[1], "w": bbox[2], "h": bbox[3]},
                 "png": "%s/%s" % (files_base, saved["png"]),
                 "thumb": "%s/%s" % (files_base, saved["thumb"]),
@@ -256,10 +259,8 @@ def split_layers(payload: SplitRequest, request: Request):
             }
             if draft.kind == "text":
                 layer["text"] = draft.text or ""
-                layer["style"] = draft.style or _default_style()
-                layer["confidence"] = (
-                    draft.confidence if draft.confidence is not None else 0.8
-                )
+                layer["style"] = draft.style or {}
+                layer["confidence"] = draft.confidence if draft.confidence is not None else 0.8
             layers.append(layer)
 
             meta_layer = {
@@ -286,18 +287,27 @@ def split_layers(payload: SplitRequest, request: Request):
         return _error("ENGINE_FAILED", "拆分引擎内部错误：%s" % exc, 500)
 
     duration_ms = int(round((time.perf_counter() - started) * 1000))
-    warnings = _dedupe(warnings)
-
+    warnings = _dedupe(result.warnings)
     response = {
         "ok": True,
         "jobId": job_id,
         "mode": mode,
-        "engine": engine_used,
-        "width": loaded.width,
-        "height": loaded.height,
+        "engine": result.engine,
+        "width": result.width,
+        "height": result.height,
         "durationMs": duration_ms,
         "layers": layers,
         "warnings": warnings,
+        # 追加字段（不破坏旧前端）：源图哈希 + 尺寸、补全方式、各步耗时
+        "source": {
+            "sha256": result.source_sha256,
+            "width": result.width,
+            "height": result.height,
+            "bytes": int(loaded.source_bytes or 0),
+        },
+        "fill": result.fill,
+        "cloudBundle": bool(result.cloud_bundle),
+        "timings": result.timings,
     }
     try:
         store.write_meta(
@@ -306,19 +316,24 @@ def split_layers(payload: SplitRequest, request: Request):
                 "ok": True,
                 "jobId": job_id,
                 "mode": mode,
-                "engine": engine_used,
-                "width": loaded.width,
-                "height": loaded.height,
+                "engine": result.engine,
+                "width": result.width,
+                "height": result.height,
                 "durationMs": duration_ms,
                 "layerCount": len(layers),
                 "textLayerCount": sum(1 for layer in layers if layer["type"] == "text"),
                 "warnings": warnings,
                 "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "source": response["source"],
+                "fill": result.fill,
+                "cloudBundle": bool(result.cloud_bundle),
+                "timings": result.timings,
                 "request": {
                     "mode": mode,
                     "prompt": prompt,
                     "selection": selection,
                     "maxLayers": max_layers,
+                    "fill": payload.fill or "auto",
                 },
                 "layers": meta_layers,
             },
@@ -327,12 +342,13 @@ def split_layers(payload: SplitRequest, request: Request):
         logger.warning("写入任务元信息失败 job=%s", job_id)
 
     logger.info(
-        "split job=%s mode=%s engine=%s layers=%d text=%d duration=%dms",
+        "split job=%s mode=%s engine=%s layers=%d text=%d fill=%s duration=%dms",
         job_id,
         mode,
-        engine_used,
+        result.engine,
         len(layers),
         sum(1 for layer in layers if layer["type"] == "text"),
+        result.fill,
         duration_ms,
     )
     return response
@@ -341,7 +357,7 @@ def split_layers(payload: SplitRequest, request: Request):
 @router.get("/split/files/{job_id}/{file_name}")
 def split_layer_file(job_id: str, file_name: str):
     try:
-        store = _store_module()
+        store = _modules()["store"]
     except Exception as exc:  # noqa: BLE001
         logger.exception("拆分任务存储加载失败")
         return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
