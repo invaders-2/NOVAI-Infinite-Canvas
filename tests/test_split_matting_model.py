@@ -40,17 +40,17 @@ def _loaded():
 def test_variant_order_prefers_hr_then_base(clean_state):
     clean_state.setattr(matting, "_find_file",
                         lambda name: "/tmp/%s" % name)
-    clean_state.setattr(config, "matting_variant", lambda: "auto")
+    clean_state.setattr(matting, "_variant", lambda: "auto")
     assert [item["name"] for item in matting._variant_order()] == ["hr", "base"]
 
-    clean_state.setattr(config, "matting_variant", lambda: "hr-matting")
+    clean_state.setattr(matting, "_variant", lambda: "hr-matting")
     assert [item["name"] for item in matting._variant_order()] == ["hr-matting", "base"]
 
 
 def test_hr_timeout_disables_hr_for_this_process(clean_state):
     clean_state.setattr(matting, "_find_file", lambda name: "/tmp/%s" % name)
-    clean_state.setattr(config, "matting_variant", lambda: "auto")
-    clean_state.setattr(config, "matting_hr_timeout", lambda: 0.05)
+    clean_state.setattr(matting, "_variant", lambda: "auto")
+    clean_state.setattr(matting, "_hr_timeout", lambda: 0.05)
     clean_state.setattr(matting, "_session", lambda entry: (object(), ""))
     sizes = []
 
@@ -108,7 +108,7 @@ def test_manual_model_override_only_for_benchmarks(clean_state, tmp_path):
 
 def test_missing_model_reports_readable_reason(clean_state):
     clean_state.setattr(matting, "_find_file", lambda name: None)
-    clean_state.setattr(config, "matting_variant", lambda: "auto")
+    clean_state.setattr(matting, "_variant", lambda: "auto")
     alpha, reason = matting.segment(_loaded())
     assert alpha is None
     assert "抠图模型未下载" in reason
@@ -133,7 +133,7 @@ def test_alpha_coverage_and_degenerate_bounds():
 
 def test_segment_marks_degenerate_alpha(clean_state):
     clean_state.setattr(matting, "_find_file", lambda name: "/tmp/%s" % name)
-    clean_state.setattr(config, "matting_variant", lambda: "base")
+    clean_state.setattr(matting, "_variant", lambda: "base")
     clean_state.setattr(matting, "_session", lambda entry: (object(), ""))
     clean_state.setattr(matting, "_run", lambda *args, **kwargs: np.ones((32, 32), np.float32))
     alpha, reason = matting.segment(_loaded())

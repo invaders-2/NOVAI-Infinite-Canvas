@@ -5,7 +5,7 @@ from __future__ import annotations
 为什么换模型（2026-12-09）：RMBG-2.0 是 CC BY-NC 4.0 非商用许可，商业版不能用；BiRefNet
 （ZhengPeng7/BiRefNet）是 MIT，官方权重有公开 ONNX 导出。
 
-变体与回退（config.matting_variant）：
+变体与回退（_variant，仅 SPLIT_ENGINE=local 的本地路径用）：
 - auto（默认）：BiRefNet_HR（2048 输入）优先；模型文件缺失 / 加载失败 / 内存不足 / 单张超时
   就退回 BiRefNet（1024），并且「本进程后续直接用 1024」——不能每张都再等一次 60 秒；
 - hr / base：只允许该变体（失败再退 1024，除非 SPLIT_MATTING_MODEL 显式指定文件）；
@@ -35,7 +35,30 @@ VARIANTS = {
                    "label": "BiRefNet_HR-matting（2048）"},
 }
 MANUAL_VARIANT = "manual"
+# 本地抠图变体 / HR 超时只属于本地实现（商业路径默认云端分层，不再有这些默认配置）
+VARIANT_ENV = "SPLIT_MATTING_VARIANT"
+VARIANTS_ALLOWED = ("auto", "hr", "base", "hr-matting")
+HR_TIMEOUT_ENV = "SPLIT_MATTING_HR_TIMEOUT"
+DEFAULT_HR_TIMEOUT = 60.0
 _INFER_SIZE_ENV = "SPLIT_MATTING_INFER_SIZE"
+
+
+def _variant() -> str:
+    """BiRefNet 变体：auto=HR 优先、测速/加载失败自动退 1024；hr-matting 需显式开启。"""
+    value = (os.environ.get(VARIANT_ENV) or "auto").strip().lower()
+    return value if value in VARIANTS_ALLOWED else "auto"
+
+
+def _hr_timeout() -> float:
+    """HR（2048）单张推理上限；超时后本进程后续直接用 1024，不再每张都等。"""
+    raw = (os.environ.get(HR_TIMEOUT_ENV) or "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_HR_TIMEOUT
+    return value if 5.0 <= value <= 600.0 else DEFAULT_HR_TIMEOUT
+
+
 _MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
 _STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 _PROVIDER_PREFERENCE = ("CoreMLExecutionProvider", "DmlExecutionProvider")
@@ -105,7 +128,7 @@ def _variant_order() -> list:
     manual = _manual_entry()
     if manual is not None:
         return [manual]
-    mode = config.matting_variant()
+    mode = _variant()
     if mode in ("auto", "hr") and not _HR_DISABLED["flag"]:
         order.append("hr")
     if mode == "hr-matting":
@@ -271,7 +294,7 @@ def _infer_variant(entry, work) -> tuple:
     label = entry["label"]
     if entry["name"] == "hr" or entry["size"] > 1024:
         alpha, error = _run_with_timeout(
-            lambda: _run(session, work, entry["size"]), config.matting_hr_timeout()
+            lambda: _run(session, work, entry["size"]), _hr_timeout()
         )
         if alpha is None:
             _HR_DISABLED["flag"] = True

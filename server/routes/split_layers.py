@@ -2,19 +2,24 @@
 # -*- coding: utf-8 -*-
 """split_layers.py —— 智能画布「拆分图层」后端接口（beat 接入）。
 
-- POST /api/canvas/split
-- GET  /api/canvas/split/files/{job_id}/{file_name}
-- GET  /api/canvas/split/health
-- GET  /api/canvas/split/fonts
+- POST /api/canvas/split                开拆（云端默认；SPLIT_ENGINE=local 才是旧本地实现）
+- GET  /api/canvas/split/quote          报价：可用性 + 模式 + 预计积分 + 档位 + 层数上限
+- GET  /api/canvas/split/status/{jobId} 任务状态 / 刷新后接着等（按落盘 task id resume）
+- POST /api/canvas/split/cancel         用户停止：立刻取消上游任务（一个/三个都取消）
+- GET  /api/canvas/split/files/{job}/{f} 图层 PNG
+- GET  /api/canvas/split/health         引擎状态
+- GET  /api/canvas/split/fonts          本机字体索引（文字层换字体用）
 
-流程在 server/split_engine/pipeline.py：分割主体 → 提取文字 → 补全背景，三步失败不连坐。
-输入支持 image（dataURL）/ assetRef（本机素材地址）/ path（同机素材文件）；
-返回 bbox 是原图整数像素，png 只裁到 bbox 大小、原图分辨率；不返回 credits（前端不展示积分）。
+流程在 server/split_engine/pipeline_cloud.py（云端）与 pipeline.py（本地）：
+预处理补边 → 提交原生分层任务 → 轮询（可取消/可恢复）→ 结果落盘转存 → 裁回原图 →
+模型 alpha 当遮罩用原图像素出层 → 连通区域拆层 → 文字层 OCR。
+返回 bbox 是原图整数像素，png 只裁到 bbox 大小、原图分辨率。
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 import time
 from datetime import datetime
@@ -29,6 +34,10 @@ from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/api/canvas", tags=["split-layers"])
 logger = logging.getLogger("novai.split")
+
+# GET status 最多等这么久（长轮询）：够覆盖大多数收尾，又不至于把代理挂死
+STATUS_WAIT_SECONDS = 20.0
+MAX_STEPS = 12
 
 
 class SplitSelection(BaseModel):
@@ -47,10 +56,16 @@ class SplitRequest(BaseModel):
     prompt: Optional[str] = None
     selection: Optional[SplitSelection] = None
     maxLayers: Optional[int] = None
-    # 高清补全：local / cloud / auto（默认 auto：洞面积 > 15% 才走云端）
+    # 高清补全：local / cloud / auto（旧本地流水线用；云端分层恒为模型补背景）
     fill: Optional[str] = None
     cloudFill: Optional[bool] = None
     text: Optional[bool] = None
+    # 只重试部分步骤（云端：按角色过滤，前端「部分失败重试」用）
+    steps: Optional[List[str]] = None
+
+
+class SplitCancelRequest(BaseModel):
+    jobId: str = ""
 
 
 _MAIN_ROOTS_READY = {"done": False}
@@ -77,16 +92,20 @@ def _register_main_roots() -> None:
 
 
 def _modules() -> Dict[str, Any]:
-    """延迟加载：numpy/scipy/Pillow 缺失时不影响 NOVAI 主服务启动。"""
-    from server.split_engine import cloud, config, errors, export, image_io, pipeline, store
+    """延迟加载轻量模块：numpy/scipy/Pillow 缺失时不影响 NOVAI 主服务启动。
+
+    本地实现（抠图/OCR/补全）只在 engine.run 里按 SPLIT_ENGINE=local 才 import。"""
+    from server.split_engine import cloud, config, engine, errors, export, image_io, jobs, providers, store
 
     return {
         "cloud": cloud,
         "config": config,
+        "engine": engine,
         "errors": errors,
         "export": export,
         "image_io": image_io,
-        "pipeline": pipeline,
+        "jobs": jobs,
+        "providers": providers,
         "store": store,
     }
 
@@ -101,6 +120,10 @@ def _error(code: str, message: str, status: int) -> JSONResponse:
 
 def _base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
+
+
+def _files_base(request_base: str, job_id: str) -> str:
+    return "%s/api/canvas/split/files/%s" % (request_base, job_id)
 
 
 def _clamp_selection(selection: SplitSelection, width: int, height: int) -> Dict[str, int]:
@@ -122,7 +145,7 @@ def _dedupe(items: List[str]) -> List[str]:
 
 
 def _fill_mode(payload: SplitRequest) -> tuple:
-    """返回 (allow_cloud_auto, force_cloud)；fill 参数兼容 local/cloud/auto。"""
+    """返回 (allow_cloud_auto, force_cloud)；fill 参数兼容 local/cloud/auto（本地流水线用）。"""
     raw = str(payload.fill or "auto").strip().lower()
     if raw not in ("local", "cloud", "auto"):
         raw = "auto"
@@ -130,59 +153,256 @@ def _fill_mode(payload: SplitRequest) -> tuple:
     return raw != "local", forced
 
 
-@router.get("/split/health")
-def split_health():
+def _parse_selection(raw: str) -> Optional[SplitSelection]:
+    """报价/查询参数里的 selection 是 "x,y,w,h"（前端契约）。"""
+    parts = [part for part in str(raw or "").split(",") if part.strip()]
+    if len(parts) != 4:
+        return None
     try:
-        from server.split_engine import cloud, config, matting, ocr
+        x, y, w, h = (float(part) for part in parts)
+    except ValueError:
+        return None
+    return SplitSelection(x=x, y=y, w=w, h=h)
 
-        from server.split_engine import inpaint as inpaint_engine
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("拆分引擎加载失败")
-        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+
+def _clean_steps(steps: Optional[List[str]]) -> Optional[List[str]]:
+    if not steps:
+        return None
+    cleaned: List[str] = []
+    for item in steps[:MAX_STEPS]:
+        value = str(item or "").strip().lower()[:32]
+        if value and value not in cleaned:
+            cleaned.append(value)
+    return cleaned or None
+
+
+# ───────────────────────── 落盘 / 响应 ─────────────────────────
+def _main_module():
+    """只为复用现有 asset 导入：主后端在本进程里才用（单独跑引擎/测试时不 import main）。"""
+    module = sys.modules.get("main")
+    return module if module is not None else None
+
+
+def _import_layer_assets(job_id: str, job_dir: Path, layers: List[Dict[str, Any]],
+                         meta_layers: List[Dict[str, Any]]) -> None:
+    """结果 PNG 立刻转存本地素材库：任务目录 24h 会被清理，素材库不会。"""
+    module = _main_module()
+    store_bytes = getattr(module, "store_uploaded_bytes", None) if module is not None else None
+    if not callable(store_bytes):
+        return
+    for layer, meta_layer in zip(layers, meta_layers):
+        try:
+            raw = (job_dir / meta_layer["pngFile"]).read_bytes()
+            url = store_bytes(
+                raw,
+                "%s-%s.png" % (job_id, meta_layer["id"]),
+                "output",
+                "%s-%s" % (job_id, meta_layer.get("name") or meta_layer["id"]),
+            )
+        except Exception:  # noqa: BLE001 - 转存失败不影响拆分结果
+            logger.info("图层转存素材库失败 job=%s layer=%s", job_id, meta_layer.get("id"), exc_info=True)
+            continue
+        if url:
+            layer["assetUrl"] = url
+            meta_layer["assetUrl"] = url
+
+
+def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
+                 request_base: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    export = modules["export"]
+    files_base = _files_base(request_base, job_id)
+    layers: List[Dict[str, Any]] = []
+    meta_layers: List[Dict[str, Any]] = []
+    for draft in result.layers:
+        layer_id = draft.id or "L%d" % (len(layers) + 1)
+        saved = export.save_layer(job_dir, layer_id, draft.image, draft.bbox, result.width, result.height)
+        bbox = export.clamp_bbox(draft.bbox, result.width, result.height)
+        layer: Dict[str, Any] = {
+            "id": layer_id,
+            "name": draft.name,
+            "type": draft.kind,
+            "role": draft.role,
+            "z": int(draft.z),
+            "bbox": {"x": bbox[0], "y": bbox[1], "w": bbox[2], "h": bbox[3]},
+            "png": "%s/%s" % (files_base, saved["png"]),
+            "thumb": "%s/%s" % (files_base, saved["thumb"]),
+            "visible": True,
+        }
+        if draft.kind == "text":
+            layer["text"] = draft.text or ""
+            layer["style"] = draft.style or {}
+            layer["confidence"] = draft.confidence if draft.confidence is not None else 0.8
+        layers.append(layer)
+
+        meta_layer = {
+            "id": layer_id,
+            "name": draft.name,
+            "type": draft.kind,
+            "role": draft.role,
+            "z": layer["z"],
+            "bbox": layer["bbox"],
+            "pngFile": saved["png"],
+            "thumbFile": saved["thumb"],
+            "pngBytes": saved["pngBytes"],
+            "visible": True,
+        }
+        if draft.kind == "text":
+            meta_layer["text"] = draft.text
+            meta_layer["style"] = draft.style
+            meta_layer["confidence"] = layer["confidence"]
+        meta_layers.append(meta_layer)
+    _import_layer_assets(job_id, job_dir, layers, meta_layers)
+    for meta_layer, layer in zip(meta_layers, layers):
+        if layer.get("assetUrl"):
+            meta_layer["assetUrl"] = layer["assetUrl"]
+    return layers, meta_layers
+
+
+def _finalize_job(modules: Dict[str, Any], job, result, request_base: str, mode: str,
+                  started: float, payload_steps=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """逐层落盘 + 转存素材库 + 写 meta.json/job.json；返回 (响应体, 元信息)。"""
+    layer_started = time.perf_counter()
+    layers, meta_layers = _save_layers(modules, job.directory, job.job_id, result, request_base)
+    timings = dict(result.timings or {})
+    timings["saveMs"] = int(round((time.perf_counter() - layer_started) * 1000))
+    timings["totalMs"] = int(round((time.perf_counter() - started) * 1000))
+    duration_ms = timings["totalMs"]
+    warnings = _dedupe(result.warnings)
+    extra = dict(getattr(result, "extra", {}) or {})
+    partial = getattr(result, "partial", None) or {"ok": True, "failed_steps": []}
+    price = getattr(result, "price", None) or {}
+    body: Dict[str, Any] = {
+        "ok": True,
+        "jobId": job.job_id,
+        "mode": mode,
+        "engine": result.engine,
+        "width": result.width,
+        "height": result.height,
+        "durationMs": duration_ms,
+        "layers": layers,
+        "warnings": warnings,
+        "partial": partial,
+        "price": price,
+        "resolution": getattr(result, "resolution", "") or "",
+        "model": getattr(result, "model", "") or "",
+        "cloud": {
+            "mode": extra.get("mode"),
+            "fallback": bool(extra.get("fallback")),
+            "plan": extra.get("plan"),
+            "taskIds": extra.get("taskIds"),
+            "cost": extra.get("upstreamCost"),
+        },
+        "source": {
+            "sha256": result.source_sha256,
+            "width": result.width,
+            "height": result.height,
+            "bytes": 0,
+        },
+        "fill": result.fill,
+        "cloudBundle": bool(result.cloud_bundle),
+        "timings": timings,
+    }
+    body["source"]["bytes"] = int((extra.get("sourceBytes") or 0))
+    meta: Dict[str, Any] = {
+        "ok": True,
+        "jobId": job.job_id,
+        "mode": mode,
+        "engine": result.engine,
+        "width": result.width,
+        "height": result.height,
+        "durationMs": duration_ms,
+        "layerCount": len(layers),
+        "textLayerCount": sum(1 for layer in layers if layer["type"] == "text"),
+        "warnings": warnings,
+        "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "source": body["source"],
+        "fill": result.fill,
+        "cloudBundle": bool(result.cloud_bundle),
+        "timings": timings,
+        "partial": partial,
+        "price": price,
+        "resolution": body["resolution"],
+        "model": body["model"],
+        "cloud": body["cloud"],
+        "request": {
+            "mode": mode,
+            "prompt": extra.get("prompt") or "",
+            "selection": extra.get("selection"),
+            "maxLayers": extra.get("maxLayers"),
+            "fill": extra.get("fill") or "auto",
+            "steps": list(payload_steps or []),
+        },
+        "layers": meta_layers,
+    }
     try:
-        manual = matting._manual_entry()
-        variant = "manual" if manual else config.matting_variant()
-        base_file = matting._find_file(matting.VARIANTS["base"]["file"])
-        hr_file = matting._find_file(matting.VARIANTS["hr"]["file"])
-        matting_ready = bool(base_file or hr_file or (manual and manual.get("path")))
-        inpaint_ready = bool(inpaint_engine._model_path()[0])
-    except Exception:  # noqa: BLE001 - 状态接口不能因为探测失败而 500
-        logger.warning("拆分引擎状态探测失败", exc_info=True)
-        variant, matting_ready, inpaint_ready = "unknown", False, False
+        modules["store"].write_meta(job.directory, meta)
+    except OSError:
+        logger.warning("写入任务元信息失败 job=%s", job.job_id)
+    modules["jobs"].finish(job, meta)
+    logger.info(
+        "split job=%s mode=%s engine=%s layers=%d text=%d partial=%s duration=%dms",
+        job.job_id, mode, result.engine, len(layers),
+        sum(1 for layer in layers if layer["type"] == "text"),
+        bool(partial.get("failed_steps")), duration_ms,
+    )
+    return body, meta
+
+
+def _body_from_meta(meta: Dict[str, Any], job_id: str, request_base: str) -> Dict[str, Any]:
+    """把落盘的元信息还原成和 POST /split 一样的响应（刷新后 resume / 轮询用）。"""
+    files_base = _files_base(request_base, job_id)
+    layers: List[Dict[str, Any]] = []
+    for item in meta.get("layers") or []:
+        if not isinstance(item, dict):
+            continue
+        layer: Dict[str, Any] = {
+            "id": item.get("id"),
+            "name": item.get("name"),
+            "type": item.get("type"),
+            "role": item.get("role"),
+            "z": int(item.get("z") or 0),
+            "bbox": item.get("bbox") or {"x": 0, "y": 0, "w": 0, "h": 0},
+            "png": "%s/%s" % (files_base, item.get("pngFile")),
+            "thumb": "%s/%s" % (files_base, item.get("thumbFile")),
+            "visible": bool(item.get("visible", True)),
+        }
+        if item.get("type") == "text":
+            layer["text"] = item.get("text") or ""
+            layer["style"] = item.get("style") or {}
+            layer["confidence"] = item.get("confidence")
+        if item.get("assetUrl"):
+            layer["assetUrl"] = item["assetUrl"]
+        layers.append(layer)
+    source = dict(meta.get("source") or {})
     return {
         "ok": True,
-        "engine": config.effective_engine(),
-        "tesseract": ocr.is_available(),
-        "vision": config.vision_ready(),
-        "cloud": {
-            "credits": cloud.credits_ready(),
-            "selfKey": cloud.self_key_vision_ready(),
-            "cloudFill": cloud.self_key_fill_ready(),
-        },
-        "matting": {"variant": variant, "ready": matting_ready},
-        "inpaint": {"ready": inpaint_ready},
+        "jobId": job_id,
+        "state": "done",
+        "mode": meta.get("mode") or "auto",
+        "engine": meta.get("engine") or "",
+        "width": meta.get("width") or 0,
+        "height": meta.get("height") or 0,
+        "durationMs": meta.get("durationMs") or 0,
+        "layers": layers,
+        "warnings": meta.get("warnings") or [],
+        "partial": meta.get("partial") or {"ok": True, "failed_steps": []},
+        "price": meta.get("price") or {},
+        "resolution": meta.get("resolution") or "",
+        "model": meta.get("model") or "",
+        "cloud": meta.get("cloud") or {},
+        "source": source,
+        "fill": meta.get("fill") or "cloud",
+        "cloudBundle": bool(meta.get("cloudBundle")),
+        "timings": meta.get("timings") or {},
     }
 
 
-@router.get("/split/fonts")
-def split_fonts():
-    try:
-        from server.split_engine import fonts as font_engine
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("字体索引加载失败")
-        return _error("ENGINE_FAILED", "字体索引不可用：%s" % exc, 500)
-    try:
-        items = font_engine.families()
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("字体索引读取失败")
-        return _error("ENGINE_FAILED", "字体索引读取失败：%s" % exc, 500)
-    return {"ok": True, "fonts": items}
-
-
+# ───────────────────────── 拆分 ─────────────────────────
 def _do_split(
     modules: Dict[str, Any],
     payload: SplitRequest,
     request_base: str,
+    holder: Dict[str, Any],
     cancel: threading.Event,
     started: float,
 ) -> Tuple[int, Dict[str, Any]]:
@@ -199,7 +419,8 @@ def _do_split(
     if len(prompt) > 300:
         prompt = prompt[:300]
 
-    if mode == "custom" and not prompt and payload.selection is None:
+    steps = _clean_steps(payload.steps)
+    if mode == "custom" and not prompt and payload.selection is None and not steps:
         return 400, _error_body("INVALID_ARGS", "custom 模式需要 prompt 或 selection 至少一个")
 
     max_available = 16 if mode == "auto" else 24
@@ -209,7 +430,10 @@ def _do_split(
     max_layers = min(max_available, max(2, int(requested or max_available)))
     allow_cloud, force_cloud = _fill_mode(payload)
 
+    config = modules["config"]
+    cloud_engine = config.engine_mode() == config.ENGINE_CLOUD
     store = modules["store"]
+    job = None
     try:
         store.prune()
         _register_main_roots()
@@ -226,7 +450,28 @@ def _do_split(
                 return 400, _error_body("INVALID_ARGS", "selection 的 w/h 必须大于 0")
             selection = _clamp_selection(payload.selection, loaded.width, loaded.height)
 
-        result = modules["pipeline"].run(
+        if cloud_engine:
+            # 云端任务先建目录再提交：任务号立刻能落盘，刷新后按 jobId 接着等
+            job_id, job_dir = store.new_job()
+            job = modules["jobs"].create(job_id, job_dir, {
+                "state": "running",
+                "engine": "cloud",
+                "createdAt": int(time.time() * 1000),
+                "source": {"sha256": loaded.sha256, "width": loaded.width,
+                           "height": loaded.height, "bytes": int(loaded.source_bytes or 0)},
+                "request": {"mode": mode, "prompt": prompt, "selection": selection,
+                            "text": payload.text if payload.text is not None else True,
+                            "maxLayers": max_layers, "steps": steps or []},
+            })
+            holder["job"] = job
+            try:
+                from server.split_engine import pipeline_cloud
+
+                pipeline_cloud.save_source(job, loaded)
+            except Exception:  # noqa: BLE001 - 源图没存下只影响 resume
+                logger.warning("源图落盘失败 job=%s", job_id, exc_info=True)
+
+        result = modules["engine"].run(
             loaded,
             mode=mode,
             prompt=prompt,
@@ -236,126 +481,41 @@ def _do_split(
             force_cloud_fill=force_cloud,
             allow_cloud=allow_cloud,
             should_cancel=cancel.is_set,
+            job=job,
+            steps=steps,
         )
         if not result.layers:
-            return 500, _error_body("ENGINE_FAILED", "引擎未生成任何图层")
+            raise split_error("ENGINE_FAILED", "引擎未生成任何图层", 500)
 
-        job_id, job_dir = store.new_job()
-        files_base = "%s/api/canvas/split/files/%s" % (request_base, job_id)
-        layers: List[Dict[str, Any]] = []
-        meta_layers: List[Dict[str, Any]] = []
-        for draft in result.layers:
-            layer_id = draft.id or "L%d" % (len(layers) + 1)
-            saved = modules["export"].save_layer(
-                job_dir, layer_id, draft.image, draft.bbox, result.width, result.height
-            )
-            bbox = modules["export"].clamp_bbox(draft.bbox, result.width, result.height)
-            layer: Dict[str, Any] = {
-                "id": layer_id,
-                "name": draft.name,
-                "type": draft.kind,
-                "role": draft.role,
-                "z": int(draft.z),
-                "bbox": {"x": bbox[0], "y": bbox[1], "w": bbox[2], "h": bbox[3]},
-                "png": "%s/%s" % (files_base, saved["png"]),
-                "thumb": "%s/%s" % (files_base, saved["thumb"]),
-                "visible": True,
-            }
-            if draft.kind == "text":
-                layer["text"] = draft.text or ""
-                layer["style"] = draft.style or {}
-                layer["confidence"] = draft.confidence if draft.confidence is not None else 0.8
-            layers.append(layer)
+        result.extra = dict(getattr(result, "extra", {}) or {})
+        result.extra.setdefault("prompt", prompt)
+        result.extra.setdefault("selection", selection)
+        result.extra.setdefault("maxLayers", max_layers)
+        result.extra.setdefault("fill", payload.fill or "auto")
+        result.extra["sourceBytes"] = int(loaded.source_bytes or 0)
 
-            meta_layer = {
-                "id": layer_id,
-                "name": draft.name,
-                "type": draft.kind,
-                "role": draft.role,
-                "z": layer["z"],
-                "bbox": layer["bbox"],
-                "pngFile": saved["png"],
-                "thumbFile": saved["thumb"],
-                "pngBytes": saved["pngBytes"],
-                "visible": True,
-            }
-            if draft.kind == "text":
-                meta_layer["text"] = draft.text
-                meta_layer["style"] = draft.style
-                meta_layer["confidence"] = layer["confidence"]
-            meta_layers.append(meta_layer)
+        if job is None:
+            job_id, job_dir = store.new_job()
+            job = modules["jobs"].create(job_id, job_dir, {
+                "state": "running",
+                "engine": result.engine,
+                "createdAt": int(time.time() * 1000),
+            })
+            holder.setdefault("job", job)
+        body, _meta = _finalize_job(modules, job, result, request_base, mode, started, steps)
+        return 200, body
     except split_error as exc:
+        if job is not None:
+            if exc.code == "CANCELLED":
+                modules["jobs"].mark_cancelled(job)
+            else:
+                modules["jobs"].fail(job, exc.code, exc.message)
         return exc.status, _error_body(exc.code, exc.message)
     except Exception as exc:  # noqa: BLE001
         logger.exception("拆分失败")
+        if job is not None:
+            modules["jobs"].fail(job, "ENGINE_FAILED", "拆分引擎内部错误：%s" % exc)
         return 500, _error_body("ENGINE_FAILED", "拆分引擎内部错误：%s" % exc)
-
-    duration_ms = int(round((time.perf_counter() - started) * 1000))
-    warnings = _dedupe(result.warnings)
-    response = {
-        "ok": True,
-        "jobId": job_id,
-        "mode": mode,
-        "engine": result.engine,
-        "width": result.width,
-        "height": result.height,
-        "durationMs": duration_ms,
-        "layers": layers,
-        "warnings": warnings,
-        # 追加字段（不破坏旧前端）：源图哈希 + 尺寸、补全方式、各步耗时
-        "source": {
-            "sha256": result.source_sha256,
-            "width": result.width,
-            "height": result.height,
-            "bytes": int(loaded.source_bytes or 0),
-        },
-        "fill": result.fill,
-        "cloudBundle": bool(result.cloud_bundle),
-        "timings": result.timings,
-    }
-    try:
-        store.write_meta(
-            job_dir,
-            {
-                "ok": True,
-                "jobId": job_id,
-                "mode": mode,
-                "engine": result.engine,
-                "width": result.width,
-                "height": result.height,
-                "durationMs": duration_ms,
-                "layerCount": len(layers),
-                "textLayerCount": sum(1 for layer in layers if layer["type"] == "text"),
-                "warnings": warnings,
-                "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
-                "source": response["source"],
-                "fill": result.fill,
-                "cloudBundle": bool(result.cloud_bundle),
-                "timings": result.timings,
-                "request": {
-                    "mode": mode,
-                    "prompt": prompt,
-                    "selection": selection,
-                    "maxLayers": max_layers,
-                    "fill": payload.fill or "auto",
-                },
-                "layers": meta_layers,
-            },
-        )
-    except OSError:
-        logger.warning("写入任务元信息失败 job=%s", job_id)
-
-    logger.info(
-        "split job=%s mode=%s engine=%s layers=%d text=%d fill=%s duration=%dms",
-        job_id,
-        mode,
-        result.engine,
-        len(layers),
-        sum(1 for layer in layers if layer["type"] == "text"),
-        result.fill,
-        duration_ms,
-    )
-    return 200, response
 
 
 @router.post("/split")
@@ -367,32 +527,300 @@ async def split_layers(payload: SplitRequest, request: Request):
         logger.exception("拆分引擎加载失败")
         return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
 
-    # 客户端断开（用户点停止 / 关页面 / 网络断）就是不要这次拆分了：
-    # 每 0.2s 问一次连接状态，断开后置位，流水线在下一步之前停下并主动 finish 拆解单，不多扣后续步骤。
+    # 云端的轮询会持续 2–3 分钟：断开先按「可能是刷新」处理（保留任务、宽限期后取消），
+    # 用户点停止走 POST /api/canvas/split/cancel 立刻取消。
+    holder: Dict[str, Any] = {}
     cancel = threading.Event()
+    finished = asyncio.Event()
 
     async def watch_disconnect() -> None:
-        while not cancel.is_set():
+        while not finished.is_set():
             await asyncio.sleep(0.2)
             if await request.is_disconnected():
-                cancel.set()
+                job = holder.get("job")
+                if job is not None:
+                    modules["jobs"].detach(job.job_id)
+                else:
+                    cancel.set()
                 return
 
     watcher = asyncio.create_task(watch_disconnect())
     try:
         status, body = await run_in_threadpool(
-            _do_split, modules, payload, _base_url(request), cancel, started
+            _do_split, modules, payload, _base_url(request), holder, cancel, started
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("拆分失败")
         return _error("ENGINE_FAILED", "拆分引擎内部错误：%s" % exc, 500)
     finally:
+        finished.set()
         watcher.cancel()
         try:
             await watcher
         except asyncio.CancelledError:
             pass
     return JSONResponse(status_code=status, content=body)
+
+
+# ───────────────────────── 状态 / 恢复 / 取消 ─────────────────────────
+def _resume_job(modules: Dict[str, Any], job_id: str, directory: Path, request_base: str) -> Optional[JSONResponse]:
+    """进程重启后按盘上的 task id 重新接上轮询，出结果就照常落盘。"""
+    from server.split_engine import pipeline_cloud
+
+    job = modules["jobs"].get(job_id)
+    if job is None:
+        job = modules["jobs"].create(job_id, directory, {})
+    try:
+        result = pipeline_cloud.resume(job)
+    except Exception as exc:  # noqa: BLE001 - 恢复失败要把状态写清楚，不能挂在 running
+        message = getattr(exc, "message", "") or str(exc)
+        code = getattr(exc, "code", "SPLIT_RESUME_FAILED")
+        modules["jobs"].fail(job, code, message)
+        return None
+    if result is None:
+        return None
+    state = modules["jobs"].read_state(directory)
+    request = state.get("request") or {}
+    body, _meta = _finalize_job(
+        modules, job, result, request_base, str(request.get("mode") or "auto"),
+        time.perf_counter(), request.get("steps"),
+    )
+    return JSONResponse(status_code=200, content={**body, "state": "done"})
+
+
+async def _status(job_id: str, request: Request) -> Any:
+    modules = _modules()
+    job_id = str(job_id or "").strip()
+    if not job_id:
+        return _error("INVALID_ARGS", "jobId 不能为空", 400)
+    try:
+        directory = modules["store"].resolve_job_dir(job_id)
+    except FileNotFoundError:
+        return _error("NOT_FOUND", "任务不存在或已过期", 404)
+
+    job = modules["jobs"].get(job_id)
+    if job is not None and job.state == modules["jobs"].STATE_RUNNING:
+        modules["jobs"].attach(job_id)
+        await run_in_threadpool(modules["jobs"].wait, job, STATUS_WAIT_SECONDS)
+
+    state = modules["jobs"].read_state(directory)
+    current = str(state.get("state") or "")
+    if current == modules["jobs"].STATE_RUNNING:
+        if job is not None and job.state == modules["jobs"].STATE_RUNNING:
+            # 原请求线程还在跑（断线宽限期内）：不重复开工，先回 running
+            return {"ok": True, "jobId": job_id, "state": "running"}
+        resumed = await run_in_threadpool(_resume_job, modules, job_id, directory, _base_url(request))
+        if resumed is not None:
+            return resumed
+        state = modules["jobs"].read_state(directory)
+        current = str(state.get("state") or modules["jobs"].STATE_RUNNING)
+
+    if current == modules["jobs"].STATE_DONE:
+        meta = state.get("result") or modules["store"].read_meta(directory) or {}
+        return JSONResponse(status_code=200, content=_body_from_meta(meta, job_id, _base_url(request)))
+    if current == modules["jobs"].STATE_CANCELLED:
+        return _error("CANCELLED", "已取消", 499)
+    if current == modules["jobs"].STATE_FAILED:
+        error = state.get("error") or {}
+        return _error(str(error.get("code") or "SPLIT_FAILED"),
+                      str(error.get("message") or "拆分失败"), 502)
+    return {"ok": True, "jobId": job_id, "state": "running"}
+
+
+@router.get("/split/status/{job_id}")
+async def split_status(job_id: str, request: Request):
+    return await _status(job_id, request)
+
+
+@router.get("/split/status")
+async def split_status_query(request: Request, jobId: str = ""):  # noqa: N803 - 前端契约
+    return await _status(jobId, request)
+
+
+def _cancel_from_disk(modules: Dict[str, Any], job_id: str, directory: Path) -> bool:
+    """进程重启后内存里没有任务线程：按盘上的 task id 尽力取消上游，再把状态标成已取消。"""
+    state = modules["jobs"].read_state(directory)
+    if str(state.get("state") or "") != modules["jobs"].STATE_RUNNING:
+        return False
+    tasks = {str(key): str(value) for key, value in (state.get("taskIds") or {}).items() if value}
+    client = None
+    try:
+        if str(state.get("mode") or "") == "credits":
+            from server.split_engine import cloud_layers
+
+            client = cloud_layers.Client(modules["cloud"].gateway_base_url(),
+                                         api_key=modules["cloud"].gateway_token(),
+                                         bundle_id=str(state.get("bundleId") or ""), gateway=True)
+        else:
+            own = modules["providers"].find_own_key(str(state.get("model") or ""))
+            if own.get("available"):
+                from server.split_engine import cloud_layers
+
+                client = cloud_layers.Client(str(own.get("base_url") or ""),
+                                             api_key=str(own.get("api_key") or ""))
+    except Exception:  # noqa: BLE001 - 没有 Key 也要能把本地状态标成已取消
+        client = None
+    if client is not None:
+        for task_id in tasks.values():
+            try:
+                client.cancel(task_id)
+            except Exception:  # noqa: BLE001
+                logger.info("取消上游任务失败：%s", task_id)
+    job = modules["jobs"].get(job_id) or modules["jobs"].create(job_id, directory, {})
+    modules["jobs"].mark_cancelled(job)
+    return True
+
+
+@router.post("/split/cancel")
+async def split_cancel(payload: SplitCancelRequest, request: Request):
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    job_id = str(payload.jobId or "").strip()
+    if not job_id:
+        return _error("INVALID_ARGS", "jobId 不能为空", 400)
+    job = modules["jobs"].get(job_id)
+    if job is not None:
+        modules["jobs"].cancel(job_id)
+        return {"ok": True, "jobId": job_id, "cancelled": True}
+    try:
+        directory = modules["store"].resolve_job_dir(job_id)
+    except FileNotFoundError:
+        return _error("NOT_FOUND", "任务不存在或已过期", 404)
+    cancelled = await run_in_threadpool(_cancel_from_disk, modules, job_id, directory)
+    return {"ok": True, "jobId": job_id, "cancelled": bool(cancelled)}
+
+
+# ───────────────────────── 报价 ─────────────────────────
+def _quote_credits(quote: Optional[Dict[str, Any]]) -> Optional[int]:
+    if not isinstance(quote, dict):
+        return None
+    for key in ("credits", "reserve", "estimate", "price"):
+        value = quote.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(round(float(value)))
+    return None
+
+
+@router.get("/split/quote")
+def split_quote(
+    assetRef: Optional[str] = None,  # noqa: N803 - 前端契约
+    path: Optional[str] = None,
+    image: Optional[str] = None,
+    mode: str = "auto",
+    text: str = "",
+    selection: str = "",
+):
+    """报价：参数与 /split 一致；拿不到网关报价时按公式估算（1 积分 = $0.01）。"""
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    config = modules["config"]
+    model = config.split_image_model()
+    layers_cap = config.layers_cap()
+    want_text = str(text or "").strip().lower() not in ("0", "false", "no", "off")
+    width = height = 0
+    if any(str(value or "").strip() for value in (assetRef, path, image)):
+        try:
+            loaded = modules["image_io"].load_source(image=image, asset_ref=assetRef, path=path)
+            width, height = loaded.width, loaded.height
+            # 只拆选区时按选区大小定档位（选区小则 1K，便宜）
+            rect = _parse_selection(selection)
+            if rect is not None and rect["w"] > 0 and rect["h"] > 0:
+                cl = _clamp_selection(rect, width, height)
+                width, height = cl["w"], cl["h"]
+        except Exception:  # noqa: BLE001 - 读不到图也照样能给「可不可用」的答复
+            logger.info("报价读图失败（按 1K 估价）", exc_info=True)
+    resolution = config.resolution_for(width, height) if (width and height) else "1K"
+    body: Dict[str, Any] = {
+        "ok": True,
+        "resolution": resolution,
+        "layers_cap": layers_cap,
+        "model": model,
+    }
+    if modules["cloud"].credits_ready():
+        quote = modules["cloud"].quote_split(width or 1024, height or 1024, want_text, model, resolution, layers_cap)
+        credits = _quote_credits(quote)
+        if credits is None:
+            credits = config.split_credits(resolution)
+        body.update({"available": True, "mode": "credits", "credits": credits, "reason": ""})
+        return body
+    own = modules["providers"].find_own_key(model)
+    if own.get("available"):
+        body.update({"available": True, "mode": "own_key", "credits": None, "reason": ""})
+        return body
+    body.update({
+        "available": False,
+        "mode": "own_key",
+        "credits": None,
+        "reason": str(own.get("reason") or "拆分图层需要积分模式，或能调用 %s 的 APIMart Key" % model),
+    })
+    return body
+
+
+# ───────────────────────── 状态 / 字体 / 文件 ─────────────────────────
+@router.get("/split/health")
+def split_health():
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("拆分引擎加载失败")
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    config = modules["config"]
+    mode = config.engine_mode()
+    model = config.split_image_model()
+    info: Dict[str, Any] = {
+        "ok": True,
+        "engine": mode,
+        "model": model,
+        "vision": config.vision_ready(),
+        "resolutions": list(config.RESOLUTIONS),
+        "layersCap": config.layers_cap(),
+        "cloud": {"credits": modules["cloud"].credits_ready()},
+    }
+    # 自带 Key 探测要读主后端平台配置（import main 很重）：主后端在同进程时才查，否则交给 /quote
+    if _main_module() is not None:
+        own = modules["providers"].find_own_key(model)
+        info["cloud"]["selfKey"] = bool(own.get("available"))
+        info["cloud"]["ownKeyReason"] = "" if own.get("available") else str(own.get("reason") or "")
+    if mode == config.ENGINE_LOCAL:
+        # 本地实现才碰抠图/补全/OCR 组件（商业路径不 import onnxruntime / tesseract）
+        try:
+            from server.split_engine import inpaint, matting, ocr
+
+            manual = matting._manual_entry()
+            variant = "manual" if manual else matting._variant()
+            base_file = matting._find_file(matting.VARIANTS["base"]["file"])
+            hr_file = matting._find_file(matting.VARIANTS["hr"]["file"])
+            info["tesseract"] = ocr.is_available()
+            info["matting"] = {
+                "variant": variant,
+                "ready": bool(base_file or hr_file or (manual and manual.get("path"))),
+            }
+            info["inpaint"] = {"ready": bool(inpaint._model_path()[0])}
+        except Exception:  # noqa: BLE001 - 状态接口不能因为探测失败而 500
+            logger.warning("本地引擎状态探测失败", exc_info=True)
+            info["tesseract"] = False
+            info["matting"] = {"variant": "unknown", "ready": False}
+            info["inpaint"] = {"ready": False}
+    return info
+
+
+@router.get("/split/fonts")
+def split_fonts():
+    try:
+        from server.split_engine import fonts as font_engine
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("字体索引加载失败")
+        return _error("ENGINE_FAILED", "字体索引不可用：%s" % exc, 500)
+    try:
+        items = font_engine.families()
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("字体索引读取失败")
+        return _error("ENGINE_FAILED", "字体索引读取失败：%s" % exc, 500)
+    return {"ok": True, "fonts": items}
 
 
 @router.get("/split/files/{job_id}/{file_name}")

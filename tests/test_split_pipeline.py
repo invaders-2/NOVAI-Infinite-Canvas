@@ -136,6 +136,13 @@ def _layers():
     ]
 
 
+@pytest.fixture(autouse=True)
+def local_engine(monkeypatch):
+    """这个文件测旧的本地实现：默认引擎已改成云端，这里显式打开本地开关。"""
+    monkeypatch.setenv("SPLIT_ENGINE", "local")
+    yield
+
+
 @pytest.fixture
 def vision_upstream(monkeypatch):
     with _VisionUpstream() as server:

@@ -589,13 +589,8 @@ async def startup_event():
             print("[lan-auth] 已更换局域网口令：旧版分享链接里带出去的口令已失效（手机扫码访问需重新扫码）")
     except Exception as exc:
         print(f"[lan-auth] 局域网口令迁移失败（不影响启动）：{exc}")
-    # 本地抠图依赖自检：模型已下载但当前解释器没有 onnxruntime 时，启动日志就说清楚，
-    # 别等用户点抠图才看到「缺少推理组件」。
-    try:
-        if _matting_model_downloaded() and not _matting_runtime_ready():
-            print(f"[Matting] 本地抠图不可用：{_matting_runtime_missing_message()}", file=sys.stderr, flush=True)
-    except Exception as exc:
-        print(f"[Matting] 依赖自检失败（不影响启动）：{exc}")
+    # 本地抠图模型已下线（2026-12-09）：拆分 / 抠图 / 补背景改由云端第三方模型完成，
+    # 不再提供 BiRefNet 的下载入口；启动时也不再检查 onnxruntime，缺依赖只影响遗留的 local 模式。
     # Task Engine（V2 Phase 1）：载入持久化任务、恢复中断/排队任务、拉起 worker 队列
     try:
         await task_engine_start()
@@ -961,8 +956,8 @@ if _DATA_ROOT_SOURCE == "default":
         _persist_default_data_root(_DATA_ROOT, _DEFAULT_ROOT_ORIGIN)
 print(f"[storage] 数据目录 {_DATA_ROOT}（来源 {_DATA_ROOT_SOURCE}），配置 {STORAGE_CONFIG_FILE}", flush=True)
 
-# 本地模型（BiRefNet 抠图、Real-ESRGAN 运行时）放用户数据目录：安装目录只读（Program Files、
-# 属主不是自己的 .app）时也能按需下载；开发态 _DATA_ROOT == BASE_DIR，落点与以前完全一致
+# 本地运行时（Real-ESRGAN 超分、深度动作捕捉模型）与遗留的抠图模型放用户数据目录：安装目录只读
+# （Program Files、属主不是自己的 .app）时也能按需下载；开发态 _DATA_ROOT == BASE_DIR，落点与以前完全一致
 _MODELS_DIR = os.path.join(_DATA_ROOT, "assets", "models")
 
 def _models_path(name: str) -> str:
@@ -17833,6 +17828,16 @@ APIMART_IMAGE_MODEL_CAPS = {
     },
     # flux-3-image（文档 2026-12-06 L505/L853）：分辨率 768sq/1k/1.5k/2k/4k 五档，且档位决定计费档；
     # 比例 15 个 + auto，size 是 aspect_ratio 的兼容别名（像素 size 400）。
+    # gemini-nano-banana-3（Nano Banana 3，2026-12-08 发布）：APIMart 文档确证 14 种宽高比 + 1K/2K/4K/8K、
+    # n 1–4（8K 时只能 1）、image_urls ≤14、background auto/transparent/opaque、output_format png/jpeg、
+    # 不收精确像素；另有图层拆解开关 layer_decomposition（拆分图层用，一次任务出「背景 + 透明前景」）。
+    "gemini-nano-banana-3": {
+        "ratios": ("auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"),
+        "resolutions": ("1K", "2K", "4K", "8K"), "n_max": 4, "mask_url": True,
+        "base64_refs": True, "ref_max": 14, "native_background": True,
+        "layer_decomposition": True, "nsfw_check": True, "official_fallback": False,
+        "compatibility_note": "8K 一次只能出 1 张（n=1）",
+    },
     "flux-3-image": {
         "ratios": ("auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"),
         "resolutions": ("768SQ", "1K", "1.5K", "2K", "4K"), "n_max": 1, "mask_url": True, "base64_refs": True, "ref_max": 10, "official_fallback": False,
@@ -23283,7 +23288,8 @@ async def video_segments(payload: VideoSegmentsRequest):
 
 class ImageMattingRequest(BaseModel):
     url: str = ""            # 本地图片 URL（/assets/ 或 /output/ 开头）
-    mode: str = "api"        # api=生图API绿幕抠图（默认）；local=本地 BiRefNet 推理
+    # api=生图API绿幕抠图（默认）；local=本机遗留的 BiRefNet 模型推理（2026-12-09 起不再提供下载入口）
+    mode: str = "api"
 
 
 class ImageUpscaleRequest(BaseModel):
@@ -23291,11 +23297,11 @@ class ImageUpscaleRequest(BaseModel):
     target: str              # 必填：2k=长边2048；4k=长边4096（给默认值会让漏传的请求白跑一次超分）
 
 
-_MATTING_MODEL_PATH = os.path.join(_MODELS_DIR, "birefnet_1024.onnx")
-_MATTING_MODEL_URL = "https://huggingface.co/onnx-community/BiRefNet-ONNX/resolve/main/onnx/model.onnx"
+# 本地抠图模型（BiRefNet）已下线（2026-12-09）：拆分 / 抠图 / 补背景改由云端第三方模型完成，
+# 这里不再提供下载地址与校验和。老用户盘上已有的模型仍可走 /api/image/matting 的 local 模式，
+# 模型文件大小只用来识别那份遗留文件（见 _matting_model_paths）。
 _MATTING_MODEL_SIZE = 972666916  # 约 928MB：BiRefNet 的公开 ONNX 导出（1024 输入）
-_MATTING_MODEL_SHA256 = "58f621f00f5d756097615970a88a791584600dcf7c45b18a0a6267535a1ebd3c"  # HF LFS 的 sha256
-# 许可证：RMBG-2.0 是 CC BY-NC 4.0（非商用），商业版从默认下载里拿掉，改 BiRefNet（MIT）。
+# 许可证：RMBG-2.0 是 CC BY-NC 4.0（非商用），早前已换成 BiRefNet（MIT）。
 # 老用户盘上残留的 RMBG 模型在会话建立后清理（见 _cleanup_old_matting_model）。
 _LEGACY_MATTING_MODEL_NAMES = ("rmbg_1.4.onnx", "rmbg_2.0.onnx", "rmbg_2.0_fp16.onnx")
 _MATTING_SESSION = None
@@ -23382,8 +23388,8 @@ def _matting_thread_count() -> int:
 def _matting_model_paths():
     """可用模型文件（只返回真实存在且大小合理的）。
 
-    BiRefNet 只有一个公开 ONNX 变体（1024 输入）；宿主机自己导出的 HR 2048 版只在
-    图层拆解引擎（server/split_engine/matting.py）里用，不参与这里的抠图接口。"""
+    本地抠图已下线（2026-12-09）：只认老用户盘上遗留的 BiRefNet 1024 ONNX 变体，不再下载；
+    宿主机自己导出的 HR 2048 版也不参与这里的抠图接口（云端拆分走 server/split_engine）。"""
     path = _models_path("birefnet_1024.onnx")
     if os.path.isfile(path) and os.path.getsize(path) >= _MATTING_MODEL_SIZE - 1024:
         return [("birefnet", path)]
@@ -23563,14 +23569,6 @@ def _matting_model_downloaded() -> bool:
     return bool(_matting_model_paths())
 
 
-def _matting_download_spec():
-    """下载 BiRefNet（MIT，1024 输入，约 928MB）：换掉非商用的 RMBG 后唯一的默认抠图模型。
-
-    CoreML 可用时同一份 fp32 模型也走 CoreML（卡死由会话超时兜底回落 CPU），不再分平台下两份。"""
-    return {"variant": "birefnet", "url": _MATTING_MODEL_URL, "size": _MATTING_MODEL_SIZE,
-            "sha256": _MATTING_MODEL_SHA256, "path": _MATTING_MODEL_PATH}
-
-
 def _matting_preflight_error() -> str:
     """不建会话的快速自检：推理组件能导入 + 模型文件在。建会话要来几十秒（CoreML 编译），
     只能在线程里做，接口层在事件循环里绝不能同步建会话。"""
@@ -23593,185 +23591,6 @@ def _friendly_download_error(exc, need_mb: int = 350) -> str:
     if isinstance(exc, OSError) and getattr(exc, "errno", None) in (28,):
         return f"磁盘空间不足，模型需要约 {need_mb}MB 空间"
     return text[:200] or "未知错误"
-
-
-def _download_matting_model(task_id: str):
-    """后台下载 RMBG-2.0：写 .part，支持断点续传（Range），失败自动重试（指数退避），
-    下完校验大小与 SHA256 再改名；进度/速度/剩余时间写入 _MODEL_DOWNLOAD_TASKS。"""
-    task = _MODEL_DOWNLOAD_TASKS[task_id]
-    spec = _matting_download_spec()
-    target_path, url, sha256 = spec["path"], spec["url"], spec["sha256"]
-    part = target_path + ".part"
-    os.makedirs(os.path.dirname(target_path), exist_ok=True)
-    for legacy in (target_path + ".tmp",):
-        try:
-            if os.path.exists(legacy):
-                os.remove(legacy)
-        except OSError:
-            pass
-    total = spec["size"]
-    task["total"] = total
-    max_attempts = 8
-    last_exc = None
-    for attempt in range(1, max_attempts + 1):
-        if task.get("cancel"):
-            break
-        have = os.path.getsize(part) if os.path.exists(part) else 0
-        if have > total:
-            os.remove(part)
-            have = 0
-        if have == total:
-            break
-        task["attempt"] = attempt
-        headers = {"Range": f"bytes={have}-"} if have else {}
-        try:
-            with requests.get(url, stream=True, timeout=(20, 60), headers=headers) as resp:
-                if resp.status_code == 416:
-                    break
-                resp.raise_for_status()
-                append = bool(have) and resp.status_code == 206
-                if not append:
-                    have = 0
-                length = int(resp.headers.get("Content-Length") or 0)
-                if length:
-                    total = have + length
-                    task["total"] = total
-                done = have
-                last_t, last_b = time.time(), done
-                with open(part, "ab" if append else "wb") as fh:
-                    for chunk in resp.iter_content(chunk_size=256 * 1024):
-                        if task.get("cancel"):
-                            break
-                        if not chunk:
-                            continue
-                        fh.write(chunk)
-                        done += len(chunk)
-                        now = time.time()
-                        if now - last_t >= 0.5:
-                            speed = (done - last_b) / (now - last_t)
-                            task["speed"] = speed if not task.get("speed") else task["speed"] * 0.6 + speed * 0.4
-                            last_t, last_b = now, done
-                        task["downloaded"] = done
-                        task["progress"] = min(99, int(done * 100 / max(1, total)))
-            task["error"] = ""
-            if task.get("cancel"):
-                break
-            if os.path.getsize(part) >= total:
-                break
-        except Exception as exc:
-            last_exc = exc
-            task["error_hint"] = _friendly_download_error(exc)
-            print(f"[Matting] 模型下载中断（第 {attempt}/{max_attempts} 次）: {exc}")
-            wait = min(20, 2 ** attempt)
-            for _ in range(wait * 2):
-                if task.get("cancel"):
-                    break
-                time.sleep(0.5)
-    if task.get("cancel"):
-        task.update({"downloading": False, "cancelled": True, "speed": 0, "error": ""})
-        print("[Matting] 用户取消了模型下载（已下载部分保留，下次接着下）")
-        return
-    try:
-        size = os.path.getsize(part) if os.path.exists(part) else 0
-        if size < total:
-            raise RuntimeError(task.get("error_hint") or _friendly_download_error(last_exc) if last_exc else "下载未完成")
-        task["verifying"] = True
-        if total == spec["size"]:
-            h = hashlib.sha256()
-            with open(part, "rb") as fh:
-                for blk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
-                    h.update(blk)
-            if h.hexdigest() != sha256:
-                os.remove(part)
-                raise RuntimeError("模型文件校验失败（下载内容损坏），已清除，请重试")
-        os.replace(part, target_path)
-        global _MATTING_SESSION
-        _MATTING_SESSION = None
-        _cleanup_old_matting_model()
-        task.update({"downloading": False, "verifying": False, "progress": 100, "done": True, "error": "", "speed": 0})
-        print(f"[Matting] 本地抠图模型下载完成并通过校验：{target_path}（{spec['variant']}）")
-    except Exception as exc:
-        task.update({"downloading": False, "verifying": False, "speed": 0, "error": str(exc)[:200]})
-        print(f"[Matting] 模型下载失败: {exc}")
-
-
-@app.get("/api/matting/model/status")
-async def matting_model_status():
-    """本地抠图模型状态：是否已下载、下载进度 / 速度 / 剩余时间、可读错误。"""
-    task = _MODEL_DOWNLOAD_TASKS.get("matting_model_download") or {}
-    downloaded = _matting_model_downloaded()
-    spec = _matting_download_spec()
-    part = spec["path"] + ".part"
-    got = int(task.get("downloaded") or (os.path.getsize(part) if os.path.exists(part) else 0))
-    total = int(task.get("total") or spec["size"])
-    speed = float(task.get("speed") or 0)
-    # 已下载完时进度按「满」算：以前 downloaded_mb 会显示 0 让人以为没下
-    shown = total if downloaded else got
-    eta = int((total - shown) / speed) if speed > 1024 and task.get("downloading") else 0
-    size_mb = round(spec["size"] / 1024 / 1024)
-    runtime_ready = _matting_runtime_ready()
-    load_error = _MATTING_LOAD_ERROR.get("msg") or ("" if runtime_ready or not downloaded else
-                                                    _matting_runtime_missing_message())
-    available = bool(downloaded and runtime_ready and not _MATTING_LOAD_ERROR.get("msg"))
-    return {
-        "downloaded": downloaded,
-        "variant": spec["variant"],
-        # 真正生效的执行器/模型（首次抠图后才填），便于用户和排障确认 CoreML 有没有真的用上
-        "executor": _MATTING_ACTIVE.get("provider") or "",
-        "active_model": _MATTING_ACTIVE.get("model") or "",
-        "model_size": f"{size_mb} MB",
-        "model_size_mb": size_mb,
-        "downloading": bool(task.get("downloading")),
-        "verifying": bool(task.get("verifying")),
-        "progress": 100 if downloaded else int(task.get("progress") or (shown * 100 // max(1, total))),
-        "downloaded_mb": round(shown / 1024 / 1024, 1),
-        "total_mb": round(total / 1024 / 1024, 1),
-        "speed_mbps": round(speed / 1024 / 1024, 2),
-        "eta": eta,
-        "eta_seconds": eta,
-        "attempt": int(task.get("attempt") or 0),
-        "retrying": bool(task.get("downloading") and task.get("error_hint")),
-        "hint": task.get("error_hint") or "",
-        "cancelled": bool(task.get("cancelled")),
-        "error": task.get("error") or "",
-        # 本地抠图到底能不能用：只看「模型在 + 推理组件在 + 没记过加载错误」，
-        # 不在这里加载模型（349MB，状态接口要快）；真正的加载错误在第一次抠图后也会落到 load_error
-        "runtime_ready": runtime_ready,
-        "available": available,
-        "load_error": load_error,
-    }
-
-
-@app.post("/api/matting/model/download")
-async def matting_model_download():
-    """下载本地抠图模型（BiRefNet，约 928MB）。
-    已在下载/已下载时直接返回；中断过的会接着下。"""
-    task_id = "matting_model_download"
-    task = _MODEL_DOWNLOAD_TASKS.get(task_id)
-    if task and task.get("downloading"):
-        # 重复点下载：不重新起线程（避免两路同时在写同一个 .part）
-        return {"ok": True, "task_id": task_id, "already": True,
-                "progress": int(task.get("progress") or 0)}
-    spec = _matting_download_spec()
-    if _matting_model_downloaded():
-        return {"ok": True, "downloaded": True, "variant": spec["variant"],
-                "model_size_mb": round(spec["size"] / 1024 / 1024)}
-    part = spec["path"] + ".part"
-    resumed_from = os.path.getsize(part) if os.path.exists(part) else 0
-    _MODEL_DOWNLOAD_TASKS[task_id] = {"downloading": True, "progress": 0, "error": "", "done": False,
-                                      "cancel": False, "downloaded": resumed_from,
-                                      "total": int(spec["size"])}
-    Thread(target=_download_matting_model, args=(task_id,), daemon=True).start()
-    return {"ok": True, "task_id": task_id, "resumed_from_mb": round(resumed_from / 1024 / 1024, 1)}
-
-
-@app.post("/api/matting/model/cancel")
-async def matting_model_cancel():
-    """取消下载（已下载部分保留，下次接着下）。"""
-    task = _MODEL_DOWNLOAD_TASKS.get("matting_model_download")
-    if task and task.get("downloading"):
-        task["cancel"] = True
-    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -23843,7 +23662,7 @@ def _depth_reset_session():
 def _download_depth_model(task_id: str):
     """后台下载深度模型：写 .part，支持断点续传（Range），失败自动重试（指数退避），
     下完校验大小与 SHA256 再改名；失败保留 .part，进度/速度/剩余时间写入 _MODEL_DOWNLOAD_TASKS。
-    形状与 _download_matting_model 一致（同一套下载经验，别再写第二套）。"""
+    （原抠图模型的下载实现已随本地抠图下线一起删除，这里不要再照抄那一套。）"""
     task = _MODEL_DOWNLOAD_TASKS[task_id]
     part = _DEPTH_MODEL_PATH + ".part"
     os.makedirs(os.path.dirname(_DEPTH_MODEL_PATH), exist_ok=True)
@@ -27095,6 +26914,7 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
                    background=None, send_size=None, exact_size_pair=False, min_side=None, size_step=None,
                    draft=False, draft_resolution=None, draft_final_resolutions=None, draft_expires_days=None,
                    audio_default_on=False, ratio_follows_first_frame=False, nsfw_check=False,
+                   layer_decomposition=False,
                    seed=False, watermark=False, times=None, kinds=None, voices=None):
     """caps 条目：n_max / modes 用「字段缺失 = 后端不掌握」的表达，不再下发 null/空占位。
     max_long_edge / max_pixels / min_pixels 只给「精确像素生成」的模型（目前是 GPT-Image 家族）：
@@ -27225,6 +27045,9 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
     if nsfw_check:
         # 布尔能力标记：上游收 nsfw_check（内容审核开关，默认关；只有文档确证、请求体能拼的模型才声明）
         payload["nsfw_check"] = True
+    if layer_decomposition:
+        # 布尔能力标记：模型能一次任务拆出「背景 + 透明前景」图层（拆分图层用，Nano Banana 3）
+        payload["layer_decomposition"] = True
     # 视频条目：seed / watermark 是「上游收这个参数」的能力位；times 是「一次生成几条」的候选值。
     if seed:
         payload["seed"] = True
@@ -27444,6 +27267,7 @@ def model_caps_for(provider, model, kind):
                                     audio_default_on=bool(table.get("audio_default_on")),
                                     ratio_follows_first_frame=bool(table.get("ratio_follows_first_frame")),
                                     nsfw_check=bool(table.get("nsfw_check")),
+                                    layer_decomposition=bool(table.get("layer_decomposition")),
                                     draft=bool(table.get("draft")),
                                     draft_resolution=table.get("draft_resolution"),
                                     draft_final_resolutions=table.get("draft_final_resolutions"),
@@ -27626,6 +27450,7 @@ APIMART_BUILTIN_MODEL_IDS = {
         "gemini-3-1-flash-image-preview": ("gemini-3.1-flash-image-preview",),
         "gemini-3-1-flash-lite-image": ("gemini-3.1-flash-lite-image",),
         "gemini-nano-banana-2-1": ("gemini-nano-banana-2.1",),
+        "gemini-nano-banana-3": ("gemini-nano-banana-3",),
         "gemini-nano-banana-2-1-ext": ("gemini-nano-banana-2.1-ext",),
         "imagen-4-0-apimart": ("imagen-4.0-apimart",),
         "mai-image-2-6": ("mai-image-2.6",),
@@ -70995,9 +70820,8 @@ _auth_service.set_asset_hooks(purge=purge_user_asset_data, impact=asset_account_
 from server.routes.split_layers import router as _split_layers_router
 app.include_router(_split_layers_router)
 
-# 拆分图层大依赖（numpy/scipy/cv2/onnxruntime）按需下载：/api/split/deps*
-from server.routes.pydeps import router as _pydeps_router  # noqa: E402
-app.include_router(_pydeps_router)
+# 拆分图层大依赖按需下载（/api/split/deps*，server/routes/pydeps.py）已停用：拆分改走云端模型，
+# 客户端不再下载 onnxruntime / cv2 / scipy / numpy，路由也不挂载（文件保留供回滚）。
 
 # macOS/Linux 的 ffmpeg 按需下载：/api/media/ffmpeg*
 from server.routes.ffbin import router as _ffbin_router  # noqa: E402

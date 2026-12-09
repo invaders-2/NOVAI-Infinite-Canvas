@@ -67,40 +67,112 @@ def vision_ready() -> bool:
     return bool(cfg["base_url"] and cfg["api_key"] and cfg["model"])
 
 
+ENGINE_CLOUD = "cloud"
+ENGINE_LOCAL = "local"
+
+
 def engine_mode() -> str:
-    mode = (os.environ.get("SPLIT_ENGINE") or "auto").strip().lower()
-    return mode if mode in {"auto", "heuristic", "vision"} else "auto"
+    """SPLIT_ENGINE=local 才走旧的本地实现（离线开发/基准），默认云端分层。"""
+    raw = (os.environ.get("SPLIT_ENGINE") or "").strip().lower()
+    return ENGINE_LOCAL if raw == ENGINE_LOCAL else ENGINE_CLOUD
 
 
 def effective_engine() -> str:
-    mode = engine_mode()
-    if mode == "heuristic":
-        return "heuristic"
-    if mode == "vision":
-        return "vision" if vision_ready() else "heuristic"
-    return "vision" if vision_ready() else "heuristic"
-
-# ── 抠图 / 高清补全（1209 图层拆解重做） ─────────────────────────────
-MATTING_VARIANT_ENV = "SPLIT_MATTING_VARIANT"
-MATTING_VARIANTS = ("auto", "hr", "base", "hr-matting")
-DEFAULT_HR_TIMEOUT = 60.0
-DEFAULT_CLOUD_FILL_RATIO = 0.15
+    return engine_mode()
 
 
-def matting_variant() -> str:
-    """BiRefNet 变体：auto=HR 优先、测速/加载失败自动退 1024；hr-matting 需显式开启。"""
-    value = (os.environ.get(MATTING_VARIANT_ENV) or "auto").strip().lower()
-    return value if value in MATTING_VARIANTS else "auto"
+# ── 云端分层（APIMart gemini-nano-banana-3 原生 layer_decomposition） ─────
+# 实测见 _verification-split-cloud-1209/第0节-实测.md：一次任务返回 1 张不透明背景 +
+# 若干张与原画布同尺寸、带 alpha、已对齐的前景 PNG；接口也接受 data URI（≤20MB/张）。
+DEFAULT_SPLIT_MODEL = "gemini-nano-banana-3"
+APIMART_DEFAULT_BASE = "https://api.apimart.ai"
+ASPECT_RATIOS = (
+    "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4",
+    "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1",
+)
+TWO_K_LONG_SIDE = 1500
+RESOLUTIONS = ("1K", "2K")
+DEFAULT_LAYERS_CAP = 7
+DEFAULT_POLL_INTERVAL = 4.0
+DEFAULT_POLL_TIMEOUT = 600.0
+DEFAULT_DETACH_GRACE = 15.0
+DEFAULT_SMALL_LAYER_RATIO = 0.003
+DEFAULT_CREDITS = {"1K": 25, "2K": 36}
+DEFAULT_FILL_RATIO = 0.15
 
 
-def matting_hr_timeout() -> float:
-    """HR（2048）单张推理上限；超时后本进程后续直接用 1024，不再每张都等。"""
-    raw = (os.environ.get("SPLIT_MATTING_HR_TIMEOUT") or "").strip()
+def split_image_model() -> str:
+    """拆分用的生图模型：SPLIT_IMAGE_MODEL 只作开发覆盖。"""
+    return (os.environ.get("SPLIT_IMAGE_MODEL") or "").strip() or DEFAULT_SPLIT_MODEL
+
+
+def split_api_base() -> str:
+    return (os.environ.get("SPLIT_API_BASE") or "").strip().rstrip("/") or APIMART_DEFAULT_BASE
+
+
+def split_aspect_ratios() -> tuple:
+    raw = (os.environ.get("SPLIT_ASPECT_RATIOS") or "").strip()
+    if not raw:
+        return ASPECT_RATIOS
+    items = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return items or ASPECT_RATIOS
+
+
+def resolution_for(width: int, height: int) -> str:
+    """长边 ≥1500 用 2K，否则 1K（输出更大但更贵）。"""
+    return "2K" if max(int(width), int(height)) >= TWO_K_LONG_SIDE else "1K"
+
+
+def layers_cap() -> int:
+    raw = (os.environ.get("SPLIT_LAYERS_CAP") or "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_LAYERS_CAP
+    return value if 2 <= value <= 20 else DEFAULT_LAYERS_CAP
+
+
+def poll_interval() -> float:
+    raw = (os.environ.get("SPLIT_POLL_INTERVAL") or "").strip()
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        return DEFAULT_HR_TIMEOUT
-    return value if 5.0 <= value <= 600.0 else DEFAULT_HR_TIMEOUT
+        return DEFAULT_POLL_INTERVAL
+    return value if 0.01 <= value <= 60.0 else DEFAULT_POLL_INTERVAL
+
+
+def poll_timeout() -> float:
+    raw = (os.environ.get("SPLIT_POLL_TIMEOUT") or "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_POLL_TIMEOUT
+    return value if 1.0 <= value <= 3600.0 else DEFAULT_POLL_TIMEOUT
+
+
+def detach_grace() -> float:
+    """客户端断开后留给刷新重进的时间窗；超时仍未重连才取消上游（不让一次刷新白花钱）。"""
+    raw = (os.environ.get("SPLIT_DETACH_GRACE") or "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_DETACH_GRACE
+    return value if 0.0 <= value <= 300.0 else DEFAULT_DETACH_GRACE
+
+
+def small_layer_ratio() -> float:
+    """连通区域面积小于画布的 0.3% 时并入最近邻层。"""
+    raw = (os.environ.get("SPLIT_SMALL_LAYER_RATIO") or "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_SMALL_LAYER_RATIO
+    return value if 0.0 <= value <= 0.2 else DEFAULT_SMALL_LAYER_RATIO
+
+
+def split_credits(resolution: str) -> int:
+    """网关没给报价时的本地估算（1 积分 = $0.01；实测 2K 6 张 $0.26–0.30）。"""
+    return int(DEFAULT_CREDITS.get(str(resolution or "").upper(), DEFAULT_CREDITS["2K"]))
 
 
 def cloud_fill_ratio() -> float:
@@ -109,8 +181,8 @@ def cloud_fill_ratio() -> float:
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        return DEFAULT_CLOUD_FILL_RATIO
-    return value if 0.0 <= value <= 1.0 else DEFAULT_CLOUD_FILL_RATIO
+        return DEFAULT_FILL_RATIO
+    return value if 0.0 <= value <= 1.0 else DEFAULT_FILL_RATIO
 
 
 def fill_config() -> dict:

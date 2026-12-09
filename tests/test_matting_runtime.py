@@ -98,14 +98,10 @@ class TestModelVariant:
         assert main._matting_model_paths() == []
         assert main._matting_model_downloaded() is False
 
-    def test_download_spec_is_birefnet(self, models_dir, monkeypatch):
-        for platform in ("darwin", "win32"):
-            monkeypatch.setattr(main.sys, "platform", platform)
-            spec = main._matting_download_spec()
-            assert spec["variant"] == "birefnet"
-            assert spec["path"].endswith(MODEL_NAME)
-            assert spec["size"] == main._MATTING_MODEL_SIZE
-            assert len(spec["sha256"]) == 64
+    def test_download_spec_removed_with_local_matting(self, models_dir, monkeypatch):
+        # 2026-12-09 本地抠图下线：下载入口与 spec 一起删除，只保留「盘上已有模型仍可推理」
+        assert not hasattr(main, "_matting_download_spec")
+        assert not hasattr(main, "_download_matting_model")
 
     def test_cleanup_removes_legacy_rmbg_files(self, models_dir, monkeypatch):
         legacy = [make_model(models_dir, name, 4096) for name in main._LEGACY_MATTING_MODEL_NAMES]

@@ -14,7 +14,7 @@ import base64
 import io
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -25,6 +25,7 @@ from . import cloud, config, fonts, inpaint, matting, ocr, semantics, text, visi
 from .errors import SplitError
 from .image_io import LoadedImage
 from .cloud import SplitCloudError
+from .layer_types import Layer, PipelineResult
 
 logger = logging.getLogger("novai.split")
 
@@ -58,24 +59,6 @@ class Entry:
 
 
 @dataclass
-class Layer:
-    name: str
-    kind: str
-    role: str
-    bbox: Tuple[int, int, int, int]      # 原图像素
-    image: Image.Image                   # 已裁到 bbox 大小（RGBA）
-    text: Optional[str] = None
-    style: Optional[Dict[str, Any]] = None
-    confidence: Optional[float] = None
-    z: int = 0
-    id: str = ""
-
-    @property
-    def area(self) -> int:
-        return int(self.image.width * self.image.height)
-
-
-@dataclass
 class CloudContext:
     bundle_id: str = ""
     vision_model: str = ""
@@ -84,19 +67,6 @@ class CloudContext:
     engine: str = ""
     gateway: bool = False
     want_fill: bool = False
-
-
-@dataclass
-class PipelineResult:
-    layers: List[Layer] = field(default_factory=list)
-    warnings: List[str] = field(default_factory=list)
-    engine: str = "local"
-    width: int = 0
-    height: int = 0
-    source_sha256: str = ""
-    cloud_bundle: str = ""
-    fill: str = "local"
-    timings: Dict[str, int] = field(default_factory=dict)
 
 
 def _clamp(value: int, low: int, high: int) -> int:

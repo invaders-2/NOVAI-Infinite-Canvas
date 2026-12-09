@@ -30,6 +30,7 @@ logger = logging.getLogger("novai.split")
 
 BEGIN_PATH = "/v1/split/begin"
 FINISH_PATH = "/v1/split/finish"
+QUOTE_PATH = "/v1/split/quote"
 CHAT_PATH = "/v1/chat/completions"
 EDITS_PATH = "/v1/images/edits"
 BUNDLE_HEADER = "X-NOVAI-Split-Bundle"
@@ -77,6 +78,21 @@ def _gateway() -> str:
 
 def _token() -> str:
     return str(_account().token() or "")
+
+
+def gateway_base_url() -> str:
+    """云端分层要自己拼上游地址（走网关时）用的公开入口。"""
+    try:
+        return _gateway()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def gateway_token() -> str:
+    try:
+        return _token()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def join_url(base: str, path: str) -> str:
@@ -152,13 +168,17 @@ def begin_split(
     fill: str,
     fill_ratio: float,
     prompt: str = "",
+    model: str = "",
+    resolution: str = "",
+    layers_cap: int = 0,
+    engine: str = "",
 ) -> Optional[Dict[str, Any]]:
     """建拆解单。返回 None = 网关还没上新接口（404），调用方退回普通调用。"""
     base = _gateway()
     token = _token()
     if not base or not token:
         raise SplitCloudError(401, "CLOUD_NOT_LOGGED_IN", "还没有登录 NOVAI 账号")
-    body = {
+    body: Dict[str, Any] = {
         "width": int(width),
         "height": int(height),
         "text": bool(text),
@@ -166,6 +186,15 @@ def begin_split(
         "fill_ratio": round(max(0.0, min(1.0, float(fill_ratio))), 4),
         "prompt": (prompt or "")[:2000],
     }
+    # 云端分层（网关同批在改）：带上模型/档位/层数上限，老网关忽略多余字段
+    if model:
+        body["model"] = str(model)[:80]
+    if resolution:
+        body["resolution"] = str(resolution)[:8]
+    if layers_cap:
+        body["layers_cap"] = int(layers_cap)
+    if engine:
+        body["engine"] = str(engine)[:32]
     try:
         response = requests.post(
             join_url(base, BEGIN_PATH),
@@ -183,7 +212,7 @@ def begin_split(
     bundle_id = str(payload.get("bundle_id") or "").strip()
     if not bundle_id:
         raise SplitCloudError(502, "split_bundle_invalid", "NOVAI 云服务没有返回拆解单号")
-    return {
+    result = {
         "bundle_id": bundle_id,
         "vision_model": str(payload.get("vision_model") or "").strip(),
         "fill_model": str(payload.get("fill_model") or "").strip(),
@@ -191,6 +220,52 @@ def begin_split(
         "fill_degraded": bool(payload.get("fill_degraded")),
         "expires_at": payload.get("expires_at") or 0,
     }
+    # 报价相关字段原样带回：网关给多少信多少，拿不到再由调用方按公式估算
+    for key in ("credits", "reserve", "estimate", "price", "unit_price"):
+        value = payload.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[key] = value
+    return result
+
+
+def quote_split(
+    width: int,
+    height: int,
+    text: bool,
+    model: str,
+    resolution: str,
+    layers_cap: int,
+) -> Optional[Dict[str, Any]]:
+    """问网关这次拆分要多少积分；老网关没有这个接口（404）→ None，调用方按公式估算。"""
+    base = _gateway()
+    token = _token()
+    if not base or not token:
+        return None
+    body = {
+        "width": int(width),
+        "height": int(height),
+        "text": bool(text),
+        "model": str(model or "")[:80],
+        "resolution": str(resolution or "")[:8],
+        "layers_cap": int(layers_cap or 0),
+        "engine": "cloud-layers",
+    }
+    try:
+        response = requests.post(join_url(base, QUOTE_PATH), headers=_auth_headers(token),
+                                 json=body, timeout=BEGIN_TIMEOUT)
+    except requests.RequestException:
+        return None
+    if response.status_code >= 400:
+        return None
+    payload = _safe_json(response)
+    if not payload:
+        return None
+    result: Dict[str, Any] = {}
+    for key in ("credits", "reserve", "estimate", "price", "unit_price"):
+        value = payload.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[key] = value
+    return result or None
 
 
 def finish_split(bundle_id: str) -> None:
