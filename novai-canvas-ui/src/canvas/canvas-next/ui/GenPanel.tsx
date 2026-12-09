@@ -34,6 +34,7 @@ import { AiContentGeneratorIcon } from "./HugeAnimatedIcons";
 import { ThumbImg } from "./thumb";
 import { InputChipFace, InputPeek } from "./InputPeek";
 import { displaySrc } from "../stack";
+import { splitPlaceholderOf } from "../layerGroup";
 import { OptCards, normRatio, ratioShape } from "./OptCards";
 import { OptimizeButton } from "./OptimizeButton";
 import { cloudGenerationBlockReason, useCloudAccount } from "../cloudState";
@@ -314,6 +315,8 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   const ctl = useCtl(); const store = ctl.store; const out = isGenKind(node.kind) ? outOf(node) : null; const g = isGenKind(node.kind) ? genOf(node) : null;
   // 拆分结果节点自己就是编辑器：不挂普通图片工具条（关闭键在节点标题栏里）
   if (isSplitNode(node)) return null;
+  // 拆分占位节点只认「重试 / 关闭」（在节点错误遮罩里）：不挂上传 / 生成 / 编辑这些普通入口
+  if (splitPlaceholderOf(node)) return null;
   // 空状态（还没结果、也没在生成）的文本 / 音频节点不挂这条工具条：这时条上只剩背景色、标记这类零碎入口，
   // 却一直压在节点上方（右键菜单里都有）。生成中要能停止、有结果要能编辑，都不受影响。空图片 / 空视频节点见下面单独的分支。
   if (isGenKind(node.kind) && !out && !running && node.kind !== "image" && node.kind !== "video") return null;
@@ -461,6 +464,8 @@ function openDraftFinal(store: CanvasStore, node: CanvasNode, anchor: Element, d
 /* ---------------- 生成面板 ---------------- */
 /** 生成面板：选中生成节点时浮在节点下方；剪辑时间线的「片段重拍」也直接复用它（同一个编辑器） */
 export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 剪辑时间线「重拍」：图片 / 音频片段要在来源节点上原地出新版本（inPlace），不能分流到旁边的结果节点 */ runOpts?: RunOpts; /** 点生成前的检查：返回 false 就不发（时间线片段重拍：截了片段却没写改法） */ beforeSend?: () => boolean }) {
+  // 拆分占位节点没有生成入口：不渲染提示词条 / 发送键，只留节点上的重试 / 关闭
+  if (splitPlaceholderOf(node)) return null;
   const ctl = useCtl(); const store = ctl.store;
   const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const preview = useS((s) => s.ui.preview); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
   const kind = node.kind as GenKind; const g = genOf(node); const m = store.modelOf(node); const p = g.params;

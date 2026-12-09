@@ -14,6 +14,7 @@ import { resolveModelForParams } from "./agent/modelResolve";
 import { changedCount, mergeDocByNode } from "./docMerge";
 import { clampParams, genOf, isGenKind, newNode, outOf, pinMissingModelIds, uid, withGen, type AnyParams, type GenData, type GenKind, type ModelSpec } from "./model";
 import { resumeCanvasTasks } from "./engine";
+import { repairSplitPlaceholders } from "./layerGroup";
 import { refitNodeBox } from "./mediaFit";
 import { declaredRatio, wantedRatio } from "./originalRatio";
 
@@ -221,6 +222,8 @@ export class CanvasStore {
     this.migrateMissingModelIds();
     // 模型清单刷新后按新规格重算一次参数（档位 / 次数 / 种子这些只属于当前模型）
     this.reclampParams();
+    // 拆分占位节点只活在当前会话的运行态里：上次刷新 / 关窗时还在拆的，进来先标成「拆分已中断」
+    repairSplitPlaceholders(this);
     if (loaded.error) this.toast(`画布已从本机副本打开（${loaded.error}）`);
     if (loaded.migrated) this.toast("这张画布来自旧版本，已按新格式打开；原始内容保留了备份");
     // 离开画布时后端任务可能还在跑：载入后按节点上记着的 taskId 接上（后台跑，不挡首屏）
