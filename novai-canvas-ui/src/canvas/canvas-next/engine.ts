@@ -19,6 +19,7 @@ import { excludeSelfRefsFlag, filterSelfRefs } from "./agent/selfRefs";
 import { autoSelfUrl, materialUrlOf, mentionedIds, plainPrompt, remapMention, replaceSourceInput, resolveMentions, selfSourceOf, sourceIdOf, sourceInputsOf, unmentionedInputs, type SentRef } from "./mentions";
 import { autoVideoMode, clamp, cloneParams, draftActive, draftRes, expandGroupInputs, formatSizeNotice, genOf, inputsOf, isGenKind, mjVideoSpec, outOf, outputsOf, refsIn, textOf, uid, videoModeForCounts, videoModeMissingInput, VMODES, withGen, type GenKind, type GenOutput, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./model";
 import type { CanvasStore } from "./store";
+import { restoredNodeFromSnapshot, stopGate } from "./restore";
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 
 /* ---------- 请求组装 ---------- */
@@ -425,12 +426,15 @@ async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, la
   try {
     const res = await store.backend.generate(req, (e) => {
       if (e.type === "progress") store.patchRun(id, { progress: clamp(e.progress, .02, 1) });
+      else if (e.type === "provider") store.patchRun(id, { submitted: e.submitted !== false });
       else if (e.type === "started") {
         store.patchRun(id, { runId: e.runId });
         // 任务 id 落进文档：离开画布 / 切到别的画布后回来靠它接上（完成 / 失败后清掉）
         if (e.runId && !batchRow) store.patchGen(id, { taskId: e.runId });
         // 表格批量行不把 taskId 记在节点上，但要交给批量 journal（每行出问题能定位到具体任务）
         if (e.runId && batchRow) opts.onStart?.(e.runId);
+        // 点停止时任务 id 还没回来（刚发出请求）：拿到 id 立刻补一次取消，别让已经在排队的任务白扣钱
+        if (e.runId && abort.signal.aborted) void store.backend.cancelTask?.(e.runId).catch(() => undefined);
       } else if (e.type === "text") store.patchRun(id, { stream: e.text });
     }, abort.signal);
     // 生成期间节点被删除 / 撤销掉：结果无处可写，按「已停止」记录，不当成报错
@@ -640,8 +644,15 @@ export function regenAsNew(store: CanvasStore, n: CanvasNode, size?: { w: number
   return store.node(c.id)!;
 }
 
+/**
+ * 停止生成。只有「本次 run 开始 10 秒内 + 还没提交上游」才真的能省钱：
+ * 其它情况按钮是灰的（GenPanel 三处入口都按 stopGate 渲染），点进来也只给一句说明，不做安慰剂。
+ * 停止本身的行为不变：本机不再等，后端任务收敛为 cancelled。
+ */
 export function stopNode(store: CanvasStore, id: string) {
   if (!store.state.runtime[id]) return;
+  const gate = stopGate(store.state.runtime[id]);
+  if (!gate.allowed) { store.toast(gate.reason, 3600); return; }
   // 用户明确停止 = 任务不要了：后端任务一起取消（离开画布 / 切画布不走这里，任务留着回来续跑）
   store.stopRun(id);
   store.patchGen(id, { taskId: undefined });
@@ -657,6 +668,8 @@ export function stopNode(store: CanvasStore, id: string) {
 export async function resumeCanvasTasks(store: CanvasStore): Promise<void> {
   const backend = store.backend;
   if (!store.state.loaded || !backend.listCanvasTasks || !backend.resumeTask) return;
+  // 生成中删掉、上游后来才出片的结果：打开画布先补一次（和节点续跑互不影响）
+  await restoreDeletedRuns(store).catch(() => 0);
   const tasks = await backend.listCanvasTasks(store.state.canvasId).catch(() => [] as CanvasTask[]);
   if (!tasks.length) return;
   const byId = new Map(tasks.map((task) => [task.taskId, task]));
@@ -698,7 +711,8 @@ async function resumeRun(store: CanvasStore, node: CanvasNode, task: CanvasTask)
   const id = node.id; const kind = node.kind as GenKind;
   const abort = new AbortController(); const t0 = performance.now();
   store.patchGen(id, { err: undefined, errCode: undefined });
-  store.setRun(id, { status: "running", progress: .02, abort, startedAt: Date.now(), runId: task.taskId });
+  // resumed：这是离开画布前就跑着的任务，冻结退回窗口已经过去，停止按钮按「已超过 10 秒」置灰
+  store.setRun(id, { status: "running", progress: .02, abort, startedAt: Date.now(), runId: task.taskId, resumed: true, submitted: task.submitted === true });
   try {
     const outputs = await backend.resumeTask(task, (e) => {
       if (e.type === "progress") store.patchRun(id, { progress: clamp(e.progress, .02, .99) });
@@ -735,6 +749,47 @@ async function resumeRun(store: CanvasStore, node: CanvasNode, task: CanvasTask)
     store.logRun({ node: id, title: genOf(node).title, type: kind, model: task.model || "", status: stopped ? "stopped" : "error", secs: Math.round((performance.now() - t0) / 1000), error: errCode ? errCode + " " + msg : msg });
     return false;
   }
+}
+
+/* ---------- 生成中删掉的节点：上游真出片后放回画布 ---------- */
+/**
+ * 把「生成中删掉、但上游后来还是出了片」的结果补回画布：
+ *   · 位置 / 类型 / 尺寸 / 标题 / 参数沿用被删节点的快照，产物作为最新一版追加；
+ *   · 每条结果只认领一次（后端 claim 是原子操作），对补回来的节点再删一次不会又回来；
+ *   · 画布关着的情况：下次打开这张画布时同一条路径补回（不依赖长连接推送）。
+ */
+export async function restoreDeletedRuns(store: CanvasStore): Promise<number> {
+  const be = store.backend;
+  if (store.disposed || !store.state.loaded || !be.listRestores || !be.claimRestore) return 0;
+  const items = await be.listRestores(store.state.canvasId).catch(() => []);
+  if (!items.length) return 0;
+  let restored = 0;
+  for (const item of items) {
+    if (!item.restoreId) continue;
+    const snapshot = item.node || {};
+    // 文档里已经有这次补回 / 同名节点：只认领，不再补一个
+    const present = store.state.doc.nodes.some((n) => n.id === snapshot.id || ((n.data as { restoreId?: unknown } | undefined)?.restoreId === item.restoreId));
+    const claimed = await be.claimRestore(item.restoreId).catch(() => null);
+    if (!claimed || present) continue;
+    const node = restoredNodeFromSnapshot(claimed.node, claimed.outputs, claimed.restoreId);
+    if (!node) continue;
+    if (store.state.doc.nodes.some((n) => n.id === node.id)) continue;
+    store.addNodes([node], [], { history: true });
+    store.toast("刚才删掉的生成已完成，已放回画布", 4200);
+    restored++;
+  }
+  return restored;
+}
+
+/** 画布开着时每 12 秒看一眼有没有要补回的（关掉画布不轮询，下次打开再补） */
+export function watchDeletedRestores(store: CanvasStore): () => void {
+  if (typeof setInterval !== "function" || !store.backend.listRestores) return () => undefined;
+  const timer = setInterval(() => {
+    if (store.disposed) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    void restoreDeletedRuns(store).catch(() => undefined);
+  }, 12_000);
+  return () => clearInterval(timer);
 }
 
 export async function runChain(store: CanvasStore, id: string, dir: "up" | "down") {

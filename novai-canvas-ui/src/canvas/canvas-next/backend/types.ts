@@ -47,6 +47,8 @@ export type GenRequest = {
 export type GenEvent =
   | { type: "started"; runId?: string }
   | { type: "progress"; progress: number }
+  /** 任务已提交到上游（provider_processing 起）：此后停止不会退款，停止按钮据此置灰 */
+  | { type: "provider"; submitted: boolean }
   /** 文本流式增量（整段累计文本） */
   | { type: "text"; text: string };
 
@@ -125,6 +127,20 @@ export type CanvasTask = {
   error?: string;
   createdAt: number;
   updatedAt?: number;
+  /** 已提交上游（超出「可退款窗口」）：回来续跑的任务按已提交处理，停止按钮直接置灰 */
+  submitted?: boolean;
+};
+
+/** 生成中删掉的节点、上游最终还是出了片：一条待放回画布的结果（认领后就作废，不重复补回） */
+export type CanvasRestore = {
+  restoreId: string;
+  taskId: string;
+  nodeId: string;
+  kind: GenKind;
+  /** 被删节点的快照（位置 / 类型 / 尺寸 / 标题 / 参数都在里面） */
+  node: Record<string, any>;
+  outputs: GenOutput[];
+  createdAt: number;
 };
 
 export type LoadedDoc = { doc: CanvasDoc; version: number | null; source: "bridge" | "local" | "mock"; error?: string; migrated?: boolean };
@@ -232,8 +248,15 @@ export interface CanvasBackend {
   listCanvasTasks?(canvasId: string): Promise<CanvasTask[]>;
   /** 接着已有任务等结果（不新建任务；已完成的直接返回结果） */
   resumeTask?(task: CanvasTask, onEvent: (e: GenEvent) => void, signal: AbortSignal): Promise<GenOutput[]>;
-  /** 用户主动停止生成：真正取消后端任务（页面卸载 / 切画布不调，留给回来续跑） */
-  cancelTask?(taskId: string): Promise<void>;
+  /**
+   * 用户主动停止生成：真正取消后端任务（页面卸载 / 切画布不调，留给回来续跑）。
+   * deletedNode = 这次取消是因为节点被删了：把快照带给后端，上游真出片时按它把节点放回画布。
+   */
+  cancelTask?(taskId: string, deletedNode?: unknown): Promise<void>;
+  /** 生成中删掉、但上游后来还是出了片的结果（下次打开 / 轮询时补回画布） */
+  listRestores?(canvasId: string): Promise<CanvasRestore[]>;
+  /** 认领一条待补回的结果：原子操作，同一份结果只会被认领成功一次（最多自动补回一次） */
+  claimRestore?(restoreId: string): Promise<CanvasRestore | null>;
   /** 图片编辑，返回新版本（原图保留在历史里） */
   editImage(req: EditRequest, onEvent: (e: GenEvent) => void, signal: AbortSignal): Promise<GenOutput>;
   /** Agent / 提示词润色用的对话（默认流式）；preferNonStream = 结构化 JSON 走非流式接口。返回完整文本 */

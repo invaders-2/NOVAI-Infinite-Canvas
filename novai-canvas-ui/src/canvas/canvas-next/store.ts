@@ -13,12 +13,20 @@ import type { CanvasBackend } from "./backend/types";
 import { resolveModelForParams } from "./agent/modelResolve";
 import { changedCount, mergeDocByNode } from "./docMerge";
 import { clampParams, genOf, isGenKind, newNode, outOf, pinMissingModelIds, uid, withGen, type AnyParams, type GenData, type GenKind, type ModelSpec } from "./model";
-import { resumeCanvasTasks } from "./engine";
+import { resumeCanvasTasks, watchDeletedRestores } from "./engine";
+import { nodeSnapshotForRestore } from "./restore";
 import { refitNodeBox } from "./mediaFit";
 import { declaredRatio, wantedRatio } from "./originalRatio";
 
 export type View = { x: number; y: number; k: number };
-export type RunState = { status: "running"; progress: number; runId?: string; stream?: string; abort: AbortController; startedAt: number; batch?: { done: number; total: number } };
+export type RunState = {
+  status: "running"; progress: number; runId?: string; stream?: string; abort: AbortController; startedAt: number;
+  batch?: { done: number; total: number };
+  /** 已提交上游（provider_processing 起）：停止不会退款，停止按钮置灰 */
+  submitted?: boolean;
+  /** 离开画布后回来接上的任务：冻结退回窗口已经过去，停止按钮直接置灰 */
+  resumed?: boolean;
+};
 /** 一键运行（分组 / 多选）：进度。key = 分组 id，多选时为 "sel:" + 节点 id */
 export type BatchRunState = { key: string; label: string; total: number; done: number; failed: number; queued: string[]; stopped: boolean; startedAt: number };
 export type RunLog = {
@@ -157,11 +165,20 @@ export class CanvasStore {
   /** 最近一次和服务端对齐的文档（载入 / 刷新 / 保存成功后更新）：保存冲突时按它做三方合并 */
   private baseDoc: CanvasDoc | null = null;
   private disposeFlight: Promise<void> | null = null;
-  private disposed = false;
+  /** 引擎（restoreDeletedRuns / watchDeletedRestores）也要判这个：卸载后不再往 store 里写 */
+  disposed = false;
   private toastTimers = new Set<ReturnType<typeof setTimeout>>();
   private toastSeq = 0;
   private modelOff: (() => void) | null = null;
   private capsOff: (() => void) | null = null;
+  private restorePollOff: (() => void) | null = null;
+  /**
+   * 刚从文档里消失的节点（删掉 / 撤销 / 远端改动）：stopRun 用它把被删节点快照交给后端，
+   * 上游真出片时才能按原位置原尺寸把节点放回画布。只留最近 40 个，别无限涨。
+   */
+  private vanished = new Map<string, CanvasNode>();
+  /** removeNodes 先删快照进这里，再统一走 stopRun（停止 / 删节点只有这一条路） */
+  private deleting = new Map<string, CanvasNode>();
 
   constructor(backend: CanvasBackend, canvasId: string, name = "未命名画布") {
     this.backend = backend;
@@ -190,7 +207,7 @@ export class CanvasStore {
   rebase: ((ours: CanvasDoc, remote: CanvasDoc) => CanvasDoc) | null = null;
   setCollab(patch: Partial<CanvasState["collab"]>) { if (this.disposed) return; this.state = { ...this.state, collab: { ...this.state.collab, ...patch } }; this.emit(); }
   /** 远端改动：不进撤销栈，也不由本端保存（发起方负责落盘） */
-  applyRemote(fn: (doc: CanvasDoc) => CanvasDoc) { if (this.disposed) return; const prev = this.state.doc; const next = fn(prev); if (next === prev) return; this.state = { ...this.state, doc: next }; this.cleanSel(); this.stopOrphanRuns(); this.emit(); }
+  applyRemote(fn: (doc: CanvasDoc) => CanvasDoc) { if (this.disposed) return; const prev = this.state.doc; const next = fn(prev); if (next === prev) return; this.trackVanished(prev, next); this.state = { ...this.state, doc: next }; this.cleanSel(); this.stopOrphanRuns(); this.emit(); }
   set(patch: Partial<CanvasState>) { if (this.disposed) return; this.state = { ...this.state, ...patch }; this.emit(); }
   setUI(patch: Partial<UIState>) { if (this.disposed) return; this.state = { ...this.state, ui: { ...this.state.ui, ...patch } }; this.emit(); }
   setView(v: View) { if (this.disposed) return; this.state = { ...this.state, view: v }; this.emit(); }
@@ -225,6 +242,8 @@ export class CanvasStore {
     if (loaded.migrated) this.toast("这张画布来自旧版本，已按新格式打开；原始内容保留了备份");
     // 离开画布时后端任务可能还在跑：载入后按节点上记着的 taskId 接上（后台跑，不挡首屏）
     void resumeCanvasTasks(this).catch(() => undefined);
+    // 生成中删掉、上游后来才出片的结果：打开画布补回一次，之后每隔一会儿看一眼（关掉画布下次打开再补）
+    this.restorePollOff?.(); this.restorePollOff = watchDeletedRestores(this);
   }
   /** 设置页增删 / 启停模型后，后端作废缓存并通知；这里只重拉下拉用的 models，文档与撤销栈不动。 */
   private watchModelDirectory() {
@@ -396,6 +415,7 @@ export class CanvasStore {
     this.disposed = true;
     this.modelOff?.(); this.modelOff = null;
     this.capsOff?.(); this.capsOff = null;
+    this.restorePollOff?.(); this.restorePollOff = null;
     for (const timer of this.toastTimers) clearTimeout(timer);
     this.toastTimers.clear();
     this.listeners.clear();
@@ -411,22 +431,36 @@ export class CanvasStore {
   mutate(fn: (doc: CanvasDoc) => CanvasDoc, opts: { history?: boolean } = {}) {
     if (this.disposed) return;
     const prev = this.state.doc; const next = fn(prev); if (next === prev) return;
+    this.trackVanished(prev, next);
     const undo = opts.history ? [...this.state.undo.slice(-59), prev] : this.state.undo;
     this.state = { ...this.state, doc: next, undo, redo: opts.history ? [] : this.state.redo }; this.emit(); this.scheduleSave();
   }
   snapshot() { this.state = { ...this.state, undo: [...this.state.undo.slice(-59), this.state.doc], redo: [] }; }
-  undo() { const u = this.state.undo; if (!u.length) return this.toast("没有可撤销的操作"); this.state = { ...this.state, doc: u[u.length - 1], undo: u.slice(0, -1), redo: [...this.state.redo, this.state.doc] }; this.cleanSel(); this.stopOrphanRuns(); this.emit(); this.scheduleSave(); }
-  redo() { const r = this.state.redo; if (!r.length) return this.toast("没有可重做的操作"); this.state = { ...this.state, doc: r[r.length - 1], redo: r.slice(0, -1), undo: [...this.state.undo, this.state.doc] }; this.cleanSel(); this.stopOrphanRuns(); this.emit(); this.scheduleSave(); }
+  undo() { const u = this.state.undo; if (!u.length) return this.toast("没有可撤销的操作"); this.trackVanished(this.state.doc, u[u.length - 1]); this.state = { ...this.state, doc: u[u.length - 1], undo: u.slice(0, -1), redo: [...this.state.redo, this.state.doc] }; this.cleanSel(); this.stopOrphanRuns(); this.emit(); this.scheduleSave(); }
+  redo() { const r = this.state.redo; if (!r.length) return this.toast("没有可重做的操作"); this.trackVanished(this.state.doc, r[r.length - 1]); this.state = { ...this.state, doc: r[r.length - 1], redo: r.slice(0, -1), undo: [...this.state.undo, this.state.doc] }; this.cleanSel(); this.stopOrphanRuns(); this.emit(); this.scheduleSave(); }
+  /** 记下刚从文档里消失的节点（撤销 / 重做 / 删除 / 远端改动都经过它）：停止任务时当快照用 */
+  private trackVanished(prev: CanvasDoc, next: CanvasDoc) {
+    if (prev === next || !prev.nodes.length) return;
+    const alive = new Set(next.nodes.map((n) => n.id));
+    for (const n of prev.nodes) if (!alive.has(n.id)) this.vanished.set(n.id, n);
+    if (this.vanished.size > 40) for (const id of [...this.vanished.keys()].slice(0, this.vanished.size - 40)) this.vanished.delete(id);
+  }
   /** 撤销 / 重做 / 远端改动让正在生成的节点消失时，停掉它的生成（否则继续计费，结果也无处可写） */
   private stopOrphanRuns() { const ids = new Set(this.state.doc.nodes.map((n) => n.id)); for (const id of Object.keys(this.state.runtime)) if (!ids.has(id)) this.stopRun(id); }
   /**
    * 停掉一个正在跑的生成：用户点停止 / 删节点 / 撤销都走这里，后端任务一起取消。
    * 页面卸载 / 切画布不走这里——任务留着，回到画布由 resumeCanvasTasks 接上。
+   * deletedNode = 节点这次是被删掉的（含撤销）：把快照交给后端，上游真出片时按它把节点放回画布。
    */
   stopRun(id: string) {
+    const deleting = this.deleting.get(id);
+    this.deleting.delete(id);
     const r = this.state.runtime[id]; if (!r) return;
     r.abort.abort();
-    if (r.runId && this.backend.cancelTask) void this.backend.cancelTask(r.runId).catch(() => undefined);
+    if (!r.runId || !this.backend.cancelTask) return;
+    const gone = deleting || (this.node(id) ? null : this.vanished.get(id));
+    const snapshot = gone ? nodeSnapshotForRestore(gone) : undefined;
+    void this.backend.cancelTask(r.runId, snapshot).catch(() => undefined);
   }
   private cleanSel() { const ids = new Set(this.state.doc.nodes.map((n) => n.id)); const sel = new Set([...this.state.ui.sel].filter((x) => ids.has(x))); this.state = { ...this.state, ui: { ...this.state.ui, sel } }; }
 
@@ -460,7 +494,10 @@ export class CanvasStore {
   }
   newNode(kind: GenKind, x: number, y: number, extra: Parameters<typeof newNode>[3] = {}) { return newNode(kind, x, y, extra, this.defaultModel(kind)); }
   removeNodes(ids: string[]) {
-    const set = new Set(ids); ids.forEach((id) => this.stopRun(id));
+    const set = new Set(ids);
+    // 先取快照再删：生成中的节点被删掉时，后端要靠它在上游真出片后把节点放回原位
+    for (const id of ids) { const n = this.node(id); if (n) this.deleting.set(id, n); }
+    ids.forEach((id) => this.stopRun(id));
     this.mutate((d) => ({ ...d, nodes: d.nodes.filter((n) => !set.has(n.id)), edges: d.edges.filter((e) => !set.has(e.from) && !set.has(e.to)) }), { history: true });
     this.setUI({ sel: new Set([...this.state.ui.sel].filter((x) => !set.has(x))) });
   }
