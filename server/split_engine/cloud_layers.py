@@ -35,13 +35,22 @@ POLL_SLICE = 0.2
 SUCCEEDED = {"completed", "succeeded", "success", "finished", "done", "ready"}
 FAILED = {"failed", "error", "cancelled", "canceled", "timeout", "expired"}
 
+# 官方口径（Google AI Studio 文档 Layer decomposition + APIMart gemini-nano-banana-3：
+# https://aistudio.google.com/docs/image-generation#layer-decomposition 与
+# https://docs.apimart.ai/en/api-reference/images/gemini-nano-banana-3/generation）：
+#   第 0 张 = 抹掉主体与文字后补全的不透明背景，之后每张 = 同画布对齐、原位置原尺寸的透明前景；
+#   分层模式下 thinking_level 默认就是 high，background 必须省略，分辨率只收 1K/2K。
+# 官方提示词是逐个点名要拆的元素；我们不知道用户图里有什么，所以保留它的句式与要求，
+# 把「点名」换成通用的主体/物件/文字块三类，避免写死在某个具体场景上。
 NATIVE_PROMPT = (
-    "把这张图拆成可编辑的图层：第 1 张输出去掉所有可分离的主体与文字、补全其余画面后的背景；"
-    "之后每个独立主体、每件独立物品、每组文字各输出一张透明 PNG（带 alpha），"
-    "画布与原图同尺寸，元素位置和像素都保持不变，不要重画、不要美化、不要新增内容。"
-    "一个主体或一件物品完整成一层，不要拆成多块；同一行或同一段文字整组一层，不要按单字拆开；"
-    "图层只包含它自己的内容：画面的底色、边框、底衬色块和装饰条不要并进主体层；"
-    "同一层里不要混入别的元素，也不要留别的元素的残影。"
+    "Decompose this image into separate full-canvas registered layers, keeping every element "
+    "at its EXACT original pixel coordinates and scale (do not re-center, enlarge or crop any layer): "
+    "(1) the clean, fully inpainted background with all foreground subjects and text removed, "
+    "(2) each foreground subject, prop and graphic element isolated at its exact original position "
+    "and size on a transparent background, and (3) each text block isolated at its exact original "
+    "position and size on a transparent background. Return one layer per subject, prop or text block "
+    "— never split a single object or a single text block across layers — and do not add, redraw "
+    "or beauty-retouch anything that is not in the original image."
 )
 FALLBACK_PROMPTS = {
     "background": "移除画面里的所有主体和文字，补全背景，保持画面风格、光影、透视一致，不要新增文字或物体。",
@@ -285,9 +294,9 @@ def native_body(model: str, data_uri: str, resolution: str, prompt: str = "",
                 max_images: int = 0) -> Dict[str, Any]:
     text = NATIVE_PROMPT
     if max_images > 1:
-        text += "最多输出 %d 张。" % int(max_images)
+        text += " Return at most %d images." % int(max_images)
     if prompt:
-        text += "用户补充要求：%s。" % str(prompt)[:300]
+        text += " Additional requirement from the user: %s." % str(prompt)[:300]
     return {
         "model": model,
         "prompt": text,
