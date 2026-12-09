@@ -480,6 +480,22 @@ def _open_transport(ctx: Context, want_text: bool, job: Optional[jobs.Job]) -> N
                 raise SplitError("INSUFFICIENT_CREDITS", exc.message, 402) from exc
             raise SplitError("SPLIT_CLOUD_UNAVAILABLE",
                              exc.message or "云端拆分服务暂时不可用，请稍后重试", 502) from exc
+        if begin is None:
+            # 老网关还没有拆解单接口（begin 404，见 cloud.begin_split）：不建单、不带头，
+            # 按逐步普通调用各自计费；没有整单预留，余额不够会在某一步返回 402。
+            ctx.bundle_id = ""
+            ctx.mode = "credits"
+            ctx.gateway = True
+            ctx.vision_model = config.cloud_vision_model()
+            ctx.client = Client(cloud.gateway_base_url(), api_key=cloud.gateway_token(),
+                                gateway=True)
+            ctx.price = {"mode": "credits", "credits": None}
+            ctx.warnings.append("网关还没有拆解单接口，按逐步普通调用计费")
+            if job is not None:
+                jobs.write(job, {"mode": "credits", "bundleId": "",
+                                 "visionModel": ctx.vision_model, "price": ctx.price,
+                                 "gateway": "legacy"})
+            return
         ctx.bundle_id = str(begin.get("bundle_id") or "")
         ctx.mode = "credits"
         ctx.gateway = True

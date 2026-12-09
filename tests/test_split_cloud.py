@@ -146,8 +146,9 @@ class _FakeApiMart:
                 if path == "/v1/split/begin":
                     with upstream.lock:
                         upstream.begin_calls.append(body)
-                    if upstream.begin_status == 402:
-                        return self._json(402, {"error": {"message": "积分不足"}})
+                    if upstream.begin_status != 200:
+                        message = "积分不足" if upstream.begin_status == 402 else "老网关没有拆解接口"
+                        return self._json(upstream.begin_status, {"error": {"message": message}})
                     payload = {"bundle_id": "spb_test", "vision_model": "vision-x",
                                "fill_model": "", "fill": "local", "fill_degraded": False,
                                "expires_at": 0}
@@ -159,7 +160,8 @@ class _FakeApiMart:
                         upstream.finish_calls.append(body)
                     return self._json(200, {"ok": True, "finished": True})
                 if path == "/v1/images/generations":
-                    status, payload = upstream.submit_task(body)
+                    status, payload = upstream.submit_task(
+                        body, {key.lower(): value for key, value in self.headers.items()})
                     return self._json(status, payload)
                 if path == "/v1/chat/completions":
                     with upstream.lock:
@@ -217,17 +219,19 @@ class _FakeApiMart:
                 return step
         return "subject"
 
-    def submit_task(self, body):
+    def submit_task(self, body, headers=None):
+        headers = dict(headers or {})
         if self.reject_native and body.get("layer_decomposition"):
             with self.lock:
-                self.submitted.append({"kind": "rejected", "body": body})
+                self.submitted.append({"kind": "rejected", "body": body, "headers": headers})
             return 400, {"error": {"message": "unsupported parameter: layer_decomposition"}}
         with self.lock:
             task_id = "task_%03d" % (len(self.tasks) + 1)
             kind = self._kind_of(body)
             task = {"kind": kind, "canvas": self._canvas_size(body), "body": body, "polls": 0}
             self.tasks[task_id] = task
-            self.submitted.append({"task_id": task_id, "kind": kind, "body": body})
+            self.submitted.append({"task_id": task_id, "kind": kind, "body": body,
+                                   "headers": headers})
         return 200, {"code": 0, "data": [{"task_id": task_id, "status": "submitted"}]}
 
     def poll_task(self, task_id):
@@ -487,6 +491,27 @@ def test_fallback_three_tasks_and_cancel_stops_polling_and_finishes(credits, wor
     assert len(credits.cancelled) == 3, credits.cancelled
     assert len(credits.finish_calls) == 1, "取消也要 finish 拆解单"
     assert jobs.read_state(job.directory)["state"] == jobs.STATE_CANCELLED
+
+
+def test_old_gateway_without_begin_falls_back_to_plain_calls(credits, workdir):
+    """线上还没上 /v1/split/begin（404）：不建单、不带拆解头，按逐步普通调用继续，不能崩。"""
+    credits.begin_status = 404
+    job = _job(workdir, "job-legacy")
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True, job=job)
+    roles = [layer.role for layer in result.layers]
+    assert "background" in roles and "subject" in roles, roles
+    assert credits.begin_calls, "先问 begin 才发现是老网关"
+    assert credits.finish_calls == [], "没建单就不用 finish"
+    assert credits.submitted, "普通调用照常提交"
+    handed = [item.get("headers") or {} for item in credits.submitted]
+    assert all("x-novai-split-bundle" not in [key.lower() for key in header]
+               for header in handed), "老网关不能带拆解头"
+    assert all("x-novai-split-bundle" not in [key.lower() for key in (item["headers"])]
+               for item in credits.chat_calls), "识别调用也不能带拆解头"
+    state = jobs.read_state(job.directory)
+    assert state.get("bundleId", "") == "", state
+    assert result.price == {"mode": "credits", "credits": None}
+    assert any("拆解单" in text for text in result.warnings), result.warnings
 
 
 # ───────────────────────── 6. 刷新后 resume ─────────────────────────
