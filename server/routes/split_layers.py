@@ -19,7 +19,8 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -90,11 +91,12 @@ def _modules() -> Dict[str, Any]:
     }
 
 
+def _error_body(code: str, message: str) -> Dict[str, Any]:
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
 def _error(code: str, message: str, status: int) -> JSONResponse:
-    return JSONResponse(
-        status_code=status,
-        content={"ok": False, "error": {"code": code, "message": message}},
-    )
+    return JSONResponse(status_code=status, content=_error_body(code, message))
 
 
 def _base_url(request: Request) -> str:
@@ -177,91 +179,69 @@ def split_fonts():
     return {"ok": True, "fonts": items}
 
 
-@router.post("/split")
-async def split_layers(payload: SplitRequest, request: Request):
-    started = time.perf_counter()
-    try:
-        modules = _modules()
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("拆分引擎加载失败")
-        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
-
+def _do_split(
+    modules: Dict[str, Any],
+    payload: SplitRequest,
+    request_base: str,
+    cancel: threading.Event,
+    started: float,
+) -> Tuple[int, Dict[str, Any]]:
+    """同步拆分：读图解码、跑流水线、逐层编码落盘、写 meta 都在这里，由线程池执行不占事件循环。"""
     split_error = modules["errors"].SplitError
     if not any(str(value or "").strip() for value in (payload.image, payload.assetRef, payload.path)):
-        return _error("INVALID_ARGS", "缺少 image / assetRef / path（至少给一个）", 400)
+        return 400, _error_body("INVALID_ARGS", "缺少 image / assetRef / path（至少给一个）")
 
     mode = (payload.mode or "auto").strip().lower()
     if mode not in {"auto", "custom"}:
-        return _error("INVALID_ARGS", "mode 必须是 auto 或 custom", 400)
+        return 400, _error_body("INVALID_ARGS", "mode 必须是 auto 或 custom")
 
     prompt = (payload.prompt or "").strip()
     if len(prompt) > 300:
         prompt = prompt[:300]
 
     if mode == "custom" and not prompt and payload.selection is None:
-        return _error("INVALID_ARGS", "custom 模式需要 prompt 或 selection 至少一个", 400)
+        return 400, _error_body("INVALID_ARGS", "custom 模式需要 prompt 或 selection 至少一个")
 
     max_available = 16 if mode == "auto" else 24
     requested = payload.maxLayers
     if requested is not None and (not isinstance(requested, int) or isinstance(requested, bool)):
-        return _error("INVALID_ARGS", "maxLayers 必须是整数", 400)
+        return 400, _error_body("INVALID_ARGS", "maxLayers 必须是整数")
     max_layers = min(max_available, max(2, int(requested or max_available)))
     allow_cloud, force_cloud = _fill_mode(payload)
 
+    store = modules["store"]
     try:
-        store = modules["store"]
         store.prune()
         _register_main_roots()
         loaded = modules["image_io"].load_source(
             image=payload.image,
             asset_ref=payload.assetRef,
             path=payload.path,
-            request_host=request.url.hostname or "",
+            request_host=urlsplit(request_base).hostname or "",
         )
 
         selection = None
         if payload.selection is not None:
             if payload.selection.w <= 0 or payload.selection.h <= 0:
-                return _error("INVALID_ARGS", "selection 的 w/h 必须大于 0", 400)
+                return 400, _error_body("INVALID_ARGS", "selection 的 w/h 必须大于 0")
             selection = _clamp_selection(payload.selection, loaded.width, loaded.height)
 
-        # 客户端断开（用户点停止 / 关页面 / 网络断）就是不要这次拆分了：
-        # 每 0.2s 问一次连接状态，断开后置位，流水线在下一步之前停下并主动 finish 拆解单，不多扣后续步骤。
-        cancel = threading.Event()
-
-        async def watch_disconnect() -> None:
-            while not cancel.is_set():
-                await asyncio.sleep(0.2)
-                if await request.is_disconnected():
-                    cancel.set()
-                    return
-
-        watcher = asyncio.create_task(watch_disconnect())
-        try:
-            result = await run_in_threadpool(
-                modules["pipeline"].run,
-                loaded,
-                mode=mode,
-                prompt=prompt,
-                selection=selection,
-                max_layers=max_layers,
-                want_text=payload.text if payload.text is not None else True,
-                force_cloud_fill=force_cloud,
-                allow_cloud=allow_cloud,
-                should_cancel=cancel.is_set,
-            )
-        finally:
-            watcher.cancel()
-            try:
-                await watcher
-            except asyncio.CancelledError:
-                pass
+        result = modules["pipeline"].run(
+            loaded,
+            mode=mode,
+            prompt=prompt,
+            selection=selection,
+            max_layers=max_layers,
+            want_text=payload.text if payload.text is not None else True,
+            force_cloud_fill=force_cloud,
+            allow_cloud=allow_cloud,
+            should_cancel=cancel.is_set,
+        )
         if not result.layers:
-            return _error("ENGINE_FAILED", "引擎未生成任何图层", 500)
+            return 500, _error_body("ENGINE_FAILED", "引擎未生成任何图层")
 
         job_id, job_dir = store.new_job()
-        base = _base_url(request)
-        files_base = "%s/api/canvas/split/files/%s" % (base, job_id)
+        files_base = "%s/api/canvas/split/files/%s" % (request_base, job_id)
         layers: List[Dict[str, Any]] = []
         meta_layers: List[Dict[str, Any]] = []
         for draft in result.layers:
@@ -305,10 +285,10 @@ async def split_layers(payload: SplitRequest, request: Request):
                 meta_layer["confidence"] = layer["confidence"]
             meta_layers.append(meta_layer)
     except split_error as exc:
-        return _error(exc.code, exc.message, exc.status)
+        return exc.status, _error_body(exc.code, exc.message)
     except Exception as exc:  # noqa: BLE001
         logger.exception("拆分失败")
-        return _error("ENGINE_FAILED", "拆分引擎内部错误：%s" % exc, 500)
+        return 500, _error_body("ENGINE_FAILED", "拆分引擎内部错误：%s" % exc)
 
     duration_ms = int(round((time.perf_counter() - started) * 1000))
     warnings = _dedupe(result.warnings)
@@ -375,7 +355,44 @@ async def split_layers(payload: SplitRequest, request: Request):
         result.fill,
         duration_ms,
     )
-    return response
+    return 200, response
+
+
+@router.post("/split")
+async def split_layers(payload: SplitRequest, request: Request):
+    started = time.perf_counter()
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("拆分引擎加载失败")
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+
+    # 客户端断开（用户点停止 / 关页面 / 网络断）就是不要这次拆分了：
+    # 每 0.2s 问一次连接状态，断开后置位，流水线在下一步之前停下并主动 finish 拆解单，不多扣后续步骤。
+    cancel = threading.Event()
+
+    async def watch_disconnect() -> None:
+        while not cancel.is_set():
+            await asyncio.sleep(0.2)
+            if await request.is_disconnected():
+                cancel.set()
+                return
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        status, body = await run_in_threadpool(
+            _do_split, modules, payload, _base_url(request), cancel, started
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("拆分失败")
+        return _error("ENGINE_FAILED", "拆分引擎内部错误：%s" % exc, 500)
+    finally:
+        watcher.cancel()
+        try:
+            await watcher
+        except asyncio.CancelledError:
+            pass
+    return JSONResponse(status_code=status, content=body)
 
 
 @router.get("/split/files/{job_id}/{file_name}")

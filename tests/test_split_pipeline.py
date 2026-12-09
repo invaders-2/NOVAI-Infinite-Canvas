@@ -578,6 +578,89 @@ def test_local_path_outside_assets_is_rejected(monkeypatch, tmp_path):
     assert response.status_code == 403
     assert "素材目录" in response.json()["error"]["message"]
 
+
+def test_split_route_keeps_event_loop_responsive(monkeypatch, tmp_path):
+    """拆分（读图解码 + 流水线 + 逐层编码落盘）必须在线程池里跑：
+
+    拆分进行中再发一个 light 请求（/split/health），它不能被拆分的同步重活挡住；
+    同时用 20ms tick 的间隔反证事件循环没有被整段阻塞。
+    """
+    import asyncio
+    import time
+
+    import httpx
+    from fastapi import FastAPI
+
+    from server.routes import split_layers as route
+    from server.split_engine import image_io
+
+    monkeypatch.setenv("NOVAI_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(route, "_register_main_roots", lambda: None)
+    monkeypatch.setattr(matting, "segment", _fake_segment)
+    monkeypatch.setattr(pipeline.ocr, "is_available", lambda: False)
+    _fake_inpaint(monkeypatch)
+
+    assets = tmp_path / "assets"
+    assets.mkdir(parents=True)
+    Image.fromarray(_image(), "RGB").save(assets / "demo.png")
+
+    real_load_source = image_io.load_source
+    real_run = pipeline.run
+
+    def slow_load_source(*args, **kwargs):
+        time.sleep(0.4)
+        return real_load_source(*args, **kwargs)
+
+    def slow_run(*args, **kwargs):
+        time.sleep(0.4)
+        return real_run(*args, **kwargs)
+
+    # 两个慢步骤都打桩：读图（旧实现在事件循环上同步跑）与流水线（已经在线程池），合计约 0.8s
+    monkeypatch.setattr(image_io, "load_source", slow_load_source)
+    monkeypatch.setattr(pipeline, "run", slow_run)
+
+    app = FastAPI()
+    app.include_router(route.router)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        gaps = []
+
+        async def tick():
+            last = time.perf_counter()
+            while True:
+                await asyncio.sleep(0.02)
+                now = time.perf_counter()
+                gaps.append(now - last)
+                last = now
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            ticker = asyncio.create_task(tick())
+            try:
+                split_task = asyncio.create_task(
+                    client.post("/api/canvas/split", json={"assetRef": "/assets/demo.png", "mode": "auto"})
+                )
+                started = time.perf_counter()
+                health = await client.get("/api/canvas/split/health")
+                health_elapsed = time.perf_counter() - started
+                split = await split_task
+            finally:
+                ticker.cancel()
+                try:
+                    await ticker
+                except asyncio.CancelledError:
+                    pass
+        return health, health_elapsed, split, gaps
+
+    health, health_elapsed, split, gaps = asyncio.run(scenario())
+    assert health.status_code == 200, health.text
+    assert split.status_code == 200, split.text
+    assert split.json()["ok"] is True and split.json()["jobId"]
+    assert health_elapsed < 0.35, "拆分进行中 health 必须及时返回，实际 %.2fs" % health_elapsed
+    # 反证：tick 每 20ms 一跳，旧实现会在读图那 0.4s 里把整条事件循环卡住
+    assert sum(gaps) > 0.3, "拆分应当真的持续了一段时间，实际 tick 合计 %.2fs" % sum(gaps)
+    assert max(gaps) < 0.3, "事件循环被整段阻塞 %.2fs" % max(gaps)
+
 @pytest.mark.parametrize("alpha_value,label", [(1.0, "几乎整图"), (0.0, "几乎没有前景")])
 def test_degenerate_alpha_keeps_background_and_hole_small(monkeypatch, alpha_value, label, vision_upstream):
     """抠图退化（整图前景 / 全空）时：不出主体层、有中文 warning、背景洞不接近整图。"""
