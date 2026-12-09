@@ -27,8 +27,9 @@ assert(lg.includes('export function markLayerWriteback(id: string, mode: LayerWr
 assert(lg.includes('layerWriteback.delete(id);'), '写回标记一次消费即清（跟 fly 表一样不污染文档）');
 assert(lg.includes('export type LayerWriteback = "keep" | "reshape";'), '写回分 keep / reshape 两类');
 
-const shapeSection = lg.slice(lg.indexOf('/* ---------- 扩图 / 重新抠图'));
-const reshapeFn = lg.slice(lg.indexOf('export async function applyLayerReshapeResult'));
+const NEXT_SECTION = '/* ---------- 重新拆这一层';
+const shapeSection = lg.slice(lg.indexOf('/* ---------- 扩图 / 重新抠图'), lg.indexOf(NEXT_SECTION));
+const reshapeFn = lg.slice(lg.indexOf('export async function applyLayerReshapeResult'), lg.indexOf(NEXT_SECTION));
 assert(reshapeFn.length > 500, 'layerGroup 有 applyLayerReshapeResult');
 assert(!reshapeFn.includes('destination-in'), 'reshape 不再用旧遮罩 destination-in 裁');
 assert(!/canvas\.width = Math\.max\(1, lm\.bbox\.w\)/.test(reshapeFn), 'reshape 不建「旧 bbox 尺寸」的画布（不拉伸到旧尺寸）');
@@ -53,7 +54,10 @@ assert((eng.match(/applyLayerAlphaToResult\(store, id\)/g) || []).length === 1 &
 
 assert(!se.includes('applyLayerAlphaToResult'), 'SplitEditor 不再第二处按 alpha 裁（写回已由 engine / registry 处理）');
 assert(se.includes('markLayerWriteback(nodeId, "reshape");'), 'SplitEditor 的扩图写回前打 reshape');
-assert(se.includes('if (op === "cutout") { markLayerWriteback(node.id, "reshape"); edit("cutout"); return; }'), '重新抠图打 reshape');
+// 重新抠图改云端：不再进画布的 cutout 编辑器，改由 splitCloud.recutLayer 打 reshape 写回
+assert(se.includes('if (op === "recutout") { void recutLayer(store, gid, layerId); return; }'), '重新抠图交云端 recutLayer（不再走本地抠图编辑器）');
+assert(!se.includes('edit("cutout")'), '画布里的 cutout 编辑器不再从精修单层入口进');
+assert(se.includes('if (op === "resplit-layer") { void resplitLayer(store, gid, layerId); return; }'), '「重新拆这一层」交云端 resplitLayer');
 assert(se.includes('if (op === "inpaint") { markLayerWriteback(node.id, "keep"); edit("mask"); return; }'), '局部重绘打 keep');
 assert(se.indexOf('markLayerWriteback(node.id, "reshape");') < se.lastIndexOf('new CustomEvent("cn:upload"'), '替换在写回（cn:upload）之前打 reshape');
 
@@ -63,6 +67,23 @@ assert(applyVariantFn.includes('const writeback = takeLayerWriteback(id);') && a
 assert(applyVariantFn.includes('else void applyLayerAlphaToResult(store, id, { quiet: true, history: false });'), 'registry 的 keep 写回按旧 alpha 裁、不重复 toast / 撤销');
 assert(reg.includes('markLayerWriteback(id, "reshape");\n  return runEdit(ctl.store, id, "cutout"'), '抠图写回前打 reshape');
 assert(reg.includes('markLayerWriteback(n.id, "reshape");\n    void runEdit(ctl.store, n.id, "outpaint"'), '扩图写回前打 reshape');
+
+/* ---------- 1.5 单层云端动作（重新抠图 / 重新拆这一层）：先报价，再按 reshape 落位 / 并回组 ---------- */
+const cloud = read('novai-canvas-ui/src/canvas/canvas-next/splitCloud.ts');
+const tool = read('static/tools/split-layers/index.html');
+assert(cloud.includes('export async function recutLayer(store: CanvasStore, gid: string, layerId: string): Promise<boolean>'), 'splitCloud 有 recutLayer（云端主体步骤）');
+assert(cloud.includes('const selection = { x: lm.bbox.x, y: lm.bbox.y, w: lm.bbox.w, h: lm.bbox.h };'), '重新抠图按这一层的 bbox 带 selection');
+assert(cloud.includes('const quote = await primeSplitQuote(src.quote);') && cloud.includes('if (!splitAvailable(quote)) { store.toast(splitReason(quote), 5200); return false; }'), '事先报价；不可用时说原因、不发请求');
+assert(cloud.includes("postSplitCloud(bodyOf(src, { mode: \"custom\", selection, text: false }), { token: gid })"), '重新抠图 = POST /api/canvas/split（mode custom + selection）');
+assert(cloud.includes('await applyLayerReshapeResult(store, layerNode.id, {}, { history: false });'), '重新抠图按现有 reshape 规则落位（新轮廓、中心不动）');
+assert(cloud.includes('export async function resplitLayer(store: CanvasStore, gid: string, layerId: string): Promise<boolean>'), 'splitCloud 有 resplitLayer（局部再拆）');
+assert(cloud.includes('return mergeSplitIntoLayer(store, gid, layerNode.id, run.payload);'), '重新拆这一层的结果替换 / 并入当前图层组');
+assert(lg.includes('export function mergeSplitIntoLayer(store: CanvasStore, gid: string, layerNodeId: string, result: SplitResult): boolean'), '图层组模块提供 mergeSplitIntoLayer');
+assert(tool.includes('id="rf-cutout-price"') && tool.includes('id="rf-resplit-layer"'), '精修右栏：重新抠图 / 重新拆这一层都有价格位');
+assert(tool.includes("sendLayerOp('recutout','重新抠图')") && tool.includes("sendLayerOp('resplit-layer','重新拆这一层')"), '两个按钮分别发 recutout / resplit-layer 给宿主');
+assert(tool.includes("sendLayerOp(k==='cutout'?'recutout':k") , '底栏「抠图」也收敛到云端 recutout（不再依赖本地抠图模型）');
+assert(tool.includes('function quotePrice(') && tool.includes('function paintPrice(') && tool.includes('function applyQuote('), '工具页按报价显示价格 / 置灰');
+assert(tool.includes("btn.disabled=!ok;") && tool.includes('btn.title=quoteTitle(q,action);'), '不可用时置灰 + 悬停说原因');
 
 /* ---------- 2. 行为级（临时 bundle + 假 store / 假 DOM） ---------- */
 const esbuild = require('../novai-canvas-ui/node_modules/esbuild');
@@ -133,6 +154,14 @@ function makeStore(doc) {
         toast(msg) { stats.toast.push(msg); },
         updateNode(id, fn) { state.doc = { ...state.doc, nodes: state.doc.nodes.map((n) => (n.id === id ? fn(n) : n)) }; },
         setUI() {},
+        newNode(kind, x, y, opts) {
+            const o = opts || {};
+            const id = 'new-' + (stats.made = (stats.made || 0) + 1);
+            return {
+                id, kind, x, y, w: o.w || 100, h: o.h || 100, text: o.title || '',
+                ...(o.hist ? { data: { gen: { title: o.title || '', hist: o.hist, hi: 0 } } } : {}),
+            };
+        },
     };
     return { store, stats, state };
 }
@@ -215,6 +244,39 @@ async function test(name, fn) {
         assert.strictEqual(stats.cutouts, 0, 'keep 不走抠图');
     });
 
+    await test('重新拆这一层：局部结果按 bbox 偏移替换原层，层序重排、组标题跟着变', async () => {
+        const doc = fixture('data:image/png;base64,RESULT');
+        // 再加一层主体，局部拆分要替换它
+        doc.nodes.push({
+            id: 'L2', kind: 'image', x: 1050, y: 174, w: 65, h: 65, text: '主体小图',
+            data: { layerMeta: { groupId: 'g1', sourceNodeId: 'src', layerId: 'L2', bbox: { x: 100, y: 100, w: 130, h: 130 }, z: 20, role: 'subject', srcW: 330, srcH: 330, scale: 0.5, type: 'image', name: '主体小图', png: 'data:image/png;base64,ALPHA' } },
+        });
+        doc.nodes[0].children = ['L1', 'L2'];
+        doc.nodes[0].text = '图层组 · 2 层';
+        const { store, stats, state } = makeStore(doc);
+        const ok = layerOps.mergeSplitIntoLayer(store, 'g1', 'L2', {
+            width: 130, height: 130,
+            layers: [
+                { id: 'L1', name: '壳', type: 'image', bbox: { x: 0, y: 0, w: 130, h: 130 }, png: 'data:image/png;base64,SUB' },
+                { id: 'L2', name: '标签', type: 'text', bbox: { x: 10, y: 10, w: 60, h: 20 }, text: 'Hi', style: { color: '#FF3355', fontSize: 18 } },
+            ],
+        });
+        assert.strictEqual(ok, true, 'mergeSplitIntoLayer 返回 true');
+        const ids = state.doc.nodes.map((n) => n.id);
+        assert(!ids.includes('L2'), '原来那一层被替换掉');
+        const layers = state.doc.nodes.filter((n) => n.data && n.data.layerMeta);
+        assert.strictEqual(layers.length, 3, '换成 2 个新层 + 原有的 1 层');
+        const image = layers.find((n) => n.data.layerMeta.name === '壳');
+        assert.deepStrictEqual(image.data.layerMeta.bbox, { x: 100, y: 100, w: 130, h: 130 }, '局部坐标按原 bbox 偏移搬回组坐标');
+        const text = layers.find((n) => n.data.layerMeta.type === 'text');
+        assert(text, '文字层也按文字节点落下');
+        assert.deepStrictEqual(text.data.layerMeta.bbox, { x: 110, y: 110, w: 60, h: 20 }, '文字层同样偏移');
+        assert.strictEqual(state.doc.nodes.find((n) => n.id === 'g1').text, '图层组 · 3 层', '组标题跟着层数变');
+        assert.deepStrictEqual([...layers.map((n) => n.data.layerMeta.z)].sort((a, b) => a - b), [10, 20, 30], '层序按新顺序重排');
+        assert.strictEqual(stats.snapshot, 1, '整组只记一次撤销');
+        assert.strictEqual(stats.toast.length, 1, '只 toast 一次');
+    });
+
     await test('写回标记一次消费即清', () => {
         layerOps.markLayerWriteback('L1', 'reshape');
         assert.strictEqual(layerOps.takeLayerWriteback('L1'), 'reshape');
@@ -225,5 +287,5 @@ async function test(name, fn) {
         for (const f of failures) console.log('       ' + f.name + ': ' + (f.error && f.error.stack ? f.error.stack.split('\n').slice(0, 3).join('\n') : f.error));
         process.exit(1);
     }
-    console.log('[PASS] 单层写回按轮廓分两类：keep（旧 alpha 裁回原 bbox）/ reshape（结果自己的尺寸与 alpha 重算 bbox，组框长大、中心不动、一次撤销一次 toast）；扩图 / 重新抠图 / 替换走 reshape，engine 与 registry 写回都按标记分派，SplitEditor 不再重复裁一遍');
+    console.log('[PASS] 单层写回按轮廓分两类：keep（旧 alpha 裁回原 bbox）/ reshape（结果自己的尺寸与 alpha 重算 bbox，组框长大、中心不动、一次撤销一次 toast）；扩图 / 重新抠图 / 替换走 reshape，engine 与 registry 写回都按标记分派；重新抠图（云端主体步骤，先报价）与重新拆这一层（局部再拆，结果按 bbox 偏移并回组、层序重排）');
 })();

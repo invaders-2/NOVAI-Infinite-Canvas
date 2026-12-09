@@ -41,7 +41,9 @@ assert(auto.includes('const PLACEHOLDER_TITLE = "拆分图层";'), '占位节点
 assert(auto.includes('[SPLIT_PLACEHOLDER]: { sourceId: source.id }'), '占位节点带 data 标记（能选中 / 拖动 / 删除 / 持久化）');
 assert(lg.includes('export const isSplitPlaceholder = (n: CanvasNode | null | undefined): boolean => !!splitPlaceholderOf(n);'), 'layerGroup 提供 isSplitPlaceholder');
 assert(auto.includes('store.setRun(pid, { status: "running", progress: 0.02, abort, startedAt: Date.now(), label: RUN_LABEL });'), '进入生成同款运行态（progress 0.02 + abort + label）');
-assert(auto.includes('const RUN_LABEL = "拆分中";'), '运行态文案「拆分中」');
+assert(auto.includes('const RUN_LABEL = "拆分";'), '报价还没到时的运行态文案「拆分」');
+assert(auto.includes('store.patchRun(pid, { label: splitPriceLabel(quote) });'), '拿到报价后运行态换成「拆分 · 约 N 积分」');
+assert(auto.includes('if (!splitAvailable(quote)) {'), '报价说不可用时不开拆（按钮已置灰，这里兜底）');
 assert(store.includes('label?: string') && store.includes('拆分占位节点用「拆分中」'), 'RunState 增加可选 label');
 assert(nv.includes('p.run?.label || "生成中"'), 'NodeView 运行中的文字用 run.label，其它节点仍是「生成中」');
 assert(!auto.includes('setInterval') && !auto.includes('AUTO_STAGES') && !auto.includes('MAX_PERCENT') && !auto.includes('percent'), '没有定时器 / 假百分比');
@@ -51,7 +53,7 @@ assert(!css.includes('.as-row') && !css.includes('.as-bar') && !css.includes('@k
 /* ---------- R-2 成功替换：一次撤销 + 原地换组 + 60ms 错开入场 ---------- */
 assert((auto.match(/store\.snapshot\(\)/g) || []).length === 1, '整个拆分只记一次撤销快照（开拆建占位节点时）');
 assert(auto.includes('store.mutate((doc) => ({ ...doc, nodes: [...doc.nodes, node] }), { history: false });'), '占位节点插入不进撤销栈（撤销一步回到没有占位）');
-assert(auto.includes('const gid = createLayerGroup(store, sourceId, payload as unknown as SplitResult, "auto", { placeholderId: pid });'), '成功后把占位节点 id 交给 createLayerGroup 原地换掉');
+assert(auto.includes('const gid = createLayerGroup(store, sourceId, run.payload, "auto", { placeholderId: pid });'), '成功后把占位节点 id 交给 createLayerGroup 原地换掉');
 assert(lg.includes('if (!opts.placeholderId) store.snapshot();'), '带占位节点的替换不再另存快照（撤销后没有占位、没有组）');
 assert(lg.includes('const kept = withoutLayerGroupsFor(doc, sourceId).filter((n) => n.id !== opts.placeholderId);'), '同一次 mutate 里删占位节点 + 删同一源图的旧组');
 assert(lg.includes('nodes: [...kept, group, ...nodes],'), '同一次 mutate 里放进新组与各层');
@@ -69,9 +71,9 @@ assert(nv.includes('}, 200 + enterDelay);'), 'enter 类留到这段入场动画�
 assert(lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '完成 toast 沿用「已拆成 N 层，放在原图右边」');
 
 /* ---------- R-3 失败：现有错误遮罩，不自动消失，重试 / 关闭单独接 ---------- */
-assert(auto.includes('store.patchGen(pid, { err: reasonOf(err), errCode: errorCodeOf(err) }, { history: false });'), '失败写 err / errCode（现有错误遮罩）');
+assert(auto.includes('const err = new Error(run.error);') && auto.includes('store.patchGen(pid, { err: splitReasonText(err), errCode: run.code || splitErrorCode(err) }, { history: false });'), '失败写 err / errCode（现有错误遮罩）');
 assert(!auto.includes('setTimeout'), '失败不自动消失（没有延时清理）');
-assert(auto.includes('if (/failed to fetch|networkerror|load failed|fetch|network/i.test(msg)) return "连不上后端";'), '连不上后端时说人话');
+assert(read('novai-canvas-ui/src/canvas/canvas-next/splitCloud.ts').includes('if (/failed to fetch|networkerror|load failed|fetch|network/i.test(msg)) return "连不上后端";'), '连不上后端时说人话（splitCloud.splitReasonText）');
 assert(menus.includes('if (isSplitPlaceholder(n)) { closeAutoSplit(store, n.id); return; }'), '「关闭」把占位节点删掉');
 assert(menus.includes('if (isSplitPlaceholder(n)) { retryAutoSplit(store, n.id); return; }'), '「重试」重新发起这次拆分');
 assert(auto.includes('const sourceId = splitPlaceholderOf(store.node(id))?.sourceId || "";'), '重试按占位节点上记的源图 id 重来');
@@ -79,8 +81,8 @@ assert(nv.includes('const blocked = isSplitPlaceholder(node) ? null : retryBlock
 assert(nv.includes('data-act="errok"') && nv.includes('data-act="erretry"'), '沿用现有遮罩的关闭 / 重试按钮');
 
 /* ---------- R-4 停止：abort signal 进 fetch，入口仍是「停止生成」 ---------- */
-assert(auto.includes('signal: abort.signal'), 'abort signal 进 fetch（停止能真的中断请求）');
-assert(auto.includes('abort.signal.addEventListener("abort", () => dropPlaceholder(store, pid), { once: true });'), '停止 / 删除 / 撤销都会把占位节点按取消收掉');
+assert(auto.includes('{ signal: abort.signal, token }'), 'abort signal 进 fetch（停止能真的中断请求）');
+assert(auto.includes('abort.signal.addEventListener("abort", () => { cancelSplitRun(token); dropPlaceholder(store, pid); }, { once: true });'), '停止 / 删除 / 撤销都会取消云端任务并把占位节点按取消收掉');
 assert(auto.includes('store.setRun(pid, { status: "running", progress: 0.02, abort'), 'abort 来自 RunState');
 assert(gen.includes('stopNode(store, node.id)'), '停止入口仍是 GenPanel 的运行态「停止生成」→ stopNode');
 
@@ -100,10 +102,11 @@ const compositeFn = lg.slice(lg.indexOf('export async function compositeLayerCan
 assert(compositeFn.includes('if (!lm.textEdited && lm.png)'), '合成仍按 textEdited 决定用字形 PNG 还是现画（未改）');
 
 /* ---------- R-7 构建产物 ---------- */
-assert(built.includes('拆分中'), '构建产物包含运行态文案「拆分中」');
+assert(built.includes('· 约 ') && built.includes(' 积分'), '构建产物包含带价格的运行态文案「拆分 · 约 N 积分」');
+assert(built.includes('停止这次拆分') && built.includes('/api/canvas/split/cancel'), '构建产物包含停止（含取消云端任务）');
 assert(!built.includes('as-row') && !builtCss.includes('.as-row{'), '构建产物没有 .as-row');
 assert(builtCss.includes('--enter-delay'), '构建产物 CSS 带入场的 --enter-delay');
 assert(built.includes('splitPlaceholder'), '构建产物带占位节点的 data 标记');
 assert(built.includes('拆分图层'), '构建产物带占位节点标题');
 
-console.log('[PASS] 拆分进度改用生成同款运行态：占位节点（layerGroupBox 定位 / setRun + label「拆分中」/ 无百分比无定时器）/ 成功一次撤销原地换组 + 60ms 错开入场 / 失败遮罩（重试·关闭接回本次拆分）/ abort 进 fetch / 并发按节点 / 文字层 textEdited 才可编辑 / 构建产物');
+console.log('[PASS] 拆分进度改用生成同款运行态：占位节点（layerGroupBox 定位 / setRun + label「拆分 · 约 N 积分」/ 无百分比无定时器）/ 报价不可用不开拆 / 停止 = 取消云端任务 + abort fetch + 收掉占位 / 成功一次撤销原地换组 + 60ms 错开入场 / 失败遮罩（重试·关闭接回本次拆分）/ 并发按节点 / 文字层 textEdited 才可编辑 / 构建产物');

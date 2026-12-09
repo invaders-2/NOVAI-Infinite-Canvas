@@ -18,7 +18,8 @@ import { isGifUrl, thumbStep, useGifPoster, useThumbnailUrl } from "./useThumbna
 import { previewThumbUrl } from "../table";
 import { AudioBody } from "./AudioBody";
 import { isSplitNode, SplitNodeBody } from "./SplitNode";
-import { isLayerGroup, isSplitPlaceholder, layerHiddenOf, layerMetaOf, takeLayerFly } from "../layerGroup";
+import { isLayerGroup, isSplitPlaceholder, layerGroupOf, layerHiddenOf, layerMetaOf, takeLayerFly } from "../layerGroup";
+import { partialHintText } from "../splitCloud";
 import { useAssetUrl } from "./useAsset";
 import { useMediaUrl } from "./useMedia";
 import { useCtl, useS } from "./ctx";
@@ -122,9 +123,16 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
     </div>
   );
   if (node.kind === "group") {
+    const partial = layerGroupOf(node)?.partial;
     return (
       <div ref={ref} className={cls + " gnode" + (isLayerGroup(node) ? " layergroup" : "")} data-id={node.id} style={style}>
-        <div className="nhead"><span className="nhead-in"><Icon name="layers" size="xs" /><span className="t">{node.text && node.text !== "分组" ? node.text : "分组"}</span></span></div>
+        <div className="nhead"><span className="nhead-in"><Icon name="layers" size="xs" /><span className="t">{node.text && node.text !== "分组" ? node.text : "分组"}</span>
+          {/* 部分失败（文字层没拆出这类）：标题旁一枚小提示，点一下只重试没拆出的步骤 */}
+          {partial && partial.ok === false ? <button className="lpartial" data-lpartial={node.id} data-partial-steps={partial.failed_steps.join(",")}
+            title={partialHintText(partial) + "：点一下只重试这一步"}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => p.onAct(node, "lpartial", e)}>{partialHintText(partial)}</button> : null}
+        </span></div>
         <GroupTools node={node} show={p.sel && !!p.chrome} />
         {/* 组框不再画虚线（描边不表达层级）：只用一层 90% 透明的底色标区域，选中时底色加深；
             项目里 .node.sel .nbody 的通用选中描边也一并关掉，组的选中只靠底色 */}

@@ -524,6 +524,13 @@ html.theme-light.inline .ld-card .ld-sub{color:#6e6e73}
 html.inline .ld-card .ld-progress{position:relative;width:100%;height:4px;border-radius:2px;background:rgba(255,255,255,.13);overflow:hidden}
 html.theme-light.inline .ld-card .ld-progress{background:rgba(0,0,0,.08)}
 html.inline .ld-card .ld-progress i{position:absolute;top:0;bottom:0;left:0;width:44%;border-radius:2px;background:var(--accent);animation:ldIndet 1.45s cubic-bezier(.2,.8,.3,1) infinite}
+html.inline .ld-card .ld-stop{flex:0 0 auto;height:30px;padding:0 11px;border-radius:999px;display:flex;align-items:center;gap:5px;font-size:12px;color:#EDEDF0;background:rgba(255,255,255,.1);transition:background-color 140ms var(--e-std),transform 160ms var(--e-std)}
+html.inline .ld-card .ld-stop:hover{background:rgba(255,255,255,.16)}
+html.inline .ld-card .ld-stop:active{transform:scale(.97)}
+html.inline .ld-card .ld-stop .ic{width:14px;height:14px}
+html.theme-light.inline .ld-card .ld-stop{color:#1d1d1f;background:rgba(0,0,0,.06)}
+html.theme-light.inline .ld-card .ld-stop:hover{background:rgba(0,0,0,.11)}
+@media (prefers-reduced-motion:reduce){html.inline .ld-card .ld-stop{transition:none}}
 @keyframes ldIndet{0%{transform:translateX(-110%)}100%{transform:translateX(330%)}}
 @media (prefers-reduced-motion:reduce){html.inline .ld-card .ld-progress i{animation:none;transform:translateX(60%)}}
 
@@ -716,6 +723,19 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
 .rf-foot .rf-primary{height:38px}
 .rf-foot .rf-row .rf-btn{flex:1 1 0}
 .rf-empty{padding:18px 14px;font-size:12px;color:var(--fg3);line-height:1.7}
+/* 价格（「拆分 · 约 N 积分」里的后半句）：同一颗按钮里，用底色区分，不加描边 */
+.rf-price{display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:999px;font-size:11px;font-variant-numeric:tabular-nums;background:rgba(var(--ink),.09);color:var(--fg2)}
+.rf-primary .rf-price{background:color-mix(in srgb,currentColor 14%,transparent);color:inherit}
+.rf-btn:disabled .rf-price{opacity:.7}
+/* 文字层的「识别原文」：跟属性行同一条基线，颜色点 + 原文，读出来的是 OCR 结果，改字不改它 */
+.rf-ocr{padding:8px 9px;border-radius:var(--r-s);background:rgba(var(--ink),.05);display:flex;flex-direction:column;gap:5px}
+.rf-ocr-top{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--fg3)}
+.rf-ocr-dot{width:12px;height:12px;flex:0 0 12px;border-radius:50%;box-shadow:inset 0 0 0 1.5px rgba(var(--ink),.22)}
+.rf-ocr-hex{font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.rf-ocr-text{margin:0;font-size:12px;line-height:1.5;color:var(--fg1);white-space:pre-wrap;word-break:break-word;max-height:76px;overflow:auto}
+.rf-ocr-empty{font-size:11.5px;color:var(--fg3)}
+/* 「仅图片」：这一层没识别出文字，文字属性整块不显示，只在标题旁留一枚小标签 */
+.rf-only{flex:0 0 auto;height:19px;padding:0 8px;border-radius:999px;font-size:11px;line-height:19px;color:var(--fg2);background:rgba(var(--ink),.08)}
 #refine [hidden]{display:none!important}
 #refine button:focus-visible,#refine input:focus-visible,#refine textarea:focus-visible,#refine select:focus-visible{outline:2px solid var(--fg2);outline-offset:2px}
 @media (max-width:980px){
@@ -851,7 +871,7 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
   <div class="rf-body">
     <aside class="rf-panel rf-left" id="rf-left">
       <div class="rf-left-head">
-        <button class="rf-primary" id="rf-resplit" data-testid="sl-rf-resplit"><span data-icon="refresh"></span><span>重新拆分</span></button>
+        <button class="rf-primary" id="rf-resplit" data-testid="sl-rf-resplit"><span data-icon="refresh"></span><span>重新拆分</span><span class="rf-price" id="rf-resplit-price" hidden></span></button>
         <div class="rf-subrow">
           <button class="rf-subbtn" id="rf-add-image" data-testid="sl-rf-add-image"><span data-icon="upload"></span><span>添加图片</span></button>
           <button class="rf-subbtn" id="rf-add-text" data-testid="sl-rf-add-text"><span data-icon="type"></span><span>添加文字</span></button>
@@ -882,12 +902,17 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
     </section>
 
     <aside class="rf-panel rf-right" id="rf-right">
-      <div class="rf-right-head"><b id="rf-sel-name">未选中图层</b></div>
+      <div class="rf-right-head"><b id="rf-sel-name">未选中图层</b><span class="rf-only" id="rf-only" hidden>仅图片</span></div>
       <div class="rf-scroll" id="rf-scroll">
         <div class="rf-empty" id="rf-empty">选择一个图层后编辑属性<br>画布上点选、或左栏点图层都可以</div>
         <div id="rf-props" hidden>
           <div class="rf-sec" id="rf-text-sec">
             <div class="rf-sec-title">文字</div>
+            <div class="rf-ocr" id="rf-ocr" data-testid="sl-rf-ocr">
+              <div class="rf-ocr-top"><span class="rf-ocr-dot" id="rf-ocr-dot"></span><span class="rf-label">识别原文</span><span class="rf-ocr-hex" id="rf-ocr-hex"></span></div>
+              <p class="rf-ocr-text" id="rf-ocr-text"></p>
+              <div class="rf-ocr-empty" id="rf-ocr-empty" hidden>这一层没识别出文字</div>
+            </div>
             <label class="rf-field"><span class="rf-label">内容</span><textarea class="rf-textarea" id="rf-text-content" rows="3" spellcheck="false" data-testid="sl-rf-text-content"></textarea></label>
             <label class="rf-field"><span class="rf-label">字体</span><select class="rf-select" id="rf-font" data-testid="sl-rf-font"></select></label>
             <div class="rf-row">
@@ -921,7 +946,8 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
           <div class="rf-sec" id="rf-image-sec">
             <div class="rf-sec-title">图片</div>
             <button class="rf-btn" id="rf-replace" title="在画布上替换这一层的图">替换图片</button>
-            <button class="rf-btn" id="rf-cutout" title="在画布上给这一层重新抠图">重新抠图</button>
+            <button class="rf-btn" id="rf-cutout" data-testid="sl-rf-recutout" title="对这张原图再跑一次云端主体步骤，按新轮廓落位"><span>重新抠图</span><span class="rf-price" id="rf-cutout-price" hidden></span></button>
+            <button class="rf-btn" id="rf-resplit-layer" data-testid="sl-rf-resplit-layer" title="用原图在这一层范围内局部再拆一次，结果并回图层组"><span>重新拆这一层</span><span class="rf-price" id="rf-resplit-layer-price" hidden></span></button>
           </div>
         </div>
       </div>
@@ -1186,7 +1212,9 @@ var state = {
   view:{ scale:1, tx:0, ty:0, vw:0, vh:0, fit:1, fitPending:true }, viewLayersHidden:false, ldOverscan:0,
   panel:null, picker:{ fill:{h:0,s:1,v:1,a:1}, stroke:{h:0,s:1,v:0,a:1} },
   localFonts:[], localFontMeta:{}, recentFonts:(function(){ try{ return JSON.parse(localStorage.getItem('sl-recent-fonts')||'[]'); }catch(e){ return []; } })(),
-  fontFilter:'all', fontQuery:'', lastSplit:null, pendingMode:'auto', groupClosed:{}
+  fontFilter:'all', fontQuery:'', lastSplit:null, pendingMode:'auto', groupClosed:{},
+  /* 云端拆分：报价（积分 / 自带 Key / 不可用原因）+ 这次请求的取消句柄（停止时 abort，拿到 jobId 再通知后端取消） */
+  quote:null, splitAbort:null, splitJob:''
 };
 function getLayer(id){ for(var i=0;i<state.layers.length;i++){ if(state.layers[i].id===id) return state.layers[i]; } return null; }
 function currentTextLayer(){ var l=getLayer(state.selectedId); return l && l.type==='text'? l : null; }
@@ -1282,6 +1310,61 @@ function apiFetch(path,opts,timeout){
   var o=Object.assign({}, opts||{}, {signal:ctrl.signal});
   return fetch(apiURL(path),o).then(function(r){ clearTimeout(timer); return r; }, function(e){ clearTimeout(timer); throw e; });
 }
+/* ---------- 云端拆分报价 ----------
+   积分模式显示「约 N 积分」，自带 Key 只显示按钮本身，不可用（unavailable）时置灰 + 悬停说原因；
+   报价拿不到（引擎还没上线）按「积分未知」放行，不拦用户。 */
+var SPLIT_NEED_CREDITS='拆分图层需要积分模式，或能调用 gemini-nano-banana-3 的 APIMart Key';
+function quoteAvailable(q){ return !q || q.available!==false; }
+function quoteReason(q){
+  if(quoteAvailable(q)) return '';
+  return String((q&&q.reason)||'').trim() || SPLIT_NEED_CREDITS;
+}
+function quotePrice(q){
+  if(!quoteAvailable(q) || !q || q.mode==='own_key') return '';
+  var n=Math.round(Number(q.credits));
+  return (isFinite(n) && n>0) ? ('约 '+n+' 积分') : '';
+}
+function quoteTitle(q,action){
+  if(!quoteAvailable(q)) return quoteReason(q);
+  var p=quotePrice(q);
+  if(p) return action+'：积分模式，'+p;
+  return q && q.mode==='own_key' ? (action+'：自带 Key 模式，不扣积分') : (action+'：积分未知，照常可用');
+}
+/* 一颗按钮上的价格：有价就显示小胶囊，没有就整块隐藏 */
+function paintPrice(btnId,priceId,action){
+  var btn=document.getElementById(btnId), price=document.getElementById(priceId);
+  var q=state.quote, txt=quotePrice(q), ok=quoteAvailable(q);
+  if(price){ price.textContent=txt; price.hidden=!txt; }
+  if(btn){
+    btn.disabled=!ok;
+    btn.title=quoteTitle(q,action);
+    btn.setAttribute('data-price',txt||'');
+    btn.setAttribute('data-available',ok?'1':'0');
+  }
+}
+function applyQuote(q){
+  state.quote=q||null;
+  paintPrice('rf-resplit','rf-resplit-price','重新拆分');
+  paintPrice('rf-cutout','rf-cutout-price','重新抠图');
+  paintPrice('rf-resplit-layer','rf-resplit-layer-price','重新拆这一层');
+  updateSubmitState();
+}
+/* 停止：先 abort fetch 让这次请求立刻结束；拿到 jobId 就再通知后端取消上游任务 */
+function stopSplit(){
+  if(!state.splitting) return;
+  var jobId=state.splitJob;
+  state.splitJob='';
+  var ctrl=state.splitAbort; state.splitAbort=null;
+  if(ctrl){ try{ ctrl.abort(); }catch(e){} }
+  state.splitting=false;
+  hideResultLoading(true);
+  if(jobId!==''){
+    try{
+      apiFetch(String(state.backend.splitPath||'/api/split')+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobId:jobId})},5000);
+    }catch(e){}
+  }
+  toast(jobId!==''?'已停止这次拆分，云端任务已取消':'已停止这次拆分','',2400);
+}
 function setStatus(s,text){
   $('#status-dot').className='dot '+s;
   $('#status-text').textContent=text||(s==='online'?'已连接':s==='offline'?'未连接':'检测中');
@@ -1310,18 +1393,23 @@ function checkHealth(){
   });
 }
 function loadImage(src){ return new Promise(function(res,rej){ var im=new Image(); im.onload=function(){ res(im); }; im.onerror=function(){ rej(new Error('图片解码失败')); }; im.src=src; }); }
-function postSplit(mode,prompt,selection){
+function postSplit(mode,prompt,selection,signal){
   /* 宿主能给出画布素材路径（assetRef）时后端直接读原图；没有就走 dataURL 旧路径。
-     两条都不在前端缩长边：图层像素要来自原图，缩一次就永久丢细节。 */
+     两条都不在前端缩长边：图层像素要来自原图，缩一次就永久丢细节。
+     signal 是「停止」按钮的 abort：请求立刻结束；后端返回 jobId 时记下来，停止时再 POST /cancel 取消上游。 */
   var body={ mode:mode, maxLayers: mode==='custom'?24:16 };
   if(state.backend.assetRef) body.assetRef=state.backend.assetRef;
   else body.image=state.image.dataURL;
   if(prompt) body.prompt=prompt;
   if(selection) body.selection={x:Math.round(selection.x),y:Math.round(selection.y),w:Math.round(selection.w),h:Math.round(selection.h)};
-  return apiFetch(state.backend.splitPath||'/api/split',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)},120000).then(function(res){
+  var url=String(state.backend.splitPath||'/api/split');
+  var opts={ method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body) };
+  if(signal) opts.signal=signal;
+  return fetch(apiURL(url),opts).then(function(res){
     return res.json().catch(function(){
       var e=new Error('后端响应不是 JSON'); e.apiError=true; throw e;
     }).then(function(j){
+      if(j && j.jobId) state.splitJob=String(j.jobId);
       if(!res.ok || j.ok===false){
         var m=(j&&j.error&&j.error.message)||('HTTP '+res.status);
         var e=new Error(m); e.apiError=true; throw e;
@@ -1597,7 +1685,8 @@ var RESULT_NODE_HTML=
 +     '<div class="ld-canvas" id="ld-canvas"><div class="layers-anim"><i></i></div></div>'
 +     '<div class="ld-card" id="ld-card" data-testid="sl-loading-card" title="拖动移动窗口">'
 +       '<span class="ld-ic" data-icon="layers"></span>'
-+       '<div class="ld-meta"><div class="ld-title">AI 拆分中…</div><div class="ld-progress"><i></i></div><div class="ld-sub">识别图层与文字</div></div>'
++       '<div class="ld-meta"><div class="ld-title" id="ld-title">AI 拆分中…</div><div class="ld-progress"><i></i></div><div class="ld-sub" id="ld-sub">识别图层与文字</div></div>'
++       '<button class="ld-stop" id="ld-stop" data-testid="sl-loading-stop" title="停止这次拆分（同时取消云端任务）"><span data-icon="x"></span><span>停止</span></button>'
 +     '</div>'
 +   '</div>'
 + '</div>'
@@ -1832,29 +1921,38 @@ function startSplit(mode,prompt,selection){
   deselectText(true);
   state.pendingMode=mode;
   state.lastSplit={ mode:mode, prompt:prompt||'', selection:selection||null };
+  if(!quoteAvailable(state.quote)){ state.splitting=false; toast(quoteReason(state.quote),'err',4200); return; }
   showResultLoading();
+  var price=quotePrice(state.quote);
+  var sub=$('#rb-sub'); if(sub) sub.textContent='· 拆分中'+(price?' · '+price:'');
+  var lt=$('#ld-title'); if(lt) lt.textContent='AI 拆分中'+(price?' · '+price:'')+'…';
+  state.splitJob='';
+  state.splitAbort=(typeof AbortController==='function')? new AbortController() : null;
   var t0=Date.now();
-  var p = state.backend.state==='online' ? postSplit(mode,prompt,selection).catch(function(e){ return {__err:e}; }) : Promise.resolve({__err:null});
+  var p = state.backend.state==='online' ? postSplit(mode,prompt,selection,state.splitAbort&&state.splitAbort.signal).catch(function(e){ return {__err:e}; }) : Promise.resolve({__err:null});
   p.then(function(res){
     var err=null, payload=null;
     if(res && res.__err){ err=res.__err; }
     else if(res && Array.isArray(res.layers)){ payload=res; }
+    // 停止按钮已经收过尾（fetch 被 abort）：这里不再提示、不再落结果
+    if(!state.splitting){ return; }
     var minDelay=1500 + Math.random()*500;
     var wait=Math.max(0, minDelay-(Date.now()-t0));
     return sleep(wait).then(function(){
+      if(!state.splitting){ return; }
       if(payload){
         enterResult(mode,payload,true);
         toast('拆分完成 · '+payload.layers.length+' 图层');
       } else {
         var msg = (err && err.apiError) ? err.message : '后端不可用，无法拆分';
-        if(err && !err.apiError){ state.backend.state='offline'; setStatus('offline','未连接'); }
+        if(err && !err.apiError && err.name!=='AbortError'){ state.backend.state='offline'; setStatus('offline','未连接'); }
         hideResultLoading(true);
         var rc=$('#result-count'); if(rc) rc.textContent='· 0 图层';
         toast(err && err.apiError ? ('拆分失败：'+err.message) : '后端不可用，无法拆分','err',4200);
         embedPost('error',{message:msg});
         if(!state.layers.length) setTimeout(function(){ closeResult(true); },1600);
       }
-      state.splitting=false;
+      state.splitting=false; state.splitAbort=null; state.splitJob='';
     });
   });
 }
@@ -1894,8 +1992,13 @@ function normalizeLayer(l,i,board){
   }
   if(type==='text'){
     out.text=(l.text==null || l.text==='')? (l.name||'文字') : String(l.text);
+    /* OCR 原文 / 颜色单独留一份：右栏「识别原文」读它，改完字也不会把识别结果改掉。
+       后端没给颜色时先留空，改字前从字形 PNG 取平均色当初始值（见 guessTextColor）。 */
+    out.ocrText=out.text;
+    out.ocrColor=hexOf(st.color)||null;
+    out.ocrColorAlpha=st.color!=null? alphaOf(st.color):1;
     out.style={
-      color: hexOf(st.color)||'#FFFFFF',
+      color: out.ocrColor||'#FFFFFF',
       colorAlpha: st.color!=null? alphaOf(st.color):1,
       strokeColor: st.strokeColor? (hexOf(st.strokeColor)||null):null,
       strokeAlpha: st.strokeColor? alphaOf(st.strokeColor):1,
@@ -3837,7 +3940,11 @@ function getPromptText(){
 }
 function updateSubmitState(){
   var btn=$('#modal-submit');
-  if(btn) btn.disabled=!(getPromptText().length>0 || !!state.selection);
+  var ok=quoteAvailable(state.quote);
+  if(btn){
+    btn.disabled=!ok || !(getPromptText().length>0 || !!state.selection);
+    btn.title=ok ? '' : quoteReason(state.quote);
+  }
   refreshPlaceholder();
 }
 function refreshPlaceholder(){
@@ -4693,6 +4800,32 @@ function ensureFontOption(fam){
   o.value=fam; o.textContent=fam;
   fs.appendChild(o);
 }
+/* 后端没给文字颜色时，从字形 PNG 读一个「识别出的颜色」当初始值（改字、调色都从这里起步）。
+   只在第一次渲染跑一次；读不出来就退回白字，不影响编辑。 */
+function guessTextColor(l){
+  if(!l || l.type!=='text' || l._colorTried) return;
+  if(l.ocrColor) return;
+  l._colorTried=true;
+  if(!l.png) return;
+  var im=new Image();
+  im.onload=function(){
+    try{
+      var nw=im.naturalWidth||48, nh=im.naturalHeight||48;
+      var w=Math.min(64,nw), h=Math.max(1,Math.round(nh*w/Math.max(1,nw)));
+      var c=document.createElement('canvas'); c.width=w; c.height=h;
+      var g=c.getContext('2d'); g.drawImage(im,0,0,w,h);
+      var d=g.getImageData(0,0,w,h).data, r=0, gg=0, b=0, n=0;
+      for(var i=0;i<d.length;i+=4){ if(d[i+3]>140){ r+=d[i]; gg+=d[i+1]; b+=d[i+2]; n++; } }
+      if(!n) return;
+      var hex=rgb2hex({ r:r/n, g:gg/n, b:b/n });
+      l.ocrColor=hex;
+      if(!l._colorFromBackend) l.style.color=hex;
+      if(state.selectedId===l.id) { syncRefineColor(l); renderProps(); }
+    }catch(e){}
+  };
+  im.onerror=function(){};
+  im.src=l.png;
+}
 function syncRefineColor(l){
   if(!l || l.type!=='text') return;
   var dot=$('#rf-color-dot'), lab=$('#rf-color-label');
@@ -4710,8 +4843,23 @@ function renderProps(){
   if(!l){ props.hidden=true; if(empty) empty.hidden=false; return; }
   props.hidden=false;
   if(empty) empty.hidden=true;
-  var textSec=$('#rf-text-sec'); if(textSec) textSec.hidden=l.type!=='text';
+  // 「识别出文字」才显示文字属性；识别不出的层只留「仅图片」标签（文字块整块不出现）
+  var hasText=l.type==='text' && String(l.text==null?'':l.text).trim()!=='';
+  var textSec=$('#rf-text-sec'); if(textSec) textSec.hidden=!hasText;
   var imgSec=$('#rf-image-sec'); if(imgSec) imgSec.hidden=l.type!=='image';
+  var only=$('#rf-only'); if(only) only.hidden=hasText;
+  if(l.type==='text'){
+    if(!l.ocrColor) guessTextColor(l);
+    // 识别原文：OCR 当时认出的文字与颜色（改字只改 l.text，不动这一份）
+    var ocr=String(l.ocrText==null? (l.text||'') : l.ocrText).trim();
+    var ocrText=$('#rf-ocr-text'), ocrEmpty=$('#rf-ocr-empty');
+    if(ocrText) ocrText.textContent=ocr;
+    if(ocrEmpty) ocrEmpty.hidden=!!ocr;
+    var ocrDot=$('#rf-ocr-dot');
+    if(ocrDot) ocrDot.style.background=colorCss(l.ocrColor||l.style.color,l.ocrColorAlpha==null?1:l.ocrColorAlpha);
+    var ocrHex=$('#rf-ocr-hex');
+    if(ocrHex) ocrHex.textContent=String(l.ocrColor||l.style.color||'').toUpperCase();
+  }
   if(l.type==='text'){
     var ta=$('#rf-text-content');
     if(ta && document.activeElement!==ta) ta.value=String(l.text==null?'':l.text);
@@ -4831,15 +4979,18 @@ function bindRefineUI(){
     exportPsd();
   });
 
+  /* 六个单层工具都接画布现有能力：修改 / 局部重绘 / 扩图 / 裁剪 / 替换走画布编辑器，
+     抠图（依赖本地模型的那一项）改走云端主体步骤 recutout —— 不留只弹 toast 的按钮。 */
   var TOOL_NAME={ modify:'修改', inpaint:'局部重绘', outpaint:'扩图', crop:'裁剪', cutout:'抠图' };
   $$('#rf-tools .rf-tool').forEach(function(btn){
     btn.addEventListener('click',function(){
       var k=btn.dataset.rfTool;
-      sendLayerOp(k,TOOL_NAME[k]||'该工具');
+      sendLayerOp(k==='cutout'?'recutout':k,TOOL_NAME[k]||'该工具');
     });
   });
   on('rf-replace','click',function(){ sendLayerOp('replace','替换图片'); });
-  on('rf-cutout','click',function(){ sendLayerOp('cutout','重新抠图'); });
+  on('rf-cutout','click',function(){ sendLayerOp('recutout','重新抠图'); });
+  on('rf-resplit-layer','click',function(){ sendLayerOp('resplit-layer','重新拆这一层'); });
 
   on('rf-text-content','focus',function(){
     exitTextEdit();
@@ -4911,6 +5062,7 @@ function bindRefineUI(){
 }
 function refineBoot(){
   if(!EMBED) return;
+  applyQuote(state.quote);
   document.documentElement.classList.add('refine-on');
   var shell=$('#refine');
   if(shell) shell.classList.add('on');
@@ -4984,6 +5136,13 @@ function wireEvents(){
 
   bindSelection();
   bindPromptInput();
+  // loading 卡片里的「停止」是动态建的，用委托；Esc 在拆分中也当停止
+  document.addEventListener('click',function(e){
+    if(e.target.closest('#ld-stop')){ e.preventDefault(); stopSplit(); }
+  });
+  document.addEventListener('keydown',function(e){
+    if(e.key==='Escape' && state.splitting){ e.preventDefault(); stopSplit(); }
+  });
 
   window.addEventListener('resize',function(){
     if(state.view) state.view.fitPending=true;
@@ -5112,6 +5271,7 @@ function embedApplyInit(d){
   state.backend.assetRef=d.assetRef?String(d.assetRef):'';
   state.backend.state='online';
   state.backend.engine=d.engine||'beat';
+  if(d.quote!==undefined) applyQuote(d.quote||null);
   setStatus('online','已连接');
   if(d.image){
     setNodeImage(d.image, d.width||0, d.height||0);
@@ -5140,6 +5300,7 @@ window.addEventListener('message',function(e){
   else if(d.type==='theme') applyTheme(d.theme,d.canvasBg,d);
   else if(d.type==='bg') applyTheme(null,d.canvasBg,d);
   else if(d.type==='win-drag-end') endWinDrag();
+  else if(d.type==='quote') applyQuote(d.quote||null);
 });
 init();
 if(EMBED) embedPost('ready');

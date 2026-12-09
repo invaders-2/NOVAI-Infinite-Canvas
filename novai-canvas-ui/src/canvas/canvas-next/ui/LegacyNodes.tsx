@@ -23,6 +23,7 @@ import { downloadMany } from "./menus";
 import { runnableIds, runNodes, saveAsTemplate } from "./StackNode";
 import { openPop } from "./overlay";
 import { openSplitRefine } from "./editors/SplitEditor";
+import { splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote, resplitLayerGroup } from "../splitCloud";
 import { dockFloatingToolbar, FloatMenu, FloatMenuButton } from "./FloatMenu";
 import { keyHint } from "./shortcuts";
 
@@ -116,6 +117,9 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
     void downloadMany(items, store, groupLabel(node));
   };
   const layerGroup = layerGroupOf(node);
+  // 图层组工具条上的「拆分」：用云端重拆源图、替换当前组，价格跟节点工具条同一套口径
+  const splitQuote = useSplitQuote(layerGroup ? { mode: layerGroup.mode || "auto", text: true } : null);
+  const splitOK = splitAvailable(splitQuote);
   /** 图层组的更多：图层面板（显隐 / 层序）入口留在这里，别把功能丢了 */
   const openMore = (e: React.MouseEvent) => {
     stop(e);
@@ -125,6 +129,8 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
     {layerGroup ? <>
       {/* 图层组这四颗是文字按钮（图标 + 文字并排、标签常显，data-fm-text 由 canvas-next.css 点亮）；「更多」保持折叠的图标按钮 */}
       <FloatMenuButton icon="edit" label="精修" title="以精修模式打开编辑器，把组里现有图层原样带进去" data={{ "data-gt": "refine", "data-fm-text": "1" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
+      <FloatMenuButton icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "重新拆分") : splitReason(splitQuote)} disabled={!splitOK}
+        data={{ "data-gt": "layersplit", "data-fm-text": "1", "data-price": splitPriceLabel(splitQuote) }} onClick={(e) => { stop(e); if (splitOK) void resplitLayerGroup(store, node.id); }} />
       <FloatMenuButton icon="image" label="合成" title="按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite", "data-fm-text": "1" }} onClick={(e) => { stop(e); void composeLayerNode(store, node.id); }} />
       <FloatMenuButton icon="download" label="导出 PSD" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd", "data-fm-text": "1" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
       <FloatMenuButton icon="x" label="解散" title="每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve", "data-fm-text": "1" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />

@@ -27,14 +27,21 @@ const css = read(ui + '/editors/editors.css');
 const canvasCss = read(ui + '/canvas-next.css');
 const editors = read(ui + '/Editors.tsx');
 const tool = read('static/tools/split-layers/index.html');
+const cloud = read('novai-canvas-ui/src/canvas/canvas-next/splitCloud.ts');
 
 /* ---------- C-1 入口：图片工具条第一层「拆分图层」自动拆 + 「更多 → 拆分图层 ▸」只剩自定义 ---------- */
 const gen = read(ui + '/GenPanel.tsx');
-const imgRow = gen.split('\n').find((l) => l.includes('B("mask"') && l.includes('B("more"'));
-assert(imgRow, '找到图片节点工具条那一行');
-assert(imgRow.includes('B("layersplit", "layers"'), '图片工具条第一层有「拆分图层」（图标 layers、data-tb=layersplit）');
-assert(imgRow.includes('"拆分图层"'), '「拆分图层」按钮文案是「拆分图层」');
+// 图片节点工具条那段（「拆分图层」现在是带价格的 FloatMenuButton，跨了几行）
+const genLines = gen.split('\n');
+const imgStart = genLines.findIndex((l) => l.includes('B("mask"') && l.includes('B("adjust"'));
+const imgRow = imgStart >= 0 ? genLines.slice(imgStart, imgStart + 10).join('\n') : '';
+assert(imgRow && imgRow.includes('B("more"'), '找到图片节点工具条那一段');
+assert(imgRow.includes('data-tb": "layersplit"'), '图片工具条第一层有「拆分图层」（图标 layers、data-tb=layersplit）');
+assert(imgRow.includes('label={splitPriceLabel(splitQuote)}'), '按钮文案按报价显示「拆分 · 约 N 积分」/「拆分」');
+assert(imgRow.includes('disabled={!splitOK}'), 'quote 不可用时按钮置灰');
+assert(imgRow.includes('title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}'), '悬停提示：价格说明 / 不可用原因');
 assert(imgRow.includes('startAutoSplit(store, node.id)'), '点「拆分图层」直接自动拆：调 startAutoSplit(store, id)');
+assert(gen.includes('import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud"'), 'GenPanel 从 splitCloud 取报价与价格文案');
 assert(gen.includes('import { startAutoSplit } from "./editors/autoSplit"'), 'GenPanel 引入 autoSplit 模块');
 assert(!imgRow.includes('B("split"'), '「快速切分」仍不在工具条上（还在「更多」里）');
 assert(reg.includes('data-k="layersplit-menu"') && reg.includes('<Icon name="layers" size="s" />拆分图层'), '「更多」菜单里仍有「拆分图层 ▸」行');
@@ -46,20 +53,24 @@ assert(reg.includes('openSplitEditor(id, "custom")'), '「自定义拆分」保�
 assert(!editors.includes('AutoSplitLayer'), 'Editors 里不再挂自动拆分的进度行（运行态改用占位节点）');
 
 /* ---------- C-1 自动拆分模块：占位节点 + 生成同款运行态 + 失败原因 ---------- */
-assert(auto.includes('fetch("/api/canvas/split"') && auto.includes('method: "POST"'), '直接 POST /api/canvas/split');
-assert(auto.includes('const body: Record<string, unknown> = { mode: "auto", text: true, fill: "auto" };'), '请求体 {mode:"auto", text:true, fill:"auto"}');
-assert(auto.includes('const assetRef = assetPathOf(url) || assetPathOf(raw);') && auto.includes('body.assetRef = assetRef;'), '能拿到画布素材路径就走 assetRef');
-assert(auto.includes('body.image = (await toDataUrl(url, null)).image;'), '拿不到 assetRef 才把源图转 dataURL 走 image 字段');
-assert(auto.includes('ensureSplitDeps'), '沿用大依赖检查（GET /api/split/deps → SplitDepsGate → 装完继续）');
+assert(cloud.includes('await fetch(SPLIT_PATH, {') && cloud.includes('method: "POST"'), '开拆统一走 splitCloud.postSplitCloud（POST /api/canvas/split）');
+assert(auto.includes('{ mode: "auto", text: true, fill: "auto", ...(src.assetRef ? { assetRef: src.assetRef } : { image: src.image }) }'), '请求体 {mode:"auto", text:true, fill:"auto"}，能拿素材路径就沉 assetRef');
+assert(cloud.includes('const assetRef = assetPathOf(raw);') && cloud.includes('if (assetRef) return { assetRef, image: "", quote: { assetRef'), '能拿到画布素材路径就走 assetRef');
+assert(cloud.includes('const prep = await toDataUrl(url, null);') && cloud.includes('return { assetRef: "", image: prep.image,'), '拿不到 assetRef 才把源图转原尺寸 dataURL 走 image 字段');
+assert(!auto.includes('ensureSplitDeps') && !auto.includes('/api/split/deps'), '自动拆分不再查本地大依赖（拆分层走云端）');
+assert(!se.includes('ensureSplitDeps') && !se.includes('SplitDepsGate') && !se.includes('/api/split/deps'), '拆分浮层删掉依赖检查与安装弹窗');
+assert(!se.includes('splitDepsReady'), '不再有 splitDepsReady 这套调用');
+assert(!canvasCss.includes('.sdep'), 'CSS 里依赖弹窗的样式一起删掉');
+assert(se.includes('export function openSplitEditor(id: string, mode: SplitMode) {\n  setSe({ id, mode });\n}'), '入口「拆分图层」直接打开编辑器（quote 交给页面）');
 assert(auto.includes('if (!store.state.runtime[existing.id]) void runSplit(store, existing.id, id);'), '请求期间再点直接忽略');
 assert(!auto.includes('store.setUI({ sel: new Set(), edge: null });'), '开拆不再清空选中（压在节点下方的进度行已删除）');
-assert(auto.includes('store.setRun(') && auto.includes('const RUN_LABEL = "拆分中";') && auto.includes('label: RUN_LABEL'), '占位节点进入生成同款运行态，文案「拆分中」');
-assert(auto.includes('signal: abort.signal'), 'abort signal 进 fetch（停止能真的中断请求）');
+assert(auto.includes('store.setRun(') && auto.includes('label: RUN_LABEL'), '占位节点进入生成同款运行态');
+assert(auto.includes('{ signal: abort.signal, token }'), 'abort signal 与取消 token 一起进请求（停止能真的中断请求）');
 assert(!auto.includes('setInterval') && !auto.includes('as-bar') && !auto.includes('.as-row'), '删掉定时器假进度 / 进度行');
-assert(auto.includes('/failed to fetch|networkerror|load failed|fetch|network/i.test(msg)) return "连不上后端";'), '连不上后端时说人话');
-assert(auto.includes('function serverErrorOf(payload: unknown): string {')
-  && auto.includes('const err = (payload as { error?: { message?: unknown } } | null)?.error;'), '失败原因取后端 error.message');
-assert(auto.includes('createLayerGroup(store, sourceId, payload as unknown as SplitResult, "auto", { placeholderId: pid })'), '成功后占位节点原地换成图层组（mode = auto）');
+assert(cloud.includes('/failed to fetch|networkerror|load failed|fetch|network/i.test(msg)) return "连不上后端";'), '连不上后端时说人话');
+assert(cloud.includes('function serverErrorOf(payload: unknown): string {')
+  && cloud.includes('const err = (payload as { error?: { message?: unknown } } | null)?.error;'), '失败原因取后端 error.message');
+assert(auto.includes('createLayerGroup(store, sourceId, run.payload, "auto", { placeholderId: pid })'), '成功后占位节点原地换成图层组（mode = auto）');
 assert(lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '成功 toast 固定文案「已拆成 N 层，放在原图右边」');
 
 /* ---------- 对话框外壳：铺满画布区域的浮层（不再记忆窗口尺寸） ---------- */
@@ -98,7 +109,7 @@ assert(legacy.includes('openSplitRefine(node.id)'), '组工具条「精修」接
 
 /* ---------- 原图直通：不再缩到长边 2000，改传 assetRef 给后端读原图 ---------- */
 assert(!se.includes('MAX_SIDE'), '不再把源图缩到长边 2000');
-assert(se.includes('export function assetPathOf'), 'assetPathOf 导出（自动拆分复用同一套判定）');
+assert(se.includes('export { assetPathOf };') && read('novai-canvas-ui/src/canvas/canvas-next/splitCloud.ts').includes('export function assetPathOf(raw: string): string'), 'assetPathOf 收进 splitCloud，SplitEditor 原样再导出（老调用方不受影响）');
 assert(se.includes('assetRef: prepared.assetRef') && se.includes('toDataUrl(url, null)'), '能拿到 /assets /output 就传 assetRef，拿不到才退原尺寸 dataURL');
 assert(tool.includes('state.backend.assetRef') && tool.includes('body.assetRef=state.backend.assetRef'), '工具页把 assetRef 原样发给 /api/canvas/split');
 assert(!tool.includes('compressDataURL'), '工具页不再压缩源图');
@@ -139,7 +150,9 @@ assert(legacy.includes('data-gt": "composite"') && legacy.includes('label="合�
 assert(legacy.includes('data-gt": "export-psd"') && legacy.includes('label="导出 PSD"'), '组工具条有「导出 PSD」');
 assert(legacy.includes('data-gt": "dissolve"') && legacy.includes('label="解散"'), '组工具条第 4 项叫「解散」');
 assert(!legacy.includes('label="解散成图片"'), '旧文案「解散成图片」已改名');
-assert((legacy.match(/"data-fm-text": "1"/g) || []).length === 4, '四项都是文字按钮（data-fm-text 常显标签），只有「更多」是图标按钮');
+assert(legacy.includes('data-gt": "layersplit"') && legacy.includes('resplitLayerGroup(store, node.id)'), '组工具条有「拆分」（云端重拆源图、替换当前组）');
+assert(legacy.includes('label={splitPriceLabel(splitQuote)}') && legacy.includes('disabled={!splitOK}'), '组工具条的「拆分」也按报价显示价格 / 置灰');
+assert((legacy.match(/"data-fm-text": "1"/g) || []).length === 5, '五颗都是文字按钮（精修 / 拆分 / 合成 / 导出 PSD / 解散），只有「更多」是图标按钮');
 assert(canvasCss.includes('.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"] .cn-fm-label{display:inline;max-width:max-content'), '文字按钮的 label 常显（不靠悬停展开）');
 assert(legacy.includes('composeLayerNode(store, node.id)') && legacy.includes('await placeCompositeNode(store, gid)'), '合成 = 先播收拢再 placeCompositeNode');
 assert(legacy.includes('const COMPOSITE_MS = 150;'), '合成收拢 150ms');
@@ -182,12 +195,55 @@ assert(lg.includes('const kept = withoutLayerGroupsFor(doc, sourceId).filter((n)
 assert(lg.includes('nodes: [...kept, group, ...nodes],'), '替换后只追加一个新组（再次导入不会堆出第二个组）');
 assert(lg.includes('if (g && g.sourceNodeId === sourceId && n.id !== except) dead.add(n.id);'), '旧组连同它的层节点一起被换掉');
 
+/* ---------- 云端报价：价格显示 / 不可用置灰 / 部分失败提示 / 停止 ---------- */
+const nv = read(ui + '/NodeView.tsx');
+assert(cloud.includes('export const SPLIT_QUOTE_PATH = "/api/canvas/split/quote";'), 'quote 走 GET /api/canvas/split/quote');
+assert(cloud.includes('export const SPLIT_PATH = "/api/canvas/split";') && cloud.includes('export const SPLIT_CANCEL_PATH = "/api/canvas/split/cancel";'), '开拆 / 取消各一个接口');
+assert(cloud.includes('if (!res.ok) return null;'), 'quote 404 / 引擎未上线不报错，按「积分未知」继续');
+assert(cloud.includes('export function splitAvailable(quote?: SplitQuote | null): boolean { return !quote || quote.available !== false; }'), '拿不到报价 = 可用（积分未知也照常能点）');
+assert(cloud.includes('export const SPLIT_NEED_CREDITS = "拆分图层需要积分模式，或能调用 gemini-nano-banana-3 的 APIMart Key";'), '置灰悬停的固定文案');
+assert(cloud.includes('if (!splitAvailable(quote) || quote?.mode === "own_key" || !Number.isFinite(credits) || credits <= 0) return base;'), '自带 Key / 积分未知 / 不可用只显示「拆分」');
+assert(cloud.includes('return `${base} · 约 ${credits} 积分`;'), '积分模式显示「拆分 · 约 N 积分」');
+assert(cloud.includes('export function useSplitQuote(req: SplitQuoteRequest | null)') && cloud.includes('quoteSubs.add'), '组件用 useSplitQuote 订阅报价缓存');
+assert(cloud.includes('if (opts.token) setSplitJob(opts.token, payload?.jobId);'), '开拆时记下 jobId');
+assert(cloud.includes('export function cancelSplitRun(token: string): boolean') && cloud.includes('void cancelSplitJob(jobId);'), '停止：拿到 jobId 就 POST /cancel');
+assert(cloud.includes('export function partialHintText(partial?: LayerPartial | null): string') && cloud.includes('text: "文字层未拆出"'), '部分失败提示文案（文字层未拆出）');
+assert(cloud.includes('export async function retryPartialSplit(store: CanvasStore, gid: string): Promise<boolean>'), '点提示只重试没拆出的步骤');
+assert(cloud.includes('const steps = (ctx.meta.partial?.failed_steps || []).filter(Boolean);') && cloud.includes('...(steps.length ? { steps } : {})'), '重试带上 failed_steps（后端不支持也照常重拆一次）');
+assert(cloud.includes('syncLayerGroupFromEditor(store, gid, run.payload)') && cloud.includes('setLayerGroupPartial(store, gid, null)'), '重试结果并回原组、成功后清掉提示');
+assert(lg.includes('export type LayerPartial = { ok: boolean; failed_steps: string[] };') && lg.includes('...(readPartial(result.partial) ? { partial: readPartial(result.partial)! } : {})'), '图层组持久化 partial');
+assert(nv.includes('partial && partial.ok === false ? <button className="lpartial"') && nv.includes('p.onAct(node, "lpartial", e)'), '图层组标题旁渲染部分失败小提示，点击交给 onNodeAct');
+assert(read(ui + '/menus.tsx').includes('if (act === "lpartial") { void retryPartialSplit(store, n.id); return; }'), '小提示点击 → retryPartialSplit');
+assert(!/\.lpartial[^}]*border:1px/.test(canvasCss), '小提示不画 1px 描边（半透明底 + 文字提亮）');
+
+/* ---------- 运行中 + 停止 ---------- */
+assert(auto.includes('store.setRun(pid, { status: "running", progress: 0.02, abort, startedAt: Date.now(), label: RUN_LABEL });'), '占位节点沿用生成同款运行态');
+assert(auto.includes('store.patchRun(pid, { label: splitPriceLabel(quote) });'), '运行态文案带价格（拆分 · 约 N 积分）');
+assert(auto.includes('const RUN_LABEL = "拆分";'), '报价还没到时的兜底文案「拆分」');
+assert(gen.includes('data-tb": "stop"') && gen.includes('onClick={() => stopNode(store, pid)}'), '拆分中工具条上有「停止」');
+assert(auto.includes('abort.signal.addEventListener("abort", () => { cancelSplitRun(token); dropPlaceholder(store, pid); }, { once: true });'), '停止：先取消云端任务，再收掉占位节点');
+assert(tool.includes('id="ld-stop"') && tool.includes('data-icon="x"'), '工具页 loading 卡片也有停止');
+assert(tool.includes('function stopSplit()') && tool.includes('ctrl.abort()'), '工具页停止会 abort fetch');
+assert(tool.includes('body:JSON.stringify({jobId:jobId})'), '拿到 jobId 时再 POST /cancel');
+
+/* ---------- 文字层右栏：识别原文 / 颜色 / 仅图片 ---------- */
+assert(tool.includes('out.ocrText=out.text;') && tool.includes('out.ocrColor=hexOf(st.color)||null;'), '文字层单独记 OCR 原文与颜色');
+assert(tool.includes('id="rf-ocr-text"') && tool.includes('id="rf-ocr-hex"'), '右栏显示识别原文与颜色');
+assert(tool.includes('function guessTextColor(l)'), '后端没给颜色时从字形 PNG 取平均色当初始值');
+assert(tool.includes("var hasText=l.type==='text' && String(l.text==null?'':l.text).trim()!=='';"), '识别不出文字就没有文字属性');
+assert(tool.includes("if(textSec) textSec.hidden=!hasText;") && tool.includes("if(only) only.hidden=hasText;"), '无文字的层标「仅图片」并藏起文字块');
+assert(tool.includes('if(sz && document.activeElement!==sz) sz.value=String(Math.round(l.style.fontSize||48));') && tool.includes("if(lab) lab.textContent=String(l.style.color||'#FFFFFF').toUpperCase();"), '改字时用识别出的字号 / 颜色当初始值');
+
 /* ---------- 构建产物 ---------- */
 const built = read('static/novai-canvas/canvas.js');
 const builtCss = read('static/novai-canvas/canvas.css');
 assert(built.includes('startAutoSplit') || built.includes('已拆成'), '构建产物包含新的自动拆分');
 assert(built.includes('已拆成') && built.includes('层，放在原图右边'), '构建产物包含「已拆成 N 层，放在原图右边」');
-assert(built.includes('拆分中'), '构建产物包含运行态文案「拆分中」');
+assert(built.includes('拆分 · 约') || built.includes('· 约 '), '构建产物包含「拆分 · 约 N 积分」价格文案');
+assert(built.includes('/api/canvas/split/quote'), '构建产物包含报价接口');
+assert(!built.includes('/api/split/deps'), '构建产物不再查本地依赖');
+assert(!built.includes('SplitDepsGate') && !builtCss.includes('.sdep'), '构建产物里依赖弹窗（逻辑 + 样式）已删');
+assert(built.includes('lpartial'), '构建产物包含部分失败的小提示');
 assert(!built.includes('as-row') && !builtCss.includes('.as-row{'), '构建产物不再有进度行');
 assert(built.includes('连不上后端'), '构建产物包含失败提示文案');
 assert(built.includes('已解散成'), '构建产物包含解散完成提示（文案改成「解散」后仍在）');
@@ -199,4 +255,4 @@ assert(builtCss.includes('.gnode.layergroup>.gbody{border-radius:12px;overflow:h
 assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
-console.log('[PASS] 拆分图层改版：自动拆分直连后端（工具条第一层「拆分图层」/ 占位节点 / 失败原因 / 落组，更多里只剩自定义）/ 组框「图层组 · N 层」+ 12px 显示圆角 / 组工具条四项文字按钮（精修 · 合成 · 导出 PSD · 解散）+ 更多 / 选中软环 + 悬停降透明 + 解散 200ms 平移 + 合成 150ms 收拢（reduced-motion 归零）/ 精修铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');
+console.log('[PASS] 拆分图层改走云端：删掉本地依赖弹窗（/api/split/deps、SplitDepsGate、splitDepsReady 全删）/ 工具条「拆分图层」按报价显示「拆分 · 约 N 积分」、自带 Key 只显示「拆分」、unavailable 置灰 + 悬停原因 / 组工具条多一颗带价格的「拆分」/ 占位节点运行态带价格 + 停止（拿 jobId 调 /cancel，否则 abort）/ 部分失败提示「文字层未拆出」点开只重试该步 / 精修右栏：识别原文 + 颜色、仅图片、重新抠图与重新拆这一层都先报价 / 组框「图层组 · N 层」+ 12px 圆角 / 精修铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');

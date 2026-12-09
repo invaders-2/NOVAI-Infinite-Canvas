@@ -42,6 +42,7 @@ import { DurationSlider } from "./DurationSlider";
 import { EffortSlider } from "./EffortSlider";
 import { useEditorState } from "./editors/registry";
 import { startAutoSplit } from "./editors/autoSplit";
+import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud";
 import { draftToFinal, draftToFinalTask, smartClip, trimToNode } from "../videoTools";
 import { videoAiMenu } from "./VideoTools";
 import { sourceVideoOf } from "./TableViews";
@@ -313,10 +314,32 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
 
 function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; running: boolean; progress: number; style: React.CSSProperties; refEl: React.RefObject<HTMLDivElement | null> }) {
   const ctl = useCtl(); const store = ctl.store; const out = isGenKind(node.kind) ? outOf(node) : null; const g = isGenKind(node.kind) ? genOf(node) : null;
+  // 云端的报价：图片节点的「拆分图层」按它显示「拆分 · 约 N 积分」，不可用时置灰（悬停说原因）
+  const splitQuote = useSplitQuote(node.kind === "image" ? { ...(assetPathOf(outOf(node)?.url || "") ? { assetRef: assetPathOf(outOf(node)?.url || "") } : {}), mode: "auto", text: true } : null);
+  const splitOK = splitAvailable(splitQuote);
+  // 这张源图正在拆：占位节点在右边跑，工具条上换成「拆分 · 约 N 积分」+ 停止（选中留在源图上，不用跳过去）
+  const splitRunKey = useS((s) => {
+    const ph = s.doc.nodes.find((n) => splitPlaceholderOf(n)?.sourceId === node.id);
+    return ph && s.runtime[ph.id] ? ph.id + "\u0000" + (s.runtime[ph.id]?.label || "") : "";
+  });
   // 拆分结果节点自己就是编辑器：不挂普通图片工具条（关闭键在节点标题栏里）
   if (isSplitNode(node)) return null;
-  // 拆分占位节点只认「重试 / 关闭」（在节点错误遮罩里）：不挂上传 / 生成 / 编辑这些普通入口
-  if (splitPlaceholderOf(node)) return null;
+  // 这张源图正在拆：只留「拆分 · 约 N 积分」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
+  if (splitRunKey) {
+    const [pid, label] = splitRunKey.split("\u0000");
+    return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
+      <span className="est" data-running="1">{label || "拆分"}</span>
+      <FloatMenuButton icon="x" label="停止" title="停止这次拆分（同时取消云端任务）" data={{ "data-tb": "stop", "data-tip": "停止这次拆分" }} onClick={() => stopNode(store, pid)} />
+    </FloatMenuBar>;
+  }
+  // 拆分占位节点：运行中只留一颗「停止」（abort 请求，拿到 jobId 时通知后端取消云端任务）；
+  // 失败态用节点遮罩上的「重试 / 关闭」，不挂上传 / 生成 / 编辑这些普通入口
+  if (splitPlaceholderOf(node)) {
+    if (!running) return null;
+    return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
+      <FloatMenuButton icon="x" label="停止" title="停止这次拆分（同时取消云端任务）" data={{ "data-tb": "stop", "data-tip": "停止这次拆分" }} onClick={() => stopNode(store, node.id)} />
+    </FloatMenuBar>;
+  }
   // 空状态（还没结果、也没在生成）的文本 / 音频节点不挂这条工具条：这时条上只剩背景色、标记这类零碎入口，
   // 却一直压在节点上方（右键菜单里都有）。生成中要能停止、有结果要能编辑，都不受影响。空图片 / 空视频节点见下面单独的分支。
   if (isGenKind(node.kind) && !out && !running && node.kind !== "image" && node.kind !== "video") return null;
@@ -393,7 +416,12 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 快速切分、扩图 / 擦除 / 标注 / 抠图 / 旋转 / 增强 / 调整像素都在「更多」里（registry.tsx MoreMenu，
   // 和条上按钮走同一套 openEditor / setEd 路由；2.0.08 收窄时漏过裁剪、涂鸦，已补回）。
   // 拆分图层提到第一层：点了直接自动拆（startAutoSplit）；「更多」里只剩「自定义拆分」，自动拆分不再有第二个入口。
-  else if (node.kind === "image") items = [B("mask", "brush", "局部重绘"), B("adjust", "palette", "调色"), B("lossless", "edit", "无损改图"), B("layersplit", "layers", "拆分图层：直接拆成图层组，放在原图右边", "拆分图层", () => startAutoSplit(store, node.id)), B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
+  else if (node.kind === "image") items = [B("mask", "brush", "局部重绘"), B("adjust", "palette", "调色"), B("lossless", "edit", "无损改图"),
+    // 「拆分图层」：积分模式显示「拆分 · 约 N 积分」，自带 Key 只显示「拆分」；quote 不可用时置灰、悬停说原因
+    <FloatMenuButton key="layersplit" icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}
+      disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote), "data-price": splitPriceLabel(splitQuote) }}
+      onClick={() => { if (!splitOK) return; startAutoSplit(store, node.id); }} />,
+    B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
   else if (node.kind === "text") items = [bgBtn(), tagBtn(), <span key="s" className="vsep" />, B("copy", "copy", "复制全部", "", async () => { try { await navigator.clipboard.writeText(textOf(node)); store.toast("已复制全部内容"); } catch { store.toast("剪贴板不可用"); } }), B("lib", "libadd", "保存到素材库", "", (el) => { const r = el.getBoundingClientRect(); void saveNodeToLibrary(ctl, node, { x: r.left, y: r.bottom + 6 }); }), B("full", "expand", "全屏编辑", "", () => window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: node.id })))];
   else if (node.kind === "video" && out) items = [
     // TapNow 视频工具栏：修剪 / 智能切镜 / AI 编辑（替换·移除·续写·重拍）/ 截帧 / 更多 ┃ 标签 ┃ 保存素材库 / 下载 / 全屏

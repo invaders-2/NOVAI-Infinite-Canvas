@@ -3696,46 +3696,6 @@ body:has([data-tabledoc]) #pop{z-index:90}
 .cn-root .pm-ed .pm-chip{vertical-align:text-bottom}
 .cn-root .pm-ed .pm-chip .pm-t{max-width:7em}
 
-/* ---------- 按需下载组件的弹层（拆分图层大依赖 / ffmpeg） ----------
- * 沿用画布弹层的磨砂玻璃底：半透明底 + backdrop-filter + 柔和投影，不用 1px 描边。 */
-.ie-dialog.sdep {
-  width: min(460px, 92vw);
-  height: auto;
-  min-height: 0;
-}
-.sdep-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 2px 18px 6px;
-}
-.sdep-body p {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--cn-text, #1b1b1f);
-}
-.sdep-body .sdep-dim { color: var(--cn-dim, #6b6b73); }
-.sdep-body .sdep-err { color: #c23b3b; }
-.sdep-bar {
-  height: 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: rgba(120, 120, 132, 0.16);
-}
-.sdep-bar i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #6f9cff, #9b7bff);
-  transition: width 0.25s ease;
-}
-.sdep-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding: 4px 18px 16px;
-}
 
 /* ---------- 图层组：层节点 / 图层面板（不画 1px 线框，层级靠留白与底色） ---------- */
 .cn-root .nbody img.layer{object-fit:contain;background:transparent}
@@ -3774,6 +3734,15 @@ body:has([data-tabledoc]) #pop{z-index:90}
 /* 指针停在某一层时，其它层降到 60%：认层不被旁边的层抢注意力；隐藏层（.layer-off 的 .32）本来就更淡，不参与 */
 .cn-root #world .node.layernode{transition:opacity 120ms var(--e-std)}
 .cn-root #world:has(.node.layernode:hover) .node.layernode:not(:hover):not(.layer-off){opacity:.6}
+
+/* 部分失败的小提示（图层组标题旁）：半透明软底 + 文字提亮，不画 1px 描边；
+   点一下只重试没拆出来的步骤（走 splitCloud.retryPartialSplit）。 */
+.cn-root .gnode .nhead .lpartial{flex:0 0 auto;height:18px;padding:0 7px;border-radius:999px;font-size:11px;line-height:18px;
+  color:var(--fg1);background:rgba(var(--ink),.08);-webkit-app-region:no-drag;
+  transition:background-color 140ms var(--e-std),color 140ms var(--e-std),transform 140ms var(--e-std)}
+.cn-root .gnode .nhead .lpartial:hover{background:rgba(var(--ink),.14);color:var(--fg)}
+.cn-root .gnode .nhead .lpartial:active{transform:scale(.97)}
+@media (prefers-reduced-motion: reduce){.cn-root .gnode .nhead .lpartial{transition:none}}
 
 /* 图层组工具条的四颗文字按钮：标签常显（图标 + 文字并排），只有「更多」保持折叠的图标按钮。
    折叠 / 展开内距都按 12px 算，展开前后宽度一致，滑块不会跟着跳。 */

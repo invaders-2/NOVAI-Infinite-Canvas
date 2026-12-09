@@ -44,6 +44,9 @@ export type LayerMeta = {
   alphaUrl?: string;
 };
 
+/** 部分失败：云端拆分哪几步没拆出来（文字层没识别到就是 text 失败） */
+export type LayerPartial = { ok: boolean; failed_steps: string[] };
+
 export type LayerGroupMeta = {
   sourceNodeId: string;
   sourceUrl: string;
@@ -66,6 +69,10 @@ export type SplitLayer = {
 export type SplitResult = {
   width?: number; height?: number; layers?: SplitLayer[]; warnings?: string[];
   engine?: string; fill?: string;
+  /** 云端拆分的部分失败：ok=false 时 failed_steps 列出没拆出来的步骤 */
+  partial?: { ok?: boolean; failed_steps?: unknown };
+  /** 这次拆分实际扣的积分（自带 Key 模式没有） */
+  price?: { mode?: string; credits?: number | null };
 };
 
 /** 组框标题栏高度（NodeView 的 .nhead 是 24px；组原点取正文左上角） */
@@ -130,8 +137,17 @@ export function layerGroupOf(n: CanvasNode | null | undefined): LayerGroupMeta |
     ...(typeof raw.fill === "string" ? { fill: raw.fill } : {}),
     ...(typeof raw.mode === "string" ? { mode: raw.mode } : {}),
     ...(Array.isArray(raw.warnings) ? { warnings: raw.warnings.filter((x): x is string => typeof x === "string") } : {}),
+    ...(readPartial(raw.partial) ? { partial: readPartial(raw.partial)! } : {}),
     createdAt: num(raw.createdAt, Date.now()),
   };
+}
+
+/** layerGroup.partial 的读入口径：只要 ok === false 且有失败步骤才算「部分失败」 */
+function readPartial(raw: unknown): LayerPartial | null {
+  if (!isObj(raw)) return null;
+  const steps = Array.isArray(raw.failed_steps) ? raw.failed_steps.map((x) => String(x || "").trim()).filter(Boolean) : [];
+  if (raw.ok !== false) return null;
+  return { ok: false, failed_steps: steps };
 }
 
 export const isLayerGroup = (n: CanvasNode | null | undefined): boolean => !!layerGroupOf(n);
@@ -335,6 +351,8 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
         ...(typeof result.engine === "string" ? { engine: result.engine } : {}),
         ...(typeof result.fill === "string" ? { fill: result.fill } : {}),
         ...(Array.isArray(result.warnings) ? { warnings: result.warnings.filter((x): x is string => typeof x === "string") } : {}),
+        // 部分失败（文字层没拆出来这类）留给组框标题旁的小提示读
+        ...(readPartial(result.partial) ? { partial: readPartial(result.partial)! } : {}),
       } satisfies LayerGroupMeta,
     },
   };
@@ -358,8 +376,24 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
   }, { history: false });
   store.setUI({ sel: new Set([gid]), edge: null });
   const warn = (result.warnings || []).filter(Boolean)[0] || "";
-  store.toast(`已拆成 ${nodes.length} 层，放在原图右边${warn ? " · " + warn : ""}`, warn ? 6000 : 3200);
+  const partial = readPartial(result.partial);
+  store.toast(`已拆成 ${nodes.length} 层，放在原图右边${partial ? " · " + partial.failed_steps.length + " 步没拆出" : warn ? " · " + warn : ""}`, partial || warn ? 6000 : 3200);
   return gid;
+}
+
+/** 部分失败提示被重试清楚了：把组上的 partial 抹掉（ok=true 的也算清掉） */
+export function setLayerGroupPartial(store: CanvasStore, gid: string, partial: LayerPartial | null) {
+  const group = store.node(gid);
+  if (!group || !layerGroupOf(group)) return;
+  store.updateNode(gid, (n) => {
+    const data = dataOf(n);
+    const meta = layerGroupOf(n);
+    if (!meta) return n;
+    const next: LayerGroupMeta = { ...meta };
+    if (partial && partial.ok === false) next.partial = partial;
+    else delete next.partial;
+    return { ...n, data: { ...data, layerGroup: next } };
+  }, { history: false });
 }
 
 /** 弹窗精修后保存：把编辑器里的图层模型写回画布上的组（位置 / 文字 / 层序 / 显隐 / 替换图） */
@@ -1030,4 +1064,64 @@ export async function applyLayerReshapeResult(store: CanvasStore, layerId: strin
     }),
   }), { history: false });
   if (sizeChanged && !opts.quiet) store.toast(`「${lm.name}」已按结果尺寸 ${w} × ${h} 落位`);
+}
+
+/* ---------- 重新拆这一层：局部拆分结果替换组里那一层 ---------- */
+
+/**
+ * 「重新拆这一层」：拿原图在该层 bbox 范围内的局部再拆一次，返回的层坐标是「选中框内」的，
+ * 这里按 bbox 偏移搬回组坐标，替换原来那一层；层序 / 组标题跟着变，整组只记一次撤销。
+ * 后端只回一层时就是「这一层被重拆成一层」，多层就按 z 叠回原位置。
+ */
+export function mergeSplitIntoLayer(store: CanvasStore, gid: string, layerNodeId: string, result: SplitResult): boolean {
+  const group = store.node(gid);
+  const meta = layerGroupOf(group);
+  const target = store.node(layerNodeId);
+  const tmeta = layerMetaOf(target);
+  if (!group || !meta || !target || !tmeta) return false;
+  const layers = Array.isArray(result.layers) ? result.layers.filter((l) => isObj(l)) : [];
+  if (!layers.length) return false;
+  const offset = tmeta.bbox;
+  const sorted = [...layers].sort((a, b) => num(a.z) - num(b.z));
+  const drafts = sorted.map((layer, index) => {
+    const bb = layer.bbox || {};
+    const shift = {
+      x: Math.round(num(bb.x) + offset.x),
+      y: Math.round(num(bb.y) + offset.y),
+      w: Math.max(1, Math.min(offset.w, Math.round(num(bb.w, offset.w)))),
+      h: Math.max(1, Math.min(offset.h, Math.round(num(bb.h, offset.h)))),
+    };
+    // id 加后缀：局部拆分返回的 L1 / L2 会和组里已有的层撞号，写回时就找错层
+    return draftOf(store, gid, meta.sourceNodeId, { ...layer, id: `${tmeta.layerId}-${index + 1}`, bbox: shift }, index, meta.srcW, meta.srcH, meta.scale);
+  });
+  const nodes = drafts.map((d) => makeLayerNode(store, d, group));
+  const existing = layerNodesOf(store.state.doc, gid);
+  const at = Math.max(0, existing.findIndex((n) => n.id === layerNodeId));
+  const nextOrder = [...existing.slice(0, at), ...nodes, ...existing.slice(at + 1)];
+  const zOf = new Map(nextOrder.map((n, i) => [n.id, (i + 1) * 10]));
+  const placed = nodes.map((n) => {
+    const box = layerDisplayBox(layerMetaOf(n)!, groupOrigin(group));
+    return withLayerMeta({ ...n, x: box.x, y: box.y, w: box.w, h: box.h }, { z: zOf.get(n.id) || 0 });
+  });
+  const override = new Map<string, CanvasNode>();
+  const nextGroup: CanvasNode = { ...group, text: groupTitle(nextOrder.length), children: nextOrder.map((n) => n.id) };
+  override.set(gid, nextGroup);
+  placed.forEach((n) => override.set(n.id, n));
+  for (const n of existing) {
+    if (n.id === layerNodeId || n.id === gid) continue;
+    const lm = layerMetaOf(n)!;
+    const z = zOf.get(n.id);
+    if (z == null || z === lm.z) continue;
+    override.set(n.id, withLayerMeta(n, { z }));
+  }
+  store.snapshot();
+  store.mutate((doc) => {
+    const idx = doc.nodes.findIndex((n) => n.id === layerNodeId);
+    const rest = doc.nodes.filter((n) => n.id !== layerNodeId).map((n) => override.get(n.id) || n);
+    const slot = idx < 0 ? rest.length : Math.min(idx, rest.length);
+    return { ...doc, nodes: [...rest.slice(0, slot), ...placed, ...rest.slice(slot)] };
+  }, { history: false });
+  store.setUI({ sel: new Set(placed.map((n) => n.id)), edge: null });
+  store.toast(`已重新拆开「${tmeta.name}」，结果并回图层组`);
+  return true;
 }
