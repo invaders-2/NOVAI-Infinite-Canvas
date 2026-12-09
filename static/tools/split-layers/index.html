@@ -207,7 +207,6 @@ input,textarea,select,[contenteditable="true"]{user-select:text;-webkit-user-sel
 .thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .layer-meta{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
 .layer-name{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#EDEDF0}
-.badge{align-self:flex-start;display:inline-flex;height:17px;align-items:center;padding:0 5px;border-radius:4px;background:rgba(255,255,255,.09);color:#A8A8AE;font-size:10px;letter-spacing:.02em}
 .icon-btn{width:26px;height:26px;flex:0 0 26px;border-radius:7px;display:grid;place-items:center;color:#8B8B91}
 .icon-btn:hover{background:rgba(255,255,255,.12);color:#fff}
 .layer-row .row-dl{opacity:0;transition:opacity .12s ease}
@@ -395,7 +394,6 @@ input,textarea,select,[contenteditable="true"]{user-select:text;-webkit-user-sel
 .result-node .layer-row{height:44px;gap:7px;padding:0 4px 0 6px}
 .result-node .thumb{width:30px;height:30px;flex:0 0 30px;font-size:12px}
 .result-node .layer-name{font-size:12px}
-.result-node .badge{font-size:9.5px;height:15px;padding:0 4px}
 .result-node .icon-btn{width:22px;height:22px;flex:0 0 22px}
 .result-node .icon-btn .ic{width:15px;height:15px}
 .result-node .layers-head .bar-btn{font-size:11.5px;padding:0 6px;gap:4px}
@@ -551,7 +549,6 @@ html.theme-light .bar-btn{color:#1d1d1f}
 html.theme-light .bar-btn:hover{color:#000}
 html.theme-light .menu-item .mi-ic{color:#3a3a3c}
 html.theme-light .layer-name{color:#1d1d1f}
-html.theme-light .badge{background:rgba(0,0,0,.06);color:#6e6e73}
 html.theme-light .icon-btn{color:#6e6e73}
 html.theme-light .icon-btn:hover{background:var(--hover);color:#1d1d1f}
 html.theme-light .switch{color:#3a3a3c}
@@ -683,12 +680,6 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
 .rf-tool:hover:not(:disabled){background:rgba(var(--ink),.08);color:var(--hi)}
 .rf-tool:active:not(:disabled){transform:scale(.97)}
 .rf-tool:disabled{color:var(--fg3);opacity:.7;cursor:not-allowed}
-.rf-regen{position:absolute;right:12px;bottom:54px;z-index:8;display:flex;align-items:center;gap:6px;max-width:calc(100% - 24px);padding:8px;border-radius:var(--r-m);background:color-mix(in srgb,var(--panel) 92%,transparent);-webkit-backdrop-filter:blur(28px) saturate(180%);backdrop-filter:blur(28px) saturate(180%);box-shadow:0 16px 40px rgba(0,0,0,.32),0 4px 14px rgba(0,0,0,.2);animation:rfRegenIn .16s var(--e-std)}
-@keyframes rfRegenIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.rf-regen-input{flex:1 1 auto;min-width:160px;height:32px;padding:0 10px;border-radius:8px;background:rgba(var(--ink),.08);color:var(--fg);font-size:12.5px;border:0;outline:none}
-.rf-regen-input::placeholder{color:var(--fg3)}
-.rf-regen .rf-btn{height:32px;flex:0 0 auto;padding:0 10px}
-.rf-regen .rf-primary{height:32px;flex:0 0 auto;min-width:56px;padding:0 12px;font-size:12.5px} 
 .rf-right-head{flex:0 0 auto;padding:12px 14px 2px;font-size:12px;color:var(--fg3);display:flex;align-items:center;gap:6px;min-width:0}
 .rf-right-head b{font-size:13px;color:var(--fg);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .rf-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;padding:0 4px 8px 8px;scrollbar-width:thin;scrollbar-color:rgba(var(--ink),.18) transparent}
@@ -875,25 +866,18 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
         <div class="rf-topact">
           <button class="rf-iconbtn" id="rf-undo" data-icon="arrowLeft" title="撤销 ⌘Z" aria-label="撤销" data-testid="sl-rf-undo"></button>
           <button class="rf-iconbtn" id="rf-redo" data-icon="arrowLeft" title="重做 ⇧⌘Z" aria-label="重做" data-testid="sl-rf-redo"></button>
-          <button class="rf-iconbtn" id="rf-close" data-icon="x" title="关闭" aria-label="关闭" data-testid="sl-rf-close"></button>
         </div>
       </div>
       <div class="rf-stage" id="rf-stage"></div>
       <div class="rf-bottom">
         <button class="rf-zoom" id="rf-zoom" title="点击适应窗口" data-testid="sl-rf-zoom">适应 100%</button>
         <div class="rf-tools" id="rf-tools">
-          <button class="rf-tool" data-rf-tool="edit" title="需要后端单层编辑接口（暂未接入）"><span data-icon="wand2"></span><span>修改</span></button>
-          <button class="rf-tool" data-rf-tool="inpaint" title="需要后端单层局部重绘接口（暂未接入）"><span data-icon="mask"></span><span>局部重绘</span></button>
-          <button class="rf-tool" data-rf-tool="outpaint" title="需要后端扩图接口（暂未接入）"><span data-icon="frame"></span><span>扩图</span></button>
-          <button class="rf-tool" data-rf-tool="cutout" title="需要后端单层抠图接口（暂未接入）"><span data-icon="wand"></span><span>抠图</span></button>
-          <button class="rf-tool" data-rf-tool="crop" title="需要后端单层裁剪接口（暂未接入）"><span data-icon="crop"></span><span>裁剪</span></button>
-          <button class="rf-tool" data-rf-tool="regen" title="展开提示词，逐层重生成（接口暂未接入）" data-testid="sl-rf-regen"><span data-icon="refresh"></span><span>重新生成这一层</span></button>
+          <button class="rf-tool" data-rf-tool="modify" title="在画布上无损改这一层"><span data-icon="wand2"></span><span>修改</span></button>
+          <button class="rf-tool" data-rf-tool="inpaint" title="在画布上对这一层局部重绘"><span data-icon="mask"></span><span>局部重绘</span></button>
+          <button class="rf-tool" data-rf-tool="outpaint" title="在画布上给这一层扩图"><span data-icon="frame"></span><span>扩图</span></button>
+          <button class="rf-tool" data-rf-tool="crop" title="在画布上裁剪这一层"><span data-icon="crop"></span><span>裁剪</span></button>
+          <button class="rf-tool" data-rf-tool="cutout" title="在画布上给这一层重新抠图"><span data-icon="scissors"></span><span>抠图</span></button>
         </div>
-      </div>
-      <div class="rf-regen" id="rf-regen" hidden>
-        <input class="rf-regen-input" id="rf-regen-prompt" placeholder="描述这一层要怎么重新生成" spellcheck="false" data-testid="sl-rf-regen-prompt">
-        <button class="rf-btn rf-regen-cancel" id="rf-regen-cancel">取消</button>
-        <button class="rf-primary rf-regen-go" id="rf-regen-go" data-testid="sl-rf-regen-go">生成</button>
       </div>
     </section>
 
@@ -936,8 +920,8 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
 
           <div class="rf-sec" id="rf-image-sec">
             <div class="rf-sec-title">图片</div>
-            <button class="rf-btn" id="rf-replace" title="需要后端替换素材接口（暂未接入）" data-testid="sl-rf-replace">替换图片</button>
-            <button class="rf-btn" id="rf-cutout" title="需要后端单层抠图接口（暂未接入）" data-testid="sl-rf-cutout">重新抠图</button>
+            <button class="rf-btn" id="rf-replace" title="在画布上替换这一层的图">替换图片</button>
+            <button class="rf-btn" id="rf-cutout" title="在画布上给这一层重新抠图">重新抠图</button>
           </div>
         </div>
       </div>
@@ -1074,6 +1058,7 @@ var ICON_PATHS = {
   brush:'<path d="M4 20s.7-3.5 2.8-4.4c1.3-.6 2.3.4 1.7 1.7C7.5 19.3 4 20 4 20Z"/><path d="m9.4 15.1 7.3-9.4a2.1 2.1 0 0 1 3.1 2.8l-7.9 8.4"/>',
   rotate:'<path d="M20.4 12a8.4 8.4 0 1 1-2.6-6.1"/><path d="M21 4.2v5h-5"/>',
   mask:'<rect x="3.6" y="4.6" width="16.8" height="14.8" rx="3.2"/><path d="M8.2 14.6 14 8.8l2.2 2.2-5.8 5.8H8.2v-2.2Z"/>',
+  scissors:'<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
   sun:'<circle cx="12" cy="12" r="3.9"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>',
   palette:'<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.9-1 1.4-2.1-.4-1 .3-2 1.4-2H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"/><circle cx="8.2" cy="10.2" r=".95" fill="currentColor" stroke="none"/><circle cx="12" cy="7.9" r=".95" fill="currentColor" stroke="none"/><circle cx="15.8" cy="10.2" r=".95" fill="currentColor" stroke="none"/>',
   more:'<circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
@@ -1313,7 +1298,6 @@ function checkHealth(){
     state.backend.version=j.version||'';
     state.backend.checkedAt=Date.now();
     setStatus('online','已连接（'+state.backend.engine+'）');
-    var eb=$('#engine-badge'); if(eb) eb.textContent=state.backend.engine;
     var ap=$('#api-state');
     if(ap) ap.textContent='已连接 · '+state.backend.engine+' · v'+(state.backend.version||'-')+' · '+(Date.now()-t0)+'ms · tesseract:'+(j.tesseract?'是':'否');
     return true;
@@ -1621,7 +1605,7 @@ var RESULT_NODE_HTML=
 +   '<div class="layers-head"><div class="layers-title">图层 <span id="layer-count">0</span></div>'
 +     '<button class="bar-btn" id="panel-download-all" data-testid="sl-download-all" title="下载全部"><span data-icon="download"></span><span>下载全部</span></button></div>'
 +   '<div class="layers-body scroll" id="layer-list" data-testid="sl-layer-list"></div>'
-+   '<div class="layers-foot"><label class="switch"><input type="checkbox" id="show-orig"><span>显示原图背景</span></label><span class="badge" id="engine-badge">local</span></div>'
++   '<div class="layers-foot"><label class="switch"><input type="checkbox" id="show-orig"><span>显示原图背景</span></label></div>'
 + '</aside>';
 
 function ensureResultNode(){
@@ -1897,8 +1881,17 @@ function normalizeLayer(l,i,board){
     bbox: bbox,
     png: embedAbsUrl(l.png||null), thumb: embedAbsUrl(l.thumb||l.png||null),
     visible: l.visible!==false,
-    draw: l.draw||null
+    draw: l.draw||null,
+    adjust: layerAdjust({ adjust:l.adjust, style:st })
   };
+  if(type!=='text'){
+    /* 图片层也保留 style / 不透明度 / 旋转：右侧读数按这些真实字段显示，保存时随 style 一起带走 */
+    out.style=st;
+    var op=parseFloat(String(l.opacity));
+    if(l.opacity!=null && isFinite(op)) out.opacity=clamp(op,0,1);
+    var rot=parseFloat(String(l.rot));
+    if(l.rot!=null && isFinite(rot)) out.rot=clamp(Math.round(rot),-180,180);
+  }
   if(type==='text'){
     out.text=(l.text==null || l.text==='')? (l.name||'文字') : String(l.text);
     out.style={
@@ -1934,7 +1927,6 @@ function enterResult(mode,payload,remote){
   state.selectedId=null;
   state.showOrig=false;
   var so=$('#show-orig'); if(so) so.checked=state.showOrig;
-  var eb=$('#engine-badge'); if(eb) eb.textContent=state.engine;
   var rt=$('#rb-title'); if(rt) rt.textContent='AI 拆分完成';
   var rs=$('#rb-sub'); if(rs) rs.textContent='· '+state.layers.length+' 图层';
   queueResultBarPosition();
@@ -2991,8 +2983,6 @@ document.addEventListener('keydown',function(e){
     if(nudgeSelectedLayer(arrow[e.key][0]*step, arrow[e.key][1]*step)){ e.preventDefault(); return; }
   }
   if(e.key==='Escape'){
-    var rgRow=$('#rf-regen');
-    if(rgRow && !rgRow.hidden){ toggleRegenRow(false); e.preventDefault(); return; }
     var iv=$('#img-viewer');
     if(iv && iv.classList.contains('open')){ closeImageViewer(); e.preventDefault(); return; }
     if(state.selecting){ cancelSelection(); e.preventDefault(); return; }
@@ -3001,6 +2991,8 @@ document.addEventListener('keydown',function(e){
     if(state.menuOpen){ closeMenu(); e.preventDefault(); return; }
     if(state.selectedId){ deselectText(); e.preventDefault(); return; }
     if($('#api-pop').classList.contains('open')){ $('#api-pop').classList.remove('open'); return; }
+    /* 焦点在 iframe 里时父窗口收不到 Esc：没有别的可关的东西就请宿主关掉浮层（唯一关闭按钮在宿主标题栏） */
+    if(EMBED){ embedPost('close'); e.preventDefault(); return; }
   }
   if(e.key===' ' && e.target && e.target.isContentEditable){ e.stopPropagation(); }
   if((e.metaKey||e.ctrlKey)&&e.key==='Enter'&&state.customOpen){ e.preventDefault(); submitCustom(); }
@@ -4525,6 +4517,25 @@ function redoLayer(){
   updateHistoryButtons();
 }
 
+/* 调色读数：先读当前内存里的 adjust，再回落到层 style（宿主带过来的 / 上次保存留下的）。
+   两类键都认：b/c/s 与 brightness/contrast/saturation；默认 0 时就是 0。 */
+function layerAdjust(l){
+  var a=(l && l.adjust)||{};
+  var st=(l && l.style)||{};
+  function num(v){
+    if(v==null || v==='') return null;
+    var n=parseFloat(String(v));
+    return isFinite(n)? n : null;
+  }
+  function pick(k, name){
+    var v=num(a[k]); if(v!=null) return v;
+    v=num(st[name]); if(v!=null) return v;
+    v=num(st[k]); if(v!=null) return v;
+    return 0;
+  }
+  function val(v){ return clamp(Math.round(isFinite(v)? v : 0),-100,100); }
+  return { b:val(pick('b','brightness')), c:val(pick('c','contrast')), s:val(pick('s','saturation')) };
+}
 function layerOpacity(l){
   if(!l) return 1;
   if(l.type==='text') return l.style && l.style.opacity!=null? clamp(+l.style.opacity,0,1) : 1;
@@ -4549,11 +4560,10 @@ function layerScalePct(l){
   return Math.round(tf.w/Math.max(1,bb.w)*100);
 }
 function adjustFilter(l){
-  if(!l || !l.adjust) return '';
-  var a=l.adjust;
-  var b=+a.b||0, c=+a.c||0, s=+a.s||0;
-  if(!b && !c && !s) return '';
-  return 'brightness('+round(1+b/100,3)+') contrast('+round(1+c/100,3)+') saturate('+round(1+s/100,3)+')';
+  if(!l) return '';
+  var a=layerAdjust(l);
+  if(!a.b && !a.c && !a.s) return '';
+  return 'brightness('+round(1+a.b/100,3)+') contrast('+round(1+a.c/100,3)+') saturate('+round(1+a.s/100,3)+')';
 }
 function applyLayerVisual(l){
   if(!l) return;
@@ -4614,6 +4624,8 @@ function setLayerAdjust(l,key,v){
   if(!l) return;
   if(!l.adjust) l.adjust={ b:0, c:0, s:0 };
   l.adjust[key]=clamp(Math.round(v),-100,100);
+  if(!l.style) l.style={};
+  l.style[key==='b'?'brightness':key==='c'?'contrast':'saturation']=l.adjust[key];
   applyLayerVisual(l);
 }
 function selectedLayer(){ return getLayer(state.selectedId); }
@@ -4722,13 +4734,13 @@ function renderProps(){
   var rot=Math.round(+l.rot||0);
   var rotEl=$('#rf-rot'); if(rotEl) rotEl.value=String(rot);
   setPropVal('rf-rot-val',rot+'°');
-  var a=l.adjust||{};
-  var bEl=$('#rf-bright'); if(bEl) bEl.value=String(+a.b||0);
-  setPropVal('rf-bright-val',String(Math.round(+a.b||0)));
-  var cEl=$('#rf-contrast'); if(cEl) cEl.value=String(+a.c||0);
-  setPropVal('rf-contrast-val',String(Math.round(+a.c||0)));
-  var sEl=$('#rf-sat'); if(sEl) sEl.value=String(+a.s||0);
-  setPropVal('rf-sat-val',String(Math.round(+a.s||0)));
+  var a=layerAdjust(l);
+  var bEl=$('#rf-bright'); if(bEl) bEl.value=String(a.b);
+  setPropVal('rf-bright-val',String(a.b));
+  var cEl=$('#rf-contrast'); if(cEl) cEl.value=String(a.c);
+  setPropVal('rf-contrast-val',String(a.c));
+  var sEl=$('#rf-sat'); if(sEl) sEl.value=String(a.s);
+  setPropVal('rf-sat-val',String(a.s));
 }
 function bindRange(id,valId,fmt,apply){
   var el=document.getElementById(id);
@@ -4788,15 +4800,12 @@ function startLayerRotate(e){
   window.addEventListener('pointerup',up);
   window.addEventListener('pointercancel',up);
 }
-function toggleRegenRow(force){
-  var row=$('#rf-regen');
-  if(!row) return;
-  var show=(force==null)? row.hidden : !!force;
-  row.hidden=!show;
-  if(show){
-    var inp=$('#rf-regen-prompt');
-    if(inp) setTimeout(function(){ try{ inp.focus(); }catch(e){} },30);
-  }
+/* 单层工具 / 替换图片：把动作和层 id 交给宿主，由宿主在画布上对该层节点执行现有能力 */
+function sendLayerOp(op,label){
+  if(!EMBED){ toast('「'+label+'」要在画布的「精修图层」里用','',2000); return; }
+  var l=selectedLayer();
+  if(!l){ toast('先在画布或左栏选中一个图层，再用「'+label+'」','warn',2200); return; }
+  embedPost('layer-op',{ op:op, layerId:l.id });
 }
 function bindRefineUI(){
   if(propsBound) return;
@@ -4811,7 +4820,6 @@ function bindRefineUI(){
   on('rf-add-text','click',function(){ addTextLayer(); });
   on('rf-undo','click',undoLayer);
   on('rf-redo','click',redoLayer);
-  on('rf-close','click',function(){ embedPost('close'); closeResult(); });
   on('rf-zoom','click',function(){ fitResultView(); });
   on('rf-save','click',function(){ saveAsImageNode(); });
   on('rf-composite','click',function(){
@@ -4823,28 +4831,15 @@ function bindRefineUI(){
     exportPsd();
   });
 
-  var TOOL_NAME={ edit:'修改', inpaint:'局部重绘', outpaint:'扩图', cutout:'抠图', crop:'裁剪' };
+  var TOOL_NAME={ modify:'修改', inpaint:'局部重绘', outpaint:'扩图', crop:'裁剪', cutout:'抠图' };
   $$('#rf-tools .rf-tool').forEach(function(btn){
     btn.addEventListener('click',function(){
       var k=btn.dataset.rfTool;
-      if(k==='regen'){ toggleRegenRow(); return; }
-      if(!state.selectedId){ toast('先在画布或左栏选中一个图层，再用「'+(TOOL_NAME[k]||'该工具')+'」','warn',2200); return; }
-      toast('「'+(TOOL_NAME[k]||'该工具')+'」不在本次原型范围（需要后端单层编辑接口）','',2400);
+      sendLayerOp(k,TOOL_NAME[k]||'该工具');
     });
   });
-  on('rf-regen-cancel','click',function(){ toggleRegenRow(false); });
-  on('rf-regen-go','click',function(){
-    var inp=$('#rf-regen-prompt');
-    var text=inp? String(inp.value||'').trim() : '';
-    if(!text){ toast('先写一句提示词，再点生成','warn',2000); return; }
-    toast('「重新生成这一层」不在本次原型范围（需要后端单层生成接口），未发送任何请求','',2800);
-  });
-  on('rf-replace','click',function(){
-    toast('「替换图片」不在本次原型范围（需要后端替换素材接口），不会改写画布文档','',2600);
-  });
-  on('rf-cutout','click',function(){
-    toast('「重新抠图」不在本次原型范围（需要后端单层抠图接口）','',2600);
-  });
+  on('rf-replace','click',function(){ sendLayerOp('replace','替换图片'); });
+  on('rf-cutout','click',function(){ sendLayerOp('cutout','重新抠图'); });
 
   on('rf-text-content','focus',function(){
     exitTextEdit();
@@ -5096,7 +5091,6 @@ function adoptRefineLayers(d){
   state.selectedId=null;
   state.showOrig=false;
   var so=$('#show-orig'); if(so) so.checked=false;
-  var eb=$('#engine-badge'); if(eb) eb.textContent=state.engine;
   var rt=$('#rb-title'); if(rt) rt.textContent='图层精修';
   var rs=$('#rb-sub'); if(rs) rs.textContent='· '+state.layers.length+' 图层';
   hideResultLoading();
@@ -5119,7 +5113,6 @@ function embedApplyInit(d){
   state.backend.state='online';
   state.backend.engine=d.engine||'beat';
   setStatus('online','已连接');
-  var eb=$('#engine-badge'); if(eb) eb.textContent=state.backend.engine;
   if(d.image){
     setNodeImage(d.image, d.width||0, d.height||0);
     if(d.width&&d.height) state.board={w:d.width,h:d.height};
