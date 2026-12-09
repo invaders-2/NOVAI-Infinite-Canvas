@@ -19,7 +19,7 @@ import { excludeSelfRefsFlag, filterSelfRefs } from "./agent/selfRefs";
 import { autoSelfUrl, materialUrlOf, mentionedIds, plainPrompt, remapMention, replaceSourceInput, resolveMentions, selfSourceOf, sourceIdOf, sourceInputsOf, unmentionedInputs, type SentRef } from "./mentions";
 import { autoVideoMode, clamp, cloneParams, draftActive, draftRes, expandGroupInputs, formatSizeNotice, genOf, inputsOf, isGenKind, mjVideoSpec, outOf, outputsOf, refsIn, textOf, uid, videoModeForCounts, videoModeMissingInput, VMODES, withGen, type GenKind, type GenOutput, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./model";
 import type { CanvasStore } from "./store";
-import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, takeLayerWriteback } from "./layerGroup";
+import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, splitPlaceholderOf, takeLayerWriteback } from "./layerGroup";
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 
 /* ---------- 请求组装 ---------- */
@@ -649,12 +649,20 @@ export function regenAsNew(store: CanvasStore, n: CanvasNode, size?: { w: number
   return store.node(c.id)!;
 }
 
+/** 拆分停止：上游已经出的图仍按实际扣费，只有积分模式才需要说这一句 */
+function splitStopToast(node?: CanvasNode): string {
+  if (!node || !splitPlaceholderOf(node)) return "";
+  const account = getCloudAccount();
+  return account.loggedIn && account.mode === "credits" ? "已停止；上游已经出的图仍按实际扣费" : "";
+}
+
 export function stopNode(store: CanvasStore, id: string) {
   if (!store.state.runtime[id]) return;
+  const node = store.node(id);
   // 用户明确停止 = 任务不要了：后端任务一起取消（离开画布 / 切画布不走这里，任务留着回来续跑）
   store.stopRun(id);
   store.patchGen(id, { taskId: undefined });
-  store.toast("已停止生成");
+  store.toast(splitStopToast(node) || "已停止生成");
 }
 
 /* ---------- 离开画布后回来续跑 ---------- */

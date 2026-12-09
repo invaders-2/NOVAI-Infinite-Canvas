@@ -19151,7 +19151,7 @@ const SMART_TOOL_CROP_ITEMS = [
     {key:'mask', icon:'brush', label:'重绘', tip:'涂抹要改的区域，再写要求重新生成'},
     {key:'erase', icon:'eraser', label:'擦除', tip:'涂抹要擦掉的物体，自动移除并补全背景'},
     {key:'matting', icon:'scissors', label:'抠图', tip:'一键抠出主体', children:[
-        {key:'matting-hq', icon:'wand-sparkles', label:'高质量抠图', tip:'高质量抠图（本地AI，首次需下载349MB模型）'}
+        {key:'matting-hq', icon:'wand-sparkles', label:'高质量抠图', tip:'高质量抠图：盘上有模型走本地，没装自动改云端抠图'}
     ]}
 ];
 /* 宫格切分：4/9/16/25 四档直接切好落新节点，自定义开面板填行列；宫格拼接仍需多图上下文，走图片编辑器 */
@@ -23656,189 +23656,14 @@ async function mattingForSmartNode(node, index){
 /* 抠图 / 高清模型弹窗共用的按钮样式：胶囊、无描边 */
 const MATTING_MODEL_BTN_PRIMARY = 'height:32px;padding:0 16px;border:0;border-radius:99px;background:var(--text);color:var(--panel);font-size:12.5px;font-weight:500;cursor:pointer';
 const MATTING_MODEL_BTN_GHOST = 'height:32px;padding:0 16px;border:0;border-radius:99px;background:var(--soft);color:var(--text);font-size:12.5px;cursor:pointer';
-/* 抠图模型下载弹窗：磨砂玻璃、无描边（样式只注入一次） */
-function ensureMattingModelStyle(){
-    if(document.getElementById('mattingModelStyle')) return;
-    const st = document.createElement('style');
-    st.id = 'mattingModelStyle';
-    st.textContent = `
-.mm-overlay{position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.28);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center}
-.mm-panel{width:360px;padding:20px 22px 18px;border:0;border-radius:18px;background:color-mix(in srgb,var(--panel) 92%,transparent);-webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);box-shadow:0 30px 70px rgba(0,0,0,.28),0 8px 24px rgba(0,0,0,.14);color:var(--text);font-size:12.5px}
-.mm-title{font-size:14px;font-weight:500;margin-bottom:8px}
-.mm-text{color:var(--muted);line-height:1.7}
-.mm-bar{height:6px;border-radius:99px;background:var(--soft);overflow:hidden;margin:14px 0 8px}
-.mm-bar i{display:block;height:100%;border-radius:99px;background:var(--text);transition:width .4s ease}
-.mm-bar.busy i{width:100% !important;opacity:.35;animation:mmPulse 1.2s ease-in-out infinite}
-@keyframes mmPulse{50%{opacity:.7}}
-.mm-meta{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-variant-numeric:tabular-nums}
-.mm-hint{margin-top:8px;color:var(--muted);line-height:1.6}
-.mm-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
-.mm-btn{height:32px;padding:0 16px;border:0;border-radius:99px;background:var(--soft);color:var(--text);font-size:12.5px;cursor:pointer}
-.mm-btn.pri{background:var(--text);color:var(--panel);font-weight:500}
-`;
-    document.head.appendChild(st);
-}
-let mattingModelDialog = null;
-let mattingModelPollSeq = 0;
-async function fetchMattingModelStatus(){
-    const resp = await fetch('/api/matting/model/status');
-    const data = await resp.json().catch(() => ({}));
-    if(!resp.ok) throw new Error(data.detail || '模型状态查询失败');
-    return data;
-}
+// ===== 高质量抠图（盘上有模型走本地推理，没有就转云端；已不再提供按需下载） =====
 async function hqMattingForSmartNode(node, index){
     const item = imageForDisplay(node?.images?.[index]);
     if(!item?.url){
         toast('没有可抠图的图片');
         return;
     }
-    let status;
-    try{
-        status = await fetchMattingModelStatus();
-    }catch(err){
-        toast('模型状态查询失败：' + (err?.message || err));
-        return;
-    }
-    if(status.downloaded){
-        runLocalMatting(node, index);
-        return;
-    }
-    openMattingModelDialog();
-    if(status.downloading){
-        renderMattingModelProgress(status);
-        pollMattingModelDownload(node, index);
-    } else {
-        renderMattingModelConfirm(node, index, status);
-    }
-}
-function openMattingModelDialog(){
-    closeMattingModelDialog();
-    ensureMattingModelStyle();
-    const overlay = document.createElement('div');
-    overlay.className = 'mm-overlay';
-    overlay.innerHTML = `<div class="mm-panel" data-matting-model-panel role="dialog" aria-label="抠图模型"></div>`;
-    overlay.addEventListener('mousedown', e => {
-        if(e.target === overlay && overlay.dataset.state !== 'downloading') closeMattingModelDialog();
-    });
-    document.body.appendChild(overlay);
-    mattingModelDialog = overlay;
-}
-function closeMattingModelDialog(){
-    mattingModelPollSeq++;
-    mattingModelDialog?.remove();
-    mattingModelDialog = null;
-}
-function renderMattingModelConfirm(node, index, status){
-    const panel = mattingModelDialog?.querySelector('[data-matting-model-panel]');
-    if(!panel) return;
-    mattingModelDialog.dataset.state = 'confirm';
-    const sizeMb = Math.round(Number(status?.model_size_mb) || 349);
-    const partMb = Number(status?.downloaded_mb) || 0;
-    const resume = partMb > 1 && partMb < sizeMb;
-    panel.innerHTML = `
-        <div class="mm-title">高质量抠图</div>
-        <div class="mm-text">需要下载本地 AI 模型（${sizeMb}MB，仅首次），下载后离线免费使用，发丝、半透明边缘更干净。${resume ? `<br>上次已下载 ${Math.round(partMb)}MB，会接着下。` : ''}</div>
-        <div class="mm-acts">
-            <button type="button" class="mm-btn" data-matting-model-cancel>取消</button>
-            <button type="button" class="mm-btn pri" data-matting-model-start>${resume ? '继续下载并抠图' : '下载并抠图'}</button>
-        </div>`;
-    panel.querySelector('[data-matting-model-cancel]').onclick = () => closeMattingModelDialog();
-    panel.querySelector('[data-matting-model-start]').onclick = () => startMattingModelDownload(node, index);
-}
-function fmtMattingEta(sec){
-    sec = Math.max(0, Math.round(Number(sec) || 0));
-    if(!sec) return '';
-    if(sec < 60) return `剩余约 ${sec} 秒`;
-    return `剩余约 ${Math.ceil(sec / 60)} 分钟`;
-}
-function renderMattingModelProgress(status){
-    const panel = mattingModelDialog?.querySelector('[data-matting-model-panel]');
-    if(!panel) return;
-    mattingModelDialog.dataset.state = 'downloading';
-    const st = typeof status === 'object' && status ? status : {progress: status};
-    const pct = Math.max(0, Math.min(100, Math.round(Number(st.progress) || 0)));
-    const got = Number(st.downloaded_mb) || 0, total = Number(st.total_mb) || Number(st.model_size_mb) || 349;
-    const speed = Number(st.speed_mbps) || 0;
-    const verifying = !!st.verifying;
-    const right = verifying ? '正在校验文件…' : [speed ? `${speed.toFixed(1)} MB/s` : '', fmtMattingEta(st.eta_seconds)].filter(Boolean).join(' · ');
-    const hint = st.retrying && st.hint ? `${st.hint}（第 ${st.attempt} 次尝试）` : '';
-    panel.innerHTML = `
-        <div class="mm-title">${verifying ? '下载完成，正在校验' : '正在下载抠图模型'}</div>
-        <div class="mm-bar${verifying ? ' busy' : ''}"><i style="width:${pct}%"></i></div>
-        <div class="mm-meta"><span>${verifying ? '' : `${Math.round(got)} / ${Math.round(total)} MB`}</span><span>${right || `${pct}%`}</span></div>
-        ${hint ? `<div class="mm-hint">${escapeHtml(hint)}</div>` : ''}
-        <div class="mm-acts"><button type="button" class="mm-btn" data-matting-model-stop>${verifying ? '后台继续' : '取消下载'}</button></div>`;
-    panel.querySelector('[data-matting-model-stop]').onclick = async () => {
-        if(!verifying){ try{ await fetch('/api/matting/model/cancel', {method: 'POST'}); }catch(e){} toast('已取消，下次会接着下'); }
-        closeMattingModelDialog();
-    };
-}
-function renderMattingModelError(node, index, message){
-    const panel = mattingModelDialog?.querySelector('[data-matting-model-panel]');
-    if(!panel) return;
-    mattingModelDialog.dataset.state = 'error';
-    panel.innerHTML = `
-        <div class="mm-title">模型下载没有完成</div>
-        <div class="mm-text">${escapeHtml(message || '未知错误')}</div>
-        <div class="mm-acts">
-            <button type="button" class="mm-btn" data-matting-model-cancel>关闭</button>
-            <button type="button" class="mm-btn" data-matting-model-online>先用在线抠图</button>
-            <button type="button" class="mm-btn pri" data-matting-model-retry>重试</button>
-        </div>`;
-    panel.querySelector('[data-matting-model-cancel]').onclick = () => closeMattingModelDialog();
-    panel.querySelector('[data-matting-model-online]').onclick = () => { closeMattingModelDialog(); mattingForSmartNode(node, index); };
-    panel.querySelector('[data-matting-model-retry]').onclick = () => startMattingModelDownload(node, index);
-}
-async function startMattingModelDownload(node, index){
-    renderMattingModelProgress({progress: 0});
-    try{
-        const resp = await fetch('/api/matting/model/download', {method: 'POST'});
-        const data = await resp.json().catch(() => ({}));
-        if(!resp.ok || data.ok === false){
-            renderMattingModelError(node, index, data.detail || '模型下载启动失败');
-            return;
-        }
-        if(data.downloaded){
-            finishMattingModelDownload(node, index);
-            return;
-        }
-    }catch(err){
-        renderMattingModelError(node, index, err?.message || String(err));
-        return;
-    }
-    pollMattingModelDownload(node, index);
-}
-async function pollMattingModelDownload(node, index){
-    const seq = ++mattingModelPollSeq;
-    let fails = 0;
-    while(mattingModelDialog && seq === mattingModelPollSeq){
-        await new Promise(resolve => setTimeout(resolve, 800));
-        if(!mattingModelDialog || seq !== mattingModelPollSeq) return;
-        let status;
-        try{
-            status = await fetchMattingModelStatus();
-            fails = 0;
-        }catch(err){
-            if(++fails < 5) continue;      // 偶发查询失败不打断下载
-            renderMattingModelError(node, index, err?.message || String(err));
-            return;
-        }
-        if(status.downloaded){
-            finishMattingModelDownload(node, index);
-            return;
-        }
-        if(!status.downloading){
-            if(status.cancelled){ closeMattingModelDialog(); return; }
-            renderMattingModelError(node, index, status.error || '下载中断，请重试（已下载部分会保留）');
-            return;
-        }
-        renderMattingModelProgress(status);
-    }
-}
-function finishMattingModelDownload(node, index){
-    closeMattingModelDialog();
-    toast('模型已就绪，开始高质量抠图');
-    runLocalMatting(node, index);
+    await runLocalMatting(node, index);
 }
 async function runLocalMatting(node, index){
     const item = imageForDisplay(node?.images?.[index]);
@@ -23855,11 +23680,8 @@ async function runLocalMatting(node, index){
         });
         const data = await resp.json().catch(() => ({}));
         if(!resp.ok){
-            if(resp.status === 400 && String(data.detail || '').includes('未下载')){
-                hqMattingForSmartNode(node, index);
-                return;
-            }
-            showLocalMattingFallback(node, index, data.detail || '抠图失败');
+            toast(resp.status === 400 ? '本地抠图模型未安装，改用云端抠图' : (data.detail || '本地抠图失败，改用云端抠图'));
+            await mattingForSmartNode(node, index);
             return;
         }
         pushUndo();
@@ -23873,26 +23695,9 @@ async function runLocalMatting(node, index){
         scheduleSave();
         toast('高质量抠图完成，透明底已落画布');
     }catch(err){
-        showLocalMattingFallback(node, index, err?.message || String(err));
+        toast('本地抠图失败，改用云端抠图');
+        await mattingForSmartNode(node, index);
     }
-}
-function showLocalMattingFallback(node, index, message){
-    openMattingModelDialog();
-    const panel = mattingModelDialog?.querySelector('[data-matting-model-panel]');
-    if(!panel) return;
-    mattingModelDialog.dataset.state = 'fallback';
-    panel.innerHTML = `
-        <div class="mm-title">本地抠图没有成功</div>
-        <div class="mm-text">${escapeHtml(message)}</div>
-        <div class="mm-acts">
-            <button type="button" class="mm-btn" data-matting-model-cancel>取消</button>
-            <button type="button" class="mm-btn pri" data-matting-model-online>使用在线抠图</button>
-        </div>`;
-    panel.querySelector('[data-matting-model-cancel]').onclick = () => closeMattingModelDialog();
-    panel.querySelector('[data-matting-model-online]').onclick = () => {
-        closeMattingModelDialog();
-        mattingForSmartNode(node, index);
-    };
 }
 // ===== HD 高清放大（本地 Real-ESRGAN，2K/4K；未安装时引导下载） =====
 const HD_UPSCALE_TARGETS = [

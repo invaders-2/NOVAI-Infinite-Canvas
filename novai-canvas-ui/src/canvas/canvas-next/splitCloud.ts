@@ -11,6 +11,7 @@
  * 报价缓存 5 分钟（查不到只缓存 20 秒，引擎上线后不用等）；缓存变更会通知订阅者重渲染。
  */
 import { useEffect, useSyncExternalStore } from "react";
+import { getCloudAccount } from "./cloudState";
 import type { CanvasNode } from "../react-canvas/reactCanvasStore";
 import { isAssetRef } from "../canvasAssetRefs";
 import { genOf, outOf, withGen } from "./model";
@@ -27,7 +28,10 @@ export type SplitQuote = {
   ok?: boolean;
   available?: boolean;
   mode?: "credits" | "own_key";
+  /** 典型「约 N 积分」：网关按 5 张输出估 */
   credits?: number | null;
+  /** 「需余额 ≥ M 积分」：网关 begin 实际预留的冻结额 */
+  reserve?: number | null;
   resolution?: string;
   layers_cap?: number;
   reason?: string;
@@ -127,10 +131,28 @@ export function useSplitQuote(req: SplitQuoteRequest | null): SplitQuote | null 
 }
 
 /* ---------- 价格 / 可用性文案 ---------- */
-export function splitAvailable(quote?: SplitQuote | null): boolean { return !quote || quote.available !== false; }
+/** 积分模式余额低于 begin 的预留额时返回这个门槛，够用 / 不适用都返回 0 */
+function splitReserveShort(quote?: SplitQuote | null): number {
+  if (!quote || quote.mode !== "credits") return 0;
+  const reserve = Math.round(Number(quote.reserve));
+  if (!Number.isFinite(reserve) || reserve <= 0) return 0;
+  const account = getCloudAccount();
+  if (!account.loaded || !account.loggedIn || account.mode !== "credits") return 0;
+  const balance = Number(account.balance);
+  if (!Number.isFinite(balance)) return 0;
+  return balance + 1e-6 < reserve ? reserve : 0;
+}
 
-/** 置灰时悬停要说的原因：后端 reason 优先，没有就用固定文案 */
+/** 拿不到报价 = 可用（积分未知也照常能点）；余额不够预留则置灰 */
+export function splitAvailable(quote?: SplitQuote | null): boolean {
+  if (quote && quote.available === false) return false;
+  return splitReserveShort(quote) <= 0;
+}
+
+/** 置灰时悬停要说的原因：余额不够预留优先，其次后端 reason，最后固定文案 */
 export function splitReason(quote?: SplitQuote | null): string {
+  const reserve = splitReserveShort(quote);
+  if (reserve > 0) return `余额需 ≥ ${reserve} 积分`;
   if (splitAvailable(quote)) return "";
   return String(quote?.reason || "").trim() || SPLIT_NEED_CREDITS;
 }

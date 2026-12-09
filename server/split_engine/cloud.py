@@ -8,6 +8,8 @@ from __future__ import annotations
 - POST {gateway}/v1/chat/completions（识别）与 /v1/images/edits（云端补全）都带
   X-NOVAI-Split-Bundle: <bundle_id>，model 必须用 begin 返回的；
 - POST {gateway}/v1/split/finish  {bundle_id}，幂等，成功失败都要调。
+- GET  {gateway}/v1/split/quote?resolution=1K|2K&width=&height=&text=
+  → {credits_typical, credits_reserve}，只读、不建单，和 begin 同一套算法求值。
 
 错误口径：begin 402 → 积分不足（不发起任何一步）；begin 404 → 老网关没有拆解接口，
 退回逐步普通调用（不带头）；其余错误带中文原因抛给上层，由 pipeline 写进 warnings。
@@ -236,23 +238,25 @@ def quote_split(
     resolution: str,
     layers_cap: int,
 ) -> Optional[Dict[str, Any]]:
-    """问网关这次拆分要多少积分；老网关没有这个接口（404）→ None，调用方按公式估算。"""
+    """问网关这次拆分要多少积分（只读）。
+
+    返回 {"credits": 典型「约 N 积分」, "reserve": 「需余额 ≥ M 积分」}；
+    老网关没有这个接口（404）→ None，调用方只显示「拆分」，不自己估数。
+    """
     base = _gateway()
     token = _token()
     if not base or not token:
         return None
-    body = {
+    params = {
         "width": int(width),
         "height": int(height),
-        "text": bool(text),
-        "model": str(model or "")[:80],
+        "text": "1" if text else "0",
         "resolution": str(resolution or "")[:8],
-        "layers_cap": int(layers_cap or 0),
         "engine": "cloud-layers",
     }
     try:
-        response = requests.post(join_url(base, QUOTE_PATH), headers=_auth_headers(token),
-                                 json=body, timeout=BEGIN_TIMEOUT)
+        response = requests.get(join_url(base, QUOTE_PATH), headers=_auth_headers(token),
+                                params=params, timeout=BEGIN_TIMEOUT)
     except requests.RequestException:
         return None
     if response.status_code >= 400:
@@ -261,10 +265,17 @@ def quote_split(
     if not payload:
         return None
     result: Dict[str, Any] = {}
-    for key in ("credits", "reserve", "estimate", "price", "unit_price"):
+    for key, source in (("credits", "credits_typical"), ("reserve", "credits_reserve")):
+        value = payload.get(source)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[key] = int(round(float(value)))
+    # 还没升到新版报价接口的老网关只回 credits / reserve，照读不报错
+    for key in ("credits", "reserve"):
+        if key in result:
+            continue
         value = payload.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            result[key] = value
+            result[key] = int(round(float(value)))
     return result or None
 
 

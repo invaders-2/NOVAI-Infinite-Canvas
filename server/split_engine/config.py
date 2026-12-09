@@ -97,7 +97,6 @@ DEFAULT_POLL_INTERVAL = 4.0
 DEFAULT_POLL_TIMEOUT = 600.0
 DEFAULT_DETACH_GRACE = 15.0
 DEFAULT_SMALL_LAYER_RATIO = 0.003
-DEFAULT_CREDITS = {"1K": 25, "2K": 36}
 DEFAULT_FILL_RATIO = 0.15
 
 
@@ -168,11 +167,6 @@ def small_layer_ratio() -> float:
     except (TypeError, ValueError):
         return DEFAULT_SMALL_LAYER_RATIO
     return value if 0.0 <= value <= 0.2 else DEFAULT_SMALL_LAYER_RATIO
-
-
-def split_credits(resolution: str) -> int:
-    """网关没给报价时的本地估算（1 积分 = $0.01；实测 2K 6 张 $0.26–0.30）。"""
-    return int(DEFAULT_CREDITS.get(str(resolution or "").upper(), DEFAULT_CREDITS["2K"]))
 
 
 def cloud_fill_ratio() -> float:

@@ -771,7 +771,7 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
   <header class="topbar">
     <div class="brand"><b>BEAT</b><span class="sep">·</span><span>智能画布</span></div>
     <div class="topbar-right">
-      <button class="status" id="status-btn" data-testid="sl-status" title="后端连接设置">
+      <button class="status" id="status-btn" data-testid="sl-status" title="云端拆分状态">
         <span class="dot checking" id="status-dot"></span><span id="status-text">检测中</span>
       </button>
       <button class="ghost-btn" id="upload-btn" data-testid="sl-upload"><span data-icon="upload"></span><span>上传图片</span></button>
@@ -849,10 +849,10 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
 
 <!-- ================= api settings ================= -->
 <div class="popover" id="api-pop" data-testid="sl-api-popover">
-  <div class="pop-title">后端连接</div>
-  <div class="pop-desc">拆分由本地后端提供。默认 <b>http://127.0.0.1:8788</b>；未连接时无法拆分。</div>
+  <div class="pop-title">云端连接</div>
+  <div class="pop-desc">拆分在 NOVAI 云端完成：登录账号按积分计费，或在设置里配置 APIMart Key；默认用当前 NOVAI 服务（同源）。</div>
   <div class="pop-row">
-    <label class="field"><input id="api-base" data-testid="sl-api-base" spellcheck="false" placeholder="http://127.0.0.1:8788"></label>
+    <label class="field"><input id="api-base" data-testid="sl-api-base" spellcheck="false" placeholder="留空即同源（默认）"></label>
   </div>
   <div class="pop-row">
     <button class="pop-btn primary" id="api-test" data-testid="sl-api-test">测试连接</button>
@@ -1244,11 +1244,17 @@ function toast(msg,kind,ms){
    6. 后端联调
    ============================================================ */
 function defaultBase(){
-  if(location.protocol==='file:') return 'http://127.0.0.1:8788';
-  if(location.pathname.indexOf('/demo')===0) return location.origin;
-  return 'http://127.0.0.1:8788';
+  /* 拆分在云端：页面由 NOVAI 后端提供时同源；单独用浏览器打开本地文件时没有可连的服务 */
+  if(location.protocol==='file:') return '';
+  return location.origin;
 }
-state.backend.base=(function(){ try{ return localStorage.getItem('sl-api-base')||defaultBase(); }catch(e){ return defaultBase(); } })();
+state.backend.base=(function(){
+  var saved='';
+  try{ saved=localStorage.getItem('sl-api-base')||''; }catch(e){ saved=''; }
+  /* 旧版本存过 127.0.0.1:8788（已下线的本地拆分后端），云端拆分一律忽略 */
+  if(/127\.0\.0\.1:8788|localhost:8788/.test(saved)) saved='';
+  return saved||defaultBase();
+})();
 state.backend.splitPath='/api/split';
 var EMBED=/[?&]embed=1/.test(location.search);
 if(EMBED) document.documentElement.classList.add('embed');
@@ -1382,13 +1388,13 @@ function checkHealth(){
     state.backend.checkedAt=Date.now();
     setStatus('online','已连接（'+state.backend.engine+'）');
     var ap=$('#api-state');
-    if(ap) ap.textContent='已连接 · '+state.backend.engine+' · v'+(state.backend.version||'-')+' · '+(Date.now()-t0)+'ms · tesseract:'+(j.tesseract?'是':'否');
+    if(ap) ap.textContent='已连接 · 云端 · v'+(state.backend.version||'-')+' · '+(Date.now()-t0)+'ms';
     return true;
   }).catch(function(){
     state.backend.state='offline';
     state.backend.checkedAt=Date.now();
     setStatus('offline','未连接');
-    $('#api-state').textContent='未连接 · 自动拆分需要先启动本地拆分后端';
+    $('#api-state').textContent='未连接 · 自动拆分需要登录 NOVAI 账号，或配置可用的 APIMart Key';
     return false;
   });
 }
@@ -5109,7 +5115,7 @@ function wireEvents(){
     if(!v){ toast('请填写 API Base','err'); return; }
     state.backend.base=v.replace(/\/+$/,'');
     try{ localStorage.setItem('sl-api-base',state.backend.base); }catch(e){}
-    checkHealth().then(function(ok){ toast(ok?'后端已连接':'连接失败，自动拆分需要先启动本地拆分后端',ok?'':'warn'); });
+    checkHealth().then(function(ok){ toast(ok?'云端已连接':'连接失败，自动拆分需要登录 NOVAI 账号，或配置可用的 APIMart Key',ok?'':'warn'); });
   });
   $('#api-save').addEventListener('click',function(){
     var v=($('#api-base').value||'').trim();

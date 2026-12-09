@@ -47,7 +47,7 @@ const alphaFn = lg.slice(lg.indexOf('export async function applyLayerAlphaToResu
 assert(alphaFn.includes('destination-in'), 'keep 路径仍是旧 alpha 裁回原 bbox');
 assert(alphaFn.includes('canvas.width = Math.max(1, lm.bbox.w)'), 'keep 路径画布尺寸 = 原 bbox（行为不变）');
 
-assert(eng.includes('import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, takeLayerWriteback } from "./layerGroup";'), 'engine 引入两条写回 + takeLayerWriteback');
+assert(eng.includes('import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, splitPlaceholderOf, takeLayerWriteback } from "./layerGroup";'), 'engine 引入两条写回 + takeLayerWriteback + splitPlaceholderOf');
 assert(eng.includes('const writeback = takeLayerWriteback(id);'), 'engine 按写回标记分派');
 assert(/if \(writeback === "reshape"\) void applyLayerReshapeResult\(store, id, \{ w: Number\(applied\?\.w\) \|\| 0, h: Number\(applied\?\.h\) \|\| 0 \}/.test(eng), 'reshape 用这次写回量到的真实像素');
 assert((eng.match(/applyLayerAlphaToResult\(store, id\)/g) || []).length === 1 && /else void applyLayerAlphaToResult\(store, id\);/.test(eng), 'applyLayerAlphaToResult 只在 keep / 没标记的分支里调');

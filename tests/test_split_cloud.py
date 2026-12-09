@@ -21,6 +21,7 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -84,6 +85,7 @@ class _FakeApiMart:
         self.ocr_items = []
         self.begin_credits = None
         self.quote_credits = None
+        self.quote_reserve = None
         self.begin_status = 200
         self.cost = 0.26
         self.tasks = {}
@@ -114,6 +116,18 @@ class _FakeApiMart:
                     task_id = path[len("/v1/tasks/"):]
                     status, payload = upstream.poll_task(task_id)
                     return self._json(status, payload)
+                if path == "/v1/split/quote":
+                    query = {key: values[-1] for key, values
+                             in urllib.parse.parse_qs(self.path.split("?", 1)[1]).items()} \
+                        if "?" in self.path else {}
+                    with upstream.lock:
+                        upstream.quote_calls.append(query)
+                    if upstream.quote_credits is None:
+                        return self._json(404, {"error": {"message": "no quote route"}})
+                    payload = {"credits_typical": upstream.quote_credits}
+                    if upstream.quote_reserve is not None:
+                        payload["credits_reserve"] = upstream.quote_reserve
+                    return self._json(200, payload)
                 return self._json(404, {"error": {"message": "no route"}})
 
             def do_POST(self):
@@ -144,12 +158,6 @@ class _FakeApiMart:
                     with upstream.lock:
                         upstream.finish_calls.append(body)
                     return self._json(200, {"ok": True, "finished": True})
-                if path == "/v1/split/quote":
-                    with upstream.lock:
-                        upstream.quote_calls.append(body)
-                    if upstream.quote_credits is None:
-                        return self._json(404, {"error": {"message": "no quote route"}})
-                    return self._json(200, {"credits": upstream.quote_credits})
                 if path == "/v1/images/generations":
                     status, payload = upstream.submit_task(body)
                     return self._json(status, payload)
@@ -620,11 +628,14 @@ def test_quote_own_key_available_with_apimart_and_model(monkeypatch, api_client)
 
 def test_quote_and_split_price_in_credits_mode(credits, api_client):
     credits.quote_credits = 42
+    credits.quote_reserve = 58
     credits.begin_credits = 36
     quote = api_client.get("/api/canvas/split/quote", params={"mode": "auto", "text": "1"}).json()
     assert quote["available"] is True and quote["mode"] == "credits"
-    assert quote["credits"] == 42
+    assert quote["credits"] == 42, "显示的是网关按 5 张估的典型值"
+    assert quote["reserve"] == 58, "置灰门槛用网关 begin 实际预备的预留额"
     assert credits.quote_calls and credits.quote_calls[-1]["engine"] == "cloud-layers"
+    assert credits.quote_calls[-1]["text"] == "1"
 
     response = api_client.post("/api/canvas/split", json={"image": _data_url(), "mode": "auto"})
     assert response.status_code == 200, response.text
@@ -689,10 +700,12 @@ def test_credits_402_blocks_split_with_readable_reason(credits, api_client):
     assert not credits.submitted, "积分不足时不能提交任何生图任务"
 
 
-def test_quote_falls_back_to_formula_when_gateway_has_no_quote(credits, api_client):
-    credits.quote_credits = None  # 老网关 404
+def test_quote_without_gateway_number_reports_no_number(credits, api_client):
+    """网关没有报价接口（404）：照旧显示可用，但不报具体数字（前端只显示「拆分」）。"""
+    credits.quote_credits = None
     body = api_client.get("/api/canvas/split/quote", params={"mode": "auto"}).json()
-    assert body["credits"] == config.split_credits(body["resolution"]), body
+    assert body["available"] is True and body["mode"] == "credits"
+    assert body["credits"] is None and body["reserve"] is None, body
 
 
 def _data_url(width=W, height=H):

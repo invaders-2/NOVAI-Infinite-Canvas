@@ -694,9 +694,21 @@ async def split_cancel(payload: SplitCancelRequest, request: Request):
 
 # ───────────────────────── 报价 ─────────────────────────
 def _quote_credits(quote: Optional[Dict[str, Any]]) -> Optional[int]:
+    """典型「约 N 积分」：网关按 5 张输出估；老网关只回 credits 时也照读。"""
     if not isinstance(quote, dict):
         return None
-    for key in ("credits", "reserve", "estimate", "price"):
+    for key in ("credits", "credits_typical"):
+        value = quote.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(round(float(value)))
+    return None
+
+
+def _quote_reserve(quote: Optional[Dict[str, Any]]) -> Optional[int]:
+    """「需余额 ≥ M 积分」：网关 begin 实际冻结的预留额，余额不足就置灰。"""
+    if not isinstance(quote, dict):
+        return None
+    for key in ("reserve", "credits_reserve"):
         value = quote.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return int(round(float(value)))
@@ -712,7 +724,7 @@ def split_quote(
     text: str = "",
     selection: str = "",
 ):
-    """报价：参数与 /split 一致；拿不到网关报价时按公式估算（1 积分 = $0.01）。"""
+    """报价：参数与 /split 一致；积分模式的数字只来自网关 /v1/split/quote，拿不到就不报数。"""
     try:
         modules = _modules()
     except Exception as exc:  # noqa: BLE001
@@ -742,19 +754,24 @@ def split_quote(
     }
     if modules["cloud"].credits_ready():
         quote = modules["cloud"].quote_split(width or 1024, height or 1024, want_text, model, resolution, layers_cap)
-        credits = _quote_credits(quote)
-        if credits is None:
-            credits = config.split_credits(resolution)
-        body.update({"available": True, "mode": "credits", "credits": credits, "reason": ""})
+        body.update({
+            "available": True,
+            "mode": "credits",
+            "credits": _quote_credits(quote),
+            "reserve": _quote_reserve(quote),
+            "reason": "",
+        })
         return body
     own = modules["providers"].find_own_key(model)
     if own.get("available"):
-        body.update({"available": True, "mode": "own_key", "credits": None, "reason": ""})
+        body.update({"available": True, "mode": "own_key", "credits": None, "reserve": None,
+                     "reason": ""})
         return body
     body.update({
         "available": False,
         "mode": "own_key",
         "credits": None,
+        "reserve": None,
         "reason": str(own.get("reason") or "拆分图层需要积分模式，或能调用 %s 的 APIMart Key" % model),
     })
     return body
