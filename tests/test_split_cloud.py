@@ -690,6 +690,17 @@ def test_quote_own_key_available_with_apimart_and_model(monkeypatch, api_client)
     assert body["model"] == config.split_image_model()
 
 
+def test_text_erase_region_covers_glyph_fragments_outside_alpha():
+    """换像素的范围要按文字层 bbox（外扩 8px）算：字形碎片常常不在 alpha 里，只按 alpha 会漏白边。"""
+    from server.split_engine.layer_types import Layer
+
+    title = Layer(name="title", kind="text", role="text", bbox=(100, 100, 200, 50),
+                  image=Image.new("RGBA", (200, 50), (255, 255, 255, 255)), text="山野入冬", id="title")
+    region = pipeline_cloud.bbox_mask(title, 1080, 1440, pad=pipeline_cloud.TEXT_ERASE_PAD)
+    assert region[95, 95] and region[155, 305], "bbox 外扩 8px 后要把碎片一起罩住"
+    assert not region[50, 50], "范围外不能乱换像素"
+
+
 def test_text_erase_targets_flag_layers_with_baked_text(monkeypatch):
     """文字层压在人物层上 → 这个人物层要送去擦字；没有重叠 / 开关关掉都不处理。"""
     from server.split_engine.layer_types import Layer

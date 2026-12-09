@@ -876,6 +876,7 @@ def _ocr_with_retry(candidates: List[Layer], ctx: Context) -> Optional[Dict[int,
 TEXT_ERASE_ENV = "SPLIT_TEXT_ERASE"
 TEXT_ERASE_MIN_OVERLAP = 200          # 与文字层重叠少于这么多像素就不处理
 TEXT_ERASE_MARGIN = 24                # 送给模型的区域往外扩一点，补全更有上下文
+TEXT_ERASE_PAD = 8                    # 文字层 bbox 外扩：兜住漏在 alpha 外的字形碎片
 TEXT_ERASE_PROMPT = (
     "Remove all overlaid typography from this image and reconstruct what it covered "
     "(clothing, skin, product or background behind it). Keep the subject, pose, colors, "
@@ -899,6 +900,17 @@ def canvas_mask(layer: Layer, width: int, height: int) -> np.ndarray:
     ww = min(int(w), alpha.shape[1], width - x0)
     if hh > 0 and ww > 0:
         mask[y0:y0 + hh, x0:x0 + ww] |= alpha[:hh, :ww]
+    return mask
+
+
+def bbox_mask(layer: Layer, width: int, height: int, pad: int = 0) -> np.ndarray:
+    """层的 bbox 摊成画布矩形（外扩 pad）。文字层用它兜住没被 alpha 覆盖到的字形碎片。"""
+    mask = np.zeros((height, width), dtype=bool)
+    x, y, w, h = layer.bbox
+    x0 = max(0, int(x) - pad); y0 = max(0, int(y) - pad)
+    x1 = min(width, int(x) + int(w) + pad); y1 = min(height, int(y) + int(h) + pad)
+    if x1 > x0 and y1 > y0:
+        mask[y0:y1, x0:x1] = True
     return mask
 
 
@@ -989,9 +1001,11 @@ def erase_baked_text(ctx: Context, layers: List[Layer]) -> None:
     if not targets:
         return
     texts = [layer for layer in layers if layer.kind == "text" and str(layer.text or "").strip()]
+    # 换像素的范围用「文字层 bbox」而不是只靠 alpha：字形碎片常常没被文字层的 alpha 全包住，
+    # 只按 alpha 换会留下几笔白边（实测大标题就漏了三处）。
     text_mask = np.zeros((height, width), dtype=bool)
     for layer in texts:
-        text_mask |= canvas_mask(layer, width, height)
+        text_mask |= bbox_mask(layer, width, height, pad=TEXT_ERASE_PAD)
     erased = 0
     cost = 0.0
     for layer in targets:
