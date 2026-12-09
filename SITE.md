@@ -1,8 +1,8 @@
 # NOVAI 官网维护说明（SITE.md）
 
-最后更新：2026-12-08
+最后更新：2026-12-09
 基线提交：310f9de4（gh-pages / site/novai-club-1204）
-对应客户端版本：2.0.28（novai-client/VERSION、novai-client/desktop/package.json:3）
+对应客户端版本：2.0.29（novai-client/VERSION、novai-client/desktop/package.json:3）
 docs.html：2026-12-08 全面改版到 v2.0.28（见第 8 节）；release.json：同日刷新到 v2.0.28
 
 本页遵守一条原则：**原官网的素材、文案、数字、版式全部保持基线原样**。只改下载区、页脚年份和假 SDK 那段示例内容。其他任何"看起来可以优化"的地方都没有动。
@@ -253,3 +253,48 @@ index.html、posters/、templates/、website/ 均未改动。
 
 1. `docs-screenshots/2.0.28/fig-01-download.png` 是 2.0.28 定稿实拍图，图内官网下载按钮上的版本徽标拍到时显示 v2.0.26（截图早于 GitHub Release v2.0.28 发布，页面读的是旧 release.json）。按指令原样使用，未做任何像素修改；线上 release.json 刷新后该处会显示 v2.0.28。
 2. 本次只改静态站点，未 push、未合并 gh-pages / main、未部署；合并与发布需 Boss 点头。
+
+---
+
+## 9. 2026-12-09：下载区与帮助文档更新到 v2.0.29
+
+### 9.1 改了 docs.html 哪些位置
+
+| 位置 | 改动 |
+| --- | --- |
+| 第 6 行 `<title>`、第 7 行 meta description | v2.0.28 → v2.0.29 |
+| 侧栏 `.side-ver` | 「v2.0.29 · 无限画布 AI 创作平台」 |
+| 面包屑 | 「帮助文档 **v2.0.29**」 |
+| 顶栏主按钮 | 「下载 v2.0.29」 |
+| 导读 eyebrow / 最新版链接 | 「图文教程 · v2.0.29」「v2.0.29 下载」 |
+| 第 1 节导语 | 「所有步骤都以 **v2.0.29** 为准」 |
+| 安装包表格三行 | 文件名与直达链接换 2.0.29 真名：dmg / exe / AppImage + deb；Linux 行「全部版本」仍指 releases/latest，不带版本号无需改 |
+| 1.1 / 1.2 两个大按钮 | 链接与按钮文案都换 2.0.29 真名 |
+| 下载区 fig-01 的 `data-cap` / `alt` / `figcaption` | 「给出 / 显示 / 匹配 v2.0.29」；图片路径仍是 `docs-screenshots/2.0.28/fig-01-download.png`，未动 |
+| 更新日志 lead | 「当前版本 **v2.0.29**。下面收录 v2.0.29 至 v2.0.23 的完整记录」 |
+| 更新日志 | v2.0.28 区块前插入 v2.0.29 区块（3 条：优化「优化提示词」免白名单看图 / 新增原生另存为与流式打包 / 修复网盘素材先落本地），`<time datetime="2026-12-08">` 带「最新」；同时删掉 v2.0.28 区块上的「最新」，全文只留一个 |
+
+未动：`docs-screenshots/2.0.28/` 的图片路径（正文共 15 处引用，fig-03 复用 2 次）；v2.0.28 及更早的更新日志历史条目原文保留。index.html 未改（下载区运行时读 release.json）。
+
+### 9.2 release.json 补 v2.0.29 快照
+
+- 首条新增 v2.0.29，原样搬线上 https://www.novai.club/release.json 的首条：`published_at` 2026-12-08T08:24:56Z，11 个资产，字段仍按第 4 节裁剪（`tag_name` / `published_at` / `assets[].name` / `assets[].browser_download_url`）。
+- 原有 10 条（v2.0.28 … v2.0.17）一条未删，现共 11 条。
+- 线上 release.json 由部署脚本按 GitHub API 刷新，仓库这份仍是兜底快照。
+
+### 9.3 构建产物文件名（v2.0.29）
+
+下载前缀：`https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v2.0.29/`
+
+- macOS：`NOVAI-2.0.29-arm64.dmg`
+- Windows：`NOVAI-Electron-Setup-2.0.29.exe`
+- Linux：`NOVAI-2.0.29.AppImage` / `novai-desktop_2.0.29_amd64.deb`
+- 自动更新：`NOVAI-2.0.29-arm64-mac.zip`（另有 blockmap 与 latest*.yml）
+
+### 9.4 截图仍是 2.0.28 版本拍的
+
+`docs-screenshots/2.0.28/` 的 14 张图未重拍，继续沿用 2.0.28 定稿实拍图：v2.0.29 只改下载、提示词看图与网盘素材落盘逻辑，界面与 2.0.28 一致，图内信息仍然成立。图片路径一个字没改。
+
+### 9.5 发布
+
+本次改动已本地提交，push 到 gh-pages 后自动部署（本次未 push、未部署、未切分支）。
