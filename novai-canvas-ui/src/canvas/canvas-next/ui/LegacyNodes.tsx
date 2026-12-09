@@ -127,14 +127,15 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
   };
   return <FloatMenu ref={barRef} show={visible} data={{ "data-gt-tools": node.id }}>
     {layerGroup ? <>
-      {/* 图层组这四颗是文字按钮（图标 + 文字并排、标签常显，data-fm-text 由 canvas-next.css 点亮）；「更多」保持折叠的图标按钮 */}
-      <FloatMenuButton icon="edit" label="精修" title="以精修模式打开编辑器，把组里现有图层原样带进去" data={{ "data-gt": "refine", "data-fm-text": "1" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
+      {/* 和图片/视频节点的工具条同一套：图标按钮 + 悬停标题（不再常显文字标签，整条不会比节点宽一倍）；
+          「重新拆分」保留价格文案，和图片节点上的「拆分图层」一致 */}
+      <FloatMenuButton icon="edit" title="精修：以精修模式打开编辑器，把组里现有图层原样带进去" data={{ "data-gt": "refine" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
       <FloatMenuButton icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "重新拆分") : splitReason(splitQuote)} disabled={!splitOK}
-        data={{ "data-gt": "layersplit", "data-fm-text": "1", "data-price": splitPriceLabel(splitQuote) }} onClick={(e) => { stop(e); if (splitOK) void resplitLayerGroup(store, node.id); }} />
-      <FloatMenuButton icon="image" label="合成" title="按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite", "data-fm-text": "1" }} onClick={(e) => { stop(e); void composeLayerNode(store, node.id); }} />
-      <FloatMenuButton icon="download" label="导出 PSD" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd", "data-fm-text": "1" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
-      <FloatMenuButton icon="x" label="解散" title="每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve", "data-fm-text": "1" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />
-      <FloatMenuButton icon="more" label="更多" title="图层列表（显隐 / 层序）/ 导出 PNG / ZIP / 取消分组" data={{ "data-gt": "more" }} onClick={openMore} />
+        data={{ "data-gt": "layersplit", "data-price": splitPriceLabel(splitQuote) }} onClick={(e) => { stop(e); if (splitOK) void resplitLayerGroup(store, node.id); }} />
+      <FloatMenuButton icon="image" title="合成：按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite" }} onClick={(e) => { stop(e); void composeLayerNode(store, node.id); }} />
+      <FloatMenuButton icon="download" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
+      <FloatMenuButton icon="x" title="解散：每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />
+      <FloatMenuButton icon="more" title="图层列表（显隐 / 层序）/ 导出 PNG / ZIP / 取消分组" data={{ "data-gt": "more" }} onClick={openMore} />
     </> : b ? <>
       <span className="cn-fm-count tnum" data-gt="prog">运行中 {b.done + b.failed}/{b.total}</span>
       <FloatMenuButton icon="x" label="停止" title={b.stopped ? "正在停止" : "停止这次一键运行"} disabled={b.stopped} data={{ "data-gt": "stop" }} onClick={(e) => { stop(e); stopGroup(store, node.id); }} />

@@ -29,7 +29,6 @@ import { ComboMenu } from "../combo";
 // 扩图框 / 笔刷圆圈的样式：独立小块，写进 canvas-next.css 会和另一路（textdoc 段）冲突。
 // 在这里 import 一次即可 —— registry 随画布常驻，笔刷圆圈不用等扩图框打开才加载样式。
 import "./editors.css";
-import { openSplitEditor } from "./SplitEditor";
 
 /** 画笔大小范围（px）：圆圈直径 = 实际笔迹直径 = 这个值 */
 const BRUSH_MIN = 4; const BRUSH_MAX = 120;
@@ -656,7 +655,7 @@ export function openEditor(ctl: Ctl, kind: string, id: string, anchor?: Element)
 }
 
 /* ---------- 「更多」菜单里的子浮层（旋转 / 快速切分 / 增强共用） ---------- */
-type FlyKey = "rotate" | "split" | "enhance" | "layersplit";
+type FlyKey = "rotate" | "split" | "enhance";
 
 /**
  * 子浮层的开合与定位（旋转 / 快速切分 / 增强共用，避免两份 measure）：
@@ -760,13 +759,6 @@ function MoreMenu({ ctl, id, n, close }: { ctl: Ctl; id: string; n: CanvasNode; 
       <Icon name="grid" size="s" />快速切分
       <Icon name="right" size="s" className="chev" />
     </div>
-    <div className={"mi layersplit-menu" + (fly.key === "layersplit" ? " on" : "")} role="button" tabIndex={0} data-k="layersplit-menu" aria-expanded={fly.key === "layersplit"}
-      onPointerEnter={(e) => fly.open("layersplit", e.currentTarget)} onPointerLeave={fly.hideSoon}
-      onFocus={(e) => fly.open("layersplit", e.currentTarget)} onClick={(e) => fly.open("layersplit", e.currentTarget)}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fly.open("layersplit", e.currentTarget); } }}>
-      <Icon name="layers" size="s" />拆分图层
-      <Icon name="right" size="s" className="chev" />
-    </div>
     {fly.key === "rotate" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="rotate-flyout"
       onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
       {([["ccw", "左旋 90°", "rotate-ccw"], ["cw", "右旋 90°", "rotate-cw"], ["fh", "水平翻转", "rotate-fh"], ["fv", "垂直翻转", "rotate-fv"]] as const).map(([op, label, k]) => (
@@ -776,11 +768,6 @@ function MoreMenu({ ctl, id, n, close }: { ctl: Ctl; id: string; n: CanvasNode; 
     {fly.key === "split" ? <div ref={fly.flyEl} className="split-flyout" data-k="split-grid" data-testid="split-flyout"
       onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
       <SplitGrid ctl={ctl} id={id} close={close} />
-    </div> : null}
-    {fly.key === "layersplit" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="layersplit-flyout"
-      onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
-      {/* 自动拆分已经在图片工具条第一层（GenPanel 的 data-tb="layersplit"），这里只留自定义拆分，不开第二个入口 */}
-      <button className="mi" data-split-mode="custom" title="框选区域并描述，只拆你圈出的部分" onClick={() => { close(); openSplitEditor(id, "custom"); }}>自定义拆分</button>
     </div> : null}
     {fly.key === "enhance" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="enhance-flyout"
       onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>

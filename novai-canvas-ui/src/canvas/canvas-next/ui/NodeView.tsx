@@ -182,6 +182,7 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         </span>
       </div>
       <div className={"nbody" + (g.bg ? " tinted" : "")} style={{ height: node.h, ...(g.bg ? { ["--tint" as string]: bgColor(g.bg)! } : {}) }}
+        {...(lm ? { "data-drag": "layer" } : {})}
         onPointerEnter={node.kind === "image" || node.kind === "video" ? () => setHoverNode(true) : undefined}
         onPointerLeave={node.kind === "image" || node.kind === "video" ? () => setHoverNode(false) : undefined}>
         <Body {...p} out={out} running={running} parsing={parsing} hover={hoverNode} />

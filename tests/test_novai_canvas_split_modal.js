@@ -44,12 +44,9 @@ assert(imgRow.includes('startAutoSplit(store, node.id)'), '点「拆分图层」
 assert(gen.includes('import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud"'), 'GenPanel 从 splitCloud 取报价与价格文案');
 assert(gen.includes('import { startAutoSplit } from "./editors/autoSplit"'), 'GenPanel 引入 autoSplit 模块');
 assert(!imgRow.includes('B("split"'), '「快速切分」仍不在工具条上（还在「更多」里）');
-assert(reg.includes('data-k="layersplit-menu"') && reg.includes('<Icon name="layers" size="s" />拆分图层'), '「更多」菜单里仍有「拆分图层 ▸」行');
-assert(reg.includes('data-k="layersplit-flyout"'), '拆分图层有二级浮层');
+assert(!reg.includes('layersplit'), '原图节点「更多」菜单里删掉「拆分图层 ▸」入口（入口只留工具条那颗按钮）');
+assert(!reg.includes('openSplitEditor'), '「更多」里不再挂拆分编辑器（自定义拆分也一起下线）');
 assert(!reg.includes('startAutoSplit'), '「更多」里不再有自动拆分（自动拆分只有工具条那一个入口）');
-assert(!reg.includes('data-split-mode="auto"'), '二级浮层里删掉了「自动拆分」项');
-assert(!reg.includes('openSplitEditor(id, "auto")'), '「自动拆分」不再打开拆分编辑器');
-assert(reg.includes('openSplitEditor(id, "custom")'), '「自定义拆分」保持原样：打开编辑器');
 assert(!editors.includes('AutoSplitLayer'), 'Editors 里不再挂自动拆分的进度行（运行态改用占位节点）');
 
 /* ---------- C-1 自动拆分模块：占位节点 + 生成同款运行态 + 失败原因 ---------- */
@@ -144,16 +141,15 @@ const exportFn = lg.slice(lg.indexOf('export async function exportLayerGroup'), 
 assert(!/borderRadius|border-radius|roundRect/.test(exportFn), '导出（PNG / PSD / ZIP）不引入圆角');
 assert(!/borderRadius|border-radius/.test(lg), 'layerGroup.ts 里没有任何圆角处理');
 
-/* ---------- C-2 组工具条四项文字按钮 + 更多 ---------- */
-assert(legacy.includes('data-gt": "refine"') && legacy.includes('label="精修"'), '组工具条有「精修」');
-assert(legacy.includes('data-gt": "composite"') && legacy.includes('label="合成"'), '组工具条有「合成」');
-assert(legacy.includes('data-gt": "export-psd"') && legacy.includes('label="导出 PSD"'), '组工具条有「导出 PSD」');
-assert(legacy.includes('data-gt": "dissolve"') && legacy.includes('label="解散"'), '组工具条第 4 项叫「解散」');
+/* ---------- C-2 组工具条和普通节点同一套：图标按钮 + 悬停标题 ---------- */
+assert(legacy.includes('data-gt": "refine"') && legacy.includes('title="精修'), '组工具条有「精修」');
+assert(legacy.includes('data-gt": "composite"') && legacy.includes('title="合成'), '组工具条有「合成」');
+assert(legacy.includes('data-gt": "export-psd"') && legacy.includes('title="导出 PSD'), '组工具条有「导出 PSD」');
+assert(legacy.includes('data-gt": "dissolve"') && legacy.includes('title="解散'), '组工具条第 4 项叫「解散」');
 assert(!legacy.includes('label="解散成图片"'), '旧文案「解散成图片」已改名');
 assert(legacy.includes('data-gt": "layersplit"') && legacy.includes('resplitLayerGroup(store, node.id)'), '组工具条有「拆分」（云端重拆源图、替换当前组）');
 assert(legacy.includes('label={splitPriceLabel(splitQuote)}') && legacy.includes('disabled={!splitOK}'), '组工具条的「拆分」也按报价显示价格 / 置灰');
-assert((legacy.match(/"data-fm-text": "1"/g) || []).length === 5, '五颗都是文字按钮（精修 / 拆分 / 合成 / 导出 PSD / 解散），只有「更多」是图标按钮');
-assert(canvasCss.includes('.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"] .cn-fm-label{display:inline;max-width:max-content'), '文字按钮的 label 常显（不靠悬停展开）');
+assert((legacy.match(/"data-fm-text": "1"/g) || []).length === 0, '组工具条不再常显文字标签（和图片/视频节点一样只有图标）');
 assert(legacy.includes('composeLayerNode(store, node.id)') && legacy.includes('await placeCompositeNode(store, gid)'), '合成 = 先播收拢再 placeCompositeNode');
 assert(legacy.includes('const COMPOSITE_MS = 150;'), '合成收拢 150ms');
 assert(legacy.includes('reducedMotion() ? [] : collapseLayers(store, gid)'), 'reduced-motion 下合成不收拢，直接落图');
@@ -168,7 +164,7 @@ assert(read(ui + '/NodeView.tsx').includes('layerHiddenOf(node) ? "layer-off" : 
 /* 图层面板入口别丢（挪进「更多」，功能还在） */
 assert(legacy.includes('data-gt="layers"') && legacy.includes('data-layer-eye') && legacy.includes('data-layer-up') && legacy.includes('data-layer-down'), '图层列表还能隐藏 / 调层序');
 assert(legacy.includes('function LayerGroupMore(') && legacy.includes('<LayerPanel store={store} gid={gid} close={close} />'), '图层面板挂在「更多」里，入口没丢');
-assert(legacy.includes('data-gt": "more"') && legacy.includes('label="更多"'), '组工具条有「更多」');
+assert(legacy.includes('data-gt": "more"') && legacy.includes('title="图层列表'), '组工具条有「更多」');
 assert(legacy.includes('data-gx="png"') && legacy.includes('data-gx="zip"'), 'PNG / ZIP 导出留在「更多」里');
 assert(legacy.includes('data-gt="ungroup"'), '取消分组也留在「更多」里');
 /* 单层可拖动：位置按原图坐标换算（Viewport 已有调用） */

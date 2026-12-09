@@ -44,6 +44,8 @@ MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_SENT_LONG_SIDE = 2560
 MAX_TEXTS = 12
 SUBJECT_RATIO = 0.12
+# 视觉模型一次看 3 张图最稳；8 张一起问容易返回空内容，一批失败只重试这一批
+OCR_BATCH = 3
 # 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
 TEXT_GROUP_MAX_AREA = 0.12
 TEXT_GROUP_MAX_HEIGHT = 0.5
@@ -55,7 +57,7 @@ SMALL_GROUP_MAX_HEIGHT = 0.12
 PNG_KEEP_BYTES = 8 * 1024 * 1024
 UPSTREAM_DIR = "upstream"
 SOURCE_FILE = "source.png"
-VISION_MAX_TOKENS = 1400
+VISION_MAX_TOKENS = 2000  # 网关拆解单的识别步就按 2000 预留，给满，避免长图多字被截断成空
 
 
 _RESUME_LOCK = threading.Lock()
@@ -829,18 +831,36 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     candidates = [layer for layer in layers if layer.kind == "image"][:8]
     if not candidates:
         return
-    try:
-        info = ocr_layers(
-            candidates,
-            model=ctx.vision_model,
-            bundle_id=ctx.bundle_id,
-            gateway=ctx.gateway if ctx.mode == "credits" else False,
-        )
-    except Exception as exc:  # noqa: BLE001 - OCR 失败不连坐主体层
-        logger.warning("文字识别失败：%s", exc)
-        ctx.warnings.append("文字识别没成功（%s），已只保留图片层" % str(exc)[:100])
+    # 一次塞 8 张图给视觉模型容易返回空内容（长图 + 多图时尤其明显）：
+    # 按 3 张一批问，某批失败就重试一次，别的批照常用 —— 一批坏了不该把整单文字全丢掉。
+    info: Dict[int, Dict[str, Any]] = {}
+    bad = 0
+    for start in range(0, len(candidates), OCR_BATCH):
+        batch = candidates[start:start + OCR_BATCH]
+        got = None
+        for attempt in range(2):
+            try:
+                got = ocr_layers(
+                    batch,
+                    model=ctx.vision_model,
+                    bundle_id=ctx.bundle_id,
+                    gateway=ctx.gateway if ctx.mode == "credits" else False,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001 - OCR 失败不连坐主体层
+                if attempt:
+                    logger.warning("文字识别失败（第 %d 批）：%s", start // OCR_BATCH + 1, exc)
+                    ctx.warnings.append("文字识别没成功（%s），这批只保留图片层" % str(exc)[:100])
+                else:
+                    time.sleep(0.4)
+        if got is None:
+            bad += 1
+            continue
+        for rel, item in got.items():
+            if isinstance(item, dict):
+                info[start + int(rel)] = item
+    if bad:
         failed.append("text")
-        return
     if not info:
         return
     texts = 0

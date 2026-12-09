@@ -50,7 +50,10 @@ NATIVE_PROMPT = (
     "and size on a transparent background, and (3) each text block isolated at its exact original "
     "position and size on a transparent background. Return one layer per subject, prop or text block "
     "— never split a single object or a single text block across layers — and do not add, redraw "
-    "or beauty-retouch anything that is not in the original image."
+    "or beauty-retouch anything that is not in the original image. "
+    "Text belongs only in its own text layer: if typography is printed on or crosses a subject "
+    "(clothing, a face, a product), still return all of it as a separate text layer, keep the subject "
+    "layer free of text pixels, and inpaint what the text covered."
 )
 FALLBACK_PROMPTS = {
     "background": "移除画面里的所有主体和文字，补全背景，保持画面风格、光影、透视一致，不要新增文字或物体。",
