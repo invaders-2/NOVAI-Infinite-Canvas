@@ -59,6 +59,16 @@ export function syncFrame(frame) {
     post(frame, { type: 'studio-ui-scale', mode, scale });
 }
 export function broadcast(data) { allFrames().forEach(f => post(f, data)); }
+
+// 画布 iframe 到底在不在屏幕上：外壳切页、收进列表时都要告诉它。
+// 画布里的好友轮询据此暂停（原来是常驻 iframe + document.hidden 不变，藏起来照样每 5 秒打网关）。
+export function syncFrameVisibility() {
+    allFrames().forEach(frame => {
+        const id = String(frame.id || '').replace(/^frame-/, '');
+        const visible = !!id && state.active === id && (id !== 'canvas' || state.canvasOpen);
+        post(frame, { type: 'novai:frame-visible', visible });
+    });
+}
 export function pauseScale(duration = 650) { broadcast({ type: 'studio-ui-scale-pause', duration }); }
 
 export function navigate(id, opts = {}) {

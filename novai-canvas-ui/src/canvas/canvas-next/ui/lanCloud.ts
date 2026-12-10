@@ -37,7 +37,8 @@ let session: CloudSession = EMPTY_SESSION;
 let checkedAt = 0;
 let profileCheckedAt = 0;
 let inflight: Promise<CloudSession> | null = null;
-const SESSION_TTL = 15000;
+/** 登录态：60 秒最多查一次 /api/cloud/me（原来 4 秒一次，还是每个画布各查一份） */
+const SESSION_TTL = 60000;
 /** 昵称 / 头像 / 好友码变化没那么频繁：60s 再拉一次，避免 5s 轮询每次多打两个接口 */
 const PROFILE_TTL = 60000;
 
@@ -88,7 +89,7 @@ function num(value: unknown): number { const n = Number(value); return Number.is
 export function getCloudSession(): CloudSession { return session; }
 export function isCloudChat(): boolean { return session.loggedIn; }
 
-/** 是否处于云模式：每 4 秒最多查一次 /api/cloud/me，登录/退出 5 秒内生效。 */
+/** 是否处于云模式：每 60 秒最多查一次 /api/cloud/me；登录/退出会立刻清缓存，下一轮生效。 */
 export async function refreshCloudSession(force = false): Promise<CloudSession> {
   if (!force && Date.now() - checkedAt < SESSION_TTL) return session;
   if (inflight) return inflight;

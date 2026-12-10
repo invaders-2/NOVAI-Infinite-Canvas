@@ -2,7 +2,7 @@
  * 局域网好友 / 聊天（T51）。
  * - 入口全在左侧栏 #lb 底部那颗「我」的头像上：左键进聊天，右键弹账户菜单；LanUnread / LanAvatarFace 给它补红点和局域网头像；
  * - LanChatHost：浮层本体（好友列表 / 会话 / 加好友 / 我的资料 / 画布卡片只读预览），portal 到 body。
- * 在线状态与未读每 5s 轮询，会话内容 4s 轮询；不用 WebSocket。
+ * 在线状态与未读统一走 lanPoller（30s 一轮、画布不可见暂停、多标签共用一个轮询）；会话内容 4s 轮询；不用 WebSocket。
  * 画布卡片的只读预览直接复用 T49 的 ShareView（内部是 TemplatePreview + 克隆 / 存模板）。
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -32,6 +32,7 @@ import {
   markCloudRead, refreshCloudSession, removeCloudFriend, respondCloudRequest, saveCloudProfile, sendCloudMessage,
   compressCloudImage, uploadCloudMedia,
 } from "./lanCloud";
+import { claimPresenceBeat, lanPoller, type LanPollOutcome, type LanPollSnapshot } from "./lanPoll";
 import "./lan-chat.css";
 
 type LanRequests = { incoming: LanFriendRequest[]; outgoing: LanFriendRequest[] };
@@ -128,12 +129,16 @@ async function loadMe(): Promise<void> {
   else setLan({ ready: true, error: result.error });
 }
 
+function applyFriendsPayload(data: any): void {
+  // 成功只更新列表：发送失败后紧接着也会刷新好友，不能顺手把报错清掉
+  setLan({ friends: Array.isArray(data?.friends) ? data.friends : [] });
+}
+
 async function loadFriends(quiet = true): Promise<void> {
   const session = await refreshCloudSession();
   applyCloudMode(session.loggedIn);
   const result = session.loggedIn ? await listCloudFriends() : await api("/api/lan/friends");
-  // 成功只更新列表：发送失败后紧接着也会刷新好友，不能顺手把报错清掉
-  if (result.ok) setLan({ friends: Array.isArray(result.data?.friends) ? result.data.friends : [] });
+  if (result.ok) applyFriendsPayload(result.data);
   else if (!quiet) setLan({ error: result.error });
 }
 
@@ -156,15 +161,9 @@ function isIgnoredRequest(requestId: string, now = Date.now()): boolean {
 /** 上一轮看到的状态：只有「pending → accepted/rejected」才提示，刷新页面不会把旧结果再弹一遍 */
 const lastRequestStatus = new Map<string, string>();
 
-/** 好友请求轮询：失败静默，绝不往 error 里塞（每 5s 弹一次红字比不提示更糟） */
-async function loadRequests(): Promise<void> {
-  const session = await refreshCloudSession();
-  applyCloudMode(session.loggedIn);
-  const result = session.loggedIn ? await listCloudRequests() : await api("/api/lan/friend-requests");
-  if (!result.ok) return;
-  const data = result.data || {};
-  const incoming: LanFriendRequest[] = Array.isArray(data.incoming) ? data.incoming : [];
-  const outgoing: LanFriendRequest[] = Array.isArray(data.outgoing) ? data.outgoing : [];
+function applyRequestsPayload(data: any): void {
+  const incoming: LanFriendRequest[] = Array.isArray(data?.incoming) ? data.incoming : [];
+  const outgoing: LanFriendRequest[] = Array.isArray(data?.outgoing) ? data.outgoing : [];
   setLan({ requests: { incoming, outgoing } });
   let settled = false;
   for (const request of outgoing) {
@@ -177,6 +176,41 @@ async function loadRequests(): Promise<void> {
     notify(request.status === "accepted" ? name + " 已同意你的好友请求" : name + " 拒绝了你的好友请求");
   }
   if (settled) void loadFriends(false);
+}
+
+/** 好友请求轮询：失败静默，绝不往 error 里塞（每轮弹一次红字比不提示更糟） */
+async function loadRequests(): Promise<void> {
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  const result = session.loggedIn ? await listCloudRequests() : await api("/api/lan/friend-requests");
+  if (!result.ok) return;
+  applyRequestsPayload(result.data);
+}
+
+/* LanPoller 的 fetchers：只取数据，写状态交给 apply*Payload，跨标签广播才能复用同一份结果 */
+async function pollFriends(): Promise<LanPollOutcome> {
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  const result = session.loggedIn ? await listCloudFriends() : await api("/api/lan/friends");
+  return result.ok ? { ok: true, data: result.data } : { ok: false, data: null };
+}
+
+async function pollRequests(): Promise<LanPollOutcome> {
+  const session = await refreshCloudSession();
+  applyCloudMode(session.loggedIn);
+  const result = session.loggedIn ? await listCloudRequests() : await api("/api/lan/friend-requests");
+  return result.ok ? { ok: true, data: result.data } : { ok: false, data: null };
+}
+
+function pollShared(): boolean {
+  return getCloudSession().loggedIn;
+}
+
+function applyPollSnapshot(data: LanPollSnapshot): void {
+  // 登录 / 退出后 me 会被清空：下一轮按轮询结果补拉，头像 / 昵称跟着换
+  if (!snapshot.me) void loadMe();
+  if (data.friends?.ok) applyFriendsPayload(data.friends.data);
+  if (data.requests?.ok) applyRequestsPayload(data.requests.data);
 }
 
 /** 同意 / 拒绝本机收到的好友请求；卡片和列表顶部那一行共用 */
@@ -723,29 +757,34 @@ export function LanChatHost() {
   useEffect(() => {
     if (!snap.cloud) return;
     let alive = true;
-    const beat = () => { if (alive && !document.hidden) void cloudHeartbeat(); };
+    const beat = () => {
+      if (!alive || document.hidden) return;
+      // 心跳是账号级的：多个画布标签只让一个真发，别每个实例都打一次网关
+      if (!claimPresenceBeat()) return;
+      void cloudHeartbeat();
+    };
     beat();
     const timer = setInterval(beat, 45000);
     return () => { alive = false; clearInterval(timer); };
   }, [snap.cloud]);
 
   // 我的资料：每次打开浮层同步一次（昵称/头像可能被另一台机器或另一个页面改过）
-  // 好友与好友请求同频 5s 轮询；请求失败静默（loadRequests 内部吞掉）
+  // 好友与好友申请统一交给画布共用的 lanPoller：30s 一轮、不可见暂停、重新可见立刻补一次，
+  // 多标签页只让一个主轮询打网关，失败按指数退避（封顶 5 分钟）。请求失败静默（loadRequests 内部吞掉）
   useEffect(() => {
     void loadMe();
     void loadFriends(false);
     void loadRequests();
-    // 窗口 / 画布 iframe 不可见时跳过（原来最小化了也每 5s 打两个接口），重新可见时立刻补一次
-    const poll = () => {
-      if (document.hidden) return;
-      // 登录/退出云账号后 me 会被清空：下一轮补拉，头像/昵称/好友码跟着换
-      if (!snapshot.me) void loadMe();
-      void loadFriends();
-      void loadRequests();
+    const unsubscribe = lanPoller.subscribe(applyPollSnapshot);
+    lanPoller.setFetchers({ friends: pollFriends, requests: pollRequests, shared: pollShared });
+    // IntersectionObserver 兜底：外壳没发可见状态时，至少 display:none / 滚出视口能停
+    lanPoller.observeTarget(document.getElementById("lb"));
+    lanPoller.start();
+    return () => {
+      unsubscribe();
+      lanPoller.setFetchers(null);
+      lanPoller.stop();
     };
-    const timer = setInterval(poll, 5000);
-    document.addEventListener("visibilitychange", poll);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", poll); };
   }, []);
 
   // 首页（外壳 iframe）点头像菜单里的好友时发 novai:lan-open 过来：合法 friendId 直接进那个会话，否则走默认入口

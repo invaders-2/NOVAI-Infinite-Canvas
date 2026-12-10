@@ -3302,17 +3302,19 @@ def _apimart_model_lists() -> Dict[str, Any]:
     }
 
 _CLOUD_MODELS_CACHE: Dict[str, Any] = {"token": "", "at": 0.0, "data": None, "refreshing": False}
-_CLOUD_MODELS_TTL_SECONDS = 10
+# 模型上下架按天变，不按分钟变：缓存 5 分钟，网关那边也做了 30 秒进程内缓存
+_CLOUD_MODELS_TTL_SECONDS = 300
 
 
-def _fetch_cloud_model_lists(token: str, timeout: float = 2.5) -> Optional[Dict[str, Any]]:
+def _fetch_cloud_model_lists(token: str, timeout: float = 8.0) -> Optional[Dict[str, Any]]:
     """向网关要「已上架」模型清单（管理员上架 on / canary 后才会有）。失败返回 None。"""
     base = cloud_account.gateway_base_url()
     if not base:
         return None
     try:
         response = None
-        # 某些机器的 NO_PROXY 带 [::1] 会让 httpx 解析代理失败：先按环境走，失败再直连重试一次。
+        # 某些机器的 NO_PROXY 带 [::1] 会让 httpx 解析代理失败：只有网络错误才直连重试一次；
+        # 网关已经回了 4xx/5xx 说明请求到了，再直连只是重复打一遍，也不该掩盖服务端错误。
         for trust_env in (True, False):
             try:
                 response = httpx.get(
@@ -3322,8 +3324,11 @@ def _fetch_cloud_model_lists(token: str, timeout: float = 2.5) -> Optional[Dict[
                     trust_env=trust_env,
                 )
                 break
+            except httpx.TransportError:
+                if not trust_env:
+                    return None
             except Exception:
-                continue
+                return None
         if response is None or response.status_code != 200:
             return None
         data = response.json() or {}
@@ -3359,7 +3364,7 @@ def _refresh_cloud_model_lists(token: str) -> None:
 
 
 def novai_cloud_model_lists() -> Dict[str, Any]:
-    """NOVAI 积分平台的模型清单：只取网关已上架的模型，10 秒缓存，后台刷新不阻塞请求。
+    """NOVAI 积分平台的模型清单：只取网关已上架的模型，300 秒缓存，后台刷新不阻塞请求。
 
     网关暂时取不到时退回原有口径（APIMart 清单 / 内置模型目录），不影响本地使用。
     """
