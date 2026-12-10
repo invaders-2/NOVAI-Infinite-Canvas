@@ -32,17 +32,22 @@ class FakeResponse:
 class FetchCloudModelListsTests(unittest.TestCase):
 
     def test_reads_grouped_lists_and_dedupes(self):
-        with patch.object(main.cloud_account, "gateway_base_url", return_value="https://gw.example"), \
-             patch.object(main.httpx, "get", return_value=FakeResponse()) as getter:
+        # 本机→网关走 server/cloud/client.py 的共享连接池（同步池）；这里桩在那一层
+        with patch.object(main.cloud_client, "gateway_json_sync",
+                          return_value=FakeResponse().json()) as getter:
             data = main._fetch_cloud_model_lists("token-1")
         self.assertEqual(data["image_models"], ["gpt-image-2"])
         self.assertEqual(data["chat_models"], ["gpt-5.5"])
         self.assertEqual(data["audio_models"], ["suno"])
-        self.assertEqual(getter.call_args.kwargs["headers"]["Authorization"], "Bearer token-1")
+        self.assertEqual(getter.call_args.args[:2], ("GET", "/models"))
+        self.assertEqual(getter.call_args.kwargs["token"], "token-1")
 
-    def test_network_failure_returns_none(self):
-        with patch.object(main.cloud_account, "gateway_base_url", return_value="https://gw.example"), \
-             patch.object(main.httpx, "get", side_effect=RuntimeError("boom")):
+    def test_gateway_failure_returns_none(self):
+        with patch.object(main.cloud_client, "gateway_json_sync", return_value=None):
+            self.assertIsNone(main._fetch_cloud_model_lists("token-1"))
+
+    def test_unexpected_error_returns_none(self):
+        with patch.object(main.cloud_client, "gateway_json_sync", side_effect=RuntimeError("boom")):
             self.assertIsNone(main._fetch_cloud_model_lists("token-1"))
 
 

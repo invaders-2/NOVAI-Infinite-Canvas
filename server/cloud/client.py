@@ -30,11 +30,13 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
-from typing import Any, Callable, Dict, List, Optional
+import threading
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote as url_quote, unquote, urlsplit
 
 import httpx
@@ -58,10 +60,151 @@ _TRUST_ENV = False
 _VERIFY: Any = True
 
 
+# ---------------------------------------------------------------- 共享连接池
+# 以前每个请求都新建 AsyncClient：TCP/TLS 握手、连接池一起丢，好友轮询 / 心跳 / 云画布
+# 传输都是这么打的。现在整个模块共用一个长连接客户端；代理或证书设置变了就重建。
+# http2 只在装了 h2 时打开（httpx 的 HTTP/2 只在 TLS 上生效）。
+LIMITS = httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0)
+try:
+    import h2 as _h2  # noqa: F401
+    _HTTP2_AVAILABLE = True
+except Exception:  # noqa: BLE001 - 没装 h2 就按 HTTP/1.1
+    _HTTP2_AVAILABLE = False
+
+_client_lock = threading.Lock()
+_shared_client: Optional[httpx.AsyncClient] = None
+_shared_signature: Optional[Tuple[Any, ...]] = None
+_shared_sync_client: Optional[httpx.Client] = None
+_shared_sync_signature: Optional[Tuple[Any, ...]] = None
+
+
+def _verify_key(value: Any) -> Any:
+    """证书配置参与签名：True/False/路径按值比，SSLContext 之类按对象比。"""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    return ("object", id(value))
+
+
+def _async_signature() -> Tuple[Any, ...]:
+    # 测试会用 MockTransport 替换 httpx.AsyncClient：把类本身放进签名，替换/还原都会触发重建
+    return (bool(_TRUST_ENV), _verify_key(_VERIFY), httpx.AsyncClient)
+
+
+def _sync_signature() -> Tuple[Any, ...]:
+    return (bool(_TRUST_ENV), _verify_key(_VERIFY), httpx.Client)
+
+
+def _make_async_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        http2=_HTTP2_AVAILABLE,
+        limits=LIMITS,
+        trust_env=_TRUST_ENV,
+        verify=_VERIFY,
+        timeout=REQUEST_TIMEOUT,
+    )
+
+
+def _make_sync_client() -> httpx.Client:
+    return httpx.Client(
+        http2=_HTTP2_AVAILABLE,
+        limits=LIMITS,
+        trust_env=_TRUST_ENV,
+        verify=_VERIFY,
+        timeout=REQUEST_TIMEOUT,
+    )
+
+
+async def get_client() -> httpx.AsyncClient:
+    """整个模块共用的异步长连接客户端；配置或测试替身变了就换一个新的。"""
+    global _shared_client, _shared_signature
+    signature = _async_signature()
+    with _client_lock:
+        current = _shared_client
+        if current is not None and _shared_signature == signature and not current.is_closed:
+            return current
+        _shared_client = _make_async_client()
+        _shared_signature = signature
+    if current is not None and not current.is_closed:
+        try:
+            await current.aclose()
+        except Exception:  # noqa: BLE001 - 旧客户端所在的事件循环可能已经结束
+            pass
+    return _shared_client
+
+
+def get_sync_client() -> httpx.Client:
+    """同步路径（启动/后台线程拉模型清单）用的共享连接池，配置与异步池一致。"""
+    global _shared_sync_client, _shared_sync_signature
+    signature = _sync_signature()
+    with _client_lock:
+        current = _shared_sync_client
+        if current is not None and _shared_sync_signature == signature and not current.is_closed:
+            return current
+        _shared_sync_client = _make_sync_client()
+        _shared_sync_signature = signature
+    if current is not None and not current.is_closed:
+        try:
+            current.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return _shared_sync_client
+
+
+def _reset_clients() -> None:
+    """丢掉旧连接池（不等待关闭）：下一次请求按新配置重建。"""
+    global _shared_client, _shared_signature, _shared_sync_client, _shared_sync_signature
+    with _client_lock:
+        async_client, sync_client = _shared_client, _shared_sync_client
+        _shared_client = None
+        _shared_signature = None
+        _shared_sync_client = None
+        _shared_sync_signature = None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if async_client is not None and not async_client.is_closed and loop is not None:
+        try:
+            loop.create_task(async_client.aclose())
+        except Exception:  # noqa: BLE001
+            pass
+    if sync_client is not None and not sync_client.is_closed:
+        try:
+            sync_client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def shutdown() -> None:
+    """应用关闭时收掉连接池；在服务自己的事件循环里调用。"""
+    global _shared_client, _shared_signature, _shared_sync_client, _shared_sync_signature
+    with _client_lock:
+        async_client, sync_client = _shared_client, _shared_sync_client
+        _shared_client = None
+        _shared_signature = None
+        _shared_sync_client = None
+        _shared_sync_signature = None
+    if async_client is not None and not async_client.is_closed:
+        try:
+            await async_client.aclose()
+        except Exception:  # noqa: BLE001
+            pass
+    if sync_client is not None and not sync_client.is_closed:
+        try:
+            sync_client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def configure(trust_env: bool = False, verify: Any = True) -> None:
     global _TRUST_ENV, _VERIFY
-    _TRUST_ENV = bool(trust_env)
-    _VERIFY = verify if verify is not None else True
+    new_trust = bool(trust_env)
+    new_verify = verify if verify is not None else True
+    if new_trust == _TRUST_ENV and _verify_key(new_verify) == _verify_key(_VERIFY):
+        return
+    _TRUST_ENV = new_trust
+    _VERIFY = new_verify
+    _reset_clients()
 
 MSG_NOT_CONFIGURED = "NOVAI 云服务地址尚未配置，请在 NOVAI_CLOUD_BASE_URL 里填写网关地址"
 MSG_UNREACHABLE = "连不上 NOVAI 云服务，请检查网络后重试"
@@ -180,6 +323,19 @@ def _trim(value: float) -> str:
     return text or "0"
 
 
+async def _direct_request(method: str, url: str,
+                          body: Optional[Dict[str, Any]],
+                          params: Optional[Dict[str, Any]],
+                          headers: Dict[str, str],
+                          timeout: httpx.Timeout) -> Optional[httpx.Response]:
+    """共享客户端网络失败后的直连兜底：只做一次，不读系统代理，不重试 HTTP 错误。"""
+    try:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False, verify=_VERIFY) as client:
+            return await client.request(method.upper(), url, json=body, params=params, headers=headers)
+    except httpx.HTTPError:
+        return None
+
+
 async def _request(method: str, path: str, body: Optional[Dict[str, Any]] = None,
                    params: Optional[Dict[str, Any]] = None, token: str = "",
                    timeout: Optional[httpx.Timeout] = None,
@@ -190,16 +346,61 @@ async def _request(method: str, path: str, body: Optional[Dict[str, Any]] = None
     token = str(token or "").strip()
     if token:
         headers["Authorization"] = "Bearer " + token
+    effective_timeout = timeout or REQUEST_TIMEOUT
     try:
-        async with httpx.AsyncClient(timeout=timeout or REQUEST_TIMEOUT,
-                                     trust_env=_TRUST_ENV, verify=_VERIFY) as client:
-            response = await client.request(method.upper(), url, json=body, params=params, headers=headers)
+        client = await get_client()
+        response = await client.request(method.upper(), url, json=body, params=params,
+                                        headers=headers, timeout=effective_timeout)
+    except httpx.TransportError as exc:
+        # 只有网络错误（代理坏 / 连接断）才直连兜底一次；网关回了 4xx/5xx 不重打
+        response = await _direct_request(method, url, body, params, headers, effective_timeout)
+        if response is None:
+            raise CloudError(503, "cloud_unreachable",
+                             "%s（%s）" % (MSG_UNREACHABLE, type(exc).__name__)) from exc
     except httpx.HTTPError as exc:
         raise CloudError(503, "cloud_unreachable", "%s（%s）" % (MSG_UNREACHABLE, type(exc).__name__)) from exc
     payload = _json_or_text(response)
     if response.status_code >= 400:
         raise (error_mapper or map_status)(response.status_code, payload, response.headers)
     return payload if isinstance(payload, dict) else {"data": payload}
+
+
+def _direct_sync_get(method: str, url: str, headers: Dict[str, str], timeout: float,
+                     params: Optional[Dict[str, Any]] = None) -> Optional[httpx.Response]:
+    """网络错误后的直连兜底：只做一次，不读系统代理。"""
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False, verify=_VERIFY) as client:
+            return client.request(method.upper(), url, headers=headers, params=params)
+    except httpx.HTTPError:
+        return None
+
+
+def gateway_json_sync(method: str, path: str, token: str = "", timeout: float = 8.0,
+                      prefix: str = ACCOUNT_PREFIX,
+                      params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """同步路径（启动/后台线程）的本机→网关 JSON 请求。
+
+    走共享同步连接池；只有网络错误才直连（trust_env=False）再试一次，HTTP 错误不重试。"""
+    try:
+        url = _base() + prefix + path
+    except CloudError:
+        return None
+    headers = {"Accept": "application/json"}
+    token = str(token or "").strip()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    response: Optional[httpx.Response] = None
+    try:
+        response = get_sync_client().request(method.upper(), url, headers=headers,
+                                             params=params, timeout=timeout)
+    except httpx.TransportError:
+        response = _direct_sync_get(method, url, headers, timeout, params)
+    except httpx.HTTPError:
+        return None
+    if response is None or response.status_code != 200:
+        return None
+    payload = _json_or_text(response)
+    return payload if isinstance(payload, dict) else None
 
 
 def _limit(value: Any) -> int:
@@ -457,14 +658,14 @@ async def canvas_transfer_create(token: str, file_path: str, canvas_id: str, can
         fields["meta"] = json.dumps(meta, ensure_ascii=False)
     try:
         with open(file_path, "rb") as fh:
-            async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                         verify=_VERIFY) as http:
-                response = await http.post(
-                    _transfer_url("/transfers"),
-                    data=fields,
-                    files={"file": (os.path.basename(file_path) or "canvas.zip", fh, "application/zip")},
-                    headers=_transfer_headers(token),
-                )
+            http = await get_client()
+            response = await http.post(
+                _transfer_url("/transfers"),
+                data=fields,
+                files={"file": (os.path.basename(file_path) or "canvas.zip", fh, "application/zip")},
+                headers=_transfer_headers(token),
+                timeout=TRANSFER_TIMEOUT,
+            )
     except httpx.HTTPError as exc:
         raise _unreachable(exc) from exc
     payload = _json_or_text(response)
@@ -483,15 +684,15 @@ async def canvas_transfer_download(token: str, transfer_id: str, dest_path: str)
     url = _transfer_url("/transfers/" + _transfer_id(transfer_id) + "/download")
     tmp = dest_path + ".part"
     try:
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            async with http.stream("GET", url, headers=_transfer_headers(token, "application/zip")) as response:
-                if response.status_code >= 400:
-                    await response.aread()
-                    raise transfer_error(response.status_code, _json_or_text(response), response.headers)
-                with open(tmp, "wb") as out:
-                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
-                        out.write(chunk)
+        http = await get_client()
+        async with http.stream("GET", url, headers=_transfer_headers(token, "application/zip"),
+                               timeout=TRANSFER_TIMEOUT) as response:
+            if response.status_code >= 400:
+                await response.aread()
+                raise transfer_error(response.status_code, _json_or_text(response), response.headers)
+            with open(tmp, "wb") as out:
+                async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    out.write(chunk)
         os.replace(tmp, dest_path)
     except httpx.HTTPError as exc:
         raise _unreachable(exc) from exc
@@ -646,9 +847,9 @@ async def share_put_file(token: str, url: str, headers: Any, file_path: str) -> 
     if need_auth:
         safe_headers["Authorization"] = "Bearer " + str(token or "").strip()
     try:
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            response = await http.put(target, content=_file_chunks(file_path), headers=safe_headers)
+        http = await get_client()
+        response = await http.put(target, content=_file_chunks(file_path), headers=safe_headers,
+                                  timeout=TRANSFER_TIMEOUT)
     except httpx.HTTPError as exc:
         raise CloudError(503, "share_unreachable", "连不上云端存储，请检查网络后重试") from exc
     if response.status_code < 200 or response.status_code >= 300:
@@ -667,31 +868,32 @@ async def share_download(token: str, share_token: str, dest_path: str) -> Any:
     content_type = "application/zip"
     filename = ""
     try:
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
-            response = await http.send(http.build_request("GET", url, headers=headers), stream=True)
-            hops = 0
-            try:
-                while response.is_redirect:
-                    location = response.headers.get("location")
-                    await response.aclose()
-                    if hops >= 3:
-                        raise CloudError(502, "share_bad_redirect", "云端分享跳转次数过多，请稍后重试")
-                    response = await http.send(
-                        http.build_request("GET", _safe_redirect_url(location), headers={"Accept": "*/*"}),
-                        stream=True)
-                    hops += 1
-                if response.status_code >= 400:
-                    await response.aread()
-                    raise share_error(response.status_code, _json_or_text(response), response.headers)
-                content_type = str(response.headers.get("content-type") or content_type)
-                filename = _disposition_filename(response.headers.get("content-disposition"))
-                with open(tmp, "wb") as out:
-                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
-                        out.write(chunk)
-            finally:
+        http = await get_client()
+        headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
+        response = await http.send(
+            http.build_request("GET", url, headers=headers, timeout=TRANSFER_TIMEOUT), stream=True)
+        hops = 0
+        try:
+            while response.is_redirect:
+                location = response.headers.get("location")
                 await response.aclose()
+                if hops >= 3:
+                    raise CloudError(502, "share_bad_redirect", "云端分享跳转次数过多，请稍后重试")
+                response = await http.send(
+                    http.build_request("GET", _safe_redirect_url(location), headers={"Accept": "*/*"},
+                                       timeout=TRANSFER_TIMEOUT),
+                    stream=True)
+                hops += 1
+            if response.status_code >= 400:
+                await response.aread()
+                raise share_error(response.status_code, _json_or_text(response), response.headers)
+            content_type = str(response.headers.get("content-type") or content_type)
+            filename = _disposition_filename(response.headers.get("content-disposition"))
+            with open(tmp, "wb") as out:
+                async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    out.write(chunk)
+        finally:
+            await response.aclose()
         os.replace(tmp, dest_path)
     except httpx.HTTPError as exc:
         raise _unreachable(exc) from exc
@@ -742,9 +944,9 @@ async def friends_media_put(token: str, url: str, headers: Any, file_path: str) 
     if need_auth:
         safe_headers["Authorization"] = "Bearer " + str(token or "").strip()
     try:
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            response = await http.put(target, content=_file_chunks(file_path), headers=safe_headers)
+        http = await get_client()
+        response = await http.put(target, content=_file_chunks(file_path), headers=safe_headers,
+                                  timeout=TRANSFER_TIMEOUT)
     except httpx.HTTPError as exc:
         raise CloudError(503, "friends_media_unreachable",
                          "连不上云端文件存储，请检查网络后重试（%s）" % type(exc).__name__) from exc
@@ -773,31 +975,31 @@ async def friends_media_download(token: str, media_id: str, dest_path: str) -> A
     content_type = "application/octet-stream"
     filename = ""
     try:
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            auth_headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
-            request = http.build_request("GET", url, headers=auth_headers)
-            response = await http.send(request, stream=True)
-            hops = 0
-            try:
-                while response.is_redirect:
-                    location = response.headers.get("location")
-                    await response.aclose()
-                    if hops >= 3:
-                        raise CloudError(502, "friends_bad_redirect", "云端文件跳转次数过多，请稍后重试")
-                    next_request = http.build_request("GET", _safe_redirect_url(location), headers={"Accept": "*/*"})
-                    response = await http.send(next_request, stream=True)
-                    hops += 1
-                if response.status_code >= 400:
-                    await response.aread()
-                    raise friends_error(response.status_code, _json_or_text(response), response.headers)
-                content_type = str(response.headers.get("content-type") or content_type)
-                filename = _disposition_filename(response.headers.get("content-disposition"))
-                with open(tmp, "wb") as out:
-                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
-                        out.write(chunk)
-            finally:
+        http = await get_client()
+        auth_headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
+        request = http.build_request("GET", url, headers=auth_headers, timeout=TRANSFER_TIMEOUT)
+        response = await http.send(request, stream=True)
+        hops = 0
+        try:
+            while response.is_redirect:
+                location = response.headers.get("location")
                 await response.aclose()
+                if hops >= 3:
+                    raise CloudError(502, "friends_bad_redirect", "云端文件跳转次数过多，请稍后重试")
+                next_request = http.build_request("GET", _safe_redirect_url(location),
+                                                  headers={"Accept": "*/*"}, timeout=TRANSFER_TIMEOUT)
+                response = await http.send(next_request, stream=True)
+                hops += 1
+            if response.status_code >= 400:
+                await response.aread()
+                raise friends_error(response.status_code, _json_or_text(response), response.headers)
+            content_type = str(response.headers.get("content-type") or content_type)
+            filename = _disposition_filename(response.headers.get("content-disposition"))
+            with open(tmp, "wb") as out:
+                async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    out.write(chunk)
+        finally:
+            await response.aclose()
         os.replace(tmp, dest_path)
     except httpx.HTTPError as exc:
         raise _unreachable(exc) from exc
@@ -869,15 +1071,15 @@ async def community_upload(token: str, zip_path: str, cover_path: str,
             cover_handle = open(cover_path, "rb")
             files["cover"] = (os.path.basename(cover_path), cover_handle, "image/webp")
         try:
-            async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                         verify=_VERIFY) as http:
-                response = await http.post(
-                    _base() + COMMUNITY_PREFIX + "/publish",
-                    data={"payload": json.dumps(payload or {}, ensure_ascii=False)},
-                    files=files,
-                    headers={"Accept": "application/json",
-                             "Authorization": "Bearer " + str(token or "").strip()},
-                )
+            http = await get_client()
+            response = await http.post(
+                _base() + COMMUNITY_PREFIX + "/publish",
+                data={"payload": json.dumps(payload or {}, ensure_ascii=False)},
+                files=files,
+                headers={"Accept": "application/json",
+                         "Authorization": "Bearer " + str(token or "").strip()},
+                timeout=TRANSFER_TIMEOUT,
+            )
         except httpx.HTTPError as exc:
             raise _unreachable(exc) from exc
     finally:
@@ -900,7 +1102,7 @@ def _safe_redirect_url(location: Any) -> str:
 
 
 async def _open_community_stream(http: httpx.AsyncClient, url: str, headers: Any):
-    request = http.build_request("GET", url, headers=headers or {})
+    request = http.build_request("GET", url, headers=headers or {}, timeout=TRANSFER_TIMEOUT)
     return await http.send(request, stream=True)
 
 
@@ -913,29 +1115,28 @@ async def community_download(token: str, item_id: str, dest_path: str) -> int:
     url = _base() + COMMUNITY_PREFIX + "/items/" + _community_id(item_id) + "/package"
     tmp = dest_path + ".part"
     try:
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            auth_headers = {"Accept": "application/zip",
-                            "Authorization": "Bearer " + str(token or "").strip()}
-            response = await _open_community_stream(http, url, auth_headers)
-            hops = 0
-            try:
-                while response.is_redirect:
-                    location = response.headers.get("location")
-                    await response.aclose()
-                    if hops >= 3:
-                        raise CloudError(502, "cloud_bad_redirect", "云端存储跳转次数过多，请稍后重试")
-                    response = await _open_community_stream(http, _safe_redirect_url(location),
-                                                            {"Accept": "application/zip"})
-                    hops += 1
-                if response.status_code >= 400:
-                    await response.aread()
-                    raise community_error(response.status_code, _json_or_text(response), response.headers)
-                with open(tmp, "wb") as out:
-                    async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
-                        out.write(chunk)
-            finally:
+        http = await get_client()
+        auth_headers = {"Accept": "application/zip",
+                        "Authorization": "Bearer " + str(token or "").strip()}
+        response = await _open_community_stream(http, url, auth_headers)
+        hops = 0
+        try:
+            while response.is_redirect:
+                location = response.headers.get("location")
                 await response.aclose()
+                if hops >= 3:
+                    raise CloudError(502, "cloud_bad_redirect", "云端存储跳转次数过多，请稍后重试")
+                response = await _open_community_stream(http, _safe_redirect_url(location),
+                                                        {"Accept": "application/zip"})
+                hops += 1
+            if response.status_code >= 400:
+                await response.aread()
+                raise community_error(response.status_code, _json_or_text(response), response.headers)
+            with open(tmp, "wb") as out:
+                async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    out.write(chunk)
+        finally:
+            await response.aclose()
         os.replace(tmp, dest_path)
     except httpx.HTTPError as exc:
         raise _unreachable(exc) from exc
@@ -956,16 +1157,16 @@ async def community_cover(token: str, item_id: str) -> Any:
     url = _base() + COMMUNITY_PREFIX + "/items/" + _community_id(item_id) + "/cover"
     headers = {"Accept": "image/*", "Authorization": "Bearer " + str(token or "").strip()}
     try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            response = await http.get(url, headers=headers)
-            hops = 0
-            while response.is_redirect:
-                location = response.headers.get("location")
-                if hops >= 3:
-                    raise CloudError(502, "cloud_bad_redirect", "云端存储跳转次数过多，请稍后重试")
-                response = await http.get(_safe_redirect_url(location), headers={"Accept": "image/*"})
-                hops += 1
+        http = await get_client()
+        response = await http.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
+        hops = 0
+        while response.is_redirect:
+            location = response.headers.get("location")
+            if hops >= 3:
+                raise CloudError(502, "cloud_bad_redirect", "云端存储跳转次数过多，请稍后重试")
+            response = await http.get(_safe_redirect_url(location), headers={"Accept": "image/*"},
+                                      timeout=REQUEST_TIMEOUT)
+            hops += 1
     except httpx.HTTPError as exc:
         raise _unreachable(exc) from exc
     if response.status_code >= 400:
@@ -1009,10 +1210,9 @@ async def community_put_file(url: str, headers: Any, file_path: str) -> int:
     safe_headers: Dict[str, str] = {str(key): str(value) for key, value in (headers or {}).items()}
     safe_headers["Content-Length"] = str(size)
     try:
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, trust_env=_TRUST_ENV,
-                                     verify=_VERIFY) as http:
-            response = await http.put(str(url), content=_file_chunks(file_path),
-                                      headers=safe_headers)
+        http = await get_client()
+        response = await http.put(str(url), content=_file_chunks(file_path),
+                                  headers=safe_headers, timeout=TRANSFER_TIMEOUT)
     except httpx.HTTPError as exc:
         raise CloudError(503, "community_storage_unreachable",
                          "连不上云端存储，请检查网络后重试（%s）" % type(exc).__name__) from exc
