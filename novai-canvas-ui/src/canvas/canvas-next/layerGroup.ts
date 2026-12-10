@@ -71,6 +71,8 @@ export type SplitLayer = {
   png?: string; thumb?: string; text?: string; style?: LayerStyle; visible?: boolean;
   /** 该层与文字层的重叠像素数（后端给，≥ TEXT_OVERLAP_MIN 才算压着字） */
   textOverlap?: number;
+  /** 用户在编辑器里改过字（含文字属性）：画布/再次打开时按文本渲染，不再用字形 PNG */
+  textEdited?: boolean;
 };
 export type SplitResult = {
   width?: number; height?: number; layers?: SplitLayer[]; warnings?: string[];
@@ -534,7 +536,7 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
       if (draft.meta.type === "text") {
         const text = draft.text || "";
         const current = outOf(node)?.text || "";
-        const edited = current !== text || !!layerMetaOf(prev)?.textEdited;
+        const edited = current !== text || layer.textEdited === true || !!layerMetaOf(prev)?.textEdited;
         if (current !== text) node = withGen(node, { hist: [{ text }], hi: 0, manual: true });
         node = withLayerMeta({ ...node, text }, { ...draft.meta, text, textEdited: edited, png: draft.meta.png || layerMetaOf(prev)?.png });
       } else {

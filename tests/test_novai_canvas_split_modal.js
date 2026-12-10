@@ -342,6 +342,20 @@ assert(tool.includes('var dpr = window.devicePixelRatio || 1;') && tool.includes
 assert(ed.includes('renderMultiSel();') && ed.includes('function renderMultiSel()'), '选中 / 缩放 / 重绘时同步多选选框');
 assert(tool.includes('--ed-app:#ffffff'), '浅色主题编辑器底色纯白');
 
+/* ---------- C-7 文字层：未改字显示 PNG、改字/改属性切文本、撤销回 PNG ---------- */
+assert(tool.includes("var pngMode = l.textEdited!==true && !!l.png;"), '未改字的文字层走 PNG 模式（textEdited !== true 且有 png）');
+assert(tool.includes("pi.className='lyr-png'") && tool.includes("el.classList.add('png')"), 'PNG 模式下画 <img class="lyr-png">');
+assert(tool.includes('.lyr-text.png .txt{visibility:hidden'), '.txt 只留着量几何/双击编辑，不参与绘制');
+assert(tool.includes("if(l.textEdited!==true && l.png) return { x:l.bbox.x, y:l.bbox.y"), 'PNG 模式选框 = 该层 bbox（与图片层同一套 100% 像素）');
+assert(tool.includes("if(l.textEdited!==true && l.png){ applyTextBox(l); return; }"), 'PNG 模式不按文字墨迹重排（bbox 1:1）');
+assert(ed.includes('function edTextPngMode') && ed.includes('function edSwitchTextRender'), '编辑器提供 PNG/文本模式判定与切换');
+assert((ed.match(/edSwitchTextRender\(l/g) || []).length >= 6, '改文案 / 字号 / 颜色 / 对齐 / 字体 / 字重时都切文本渲染');
+assert(ed.includes("l.textEdited = true;") && ed.includes("if(edTextPngMode(l)) edSwitchTextRender(l)"), '改字或改文字属性会设置 textEdited 并切回文本');
+assert(tool.includes('textEdited:l.textEdited===true'), '保存回图层组时带上 textEdited');
+assert(lg.includes('layer.textEdited === true'), '宿主写回按 textEdited 保留「已改字」状态（再次打开仍是文本）');
+assert(se.includes('textEdited') && se.includes('lm.textEdited === true ? { textEdited: true }'), '宿主把图层的 textEdited 一起交给编辑器');
+assert(tool.includes("if(k.charAt(0)==='_') return;") && tool.includes('state.layers=cloneLayers(arr);'), '撤销 / 重做克隆层状态（含 textEdited）并重绘，撤销回到 PNG');
+
 /* ---------- 构建产物 ---------- */
 const built = read('static/novai-canvas/canvas.js');
 const builtCss = read('static/novai-canvas/canvas.css');

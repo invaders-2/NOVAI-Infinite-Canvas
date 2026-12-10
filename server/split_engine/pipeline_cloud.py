@@ -1009,6 +1009,82 @@ def erase_baked_text(ctx: Context, layers: List[Layer]) -> None:
         ctx.warnings.append("已把压在主体上的文字擦掉并补全（%d 层）" % erased)
 
 
+# ---------------------------------------------------------------- 文字层像素重建
+# 模型给回的字层常只框住一行、位置字号也对不上原图；OCR 又按识别到的字号重画，
+# 和烤进主体层的字叠成重影。文字层统一改用「源图像素」重建：墨色掩码当 alpha、
+# RGB 取源图，bbox 收紧到字形并集；叠回主体层时逐像素等于原图。
+TEXT_LAYER_SEARCH_MARGIN = erase_text.TEXT_ERASE_MARGIN   # 以模型字层 bbox 外扩 24px 为搜索区
+TEXT_LAYER_INK_TOLERANCE = 24                              # 与墨色每通道差 <= 24 算字形
+TEXT_LAYER_MIN_COVERAGE = 0.02                             # 掩码不到原 bbox 面积 2% 就退回整块
+
+
+def clean_ocr_text(raw: Any) -> str:
+    """OCR 原文：保留换行（行内空白收成一个空格），空行丢掉。
+
+    改字时前端会按 style 重画，多行必须保留换行，不能像以前那样压成一行。
+    """
+    lines: List[str] = []
+    for line in str(raw or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        cleaned = " ".join(line.split())
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines)
+
+
+def rebuild_text_layer(layer: Layer, source_rgb: np.ndarray, origin: Tuple[int, int],
+                        width: int, height: int) -> bool:
+    """用源图像素重建文字层；返回是否重建（False = bbox 无效）。
+
+    - 搜索区 = 模型字层 bbox 外扩 TEXT_LAYER_SEARCH_MARGIN；
+    - 掩码 = 搜索区内与墨色（alpha>=128 中位色）每通道差 <= TEXT_LAYER_INK_TOLERANCE 的源图像素；
+    - alpha = 掩码 255/0，RGB = 源图像素，bbox 收紧到掩码并集；
+    - 掩码覆盖不到原 bbox 面积 2% → 退回「整块 bbox 源图像素 + 全不透明」。
+    """
+    if source_rgb is None:
+        return False
+    ox, oy = int(origin[0]), int(origin[1])
+    x, y, w, h = (int(value) for value in layer.bbox)
+    lx, ly = x - ox, y - oy
+    if w <= 0 or h <= 0 or lx >= width or ly >= height:
+        return False
+    sx0 = max(0, lx - TEXT_LAYER_SEARCH_MARGIN)
+    sy0 = max(0, ly - TEXT_LAYER_SEARCH_MARGIN)
+    sx1 = min(int(width), lx + w + TEXT_LAYER_SEARCH_MARGIN)
+    sy1 = min(int(height), ly + h + TEXT_LAYER_SEARCH_MARGIN)
+    if sx1 <= sx0 or sy1 <= sy0:
+        return False
+    region = np.asarray(source_rgb[sy0:sy1, sx0:sx1], dtype=np.int16)
+    ink = erase_text.ink_color_of(layer.image)
+    if ink is None:
+        mask = np.zeros(region.shape[:2], dtype=bool)
+    else:
+        ink = np.round(np.asarray(ink, dtype=np.float32)).astype(np.int16)
+        mask = np.abs(region - ink).max(axis=2) <= TEXT_LAYER_INK_TOLERANCE
+    bbox_area = max(1, w * h)
+    if int(mask.sum()) < bbox_area * TEXT_LAYER_MIN_COVERAGE:
+        bx0 = max(0, lx)
+        by0 = max(0, ly)
+        bx1 = min(int(width), lx + w)
+        by1 = min(int(height), ly + h)
+        if bx1 <= bx0 or by1 <= by0:
+            return False
+        rgba = np.dstack([np.asarray(source_rgb[by0:by1, bx0:bx1], dtype=np.uint8),
+                          np.full((by1 - by0, bx1 - bx0), 255, dtype=np.uint8)])
+        layer.image = Image.fromarray(np.ascontiguousarray(rgba), "RGBA")
+        layer.bbox = (bx0 + ox, by0 + oy, bx1 - bx0, by1 - by0)
+        return True
+    ys, xs = np.nonzero(mask)
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    local = mask[y0:y1, x0:x1]
+    rgb = np.asarray(source_rgb[sy0 + y0:sy0 + y1, sx0 + x0:sx0 + x1], dtype=np.uint8)
+    alpha = np.where(local, 255, 0).astype(np.uint8)
+    rgba = np.dstack([rgb, alpha])
+    layer.image = Image.fromarray(np.ascontiguousarray(rgba), "RGBA")
+    layer.bbox = (sx0 + x0 + ox, sy0 + y0 + oy, x1 - x0, y1 - y0)
+    return True
+
+
 def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     if not ctx.want_text or not layers:
         return
@@ -1040,12 +1116,14 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     texts = 0
     for index, layer in enumerate(candidates):
         item = info.get(index) or {}
-        content = " ".join(str(item.get("text") or "").split())
+        content = clean_ocr_text(item.get("text"))
         if not content or texts >= MAX_TEXTS:
             continue
         layer.kind = "text"
         layer.role = semantics.ROLE_TEXT
         layer.text = content[:200]
+        # 先按源图重建像素，再按新 bbox/墨色估 style（字号、颜色都跟源图一致）
+        rebuild_text_layer(layer, ctx.work_rgb, ctx.origin, ctx.width, ctx.height)
         layer.style = _text_style(layer, item, ctx.loaded.width)
         try:
             layer.confidence = round(min(0.99, max(0.5, float(item.get("confidence") or 0.85))), 2)

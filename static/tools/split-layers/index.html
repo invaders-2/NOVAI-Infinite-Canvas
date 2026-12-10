@@ -162,6 +162,9 @@ html.theme-light .rb-warn{color:#8A6A12}
 body{user-select:none;-webkit-user-select:none}
 input,textarea,select,[contenteditable="true"]{user-select:text;-webkit-user-select:text}
 .lyr-text .txt{width:max-content;max-width:none;min-width:6px;min-height:1em;height:auto;outline:none;overflow:visible;white-space:pre;cursor:inherit;caret-color:#0A84FF}
+/* 未改过字的文字层：显示后端给的字形/原字 PNG，.txt 只留着量几何与双击切回文本，不参与绘制 */
+.lyr-text.png .txt{visibility:hidden;pointer-events:none}
+.lyr-text.png img.lyr-png{position:absolute;left:0;top:0;width:100%;height:100%;display:block;object-fit:fill;pointer-events:none;-webkit-user-drag:none}
 .lyr-text.editing .txt{cursor:text;-webkit-user-modify:read-write-plaintext-only}
 .lyr-text.sel{cursor:move}
 .text-frame{position:absolute;left:0;top:0;width:0;height:0;border:1px solid #0A84FF;border-radius:2px;z-index:9;pointer-events:none;display:none;box-sizing:border-box}
@@ -2239,6 +2242,8 @@ function fitTextLayer(l){
   if(!el) return;
   var t=el.querySelector('.txt');
   if(!t) return;
+  /* 未改字的文字层按 bbox 放 PNG：不按文字墨迹自适应，保证 1:1 */
+  if(l.textEdited!==true && l.png){ applyTextBox(l); return; }
   /* 非缩放场景（改字/换字体）回到按墨迹自适应 */
   el.style.width=''; el.style.height='';
   t.style.width='';
@@ -2284,6 +2289,8 @@ function buildLayerEl(l){
   if(l.visible===false) el.style.display='none';
   if(l.type==='text'){
     el.setAttribute('data-testid','sl-text-layer');
+    var pngMode = l.textEdited!==true && !!l.png;
+    if(pngMode) el.classList.add('png');
     var t=document.createElement('div');
     t.className='txt';
     t.setAttribute('contenteditable','false');
@@ -2308,6 +2315,18 @@ function buildLayerEl(l){
       }
     });
     el.appendChild(t);
+    if(pngMode){
+      var pi=document.createElement('img');
+      pi.className='lyr-png';
+      pi.alt=l.name||'文字层';
+      pi.draggable=false;
+      pi.src=l.png;
+      el.appendChild(pi);
+      el.style.left=(l.bbox.x)+'px';
+      el.style.top=(l.bbox.y)+'px';
+      el.style.width=Math.max(1,l.bbox.w)+'px';
+      el.style.height=Math.max(1,l.bbox.h)+'px';
+    }
     ['tl','tr','bl','br'].forEach(function(pos){
       var hd=document.createElement('i');
       hd.className='handle '+pos;
@@ -2788,6 +2807,7 @@ function enterTextEdit(id,e){
   var l=getLayer(id);
   if(!l||l.type!=='text') return;
   pushHistory();
+  if(l.textEdited!==true && l.png){ l.textEdited=true; renderStage(); }
   selectText(id,false);
   state.editingId=id;
   var el=$('#artboard .lyr-text[data-layer-id="'+id+'"]');
@@ -2829,6 +2849,8 @@ function uniqSorted(arr){
 function inkBox(l){
   var el=$('#artboard .lyr-text[data-layer-id="'+l.id+'"]');
   if(!el) return null;
+  /* PNG 模式的文字层：选框就是它的 bbox（与图片层同一套 100% 像素） */
+  if(l.textEdited!==true && l.png) return { x:l.bbox.x, y:l.bbox.y, w:Math.max(2,l.bbox.w), h:Math.max(2,l.bbox.h) };
   var t=el.querySelector('.txt');
   if(!t) return null;
   var ab=$('#artboard');
@@ -3025,7 +3047,7 @@ function startTextDrag(id,e){
   closePanel();
   var art=boardScreenRect();
   if(!art) return;
-  syncTextBBox(l);
+  if(l.textEdited===true || !l.png) syncTextBBox(l);
   state.drag={ mode:'move', id:id, sx:e.clientX, sy:e.clientY,
     b0:{ x:l.bbox.x, y:l.bbox.y, w:l.bbox.w, h:l.bbox.h }, scale:art.scale, moved:false };
   window.addEventListener('pointermove',onTextDragMove);
@@ -3039,8 +3061,8 @@ function startTextResize(id,corner,e){
   closePanel();
   var art=boardScreenRect();
   if(!art) return;
-  /* 先把 bbox 对齐到当前视觉框（文字实际墨迹尺寸），缩放时对角才能严格固定 */
-  syncTextBBox(l);
+  /* 先把 bbox 对齐到当前视觉框（文字实际墨迹尺寸），缩放时对角才能严格固定；PNG 模式直接用 bbox */
+  if(l.textEdited===true || !l.png) syncTextBBox(l);
   var b=l.bbox;
   state.drag={ mode:'resize', id:id, corner:corner, scale:art.scale,
     b0:{ x:b.x, y:b.y, w:b.w, h:b.h },
@@ -4446,6 +4468,7 @@ function layersForHost(){
   return state.layers.map(function(l){
     return { id:l.id, name:l.name, type:l.type, role:l.role, z:l.z, bbox:l.bbox,
       png:l.png, thumb:l.thumb, text:l.text, style:l.style, visible:l.visible!==false,
+      textEdited:l.textEdited===true,
       /* textOverlap 原样带回：写回图层组后「压着字」的信息还在（旧缓存页面不带就由宿主保留旧值） */
       ...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {}) };
   });
@@ -4869,6 +4892,15 @@ function applyLayerVisual(l){
     el.style.transform=rot;
     var t=el.querySelector('.txt');
     if(t) t.style.filter=adjustFilter(l);
+    var pi=el.querySelector('img.lyr-png');
+    if(pi){
+      var ps=l.style||{};
+      var psx=(+ps.scaleX||100)/100, psy=(+ps.scaleY||100)/100;
+      pi.style.filter=adjustFilter(l);
+      pi.style.opacity=String(layerOpacity(l));
+      pi.style.transformOrigin='50% 50%';
+      pi.style.transform=(psx!==1||psy!==1)? 'scale('+psx+','+psy+')' : '';
+    }
   } else {
     var box=layerBox(l), ctr=layerCenter(l);
     var ox=box.w? clamp((ctr.x-box.x)/box.w*100,0,100) : 50;
@@ -5176,6 +5208,16 @@ function edVisibleLayers(){
     return state.filter === 'all' || edFilterOf(l) === state.filter;
   });
 }
+/* 未改字的文字层显示 PNG；只要用户动了文字（文案或文字属性）就切回文本渲染 */
+function edTextPngMode(l){ return !!l && l.type === 'text' && l.textEdited !== true && !!l.png; }
+function edSwitchTextRender(l){
+  if(!edTextPngMode(l)) return false;
+  l.textEdited = true;
+  renderStage();
+  edUpdateRowThumb(l);
+  return true;
+}
+
 /* 文字层的缩略图只画一层：没改过字用后端字形 PNG 铺满；改过字才现画文字（不再叠原图裁切） */
 function edThumbHtml(l){
   if(l.type === 'text'){
@@ -5352,6 +5394,7 @@ function edTool(k, btn){
   if(k === 'align'){
     var order = ['left', 'center', 'right'];
     pushHistory();
+    if(edTextPngMode(l)) edSwitchTextRender(l);
     l.style.align = order[(order.indexOf(l.style.align) + 1) % order.length];
     refreshSelectedText();
     renderProps();
@@ -5601,7 +5644,7 @@ function edApplyRange(prop, v, target){
     if(prop === 'opacity') setLayerOpacity(l, clamp(v, 0, 100) / 100);
     else if(prop === 'scale') setLayerScale(l, v);
     else if(prop === 'rot') setLayerRot(l, v);
-    else if(prop === 'size'){ l.style.fontSize = Math.round(clamp(v, 8, 400)); refreshSelectedText(); }
+    else if(prop === 'size'){ if(edTextPngMode(l)) edSwitchTextRender(l); l.style.fontSize = Math.round(clamp(v, 8, 400)); refreshSelectedText(); }
     else if(prop === 'bright') setLayerAdjust(l, 'b', v);
     else if(prop === 'contrast') setLayerAdjust(l, 'c', v);
     else if(prop === 'saturate') setLayerAdjust(l, 's', v);
@@ -5620,13 +5663,13 @@ function edInspectorClick(e){
   var sw = t.closest ? t.closest('[data-ed-color]') : null;
   if(sw){
     var l = edPrimary();
-    if(l){ pushHistory(); l.style.color = sw.getAttribute('data-ed-color'); refreshSelectedText(); /* keep OCR color as-is */ renderProps(); }
+    if(l){ pushHistory(); if(edTextPngMode(l)) edSwitchTextRender(l); l.style.color = sw.getAttribute('data-ed-color'); refreshSelectedText(); renderProps(); }
     return;
   }
   var al = t.closest ? t.closest('[data-ed-align]') : null;
   if(al){
     var lt = edPrimary();
-    if(lt && lt.type === 'text'){ pushHistory(); lt.style.align = al.getAttribute('data-ed-align'); refreshSelectedText(); renderProps(); }
+    if(lt && lt.type === 'text'){ pushHistory(); if(edTextPngMode(lt)) edSwitchTextRender(lt); lt.style.align = al.getAttribute('data-ed-align'); refreshSelectedText(); renderProps(); }
     return;
   }
   var bt = t.closest ? t.closest('[data-ed-batch]') : null;
@@ -5656,11 +5699,12 @@ function edInspectorInput(e){
     if(!l) return;
     if(!edTextDirty){ pushHistory(); edTextDirty = true; }
     l.text = t.value;
-    l.textEdited = true;
+    if(edTextPngMode(l)) edSwitchTextRender(l);
+    else l.textEdited = true;
     var nm = String(l.text || '').trim().replace(/\s+/g, ' ').slice(0, 26) || '文字层';
     l.name = nm;
     var el = $('#artboard .lyr-text[data-layer-id="' + l.id + '"] .txt');
-    if(el) el.textContent = l.text;
+    if(el && el.textContent !== l.text) el.textContent = l.text;
     fitTextLayer(l);
     updateTextFrame();
     var row = $('#rf-layers .ed-row[data-layer-id="' + l.id + '"] .ed-name');
@@ -5671,7 +5715,11 @@ function edInspectorInput(e){
   var cid = t.getAttribute('data-ed-color-input');
   if(cid){
     var lc = getLayer(cid);
-    if(lc){ if(!edRangeDirty){ pushHistory(); edRangeDirty = true; } lc.style.color = t.value; refreshSelectedText(); }
+    if(lc){
+      if(!edRangeDirty){ pushHistory(); edRangeDirty = true; }
+      if(edTextPngMode(lc)) edSwitchTextRender(lc);
+      lc.style.color = t.value; refreshSelectedText();
+    }
     return;
   }
   var prop = t.getAttribute('data-ed-range');
@@ -5687,7 +5735,13 @@ function edInspectorChange(e){
   var fid = t.getAttribute('data-ed-font');
   if(fid){
     var l = getLayer(fid);
-    if(l){ pushHistory(); l.style.fontFamily = t.value; if(t.value !== '系统默认') saveRecentFont(t.value); refreshSelectedText(); }
+    if(l){
+      pushHistory();
+      if(edTextPngMode(l)) edSwitchTextRender(l);
+      l.style.fontFamily = t.value;
+      if(t.value !== '系统默认') saveRecentFont(t.value);
+      refreshSelectedText();
+    }
     return;
   }
   var wid = t.getAttribute('data-ed-weight');
@@ -5695,6 +5749,7 @@ function edInspectorChange(e){
     var lw = getLayer(wid);
     if(lw){
       pushHistory();
+      if(edTextPngMode(lw)) edSwitchTextRender(lw);
       var s = String(t.value);
       var italic = s.indexOf('i') >= 0;
       lw.style.fontWeight = normWeight(parseInt(s, 10) || 400);

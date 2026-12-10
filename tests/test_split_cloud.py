@@ -820,6 +820,82 @@ def test_ocr_retries_single_image_when_batch_returns_empty(monkeypatch):
     assert calls[:2] == [2, 2], calls
 
 
+def test_clean_ocr_text_keeps_line_breaks_and_collapses_inner_spaces():
+    assert pipeline_cloud.clean_ocr_text("山野入冬   羽绒刚好\r\n\r\n第二行  END") == "山野入冬 羽绒刚好\n第二行 END"
+    assert pipeline_cloud.clean_ocr_text("单行") == "单行"
+    assert pipeline_cloud.clean_ocr_text("") == ""
+    assert pipeline_cloud.clean_ocr_text("  \n  \n") == ""
+
+
+def test_rebuild_text_layer_uses_source_pixels_and_tight_bbox():
+    from server.split_engine.layer_types import Layer
+
+    width, height = 300, 200
+    source = np.zeros((height, width, 3), np.uint8)
+    source[:, :] = (20, 40, 60)
+    source[80:90, 60:140] = (255, 255, 255)     # 横笔
+    source[80:120, 60:70] = (255, 255, 255)     # 竖笔
+
+    # 模型给回的字层：bbox 比字形大、里面只有一小块错的白色
+    wrong = np.zeros((80, 120, 4), np.uint8)
+    wrong[0:20, 0:20] = (255, 255, 255, 255)
+    layer = Layer(name="", kind="text", role="text", bbox=(40, 60, 120, 80),
+                  image=Image.fromarray(wrong, "RGBA"), id="L1")
+
+    assert pipeline_cloud.rebuild_text_layer(layer, source, (0, 0), width, height) is True
+    assert layer.bbox == (60, 80, 80, 40), layer.bbox
+    rebuilt = np.asarray(layer.image)
+    assert rebuilt.shape == (40, 80, 4)
+    expected_rgb = source[80:120, 60:140]
+    assert np.array_equal(rebuilt[..., :3], expected_rgb), "RGB 必须逐像素取源图"
+    expected_alpha = np.where(expected_rgb.max(axis=2) >= 200, 255, 0).astype(np.uint8)
+    assert np.array_equal(rebuilt[..., 3], expected_alpha), "alpha 必须是墨色掩码"
+    assert int((rebuilt[..., 3] > 0).sum()) == int((expected_rgb.max(axis=2) >= 200).sum())
+
+
+def test_rebuild_text_layer_falls_back_to_full_bbox_when_mask_too_small():
+    from server.split_engine.layer_types import Layer
+
+    width, height = 300, 200
+    source = np.zeros((height, width, 3), np.uint8)
+    source[:, :] = (20, 40, 60)                 # 源图里没有红色字形
+
+    red = np.zeros((60, 100, 4), np.uint8)
+    red[10:20, 10:20] = (255, 0, 0, 255)
+    layer = Layer(name="", kind="text", role="text", bbox=(30, 20, 100, 60),
+                  image=Image.fromarray(red, "RGBA"), id="L1")
+
+    assert pipeline_cloud.rebuild_text_layer(layer, source, (0, 0), width, height) is True
+    assert layer.bbox == (30, 20, 100, 60), "退回时 bbox 不收紧"
+    rebuilt = np.asarray(layer.image)
+    assert rebuilt.shape == (60, 100, 4)
+    assert np.array_equal(rebuilt[..., :3], source[20:80, 30:130]), "退回整块源图像素"
+    assert (rebuilt[..., 3] == 255).all(), "退回时整块全不透明"
+
+
+def test_apply_ocr_keeps_multiline_text(monkeypatch):
+    monkeypatch.setattr(pipeline_cloud, "ocr_layers",
+                        lambda candidates, **kwargs: {0: {"index": 1,
+                                                          "text": "山野入冬   羽绒刚好\n第二行 END"}})
+    from server.split_engine.layer_types import Layer
+
+    layer = Layer(name="", kind="image", role="prop", bbox=(0, 0, 100, 40),
+                  image=Image.new("RGBA", (100, 40), (255, 255, 255, 255)), id="L1")
+
+    class _Loaded:
+        width = 1080
+        height = 1440
+
+    ctx = pipeline_cloud.Context(loaded=_Loaded(), plan=pipeline_cloud.plan_canvas(1080, 1440, "1K"),
+                                 work_rgb=None, width=1080, height=1440,
+                                 mode="own_key", gateway=False, vision_model="m", want_text=True)
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, [layer], failed)
+    assert layer.text == "山野入冬 羽绒刚好\n第二行 END"
+    assert "\n" in layer.text, "多行必须保留换行，改字时前端按 style 重画"
+    assert failed == []
+
+
 def test_ocr_empty_result_warns_and_marks_text_failed(monkeypatch):
     """识别整批返回空（{}，不是 None）也必须给可读提示 + failed_steps 带 text，不能静默当成没文字。"""
     calls = []
@@ -966,7 +1042,7 @@ def test_split_sends_no_text_erase_request_by_default(own_key):
     assert pipeline_cloud.TEXT_ERASE_PROMPT not in prompts
     assert len(own_key.submitted) == 1, [item["kind"] for item in own_key.submitted]
     assert own_key.submitted[0]["kind"] == "native"
-    assert any("可在精修里擦掉" in line for line in result.warnings), result.warnings
+    assert any("可在编辑里擦掉" in line for line in result.warnings), result.warnings
 
 
 def test_text_erase_still_available_with_env_switch(own_key, monkeypatch):
@@ -1006,7 +1082,7 @@ def test_split_response_carries_text_overlap_and_resume_keeps_it(own_key, api_cl
     body = response.json()
     subject = next(layer for layer in body["layers"] if layer["role"] == "subject")
     assert subject.get("textOverlap", 0) >= pipeline_cloud.TEXT_ERASE_MIN_OVERLAP, subject
-    assert any("可在精修里擦掉" in line for line in body["warnings"])
+    assert any("可在编辑里擦掉" in line for line in body["warnings"])
     assert own_key.erase_calls == []
 
     restored = api_client.get("/api/canvas/split/status/%s" % body["jobId"]).json()

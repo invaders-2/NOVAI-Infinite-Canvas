@@ -56,6 +56,7 @@ assert((eng.match(/applyLayerAlphaToResult\(store, id\)/g) || []).length === 1 &
 
 assert(!se.includes('applyLayerAlphaToResult'), 'SplitEditor 不再第二处按 alpha 裁（写回已由 engine / registry 处理）');
 assert(se.includes('markLayerWriteback(nodeId, "reshape");'), 'SplitEditor 的扩图写回前打 reshape');
+assert(lg.includes('layer.textEdited === true') && se.includes('lm.textEdited'), '图层组写回 / 初始化都会带上「文字已改」标记（编辑器据此选 PNG 还是文本）');
 // 重新抠图改云端：不再进画布的 cutout 编辑器，改由 splitCloud.recutLayer 打 reshape 写回
 assert(se.includes('if (op === "recutout") { void recutLayer(store, gid, layerId); return; }'), '重新抠图交云端 recutLayer（不再走本地抠图编辑器）');
 assert(!se.includes('edit("cutout")'), '画布里的 cutout 编辑器不再从精修单层入口进');
