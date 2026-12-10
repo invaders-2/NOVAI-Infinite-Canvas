@@ -7,12 +7,15 @@ from __future__ import annotations
    长边 ≥1500 用 2K，否则 1K；参考图发 data URI（接口接受，≤20MB/张）。
 2. 提交 1 个原生分层任务；上游以 400 拒绝该参数时自动退回 B（背景/主体/文字三次并发调用）。
 3. 任务号立刻落盘（jobs），轮询期间可取消；刷新后按落盘 task id 继续等（resume）。
-4. 落层：背景 = 返回的背景图裁补边、缩放到原图；前景 = 模型 alpha 裁补边+缩放当遮罩，
-   **像素取原图像素**（复用 server/matting_refine.py 的 refine_alpha / compose_rgba），
-   再用连通区域（scipy.ndimage.label）把多主体/多文字块拆成独立层，面积 <0.3% 的并入最近邻层。
-5. 每层算 bbox；文字层用现有识别调用（cloud.chat_completion，带 max_tokens）做 OCR。
+4. 落层：背景 = 返回的背景图裁补边、缩放到原图；前景 = 上游拆出来的 RGBA 原样落层
+   （裁补边、预乘 alpha 缩放到内容尺寸、按 alpha 紧包围盒裁成层），一张上游图 = 一层，
+   顺序就是上游顺序。SPLIT_PIXEL_SOURCE=original 才退回老做法（原图像素 + 精修 +
+   连通区域拆层）。
+5. 每层算 bbox；文字层用现有识别调用（cloud.chat_completion，带 max_tokens）做 OCR，
+   只标 kind/text/style，不用原图重建像素（那是 original 模式才保留）。
 6. 部分失败用其余成功结果落组（warnings + partial.failed_steps）；背景失败算整次失败（500）。
-7. 结果 URL 会过期：轮询一结束就下载并落盘到任务目录（upstream/*.bin），后续只用本地文件。
+7. 结果 URL 会过期：轮询一结束就下载并落盘到任务目录（upstream/*.bin），后续只用本地文件；
+   每步落盘的文件名写进 job.json 的 upstream（排查用，不写 Key、不写 URL）。
 """
 
 import base64
@@ -207,6 +210,36 @@ def crop_back(image: Image.Image, plan: Plan, width: int, height: int) -> Image.
     return image.crop(box).resize((max(1, width), max(1, height)), Image.LANCZOS)
 
 
+def _resize_rgba_premultiplied(image: Image.Image, size: Tuple[int, int]) -> Image.Image:
+    """RGBA 缩放按预乘 alpha 做（先 premultiply → LANCZOS → unpremultiply）。
+
+    直接缩 RGBA 会让透明区的 RGB（通常还是原像素）混进边缘，出现黑边/白边。
+    """
+    rgba = np.asarray(image.convert("RGBA"), dtype=np.float32)
+    alpha = rgba[..., 3]
+    scale = alpha / 255.0
+    planes = [rgba[..., 0] * scale, rgba[..., 1] * scale, rgba[..., 2] * scale, alpha]
+    out_planes = [
+        np.asarray(Image.fromarray(plane, mode="F").resize(size, Image.LANCZOS), dtype=np.float32)
+        for plane in planes
+    ]
+    out_alpha = np.clip(out_planes[3], 0.0, 255.0)
+    weight = np.where(out_alpha >= 0.5, 255.0 / np.maximum(out_alpha, 1e-6), 0.0)
+    out = np.zeros(out_alpha.shape + (4,), np.uint8)
+    for index in range(3):
+        out[..., index] = np.clip(out_planes[index] * weight + 0.5, 0, 255).astype(np.uint8)
+    out[..., 3] = np.clip(out_alpha + 0.5, 0, 255).astype(np.uint8)
+    out[out[..., 3] == 0, :3] = 0
+    return Image.fromarray(out, "RGBA")
+
+
+def crop_back_rgba(image: Image.Image, plan: Plan, width: int, height: int) -> Image.Image:
+    """把上游返回的 RGBA 裁掉补边、缩放到内容尺寸（前景层像素直接用上游，不再取原图）。"""
+    rgba = image.convert("RGBA")
+    box = plan.crop_box(rgba.width, rgba.height)
+    return _resize_rgba_premultiplied(rgba.crop(box), (max(1, int(width)), max(1, int(height))))
+
+
 def crop_back_alpha(image: Image.Image, plan: Plan, width: int, height: int) -> np.ndarray:
     """把返回图的 alpha 裁掉补边、缩放到内容尺寸（前景遮罩用），返回 [0,1]。"""
     rgba = image.convert("RGBA")
@@ -314,6 +347,39 @@ def bbox_of(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
     return int(cols[0]), int(rows[0]), int(cols[-1] - cols[0] + 1), int(rows[-1] - rows[0] + 1)
 
 
+# 上游一张图里的孤立小块：面积 < 画布 0.05% 就把 alpha 置 0（同层内去噪，绝不拆层）
+DENOISE_AREA_RATIO = 0.0005
+# 上游最长边只有 2K：原图更大时图层要按原图尺寸放大
+UPSTREAM_MAX_LONG_SIDE = 2048
+
+
+def denoise_alpha(alpha: np.ndarray, canvas_area: float) -> np.ndarray:
+    """同层去噪：alpha>=0.5 的连通块里，面积 < 0.0005×画布 的孤立小块 alpha 置 0。
+
+    只清小块本身，不拆层、不扩范围（层还是上游给的那一张）。
+    """
+    solid = alpha >= 0.5
+    if not solid.any():
+        return alpha
+    labels, count = ndimage.label(solid, structure=np.ones((3, 3), dtype=bool))
+    if count <= 1:
+        return alpha
+    sizes = np.bincount(labels.ravel())
+    sizes[0] = 0
+    tiny = sizes < max(1.0, DENOISE_AREA_RATIO * float(max(1.0, canvas_area)))
+    tiny[0] = False
+    if not tiny.any():
+        return alpha
+    return np.where(tiny[labels], 0.0, alpha)
+
+
+def upscale_warning(width: int, height: int) -> str:
+    """上游最高 2K：原图长边更大时图层要按原图尺寸放大，提示清晰度上限。"""
+    if max(int(width), int(height)) > UPSTREAM_MAX_LONG_SIDE:
+        return "上游最高 2K，图层按原图尺寸放大"
+    return ""
+
+
 # ───────────────────────── 原图像素合成 ─────────────────────────
 def _refine_alpha(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
     try:
@@ -348,7 +414,8 @@ OCR_SYSTEM = (
 )
 # 只问「有没有字、字是什么」：字号/字重/对齐由像素估算（_text_style 本来就会兜底）。
 # 识别模型多是推理模型，字段越少、思考越短，才不会把 max_tokens 全花在推理上返回空。
-OCR_REPLY = '{"items":[{"index":1,"text":"原文\\n第二行"},{"index":2,"text":""}]}'
+OCR_REPLY = ('{"items":[{"index":1,"text":"原文\\n第二行","graphic":false},'
+             '{"index":2,"text":"","graphic":true}]}')
 OCR_KEYS = ("items", "layers", "results", "texts")
 
 
@@ -413,6 +480,7 @@ def ocr_layers(
     instruction = (
         "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按白底合成）。"
         "逐个判断是不是可读文字：是 → text 填原文（保留换行用 \\n，没文字就填空串），"
+        "graphic 填 true 表示这一层除了文字还带图形/图案（比如带图形的 logo）、否则 false；"
         "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
     )
     messages = [
@@ -686,8 +754,21 @@ def _save_upstream(ctx: Context, step: str, urls: Sequence[str]) -> Tuple[List[O
 class Images:
     # 与上游返回顺序一一对应：没下载到的是 None（背景永远在 0 号位）
     steps: Dict[str, List[Optional[Path]]] = field(default_factory=dict)
+    # 上游给的图层名（与 steps 等长，没有就是空串）
+    names: Dict[str, List[str]] = field(default_factory=dict)
     failed_steps: List[str] = field(default_factory=list)
     step_errors: Dict[str, str] = field(default_factory=dict)
+
+
+def _record_upstream_files(ctx: Context, step: str, paths: Sequence[Optional[Path]]) -> None:
+    """把这一步落盘的上游文件名写进 job.json 的 upstream（逐 step 合并；不写 Key、不写 URL）。"""
+    if ctx.job is None:
+        return
+    state = jobs.read_state(ctx.job.directory)
+    upstream = state.get("upstream")
+    upstream = dict(upstream) if isinstance(upstream, dict) else {}
+    upstream[str(step)] = [path.name for path in paths if path is not None]
+    jobs.write(ctx.job, {"upstream": upstream})
 
 
 def _step_of_failed_index(step: str, index: int) -> str:
@@ -701,7 +782,15 @@ def _collect_images(ctx: Context, results: Dict[str, Dict[str, Any]]) -> Images:
     images = Images()
     for step, result in results.items():
         status = str(result.get("status") or "")
-        urls = [str(url) for url in (result.get("images") or []) if url]
+        raw_urls = list(result.get("images") or [])
+        raw_names = list(result.get("names") or [])
+        urls: List[str] = []
+        names: List[str] = []
+        for index, url in enumerate(raw_urls):
+            if not url:
+                continue
+            urls.append(str(url))
+            names.append(str(raw_names[index]) if index < len(raw_names) else "")
         if result.get("failed") or result.get("cancelled") or status in cloud_layers.FAILED:
             failed_step = "background" if step in ("native", "background") else step
             images.failed_steps.append(failed_step)
@@ -714,6 +803,8 @@ def _collect_images(ctx: Context, results: Dict[str, Dict[str, Any]]) -> Images:
             continue
         paths, failed = _save_upstream(ctx, step, urls)
         images.steps[step] = paths
+        images.names[step] = names
+        _record_upstream_files(ctx, step, paths)
         if failed:
             for index, path in enumerate(paths):
                 if path is not None:
@@ -756,6 +847,7 @@ def _copy_group_layer(rgba: np.ndarray, mask: np.ndarray, alpha: np.ndarray,
         role=semantics.ROLE_PROP,
         bbox=(x + ox, y + oy, w, h),
         image=Image.fromarray(np.ascontiguousarray(crop), "RGBA"),
+        pixel_source=config.PIXEL_SOURCE_ORIGINAL,
     )
 
 
@@ -769,6 +861,100 @@ def _load_image(path: Path) -> Image.Image:
 
 
 def _foreground_layers(ctx: Context, images: Images, failed: List[str]) -> List[Layer]:
+    """前景落层：默认直接用上游 RGBA（一张上游图 = 一层）；original 模式走老做法。"""
+    if config.pixel_source() == config.PIXEL_SOURCE_ORIGINAL:
+        return _foreground_layers_from_source(ctx, images, failed)
+    return _foreground_layers_from_upstream(ctx, images, failed)
+
+
+def _foreground_entries(ctx: Context, images: Images) -> List[Tuple[str, Optional[Path], str]]:
+    """上游前景入口，顺序就是上游返回顺序；名字取上游给的 name/label（没有就是空串）。"""
+    entries: List[Tuple[str, Optional[Path], str]] = []
+    if ctx.fallback:
+        for step in ("subject", "text"):
+            names = images.names.get(step) or []
+            for index, path in enumerate(images.steps.get(step) or []):
+                entries.append((step, path, names[index] if index < len(names) else ""))
+        return entries
+    names = images.names.get("native") or []
+    paths = images.steps.get("native") or []
+    for index, path in enumerate(paths[1:], start=1):
+        entries.append(("object", path, names[index] if index < len(names) else ""))
+    return entries
+
+
+def _role_for_upstream(hint: str, size: Tuple[int, int], canvas_area: int) -> str:
+    if hint == "subject":
+        return semantics.ROLE_SUBJECT
+    if hint == "text":
+        return semantics.ROLE_PROP
+    area = float(max(0, size[0]) * max(0, size[1]))
+    return semantics.ROLE_SUBJECT if area >= SUBJECT_RATIO * float(max(1, canvas_area)) else semantics.ROLE_PROP
+
+
+def _layer_from_upstream(ctx: Context, image: Image.Image, name: str, hint: str) -> Optional[Layer]:
+    """上游 RGBA 原样落一层：裁补边 + 预乘缩放回内容尺寸 → 同层去噪 → alpha>0 紧包围盒。"""
+    canvas = crop_back_rgba(image, ctx.plan, ctx.width, ctx.height)
+    pixels = np.asarray(canvas, dtype=np.uint8).copy()
+    alpha = pixels[..., 3].astype(np.float32) / 255.0
+    if float(alpha.max() or 0.0) < 0.02:
+        return None
+    alpha = denoise_alpha(alpha, float(ctx.width * ctx.height))
+    box = bbox_of(alpha > 0)
+    if box is None:
+        return None
+    x, y, w, h = box
+    pixels[..., 3] = np.clip(alpha * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    crop = pixels[y:y + h, x:x + w].copy()
+    crop[crop[..., 3] == 0, :3] = 0
+    ox, oy = ctx.origin
+    return Layer(
+        name=str(name or "").strip(),
+        kind="image",
+        role=_role_for_upstream(hint, (w, h), ctx.width * ctx.height),
+        bbox=(x + ox, y + oy, w, h),
+        image=Image.fromarray(np.ascontiguousarray(crop), "RGBA"),
+        pixel_source=config.PIXEL_SOURCE_UPSTREAM,
+    )
+
+
+def _foreground_layers_from_upstream(ctx: Context, images: Images, failed: List[str]) -> List[Layer]:
+    """上游给什么就用什么：不拆连通区域、不精修、不合并文字组，顺序和名字都跟上游。"""
+    layers: List[Layer] = []
+    limit = max(1, config.layers_cap() - 1)
+    dropped = 0
+    for hint, path, name in _foreground_entries(ctx, images):
+        step = "text" if hint == "text" else "subject"
+        if path is None:
+            failed.append(step)
+            continue
+        try:
+            image = _load_image(path)
+        except SplitError as exc:
+            ctx.warnings.append("一张前景图没读到（%s），已跳过" % exc.message[:80])
+            failed.append(step)
+            continue
+        has_alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
+        if not has_alpha:
+            ctx.warnings.append("「%s」返回的图没有透明通道，无法当图层，已跳过"
+                                % (hint if hint != "object" else "前景"))
+            failed.append(step)
+            continue
+        if len(layers) >= limit:
+            dropped += 1
+            continue
+        layer = _layer_from_upstream(ctx, image, name, hint)
+        if layer is None:
+            continue
+        layers.append(layer)
+    if dropped:
+        ctx.warnings.append("图层数超过上限，已保留背景 + 上游前 %d 层（%d 层没落）"
+                            % (limit, dropped))
+    return layers
+
+
+def _foreground_layers_from_source(ctx: Context, images: Images, failed: List[str]) -> List[Layer]:
+    """老做法（SPLIT_PIXEL_SOURCE=original）：模型 alpha 当遮罩用原图像素 + 精修 + 连通区域拆层。"""
     layers: List[Layer] = []
     entries: List[Tuple[str, Optional[Path]]] = []
     if ctx.fallback:
@@ -1018,6 +1204,15 @@ TEXT_LAYER_INK_TOLERANCE = 24                              # 与墨色每通道�
 TEXT_LAYER_MIN_COVERAGE = 0.02                             # 掩码不到原 bbox 面积 2% 就退回整块
 
 
+def _flag(value: Any) -> bool:
+    """OCR 的布尔字段（graphic）：模型可能给 bool / "true" / 1，缺字段一律视为 False。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on", "y")
+
+
 def clean_ocr_text(raw: Any) -> str:
     """OCR 原文：保留换行（行内空白收成一个空格），空行丢掉。
 
@@ -1116,14 +1311,18 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     texts = 0
     for index, layer in enumerate(candidates):
         item = info.get(index) or {}
+        if _flag(item.get("graphic")):
+            # 除了文字还带图形/图案（带图形的 logo）：保持图片层，不提供文字编辑
+            continue
         content = clean_ocr_text(item.get("text"))
         if not content or texts >= MAX_TEXTS:
             continue
         layer.kind = "text"
         layer.role = semantics.ROLE_TEXT
         layer.text = content[:200]
-        # 先按源图重建像素，再按新 bbox/墨色估 style（字号、颜色都跟源图一致）
-        rebuild_text_layer(layer, ctx.work_rgb, ctx.origin, ctx.width, ctx.height)
+        if config.pixel_source() == config.PIXEL_SOURCE_ORIGINAL:
+            # 老做法才用原图像素重建；默认保留上游像素和上游 bbox（字已经去干净了）
+            rebuild_text_layer(layer, ctx.work_rgb, ctx.origin, ctx.width, ctx.height)
         layer.style = _text_style(layer, item, ctx.loaded.width)
         try:
             layer.confidence = round(min(0.99, max(0.5, float(item.get("confidence") or 0.85))), 2)
@@ -1133,6 +1332,29 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
 
 
 def _order_and_limit(ctx: Context, layers: List[Layer]) -> List[Layer]:
+    """叠放顺序：默认按上游顺序（背景 z=0，之后 z=1,2,3…），只有 original 模式才按角色重排。"""
+    if config.pixel_source() == config.PIXEL_SOURCE_ORIGINAL:
+        return _order_and_limit_by_role(ctx, layers)
+    limit = max(2, int(ctx.max_layers or 16))
+    background = [layer for layer in layers if layer.role == semantics.ROLE_BACKGROUND][:1]
+    rest = [layer for layer in layers if layer.role != semantics.ROLE_BACKGROUND]
+    if len(background) + len(rest) > limit:
+        rest = rest[:max(0, limit - len(background))]
+        ctx.warnings.append("图层数超过上限，已保留背景 + 上游顺序的前 %d 层" % len(rest))
+    kept = background + rest
+    per_role: Dict[str, int] = {}
+    for z, layer in enumerate(kept):
+        offset = per_role.get(layer.role, 0)
+        per_role[layer.role] = offset + 1
+        layer.z = z
+        layer.id = "L%d" % (z + 1)
+        if not str(layer.name or "").strip():
+            layer.name = semantics.clean_name(None, layer.role, layer.text, index=offset + 1)
+    semantics.ensure_unique(kept)
+    return kept
+
+
+def _order_and_limit_by_role(ctx: Context, layers: List[Layer]) -> List[Layer]:
     def weight(layer: Layer) -> tuple:
         return (semantics.z_for(layer.role), layer.image.width * layer.image.height)
 
@@ -1186,6 +1408,9 @@ def build_layers(ctx: Context, images: Images) -> Tuple[List[Layer], List[str]]:
         bbox=(ox, oy, ctx.width, ctx.height),
         image=Image.fromarray(np.ascontiguousarray(rgba), "RGBA"),
     )
+    hint = upscale_warning(ctx.width, ctx.height)
+    if hint:
+        ctx.warnings.append(hint)
     object_layers = _foreground_layers(ctx, images, failed)
     if not object_layers:
         ctx.warnings.append("前景层没拆出来，只保留背景层")

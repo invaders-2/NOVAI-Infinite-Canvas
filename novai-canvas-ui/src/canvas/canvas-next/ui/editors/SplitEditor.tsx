@@ -24,7 +24,7 @@ import {
 import { OutpaintFrame } from "./OutpaintFrame";
 import { useAssetUrl } from "../useAsset";
 import { toDataUrl } from "./sourceToDataUrl";
-import { assetPathOf, eraseTextLayer, primeSplitQuote, recutLayer, resplitLayer, type SplitQuote } from "../../splitCloud";
+import { applyOriginalPixels, assetPathOf, eraseTextLayer, primeSplitQuote, recutLayer, resplitLayer, type SplitQuote } from "../../splitCloud";
 
 export { assetPathOf };
 
@@ -67,6 +67,8 @@ export type RefineLayer = {
   bbox: LayerBBox; png: string; text: string; style: LayerStyle; visible: boolean;
   /** 与文字层重叠的像素数：工具页按它显示「擦掉压在上面的字」（≥ 200 才算压着字） */
   textOverlap: number;
+  /** 该层像素来源：工具页按它收窄擦字按钮（只有 original 才显示），并在写回时原样带回 */
+  pixelSource: "upstream" | "original";
   /** 文字被改过：工具页缩略图从「字形 PNG」切到「现画文字」 */
   textEdited?: boolean;
 };
@@ -128,6 +130,7 @@ function refineSourceOf(store: CanvasStore, gid: string) {
       style: lm.style || {},
       visible: !lm.hidden,
       textOverlap: Math.max(0, Math.round(Number(lm.textOverlap) || 0)),
+      pixelSource: lm.pixelSource === "original" ? "original" : "upstream",
       ...(lm.textEdited === true ? { textEdited: true } : {}),
     };
   });
@@ -249,6 +252,8 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     if (op === "resplit-layer") { void resplitLayer(store, gid, layerId); return; }
     // 擦字：这一层压着文字时才有这颗按钮；接口一次出一张图，结果按 keep 规则落回原轮廓
     if (op === "erase-text") { void eraseTextLayer(store, gid, layerId); return; }
+    // 用原图像素：纯本地重新合成这一层（不收费、不查报价），结果按 keep 规则落回原轮廓
+    if (op === "original-pixels") { void applyOriginalPixels(store, gid, layerId); return; }
     // 走画布自己的编辑器入口（Editors.tsx 监听 cn:editor → registry.openEditor），不跨模块直连
     const edit = (kind: string) => window.dispatchEvent(new CustomEvent("cn:editor", { detail: { kind, id: node.id } }));
     // 写回类别：keep = 轮廓不变，结果按旧 alpha 裁回原 bbox；reshape = 轮廓会变，按结果自己的尺寸和 alpha 落位

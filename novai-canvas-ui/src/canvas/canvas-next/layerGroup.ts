@@ -17,6 +17,13 @@ import { makeZip } from "./zip";
 export type LayerBBox = { x: number; y: number; w: number; h: number };
 export type LayerStyle = Record<string, unknown>;
 
+/** 这一层的像素从哪来：upstream = 直接是上游 PNG（默认，老数据缺字段也按它）；original = 用原图像素 + 该层 alpha 重新合成 */
+export type LayerPixelSource = "upstream" | "original";
+
+export function pixelSourceOf(raw: { pixelSource?: unknown } | null | undefined): LayerPixelSource {
+  return raw?.pixelSource === "original" ? "original" : "upstream";
+}
+
 export type LayerMeta = {
   groupId: string;
   sourceNodeId: string;
@@ -44,6 +51,8 @@ export type LayerMeta = {
   alphaUrl?: string;
   /** 与文字层重叠的像素数（后端算的「这层压着字」）：精修里按它显示「擦掉压在上面的字」 */
   textOverlap?: number;
+  /** 该层像素来源（上游 PNG / 用原图像素重新合成）；缺省 = upstream */
+  pixelSource?: LayerPixelSource;
 };
 
 /** 部分失败：云端拆分哪几步没拆出来（文字层没识别到就是 text 失败） */
@@ -71,6 +80,8 @@ export type SplitLayer = {
   png?: string; thumb?: string; text?: string; style?: LayerStyle; visible?: boolean;
   /** 该层与文字层的重叠像素数（后端给，≥ TEXT_OVERLAP_MIN 才算压着字） */
   textOverlap?: number;
+  /** 该层像素来源（后端 / 编辑器透传；缺省按 upstream） */
+  pixelSource?: LayerPixelSource;
   /** 用户在编辑器里改过字（含文字属性）：画布/再次打开时按文本渲染，不再用字形 PNG */
   textEdited?: boolean;
 };
@@ -128,6 +139,7 @@ export function layerMetaOf(n: CanvasNode | null | undefined): LayerMeta | null 
     ...(typeof raw.alphaUrl === "string" ? { alphaUrl: raw.alphaUrl } : {}),
     ...(raw.textOverlap != null && Number.isFinite(Number(raw.textOverlap))
       ? { textOverlap: Math.max(0, Math.round(num(raw.textOverlap))) } : {}),
+    pixelSource: pixelSourceOf(raw),
   };
 }
 
@@ -381,6 +393,7 @@ function draftOf(store: CanvasStore, gid: string, sourceId: string, layer: Split
     ...(layer.visible === false ? { hidden: true } : {}),
     ...(layer.textOverlap != null && Number.isFinite(Number(layer.textOverlap))
       ? { textOverlap: Math.max(0, Math.round(num(layer.textOverlap))) } : {}),
+    pixelSource: pixelSourceOf(layer),
   };
   return { meta, ...(type === "text" ? { text } : {}) };
 }
@@ -481,9 +494,11 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
   const notes: string[] = [];
   if (partial) notes.push(`${partial.failed_steps.length} 步没拆出`);
   const warns = (result.warnings || []).map((x) => String(x || "").trim()).filter(Boolean);
-  // 「有 N 层压着文字」优先：后端会在 warnings 里给这句话，但它不一定是第一条
+  // 「上游最高 2K」与「有 N 层压着文字」优先：后端在 warnings 里给这两句，但它们不一定排第一
+  const upscaleWarn = warns.find((t) => t.includes("上游最高 2K"));
   const pressingWarn = warns.find((t) => t.includes("压着文字"));
-  const otherWarn = warns.find((t) => t !== pressingWarn);
+  const otherWarn = warns.find((t) => t !== pressingWarn && t !== upscaleWarn);
+  if (upscaleWarn) notes.push(upscaleWarn);
   if (otherWarn) notes.push(otherWarn);
   const baked = layers.filter((l) => Math.max(0, Math.round(num(l.textOverlap))) >= TEXT_OVERLAP_MIN).length;
   const pressingNote = pressingWarn || (baked > 0 ? `有 ${baked} 层压着文字，可在编辑里擦掉` : "");
@@ -543,9 +558,10 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
         const url = draft.meta.png || draft.meta.thumb || layerMetaOf(prev)?.png || "";
         const out = outOf(node);
         if (url && out?.url !== url) node = withGen(node, { hist: [{ ...(out || {}), url, w: draft.meta.bbox.w, h: draft.meta.bbox.h }], hi: 0, uploaded: true });
-        // 编辑器（可能是缓存里的旧页面）没回传 textOverlap 时保留之前的读数，别把「压着字」的信息写丢
+        // 编辑器（可能是缓存里的旧页面）没回传 textOverlap / pixelSource 时保留之前的读数，别把「压着字」「用原图像素」的信息写丢
         const keptOverlap = draft.meta.textOverlap == null && layerMetaOf(prev)?.textOverlap != null ? { textOverlap: layerMetaOf(prev)!.textOverlap } : {};
-        node = withLayerMeta(node, { ...draft.meta, png: url, alphaUrl: layerMetaOf(prev)?.alphaUrl || url, ...keptOverlap });
+        const keptSource = layer.pixelSource == null && layerMetaOf(prev)?.pixelSource ? { pixelSource: layerMetaOf(prev)!.pixelSource } : {};
+        node = withLayerMeta(node, { ...draft.meta, png: url, alphaUrl: layerMetaOf(prev)?.alphaUrl || url, ...keptOverlap, ...keptSource });
       }
       nextNodes.push(node); keepIds.add(node.id);
       return;

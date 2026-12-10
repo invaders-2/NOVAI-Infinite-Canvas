@@ -366,6 +366,21 @@ assert(lg.includes('layer.textEdited === true'), '宿主写回按 textEdited 保
 assert(se.includes('textEdited') && se.includes('lm.textEdited === true ? { textEdited: true }'), '宿主把图层的 textEdited 一起交给编辑器');
 assert(tool.includes("if(k.charAt(0)==='_') return;") && tool.includes('state.layers=cloneLayers(arr);'), '撤销 / 重做克隆层状态（含 textEdited）并重绘，撤销回到 PNG');
 
+/* ---------- C-7b 文字层可编辑能力（本轮只验证、不回退） ---------- */
+assert(tool.includes("var type=l.type==='text'?'text':'image';"), '后端 kind=image 不会被当成文字层');
+assert(tool.includes("el.addEventListener('dblclick',function(e){") && tool.includes('enterTextEdit(l.id,e);'), '双击文字层进入原地文字编辑');
+assert(tool.includes('if(l.textEdited!==true && l.png){ l.textEdited=true; renderStage(); }'), '双击后从上游 PNG 原地切成可编辑文字节点（textEdited）');
+assert(tool.includes('out.text=(l.text==null') && tool.includes('out.ocrText=out.text;'), '初始内容取 OCR 结果');
+assert(tool.includes('out.ocrColor=hexOf(st.color)||null;') && tool.includes('color: out.ocrColor||') && tool.includes('fontWeight: normWeight(st.fontWeight||400)') && tool.includes('fontSize: Math.round(+st.fontSize') && tool.includes('lineHeight: +(st.lineHeight||1.15)') && tool.includes("align: (st.align==='center'||st.align==='right')? st.align:'left'"), '初始颜色 / 字号 / 字重 / 对齐 / 行距取 OCR style');
+assert(tool.includes('function applyTextBox(l){') && tool.includes("el.style.left=b.x+'px';") && tool.includes("el.style.width=b.w+'px';"), '未改字时位置 / 宽度对齐该层 bbox');
+assert(tool.includes("if(l.type==='text'){ drawText(ctx,l,1); ctx.restore(); return; }"), '合成 / 导出遇到文字层直接画文字节点（改过字后不再用 PNG）');
+assert(/raw\.split\('\\n'\)\.forEach\(function\(line,i\)\{/.test(tool) && tool.includes('var lh = (st.lineHeight||1.15)*fs;'), '多行文字逐行绘制并保留行距');
+assert(tool.includes('l.text = t.value;') && tool.includes('l.text=t.textContent;'), '右栏改字 / 原地编辑都会写回文字节点内容（保留换行）');
+assert(tool.includes('text:l.text, style:l.style,'), '保存写回时文字内容与排版样式一起交给图层组');
+assert(ed.includes("sel[0].type === 'text' ? edTextPanel(sel[0]) : edImagePanel(sel[0])"), '只有文字层出文字属性面板');
+const imgPanel = ed.slice(ed.indexOf('function edImagePanel('), ed.indexOf('function edRenderInspector('));
+assert(imgPanel.length > 200 && imgPanel.includes('仅图片') && !imgPanel.includes('data-ed-text'), '后端 kind=image 的层显示「仅图片」，不提供文字编辑');
+
 /* ---------- 构建产物 ---------- */
 const built = read('static/novai-canvas/canvas.js');
 const builtCss = read('static/novai-canvas/canvas.css');

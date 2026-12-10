@@ -497,6 +497,87 @@ export async function eraseTextLayer(store: CanvasStore, gid: string, layerId: s
   return true;
 }
 
+/* ---------- 用原图像素重新合成这一层（精修 → layer-op "original-pixels"；纯本地、不收费、不打上游） ---------- */
+export const LAYER_PIXELS_PATH = "/api/canvas/split/layer-pixels";
+
+export type LayerPixelsBody = {
+  assetRef?: string;
+  image?: string;
+  /** 文字层：后端按文字层旧做法用墨色掩码重建原图字形（图片层不传 / false） */
+  text?: boolean;
+  /** 这一层当前的 PNG（后端用它的 alpha 当遮罩）与它在原图里的 bbox */
+  layer: EraseRegion;
+};
+
+type LayerPixelsOk = { ok: true; png: string };
+type LayerPixelsFail = { ok: false; error: string };
+
+async function postLayerPixels(body: LayerPixelsBody): Promise<LayerPixelsOk | LayerPixelsFail> {
+  try {
+    const res = await fetch(LAYER_PIXELS_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = (await res.json().catch(() => null)) as
+      { ok?: boolean; png?: unknown; image?: unknown; error?: { message?: unknown } } | null;
+    if (!res.ok || !payload || payload.ok === false) {
+      return { ok: false, error: serverErrorOf(payload) || `重新合成失败（HTTP ${res.status}）` };
+    }
+    const png = typeof payload.png === "string" ? payload.png : typeof payload.image === "string" ? payload.image : "";
+    if (!png.startsWith("data:image/")) return { ok: false, error: "后端没有回传合成结果" };
+    return { ok: true, png };
+  } catch (err) {
+    return { ok: false, error: splitReasonText(err) };
+  }
+}
+
+/**
+ * 精修里「用原图像素」：把这一层当前的 PNG（alpha 当遮罩）+ 源图交给后端，
+ * 后端用源图同位置的像素重新合成（纯本地、不收费、不打上游）；文字层带 text:true，
+ * 后端按墨色掩码重建原图字形。结果按 keep 规则落位（bbox / 位置都不变），并把该层 pixelSource 记成 original。
+ */
+export async function applyOriginalPixels(store: CanvasStore, gid: string, layerId: string): Promise<boolean> {
+  const layerNode = layerNodesOf(store.state.doc, gid).find((n) => layerMetaOf(n)?.layerId === layerId);
+  const lm = layerMetaOf(layerNode);
+  if (!layerNode || !lm) { store.toast("画布上找不到这一层，可能已经被删掉了"); return false; }
+  const group = store.node(gid);
+  const meta = layerGroupOf(group);
+  const src = await sourceBodyOf(store, meta?.sourceNodeId || "", "custom", { selection: lm.bbox, text: false });
+  if (!src) { store.toast("源图已经不在了，没法按原图像素合成"); return false; }
+  const layerPng = await pngDataUrlOf(store, outOf(layerNode)?.url || lm.png || "");
+  if (!layerPng) { store.toast("这一层的图读不出来，没法按原图像素合成"); return false; }
+  // 不查报价、不做 edQuoteGate：这个动作纯本地，不扣积分也不打上游
+  const run = await postLayerPixels({
+    ...(src.assetRef ? { assetRef: src.assetRef } : { image: src.image }),
+    text: lm.type === "text",
+    layer: { image: layerPng, bbox: lm.bbox },
+  });
+  if (!run.ok) { store.toast("按原图像素合成失败：" + run.error, 5000); return false; }
+  const url = await importPng(store, run.png, `${lm.name || "图层"} 原图.png`);
+  if (!url) { store.toast("合成结果上传失败，这一层保持原样"); return false; }
+  const live = store.node(layerNode.id);
+  if (!live) return false;
+  store.snapshot();
+  if (lm.type === "text") {
+    // 文字层显示 / 合成用的是 layerMeta.png（不是节点 gen 里的图）：只换这张图，bbox / 位置不动；
+    // textEdited 保持原样（改过字的层仍按文字节点显示，不回退成 PNG）
+    store.updateNode(live.id, (n) => withLayerMeta(n, { png: url, pixelSource: "original" }), { history: false });
+  } else {
+    const g = genOf(live);
+    store.updateNode(live.id, (n) => withGen({ ...n }, g.hist.length
+      ? { hist: g.hist.map((o, i) => (i === g.hi ? { ...o, url } : o)) }
+      : { hist: [{ url }], hi: 0 }), { history: false });
+    // 与「擦字 / 修改图片 / 局部重绘」同一条落位路径：keep = 按该层旧 alpha 裁回原 bbox（轮廓不动）
+    markLayerWriteback(live.id, "keep");
+    if (takeLayerWriteback(live.id) === "keep") await applyLayerAlphaToResult(store, live.id, { quiet: true, history: false });
+    // 这一层已经是「原图像素 + 该层 alpha」重新合成的，记下来给下次打开精修时用
+    if (store.node(live.id)) store.updateNode(live.id, (n) => withLayerMeta(n, { pixelSource: "original" }), { history: false });
+  }
+  store.toast(`已把「${lm.name}」按原图像素重新合成（不收费）`);
+  return true;
+}
+
 /* ---------- 部分失败提示文案 ---------- */
 const STEP_LABEL: Record<string, string> = {
   text: "文字层未拆出", subject: "主体层未拆出", background: "背景层未拆出",

@@ -2128,6 +2128,8 @@ function normalizeLayer(l,i,board){
     adjust: layerAdjust({ adjust:l.adjust, style:st })
   };
   if(l.textOverlap!=null && isFinite(parseInt(l.textOverlap,10)) && parseInt(l.textOverlap,10)>0) out.textOverlap=Math.round(parseInt(l.textOverlap,10));
+  /* 像素来源：后端 / 图层组原样带过来；老数据没有这个字段就按上游 PNG 当图层 */
+  out.pixelSource = l.pixelSource === 'original' ? 'original' : 'upstream';
   if(type!=='text'){
     /* 图片层也保留 style / 不透明度 / 旋转：右侧读数按这些真实字段显示，保存时随 style 一起带走 */
     out.style=st;
@@ -4470,7 +4472,9 @@ function layersForHost(){
       png:l.png, thumb:l.thumb, text:l.text, style:l.style, visible:l.visible!==false,
       textEdited:l.textEdited===true,
       /* textOverlap 原样带回：写回图层组后「压着字」的信息还在（旧缓存页面不带就由宿主保留旧值） */
-      ...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {}) };
+      ...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {}),
+      /* pixelSource 原样带回：这层是不是「用原图像素」合成的，写回图层组后还得知道 */
+      pixelSource:l.pixelSource === 'original' ? 'original' : 'upstream' };
   });
 }
 function saveAsImageNode(){
@@ -5154,6 +5158,8 @@ var ERASE_ACTION = '擦掉压在上面的字';
 function eraseEligible(l){
   if(!l || l.type !== 'image') return false;
   if(l.role === 'background' || l.role === 'text') return false;
+  /* 上游层本来就没压字（画糊也只糊自己）；只有「用原图像素」重新合成的层才可能把原图里的字带回来 */
+  if(l.pixelSource !== 'original') return false;
   return (parseInt(l.textOverlap, 10) || 0) >= TEXT_OVERLAP_MIN;
 }
 
@@ -5573,6 +5579,9 @@ function edTextPanel(l){
     + edRange('不透明度', 'opacity', op, 0, 100, 1, '%', l.id, 'sl-rf-opacity')
     + edRange('缩放', 'scale', sc, 10, 300, 1, '%', l.id, 'sl-rf-scale')
     + '</div>';
+  h += '<div class="ed-group"><div class="ed-group-label">单层动作</div>'
+    + edAct('用原图像素', 'box', 'original-pixels', false, '按原图像素重建这一层的字形，不收费')
+    + '</div>';
   return h;
 }
 function edImagePanel(l){
@@ -5585,7 +5594,7 @@ function edImagePanel(l){
   var gateResplit = edQuoteGate(state.quote, '重新拆这一层');
   var gateErase = edQuoteGate(state.quote, ERASE_ACTION);
   var isBg = l.role === 'background';
-  var h = '<div class="ed-insp-head"><span class="ed-insp-name">' + esc(l.name || '图层') + '</span><span class="ed-kind-tag">' + edTagOf(l) + '</span></div>';
+  var h = '<div class="ed-insp-head"><span class="ed-insp-name">' + esc(l.name || '图层') + '</span><span class="ed-kind-tag">' + edTagOf(l) + '</span><span class="rf-only" title="这一层没有可编辑的文字，只按图片处理">仅图片</span></div>';
   h += '<div class="ed-group"><div class="ed-group-label">变换</div>'
     + edRange('不透明度', 'opacity', op, 0, 100, 1, '%', l.id, 'sl-rf-opacity')
     + edRange('缩放', 'scale', sc, 10, 300, 1, '%', l.id, 'sl-rf-scale')
@@ -5602,6 +5611,7 @@ function edImagePanel(l){
   else h += edAct('替换图片', 'upload', 'replace', false, '在画布上替换这一层的图');
   h += edAct('重新抠图', 'scissors', 'recutout', gateRecut.disabled, gateRecut.title);
   h += edAct('重新拆这一层', 'layers', 'resplit-layer', gateResplit.disabled, gateResplit.title);
+  h += edAct('用原图像素', 'box', 'original-pixels', false, '按原图像素重新合成这一层，不收费');
   if(eraseEligible(l)) h += edAct(ERASE_ACTION, 'brush', 'erase-text', gateErase.disabled, gateErase.title);
   h += '</div>';
   return h;
@@ -5687,6 +5697,7 @@ function edInspectorClick(e){
       replace: ['replace', edPrimary() && edPrimary().role === 'background' ? '替换背景' : '替换图片'],
       recutout: ['recutout', '重新抠图'],
       'resplit-layer': ['resplit-layer', '重新拆这一层'],
+      'original-pixels': ['original-pixels', '用原图像素'],
       'erase-text': ['erase-text', ERASE_ACTION]
     };
     var op = ops[k];

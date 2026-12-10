@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
+const vm = require('vm');
 
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
@@ -109,7 +110,7 @@ assert(cloud.includes('markLayerWriteback(live.id, "keep");'), '写回前打 kee
 assert(cloud.includes('if (takeLayerWriteback(live.id) === "keep") await applyLayerAlphaToResult(store, live.id, { quiet: true, history: false });'), 'keep = 按该层旧 alpha 裁回原 bbox');
 assert(cloud.includes('store.updateNode(live.id, (n) => withLayerMeta(n, { textOverlap: 0 }), { history: false });'), '擦完把这层的 textOverlap 清零（按钮不再出现）');
 
-assert(se.includes('import { assetPathOf, eraseTextLayer, primeSplitQuote, recutLayer, resplitLayer, type SplitQuote } from "../../splitCloud";'), 'SplitEditor 引入 eraseTextLayer');
+assert(se.includes('import { applyOriginalPixels, assetPathOf, eraseTextLayer, primeSplitQuote, recutLayer, resplitLayer, type SplitQuote } from "../../splitCloud";'), 'SplitEditor 引入 eraseTextLayer / applyOriginalPixels');
 assert(se.includes('if (op === "erase-text") { void eraseTextLayer(store, gid, layerId); return; }'), 'layer-op "erase-text" 路由到 eraseTextLayer');
 assert(se.includes('textOverlap: Math.max(0, Math.round(Number(lm.textOverlap) || 0)),'), '精修 init 的 layers 带 textOverlap');
 
@@ -130,6 +131,47 @@ assert(ed.includes("'erase-text': ['erase-text', ERASE_ACTION]") && ed.includes(
 assert(!tool.includes('/erase/quote'), '编辑器不再查擦字报价（价格不显示，能不能擦交给宿主判断）');
 assert(!ed.includes('paintErasePrice') && !ed.includes('quoteTitle') && !ed.includes('paintPriceWith'), '没有价格绘制函数');
 assert(tool.includes('...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {})'), '保存时把 textOverlap 原样带回图层组');
+
+/* ---------- 1.7 用原图像素（不收费、不受报价可用性管）+ 擦字按钮收窄到 original 层 ---------- */
+assert(cloud.includes('export const LAYER_PIXELS_PATH = "/api/canvas/split/layer-pixels";'), '用原图像素走 POST /api/canvas/split/layer-pixels');
+assert(cloud.includes('export async function applyOriginalPixels(store: CanvasStore, gid: string, layerId: string): Promise<boolean>'), 'splitCloud 有 applyOriginalPixels');
+const origStart = cloud.indexOf('export async function applyOriginalPixels');
+const origFn = origStart >= 0 ? cloud.slice(origStart, cloud.indexOf('/* ---------- 部分失败提示文案')) : '';
+assert(origFn.length > 500, 'applyOriginalPixels 整段能取到');
+assert(!origFn.includes('primeSplitQuote') && !origFn.includes('splitAvailable'), '用原图像素不查报价 / 不受报价可用性管（不收费）');
+assert(origFn.includes('const src = await sourceBodyOf(store, meta?.sourceNodeId || "", "custom", { selection: lm.bbox, text: false });'), '源图走 sourceBodyOf（能拿素材路径就不传 dataURL）');
+assert(origFn.includes('...(src.assetRef ? { assetRef: src.assetRef } : { image: src.image }),') && origFn.includes('layer: { image: layerPng, bbox: lm.bbox },'), '请求体 = assetRef / 源图 dataURL + 该层 PNG 与 bbox');
+assert(origFn.includes('text: lm.type === "text",'), '文字层带 text:true（后端按墨色掩码重建字形），图片层为 false');
+assert(origFn.includes('markLayerWriteback(live.id, "keep");') && origFn.includes('if (takeLayerWriteback(live.id) === "keep") await applyLayerAlphaToResult(store, live.id, { quiet: true, history: false });'), '结果按 keep 规则落回原轮廓（与擦字同一条写回路径）');
+assert(origFn.includes('withLayerMeta(n, { pixelSource: "original" })'), '成功后把这一层 meta 的 pixelSource 改成 original');
+assert(origFn.includes('按原图像素重新合成（不收费）'), '成功 toast 写明不收费');
+
+assert(se.includes('applyOriginalPixels') && se.includes('if (op === "original-pixels") { void applyOriginalPixels(store, gid, layerId); return; }'), 'layer-op "original-pixels" 路由到 applyOriginalPixels');
+assert(se.includes('pixelSource: lm.pixelSource === "original" ? "original" : "upstream",'), '精修 init 的 layers 带 pixelSource（老数据按 upstream）');
+
+assert(lg.includes('export type LayerPixelSource = "upstream" | "original";') && lg.includes('pixelSource?: LayerPixelSource;'), 'LayerMeta / SplitLayer 带 pixelSource');
+assert(lg.includes('export function pixelSourceOf(') && lg.includes('return raw?.pixelSource === "original" ? "original" : "upstream";'), '老数据缺字段按 upstream');
+assert(lg.includes('pixelSource: pixelSourceOf(raw),') && lg.includes('pixelSource: pixelSourceOf(layer),'), '读取 / 创建组 / 写回都透传 pixelSource');
+assert(lg.includes('const keptSource = layer.pixelSource == null && layerMetaOf(prev)?.pixelSource'), '旧缓存页面没回传 pixelSource 时保留之前的值');
+assert(lg.includes('上游最高 2K'), '完成提示优先带出「上游最高 2K，图层按原图尺寸放大」');
+
+assert(ed.includes("edAct('用原图像素', 'box', 'original-pixels', false, '按原图像素重新合成这一层，不收费')"), '图片层右栏单层动作有「用原图像素」，悬停写明不收费');
+const textPanel = ed.slice(ed.indexOf('function edTextPanel('), ed.indexOf('function edImagePanel('));
+assert(textPanel.includes("edAct('用原图像素', 'box', 'original-pixels', false, '按原图像素重建这一层的字形，不收费')"), '文字层右栏也有「用原图像素」（重建原图字形）');
+assert(!ed.includes("edQuoteGate(state.quote, '用原图像素')"), '用原图像素不挂报价门禁');
+assert(ed.includes("'original-pixels': ['original-pixels', '用原图像素']") && ed.includes('sendLayerOp(op[0], op[1])'), '点击把 original-pixels 交回宿主');
+assert(ed.includes("if(l.pixelSource !== 'original') return false;"), '擦字按钮只在 pixelSource === "original" 的层出现');
+assert(tool.includes("out.pixelSource = l.pixelSource === 'original' ? 'original' : 'upstream';"), '工具页读入 pixelSource（老数据按 upstream）');
+assert(tool.includes("pixelSource:l.pixelSource === 'original' ? 'original' : 'upstream'"), '保存时把 pixelSource 原样带回图层组');
+const eraseStart = tool.indexOf('var TEXT_OVERLAP_MIN = 200;');
+const eraseEnd = tool.indexOf('var ED_SWATCHES');
+const eraseSandbox = {};
+vm.runInNewContext(tool.slice(eraseStart, eraseEnd) + '\nthis.eraseEligible = eraseEligible;', eraseSandbox);
+const canErase = (extra) => eraseSandbox.eraseEligible({ type: 'image', role: 'subject', textOverlap: 900, ...extra });
+assert.strictEqual(canErase({ pixelSource: 'upstream' }), false, '上游层默认不显示擦字（哪怕 textOverlap 很大）');
+assert.strictEqual(canErase({ pixelSource: 'original' }), true, 'original 且 textOverlap ≥ 200 才显示擦字');
+assert.strictEqual(canErase({ pixelSource: 'original', textOverlap: 120 }), false, 'original 但重叠不到 200 也不显示');
+assert.strictEqual(canErase({ pixelSource: 'upstream', role: 'background' }), false, '背景层不显示擦字');
 
 /* ---------- 2. 行为级（临时 bundle + 假 store / 假 DOM） ---------- */
 const esbuild = require('../novai-canvas-ui/node_modules/esbuild');
@@ -365,6 +407,24 @@ async function test(name, fn) {
         assert.strictEqual(layerOps.takeLayerWriteback('L1'), null);
     });
 
+    await test('图层组透传 pixelSource：payload 带回、旧页面没带时保留原值、缺省按 upstream', () => {
+        const layer = (extra) => ({ id: 'L1', name: '主体', type: 'image', role: 'subject', bbox: { x: 0, y: 0, w: 330, h: 330 }, ...extra });
+        const fresh = fixture('data:image/png;base64,RESULT');
+        fresh.edges = [];
+        const first = makeStore(fresh);
+        layerOps.syncLayerGroupFromEditor(first.store, 'g1', { width: 330, height: 330, layers: [layer({})] });
+        assert.strictEqual(first.state.doc.nodes.find((n) => n.id === 'L1').data.layerMeta.pixelSource, 'upstream', '没带 pixelSource 的老数据按 upstream');
+
+        const original = fixture('data:image/png;base64,RESULT');
+        original.edges = [];
+        original.nodes[1].data.layerMeta.pixelSource = 'original';
+        const second = makeStore(original);
+        layerOps.syncLayerGroupFromEditor(second.store, 'g1', { width: 330, height: 330, layers: [layer({ pixelSource: 'original' })] });
+        assert.strictEqual(second.state.doc.nodes.find((n) => n.id === 'L1').data.layerMeta.pixelSource, 'original', '编辑器带 original 就写 original');
+        layerOps.syncLayerGroupFromEditor(second.store, 'g1', { width: 330, height: 330, layers: [layer({})] });
+        assert.strictEqual(second.state.doc.nodes.find((n) => n.id === 'L1').data.layerMeta.pixelSource, 'original', '旧缓存页面没回传时保留之前的值');
+    });
+
 
     /* ---------- 3. 擦字（手动）：一次普通生图请求，结果按 keep 规则落位 ---------- */
     const cloudStateStub = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'erase-')), 'cloudState.js');
@@ -391,6 +451,7 @@ async function test(name, fn) {
         const u = String(url);
         calls.push({ url: u, opts: opts || {} });
         if (u === '/api/canvas/split/erase') return { ok: true, status: 200, json: async () => ({ ok: true, png: 'data:image/png;base64,ERASED' }) };
+        if (u === '/api/canvas/split/layer-pixels') return { ok: true, status: 200, json: async () => ({ ok: true, png: 'data:image/png;base64,ORIG', pixelSource: 'original' }) };
         if (u.startsWith('/api/canvas/split/quote')) return { ok: true, status: 200, json: async () => ({ ok: true, available: true, mode: 'credits', credits: 6 }) };
         throw new Error('unexpected fetch ' + u);
     };
@@ -485,6 +546,69 @@ async function test(name, fn) {
         assert(stats.toast.some((t) => t.includes('没有压着文字')), '提示这一层没压着文字');
     });
 
+    /* ---------- 3.1 用原图像素：纯本地重新合成，不查报价、结果按 keep 落位 ---------- */
+    await test('用原图像素：不查报价、一次 POST /api/canvas/split/layer-pixels（源图 assetRef + 该层 PNG/bbox）→ keep 落位、pixelSource 改 original', async () => {
+        calls.length = 0;
+        const { store, stats, state } = makeStore(eraseFixture(0));
+        store.backend.resolveAsset = async (ref) => ref;
+        store.backend.importAsset = async () => 'data:image/png;base64,ORIG';
+        store.backend.importAssetFile = async () => 'data:image/png;base64,KEEP';
+        const ok = await cloudApi.applyOriginalPixels(store, 'g1', 'L1');
+        assert.strictEqual(ok, true, 'applyOriginalPixels 返回 true');
+        assert(!calls.some((c) => c.url.startsWith('/api/canvas/split/quote')), '不查报价（不收费）');
+        const post = calls.find((c) => c.url === '/api/canvas/split/layer-pixels');
+        assert(post && post.opts.method === 'POST', 'POST /api/canvas/split/layer-pixels');
+        const body = JSON.parse(String(post.opts.body));
+        assert.strictEqual(body.assetRef, '/assets/src.png', '源图走 assetRef');
+        assert.strictEqual(body.image, undefined, '有 assetRef 就不塞整张源图');
+        assert.strictEqual(body.layer.image, 'data:image/png;base64,ALPHA', '该层当前 PNG 转成 dataURL');
+        assert.deepStrictEqual(body.layer.bbox, { x: 0, y: 0, w: 330, h: 330 }, '该层 bbox 原样带上');
+        assert.strictEqual(body.text, false, '图片层按原图像素合成，不带文字重建');
+        assert(!('mode' in body), '契约里没有 mode / 计费字段');
+        const layer = state.doc.nodes.find((n) => n.id === 'L1');
+        assert.strictEqual(layer.data.gen.hist[0].url, 'data:image/png;base64,KEEP', '结果按 keep 规则写回');
+        assert.deepStrictEqual(layer.data.layerMeta.bbox, { x: 0, y: 0, w: 330, h: 330 }, 'keep 不改轮廓 / 位置');
+        assert.strictEqual(layer.data.layerMeta.pixelSource, 'original', '这一层改成 original');
+        assert.strictEqual(stats.snapshot, 1, '整次只记一次撤销');
+        assert(stats.toast.some((t) => t.includes('不收费')), '成功提示写明不收费');
+    });
+
+    await test('用原图像素：文字层带 text:true 发一次请求，换掉字形 PNG 并保持可编辑', async () => {
+        calls.length = 0;
+        const { store, stats, state } = makeStore(eraseFixture(0));
+        store.backend.resolveAsset = async (ref) => ref;
+        store.backend.importAsset = async () => 'data:image/png;base64,TEXTORIG';
+        const ok = await cloudApi.applyOriginalPixels(store, 'g1', 'T1');
+        assert.strictEqual(ok, true, '文字层也能按原图像素重建字形');
+        const post = calls.find((c) => c.url === '/api/canvas/split/layer-pixels');
+        assert(post && post.opts.method === 'POST', 'POST /api/canvas/split/layer-pixels');
+        const body = JSON.parse(String(post.opts.body));
+        assert.strictEqual(body.text, true, '文字层请求带 text:true（后端按墨色掩码重建）');
+        assert.strictEqual(body.assetRef, '/assets/src.png', '源图走 assetRef');
+        assert.strictEqual(body.layer.image, 'data:image/png;base64,TEXT', '文字层当前字形 PNG 转成 dataURL');
+        assert.deepStrictEqual(body.layer.bbox, { x: 20, y: 60, w: 120, h: 40 }, '文字层 bbox 原样带上');
+        const layer = state.doc.nodes.find((n) => n.id === 'T1');
+        assert.strictEqual(layer.data.layerMeta.png, 'data:image/png;base64,TEXTORIG', '重建结果写回 layerMeta.png（文字层显示 / 合成用的就是它）');
+        assert.strictEqual(layer.data.layerMeta.pixelSource, 'original', '这一层改成 original');
+        assert.notStrictEqual(layer.data.layerMeta.textEdited, true, '没改过字的层仍按 PNG 显示');
+        assert.strictEqual(stats.snapshot, 1, '整次只记一次撤销');
+        assert(stats.toast.some((t) => t.includes('不收费')), '成功提示写明不收费');
+    });
+
+    await test('用原图像素：改过字的文字层不会回退成 PNG（textEdited 保持不变）', async () => {
+        calls.length = 0;
+        const doc = eraseFixture(0);
+        doc.nodes.find((n) => n.id === 'T1').data.layerMeta.textEdited = true;
+        const { store, state } = makeStore(doc);
+        store.backend.resolveAsset = async (ref) => ref;
+        store.backend.importAsset = async () => 'data:image/png;base64,TEXTORIG2';
+        const ok = await cloudApi.applyOriginalPixels(store, 'g1', 'T1');
+        assert.strictEqual(ok, true, '文字层仍可重建字形');
+        const layer = state.doc.nodes.find((n) => n.id === 'T1');
+        assert.strictEqual(layer.data.layerMeta.png, 'data:image/png;base64,TEXTORIG2', '新字形 PNG 记下来');
+        assert.strictEqual(layer.data.layerMeta.textEdited, true, '改过字的层仍然是文字节点，导出 / 合成继续用文字');
+    });
+
 
     await test('拆分完成提示：有 N 层压着文字，可在编辑里擦掉（后端 warnings 没给也自己数）', async () => {
         const doc = { nodes: [{ id: 'src', kind: 'image', x: 0, y: 0, w: 330, h: 330, text: '源图', data: { gen: { title: '源图', hist: [{ url: '/assets/src.png' }], hi: 0 } } }], edges: [] };
@@ -501,6 +625,23 @@ async function test(name, fn) {
         const line = stats.toast.join(' | ');
         assert(line.includes('有 1 层压着文字，可在编辑里擦掉'), '完成提示带「有 1 层压着文字，可在编辑里擦掉」：' + line);
         assert(line.includes('一张前景图没读到'), '其它 warning 依然显示：' + line);
+    });
+
+    await test('拆分完成提示：后端 warnings 的「上游最高 2K，图层按原图尺寸放大」优先带出来', async () => {
+        const doc = { nodes: [{ id: 'src', kind: 'image', x: 0, y: 0, w: 330, h: 330, text: '源图', data: { gen: { title: '源图', hist: [{ url: '/assets/src.png' }], hi: 0 } } }], edges: [] };
+        const { store, stats } = makeStore(doc);
+        layerOps.createLayerGroup(store, 'src', {
+            width: 330, height: 330,
+            layers: [
+                { id: 'L1', name: '背景', type: 'image', role: 'background', bbox: { x: 0, y: 0, w: 330, h: 330 } },
+                { id: 'L2', name: '主体', type: 'image', role: 'subject', bbox: { x: 10, y: 10, w: 300, h: 300 }, textOverlap: 900 },
+            ],
+            warnings: ['背景层用了补边', '上游最高 2K，图层按原图尺寸放大', '有 1 层压着文字，可在编辑里擦掉'],
+        }, 'auto');
+        const line = stats.toast.join(' | ');
+        assert(line.includes('上游最高 2K，图层按原图尺寸放大'), '这条 warning 一定带出来：' + line);
+        assert(line.includes('背景层用了补边'), '其它 warning 仍然显示：' + line);
+        assert(line.includes('有 1 层压着文字，可在编辑里擦掉'), '压着文字的提示也在：' + line);
     });
 
     await test('拆分完成提示：后端 warnings 里那句话就算不在第一条也会显示', async () => {

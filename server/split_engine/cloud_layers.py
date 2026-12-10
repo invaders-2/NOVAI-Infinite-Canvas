@@ -142,6 +142,22 @@ def _image_refs(data: Dict[str, Any]) -> List[str]:
     return urls
 
 
+def _image_names(data: Dict[str, Any]) -> List[str]:
+    """data.result.images[] 里模型给的图层名（name/label），与 images 等长（没有就是空串）。"""
+    result = data.get("result")
+    result = result if isinstance(result, dict) else {}
+    images = result.get("images")
+    if not isinstance(images, list):
+        images = data.get("images")
+    names: List[str] = []
+    for item in images or []:
+        if isinstance(item, dict):
+            names.append(str(item.get("name") or item.get("label") or "").strip()[:64])
+        else:
+            names.append("")
+    return names
+
+
 def normalize_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     data = payload.get("data")
     data = data if isinstance(data, dict) else {}
@@ -151,6 +167,7 @@ def normalize_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "status": status,
         "images": _image_refs(data) or _image_refs(payload),
+        "names": _image_names(data) or _image_names(payload),
         "cost": _as_number(data.get("cost")) if data.get("cost") is not None else _as_number(payload.get("cost")),
         "message": message or str(data.get("message") or "")[:300],
         "progress": _as_number(data.get("progress")),

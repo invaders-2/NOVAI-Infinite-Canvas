@@ -159,6 +159,19 @@ def detach_grace() -> float:
     return value if 0.0 <= value <= 300.0 else DEFAULT_DETACH_GRACE
 
 
+PIXEL_SOURCE_UPSTREAM = "upstream"
+PIXEL_SOURCE_ORIGINAL = "original"
+
+
+def pixel_source() -> str:
+    """前景层像素来源：upstream（默认，直接用上游拆出来的 RGBA）/ original（用原图重合成）。
+
+    非法值按 upstream：上游已经去掉压在主体上的字并补全了被挡住的部分，原样落层才对得上。
+    """
+    raw = (os.environ.get("SPLIT_PIXEL_SOURCE") or "").strip().lower()
+    return PIXEL_SOURCE_ORIGINAL if raw == PIXEL_SOURCE_ORIGINAL else PIXEL_SOURCE_UPSTREAM
+
+
 def small_layer_ratio() -> float:
     """连通区域面积小于画布的 0.3% 时并入最近邻层。"""
     raw = (os.environ.get("SPLIT_SMALL_LAYER_RATIO") or "").strip()

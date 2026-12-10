@@ -28,6 +28,8 @@ class Layer:
     text_overlap: int = 0
     # 转存进素材库后的地址（云端结果 URL 会过期，落库后的 URL 不会）
     asset_url: str = ""
+    # 像素来源：upstream = 上游拆出来的 RGBA（默认）；original = 用原图重合成
+    pixel_source: str = "upstream"
 
     @property
     def area(self) -> int:

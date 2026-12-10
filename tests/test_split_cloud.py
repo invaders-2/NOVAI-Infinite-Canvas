@@ -21,6 +21,7 @@ import os
 import sys
 import threading
 import time
+import types
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,6 +85,8 @@ class _FakeApiMart:
         self.reject_native = False
         self.pending_polls = 0
         self.make_layers = _default_layers
+        # 上游给回的图层名（与 make_layers 返回顺序一一对应；空串 = 没给名字）
+        self.layer_names = []
         self.ocr_items = []
         self.begin_credits = None
         self.quote_credits = None
@@ -273,12 +276,20 @@ class _FakeApiMart:
                 return 200, {"data": {"status": "running", "progress": 0.4}}
             if "images" not in task:
                 task["images"] = self._build_images(task_id, task)
+            names = task.get("names") or []
+            images = []
+            for index, url in enumerate(task["images"]):
+                item = {"url": url}
+                if index < len(names) and names[index]:
+                    item["name"] = names[index]
+                images.append(item)
             return 200, {"data": {"status": "completed", "cost": self.cost,
-                                  "result": {"images": [{"url": url} for url in task["images"]]}}}
+                                  "result": {"images": images}}}
 
     def _build_images(self, task_id, task):
         urls = []
         layers = self.make_layers(task["kind"], task["canvas"]) or []
+        task["names"] = list(self.layer_names or [])
         for index, image in enumerate(layers, start=1):
             if image is None:
                 urls.append(self.file_url("missing-%s-%02d.png" % (task_id, index)))
@@ -386,8 +397,9 @@ def test_crop_back_removes_padding_and_matches_content():
     assert np.abs(pixels - np.array([10, 20, 30], np.int16)).max() <= 3, "裁回后应只剩内容区"
 
 
-# ───────────────────────── 2. alpha 用原图像素 ─────────────────────────
-def test_foreground_uses_original_pixels_not_model_color(own_key):
+# ───────────────────────── 2. SPLIT_PIXEL_SOURCE=original：alpha 用原图像素 ─────────────────────────
+def test_foreground_uses_original_pixels_not_model_color(own_key, monkeypatch):
+    monkeypatch.setenv("SPLIT_PIXEL_SOURCE", "original")
     result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False)
     subject = next(layer for layer in result.layers if layer.role == "subject")
     x, y, width, height = subject.bbox
@@ -399,8 +411,9 @@ def test_foreground_uses_original_pixels_not_model_color(own_key):
     assert not np.all(crop[..., :3][solid] == np.array(MAGENTA, np.uint8)), "不能直接用模型前景色"
 
 
-# ───────────────────────── 3. 连通区域拆层 ─────────────────────────
-def test_connected_regions_split_into_layers_and_merge_small(own_key):
+# ───────────────────────── 3. 连通区域拆层（original 模式） ─────────────────────────
+def test_connected_regions_split_into_layers_and_merge_small(own_key, monkeypatch):
+    monkeypatch.setenv("SPLIT_PIXEL_SOURCE", "original")
     first = (60, 80, 200, 220)
     second = (340, 200, 560, 400)
     # 20x20≈400px：低于 0.3% 画布（922px）会被并层，但高于边缘精修的去碎块阈值（~184px）
@@ -430,13 +443,16 @@ def test_connected_regions_split_into_layers_and_merge_small(own_key):
 
 
 # ───────────────────────── 4. OCR 标出文字层 ─────────────────────────
+TEXT_INK = (10, 220, 120)          # 上游给的字层颜色：和源图这段（250,250,250）明显不同
+
+
 def test_ocr_marks_text_layer_with_color_and_size(own_key):
     def layers(kind, size):
         if kind == "background":
             return [Image.new("RGB", size, (40, 50, 60))]
         if kind == "native":
             return [Image.new("RGB", size, (40, 50, 60)),
-                    _rect_layer(size, [TEXT_BOX], (255, 255, 255))]
+                    _rect_layer(size, [TEXT_BOX], TEXT_INK)]
         return []
 
     own_key.make_layers = layers
@@ -448,11 +464,11 @@ def test_ocr_marks_text_layer_with_color_and_size(own_key):
     layer = text_layers[0]
     assert layer.text == "限时 5 折"
     assert layer.role == "text"
-    # 颜色取自原图字形像素（源图文字是 250,250,250），不是模型随口给的色号
-    assert layer.style["color"] == "#FAFAFA", layer.style
+    # 颜色/字号按上游层像素估：白色系源图不会参与
+    assert layer.style["color"] == "#0ADC78", layer.style
     assert layer.style["fontSize"] == 48
     assert layer.style["fontWeight"] == 700
-    assert layer.z >= 300
+    assert layer.z == 1, "z 就是上游顺序（背景 0，之后 1）"
     chat = own_key.chat_calls[-1]["body"]
     assert chat.get("max_tokens") == pipeline_cloud.VISION_MAX_TOKENS
     assert any(part.get("type") == "image_url" for part in chat["messages"][1]["content"])
@@ -1251,3 +1267,351 @@ def _data_url(width=W, height=H):
     buffer = io.BytesIO()
     Image.fromarray(_source_image(width, height), "RGB").save(buffer, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+# ───────────────────────── 11. 上游给什么就用什么（默认 SPLIT_PIXEL_SOURCE=upstream） ─────────────────────────
+UPSTREAM_A = (10, 220, 120)
+UPSTREAM_B = (0, 90, 255)
+UPSTREAM_C = (255, 180, 0)
+BOX_A = (40, 60, 200, 220)
+BOX_B = (260, 80, 420, 260)
+BOX_C = (460, 300, 600, 440)
+
+
+def _solid_layer(size, boxes, rgb):
+    """上游前景 PNG：给定矩形不透明，其余全透明（能自己指定颜色）。"""
+    pixels = np.zeros((size[1], size[0], 4), np.uint8)
+    for x0, y0, x1, y1 in boxes:
+        pixels[y0:y1 + 1, x0:x1 + 1] = (rgb[0], rgb[1], rgb[2], 255)
+    return Image.fromarray(pixels, "RGBA")
+
+
+def test_upstream_layers_keep_their_pixels_order_and_names(own_key):
+    boxes = [BOX_A, BOX_B, BOX_C]
+    colors = [UPSTREAM_A, UPSTREAM_B, UPSTREAM_C]
+
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (245, 240, 235))] + [
+            _solid_layer(size, [box], color) for box, color in zip(boxes, colors)
+        ]
+
+    own_key.make_layers = layers
+    # 与上游返回顺序一一对应：0 号是背景，之后三张前景（第二张带名字）
+    own_key.layer_names = ["", "", "价格标签", ""]
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False)
+    foreground = [layer for layer in result.layers if layer.role != "background"]
+    assert len(foreground) == 3, [layer.name for layer in result.layers]
+    assert [layer.z for layer in result.layers] == [0, 1, 2, 3], [layer.z for layer in result.layers]
+    assert all(layer.pixel_source == "upstream" for layer in result.layers)
+
+    source = _source_image()
+    for layer, box, color in zip(foreground, boxes, colors):
+        x0, y0, x1, y1 = box
+        assert layer.bbox == (x0, y0, x1 - x0 + 1, y1 - y0 + 1), layer.bbox
+        pixels = np.asarray(layer.image, np.uint8)
+        solid = pixels[..., 3] == 255
+        assert int(solid.sum()) > 1000
+        expected = np.array(color, np.int16)
+        mad = np.abs(pixels[..., :3][solid].astype(np.int16) - expected).mean()
+        assert mad < 3, ("层像素必须是上游的", mad)
+        original = source[y0:y0 + layer.bbox[3], x0:x0 + layer.bbox[2]].astype(np.int16)
+        assert np.abs(original - expected).mean() > 60, "上游像素和原图明显不同，原图没参与合成"
+
+    assert "价格标签" in result.layers[2].name, result.layers[2].name
+    assert result.layers[1].name and result.layers[3].name, "没给名字才按角色起名"
+
+
+def test_two_islands_in_one_upstream_image_stay_one_layer(own_key):
+    """一张上游图里两个不相连的块：仍只落一层（老逻辑按连通区域会拆成两层）。"""
+    first, second = (40, 60, 200, 220), (400, 260, 600, 430)
+
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (245, 240, 235)),
+                _solid_layer(size, [first, second], UPSTREAM_A)]
+
+    own_key.make_layers = layers
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False)
+    foreground = [layer for layer in result.layers if layer.role != "background"]
+    assert len(foreground) == 1, [layer.name for layer in foreground]
+    assert foreground[0].bbox == (40, 60, 561, 371), foreground[0].bbox
+
+
+def test_text_layer_keeps_upstream_pixels_and_bbox(own_key):
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (40, 50, 60)),
+                _solid_layer(size, [TEXT_BOX], TEXT_INK)]
+
+    own_key.make_layers = layers
+    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48, "fontWeight": 700}]
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
+    layer = next(item for item in result.layers if item.kind == "text")
+    assert layer.bbox == (60, 40, 521, 71), ("bbox 保持上游尺寸，不按墨色收紧", layer.bbox)
+    pixels = np.asarray(layer.image, np.uint8)
+    solid = pixels[..., 3] == 255
+    mad = np.abs(pixels[..., :3][solid].astype(np.int16) - np.array(TEXT_INK, np.int16)).mean()
+    assert mad < 3, ("文字层像素仍是上游 PNG", mad)
+    rebuilt = _source_image()[40:40 + 71, 60:60 + 521].astype(np.int16)
+    assert np.abs(rebuilt - np.array(TEXT_INK, np.int16)).mean() > 60, "不能是用原图重建的像素"
+
+
+def test_ocr_failure_keeps_upstream_layer_as_image(own_key):
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (40, 50, 60)),
+                _solid_layer(size, [TEXT_BOX], TEXT_INK)]
+
+    own_key.make_layers = layers
+    own_key.ocr_items = []
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
+    foreground = [layer for layer in result.layers if layer.role != "background"]
+    assert len(foreground) == 1
+    assert foreground[0].kind == "image" and foreground[0].text is None
+
+
+def test_ocr_graphic_flag_keeps_image_layer(own_key):
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (40, 50, 60)),
+                _solid_layer(size, [TEXT_BOX], TEXT_INK)]
+
+    own_key.make_layers = layers
+    own_key.ocr_items = [{"index": 1, "text": "NOVAI", "graphic": True}]
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
+    foreground = [layer for layer in result.layers if layer.role != "background"]
+    assert len(foreground) == 1
+    assert foreground[0].kind == "image", "带图形的 logo 不标文字层"
+    assert foreground[0].text is None
+    assert foreground[0].style is None
+
+
+def test_pixel_source_original_splits_islands_and_marks_layers(own_key, monkeypatch):
+    """SPLIT_PIXEL_SOURCE=original：老做法照旧（原图像素 + 连通区域拆层）。"""
+    monkeypatch.setenv("SPLIT_PIXEL_SOURCE", "original")
+    first, second = (40, 60, 200, 220), (400, 260, 600, 430)
+
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (245, 240, 235)),
+                _solid_layer(size, [first, second], UPSTREAM_A)]
+
+    own_key.make_layers = layers
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False)
+    foreground = [layer for layer in result.layers if layer.role != "background"]
+    assert len(foreground) == 2, [layer.name for layer in foreground]
+    assert all(layer.pixel_source == "original" for layer in foreground)
+    assert all(layer.pixel_source == "upstream" for layer in result.layers
+               if layer.role == "background")
+
+
+def test_upscale_warning_only_past_2k():
+    assert pipeline_cloud.upscale_warning(2048, 1200) == ""
+    assert pipeline_cloud.upscale_warning(1000, 2048) == ""
+    assert pipeline_cloud.upscale_warning(3000, 2000) == "上游最高 2K，图层按原图尺寸放大"
+    assert pipeline_cloud.upscale_warning(1200, 2400) == "上游最高 2K，图层按原图尺寸放大"
+
+
+def test_build_layers_adds_the_2k_warning_for_large_sources(tmp_path):
+    """长边 > 2048 时 warnings 里要有「上游最高 2K」那条（图层是按原图尺寸放大的）。"""
+    width, height = 2400, 1600
+    plan = pipeline_cloud.plan_canvas(width, height, "2K")
+    background = tmp_path / "native-01.bin"
+    Image.new("RGB", (plan.sent_w, plan.sent_h), (20, 30, 40)).save(background, format="PNG")
+
+    loaded = types.SimpleNamespace(width=width, height=height)
+    ctx = pipeline_cloud.Context(loaded=loaded, plan=plan, work_rgb=None,
+                                 width=width, height=height, want_text=False, max_layers=16)
+    layers, _failed = pipeline_cloud.build_layers(
+        ctx, pipeline_cloud.Images(steps={"native": [background]}))
+    assert layers[0].role == "background"
+    assert "上游最高 2K，图层按原图尺寸放大" in ctx.warnings, ctx.warnings
+
+
+def test_job_json_records_upstream_file_names(own_key, workdir):
+    job = _job(workdir, "job-upstream-files")
+    pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False, job=job)
+    state = jobs.read_state(job.directory)
+    upstream = state.get("upstream") or {}
+    assert upstream.get("native") == ["native-01.bin", "native-02.bin"], upstream
+    dumped = json.dumps(upstream, ensure_ascii=False)
+    assert "http" not in dumped and "://" not in dumped, "只写文件名，不写 URL"
+    folder = job.directory / pipeline_cloud.UPSTREAM_DIR
+    assert (folder / "native-01.bin").is_file() and (folder / "native-02.bin").is_file()
+
+
+def test_job_json_upstream_merges_every_fallback_step(own_key, workdir):
+    own_key.reject_native = True
+    job = _job(workdir, "job-upstream-fallback")
+    pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False, job=job)
+    upstream = jobs.read_state(job.directory).get("upstream") or {}
+    assert sorted(upstream) == ["background", "subject", "text"], upstream
+    assert upstream["background"] == ["background-01.bin"], upstream
+    assert upstream["subject"] == ["subject-01.bin"], upstream
+    assert upstream["text"] == ["text-01.bin"], upstream
+
+
+def test_split_response_carries_pixel_source(own_key, api_client):
+    response = api_client.post("/api/canvas/split", json={"image": _data_url(), "mode": "auto"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["layers"], body
+    assert all(layer["pixelSource"] == "upstream" for layer in body["layers"]), body["layers"]
+    restored = api_client.get("/api/canvas/split/status/%s" % body["jobId"]).json()
+    assert all(layer["pixelSource"] == "upstream" for layer in restored["layers"]), restored["layers"]
+
+
+def _flat_data_url(width=W, height=H, rgb=(12, 34, 56)):
+    pixels = np.zeros((height, width, 3), np.uint8)
+    pixels[:, :] = rgb
+    buffer = io.BytesIO()
+    Image.fromarray(pixels, "RGB").save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def test_layer_pixels_endpoint_recomposes_with_source_pixels(api_client):
+    """单层改用原图像素：alpha 来自这一层，RGB 是源图（纯本地，不打上游）。"""
+    width, height = 240, 200
+    flat = (12, 34, 56)
+    block = (40, 60, 160, 180)
+    layer = _solid_layer((width, height), [block], (0, 0, 255))
+    payload = {
+        "image": _flat_data_url(width, height, flat),
+        "layer": {"image": _png_data_url(layer), "bbox": {"x": 0, "y": 0, "w": width, "h": height}},
+    }
+    response = api_client.post("/api/canvas/split/layer-pixels", json=payload)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["pixelSource"] == "original"
+    assert body["png"].startswith("data:image/png;base64,")
+
+    out = np.asarray(Image.open(io.BytesIO(base64.b64decode(body["png"].split(",", 1)[1]))).convert("RGBA"))
+    assert out.shape == (height, width, 4)
+    assert np.array_equal(out[..., 3], np.asarray(layer, np.uint8)[..., 3]), "alpha 来自这一层"
+    solid = out[..., 3] == 255
+    assert int(solid.sum()) == (block[2] - block[0] + 1) * (block[3] - block[1] + 1)
+    assert (out[..., :3][solid] == np.array(flat, np.uint8)).all(), "像素换成源图"
+    assert not (out[..., :3][solid] == np.array([0, 0, 255], np.uint8)).all()
+
+
+def test_layers_cap_keeps_upstream_prefix_and_warns(own_key, monkeypatch):
+    """超过 layers_cap：保留背景 + 上游顺序的前 N 层，并给 warning（不打乱顺序）。"""
+    monkeypatch.setenv("SPLIT_LAYERS_CAP", "2")
+    boxes = [BOX_A, BOX_B, BOX_C]
+    colors = [UPSTREAM_A, UPSTREAM_B, UPSTREAM_C]
+
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (245, 240, 235))] + [
+            _solid_layer(size, [box], color) for box, color in zip(boxes, colors)
+        ]
+
+    own_key.make_layers = layers
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False)
+    assert len(result.layers) == 2, [layer.name for layer in result.layers]
+    assert result.layers[0].role == "background"
+    # 留下的就是上游第一张前景（BOX_A），不是按面积/角色挑的
+    assert result.layers[1].bbox == (BOX_A[0], BOX_A[1], BOX_A[2] - BOX_A[0] + 1,
+                                     BOX_A[3] - BOX_A[1] + 1), result.layers[1].bbox
+    assert any("图层数超过上限" in line and "上游前 1 层" in line
+               for line in result.warnings), result.warnings
+
+
+def test_max_layers_truncates_upstream_order(own_key):
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (245, 240, 235)),
+                _solid_layer(size, [BOX_A], UPSTREAM_A),
+                _solid_layer(size, [BOX_B], UPSTREAM_B)]
+
+    own_key.make_layers = layers
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False, max_layers=2)
+    assert len(result.layers) == 2, [layer.name for layer in result.layers]
+    assert result.layers[1].bbox[0] == BOX_A[0], "留下的是上游第一张"
+    assert any("图层数超过上限" in line for line in result.warnings), result.warnings
+
+
+def test_body_from_meta_defaults_missing_pixel_source_to_upstream():
+    from server.routes import split_layers as route
+
+    meta = {
+        "width": 100, "height": 80,
+        "layers": [
+            {"id": "L1", "name": "背景", "type": "image", "role": "background", "z": 0,
+             "bbox": {"x": 0, "y": 0, "w": 100, "h": 80},
+             "pngFile": "L1.png", "thumbFile": "L1.thumb.png"},
+            {"id": "L2", "name": "主体", "type": "image", "role": "subject", "z": 1,
+             "bbox": {"x": 10, "y": 10, "w": 20, "h": 20},
+             "pngFile": "L2.png", "thumbFile": "L2.thumb.png", "pixelSource": "original"},
+        ],
+    }
+    body = route._body_from_meta(meta, "job-meta", "http://127.0.0.1:3000")
+    assert [layer["pixelSource"] for layer in body["layers"]] == ["upstream", "original"]
+
+
+def test_layer_pixels_endpoint_rebuilds_text_layer_from_source(api_client):
+    """文字层改用原图像素：墨色掩码重建，字形按原位置贴回 bbox 大小的画布（尺寸不变）。"""
+    width, height = 300, 200
+    box = {"x": 40, "y": 60, "w": 120, "h": 80}
+    source = np.zeros((height, width, 3), np.uint8)
+    source[:, :] = (20, 40, 60)
+    source[80:90, 60:140] = (255, 255, 255)     # 横笔（bbox 内、偏左上）
+    source[80:120, 60:70] = (255, 255, 255)     # 竖笔
+    source[45:50, 60:90] = (255, 255, 255)      # bbox 上边外（外扩搜索区内）→ 必须裁掉
+    source[80:90, 165:175] = (255, 255, 255)    # bbox 右边外（外扩搜索区内）→ 必须裁掉
+    buffer = io.BytesIO()
+    Image.fromarray(source, "RGB").save(buffer, format="PNG")
+    source_uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+    # 上游字层：bbox 大小，里面只有一小块错的白色（和源图字形对不上）
+    wrong = np.zeros((box["h"], box["w"], 4), np.uint8)
+    wrong[0:20, 0:20] = (255, 255, 255, 255)
+    layer_uri = _png_data_url(Image.fromarray(wrong, "RGBA"))
+
+    payload = {"image": source_uri, "layer": {"image": layer_uri, "bbox": box}, "text": True}
+    response = api_client.post("/api/canvas/split/layer-pixels", json=payload)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["pixelSource"] == "original"
+    out = np.asarray(Image.open(io.BytesIO(base64.b64decode(body["png"].split(",", 1)[1]))).convert("RGBA"))
+    assert out.shape[:2] == (box["h"], box["w"]), ("返回图尺寸必须等于请求 bbox", out.shape)
+    assert set(np.unique(out[..., 3]).tolist()) <= {0, 255}, "文字层 alpha 必须是二值"
+
+    ink = np.array([255, 255, 255], np.int16)
+    glyph = np.abs(source.astype(np.int16) - ink).max(axis=2) <= pipeline_cloud.TEXT_LAYER_INK_TOLERANCE
+    inside = glyph[box["y"]:box["y"] + box["h"], box["x"]:box["x"] + box["w"]]
+    assert np.array_equal(out[..., 3], np.where(inside, 255, 0).astype(np.uint8)), \
+        "字形要按相对 bbox 的位置出现，bbox 外的裁掉"
+    assert (out[..., :3][inside] == source[box["y"]:box["y"] + box["h"],
+                                            box["x"]:box["x"] + box["w"]][inside]).all(), \
+        "像素是源图同位置"
+    # 字形在 bbox 内偏左上：相对 (20,20) 起笔
+    assert out[..., 3][20, 20] == 255, "字形左上角"
+    assert out[..., 3][25, 60] == 255, "横笔中段"
+    assert out[..., 3][0, 0] == 0 and out[..., 3][-1, -1] == 0, "bbox 四角透明"
+    assert out[..., 3][:20, :].sum() == 0 and out[..., 3][:, 100:].sum() == 0, \
+        "bbox 外的字形（上方/右侧）不能进来"
+
+
+def test_layer_pixels_endpoint_validates_args(api_client):
+    response = api_client.post("/api/canvas/split/layer-pixels", json={})
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "INVALID_ARGS"
+
+    response = api_client.post("/api/canvas/split/layer-pixels",
+                               json={"image": _data_url(), "layer": {"image": _png_data_url(
+                                   Image.new("RGBA", (10, 10), (0, 0, 0, 255)))}})
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "INVALID_ARGS"
+

@@ -11,10 +11,11 @@
 - GET  /api/canvas/split/fonts          本机字体索引（文字层换字体用）
 - GET  /api/canvas/split/erase/quote    手动擦字报价（普通生图 1 张）
 - POST /api/canvas/split/erase          手动擦字：把压在人物/物件层上的文字重绘掉（一次普通生图，不带拆解头）
+- POST /api/canvas/split/layer-pixels   单层改用原图像素重合成（纯本地、不收费、不打上游）
 
 流程在 server/split_engine/pipeline_cloud.py（云端）与 pipeline.py（本地）：
 预处理补边 → 提交原生分层任务 → 轮询（可取消/可恢复）→ 结果落盘转存 → 裁回原图 →
-模型 alpha 当遮罩用原图像素出层 → 连通区域拆层 → 文字层 OCR。
+上游 RGBA 原样落层（一张上游图 = 一层，顺序/名字跟上游）→ 文字层 OCR。
 返回 bbox 是原图整数像素，png 只裁到 bbox 大小、原图分辨率。
 """
 from __future__ import annotations
@@ -43,6 +44,9 @@ logger = logging.getLogger("novai.split")
 # GET status 最多等这么久（长轮询）：够覆盖大多数收尾，又不至于把代理挂死
 STATUS_WAIT_SECONDS = 20.0
 MAX_STEPS = 12
+# 层的像素来源：upstream（默认，直接用上游拆出来的 RGBA）/ original（用原图重合成）
+PIXEL_SOURCE_DEFAULT = "upstream"
+PIXEL_SOURCE_ORIGINAL = "original"
 
 
 class SplitSelection(BaseModel):
@@ -83,6 +87,14 @@ class EraseBox(BaseModel):
 class EraseRegion(BaseModel):
     image: Optional[str] = None
     bbox: Optional[EraseBox] = None
+
+
+class LayerPixelsRequest(BaseModel):
+    image: Optional[str] = None
+    assetRef: Optional[str] = None   # noqa: N815 - 前端契约
+    layer: Optional[EraseRegion] = None
+    # 文字层改用原图像素时走墨色掩码重建（rebuild_text_layer），缺省按图片层处理
+    text: Optional[bool] = None
 
 
 class EraseRequest(BaseModel):
@@ -247,6 +259,7 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
         saved = export.save_layer(job_dir, layer_id, draft.image, draft.bbox, result.width,
                                   result.height, text_overlap=overlap)
         bbox = export.clamp_bbox(draft.bbox, result.width, result.height)
+        pixel_source = str(getattr(draft, "pixel_source", "") or PIXEL_SOURCE_DEFAULT)
         layer: Dict[str, Any] = {
             "id": layer_id,
             "name": draft.name,
@@ -256,6 +269,7 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
             "bbox": {"x": bbox[0], "y": bbox[1], "w": bbox[2], "h": bbox[3]},
             "png": "%s/%s" % (files_base, saved["png"]),
             "thumb": "%s/%s" % (files_base, saved["thumb"]),
+            "pixelSource": pixel_source,
             "visible": True,
         }
         if overlap > 0:
@@ -276,6 +290,7 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
             "pngFile": saved["png"],
             "thumbFile": saved["thumb"],
             "pngBytes": saved["pngBytes"],
+            "pixelSource": pixel_source,
             "visible": True,
         }
         if overlap > 0:
@@ -398,6 +413,7 @@ def _body_from_meta(meta: Dict[str, Any], job_id: str, request_base: str) -> Dic
             "bbox": item.get("bbox") or {"x": 0, "y": 0, "w": 0, "h": 0},
             "png": "%s/%s" % (files_base, item.get("pngFile")),
             "thumb": "%s/%s" % (files_base, item.get("thumbFile")),
+            "pixelSource": item.get("pixelSource") or PIXEL_SOURCE_DEFAULT,
             "visible": bool(item.get("visible", True)),
         }
         if item.get("textOverlap"):
@@ -972,6 +988,88 @@ async def split_erase(payload: EraseRequest, request: Request):
         logger.exception("手动擦字失败")
         return _error("ERASE_FAILED", "擦字失败：%s" % exc, 500)
     logger.info("manual erase done %.0fms", (time.perf_counter() - started) * 1000)
+    return JSONResponse(status_code=200, content=body)
+
+
+# ───────────────────────── 单层改用原图像素（纯本地，不收费） ─────────────────────────
+def _do_layer_pixels(modules: Dict[str, Any], payload: LayerPixelsRequest,
+                     request_base: str) -> Dict[str, Any]:
+    """按 bbox 从源图取原图像素重合成这一层（纯本地）。
+
+    图片层：这一层 PNG 的 alpha 当遮罩，走 _refine_alpha + _compose_rgba；
+    文字层（text=true）：走 rebuild_text_layer 的墨色掩码重建（源图像素 + 二值 alpha），
+    再把收紧后的字形按原绝对位置贴回 layer.bbox 大小的透明画布（超出 bbox 的裁掉），
+    所以返回图的尺寸始终等于请求的 bbox w×h。
+    """
+    import numpy as np
+
+    from server.split_engine import pipeline_cloud
+    from server.split_engine.layer_types import Layer
+
+    split_error = modules["errors"].SplitError
+    if not any(str(value or "").strip() for value in (payload.image, payload.assetRef)):
+        raise split_error("INVALID_ARGS", "缺少 image / assetRef（至少给一个）", 400)
+    if payload.layer is None:
+        raise split_error("INVALID_ARGS", "缺少 layer（要换像素的那一层）", 400)
+    loaded = modules["image_io"].load_source(
+        image=payload.image,
+        asset_ref=payload.assetRef,
+        request_host=urlsplit(request_base).hostname or "",
+    )
+    width, height = int(loaded.width), int(loaded.height)
+    layer_image, layer_bbox = _decode_region(modules, payload.layer, "layer", width, height)
+    source_rgb = loaded.original_rgb()
+    if payload.text:
+        x, y, w, h = layer_bbox
+        text_layer = Layer(name="", kind="text", role="text", bbox=layer_bbox, image=layer_image)
+        if pipeline_cloud.rebuild_text_layer(text_layer, source_rgb, (0, 0), width, height):
+            # 重建结果 bbox 收紧到字形并集：按字形在原图里的位置贴回 bbox 大小的透明画布，
+            # 这样调用方拿到图直接按旧 bbox 摆就行（超出 bbox 的字形裁掉）
+            canvas = np.zeros((h, w, 4), np.uint8)
+            piece = np.asarray(text_layer.image.convert("RGBA"), dtype=np.uint8)
+            left = int(text_layer.bbox[0]) - x
+            top = int(text_layer.bbox[1]) - y
+            x0, y0 = max(0, left), max(0, top)
+            x1 = min(w, left + piece.shape[1])
+            y1 = min(h, top + piece.shape[0])
+            if x1 > x0 and y1 > y0:
+                canvas[y0:y1, x0:x1] = piece[y0 - top:y1 - top, x0 - left:x1 - left]
+            layer_image = Image.fromarray(canvas, "RGBA")
+        logger.info("layer pixels source=original text bbox=%s -> %s",
+                    layer_bbox, (text_layer.bbox, text_layer.image.size))
+    else:
+        x, y, w, h = layer_bbox
+        rgb = np.ascontiguousarray(source_rgb[y:y + h, x:x + w])
+        alpha = np.asarray(layer_image.getchannel("A"), dtype=np.float32) / 255.0
+        refined = pipeline_cloud._refine_alpha(rgb, alpha)
+        rgba = pipeline_cloud._compose_rgba(rgb, refined)
+        layer_image = Image.fromarray(np.ascontiguousarray(rgba), "RGBA")
+        logger.info("layer pixels source=original bbox=%s", layer_bbox)
+    buffer = io.BytesIO()
+    layer_image.save(buffer, format="PNG", optimize=False)
+    return {
+        "ok": True,
+        "png": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
+        "pixelSource": PIXEL_SOURCE_ORIGINAL,
+    }
+
+
+@router.post("/split/layer-pixels")
+async def split_layer_pixels(payload: LayerPixelsRequest, request: Request):
+    """单层「用原图像素」：图片层用 alpha 遮罩、文字层用墨色掩码重建；纯本地、不收费、不打上游。"""
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("拆分引擎加载失败")
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    split_error = modules["errors"].SplitError
+    try:
+        body = await run_in_threadpool(_do_layer_pixels, modules, payload, _base_url(request))
+    except split_error as exc:
+        return _error(exc.code, exc.message, exc.status)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("单层改用原图像素失败")
+        return _error("LAYER_PIXELS_FAILED", "改用原图像素失败：%s" % exc, 500)
     return JSONResponse(status_code=200, content=body)
 
 
