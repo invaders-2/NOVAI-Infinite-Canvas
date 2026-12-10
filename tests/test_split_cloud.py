@@ -1030,6 +1030,65 @@ def test_background_layer_is_never_sent_to_ocr(monkeypatch):
     assert background.kind == "image" and failed == []
 
 
+def _decoded_crop(layer):
+    uri = pipeline_cloud._crop_data_uri(layer)
+    assert uri.startswith("data:image/jpeg;base64,"), uri[:32]
+    raw = base64.b64decode(uri.split(",", 1)[1])
+    return np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"), np.uint8)
+
+
+def test_ocr_crop_uses_dark_backdrop_for_white_text():
+    """白字层合成到白底等于隐形（模型只能编文案）：必须换深底，且字还看得见。"""
+    from server.split_engine.layer_types import Layer
+
+    image = _text_strokes((120, 80), (6, 6, 113, 73), (255, 255, 255))
+    layer = Layer(name="title", kind="image", role="prop", bbox=(0, 0, 120, 80),
+                  image=image, id="L1")
+    rgba = np.asarray(image)
+    assert pipeline_cloud.ink_luma(rgba) >= pipeline_cloud.OCR_INK_BRIGHT_CUTOFF
+    assert pipeline_cloud.ocr_backdrop(rgba) == pipeline_cloud.OCR_BACKDROP_DARK
+    pixels = _decoded_crop(layer)
+    corner = pixels[0, 0]
+    assert int(corner.max()) < 80, ("白字层要用深底", corner)
+    assert int(pixels.max()) - int(corner.max()) > 100, "字和底色要有对比"
+
+
+def test_ocr_crop_uses_light_backdrop_for_dark_text():
+    """黑字层：中间调以下用白底，字同样要看得见。"""
+    from server.split_engine.layer_types import Layer
+
+    image = _text_strokes((120, 80), (6, 6, 113, 73), (10, 10, 10))
+    layer = Layer(name="title", kind="image", role="prop", bbox=(0, 0, 120, 80),
+                  image=image, id="L1")
+    rgba = np.asarray(image)
+    assert pipeline_cloud.ink_luma(rgba) < pipeline_cloud.OCR_INK_BRIGHT_CUTOFF
+    assert pipeline_cloud.ocr_backdrop(rgba) == pipeline_cloud.OCR_BACKDROP_LIGHT
+    pixels = _decoded_crop(layer)
+    corner = pixels[0, 0]
+    assert int(corner.min()) > 200, ("黑字层要用白底", corner)
+    assert int(corner.max()) - int(pixels.min()) > 100, "字和底色要有对比"
+
+
+def test_ocr_backdrop_boundary_splits_at_140():
+    """半亮层按阈值二分：正好 140 走深底、139 走白底；没有墨水退回白底（不做渐变底）。"""
+    def flat(value, alpha=255):
+        rgba = np.zeros((10, 10, 4), np.uint8)
+        rgba[:, :] = (value, value, value, alpha)
+        return rgba
+
+    assert pipeline_cloud.OCR_INK_BRIGHT_CUTOFF == 140
+    assert pipeline_cloud.ink_luma(flat(140)) == pytest.approx(140.0, abs=0.5)
+    assert pipeline_cloud.ocr_backdrop(flat(140)) == pipeline_cloud.OCR_BACKDROP_DARK
+    assert pipeline_cloud.ocr_backdrop(flat(139)) == pipeline_cloud.OCR_BACKDROP_LIGHT
+    assert pipeline_cloud.ink_luma(flat(255, alpha=0)) == -1.0
+    assert pipeline_cloud.ocr_backdrop(flat(255, alpha=0)) == pipeline_cloud.OCR_BACKDROP_LIGHT
+    # 淡白字层（整层 alpha 最高只有 100）：不能因为「没有 alpha>=128 的像素」就退回白底
+    faint = np.zeros((20, 20, 4), np.uint8)
+    faint[5:10, 5:15] = (255, 255, 255, 100)
+    assert pipeline_cloud.ink_luma(faint) == pytest.approx(255.0, abs=1.0)
+    assert pipeline_cloud.ocr_backdrop(faint) == pipeline_cloud.OCR_BACKDROP_DARK
+
+
 def test_quote_and_split_price_in_credits_mode(credits, api_client):
     credits.quote_credits = 42
     credits.quote_reserve = 58
@@ -1448,6 +1507,32 @@ def test_denoise_removes_only_isolated_speck():
     assert float(cleaned[5:8, 7:10].sum()) == 0.0, "孤立杂点要清掉"
     assert (cleaned[40:60, 30:70] == 1.0).all(), "大块不能被改"
     assert int((alpha > 0).sum()) - int((cleaned > 0).sum()) == 9
+
+
+def test_denoise_keeps_small_dot_touching_glyph():
+    """4x4 小点贴着大字块（间距 2px）：是标点/装饰点，不能当灰尘删；31px 细线同理。"""
+    alpha = np.zeros((100, 140), np.float32)
+    alpha[10:14, 10:14] = 1.0        # 16px 小点，离大字块 2px
+    alpha[10:16, 61:66] = 1.0        # 30px 小点，离大字块 1px
+    alpha[16, 65] = 1.0              # 凑成 31px，离大字块仍 ≤6px
+    alpha[10:30, 16:60] = 1.0        # 大字块
+    cleaned = pipeline_cloud.denoise_alpha(alpha)
+    assert (cleaned[10:14, 10:14] == 1.0).all(), "贴着字的标点要保留"
+    assert (cleaned[10:16, 61:66] == 1.0).all(), "贴着的 31px 点同样保留"
+    assert cleaned[16, 65] == 1.0
+    assert (cleaned[10:30, 16:60] == 1.0).all()
+
+
+def test_denoise_clears_only_isolated_dot_away_from_any_block():
+    """同样的 4x4 点落在空白区（离最近大块 >20px）：是灰尘要清掉；孤立 31px 也照清。"""
+    alpha = np.zeros((160, 160), np.float32)
+    alpha[10:14, 10:14] = 1.0        # 16px 孤立点
+    alpha[10, 60:91] = 1.0           # 31px 孤立细线
+    alpha[100:130, 100:140] = 1.0    # 大字块，离它们 >20px
+    cleaned = pipeline_cloud.denoise_alpha(alpha)
+    assert float(cleaned[10:14, 10:14].sum()) == 0.0, "孤立小点要清掉"
+    assert float(cleaned[10, 60:91].sum()) == 0.0, "孤立 31px 也清掉"
+    assert (cleaned[100:130, 100:140] == 1.0).all(), "大字块不能动"
 
 
 def test_text_layer_keeps_upstream_pixels_and_bbox(own_key):

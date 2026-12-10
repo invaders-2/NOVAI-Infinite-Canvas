@@ -351,18 +351,22 @@ def bbox_of(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
     return int(cols[0]), int(rows[0]), int(cols[-1] - cols[0] + 1), int(rows[-1] - rows[0] + 1)
 
 
-# 上游一张图里的孤立小块：面积 < NOISE_MAX_AREA 就把 alpha 置 0（同层内去噪，绝不拆层）。
-# 阈值不能按画布比例：打印体/界面小字在 1200-2000px 画布上的笔画组件普遍 100-500px，
-# 按 0.05% 画布（960-2000px）会连小字笔画一起整片清掉（真机实测三张细字层被清零）。
+# 上游一张图里的孤立小块：面积 < NOISE_MAX_AREA 且离所有更大的块都远，才把 alpha 置 0
+# （同层内去噪，绝不拆层）。阈值不能按画布比例：打印体/界面小字在 1200-2000px 画布上的
+# 笔画组件普遍 100-500px，按 0.05% 画布（960-2000px）会连小字笔画一起整片清掉（真机实测三张细字层被清零）。
 NOISE_MAX_AREA = 32
+# 还要判「孤立」：小字里的句号、间隔点、装饰圆点面积也 <32px，但它们贴着别的笔画，
+# 只看面积会把标点当灰尘一起删掉。离更大的连通块 ≤ 这个像素数的点算「贴着字」，保留。
+NOISE_ISOLATION_PX = 6
 # 上游最长边只有 2K：原图更大时图层要按原图尺寸放大
 UPSTREAM_MAX_LONG_SIDE = 2048
 
 
 def denoise_alpha(alpha: np.ndarray) -> np.ndarray:
-    """同层去噪：alpha>=0.5 的连通块里，面积 < NOISE_MAX_AREA 的孤立刻点 alpha 置 0。
+    """同层去噪：alpha>=0.5 的连通块里，面积 < NOISE_MAX_AREA 且离所有更大的块都 > NOISE_ISOLATION_PX
+    的孤立刻点 alpha 置 0。
 
-    只清真正的杂点，不拆层、不扩范围（层还是上游给的那一张）；小字笔画照旧保留。
+    只清真正的杂点，不拆层、不扩范围（层还是上游给的那一张）；小字笔画和贴字的标点照旧保留。
     """
     solid = alpha >= 0.5
     if not solid.any():
@@ -376,7 +380,16 @@ def denoise_alpha(alpha: np.ndarray) -> np.ndarray:
     tiny[0] = False
     if not tiny.any():
         return alpha
-    return np.where(tiny[labels], 0.0, alpha)
+    big = np.logical_not(tiny)
+    big[0] = False
+    if not big.any():
+        return np.where(tiny[labels], 0.0, alpha)
+    near = ndimage.binary_dilation(big[labels], iterations=NOISE_ISOLATION_PX,
+                                   structure=np.ones((3, 3), dtype=bool))
+    clear = tiny[labels] & ~near
+    if not clear.any():
+        return alpha
+    return np.where(clear, 0.0, alpha)
 
 
 def upscale_warning(width: int, height: int) -> str:
@@ -423,15 +436,49 @@ OCR_SYSTEM = (
 OCR_REPLY = ('{"items":[{"index":1,"text":"原文\\n第二行","graphic":false},'
              '{"index":2,"text":"","graphic":true}]}')
 OCR_KEYS = ("items", "layers", "results", "texts")
+# 识别前把层合成到高对比底色：白字标题合到白底等于隐形，模型认不出字就只能编文案
+# （真机实测：同一张标题层白底读成「山系多层 抓绒外套」，深底读成「山野入冬，羽绒刚好」）。
+# 按这层自己的墨水亮度二分，不做渐变底。
+OCR_INK_BRIGHT_CUTOFF = 140       # 墨水亮度 ≥ 它算亮墨（白/浅色字）
+OCR_BACKDROP_DARK = (32, 32, 32)  # 亮墨用深底
+OCR_BACKDROP_LIGHT = (255, 255, 255)  # 暗墨用白底
+# 识别图长边：480 时细小英文（EXTREME COLD SERIES）读不出来，900 实测稳定；
+# 识别图只影响输入 token，文字层内容要拿给用户改字，准比省重要。
+OCR_MAX_SIDE = 900
+
+
+def ink_luma(rgba: np.ndarray) -> float:
+    """墨水亮度：最不透明那批像素的中位 RGB 的 0.299R+0.587G+0.114B；没有墨水返回 -1。
+
+    取墨水的门槛按这层自己的 alpha 峰值算（同 _ink_color）：上游偶有整层 alpha 只有
+    0-127 的淡字层，死按 alpha>=128 会判成「没墨水」退回白底，淡白字照样隐形。
+    """
+    alpha = rgba[..., 3]
+    if not (alpha > 0).any():
+        return -1.0
+    threshold = max(8, int(alpha.max()) * 3 // 4)
+    pixels = rgba[alpha >= threshold][:, :3]
+    if not len(pixels):
+        return -1.0
+    red, green, blue = np.median(pixels, axis=0)
+    return float(red * 0.299 + green * 0.587 + blue * 0.114)
+
+
+def ocr_backdrop(rgba: np.ndarray) -> Tuple[int, int, int]:
+    """按这层自己的墨水亮度选对比底色：亮墨（白字）→ 深底，暗墨 → 白底。"""
+    if ink_luma(rgba) >= OCR_INK_BRIGHT_CUTOFF:
+        return OCR_BACKDROP_DARK
+    return OCR_BACKDROP_LIGHT
 
 
 def _crop_data_uri(layer: Layer) -> str:
     image = layer.image.convert("RGBA")
     side = max(image.size)
-    if side > 480:
-        scale = 480.0 / side
+    if side > OCR_MAX_SIDE:
+        scale = OCR_MAX_SIDE / float(side)
         image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
-    canvas = Image.new("RGBA", image.size, (255, 255, 255, 255))
+    backdrop = ocr_backdrop(np.asarray(image))
+    canvas = Image.new("RGBA", image.size, backdrop + (255,))
     canvas.alpha_composite(image)
     buffer = io.BytesIO()
     canvas.convert("RGB").save(buffer, format="JPEG", quality=92)
@@ -484,7 +531,7 @@ def ocr_layers(
         items.append({"type": "text", "text": "元素 %d：%dx%d 像素" % (index, layer.image.width, layer.image.height)})
         items.append({"type": "image_url", "image_url": {"url": _crop_data_uri(layer)}})
     instruction = (
-        "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按白底合成）。"
+        "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按对比底色合成：亮字给深底、暗字给白底）。"
         "逐个判断是不是可读文字：是 → text 填原文（保留换行用 \\n，没文字就填空串），"
         "graphic 填 true 表示这一层除了文字还带图形/图案（比如带图形的 logo）、否则 false；"
         "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
