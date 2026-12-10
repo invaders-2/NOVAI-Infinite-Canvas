@@ -133,6 +133,25 @@ def load_image(payload: str) -> LoadedImage:
     return _load_bytes(_decode_base64(payload))
 
 
+def load_rgba(payload: str) -> Image.Image:
+    """图层 PNG（保留 alpha）：手动擦字接口的「目标层 / 文字层」输入。
+
+    不同于 load_image：不按白底合成、不缩放，透明通道就是层的形状。
+    """
+    raw = _decode_base64(payload)
+    try:
+        image = Image.open(io.BytesIO(raw))
+        image.load()
+    except UnidentifiedImageError as exc:
+        raise SplitError("INVALID_IMAGE", "无法识别图层图片格式，请用 PNG") from exc
+    except (OSError, ValueError) as exc:
+        raise SplitError("INVALID_IMAGE", "图层图片已损坏或无法解析: %s" % exc) from exc
+    if image.width * image.height > MAX_PIXELS:
+        raise SplitError("TOO_LARGE", "图层图片像素超过 %d 上限（%dx%d）"
+                         % (MAX_PIXELS, image.width, image.height), 413)
+    return image.convert("RGBA")
+
+
 def _data_root() -> Path:
     from . import config
 

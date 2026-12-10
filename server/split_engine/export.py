@@ -44,6 +44,7 @@ def save_layer(
     bbox,
     width: int = 0,
     height: int = 0,
+    text_overlap: int = 0,
 ) -> dict:
     """image 是整画布图层（旧引擎）或已裁好的 bbox 图层（pipeline）：统一存 bbox 尺寸。"""
     layer = crop_to_bbox(image, bbox, width, height)
@@ -53,10 +54,13 @@ def save_layer(
     thumb_path = job_dir / f"{layer_id}.thumb.png"
     make_thumb(layer).save(thumb_path, format="PNG", optimize=False)
 
-    return {
+    saved = {
         "png": png_path.name,
         "thumb": thumb_path.name,
         "pngBytes": png_path.stat().st_size,
         "width": layer.width,
         "height": layer.height,
     }
+    if int(text_overlap or 0) > 0:
+        saved["textOverlap"] = int(text_overlap)
+    return saved

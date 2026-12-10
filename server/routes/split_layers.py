@@ -9,6 +9,8 @@
 - GET  /api/canvas/split/files/{job}/{f} 图层 PNG
 - GET  /api/canvas/split/health         引擎状态
 - GET  /api/canvas/split/fonts          本机字体索引（文字层换字体用）
+- GET  /api/canvas/split/erase/quote    手动擦字报价（普通生图 1 张）
+- POST /api/canvas/split/erase          手动擦字：把压在人物/物件层上的文字重绘掉（一次普通生图，不带拆解头）
 
 流程在 server/split_engine/pipeline_cloud.py（云端）与 pipeline.py（本地）：
 预处理补边 → 提交原生分层任务 → 轮询（可取消/可恢复）→ 结果落盘转存 → 裁回原图 →
@@ -18,6 +20,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import logging
 import sys
 import threading
@@ -29,6 +33,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
+from PIL import Image
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -66,6 +71,27 @@ class SplitRequest(BaseModel):
 
 class SplitCancelRequest(BaseModel):
     jobId: str = ""
+
+
+class EraseBox(BaseModel):
+    x: float = 0
+    y: float = 0
+    w: float = 0
+    h: float = 0
+
+
+class EraseRegion(BaseModel):
+    image: Optional[str] = None
+    bbox: Optional[EraseBox] = None
+
+
+class EraseRequest(BaseModel):
+    mode: Optional[str] = None
+    image: Optional[str] = None
+    assetRef: Optional[str] = None   # noqa: N815 - 前端契约
+    layer: Optional[EraseRegion] = None
+    texts: Optional[List[EraseRegion]] = None
+    resolution: Optional[str] = None
 
 
 _MAIN_ROOTS_READY = {"done": False}
@@ -215,7 +241,11 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
     meta_layers: List[Dict[str, Any]] = []
     for draft in result.layers:
         layer_id = draft.id or "L%d" % (len(layers) + 1)
-        saved = export.save_layer(job_dir, layer_id, draft.image, draft.bbox, result.width, result.height)
+        overlap = int(getattr(draft, "text_overlap", 0) or 0)
+        if draft.kind == "text" or draft.role == "background":
+            overlap = 0
+        saved = export.save_layer(job_dir, layer_id, draft.image, draft.bbox, result.width,
+                                  result.height, text_overlap=overlap)
         bbox = export.clamp_bbox(draft.bbox, result.width, result.height)
         layer: Dict[str, Any] = {
             "id": layer_id,
@@ -228,6 +258,8 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
             "thumb": "%s/%s" % (files_base, saved["thumb"]),
             "visible": True,
         }
+        if overlap > 0:
+            layer["textOverlap"] = overlap
         if draft.kind == "text":
             layer["text"] = draft.text or ""
             layer["style"] = draft.style or {}
@@ -246,6 +278,8 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
             "pngBytes": saved["pngBytes"],
             "visible": True,
         }
+        if overlap > 0:
+            meta_layer["textOverlap"] = overlap
         if draft.kind == "text":
             meta_layer["text"] = draft.text
             meta_layer["style"] = draft.style
@@ -366,6 +400,8 @@ def _body_from_meta(meta: Dict[str, Any], job_id: str, request_base: str) -> Dic
             "thumb": "%s/%s" % (files_base, item.get("thumbFile")),
             "visible": bool(item.get("visible", True)),
         }
+        if item.get("textOverlap"):
+            layer["textOverlap"] = int(item["textOverlap"])
         if item.get("type") == "text":
             layer["text"] = item.get("text") or ""
             layer["style"] = item.get("style") or {}
@@ -775,6 +811,168 @@ def split_quote(
         "reason": str(own.get("reason") or "拆分图层需要积分模式，或能调用 %s 的 APIMart Key" % model),
     })
     return body
+
+
+# ───────────────────────── 手动擦字（精修） ─────────────────────────
+ERASE_MODES = ("credits", "own_key")
+ERASE_RESOLUTIONS = ("1K", "2K")
+
+
+def _erase_mode(modules: Dict[str, Any], wanted: str) -> str:
+    mode = str(wanted or "").strip().lower()
+    if mode in ERASE_MODES:
+        return mode
+    return "credits" if modules["cloud"].credits_ready() else "own_key"
+
+
+def _decode_region(modules: Dict[str, Any], region: Any, label: str,
+                   width: int, height: int) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
+    """把「PNG dataURL + bbox」解成 RGBA 层并夹到画布内；尺寸对不上就缩放到 bbox。"""
+    split_error = modules["errors"].SplitError
+    raw = str(getattr(region, "image", "") or "").strip()
+    if not raw:
+        raise split_error("INVALID_ARGS", "%s 缺少 image" % label, 400)
+    box = getattr(region, "bbox", None)
+    if box is None:
+        raise split_error("INVALID_ARGS", "%s 缺少 bbox" % label, 400)
+    try:
+        x = int(round(float(box.x)))
+        y = int(round(float(box.y)))
+        w = int(round(float(box.w)))
+        h = int(round(float(box.h)))
+    except (TypeError, ValueError):
+        raise split_error("INVALID_ARGS", "%s 的 bbox 必须是数字" % label, 400)
+    if w <= 0 or h <= 0:
+        raise split_error("INVALID_ARGS", "%s 的 bbox 宽高必须大于 0" % label, 400)
+    if x < 0 or y < 0 or x >= width or y >= height:
+        raise split_error("INVALID_ARGS", "%s 的 bbox 超出画布" % label, 400)
+    w = min(w, width - x)
+    h = min(h, height - y)
+    image = modules["image_io"].load_rgba(raw)
+    if image.size != (w, h):
+        image = image.resize((w, h), Image.LANCZOS)
+    return image, (x, y, w, h)
+
+
+def _do_erase(modules: Dict[str, Any], payload: EraseRequest, request_base: str) -> Dict[str, Any]:
+    """手动擦字：一次普通生图（不带 X-NOVAI-Split-Bundle、不建拆解单），只换文字像素。"""
+    from server.split_engine import erase_text
+
+    split_error = modules["errors"].SplitError
+    config = modules["config"]
+    cloud = modules["cloud"]
+    model = config.split_image_model()
+    mode = _erase_mode(modules, payload.mode or "")
+    if mode == "credits" and not cloud.credits_ready():
+        raise split_error("CLOUD_NOT_LOGGED_IN", "积分模式需要先登录 NOVAI 账号", 401)
+    if mode == "own_key":
+        own = modules["providers"].find_own_key(model)
+        if not own.get("available"):
+            raise split_error("ERASE_NOT_AVAILABLE",
+                              str(own.get("reason") or "没有可用的 APIMart Key"), 503)
+    if payload.layer is None:
+        raise split_error("INVALID_ARGS", "缺少 layer（要擦的那一层）", 400)
+    texts = [item for item in (payload.texts or []) if item is not None]
+    if not texts:
+        raise split_error("INVALID_ARGS", "缺少 texts（没有文字层可擦）", 400)
+    if not any(str(value or "").strip() for value in (payload.image, payload.assetRef)):
+        raise split_error("INVALID_ARGS", "缺少 image / assetRef（至少给一个）", 400)
+
+    loaded = modules["image_io"].load_source(
+        image=payload.image,
+        asset_ref=payload.assetRef,
+        request_host=urlsplit(request_base).hostname or "",
+    )
+    width, height = int(loaded.width), int(loaded.height)
+    source_rgb = loaded.original_rgb()
+    layer_image, layer_bbox = _decode_region(modules, payload.layer, "layer", width, height)
+    text_regions = []
+    for index, item in enumerate(texts):
+        image, bbox = _decode_region(modules, item, "texts[%d]" % index, width, height)
+        text_regions.append(erase_text.TextRegion(image=image, bbox=bbox))
+
+    resolution = str(payload.resolution or "").strip().upper()
+    if resolution not in ERASE_RESOLUTIONS:
+        resolution = config.resolution_for(width, height)
+
+    plan = erase_text.plan_erase(source_rgb, layer_image, layer_bbox, text_regions)
+    if plan.replaced <= 0:
+        raise split_error("NO_TEXT_OVERLAP", "这层没有压着文字，不用擦", 400)
+
+    def redraw(prompt: str, data_uri: str):
+        return cloud.redraw_region(model=model, prompt=prompt, image=data_uri,
+                                   resolution=resolution, gateway=(mode == "credits"))
+
+    try:
+        result = erase_text.erase_layer_text(source_rgb, layer_image, layer_bbox,
+                                             text_regions, redraw)
+    except cloud.SplitCloudError as exc:
+        raise split_error(str(exc.code or "ERASE_UPSTREAM_FAILED"), exc.message,
+                          int(exc.status or 502)) from exc
+
+    buffer = io.BytesIO()
+    result.image.save(buffer, format="PNG", optimize=False)
+    body: Dict[str, Any] = {
+        "ok": True,
+        "png": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
+    }
+    if result.cost is not None:
+        body["cost"] = round(float(result.cost), 6)
+    logger.info("manual erase mode=%s model=%s resolution=%s region=%s replaced=%d cost=%s",
+                mode, model, resolution, plan.crop, result.replaced, result.cost)
+    return body
+
+
+@router.get("/split/erase/quote")
+def erase_quote(mode: str = "", resolution: str = ""):
+    """手动擦字报价：积分模式按「普通生图 1 张」向网关取价，自带 Key 模式只看有没有可用 Key。"""
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    config = modules["config"]
+    model = config.split_image_model()
+    res = str(resolution or "").strip().upper()
+    if res not in ERASE_RESOLUTIONS:
+        res = "1K"
+    wanted = _erase_mode(modules, mode)
+    if wanted == "credits":
+        if not modules["cloud"].credits_ready():
+            return {"ok": True, "available": False, "mode": "credits", "credits": None,
+                    "reason": "积分模式需要先登录 NOVAI 账号"}
+        return {"ok": True, "available": True, "mode": "credits",
+                "credits": modules["cloud"].quote_image_edit(model, res), "reason": ""}
+    own = modules["providers"].find_own_key(model)
+    available = bool(own.get("available"))
+    return {
+        "ok": True,
+        "available": available,
+        "mode": "own_key",
+        "credits": None,
+        "reason": "" if available else str(own.get("reason")
+                                           or "自带 Key 需要能调用 %s 的 APIMart Key" % model),
+    }
+
+
+@router.post("/split/erase")
+async def split_erase(payload: EraseRequest, request: Request):
+    """手动擦字：先报价再出一张图，结果按文字像素落位；失败不写账、不扣本机的任何记录。"""
+    started = time.perf_counter()
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("擦字引擎加载失败")
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    split_error = modules["errors"].SplitError
+    try:
+        body = await run_in_threadpool(_do_erase, modules, payload, _base_url(request))
+    except split_error as exc:
+        return _error(exc.code, exc.message, exc.status)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("手动擦字失败")
+        return _error("ERASE_FAILED", "擦字失败：%s" % exc, 500)
+    logger.info("manual erase done %.0fms", (time.perf_counter() - started) * 1000)
+    return JSONResponse(status_code=200, content=body)
 
 
 # ───────────────────────── 状态 / 字体 / 文件 ─────────────────────────

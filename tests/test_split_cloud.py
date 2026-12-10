@@ -66,6 +66,8 @@ def _rect_layer(size, boxes, rgb=MAGENTA):
 def _default_layers(kind, size):
     if kind == "background":
         return [Image.new("RGB", size, (245, 240, 235))]
+    if kind == "erase":
+        return [Image.new("RGB", size, (10, 200, 30))]
     if kind == "native":
         return [Image.new("RGB", size, (245, 240, 235)), _rect_layer(size, [SUBJECT_BOX])]
     if kind == "subject":
@@ -95,6 +97,10 @@ class _FakeApiMart:
         self.begin_calls = []
         self.finish_calls = []
         self.quote_calls = []
+        self.account_quote_calls = []
+        self.account_quote_credits = None
+        self.erase_calls = []
+        self.erase_status = 200
         self.chat_calls = []
         self.files = {}
         self.lock = threading.RLock()
@@ -128,6 +134,17 @@ class _FakeApiMart:
                     if upstream.quote_reserve is not None:
                         payload["credits_reserve"] = upstream.quote_reserve
                     return self._json(200, payload)
+                if path == "/v1/account/quote":
+                    query = {key: values[-1] for key, values
+                             in urllib.parse.parse_qs(self.path.split("?", 1)[1]).items()} \
+                        if "?" in self.path else {}
+                    with upstream.lock:
+                        upstream.account_quote_calls.append(query)
+                    if upstream.account_quote_credits is None:
+                        return self._json(404, {"error": {"message": "no quote route"}})
+                    return self._json(200, {"model": query.get("model", ""), "kind": "image",
+                                            "credits": upstream.account_quote_credits,
+                                            "matched_spec": ""})
                 return self._json(404, {"error": {"message": "no route"}})
 
             def do_POST(self):
@@ -160,8 +177,15 @@ class _FakeApiMart:
                         upstream.finish_calls.append(body)
                     return self._json(200, {"ok": True, "finished": True})
                 if path == "/v1/images/generations":
-                    status, payload = upstream.submit_task(
-                        body, {key.lower(): value for key, value in self.headers.items()})
+                    headers = {key.lower(): value for key, value in self.headers.items()}
+                    if str(body.get("prompt") or "") == pipeline_cloud.TEXT_ERASE_PROMPT:
+                        with upstream.lock:
+                            upstream.erase_calls.append({"headers": headers, "body": body})
+                        if upstream.erase_status != 200:
+                            message = ("积分不足，请在「我的 → NOVAI 积分」充值后重试"
+                                       if upstream.erase_status == 402 else "上游图片服务失败")
+                            return self._json(upstream.erase_status, {"error": {"message": message}})
+                    status, payload = upstream.submit_task(body, headers)
                     return self._json(status, payload)
                 if path == "/v1/chat/completions":
                     with upstream.lock:
@@ -212,6 +236,8 @@ class _FakeApiMart:
         if body.get("layer_decomposition"):
             return "native"
         prompt = str(body.get("prompt") or "")
+        if prompt == pipeline_cloud.TEXT_ERASE_PROMPT:
+            return "erase"
         if body.get("background") == "opaque":
             return "background"
         for step in ("subject", "text"):
@@ -690,15 +716,50 @@ def test_quote_own_key_available_with_apimart_and_model(monkeypatch, api_client)
     assert body["model"] == config.split_image_model()
 
 
-def test_text_erase_region_covers_glyph_fragments_outside_alpha():
-    """换像素的范围要按文字层 bbox（外扩 8px）算：字形碎片常常不在 alpha 里，只按 alpha 会漏白边。"""
-    from server.split_engine.layer_types import Layer
+def test_manual_erase_replaces_only_text_alpha_grown_intersection():
+    """手动擦字：只换「文字 alpha 外扩 3px ∩ 原层 alpha」的像素；不再用文字 bbox 兜底。"""
+    from server.split_engine import erase_text
 
-    title = Layer(name="title", kind="text", role="text", bbox=(100, 100, 200, 50),
-                  image=Image.new("RGBA", (200, 50), (255, 255, 255, 255)), text="山野入冬", id="title")
-    region = pipeline_cloud.bbox_mask(title, 1080, 1440, pad=pipeline_cloud.TEXT_ERASE_PAD)
-    assert region[95, 95] and region[155, 305], "bbox 外扩 8px 后要把碎片一起罩住"
-    assert not region[50, 50], "范围外不能乱换像素"
+    width, height = 220, 180
+    source = np.zeros((height, width, 3), np.uint8)
+    source[:, :] = (12, 34, 56)
+
+    layer = Image.new("RGBA", (100, 90), (0, 0, 0, 0))
+    pixels = np.array(layer)
+    pixels[10:70, 20:80] = (200, 100, 50, 255)
+    layer = Image.fromarray(pixels, "RGBA")
+
+    text = Image.new("RGBA", (120, 110), (0, 0, 0, 0))
+    ink = np.array(text)
+    ink[40:70, 40:90] = (255, 255, 255, 255)
+    text = Image.fromarray(ink, "RGBA")
+
+    plan = erase_text.plan_erase(source, layer, (40, 30, 100, 90),
+                                 [erase_text.TextRegion(image=text, bbox=(30, 20, 120, 110))])
+
+    text_mask = np.zeros((height, width), dtype=bool)
+    text_mask[60:90, 70:120] = True
+    layer_mask = np.zeros((height, width), dtype=bool)
+    layer_mask[40:100, 60:120] = True
+    expected = erase_text.grow_mask(text_mask, 3) & layer_mask
+    assert plan.replaced > 0
+    assert np.array_equal(plan.update, expected), "只换 3px 外扩 ∩ 原 alpha"
+    assert plan.update[60, 70] and plan.update[60, 67], "外扩 3px 要包住抗锯齿边"
+    assert not plan.update[52, 55], "文字 bbox 内但离字形远的像素不能换（不按 bbox 兜底）"
+    assert not plan.update[45, 75], "层外像素不能换"
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (plan.crop[2] - plan.crop[0], plan.crop[3] - plan.crop[1]),
+              (240, 240, 240)).save(buffer, format="PNG")
+    result, replaced = erase_text.apply_erase(layer, (40, 30, 100, 90), plan, buffer.getvalue())
+    assert replaced == plan.replaced
+    out = np.asarray(result)
+    original = np.array(layer)
+    assert np.array_equal(out[..., 3], original[..., 3]), "换像素时 alpha 不能变"
+    local = plan.update[30:120, 40:140].copy()
+    assert local.shape == (90, 100)
+    assert (out[..., :3][local] == 240).all(), "交集像素换成重绘结果"
+    assert np.array_equal(out[..., :3][~local], original[..., :3][~local]), "交集外像素一点不动"
 
 
 def test_text_erase_targets_flag_layers_with_baked_text(monkeypatch):
@@ -716,10 +777,13 @@ def test_text_erase_targets_flag_layers_with_baked_text(monkeypatch):
     assert targets == [subject], targets
 
     assert pipeline_cloud.text_erase_targets([subject, props], 1080, 1440) == [], "没有文字层就不擦"
+    monkeypatch.delenv("SPLIT_TEXT_ERASE", raising=False)
+    assert pipeline_cloud.text_erase_enabled() is False, "默认不自动擦字"
     monkeypatch.setenv("SPLIT_TEXT_ERASE", "0")
-    assert pipeline_cloud.text_erase_enabled() is False, "环境变量可以关掉擦字"
-    monkeypatch.setenv("SPLIT_TEXT_ERASE", "1")
-    assert pipeline_cloud.text_erase_enabled() is True
+    assert pipeline_cloud.text_erase_enabled() is False, "0 也不开"
+    for value in ("1", "true", "TRUE", "yes", "on"):
+        monkeypatch.setenv("SPLIT_TEXT_ERASE", value)
+        assert pipeline_cloud.text_erase_enabled() is True, value
 
 
 def test_ocr_retries_single_image_when_batch_returns_empty(monkeypatch):
@@ -836,6 +900,243 @@ def test_quote_without_gateway_number_reports_no_number(credits, api_client):
     body = api_client.get("/api/canvas/split/quote", params={"mode": "auto"}).json()
     assert body["available"] is True and body["mode"] == "credits"
     assert body["credits"] is None and body["reserve"] is None, body
+
+
+# ───────────────────────── 10. 文字擦除改手动 ─────────────────────────
+def _overlapping_layers():
+    """假上游：背景 + 主体 + 压在主体上的文字层。"""
+    def layers(kind, canvas):
+        if kind == "background":
+            return [Image.new("RGB", canvas, (40, 50, 60))]
+        if kind == "native":
+            return [Image.new("RGB", canvas, (40, 50, 60)),
+                    _rect_layer(canvas, [SUBJECT_BOX]),
+                    _rect_layer(canvas, [TEXT_BOX], (255, 255, 255))]
+        if kind == "erase":
+            return [Image.new("RGB", canvas, (10, 200, 30))]
+        return []
+    return layers
+
+
+def _split_with_overlap(upstream, monkeypatch=None, erase=None):
+    if erase is not None and monkeypatch is not None:
+        monkeypatch.setenv("SPLIT_TEXT_ERASE", erase)
+    upstream.make_layers = _overlapping_layers()
+    upstream.ocr_items = [{"index": 2, "text": "山野入冬"}]
+    return pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
+
+
+def test_split_sends_no_text_erase_request_by_default(own_key):
+    """默认配置：拆分只发 1 个原生分层任务，不发任何擦字请求。"""
+    result = _split_with_overlap(own_key)
+    assert own_key.erase_calls == [], "默认不能自动发擦字请求"
+    prompts = [item["body"].get("prompt") for item in own_key.submitted]
+    assert pipeline_cloud.TEXT_ERASE_PROMPT not in prompts
+    assert len(own_key.submitted) == 1, [item["kind"] for item in own_key.submitted]
+    assert own_key.submitted[0]["kind"] == "native"
+    assert any("可在精修里擦掉" in line for line in result.warnings), result.warnings
+
+
+def test_text_erase_still_available_with_env_switch(own_key, monkeypatch):
+    """SPLIT_TEXT_ERASE=1 保留旧能力：仍然每层一次擦字，并且只换交集像素。"""
+    result = _split_with_overlap(own_key, monkeypatch, erase="1")
+    assert len(own_key.erase_calls) == 1, own_key.erase_calls
+    body = own_key.erase_calls[0]["body"]
+    assert body["prompt"] == pipeline_cloud.TEXT_ERASE_PROMPT
+    assert body.get("n") == 1 and body.get("resolution")
+    assert len(body.get("image_urls") or []) == 1
+    subject = next(layer for layer in result.layers if layer.role == "subject")
+    assert subject.text_overlap >= pipeline_cloud.TEXT_ERASE_MIN_OVERLAP
+    assert any("已把压在主体上的文字擦掉并补全（1 层）" in line for line in result.warnings)
+
+
+def test_text_overlap_count_and_warning(own_key):
+    result = _split_with_overlap(own_key)
+    texts = [layer for layer in result.layers if layer.kind == "text"]
+    subject = next(layer for layer in result.layers if layer.role == "subject")
+    background = next(layer for layer in result.layers if layer.role == "background")
+    assert texts, [layer.name for layer in result.layers]
+    text_mask = pipeline_cloud.text_mask_of(result.layers, W, H)
+    expected = int((pipeline_cloud.canvas_mask(subject, W, H) & text_mask).sum())
+    assert expected >= pipeline_cloud.TEXT_ERASE_MIN_OVERLAP
+    assert subject.text_overlap == expected
+    assert texts[0].text_overlap == 0
+    assert background.text_overlap == 0
+    assert any("有 1 层压着文字，可在精修里擦掉" in line for line in result.warnings), result.warnings
+
+
+def test_split_response_carries_text_overlap_and_resume_keeps_it(own_key, api_client):
+    own_key.make_layers = _overlapping_layers()
+    own_key.ocr_items = [{"index": 2, "text": "山野入冬"}]
+    response = api_client.post("/api/canvas/split",
+                               json={"image": _data_url(), "mode": "auto"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    subject = next(layer for layer in body["layers"] if layer["role"] == "subject")
+    assert subject.get("textOverlap", 0) >= pipeline_cloud.TEXT_ERASE_MIN_OVERLAP, subject
+    assert any("可在精修里擦掉" in line for line in body["warnings"])
+    assert own_key.erase_calls == []
+
+    restored = api_client.get("/api/canvas/split/status/%s" % body["jobId"]).json()
+    layered = next(layer for layer in restored["layers"] if layer["id"] == subject["id"])
+    assert layered.get("textOverlap") == subject["textOverlap"], layered
+
+
+def _png_data_url(image):
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def _erase_payload(mode):
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rectangle(SUBJECT_BOX, fill=(200, 60, 60, 255))
+    text_w = TEXT_BOX[2] - TEXT_BOX[0]
+    text_h = TEXT_BOX[3] - TEXT_BOX[1]
+    text = Image.new("RGBA", (text_w, text_h), (255, 255, 255, 255))
+    return {
+        "mode": mode,
+        "image": _data_url(),
+        "layer": {"image": _png_data_url(layer), "bbox": {"x": 0, "y": 0, "w": W, "h": H}},
+        "texts": [{"image": _png_data_url(text),
+                   "bbox": {"x": TEXT_BOX[0], "y": TEXT_BOX[1], "w": text_w, "h": text_h}}],
+        "resolution": "1K",
+    }
+
+
+def test_erase_quote_credits_prices_one_normal_image(credits, api_client):
+    credits.account_quote_credits = 7
+    body = api_client.get("/api/canvas/split/erase/quote",
+                          params={"mode": "credits", "resolution": "2K"}).json()
+    assert body["ok"] is True
+    assert body["available"] is True and body["mode"] == "credits"
+    assert body["credits"] == 7, "普通生图 1 张的网关价"
+    call = credits.account_quote_calls[-1]
+    assert call["kind"] == "image" and call["model"] == config.split_image_model()
+    assert call["n"] == "1" and call["reference_images"] == "1"
+    assert call["resolution"] == "2K"
+
+
+def test_erase_quote_defaults_to_credits_when_logged_in(credits, api_client):
+    credits.account_quote_credits = 5
+    body = api_client.get("/api/canvas/split/erase/quote").json()
+    assert body["mode"] == "credits" and body["credits"] == 5
+
+
+def test_erase_quote_own_key_reports_availability(own_key, api_client):
+    body = api_client.get("/api/canvas/split/erase/quote",
+                          params={"mode": "own_key"}).json()
+    assert body["available"] is True and body["mode"] == "own_key"
+    assert body["credits"] is None and body["reason"] == ""
+
+
+def test_erase_quote_without_key_is_unavailable(monkeypatch, api_client):
+    monkeypatch.setattr(providers, "_load_providers", lambda: [{
+        "id": "openai", "name": "OpenAI", "protocol": "openai",
+        "base_url": "https://api.openai.com/v1", "image_models": ["gpt-image-1"], "enabled": True,
+    }])
+    monkeypatch.setattr(providers, "_provider_key", lambda provider_id: "sk-test")
+    body = api_client.get("/api/canvas/split/erase/quote",
+                          params={"mode": "own_key"}).json()
+    assert body["available"] is False and body["mode"] == "own_key"
+    assert "APIMart" in body["reason"], body
+
+
+def test_erase_endpoint_credits_uses_one_normal_generation(credits, api_client):
+    response = api_client.post("/api/canvas/split/erase", json=_erase_payload("credits"))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["png"].startswith("data:image/png;base64,")
+    assert body.get("cost") == pytest.approx(0.26)
+
+    assert len(credits.erase_calls) == 1, credits.erase_calls
+    call = credits.erase_calls[0]
+    handed = [key.lower() for key in call["headers"]]
+    assert "x-novai-split-bundle" not in handed, "擦字是普通生图，不能带拆解头"
+    assert "layer_decomposition" not in call["body"]
+    assert call["body"].get("n") == 1
+    assert credits.begin_calls == [] and credits.finish_calls == [], "擦字不能建拆解单"
+
+    image = Image.open(io.BytesIO(base64.b64decode(body["png"].split(",", 1)[1]))).convert("RGBA")
+    assert image.size == (W, H)
+    alpha = np.asarray(image)[..., 3]
+    assert int((alpha > 0).sum()) == int((SUBJECT_BOX[2] - SUBJECT_BOX[0] + 1)
+                                         * (SUBJECT_BOX[3] - SUBJECT_BOX[1] + 1)), "alpha 形状必须不变"
+
+
+def test_erase_endpoint_own_key_calls_apimart_directly(own_key, api_client):
+    response = api_client.post("/api/canvas/split/erase", json=_erase_payload("own_key"))
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    assert len(own_key.erase_calls) == 1
+    assert own_key.begin_calls == []
+
+
+def test_erase_endpoint_surfaces_readable_errors(credits, api_client):
+    credits.erase_status = 402
+    response = api_client.post("/api/canvas/split/erase", json=_erase_payload("credits"))
+    assert response.status_code == 402, response.text
+    body = response.json()
+    assert body["ok"] is False and body["error"]["code"] == "INSUFFICIENT_CREDITS"
+    assert "积分" in body["error"]["message"]
+
+    credits.erase_status = 500
+    response = api_client.post("/api/canvas/split/erase", json=_erase_payload("credits"))
+    assert response.status_code == 502, response.text
+    assert response.json()["error"]["code"] == "ERASE_UPSTREAM_FAILED"
+
+
+def test_ink_rescue_adds_missed_same_color_strokes_inside_text_bbox():
+    """模型给的字层漏了整笔字形：bbox 外扩 8 内、与墨色同色的原图像素要一起换，bbox 外的不碰。"""
+    from server.split_engine import erase_text
+
+    width, height = 240, 210
+    source = np.zeros((height, width, 3), np.uint8)
+    source[:, :] = (12, 34, 56)
+    source[100:108, 90:150] = (255, 255, 255)   # 字层没包住的同色笔画（bbox 内）
+    source[108:109, 90:150] = (210, 210, 210)   # 笔画边的抗锯齿像素（near-white 但离墨色 > 24）
+    source[148:156, 96:104] = (255, 255, 255)   # 文字 bbox 下边 28px 的同色笔画（40px 兜底内）
+    source[168:176, 96:104] = (255, 255, 255)   # 文字 bbox 下边 48px（40px 兜底外）
+    source[96:104, 176:184] = (200, 80, 30)     # 兜底范围内但不同色
+
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    pixels = np.array(layer)
+    pixels[20:195, 50:190] = (120, 120, 120, 255)
+    layer = Image.fromarray(pixels, "RGBA")
+
+    text = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+    ink = np.array(text)
+    ink[10:40, 10:110] = (255, 255, 255, 255)
+    text = Image.fromarray(ink, "RGBA")
+
+    plan = erase_text.plan_erase(source, layer, (0, 0, width, height),
+                                 [erase_text.TextRegion(image=text, bbox=(60, 40, 120, 80))])
+    assert plan.update[104, 100], "漏掉的同色笔画要纳入"
+    assert plan.update[108, 100], "笔画边的抗锯齿像素要被 2px 兜底外扩盖住"
+    assert plan.update[152, 100], "文字 bbox 外扩 40 内的同色笔画要纳入（框太小罩不住的那笔）"
+    assert not plan.update[172, 100], "bbox 外扩 40 之外的同色像素不能纳入"
+    assert not plan.update[100, 180], "兜底范围内不同色的像素不能纳入"
+
+
+def test_erase_endpoint_requires_a_key(monkeypatch, api_client):
+    monkeypatch.setattr(providers, "_load_providers", lambda: [])
+    response = api_client.post("/api/canvas/split/erase", json=_erase_payload("own_key"))
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert body["error"]["code"] == "ERASE_NOT_AVAILABLE"
+    assert "APIMart" in body["error"]["message"]
+
+
+def test_erase_endpoint_rejects_layer_without_text_overlap(credits, api_client):
+    payload = _erase_payload("credits")
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rectangle((400, 300, 500, 400), fill=(200, 60, 60, 255))
+    payload["layer"] = {"image": _png_data_url(layer), "bbox": {"x": 0, "y": 0, "w": W, "h": H}}
+    response = api_client.post("/api/canvas/split/erase", json=payload)
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "NO_TEXT_OVERLAP"
+    assert credits.erase_calls == [], "没有重叠就不该发请求"
 
 
 def _data_url(width=W, height=H):

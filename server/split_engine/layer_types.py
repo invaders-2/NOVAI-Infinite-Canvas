@@ -24,6 +24,8 @@ class Layer:
     confidence: Optional[float] = None
     z: int = 0
     id: str = ""
+    # 与文字层 alpha 的重叠像素数（文字层/背景恒为 0）：>0 表示这层压着字，可在精修里手动擦
+    text_overlap: int = 0
     # 转存进素材库后的地址（云端结果 URL 会过期，落库后的 URL 不会）
     asset_url: str = ""
 

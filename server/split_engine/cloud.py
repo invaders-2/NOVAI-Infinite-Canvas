@@ -22,7 +22,7 @@ import base64
 import binascii
 import io
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -35,6 +35,7 @@ FINISH_PATH = "/v1/split/finish"
 QUOTE_PATH = "/v1/split/quote"
 CHAT_PATH = "/v1/chat/completions"
 EDITS_PATH = "/v1/images/edits"
+ACCOUNT_QUOTE_PATH = "/v1/account/quote"
 BUNDLE_HEADER = "X-NOVAI-Split-Bundle"
 BEGIN_TIMEOUT = 20
 CHAT_TIMEOUT = 120
@@ -428,6 +429,106 @@ def image_edit(
         if raw:
             return raw
     raise SplitCloudError(502, "fill_bad_response", "图片编辑服务没有返回图片")
+
+
+def quote_image_edit(model: str, resolution: str = "", reference_images: int = 1) -> Optional[int]:
+    """问网关「普通生图 1 张」要多少积分（只读、不建单、不冻结）。
+
+    和拆分报价不是一套口径：这里按单张输出（n=1）+ 一张参考图估，和手动擦字实际发出去的请求一致。
+    网关没有这个接口 / 没登录 / 读不到数 → None（前端只显示「擦字」不报数）。
+    """
+    base = _gateway()
+    token = _token()
+    if not base or not token:
+        return None
+    params: Dict[str, Any] = {
+        "kind": "image",
+        "model": str(model or ""),
+        "n": 1,
+        "reference_images": max(0, int(reference_images or 0)),
+    }
+    if resolution:
+        params["resolution"] = str(resolution)[:8]
+    try:
+        response = requests.get(join_url(base, ACCOUNT_QUOTE_PATH),
+                                headers=_auth_headers(token), params=params, timeout=BEGIN_TIMEOUT)
+    except requests.RequestException:
+        return None
+    if response.status_code >= 400:
+        return None
+    payload = _safe_json(response)
+    value = payload.get("credits")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(round(float(value)))
+    return None
+
+
+def _erase_error(exc: Any) -> "SplitCloudError":
+    """把上游错误翻成前端可读的擦字错误（余额不足 / 登录过期 / 被拒 / 其它失败）。"""
+    status = int(getattr(exc, "status", 0) or 502)
+    message = str(getattr(exc, "message", "") or "图片服务暂时不可用")
+    if status == 402:
+        return SplitCloudError(402, "INSUFFICIENT_CREDITS", message or MSG_INSUFFICIENT)
+    if status == 401:
+        return SplitCloudError(401, "CLOUD_SESSION_EXPIRED", "登录已过期，请重新登录 NOVAI 账号")
+    if status in (400, 404, 422):
+        return SplitCloudError(400, "ERASE_UPSTREAM_REJECTED", "擦字请求被图片服务拒绝：%s" % message[:160])
+    return SplitCloudError(502, "ERASE_UPSTREAM_FAILED", message[:200])
+
+
+def redraw_region(
+    model: str,
+    prompt: str,
+    image: str,
+    resolution: str = "1K",
+    gateway: bool = True,
+) -> Tuple[bytes, Optional[float]]:
+    """手动擦字的一次普通生图：n=1、带一张参考图，不带拆解头、不建拆解单。
+
+    积分模式走网关、自带 Key 直连 APIMart，两条都复用 cloud_layers.Client 的提交/轮询/下载。
+    端点用普通 /v1/images/generations + image_urls：APIMart 的 /v1/images/edits 只收 Grok 图模型
+    （2026-12-10 实测 400），nano-banana 的图生图编辑只认这个接口。
+    """
+    if gateway:
+        base = _gateway()
+        key = _token()
+        if not (base and key):
+            raise SplitCloudError(401, "CLOUD_NOT_LOGGED_IN", "还没有登录 NOVAI 账号")
+    else:
+        from . import providers
+
+        own = providers.find_own_key(model)
+        if not own.get("available"):
+            raise SplitCloudError(400, "ERASE_NOT_AVAILABLE",
+                                  str(own.get("reason") or "没有可用的 APIMart Key"))
+        base = str(own.get("base_url") or "")
+        key = str(own.get("api_key") or "")
+    from . import cloud_layers
+
+    client = cloud_layers.Client(base, api_key=key, gateway=gateway)
+    body = {
+        "model": model,
+        "prompt": prompt,
+        "image_urls": [image],
+        "resolution": str(resolution or "1K")[:8],
+        "n": 1,
+        "nsfw_check": True,
+    }
+    try:
+        task_id = client.submit(body)
+        result = client.poll(task_id, interval=config.poll_interval(),
+                             timeout_s=config.poll_timeout())
+    except cloud_layers.UpstreamError as exc:
+        raise _erase_error(exc) from exc
+    if result.get("failed") or result.get("cancelled") or not result.get("images"):
+        raise SplitCloudError(502, "ERASE_UPSTREAM_FAILED",
+                              str(result.get("message") or "图片服务没有返回结果"))
+    try:
+        raw = client.download(str(result["images"][0]))
+    except cloud_layers.UpstreamError as exc:
+        raise _erase_error(exc) from exc
+    cost = result.get("cost")
+    return raw, (float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None)
 
 
 def self_key_fill_ready() -> bool:
