@@ -1521,3 +1521,150 @@ def test_template_with_frontend_frames_has_empty_first_frames(monkeypatch):
     assert table["columns"] == ["镜号", "首帧", "起止", "画面描述", "景别", "运镜", "分镜提示词"]
     assert [row[1] for row in table["rows"]] == ["", ""], "没有视频文件就不截首帧"
     assert resp.json()["text"] == "", "给了模板就按只出表格走"
+
+
+# ── 解析模型跟画布设置「优化提示词」一致：显式 model 不自动挑、降级不换模型、拒图直说 ──
+
+
+def test_explicit_model_skips_auto_vision_provider(monkeypatch):
+    calls = []
+    vision_calls = []
+
+    def _vision(provider_id=""):
+        vision_calls.append(provider_id)
+        return "auto-provider", "auto-model"
+
+    monkeypatch.setattr(main, "canvas_analyze_vision_provider", _vision)
+    monkeypatch.setattr(main, "caption_image_with_provider",
+                        _fake_caption_recorder(calls, model="pick-vision"))
+
+    resp = CLIENT.post("/api/canvas-analyze-media", json={
+        "image": _PNG_DATA_URL, "provider": "test", "model": "pick-vision",
+    })
+
+    assert resp.status_code == 200, resp.text
+    assert vision_calls == [], "显式给了 model 就不再自动挑模型"
+    assert len(calls) == 1
+    assert calls[0]["provider"] == "test"
+    assert calls[0]["model"] == "pick-vision"
+    assert resp.json()["model"] == "pick-vision", "响应要回实际用的模型"
+
+
+def test_missing_model_keeps_auto_vision_provider_compatibility(monkeypatch):
+    calls = []
+    monkeypatch.setattr(main, "canvas_analyze_vision_provider",
+                        lambda provider_id="": ("test", "qwen-vl-max"))
+    monkeypatch.setattr(main, "caption_image_with_provider",
+                        _fake_caption_recorder(calls, model="qwen-vl-max"))
+
+    resp = CLIENT.post("/api/canvas-analyze-media", json={"image": _PNG_DATA_URL})
+
+    assert resp.status_code == 200, resp.text
+    assert calls[0]["provider"] == "test"
+    assert calls[0]["model"] == "qwen-vl-max", "没带 model 的旧前端仍走自动挑"
+    assert resp.json()["model"] == "qwen-vl-max"
+
+
+def test_model_without_provider_finds_platform_owning_it(monkeypatch):
+    providers = [
+        {"id": "disabled", "enabled": False, "chat_models": ["pick-vision"]},
+        {"id": "plain", "enabled": True, "chat_models": ["deepseek-chat"]},
+        {"id": "vision-a", "enabled": True, "chat_models": ["deepseek-chat", "pick-vision"]},
+    ]
+    monkeypatch.setattr(main, "load_api_providers", lambda: providers)
+    monkeypatch.setattr(main, "provider_has_usable_key", lambda provider: True)
+    monkeypatch.setattr(main, "_is_admin_actor", lambda request=None: True)
+    assert main.canvas_analyze_provider_for_model("pick-vision") == "vision-a"
+    assert main.canvas_analyze_provider_for_model("nobody-has-me") == ""
+
+    calls = []
+    monkeypatch.setattr(main, "caption_image_with_provider",
+                        _fake_caption_recorder(calls, model="pick-vision"))
+    resp = CLIENT.post("/api/canvas-analyze-media", json={
+        "image": _PNG_DATA_URL, "model": "pick-vision",
+    })
+
+    assert resp.status_code == 200, resp.text
+    assert calls[0]["provider"] == "vision-a", "只有 model 时要找到拥有它的平台"
+    assert calls[0]["model"] == "pick-vision"
+
+
+def test_provider_for_model_member_only_sees_apimart(monkeypatch):
+    providers = [
+        {"id": "comfly", "enabled": True, "chat_models": ["pick-vision"]},
+        {"id": "apimart", "enabled": True, "chat_models": ["pick-vision"]},
+    ]
+    monkeypatch.setattr(main, "load_api_providers", lambda: providers)
+    monkeypatch.setattr(main, "provider_has_usable_key", lambda provider: True)
+    monkeypatch.setattr(main, "_is_admin_actor", lambda request=None: False)
+
+    assert main.canvas_analyze_provider_for_model("pick-vision") == "apimart"
+
+
+def test_video_fallback_retry_keeps_same_provider_and_model(monkeypatch):
+    calls = []
+
+    async def _fake(paths, prompt, provider_id, model, ms_model="", max_tokens=0, timeout_seconds=None):
+        calls.append({"provider": provider_id, "model": model})
+        if len(calls) == 1:
+            raise main.HTTPException(502, "上游接口错误：HTTP 502：<html>bad gateway</html>")
+        return _VIDEO_REPLY, model
+
+    monkeypatch.setattr(main, "caption_images_with_provider", _fake)
+    monkeypatch.setattr(main, "canvas_analyze_build_fallback_frames",
+                        lambda paths, **kwargs: ([f"/tmp/parse-model-small-{i}.jpg" for i in range(8)], 100))
+
+    resp = CLIENT.post("/api/canvas-analyze-media", json={
+        "images": [_PNG_DATA_URL, _PNG_DATA_URL], "kind": "video", "provider": "test", "model": "pick-vision",
+    })
+
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 2, "网关失败要降级重试一次"
+    assert calls[0] == {"provider": "test", "model": "pick-vision"}
+    assert calls[1] == calls[0], "降级重试必须同一个平台 + 模型，不换模型"
+    assert resp.json()["model"] == "pick-vision"
+
+
+def test_explicit_model_vision_refusal_is_explicit_error(monkeypatch):
+    async def _refuse(abs_path, prompt, provider_id, model, ms_model="", max_tokens=0,
+                      timeout_seconds=None):
+        raise main.HTTPException(status_code=400, detail="This model does not support image input.")
+
+    monkeypatch.setattr(main, "caption_image_with_provider", _refuse)
+    resp = CLIENT.post("/api/canvas-analyze-media", json={
+        "image": _PNG_DATA_URL, "provider": "test", "model": "txt-plain",
+    })
+
+    assert resp.status_code == 400, resp.text
+    detail = resp.json()["detail"]
+    assert "txt-plain" in detail
+    assert "不支持看图" in detail
+    assert "画布设置" in detail
+    assert detail == main.canvas_analyze_vision_unsupported_detail("txt-plain")
+
+
+def test_vision_refusal_keeps_legacy_wording_without_model(monkeypatch):
+    async def _refuse(abs_path, prompt, provider_id, model, ms_model="", max_tokens=0,
+                      timeout_seconds=None):
+        raise main.HTTPException(status_code=400, detail="This model does not support image input.")
+
+    monkeypatch.setattr(main, "caption_image_with_provider", _refuse)
+    resp = CLIENT.post("/api/canvas-analyze-media", json={"image": _PNG_DATA_URL, "provider": "test"})
+
+    assert resp.status_code == 400, resp.text
+    assert "不支持看图" not in resp.json()["detail"], "没带 model 的旧前端不动话术"
+
+
+def test_vision_refusal_detector_matches_upstream_phrases():
+    refused = [
+        "This model does not support image input",
+        "model is not multimodal",
+        "unsupported content type: image_url",
+        "image_url is invalid for this model",
+        "该模型不支持图片",
+        "看不了图",
+    ]
+    for detail in refused:
+        assert main.canvas_analyze_vision_refused(main.HTTPException(400, detail)), detail
+    for detail in ("402 余额不足", "HTTP 429 Too Many Requests", "502 Bad Gateway", ""):
+        assert not main.canvas_analyze_vision_refused(main.HTTPException(400, detail)), detail

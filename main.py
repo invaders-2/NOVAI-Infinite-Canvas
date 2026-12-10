@@ -34748,6 +34748,35 @@ def canvas_analyze_video_frames(video_path, with_times=False):
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
+def canvas_analyze_provider_available(provider, member_only):
+    """平台能不能承接解析请求：已启用、成员账号只许 APIMart、Key 可用。"""
+    if not provider.get("enabled", True):
+        return False
+    # 成员账号只许用 APIMart（口径同 /api/canvas-llm 的 member_provider），别把别的平台的 Key 借出去
+    if member_only and provider.get("id") != MEMBER_PROVIDER_ID:
+        return False
+    return bool(provider_has_usable_key(provider) or is_codex_provider(provider)
+                or is_gemini_cli_provider(provider))
+
+
+def canvas_analyze_provider_for_model(model):
+    """请求只带了 model 时，找拥有这个模型的平台。
+
+    找不到返回 ""：交给 resolve_chat_provider 的默认值兜底，绝不换成别的模型。
+    """
+    wanted = str(model or "").strip().lower()
+    if not wanted:
+        return ""
+    member_only = not _is_admin_actor()
+    for provider in load_api_providers():
+        if not canvas_analyze_provider_available(provider, member_only):
+            continue
+        for name in provider.get("chat_models") or []:
+            if str(name or "").strip().lower() == wanted:
+                return str(provider.get("id") or "")
+    return ""
+
+
 def canvas_analyze_vision_provider(provider_id=""):
     """没指定平台时挑一个「看得懂图」的对话模型。
 
@@ -34768,15 +34797,6 @@ def canvas_analyze_vision_provider(provider_id=""):
     member_only = not _is_admin_actor()
     providers = load_api_providers()
 
-    def _available(provider):
-        if not provider.get("enabled", True):
-            return False
-        # 成员账号只许用 APIMart（口径同 /api/canvas-llm 的 member_provider），别把别的平台的 Key 借出去
-        if member_only and provider.get("id") != MEMBER_PROVIDER_ID:
-            return False
-        return bool(provider_has_usable_key(provider) or is_codex_provider(provider)
-                    or is_gemini_cli_provider(provider))
-
     preferred = str(agent_default_chat_model() or "")
     if "::" in preferred:
         wanted_provider, wanted_model = preferred.split("::", 1)
@@ -34786,14 +34806,14 @@ def canvas_analyze_vision_provider(provider_id=""):
             for provider in providers:
                 if str(provider.get("id") or "").strip().lower() != wanted_provider:
                     continue
-                if _available(provider):
+                if canvas_analyze_provider_available(provider, member_only):
                     return str(provider.get("id") or ""), wanted_model
                 break
 
     ordered = [p for p in providers if str(p.get("id") or "") != "modelscope"]
     ordered += [p for p in providers if str(p.get("id") or "") == "modelscope"]
     for provider in ordered:
-        if not _available(provider):
+        if not canvas_analyze_provider_available(provider, member_only):
             continue
         for name in provider.get("chat_models") or []:
             model = str(name or "").strip()
@@ -34866,6 +34886,30 @@ def canvas_analyze_more_informative_error(first, second):
     first_detail = str(getattr(first, "detail", "") or "")
     second_detail = str(getattr(second, "detail", "") or "")
     return second if len(second_detail) >= len(first_detail) else first
+
+# 上游明确拒图的原文特征（和画布前端 promptOptimize.ts 的 isVisionUnsupportedError 同一套口径）；
+# 只在请求显式带了 model 时用，没带 model 的老前端兼容路径话术不动。
+_CANVAS_ANALYZE_VISION_REFUSAL_RES = (
+    re.compile(r"does not support image", re.I),
+    re.compile(r"not support(?:ed|s)?[\s\S]{0,60}?(?:image|vision|multimodal)", re.I),
+    re.compile(r"unsupported[\s\S]{0,60}?(?:image|vision|content.?type)", re.I),
+    re.compile(r"image_url[\s\S]{0,60}?(?:not support|invalid|unsupported)", re.I),
+    re.compile(r"cannot (?:read|process|view) (?:the )?image", re.I),
+    re.compile(r"model is not multimodal", re.I),
+    re.compile(r"(?:vision|image)[\s\S]{0,40}?not (?:supported|available|enabled)", re.I),
+    re.compile(r"不支持(?:图片|图像|视觉|多模态|看图)"),
+    re.compile(r"看不了图"),
+)
+
+def canvas_analyze_vision_refused(exc):
+    """上游是不是在说「这个模型看不了图」：额度、超时、5xx 都不算。"""
+    detail = str(getattr(exc, "detail", "") or "")
+    return bool(detail) and any(regex.search(detail) for regex in _CANVAS_ANALYZE_VISION_REFUSAL_RES)
+
+def canvas_analyze_vision_unsupported_detail(model_name):
+    """显式指定的模型看不了图：给一句能直接行动的文案（前端 toast 用同一句）。"""
+    return (f"当前「优化提示词 / 解析」模型（{model_name}）不支持看图，"
+            "请在画布设置里换一个能看图的模型。")
 
 async def canvas_analyze_caption_video_with_fallback(media_paths, prompt, provider_id, model):
     """视频解析：第一次最多等 CANVAS_ANALYZE_SLOW_SECONDS（httpx 超时比网关早放弃）。
@@ -34955,7 +34999,16 @@ async def canvas_analyze_media(payload: CanvasAnalyzeMediaRequest):
     provider_id = (payload.provider or "").strip()
     if provider_id:
         provider_id = member_provider(provider_id)
-    provider_id, model = canvas_analyze_vision_provider(provider_id)
+    requested_model = (payload.model or "").strip()
+    if not requested_model:
+        # 没带模型（老前端 / 画布助手）：保持原来自动挑一个能看图的对话模型
+        provider_id, model = canvas_analyze_vision_provider(provider_id)
+    else:
+        # 带了模型就原样用，不再自动挑；只有 model 没有 provider 时找拥有这个模型的平台，
+        # 找不到就留空交给 resolve_chat_provider 默认值，绝不换成别的模型
+        model = requested_model
+        if not provider_id:
+            provider_id = canvas_analyze_provider_for_model(model)
     template = canvas_analyze_template_name(payload.template)
     video_cleanup = ""
     server_frames, video_duration, frame_times = [], 0.0, []
@@ -35007,6 +35060,10 @@ async def canvas_analyze_media(payload: CanvasAnalyzeMediaRequest):
         except _AuthError:
             raise
         except HTTPException as exc:
+            # 显式指定的模型看不了图：直接说清楚换哪个设置项，不偷偷换模型重试
+            if requested_model and canvas_analyze_vision_refused(exc):
+                raise HTTPException(status_code=400,
+                                    detail=canvas_analyze_vision_unsupported_detail(model)) from exc
             raise canvas_analyze_mapped_error(exc) from exc
         except Exception as exc:
             print(f"[canvas-analyze-media] 解析失败: {exc}")
