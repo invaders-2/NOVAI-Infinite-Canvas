@@ -17,13 +17,6 @@
       "since": "2.0.06"
     },
     {
-      "file": "test_canvas_carousel_layout.js",
-      "reason": "web 构建产物 .cl-in 未恢复轮播改版要求的 padding: 40px 0 96px；web/ 源码与 static/v2 产物未同步，需重跑 web build",
-      "owner": "web/ 前端构建（画布列表）",
-      "category": "build-stale",
-      "since": "2.0.06"
-    },
-    {
       "file": "test_novai_canvas_lightbox_compare.js",
       "reason": "novai-canvas-ui 源码里找不到对比模式左上返回钮 .lb-back / data-lb=back；属并行画布改动，需画布 owner 确认是回归还是改名",
       "owner": "novai-canvas-ui（BEAT 画布源码）",

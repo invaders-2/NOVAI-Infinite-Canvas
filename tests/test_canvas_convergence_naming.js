@@ -24,7 +24,7 @@ ok(!/pickerOpen/.test(listPage), '没有 pickerOpen（二选一选择器已删�
 ok(!/create\('smart'\)/.test(listPage), '不再有新建旧智能画布的入口');
 ok(/async function create\(\)/.test(listPage) && /kind: 'classic'/.test(listPage) && /icon: '🧩'/.test(listPage), 'create() 固定 classic + 🧩');
 ok(/const title = '智能画布 ' \+ new Date\(\)\.toLocaleTimeString/.test(listPage), '新建标题「智能画布 HH:MM」');
-ok(/<h1 class="display">智能画布<\/h1>/.test(listPage), '页面大标题「智能画布」');
+ok(/<h1[^>]*class="display[^"]*cl-h1[^"]*"[^>]*>项目<\/h1>/.test(listPage), '页面大标题「项目」');
 ok(/c\.kind === 'smart' \? '旧版' : '智能画布'/.test(listPage), 'badge：smart「旧版」/ classic「智能画布」');
 ok(/c\.kind === 'smart' \? '\/static\/smart-canvas\.html' : '\/static\/canvas\.html'/.test(listPage), 'open() 仍按 kind 打开历史 smart 画布');
 

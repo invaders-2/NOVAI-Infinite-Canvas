@@ -6734,6 +6734,15 @@ class ProjectUpdateRequest(BaseModel):
     name: Optional[str] = None
     order: Optional[int] = None
 
+class CanvasFolderCreateRequest(BaseModel):
+    title: str = ""
+
+class CanvasFolderUpdateRequest(BaseModel):
+    title: str = ""
+
+class CanvasFolderAssignRequest(BaseModel):
+    folder_id: Optional[str] = None
+
 class CanvasSaveRequest(BaseModel):
     title: str = "未命名画布"
     icon: str = "🧩"
@@ -7259,6 +7268,145 @@ def load_canvas_any(canvas_id):
     with open(path, 'r', encoding='utf-8') as f:
         return json.load(f)
 
+
+# ===== 画布文件夹（2026-12-09：列表页改成「文件夹优先」，多用户下只归账号自己）=====
+CANVAS_FOLDERS_PATH = os.path.join(DATA_DIR, "canvas_folders.json")
+CANVAS_FOLDER_TITLE_MAX = 40
+CANVAS_FOLDER_FALLBACK_TITLE = "未命名文件夹"
+CANVAS_FOLDER_THUMB_COUNT = 4
+
+
+def load_canvas_folders():
+    try:
+        with open(CANVAS_FOLDERS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    folders = data.get("folders") if isinstance(data, dict) else data
+    if not isinstance(folders, list):
+        return []
+    return [item for item in folders if isinstance(item, dict) and item.get("id")]
+
+
+def _write_canvas_folders(folders):
+    write_json_atomic(CANVAS_FOLDERS_PATH, {"folders": folders}, ensure_ascii=False, indent=2)
+
+
+def save_canvas_folders(folders):
+    with CANVAS_LOCK:
+        _write_canvas_folders(folders)
+
+
+def canvas_folder_title(value):
+    """标题去首尾空白、上限 40 字；建的时候空标题用默认名，改名时空标题返回空串由调用方报 400。"""
+    return str(value or "").strip()[:CANVAS_FOLDER_TITLE_MAX]
+
+
+def _canvas_folder_owner_id(folder):
+    value = (folder or {}).get("owner_id")
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def canvas_folder_visible(folder, request):
+    """归属口径与画布列表一致：登录后只看自己的；没登录只看无主文件夹。"""
+    user = request_auth_user(request)
+    owner = _canvas_folder_owner_id(folder)
+    if not user:
+        return owner is None
+    return owner == int(user["id"])
+
+
+def new_canvas_folder(title, owner_id=None):
+    timestamp = now_ms()
+    folder = {
+        "id": uuid.uuid4().hex,
+        "title": canvas_folder_title(title) or CANVAS_FOLDER_FALLBACK_TITLE,
+        "owner_id": int(owner_id) if owner_id is not None else None,
+        "created_at": timestamp,
+        "updated_at": timestamp,
+    }
+    with CANVAS_LOCK:
+        folders = load_canvas_folders()
+        folders.append(folder)
+        _write_canvas_folders(folders)
+    return folder
+
+
+def canvas_folder_buckets(request):
+    """文件夹 → 里面的画布记录（已排序：置顶优先、更新时间倒序）。"""
+    user = request_auth_user(request)
+    user_id = int(user["id"]) if user else None
+    buckets = {}
+    for record in iter_canvas_records(include_deleted=False):
+        folder_id = str(record.get("folder") or "")
+        if not folder_id:
+            continue
+        owner = record.get("owner_id")
+        if user_id is not None and (owner is None or int(owner) != user_id):
+            continue
+        buckets.setdefault(folder_id, []).append(record)
+    for rows in buckets.values():
+        rows.sort(key=lambda item: (
+            0 if item.get("pinned") else 1,
+            -int(item.get("updated_at") or item.get("created_at") or 0),
+        ))
+    return buckets
+
+
+def canvas_folder_row(folder, buckets=None):
+    folder_id = str((folder or {}).get("id") or "")
+    rows = (buckets or {}).get(folder_id) or []
+    thumbnails = []
+    for record in rows:
+        urls = record.get("thumbnails") or ([record.get("thumbnail")] if record.get("thumbnail") else [])
+        for url in urls:
+            if url and url not in thumbnails:
+                thumbnails.append(url)
+            if len(thumbnails) >= CANVAS_FOLDER_THUMB_COUNT:
+                break
+        if len(thumbnails) >= CANVAS_FOLDER_THUMB_COUNT:
+            break
+    return {
+        "id": folder_id,
+        "title": str(folder.get("title") or CANVAS_FOLDER_FALLBACK_TITLE),
+        "owner_id": _canvas_folder_owner_id(folder),
+        "canvas_count": len(rows),
+        "thumbnails": thumbnails,
+        "created_at": folder.get("created_at", 0),
+        "updated_at": folder.get("updated_at", 0),
+    }
+
+
+def list_canvas_folders_for_request(request):
+    folders = [item for item in load_canvas_folders() if canvas_folder_visible(item, request)]
+    buckets = canvas_folder_buckets(request)
+    rows = [canvas_folder_row(folder, buckets) for folder in folders]
+    rows.sort(key=lambda item: -int(item.get("updated_at") or item.get("created_at") or 0))
+    return rows
+
+
+def touch_canvas_folders(folder_ids, at=None):
+    """归类动作算文件夹有变动：把目标文件夹排到最前（不碰画布的 updated_at）。"""
+    ids = {str(fid) for fid in (folder_ids or []) if str(fid or "")}
+    if not ids:
+        return
+    timestamp = int(at or now_ms())
+    with CANVAS_LOCK:
+        folders = load_canvas_folders()
+        changed = False
+        for folder in folders:
+            if str(folder.get("id")) in ids:
+                folder["updated_at"] = timestamp
+                changed = True
+        if changed:
+            _write_canvas_folders(folders)
+
+
 # ===== V2 Phase 2: 画布版本快照（旁路存 data/canvas_versions/{id}/v{N}.json，保留最近 N 个） =====
 
 def canvas_versions_dir(canvas_id):
@@ -7677,6 +7825,7 @@ def canvas_record(data):
         "color": normalize_canvas_color(data.get("color")),
         "pinned": bool(data.get("pinned") or False),
         "project": str(data.get("project") or "").strip() or DEFAULT_PROJECT_ID,
+        "folder": str(data.get("folder") or ""),
         "board_x": data.get("board_x"),
         "board_y": data.get("board_y"),
         "created_at": data.get("created_at", 0),
@@ -35008,6 +35157,93 @@ async def create_canvas(payload: CanvasCreateRequest, request: Request):
         payload.title, payload.icon, payload.kind, payload.project, payload.board_x, payload.board_y,
         owner_id=current_canvas_owner_id(request),
     )}
+
+
+# --- 画布文件夹（列表页文件夹优先；归属口径与画布列表一致）---
+@app.get("/api/canvas-folders")
+async def canvas_folders(request: Request):
+    return {"folders": list_canvas_folders_for_request(request)}
+
+
+@app.post("/api/canvas-folders")
+async def create_canvas_folder(payload: CanvasFolderCreateRequest, request: Request):
+    folder = new_canvas_folder(payload.title, current_canvas_owner_id(request))
+    return {"folder": canvas_folder_row(folder, canvas_folder_buckets(request))}
+
+
+@app.post("/api/canvas-folders/{folder_id}")
+async def rename_canvas_folder(folder_id: str, payload: CanvasFolderUpdateRequest, request: Request):
+    title = canvas_folder_title(payload.title)
+    if not title:
+        raise HTTPException(status_code=400, detail="文件夹名称不能为空")
+    with CANVAS_LOCK:
+        folders = load_canvas_folders()
+        target = next((item for item in folders if str(item.get("id")) == folder_id), None)
+        if target is None or not canvas_folder_visible(target, request):
+            raise HTTPException(status_code=404, detail="文件夹不存在")
+        target["title"] = title
+        target["updated_at"] = now_ms()
+        _write_canvas_folders(folders)
+    return {"folder": canvas_folder_row(target, canvas_folder_buckets(request))}
+
+
+@app.delete("/api/canvas-folders/{folder_id}")
+async def delete_canvas_folder(folder_id: str, request: Request):
+    """删文件夹：里面的画布回根目录（不删画布、不动 updated_at），写回后失效列表缓存。"""
+    moved = 0
+    with CANVAS_LOCK:
+        folders = load_canvas_folders()
+        target = next((item for item in folders if str(item.get("id")) == folder_id), None)
+        if target is None or not canvas_folder_visible(target, request):
+            raise HTTPException(status_code=404, detail="文件夹不存在")
+        folders = [item for item in folders if str(item.get("id")) != folder_id]
+        _write_canvas_folders(folders)
+        try:
+            filenames = sorted(os.listdir(CANVAS_DIR))
+        except OSError:
+            filenames = []
+        for filename in filenames:
+            if not filename.endswith(".json"):
+                continue
+            path = os.path.join(CANVAS_DIR, filename)
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    doc = json.load(fh)
+            except Exception:
+                continue
+            if not isinstance(doc, dict) or str(doc.get("folder") or "") != folder_id:
+                continue
+            doc["folder"] = ""
+            try:
+                write_json_atomic(path, doc, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+            except Exception as exc:
+                print(f"[Canvas] 删除文件夹时清归类失败 {filename}: {exc}")
+                continue
+            _invalidate_canvas_record(filename)
+            moved += 1
+    return {"ok": True, "moved": moved}
+
+
+@app.post("/api/canvases/{canvas_id}/folder")
+async def move_canvas_folder(canvas_id: str, payload: CanvasFolderAssignRequest, request: Request):
+    """把画布移入/移出文件夹；归类不算内容更新，不碰画布的 updated_at。"""
+    canvas = load_canvas(canvas_id)
+    require_canvas_access(canvas, request, "edit")
+    folder_id = str(payload.folder_id or "").strip()
+    if folder_id:
+        target = next((item for item in load_canvas_folders() if str(item.get("id")) == folder_id), None)
+        if target is None or not canvas_folder_visible(target, request):
+            raise HTTPException(status_code=404, detail="文件夹不存在")
+    canvas = load_canvas(canvas_id)
+    canvas["folder"] = folder_id
+    path = canvas_path(canvas["id"])
+    with CANVAS_LOCK:
+        write_json_atomic(path, canvas, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+    _invalidate_canvas_record(os.path.basename(path))
+    if folder_id:
+        touch_canvas_folders([folder_id])
+    return {"canvas": canvas_record(canvas)}
+
 
 @app.get("/api/canvases/{canvas_id}/meta")
 async def get_canvas_meta(canvas_id: str, request: Request):

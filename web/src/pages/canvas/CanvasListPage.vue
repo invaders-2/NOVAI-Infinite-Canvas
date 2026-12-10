@@ -6,6 +6,7 @@
 // 改进：删除改为「立即删除 + 5 秒撤销」；复制画布会连同节点和连线一起复制（旧版只建了同名空画布）。
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
+import FolderCard from './FolderCard.vue';
 import { openCloudLogin, state, toast } from '../../lib/store.js';
 import { auth } from '../../lib/auth.js';
 import {
@@ -30,19 +31,24 @@ const SORTS = [
 ];
 
 const canvases = ref([]);
+const folders = ref([]);
+const activeFolderId = ref('');          // '' = 根目录；否则只看这个文件夹里的画布
 const trash = ref([]);
 const loaded = ref(false);
 const query = ref('');
 const sort = ref((() => { try { const v = localStorage.getItem(SORT_KEY); return SORTS.some(s => s.id === v) ? v : 'updated'; } catch (e) { return 'updated'; } })());
 const sortOpen = ref(false);
-const menuFor = ref('');          // 哪张卡片的「更多」菜单开着
+const menuFor = ref('');          // 哪张画布卡片的「更多」菜单开着
+const folderMenuFor = ref('');    // 哪个文件夹卡片的「更多」菜单开着
+const menuView = ref('');         // '' = 一级菜单，'move' = 移动到文件夹的二级列表
 const trashOpen = ref(false);
 const confirm = ref(null);        // { title, desc, ok, run }
 const confirmBusy = ref(false);
 const rename = ref(null);         // { id, value }
 const renameEl = ref(null);
-const undo = ref(null);           // { id, title, timer }
+const undo = ref(null);           // { text, run, key, timer }
 const creating = ref('');
+const creatingFolder = ref(false);
 
 /* ───────── 数据 ───────── */
 async function getJSON(url, opts) {
@@ -50,8 +56,21 @@ async function getJSON(url, opts) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
 }
-async function loadAll() {
+async function loadCanvases() {
     try { const d = await getJSON('/api/canvases', { cache: 'no-store' }); canvases.value = d.canvases || []; } catch (e) { /* 服务没起来时保留旧数据 */ }
+}
+// 文件夹接口没上线 / 读失败时按「没有文件夹」处理：列表退化成原来的平铺画布，不会白屏
+async function loadFolders() {
+    try {
+        const d = await getJSON('/api/canvas-folders', { cache: 'no-store' });
+        folders.value = Array.isArray(d.folders) ? d.folders : [];
+    } catch (e) {
+        folders.value = [];
+    }
+    if (activeFolderId.value && !folders.value.some(f => f.id === activeFolderId.value)) activeFolderId.value = '';
+}
+async function loadAll() {
+    await Promise.all([loadCanvases(), loadFolders()]);
     loaded.value = true;
     loadTrash();
 }
@@ -59,11 +78,24 @@ async function loadTrash() {
     try { const d = await getJSON('/api/canvases/trash'); trash.value = d.canvases || []; } catch (e) {}
 }
 
-const shown = computed(() => {
+const folderById = computed(() => new Map(folders.value.map(f => [f.id, f])));
+const activeFolder = computed(() => (activeFolderId.value ? folderById.value.get(activeFolderId.value) || null : null));
+// 根目录画布 = 没归属，或归属的文件夹已不存在（孤儿回落到根目录，不丢画布）
+const rootCanvases = computed(() => canvases.value.filter(c => {
+    const id = String(c.folder || '');
+    return !id || !folderById.value.has(id);
+}));
+const viewCanvases = computed(() => (activeFolder.value
+    ? canvases.value.filter(c => String(c.folder || '') === activeFolder.value.id)
+    : rootCanvases.value));
+function matchText(text) {
     const q = query.value.trim().toLowerCase();
-    const list = canvases.value.filter(c => !q || String(c.title || '').toLowerCase().includes(q));
+    return !q || String(text || '').toLowerCase().includes(q);
+}
+const shownFolders = computed(() => (activeFolder.value ? [] : folders.value.filter(f => matchText(f.title))));
+const shown = computed(() => {
     const mode = sort.value;
-    return list.slice().sort((a, b) => {
+    return viewCanvases.value.filter(c => matchText(c.title)).slice().sort((a, b) => {
         if (mode === 'name') return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN', { numeric: true });
         if (mode === 'created') return (b.created_at || 0) - (a.created_at || 0);
         return (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0);
@@ -73,17 +105,22 @@ const renderLimit = ref(FIRST_BATCH);
 const renderList = computed(() => shown.value.slice(0, renderLimit.value));
 const restCount = computed(() => Math.max(0, shown.value.length - renderLimit.value));
 function renderMore() { renderLimit.value = Math.min(shown.value.length, renderLimit.value + BATCH); }
-watch([query, sort, canvases], () => { renderLimit.value = FIRST_BATCH; });
+watch([query, sort, canvases, activeFolderId], () => { renderLimit.value = FIRST_BATCH; });
 
-const label = computed(() => (query.value.trim()
-    ? `找到 ${shown.value.length} 个 · 共 ${canvases.value.length} 个画布`
-    : `所有画布 · ${canvases.value.length} 个`));
+const label = computed(() => {
+    if (query.value.trim()) return `找到 ${shownFolders.value.length + shown.value.length} 个`;
+    if (activeFolder.value) return `${shown.value.length} 个画布`;
+    return `${folders.value.length} 个文件夹 · ${rootCanvases.value.length} 个画布`;
+});
 const sortLabel = computed(() => (SORTS.find(s => s.id === sort.value) || SORTS[0]).label);
 function pickSort(id) {
     sort.value = id; sortOpen.value = false;
     try { localStorage.setItem(SORT_KEY, id); } catch (e) {}
 }
 
+function folderThumbs(f) {
+    return (f.thumbnails || []).filter(Boolean).slice(0, 3).map(u => thumbSrc(u));
+}
 function formatTime(value) {
     if (!value) return '--';
     const raw = Number(value);
@@ -113,45 +150,174 @@ function canvasUrl(c) {
 }
 function open(c) { closeMenus(); openCanvasUrl(canvasUrl(c)); }
 
+/* ───────── 文件夹（只做一层：根目录 → 文件夹 → 画布） ───────── */
+function openFolder(f) {
+    closeMenus();
+    query.value = '';
+    activeFolderId.value = f.id;
+}
+function exitFolder() {
+    closeMenus();
+    query.value = '';
+    activeFolderId.value = '';
+    loadFolders();     // 返回根目录时重拉一次：计数 / 缩略图保持新鲜
+}
+async function createFolder(title) {
+    if (creatingFolder.value) return null;
+    creatingFolder.value = true;
+    try {
+        const d = await getJSON('/api/canvas-folders', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: title || '' }),
+        });
+        if (!d.folder) throw new Error('no folder');
+        folders.value = [d.folder].concat(folders.value.filter(f => f.id !== d.folder.id));
+        return d.folder;
+    } catch (e) {
+        toast('新建文件夹失败，请检查服务是否在运行', { danger: true, icon: 'alert' });
+        return null;
+    } finally {
+        creatingFolder.value = false;
+    }
+}
+async function createFolderAndRename() {
+    const f = await createFolder('');
+    if (f) startFolderRename(f);
+}
+function startFolderRename(f) {
+    closeMenus();
+    rename.value = { kind: 'folder', id: f.id, value: f.title || '' };
+}
+async function askRemoveFolder(f) {
+    closeMenus();
+    const n = Math.max(0, Number(f.canvas_count) || 0);
+    confirm.value = {
+        title: '删除文件夹「' + (f.title || '未命名文件夹') + '」？',
+        desc: n
+            ? '只删除文件夹：里面的 ' + n + ' 个画布会回到根目录，不会被删除。'
+            : '这个文件夹是空的，删除后不影响任何画布。',
+        ok: '删除文件夹',
+        fail: '删除文件夹失败',
+        run: async () => {
+            await getJSON('/api/canvas-folders/' + encodeURIComponent(f.id), { method: 'DELETE' });
+            folders.value = folders.value.filter(x => x.id !== f.id);
+            if (activeFolderId.value === f.id) activeFolderId.value = '';
+            await loadCanvases();
+            toast(n ? '已删除文件夹，' + n + ' 个画布回到根目录' : '已删除文件夹', { icon: 'trash' });
+        },
+    };
+}
+async function assignFolder(canvasId, folderId) {
+    return getJSON('/api/canvases/' + encodeURIComponent(canvasId) + '/folder', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder_id: folderId || '' }),
+    });
+}
+function openMove(c) {
+    menuFor.value = c.id;
+    menuView.value = 'move';
+    sortOpen.value = false;
+}
+async function moveTo(c, folderId) {
+    closeMenus();
+    const target = folders.value.find(f => f.id === folderId);
+    try {
+        const d = await assignFolder(c.id, folderId);
+        if (d && d.canvas) c.folder = String(d.canvas.folder || '');
+        toast(folderId ? '已移动到「' + (target ? target.title : '文件夹') + '」' : '已移出到根目录', { icon: 'folder' });
+        await loadFolders();
+    } catch (e) {
+        toast('移动失败，请稍后重试', { danger: true, icon: 'alert' });
+    }
+}
+async function createFolderAndMove(c) {
+    closeMenus();
+    const f = await createFolder('');
+    if (!f) return;
+    await moveTo(c, f.id);
+    startFolderRename(f);   // 建完直接改名，省一次菜单操作
+}
+
 /* ───────── 批量管理 ───────── */
 const manage = ref(false);
 const picked = ref(new Set());
 const pickedCount = computed(() => picked.value.size);
-const allPicked = computed(() => shown.value.length > 0 && shown.value.every(c => picked.value.has(c.id)));
+const folderKey = id => 'f:' + id;
+const canvasKey = id => 'c:' + id;
+const allPicked = computed(() => {
+    const total = shownFolders.value.length + shown.value.length;
+    return total > 0
+        && shownFolders.value.every(f => picked.value.has(folderKey(f.id)))
+        && shown.value.every(c => picked.value.has(canvasKey(c.id)));
+});
 function toggleManage() {
     manage.value = !manage.value;
     picked.value = new Set();
     closeMenus();
 }
-function togglePick(id) {
+function togglePick(key) {
     const next = new Set(picked.value);
-    if (next.has(id)) next.delete(id); else next.add(id);
+    if (next.has(key)) next.delete(key); else next.add(key);
     picked.value = next;
 }
-function pickAll() { picked.value = allPicked.value ? new Set() : new Set(shown.value.map(c => c.id)); }
+function pickAll() {
+    if (allPicked.value) { picked.value = new Set(); return; }
+    picked.value = new Set([
+        ...shownFolders.value.map(f => folderKey(f.id)),
+        ...shown.value.map(c => canvasKey(c.id)),
+    ]);
+}
 function clearPicked() { picked.value = new Set(); }
-function tapCard(c) { if (manage.value) togglePick(c.id); else open(c); }
+const pickedCanvases = computed(() => canvases.value.filter(c => picked.value.has(canvasKey(c.id))));
+const batchMoveOpen = ref(false);
+function tapCard(c) { if (manage.value) togglePick(canvasKey(c.id)); else open(c); }
+function tapFolder(f) { if (manage.value) togglePick(folderKey(f.id)); else openFolder(f); }
+async function deleteFolder(id) {
+    const r = await fetch('/api/canvas-folders/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json().catch(() => ({}));
+    return Number(d.moved) || 0;
+}
+async function deleteCanvas(id) {
+    const r = await fetch('/api/canvases/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return true;
+}
 function askBatchRemove() {
-    const ids = [...picked.value];
-    if (!ids.length) return;
+    const foldersToDelete = folders.value.filter(f => picked.value.has(folderKey(f.id)));
+    const canvasesToDelete = canvases.value.filter(c => picked.value.has(canvasKey(c.id)));
+    if (!foldersToDelete.length && !canvasesToDelete.length) return;
+    const nf = foldersToDelete.length;
+    const nc = canvasesToDelete.length;
+    const movedPreview = foldersToDelete.reduce((n, f) => n + Math.max(0, Number(f.canvas_count) || 0), 0);
+    const bits = [];
+    if (nf) bits.push(nf + ' 个文件夹');
+    if (nc) bits.push(nc + ' 个画布');
+    let desc;
+    if (nf && nc) desc = '将删除 ' + nf + ' 个文件夹（里面 ' + movedPreview + ' 个画布回到根目录）和 ' + nc + ' 个画布（进回收站，30 天内可恢复）。';
+    else if (nf) desc = '将删除 ' + nf + ' 个文件夹' + (movedPreview ? '（里面 ' + movedPreview + ' 个画布回到根目录）' : '') + '，画布不会被删除。';
+    else desc = '将删除 ' + nc + ' 个画布，进回收站，30 天内可以恢复。';
     confirm.value = {
-        title: '删除所选的 ' + ids.length + ' 个画布？',
-        desc: '删除后进回收站，30 天内可以恢复。',
+        title: '删除所选的 ' + bits.join('和 ') + '？',
+        desc,
         ok: '删除',
         fail: '批量删除失败',
         run: async () => {
-            const results = await Promise.all(ids.map(id => fetch('/api/canvases/' + encodeURIComponent(id), { method: 'DELETE' })));
-            if (results.some(r => !r.ok)) throw new Error('batch delete failed');
+            const folderResults = await Promise.allSettled(foldersToDelete.map(f => deleteFolder(f.id)));
+            const canvasResults = await Promise.allSettled(canvasesToDelete.map(c => deleteCanvas(c.id)));
+            const okFolders = folderResults.filter(r => r.status === 'fulfilled').length;
+            const okCanvases = canvasResults.filter(r => r.status === 'fulfilled').length;
+            const moved = folderResults.filter(r => r.status === 'fulfilled').reduce((n, r) => n + (Number(r.value) || 0), 0);
+            const failed = (folderResults.length + canvasResults.length) - okFolders - okCanvases;
             picked.value = new Set();
             await loadAll();
-            await loadTrash();
-            toast('已删除 ' + ids.length + ' 个画布', { icon: 'trash' });
+            const done = [];
+            if (okFolders) done.push('已删除 ' + okFolders + ' 个文件夹' + (moved ? '（' + moved + ' 个画布回到根目录）' : ''));
+            if (okCanvases) done.push(okCanvases + ' 个画布已进回收站');
+            if (failed) toast('有 ' + failed + ' 项删除失败，已保留在列表' + (done.length ? '；' + done.join('，') : ''), { danger: true, icon: 'alert' });
+            else toast(done.join('，') || '已删除', { icon: 'trash' });
         },
     };
-}
-function continueLast() {
-    const latest = canvases.value.slice().sort((a, b) => (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0))[0];
-    if (latest) open(latest); else create();
 }
 async function create() {
     if (creating.value) return;
@@ -164,6 +330,13 @@ async function create() {
         });
         if (!d.canvas) throw new Error('no canvas');
         if (d.canvas.project == null) d.canvas.project = 'default';
+        // 在文件夹内部新建：建完立刻归到当前文件夹（画布创建接口不接 folder，走移动接口）
+        if (activeFolderId.value) {
+            try {
+                await assignFolder(d.canvas.id, activeFolderId.value);
+                d.canvas.folder = activeFolderId.value;
+            } catch (e) { /* 归目录失败不拦着打开画布，回到列表后还能手动移动 */ }
+        }
         canvases.value = canvases.value.concat(d.canvas);
         open(d.canvas);
     } catch (e) {
@@ -173,9 +346,246 @@ async function create() {
     }
 }
 
+
+/* ───────── 拖到文件夹（Pointer Events，单张） ───────── */
+const dragActive = ref(false);
+const dragCanvas = ref(null);
+const dragBatchCount = ref(0);
+const dragBatchThumbs = ref([]);
+const dropFolderId = ref('');
+const draggingId = ref('');
+const ghostEl = ref(null);
+const reduceMotion = ref(false);
+const dragThumb = computed(() => {
+    const c = dragCanvas.value;
+    if (!c) return '';
+    const u = thumbsOf(c)[0];
+    return u ? thumbSrc(u) : '';
+});
+let dragState = null;
+let swallowClickHandler = null;
+const DRAG_THRESHOLD = 6;
+
+function onCardPointerDown(e, c) {
+    if (rename.value || activeFolder.value || e.button !== 0) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('.cl-more-wrap, .nv-menu, .cl-rename, input, textarea, button.cl-more')) return;
+    if (manage.value) {
+        if (!picked.value.has(canvasKey(c.id))) return;
+        const batch = pickedCanvases.value.slice();
+        if (!batch.length) return;
+        beginDrag(e, c, batch);
+        return;
+    }
+    beginDrag(e, c, null);
+}
+function beginDrag(e, c, batch) {
+    closeMenus();
+    dragState = {
+        c, batch: !!batch, batchCanvases: batch || null, pointerId: e.pointerId,
+        startX: e.clientX, startY: e.clientY,
+        x: e.clientX, y: e.clientY,
+        active: false,
+    };
+    window.addEventListener('pointermove', onDragMove, { passive: false });
+    window.addEventListener('pointerup', onDragUp);
+    window.addEventListener('pointercancel', onDragCancel);
+    window.addEventListener('pointerleave', onDragCancel);
+    window.addEventListener('keydown', onDragKey);
+}
+function activateDrag() {
+    const d = dragState;
+    if (!d || d.active) return;
+    d.active = true;
+    reduceMotion.value = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (d.batch) {
+        dragBatchCount.value = d.batchCanvases.length;
+        dragBatchThumbs.value = d.batchCanvases.map(c => {
+            const u = thumbsOf(c)[0];
+            return u ? thumbSrc(u) : '';
+        }).slice(0, 3);
+        dragCanvas.value = d.batchCanvases[0] || null;
+    } else {
+        dragBatchCount.value = 0;
+        dragBatchThumbs.value = [];
+        dragCanvas.value = d.c;
+    }
+    draggingId.value = d.c.id;
+    dragActive.value = true;
+    document.body.classList.add('is-dragging');
+    nextTick(updateGhost);
+}
+function updateGhost() {
+    const d = dragState;
+    const el = ghostEl.value;
+    if (!d || !el) return;
+    const tilt = reduceMotion.value ? 0 : 2.4;
+    el.style.transform = 'translate3d(' + (d.x + 14) + 'px,' + (d.y + 14) + 'px,0) rotate(' + tilt + 'deg)';
+}
+function updateDropTarget(x, y) {
+    const d = dragState;
+    if (!d) return;
+    const el = document.elementFromPoint(x, y);
+    const folderEl = el && el.closest ? el.closest('.cl-folder') : null;
+    dropFolderId.value = folderEl ? (folderEl.getAttribute('data-folder-id') || '') : '';
+}
+function onDragMove(e) {
+    const d = dragState;
+    if (!d) return;
+    if (!d.active) {
+        if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < DRAG_THRESHOLD) return;
+        activateDrag();
+    }
+    e.preventDefault();
+    d.x = e.clientX; d.y = e.clientY;
+    updateGhost();
+    updateDropTarget(e.clientX, e.clientY);
+}
+function removeDragListeners() {
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragUp);
+    window.removeEventListener('pointercancel', onDragCancel);
+    window.removeEventListener('pointerleave', onDragCancel);
+    window.removeEventListener('keydown', onDragKey);
+}
+function clearDrag() {
+    removeDragListeners();
+    dragActive.value = false;
+    dragCanvas.value = null;
+    dragBatchCount.value = 0;
+    dragBatchThumbs.value = [];
+    draggingId.value = '';
+    dropFolderId.value = '';
+    document.body.classList.remove('is-dragging');
+    dragState = null;
+}
+function swallowNextClick() {
+    if (swallowClickHandler) document.removeEventListener('click', swallowClickHandler, true);
+    swallowClickHandler = ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        document.removeEventListener('click', swallowClickHandler, true);
+        swallowClickHandler = null;
+    };
+    document.addEventListener('click', swallowClickHandler, true);
+    setTimeout(() => {
+        if (swallowClickHandler) {
+            document.removeEventListener('click', swallowClickHandler, true);
+            swallowClickHandler = null;
+        }
+    }, 1000);
+}
+function finishDrag() {
+    const d = dragState;
+    if (!d) return;
+    const wasActive = d.active;
+    const wasBatch = d.batch;
+    const c = d.c;
+    const target = wasActive && dropFolderId.value ? dropFolderId.value : '';
+    clearDrag();
+    if (wasActive) swallowNextClick();
+    if (!wasActive || !target) return;
+    if (wasBatch) moveBatchCanvases(target);
+    else if (target !== String(c.folder || '')) moveByDrag(c, target);
+}
+function cancelDrag() {
+    const d = dragState;
+    if (!d) return;
+    const wasActive = d.active;
+    clearDrag();
+    if (wasActive) swallowNextClick();
+}
+function onDragUp(e) {
+    const d = dragState;
+    if (!d) return;
+    if (e.pointerId !== undefined && e.pointerId !== d.pointerId) return;
+    finishDrag();
+}
+function onDragCancel(e) {
+    const d = dragState;
+    if (!d) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== d.pointerId) return;
+    cancelDrag();
+}
+function onDragKey(e) {
+    if (e.key !== 'Escape') return;
+    if (dragState) cancelDrag();
+}
+async function moveByDrag(c, folderId) {
+    const from = String(c.folder || '');
+    const to = String(folderId || '');
+    if (from === to) return;
+    try {
+        const d = await assignFolder(c.id, folderId || '');
+        if (d && d.canvas) c.folder = String(d.canvas.folder || '');
+        else c.folder = to;
+        const target = folders.value.find(f => f.id === to);
+        const text = '已移动到「' + (target ? target.title : '文件夹') + '」';
+        showUndoPill(text, async () => {
+            try {
+                await assignFolder(c.id, from);
+                c.folder = from;
+                await loadFolders();
+                toast('已撤销移动', { icon: 'undo' });
+            } catch (e) {
+                toast('撤销失败，请重试', { danger: true, icon: 'alert' });
+            }
+        });
+        await loadFolders();
+    } catch (e) {
+        toast('移动失败，请稍后重试', { danger: true, icon: 'alert' });
+        await loadAll();
+    }
+}
+async function moveBatchCanvases(folderId) {
+    const list = pickedCanvases.value.slice();
+    if (!list.length) return;
+    const to = String(folderId || '');
+    const target = folders.value.find(f => f.id === to);
+    batchMoveOpen.value = false;
+    const results = await Promise.allSettled(list.map(c => assignFolder(c.id, to)));
+    const ok = results.filter(r => r.status === 'fulfilled').length;
+    const failed = results.length - ok;
+    picked.value = new Set();
+    await loadAll();
+    if (ok) toast('已移动 ' + ok + ' 个画布到「' + (target ? target.title : '文件夹') + '」', { icon: 'folder' });
+    if (failed) toast('有 ' + failed + ' 张画布移动失败，已保留在列表', { danger: true, icon: 'alert' });
+}
+async function createFolderAndMoveBatch() {
+    batchMoveOpen.value = false;
+    const f = await createFolder('');
+    if (!f) return;
+    await moveBatchCanvases(f.id);
+    startFolderRename(f);
+}
+onBeforeUnmount(() => {
+    if (dragState) clearDrag();
+    if (swallowClickHandler) {
+        document.removeEventListener('click', swallowClickHandler, true);
+        swallowClickHandler = null;
+    }
+});
+
 /* ───────── 卡片菜单 ───────── */
-function toggleMenu(id) { menuFor.value = menuFor.value === id ? '' : id; sortOpen.value = false; }
-function closeMenus() { menuFor.value = ''; sortOpen.value = false; }
+function toggleMenu(id) {
+    menuFor.value = menuFor.value === id ? '' : id;
+    menuView.value = '';
+    folderMenuFor.value = '';
+    sortOpen.value = false;
+}
+function toggleFolderMenu(id) {
+    folderMenuFor.value = folderMenuFor.value === id ? '' : id;
+    menuFor.value = '';
+    menuView.value = '';
+    sortOpen.value = false;
+}
+function closeMenus() { menuFor.value = ''; folderMenuFor.value = ''; menuView.value = ''; sortOpen.value = false; batchMoveOpen.value = false; }
+function toggleSort() {
+    sortOpen.value = !sortOpen.value;
+    menuFor.value = '';
+    folderMenuFor.value = '';
+    menuView.value = '';
+}
 
 /* ───────── 权限（沿用旧列表的 canvas-perms 弹窗；登录后就有入口，未登录=本机模式不显示） ───────── */
 const permsOn = ref(false);
@@ -331,15 +741,32 @@ function askDeleteCloudCopies() {
 
 function startRename(c) {
     closeMenus();
-    rename.value = { id: c.id, value: c.title || '' };
+    rename.value = { kind: 'canvas', id: c.id, value: c.title || '' };
     nextTick(() => { const el = renameEl.value; if (el) { el.focus(); el.select(); } });
+}
+function onRenameInput(value) {
+    if (rename.value) rename.value.value = value;
 }
 async function commitRename() {
     const r = rename.value; if (!r) return;
     const name = r.value.trim();
-    const c = canvases.value.find(x => x.id === r.id);
     rename.value = null;
-    if (!c || !name || name === c.title) return;
+    if (!name) return;
+    if (r.kind === 'folder') {
+        const f = folders.value.find(x => x.id === r.id);
+        if (!f || name === f.title) return;
+        const old = f.title;
+        f.title = name;
+        try {
+            await getJSON('/api/canvas-folders/' + encodeURIComponent(f.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: name }) });
+        } catch (e) {
+            f.title = old;
+            toast('重命名失败', { danger: true, icon: 'alert' });
+        }
+        return;
+    }
+    const c = canvases.value.find(x => x.id === r.id);
+    if (!c || name === c.title) return;
     const old = c.title;
     c.title = name;
     try {
@@ -365,6 +792,10 @@ async function duplicate(c) {
                 body: JSON.stringify({ title: made.title, icon: made.icon, nodes: src.nodes || [], connections: src.connections || [], viewport: src.viewport || null, logs: [], settings: src.settings || {} }),
             });
         }
+        // 在文件夹里复制：副本留在同一个文件夹，别把用户刚复制的画布甩到根目录
+        if (c.folder) {
+            try { await assignFolder(made.id, c.folder); } catch (e) {}
+        }
         toast('已复制「' + (c.title || '未命名画布') + '」', { icon: 'copy' });
         loadAll();
     } catch (e) {
@@ -381,16 +812,20 @@ async function remove(c) {
         await getJSON(`/api/canvases/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
         showUndo(c);
         loadTrash();
+        loadFolders();     // 文件夹卡片上的「N 个画布」和缩略图跟着更新
     } catch (e) {
         toast('删除失败', { danger: true, icon: 'alert' });
         loadAll();
     }
 }
-function showUndo(c) {
+function showUndoPill(text, run) {
     if (undo.value) clearTimeout(undo.value.timer);
-    const entry = { id: c.id, title: c.title || '未命名画布', key: Date.now(), timer: 0 };
+    const entry = { text, run, key: Date.now(), timer: 0 };
     entry.timer = setTimeout(() => { if (undo.value && undo.value.key === entry.key) undo.value = null; }, 5000);
     undo.value = entry;
+}
+function showUndo(c) {
+    showUndoPill('已删除「' + (c.title || '未命名画布') + '」', async () => { await restore(c.id, true); });
 }
 function pauseUndo() { if (undo.value) clearTimeout(undo.value.timer); }
 function resumeUndo() {
@@ -400,7 +835,7 @@ function resumeUndo() {
 async function doUndo() {
     const u = undo.value; if (!u) return;
     clearTimeout(u.timer); undo.value = null;
-    await restore(u.id, true);
+    await u.run();
 }
 
 /* ───────── 回收站 ───────── */
@@ -479,28 +914,9 @@ async function runConfirm() {
     finally { confirmBusy.value = false; }
 }
 
-/* ───────── 轮播 ───────── */
-const SLIDES = [
-    { type: 'img', src: '/static/images/concept/carousel-image-generation.jpg', title: '文生图创作', sub: '输入提示词，快速生成高质量概念图', tag: '图像生成' },
-    { type: 'video', src: '/static/images/concept/pinterest_carousel.mp4', title: 'AI 视频生成', sub: '静图转动态，一键生成流畅视频片段', tag: '视频生成' },
-    { type: 'img', src: '/static/images/concept/carousel-node-workflow.jpg', title: '节点工作流', sub: '自由串联图像、视频、LLM 节点', tag: '节点画布' },
-];
-const slide = ref(0);
-const videoEls = ref([]);
-let slideTimer = 0;
-function go(i) {
-    slide.value = (i + SLIDES.length) % SLIDES.length;
-    restartSlides();
-    nextTick(() => {
-        videoEls.value.forEach(v => { if (!v) return; if (Number(v.dataset.i) === slide.value) { v.currentTime = 0; v.play().catch(() => {}); } else v.pause(); });
-    });
-}
-function pauseSlides() { clearInterval(slideTimer); }
-function restartSlides() { clearInterval(slideTimer); slideTimer = setInterval(() => go(slide.value + 1), 5000); }
-
 /* ───────── 生命周期 ───────── */
 const visible = computed(() => state.active === 'canvas' && !state.canvasOpen);
-watch(visible, v => { if (v) { loadAll(); restartSlides(); refreshCloudTransfers(); } else clearInterval(slideTimer); });
+watch(visible, v => { if (v) { loadAll(); refreshCloudTransfers(); } });
 // 登录 / 退出：列表范围跟着变（登录=自己的+共享的；未登录=本机全量），共享入口同步显示/隐藏
 watch(() => auth.loggedIn, () => { probeAuth(); loadAll(); });
 // 云账号登录 / 退出：待恢复提示条跟着刷新（新电脑登录后这里会出现「有 N 份云端画布待恢复」）
@@ -521,10 +937,18 @@ function onKey(e) {
     if (rename.value) { rename.value = null; return; }
     if (trashOpen.value) { trashOpen.value = false; return; }
     if (manage.value) { toggleManage(); return; }
-    closeMenus();
+    if (batchMoveOpen.value) { batchMoveOpen.value = false; return; }
+    if (menuView.value) { menuView.value = ''; return; }     // 移动列表 → 先回一级菜单
+    if (menuFor.value || folderMenuFor.value || sortOpen.value) { closeMenus(); return; }
+    if (activeFolder.value) exitFolder();                    // 最后才退出文件夹
 }
 function onDocClick(e) {
-    if (!e.target.closest || (!e.target.closest('.cl-more-wrap') && !e.target.closest('.cl-sort'))) closeMenus();
+    // 菜单里切换二级视图（移动到文件夹）时，被点的菜单项会立刻从 DOM 移走；
+    // 用 composedPath 记录派发时的祖先链，避免把「焦点已离开菜单」误判成点了外面。
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const inMenu = path.some(el => el && el.classList && (el.classList.contains('cl-more-wrap') || el.classList.contains('cl-sort') || el.classList.contains('cl-batchmove')))
+        || !!(e.target.closest && (e.target.closest('.cl-more-wrap') || e.target.closest('.cl-sort') || e.target.closest('.cl-batchmove')));
+    if (!inMenu) closeMenus();
 }
 // 别的页面（首页导入、素材库定位）要求打开某张画布
 async function onOpenId(e) {
@@ -535,7 +959,6 @@ onMounted(() => {
     loadAll();
     probeAuth();
     syncCloud();
-    if (visible.value) restartSlides();
     if (typeof IntersectionObserver === 'function') {
         moreIO = new IntersectionObserver(entries => {
             if (entries.some(e => e.isIntersecting)) requestAnimationFrame(renderMore);
@@ -548,7 +971,6 @@ onMounted(() => {
     window.addEventListener('novai-canvas-focus', loadAll);
 });
 onBeforeUnmount(() => {
-    clearInterval(slideTimer);
     if (moreIO) { moreIO.disconnect(); moreIO = null; }
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('click', onDocClick);
@@ -560,113 +982,150 @@ onBeforeUnmount(() => {
 <template>
     <div class="cl">
         <div class="cl-in nv-enter">
-            <!-- 顶部 -->
-            <section class="cl-hero">
-                <div class="cl-intro">
-                    <h1 class="display">智能画布</h1>
-                    <p class="p">自由布局的 AI 创作空间。在无限画布上串联图像、视频、对话节点，构建你的创意工作流。</p>
-                    <div class="cl-acts">
-                        <button type="button" class="nv-btn primary" :disabled="!!creating" @click="create()"><NvIcon name="plus" />开始创作</button>
-                        <button type="button" class="nv-btn" @click="continueLast"><NvIcon name="clock" />继续上次</button>
-                    </div>
+            <!-- 顶部：根目录 = 标题；文件夹内部 = 面包屑（第一段可点返回） -->
+            <div class="cl-top">
+                <div class="cl-heading">
+                    <nav v-if="activeFolder" class="cl-crumbs" aria-label="面包屑">
+                        <button type="button" class="cl-crumb" @click="exitFolder">项目</button>
+                        <NvIcon name="chevr" class="cl-crumb-sep" />
+                        <h1 class="display cl-h1 cl-crumb-cur">{{ activeFolder.title || '未命名文件夹' }}</h1>
+                    </nav>
+                    <h1 v-else class="display cl-h1">项目</h1>
                 </div>
-                <div class="cl-carousel" @mouseenter="pauseSlides" @mouseleave="restartSlides">
-                    <div v-for="(s, i) in SLIDES" :key="s.src" class="cl-slide" :class="{ on: i === slide }" :aria-hidden="i !== slide">
-                        <video v-if="s.type === 'video'" :ref="el => (videoEls[i] = el)" :data-i="i" class="cl-media" :src="s.src" muted loop playsinline preload="auto" :autoplay="i === slide"></video>
-                        <img v-else class="cl-media" :src="s.src" :alt="s.title" :loading="i === 0 ? 'eager' : 'lazy'" decoding="async">
-                        <span class="nv-badge on-image cl-tag">{{ s.tag }}</span>
-                        <div class="cl-cap"><b>{{ s.title }}</b><span>{{ s.sub }}</span></div>
-                    </div>
-                    <div class="cl-dots" role="tablist" aria-label="轮播">
-                        <button v-for="(s, i) in SLIDES" :key="i" type="button" role="tab" :aria-selected="i === slide" :aria-label="s.title" :class="{ on: i === slide }" @click="go(i)"><i></i></button>
-                    </div>
-                </div>
-            </section>
 
-            <!-- 云端待恢复提示条（新电脑登录后出现） -->
-            <div v-if="cloud.loggedIn && pendingNew.length" class="cl-cloud" role="status">
-                <span class="ic"><NvIcon name="cloud" :size="18" /></span>
-                <div class="tx">
-                    <b>有 {{ pendingNew.length }} 份云端画布待恢复</b>
-                    <span v-if="cloudNames">{{ cloudNames }} · 恢复成功后会自动删除云端副本</span>
+                <!-- 云端待恢复提示条（新电脑登录后出现） -->
+                <div v-if="cloud.loggedIn && pendingNew.length" class="cl-cloud" role="status">
+                    <span class="ic"><NvIcon name="cloud" :size="18" /></span>
+                    <div class="tx">
+                        <b>有 {{ pendingNew.length }} 份云端画布待恢复</b>
+                        <span v-if="cloudNames">{{ cloudNames }} · 恢复成功后会自动删除云端副本</span>
+                    </div>
+                    <button type="button" class="nv-btn sm" :disabled="restoreBusy || deleteCloudBusy" @click="restoreCloudTransfers">
+                        <span v-if="restoreBusy" class="spin"></span>
+                        <NvIcon v-else name="download" />
+                        {{ restoreBusy ? (restoreText || '恢复中…') : '恢复' }}
+                    </button>
+                    <button type="button" class="nv-btn sm ghost danger-t" :disabled="restoreBusy || deleteCloudBusy" @click="askDeleteCloudCopies">删除云端副本</button>
                 </div>
-                <button type="button" class="nv-btn sm" :disabled="restoreBusy || deleteCloudBusy" @click="restoreCloudTransfers">
-                    <span v-if="restoreBusy" class="spin"></span>
-                    <NvIcon v-else name="download" />
-                    {{ restoreBusy ? (restoreText || '恢复中…') : '恢复' }}
-                </button>
-                <button type="button" class="nv-btn sm ghost danger-t" :disabled="restoreBusy || deleteCloudBusy" @click="askDeleteCloudCopies">删除云端副本</button>
-            </div>
 
-            <!-- 工具条 -->
-            <div class="cl-bar">
-                <span class="eyebrow">{{ label }}</span>
-                <span class="grow"></span>
-                <label class="nv-field cl-search"><NvIcon name="search" /><input v-model="query" type="search" placeholder="搜索画布名称" aria-label="搜索画布" autocomplete="off" spellcheck="false"></label>
-                <div class="cl-sort">
-                    <button type="button" class="nv-btn ghost" :aria-expanded="sortOpen" @click.stop="sortOpen = !sortOpen; menuFor = ''">{{ sortLabel }}<NvIcon name="chev" class="caret" :class="{ up: sortOpen }" /></button>
-                    <Transition name="pop">
-                        <div v-if="sortOpen" class="nv-menu cl-pop" role="menu">
-                            <button v-for="s in SORTS" :key="s.id" type="button" class="nv-menu-item" :class="{ 'is-on': s.id === sort }" role="menuitemradio" :aria-checked="s.id === sort" @click="pickSort(s.id)">
-                                {{ s.label }}<NvIcon v-if="s.id === sort" name="check" class="tick" />
-                            </button>
+                <!-- 工具条 -->
+                <div class="cl-bar">
+                    <span class="eyebrow">{{ label }}</span>
+                    <span class="grow"></span>
+                    <div class="cl-tools">
+                        <label class="nv-field cl-search"><NvIcon name="search" /><input v-model="query" type="search" :placeholder="activeFolder ? '搜索画布名称' : '搜索文件夹或画布'" aria-label="搜索画布" autocomplete="off" spellcheck="false"></label>
+                        <div class="cl-sort">
+                            <button type="button" class="nv-btn ghost" :aria-expanded="sortOpen" @click.stop="toggleSort">{{ sortLabel }}<NvIcon name="chev" class="caret" :class="{ up: sortOpen }" /></button>
+                            <Transition name="pop">
+                                <div v-if="sortOpen" class="nv-menu cl-pop" role="menu">
+                                    <button v-for="s in SORTS" :key="s.id" type="button" class="nv-menu-item" :class="{ 'is-on': s.id === sort }" role="menuitemradio" :aria-checked="s.id === sort" @click="pickSort(s.id)">
+                                        {{ s.label }}<NvIcon v-if="s.id === sort" name="check" class="tick" />
+                                    </button>
+                                </div>
+                            </Transition>
                         </div>
-                    </Transition>
+                        <button type="button" class="nv-btn" :class="{ primary: manage }" :aria-pressed="manage" @click="toggleManage"><NvIcon name="list" />{{ manage ? '完成' : '批量管理' }}</button>
+                        <button v-if="!activeFolder" type="button" class="nv-icon-btn cl-newfolder" aria-label="新建文件夹" title="新建文件夹" :disabled="creatingFolder" @click="createFolderAndRename"><NvIcon name="folderplus" /></button>
+                        <button type="button" class="nv-btn primary" :disabled="!!creating" @click="create()"><NvIcon name="plus" />新建画布</button>
+                    </div>
                 </div>
-                <button type="button" class="nv-btn" :class="{ primary: manage }" :aria-pressed="manage" @click="toggleManage"><NvIcon name="list" />{{ manage ? '完成' : '批量管理' }}</button>
-                <button type="button" class="nv-btn primary" :disabled="!!creating" @click="create()"><NvIcon name="plus" />新建画布</button>
+
+                <!-- 批量管理条 -->
+                <div v-if="manage" class="cl-mbar">
+                    <span class="gt">已选 {{ pickedCount }} 个</span>
+                    <button type="button" class="nv-btn sm" :disabled="!shownFolders.length && !shown.length" @click="pickAll"><NvIcon name="check" />{{ allPicked ? '取消全选' : '全选' }}</button>
+                    <button type="button" class="nv-btn sm" :disabled="!pickedCount" @click="clearPicked"><NvIcon name="square" />清空</button>
+                    <div class="cl-batchmove">
+                        <button type="button" class="nv-btn sm" :disabled="!pickedCanvases.length" :aria-expanded="batchMoveOpen" @click="batchMoveOpen = !batchMoveOpen"><NvIcon name="folder" />移动到文件夹</button>
+                        <Transition name="pop">
+                            <div v-if="batchMoveOpen" class="nv-menu cl-pop" role="menu">
+                                <div class="cl-menu-folders">
+                                    <button v-for="f in folders" :key="f.id" type="button" class="nv-menu-item" role="menuitem" @click="moveBatchCanvases(f.id)">
+                                        <NvIcon name="folder" /><span class="cl-menu-name">{{ f.title || '未命名文件夹' }}</span>
+                                    </button>
+                                    <span v-if="!folders.length" class="cl-menu-note">还没有文件夹</span>
+                                </div>
+                                <div class="nv-menu-sep"></div>
+                                <button type="button" class="nv-menu-item" role="menuitem" @click="createFolderAndMoveBatch"><NvIcon name="folderplus" />新建文件夹…</button>
+                            </div>
+                        </Transition>
+                    </div>
+                    <span class="grow"></span>
+                    <span class="hint">点卡片选择；删除文件夹后里面的画布回到根目录，画布进回收站 30 天内可恢复</span>
+                    <button type="button" class="nv-btn sm danger" :disabled="!pickedCount" @click="askBatchRemove"><NvIcon name="trash" />删除所选</button>
+                </div>
+
             </div>
 
-            <!-- 批量管理条 -->
-            <div v-if="manage" class="cl-mbar">
-                <span class="gt">已选 {{ pickedCount }} 个</span>
-                <button type="button" class="nv-btn sm" :disabled="!shown.length" @click="pickAll"><NvIcon name="check" />{{ allPicked ? '取消全选' : '全选' }}</button>
-                <button type="button" class="nv-btn sm" :disabled="!pickedCount" @click="clearPicked"><NvIcon name="square" />清空</button>
-                <span class="grow"></span>
-                <span class="hint">点卡片选择；删掉后会进回收站，30 天内可恢复</span>
-                <button type="button" class="nv-btn sm danger" :disabled="!pickedCount" @click="askBatchRemove"><NvIcon name="trash" />删除所选</button>
-            </div>
-
-            <!-- 卡片 -->
+            <!-- 卡片：根目录先文件夹、后画布；文件夹内部只列画布 -->
             <div v-if="!loaded" class="cl-grid">
                 <div v-for="i in 8" :key="i" class="cl-skel"><span class="nv-skel"></span><span class="nv-skel l"></span><span class="nv-skel s"></span></div>
             </div>
-            <div v-else-if="!canvases.length" class="cl-empty">
-                <span class="ic"><NvIcon name="grid9" :size="22" /></span>
-                <h2 class="t2">暂无画布</h2>
-                <p class="p">点击「新建画布」开始你的第一个创作</p>
+            <div v-else-if="activeFolder && !shown.length && !query.trim()" class="cl-empty">
+                <span class="ic"><NvIcon name="folder" :size="22" /></span>
+                <h2 class="t2">这个文件夹还是空的</h2>
+                <p class="p">也可以在画布卡片的「…」里移动到文件夹</p>
                 <button type="button" class="nv-btn primary" :disabled="!!creating" @click="create()"><NvIcon name="plus" />新建画布</button>
             </div>
-            <div v-else-if="!shown.length" class="cl-empty">
+            <div v-else-if="!activeFolder && !folders.length && !rootCanvases.length" class="cl-empty">
+                <span class="ic"><NvIcon name="grid9" :size="22" /></span>
+                <h2 class="t2">暂无画布</h2>
+                <p class="p">点「新建画布」开始，或先建一个文件夹把画布归类</p>
+                <button type="button" class="nv-btn primary" :disabled="!!creating" @click="create()"><NvIcon name="plus" />新建画布</button>
+            </div>
+            <div v-else-if="!shownFolders.length && !shown.length" class="cl-empty">
                 <span class="ic"><NvIcon name="search" :size="22" /></span>
                 <h2 class="t2">没有匹配的画布</h2>
                 <p class="p">换个关键词试试</p>
             </div>
-            <TransitionGroup v-else tag="div" name="card" class="cl-grid">
-                <article v-for="(c, i) in renderList" :key="c.id" class="cl-card" :class="{ 'menu-open': menuFor === c.id, managing: manage, picked: manage && picked.has(c.id) }" :style="{ '--d': Math.min(i, 12) * 24 + 'ms' }">
-                    <button type="button" class="cl-prev" :data-n="thumbsOf(c).length" :aria-label="manage ? (picked.has(c.id) ? '取消选择 ' : '选择 ') + (c.title || '未命名画布') : '打开 ' + (c.title || '未命名画布')" @click="tapCard(c)">
-                        <span v-if="manage" class="cl-ck" :class="{ on: picked.has(c.id) }" aria-hidden="true"><NvIcon v-if="picked.has(c.id)" name="check" /></span>
-                        <img v-for="(u, k) in thumbsOf(c)" :key="k" :src="thumbSrc(u)" alt="" loading="lazy" decoding="async" fetchpriority="low" width="480" height="300" @error="onThumbError(c, u)">
+            <TransitionGroup v-else tag="div" name="card" class="cl-grid" :class="{ 'has-folders': !activeFolder && folders.length }">
+                <FolderCard v-for="(f, i) in shownFolders" :key="'folder-' + f.id"
+                            :folder="f" :thumbs="folderThumbs(f)" :time-text="formatTime(f.updated_at || f.created_at)"
+                            :manage="manage" :picked="manage && picked.has(folderKey(f.id))" :drop-target="dropFolderId === f.id" :data-folder-id="f.id" :menu-open="folderMenuFor === f.id"
+                            :renaming="!!rename && rename.kind === 'folder' && rename.id === f.id" :rename-value="rename ? rename.value : ''"
+                            :delay="Math.min(i, 12) * 24"
+                            @tap="tapFolder(f)" @open="openFolder(f)" @rename="startFolderRename(f)" @remove="askRemoveFolder(f)"
+                            @menu="toggleFolderMenu(f.id)" @rename-input="onRenameInput" @commit-rename="commitRename" @cancel-rename="rename = null" />
+                <article v-for="(c, i) in renderList" :key="c.id" class="cl-card" :class="{ 'menu-open': menuFor === c.id, managing: manage, picked: manage && picked.has(canvasKey(c.id)), dragging: draggingId === c.id }" :style="{ '--d': Math.min(shownFolders.length + i, 12) * 24 + 'ms' }" @pointerdown="onCardPointerDown($event, c)">
+                    <button type="button" class="cl-prev" :data-n="thumbsOf(c).length" :aria-label="manage ? (picked.has(canvasKey(c.id)) ? '取消选择 ' : '选择 ') + (c.title || '未命名画布') : '打开 ' + (c.title || '未命名画布')" @click="tapCard(c)">
+                        <span v-if="manage" class="cl-ck" :class="{ on: picked.has(canvasKey(c.id)) }" aria-hidden="true"><NvIcon v-if="picked.has(canvasKey(c.id))" name="check" /></span>
+                        <img v-for="(u, k) in thumbsOf(c)" :key="k" :src="thumbSrc(u)" alt="" loading="lazy" decoding="async" fetchpriority="low" width="480" height="300" draggable="false" @error="onThumbError(c, u)">
                         <span v-if="!thumbsOf(c).length" class="cl-blank"><NvIcon name="grid9" :size="22" /></span>
                         <span v-if="!manage" class="nv-badge" :class="c.kind === 'smart' ? 'strong' : 'on-image'">{{ c.kind === 'smart' ? '旧版' : '智能画布' }}</span>
                         <span v-if="uploadBusy === c.id" class="nv-badge cl-busy">上传中…</span>
                     </button>
-                    <div v-if="!manage" class="cl-more-wrap">
+                    <div v-if="!manage" class="cl-more-wrap" @pointerdown.stop>
                         <button type="button" class="cl-more" aria-label="更多操作" :aria-expanded="menuFor === c.id" @click.stop="toggleMenu(c.id)"><NvIcon name="more" /></button>
                         <Transition name="pop">
                             <div v-if="menuFor === c.id" class="nv-menu cl-pop right" role="menu">
-                                <button type="button" class="nv-menu-item" role="menuitem" @click="startRename(c)"><NvIcon name="pencil" />重命名</button>
-                                <button type="button" class="nv-menu-item" role="menuitem" @click="duplicate(c)"><NvIcon name="copy" />复制画布</button>
-                                <button v-if="permsOn" type="button" class="nv-menu-item" role="menuitem" @click="openPerms(c)"><NvIcon name="hand" />权限</button>
-                                <div class="nv-menu-sep"></div>
-                                <button type="button" class="nv-menu-item" role="menuitem" @click="askUploadCloud(c)"><NvIcon name="cloudup" />上传到云端</button>
-                                <div class="nv-menu-sep"></div>
-                                <button type="button" class="nv-menu-item danger" role="menuitem" @click="remove(c)"><NvIcon name="trash" />删除</button>
+                                <template v-if="menuView === 'move'">
+                                    <button type="button" class="nv-menu-item cl-menu-head" role="menuitem" @click="menuView = ''"><NvIcon name="chevl" />移动到文件夹</button>
+                                    <div class="nv-menu-sep"></div>
+                                    <div class="cl-menu-folders">
+                                        <button v-for="f in folders" :key="f.id" type="button" class="nv-menu-item" role="menuitemradio" :aria-checked="c.folder === f.id" @click="moveTo(c, f.id)">
+                                            <NvIcon name="folder" /><span class="cl-menu-name">{{ f.title || '未命名文件夹' }}</span><NvIcon v-if="c.folder === f.id" name="check" class="tick" />
+                                        </button>
+                                        <span v-if="!folders.length" class="cl-menu-note">还没有文件夹</span>
+                                    </div>
+                                    <div class="nv-menu-sep"></div>
+                                    <button v-if="c.folder" type="button" class="nv-menu-item" role="menuitem" @click="moveTo(c, '')"><NvIcon name="back" />移出到根目录</button>
+                                    <button v-else type="button" class="nv-menu-item" role="menuitem" @click="createFolderAndMove(c)"><NvIcon name="folderplus" />新建文件夹…</button>
+                                </template>
+                                <template v-else>
+                                    <button type="button" class="nv-menu-item" role="menuitem" @click="startRename(c)"><NvIcon name="pencil" />重命名</button>
+                                    <button type="button" class="nv-menu-item" role="menuitem" @click="openMove(c)"><NvIcon name="folder" />移动到文件夹…</button>
+                                    <button type="button" class="nv-menu-item" role="menuitem" @click="duplicate(c)"><NvIcon name="copy" />复制画布</button>
+                                    <button v-if="permsOn" type="button" class="nv-menu-item" role="menuitem" @click="openPerms(c)"><NvIcon name="hand" />权限</button>
+                                    <div class="nv-menu-sep"></div>
+                                    <button type="button" class="nv-menu-item" role="menuitem" @click="askUploadCloud(c)"><NvIcon name="cloudup" />上传到云端</button>
+                                    <div class="nv-menu-sep"></div>
+                                    <button type="button" class="nv-menu-item danger" role="menuitem" @click="remove(c)"><NvIcon name="trash" />删除</button>
+                                </template>
                             </div>
                         </Transition>
                     </div>
-                    <div class="cl-body" @click="rename && rename.id === c.id ? null : tapCard(c)">
-                        <input v-if="rename && rename.id === c.id" ref="renameEl" v-model="rename.value" class="cl-rename" aria-label="画布名称" maxlength="80"
+                    <div class="cl-body" @click="rename && rename.kind === 'canvas' && rename.id === c.id ? null : tapCard(c)">
+                        <input v-if="rename && rename.kind === 'canvas' && rename.id === c.id" ref="renameEl" v-model="rename.value" class="cl-rename" aria-label="画布名称" maxlength="80" @pointerdown.stop
                                @click.stop @keydown.enter.prevent="commitRename" @keydown.esc.stop.prevent="rename = null" @blur="commitRename">
                         <div v-else class="cl-title"><span>{{ c.title || '未命名画布' }}</span><NvIcon name="arrow" class="arr" /></div>
                         <div class="cl-meta">更新于 {{ formatTime(c.updated_at || c.created_at) }}</div>
@@ -689,7 +1148,7 @@ onBeforeUnmount(() => {
             <div v-if="undo" :key="undo.key" class="cl-undo" @mouseenter="pauseUndo" @mouseleave="resumeUndo">
                 <div class="undo-pill">
                     <svg class="ring" viewBox="0 0 18 18"><circle class="bg" cx="9" cy="9" r="7" /><circle class="fg" cx="9" cy="9" r="7" /></svg>
-                    <span>已删除「{{ undo.title }}」</span>
+                    <span>{{ undo.text }}</span>
                     <button type="button" @click="doUndo">撤销</button>
                 </div>
             </div>
@@ -732,33 +1191,45 @@ onBeforeUnmount(() => {
                 </div>
             </div>
         </Transition>
+
+        <div v-if="dragActive" ref="ghostEl" class="cl-drag-ghost" :class="{ 'is-batch': dragBatchCount > 1 }" aria-hidden="true">
+            <div v-if="dragBatchCount > 1" class="cl-drag-ghost-batch">
+                <div class="cl-drag-ghost-stack">
+                    <span v-for="(u, i) in dragBatchThumbs.slice().reverse()" :key="i" class="cl-drag-ghost-layer">
+                        <img v-if="u" :src="u" alt="" draggable="false">
+                        <span v-else class="cl-drag-ghost-blank"><NvIcon name="grid9" :size="18" /></span>
+                    </span>
+                </div>
+                <div class="cl-drag-ghost-count">{{ dragBatchCount }} 个画布</div>
+            </div>
+            <div v-else class="cl-drag-ghost-card">
+                <img v-if="dragThumb" :src="dragThumb" alt="" draggable="false">
+                <span v-else class="cl-drag-ghost-blank"><NvIcon name="grid9" :size="22" /></span>
+                <div class="cl-drag-ghost-title">{{ dragCanvas ? (dragCanvas.title || '未命名画布') : '未命名画布' }}</div>
+            </div>
+        </div>
     </div>
 </template>
 
 <style scoped>
 .cl { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; }
-.cl-in { width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding: calc(var(--tbh, 0px) + 40px) 0 96px; display: flex; flex-direction: column; gap: 32px; }
+.cl-in { width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding: calc(var(--tbh, 0px) + 40px) 0 96px; display: flex; flex-direction: column; gap: 24px; }
 .grow { flex: 1; }
 
-/* 顶部 */
-.cl-hero { display: flex; gap: 40px; align-items: stretch; }
-.cl-intro { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 12px; }
-.cl-intro .display { font-size: 28px; line-height: 34px; }
-.cl-intro .p { max-width: 440px; color: var(--ink-3); }
-.cl-acts { display: flex; gap: 8px; margin-top: 8px; }
-.cl-carousel { position: relative; width: min(560px, 48%); aspect-ratio: 560 / 224; border-radius: var(--radius-2xl); overflow: hidden; background: var(--fill-1); flex: none; }
-.cl-slide { position: absolute; inset: 0; opacity: 0; transform: scale(1.02); transition: opacity 600ms var(--ease-out), transform 1200ms var(--ease-out); }
-.cl-slide.on { opacity: 1; transform: none; }
-.cl-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: grayscale(.15); }
-.cl-slide::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 45%, rgba(0,0,0,.5) 100%); }
-.cl-tag { position: absolute; left: 16px; top: 16px; z-index: 1; }
-.cl-cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 18px; z-index: 1; background: rgba(0,0,0,.45); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-radius: 0; outline: 1px solid rgba(255,255,255,.14); outline-offset: -1px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; color: #fff; transform: translateY(6px); opacity: 0; transition: transform 500ms var(--ease-out) 120ms, opacity 400ms var(--ease-out) 120ms; }
-.cl-slide.on .cl-cap { transform: none; opacity: 1; }
-.cl-cap b { font: 500 14px/20px var(--font-sans); } .cl-cap span { font: 400 12px/16px var(--font-sans); opacity: .8; }
-.cl-dots { position: absolute; right: 14px; bottom: 14px; z-index: 2; display: flex; gap: 2px; }
-.cl-dots button { width: 18px; height: 18px; border: 0; padding: 0; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-.cl-dots i { width: 5px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.5); transition: width var(--duration-base) var(--ease-out), background var(--duration-base); }
-.cl-dots button.on i { width: 14px; background: #fff; }
+/* 顶部：标题 / 面包屑 + 操作 */
+.cl-top { position: relative; z-index: 20; display: flex; flex-direction: column; gap: 16px; }
+.cl-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cl-h1 { margin: 0; font-size: 28px; line-height: 34px; letter-spacing: -0.022em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cl-crumb { flex: none; border: 0; margin: 0; padding: 0; background: none; cursor: pointer; color: var(--ink-4); font: 500 28px/34px var(--font-sans); letter-spacing: -0.022em;
+    transition: color var(--duration-fast) var(--ease-out), transform var(--duration-base) var(--ease-out); }
+.cl-crumb:hover { color: var(--ink-2); }
+.cl-crumb:active { transform: scale(.985); }
+.cl-crumb:focus-visible { outline: none; color: var(--ink-2); }
+.cl-crumb-sep { width: 18px; height: 18px; flex: none; color: var(--ink-4); }
+.cl-crumb-cur { color: var(--ink); }
+.cl-newfolder { flex: none; background: var(--fill-1); }
+.cl-newfolder:hover { background: var(--fill-2); }
 
 /* 云端待恢复提示条 */
 .cl-cloud { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--fill-1); }
@@ -768,20 +1239,31 @@ onBeforeUnmount(() => {
 .cl-cloud .tx span { font: 400 11.5px/16px var(--font-sans); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cl-busy { position: absolute; right: 10px; bottom: 10px; z-index: 2; }
 
-/* 工具条 */
-.cl-bar { position: relative; z-index: 10; display: flex; align-items: center; gap: 8px; }
-.cl-search { width: 240px; }
+/* 工具条：搜索 / 排序 / 批量管理 / 新建文件夹 / 新建画布同一排，右侧成组，窄窗整组折行 */
+.cl-bar { position: relative; z-index: 10; display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.cl-tools { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+.cl-tools > .nv-btn, .cl-tools > .cl-sort, .cl-tools > .cl-newfolder { flex: none; }
+.cl-search { flex: 0 1 240px; width: 240px; min-width: 150px; }
 .cl-search input::-webkit-search-cancel-button { display: none; }
 .cl-sort { position: relative; }
 .caret { width: 12px; height: 12px; transition: transform var(--duration-fast) var(--ease-out); }
 .caret.up { transform: rotate(180deg); }
-.cl-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: 148px; transform-origin: top left; }
+/* 小弹层常压在图/文字上：按项目规则用加厚底（保留磨砂与柔和投影，不是纯实色平涂） */
+.cl-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: 148px; max-width: 264px; transform-origin: top left; background: rgba(255, 255, 255, 0.96) !important; }
+html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24, 0.95) !important; }
 .cl-pop.right { left: auto; right: 0; transform-origin: top right; }
 .tick { margin-left: auto; width: 14px; height: 14px; color: var(--ink) !important; }
+/* 移动到文件夹的二级列表 */
+.cl-menu-head { color: var(--ink-3); }
+.cl-menu-folders { display: flex; flex-direction: column; gap: 1px; max-height: 248px; overflow-y: auto; }
+.cl-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-menu-note { padding: 6px 10px; font: 400 11.5px/16px var(--font-sans); color: var(--ink-3); }
 
 /* 卡片 */
 .cl-more-row { display: flex; justify-content: center; padding: 4px 0 0; }
 .cl-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 28px 20px; }
+/* 文件夹美术向 16/10 槽上沿溢出 20px：第一行与行间留出折页抬起空间；名称/meta 仍与画布卡同基线 */
+.cl-grid.has-folders { margin-top: 20px; row-gap: 44px; }
 .cl-card { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; animation: card-in 480ms var(--ease-out) var(--d) both; }
 .cl-card.menu-open { z-index: 5; }
 /* 批量管理：勾选圈 + 选中态（软阴影，不画描边） */
@@ -791,6 +1273,30 @@ onBeforeUnmount(() => {
 .cl-card.picked .cl-prev { box-shadow: var(--shadow-lift); }
 .cl-card.picked .cl-title span { font-weight: 600; }
 .cl-card.managing .cl-prev { cursor: pointer; }
+/* 拖到文件夹 */
+:global(body.is-dragging) { user-select: none; -webkit-user-select: none; }
+:global(body.is-dragging *) { cursor: grabbing !important; }
+.cl-card.dragging { opacity: 0.45; }
+.cl-card.dragging .cl-prev { transform: scale(0.97); box-shadow: none; }
+.cl-card.dragging .cl-more-wrap { opacity: 0; }
+.cl-drag-ghost { position: fixed; left: 0; top: 0; z-index: 60; width: 184px; pointer-events: none; will-change: transform; }
+.cl-drag-ghost-card { border-radius: 16px; overflow: hidden; background: color-mix(in srgb, var(--panel) 88%, transparent); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.12); backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%); }
+.cl-drag-ghost-card img, .cl-drag-ghost-blank { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+.cl-drag-ghost-blank { display: flex; align-items: center; justify-content: center; background: var(--fill-1); color: var(--ink-4); }
+.cl-drag-ghost-title { padding: 8px 10px 9px; font: 500 12.5px/17px var(--font-sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-batchmove { position: relative; flex: none; }
+.cl-drag-ghost-batch { border-radius: 16px; padding: 8px 8px 0; background: color-mix(in srgb, var(--panel) 88%, transparent); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.12); backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%); }
+.cl-drag-ghost-stack { position: relative; width: 168px; aspect-ratio: 16 / 10; }
+.cl-drag-ghost-layer { position: absolute; inset: 0; border-radius: 10px; overflow: hidden; background: var(--fill-1); box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.4); }
+.cl-drag-ghost-layer:nth-child(1) { transform: translate(-7px, -7px) rotate(-2deg); }
+.cl-drag-ghost-layer:nth-child(2) { transform: translate(7px, -4px) rotate(2deg); }
+.cl-drag-ghost-layer:nth-child(3) { transform: translate(0, 0); }
+.cl-drag-ghost-layer img, .cl-drag-ghost-layer .cl-drag-ghost-blank { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cl-drag-ghost-count { padding: 8px 4px 9px; text-align: center; font: 600 12.5px/17px var(--font-sans); color: var(--ink); }
+@media (prefers-reduced-motion: reduce) {
+    .cl-card.dragging .cl-prev { transform: none; transition: none; }
+    .cl-drag-ghost { transition: none; }
+}
 .cl-mbar { position: relative; z-index: 9; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 14px; background: var(--fill-1); }
 .cl-mbar .gt { font: 500 12px/1 var(--font-sans); color: var(--ink-2); }
 .cl-mbar .hint { font: 400 11.5px/1 var(--font-sans); color: var(--ink-4); }
@@ -821,7 +1327,7 @@ onBeforeUnmount(() => {
 .cl-meta { font: 400 11px/16px var(--font-sans); color: var(--ink-3); }
 .cl-rename { height: 26px; margin: -4px 0 -4px -6px; padding: 0 6px; border: 0; border-radius: 6px; outline: 0; background: var(--fill-2); box-shadow: none; color: var(--ink); font: 500 13px/18px var(--font-sans); }
 .card-move { transition: transform 400ms var(--ease-out); }
-.card-leave-active { position: absolute; transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
+.card-leave-active { position: absolute; animation: none; transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
 .card-leave-to { opacity: 0; transform: scale(.96); }
 .cl-skel { display: flex; flex-direction: column; gap: 10px; }
 .cl-skel .nv-skel { aspect-ratio: 16 / 10; border-radius: var(--radius-lg); }
@@ -879,8 +1385,12 @@ onBeforeUnmount(() => {
 .sheet-enter-from > * { transform: translateY(10px) scale(.98); opacity: 0; }
 .sheet-leave-to > * { transform: scale(.98); opacity: 0; }
 
-@media (max-width: 900px) { .cl-hero { flex-direction: column; } .cl-carousel { width: 100%; } .cl-bar { flex-wrap: wrap; } .cl-search { width: 100%; order: 5; } }
-@media (prefers-reduced-motion: reduce) { .cl-card { animation: none; } .cl-slide { transition: opacity 200ms; transform: none; } }
+@media (max-width: 900px) {
+    .cl-tools { flex-wrap: wrap; }
+    .cl-search { order: 10; flex: 1 1 100%; width: 100%; }
+    .cl-h1, .cl-crumb { font-size: 24px; line-height: 30px; }
+}
+@media (prefers-reduced-motion: reduce) { .cl-card { animation: none; } }
 </style>
 
 <style>
