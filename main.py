@@ -1289,6 +1289,7 @@ SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 # NOVAI 云账号（海外版阶段 2）：令牌/模式落在 DATA_DIR（600、不进备份），本机代理接口见 server/cloud
 from server.cloud import account as cloud_account  # noqa: E402
 from server.cloud import client as cloud_client  # noqa: E402
+from server.net_errors import is_connect_phase_error  # noqa: E402
 cloud_account.set_data_dir(DATA_DIR)
 
 # 设置文件（settings.json）的统一读取口径：缺失/损坏都当空配置，由调用方各自兜默认值。
@@ -2262,9 +2263,11 @@ COMFYUI_HISTORY_TIMEOUT = int(float(os.getenv("COMFYUI_HISTORY_TIMEOUT", "1800")
 COMFYUI_DOWNLOAD_TIMEOUT = float(os.getenv("COMFYUI_DOWNLOAD_TIMEOUT", "120"))
 APIMART_IMAGE_TASK_TIMEOUT = float(os.getenv("APIMART_IMAGE_TASK_TIMEOUT", "1800"))
 APIMART_IMAGE_POLL_INTERVAL = float(os.getenv("APIMART_IMAGE_POLL_INTERVAL", "2"))
-# 任务进度轮询：2 → 4 → 8 → 10 秒封顶（原来一直 2 秒，一天几十万次；总等待时长不变）
+# 任务进度轮询：前 30 秒每 2 秒（出图大多在这一段），之后 4 → 6 秒封顶。
+# 总等待时长不变；429/5xx 的退避另有 30 秒上限，比这里更宽。
+APIMART_IMAGE_POLL_FAST_WINDOW = 30.0
 APIMART_IMAGE_POLL_MAX_INTERVAL = max(
-    APIMART_IMAGE_POLL_INTERVAL, float(os.getenv("APIMART_IMAGE_POLL_MAX_INTERVAL", "10")))
+    APIMART_IMAGE_POLL_INTERVAL, float(os.getenv("APIMART_IMAGE_POLL_MAX_INTERVAL", "6")))
 APIMART_IMAGE_INITIAL_POLL_DELAY = float(os.getenv("APIMART_IMAGE_INITIAL_POLL_DELAY", "2"))
 VIDEO_POLL_TIMEOUT = float(os.getenv("VIDEO_POLL_TIMEOUT", "1800"))
 # 视频轮询退避上限（秒）：上游刚出片最多晚这么久被发现。原来退避到 12 秒，等于凭空多等十几秒。
@@ -11356,11 +11359,14 @@ def poll_backoff_delay(exc: "PollError", failures: int) -> float:
     return min(APIMART_POLL_RETRY_MAX_DELAY, max(1.0, delay) + random.uniform(0, 0.2))
 
 
-def next_image_poll_interval(current: float, initial: float, maximum: float) -> float:
-    """任务进度轮询间隔：2 → 4 → 8 → 10（封顶），不会退回更短。"""
+def next_image_poll_interval(elapsed: float, current: float, initial: float,
+                             maximum: float) -> float:
+    """任务进度轮询间隔：前 30 秒保持 initial（2 秒），之后 4 → maximum（6 秒）封顶。"""
     start = max(0.5, float(initial or APIMART_IMAGE_POLL_INTERVAL))
-    return min(max(start, float(maximum or APIMART_IMAGE_POLL_MAX_INTERVAL)),
-               max(start, float(current or start) * 2))
+    cap = max(start, float(maximum or APIMART_IMAGE_POLL_MAX_INTERVAL))
+    if float(elapsed or 0.0) < APIMART_IMAGE_POLL_FAST_WINDOW:
+        return start
+    return min(cap, max(4.0, max(start, float(current or start)) * 2))
 
 async def _poll_client_gone(disconnect_check) -> bool:
     if disconnect_check is None:
@@ -11478,29 +11484,6 @@ async def httpx_request_with_transient_retries(client, method, url, attempts=2, 
 # ConnectTimeout，以及顺着 __cause__/__context__ 找到的 httpcore 同类异常。
 IMAGE_CONNECT_RETRY_ATTEMPTS = 3
 IMAGE_CONNECT_RETRY_DELAYS = (0.8, 1.6)
-_CONNECT_PHASE_ERROR_NAMES = {"ConnectError", "ConnectTimeout"}
-_UPSTREAM_MAY_HAVE_STARTED_ERROR_NAMES = {
-    "ReadTimeout", "WriteTimeout", "PoolTimeout", "ReadError", "WriteError",
-    "RemoteProtocolError", "ProtocolError", "HTTPStatusError", "UnsupportedProtocol",
-}
-
-def is_connect_phase_error(exc):
-    """只认连接建立阶段失败（请求一定没到上游）；其它异常一律返回 False。"""
-    cur = exc
-    seen = 0
-    while cur is not None and seen < 6:
-        name = type(cur).__name__
-        if name in _CONNECT_PHASE_ERROR_NAMES:
-            return True
-        if name in _UPSTREAM_MAY_HAVE_STARTED_ERROR_NAMES:
-            return False
-        nxt = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
-        if nxt is cur:
-            break
-        cur = nxt
-        seen += 1
-    return False
-
 # 429 限流：上游明确表示「这次没处理」，不会扣费、不会出图，可以安全地退避重发（与连接阶段失败同理）。
 # 5xx / 超时仍然不重发——那时请求可能已经在上游跑起来了，重发会重复扣费。
 IMAGE_RATE_LIMIT_RETRIES = 3
@@ -11571,7 +11554,8 @@ async def wait_for_image_task(client, task_id, provider=None, disconnect_check=N
     max_interval = APIMART_IMAGE_POLL_MAX_INTERVAL if is_apimart else IMAGE_POLL_INTERVAL
     interval = initial_interval
     initial_delay = APIMART_IMAGE_INITIAL_POLL_DELAY if is_apimart else 0
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     last_payload = {}
     failures = 0
     task_url = image_task_url_for_provider(provider, task_id)
@@ -11583,8 +11567,8 @@ async def wait_for_image_task(client, task_id, provider=None, disconnect_check=N
             initial_delay = 0
             if time.monotonic() >= deadline:
                 break
-        # 单次查询：429 / 5xx / 网络抖动都交给外层按 Retry-After 或指数退避等待，
-        # 不在这里连续重试，更不会因为退避把「还在跑」的任务判成失败。
+        # 单次查询：429 / 5xx 交给外层按 Retry-After 或指数退避继续等，不会因为退避把
+        # 还在跑的任务判成失败；网络类失败仍按原口径立即报 503（任务可能还在上游跑）。
         try:
             last_payload = await poll_get_json(
                 client,
@@ -11599,7 +11583,7 @@ async def wait_for_image_task(client, task_id, provider=None, disconnect_check=N
         except PollClientDisconnected as exc:
             raise HTTPException(status_code=499, detail="客户端已断开，已停止轮询生图任务。") from exc
         except PollError as exc:
-            if exc.kind not in ("rate_limited", "upstream", "network", "invalid_json"):
+            if exc.kind not in ("rate_limited", "upstream"):
                 raise poll_error_exception(exc, f"生图任务 {task_id}", provider) from exc
             failures += 1
             delay = poll_backoff_delay(exc, failures)
@@ -11626,7 +11610,8 @@ async def wait_for_image_task(client, task_id, provider=None, disconnect_check=N
                 raise HTTPException(status_code=classified[0], detail=classified[1])
             raise HTTPException(status_code=502, detail=f"生图任务失败：{reason}")
         await asyncio.sleep(min(interval, max(0.0, deadline - time.monotonic())))
-        interval = next_image_poll_interval(interval, initial_interval, max_interval)
+        interval = next_image_poll_interval(time.monotonic() - started, interval,
+                                            initial_interval, max_interval)
     raw_text = json.dumps(last_payload, ensure_ascii=False)[:800] if last_payload else ""
     extra = f"，最后响应：{raw_text}" if raw_text else ""
     raise HTTPException(status_code=504, detail=f"生图任务超时（已等待 {int(timeout)} 秒），task_id={task_id}{extra}")

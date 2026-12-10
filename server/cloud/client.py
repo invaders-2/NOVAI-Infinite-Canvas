@@ -42,6 +42,7 @@ from urllib.parse import quote as url_quote, unquote, urlsplit
 import httpx
 
 from server.cloud import account
+from server.net_errors import is_connect_phase_error
 
 REQUEST_TIMEOUT = httpx.Timeout(connect=8.0, read=20.0, write=20.0, pool=8.0)
 # 画布包可能到 GB 级：上传 / 下载单独放宽读写超时，连接超时保持 8 秒
@@ -76,6 +77,8 @@ _shared_client: Optional[httpx.AsyncClient] = None
 _shared_signature: Optional[Tuple[Any, ...]] = None
 _shared_sync_client: Optional[httpx.Client] = None
 _shared_sync_signature: Optional[Tuple[Any, ...]] = None
+# 启动阶段可能没有运行中的事件循环：旧异步客户端先排队，等下次循环或 shutdown 时关掉
+_pending_async_closes: List[httpx.AsyncClient] = []
 
 
 def _verify_key(value: Any) -> Any:
@@ -114,9 +117,25 @@ def _make_sync_client() -> httpx.Client:
     )
 
 
+async def _drain_pending_closes() -> None:
+    """把启动阶段排队等待的旧异步客户端关掉（没有运行中循环时只能等下一次循环）。"""
+    while True:
+        with _client_lock:
+            if not _pending_async_closes:
+                return
+            client = _pending_async_closes.pop(0)
+        if client.is_closed:
+            continue
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001 - 旧客户端绑定的事件循环可能已经结束
+            pass
+
+
 async def get_client() -> httpx.AsyncClient:
     """整个模块共用的异步长连接客户端；配置或测试替身变了就换一个新的。"""
     global _shared_client, _shared_signature
+    await _drain_pending_closes()
     signature = _async_signature()
     with _client_lock:
         current = _shared_client
@@ -163,11 +182,18 @@ def _reset_clients() -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
-    if async_client is not None and not async_client.is_closed and loop is not None:
-        try:
-            loop.create_task(async_client.aclose())
-        except Exception:  # noqa: BLE001
-            pass
+    if async_client is not None and not async_client.is_closed:
+        scheduled = False
+        if loop is not None:
+            try:
+                loop.create_task(async_client.aclose())
+                scheduled = True
+            except Exception:  # noqa: BLE001
+                scheduled = False
+        if not scheduled:
+            # 没有运行中的事件循环：排队，等下一次 get_client() 或应用关闭时再关，不泄漏
+            with _client_lock:
+                _pending_async_closes.append(async_client)
     if sync_client is not None and not sync_client.is_closed:
         try:
             sync_client.close()
@@ -194,6 +220,7 @@ async def shutdown() -> None:
             sync_client.close()
         except Exception:  # noqa: BLE001
             pass
+    await _drain_pending_closes()
 
 
 def configure(trust_env: bool = False, verify: Any = True) -> None:
@@ -352,7 +379,12 @@ async def _request(method: str, path: str, body: Optional[Dict[str, Any]] = None
         response = await client.request(method.upper(), url, json=body, params=params,
                                         headers=headers, timeout=effective_timeout)
     except httpx.TransportError as exc:
-        # 只有网络错误（代理坏 / 连接断）才直连兜底一次；网关回了 4xx/5xx 不重打
+        # 只有「请求一定没发出去（连接阶段）+ 确实开了系统代理」才直连兜底一次。
+        # ReadTimeout / RemoteProtocolError 等可能已经到网关，重发会让发消息、加好友、
+        # 同意申请、云画布建单这类 POST 重复执行；trust_env 本来就是 False 时兜底也没意义。
+        if not _TRUST_ENV or not is_connect_phase_error(exc):
+            raise CloudError(503, "cloud_unreachable",
+                             "%s（%s）" % (MSG_UNREACHABLE, type(exc).__name__)) from exc
         response = await _direct_request(method, url, body, params, headers, effective_timeout)
         if response is None:
             raise CloudError(503, "cloud_unreachable",
@@ -393,7 +425,9 @@ def gateway_json_sync(method: str, path: str, token: str = "", timeout: float = 
     try:
         response = get_sync_client().request(method.upper(), url, headers=headers,
                                              params=params, timeout=timeout)
-    except httpx.TransportError:
+    except httpx.TransportError as exc:
+        if not _TRUST_ENV or not is_connect_phase_error(exc):
+            return None
         response = _direct_sync_get(method, url, headers, timeout, params)
     except httpx.HTTPError:
         return None
