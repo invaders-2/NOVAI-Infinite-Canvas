@@ -64,6 +64,17 @@ def _rect_layer(size, boxes, rgb=MAGENTA):
     return image
 
 
+def _text_strokes(size, box, rgb, bar_h=6):
+    """上游给的字层：bbox 铺满 box，但只有几条细笔画是墨（真实文字层是稀疏的）。"""
+    x0, y0, x1, y1 = box
+    tops = [y0, (y0 + y1) // 2, y1 - bar_h + 1]
+    image = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    for top in tops:
+        draw.rectangle((x0, top, x1, top + bar_h - 1), fill=(rgb[0], rgb[1], rgb[2], 255))
+    return image
+
+
 def _default_layers(kind, size):
     if kind == "background":
         return [Image.new("RGB", size, (245, 240, 235))]
@@ -452,7 +463,7 @@ def test_ocr_marks_text_layer_with_color_and_size(own_key):
             return [Image.new("RGB", size, (40, 50, 60))]
         if kind == "native":
             return [Image.new("RGB", size, (40, 50, 60)),
-                    _rect_layer(size, [TEXT_BOX], TEXT_INK)]
+                    _text_strokes(size, TEXT_BOX, TEXT_INK)]
         return []
 
     own_key.make_layers = layers
@@ -481,11 +492,12 @@ def test_steps_retry_returns_full_group_so_merge_does_not_drop_layers(own_key):
         if kind == "native":
             return [Image.new("RGB", size, (40, 50, 60)),
                     _rect_layer(size, [(120, 210, 380, 420)]),
-                    _rect_layer(size, [TEXT_BOX], (255, 255, 255))]
+                    _text_strokes(size, TEXT_BOX, (255, 255, 255))]
         return []
 
     own_key.make_layers = layers
-    own_key.ocr_items = [{"index": 2, "text": "限时 5 折", "fontSize": 40}]
+    # 密实主体不进识别候选，候选只剩字层 → index 1
+    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 40}]
     result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False, steps=["subject"])
     roles = [layer.role for layer in result.layers]
     assert "background" in roles and "subject" in roles
@@ -818,7 +830,7 @@ def test_ocr_retries_single_image_when_batch_returns_empty(monkeypatch):
 
     layers = []
     for i in range(3):
-        image = Image.new("RGBA", (100, 40), (255, 255, 255, 255))
+        image = _text_strokes((100, 40), (0, 0, 99, 39), (255, 255, 255))
         layers.append(Layer(name="L%d" % i, kind="image", role="subject", bbox=(0, 0, 100, 40),
                             image=image, id="L%d" % i))
     class _Loaded:
@@ -896,7 +908,7 @@ def test_apply_ocr_keeps_multiline_text(monkeypatch):
     from server.split_engine.layer_types import Layer
 
     layer = Layer(name="", kind="image", role="prop", bbox=(0, 0, 100, 40),
-                  image=Image.new("RGBA", (100, 40), (255, 255, 255, 255)), id="L1")
+                  image=_text_strokes((100, 40), (0, 0, 99, 39), (255, 255, 255)), id="L1")
 
     class _Loaded:
         width = 1080
@@ -925,7 +937,7 @@ def test_ocr_empty_result_warns_and_marks_text_failed(monkeypatch):
 
     layers = []
     for i in range(2):
-        image = Image.new("RGBA", (100, 40), (255, 255, 255, 255))
+        image = _text_strokes((100, 40), (0, 0, 99, 39), (255, 255, 255))
         layers.append(Layer(name="L%d" % i, kind="image", role="prop", bbox=(0, 0, 100, 40),
                             image=image, id="L%d" % i))
 
@@ -942,6 +954,80 @@ def test_ocr_empty_result_warns_and_marks_text_failed(monkeypatch):
     assert failed == ["text"], failed
     assert any("没认出来" in line for line in ctx.warnings), ctx.warnings
     assert all(layer.kind == "image" for layer in layers), "识别失败不能把层改成文字层"
+
+
+def _ocr_context(width=1080, height=1440, want_text=True):
+    class _Loaded:
+        pass
+
+    loaded = _Loaded()
+    loaded.width = width
+    loaded.height = height
+    return pipeline_cloud.Context(loaded=loaded, plan=pipeline_cloud.plan_canvas(width, height, "1K"),
+                                  work_rgb=None, width=width, height=height,
+                                  mode="own_key", gateway=False, vision_model="m",
+                                  want_text=want_text)
+
+
+def test_sparse_huge_text_layer_still_goes_to_ocr(own_key):
+    """上游把整块文字当稀疏大层返回（bbox 占画布 90%）：候选看墨水密度，不能按 bbox 面积漏掉。"""
+    box = (20, 10, 620, 470)          # 601x461 ≈ 画布 90%
+
+    def layers(kind, size):
+        if kind != "native":
+            return []
+        return [Image.new("RGB", size, (40, 50, 60)), _text_strokes(size, box, TEXT_INK)]
+
+    own_key.make_layers = layers
+    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48, "fontWeight": 700}]
+    result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
+    text_layers = [layer for layer in result.layers if layer.kind == "text"]
+    assert len(text_layers) == 1, [layer.name for layer in result.layers]
+    layer = text_layers[0]
+    assert layer.text == "限时 5 折"
+    assert layer.style and layer.style["fontSize"] == 48 and layer.style["fontWeight"] == 700
+    assert layer.bbox[2] * layer.bbox[3] >= 0.9 * W * H, ("大层 bbox 要占画布 90%", layer.bbox)
+    assert own_key.chat_calls, "OCR 真的发出去了"
+    pixels = np.asarray(layer.image, np.uint8)
+    solid = pixels[..., 3] == 255
+    assert int(solid.sum()) > 1000
+    mad = np.abs(pixels[..., :3][solid].astype(np.int16) - np.array(TEXT_INK, np.int16)).mean()
+    assert mad < 3, ("文字层像素仍是上游 PNG", mad)
+
+
+def test_dense_layer_is_not_sent_to_ocr(monkeypatch):
+    """几乎填满 bbox 的不透明主体：墨水密度超 60%，不问识别、也不会变成文字层。"""
+    from server.split_engine.layer_types import Layer
+
+    calls = []
+    monkeypatch.setattr(pipeline_cloud.cloud, "chat_completion",
+                        lambda *args, **kwargs: calls.append(args) or "{}")
+    photo = Layer(name="photo", kind="image", role="subject", bbox=(40, 30, 300, 200),
+                  image=Image.new("RGBA", (300, 200), (200, 60, 60, 255)), id="L1")
+    assert pipeline_cloud._ocr_candidates([photo], 800, 600) == [], "密实层不能进候选"
+    ctx = _ocr_context(800, 600)
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, [photo], failed)
+    assert calls == [], "不能为密实层花钱问识别"
+    assert photo.kind == "image" and photo.text is None
+    assert failed == []
+
+
+def test_background_layer_is_never_sent_to_ocr(monkeypatch):
+    """背景层 alpha 全覆盖（墨水 = 整张画布）：永远不进识别候选。"""
+    from server.split_engine.layer_types import Layer
+
+    calls = []
+    monkeypatch.setattr(pipeline_cloud.cloud, "chat_completion",
+                        lambda *args, **kwargs: calls.append(args) or "{}")
+    background = Layer(name="背景", kind="image", role="background", bbox=(0, 0, 800, 600),
+                       image=Image.new("RGBA", (800, 600), (30, 40, 50, 255)), id="L1")
+    assert pipeline_cloud._ocr_candidates([background], 800, 600) == [], "背景不能进候选"
+    ctx = _ocr_context(800, 600)
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, [background], failed)
+    assert calls == []
+    assert background.kind == "image" and failed == []
 
 
 def test_quote_and_split_price_in_credits_mode(credits, api_client):
@@ -1035,7 +1121,7 @@ def _overlapping_layers():
         if kind == "native":
             return [Image.new("RGB", canvas, (40, 50, 60)),
                     _rect_layer(canvas, [SUBJECT_BOX]),
-                    _rect_layer(canvas, [TEXT_BOX], (255, 255, 255))]
+                    _text_strokes(canvas, TEXT_BOX, (255, 255, 255))]
         if kind == "erase":
             return [Image.new("RGB", canvas, (10, 200, 30))]
         return []
@@ -1046,7 +1132,8 @@ def _split_with_overlap(upstream, monkeypatch=None, erase=None):
     if erase is not None and monkeypatch is not None:
         monkeypatch.setenv("SPLIT_TEXT_ERASE", erase)
     upstream.make_layers = _overlapping_layers()
-    upstream.ocr_items = [{"index": 2, "text": "山野入冬"}]
+    # 密实主体不进识别候选，候选只剩字层 → index 1
+    upstream.ocr_items = [{"index": 1, "text": "山野入冬"}]
     return pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
 
 
@@ -1091,7 +1178,7 @@ def test_text_overlap_count_and_warning(own_key):
 
 def test_split_response_carries_text_overlap_and_resume_keeps_it(own_key, api_client):
     own_key.make_layers = _overlapping_layers()
-    own_key.ocr_items = [{"index": 2, "text": "山野入冬"}]
+    own_key.ocr_items = [{"index": 1, "text": "山野入冬"}]
     response = api_client.post("/api/canvas/split",
                                json={"image": _data_url(), "mode": "auto"})
     assert response.status_code == 200, response.text
@@ -1340,12 +1427,35 @@ def test_two_islands_in_one_upstream_image_stay_one_layer(own_key):
     assert foreground[0].bbox == (40, 60, 561, 371), foreground[0].bbox
 
 
+def test_denoise_keeps_small_text_strokes():
+    """细字层（组件 32px 起，实测小字笔画 100-500px）去噪后像素一个都不能少：小字不是噪点。"""
+    alpha = np.zeros((1600, 1200), np.float32)
+    boxes = [(10, 10, 8, 4), (40, 40, 10, 10), (80, 80, 20, 25)]   # 32 / 100 / 500 px
+    for x, y, width, height in boxes:
+        alpha[y:y + height, x:x + width] = 1.0
+    before = int((alpha > 0).sum())
+    cleaned = pipeline_cloud.denoise_alpha(alpha)
+    assert int((cleaned > 0).sum()) == before, "小字笔画不能被当噪点清掉"
+    assert np.array_equal(cleaned, alpha)
+
+
+def test_denoise_removes_only_isolated_speck():
+    """3x3 孤立杂点清掉，旁边的大块一点不动。"""
+    alpha = np.zeros((100, 120), np.float32)
+    alpha[5:8, 7:10] = 1.0          # 9px 杂点
+    alpha[40:60, 30:70] = 1.0       # 20x40 大块
+    cleaned = pipeline_cloud.denoise_alpha(alpha)
+    assert float(cleaned[5:8, 7:10].sum()) == 0.0, "孤立杂点要清掉"
+    assert (cleaned[40:60, 30:70] == 1.0).all(), "大块不能被改"
+    assert int((alpha > 0).sum()) - int((cleaned > 0).sum()) == 9
+
+
 def test_text_layer_keeps_upstream_pixels_and_bbox(own_key):
     def layers(kind, size):
         if kind != "native":
             return []
         return [Image.new("RGB", size, (40, 50, 60)),
-                _solid_layer(size, [TEXT_BOX], TEXT_INK)]
+                _text_strokes(size, TEXT_BOX, TEXT_INK)]
 
     own_key.make_layers = layers
     own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48, "fontWeight": 700}]
@@ -1365,7 +1475,7 @@ def test_ocr_failure_keeps_upstream_layer_as_image(own_key):
         if kind != "native":
             return []
         return [Image.new("RGB", size, (40, 50, 60)),
-                _solid_layer(size, [TEXT_BOX], TEXT_INK)]
+                _text_strokes(size, TEXT_BOX, TEXT_INK)]
 
     own_key.make_layers = layers
     own_key.ocr_items = []
@@ -1380,7 +1490,7 @@ def test_ocr_graphic_flag_keeps_image_layer(own_key):
         if kind != "native":
             return []
         return [Image.new("RGB", size, (40, 50, 60)),
-                _solid_layer(size, [TEXT_BOX], TEXT_INK)]
+                _text_strokes(size, TEXT_BOX, TEXT_INK)]
 
     own_key.make_layers = layers
     own_key.ocr_items = [{"index": 1, "text": "NOVAI", "graphic": True}]

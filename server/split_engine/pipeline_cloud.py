@@ -50,8 +50,12 @@ MAX_TEXTS = 12
 SUBJECT_RATIO = 0.12
 # 视觉模型一次看 2 张图最稳（推理模型多图容易把 token 全花在思考上返回空）
 OCR_BATCH = 2
-# 只有面积不超过画布 35% 的层才像文字块；整幅主体/背景一律不问
-OCR_MAX_AREA = 0.35
+# 文字层是稀疏的：候选按「墨水（alpha>0）像素」挑，不看 bbox 面积。
+# 上游常把整块文字当稀疏大层返回（实测 bbox 能到画布 90%~95%），按 bbox 面积筛会把文字层全部挡掉。
+OCR_INK_ALPHA = 8            # alpha 大于它才算墨水（弱抗锯齿边不算）
+OCR_MAX_INK_RATIO = 0.5      # 墨水像素 ≤ 画布面积一半：整幅背景/密实主体会超
+OCR_MAX_INK_DENSITY = 0.6    # 墨水像素 ≤ 自身 bbox 面积 60%：照片/整块不透明的层跳过，不花识别钱
+OCR_MAX_CANDIDATES = 8
 # 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
 TEXT_GROUP_MAX_AREA = 0.12
 TEXT_GROUP_MAX_HEIGHT = 0.5
@@ -347,16 +351,18 @@ def bbox_of(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
     return int(cols[0]), int(rows[0]), int(cols[-1] - cols[0] + 1), int(rows[-1] - rows[0] + 1)
 
 
-# 上游一张图里的孤立小块：面积 < 画布 0.05% 就把 alpha 置 0（同层内去噪，绝不拆层）
-DENOISE_AREA_RATIO = 0.0005
+# 上游一张图里的孤立小块：面积 < NOISE_MAX_AREA 就把 alpha 置 0（同层内去噪，绝不拆层）。
+# 阈值不能按画布比例：打印体/界面小字在 1200-2000px 画布上的笔画组件普遍 100-500px，
+# 按 0.05% 画布（960-2000px）会连小字笔画一起整片清掉（真机实测三张细字层被清零）。
+NOISE_MAX_AREA = 32
 # 上游最长边只有 2K：原图更大时图层要按原图尺寸放大
 UPSTREAM_MAX_LONG_SIDE = 2048
 
 
-def denoise_alpha(alpha: np.ndarray, canvas_area: float) -> np.ndarray:
-    """同层去噪：alpha>=0.5 的连通块里，面积 < 0.0005×画布 的孤立小块 alpha 置 0。
+def denoise_alpha(alpha: np.ndarray) -> np.ndarray:
+    """同层去噪：alpha>=0.5 的连通块里，面积 < NOISE_MAX_AREA 的孤立刻点 alpha 置 0。
 
-    只清小块本身，不拆层、不扩范围（层还是上游给的那一张）。
+    只清真正的杂点，不拆层、不扩范围（层还是上游给的那一张）；小字笔画照旧保留。
     """
     solid = alpha >= 0.5
     if not solid.any():
@@ -366,7 +372,7 @@ def denoise_alpha(alpha: np.ndarray, canvas_area: float) -> np.ndarray:
         return alpha
     sizes = np.bincount(labels.ravel())
     sizes[0] = 0
-    tiny = sizes < max(1.0, DENOISE_AREA_RATIO * float(max(1.0, canvas_area)))
+    tiny = sizes < NOISE_MAX_AREA
     tiny[0] = False
     if not tiny.any():
         return alpha
@@ -899,7 +905,7 @@ def _layer_from_upstream(ctx: Context, image: Image.Image, name: str, hint: str)
     alpha = pixels[..., 3].astype(np.float32) / 255.0
     if float(alpha.max() or 0.0) < 0.02:
         return None
-    alpha = denoise_alpha(alpha, float(ctx.width * ctx.height))
+    alpha = denoise_alpha(alpha)
     box = bbox_of(alpha > 0)
     if box is None:
         return None
@@ -1280,13 +1286,31 @@ def rebuild_text_layer(layer: Layer, source_rgb: np.ndarray, origin: Tuple[int, 
     return True
 
 
+def _ocr_candidates(layers: List[Layer], width: int, height: int) -> List[Layer]:
+    """挑值得问识别的层：只问图，且墨水要稀疏（文字层稀疏；密实主体/背景跳过，别浪费识别钱）。"""
+    canvas_area = float(max(1, int(width) * int(height)))
+    picked: List[Layer] = []
+    for layer in layers:
+        if layer.kind != "image":
+            continue
+        image = layer.image if layer.image.mode == "RGBA" else layer.image.convert("RGBA")
+        ink = int((np.asarray(image)[..., 3] > OCR_INK_ALPHA).sum())
+        if ink <= 0 or ink > canvas_area * OCR_MAX_INK_RATIO:
+            continue
+        bbox_w, bbox_h = int(layer.bbox[2]), int(layer.bbox[3])
+        if ink > max(1, bbox_w * bbox_h) * OCR_MAX_INK_DENSITY:
+            continue
+        picked.append(layer)
+        if len(picked) >= OCR_MAX_CANDIDATES:
+            break
+    return picked
+
+
 def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     if not ctx.want_text or not layers:
         return
-    canvas_area = float(max(1, ctx.width * ctx.height))
     # 只问「像文字层」的图：整幅主体/背景不可能是字，问它既贵又容易让模型返回空
-    candidates = [layer for layer in layers
-                  if layer.kind == "image" and float(layer.area) <= OCR_MAX_AREA * canvas_area][:8]
+    candidates = _ocr_candidates(layers, ctx.width, ctx.height)
     if not candidates:
         return
     info: Dict[int, Dict[str, Any]] = {}
