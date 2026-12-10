@@ -1023,10 +1023,12 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     for start in range(0, len(candidates), OCR_BATCH):
         batch = candidates[start:start + OCR_BATCH]
         got = _ocr_with_retry(batch, ctx)
-        if got is None:
+        # 识别服务没配/识别模型下线/整批返回空，都不能静默：用户只会看到「道具」、永远没有擦字按钮。
+        if not got:
             bad += 1
-            logger.warning("文字识别失败（第 %d 批，%d 张）", start // OCR_BATCH + 1, len(batch))
-            ctx.warnings.append("文字识别没成功，这批只保留图片层")
+            logger.warning("文字识别没成功（第 %d 批，%d 张，返回空）",
+                           start // OCR_BATCH + 1, len(batch))
+            ctx.warnings.append("文字没认出来，只保留了图片层")
             continue
         for rel, item in got.items():
             if isinstance(item, dict):

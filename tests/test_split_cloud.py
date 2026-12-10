@@ -820,6 +820,38 @@ def test_ocr_retries_single_image_when_batch_returns_empty(monkeypatch):
     assert calls[:2] == [2, 2], calls
 
 
+def test_ocr_empty_result_warns_and_marks_text_failed(monkeypatch):
+    """识别整批返回空（{}，不是 None）也必须给可读提示 + failed_steps 带 text，不能静默当成没文字。"""
+    calls = []
+
+    def empty_ocr(candidates, **kwargs):
+        calls.append(len(candidates))
+        return {}
+
+    monkeypatch.setattr(pipeline_cloud, "ocr_layers", empty_ocr)
+    from server.split_engine.layer_types import Layer
+
+    layers = []
+    for i in range(2):
+        image = Image.new("RGBA", (100, 40), (255, 255, 255, 255))
+        layers.append(Layer(name="L%d" % i, kind="image", role="prop", bbox=(0, 0, 100, 40),
+                            image=image, id="L%d" % i))
+
+    class _Loaded:
+        width = 1080
+        height = 1440
+
+    ctx = pipeline_cloud.Context(loaded=_Loaded(), plan=pipeline_cloud.plan_canvas(1080, 1440, "1K"),
+                                 work_rgb=None, width=1080, height=1440,
+                                 mode="own_key", gateway=False, vision_model="m", want_text=True)
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, layers, failed)
+    assert calls, "识别调用应该发出过"
+    assert failed == ["text"], failed
+    assert any("没认出来" in line for line in ctx.warnings), ctx.warnings
+    assert all(layer.kind == "image" for layer in layers), "识别失败不能把层改成文字层"
+
+
 def test_quote_and_split_price_in_credits_mode(credits, api_client):
     credits.quote_credits = 42
     credits.quote_reserve = 58
