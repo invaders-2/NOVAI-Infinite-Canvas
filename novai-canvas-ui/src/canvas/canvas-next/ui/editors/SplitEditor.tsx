@@ -101,6 +101,13 @@ export function openSplitRefine(gid: string) {
   setSe({ id: gid, mode: "refine" });
 }
 
+/** 顶栏文档名：空 / image / 图片 / 未命名都当成没名字，只显示「编辑」 */
+const BAD_DOC_NAMES = /^(image|图片|未命名)$/i;
+function meaningfulDocName(raw: unknown): string {
+  const name = String(raw || "").trim();
+  return !name || BAD_DOC_NAMES.test(name) ? "" : name;
+}
+
 /** 精修：从图层组里取出「原样带进编辑器」的东西（源图 / 原图尺寸 / 组里现有的层） */
 function refineSourceOf(store: CanvasStore, gid: string) {
   const group = store.node(gid);
@@ -108,8 +115,8 @@ function refineSourceOf(store: CanvasStore, gid: string) {
   if (!group || !meta) return null;
   const src: CanvasNode | undefined = meta.sourceNodeId ? store.node(meta.sourceNodeId) : undefined;
   const image = meta.sourceUrl || (src ? outOf(src)?.url || "" : "");
-  // 顶栏「标题 · 文档名」用的名字：源图节点的标题（没有源图就留空，页面只显示「编辑」）
-  const docName = src ? genOf(src).title || "" : "";
+  // 顶栏「标题 · 文档名」用的名字：源图节点标题；空 / image / 图片 / 未命名都留空，只显示「编辑」
+  const docName = meaningfulDocName(src ? genOf(src).title : "");
   const layers: RefineLayer[] = layerNodesOf(store.state.doc, gid).map((n) => {
     const lm = layerMetaOf(n)!;
     return {
@@ -459,18 +466,18 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
 
   if (!docNode) return null;
 
-  return <div className="ie-scrim" data-split-editor="1" onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !saving) setSe(null); }}>
-    <div className="ie-dialog split" role="dialog" aria-modal="true" aria-label={refine ? "编辑" : "拆分图层"}>
-      <div className="ie-head">
+  return <div className={"ie-scrim" + (refine ? " full" : "")} data-split-editor="1" onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !saving) setSe(null); }}>
+    <div className={"ie-dialog split" + (refine ? " full" : "")} role="dialog" aria-modal="true" aria-label={refine ? "编辑" : "拆分图层"}>
+      {!refine ? <div className="ie-head">
         <button className="ib" data-split="close" data-tip="关闭" aria-label="关闭" onClick={() => { if (!saving) setSe(null); }}><Icon name="x" /></button>
-        <span className="ie-title">{refine ? "编辑" : "拆分图层"}</span>
-        <span className="ie-hint">{saving ? "正在保存…" : ready ? (refine ? "改完点编辑器里的「保存」" : "拆完点编辑器里的「保存」") : stalled ? "工具加载失败，请关闭后重试" : "工具加载中…"}</span>
+        <span className="ie-title">拆分图层</span>
+        <span className="ie-hint">{saving ? "正在保存…" : ready ? "拆完点编辑器里的「保存」" : stalled ? "工具加载失败，请关闭后重试" : "工具加载中…"}</span>
         <span className="ie-sp" />
-      </div>
+      </div> : null}
       <div className="ie-body">
         <iframe ref={frameRef} className="ie-frame" title={refine ? "编辑" : "拆分图层"} src={page}
           allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="same-origin" />
-        {!ready ? <div className="ie-load"><Icon name={stalled ? "alert" : "layers"} size="s" /><span>{stalled ? "拆分工具加载失败，请关闭后重试" : "拆分工具加载中…"}</span></div> : null}
+        {!ready ? <div className={"ie-load" + (refine ? " full" : "")}><Icon name={stalled ? "alert" : "layers"} size="s" /><span>{stalled ? (refine ? "编辑器加载失败，请关闭后重试" : "拆分工具加载失败，请关闭后重试") : (refine ? "编辑器加载中…" : "拆分工具加载中…")}</span></div> : null}
       </div>
     </div>
   </div>;

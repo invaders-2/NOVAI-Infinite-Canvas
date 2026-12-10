@@ -5174,7 +5174,11 @@ function edPrimary(){ return getLayer(state.selectedId) || edLayersSelected()[0]
 function edVisibleCount(){ var n=0; state.layers.forEach(function(l){ if(l.visible!==false) n++; }); return n; }
 function edTagOf(l){ return l.type==='text' ? '文字' : (l.role==='background' ? '背景' : (l.role==='subject'||l.role==='object' ? '主体' : '图片')); }
 function edFilterOf(l){ return layerGroupKey(l); }
-function edDocName(){ return state.docName || ''; }
+function edDocName(){
+  var n = String(state.docName || '').trim();
+  if(!n || /^(image|图片|未命名)$/i.test(n)) return '';
+  return n;
+}
 
 function edRenderDocName(){
   var d = $('#rf-doc');

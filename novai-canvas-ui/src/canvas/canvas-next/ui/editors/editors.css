@@ -75,6 +75,10 @@
 .cn-root .ie-dialog.le{width:calc(100vw - 32px);height:calc(100vh - 32px);}
 .cn-root .ie-dialog.ca{width:calc(100vw - 32px);height:calc(100vh - 32px);}
 .cn-root .ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px);}
+/* 精修（refine）整屏：工具页自己就是完整编辑器，宿主只给遮罩 + 满屏 iframe，不再套灰边/圆角/第二根标题栏 */
+.cn-root .ie-scrim.full{padding:0;background:transparent;}
+.cn-root .ie-dialog.split.full{width:100vw;height:100vh;border-radius:0;box-shadow:none;background:var(--bg);}
+.cn-root .ie-load.full{background:#fff;color:#6b6b6b;}
 .cn-root .ie-head{display:flex;align-items:center;gap:10px;padding:10px 12px;flex:0 0 auto;}
 .cn-root .ie-title{font-size:14px;font-weight:600;color:var(--fg);}
 .cn-root .ie-hint{font-size:12px;color:var(--fg3);}
