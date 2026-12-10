@@ -428,6 +428,100 @@ class WaitForImageTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleeps[-2:], [4.0, 6.0])
         self.assertTrue(all(value == 2.0 for value in sleeps[:-2]), sleeps)
 
+    async def _run_with_items(self, items):
+        """按顺序回放异常/响应；sleep 只记录不真睡，deadline 不会因为假等待提前到。"""
+        queue = list(items)
+        calls = []
+
+        class QueueClient:
+            async def get(self, url, headers=None, params=None):
+                calls.append(url)
+                item = queue.pop(0)
+                if isinstance(item, BaseException):
+                    raise item
+                return item
+
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(float(seconds))
+
+        with mock.patch.object(main.asyncio, "sleep", new=fake_sleep), \
+                mock.patch.object(main, "provider_env_key_value", return_value="test-key"):
+            result = await main.wait_for_image_task(QueueClient(), "task-x", provider=APIMART_PROVIDER)
+        return result, calls, sleeps
+
+    async def test_read_timeout_keeps_waiting_then_succeeds(self):
+        result, calls, sleeps = await self._run_with_items([
+            httpx.ReadTimeout("read timed out"),
+            httpx.Response(200, json={"data": {"status": "succeeded"}}),
+        ])
+        self.assertEqual(result["data"]["status"], "succeeded")
+        self.assertEqual(len(calls), 2, "ReadTimeout 是幂等查进度，不能直接判失败")
+        self.assertGreaterEqual(sleeps[-1], 1.0, "失败后按退避等，再查")
+
+    async def test_connect_error_keeps_waiting_then_succeeds(self):
+        result, calls, sleeps = await self._run_with_items([
+            httpx.ConnectError("connection refused"),
+            httpx.ConnectError("connection refused"),
+            httpx.Response(200, json={"data": {"status": "succeeded"}}),
+        ])
+        self.assertEqual(result["data"]["status"], "succeeded")
+        self.assertEqual(len(calls), 3, "连接失败也要继续等")
+        self.assertGreaterEqual(sleeps[-1], 2.0, "第二次退避不能比第一次短")
+
+    async def test_bad_json_keeps_waiting_then_succeeds(self):
+        result, calls, sleeps = await self._run_with_items([
+            httpx.Response(200, text="<html>bad gateway</html>"),
+            httpx.Response(200, json={"data": {"status": "succeeded"}}),
+        ])
+        self.assertEqual(result["data"]["status"], "succeeded")
+        self.assertEqual(len(calls), 2, "坏 JSON 只是这次查询失败，不能判任务失败")
+        self.assertGreaterEqual(sleeps[-1], 1.0)
+
+    async def test_http_4xx_fails_immediately(self):
+        queue = [httpx.Response(404, json={"detail": "task not found"})]
+        calls = []
+
+        class NotFoundClient:
+            async def get(self, url, headers=None, params=None):
+                calls.append(url)
+                return queue.pop(0)
+
+        async def fake_sleep(seconds):
+            pass
+
+        with mock.patch.object(main.asyncio, "sleep", new=fake_sleep), \
+                mock.patch.object(main, "provider_env_key_value", return_value="test-key"):
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.wait_for_image_task(NotFoundClient(), "task-404", provider=APIMART_PROVIDER)
+        self.assertEqual(caught.exception.status_code, 404)
+        self.assertEqual(len(calls), 1, "http 4xx 业务错误立即失败，不该继续退避")
+
+    async def test_persistent_network_failure_times_out_504(self):
+        clock = _FakeClock(1000.0)
+
+        class AlwaysRefusedClient:
+            def __init__(self):
+                self.calls = 0
+
+            async def get(self, url, headers=None, params=None):
+                self.calls += 1
+                raise httpx.ConnectError("connection refused")
+
+        async def fake_sleep(seconds):
+            clock.now += float(seconds)
+
+        client = AlwaysRefusedClient()
+        with mock.patch.object(main, "time", clock), \
+                mock.patch.object(main.asyncio, "sleep", new=fake_sleep), \
+                mock.patch.object(main, "provider_env_key_value", return_value="test-key"), \
+                mock.patch.object(main, "APIMART_IMAGE_TASK_TIMEOUT", 60.0):
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.wait_for_image_task(client, "task-net", provider=APIMART_PROVIDER)
+        self.assertEqual(caught.exception.status_code, 504, "一直网络失败只是超时，不是 503 任务失败")
+        self.assertGreaterEqual(client.calls, 3, "退避期间要继续查")
+
     async def test_transient_errors_time_out_instead_of_failing(self):
         clock = _FakeClock(1000.0)
 

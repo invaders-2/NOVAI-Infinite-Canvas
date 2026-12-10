@@ -129,21 +129,29 @@ class ImageTaskPollingFailureTests(unittest.TestCase):
         main.APIMART_IMAGE_INITIAL_POLL_DELAY = 0
         self._headers = mock.patch.object(main, "api_headers", lambda *a, **k: {})
         self._headers.start()
+        # 外层退避也置零：这些用例只验「继续等还是立即失败」，不真的睡 1s/2s
+        self._backoff = mock.patch.object(main, "poll_backoff_delay", lambda *a, **k: 0.0)
+        self._backoff.start()
         self.provider = {"id": "apimart", "name": "APIMart", "protocol": "apimart",
                          "base_url": "https://api.apimart.ai"}
 
     def tearDown(self):
         main.APIMART_IMAGE_INITIAL_POLL_DELAY = self._initial
         self._headers.stop()
+        self._backoff.stop()
         self._delay.stop()
 
-    def test_network_failure_is_503_and_not_task_failure(self):
-        client = _QueueClient([httpx.ConnectError("boom")] * 3)
-        with self.assertRaises(main.HTTPException) as ctx:
-            asyncio.run(main.wait_for_image_task(client, "task_net", self.provider))
-        self.assertEqual(ctx.exception.status_code, 503)
-        self.assertIn("网络失败", ctx.exception.detail)
-        self.assertIn("不代表生成失败", ctx.exception.detail)
+    def test_network_failure_keeps_polling_and_recovers(self):
+        # 查进度是幂等 GET：网络抖动不该把任务判失败，恢复后照常返回成功
+        client = _QueueClient([
+            httpx.ConnectError("boom"),
+            httpx.ReadTimeout("slow"),
+            httpx.ConnectError("boom"),
+            httpx.Response(200, json={"data": {"status": "succeeded", "images": []}}),
+        ])
+        result = asyncio.run(main.wait_for_image_task(client, "task_net", self.provider))
+        self.assertEqual(result["data"]["status"], "succeeded")
+        self.assertEqual(len(client.calls), 4, "网络失败要按退避继续查，不是立即 503")
 
     def test_task_status_failed_uses_classification(self):
         client = _QueueClient([

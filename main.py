@@ -11567,8 +11567,8 @@ async def wait_for_image_task(client, task_id, provider=None, disconnect_check=N
             initial_delay = 0
             if time.monotonic() >= deadline:
                 break
-        # 单次查询：429 / 5xx 交给外层按 Retry-After 或指数退避继续等，不会因为退避把
-        # 还在跑的任务判成失败；网络类失败仍按原口径立即报 503（任务可能还在上游跑）。
+        # 查进度是幂等 GET，重试安全：429 / 5xx / 网络抖动 / 坏 JSON 都交给外层
+        # 按 Retry-After 或指数退避继续等，到 deadline 才 504；只有 http 4xx 业务错误立即失败。
         try:
             last_payload = await poll_get_json(
                 client,
@@ -11583,7 +11583,13 @@ async def wait_for_image_task(client, task_id, provider=None, disconnect_check=N
         except PollClientDisconnected as exc:
             raise HTTPException(status_code=499, detail="客户端已断开，已停止轮询生图任务。") from exc
         except PollError as exc:
-            if exc.kind not in ("rate_limited", "upstream"):
+            # 重试安全的失败（限流 / 上游 5xx / 网络 / 坏 JSON）继续等；http 4xx 业务错误立即失败。
+            # 未列进重试集合的 5xx（如 501）也按上游错误继续等，别把一次网关抖动当成任务失败。
+            if exc.kind == "http":
+                retryable = not (exc.status and 400 <= int(exc.status) < 500)
+            else:
+                retryable = exc.kind in ("rate_limited", "upstream", "network", "invalid_json")
+            if not retryable:
                 raise poll_error_exception(exc, f"生图任务 {task_id}", provider) from exc
             failures += 1
             delay = poll_backoff_delay(exc, failures)
