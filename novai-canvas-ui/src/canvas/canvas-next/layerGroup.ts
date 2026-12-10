@@ -42,6 +42,8 @@ export type LayerMeta = {
   enterDelay?: number;
   /** 重生成时用来保留该层 alpha 的原始遮罩图 */
   alphaUrl?: string;
+  /** 与文字层重叠的像素数（后端算的「这层压着字」）：精修里按它显示「擦掉压在上面的字」 */
+  textOverlap?: number;
 };
 
 /** 部分失败：云端拆分哪几步没拆出来（文字层没识别到就是 text 失败） */
@@ -65,6 +67,8 @@ export type SplitLayer = {
   id?: string; name?: string; type?: string; role?: string; z?: number;
   bbox?: { x?: number; y?: number; w?: number; h?: number };
   png?: string; thumb?: string; text?: string; style?: LayerStyle; visible?: boolean;
+  /** 该层与文字层的重叠像素数（后端给，≥ TEXT_OVERLAP_MIN 才算压着字） */
+  textOverlap?: number;
 };
 export type SplitResult = {
   width?: number; height?: number; layers?: SplitLayer[]; warnings?: string[];
@@ -118,6 +122,8 @@ export function layerMetaOf(n: CanvasNode | null | undefined): LayerMeta | null 
     ...(raw.textEdited === true ? { textEdited: true } : {}),
     ...(raw.enterDelay != null && Number.isFinite(Number(raw.enterDelay)) ? { enterDelay: Math.max(0, Math.round(num(raw.enterDelay))) } : {}),
     ...(typeof raw.alphaUrl === "string" ? { alphaUrl: raw.alphaUrl } : {}),
+    ...(raw.textOverlap != null && Number.isFinite(Number(raw.textOverlap))
+      ? { textOverlap: Math.max(0, Math.round(num(raw.textOverlap))) } : {}),
   };
 }
 
@@ -285,6 +291,8 @@ function draftOf(store: CanvasStore, gid: string, sourceId: string, layer: Split
     ...(type === "text" ? { text } : {}),
     ...(type === "image" && typeof layer.png === "string" ? { alphaUrl: layer.png } : {}),
     ...(layer.visible === false ? { hidden: true } : {}),
+    ...(layer.textOverlap != null && Number.isFinite(Number(layer.textOverlap))
+      ? { textOverlap: Math.max(0, Math.round(num(layer.textOverlap))) } : {}),
   };
   return { meta, ...(type === "text" ? { text } : {}) };
 }
@@ -322,6 +330,10 @@ function withoutLayerGroupsFor(doc: CanvasDoc, sourceId: string, except?: string
 const enterRank = (meta: LayerMeta) => (meta.role === "background" ? 0 : meta.type === "text" ? 2 : 1);
 /** 相邻两层入场错开的时间 */
 export const LAYER_ENTER_STAGGER_MS = 60;
+
+/** 「这一层压着文字」的门槛：与文字层重叠的像素数 ≥ 200（与后端 TEXT_ERASE_MIN_OVERLAP 一致）。
+ *  精修里按它显示「擦掉压在上面的字」，拆分完成的提示里也按它数「有 N 层压着文字」。 */
+export const TEXT_OVERLAP_MIN = 200;
 
 /**
  * 拆解结果 → 源图右侧的图层组（整组一次落盘）。
@@ -375,9 +387,21 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
     };
   }, { history: false });
   store.setUI({ sel: new Set([gid]), edge: null });
-  const warn = (result.warnings || []).filter(Boolean)[0] || "";
   const partial = readPartial(result.partial);
-  store.toast(`已拆成 ${nodes.length} 层，放在原图右边${partial ? " · " + partial.failed_steps.length + " 步没拆出" : warn ? " · " + warn : ""}`, partial || warn ? 6000 : 3200);
+  // 完成提示：部分失败 → 后端 warnings → 「有 N 层压着文字」（后端会在 warnings 里给这条；
+  // 没给就按每层的 textOverlap 自己数，保证这句话一定出现）
+  const notes: string[] = [];
+  if (partial) notes.push(`${partial.failed_steps.length} 步没拆出`);
+  const warns = (result.warnings || []).map((x) => String(x || "").trim()).filter(Boolean);
+  // 「有 N 层压着文字」优先：后端会在 warnings 里给这句话，但它不一定是第一条
+  const pressingWarn = warns.find((t) => t.includes("压着文字"));
+  const otherWarn = warns.find((t) => t !== pressingWarn);
+  if (otherWarn) notes.push(otherWarn);
+  const baked = layers.filter((l) => Math.max(0, Math.round(num(l.textOverlap))) >= TEXT_OVERLAP_MIN).length;
+  const pressingNote = pressingWarn || (baked > 0 ? `有 ${baked} 层压着文字，可在精修里擦掉` : "");
+  if (pressingNote) notes.push(pressingNote);
+  const tail = notes.length ? " · " + notes.join(" · ") : "";
+  store.toast(`已拆成 ${nodes.length} 层，放在原图右边${tail}`, notes.length ? 6000 : 3200);
   return gid;
 }
 
@@ -430,7 +454,9 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
         const url = draft.meta.png || draft.meta.thumb || layerMetaOf(prev)?.png || "";
         const out = outOf(node);
         if (url && out?.url !== url) node = withGen(node, { hist: [{ ...(out || {}), url, w: draft.meta.bbox.w, h: draft.meta.bbox.h }], hi: 0, uploaded: true });
-        node = withLayerMeta(node, { ...draft.meta, png: url, alphaUrl: layerMetaOf(prev)?.alphaUrl || url });
+        // 编辑器（可能是缓存里的旧页面）没回传 textOverlap 时保留之前的读数，别把「压着字」的信息写丢
+        const keptOverlap = draft.meta.textOverlap == null && layerMetaOf(prev)?.textOverlap != null ? { textOverlap: layerMetaOf(prev)!.textOverlap } : {};
+        node = withLayerMeta(node, { ...draft.meta, png: url, alphaUrl: layerMetaOf(prev)?.alphaUrl || url, ...keptOverlap });
       }
       nextNodes.push(node); keepIds.add(node.id);
       return;

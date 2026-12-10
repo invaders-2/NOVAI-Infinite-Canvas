@@ -24,7 +24,7 @@ import {
 import { OutpaintFrame } from "./OutpaintFrame";
 import { useAssetUrl } from "../useAsset";
 import { toDataUrl } from "./sourceToDataUrl";
-import { assetPathOf, primeSplitQuote, recutLayer, resplitLayer, type SplitQuote } from "../../splitCloud";
+import { assetPathOf, eraseTextLayer, primeSplitQuote, recutLayer, resplitLayer, type SplitQuote } from "../../splitCloud";
 
 export { assetPathOf };
 
@@ -65,6 +65,8 @@ export type SplitMode = "auto" | "custom" | "refine";
 export type RefineLayer = {
   id: string; name: string; type: "image" | "text"; role: string; z: number;
   bbox: LayerBBox; png: string; text: string; style: LayerStyle; visible: boolean;
+  /** 与文字层重叠的像素数：工具页按它显示「擦掉压在上面的字」（≥ 200 才算压着字） */
+  textOverlap: number;
 };
 
 type SeState = { id: string; mode: SplitMode } | null;
@@ -114,6 +116,7 @@ function refineSourceOf(store: CanvasStore, gid: string) {
       text: lm.text ?? outOf(n)?.text ?? "",
       style: lm.style || {},
       visible: !lm.hidden,
+      textOverlap: Math.max(0, Math.round(Number(lm.textOverlap) || 0)),
     };
   });
   return { image, width: Math.max(1, meta.srcW), height: Math.max(1, meta.srcH), layers };
@@ -232,6 +235,8 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     // 云端单层动作：重新抠图 = 再跑一次主体步骤；重新拆这一层 = 用原图在该层 bbox 内局部再拆
     if (op === "recutout") { void recutLayer(store, gid, layerId); return; }
     if (op === "resplit-layer") { void resplitLayer(store, gid, layerId); return; }
+    // 擦字：这一层压着文字时才有这颗按钮；接口一次出一张图，结果按 keep 规则落回原轮廓
+    if (op === "erase-text") { void eraseTextLayer(store, gid, layerId); return; }
     // 走画布自己的编辑器入口（Editors.tsx 监听 cn:editor → registry.openEditor），不跨模块直连
     const edit = (kind: string) => window.dispatchEvent(new CustomEvent("cn:editor", { detail: { kind, id: node.id } }));
     // 写回类别：keep = 轮廓不变，结果按旧 alpha 裁回原 bbox；reshape = 轮廓会变，按结果自己的尺寸和 alpha 落位

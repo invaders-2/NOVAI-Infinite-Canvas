@@ -17,9 +17,10 @@ import { isAssetRef } from "../canvasAssetRefs";
 import { genOf, outOf, withGen } from "./model";
 import type { CanvasStore } from "./store";
 import {
-  applyLayerReshapeResult, createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, mergeSplitIntoLayer,
-  setLayerGroupPartial, syncLayerGroupFromEditor,
-  type LayerPartial, type SplitResult,
+  applyLayerAlphaToResult, applyLayerReshapeResult, createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf,
+  markLayerWriteback, mergeSplitIntoLayer, setLayerGroupPartial, syncLayerGroupFromEditor, takeLayerWriteback,
+  TEXT_OVERLAP_MIN, withLayerMeta,
+  type LayerBBox, type LayerPartial, type SplitResult,
 } from "./layerGroup";
 import { toDataUrl } from "./ui/editors/sourceToDataUrl";
 
@@ -387,6 +388,122 @@ export async function resplitLayer(store: CanvasStore, gid: string, layerId: str
   const run = await postSplitCloud(bodyOf(src, { mode: "custom", selection, text: true }), { token: gid });
   if (!run.ok) { store.toast("重新拆这一层失败：" + run.error, 5000); return false; }
   return mergeSplitIntoLayer(store, gid, layerNode.id, run.payload);
+}
+
+/* ---------- 擦掉压在这一层上的字（精修 → layer-op "erase-text"） ---------- */
+/** 单层擦字：普通生图调用（不带 bundle 头），一次出一张图；mode 与 sourceBody 的 quote.mode 一致 */
+export const ERASE_PATH = "/api/canvas/split/erase";
+
+/** 后端 /split/erase 的请求体：区域一律是「PNG dataURL + 原图 bbox」 */
+export type EraseRegion = { image: string; bbox: LayerBBox };
+export type EraseTextBody = {
+  /** credits / own_key（与拆分的报价模式一致）；空串交给后端按网关可用性决定 */
+  mode: string;
+  /** 1K / 2K：与原图长边一致（后端 config.resolution_for 同一套口径） */
+  resolution: string;
+  assetRef?: string;
+  image?: string;
+  /** 这一层当前的像素与它在原图里的 bbox（后端按它的 alpha 当遮罩） */
+  layer: EraseRegion;
+  /** 组里所有文字层的字形 PNG 与原图 bbox：后端据此只换「层 alpha ∩ 文字」的像素 */
+  texts: EraseRegion[];
+};
+
+/** 这一层压着多少字像素（后端落在 layerMeta.textOverlap；没给就是 0 = 没压着字） */
+export function textOverlapOf(meta: { textOverlap?: number } | null | undefined): number {
+  return Math.max(0, Math.round(Number(meta?.textOverlap) || 0));
+}
+
+/** 档位跟拆分一致：长边 ≥ 1500 用 2K */
+function eraseResolutionOf(meta: { srcW: number; srcH: number }): string {
+  return Math.max(Number(meta.srcW) || 0, Number(meta.srcH) || 0) >= 1500 ? "2K" : "1K";
+}
+
+/** 画布里的层图 → dataURL：层 PNG 多是 /api/canvas/split/files/... 的地址，后端要像素本体 */
+async function pngDataUrlOf(store: CanvasStore, raw: string): Promise<string> {
+  const v = String(raw || "");
+  if (!v) return "";
+  if (v.startsWith("data:")) return v;
+  const url = isAssetRef(v) ? (await store.backend.resolveAsset(v)) || "" : v;
+  if (!url) return "";
+  try { const prep = await toDataUrl(url, null); return prep.image || ""; } catch { return ""; }
+}
+
+type EraseTextOk = { ok: true; png: string };
+type EraseTextFail = { ok: false; error: string };
+
+async function postEraseText(body: EraseTextBody): Promise<EraseTextOk | EraseTextFail> {
+  try {
+    const res = await fetch(ERASE_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = (await res.json().catch(() => null)) as
+      { ok?: boolean; png?: unknown; image?: unknown; error?: { message?: unknown } } | null;
+    if (!res.ok || !payload || payload.ok === false) {
+      return { ok: false, error: serverErrorOf(payload) || `擦字失败（HTTP ${res.status}）` };
+    }
+    const png = typeof payload.png === "string" ? payload.png : typeof payload.image === "string" ? payload.image : "";
+    if (!png.startsWith("data:image/")) return { ok: false, error: "后端没有回传擦字结果" };
+    return { ok: true, png };
+  } catch (err) {
+    return { ok: false, error: splitReasonText(err) };
+  }
+}
+
+/**
+ * 精修里「擦掉压在上面的字」：把这一层当前像素 + 组里所有文字层的字形与 bbox 交给后端，
+ * 后端只换「层 alpha ∩ 文字」的像素、补全被盖住的画面，其余像素不动；
+ * 结果按 keep 规则落位（按该层旧 alpha 裁回原 bbox，轮廓 / 位置都不变）。
+ */
+export async function eraseTextLayer(store: CanvasStore, gid: string, layerId: string): Promise<boolean> {
+  const layerNode = layerNodesOf(store.state.doc, gid).find((n) => layerMetaOf(n)?.layerId === layerId);
+  const lm = layerMetaOf(layerNode);
+  if (!layerNode || !lm) { store.toast("画布上找不到这一层，可能已经被删掉了"); return false; }
+  if (lm.type !== "image" || lm.role === "background" || lm.role === "text") { store.toast("只有人物 / 物件层能擦字"); return false; }
+  if (textOverlapOf(lm) < TEXT_OVERLAP_MIN) { store.toast("这一层没有压着文字"); return false; }
+  const ctx = await groupContext(store, gid);
+  if (!ctx) { store.toast("图层组已经不在了，没法擦字"); return false; }
+  // 先报价：不可用就不发这张图；顺手拿到这次拆分的计费模式（credits / own_key）
+  const quote = await primeSplitQuote(ctx.src.quote);
+  if (!splitAvailable(quote)) { store.toast(splitReason(quote), 5200); return false; }
+  const mode = quote?.mode === "own_key" ? "own_key" : quote?.mode === "credits" ? "credits" : "";
+  const layerPng = await pngDataUrlOf(store, outOf(layerNode)?.url || lm.png || "");
+  if (!layerPng) { store.toast("这一层的图读不出来，没法擦字"); return false; }
+  const texts = (await Promise.all(layerNodesOf(store.state.doc, gid)
+    .filter((n) => layerMetaOf(n)?.type === "text")
+    .map(async (n) => {
+      const m = layerMetaOf(n)!;
+      // 改过文字的层，画布上的当前像素才是要擦的字；没有当前像素才退回拆分时的字形 PNG
+      const image = await pngDataUrlOf(store, outOf(n)?.url || m.png || "");
+      return image ? { image, bbox: m.bbox } : null;
+    }))).filter((v): v is EraseRegion => !!v);
+  if (!texts.length) { store.toast("这一组里没有可用的文字层，没法擦字"); return false; }
+  const run = await postEraseText({
+    mode,
+    resolution: eraseResolutionOf(ctx.meta),
+    ...(ctx.src.assetRef ? { assetRef: ctx.src.assetRef } : { image: ctx.src.image }),
+    layer: { image: layerPng, bbox: lm.bbox },
+    texts,
+  });
+  if (!run.ok) { store.toast("擦字失败：" + run.error, 5000); return false; }
+  const url = await importPng(store, run.png, `${lm.name || "图层"} 擦字.png`);
+  if (!url) { store.toast("擦字结果上传失败，这一层保持原样"); return false; }
+  const live = store.node(layerNode.id);
+  if (!live) return false;
+  const g = genOf(live);
+  store.snapshot();
+  store.updateNode(live.id, (n) => withGen({ ...n }, g.hist.length
+    ? { hist: g.hist.map((o, i) => (i === g.hi ? { ...o, url } : o)) }
+    : { hist: [{ url }], hi: 0 }), { history: false });
+  // 与「修改图片 / 局部重绘」同一条落位路径：keep = 按该层旧 alpha 裁回原 bbox（轮廓不动）
+  markLayerWriteback(live.id, "keep");
+  if (takeLayerWriteback(live.id) === "keep") await applyLayerAlphaToResult(store, live.id, { quiet: true, history: false });
+  // 擦完这层就没字了：清掉读数，下次精修不再显示这颗按钮（重新拆分 / 回到旧版本才会再有）
+  if (store.node(live.id)) store.updateNode(live.id, (n) => withLayerMeta(n, { textOverlap: 0 }), { history: false });
+  store.toast(`已把压在这层上的字擦掉，「${lm.name}」按原轮廓落回图层组`);
+  return true;
 }
 
 /* ---------- 部分失败提示文案 ---------- */

@@ -727,6 +727,8 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
 .rf-price{display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:999px;font-size:11px;font-variant-numeric:tabular-nums;background:rgba(var(--ink),.09);color:var(--fg2)}
 .rf-primary .rf-price{background:color-mix(in srgb,currentColor 14%,transparent);color:inherit}
 .rf-btn:disabled .rf-price{opacity:.7}
+/* 「擦掉压在上面的字 · 约 N 积分」中间那颗点：跟价格一起出现 / 消失，颜色比正文淡一档 */
+.rf-sep{flex:0 0 auto;color:var(--fg3);line-height:1}
 /* 文字层的「识别原文」：跟属性行同一条基线，颜色点 + 原文，读出来的是 OCR 结果，改字不改它 */
 .rf-ocr{padding:8px 9px;border-radius:var(--r-s);background:rgba(var(--ink),.05);display:flex;flex-direction:column;gap:5px}
 .rf-ocr-top{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--fg3)}
@@ -948,6 +950,7 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
             <button class="rf-btn" id="rf-replace" title="在画布上替换这一层的图">替换图片</button>
             <button class="rf-btn" id="rf-cutout" data-testid="sl-rf-recutout" title="对这张原图再跑一次云端主体步骤，按新轮廓落位"><span>重新抠图</span><span class="rf-price" id="rf-cutout-price" hidden></span></button>
             <button class="rf-btn" id="rf-resplit-layer" data-testid="sl-rf-resplit-layer" title="用原图在这一层范围内局部再拆一次，结果并回图层组"><span>重新拆这一层</span><span class="rf-price" id="rf-resplit-layer-price" hidden></span></button>
+            <button class="rf-btn" id="rf-erase-text" data-testid="sl-rf-erase-text" title="擦掉压在这一层上的字，并补全被盖住的衣服 / 皮肤 / 商品" hidden><span>擦掉压在上面的字</span><span class="rf-sep" id="rf-erase-text-sep" hidden>·</span><span class="rf-price" id="rf-erase-text-price" hidden></span></button>
           </div>
         </div>
       </div>
@@ -1214,7 +1217,9 @@ var state = {
   localFonts:[], localFontMeta:{}, recentFonts:(function(){ try{ return JSON.parse(localStorage.getItem('sl-recent-fonts')||'[]'); }catch(e){ return []; } })(),
   fontFilter:'all', fontQuery:'', lastSplit:null, pendingMode:'auto', groupClosed:{},
   /* 云端拆分：报价（积分 / 自带 Key / 不可用原因）+ 这次请求的取消句柄（停止时 abort，拿到 jobId 再通知后端取消） */
-  quote:null, splitAbort:null, splitJob:''
+  quote:null, splitAbort:null, splitJob:'',
+  /* 擦字：单独的报价与查询键（mode + resolution 变了才重查） */
+  eraseQuote:null, eraseQuoteKey:''
 };
 function getLayer(id){ for(var i=0;i<state.layers.length;i++){ if(state.layers[i].id===id) return state.layers[i]; } return null; }
 function currentTextLayer(){ var l=getLayer(state.selectedId); return l && l.type==='text'? l : null; }
@@ -1336,10 +1341,10 @@ function quoteTitle(q,action){
   if(p) return action+'：积分模式，'+p;
   return q && q.mode==='own_key' ? (action+'：自带 Key 模式，不扣积分') : (action+'：积分未知，照常可用');
 }
-/* 一颗按钮上的价格：有价就显示小胶囊，没有就整块隐藏 */
-function paintPrice(btnId,priceId,action){
+/* 一颗按钮上的价格：有价就显示小胶囊，没有就整块隐藏。报价由调用方传（拆分 / 擦字各一份） */
+function paintPriceWith(btnId,priceId,action,q){
   var btn=document.getElementById(btnId), price=document.getElementById(priceId);
-  var q=state.quote, txt=quotePrice(q), ok=quoteAvailable(q);
+  var txt=quotePrice(q), ok=quoteAvailable(q);
   if(price){ price.textContent=txt; price.hidden=!txt; }
   if(btn){
     btn.disabled=!ok;
@@ -1348,12 +1353,70 @@ function paintPrice(btnId,priceId,action){
     btn.setAttribute('data-available',ok?'1':'0');
   }
 }
+function paintPrice(btnId,priceId,action){ paintPriceWith(btnId,priceId,action,state.quote); }
 function applyQuote(q){
   state.quote=q||null;
   paintPrice('rf-resplit','rf-resplit-price','重新拆分');
   paintPrice('rf-cutout','rf-cutout-price','重新抠图');
   paintPrice('rf-resplit-layer','rf-resplit-layer-price','重新拆这一层');
   updateSubmitState();
+  /* 报价的 mode / 档位可能变了：擦字的报价跟着重查一次 */
+  applyEraseEntry(selectedLayer());
+}
+/* ---------- 「擦掉压在上面的字」 ----------
+   只在精修里选中「人物 / 物件层」（图片层，且不是背景 / 文字层）并且这一层真压着文字时出现：
+   后端把与文字层重叠的像素数落在层的 textOverlap 上，≥ 200 才算（跟后端 TEXT_ERASE_MIN_OVERLAP 一致）。
+   报价单独查一份，拿不到按「积分未知」照常能点，不拦用户。 */
+var TEXT_OVERLAP_MIN=200;
+var ERASE_ACTION='擦掉压在上面的字';
+function eraseEligible(l){
+  if(!l || l.type!=='image') return false;
+  if(l.role==='background' || l.role==='text') return false;
+  return (parseInt(l.textOverlap,10)||0)>=TEXT_OVERLAP_MIN;
+}
+function eraseResolution(){
+  var qr=state.quote && String(state.quote.resolution||'').toUpperCase();
+  if(qr==='1K'||qr==='2K') return qr;
+  var w=(state.board&&state.board.w)||0, h=(state.board&&state.board.h)||0;
+  return Math.max(w,h)>=1500 ? '2K' : '1K';
+}
+function eraseQuoteMode(){
+  var m=state.quote && state.quote.mode;
+  return (m==='credits'||m==='own_key') ? m : 'auto';
+}
+function fetchEraseQuote(){
+  var mode=eraseQuoteMode(), res=eraseResolution();
+  var key=mode+'|'+res;
+  if(state.eraseQuoteKey===key) return;
+  state.eraseQuoteKey=key;
+  state.eraseQuote=null;
+  var url=String(state.backend.splitPath||'/api/canvas/split')+'/erase/quote?mode='+encodeURIComponent(mode)+'&resolution='+encodeURIComponent(res);
+  apiFetch(url,{headers:{'Accept':'application/json'},cache:'no-store'},4000).then(function(r){
+    return r.ok ? r.json() : null;
+  }).then(function(j){
+    if(state.eraseQuoteKey!==key) return;
+    state.eraseQuote=(j && typeof j==='object') ? j : null;
+    paintErasePrice();
+  }).catch(function(){
+    if(state.eraseQuoteKey!==key) return;
+    state.eraseQuote=null;
+    paintErasePrice();
+  });
+}
+function paintErasePrice(){
+  paintPriceWith('rf-erase-text','rf-erase-text-price',ERASE_ACTION,state.eraseQuote);
+  /* 「· 约 N 积分」是一整句：没价（自带 Key / 积分未知 / 不可用）时连分隔点一起收掉 */
+  var sep=$('#rf-erase-text-sep');
+  if(sep) sep.hidden=!quotePrice(state.eraseQuote);
+}
+function applyEraseEntry(l){
+  var btn=$('#rf-erase-text');
+  if(!btn) return;
+  var show=eraseEligible(l);
+  btn.hidden=!show;
+  if(!show) return;
+  fetchEraseQuote();
+  paintErasePrice();
 }
 /* 停止：先 abort fetch 让这次请求立刻结束；拿到 jobId 就再通知后端取消上游任务 */
 function stopSplit(){
@@ -1988,6 +2051,7 @@ function normalizeLayer(l,i,board){
     draw: l.draw||null,
     adjust: layerAdjust({ adjust:l.adjust, style:st })
   };
+  if(l.textOverlap!=null && isFinite(parseInt(l.textOverlap,10)) && parseInt(l.textOverlap,10)>0) out.textOverlap=Math.round(parseInt(l.textOverlap,10));
   if(type!=='text'){
     /* 图片层也保留 style / 不透明度 / 旋转：右侧读数按这些真实字段显示，保存时随 style 一起带走 */
     out.style=st;
@@ -4275,7 +4339,9 @@ function createSavedNode(dataURL,w,h){
 function layersForHost(){
   return state.layers.map(function(l){
     return { id:l.id, name:l.name, type:l.type, role:l.role, z:l.z, bbox:l.bbox,
-      png:l.png, thumb:l.thumb, text:l.text, style:l.style, visible:l.visible!==false };
+      png:l.png, thumb:l.thumb, text:l.text, style:l.style, visible:l.visible!==false,
+      /* textOverlap 原样带回：写回图层组后「压着字」的信息还在（旧缓存页面不带就由宿主保留旧值） */
+      ...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {}) };
   });
 }
 function saveAsImageNode(){
@@ -4853,6 +4919,7 @@ function renderProps(){
   var hasText=l.type==='text' && String(l.text==null?'':l.text).trim()!=='';
   var textSec=$('#rf-text-sec'); if(textSec) textSec.hidden=!hasText;
   var imgSec=$('#rf-image-sec'); if(imgSec) imgSec.hidden=l.type!=='image';
+  applyEraseEntry(l);
   var only=$('#rf-only'); if(only) only.hidden=hasText;
   if(l.type==='text'){
     if(!l.ocrColor) guessTextColor(l);
@@ -4997,6 +5064,10 @@ function bindRefineUI(){
   on('rf-replace','click',function(){ sendLayerOp('replace','替换图片'); });
   on('rf-cutout','click',function(){ sendLayerOp('recutout','重新抠图'); });
   on('rf-resplit-layer','click',function(){ sendLayerOp('resplit-layer','重新拆这一层'); });
+  on('rf-erase-text','click',function(){
+    if(!eraseEligible(selectedLayer())) return;
+    sendLayerOp('erase-text',ERASE_ACTION);
+  });
 
   on('rf-text-content','focus',function(){
     exitTextEdit();

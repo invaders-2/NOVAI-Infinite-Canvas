@@ -6,6 +6,8 @@
  *   reshape — 扩图 / 重新抠图 / 替换：结果像素尺寸就是该层新的 bbox，按原层中心重摆、组框跟着长大，
  *             不把结果 drawImage 拉伸到旧 bbox，也不再被旧遮罩裁掉。
  * 1) 源码级：两条写回只各自走对应分支；engine 按写回标记分派；SplitEditor 不再第二次按 alpha 裁。
+ *    另含「擦字改手动」：精修右栏按钮只在 textOverlap ≥ 200 的人物/物件层出现、layer-op 路由到
+ *    splitCloud.eraseTextLayer、请求走 POST /api/canvas/split/erase、结果按 keep 落位。
  * 2) 行为级：用画布自带的 esbuild 把 layerGroup.ts 打成临时 bundle + 假 store / 假 DOM，
  *    330×330 的层、组 scale 0.5，喂 1200×800 的 reshape 结果 → bbox 1200×800、节点 600×400、中心不动、
  *    只快照一次、只 toast 一次；喂 300×300 的 keep 结果 → bbox 仍是 330×330。
@@ -84,6 +86,42 @@ assert(tool.includes("sendLayerOp('recutout','重新抠图')") && tool.includes(
 assert(tool.includes("sendLayerOp(k==='cutout'?'recutout':k") , '底栏「抠图」也收敛到云端 recutout（不再依赖本地抠图模型）');
 assert(tool.includes('function quotePrice(') && tool.includes('function paintPrice(') && tool.includes('function applyQuote('), '工具页按报价显示价格 / 置灰');
 assert(tool.includes("btn.disabled=!ok;") && tool.includes('btn.title=quoteTitle(q,action);'), '不可用时置灰 + 悬停说原因');
+
+/* ---------- 1.6 擦字改手动：右栏按钮 / textOverlap 条件 / op 路由 / keep 落位 ---------- */
+assert(cloud.includes('export const ERASE_PATH = "/api/canvas/split/erase";'), '擦字走 POST /api/canvas/split/erase');
+assert(cloud.includes('export async function eraseTextLayer(store: CanvasStore, gid: string, layerId: string): Promise<boolean>'), 'splitCloud 有 eraseTextLayer（精修单层擦字）');
+assert(cloud.includes('const quote = await primeSplitQuote(ctx.src.quote);') && cloud.includes('if (!splitAvailable(quote)) { store.toast(splitReason(quote), 5200); return false; }'), '擦字前先报价（不可用不发请求）');
+assert(cloud.includes('if (textOverlapOf(lm) < TEXT_OVERLAP_MIN) { store.toast("这一层没有压着文字"); return false; }'), '只有压着文字（textOverlap ≥ 200）的层才擦');
+assert(cloud.includes('if (lm.type !== "image" || lm.role === "background" || lm.role === "text")'), '文字层 / 背景层不擦字');
+assert(cloud.includes('layer: { image: layerPng, bbox: lm.bbox },') && cloud.includes('    texts,'), '请求体带该层 PNG + bbox 与所有文字层的 PNG + bbox');
+assert(cloud.includes('const image = await pngDataUrlOf(store, outOf(n)?.url || m.png || "");'), '文字层优先用画布当前像素（改过字之后原字形 PNG 已不是要擦的字），拿不到才退回 png');
+assert(cloud.includes('...(ctx.src.assetRef ? { assetRef: ctx.src.assetRef } : { image: ctx.src.image }),'), '源图能拿素材路径就用 assetRef，否则 dataURL');
+assert(cloud.includes('markLayerWriteback(live.id, "keep");'), '写回前打 keep 标记（与「修改图片 / 局部重绘」同一条路径）');
+assert(cloud.includes('if (takeLayerWriteback(live.id) === "keep") await applyLayerAlphaToResult(store, live.id, { quiet: true, history: false });'), 'keep = 按该层旧 alpha 裁回原 bbox');
+assert(cloud.includes('store.updateNode(live.id, (n) => withLayerMeta(n, { textOverlap: 0 }), { history: false });'), '擦完把这层的 textOverlap 清零（按钮不再出现）');
+
+assert(se.includes('import { assetPathOf, eraseTextLayer, primeSplitQuote, recutLayer, resplitLayer, type SplitQuote } from "../../splitCloud";'), 'SplitEditor 引入 eraseTextLayer');
+assert(se.includes('if (op === "erase-text") { void eraseTextLayer(store, gid, layerId); return; }'), 'layer-op "erase-text" 路由到 eraseTextLayer');
+assert(se.includes('textOverlap: Math.max(0, Math.round(Number(lm.textOverlap) || 0)),'), '精修 init 的 layers 带 textOverlap');
+
+assert(lg.includes('export const TEXT_OVERLAP_MIN = 200;'), 'layerGroup 定义阈值 200（与后端 TEXT_ERASE_MIN_OVERLAP 一致）');
+assert(lg.includes('textOverlap?: number;') && lg.includes('...(raw.textOverlap != null && Number.isFinite(Number(raw.textOverlap))'), 'LayerMeta 读 / 写 textOverlap（跟着 layerMeta 一起持久化）');
+assert(lg.includes('...(layer.textOverlap != null && Number.isFinite(Number(layer.textOverlap))'), '拆分创建图层组时从 payload 带入 textOverlap');
+assert(lg.includes('层压着文字，可在精修里擦掉'), '拆分完成的提示里有「有 N 层压着文字，可在精修里擦掉」');
+assert(lg.includes('const pressingWarn = warns.find((t) => t.includes("压着文字"));'), 'warnings 里这句话不一定排第一，优先挑出来显示');
+
+assert(tool.includes('id="rf-erase-text"') && tool.includes('id="rf-erase-text-price"'), '精修右栏有「擦掉压在上面的字」按钮 + 价格位');
+assert(tool.includes('<span>擦掉压在上面的字</span><span class="rf-sep" id="rf-erase-text-sep" hidden>·</span><span class="rf-price" id="rf-erase-text-price" hidden></span>'), '按钮读作「擦掉压在上面的字 · 约 N 积分」（中间那颗点跟价格一起出现）');
+assert(tool.includes('.rf-sep{flex:0 0 auto;color:var(--fg3);line-height:1}'), '分隔点是淡色文字（不加描边 / 边框，沿用磨砂按钮）');
+assert(tool.includes("if(sep) sep.hidden=!quotePrice(state.eraseQuote);"), '价格不显示时（自带 Key / 积分未知）分隔点一起收掉');
+assert(tool.includes('var TEXT_OVERLAP_MIN=200;'), '工具页用同一个阈值 200');
+assert(tool.includes("if(l.role==='background' || l.role==='text') return false;"), '背景 / 文字层不出现这颗按钮');
+assert(tool.includes('return (parseInt(l.textOverlap,10)||0)>=TEXT_OVERLAP_MIN;'), '按该层 textOverlap 决定显示');
+assert(tool.includes("sendLayerOp('erase-text',ERASE_ACTION)"), '点击把 erase-text 交回宿主');
+assert(tool.includes("'/erase/quote?mode='") && tool.includes("'&resolution='"), '擦字报价 GET /api/canvas/split/erase/quote?mode=&resolution=');
+assert(tool.includes('function paintPriceWith(') && tool.includes('function paintErasePrice(){'), '价格显示复用同一套 paintPrice');
+assert(tool.includes('function quoteTitle(q,action)'), '置灰原因沿用现有 quoteTitle（写在 title 上）');
+assert(tool.includes('...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {})'), '保存时把 textOverlap 原样带回图层组');
 
 /* ---------- 2. 行为级（临时 bundle + 假 store / 假 DOM） ---------- */
 const esbuild = require('../novai-canvas-ui/node_modules/esbuild');
@@ -283,9 +321,163 @@ async function test(name, fn) {
         assert.strictEqual(layerOps.takeLayerWriteback('L1'), null);
     });
 
+
+    /* ---------- 3. 擦字（手动）：一次普通生图请求，结果按 keep 规则落位 ---------- */
+    const cloudStateStub = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'erase-')), 'cloudState.js');
+    fs.writeFileSync(cloudStateStub, [
+        'const account = { loaded: true, loggedIn: true, mode: "credits", balance: 100 };',
+        'exports.getCloudAccount = () => account;',
+        '',
+    ].join('\n'), 'utf8');
+    const cloudBuild = await esbuild.build({
+        entryPoints: [path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/splitCloud.ts')],
+        bundle: true, platform: 'node', format: 'cjs', target: 'node20', write: false, logLevel: 'silent',
+        plugins: [{
+            name: 'stub-cloud-state',
+            setup(build) { build.onResolve({ filter: /^\.\/cloudState$/ }, () => ({ path: cloudStateStub })); },
+        }],
+    });
+    const cloudModule = { exports: {} };
+    new Function('module', 'exports', 'require', cloudBuild.outputFiles[0].text)(cloudModule, cloudModule.exports, require);
+    const cloudApi = cloudModule.exports;
+
+    const calls = [];
+    global.location = { href: 'http://127.0.0.1:3931/', origin: 'http://127.0.0.1:3931', protocol: 'http:' };
+    global.fetch = async (url, opts) => {
+        const u = String(url);
+        calls.push({ url: u, opts: opts || {} });
+        if (u === '/api/canvas/split/erase') return { ok: true, status: 200, json: async () => ({ ok: true, png: 'data:image/png;base64,ERASED' }) };
+        if (u.startsWith('/api/canvas/split/quote')) return { ok: true, status: 200, json: async () => ({ ok: true, available: true, mode: 'credits', credits: 6 }) };
+        throw new Error('unexpected fetch ' + u);
+    };
+
+    /** 330×330 的组：主体层压着文字（overlap 由用例给），一个文字层 */
+    function eraseFixture(overlap) {
+        return {
+            nodes: [
+                {
+                    id: 'src', kind: 'image', x: 900, y: 100, w: 165, h: 165, text: '源图',
+                    data: { gen: { title: '源图', hist: [{ url: '/assets/src.png', w: 330, h: 330 }], hi: 0 } },
+                },
+                {
+                    id: 'g1', kind: 'group', x: 1000, y: 100, w: 165, h: 165, text: '图层组 · 2 层', children: ['L1', 'T1'],
+                    data: { layerGroup: { sourceNodeId: 'src', sourceUrl: '/assets/src.png', srcW: 330, srcH: 330, scale: 0.5, createdAt: 1, mode: 'auto' } },
+                },
+                {
+                    id: 'L1', kind: 'image', x: 1000, y: 124, w: 165, h: 165, text: '主体',
+                    data: {
+                        layerMeta: {
+                            groupId: 'g1', sourceNodeId: 'src', layerId: 'L1', bbox: { x: 0, y: 0, w: 330, h: 330 }, z: 10,
+                            role: 'subject', srcW: 330, srcH: 330, scale: 0.5, type: 'image', name: '主体',
+                            png: 'data:image/png;base64,ALPHA', alphaUrl: 'data:image/png;base64,ALPHA', textOverlap: overlap,
+                        },
+                        gen: { title: '主体', hist: [{ url: 'data:image/png;base64,ALPHA' }], hi: 0 },
+                    },
+                },
+                {
+                    id: 'T1', kind: 'text', x: 1010, y: 130, w: 60, h: 20, text: '大标题',
+                    data: {
+                        layerMeta: {
+                            groupId: 'g1', sourceNodeId: 'src', layerId: 'T1', bbox: { x: 20, y: 60, w: 120, h: 40 }, z: 20,
+                            role: 'text', srcW: 330, srcH: 330, scale: 0.5, type: 'text', name: '大标题',
+                            png: 'data:image/png;base64,TEXT', text: '大标题',
+                        },
+                    },
+                },
+                {
+                    // 精修里改过文字：画布上有当前像素，擦字要用它而不是拆分时的字形 PNG
+                    id: 'T2', kind: 'text', x: 1010, y: 200, w: 80, h: 30, text: '改过的副标题',
+                    data: {
+                        layerMeta: {
+                            groupId: 'g1', sourceNodeId: 'src', layerId: 'T2', bbox: { x: 40, y: 240, w: 160, h: 44 }, z: 30,
+                            role: 'text', srcW: 330, srcH: 330, scale: 0.5, type: 'text', name: '改过的副标题',
+                            png: 'data:image/png;base64,TEXTPNG', text: '改过的副标题', textEdited: true,
+                        },
+                        gen: { title: '改过的副标题', hist: [{ url: 'data:image/png;base64,TEXTNOW', w: 160, h: 44 }], hi: 0 },
+                    },
+                },
+            ],
+        };
+    }
+
+    await test('擦字：报价 → 一次 POST /api/canvas/split/erase（该层 + 所有文字层的 PNG 与 bbox）→ keep 落位、textOverlap 清零', async () => {
+        calls.length = 0;
+        const { store, stats, state } = makeStore(eraseFixture(500));
+        store.backend.resolveAsset = async (ref) => ref;
+        store.backend.importAsset = async () => 'data:image/png;base64,GEN';
+        store.backend.importAssetFile = async () => 'data:image/png;base64,KEEP';
+        const ok = await cloudApi.eraseTextLayer(store, 'g1', 'L1');
+        assert.strictEqual(ok, true, 'eraseTextLayer 返回 true');
+        const post = calls.find((c) => c.url === '/api/canvas/split/erase');
+        assert(post && post.opts.method === 'POST', 'POST /api/canvas/split/erase');
+        const body = JSON.parse(String(post.opts.body));
+        assert.strictEqual(body.mode, 'credits', 'mode 跟这次拆分的报价一致（credits）');
+        assert.strictEqual(body.resolution, '1K', '330px 原图按 1K');
+        assert.strictEqual(body.assetRef, '/assets/src.png', '源图走 assetRef，不塞整张 dataURL');
+        assert.strictEqual(body.layer.image, 'data:image/png;base64,ALPHA', '该层 PNG 转成 dataURL');
+        assert.deepStrictEqual(body.layer.bbox, { x: 0, y: 0, w: 330, h: 330 }, '该层 bbox 原样带上');
+        assert.strictEqual(body.texts.length, 2, '带上所有文字层');
+        const plainText = body.texts.find((t) => t.image === 'data:image/png;base64,TEXT');
+        assert(plainText, '没改过字的层用字形 PNG（转成 dataURL）');
+        assert.deepStrictEqual(plainText.bbox, { x: 20, y: 60, w: 120, h: 40 }, '文字层 bbox');
+        const editedText = body.texts.find((t) => t.image === 'data:image/png;base64,TEXTNOW');
+        assert(editedText, '改过字的层用画布上的当前像素，而不是旧字形 PNG：' + JSON.stringify(body.texts.map((t) => t.image)));
+        assert(!body.texts.some((t) => t.image === 'data:image/png;base64,TEXTPNG'), '旧字形 PNG 不再被送去擦');
+        assert.deepStrictEqual(editedText.bbox, { x: 40, y: 240, w: 160, h: 44 }, '改过字的层 bbox 不变');
+        const layer = state.doc.nodes.find((n) => n.id === 'L1');
+        assert.strictEqual(layer.data.gen.hist[0].url, 'data:image/png;base64,KEEP', '结果按 keep 规则（旧 alpha 裁回原 bbox）写回');
+        assert.deepStrictEqual(layer.data.layerMeta.bbox, { x: 0, y: 0, w: 330, h: 330 }, 'keep 不改轮廓 / 位置');
+        assert.strictEqual(layer.data.layerMeta.textOverlap, 0, '擦完这层就没字了：textOverlap 清零');
+        assert.strictEqual(stats.snapshot, 1, '整次擦字只记一次撤销');
+        assert(stats.toast.some((t) => t.includes('擦掉')), '成功有提示');
+    });
+
+    await test('擦字：重叠不到 200 像素不发请求', async () => {
+        calls.length = 0;
+        const { store, stats } = makeStore(eraseFixture(120));
+        const ok = await cloudApi.eraseTextLayer(store, 'g1', 'L1');
+        assert.strictEqual(ok, false, '不压着文字的层不擦');
+        assert.strictEqual(calls.length, 0, '一个请求都不发（报价也不查）');
+        assert(stats.toast.some((t) => t.includes('没有压着文字')), '提示这一层没压着文字');
+    });
+
+
+    await test('拆分完成提示：有 N 层压着文字，可在精修里擦掉（后端 warnings 没给也自己数）', async () => {
+        const doc = { nodes: [{ id: 'src', kind: 'image', x: 0, y: 0, w: 330, h: 330, text: '源图', data: { gen: { title: '源图', hist: [{ url: '/assets/src.png' }], hi: 0 } } }], edges: [] };
+        const { store, stats } = makeStore(doc);
+        const gid = layerOps.createLayerGroup(store, 'src', {
+            width: 330, height: 330,
+            layers: [
+                { id: 'L1', name: '背景', type: 'image', role: 'background', bbox: { x: 0, y: 0, w: 330, h: 330 } },
+                { id: 'L2', name: '主体', type: 'image', role: 'subject', bbox: { x: 10, y: 10, w: 300, h: 300 }, textOverlap: 900 },
+            ],
+            warnings: ['一张前景图没读到（x），已跳过'],
+        }, 'auto');
+        assert(gid, '图层组建出来了');
+        const line = stats.toast.join(' | ');
+        assert(line.includes('有 1 层压着文字，可在精修里擦掉'), '完成提示带「有 1 层压着文字，可在精修里擦掉」：' + line);
+        assert(line.includes('一张前景图没读到'), '其它 warning 依然显示：' + line);
+    });
+
+    await test('拆分完成提示：后端 warnings 里那句话就算不在第一条也会显示', async () => {
+        const doc = { nodes: [{ id: 'src', kind: 'image', x: 0, y: 0, w: 330, h: 330, text: '源图', data: { gen: { title: '源图', hist: [{ url: '/assets/src.png' }], hi: 0 } } }], edges: [] };
+        const { store, stats } = makeStore(doc);
+        layerOps.createLayerGroup(store, 'src', {
+            width: 330, height: 330,
+            layers: [
+                { id: 'L1', name: '背景', type: 'image', role: 'background', bbox: { x: 0, y: 0, w: 330, h: 330 } },
+                { id: 'L2', name: '主体', type: 'image', role: 'subject', bbox: { x: 10, y: 10, w: 300, h: 300 } },
+            ],
+            warnings: ['背景层用了补边', '有 2 层压着文字，可在精修里擦掉'],
+        }, 'auto');
+        const line = stats.toast.join(' | ');
+        assert(line.includes('有 2 层压着文字，可在精修里擦掉'), '那句提示照常出现：' + line);
+        assert(!line.includes('有 0 层'), '不自己乱数');
+    });
+
     if (failures.length) {
         for (const f of failures) console.log('       ' + f.name + ': ' + (f.error && f.error.stack ? f.error.stack.split('\n').slice(0, 3).join('\n') : f.error));
         process.exit(1);
     }
-    console.log('[PASS] 单层写回按轮廓分两类：keep（旧 alpha 裁回原 bbox）/ reshape（结果自己的尺寸与 alpha 重算 bbox，组框长大、中心不动、一次撤销一次 toast）；扩图 / 重新抠图 / 替换走 reshape，engine 与 registry 写回都按标记分派；重新抠图（云端主体步骤，先报价）与重新拆这一层（局部再拆，结果按 bbox 偏移并回组、层序重排）');
+    console.log('[PASS] 单层写回按轮廓分两类：keep（旧 alpha 裁回原 bbox）/ reshape（结果自己的尺寸与 alpha 重算 bbox，组框长大、中心不动、一次撤销一次 toast）；扩图 / 重新抠图 / 替换走 reshape，engine 与 registry 写回都按标记分派；重新抠图（云端主体步骤，先报价）与重新拆这一层（局部再拆，结果按 bbox 偏移并回组、层序重排）；擦字改手动（按钮只看 textOverlap ≥ 200 的人物/物件层、报价走 /erase/quote、一次 POST /api/canvas/split/erase、结果按 keep 落位并把 textOverlap 清零）');
 })();
