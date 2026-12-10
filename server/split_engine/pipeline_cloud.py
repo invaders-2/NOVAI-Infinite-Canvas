@@ -56,6 +56,18 @@ OCR_INK_ALPHA = 8            # alpha 大于它才算墨水（弱抗锯齿边不�
 OCR_MAX_INK_RATIO = 0.5      # 墨水像素 ≤ 画布面积一半：整幅背景/密实主体会超
 OCR_MAX_INK_DENSITY = 0.6    # 墨水像素 ≤ 自身 bbox 面积 60%：照片/整块不透明的层跳过，不花识别钱
 OCR_MAX_CANDIDATES = 8
+# 文字层门槛：OCR 认出几个字不代表整层是字（人物/衣服上印的字也会被读出来）。
+TEXT_MIN_COVERAGE = 0.40     # 所有文字框并集 ∩ 墨水 / 墨水总量，不到 40% 保持图片层
+# 照片内容兜底：颜色种类/饱和度熵/边缘都像照片才否，不能只靠模型的 graphic 标志。
+# 阈值来自 _verification-text-gate-1210 的真样本标定（文字层 vs 羽绒服/网球海报照片层）。
+PHOTO_SAT_FRACTION_MIN = 0.12   # 不透明像素里饱和度 >0.12 的占比：文字层 ≤0.03，照片层 ≥0.23
+PHOTO_SAT_ENTROPY_MIN = 0.40    # 饱和度直方图熵（归一化）：文字 ≤0.23，照片 ≥0.52
+PHOTO_COLOR_ENTROPY_MIN = 5.5   # 5bit 量化颜色直方图熵（bits）：文字 ≤5.66，照片 ≥6.02
+PHOTO_VAL_ENTROPY_MIN = 0.75    # 明度直方图熵（归一化）：灰度照片/插画走这条
+PHOTO_COLOR_COUNT_MIN = 500     # 量化颜色种类：文字 ≤272，照片 ≥844
+PHOTO_EDGE_MIN = 3.0            # Sobel 平均梯度：只当佐证，不单独否决（细笔画文字反而更高）
+PHOTO_LIKENESS_MAX = 0.45       # 像照片分数 ≥ 它 → 保持图片层
+OCR_BOX_KEYS = ("boxes", "box", "rects")
 # 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
 TEXT_GROUP_MAX_AREA = 0.12
 TEXT_GROUP_MAX_HEIGHT = 0.5
@@ -433,8 +445,9 @@ OCR_SYSTEM = (
 )
 # 只问「有没有字、字是什么」：字号/字重/对齐由像素估算（_text_style 本来就会兜底）。
 # 识别模型多是推理模型，字段越少、思考越短，才不会把 max_tokens 全花在推理上返回空。
-OCR_REPLY = ('{"items":[{"index":1,"text":"原文\\n第二行","graphic":false},'
-             '{"index":2,"text":"","graphic":true}]}')
+OCR_REPLY = ('{"items":[{"index":1,"text":"原文\\n第二行","graphic":false,'
+             '"boxes":[[0.08,0.12,0.60,0.20],[0.08,0.36,0.44,0.18]]},'
+             '{"index":2,"text":"","graphic":true,"boxes":[]}]}')
 OCR_KEYS = ("items", "layers", "results", "texts")
 # 识别前把层合成到高对比底色：白字标题合到白底等于隐形，模型认不出字就只能编文案
 # （真机实测：同一张标题层白底读成「山系多层 抓绒外套」，深底读成「山野入冬，羽绒刚好」）。
@@ -534,6 +547,8 @@ def ocr_layers(
         "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按对比底色合成：亮字给深底、暗字给白底）。"
         "逐个判断是不是可读文字：是 → text 填原文（保留换行用 \\n，没文字就填空串），"
         "graphic 填 true 表示这一层除了文字还带图形/图案（比如带图形的 logo）、否则 false；"
+        "boxes 填这一层每段文字（或每一行）的大致外框，坐标按这一层宽高的 0~1 比例，"
+        "形如 [[x,y,w,h],...]，没有文字就给空数组；"
         "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
     )
     messages = [
@@ -1279,6 +1294,190 @@ def clean_ocr_text(raw: Any) -> str:
     return "\n".join(lines)
 
 
+def _box_numbers(value: Any) -> Optional[Tuple[float, float, float, float]]:
+    if isinstance(value, dict):
+        value = [value.get("x"), value.get("y"), value.get("w", value.get("width")),
+                 value.get("h", value.get("height"))]
+    if not isinstance(value, (list, tuple)) or len(value) < 4:
+        return None
+    try:
+        numbers = [float(value[index]) for index in range(4)]
+    except (TypeError, ValueError):
+        return None
+    if any(not math.isfinite(number) for number in numbers):
+        return None
+    return numbers[0], numbers[1], numbers[2], numbers[3]
+
+
+def _box_entries(item: Dict[str, Any]) -> List[Any]:
+    """OCR 给回的文字框原始值：认 boxes / box / rects，单个框（4 个数）也接受。"""
+    raw = None
+    for key in OCR_BOX_KEYS:
+        value = item.get(key)
+        if value is not None:
+            raw = value
+            break
+    if raw is None:
+        return []
+    if isinstance(raw, dict) or (isinstance(raw, (list, tuple)) and raw
+                                and not isinstance(raw[0], (list, tuple, dict))):
+        raw = [raw]
+    return list(raw) if isinstance(raw, (list, tuple)) else []
+
+
+def _scaled_boxes(entries: List[Any], layer: Layer,
+                  scale_x: float, scale_y: float) -> List[Tuple[float, float, float, float]]:
+    """把模型给的框按一套坐标约定换算成相对层宽高的比例；非法值丢掉，不猜。"""
+    boxes: List[Tuple[float, float, float, float]] = []
+    for entry in entries:
+        numbers = _box_numbers(entry)
+        if numbers is None:
+            continue
+        x, y, w, h = (numbers[0] / scale_x, numbers[1] / scale_y,
+                      numbers[2] / scale_x, numbers[3] / scale_y)
+        x0, y0 = max(0.0, min(1.0, x)), max(0.0, min(1.0, y))
+        x1, y1 = max(0.0, min(1.0, x + w)), max(0.0, min(1.0, y + h))
+        if x1 - x0 <= 1e-4 or y1 - y0 <= 1e-4:
+            continue
+        boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
+def text_coverage(layer: Layer, boxes: List[Tuple[float, float, float, float]]) -> float:
+    """这一层的不透明墨水（alpha > OCR_INK_ALPHA）里，落在所有文字框并集内的占比。
+
+    分母是墨水像素总数（不是层面积）：文字层本身稀疏，按面积算会被稀疏度带偏。
+    没有墨水 / 没有框 → 0.0。
+    """
+    rgba = np.asarray(layer.image.convert("RGBA"))
+    ink = rgba[..., 3] > OCR_INK_ALPHA
+    total = int(ink.sum())
+    if total <= 0 or not boxes:
+        return 0.0
+    height, width = ink.shape
+    covered = np.zeros((height, width), dtype=bool)
+    for x0, y0, x1, y1 in boxes:
+        left = max(0, min(width, int(round(x0 * width))))
+        top = max(0, min(height, int(round(y0 * height))))
+        if left >= width or top >= height:
+            continue
+        right = max(left + 1, min(width, int(round(x1 * width))))
+        bottom = max(top + 1, min(height, int(round(y1 * height))))
+        covered[top:bottom, left:right] = True
+    return float(int((ink & covered).sum())) / float(total)
+
+
+def _ocr_boxes(item: Dict[str, Any], layer: Layer) -> List[Tuple[float, float, float, float]]:
+    """OCR 给回的文字框 → 归一化到这一层的 [x0, y0, x1, y1]（0~1）。
+
+    模型给的坐标系不稳定：要求 0~1 比例，实测 Gemini 系常按 0~1000 返回、偶尔直接给层像素
+    （真机标题层同一组框：÷1000 覆盖 78.5%，按层宽高只有 13.3%）。所以三种约定都换算一遍，
+    取「框内墨水最多」的那套；模型没给框返回空列表（空列表和「框错位」是两回事）。
+    """
+    entries = _box_entries(item)
+    if not entries:
+        return []
+    width = float(max(1, layer.image.width))
+    height = float(max(1, layer.image.height))
+    best: List[Tuple[float, float, float, float]] = []
+    best_coverage = -1.0
+    for scale_x, scale_y in ((1.0, 1.0), (1000.0, 1000.0), (width, height)):
+        boxes = _scaled_boxes(entries, layer, scale_x, scale_y)
+        coverage = text_coverage(layer, boxes)
+        # 同样盖住 0 个墨水时，保留「框还解析得出来」的那套（否则千分位框会被当成非法值丢掉）
+        if coverage > best_coverage or (abs(coverage - best_coverage) < 1e-9 and boxes and not best):
+            best, best_coverage = boxes, coverage
+    return best
+
+
+def _ratio(value: float, threshold: float) -> float:
+    """到阈值的比例，封顶 1：几项连乘，只有每项都到阈值才算「明确像」。"""
+    if threshold <= 0:
+        return 0.0
+    return max(0.0, min(1.0, float(value) / float(threshold)))
+
+
+def _histogram_entropy(values: np.ndarray, bins: int) -> float:
+    counts = np.histogram(values, bins=bins, range=(0.0, 1.0))[0].astype(np.float64)
+    total = counts.sum()
+    if total <= 0:
+        return 0.0
+    weights = counts[counts > 0] / total
+    return float(-(weights * np.log2(weights)).sum()) / math.log2(bins)
+
+
+def _edge_stats(luma: np.ndarray, opaque: np.ndarray) -> Tuple[float, float]:
+    """不透明区内部的 Sobel 梯度均值与强边缘占比（层轮廓那一圈不算，那是掩码边不是内容）。"""
+    gx = np.zeros_like(luma)
+    gy = np.zeros_like(luma)
+    if luma.shape[0] > 2 and luma.shape[1] > 2:
+        gx[:, 1:-1] = luma[:, 2:] - luma[:, :-2]
+        gy[1:-1, :] = luma[2:, :] - luma[:-2, :]
+    magnitude = np.hypot(gx, gy)
+    inner = opaque.copy()
+    inner[0, :] = inner[-1, :] = False
+    inner[:, 0] = inner[:, -1] = False
+    inner &= np.roll(opaque, 1, 0) & np.roll(opaque, -1, 0)
+    inner &= np.roll(opaque, 1, 1) & np.roll(opaque, -1, 1)
+    sample = inner if int(inner.sum()) > 200 else opaque
+    values = magnitude[sample]
+    if values.size == 0:
+        return 0.0, 0.0
+    return float(values.mean()), float((values > 60).mean())
+
+
+def photo_likeness(rgba: Any) -> Tuple[float, Dict[str, Any]]:
+    """这一层「像照片」的程度（0~1）与明细，只看不透明像素（alpha > OCR_INK_ALPHA）。
+
+    两条证据各自连乘，任一条给到满分就说明明确像照片：
+      - 彩色照片：饱和像素占比 × 饱和度直方图熵 × 量化颜色熵；
+      - 灰度照片/插画：量化颜色种类 × 颜色熵 × 明度熵 × Sobel 平均梯度。
+    真样本实测（_verification-text-gate-1210）：文字层 ≤0.31，照片层 ≥0.77；细笔画文字的
+    边缘反而比照片更高，所以边缘密度只当佐证，单独高不否决。
+    """
+    pixels = np.asarray(rgba, dtype=np.uint8)
+    if pixels.ndim != 3 or pixels.shape[2] < 4:
+        return 0.0, {"reason": "not_rgba"}
+    opaque = pixels[..., 3] > OCR_INK_ALPHA
+    ink = int(opaque.sum())
+    if ink <= 0:
+        return 0.0, {"ink": 0}
+    rgb_u8 = pixels[..., :3][opaque]
+    rgb = rgb_u8.astype(np.float32) / 255.0
+    high = rgb.max(axis=-1)
+    low = rgb.min(axis=-1)
+    sat = np.where(high > 1e-6, (high - low) / np.maximum(high, 1e-6), 0.0)
+    sat_fraction = float((sat > 0.12).mean())
+    sat_entropy = _histogram_entropy(sat, 20)
+    value_entropy = _histogram_entropy(high, 20)
+    quantized = rgb_u8 >> 3
+    codes = ((quantized[:, 0].astype(np.int32) << 10)
+             | (quantized[:, 1].astype(np.int32) << 5)
+             | quantized[:, 2].astype(np.int32))
+    _, counts = np.unique(codes, return_counts=True)
+    weights = counts / float(ink)
+    color_entropy = float(-(weights * np.log2(weights)).sum())
+    colors = int(counts.size)
+    edge_mean, edge_fraction = _edge_stats(pixels[..., :3].astype(np.float32).mean(axis=-1), opaque)
+    colorful = (_ratio(sat_fraction, PHOTO_SAT_FRACTION_MIN)
+                * _ratio(sat_entropy, PHOTO_SAT_ENTROPY_MIN)
+                * _ratio(color_entropy, PHOTO_COLOR_ENTROPY_MIN))
+    painted = (_ratio(colors, PHOTO_COLOR_COUNT_MIN)
+               * _ratio(color_entropy, PHOTO_COLOR_ENTROPY_MIN)
+               * _ratio(value_entropy, PHOTO_VAL_ENTROPY_MIN)
+               * _ratio(edge_mean, PHOTO_EDGE_MIN))
+    detail = {
+        "satFraction": round(sat_fraction, 3),
+        "satEntropy": round(sat_entropy, 3),
+        "valueEntropy": round(value_entropy, 3),
+        "colorEntropy": round(color_entropy, 2),
+        "colors": colors,
+        "edgeMean": round(edge_mean, 1),
+        "edgeFraction": round(edge_fraction, 3),
+    }
+    return round(max(colorful, painted), 3), detail
+
+
 def rebuild_text_layer(layer: Layer, source_rgb: np.ndarray, origin: Tuple[int, int],
                         width: int, height: int) -> bool:
     """用源图像素重建文字层；返回是否重建（False = bbox 无效）。
@@ -1387,6 +1586,24 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
             continue
         content = clean_ocr_text(item.get("text"))
         if not content or texts >= MAX_TEXTS:
+            continue
+        boxes = _ocr_boxes(item, layer)
+        coverage = text_coverage(layer, boxes)
+        if boxes and coverage <= 0.0:
+            # 框一个墨水都没盖住 = 模型框错位（实测有此情况），不能拿它否决真文字层
+            logger.info("层 %s 的文字框没盖住任何墨水（%d 个框），跳过覆盖率门槛、交给照片兜底",
+                        layer.id or layer.name or "?", len(boxes))
+        elif coverage < TEXT_MIN_COVERAGE:
+            # 人物/物件上印了几个字也会被认出来：文字框盖不住这一层的墨水就不是文字层
+            logger.info("层 %s 保持图片层：文字覆盖 %.0f%% < %.0f%%（%d 个框，%d 个字）",
+                        layer.id or layer.name or "?", coverage * 100.0, TEXT_MIN_COVERAGE * 100.0,
+                        len(boxes), len(content))
+            continue
+        score, detail = photo_likeness(np.asarray(layer.image.convert("RGBA")))
+        if score >= PHOTO_LIKENESS_MAX:
+            # graphic 标志靠不住：整层颜色/纹理都像照片就不当文字（模型也可能误标）
+            logger.info("层 %s 保持图片层：像照片 %.2f ≥ %.2f（%s）",
+                        layer.id or layer.name or "?", score, PHOTO_LIKENESS_MAX, detail)
             continue
         layer.kind = "text"
         layer.role = semantics.ROLE_TEXT

@@ -468,7 +468,8 @@ def test_ocr_marks_text_layer_with_color_and_size(own_key):
 
     own_key.make_layers = layers
     own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48,
-                          "fontWeight": 700, "align": "center"}]
+                          "fontWeight": 700, "align": "center",
+                          "boxes": [[0.0, 0.0, 1.0, 1.0]]}]
     result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
     text_layers = [layer for layer in result.layers if layer.kind == "text"]
     assert len(text_layers) == 1, [layer.name for layer in result.layers]
@@ -497,7 +498,8 @@ def test_steps_retry_returns_full_group_so_merge_does_not_drop_layers(own_key):
 
     own_key.make_layers = layers
     # 密实主体不进识别候选，候选只剩字层 → index 1
-    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 40}]
+    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 40,
+                           "boxes": [[0.0, 0.0, 1.0, 1.0]]}]
     result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=False, steps=["subject"])
     roles = [layer.role for layer in result.layers]
     assert "background" in roles and "subject" in roles
@@ -822,7 +824,7 @@ def test_ocr_retries_single_image_when_batch_returns_empty(monkeypatch):
         calls.append(len(candidates))
         if len(candidates) > 1:
             raise pipeline_cloud.cloud.SplitCloudError(502, "vision_empty", "识别服务返回了空内容")
-        return {0: {"index": 1, "text": "标题 %d" % len(calls)}}
+        return {0: {"index": 1, "text": "标题 %d" % len(calls), "boxes": [[0.0, 0.0, 1.0, 1.0]]}}
 
     monkeypatch.setattr(pipeline_cloud, "ocr_layers", fake_ocr)
     monkeypatch.setattr(pipeline_cloud.time, "sleep", lambda *_: None)
@@ -904,7 +906,8 @@ def test_rebuild_text_layer_falls_back_to_full_bbox_when_mask_too_small():
 def test_apply_ocr_keeps_multiline_text(monkeypatch):
     monkeypatch.setattr(pipeline_cloud, "ocr_layers",
                         lambda candidates, **kwargs: {0: {"index": 1,
-                                                          "text": "山野入冬   羽绒刚好\n第二行 END"}})
+                                                          "text": "山野入冬   羽绒刚好\n第二行 END",
+                                                          "boxes": [[0.0, 0.0, 1.0, 1.0]]}})
     from server.split_engine.layer_types import Layer
 
     layer = Layer(name="", kind="image", role="prop", bbox=(0, 0, 100, 40),
@@ -979,7 +982,8 @@ def test_sparse_huge_text_layer_still_goes_to_ocr(own_key):
         return [Image.new("RGB", size, (40, 50, 60)), _text_strokes(size, box, TEXT_INK)]
 
     own_key.make_layers = layers
-    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48, "fontWeight": 700}]
+    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48, "fontWeight": 700,
+                           "boxes": [[0.0, 0.0, 1.0, 1.0]]}]
     result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
     text_layers = [layer for layer in result.layers if layer.kind == "text"]
     assert len(text_layers) == 1, [layer.name for layer in result.layers]
@@ -1192,7 +1196,7 @@ def _split_with_overlap(upstream, monkeypatch=None, erase=None):
         monkeypatch.setenv("SPLIT_TEXT_ERASE", erase)
     upstream.make_layers = _overlapping_layers()
     # 密实主体不进识别候选，候选只剩字层 → index 1
-    upstream.ocr_items = [{"index": 1, "text": "山野入冬"}]
+    upstream.ocr_items = [{"index": 1, "text": "山野入冬", "boxes": [[0.0, 0.0, 1.0, 1.0]]}]
     return pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
 
 
@@ -1237,7 +1241,7 @@ def test_text_overlap_count_and_warning(own_key):
 
 def test_split_response_carries_text_overlap_and_resume_keeps_it(own_key, api_client):
     own_key.make_layers = _overlapping_layers()
-    own_key.ocr_items = [{"index": 1, "text": "山野入冬"}]
+    own_key.ocr_items = [{"index": 1, "text": "山野入冬", "boxes": [[0.0, 0.0, 1.0, 1.0]]}]
     response = api_client.post("/api/canvas/split",
                                json={"image": _data_url(), "mode": "auto"})
     assert response.status_code == 200, response.text
@@ -1543,7 +1547,8 @@ def test_text_layer_keeps_upstream_pixels_and_bbox(own_key):
                 _text_strokes(size, TEXT_BOX, TEXT_INK)]
 
     own_key.make_layers = layers
-    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48, "fontWeight": 700}]
+    own_key.ocr_items = [{"index": 1, "text": "限时 5 折", "fontSize": 48, "fontWeight": 700,
+                           "boxes": [[0.0, 0.0, 1.0, 1.0]]}]
     result = pipeline_cloud.run(_loaded(), allow_cloud=True, want_text=True)
     layer = next(item for item in result.layers if item.kind == "text")
     assert layer.bbox == (60, 40, 521, 71), ("bbox 保持上游尺寸，不按墨色收紧", layer.bbox)
