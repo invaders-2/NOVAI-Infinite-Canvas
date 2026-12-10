@@ -2,8 +2,8 @@
  * 拆分图层走云端（APIMart gemini-nano-banana-3，原生 layer_decomposition）。
  *
  * 三件事收在这一个模块里，别处只读结果：
- *   · 报价 GET /api/canvas/split/quote —— 编辑器弹窗、节点工具条、组工具条、占位节点运行态都按它显示
- *     「拆分 · 约 N 积分」；自带 Key 模式只显示「拆分」；查不到（404 / 引擎还没上线）按「积分未知」放行。
+ *   · 报价 GET /api/canvas/split/quote —— 节点工具条只用它判可用性（余额不足置灰、悬停说原因），
+ *     按钮固定写「拆分」不显示价格；查不到（404 / 引擎还没上线）按「积分未知」放行。
  *   · 开拆 POST /api/canvas/split —— 顺带记下后端给的 jobId，停止时能 POST /api/canvas/split/cancel 取消上游；
  *     拿不到 jobId 就只 abort fetch。
  *   · 组 / 单层的云端动作：重新拆分、部分失败重试、重新抠图、重新拆这一层（都用原图的素材路径，不缩图）。
@@ -158,25 +158,16 @@ export function splitReason(quote?: SplitQuote | null): string {
   return String(quote?.reason || "").trim() || SPLIT_NEED_CREDITS;
 }
 
-/** 「拆分 · 约 N 积分」；自带 Key 模式 / 积分未知 / 不可用都只显示「拆分」 */
+/** 按钮标签固定「拆分」：报价只决定可用性，不把价格拼进 UI（保留 quote 参数兼容现有调用） */
 export function splitPriceLabel(quote?: SplitQuote | null, base = "拆分"): string {
-  const credits = Math.round(Number(quote?.credits));
-  if (!splitAvailable(quote) || quote?.mode === "own_key" || !Number.isFinite(credits) || credits <= 0) return base;
-  return `${base} · 约 ${credits} 积分`;
+  void quote;
+  return base;
 }
 
-/** 悬停里的价格说明：积分模式 / 自带 Key / 积分未知 / 不可用原因 */
-export function splitPriceDetail(quote?: SplitQuote | null): string {
-  if (!splitAvailable(quote)) return splitReason(quote);
-  if (quote?.mode === "own_key") return "自带 Key 模式，不扣积分";
-  const credits = Math.round(Number(quote?.credits));
-  if (Number.isFinite(credits) && credits > 0) return `积分模式，约 ${credits} 积分`;
-  return "积分未知，拆分照常可用";
-}
-
-/** 占位节点运行态 / 工具条要的整句提示 */
+/** 占位节点运行态 / 工具条要的整句提示：可用只说「积分模式」/action，不报金额 */
 export function splitTitle(quote?: SplitQuote | null, action = "拆分图层"): string {
-  return `${action}：${splitPriceDetail(quote)}`;
+  if (!splitAvailable(quote)) return action + "：" + (splitReason(quote) || action);
+  return quote?.mode === "credits" ? `${action}：积分模式` : action;
 }
 
 /* ---------- 开拆 / 停止 ---------- */

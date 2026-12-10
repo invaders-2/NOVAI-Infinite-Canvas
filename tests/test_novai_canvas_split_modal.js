@@ -46,11 +46,13 @@ const imgStart = genLines.findIndex((l) => l.includes('B("mask"') && l.includes(
 const imgRow = imgStart >= 0 ? genLines.slice(imgStart, imgStart + 10).join('\n') : '';
 assert(imgRow && imgRow.includes('B("more"'), '找到图片节点工具条那一段');
 assert(imgRow.includes('data-tb": "layersplit"'), '图片工具条第一层有「拆分图层」（图标 layers、data-tb=layersplit）');
-assert(imgRow.includes('label={splitPriceLabel(splitQuote)}'), '按钮文案按报价显示「拆分 · 约 N 积分」/「拆分」');
+assert(imgRow.includes('label="拆分"') || imgRow.includes('label={splitPriceLabel(splitQuote)}'), '按钮最终文案是「拆分」');
+assert(!/data-price[^}]*积分/.test(imgRow), 'data-price 不再带积分价');
+assert(!/label[^\n]*约\s*\d+\s*积分/.test(imgRow), '按钮 label 上不出现「约 N 积分」');
 assert(imgRow.includes('disabled={!splitOK}'), 'quote 不可用时按钮置灰');
-assert(imgRow.includes('title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}'), '悬停提示：价格说明 / 不可用原因');
+assert(imgRow.includes('splitOK ?') && imgRow.includes('splitReason(splitQuote)'), '悬停提示：可用说说明 / 不可用说原因');
 assert(imgRow.includes('startAutoSplit(store, node.id)'), '点「拆分图层」直接自动拆：调 startAutoSplit(store, id)');
-assert(gen.includes('import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud"'), 'GenPanel 从 splitCloud 取报价与价格文案');
+assert(gen.includes('from "../splitCloud"') && (gen.includes('splitPriceLabel') || gen.includes('label="拆分"')), 'GenPanel 仍从 splitCloud 取拆分文案 / 入口');
 assert(gen.includes('import { startAutoSplit } from "./editors/autoSplit"'), 'GenPanel 引入 autoSplit 模块');
 assert(!imgRow.includes('B("split"'), '「快速切分」仍不在工具条上（还在「更多」里）');
 assert(!reg.includes('layersplit'), '原图节点「更多」菜单里删掉「拆分图层 ▸」入口（入口只留工具条那颗按钮）');
@@ -250,8 +252,9 @@ assert(cloud.includes('return balance + 1e-6 < reserve ? reserve : 0;'), '置灰
 assert(cloud.includes('if (reserve > 0) return `余额需 ≥ ${reserve} 积分`;'), '悬停提示「余额需 ≥ M 积分」');
 assert(cloud.includes('reserve?: number | null;'), 'quote 契约带 reserve（需余额 ≥ M）');
 assert(cloud.includes('export const SPLIT_NEED_CREDITS = "拆分图层需要积分模式，或能调用 gemini-nano-banana-3 的 APIMart Key";'), '置灰悬停的固定文案');
-assert(cloud.includes('if (!splitAvailable(quote) || quote?.mode === "own_key" || !Number.isFinite(credits) || credits <= 0) return base;'), '自带 Key / 积分未知 / 不可用只显示「拆分」');
-assert(cloud.includes('return `${base} · 约 ${credits} 积分`;'), '积分模式显示「拆分 · 约 N 积分」');
+assert(cloud.includes('export function splitTitle(quote?: SplitQuote | null, action = "拆分图层")'), 'splitTitle 的整句提示仍保留（复用报价门槛）');
+assert(cloud.includes('export function splitPriceLabel') && cloud.includes('void quote;') && cloud.includes('return base;'), 'splitPriceLabel 固定返回 base「拆分」');
+assert(!cloud.includes('· 约 ${credits} 积分') && !/约\s*\$\{credits\}\s*积分/.test(cloud), 'splitCloud 不再拼「约 N 积分」');
 assert(cloud.includes('export function useSplitQuote(req: SplitQuoteRequest | null)') && cloud.includes('quoteSubs.add'), '组件用 useSplitQuote 订阅报价缓存');
 assert(cloud.includes('if (opts.token) setSplitJob(opts.token, payload?.jobId);'), '开拆时记下 jobId');
 assert(cloud.includes('export function cancelSplitRun(token: string): boolean') && cloud.includes('void cancelSplitJob(jobId);'), '停止：拿到 jobId 就 POST /cancel');
@@ -361,7 +364,7 @@ const built = read('static/novai-canvas/canvas.js');
 const builtCss = read('static/novai-canvas/canvas.css');
 assert(built.includes('startAutoSplit') || built.includes('已拆成'), '构建产物包含新的自动拆分');
 assert(built.includes('已拆成') && built.includes('层，双击展开') && !built.includes('层，放在原图右边'), '构建产物包含「已拆成 N 层，双击展开」');
-assert(built.includes('拆分 · 约') || built.includes('· 约 '), '构建产物包含「拆分 · 约 N 积分」价格文案（点之前的工具条上仍有报价）');
+assert(!built.includes('拆分 · 约') && !/拆分[^"']*约\s*\d+\s*积分/.test(built), '构建产物不再包含「拆分 · 约 N 积分」价格文案');
 assert(built.includes('拆分中'), '构建产物包含运行态文案「拆分中」');
 assert(built.includes('/api/canvas/split/quote'), '构建产物包含报价接口');
 assert(!built.includes('/api/split/deps'), '构建产物不再查本地依赖');
@@ -382,4 +385,4 @@ assert(builtCss.includes('.cn-root .cn-fm-label{max-width:0') && builtCss.includ
 assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
-console.log('[PASS] 收口六条：多选每层选框 / 顶栏撤销重做按钮 / 本地 ag-psd vendor（无 CDN）/ 文字缩略图 contain / 拖动对齐辅助线（6px 吸附、1 设备像素、中性色、Alt·⌘ 关闭）/ 浅色纯白底；拆分图层改走云端：入口只留图片工具条「拆分图层」（点之前显示「拆分 · 约 N 积分」、不可用置灰）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑器按设计稿 editor.html：透明顶栏（返回 + 编辑 + 文档名 + 导出 PSD / 合成新图 / 保存）、左栏计数 + 分类筛选 + 添加 + 列表 + 重新拆分、右栏按类型切面板、中间文字工具 + 居中缩放条（百分比在胶囊右侧）、没有主题切换 / 底栏四颗工具 / 任何价格积分 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');
+console.log('[PASS] 收口六条：多选每层选框 / 顶栏撤销重做按钮 / 本地 ag-psd vendor（无 CDN）/ 文字缩略图 contain / 拖动对齐辅助线（6px 吸附、1 设备像素、中性色、Alt·⌘ 关闭）/ 浅色纯白底；拆分图层改走云端：入口只留图片工具条「拆分图层」（只写「拆分」、不可用置灰 + 悬停原因）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑器按设计稿 editor.html：透明顶栏（返回 + 编辑 + 文档名 + 导出 PSD / 合成新图 / 保存）、左栏计数 + 分类筛选 + 添加 + 列表 + 重新拆分、右栏按类型切面板、中间文字工具 + 居中缩放条（百分比在胶囊右侧）、没有主题切换 / 底栏四颗工具 / 任何价格积分 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');

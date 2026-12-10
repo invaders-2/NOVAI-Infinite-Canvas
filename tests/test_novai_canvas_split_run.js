@@ -102,7 +102,8 @@ const compositeFn = lg.slice(lg.indexOf('export async function compositeLayerCan
 assert(compositeFn.includes('if (!lm.textEdited && lm.png)'), '合成仍按 textEdited 决定用字形 PNG 还是现画（未改）');
 
 /* ---------- R-7 构建产物 ---------- */
-assert(built.includes('· 约 ') && built.includes(' 积分'), '构建产物保留点之前的报价文案「拆分 · 约 N 积分」');
+assert(!built.includes('拆分 · 约') && !/拆分[^"']*约\s*\d+\s*积分/.test(built), '构建产物不再带「拆分 · 约 N 积分」价格文案');
+assert(built.includes('layersplit'), '构建产物仍保留拆分入口（layersplit）');
 assert(built.includes('拆分中') && !built.includes('label:"拆分 · 约'), '构建产物里运行态文案只有「拆分中」（不带价格）');
 assert(built.includes('停止这次拆分') && built.includes('/api/canvas/split/cancel'), '构建产物包含停止（含取消云端任务）');
 assert(!built.includes('as-row') && !builtCss.includes('.as-row{'), '构建产物没有 .as-row');
