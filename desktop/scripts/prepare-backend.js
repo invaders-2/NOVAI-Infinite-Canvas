@@ -33,6 +33,10 @@ const repoRoot = path.resolve(desktopDir, '..');
 const outDir = path.join(desktopDir, 'resources', 'backend');
 const buildInfoFile = path.join(outDir, 'BACKEND_BUILD.json');
 const MODES = ['pyinstaller', 'pyarmor', 'plain'];
+const PSD_VENDOR_REL = 'static/vendor/js/ag-psd.js';
+const PSD_PAGE_REL = 'static/tools/split-layers/index.html';
+const PSD_CHUNKS_REL = 'static/novai-canvas/chunks';
+const PSD_VENDOR_MIN_BYTES = 300 * 1024;
 
 function truthy(value, defaultValue) {
     const raw = String(value === undefined || value === null ? '' : value).trim().toLowerCase();
@@ -171,6 +175,112 @@ function assertVersionMatchesRoot() {
     return installed;
 }
 
+
+// 导出 PSD 依赖 ag-psd：编辑器用 vendor 的 UMD，画布层组用 Vite 动态 chunk。
+// 任何一份没进 outDir，安装包就会「导出 PSD 不可用」，所以构建期直接拦死。
+function verifyPsdExportComponents(dir) {
+    const errors = [];
+    const vendor = path.join(dir, PSD_VENDOR_REL);
+    let vendorSize = 0;
+    try {
+        vendorSize = fs.statSync(vendor).size;
+    } catch (_) {}
+    if (!fs.existsSync(vendor)) {
+        errors.push({
+            problem: PSD_VENDOR_REL + ' 不存在（编辑器导出 PSD 的本地组件丢了）',
+            fix: '重新下载 ag-psd@34.1.0 的 dist/bundle.js 到 static/vendor/js/ag-psd.js，并确认 static/ 会进安装包'
+        });
+    } else if (vendorSize <= PSD_VENDOR_MIN_BYTES) {
+        errors.push({
+            problem: PSD_VENDOR_REL + ' 只有 ' + vendorSize + ' 字节（应大于 300KB，文件可能被截断）',
+            fix: '重新下载完整的 ag-psd@34.1.0 dist/bundle.js 覆盖该文件'
+        });
+    }
+
+    const page = path.join(dir, PSD_PAGE_REL);
+    let pageHtml = '';
+    try {
+        pageHtml = fs.readFileSync(page, 'utf8');
+    } catch (_) {}
+    if (!pageHtml) {
+        errors.push({
+            problem: PSD_PAGE_REL + ' 不存在或读不到（编辑器工具页没进安装包）',
+            fix: '检查 desktop/scripts/prepare-backend.js 的 static 资源收集，以及 static/tools/split-layers/index.html 是否还在'
+        });
+    } else {
+        if (pageHtml.indexOf('/' + PSD_VENDOR_REL) < 0) {
+            errors.push({
+                problem: PSD_PAGE_REL + ' 没有引用本地 /' + PSD_VENDOR_REL,
+                fix: '把编辑器里的 AG_PSD_URL 改回 /static/vendor/js/ag-psd.js（不能依赖 CDN）'
+            });
+        }
+        if (/cdn\.jsdelivr[^\s"'<>]*ag-psd|ag-psd[^\s"'<>]*cdn\.jsdelivr/i.test(pageHtml)) {
+            errors.push({
+                problem: PSD_PAGE_REL + ' 仍在引用 cdn.jsdelivr 的 ag-psd（安装包离线/内网会加载失败）',
+                fix: '删掉 CDN 外链，改为 /static/vendor/js/ag-psd.js'
+            });
+        }
+    }
+
+    let chunkFile = '';
+    const chunksDir = path.join(dir, PSD_CHUNKS_REL);
+    const walk = (current) => {
+        let entries = [];
+        try {
+            entries = fs.readdirSync(current, { withFileTypes: true });
+        } catch (_) {
+            return;
+        }
+        for (const entry of entries) {
+            if (chunkFile) return;
+            const full = path.join(current, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else if (entry.isFile() && entry.name.endsWith('.js')) {
+                let text = '';
+                try {
+                    text = fs.readFileSync(full, 'utf8');
+                } catch (_) {}
+                if (text.indexOf('writePsd') >= 0) {
+                    chunkFile = path.relative(dir, full).split(path.sep).join('/');
+                    return;
+                }
+            }
+        }
+    };
+    walk(chunksDir);
+    if (!fs.existsSync(chunksDir)) {
+        errors.push({
+            problem: PSD_CHUNKS_REL + '/ 不存在（画布层组导出 PSD 的构建产物没进安装包）',
+            fix: 'cd novai-canvas-ui && npm run build，并确认 static/novai-canvas/chunks 会被收集'
+        });
+    } else if (!chunkFile) {
+        errors.push({
+            problem: PSD_CHUNKS_REL + '/ 下没有任何含 writePsd 的 .js（画布导出 PSD 的动态 chunk 丢了）',
+            fix: 'cd novai-canvas-ui && npm run build，确认仍 import(\'ag-psd\') 并产出 writePsd chunk'
+        });
+    }
+
+    return { ok: errors.length === 0, errors: errors, vendorSize: vendorSize, chunkFile: chunkFile };
+}
+
+function reportPsdErrors(errors) {
+    console.error('[prepare-backend] 导出 PSD 组件自检失败，拒绝打包：');
+    errors.forEach((item) => {
+        console.error('  - ' + item.problem);
+        console.error('    修复：' + item.fix);
+    });
+}
+
+function assertPsdExportComponents(dir) {
+    const result = verifyPsdExportComponents(dir);
+    if (!result.ok) {
+        reportPsdErrors(result.errors);
+        process.exit(1);
+    }
+    console.log('[prepare-backend] 导出 PSD 组件自检通过：' + PSD_VENDOR_REL + '（'
+        + result.vendorSize + ' 字节），chunk=' + result.chunkFile);
+}
+
 function preparePydepsWheels(python, pythonVersion) {
     if (!truthy(process.env.NOVAI_PYDEPS_WHEELS, true)) {
         console.warn('[prepare-backend] ⚠️ NOVAI_PYDEPS_WHEELS=0：安装包不带 pydeps_manifest.json，用户无法按需下载拆分组件');
@@ -214,6 +324,26 @@ function prepareFfmpegManifest(python) {
     runStep('生成 ffmpeg 组件清单', python, ffmpegArgs);
 }
 
+// 单独跑 PSD 组件校验（不启动 electron / PyInstaller）：
+//   node desktop/scripts/prepare-backend.js --verify-only <outDir>
+const verifyOnlyIndex = process.argv.indexOf('--verify-only');
+if (verifyOnlyIndex >= 0) {
+    const target = process.argv[verifyOnlyIndex + 1];
+    if (!target || target.charAt(0) === '-') {
+        console.error('用法：node desktop/scripts/prepare-backend.js --verify-only <outDir>');
+        process.exit(1);
+    }
+    const targetDir = path.resolve(target);
+    const result = verifyPsdExportComponents(targetDir);
+    if (!result.ok) {
+        reportPsdErrors(result.errors);
+        process.exit(1);
+    }
+    console.log('[prepare-backend] --verify-only 通过：' + targetDir + '（' + PSD_VENDOR_REL + ' '
+        + result.vendorSize + ' 字节，chunk=' + result.chunkFile + '）');
+    process.exit(0);
+}
+
 const mode = resolveBackendMode();
 const python = pythonBinary();
 
@@ -235,6 +365,7 @@ if (mode === 'pyinstaller') {
     prepareFfmpegManifest(python);
     // 组件清单是后写进去的，再跑一次自检（防止被组件脚本塞进 .py）。
     assertNoPlaintextPython(outDir);
+    assertPsdExportComponents(outDir);
     const counts = info.counts || {};
     console.log('[prepare-backend] 就绪：' + outDir + '（mode=binary，' + staging.binary
         + '，PyInstaller ' + String((info.binary || {}).pyinstaller || '?')
@@ -300,6 +431,7 @@ if (bundlePython) {
 
 preparePydepsWheels(python, bundleInfo ? String(bundleInfo.pythonVersion || '').split('.').slice(0, 2).join('.') : '');
 prepareFfmpegManifest(python);
+assertPsdExportComponents(outDir);
 
 console.log('[prepare-backend] 就绪：' + outDir + '（mode=' + info.mode
     + (encrypt ? '，PyArmor ' + ((info.pyarmor || {}).version || '?') + '，Python ' + ((info.python || {}).required || '?') : '')
