@@ -28,6 +28,13 @@ const css = read(ui + '/editors/editors.css');
 const canvasCss = read(ui + '/canvas-next.css');
 const editors = read(ui + '/Editors.tsx');
 const tool = read('static/tools/split-layers/index.html');
+/** 编辑器外壳（设计稿 editor.html 那一段）与编辑器 JS 模块：只在这两段里断言「编辑器内」的规则 */
+const shellStart = tool.indexOf('<!-- ================= 编辑器');
+const shellEnd = tool.indexOf('<div id="overlay-root">');
+const shell = shellStart >= 0 && shellEnd > shellStart ? tool.slice(shellStart, shellEnd) : '';
+const edStart = tool.indexOf('   22. 编辑器（#refine）');
+const edEnd = tool.lastIndexOf('function init(){');
+const ed = edStart >= 0 && edEnd > edStart ? tool.slice(edStart, edEnd) : '';
 const cloud = read('novai-canvas-ui/src/canvas/canvas-next/splitCloud.ts');
 
 /* ---------- C-1 入口：图片工具条第一层「拆分图层」自动拆 + 「更多 → 拆分图层 ▸」只剩自定义 ---------- */
@@ -273,11 +280,42 @@ assert(tool.includes('body:JSON.stringify({jobId:jobId})'), '拿到 jobId 时再
 
 /* ---------- 文字层右栏：识别原文 / 颜色 / 仅图片 ---------- */
 assert(tool.includes('out.ocrText=out.text;') && tool.includes('out.ocrColor=hexOf(st.color)||null;'), '文字层单独记 OCR 原文与颜色');
-assert(tool.includes('id="rf-ocr-text"') && tool.includes('id="rf-ocr-hex"'), '右栏显示识别原文与颜色');
+assert(ed.includes("class=\"ed-ocr-line\"") && ed.includes('ocrText') && ed.includes('ocrColor'), '右栏显示识别原文与颜色（文字层）');
 assert(tool.includes('function guessTextColor(l)'), '后端没给颜色时从字形 PNG 取平均色当初始值');
-assert(tool.includes("var hasText=l.type==='text' && String(l.text==null?'':l.text).trim()!=='';"), '识别不出文字就没有文字属性');
-assert(tool.includes("if(textSec) textSec.hidden=!hasText;") && tool.includes("if(only) only.hidden=hasText;"), '无文字的层标「仅图片」并藏起文字块');
-assert(tool.includes('if(sz && document.activeElement!==sz) sz.value=String(Math.round(l.style.fontSize||48));') && tool.includes("if(lab) lab.textContent=String(l.style.color||'#FFFFFF').toUpperCase();"), '改字时用识别出的字号 / 颜色当初始值');
+assert(ed.includes("sel[0].type === 'text' ? edTextPanel(sel[0]) : edImagePanel(sel[0])"), '文字层才出文字属性（图片层走图片面板）');
+assert(ed.includes("var size = Math.round(st.fontSize || 48);"), '字号初始值取这一层的 fontSize');
+
+/* ---------- C-5 编辑器按设计稿 editor.html：顶栏 / 左栏 / 中间 / 右栏 / 无价格 ---------- */
+assert(shell.length > 1000, '找得到编辑器外壳（#refine）');
+assert(shell.includes('class="ed-topbar"') && shell.includes('<h1 class="ed-title">编辑</h1>') && shell.includes('id="rf-doc"'), '顶栏：返回 + 标题「编辑」+ 文档名');
+assert(se.includes('docName: prepared.docName') && se.includes('const docName = src ? genOf(src).title'), '宿主把文档名（源图标题）通过 init 交给编辑器');
+assert(shell.includes('id="rf-psd"') && shell.includes('id="rf-composite"') && shell.includes('id="rf-save"'), '顶栏右侧：导出 PSD / 合成新图 / 保存到画布');
+assert(!/data-theme|theme-toggle|主题切换/.test(shell), '顶栏没有主题切换入口（跟随宿主 theme）');
+assert(shell.includes('data-filter="all"') && shell.includes('data-filter="text"') && shell.includes('data-filter="subject"') && shell.includes('data-filter="bg"') && shell.includes('id="rf-count"') && shell.includes('id="rf-vis"'), '左栏：图层计数 + 全部 / 文字 / 主体 / 背景筛选');
+assert(shell.includes('id="rf-add-image"') && shell.includes('id="rf-add-text"') && shell.includes('id="rf-resplit"'), '左栏：添加图片 / 添加文字 / 重新拆分（在底部）');
+assert(shell.includes('class="ed-layer-list" id="rf-layers"'), '左栏图层列表');
+assert(shell.includes('id="rf-tools"') && shell.includes('id="rf-inspector"'), '中间顶部文字工具 + 右侧属性面板');
+assert(shell.includes('id="rf-zoom-out"') && shell.includes('id="rf-zoom"') && shell.includes('id="rf-zoom-in"') && shell.includes('id="rf-zoomval"'), '底栏只有居中的 − 适应 +，百分比在胶囊右侧');
+assert(!shell.includes('data-rf-tool') && !shell.includes('局部重绘</span>') && !shell.includes('扩图</span>') && !shell.includes('裁剪</span>') && !shell.includes('抠图</span>'), '底栏没有局部重绘 / 扩图 / 裁剪 / 抠图四颗');
+assert(!shell.includes('积分') && !shell.includes('rf-price') && !shell.includes('data-price'), '编辑器外壳里没有任何价格 / 积分');
+assert(!shell.includes('data-testid="sl-text-toolbar"') && !shell.includes('id="text-bar"') && !shell.includes('id="result-bar"'), '旧的结果条 / 文字工具条不再出现在编辑器里');
+assert(ed.length > 4000, '找得到编辑器 JS 模块');
+assert(!ed.includes('积分') && !/quotePrice|paintPrice|rf-price/.test(ed), '编辑器代码里不显示任何报价 / 积分');
+assert(ed.includes("edRange('字号'") && ed.includes("edRange('不透明度'") && ed.includes("edRange('缩放'") && ed.includes("edRange('旋转'") && ed.includes("edRange('亮度'"), '右栏：字号 / 不透明度 / 缩放 / 旋转 / 调色读数');
+assert(ed.includes('function edDocPanel(') && ed.includes('function edMultiPanel(') && ed.includes('function edTextPanel(') && ed.includes('function edImagePanel('), '右栏按选中类型切面板（无选中 / 多选 / 文字 / 图片）');
+assert(ed.includes("edAct('修改（无损编辑）', 'wand2', 'modify')"), '图片层的「修改（无损编辑）」挪进右栏单层动作');
+assert(!/edAct\('局部重绘'|edAct\('扩图'|edAct\('裁剪'/.test(ed), '右栏单层动作没有局部重绘 / 扩图 / 裁剪');
+assert(!ed.includes("'inpaint'") && !ed.includes("'outpaint'") && !ed.includes("'crop'") && !ed.includes('inpaint: [') && !ed.includes('outpaint: ['), '这三样的 JS 分支也清干净');
+assert(ed.includes("if(!l.textEdited && l.png) return '<img") && ed.includes("l.textEdited = true;"), '文字层缩略图：没改过字用字形 PNG、改过字才现画');
+assert(!ed.includes('edPaintTextThumb') && !ed.includes('data-ed-texthumb'), '文字层缩略图只有一种画法（不叠原图裁切）');
+assert(se.includes('textEdited: true') || se.includes('textEdited === true'), '宿主把 textEdited 一起带进编辑器');
+assert(ed.includes("'recutout'") && ed.includes("'resplit-layer'") && ed.includes("'erase-text'") && ed.includes('edAct('), '重新抠图 / 重新拆这一层 / 擦字动作保留在右栏');
+assert(ed.includes('function edTool(') && ed.includes('编辑文字') && ed.includes('换字体') && shell.length && ed.includes('对齐'), '文字层顶部工具：编辑文字 / 换字体 / 对齐');
+assert(ed.includes('zoomResultBy(1.25)') && ed.includes('zoomResultBy(1 / 1.25)') && ed.includes('fitResultView()'), '− 适应 + 真的改缩放');
+assert(ed.includes('function edRowDown(') && ed.includes('function edRowUp(') && ed.includes('pushHistory();') && ed.includes('l.z = (total - i) * 10'), '图层列表拖拽排序沿用（拖动改层序 + 一次撤销）');
+assert(ed.includes("data-ed-range") && ed.includes("data-ed-color") && ed.includes("data-ed-align") && ed.includes("data-ed-batch"), '右栏控件按 design 的 range / 色板 / 对齐分段 / 批量显隐');
+assert(ed.includes('edSyncResplit') && ed.includes("edQuoteGate(state.quote, '重新拆分')") && !ed.includes('quotePrice'), '重新拆分只置灰、不显示价格');
+assert(ed.includes('function applyQuote(') && !ed.includes('paintPrice'), '报价只更新可用状态，不写价格文案');
 
 /* ---------- 构建产物 ---------- */
 const built = read('static/novai-canvas/canvas.js');
@@ -305,4 +343,4 @@ assert(builtCss.includes('.cn-root .cn-fm-label{max-width:0') && builtCss.includ
 assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
-console.log('[PASS] 拆分图层改走云端：入口只留图片工具条「拆分图层」（点之前显示「拆分 · 约 N 积分」、不可用置灰）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');
+console.log('[PASS] 拆分图层改走云端：入口只留图片工具条「拆分图层」（点之前显示「拆分 · 约 N 积分」、不可用置灰）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑器按设计稿 editor.html：透明顶栏（返回 + 编辑 + 文档名 + 导出 PSD / 合成新图 / 保存）、左栏计数 + 分类筛选 + 添加 + 列表 + 重新拆分、右栏按类型切面板、中间文字工具 + 居中缩放条（百分比在胶囊右侧）、没有主题切换 / 底栏四颗工具 / 任何价格积分 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');

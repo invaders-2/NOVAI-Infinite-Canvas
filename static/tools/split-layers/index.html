@@ -765,6 +765,206 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
 .text-frame .tf-rot::after{content:"";position:absolute;left:50%;top:13px;width:1.5px;height:13px;border-radius:1px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transform:translateX(-50%);opacity:.9}
 .text-frame .tf-h:active,.text-frame .tf-rot:active{cursor:grabbing}
 
+
+/* ============================================================
+   编辑器（#refine）：按设计稿 editor.html
+   黑白灰 / 浅色黑主按钮、深色白主按钮 / 磨砂底 + 柔和投影 + 留白 / 无 1px 描边
+   ============================================================ */
+#refine{
+  --ed-app:#0a0a0a; --ed-panel:rgba(26,26,26,.76); --ed-raise:#2a2a2a;
+  --ed-ink:#f5f5f5; --ed-ink2:#a1a1a1; --ed-ink3:#767676;
+  --ed-solid:#f5f5f5; --ed-solid-press:#fff; --ed-on-solid:#1a1a1a;
+  --ed-track:rgba(255,255,255,.14); --ed-row-hover:rgba(255,255,255,.06); --ed-row-sel:rgba(255,255,255,.11);
+  --ed-btn:rgba(255,255,255,.075); --ed-btn-hover:rgba(255,255,255,.13); --ed-field:rgba(255,255,255,.06);
+  --ed-focus:#c7c7c7; --ed-focus-soft:rgba(255,255,255,.14);
+  --ed-shadow-panel:0 1px 1px rgba(0,0,0,.35),0 16px 40px -18px rgba(0,0,0,.6);
+  --ed-shadow-art:0 2px 8px rgba(0,0,0,.5),0 34px 70px -26px rgba(0,0,0,.85);
+  --ed-shadow-pop:0 20px 50px -18px rgba(0,0,0,.8),0 2px 10px rgba(0,0,0,.4);
+  --ed-ease:cubic-bezier(.23,1,.32,1);
+  background:var(--ed-app); color:var(--ed-ink); color-scheme:dark;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+}
+html.theme-light #refine{
+  --ed-app:#e8e8e8; --ed-panel:rgba(255,255,255,.8); --ed-raise:#fff;
+  --ed-ink:#1d1d1d; --ed-ink2:#6e6e6e; --ed-ink3:#a0a0a0;
+  --ed-solid:#1d1d1d; --ed-solid-press:#000; --ed-on-solid:#fff;
+  --ed-track:rgba(0,0,0,.09); --ed-row-hover:rgba(0,0,0,.045); --ed-row-sel:rgba(0,0,0,.07);
+  --ed-btn:rgba(0,0,0,.045); --ed-btn-hover:rgba(0,0,0,.08); --ed-field:rgba(0,0,0,.04);
+  --ed-focus:#3a3a3a; --ed-focus-soft:rgba(0,0,0,.09);
+  --ed-shadow-panel:0 1px 1px rgba(0,0,0,.03),0 14px 34px -18px rgba(0,0,0,.26);
+  --ed-shadow-art:0 2px 5px rgba(0,0,0,.10),0 30px 60px -26px rgba(0,0,0,.5);
+  --ed-shadow-pop:0 18px 46px -18px rgba(0,0,0,.38),0 2px 8px rgba(0,0,0,.06);
+  color-scheme:light;
+}
+#refine .tnum{font-variant-numeric:tabular-nums}
+#refine .ed-app{height:100%;display:grid;grid-template-columns:minmax(220px,264px) minmax(0,1fr) minmax(232px,300px);grid-template-rows:56px minmax(0,1fr);column-gap:12px;row-gap:10px;padding:0 12px 12px}
+#refine .ed-topbar{grid-column:1/-1;margin:0 -12px;padding:0 18px;display:flex;align-items:center;gap:12px;background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;z-index:20}
+#refine .ed-tb-left{display:flex;align-items:center;gap:10px;min-width:0}
+#refine .ed-tb-right{margin-left:auto;display:flex;align-items:center;gap:8px}
+#refine .ed-title{font-size:15px;font-weight:600;letter-spacing:-.015em;margin:0 0 0 2px;color:var(--ed-ink)}
+#refine .ed-dot{width:3px;height:3px;border-radius:50%;background:var(--ed-ink3);flex:none}
+#refine .ed-doc{font-size:12px;color:var(--ed-ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
+#refine .ed-ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;color:var(--ed-ink2);cursor:pointer;transition:background-color .15s ease,color .15s ease,transform .14s var(--ed-ease)}
+#refine .ed-ic:hover{background:var(--ed-btn);color:var(--ed-ink)}
+#refine .ed-ic:active{transform:scale(.94)}
+#refine .ed-ic .ic{width:16px;height:16px}
+#refine .ed-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border-radius:9px;font-size:12.5px;font-weight:500;letter-spacing:.005em;color:var(--ed-ink);background:var(--ed-btn);cursor:pointer;transition:background-color .16s ease,transform .14s var(--ed-ease),box-shadow .2s ease,color .16s ease;user-select:none;white-space:nowrap}
+#refine .ed-btn:hover{background:var(--ed-btn-hover)}
+#refine .ed-btn:active{transform:scale(.972)}
+#refine .ed-btn:disabled{opacity:.42;cursor:not-allowed}
+#refine .ed-btn.primary{background:var(--ed-solid);color:var(--ed-on-solid);box-shadow:0 10px 22px -14px rgba(0,0,0,.55);min-width:108px}
+#refine .ed-btn.primary:hover{background:var(--ed-solid-press)}
+#refine .ed-btn.primary.is-saved{background:var(--ed-btn-hover);color:var(--ed-ink);box-shadow:none}
+#refine .ed-btn.primary .ic{width:15px;height:15px}
+#refine .ed-panel{min-height:0;background:var(--ed-panel);-webkit-backdrop-filter:blur(26px) saturate(1.5);backdrop-filter:blur(26px) saturate(1.5);border-radius:16px;box-shadow:var(--ed-shadow-panel);overflow:hidden;display:flex;flex-direction:column}
+#refine .ed-p-head{display:flex;align-items:baseline;gap:8px;padding:16px 16px 9px;flex:0 0 auto}
+#refine .ed-p-title{font-size:13px;font-weight:600;letter-spacing:.01em}
+#refine .ed-p-total{font-size:11.5px;color:var(--ed-ink3)}
+#refine .ed-p-vis{margin-left:auto;font-size:11px;color:var(--ed-ink3)}
+#refine .ed-filters{display:flex;gap:2px;padding:0 11px 10px;flex:0 0 auto}
+#refine .ed-chip{height:24px;padding:0 8px;border-radius:7px;font-size:11.5px;color:var(--ed-ink2);cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:background-color .15s ease,color .15s ease}
+#refine .ed-chip:hover{background:var(--ed-row-hover)}
+#refine .ed-chip b{font-weight:600;font-variant-numeric:tabular-nums;opacity:.55;font-size:10.5px}
+#refine .ed-chip[aria-pressed="true"]{background:var(--ed-row-sel);color:var(--ed-ink);font-weight:600}
+#refine .ed-chip[aria-pressed="true"] b{opacity:.8}
+#refine .ed-add-row{display:flex;gap:7px;padding:0 11px 9px;flex:0 0 auto}
+#refine .ed-add-row .ed-btn{flex:1;height:30px;background:var(--ed-field);font-size:12px;color:var(--ed-ink2)}
+#refine .ed-add-row .ed-btn:hover{background:var(--ed-btn);color:var(--ed-ink)}
+#refine .ed-add-row .ic{width:14px;height:14px}
+#refine .ed-layer-list{flex:1;min-height:0;overflow-y:auto;padding:0 8px 8px;display:flex;flex-direction:column;gap:1px;scrollbar-width:thin;scrollbar-color:var(--ed-track) transparent}
+#refine .ed-layer-list::-webkit-scrollbar,#refine .ed-inspector::-webkit-scrollbar{width:9px}
+#refine .ed-layer-list::-webkit-scrollbar-thumb,#refine .ed-inspector::-webkit-scrollbar-thumb{background:var(--ed-track);border-radius:6px;border:3px solid transparent;background-clip:content-box}
+#refine .ed-layer-list::-webkit-scrollbar-track,#refine .ed-inspector::-webkit-scrollbar-track{background:transparent}
+#refine .ed-row{display:flex;align-items:center;gap:9px;height:46px;padding:0 6px 0 3px;border-radius:10px;cursor:pointer;position:relative;transition:background-color .14s ease}
+#refine .ed-row:hover{background:var(--ed-row-hover)}
+#refine .ed-row[aria-selected="true"]{background:var(--ed-row-sel)}
+#refine .ed-row[aria-selected="true"] .ed-name{font-weight:600}
+#refine .ed-row[aria-selected="true"] .ed-type{color:var(--ed-ink2)}
+#refine .ed-row.dragging{opacity:.45}
+#refine .ed-grip{width:9px;height:18px;display:grid;place-items:center;color:var(--ed-ink3);opacity:0;cursor:grab;transition:opacity .15s ease;flex:none}
+#refine .ed-grip .ic{width:13px;height:13px}
+#refine .ed-row:hover .ed-grip{opacity:.8}
+#refine .ed-thumb{width:34px;height:34px;border-radius:8px;flex:none;overflow:hidden;display:grid;place-items:center;background:#262626;box-shadow:0 2px 6px -2px rgba(0,0,0,.35);transition:box-shadow .16s ease,filter .16s ease,opacity .16s ease}
+html.theme-light #refine .ed-thumb{background:#e9e9ee}
+#refine .ed-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+#refine .ed-thumb .ed-tt{font-size:14px;font-weight:600;color:var(--ed-ink2)}
+#refine .ed-row[aria-selected="true"] .ed-thumb{filter:brightness(1.08);box-shadow:0 3px 10px -3px rgba(0,0,0,.45)}
+#refine .ed-row.is-hidden .ed-thumb{opacity:.4}
+#refine .ed-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+#refine .ed-name{font-size:12.5px;font-weight:500;letter-spacing:.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ed-ink)}
+#refine .ed-type{font-size:10.5px;color:var(--ed-ink3);letter-spacing:.02em}
+#refine .ed-row.is-hidden .ed-name{color:var(--ed-ink3)}
+#refine .ed-eye{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--ed-ink3);cursor:pointer;opacity:.65;flex:none;transition:background-color .14s ease,color .14s ease,opacity .14s ease,transform .14s var(--ed-ease)}
+#refine .ed-row:hover .ed-eye{opacity:1}
+#refine .ed-eye:hover{background:var(--ed-btn);color:var(--ed-ink)}
+#refine .ed-eye:active{transform:scale(.9)}
+#refine .ed-eye .ic{width:15px;height:15px}
+#refine .ed-row.is-hidden .ed-eye{opacity:1;color:var(--ed-ink2)}
+#refine .ed-p-foot{padding:8px 11px 12px;flex:0 0 auto}
+#refine .ed-row-action{width:100%;height:34px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:9px;background:var(--ed-field);color:var(--ed-ink);font-size:12px;cursor:pointer;transition:background-color .15s ease,transform .14s var(--ed-ease)}
+#refine .ed-row-action:hover{background:var(--ed-btn)}
+#refine .ed-row-action:active{transform:scale(.985)}
+#refine .ed-row-action:disabled{opacity:.45;cursor:not-allowed}
+#refine .ed-row-action .ic{width:15px;height:15px;color:var(--ed-ink2)}
+#refine .ed-empty{padding:14px 12px;font-size:12px;color:var(--ed-ink3);line-height:1.7}
+#refine .ed-stage{position:relative;min-width:0;min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:center}
+#refine .ed-stage #stage{position:absolute;inset:0;width:100%!important;height:100%!important;border-radius:0;background:transparent!important;background-image:none!important;box-shadow:none!important;cursor:grab;overflow:hidden;flex:none}
+#refine .ed-stage #stage.panning{cursor:grabbing}
+#refine .ed-stage #result-loading{position:absolute;inset:0}
+#refine #stage-pan{position:absolute;left:0;top:0;transform-origin:0 0}
+#refine #artboard{border-radius:7px;background:#111;box-shadow:var(--ed-shadow-art);overflow:hidden}
+html.inline #refine #artboard{background-color:#111!important;background-image:none!important;box-shadow:var(--ed-shadow-art)!important}
+#refine .ed-zoombar{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:4px;border-radius:12px;background:var(--ed-panel);-webkit-backdrop-filter:blur(20px) saturate(1.5);backdrop-filter:blur(20px) saturate(1.5);box-shadow:var(--ed-shadow-pop);z-index:12}
+#refine .ed-zoom-fit{width:54px;height:30px;border-radius:8px;font-size:11.5px;color:var(--ed-ink2);cursor:pointer;transition:background-color .15s ease,color .15s ease,transform .14s var(--ed-ease)}
+#refine .ed-zoom-fit:hover{background:var(--ed-btn);color:var(--ed-ink)}
+#refine .ed-zoom-fit:active{transform:scale(.94)}
+#refine .ed-zoom-ic{width:32px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--ed-ink2);cursor:pointer;transition:background-color .15s ease,color .15s ease,transform .14s var(--ed-ease)}
+#refine .ed-zoom-ic:hover{background:var(--ed-btn);color:var(--ed-ink)}
+#refine .ed-zoom-ic:active{transform:scale(.92)}
+#refine .ed-zoom-ic .ic{width:15px;height:15px}
+#refine .ed-zoom-val{position:absolute;left:100%;top:50%;transform:translateY(-50%);margin-left:10px;font-size:11.5px;color:var(--ed-ink3);letter-spacing:.01em;white-space:nowrap}
+#refine .ed-tools{position:absolute;left:50%;top:16px;transform:translate(-50%,-6px) scale(.985);opacity:0;pointer-events:none;display:flex;align-items:center;justify-content:center;gap:2px;padding:5px;border-radius:13px;background:var(--ed-panel);max-width:calc(100% - 32px);flex-wrap:wrap;-webkit-backdrop-filter:blur(22px) saturate(1.6);backdrop-filter:blur(22px) saturate(1.6);box-shadow:var(--ed-shadow-pop);z-index:12;transition:opacity .18s ease,transform .22s var(--ed-ease)}
+#refine .ed-tools.show{opacity:1;transform:translate(-50%,0) scale(1);pointer-events:auto}
+#refine .ed-tool{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:9px;font-size:12px;color:var(--ed-ink2);cursor:pointer;transition:background-color .15s ease,color .15s ease,transform .14s var(--ed-ease)}
+#refine .ed-tool:hover{background:var(--ed-btn);color:var(--ed-ink)}
+#refine .ed-tool:active{transform:scale(.96)}
+#refine .ed-tool .ic{width:15px;height:15px}
+#refine .ed-tool-lead{font-size:11px;color:var(--ed-ink3);padding:0 8px 0 6px;white-space:nowrap}
+#refine .ed-inspector{overflow-y:auto;padding:16px 16px 20px;display:block}
+#refine .ed-ocr-line{display:flex;align-items:baseline;gap:6px;margin-top:8px;font-size:11px;color:var(--ed-ink3);overflow:hidden}
+#refine .ed-ocr-line>span{flex:none}
+#refine .ed-ocr-line b{min-width:0;font-weight:500;color:var(--ed-ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+#refine .ed-ocr-line em{font-style:normal;font-variant-numeric:tabular-nums;margin-left:auto;flex:none}
+/* 文字层缩略图：字形是白色透明 PNG，缩略图给一层深底才看得见（浅色主题也一样） */
+html #refine .ed-thumb.is-text{background:#1f1f1f}
+html #refine .ed-thumb.is-text img{object-fit:cover}
+/* 选中框：设计稿只有 2px 白框 + 四角把手，不挂层名标签与旋转圆钮（旋转改从右栏读数） */
+#refine .text-frame .tf-label, #refine .text-frame .tf-rot{display:none!important}
+#refine .ed-insp-head{display:flex;align-items:center;gap:8px;margin-bottom:16px;min-height:22px}
+#refine .ed-insp-name{font-size:14px;font-weight:600;letter-spacing:-.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#refine .ed-kind-tag{font-size:10.5px;color:var(--ed-ink2);background:var(--ed-field);padding:2px 7px;border-radius:6px;flex:none;letter-spacing:.02em}
+#refine .ed-group{margin-bottom:20px}
+#refine .ed-group:last-child{margin-bottom:0}
+#refine .ed-group-label{font-size:10.5px;font-weight:600;color:var(--ed-ink3);letter-spacing:.08em;margin-bottom:9px}
+#refine .ed-ctrl-row{display:flex;align-items:baseline;justify-content:space-between;margin:11px 0 5px}
+#refine .ed-ctrl-row:first-of-type{margin-top:0}
+#refine .ed-ctrl-row span{font-size:12px;color:var(--ed-ink2)}
+#refine .ed-ctrl-row b{font-size:11.5px;font-weight:500;color:var(--ed-ink);font-variant-numeric:tabular-nums}
+#refine .ed-range{-webkit-appearance:none;appearance:none;width:100%;height:18px;background:transparent;margin:0;cursor:pointer;display:block}
+#refine .ed-range::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--ed-solid) 0 var(--p,50%),var(--ed-track) var(--p,50%) 100%)}
+#refine .ed-range::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;background:var(--ed-raise);box-shadow:0 2px 6px -1px rgba(0,0,0,.34);transition:transform .14s var(--ed-ease),box-shadow .14s ease}
+#refine .ed-range:hover::-webkit-slider-thumb{transform:scale(1.06)}
+#refine .ed-range:active::-webkit-slider-thumb{transform:scale(1.16)}
+#refine .ed-field{width:100%;min-height:56px;resize:none;padding:8px 10px;border-radius:9px;background:var(--ed-field);color:var(--ed-ink);font-family:inherit;font-size:12.5px;line-height:1.5;border:0;outline:none;display:block;transition:background-color .16s ease,box-shadow .16s ease}
+#refine .ed-field:focus{background:var(--ed-btn);box-shadow:0 0 0 2px var(--ed-focus-soft)}
+#refine .ed-field.flash{box-shadow:0 0 0 4px var(--ed-focus-soft)}
+#refine select.ed-field{min-height:32px;height:32px;padding:0 24px 0 9px;appearance:none;-webkit-appearance:none;background-image:var(--select-caret);background-repeat:no-repeat;background-position:calc(100% - 8px) 50%;background-size:10px 10px}
+#refine .ed-seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--ed-field)}
+#refine .ed-seg button{flex:1;height:26px;border-radius:6px;font-size:11.5px;color:var(--ed-ink2);cursor:pointer;transition:background-color .15s ease,color .15s ease,box-shadow .15s ease}
+#refine .ed-seg button:hover{color:var(--ed-ink)}
+#refine .ed-seg button[aria-pressed="true"]{background:var(--ed-raise);color:var(--ed-ink);box-shadow:0 1px 3px rgba(0,0,0,.14)}
+#refine .ed-swatches{display:flex;gap:8px;align-items:center}
+#refine .ed-sw{width:26px;height:26px;border-radius:8px;cursor:pointer;position:relative;box-shadow:0 2px 6px -2px rgba(0,0,0,.3);transition:transform .14s var(--ed-ease),box-shadow .14s ease}
+#refine .ed-sw:hover{transform:scale(1.06)}
+#refine .ed-sw[aria-pressed="true"]{transform:scale(1.06);box-shadow:0 3px 10px -3px rgba(0,0,0,.45)}
+#refine .ed-sw[aria-pressed="true"]::after{content:'';position:absolute;inset:0;border-radius:inherit;background:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 7.4 5.8 10.2 11 4' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/12px no-repeat;filter:drop-shadow(0 0 1.5px rgba(0,0,0,.6))}
+#refine .ed-sw-custom{background:linear-gradient(135deg,#fff 0 50%,#1d1d1d 50% 100%);overflow:hidden}
+#refine .ed-sw-custom input{opacity:0;width:100%;height:100%;display:block;cursor:pointer}
+#refine .ed-act{width:100%;height:36px;display:flex;align-items:center;gap:9px;padding:0 10px;border-radius:9px;background:var(--ed-field);color:var(--ed-ink);font-size:12.5px;cursor:pointer;transition:background-color .15s ease,transform .14s var(--ed-ease)}
+#refine .ed-act:hover{background:var(--ed-btn)}
+#refine .ed-act:active{transform:scale(.988)}
+#refine .ed-act:disabled{opacity:.45;cursor:not-allowed}
+#refine .ed-act+.ed-act{margin-top:6px}
+#refine .ed-act .ic{width:15px;height:15px;color:var(--ed-ink2)}
+#refine .ed-kv{display:flex;align-items:baseline;justify-content:space-between;padding:5px 0}
+#refine .ed-kv span{font-size:12px;color:var(--ed-ink2)}
+#refine .ed-kv b{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+#refine .ed-mini{display:flex;flex-direction:column;gap:1px}
+#refine .ed-mini-row{display:flex;align-items:center;gap:8px;height:28px;padding:0 2px;font-size:12px;color:var(--ed-ink2)}
+#refine .ed-mini-row .ic{width:13px;height:13px;color:var(--ed-ink3)}
+#refine .ed-mini-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#refine .ed-mini-tag{margin-left:auto;font-size:10.5px;color:var(--ed-ink3)}
+#refine button:focus-visible,#refine input:focus-visible,#refine textarea:focus-visible,#refine select:focus-visible,#refine [tabindex]:focus-visible{outline:2px solid var(--ed-focus);outline-offset:2px}
+#refine [hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){
+  #refine *,#refine *::before,#refine *::after{transition-duration:.01ms!important;animation-duration:.01ms!important}
+}
+@media (max-width:1080px){
+  #refine .ed-app{grid-template-columns:minmax(0,232px) minmax(0,1fr);grid-template-rows:56px minmax(0,1fr) minmax(0,auto)}
+  #refine .ed-layers{grid-column:1;grid-row:2}
+  #refine .ed-stage{grid-column:2;grid-row:2}
+  #refine .ed-inspector{grid-column:1/-1;grid-row:3;max-height:34vh}
+  #refine .ed-tools{top:12px;max-width:calc(100% - 24px)}
+  #refine .ed-doc{max-width:150px}
+}
+@media (max-width:760px){
+  #refine .ed-app{grid-template-columns:minmax(0,1fr);grid-template-rows:56px minmax(0,1fr) auto}
+  #refine .ed-layers{display:none}
+  #refine .ed-stage{grid-column:1;grid-row:2}
+  #refine .ed-inspector{grid-column:1;grid-row:3;max-height:40vh}
+  #refine .ed-topbar{padding:0 12px}
+}
+
 </style>
 </head>
 <body>
@@ -868,100 +1068,57 @@ html.refine-on .topbar,html.refine-on #main .workspace{visibility:hidden;pointer
   <img id="iv-img" alt="拆分图">
   <div class="iv-bar"><button class="btn btn-primary" id="iv-download">下载 PNG</button><button class="btn btn-ghost" id="iv-close">关闭</button></div>
 </div>
-<!-- ================= 精修编辑器（宿主浮层内嵌 · 全屏三栏） ================= -->
+<!-- ================= 编辑器（宿主浮层 / 独立页共用 · 按设计稿 editor.html） ================= -->
 <div id="refine" data-testid="sl-refine">
-  <div class="rf-body">
-    <aside class="rf-panel rf-left" id="rf-left">
-      <div class="rf-left-head">
-        <button class="rf-primary" id="rf-resplit" data-testid="sl-rf-resplit"><span data-icon="refresh"></span><span>重新拆分</span><span class="rf-price" id="rf-resplit-price" hidden></span></button>
-        <div class="rf-subrow">
-          <button class="rf-subbtn" id="rf-add-image" data-testid="sl-rf-add-image"><span data-icon="upload"></span><span>添加图片</span></button>
-          <button class="rf-subbtn" id="rf-add-text" data-testid="sl-rf-add-text"><span data-icon="type"></span><span>添加文字</span></button>
-        </div>
+  <div class="ed-app">
+    <header class="ed-topbar">
+      <div class="ed-tb-left">
+        <button class="ed-ic" id="rf-back" data-testid="sl-rf-back" title="返回画布" aria-label="返回画布"><span data-icon="arrowLeft"></span></button>
+        <h1 class="ed-title">编辑</h1>
+        <span class="ed-dot" aria-hidden="true"></span>
+        <span class="ed-doc" id="rf-doc"></span>
       </div>
-      <div class="rf-layers" id="rf-layers"></div>
+      <div class="ed-tb-right">
+        <button class="ed-btn" id="rf-psd" data-testid="sl-rf-psd">导出 PSD</button>
+        <button class="ed-btn" id="rf-composite" data-testid="sl-rf-composite">合成新图</button>
+        <button class="ed-btn primary" id="rf-save" data-testid="sl-rf-save"><span>保存到画布</span></button>
+      </div>
+    </header>
+
+    <aside class="ed-panel ed-layers" id="rf-left">
+      <div class="ed-p-head">
+        <span class="ed-p-title">图层</span>
+        <span class="ed-p-total tnum" id="rf-count">0</span>
+        <span class="ed-p-vis tnum" id="rf-vis">可见 0</span>
+      </div>
+      <div class="ed-filters" id="rf-filters">
+        <button class="ed-chip" data-filter="all" aria-pressed="true">全部<b>0</b></button>
+        <button class="ed-chip" data-filter="text" aria-pressed="false">文字<b>0</b></button>
+        <button class="ed-chip" data-filter="subject" aria-pressed="false">主体<b>0</b></button>
+        <button class="ed-chip" data-filter="bg" aria-pressed="false">背景<b>0</b></button>
+      </div>
+      <div class="ed-add-row">
+        <button class="ed-btn" id="rf-add-image" data-testid="sl-rf-add-image"><span data-icon="upload"></span><span>图片</span></button>
+        <button class="ed-btn" id="rf-add-text" data-testid="sl-rf-add-text"><span data-icon="type"></span><span>文字</span></button>
+      </div>
+      <div class="ed-layer-list" id="rf-layers" data-testid="sl-rf-layers" role="listbox" aria-label="图层列表"></div>
+      <div class="ed-p-foot">
+        <button class="ed-row-action" id="rf-resplit" data-testid="sl-rf-resplit"><span data-icon="refresh"></span><span>重新拆分</span></button>
+      </div>
+      <input type="file" id="rf-image-input" accept="image/*" style="display:none">
     </aside>
 
-    <section class="rf-center">
-      <div class="rf-topbar">
-        <div class="rf-hint">拖动图层调整位置 · 点选后改右边属性</div>
-        <div class="rf-topact">
-          <button class="rf-iconbtn" id="rf-undo" data-icon="arrowLeft" title="撤销 ⌘Z" aria-label="撤销" data-testid="sl-rf-undo"></button>
-          <button class="rf-iconbtn" id="rf-redo" data-icon="arrowLeft" title="重做 ⇧⌘Z" aria-label="重做" data-testid="sl-rf-redo"></button>
-        </div>
+    <main class="ed-stage" id="rf-stage">
+      <div class="ed-tools" id="rf-tools" data-testid="sl-rf-tools"></div>
+      <div class="ed-zoombar" data-testid="sl-rf-zoom">
+        <button class="ed-zoom-ic" id="rf-zoom-out" title="缩小" aria-label="缩小"><span data-icon="minus"></span></button>
+        <button class="ed-zoom-fit" id="rf-zoom" title="适应窗口">适应</button>
+        <button class="ed-zoom-ic" id="rf-zoom-in" title="放大" aria-label="放大"><span data-icon="plus"></span></button>
+        <span class="ed-zoom-val tnum" id="rf-zoomval">100%</span>
       </div>
-      <div class="rf-stage" id="rf-stage"></div>
-      <div class="rf-bottom">
-        <button class="rf-zoom" id="rf-zoom" title="点击适应窗口" data-testid="sl-rf-zoom">适应 100%</button>
-        <div class="rf-tools" id="rf-tools">
-          <button class="rf-tool" data-rf-tool="modify" title="在画布上无损改这一层"><span data-icon="wand2"></span><span>修改</span></button>
-          <button class="rf-tool" data-rf-tool="inpaint" title="在画布上对这一层局部重绘"><span data-icon="mask"></span><span>局部重绘</span></button>
-          <button class="rf-tool" data-rf-tool="outpaint" title="在画布上给这一层扩图"><span data-icon="frame"></span><span>扩图</span></button>
-          <button class="rf-tool" data-rf-tool="crop" title="在画布上裁剪这一层"><span data-icon="crop"></span><span>裁剪</span></button>
-          <button class="rf-tool" data-rf-tool="cutout" title="在画布上给这一层重新抠图"><span data-icon="scissors"></span><span>抠图</span></button>
-        </div>
-      </div>
-    </section>
+    </main>
 
-    <aside class="rf-panel rf-right" id="rf-right">
-      <div class="rf-right-head"><b id="rf-sel-name">未选中图层</b><span class="rf-only" id="rf-only" hidden>仅图片</span></div>
-      <div class="rf-scroll" id="rf-scroll">
-        <div class="rf-empty" id="rf-empty">选择一个图层后编辑属性<br>画布上点选、或左栏点图层都可以</div>
-        <div id="rf-props" hidden>
-          <div class="rf-sec" id="rf-text-sec">
-            <div class="rf-sec-title">文字</div>
-            <div class="rf-ocr" id="rf-ocr" data-testid="sl-rf-ocr">
-              <div class="rf-ocr-top"><span class="rf-ocr-dot" id="rf-ocr-dot"></span><span class="rf-label">识别原文</span><span class="rf-ocr-hex" id="rf-ocr-hex"></span></div>
-              <p class="rf-ocr-text" id="rf-ocr-text"></p>
-              <div class="rf-ocr-empty" id="rf-ocr-empty" hidden>这一层没识别出文字</div>
-            </div>
-            <label class="rf-field"><span class="rf-label">内容</span><textarea class="rf-textarea" id="rf-text-content" rows="3" spellcheck="false" data-testid="sl-rf-text-content"></textarea></label>
-            <label class="rf-field"><span class="rf-label">字体</span><select class="rf-select" id="rf-font" data-testid="sl-rf-font"></select></label>
-            <div class="rf-row">
-              <label class="rf-field"><span class="rf-label">字重</span><select class="rf-select" id="rf-weight" data-testid="sl-rf-weight"></select></label>
-              <label class="rf-field"><span class="rf-label">字号</span><input class="rf-num" id="rf-size" inputmode="numeric" data-testid="sl-rf-size"></label>
-            </div>
-            <div class="rf-field"><span class="rf-label">颜色</span><button class="rf-color" id="rf-color" data-testid="sl-rf-color"><i id="rf-color-dot"></i><span id="rf-color-label">#FFFFFF</span></button></div>
-            <div class="rf-field"><span class="rf-label">对齐</span>
-              <div class="rf-seg" id="rf-align">
-                <button data-align="left" data-icon="alignLeft" title="左对齐"></button>
-                <button data-align="center" data-icon="alignCenter" title="居中"></button>
-                <button data-align="right" data-icon="alignRight" title="右对齐"></button>
-              </div>
-            </div>
-          </div>
-
-          <div class="rf-sec">
-            <div class="rf-sec-title">变换</div>
-            <div class="rf-slider"><div class="rf-slider-head"><span>不透明度</span><span class="rf-val" id="rf-opacity-val">100%</span></div><input class="rf-range" type="range" id="rf-opacity" min="0" max="100" step="1" data-testid="sl-rf-opacity"></div>
-            <div class="rf-slider"><div class="rf-slider-head"><span>缩放</span><span class="rf-val" id="rf-scale-val">100%</span></div><input class="rf-range" type="range" id="rf-scale" min="10" max="300" step="1" data-testid="sl-rf-scale"></div>
-            <div class="rf-slider"><div class="rf-slider-head"><span>旋转</span><span class="rf-val" id="rf-rot-val">0°</span></div><input class="rf-range" type="range" id="rf-rot" min="-180" max="180" step="1" data-testid="sl-rf-rot"></div>
-          </div>
-
-          <div class="rf-sec">
-            <div class="rf-sec-title">调色</div>
-            <div class="rf-slider"><div class="rf-slider-head"><span>亮度</span><span class="rf-val" id="rf-bright-val">0</span></div><input class="rf-range" type="range" id="rf-bright" min="-100" max="100" step="1" data-testid="sl-rf-bright"></div>
-            <div class="rf-slider"><div class="rf-slider-head"><span>对比度</span><span class="rf-val" id="rf-contrast-val">0</span></div><input class="rf-range" type="range" id="rf-contrast" min="-100" max="100" step="1" data-testid="sl-rf-contrast"></div>
-            <div class="rf-slider"><div class="rf-slider-head"><span>饱和度</span><span class="rf-val" id="rf-sat-val">0</span></div><input class="rf-range" type="range" id="rf-sat" min="-100" max="100" step="1" data-testid="sl-rf-sat"></div>
-          </div>
-
-          <div class="rf-sec" id="rf-image-sec">
-            <div class="rf-sec-title">图片</div>
-            <button class="rf-btn" id="rf-replace" title="在画布上替换这一层的图">替换图片</button>
-            <button class="rf-btn" id="rf-cutout" data-testid="sl-rf-recutout" title="对这张原图再跑一次云端主体步骤，按新轮廓落位"><span>重新抠图</span><span class="rf-price" id="rf-cutout-price" hidden></span></button>
-            <button class="rf-btn" id="rf-resplit-layer" data-testid="sl-rf-resplit-layer" title="用原图在这一层范围内局部再拆一次，结果并回图层组"><span>重新拆这一层</span><span class="rf-price" id="rf-resplit-layer-price" hidden></span></button>
-            <button class="rf-btn" id="rf-erase-text" data-testid="sl-rf-erase-text" title="擦掉压在这一层上的字，并补全被盖住的衣服 / 皮肤 / 商品" hidden><span>擦掉压在上面的字</span><span class="rf-sep" id="rf-erase-text-sep" hidden>·</span><span class="rf-price" id="rf-erase-text-price" hidden></span></button>
-          </div>
-        </div>
-      </div>
-      <div class="rf-foot">
-        <button class="rf-primary" id="rf-save" data-testid="sl-rf-save">保存到画布</button>
-        <div class="rf-row">
-          <button class="rf-btn" id="rf-composite" data-testid="sl-rf-composite">合成新图</button>
-          <button class="rf-btn" id="rf-psd" data-testid="sl-rf-psd">导出 PSD</button>
-        </div>
-      </div>
-    </aside>
+    <aside class="ed-panel ed-inspector" id="rf-inspector" data-testid="sl-rf-inspector" aria-label="图层属性"></aside>
   </div>
 </div>
 
@@ -1218,6 +1375,8 @@ var state = {
   fontFilter:'all', fontQuery:'', lastSplit:null, pendingMode:'auto', groupClosed:{},
   /* 云端拆分：报价（积分 / 自带 Key / 不可用原因）+ 这次请求的取消句柄（停止时 abort，拿到 jobId 再通知后端取消） */
   quote:null, splitAbort:null, splitJob:'',
+  /* 编辑器：图层筛选（全部 / 文字 / 主体 / 背景）、多选、文档名（顶栏标题旁） */
+  filter:'all', selectedIds:[], docName:'',
   /* 擦字：单独的报价与查询键（mode + resolution 变了才重查） */
   eraseQuote:null, eraseQuoteKey:''
 };
@@ -1335,89 +1494,7 @@ function quotePrice(q){
   var n=Math.round(Number(q.credits));
   return (isFinite(n) && n>0) ? ('约 '+n+' 积分') : '';
 }
-function quoteTitle(q,action){
-  if(!quoteAvailable(q)) return quoteReason(q);
-  var p=quotePrice(q);
-  if(p) return action+'：积分模式，'+p;
-  return q && q.mode==='own_key' ? (action+'：自带 Key 模式，不扣积分') : (action+'：积分未知，照常可用');
-}
 /* 一颗按钮上的价格：有价就显示小胶囊，没有就整块隐藏。报价由调用方传（拆分 / 擦字各一份） */
-function paintPriceWith(btnId,priceId,action,q){
-  var btn=document.getElementById(btnId), price=document.getElementById(priceId);
-  var txt=quotePrice(q), ok=quoteAvailable(q);
-  if(price){ price.textContent=txt; price.hidden=!txt; }
-  if(btn){
-    btn.disabled=!ok;
-    btn.title=quoteTitle(q,action);
-    btn.setAttribute('data-price',txt||'');
-    btn.setAttribute('data-available',ok?'1':'0');
-  }
-}
-function paintPrice(btnId,priceId,action){ paintPriceWith(btnId,priceId,action,state.quote); }
-function applyQuote(q){
-  state.quote=q||null;
-  paintPrice('rf-resplit','rf-resplit-price','重新拆分');
-  paintPrice('rf-cutout','rf-cutout-price','重新抠图');
-  paintPrice('rf-resplit-layer','rf-resplit-layer-price','重新拆这一层');
-  updateSubmitState();
-  /* 报价的 mode / 档位可能变了：擦字的报价跟着重查一次 */
-  applyEraseEntry(selectedLayer());
-}
-/* ---------- 「擦掉压在上面的字」 ----------
-   只在精修里选中「人物 / 物件层」（图片层，且不是背景 / 文字层）并且这一层真压着文字时出现：
-   后端把与文字层重叠的像素数落在层的 textOverlap 上，≥ 200 才算（跟后端 TEXT_ERASE_MIN_OVERLAP 一致）。
-   报价单独查一份，拿不到按「积分未知」照常能点，不拦用户。 */
-var TEXT_OVERLAP_MIN=200;
-var ERASE_ACTION='擦掉压在上面的字';
-function eraseEligible(l){
-  if(!l || l.type!=='image') return false;
-  if(l.role==='background' || l.role==='text') return false;
-  return (parseInt(l.textOverlap,10)||0)>=TEXT_OVERLAP_MIN;
-}
-function eraseResolution(){
-  var qr=state.quote && String(state.quote.resolution||'').toUpperCase();
-  if(qr==='1K'||qr==='2K') return qr;
-  var w=(state.board&&state.board.w)||0, h=(state.board&&state.board.h)||0;
-  return Math.max(w,h)>=1500 ? '2K' : '1K';
-}
-function eraseQuoteMode(){
-  var m=state.quote && state.quote.mode;
-  return (m==='credits'||m==='own_key') ? m : 'auto';
-}
-function fetchEraseQuote(){
-  var mode=eraseQuoteMode(), res=eraseResolution();
-  var key=mode+'|'+res;
-  if(state.eraseQuoteKey===key) return;
-  state.eraseQuoteKey=key;
-  state.eraseQuote=null;
-  var url=String(state.backend.splitPath||'/api/canvas/split')+'/erase/quote?mode='+encodeURIComponent(mode)+'&resolution='+encodeURIComponent(res);
-  apiFetch(url,{headers:{'Accept':'application/json'},cache:'no-store'},4000).then(function(r){
-    return r.ok ? r.json() : null;
-  }).then(function(j){
-    if(state.eraseQuoteKey!==key) return;
-    state.eraseQuote=(j && typeof j==='object') ? j : null;
-    paintErasePrice();
-  }).catch(function(){
-    if(state.eraseQuoteKey!==key) return;
-    state.eraseQuote=null;
-    paintErasePrice();
-  });
-}
-function paintErasePrice(){
-  paintPriceWith('rf-erase-text','rf-erase-text-price',ERASE_ACTION,state.eraseQuote);
-  /* 「· 约 N 积分」是一整句：没价（自带 Key / 积分未知 / 不可用）时连分隔点一起收掉 */
-  var sep=$('#rf-erase-text-sep');
-  if(sep) sep.hidden=!quotePrice(state.eraseQuote);
-}
-function applyEraseEntry(l){
-  var btn=$('#rf-erase-text');
-  if(!btn) return;
-  var show=eraseEligible(l);
-  btn.hidden=!show;
-  if(!show) return;
-  fetchEraseQuote();
-  paintErasePrice();
-}
 /* 停止：先 abort fetch 让这次请求立刻结束；拿到 jobId 就再通知后端取消上游任务 */
 function stopSplit(){
   if(!state.splitting) return;
@@ -1602,16 +1679,6 @@ function syncLoadingView(){
   /* 超大画面居中于画板：偏移必须乘 scale，随缩放一起走 */
   var ox=b.w*v.scale*(os-1)/2, oy=b.h*v.scale*(os-1)/2;
   cv.style.transform='translate('+round(v.tx-ox,2)+'px,'+round(v.ty-oy,2)+'px) scale('+v.scale+')';
-}
-function updateZoomLabel(){
-  if(!state.view) return;
-  var pct=Math.round(state.view.scale*100);
-  var fit=$('#rf-zoom');
-  if(fit) fit.textContent='适应 '+pct+'%';
-  var el=$('#zoom-pct');
-  if(!el) return;
-  el.textContent=pct+'%';
-  el.title='当前缩放 '+pct+'% · 点击适应窗口';
 }
 function zoomResultBy(factor, cx, cy){
   var v=state.view, st=$('#stage');
@@ -1899,15 +1966,7 @@ function closeResult(silent){
   if(rbEl && rbEl.parentNode) rbEl.parentNode.removeChild(rbEl);
   if(EMBED){
     var rfStageEl=$('#rf-stage'); if(rfStageEl) rfStageEl.innerHTML='';
-    var rfLayersEl=$('#rf-layers');
-    if(rfLayersEl){
-      rfLayersEl.innerHTML='';
-      var tip0=document.createElement('div');
-      tip0.className='rf-empty-list';
-      tip0.textContent='还没有图层。点上方「重新拆分」或「添加图片」开始。';
-      rfLayersEl.appendChild(tip0);
-    }
-    renderProps();
+    edRefreshCounts(); edRenderList(); renderProps(); edRenderTools(); edRenderDocName();
   }
   var srcEl=$('#source-node');
   if(srcEl) srcEl.classList.remove('result-open');
@@ -2066,6 +2125,7 @@ function normalizeLayer(l,i,board){
        后端没给颜色时先留空，改字前从字形 PNG 取平均色当初始值（见 guessTextColor）。 */
     out.ocrText=out.text;
     out.ocrColor=hexOf(st.color)||null;
+    if(l.textEdited===true) out.textEdited=true;
     out.ocrColorAlpha=st.color!=null? alphaOf(st.color):1;
     out.style={
       color: out.ocrColor||'#FFFFFF',
@@ -2098,6 +2158,7 @@ function enterResult(mode,payload,remote){
   var board=state.board;
   state.layers=(payload.layers||[]).map(function(l,i){ return normalizeLayer(l,i,board); });
   state.selectedId=null;
+  state.selectedIds=[];
   state.showOrig=false;
   var so=$('#show-orig'); if(so) so.checked=state.showOrig;
   var rt=$('#rb-title'); if(rt) rt.textContent='AI 拆分完成';
@@ -2540,6 +2601,7 @@ function selectPlainLayer(id){
   if(l.type==='text'){ selectText(id,false); return; }
   exitTextEdit();
   state.selectedId=id;
+  state.selectedIds=[id];
   $$('#artboard .lyr').forEach(function(el){ el.classList.toggle('sel', el.dataset.layerId===id); });
   var tbEl=$('#text-bar'); if(tbEl) tbEl.classList.add('off');
   if(!EMBED){ var rbEl=$('#result-bar'); if(rbEl) rbEl.classList.remove('off'); queueResultBarPosition(); }
@@ -2557,6 +2619,7 @@ function selectText(id,focusCaret){
   if(!l||l.type!=='text') return;
   if(state.editingId && state.editingId!==id) exitTextEdit();
   state.selectedId=id;
+  state.selectedIds=[id];
   $$('#artboard .lyr').forEach(function(el){ el.classList.toggle('sel', el.dataset.layerId===id); });
   var tb=$('#text-bar'); if(tb){ if(EMBED) tb.classList.add('off'); else tb.classList.remove('off'); }
   syncTextToolbar();
@@ -2574,6 +2637,7 @@ function deselectText(force){
   if(!state.selectedId && !force) return;
   exitTextEdit();
   state.selectedId=null;
+  state.selectedIds=[];
   closePanel();
   $$('#artboard .lyr.sel').forEach(function(el){ el.classList.remove('sel'); });
   if(state.resultNode){
@@ -4808,70 +4872,6 @@ function setLayerAdjust(l,key,v){
   applyLayerVisual(l);
 }
 function selectedLayer(){ return getLayer(state.selectedId); }
-function setPropVal(id,text){ var el=document.getElementById(id); if(el) el.textContent=text; }
-
-function layoutRefine(){
-  var host=$('#rf-stage');
-  if(!host) return;
-  var W=host.clientWidth, H=host.clientHeight;
-  if(!W || !H) return;
-  var b=state.board||{ w:DESIGN.w, h:DESIGN.h };
-  var stage=$('#stage'), ab=$('#artboard');
-  if(stage){ stage.style.width=W+'px'; stage.style.height=H+'px'; }
-  if(ab){ ab.style.width=b.w+'px'; ab.style.height=b.h+'px'; }
-  var v=state.view;
-  if(v){
-    v.vw=W; v.vh=H;
-    if(v.fitPending){ v.fitPending=false; fitResultView(); }
-    else { clampResultPan(v); applyResultView(); }
-  }
-  updateZoomLabel();
-}
-function mountRefineNodes(){
-  if(!EMBED) return;
-  var shell=$('#refine');
-  if(shell) shell.classList.add('on');
-  var stage=$('#stage'), ld=$('#result-loading'), lay=$('#layer-panel');
-  var hostStage=$('#rf-stage'), hostLay=$('#rf-layers');
-  if(hostStage){
-    if(stage && stage.parentNode!==hostStage) hostStage.appendChild(stage);
-    if(ld && ld.parentNode!==hostStage) hostStage.appendChild(ld);
-  }
-  if(hostLay && lay){
-    $$('.rf-empty-list',hostLay).forEach(function(n){ if(n.parentNode) n.parentNode.removeChild(n); });
-    if(lay.parentNode!==hostLay) hostLay.appendChild(lay);
-  }
-}
-function populatePropSelects(){
-  var fs=$('#rf-font');
-  if(fs && !fs.options.length){
-    var fams=['系统默认'];
-    GOOGLE_FONTS.forEach(function(f){ if(fams.indexOf(f.name)<0) fams.push(f.name); });
-    state.localFonts.forEach(function(n){ if(n && fams.indexOf(n)<0) fams.push(n); });
-    fams.forEach(function(n){
-      var o=document.createElement('option');
-      o.value=n; o.textContent=n;
-      fs.appendChild(o);
-    });
-  }
-  var ws=$('#rf-weight');
-  if(ws && !ws.options.length){
-    WEIGHTS.forEach(function(w){
-      var o=document.createElement('option');
-      o.value=String(w.v)+(w.italic?'i':'');
-      o.textContent=w.name+(w.italic?' Italic':'');
-      ws.appendChild(o);
-    });
-  }
-}
-function ensureFontOption(fam){
-  var fs=$('#rf-font');
-  if(!fs || !fam) return;
-  for(var i=0;i<fs.options.length;i++){ if(fs.options[i].value===fam) return; }
-  var o=document.createElement('option');
-  o.value=fam; o.textContent=fam;
-  fs.appendChild(o);
-}
 /* 后端没给文字颜色时，从字形 PNG 读一个「识别出的颜色」当初始值（改字、调色都从这里起步）。
    只在第一次渲染跑一次；读不出来就退回白字，不影响编辑。 */
 function guessTextColor(l){
@@ -4892,101 +4892,11 @@ function guessTextColor(l){
       var hex=rgb2hex({ r:r/n, g:gg/n, b:b/n });
       l.ocrColor=hex;
       if(!l._colorFromBackend) l.style.color=hex;
-      if(state.selectedId===l.id) { syncRefineColor(l); renderProps(); }
+      if(state.selectedId===l.id) { renderProps(); }
     }catch(e){}
   };
   im.onerror=function(){};
   im.src=l.png;
-}
-function syncRefineColor(l){
-  if(!l || l.type!=='text') return;
-  var dot=$('#rf-color-dot'), lab=$('#rf-color-label');
-  if(dot) dot.style.background=colorCss(l.style.color,l.style.colorAlpha);
-  if(lab) lab.textContent=String(l.style.color||'#FFFFFF').toUpperCase();
-}
-function renderProps(){
-  if(!EMBED) return;
-  var props=$('#rf-props');
-  if(!props) return;
-  var l=selectedLayer();
-  var empty=$('#rf-empty');
-  var nameEl=$('#rf-sel-name');
-  if(nameEl) nameEl.textContent=l? (l.name||'图层') : '未选中图层';
-  if(!l){ props.hidden=true; if(empty) empty.hidden=false; return; }
-  props.hidden=false;
-  if(empty) empty.hidden=true;
-  // 「识别出文字」才显示文字属性；识别不出的层只留「仅图片」标签（文字块整块不出现）
-  var hasText=l.type==='text' && String(l.text==null?'':l.text).trim()!=='';
-  var textSec=$('#rf-text-sec'); if(textSec) textSec.hidden=!hasText;
-  var imgSec=$('#rf-image-sec'); if(imgSec) imgSec.hidden=l.type!=='image';
-  applyEraseEntry(l);
-  var only=$('#rf-only'); if(only) only.hidden=hasText;
-  if(l.type==='text'){
-    if(!l.ocrColor) guessTextColor(l);
-    // 识别原文：OCR 当时认出的文字与颜色（改字只改 l.text，不动这一份）
-    var ocr=String(l.ocrText==null? (l.text||'') : l.ocrText).trim();
-    var ocrText=$('#rf-ocr-text'), ocrEmpty=$('#rf-ocr-empty');
-    if(ocrText) ocrText.textContent=ocr;
-    if(ocrEmpty) ocrEmpty.hidden=!!ocr;
-    var ocrDot=$('#rf-ocr-dot');
-    if(ocrDot) ocrDot.style.background=colorCss(l.ocrColor||l.style.color,l.ocrColorAlpha==null?1:l.ocrColorAlpha);
-    var ocrHex=$('#rf-ocr-hex');
-    if(ocrHex) ocrHex.textContent=String(l.ocrColor||l.style.color||'').toUpperCase();
-  }
-  if(l.type==='text'){
-    var ta=$('#rf-text-content');
-    if(ta && document.activeElement!==ta) ta.value=String(l.text==null?'':l.text);
-    ensureFontOption(l.style.fontFamily);
-    var fs=$('#rf-font'); if(fs) fs.value=l.style.fontFamily||'Archivo';
-    var ws=$('#rf-weight'); if(ws) ws.value=String(normWeight(l.style.fontWeight))+(l.style.italic?'i':'');
-    var sz=$('#rf-size');
-    if(sz && document.activeElement!==sz) sz.value=String(Math.round(l.style.fontSize||48));
-    syncRefineColor(l);
-    $$('#rf-align button').forEach(function(b){
-      b.classList.toggle('on',(l.style.align||'left')===b.dataset.align);
-    });
-  }
-  var op=Math.round(layerOpacity(l)*100);
-  var opEl=$('#rf-opacity'); if(opEl) opEl.value=String(op);
-  setPropVal('rf-opacity-val',op+'%');
-  var sc=clamp(Math.round(layerScalePct(l)),10,300);
-  var scEl=$('#rf-scale'); if(scEl) scEl.value=String(sc);
-  setPropVal('rf-scale-val',sc+'%');
-  var rot=Math.round(+l.rot||0);
-  var rotEl=$('#rf-rot'); if(rotEl) rotEl.value=String(rot);
-  setPropVal('rf-rot-val',rot+'°');
-  var a=layerAdjust(l);
-  var bEl=$('#rf-bright'); if(bEl) bEl.value=String(a.b);
-  setPropVal('rf-bright-val',String(a.b));
-  var cEl=$('#rf-contrast'); if(cEl) cEl.value=String(a.c);
-  setPropVal('rf-contrast-val',String(a.c));
-  var sEl=$('#rf-sat'); if(sEl) sEl.value=String(a.s);
-  setPropVal('rf-sat-val',String(a.s));
-}
-function bindRange(id,valId,fmt,apply){
-  var el=document.getElementById(id);
-  if(!el) return;
-  var dirty=false;
-  el.addEventListener('pointerdown',function(){ if(!dirty && state.layers.length){ pushHistory(); dirty=true; } });
-  el.addEventListener('input',function(){
-    var l=selectedLayer();
-    if(!l) return;
-    var v=parseFloat(el.value)||0;
-    apply(l,v);
-    setPropVal(valId,fmt(v));
-  });
-  el.addEventListener('change',function(){
-    if(!dirty && state.layers.length){
-      var l=selectedLayer();
-      if(l){
-        pushHistory();
-        var v=parseFloat(el.value)||0;
-        apply(l,v);
-        setPropVal(valId,fmt(v));
-      }
-    }
-    dirty=false;
-  });
 }
 function startLayerRotate(e){
   var l=getLayer(state.selectedId);
@@ -5008,8 +4918,7 @@ function startLayerRotate(e){
     l.rot=next;
     applyLayerVisual(l);
     updateTextFrame();
-    var inp=$('#rf-rot'); if(inp) inp.value=String(next);
-    setPropVal('rf-rot-val',next+'°');
+    edSyncRangeValue('rot',next,next+'°');
   }
   function up(){
     window.removeEventListener('pointermove',mv);
@@ -5027,128 +4936,6 @@ function sendLayerOp(op,label){
   var l=selectedLayer();
   if(!l){ toast('先在画布或左栏选中一个图层，再用「'+label+'」','warn',2200); return; }
   embedPost('layer-op',{ op:op, layerId:l.id });
-}
-function bindRefineUI(){
-  if(propsBound) return;
-  propsBound=true;
-  populatePropSelects();
-  var on=function(id,ev,fn){ var el=document.getElementById(id); if(el) el.addEventListener(ev,fn); };
-  on('rf-resplit','click',function(){
-    var ls=state.lastSplit||{ mode:'auto', prompt:'', selection:null };
-    startSplit(ls.mode,ls.prompt,ls.selection);
-  });
-  on('rf-add-image','click',function(){ var fi=$('#file-input'); if(fi) fi.click(); });
-  on('rf-add-text','click',function(){ addTextLayer(); });
-  on('rf-undo','click',undoLayer);
-  on('rf-redo','click',redoLayer);
-  on('rf-zoom','click',function(){ fitResultView(); });
-  on('rf-save','click',function(){ saveAsImageNode(); });
-  on('rf-composite','click',function(){
-    if(!state.layers.length){ toast('还没有图层可合成','warn'); return; }
-    saveCompositeOnly();
-  });
-  on('rf-psd','click',function(){
-    if(!state.layers.length){ toast('还没有图层可导出','warn'); return; }
-    exportPsd();
-  });
-
-  /* 六个单层工具都接画布现有能力：修改 / 局部重绘 / 扩图 / 裁剪 / 替换走画布编辑器，
-     抠图（依赖本地模型的那一项）改走云端主体步骤 recutout —— 不留只弹 toast 的按钮。 */
-  var TOOL_NAME={ modify:'修改', inpaint:'局部重绘', outpaint:'扩图', crop:'裁剪', cutout:'抠图' };
-  $$('#rf-tools .rf-tool').forEach(function(btn){
-    btn.addEventListener('click',function(){
-      var k=btn.dataset.rfTool;
-      sendLayerOp(k==='cutout'?'recutout':k,TOOL_NAME[k]||'该工具');
-    });
-  });
-  on('rf-replace','click',function(){ sendLayerOp('replace','替换图片'); });
-  on('rf-cutout','click',function(){ sendLayerOp('recutout','重新抠图'); });
-  on('rf-resplit-layer','click',function(){ sendLayerOp('resplit-layer','重新拆这一层'); });
-  on('rf-erase-text','click',function(){
-    if(!eraseEligible(selectedLayer())) return;
-    sendLayerOp('erase-text',ERASE_ACTION);
-  });
-
-  on('rf-text-content','focus',function(){
-    exitTextEdit();
-    propsDirty=false;
-  });
-  on('rf-text-content','input',function(){
-    var l=selectedLayer();
-    if(!l || l.type!=='text') return;
-    if(!propsDirty){ pushHistory(); propsDirty=true; }
-    l.text=this.value;
-    var nm=String(l.text||'').trim().replace(/\s+/g,' ').slice(0,26)||'文字层';
-    l.name=nm;
-    updateRowName(l);
-    var t=$('#artboard .lyr-text[data-layer-id="'+l.id+'"] .txt');
-    if(t) t.textContent=l.text;
-    fitTextLayer(l);
-    updateTextFrame();
-  });
-  on('rf-text-content','blur',function(){ propsDirty=false; });
-
-  on('rf-font','change',function(){
-    var l=selectedLayer();
-    if(!l || l.type!=='text') return;
-    pushHistory();
-    l.style.fontFamily=this.value;
-    if(this.value!=='系统默认') saveRecentFont(this.value);
-    refreshSelectedText();
-    syncRefineColor(l);
-  });
-  on('rf-weight','change',function(){
-    var l=selectedLayer();
-    if(!l || l.type!=='text') return;
-    pushHistory();
-    var v=String(this.value);
-    var italic=v.indexOf('i')>=0;
-    l.style.fontWeight=normWeight(parseInt(v,10)||400);
-    l.style.italic=italic;
-    refreshSelectedText();
-  });
-  on('rf-size','change',function(){
-    var l=selectedLayer();
-    if(!l || l.type!=='text') return;
-    pushHistory();
-    var v=clamp(parseFloat(this.value)||0,8,400);
-    this.value=String(Math.round(v));
-    l.style.fontSize=Math.round(v);
-    refreshSelectedText();
-  });
-  on('rf-color','click',function(){ openPanel('fill',this); });
-  $$('#rf-align button').forEach(function(b){
-    b.addEventListener('click',function(){
-      var l=selectedLayer();
-      if(!l || l.type!=='text') return;
-      pushHistory();
-      l.style.align=b.dataset.align;
-      refreshSelectedText();
-      $$('#rf-align button').forEach(function(x){ x.classList.toggle('on',x===b); });
-    });
-  });
-
-  bindRange('rf-opacity','rf-opacity-val',function(v){ return Math.round(v)+'%'; },function(l,v){
-    setLayerOpacity(l,clamp(v,0,100)/100);
-  });
-  bindRange('rf-scale','rf-scale-val',function(v){ return Math.round(v)+'%'; },function(l,v){ setLayerScale(l,v); });
-  bindRange('rf-rot','rf-rot-val',function(v){ return Math.round(v)+'°'; },function(l,v){ setLayerRot(l,v); });
-  bindRange('rf-bright','rf-bright-val',function(v){ return String(Math.round(v)); },function(l,v){ setLayerAdjust(l,'b',v); });
-  bindRange('rf-contrast','rf-contrast-val',function(v){ return String(Math.round(v)); },function(l,v){ setLayerAdjust(l,'c',v); });
-  bindRange('rf-sat','rf-sat-val',function(v){ return String(Math.round(v)); },function(l,v){ setLayerAdjust(l,'s',v); });
-}
-function refineBoot(){
-  if(!EMBED) return;
-  applyQuote(state.quote);
-  document.documentElement.classList.add('refine-on');
-  var shell=$('#refine');
-  if(shell) shell.classList.add('on');
-  hydrateIcons(shell);
-  bindRefineUI();
-  populatePropSelects();
-  renderProps();
-  updateHistoryButtons();
-  layoutWorkspace();
 }
 
 /* ============================================================
@@ -5269,6 +5056,785 @@ function whenFontsReady(cb){
     }));
   }).then(fire,fire);
 }
+/* ============================================================
+   22. 编辑器（#refine）：按设计稿 editor.html 的 1:1 界面
+   下面这些同名函数会覆盖上面旧版「精修」的实现（函数声明后者生效）；
+   旧版浮层 DOM（rf-body / rf-props / rf-bottom 等）已从页面移除。
+   ============================================================ */
+state.filter = state.filter || 'all';
+state.selectedIds = state.selectedIds || [];
+state.docName = state.docName || '';
+
+/* 「这一层压着文字」的门槛与动作名（和宿主 eraseTextLayer 的判定一致） */
+var TEXT_OVERLAP_MIN = 200;
+var ERASE_ACTION = '擦掉压在上面的字';
+function eraseEligible(l){
+  if(!l || l.type !== 'image') return false;
+  if(l.role === 'background' || l.role === 'text') return false;
+  return (parseInt(l.textOverlap, 10) || 0) >= TEXT_OVERLAP_MIN;
+}
+
+var ED_SWATCHES = ['#FFFFFF', '#D9D9D9', '#6E6E6E', '#1D1D1D'];
+var edBound = false;
+var edDragRow = null;
+var edTextDirty = false;
+var edRangeDirty = false;
+var edInspectorSel = '';
+
+function edLayersSelected(){
+  var ids = (state.selectedIds && state.selectedIds.length) ? state.selectedIds : (state.selectedId ? [state.selectedId] : []);
+  var out = [];
+  ids.forEach(function(id){ var l = getLayer(id); if(l) out.push(l); });
+  return out;
+}
+function edPrimary(){ return getLayer(state.selectedId) || edLayersSelected()[0] || null; }
+function edVisibleCount(){ var n=0; state.layers.forEach(function(l){ if(l.visible!==false) n++; }); return n; }
+function edTagOf(l){ return l.type==='text' ? '文字' : (l.role==='background' ? '背景' : (l.role==='subject'||l.role==='object' ? '主体' : '图片')); }
+function edFilterOf(l){ return layerGroupKey(l); }
+function edDocName(){ return state.docName || ''; }
+
+function edRenderDocName(){
+  var d = $('#rf-doc');
+  if(!d) return;
+  var name = edDocName();
+  d.textContent = name;
+  d.hidden = !name;
+  var dot = d.previousElementSibling;
+  if(dot && dot.classList && dot.classList.contains('ed-dot')) dot.hidden = !name;
+}
+function edRefreshCounts(){
+  var total = state.layers.length, vis = edVisibleCount();
+  var c = $('#rf-count'); if(c) c.textContent = String(total);
+  var v = $('#rf-vis'); if(v) v.textContent = '可见 ' + vis;
+  var counts = { all: total, text: 0, subject: 0, bg: 0, other: 0 };
+  state.layers.forEach(function(l){ var k = edFilterOf(l); counts[k] = (counts[k]||0) + 1; });
+  $$('#rf-filters [data-filter]').forEach(function(b){
+    var f = b.getAttribute('data-filter');
+    b.setAttribute('aria-pressed', String(f === state.filter));
+    var n = b.querySelector('b');
+    if(n) n.textContent = String(counts[f] || 0);
+  });
+}
+function edSyncSelClasses(){
+  var want = {};
+  edLayersSelected().forEach(function(l){ want[l.id] = 1; });
+  $$('#artboard .lyr').forEach(function(el){ el.classList.toggle('sel', !!want[el.dataset.layerId]); });
+}
+function edVisibleLayers(){
+  return state.layers.slice().sort(function(a,b){ return (b.z||0)-(a.z||0); }).filter(function(l){
+    return state.filter === 'all' || edFilterOf(l) === state.filter;
+  });
+}
+/* 文字层的缩略图只画一层：没改过字用后端字形 PNG 铺满；改过字才现画文字（不再叠原图裁切） */
+function edThumbHtml(l){
+  if(l.type === 'text'){
+    if(!l.textEdited && l.png) return '<img src="' + esc(l.png) + '" alt="">';
+    var st = l.style || {};
+    var color = typeof st.color === 'string' && st.color ? st.color : '#FFFFFF';
+    var weight = Math.max(100, Math.min(900, Math.round(Number(st.fontWeight) || 600)));
+    var t = String(l.text || '').trim();
+    return '<span class="ed-tt" style="color:' + esc(color) + ';font-weight:' + weight + '">' + esc(t.slice(0, 2) || '文') + '</span>';
+  }
+  var src = layerThumbSrc(l) || l.png || '';
+  return src ? '<img src="' + esc(src) + '" alt="">' : '';
+}
+var ED_GRIP = '<svg class="ic" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="7.6" cy="6.4" r="1.1"/><circle cx="12.4" cy="6.4" r="1.1"/><circle cx="7.6" cy="10" r="1.1"/><circle cx="12.4" cy="10" r="1.1"/><circle cx="7.6" cy="13.6" r="1.1"/><circle cx="12.4" cy="13.6" r="1.1"/></svg>';
+/** 只刷新某一行的缩略图（改字时字形 PNG 要立刻换成现画文字，不重建整张列表） */
+function edUpdateRowThumb(l){
+  var row = $('#rf-layers .ed-row[data-layer-id="' + l.id + '"]');
+  var th = row && row.querySelector('.ed-thumb');
+  if(!th) return;
+  th.classList.toggle('is-text', l.type === 'text');
+  th.innerHTML = edThumbHtml(l);
+}
+function edRowEl(l){
+  var row = document.createElement('div');
+  row.className = 'ed-row' + (l.visible === false ? ' is-hidden' : '');
+  row.setAttribute('role', 'option');
+  row.tabIndex = 0;
+  row.setAttribute('data-layer-id', l.id);
+  row.setAttribute('data-testid', 'sl-rf-row');
+  var sel = edLayersSelected().some(function(x){ return x.id === l.id; });
+  row.setAttribute('aria-selected', String(sel));
+  row.innerHTML = '<span class="ed-grip">' + ED_GRIP + '</span>'
+    + '<span class="ed-thumb">' + edThumbHtml(l) + '</span>'
+    + '<span class="ed-meta"><span class="ed-name">' + esc(l.name || '图层') + '</span><span class="ed-type">' + edTagOf(l) + '</span></span>'
+    + '<button class="ed-eye" data-ed-eye="' + l.id + '" title="' + (l.visible === false ? '显示图层' : '隐藏图层') + '" aria-label="' + (l.visible === false ? '显示图层' : '隐藏图层') + '">' + icon(l.visible === false ? 'eyeOff' : 'eye') + '</button>';
+  row.addEventListener('click', function(e){
+    if(e.target.closest && e.target.closest('[data-ed-eye]')) return;
+    edSelect(l.id, e.shiftKey || e.metaKey || e.ctrlKey);
+  });
+  row.addEventListener('keydown', function(e){
+    if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); edSelect(l.id, e.shiftKey || e.metaKey); }
+  });
+  var eye = row.querySelector('[data-ed-eye]');
+  if(eye) eye.addEventListener('click', function(e){ e.stopPropagation(); toggleLayerVisible(l); });
+  var th = row.querySelector('.ed-thumb');
+  if(th) th.classList.toggle('is-text', l.type === 'text');
+  row.addEventListener('pointerdown', edRowDown);
+  return row;
+}
+function edRenderList(){
+  var list = $('#rf-layers');
+  if(!list) return;
+  list.innerHTML = '';
+  if(!state.layers.length){
+    var tip = document.createElement('div');
+    tip.className = 'ed-empty';
+    tip.textContent = '还没有图层。点「重新拆分」或「图片」开始。';
+    list.appendChild(tip);
+    return;
+  }
+  var rows = edVisibleLayers();
+  rows.forEach(function(l){ list.appendChild(edRowEl(l)); });
+  if(!rows.length){
+    var e = document.createElement('div');
+    e.className = 'ed-empty';
+    e.textContent = '这一组没有图层';
+    list.appendChild(e);
+  }
+}
+/* 图层列表拖拽排序：列表从上到下 = 从最上层到最下层，松手后重排 z */
+function edRowDown(e){
+  if(e.button !== 0) return;
+  var row = e.target.closest ? e.target.closest('.ed-row') : null;
+  if(!row) return;
+  if(e.target.closest('[data-ed-eye]')) return;
+  edDragRow = { id: row.getAttribute('data-layer-id'), row: row, y0: e.clientY, moved: false };
+  window.addEventListener('pointermove', edRowMove);
+  window.addEventListener('pointerup', edRowUp, { once: true });
+  window.addEventListener('pointercancel', edRowUp, { once: true });
+}
+function edRowMove(e){
+  if(!edDragRow) return;
+  if(!edDragRow.moved && Math.abs(e.clientY - edDragRow.y0) > 5){
+    if(state.filter !== 'all') return;
+    edDragRow.moved = true;
+    edDragRow.row.classList.add('dragging');
+    document.body.style.cursor = 'grabbing';
+  }
+  if(!edDragRow.moved) return;
+  var list = $('#rf-layers');
+  if(!list) return;
+  var rows = $$('#rf-layers .ed-row').filter(function(r){ return r !== edDragRow.row; });
+  var before = null;
+  for(var i=0; i<rows.length; i++){
+    var b = rows[i].getBoundingClientRect();
+    if(e.clientY < b.top + b.height/2){ before = rows[i]; break; }
+  }
+  if(before) list.insertBefore(edDragRow.row, before);
+  else list.appendChild(edDragRow.row);
+}
+function edRowUp(){
+  window.removeEventListener('pointermove', edRowMove);
+  if(!edDragRow) return;
+  var row = edDragRow.row, moved = edDragRow.moved, id = edDragRow.id;
+  row.classList.remove('dragging');
+  document.body.style.cursor = '';
+  edDragRow = null;
+  if(!moved){ edSelect(id, false); return; }
+  var order = $$('#rf-layers .ed-row').map(function(r){ return r.getAttribute('data-layer-id'); });
+  if(order.length){
+    pushHistory();
+    var byId = {};
+    state.layers.forEach(function(l){ byId[l.id] = l; });
+    var next = [];
+    order.forEach(function(oid){ if(byId[oid]){ next.push(byId[oid]); delete byId[oid]; } });
+    state.layers.forEach(function(l){ if(byId[l.id]) next.push(l); });
+    var total = next.length;
+    next.forEach(function(l, i){ l.z = (total - i) * 10; });
+    state.layers = next;
+    renderStage();
+    renderLayerList();
+    renderProps();
+  }
+}
+function edSelect(id, additive){
+  var l = getLayer(id);
+  if(!l) return;
+  var ids = (state.selectedIds || []).slice();
+  if(additive){
+    var i = ids.indexOf(id);
+    if(i >= 0) ids.splice(i, 1); else ids.push(id);
+    if(!ids.length) ids = [id];
+  } else {
+    ids = [id];
+  }
+  state.selectedIds = ids;
+  state.selectedId = id;
+  if(l.type === 'text'){
+    selectText(id, false);
+    state.selectedIds = ids; state.selectedId = id;
+  } else {
+    selectPlainLayer(id);
+    state.selectedIds = ids; state.selectedId = id;
+  }
+  edSyncSelClasses();
+  edRenderList();
+  renderProps();
+  edRenderTools();
+}
+function edTool(k, btn){
+  var sel = edLayersSelected();
+  if(k === 'show' || k === 'hide'){
+    edBatchVisible(sel, k === 'show');
+    return;
+  }
+  var l = sel[0];
+  if(!l || l.type !== 'text') return;
+  if(k === 'edit'){
+    var ta = $('#rf-inspector [data-ed-text]');
+    if(ta){
+      ta.focus();
+      try{ ta.select(); }catch(e){}
+      ta.classList.add('flash');
+      setTimeout(function(){ ta.classList.remove('flash'); }, 720);
+      if(ta.scrollIntoView) ta.scrollIntoView({ block: 'nearest' });
+    }
+    return;
+  }
+  if(k === 'font'){
+    if(typeof openPanel === 'function'){ openPanel('font', btn); }
+    else { toast('字体面板不可用', 'warn'); }
+    return;
+  }
+  if(k === 'align'){
+    var order = ['left', 'center', 'right'];
+    pushHistory();
+    l.style.align = order[(order.indexOf(l.style.align) + 1) % order.length];
+    refreshSelectedText();
+    renderProps();
+    edRenderTools();
+    edSyncSelClasses();
+    return;
+  }
+}
+function edRenderTools(){
+  var host = $('#rf-tools');
+  if(!host) return;
+  var sel = edLayersSelected();
+  if(sel.length > 1){
+    host.innerHTML = '<span class="ed-tool-lead">已选 ' + sel.length + ' 层</span>'
+      + '<button class="ed-tool" data-ed-tool="show">' + icon('eye') + '<span>显示所选</span></button>'
+      + '<button class="ed-tool" data-ed-tool="hide">' + icon('eyeOff') + '<span>隐藏所选</span></button>';
+    host.classList.add('show');
+    return;
+  }
+  var l = sel[0];
+  if(!l || l.type !== 'text'){
+    host.innerHTML = '';
+    host.classList.remove('show');
+    return;
+  }
+  host.innerHTML = '<button class="ed-tool" data-ed-tool="edit">' + icon('type') + '<span>编辑文字</span></button>'
+    + '<button class="ed-tool" data-ed-tool="font">' + icon('textCase') + '<span>换字体</span></button>'
+    + '<button class="ed-tool" data-ed-tool="align">' + icon('alignCenter') + '<span>对齐</span></button>';
+  host.classList.add('show');
+}
+function edKv(k, v){ return '<div class="ed-kv"><span>' + k + '</span><b>' + v + '</b></div>'; }
+function edRange(label, prop, val, min, max, step, unit, target, testid){
+  var p = Math.max(0, Math.min(100, Math.round((val - min) / (max - min) * 100)));
+  return '<div class="ed-ctrl-row"><span>' + label + '</span><b data-ed-val="' + prop + '">' + val + unit + '</b></div>'
+    + '<input class="ed-range" type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + val + '" data-ed-range="' + prop + '" data-target="' + target + '" style="--p:' + p + '%"' + (testid ? ' data-testid="' + testid + '"' : '') + '>';
+}
+function edSwatches(l){
+  var cur = String((l.style && l.style.color) || '#FFFFFF').toUpperCase();
+  var out = ED_SWATCHES.map(function(c){
+    return '<button class="ed-sw" data-ed-color="' + c + '" aria-pressed="' + (cur === c) + '" style="background:' + c + '" aria-label="' + c + '" title="' + c + '"></button>';
+  }).join('');
+  out += '<label class="ed-sw ed-sw-custom" title="自定义颜色"><input type="color" data-ed-color-input="' + l.id + '" value="' + esc(cur) + '"></label>';
+  return out;
+}
+function edFontOptions(cur){
+  var fams = ['系统默认'];
+  GOOGLE_FONTS.forEach(function(f){ if(fams.indexOf(f.name) < 0) fams.push(f.name); });
+  (state.localFonts || []).forEach(function(n){ if(n && fams.indexOf(n) < 0) fams.push(n); });
+  if(cur && fams.indexOf(cur) < 0) fams.push(cur);
+  var curName = cur || '系统默认';
+  return fams.map(function(n){
+    return '<option value="' + esc(n) + '"' + (n === curName ? ' selected' : '') + '>' + esc(n) + '</option>';
+  }).join('');
+}
+function edWeightOptions(l){
+  var st = l.style || {};
+  var w = normWeight(st.fontWeight);
+  var italic = !!st.italic;
+  return WEIGHTS.map(function(x){
+    var v = String(x.v) + (x.italic ? 'i' : '');
+    var on = (x.v === w && !!x.italic === italic);
+    return '<option value="' + v + '"' + (on ? ' selected' : '') + '>' + esc(x.name) + '</option>';
+  }).join('');
+}
+function edAlignButtons(l){
+  var a = (l.style && l.style.align) || 'left';
+  return ['left', 'center', 'right'].map(function(k){
+    var ic = k === 'left' ? 'alignLeft' : (k === 'center' ? 'alignCenter' : 'alignRight');
+    return '<button data-ed-align="' + k + '" aria-pressed="' + (a === k) + '" title="' + (k === 'left' ? '左对齐' : k === 'center' ? '居中' : '右对齐') + '">' + icon(ic) + '</button>';
+  }).join('');
+}
+function edAct(label, ic, act, disabled, title){
+  return '<button class="ed-act" data-ed-act="' + act + '"' + (disabled ? ' disabled' : '') + ' title="' + esc(title || label) + '">' + icon(ic) + '<span>' + label + '</span></button>';
+}
+function edQuoteGate(q, action){
+  if(!quoteAvailable(q)) return { disabled: true, title: '当前不可用' };
+  return { disabled: false, title: action };
+}
+function edRatioText(){
+  var b = state.board || { w: 1, h: 1 };
+  function gcd(a, b){ while(b){ var t = a % b; a = b; b = t; } return a || 1; }
+  var g = gcd(Math.round(b.w), Math.round(b.h));
+  return Math.round(b.w / g) + ' : ' + Math.round(b.h / g);
+}
+function edDocPanel(){
+  var b = state.board || { w: 1, h: 1 };
+  var z = state.view ? Math.round(state.view.scale * 100) : 100;
+  return '<div class="ed-insp-head"><span class="ed-insp-name">画布</span><span class="ed-kind-tag">' + b.w + ' × ' + b.h + '</span></div>'
+    + '<div class="ed-group"><div class="ed-group-label">画布</div>'
+    + edKv('比例', edRatioText()) + edKv('图层', state.layers.length) + edKv('可见', edVisibleCount()) + edKv('缩放', z + '%')
+    + '</div>'
+    + '<div class="ed-group"><div class="ed-group-label">导出</div>'
+    + edKv('格式', 'PSD') + edKv('尺寸', b.w + ' × ' + b.h) + edKv('色彩', 'sRGB')
+    + '</div>';
+}
+function edMultiPanel(sel){
+  var first = sel[0] || {};
+  var op = Math.round((first.opacity == null ? layerOpacity(first) : first.opacity) * 100);
+  return '<div class="ed-insp-head"><span class="ed-insp-name">已选 ' + sel.length + ' 层</span></div>'
+    + '<div class="ed-group"><div class="ed-group-label">显隐</div><div class="ed-seg">'
+    + '<button data-ed-batch="show" aria-pressed="false">显示</button>'
+    + '<button data-ed-batch="hide" aria-pressed="false">隐藏</button>'
+    + '</div></div>'
+    + '<div class="ed-group"><div class="ed-group-label">变换</div>' + edRange('不透明度', 'opacity', Math.round(op), 0, 100, 1, '%', 'multi', 'sl-rf-opacity') + '</div>'
+    + '<div class="ed-group"><div class="ed-group-label">已选图层</div><div class="ed-mini">'
+    + sel.map(function(l){ return '<div class="ed-mini-row">' + icon('layers') + '<span>' + esc(l.name || '图层') + '</span><span class="ed-mini-tag">' + edTagOf(l) + '</span></div>'; }).join('')
+    + '</div></div>';
+}
+function edTextPanel(l){
+  var st = l.style || {};
+  var hasText = String(l.text == null ? '' : l.text).trim() !== '';
+  var size = Math.round(st.fontSize || 48);
+  var op = Math.round(layerOpacity(l) * 100);
+  var sc = Math.round(layerScalePct(l));
+  var cur = st.fontFamily || '系统默认';
+  var ocrColor = String(l.ocrColor || st.color || '').toUpperCase();
+  var ocrText = String(l.ocrText == null ? (l.text || '') : l.ocrText).trim();
+  var h = '<div class="ed-insp-head"><span class="ed-insp-name">' + esc(l.name || '文字层') + '</span><span class="ed-kind-tag">' + (hasText ? '文字' : '图片') + '</span></div>';
+  h += '<div class="ed-group"><div class="ed-group-label">内容</div>'
+    + '<textarea class="ed-field" rows="3" spellcheck="false" data-ed-text="' + l.id + '" data-testid="sl-rf-text-content">' + esc(l.text || '') + '</textarea>'
+    + (ocrText ? '<div class="ed-ocr-line"><span>识别原文</span><b>' + esc(ocrText) + '</b><em>' + esc(ocrColor) + '</em></div>' : '')
+    + '</div>';
+  h += '<div class="ed-group"><div class="ed-group-label">排版</div>'
+    + edRange('字号', 'size', size, 12, 200, 1, ' px', l.id, 'sl-rf-size')
+    + '<div class="ed-ctrl-row" style="margin-top:12px"><span>字体</span></div>'
+    + '<select class="ed-field" data-ed-font="' + l.id + '" data-testid="sl-rf-font">' + edFontOptions(cur) + '</select>'
+    + '<div class="ed-ctrl-row"><span>字重</span></div>'
+    + '<select class="ed-field" data-ed-weight="' + l.id + '" data-testid="sl-rf-weight">' + edWeightOptions(l) + '</select>'
+    + '<div class="ed-ctrl-row"><span>对齐</span></div><div class="ed-seg">' + edAlignButtons(l) + '</div>'
+    + '</div>';
+  h += '<div class="ed-group"><div class="ed-group-label">颜色</div><div class="ed-swatches">' + edSwatches(l) + '</div></div>';
+  h += '<div class="ed-group"><div class="ed-group-label">变换</div>'
+    + edRange('不透明度', 'opacity', op, 0, 100, 1, '%', l.id, 'sl-rf-opacity')
+    + edRange('缩放', 'scale', sc, 10, 300, 1, '%', l.id, 'sl-rf-scale')
+    + '</div>';
+  return h;
+}
+function edImagePanel(l){
+  var st = l.style || {};
+  var op = Math.round(layerOpacity(l) * 100);
+  var sc = Math.round(layerScalePct(l));
+  var rot = Math.round(+l.rot || 0);
+  var a = layerAdjust(l);
+  var gateRecut = edQuoteGate(state.quote, '重新抠图');
+  var gateResplit = edQuoteGate(state.quote, '重新拆这一层');
+  var gateErase = edQuoteGate(state.quote, ERASE_ACTION);
+  var isBg = l.role === 'background';
+  var h = '<div class="ed-insp-head"><span class="ed-insp-name">' + esc(l.name || '图层') + '</span><span class="ed-kind-tag">' + edTagOf(l) + '</span></div>';
+  h += '<div class="ed-group"><div class="ed-group-label">变换</div>'
+    + edRange('不透明度', 'opacity', op, 0, 100, 1, '%', l.id, 'sl-rf-opacity')
+    + edRange('缩放', 'scale', sc, 10, 300, 1, '%', l.id, 'sl-rf-scale')
+    + edRange('旋转', 'rot', rot, -180, 180, 1, '°', l.id, 'sl-rf-rot')
+    + '</div>';
+  h += '<div class="ed-group"><div class="ed-group-label">调色</div>'
+    + edRange('亮度', 'bright', Math.round(a.b), -100, 100, 1, '', l.id, 'sl-rf-bright')
+    + edRange('对比度', 'contrast', Math.round(a.c), -100, 100, 1, '', l.id, 'sl-rf-contrast')
+    + edRange('饱和度', 'saturate', Math.round(a.s), -100, 100, 1, '', l.id, 'sl-rf-sat')
+    + '</div>';
+  h += '<div class="ed-group"><div class="ed-group-label">单层动作</div>';
+  h += edAct('修改（无损编辑）', 'wand2', 'modify');
+  if(isBg) h += edAct('替换背景', 'upload', 'replace', false, '在画布上替换背景层');
+  else h += edAct('替换图片', 'upload', 'replace', false, '在画布上替换这一层的图');
+  h += edAct('重新抠图', 'scissors', 'recutout', gateRecut.disabled, gateRecut.title);
+  h += edAct('重新拆这一层', 'layers', 'resplit-layer', gateResplit.disabled, gateResplit.title);
+  if(eraseEligible(l)) h += edAct(ERASE_ACTION, 'brush', 'erase-text', gateErase.disabled, gateErase.title);
+  h += '</div>';
+  return h;
+}
+function edRenderInspector(){
+  var host = $('#rf-inspector');
+  if(!host) return;
+  var sel = edLayersSelected();
+  var key = sel.map(function(l){ return l.id; }).join('|');
+  var keep = (key === edInspectorSel) ? host.scrollTop : 0;
+  edInspectorSel = key;
+  if(!state.layers.length){ host.innerHTML = edDocPanel(); return; }
+  if(!sel.length){ host.innerHTML = edDocPanel(); }
+  else if(sel.length > 1){ host.innerHTML = edMultiPanel(sel); }
+  else { host.innerHTML = sel[0].type === 'text' ? edTextPanel(sel[0]) : edImagePanel(sel[0]); }
+  host.scrollTop = keep;
+}
+function edBatchVisible(list, vis){
+  if(!list.length) return;
+  pushHistory();
+  var ids = {};
+  list.forEach(function(l){ ids[l.id] = 1; });
+  state.layers.forEach(function(l){ if(ids[l.id]) l.visible = vis; });
+  renderStage();
+  renderLayerList();
+  renderProps();
+  edRenderTools();
+  toast(vis ? '已显示 ' + list.length + ' 层' : '已隐藏 ' + list.length + ' 层', '', 1600);
+}
+function edSyncRangeValue(prop, val, label){
+  var inp = $('#rf-inspector [data-ed-range="' + prop + '"]');
+  if(inp){
+    inp.value = String(val);
+    var mn = +inp.min || 0, mx = +inp.max || 100;
+    inp.style.setProperty('--p', Math.round((val - mn) / (mx - mn) * 100) + '%');
+  }
+  var b = $('#rf-inspector [data-ed-val="' + prop + '"]');
+  if(b && label != null) b.textContent = label;
+}
+function edApplyRange(prop, v, target){
+  var list = target === 'multi' ? edLayersSelected() : (edPrimary() ? [edPrimary()] : []);
+  list.forEach(function(l){
+    if(!l) return;
+    if(prop === 'opacity') setLayerOpacity(l, clamp(v, 0, 100) / 100);
+    else if(prop === 'scale') setLayerScale(l, v);
+    else if(prop === 'rot') setLayerRot(l, v);
+    else if(prop === 'size'){ l.style.fontSize = Math.round(clamp(v, 8, 400)); refreshSelectedText(); }
+    else if(prop === 'bright') setLayerAdjust(l, 'b', v);
+    else if(prop === 'contrast') setLayerAdjust(l, 'c', v);
+    else if(prop === 'saturate') setLayerAdjust(l, 's', v);
+  });
+  if(prop === 'size'){ edSyncSelClasses(); }
+  updateTextFrame();
+}
+function edValueLabel(prop, v){
+  if(prop === 'opacity' || prop === 'scale') return Math.round(v) + '%';
+  if(prop === 'size') return Math.round(v) + ' px';
+  if(prop === 'rot') return Math.round(v) + '°';
+  return String(Math.round(v));
+}
+function edInspectorClick(e){
+  var t = e.target;
+  var sw = t.closest ? t.closest('[data-ed-color]') : null;
+  if(sw){
+    var l = edPrimary();
+    if(l){ pushHistory(); l.style.color = sw.getAttribute('data-ed-color'); refreshSelectedText(); /* keep OCR color as-is */ renderProps(); }
+    return;
+  }
+  var al = t.closest ? t.closest('[data-ed-align]') : null;
+  if(al){
+    var lt = edPrimary();
+    if(lt && lt.type === 'text'){ pushHistory(); lt.style.align = al.getAttribute('data-ed-align'); refreshSelectedText(); renderProps(); }
+    return;
+  }
+  var bt = t.closest ? t.closest('[data-ed-batch]') : null;
+  if(bt){ edBatchVisible(edLayersSelected(), bt.getAttribute('data-ed-batch') === 'show'); return; }
+  var act = t.closest ? t.closest('[data-ed-act]') : null;
+  if(act){
+    if(act.disabled) return;
+    var k = act.getAttribute('data-ed-act');
+    var ops = {
+      modify: ['modify', '修改'],
+      replace: ['replace', edPrimary() && edPrimary().role === 'background' ? '替换背景' : '替换图片'],
+      recutout: ['recutout', '重新抠图'],
+      'resplit-layer': ['resplit-layer', '重新拆这一层'],
+      'erase-text': ['erase-text', ERASE_ACTION]
+    };
+    var op = ops[k];
+    if(op) sendLayerOp(op[0], op[1]);
+    return;
+  }
+}
+function edInspectorInput(e){
+  var t = e.target;
+  if(!t || !t.getAttribute) return;
+  var tid = t.getAttribute('data-ed-text');
+  if(tid){
+    var l = getLayer(tid);
+    if(!l) return;
+    if(!edTextDirty){ pushHistory(); edTextDirty = true; }
+    l.text = t.value;
+    l.textEdited = true;
+    var nm = String(l.text || '').trim().replace(/\s+/g, ' ').slice(0, 26) || '文字层';
+    l.name = nm;
+    var el = $('#artboard .lyr-text[data-layer-id="' + l.id + '"] .txt');
+    if(el) el.textContent = l.text;
+    fitTextLayer(l);
+    updateTextFrame();
+    var row = $('#rf-layers .ed-row[data-layer-id="' + l.id + '"] .ed-name');
+    if(row) row.textContent = nm;
+    edUpdateRowThumb(l);
+    return;
+  }
+  var cid = t.getAttribute('data-ed-color-input');
+  if(cid){
+    var lc = getLayer(cid);
+    if(lc){ if(!edRangeDirty){ pushHistory(); edRangeDirty = true; } lc.style.color = t.value; refreshSelectedText(); }
+    return;
+  }
+  var prop = t.getAttribute('data-ed-range');
+  if(!prop) return;
+  if(!edRangeDirty){ pushHistory(); edRangeDirty = true; }
+  var v = parseFloat(t.value) || 0;
+  edApplyRange(prop, v, t.getAttribute('data-target'));
+  edSyncRangeValue(prop, v, edValueLabel(prop, v));
+}
+function edInspectorChange(e){
+  var t = e.target;
+  if(!t || !t.getAttribute) return;
+  var fid = t.getAttribute('data-ed-font');
+  if(fid){
+    var l = getLayer(fid);
+    if(l){ pushHistory(); l.style.fontFamily = t.value; if(t.value !== '系统默认') saveRecentFont(t.value); refreshSelectedText(); }
+    return;
+  }
+  var wid = t.getAttribute('data-ed-weight');
+  if(wid){
+    var lw = getLayer(wid);
+    if(lw){
+      pushHistory();
+      var s = String(t.value);
+      var italic = s.indexOf('i') >= 0;
+      lw.style.fontWeight = normWeight(parseInt(s, 10) || 400);
+      lw.style.italic = italic;
+      refreshSelectedText();
+    }
+    return;
+  }
+  if(t.getAttribute('data-ed-range')){
+    edRangeDirty = false;
+  }
+  if(t.getAttribute('data-ed-color-input')) edRangeDirty = false;
+}
+function edInspectorFocus(e){
+  if(e.target && e.target.getAttribute && e.target.getAttribute('data-ed-text')) edTextDirty = false;
+}
+function edEditorRefresh(){
+  edRefreshCounts();
+  edRenderList();
+  edRenderInspector();
+  edRenderTools();
+  edRenderDocName();
+  updateZoomLabel();
+  edSyncResplit();
+}
+function edSyncResplit(){
+  var b = $('#rf-resplit');
+  if(!b) return;
+  var g = edQuoteGate(state.quote, '重新拆分');
+  b.disabled = !!g.disabled;
+  b.title = g.title;
+}
+function edBindUI(){
+  if(edBound) return;
+  edBound = true;
+  function on(id, ev, fn){ var el = document.getElementById(id); if(el) el.addEventListener(ev, fn); }
+  on('rf-back', 'click', function(){ embedPost('close'); });
+  on('rf-save', 'click', function(){ edDoSave(); });
+  on('rf-composite', 'click', function(){ if(!state.layers.length){ toast('还没有图层可合成', 'warn'); return; } saveCompositeOnly(); });
+  on('rf-psd', 'click', function(){ if(!state.layers.length){ toast('还没有图层可导出', 'warn'); return; } exportPsd(); });
+  on('rf-resplit', 'click', function(){
+    var ls = state.lastSplit || { mode: 'auto', prompt: '', selection: null };
+    startSplit(ls.mode || 'auto', ls.prompt || '', ls.selection || null);
+  });
+  on('rf-add-image', 'click', function(){ var fi = $('#rf-image-input'); if(fi) fi.click(); });
+  on('rf-add-text', 'click', function(){ addTextLayer(); });
+  on('rf-image-input', 'change', function(){
+    var f = this.files && this.files[0];
+    this.value = '';
+    if(f) edAddImageLayer(f);
+  });
+  on('rf-zoom', 'click', function(){ fitResultView(); });
+  on('rf-zoom-in', 'click', function(){ zoomResultBy(1.25); });
+  on('rf-zoom-out', 'click', function(){ zoomResultBy(1 / 1.25); });
+  var fl = $('#rf-filters');
+  if(fl) fl.addEventListener('click', function(e){
+    var b = e.target.closest ? e.target.closest('[data-filter]') : null;
+    if(!b) return;
+    state.filter = b.getAttribute('data-filter');
+    edRefreshCounts();
+    edRenderList();
+  });
+  var tools = $('#rf-tools');
+  if(tools) tools.addEventListener('click', function(e){
+    var b = e.target.closest ? e.target.closest('[data-ed-tool]') : null;
+    if(!b) return;
+    edTool(b.getAttribute('data-ed-tool'), b);
+  });
+  var stageEl = $('#stage');
+  if(stageEl){
+    var stageDownAt = null;
+    stageEl.addEventListener('pointerdown', function(e){ stageDownAt = { x: e.clientX, y: e.clientY }; });
+    stageEl.addEventListener('pointerup', function(e){
+      var d = stageDownAt;
+      stageDownAt = null;
+      if(!d || e.button !== 0) return;
+      if(Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) return;
+      var t = e.target;
+      if(t.closest && (t.closest('.lyr') || t.closest('.text-frame') || t.closest('#result-loading'))) return;
+      if(!state.selectedId && !(state.selectedIds && state.selectedIds.length)) return;
+      deselectText(true);
+      state.selectedIds = [];
+      edRenderTools();
+      edRenderInspector();
+    });
+  }
+  var insp = $('#rf-inspector');
+  if(insp){
+    insp.addEventListener('click', edInspectorClick);
+    insp.addEventListener('input', edInspectorInput);
+    insp.addEventListener('change', edInspectorChange);
+    insp.addEventListener('focusin', edInspectorFocus);
+  }
+}
+function edDoSave(){
+  var b = $('#rf-save');
+  if(!b || b.getAttribute('data-busy')) return;
+  b.setAttribute('data-busy', '1');
+  b.classList.add('is-saved');
+  b.innerHTML = icon('check') + '<span>已保存</span>';
+  saveAsImageNode();
+  setTimeout(function(){
+    var live = $('#rf-save');
+    if(!live) return;
+    live.classList.remove('is-saved');
+    live.innerHTML = '<span>保存到画布</span>';
+    live.removeAttribute('data-busy');
+  }, 1600);
+}
+function edMaxZ(){
+  var z = 0;
+  state.layers.forEach(function(l){ z = Math.max(z, l.z || 0); });
+  return z;
+}
+function edAddImageLayer(file){
+  if(!/^image\//.test(file.type)){ toast('请选择图片文件', 'err'); return; }
+  var fr = new FileReader();
+  fr.onload = function(){
+    loadImage(fr.result).then(function(img){
+      var b = state.board || { w: DESIGN.w, h: DESIGN.h };
+      var iw = img.naturalWidth || img.width || 1, ih = img.naturalHeight || img.height || 1;
+      var s = Math.min((b.w * 0.45) / iw, (b.h * 0.45) / ih, 1);
+      var w = Math.max(8, Math.round(iw * s)), h = Math.max(8, Math.round(ih * s));
+      var rect = { x: Math.round((b.w - w) / 2), y: Math.round((b.h - h) / 2), w: w, h: h };
+      var c = document.createElement('canvas');
+      c.width = b.w; c.height = b.h;
+      c.getContext('2d').drawImage(img, rect.x, rect.y, rect.w, rect.h);
+      pushHistory();
+      var layer = normalizeLayer({
+        id: 'I' + Date.now().toString(36),
+        name: '图片 ' + (state.layers.length + 1),
+        type: 'image', role: 'image', z: edMaxZ() + 10,
+        bbox: { x: 0, y: 0, w: b.w, h: b.h },
+        png: c.toDataURL('image/png'), style: {}, visible: true
+      }, state.layers.length, b);
+      layer.tf = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+      state.layers.push(layer);
+      renderStage();
+      edSelect(layer.id, false);
+      toast('已添加图片图层', '', 1800);
+    }).catch(function(){ toast('图片解析失败', 'err'); });
+  };
+  fr.onerror = function(){ toast('图片读取失败', 'err'); };
+  fr.readAsDataURL(file);
+}
+
+/* ---------- 覆盖旧版「精修」UI ---------- */
+function renderProps(){
+  if(!EMBED) return;
+  edRenderInspector();
+  edRenderTools();
+}
+function renderLayerList(){
+  if(EMBED){
+    edRefreshCounts();
+    edRenderList();
+    renderProps();
+    return;
+  }
+  var list = $('#layer-list');
+  if(!list) return;
+  list.innerHTML = '';
+  var lc = $('#layer-count');
+  if(lc) lc.textContent = String(state.layers.length);
+  if(!state.layers.length){ return; }
+  var sorted = state.layers.slice().sort(function(a,b){ return (b.z||0)-(a.z||0); });
+  sorted.forEach(function(l){ list.appendChild(makeLayerRow(l)); });
+}
+function layoutRefine(){
+  var host = $('#rf-stage');
+  if(!host) return;
+  var W = host.clientWidth, H = host.clientHeight;
+  if(!W || !H) return;
+  var b = state.board || { w: DESIGN.w, h: DESIGN.h };
+  var stage = $('#stage'), ab = $('#artboard');
+  if(stage){ stage.style.width = W + 'px'; stage.style.height = H + 'px'; }
+  if(ab){ ab.style.width = b.w + 'px'; ab.style.height = b.h + 'px'; }
+  var v = state.view;
+  if(v){
+    v.vw = W; v.vh = H;
+    if(v.fitPending){ v.fitPending = false; fitResultView(); }
+    else { clampResultPan(v); applyResultView(); }
+  }
+  updateZoomLabel();
+}
+function mountRefineNodes(){
+  if(!EMBED) return;
+  var shell = $('#refine');
+  if(shell) shell.classList.add('on');
+  var stage = $('#stage'), ld = $('#result-loading');
+  var hostStage = $('#rf-stage');
+  if(hostStage){
+    if(stage && stage.parentNode !== hostStage) hostStage.appendChild(stage);
+    if(ld && ld.parentNode !== hostStage) hostStage.appendChild(ld);
+  }
+  var oldPanel = $('#layer-panel');
+  if(oldPanel) oldPanel.classList.add('off');
+}
+function updateZoomLabel(){
+  if(!state.view) return;
+  var pct = Math.round(state.view.scale * 100);
+  var v = $('#rf-zoomval');
+  if(v) v.textContent = pct + '%';
+  var el = $('#zoom-pct');
+  if(el){
+    el.textContent = pct + '%';
+    el.title = '当前缩放 ' + pct + '% · 点击适应窗口';
+  }
+}
+function applyQuote(q){
+  state.quote = q || null;
+  edSyncResplit();
+  updateSubmitState();
+  if(EMBED) renderProps();
+}
+function syncRefineColor(){}
+function bindRefineUI(){
+  edBindUI();
+}
+function refineBoot(){
+  if(!EMBED) return;
+  var shell = $('#refine');
+  if(shell) shell.classList.add('on');
+  hydrateIcons(shell);
+  edBindUI();
+  edEditorRefresh();
+  layoutWorkspace();
+  setTimeout(function(){ edEditorRefresh(); layoutAll(); }, 60);
+}
+
 function init(){
   hydrateIcons(document);
   $('#node-hint').textContent=EMBED?'正在载入原图…':'请从画布中的图片节点打开';
@@ -5325,6 +5891,8 @@ function adoptRefineLayers(d){
   var board=state.board;
   state.layers=(d.layers||[]).map(function(l,i){ return normalizeLayer(l,i,board); });
   state.selectedId=null;
+  state.selectedIds=[];
+  state.docName=String(d.docName||d.docTitle||'').trim();
   state.showOrig=false;
   var so=$('#show-orig'); if(so) so.checked=false;
   var rt=$('#rb-title'); if(rt) rt.textContent='编辑';
@@ -5336,6 +5904,7 @@ function adoptRefineLayers(d){
   renderStage();
   renderLayerList();
   renderProps();
+  edRenderDocName(); edSyncResplit(); edRefreshCounts(); edRenderTools(); updateZoomLabel();
   state.view.fitPending=true;
   layoutAll();
   if(INLINE) inlineSetSourceHidden(true);

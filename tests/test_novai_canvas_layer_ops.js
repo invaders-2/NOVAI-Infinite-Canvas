@@ -81,11 +81,19 @@ assert(cloud.includes('await applyLayerReshapeResult(store, layerNode.id, {}, { 
 assert(cloud.includes('export async function resplitLayer(store: CanvasStore, gid: string, layerId: string): Promise<boolean>'), 'splitCloud 有 resplitLayer（局部再拆）');
 assert(cloud.includes('return mergeSplitIntoLayer(store, gid, layerNode.id, run.payload);'), '重新拆这一层的结果替换 / 并入当前图层组');
 assert(lg.includes('export function mergeSplitIntoLayer(store: CanvasStore, gid: string, layerNodeId: string, result: SplitResult): boolean'), '图层组模块提供 mergeSplitIntoLayer');
-assert(tool.includes('id="rf-cutout-price"') && tool.includes('id="rf-resplit-layer"'), '精修右栏：重新抠图 / 重新拆这一层都有价格位');
-assert(tool.includes("sendLayerOp('recutout','重新抠图')") && tool.includes("sendLayerOp('resplit-layer','重新拆这一层')"), '两个按钮分别发 recutout / resplit-layer 给宿主');
-assert(tool.includes("sendLayerOp(k==='cutout'?'recutout':k") , '底栏「抠图」也收敛到云端 recutout（不再依赖本地抠图模型）');
-assert(tool.includes('function quotePrice(') && tool.includes('function paintPrice(') && tool.includes('function applyQuote('), '工具页按报价显示价格 / 置灰');
-assert(tool.includes("btn.disabled=!ok;") && tool.includes('btn.title=quoteTitle(q,action);'), '不可用时置灰 + 悬停说原因');
+/** 编辑器 JS 模块（设计稿版）：只在这段里断言编辑器行为 */
+const edStart2 = tool.indexOf('   22. 编辑器（#refine）');
+const edEnd2 = tool.lastIndexOf('function init(){');
+const ed = edStart2 >= 0 && edEnd2 > edStart2 ? tool.slice(edStart2, edEnd2) : '';
+assert(ed.includes("edAct('重新抠图', 'scissors', 'recutout'") && ed.includes("edAct('重新拆这一层', 'layers', 'resplit-layer'"), '右栏单层动作：重新抠图 / 重新拆这一层');
+assert(!ed.includes('rf-price') && !ed.includes('积分') && !ed.includes('paintPrice'), '单层动作不显示价格 / 积分');
+assert(ed.includes("recutout: ['recutout', '重新抠图']") && ed.includes("'resplit-layer': ['resplit-layer', '重新拆这一层']") && ed.includes('sendLayerOp(op[0], op[1])'), '两个按钮分别发 recutout / resplit-layer 给宿主');
+assert(!tool.includes("data-rf-tool=\"cutout\"") && !tool.includes('data-rf-tool="cutout"'), '底栏不再有「抠图」那颗（入口收敛到右栏）');
+assert(ed.includes('function edQuoteGate(') && ed.includes("edQuoteGate(state.quote, '重新抠图')") && !ed.includes('quotePrice'), '不可用时置灰 + 悬停说原因（不写价格）');
+assert(ed.includes('function edSyncResplit(') && ed.includes('b.disabled = !!g.disabled'), '重新拆分按报价可用性置灰');
+assert(!/edAct\('局部重绘'|edAct\('扩图'|edAct\('裁剪'/.test(ed), '右栏单层动作没有局部重绘 / 扩图 / 裁剪');
+assert(!ed.includes("inpaint: [") && !ed.includes("outpaint: [") && !ed.includes("crop: [") && !ed.includes("'inpaint'") && !ed.includes("'outpaint'") && !ed.includes("'crop'"), '这三样的 JS 分支也清干净（不留死代码）');
+assert(ed.includes("edAct('修改（无损编辑）'") && ed.includes("edAct('替换图片'") && ed.includes("edAct('替换背景'"), '右栏只留修改（无损编辑）/ 替换图片（背景层是替换背景）');
 
 /* ---------- 1.6 擦字改手动：右栏按钮 / textOverlap 条件 / op 路由 / keep 落位 ---------- */
 assert(cloud.includes('export const ERASE_PATH = "/api/canvas/split/erase";'), '擦字走 POST /api/canvas/split/erase');
@@ -112,17 +120,14 @@ assert(lg.includes('已拆成 ${nodes.length} 层，双击展开'), '完成 toas
 assert(!lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '旧文案「放在原图右边」已删除');
 assert(lg.includes('const pressingWarn = warns.find((t) => t.includes("压着文字"));'), 'warnings 里这句话不一定排第一，优先挑出来显示');
 
-assert(tool.includes('id="rf-erase-text"') && tool.includes('id="rf-erase-text-price"'), '精修右栏有「擦掉压在上面的字」按钮 + 价格位');
-assert(tool.includes('<span>擦掉压在上面的字</span><span class="rf-sep" id="rf-erase-text-sep" hidden>·</span><span class="rf-price" id="rf-erase-text-price" hidden></span>'), '按钮读作「擦掉压在上面的字 · 约 N 积分」（中间那颗点跟价格一起出现）');
-assert(tool.includes('.rf-sep{flex:0 0 auto;color:var(--fg3);line-height:1}'), '分隔点是淡色文字（不加描边 / 边框，沿用磨砂按钮）');
-assert(tool.includes("if(sep) sep.hidden=!quotePrice(state.eraseQuote);"), '价格不显示时（自带 Key / 积分未知）分隔点一起收掉');
-assert(tool.includes('var TEXT_OVERLAP_MIN=200;'), '工具页用同一个阈值 200');
-assert(tool.includes("if(l.role==='background' || l.role==='text') return false;"), '背景 / 文字层不出现这颗按钮');
-assert(tool.includes('return (parseInt(l.textOverlap,10)||0)>=TEXT_OVERLAP_MIN;'), '按该层 textOverlap 决定显示');
-assert(tool.includes("sendLayerOp('erase-text',ERASE_ACTION)"), '点击把 erase-text 交回宿主');
-assert(tool.includes("'/erase/quote?mode='") && tool.includes("'&resolution='"), '擦字报价 GET /api/canvas/split/erase/quote?mode=&resolution=');
-assert(tool.includes('function paintPriceWith(') && tool.includes('function paintErasePrice(){'), '价格显示复用同一套 paintPrice');
-assert(tool.includes('function quoteTitle(q,action)'), '置灰原因沿用现有 quoteTitle（写在 title 上）');
+assert(ed.includes("if(eraseEligible(l)) h += edAct(ERASE_ACTION, 'brush', 'erase-text'"), '右栏有「擦掉压在上面的字」按钮（只在这一层压着字时出现）');
+assert(!ed.includes('rf-sep') && !ed.includes('rf-price') && !ed.includes('积分'), '擦字按钮不挂价格 / 分隔点（编辑器内不显示报价）');
+assert(ed.includes('var TEXT_OVERLAP_MIN = 200;'), '工具页用同一个阈值 200');
+assert(ed.includes("if(l.role === 'background' || l.role === 'text') return false;"), '背景 / 文字层不出现这颗按钮');
+assert(ed.includes('(parseInt(l.textOverlap, 10) || 0) >= TEXT_OVERLAP_MIN'), '按该层 textOverlap 决定显示');
+assert(ed.includes("'erase-text': ['erase-text', ERASE_ACTION]") && ed.includes('sendLayerOp(op[0], op[1])'), '点击把 erase-text 交回宿主');
+assert(!tool.includes('/erase/quote'), '编辑器不再查擦字报价（价格不显示，能不能擦交给宿主判断）');
+assert(!ed.includes('paintErasePrice') && !ed.includes('quoteTitle') && !ed.includes('paintPriceWith'), '没有价格绘制函数');
 assert(tool.includes('...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {})'), '保存时把 textOverlap 原样带回图层组');
 
 /* ---------- 2. 行为级（临时 bundle + 假 store / 假 DOM） ---------- */
@@ -517,5 +522,5 @@ async function test(name, fn) {
         for (const f of failures) console.log('       ' + f.name + ': ' + (f.error && f.error.stack ? f.error.stack.split('\n').slice(0, 3).join('\n') : f.error));
         process.exit(1);
     }
-    console.log('[PASS] 单层写回按轮廓分两类：keep（旧 alpha 裁回原 bbox）/ reshape（结果自己的尺寸与 alpha 重算 bbox，组框长大、中心不动、一次撤销一次 toast）；扩图 / 重新抠图 / 替换走 reshape，engine 与 registry 写回都按标记分派；重新抠图（云端主体步骤，先报价）与重新拆这一层（局部再拆，结果按 bbox 偏移并回组、层序重排）；擦字改手动（按钮只看 textOverlap ≥ 200 的人物/物件层、报价走 /erase/quote、一次 POST /api/canvas/split/erase、结果按 keep 落位并把 textOverlap 清零）');
+    console.log('[PASS] 单层写回按轮廓分两类：keep（旧 alpha 裁回原 bbox）/ reshape（结果自己的尺寸与 alpha 重算 bbox，组框长大、中心不动、一次撤销一次 toast）；扩图 / 重新抠图 / 替换走 reshape，engine 与 registry 写回都按标记分派；重新抠图（云端主体步骤）与重新拆这一层（局部再拆，结果按 bbox 偏移并回组、层序重排）；擦字改手动（按钮只看 textOverlap ≥ 200 的人物/物件层、一次 POST /api/canvas/split/erase、结果按 keep 落位并把 textOverlap 清零）；新版编辑器：单层动作在右栏、不显示任何价格 / 积分');
 })();

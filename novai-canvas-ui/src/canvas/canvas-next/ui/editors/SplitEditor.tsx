@@ -12,7 +12,7 @@
 import { isAssetRef } from "../../../canvasAssetRefs";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { fitMediaBox } from "../../mediaFit";
-import { outOf, uid } from "../../model";
+import { genOf, outOf, uid } from "../../model";
 import type { CanvasStore } from "../../store";
 import type { CanvasNode } from "../../../react-canvas/reactCanvasStore";
 import { useCtl, useS, type Ctl } from "../ctx";
@@ -67,6 +67,8 @@ export type RefineLayer = {
   bbox: LayerBBox; png: string; text: string; style: LayerStyle; visible: boolean;
   /** 与文字层重叠的像素数：工具页按它显示「擦掉压在上面的字」（≥ 200 才算压着字） */
   textOverlap: number;
+  /** 文字被改过：工具页缩略图从「字形 PNG」切到「现画文字」 */
+  textEdited?: boolean;
 };
 
 type SeState = { id: string; mode: SplitMode } | null;
@@ -106,6 +108,8 @@ function refineSourceOf(store: CanvasStore, gid: string) {
   if (!group || !meta) return null;
   const src: CanvasNode | undefined = meta.sourceNodeId ? store.node(meta.sourceNodeId) : undefined;
   const image = meta.sourceUrl || (src ? outOf(src)?.url || "" : "");
+  // 顶栏「标题 · 文档名」用的名字：源图节点的标题（没有源图就留空，页面只显示「编辑」）
+  const docName = src ? genOf(src).title || "" : "";
   const layers: RefineLayer[] = layerNodesOf(store.state.doc, gid).map((n) => {
     const lm = layerMetaOf(n)!;
     return {
@@ -117,9 +121,10 @@ function refineSourceOf(store: CanvasStore, gid: string) {
       style: lm.style || {},
       visible: !lm.hidden,
       textOverlap: Math.max(0, Math.round(Number(lm.textOverlap) || 0)),
+      ...(lm.textEdited === true ? { textEdited: true } : {}),
     };
   });
-  return { image, width: Math.max(1, meta.srcW), height: Math.max(1, meta.srcH), layers };
+  return { image, width: Math.max(1, meta.srcW), height: Math.max(1, meta.srcH), layers, docName };
 }
 
 /* ---------- 编辑层 ---------- */
@@ -189,7 +194,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   const [ready, setReady] = useState(false);
   const [stalled, setStalled] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [prepared, setPrepared] = useState<{ image: string; width: number; height: number; assetRef: string; layers?: RefineLayer[] } | null>(null);
+  const [prepared, setPrepared] = useState<{ image: string; width: number; height: number; assetRef: string; layers?: RefineLayer[]; docName?: string } | null>(null);
   /** 这次拆分的云端报价：推给工具页，「重新拆分 / 重新抠图 / 重新拆这一层」要事先显示价格 */
   const [quote, setQuote] = useState<SplitQuote | null | undefined>(undefined);
   /** 这次拆解 / 精修落下的图层组：保存时写回它（只存合成图仍走旧路径） */
@@ -285,11 +290,11 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
         const assetRef = assetPathOf(url) || assetPathOf(raw);
         if (assetRef) {
           const size = await imageSizeOf(assetRef);
-          if (alive && aliveRef.current) setPrepared({ image: url, width: size.w, height: size.h, assetRef });
+          if (alive && aliveRef.current) setPrepared({ image: url, width: size.w, height: size.h, assetRef, docName: genOf(node).title || "" });
           return;
         }
         const prep = await toDataUrl(url, null);
-        if (alive && aliveRef.current) setPrepared({ ...prep, assetRef: "" });
+        if (alive && aliveRef.current) setPrepared({ ...prep, assetRef: "", docName: genOf(node).title || "" });
       } catch (err) {
         if (alive && aliveRef.current) fail(err instanceof Error ? err.message : String(err));
       }
@@ -317,7 +322,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     send({
       type: "init", image: prepared.image, width: prepared.width, height: prepared.height,
       assetRef: prepared.assetRef, mode, apiBase: location.origin, apiPath: API_PATH,
-      title: refine ? "编辑" : "拆分结果", theme: resolved,
+      title: refine ? "编辑" : "拆分结果", docName: prepared.docName || "", theme: resolved,
       // 精修：把组里现有的层交给工具页（页面收到非空 layers 就采用、跳过自动拆分）
       ...(prepared.layers && prepared.layers.length ? { layers: prepared.layers } : {}),
     });
