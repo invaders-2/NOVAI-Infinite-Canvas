@@ -7,6 +7,7 @@ This folder contains third-party assets mirrored locally so the app can load wit
 - `js/tailwindcss-cdn.js`: local mirror of `https://cdn.tailwindcss.com`
 - `js/lucide.js`: local mirror of `https://unpkg.com/lucide@latest`
 - `js/three-0.160.0.module.js`: local mirror of `https://unpkg.com/three@0.160.0/build/three.module.js`
+- `js/ag-psd.js`: local mirror of `https://cdn.jsdelivr.net/npm/ag-psd@34.1.0/dist/bundle.js`（编辑器导出 PSD 用）
 
 ## CSS
 

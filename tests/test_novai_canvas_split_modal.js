@@ -14,6 +14,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const assert = require('assert');
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
@@ -317,6 +318,30 @@ assert(ed.includes("data-ed-range") && ed.includes("data-ed-color") && ed.includ
 assert(ed.includes('edSyncResplit') && ed.includes("edQuoteGate(state.quote, '重新拆分')") && !ed.includes('quotePrice'), '重新拆分只置灰、不显示价格');
 assert(ed.includes('function applyQuote(') && !ed.includes('paintPrice'), '报价只更新可用状态，不写价格文案');
 
+/* ---------- C-6 收口六条：多选选框 / 撤销按钮 / 本地 PSD / contain / 对齐辅助线 / 纯白底 ---------- */
+assert(shell.includes('id="rf-undo"') && shell.includes('id="rf-redo"') && shell.includes('data-icon="undo"') && shell.includes('data-icon="redo"'), '顶栏有撤销 / 重做按钮');
+assert(ed.includes("on('rf-undo', 'click', function(){ undoLayer(); })") && ed.includes("on('rf-redo', 'click', function(){ redoLayer(); })"), '按钮接 undoLayer / redoLayer');
+assert(tool.includes('if(e.shiftKey) redoLayer(); else undoLayer();') && tool.includes('function updateHistoryButtons(') && tool.includes("var u=$('#rf-undo'), r=$('#rf-redo');"), '按钮和 ⌘Z / ⇧⌘Z 走同一份历史，可用性同步');
+assert(tool.includes('#refine .ed-ic:disabled{opacity:.35'), '按钮有禁用态');
+assert(tool.includes("var AG_PSD_URL='/static/vendor/js/ag-psd.js'") && !tool.includes('cdn.jsdelivr'), '导出 PSD 改走本地 vendor，不再依赖 CDN');
+const vendorPath = path.join(root, 'static/vendor/js/ag-psd.js');
+assert(fs.existsSync(vendorPath) && fs.statSync(vendorPath).size > 500000, 'vendor 的 ag-psd.js 存在且非空');
+const vendorSandbox = { window: {} };
+vm.runInNewContext(fs.readFileSync(vendorPath, 'utf8'), vendorSandbox, { timeout: 10000 });
+assert(vendorSandbox.window.agPsd && typeof vendorSandbox.window.agPsd.writePsd === 'function', 'vendor 包在 vm 里能挂出 window.agPsd.writePsd');
+assert(tool.includes('导出 PSD 组件加载失败：/static/vendor/js/ag-psd.js 不可用'), '组件加载失败有可读提示（带文件路径）');
+assert(tool.includes('html #refine .ed-thumb.is-text img{object-fit:contain') && !tool.includes('html #refine .ed-thumb.is-text img{object-fit:cover'), '文字层缩略图 contain，保留完整一行');
+assert(tool.includes('function renderMultiSel') && tool.includes("host.className = 'ed-multisel'") && tool.includes("el.setAttribute('data-testid', 'sl-multisel')"), '多选时为每个非主选中层画自己的选框');
+assert(tool.includes('html #refine .ed-multisel i{') && tool.includes('box-shadow:0 0 0 1.5px #fff'), '非主选中选框细一点（主选中仍是 #text-frame）');
+assert(tool.includes('function guideTargets') && tool.includes("v=inkBox(l);") && tool.includes('v={ x:tf.x, y:tf.y, w:tf.w, h:tf.h }'), '对齐目标：画布边缘/中心 + 文字层墨迹框 + 图片层内容框');
+assert(tool.includes('var th=6/scale;') && tool.includes('var tg=guideTargets(d.id), th=6/sc;'), '吸附阈值 6px（按画布坐标换算）');
+assert(tool.includes('if(!(e.altKey || e.metaKey))') && tool.includes('else hideGuides();'), 'Alt / ⌘ 临时关闭吸附');
+assert(tool.includes('html #refine .align-guides .guide.v{top:0;bottom:0;width:1px;border:0;background:var(--ed-guide)}') && tool.includes('--ed-guide:rgba(0,0,0,.30)') && tool.includes('--ed-guide:rgba(255,255,255,.34)'), '参考线是 1px 中性半透明实线（深浅各一套）');
+assert(tool.includes('showGuides(') && tool.includes('hideGuides();') && tool.includes('onTextDragEnd') && tool.includes('onImageDragEnd'), '拖动时画线、松手清掉');
+assert(tool.includes('var dpr = window.devicePixelRatio || 1;') && tool.includes('el.style.width=thin;') && tool.includes('el.style.height=thin;'), '参考线按 1 个设备像素画（DPR 下不变成 2px）');
+assert(ed.includes('renderMultiSel();') && ed.includes('function renderMultiSel()'), '选中 / 缩放 / 重绘时同步多选选框');
+assert(tool.includes('--ed-app:#ffffff'), '浅色主题编辑器底色纯白');
+
 /* ---------- 构建产物 ---------- */
 const built = read('static/novai-canvas/canvas.js');
 const builtCss = read('static/novai-canvas/canvas.css');
@@ -343,4 +368,4 @@ assert(builtCss.includes('.cn-root .cn-fm-label{max-width:0') && builtCss.includ
 assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
-console.log('[PASS] 拆分图层改走云端：入口只留图片工具条「拆分图层」（点之前显示「拆分 · 约 N 积分」、不可用置灰）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑器按设计稿 editor.html：透明顶栏（返回 + 编辑 + 文档名 + 导出 PSD / 合成新图 / 保存）、左栏计数 + 分类筛选 + 添加 + 列表 + 重新拆分、右栏按类型切面板、中间文字工具 + 居中缩放条（百分比在胶囊右侧）、没有主题切换 / 底栏四颗工具 / 任何价格积分 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');
+console.log('[PASS] 收口六条：多选每层选框 / 顶栏撤销重做按钮 / 本地 ag-psd vendor（无 CDN）/ 文字缩略图 contain / 拖动对齐辅助线（6px 吸附、1 设备像素、中性色、Alt·⌘ 关闭）/ 浅色纯白底；拆分图层改走云端：入口只留图片工具条「拆分图层」（点之前显示「拆分 · 约 N 积分」、不可用置灰）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑器按设计稿 editor.html：透明顶栏（返回 + 编辑 + 文档名 + 导出 PSD / 合成新图 / 保存）、左栏计数 + 分类筛选 + 添加 + 列表 + 重新拆分、右栏按类型切面板、中间文字工具 + 居中缩放条（百分比在胶囊右侧）、没有主题切换 / 底栏四颗工具 / 任何价格积分 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');
