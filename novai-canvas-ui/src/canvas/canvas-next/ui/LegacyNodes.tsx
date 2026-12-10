@@ -8,8 +8,12 @@ import { dropNestedIds, frameOf, memberIdsDeep, ownerOf, strayInFrame } from "..
 import { groupLabel } from "../stack";
 import { GROUP_COLOR_LABEL, groupColor } from "../groupStyle";
 import { layoutGroupMembers, setGroupColor } from "../actions";
-import { dissolveLayerGroup, exportLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, moveLayerOrder, placeCompositeNode, toggleLayerHidden } from "../layerGroup";
-import { useEffect, useRef, useState } from "react";
+import {
+  dissolveLayerGroup, expandLayerGroup, exportLayerGroup, layerGroupFolded, layerGroupOf, layerMetaOf, layerNodesOf,
+  layerPreviewItems, layerPreviewKey, moveLayerOrder, placeCompositeNode, toggleLayerHidden, toggleLayerGroupFold,
+  type LayerPreviewItem,
+} from "../layerGroup";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Model3DViewer } from "../../react-canvas/Model3DViewer";
 import { Scene3D } from "../../react-canvas/Scene3D";
 import type { CanvasNode, Scene3DData } from "../../react-canvas/reactCanvasStore";
@@ -19,11 +23,11 @@ import { stopGroup } from "../engine";
 import { Icon } from "./Icon";
 import { useAssetUrl } from "./useAsset";
 import { ThumbImg } from "./thumb";
+import { useThumbnailUrl } from "./useThumbnail";
 import { downloadMany } from "./menus";
 import { runnableIds, runNodes, saveAsTemplate } from "./StackNode";
 import { openPop } from "./overlay";
 import { openSplitRefine } from "./editors/SplitEditor";
-import { splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote, resplitLayerGroup } from "../splitCloud";
 import { dockFloatingToolbar, FloatMenu, FloatMenuButton } from "./FloatMenu";
 import { keyHint } from "./shortcuts";
 
@@ -80,9 +84,56 @@ export function NoteBody({ node }: { node: CanvasNode }) {
 /** 组框内只留一行计数（贴左上、标题下方）：操作都在组框上方的工具条里，长提示和重复按钮都去掉了 */
 export function GroupBody({ node }: { node: CanvasNode }) {
   const store = useCtl().store; const n = (node.children || []).filter((id) => store.node(id)).length;
-  // 图层组的计数在工具条的图层面板里，组框上不再压一行字（会盖住拆开的画面）
-  if (layerGroupOf(node)) return null;
+  if (layerGroupOf(node)) {
+    // 图层组默认收起：组框里直接画合成预览，层节点不铺到画布上（展开后才显示，见 Viewport 的 hiddenIds）
+    if (!layerGroupFolded(node)) return null;
+    return <LayerGroupPreview node={node} />;
+  }
   return <div className="lg-group" data-gcount style={{ top: 6, bottom: "auto" }}><span>{n} 个节点</span></div>;
+}
+
+/**
+ * 收起时的合成预览：每个层按 bbox × 缩放叠在组框里（和展开后的层节点同一套坐标），
+ * 隐藏层不画；只负责画，不吃指针（点它仍然是选中这个组）。
+ */
+function LayerGroupPreview({ node }: { node: CanvasNode }) {
+  const store = useCtl().store;
+  // 只订阅指纹：拖动别的节点不重绘，层的位置 / 图片 / 文字 / 显隐一变才重画
+  const key = useS((s) => layerPreviewKey(s.doc, node.id));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const items = useMemo(() => layerPreviewItems(store.state.doc, node.id), [key, node.id]);
+  if (!items.length) return null;
+  return <div className="lgprev" data-lgprev={node.id} aria-hidden="true">
+    {items.map((it) => <LayerPreviewLayer key={it.id} item={it} width={node.w} />)}
+  </div>;
+}
+
+function LayerPreviewLayer({ item, width }: { item: LayerPreviewItem; width: number }) {
+  // 层图不缩图、不压平（透明通道要留着，否则叠起来是白底）
+  const src = useThumbnailUrl(item.src, width, true);
+  const box = { left: item.left, top: item.top, width: item.w, height: item.h };
+  if (item.type === "text" && !src) return <div className="lgpl lgtext" style={{ ...box, ...textPreviewCss(item) }}>{item.text}</div>;
+  if (!src) return null;
+  return <img className="lgpl" src={src} alt="" draggable={false} decoding="async" style={box} />;
+}
+
+/** 文字层预览：改过字的层按 style 现画（和合成 / 导出用的 drawLayerText 尽量同口径） */
+function textPreviewCss(item: LayerPreviewItem): CSSProperties {
+  const s = item.style || {};
+  const n = (v: unknown, f: number) => (Number.isFinite(Number(v)) ? Number(v) : f);
+  const family = String(s.fontFamily || "PingFang SC").replace(/["\\]/g, "").trim() || "PingFang SC";
+  // 字号 / 字距都是原图像素：先换回 bbox 口径（默认字号 = bbox 高 × 0.8），再乘组缩放
+  const bboxH = item.h / Math.max(0.01, item.scale);
+  return {
+    color: typeof s.color === "string" && s.color ? s.color : "#FFFFFF",
+    fontWeight: Math.max(100, Math.min(900, Math.round(n(s.fontWeight, 400)))),
+    textAlign: s.align === "center" ? "center" : s.align === "right" ? "right" : "left",
+    opacity: Math.max(0, Math.min(1, n(s.opacity, 1))),
+    fontFamily: `"${family}", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif`,
+    fontSize: Math.max(1, n(s.fontSize, Math.round(bboxH * 0.8))) * item.scale + "px",
+    lineHeight: Math.max(0.5, n(s.lineHeight, 1.15)),
+    letterSpacing: n(s.letterSpacing, 0) * item.scale + "px",
+  } as CSSProperties;
 }
 /**
  * 分组工具栏：浮在组框上方，用共用组件 FloatMenu（旧智能画布那套 Expandable Action Bar）。
@@ -117,9 +168,8 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
     void downloadMany(items, store, groupLabel(node));
   };
   const layerGroup = layerGroupOf(node);
-  // 图层组工具条上的「拆分」：用云端重拆源图、替换当前组，价格跟节点工具条同一套口径
-  const splitQuote = useSplitQuote(layerGroup ? { mode: layerGroup.mode || "auto", text: true } : null);
-  const splitOK = splitAvailable(splitQuote);
+  // 图层组默认收起成一个节点；「展开 / 收起」和双击节点同一套状态（见 toggleLayerGroupFold）
+  const folded = layerGroupFolded(node);
   /** 图层组的更多：图层面板（显隐 / 层序）入口留在这里，别把功能丢了 */
   const openMore = (e: React.MouseEvent) => {
     stop(e);
@@ -127,15 +177,15 @@ export function GroupTools({ node, show }: { node: CanvasNode; show: boolean }) 
   };
   return <FloatMenu ref={barRef} show={visible} data={{ "data-gt-tools": node.id }}>
     {layerGroup ? <>
-      {/* 和图片/视频节点的工具条同一套：图标按钮 + 悬停标题（不再常显文字标签，整条不会比节点宽一倍）；
-          「重新拆分」保留价格文案，和图片节点上的「拆分图层」一致 */}
-      <FloatMenuButton icon="edit" title="精修：以精修模式打开编辑器，把组里现有图层原样带进去" data={{ "data-gt": "refine" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
-      <FloatMenuButton icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "重新拆分") : splitReason(splitQuote)} disabled={!splitOK}
-        data={{ "data-gt": "layersplit", "data-price": splitPriceLabel(splitQuote) }} onClick={(e) => { stop(e); if (splitOK) void resplitLayerGroup(store, node.id); }} />
-      <FloatMenuButton icon="image" title="合成：按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite" }} onClick={(e) => { stop(e); void composeLayerNode(store, node.id); }} />
-      <FloatMenuButton icon="download" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
-      <FloatMenuButton icon="x" title="解散：每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />
-      <FloatMenuButton icon="more" title="图层列表（显隐 / 层序）/ 导出 PNG / ZIP / 取消分组" data={{ "data-gt": "more" }} onClick={openMore} />
+      {/* 和图片/视频节点的工具条同一套（FloatMenu）：默认一颗图标，指针落在哪一颗就长出它的短标签；
+          拆完的组不再挂「拆分图层 / 重新拆分」入口（要重拆就重新拆源图），收起态多一颗「展开」 */}
+      <FloatMenuButton icon="edit" label="编辑" title="编辑：把组里现有图层带进编辑器" data={{ "data-gt": "refine" }} onClick={(e) => { stop(e); openSplitRefine(node.id); }} />
+      <FloatMenuButton icon={folded ? "expand" : "minus"} label={folded ? "展开" : "收起"} title={folded ? `展开：把 ${kids} 层铺到画布上` : "收起：合成为一张预览"} data={{ "data-gt": "fold", "data-fold": folded ? "1" : "0" }}
+        onClick={(e) => { stop(e); toggleLayerGroupFold(store, node.id); }} />
+      <FloatMenuButton icon="image" label="合成" title="合成：按 z 序在原图分辨率合成，落一个图片节点并连线" data={{ "data-gt": "composite" }} onClick={(e) => { stop(e); void composeLayerNode(store, node.id); }} />
+      <FloatMenuButton icon="download" label="导出" title="导出 PSD（每层带位置，文字层可编辑）" data={{ "data-gt": "export-psd" }} onClick={(e) => { stop(e); void exportLayerGroup(store, node.id, "psd"); }} />
+      <FloatMenuButton icon="x" label="解散" title="解散：每层变成画布上的独立图片，组框去掉" data={{ "data-gt": "dissolve" }} onClick={(e) => { stop(e); void dissolveLayerGroup(store, node.id); }} />
+      <FloatMenuButton icon="more" label="更多" title="图层列表（显隐 / 层序）/ 导出 PNG / ZIP / 取消分组" data={{ "data-gt": "more" }} onClick={openMore} />
     </> : b ? <>
       <span className="cn-fm-count tnum" data-gt="prog">运行中 {b.done + b.failed}/{b.total}</span>
       <FloatMenuButton icon="x" label="停止" title={b.stopped ? "正在停止" : "停止这次一键运行"} disabled={b.stopped} data={{ "data-gt": "stop" }} onClick={(e) => { stop(e); stopGroup(store, node.id); }} />
@@ -189,7 +239,7 @@ function LayerPanel({ store, gid, close }: { store: ReturnType<typeof useCtl>["s
       const top = i === 0;
       const bottom = i === rows.length - 1;
       return <div className={"layer-row" + (lm.hidden ? " off" : "")} key={n.id} data-layer-id={n.id} data-layer-select={n.id}
-        onClick={(e) => { if ((e.target as HTMLElement).closest(".lr-btn")) return; stop(e); store.setUI({ sel: new Set([n.id]), edge: null }); }}>
+        onClick={(e) => { if ((e.target as HTMLElement).closest(".lr-btn")) return; stop(e); expandLayerGroup(store, gid); store.setUI({ sel: new Set([n.id]), edge: null }); }}>
         <span className="layer-ic"><Icon name={lm.type === "text" ? "text" : "image"} size="s" /></span>
         <span className="layer-name" title={lm.name}>{lm.name}</span>
         <button className="lr-btn" data-layer-eye={n.id} title={lm.hidden ? "显示这一层" : "隐藏这一层（不参与合成 / 导出）"} aria-label={lm.hidden ? "显示这一层" : "隐藏这一层"}

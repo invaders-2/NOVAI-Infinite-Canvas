@@ -59,6 +59,8 @@ export type LayerGroupMeta = {
   fill?: string;
   /** 这次拆分用的模式（auto / custom）：只做记录，图层组行为一致 */
   mode?: string;
+  /** 画布上是否铺开层节点：默认收起成一个节点（组框里画合成预览），双击 / 工具条「展开」才铺开 */
+  expanded?: boolean;
   warnings?: string[];
   createdAt: number;
 };
@@ -142,6 +144,7 @@ export function layerGroupOf(n: CanvasNode | null | undefined): LayerGroupMeta |
     ...(typeof raw.engine === "string" ? { engine: raw.engine } : {}),
     ...(typeof raw.fill === "string" ? { fill: raw.fill } : {}),
     ...(typeof raw.mode === "string" ? { mode: raw.mode } : {}),
+    expanded: raw.expanded === true,
     ...(Array.isArray(raw.warnings) ? { warnings: raw.warnings.filter((x): x is string => typeof x === "string") } : {}),
     ...(readPartial(raw.partial) ? { partial: readPartial(raw.partial)! } : {}),
     createdAt: num(raw.createdAt, Date.now()),
@@ -248,6 +251,89 @@ export function layerNodesOf(doc: CanvasDoc, gid: string): CanvasNode[] {
     if (lm && lm.groupId === gid) out.push(n);
   }
   return out.sort((a, b) => (layerMetaOf(a)?.z || 0) - (layerMetaOf(b)?.z || 0));
+}
+
+/* ---------- 收起 / 展开：默认只有一个节点 ---------- */
+/**
+ * 图层组默认收起：画布上只有一个节点（组标题 + 合成预览），层节点仍留在文档里（位置 / 连线 / 生成数据都不动），
+ * 只是不显示；双击节点或工具条「展开」才铺到画布上。expanded === true 才算铺开。
+ */
+export const layerGroupFolded = (n: CanvasNode | null | undefined): boolean => {
+  const g = layerGroupOf(n);
+  return !!g && g.expanded !== true;
+};
+
+/** 收在某（些）图层组里、当前不在画布上显示的层节点 id（和堆叠里的成员同一个口径） */
+export function foldedLayerIds(nodes: CanvasNode[]): Set<string> {
+  const groups = new Set<string>();
+  for (const n of nodes) if (layerGroupFolded(n)) groups.add(n.id);
+  if (!groups.size) return new Set<string>();
+  const out = new Set<string>();
+  for (const n of nodes) {
+    const lm = layerMetaOf(n);
+    if (lm && groups.has(lm.groupId)) out.add(n.id);
+  }
+  return out;
+}
+
+/** 展开 / 收起：只改 data.layerGroup.expanded，不碰层节点本身；选中留在组上 */
+export function setLayerGroupExpanded(store: CanvasStore, gid: string, expanded: boolean): boolean {
+  const group = store.node(gid);
+  if (!group || !layerGroupOf(group) || !layerNodesOf(store.state.doc, gid).length) return false;
+  store.updateNode(gid, (n) => withLayerGroup(n, { expanded }), { history: true });
+  store.setUI({ sel: new Set([gid]), edge: null });
+  return true;
+}
+export const expandLayerGroup = (store: CanvasStore, gid: string): boolean => setLayerGroupExpanded(store, gid, true);
+export const collapseLayerGroup = (store: CanvasStore, gid: string): boolean => setLayerGroupExpanded(store, gid, false);
+export function toggleLayerGroupFold(store: CanvasStore, gid: string): boolean {
+  const group = store.node(gid);
+  if (!group || !layerGroupOf(group)) return false;
+  return setLayerGroupExpanded(store, gid, layerGroupFolded(group));
+}
+
+/** 收起时组框里画的一层：位置 / 尺寸已经是画布坐标（相对组框左上角），图片层给 src，文字层给 text + style */
+export type LayerPreviewItem = {
+  id: string;
+  type: "image" | "text";
+  left: number; top: number; w: number; h: number;
+  src: string;
+  text: string;
+  style?: LayerStyle;
+  /** 组缩放：文字层画预览时字号 / 字距要乘它 */
+  scale: number;
+  z: number;
+};
+
+/** 合成预览的层：按 z 升序（从下往上），隐藏层不画 */
+export function layerPreviewItems(doc: CanvasDoc, gid: string): LayerPreviewItem[] {
+  const group = doc.nodes.find((n) => n.id === gid);
+  const meta = layerGroupOf(group);
+  if (!group || !meta) return [];
+  const origin = groupOrigin(group);
+  const out: LayerPreviewItem[] = [];
+  for (const n of layerNodesOf(doc, gid)) {
+    const lm = layerMetaOf(n)!;
+    if (lm.hidden) continue;
+    const box = layerDisplayBox(lm, origin);
+    // 文字层没改过字就用后端字形 PNG（和合成 / 导出同一口径）；改过字的现画文字
+    const src = lm.type === "text" ? (lm.textEdited ? "" : lm.png || "") : outOf(n)?.url || lm.png || "";
+    out.push({
+      id: n.id, type: lm.type,
+      left: box.x - group.x, top: box.y - origin.y, w: box.w, h: box.h,
+      src, text: outOf(n)?.text ?? lm.text ?? "", ...(lm.style ? { style: lm.style } : {}), scale: lm.scale, z: lm.z,
+    });
+  }
+  return out;
+}
+
+/** 预览指纹：层的位置 / 尺寸 / 显隐 / 图片 / 文字 / 样式变了才重画（拖动别的节点不重绘） */
+export function layerPreviewKey(doc: CanvasDoc, gid: string): string {
+  return layerPreviewItems(doc, gid).map((i) => {
+    const src = i.src.length > 200 ? i.src.length + "|" + i.src.slice(0, 24) + i.src.slice(-40) : i.src;
+    const text = i.text.length + "|" + i.text.slice(0, 24) + i.text.slice(-12);
+    return [i.id, i.type, i.z, i.left, i.top, i.w, i.h, src, text, i.style ? JSON.stringify(i.style) : ""].join("|");
+  }).join("\n") + "#" + layerGroupFolded(doc.nodes.find((n) => n.id === gid));
 }
 
 const safeName = (raw: string) => (String(raw || "图层组").replace(/[\\/:*?"<>|]+/g, "_").replace(/^图层组 · /, "").trim() || "图层组").slice(0, 48);
@@ -398,10 +484,11 @@ export function createLayerGroup(store: CanvasStore, sourceId: string, result: S
   const otherWarn = warns.find((t) => t !== pressingWarn);
   if (otherWarn) notes.push(otherWarn);
   const baked = layers.filter((l) => Math.max(0, Math.round(num(l.textOverlap))) >= TEXT_OVERLAP_MIN).length;
-  const pressingNote = pressingWarn || (baked > 0 ? `有 ${baked} 层压着文字，可在精修里擦掉` : "");
+  const pressingNote = pressingWarn || (baked > 0 ? `有 ${baked} 层压着文字，可在编辑里擦掉` : "");
   if (pressingNote) notes.push(pressingNote);
   const tail = notes.length ? " · " + notes.join(" · ") : "";
-  store.toast(`已拆成 ${nodes.length} 层，放在原图右边${tail}`, notes.length ? 6000 : 3200);
+  // 拆完默认是收起的一个节点：提示不再说「放在原图右边」，改成告诉用户怎么看图层
+  store.toast(`已拆成 ${nodes.length} 层，双击展开${tail}`, notes.length ? 6000 : 3200);
   return gid;
 }
 

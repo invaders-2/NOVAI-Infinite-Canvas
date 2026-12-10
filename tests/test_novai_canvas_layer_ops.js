@@ -107,7 +107,9 @@ assert(se.includes('textOverlap: Math.max(0, Math.round(Number(lm.textOverlap) |
 assert(lg.includes('export const TEXT_OVERLAP_MIN = 200;'), 'layerGroup 定义阈值 200（与后端 TEXT_ERASE_MIN_OVERLAP 一致）');
 assert(lg.includes('textOverlap?: number;') && lg.includes('...(raw.textOverlap != null && Number.isFinite(Number(raw.textOverlap))'), 'LayerMeta 读 / 写 textOverlap（跟着 layerMeta 一起持久化）');
 assert(lg.includes('...(layer.textOverlap != null && Number.isFinite(Number(layer.textOverlap))'), '拆分创建图层组时从 payload 带入 textOverlap');
-assert(lg.includes('层压着文字，可在精修里擦掉'), '拆分完成的提示里有「有 N 层压着文字，可在精修里擦掉」');
+assert(lg.includes('层压着文字，可在编辑里擦掉'), '拆分完成的提示里有「有 N 层压着文字，可在编辑里擦掉」（「精修」已改名「编辑」）');
+assert(lg.includes('已拆成 ${nodes.length} 层，双击展开'), '完成 toast 说「已拆成 N 层，双击展开」（拆完默认收起，不再说铺到原图右边）');
+assert(!lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '旧文案「放在原图右边」已删除');
 assert(lg.includes('const pressingWarn = warns.find((t) => t.includes("压着文字"));'), 'warnings 里这句话不一定排第一，优先挑出来显示');
 
 assert(tool.includes('id="rf-erase-text"') && tool.includes('id="rf-erase-text-price"'), '精修右栏有「擦掉压在上面的字」按钮 + 价格位');
@@ -315,6 +317,42 @@ async function test(name, fn) {
         assert.strictEqual(stats.toast.length, 1, '只 toast 一次');
     });
 
+    await test('拆完默认收成一个节点：层节点收在折叠里、组框里画合成预览，展开 / 收起只改 expanded', async () => {
+        const doc = { nodes: [{ id: 'src', kind: 'image', x: 0, y: 0, w: 330, h: 330, text: '源图', data: { gen: { title: '源图', hist: [{ url: '/assets/src.png' }], hi: 0 } } }], edges: [] };
+        const { store, stats, state } = makeStore(doc);
+        const gid = layerOps.createLayerGroup(store, 'src', {
+            width: 330, height: 330,
+            layers: [
+                { id: 'L1', name: '背景', type: 'image', role: 'background', bbox: { x: 0, y: 0, w: 330, h: 330 } },
+                { id: 'L2', name: '主体', type: 'image', role: 'subject', bbox: { x: 10, y: 20, w: 300, h: 300 } },
+            ],
+        }, 'auto');
+        assert(gid, '图层组建出来了');
+        const toastLine = stats.toast.join(' | ');
+        assert(toastLine.includes('已拆成 2 层，双击展开'), '完成 toast 说「已拆成 2 层，双击展开」：' + toastLine);
+        assert(!toastLine.includes('放在原图右边'), '完成 toast 不再说「放在原图右边」：' + toastLine);
+        const group = () => state.doc.nodes.find((n) => n.id === gid);
+        assert.strictEqual(layerOps.layerGroupOf(group()).expanded, false, '新建的组是收起态（文档里没有 expanded: true）');
+        assert.strictEqual(layerOps.layerGroupFolded(group()), true, '收起 = 画布上只有这一个节点');
+        assert.strictEqual(layerOps.foldedLayerIds(state.doc.nodes).size, 2, '两个层节点都不在画布上显示');
+        const items = layerOps.layerPreviewItems(state.doc, gid);
+        assert.strictEqual(items.length, 2, '组框里画两层的合成预览');
+        const subject = items[1]; // 按 z 升序：背景在前、主体在后
+        assert.deepStrictEqual({ left: subject.left, top: subject.top, w: subject.w, h: subject.h }, { left: 10, top: 20, w: 300, h: 300 }, '预览位置 / 尺寸 = bbox × 组缩放（相对组框左上角）');
+        assert(layerOps.layerPreviewKey(state.doc, gid).length > 0, '预览有指纹（拖动别的节点不重绘）');
+
+        assert.strictEqual(layerOps.expandLayerGroup(store, gid), true, '展开成功');
+        assert.strictEqual(layerOps.layerGroupFolded(group()), false, '展开后 expanded = true');
+        assert.strictEqual(layerOps.foldedLayerIds(state.doc.nodes).size, 0, '展开后两个层节点铺回画布');
+
+        assert.strictEqual(layerOps.toggleLayerGroupFold(store, gid), true, '双击组框 = 收起');
+        assert.strictEqual(layerOps.layerGroupFolded(group()), true, '收起回到一个节点');
+        assert.strictEqual(layerOps.foldedLayerIds(state.doc.nodes).size, 2, '层节点重新收进折叠里');
+
+        layerOps.toggleLayerHidden(store, state.doc.nodes.find((n) => n.data && n.data.layerMeta && n.data.layerMeta.name === '主体').id);
+        assert.strictEqual(layerOps.layerPreviewItems(state.doc, gid).length, 1, '预览跳过隐藏层（和合成 / 导出同一口径）');
+    });
+
     await test('写回标记一次消费即清', () => {
         layerOps.markLayerWriteback('L1', 'reshape');
         assert.strictEqual(layerOps.takeLayerWriteback('L1'), 'reshape');
@@ -442,7 +480,7 @@ async function test(name, fn) {
     });
 
 
-    await test('拆分完成提示：有 N 层压着文字，可在精修里擦掉（后端 warnings 没给也自己数）', async () => {
+    await test('拆分完成提示：有 N 层压着文字，可在编辑里擦掉（后端 warnings 没给也自己数）', async () => {
         const doc = { nodes: [{ id: 'src', kind: 'image', x: 0, y: 0, w: 330, h: 330, text: '源图', data: { gen: { title: '源图', hist: [{ url: '/assets/src.png' }], hi: 0 } } }], edges: [] };
         const { store, stats } = makeStore(doc);
         const gid = layerOps.createLayerGroup(store, 'src', {
@@ -455,7 +493,7 @@ async function test(name, fn) {
         }, 'auto');
         assert(gid, '图层组建出来了');
         const line = stats.toast.join(' | ');
-        assert(line.includes('有 1 层压着文字，可在精修里擦掉'), '完成提示带「有 1 层压着文字，可在精修里擦掉」：' + line);
+        assert(line.includes('有 1 层压着文字，可在编辑里擦掉'), '完成提示带「有 1 层压着文字，可在编辑里擦掉」：' + line);
         assert(line.includes('一张前景图没读到'), '其它 warning 依然显示：' + line);
     });
 
@@ -468,10 +506,10 @@ async function test(name, fn) {
                 { id: 'L1', name: '背景', type: 'image', role: 'background', bbox: { x: 0, y: 0, w: 330, h: 330 } },
                 { id: 'L2', name: '主体', type: 'image', role: 'subject', bbox: { x: 10, y: 10, w: 300, h: 300 } },
             ],
-            warnings: ['背景层用了补边', '有 2 层压着文字，可在精修里擦掉'],
+            warnings: ['背景层用了补边', '有 2 层压着文字，可在编辑里擦掉'],
         }, 'auto');
         const line = stats.toast.join(' | ');
-        assert(line.includes('有 2 层压着文字，可在精修里擦掉'), '那句提示照常出现：' + line);
+        assert(line.includes('有 2 层压着文字，可在编辑里擦掉'), '那句提示照常出现：' + line);
         assert(!line.includes('有 0 层'), '不自己乱数');
     });
 

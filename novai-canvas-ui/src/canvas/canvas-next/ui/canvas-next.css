@@ -3722,6 +3722,12 @@ body:has([data-tabledoc]) #pop{z-index:90}
    注意裁的是 .gbody 而不是 .gnode：.rz 缩放手柄和输出端口挂在节点外面，裁 .gnode 会把它们一起切掉。 */
 .cn-root .gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}
 
+/* 收起态（默认）：组框里直接画合成预览 —— 每层按 bbox × 组缩放叠在组框内，和展开后的层节点同一套坐标。
+   只负责画，不吃指针：点预览仍然是选中这个节点；双击节点才铺开层节点（Viewport 的 onDouble）。 */
+.cn-root .gnode.layergroup>.gbody>.lgprev{position:absolute;inset:0;pointer-events:none}
+.cn-root .gnode.layergroup>.gbody>.lgprev>.lgpl{position:absolute;margin:0;object-fit:contain;background:transparent}
+.cn-root .gnode.layergroup>.gbody>.lgprev>.lgtext{overflow:hidden;white-space:pre-wrap;text-align:left;pointer-events:none}
+
 /* 图层组选中：跟组框一圈 12px 圆角的软环（半透明底 + 柔和投影，不画 1px 实线），选中时 120ms 淡入。
    位置对齐 .gbody（标题条 24px 以下），不参与裁切也不吃指针。 */
 .cn-root .gnode.layergroup>.lgrace{position:absolute;left:0;right:0;top:24px;bottom:0;border-radius:12px;pointer-events:none;z-index:2;

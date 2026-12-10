@@ -5023,7 +5023,7 @@ function startLayerRotate(e){
 }
 /* 单层工具 / 替换图片：把动作和层 id 交给宿主，由宿主在画布上对该层节点执行现有能力 */
 function sendLayerOp(op,label){
-  if(!EMBED){ toast('「'+label+'」要在画布的「精修图层」里用','',2000); return; }
+  if(!EMBED){ toast('「'+label+'」只在画布图层组的「编辑」里可用','',2000); return; }
   var l=selectedLayer();
   if(!l){ toast('先在画布或左栏选中一个图层，再用「'+label+'」','warn',2200); return; }
   embedPost('layer-op',{ op:op, layerId:l.id });
@@ -5327,7 +5327,7 @@ function adoptRefineLayers(d){
   state.selectedId=null;
   state.showOrig=false;
   var so=$('#show-orig'); if(so) so.checked=false;
-  var rt=$('#rb-title'); if(rt) rt.textContent='图层精修';
+  var rt=$('#rb-title'); if(rt) rt.textContent='编辑';
   var rs=$('#rb-sub'); if(rs) rs.textContent='· '+state.layers.length+' 图层';
   hideResultLoading();
   var tb=$('#text-bar'); if(tb) tb.classList.add('off');

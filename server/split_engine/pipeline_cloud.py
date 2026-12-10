@@ -1122,7 +1122,7 @@ def build_layers(ctx: Context, images: Images) -> Tuple[List[Layer], List[str]]:
     text_overlap_counts(layers, ctx.width, ctx.height)
     pressing = overlapping_text_layers(layers)
     if pressing:
-        ctx.warnings.append("有 %d 层压着文字，可在精修里擦掉" % pressing)
+        ctx.warnings.append("有 %d 层压着文字，可在编辑里擦掉" % pressing)
     unique: List[str] = []
     for step in failed:
         if step and step not in unique:

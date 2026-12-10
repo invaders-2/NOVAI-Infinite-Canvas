@@ -994,7 +994,7 @@ def test_text_overlap_count_and_warning(own_key):
     assert subject.text_overlap == expected
     assert texts[0].text_overlap == 0
     assert background.text_overlap == 0
-    assert any("有 1 层压着文字，可在精修里擦掉" in line for line in result.warnings), result.warnings
+    assert any("有 1 层压着文字，可在编辑里擦掉" in line for line in result.warnings), result.warnings
 
 
 def test_split_response_carries_text_overlap_and_resume_keeps_it(own_key, api_client):

@@ -317,18 +317,18 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 云端的报价：图片节点的「拆分图层」按它显示「拆分 · 约 N 积分」，不可用时置灰（悬停说原因）
   const splitQuote = useSplitQuote(node.kind === "image" ? { ...(assetPathOf(outOf(node)?.url || "") ? { assetRef: assetPathOf(outOf(node)?.url || "") } : {}), mode: "auto", text: true } : null);
   const splitOK = splitAvailable(splitQuote);
-  // 这张源图正在拆：占位节点在右边跑，工具条上换成「拆分 · 约 N 积分」+ 停止（选中留在源图上，不用跳过去）
+  // 这张源图正在拆：占位节点在右边跑，工具条上只留「拆分中」+ 停止（运行中不显示积分；选中留在源图上，不用跳过去）
   const splitRunKey = useS((s) => {
     const ph = s.doc.nodes.find((n) => splitPlaceholderOf(n)?.sourceId === node.id);
     return ph && s.runtime[ph.id] ? ph.id + "\u0000" + (s.runtime[ph.id]?.label || "") : "";
   });
   // 拆分结果节点自己就是编辑器：不挂普通图片工具条（关闭键在节点标题栏里）
   if (isSplitNode(node)) return null;
-  // 这张源图正在拆：只留「拆分 · 约 N 积分」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
+  // 这张源图正在拆：只留「拆分中」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
   if (splitRunKey) {
     const [pid, label] = splitRunKey.split("\u0000");
     return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
-      <span className="est" data-running="1">{label || "拆分"}</span>
+      <span className="est" data-running="1">{label || "拆分中"}</span>
       <FloatMenuButton icon="x" label="停止" title="停止这次拆分（同时取消云端任务）" data={{ "data-tb": "stop", "data-tip": "停止这次拆分" }} onClick={() => stopNode(store, pid)} />
     </FloatMenuBar>;
   }

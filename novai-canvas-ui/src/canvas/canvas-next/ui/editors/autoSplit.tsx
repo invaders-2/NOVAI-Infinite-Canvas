@@ -1,6 +1,6 @@
 /**
  * 自动拆分（不弹编辑器）：图片节点工具条第一层的「拆分图层」直接触发（「更多 → 拆分图层 ▸」里只剩「自定义拆分」）。
- * 点下去源图右边立刻出现一个占位节点，沿用生成节点的运行态（骨架 + shimmer + 脉冲点 +「拆分 · 约 N 积分」），不显示百分比；
+ * 点下去源图右边立刻出现一个占位节点，沿用生成节点的运行态（骨架 + shimmer + 脉冲点 +「拆分中」），不显示百分比；
  * 成功后占位节点原地换成图层组，失败时用同一套错误遮罩显示原因，可重试 / 关闭。
  *
  * 拆分走云端（见 splitCloud.ts）：先报价格（quote）再开拆；按钮在不可用时已经置灰，
@@ -10,14 +10,14 @@
 import type { CanvasNode } from "../../../react-canvas/reactCanvasStore";
 import { createLayerGroup, layerGroupBox, SPLIT_PLACEHOLDER, splitPlaceholderOf } from "../../layerGroup";
 import {
-  cachedSplitQuote, cancelSplitRun, postSplitCloud, primeSplitQuote, sourceBodyOf,
-  splitAvailable, splitErrorCode, splitPriceLabel, splitReason, splitReasonText,
+  cancelSplitRun, postSplitCloud, primeSplitQuote, sourceBodyOf,
+  splitAvailable, splitErrorCode, splitReason, splitReasonText,
 } from "../../splitCloud";
 import type { CanvasStore } from "../../store";
 
-/** 占位节点标题；报价还没到时的运行态文案 */
+/** 占位节点标题；运行态文案（运行中不显示积分，报价只在点之前的工具条上） */
 const PLACEHOLDER_TITLE = "拆分图层";
-const RUN_LABEL = "拆分";
+const RUN_LABEL = "拆分中";
 /** 同一次拆分的取消令牌：jobId 按它登记，停止时用它换成 POST /api/canvas/split/cancel */
 const CANCEL_TOKEN = (pid: string) => "split:" + pid;
 
@@ -72,7 +72,7 @@ export function retryAutoSplit(store: CanvasStore, id: string) {
 /** 「关闭」：删掉占位节点 */
 export function closeAutoSplit(store: CanvasStore, id: string) { dropPlaceholder(store, id); }
 
-/** 占位节点进入运行态：骨架 / 脉冲点沿用生成样式，文案带价格（「拆分 · 约 N 积分」），不显示百分比 */
+/** 占位节点进入运行态：骨架 / 脉冲点沿用生成样式，文案只有「拆分中」，不显示百分比、不显示积分 */
 async function runSplit(store: CanvasStore, pid: string, sourceId: string) {
   if (!store.node(pid)) return;
   const abort = new AbortController();
@@ -89,11 +89,9 @@ async function runSplit(store: CanvasStore, pid: string, sourceId: string) {
     store.patchGen(pid, { err: "源图已经不在了", errCode: "NO_SOURCE" }, { history: false });
     return;
   }
-  // 工具条悬停时已经查过报价：命中缓存就先把价格写进运行态，别等网络
-  store.patchRun(pid, { label: splitPriceLabel(cachedSplitQuote(src.quote)) });
+  // 报价只为「能不能拆」：运行态文案固定「拆分中」，不再把价格写进节点
   const quote = await primeSplitQuote(src.quote);
   if (abort.signal.aborted || !store.node(pid)) { dropPlaceholder(store, pid); return; }
-  store.patchRun(pid, { label: splitPriceLabel(quote) });
   if (!splitAvailable(quote)) {
     store.setRun(pid, null);
     store.patchGen(pid, { err: splitReason(quote), errCode: "SPLIT_UNAVAILABLE" }, { history: false });

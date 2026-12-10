@@ -1,5 +1,5 @@
 /**
- * 拆分图层（浮层）：工具条「拆分图层」→ 自定义拆分；图层组工具条「精修」→ 带着现有图层进编辑器。
+ * 拆分图层（浮层）：工具条「拆分图层」→ 自定义拆分；图层组工具条「编辑」→ 带着现有图层进编辑器。
  * 自动拆分不再开编辑器：点「更多 → 拆分图层 ▸ → 自动拆分」直接在源图右边落图层组（见 autoSplit.tsx）。
  *
  * 壳：ie-scrim + 铺满画布区域的磨砂面板，iframe 填满。不再记忆窗口尺寸（原来可拖右下角改大小的
@@ -92,7 +92,7 @@ export function openSplitEditor(id: string, mode: SplitMode) {
 }
 
 /**
- * 图层组工具条「精修」：把组里现有的层原样带进编辑器（不重新拆一遍）。
+ * 图层组工具条「编辑」：把组里现有的层原样带进编辑器（不重新拆一遍）。
  * id 传的是图层组，源图 / 原图尺寸 / 现有层由弹层自己从组里取（见 refineSourceOf）。
  */
 export function openSplitRefine(gid: string) {
@@ -317,7 +317,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
     send({
       type: "init", image: prepared.image, width: prepared.width, height: prepared.height,
       assetRef: prepared.assetRef, mode, apiBase: location.origin, apiPath: API_PATH,
-      title: refine ? "精修图层" : "拆分结果", theme: resolved,
+      title: refine ? "编辑" : "拆分结果", theme: resolved,
       // 精修：把组里现有的层交给工具页（页面收到非空 layers 就采用、跳过自动拆分）
       ...(prepared.layers && prepared.layers.length ? { layers: prepared.layers } : {}),
     });
@@ -455,15 +455,15 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
   if (!docNode) return null;
 
   return <div className="ie-scrim" data-split-editor="1" onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !saving) setSe(null); }}>
-    <div className="ie-dialog split" role="dialog" aria-modal="true" aria-label={refine ? "精修图层" : "拆分图层"}>
+    <div className="ie-dialog split" role="dialog" aria-modal="true" aria-label={refine ? "编辑" : "拆分图层"}>
       <div className="ie-head">
         <button className="ib" data-split="close" data-tip="关闭" aria-label="关闭" onClick={() => { if (!saving) setSe(null); }}><Icon name="x" /></button>
-        <span className="ie-title">{refine ? "精修图层" : "拆分图层"}</span>
+        <span className="ie-title">{refine ? "编辑" : "拆分图层"}</span>
         <span className="ie-hint">{saving ? "正在保存…" : ready ? (refine ? "改完点编辑器里的「保存」" : "拆完点编辑器里的「保存」") : stalled ? "工具加载失败，请关闭后重试" : "工具加载中…"}</span>
         <span className="ie-sp" />
       </div>
       <div className="ie-body">
-        <iframe ref={frameRef} className="ie-frame" title={refine ? "精修图层" : "拆分图层"} src={page}
+        <iframe ref={frameRef} className="ie-frame" title={refine ? "编辑" : "拆分图层"} src={page}
           allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="same-origin" />
         {!ready ? <div className="ie-load"><Icon name={stalled ? "alert" : "layers"} size="s" /><span>{stalled ? "拆分工具加载失败，请关闭后重试" : "拆分工具加载中…"}</span></div> : null}
       </div>

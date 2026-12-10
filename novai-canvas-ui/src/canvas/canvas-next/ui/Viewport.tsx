@@ -18,7 +18,7 @@ import { closePop } from "./overlay";
 import { dropSourceUrls } from "./sourceDrop";
 import { hasNasAssets, nasAssetsFromDataTransfer, placeNasAssets } from "./nasDrop";
 import { addToStack, hiddenIds, isStack, stackItems } from "../stack";
-import { layerMetaOf, syncMovedLayerBboxes } from "../layerGroup";
+import { isLayerGroup, layerMetaOf, syncMovedLayerBboxes, toggleLayerGroupFold } from "../layerGroup";
 import { addToTimeline, clipable } from "../playlist";
 import { growGroupFrames, growOwnerFrames, memberIdsDeep, minGroupSize, reconcileGroups } from "../groupFit";
 import { bodyBox, snapToGuides, unionBox, type Box, type Guide } from "../snapGuides";
@@ -660,7 +660,7 @@ export function Viewport() {
     const nodeEl = tg.closest(".node") as HTMLElement | null;
     const tt = tg.closest(".nhead .t") as HTMLElement | null;
     if (tt && nodeEl) { renameInline(nodeEl.dataset.id!, tt); return; }
-    if (nodeEl) { const n = store.node(nodeEl.dataset.id)!; if (isStack(n)) { window.dispatchEvent(new CustomEvent("cn:stack", { detail: n.id })); return; } if (n.kind === "table") { /* 指针被画布捕获后双击到不了单元格：按位置找到单元格进入编辑 */ const cell = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest("[data-cell]") as HTMLElement | null; if (cell?.dataset.cell) { store.snapshot(); store.setUI({ editCell: cell.dataset.cell, sel: new Set([n.id]) }); } return; } if (n.kind === "text" && layerMetaOf(n)?.type === "text") { store.snapshot(); store.setUI({ editText: n.id, sel: new Set([n.id]) }); return; } if (n.kind === "text" && !tg.closest("[data-act]")) { window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: n.id })); return; } if (outOf(n)) window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: n.id })); return; }
+    if (nodeEl) { const n = store.node(nodeEl.dataset.id)!; if (isLayerGroup(n)) { /* 图层组：双击在「一个节点（合成预览）」和「铺开的层节点」之间切换 */ toggleLayerGroupFold(store, n.id); return; } if (isStack(n)) { window.dispatchEvent(new CustomEvent("cn:stack", { detail: n.id })); return; } if (n.kind === "table") { /* 指针被画布捕获后双击到不了单元格：按位置找到单元格进入编辑 */ const cell = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest("[data-cell]") as HTMLElement | null; if (cell?.dataset.cell) { store.snapshot(); store.setUI({ editCell: cell.dataset.cell, sel: new Set([n.id]) }); } return; } if (n.kind === "text" && layerMetaOf(n)?.type === "text") { store.snapshot(); store.setUI({ editText: n.id, sel: new Set([n.id]) }); return; } if (n.kind === "text" && !tg.closest("[data-act]")) { window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: n.id })); return; } if (outOf(n)) window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: n.id })); return; }
     if (tg.closest("[data-edge]")) return;
     const w = ctl.toWorld(e.clientX, e.clientY); addMenu(ctl, { x: e.clientX + 4, y: e.clientY + 4 }, w);
   };

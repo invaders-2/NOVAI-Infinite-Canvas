@@ -3,11 +3,12 @@
 /**
  * 智能画布BEAT（canvas-next）的「拆分图层」改版：
  *   C-1 自动拆分不再弹编辑器，入口提到图片工具条第一层（data-tb="layersplit"）→ 直接 POST /api/canvas/split，
- *       先建占位节点（生成同款运行态），成功后原地换成图层组（toast「已拆成 N 层，放在原图右边」）；
+ *       先建占位节点（生成同款运行态），成功后原地换成图层组（默认收起成一个节点，toast「已拆成 N 层，双击展开」）；
  *       「更多 → 拆分图层 ▸」里只留「自定义拆分」（框选 + 编辑器），自动拆分只有工具条那一个入口。
  *   C-2 图层组在画布上的样子：组框标题「图层组 · N 层」、显示圆角 12（导出 / 合成仍是直角）、
- *       组工具条四项文字按钮（精修 / 合成 / 导出 PSD / 解散）+ 更多（图层面板等）、选中软环 / 悬停降透明 / 解散平移动效。
- *   C-3 精修 = 铺满画布的三栏浮层壳 + refine 协议（init 带 mode:"refine" 与 layers，保存写回原组）。
+ *       默认收起成一个节点（组框里画合成预览）、双击才铺开层节点、组工具条（编辑 / 展开·收起 / 合成 / 导出 / 解散）+ 更多、
+ *       选中软环 / 悬停降透明 / 解散平移动效；拆完的组不再有「拆分」入口。
+ *   C-3 编辑（原「精修」）= 铺满画布的三栏浮层壳 + refine 协议（init 带 mode:"refine" 与 layers，保存写回原组）。
  *   B-3 同一次拆分会话只留一个图层组（再次收到结果时替换上一个组）。
  * 只读源码 / 构建产物做断言，不需要跑浏览器。
  */
@@ -68,7 +69,8 @@ assert(cloud.includes('/failed to fetch|networkerror|load failed|fetch|network/i
 assert(cloud.includes('function serverErrorOf(payload: unknown): string {')
   && cloud.includes('const err = (payload as { error?: { message?: unknown } } | null)?.error;'), '失败原因取后端 error.message');
 assert(auto.includes('createLayerGroup(store, sourceId, run.payload, "auto", { placeholderId: pid })'), '成功后占位节点原地换成图层组（mode = auto）');
-assert(lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '成功 toast 固定文案「已拆成 N 层，放在原图右边」');
+assert(lg.includes('已拆成 ${nodes.length} 层，双击展开'), '成功 toast 固定文案「已拆成 N 层，双击展开」（拆完是收起的节点，不再说铺到右边）');
+assert(!lg.includes('已拆成 ${nodes.length} 层，放在原图右边'), '旧文案「放在原图右边」已删除');
 
 /* ---------- 对话框外壳：铺满画布区域的浮层（不再记忆窗口尺寸） ---------- */
 assert(se.includes('"/static/tools/split-layers/index.html"'), 'iframe 指向内置拆分编辑器');
@@ -101,8 +103,14 @@ assert(se.includes('assetRef: prepared.assetRef, mode, apiBase: location.origin'
 assert(se.includes('groupRef.current = id;'), '精修保存写回打开时那个组');
 assert(se.includes('syncLayerGroupFromEditor(store, gid, { width: w, height: h, layers })'), '保存写回图层组');
 assert(se.includes('const sourceId = refine ? layerGroupOf(store.node(id))?.sourceNodeId || id : id;'), '精修时落位锚点回到源图');
-assert(se.includes('refine ? "精修图层" : "拆分图层"'), '精修模式标题是「精修图层」');
-assert(legacy.includes('openSplitRefine(node.id)'), '组工具条「精修」接 openSplitRefine');
+assert(se.includes('refine ? "编辑" : "拆分图层"'), '编辑模式标题是「编辑」');
+assert(legacy.includes('openSplitRefine(node.id)'), '组工具条「编辑」接 openSplitRefine');
+
+/* ---------- C-3b 文案 rename：「精修」全部改叫「编辑」（用户可见文案不留「精修」） ---------- */
+assert(!se.includes('"精修图层"'), 'SplitEditor 的窗口标题 / iframe title / aria-label 都不再写「精修图层」');
+assert(!legacy.includes('精修'), '画布组工具条里不留「精修」');
+assert(!tool.includes('图层精修') && !tool.includes('「精修图层」'), '工具页的标题 / 提示不再有「精修」');
+assert(!lg.includes('可在精修里擦掉') && lg.includes('可在编辑里擦掉'), '拆分完成提示改成「可在编辑里擦掉」');
 
 /* ---------- 原图直通：不再缩到长边 2000，改传 assetRef 给后端读原图 ---------- */
 assert(!se.includes('MAX_SIDE'), '不再把源图缩到长边 2000');
@@ -142,20 +150,36 @@ assert(!/borderRadius|border-radius|roundRect/.test(exportFn), '导出（PNG / P
 assert(!/borderRadius|border-radius/.test(lg), 'layerGroup.ts 里没有任何圆角处理');
 
 /* ---------- C-2 组工具条和普通节点同一套：图标按钮 + 悬停标题 ---------- */
-assert(legacy.includes('data-gt": "refine"') && legacy.includes('title="精修'), '组工具条有「精修」');
+assert(legacy.includes('data-gt": "refine"') && legacy.includes('label="编辑"') && !legacy.includes('title="精修'), '组工具条有「编辑」（不再叫「精修」）');
 assert(legacy.includes('data-gt": "composite"') && legacy.includes('title="合成'), '组工具条有「合成」');
 assert(legacy.includes('data-gt": "export-psd"') && legacy.includes('title="导出 PSD'), '组工具条有「导出 PSD」');
 assert(legacy.includes('data-gt": "dissolve"') && legacy.includes('title="解散'), '组工具条第 4 项叫「解散」');
 assert(!legacy.includes('label="解散成图片"'), '旧文案「解散成图片」已改名');
-assert(legacy.includes('data-gt": "layersplit"') && legacy.includes('resplitLayerGroup(store, node.id)'), '组工具条有「拆分」（云端重拆源图、替换当前组）');
-assert(legacy.includes('label={splitPriceLabel(splitQuote)}') && legacy.includes('disabled={!splitOK}'), '组工具条的「拆分」也按报价显示价格 / 置灰');
+assert(!legacy.includes('data-gt": "layersplit"') && !legacy.includes('resplitLayerGroup'), '拆完的组工具条上没有「拆分图层」（拆分入口只留在源图上）');
+assert(!legacy.includes('splitPriceLabel') && !legacy.includes('useSplitQuote'), '组工具条不再查拆分报价（运行态 / 组节点都不显示积分）');
+assert(legacy.includes('data-gt": "fold"') && legacy.includes('toggleLayerGroupFold(store, node.id)'), '组工具条有「展开 / 收起」（和双击节点同一套状态）');
+assert(legacy.includes('label={folded ? "展开" : "收起"}') && legacy.includes('label="编辑"') && legacy.includes('label="合成"') && legacy.includes('label="导出"') && legacy.includes('label="解散"') && legacy.includes('label="更多"'), '组工具条每颗都有短标签（默认一颗图标，悬停才长出来）');
+assert(legacy.includes('<FloatMenu ref={barRef}') && legacy.includes('<FloatMenuButton icon="edit"'), '组工具条沿用 FloatMenu / FloatMenuButton（和其它节点同一套展开动效与时长）');
 assert((legacy.match(/"data-fm-text": "1"/g) || []).length === 0, '组工具条不再常显文字标签（和图片/视频节点一样只有图标）');
+/* ---------- C-2c 组工具条 = 其它节点同一套 FloatMenu：默认一颗图标，指针落上去才长标签 ---------- */
+const fmCss = read(ui + '/float-menu.css');
+assert(legacy.includes('<FloatMenu ref={barRef} show={visible}'), '组工具条用 FloatMenu（FloatMenuBar 的带定位版，和图片/视频节点同款）');
+const gtools = legacy.slice(legacy.indexOf('<FloatMenu ref={barRef}'), legacy.indexOf('</FloatMenu>'));
+assert(gtools.length > 200, '组工具条整段能取到');
+const lgTools = legacy.slice(legacy.indexOf('{layerGroup ? <>'), legacy.indexOf('</> : b ?'));
+assert(lgTools.length > 200 && (lgTools.match(/<FloatMenuButton /g) || []).length === 6, '收起态组工具条 6 颗都是 FloatMenuButton（编辑 / 展开·收起 / 合成 / 导出 / 解散 / 更多）');
+assert(!/<button/.test(lgTools), '收起态组工具条里没有裸 <button>（不另造常显按钮）');
+assert(!legacy.includes('data-fm-text'), '没有开「常显文字」开关（data-fm-text）');
+assert(/\.cn-root \.cn-fm-label \{[^}]*max-width: 0;/.test(fmCss), '标签折叠态 max-width:0：默认只剩一颗 36×36 图标');
+assert(/\.cn-root \.cn-fm-label \{[^}]*max-width \.16s var\(--fm-ease\)/.test(fmCss), '标签展开沿用 .16s 同一条曲线（和其它节点完全一致，没有另造一套）');
+assert(fmCss.includes('.cn-root .cn-fm-btn.is-open .cn-fm-label { margin-left: 6px; opacity: 1;'), '指针落在哪一颗才展开那一颗（不是整条常显文字）');
+assert(legacy.includes('展开：把 ${kids} 层铺到画布上') && legacy.includes('收起：合成为一张预览'), '展开/收起那颗同样是图标 + 悬停长标签 + title 提示');
 assert(legacy.includes('composeLayerNode(store, node.id)') && legacy.includes('await placeCompositeNode(store, gid)'), '合成 = 先播收拢再 placeCompositeNode');
 assert(legacy.includes('const COMPOSITE_MS = 150;'), '合成收拢 150ms');
 assert(legacy.includes('reducedMotion() ? [] : collapseLayers(store, gid)'), 'reduced-motion 下合成不收拢，直接落图');
 assert(legacy.includes('void exportLayerGroup(store, node.id, "psd")'), '导出 PSD = exportLayerGroup(store, gid, "psd")');
 assert(legacy.includes('void dissolveLayerGroup(store, node.id)'), '解散 = dissolveLayerGroup');
-assert(legacy.includes('import { dissolveLayerGroup, exportLayerGroup,'), 'LegacyNodes 引入 dissolveLayerGroup');
+assert(legacy.includes('dissolveLayerGroup, expandLayerGroup, exportLayerGroup,') && legacy.includes('toggleLayerGroupFold'), 'LegacyNodes 引入 dissolve / 展开收起');
 assert(lg.includes('export function dissolveLayerGroup(store: CanvasStore, gid: string): boolean {'), 'layerGroup.ts 有 dissolveLayerGroup');
 assert(lg.includes('delete data.layerMeta;') && lg.includes('if (lm.hidden === true) data.layerHidden = true;'), '解散清掉 layerMeta、保留显隐');
 assert(lg.includes('const box = layerDisplayBox(lm, origin);') && lg.includes('replaced.set(n.id, { ...n, x: box.x, y: box.y, w: box.w, h: box.h, data });'), '解散位置 = 组原点 + bbox × scale，层序不变');
@@ -170,6 +194,23 @@ assert(legacy.includes('data-gt="ungroup"'), '取消分组也留在「更多」�
 /* 单层可拖动：位置按原图坐标换算（Viewport 已有调用） */
 assert(read(ui + '/Viewport.tsx').includes('syncMovedLayerBboxes(store.state.doc, d.orig.map((o) => o.id))'), 'Viewport 松手后把拖动写回 bbox');
 assert(lg.includes('const x = Math.round((n.x - origin.x) / lm.scale);'), '层拖动按组缩放换算回原图坐标');
+
+/* ---------- C-2b 拆完默认一个节点：合成预览 + 双击才铺开层节点 ---------- */
+assert(lg.includes('expanded?: boolean;') && lg.includes('expanded: raw.expanded === true,'), '图层组 meta 记 expanded（缺省 = 收起）');
+assert(lg.includes('export const layerGroupFolded = (n: CanvasNode | null | undefined): boolean => {') && lg.includes('return !!g && g.expanded !== true;'), '默认收起：只有 expanded === true 才铺开');
+assert(lg.includes('export function foldedLayerIds(nodes: CanvasNode[]): Set<string> {') && lg.includes('if (lm && groups.has(lm.groupId)) out.add(n.id);'), '收起时层节点不在画布上显示（仍在文档里，位置 / 连线 / 生成数据不动）');
+assert(read('novai-canvas-ui/src/canvas/canvas-next/stack.ts').includes('for (const id of foldedLayerIds(nodes)) out.add(id);'), 'hiddenIds 合并收起里的层（框选 / 全选 / 磁吸都不再命中）');
+assert(lg.includes('export function setLayerGroupExpanded(store: CanvasStore, gid: string, expanded: boolean): boolean {') && lg.includes('store.updateNode(gid, (n) => withLayerGroup(n, { expanded }), { history: true });'), '展开 / 收起只改 expanded（可撤销）');
+assert(lg.includes('export const expandLayerGroup =') && lg.includes('export const collapseLayerGroup =') && lg.includes('export function toggleLayerGroupFold'), '展开 / 收起 / 切换三个入口都在');
+assert(lg.includes('export function layerPreviewItems(doc: CanvasDoc, gid: string): LayerPreviewItem[] {') && lg.includes('left: box.x - group.x, top: box.y - origin.y'), '收起时组框里画合成预览（层按 bbox × scale 叠放）');
+assert(lg.includes('if (lm.hidden) continue;') && lg.includes('const src = lm.type === "text" ? (lm.textEdited ? "" : lm.png || "") : outOf(n)?.url || lm.png || "";'), '预览跳过隐藏层；图片层用当前图、文字层用字形 PNG');
+assert(lg.includes('export function layerPreviewKey(doc: CanvasDoc, gid: string): string {'), '预览有指纹（拖动别的节点不重绘）');
+assert(legacy.includes('function LayerGroupPreview(') && legacy.includes('return <LayerGroupPreview node={node} />;'), 'GroupBody 在收起时渲染合成预览');
+assert(legacy.includes('useS((s) => layerPreviewKey(s.doc, node.id))') && legacy.includes('useThumbnailUrl(item.src, width, true)'), '预览按指纹订阅、层图保留透明通道');
+assert(canvasCss.includes('.gnode.layergroup>.gbody>.lgprev{position:absolute;inset:0;pointer-events:none}'), '预览铺满组框、不吃指针（点它仍然是选中节点）');
+assert(read(ui + '/Viewport.tsx').includes('toggleLayerGroupFold(store, n.id)'), '双击图层组节点 = 展开 / 收起');
+assert(legacy.includes('expandLayerGroup(store, gid); store.setUI({ sel: new Set([n.id]), edge: null });'), '图层面板点某一行会展开组（选中不落在看不见的层上）');
+assert(!lg.includes('expanded: true'), '建组时不写 expanded: true（拆完就是单节点）');
 
 /* ---------- C-4 动效：选中软环 / 悬停降透明 / 解散平移 / 合成收拢 / reduced-motion ---------- */
 const nodeView = read(ui + '/NodeView.tsx');
@@ -220,8 +261,10 @@ assert(!/\.lpartial[^}]*border:1px/.test(canvasCss), '小提示不画 1px 描边
 
 /* ---------- 运行中 + 停止 ---------- */
 assert(auto.includes('store.setRun(pid, { status: "running", progress: 0.02, abort, startedAt: Date.now(), label: RUN_LABEL });'), '占位节点沿用生成同款运行态');
-assert(auto.includes('store.patchRun(pid, { label: splitPriceLabel(quote) });'), '运行态文案带价格（拆分 · 约 N 积分）');
-assert(auto.includes('const RUN_LABEL = "拆分";'), '报价还没到时的兜底文案「拆分」');
+assert(auto.includes('const RUN_LABEL = "拆分中";'), '占位节点运行态文案固定「拆分中」');
+assert(!auto.includes('patchRun(pid, { label: splitPriceLabel') && !auto.includes('cachedSplitQuote'), '运行中不写价格：不再把「拆分 · 约 N 积分」写进运行态');
+assert(gen.includes('{label || "拆分中"}'), '源图工具条运行中只写「拆分中」');
+assert(!auto.includes('splitPriceLabel') && !gen.includes('{label || "拆分"}'), '运行中的两处文案都不再带价格 /「拆分」兜底');
 assert(gen.includes('data-tb": "stop"') && gen.includes('onClick={() => stopNode(store, pid)}'), '拆分中工具条上有「停止」');
 assert(auto.includes('abort.signal.addEventListener("abort", () => { cancelSplitRun(token); dropPlaceholder(store, pid); }, { once: true });'), '停止：先取消云端任务，再收掉占位节点');
 assert(tool.includes('id="ld-stop"') && tool.includes('data-icon="x"'), '工具页 loading 卡片也有停止');
@@ -240,8 +283,9 @@ assert(tool.includes('if(sz && document.activeElement!==sz) sz.value=String(Math
 const built = read('static/novai-canvas/canvas.js');
 const builtCss = read('static/novai-canvas/canvas.css');
 assert(built.includes('startAutoSplit') || built.includes('已拆成'), '构建产物包含新的自动拆分');
-assert(built.includes('已拆成') && built.includes('层，放在原图右边'), '构建产物包含「已拆成 N 层，放在原图右边」');
-assert(built.includes('拆分 · 约') || built.includes('· 约 '), '构建产物包含「拆分 · 约 N 积分」价格文案');
+assert(built.includes('已拆成') && built.includes('层，双击展开') && !built.includes('层，放在原图右边'), '构建产物包含「已拆成 N 层，双击展开」');
+assert(built.includes('拆分 · 约') || built.includes('· 约 '), '构建产物包含「拆分 · 约 N 积分」价格文案（点之前的工具条上仍有报价）');
+assert(built.includes('拆分中'), '构建产物包含运行态文案「拆分中」');
 assert(built.includes('/api/canvas/split/quote'), '构建产物包含报价接口');
 assert(!built.includes('/api/split/deps'), '构建产物不再查本地依赖');
 assert(!built.includes('SplitDepsGate') && !builtCss.includes('.sdep'), '构建产物里依赖弹窗（逻辑 + 样式）已删');
@@ -249,15 +293,16 @@ assert(built.includes('lpartial'), '构建产物包含部分失败的小提示')
 assert(!built.includes('as-row') && !builtCss.includes('.as-row{'), '构建产物不再有进度行');
 assert(built.includes('连不上后端'), '构建产物包含失败提示文案');
 assert(built.includes('已解散成'), '构建产物包含解散完成提示（文案改成「解散」后仍在）');
-assert(built.includes('精修图层'), '构建产物包含精修模式标题');
+assert(!built.includes('精修图层') && built.includes('已写回画布上的图层组'), '构建产物不再有「精修图层」（编辑器标题改成「编辑」）');
 assert(built.includes('拆分完成，结果已放到画布上的新节点'), '构建产物包含「只存合成图」旧提示');
 assert(built.includes('已写回画布上的图层组'), '构建产物包含图层组写回提示');
 assert(built.includes('layers:h.layers'), '构建产物 init 里带 layers（精修协议）');
 assert(built.includes('/api/canvas/split/erase'), '构建产物包含擦字接口 /api/canvas/split/erase');
-assert(built.includes('层压着文字，可在精修里擦掉'), '构建产物包含完成提示「有 N 层压着文字，可在精修里擦掉」');
+assert(built.includes('层压着文字，可在编辑里擦掉'), '构建产物包含完成提示「有 N 层压着文字，可在编辑里擦掉」');
 assert(built.includes('eraseTextLayer') || built.includes('擦字失败'), '构建产物包含 eraseTextLayer 的调用与失败文案');
 assert(builtCss.includes('.gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}'), '构建产物 CSS 带组框 12px 圆角');
+assert(builtCss.includes('.cn-root .cn-fm-label{max-width:0') && builtCss.includes('.cn-fm-btn.is-open .cn-fm-label{margin-left:6px'), '构建产物 CSS 也是「默认收图标、悬停长标签」那一套');
 assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
-console.log('[PASS] 拆分图层改走云端：删掉本地依赖弹窗（/api/split/deps、SplitDepsGate、splitDepsReady 全删）/ 工具条「拆分图层」按报价显示「拆分 · 约 N 积分」、自带 Key 只显示「拆分」、unavailable 置灰 + 悬停原因 / 组工具条多一颗带价格的「拆分」/ 占位节点运行态带价格 + 停止（拿 jobId 调 /cancel，否则 abort）/ 部分失败提示「文字层未拆出」点开只重试该步 / 精修右栏：识别原文 + 颜色、仅图片、重新抠图与重新拆这一层都先报价 / 组框「图层组 · N 层」+ 12px 圆角 / 精修铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');
+console.log('[PASS] 拆分图层改走云端：入口只留图片工具条「拆分图层」（点之前显示「拆分 · 约 N 积分」、不可用置灰）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');

@@ -7,6 +7,7 @@
  */
 import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
 import { genOf, isGenKind, outOf, srcOf, uid } from "./model";
+import { foldedLayerIds } from "./layerGroup";
 import type { CanvasStore } from "./store";
 
 export const STACK_MIN = 2;
@@ -32,10 +33,11 @@ export function stackItems(doc: CanvasDoc, stack: CanvasNode): CanvasNode[] {
   return (stack.children || []).map((id) => byId.get(id)).filter((n): n is CanvasNode => !!n);
 }
 
-/** 收在叠里、不在画布上显示的节点 id */
+/** 收在叠里 / 收在图层组里（图层组默认收起），当前不在画布上显示的节点 id */
 export function hiddenIds(nodes: CanvasNode[]): Set<string> {
   const out = new Set<string>();
   for (const n of nodes) if (isStack(n)) (n.children || []).forEach((id) => out.add(id));
+  for (const id of foldedLayerIds(nodes)) out.add(id);
   return out;
 }
 
