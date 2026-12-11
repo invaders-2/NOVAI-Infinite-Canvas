@@ -60243,6 +60243,32 @@ def _agent_run_digest_text(result, max_chars=1500):
     return text if len(text) <= max_chars else text[:max_chars] + "…"
 
 
+# 执行历史整块的字数预算：按 _agent_estimate_tokens 口径约 1.1 万 token，
+# 加 34k 字的 system 仍远低于 12.8 万 token 的模型窗口，也不会再撞网关 8 万字符送审上限。
+_AGENT_RUN_HISTORY_MAX_CHARS = 24000
+# 单条失败原因的字数上限：实测一次 5 万字的上游错误正文进历史就能顶穿送审上限，
+# 开头通常带错误码 / 首行，所以保留开头。
+_AGENT_RUN_ERROR_MAX_CHARS = 2000
+
+
+def _agent_run_cap_error_text(value, limit=_AGENT_RUN_ERROR_MAX_CHARS):
+    text = value if isinstance(value, str) else str(value)
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"…（已截断，原 {len(text)} 字）"
+
+
+def _agent_run_history_omitted_note(omitted, kept):
+    return f"（更早的 {omitted} 步已省略，只保留最近 {kept} 步）"
+
+
+def _agent_run_history_block_len(lines, omitted=0):
+    total = sum(len(line) + 1 for line in lines) - 1
+    if omitted:
+        total += len(_agent_run_history_omitted_note(omitted, len(lines))) + 1
+    return total
+
+
 def _agent_run_history_text(history, max_items=60):
     if not history:
         return "（还没有执行任何步骤）"
@@ -60252,7 +60278,14 @@ def _agent_run_history_text(history, max_items=60):
             lines.append(f"- #{rec.get('index')} {rec.get('tool')} 成功，返回：{rec.get('digest')}")
         else:
             lines.append(f"- #{rec.get('index')} {rec.get('tool')} 失败（code={rec.get('code')}）：{rec.get('error')}")
-    return "\n".join(lines)
+    kept, omitted = lines, 0
+    # 超预算时按整步从最老的丢：摘要是 JSON，从中间切断模型会看到半截语义
+    while len(kept) > 1 and _agent_run_history_block_len(kept, omitted) > _AGENT_RUN_HISTORY_MAX_CHARS:
+        kept = kept[1:]
+        omitted += 1
+    if omitted:
+        kept = [_agent_run_history_omitted_note(omitted, len(kept))] + kept
+    return "\n".join(kept)
 
 
 # 老版本的「先问再动手」靠问答围栏代码块交前端渲染成问题卡。提示里已经删掉这条策略，
@@ -63319,6 +63352,8 @@ async def agent_run_model_context(run_id: str, request: Request):
         "tool_count": pick("tool_count"),
         "tool_names": pick("tool_names"),
         "history_chars": pick("history_chars"),
+        "exec_history_chars": pick("exec_history_chars"),
+        "last_error_chars": pick("last_error_chars"),
         "instruction_chars": pick("instruction_chars"),
         "estimated_tokens": pick("estimated_tokens"),
         "context_max": pick("context_max"),
@@ -69156,6 +69191,9 @@ async def _agent_run_producer(req, queue, bus=None):
                     try:
                         tool_names = [str(name) for name in (tools_map or {}).keys()]
                         history_prompt = _agent_run_history_prompt(chat_history)
+                        # 执行历史块挂在 user prompt（不是 system），v2 上下文不开时才注入；这里照样量，
+                        # 否则 /model-context 只能看到 system，历史块与失败原因的字数永远靠猜。
+                        exec_history_text = _agent_run_history_text(history)
                         bus["model_debug"] = {
                             "model": str((chat or {}).get("model") or ""),
                             "system_prompt_chars": len(system),
@@ -69164,6 +69202,8 @@ async def _agent_run_producer(req, queue, bus=None):
                             "tool_count": len(tool_names),
                             "tool_names": tool_names,
                             "history_chars": len(history_prompt or ""),
+                            "exec_history_chars": len(exec_history_text or ""),
+                            "last_error_chars": len(str(last_error or "")),
                             "instruction_chars": len(instruction or ""),
                             "estimated_tokens": int(context_used or 0),
                             # 拿不到上下文窗口就给 null，不拿 0 冒充
@@ -69708,7 +69748,7 @@ async def _agent_run_producer(req, queue, bus=None):
                                    description=description)
                     last_error = ""
                 else:
-                    error_text = result.get("error") or "执行失败"
+                    error_text = _agent_run_cap_error_text(result.get("error") or "执行失败")
                     code = result.get("code") or "tool_error"
                     retryable = code not in AGENT_RUN_NON_RETRYABLE_CODES
                     fail_counts[signature] = fail_counts.get(signature, 0) + 1

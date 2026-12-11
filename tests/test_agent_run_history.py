@@ -127,6 +127,88 @@ class AgentRunHistoryNormalizeTests(unittest.TestCase):
                          [{"role": "user", "text": "来一张"}])
 
 
+class AgentRunHistoryBudgetTests(unittest.TestCase):
+    """执行历史块总字数封顶：整块 ≤ 24k，超了按整步从最老丢，块头写明省略了几步。"""
+
+    def _records(self, count, digest_len):
+        return [{"index": index, "tool": "canvas_cli", "ok": True, "digest": "字" * digest_len,
+                 "description": "第%d步" % index} for index in range(1, count + 1)]
+
+    def test_sixty_full_steps_are_capped_and_head_says_omitted(self):
+        text = main._agent_run_history_text(self._records(60, 1500))
+        self.assertLessEqual(len(text), main._AGENT_RUN_HISTORY_MAX_CHARS)
+        lines = text.split("\n")
+        self.assertIn("步已省略", lines[0])
+        self.assertIn("只保留最近", lines[0])
+        kept = lines[1:]
+        self.assertGreater(len(kept), 1)
+        self.assertLess(len(kept), 60)
+        # 丢的是整步：留下的每一步摘要都完整，没有从中间切断的半截 JSON
+        for line in kept:
+            self.assertIn("字" * 1500, line)
+        # 保留最近一步（续跑最有用）
+        self.assertIn("#60", kept[-1])
+
+    def test_short_history_is_untouched(self):
+        history = [{"index": 1, "tool": "canvas_cli", "ok": True, "digest": "{\"node_count\": 3}"},
+                   {"index": 2, "tool": "get_canvas", "ok": False, "error": "HTTP 429 限流",
+                    "code": "provider_http_error"}]
+        self.assertEqual(main._agent_run_history_text(history),
+                         "- #1 canvas_cli 成功，返回：{\"node_count\": 3}\n"
+                         "- #2 get_canvas 失败（code=provider_http_error）：HTTP 429 限流")
+        self.assertEqual(main._agent_run_history_text([]), "（还没有执行任何步骤）")
+
+
+class AgentRunErrorTextCapTests(unittest.TestCase):
+    """失败原因封顶：5 万字错误正文保留开头，末尾标出原字数。"""
+
+    def test_fifty_thousand_chars_keep_head_and_mark_original_length(self):
+        raw = "上游模型接口错误 429 Too Many Requests " + "E" * 50000
+        capped = main._agent_run_cap_error_text(raw)
+        self.assertTrue(capped.startswith("上游模型接口错误 429 Too Many Requests "), "开头（错误码 / 首行）要保留")
+        marker = "…（已截断，原 %d 字）" % len(raw)
+        self.assertTrue(capped.endswith(marker))
+        self.assertEqual(len(capped), main._AGENT_RUN_ERROR_MAX_CHARS + len(marker))
+
+    def test_short_error_is_untouched(self):
+        self.assertEqual(main._agent_run_cap_error_text("HTTP 429 限流"), "HTTP 429 限流")
+
+
+class AgentRunErrorTextInPromptTests(unittest.TestCase):
+    """真跑一次 producer：步骤失败的 5 万字正文进下一轮提示词前已被截断。"""
+
+    def test_long_error_is_capped_in_next_round_prompt(self):
+        captured = []
+
+        async def fake_chat(chat, messages):
+            captured.append(messages[-1]["content"])
+            if len(captured) == 1:
+                return json.dumps({"done": False, "thought": "先读一下画布",
+                                   "steps": [{"tool": "get_canvas", "args": {},
+                                              "description": "读画布"}]}, ensure_ascii=False)
+            return json.dumps({"done": True, "message": "好的"}, ensure_ascii=False)
+
+        async def fake_execute(tool, args):
+            return {"ok": False, "error": "上游模型接口错误 429 Too Many Requests " + "E" * 50000,
+                    "code": "provider_http_error"}
+
+        env = {"NOVAI_AGENT_V2_STREAM": "0", "NOVAI_AGENT_V2_CONTEXT": "0"}
+        with patch.object(main, "load_canvas", return_value=canvas()), \
+                patch.object(main, "_agent_run_chat", side_effect=fake_chat), \
+                patch.object(main, "agent_session_save"), \
+                patch.object(main, "agent_execute_step", side_effect=fake_execute), \
+                patch.dict(os.environ, env):
+            drain(agent_request([]))
+
+        self.assertGreaterEqual(len(captured), 2, "失败后要再跑一轮，才看得到下一轮的提示词")
+        block = captured[1].split("本轮之前已执行的步骤与结果：\n", 1)[1]
+        error_line = block.split("\n")[0]
+        self.assertIn("失败（code=provider_http_error）", error_line)
+        self.assertIn("…（已截断，原 ", error_line)
+        self.assertNotIn("E" * 3000, error_line, "5 万字正文不能原样进历史")
+        self.assertLessEqual(len(block), main._AGENT_RUN_HISTORY_MAX_CHARS)
+
+
 class AgentRunPromptTests(unittest.TestCase):
     def _system_prompt(self, history):
         captured = {}
