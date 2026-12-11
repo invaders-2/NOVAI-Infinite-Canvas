@@ -58,17 +58,20 @@ _NON_CAPABILITY_HINTS = (
     "econnreset", "connection", "network", "用户中断", "cancelled", "canceled", "aborted",
 )
 # 两种「发出去的文字太多」根因完全不同，话术要分开（客户端的数字不写死：网关上限会变）：
-# · 网关送审字数上限：我们自己云网关在送审前卡的字数（400 + prompt_too_long / 提示词过长）；
-# · 模型上下文超限：请求已经打到模型、被它自己的上下文窗口挡回（context_length_exceeded 等）。
-# 网关的报错词比上下文的散文说法更具体，先判；上游的上下文报错正文里不会带这两个词。
+# · 网关送审字数上限：我们自己云网关在送审前卡的字数，只发下面这两串（下划线版是线上报文原文）；
+# · 模型上下文超限：请求已经打到模型、被它自己的上下文窗口挡回（机器码 + 中英文散文，
+#   英文上游「prompt is too long: 208000 tokens > 200000 maximum」就是这一类，不是网关）。
+# 网关这两个词的指向明确、也只可能由我们网关发出，先判；上游上下文报错正文里不会带它们。
 _GATEWAY_PROMPT_LONG_HINTS = (
     "prompt_too_long",
     "提示词过长",
-    "prompt too long",
 )
 _CONTEXT_TOO_LONG_HINTS = (
     "context_length_exceeded",
     "maximum context length",
+    "prompt is too long",
+    "prompt too long",
+    "too many tokens",
     "上下文过长",
     "上下文太长",
 )

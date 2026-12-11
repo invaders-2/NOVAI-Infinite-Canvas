@@ -135,6 +135,15 @@ class HealthStoreTests(unittest.TestCase):
         gateway = '上游模型接口错误 {"code":"prompt_too_long","detail":"提示词过长"}'
         self.assertEqual(model_health.classify_failure(400, gateway),
                          "gateway_prompt_too_long")
+        # 英文上游（Anthropic 等）的上下文超限是散文，不是我们网关的报错：必须归 context
+        english = ("This request would exceed the model's limit: prompt is too long: "
+                   "208000 tokens > 200000 maximum")
+        self.assertEqual(model_health.classify_failure(400, english), "context_too_long",
+                         "英文散文是模型上下文超限，不能判成网关送审")
+        self.assertEqual(model_health.classify_failure(400, "prompt too long: 208000 tokens"),
+                         "context_too_long")
+        self.assertEqual(model_health.classify_failure(400, "too many tokens: 208000 > 200000"),
+                         "context_too_long")
         context_texts = (
             '上游模型接口错误 {"error":{"message":"This model\'s maximum context length is '
             '128000 tokens","code":"context_length_exceeded"}}',
