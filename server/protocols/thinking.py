@@ -9,22 +9,33 @@
 3. /tmp/novai-apimart-probe/（task-12 实测：APIMart 网关对 reasoning_effort / thinking 的真实响应）；
 4. ../dsh报告-思考强度计费-1211.md（与仓库同级；2026-12-11 对 APIMart /chat/completions 的 100 笔实测）。
 
+APIMart 平台规则（2026-12-11 按上游文档核对）
+--------------------------------------------
+* 平台接受 `none/minimal/low/medium/high/xhigh/max` 七个值、大小写不敏感，但**按模型裁剪**
+  （https://docs.apimart.ai/en/api-reference/images/gpt-image-2.6/generation#example-author-model-effort-support）。
+* 值过了平台校验、作者模型却不支持时，上游直接回参数错误、任务失败。也就是说「平台认七值」不等于
+  「这个模型有七档」；我们靠 400 去掉推理字段重试的那一刻，已经在替用户藏一个假档位。
+* chat 模型没有参数契约：`GET /v1/models?expand=parameters` 只覆盖 image / video
+  （https://docs.apimart.ai/en/api-reference/texts/models/list ，Notes 第 1 条）。所以每个族的档位
+  只能靠厂商文档 + 线上实测，不能拿平台的七值清单去推。
+
 核心原则
 --------
 * **UI 显示几档 = 上游真能区分的几档**：能映射但落回同一档的，不显示成两个选项。
-  完整 5 档有 OpenAI gpt-5.6+/gpt-6+、GLM-5.2、MiniMax M4/M3.1-Flash；Claude 已按实测收回；
-  其余族 2~4 档。
+  完整 5 档有 OpenAI gpt-5.6+/gpt-6+、GLM-5.2；MiniMax M4 2026-12-11 实测 xhigh/max 与 high
+  同一天花板，已收到三档（M3.1-Flash 未上架、没实测，仍按五档）；Claude 已按实测收回；其余族 2~4 档。
 * 同一 canonical 键（low/mid/high/xhigh/max）在不同族发不同 wire 值（见 *_EFFORT_WIRE）。
 * 请求档位若不在该模型支持集合里（历史数据/前端旧值），先收敛到最接近的支持档再发，避免无谓 400。
-* Claude（2026-12-11 线上实测）：APIMart 的 /chat/completions 不接受 thinking.type / budget_tokens。
-  发 thinking:{type:enabled,budget_tokens:N} 一律 400，原文 “***.type is managed by the model;
-  only ***.display can be selected”；只发 budget_tokens（不带 type）也 400，原文
+* Claude（APIMart 文档 https://docs.apimart.ai/en/api-reference/texts/general/claude-messages
+  + 2026-12-11 线上实测）：4.x 靠平台扩展别名 `-thinking` 就能思考，不需要额外参数；5.x 的 thinking
+  由模型自己托管，发 thinking.type / budget_tokens 一律 400，原文 “***.type is managed by the model;
+  only ***.display can be selected”，只发 budget_tokens（不带 type）也 400，原文
   “thinking.budget_tokens is not accepted when only selecting thinking display”；只有
   thinking:{display:"summarized"} 能过，但 reasoning_tokens 恒 0，没有任何档位效果。
-  所以 Claude 在 chat 兼容链路「不给档位入口、不发 thinking 字段」，thinking 由模型自己管理；
-  只有 Anthropic 原生 /v1/messages（body_style="anthropic"）继续用 thinking budget
-  （anthropic_messages.thinking_budget 还会按 max_tokens 收紧）；output_config.effort 本分支尚未接，
-  不要在这里写一个不会生效的字段。
+  所以 chat 兼容链路「不给档位入口、不发 thinking 字段」：想在 4.x 上开思考就选 `-thinking` 别名，
+  这条不该被做成档位 UI 的选项（它没有强度、只有开/关）。原生 /v1/messages 的 thinking budget 分支
+  （body_style="anthropic"）是照文档留的实现，但当前没有任何调用方（dead code），不要为了「看起来
+  支持」把它接到 chat 链路上；output_config.effort 本分支尚未接，不要写一个不会生效的字段。
 * DeepSeek-R1 / GLM-4.x / Kimi-K2.x / Qwen3.6~3.7 等只有思考开关、没有强度档位 -> 不下发。
 """
 from __future__ import annotations
@@ -80,8 +91,10 @@ GLM53_EFFORT_WIRE: Dict[str, str] = {
 }
 # GLM-5.2：max/xhigh/high/medium/low/minimal/none -> 5 档直映。
 GLM52_EFFORT_WIRE: Dict[str, str] = dict(OPENAI_EFFORT_WIRE)
-# MiniMax M4 / M3.1-Flash：官方 OpenAI 兼容层 reasoning_effort 就是 low/medium/high/xhigh/max，
-# 与 canonical 五档一一对应（默认 max）。M3 及更早只有开关，不走这里。
+# MiniMax M4 / M3.1-Flash：官方 OpenAI 兼容层 reasoning_effort 就是 low/medium/high/xhigh/max。
+# wire 仍保留五个值：M3.1-Flash 未上架、没实测，仍按五档暴露；M4 2026-12-11 实测
+# reasoning_tokens high 189 / xhigh 149 / max 189，xhigh 与 max 都没超过 high，三档以上是虚的，
+# 所以只把 M4 的档位集合收到三档（见 THINK_MODEL_LEVELS），映射表不在这里删值。
 MINIMAX_EFFORT_WIRE: Dict[str, str] = dict(OPENAI_EFFORT_WIRE)
 # Qwen4：官方可选值只有 low / high / xhigh（minimal、low→low；medium、high→high；xhigh、max→xhigh），
 # 所以我们只暴露 low/high/xhigh 三档；high 原样发 high（不能沿用 qwen3.8 的 high→xhigh 映射）。
@@ -119,7 +132,9 @@ THINK_MODEL_LEVELS: Dict[str, Tuple[str, ...]] = {
     "gpt-5.2": _FOUR, "gpt-5.4": _FOUR, "gpt-5.4-mini": _FOUR,
     "gpt-5.4-pro": _PRO_THREE, "gpt-5.2-codex": _PRO_THREE,
     # 老 ID：保守 4 档 + 老 wire 映射（官方已无模型页）
-    "gpt-5": _FOUR, "gpt-5.1": _FOUR, "gpt-5-mini": _FOUR, "gpt-5-chat-latest": _FOUR,
+    # gpt-5-chat-latest 不在这里：它是 chat 版、不做推理，OpenAI 模型页也没有 reasoning 参数；
+    # 以前按「老 ID 保守四档」给它四档是假档位，已移到 NO_THINK。
+    "gpt-5": _FOUR, "gpt-5.1": _FOUR, "gpt-5-mini": _FOUR,
     "gpt-5.3-codex": _FOUR,
     # Gemini（VENDOR-REASONING §2.2；-thinking 别名沿用基础模型的档位）
     "gemini-3-pro-preview": _levels("low", "high"),
@@ -142,7 +157,10 @@ THINK_MODEL_LEVELS: Dict[str, Tuple[str, ...]] = {
     # GLM（§4.7）
     "glm-5.2": _FIVE, "glm-5.3": _THREE_LHM, "glm-5.3-flash": _THREE_LHM,
     # MiniMax M4 / M3.1-Flash（官方 Model Invocation，2026-12）：reasoning_effort 五档，默认 max。
-    "minimax-m4": _FIVE, "minimax-m3.1-flash": _FIVE,
+    # M4 按 2026-12-11 实测收到三档：reasoning_tokens low 117 / medium 174 / high 189 / xhigh 149 /
+    # max 189（xhigh、max 都低于 high，属虚档，见 dsh报告-思考强度计费-1211 §2.3）；
+    # M3.1-Flash 未上架没实测，保持五档。
+    "minimax-m4": _THREE, "minimax-m3.1-flash": _FIVE,
     # Qwen4（阿里云 DashScope 文档，2026-12）：真实可区分档位只有 low/high/xhigh；
     # medium/high 都落 high，xhigh/max 都落 xhigh。
     "qwen4-max": _levels("low", "high", "xhigh"), "qwen4-35b-a3b": _levels("low", "high", "xhigh"),
@@ -167,8 +185,7 @@ THINK_MODEL_EVIDENCE: Dict[str, Dict[str, str]] = {
     model: {"capability": EVIDENCE_DOCUMENTED, "levels": EVIDENCE_DOCUMENTED}
     for model in THINK_MODEL_LEVELS
 }
-for _old in ("gpt-5", "gpt-5.1", "gpt-5-mini", "gpt-5-chat-latest", "gpt-5.3-codex",
-             "gpt-5.2-codex"):
+for _old in ("gpt-5", "gpt-5.1", "gpt-5-mini", "gpt-5.3-codex", "gpt-5.2-codex"):
     # OpenAI 已无这些老 ID 的模型页；按同族保守裁剪（文档没写 -> inferred）
     THINK_MODEL_EVIDENCE[_old] = {"capability": EVIDENCE_INFERRED, "levels": EVIDENCE_INFERRED}
 for _alias in ("gemini-3-pro-preview-thinking", "gemini-3.1-pro-preview-thinking",
@@ -184,12 +201,21 @@ for _unmeasured in ("gpt-6.1-sol", "gpt-5.6-sol", "gpt-5.4", "glm-5.2",
     THINK_MODEL_EVIDENCE[_unmeasured] = {"capability": EVIDENCE_DOCUMENTED,
                                          "levels": EVIDENCE_INFERRED}
 
+# gpt-6-astra / gpt-6-sol：OpenAI 当前文档只有 gpt-6-luna 的模型页，这两条没有，而同一代的 gpt-6.2
+# 实测 max 上游 400——「gpt-6 同代档位一样」是想当然。能力仍按文档 documented，档位证据降到
+# inferred；档位表先不动，等 tools/probe_think_levels_1211.py 的复测结果再定档。
+for _unmeasured_levels in ("gpt-6-astra", "gpt-6-sol"):
+    THINK_MODEL_EVIDENCE[_unmeasured_levels] = {"capability": EVIDENCE_DOCUMENTED,
+                                                "levels": EVIDENCE_INFERRED}
+
 # 明确「没有强度档位」的模型（只有开关或完全不支持）。命中优先于族规则，避免伪造档位。
 THINK_MODEL_NO_THINK: Tuple[str, ...] = (
     # OpenAI：5.2-pro 仅 Responses API；非推理模型
     "gpt-5.2-pro", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano",
     # gpt-5.5：2026-12-11 实测四档都 200 但 reasoning_tokens 恒 0，档位无效 -> 不给入口
     "gpt-5.5",
+    # gpt-5-chat-latest：chat 版不做推理（OpenAI 模型页没有 reasoning 参数），此前四档是假档位
+    "gpt-5-chat-latest",
     # Gemini：明确关闭思考的别名
     "gemini-3-flash-preview-nothinking",
     # Kimi：K2.x 只有 thinking 开关
@@ -229,8 +255,9 @@ THINK_MODEL_PATTERNS: Tuple[Tuple["re.Pattern[str]", Tuple[str, ...], str, str],
     # GLM-5.2 / 5.3 变体
     (re.compile(r"^glm[-_]5\.2(?:[.\-]|$)"), _FIVE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     (re.compile(r"^glm[-_]5\.3(?:[.\-]|$)"), _THREE_LHM, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
-    # MiniMax M4 变体（快照 / 后缀）：五档；M4 以下的 M3 / M2 在 no-think 里
-    (re.compile(r"^minimax[-_]m4(?:[.\-]|$)"), _FIVE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
+    # MiniMax M4 变体（快照 / 后缀）：跟显式条目一样三档——天花板由上游 M4 模型本身决定，不随
+    # 快照后缀变；M4 以下的 M3 / M2 在 no-think 里
+    (re.compile(r"^minimax[-_]m4(?:[.\-]|$)"), _THREE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
 )
 
 # 明确「只有开关、没有强度」的族规则（在族规则之后判定，防止被上面宽泛 pattern 命中）。
@@ -246,6 +273,8 @@ THINK_MODEL_NO_THINK_PATTERNS: Tuple["re.Pattern[str]", ...] = (
 )
 
 # OpenAI 老 ID 使用保守 wire（low→minimal 等）；分族 wire 之外的单模型覆盖。
+# gpt-5-chat-latest 已不在档位表（chat 不推理），这里保留只是 wire 表留档、不参与解析：
+# 没有档位就永远不会走到 effort_wire_value。
 _OPENAI_LEGACY_WIRE_KEYS: Tuple[str, ...] = (
     "gpt-5", "gpt-5.1", "gpt-5-mini", "gpt-5-chat-latest", "gpt-5.3-codex",
 )

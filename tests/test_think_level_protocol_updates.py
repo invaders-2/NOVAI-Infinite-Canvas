@@ -109,9 +109,34 @@ class ThinkMappingTests(unittest.TestCase):
         # 老 ID：保守 4 档
         self.assertEqual(thinking.think_levels_for_model("gpt-5"), four)
         self.assertEqual(thinking.think_levels_for_model("gpt-5.1"), four)
-        self.assertEqual(thinking.think_levels_for_model("gpt-5-chat-latest"), four)
+        # gpt-5-chat-latest 是 chat 版、不做推理（OpenAI 模型页没有 reasoning 参数）；
+        # 以前按「老 ID 保守四档」给它四档是假档位 -> 不给入口
+        self.assertIsNone(thinking.think_levels_for_model("gpt-5-chat-latest"))
         self.assertIsNone(thinking.think_levels_for_model("gpt-4o-mini"))
         self.assertIsNone(thinking.think_levels_for_model("gpt-5.2-pro"))   # Responses API only
+
+    def test_level_audit_1211(self):
+        # 1211 纠偏锁：三处按「上游文档 + 12-11 实测」改过的真值源，任何一条回退都算伪造档位。
+        # ① chat 版模型本来就不推理（OpenAI 模型页没有 reasoning 参数）-> 不给档位、不发字段
+        self.assertIsNone(thinking.think_levels_for_model("gpt-5-chat-latest"))
+        self.assertEqual(thinking.think_request_fields("apimart", "gpt-5-chat-latest", "high"), {})
+        # ② MiniMax-M4 实测 reasoning_tokens high 189 / xhigh 149 / max 189：后两档没超过 high，
+        #    多出来的档位收敛到 high，不能让 UI 显示一个和「高」没区别的「极高 / Max」
+        self.assertEqual(thinking.think_levels_for_model("minimax-m4"), ["low", "mid", "high"])
+        self.assertEqual(thinking.think_levels_for_model("minimax-m4-0902"), ["low", "mid", "high"])
+        self.assertEqual(self._fields("minimax-m4", "xhigh"), {"reasoning_effort": "high"})
+        self.assertEqual(self._fields("minimax-m4", "max"), {"reasoning_effort": "high"})
+        # ③ gpt-6-astra / gpt-6-sol 没有模型页、同代 6.2 实测 max 上游 400 -> 档位表先不动（等探针），
+        #    但档位证据必须降级，不能继续标成 documented
+        for model in ("gpt-6-astra", "gpt-6-sol"):
+            self.assertEqual(thinking.think_levels_for_model(model), list(thinking.THINK_LEVELS), model)
+            self.assertEqual(thinking.think_model_evidence(model),
+                             {"capability": "documented", "levels": "inferred"}, model)
+        # ④ Claude 在 chat 兼容链路没有推理参数传输方式（2026-12-11 实测一律 400）
+        for model in ("claude-fable-5.1", "claude-fable-5.2", "claude-opus-5-5", "claude-sonnet-4-6"):
+            self.assertEqual(thinking.think_transport("apimart", model), "", model)
+        self.assertEqual(thinking.think_transport("apimart", "claude-sonnet-4-6",
+                                                  body_style="anthropic"), "anthropic_thinking")
 
     def test_legacy_ghost_ids_are_not_in_truth_table(self):
         # 上游 /v1/models?expand=category 没有这 8 个 ID（CATEGORY-AUDIT §3.6 核对，2026-11-27 实测仍是 262+ 条
@@ -230,7 +255,8 @@ class ThinkMappingTests(unittest.TestCase):
             "gemini-4-neon": four, "gemini-4-hydrogen": four,
             "gemini-4-carbon": three, "gemini-4-argon": three,
             "glm-5.3": ["low", "high", "max"], "glm-5.2": five,
-            "MiniMax-M4": five, "MiniMax-M3.1-Flash": five,
+            # M4 12-11 实测 xhigh/max 与 high 同一天花板 -> 三档；M3.1-Flash 未上架、没实测，仍五档
+            "MiniMax-M4": three, "MiniMax-M3.1-Flash": five,
             "qwen4-max": ["low", "high", "xhigh"],
         }
         for model, levels in expectations.items():
@@ -246,9 +272,10 @@ class ThinkMappingTests(unittest.TestCase):
         self.assertEqual(self._fields("qwen4-max", "max"), {"reasoning_effort": "xhigh"})
         # 历史数据里的 mid 不在支持集合：同距取更低档（low），不偷偷加价
         self.assertEqual(self._fields("qwen4-max", "mid"), {"reasoning_effort": "low"})
-        # MiniMax M4：原生五档直映
+        # MiniMax M4：三个可区分档位直映；历史数据里的 xhigh / max 收敛到 high（同一天花板）
         self.assertEqual(self._fields("MiniMax-M4", "mid"), {"reasoning_effort": "medium"})
-        self.assertEqual(self._fields("MiniMax-M4", "max"), {"reasoning_effort": "max"})
+        self.assertEqual(self._fields("MiniMax-M4", "xhigh"), {"reasoning_effort": "high"})
+        self.assertEqual(self._fields("MiniMax-M4", "max"), {"reasoning_effort": "high"})
         # Claude：2026-12-11 实测 chat 兼容层收回，任何档位都不发字段
         self.assertEqual(self._fields("claude-fable-5.2", "max"), {})
 
