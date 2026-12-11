@@ -11,6 +11,7 @@ import { addMention, afterInputsChanged, connect, title } from "../actions";
 import { mentionable, mentionedIds, parseMentions, remapMention, unmentionedInputs } from "../mentions";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
+import { stopGate } from "../restore";
 import { mjHdAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
 import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
@@ -51,6 +52,19 @@ import { sourceVideoOf } from "./TableViews";
 import { getParseSettings, parseMedia, parseMediaFrame, PARSE_TEMPLATES, setParseSettings, type ParseTemplate } from "./parseMedia";
 import { createSegRetake, replaceSourceWithTake, segRetakeOf, segRetakeReady, SegRetakeStrip, SEG_RETAKE_PH } from "./SegRetake";
 import type { CanvasStore } from "../store";
+
+/**
+ * 停止窗口（10 秒）是按时间走的：生成中每秒重算一次按钮状态。
+ * 不能只靠进度事件刷新——任务卡在上游、没有进度回调时，按钮会一直停在「可点」。
+ */
+function useStopClock(active: boolean) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+}
 
 /** 能作为「源」的节点：分组 / 堆叠、多维表格、生成类（拆分窗口除外）；分组 / 堆叠的成员由引擎展开 */
 function canSource(n: CanvasNode) { return n.kind === "group" || n.kind === "table" || (isGenKind(n.kind) && !isSplitNode(n)); }
@@ -332,6 +346,9 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     const ph = s.doc.nodes.find((n) => splitPlaceholderOf(n)?.sourceId === node.id);
     return ph && s.runtime[ph.id] ? ph.id + "\u0000" + (s.runtime[ph.id]?.label || "") : "";
   });
+  // 工具条上的停止键和面板里同一个判定（10 秒内 + 未提交上游才可点）；生成中每秒重算一次
+  useStopClock(running);
+  const stop = stopGate(store.state.runtime[node.id]);
   // 拆分结果节点自己就是编辑器：不挂普通图片工具条（关闭键在节点标题栏里）
   if (isSplitNode(node)) return null;
   // 这张源图正在拆：只留「拆分中」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
@@ -418,10 +435,13 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   const draftFinals = draftFinalResolutions(draftModel);
   const finalRunning = running && !!(g?.params as VideoParams | undefined)?.draftTaskId;
   let items: React.ReactElement[] = [];
+  /** 停止键：超出 10 秒 / 已提交上游时置灰（data-stop-locked），仍可点——点了用 toast 说明为什么不退款 */
+  const stopTip = stop.allowed ? "停止生成" : stop.reason;
+  const stopBtn = <FloatMenuButton key="stop" icon="x" label="停止" title={stopTip} data={{ "data-tb": "stop", "data-tip": stopTip, ...(stop.allowed ? {} : { "data-stop-locked": "1", "aria-disabled": "true" }) }} onClick={() => stopNode(store, node.id)} />;
   // 生成中：视频节点参数条全禁用，工具条里只有「截帧」还能用（对齐 TapNow）；其它类型保持只有「停止」
   if (running) items = node.kind === "video"
-    ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))]
-    : [<span key="e" className="est" data-running="1">{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))];
+    ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, stopBtn]
+    : [<span key="e" className="est" data-running="1">{finalRunning ? "成片生成中" : "生成中"}</span>, stopBtn];
   // 图片工具条：局部重绘 / 调色 / 无损改图 / 拆分图层 + 更多；裁剪 / 旋转、涂鸦（文字 / 马赛克）、多角度、重打光、白膜、
   // 快速切分、扩图 / 擦除 / 标注 / 抠图 / 旋转 / 增强 / 调整像素都在「更多」里（registry.tsx MoreMenu，
   // 和条上按钮走同一套 openEditor / setEd 路由；2.0.08 收窄时漏过裁剪、涂鸦，已补回）。
@@ -506,6 +526,9 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   if (splitPlaceholderOf(node)) return null;
   const ctl = useCtl(); const store = ctl.store;
   const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const preview = useS((s) => s.ui.preview); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
+  /** 停止能不能点（10 秒内 + 未提交上游）：三处入口共用同一份判定，置灰时 hover / 点击都给原因 */
+  const stop = stopGate(run);
+  useStopClock(!!run);
   const kind = node.kind as GenKind; const g = genOf(node); const m = store.modelOf(node); const p = g.params;
   const allIns = inputsOf(doc, node.id); const unm = unmentionedInputs(node, allIns);
   const ins = allIns.filter((x) => x.node.kind !== "table"); const tables = allIns.filter((x) => x.node.kind === "table");
@@ -783,7 +806,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="vp-audio opt" />
         {!promptOnly && timesChoices.length ? <button className="vp-times tnum" data-p="vtimes" title={`一次生成 ${videoTimesLabel(vp.times)}：按次数循环发请求，每条约 ${m?.secs || 0}s`} disabled={busy} onClick={(e) => paramPop(ctl, node, "vtimes", e.currentTarget)}>{videoTimesLabel(vp.times)}</button> : null}
         {run
-          ? <button className="vp-send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
+          ? <button className={"vp-send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
           : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={16} /></button>}
       </div>
     </>;
@@ -906,7 +929,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <div className="gp-act">
         <button className="mic" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => togglePromptPresets(ctl, node.id, e.currentTarget)}><AiContentGeneratorIcon size={14} /></button>
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="mic opt" />
-        {run ? <button className="send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
+        {run ? <button className={"send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
           : <button className="send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={16} /></button>}
       </div>
     </div>

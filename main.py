@@ -6171,8 +6171,15 @@ def task_set_status(task_id: str, status: str, error: str = None, status_code: i
             snapshot = json.loads(json.dumps(task, ensure_ascii=False, default=str))
         except Exception:
             snapshot = dict(task)
-    if status == "cancelled":
-        _task_credit_refund(task_id, "task_cancelled")
+    if status in TASK_TERMINAL_STATUSES:
+        # 终态统一判计费：有产物（含取消后上游仍出片）按实际结算，没产物全额退款；重复调用幂等
+        fresh = task_get(task_id) or {}
+        _task_credit_finalize(
+            task_id,
+            has_artifact=(status == "succeeded") or _task_has_artifact(fresh),
+            result=fresh.get("result"),
+            reason="task_%s" % status,
+        )
     _task_broadcast(snapshot)
     return True
 
@@ -6253,8 +6260,12 @@ def _task_restore_payload(task: dict):
 
 
 # ---------------------------------------------------------------- 积分计费：任务级小工具
-# 路由只负责 credits_charge_start；runner 完成/失败时用这里的 helper 结算/退款，
-# 扣费单 id 存在 task["credits_charge_id"] 里（随任务分片持久化，重启后仍能结算/退款）。
+# 路由只负责 credits_charge_start；任务到终态时统一走 _task_credit_finalize 判定：
+#   真有产物（成功，或取消后上游仍然出片）→ 按实际结算，不退款；
+#   没有产物（失败 / 超时 / 上游取消 / 从未提交）→ 全额退款。
+# 取消受理时不再立刻退款：上游没有取消接口，停止后仍可能出片，等终态再判才不会「退了钱又白拿片」。
+# 扣费单 id 存在 task["credits_charge_id"] 里（随任务分片持久化，重启后仍能结算/退款）；
+# 判定结果记在 task["credits_finalized"]，结算 / 退款本身也是幂等的（非 pending 单直接返回现状）。
 
 def _task_credit_charge_id(task_id: str) -> int:
     task = task_get(task_id) or {}
@@ -6264,17 +6275,73 @@ def _task_credit_charge_id(task_id: str) -> int:
         return 0
 
 
-def _task_credit_settle(task_id: str, result=None):
-    task = task_get(task_id) or {}
-    if task.get("cancel_requested") or task.get("status") in ("cancel_requested", "cancelled"):
-        return _task_credit_refund(task_id, "task_cancelled")
-    charge_id = _task_credit_charge_id(task_id)
+def _task_has_artifact(task: dict) -> bool:
+    """这次生成到底有没有真产物：图片 / 视频看产物地址，文本看正文，取消后补回的产物也算。"""
+    if not isinstance(task, dict):
+        return False
+    result = task.get("result")
+    if isinstance(result, dict):
+        kind = "video" if (task.get("kind") or task.get("type") or "") == "video" else "image"
+        if _task_restore_outputs(kind, result):
+            return True
+        # kind 标错 / 老任务：两种媒体结构都认一遍
+        if _task_restore_outputs("video", result) or _task_restore_outputs("image", result):
+            return True
+        if str(result.get("text") or result.get("prompt_text") or "").strip():
+            return True
+    restore = task.get("restore")
+    if isinstance(restore, dict) and restore.get("outputs"):
+        return True
+    return False
+
+
+def _task_credit_finalize(task_id: str, has_artifact: bool, result=None, reason: str = ""):
+    """任务终态的计费判定（幂等）：有产物按实际结算、没产物全额退款。云端积分模式无本地扣费单，空转。"""
+    from server.credits.integration import novai_cloud_credits_mode
+    if novai_cloud_credits_mode():
+        # 钱在网关：连历史遗留的本地扣费单也不在这里结算/退款
+        return None
+    charge_id = 0
+    with TASK_STORE_LOCK:
+        task = TASK_STORE.get(task_id)
+        if not task:
+            return None
+        if str(task.get("credits_finalized") or ""):
+            return task.get("credits")
+        try:
+            charge_id = int(task.get("credits_charge_id") or 0)
+        except (TypeError, ValueError):
+            charge_id = 0
+        # 云端积分模式 / auth-off / 没预扣：不建单、不结算、不退款（钱在网关时本机一行都不碰）
+        task["credits_finalized"] = "pending" if charge_id else "no_charge"
+        task["credits_finalized_at"] = time.time()
+        task["updated_at"] = time.time()
+        task_save(task)
     if not charge_id:
         return None
-    return credits_charge_settle(charge_id, result=result)
+    if has_artifact:
+        credits = credits_charge_settle(charge_id, result=result)
+    else:
+        credits = credits_charge_refund(charge_id, reason=reason or ("task_%s" % task_id))
+    with TASK_STORE_LOCK:
+        task = TASK_STORE.get(task_id)
+        if task is not None:
+            task["credits_finalized"] = "settled" if has_artifact else "refunded"
+            task["credits_finalized_at"] = time.time()
+            if credits is not None:
+                task["credits"] = credits
+            task["updated_at"] = time.time()
+            task_save(task)
+    return credits
+
+
+def _task_credit_settle(task_id: str, result=None):
+    """runner 拿到真结果时结算；取消后再出片也走这里（上游出片就按实际结算，不退）。"""
+    return _task_credit_finalize(task_id, True, result=result)
 
 
 def _task_credit_refund(task_id: str, reason: str = ""):
+    """直接退款（任务被删除等非终态转换用）；终态判定请走 _task_credit_finalize。"""
     charge_id = _task_credit_charge_id(task_id)
     if not charge_id:
         return None
@@ -6384,15 +6451,14 @@ async def task_run(task_id: str):
     if not task:
         return
     if task.get("cancel_requested") or task.get("status") == "cancel_requested":
+        # 取消受理时没有退款；没提交上游、没有产物，终态判定会全额退回
         task_set_status(task_id, "cancelled", error="任务已取消")
-        _task_credit_refund(task_id, "task_cancelled")
         return
     if task.get("status") != "queued":
         return
     runner = TASK_RUNNERS.get(task.get("runner") or "")
     if not runner:
         task_set_status(task_id, "failed", error=f"未知执行器: {task.get('runner')}")
-        _task_credit_refund(task_id, "runner_missing")
         return
     task_set_status(task_id, "running")
     try:
@@ -6403,13 +6469,11 @@ async def task_run(task_id: str):
         if t and t.get("status") not in TASK_TERMINAL_STATUSES and t.get("status") != "retry":
             detail = getattr(exc, "detail", None) or str(exc)
             task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=getattr(exc, "status_code", 500))
-            _task_credit_refund(task_id, "runner_exception")
     # 自动重试判定：runner 标记 retry（网络层错误）→ 未提交上游 且 次数未超限 才允许
     task = task_get(task_id)
     if task and task.get("status") == "retry":
         if task.get("submitted_to_provider") or (task.get("retry_count") or 0) >= TASK_AUTO_RETRY_MAX:
             task_set_status(task_id, "failed", error=(task.get("error") or "任务失败") + f"（已自动重试 {task.get('retry_count') or 0} 次）")
-            _task_credit_refund(task_id, "retry_exhausted")
         else:
             task_bump_retry(task_id)
             task_set_status(task_id, "queued")
@@ -6428,22 +6492,210 @@ async def task_provider_cancel(task: dict):
         print(f"[TaskEngine] 取消任务 {task.get('id')}: provider={provider_id} upstream={upstream}（当前无平台取消接口，等待任务自然结束）")
 
 
-async def task_cancel(task_id: str) -> dict:
+class TaskCancelRequest(BaseModel):
+    # 前端取消原因（只做记录）：node_deleted = 用户删了正在生成的节点
+    reason: str = Field("", max_length=200)
+    # 被删节点的快照：上游真出片时按它把节点放回画布（不传 = 老调用方，行为不变）
+    node_snapshot: Optional[Dict[str, Any]] = None
+
+
+TASK_RESTORE_SNAPSHOT_MAX_JSON = 120 * 1024
+TASK_RESTORE_HIST_KEEP = 12
+
+
+def _task_restore_clean_snapshot(raw) -> dict:
+    """取消请求里带来的节点快照：只留画布节点真用得上的字段，并给大小兜底（任务分片要持久化）。"""
+    if not isinstance(raw, dict):
+        return {}
+    out = {k: raw.get(k) for k in ("id", "kind", "x", "y", "w", "h", "text", "data") if k in raw}
+    if not str(out.get("kind") or "").strip():
+        return {}
+    try:
+        blob = json.dumps(out, ensure_ascii=False, default=str)
+    except Exception:
+        return {}
+    if len(blob) <= TASK_RESTORE_SNAPSHOT_MAX_JSON:
+        return out
+    # 超限：只收窄结果历史（本来也没多少，防的是超大 data URL / 冻结请求）
+    data = out.get("data") if isinstance(out.get("data"), dict) else {}
+    gen = data.get("gen") if isinstance(data.get("gen"), dict) else {}
+    hist = gen.get("hist")
+    if isinstance(hist, list) and len(hist) > TASK_RESTORE_HIST_KEEP:
+        gen = {**gen, "hist": hist[-TASK_RESTORE_HIST_KEEP:]}
+    out["data"] = {**data, "gen": gen}
+    try:
+        if len(json.dumps(out, ensure_ascii=False, default=str)) > TASK_RESTORE_SNAPSHOT_MAX_JSON:
+            return {}
+    except Exception:
+        return {}
+    return out
+
+
+def _task_restore_outputs(kind: str, result) -> list:
+    """上游真出片的结果 → 前端 GenOutput 形状（image_items / video_items 优先，兼容纯 URL 数组）。"""
+    if not isinstance(result, dict):
+        return []
+    rows = (result.get("video_items") or result.get("videos") or []) if kind == "video" \
+        else (result.get("image_items") or result.get("images") or [])
+    if not isinstance(rows, list):
+        return []
+    out = []
+    for row in rows[:24]:
+        if isinstance(row, str):
+            url, item = row, {}
+        elif isinstance(row, dict):
+            url = str(row.get("url") or row.get("value") or "").strip()
+            item = row
+        else:
+            continue
+        if not url:
+            continue
+        entry = {"url": url}
+        frame = item.get("poster") or item.get("thumbnail") or item.get("frame")
+        if frame:
+            entry["frame"] = str(frame)
+        for src_key, dst_key in (("natural_w", "w"), ("natural_h", "h"), ("width", "w"), ("height", "h")):
+            if entry.get(dst_key):
+                continue
+            try:
+                value = int(float(item.get(src_key) or 0))
+            except (TypeError, ValueError):
+                value = 0
+            if value > 0:
+                entry[dst_key] = value
+        if not entry.get("w") or not entry.get("h"):
+            entry.pop("w", None)
+            entry.pop("h", None)
+        try:
+            dur = float(item.get("duration") or item.get("dur") or 0)
+        except (TypeError, ValueError):
+            dur = 0.0
+        if dur > 0:
+            entry["dur"] = dur
+        text = str(item.get("text") or "").strip()
+        if text:
+            entry["text"] = text
+        out.append(entry)
+    return out
+
+
+def _task_register_restore(task_id: str, kind: str, result, snap: dict, reason: str = "") -> dict:
+    """把「删了节点但上游真出了片」结果登记成一条待补回，并把产物登记进素材库索引。
+    只登记，不改画布文件（画布由前端在下次打开 / 轮询时按快照重建节点）。同一任务最多登记一次。"""
+    try:
+        if not isinstance(snap, dict) or not snap:
+            return {}
+        task = task_get(task_id) or {}
+        if isinstance(task.get("restore"), dict):
+            return task["restore"]
+        ref = _task_canvas_ref(task)
+        canvas_id = ref.get("canvas_id") or ""
+        if not canvas_id or load_canvas_any(canvas_id) is None:
+            return {}
+        outputs = _task_restore_outputs(kind, result)
+        if not outputs:
+            return {}
+        gen = ((snap.get("data") or {}).get("gen") or {}) if isinstance(snap.get("data"), dict) else {}
+        title = str(gen.get("title") or "生成结果")[:120]
+        for item in outputs:
+            if not item.get("url"):
+                continue
+            try:
+                register_canvas_asset(url=item["url"], name=title, kind=kind,
+                                      natural_w=item.get("w") or 0, natural_h=item.get("h") or 0,
+                                      canvas_id=canvas_id, source="restore")
+            except Exception as exc:
+                print(f"[TaskEngine] 返图产物登记素材库失败 {task_id}: {exc}")
+        entry = {
+            "restore_id": f"restore_{uuid.uuid4().hex[:16]}",
+            "task_id": task_id,
+            "canvas_id": canvas_id,
+            "node_id": ref.get("node_id") or "",
+            "kind": kind,
+            "status": "pending",
+            "node": snap,
+            "outputs": outputs,
+            "reason": str(reason or "")[:80],
+            "created_at": time.time(),
+        }
+        with TASK_STORE_LOCK:
+            raw = TASK_STORE.get(task_id)
+            if raw is None:
+                return {}
+            if isinstance(raw.get("restore"), dict):
+                return raw["restore"]
+            raw["restore"] = entry
+            raw["updated_at"] = time.time()
+            task_save(raw)
+        print(f"[TaskEngine] 删节点返图已登记 {task_id} → 画布 {canvas_id} 节点 {ref.get('node_id')}（{len(outputs)} 个产物）")
+        return entry
+    except Exception as exc:
+        print(f"[TaskEngine] 登记删节点返图失败 {task_id}: {exc}")
+        return {}
+
+
+def _task_note_deleted_result(task_id: str, kind: str, result) -> dict:
+    """runner 跑完时的入口：只有「任务已受理取消 + 取消时带了节点快照」才登记返图。"""
+    task = task_get(task_id) or {}
+    if not task.get("cancel_requested"):
+        return {}
+    snap = task.get("deleted_node") if isinstance(task.get("deleted_node"), dict) else {}
+    return _task_register_restore(task_id, kind, result, snap, "cancelled_with_deleted_node")
+
+
+def _task_restore_public(entry: dict) -> dict:
+    return {
+        "restore_id": entry.get("restore_id") or "",
+        "task_id": entry.get("task_id") or "",
+        "canvas_id": entry.get("canvas_id") or "",
+        "node_id": entry.get("node_id") or "",
+        "kind": entry.get("kind") or "",
+        "status": entry.get("status") or "pending",
+        "node": entry.get("node") or {},
+        "outputs": entry.get("outputs") or [],
+        "created_at": entry.get("created_at") or 0,
+    }
+
+
+async def task_cancel(task_id: str, body: Optional["TaskCancelRequest"] = None) -> dict:
     task = task_get(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     if task.get("status") in TASK_TERMINAL_STATUSES:
+        # 节点刚删掉、任务恰好在这之前跑完了（取消晚一步）：结果已经在任务里，照样按快照补回一次
+        if body is not None and body.node_snapshot and task.get("status") == "succeeded":
+            snapshot = _task_restore_clean_snapshot(body.node_snapshot)
+            kind = "video" if (task.get("kind") or task.get("type") or "") == "video" else "image"
+            if snapshot:
+                _task_register_restore(task_id, kind, task.get("result"), snapshot, "deleted_after_success")
         raise HTTPException(status_code=400, detail=f"任务已结束（{task.get('status')}），无法取消")
+    # 删节点要返图：先把节点快照存进任务（runner 跑完时据此登记一次「放回画布」）
+    snapshot = {}
+    if body is not None and body.node_snapshot:
+        snapshot = _task_restore_clean_snapshot(body.node_snapshot)
+        if snapshot:
+            with TASK_STORE_LOCK:
+                raw = TASK_STORE.get(task_id)
+                if raw is not None:
+                    raw["deleted_node"] = snapshot
+                    raw["cancel_reason"] = str(body.reason or "")[:200]
+                    raw["updated_at"] = time.time()
+                    task_save(raw)
     task_set_status(task_id, "cancel_requested")
-    credits = _task_credit_refund(task_id, "task_cancelled")
+    latest = task_get(task_id) or {}
+    ended_ok = (latest.get("status") or "") == "succeeded"
+    if snapshot and ended_ok:
+        # 取消晚了一步（任务刚好在这中间跑完）：结果已经在任务里，照样按快照补回一次；已结算的扣费不动
+        _task_register_restore(task_id, "video" if (latest.get("kind") or "") == "video" else "image",
+                               latest.get("result"), snapshot, "deleted_after_success")
+    # 取消受理时不再立刻退款：上游没有取消接口，停止后仍可能出片。
+    # 任务到终态时 _task_credit_finalize 统一判：有产物按实际结算、没产物全额退款。
     await task_provider_cancel(task_get(task_id))
     response = {
         "task_id": task_id,
-        "status": "cancel_requested",
+        "status": (latest.get("status") or "cancel_requested"),
         "message": "取消请求已受理：排队中的任务不会再执行，运行中的任务将尽力停止",
     }
-    if credits is not None:
-        response["credits"] = credits
     return response
 
 
@@ -30023,7 +30275,6 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest):
         else:
             task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=status_code,
                             extra={"upstream_task_id": upstream_task_id or ""})
-            _task_credit_refund(task_id, "image_task_failed")
             await _agent_writeback_and_broadcast(task_id, "image", [], str(detail)[:300])
         return
     task_set_status(task_id, "saving")
@@ -30035,6 +30286,8 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest):
         request_id = str(raw.get("id") or "") if isinstance(raw, dict) else str(result.get("request_id") or "")
     result = _attach_upstream_cost(result, result.get("raw") if isinstance(result, dict) else None)
     credits = _task_credit_settle(task_id, result=result)
+    # 生成中删了节点但上游真出片：产物已落盘，登记一次「放回画布」（计费口径不动）
+    _task_note_deleted_result(task_id, "image", result)
     task_set_status(task_id, "succeeded", extra={
         "result": result,
         "provider_task_id": upstream,
@@ -31045,6 +31298,7 @@ async def run_canvas_comfy_task(task_id: str, payload: GenerateRequest):
             task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=status_code)
         return
     task_set_status(task_id, "saving")
+    _task_note_deleted_result(task_id, "image", result)
     task_set_status(task_id, "succeeded", extra={"result": result})
 
 TASK_RUNNERS["run_canvas_comfy_task"] = run_canvas_comfy_task
@@ -31091,9 +31345,10 @@ async def retry_task(task_id: str):
     return await task_retry(task_id)
 
 @app.post("/api/tasks/{task_id}/cancel")
-async def cancel_task(task_id: str):
-    """取消任务：排队中任务不再执行；运行中任务尽力而为。"""
-    return await task_cancel(task_id)
+async def cancel_task(task_id: str, body: Optional[TaskCancelRequest] = None):
+    """取消任务：排队中任务不再执行；运行中任务尽力而为。
+    带 node_snapshot（生成中删节点）时：上游真出片后按快照把节点放回画布（见 /api/canvas-restores）。"""
+    return await task_cancel(task_id, body)
 
 @app.delete("/api/tasks/{task_id}")
 async def delete_task(task_id: str):
@@ -31141,6 +31396,51 @@ async def list_canvas_tasks(request: Request,
         })
     items.sort(key=lambda x: x["created_at"] or 0, reverse=True)
     return {"total": len(items), "items": items[:limit]}
+
+
+@app.get("/api/canvas-restores")
+async def list_canvas_restores(request: Request,
+                               canvas_id: str = Query(..., min_length=1, max_length=80)):
+    """生成中删掉的节点、上游最终还是出了片：待放回画布的结果（画布打开 / 轮询时拉一次）。
+    只返回 pending；同一份结果只会被认领一次（claim 之后不再出现）。"""
+    canvas = load_canvas_any(canvas_id)
+    require_canvas_access(canvas, request, "view")
+    with TASK_STORE_LOCK:
+        entries = [dict(t.get("restore")) for t in TASK_STORE.values()
+                   if isinstance(t.get("restore"), dict)]
+    items = [_task_restore_public(e) for e in entries
+             if (e.get("canvas_id") or "") == canvas_id and (e.get("status") or "") == "pending"]
+    items.sort(key=lambda x: x["created_at"] or 0)
+    return {"total": len(items), "items": items}
+
+
+@app.post("/api/canvas-restores/{restore_id}/claim")
+async def claim_canvas_restore(restore_id: str, request: Request):
+    """认领一条待放回的结果：原子地把 pending → claimed，并把节点快照 / 产物交出去。
+    认领过（或正在被另一个窗口认领）返回 409，调用方据此跳过，保证同一份产物最多自动补回一次。"""
+    rid = str(restore_id or "").strip()
+    if not rid:
+        raise HTTPException(status_code=400, detail="restore_id 不能为空")
+    claimed = None
+    with TASK_STORE_LOCK:
+        for task in TASK_STORE.values():
+            entry = task.get("restore") if isinstance(task, dict) else None
+            if not isinstance(entry, dict) or entry.get("restore_id") != rid:
+                continue
+            canvas = load_canvas_any(entry.get("canvas_id") or "")
+            require_canvas_access(canvas, request, "edit")
+            if (entry.get("status") or "") != "pending":
+                raise HTTPException(status_code=409, detail="这条结果已经补回过画布，不再重复补回")
+            entry["status"] = "claimed"
+            entry["claimed_at"] = time.time()
+            task["updated_at"] = time.time()
+            task_save(task)
+            claimed = _task_restore_public(entry)
+            break
+    if claimed is None:
+        raise HTTPException(status_code=404, detail="没有这条待放回的结果")
+    return claimed
+
 
 # --- 图像生成参数 schema（供客户端动态渲染参数表单，避免把参数写死在前端） ---
 IMAGE_PARAM_RATIOS = [
@@ -33023,7 +33323,6 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
     except Exception as exc:
         detail = getattr(exc, "detail", None) or str(exc)
         task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=getattr(exc, "status_code", 500))
-        _task_credit_refund(task_id, "video_task_failed")
         await _agent_writeback_and_broadcast(task_id, "video", [], str(detail)[:300])
         raise
     if isinstance(result, dict) and result.get("jimeng_pending"):
@@ -33046,6 +33345,8 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
     result = await _auto_attach_reference_audio(payload, result)
     result = _attach_upstream_cost(result, result.get("raw") if isinstance(result, dict) else None)
     credits = _task_credit_settle(task_id, result=result)
+    # 生成中删了节点但上游真出片：产物已落盘，登记一次「放回画布」（计费口径不动）
+    _task_note_deleted_result(task_id, "video", result)
     task_set_status(task_id, "succeeded", extra={
         "result": result,
         "provider_task_id": upstream,

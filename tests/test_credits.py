@@ -639,23 +639,31 @@ class ChargeLifecycleTests(unittest.TestCase):
         self.assertAlmostEqual(store.balance(uid), before + charge["charged"])
         self.assertEqual(service.charges(user_id=uid, limit=1)[0]["status"], "refunded")
 
-    def test_task_cancel_refunds_and_blocks_late_settlement(self):
+    def test_task_cancel_defers_refund_to_terminal(self):
+        """取消受理时不再立刻退款（上游没有取消接口，停止后仍可能出片）：
+        终态时没产物才全额退；取消后上游真出片 → 按实际结算、不退款。"""
         uid = unique_user(10.0)
         charge = service.charge_start(uid, "image", "flux-3-image-klein", {"width": 1024, "height": 1024})
         task = main.task_create(kind="online-image", payload={"prompt": "x"},
                                 runner_name="run_canvas_image_task", extra={"credits_charge_id": charge["id"]})
         main.task_set_status(task["id"], "running")
-        before = store.balance(uid)
+        before = store.balance(uid)          # 预扣之后的余额
         response = main.asyncio.run(main.task_cancel(task["id"]))
         self.assertEqual(response["status"], "cancel_requested")
-        self.assertEqual(response["credits"]["status"], "refunded")
-        self.assertAlmostEqual(store.balance(uid), before + charge["charged"])
+        self.assertNotIn("credits", response, "受理取消时不再返回退款结果")
+        self.assertEqual(service.charges(user_id=uid, limit=1)[0]["status"], "pending", "取消受理时扣费单仍是 pending")
+        self.assertAlmostEqual(store.balance(uid), before, msg="取消受理时不能先退钱")
 
-        main._task_credit_settle(task["id"], result={"images": ["late.png"]})
+        # 取消后上游仍然出片：按上游实际成本 (0.02 USD) 结算，任务照样收敛成 cancelled
+        main._task_credit_settle(task["id"], result={"images": ["late.png"], "cost": 0.02})
         main.task_set_status(task["id"], "succeeded")
         self.assertEqual(main.task_get(task["id"])["status"], "cancelled")
-        self.assertAlmostEqual(store.balance(uid), before + charge["charged"])
-        self.assertEqual(service.charges(user_id=uid, limit=1)[0]["status"], "refunded")
+        detail = service.charges(user_id=uid, limit=1)[0]
+        self.assertEqual(detail["status"], "settled", "有产物要结算，不能退款")
+        expected_price = service._actual_price(0.02)
+        self.assertAlmostEqual(float(detail["charged"]), expected_price, places=2)
+        # 预扣按估价，结算按实际：多退少补
+        self.assertAlmostEqual(store.balance(uid), before + float(charge["charged"]) - expected_price, places=2)
 
     def test_direct_cancelled_status_refunds_without_worker(self):
         uid = unique_user(5.0)
@@ -951,7 +959,8 @@ class GlobalPostpaidTests(unittest.TestCase):
         self.assertEqual(client.post("/api/auth/login",
                                      json={"username": username, "password": password}).status_code, 200)
 
-        async def fake_video(payload):
+        async def fake_video(payload, on_stage=None):
+            # 任务链路会传 on_stage（下载阶段回调）：桩要跟着真实签名走，否则整条用例必红
             return {"videos": ["/output/fake.mp4"], "cost": 0.1}
 
         with mock.patch.object(main, "canvas_video_run", fake_video):

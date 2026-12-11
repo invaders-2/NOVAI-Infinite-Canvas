@@ -1,5 +1,5 @@
 import { hostRoot } from "./novaiBridgeRoot";
-import type { CanvasBackend, CanvasTask, ChatMessage, DepthModelStatus, EditRequest, GenEvent, GenRequest, GenResult, LoadedDoc, MattingModelStatus, SavedDoc, UpscaleResult, UpscaleRuntimeStatus } from "./canvas/canvas-next/backend/types";
+import type { CanvasBackend, CanvasRestore, CanvasTask, ChatMessage, DepthModelStatus, EditRequest, GenEvent, GenRequest, GenResult, LoadedDoc, MattingModelStatus, SavedDoc, UpscaleResult, UpscaleRuntimeStatus } from "./canvas/canvas-next/backend/types";
 import { GenError } from "./canvas/canvas-next/backend/types";
 import { defaultParams, draftActive, draftFinalActive, draftFinalResolution, draftRes, gifFrameFieldsForRequest, imageResolutionTier, mjVideoAnimateMode, mjVideoBatch, mjVideoInputError, mjVideoMotion, mjVideoSpec, mjVideoTier, mjVideoType, outputFormatForRequest, qualityForRequest, ratioWH, specFor, thinkingForRequest, VMODES, withGen, type GenOutput, type ImageParams, type ModelSpec, type TextParams, type VideoMode, type VideoParams } from "./canvas/canvas-next/model";
 import { emptyDoc, hasContent, readDoc, sanitizeDoc, type CanvasDoc, type CanvasNode, type NodeKind } from "./canvas/react-canvas/reactCanvasStore";
@@ -329,6 +329,9 @@ function capsImageTierValue(caps: ModelCapsItem | undefined, tier: string): stri
   return hit === undefined ? "" : String(hit);
 }
 
+/** 这些真实阶段之后，上游已经开始干活：停止不会退款（按钮置灰的依据） */
+const TASK_SUBMITTED_STAGES = new Set(["provider_processing", "downloading", "saving", "succeeded"]);
+
 async function pollTask(taskId: string, path: "image" | "video", signal: AbortSignal, onEvent: (event: GenEvent) => void, estimate: number): Promise<Row> {
   const started = Date.now();
   // 视频（seedance 等）常常要 10 分钟以上：只要后端任务还在处理就继续等，视频最多 40 分钟
@@ -340,6 +343,8 @@ async function pollTask(taskId: string, path: "image" | "video", signal: AbortSi
     const data = await request(path === "image" ? `/api/canvas-image-tasks/${encodeURIComponent(taskId)}` : `/api/tasks/${encodeURIComponent(taskId)}`);
     // 上游已经出图/出片、只在下载产物时，进度直接顶到 0.92，别让用户以为上游还在生成
     const stage = String(data?.raw_status || data?.status || "");
+    // 提交上游 = 冻结退回窗口关闭：界面据此把「停止」置灰（点它只会本机不再等，上游照跑照扣）
+    if (TASK_SUBMITTED_STAGES.has(stage)) onEvent({ type: "provider", submitted: true });
     const progress = Math.min(.95, (Date.now() - started) / (estimate * 1000));
     onEvent({ type: "progress", progress: stage === "downloading" ? Math.max(.92, progress) : progress });
     if (data.status === "succeeded") return data.result || {};
@@ -1292,7 +1297,35 @@ export function createNovaiBackend(): CanvasBackend {
         error: String(row?.error || ""),
         createdAt: Number(row?.created_at) || 0,
         updatedAt: Number(row?.updated_at) || 0,
+        submitted: TASK_SUBMITTED_STAGES.has(String(row?.raw_status || "")),
       })).filter((task: CanvasTask) => task.taskId);
+    },
+    async listRestores(canvasId: string): Promise<CanvasRestore[]> {
+      const data = await request(`/api/canvas-restores?canvas_id=${encodeURIComponent(canvasId)}`);
+      const items = Array.isArray(data?.items) ? data.items : [];
+      return items.map((row: Row): CanvasRestore => ({
+        restoreId: String(row?.restore_id || ""),
+        taskId: String(row?.task_id || ""),
+        nodeId: String(row?.node_id || ""),
+        kind: String(row?.kind || "") === "video" ? "video" : "image",
+        node: row?.node && typeof row.node === "object" ? row.node : {},
+        outputs: Array.isArray(row?.outputs) ? row.outputs.filter((o: Row) => o && o.url) as GenOutput[] : [],
+        createdAt: Number(row?.created_at) || 0,
+      })).filter((item: CanvasRestore) => item.restoreId && item.outputs.length);
+    },
+    async claimRestore(restoreId: string): Promise<CanvasRestore | null> {
+      const data = await request(`/api/canvas-restores/${encodeURIComponent(restoreId)}/claim`, jsonBody({}))
+        .catch(() => null);
+      if (!data || !data.restore_id) return null;
+      return {
+        restoreId: String(data.restore_id),
+        taskId: String(data.task_id || ""),
+        nodeId: String(data.node_id || ""),
+        kind: String(data.kind || "") === "video" ? "video" : "image",
+        node: data.node && typeof data.node === "object" ? data.node : {},
+        outputs: Array.isArray(data.outputs) ? data.outputs.filter((o: Row) => o && o.url) as GenOutput[] : [],
+        createdAt: Number(data.created_at) || 0,
+      };
     },
     async resumeTask(task: CanvasTask, onEvent, signal): Promise<GenOutput[]> {
       if (!task.taskId) throw new GenError("NO_TASK", "生成任务没有任务 ID");
@@ -1307,8 +1340,10 @@ export function createNovaiBackend(): CanvasBackend {
       }
       return outputs;
     },
-    async cancelTask(taskId: string) {
-      await request(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, jsonBody({}));
+    async cancelTask(taskId: string, deletedNode?: unknown) {
+      // deletedNode = 节点已经被删掉：后端在上游真出片时按这个快照把节点放回画布
+      await request(`/api/tasks/${encodeURIComponent(taskId)}/cancel`,
+        jsonBody(deletedNode ? { reason: "node_deleted", node_snapshot: deletedNode } : {}));
     },
     async editImage(req, onEvent, signal) {
       // 抠图改成本地 RMBG，不走生图模型；接口不存在的旧后端退回原来的在线抠图

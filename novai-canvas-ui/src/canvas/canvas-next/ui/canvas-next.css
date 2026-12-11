@@ -461,6 +461,15 @@
 .cn-root .vp-send:hover{filter:brightness(1.08)}
 .cn-root .vp-send.busy{background:var(--sunken);color:var(--fg2)}
 .cn-root .vp-send .sqr{width:9px;height:9px;border-radius:2px;background:currentColor}
+/* 停止按钮置灰（已超过 10 秒 / 已提交上游）：视觉上不可点，但仍可点——点了用 toast 说明为什么不退款。
+   规则只看 data-stop-locked，三处入口（工具条 / 视频面板 / 通用底栏）共用。 */
+.cn-root .vp-send[data-stop-locked],
+.cn-root .send[data-stop-locked],
+.cn-root .cn-fm-btn[data-stop-locked]{opacity:.42;cursor:not-allowed}
+.cn-root .vp-send[data-stop-locked]:hover,
+.cn-root .send[data-stop-locked]:hover{filter:none}
+.cn-root .send.busy[data-stop-locked]:hover .ring{opacity:1}
+.cn-root .send.busy[data-stop-locked]:hover .sqr{opacity:0}
 .cn-root .pill.vpill{gap:6px;padding:0 9px}
 .cn-root .pill.vpill .pl{color:var(--fg2)}
 .cn-root .pill.vpill .pv{font-weight:500;color:var(--fg)}
