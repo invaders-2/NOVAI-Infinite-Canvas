@@ -115,7 +115,7 @@ export function isVisionUnsupportedError(error: unknown): boolean {
     /cannot (?:read|process|view) (?:the )?image/i,
     /model is not multimodal/i,
     /(?:vision|image)[\s\S]{0,40}?not (?:supported|available|enabled)/i,
-    /不支持(?:图片|图像|视觉|多模态)/,
+    /不支持(?:图片|图像|视觉|多模态|看图)/,
     /看不了图/,
   ].some((re) => re.test(text));
 }

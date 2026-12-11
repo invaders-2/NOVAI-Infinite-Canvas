@@ -38,6 +38,7 @@ import { BeatAvatar } from "./BeatAvatar";
 import { useOrbActivity } from "./useOrbActivity";
 import { addMenu } from "./menus";
 import { ModalHead, closePop, openModal, openPop } from "./overlay";
+import { registerCanvasSettingsOpener } from "./settingsOpen";
 import { openAgentConnect } from "./AgentConnect";
 import { IS_MAC, keyHint, showKeys } from "./shortcuts";
 export { showKeys };
@@ -67,6 +68,11 @@ export function Chrome() {
   // 工具栏 / 小地图 / 抽屉整片重渲（值根本没变），所以只订阅结果；按钮里要用 k 时直接读 store。
   const zoomPct = useS((s) => Math.round(s.view.k * 100));
   const showMini = useS((s) => minimapVisible(s.ui.mini, s.view.k));
+  // 解析失败时 toast 上的「点这里打开画布设置」要能展开「优化提示词 / 解析」那一项
+  useEffect(() => {
+    registerCanvasSettingsOpener(() => canvasSettings(ctl, "opt"));
+    return () => registerCanvasSettingsOpener(null);
+  }, [ctl]);
   return <>
     <div id="tl" className="float cap">
       <span className="logo"><img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} /></span><span className="sep" />
@@ -442,10 +448,8 @@ function CanvasList({ ctl, close }: { ctl: Ctl; close: () => void }) {
   if (!ctl.host.listCanvases) return null;
   return <><div className="msep" /><div className="mh">切换画布</div><div className="canvas-switch">{(list || []).map((c) => { const on = c.id === ctl.store.state.canvasId; return <button key={c.id} ref={on ? currentRef : undefined} title={c.name} className={"mi" + (on ? " on" : "")} onClick={() => { close(); if (!on) ctl.host.openCanvas?.(c.id); }}><Icon name="layers" size="s" /><span>{c.name}</span></button>; })}</div>{!list ? <div className="row" style={{ color: "var(--fg3)", fontSize: 12 }}><span>读取中…</span></div> : null}</>;
 }
-function canvasSettings(ctl: Ctl) {
-  const store = ctl.store;
-  openModal(() => <Settings ctl={ctl} />, "cset");
-  void store;
+function canvasSettings(ctl: Ctl, openItem?: GenKind | "opt") {
+  openModal(() => <Settings ctl={ctl} openItem={openItem} />, "cset");
 }
 
 /* ---------- 下载画布（整画布导出，见 ../exportCanvas.ts） ---------- */
@@ -505,7 +509,7 @@ function DownloadCanvas({ ctl, close }: { ctl: Ctl; close: () => void }) {
 /**
  * 画布设置：和系统设置同一套写法——小标题 + 分组卡片；每行左边是名称和一句说明，右边是胶囊分段控件或开关。
  */
-function Settings({ ctl }: { ctl: Ctl }) {
+function Settings({ ctl, openItem }: { ctl: Ctl; openItem?: GenKind | "opt" }) {
   const ui = useS((s) => s.ui); const models = useS((s) => s.models); const doc = useS((s) => s.doc); const saving = useS((s) => s.saving); const version = useS((s) => s.version); const store = ctl.store;
   const perf = usePerf();
   const followShell = followsShellTheme();
@@ -532,7 +536,7 @@ function Settings({ ctl }: { ctl: Ctl }) {
       {row("小地图", null, seg("mini", [["auto", "自动"], ["on", "显示"], ["off", "隐藏"]] as const, ui.mini == null ? "auto" : ui.mini ? "on" : "off", (k) => store.setUI({ mini: k === "auto" ? null : k === "on" })))}
       {row("性能模式", perf.pref === "auto" ? (perf.mode === "low" ? "机器跑不动，已自动降到流畅优先" : "按帧率自动判断") : perf.mode === "low" ? "降低模糊与动效，换帧率" : "完整磨砂与动效", seg("perf", [["low", "流畅优先"], ["high", "画质优先"], ["auto", "自动"]] as const, perf.pref, (k) => setPerfPref(k)))}
     </div></section>
-    <DefaultModelsPanel ctl={ctl} />
+    <DefaultModelsPanel ctl={ctl} openItem={openItem} />
     <p className="cset-foot tnum">{doc.nodes.length} 个节点 · {doc.edges.length} 条连线 · {saveText}{version != null ? ` · 版本 ${version}` : ""} · 可用模型 {models.length} 个</p>
   </div></>;
 }
@@ -543,10 +547,10 @@ const MODEL_PICK_KINDS: GenKind[] = ["image", "video", "text", "audio"];
  * 设置页的模型选择必须就地展开一层列表：openPop 的 #pop z-index 低于 .modal-bg，弹出会被弹窗压住。
  * localStorage 写入不触发 store 订阅，所以选完自己 bump 一次重渲染。
  */
-function DefaultModelsPanel({ ctl }: { ctl: Ctl }) {
+function DefaultModelsPanel({ ctl, openItem }: { ctl: Ctl; openItem?: GenKind | "opt" }) {
   const store = ctl.store;
   const models = useS((s) => s.models);
-  const [open, setOpen] = useState<GenKind | "opt" | null>(null);
+  const [open, setOpen] = useState<GenKind | "opt" | null>(openItem ?? null);
   const [, setTick] = useState(0);
   const refresh = () => setTick((n) => n + 1);
   const toggle = (k: GenKind | "opt") => setOpen((cur) => (cur === k ? null : k));
@@ -604,7 +608,7 @@ function DefaultModelsPanel({ ctl }: { ctl: Ctl }) {
     </div>
     <div className="cset-group">
       <div className="cset-row">
-        <div className="cset-lab"><span>优化提示词</span><small>点节点上的「优化提示词」时，用哪个文本模型改写</small></div>
+        <div className="cset-lab"><span>优化提示词 / 解析</span><small>优化提示词和解析图片、视频时用哪个模型</small></div>
         <button type="button" className={"cset-pick" + (textModels.length ? "" : " muted")} data-opt-pick aria-expanded={open === "opt"} onClick={() => toggle("opt")}>
           <span className="nm">{optLabel}</span><Icon name="down" size="xs" />
         </button>

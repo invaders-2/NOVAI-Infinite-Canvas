@@ -19,9 +19,12 @@ import { PARSE_TEMPLATES, PARSE_TEMPLATE_IDS, TABLE_COLUMNS, TABLE_H, TABLE_TITL
 import { makeParseJob, parseJobOf, parseJobTemplate, withParseJob, type ParseJob } from "../parseJob";
 import { normalizeTable, tableOf, withTable, type TableData } from "../table";
 import type { CanvasStore } from "../store";
+import { isVisionUnsupportedError } from "../promptOptimize";
 import { toDataUrl } from "./editors/sourceToDataUrl";
 import { grabVideoFrame, grabVideoFrameAt } from "./editors/registry";
 import type { Ctl } from "./ctx";
+import { parseModelOf, parseVisionRefused, parseVisionUnsupportedText, type ParseModel } from "./parseModel";
+import { openCanvasSettings } from "./settingsOpen";
 
 export { PARSE_TEMPLATES } from "../storyboardTable";
 export type { ParseTemplate } from "../storyboardTable";
@@ -104,9 +107,6 @@ export async function reparseTable(ctl: Ctl, tableId: string): Promise<void> {
   stoppedTables.delete(tableId);
   await runVideoParse(ctl, src, { table, template });
 }
-
-/** 素材库页「反推设置」的本机记忆（web/src/pages/assets/lib/state.js 的 LOCAL_CAPTION_SETTINGS_KEY） */
-const CAPTION_SETTINGS_KEY = "asset_manager_local_caption_settings_v1";
 
 const SECTION_TITLES = {
   cnPos: "【中文 · 正向】",
@@ -335,30 +335,17 @@ function reasonOf(data: unknown): string {
   return pick(row.detail) || pick(row.error) || pick(row.message);
 }
 
-/**
- * 复用素材库反推的设置，用户不用在两处各选一次模型：只借平台 / 模型。
- * 提示词仍旧用后端那套四段式模板（素材库那边自定义的提示词不参与）。
- * 字段缺失 / 解析失败都当没配置，交给后端自己挑一个能看图的对话模型。
- */
-function captionModel(): { provider: string; model: string } {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(CAPTION_SETTINGS_KEY) || "{}");
-    const row = (parsed && typeof parsed === "object" ? parsed : {}) as { provider?: unknown; model?: unknown };
-    const provider = typeof row.provider === "string" ? row.provider.trim() : "";
-    const model = typeof row.model === "string" ? row.model.trim() : "";
-    return provider && model ? { provider, model } : { provider: "", model: "" };
-  } catch {
-    return { provider: "", model: "" };
-  }
+/** 看不了图：不换模型、不降级重试，主文案和后端同一句，整条 toast 可点进画布设置 */
+function toastVisionUnsupported(store: CanvasStore, name: string): void {
+  store.toast(parseVisionUnsupportedText(name) + " 点这里打开画布设置", 8000, () => openCanvasSettings());
 }
 
 /**
  * 成功返回正文、实际用的模型（可能为空）和后端顺带给的分镜表（table 可能是 null）。
  * 视频 table_only 这条只认表格，text 允许为空；图片 / 单帧仍要求有正文。
  */
-async function requestParse(body: ParseBody, opts: { requireText?: boolean; timeoutMs?: number; timeoutText?: string; signal?: AbortSignal } = {}): Promise<{ text: string; model: string; table: unknown }> {
+async function requestParse(parseModel: ParseModel | null, body: ParseBody, opts: { requireText?: boolean; timeoutMs?: number; timeoutText?: string; signal?: AbortSignal } = {}): Promise<{ text: string; model: string; table: unknown }> {
   const requireText = opts.requireText !== false;
-  const caption = captionModel();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? TIMEOUT_MS);
   // 停止按钮的 AbortSignal 接进同一条 fetch：外部 abort 与超时共用 controller，finally 里解绑
@@ -373,8 +360,8 @@ async function requestParse(body: ParseBody, opts: { requireText?: boolean; time
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...body,
-        // 素材库里选过反推平台 / 模型就沿用，两个都齐才发；否则后端自己挑一个能看图的对话模型
-        ...(caption.provider && caption.model ? { provider: caption.provider, model: caption.model } : {}),
+        // 和「优化提示词」同一个模型；一个文本模型都没有时沿用后端自动挑（老前端兼容路径）
+        ...(parseModel ? { provider: parseModel.provider, model: parseModel.model } : {}),
       }),
       signal: controller.signal,
     });
@@ -483,6 +470,9 @@ function failureOf(error: unknown): { reason: string; hint: string } {
  */
 async function runParse(ctl: Ctl, node: CanvasNode, singleFrame: boolean): Promise<void> {
   const store = ctl.store;
+  // 模型看不了图就当场说清楚：不发请求、不建节点，也不偷偷换一个模型
+  const parseModel = parseModelOf(store);
+  if (parseModel && parseVisionRefused(parseModel)) { toastVisionUnsupported(store, parseModel.name); return; }
   if (inFlight.has(node.id)) { store.toast("正在解析…"); return; }
   inFlight.add(node.id);
   let text: CanvasNode;
@@ -517,7 +507,7 @@ async function runParse(ctl: Ctl, node: CanvasNode, singleFrame: boolean): Promi
   try {
     const payload = await collect(store, node, singleFrame);
     assertPayloadSize(payload);
-    const parsed = await requestParse(payload);
+    const parsed = await requestParse(parseModel, payload);
     const body = formatParsedPrompt(parsed.text);
     // 节点可能在等结果时被用户删掉 / 撤销，写之前确认它还在
     if (store.node(text.id)) store.patchGen(text.id, (g) => ({ hist: g.hist.map((h, i) => (i === g.hi ? { ...h, text: body } : h)) }), { history: true });
@@ -527,7 +517,8 @@ async function runParse(ctl: Ctl, node: CanvasNode, singleFrame: boolean): Promi
     const { reason, hint } = failureOf(error);
     // 节点保留不删（用户已经看到它了）：把原因写进正文，别留一个空白节点说不清
     if (store.node(text.id)) store.patchGen(text.id, (g) => ({ hist: g.hist.map((h, i) => (i === g.hi ? { ...h, text: `解析失败：${reason}` } : h)) }), { history: true });
-    store.toast(`解析失败：${reason}${hint}`, 5000);
+    if (parseModel && isVisionUnsupportedError(error)) toastVisionUnsupported(store, parseModel.name);
+    else store.toast(`解析失败：${reason}${hint}`, 5000);
     console.warn("[canvas] 解析失败", error);
   } finally {
     // 位清不干净会让节点永远转圈：成功写正文 / 失败写原因 / 节点被删或撤销，都走这里清
@@ -543,6 +534,9 @@ async function runParse(ctl: Ctl, node: CanvasNode, singleFrame: boolean): Promi
  */
 async function runVideoParse(ctl: Ctl, node: CanvasNode, opts: { table?: CanvasNode; template?: ParseTemplate } = {}): Promise<void> {
   const store = ctl.store;
+  // 模型看不了图就当场说清楚：不发请求、不建表，也不偷偷换一个模型
+  const parseModel = parseModelOf(store);
+  if (parseModel && parseVisionRefused(parseModel)) { toastVisionUnsupported(store, parseModel.name); return; }
   if (inFlight.has(node.id)) { store.toast("正在解析…"); return; }
   inFlight.add(node.id);
   const template = opts.template || getParseSettings().template;
@@ -580,7 +574,7 @@ async function runVideoParse(ctl: Ctl, node: CanvasNode, opts: { table?: CanvasN
     assertPayloadSize(payload);
     if (running.canceled) return;
     // table_only 这条只认表格，正文允许为空
-    const parsed = await requestParse(payload, { requireText: false, timeoutMs: VIDEO_TIMEOUT_MS, timeoutText: VIDEO_TIMEOUT_TEXT, signal: running.controller.signal });
+    const parsed = await requestParse(parseModel, payload, { requireText: false, timeoutMs: VIDEO_TIMEOUT_MS, timeoutText: VIDEO_TIMEOUT_TEXT, signal: running.controller.signal });
     if (running.canceled) return;
     const data = tableDataOf(parsed.table);
     if (!data) throw new Error("模型没有返回分镜表");
@@ -592,7 +586,8 @@ async function runVideoParse(ctl: Ctl, node: CanvasNode, opts: { table?: CanvasN
     const { reason, hint } = failureOf(error);
     // 表格保留不删（用户已经看到它了）：把原因写进第一行「画面描述」
     writeTableFailure(store, table.id, reason);
-    store.toast(`解析失败：${reason}${hint}`, 5000);
+    if (parseModel && isVisionUnsupportedError(error)) toastVisionUnsupported(store, parseModel.name);
+    else store.toast(`解析失败：${reason}${hint}`, 5000);
     console.warn("[canvas] 解析失败", error);
   } finally {
     writeParseJob(store, table.id, null);
