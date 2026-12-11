@@ -3140,11 +3140,49 @@ def save_api_providers(providers):
     invalidate_size_policy_cache()
     invalidate_model_caps_cache()
 
+
+def cloud_think_entry_enabled() -> bool:
+    """积分模式是否下发「模型强度」入口（模型强度 = 思考档位）。
+
+    NOVAI_CLOUD_THINK_ENTRY=0/false/no/off 关闭，默认开启。网关计费返工上线前，发版时可以在
+    API/.env（或启动时的环境变量）里关掉它，让积分用户暂时看不到档位；读取方式与 NOVAI_LAN_AUTH 同一套。
+    """
+    raw = os.getenv("NOVAI_CLOUD_THINK_ENTRY", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def provider_think_caps(provider, protocol=""):
+    """chat 模型 -> {模型: {"think": 档位}}；协议真会发字段才下发。
+
+    protocol 为空时按模型走 effective_protocol；积分模式显式传 apimart，与实际发请求一致。
+    """
+    caps = {}
+    for m in (provider or {}).get("chat_models") or []:
+        if not isinstance(m, str):
+            continue
+        # 自带 Key 走 Gemini 原生协议（protocol=gemini，含单模型 model_protocols 覆盖）等上游
+        # 不认 reasoning_effort，不生效就不下发入口（2026-12-11）；apimart / openai 行为不变。
+        proto = protocol or effective_protocol(provider, m)
+        # codex 平台的档位走 canvas agent 的 spec.effort（build_spec），不在 chat 请求体里，
+        # 所以不能跟着 think_transport 一起关，否则 codex 平台会丢强度入口。
+        carries = proto == "codex" or bool(_thinking.think_transport(proto, m))
+        levels = think_levels_for_model(m) if carries else None
+        if levels:
+            caps[m] = {"think": levels}
+    return caps
+
+
 def public_provider(provider):
     if provider.get("id") == cloud_account.CLOUD_PROVIDER_ID:
         # 内置积分平台：令牌不下发，连预览尾巴也不给；登录态由 /api/cloud/me 单独下发
         item = {**provider, "has_key": bool(cloud_account.token()), "key_preview": "", "key_env": ""}
         item.pop("api_key", None)
+        # 积分平台：网关 /v1/account/models 的 chat 模型也下发档位（协议按 apimart，与实际发请求一致）；
+        # 其它 caps 字段维持原样，只补 think。开关说明见 cloud_think_entry_enabled。
+        if cloud_think_entry_enabled():
+            caps = provider_think_caps(item, protocol=cloud_account.CLOUD_PROTOCOL)
+            if caps:
+                item["model_caps"] = caps
         return item
     if provider.get("id") == "runninghub":
         try:
@@ -3161,12 +3199,7 @@ def public_provider(provider):
     }
     # 把每个 chat 模型的能力（think 档位等）下发到前端，真值源统一在 THINK_MODEL_PATTERN
     if item.get("chat_models"):
-        caps = {}
-        for m in item["chat_models"]:
-            if not isinstance(m, str): continue
-            levels = think_levels_for_model(m)
-            if levels:
-                caps[m] = {"think": levels}
+        caps = provider_think_caps(item)
         if caps:
             item["model_caps"] = caps
     if provider.get("id") == "runninghub":
@@ -8623,13 +8656,9 @@ def chat_think_fields(provider_cfg, model, think_level):
 
 
 def apply_chat_think_fields(body, think_fields):
-    """把推理字段并进请求体；Claude 的 thinking budget 必须 < max_tokens，没设上限时补够。"""
+    """只做合并；Claude 在 chat 兼容层已按 2026-12-11 实测收回，不再补 max_tokens。"""
     think_fields = think_fields or {}
     body.update(think_fields)
-    thinking = think_fields.get("thinking")
-    budget = int((thinking or {}).get("budget_tokens") or 0) if isinstance(thinking, dict) else 0
-    if budget > 0:
-        body.setdefault("max_tokens", max(4096, budget + 8192))
     return body
 
 
@@ -65013,8 +65042,10 @@ _AGENT_STREAM_TOTAL_TIMEOUT_SECONDS = 90.0
 _AGENT_STREAM_FIRST_BYTE_TIMEOUT_THINK_SECONDS = float(os.getenv("NOVAI_AGENT_STREAM_FIRST_TIMEOUT_THINK", "60"))
 _AGENT_STREAM_TOTAL_TIMEOUT_THINK_SECONDS = float(os.getenv("NOVAI_AGENT_STREAM_TOTAL_TIMEOUT_THINK", "180"))
 
-# 能力表没收录、但名字一看就是推理模型的（保守兜底，宁可按思考型放宽）
-_THINK_NAME_HINTS = ("thinking", "reason", "deepseek-r1", "deepseek-v4", "qwq", "o1", "o3", "o4")
+# 能力表没收录、但名字一看就是推理模型的（保守兜底，宁可按思考型放宽）。
+# Claude 虽然不能指定 thinking 参数，但仍在模型侧推理（实测 baseline 输出很长），必须仍按思考型
+# 放宽首包 / 空闲 / 总超时，否则 8s 首包就会误杀。
+_THINK_NAME_HINTS = ("thinking", "reason", "deepseek-r1", "deepseek-v4", "qwq", "o1", "o3", "o4", "claude")
 
 
 def _agent_model_thinks(model):
