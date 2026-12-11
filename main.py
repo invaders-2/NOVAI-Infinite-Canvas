@@ -8621,6 +8621,18 @@ def chat_think_fields(provider_cfg, model, think_level):
         protocol = str((provider_cfg or {}).get("protocol") or "openai")
     return _thinking.think_request_fields(protocol, model, think_level)
 
+
+def apply_chat_think_fields(body, think_fields):
+    """把推理字段并进请求体；Claude 的 thinking budget 必须 < max_tokens，没设上限时补够。"""
+    think_fields = think_fields or {}
+    body.update(think_fields)
+    thinking = think_fields.get("thinking")
+    budget = int((thinking or {}).get("budget_tokens") or 0) if isinstance(thinking, dict) else 0
+    if budget > 0:
+        body.setdefault("max_tokens", max(4096, budget + 8192))
+    return body
+
+
 async def post_chat_with_think(client, url, headers, body, think_fields):
     """发上游对话请求；推理参数被 400 拒绝时去掉这些字段再重试一次，不让用户请求失败。"""
     think_fields = think_fields or {}
@@ -34194,7 +34206,7 @@ async def _canvas_llm_impl(payload: CanvasLLMRequest):
                 req_body["max_tokens"] = int(payload.max_tokens)
             think_fields = chat_think_fields(_llm_provider, model, payload.think_level)
             if think_fields:
-                req_body.update(think_fields)
+                apply_chat_think_fields(req_body, think_fields)
             if _is_apimart:
                 req_body["stream"] = False   # APIMart 默认流式，强制关闭
                 fit_apimart_chat_request_to_gateway(req_body)
@@ -34282,7 +34294,7 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
                 if int(payload.max_tokens or 0) > 0:
                     req_body["max_tokens"] = int(payload.max_tokens)
                 think_fields = chat_think_fields(_llm_provider, model, payload.think_level)
-                req_body.update(think_fields)
+                apply_chat_think_fields(req_body, think_fields)
                 if is_apimart_provider(_llm_provider):
                     fit_apimart_chat_request_to_gateway(req_body)
                 async with chat_stream_with_think(client, f"{chat_base}/chat/completions", chat_hdrs, req_body, think_fields) as (response, _sent_body):
@@ -38090,7 +38102,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
             async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_conv_provider)) as client:
                 conv_req_body = {"model": model, "messages": upstream_messages}
                 conv_think_fields = chat_think_fields(_conv_provider, model, payload.think_level)
-                conv_req_body.update(conv_think_fields)
+                apply_chat_think_fields(conv_req_body, conv_think_fields)
                 if _conv_is_apimart:
                     conv_req_body["stream"] = False
                 response = await post_chat_with_think(
@@ -38479,7 +38491,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
             upstream_messages.append(msg)
     stream_think_fields = chat_think_fields(_stream_provider, model, payload.think_level)
     stream_body = {"model": model, "messages": upstream_messages, "stream": True}
-    stream_body.update(stream_think_fields)
+    apply_chat_think_fields(stream_body, stream_think_fields)
 
     async def stream():
         content_parts = []
@@ -60308,6 +60320,32 @@ def _agent_run_digest_text(result, max_chars=1500):
     return text if len(text) <= max_chars else text[:max_chars] + "…"
 
 
+# 执行历史整块的字数预算：按 _agent_estimate_tokens 口径约 1.1 万 token，
+# 加 34k 字的 system 仍远低于 12.8 万 token 的模型窗口，也不会再撞网关 8 万字符送审上限。
+_AGENT_RUN_HISTORY_MAX_CHARS = 24000
+# 单条失败原因的字数上限：实测一次 5 万字的上游错误正文进历史就能顶穿送审上限，
+# 开头通常带错误码 / 首行，所以保留开头。
+_AGENT_RUN_ERROR_MAX_CHARS = 2000
+
+
+def _agent_run_cap_error_text(value, limit=_AGENT_RUN_ERROR_MAX_CHARS):
+    text = value if isinstance(value, str) else str(value)
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"…（已截断，原 {len(text)} 字）"
+
+
+def _agent_run_history_omitted_note(omitted, kept):
+    return f"（更早的 {omitted} 步已省略，只保留最近 {kept} 步）"
+
+
+def _agent_run_history_block_len(lines, omitted=0):
+    total = sum(len(line) + 1 for line in lines) - 1
+    if omitted:
+        total += len(_agent_run_history_omitted_note(omitted, len(lines))) + 1
+    return total
+
+
 def _agent_run_history_text(history, max_items=60):
     if not history:
         return "（还没有执行任何步骤）"
@@ -60317,7 +60355,14 @@ def _agent_run_history_text(history, max_items=60):
             lines.append(f"- #{rec.get('index')} {rec.get('tool')} 成功，返回：{rec.get('digest')}")
         else:
             lines.append(f"- #{rec.get('index')} {rec.get('tool')} 失败（code={rec.get('code')}）：{rec.get('error')}")
-    return "\n".join(lines)
+    kept, omitted = lines, 0
+    # 超预算时按整步从最老的丢：摘要是 JSON，从中间切断模型会看到半截语义
+    while len(kept) > 1 and _agent_run_history_block_len(kept, omitted) > _AGENT_RUN_HISTORY_MAX_CHARS:
+        kept = kept[1:]
+        omitted += 1
+    if omitted:
+        kept = [_agent_run_history_omitted_note(omitted, len(kept))] + kept
+    return "\n".join(kept)
 
 
 # 老版本的「先问再动手」靠问答围栏代码块交前端渲染成问题卡。提示里已经删掉这条策略，
@@ -63476,6 +63521,8 @@ async def agent_run_model_context(run_id: str, request: Request):
         "tool_count": pick("tool_count"),
         "tool_names": pick("tool_names"),
         "history_chars": pick("history_chars"),
+        "exec_history_chars": pick("exec_history_chars"),
+        "last_error_chars": pick("last_error_chars"),
         "instruction_chars": pick("instruction_chars"),
         "estimated_tokens": pick("estimated_tokens"),
         "context_max": pick("context_max"),
@@ -64456,7 +64503,7 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
             **provider_httpx_proxy(chat.get("provider_cfg")),
             timeout=_agent_chat_timeout()) as client:
         body = {"model": chat["model"], "messages": messages}
-        body.update(think_fields)
+        apply_chat_think_fields(body, think_fields)
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -65020,16 +65067,13 @@ def _agent_timing_log(stage, run_id="", round_no=0, elapsed_ms=0.0, model=""):
           f"elapsed_ms={float(elapsed_ms):.0f} model={model or '-'}", flush=True)
 
 
-# 真实原因是网关的内容审核长度上限，不是模型上下文：model_health 那句「上下文太长」是给
-# 图片 / 视频路径用的，照搬会把用户引到「精简上下文」而不是「把这次发出去的内容拆短」。
-_AGENT_RUN_PROMPT_TOO_LONG_SENTENCE = (
-    "这一轮没跑通：这次发出去的内容太长，被网关的内容审核上限挡住了（不是模型能力问题）。"
-    "把指令拆短一点，或新建对话再试一次。"
-)
+# 两种「太长」都是确定性的：网关送审字数超限、模型上下文窗口超限。话术统一由
+# model_health.failure_sentence 出，别在这里另抄一份（抄了就会像以前那样把两者说反）。
+_AGENT_RUN_DETERMINISTIC_FAILURE_KINDS = ("gateway_prompt_too_long", "context_too_long")
 
 
-def _agent_run_deterministic_failure_sentence(exc):
-    """确定性失败（提示词超过网关的内容审核 / 长度上限）给一句人话；不是这类就返回空串。
+def _agent_run_deterministic_failure(exc):
+    """确定性失败（网关送审超限 / 模型上下文超限）返回 (类别, 人话)；不是这类就返回 ("", "")。
 
     「连续两轮」再停既白跑一轮，又会让用户看到「模型连续两轮不可用」——那句话留给真正的
     连续失败；类别判定复用 model_health，不另抄一份提示词。
@@ -65037,9 +65081,10 @@ def _agent_run_deterministic_failure_sentence(exc):
     from server.agent_engine import model_health
 
     text = str(getattr(exc, "message", exc) or "")
-    if model_health.classify_failure(None, text) != "prompt_too_long":
-        return ""
-    return _AGENT_RUN_PROMPT_TOO_LONG_SENTENCE
+    kind = model_health.classify_failure(None, text)
+    if kind not in _AGENT_RUN_DETERMINISTIC_FAILURE_KINDS:
+        return "", ""
+    return kind, model_health.failure_sentence(kind)
 
 
 def _agent_model_call_failure_note(note):
@@ -65203,11 +65248,12 @@ def _agent_stream_available(chat):
 
 def _agent_stream_note_denied(chat, exc):
     """记下「这个模型流式用不了」，并说明原因；网络抖动不算（下次还会再试流式）。"""
-    # 提示词过长是上游的内容 / 长度上限（确定性），不是流式能力问题：记进 TTL 只会让
+    # 网关送审超限 / 模型上下文超限是确定性失败，不是流式能力问题：记进 TTL 只会让
     # 之后的请求白白降级成非流式，下一次还是同样的 400。
     from server.agent_engine import model_health
 
-    if model_health.classify_failure(None, getattr(exc, "message", exc)) == "prompt_too_long":
+    if model_health.classify_failure(None, getattr(exc, "message", exc)) in \
+            _AGENT_RUN_DETERMINISTIC_FAILURE_KINDS:
         return
     code = str(getattr(exc, "code", "") or "")
     if code not in ("provider_http_error", "provider_error", "stream_unsupported", "empty_model_reply",
@@ -65235,7 +65281,7 @@ async def _agent_run_stream_chat(chat, messages, tools=None):
     content_state = _agent_stream_new_content_state()
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
     body = {"model": chat["model"], "messages": messages, "stream": True}
-    body.update(think_fields)
+    apply_chat_think_fields(body, think_fields)
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -65386,7 +65432,7 @@ async def _agent_run_stream_text(chat, messages):
 
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
     body = {"model": chat["model"], "messages": messages, "stream": True}
-    body.update(think_fields)
+    apply_chat_think_fields(body, think_fields)
     if is_apimart_provider(chat.get("provider_cfg")):
         fit_apimart_chat_request_to_gateway(body)
     _agent_apply_user_text_metadata(chat, body)
@@ -68937,7 +68983,7 @@ async def _agent_run_producer(req, queue, bus=None):
     run_id_token = _AGENT_RUN_ID.set(run_id)
     emit_token = _AGENT_RUN_EMIT.set(emit)
     status, message, limit_reason = "failed", "", ""
-    failure_kind = ""            # 确定性失败的机器可读类别（prompt_too_long），收尾富化时用它保住人话
+    failure_kind = ""            # 确定性失败的机器可读类别（gateway_prompt_too_long / context_too_long），收尾富化时用它保住人话
     steps_executed, rounds = 0, 0
     steer_count = 0          # 本 run 已投放的插话条数（事件 id 用它编号，跨轮不重复）
     steer_texts_seen = []    # 本 run 投放过的插话原文：后续每轮请求都要带上，不能只剩最初指令
@@ -69365,6 +69411,9 @@ async def _agent_run_producer(req, queue, bus=None):
                     try:
                         tool_names = [str(name) for name in (tools_map or {}).keys()]
                         history_prompt = _agent_run_history_prompt(chat_history)
+                        # 执行历史块挂在 user prompt（不是 system），v2 上下文不开时才注入；这里照样量，
+                        # 否则 /model-context 只能看到 system，历史块与失败原因的字数永远靠猜。
+                        exec_history_text = _agent_run_history_text(history)
                         bus["model_debug"] = {
                             "model": str((chat or {}).get("model") or ""),
                             "system_prompt_chars": len(system),
@@ -69373,6 +69422,8 @@ async def _agent_run_producer(req, queue, bus=None):
                             "tool_count": len(tool_names),
                             "tool_names": tool_names,
                             "history_chars": len(history_prompt or ""),
+                            "exec_history_chars": len(exec_history_text or ""),
+                            "last_error_chars": len(str(last_error or "")),
                             "instruction_chars": len(instruction or ""),
                             "estimated_tokens": int(context_used or 0),
                             # 拿不到上下文窗口就给 null，不拿 0 冒充
@@ -69474,12 +69525,12 @@ async def _agent_run_producer(req, queue, bus=None):
                 except AgentRunError as exc:
                     last_error = exc.message
                     fail_notes.append(f"第 {rounds} 轮模型调用失败：{exc.message}")
-                    stop_sentence = _agent_run_deterministic_failure_sentence(exc)
+                    stop_kind, stop_sentence = _agent_run_deterministic_failure(exc)
                     if stop_sentence:
-                        # 提示词过长是确定性的：再跑一轮只会被同一句话挡回来，所以当场收尾，
-                        # 不占用 no_progress_rounds（那是给网络 / 5xx 这类可能自愈的失败用的）。
+                        # 网关送审超限 / 模型上下文超限是确定性的：再跑一轮只会被同一句话挡回来，
+                        # 所以当场收尾，不占用 no_progress_rounds（那是给网络 / 5xx 这类可能自愈的失败用的）。
                         status = "failed"
-                        failure_kind = "prompt_too_long"
+                        failure_kind = stop_kind
                         message = stop_sentence
                         emit("error", {"message": message, "code": exc.code,
                                        "failure_kind": failure_kind,
@@ -69944,7 +69995,7 @@ async def _agent_run_producer(req, queue, bus=None):
                                 "fingerprint": fingerprint}
                     last_error = ""
                 else:
-                    error_text = result.get("error") or "执行失败"
+                    error_text = _agent_run_cap_error_text(result.get("error") or "执行失败")
                     code = result.get("code") or "tool_error"
                     retryable = code not in AGENT_RUN_NON_RETRYABLE_CODES
                     fail_counts[signature] = fail_counts.get(signature, 0) + 1

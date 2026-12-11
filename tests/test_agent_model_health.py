@@ -130,6 +130,66 @@ class HealthStoreTests(unittest.TestCase):
         self.assertNotIn("char 2576", sentence)
         self.assertNotIn("稍后再试一次", sentence)
 
+    def test_gateway_prompt_limit_is_not_model_context_limit(self):
+        """网关送审字数上限 ≠ 模型上下文超限（2026-12）：两句话术不许互相借用。"""
+        gateway = '上游模型接口错误 {"code":"prompt_too_long","detail":"提示词过长"}'
+        self.assertEqual(model_health.classify_failure(400, gateway),
+                         "gateway_prompt_too_long")
+        # 英文上游（Anthropic 等）的上下文超限是散文，不是我们网关的报错：必须归 context
+        english = ("This request would exceed the model's limit: prompt is too long: "
+                   "208000 tokens > 200000 maximum")
+        self.assertEqual(model_health.classify_failure(400, english), "context_too_long",
+                         "英文散文是模型上下文超限，不能判成网关送审")
+        self.assertEqual(model_health.classify_failure(400, "prompt too long: 208000 tokens"),
+                         "context_too_long")
+        # 反向：429 限流里的「too many tokens per minute」是可重试的限流，不能说成对话太长
+        rate_limited = ("Rate limit exceeded: too many tokens per minute (TPM), "
+                        "please retry later")
+        for status in (429, None):
+            with self.subTest(status=status):
+                self.assertEqual(model_health.classify_failure(status, rate_limited), "",
+                                 "限流是可重试的，不能归成上下文超限")
+                retry_sentence = model_health.failure_sentence(
+                    model_health.classify_failure(status, rate_limited), "p::m")
+                self.assertNotIn("对话太长", retry_sentence)
+                self.assertNotIn("上下文窗口", retry_sentence)
+                self.assertNotIn("网关送审", retry_sentence)
+                self.assertIn("稍后再试", retry_sentence)
+        context_texts = (
+            '上游模型接口错误 {"error":{"message":"This model\'s maximum context length is '
+            '128000 tokens","code":"context_length_exceeded"}}',
+            "This model's maximum context length is 128000 tokens",
+            "上游说上下文过长：请缩短这段对话",
+            "请求失败：上下文太长",
+        )
+        for text in context_texts:
+            with self.subTest(text=text):
+                self.assertEqual(model_health.classify_failure(400, text), "context_too_long")
+        # 网关的报错词更具体：正文里顺带提到「上下文」也仍按网关说（动作是拆短这次请求）
+        both = '上游模型接口错误 {"code":"prompt_too_long","detail":"提示词过长：整段上下文过长"}'
+        self.assertEqual(model_health.classify_failure(400, both), "gateway_prompt_too_long")
+
+        gateway_sentence = model_health.failure_sentence("gateway_prompt_too_long", "p::m")
+        self.assertIn("网关送审", gateway_sentence)
+        self.assertIn("内容审核", gateway_sentence)
+        self.assertIn("工具返回", gateway_sentence, "要点明是本轮新增的内容")
+        self.assertNotIn("系统提示", gateway_sentence, "网关只审本轮新增，系统提示不再算进去")
+        self.assertIn("拆短", gateway_sentence)
+        self.assertIn("新建对话", gateway_sentence)
+        self.assertIn("不是模型能力问题", gateway_sentence)
+        self.assertNotIn("上下文窗口", gateway_sentence)
+        self.assertNotRegex(gateway_sentence, r"\d", "网关上限会变，文案不许写死字数")
+
+        context_sentence = model_health.failure_sentence("context_too_long", "p::m")
+        self.assertIn("对话太长", context_sentence)
+        self.assertIn("上下文窗口", context_sentence)
+        self.assertIn("压缩历史", context_sentence)
+        self.assertIn("换成上下文更大的模型", context_sentence)
+        self.assertIn("不是模型能力问题", context_sentence)
+        self.assertNotIn("网关", context_sentence)
+        self.assertNotIn("内容审核", context_sentence)
+        self.assertNotRegex(context_sentence, r"\d", "模型窗口会变，文案不许写死字数")
+
     def test_own_run_token_rejection_is_session_not_model_permission(self):
         """NOVAI 自己的 /v1/responses 401（运行已结束 / 令牌失效）不能说成「模型没权限」。
 

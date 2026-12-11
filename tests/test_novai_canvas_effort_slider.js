@@ -147,7 +147,7 @@ assert.ok(agentPanel.includes('<EffortSlider levels={thinkLevels} value={thinkLe
 assert.ok(agentPanel.indexOf('className="model-effort"') > agentPanel.indexOf('className="model-providers"') && agentPanel.indexOf('className="model-effort"') < agentPanel.indexOf('onSettings ?'), '滑块位于供应商列表与模型设置之间');
 assert.ok(agentPanel.includes('<EffortSlider levels={thinkLevels} value={thinkLevel} onChange={onThinkChange} />'), '#aThinkLevel 弹层复用同一滑块（档位 / 当前值 / 回调都由 AgentModelMenu 的 props 传进来）');
 assert.ok(agentPanel.includes('onThinkChange={setThinkLevel}'), '弹层滑块的 onThinkChange 接回面板 setThinkLevel');
-assert.ok(!agentPanel.includes('id="aThinkLevel"'), '模型强度 pill 已下线（2026-11：强度滑块直接放进模型菜单，不再占输入区一个 pill）');
+assert.ok(agentPanel.includes('id="aThinkLevel"'), '模型选择器旁的模型强度 pill 恢复（2026-12-11；只在多于 1 档时显示）');
 assert.ok(agentPanel.includes('localStorage.setItem("canvas-next:agent:think"') && agentPanel.includes('localStorage.removeItem("canvas-next:agent:think")'), '画布 localStorage canvas-next:agent:think 不变');
 assert.ok(agentPanel.includes('thinkLevels.length > 1 ? <div className="model-effort">'), '只有多于 1 档才渲染滑块');
 assert.ok(agentPanel.includes('closest?.(".ev-track")'), '滑块聚焦时方向键不被菜单抢走');

@@ -29,8 +29,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 CLIENT = TestClient(main.app)
 FIELDS = {"run_id", "model", "system_prompt_chars", "system_prompt_sections", "tool_count",
-          "tool_names", "history_chars", "instruction_chars", "estimated_tokens",
-          "context_max", "percentage"}
+          "tool_names", "history_chars", "exec_history_chars", "last_error_chars",
+          "instruction_chars", "estimated_tokens", "context_max", "percentage"}
 
 
 def tearDownModule():
@@ -129,6 +129,9 @@ class ModelContextTests(unittest.TestCase):
             self.assertNotIn("skill_index", body["system_prompt_sections"])
         self.assertEqual(body["instruction_chars"], len(instruction))
         self.assertIsInstance(body["history_chars"], int)
+        # 执行历史块挂在 user prompt，不算进 system_prompt_chars / history_chars，单独给字段
+        self.assertIsInstance(body["exec_history_chars"], int)
+        self.assertIsInstance(body["last_error_chars"], int)
         self.assertGreater(body["estimated_tokens"], 0)
         self.assertGreater(body["context_max"], 0)
         self.assertIsInstance(body["percentage"], float)
