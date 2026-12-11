@@ -12,6 +12,8 @@
 - GET  /api/canvas/split/erase/quote    手动擦字报价（普通生图 1 张）
 - POST /api/canvas/split/erase          手动擦字：把压在人物/物件层上的文字重绘掉（一次普通生图，不带拆解头）
 - POST /api/canvas/split/layer-pixels   单层改用原图像素重合成（纯本地、不收费、不打上游）
+- GET/POST/DELETE /api/canvas/split/own-key  「设置 → 自带 Key」读写（只服务拆分图层，0600 落盘）
+- POST /api/canvas/split/own-key/test    用这把 Key 拉模型列表 + 最小 chat（不落盘、不回显 Key）
 
 流程在 server/split_engine/pipeline_cloud.py（云端）与 pipeline.py（本地）：
 预处理补边 → 提交原生分层任务 → 轮询（可取消/可恢复）→ 结果落盘转存 → 裁回原图 →
@@ -95,6 +97,13 @@ class LayerPixelsRequest(BaseModel):
     layer: Optional[EraseRegion] = None
     # 文字层改用原图像素时走墨色掩码重建（rebuild_text_layer），缺省按图片层处理
     text: Optional[bool] = None
+
+
+class OwnKeyRequest(BaseModel):
+    baseUrl: Optional[str] = None     # noqa: N815 - 前端契约
+    apiKey: Optional[str] = None      # noqa: N815
+    chatModel: Optional[str] = None   # noqa: N815
+    splitModel: Optional[str] = None  # noqa: N815
 
 
 class EraseRequest(BaseModel):
@@ -816,6 +825,8 @@ def split_quote(
         return body
     own = modules["providers"].find_own_key(model)
     if own.get("available"):
+        # 中转站上的模型名可能不是 gemini-nano-banana-3：报价里回显真正会用的那个
+        body["model"] = str(own.get("model") or model)
         body.update({"available": True, "mode": "own_key", "credits": None, "reserve": None,
                      "reason": ""})
         return body
@@ -827,6 +838,109 @@ def split_quote(
         "reason": str(own.get("reason") or "拆分图层需要积分模式，或能调用 %s 的 APIMart Key" % model),
     })
     return body
+
+
+# ───────────────────────── 设置 → 自带 Key（只服务拆分图层） ─────────────────────────
+def _key_preview(key: str) -> str:
+    """只回显 sk-…abcd 这种预览，接口和日志都不出现完整 Key。"""
+    key = str(key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "…" + key[-2:] if len(key) > 2 else "…"
+    return "%s…%s" % (key[:3], key[-4:])
+
+
+def _own_key_body(modules: Dict[str, Any]) -> Dict[str, Any]:
+    """GET / POST / DELETE 共用：configured 是这把 Key 有没有填，available 是拆分现在能不能用。"""
+    config = modules["config"]
+    stored = config.own_key_config()
+    own = modules["providers"].find_own_key(config.split_image_model())
+    available = bool(own.get("available"))
+    configured = bool(stored.get("api_key"))
+    return {
+        "ok": True,
+        "configured": configured,
+        "available": available,
+        "baseUrl": str(stored.get("base_url") or config.split_api_base()),
+        "keyPreview": _key_preview(stored.get("api_key")),
+        "chatModel": str(stored.get("chat_model") or config.OWN_KEY_CHAT_MODEL),
+        "splitModel": str(stored.get("split_model") or config.own_key_split_model("")),
+        "updatedAt": int(stored.get("updated_at") or 0),
+        "reason": "" if available else str(own.get("reason")
+                                          or "拆分图层需要 NOVAI 积分，或一把能调 APIMart 的自带 Key"),
+    }
+
+
+@router.get("/split/own-key")
+def split_own_key_get():
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    return _own_key_body(modules)
+
+
+@router.post("/split/own-key")
+def split_own_key_save(payload: OwnKeyRequest):
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    key = str(payload.apiKey or "").strip()
+    if not key:
+        return _error("INVALID_ARGS", "API Key 不能为空", 400)
+    config = modules["config"]
+    try:
+        base = config.validate_own_key_base(payload.baseUrl or "")
+    except ValueError as exc:
+        return _error("INVALID_ARGS", str(exc), 400)
+    try:
+        config.save_own_key(base, key, payload.chatModel or "", payload.splitModel or "")
+    except (OSError, ValueError) as exc:
+        logger.exception("保存自带 Key 失败")
+        return _error("OWN_KEY_SAVE_FAILED", "保存自带 Key 失败：%s" % exc, 500)
+    logger.info("自带 Key 已保存 base=%s chatModel=%s splitModel=%s", base,
+                config.own_key_chat_model(payload.chatModel or ""),
+                config.own_key_split_model(payload.splitModel or ""))
+    return _own_key_body(modules)
+
+
+@router.delete("/split/own-key")
+def split_own_key_delete():
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    try:
+        modules["config"].clear_own_key()
+    except OSError as exc:
+        logger.exception("清除自带 Key 失败")
+        return _error("OWN_KEY_CLEAR_FAILED", "清除自带 Key 失败：%s" % exc, 500)
+    logger.info("自带 Key 已清除")
+    return _own_key_body(modules)
+
+
+@router.post("/split/own-key/test")
+def split_own_key_test(payload: OwnKeyRequest):
+    """测试连接：拉模型列表 + 发一次最小 chat。不落盘，Key 只在本进程里用一次。"""
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    config = modules["config"]
+    stored = config.own_key_config()
+    key = str(payload.apiKey or "").strip() or str(stored.get("api_key") or "")
+    if not key:
+        return _error("INVALID_ARGS", "还没有填 API Key", 400)
+    base_raw = str(payload.baseUrl or "").strip() or str(stored.get("base_url") or "")
+    try:
+        base = config.validate_own_key_base(base_raw)
+    except ValueError as exc:
+        return _error("INVALID_ARGS", str(exc), 400)
+    chat_model = str(payload.chatModel or "").strip() or str(stored.get("chat_model") or "")
+    split_model = str(payload.splitModel or "").strip() or str(stored.get("split_model") or "")
+    return modules["cloud"].own_key_probe(base, key, chat_model, split_model)
 
 
 # ───────────────────────── 手动擦字（精修） ─────────────────────────

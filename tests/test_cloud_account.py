@@ -419,6 +419,25 @@ class CloudAccountTests(unittest.TestCase):
                              "cloud_account.json 混进了备份清单（include_keys=%s）" % include_keys)
             self.assertIn(cloud_account.ACCOUNT_FILE_NAME, main.BACKUP_DATA_SKIP_FILES)
 
+    def test_split_own_key_file_never_in_backup(self):
+        """设置 → 自带 Key 的 APIMart Key 也不能被备份带走（含「包含 API Key」档）。"""
+        from server.split_engine import config as split_config
+
+        name = split_config.SPLIT_OWN_KEY_FILENAME
+        self.assertIn(name, main.BACKUP_DATA_SKIP_FILES)
+        path = os.path.join(main.DATA_DIR, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"base_url": "https://api.apimart.ai", "api_key": "sk-test-not-in-backup",
+                       "enabled": True}, handle)
+        try:
+            for include_keys in (False, True):
+                files = main._backup_data_files(include_keys=include_keys, include_versions=False)
+                arcs = [arc for _abs, arc in files]
+                self.assertFalse(any(arc.endswith(name) for arc in arcs),
+                                 "split-own-key.json 混进了备份清单（include_keys=%s）" % include_keys)
+        finally:
+            os.remove(path)
+
 class CloudPasswordTests(unittest.TestCase):
     """可选密码登录 / 忘记密码重置（本机 /api/cloud 代理，网关用桩）。"""
 

@@ -723,6 +723,8 @@ def _open_transport(ctx: Context, want_text: bool, job: Optional[jobs.Job]) -> N
         raise SplitError("SPLIT_NOT_AVAILABLE", str(own.get("reason") or "没有可用的拆分 Key"), 503)
     ctx.mode = "own_key"
     ctx.gateway = False
+    # 中转站上的拆分模型名可能和 gemini-nano-banana-3 不同：以设置里填的为准
+    ctx.model = str(own.get("model") or ctx.model)
     ctx.vision_model = config.vision_config().get("model") or config.cloud_vision_model()
     ctx.client = Client(str(own.get("base_url") or ""), api_key=str(own.get("api_key") or ""))
     ctx.price = {"mode": "own_key", "credits": None}
@@ -1924,6 +1926,7 @@ def _context_from_state(job: jobs.Job) -> Optional[Context]:
             own = providers.find_own_key(ctx.model)
             if not own.get("available"):
                 return None
+            ctx.model = str(own.get("model") or ctx.model)
             ctx.client = Client(str(own.get("base_url") or ""), api_key=str(own.get("api_key") or ""))
     except Exception:  # noqa: BLE001 - 没有 Key/网络也当作无法恢复
         return None
