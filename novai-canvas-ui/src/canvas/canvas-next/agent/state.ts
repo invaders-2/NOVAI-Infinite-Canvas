@@ -1,6 +1,6 @@
 import { hostRoot } from "../../../novaiBridgeRoot";
 import { useSyncExternalStore } from "react";
-import { newCard, parseQuestions } from "./qa";
+import { isQaAnswerText, newCard, parseQuestions } from "./qa";
 import { legacyFailureText, parseModelHealthRow } from "./failureText";
 
 /** 多 agent（worker 事件）：每个工作 agent 一行状态；没有事件就不显示 */
@@ -390,12 +390,13 @@ export class AgentState {
     }
     this.emit();
   }
-  /** 消息所属对话里它上一句用户消息（问答卡 / 重生成按各自对话取） */
+  /** 消息所属对话里它上一句真实用户输入（问答卡 / 重生成按各自对话取）：跳过问答卡拼出来的回答，否则会把上一轮的回答当成新需求套进去 */
   goalBefore(msg: AgentMsg) {
     for (const value of this.threadState.values()) {
       const index = value.msgs.indexOf(msg);
       if (index < 0) continue;
-      return [...value.msgs.slice(0, index)].reverse().find((x) => x.role === "u")?.text || "";
+      const real = [...value.msgs.slice(0, index)].reverse().find((x) => x.role === "u" && !isQaAnswerText(x.text));
+      return real ? real.text.slice(0, 300) : "";
     }
     return "";
   }
