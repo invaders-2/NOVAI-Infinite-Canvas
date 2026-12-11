@@ -49,6 +49,7 @@ GET /api/credits/pricing、GET /api/credits/charges 可看到 pricing_fallback /
 | CREDIT_MARKUP | 1.3 | 售价 = 成本 × 加价 |
 | APIMART_TIER | gold | 成本档位 gold/platinum/diamond/official |
 | NOVAI_CREDITS_DISABLED | 空 | 1 关闭整条计费链路 |
+| NOVAI_CLOUD_THINK_ENTRY | 空（开启） | 0 关闭积分模式的「模型强度」入口（网关计费返工上线前可临时关掉） |
 | NOVAI_PRICING_FILE | server/credits/apimart_pricing.json | 价目文件 |
 | NOVAI_IMAGE_OUTPUT_TOKENS | 1024 | token 计价图像模型的输出 token 估算 |
 | NOVAI_VIDEO_DEFAULT_SECONDS | 5 | 视频未传时长的估价秒数 |

@@ -288,6 +288,86 @@ class ThinkMappingTests(unittest.TestCase):
         self.assertEqual(codex_caps["gpt-6.2-sol"]["think"], ["low", "mid", "high", "xhigh"])
         self.assertEqual(codex_caps["gpt-5.3-codex"]["think"], ["low", "mid", "high", "xhigh"])
 
+    def test_novai_cloud_think_entry(self):
+        # 积分模式（内置平台 novai-cloud）也要下发「模型强度」入口：chat_models 来自网关
+        # /v1/account/models，协议按 apimart（与实际发请求一致）。
+        gateway = {
+            "chat_models": ["gpt-6.2-sol", "gemini-4-neon", "claude-fable-5.2", "gpt-5.5",
+                            "some-unknown-model"],
+            "image_models": [], "video_models": [], "audio_models": [],
+        }
+
+        def cloud_view():
+            with patch.object(main, "novai_cloud_model_lists",
+                              return_value={k: list(v) for k, v in gateway.items()}):
+                return main.public_provider(main.novai_cloud_provider())
+
+        # 默认（变量不存在）是开启：不依赖测试机环境，显式删掉再看
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NOVAI_CLOUD_THINK_ENTRY", None)
+            self.assertTrue(main.cloud_think_entry_enabled())
+            caps = cloud_view()["model_caps"]
+        self.assertEqual(caps["gpt-6.2-sol"]["think"], ["low", "mid", "high", "xhigh"])
+        self.assertEqual(caps["gemini-4-neon"]["think"], ["low", "mid", "high", "xhigh"])
+        for model in ("claude-fable-5.2", "gpt-5.5", "some-unknown-model"):
+            self.assertNotIn(model, caps)
+
+        # 显式关掉：整个积分平台都不下发 model_caps（patch.dict 退出时恢复环境）
+        with patch.dict(os.environ, {"NOVAI_CLOUD_THINK_ENTRY": "0"}):
+            self.assertFalse(main.cloud_think_entry_enabled())
+            self.assertNotIn("model_caps", cloud_view())
+        # 空串按「未设置」处理，仍开启
+        with patch.dict(os.environ, {"NOVAI_CLOUD_THINK_ENTRY": ""}):
+            self.assertTrue(main.cloud_think_entry_enabled())
+            self.assertIn("model_caps", cloud_view())
+
+        # 开关只控制入口，不影响请求体：积分模式助手请求仍带 reasoning_effort
+        captured = {}
+
+        class FakeResponse:
+            status_code = 200
+            text = '{"choices":[{"message":{"role":"assistant","content":"ok"}}]}'
+
+            def json(self):
+                return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+            def raise_for_status(self):
+                return None
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, headers=None, json=None, **kwargs):
+                captured["url"] = url
+                captured["body"] = json
+                return FakeResponse()
+
+        with patch.object(main, "novai_cloud_model_lists",
+                          return_value={k: list(v) for k, v in gateway.items()}):
+            cloud = main.novai_cloud_provider()
+        for entry in ("1", "0"):
+            with patch.dict(os.environ, {"NOVAI_CLOUD_THINK_ENTRY": entry}):
+                chat = {"provider": str(cloud.get("id") or ""), "base": "https://example.invalid/v1",
+                        "headers": {}, "model": "gpt-6.2-sol", "provider_cfg": cloud,
+                        "think_level": "high"}
+                with patch.object(main.httpx, "AsyncClient", FakeClient):
+                    asyncio.run(main._agent_run_chat(chat, [{"role": "user", "content": "hi"}]))
+                self.assertEqual(captured["body"]["reasoning_effort"], "high", entry)
+
+        # novai-cloud 以外的平台行为不变（与既有
+        # test_public_provider_only_publishes_think_when_protocol_sends_it 同一口径）
+        apimart = {"id": "apimart", "protocol": "apimart", "base_url": "https://api.apimart.ai",
+                   "chat_models": ["gpt-6.2-sol", "claude-fable-5.2"]}
+        self.assertEqual(main.public_provider(apimart)["model_caps"],
+                         {"gpt-6.2-sol": {"think": ["low", "mid", "high", "xhigh"]}})
+
     def test_upstream_body_param_names_credits_and_own_key(self):
         # 积分模式（云端网关）与自带 Key 直连都必须把同一份档位翻成各家的上游字段名。
         captured = {}

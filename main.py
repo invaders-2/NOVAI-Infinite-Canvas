@@ -3132,11 +3132,49 @@ def save_api_providers(providers):
     invalidate_size_policy_cache()
     invalidate_model_caps_cache()
 
+
+def cloud_think_entry_enabled() -> bool:
+    """积分模式是否下发「模型强度」入口（模型强度 = 思考档位）。
+
+    NOVAI_CLOUD_THINK_ENTRY=0/false/no/off 关闭，默认开启。网关计费返工上线前，发版时可以在
+    API/.env（或启动时的环境变量）里关掉它，让积分用户暂时看不到档位；读取方式与 NOVAI_LAN_AUTH 同一套。
+    """
+    raw = os.getenv("NOVAI_CLOUD_THINK_ENTRY", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def provider_think_caps(provider, protocol=""):
+    """chat 模型 -> {模型: {"think": 档位}}；协议真会发字段才下发。
+
+    protocol 为空时按模型走 effective_protocol；积分模式显式传 apimart，与实际发请求一致。
+    """
+    caps = {}
+    for m in (provider or {}).get("chat_models") or []:
+        if not isinstance(m, str):
+            continue
+        # 自带 Key 走 Gemini 原生协议（protocol=gemini，含单模型 model_protocols 覆盖）等上游
+        # 不认 reasoning_effort，不生效就不下发入口（2026-12-11）；apimart / openai 行为不变。
+        proto = protocol or effective_protocol(provider, m)
+        # codex 平台的档位走 canvas agent 的 spec.effort（build_spec），不在 chat 请求体里，
+        # 所以不能跟着 think_transport 一起关，否则 codex 平台会丢强度入口。
+        carries = proto == "codex" or bool(_thinking.think_transport(proto, m))
+        levels = think_levels_for_model(m) if carries else None
+        if levels:
+            caps[m] = {"think": levels}
+    return caps
+
+
 def public_provider(provider):
     if provider.get("id") == cloud_account.CLOUD_PROVIDER_ID:
         # 内置积分平台：令牌不下发，连预览尾巴也不给；登录态由 /api/cloud/me 单独下发
         item = {**provider, "has_key": bool(cloud_account.token()), "key_preview": "", "key_env": ""}
         item.pop("api_key", None)
+        # 积分平台：网关 /v1/account/models 的 chat 模型也下发档位（协议按 apimart，与实际发请求一致）；
+        # 其它 caps 字段维持原样，只补 think。开关说明见 cloud_think_entry_enabled。
+        if cloud_think_entry_enabled():
+            caps = provider_think_caps(item, protocol=cloud_account.CLOUD_PROTOCOL)
+            if caps:
+                item["model_caps"] = caps
         return item
     if provider.get("id") == "runninghub":
         try:
@@ -3153,18 +3191,7 @@ def public_provider(provider):
     }
     # 把每个 chat 模型的能力（think 档位等）下发到前端，真值源统一在 THINK_MODEL_PATTERN
     if item.get("chat_models"):
-        caps = {}
-        for m in item["chat_models"]:
-            if not isinstance(m, str): continue
-            # 自带 Key 走 Gemini 原生协议（protocol=gemini，含单模型 model_protocols 覆盖）等上游
-            # 不认 reasoning_effort，不生效就不下发入口（2026-12-11）；apimart / openai 行为不变。
-            protocol = effective_protocol(item, m)
-            # codex 平台的档位走 canvas agent 的 spec.effort（build_spec），不在 chat 请求体里，
-            # 所以不能跟着 think_transport 一起关，否则 codex 平台会丢强度入口。
-            carries = protocol == "codex" or bool(_thinking.think_transport(protocol, m))
-            levels = think_levels_for_model(m) if carries else None
-            if levels:
-                caps[m] = {"think": levels}
+        caps = provider_think_caps(item)
         if caps:
             item["model_caps"] = caps
     if provider.get("id") == "runninghub":
