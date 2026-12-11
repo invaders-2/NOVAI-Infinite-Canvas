@@ -71,7 +71,6 @@ _CONTEXT_TOO_LONG_HINTS = (
     "maximum context length",
     "prompt is too long",
     "prompt too long",
-    "too many tokens",
     "上下文过长",
     "上下文太长",
 )

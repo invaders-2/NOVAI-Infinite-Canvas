@@ -142,8 +142,19 @@ class HealthStoreTests(unittest.TestCase):
                          "英文散文是模型上下文超限，不能判成网关送审")
         self.assertEqual(model_health.classify_failure(400, "prompt too long: 208000 tokens"),
                          "context_too_long")
-        self.assertEqual(model_health.classify_failure(400, "too many tokens: 208000 > 200000"),
-                         "context_too_long")
+        # 反向：429 限流里的「too many tokens per minute」是可重试的限流，不能说成对话太长
+        rate_limited = ("Rate limit exceeded: too many tokens per minute (TPM), "
+                        "please retry later")
+        for status in (429, None):
+            with self.subTest(status=status):
+                self.assertEqual(model_health.classify_failure(status, rate_limited), "",
+                                 "限流是可重试的，不能归成上下文超限")
+                retry_sentence = model_health.failure_sentence(
+                    model_health.classify_failure(status, rate_limited), "p::m")
+                self.assertNotIn("对话太长", retry_sentence)
+                self.assertNotIn("上下文窗口", retry_sentence)
+                self.assertNotIn("网关送审", retry_sentence)
+                self.assertIn("稍后再试", retry_sentence)
         context_texts = (
             '上游模型接口错误 {"error":{"message":"This model\'s maximum context length is '
             '128000 tokens","code":"context_length_exceeded"}}',
