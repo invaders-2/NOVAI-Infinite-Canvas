@@ -222,7 +222,9 @@ class ViewImageWiringTests(unittest.TestCase):
             {"thought": "再看下画布", "steps": [{"tool": "get_canvas", "args": {"canvas_id": self.canvas_id}}]},
             {"done": True, "message": "看完了"},
         ]
-        rounds, bus = self._run(chat_config("gpt-4o"), decisions)
+        # 本用例只验 view_image 的接线：桩掉后台补画面描述，别让它拿 gpt-4o 去打真网络
+        with patch.object(main, "_agent_pick_caption_model", new=lambda *a, **k: None):
+            rounds, bus = self._run(chat_config("gpt-4o"), decisions)
         self.assertGreaterEqual(len(rounds), 3, "至少要有「看图」和「之后」两轮")
         second = last_user_content(rounds[1])
         self.assertIsInstance(second, list, "下一轮最后一条 user 消息要变成 content 数组")
@@ -253,7 +255,8 @@ class ViewImageWiringTests(unittest.TestCase):
 
         req = make_req(self.canvas_id, chat=chat_config("gpt-4o"), renderer="beat")
         with patch.dict(os.environ, {"NOVAI_AGENT_V2_CONTEXT": "0"}), \
-                patch.object(main, "_agent_run_decide", new=fake_decide):
+                patch.object(main, "_agent_run_decide", new=fake_decide), \
+                patch.object(main, "_agent_pick_caption_model", new=lambda *a, **k: None):
             run_producer(req)
         self.assertGreaterEqual(len(seen), 2)
         second = seen[1][1]
@@ -295,6 +298,11 @@ class CanvasKindPathTests(unittest.TestCase):
     def setUp(self):
         if not temp_data_dir():
             self.skipTest("DATA_DIR 不是临时目录，跳过写盘用例")
+        # 这些用例只验提示词 / 引擎选择；后台补画面描述会拿当前对话模型打真网络，桩掉
+        self._caption_patch = patch.object(main, "_agent_pick_caption_model",
+                                           new=lambda *a, **k: None)
+        self._caption_patch.start()
+        self.addCleanup(self._caption_patch.stop)
 
     def _run_legacy(self, canvas_id, context_flag):
         seen = {}
@@ -370,6 +378,11 @@ class ProducerRoundTripTests(unittest.TestCase):
     def setUp(self):
         if not temp_data_dir():
             self.skipTest("DATA_DIR 不是临时目录，跳过写盘用例")
+        # 后台补画面描述会调用同一个 _agent_run_chat 桩，干扰这里对轮次的计数
+        self._caption_patch = patch.object(main, "_agent_pick_caption_model",
+                                           new=lambda *a, **k: None)
+        self._caption_patch.start()
+        self.addCleanup(self._caption_patch.stop)
 
     def test_json_mode_round_trip(self):
         calls = []

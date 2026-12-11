@@ -43,10 +43,6 @@ SETTING_AUTO_MODEL = "agent_auto_model"
 TIER_STRONG = "strong"
 TIER_CHEAP = "cheap"
 
-# 自动档一次最多试几个候选（防呆上限，不是名单）：候选顺序由 pick_models 的健康排序决定，
-# 最近成功过的在前、有失败标记的在后，但**任何一个都不会被剔除**。
-MAX_AUTO_CANDIDATES = 8
-
 DEFAULT_STRONG_MAX_TOOL_CALLS = 120
 DEFAULT_STRONG_MAX_RUN_SECONDS = 3600.0
 STRONG_SCORE_THRESHOLD = 3
@@ -293,9 +289,10 @@ def route_auto(instruction: Any, signals: Optional[Dict[str, Any]] = None,
                env: Optional[Dict[str, str]] = None) -> Tuple[Any, Dict[str, Any]]:
     """新自动档：复杂度 >= 3 用强档，否则用轻档；档位模型来自 pick_models。
 
-    只对最终选中的模型调用 resolve；解析失败自动退到另一档并改 decision.tier，
-    两档都失败抛 AutoModelUnavailable。note 只在真的退档时写用户可读原因，
-    正常选档（含单模型 / 无轻档 / 无强档）一律空串——设置页菜单不再显示说明句。
+    每档只用 pick_models 选中的那一个模型（pools 仍写进 decision 供 UI 展示），
+    不按候选池挨个换模型（后台自动任务不轮换，用户 2026-12）。解析失败只允许退到
+    另一档一次；两档都不行抛 AutoModelUnavailable，原因里写明是哪个模型、什么原因。
+    note 只在真的退档时写用户可读原因，正常选档一律空串——设置页菜单不再显示说明句。
     """
     from server.agent_engine import model_profile
     info = complexity(instruction, signals)
@@ -320,6 +317,8 @@ def route_auto(instruction: Any, signals: Optional[Dict[str, Any]] = None,
         "reason": ("score_above_threshold" if want_strong else "score_below_threshold"),
         "light": picked.get("light") or "",
         "strong": picked.get("strong") or "",
+        # 池子只给 UI 展示用；route_auto 不会在里面挨个换模型。
+        "pools": dict(picked.get("pools") or {}),
         "chosen": primary,
         "model": "",
         # 正常选档不写说明句（菜单不再显示）；只有下面退档分支才写 note
@@ -335,94 +334,45 @@ def route_auto(instruction: Any, signals: Optional[Dict[str, Any]] = None,
         return str(picked.get("strong_label") if tier == TIER_STRONG
                    else picked.get("light_label") or "").strip()
 
-    def label_for(ref):
-        """候选行给用户看的名字：优先用已识别的档位标签，否则取 provider::model 的模型段。"""
-        ref = str(ref or "").strip()
-        if not ref:
-            return ""
-        if ref == ref_of(TIER_STRONG):
-            return label_of(TIER_STRONG) or ref
-        if ref == ref_of(TIER_CHEAP):
-            return label_of(TIER_CHEAP) or ref
-        return ref.rsplit("::", 1)[-1].strip() or ref
+    # 同一次选型里同一个模型只解析一次（两档可能指向同一个模型，例如只有一个模型时）
+    attempted = set()  # type: set
 
-    def candidates(tier):
-        """这一档的候选顺序（**不剔除任何人**）：选中的那个排第一，其余按池子顺序跟上。
+    def attempt(tier):
+        """只解析这一档 pick_models 选中的那一个模型；返回 (chat, 失败原因)。
 
-        池子顺序来自 pick_models：最近成功过的在前、没跑过的其次、有未过期失败标记的最后。
-        只有前面的都解析不出来时才会轮到后面的（MAX_AUTO_CANDIDATES 只是防呆上限，
-        不是因为名单）。
+        不遍历 pools：后台自动任务不跨模型轮换（用户 2026-12）。pools 仍然写进 decision 给 UI 看。
         """
-        order = []  # type: List[str]
-        head = ref_of(tier)
-        if head:
-            order.append(head)
-        pools = picked.get("pools") if isinstance(picked.get("pools"), dict) else {}
-        # 只在本档的池子里往下走（轻档走轻档池，强档走强档池），两个池子都排除完才轮到 unknown；
-        # 跨档交给下面「退到另一档」那一步，档位标签才不会名不副实。
-        if tier == TIER_STRONG:
-            seq = list(pools.get("strong") or []) + list(pools.get("unknown") or [])
-        else:
-            seq = list(pools.get("light") or []) + list(pools.get("unknown") or [])
-        for ident in seq:
-            ref = str(ident or "").strip()
-            if ref and ref not in order:
-                order.append(ref)
-        return order[:MAX_AUTO_CANDIDATES]
-
-    def attempt(ref):
-        label = label_for(ref)
+        ref = ref_of(tier)
+        label = label_of(tier) or (ref.rsplit("::", 1)[-1].strip() if ref else "")
         if not ref:
+            return None, "%s没有可用的模型" % ("复杂任务模型" if tier == TIER_STRONG else "轻量模型")
+        key = ref.lower()
+        if key in attempted:
             return None, ""
+        attempted.add(key)
         if not callable(resolve):
-            return None, "%s：选型解析器未注入" % label
+            return None, "%s：选型解析器未注入" % (label or ref)
         provider, model = parse_model_ref(ref)
         try:
             chat = resolve(provider, model)
         except AutoModelUnavailable:
             raise
         except Exception as exc:
-            return None, "%s 不可用：%s" % (label, str(exc)[:200])
+            return None, "%s 不可用：%s" % (label or ref, str(exc)[:200])
         if not isinstance(chat, dict) or not chat.get("model"):
-            return None, "%s 没有返回可用的对话配置" % label
+            return None, "%s 没有返回可用的对话配置" % (label or ref)
         return chat, ""
 
-    def try_tier(tier):
-        """按候选顺序逐个解析；返回 (chat, 原因列表, 试了几个)。"""
-        failures = []  # type: List[str]
-        tried = 0
-        for ref in candidates(tier):
-            key = ref.lower()
-            if key in attempted:
-                continue
-            attempted.add(key)
-            chat, failure = attempt(ref)
-            tried += 1
-            if chat is not None:
-                return chat, failures, tried, ref
-            if failure:
-                failures.append(failure)
-        if not candidates(tier):
-            failures.append("%s没有可用的模型"
-                            % ("复杂任务模型" if tier == TIER_STRONG else "轻量模型"))
-        return None, failures, tried, ""
-
-    # 同一次选型里同一个模型只解析一次（两档可能指向同一个模型，例如只有一个模型时）
-    attempted = set()  # type: set
-
-    chat, reasons, tried_primary, used_ref = try_tier(primary)
+    chat, reason = attempt(primary)
     if chat is not None:
         decision["model"] = _chat_ref(chat)
-        decision["tried"] = tried_primary
-        if used_ref and used_ref != ref_of(primary):
-            # 首选解析不出来才轮到后面的候选：标一次退让，菜单/日志能看出换过
-            decision["fallback"] = True
-            decision["note"] = ("第 1 个候选用不了，改用 %s" % label_for(used_ref))
         return chat, decision
-    fallback_chat, fallback_reasons, tried_other, fallback_ref = try_tier(other)
-    reasons.extend(fallback_reasons)
+    reasons = [reason] if reason else []
+    fallback_chat, fallback_reason = attempt(other)
+    if fallback_reason:
+        reasons.append(fallback_reason)
     if fallback_chat is None:
-        raise AutoModelUnavailable(reasons)
+        raise AutoModelUnavailable(reasons or ["没有可用的助手模型"])
     decision.update({
         "tier": other,
         "chosen": other,

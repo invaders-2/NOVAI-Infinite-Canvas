@@ -51227,13 +51227,19 @@ def _agent_review_pick_chat(provider, model):
     # 审查失败本来就是可降级的：不要因为「上次看图失败」就把当前模型当硬门槛，
     # 仍然先试当前模型一次（失败记忆只在选其它候选 / 提示文案里用）。
     if provider and model and _agent_model_maybe_vision(model):
+        # get_api_provider 对未知平台也会抛 HTTPException：拿不到平台配置就当空配置
+        # （审查失败只降级，不能让选型直接崩）。
         try:
             base, headers, mdl = resolve_chat_provider(provider, model, "")
-            if base:
-                return {"provider": provider, "base": base, "headers": headers, "model": mdl or model,
-                        "provider_cfg": get_api_provider(provider) or {}}
         except HTTPException:
-            pass
+            base = ""
+        if base:
+            try:
+                provider_cfg = get_api_provider(provider) or {}
+            except HTTPException:
+                provider_cfg = {}
+            return {"provider": provider, "base": base, "headers": headers, "model": mdl or model,
+                    "provider_cfg": provider_cfg}
     return _agent_pick_caption_model()
 
 
@@ -58102,14 +58108,16 @@ def _agent_parse_vision_search_reply(text):
 async def _agent_vision_read_image_for_search(image_url, chat=None):
     """反图用的「真读图」：复用现有看图链路拿画面描述 + 3~5 组检索词。
 
-    候选列表逐个尝试（本次 run 的 chat 优先）：供应商报错就记进 _AGENT_VISION_DENY 换下一个；
-    全部失败才抛错，错误里聚合每个候选的真实原因。拿不到图或一个候选都没有也如实报错，
-    绝不退化成拿文件名/画布标题猜关键词。"""
+    只用 _agent_pick_caption_model 选出的一个模型（本次 run 的 chat / 用户设置的看图模型），
+    同一模型最多试 2 次（重试前退避一次），不跨模型轮换；失败如实抛 vision_failed。
+    拿不到图或没有可用模型也如实报错，绝不退化成拿文件名/画布标题猜关键词。"""
+    from server.agent_engine import model_health
+
     data_url = await _agent_vision_image_payload(image_url)
-    candidates = _agent_vision_candidates(chat)
-    if not candidates:
-        raise AgentToolError("没有可用的看图模型：请到「设置 › API 设置」配置一个支持图片输入的对话模型后再用反图",
-                             code="vision_unavailable")
+    chosen = _agent_pick_caption_model("", fallback_chat=chat)
+    if chosen is None:
+        raise AgentToolError("没有可用的看图模型：请到「设置 › API 设置」选一个支持图片输入的对话模型"
+                             "（或在设置里指定看图模型）后再用反图", code="vision_unavailable")
     messages = [
         {"role": "system", "content": _AGENT_IMAGE_SEARCH_VISION_PROMPT},
         {"role": "user", "content": [
@@ -58117,23 +58125,34 @@ async def _agent_vision_read_image_for_search(image_url, chat=None):
             {"type": "image_url", "image_url": {"url": data_url}},
         ]},
     ]
-    failures = []
-    for candidate in candidates:
-        key = _agent_chat_vision_key(candidate)
+    key = _agent_chat_vision_key(chosen)
+    last_reason, attempts = "", 0
+    for attempt in range(2):
+        if attempt:
+            await asyncio.sleep(0.8)
+        attempts += 1
         try:
-            text = await _agent_run_chat(candidate, messages)
+            text = await _agent_run_chat(chosen, messages)
         except AgentRunError as exc:
-            print(f"[Agent] 反图读图失败（{candidate.get('model')}）: {exc.message}")
-            _agent_vision_record_failure(key, _agent_clean_error_text(exc.message))
-            failures.append(f"{key} → {_agent_clean_error_text(exc.message)}")
+            last_reason = _agent_clean_error_text(exc.message)
+            print(f"[Agent] 反图读图失败（{chosen.get('model')}）: {last_reason}")
             continue
         queries, description, reason = _agent_parse_vision_search_reply(text)
         if queries:
             return {"description": description, "queries": queries,
-                    "model": str(candidate.get("model") or "")}
-        failures.append(f"{key} → {reason}")
-    raise AgentToolError("视觉模型读图失败（已尝试 %d 个候选）：%s" % (len(candidates), "；".join(failures)),
-                         code="vision_failed")
+                    "model": str(chosen.get("model") or "")}
+        # 同一模型重新问一次也只会得到同样的坏格式：解析失败不再多打一次
+        last_reason = reason or "模型返回的内容解析不出检索词"
+        break
+    last_reason = last_reason or "模型没有返回可用内容"
+    # 403 / 5xx 只给用户提示，不写 TTL skip（模型没有被拉黑）；其它失败照旧记。
+    hint = model_health.upstream_status_hint(0, last_reason, chosen.get("model"))
+    if not hint:
+        _agent_vision_record_failure(key, last_reason)
+    message = "视觉模型读图失败（%s，同一模型已尝试 %d 次）：%s" % (key, attempts, last_reason)
+    if hint:
+        message += "。" + hint
+    raise AgentToolError(message, code="vision_failed")
 
 
 async def _agent_search_images(query, count=24, orientation="any", sources=None):
@@ -63770,9 +63789,11 @@ def _agent_vision_candidates(preferred=None, exclude_key=""):
     """按用户配置顺序列出所有「可能能读图」的候选 chat（本次 run 的 chat 优先，其次配置里的视觉模型）。
 
     失败的模型记在 _AGENT_VISION_DENY 里，这里直接跳过；一个都没有返回空列表。
-    调用方负责逐个尝试：成功即用，失败换下一个，全部失败才报错（错误里聚合每个候选的真实原因）。
+    同一份上游清单被多个平台各抄一遍时，按解析后的 (base, model) 去重，只留第一个。
+    新的后台/自动任务不再逐个尝试这份候选（见 _agent_caption_model_choice）；
+    保留这里是为了审查 / 兼容旧调用与测试。
     """
-    candidates, seen = [], set()
+    candidates, seen, seen_upstream = [], set(), set()
 
     def add(chat, require_vision_hint=False):
         if not isinstance(chat, dict) or not chat.get("base"):
@@ -63782,7 +63803,13 @@ def _agent_vision_candidates(preferred=None, exclude_key=""):
         key = _agent_chat_vision_key(chat)
         if not key or key in seen or _agent_vision_deny_active(key):
             return
+        # 积分模式下 5 个本地平台共用同一份云网关清单：同一个上游模型只留第一个，
+        # 否则换个 pid 就会把同一个模型重复打 5 次。
+        upstream = (str(chat.get("base") or "").rstrip("/"), str(chat.get("model") or "").lower())
+        if upstream in seen_upstream:
+            return
         seen.add(key)
+        seen_upstream.add(upstream)
         candidates.append(chat)
 
     add(preferred, require_vision_hint=True)
@@ -63807,35 +63834,87 @@ def _agent_vision_candidates(preferred=None, exclude_key=""):
     return candidates
 
 
-def _agent_pick_caption_model(exclude_key="", fallback_chat=None):
-    """在已配置的对话平台里找一个看得了图的模型（按用户配置顺序）。
+def _agent_caption_model_choice(preferred_chat=None, exclude_key=""):
+    """自动任务唯一的看图模型来源：本次对话模型 → 用户设置里选的模型；绝不扫描平台清单。
 
-    找不到时：如果给了 fallback_chat（通常是当前对话模型）且它只是被暂时跳过、还在 TTL 外，
-    就退回它再试一次——审查失败本来就是可降级的，别因为一次失败就报「没有能看图的模型」。"""
-    for pid in _agent_available_providers():
-        cfg = get_api_provider(pid) or {}
-        names = [str(m or "").strip() for m in (cfg.get("chat_models") or []) + (cfg.get("models") or []) if str(m or "").strip()]
-        for model in dict.fromkeys(names):
-            key = f"{pid}:{model}"
-            if key == exclude_key or _agent_vision_deny_active(key) or not _agent_model_maybe_vision(model):
-                continue
-            try:
-                base, headers, mdl = resolve_chat_provider(pid, model, "")
-            except HTTPException:
-                continue
-            if base:
-                return {"provider": pid, "base": base, "headers": headers, "model": mdl or model, "provider_cfg": cfg}
-    if isinstance(fallback_chat, dict) and fallback_chat.get("base"):
-        fallback_key = _agent_chat_vision_key(fallback_chat)
-        if _agent_model_maybe_vision(fallback_chat.get("model")) and not _agent_vision_deny_active(fallback_key):
-            return fallback_chat
+    顺序：
+      ① 本次运行的对话模型（preferred_chat，缺省取 _AGENT_RUN_CHAT）：名称像能看图且未被跳过；
+      ② settings["agent_vision_model"]（provider::model，用户专门指定的看图模型）：无条件信任，
+         不做名称启发式，只要解析得出来就用；
+      ③ settings["agent_chat_model"]（用户日常选的对话模型）：名称像能看图、未被跳过、能解析出来。
+    都没有返回 None。exclude_key 用来排除本次已经试过的那个模型。"""
+
+    def usable(chat, require_vision=True, ignore_exclude=False):
+        if not isinstance(chat, dict) or not chat.get("base"):
+            return False
+        if require_vision and not _agent_model_maybe_vision(chat.get("model")):
+            return False
+        key = _agent_chat_vision_key(chat)
+        if not key or _agent_vision_deny_active(key):
+            return False
+        if not ignore_exclude and key == exclude_key:
+            return False
+        return True
+
+    # 显式给的 fallback_chat 是调用方已经选过、愿意再试一次的当前模型：不受 exclude_key 限制
+    # （旧行为就是如此）；隐式的本次运行模型则照常遵守 exclude_key。
+    if isinstance(preferred_chat, dict) and usable(preferred_chat, ignore_exclude=True):
+        return preferred_chat
+    run_chat = _AGENT_RUN_CHAT.get()
+    if usable(run_chat):
+        return run_chat
+
+    settings = load_settings()
+    for raw, require_vision in ((settings.get("agent_vision_model"), False),
+                                (settings.get("agent_chat_model"), True)):
+        ref = str(raw or "").strip()
+        if "::" not in ref:
+            continue
+        pid, model = ref.split("::", 1)
+        pid, model = pid.strip().lower(), model.strip()
+        if not pid or not model:
+            continue
+        if require_vision and not _agent_model_maybe_vision(model):
+            continue
+        key = f"{pid}:{model}"
+        if key == exclude_key or _agent_vision_deny_active(key):
+            continue
+        try:
+            base, headers, mdl = resolve_chat_provider(pid, model, "")
+        except HTTPException:
+            continue
+        if not base:
+            continue
+        try:
+            cfg = get_api_provider(pid) or {}
+        except HTTPException:
+            cfg = {}
+        chosen = {"provider": pid, "base": base, "headers": headers,
+                  "model": mdl or model, "provider_cfg": cfg}
+        resolved_key = _agent_chat_vision_key(chosen)
+        if resolved_key != key and (resolved_key == exclude_key or _agent_vision_deny_active(resolved_key)):
+            continue
+        return chosen
     return None
+
+
+def _agent_pick_caption_model(exclude_key="", fallback_chat=None):
+    """兼容旧调用：fallback_chat 当作「本次对话模型」参与第一条优先判断。
+
+    审查失败本来就是可降级的：还在 TTL 内的当前模型会被跳过，但不会去扫描其它平台清单。"""
+    return _agent_caption_model_choice(preferred_chat=fallback_chat, exclude_key=exclude_key)
 
 
 async def _agent_caption_images(images, exclude_key="", failures=None):
     """给每张图一段文字说明（有缓存就用缓存）。返回 (captions:[{label, caption}], model 名 或 "")。
 
-    看图模型失败时换下一个候选继续（不再一失败就整批放弃）；每个候选的真实失败原因可写进 failures。"""
+    后台 / 自动任务不跨模型轮换：只用 _agent_pick_caption_model 选出的那一个模型，
+    同一张图失败最多再试一次（同一个模型，重试前退避一次）；两次都失败就结束这一批，
+    原因写进 failures，不再对剩下的每张图各打两遍。"""
+    from server.agent_engine import model_health
+
+    run_chat = _AGENT_RUN_CHAT.get()
+    run_chat_key = _agent_chat_vision_key(run_chat) if isinstance(run_chat, dict) else ""
     with _AGENT_CAPTIONS_LOCK:
         cache = _agent_captions_load()
     out, missing = [], []
@@ -63846,37 +63925,48 @@ async def _agent_caption_images(images, exclude_key="", failures=None):
         else:
             missing.append(img)
     model_name = ""
-    if missing:
-        candidates = _agent_vision_candidates(None, exclude_key)
-        if not candidates:
-            return out, ""
-        for img in missing:
-            data_url = _agent_image_payload_url(img["url"])
-            if not data_url:
+    if not missing:
+        return out, ""
+    chat = _agent_pick_caption_model(exclude_key)
+    if chat is None:
+        return out, ""
+    key = _agent_chat_vision_key(chat)
+    model = str(chat.get("model") or "")
+    for img in missing:
+        data_url = _agent_image_payload_url(img["url"])
+        if not data_url:
+            continue
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": "用 2-3 句中文客观描述这张图，依次说：主体是什么、风格与色调、构图与机位、画面里有没有文字。不要评价，不要加前言。"},
+            {"type": "image_url", "image_url": {"url": data_url}}]}]
+        text, reason = "", ""
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(0.8)
+            try:
+                text = (await _agent_run_chat(chat, messages)).strip()[:400]
+            except AgentRunError as exc:
+                reason = _agent_clean_error_text(exc.message)
+                print(f"[Agent] 图片转文字失败（{model}）: {reason}")
                 continue
-            messages = [{"role": "user", "content": [
-                {"type": "text", "text": "用 2-3 句中文客观描述这张图，依次说：主体是什么、风格与色调、构图与机位、画面里有没有文字。不要评价，不要加前言。"},
-                {"type": "image_url", "image_url": {"url": data_url}}]}]
-            for chat in candidates:
-                key = _agent_chat_vision_key(chat)
-                if _agent_vision_deny_active(key):
-                    continue
-                try:
-                    text = (await _agent_run_chat(chat, messages)).strip()[:400]
-                except AgentRunError as exc:
-                    print(f"[Agent] 图片转文字失败（{chat['model']}）: {exc.message}")
-                    _agent_vision_record_failure(key, _agent_clean_error_text(exc.message))
-                    if failures is not None:
-                        failures.append(f"{key} → {_agent_clean_error_text(exc.message)}")
-                    continue
-                if text:
-                    out.append({"label": img["label"], "caption": text})
-                    model_name = model_name or chat["model"]
-                    with _AGENT_CAPTIONS_LOCK:
-                        cache = _agent_captions_load()
-                        cache[_agent_caption_key(img["url"])] = {"caption": text, "model": chat["model"], "at": time.time()}
-                        _agent_captions_save(cache)
-                    break
+            if text:
+                break
+        if not text:
+            reason = reason or "模型返回了空内容"
+            # 403 / 5xx 只提示、不写 TTL skip；后台补描述如果用本次对话模型失败，
+            # 也不记它的 skip——否则同一轮后面的 direct 看图会被降级成文字转述。
+            if not model_health.upstream_status_hint(0, reason) and key != run_chat_key:
+                _agent_vision_record_failure(key, reason)
+            if failures is not None:
+                failures.append(f"{key} → {reason}")
+            # 同一张图同一个模型两次都失败：整批到此为止，不再对后面的图各打两遍
+            break
+        out.append({"label": img["label"], "caption": text})
+        model_name = model_name or model
+        with _AGENT_CAPTIONS_LOCK:
+            cache = _agent_captions_load()
+            cache[_agent_caption_key(img["url"])] = {"caption": text, "model": model, "at": time.time()}
+            _agent_captions_save(cache)
     return out, model_name
 
 
@@ -63890,6 +63980,8 @@ def _agent_captions_text(captions):
 
 async def _agent_run_vision_setup(images, chat, emit):
     """对话模型看不了图时的兜底：先转文字说明；连能看图的模型都没有，就如实告诉用户和模型。返回 (mode, 给模型的说明)。"""
+    from server.agent_engine import model_health
+
     labels = "、".join(i["label"] for i in images)
     failures = []
     caps, cap_model = await _agent_caption_images(images, _agent_chat_vision_key(chat), failures)
@@ -63898,12 +63990,17 @@ async def _agent_run_vision_setup(images, chat, emit):
                         "text": f"当前对话模型看不了图，已用{('「' + cap_model + '」') if cap_model else '能看图的模型'}把{labels}转成文字说明再理解"})
         return "caption", _agent_captions_text(caps)
     reasons = "；".join(failures)
+    # 403 / 5xx 不是模型的锅：给用户一句能看懂的话，模型仍留在所有列表里（不拉黑）
+    hint = model_health.upstream_status_hint(0, reasons)
     detail = (f"，试过的看图模型都失败（{reasons}）" if reasons
-              else "，也没找到能看图的模型")
-    emit("vision", {"mode": "none", "labels": [i["label"] for i in images],
-                    "text": f"当前对话模型看不了图{detail}：{labels}只能按节点信息理解。换一个能看图的对话模型效果会更好"})
-    return "none", (f"参考图说明：系统没法让你看到 {labels} 的画面（{detail.strip('，')}），"
-                    "只知道它们是哪个节点、地址是什么；不要假装看过图。")
+              else "，还没在设置里选能看图的模型（到 设置 › API 设置 选一个支持图片输入的对话模型，或指定看图模型）")
+    text = f"当前对话模型看不了图{detail}：{labels}只能按节点信息理解。"
+    if hint:
+        text += f"{hint}。"
+    text += "换一个能看图的对话模型效果会更好"
+    emit("vision", {"mode": "none", "labels": [i["label"] for i in images], "text": text})
+    return "none", (f"参考图说明：系统没法让你看到 {labels} 的画面（{detail.strip('，')}"
+                    f"{('。' + hint) if hint else ''}），只知道它们是哪个节点、地址是什么；不要假装看过图。")
 
 
 # ---------------------------------------------------------------------------
@@ -63986,15 +64083,22 @@ def _agent_canvas_caption_targets(canvas, focus=None, limit=AGENT_AUTO_CAPTION_M
 
 async def _agent_canvas_caption_batch(targets):
     sem = asyncio.Semaphore(AGENT_AUTO_CAPTION_CONCURRENCY)
-    done = []
+    done, failures = [], []
+    stopped = asyncio.Event()
 
     async def one(img):
         async with sem:
+            if stopped.is_set():
+                return
             _AGENT_CAPTION_INFLIGHT.add(img["url"])
             try:
-                caps, _ = await _agent_caption_images([img])
+                caps, _ = await _agent_caption_images([img], failures=failures)
                 if caps:
                     done.append(img["url"])
+                elif failures:
+                    if not stopped.is_set():
+                        print(f"[Agent] 画布画面描述失败，本批先停下：{failures[-1]}", flush=True)
+                    stopped.set()
             except Exception as exc:
                 print(f"[Agent] 画面描述失败（不影响运行）{img['label']}: {exc}", flush=True)
             finally:
@@ -64011,8 +64115,8 @@ async def _agent_run_auto_caption(canvas, focus=None, emit=None, wait=AGENT_AUTO
     targets = _agent_canvas_caption_targets(canvas, focus)
     if not targets:
         return 0
-    if not _agent_vision_candidates(None, ""):
-        return 0          # 没有能看图的模型：画布地图照旧，不报错
+    if _agent_pick_caption_model() is None:
+        return 0          # 用户没选能看图的模型：后台静默跳过，画布地图照旧，不打扰用户
     if emit:
         emit("thought", {"kind": "auto_caption", "text": "先看一眼画布上 %d 张还没看过的图" % len(targets)})
     task = asyncio.create_task(_agent_canvas_caption_batch(targets))
@@ -64082,18 +64186,28 @@ def _agent_run_auto_model(chat, payload, instruction, history, thread_row):
 
 
 def _agent_auto_chat_model(provider_id):
-    """智能体自动挑模型的唯一来源：该 provider 自己声明的 chat_models（modelscope 用它自己的列表）。
-    解析不出返回空串，由调用方跳过——绝不把全局 CHAT_MODEL 塞给别的供应商，避免必然失败。"""
+    """智能体自动挑模型的唯一来源：用户在设置里选的对话模型（settings["agent_chat_model"]）。
+
+    只有平台部分等于 provider_id，或同名模型出现在该平台的 chat_models 里才认；否则返回空串，
+    由调用方按「没有可用的对话模型」提示用户——绝不扫描清单替用户挑一个（后台自动任务不轮换）。"""
     pid = str(provider_id or "").strip().lower()
-    if pid == "modelscope":
-        return MODELSCOPE_CHAT_MODELS[0] if MODELSCOPE_CHAT_MODELS else ""
+    if not pid:
+        return ""
+    raw = str(load_settings().get("agent_chat_model") or "").strip()
+    if "::" not in raw:
+        return ""
+    want_pid, model = raw.split("::", 1)
+    want_pid, model = want_pid.strip().lower(), model.strip()
+    if not model:
+        return ""
+    if want_pid == pid:
+        return model
     try:
         cfg = get_api_provider(pid)
     except HTTPException:
         return ""
-    if not (cfg.get("chat_models") or []):
-        return ""
-    return preferred_chat_model(cfg)
+    names = [str(item or "").strip() for item in (cfg.get("chat_models") or [])]
+    return model if model in names else ""
 
 
 def _agents_resolve_chat(provider, model, ms_model):
@@ -64175,7 +64289,11 @@ async def _agent_run_chat(chat, messages):
                                     _AGENT_CHAT_TIMEOUT_SECONDS)
         raise AgentRunError(f"模型 {int(_AGENT_CHAT_TIMEOUT_SECONDS)} 秒未响应", code="provider_timeout")
     except httpx.HTTPStatusError as exc:
-        raise AgentRunError(f"上游模型接口错误 {exc.response.text[:200]}", code="provider_http_error")
+        status = int(getattr(exc.response, "status_code", 0) or 0)
+        # 带状态码：上游 403 / 5xx 要能翻译成人话（model_health.upstream_status_hint），
+        # 只加前缀，原始响应正文照旧保留。
+        raise AgentRunError(f"上游模型接口错误 HTTP {status} {exc.response.text[:200]}",
+                            code="provider_http_error")
     except httpx.HTTPError as exc:
         raise AgentRunError(f"请求上游模型接口出错：{exc}", code="provider_unreachable")
     except Exception as exc:

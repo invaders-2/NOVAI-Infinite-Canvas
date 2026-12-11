@@ -1109,7 +1109,8 @@ class AgentReverseChainTests(unittest.TestCase):
                     "items": [web_image_search._make_item("https://a.com/%s.jpg" % query, "", query, 1200, 800)]}
 
         with patch.object(main, "_agent_vision_image_payload", fake_payload), \
-             patch.object(main, "_agent_pick_caption_model", lambda exclude_key="": self._fake_model()), \
+             patch.object(main, "_agent_pick_caption_model",
+                          lambda exclude_key="", fallback_chat=None: self._fake_model()), \
              patch.object(main, "_agent_run_chat", fake_chat), \
              patch.object(web_image_search, "search_images", fake_search_images):
             result = asyncio.run(main._agent_reverse_image_search("/assets/uploads/a.jpg", 8))
@@ -1124,9 +1125,8 @@ class AgentReverseChainTests(unittest.TestCase):
             return "data:image/jpeg;base64,AAAA"
 
         with patch.object(main, "_agent_vision_image_payload", fake_payload), \
-             patch.object(main, "_agent_pick_caption_model", lambda exclude_key="": None), \
-             patch.object(main, "_agent_vision_candidates",
-                          lambda preferred=None, exclude_key="": []):
+             patch.object(main, "_agent_pick_caption_model",
+                          lambda exclude_key="", fallback_chat=None: None):
             with self.assertRaises(main.AgentToolError) as ctx:
                 asyncio.run(main._agent_reverse_image_search("/assets/uploads/a.jpg", 8))
         self.assertEqual(ctx.exception.code, "vision_unavailable")
@@ -1139,8 +1139,13 @@ class AgentReverseChainTests(unittest.TestCase):
         async def bad_chat(chat, messages):
             raise main.AgentRunError("上游模型接口错误 400 不支持图片", code="provider_http_error")
 
+        async def no_wait(seconds):
+            return None
+
         with patch.object(main, "_agent_vision_image_payload", fake_payload), \
-             patch.object(main, "_agent_pick_caption_model", lambda exclude_key="": self._fake_model()), \
+             patch.object(main.asyncio, "sleep", no_wait), \
+             patch.object(main, "_agent_pick_caption_model",
+                          lambda exclude_key="", fallback_chat=None: self._fake_model()), \
              patch.object(main, "_agent_run_chat", bad_chat):
             with self.assertRaises(main.AgentToolError) as ctx:
                 asyncio.run(main._agent_reverse_image_search("/assets/uploads/a.jpg", 8))
@@ -1155,7 +1160,8 @@ class AgentReverseChainTests(unittest.TestCase):
             return "我觉得这张图挺好看的"
 
         with patch.object(main, "_agent_vision_image_payload", fake_payload), \
-             patch.object(main, "_agent_pick_caption_model", lambda exclude_key="": self._fake_model()), \
+             patch.object(main, "_agent_pick_caption_model",
+                          lambda exclude_key="", fallback_chat=None: self._fake_model()), \
              patch.object(main, "_agent_run_chat", bad_reply):
             with self.assertRaises(main.AgentToolError) as ctx:
                 asyncio.run(main._agent_reverse_image_search("/assets/uploads/a.jpg", 8))
@@ -1276,77 +1282,62 @@ class VisionCandidateFallbackTests(unittest.TestCase):
         self.assertEqual(keys[0], "runprovider:fixture-vision-chat")
         self.assertIn("apimart:fixture-vision-b", keys)
 
-    def test_reverse_switches_to_next_candidate_on_failure(self):
+    def test_reverse_retries_one_model_and_does_not_switch(self):
         bad = self._chat("modelscope", "fixture-vision-a")
-        good = self._chat("apimart", "fixture-vision-b")
-        calls = []
+        other = self._chat("apimart", "fixture-vision-b")
+        calls, sleeps = [], []
 
         async def fake_chat(chat, messages):
             calls.append(main._agent_chat_vision_key(chat))
-            if chat["provider"] == "modelscope":
-                raise main.AgentRunError('上游模型接口错误 {"msgCode":"A0211","msg":"user token expired"}',
-                                         code="provider_http_error")
-            return json.dumps({"description": "白底咖啡杯", "queries": ["咖啡杯 白底", "陶瓷杯 俯拍"]},
-                              ensure_ascii=False)
+            raise main.AgentRunError("上游模型接口错误 HTTP 403 user token expired",
+                                     code="provider_http_error")
 
         async def fake_payload(url):
             return "data:image/jpeg;base64,AAAA"
 
-        with patch.object(main, "_agent_vision_image_payload", fake_payload), \
-             patch.object(main, "_agent_vision_candidates",
-                          lambda preferred=None, exclude_key="": [bad, good]), \
-             patch.object(main, "_agent_run_chat", fake_chat):
-            result = asyncio.run(main._agent_vision_read_image_for_search("/assets/uploads/a.jpg"))
-
-        self.assertEqual(calls, ["modelscope:fixture-vision-a", "apimart:fixture-vision-b"])
-        self.assertIn("modelscope:fixture-vision-a", main._AGENT_VISION_DENY)
-        self.assertEqual(result["model"], "fixture-vision-b")
-        self.assertEqual(result["queries"], ["咖啡杯 白底", "陶瓷杯 俯拍"])
-
-    def test_reverse_all_candidates_failed_aggregates_reasons(self):
-        bad1 = self._chat("modelscope", "fixture-vision-a")
-        bad2 = self._chat("apimart", "fixture-vision-b")
-
-        async def fake_chat(chat, messages):
-            if chat["provider"] == "modelscope":
-                raise main.AgentRunError('上游模型接口错误 {"msgCode":"A0211","msg":"user token expired"}',
-                                         code="provider_http_error")
-            raise main.AgentRunError("模拟上游超时：timed out", code="provider_unreachable")
-
-        async def fake_payload(url):
-            return "data:image/jpeg;base64,AAAA"
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
 
         with patch.object(main, "_agent_vision_image_payload", fake_payload), \
+             patch.object(main.asyncio, "sleep", fake_sleep), \
+             patch.object(main, "_agent_pick_caption_model",
+                          lambda exclude_key="", fallback_chat=None: bad), \
              patch.object(main, "_agent_vision_candidates",
-                          lambda preferred=None, exclude_key="": [bad1, bad2]), \
+                          lambda preferred=None, exclude_key="": [bad, other]), \
              patch.object(main, "_agent_run_chat", fake_chat):
             with self.assertRaises(main.AgentToolError) as ctx:
                 asyncio.run(main._agent_vision_read_image_for_search("/assets/uploads/a.jpg"))
 
+        self.assertEqual(calls, ["modelscope:fixture-vision-a", "modelscope:fixture-vision-a"],
+                         "同一个模型最多两次，不换第二个模型")
+        self.assertEqual(len(sleeps), 1, "重试前退避一次")
         self.assertEqual(ctx.exception.code, "vision_failed")
-        message = ctx.exception.message
-        self.assertIn("已尝试 2 个候选", message)
-        self.assertIn("modelscope:fixture-vision-a", message)
-        self.assertIn("user token expired", message)
-        self.assertIn("apimart:fixture-vision-b", message)
-        self.assertIn("timed out", message)
-        self.assertEqual(main._AGENT_VISION_DENY,
-                         {"modelscope:fixture-vision-a", "apimart:fixture-vision-b"})
+        self.assertIn("modelscope:fixture-vision-a", ctx.exception.message)
+        self.assertIn("403", ctx.exception.message)
+        self.assertIn("模型没有被拉黑", ctx.exception.message)
+        self.assertNotIn("modelscope:fixture-vision-a", main._AGENT_VISION_DENY,
+                         "403 只给提示，不做 TTL 跳过")
 
-    def test_caption_images_continues_to_next_candidate(self):
-        bad = self._chat("modelscope", "fixture-vision-a")
-        good = self._chat("apimart", "fixture-vision-b")
+    def test_caption_images_uses_one_model_and_retries_once(self):
+        chosen = self._chat("modelscope", "fixture-vision-a")
+        other = self._chat("apimart", "fixture-vision-b")
         calls = []
 
         async def fake_chat(chat, messages):
             calls.append(main._agent_chat_vision_key(chat))
-            if chat["provider"] == "modelscope":
+            if len(calls) == 1:
                 raise main.AgentRunError("user token expired", code="provider_http_error")
             return "一只白底咖啡杯"
 
+        async def fake_sleep(seconds):
+            return None
+
         failures = []
         with patch.object(main, "_agent_vision_candidates",
-                          lambda preferred=None, exclude_key="": [bad, good]), \
+                          lambda preferred=None, exclude_key="": [chosen, other]), \
+             patch.object(main, "_agent_pick_caption_model",
+                          lambda exclude_key="", fallback_chat=None: chosen), \
+             patch.object(main.asyncio, "sleep", fake_sleep), \
              patch.object(main, "_agent_run_chat", fake_chat), \
              patch.object(main, "_agent_image_payload_url", lambda url: "data:image/jpeg;base64,AAAA"), \
              patch.object(main, "_agent_captions_load", return_value={}), \
@@ -1356,21 +1347,29 @@ class VisionCandidateFallbackTests(unittest.TestCase):
                 "run:model", failures))
 
         self.assertEqual([c["caption"] for c in caps], ["一只白底咖啡杯", "一只白底咖啡杯"])
-        self.assertEqual(model_name, "fixture-vision-b")
-        self.assertEqual(calls, ["modelscope:fixture-vision-a", "apimart:fixture-vision-b",
-                                 "apimart:fixture-vision-b"])
-        self.assertIn("modelscope:fixture-vision-a", failures[0])
+        self.assertEqual(model_name, "fixture-vision-a")
+        self.assertEqual(calls, ["modelscope:fixture-vision-a"] * 3,
+                         "第一张失败后重试同一模型，第二张仍用同一模型")
+        self.assertEqual(failures, [], "重试成功不算整批失败")
 
 
-    def test_vision_setup_reports_aggregated_reasons_when_all_fail(self):
+    def test_vision_setup_reports_single_model_failure(self):
         bad = self._chat("modelscope", "fixture-vision-a")
+        other = self._chat("apimart", "fixture-vision-b")
         events = []
 
         async def fake_chat(chat, messages):
-            raise main.AgentRunError("user token expired", code="provider_http_error")
+            raise main.AgentRunError("上游模型接口错误 HTTP 500 upstream boom",
+                                     code="provider_http_error")
+
+        async def fake_sleep(seconds):
+            return None
 
         with patch.object(main, "_agent_vision_candidates",
-                          lambda preferred=None, exclude_key="": [bad]), \
+                          lambda preferred=None, exclude_key="": [bad, other]), \
+             patch.object(main, "_agent_pick_caption_model",
+                          lambda exclude_key="", fallback_chat=None: bad), \
+             patch.object(main.asyncio, "sleep", fake_sleep), \
              patch.object(main, "_agent_run_chat", fake_chat), \
              patch.object(main, "_agent_image_payload_url", lambda url: "data:image/jpeg;base64,AAAA"), \
              patch.object(main, "_agent_captions_load", return_value={}), \
@@ -1383,9 +1382,34 @@ class VisionCandidateFallbackTests(unittest.TestCase):
         self.assertEqual(mode, "none")
         event_text = events[-1][1]["text"]
         self.assertIn("modelscope:fixture-vision-a", event_text)
-        self.assertIn("user token expired", event_text)
+        self.assertIn("upstream boom", event_text)
         self.assertIn("试过的看图模型都失败", event_text)
-        self.assertIn("user token expired", prompt_text)
+        self.assertIn("上游服务暂时不可用（500）", event_text)
+        self.assertIn("这次不会换模型重试", event_text)
+        self.assertNotIn("apimart:fixture-vision-b", event_text, "不换第二个模型")
+        self.assertNotIn("Codex", event_text)
+        self.assertNotIn("codex", event_text)
+        self.assertIn("upstream boom", prompt_text)
+
+    def test_vision_setup_tells_user_to_pick_a_vision_model(self):
+        events = []
+
+        async def no_caption(images, exclude_key="", failures=None):
+            return [], ""
+
+        with patch.object(main, "_agent_caption_images", new=no_caption):
+            mode, _prompt_text = asyncio.run(main._agent_run_vision_setup(
+                [{"label": "图1", "url": "/output/a.png"}],
+                {"provider": "run", "model": "fixture-vision-chat", "base": "https://r.invalid/v1",
+                 "headers": {}, "provider_cfg": {}},
+                lambda name, data: events.append((name, data))))
+
+        self.assertEqual(mode, "none")
+        event_text = events[-1][1]["text"]
+        self.assertIn("还没在设置里选能看图的模型", event_text)
+        self.assertIn("设置 › API 设置", event_text)
+        self.assertIn("支持图片输入", event_text)
+        self.assertNotIn("Codex", event_text)
 
 
 if __name__ == "__main__":

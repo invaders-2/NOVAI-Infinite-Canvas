@@ -143,12 +143,13 @@ class AutoCaptionTests(CaptionCacheMixin, unittest.TestCase):
             return ["x"], None
         with patch.dict(os.environ, {"NOVAI_AGENT_AUTO_CAPTION": "0"}), \
                 patch.object(main, "_agent_caption_images", new=fake), \
-                patch.object(main, "_agent_vision_candidates", new=lambda *a: [{"model": "v"}]):
+                patch.object(main, "_agent_pick_caption_model",
+                             new=lambda *a, **k: {"model": "v", "base": "https://v.invalid"}):
             self.assertEqual(asyncio.run(main._agent_run_auto_caption(self.canvas())), 0)
         self.assertEqual(calls, [])
 
     def test_no_vision_model_is_quiet(self):
-        with patch.object(main, "_agent_vision_candidates", new=lambda *a: []):
+        with patch.object(main, "_agent_pick_caption_model", new=lambda *a, **k: None):
             self.assertEqual(asyncio.run(main._agent_run_auto_caption(self.canvas())), 0)
 
     def test_captions_new_images_and_emits(self):
@@ -158,7 +159,8 @@ class AutoCaptionTests(CaptionCacheMixin, unittest.TestCase):
             seen.extend(i["url"] for i in images)
             return ["ok"], None
         with patch.object(main, "_agent_caption_images", new=fake), \
-                patch.object(main, "_agent_vision_candidates", new=lambda *a: [{"model": "v"}]):
+                patch.object(main, "_agent_pick_caption_model",
+                             new=lambda *a, **k: {"model": "v", "base": "https://v.invalid"}):
             n = asyncio.run(main._agent_run_auto_caption(self.canvas(), emit=lambda e, d: events.append((e, d))))
         self.assertEqual(n, 2)
         self.assertEqual(sorted(seen), sorted([URL_A, URL_B]))
@@ -178,7 +180,8 @@ class AutoCaptionTests(CaptionCacheMixin, unittest.TestCase):
             await asyncio.sleep(0.5)
             return n
         with patch.object(main, "_agent_caption_images", new=slow), \
-                patch.object(main, "_agent_vision_candidates", new=lambda *a: [{"model": "v"}]):
+                patch.object(main, "_agent_pick_caption_model",
+                             new=lambda *a, **k: {"model": "v", "base": "https://v.invalid"}):
             n = asyncio.run(go())
         self.assertEqual(n, 0, "超时返回 0")
         self.assertEqual(len(finished), 2, "后台任务继续做完")
@@ -189,7 +192,8 @@ class AutoCaptionTests(CaptionCacheMixin, unittest.TestCase):
                 raise RuntimeError("看图失败")
             return ["ok"], None
         with patch.object(main, "_agent_caption_images", new=flaky), \
-                patch.object(main, "_agent_vision_candidates", new=lambda *a: [{"model": "v"}]):
+                patch.object(main, "_agent_pick_caption_model",
+                             new=lambda *a, **k: {"model": "v", "base": "https://v.invalid"}):
             self.assertEqual(asyncio.run(main._agent_run_auto_caption(self.canvas())), 1)
 
 

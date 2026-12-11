@@ -177,6 +177,37 @@ def classify_failure(status: Any, message: Any) -> str:
     return ""
 
 
+# 从上游报错正文里认状态码：HTTP 403 / 500 / 502 …（只用于给用户一句提示，不写任何标记）
+_STATUS_IN_MESSAGE_RE = re.compile(r"(?:HTTP\s*)?\b(403|5\d{2})\b", re.IGNORECASE)
+
+
+def upstream_status_hint(status: Any, message: Any = "", model: Any = "") -> str:
+    """上游 403 / 5xx 时给用户的一句可读提示；其它情况返回空串。
+
+    纯函数：只生成文案，不写健康标记、不把模型从任何列表里剔除。口径：
+    · 403：模型没有权限，但不会因此被拉黑（换 key 或稍后再试）；
+    · 5xx：上游服务暂时不可用，这次不换模型重试（稍后再点一次重试）。
+    status 取不到时从 message 里识别（_agent_run_chat 的报错带 HTTP 状态码）。
+    """
+    try:
+        code = int(str(status or "").strip())
+    except (TypeError, ValueError):
+        code = 0
+    if not code:
+        match = _STATUS_IN_MESSAGE_RE.search(str(message or ""))
+        if match:
+            code = int(match.group(1))
+    if not code:
+        return ""
+    label = str(model or "").split("::")[-1].strip()
+    who = ("「%s」" % label) if label else "这个模型"
+    if code == 403:
+        return "%s没有权限（403），模型没有被拉黑，换 key 或稍后再试" % who
+    if 500 <= code <= 599:
+        return "上游服务暂时不可用（%d），这次不会换模型重试，稍后再点一次重试" % code
+    return ""
+
+
 # 「模型不存在」这类措辞按词边界匹配，避免 not 里的 no 误伤
 _MODEL_NAME_RE = (
     re.compile(r"(?:^|[^a-z])model[\s_-]*(?:not[\s_-]*found|_?not_found|unknown|does not exist)"),

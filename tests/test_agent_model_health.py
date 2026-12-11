@@ -252,21 +252,23 @@ class AutoOrderingTests(unittest.TestCase):
         self.assertEqual(picked["strong"], "p::gpt-5.4", "手动选不受标记影响")
         self.assertEqual(picked["strong_source"], "manual")
 
-    def test_route_auto_walks_candidates_instead_of_giving_up(self):
+    def test_route_auto_does_not_walk_the_candidates_pool(self):
+        """新口径（用户 2026-12）：每档只用 pick_models 选中的那一个，失败只退到另一档。
+
+        这里两档都指向 gpt-5.4（清单里没有已知轻档），它失败就该抛错，不能偷偷在
+        pools 里换 gpt-5.2——后台自动任务不跨模型轮换。
+        """
         models = [item("p", "gpt-5.4"), item("p", "gpt-5.2")]
         tried = []
 
         def resolve(provider, model):
             tried.append(model)
-            if model == "gpt-5.4":
-                raise RuntimeError("上游 400：这个模型不支持工具")
-            return {"provider": provider, "model": model, "think_level": ""}
+            raise RuntimeError("上游 400：这个模型不支持工具")
 
-        chat, decision = model_route.route_auto(
-            "帮我做 4 张图，先分析再生成，最后导出", None, models, {}, resolve, env={})
-        self.assertEqual(chat["model"], "gpt-5.2")
-        self.assertGreaterEqual(len(tried), 2, "第一个候选失败后要继续试后面的")
-        self.assertTrue(decision.get("fallback"))
+        with self.assertRaises(model_route.AutoModelUnavailable):
+            model_route.route_auto(
+                "帮我做 4 张图，先分析再生成，最后导出", None, models, {}, resolve, env={})
+        self.assertEqual(tried, ["gpt-5.4"], "只解析选中的那一个模型，不在池子里换")
 
 
 class EngineListTests(unittest.TestCase):
