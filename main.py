@@ -64422,6 +64422,33 @@ def _agent_chat_timeout():
 _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_TOTAL_TIMEOUT", "120"))
 
 
+# 本次运行用户自己写的文字（初始指令 + 运行中插话）：网关按它审内容，所以只放用户原话。
+_AGENT_USER_TEXT = contextvars.ContextVar("agent_user_text", default="")
+
+
+def _agent_user_text_value(instruction, steer_texts=None):
+    """用户原话：本次指令 + 运行中插话（多条按换行拼接），不含系统提示 / 画布地图 / 工具结果。"""
+    parts = [str(instruction or "").strip()]
+    parts.extend(str(text or "").strip() for text in (steer_texts or []))
+    return "\n".join(part for part in parts if part)
+
+
+def _agent_apply_user_text_metadata(chat, body):
+    """novai-cloud 的对话请求带上 metadata.novai_user_text；自带 Key 的平台一个字节都不加。"""
+    provider_id = str((chat.get("provider_cfg") or {}).get("id")
+                      or chat.get("provider") or "").strip().lower()
+    if provider_id != cloud_account.CLOUD_PROVIDER_ID:
+        return body
+    text = _AGENT_USER_TEXT.get()
+    if not text:
+        return body
+    metadata = body.get("metadata")
+    metadata = dict(metadata) if isinstance(metadata, dict) else {}
+    metadata["novai_user_text"] = text
+    body["metadata"] = metadata
+    return body
+
+
 async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
     """一次非流式 HTTP 请求（单独抽出来，外层用总时长兜底）。"""
     async with httpx.AsyncClient(
@@ -64435,6 +64462,7 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
             body["tool_choice"] = "auto"
         if is_apimart_provider(chat.get("provider_cfg")):
             body["stream"] = False
+        _agent_apply_user_text_metadata(chat, body)
         response = await post_chat_with_think(client, f"{chat['base']}/chat/completions",
                                               chat["headers"], body, think_fields)
         response.raise_for_status()
@@ -65213,6 +65241,7 @@ async def _agent_run_stream_chat(chat, messages, tools=None):
         body["tool_choice"] = "auto"
     if is_apimart_provider(chat.get("provider_cfg")):
         fit_apimart_chat_request_to_gateway(body)
+    _agent_apply_user_text_metadata(chat, body)
     stream_started = time.monotonic()
     # K3：思考型模型首包放宽（默认 60s），普通模型仍是 8s；都在环境变量里可调
     first_timeout = _agent_stream_first_timeout(chat)
@@ -65360,6 +65389,7 @@ async def _agent_run_stream_text(chat, messages):
     body.update(think_fields)
     if is_apimart_provider(chat.get("provider_cfg")):
         fit_apimart_chat_request_to_gateway(body)
+    _agent_apply_user_text_metadata(chat, body)
     stream_started = time.monotonic()
     # K3：JSON 模式同样按模型放宽首包 / 总时限
     first_timeout = _agent_stream_first_timeout(chat)
@@ -68849,6 +68879,7 @@ async def _agent_run_producer(req, queue, bus=None):
     focus = req["focus"]
     chat = req["chat"]
     run_chat_token = _AGENT_RUN_CHAT.set(chat)      # 反图优先用本次 run 的对话模型读图
+    _AGENT_USER_TEXT.set(_agent_user_text_value(instruction))
     if canvas_run:
         # 默认闸门只在协作档生效（托管 / 自动推进保持「不先反问」）；显式闸门不看这个开关
         _AGENT_RUN_SKILL_GATE_ON.set(_agent_skill_gate_autonomy_on(_agent_run_autonomy(req)))
@@ -68909,6 +68940,7 @@ async def _agent_run_producer(req, queue, bus=None):
     failure_kind = ""            # 确定性失败的机器可读类别（prompt_too_long），收尾富化时用它保住人话
     steps_executed, rounds = 0, 0
     steer_count = 0          # 本 run 已投放的插话条数（事件 id 用它编号，跨轮不重复）
+    steer_texts_seen = []    # 本 run 投放过的插话原文：后续每轮请求都要带上，不能只剩最初指令
     no_progress_rounds = 0
     history, results = [], []
     # A2：上一步 view_image 登记、下一轮才给模型看的图（只进那一轮消息，不进转录）
@@ -69274,6 +69306,8 @@ async def _agent_run_producer(req, queue, bus=None):
                     steer_count += 1
                     emit("user_steer", {"id": "%s:steer:%d" % (run_id, steer_count),
                                         "status": "placed", "text": steer_text})
+                steer_texts_seen.extend(steer_texts)
+                _AGENT_USER_TEXT.set(_agent_user_text_value(instruction, steer_texts_seen))
                 context_max = _agent_run_context_max(chat)
                 # D1：每轮开始先把「这一轮消息里附了图片」恢复成运行开始时的值；挂图那一轮再临时置 True
                 ctx.vision_mode_direct = bool(initial_vision_direct) and _agent_vision_direct_ok(chat)
