@@ -185,7 +185,7 @@ class ActivateSkillToolTests(unittest.TestCase):
             self.assertEqual(main._agent_skill_read_budget_chars(), 20000)
         finally:
             main._AGENT_RUN_CHAT.reset(token)
-        self.assertEqual(main._agent_skill_read_budget_chars(), 6400)   # 窗口未知 → 32K 保守预算
+        self.assertEqual(main._agent_skill_read_budget_chars(), 25600)  # 窗口未知 → 128K 默认预算 × 20%
 
     def test_repeat_call_allows_reading_again(self):
         path = write_custom_skill("idem-skill", "短正文甲乙丙")

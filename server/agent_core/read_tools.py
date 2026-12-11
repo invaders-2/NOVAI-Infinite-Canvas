@@ -22,6 +22,11 @@ from typing import Any, Callable, Dict, List, Optional
 _MENTION_RE = re.compile(r"@\{([A-Za-z0-9_\-]+)\}")
 READ_NODE_MAX = 12
 READ_TEXT_MAX = 20000
+# 一次读多个节点时的整份 JSON 上限：留出约 800 字给 id / 标题 / 状态等包装，
+# 保证进提示词前不超 context_engine.RESULT_RENDER_MAX_CHARS(6000)
+READ_NODE_TOTAL_MAX = 6000
+# recall_step 单页正文上限：留 500 字给 index / args / note 等 JSON 包装
+RECALL_PAGE_MAX = 5500
 SEARCH_LIMIT_MAX = 30
 TABLE_ROWS_MAX = 60
 STATUS_CODES = ("empty", "done", "failed", "pending", "uploaded")
@@ -186,8 +191,31 @@ class CanvasAccess:
                                                  status or "-", upstream, head)
 
     def detail(self, canvas: Dict[str, Any], node: Dict[str, Any], fields: Optional[List[str]] = None,
-               text_max: int = READ_TEXT_MAX) -> Dict[str, Any]:
-        """节点完整信息（read_node 的返回 / 地图里重点节点的摘要）。fields 给了就只返回这些键（id / kind / title 总在）。"""
+               text_max: int = READ_TEXT_MAX, truncate_hint: bool = False,
+               combined_text_max: int = 0) -> Dict[str, Any]:
+        """节点完整信息（read_node 的返回 / 地图里重点节点的摘要）。fields 给了就只返回这些键（id / kind / title 总在）。
+        truncate_hint=True：被截断的 text / prompt 尾巴写成「用 read_node 单读 + fields 看全文」（多节点合读时用）。
+        combined_text_max > 0：text + prompt 合计只用这么多字（多节点合读按节点分预算），单字段不会独占整份额度。"""
+        field_set = {str(f) for f in fields} if fields else None
+
+        def _clip(body: str, key: str, limit: Optional[int] = None) -> str:
+            limit = text_max if limit is None else max(0, int(limit))
+            if len(body) <= limit:
+                return body
+            if truncate_hint:
+                return body[:limit] + "…（已截断，用 read_node 单读 + fields:[\"%s\"] 看全文）" % key
+            return body[:limit] + ("…（已截断，共 %d 字）" % len(body) if key == "text" else "…")
+
+        def _field_budget(text_len: int, prompt_len: int, total: int) -> tuple:
+            """两个字段平分总预算；一边很短时把省下的额度让给另一边（不按比例饿死短字段）。"""
+            total = max(0, int(total))
+            half = total // 2
+            if text_len <= half:
+                return text_len, max(0, total - text_len)
+            if prompt_len <= half:
+                return max(0, total - prompt_len), prompt_len
+            return half, total - half
+
         by_id = self.by_id(canvas)
         nid = str(node.get("id"))
         kind = self.kind(node)
@@ -197,12 +225,23 @@ class CanvasAccess:
             out["status"] = status
             if status == "failed":
                 out["error"] = str(self.gen(node).get("err") or "")[:300]
-        if kind == "text":
-            body = self.text(node)
-            out["text"] = body if len(body) <= text_max else body[:text_max] + "…（已截断，共 %d 字）" % len(body)
+        text_raw = self.text(node) if kind == "text" else ""
         prompt = self.prompt(node, by_id)
+        text_limit, prompt_limit = text_max, text_max
+        if combined_text_max > 0:
+            want_text = bool(text_raw) and (field_set is None or "text" in field_set)
+            want_prompt = bool(prompt) and (field_set is None or "prompt" in field_set)
+            combined = max(0, int(combined_text_max))
+            if want_text and want_prompt:
+                text_limit, prompt_limit = _field_budget(len(text_raw), len(prompt), combined)
+            elif want_text:
+                text_limit = combined
+            elif want_prompt:
+                prompt_limit = combined
+        if kind == "text":
+            out["text"] = _clip(text_raw, "text", text_limit)
         if prompt:
-            out["prompt"] = prompt if len(prompt) <= text_max else prompt[:text_max] + "…"
+            out["prompt"] = _clip(prompt, "prompt", prompt_limit)
         url = self.url(node)
         if url and kind in MEDIA_KINDS:
             out["%s_urls" % kind] = [url]
@@ -268,19 +307,57 @@ def resolve_node(canvas: Dict[str, Any], ref: Any, access: CanvasAccess) -> Opti
 
 
 def read_node(canvas: Dict[str, Any], node_ids: List[Any], fields: Optional[List[str]] = None,
-              access: Optional[CanvasAccess] = None) -> Dict[str, Any]:
+              access: Optional[CanvasAccess] = None, max_chars: int = READ_NODE_TOTAL_MAX) -> Dict[str, Any]:
+    """读节点。单个节点保持 READ_TEXT_MAX（20000）全文；一次读多个节点时按整份 JSON 预算
+    （默认 READ_NODE_TOTAL_MAX）平分每个节点的 text / prompt，截断处写明「单读 + fields」怎么取全文。"""
     access = access or CanvasAccess()
-    found, missing = [], []
+    resolved, missing = [], []
     for ref in list(node_ids or [])[:READ_NODE_MAX]:
         node = resolve_node(canvas, ref, access)
         if node is None:
             missing.append(str(ref))
         else:
-            found.append(access.detail(canvas, node, fields))
-    out: Dict[str, Any] = {"nodes": found}
+            resolved.append(node)
+    multi = len(resolved) > 1
+    hints = []
+    if multi:
+        hints.append("一次读多个节点时每个节点只保留部分正文；要看某个节点的全文，"
+                     "用 read_node 单读它 + fields:[\"prompt\"]（或 text）")
     if missing:
-        out["missing"] = missing
-        out["hint"] = "这些引用在画布上找不到（可能已删除或写错了）；用 search_canvas 按标题 / 内容找"
+        hints.append("这些引用在画布上找不到（可能已删除或写错了）；用 search_canvas 按标题 / 内容找")
+    hint_text = "；".join(hints)
+
+    def build(limits: List[int]) -> Dict[str, Any]:
+        found = [access.detail(canvas, node, fields, text_max=limit, truncate_hint=multi,
+                               combined_text_max=limit if multi else 0)
+                 for node, limit in zip(resolved, limits)]
+        out: Dict[str, Any] = {"nodes": found}
+        if missing:
+            out["missing"] = missing
+        if hint_text:
+            out["hint"] = hint_text
+        return out
+
+    if not multi:
+        return build([READ_TEXT_MAX])
+    try:
+        total = max(1200, int(max_chars or READ_NODE_TOTAL_MAX))
+    except (TypeError, ValueError):
+        total = READ_NODE_TOTAL_MAX
+    target = total + 200
+    limits = [max(300, (total - 800) // len(resolved))] * len(resolved)
+    out = build(limits)
+    # upstream / downstream / members 等字段也会占长度：序列化后仍超就按比例缩小 text/prompt 再重建
+    for _ in range(12):
+        size = len(json.dumps(out, ensure_ascii=False))
+        if size <= target or all(value <= 60 for value in limits):
+            break
+        ratio = float(target) / float(size)
+        shrunk = [max(60, int(value * ratio)) for value in limits]
+        if all(new >= old for new, old in zip(shrunk, limits)):
+            break
+        limits = shrunk
+        out = build(limits)
     return out
 
 
@@ -469,16 +546,57 @@ def view_image(canvas: Dict[str, Any], node_id: Any = "", url: str = "", questio
             "message": "已安排在下一轮查看「%s」" % (label or "这张图")}
 
 
-def recall_step(transcript: Any, index: Any) -> Dict[str, Any]:
+def _recall_seen(transcript: Any) -> Optional[set]:
+    """同一个（index, offset）只允许取一次：记在转录对象上，作用域天然是「这一次 run」，不跨 run。"""
+    seen = getattr(transcript, "_recall_offsets", None)
+    if isinstance(seen, set):
+        return seen
+    try:
+        setattr(transcript, "_recall_offsets", set())
+        return getattr(transcript, "_recall_offsets")
+    except Exception:
+        return None
+
+
+def recall_step(transcript: Any, index: Any, offset: int = 0, limit: int = RECALL_PAGE_MAX) -> Dict[str, Any]:
+    """按步骤编号取回结果原文，支持分页。
+
+    offset=0 / limit=RECALL_PAGE_MAX 时每页正文不超过 limit；返回里的 next_offset 是下一页的 offset。
+    同一个 (index, offset) 重复取、或目标本身就是 recall_step 的结果时招 repeat_read：拿 recall 自己的编号再 recall 是死循环。"""
     entry = transcript.step(index) if transcript is not None else None
     if entry is None:
         raise ReadToolError("本次运行里没有编号为 %s 的步骤" % index, code="invalid_args")
-    out = {"index": entry.get("index"), "tool": entry.get("tool"), "ok": bool(entry.get("ok")),
-           "args": entry.get("args") or {}}
-    if entry.get("ok"):
-        out["result"] = entry.get("text") or ""
-    else:
-        out["error"] = entry.get("error") or ""
+    step_index = entry.get("index")
+    if str(entry.get("tool") or "") == "recall_step":
+        raise ReadToolError("第 #%s 步本身就是一次 recall_step 的结果，不能再拿它取回；直接用原始步骤的编号推进，不要重复取回" % step_index,
+                          code="repeat_read")
+    try:
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        raise ReadToolError("offset 必须是非负整数")
+    try:
+        limit = max(1, min(int(limit or RECALL_PAGE_MAX), RECALL_PAGE_MAX))
+    except (TypeError, ValueError):
+        limit = RECALL_PAGE_MAX
+    seen = _recall_seen(transcript)
+    key = (int(step_index), offset)
+    if seen is not None and key in seen:
+        raise ReadToolError("第 #%s 步的 offset=%d 已经取回过了，直接推进，不要重复取回" % (step_index, offset),
+                          code="repeat_read")
+    if seen is not None:
+        seen.add(key)
+    body = str((entry.get("text") if entry.get("ok") else entry.get("error")) or "")
+    total = len(body)
+    page = body[offset:offset + limit]
+    next_offset = offset + limit if offset + limit < total else None
+    out: Dict[str, Any] = {"index": step_index, "tool": entry.get("tool"), "ok": bool(entry.get("ok")),
+                           "args": entry.get("args") or {}, "offset": offset,
+                           "total_chars": total, "next_offset": next_offset}
+    out["result" if entry.get("ok") else "error"] = page
+    if next_offset is not None:
+        out["note"] = "用 recall_step index=%s offset=%s 取下一页" % (step_index, next_offset)
+    elif offset >= total and total > 0:
+        out["note"] = "offset 已超出原文范围（共 %d 字），不要再取" % total
     return out
 
 
@@ -532,8 +650,12 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
             "question": {"type": "string"}}},
     },
     "recall_step": {
-        "description": "取回本次运行里某个步骤的结果原文。执行记录里标着「已折叠」的结果，需要原文时用它按 index 取。",
-        "schema": {"type": "object", "properties": {"index": {"type": "integer", "description": "步骤编号（执行记录里的 #N）"}},
+        "description": "取回本次运行里某个步骤的结果原文（分页）。执行记录里标着「已折叠」或截断的结果，需要原文时用它按 index 取；"
+                       "长结果用 offset / next_offset 一页页读，不要反复取同一页。",
+        "schema": {"type": "object", "properties": {
+            "index": {"type": "integer", "description": "步骤编号（执行记录里的 #N）"},
+            "offset": {"type": "integer", "default": 0,
+                       "description": "从第几个字开始读（0 起），默认 0；返回里的 next_offset 就是下一页的 offset"}},
                    "required": ["index"]},
     },
 }
@@ -610,7 +732,11 @@ def tool_entries(load_canvas: Callable[[str], Dict[str, Any]],
             index = int((args or {}).get("index"))
         except (TypeError, ValueError):
             raise ReadToolError("index 必须是步骤编号（整数）")
-        return {"index": index}
+        try:
+            offset = max(0, int((args or {}).get("offset") or 0))
+        except (TypeError, ValueError):
+            raise ReadToolError("offset 必须是非负整数")
+        return {"index": index, "offset": offset}
 
     def r_diff(args):
         baseline = load_baseline(args["canvas_id"]) if load_baseline else None
@@ -626,7 +752,7 @@ def tool_entries(load_canvas: Callable[[str], Dict[str, Any]],
         "canvas_diff": (lambda a: {"canvas_id": need_canvas(a)}, r_diff, lambda a, c: "查看画布自上次对话以来的改动"),
         "view_image": (v_view, lambda a: view_image(load_canvas(a["canvas_id"]), a["node_id"], a["url"], a["question"], access),
                        lambda a, c: "查看图片"),
-        "recall_step": (v_recall, lambda a: recall_step(get_transcript() if get_transcript else None, a["index"]),
+        "recall_step": (v_recall, lambda a: recall_step(get_transcript() if get_transcript else None, a["index"], a.get("offset") or 0),
                         lambda a, c: "取回第 %s 步的结果原文" % a.get("index")),
     }
     entries: Dict[str, Dict[str, Any]] = {}

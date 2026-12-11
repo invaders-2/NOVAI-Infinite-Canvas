@@ -51,5 +51,61 @@ class FetchCloudModelListsTests(unittest.TestCase):
             self.assertIsNone(main._fetch_cloud_model_lists("token-1"))
 
 
+class CloudContextWindowTests(unittest.TestCase):
+    """网关模型清单里的窗口字段是「有就用、没有按 128K」的可选信息。"""
+
+    def test_parses_both_payload_shapes_and_ignores_bad_values(self):
+        payload = {
+            "context_windows": {"gpt-6.2-sol": 200000, "bad-zero": 0, "bad-text": "abc", "bad-bool": True},
+            "models": [
+                {"id": "gemini-4-argon", "context_window": "150000"},
+                {"id": "claude-fable-5.2", "context_max": 300000},
+                {"id": "ignored", "context_window": -1},
+            ],
+        }
+        self.assertEqual(main._cloud_context_windows(payload), {
+            "gpt-6.2-sol": 200000, "gemini-4-argon": 150000, "claude-fable-5.2": 300000})
+
+    def test_fetch_keeps_four_lists_and_adds_windows(self):
+        payload = {"image_models": ["gpt-image-2"], "chat_models": ["gpt-6.2-sol"],
+                   "video_models": [], "audio_models": [],
+                   "context_windows": {"gpt-6.2-sol": 200000}}
+        with patch.object(main.cloud_client, "gateway_json_sync", return_value=payload):
+            data = main._fetch_cloud_model_lists("token-1")
+        self.assertEqual(data["chat_models"], ["gpt-6.2-sol"])
+        self.assertEqual(data["context_windows"], {"gpt-6.2-sol": 200000})
+        view = main._cloud_model_lists_view(data)
+        self.assertEqual(view["chat_models"], ["gpt-6.2-sol"], "四个列表键不能被 context_windows 挤掉")
+        self.assertEqual(view["context_windows"], {"gpt-6.2-sol": 200000})
+
+    def test_old_payload_without_windows_keeps_lists_only(self):
+        payload = {"chat_models": ["MiniMax-M4"], "image_models": [], "video_models": [], "audio_models": []}
+        with patch.object(main.cloud_client, "gateway_json_sync", return_value=payload):
+            data = main._fetch_cloud_model_lists("token-1")
+        self.assertNotIn("context_windows", data)
+        lists = main._cloud_model_lists_view(data)
+        self.assertEqual(lists["chat_models"], ["MiniMax-M4"])
+        self.assertNotIn("context_windows", lists)
+
+    def test_provider_carries_windows_and_run_context_max_uses_them(self):
+        lists = {"chat_models": ["gpt-6.2-sol"], "image_models": [], "video_models": [], "audio_models": [],
+                 "context_windows": {"gpt-6.2-sol": 200000}}
+        with patch.object(main, "novai_cloud_model_lists", return_value=lists):
+            provider = main.novai_cloud_provider()
+        self.assertEqual(provider["context_windows"], {"gpt-6.2-sol": 200000})
+        chat = {"provider": "novai-cloud", "model": "gpt-6.2-sol", "provider_cfg": provider}
+        self.assertEqual(main._agent_run_context_max(chat), 200000)
+
+    def test_missing_windows_fall_back_to_128k_default_budget(self):
+        from server.agent_core import context_engine as ce
+        lists = {"chat_models": ["gpt-6.2-sol"], "image_models": [], "video_models": [], "audio_models": []}
+        with patch.object(main, "novai_cloud_model_lists", return_value=lists):
+            provider = main.novai_cloud_provider()
+        self.assertEqual(provider["context_windows"], {})
+        chat = {"provider": "novai-cloud", "model": "gpt-6.2-sol", "provider_cfg": provider}
+        self.assertEqual(main._agent_run_context_max(chat), 0, "查不到就返回 0，不瞎猜一个值")
+        self.assertEqual(ce.Budget(main._agent_run_context_max(chat)).total, 128000)
+
+
 if __name__ == "__main__":
     unittest.main()

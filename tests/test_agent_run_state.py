@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -138,6 +139,45 @@ class RunStateModuleTests(unittest.TestCase):
         self.assertEqual([s for s in run_state.resumable_states(main.DATA_DIR)
                           if s["run_id"] == run_id], [])
         os.remove(main._agent_run_state_path(run_id))
+
+    def test_reconcile_stale_running_only_touches_running(self):
+        root = tempfile.mkdtemp(prefix="novai-stale-runstate-")
+        try:
+            running_id = "run_stale_" + uuid.uuid4().hex[:8]
+            empty_message_id = "run_stale_" + uuid.uuid4().hex[:8]
+            waiting_id = "run_stale_" + uuid.uuid4().hex[:8]
+            budget_id = "run_stale_" + uuid.uuid4().hex[:8]
+            user_id = "run_stale_" + uuid.uuid4().hex[:8]
+            run_state.write_state(root, run_state.new_state(running_id, "c1", round=3, steps=5,
+                                                            message="正在跑"))
+            run_state.write_state(root, run_state.new_state(empty_message_id, "c1"))
+            run_state.write_state(root, run_state.touch(
+                run_state.new_state(waiting_id, "c1"), run_state.STATUS_WAITING_GENERATION,
+                waiting_on=["n1"]))
+            run_state.write_state(root, run_state.touch(
+                run_state.new_state(budget_id, "c1"), run_state.STATUS_WAITING_BUDGET))
+            run_state.write_state(root, run_state.touch(
+                run_state.new_state(user_id, "c1"), run_state.STATUS_WAITING_USER))
+
+            self.assertEqual(run_state.reconcile_stale_running(root), 2)
+
+            stale = run_state.read_state(root, running_id)
+            self.assertEqual(stale["status"], run_state.STATUS_FINISHED)
+            self.assertEqual(stale["status_reason"], "stale_restart")
+            self.assertEqual(stale["message"], "正在跑", "已有 message 不能被覆盖")
+            self.assertEqual(stale["round"], 3)
+            self.assertEqual(stale["steps"], 5)
+            defaulted = run_state.read_state(root, empty_message_id)
+            self.assertEqual(defaulted["message"], "上次运行未正常收尾，已按结束处理")
+            # 合法挂起态一个都不能动，否则恢复流程会丢
+            self.assertEqual(run_state.read_state(root, waiting_id)["status"],
+                             run_state.STATUS_WAITING_GENERATION)
+            self.assertEqual(run_state.read_state(root, budget_id)["status"],
+                             run_state.STATUS_WAITING_BUDGET)
+            self.assertEqual(run_state.read_state(root, user_id)["status"],
+                             run_state.STATUS_WAITING_USER)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def review_ok():
@@ -269,8 +309,58 @@ class ProducerSuspendTests(unittest.TestCase):
         self.assertEqual(state["status"], run_state.STATUS_WAITING_USER)
 
 
+class TerminalStateWriteTests(unittest.TestCase):
+    """E：收尾终态必须落盘（取消路径也要），且不受 RUNSTATE 开关影响。"""
+
+    def setUp(self):
+        if not temp_data_dir():
+            self.skipTest("DATA_DIR 不是临时目录")
+
+    def test_cancelled_run_writes_finished_state_with_real_steps(self):
+        canvas_id = new_canvas("runstate-cancel")
+        req, bus, pending = make_req(canvas_id, [])
+        calls = {"n": 0}
+
+        async def decider(chat, msgs, cid, tools_json_text="", tools=None, rebuild_json=None):
+            return {"steps": [{"tool": "create_node",
+                               "args": {"canvas_id": canvas_id, "type": "prompt",
+                                        "prompt": "第 %d 个" % (calls["n"] + 1)}}]}
+
+        async def execute(tool, args):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise asyncio.CancelledError()
+            return {"ok": True, "tool": tool, "message": "已建节点", "result": {"node_id": "n1"}}
+
+        env = {key: value for key, value in os.environ.items() if not key.startswith("NOVAI_AGENT_V2")}
+        env.update({"NOVAI_AGENT_V2_CONTEXT": "1", "NOVAI_AGENT_V2_RUNSTATE": "0",
+                    "NOVAI_AGENT_V2_TRANSCRIPT": "1"})
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, env, clear=True))
+            stack.enter_context(patch.object(main, "_agent_run_decide_v2", new=decider))
+            stack.enter_context(patch.object(main, "agent_execute_step", new=execute))
+            stack.enter_context(patch.object(main, "_agent_run_persist_session",
+                                             new=lambda *a, **k: None))
+            stack.enter_context(patch.object(main._CanvasRunContext, "confirmation_needed",
+                                             new=lambda self, steps, confirmed=False:
+                                             {"needed": False, "tools": []}))
+            stack.enter_context(patch.object(main, "_agent_beat_review",
+                                             new=AsyncMock(return_value=None)))
+            stack.enter_context(patch.object(main, "_agent_v2_memory_schedule",
+                                             new=lambda *a, **k: None))
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(main._agent_run_producer(req, None, bus=bus))
+        state = main._agent_run_state_read(req["run_id"])
+        self.assertEqual(state.get("status"), run_state.STATUS_FINISHED)
+        self.assertEqual(state.get("status_reason"), "aborted")
+        self.assertEqual(int(state.get("steps") or 0), 1, "取消前成功的那一步必须如实写回")
+        self.assertEqual(int(state.get("round") or 0), 2, "取消发生在第 2 轮")
+        self.assertTrue(str(state.get("message") or "").strip(), "终态要有给用户看的话")
+
+
 class SwitchOffTests(unittest.TestCase):
-    def test_flag_off_keeps_polling_wait_and_no_state_file(self):
+    def test_flag_off_keeps_polling_wait_and_writes_finished_state(self):
         if not temp_data_dir():
             self.skipTest("DATA_DIR 不是临时目录")
         canvas_id = new_canvas("runstate-off")
@@ -300,8 +390,14 @@ class SwitchOffTests(unittest.TestCase):
                 asyncio.run(main._agent_run_producer(req, None, bus=bus))
         self.assertEqual(calls, [["n1"]], "开关关闭时仍在循环里轮询 wait_canvas_results")
         self.assertTrue([item for item in events_of(bus) if item["event"] == "done"])
-        self.assertFalse(os.path.exists(main._agent_run_state_path(req["run_id"])),
-                         "开关关闭时不该写运行状态文件")
+        # 终态写回不受 RUNSTATE 开关影响：开关关着时运行开始不写状态，收尾也必须补一份 finished，
+        # 否则取消 / 断线后的状态文件会一直停在 running（存量 121 个残留就是这么来的）。
+        state = main._agent_run_state_read(req["run_id"])
+        self.assertIn(state.get("status"),
+                      (run_state.STATUS_FINISHED, run_state.STATUS_WAITING_USER),
+                      "开关关闭时也要写终态，不能停在 running")
+        self.assertNotEqual(state.get("status"), run_state.STATUS_RUNNING)
+        self.assertEqual(state.get("status_reason"), "ok")
 
 
 if __name__ == "__main__":

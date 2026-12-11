@@ -188,12 +188,16 @@ class ContextWindowResolutionTests(unittest.TestCase):
         for model in ("claude-sonnet-5", "claude-3-7", "Claude-Opus-4"):
             with self.subTest(model=model):
                 self.assertEqual(self._resolve({"model": model, "provider_cfg": {}}), 200000)
-        # 厂商公开文档的窗口：GPT-5 系列 400K、GPT-4.1 约 1M、Gemini 2.5 / 3 约 1M
+        # 厂商公开文档的窗口：GPT-5 系列 400K、GPT-4.1 约 1M、Gemini 2.5 / 3 约 1M、
+        # DeepSeek 128K、Qwen3 256K、MiniMax M4 / GLM-5.3 1M（各条出处见 AGENT_CONTEXT_WINDOW_DEFAULTS 注释）
         for model, window in (("gpt-5.5", 400000), ("GPT-5-mini", 400000), ("gpt-4.1-mini", 1047576),
-                              ("gemini-2.5-pro", 1048576), ("gemini-3.1-pro-preview", 1048576)):
+                              ("gemini-2.5-pro", 1048576), ("gemini-3.1-pro-preview", 1048576),
+                              ("deepseek-v3", 128000), ("deepseek-v4-pro", 128000),
+                              ("qwen3.8-max", 262144), ("minimax-m4", 1048576), ("glm-5.3", 1048576)):
             with self.subTest(model=model):
                 self.assertEqual(self._resolve({"model": model, "provider_cfg": {}}), window)
-        for model in ("gemini-2.0-flash", "gpt-4o", "deepseek-v3", "anthropic/claude-3", "", None):
+        for model in ("gemini-2.0-flash", "gpt-4o", "gpt-6.2-sol", "gemini-4-argon", "qwen4-max",
+                      "anthropic/claude-3", "", None):
             with self.subTest(model=model):
                 self.assertEqual(self._resolve({"model": model, "provider_cfg": {}}), 0)
 

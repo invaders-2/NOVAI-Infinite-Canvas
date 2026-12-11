@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from server.agent_core.transcript import Transcript
 
-# 拿不到模型上下文窗口时预算按这个保守值算（只用于预算，不拿去给用户显示百分比）
-DEFAULT_CONTEXT_MAX = 32000
+# 不知道模型上下文窗口时，预算按 128K 估（全仓库统一口径；只用于预算，不拿去给用户显示百分比）
+DEFAULT_CONTEXT_MAX = 128000
 # 各层占窗口的上限；用不完的额度不浪费——转录层可以借用前面各层没用掉的部分
 LAYER_CAPS = {"memory": 0.08, "canvas": 0.15, "history": 0.25, "transcript": 0.40}
 OUTPUT_RESERVE = 0.12
@@ -35,16 +36,29 @@ HISTORY_ITEM_MAX_CHARS = 4000
 STUB_PREVIEW_CHARS = 80
 # 对话历史条数的可选硬上限（旧版写死的 30 条）：环境变量没设 / 非法 / ≤0 = 不限条数。
 ENV_MAX_HISTORY_MESSAGES = "MAX_HISTORY_MESSAGES"
-# 模型窗口（A2）：官方模型用公开可核实的值，查不到的自定义供应商按 128k 保守估。
+# 模型窗口（A2）：官方模型用公开可核实的值，查不到的自定义供应商按 128K 估。
 # 只收能写出来源的值；新增一条要在这里写明出处，别按「大概是」猜。
+# 网关在卖但暂无公开可核实窗口的家族（gpt-6.* / gemini-4-* / qwen4-*）不在这里写，走 128K 默认。
 KNOWN_MODEL_WINDOWS = (
     ("claude", 200000),        # Anthropic 公开的 Claude 3 / 4 / 5 全系上下文窗口
     ("gpt-5", 400000),         # OpenAI 公开的 GPT-5 系列上下文窗口
     ("gpt-4.1", 1047576),      # OpenAI 公开的 GPT-4.1 上下文窗口
     ("gemini-2.5", 1048576),   # Google 公开的 Gemini 2.5 上下文窗口
     ("gemini-3", 1048576),     # Google 公开的 Gemini 3 上下文窗口
+    # DeepSeek 官方 API 文档：deepseek-chat / deepseek-reasoner 都是 128K 上下文
+    # https://api-docs.deepseek.com/news/news250821/
+    ("deepseek", 128000),
+    # Qwen 官方模型卡：Qwen3 系列 256K（262,144）长上下文
+    # https://huggingface.co/Qwen/Qwen3-235B-A22B-Instruct-2507
+    ("qwen3", 262144),
+    # MiniMax 官方 M4 发布文：1M token 上下文
+    # https://www.minimax.io/blog/m4
+    ("minimax-m4", 1048576),
+    # 智谱官方 GLM-5.3 文档：1M 上下文窗口
+    # https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3
+    ("glm-5.3", 1048576),
 )
-CONTEXT_ESTIMATE_DEFAULT = 128000     # 没填窗口的自定义供应商：保守估 128k
+CONTEXT_ESTIMATE_DEFAULT = 128000     # 不知道窗口时按 128K 估（自定义供应商 / 网关没给窗口）
 AUTO_COMPACT_RATIO = 0.8              # 自动压缩阈值 = 窗口的 80%
 # 自动压缩阈值的默认花费上限：窗口再大也不等它涨到 80% 才压。每次压缩都要重发一遍
 # 上下文、多花一笔钱，默认按 64k 收口；用户可在设置里用 agent_compact_token_limit 改。
@@ -310,23 +324,51 @@ def _stub(entry: Dict[str, Any]) -> str:
     return "（已折叠，原文用 recall_step 取回，index=%s）%s…" % (entry.get("index"), preview)
 
 
-def _result_body(text: str, index: Any) -> str:
+def _recall_page_hint(text: str, fallback_index: Any) -> Tuple[Any, Optional[int]]:
+    """分页后的 recall_step 结果万一仍被截断：从 JSON 前缀里取原始步骤编号与下一页 offset。"""
+    index, next_offset = fallback_index, None
+    try:
+        match = re.search(r'"index"\s*:\s*(\d+)', text)
+        if match:
+            index = int(match.group(1))
+        match = re.search(r'"next_offset"\s*:\s*(\d+)', text)
+        if match and int(match.group(1)) > 0:
+            next_offset = int(match.group(1))
+    except Exception:
+        pass
+    return index, next_offset
+
+
+def _result_body(text: Any, index: Any, tool: str = "") -> str:
     """单条结果的渲染上限：超出部分不进提示词，只留一句「用 recall_step 按编号取回」。
-    一条 2 万字的结果整份塞进来就顶掉整个窗口，模型反而看不到后面几轮。"""
+    一条 2 万字的结果整份塞进来就顶掉整个窗口，模型反而看不到后面几轮。
+    recall_step 自己的结果不能指向自己的编号（会变成无限自取回），只指原始步骤 + 下一页 offset。"""
+    text = "" if text is None else str(text)
     if len(text) <= RESULT_RENDER_MAX_CHARS:
         return text
-    tail = "\n…（后面还有 %d 字没显示，完整内容用 recall_step index=%s 取回）" % (
-        len(text) - RESULT_RENDER_MAX_CHARS, index)
-    return text[:RESULT_RENDER_MAX_CHARS] + tail
+    body = text[:RESULT_RENDER_MAX_CHARS]
+    if str(tool or "") == "recall_step":
+        origin, next_offset = _recall_page_hint(text, index)
+        if next_offset:
+            tail = "\n…（后面还有 %d 字没显示，用 recall_step index=%s offset=%s 继续取）" % (
+                len(text) - RESULT_RENDER_MAX_CHARS, origin, next_offset)
+        else:
+            tail = "\n…（后面还有 %d 字没显示；这一页已到末尾，改用更小的 limit 或直接读单节点）" % (
+                len(text) - RESULT_RENDER_MAX_CHARS)
+    else:
+        tail = "\n…（后面还有 %d 字没显示，完整内容用 recall_step index=%s 取回）" % (
+            len(text) - RESULT_RENDER_MAX_CHARS, index)
+    return body + tail
 
 
 def _result_line(entry: Dict[str, Any]) -> str:
     head = "- #%s %s" % (entry.get("index"), entry.get("tool"))
+    tool = str(entry.get("tool") or "")
     if not entry.get("ok"):
         return _result_body("%s 失败（code=%s）：%s" % (head, entry.get("code") or "", entry.get("error") or ""),
-                            entry.get("index"))
+                            entry.get("index"), tool)
     body = _stub(entry) if entry.get("folded") else str(entry.get("text") or "")
-    return "%s 成功，返回：%s" % (head, _result_body(body, entry.get("index")))
+    return "%s 成功，返回：%s" % (head, _result_body(body, entry.get("index"), tool))
 
 
 def _decision_text(entry: Dict[str, Any]) -> str:
@@ -467,11 +509,25 @@ def transcript_tokens(transcript: Optional[Transcript]) -> int:
     return sum(estimate_tokens(m["content"]) + 2 for m in render_transcript(transcript))
 
 
+# recall_step 的结果永远不折：再折掉它，模型下一轮又只看到「已折叠」，只能再 recall 自己——死循环。
+FOLD_SKIP_TOOLS = ("recall_step",)
+# 当前可见的最后 1 条成功结果默认不折（模型刚拿到的就是它）；预算确实压不下来时由调用方显式放开。
+FOLD_PROTECT_LAST = 1
+
+
 def _fold_until(transcript: Transcript, entries: List[Dict[str, Any]],
-                target_tokens: int, current: int) -> Tuple[int, int]:
-    """把 entries 里能折的从旧到新折掉，直到 current ≤ target_tokens。返回 (折了几条, 剩余 token)。"""
+                target_tokens: int, current: int, protect_last: int = FOLD_PROTECT_LAST,
+                skip_tools: Tuple[str, ...] = FOLD_SKIP_TOOLS) -> Tuple[int, int]:
+    """把 entries 里能折的从旧到新折掉，直到 current ≤ target_tokens。返回 (折了几条, 剩余 token)。
+
+    protect_last：这份列表里最后 N 条不折（默认 1，保护最新的结果）；skip_tools：这些工具的结果永不折。"""
+    skip_tools = tuple(skip_tools or ())
+    foldable = [e for e in entries if str(e.get("tool") or "") not in skip_tools]
+    protect_last = max(0, int(protect_last or 0))
+    if protect_last:
+        foldable = foldable[:-protect_last] if len(foldable) > protect_last else []
     folded = 0
-    for entry in entries:
+    for entry in foldable:
         if current <= target_tokens:
             break
         if entry.get("folded") or len(str(entry.get("text") or "")) < FOLD_MIN_CHARS:
@@ -486,21 +542,32 @@ def _fold_until(transcript: Transcript, entries: List[Dict[str, Any]],
 
 
 def fold_old_results(transcript: Transcript, target_tokens: int,
-                     keep_recent: int = KEEP_RECENT_RESULTS) -> int:
+                     keep_recent: int = KEEP_RECENT_RESULTS, protect_last: int = FOLD_PROTECT_LAST,
+                     skip_tools: Tuple[str, ...] = FOLD_SKIP_TOOLS) -> int:
     """从最旧的开始把工具结果折叠成存根，直到转录降到 target_tokens 以内。返回折叠了几条。不调模型。
 
     keep_recent 只是默认保护（模型正要用最近几条结果），不是硬保护：旧结果折完仍超预算时，
-    把最近这几条从旧到新也折掉。否则「最近 4 条正好是 4 条 2 万字结果」时预算永远降不下来。"""
-    visible_results = [e for e in transcript.visible() if e.get("type") == "result" and e.get("ok")]
-    if keep_recent > 0:
-        recent = visible_results[-keep_recent:]
-        candidates = visible_results[:-keep_recent]
+    把最近这几条从旧到新也折掉。protect_last 是硬保护：最后 N 条在这一调用里不折（默认 1），
+    需要连最新一条也折时由调用方显式传 protect_last=0（assemble 的最后一档兜底）。
+    skip_tools 的结果（默认 recall_step）永远不参与折叠，包括最近几条的兜底。"""
+    skip_tools = tuple(skip_tools or ())
+    protect_last = max(0, int(protect_last or 0))
+    keep_recent = max(0, int(keep_recent or 0))
+    visible_results = [e for e in transcript.visible()
+                       if e.get("type") == "result" and e.get("ok")
+                       and str(e.get("tool") or "") not in skip_tools]
+    keep = max(keep_recent, protect_last)
+    if keep > 0:
+        candidates, recent = visible_results[:-keep], visible_results[-keep:]
     else:
-        recent, candidates = [], visible_results
+        candidates, recent = visible_results, []
     current = transcript_tokens(transcript)
-    folded, current = _fold_until(transcript, candidates, target_tokens, current)
-    if current > target_tokens:
-        again, current = _fold_until(transcript, recent, target_tokens, current)
+    folded, current = _fold_until(transcript, candidates, target_tokens, current,
+                                  protect_last=protect_last if not recent else 0,
+                                  skip_tools=skip_tools)
+    if current > target_tokens and recent:
+        again, current = _fold_until(transcript, recent, target_tokens, current,
+                                     protect_last=protect_last, skip_tools=skip_tools)
         folded += again
     return folded
 
@@ -711,10 +778,10 @@ def assemble(system_text: str, instruction: str, transcript: Optional[Transcript
     对话历史只带 thread_summary 覆盖不到的部分（summary_upto = 线程消息下标），
     没进上下文又没被摘要覆盖的条数如实放在 history_dropped。
     返回的 needs_summary > 0 时，调用方用 summary_request → 模型 → transcript.add_summary 后再 assemble 一次。
-    返回前保证 used ≤ Budget(context_max).usable：先把旧结果折叠（KEEP_RECENT_RESULTS 只是默认保护，
-    压不下来时最近几条也折），再按超出量缩对话历史，最后整轮丢最旧的转录消息（原文都在转录里，
-    用 recall_step 取回）。只有 system / 记忆 / 画布地图 / 指令这些固定层本身加起来已超额度时，
-    才会压不进 usable（此时没有可丢的对话内容了）。"""
+    返回前保证 used ≤ Budget(context_max).usable，收口顺序：先折旧工具结果（保护最新 1 条、跳过 recall_step）
+    → 按超出量缩对话历史 → 请求摘要（needs_summary）→ 仍超才折最新 1 条结果（recall_step 仍不折）
+    → 最后整轮丢最旧的转录消息（原文都在转录里，用 recall_step 取回）。
+    只有 system / 记忆 / 画布地图 / 指令这些固定层本身加起来已超额度时，才会压不进 usable（此时没有可丢的对话内容了）。"""
     budget = Budget(context_max)
     build = ContextBuild()
     build.max, build.max_known = budget.total, budget.known
@@ -792,7 +859,7 @@ def assemble(system_text: str, instruction: str, transcript: Optional[Transcript
     messages, layers = build_now(rendered, picked)
     used = sum(layers.values())
 
-    # 收口 1：预算仍超 —— 连默认保护的最近几条结果也折叠（KEEP_RECENT_RESULTS 不是硬保护）
+    # 收口 1：预算仍超 —— 先折旧工具结果。保护当前可见的最后 1 条成功结果，recall_step 的结果永不折。
     if used > budget.usable and transcript is not None and allow_fold:
         before_tokens = used
         folded_total = 0
@@ -800,7 +867,7 @@ def assemble(system_text: str, instruction: str, transcript: Optional[Transcript
             if used <= budget.usable:
                 break
             target = max(0, transcript_tokens(transcript) - (used - budget.usable))
-            folded = fold_old_results(transcript, target, keep_recent=0)
+            folded = fold_old_results(transcript, target, keep_recent=0, protect_last=FOLD_PROTECT_LAST)
             if not folded:
                 break
             folded_total += folded
@@ -810,8 +877,6 @@ def assemble(system_text: str, instruction: str, transcript: Optional[Transcript
         if folded_total:
             build.actions.append({"level": "fold", "folded": folded_total, "before_tokens": before_tokens,
                                   "after_tokens": used})
-        if used > budget.usable and not build.needs_summary and transcript is not None:
-            build.needs_summary = summary_cut(transcript)
 
     # 收口 2：还超就把对话历史额度往下调（挤掉的条数如实记进 history_dropped）
     cap_try = history_cap
@@ -826,7 +891,32 @@ def assemble(system_text: str, instruction: str, transcript: Optional[Transcript
         if cap_try <= 0:
             break
 
-    # 收口 3：还超就整轮丢最旧的转录消息（原文都在转录里，用 recall_step 取回；不产生悬空 tool_call）
+    # 收口 3：还超就请调用方把最早的一段摘要掉（下一轮用摘要后的转录重新组装）
+    if used > budget.usable and not build.needs_summary and transcript is not None:
+        build.needs_summary = summary_cut(transcript)
+
+    # 收口 4：摘要也补不上这一轮 —— 最后才牺牲最新 1 条结果原文（recall_step 仍不折）
+    if used > budget.usable and transcript is not None and allow_fold:
+        before_tokens = used
+        folded_total = 0
+        for _ in range(3):
+            if used <= budget.usable:
+                break
+            target = max(0, transcript_tokens(transcript) - (used - budget.usable))
+            folded = fold_old_results(transcript, target, keep_recent=0, protect_last=0)
+            if not folded:
+                break
+            folded_total += folded
+            rendered = render_transcript(transcript, native=native_tools)
+            messages, layers = build_now(rendered, picked)
+            used = sum(layers.values())
+        if folded_total:
+            build.actions.append({"level": "fold", "folded": folded_total, "before_tokens": before_tokens,
+                                  "after_tokens": used})
+        if used > budget.usable and not build.needs_summary:
+            build.needs_summary = summary_cut(transcript)
+
+    # 收口 5：还超就整轮丢最旧的转录消息（原文都在转录里，用 recall_step 取回；不产生悬空 tool_call）
     if used > budget.usable and transcript is not None and allow_fold and len(rendered) > 1:
         kept_rendered, dropped_turns = _trim_oldest_turns(rendered, used - budget.usable)
         if dropped_turns:

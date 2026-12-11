@@ -658,6 +658,14 @@ async def startup_event():
                 print(f"[Agent] 已迁移 {len(migrated)} 个旧运行状态到 agent_run_states/", flush=True)
         except Exception as exc:
             print(f"[Agent] 运行状态迁移失败（不影响启动）: {exc}")
+        # 进程刚起来时不可能有本进程正在跑的 run：状态目录里残留的 running 一定是上次没收尾，
+        # 统一按结束处理（waiting_generation / waiting_user / waiting_budget 不动，留给恢复流程）
+        try:
+            stale = await asyncio.to_thread(_agent_run_state.reconcile_stale_running, DATA_DIR)
+            if stale:
+                print(f"[Agent] 已把 {stale} 个上次未正常收尾的运行标为 finished", flush=True)
+        except Exception as exc:
+            print(f"[Agent] 残留运行状态收尾失败（不影响启动）: {exc}")
     # 阶段四·3：重启后扫描未结束的「等生成」运行并从转录恢复（开关关闭时直接返回）
     try:
         resumed = await _agent_run_resume_all()
@@ -3315,10 +3323,62 @@ def _apimart_model_lists() -> Dict[str, Any]:
 _CLOUD_MODELS_CACHE: Dict[str, Any] = {"token": "", "at": 0.0, "data": None, "refreshing": False}
 # 模型上下架按天变，不按分钟变：缓存 5 分钟，网关那边也做了 30 秒进程内缓存
 _CLOUD_MODELS_TTL_SECONDS = 300
+# 网关模型清单里只认这四个列表键（/api/config、/api/models 等调用方按它取）；
+# context_windows 是「有就用」的可选附加信息，不能混进这四个键。
+_CLOUD_MODEL_LIST_KEYS = ("image_models", "chat_models", "video_models", "audio_models")
+
+
+def _cloud_window_value(value: Any) -> int:
+    """网关给的窗口值只认正整数（数字或数字字符串）；bool / 脏值 / ≤0 一律当没有。"""
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def _cloud_context_windows(payload: Any) -> Dict[str, int]:
+    """从网关模型清单里收集「模型名 -> 上下文窗口」。
+
+    容错两种形状（网关目前都没有，先兼容着）：
+      1) 顶层 context_windows: {model: window}
+      2) models[] 每项带 context_window / context_max（id / name / model 作模型名）
+    只认正整数；网关没给就返回空 dict，由 _agent_run_context_max 继续走默认 128K。"""
+    out: Dict[str, int] = {}
+    if not isinstance(payload, dict):
+        return out
+    raw = payload.get("context_windows")
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            model = str(name or "").strip()
+            window = _cloud_window_value(value)
+            if model and window:
+                out[model] = window
+    for item in payload.get("models") or []:
+        if not isinstance(item, dict):
+            continue
+        model = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+        window = _cloud_window_value(item.get("context_window")) or _cloud_window_value(item.get("context_max"))
+        if model and window:
+            out[model] = window
+    return out
+
+
+def _cloud_model_lists_view(data: Any) -> Dict[str, Any]:
+    """缓存数据 → 对外清单：四个列表键保持不变，context_windows 有就一并返回（旧调用方只读四个键）。"""
+    source = data if isinstance(data, dict) else {}
+    out = {key: list(source.get(key) or []) for key in _CLOUD_MODEL_LIST_KEYS}
+    windows = source.get("context_windows")
+    if isinstance(windows, dict) and windows:
+        out["context_windows"] = dict(windows)
+    return out
 
 
 def _fetch_cloud_model_lists(token: str, timeout: float = 8.0) -> Optional[Dict[str, Any]]:
-    """向网关要「已上架」模型清单（管理员上架 on / canary 后才会有）。失败返回 None。"""
+    """向网关要「已上架」模型清单（管理员上架 on / canary 后才会有）。失败返回 None。
+    网关返回了模型窗口（context_windows 或 models[].context_window）就一起带回，没有就不带。"""
     try:
         # 本机→网关统一走 server/cloud/client.py 的共享连接池（同步路径用它的同步池）；
         # 只有网络错误会在那边直连兜底一次，4xx/5xx 不再重试。
@@ -3326,13 +3386,16 @@ def _fetch_cloud_model_lists(token: str, timeout: float = 8.0) -> Optional[Dict[
         if not data:
             return None
         out: Dict[str, Any] = {}
-        for key in ("image_models", "chat_models", "video_models", "audio_models"):
+        for key in _CLOUD_MODEL_LIST_KEYS:
             values = []
             for item in data.get(key) or []:
                 name = str(item or "").strip()
                 if name and name not in values:
                     values.append(name)
             out[key] = values
+        windows = _cloud_context_windows(data)
+        if windows:
+            out["context_windows"] = windows
         return out
     except Exception:
         return None
@@ -3367,7 +3430,7 @@ def novai_cloud_model_lists() -> Dict[str, Any]:
         cache = _CLOUD_MODELS_CACHE
         data = cache.get("data")
         if cache.get("token") == token and data and time.time() - float(cache.get("at") or 0) < _CLOUD_MODELS_TTL_SECONDS:
-            return {key: list(value) for key, value in data.items()}
+            return _cloud_model_lists_view(data)
         if not cache.get("refreshing"):
             cache["refreshing"] = True
             if data is None:
@@ -3377,10 +3440,10 @@ def novai_cloud_model_lists() -> Dict[str, Any]:
                 if synced is not None:
                     cache["refreshing"] = False
                     _store_cloud_model_lists(token, synced)
-                    return {key: list(value) for key, value in synced.items()}
+                    return _cloud_model_lists_view(synced)
             threading.Thread(target=_refresh_cloud_model_lists, args=(token,), daemon=True).start()
         if cache.get("token") == token and data:
-            return {key: list(value) for key, value in data.items()}
+            return _cloud_model_lists_view(data)
     lists = _apimart_model_lists()
     if any(lists.values()):
         return lists
@@ -3417,6 +3480,8 @@ def novai_cloud_provider() -> Dict[str, Any]:
         "chat_models": lists.get("chat_models") or [],
         "video_models": lists.get("video_models") or [],
         "audio_models": lists.get("audio_models") or [],
+        # 网关给了模型窗口就带上（_agent_run_context_max 第 3 步会命中）；没给就是空 dict，按默认 128K 估
+        "context_windows": dict(lists.get("context_windows") or {}),
         "ms_loras": [],
         "ms_defaults_version": 0,
     }
@@ -49464,7 +49529,7 @@ def _agent_run_current_skill_run_id():
 
 
 def _agent_skill_context_window():
-    """当前运行的模型窗口（token）；不知道就按 32K 保守值算，绝不写死页长。"""
+    """当前运行的模型窗口（token）；不知道就按 128K 默认值算，绝不写死页长。"""
     chat = None
     try:
         chat = _AGENT_RUN_CHAT.get()
@@ -59519,6 +59584,18 @@ AGENT_RUN_STEP_FREE_TOOLS = {"check_task", "get_canvas", "list_canvases", "list_
 # 阶段一（NOVAI_AGENT_V2_READ_TOOLS）：按需读取工具只读、不花钱，成功也不占步数
 if _agent_v2_read_tools_enabled():
     AGENT_RUN_STEP_FREE_TOOLS |= set(_agent_read_tools.READ_TOOL_NAMES)
+# C：重复只读调用刹车。只读集合以 read_tools.READ_TOOL_NAMES 为准；recall_step 的重复由 read_tools
+# 自己报 repeat_read，主循环的缓存跳过它，免得两套逻辑打架。
+AGENT_RUN_READ_ONLY_TOOLS = (frozenset(getattr(_agent_read_tools, "READ_TOOL_NAMES", ()) or ())
+                             if _agent_read_tools is not None else frozenset())
+AGENT_RUN_READ_CACHE_SKIP_TOOLS = frozenset({"recall_step"})
+AGENT_RUN_READ_ONLY_REFLECT_AFTER = 6
+AGENT_RUN_READ_ONLY_STOP_AFTER = 10
+AGENT_RUN_READ_SUMMARY_MAX = 500
+AGENT_RUN_READ_ONLY_REFLECT = (
+    "你连续多轮只调用了只读工具，结果已经在执行记录里。不要再重复读同一批节点；"
+    "要么直接基于已有信息推进（建节点 / 改提示词 / 生成），要么向用户说明还缺什么。")
+AGENT_RUN_READ_ONLY_STOP_MESSAGE = "助手一直在反复读取同一批节点，已停下。可以换个说法或指定要改的节点再试。"
 # 服务端自动等生成结果（经典画布）：按任务种类给等待上限，轮询与进度提示的间隔
 AGENT_RUN_TASK_WAIT_SECONDS = {"image": 600, "video": 1800, "audio": 300}
 AGENT_RUN_TASK_WAIT_DEFAULT_SECONDS = 600
@@ -59698,10 +59775,10 @@ class AgentRunStep(BaseModel):
 
 # 技能正文不再按字数截断（C1）：一次读多少由当前模型窗口的预算决定，模型用 offset/next_offset 继续读。
 # 单次读取最多占窗口的 20%（CJK 按 1 字≈1 token 估，和 _agent_estimate_tokens 同口径）；窗口未知时按
-# context_engine 的 32K 保守值算——这是「按预算」，不是把正文截断。
+# context_engine 的 128K 保守值算——这是「按预算」，不是把正文截断。
 AGENT_SKILL_READ_RATIO = 0.20
 AGENT_SKILL_READ_MIN_CHARS = 4000
-AGENT_SKILL_FALLBACK_WINDOW = 32000
+AGENT_SKILL_FALLBACK_WINDOW = 128000
 # 首轮技能索引占窗口的比例：只放「总数 + 最相关的若干个」，其余让模型用 list_skills 搜。
 AGENT_SKILL_INDEX_RATIO = 0.05
 AGENT_SKILL_INDEX_MIN_CHARS = 1200
@@ -61887,6 +61964,98 @@ def _agent_run_step_signature(tool, args):
         return f"{tool}:{json.dumps(args or {}, ensure_ascii=False, sort_keys=True)}"
     except Exception:
         return f"{tool}:{args}"
+
+
+def _agent_run_read_fingerprint(tool, args, snapshot):
+    """只读重复调用的画布指纹：read_node 只算参数里那几个节点，其它工具算整张快照。"""
+    if not isinstance(snapshot, dict):
+        return ""
+    try:
+        payload = snapshot
+        if tool == "read_node":
+            args = args if isinstance(args, dict) else {}
+            refs = [str(ref).strip() for ref in (args.get("node_ids") or []) if str(ref).strip()]
+            nodes = [node for node in (snapshot.get("nodes") or []) if isinstance(node, dict)]
+            by_id = {str(node.get("id")): node for node in nodes}
+            picked = [by_id.get(ref) for ref in refs]
+            # 按 id 找不齐（模型直接写了标题）就退回整张快照，宁可多算也不能漏掉用户改动
+            if refs and all(node is not None for node in picked):
+                payload = picked
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+    except Exception:
+        return ""
+
+
+def _agent_run_read_cache_entry(read_cache, tool, args, snapshot):
+    """同一 tool+参数第二次、且画布指纹和首次一致 → 返回首次记录（不真跑）；否则 None。"""
+    if tool not in AGENT_RUN_READ_ONLY_TOOLS or tool in AGENT_RUN_READ_CACHE_SKIP_TOOLS:
+        return None
+    entry = read_cache.get(_agent_run_step_signature(tool, args))
+    if not isinstance(entry, dict):
+        return None
+    fingerprint = _agent_run_read_fingerprint(tool, args, snapshot)
+    if not fingerprint or fingerprint != entry.get("fingerprint"):
+        return None
+    return entry
+
+
+def _agent_run_read_summary(tool, raw_result):
+    """缓存命中时给模型的精简摘要（≤500 字）：不回灌整份原文。"""
+    try:
+        if tool == "read_node":
+            nodes = (raw_result or {}).get("nodes") if isinstance(raw_result, dict) else None
+            parts = []
+            for node in nodes or []:
+                if not isinstance(node, dict):
+                    continue
+                parts.append("%s「%s」正文 %d 字 / 提示词 %d 字" % (
+                    node.get("id") or "-", str(node.get("title") or "")[:20],
+                    len(str(node.get("text") or "")), len(str(node.get("prompt") or ""))))
+            text = "；".join(parts)
+        elif tool == "search_canvas":
+            result = raw_result if isinstance(raw_result, dict) else {}
+            nodes = [node for node in (result.get("nodes") or []) if isinstance(node, dict)]
+            titles = ["%s（%s）" % (str(node.get("title") or "")[:20], node.get("id") or "-")
+                      for node in nodes][:5]
+            text = "命中 %d 个：%s" % (int(result.get("total") or 0), " / ".join(titles) or "无")
+        elif tool == "read_table":
+            result = raw_result if isinstance(raw_result, dict) else {}
+            columns = [str(column) for column in (result.get("columns") or [])][:12]
+            text = "列：%s；共 %d 行" % (" / ".join(columns) or "无", int(result.get("row_count") or 0))
+        else:
+            text = json.dumps(raw_result, ensure_ascii=False, default=str)[:300]
+    except Exception:
+        text = ""
+    text = " ".join(str(text or "").split())
+    return text[:AGENT_RUN_READ_SUMMARY_MAX]
+
+
+def _agent_run_step_number(transcript, index):
+    """执行记录 / recall_step 给模型看的步骤编号：转录从 1 起；没有转录时退回 history index+1。"""
+    if transcript is not None:
+        try:
+            results = transcript.results()
+            if results:
+                return int(results[-1].get("index") or 0)
+        except Exception:
+            pass
+    try:
+        return int(index) + 1
+    except (TypeError, ValueError):
+        return 0
+
+
+def _agent_run_cached_read_result(tool, entry):
+    """缓存命中时按真实工具同形状返回，调用方照常走成功分支。"""
+    try:
+        index = int((entry or {}).get("index") or 0)
+    except (TypeError, ValueError):
+        index = 0
+    message = "第 #%d 步已读过，节点自那以后没变化" % index
+    return {"ok": True, "tool": tool, "message": message,
+            "result": {"cached": True, "index": index, "message": message,
+                       "summary": str((entry or {}).get("summary") or "")[:AGENT_RUN_READ_SUMMARY_MAX]}}
 
 
 def _agent_run_confirm_reason(tool, args):
@@ -66263,15 +66432,29 @@ def _agent_estimate_tokens(text):
 
 # 内置上下文窗口默认表（前缀 -> token）。**只收公开可核实的值，新增必须写明来源**；
 # 没命中的模型一律返回 0（前端只显示绝对值），绝不按「大概是多少」猜一个。
-# 目前只有一条：claude → 200000，Anthropic 官方公布的 Claude 3 / 4 / 5 全系上下文窗口（200K）。
+# 网关在卖但暂无公开可核实窗口的家族（gpt-6.* / gemini-4-* / qwen4-*）走 128K 默认，别猜；
+# claude-fable-5.* 等 Claude 新名沿用上面的 claude 200K 家族口径。
 AGENT_CONTEXT_WINDOW_DEFAULTS = (
+    # Anthropic 官方公布的 Claude 3 / 4 / 5 全系上下文窗口（200K）
     ("claude", 200000),
-    # 厂商公开文档的上下文窗口（按前缀匹配）。没收录的模型仍回落到上下文引擎的 32K 保守预算；
-    # 32K 对带长技能手册（如 Hypit，一万多字）的运行太小：工具结果刚回来就被折叠，助手会反复 recall 自己的笔记。
+    # 厂商公开文档的上下文窗口（按前缀匹配）。没收录的模型回落到上下文引擎的 128K 默认预算；
+    # 历史 32K 对带长技能手册（如 Hypit，一万多字）的运行太小：工具结果刚回来就被折叠，助手会反复 recall 自己的笔记。
     ("gpt-5", 400000),
     ("gpt-4.1", 1047576),
     ("gemini-2.5", 1048576),
     ("gemini-3", 1048576),
+    # DeepSeek 官方 API 文档：deepseek-chat / deepseek-reasoner 都是 128K 上下文
+    # https://api-docs.deepseek.com/news/news250821/
+    ("deepseek", 128000),
+    # Qwen 官方模型卡：Qwen3 系列 256K（262,144）长上下文
+    # https://huggingface.co/Qwen/Qwen3-235B-A22B-Instruct-2507
+    ("qwen3", 262144),
+    # MiniMax 官方 M4 发布文：1M token 上下文
+    # https://www.minimax.io/blog/m4
+    ("minimax-m4", 1048576),
+    # 智谱官方 GLM-5.3 文档：1M 上下文窗口
+    # https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3
+    ("glm-5.3", 1048576),
 )
 
 
@@ -68746,6 +68929,9 @@ async def _agent_run_producer(req, queue, bus=None):
     # 整体路线图：用户批准的是整套方案（不只是第一阶段的步骤），后续阶段的生成次数按路线图预估放行
     roadmap = _agent_roadmap_clean(req.get("roadmap")) or _agent_thread_roadmap_get(req)
     done_targets, repeat_rounds = set(), 0      # 本次运行里已成功改过的（工具, 节点）——防原地打转
+    # C：只读工具同一 tool+参数的首次成功（index / 摘要 / 画布指纹），以及连续只读轮计数
+    read_cache = {}
+    read_only_streak, read_only_reflected = 0, False
     review_counts = {}                          # BEAT 结果审查：每个节点审过几次
     if budget_units is not None and roadmap:
         budget_units = max(budget_units, _agent_roadmap_total(roadmap))
@@ -69497,6 +69683,9 @@ async def _agent_run_producer(req, queue, bus=None):
             # 本轮真实执行出来的结果从 results 的哪个下标开始：步数上限截断时也不会扫到上一轮
             round_results_start = len(results)
             round_tools_started = time.monotonic()
+            # C3：这一轮真实执行了哪些步骤（含被缓存返回的只读步），以及本轮开始时的画布变更状态
+            round_read_only_executed, round_other_executed = 0, 0
+            round_mutated_before = mutated
             # 本轮真正要等服务端等结果的任务（只来自非只读步骤的返回，见下面收集点）
             round_task_ids = []
             for offset, step in enumerate(steps):
@@ -69619,17 +69808,28 @@ async def _agent_run_producer(req, queue, bus=None):
                                     "description": description,
                                     "command": _agent_command_preview(tool, resolved_args)})
                 before_snapshot = ctx.reload()
-                step_started = time.monotonic()
-                # BEAT：除了用户刚在待生成卡片上点了执行的那一批 / 托管档预算内的生成，一律只建好节点、不开跑
-                defer_token = _AGENT_BEAT_DEFER_GEN.set(step_defer)
-                try:
-                    with ctx.execution_scope():
-                        result = await agent_execute_step(tool, resolved_args)
-                finally:
-                    _AGENT_BEAT_DEFER_GEN.reset(defer_token)
-                step_duration_ms = int((time.monotonic() - step_started) * 1000)
-                after_snapshot = ctx.reload()
+                read_cached = _agent_run_read_cache_entry(read_cache, tool, resolved_args, before_snapshot)
+                if read_cached is not None:
+                    # C1：同一 tool+参数第二次、画布没变 → 不真跑，直接给首次摘要（仍走成功分支）
+                    result = _agent_run_cached_read_result(tool, read_cached)
+                    step_duration_ms = 0
+                    after_snapshot = before_snapshot
+                else:
+                    step_started = time.monotonic()
+                    # BEAT：除了用户刚在待生成卡片上点了执行的那一批 / 托管档预算内的生成，一律只建好节点、不开跑
+                    defer_token = _AGENT_BEAT_DEFER_GEN.set(step_defer)
+                    try:
+                        with ctx.execution_scope():
+                            result = await agent_execute_step(tool, resolved_args)
+                    finally:
+                        _AGENT_BEAT_DEFER_GEN.reset(defer_token)
+                    step_duration_ms = int((time.monotonic() - step_started) * 1000)
+                    after_snapshot = ctx.reload()
                 results.append(result)
+                if tool in AGENT_RUN_READ_ONLY_TOOLS:
+                    round_read_only_executed += 1
+                else:
+                    round_other_executed += 1
                 if result.get("ok"):
                     round_success += 1
                     ready = _agent_find_status(result, "ready_to_generate")
@@ -69640,11 +69840,14 @@ async def _agent_run_producer(req, queue, bus=None):
                     if target_key:
                         done_targets.add(target_key)
                     # 只读 / 等待类工具不占步数：否则模型靠 check_task 等结果时，等待本身会把步数顶满
-                    if tool not in AGENT_RUN_STEP_FREE_TOOLS:
+                    if read_cached is None and tool not in AGENT_RUN_STEP_FREE_TOOLS:
                         steps_executed += 1
                     # 只建待生成卡片的步骤没有真正生成：不占这次运行的生成预算（used_units / 托管 used）
-                    info = ctx.after_step(tool, resolved_args, result, 0 if step_defer else units,
-                                          before_snapshot, after_snapshot, undo_log)
+                    # 缓存命中没有真跑：不碰画布、不扣预算、不收任务
+                    info = {}
+                    if read_cached is None:
+                        info = ctx.after_step(tool, resolved_args, result, 0 if step_defer else units,
+                                              before_snapshot, after_snapshot, undo_log)
                     if info.get("mutated"):
                         mutated = True
                     if info.get("units"):
@@ -69653,7 +69856,7 @@ async def _agent_run_producer(req, queue, bus=None):
                             used_by_modality[step_modality] = (used_by_modality.get(step_modality, 0)
                                                                + int(info["units"]))
                     raw_result = result.get("result")
-                    if tool not in AGENT_RUN_STEP_FREE_TOOLS:
+                    if read_cached is None and tool not in AGENT_RUN_STEP_FREE_TOOLS:
                         # 只收本轮真实执行步骤返回的任务：check_task / get_canvas 读到的历史 task_id 不是新任务
                         for task_id in _agent_run_collect_task_ids(raw_result):
                             if task_id not in round_task_ids:
@@ -69695,6 +69898,16 @@ async def _agent_run_producer(req, queue, bus=None):
                                     "duration_ms": step_duration_ms})
                     _v2_add_result(rounds, tool, resolved_args, True, result=raw_result,
                                    description=description)
+                    if read_cached is None and tool in AGENT_RUN_READ_ONLY_TOOLS \
+                            and tool not in AGENT_RUN_READ_CACHE_SKIP_TOOLS:
+                        # 首次 / 画布变了之后的真读：记下摘要与指纹，供下次同参数命中。
+                        # 编号用转录里这条结果的编号（1 起，和模型看到的 #N / recall_step 一致）。
+                        fingerprint = _agent_run_read_fingerprint(tool, resolved_args, before_snapshot)
+                        if fingerprint:
+                            read_cache[signature] = {
+                                "index": _agent_run_step_number(transcript, index),
+                                "summary": _agent_run_read_summary(tool, raw_result),
+                                "fingerprint": fingerprint}
                     last_error = ""
                 else:
                     error_text = result.get("error") or "执行失败"
@@ -69929,6 +70142,22 @@ async def _agent_run_producer(req, queue, bus=None):
                 message = (f"已按你批准的方案执行完（{steps_executed} 步，{used_units} 次生成）。"
                            f"模型还建议再做 {budget_skipped} 步，超出了这次批准的生成次数，需要的话再发一句让我出方案确认。")
                 break
+            # C3：连续只读轮刹车。只读工具成功不占步数，也不触发「无进展」，靠这条计数停下来；
+            # 本轮混了写 / 生成（或有画布变更）就清零，模型正常推进后重新计数。
+            if round_read_only_executed >= 1 and round_other_executed == 0 and mutated == round_mutated_before:
+                read_only_streak += 1
+            else:
+                read_only_streak = 0
+            if read_only_streak >= AGENT_RUN_READ_ONLY_REFLECT_AFTER and not read_only_reflected:
+                read_only_reflected = True
+                pending_reflect = AGENT_RUN_READ_ONLY_REFLECT
+                _v2_note("reflect", AGENT_RUN_READ_ONLY_REFLECT)
+                emit("thought", {"round": rounds, "kind": "reflect", "text": AGENT_RUN_READ_ONLY_REFLECT})
+            if read_only_streak >= AGENT_RUN_READ_ONLY_STOP_AFTER:
+                status = "ok"
+                message = AGENT_RUN_READ_ONLY_STOP_MESSAGE
+                emit("message", {"text": message})
+                break
             no_progress_rounds = no_progress_rounds + 1 if round_success == 0 else 0
             if no_progress_rounds >= 2:
                 status = "failed"
@@ -69974,7 +70203,10 @@ async def _agent_run_producer(req, queue, bus=None):
             if gate_questions_pending:
                 # 问答卡固定在最后：面板按回复末尾的 novai-questions 块渲染
                 final_message = _agent_message_with_questions(final_message, gate_questions_pending)
-            if runstate_on:
+            # 终态必须落盘，且不受 RUNSTATE 开关影响：开关关着的时候运行开始没写状态，
+            # 用户取消 / 断开后状态文件就会一直停在 running（存量 121 个残留就是这么来的）。
+            # 只有画布运行写状态；文件上下文（技能运行）不碰这台状态机。
+            if canvas_run and _agent_run_state is not None:
                 _agent_run_state_update(
                     run_id,
                     _agent_run_state.STATUS_WAITING_USER if waiting_user_marker

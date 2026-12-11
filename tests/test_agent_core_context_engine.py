@@ -4,6 +4,7 @@
 覆盖：转录落盘 / 恢复 / 折叠 / 摘要；对话历史按预算取 + 摘要接续；转录渲染成严格交替的消息；
 占用到 70% 折叠旧结果、85% 要求摘要；环境状态永远在最后一条 user；画布地图超预算时收分组、写明省略数。
 """
+import json
 import shutil
 import sys
 import tempfile
@@ -185,13 +186,14 @@ class CompactionTest(unittest.TestCase):
         self.assertIn("【已定决策】3:4", "\n".join(m["content"] for m in after.messages))
 
     def test_unknown_window_uses_conservative_budget_but_reports_no_percentage(self):
-        build = ce.assemble("系统", "做图", filled(30, size=1600), context_max=0)
+        build = ce.assemble("系统", "做图", filled(60, size=4000), context_max=0)
         self.assertFalse(build.max_known)
+        self.assertEqual(build.max, ce.DEFAULT_CONTEXT_MAX, "窗口未知时按 128K 默认预算")
         self.assertIsNone(build.percentage)
         event = build.usage_event()
         self.assertEqual(event["max_tokens"], 0, "不知道窗口大小就不给上限，前端只显示绝对值")
         self.assertIn("transcript", event["layers"])
-        self.assertTrue(build.actions, "预算仍按保守默认值生效")
+        self.assertTrue(build.actions, "预算仍按默认值生效")
 
     def test_estimate_matches_main_rule(self):
         self.assertEqual(ce.estimate_tokens("你好 world!"), 2 + 2)
@@ -271,15 +273,15 @@ class ResultRenderCapTest(unittest.TestCase):
 
 
 class BudgetCeilingTest(unittest.TestCase):
-    """A1 验收：窗口未知（32000 保守预算）时连续读大节点，每轮 used ≤ usable，且压缩过就会被看见。"""
+    """A1 验收：窗口未知（128000 默认预算）时连续读大节点，每轮 used ≤ usable，且压缩过就会被看见。"""
 
     def test_three_huge_reads_stay_under_usable_budget(self):
         budget = ce.Budget(0)
-        self.assertEqual(budget.usable, 28160, "未知窗口的保守额度")
+        self.assertEqual(budget.usable, 112640, "未知窗口的默认额度（128K × 88%）")
         tr = Transcript()
         system = "规则" * 6000          # 约 1.2 万 token：真实 system 前缀（角色 + 工具定义）的量级
         actions = []
-        for r in range(1, 4):
+        for r in range(1, 21):
             tr.add_decision(r, {"thought": "读第 %d 个两万字节点" % r,
                                 "steps": [{"tool": "read_node", "args": {"node_ids": ["n%d" % r]}}]})
             tr.add_result(r, "read_node", {"node_ids": ["n%d" % r]}, True, "节点正文" * 5000)
@@ -298,6 +300,71 @@ class BudgetCeilingTest(unittest.TestCase):
         self.assertFalse(results[-1].get("folded"), "最近的一条仍然留原文")
         self.assertLessEqual(build.used, ce.Budget(8000).usable)
         self.assertEqual(build.actions[0]["level"], "fold")
+
+
+class LatestResultProtectionTest(unittest.TestCase):
+    """B1：最新 1 条结果常规折叠不动；先挤历史 / 请求摘要，最后才牺牲它；recall_step 永不折。"""
+
+    def _tr(self, rounds, size=6000, tool="read_node"):
+        tr = Transcript()
+        for r in range(1, rounds + 1):
+            tr.add_decision(r, {"thought": "第 %d 轮" % r,
+                                "steps": [{"tool": tool, "args": {"i": r}}]})
+            tr.add_result(r, tool, {"i": r}, True, ("内容%d " % r) * (size // 4))
+        return tr
+
+    def test_latest_result_survives_when_folding_old_results_frees_enough(self):
+        tr = self._tr(6)
+        original = tr.results()[-1]["text"]
+        # 固定层约 1.8 万 token（32K 预算的 56%），加上最新结果接近满：这里只该折旧结果
+        build = ce.assemble("规则" * 9000, "继续", tr, context_max=32000)
+        self.assertFalse(tr.results()[-1].get("folded"), "最新一条结果不能被常规折叠吃掉")
+        self.assertEqual(tr.step(tr.results()[-1]["index"])["text"], original, "原文一条不少")
+        text = "\n".join(str(m.get("content") or "") for m in build.messages)
+        self.assertIn(original[:60], text, "最新结果要原样进提示词，而不是「已折叠」存根")
+        self.assertTrue(any(e.get("folded") for e in tr.results()[:-1]), "旧结果照常折叠")
+
+    def test_history_is_squeezed_before_latest_is_folded(self):
+        tr = self._tr(1)
+        history = [{"role": "user" if i % 2 == 0 else "assistant",
+                    "text": "第%d条 " % i + "话" * 400} for i in range(50)]
+        build = ce.assemble("规则" * 9000, "继续", tr, history=history, context_max=32000)
+        self.assertFalse(tr.results()[-1].get("folded"), "历史还挤得动时不能折最新结果")
+        self.assertGreater(build.history_dropped, 0, "先挤掉对话历史并如实记账")
+        self.assertLess(build.layers["history"], ce.Budget(32000).cap("history"))
+
+    def test_summary_is_requested_before_latest_is_finally_folded(self):
+        tr = Transcript()
+        for r in range(1, 6):
+            tr.add_decision(r, {"thought": "第 %d 轮" % r, "steps": [{"tool": "read_node", "args": {}}]})
+            tr.add_result(r, "read_node", {}, True, "短正文" * 20)
+        tr.add_decision(6, {"thought": "读大节点", "steps": [{"tool": "read_node", "args": {}}]})
+        tr.add_result(6, "read_node", {}, True, "大正文" * 1500)
+        build = ce.assemble("规则" * 13000, "继续", tr, context_max=32000)
+        self.assertGreater(build.needs_summary, 0, "先请调用方摘要，再走到牺牲最新结果这一档")
+        self.assertTrue(tr.results()[-1].get("folded"), "摘要也补不上这一轮时才折最新一条")
+        self.assertTrue(any(a.get("folded") for a in build.actions))
+
+    def test_recall_step_result_is_never_folded(self):
+        tr = self._tr(3)
+        tr.add_decision(4, {"thought": "取回原文", "steps": [{"tool": "recall_step", "args": {"index": 1}}]})
+        tr.add_result(4, "recall_step", {"index": 1}, True, "取回的原文" * 1000)
+        recall = tr.results()[-1]
+        folded = ce.fold_old_results(tr, 0, keep_recent=0, protect_last=0)
+        self.assertGreater(folded, 0, "其他结果照常折")
+        self.assertFalse(recall.get("folded"), "recall_step 的结果再折掉就是死循环，永远不折")
+        build = ce.assemble("系统", "继续", tr, context_max=8000)
+        self.assertFalse(recall.get("folded"), "assemble 的兜底也不能折 recall_step")
+
+    def test_recall_result_tail_points_to_original_step_not_itself(self):
+        payload = json.dumps({"index": 3, "tool": "read_node", "ok": True, "args": {},
+                              "offset": 0, "total_chars": 12500, "next_offset": 5500,
+                              "result": "字" * 7000}, ensure_ascii=False)
+        tr = Transcript()
+        tr.add_result(1, "recall_step", {}, True, payload)
+        line = ce._result_line(tr.results()[0])
+        self.assertIn("recall_step index=3 offset=5500", line)
+        self.assertNotIn("index=1 取回", line, "不能指向 recall 这一步自己的编号")
 
 
 class NativeRenderTest(unittest.TestCase):

@@ -199,3 +199,19 @@ def migrate_legacy_states(data_dir: str) -> List[str]:
         if created:
             moved.append(run_id)
     return moved
+
+
+def reconcile_stale_running(data_dir: str) -> int:
+    """进程启动时把所有 status=running 的状态按残留收尾：旧的 running 一定是上次没收尾留下的。
+
+    只动 running：waiting_generation / waiting_user / waiting_budget 是合法的挂起态，要保留给恢复流程。
+    返回本次改写的条数。"""
+    reconciled = 0
+    for state in list_states(data_dir):
+        if str(state.get("status") or "") != STATUS_RUNNING:
+            continue
+        state = touch(state, STATUS_FINISHED, status_reason="stale_restart",
+                      message=state.get("message") or "上次运行未正常收尾，已按结束处理")
+        if write_state(data_dir, state):
+            reconciled += 1
+    return reconciled

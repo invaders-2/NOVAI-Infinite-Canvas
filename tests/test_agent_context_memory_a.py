@@ -113,7 +113,13 @@ class A2ModelWindowTests(unittest.TestCase):
         self.assertFalse(known["estimated"])
         self.assertEqual(known["auto_compact_tokens"], 64000,
                          "压缩阈值 = min(窗口 80%, 默认花费上限 64000)")
-        est = ce.resolve_context_window("deepseek-v4-1-flash-260910")
+        deepseek = ce.resolve_context_window("deepseek-v4-1-flash-260910")
+        self.assertEqual(deepseek["context_window"], 128000, "DeepSeek 官方 API 文档 128K")
+        self.assertFalse(deepseek["estimated"])
+        qwen = ce.resolve_context_window("qwen3.8-max")
+        self.assertEqual(qwen["context_window"], 262144, "Qwen3 官方模型卡 256K")
+        self.assertFalse(qwen["estimated"])
+        est = ce.resolve_context_window("unknown-model-x")
         self.assertEqual(est["context_window"], ce.CONTEXT_ESTIMATE_DEFAULT)
         self.assertTrue(est["estimated"], "自定义供应商没填窗口要标成估算")
         self.assertEqual(est["auto_compact_tokens"], 64000,
@@ -130,15 +136,19 @@ class A2ModelWindowTests(unittest.TestCase):
     def test_catalog_models_carry_window_fields(self):
         from server.routes import openai_responses
         rows = openai_responses.catalog_models([
-            {"id": "volc", "chat_models": ["deepseek-v4-1-flash-260910"]},
+            {"id": "volc", "chat_models": ["deepseek-v4-1-flash-260910", "unknown-model-x"]},
             {"id": "openai", "chat_models": ["gpt-5.2"], "context_windows": {"gpt-5.2": 400000}},
         ], require_tools=True)
         by_model = {row["model"]: row for row in rows}
         flash = by_model["deepseek-v4-1-flash-260910"]
-        self.assertEqual(flash["context_window"], ce.CONTEXT_ESTIMATE_DEFAULT)
-        self.assertTrue(flash["context_window_estimated"])
-        self.assertEqual(flash["context_window_note"], "未填窗口，按 128k 估算")
+        self.assertEqual(flash["context_window"], 128000, "DeepSeek 官方 API 文档 128K")
+        self.assertFalse(flash["context_window_estimated"])
+        self.assertEqual(flash["context_window_note"], "")
         self.assertEqual(flash["auto_compact_tokens"], 64000)
+        unknown = by_model["unknown-model-x"]
+        self.assertEqual(unknown["context_window"], ce.CONTEXT_ESTIMATE_DEFAULT)
+        self.assertTrue(unknown["context_window_estimated"])
+        self.assertEqual(unknown["context_window_note"], "未填窗口，按 128k 估算")
         gpt = by_model["gpt-5.2"]
         self.assertEqual(gpt["context_window"], 400000)
         self.assertFalse(gpt["context_window_estimated"])

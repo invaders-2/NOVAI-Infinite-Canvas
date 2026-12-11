@@ -5,6 +5,7 @@
 read_table 分页与通道；canvas_diff 只认内容改动；view_image 的图片 / 视频封面 / 错误；recall_step；
 tool_entries 产出的条目形状与错误类型转换。
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -175,6 +176,132 @@ class ViewImageTest(unittest.TestCase):
             self.assertIn(word, ctx.exception.message)
         with self.assertRaises(rt.ReadToolError):
             rt.view_image(canvas())
+
+
+class MultiNodeReadBudgetTest(unittest.TestCase):
+    """B2：一次读多个节点按整份 JSON 预算截断，并提示怎么单读看全文。"""
+
+    def canvas(self):
+        return {"id": "c1", "title": "四个长提示词", "nodes": [
+            {"id": "a%d" % i, "kind": "image", "x": i * 100, "y": 0,
+             "data": {"gen": {"title": "节点 %d" % i, "prompt": ("长提示词%d " % i) * 1600,
+                              "hist": [{"url": "/out/%d.png" % i}]}}}
+            for i in range(4)]}
+
+    def test_four_long_nodes_are_capped_to_one_result(self):
+        out = rt.read_node(self.canvas(), ["a0", "a1", "a2", "a3"])
+        text = json.dumps(out, ensure_ascii=False)
+        self.assertLessEqual(len(text), 6200, "4 个节点合读不能整份 3 万多字塞回来")
+        self.assertIn("read_node 单读", text)
+        self.assertIn("看全文", text)
+        for node in out["nodes"]:
+            self.assertLess(len(node["prompt"]), 8000, "每个节点的提示词都要按总预算截断")
+
+    def test_single_node_keeps_full_text(self):
+        node = rt.read_node(self.canvas(), ["a0"])["nodes"][0]
+        self.assertEqual(node["prompt"], (("长提示词0 ") * 1600).strip())
+
+    def canvas_text_and_prompt(self):
+        nodes = []
+        for i in range(4):
+            nodes.append({"id": "t%d" % i, "kind": "text", "x": i * 100, "y": 0,
+                          "text": ("正文%d " % i) * 2000,
+                          "data": {"gen": {"title": "文本 %d" % i,
+                                            "prompt": ("提示词%d " % i) * 2000}}})
+        return {"id": "c1", "nodes": nodes}
+
+    def test_four_nodes_text_plus_prompt_share_one_budget(self):
+        out = rt.read_node(self.canvas_text_and_prompt(), ["t0", "t1", "t2", "t3"])
+        text = json.dumps(out, ensure_ascii=False)
+        self.assertLessEqual(len(text), 6200, "text + prompt 合计后仍要控制在整份 6000 字左右")
+        self.assertIn("read_node 单读", text)
+        per_node = max(300, (rt.READ_NODE_TOTAL_MAX - 800) // 4)
+        for node in out["nodes"]:
+            self.assertLessEqual(len(node["text"]) + len(node["prompt"]), per_node + 160,
+                                 "每个节点 text+prompt 合计受同一份额度约束")
+
+    def test_single_node_fields_prompt_is_not_polluted_by_multi_budget(self):
+        full = ("提示词0 ") * 2000
+        node = rt.read_node(self.canvas_text_and_prompt(), ["t0"], fields=["prompt"])["nodes"][0]
+        self.assertEqual(node["prompt"], full.strip(), "单读 + fields:[\"prompt\"] 要拿到完整提示词")
+
+    def canvas_two_nodes_with_edges(self):
+        long = "很长标题" * 15
+        nodes = [
+            {"id": "a", "kind": "text", "x": 0, "y": 0, "text": "方案正文" * 250,
+             "data": {"gen": {"title": "方案文本", "prompt": "画面提示词" * 240,
+                               "params": {"model": "m", "ratio": "3:4"}}}},
+            {"id": "b", "kind": "text", "x": 300, "y": 0, "text": "另一段正文" * 400,
+             "data": {"gen": {"title": "参考文案"}}},
+        ]
+        connections = []
+        for i in range(10):
+            nodes.append({"id": "s%d" % i, "kind": "image", "x": -300, "y": i * 80,
+                          "data": {"gen": {"title": "%s上游%d" % (long, i)}}})
+            connections.append({"from": "s%d" % i, "to": "a"})
+            nodes.append({"id": "t%d" % i, "kind": "image", "x": 600, "y": i * 80,
+                          "data": {"gen": {"title": "%s下游%d" % (long, i)}}})
+            connections.append({"from": "a", "to": "t%d" % i})
+        return {"id": "c1", "nodes": nodes, "connections": connections}
+
+    def test_two_nodes_with_edges_shrink_the_whole_json(self):
+        out = rt.read_node(self.canvas_two_nodes_with_edges(), ["a", "b"])
+        text = json.dumps(out, ensure_ascii=False)
+        self.assertLessEqual(len(text), 6200,
+                             "upstream / downstream 等字段把整份顶出去时，要按整份 JSON 再收口")
+        self.assertIn("read_node 单读", text)
+        node_a, node_b = out["nodes"]
+        self.assertEqual(len(node_a["upstream"]), 10)
+        self.assertEqual(len(node_a["downstream"]), 10)
+        self.assertEqual(node_a["id"], "a")
+        self.assertEqual(node_b["id"], "b")
+
+
+class RecallPagingTest(unittest.TestCase):
+    """B2：recall_step 分页；下一页指向原始步骤；重复取回 / 自取回报 repeat_read。"""
+
+    def setUp(self):
+        self.tr = Transcript()
+        self.body = "".join("第%04d字" % i for i in range(3000))      # 18000 字，需要 4 页
+        self.tr.add_result(1, "read_node", {"node_ids": ["n1"]}, True, self.body)
+        self.tr.add_decision(2, {"thought": "取回", "steps": [{"tool": "read_node", "args": {}}]})
+        self.tr.add_result(2, "read_node", {"node_ids": ["n2"]}, True, "第二段")
+
+    def test_pages_join_back_to_original_and_never_point_at_recall_itself(self):
+        pages = []
+        offset = 0
+        for _ in range(5):
+            page = rt.recall_step(self.tr, 1, offset=offset)
+            self.assertLessEqual(len(page["result"]), rt.RECALL_PAGE_MAX)
+            self.assertLess(len(json.dumps(page, ensure_ascii=False)), 6000)
+            self.assertEqual(page["total_chars"], len(self.body))
+            pages.append(page["result"])
+            if page["next_offset"] is None:
+                break
+            self.assertIn("recall_step index=1 offset=%d" % page["next_offset"], page["note"])
+            offset = page["next_offset"]
+        self.assertEqual("".join(pages), self.body)
+        self.assertEqual(len(pages), 4)
+
+    def test_repeat_same_page_raises_repeat_read(self):
+        rt.recall_step(self.tr, 1, offset=0)
+        with self.assertRaises(rt.ReadToolError) as ctx:
+            rt.recall_step(self.tr, 1, offset=0)
+        self.assertEqual(ctx.exception.code, "repeat_read")
+        self.assertIn("不要重复取回", ctx.exception.message)
+
+    def test_recalling_a_recall_result_raises_repeat_read(self):
+        tr = Transcript()
+        tr.add_result(1, "recall_step", {"index": 0}, True, "取回来的内容" * 500)
+        with self.assertRaises(rt.ReadToolError) as ctx:
+            rt.recall_step(tr, 1)
+        self.assertEqual(ctx.exception.code, "repeat_read")
+
+    def test_second_call_at_next_offset_is_allowed(self):
+        first = rt.recall_step(self.tr, 1, offset=0)
+        second = rt.recall_step(self.tr, 1, offset=first["next_offset"])
+        self.assertEqual(second["offset"], first["next_offset"])
+        self.assertNotEqual(second["result"], first["result"])
 
 
 class EntriesTest(unittest.TestCase):

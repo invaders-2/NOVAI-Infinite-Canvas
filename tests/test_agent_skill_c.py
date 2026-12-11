@@ -69,7 +69,7 @@ class BudgetTests(unittest.TestCase):
             self.assertEqual(main._agent_skill_index_budget_chars(), 20000)
         finally:
             main._AGENT_RUN_CHAT.reset(token)
-        self.assertEqual(main._agent_skill_read_budget_chars(), 6400)   # 32K 保守窗口 × 20%
+        self.assertEqual(main._agent_skill_read_budget_chars(), 25600)  # 128K 默认窗口 × 20%
 
     def test_run_registry_window_is_used_for_mcp(self):
         run_id = "run_budget_mcp"
@@ -288,7 +288,7 @@ class ScriptOutputC4Tests(unittest.TestCase):
         os.makedirs(script_dir, exist_ok=True)
         with open(os.path.join(script_dir, "emit.py"), "w", encoding="utf-8") as fh:
             fh.write("import sys\n"
-                     "sys.stdout.write('A' * 20000)\n")
+                     "sys.stdout.write('A' * 60000)\n")
 
     def tearDown(self):
         cleanup_skill("c-script-skill")
@@ -298,7 +298,7 @@ class ScriptOutputC4Tests(unittest.TestCase):
             "run_skill_script", {"skill": "c-script-skill", "script": "scripts/emit.py"}))
         self.assertTrue(result["ok"], result)
         payload = result["result"]
-        self.assertEqual(payload["stdout_chars"], 20000)
+        self.assertEqual(payload["stdout_chars"], 60000)
         self.assertLessEqual(len(payload["stdout"]), 8000 + 300)
         self.assertIn("read_skill_output", payload["stdout"])
         self.assertTrue(payload["stdout_file"])
@@ -314,8 +314,8 @@ class ScriptOutputC4Tests(unittest.TestCase):
             offset = page["result"]["next_offset"]
             if offset is None:
                 break
-        self.assertEqual("".join(parts), "A" * 20000)
-        self.assertGreaterEqual(pages, 2)
+        self.assertEqual("".join(parts), "A" * 60000)
+        self.assertGreaterEqual(pages, 2, "128K 默认窗口每页 25600 字，6 万字要分页读")
 
 
 class SkillEventC4Tests(unittest.TestCase):

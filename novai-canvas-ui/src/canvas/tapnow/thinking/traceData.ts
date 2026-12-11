@@ -70,6 +70,12 @@ export const formatSecs = (secs?: number): string => {
   return n >= 60 ? Math.floor(n / 60) + " 分 " + (n % 60) + " 秒" : n + " 秒";
 };
 
+/** 一行 thought 的时长文案：只认这一行自己的秒数，拿不到就说「想了一下」——绝不回落成整轮总时长 */
+export function thoughtSecsLabel(itemSecs?: number): string {
+  const own = Number(itemSecs);
+  return Number.isFinite(own) && own >= 0.5 ? "想了 " + formatSecs(own) : "想了一下";
+}
+
 /** 命令输出可能同时出现在 stdout / structuredContent.stdout / stderr / output：按顺序拼，被前面整段包含的丢掉 */
 function joinOutput(parts: string[]): string {
   const kept: string[] = [];
