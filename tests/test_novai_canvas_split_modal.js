@@ -398,7 +398,8 @@ assert(built.includes('已解散成'), '构建产物包含解散完成提示（�
 assert(!built.includes('精修图层') && built.includes('已写回画布上的图层组'), '构建产物不再有「精修图层」（编辑器标题改成「编辑」）');
 assert(built.includes('拆分完成，结果已放到画布上的新节点'), '构建产物包含「只存合成图」旧提示');
 assert(built.includes('已写回画布上的图层组'), '构建产物包含图层组写回提示');
-assert(built.includes('layers:h.layers'), '构建产物 init 里带 layers（精修协议）');
+// 压缩后局部变量名会随合并变化（h/m…），只钉「init 里把某节点的 layers 带上」这个行为
+assert(/layers:[A-Za-z_$][\w$]*\.layers/.test(built), '构建产物 init 里带 layers（精修协议）');
 assert(built.includes('/api/canvas/split/erase'), '构建产物包含擦字接口 /api/canvas/split/erase');
 assert(built.includes('层压着文字，可在编辑里擦掉'), '构建产物包含完成提示「有 N 层压着文字，可在编辑里擦掉」');
 assert(built.includes('eraseTextLayer') || built.includes('擦字失败'), '构建产物包含 eraseTextLayer 的调用与失败文案');

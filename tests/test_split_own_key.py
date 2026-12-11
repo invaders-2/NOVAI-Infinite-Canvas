@@ -234,12 +234,15 @@ def _isolate_account(workdir):
     """不读开发机上的真实登录态：积分模式必须默认关着。"""
     from server.cloud import account
 
+    # 还原用：set_data_dir 是进程级全局，收尾置 "" 会让后续模块读不到 data dir
+    # （account_file() 变 ""、_write_private_json 直接抛 OSError）。
+    previous_dir = account.data_dir()
     account.set_data_dir(str(workdir))
     account._CACHE.update({"account_mtime": None, "account": None,
                            "mode_mtime": None, "mode": None,
                            "server_mtime": None, "server": None})
     yield
-    account.set_data_dir("")
+    account.set_data_dir(previous_dir)
     account._CACHE.update({"account_mtime": None, "account": None,
                            "mode_mtime": None, "mode": None,
                            "server_mtime": None, "server": None})
