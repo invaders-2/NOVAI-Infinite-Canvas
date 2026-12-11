@@ -57,15 +57,23 @@ _NON_CAPABILITY_HINTS = (
     "unauthorized", "401", "forbidden", "403", "502", "503", "504", "500",
     "econnreset", "connection", "network", "用户中断", "cancelled", "canceled", "aborted",
 )
-# NOVAI 自己的本地/运行令牌被拒：既不是上游、也不是 key、更不是模型的问题，是这次运行
-# 已经结束（或助手会话被回收）。单独归一类，避免气泡把「运行已结束」说成「模型没权限」。
-_PROMPT_LONG_HINTS = (
+# 两种「发出去的文字太多」根因完全不同，话术要分开（客户端的数字不写死：网关上限会变）：
+# · 网关送审字数上限：我们自己云网关在送审前卡的字数（400 + prompt_too_long / 提示词过长）；
+# · 模型上下文超限：请求已经打到模型、被它自己的上下文窗口挡回（context_length_exceeded 等）。
+# 网关的报错词比上下文的散文说法更具体，先判；上游的上下文报错正文里不会带这两个词。
+_GATEWAY_PROMPT_LONG_HINTS = (
     "prompt_too_long",
     "提示词过长",
     "prompt too long",
+)
+_CONTEXT_TOO_LONG_HINTS = (
     "context_length_exceeded",
     "maximum context length",
+    "上下文过长",
+    "上下文太长",
 )
+# NOVAI 自己的本地/运行令牌被拒：既不是上游、也不是 key、更不是模型的问题，是这次运行
+# 已经结束（或助手会话被回收）。单独归一类，避免气泡把「运行已结束」说成「模型没权限」。
 _SESSION_HINTS = (
     "invalid local token", "invalid api key", "运行已结束或模型令牌已失效",
     "运行令牌不能用于旧工具接口", "run_not_active",
@@ -122,7 +130,10 @@ def path() -> str:
 
 
 def classify_failure(status: Any, message: Any) -> str:
-    """一次失败属于哪一类："" / "capability" / "platform" / "model" / "session" / "local_proxy" / "model_output"。
+    """一次失败属于哪一类。
+
+    取值："" / "capability" / "platform" / "model" / "session" / "local_proxy" /
+    "model_output" / "gateway_prompt_too_long" / "context_too_long"。
 
     · capability：上游说这个模型不支持工具 / 不支持某参数 / 模型不存在 —— 只有这类才写健康标记；
     · platform：平台欠费 / 额度不足 / 402 / 403 —— 不是模型的锅，不写标记（换 key 就好）；
@@ -133,6 +144,10 @@ def classify_failure(status: Any, message: Any) -> str:
       气泡话术是「检查代理设置 / 清理 NO_PROXY」，也不是「网络或上游不太稳定」；
     · model_output：模型这次返回的决策 JSON 坏了（截断 / 缺逗号 / 不是 JSON）—— 也不是网络，
       气泡话术是「格式不完整，重试一次通常就好」；不写标记（修好 JSON 就行，不是能力问题）；
+    · gateway_prompt_too_long：这次请求的文字总量超过云网关的送审字数上限 —— 确定性失败，
+      一轮就停，话术让用户把这次要发的内容拆短 / 新建对话；
+    · context_too_long：这段对话超过模型自己的上下文窗口 —— 同样确定性、一轮就停，
+      话术让用户新建对话 / 压缩历史 / 换更大的模型；
     · ""：网络、超时、429、5xx、用户中断 —— 不记。
 
     参数 message 可以是上游报错正文，也可以是整段事件 JSON 里的任意文本。
@@ -145,9 +160,11 @@ def classify_failure(status: Any, message: Any) -> str:
         code = int(str(status or "").strip())
     except (TypeError, ValueError):
         code = 0
-    # 上游说提示词/上下文太长：不是网络、不是能力，单独给一句可操作的话
-    if any(hint in low for hint in _PROMPT_LONG_HINTS):
-        return "prompt_too_long"
+    # 网关送审超限 / 模型上下文超限：不是网络、不是能力，但两者根因与动作不同，分开归
+    if any(hint in low for hint in _GATEWAY_PROMPT_LONG_HINTS):
+        return "gateway_prompt_too_long"
+    if any(hint in low for hint in _CONTEXT_TOO_LONG_HINTS):
+        return "context_too_long"
     # NOVAI 自己的令牌被拒（/v1/responses 401）：运行已结束，先归 session，别再往下判成
     # 「这个模型没权限」——那会把用户引到换 key / 换模型上。
     if any(hint in low for hint in _SESSION_HINTS):
@@ -455,7 +472,11 @@ def suggestion_for(model: Any, now: Optional[float] = None) -> Dict[str, Any]:
 
 
 def failure_sentence(kind: Any, model: Any = "") -> str:
-    """非能力类失败给用户的一句话（气泡用）；不带 HTTP 码、不带上游 JSON；model_output 也不说成网络问题。"""
+    """非能力类失败给用户的一句话（气泡用）；不带 HTTP 码、不带上游 JSON；model_output 也不说成网络问题。
+
+    两个「太长」分开说：gateway_prompt_too_long 是网关送审的字数上限（拆短 / 新建对话），
+    context_too_long 是模型自己的上下文窗口（新建对话 / 压缩历史 / 换更大的模型）。
+    """
     label = str(model or "").split("::")[-1].strip() or "这个模型"
     value = str(kind or "").strip()
     if value == "session":
@@ -469,8 +490,11 @@ def failure_sentence(kind: Any, model: Any = "") -> str:
                 "请到 设置 → 网络 → 使用系统代理 检查，或清理 NO_PROXY 后重试。")
     if value == "model_output":
         return "这一轮没跑通：模型这次返回的内容格式不完整（不是网络问题），重试一次通常就好。"
-    if value == "prompt_too_long":
-        return ("这一轮没跑通：上下文太长（提示词 + 对话历史超过了这个模型的上限）。"
-                "精简指令、少挂几个引用，或新建对话再试。")
+    if value == "gateway_prompt_too_long":
+        return ("这一轮没跑通：这次请求里所有文字（系统提示 + 整段对话历史）加起来超过了网关送审的字数上限"
+                "（网关内容审核挡回来的，不是模型能力问题）。把这次要发的内容拆短、少贴长文，或新建对话再试。")
+    if value == "context_too_long":
+        return ("这一轮没跑通：这段对话太长，超出了这个模型的上下文窗口（不是模型能力问题）。"
+                "新建对话、压缩历史，或换成上下文更大的模型再试。")
     return "这一轮没跑通：网络或上游不太稳定，稍后再试一次。"
 
