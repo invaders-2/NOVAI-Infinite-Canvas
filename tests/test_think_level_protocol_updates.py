@@ -91,17 +91,19 @@ class ThinkMappingTests(unittest.TestCase):
         return thinking.think_request_fields(protocol, model, level, body_style=body)
 
     def test_openai_levels_are_trimmed_per_model(self):
-        five = list(thinking.THINK_LEVELS)
         four = ["low", "mid", "high", "xhigh"]
         pro = ["mid", "high", "xhigh"]
-        self.assertEqual(thinking.think_levels_for_model("gpt-6.1-terra"), five)
-        self.assertEqual(thinking.think_levels_for_model("gpt-5.6-luna"), five)
-        self.assertEqual(thinking.think_levels_for_model("gpt-6-astra"), five)
+        # gpt-5.6 / gpt-6 全族 8 款 2026-12-11 chat 实测 max 一律 400，四档有效
+        for model in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
+                      "gpt-6-astra", "gpt-6-luna", "gpt-6-sol",
+                      "gpt-6.1-sol", "gpt-6.1-terra"):
+            self.assertEqual(thinking.think_levels_for_model(model), four, model)
         # gpt-6.2 全族只到 xhigh：2026-12-11 实测 max 上游一律 400，显式条目与族规则同口径
         for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-xxx"):
             self.assertEqual(thinking.think_levels_for_model(model), four, model)
-        # gpt-5.5 2026-12-11 实测 reasoning_tokens 恒 0（档位无效）-> 不给入口
-        self.assertIsNone(thinking.think_levels_for_model("gpt-5.5"))
+        # gpt-5.5：/v1/responses 实测在思考（reasoning_tokens 143 / effort=high 179），
+        # chat 只是不上报 reasoning_tokens（completion 仍随档位增长）-> 四档有效
+        self.assertEqual(thinking.think_levels_for_model("gpt-5.5"), four)
         self.assertEqual(thinking.think_levels_for_model("gpt-5.2"), four)
         self.assertEqual(thinking.think_levels_for_model("gpt-5.4-mini"), four)
         self.assertEqual(thinking.think_levels_for_model("gpt-5.4-pro"), pro)
@@ -126,12 +128,20 @@ class ThinkMappingTests(unittest.TestCase):
         self.assertEqual(thinking.think_levels_for_model("minimax-m4-0902"), ["low", "mid", "high"])
         self.assertEqual(self._fields("minimax-m4", "xhigh"), {"reasoning_effort": "high"})
         self.assertEqual(self._fields("minimax-m4", "max"), {"reasoning_effort": "high"})
-        # ③ gpt-6-astra / gpt-6-sol 没有模型页、同代 6.2 实测 max 上游 400 -> 档位表先不动（等探针），
-        #    但档位证据必须降级，不能继续标成 documented
-        for model in ("gpt-6-astra", "gpt-6-sol"):
-            self.assertEqual(thinking.think_levels_for_model(model), list(thinking.THINK_LEVELS), model)
+        # ③ gpt-5.6 / gpt-6 全族 8 款 2026-12-11 chat 实测 max 一律 400（原文 Supported values are:
+        #    'none','low','medium','high','xhigh'）-> 统一四档、max 收敛到 xhigh；这 8 款已实测，
+        #    levels 必须是 documented（第一轮曾降级，第二轮实测后已回填）
+        for model in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
+                      "gpt-6-astra", "gpt-6-luna", "gpt-6-sol",
+                      "gpt-6.1-sol", "gpt-6.1-terra"):
+            self.assertEqual(thinking.think_levels_for_model(model), ["low", "mid", "high", "xhigh"], model)
             self.assertEqual(thinking.think_model_evidence(model),
-                             {"capability": "documented", "levels": "inferred"}, model)
+                             {"capability": "documented", "levels": "documented"}, model)
+            self.assertEqual(self._fields(model, "max"), {"reasoning_effort": "xhigh"}, model)
+        # gpt-5.5 确实在思考（/v1/responses reasoning_tokens 143 / 179），chat 只是没上报 -> 四档
+        self.assertEqual(thinking.think_levels_for_model("gpt-5.5"), ["low", "mid", "high", "xhigh"])
+        self.assertEqual(self._fields("gpt-5.5", "high"), {"reasoning_effort": "high"})
+        self.assertEqual(self._fields("gpt-5.5", "max"), {"reasoning_effort": "xhigh"})
         # ④ Claude 在 chat 兼容链路没有推理参数传输方式（2026-12-11 实测一律 400）
         for model in ("claude-fable-5.1", "claude-fable-5.2", "claude-opus-5-5", "claude-sonnet-4-6"):
             self.assertEqual(thinking.think_transport("apimart", model), "", model)
@@ -150,7 +160,8 @@ class ThinkMappingTests(unittest.TestCase):
         self.assertIsNone(thinking.think_levels_for_model("deepseek-flash"))
         self.assertIsNone(thinking.think_levels_for_model("deepseek-ocr"))
         self.assertEqual(thinking.think_request_fields("apimart", "gpt-5.1-codex", "low"), {})
-        # 摘掉显式条目后只剩规则兜底：glm-5.x 只有开关（no-think）；gpt-5.5 族档位无效，历史 ghost id 也不给入口
+        # 摘掉显式条目后只剩规则兜底：glm-5.x 只有开关（no-think）；gpt-5.5-pro 是 ghost ID，
+        # 真值源只认 gpt-5.5 本体（四档），裸 -pro 变体不给入口
         self.assertIsNone(thinking.think_levels_for_model("glm-5.3-flashx"))
         self.assertIsNone(thinking.think_levels_for_model("gpt-5.5-pro"))
         # 真实条目的档位一行都没动
@@ -159,13 +170,14 @@ class ThinkMappingTests(unittest.TestCase):
         self.assertEqual(thinking.think_levels_for_model("deepseek-v4-flash"), ["low", "high", "max"])
 
     def test_openai_wire_mapping(self):
-        self.assertEqual(self._fields("gpt-6.1-terra", "max"), {"reasoning_effort": "max"})
+        # gpt-5.6 / gpt-6 全族不支持 max：收敛到 xhigh 再发（2026-12-11 chat 实测 max 一律 400）
+        self.assertEqual(self._fields("gpt-6.1-terra", "max"), {"reasoning_effort": "xhigh"})
         self.assertEqual(self._fields("gpt-6.1-terra", "mid"), {"reasoning_effort": "medium"})
         self.assertEqual(self._fields("gpt-6.2-sol", "xhigh"), {"reasoning_effort": "xhigh"})
-        # gpt-6.2 不支持 max：先收敛到 xhigh，再发 xhigh（2026-12-11 实测 max 会 400）
         self.assertEqual(self._fields("gpt-6.2-sol", "max"), {"reasoning_effort": "xhigh"})
-        # gpt-5.5 档位无效：任何档位都不发字段
-        self.assertEqual(self._fields("gpt-5.5", "high"), {})
+        # gpt-5.5 四档：high 直映，max 收敛到 xhigh（上游只有到 xhigh）
+        self.assertEqual(self._fields("gpt-5.5", "high"), {"reasoning_effort": "high"})
+        self.assertEqual(self._fields("gpt-5.5", "max"), {"reasoning_effort": "xhigh"})
         self.assertEqual(self._fields("gpt-5.4-pro", "mid"), {"reasoning_effort": "medium"})
         self.assertEqual(self._fields("gpt-5.4-pro", "low"), {"reasoning_effort": "medium"})  # 收敛到 mid
         # 老 ID 沿用保守 wire：low→minimal / mid→low / high→medium / xhigh→high
@@ -248,8 +260,12 @@ class ThinkMappingTests(unittest.TestCase):
         four = ["low", "mid", "high", "xhigh"]
         three = ["low", "mid", "high"]
         expectations = {
-            "gpt-6.2-sol": four, "gpt-6.2-astra": four, "gpt-6.1-sol": five, "gpt-5.6-sol": five,
-            "gpt-5.5": None, "gpt-5.4": four,
+            # gpt-5.6 / gpt-6 全族 2026-12-11 chat 实测 max 400 -> 四档；gpt-5.5 走 /v1/responses
+            # 实测在思考 -> 也四档
+            "gpt-6.2-sol": four, "gpt-6.2-astra": four, "gpt-6.1-sol": four, "gpt-5.6-sol": four,
+            "gpt-6-astra": four, "gpt-6-luna": four, "gpt-6-sol": four,
+            "gpt-5.6-luna": four, "gpt-5.6-terra": four, "gpt-6.1-terra": four,
+            "gpt-5.5": four, "gpt-5.4": four,
             "claude-fable-5.1": None, "claude-fable-5.2": None,
             "claude-opus-5": None, "claude-opus-5-5": None,
             "gemini-4-neon": four, "gemini-4-hydrogen": four,
@@ -320,7 +336,7 @@ class ThinkMappingTests(unittest.TestCase):
         # /v1/account/models，协议按 apimart（与实际发请求一致）。
         gateway = {
             "chat_models": ["gpt-6.2-sol", "gemini-4-neon", "claude-fable-5.2", "gpt-5.5",
-                            "some-unknown-model"],
+                            "gpt-6.1-terra", "some-unknown-model"],
             "image_models": [], "video_models": [], "audio_models": [],
         }
 
@@ -336,7 +352,10 @@ class ThinkMappingTests(unittest.TestCase):
             caps = cloud_view()["model_caps"]
         self.assertEqual(caps["gpt-6.2-sol"]["think"], ["low", "mid", "high", "xhigh"])
         self.assertEqual(caps["gemini-4-neon"]["think"], ["low", "mid", "high", "xhigh"])
-        for model in ("claude-fable-5.2", "gpt-5.5", "some-unknown-model"):
+        # gpt-5.5 / gpt-6.1-terra 都是实测四档 -> 照常下发入口（第一轮按「档位无效」收回的已恢复）
+        self.assertEqual(caps["gpt-5.5"]["think"], ["low", "mid", "high", "xhigh"])
+        self.assertEqual(caps["gpt-6.1-terra"]["think"], ["low", "mid", "high", "xhigh"])
+        for model in ("claude-fable-5.2", "some-unknown-model"):
             self.assertNotIn(model, caps)
 
         # 显式关掉：整个积分平台都不下发 model_caps（patch.dict 退出时恢复环境）
@@ -567,11 +586,11 @@ class ThinkMappingTests(unittest.TestCase):
         self.assertEqual(thinking.think_model_evidence("claude-sonnet-4-6"),
                          {"capability": "documented", "levels": ""})
         self.assertEqual(thinking.think_model_evidence("gpt-4o-mini"), {"capability": "", "levels": ""})
-        # gpt-5.5 实测档位无效 -> 不给入口
-        self.assertIsNone(main.think_levels_for_model("gpt-5.5"))
+        # gpt-5.5：/v1/responses 实测确实在思考（reasoning_tokens 143 / 179）-> 四档入口
+        self.assertEqual(main.think_levels_for_model("gpt-5.5"), ["low", "mid", "high", "xhigh"])
         # 2026-12-11 线上未上架（403 model_pending / 503 model_price_unavailable）没法实测：
         # 能力 documented，档位证据降到 inferred
-        for model in ("gpt-6.1-sol", "gpt-5.6-sol", "gpt-5.4", "glm-5.2",
+        for model in ("gpt-5.4", "glm-5.2",
                       "qwen4-max", "kimi-k3", "minimax-m3.1-flash"):
             self.assertEqual(thinking.think_model_evidence(model),
                              {"capability": "documented", "levels": "inferred"}, model)
@@ -640,8 +659,8 @@ class ProtocolUpdatesTests(unittest.TestCase):
         caps = provider.get("model_caps") or {}
         # 按厂商文档按模型裁剪：gemini-3-pro-preview-thinking 只有 low/high
         self.assertEqual(caps["gemini-3-pro-preview-thinking"]["think"], ["low", "high"])
-        # gpt-5.5 2026-12-11 实测 reasoning_tokens 恒 0（档位无效）-> 不下发入口
-        self.assertNotIn("gpt-5.5", caps)
+        # gpt-5.5 走 /v1/responses 实测在思考（chat 只是不上报 reasoning_tokens）-> 照常下发四档入口
+        self.assertEqual(caps["gpt-5.5"]["think"], ["low", "mid", "high", "xhigh"])
         self.assertNotIn("gpt-4o-mini", caps)   # 文档没写支持思考 -> 不下发该字段
 
     def test_get_returns_empty_items_when_no_updates(self) -> None:
@@ -967,7 +986,8 @@ class ThinkPassthroughTests(unittest.TestCase):
             spec_for("modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017", "low").effort, "low")
         # 真值源不认的模型 / 没有档位：不发 effort（不发明取值）
         self.assertEqual(spec_for("gpt-4o", "high").effort, "")
-        self.assertEqual(spec_for("gpt-5.5", "high").effort, "")   # 档位无效 -> 不发 effort
+        self.assertEqual(spec_for("gpt-5.5", "high").effort, "high")   # 实测四档：high 直映
+        self.assertEqual(spec_for("gpt-6.1-terra", "max").effort, "xhigh")   # 族上限 xhigh
         self.assertEqual(spec_for("gpt-6.2-sol", "").effort, "")
 
     def test_upstream_rejects_think_param_then_degrades(self) -> None:

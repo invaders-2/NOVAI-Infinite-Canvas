@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""思考档位复测探针（2026-12-11 纠偏后的第二阶段复测，本机无 Key，只写在服务器跑一次）。
+"""思考档位复测探针（2026-12-11 纠偏后的第二阶段复测）。
 
 为什么要这个脚本：真值源里有一批「文档没写、12-11 也没实测到」的档位（gpt-6-astra / gpt-6-sol /
 gpt-6.1-terra / gpt-5.6-*），还有两处按 12-11 数据收敛后必须复核的结论（gpt-5.5 是否真在思考、
 MiniMax-M4 的 xhigh / max 是否与 high 同一个天花板）。这些只有打真实上游才能确认，所以把复测矩阵
 写死成一个可重复跑的探针：每次覆盖写 probe.json / probe.md，不依赖上一次的产物。
 
+2026-12-11 已用服务器网关 Key 实跑过（21 笔约 $0.048，结论已回填 server/protocols/thinking.py）：
+gpt-6 / gpt-5.6 全族 max→400、gpt-5.5 走 /v1/responses 确实在思考（reasoning_tokens 143/179）、
+Claude 4.6 带 thinking 参数在 /v1/messages 是 502。矩阵保留原样，方便日后上游行为变化时重跑复测。
+
 跑法（约 21 笔，硬预算 $0.10）：
     APIMART_API_KEY=... python3 tools/probe_think_levels_1211.py
 
+注意：平台模型 id 大小写敏感——MiniMax-M4 写小写 minimax-m4 会 404，矩阵里一律用平台原样写法。
 安全：Key 只从环境变量读，只放进请求头；不打印、不写进任何产物。上游若把 Key 回显到报错里，
 落盘前会替换成 ***。
 """
@@ -71,9 +76,10 @@ MATRIX = (
     {"protocol": "chat", "model": "gpt-5.6-terra", "level": "max", "effort": "max"},
     # 3) MiniMax-M4：12-11 实测 reasoning_tokens = high 189 / xhigh 149 / max 189。
     # xhigh 与 max 都没超过 high，说明三档以上的差异在噪声里；这 3 笔用来确认天花板确实重复。
-    {"protocol": "chat", "model": "minimax-m4", "level": "high", "effort": "high"},
-    {"protocol": "chat", "model": "minimax-m4", "level": "xhigh", "effort": "xhigh"},
-    {"protocol": "chat", "model": "minimax-m4", "level": "max", "effort": "max"},
+    # id 大小写敏感：平台列表原样是 "MiniMax-M4"，写小写会 404（真值源匹配前会 lower，代码不受影响）
+    {"protocol": "chat", "model": "MiniMax-M4", "level": "high", "effort": "high"},
+    {"protocol": "chat", "model": "MiniMax-M4", "level": "xhigh", "effort": "xhigh"},
+    {"protocol": "chat", "model": "MiniMax-M4", "level": "max", "effort": "max"},
     # 4) Claude：chat 兼容层已实测拒收 thinking 参数（一律 400），这里只验证原生 /v1/messages 的
     # -thinking 别名：4.x 靠别名就能思考、不需要额外参数，别名与基础名各一笔对比 output_tokens
     # 和 content 里有没有 thinking 块。
