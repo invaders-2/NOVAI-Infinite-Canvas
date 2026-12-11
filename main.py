@@ -3156,7 +3156,13 @@ def public_provider(provider):
         caps = {}
         for m in item["chat_models"]:
             if not isinstance(m, str): continue
-            levels = think_levels_for_model(m)
+            # 自带 Key 走 Gemini 原生协议（protocol=gemini，含单模型 model_protocols 覆盖）等上游
+            # 不认 reasoning_effort，不生效就不下发入口（2026-12-11）；apimart / openai 行为不变。
+            protocol = effective_protocol(item, m)
+            # codex 平台的档位走 canvas agent 的 spec.effort（build_spec），不在 chat 请求体里，
+            # 所以不能跟着 think_transport 一起关，否则 codex 平台会丢强度入口。
+            carries = protocol == "codex" or bool(_thinking.think_transport(protocol, m))
+            levels = think_levels_for_model(m) if carries else None
             if levels:
                 caps[m] = {"think": levels}
         if caps:
@@ -8558,13 +8564,9 @@ def chat_think_fields(provider_cfg, model, think_level):
 
 
 def apply_chat_think_fields(body, think_fields):
-    """把推理字段并进请求体；Claude 的 thinking budget 必须 < max_tokens，没设上限时补够。"""
+    """只做合并；Claude 在 chat 兼容层已按 2026-12-11 实测收回，不再补 max_tokens。"""
     think_fields = think_fields or {}
     body.update(think_fields)
-    thinking = think_fields.get("thinking")
-    budget = int((thinking or {}).get("budget_tokens") or 0) if isinstance(thinking, dict) else 0
-    if budget > 0:
-        body.setdefault("max_tokens", max(4096, budget + 8192))
     return body
 
 
@@ -64781,8 +64783,10 @@ _AGENT_STREAM_TOTAL_TIMEOUT_SECONDS = 90.0
 _AGENT_STREAM_FIRST_BYTE_TIMEOUT_THINK_SECONDS = float(os.getenv("NOVAI_AGENT_STREAM_FIRST_TIMEOUT_THINK", "60"))
 _AGENT_STREAM_TOTAL_TIMEOUT_THINK_SECONDS = float(os.getenv("NOVAI_AGENT_STREAM_TOTAL_TIMEOUT_THINK", "180"))
 
-# 能力表没收录、但名字一看就是推理模型的（保守兜底，宁可按思考型放宽）
-_THINK_NAME_HINTS = ("thinking", "reason", "deepseek-r1", "deepseek-v4", "qwq", "o1", "o3", "o4")
+# 能力表没收录、但名字一看就是推理模型的（保守兜底，宁可按思考型放宽）。
+# Claude 虽然不能指定 thinking 参数，但仍在模型侧推理（实测 baseline 输出很长），必须仍按思考型
+# 放宽首包 / 空闲 / 总超时，否则 8s 首包就会误杀。
+_THINK_NAME_HINTS = ("thinking", "reason", "deepseek-r1", "deepseek-v4", "qwq", "o1", "o3", "o4", "claude")
 
 
 def _agent_model_thinks(model):
