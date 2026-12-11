@@ -149,6 +149,13 @@ export const answeredCount = (card: QaCard) => card.questions.filter((_, i) => a
 /** 问题文本本身常带「1.」「2、」这类序号：拼回答时外面还会再编一次号，去掉自带的，免得变成「1. 1.」 */
 const stripNo = (q: string) => String(q || "").replace(/^\s*\d+\s*[.、)）]\s*/, "");
 
+/** 这些开头是问答卡自动拼出来的消息，不是用户自己写的话：看成用户需求会让下一轮把上一轮的回答整段带进去。 */
+export const ANSWER_HEADS = ["补充信息（回答你的问题）", "结果确认（我的反馈）", "不用再问了，按你的理解直接做", "先用这批结果继续", "结果符合要求，继续下一步"];
+export const isQaAnswerText = (text: string) => {
+  const t = String(text || "").trimStart();
+  return !!t && ANSWER_HEADS.some((head) => t.startsWith(head));
+};
+
 /** 问答 → 发回给 Agent 的文字；没答的问题写「你来决定」 */
 export function answerText(card: QaCard): string {
   if (card.kind === "confirm") {
@@ -156,7 +163,7 @@ export function answerText(card: QaCard): string {
     return `结果确认（我的反馈）：\n${lines.join("\n")}\n\n请按我的反馈继续。`.slice(0, 1900);
   }
   const lines = card.questions.map((q, i) => `${i + 1}. ${stripNo(q.q)} → ${answerOf(card, i) || "你来决定"}`);
-  return `补充信息（回答你的问题）：\n${lines.join("\n")}\n\n请按这些继续：${card.goal}`.slice(0, 1900);
+  return `补充信息（回答你的问题）：\n${lines.join("\n")}\n\n请按这些继续。`.slice(0, 1900);
 }
 
 const IMG = /海报|封面|主图|图片|插画|logo|头像|壁纸|banner|广告图|画一|出图|一张图/i;
