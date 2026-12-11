@@ -3,7 +3,7 @@
 //               providers-changed / workflows-changed / comfy-instances-changed（设置变更转发）
 //               cloud_status / canvas_updated（发给当前页）/ asset_library_updated（发给所有页）
 //   页面 → 外壳：navigate {route, canvasId?} / settings-iframe-overlay {open}
-import { state, PAGE_IDS, rememberActive, openCloudLogin, openRechargePage } from './store.js';
+import { state, PAGE_IDS, rememberActive, openCloudLogin, openRechargePage, openSettingsTab } from './store.js';
 
 const listeners = { overlay: [] };
 export function onSettingsOverlay(fn) { listeners.overlay.push(fn); }
@@ -133,8 +133,8 @@ function onMessage(event) {
         return;
     }
     if (d.type === 'open-settings') {
-        state.settingsTab = typeof d.tab === 'string' ? d.tab : 'general';
-        state.settingsOpen = true;
+        // tab:'own-key' 是旧深链接：设置里已没有独立页，落到「通用」并滚动 / 高亮「自带 Key」那段
+        openSettingsTab(typeof d.tab === 'string' ? d.tab : 'general');
         return;
     }
     if (d.type === 'settings-iframe-overlay') {

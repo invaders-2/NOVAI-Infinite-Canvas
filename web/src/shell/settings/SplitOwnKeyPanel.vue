@@ -1,5 +1,5 @@
 <script setup>
-// 设置 → 自带 Key：只服务「拆分图层」（原生分层 / 手动擦字 / 文字识别 / 单层重抠），不进生成链路。
+// 设置 → 通用 → 自带 Key：只服务「拆分图层」（原生分层 / 手动擦字 / 文字识别 / 单层重抠），不进生成链路。
 // 接口见 server/routes/split_layers.py：GET/POST/DELETE /api/canvas/split/own-key，POST .../own-key/test。
 // 可见性：所有用户都能看到（不跟 API 设置一起按管理员限制）；表单不自动保存。
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
@@ -181,7 +181,7 @@ onBeforeUnmount(() => clearTimeout(clearTimer));
 
 <template>
     <div class="sok nv-root">
-        <SetCard title="连接" desc="只要你的 Key 能调 gemini-nano-banana-3 就行——APIMart 官方，或兼容 OpenAI 图片接口的中转站都可以；OpenAI、火山、即梦这类没有这个模型，拆不了。拆分约 $0.17–0.28 一单，费用由你的账户支付；文字识别也用这把 Key。">
+        <SetCard title="自带 Key · 拆分图层" desc="只要你的 Key 能调 gemini-nano-banana-3 就行——APIMart 官方，或兼容 OpenAI 图片接口的中转站都可以；OpenAI、火山、即梦这类没有这个模型，拆不了。拆分约 $0.17–0.28 一单，费用由你的账户支付；文字识别也用这把 Key。">
             <SetRow label="当前状态" :desc="statusDesc">
                 <span class="stt" :class="{ on: info.configured && info.available, warn: info.configured && !info.available, miss: !info.configured }"><i></i>{{ statusText }}</span>
             </SetRow>

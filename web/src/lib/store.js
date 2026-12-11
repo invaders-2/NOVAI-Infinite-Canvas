@@ -40,6 +40,9 @@ export const state = reactive({
     lang: (window.StudioI18n && window.StudioI18n.lang && window.StudioI18n.lang()) || 'zh',
     settingsOpen: false,
     settingsTab: 'general',
+    // 深链接（open-settings tab:'own-key'）落到「通用」后，用序号触发一次滚动 + 短暂高亮
+    settingsFocus: '',
+    settingsFocusSeq: 0,
     cloudLoginOpen: false,
     rechargeOpen: false,
     rechargeSection: 'packs',  // 'packs' | 'billing' | 'help'
@@ -97,6 +100,18 @@ export function openRechargePage(section = 'packs') {
     state.rechargeOpen = true;
 }
 export function closeRechargePage() { state.rechargeOpen = false; }
+
+/** 打开设置到某一页；旧的 own-key 深链接落到「通用」，并让通用页把「自带 Key」那段滚到眼前 */
+export function openSettingsTab(tab = 'general') {
+    const raw = String(tab || 'general');
+    const ownKey = raw === 'own-key';
+    state.settingsTab = ownKey ? 'general' : raw;
+    state.settingsOpen = true;
+    if (ownKey) {
+        state.settingsFocus = 'own-key';
+        state.settingsFocusSeq += 1;
+    }
+}
 
 export function t(key, fallback) {
     void state.lang; // 让模板对语言切换有反应

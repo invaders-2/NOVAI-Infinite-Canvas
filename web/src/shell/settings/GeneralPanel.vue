@@ -1,18 +1,19 @@
 <script setup>
 // 通用：窗口行为 / 启动 / 数据目录 / 存储与缓存 / 语音转写 / 更新
 // 语音转写是本次新增卡（旧外壳 /legacy 的设置弹窗没有这一项）
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import SetCard from './SetCard.vue';
 import SetRow from './SetRow.vue';
 import NvSwitch from '../../components/NvSwitch.vue';
 import NvPills from '../../components/NvPills.vue';
 import NvIcon from '../../components/NvIcon.vue';
-import { toast } from '../../lib/store.js';
+import { toast, state } from '../../lib/store.js';
 import { pyApi, getGeneralSettings } from '../../lib/env.js';
 import { upd, setSource } from '../../lib/update.js';
 import { formatBytes } from '../../lib/format.js';
 import { engineStatusView, componentRepairView, componentInstallMessage, componentInstallLabel } from './engineStatus.js';
 import { cloudServer, loadCloudServer, saveCloudServer } from '../../lib/cloud.js';
+import SplitOwnKeyPanel from './SplitOwnKeyPanel.vue';
 
 const KEY = 'studio_general_settings';
 const g = reactive({ closeToTray: true, showTray: true, autoStart: false, restoreWindow: true, autoCheckUpdate: true });
@@ -675,6 +676,32 @@ const splitComponentText = computed(() => {
 
 const SOURCES = [{ value: 'github', label: 'GitHub' }, { value: 'gitee', label: 'Gitee' }, { value: 'modelscope', label: '国内镜像' }];
 
+/* 「自带 Key · 拆分图层」并入通用页：旧的 open-settings tab:'own-key' 深链接落到通用后，
+   把这一段滚到眼前并给一次短暂软底高亮（不画描边）。读一次就清掉标记，正常打开设置不再重复高亮。 */
+const ownKeyAnchor = ref(null);
+const ownKeyFocus = ref(false);
+let ownKeyFocusTimer = 0;
+let ownKeyScrollTimer = 0;
+function scrollOwnKeyIntoView() {
+    const el = ownKeyAnchor.value;
+    if (el) el.scrollIntoView({ block: 'end', behavior: 'smooth' });
+}
+function revealOwnKeySection() {
+    if (!state.settingsOpen || state.settingsTab !== 'general' || state.settingsFocus !== 'own-key') return;
+    state.settingsFocus = '';
+    nextTick(() => {
+        scrollOwnKeyIntoView();
+        ownKeyFocus.value = true;
+        clearTimeout(ownKeyFocusTimer);
+        ownKeyFocusTimer = setTimeout(() => { ownKeyFocus.value = false; }, 2600);
+        // 通用页其它卡片的数据是异步回填的，会把这一段往下推；等一拍再对一次底
+        clearTimeout(ownKeyScrollTimer);
+        ownKeyScrollTimer = setTimeout(scrollOwnKeyIntoView, 650);
+    });
+}
+watch(() => [state.settingsOpen, state.settingsTab, state.settingsFocusSeq], revealOwnKeySection, { immediate: true });
+onUnmounted(() => { clearTimeout(ownKeyFocusTimer); clearTimeout(ownKeyScrollTimer); });
+
 onMounted(() => {
     load();
     loadLocation();
@@ -885,6 +912,9 @@ onMounted(() => {
             <SetRow label="启动时自动检查更新" desc="关闭后启动不再自动检查；「关于」里的手动检查不受影响"><NvSwitch :model-value="g.autoCheckUpdate" label="启动时自动检查更新" @update:model-value="save('autoCheckUpdate', $event)" /></SetRow>
             <SetRow label="更新源" desc="与更新弹窗里的来源选择保持同步"><NvPills :model-value="upd.source" :options="SOURCES" label="更新源" @update:model-value="setSource" /></SetRow>
         </SetCard>
+        <div id="settings-own-key" ref="ownKeyAnchor" class="ownkey-anchor" :class="{ 'is-focus': ownKeyFocus }">
+            <SplitOwnKeyPanel />
+        </div>
     </div>
 </template>
 
@@ -932,4 +962,8 @@ onMounted(() => {
 .cs-badge .nv-i { width: 13px; height: 13px; color: var(--ink-3); flex: none; }
 .cs-badge.custom .nv-i { color: var(--accent); }
 .cs-note { margin: 10px 0 0; padding: 0 2px; color: var(--ink-2); font: 400 11.5px/1.6 var(--font-sans); }
+/* 自带 Key 段：外层只做锚点与深链接落地的一次软底高亮，不画描边 */
+.ownkey-anchor { margin: 28px -10px 0; padding: 10px; border-radius: 18px; scroll-margin: 8px; transition: background 360ms var(--ease-out); }
+.ownkey-anchor.is-focus { background: var(--fill-2); }
+@media (prefers-reduced-motion: reduce) { .ownkey-anchor { transition: none; } }
 </style>

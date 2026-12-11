@@ -4,9 +4,10 @@
  * 「拆分图层」首次使用提示 + 设置里「自带 Key」页（前端契约）：
  *   · 只弹一次：localStorage 键 novai.split.firstRun.v1，展示即标记，第二次不再弹；
  *   · 「去设置填 Key」走外壳现成的 open-settings 消息，tab 必须是 own-key；
- *   · 没积分也没 Key 时主按钮「用积分继续」置灰并说明（带「设置 → 自带 Key」指路）；
- *   · 设置页所有用户可见（不跟 API 设置一起按管理员限制），字段 / 按钮 / 接口路径齐全；
- *   · 工具条置灰原因带「设置 → 自带 Key」指引。
+ *   · 没积分也没 Key 时主按钮「用积分继续」置灰并说明（带「设置 → 通用 → 自带 Key」指路）；
+ *   · 「自带 Key」已并入「设置 → 通用」的底部一段；侧栏不再有独立 tab；
+ *   · 旧深链接 open-settings tab:'own-key' 落到「通用」并滚动 / 高亮这一段；
+ *   · 工具条置灰原因带「设置 → 通用 → 自带 Key」指引。
  * splitFirstRun 的行为用画布自带 esbuild 打成临时 bundle 跑；其余读源码 / 构建产物。
  */
 const fs = require('fs');
@@ -80,57 +81,73 @@ async function main() {
     fr.openSplitOwnKeySettings((msg) => sent.push(msg));
     assert.deepStrictEqual(sent, [{ type: 'open-settings', tab: 'own-key' }], '去设置 = 外壳现成的 open-settings 消息，tab=own-key');
 
-    /* ---------- 无积分无 Key：主按钮置灰并说明 ---------- */
-    const blocked = fr.splitFirstRunCopy(false, '');
-    assert.strictEqual(blocked.primaryLabel, '用积分继续', '主按钮文案「用积分继续」');
-    assert.strictEqual(blocked.primaryDisabled, true, '没积分没 Key 时主按钮置灰');
-    assert.ok(blocked.primaryHint.includes('设置 → 自带 Key'), '置灰说明要带「设置 → 自带 Key」指路');
-    assert.strictEqual(blocked.secondaryLabel, '去设置填 Key', '次按钮「去设置填 Key」');
-    assert.strictEqual(blocked.footer, '只提示这一次', '底部小字「只提示这一次」');
-    assert.ok(blocked.intro.includes('$0.17–0.28'), '说明卡写清一张约 $0.17–0.28');
-    assert.ok(blocked.creditsTitle.includes('NOVAI 积分') && blocked.ownKeyTitle.includes('自己的 Key'), '两种付法都写出来');
-    assert.ok(blocked.ownKeyDesc.includes('中转站'), '说明卡写清 APIMart 或自己的中转站都行');
-    assert.strictEqual(fr.splitFirstRunCopy(false, '还没填自带的 APIMart Key；去「设置 → 自带 Key」填一下，或切到 NOVAI 积分').primaryHint,
-        '还没填自带的 APIMart Key；去「设置 → 自带 Key」填一下，或切到 NOVAI 积分', '后端已带指路时不重复拼');
-    const ready = fr.splitFirstRunCopy(true, '');
-    assert.strictEqual(ready.primaryDisabled, false, '积分可用时主按钮可点');
-    assert.strictEqual(ready.primaryHint, '', '可用时没有置灰说明');
+    /* ---------- 只对未登录用户弹；已登录直接开拆，不打扰 ---------- */
+    assert.strictEqual(fr.shouldShowSplitFirstRun(false, false), true, '未登录、没提示过 → 要弹');
+    assert.strictEqual(fr.shouldShowSplitFirstRun(true, false), false, '已登录 → 不弹，直接开拆');
+    assert.strictEqual(fr.shouldShowSplitFirstRun(false, true), false, '未登录但提示过 → 不再弹');
+    assert.strictEqual(fr.shouldShowSplitFirstRun(true, true), false, '已登录且提示过 → 不弹');
 
-    /* ---------- 工具条接上首次提示 ---------- */
+    const copy = fr.splitFirstRunCopy();
+    assert.strictEqual(copy.loginLabel, '登录用积分', '未登录主按钮「登录用积分」');
+    assert.strictEqual(copy.keyLabel, '用自己的 Key', '未登录次按钮「用自己的 Key」');
+    assert.ok(!('primaryDisabled' in copy) && !('primaryHint' in copy), '不再放一个点不动的「用积分继续」');
+    assert.strictEqual(copy.footer, '只提示这一次', '底部小字「只提示这一次」');
+    assert.ok(copy.intro.includes('$0.17–0.28'), '说明卡写清一张约 $0.17–0.28');
+    assert.ok(copy.creditsTitle.includes('NOVAI 积分') && copy.ownKeyTitle.includes('自己的 Key'), '两种付法都写出来');
+    assert.ok(copy.ownKeyDesc.includes('中转站') && copy.ownKeyDesc.includes('设置 → 通用 → 自带 Key'), '说明卡写清 APIMart / 中转站以及新设置路径');
+
+    /* ---------- 工具条接上登录判定 + 首次提示 ---------- */
     const gen = read('novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx');
     assert.ok(gen.includes('import { openSplitFirstRun } from "./SplitFirstRun";'), 'GenPanel 引入说明卡');
-    assert.ok(gen.includes('import { splitFirstRunSeen } from "../splitFirstRun";'), 'GenPanel 引入只弹一次的判断');
-    const click = gen.slice(gen.indexOf('if (!splitOK) return;'), gen.indexOf('startAutoSplit(store, node.id);', gen.indexOf('if (!splitOK) return;')) + 40);
-    assert.ok(click.includes('splitFirstRunSeen()') && click.includes('openSplitFirstRun({ available: splitOK'), '第一次点「拆分图层」先弹说明卡');
-    assert.ok(click.includes('startAutoSplit(store, node.id)'), '说明卡之后仍走 startAutoSplit');
+    assert.ok(gen.includes('import { shouldShowSplitFirstRun, splitFirstRunSeen } from "../splitFirstRun";'), 'GenPanel 引入登录判定与只弹一次');
+    assert.ok(gen.includes('getCloudAccount') && gen.includes('refreshCloudAccount'), '用画布现有登录态（cloudState）判断，不另存状态');
+    assert.ok(gen.includes('async function splitWithFirstRun') && gen.includes('shouldShowSplitFirstRun(loggedIn, splitFirstRunSeen())'), '只有未登录才弹说明卡');
+    assert.ok(gen.includes('void splitWithFirstRun(store, node.id, () => startAutoSplit(store, node.id))'), '工具条走登录判定后开拆');
 
     const card = read('novai-canvas-ui/src/canvas/canvas-next/ui/SplitFirstRun.tsx');
     assert.ok(card.includes('markSplitFirstRunSeen();'), '说明卡展示即写本地标记（Esc / 点遮罩关掉也不再弹）');
-    assert.ok(card.includes('openSplitOwnKeySettings()'), '「去设置填 Key」接 openSplitOwnKeySettings');
-    assert.ok(card.includes('disabled={copy.primaryDisabled}'), '主按钮按可用性置灰');
+    assert.ok(card.includes('openSplitOwnKeySettings()'), '「用自己的 Key」接 openSplitOwnKeySettings');
+    assert.ok(card.includes('openShellLogin()'), '「登录用积分」打开现有登录门槛');
+    assert.ok(card.includes('copy.loginLabel') && card.includes('copy.keyLabel'), '两个按钮都用未登录文案');
+    assert.ok(!card.includes('primaryDisabled') && !card.includes('用积分继续'), '不再有置灰的「用积分继续」');
     const css = read('novai-canvas-ui/src/canvas/canvas-next/ui/split-first-run.css');
     assert.ok(css.includes('.cn-root .modal.split-first-run'), '说明卡有自己的弹层尺寸');
     assert.ok(css.includes('-webkit-app-region: no-drag'), '说明卡声明 no-drag（Electron 里按钮可点）');
     assert.ok(!/border\s*:\s*1px|outline\s*:\s*1px|inset 0 0 0 1px/.test(css), '说明卡不画 1px 描边（遵守设计约束）');
     assert.ok(card.includes('openModal(') && card.includes('"split-first-run"'), '说明卡用画布统一弹层（磨砂底 / 入场动效）');
 
-    /* ---------- 置灰原因带「设置 → 自带 Key」 ---------- */
+    /* ---------- 置灰原因带「设置 → 通用 → 自带 Key」 ---------- */
     const cloud = read('novai-canvas-ui/src/canvas/canvas-next/splitCloud.ts');
-    assert.ok(cloud.includes('设置 → 自带 Key'), 'SPLIT_NEED_CREDITS / 悬停原因带「设置 → 自带 Key」');
-    assert.ok(cloud.includes('也可在「设置 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key'), '后端 reason 没带指路时由 splitReason 补上');
+    assert.ok(cloud.includes('设置 → 通用 → 自带 Key'), 'SPLIT_NEED_CREDITS / 悬停原因带「设置 → 通用 → 自带 Key」');
+    assert.ok(cloud.includes('也可在「设置 → 通用 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key'), '后端 reason 没带指路时由 splitReason 补上');
+    assert.ok(cloud.includes('ownKeySettingsPath') && cloud.includes('replace(/设置\\s*→\\s*自带\\s*Key/g'), '后端旧路径自动归一');
 
-    /* ---------- 设置页：所有用户可见 ---------- */
+    /* ---------- 设置侧栏：不再有独立「自带 Key」 ---------- */
     const modal = read('web/src/shell/SettingsModal.vue');
-    assert.ok(modal.includes("import SplitOwnKeyPanel from './settings/SplitOwnKeyPanel.vue';"), '设置弹窗引入自带 Key 面板');
-    assert.ok(modal.includes("{ id: 'own-key', icon: 'key', label: '自带 Key'"), 'GROUPS 里注册 id=own-key / 标题「自带 Key」');
-    assert.ok(modal.includes("desc: '拆分图层用自己的 Key（APIMart 或你的中转站），费用由你的账户支付。'"), '导航描述写清「自己的 Key（APIMart / 中转站）」');
-    assert.ok(modal.includes('TABS.filter(x => x.id !== \'api-settings\')'), '可见性只过滤管理员页 api-settings；own-key 所有用户可见');
-    assert.ok(modal.includes("<SplitOwnKeyPanel v-else-if=\"tab.id === 'own-key'\" />"), '右侧内容区挂载自带 Key 面板');
+    assert.ok(!modal.includes("id: 'own-key'"), 'GROUPS 里删掉独立「自带 Key」tab');
+    assert.ok(!modal.includes('SplitOwnKeyPanel'), '设置弹窗不再直接挂自带 Key 面板（移进通用页）');
+    assert.ok(modal.includes('TABS.filter(x => x.id !== \'api-settings\')'), '可见性仍只过滤管理员页 api-settings');
+
+    /* ---------- 通用页底部：自带 Key 段 + 深链接滚动 / 高亮 ---------- */
+    const general = read('web/src/shell/settings/GeneralPanel.vue');
+    assert.ok(general.includes("import SplitOwnKeyPanel from './SplitOwnKeyPanel.vue';"), '通用页引入自带 Key 段');
+    assert.ok(general.includes('<SplitOwnKeyPanel />'), '通用页底部渲染自带 Key 段');
+    assert.ok(general.includes('id="settings-own-key"') && general.includes('ownkey-anchor'), '通用页给这一段留了锚点');
+    assert.ok(general.includes('revealOwnKeySection') && general.includes("scrollIntoView({ block: 'end'"), '深链接落到通用后滚到这一段');
+    assert.ok(general.includes('ownKeyFocus') && general.includes('is-focus'), '滚到这一段后给一次短暂高亮');
+    assert.ok(general.includes('settingsFocus') && general.includes('settingsFocusSeq'), '消费深链接标记，正常打开设置不重复高亮');
+
+    const bridge = read('web/src/lib/bridge.js');
+    const storeJs = read('web/src/lib/store.js');
+    assert.ok(bridge.includes('openSettingsTab(typeof d.tab'), '外壳 open-settings 走统一入口');
+    assert.ok(storeJs.includes('export function openSettingsTab') && storeJs.includes("raw === 'own-key'"), 'own-key 深链接在统一入口里映射');
+    assert.ok(storeJs.includes("state.settingsTab = ownKey ? 'general' : raw") && storeJs.includes('settingsFocusSeq += 1'), 'own-key 落到「通用」并触发一次高亮');
 
     const panel = read('web/src/shell/settings/SplitOwnKeyPanel.vue');
     for (const needle of ['/api/canvas/split/own-key', "API + '/test'", "method: 'POST'", "method: 'DELETE'", '服务地址', 'API Key', '识别模型', '模型名', 'splitModel', '测试连接', '保存', '清除', 'keyPreview']) {
         assert.ok(panel.includes(needle), '设置面板包含 ' + needle);
     }
+    assert.ok(panel.includes('title="自带 Key · 拆分图层"'), '通用页里这一段的标题是「自带 Key · 拆分图层」');
     assert.ok(panel.includes('只要你的 Key 能调 gemini-nano-banana-3 就行'), '说明区写清「能调这个模型就行」（APIMart 或兼容 OpenAI 图片接口的中转站）');
     assert.ok(panel.includes('OpenAI、火山、即梦这类没有这个模型，拆不了'), '说明区列出拆不了的平台');
     assert.ok(panel.includes('可填 APIMart（https://api.apimart.ai）或你自己的中转站地址'), '服务地址可填 APIMart 或中转站');
@@ -146,15 +163,16 @@ async function main() {
 
     /* ---------- 构建产物 ---------- */
     const built = read('static/novai-canvas/canvas.js');
-    for (const needle of ['novai.split.firstRun.v1', '用积分继续', '去设置填 Key', '只提示这一次', '设置 → 自带 Key', '中转站']) {
+    for (const needle of ['novai.split.firstRun.v1', '登录用积分', '用自己的 Key', '只提示这一次', '设置 → 通用 → 自带 Key', '中转站']) {
         assert.ok(built.includes(needle), '画布构建产物包含「' + needle + '」');
     }
-    assert.ok(v2HasNeedle('自带 Key') && v2HasNeedle('/api/canvas/split/own-key'), 'V2 设置构建产物包含「自带 Key」页与接口');
+    assert.ok(!built.includes('用积分继续'), '画布构建产物不再有「用积分继续」');
+    assert.ok(v2HasNeedle('自带 Key · 拆分图层') && v2HasNeedle('/api/canvas/split/own-key'), 'V2 通用页构建产物包含「自带 Key · 拆分图层」段与接口');
 
     /* ---------- 仓库规则补例外 ---------- */
     assert.ok(read('AGENTS.md').includes('仅用于拆分图层的 Key（APIMart 官方或兼容 OpenAI 图片接口的中转站）'), 'AGENTS.md 记下「只用于拆分图层」的例外');
 
-    console.log('[PASS] 拆分首次提示：只弹一次（localStorage）+ 去设置 tab=own-key + 无积分无 Key 时按钮文案 / 指路；设置「自带 Key」页所有用户可见，构建产物与 AGENTS 例外都在');
+    console.log('[PASS] 拆分首次提示：只对未登录弹一次（localStorage）+ 登录用积分 / 用自己的 Key；深链接 tab=own-key 落到设置→通用并高亮；自带 Key 已并入通用页，构建产物与 AGENTS 例外都在');
 }
 
 main().catch((err) => { console.error(err); process.exit(1); });

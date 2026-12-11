@@ -258,7 +258,7 @@ assert(cloud.includes('export function splitAvailable(quote?: SplitQuote | null)
 assert(cloud.includes('return balance + 1e-6 < reserve ? reserve : 0;'), '置灰门槛只比 begin 的预留额（reserve），不比典型值');
 assert(cloud.includes('if (reserve > 0) return `余额需 ≥ ${reserve} 积分`;'), '悬停提示「余额需 ≥ M 积分」');
 assert(cloud.includes('reserve?: number | null;'), 'quote 契约带 reserve（需余额 ≥ M）');
-assert(cloud.includes('export const SPLIT_NEED_CREDITS = "拆分图层需要积分，或在「设置 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key";'), '置灰悬停的固定文案（带「设置 → 自带 Key」指路）');
+assert(cloud.includes('export const SPLIT_NEED_CREDITS = "拆分图层需要积分，或在「设置 → 通用 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key";'), '置灰悬停的固定文案（带「设置 → 通用 → 自带 Key」指路）');
 assert(cloud.includes('export function splitTitle(quote?: SplitQuote | null, action = "拆分图层")'), 'splitTitle 的整句提示仍保留（复用报价门槛）');
 assert(cloud.includes('export function splitPriceLabel') && cloud.includes('void quote;') && cloud.includes('return base;'), 'splitPriceLabel 固定返回 base「拆分」');
 assert(!cloud.includes('· 约 ${credits} 积分') && !/约\s*\$\{credits\}\s*积分/.test(cloud), 'splitCloud 不再拼「约 N 积分」');

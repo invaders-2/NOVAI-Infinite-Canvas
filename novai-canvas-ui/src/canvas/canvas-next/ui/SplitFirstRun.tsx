@@ -1,17 +1,19 @@
 /**
- * 首次拆分的说明卡（只提示一次）：图片工具条点「拆分图层」时弹。
- * 「用积分继续」直接开始这次拆分；「去设置填 Key」走外壳的 open-settings（tab=own-key）。
+ * 首次拆分的说明卡（只对未登录用户、只提示一次）：图片工具条点「拆分图层」时弹。
+ * 主按钮「登录用积分」打开现有登录门槛；次按钮「用自己的 Key」去「设置 → 通用 → 自带 Key」。
+ * 已登录用户不会看到这张卡（直接开拆，积分不够交给工具条置灰 + 报价原因）。
  * 文案 / 本地标记在 splitFirstRun.ts，这里只管长什么样。
  */
 import { markSplitFirstRunSeen, openSplitOwnKeySettings, splitFirstRunCopy } from "../splitFirstRun";
+import { openShellLogin } from "../cloudState";
 import { openModal } from "./overlay";
 import { Icon } from "./Icon";
 import "./split-first-run.css";
 
-export function openSplitFirstRun(opts: { available: boolean; reason?: string; onContinue: () => void }) {
+export function openSplitFirstRun() {
   // 展示即标记：Esc / 点遮罩关掉也算提示过，下次不再弹（需求：只提示这一次）
   markSplitFirstRunSeen();
-  const copy = splitFirstRunCopy(opts.available, opts.reason || "");
+  const copy = splitFirstRunCopy();
   openModal((close) => (
     <div className="sfr">
       <button type="button" className="sfr-x" aria-label="关闭" title="关闭" onClick={close}><Icon name="x" /></button>
@@ -28,10 +30,9 @@ export function openSplitFirstRun(opts: { available: boolean; reason?: string; o
           <span className="sfr-opt-tx"><b>{copy.ownKeyTitle}</b><span>{copy.ownKeyDesc}</span></span>
         </div>
       </div>
-      {copy.primaryDisabled && copy.primaryHint ? <p className="sfr-hint"><Icon name="alert" />{copy.primaryHint}</p> : null}
       <div className="sfr-acts">
-        <button type="button" className="sfr-btn" onClick={() => { markSplitFirstRunSeen(); close(); openSplitOwnKeySettings(); }}>{copy.secondaryLabel}</button>
-        <button type="button" className="sfr-btn primary" disabled={copy.primaryDisabled} title={copy.primaryDisabled ? copy.primaryHint : ""} onClick={() => { markSplitFirstRunSeen(); close(); opts.onContinue(); }}>{copy.primaryLabel}</button>
+        <button type="button" className="sfr-btn" onClick={() => { markSplitFirstRunSeen(); close(); openSplitOwnKeySettings(); }}>{copy.keyLabel}</button>
+        <button type="button" className="sfr-btn primary" onClick={() => { markSplitFirstRunSeen(); close(); openShellLogin(); }}>{copy.loginLabel}</button>
       </div>
       <p className="sfr-foot">{copy.footer}</p>
     </div>

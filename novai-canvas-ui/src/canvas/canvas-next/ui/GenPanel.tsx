@@ -37,13 +37,13 @@ import { displaySrc } from "../stack";
 import { splitPlaceholderOf } from "../layerGroup";
 import { OptCards, normRatio, ratioShape } from "./OptCards";
 import { OptimizeButton } from "./OptimizeButton";
-import { cloudGenerationBlockReason, useCloudAccount } from "../cloudState";
+import { cloudGenerationBlockReason, getCloudAccount, refreshCloudAccount, useCloudAccount } from "../cloudState";
 import { DurationSlider } from "./DurationSlider";
 import { EffortSlider } from "./EffortSlider";
 import { useEditorState } from "./editors/registry";
 import { startAutoSplit } from "./editors/autoSplit";
 import { openSplitFirstRun } from "./SplitFirstRun";
-import { splitFirstRunSeen } from "../splitFirstRun";
+import { shouldShowSplitFirstRun, splitFirstRunSeen } from "../splitFirstRun";
 import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud";
 import { draftToFinal, draftToFinalTask, smartClip, trimToNode } from "../videoTools";
 import { videoAiMenu } from "./VideoTools";
@@ -314,6 +314,14 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
     style={{ left: atRef.current!.left, top: atRef.current!.top, scale: 1 }} onPointerDown={onPointerDown}><Icon name="plus" animateOnHover={false} /></button>;
 }
 
+/** 第一次拆分：只有未登录用户先看一次说明卡；已登录直接开拆（积分不够交给工具条置灰 + 报价原因） */
+async function splitWithFirstRun(store: CanvasStore, id: string, run: () => void) {
+  const account = getCloudAccount();
+  const loggedIn = account.loaded ? account.loggedIn : !!(await refreshCloudAccount().catch(() => null))?.loggedIn;
+  if (shouldShowSplitFirstRun(loggedIn, splitFirstRunSeen())) { openSplitFirstRun(); return; }
+  run();
+}
+
 function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; running: boolean; progress: number; style: React.CSSProperties; refEl: React.RefObject<HTMLDivElement | null> }) {
   const ctl = useCtl(); const store = ctl.store; const out = isGenKind(node.kind) ? outOf(node) : null; const g = isGenKind(node.kind) ? genOf(node) : null;
   // 云端的报价：图片节点的「拆分图层」按它显示「拆分 · 约 N 积分」，不可用时置灰（悬停说原因）
@@ -422,11 +430,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     // 「拆分图层」：积分模式显示「拆分 · 约 N 积分」，自带 Key 只显示「拆分」；quote 不可用时置灰、悬停说原因
     <FloatMenuButton key="layersplit" icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}
       disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote), "data-price": splitPriceLabel(splitQuote) }}
-      onClick={() => {
-        if (!splitOK) return;
-        if (!splitFirstRunSeen()) { openSplitFirstRun({ available: splitOK, reason: splitReason(splitQuote), onContinue: () => startAutoSplit(store, node.id) }); return; }
-        startAutoSplit(store, node.id);
-      }} />,
+      onClick={() => { if (!splitOK) return; void splitWithFirstRun(store, node.id, () => startAutoSplit(store, node.id)); }} />,
     B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
   else if (node.kind === "text") items = [bgBtn(), tagBtn(), <span key="s" className="vsep" />, B("copy", "copy", "复制全部", "", async () => { try { await navigator.clipboard.writeText(textOf(node)); store.toast("已复制全部内容"); } catch { store.toast("剪贴板不可用"); } }), B("lib", "libadd", "保存到素材库", "", (el) => { const r = el.getBoundingClientRect(); void saveNodeToLibrary(ctl, node, { x: r.left, y: r.bottom + 6 }); }), B("full", "expand", "全屏编辑", "", () => window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: node.id })))];
   else if (node.kind === "video" && out) items = [

@@ -42,8 +42,12 @@ export type SplitQuoteRequest = { assetRef?: string; path?: string; mode: string
 export const SPLIT_QUOTE_PATH = "/api/canvas/split/quote";
 export const SPLIT_PATH = "/api/canvas/split";
 export const SPLIT_CANCEL_PATH = "/api/canvas/split/cancel";
-/** quote 不可用时按钮的悬停提示：必须带上「设置 → 自带 Key」的指路，用户才知道去哪补 Key */
-export const SPLIT_NEED_CREDITS = "拆分图层需要积分，或在「设置 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key";
+/** quote 不可用时按钮的悬停提示：必须带上「设置 → 通用 → 自带 Key」的指路，用户才知道去哪补 Key */
+export const SPLIT_NEED_CREDITS = "拆分图层需要积分，或在「设置 → 通用 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key";
+/** 旧文案里的「设置 → 自带 Key」统一改成新路径（后端 reason 可能还是旧路径） */
+export function ownKeySettingsPath(text: string): string {
+  return String(text || "").replace(/设置\s*→\s*自带\s*Key/g, "设置 → 通用 → 自带 Key");
+}
 
 const QUOTE_TTL_MS = 5 * 60 * 1000;
 const QUOTE_MISS_TTL_MS = 20 * 1000;
@@ -150,13 +154,13 @@ export function splitAvailable(quote?: SplitQuote | null): boolean {
   return splitReserveShort(quote) <= 0;
 }
 
-/** 置灰时悬停要说的原因：余额不够预留优先，其次后端 reason，最后固定文案；都必须带「设置 → 自带 Key」的指路 */
+/** 置灰时悬停要说的原因：余额不够预留优先，其次后端 reason，最后固定文案；都必须带「设置 → 通用 → 自带 Key」的指路 */
 export function splitReason(quote?: SplitQuote | null): string {
   const reserve = splitReserveShort(quote);
   if (reserve > 0) return `余额需 ≥ ${reserve} 积分`;
   if (splitAvailable(quote)) return "";
-  const reason = String(quote?.reason || "").trim() || SPLIT_NEED_CREDITS;
-  return /设置\s*→\s*自带\s*Key/.test(reason) ? reason : reason + "；也可在「设置 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key";
+  const reason = ownKeySettingsPath(String(quote?.reason || "").trim()) || SPLIT_NEED_CREDITS;
+  return /设置\s*→\s*通用\s*→\s*自带\s*Key/.test(reason) ? reason : reason + "；也可在「设置 → 通用 → 自带 Key」填一把能调 gemini-nano-banana-3 的 Key";
 }
 
 /** 按钮标签固定「拆分」：报价只决定可用性，不把价格拼进 UI（保留 quote 参数兼容现有调用） */

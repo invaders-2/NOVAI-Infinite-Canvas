@@ -9,7 +9,6 @@ import BackupPanel from './settings/BackupPanel.vue';
 import AppearancePanel from './settings/AppearancePanel.vue';
 import AboutPanel from './settings/AboutPanel.vue';
 import ApiOverview from './settings/ApiOverview.vue';
-import SplitOwnKeyPanel from './settings/SplitOwnKeyPanel.vue';
 import SkillsPanel from './settings/SkillsPanel.vue';
 import WorkflowSettingsPanel from './settings/WorkflowSettingsPanel.vue';
 import MemoryPanel from './settings/MemoryPanel.vue';
@@ -29,7 +28,6 @@ const GROUPS = [
     ] },
     { id: 'create', label: '创作能力', tabs: [
         { id: 'api-settings', icon: 'key', label: 'API 与模型', desc: '平台地址、Key 和模型列表。点一个平台打开管理窗口。' },
-        { id: 'own-key', icon: 'key', label: '自带 Key', desc: '拆分图层用自己的 Key（APIMart 或你的中转站），费用由你的账户支付。' },
         { id: 'comfyui-settings', icon: 'workflow', i18n: 'common.comfyuiSettings', label: '工作流', desc: 'ComfyUI 后端与工作流。', descKey: 'comfy.subtitle' },
         { id: 'mcp', icon: 'plug', label: '插件', desc: '本机 MCP 服务与工具，给画布助手调用。' },
         { id: 'skills', icon: 'wand2', label: '技能', desc: '内置技能与自己导入的技能，画布助手按需调用。' },
@@ -61,11 +59,10 @@ const stats = ref({});
 async function loadStats() {
     const next = {};
     const get = url => fetch(url, { headers: { Accept: 'application/json' } }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-    const [prov, mcp, skills, ownKey] = await Promise.all([canApi.value ? get('/api/providers') : null, get('/api/mcp/servers'), get('/api/skills'), get('/api/canvas/split/own-key')]);
+    const [prov, mcp, skills] = await Promise.all([canApi.value ? get('/api/providers') : null, get('/api/mcp/servers'), get('/api/skills')]);
     if (prov && Array.isArray(prov.providers)) next['api-settings'] = prov.providers.length + ' 个平台';
     if (mcp && Array.isArray(mcp.servers)) next.mcp = mcp.servers.filter(x => x.enabled).length + ' 个开启';
     if (skills && Array.isArray(skills.skills)) next.skills = skills.skills.length + ' 个';
-    if (ownKey && typeof ownKey.configured === 'boolean') next['own-key'] = ownKey.configured ? '已配置' : '未配置';
     stats.value = next;
 }
 function stat(x) { return x.id === 'about' ? (state.version ? versionLabel(state.version) : '') : (stats.value[x.id] || ''); }
@@ -148,7 +145,7 @@ onMounted(() => {
 });
 watch(canApi, () => enforceAllowedTab());
 watch(() => state.settingsOpen, open => { if (open) { q.value = ''; loadStats(); } }, { immediate: true });
-watch(() => state.settingsTab, (id, prev) => { if (prev === 'mcp' || prev === 'skills' || prev === 'api-settings' || prev === 'own-key') loadStats(); });
+watch(() => state.settingsTab, (id, prev) => { if (prev === 'mcp' || prev === 'skills' || prev === 'api-settings') loadStats(); });
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 </script>
 
@@ -184,7 +181,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                             <UserPanel v-else-if="tab.id === 'user'" />
                             <MemoryPanel v-else-if="tab.id === 'memory'" />
                             <ApiOverview v-else-if="tab.id === 'api-settings'" />
-                            <SplitOwnKeyPanel v-else-if="tab.id === 'own-key'" />
                             <PluginsPanel v-else-if="tab.id === 'mcp'" />
                             <SkillsPanel v-else-if="tab.id === 'skills'" />
                             <BackupPanel v-else-if="tab.id === 'backup'" />
