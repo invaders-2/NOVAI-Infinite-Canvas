@@ -1,0 +1,106 @@
+/* 首次拆分说明卡：沿用画布弹层同一套磨砂底（.modal 自带 --modal + blur），不画描边，
+   层级靠间距 / 半透明软底 / 柔和阴影；按钮按压用 scale(.98) 给即时反馈。 */
+.cn-root .modal.split-first-run {
+  position: relative;
+  width: min(440px, calc(100vw - 32px));
+  border-radius: 20px;
+  overflow: hidden;
+  /* Electron 的拖动区按矩形算：弹层里的按钮必须自己声明 no-drag，否则点击会被当成拖窗口 */
+  -webkit-app-region: no-drag;
+}
+.cn-root .sfr {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 26px 18px;
+}
+.cn-root .sfr-x {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg3);
+  background: transparent;
+  transition: background var(--d-quick) var(--e), color var(--d-quick) var(--e), transform var(--d-quick) var(--e);
+}
+.cn-root .sfr-x:hover { background: var(--hover); color: var(--fg); }
+.cn-root .sfr-x:active { transform: scale(.94); }
+.cn-root .sfr-x .nv-i { width: 15px; height: 15px; }
+.cn-root .sfr-ic {
+  width: 42px;
+  height: 42px;
+  margin-bottom: 14px;
+  border-radius: 13px;
+  background: var(--sunken);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg);
+}
+.cn-root .sfr-ic .nv-i { width: 20px; height: 20px; }
+.cn-root .sfr h3 { margin: 0 0 6px; font: 600 17px/24px var(--font); letter-spacing: -.01em; color: var(--fg); }
+.cn-root .sfr-lead { margin: 0 0 16px; font: 400 13px/20px var(--font); color: var(--fg2); }
+.cn-root .sfr-opts { display: flex; flex-direction: column; gap: 8px; }
+.cn-root .sfr-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--sunken);
+}
+.cn-root .sfr-opt-ic {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--hover);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg);
+}
+.cn-root .sfr-opt-ic .nv-i { width: 16px; height: 16px; }
+.cn-root .sfr-opt-tx { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cn-root .sfr-opt-tx b { font: 500 13px/18px var(--font); color: var(--fg); }
+.cn-root .sfr-opt-tx span { font: 400 11.5px/17px var(--font); color: var(--fg2); }
+.cn-root .sfr-hint {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  background: var(--sunken);
+  color: var(--bad);
+  font: 400 12px/18px var(--font);
+}
+.cn-root .sfr-hint .nv-i { width: 14px; height: 14px; margin-top: 2px; flex: none; }
+.cn-root .sfr-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.cn-root .sfr-btn {
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--hover);
+  color: var(--fg);
+  font: 500 13px/1 var(--font);
+  cursor: pointer;
+  transition: background var(--d-quick) var(--e), transform var(--d-quick) var(--e), opacity var(--d-quick) var(--e);
+}
+.cn-root .sfr-btn:hover { background: var(--line); }
+.cn-root .sfr-btn:active { transform: scale(.98); }
+.cn-root .sfr-btn.primary { background: var(--solid); color: var(--on-solid); }
+.cn-root .sfr-btn.primary:hover { background: var(--solid); opacity: .88; }
+.cn-root .sfr-btn:disabled { opacity: .42; cursor: not-allowed; transform: none; }
+.cn-root .sfr-foot { margin: 12px 0 0; text-align: center; font: 400 11px/16px var(--font); color: var(--fg3); }
+@media (prefers-reduced-motion: reduce) {
+  .cn-root .sfr-x, .cn-root .sfr-btn { transition: none; }
+}

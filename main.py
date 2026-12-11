@@ -21925,8 +21925,9 @@ BACKUP_FORMAT = "novai-backup/1"
 BACKUP_MEDIA_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm", ".m4v", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".zip", ".onnx", ".avif", ".heic"}
 # 数据目录里不进备份的：机器相关（LAN 口令）、可再生（预览缓存、任务记录）、备份自身、更新回滚包
 BACKUP_DATA_SKIP_DIRS = {"backups", "media_previews", "tasks", "update_backups", "canvas_versions"}
-# cloud_account.json 里有云账号令牌：任何情况下都不进备份（含「包含 API Key」档）
-BACKUP_DATA_SKIP_FILES = {"security.json", cloud_account.ACCOUNT_FILE_NAME}
+# cloud_account.json 里有云账号令牌、split-own-key.json 里有用户自带的 APIMart Key：
+# 任何情况下都不进备份（含「包含 API Key」档）
+BACKUP_DATA_SKIP_FILES = {"security.json", cloud_account.ACCOUNT_FILE_NAME, "split-own-key.json"}
 # 顶层目录名以这些前缀开头的整份跳过：用户数据里留着 data/canvases.bak-<时间戳> 这类旧备份目录，
 # 它们既不该再被打进备份，也不该算进备份体积。
 BACKUP_DATA_SKIP_DIR_PREFIXES = ("canvases.bak",)

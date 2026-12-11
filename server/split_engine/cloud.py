@@ -34,6 +34,7 @@ BEGIN_PATH = "/v1/split/begin"
 FINISH_PATH = "/v1/split/finish"
 QUOTE_PATH = "/v1/split/quote"
 CHAT_PATH = "/v1/chat/completions"
+MODELS_PATH = "/v1/models"
 EDITS_PATH = "/v1/images/edits"
 ACCOUNT_QUOTE_PATH = "/v1/account/quote"
 BUNDLE_HEADER = "X-NOVAI-Split-Bundle"
@@ -320,12 +321,22 @@ def chat_completion(
             headers[BUNDLE_HEADER] = bundle_id
         url = join_url(base, CHAT_PATH)
     else:
-        cfg = config.vision_config()
-        base = str(cfg["base_url"] or "").rstrip("/")
-        if not (base and cfg["api_key"] and model):
-            raise SplitCloudError(400, "vision_not_configured", "没有配置可用的识别模型")
-        url = base + "/chat/completions"
-        headers = _auth_headers(str(cfg["api_key"]))
+        stored = config.own_key_config()
+        if stored.get("api_key") and stored.get("enabled") is not False:
+            # 设置 → 自带 Key：文字识别也用这把 Key（否则文字层永远拆不出来）
+            base = str(stored.get("base_url") or config.split_api_base())
+            api_key = str(stored.get("api_key") or "")
+            model = str(stored.get("chat_model") or model)
+        else:
+            cfg = config.vision_config()
+            base = str(cfg["base_url"] or "").rstrip("/")
+            api_key = str(cfg["api_key"] or "")
+            if not (base and api_key and model):
+                raise SplitCloudError(
+                    400, "vision_not_configured",
+                    "还没有配置识别模型；去「设置 → 自带 Key」填一下（文字识别用这把 Key）")
+        url = join_url(base, CHAT_PATH)
+        headers = _auth_headers(api_key)
         try:
             from server import upstream_user
 
@@ -359,6 +370,137 @@ def chat_completion(
     if not content:
         raise SplitCloudError(502, "vision_empty", "识别服务返回了空内容")
     return content
+
+
+PROBE_MODELS_LIMIT = 20
+PROBE_CHAT_TOKENS = 16
+
+
+def _own_key_error(status: int, payload: Any, action: str) -> str:
+    """自带 Key 的错误翻成中文：401 是 Key 不对，404 是地址不对或缺 /v1。"""
+    detail = _error_text(payload)
+    if status in (401, 403):
+        return "Key 不对或没有权限（HTTP %d）" % status
+    if status == 404:
+        return "地址不对，或地址少了 /v1（HTTP 404）"
+    if detail:
+        return "%s失败：%s" % (action, detail)
+    return "%s失败（HTTP %d）" % (action, status or 502)
+
+
+def list_models(base_url: str, api_key: str) -> List[str]:
+    """用自带 Key 拉模型列表（只读，不落盘）。中转站不一定实现 /v1/models。"""
+    url = join_url(base_url, MODELS_PATH)
+    try:
+        response = requests.get(url, headers=_auth_headers(api_key), timeout=BEGIN_TIMEOUT)
+    except requests.RequestException as exc:
+        raise SplitCloudError(503, "own_key_unreachable",
+                              "连不上这个地址（%s）" % type(exc).__name__)
+    payload: Any = None
+    if response.content:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+    if response.status_code >= 400:
+        raise SplitCloudError(
+            response.status_code, "own_key_models_failed",
+            _own_key_error(response.status_code,
+                           payload if isinstance(payload, dict) else {}, "拉模型列表"))
+    if not isinstance(payload, dict):
+        raise SplitCloudError(response.status_code or 502, "own_key_models_unreadable",
+                              "模型列表不是 JSON")
+    raw = payload.get("data")
+    models: List[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        value = item.get("id") if isinstance(item, dict) else item
+        text = str(value or "").strip()
+        if text and text not in models:
+            models.append(text)
+    return models
+
+
+def probe_chat(base_url: str, api_key: str, model: str) -> Dict[str, Any]:
+    """发一次最小 chat 调用，确认这把 Key 能做文字识别。"""
+    url = join_url(base_url, CHAT_PATH)
+    body = {
+        "model": model,
+        "temperature": 0,
+        "stream": False,
+        "max_tokens": PROBE_CHAT_TOKENS,
+        "messages": [{"role": "user", "content": "ping"}],
+    }
+    try:
+        response = requests.post(url, headers=_auth_headers(api_key), json=body, timeout=BEGIN_TIMEOUT)
+    except requests.RequestException as exc:
+        return {"ok": False, "model": model,
+                "message": "连不上识别服务（%s）" % type(exc).__name__}
+    payload = _safe_json(response)
+    if response.status_code >= 400:
+        return {"ok": False, "model": model,
+                "message": _own_key_error(response.status_code, payload, "识别测试")}
+    try:
+        content = payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return {"ok": False, "model": model, "message": "识别服务没有返回内容"}
+    if isinstance(content, list):
+        content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return {"ok": True, "model": model, "message": "识别可用"}
+
+
+def own_key_probe(base_url: str = "", api_key: str = "", chat_model: str = "",
+                  split_model: str = "") -> Dict[str, Any]:
+    """设置页「测试连接」：拉模型列表 + 发一次最小 chat；不落盘、不回显 Key。
+
+    中转站不一定实现 /v1/models：拿不到列表不算失败（ok 只看 chat），只有 401/403 才判 Key 错。"""
+    base = config.normalize_own_key_base(base_url)
+    model = config.own_key_chat_model(chat_model)
+    split = config.own_key_split_model(split_model)
+    result: Dict[str, Any] = {
+        "ok": False,
+        "models": [],
+        "modelsAvailable": False,
+        "hasSplitModel": False,
+        "chat": {"ok": False, "model": model, "message": ""},
+        "message": "",
+    }
+    if not str(api_key or "").strip():
+        result["message"] = "还没有填 API Key"
+        result["chat"]["message"] = result["message"]
+        return result
+    models_available = True
+    models: List[str] = []
+    try:
+        models = list_models(base, api_key)
+    except SplitCloudError as exc:
+        if exc.status in (401, 403):
+            result["message"] = exc.message
+            result["chat"]["message"] = exc.message
+            return result
+        models_available = False
+    result["modelsAvailable"] = models_available
+    result["models"] = models[:PROBE_MODELS_LIMIT]
+    has_split = models_available and split.lower() in {item.lower() for item in models}
+    result["hasSplitModel"] = has_split
+    chat = probe_chat(base, api_key, model)
+    result["chat"] = chat
+    if not models_available:
+        result["ok"] = bool(chat.get("ok"))
+        note = "拿不到模型列表，无法预检；保存后可以直接试拆一张"
+        if not chat.get("ok"):
+            note += "（识别测试也没通过：%s）" % (chat.get("message") or "原因未知")
+        result["message"] = note
+        return result
+    result["ok"] = bool(has_split or chat.get("ok"))
+    if not models:
+        result["message"] = "连接成功，但没读到模型列表；识别%s" % (
+            "可用" if chat.get("ok") else "不可用")
+    elif has_split:
+        result["message"] = "连接正常：%d 个模型，含 %s；识别%s" % (
+            len(models), split, "可用" if chat.get("ok") else "不可用")
+    else:
+        result["message"] = "连接正常，但模型列表里没有 %s（拆分可能失败）" % split
+    return result
 
 
 def _decode_image(data: Dict[str, Any]) -> Optional[bytes]:
@@ -501,6 +643,7 @@ def redraw_region(
         if not own.get("available"):
             raise SplitCloudError(400, "ERASE_NOT_AVAILABLE",
                                   str(own.get("reason") or "没有可用的 APIMart Key"))
+        model = str(own.get("model") or model)
         base = str(own.get("base_url") or "")
         key = str(own.get("api_key") or "")
     from . import cloud_layers
