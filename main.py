@@ -8556,6 +8556,18 @@ def chat_think_fields(provider_cfg, model, think_level):
         protocol = str((provider_cfg or {}).get("protocol") or "openai")
     return _thinking.think_request_fields(protocol, model, think_level)
 
+
+def apply_chat_think_fields(body, think_fields):
+    """把推理字段并进请求体；Claude 的 thinking budget 必须 < max_tokens，没设上限时补够。"""
+    think_fields = think_fields or {}
+    body.update(think_fields)
+    thinking = think_fields.get("thinking")
+    budget = int((thinking or {}).get("budget_tokens") or 0) if isinstance(thinking, dict) else 0
+    if budget > 0:
+        body.setdefault("max_tokens", max(4096, budget + 8192))
+    return body
+
+
 async def post_chat_with_think(client, url, headers, body, think_fields):
     """发上游对话请求；推理参数被 400 拒绝时去掉这些字段再重试一次，不让用户请求失败。"""
     think_fields = think_fields or {}
@@ -34129,7 +34141,7 @@ async def _canvas_llm_impl(payload: CanvasLLMRequest):
                 req_body["max_tokens"] = int(payload.max_tokens)
             think_fields = chat_think_fields(_llm_provider, model, payload.think_level)
             if think_fields:
-                req_body.update(think_fields)
+                apply_chat_think_fields(req_body, think_fields)
             if _is_apimart:
                 req_body["stream"] = False   # APIMart 默认流式，强制关闭
                 fit_apimart_chat_request_to_gateway(req_body)
@@ -34217,7 +34229,7 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
                 if int(payload.max_tokens or 0) > 0:
                     req_body["max_tokens"] = int(payload.max_tokens)
                 think_fields = chat_think_fields(_llm_provider, model, payload.think_level)
-                req_body.update(think_fields)
+                apply_chat_think_fields(req_body, think_fields)
                 if is_apimart_provider(_llm_provider):
                     fit_apimart_chat_request_to_gateway(req_body)
                 async with chat_stream_with_think(client, f"{chat_base}/chat/completions", chat_hdrs, req_body, think_fields) as (response, _sent_body):
@@ -38025,7 +38037,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
             async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(_conv_provider)) as client:
                 conv_req_body = {"model": model, "messages": upstream_messages}
                 conv_think_fields = chat_think_fields(_conv_provider, model, payload.think_level)
-                conv_req_body.update(conv_think_fields)
+                apply_chat_think_fields(conv_req_body, conv_think_fields)
                 if _conv_is_apimart:
                     conv_req_body["stream"] = False
                 response = await post_chat_with_think(
@@ -38414,7 +38426,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
             upstream_messages.append(msg)
     stream_think_fields = chat_think_fields(_stream_provider, model, payload.think_level)
     stream_body = {"model": model, "messages": upstream_messages, "stream": True}
-    stream_body.update(stream_think_fields)
+    apply_chat_think_fields(stream_body, stream_think_fields)
 
     async def stream():
         content_parts = []
@@ -64260,7 +64272,7 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
             **provider_httpx_proxy(chat.get("provider_cfg")),
             timeout=_agent_chat_timeout()) as client:
         body = {"model": chat["model"], "messages": messages}
-        body.update(think_fields)
+        apply_chat_think_fields(body, think_fields)
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -65038,7 +65050,7 @@ async def _agent_run_stream_chat(chat, messages, tools=None):
     content_state = _agent_stream_new_content_state()
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
     body = {"model": chat["model"], "messages": messages, "stream": True}
-    body.update(think_fields)
+    apply_chat_think_fields(body, think_fields)
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -65188,7 +65200,7 @@ async def _agent_run_stream_text(chat, messages):
 
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
     body = {"model": chat["model"], "messages": messages, "stream": True}
-    body.update(think_fields)
+    apply_chat_think_fields(body, think_fields)
     if is_apimart_provider(chat.get("provider_cfg")):
         fit_apimart_chat_request_to_gateway(body)
     stream_started = time.monotonic()

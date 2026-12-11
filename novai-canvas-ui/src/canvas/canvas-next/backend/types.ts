@@ -195,6 +195,8 @@ export type AgentRegenerateRequest = {
   threadId?: string;
   /** 用户自己写的修改描述（结果确认卡里选 / 写的反馈），可空 */
   description?: string;
+  /** 模型强度档位（low/mid/high/xhigh/max）；空 = 不传 = 模型默认 */
+  thinkLevel?: string;
   items: AgentRegenerateItem[];
 };
 export type AgentTaskSnapshot = {

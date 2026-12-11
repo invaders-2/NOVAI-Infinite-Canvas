@@ -549,6 +549,56 @@ export function thinkEntryAvailable(model: ModelSpec | null | undefined): boolea
   return thinkLevelsFor(model).length > 1;
 }
 
+/* ---------- 助手「模型强度」按模型记住上次选择 ---------- */
+/**
+ * 同一台设备上，每个模型各自记住用户上次选的档位（localStorage）。
+ * 存的是「模型 id → 档位键」，空串 = 用户明确选了「默认」；没有这条记录 = 从没选过（可回落到旧的全局值）。
+ * 读写都包 try/catch：隐私模式 / 配额满 / 坏 JSON 一律当没有记录，不能挡住面板。
+ */
+export const THINK_BY_MODEL_KEY = "canvas-next:agent:think:by-model";
+export type ThinkMemoryStorage = { getItem(key: string): string | null; setItem(key: string, value: string): void };
+function thinkMemoryStorage(): ThinkMemoryStorage | null {
+  try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
+}
+function isThinkLevelKey(value: unknown): boolean {
+  return (THINK_LEVEL_KEYS as readonly string[]).includes(String(value ?? "").trim());
+}
+/** 读整张记录；坏 JSON / 非对象 / 非法档位都丢掉，只留「模型 id → 合法档位（允许空串）」 */
+export function readThinkByModel(storage: ThinkMemoryStorage | null = thinkMemoryStorage()): Record<string, string> {
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(THINK_BY_MODEL_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [model, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const modelId = String(model || "").trim();
+      const level = String(value ?? "").trim();
+      if (modelId && (!level || isThinkLevelKey(level))) out[modelId] = level;
+    }
+    return out;
+  } catch { return {}; }
+}
+/** 记一个模型的档位；空串也写入（= 用户明确选了「默认」，换回来时不会被旧全局值盖掉） */
+export function rememberThinkLevel(modelId: string, level: string, storage: ThinkMemoryStorage | null = thinkMemoryStorage()): void {
+  const model = String(modelId || "").trim();
+  if (!storage || !model) return;
+  try {
+    const map = readThinkByModel(storage);
+    const value = String(level ?? "").trim();
+    map[model] = isThinkLevelKey(value) ? value : "";
+    storage.setItem(THINK_BY_MODEL_KEY, JSON.stringify(map));
+  } catch { /* 仅设备 UI 偏好 */ }
+}
+/** 这个模型上次选的档位；undefined = 从没选过（区别于用户明确选了「默认」的空串） */
+export function rememberedThinkLevel(modelId: string, storage: ThinkMemoryStorage | null = thinkMemoryStorage()): string | undefined {
+  const model = String(modelId || "").trim();
+  if (!model) return undefined;
+  const map = readThinkByModel(storage);
+  return Object.prototype.hasOwnProperty.call(map, model) ? map[model] : undefined;
+}
+
 /* ---------- 图片质量档 / 先思考（同样只认后端 caps，不按模型名猜） ---------- */
 /** 质量档文案：caps 的接口值 → 中文；认不出的值原样显示（不编造） */
 export const QUALITY_LABEL: Record<string, string> = { auto: "自动", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max" };

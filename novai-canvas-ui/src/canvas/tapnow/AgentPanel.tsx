@@ -8,7 +8,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../react-canvas/reactCanvasStore";
 import { addFiles, copiedNodeIds, title } from "../canvas-next/actions";
-import { clampThinkLevel, genOf, isGenKind, srcOf, textOf, thinkLevelsFor, TYPE_ICON, type GenKind, type ModelSpec } from "../canvas-next/model";
+import { clampThinkLevel, genOf, isGenKind, rememberedThinkLevel, rememberThinkLevel, srcOf, textOf, thinkEntryAvailable, thinkLevelLabel, thinkLevelsFor, TYPE_ICON, type GenKind, type ModelSpec } from "../canvas-next/model";
 import { useCtl, useS, type Ctl } from "../canvas-next/ui/ctx";
 import { ComboMenu, prefersReduced } from "../canvas-next/ui/combo";
 import { BeatAvatar } from "../canvas-next/ui/BeatAvatar";
@@ -429,10 +429,22 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const handledBudget = useRef<Set<string>>(new Set());
   const [authBusy, setAuthBusy] = useState(false);
   /** 模型强度（发给模型的上游推理档位，键名与 /api/config 的 model_caps.think 一致）；和下面的「思考强度」是两件事 */
-  const [thinkLevel, setThinkLevelState] = useState<string>(() => { try { return localStorage.getItem("canvas-next:agent:think") || ""; } catch { return ""; } });
+  const legacyThink = useRef("");
+  const [thinkLevel, setThinkLevelState] = useState<string>(() => {
+    try { const value = localStorage.getItem("canvas-next:agent:think") || ""; legacyThink.current = value; return value; } catch { return ""; }
+  });
+  /** 当前档位属于哪个模型：换模型后 setThinkLevel 要记到新模型的名下 */
+  const thinkOwner = useRef<string | null>(null);
+  /** 已经给哪个「模型 + 档位集合」还原过：caps 后到（档位从无到有）时才再还原一次 */
+  const thinkRestoredKey = useRef("");
+  /** 旧的全局值只在第一次还原时当种子用一次，之后一律按模型记录 */
+  const legacyThinkPending = useRef(true);
   const setThinkLevel = (level: string) => {
     setThinkLevelState(level);
+    const owner = thinkOwner.current;
     try { if (level) localStorage.setItem("canvas-next:agent:think", level); else localStorage.removeItem("canvas-next:agent:think"); } catch { /* 仅设备 UI 偏好 */ }
+    // 按模型记住：空串也要记（明确选了「默认」，换回来时不能被旧值盖掉）
+    if (owner) rememberThinkLevel(owner, level);
   };
   const taskWatchers = useRef(new Map<string, () => void>());
   /** 流式快照合并到下一帧：同一帧来几个快照只 patchMessage 一次（每帧最多一次 setState / emit） */
@@ -595,6 +607,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const autoModel = selectedModelId === AUTO_MODEL_ID;
   // 不默认：只用用户自己选过的模型（面板里选的 / 服务端记住的那次选择），不拿列表第一个兜底
   const activeModelId = selectedModel?.id || (chatModels.some((m) => m.id === defaultModelId) ? defaultModelId : null);
+  thinkOwner.current = activeModelId || null;
   /** 当前模型的真实上下文窗口（/api/agent/engine/models 的 context_window）：拿不到 / 是估的就记 0 = 不猜 */
   const [modelWindows, setModelWindows] = useState<Map<string, { window: number; estimated: boolean }>>(new Map());
   useEffect(() => {
@@ -660,22 +673,28 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
   const thinkLevels = thinkLevelsFor(activeModel);
   const thinkLevelsKey = thinkLevels.join(",");
   const modelHint = "画布助手模型：" + modelLabel + "，点击切换";
-    // 换模型 / 模型列表刷新后收敛：新模型不支持就清空，档位不在新列表里就收到第一个合法档位
+  // 换模型 / caps 后到：按模型还原上次选择，再收敛到该模型支持的档位（与后端 _clamp_level_to_model 同算法）。
+  // 没记录时只有第一次用旧的全局值兜底，之后「没选过」= 默认、不传。
   useEffect(() => {
-    // 模型列表 / 默认模型都解析完再收敛：否则会拿「列表第一个」把用户存的档位误清掉
+    // 模型列表 / 默认模型都解析完再还原：否则会拿「列表第一个」把用户存的档位误清掉
     if (!activeModelId || !defaultModelReady) return;
-    const next = clampThinkLevel(thinkLevelsKey ? thinkLevelsKey.split(",") : [], thinkLevel);
-    if (next !== thinkLevel) setThinkLevel(next);
-  }, [activeModelId, defaultModelReady, thinkLevelsKey, thinkLevel]);
+    const restoreKey = activeModelId + "|" + thinkLevelsKey;
+    if (thinkRestoredKey.current === restoreKey) return;
+    thinkRestoredKey.current = restoreKey;
+    const levels = thinkLevelsKey ? thinkLevelsKey.split(",") : [];
+    const remembered = rememberedThinkLevel(activeModelId);
+    const seed = remembered !== undefined ? remembered : (legacyThinkPending.current ? legacyThink.current : "");
+    // 档位还没下发（caps 后到）时先别消费旧全局值：等这个模型真的给了档位再决定
+    if (levels.length || remembered !== undefined) legacyThinkPending.current = false;
+    const next = clampThinkLevel(levels, seed);
+    setThinkLevelState((prev) => (next !== prev ? next : prev));
+  }, [activeModelId, defaultModelReady, thinkLevelsKey]);
   const chooseModel = (id: string | null) => {
     setSelectedModelId(id);
     try { if (id) localStorage.setItem("canvas-next:agent:model", id); else localStorage.removeItem("canvas-next:agent:model"); } catch { /* 仅设备 UI 偏好 */ }
     // 自动只是本机偏好：不写服务端默认模型（新用户默认仍不是自动），也不拿默认模型去收敛思考档位
     if (id === AUTO_MODEL_ID) { store.toast("画布助手已切换为自动：轻任务用小模型，复杂任务用大模型"); return; }
-    // 切模型后档位立刻收敛（不依赖默认模型异步解析）：新模型不支持就清空，不在列表里收到第一档
-    const nextModel = chatModels.find((m) => m.id === (id || (chatModels.some((x) => x.id === defaultModelId) ? defaultModelId : chatModels[0]?.id)));
-    const nextThink = clampThinkLevel(thinkLevelsFor(nextModel), thinkLevel);
-    if (nextThink !== thinkLevel) setThinkLevel(nextThink);
+    // 切模型后由上面的还原 effect 按新模型收敛档位（不在这里写，否则会把收敛结果记到旧模型名下）
     // 选择同时记成默认：换画布、重启应用都沿用，不会再回到列表里的第一个（ModelScope）
     void Promise.resolve(store.backend.setDefaultChatModel?.(id)).then(async () => setDefaultModelId(id || (await store.backend.defaultChatModel?.()) || null)).catch(() => undefined);
     store.toast(id ? "画布助手已切换到 " + (chatModels.find((m) => m.id === id)?.name || "所选模型") + "，之后新画布也默认用它" : "画布助手已恢复默认对话模型");
@@ -939,7 +958,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
     try {
       // 后端要改画布节点参数：先把本地没存完的改动存掉 / 合并对齐（否则改完 refreshAuthoritative 会撞版本或冲掉用户的拖动）
       if (!(await syncBeforeAgentWrite(store))) throw new Error("画布本端改动还没存上，已暂停这次重新生成");
-      const res = await store.backend.regenerateAgentResults({ canvasId: store.state.canvasId, threadId: threadId || undefined, description: desc || undefined, items: list });
+      const res = await store.backend.regenerateAgentResults({ canvasId: store.state.canvasId, threadId: threadId || undefined, description: desc || undefined, items: list, thinkLevel: thinkLevel || undefined });
       if (!res.ok || !res.taskId) throw new Error(res.error || "重新生成失败");
       patch(m2, { task: { taskId: res.taskId, status: res.status || "RUNNING" }, text: "" });
       watchTask(m2, res.taskId, t0, threadId);
@@ -2116,6 +2135,15 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
           <button className={"pill ghost tipT ap2-pill" + (full ? "" : " icon")} id="aThink" data-thinking={a.thinking} aria-label={"思考强度：" + THINKING.find(([k]) => k === a.thinking)?.[1]} data-tip={"思考强度：" + THINKING.find(([k]) => k === a.thinking)?.[1]} onClick={(e) => openPop(e.currentTarget, (close) => <><div className="mh">思考强度</div>{THINKING.map(([k, t, d]) => <button key={k} className={"mi" + (a.thinking === k ? " on" : "")} data-t={k} onClick={() => { close(); a.setThinking(k); }}><span className="ic"><Icon name="brain" size="s" /></span><span>{t}<span className="d">{d}</span></span>{a.thinking === k ? <span className="k"><Icon name="check" size="s" /></span> : null}</button>)}</>, "up")}><Icon name="brain" size="s" />{full ? THINKING.find(([k]) => k === a.thinking)?.[1] : null}{a.thinking === "off" ? null : <i className={"thk l" + THINKING.findIndex(([k]) => k === a.thinking)} />}</button>
           <span className="sp" />
           <ContextMeter model={a.model} usage={meterUsage} estimate={ctxBreak()} memOn={a.memOn} onCompact={() => compact(ctl, a)} onMemory={() => memoryModal(a)} />
+          {/* 模型强度 pill：紧挨模型选择器；多于 1 档才出现。窄面板只显示档位，全屏带「模型强度」字样。
+              弹层复用模型菜单里的同一个 EffortSlider（think-pop 已备好磨砂玻璃版式）。 */}
+          {thinkEntryAvailable(activeModel) ? <button className={"pill ghost tipT ap2-pill" + (!full && !thinkLevel ? " icon" : "")} id="aThinkLevel"
+            data-think-level={thinkLevel || "default"}
+            aria-label={"模型强度：" + (thinkLevel ? thinkLevelLabel(thinkLevel) : "默认") + "，点击选择"}
+            data-tip={"模型强度：" + (thinkLevel ? thinkLevelLabel(thinkLevel) : "默认")}
+            onClick={(e) => openPop(e.currentTarget, () => <EffortSlider levels={thinkLevels} value={thinkLevel} onChange={setThinkLevel} />, "up", "left", "think-pop")}>
+            {full ? <><Icon name="gauge" size="s" />{thinkLevel ? "模型强度 " + thinkLevelLabel(thinkLevel) : "模型强度"}</> : thinkLevel ? <span>{thinkLevelLabel(thinkLevel)}</span> : <Icon name="gauge" size="s" />}
+          </button> : null}
           <button className="pill ghost tipT ap2-pill" id="aModel" aria-label={modelHint} data-tip={modelHint} onClick={(e) => modelMenu(e.currentTarget, e.detail === 0)}><Icon name="sparkle" size="s" /><span className="amodel-name ap2-amodel">{modelLabel}</span></button>
           {/* 录音/转写时 #aMic 原位变身成胶囊（方案 7）：红点 + 计时；不额外占一行，其它按钮位置保持 */}
           <button className={"ib ap2-btn" + (voicePhase === "idle" ? "" : " voice-live") + (voicePhase === "recording" ? " rec" : "")} id="aMic" aria-label={voicePhase === "recording" ? "结束语音输入" : voicePhase === "transcribing" ? "正在转写" : "语音输入"} aria-pressed={voicePhase === "recording"} data-voice-phase={voicePhase} disabled={voicePhase === "transcribing"} onClick={() => void toggleVoice()}>

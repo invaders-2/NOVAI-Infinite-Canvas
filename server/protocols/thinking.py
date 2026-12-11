@@ -11,12 +11,15 @@
 核心原则
 --------
 * **UI 显示几档 = 上游真能区分的几档**：能映射但落回同一档的，不显示成两个选项。
-  完整 5 档只有 OpenAI gpt-5.6+/gpt-6+ 与 GLM-5.2；其余族 2~4 档。
+  完整 5 档有 OpenAI gpt-5.6+/gpt-6+、GLM-5.2、MiniMax M4/M3.1-Flash、Claude 5 代；
+  其余族 2~4 档。
 * 同一 canonical 键（low/mid/high/xhigh/max）在不同族发不同 wire 值（见 *_EFFORT_WIRE）。
 * 请求档位若不在该模型支持集合里（历史数据/前端旧值），先收敛到最接近的支持档再发，避免无谓 400。
-* Claude：Anthropic 兼容层把 reasoning_effort 标 Ignored，APIMart 实测透传后 400；thinking 对象在
-  /chat/completions 上无生效证据（实测无 thinking 内容块）。所以 **Claude 继续不显示入口**，
-  只在将来的 /v1/messages 分支里走 thinking budget（think_request_fields(body_style="anthropic")）。
+* Claude：Anthropic 兼容层把 reasoning_effort 标 Ignored，APIMart 实测透传后 400；但兼容层接受
+  thinking = {type:enabled, budget_tokens:N}（官方文档），所以我们只在 Claude 上发 thinking budget，
+  绝不发 reasoning_effort。响应不带 thinking 正文是兼容层的已知限制，不能据此判断没生效。
+  Anthropic 原生 /v1/messages 现在也用 thinking budget（anthropic_messages.thinking_budget 还会按
+  max_tokens 收紧）；output_config.effort 本分支尚未接，不要在这里写一个不会生效的字段。
 * DeepSeek-R1 / GLM-4.x / Kimi-K2.x / Qwen3.6~3.7 等只有思考开关、没有强度档位 -> 不下发。
 """
 from __future__ import annotations
@@ -72,6 +75,19 @@ GLM53_EFFORT_WIRE: Dict[str, str] = {
 }
 # GLM-5.2：max/xhigh/high/medium/low/minimal/none -> 5 档直映。
 GLM52_EFFORT_WIRE: Dict[str, str] = dict(OPENAI_EFFORT_WIRE)
+# MiniMax M4 / M3.1-Flash：官方 OpenAI 兼容层 reasoning_effort 就是 low/medium/high/xhigh/max，
+# 与 canonical 五档一一对应（默认 max）。M3 及更早只有开关，不走这里。
+MINIMAX_EFFORT_WIRE: Dict[str, str] = dict(OPENAI_EFFORT_WIRE)
+# Qwen4：官方可选值只有 low / high / xhigh（minimal、low→low；medium、high→high；xhigh、max→xhigh），
+# 所以我们只暴露 low/high/xhigh 三档；high 原样发 high（不能沿用 qwen3.8 的 high→xhigh 映射）。
+QWEN4_EFFORT_WIRE: Dict[str, str] = {
+    "low": "low", "mid": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh",
+}
+# Gemini 4 Neon / Hydrogen 比同代 Carbon / Argon 多一档 xhigh（Google 思考指南 2026-11）；
+# 其余 Gemini 在 OpenAI 兼容层只有 minimal/low/medium/high。
+GEMINI_XHIGH_EFFORT_WIRE: Dict[str, str] = {
+    "low": "low", "mid": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh",
+}
 
 # 档位 -> Anthropic thinking.budget_tokens（VENDOR-REASONING §4.3 的推断值；
 # 硬约束 1024 <= budget < max_tokens，超了上游 400，由调用方的 400 降级兜底）。
@@ -83,6 +99,7 @@ ANTHROPIC_THINKING_BUDGET_BY_LEVEL: Dict[str, int] = {
 # capability = 文档是否确证支持思考；levels = 档位集合是否有文档依据。
 _FIVE = THINK_LEVELS
 _FOUR = _levels("low", "mid", "high", "xhigh")
+_FOUR_GEMINI = _levels("low", "mid", "high", "xhigh")
 _THREE = _levels("low", "mid", "high")
 _THREE_LHM = _levels("low", "high", "max")
 _PRO_THREE = _levels("mid", "high", "xhigh")
@@ -104,6 +121,9 @@ THINK_MODEL_LEVELS: Dict[str, Tuple[str, ...]] = {
     "gemini-3-flash-preview": _THREE, "gemini-3-flash-preview-thinking": _THREE,
     "gemini-3.6-flash": _THREE, "gemini-3.5-flash": _THREE, "gemini-3.5-flash-lite": _THREE,
     "gemini-3.1-flash-lite-preview": _THREE, "gemini-4-argon": _THREE,
+    # Gemini 4（2026-11 官方思考指南）：Neon / Hydrogen 四档（多一档 xhigh），Carbon / Argon 三档。
+    "gemini-4-neon": _FOUR_GEMINI, "gemini-4-hydrogen": _FOUR_GEMINI,
+    "gemini-4-carbon": _THREE,
     "gemini-2.5-pro": _THREE, "gemini-2.5-flash": _THREE, "gemini-2.5-flash-lite": _THREE,
     # DeepSeek V4（§4.4；旧 R1/V3 只有开关/不可用，不进表）
     "deepseek-v4-pro": _THREE_LHM, "deepseek-v4-flash": _THREE_LHM,
@@ -114,6 +134,16 @@ THINK_MODEL_LEVELS: Dict[str, Tuple[str, ...]] = {
     "kimi-k3": _THREE_LHM,
     # GLM（§4.7）
     "glm-5.2": _FIVE, "glm-5.3": _THREE_LHM, "glm-5.3-flash": _THREE_LHM,
+    # MiniMax M4 / M3.1-Flash（官方 Model Invocation，2026-12）：reasoning_effort 五档，默认 max。
+    "minimax-m4": _FIVE, "minimax-m3.1-flash": _FIVE,
+    # Qwen4（阿里云 DashScope 文档，2026-12）：真实可区分档位只有 low/high/xhigh；
+    # medium/high 都落 high，xhigh/max 都落 xhigh。
+    "qwen4-max": _levels("low", "high", "xhigh"), "qwen4-35b-a3b": _levels("low", "high", "xhigh"),
+    # Claude 5 代（Anthropic Effort 文档 supportedModels）：官方 effort 五档；
+    # 我们走 OpenAI 兼容体，只发 thinking budget（见 think_transport），不发 reasoning_effort。
+    "claude-fable-5": _FIVE, "claude-fable-5.1": _FIVE, "claude-fable-5.2": _FIVE,
+    "claude-fable-5-1": _FIVE, "claude-fable-5-2": _FIVE,
+    "claude-opus-5": _FIVE, "claude-opus-5-5": _FIVE, "claude-opus-5.5": _FIVE,
 }
 
 # 历史兼容、上游无此 ID（2026-11-26 CATEGORY-AUDIT §3.6 核对 /v1/models?expand=category 得出）。
@@ -152,6 +182,8 @@ THINK_MODEL_NO_THINK: Tuple[str, ...] = (
     "gemini-3-flash-preview-nothinking",
     # Kimi：K2.x 只有 thinking 开关
     "kimi-k2-thinking",
+    # MiniMax M3 及更早只有开关 / 不可调档（官方文档只给 M4、M3.1-Flash 调 effort）
+    "minimax-m3", "minimax-m2", "minimax-m2.1", "minimax-m2.5", "minimax-m2.7",
 )
 
 # 族规则（只在显式表之后兜底；证据：capability / levels）
@@ -163,17 +195,27 @@ THINK_MODEL_PATTERNS: Tuple[Tuple["re.Pattern[str]", Tuple[str, ...], str, str],
      EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     # OpenAI gpt-5.6 / gpt-6 / gpt-6.1（含 -pro 变体）：5 档
     (re.compile(r"^gpt-(?:5\.6|6)(?:[.\-]|$)"), _FIVE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
+    # Gemini 4 Neon / Hydrogen：四档（比 Carbon / Argon 多 xhigh）；显式表已覆盖标准名，这里兜后续快照
+    (re.compile(r"^gemini[-_.]4[-_.](?:neon|hydrogen)(?:[.\-]|$)"), _FOUR_GEMINI,
+     EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
+    (re.compile(r"^gemini[-_.]4[-_.](?:carbon|argon)(?:[.\-]|$)"), _THREE,
+     EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     # Gemini 通用兜底：3 档（3-pro-preview 两档显式表已覆盖；-nothinking 走 no-think）
     (re.compile(r"^gemini[-_.]"), _THREE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     # DeepSeek V4 变体（v4.1-flash 等）：3 档
     (re.compile(r"^deepseek[-_]v4(?:[.\-]|$)"), _THREE_LHM, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     # Qwen3.8 变体：3 档
     (re.compile(r"^qwen3\.8(?:[.\-]|$)"), _THREE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
+    # Qwen4 变体：三档 low / high / xhigh
+    (re.compile(r"^qwen4(?:[.\-]|$)"), _levels("low", "high", "xhigh"),
+     EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     # Kimi K3 变体：3 档
     (re.compile(r"^kimi[-_]k3(?:[.\-]|$)"), _THREE_LHM, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     # GLM-5.2 / 5.3 变体
     (re.compile(r"^glm[-_]5\.2(?:[.\-]|$)"), _FIVE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
     (re.compile(r"^glm[-_]5\.3(?:[.\-]|$)"), _THREE_LHM, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
+    # MiniMax M4 变体（快照 / 后缀）：五档；M4 以下的 M3 / M2 在 no-think 里
+    (re.compile(r"^minimax[-_]m4(?:[.\-]|$)"), _FIVE, EVIDENCE_DOCUMENTED, EVIDENCE_INFERRED),
 )
 
 # 明确「只有开关、没有强度」的族规则（在族规则之后判定，防止被上面宽泛 pattern 命中）。
@@ -232,6 +274,8 @@ def think_model_family(model: Any) -> str:
         return "kimi"
     if key.startswith("glm"):
         return "glm"
+    if key.startswith("minimax"):
+        return "minimax"
     if key.startswith("gpt-") or re.match(r"^o[1-9](?:[.\-]|$)", key):
         return "openai"
     return ""
@@ -265,7 +309,8 @@ def _resolve_levels(key: str) -> Tuple[Tuple[str, ...], str, str]:
 def think_levels_for_model(name: Any) -> Optional[List[str]]:
     """模型在 OpenAI 兼容 / APIMart 链路上能展示的档位；不支持返回 None。
 
-    Claude 返回 None：兼容层 reasoning_effort 被忽略、thinking 无生效证据（见模块头）。
+    Claude 5 代按官方 effort 文档给五档，但下发时只发 thinking budget（见 think_transport）；
+    更早的 Claude / 未在显式表里的 Claude 仍返回 None（兼容层 reasoning_effort 被忽略）。
     """
     key = _model_key(name)
     if not key:
@@ -279,11 +324,13 @@ def think_model_evidence(name: Any) -> Dict[str, str]:
     key = _model_key(name)
     if not key:
         return {"capability": "", "levels": ""}
-    if is_anthropic_think_model(key):
-        # 能力文档确证（thinking budget），但 chat 兼容层不可用 -> 不给入口
-        return {"capability": EVIDENCE_DOCUMENTED, "levels": ""}
     _levels_value, capability, levels_evidence = _resolve_levels(key)
-    return {"capability": capability, "levels": levels_evidence}
+    if _levels_value:
+        return {"capability": capability, "levels": levels_evidence}
+    if is_anthropic_think_model(key):
+        # 能力文档确证（thinking budget），但显式表没有这个 Claude 代次 -> 不给入口
+        return {"capability": EVIDENCE_DOCUMENTED, "levels": ""}
+    return {"capability": "", "levels": ""}
 
 
 def effort_wire_value(model: Any, level: str) -> str:
@@ -294,13 +341,16 @@ def effort_wire_value(model: Any, level: str) -> str:
     family = think_model_family(model)
     key = _model_key(model)
     if family == "gemini":
-        return GEMINI_EFFORT_WIRE[text]
+        wire = GEMINI_XHIGH_EFFORT_WIRE if "xhigh" in (think_levels_for_model(model) or []) else GEMINI_EFFORT_WIRE
+        return wire[text]
     if family == "deepseek":
         return DEEPSEEK_EFFORT_WIRE[text]
     if family == "qwen":
-        return QWEN_EFFORT_WIRE[text]
+        return (QWEN4_EFFORT_WIRE if key.startswith("qwen4") else QWEN_EFFORT_WIRE)[text]
     if family == "kimi":
         return KIMI_EFFORT_WIRE[text]
+    if family == "minimax":
+        return MINIMAX_EFFORT_WIRE[text]
     if family == "glm":
         wire = GLM53_EFFORT_WIRE if ("glm-5.3" in key or "glm-5-3" in key) else GLM52_EFFORT_WIRE
         return wire[text]
@@ -332,7 +382,10 @@ def think_transport(protocol: Any, model: Any, body_style: str = "openai") -> st
     """返回该协议 + 模型应该用哪套推理参数；空串 = 不发字段。"""
     proto = _model_key(protocol)
     style = _model_key(body_style) or "openai"
-    if proto in {"codex", "gemini-cli", "lovart", "runninghub", "jimeng"}:
+    # Gemini 原生 generateContent 不是 OpenAI chat 形状：本仓库没有文本 chat 转换层，
+    # 硬塞 reasoning_effort 只会被拒或静默忽略。它的档位应走 generationConfig.thinkingConfig，
+    # 等原生 chat 链路真正接上再加；OpenAI 兼容入口（APIMart / 云端 / 自带 Key）走 reasoning_effort。
+    if proto in {"codex", "gemini-cli", "gemini", "lovart", "runninghub", "jimeng"}:
         return ""
     if style == "anthropic":
         return "anthropic_thinking" if is_anthropic_think_model(model) else ""
@@ -343,7 +396,7 @@ def think_transport(protocol: Any, model: Any, body_style: str = "openai") -> st
     if not levels:
         return ""
     if is_anthropic_think_model(key):
-        return ""      # Claude 在 OpenAI 兼容体里没有可生效字段（继续不给入口）
+        return "anthropic_thinking"   # Claude 只发 thinking budget，绝不发 reasoning_effort
     return "reasoning_effort"
 
 
@@ -359,8 +412,9 @@ def think_request_fields(protocol: Any, model: Any, think_level: Any,
         wire = effort_wire_value(model, clamped)
         return {"reasoning_effort": wire} if wire else {}
     if transport == "anthropic_thinking":
+        clamped = _clamp_level_to_model(model, level) or level
         return {"thinking": {"type": "enabled",
-                             "budget_tokens": ANTHROPIC_THINKING_BUDGET_BY_LEVEL[level]}}
+                             "budget_tokens": ANTHROPIC_THINKING_BUDGET_BY_LEVEL[clamped]}}
     return {}
 
 

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -193,13 +194,207 @@ class ThinkMappingTests(unittest.TestCase):
         self.assertIsNone(thinking.think_levels_for_model("glm-4.6"))
         self.assertEqual(self._fields("glm-4.6", "high"), {})
 
-    def test_claude_still_has_no_entry(self):
-        # 兼容层 reasoning_effort=Ignored、APIMart 实测 400；thinking 对象在 chat 兼容层无生效证据
+    def test_claude_5_uses_thinking_budget_never_reasoning_effort(self):
+        # 官方 Effort 文档：Fable 5.1/5.2、Opus 5/5.5 都支持五档；兼容层 reasoning_effort=Ignored，
+        # 所以只发 thinking budget，绝不发 reasoning_effort（APIMart 透传 reasoning_effort 会被 Anthropic 400）。
+        for model in ("claude-fable-5.1", "claude-fable-5.2", "claude-opus-5", "claude-opus-5-5"):
+            self.assertEqual(thinking.think_levels_for_model(model), list(thinking.THINK_LEVELS), model)
+            self.assertEqual(self._fields(model, "high"),
+                             {"thinking": {"type": "enabled", "budget_tokens": 8192}}, model)
+            self.assertNotIn("reasoning_effort", self._fields(model, "max"), model)
+            # 兼容层硬约束 budget_tokens < max_tokens：agent 请求没带上限时由 apply_chat_think_fields 补够
+            body = main.apply_chat_think_fields({"model": model}, self._fields(model, "max"))
+            self.assertGreater(body["max_tokens"], body["thinking"]["budget_tokens"])
+        # 显式表之外的旧 Claude 仍不给入口（兼容层 reasoning_effort 被忽略，没有可确证的档位）
         self.assertIsNone(thinking.think_levels_for_model("claude-sonnet-4-6"))
         self.assertEqual(self._fields("claude-sonnet-4-6", "high"), {})
-        # 只有将来走 Anthropic 原生 /v1/messages 时才用 thinking budget
+        # Anthropic 原生 /v1/messages 仍是同一套 thinking budget
         fields = thinking.think_request_fields("apimart", "claude-sonnet-4-6", "high", body_style="anthropic")
         self.assertEqual(fields, {"thinking": {"type": "enabled", "budget_tokens": 8192}})
+
+    def test_cloud_chat_model_levels_table(self):
+        # 2026-12 云端已上架对话模型的档位（官方文档核对；见 docs/apimart-docs/VENDOR-REASONING.md）
+        five = list(thinking.THINK_LEVELS)
+        four = ["low", "mid", "high", "xhigh"]
+        three = ["low", "mid", "high"]
+        expectations = {
+            "gpt-6.2-sol": five, "gpt-6.2-astra": five, "gpt-6.1-sol": five, "gpt-5.6-sol": five,
+            "gpt-5.5": four, "gpt-5.4": four,
+            "claude-fable-5.1": five, "claude-fable-5.2": five,
+            "claude-opus-5": five, "claude-opus-5-5": five,
+            "gemini-4-neon": four, "gemini-4-hydrogen": four,
+            "gemini-4-carbon": three, "gemini-4-argon": three,
+            "glm-5.3": ["low", "high", "max"], "glm-5.2": five,
+            "MiniMax-M4": five, "MiniMax-M3.1-Flash": five,
+            "qwen4-max": ["low", "high", "xhigh"],
+        }
+        for model, levels in expectations.items():
+            self.assertEqual(thinking.think_levels_for_model(model), levels, model)
+        # 只有开关 / 无文档依据的模型不给入口
+        self.assertIsNone(thinking.think_levels_for_model("MiniMax-M3"))
+        self.assertIsNone(thinking.think_levels_for_model("some-unknown-model"))
+        # 上游参数映射：Gemini 4 Neon/Hydrogen 的 xhigh 不能再收敛成 high
+        self.assertEqual(self._fields("gemini-4-neon", "xhigh"), {"reasoning_effort": "xhigh"})
+        self.assertEqual(self._fields("gemini-4-carbon", "xhigh"), {"reasoning_effort": "high"})
+        # Qwen4：high 原样发 high（不能沿用 qwen3.8 的 high→xhigh）；max 收敛到 xhigh
+        self.assertEqual(self._fields("qwen4-max", "high"), {"reasoning_effort": "high"})
+        self.assertEqual(self._fields("qwen4-max", "max"), {"reasoning_effort": "xhigh"})
+        # 历史数据里的 mid 不在支持集合：同距取更低档（low），不偷偷加价
+        self.assertEqual(self._fields("qwen4-max", "mid"), {"reasoning_effort": "low"})
+        # MiniMax M4：原生五档直映
+        self.assertEqual(self._fields("MiniMax-M4", "mid"), {"reasoning_effort": "medium"})
+        self.assertEqual(self._fields("MiniMax-M4", "max"), {"reasoning_effort": "max"})
+        # Claude：只发 thinking budget
+        self.assertEqual(self._fields("claude-fable-5.2", "max"),
+                         {"thinking": {"type": "enabled", "budget_tokens": 32768}})
+
+    def test_cloud_provider_maps_think_level(self):
+        # NOVAI 积分（云端）平台与 APIMart 同协议：请求带 think_level 时必须落到上游字段。
+        cloud = main.novai_cloud_provider()
+        self.assertEqual(cloud.get("protocol"), "apimart")
+        self.assertEqual(main.chat_think_fields(cloud, "gpt-6.2-sol", "high"),
+                         {"reasoning_effort": "high"})
+        self.assertEqual(main.chat_think_fields(cloud, "claude-fable-5.2", "high"),
+                         {"thinking": {"type": "enabled", "budget_tokens": 8192}})
+        self.assertEqual(main.chat_think_fields(cloud, "gemini-4-neon", "xhigh"),
+                         {"reasoning_effort": "xhigh"})
+        self.assertEqual(main.chat_think_fields(cloud, "some-unknown-model", "high"), {})
+
+    def test_upstream_body_param_names_credits_and_own_key(self):
+        # 积分模式（云端网关）与自带 Key 直连都必须把同一份档位翻成各家的上游字段名。
+        captured = {}
+
+        class FakeResponse:
+            status_code = 200
+            text = '{"choices":[{"message":{"role":"assistant","content":"ok"}}]}'
+
+            def json(self):
+                return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+            def raise_for_status(self):
+                return None
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, headers=None, json=None, **kwargs):
+                captured["url"] = url
+                captured["body"] = json
+                return FakeResponse()
+
+        cloud = main.novai_cloud_provider()
+        own_apimart = {"id": "apimart", "protocol": "apimart", "base_url": "https://api.apimart.ai"}
+        own_openai = {"id": "openai", "protocol": "openai", "base_url": "https://api.openai.com"}
+        own_anthropic = {"id": "anthropic", "protocol": "openai", "base_url": "https://api.anthropic.com"}
+        own_gemini = {"id": "gemini", "protocol": "gemini",
+                      "base_url": "https://generativelanguage.googleapis.com"}
+        cases = [
+            # OpenAI 系：reasoning_effort；max 不在模型支持集合时先收敛
+            (cloud, "gpt-6.2-sol", "high", {"reasoning_effort": "high"}),
+            (own_apimart, "gpt-6.2-sol", "high", {"reasoning_effort": "high"}),
+            (own_openai, "gpt-5.5", "max", {"reasoning_effort": "xhigh"}),
+            # Claude 系：只发 thinking budget，不发 reasoning_effort / output_config
+            (cloud, "claude-fable-5.2", "high", {"thinking": {"type": "enabled", "budget_tokens": 8192}}),
+            (own_apimart, "claude-fable-5.2", "high", {"thinking": {"type": "enabled", "budget_tokens": 8192}}),
+            (own_anthropic, "claude-opus-5-5", "low", {"thinking": {"type": "enabled", "budget_tokens": 1024}}),
+            # Gemini 的 OpenAI 兼容入口（云端 / APIMart / 自带 Key）走 reasoning_effort
+            (cloud, "gemini-4-neon", "xhigh", {"reasoning_effort": "xhigh"}),
+            (own_apimart, "gemini-4-hydrogen", "max", {"reasoning_effort": "xhigh"}),
+            # 其余族各自的上游取值
+            (cloud, "MiniMax-M4", "mid", {"reasoning_effort": "medium"}),
+            (cloud, "qwen4-max", "high", {"reasoning_effort": "high"}),
+            (cloud, "glm-5.3", "max", {"reasoning_effort": "max"}),
+        ]
+        for provider, model, level, expected in cases:
+            chat = {"provider": str(provider.get("id") or ""), "base": "https://example.invalid/v1",
+                    "headers": {}, "model": model, "provider_cfg": provider, "think_level": level}
+            with patch.object(main.httpx, "AsyncClient", FakeClient):
+                asyncio.run(main._agent_run_chat(chat, [{"role": "user", "content": "hi"}]))
+            body = captured["body"]
+            for key, value in expected.items():
+                self.assertEqual(body.get(key), value, f"{provider.get('id')}/{model}/{level}")
+            self.assertNotIn("output_config", body, f"{provider.get('id')}/{model}")
+            if "thinking" in expected:
+                self.assertNotIn("reasoning_effort", body, f"{provider.get('id')}/{model}")
+                self.assertGreater(body.get("max_tokens", 0), expected["thinking"]["budget_tokens"],
+                                   f"{provider.get('id')}/{model} budget 必须小于 max_tokens")
+            else:
+                self.assertNotIn("thinking", body, f"{provider.get('id')}/{model}")
+
+        # 云端与自带 Key 直连对同一模型/档位的字段必须一致
+        for model, level in (("gpt-6.2-sol", "high"), ("claude-fable-5.2", "high"),
+                             ("gemini-4-neon", "xhigh"), ("MiniMax-M4", "mid")):
+            self.assertEqual(main.chat_think_fields(cloud, model, level),
+                             main.chat_think_fields(own_apimart, model, level), model)
+
+        # Claude 原生 /v1/messages（D4）当前发的是 thinking budget，不是 output_config.effort
+        from server.protocols import anthropic_messages
+        native = anthropic_messages.responses_to_messages(
+            {"input": [{"type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": "hi"}]}],
+             "max_output_tokens": 16000},
+            model="claude-fable-5.2", think_level="high")
+        self.assertEqual(native["thinking"], {"type": "enabled", "budget_tokens": 8192})
+        self.assertNotIn("output_config", native)
+
+        # Gemini 原生 generateContent 没有文本 chat 转换层：不把 reasoning_effort 发过去。
+        # 将来接原生 chat 时应在 generationConfig.thinkingConfig 里写档位，而不是顶层字段。
+        self.assertEqual(main.chat_think_fields(own_gemini, "gemini-4-neon", "high"), {})
+
+    def test_stream_chat_body_has_think_fields(self):
+        # 助手实际走流式：两条流式入口在发请求前也必须把同一个字段名放进 body。
+        captured = {}
+
+        @contextlib.asynccontextmanager
+        async def fake_stream(client, url, headers, body, think_fields):
+            captured["body"] = body
+            raise main.AgentRunError("stop-for-test", code="test")
+            yield None  # pragma: no cover - 只为满足 async with 形状
+
+        cloud = main.novai_cloud_provider()
+        own_apimart = {"id": "apimart", "protocol": "apimart", "base_url": "https://api.apimart.ai"}
+        cases = [
+            (cloud, "gpt-6.2-sol", "high", {"reasoning_effort": "high"}),
+            (cloud, "claude-fable-5.2", "high", {"thinking": {"type": "enabled", "budget_tokens": 8192}}),
+            (own_apimart, "gemini-4-neon", "xhigh", {"reasoning_effort": "xhigh"}),
+            (own_apimart, "MiniMax-M4", "mid", {"reasoning_effort": "medium"}),
+        ]
+        for runner in (main._agent_run_stream_chat, main._agent_run_stream_text):
+            for provider, model, level, expected in cases:
+                captured.clear()
+                chat = {"provider": str(provider.get("id") or ""), "base": "https://example.invalid/v1",
+                        "headers": {}, "model": model, "provider_cfg": provider, "think_level": level}
+                with patch.object(main, "chat_stream_with_think", fake_stream):
+                    with self.assertRaises(main.AgentRunError):
+                        asyncio.run(runner(chat, [{"role": "user", "content": "hi"}]))
+                body = captured["body"]
+                for key, value in expected.items():
+                    self.assertEqual(body.get(key), value,
+                                     f"{runner.__name__} {provider.get('id')}/{model}/{level}")
+                self.assertNotIn("output_config", body)
+                if "thinking" in expected:
+                    self.assertGreater(body.get("max_tokens", 0), expected["thinking"]["budget_tokens"])
+
+    def test_every_chat_body_uses_think_helper(self):
+        # 所有对话请求体都必须走同一个合并函数：Claude 的 budget 需要补 max_tokens，
+        # 漏一处就会在某条链路（非流式 / 流式 / JSON 流式 / 画布对话）上把档位发成 400。
+        src = Path(main.__file__).read_text(encoding="utf-8")
+        direct = [line.strip() for line in src.splitlines()
+                  if ".update(think_fields)" in line or ".update(conv_think_fields)" in line
+                  or ".update(stream_think_fields)" in line]
+        self.assertEqual(direct, ["body.update(think_fields)"], direct)
+        for usage in ("apply_chat_think_fields(body, think_fields)",
+                      "apply_chat_think_fields(req_body, think_fields)",
+                      "apply_chat_think_fields(conv_req_body, conv_think_fields)",
+                      "apply_chat_think_fields(stream_body, stream_think_fields)"):
+            self.assertIn(usage, src, usage)
 
     def test_anthropic_budget_monotonic(self):
         budgets = {level: thinking.think_request_fields("apimart", "claude-fable-5", level,
