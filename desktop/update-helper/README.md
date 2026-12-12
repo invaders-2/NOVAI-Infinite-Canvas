@@ -28,11 +28,23 @@ helper 不是主应用的一部分，而是 **便携 Electron 运行时副本**�
 
 `<userData>/updater/helper-state.json`（主应用写，helper 读）：
 schema / mode(nsis|install-script) / fromVersion / toVersion / appPid / installDir / installerPath /
-installerArgs / installLog / versionFile / exePath / helperLog / startedAt（mac 另带 appBundlePath）。
+installerArgs / installLog / versionFile / exePath / helperLog / theme(dark|light) / startedAt
+（mac 另带 appBundlePath）。
 
 `<userData>/updater/helper-progress.json`（helper 写，页面读）：
 phase(waiting|preparing|replacing|verifying|done|error) / step(0|1|2) / percent(null|0-100) /
-title / message / error / updatedAt。
+title / message / error / theme(dark|light|空) / updatedAt。
+
+## 明暗主题
+
+更新窗口跟随用户在主应用里选的明暗（不再固定深色）：
+- 主应用写状态前取主题：对已存在的主窗口读一次 localStorage `studio_theme`（回退 `canvas_theme`），
+  读不到/非法就回退 `nativeTheme.shouldUseDarkColors`；不新开窗口、不加 IPC 通道。
+- helper 建窗口时：`backgroundColor` 深 `#060709` / 浅 `#f5f5f7`（必须与页面底色一致，否则首帧闪一下），
+  并通过 `webPreferences.additionalArguments` 传 `--novai-helper-theme=dark|light`。
+- preload 从参数读出来暴露成 `window.novaiHelperTheme`，页面在 <head> 里据此设
+  `data-helper-theme`（首帧前生效）；`render(state).theme` 作为兜底再同步一次；
+  页面拿不到主题时按 `prefers-color-scheme`。
 
 日志追加到 `<userData>/updater/helper.log`；mac 安装脚本的日志在 `<userData>/updates/install.log`。
 

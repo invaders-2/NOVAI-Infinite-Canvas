@@ -6,7 +6,7 @@
 // 职责：开一个 480x360 的小窗口 → 等主应用退出 → 跑安装器（或观察 mac 的 install.sh）→
 // 轮询新版本 → 把阶段写进 helper-progress.json 并推给页面。失败留在错误态，可重新打开/查看日志。
 
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
@@ -22,6 +22,8 @@ let stateDir = '';
 let progressPath = '';
 let logFile = '';
 let autoReopenTried = false;
+// 主题只认 'dark'/'light'；状态文件没写或写了非法值时回退系统主题。
+let helperTheme = core.THEME_FALLBACK;
 
 const ACTION_BRIDGE = [
     '(function () {',
@@ -114,8 +116,19 @@ function writeProgress(progress) {
     return normalized;
 }
 
+// 进度里始终带上主题：页面缺席 additionalArguments 时也能靠 render(state) 切一次。
 function phase(phaseName, extra) {
-    return writeProgress(core.progressFor(phaseName, extra));
+    return writeProgress(core.progressFor(phaseName, Object.assign({ theme: helperTheme }, extra || {})));
+}
+
+function resolveTheme() {
+    const fromState = state && state.theme ? state.theme : '';
+    if (fromState === 'dark' || fromState === 'light') return fromState;
+    try {
+        return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+    } catch (_) {
+        return core.THEME_FALLBACK;
+    }
 }
 
 function flushProgress() {
@@ -153,17 +166,20 @@ function createWindow() {
         fullscreenable: false,
         skipTaskbar: false,
         show: false,
-        // 页面固定是深色设计稿，窗口底色必须一致，否则首帧会闪一下浅色。
-        backgroundColor: '#060709',
+        // 窗口底色必须和页面底色完全一致，否则首帧会闪一下；浅色版页面用 #f5f5f7。
+        backgroundColor: helperTheme === 'light' ? '#f5f5f7' : '#060709',
         webPreferences: {
             contextIsolation: true,
             nodeIntegration: false,
             sandbox: true,
             spellcheck: false,
             preload: path.join(__dirname, 'preload.js'),
+            // 预加载脚本在页面任何脚本之前就能读到主题，页面可在首帧前设好 data-helperTheme。
+            additionalArguments: ['--novai-helper-theme=' + helperTheme],
         },
     });
     try { win.setMenuBarVisibility(false); } catch (_) {}
+    log('win', '窗口底色=' + (helperTheme === 'light' ? '#f5f5f7' : '#060709') + '（主题=' + helperTheme + '）');
     win.loadFile(resolvePage()).catch((err) => {
         log('win', '加载页面失败: ' + String((err && err.message) || err));
     });
@@ -501,8 +517,9 @@ function finish() {
 
 async function run() {
     const loaded = loadState();
-    if (loaded.ok) log('boot', 'helper 启动 pid=' + process.pid + ' 模式=' + state.mode + ' 目标版本=' + state.toVersion + ' 状态目录=' + stateDir);
-    else log('boot', 'helper 启动但状态不可用: ' + loaded.reason);
+    helperTheme = resolveTheme();
+    if (loaded.ok) log('boot', 'helper 启动 pid=' + process.pid + ' 模式=' + state.mode + ' 主题=' + helperTheme + ' 目标版本=' + state.toVersion + ' 状态目录=' + stateDir);
+    else log('boot', 'helper 启动但状态不可用（主题=' + helperTheme + '）: ' + loaded.reason);
     createWindow();
     if (!loaded.ok) {
         await enterError(0, loaded.reason);

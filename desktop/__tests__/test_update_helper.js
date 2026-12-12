@@ -434,6 +434,87 @@ test('helper 启动参数：固定 --novai-helper 与状态目录，且拿不到
     }
 });
 
+test('主题归一化：只认 dark/light，大小写与空白容错，其它值丢弃', () => {
+    assert.equal(core.normalizeTheme('dark'), 'dark');
+    assert.equal(core.normalizeTheme(' light '), 'light');
+    assert.equal(core.normalizeTheme('LIGHT'), 'light');
+    assert.equal(core.normalizeTheme(''), '');
+    assert.equal(core.normalizeTheme(null), '');
+    assert.equal(core.normalizeTheme(undefined), '');
+    assert.equal(core.normalizeTheme('blue'), '');
+    assert.equal(core.normalizeTheme(1), '');
+    assert.equal(core.normalizeTheme({ theme: 'dark' }), '');
+    assert.deepEqual(core.THEMES, ['dark', 'light']);
+});
+
+test('状态文件主题：合法值保留，非法/缺省为空串且不影响必需字段校验', () => {
+    const light = core.buildState({ theme: 'light' });
+    assert.equal(light.theme, 'light');
+    assert.equal(core.buildState({ theme: ' Dark ' }).theme, 'dark');
+    assert.equal(core.buildState({ theme: 'sepia' }).theme, '');
+    assert.equal(core.buildState({}).theme, '');
+    // 主题缺失不能让状态文件变成不可用（老版本写出来的状态没有这个字段）。
+    const state = {
+        mode: 'nsis', toVersion: '2.0.33', appPid: 9, installDir: 'C:\\N',
+        installerPath: 'C:\\x.exe', installerArgs: ['/S'],
+        versionFile: 'C:\\N\\VERSION', exePath: 'C:\\N\\NOVAI.exe',
+    };
+    const withoutTheme = core.normalizeState(state);
+    assert.equal(withoutTheme.ok, true);
+    assert.equal(withoutTheme.state.theme, '');
+    assert.equal(core.normalizeState(Object.assign({}, state, { theme: 'sepia' })).state.theme, '');
+    assert.equal(core.normalizeState(Object.assign({}, state, { theme: 'light' })).state.theme, 'light');
+});
+
+test('进度主题：render(state) 兜底切换用，缺省为空串', () => {
+    assert.equal(core.progressFor('waiting', { theme: 'light' }).theme, 'light');
+    assert.equal(core.progressFor('waiting').theme, '');
+    assert.equal(core.normalizeProgress({ phase: 'replacing', theme: 'LIGHT' }).theme, 'light');
+    assert.equal(core.normalizeProgress({ phase: 'replacing', theme: 'x' }).theme, '');
+    assert.equal(core.normalizeProgress({ phase: 'replacing' }).theme, '');
+});
+
+test('状态文件往返：theme 原样落盘并被 helper 读回', () => {
+    const userData = tmpDir('novai-theme');
+    const paths = host.helperPaths(userData);
+    for (const theme of ['dark', 'light']) {
+        host.writeHelperState(paths, {
+            mode: 'nsis', toVersion: '2.0.33', appPid: 1, installDir: 'C:\\N',
+            installerPath: 'C:\\x.exe', installerArgs: ['/S'],
+            versionFile: 'C:\\N\\VERSION', exePath: 'C:\\N\\NOVAI.exe',
+            theme: theme,
+        });
+        assert.equal(JSON.parse(fs.readFileSync(paths.statePath, 'utf8')).theme, theme);
+    }
+});
+
+test('main.js：用户主题优先 studio_theme、回退 canvas_theme，非法值时回退系统主题', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    assert.match(source, /studio_theme/);
+    assert.match(source, /canvas_theme/);
+    assert.match(source, /nativeTheme\.shouldUseDarkColors/);
+    assert.match(source, /executeJavaScript\(HELPER_THEME_SCRIPT\)/);
+    // 两个写状态的地方都要带上主题。
+    const windowsState = source.slice(source.indexOf('async function startHelperForWindowsUpdate'), source.indexOf('// mac：install.sh'));
+    assert.match(windowsState, /await resolveUpdateHelperTheme\(\)/);
+    assert.match(windowsState, /theme: theme/);
+    const macState = source.slice(source.indexOf('async function startHelperForMacUpdate'), source.indexOf('async function applyUpdateNow'));
+    assert.match(macState, /await resolveUpdateHelperTheme\(\)/);
+    assert.match(macState, /theme: theme/);
+});
+
+test('helper 主进程：窗口底色按主题取、主题经 additionalArguments 传给 preload', () => {
+    const helperSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'main.js'), 'utf8');
+    assert.match(helperSource, /'#060709'/);
+    assert.match(helperSource, /'#f5f5f7'/);
+    assert.match(helperSource, /helperTheme === 'light' \? '#f5f5f7' : '#060709'/);
+    assert.match(helperSource, /additionalArguments: \['--novai-helper-theme=' \+ helperTheme\]/);
+    assert.match(helperSource, /Object\.assign\(\{ theme: helperTheme \}/);
+    const preloadSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'preload.js'), 'utf8');
+    assert.match(preloadSource, /--novai-helper-theme=/);
+    assert.match(preloadSource, /exposeInMainWorld\('novaiHelperTheme'/);
+});
+
 test('main.js：helper 分流在 requestSingleInstanceLock 之前，且入口指向 update-helper/main.js', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
     const branchAt = source.indexOf("process.argv.indexOf('--novai-helper')");

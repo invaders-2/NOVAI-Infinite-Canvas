@@ -4079,6 +4079,36 @@ function prepareHelperRuntimeInBackground(reason) {
   return helperRuntimePreparing;
 }
 
+// 更新窗口的明暗跟随用户自己选的主题：主题只存在渲染进程 localStorage 里（studio_theme 优先，
+// 回退 canvas_theme），所以对已存在的主窗口读一次固定表达式；窗口不在/读不到/值非法都回退系统主题。
+// 不新开窗口、不加 IPC 通道，也不等太久（300ms）——点重启时不能被这件事拖住。
+const HELPER_THEME_SCRIPT = "(function(){try{var keys=['studio_theme','canvas_theme'];for(var i=0;i<keys.length;i++){var raw=localStorage.getItem(keys[i]);if(!raw)continue;var v=String(raw).trim().toLowerCase();if(v==='dark'||v==='light')return v;}return '';}catch(_){return '';}})()";
+
+function resolveUpdateHelperTheme() {
+  let fallback = 'dark';
+  try { fallback = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'; } catch (_) {}
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(fallback), 300);
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value === 'dark' || value === 'light' ? value : fallback);
+    }
+    try {
+      if (!mainWindow || mainWindow.isDestroyed()) return finish(fallback);
+      const webContents = mainWindow.webContents;
+      if (!webContents || webContents.isDestroyed()) return finish(fallback);
+      const task = webContents.executeJavaScript(HELPER_THEME_SCRIPT);
+      if (!task || typeof task.then !== 'function') return finish(fallback);
+      task.then((value) => finish(value)).catch(() => finish(fallback));
+    } catch (_) {
+      finish(fallback);
+    }
+  });
+}
+
 // NsisUpdater 的 installerPath 就是下载好的安装包；packageFile 只有 web 安装器（差分包）才有。
 function windowsUpdaterInstallerPath() {
   try {
@@ -4104,10 +4134,12 @@ async function startHelperForWindowsUpdate(targetVersion) {
   if (!installDir) return { ok: false, error: '拿不到安装目录' };
   const prepared = await prepareHelperRuntimeInBackground('apply-now');
   if (!prepared.ok) return { ok: false, error: '便携运行时不可用: ' + prepared.error };
+  const theme = await resolveUpdateHelperTheme();
   const state = updateHelperCore.buildState({
     mode: 'nsis',
     fromVersion: app.getVersion(),
     toVersion: targetVersion,
+    theme: theme,
     appPid: process.pid,
     installDir: installDir,
     installerPath: installerPath,
@@ -4131,7 +4163,7 @@ async function startHelperForWindowsUpdate(targetVersion) {
     log: (msg) => clog('helper', msg),
   });
   if (!spawned.ok) return { ok: false, error: spawned.error };
-  clog('helper', '独立更新窗口已启动 pid=' + spawned.pid + '，目标版本=' + targetVersion + '，状态=' + paths.statePath);
+  clog('helper', '独立更新窗口已启动 pid=' + spawned.pid + '，主题=' + theme + '，目标版本=' + targetVersion + '，状态=' + paths.statePath);
   return { ok: true, pid: spawned.pid, state: state, paths: paths };
 }
 
@@ -4151,10 +4183,12 @@ async function startHelperForMacUpdate(details) {
       clog('helper', 'mac 更新窗口运行时准备失败（install.sh 照旧执行）: ' + prepared.error);
       return { ok: false, error: prepared.error };
     }
+    const theme = await resolveUpdateHelperTheme();
     const state = updateHelperCore.buildState({
       mode: 'install-script',
       fromVersion: app.getVersion(),
       toVersion: info.targetVersion,
+      theme: theme,
       appPid: process.pid,
       installDir: path.dirname(targetApp),
       installerPath: '',
@@ -4177,7 +4211,7 @@ async function startHelperForMacUpdate(details) {
       clog('helper', 'mac 更新窗口启动失败（install.sh 照旧执行）: ' + spawned.error);
       return { ok: false, error: spawned.error };
     }
-    clog('helper', 'mac 更新窗口已启动 pid=' + spawned.pid + '，目标版本=' + info.targetVersion);
+    clog('helper', 'mac 更新窗口已启动 pid=' + spawned.pid + '，主题=' + theme + '，目标版本=' + info.targetVersion);
     return { ok: true, pid: spawned.pid };
   } catch (err) {
     clog('helper', 'mac 更新窗口准备异常（install.sh 照旧执行）: ' + String((err && err.message) || err));

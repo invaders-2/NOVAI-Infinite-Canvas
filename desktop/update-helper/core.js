@@ -12,6 +12,14 @@ const SCHEMA = 1;
 const RUNTIME_VERSION = '1';
 
 const PHASES = ['waiting', 'preparing', 'replacing', 'verifying', 'done', 'error'];
+const THEMES = ['dark', 'light'];
+// 窗口明暗跟随用户主题：只认这两个值，其它一律当「没指定」，由调用方回退系统主题。
+const THEME_FALLBACK = 'dark';
+
+function normalizeTheme(value) {
+    const text = String(value === undefined || value === null ? '' : value).trim().toLowerCase();
+    return THEMES.indexOf(text) >= 0 ? text : '';
+}
 // 与页面三步（准备安装包 / 替换程序文件 / 重新打开）对齐；verifying 仍停在第二步，页面显示「校验中」。
 const STEP_OF_PHASE = { waiting: 0, preparing: 0, replacing: 1, verifying: 1, done: 2, error: 1 };
 const PERCENT_OF_PHASE = { waiting: null, preparing: null, replacing: null, verifying: null, done: 100, error: null };
@@ -99,6 +107,7 @@ function buildState(input) {
         versionFile: toText(raw.versionFile),
         exePath: toText(raw.exePath),
         helperLog: toText(raw.helperLog),
+        theme: normalizeTheme(raw.theme),
         startedAt: toInt(raw.startedAt) || Date.now(),
         // 协议之外只补一个 mac 专用字段：失败要把 .app 重新拉起来。
         appBundlePath: toText(raw.appBundlePath),
@@ -145,6 +154,8 @@ function progressFor(phase, extra) {
         message: toText(opts.message) !== '' ? toText(opts.message) : text.message,
         // error 字段只放「具体失败原因」，页面在 message 为空时才显示它。
         error: toText(opts.error),
+        // 没有主题（老页面/旧状态文件）时给空串，页面按 prefers-color-scheme 自己决定。
+        theme: normalizeTheme(opts.theme),
         updatedAt: Date.now(),
     };
 }
@@ -162,6 +173,7 @@ function normalizeProgress(raw) {
         title: toText(input.title) || PHASE_TEXT[phase].title,
         message: typeof input.message === 'string' ? input.message.trim() : '',
         error: toText(input.error),
+        theme: normalizeTheme(input.theme),
         updatedAt: toInt(input.updatedAt) || Date.now(),
     };
 }
@@ -409,6 +421,9 @@ module.exports = {
     SCHEMA,
     RUNTIME_VERSION,
     PHASES,
+    THEMES,
+    THEME_FALLBACK,
+    normalizeTheme,
     STEP_OF_PHASE,
     PERCENT_OF_PHASE,
     PHASE_TEXT,
