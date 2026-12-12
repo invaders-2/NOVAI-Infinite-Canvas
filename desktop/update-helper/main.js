@@ -166,8 +166,8 @@ function createWindow() {
         fullscreenable: false,
         skipTaskbar: false,
         show: false,
-        // 窗口底色必须和页面底色完全一致，否则首帧会闪一下；浅色版页面用 #f5f5f7。
-        backgroundColor: helperTheme === 'light' ? '#f5f5f7' : '#060709',
+        // 窗口底色必须和页面底色完全一致，否则首帧会闪一下；深色纯黑 #000000，浅色 #f5f5f7。
+        backgroundColor: helperTheme === 'light' ? '#f5f5f7' : '#000000',
         webPreferences: {
             contextIsolation: true,
             nodeIntegration: false,
@@ -179,7 +179,7 @@ function createWindow() {
         },
     });
     try { win.setMenuBarVisibility(false); } catch (_) {}
-    log('win', '窗口底色=' + (helperTheme === 'light' ? '#f5f5f7' : '#060709') + '（主题=' + helperTheme + '）');
+    log('win', '窗口底色=' + (helperTheme === 'light' ? '#f5f5f7' : '#000000') + '（主题=' + helperTheme + '）');
     win.loadFile(resolvePage()).catch((err) => {
         log('win', '加载页面失败: ' + String((err && err.message) || err));
     });

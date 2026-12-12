@@ -505,14 +505,21 @@ test('main.js：用户主题优先 studio_theme、回退 canvas_theme，非法�
 
 test('helper 主进程：窗口底色按主题取、主题经 additionalArguments 传给 preload', () => {
     const helperSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'main.js'), 'utf8');
-    assert.match(helperSource, /'#060709'/);
+    assert.match(helperSource, /'#000000'/, '深色必须是纯黑');
     assert.match(helperSource, /'#f5f5f7'/);
-    assert.match(helperSource, /helperTheme === 'light' \? '#f5f5f7' : '#060709'/);
+    assert.match(helperSource, /helperTheme === 'light' \? '#f5f5f7' : '#000000'/);
+    assert.ok(!/'#060709'/.test(helperSource), '窗口底色不应再有旧的 #060709');
     assert.match(helperSource, /additionalArguments: \['--novai-helper-theme=' \+ helperTheme\]/);
     assert.match(helperSource, /Object\.assign\(\{ theme: helperTheme \}/);
     const preloadSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'preload.js'), 'utf8');
     assert.match(preloadSource, /--novai-helper-theme=/);
     assert.match(preloadSource, /exposeInMainWorld\('novaiHelperTheme'/);
+    // 兜底页也得跟主题：深色纯黑、浅色 #f5f5f7，且在首帧前读 window.novaiHelperTheme。
+    const fallbackSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'fallback.html'), 'utf8');
+    assert.match(fallbackSource, /background: #000000/);
+    assert.match(fallbackSource, /background: #f5f5f7/);
+    assert.match(fallbackSource, /novaiHelperTheme/);
+    assert.ok(!/#060709/i.test(fallbackSource), '兜底页不应再有旧的 #060709');
 });
 
 test('main.js：helper 分流在 requestSingleInstanceLock 之前，且入口指向 update-helper/main.js', () => {

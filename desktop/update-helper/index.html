@@ -5,11 +5,20 @@
 <meta name="viewport" content="width=480, height=360, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <title>正在安装更新</title>
+<script>
+(function () {
+    var t = window.novaiHelperTheme;
+    if (t !== 'light' && t !== 'dark') return;
+    document.documentElement.setAttribute('data-helper-theme', t);
+})();
+</script>
 <style>
-    :root {
+    :root,
+    :root[data-helper-theme="dark"] {
         color-scheme: dark;
-        --desk: #060709;
+        --bg: #000000;
         --panel: #14181e;
+        --panel-bg: color-mix(in srgb, #14181e 82%, transparent);
         --ink: #f2f4f7;
         --ink-2: #a8aeb8;
         --ink-3: #8b919b;
@@ -18,7 +27,59 @@
         --fill-2: rgba(255, 255, 255, 0.09);
         --fill-3: rgba(255, 255, 255, 0.14);
         --track: rgba(255, 255, 255, 0.08);
+        --accent: #f2f4f7;
+        --accent-hover: #ffffff;
         --on-accent: #0d0f12;
+        --focus: rgba(242, 244, 247, 0.35);
+        --sheen: rgba(255, 255, 255, 0.055);
+        --shadow: 0 24px 60px -22px rgba(0, 0, 0, 0.85), 0 6px 18px -8px rgba(0, 0, 0, 0.55);
+    }
+
+    :root[data-helper-theme="light"] {
+        color-scheme: light;
+        --bg: #f5f5f7;
+        --panel: #ffffff;
+        --panel-bg: color-mix(in srgb, #ffffff 86%, transparent);
+        --ink: #0f1216;
+        --ink-2: #31363c;
+        --ink-3: #4e545b;
+        --ink-4: #6b727b;
+        --fill-1: rgba(15, 18, 22, 0.045);
+        --fill-2: rgba(15, 18, 22, 0.075);
+        --fill-3: rgba(15, 18, 22, 0.11);
+        --track: rgba(15, 18, 22, 0.09);
+        --accent: #111417;
+        --accent-hover: #22282f;
+        --on-accent: #ffffff;
+        --focus: rgba(15, 18, 22, 0.35);
+        --sheen: rgba(255, 255, 255, 0.85);
+        --shadow: 0 24px 60px -26px rgba(15, 18, 22, 0.28), 0 6px 18px -10px rgba(15, 18, 22, 0.14);
+    }
+
+    @media (prefers-color-scheme: light) {
+        :root:not([data-helper-theme]) {
+            color-scheme: light;
+            --bg: #f5f5f7;
+            --panel: #ffffff;
+            --panel-bg: color-mix(in srgb, #ffffff 86%, transparent);
+            --ink: #0f1216;
+            --ink-2: #31363c;
+            --ink-3: #4e545b;
+            --ink-4: #6b727b;
+            --fill-1: rgba(15, 18, 22, 0.045);
+            --fill-2: rgba(15, 18, 22, 0.075);
+            --fill-3: rgba(15, 18, 22, 0.11);
+            --track: rgba(15, 18, 22, 0.09);
+            --accent: #111417;
+            --accent-hover: #22282f;
+            --on-accent: #ffffff;
+            --focus: rgba(15, 18, 22, 0.35);
+            --sheen: rgba(255, 255, 255, 0.85);
+            --shadow: 0 24px 60px -26px rgba(15, 18, 22, 0.28), 0 6px 18px -10px rgba(15, 18, 22, 0.14);
+        }
+    }
+
+    :root {
         --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
         --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", monospace;
         --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -32,7 +93,7 @@
         height: 100%;
         margin: 0;
         overflow: hidden;
-        background: var(--desk);
+        background: var(--bg);
     }
 
     body {
@@ -42,18 +103,19 @@
         -webkit-user-select: none;
         user-select: none;
         -webkit-app-region: drag;
+        transition: background-color 0.2s var(--ease-out), color 0.2s var(--ease-out);
     }
 
     .frame {
         position: absolute;
         inset: 0;
         border-radius: 12px;
-        background: var(--panel);
-        background: color-mix(in srgb, var(--panel) 82%, transparent);
+        background: var(--panel-bg);
         -webkit-backdrop-filter: blur(44px) saturate(190%);
         backdrop-filter: blur(44px) saturate(190%);
-        box-shadow: 0 24px 60px -22px rgba(0, 0, 0, 0.85), 0 6px 18px -8px rgba(0, 0, 0, 0.55);
+        box-shadow: var(--shadow);
         overflow: hidden;
+        transition: background-color 0.2s var(--ease-out);
     }
 
     .frame::before {
@@ -61,7 +123,7 @@
         position: absolute;
         inset: 0 0 auto 0;
         height: 120px;
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0));
+        background: linear-gradient(180deg, var(--sheen), rgba(255, 255, 255, 0));
         pointer-events: none;
     }
 
@@ -125,11 +187,11 @@
     }
 
     .mark svg { width: 11px; height: 11px; display: block; }
-    .step.done .mark { background: var(--ink); color: var(--on-accent); }
+    .step.done .mark { background: var(--accent); color: var(--on-accent); }
     .step.active .mark { background: var(--fill-3); color: var(--ink); }
     .step.fail .mark { background: var(--fill-3); color: var(--ink); }
 
-    .dot { width: 4px; height: 4px; border-radius: 50%; background: rgba(255, 255, 255, 0.26); display: block; }
+    .dot { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.5; display: block; }
 
     .step-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -176,7 +238,7 @@
         height: 100%;
         width: 0;
         border-radius: 999px;
-        background: var(--ink);
+        background: var(--accent);
         transition: width 0.55s var(--ease-out);
     }
 
@@ -213,10 +275,10 @@
 
     .btn:hover { background: var(--fill-3); }
     .btn:active { transform: scale(0.97); }
-    .btn:focus-visible { outline: 2px solid rgba(242, 244, 247, 0.35); outline-offset: 2px; }
+    .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-    .btn.primary { background: var(--ink); color: var(--on-accent); }
-    .btn.primary:hover { background: #ffffff; }
+    .btn.primary { background: var(--accent); color: var(--on-accent); }
+    .btn.primary:hover { background: var(--accent-hover); }
     .btn.primary:active { transform: scale(0.97); }
 
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -285,6 +347,7 @@
         error: '已回到上一版本，可以重新打开继续使用。'
     };
 
+    var root = document.documentElement;
     var titleEl = document.getElementById('title');
     var subEl = document.getElementById('sub');
     var stepsEl = document.getElementById('steps');
@@ -302,6 +365,13 @@
         fail: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5 5 6 6M11 5l-6 6"/></svg>',
         dot: '<i class="dot"></i>'
     };
+
+    function applyTheme(value) {
+        if (value !== 'light' && value !== 'dark') return;
+        if (root.getAttribute('data-helper-theme') !== value) {
+            root.setAttribute('data-helper-theme', value);
+        }
+    }
 
     function phaseOf(value) {
         return Object.prototype.hasOwnProperty.call(STEP_OF, value) ? value : 'waiting';
@@ -332,6 +402,8 @@
 
     function render(state) {
         var s = state && typeof state === 'object' ? state : {};
+        applyTheme(s.theme);
+
         var phase = phaseOf(s.phase);
         var step = stepOf(phase, s.step);
         var pct = phase === 'done' ? 100 : percentOf(s.percent);
@@ -347,7 +419,7 @@
         subEl.textContent = subText;
 
         rows.forEach(function (li, i) {
-            var done = isDone || phase === 'error' ? (isDone ? true : i < step) : i < step;
+            var done = isDone || i < step;
             var active = !isError && !isDone && !isWaiting && i === step;
             var failed = isError && i === step;
             var cls = 'step';
