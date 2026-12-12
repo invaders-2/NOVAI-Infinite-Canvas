@@ -1,6 +1,6 @@
 # NOVAI 官网维护说明（SITE.md）
 
-最后更新：2026-12-09
+最后更新：2026-12-12
 基线提交：310f9de4（gh-pages / site/novai-club-1204）
 对应客户端版本：2.0.29（novai-client/VERSION、novai-client/desktop/package.json:3）
 docs.html：2026-12-08 全面改版到 v2.0.28（见第 8 节）；release.json：同日刷新到 v2.0.28
@@ -33,6 +33,7 @@ docs.html：2026-12-08 全面改版到 v2.0.28（见第 8 节）；release.json�
 - 模型 logo：unpkg.com/@lobehub/icons-static-svg@latest/icons/*.svg（页面里 20 个 img，跑马灯复用）。
 - 版面结构、字号、间距、文案与数字（包括「8 种 AI 协议」「200+ 节点」）全部保持基线，未做"事实核查"删改。
 - 外站请求数：桌面/手机各 34 条，全部来自上述基线素材（20 个 unpkg + 14 个 cloudfront），没有任何 api.github.com 请求。
+- 2026-12-12 更新：上表的 10 个模型 logo 与 5 张 PNG 已本地化自托管，视频仍走上表 cloudfront 链接，详见第 10 节。
 
 ---
 
@@ -298,3 +299,82 @@ index.html、posters/、templates/、website/ 均未改动。
 ### 9.5 发布
 
 本次改动已本地提交，push 到 gh-pages 后自动部署（本次未 push、未部署、未切分支）。
+
+---
+
+## 10. 境外资源本地化（2026-12-12）
+
+### 10.1 背景与取舍
+
+腾讯云工单 202612128858 承诺「根路径 34 个境外 CDN 资源正在本地化自托管」。本次只本地化体积小的静态图，视频体积太大不迁。
+
+| 类别 | 数量 | 体积 | 处理 |
+| --- | --- | --- | --- |
+| unpkg 模型 logo（SVG） | 10 个唯一（页面 20 个 img，跑马灯复用） | 10,574 B | 已本地化 |
+| cloudfront 能力卡 / 路由图（PNG） | 5 张 | 954,030 B | 已本地化 |
+| cloudfront 视频（hero mp4 + webm + 8 段模型 mp4） | 10 条 URL | 约 43.8 MB | 仍走 CDN，未动 |
+
+合计落地 15 个文件 964,604 B（约 942 KB）。
+
+视频不迁的两个理由：一是 git 仓库塞 43.8 MB 二进制不划算；二是页面每段视频都带本地 poster 首帧（见第 2 节），境内云边网络加载失败时显示封面，不会出现黑块。
+
+### 10.2 已本地化清单
+
+| 本地路径 | 字节 | 原 URL |
+| --- | --- | --- |
+| assets/ext/alibaba.svg | 1,412 | unpkg.com/@lobehub/icons-static-svg@latest/icons/alibaba.svg |
+| assets/ext/anthropic.svg | 368 | 同上，anthropic.svg |
+| assets/ext/cohere.svg | 724 | 同上，cohere.svg |
+| assets/ext/deepseek.svg | 2,189 | 同上，deepseek.svg |
+| assets/ext/google.svg | 900 | 同上，google.svg |
+| assets/ext/meta.svg | 1,735 | 同上，meta.svg |
+| assets/ext/mistral.svg | 418 | 同上，mistral.svg |
+| assets/ext/openai.svg | 1,687 | 同上，openai.svg |
+| assets/ext/stability.svg | 769 | 同上，stability.svg |
+| assets/ext/xai.svg | 372 | 同上，xai.svg |
+| assets/ext/landing/one-api/access.png | 212,587 | cloudfront.net/devportal/landing/one-api/access.png |
+| assets/ext/landing/one-api/automate.png | 147,893 | 同上，automate.png |
+| assets/ext/landing/one-api/control.png | 172,623 | 同上，control.png |
+| assets/ext/landing/one-api/evaluate.png | 221,052 | 同上，evaluate.png |
+| assets/ext/landing/model-routers/model-router-diagram-2x.png | 199,875 | cloudfront.net/devportal/landing/model-routers/model-router-diagram-2x.png |
+
+SVG 保留原文件名，平铺在 `assets/ext/`；PNG 保留站点内相对路径（去掉 `/devportal` 前缀）。10 个视频 URL 一个字未改。
+
+### 10.3 改写范围
+
+index.html 只改 25 行 `<img src>`：20 个 logo img 指向 10 个本地 SVG，5 个 PNG 指向本地路径。文案、版式、脚本逻辑、视频 `src` / `poster` 全部未动（`git diff --stat` = 1 file changed, 25 insertions(+), 25 deletions(-)）。
+
+### 10.4 下载与校验
+
+`curl -L` 拉取，15 个文件全部 HTTP 200，逐个校验通过后才落盘：
+
+- SVG：去 BOM 后必须以 `<svg` 开头，且能过 `xml.etree.ElementTree` 解析。
+- PNG：PNG 文件头（89 50 4E 47 0D 0A 1A 0A）+ Pillow `verify()` + 尺寸 > 0（实测四张 550×340、路由图 2048×893）。
+
+结果 15/15 通过，没有用占位文件。unpkg 的 `@latest` 本次解析到 1.107.0，落盘后即固定。
+
+### 10.5 剩余外站请求（本地 8932，CDP 实测）
+
+| 视口 | 本地请求 | 外站请求 |
+| --- | --- | --- |
+| 1440×900 | 25 条 | 11 条（10 个视频 URL，seedance2-mini 多 1 条 range 请求） |
+| 390×844 | 25 条 | 10 条（同上，无重复 range） |
+
+外站请求全部落在 `d3phaj0sisr2ct.cloudfront.net` 的视频上；unpkg 与 cloudfront PNG 请求 0 条。同环境跑 HEAD 基线的 index.html 是 36 条请求 / 34 个唯一外站 URL，可见这次减掉 24 条。
+
+4 段屏外视频报 `net::ERR_ABORTED`，是 Chromium 对未进入视口的 media 主动中止，基线表现完全一致，不是资源问题（单独 range 请求均 206）。
+
+逐条明细：`_verify/compliance-1212/network-requests-2026-12-12.json`（CDP `Network.requestWillBeSent` + `responseReceived` + `loadingFailed` 全量落盘）。
+
+### 10.6 视觉与 console
+
+- 冻结动画与媒体后与 HEAD 基线逐像素对比：桌面 1440×900 = 0 像素差；桌面 1440 全页 = 0 像素差；手机 390×844 视口 = 0 像素差；手机全页仅 842 px（0.039%）差，落在页头 GitHub / Download 按钮文字的抗锯齿上，不是内容变化。
+- console error / warning 0，pageerror 0。
+- 25 个 img 全部 naturalWidth > 0，无坏图；跑马灯 `.client-track` 20 个 `.client-item` 正常滚动（marquee 30s）。
+- 截图覆盖：`_verify/compliance-1212/index-desktop-1440x900.png`（1440×900）、`index-desktop-1440-fullpage.png`（1440×3851）、`index-mobile-390x844.png`（390×844）。手机图走 CDP 设备仿真，不用 `--window-size`（会被钳到 500 宽）。
+
+### 10.7 注意
+
+1. logo 是从 `@latest` 抓的静态副本，上游改版不会自动跟随；要更新得重新下载并重新校验。
+2. 视频仍依赖 cloudfront，境内直连仍可能失败，靠 posters 首帧兜底；要彻底清零外站请求只能迁视频或换本地转码小样。
+3. 本次未 push、未部署。
