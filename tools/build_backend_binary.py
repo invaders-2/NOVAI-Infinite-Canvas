@@ -16,8 +16,10 @@ PyInstaller 归档（字节码仍可反编译，但不再有可读源码），�
 安装包里的 backend/VERSION 由这里从仓库根 VERSION 写入，是后端读版本的唯一来源
 （desktop/.version 只用于旧流程与版本一致性校验，不再单独打一份到 backend/VERSION）。
 
-大依赖 onnxruntime / opencv / scipy / numpy 明确排除，不随包；用户第一次用拆分图层时由
-server/pydeps.py 下载到 <NOVAI_DATA_DIR>/pydeps（这里排除 + 产物自检双重保证）。
+numpy / scipy 随包：2.0.30 起拆分层走云端（SPLIT_ENGINE=cloud），而 server/split_engine 的
+image_io / pipeline_cloud / erase_text 在模块顶层就 import numpy 与 scipy.ndimage；按需下载的
+/api/split/deps* 已停用，排除它们等于任何拆分请求在 _modules() 就 ImportError。
+onnxruntime / opencv 只服务本地引擎（SPLIT_ENGINE=local），商业链路不碰，继续排除省体积。
 
 用法：
     python3 tools/build_backend_binary.py                     # 输出到 desktop/resources/backend
@@ -55,8 +57,12 @@ RESOURCE_DIRS = ("static", "config", "workflows")
 # server/ 里只有数据文件（json/md/png…）需要跟着走；.py 已经被编译进二进制。
 SERVER_DATA_DIR = "server"
 
-# 大依赖不进二进制（server/pydeps.py 按需下载到数据目录）。
-LARGE_DEPS = ("onnxruntime", "cv2", "scipy", "numpy", "numpy.libs", "scipy.libs")
+# 只有本地引擎用得上的组件不进二进制，省安装包体积；
+# numpy / scipy 绝不能出现在这里：云端拆分链路的模块顶层 import 它们。
+LARGE_DEPS = ("onnxruntime", "cv2")
+
+# 云端拆分链路必需、必须能在产物里 import 的包（缺一个拆分就整体 ENGINE_FAILED）。
+REQUIRED_DEPS = ("numpy", "scipy")
 
 # uvicorn 的 loop / protocol 实现是按字符串动态加载的，PyInstaller 静态分析看不到，必须显式声明。
 # 旧版 .github/workflows/build-electron.yml 的 --hidden-import 列表 + 当前 requirements-core。
@@ -132,13 +138,18 @@ HIDDEN_IMPORTS = [
     "email.mime.text",
     "sqlite3",
     "zoneinfo",
+    # 拆分引擎（云端）顶层 import numpy / scipy.ndimage。PyInstaller 的 scipy hook 一般能收，
+    # 但 CI 三个 runner 的 scipy 版本不同，显式写死避免环境差异。
+    "numpy",
+    "scipy",
+    "scipy.ndimage",
+    "scipy.ndimage._filters",
+    "scipy.ndimage._morphology",
 ]
 
 EXCLUDES = [
     "onnxruntime",
     "cv2",
-    "scipy",
-    "numpy",
     "matplotlib",
     "pandas",
     "pytest",
@@ -238,7 +249,7 @@ def pyinstaller_version(py: str) -> str:
     return (result.stdout or "").strip() or "unknown"
 
 
-# 按需下载的 wheel（numpy/scipy/cv2/onnxruntime）在运行时才会 import 标准库；PyInstaller
+# numpy/scipy 与本地引擎的按需 wheel（cv2/onnxruntime）在运行时才会 import 标准库；PyInstaller
 # 只收「分析期用得到」的 stdlib，fileinput 这种没人静态 import 的模块就会缺，拆分引擎直接
 # 报 "No module named 'fileinput'"。这里把 stdlib 模块 + 常用包里可能用到的子模块一并带上。
 STDLIB_SKIP_PREFIXES = (
@@ -446,7 +457,16 @@ def assert_no_large_deps(stage: Path) -> None:
         if any(name == dep or name.startswith(dep + ".") for dep in LARGE_DEPS):
             hits.append(str(path.relative_to(stage)))
     if hits:
-        fail("大依赖被打进了二进制（必须走 pydeps 按需下载）：" + ", ".join(hits[:8]))
+        fail("本地引擎专用的组件被打进了二进制（不该占安装包体积）：" + ", ".join(hits[:8]))
+
+
+def assert_required_deps(stage: Path) -> None:
+    """云端拆分链路必需依赖必须在产物里：2.0.30 就是构建环境没装 numpy、产物也没带上，
+    用户点「拆分」一律 ENGINE_FAILED 才被发现。"""
+    present = {child.name for child in stage.iterdir()}
+    missing = [dep for dep in REQUIRED_DEPS if dep not in present]
+    if missing:
+        fail("产物里缺少云端拆分必需依赖（构建 Python 要先装）：" + ", ".join(missing))
 
 
 def dir_size(path: Path) -> int:
@@ -483,7 +503,7 @@ def write_build_info(stage: Path, mode: str, hidden: list, py_info: dict, pyinst
         "python": py_info,
         "counts": {"assets": asset_count},
         "elapsedSeconds": round(elapsed, 1),
-        "notes": ["no-bundled-python", "large-deps-on-demand"],
+        "notes": ["no-bundled-python", "numpy-scipy-in-bundle", "local-engine-deps-excluded"],
     }
     (stage / BUILD_INFO).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
                                     encoding="utf-8")
@@ -562,6 +582,7 @@ def main(argv=None) -> int:
 
         assert_no_python(stage)
         assert_no_large_deps(stage)
+        assert_required_deps(stage)
         if os.name != "nt":
             os.chmod(stage / BINARY_NAME, 0o755)
 
@@ -591,7 +612,7 @@ def main(argv=None) -> int:
         args.mode, time.time() - started, size_mb, out))
     info("二进制: " + str(out / BINARY_NAME) + "（hidden imports %d 个）" % len(hidden))
     info("backend/VERSION: " + root_version() + "（唯一来源是仓库根 VERSION）")
-    info("Python %s（PyInstaller %s），不含 onnxruntime/cv2/scipy/numpy（走 pydeps 按需下载）" % (
+    info("Python %s（PyInstaller %s），含 numpy/scipy（云端拆分用），不含 onnxruntime/cv2（只服务本地引擎）" % (
         py_info["build"], pyinstaller))
     return 0
 

@@ -4,7 +4,8 @@
  *
  * 背景：安装包从「用户自己装 Python + 大依赖 + ffmpeg」改成：
  *   · 后端用 PyInstaller 打成二进制（不含源码，用户机器不需要 Python）；
- *   · onnxruntime / cv2 / scipy / numpy 第一次用拆分图层时按清单下载到 <数据目录>/pydeps；
+ *   · numpy / scipy 随二进制（云端拆分层顶层 import 它们）；onnxruntime / cv2 只服务本地引擎，
+ *     不随包（按需下载路由已于 2026-12-09 停用、不再挂载）；
  *   · macOS/Linux 的 ffmpeg 第一次用时按清单下载到 <数据目录>/bin/ffmpeg；
  *   · Windows 的 ffmpeg / 随包 Codex 策略不变（Codex 已移除）。
  * 这个测试盯住构建接线与后端/前端入口，避免以后又把大依赖塞回安装包。
@@ -25,19 +26,29 @@ const ok = (condition, label) => {
     else fails.push(label);
 };
 
-console.log('[1] 依赖拆分：核心随包 / 大库按需');
+console.log('[1] 依赖拆分：核心 + numpy/scipy 随包 / onnxruntime·opencv 按需');
 const stripComments = (text) => String(text).split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
 const core = stripComments(readText('requirements-core.txt'));
 const full = stripComments(readText('requirements.txt'));
 for (const name of ['fastapi', 'uvicorn', 'httpx', 'pydantic', 'pillow', 'websockets']) {
     ok(core.indexOf(name) >= 0, 'requirements-core.txt 带核心依赖 ' + name);
 }
-for (const name of ['onnxruntime', 'opencv-python-headless', 'scipy', 'numpy']) {
-    ok(core.indexOf(name) < 0, 'requirements-core.txt 不带大库 ' + name);
+// 云端拆分链路的 image_io / pipeline_cloud / erase_text 在模块顶层 import numpy 与 scipy.ndimage；
+// 按需下载已停用，2.0.30 就是因为这里把 numpy 拿掉，用户点拆分全部 ENGINE_FAILED。
+for (const name of ['numpy', 'scipy']) {
+    ok(core.indexOf(name) >= 0, 'requirements-core.txt 带云端拆分必需的 ' + name);
 }
-for (const name of ['onnxruntime', 'opencv-python-headless', 'scipy']) {
+// requirements.txt 只显式写 scipy（numpy 由 scipy/opencv 传递装进来），这里跟着实际写法断言。
+ok(full.indexOf('scipy') >= 0, 'requirements.txt（开发用）保留 scipy');
+for (const name of ['onnxruntime', 'opencv-python-headless']) {
+    ok(core.indexOf(name) < 0, 'requirements-core.txt 不带本地引擎专用的 ' + name);
     ok(full.indexOf(name) >= 0, 'requirements.txt（开发用）仍保留 ' + name);
 }
+const binaryBuilder = readText('tools/build_backend_binary.py');
+ok(/REQUIRED_DEPS\s*=\s*\("numpy",\s*"scipy"\)/.test(binaryBuilder),
+    '构建脚本把 numpy/scipy 列为必需依赖（产物里缺就直接失败）');
+ok(!/LARGE_DEPS\s*=\s*\([^)]*numpy/.test(binaryBuilder), '构建脚本不再把 numpy 当大依赖排除');
+ok(!/LARGE_DEPS\s*=\s*\([^)]*scipy/.test(binaryBuilder), '构建脚本不再把 scipy 当大依赖排除');
 ok(exists('tools/build_backend_binary.py') && exists('tools/prepare_pydeps_wheels.py'), '二进制构建与大依赖汇总脚本都在');
 ok(exists('tools/prepare_bundled_python.py'), '旧流程（pyarmor + 随包 Python）脚本仍在');
 

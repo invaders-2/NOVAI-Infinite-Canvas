@@ -5,7 +5,7 @@
  * 背景：安装包后端从「随包 Python + 明文/PyArmor main.py」改成 PyInstaller 二进制：
  *   · desktop/resources/backend 里只有 NOVAI / NOVAI.exe + 数据文件，没有 .py；
  *   · 用户机器不需要 Python；
- *   · onnxruntime / cv2 / scipy / numpy 仍不随包，由 server/pydeps.py 下载到 <数据目录>/pydeps；
+ *   · numpy / scipy 随包（云端拆分链路顶层 import 它们）；onnxruntime / cv2 只服务本地引擎，仍不随包；
  *   · macOS/Linux 的 ffmpeg 仍按需下载（Windows 随包 GPL）。
  * 这个测试盯住构建入口、main.js 的二进制分支、二进制里的 pydeps 安装路径，以及安装版
  * 不再走「后端源码热更新」。旧流程（NOVAI_BACKEND_MODE=pyarmor/plain）的断言留在

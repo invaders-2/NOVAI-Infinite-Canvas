@@ -2,8 +2,8 @@
 # 触发：手动触发（Actions 页面 Run workflow）或推送 v* 标签（自动发布 GitHub Release）
 # 构建链：prepare-backend.js 编排（PyInstaller 打后端二进制 + 核心依赖 + 按需组件清单）→ electron-builder 打 Electron 壳
 # 产物：desktop/release/*（artifact；打 v 标签时发 Release，供 electron-updater 自动更新）
-# 后端安装包里没有 Python 源码、也不带 Python 解释器；onnxruntime/opencv/scipy/numpy 与
-# macOS/Linux 的 ffmpeg 仍按需下载。
+# 后端安装包里没有 Python 源码、也不带 Python 解释器；numpy/scipy 随包（云端拆分链路顶层 import
+# 它们，2.0.30 排除后拆分一律 ENGINE_FAILED），onnxruntime/opencv 与 macOS/Linux 的 ffmpeg 仍按需下载。
 name: build-electron
 
 on:
@@ -30,6 +30,7 @@ on:
       - 'release-2.0.28'
       - 'release-2.0.29'
       - 'release-2.0.30'
+      - 'release-2.0.31'
     tags:
       - 'v*'
 

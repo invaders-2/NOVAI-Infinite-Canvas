@@ -132,8 +132,9 @@ Windows 安装包自带 **ffmpeg / ffprobe**（[BtbN FFmpeg-Builds](https://gith
 1. `tools/build_backend_binary.py`（`NOVAI_BACKEND_MODE=pyinstaller`，默认）—— PyInstaller
    把 `main.py` + `server/` 编译成二进制（默认 onedir + `--contents-directory .`，启动快、
    不用每次解压），`static/`、`config/`、`workflows/` 与 `server/` 的非 `.py` 数据文件按原
-   路径放在同一目录。产物里没有 `.py`，组装完还会再扫一遍；onnxruntime / opencv / scipy /
-   numpy 被显式排除，不会被打进二进制。
+   路径放在同一目录。产物里没有 `.py`，组装完还会再扫一遍；numpy / scipy **随包**（云端拆分链路的
+   image_io / pipeline_cloud / erase_text 在模块顶层 import 它们），onnxruntime / opencv 被显式排除
+   （只服务本地引擎）。
    - 构建机需要：Python 3.11（与 `pydeps_manifest.json` 的 ABI 一致）+ `pip install -r
      requirements-core.txt pyinstaller==6.21.0`；`NOVAI_BUILD_PYTHON` 可指定解释器。
    - 历史流程仍保留：`NOVAI_BACKEND_MODE=pyarmor`（PyArmor 加密 + 可选随包 Python，见
@@ -143,7 +144,8 @@ Windows 安装包自带 **ffmpeg / ffprobe**（[BtbN FFmpeg-Builds](https://gith
      `prepare-backend` 打包前会断言它等于根 `VERSION`。**不要再往 `extraResources` 加
      `.version → backend/VERSION`**：两个来源落同一目标会让 macOS/Linux 打包 `EEXIST`（第 77/78 次构建）。
 2. `tools/prepare_pydeps_wheels.py` —— 拆分图层的大依赖（onnxruntime / opencv-python-headless /
-   scipy / numpy）。**不随包**：构建时把 7 个 wheel（含传递依赖，当前 macOS arm64 共 71.3MB）
+   scipy / numpy；**numpy/scipy 自 2.0.31 起随二进制打包，不再走这条按需下载链路**）。**不随包**：
+   构建时把 7 个 wheel（含传递依赖，当前 macOS arm64 共 71.3MB）
    汇总到 `build/pydeps-upload/<平台>-py311/`，并把 `config/pydeps_manifest.json`（文件名 +
    版本 + sha256 + 大小）打进安装包；用户第一次点「拆分图层」时弹窗询问，确认后由
    `server/pydeps.py` 下载安装到 `<数据目录>/pydeps`。二进制里没有 pip，`pydeps.py` 直接
