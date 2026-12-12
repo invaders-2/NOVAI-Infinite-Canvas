@@ -8,6 +8,7 @@ import type { CanvasStore } from "../store";
 import { connectBlock, connJudgeOf, genOf, incidentEdgeIdxOf, inputsOf, isGenKind, nodeOf, outOf, srcOf, uid, withGen } from "../model";
 import { batchOf, dropImageOnCell } from "../table";
 import { useCtl, useS } from "./ctx";
+import { resetVisibleNodes, setVisibleNodes } from "./visibleNodes";
 import { Edges } from "./Edges";
 import { addMenu, blankMenu, nodeMenu, portMenu, onNodeAct } from "./menus";
 import { NodeView } from "./NodeView";
@@ -233,13 +234,8 @@ export function Viewport() {
        缩放把手、端口（这几样在 60px 以下本来就看不清、也点不中），节点本体与内容照旧。 */
     const TINY_ON = 180, TINY_OFF = 140;
     let tiny = false;
-    let lastDoc: CanvasDoc | null = null;
-    let lastWin = { x: Number.NaN, y: Number.NaN, k: Number.NaN };
     const applyVisibleWindow = (v: { x: number; y: number; k: number }) => {
       const doc = store.state.doc;
-      const docChanged = doc !== lastDoc;
-      if (!docChanged && Math.abs(v.x - lastWin.x) < 240 && Math.abs(v.y - lastWin.y) < 180 && Math.abs(v.k - lastWin.k) <= lastWin.k * 0.02) return;
-      lastDoc = doc; lastWin = { x: v.x, y: v.y, k: v.k };
       const w = vp.clientWidth || 1280, h = vp.clientHeight || 800, k = v.k || 1;
       const padX = w * 0.5, padY = h * 0.5;
       const x1 = (-v.x - padX) / k, x2 = (w - v.x + padX) / k;
@@ -247,16 +243,19 @@ export function Viewport() {
       const byId = new Map(doc.nodes.map((n) => [n.id, n]));
       const els = world.querySelectorAll<HTMLElement>("#nodes .node");
       let onScreen = 0;
+      const visible = new Set<string>();
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
         const id = el.dataset.id; if (!id) continue;
-        const n = byId.get(id); if (!n) { onScreen++; continue; }
+        const n = byId.get(id); if (!n) { onScreen++; visible.add(id); continue; }
         const inside = n.x + n.w >= x1 && n.x <= x2 && n.y + 24 + n.h >= y1 && n.y <= y2;
-        if (inside) onScreen++;
+        if (inside) { onScreen++; visible.add(id); }
         if (!cullable.has(n.kind)) continue;
         const want = inside ? "" : "none";
         if (el.style.display !== want) el.style.display = want;
       }
+      // 图片只在可见窗口内才挂 src（见 visibleNodes / MediaImg）：首屏不再一次拉全部原图
+      setVisibleNodes(visible);
       // 滞回：超过 TINY_ON 才退简版，回到 TINY_OFF 以下才恢复，避免在阈值上抖动
       const nextTiny = tiny ? onScreen > TINY_OFF : onScreen > TINY_ON;
       if (nextTiny !== tiny) {
@@ -303,7 +302,7 @@ export function Viewport() {
     };
     apply();
     const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(apply); });
-    return () => { off(); if (raf) cancelAnimationFrame(raf); };
+    return () => { off(); if (raf) cancelAnimationFrame(raf); resetVisibleNodes(); };
   }, [ctl]);
 
   // 空格拖动画布

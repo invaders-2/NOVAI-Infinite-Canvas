@@ -4,7 +4,7 @@
  */
 import { Markdown, TextSkeleton } from "./markdown";
 import { GroupBody, GroupTools, Model3DBody, NoteBody, Scene3DBody, TimelineBody } from "./LegacyNodes";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { bgColor, clampTrim, formatClock, genOf, isGenKind, outOf, resTierLabel, tagColor, TYPE_ICON, TYPE_LABEL, videoResLabel, type GenOutput, type VideoParams, type VideoTrim } from "../model";
 import type { RunState } from "../store";
@@ -23,6 +23,7 @@ import { partialHintText } from "../splitCloud";
 import { useAssetUrl } from "./useAsset";
 import { useMediaUrl } from "./useMedia";
 import { useCtl, useS } from "./ctx";
+import { isNodeVisible, subscribeNodeVisible } from "./visibleNodes";
 import type { GenData } from "../model";
 import { retryBlockedReason } from "../errorText";
 
@@ -276,8 +277,17 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   return <div className="ph" data-short={node.h < PH_SHORT_H ? "" : undefined}><Icon name="audio" /><span>音乐、配音或音效</span></div>;
 }
 
+/**
+ * 节点图片只在「在可见窗口内」时才挂 src：1000 个节点的画布如果首帧就把全部原图挂上，
+ * 外链大图会一次拉满（实测 1000 节点 / 200 张 2048² 原图 = 206 个请求、30.4MB），
+ * 而视口外的节点本来就被裁剪成 display:none 不画。这里用 visibleNodes 登记表，
+ * 只让进出窗口的节点自己重渲染：首屏只拉看得见的几十张，滚到哪加载到哪。
+ * 注意：只挡 <img>，不动 DOM、不动节点本体，视频（固定播放）不受影响。
+ */
 function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, layer, failText = "资源不可用" }: { src: string; alpha: boolean; px: number; play: boolean; nodeId?: string; nodeW?: number; nodeH?: number; layer?: boolean; failText?: string }) {
   const url = useThumbnailUrl(src, px, layer); const [fresh, setFresh] = useState(true);
+  const subscribe = useCallback((fn: () => void) => (nodeId ? subscribeNodeVisible(nodeId, fn) : () => undefined), [nodeId]);
+  const visible = useSyncExternalStore(subscribe, () => (nodeId ? isNodeVisible(nodeId) : true));
 
   // 缩略图接口拿不到（老后端 / 素材被移走）时回退原图，别让节点变「资源不可用」
   const [fallback, setFallback] = useState(false);
@@ -295,6 +305,8 @@ function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, layer, failText 
   const shown = gif && play ? full : still;
   if (failed && !gif) return <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
   if (!shown) return gif ? null : <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
+  // 还没进过可见窗口：先放同款占位（和“图还在加载”同一个视觉），进窗口后这一帧自己重渲染再挂 src
+  if (!visible) return <div className="ph" data-img-idle><Icon name="image" /></div>;
   return <img src={shown} className={(alpha ? "alpha " : "") + (layer ? "layer " : "") + (fresh ? "fresh" : "")} alt="" draggable={false} decoding="async"
     onError={() => { if (gif) { if (!play) setThumbBroken(true); return; } if (!fallback && url !== src) setFallback(true); else setFailed(true); }} />;
 }
