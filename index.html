@@ -673,11 +673,11 @@ footer .fdot { color: #5a6070; }
   <p>免费下载，无需注册。代码开源，数据不外传。</p>
   <p class="cta-hint" style="margin-top:8px;margin-bottom:16px">本地客户端功能全部免费；云端 AI 生成为可选增值服务，按积分计费，规则见 <a href="legal/refund.html">积分与退款政策</a>。</p>
   <div class="btns">
-    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-white" data-platform="macos">macOS 下载<span class="dl-ver" data-ver="macos" hidden></span></a>
-    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-subtle" data-platform="windows">Windows 下载<span class="dl-ver" data-ver="windows" hidden></span></a>
-    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-subtle" data-platform="linux">Linux 下载<span class="dl-ver" data-ver="linux" hidden></span></a>
+    <a href="https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/NOVAI-2.0.31-arm64.dmg" class="btn btn-white" data-platform="macos" data-mirror="modelscope">macOS 下载<span class="dl-ver" data-ver="macos" hidden></span></a>
+    <a href="https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/NOVAI-Electron-Setup-2.0.31.exe" class="btn btn-subtle" data-platform="windows" data-mirror="modelscope">Windows 下载<span class="dl-ver" data-ver="windows" hidden></span></a>
+    <a href="https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/NOVAI-2.0.31.AppImage" class="btn btn-subtle" data-platform="linux" data-mirror="modelscope">Linux 下载<span class="dl-ver" data-ver="linux" hidden></span></a>
   </div>
-  <p class="cta-hint">macOS 安装包为 Apple Silicon（arm64）· 全部版本：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> · 国内下载：<a href="https://gitee.com/invaders/novai/releases" target="_blank" rel="noopener">Gitee</a>（安装包为分卷，需按说明合并）· <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a> · 安装包由 GitHub Releases 直接分发，本站不做文件中转</p>
+  <p class="cta-hint">macOS 安装包为 Apple Silicon（arm64）· 默认走国内加速线路 · 海外或其他渠道：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> · <a href="https://gitee.com/invaders/novai/releases" target="_blank" rel="noopener">Gitee</a> · <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a></p>
 </div>
 
 <footer>
@@ -767,6 +767,20 @@ if (modelCards) {
 
   var PLATFORM_NAMES = { macos: "macOS", windows: "Windows", linux: "Linux" };
 
+  // 国内直链走 ModelScope（GitHub Releases 在境内经常几十 KB/s 甚至超时）
+  var MIRROR_BASE = "https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/";
+  var MIRROR_FILES = {
+    macos: function (ver) { return "NOVAI-" + ver + "-arm64.dmg"; },
+    windows: function (ver) { return "NOVAI-Electron-Setup-" + ver + ".exe"; },
+    linux: function (ver) { return "NOVAI-" + ver + ".AppImage"; }
+  };
+  function mirrorUrl(platform, tag) {
+    var ver = String(tag || "").replace(/^v/i, "");
+    var build = MIRROR_FILES[platform];
+    if (!ver || !build) return "";
+    return MIRROR_BASE + build(ver);
+  }
+
   function versionLabel(tag) {
     return "v" + String(tag || "").replace(/^v/i, "");
   }
@@ -777,7 +791,8 @@ if (modelCards) {
       var card = document.querySelector('[data-platform="' + platform + '"]');
       if (!card || !item || !item.asset || !item.asset.browser_download_url) return;
       var badge = card.querySelector('[data-ver="' + platform + '"]');
-      card.href = item.asset.browser_download_url;
+      var mirrored = card.dataset.mirror === "modelscope" ? mirrorUrl(platform, item.version) : "";
+      card.href = mirrored || item.asset.browser_download_url;
       card.setAttribute("aria-label", "下载 " + PLATFORM_NAMES[platform] + " 版 " + versionLabel(item.version));
       if (badge) {
         badge.textContent = versionLabel(item.version);
