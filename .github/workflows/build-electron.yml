@@ -31,6 +31,7 @@ on:
       - 'release-2.0.29'
       - 'release-2.0.30'
       - 'release-2.0.31'
+      - 'release-2.0.32'
     tags:
       - 'v*'
 

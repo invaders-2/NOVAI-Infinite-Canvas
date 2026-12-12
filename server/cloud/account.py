@@ -23,7 +23,7 @@ import os
 import threading
 import time
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 CLOUD_PROVIDER_ID = "novai-cloud"
 CLOUD_PROVIDER_NAME = "NOVAI 积分"
@@ -38,7 +38,10 @@ ACCOUNT_FILE_MODE = 0o600
 MAX_BASE_URL_LENGTH = 300
 BASE_URL_ENV = "NOVAI_CLOUD_BASE_URL"
 # 正式商业客户端默认连 NOVAI 云网关；本机调试/自建仍可用环境变量或登录时保存的地址覆盖。
-DEFAULT_BASE_URL = "https://api.novai.club"
+DEFAULT_BASE_URL = "https://api.novai.site"
+# 旧域名停用后，令牌/本地记录里存的仍是 api.novai.club，读出来时统一迁移到新域名
+LEGACY_BASE_HOSTS = ("api.novai.club",)
+PRIMARY_BASE_HOST = "api.novai.site"
 USD_PER_CREDIT = 0.01
 
 _LOCK = threading.Lock()
@@ -247,6 +250,19 @@ def save_server_url(value: Any) -> str:
     return url
 
 
+def migrate_legacy_base(url: str) -> str:
+    """把旧域名换成新域名；其他自定义地址原样返回。"""
+    if not url:
+        return url
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if (parts.hostname or "").lower() in LEGACY_BASE_HOSTS:
+        return urlunsplit((parts.scheme, PRIMARY_BASE_HOST, parts.path, parts.query, parts.fragment))
+    return url
+
+
 def gateway_base_url() -> str:
     """网关地址：环境变量 > 用户保存的服务器 > 登录令牌里的地址 > 正式云网关。"""
     env = env_base_url()
@@ -254,9 +270,9 @@ def gateway_base_url() -> str:
         return env
     custom = saved_server_url()
     if custom:
-        return custom
+        return migrate_legacy_base(custom)
     saved = _clean_base_url(load_account().get("base_url"))
-    return saved or DEFAULT_BASE_URL
+    return migrate_legacy_base(saved) or DEFAULT_BASE_URL
 
 
 def configured() -> bool:

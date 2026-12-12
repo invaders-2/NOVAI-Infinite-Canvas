@@ -26,8 +26,22 @@ class CloudDefaultBaseUrlTests(unittest.TestCase):
             os.environ["NOVAI_CLOUD_BASE_URL"] = self._saved
 
     def test_fresh_install_falls_back_to_cloud_gateway(self):
-        self.assertEqual(account.gateway_base_url(), "https://api.novai.club")
+        self.assertEqual(account.gateway_base_url(), "https://api.novai.site")
         self.assertTrue(account.configured())
+
+    def test_legacy_club_address_migrates_to_site(self):
+        """旧令牌里存的是 api.novai.club，读出来要迁移到新域名。"""
+        account.save_account(base_url="https://api.novai.club", token="t", email="a@b.c")
+        self.assertEqual(account.gateway_base_url(), "https://api.novai.site")
+
+    def test_legacy_club_with_path_keeps_path(self):
+        account.save_account(base_url="https://api.novai.club/v1", token="t", email="a@b.c")
+        self.assertEqual(account.gateway_base_url(), "https://api.novai.site/v1")
+
+    def test_custom_host_not_migrated(self):
+        account.save_account(base_url="https://self.example.com", token="t", email="a@b.c")
+        self.assertEqual(account.gateway_base_url(), "https://self.example.com")
+
 
     def test_env_override_wins(self):
         os.environ["NOVAI_CLOUD_BASE_URL"] = "https://gateway.example.com"
