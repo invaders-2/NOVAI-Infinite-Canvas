@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections import OrderedDict
 import os
 import re
 import shutil
@@ -2243,17 +2244,34 @@ async def batch_crop_asset_library_items(payload: AssetLibraryBatchCropRequest):
 
 # ===== canvas-assets 族 =====
 
-_canvas_asset_dims_cache: Dict[str, tuple] = {}
+# 图片头尺寸缓存：键绑定真实文件版本（路径 + 大小 + 纳秒 mtime），同 URL 换图不会沿用旧尺寸；
+# 上限 4096 条，按最近使用顺序淘汰。
+_canvas_asset_dims_cache: "OrderedDict[tuple, tuple]" = OrderedDict()
+_CANVAS_ASSET_DIMS_MAX = 4096
+_canvas_asset_dims_lock = threading.Lock()
 
 
 def _canvas_asset_image_dims(url: str):
     """读本地图片真实尺寸（老画布节点没写 natural_w/h 时兜底）；远程/读不到返回 None。"""
-    if url in _canvas_asset_dims_cache:
-        return _canvas_asset_dims_cache[url]
-    dims = None
     try:
         path = deps.output_file_from_url(url)
-        if path and os.path.isfile(path):
+    except Exception:
+        path = None
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    cache_key = (str(path), int(st.st_size), int(st.st_mtime_ns))
+    with _canvas_asset_dims_lock:
+        hit = _canvas_asset_dims_cache.get(cache_key)
+        if hit is not None:
+            _canvas_asset_dims_cache.move_to_end(cache_key)
+            return hit
+    dims = None
+    try:
+        if os.path.isfile(path):
             with Image.open(path) as img:
                 width, height = img.size
             if width > 0 and height > 0:
@@ -2261,39 +2279,52 @@ def _canvas_asset_image_dims(url: str):
     except Exception:
         dims = None
     if dims:
-        _canvas_asset_dims_cache[url] = dims
+        with _canvas_asset_dims_lock:
+            _canvas_asset_dims_cache[cache_key] = dims
+            while len(_canvas_asset_dims_cache) > _CANVAS_ASSET_DIMS_MAX:
+                _canvas_asset_dims_cache.popitem(last=False)
     return dims
 
-@router.get("/canvas-assets")
-async def list_canvas_assets(canvas: str = "", category: str = "", q: str = "", limit: int = 0):
-    # canvas_assets_index 会同步遍历并解析所有画布 JSON，放进线程池避免阻塞事件循环
-    # （否则画布多时一次请求就会卡住整个 asyncio loop，连 WebSocket 一起掉线）。
-    index = await asyncio.to_thread(deps.canvas_assets_index)
-    owner = _owner_id()
-    if owner is not None:
-        shares = deps.canvas_shared_roles_for_user(owner)
-        allowed = set()
-        for record in (index.get("canvases") or []):
-            if not isinstance(record, dict):
-                continue
-            cid = str(record.get("id") or "")
-            if str(record.get("owner_id") or "") == str(owner) or cid in shares:
-                allowed.add(cid)
-        index["canvases"] = [r for r in (index.get("canvases") or [])
-                             if isinstance(r, dict) and str(r.get("id") or "") in allowed]
-        index["items"] = [it for it in (index.get("items") or [])
-                          if isinstance(it, dict) and str(it.get("canvas_id") or "") in allowed]
-    items = index.get("items") or []
-    canvases = index.get("canvases") or []
-    # 老资产的 natural_w/natural_h 可能没写进画布节点：从资产注册表按 url 补齐一次。
-    # 字段名和类型保持 natural_w/natural_h（int），前端仍可自己解码兜底。
+
+def _visible_usage_refs(visible_items, wanted_urls):
+    """按可见素材的原排序重建引用；只处理本次要返回的 URL，先过滤再截断。"""
+    refs_by_url: Dict[str, List[Dict[str, Any]]] = {}
+    for item in visible_items:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "")
+        if url not in wanted_urls:
+            continue
+        refs = refs_by_url.setdefault(url, [])
+        canvas_id = item.get("canvas_id")
+        if not any(ref.get("id") == canvas_id for ref in refs):
+            refs.append({
+                "id": canvas_id,
+                "title": item.get("canvas_title"),
+                "kind": item.get("canvas_kind"),
+                "node_id": item.get("node_id"),
+            })
+    return refs_by_url
+
+
+def _fill_canvas_asset_dims(items):
+    """只给本次真正要返回、且缺尺寸的条目补 natural_w/h（画布真实尺寸 → 注册表 → 本地图片头）。"""
+    missing = [it for it in items
+               if isinstance(it, dict) and not (int(it.get("natural_w") or 0) > 0
+                                                and int(it.get("natural_h") or 0) > 0)]
+    if not missing:
+        return
+    needed_urls = {str(it.get("url") or "") for it in missing}
     try:
         registry = deps.load_assets_registry() or {}
     except Exception:
         registry = {}
     dimensions = {}
     for record in (registry.get("assets") or []):
-        if not isinstance(record, dict) or not str(record.get("url") or "").strip():
+        if not isinstance(record, dict):
+            continue
+        url = str(record.get("url") or "").strip()
+        if not url or url not in needed_urls:
             continue
         try:
             width = int(record.get("natural_w") or 0)
@@ -2301,12 +2332,8 @@ async def list_canvas_assets(canvas: str = "", category: str = "", q: str = "", 
         except (TypeError, ValueError):
             continue
         if width > 0 and height > 0:
-            dimensions[str(record["url"])] = (width, height)
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        if int(item.get("natural_w") or 0) > 0 and int(item.get("natural_h") or 0) > 0:
-            continue
+            dimensions[url] = (width, height)
+    for item in missing:
         url = str(item.get("url") or "")
         size_pair = dimensions.get(url)
         if not size_pair and url:
@@ -2314,6 +2341,25 @@ async def list_canvas_assets(canvas: str = "", category: str = "", q: str = "", 
             size_pair = _canvas_asset_image_dims(url)
         if size_pair:
             item["natural_w"], item["natural_h"] = size_pair
+
+
+@router.get("/canvas-assets")
+async def list_canvas_assets(canvas: str = "", category: str = "", q: str = "", limit: int = 0):
+    # canvas_assets_index 遍历画布目录并逐文件核对版本，放进线程池避免阻塞事件循环
+    # （否则画布多时一次请求就会卡住整个 asyncio loop，连 WebSocket 一起掉线）。
+    index = await asyncio.to_thread(deps.canvas_assets_index)
+    owner = _owner_id()
+    items = [it for it in (index.get("items") or []) if isinstance(it, dict)]
+    canvases = [record for record in (index.get("canvases") or []) if isinstance(record, dict)]
+    if owner is not None:
+        shares = deps.canvas_shared_roles_for_user(owner)
+        allowed = set()
+        for record in canvases:
+            cid = str(record.get("id") or "")
+            if str(record.get("owner_id") or "") == str(owner) or cid in shares:
+                allowed.add(cid)
+        canvases = [record for record in canvases if str(record.get("id") or "") in allowed]
+        items = [it for it in items if str(it.get("canvas_id") or "") in allowed]
     canvas_key = str(canvas or "").strip().lower()
     category_key = str(category or "").strip().lower()
     query = str(q or "").strip().lower()
@@ -2333,8 +2379,6 @@ async def list_canvas_assets(canvas: str = "", category: str = "", q: str = "", 
 
     filtered_items = []
     for item in items:
-        if not isinstance(item, dict):
-            continue
         kinds = {str(item.get("kind") or "").lower(), str(item.get("canvas_kind") or "").lower()}
         haystack = " ".join(str(item.get(key) or "") for key in
                             ("name", "url", "canvas_title", "node_title", "gen_prompt", "gen_model")).lower()
@@ -2346,8 +2390,6 @@ async def list_canvas_assets(canvas: str = "", category: str = "", q: str = "", 
     matching_canvas_ids = {str(item.get("canvas_id") or "") for item in filtered_items}
     filtered_canvases = []
     for record in canvases:
-        if not isinstance(record, dict):
-            continue
         if asset_kind_category and str(record.get("id") or "") not in matching_canvas_ids:
             continue
         kinds = {str(record.get("kind") or "").lower()}
@@ -2359,9 +2401,22 @@ async def list_canvas_assets(canvas: str = "", category: str = "", q: str = "", 
         record_kinds = kinds if not asset_kind_category else {category_key}
         if _match(record.get("id"), record.get("title"), record_kinds, haystack, check_query=False):
             filtered_canvases.append(record)
+    # 先筛选、再截断，最后才复制并补 used_in / 尺寸：路由不改共享条目，也不做用不上的解码
+    selected_items = [dict(it) for it in (filtered_items[:limit_value] if limit_value else filtered_items)]
+    if owner is not None:
+        wanted_urls = {str(it.get("url") or "") for it in selected_items}
+        refs_by_url = _visible_usage_refs(items, wanted_urls)
+        for item in selected_items:
+            refs = refs_by_url.get(str(item.get("url") or "")) or []
+            if len(refs) > 1:
+                item["used_in"] = refs[:12]
+            else:
+                item.pop("used_in", None)
+    # 尺寸补齐要读注册表 / 本地图片头：文件读取留在后台线程，别占事件循环
+    await asyncio.to_thread(_fill_canvas_asset_dims, selected_items)
     result = dict(index)
     result["canvases"] = filtered_canvases
-    result["items"] = filtered_items[:limit_value] if limit_value else filtered_items
+    result["items"] = selected_items
     # 分类计数按当前账号可见范围重算，不能把别人的画布数量带出去
     canvas_counts = {"all": 0, "smart": 0, "classic": 0}
     item_counts = {"all": 0, "smart": 0, "classic": 0}

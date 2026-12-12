@@ -3768,6 +3768,7 @@ from server.auth import set_data_dir as _set_auth_data_dir, set_static_dir as _s
 from server.auth import set_assets_dir as _set_auth_assets_dir, set_canvas_dir as _set_auth_canvas_dir  # noqa: E402
 from server.auth.errors import AuthError as _AuthError  # noqa: E402
 from server import perms as _canvas_perms  # noqa: E402
+from server import canvas_asset_index as _canvas_asset_index  # noqa: E402
 from server import collab as _canvas_collab  # noqa: E402
 from server import asset_acl as _asset_acl  # noqa: E402
 from server import share_links as _share_links  # noqa: E402
@@ -8369,6 +8370,8 @@ _CANVAS_RECORD_CACHE = {}
 
 def _invalidate_canvas_record(filename):
     _CANVAS_RECORD_CACHE.pop(filename, None)
+    # 素材派生索引与画布列表缓存共用同一处失效通知；只通知，不动这里的字典值。
+    _canvas_asset_index.invalidate(filename)
 
 def _canvas_file_records():
     """[(filename, record)]：record 是 canvas_record() 的列表元信息，按文件 stat 缓存。"""
@@ -8971,24 +8974,28 @@ def _read_local_upload_generation(filename):
     except Exception:
         return None
 
+def _canvas_asset_items_for_index(canvas):
+    """索引用提取：回收站里的画布不进素材列表，跳过昂贵的提取（恢复时 save_canvas 会失效重算）。"""
+    if canvas.get("deleted_at"):
+        return []
+    return extract_canvas_assets(canvas)
+
 def canvas_assets_index():
     canvases = []
     items = []
     canvas_counts = {"all": 0, "smart": 0, "classic": 0}
     item_counts = {"all": 0, "smart": 0, "classic": 0}
+    # 回收站清理、目录核对保持每次请求都做（不能靠缓存决定哪些原件可删）
     cleanup_expired_canvas_trash()
-    for filename in os.listdir(CANVAS_DIR):
-        if not filename.endswith(".json"):
+    entries, _stats = _canvas_asset_index.scan(CANVAS_DIR, canvas_record, _canvas_asset_items_for_index)
+    for entry in entries:
+        record = entry["record"]
+        canvas_items = entry["items"]
+        if record.get("deleted_at"):
             continue
-        try:
-            with open(os.path.join(CANVAS_DIR, filename), "r", encoding="utf-8") as f:
-                canvas = json.load(f)
-        except Exception:
-            continue
-        if canvas.get("deleted_at"):
-            continue
-        record = canvas_record(canvas)
-        canvas_items = extract_canvas_assets(canvas)
+        # 索引快照是跨请求共享的只读对象：这里给每份 record/条目复制一层，
+        # 下游（路由补尺寸 / used_in）怎么改都不会污染快照。
+        record = dict(record)
         record["asset_count"] = len(canvas_items)
         canvases.append(record)
         items.extend(canvas_items)
@@ -9005,10 +9012,13 @@ def canvas_assets_index():
         refs = usage.setdefault(it.get("url"), [])
         if not any(r["id"] == it.get("canvas_id") for r in refs):
             refs.append({"id": it.get("canvas_id"), "title": it.get("canvas_title"), "kind": it.get("canvas_kind"), "node_id": it.get("node_id")})
-    for it in items:
+    for pos, it in enumerate(items):
         refs = usage.get(it.get("url")) or []
         if len(refs) > 1:
-            it["used_in"] = refs[:12]
+            # 共享条目：复制一层再写 used_in，别污染跨请求快照（独占条目保持只读共享）
+            reuse = dict(it)
+            reuse["used_in"] = refs[:12]
+            items[pos] = reuse
     # 对外名称与画布列表保持一致：classic 是「智能画布」，smart 是历史画布，标「旧版智能画布」。
     categories = [
         {"id": "all", "name": "全部画布", "count": item_counts.get("all", 0), "canvas_count": canvas_counts.get("all", 0)},
@@ -37315,6 +37325,7 @@ async def delete_project(project_id: str):
             if str(data.get("project") or "") == project_id:
                 data["project"] = DEFAULT_PROJECT_ID
                 write_json_atomic(path, data, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+                _invalidate_canvas_record(filename)
                 moved += 1
     return {"ok": True, "moved": moved}
 
@@ -37459,6 +37470,8 @@ async def update_canvas_meta(canvas_id: str, payload: CanvasMetaUpdate, request:
         canvas["board_y"] = float(payload.board_y)
     with CANVAS_LOCK:
         write_json_atomic(canvas_path(canvas["id"]), canvas, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+    # 重命名/置顶/颜色等写在画布文件里：同一处失效列表缓存与素材派生索引
+    _invalidate_canvas_record(os.path.basename(canvas_path(canvas["id"])))
     return {"canvas": canvas_record(canvas)}
 
 @app.get("/api/canvases/{canvas_id}")
@@ -39844,6 +39857,7 @@ async def delete_canvas_log(canvas_id, req):
     canvas["updated_at"] = max(int(now_ms()), current_updated_at + 1)
     with CANVAS_LOCK:
         write_json_atomic(canvas_path(canvas_id), canvas, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+    _invalidate_canvas_record(os.path.basename(canvas_path(canvas_id)))
     return {
         "canvas": canvas,
         "removed_files": removed_files,
@@ -45587,6 +45601,7 @@ def _agent_mutate_canvas(canvas_id, mutator):
         _agent_ensure_aliases(canvas)
         canvas["updated_at"] = now_ms()
         write_json_atomic(canvas_path(canvas["id"]), canvas, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+        _invalidate_canvas_record(os.path.basename(canvas_path(canvas["id"])))
         return canvas, result
 
 
@@ -50803,6 +50818,7 @@ def _agent_writeback_task_result(task_id, kind, urls=None, error=""):
                 return ""
             canvas["updated_at"] = now_ms()
             write_json_atomic(canvas_path(cid), canvas, ensure_ascii=False, indent=_CANVAS_JSON_INDENT)
+            _invalidate_canvas_record(os.path.basename(canvas_path(cid)))
         print(f"[Agent] 任务 {task_id} 结果已写回画布节点 {nid}（{len(urls)} 个，error={bool(error)}）")
         return cid
     except Exception as exc:
