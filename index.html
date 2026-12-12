@@ -258,6 +258,19 @@ footer, footer a { font-size: 14px; font-weight: 400; color: #818a9d; text-decor
 footer a:hover { color: #cdd1d6; }
 footer .flinks { display: flex; gap: 16px; }
 
+/* Footer v2：运营者信息 + 版权链接两行 */
+footer { margin-top: 8px; }
+footer .finner { flex-direction: column; align-items: flex-start; gap: 6px; }
+footer .fmeta { font-size: 13px; line-height: 1.9; }
+footer .fmeta p { margin: 0; }
+footer .fmeta a { font-size: 13px; }
+footer .frow { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+footer .fdot { color: #5a6070; }
+@media (max-width: 640px) {
+  footer { padding-left: 16px; padding-right: 16px; }
+  footer .frow { row-gap: 6px; }
+}
+
 /* Video poster fallback */
 .video-poster { position: absolute; inset: 0; background-size: cover; background-position: center; }
 
@@ -552,22 +565,33 @@ footer .flinks { display: flex; gap: 16px; }
 <div class="cta-section" id="download">
   <h2>AI into Your Workflow</h2>
   <p>免费下载，无需注册。代码开源，数据不外传。</p>
+  <p class="cta-hint" style="margin-top:8px">本地客户端功能全部免费；云端 AI 生成为可选增值服务，按积分计费，规则见 <a href="legal/refund.html">积分与退款政策</a>。</p>
   <div class="btns">
     <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-white" data-platform="macos">macOS 下载<span class="dl-ver" data-ver="macos" hidden></span></a>
     <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-subtle" data-platform="windows">Windows 下载<span class="dl-ver" data-ver="windows" hidden></span></a>
     <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" class="btn btn-subtle" data-platform="linux">Linux 下载<span class="dl-ver" data-ver="linux" hidden></span></a>
   </div>
-  <p class="cta-hint">macOS 安装包为 Apple Silicon（arm64）· 全部版本：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> · 国内下载：<a href="https://gitee.com/invaders/novai/releases" target="_blank" rel="noopener">Gitee</a>（安装包为分卷，需按说明合并）· <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a></p>
+  <p class="cta-hint">macOS 安装包为 Apple Silicon（arm64）· 全部版本：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> · 国内下载：<a href="https://gitee.com/invaders/novai/releases" target="_blank" rel="noopener">Gitee</a>（安装包为分卷，需按说明合并）· <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a> · 安装包由 GitHub Releases 直接分发，本站不做文件中转</p>
 </div>
 
 <footer>
   <div class="finner">
-    <span>&copy; 2026 NOVAI</span>
-    <div class="flinks">
+    <div class="fmeta">
+      <p>NOVAI 为开源项目，由个人开发者（Bllack）独立运营并维护。</p>
+      <p>本站为项目官方网站，托管于腾讯云新加坡节点（境外），未接入中国大陆 IP，不属于 ICP 备案范围。</p>
+      <p>联系与反馈：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/issues" target="_blank" rel="noopener">GitHub Issues</a> · 邮箱 <a href="mailto:support@novai.club">support@novai.club</a></p>
+    </div>
+    <div class="frow">
+      <span>&copy; 2026 NOVAI</span>
+      <span class="fdot">·</span>
       <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener">GitHub</a>
       <a href="https://gitee.com/invaders/novai" target="_blank" rel="noopener">Gitee</a>
       <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a>
       <a href="docs.html">帮助文档</a>
+      <span class="fdot">·</span>
+      <a href="legal/terms.html">用户协议</a>
+      <a href="legal/privacy.html">隐私政策</a>
+      <a href="legal/refund.html">积分与退款政策</a>
     </div>
   </div>
 </footer>
