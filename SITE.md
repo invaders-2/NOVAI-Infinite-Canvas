@@ -26,6 +26,8 @@ docs.html：2026-12-08 全面改版到 v2.0.28（见第 8 节）；release.json�
 
 ## 2. 原样保留的外站资源（刻意不改）
 
+> 历史状态（2026-12-12 上午）。当天下午已按第 11 节把这些素材整体清除，下文所述现状不再成立，仅作变更记录保留。
+
 - 首屏视频：d3phaj0sisr2ct.cloudfront.net/devportal/banners/devportal-landing-hero-robin-30s.mp4 / .webm，封面 posters/hero.jpg。
 - 四张能力卡：devportal/landing/one-api/access.png、evaluate.png、automate.png、control.png。
 - 路由图：devportal/landing/model-routers/model-router-diagram-2x.png。
@@ -378,3 +380,37 @@ index.html 只改 25 行 `<img src>`：20 个 logo img 指向 10 个本地 SVG�
 1. logo 是从 `@latest` 抓的静态副本，上游改版不会自动跟随；要更新得重新下载并重新校验。
 2. 视频仍依赖 cloudfront，境内直连仍可能失败，靠 posters 首帧兜底；要彻底清零外站请求只能迁视频或换本地转码小样。
 3. 本次未 push、未部署。
+
+---
+
+## 11. 2026-12-12（二）：第三方素材合规清理 —— 第 2、10 节已过时
+
+首页原本套用 Runway 开发者门户模板，媒体素材全部盗链自家 CDN。域名因内容问题被腾讯云封禁，申诉期间必须清零，故整体替换为自有产品截图。
+
+**已删除**
+
+| 内容 | 数量 | 说明 |
+| --- | --- | --- |
+| 首屏 `<video>` + cloudfront mp4/webm | 1 段 | 换成 `docs-screenshots/2.0-dark.png` 静态主视觉（深色底 + 文字排版不变，截图入框） |
+| 8 段模型演示 `<video>` + cloudfront mp4 | 8 段 | 卡片与规格文字保留，媒体区改为品牌图标（`assets/ext/*.svg`）+ 内联 SVG 线描图标 |
+| `posters/landing-*.jpg` | 9 张 | 上述视频的截帧，随视频一并删除 |
+| `posters/hero.jpg` | 1 张 | 首屏视频封面，同步删除；`og:image` 改指 `docs-screenshots/2.0-dark.png` |
+| `assets/ext/landing/**`（one-api 四图 + 路由图） | 5 张 | access.png 印 runway logo，model-router-diagram 印 Runway Gen 4.5 与定价 |
+| `website/index.html`、`website/index_v10.html` | 2 个文件 | 基线旧版副本，仍可从 `/website/` 公开访问且含同样盗链，一并删除；内容留在 git 历史（`310f9de4`） |
+
+**替换方式**
+
+- 四张能力卡：ACCESS / CONNECT / AUTOMATE / CONTROL（Runway 的分栏命名）改为 统一接入 / 节点编排 / 流程自动化 / 精细管控，配 4 张自有截图（`2.0-models`、`2.0-canvas`、`2.0.28/fig-10-workflow`、`2.0-settings`）。
+- 模型路由示意图：改为纯 CSS 自绘（方块 + 细线 + 中央路由块），不引入任何图片文件。
+- 页面上不再有任何 `<video>`，也不再有外站资源；`assets/ext/*.svg` 的 10 个模型品牌图标属描述性使用，保留。
+
+**验收（本地 8942，CDP 实测）**
+
+- `grep -rin` 全站 html：cloudfront / runway / posters/landing- / one-api / unpkg.com 均 0 次。
+- 网络请求：桌面 17 条、手机 16 条，全部站内，外站 0 条。
+- console error 0、pageerror 0；29 个 img 全部 naturalWidth > 0。
+- 横向溢出 `scrollWidth - innerWidth`：桌面 1440 = 0，手机 390 = 0（手机走 CDP 设备仿真）。
+- 截图与请求明细：`_verify/runway-purge/`。
+- 唯一遗留的 console 网络记录是 `/favicon.ico` 404，本站历来没有 favicon，属基线既有行为。
+
+本次未 push、未部署。

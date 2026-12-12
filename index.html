@@ -9,7 +9,7 @@
 <meta property="og:url" content="https://www.novai.club/">
 <meta property="og:title" content="NOVAI — 给创作者的 AI 画布">
 <meta property="og:description" content="连线 AI 节点，构建自动化创作流水线。图像、视频、语言模型 —— 一个无限画布自由调用。">
-<meta property="og:image" content="https://www.novai.club/posters/hero.jpg">
+<meta property="og:image" content="https://www.novai.club/docs-screenshots/2.0-dark.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -68,21 +68,30 @@ nav .logo-text { font-size: 16px; font-weight: 700; color: #dcdcdc; }
 /* Hero */
 .hero {
   position: relative;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  display: flex; flex-direction: column; align-items: center;
   text-align: center;
   min-height: 640px;
-  padding: 73px 0 60px;
+  padding: 116px 24px 72px;
   overflow: hidden;
 }
-.hero video {
-  position: absolute; inset: 0;
-  width: 100%; height: 100%;
-  object-fit: cover;
+.hero-glow {
+  position: absolute; left: 50%; top: -340px;
+  width: 1100px; height: 780px;
+  transform: translateX(-50%);
+  background: radial-gradient(50% 50% at 50% 50%, rgba(140,160,200,0.16) 0%, rgba(0,0,0,0) 72%);
+  pointer-events: none;
 }
-.hero-overlay {
-  position: absolute; inset: 0;
-  background: rgba(0,0,0,0.3);
+.hero-shot {
+  position: relative; z-index: 1;
+  width: min(1080px, 100%);
+  margin: 44px auto 0;
+  border-radius: 16px;
+  border: 1px solid rgba(255,255,255,0.14);
+  background: #0a0b0d;
+  overflow: hidden;
+  box-shadow: 0 30px 90px rgba(0,0,0,0.75);
 }
+.hero-media { display: block; width: 100%; height: auto; }
 .hero-content { position: relative; z-index: 2; padding: 0 24px; max-width: min(574px, 100%); animation: fadeUp 0.8s cubic-bezier(0.4,0,0.2,1); }
 @keyframes fadeUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
 .hero h1 { font-size: 55px; font-weight: 400; letter-spacing: -1.65px; line-height: 1.05; color: #fff; margin-bottom: 16px; }
@@ -135,14 +144,75 @@ nav .logo-text { font-size: 16px; font-weight: 700; color: #dcdcdc; }
   transition: border-color 0.3s;
 }
 .api-card:hover { border-color: rgba(255,255,255,0.12); }
-.api-card img { width: 100%; border-radius: 12px; margin-bottom: 16px; }
+.api-card img {
+  display: block;
+  width: 100%; aspect-ratio: 16 / 10; object-fit: cover;
+  border-radius: 12px; margin-bottom: 16px;
+  border: 1px solid rgba(255,255,255,0.08);
+}
 .api-card h3 { font-size: 16px; font-weight: 400; color: #fff; margin-bottom: 6px; }
 .api-card p { font-size: 14px; font-weight: 400; color: #818a9d; line-height: 1.6; }
 
 /* Model router */
 .router-wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
-.router-img { width: 100%; border-radius: 20px; border: 1px solid rgba(255,255,255,0.05); }
 .router-cta { text-align: center; margin-top: 24px; }
+
+/* 路由示意图：纯 CSS 自绘（方块 + 细线），不引用图片 */
+.router-stage {
+  border-radius: 20px;
+  border: 1px solid rgba(255,255,255,0.07);
+  background:
+    radial-gradient(90% 130% at 50% 0%, rgba(255,255,255,0.045) 0%, rgba(255,255,255,0) 62%),
+    #0b0c0e;
+  padding: 40px 32px;
+}
+.route-map {
+  --route-wire: 56px;
+  display: grid;
+  grid-template-columns: minmax(0, 200px) var(--route-wire) minmax(0, 190px) var(--route-wire) minmax(0, 200px);
+  justify-content: center;
+  align-items: center;
+}
+.route-col { display: flex; flex-direction: column; gap: 10px; }
+.route-node {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  height: 36px; padding: 0 10px;
+  border: 1px solid #2c3037; border-radius: 8px;
+  background: rgba(255,255,255,0.015);
+  font-size: 13px; color: #b7bfcc; letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+.route-tasks .route-node::after,
+.route-models .route-node::after {
+  content: ""; position: absolute; top: 50%;
+  width: calc(var(--route-wire) / 2); height: 1px;
+  background: #2c3037;
+}
+.route-tasks .route-node::after { left: 100%; }
+.route-models .route-node::after { right: 100%; }
+.route-wire { align-self: stretch; position: relative; }
+.route-wire::before {
+  content: ""; position: absolute; left: 50%; top: 0; bottom: 0;
+  width: 1px; background: #2c3037;
+}
+.route-wire::after {
+  content: ""; position: absolute; top: 50%; height: 1px;
+  background: #2c3037;
+}
+.route-wire-l::after { left: 50%; right: 0; }
+.route-wire-r::after { left: 0; right: 50%; }
+.route-core {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 3px; padding: 14px 12px; text-align: center;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.16);
+  background: rgba(255,255,255,0.05);
+  box-shadow: 0 0 0 6px rgba(255,255,255,0.018);
+}
+.route-core-title { font-size: 14px; font-weight: 500; color: #fff; line-height: 1.25; }
+.route-core-sub { font-size: 11px; color: #818a9d; letter-spacing: 0.4px; }
+.route-caption { margin-top: 22px; text-align: center; font-size: 12px; color: #6b7383; }
 
 
 
@@ -201,12 +271,24 @@ nav .logo-text { font-size: 16px; font-weight: 700; color: #dcdcdc; }
 .model-card .mc-media {
   position: relative;
   width: 100%; aspect-ratio: 1;
-  background: #1b1e23;
+  background: radial-gradient(120% 100% at 50% 0%, #262a31 0%, #17191d 62%, #101215 100%);
   border-radius: 8px;
   overflow: hidden;
 }
-.model-card .mc-media video,
 .model-card .mc-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.model-card .mc-media .mc-icon {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: rgba(255,255,255,0.9);
+}
+.model-card .mc-media .mc-icon img,
+.model-card .mc-media .mc-icon svg {
+  width: 84px; height: 84px;
+  object-fit: contain;
+  filter: brightness(0) invert(1);
+  opacity: 0.88;
+}
+.model-card .mc-media .mc-icon svg { filter: none; }
 .model-card .mc-media .mc-overlay {
   position: absolute; bottom: 20px; left: 20px; right: 20px;
   display: flex; flex-direction: column; gap: 4px;
@@ -271,13 +353,19 @@ footer .fdot { color: #5a6070; }
   footer .frow { row-gap: 6px; }
 }
 
-/* Video poster fallback */
-.video-poster { position: absolute; inset: 0; background-size: cover; background-position: center; }
-
 @media (max-width: 768px) {
+  .hero { padding: 96px 16px 48px; }
   .hero h1 { font-size: 36px; letter-spacing: -0.8px; }
+  .hero-shot { margin-top: 30px; border-radius: 12px; }
   .section-header h2 { font-size: 32px; letter-spacing: -0.8px; }
   .api-cards, .ent-grid { grid-template-columns: 1fr; }
+  .router-stage { padding: 28px 14px; }
+  .route-map { --route-wire: 18px; grid-template-columns: minmax(0, 78px) var(--route-wire) minmax(0, 96px) var(--route-wire) minmax(0, 78px); }
+  .route-node { height: 32px; padding: 0 3px; font-size: 10px; }
+  .route-core { padding: 10px 4px; }
+  .route-core-title { font-size: 10px; }
+  .route-core-sub { font-size: 9px; letter-spacing: 0; }
+  .route-caption { margin-top: 16px; font-size: 11px; }
   .models-header { flex-direction: column; }
   .models-header-left h2 { font-size: 32px; letter-spacing: -0.8px; }
 }
@@ -299,11 +387,7 @@ footer .fdot { color: #5a6070; }
     </div>
   </nav>
 
-  <video autoplay muted loop playsinline poster="posters/hero.jpg">
-    <source src="https://d3phaj0sisr2ct.cloudfront.net/devportal/banners/devportal-landing-hero-robin-30s.mp4" type="video/mp4">
-    <source src="https://d3phaj0sisr2ct.cloudfront.net/devportal/banners/devportal-landing-hero-robin-30s.webm" type="video/webm">
-  </video>
-  <div class="hero-overlay"></div>
+  <div class="hero-glow" aria-hidden="true"></div>
   <div class="hero-content">
     <h1>给创作者的 AI 画布</h1>
     <p>连线 AI 节点，构建自动化创作流水线。图像、视频、语言模型 —— 一个无限画布自由调用。</p>
@@ -312,6 +396,9 @@ footer .fdot { color: #5a6070; }
       <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn btn-subtle">GitHub 查看</a>
     </div>
   </div>
+  <figure class="hero-shot">
+    <img class="hero-media" src="docs-screenshots/2.0-dark.png" alt="NOVAI 2.0 桌面端创作界面" width="3200" height="2000">
+  </figure>
 </section>
 
 <!-- Partner logos -->
@@ -348,23 +435,23 @@ footer .fdot { color: #5a6070; }
 </div>
 <div class="api-cards">
   <div class="api-card">
-    <img src="assets/ext/landing/one-api/access.png" alt="">
-    <h3>ACCESS</h3>
+    <img src="docs-screenshots/2.0-models.png" alt="NOVAI 模型与协议接入界面">
+    <h3>统一接入</h3>
     <p>8 种 AI 协议统一接入，ModelScope 免费内置。</p>
   </div>
   <div class="api-card">
-    <img src="assets/ext/landing/one-api/evaluate.png" alt="">
-    <h3>CONNECT</h3>
+    <img src="docs-screenshots/2.0-canvas.png" alt="NOVAI 节点画布">
+    <h3>节点编排</h3>
     <p>拖拽节点自由连线，构建你的专属 AI 流水线。</p>
   </div>
   <div class="api-card">
-    <img src="assets/ext/landing/one-api/automate.png" alt="">
-    <h3>AUTOMATE</h3>
+    <img src="docs-screenshots/2.0.28/fig-10-workflow.png" alt="NOVAI 三步创作流水线">
+    <h3>流程自动化</h3>
     <p>文生图 → 图生视频 → GPT 对话，一键全链路。</p>
   </div>
   <div class="api-card">
-    <img src="assets/ext/landing/one-api/control.png" alt="">
-    <h3>CONTROL</h3>
+    <img src="docs-screenshots/2.0-settings.png" alt="NOVAI 设置与权限管控">
+    <h3>精细管控</h3>
     <p>桌面端原生体验，无需 Python 环境，开箱即用。</p>
   </div>
 </div>
@@ -376,7 +463,27 @@ footer .fdot { color: #5a6070; }
   <p>智能路由自动选择最优模型，平衡速度、质量与成本。</p>
 </div>
 <div class="router-wrap">
-  <img class="router-img" src="assets/ext/landing/model-routers/model-router-diagram-2x.png" alt="">
+  <div class="router-stage">
+    <div class="route-map">
+      <div class="route-col route-tasks">
+        <div class="route-node">文生图</div>
+        <div class="route-node">图生视频</div>
+        <div class="route-node">对话 / 脚本</div>
+      </div>
+      <div class="route-wire route-wire-l"></div>
+      <div class="route-core">
+        <span class="route-core-title">NOVAI 智能路由</span>
+        <span class="route-core-sub">延迟 · 质量 · 成本</span>
+      </div>
+      <div class="route-wire route-wire-r"></div>
+      <div class="route-col route-models">
+        <div class="route-node">OpenAI</div>
+        <div class="route-node">Gemini</div>
+        <div class="route-node">火山引擎</div>
+      </div>
+    </div>
+    <p class="route-caption">按任务实时调度，无需手动切换模型</p>
+  </div>
   <div class="router-cta">
     <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn btn-outline">View on GitHub &rarr;</a>
   </div>
@@ -400,7 +507,7 @@ footer .fdot { color: #5a6070; }
   <!-- Row 1 -->
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-gen4-5.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-gen4-5.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/stability.svg" alt=""></span>
       <div class="mc-overlay">
         <span class="mc-name">文生图</span>
         <span class="mc-tagline">高保真文生图</span>
@@ -415,7 +522,7 @@ footer .fdot { color: #5a6070; }
   </div>
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-aleph2.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-aleph2.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="2.6" y="5.2" width="18.8" height="13.6" rx="2.6"/><path d="M10.4 9.6l4.8 2.4-4.8 2.4z" fill="currentColor" stroke="none"/></svg></span>
       <div class="mc-overlay">
         <span class="mc-name">图生视频</span>
         <span class="mc-tagline">图生视频生成</span>
@@ -430,7 +537,7 @@ footer .fdot { color: #5a6070; }
   </div>
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-seedance2.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-seedance2.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/openai.svg" alt=""></span>
       <div class="mc-overlay">
         <span class="mc-name">GPT 对话</span>
         <span class="mc-tagline">多模态对话与推理</span>
@@ -445,7 +552,7 @@ footer .fdot { color: #5a6070; }
   </div>
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-seedance2-mini.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-seedance2-mini.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><circle cx="5.4" cy="6.4" r="2.2"/><circle cx="5.4" cy="17.6" r="2.2"/><circle cx="18.6" cy="12" r="2.2"/><path d="M7.6 6.4h4.4a3.4 3.4 0 0 1 3.4 3.4v.7M7.6 17.6h4.4a3.4 3.4 0 0 0 3.4-3.4v-.7"/></svg></span>
       <div class="mc-overlay">
         <span class="mc-name">自动化工作流</span>
         <span class="mc-tagline">可视化节点编排</span>
@@ -461,7 +568,7 @@ footer .fdot { color: #5a6070; }
   <!-- Row 2 -->
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-gemini-omni-flash.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-gemini-omni-flash.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="3.2" y="3.6" width="17.6" height="16.8" rx="2.6"/><path d="M12 7.4v6.8m0 0L9.2 11.4M12 14.2l2.8-2.8"/></svg></span>
       <div class="mc-overlay">
         <span class="mc-name">ComfyUI 集成</span>
         <span class="mc-tagline">导入 ComfyUI 工作流</span>
@@ -476,7 +583,7 @@ footer .fdot { color: #5a6070; }
   </div>
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-seedream5-pro.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-seedream5-pro.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/alibaba.svg" alt=""></span>
       <div class="mc-overlay">
         <span class="mc-name">ModelScope</span>
         <span class="mc-tagline">社区模型，零成本</span>
@@ -491,7 +598,7 @@ footer .fdot { color: #5a6070; }
   </div>
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-gpt-image-2.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-gpt-image-2.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M13.4 2.6L5.6 13.6h5.1l-1 7.8 7.7-11h-5.1l1.1-7.8z"/></svg></span>
       <div class="mc-overlay">
         <span class="mc-name">火山引擎</span>
         <span class="mc-tagline">豆包 AI，高吞吐</span>
@@ -506,7 +613,7 @@ footer .fdot { color: #5a6070; }
   </div>
   <div class="model-card">
     <div class="mc-media">
-      <video autoplay muted loop playsinline poster="posters/landing-rwdev-creative-gemini-image3-pro.jpg" src="https://d3phaj0sisr2ct.cloudfront.net/devportal/playground-examples/landing-rwdev-creative-gemini-image3-pro.mp4"></video>
+      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/google.svg" alt=""></span>
       <div class="mc-overlay">
         <span class="mc-name">Gemini</span>
         <span class="mc-tagline">Google 前沿模型</span>
