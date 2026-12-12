@@ -146,3 +146,8 @@ config/ffmpeg_manifest.json
 config/pydeps_manifest.json
 # PyArmor 失败时自己写的崩溃日志
 pyarmor.bug.log
+
+# 更新窗口 helper 的本机验证产物（截图 / 端到端结果，留档但不入库）
+_verify/
+# 本地软链的 node_modules（symlink 不被 node_modules/ 规则匹配，这里按路径排除）
+/desktop/node_modules

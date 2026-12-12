@@ -25,8 +25,9 @@
     "dist:win": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --win",
     "dist:linux": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
-    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js __tests__/test_window_corners.js",
+    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js __tests__/test_window_corners.js __tests__/test_update_helper.js",
     "test:update": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js",
+    "test:helper": "node --test __tests__/test_update_helper.js",
     "test:codex": "node --test __tests__/test_codex_component.js",
     "test:codex-bundling": "node --test __tests__/test_codex_bundling.js"
   },
@@ -51,6 +52,8 @@
       "source-drag-preload.js",
       "update-state.js",
       "window-corners.js",
+      "update-helper-host.js",
+      "update-helper/**",
       "splash.html",
       "package.json"
     ],
@@ -88,6 +91,10 @@
       {
         "from": "resources/backend",
         "to": "backend"
+      },
+      {
+        "from": "update-helper",
+        "to": "update-helper"
       }
     ],
     "publish": [

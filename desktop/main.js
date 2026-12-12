@@ -20,6 +20,8 @@ const { applyBundledCodexEnv } = require('./codex-bundled');
 const deepLink = require('./deep-link');
 const os = require('os');
 const { WINDOW_CORNER_RADIUS, applyWindowShape, shouldRoundCorners } = require('./window-corners');
+const updateHelperHost = require('./update-helper-host');
+const updateHelperCore = require('./update-helper/core');
 
 // 单测会用到的常量：导出函数被单独 require 时也要能取到（放在出口之前，避免 TDZ）。
 const SAVE_FILE_KINDS = [
@@ -4027,6 +4029,160 @@ async function onUpdatePackageReady(version, info) {
     notifyUpdateDownloaded(ver);
   }
   setTimeout(() => { createUpdateBackup(ver).catch(() => {}); }, 2000);
+  // 包已经下好了，趁用户还在用应用，把便携运行时副本在后台备好；失败只记日志，点「立即重启」时会同步再试。
+  setTimeout(() => { prepareHelperRuntimeInBackground('package-ready').catch(() => {}); }, 1200);
+}
+
+// ---------- 独立更新窗口（helper） ----------
+// 目标：点「立即重启」后主应用退出到新版起来之间几十秒没有画面，期间给用户一个独立小窗口。
+// 做法：userData/updater/runtime 下放一份从安装目录复制的便携 Electron 运行时（异名 exe/.app，
+// NSIS 静默安装的 taskkill 打不到它），里面 resources/app 就是 desktop/update-helper。
+// 主应用只写 helper-state.json 并把它拉起来，安装、校验、失败回滚展示都由 helper 自己完成。
+let helperRuntimeReady = false;
+let helperRuntimePreparing = null;
+
+// 在后台准备便携运行时副本；失败不抛错、不阻塞更新（点重启时还会同步再准备一次）。
+function prepareHelperRuntimeInBackground(reason) {
+  if (helperRuntimeReady) return Promise.resolve({ ok: true, cached: true });
+  if (helperRuntimePreparing) return helperRuntimePreparing;
+  let userData = '';
+  try { userData = app.getPath('userData'); } catch (_) {}
+  if (!userData) return Promise.resolve({ ok: false, error: '没有 userData' });
+  const startedAt = Date.now();
+  helperRuntimePreparing = Promise.resolve()
+    .then(() => updateHelperHost.ensureHelperRuntime({
+      platform: process.platform,
+      execPath: process.execPath,
+      resourcesPath: process.resourcesPath,
+      userData: userData,
+      appVersion: app.getVersion(),
+      log: (msg) => clog('helper', msg),
+    }))
+    .then((result) => {
+      helperRuntimeReady = !!result.ok;
+      if (result.ok) {
+        clog('helper', '运行时已就绪（' + result.strategy + '，' + (result.durationMs || (Date.now() - startedAt)) + 'ms，触发=' + reason + '）: ' + result.runtimeExe);
+      } else {
+        clog('helper', '运行时准备失败（不阻塞更新，点重启时会再试）: ' + result.error);
+      }
+      return result;
+    })
+    .catch((err) => {
+      const message = String((err && err.message) || err);
+      clog('helper', '运行时准备异常（忽略）: ' + message);
+      return { ok: false, error: message };
+    })
+    .then((result) => {
+      helperRuntimePreparing = null;
+      return result;
+    });
+  return helperRuntimePreparing;
+}
+
+// NsisUpdater 的 installerPath 就是下载好的安装包；packageFile 只有 web 安装器（差分包）才有。
+function windowsUpdaterInstallerPath() {
+  try {
+    if (autoUpdater && autoUpdater.installerPath) return String(autoUpdater.installerPath);
+  } catch (_) {}
+  return windowsUpdaterPackageFile();
+}
+
+function windowsUpdaterPackageFile() {
+  try {
+    const downloaded = autoUpdater && autoUpdater.downloadedUpdateHelper;
+    if (downloaded && downloaded.packageFile) return String(downloaded.packageFile);
+  } catch (_) {}
+  return '';
+}
+
+async function startHelperForWindowsUpdate(targetVersion) {
+  const userData = app.getPath('userData');
+  const paths = updateHelperHost.helperPaths(userData);
+  const installDir = windowsUpdateInstallDir();
+  const installerPath = windowsUpdaterInstallerPath();
+  if (!installerPath) return { ok: false, error: '拿不到安装包路径（autoUpdater.installerPath 为空）' };
+  if (!installDir) return { ok: false, error: '拿不到安装目录' };
+  const prepared = await prepareHelperRuntimeInBackground('apply-now');
+  if (!prepared.ok) return { ok: false, error: '便携运行时不可用: ' + prepared.error };
+  const state = updateHelperCore.buildState({
+    mode: 'nsis',
+    fromVersion: app.getVersion(),
+    toVersion: targetVersion,
+    appPid: process.pid,
+    installDir: installDir,
+    installerPath: installerPath,
+    // 参数照抄 NsisUpdater.doInstall：--updated /S --force-run /D=<目录> --package-file=<缓存包>。
+    installerArgs: updateHelperCore.installerArgsFor({ installDir: installDir, packageFile: windowsUpdaterPackageFile() }),
+    installLog: '',
+    versionFile: path.join(installDir, 'resources', 'backend', 'VERSION'),
+    exePath: process.execPath,
+    helperLog: paths.logPath,
+    startedAt: Date.now(),
+  });
+  try {
+    updateHelperHost.writeHelperState(paths, state);
+    updateHelperHost.resetHelperProgress(paths, updateHelperCore.progressFor('waiting'));
+  } catch (err) {
+    return { ok: false, error: '写 helper 状态文件失败: ' + String((err && err.message) || err) };
+  }
+  const spawned = updateHelperHost.spawnHelper({
+    runtimeExe: prepared.runtimeExe,
+    stateDir: paths.dir,
+    log: (msg) => clog('helper', msg),
+  });
+  if (!spawned.ok) return { ok: false, error: spawned.error };
+  clog('helper', '独立更新窗口已启动 pid=' + spawned.pid + '，目标版本=' + targetVersion + '，状态=' + paths.statePath);
+  return { ok: true, pid: spawned.pid, state: state, paths: paths };
+}
+
+// mac：install.sh 由主应用照旧拉起，helper 只读 install.log 与 Info.plist 展示步骤、判完成。
+async function startHelperForMacUpdate(details) {
+  const info = details || {};
+  try {
+    const userData = app.getPath('userData');
+    const paths = updateHelperHost.helperPaths(userData);
+    const targetApp = String(info.targetApp || '') || macUpdater.appBundleFromExe(app.getPath('exe'));
+    if (!targetApp) {
+      clog('helper', 'mac 更新窗口跳过：反推不到 .app 路径');
+      return { ok: false, error: 'no-app-bundle' };
+    }
+    const prepared = await prepareHelperRuntimeInBackground('mac-apply-now');
+    if (!prepared.ok) {
+      clog('helper', 'mac 更新窗口运行时准备失败（install.sh 照旧执行）: ' + prepared.error);
+      return { ok: false, error: prepared.error };
+    }
+    const state = updateHelperCore.buildState({
+      mode: 'install-script',
+      fromVersion: app.getVersion(),
+      toVersion: info.targetVersion,
+      appPid: process.pid,
+      installDir: path.dirname(targetApp),
+      installerPath: '',
+      installerArgs: [],
+      installLog: String(info.installLog || path.join(userData, 'updates', 'install.log')),
+      versionFile: path.join(targetApp, 'Contents', 'Info.plist'),
+      exePath: path.join(targetApp, 'Contents', 'MacOS', path.basename(app.getPath('exe'))),
+      appBundlePath: targetApp,
+      helperLog: paths.logPath,
+      startedAt: Date.now(),
+    });
+    updateHelperHost.writeHelperState(paths, state);
+    updateHelperHost.resetHelperProgress(paths, updateHelperCore.progressFor('waiting'));
+    const spawned = updateHelperHost.spawnHelper({
+      runtimeExe: prepared.runtimeExe,
+      stateDir: paths.dir,
+      log: (msg) => clog('helper', msg),
+    });
+    if (!spawned.ok) {
+      clog('helper', 'mac 更新窗口启动失败（install.sh 照旧执行）: ' + spawned.error);
+      return { ok: false, error: spawned.error };
+    }
+    clog('helper', 'mac 更新窗口已启动 pid=' + spawned.pid + '，目标版本=' + info.targetVersion);
+    return { ok: true, pid: spawned.pid };
+  } catch (err) {
+    clog('helper', 'mac 更新窗口准备异常（install.sh 照旧执行）: ' + String((err && err.message) || err));
+    return { ok: false, error: String((err && err.message) || err) };
+  }
 }
 
 async function applyUpdateNow() {
@@ -4056,8 +4212,28 @@ async function applyUpdateNow() {
     clog('updater', '安装前停止后端失败（继续安装）: ' + (err && err.message || err));
   }
   try {
-    if (process.platform === 'win32') autoUpdater.quitAndInstall(true, true);
-    else autoUpdater.quitAndInstall();
+    if (process.platform === 'win32') {
+      // 交给独立更新窗口：写状态 → 拉起 helper → 等它站稳 400ms → 禁用退出时安装 → 自己退出。
+      // 绝不能再调 quitAndInstall：那会把安装器拉起两次，helper 也会和它抢文件。
+      const helper = await startHelperForWindowsUpdate(version);
+      if (helper.ok) {
+        // 等它站稳：副本缺文件/被拦时 helper 会立刻退出，这种时候宁可回退老流程也别丢更新。
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        if (updateHelperHost.isPidAlive(helper.pid)) {
+          autoUpdater.autoInstallOnAppQuit = false;
+          app.quit();
+          return { ok: true, supported: true, phase: 'install', stage: 'installing' };
+        }
+        clog('updater', '独立更新窗口启动后 400ms 内就退出了（pid=' + helper.pid + '），回退到 electron-updater 退出安装');
+        autoUpdater.quitAndInstall(true, true);
+        return { ok: true, supported: true, phase: 'install', stage: 'installing' };
+      }
+      // helper 起不来才回退老流程，否则用户就再也没画面了。
+      clog('updater', '独立更新窗口启动失败，回退到 electron-updater 退出安装: ' + (helper.error || 'unknown'));
+      autoUpdater.quitAndInstall(true, true);
+    } else {
+      autoUpdater.quitAndInstall();
+    }
     return { ok: true, supported: true, phase: 'install', stage: 'installing' };
   } catch (err) {
     const message = String(err && err.message || err);
@@ -4722,6 +4898,12 @@ async function installMacPreparedUpdate(prepared, options) {
     fs.writeFileSync(scriptPath, script, { encoding: 'utf8', mode: 0o755 });
     try { fs.chmodSync(scriptPath, 0o755); } catch (_) {}
     try { fs.writeFileSync(logPath, '[' + new Date().toISOString() + '] 安装脚本已生成，等待进程 ' + process.pid + ' 退出\n'); } catch (_) {}
+
+    // 用户主动点「立即重启」时才弹独立更新窗口（退出时静默安装不弹）；它只观察 install.log 与 Info.plist。
+    // 这一步失败绝不影响安装：装不成还是老流程自己的错误态。
+    if (opts.quitAfter !== false) {
+      await startHelperForMacUpdate({ targetVersion: version || appCheck.version, targetApp: targetApp, installLog: logPath });
+    }
 
     const child = spawn('/bin/sh', [scriptPath], { detached: true, stdio: 'ignore' });
     child.unref();
@@ -5514,8 +5696,13 @@ if (process.platform === 'win32') {
   try { app.setAppUserModelId('com.novai.desktop'); } catch (_) {}
 }
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
+// 独立更新窗口（helper）模式：便携运行时副本（或开发态 `electron . --novai-helper`）带着这个开关进来。
+// 必须在拿单实例锁之前分流：helper 要开自己的小窗口，既不能抢主应用的单实例锁，也不能把整个 NOVAI 再起一遍。
+const RUN_AS_UPDATE_HELPER = process.argv.indexOf('--novai-helper') >= 0;
+const gotLock = RUN_AS_UPDATE_HELPER ? true : app.requestSingleInstanceLock();
+if (RUN_AS_UPDATE_HELPER) {
+  require('./update-helper/main.js').start(process.argv);
+} else if (!gotLock) {
   clog('lock', '已有实例在运行，本实例退出');
   app.quit();
 } else {

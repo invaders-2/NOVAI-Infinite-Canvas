@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>更新</title>
+<style>
+  html, body { width: 100%; height: 100%; margin: 0; }
+  body { display: grid; place-items: center; background: #060709; color: #f5f5f5;
+         font: 400 13px/1.6 -apple-system, "PingFang SC", system-ui, sans-serif; user-select: none; }
+  .card { width: 360px; }
+  h1 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+  p { margin: 0; color: #a3a3a3; font-size: 12px; white-space: pre-wrap; }
+  .bar { height: 4px; margin-top: 18px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; border-radius: 999px; background: #fafafa; transition: width .4s linear; }
+  .bar.indet i { width: 40%; animation: sweep 1.2s ease-in-out infinite; }
+  @keyframes sweep { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+  .actions { display: none; gap: 8px; margin-top: 18px; }
+  .actions.on { display: flex; }
+  button { font: inherit; font-size: 12px; padding: 7px 14px; border-radius: 8px; border: 0;
+           background: rgba(255,255,255,.12); color: #fafafa; cursor: pointer; }
+  button.primary { background: #fafafa; color: #060709; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1 id="title">正在安装更新</h1>
+  <p id="sub">应用已关闭，安装完成后会自动打开。</p>
+  <div class="bar" id="track"><i id="bar"></i></div>
+  <div class="actions" id="actions">
+    <button class="primary" type="button" data-helper-action="reopen">重新打开</button>
+    <button type="button" data-helper-action="open-log">查看日志</button>
+  </div>
+</main>
+<script>
+(function () {
+  var titleEl = document.getElementById('title');
+  var subEl = document.getElementById('sub');
+  var trackEl = document.getElementById('track');
+  var barEl = document.getElementById('bar');
+  var actionsEl = document.getElementById('actions');
+
+  function render(state) {
+    var s = state && typeof state === 'object' ? state : {};
+    var isError = s.phase === 'error';
+    var isDone = s.phase === 'done';
+    titleEl.textContent = (typeof s.title === 'string' && s.title.trim()) || (isError ? '更新没有完成，已回到上一版本' : '正在安装更新');
+    var message = (typeof s.message === 'string' && s.message.trim()) || (typeof s.error === 'string' && s.error.trim()) || '';
+    subEl.textContent = message || (isError ? '已回到上一版本，可以重新打开继续使用。' : '应用已关闭，安装完成后会自动打开。');
+    var percent = typeof s.percent === 'number' && isFinite(s.percent) ? Math.max(0, Math.min(100, s.percent)) : null;
+    actionsEl.className = isError ? 'actions on' : 'actions';
+    if (isDone) { trackEl.className = 'bar'; barEl.style.width = '100%'; }
+    else if (percent === null || isError) { trackEl.className = 'bar indet'; barEl.style.width = ''; }
+    else { trackEl.className = 'bar'; barEl.style.width = percent + '%'; }
+    document.title = titleEl.textContent;
+  }
+
+  window.__novaiHelper = { render: render };
+  render({ phase: 'waiting' });
+})();
+</script>
+</body>
+</html>

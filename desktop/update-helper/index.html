@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=480, height=360, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>正在安装更新</title>
+<style>
+    :root {
+        color-scheme: dark;
+        --desk: #060709;
+        --panel: #14181e;
+        --ink: #f2f4f7;
+        --ink-2: #a8aeb8;
+        --ink-3: #8b919b;
+        --ink-4: #7c838d;
+        --fill-1: rgba(255, 255, 255, 0.055);
+        --fill-2: rgba(255, 255, 255, 0.09);
+        --fill-3: rgba(255, 255, 255, 0.14);
+        --track: rgba(255, 255, 255, 0.08);
+        --on-accent: #0d0f12;
+        --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+        --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", monospace;
+        --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+        --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: var(--desk);
+    }
+
+    body {
+        color: var(--ink);
+        font: 400 13px/1.5 var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-app-region: drag;
+    }
+
+    .frame {
+        position: absolute;
+        inset: 0;
+        border-radius: 12px;
+        background: var(--panel);
+        background: color-mix(in srgb, var(--panel) 82%, transparent);
+        -webkit-backdrop-filter: blur(44px) saturate(190%);
+        backdrop-filter: blur(44px) saturate(190%);
+        box-shadow: 0 24px 60px -22px rgba(0, 0, 0, 0.85), 0 6px 18px -8px rgba(0, 0, 0, 0.55);
+        overflow: hidden;
+    }
+
+    .frame::before {
+        content: "";
+        position: absolute;
+        inset: 0 0 auto 0;
+        height: 120px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0));
+        pointer-events: none;
+    }
+
+    .stage {
+        position: relative;
+        height: 100%;
+        padding: 30px 40px 26px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+    }
+
+    h1 {
+        margin: 0;
+        font: 600 17px/24px var(--font-sans);
+        letter-spacing: -0.02em;
+        color: var(--ink);
+    }
+
+    .sub {
+        margin: 4px 0 0;
+        font: 400 11.5px/17px var(--font-sans);
+        color: var(--ink-3);
+        max-height: 34px;
+        overflow: hidden;
+    }
+
+    .steps {
+        list-style: none;
+        margin: 18px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+    }
+
+    .step {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 10px;
+        border-radius: 8px;
+        color: var(--ink-4);
+        font: 400 12px/18px var(--font-sans);
+        transition: background 0.3s var(--ease-out), color 0.3s var(--ease-out);
+    }
+
+    .step.active { background: var(--fill-1); color: var(--ink); }
+    .step.done { color: var(--ink-2); }
+    .step.fail { background: var(--fill-1); color: var(--ink-2); }
+
+    .mark {
+        width: 16px;
+        height: 16px;
+        flex: none;
+        border-radius: 50%;
+        background: var(--fill-2);
+        color: var(--ink-4);
+        display: grid;
+        place-items: center;
+    }
+
+    .mark svg { width: 11px; height: 11px; display: block; }
+    .step.done .mark { background: var(--ink); color: var(--on-accent); }
+    .step.active .mark { background: var(--fill-3); color: var(--ink); }
+    .step.fail .mark { background: var(--fill-3); color: var(--ink); }
+
+    .dot { width: 4px; height: 4px; border-radius: 50%; background: rgba(255, 255, 255, 0.26); display: block; }
+
+    .step-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .step-status {
+        flex: none;
+        font: 400 9.5px/14px var(--font-mono);
+        color: var(--ink-4);
+        letter-spacing: 0.02em;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .step.active .step-status, .step.done .step-status { color: var(--ink-3); }
+    .step.fail .step-status { color: var(--ink-2); }
+
+    .progress { margin-top: 18px; }
+
+    .row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+    }
+
+    .progress-label { font: 400 10.5px/15px var(--font-sans); color: var(--ink-3); }
+
+    .pct {
+        font: 500 10.5px/15px var(--font-mono);
+        color: var(--ink-2);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.02em;
+    }
+
+    .track {
+        position: relative;
+        height: 3px;
+        margin-top: 7px;
+        border-radius: 999px;
+        background: var(--track);
+        overflow: hidden;
+    }
+
+    .track > i {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: 999px;
+        background: var(--ink);
+        transition: width 0.55s var(--ease-out);
+    }
+
+    .track.indet > i {
+        width: 32%;
+        transition: none;
+        animation: sweep 1.5s var(--ease-in-out) infinite;
+    }
+
+    .actions {
+        display: none;
+        gap: 8px;
+        margin-top: 18px;
+    }
+
+    .actions.on { display: flex; }
+
+    .btn {
+        -webkit-app-region: no-drag;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 32px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 9px;
+        background: var(--fill-2);
+        color: var(--ink);
+        font: 500 12px/1 var(--font-sans);
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        transition: background 0.18s var(--ease-out), transform 0.12s var(--ease-out), color 0.18s var(--ease-out);
+    }
+
+    .btn:hover { background: var(--fill-3); }
+    .btn:active { transform: scale(0.97); }
+    .btn:focus-visible { outline: 2px solid rgba(242, 244, 247, 0.35); outline-offset: 2px; }
+
+    .btn.primary { background: var(--ink); color: var(--on-accent); }
+    .btn.primary:hover { background: #ffffff; }
+    .btn.primary:active { transform: scale(0.97); }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes sweep {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(420%); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+        }
+        .track.indet > i { transform: translateX(120%); }
+    }
+</style>
+</head>
+<body>
+<div class="frame">
+    <main class="stage">
+        <header>
+            <h1 id="title">正在安装更新</h1>
+            <p class="sub" id="sub">应用已关闭，安装完成后会自动打开。</p>
+        </header>
+
+        <ol class="steps" id="steps">
+            <li class="step" data-step="0"><span class="mark"></span><span class="step-label">准备安装包</span><span class="step-status">等待</span></li>
+            <li class="step" data-step="1"><span class="mark"></span><span class="step-label">替换程序文件</span><span class="step-status">等待</span></li>
+            <li class="step" data-step="2"><span class="mark"></span><span class="step-label">重新打开</span><span class="step-status">等待</span></li>
+        </ol>
+
+        <div class="progress" id="progress">
+            <div class="row">
+                <span class="progress-label" id="progressLabel">等待开始</span>
+                <span class="pct" id="pct"></span>
+            </div>
+            <div class="track" id="track"><i id="bar"></i></div>
+        </div>
+
+        <div class="actions" id="actions">
+            <button class="btn primary" type="button" data-helper-action="reopen" data-action="relaunch">重新打开</button>
+            <button class="btn" type="button" data-helper-action="open-log" data-action="logs">查看日志</button>
+        </div>
+    </main>
+</div>
+
+<script>
+(function () {
+    var STEP_LABELS = ['准备安装包', '替换程序文件', '重新打开'];
+    var STEP_OF = { waiting: 0, preparing: 0, replacing: 1, verifying: 1, done: 2, error: 0 };
+    var TITLES = {
+        waiting: '准备安装更新',
+        preparing: '正在安装更新',
+        replacing: '正在安装更新',
+        verifying: '正在校验更新',
+        done: '更新已完成',
+        error: '更新没有完成，已回到上一版本'
+    };
+    var SUBS = {
+        waiting: '应用已关闭，安装完成后会自动打开。',
+        preparing: '应用已关闭，安装完成后会自动打开。',
+        replacing: '正在替换程序文件，请不要关闭窗口。',
+        verifying: '校验安装结果，马上就好。',
+        done: '安装完成，正在打开 NOVAI。',
+        error: '已回到上一版本，可以重新打开继续使用。'
+    };
+
+    var titleEl = document.getElementById('title');
+    var subEl = document.getElementById('sub');
+    var stepsEl = document.getElementById('steps');
+    var rows = Array.prototype.slice.call(stepsEl.querySelectorAll('.step'));
+    var progressEl = document.getElementById('progress');
+    var progressLabelEl = document.getElementById('progressLabel');
+    var pctEl = document.getElementById('pct');
+    var trackEl = document.getElementById('track');
+    var barEl = document.getElementById('bar');
+    var actionsEl = document.getElementById('actions');
+
+    var icons = {
+        check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3.7 8.5 3 3 5.6-6.7"/></svg>',
+        spin: '<svg class="spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="8" r="5.4" stroke-dasharray="8 26"/></svg>',
+        fail: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5 5 6 6M11 5l-6 6"/></svg>',
+        dot: '<i class="dot"></i>'
+    };
+
+    function phaseOf(value) {
+        return Object.prototype.hasOwnProperty.call(STEP_OF, value) ? value : 'waiting';
+    }
+
+    function stepOf(phase, raw) {
+        if (typeof raw === 'number' && isFinite(raw)) {
+            return Math.max(0, Math.min(2, Math.floor(raw)));
+        }
+        return STEP_OF[phase];
+    }
+
+    function percentOf(value) {
+        if (typeof value !== 'number' || !isFinite(value)) return null;
+        return Math.max(0, Math.min(100, value));
+    }
+
+    function statusText(i, phase, step, pct) {
+        if (phase === 'done') return '已完成';
+        if (phase === 'error') return i < step ? '已完成' : (i === step ? '未完成' : '未开始');
+        if (phase === 'waiting') return '等待';
+        if (i < step) return '已完成';
+        if (i > step) return '等待';
+        if (phase === 'verifying') return '校验中';
+        if (i === 1 && pct !== null) return Math.round(pct) + '%';
+        return '进行中';
+    }
+
+    function render(state) {
+        var s = state && typeof state === 'object' ? state : {};
+        var phase = phaseOf(s.phase);
+        var step = stepOf(phase, s.step);
+        var pct = phase === 'done' ? 100 : percentOf(s.percent);
+        var isError = phase === 'error';
+        var isWaiting = phase === 'waiting';
+        var isDone = phase === 'done';
+
+        var title = typeof s.title === 'string' && s.title.trim() ? s.title.trim() : TITLES[phase];
+        var subText = typeof s.message === 'string' && s.message.trim() ? s.message.trim() : SUBS[phase];
+        if (isError && !s.message && typeof s.error === 'string' && s.error.trim()) subText = s.error.trim();
+
+        titleEl.textContent = title;
+        subEl.textContent = subText;
+
+        rows.forEach(function (li, i) {
+            var done = isDone || phase === 'error' ? (isDone ? true : i < step) : i < step;
+            var active = !isError && !isDone && !isWaiting && i === step;
+            var failed = isError && i === step;
+            var cls = 'step';
+            if (failed) cls += ' fail';
+            else if (done) cls += ' done';
+            else if (active) cls += ' active';
+            li.className = cls;
+
+            var mark = li.querySelector('.mark');
+            mark.innerHTML = done ? icons.check : (active ? icons.spin : (failed ? icons.fail : icons.dot));
+            li.querySelector('.step-status').textContent = statusText(i, phase, step, pct);
+        });
+
+        var label = isDone ? '安装完成' : (isWaiting ? '等待开始' : (isError ? '已回滚' : STEP_LABELS[step]));
+        progressLabelEl.textContent = label;
+        pctEl.textContent = isError || pct === null ? '' : Math.round(pct) + '%';
+
+        var indeterminate = !isDone && !isError && !isWaiting && pct === null;
+        trackEl.className = indeterminate ? 'track indet' : 'track';
+        barEl.style.width = indeterminate ? '' : (isDone ? '100%' : (pct === null ? '0%' : pct + '%'));
+
+        actionsEl.className = isError ? 'actions on' : 'actions';
+        progressEl.style.display = isError ? 'none' : '';
+
+        document.title = title;
+    }
+
+    function bindAction(btn) {
+        btn.addEventListener('click', function (event) {
+            event.stopPropagation();
+            api.action(btn.getAttribute('data-action'));
+        });
+    }
+
+    var api = {
+        render: render,
+        action: function (name) {
+            if (typeof api.onAction === 'function') api.onAction(name);
+        }
+    };
+
+    Array.prototype.forEach.call(actionsEl.querySelectorAll('.btn'), bindAction);
+
+    window.addEventListener('wheel', function (event) {
+        if (event.ctrlKey || event.metaKey) event.preventDefault();
+    }, { passive: false });
+
+    window.addEventListener('keydown', function (event) {
+        if (!(event.metaKey || event.ctrlKey)) return;
+        if (['+', '=', '-', '_', '0'].indexOf(event.key) >= 0) event.preventDefault();
+    });
+
+    window.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+
+    window.__novaiHelper = api;
+    render({ phase: 'waiting' });
+})();
+</script>
+</body>
+</html>
