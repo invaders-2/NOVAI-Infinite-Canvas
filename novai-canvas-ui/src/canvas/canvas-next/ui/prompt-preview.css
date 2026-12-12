@@ -1,0 +1,38 @@
+/* 提示词全屏弹窗（可编辑）：几何 + 弹窗内编辑器排版 + 无框入口图标。
+   磨砂底 / 无描边 / 柔和投影 / 18px 圆角沿用 canvas-next.css 的 .modal 玻璃配方 */
+/* #modal 那条 .modal 规则带 id，权重压过普通类：底色只能按 id 这一级覆盖，才换成生成面板（#gp）那套 88% 磨砂 */
+.cn-root #modal .modal.prompt-preview-modal{width:min(1120px,calc(100vw - 48px));height:min(80vh,880px);max-height:calc(100vh - 48px);overflow:hidden;display:flex;flex-direction:column;background:linear-gradient(var(--glass-tint),var(--glass-tint)),color-mix(in srgb,var(--panel) 88%,transparent);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);box-shadow:var(--glass-shadow)}
+.cn-root .pv{flex:1;min-height:0;display:flex;flex-direction:column}
+.cn-root .pv-ttl{display:flex;flex-direction:column;gap:2px;min-width:0}
+.cn-root .pv-ttl small{font-size:12px;font-weight:400;line-height:1.4;color:var(--fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 底部 20px 渐隐表示「还能往下滚」：滚动容器底部留 28px padding，滚到底时最后一行落在遮罩上方 8px，不会发灰 */
+.cn-root .pv-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;padding:0 0 28px;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent)}
+/* 弹窗里复用编辑器的 .pm-ed：只在本作用域放大字号 / 缩略图，不动编辑器全局样式 */
+/* 只许长高、不许被压缩（flex-shrink:0）：内容超过可视高度时由 .pv-body 滚动，别让文字溢进底部 padding 被渐隐吃掉 */
+.cn-root .pv .pv-ed{flex:1 0 auto;min-height:0;padding:10px 22px 0;font-size:15px;line-height:1.75;overflow:visible;max-height:none;outline:none}
+/* @ 胶囊：高度对齐弹窗正文的一行（15px / 1.75 → 26.25px，胶囊 25px 不会把行撑高），缩略图 20px、名字 13px。
+   结构 / 交互（hover 出 ×、插入、删除、候选菜单）仍用 .pm-chip 那套，只在弹窗作用域改尺寸 */
+.cn-root .pv .pm-ed .pm-chip{height:26px;min-height:0;margin:-2px .1em;gap:5px;max-width:16em;padding:0 8px 0 2px;border-radius:8px;font-size:13px;line-height:1;vertical-align:middle}
+.cn-root .pv .pm-ed .pm-chip .pm-th{width:20px;height:20px;border-radius:5px}
+.cn-root .pv .pm-ed .pm-chip .pm-t{max-width:10em;font-size:13px}
+.cn-root .pv .pm-ed .pm-chip .pm-n{font-size:10.5px}
+/* 空内容时也保留 placeholder：编辑器默认一聚焦就藏，全屏打开即焦点，藏了就什么都不显示 */
+.cn-root .pv .pm-ed.empty:focus:before,.cn-root .pv .pm-ed.empty:focus-within:before{content:attr(data-placeholder);color:var(--fg3);opacity:.9}
+.cn-root .pv-missing{padding:24px 22px;font-size:14px;color:var(--fg3)}
+/* 全屏入口：无框图标按钮（常态透明、无描边、不铺底；hover 只提亮图标，按压轻微回弹） */
+.cn-root .pv-open{width:32px;height:32px;min-width:28px;min-height:28px;border-radius:8px;display:grid;place-items:center;background:transparent;color:var(--fg2);transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std),transform var(--d-feedback) var(--e-std)}
+.cn-root .pv-open:hover{background:transparent;color:var(--hi)}
+.cn-root .pv-open:active{transform:scale(.96)}
+.cn-root .pv-open:focus-visible{outline:none}
+.cn-root .pv-open svg{display:block}
+/* 图片 / 文本面板：这颗全屏入口贴右上角（离面板 8px）。只作用于 .gp-in 里这一颗，视频面板那排等距按钮不动；
+   不用 transform（会和 hover/active 的 transform 冲突），用 align-self + 负 margin + margin-left:auto 保证换行后仍靠右 */
+.cn-root .gp-in .pv-open{align-self:flex-start;margin:-4px -4px 0 auto}
+/* 弹窗打开时，编辑器 portal 出来的 @ 候选 / 胶囊预览 / 「/」快捷指令浮层要浮在弹窗（z-index 70）之上 */
+.cn-root:has(#modal) .pm-menu{z-index:96}
+.cn-root:has(#modal) .pm-prev{z-index:97}
+.cn-root:has(#modal) #pop{z-index:96}
+@media (max-width:720px){
+  .cn-root #modal .modal.prompt-preview-modal{width:calc(100vw - 20px);height:calc(100vh - 24px);max-height:calc(100vh - 24px)}
+  .cn-root .pv .pv-ed{padding:8px 16px 0;font-size:14.5px}
+}

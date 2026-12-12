@@ -29,6 +29,8 @@ import { ITEMS, download } from "./menus";
 import { saveNodeToLibrary } from "./Library";
 import { VendorLogo } from "./VendorLogo";
 import { ModalHead, openModal, openPop } from "./overlay";
+import { openPromptPreview } from "./PromptPreview";
+import { PromptFullscreenIcon } from "./PromptPreviewIcon";
 import { openModelCatalog } from "./ModelCatalog";
 import { togglePromptPresets } from "./PromptPresets";
 import { AiContentGeneratorIcon } from "./HugeAnimatedIcons";
@@ -677,11 +679,12 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     </>);
   };
   /** 图片提示词里输入 /：快捷指令（TapNow Prompt shortcuts），↑↓ 选、↵ / Tab 确定、Esc 关 */
-  const slashMenu = (ta: HTMLElement) => {
+  const slashMenu = (ta: HTMLElement, current = draft, apply?: (v: string) => void) => {
     if (kind !== "image") return;
     const hasRef = ins.some((x) => x.node.kind === "image");
     const put = (sc: PromptShortcut) => {
-      const v = draft.replace(/\/\s*$/, "") + sc.prompt; setDraft(v); commitPrompt(v);
+      // 面板里直接改草稿；全屏弹窗里由它自己承接文本（apply），两边都写回节点
+      const v = current.replace(/\/\s*$/, "") + sc.prompt; if (apply) apply(v); else { setDraft(v); commitPrompt(v); }
       if (sc.ratio && (!m?.ratios?.length || m.ratios.includes(sc.ratio))) set({ ratio: sc.ratio } as Partial<ImageParams>);
       if (sc.needRef && !hasRef) store.toast("这个指令要先连一张参考图");
       setTimeout(() => ta.focus(), 0);
@@ -689,6 +692,22 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     openPop(ta, (close) => <SlashList onPick={(sc) => { close(); put(sc); }} onClose={() => { close(); ta.focus(); }} />);
   };
   const ph = segRetakeOf(node) ? SEG_RETAKE_PH : kind === "text" ? (g.manual ? "这是手写文本节点。写一条指令可以让模型改写它，或双击节点直接编辑" : (p as TextParams).output === "table" ? "描述要拆成哪些行、每行包含什么，上游文字和素材会一起发送" : (p as TextParams).output === "storyboard" ? "描述这条片子的内容，会拆成逐镜头的分镜表" : "写给模型的指令，输入 @ 引用上游节点") : kind === "video" ? "描述镜头运动、主体动作和氛围，输入 @ 引用上游节点" : kind === "audio" ? "描述想要的音乐或声音，输入 @ 引用上游节点" : "描述任何你想要生成的内容，输入 @ 引用上游节点";
+  /**
+   * 全屏提示词编辑器：value 就是面板草稿（受控），所以弹窗里的 @ / 「/」快捷指令和面板共用同一套逻辑；
+   * 关闭时（Esc / 点遮罩 / 点 × / Cmd+Enter）统一走 onDone → 写回草稿 + 节点，commitPrompt 的 patchGen 可撤销。
+   */
+  /** 弹窗里插入 @ 引用时和面板同一口径（切引用模式）；纯打字不进 store，关闭时统一提交 */
+  const previewEdit = (v: string, o?: { mention?: boolean }) => {
+    if (o?.mention) store.patchGen(node.id, { prompt: v, refMode: "mention" });
+  };
+  const openPreview = () => openPromptPreview({
+    nodeId: node.id,
+    prompt: draft,
+    placeholder: ph,
+    onChange: previewEdit,
+    onDone: (v) => { setDraft(v); commitPrompt(v); },
+    onSlash: kind === "image" ? (el, current, apply) => slashMenu(el, current, apply) : undefined,
+  });
   // 视频编辑器：TapNow 排法 —— 顶部参考缩略图（首帧/尾帧）+ 交换 + 「+」，下面提示词；
   // 底部一行左边「模型 · 生成方式 · 比例 · 清晰度 · 时长」文字值，右边 次数 + 圆形发送；音频收成行首图标。
   if (kind === "video") {
@@ -769,6 +788,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           </button>); })}
         <button className="vp-add tipB" data-p="addin" data-tip="添加参考图" onClick={(e) => addMenu(e.currentTarget)}><Icon name="plus" size="s" /></button>
         {peekView}
+        <button className="pv-open tipB" data-p="preview" data-tip="全屏预览提示词" aria-label="全屏预览提示词" onClick={openPreview}><PromptFullscreenIcon size={16} /></button>
         <button className={"vp-pick tipB" + (preview ? " on" : "")} data-p="preview" data-tip="请求预览：看看这次会发给后端什么" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="s" /></button>
         {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
       </div>
@@ -913,6 +933,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         <button className="mi" onClick={() => { close(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
       </>)}><Icon name="plus" size="s" /></button>
       <span className="grow" />
+      <button className="pv-open tipT" data-p="preview" data-tip="全屏预览提示词" aria-label="全屏预览提示词" onClick={openPreview}><PromptFullscreenIcon size={16} /></button>
       <button className={"linkbtn" + (preview ? " on" : "")} data-p="preview" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="xs" />请求预览</button>
       {peekView}
     </div>

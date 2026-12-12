@@ -4236,7 +4236,7 @@ function revealMainWindow() {
 // 更新镜像：魔搭国内下载快，先走魔搭，失败再回自建网关，最后 GitHub。
 // 产物由发布流程同步到魔搭 electron-release/ 与服务器 <DATA_DIR>/updates/。
 const MODELSCOPE_MIRROR_URL = 'https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release';
-const GATEWAY_MIRROR_URL = 'https://api.novai.club/updates';
+const GATEWAY_MIRROR_URL = 'https://api.novai.site/updates';
 const UPDATE_MIRROR_OVERRIDE = process.env.NOVAI_UPDATE_MIRROR || '';
 const UPDATE_GITHUB_FEED = { provider: 'github', owner: 'invaders-2', repo: 'NOVAI-Infinite-Canvas' };
 
