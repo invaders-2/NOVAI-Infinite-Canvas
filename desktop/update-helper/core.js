@@ -20,6 +20,105 @@ function normalizeTheme(value) {
     const text = String(value === undefined || value === null ? '' : value).trim().toLowerCase();
     return THEMES.indexOf(text) >= 0 ? text : '';
 }
+// ---------- 主题色（跟随软件里真实的壳/内容区底色） ----------
+
+// 兜底表：和 novai-client web/src/App.vue 里的 --shell-bg / --stage-bg 一致（147/182 行）。
+const THEME_PALETTE = {
+    dark: { bg: '#0c0c0c', panel: '#141416' },
+    light: { bg: '#f5f5f7', panel: '#ffffff' },
+};
+
+function themePalette(theme) {
+    const name = normalizeTheme(theme) || THEME_FALLBACK;
+    return { bg: THEME_PALETTE[name].bg, panel: THEME_PALETTE[name].panel };
+}
+
+function toHexByte(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return null;
+    const byte = Math.round(Math.max(0, Math.min(255, number)));
+    return (byte < 16 ? '0' : '') + byte.toString(16);
+}
+
+// 只接受不透明的 #rgb / #rrggbb / rgb(...) / rgba(...,1)；其它（transparent、半透明、空值）返回空串，
+// 由调用方回退固定表——半透明底色叠在窗口底色上会算出和页面不同的颜色，宁可不用。
+function normalizeColor(value) {
+    const text = String(value === undefined || value === null ? '' : value).trim().toLowerCase();
+    if (!text) return '';
+    if (text.charAt(0) === '#') {
+        const body = text.slice(1);
+        if (/^[0-9a-f]{3}$/.test(body)) {
+            return '#' + body.split('').map((c) => c + c).join('');
+        }
+        if (/^[0-9a-f]{6}$/.test(body)) return '#' + body;
+        return '';
+    }
+    const match = /^rgba?\(([^)]*)\)$/.exec(text);
+    if (!match) return '';
+    const parts = match[1].split(',').map((part) => part.trim());
+    if (parts.length < 3 || parts.length > 4) return '';
+    if (parts.length === 4) {
+        const alpha = Number(parts[3]);
+        if (!Number.isFinite(alpha) || alpha < 0.999) return '';
+    }
+    const hex = parts.slice(0, 3).map(toHexByte);
+    if (hex.some((part) => part === null)) return '';
+    return '#' + hex.join('');
+}
+
+// 渲染进程里读一次：当前主题（localStorage）+ 壳底色（--shell-bg，读不到就用 .shell 的 background-color）
+// + 内容区底色（--stage-bg，读不到就用 .stage 的 background）。返回 JSON 字符串，主进程再归一化。
+// 放在 core 里是为了让 main.js 和单测共用同一段固定表达式，避免两边漂移。
+const THEME_PROBE_SCRIPT = '(' + function probeTheme() {
+    try {
+        var shell = document.querySelector('.shell');
+        var stage = document.querySelector('.stage');
+        var shellStyle = shell ? getComputedStyle(shell) : null;
+        var rootStyle = getComputedStyle(document.documentElement);
+        var bodyStyle = getComputedStyle(document.body);
+        var readVar = function readVar(name) {
+            var holders = [shellStyle, rootStyle, bodyStyle];
+            for (var i = 0; i < holders.length; i += 1) {
+                if (!holders[i]) continue;
+                var value = holders[i].getPropertyValue(name);
+                if (value && String(value).trim()) return String(value).trim();
+            }
+            return '';
+        };
+        var bg = readVar('--shell-bg');
+        if (!bg && shellStyle) bg = shellStyle.backgroundColor;
+        var panel = readVar('--stage-bg');
+        if (!panel && stage) panel = getComputedStyle(stage).backgroundColor;
+        var theme = '';
+        try {
+            theme = localStorage.getItem('studio_theme') || localStorage.getItem('canvas_theme') || '';
+        } catch (err) {
+            theme = '';
+        }
+        return JSON.stringify({ theme: String(theme || ''), bg: String(bg || ''), panel: String(panel || '') });
+    } catch (err) {
+        return '';
+    }
+}.toString() + ')()';
+
+// 主进程侧解析：主题缺失用 fallbackTheme（系统主题），颜色缺失/非法回退该主题的固定表。
+function parseThemeProbe(raw, fallbackTheme) {
+    let parsed = null;
+    try {
+        parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch (_) {
+        parsed = null;
+    }
+    const data = parsed && typeof parsed === 'object' ? parsed : {};
+    const theme = normalizeTheme(data.theme) || normalizeTheme(fallbackTheme) || THEME_FALLBACK;
+    const palette = themePalette(theme);
+    return {
+        theme,
+        bg: normalizeColor(data.bg) || palette.bg,
+        panel: normalizeColor(data.panel) || palette.panel,
+    };
+}
+
 // 与页面三步（准备安装包 / 替换程序文件 / 重新打开）对齐；verifying 仍停在第二步，页面显示「校验中」。
 const STEP_OF_PHASE = { waiting: 0, preparing: 0, replacing: 1, verifying: 1, done: 2, error: 1 };
 const PERCENT_OF_PHASE = { waiting: null, preparing: null, replacing: null, verifying: null, done: 100, error: null };
@@ -108,6 +207,8 @@ function buildState(input) {
         exePath: toText(raw.exePath),
         helperLog: toText(raw.helperLog),
         theme: normalizeTheme(raw.theme),
+        themeBg: normalizeColor(raw.themeBg),
+        themePanel: normalizeColor(raw.themePanel),
         startedAt: toInt(raw.startedAt) || Date.now(),
         // 协议之外只补一个 mac 专用字段：失败要把 .app 重新拉起来。
         appBundlePath: toText(raw.appBundlePath),
@@ -156,6 +257,8 @@ function progressFor(phase, extra) {
         error: toText(opts.error),
         // 没有主题（老页面/旧状态文件）时给空串，页面按 prefers-color-scheme 自己决定。
         theme: normalizeTheme(opts.theme),
+        themeBg: normalizeColor(opts.themeBg),
+        themePanel: normalizeColor(opts.themePanel),
         updatedAt: Date.now(),
     };
 }
@@ -174,6 +277,8 @@ function normalizeProgress(raw) {
         message: typeof input.message === 'string' ? input.message.trim() : '',
         error: toText(input.error),
         theme: normalizeTheme(input.theme),
+        themeBg: normalizeColor(input.themeBg),
+        themePanel: normalizeColor(input.themePanel),
         updatedAt: toInt(input.updatedAt) || Date.now(),
     };
 }
@@ -423,7 +528,12 @@ module.exports = {
     PHASES,
     THEMES,
     THEME_FALLBACK,
+    THEME_PALETTE,
+    THEME_PROBE_SCRIPT,
     normalizeTheme,
+    normalizeColor,
+    themePalette,
+    parseThemeProbe,
     STEP_OF_PHASE,
     PERCENT_OF_PHASE,
     PHASE_TEXT,

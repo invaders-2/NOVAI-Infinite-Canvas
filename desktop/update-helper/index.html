@@ -7,18 +7,21 @@
 <title>正在安装更新</title>
 <script>
 (function () {
-    var t = window.novaiHelperTheme;
-    if (t !== 'light' && t !== 'dark') return;
-    document.documentElement.setAttribute('data-helper-theme', t);
+    var root = document.documentElement;
+    var HEX = /^#[0-9a-f]{6}$/i;
+    var theme = window.novaiHelperTheme;
+    if (theme === 'light' || theme === 'dark') root.setAttribute('data-helper-theme', theme);
+    if (HEX.test(window.novaiHelperBg || '')) root.style.setProperty('--bg', window.novaiHelperBg);
+    if (HEX.test(window.novaiHelperPanel || '')) root.style.setProperty('--panel', window.novaiHelperPanel);
 })();
 </script>
 <style>
     :root,
     :root[data-helper-theme="dark"] {
         color-scheme: dark;
-        --bg: #000000;
-        --panel: #14181e;
-        --panel-bg: color-mix(in srgb, #14181e 82%, transparent);
+        --bg: #0c0c0c;
+        --panel: #141416;
+        --panel-bg: color-mix(in srgb, var(--panel) 82%, transparent);
         --ink: #f2f4f7;
         --ink-2: #a8aeb8;
         --ink-3: #8b919b;
@@ -31,7 +34,6 @@
         --accent-hover: #ffffff;
         --on-accent: #0d0f12;
         --focus: rgba(242, 244, 247, 0.35);
-        --sheen: rgba(255, 255, 255, 0.055);
         --shadow: 0 24px 60px -22px rgba(0, 0, 0, 0.85), 0 6px 18px -8px rgba(0, 0, 0, 0.55);
     }
 
@@ -39,7 +41,7 @@
         color-scheme: light;
         --bg: #f5f5f7;
         --panel: #ffffff;
-        --panel-bg: color-mix(in srgb, #ffffff 86%, transparent);
+        --panel-bg: color-mix(in srgb, var(--panel) 86%, transparent);
         --ink: #0f1216;
         --ink-2: #31363c;
         --ink-3: #4e545b;
@@ -52,7 +54,6 @@
         --accent-hover: #22282f;
         --on-accent: #ffffff;
         --focus: rgba(15, 18, 22, 0.35);
-        --sheen: rgba(255, 255, 255, 0.85);
         --shadow: 0 24px 60px -26px rgba(15, 18, 22, 0.28), 0 6px 18px -10px rgba(15, 18, 22, 0.14);
     }
 
@@ -61,7 +62,7 @@
             color-scheme: light;
             --bg: #f5f5f7;
             --panel: #ffffff;
-            --panel-bg: color-mix(in srgb, #ffffff 86%, transparent);
+            --panel-bg: color-mix(in srgb, var(--panel) 86%, transparent);
             --ink: #0f1216;
             --ink-2: #31363c;
             --ink-3: #4e545b;
@@ -74,7 +75,6 @@
             --accent-hover: #22282f;
             --on-accent: #ffffff;
             --focus: rgba(15, 18, 22, 0.35);
-            --sheen: rgba(255, 255, 255, 0.85);
             --shadow: 0 24px 60px -26px rgba(15, 18, 22, 0.28), 0 6px 18px -10px rgba(15, 18, 22, 0.14);
         }
     }
@@ -116,15 +116,6 @@
         box-shadow: var(--shadow);
         overflow: hidden;
         transition: background-color 0.2s var(--ease-out);
-    }
-
-    .frame::before {
-        content: "";
-        position: absolute;
-        inset: 0 0 auto 0;
-        height: 120px;
-        background: linear-gradient(180deg, var(--sheen), rgba(255, 255, 255, 0));
-        pointer-events: none;
     }
 
     .stage {
@@ -373,6 +364,11 @@
         }
     }
 
+    function applyColor(name, value) {
+        var text = typeof value === 'string' ? value.trim() : '';
+        if (/^#[0-9a-f]{6}$/i.test(text)) root.style.setProperty(name, text);
+    }
+
     function phaseOf(value) {
         return Object.prototype.hasOwnProperty.call(STEP_OF, value) ? value : 'waiting';
     }
@@ -403,6 +399,8 @@
     function render(state) {
         var s = state && typeof state === 'object' ? state : {};
         applyTheme(s.theme);
+        if (Object.prototype.hasOwnProperty.call(s, 'themeBg')) applyColor('--bg', s.themeBg);
+        if (Object.prototype.hasOwnProperty.call(s, 'themePanel')) applyColor('--panel', s.themePanel);
 
         var phase = phaseOf(s.phase);
         var step = stepOf(phase, s.step);

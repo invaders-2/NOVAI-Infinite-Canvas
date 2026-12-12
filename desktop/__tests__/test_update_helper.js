@@ -447,79 +447,162 @@ test('主题归一化：只认 dark/light，大小写与空白容错，其它值
     assert.deepEqual(core.THEMES, ['dark', 'light']);
 });
 
+test('主题色兜底表：深色 #0c0c0c/#141416、浅色 #f5f5f7/#ffffff（与 App.vue 一致）', () => {
+    assert.deepEqual(core.THEME_PALETTE.dark, { bg: '#0c0c0c', panel: '#141416' });
+    assert.deepEqual(core.THEME_PALETTE.light, { bg: '#f5f5f7', panel: '#ffffff' });
+    assert.deepEqual(core.themePalette('dark'), { bg: '#0c0c0c', panel: '#141416' });
+    assert.deepEqual(core.themePalette('light'), { bg: '#f5f5f7', panel: '#ffffff' });
+    // 主题为空/非法时按兜底主题（dark）给固定表。
+    assert.deepEqual(core.themePalette(''), { bg: '#0c0c0c', panel: '#141416' });
+});
+
+test('颜色归一化：只接受不透明 #rrggbb / #rgb / rgb() / rgba(...,1)，其余丢弃', () => {
+    assert.equal(core.normalizeColor('#0C0C0C'), '#0c0c0c');
+    assert.equal(core.normalizeColor(' #141416 '), '#141416');
+    assert.equal(core.normalizeColor('#fff'), '#ffffff');
+    assert.equal(core.normalizeColor('rgb(12, 12, 12)'), '#0c0c0c');
+    assert.equal(core.normalizeColor('rgba(20,20,22,1)'), '#141416');
+    assert.equal(core.normalizeColor('rgb(255,0,128)'), '#ff0080');
+    assert.equal(core.normalizeColor('rgba(0, 0, 0, 0)'), '', '透明不能当底色');
+    assert.equal(core.normalizeColor('rgba(12,12,12,0.5)'), '', '半透明会算错合成色');
+    assert.equal(core.normalizeColor('transparent'), '');
+    assert.equal(core.normalizeColor('#12345'), '');
+    assert.equal(core.normalizeColor('var(--shell-bg)'), '');
+    assert.equal(core.normalizeColor(''), '');
+    assert.equal(core.normalizeColor(null), '');
+});
+
+test('渲染进程取色表达式：读 .shell/.stage 的 --shell-bg/--stage-bg 与 localStorage 主题', () => {
+    const script = core.THEME_PROBE_SCRIPT;
+    assert.match(script, /--shell-bg/);
+    assert.match(script, /--stage-bg/);
+    assert.match(script, /\.shell/);
+    assert.match(script, /\.stage/);
+    assert.match(script, /backgroundColor/);
+    assert.match(script, /studio_theme/);
+    assert.match(script, /canvas_theme/);
+    assert.match(script, /getComputedStyle/);
+});
+
+test('取色解析：合法值原样取，缺主题/坏颜色回退固定表（旧状态/取不到都不崩）', () => {
+    const dark = core.parseThemeProbe('{"theme":"dark","bg":"#0c0c0c","panel":"#141416"}');
+    assert.deepEqual(dark, { theme: 'dark', bg: '#0c0c0c', panel: '#141416' });
+
+    const light = core.parseThemeProbe('{"theme":"LIGHT","bg":"rgb(245, 245, 247)","panel":"#ffffff"}');
+    assert.deepEqual(light, { theme: 'light', bg: '#f5f5f7', panel: '#ffffff' });
+
+    // 主题合法但颜色读不到 → 该主题固定表。
+    assert.deepEqual(core.parseThemeProbe('{"theme":"light"}'), { theme: 'light', bg: '#f5f5f7', panel: '#ffffff' });
+    // 取色脚本返回空串 / 坏 JSON / 半透明色 → 全部回退固定表。
+    assert.deepEqual(core.parseThemeProbe(''), { theme: 'dark', bg: '#0c0c0c', panel: '#141416' });
+    assert.deepEqual(core.parseThemeProbe('not json', 'dark'), { theme: 'dark', bg: '#0c0c0c', panel: '#141416' });
+    assert.deepEqual(core.parseThemeProbe('{"theme":"dark","bg":"rgba(0,0,0,0)","panel":"rgba(1,2,3,.4)"}'),
+        { theme: 'dark', bg: '#0c0c0c', panel: '#141416' });
+    // 主题读不到（当空）时用系统主题当默认。
+    assert.deepEqual(core.parseThemeProbe('{"bg":"#101010"}', 'light'), { theme: 'light', bg: '#101010', panel: '#ffffff' });
+    assert.deepEqual(core.parseThemeProbe(null, 'light'), { theme: 'light', bg: '#f5f5f7', panel: '#ffffff' });
+});
+
 test('状态文件主题：合法值保留，非法/缺省为空串且不影响必需字段校验', () => {
-    const light = core.buildState({ theme: 'light' });
+    const light = core.buildState({ theme: 'light', themeBg: '#F5F5F7', themePanel: 'rgb(255,255,255)' });
     assert.equal(light.theme, 'light');
+    assert.equal(light.themeBg, '#f5f5f7');
+    assert.equal(light.themePanel, '#ffffff');
     assert.equal(core.buildState({ theme: ' Dark ' }).theme, 'dark');
     assert.equal(core.buildState({ theme: 'sepia' }).theme, '');
     assert.equal(core.buildState({}).theme, '');
-    // 主题缺失不能让状态文件变成不可用（老版本写出来的状态没有这个字段）。
+    assert.equal(core.buildState({ themeBg: 'rgba(0,0,0,0)' }).themeBg, '');
+    // 主题/颜色缺失不能让状态文件变成不可用（老版本写出来的状态没有这几个字段）。
     const state = {
         mode: 'nsis', toVersion: '2.0.33', appPid: 9, installDir: 'C:\\N',
         installerPath: 'C:\\x.exe', installerArgs: ['/S'],
         versionFile: 'C:\\N\\VERSION', exePath: 'C:\\N\\NOVAI.exe',
     };
-    const withoutTheme = core.normalizeState(state);
-    assert.equal(withoutTheme.ok, true);
-    assert.equal(withoutTheme.state.theme, '');
-    assert.equal(core.normalizeState(Object.assign({}, state, { theme: 'sepia' })).state.theme, '');
-    assert.equal(core.normalizeState(Object.assign({}, state, { theme: 'light' })).state.theme, 'light');
+    const legacy = core.normalizeState(state);
+    assert.equal(legacy.ok, true);
+    assert.equal(legacy.state.theme, '');
+    assert.equal(legacy.state.themeBg, '');
+    assert.equal(legacy.state.themePanel, '');
+    assert.equal(core.normalizeState(Object.assign({}, state, { theme: 'light', themeBg: '#f5f5f7' })).state.themeBg, '#f5f5f7');
 });
 
 test('进度主题：render(state) 兜底切换用，缺省为空串', () => {
-    assert.equal(core.progressFor('waiting', { theme: 'light' }).theme, 'light');
+    assert.equal(core.progressFor('waiting', { theme: 'light', themeBg: '#f5f5f7', themePanel: '#ffffff' }).theme, 'light');
+    assert.equal(core.progressFor('waiting', { themeBg: '#0C0C0C' }).themeBg, '#0c0c0c');
     assert.equal(core.progressFor('waiting').theme, '');
     assert.equal(core.normalizeProgress({ phase: 'replacing', theme: 'LIGHT' }).theme, 'light');
     assert.equal(core.normalizeProgress({ phase: 'replacing', theme: 'x' }).theme, '');
     assert.equal(core.normalizeProgress({ phase: 'replacing' }).theme, '');
+    assert.equal(core.normalizeProgress({ phase: 'replacing', themeBg: '#141416' }).themeBg, '#141416');
 });
 
-test('状态文件往返：theme 原样落盘并被 helper 读回', () => {
+test('状态文件往返：theme/themeBg/themePanel 原样落盘并被 helper 读回', () => {
     const userData = tmpDir('novai-theme');
     const paths = host.helperPaths(userData);
-    for (const theme of ['dark', 'light']) {
+    const cases = [
+        { theme: 'dark', themeBg: '#0c0c0c', themePanel: '#141416' },
+        { theme: 'light', themeBg: '#f5f5f7', themePanel: '#ffffff' },
+    ];
+    for (const item of cases) {
         host.writeHelperState(paths, {
             mode: 'nsis', toVersion: '2.0.33', appPid: 1, installDir: 'C:\\N',
             installerPath: 'C:\\x.exe', installerArgs: ['/S'],
             versionFile: 'C:\\N\\VERSION', exePath: 'C:\\N\\NOVAI.exe',
-            theme: theme,
+            theme: item.theme, themeBg: item.themeBg, themePanel: item.themePanel,
         });
-        assert.equal(JSON.parse(fs.readFileSync(paths.statePath, 'utf8')).theme, theme);
+        const saved = JSON.parse(fs.readFileSync(paths.statePath, 'utf8'));
+        assert.equal(saved.theme, item.theme);
+        assert.equal(saved.themeBg, item.themeBg);
+        assert.equal(saved.themePanel, item.themePanel);
     }
 });
 
-test('main.js：用户主题优先 studio_theme、回退 canvas_theme，非法值时回退系统主题', () => {
+test('main.js：主题取自 localStorage，底色取 core 的取色表达式，回退固定表并写进状态', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-    assert.match(source, /studio_theme/);
-    assert.match(source, /canvas_theme/);
     assert.match(source, /nativeTheme\.shouldUseDarkColors/);
-    assert.match(source, /executeJavaScript\(HELPER_THEME_SCRIPT\)/);
-    // 两个写状态的地方都要带上主题。
+    assert.match(source, /executeJavaScript\(updateHelperCore\.THEME_PROBE_SCRIPT\)/);
+    assert.match(source, /updateHelperCore\.parseThemeProbe\(/);
+    assert.match(source, /themeBg: themeInfo\.bg/);
+    assert.match(source, /themePanel: themeInfo\.panel/);
+    const coreSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'core.js'), 'utf8');
+    assert.match(coreSource, /studio_theme/);
+    assert.match(coreSource, /canvas_theme/);
+    // 两个写状态的地方都要带上主题与两个颜色。
     const windowsState = source.slice(source.indexOf('async function startHelperForWindowsUpdate'), source.indexOf('// mac：install.sh'));
     assert.match(windowsState, /await resolveUpdateHelperTheme\(\)/);
-    assert.match(windowsState, /theme: theme/);
+    assert.match(windowsState, /theme: themeInfo\.theme/);
     const macState = source.slice(source.indexOf('async function startHelperForMacUpdate'), source.indexOf('async function applyUpdateNow'));
     assert.match(macState, /await resolveUpdateHelperTheme\(\)/);
-    assert.match(macState, /theme: theme/);
+    assert.match(macState, /theme: themeInfo\.theme/);
 });
 
-test('helper 主进程：窗口底色按主题取、主题经 additionalArguments 传给 preload', () => {
+test('helper 主进程：窗口底色取 state 的真实壳底色，缺省回退固定表，不出现纯黑', () => {
     const helperSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'main.js'), 'utf8');
-    assert.match(helperSource, /'#000000'/, '深色必须是纯黑');
-    assert.match(helperSource, /'#f5f5f7'/);
-    assert.match(helperSource, /helperTheme === 'light' \? '#f5f5f7' : '#000000'/);
-    assert.ok(!/'#060709'/.test(helperSource), '窗口底色不应再有旧的 #060709');
-    assert.match(helperSource, /additionalArguments: \['--novai-helper-theme=' \+ helperTheme\]/);
-    assert.match(helperSource, /Object\.assign\(\{ theme: helperTheme \}/);
+    assert.match(helperSource, /backgroundColor: helperColors\.bg/);
+    assert.match(helperSource, /core\.themePalette\(theme\)/);
+    assert.match(helperSource, /core\.normalizeColor\(bg\) \|\| palette\.bg/);
+    assert.ok(!/'#000000'/.test(helperSource), '深色不是纯黑，不能再出现 #000000');
+    assert.ok(!/#060709/i.test(helperSource), '窗口底色不应再有旧的 #060709');
+    assert.match(helperSource, /'--novai-helper-bg=' \+ helperColors\.bg/);
+    assert.match(helperSource, /'--novai-helper-panel=' \+ helperColors\.panel/);
+    assert.match(helperSource, /themeBg: helperColors\.bg/);
+    assert.match(helperSource, /themePanel: helperColors\.panel/);
     const preloadSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'preload.js'), 'utf8');
     assert.match(preloadSource, /--novai-helper-theme=/);
+    assert.match(preloadSource, /--novai-helper-bg=/);
+    assert.match(preloadSource, /--novai-helper-panel=/);
     assert.match(preloadSource, /exposeInMainWorld\('novaiHelperTheme'/);
-    // 兜底页也得跟主题：深色纯黑、浅色 #f5f5f7，且在首帧前读 window.novaiHelperTheme。
+    assert.match(preloadSource, /exposeInMainWorld\('novaiHelperBg'/);
+    assert.match(preloadSource, /exposeInMainWorld\('novaiHelperPanel'/);
+    assert.match(preloadSource, /'#0c0c0c'/, 'preload 的兜底底板是 #0c0c0c');
+    // 兜底页也跟随主题色与两个暴露值，且在首帧前生效。
     const fallbackSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'fallback.html'), 'utf8');
-    assert.match(fallbackSource, /background: #000000/);
-    assert.match(fallbackSource, /background: #f5f5f7/);
+    assert.match(fallbackSource, /background: var\(--bg, #0c0c0c\)/);
     assert.match(fallbackSource, /novaiHelperTheme/);
+    assert.match(fallbackSource, /novaiHelperBg/);
+    assert.match(fallbackSource, /novaiHelperPanel/);
     assert.ok(!/#060709/i.test(fallbackSource), '兜底页不应再有旧的 #060709');
+    assert.ok(!/background: #000000/i.test(fallbackSource), '兜底页深色不再是纯黑');
 });
 
 test('main.js：helper 分流在 requestSingleInstanceLock 之前，且入口指向 update-helper/main.js', () => {

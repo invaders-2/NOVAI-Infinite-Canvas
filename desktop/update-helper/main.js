@@ -24,6 +24,8 @@ let logFile = '';
 let autoReopenTried = false;
 // 主题只认 'dark'/'light'；状态文件没写或写了非法值时回退系统主题。
 let helperTheme = core.THEME_FALLBACK;
+// 壳底色/面板色来自状态文件（主应用从 .shell/.stage 读的真实值），缺失或非法时回退固定表。
+let helperColors = core.themePalette(core.THEME_FALLBACK);
 
 const ACTION_BRIDGE = [
     '(function () {',
@@ -118,7 +120,11 @@ function writeProgress(progress) {
 
 // 进度里始终带上主题：页面缺席 additionalArguments 时也能靠 render(state) 切一次。
 function phase(phaseName, extra) {
-    return writeProgress(core.progressFor(phaseName, Object.assign({ theme: helperTheme }, extra || {})));
+    return writeProgress(core.progressFor(phaseName, Object.assign({
+        theme: helperTheme,
+        themeBg: helperColors.bg,
+        themePanel: helperColors.panel,
+    }, extra || {})));
 }
 
 function resolveTheme() {
@@ -129,6 +135,17 @@ function resolveTheme() {
     } catch (_) {
         return core.THEME_FALLBACK;
     }
+}
+
+// 状态里缺 themeBg/themePanel（旧状态文件）时按主题回退固定表，绝不崩。
+function resolveColors(theme) {
+    const palette = core.themePalette(theme);
+    const bg = state && state.themeBg ? state.themeBg : '';
+    const panel = state && state.themePanel ? state.themePanel : '';
+    return {
+        bg: core.normalizeColor(bg) || palette.bg,
+        panel: core.normalizeColor(panel) || palette.panel,
+    };
 }
 
 function flushProgress() {
@@ -166,20 +183,24 @@ function createWindow() {
         fullscreenable: false,
         skipTaskbar: false,
         show: false,
-        // 窗口底色必须和页面底色完全一致，否则首帧会闪一下；深色纯黑 #000000，浅色 #f5f5f7。
-        backgroundColor: helperTheme === 'light' ? '#f5f5f7' : '#000000',
+        // 窗口底色必须和页面底色完全一致，否则首帧会闪一下；取主应用里 .shell 的真实壳底色。
+        backgroundColor: helperColors.bg,
         webPreferences: {
             contextIsolation: true,
             nodeIntegration: false,
             sandbox: true,
             spellcheck: false,
             preload: path.join(__dirname, 'preload.js'),
-            // 预加载脚本在页面任何脚本之前就能读到主题，页面可在首帧前设好 data-helperTheme。
-            additionalArguments: ['--novai-helper-theme=' + helperTheme],
+            // 预加载脚本在页面任何脚本之前就能读到主题与两个底色，页面可在首帧前设好。
+            additionalArguments: [
+                '--novai-helper-theme=' + helperTheme,
+                '--novai-helper-bg=' + helperColors.bg,
+                '--novai-helper-panel=' + helperColors.panel,
+            ],
         },
     });
     try { win.setMenuBarVisibility(false); } catch (_) {}
-    log('win', '窗口底色=' + (helperTheme === 'light' ? '#f5f5f7' : '#000000') + '（主题=' + helperTheme + '）');
+    log('win', '窗口底色=' + helperColors.bg + '（主题=' + helperTheme + '，面板=' + helperColors.panel + '）');
     win.loadFile(resolvePage()).catch((err) => {
         log('win', '加载页面失败: ' + String((err && err.message) || err));
     });
@@ -518,7 +539,8 @@ function finish() {
 async function run() {
     const loaded = loadState();
     helperTheme = resolveTheme();
-    if (loaded.ok) log('boot', 'helper 启动 pid=' + process.pid + ' 模式=' + state.mode + ' 主题=' + helperTheme + ' 目标版本=' + state.toVersion + ' 状态目录=' + stateDir);
+    helperColors = resolveColors(helperTheme);
+    if (loaded.ok) log('boot', 'helper 启动 pid=' + process.pid + ' 模式=' + state.mode + ' 主题=' + helperTheme + ' 底=' + helperColors.bg + ' 面板=' + helperColors.panel + ' 目标版本=' + state.toVersion + ' 状态目录=' + stateDir);
     else log('boot', 'helper 启动但状态不可用（主题=' + helperTheme + '）: ' + loaded.reason);
     createWindow();
     if (!loaded.ok) {

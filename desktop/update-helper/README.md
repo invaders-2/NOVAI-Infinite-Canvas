@@ -28,23 +28,32 @@ helper 不是主应用的一部分，而是 **便携 Electron 运行时副本**�
 
 `<userData>/updater/helper-state.json`（主应用写，helper 读）：
 schema / mode(nsis|install-script) / fromVersion / toVersion / appPid / installDir / installerPath /
-installerArgs / installLog / versionFile / exePath / helperLog / theme(dark|light) / startedAt
-（mac 另带 appBundlePath）。
+installerArgs / installLog / versionFile / exePath / helperLog / theme(dark|light) /
+themeBg(#rrggbb) / themePanel(#rrggbb) / startedAt（mac 另带 appBundlePath）。
 
 `<userData>/updater/helper-progress.json`（helper 写，页面读）：
 phase(waiting|preparing|replacing|verifying|done|error) / step(0|1|2) / percent(null|0-100) /
-title / message / error / theme(dark|light|空) / updatedAt。
+title / message / error / theme(dark|light|空) / themeBg / themePanel / updatedAt。
 
-## 明暗主题
+## 明暗主题（跟随软件里真实的壳/内容区底色）
 
-更新窗口跟随用户在主应用里选的明暗（不再固定深色）：
-- 主应用写状态前取主题：对已存在的主窗口读一次 localStorage `studio_theme`（回退 `canvas_theme`），
-  读不到/非法就回退 `nativeTheme.shouldUseDarkColors`；不新开窗口、不加 IPC 通道。
-- helper 建窗口时：`backgroundColor` 深 `#000000`（纯黑）/ 浅 `#f5f5f7`（必须与页面底色一致，否则首帧闪一下），
-  并通过 `webPreferences.additionalArguments` 传 `--novai-helper-theme=dark|light`。
-- preload 从参数读出来暴露成 `window.novaiHelperTheme`，页面在 <head> 里据此设
-  `data-helper-theme`（首帧前生效）；`render(state).theme` 作为兜底再同步一次；
-  页面拿不到主题时按 `prefers-color-scheme`。
+更新窗口跟随用户在主应用里选的明暗与真实底色（不是写死的颜色）：
+- 主应用写状态前，对已存在的 mainWindow 读一次固定表达式（`core.THEME_PROBE_SCRIPT`）：
+  - 主题：localStorage `studio_theme`（回退 `canvas_theme`）；
+  - 壳底色：`.shell` 上的 `--shell-bg`，读不到就用 `.shell` 的 computed `background-color`；
+  - 内容区：`--stage-bg`，读不到就用 `.stage` 的 computed `background`；
+  - 解析 `#rgb/#rrggbb/rgb()/rgba(...,1)` 成 `#rrggbb`，读不到/非法/超时（300ms）回退固定表
+    （dark `#0c0c0c`/`#141416`、light `#f5f5f7`/`#ffffff`，与 web/src/App.vue 的 147/182 行一致），
+    主题拿不到时用 `nativeTheme.shouldUseDarkColors`。不新开窗口、不加 IPC 通道。
+- helper 建窗口时：`BrowserWindow.backgroundColor` 用 state 的 `themeBg`（缺省走固定表，旧状态文件也不会崩），
+  并通过 `webPreferences.additionalArguments` 传 `--novai-helper-theme` / `--novai-helper-bg` / `--novai-helper-panel`。
+- preload 暴露 `window.novaiHelperTheme / novaiHelperBg / novaiHelperPanel`，页面在 <head> 里据此设
+  `data-helper-theme` 与两个颜色变量（首帧前生效）；`render(state)` 的 `theme/themeBg/themePanel`
+  作为兜底再同步一次；页面拿不到时按 `prefers-color-scheme` + 固定表。
+- 验收口径（2026-12 定）：面板按设计保留磨砂，`--panel` **变量值**逐位等于
+  `#141416` / `#ffffff`；截图里的面板像素是 82%（深）/86%（浅）磨砂叠在壳底色上的合成色
+  （深 `rgb(19,19,20)`、浅 `rgb(254,254,254)`），像素断言允许 ±2；窗口底色与页面 body
+  必须逐位一致（深 `rgb(12,12,12)`、浅 `rgb(245,245,247)`）。
 
 日志追加到 `<userData>/updater/helper.log`；mac 安装脚本的日志在 `<userData>/updates/install.log`。
 
