@@ -43,6 +43,7 @@ import httpx
 
 from server.cloud import account
 from server.net_errors import is_connect_phase_error
+from server import net_timing
 
 REQUEST_TIMEOUT = httpx.Timeout(connect=8.0, read=20.0, write=20.0, pool=8.0)
 # 画布包可能到 GB 级：上传 / 下载单独放宽读写超时，连接超时保持 8 秒
@@ -901,6 +902,7 @@ async def share_download(token: str, share_token: str, dest_path: str) -> Any:
     tmp = dest_path + ".part"
     content_type = "application/zip"
     filename = ""
+    trace = net_timing.begin("cloud.transfer.download", route="share", direction="in")
     try:
         http = await get_client()
         headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
@@ -913,6 +915,8 @@ async def share_download(token: str, share_token: str, dest_path: str) -> Any:
                 await response.aclose()
                 if hops >= 3:
                     raise CloudError(502, "share_bad_redirect", "云端分享跳转次数过多，请稍后重试")
+                if trace:
+                    trace.mark("hop", hops=hops + 1, auth="ticket")
                 response = await http.send(
                     http.build_request("GET", _safe_redirect_url(location), headers={"Accept": "*/*"},
                                        timeout=TRANSFER_TIMEOUT),
@@ -923,14 +927,37 @@ async def share_download(token: str, share_token: str, dest_path: str) -> Any:
                 raise share_error(response.status_code, _json_or_text(response), response.headers)
             content_type = str(response.headers.get("content-type") or content_type)
             filename = _disposition_filename(response.headers.get("content-disposition"))
+            if trace:
+                trace.mark("headers", status_class="%dxx" % (int(response.status_code) // 100),
+                           hops=hops, known_length=bool(response.headers.get("content-length")),
+                           encoding=bool(response.headers.get("content-encoding")))
+            received = 0
+            first_byte = False
             with open(tmp, "wb") as out:
                 async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    if not chunk:
+                        continue
+                    if not first_byte:
+                        first_byte = True
+                        if trace:
+                            trace.mark("first_byte", hops=hops)
+                    received += len(chunk)
                     out.write(chunk)
+            if trace:
+                trace.mark("received", bytes=received, hops=hops, chunk=TRANSFER_CHUNK)
         finally:
             await response.aclose()
         os.replace(tmp, dest_path)
+        if trace:
+            trace.end("ok", bytes=os.path.getsize(dest_path), hops=hops)
     except httpx.HTTPError as exc:
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
         raise _unreachable(exc) from exc
+    except CloudError as error:
+        if trace:
+            trace.end("failed", error_class=type(error).__name__)
+        raise
     finally:
         if os.path.exists(tmp):
             try:
@@ -1008,6 +1035,7 @@ async def friends_media_download(token: str, media_id: str, dest_path: str) -> A
     tmp = dest_path + ".part"
     content_type = "application/octet-stream"
     filename = ""
+    trace = net_timing.begin("cloud.transfer.download", route="friends", direction="in")
     try:
         http = await get_client()
         auth_headers = {"Accept": "*/*", "Authorization": "Bearer " + str(token or "").strip()}
@@ -1020,6 +1048,8 @@ async def friends_media_download(token: str, media_id: str, dest_path: str) -> A
                 await response.aclose()
                 if hops >= 3:
                     raise CloudError(502, "friends_bad_redirect", "云端文件跳转次数过多，请稍后重试")
+                if trace:
+                    trace.mark("hop", hops=hops + 1, auth="ticket")
                 next_request = http.build_request("GET", _safe_redirect_url(location),
                                                   headers={"Accept": "*/*"}, timeout=TRANSFER_TIMEOUT)
                 response = await http.send(next_request, stream=True)
@@ -1029,14 +1059,37 @@ async def friends_media_download(token: str, media_id: str, dest_path: str) -> A
                 raise friends_error(response.status_code, _json_or_text(response), response.headers)
             content_type = str(response.headers.get("content-type") or content_type)
             filename = _disposition_filename(response.headers.get("content-disposition"))
+            if trace:
+                trace.mark("headers", status_class="%dxx" % (int(response.status_code) // 100),
+                           hops=hops, known_length=bool(response.headers.get("content-length")),
+                           encoding=bool(response.headers.get("content-encoding")))
+            received = 0
+            first_byte = False
             with open(tmp, "wb") as out:
                 async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    if not chunk:
+                        continue
+                    if not first_byte:
+                        first_byte = True
+                        if trace:
+                            trace.mark("first_byte", hops=hops)
+                    received += len(chunk)
                     out.write(chunk)
+            if trace:
+                trace.mark("received", bytes=received, hops=hops, chunk=TRANSFER_CHUNK)
         finally:
             await response.aclose()
         os.replace(tmp, dest_path)
+        if trace:
+            trace.end("ok", bytes=os.path.getsize(dest_path), hops=hops)
     except httpx.HTTPError as exc:
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
         raise _unreachable(exc) from exc
+    except CloudError as error:
+        if trace:
+            trace.end("failed", error_class=type(error).__name__)
+        raise
     finally:
         if os.path.exists(tmp):
             try:
@@ -1148,6 +1201,7 @@ async def community_download(token: str, item_id: str, dest_path: str) -> int:
     """
     url = _base() + COMMUNITY_PREFIX + "/items/" + _community_id(item_id) + "/package"
     tmp = dest_path + ".part"
+    trace = net_timing.begin("cloud.transfer.download", route="community", direction="in")
     try:
         http = await get_client()
         auth_headers = {"Accept": "application/zip",
@@ -1160,20 +1214,45 @@ async def community_download(token: str, item_id: str, dest_path: str) -> int:
                 await response.aclose()
                 if hops >= 3:
                     raise CloudError(502, "cloud_bad_redirect", "云端存储跳转次数过多，请稍后重试")
+                if trace:
+                    trace.mark("hop", hops=hops + 1, auth="ticket")
                 response = await _open_community_stream(http, _safe_redirect_url(location),
                                                         {"Accept": "application/zip"})
                 hops += 1
             if response.status_code >= 400:
                 await response.aread()
                 raise community_error(response.status_code, _json_or_text(response), response.headers)
+            if trace:
+                trace.mark("headers", status_class="%dxx" % (int(response.status_code) // 100),
+                           hops=hops, known_length=bool(response.headers.get("content-length")),
+                           encoding=bool(response.headers.get("content-encoding")))
+            received = 0
+            first_byte = False
             with open(tmp, "wb") as out:
                 async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    if not chunk:
+                        continue
+                    if not first_byte:
+                        first_byte = True
+                        if trace:
+                            trace.mark("first_byte", hops=hops)
+                    received += len(chunk)
                     out.write(chunk)
+            if trace:
+                trace.mark("received", bytes=received, hops=hops, chunk=TRANSFER_CHUNK)
         finally:
             await response.aclose()
         os.replace(tmp, dest_path)
+        if trace:
+            trace.end("ok", bytes=os.path.getsize(dest_path), hops=hops)
     except httpx.HTTPError as exc:
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
         raise _unreachable(exc) from exc
+    except CloudError as error:
+        if trace:
+            trace.end("failed", error_class=type(error).__name__)
+        raise
     finally:
         if os.path.exists(tmp):
             try:

@@ -36,6 +36,7 @@ from starlette.background import BackgroundTask
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server import net_timing
 from server.cloud.isolation import require_host_owner
 from server.cloud.routes import drop_session
 
@@ -146,6 +147,7 @@ async def cloud_friend_media_upload(file: UploadFile = File(...)):
     if not token:
         return _fail(_login_required())
     temp_path = ""
+    trace = net_timing.begin("cloud.friends.upload")
     try:
         name = _media_name(file.filename)
         content_type = _media_content_type(file.content_type, name)
@@ -166,9 +168,13 @@ async def cloud_friend_media_upload(file: UploadFile = File(...)):
         if size <= 0:
             raise CloudError(400, "invalid_size", "文件是空的，换一个再发")
         sha256 = digest.hexdigest()
+        if trace:
+            trace.mark("digest", bytes=size)
         ticket = await _relay("POST", "/media/ticket", body={
             "name": name, "size": size, "sha256": sha256, "content_type": content_type,
         }, reason="friends_media_ticket")
+        if trace:
+            trace.mark("ticket")
         media_id = str((ticket or {}).get("media_id") or "")
         upload_url = str((ticket or {}).get("url") or "")
         headers = (ticket or {}).get("headers") or {}
@@ -176,9 +182,13 @@ async def cloud_friend_media_upload(file: UploadFile = File(...)):
             raise CloudError(502, "friends_bad_response", "云端没有返回附件上传地址，请重试")
         try:
             await client.friends_media_put(token, upload_url, headers, temp_path)
+            if trace:
+                trace.mark("put", bytes=size, auth="ticket")
             data = await _relay("POST", "/media/complete", body={
                 "media_id": media_id, "sha256": sha256, "size": size,
             }, reason="friends_media_complete")
+            if trace:
+                trace.mark("complete")
         except CloudError as error:
             if error.status_code == 401:
                 await drop_session("friends_media_upload")
@@ -187,10 +197,16 @@ async def cloud_friend_media_upload(file: UploadFile = File(...)):
         result = dict(media or {})
         result["id"] = str(result.get("id") or media_id)
         result["url"] = "/api/cloud/friends/media/" + result["id"]
+        if trace:
+            trace.end("ok", bytes=size)
         return {"media": result}
     except CloudError as error:
+        if trace:
+            trace.end("failed", error_class=type(error).__name__)
         return _fail(error)
     except Exception as exc:  # noqa: BLE001 - 上传链路异常要给中文，不把 500 甩给前端
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
         print("[cloud-friends] 附件上传失败：%s" % exc, flush=True)
         return _fail(CloudError(500, "friends_media_upload_failed", "上传附件失败，请重试"))
     finally:
@@ -203,13 +219,18 @@ async def cloud_friend_media_download(media_id: str):
     if not token:
         return _fail(_login_required())
     temp_path = ""
+    trace = net_timing.begin("cloud.friends.download", direction="in")
     try:
         fd, temp_path = tempfile.mkstemp(prefix="novai-friend-download-")
         os.close(fd)
         content_type, filename = await client.friends_media_download(token, media_id, temp_path)
         if not os.path.isfile(temp_path):
             raise CloudError(502, "friends_media_missing", "文件下载失败，请重试")
+        if trace:
+            trace.mark("downloaded", bytes=os.path.getsize(temp_path))
         inline = content_type.startswith(("image/", "video/", "audio/"))
+        if trace:
+            trace.end("ok", bytes=os.path.getsize(temp_path))
         return FileResponse(
             temp_path,
             media_type=content_type,

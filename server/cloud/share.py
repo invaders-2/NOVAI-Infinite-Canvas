@@ -43,6 +43,7 @@ from starlette.background import BackgroundTask
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server import net_timing
 from server.cloud.isolation import require_host_owner
 from server.local_host import is_remote_caller
 from server.cloud.routes import drop_session
@@ -57,11 +58,38 @@ MAX_PACKAGE_BYTES = 1024 * 1024 * 1024
 _CACHE_LOCK: Optional[asyncio.Lock] = None
 
 
+def _package_over_limit(size: Any) -> bool:
+    """分享包大小上限判定（发送前与接收后共用同一口径）。"""
+    return int(size or 0) > MAX_PACKAGE_BYTES
+
+
 def _cache_lock() -> asyncio.Lock:
     global _CACHE_LOCK
     if _CACHE_LOCK is None:
         _CACHE_LOCK = asyncio.Lock()
     return _CACHE_LOCK
+
+
+async def _sha256_package(path: str) -> str:
+    """流式算分享包摘要：线程里按 client.TRANSFER_CHUNK 分块读，不把整包读进内存。
+
+    取消时先等实际读取者退出再让上层清理临时包：Windows 上文件还被读句柄占着时删不掉，
+    留下半删的临时文件比多等几毫秒更糟。
+    """
+    reader = asyncio.ensure_future(asyncio.to_thread(client.sha256_file, path))
+    cancelled = False
+    while True:
+        try:
+            digest = await asyncio.shield(reader)
+            break
+        except asyncio.CancelledError:
+            if reader.done():
+                raise
+            cancelled = True
+            continue
+    if cancelled:
+        raise asyncio.CancelledError()
+    return digest
 
 
 class CreateShareRequest(BaseModel):
@@ -232,32 +260,65 @@ def _extract_zip(zip_path: str, target: str) -> None:
 
 async def _ensure_package(token: str) -> str:
     """下载并解包分享；返回包目录。同一 token 只下载一次。"""
+    trace = net_timing.begin("cloud.share.download")
     target = _load_package_dir(token)
     manifest = os.path.join(target, "share.json")
     if os.path.isfile(manifest):
+        if trace:
+            trace.mark("cache", cache="warm")
+            trace.end("ok", cache="warm")
         return target
     async with _cache_lock():
         if os.path.isfile(manifest):
+            if trace:
+                trace.mark("cache", cache="warm")
+                trace.end("ok", cache="warm")
             return target
-        os.makedirs(_cache_root(), exist_ok=True)
-        zip_path = os.path.join(_cache_root(), token + ".zip")
-        if not os.path.isfile(zip_path) or os.path.getsize(zip_path) <= 0:
-            temp_zip = zip_path + ".part-" + uuid.uuid4().hex[:8]
-            try:
-                await client.share_download(account.token(), token, temp_zip)
-                os.replace(temp_zip, zip_path)
-            finally:
+        try:
+            os.makedirs(_cache_root(), exist_ok=True)
+            zip_path = os.path.join(_cache_root(), token + ".zip")
+            if not os.path.isfile(zip_path) or os.path.getsize(zip_path) <= 0:
+                if trace:
+                    trace.mark("auth")
+                temp_zip = zip_path + ".part-" + uuid.uuid4().hex[:8]
                 try:
-                    if os.path.exists(temp_zip):
-                        os.remove(temp_zip)
-                except OSError:
-                    pass
-        if os.path.getsize(zip_path) > MAX_PACKAGE_BYTES:
-            raise CloudError(413, "share_package_too_large", "分享包超过大小上限")
-        _extract_zip(zip_path, target)
-        if not os.path.isfile(os.path.join(target, "share.json")):
-            raise CloudError(502, "share_package_invalid", "分享包格式不对，请让分享者重新生成")
-        return target
+                    await client.share_download(account.token(), token, temp_zip)
+                    os.replace(temp_zip, zip_path)
+                finally:
+                    try:
+                        if os.path.exists(temp_zip):
+                            os.remove(temp_zip)
+                    except OSError:
+                        pass
+                if trace:
+                    trace.mark("downloaded", bytes=os.path.getsize(zip_path))
+            else:
+                if trace:
+                    trace.mark("zip_cache", cache="warm")
+            if _package_over_limit(os.path.getsize(zip_path)):
+                raise CloudError(413, "share_package_too_large", "分享包超过大小上限")
+            if trace:
+                trace.mark("unpack_start")
+            _extract_zip(zip_path, target)
+            if trace:
+                trace.mark("unpacked")
+            if not os.path.isfile(os.path.join(target, "share.json")):
+                raise CloudError(502, "share_package_invalid", "分享包格式不对，请让分享者重新生成")
+            if trace:
+                trace.end("ok")
+            return target
+        except asyncio.CancelledError:
+            if trace:
+                trace.end("cancelled")
+            raise
+        except CloudError as error:
+            if trace:
+                trace.end("failed", error_class=type(error).__name__)
+            raise
+        except Exception as exc:  # noqa: BLE001 - 记录失败类型后按原样抛给上层
+            if trace:
+                trace.end("failed", error_class=type(exc).__name__)
+            raise
 
 
 async def _meta(token: str) -> Dict[str, Any]:
@@ -383,6 +444,7 @@ async def cloud_share_create(payload: CreateShareRequest, request: Request):
         return _fail(_login_required())
     temp_zip = ""
     temp_dir = ""
+    trace = net_timing.begin("cloud.share.upload")
     try:
         canvas_id = str(payload.canvas_id or "").strip()
         if not canvas_id:
@@ -432,10 +494,13 @@ async def cloud_share_create(payload: CreateShareRequest, request: Request):
             for name in os.listdir(media_dir):
                 archive.write(os.path.join(media_dir, name), "media/" + name)
         size = os.path.getsize(temp_zip)
-        if size > MAX_PACKAGE_BYTES:
+        if trace:
+            trace.mark("packed", bytes=size)
+        if _package_over_limit(size):
             raise CloudError(413, "payload_too_large", "分享包超过 1GB 上限，无法上传")
-        with open(temp_zip, "rb") as handle:
-            sha256 = hashlib.sha256(handle.read()).hexdigest()
+        sha256 = await _sha256_package(temp_zip)
+        if trace:
+            trace.mark("digest", bytes=size, chunk=client.TRANSFER_CHUNK)
         ticket = await client.share_ticket(token_value, {
             "title": title,
             "permission": permission,
@@ -447,13 +512,19 @@ async def cloud_share_create(payload: CreateShareRequest, request: Request):
         share_token = str(ticket.get("token") or "")
         upload_url = str(upload.get("url") or "")
         headers = upload.get("headers") or {}
+        if trace:
+            trace.mark("ticket")
         if not share_token or not upload_url:
             raise CloudError(502, "share_bad_response", "云端没有返回分享上传地址，请重试")
         try:
             await client.share_put_file(token_value, upload_url, headers, temp_zip)
+            if trace:
+                trace.mark("put", bytes=size, auth="ticket")
             completed = await client.share_complete(token_value, {
                 "token": share_token, "sha256": sha256, "size": size,
             })
+            if trace:
+                trace.mark("complete")
         except CloudError as error:
             if error.status_code == 401:
                 await drop_session("cloud_share_create")
@@ -471,10 +542,21 @@ async def cloud_share_create(payload: CreateShareRequest, request: Request):
                             int(share_data.get("created_at") or package["created_at"]), owner_name)
         share["title"] = title
         _remember(canvas_id, share)
+        if trace:
+            trace.mark("remember")
+            trace.end("ok", bytes=size)
         return {"share": share}
+    except asyncio.CancelledError:
+        if trace:
+            trace.end("cancelled")
+        raise
     except CloudError as error:
+        if trace:
+            trace.end("failed", error_class=type(error).__name__)
         return _fail(error)
     except Exception as exc:  # noqa: BLE001 - 生成分享包失败给中文，不甩 500
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
         print("[cloud-share] 生成分享失败：%s" % exc, flush=True)
         return _fail(CloudError(500, "share_create_failed", "生成分享失败，请重试"))
     finally:
@@ -650,6 +732,7 @@ async def cloud_share_revoke(token: str):
 async def cloud_share_media(token: str, filename: str):
     if not account.token():
         return _fail(_login_required())
+    trace = net_timing.begin("cloud.share.media", direction="in")
     try:
         token = _safe_token(token)
         name = os.path.basename(str(filename or ""))
@@ -657,11 +740,15 @@ async def cloud_share_media(token: str, filename: str):
             raise CloudError(404, "media_not_found", "素材不存在")
         # 先按网关当前状态确认授权（撤销 / 过期里任一失效都拒绝），再读本机缓存包
         state = await _verified_share_state(token)
+        if trace:
+            trace.mark("auth", auth="gateway")
         _require_share_permission(state.get("permission"))
         if int(state.get("expires_at") or 0) and int(state["expires_at"]) <= _now():
             _purge_package_cache(token)
             raise CloudError(410, "share_expired", "分享已过期")
         package_dir = await _ensure_package(token)
+        if trace:
+            trace.mark("package_ready")
         package = _package_json(os.path.join(package_dir, "share.json"))
         if int(package.get("expires_at") or 0) and int(package["expires_at"]) <= _now():
             raise CloudError(410, "share_expired", "分享已过期")
@@ -669,9 +756,14 @@ async def cloud_share_media(token: str, filename: str):
         if not os.path.isfile(path):
             raise CloudError(404, "media_not_found", "素材不存在")
         content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if trace:
+            trace.mark("serve", bytes=os.path.getsize(path))
+            trace.end("ok", bytes=os.path.getsize(path))
         # 素材授权每次都要在线确认，浏览器不能复用上一次的响应（撤销后必须立刻拿不到）
         return FileResponse(path, media_type=content_type, filename=name,
                             content_disposition_type="inline",
                             headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"})
     except CloudError as error:
+        if trace:
+            trace.end("failed", error_class=type(error).__name__)
         return _fail(error)

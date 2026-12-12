@@ -47,6 +47,7 @@ from pydantic import BaseModel
 
 from server.cloud import account, client
 from server.cloud.client import CloudError
+from server import net_timing
 from server.cloud.isolation import require_host_owner
 from server.cloud.routes import drop_session
 from server.community import packager, store, transport
@@ -239,8 +240,12 @@ _PACKAGE_LOCKS: Dict[str, asyncio.Lock] = {}
 
 async def _ensure_package(item_id: str) -> Optional[Dict[str, Any]]:
     """取发布包（有缓存直接用；没有就带头下载并解包到本机缓存）。包不存在返回 None。"""
+    trace = net_timing.begin("cloud.community.download")
     cached = _cached_package(item_id)
     if cached is not None:
+        if trace:
+            trace.mark("cache", cache="warm")
+            trace.end("ok", cache="warm")
         return cached
     lock = _PACKAGE_LOCKS.get(item_id)
     if lock is None:
@@ -249,6 +254,9 @@ async def _ensure_package(item_id: str) -> Optional[Dict[str, Any]]:
     async with lock:
         cached = _cached_package(item_id)
         if cached is not None:
+            if trace:
+                trace.mark("cache", cache="warm")
+                trace.end("ok", cache="warm")
             return cached
         token = account.token()
         if not token:
@@ -262,11 +270,15 @@ async def _ensure_package(item_id: str) -> Optional[Dict[str, Any]]:
             try:
                 await client.community_download(token, item_id, zip_path)
             except CloudError as error:
+                if trace:
+                    trace.end("failed", error_class=type(error).__name__)
                 if error.status_code == 401:
                     await drop_session("community_package")
                 if error.status_code == 404:
                     return None
                 raise
+            if trace:
+                trace.mark("downloaded", bytes=os.path.getsize(zip_path))
             os.makedirs(extract, exist_ok=True)
             try:
                 _extract_zip(zip_path, extract)
@@ -289,7 +301,22 @@ async def _ensure_package(item_id: str) -> Optional[Dict[str, Any]]:
             if os.path.isdir(dest):
                 shutil.rmtree(dest)
             os.replace(extract, dest)
+            if trace:
+                trace.mark("unpacked")
+                trace.end("ok")
             return package
+        except asyncio.CancelledError:
+            if trace:
+                trace.end("cancelled")
+            raise
+        except CloudError as error:
+            if trace:
+                trace.end("failed", error_class=type(error).__name__)
+            raise
+        except Exception as exc:  # noqa: BLE001 - 记录失败类型后按原样抛
+            if trace:
+                trace.end("failed", error_class=type(exc).__name__)
+            raise
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -764,6 +791,7 @@ def _make_zip(source_dir: str, zip_path: str) -> None:
 @router.post("/publish")
 async def cloud_publish(payload: PublishRequest):
     tempdir = ""
+    trace = net_timing.begin("cloud.community.upload")
     try:
         kind = str(payload.kind or "").strip().lower()
         if kind not in store.KINDS:
@@ -826,6 +854,8 @@ async def cloud_publish(payload: PublishRequest):
         zip_path = os.path.join(tempdir, "item.zip")
         await asyncio.to_thread(_make_zip, dest, zip_path)
         size = os.path.getsize(zip_path)
+        if trace:
+            trace.mark("packed", bytes=size)
         if size > max_publish_bytes:
             raise CloudError(413, "community_too_large",
                              "作品包超过 %dMB，暂时传不上去" % max_mb)
@@ -843,6 +873,8 @@ async def cloud_publish(payload: PublishRequest):
         if storage == "cos":
             # COS 直传：ticket → PUT 到对象存储 → complete（全程流式，不经过网关传整包）
             sha256 = await asyncio.to_thread(client.sha256_file, zip_path)
+            if trace:
+                trace.mark("digest", bytes=size, chunk=client.TRANSFER_CHUNK)
             ticket_body = dict(meta)
             ticket_body.update({
                 "package_size": size,
@@ -856,21 +888,29 @@ async def cloud_publish(payload: PublishRequest):
                 item_id = str((ticket or {}).get("item_id") or "")
                 package_upload = (ticket or {}).get("package_upload") or {}
                 cover_upload = (ticket or {}).get("cover_upload") or {}
+                if trace:
+                    trace.mark("ticket")
                 if not item_id or not package_upload.get("url") or not package_upload.get("key"):
                     raise CloudError(502, "community_bad_response", "云端没有返回上传地址，请重试")
                 if cover_exists and (not cover_upload.get("url") or not cover_upload.get("key")):
                     raise CloudError(502, "community_bad_response", "云端没有返回封面上传地址，请重试")
                 await client.community_put_file(str(package_upload.get("url") or ""),
                                                 package_upload.get("headers") or {}, zip_path)
+                if trace:
+                    trace.mark("put", bytes=size, auth="ticket")
                 if cover_exists:
                     await client.community_put_file(str(cover_upload.get("url") or ""),
                                                     cover_upload.get("headers") or {}, cover_path)
+                    if trace:
+                        trace.mark("cover", bytes=cover_size, auth="ticket")
                 data = await _relay("POST", "/publish/complete", body={
                     "item_id": item_id,
                     "package_key": str(package_upload.get("key") or ""),
                     "cover_key": str(cover_upload.get("key") or "") if cover_exists else "",
                     "sha256": sha256,
                 }, reason="community_publish_complete")
+                if trace:
+                    trace.mark("complete")
             except CloudError as error:
                 if error.status_code == 401:
                     await drop_session("community_publish")
@@ -879,6 +919,9 @@ async def cloud_publish(payload: PublishRequest):
             try:
                 data = await client.community_upload(token, zip_path,
                                                      cover_path if cover_exists else "", meta)
+                if trace:
+                    trace.mark("put", bytes=size, auth="gateway")
+                    trace.mark("complete")
             except CloudError as error:
                 if error.status_code == 401:
                     await drop_session("community_publish")
@@ -886,11 +929,21 @@ async def cloud_publish(payload: PublishRequest):
         item = data.get("item") if isinstance(data.get("item"), dict) else {}
         normalized = _normalize_summary(item)
         normalized.setdefault("status", "pending")
+        if trace:
+            trace.end("ok", bytes=size)
         return {"item": normalized, "status": str(normalized.get("status") or "pending"),
                 "size": size, "storage": storage}
+    except asyncio.CancelledError:
+        if trace:
+            trace.end("cancelled")
+        raise
     except CloudError as error:
+        if trace:
+            trace.end("failed", error_class=type(error).__name__)
         return _fail(error)
     except Exception as exc:  # noqa: BLE001 - 打包失败不能把 500 直接甩给前端
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
         print("[cloud-community] 发布失败：%s" % exc, flush=True)
         return _fail(CloudError(500, "community_publish_failed", "打包作品失败，请重试"))
     finally:

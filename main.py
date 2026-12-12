@@ -77,6 +77,7 @@ from server.agents import tools as _agent_file_tools
 from server import asset_meta as _asset_meta
 from server import upstream_user as _upstream_user
 from server import net_proxy as _net_proxy
+from server import net_timing as _net_timing
 from server.media_encode import h264_encode_args  # noqa: E402
 # 阶段一的三个新模块（上下文引擎 / 运行转录 / 按需读取工具）。包一层 try：
 # 裁剪安装或缺文件时不让后端起不来，开关打开时再如实报错。
@@ -12128,8 +12129,12 @@ def next_image_poll_interval(elapsed: float, current: float, initial: float,
     start = max(0.5, float(initial or APIMART_IMAGE_POLL_INTERVAL))
     cap = max(start, float(maximum or APIMART_IMAGE_POLL_MAX_INTERVAL))
     if float(elapsed or 0.0) < APIMART_IMAGE_POLL_FAST_WINDOW:
-        return start
-    return min(cap, max(4.0, max(start, float(current or start)) * 2))
+        interval = start
+    else:
+        interval = min(cap, max(4.0, max(start, float(current or start)) * 2))
+    _net_timing.event("task.poll.interval", "computed", elapsed_ms=float(elapsed or 0.0) * 1000.0,
+                      current_ms=float(current or 0.0) * 1000.0, next_ms=interval * 1000.0)
+    return interval
 
 async def _poll_client_gone(disconnect_check) -> bool:
     if disconnect_check is None:
@@ -12151,24 +12156,38 @@ async def poll_get_json(client, url, headers=None, *, context="任务", attempts
     tries = max(1, int(attempts or APIMART_POLL_MAX_ATTEMPTS))
     statuses = set(retry_statuses or APIMART_POLL_RETRY_STATUSES)
     check = disconnect_check if disconnect_check is not None else _GENERATION_CLIENT_DISCONNECT.get()
+    trace = _net_timing.begin("task.poll", route="json", attempt=tries)
     last_error = None
     for attempt in range(tries):
         if await _poll_client_gone(check):
+            if trace:
+                trace.end("cancelled", attempt=attempt + 1, reason="client_gone")
             raise PollClientDisconnected(f"客户端已断开，停止轮询{context}")
+        if trace:
+            trace.mark("request", attempt=attempt + 1)
         try:
             response = await client.get(url, headers=headers, params=params)
         except httpx.TransportError as exc:
             last_error = PollError("network", f"{type(exc).__name__}: {exc}", None, attempt + 1)
             if attempt + 1 < tries:
                 delay = poll_retry_delay(None, attempt)
+                if trace:
+                    trace.mark("retry", attempt=attempt + 1, reason="network",
+                               interval_ms=delay * 1000.0)
                 print(f"[POLL-RETRY] {context} 网络失败（{type(exc).__name__}: {exc}），{delay:.1f}s 后重试 "
                       f"{attempt + 2}/{tries}", flush=True)
                 await asyncio.sleep(delay)
                 continue
+            if trace:
+                trace.end("failed", attempt=attempt + 1, error_class="transport")
             raise last_error from exc
         except httpx.HTTPError as exc:
+            if trace:
+                trace.end("failed", attempt=attempt + 1, error_class="http")
             raise PollError("http", f"{type(exc).__name__}: {exc}", None, attempt + 1) from exc
         status = int(getattr(response, "status_code", 0) or 0)
+        if trace:
+            trace.mark("response", attempt=attempt + 1, status_class="%dxx" % (status // 100))
         if status in statuses:
             last_error = PollError(
                 "rate_limited" if status == 429 else "upstream",
@@ -12176,24 +12195,43 @@ async def poll_get_json(client, url, headers=None, *, context="任务", attempts
                 retry_after=poll_retry_after_seconds(response))
             if attempt + 1 < tries:
                 delay = poll_retry_delay(response, attempt)
+                if trace:
+                    trace.mark("retry", attempt=attempt + 1, reason="status",
+                               status_class="%dxx" % (status // 100), interval_ms=delay * 1000.0)
                 print(f"[POLL-RETRY] {context} 上游 {status}，{delay:.1f}s 后重试 {attempt + 2}/{tries}", flush=True)
                 await asyncio.sleep(delay)
                 continue
+            if trace:
+                trace.end("failed", attempt=attempt + 1, error_class="status",
+                          status_class="%dxx" % (status // 100))
             raise last_error
         if status >= 400:
+            if trace:
+                trace.end("failed", attempt=attempt + 1, error_class="status",
+                          status_class="%dxx" % (status // 100))
             raise PollError("http", f"HTTP {status}: {_apimart_error_body_text(response)[:300]}", status, attempt + 1)
         try:
-            return response.json()
+            payload = response.json()
         except ValueError as exc:
             last_error = PollError(
                 "invalid_json", f"HTTP {status} 返回非 JSON：{_apimart_error_body_text(response)[:300]}",
                 status, attempt + 1)
             if attempt + 1 < tries:
                 delay = poll_retry_delay(None, attempt)
+                if trace:
+                    trace.mark("retry", attempt=attempt + 1, reason="invalid_json",
+                               interval_ms=delay * 1000.0)
                 print(f"[POLL-RETRY] {context} 返回非 JSON，{delay:.1f}s 后重试 {attempt + 2}/{tries}", flush=True)
                 await asyncio.sleep(delay)
                 continue
+            if trace:
+                trace.end("failed", attempt=attempt + 1, error_class="invalid_json")
             raise last_error from exc
+        if trace:
+            trace.end("ok", attempt=attempt + 1)
+        return payload
+    if trace:
+        trace.end("failed", error_class="exhausted")
     raise last_error or PollError("network", f"查询{context}失败", None, tries)
 
 def poll_error_exception(exc, context="任务", provider=None):
@@ -16176,17 +16214,21 @@ def apimart_upload_cache_key(path):
 
 def apimart_upload_cache_get(key) -> str:
     if not key:
+        _net_timing.event("media.upload.cache", "miss", cache="no_key")
         return ""
     entry = _APIMART_UPLOAD_CACHE.get(key)
     if not entry:
+        _net_timing.event("media.upload.cache", "miss", cache="cold")
         return ""
     expires_at = entry.get("expires_at")
     if expires_at is not None and apimart_cache_now() >= float(expires_at):
         _APIMART_UPLOAD_CACHE.pop(key, None)
+        _net_timing.event("media.upload.cache", "miss", cache="expired")
         print(f"APIMart 图片缓存已过期（{entry.get('source') or 'unknown'}），重新上传：{key.split('|', 1)[0]}")
         return ""
     _APIMART_UPLOAD_CACHE.pop(key)
     _APIMART_UPLOAD_CACHE[key] = entry
+    _net_timing.event("media.upload.cache", "hit", cache="warm")
     return str(entry.get("url") or "")
 
 def apimart_upload_cache_put(key, url, ttl_seconds=None, source="", meta=None) -> None:
@@ -17250,11 +17292,29 @@ async def upload_audio_for_apimart(client, provider, ref_url: str) -> str:
 
 async def upload_media_for_apimart(client, provider, ref_url: str, kind: str) -> str:
     """按 kind 分派到对应的 APIMart 上传器，拿回上游可用的 http/https/asset:// URL。"""
-    if kind == "video":
-        return await upload_video_for_apimart(client, provider, ref_url)
-    if kind == "audio":
-        return await upload_audio_for_apimart(client, provider, ref_url)
-    return await upload_image_for_apimart(client, provider, ref_url)
+    value = str(ref_url or "").strip()
+    if value.startswith(("http://", "https://", "asset://")):
+        source = "remote"
+    elif value.startswith("data:"):
+        source = "data"
+    else:
+        source = "local"
+    route = kind if kind in ("image", "video", "audio") else "other"
+    trace = _net_timing.begin("media.upload_prep", route=route, source=source)
+    try:
+        if kind == "video":
+            result = await upload_video_for_apimart(client, provider, ref_url)
+        elif kind == "audio":
+            result = await upload_audio_for_apimart(client, provider, ref_url)
+        else:
+            result = await upload_image_for_apimart(client, provider, ref_url)
+    except BaseException as exc:
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
+        raise
+    if trace:
+        trace.end("handled_error" if str(result).startswith("ERR:") else "ok")
+    return result
 
 def apimart_avatar_asset_type(kind: str) -> str:
     return {"video": "Video", "audio": "Audio"}.get(str(kind or "").lower(), "Image")
@@ -17728,6 +17788,7 @@ def _media_stage_reset(token: Optional[contextvars.Token]) -> None:
 
 
 def _notify_media_stage(stage, progress=None, preview_url=None, expires_at=None, provider_task_id=None) -> None:
+    _net_timing.notify_stage(stage)
     notify = _MEDIA_STAGE_NOTIFIER.get()
     if not callable(notify):
         return
@@ -17765,17 +17826,20 @@ async def _replace_file_with_retry(src, dst):
         except (PermissionError, OSError) as exc:
             if attempt >= len(_REPLACE_RETRY_DELAYS):
                 raise
-            print(f"媒体落盘重试 {attempt + 1}/{len(_REPLACE_RETRY_DELAYS)}: {src} -> {dst} ({exc})")
+            print(f"媒体落盘重试 {attempt + 1}/{len(_REPLACE_RETRY_DELAYS)}：{type(exc).__name__}")
             await asyncio.sleep(_REPLACE_RETRY_DELAYS[attempt])
 
 
 async def save_ai_image_to_output(image_data, prefix="online_", category="output"):
     # 上游直接把图片以 data URI 返回（中转站常见）时按 base64 落盘；否则 httpx.get(data:...)
     # 必然失败并被原样返回，任务结果里会塞进几百 KB 的 data URI，/assets/output/ 下没有文件。
+    trace = _net_timing.begin("media.download", route="image", direction="in", pool="shared")
     value = str(image_data.get("value") or "")
     if image_data.get("type") != "b64" and value.startswith("data:image/") and ";base64," in value:
         header, encoded = value.split(";base64,", 1)
         image_data = {"type": "b64", "value": encoded, "mime_type": header.replace("data:", "", 1) or "image/png"}
+        if trace:
+            trace.mark("normalize", source="data_uri")
     filename = f"{prefix}{uuid.uuid4().hex[:10]}.png"
     path = output_path_for(filename, category)
     if image_data["type"] == "b64":
@@ -17785,38 +17849,72 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
             path = output_path_for(filename, category)
         with open(path, "wb") as f:
             f.write(base64.b64decode(image_data["value"]))
+        if trace:
+            try:
+                written = os.path.getsize(path)
+            except OSError:
+                written = 0
+            trace.mark("readable", bytes=written, source="b64")
+            trace.end("ok", bytes=written, source="b64")
         return output_url_for(filename, category)
     value = image_data["value"]
     if value.startswith("/output/") or value.startswith("/assets/"):
+        if trace:
+            trace.mark("local_shortcut", source="local")
+            trace.end("local", source="local")
         return value
     value = rewrite_runninghub_file_url(value)
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     # 先写临时文件，判出真实扩展名后再改名：流式读时扩展名要靠首块魔数定，不能边写边定名。
     tmp_path = path + ".part"
+    if trace:
+        trace.mark("request", source="http")
     try:
         async with media_download_client().stream("GET", value, timeout=timeout) as response:
             response.raise_for_status()
             content_type = response.headers.get("Content-Type", "")
+            if trace:
+                trace.mark("headers", status_class="%dxx" % (int(response.status_code) // 100),
+                           known_length=bool(response.headers.get("Content-Length")),
+                           encoding=bool(response.headers.get("Content-Encoding")))
             # Content-Type 缺失或 octet-stream 时按 URL 扩展名兜底，别把 svg/gif 存成 .png；
             # 两者都判不出时再看前 512 字节魔数（SVG/GIF 常常以 octet-stream 返回）。
             extension = image_output_extension(content_type, value)
             head = b""
+            received = 0
+            first_byte = False
             with open(tmp_path, "wb") as f:
                 async for chunk in response.aiter_bytes(_MEDIA_IMAGE_CHUNK_SIZE):
                     if not chunk:
                         continue
+                    if not first_byte:
+                        first_byte = True
+                        if trace:
+                            trace.mark("first_byte")
+                    received += len(chunk)
                     if len(head) < 512:
                         head = (head + chunk)[:512]
                     f.write(chunk)
+        if trace:
+            trace.mark("received", bytes=received, chunk=_MEDIA_IMAGE_CHUNK_SIZE)
         if extension == ".png":
             extension = image_output_extension_from_bytes(head) or extension
         if extension != ".png":
             filename = filename[:-4] + extension
             path = output_path_for(filename, category)
         await _replace_file_with_retry(tmp_path, path)
+        if trace:
+            try:
+                written = os.path.getsize(path)
+            except OSError:
+                written = 0
+            trace.mark("readable", bytes=written)
+            trace.end("ok", bytes=written)
         return output_url_for(filename, category)
     except Exception as e:
-        print(f"保存上游图片失败: {e}; url={value}")
+        print(f"保存上游图片失败：{type(e).__name__}")
+        if trace:
+            trace.end("failed", error_class=type(e).__name__)
         try:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
@@ -18113,18 +18211,99 @@ def image_output_meta(url, source_item=None):
             pass
     return meta
 
+_VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv", ".flv"}
+
+
+def _video_extension_for(clean_ext: str, content_type: str) -> str:
+    """视频扩展名判定：URL 扩展名优先，其次响应 Content-Type，最后 .mp4（保持原行为）。"""
+    if clean_ext in _VIDEO_EXTENSIONS:
+        return clean_ext
+    if "webm" in content_type:
+        return ".webm"
+    if "quicktime" in content_type or "mov" in content_type:
+        return ".mov"
+    if "x-matroska" in content_type or "mkv" in content_type:
+        return ".mkv"
+    if "x-flv" in content_type or "flv" in content_type:
+        return ".flv"
+    return ".mp4"
+
+
+def _media_temp_file(target: str) -> Tuple[int, str]:
+    """在目标文件同目录独占创建唯一临时文件：完成前不暴露最终文件名，也不会撞名。"""
+    folder = os.path.dirname(target) or "."
+    os.makedirs(folder, exist_ok=True)
+    suffix = os.path.splitext(target)[1] + ".part"
+    return tempfile.mkstemp(prefix=".novai-", suffix=suffix, dir=folder)
+
+
+def _remove_file_quietly(path: str) -> None:
+    if not path:
+        return
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _media_checksum_spec(headers) -> list:
+    """响应里带可信摘要时才建增量校验器（Content-MD5 / x-amz-checksum-sha256 / RFC3220 的 sha-256）。"""
+    spec = []
+    try:
+        md5_b64 = str(headers.get("Content-MD5") or "").strip()
+        if md5_b64:
+            spec.append(("md5", hashlib.md5(), md5_b64))
+        sha_b64 = str(headers.get("x-amz-checksum-sha256") or "").strip()
+        if sha_b64:
+            spec.append(("sha256", hashlib.sha256(), sha_b64))
+        digest_header = str(headers.get("Digest") or "").strip()
+        for part in digest_header.split(","):
+            name, _, expected = part.strip().partition("=")
+            if name.strip().lower() == "sha-256" and expected.strip():
+                spec.append(("sha256", hashlib.sha256(), expected.strip()))
+    except Exception:
+        return []
+    return spec
+
+
+def _media_integrity_error(headers, received: int, checksum_spec) -> str:
+    """按响应头做完整性检查：已知长度必须相符；带可信摘要才比对；一律要求非空。"""
+    if received <= 0:
+        return "empty response"
+    encoding = str(headers.get("Content-Encoding") or "").strip().lower()
+    declared = str(headers.get("Content-Length") or "").strip()
+    if declared.isdigit() and encoding in ("", "identity"):
+        if int(declared) != int(received):
+            return "length mismatch"
+    for _name, hasher, expected in checksum_spec:
+        try:
+            actual = base64.b64encode(hasher.digest()).decode("ascii")
+        except Exception:
+            return "checksum unavailable"
+        if actual.strip() != expected.strip():
+            return "checksum mismatch"
+    return ""
+
+
 async def save_remote_video_to_output(url, prefix="video_", category="output", raise_on_error=False):
+    trace = _net_timing.begin("media.download", route="video", direction="in", pool="shared")
     if not url:
+        if trace:
+            trace.end("empty")
         return ""
     if url.startswith("/output/") or url.startswith("/assets/"):
+        if trace:
+            trace.end("local")
         return url
-    video_exts = {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv", ".flv"}
     parsed = urllib.parse.urlparse(str(url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        if trace:
+            trace.end("passthrough")
         return url
     clean_ext = os.path.splitext(parsed.path)[1].lower()
     stem = f"{prefix}{uuid.uuid4().hex[:10]}"
-    filename = f"{stem}{clean_ext if clean_ext in video_exts else '.mp4'}"
+    filename = f"{stem}{_video_extension_for(clean_ext, '')}"
     path = output_path_for(filename, category)
     headers = {
         "User-Agent": "ComfyUI-API-Modelscope/1.0",
@@ -18174,19 +18353,33 @@ async def save_remote_video_to_output(url, prefix="video_", category="output", r
             total = 0
         return content_type, total if total > 0 else 0
 
-    async def _write_stream(response, total_bytes):
+    async def _write_stream(response, total_bytes, fd):
         written = 0
-        with open(path, "wb") as handle:
+        checksum_spec = _media_checksum_spec(response.headers)
+        first_byte = False
+        with os.fdopen(fd, "wb") as handle:
             async for chunk in response.aiter_bytes(_MEDIA_VIDEO_CHUNK_SIZE):
-                if chunk:
-                    handle.write(chunk)
-                    written += len(chunk)
-                    _report_progress(written, total_bytes)
+                if not chunk:
+                    continue
+                if not first_byte:
+                    first_byte = True
+                    if trace:
+                        trace.mark("first_byte")
+                handle.write(chunk)
+                written += len(chunk)
+                for _name, hasher, _expected in checksum_spec:
+                    hasher.update(chunk)
+                _report_progress(written, total_bytes)
+        if trace:
+            trace.mark("received", bytes=written, chunk=_MEDIA_VIDEO_CHUNK_SIZE)
+        integrity_error = _media_integrity_error(response.headers, written, checksum_spec)
+        if integrity_error:
+            raise RuntimeError(integrity_error)
 
-    async def _save_single(client):
+    async def _save_single(client, fd):
         async with client.stream("GET", url, headers=headers, timeout=timeout) as response:
             _content_type, total_bytes = _check_response(response)
-            await _write_stream(response, total_bytes)
+            await _write_stream(response, total_bytes, fd)
 
     async def _probe_range_support(client):
         probe_headers = dict(headers)
@@ -18215,7 +18408,7 @@ async def save_remote_video_to_output(url, prefix="video_", category="output", r
         except ValueError:
             return False
 
-    async def _save_segmented(client, total_bytes):
+    async def _save_segmented(client, total_bytes, target_path):
         class _RangeIgnored(Exception):
             """分段请求被回 200 整包：服务端忽略 Range，直接回退整包下载。"""
 
@@ -18296,7 +18489,7 @@ async def save_remote_video_to_output(url, prefix="video_", category="output", r
 
         def _concat():
             written = 0
-            with open(path, "wb") as target:
+            with open(target_path, "wb") as target:
                 for part in parts:
                     with open(part, "rb") as source:
                         while True:
@@ -18315,18 +18508,22 @@ async def save_remote_video_to_output(url, prefix="video_", category="output", r
         _cleanup()
         if written != total_bytes:
             print(f"视频分段长度不符（{written}/{total_bytes}），回退整包")
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            _remove_file_quietly(target_path)
             return False
         return True
 
+    tmp_path = ""
     try:
         client = media_download_client()
         segment_total = 0
+        if trace:
+            trace.mark("request", source="http")
         async with client.stream("GET", url, headers=headers, timeout=timeout) as response:
             content_type, total_bytes = _check_response(response)
+            if trace:
+                trace.mark("headers", status_class="%dxx" % (int(response.status_code) // 100),
+                           known_length=bool(response.headers.get("Content-Length")),
+                           encoding=bool(response.headers.get("Content-Encoding")))
             video_target = clean_ext in video_exts or "video/" in content_type
             if video_target and total_bytes >= _MEDIA_SEGMENT_MIN_BYTES:
                 range_supported = "bytes" in (response.headers.get("Accept-Ranges") or "").lower()
@@ -18335,24 +18532,40 @@ async def save_remote_video_to_output(url, prefix="video_", category="output", r
                 if range_supported:
                     segment_total = total_bytes
                 else:
-                    await _write_stream(response, total_bytes)
+                    fd, tmp_path = _media_temp_file(path)
+                    await _write_stream(response, total_bytes, fd)
             else:
-                await _write_stream(response, total_bytes)
+                fd, tmp_path = _media_temp_file(path)
+                await _write_stream(response, total_bytes, fd)
         if segment_total:
-            if not await _save_segmented(client, segment_total):
-                await _save_single(client)
-        size = os.path.getsize(path)
+            fd, tmp_path = _media_temp_file(path)
+            os.close(fd)
+            if not await _save_segmented(client, segment_total, tmp_path):
+                _remove_file_quietly(tmp_path)
+                fd, tmp_path = _media_temp_file(path)
+                await _save_single(client, fd)
+        size = os.path.getsize(tmp_path)
         if size <= 0:
             raise RuntimeError("empty video response")
+        await _replace_file_with_retry(tmp_path, path)
+        tmp_path = ""
         _report_progress(size, size)
+        if trace:
+            trace.mark("readable", bytes=size)
+            trace.end("ok", bytes=size)
         return output_url_for(filename, category)
+    except asyncio.CancelledError:
+        _remove_file_quietly(tmp_path)
+        if trace:
+            trace.end("cancelled")
+        raise
     except Exception as e:
         print(f"保存上游视频失败: {e}")
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except Exception:
-            pass
+        _remove_file_quietly(tmp_path)
+        if trace:
+            trace.end("fallback", error_class=type(e).__name__)
+        _net_timing.event("media.download.fallback", "fallback", route="video",
+                          error_class=type(e).__name__)
         if raise_on_error:
             raise
         return url
@@ -18362,9 +18575,14 @@ async def save_videos_concurrently(urls, prefix="video_", category="output", rai
     """多产物并发落盘：输出顺序与入参一致；单个失败仍回退原 URL（与串行版语义相同）。
     raise_on_error=True 时任一失败抛出第一条异常，由调用方决定任务失败。"""
     items = [url for url in (urls or [])]
+    trace = _net_timing.begin("media.batch", route="video", direction="in", count=len(items))
     if not items:
+        if trace:
+            trace.end("empty", count=0)
         return []
     _notify_media_stage("downloading")
+    if trace:
+        trace.mark("notify")
     save_kwargs = {"prefix": prefix, "category": category}
     if raise_on_error:
         save_kwargs["raise_on_error"] = True
@@ -18378,8 +18596,12 @@ async def save_videos_concurrently(urls, prefix="video_", category="output", rai
                 raise result
         return [result for result in results]
     # 串行版靠 save 函数内部兜底返回原 URL；并发时把意外异常也压成原 URL，别让一个坏地址拖垮整批
-    return [items[index] if isinstance(result, BaseException) else result
-            for index, result in enumerate(results)]
+    saved = [items[index] if isinstance(result, BaseException) else result
+             for index, result in enumerate(results)]
+    if trace:
+        fallback = sum(1 for index, value in enumerate(saved) if value == items[index])
+        trace.end("ok", count=len(saved), fallback=fallback, ok=len(saved) - fallback)
+    return saved
 
 
 def parse_size_pair(size):
@@ -31804,11 +32026,16 @@ def _audio_extension_for_content_type(content_type):
 
 async def save_remote_audio_to_output(url, prefix="audio_"):
     """下载上游音频到输出目录，返回本地 /assets/output/ 地址；失败抛 HTTPException（与基线一致）。"""
+    trace = _net_timing.begin("media.download", route="audio", direction="in", pool="shared")
     value = str(url or "").strip()
     if value.startswith(("/output/", "/assets/")):
+        if trace:
+            trace.end("local")
         return value
     parsed = urllib.parse.urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        if trace:
+            trace.end("passthrough")
         return value
     ext = audio_extension_for_url(value) or ".mp3"
     stem = f"{prefix}{uuid.uuid4().hex[:10]}"
@@ -31819,9 +32046,15 @@ async def save_remote_audio_to_output(url, prefix="audio_"):
     try:
         timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
         headers = {"Accept": "audio/*,application/octet-stream,*/*;q=0.8"}
+        if trace:
+            trace.mark("request", source="http")
         async with media_download_client().stream("GET", value, headers=headers, timeout=timeout) as response:
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").lower()
+            if trace:
+                trace.mark("headers", status_class="%dxx" % (int(response.status_code) // 100),
+                           known_length=bool(response.headers.get("Content-Length")),
+                           encoding=bool(response.headers.get("Content-Encoding")))
             if "text/html" in content_type or "application/json" in content_type:
                 raise RuntimeError(f"unexpected audio content type: {content_type}")
             detected_ext = _audio_extension_for_content_type(content_type)
@@ -31829,16 +32062,34 @@ async def save_remote_audio_to_output(url, prefix="audio_"):
                 ext = detected_ext
                 filename = f"{stem}{ext}"
                 path = output_path_for(filename)
+            received = 0
+            first_byte = False
             with open(tmp_path, "wb") as f:
                 async for chunk in response.aiter_bytes(_MEDIA_AUDIO_CHUNK_SIZE):
                     if chunk:
+                        if not first_byte:
+                            first_byte = True
+                            if trace:
+                                trace.mark("first_byte")
+                        received += len(chunk)
                         f.write(chunk)
+        if trace:
+            trace.mark("received", bytes=received, chunk=_MEDIA_AUDIO_CHUNK_SIZE)
         if os.path.getsize(tmp_path) <= 0:
             raise RuntimeError("empty audio response")
         await _replace_file_with_retry(tmp_path, path)
+        if trace:
+            try:
+                written = os.path.getsize(path)
+            except OSError:
+                written = 0
+            trace.mark("readable", bytes=written)
+            trace.end("ok", bytes=written)
         return output_url_for(filename)
     except Exception as exc:
-        print(f"保存上游音频失败: {exc}; url={value}")
+        print(f"保存上游音频失败：{type(exc).__name__}")
+        if trace:
+            trace.end("failed", error_class=type(exc).__name__)
         # 不能静默降级成上游 URL：调用方会当成成功照常扣积分，而那个地址可能已过期/不可直连
         raise HTTPException(status_code=502, detail=f"保存音频失败：{exc}") from exc
     finally:
