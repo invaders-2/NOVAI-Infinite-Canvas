@@ -13,7 +13,7 @@ import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
 import { stopGate } from "../restore";
 import { mjHdAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
-import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
+import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -301,7 +301,8 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
       const nodeEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.(".node") as HTMLElement | null;
       const hit = nodeEl?.dataset.id;
       const doc = store.state.doc;
-      const over = hit && !ids.includes(hit) && effIds.every((from) => !connectBlock(doc, from, hit)) ? hit : null;
+      // 一次手势算一份判定器（同方向 + 同有效源集合），每个候选节点只查集合，不再逐源遍历全图
+      const over = hit && !ids.includes(hit) && !connJudgeOf(doc, { rev: false, ids: effIds })(hit) ? hit : null;
       // 预览线仍只从加号拖到指针；压暗按有效源算
       store.setUI({ conn: { id: effIds[0], rev: false, a: anchor, p: ctl.toWorld(ev.clientX, ev.clientY), sx, sy, over, sources: effIds } });
     };

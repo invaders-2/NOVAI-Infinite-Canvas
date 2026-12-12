@@ -2,38 +2,22 @@ import { memo, useEffect, useRef, useState } from "react";
 import { afterInputsChanged, title } from "../actions";
 import type { CanvasDoc } from "../../react-canvas/reactCanvasStore";
 import { edgePathD, edgeSideOf, inPoint, outPoint } from "../edgeGeometry";
-import { genOf, inputsOf } from "../model";
+import { inputInfoOf, inputsOf } from "../model";
 import { useCtl, useS } from "./ctx";
 import { stackOwners } from "../stack";
 import { usePerf } from "../perf";
 
 /**
- * 一次遍历预建「目标节点 → 输入边 id」：顺序与 inputsOf 一致（gen.order 里有的按它排，
- * 其余按文档顺序排在后面；源节点不存在的边剔除）。连线层每条边原先各调一次 inputsOf，
- * 那个函数每次都要 filter 全量边 + 对每条边做节点 find + 排序，边多时是 O(E×V) 的重复活。
+ * 连线层的输入序号：直接用 model 里按文档缓存的同一份排序（inputInfoOf），
+ * 每条边只查一次表，不再每条边各做一次 indexOf，也不再自己维护第二套规则。
  */
-function inputsIndex(doc: CanvasDoc): Map<string, string[]> {
-  const byId = new Map(doc.nodes.map((n) => [n.id, n]));
-  const grouped = new Map<string, Array<{ id: string; from: string; docIndex: number }>>();
-  for (const e of doc.edges) {
-    const list = grouped.get(e.to);
-    const row = { id: e.id, from: e.from, docIndex: 0 };
-    if (list) { row.docIndex = list.length; list.push(row); } else grouped.set(e.to, [row]);
-  }
-  const out = new Map<string, string[]>();
-  for (const [to, edges] of grouped) {
-    const node = byId.get(to); if (!node) continue;   // 目标节点不存在时 inputsOf 返回空
-    const order = genOf(node).order;
-    const rankInOrder = new Map<string, number>();
-    order.forEach((id, i) => { if (!rankInOrder.has(id)) rankInOrder.set(id, i); });
-    out.set(to, edges
-      .map((e) => ({ e, rank: rankInOrder.get(e.id) ?? 1e6 + e.docIndex }))
-      .sort((a, b) => a.rank - b.rank)
-      .map((x) => x.e)
-      .filter((e) => byId.has(e.from))
-      .map((e) => e.id));
-  }
-  return out;
+function inputInfoCache(doc: CanvasDoc) {
+  const cache = new Map<string, ReturnType<typeof inputInfoOf>>();
+  return (id: string) => {
+    let hit = cache.get(id);
+    if (!hit) { hit = inputInfoOf(doc, id); cache.set(id, hit); }
+    return hit;
+  };
 }
 
 /** 连线层：新连线画出动效；选中节点 / 连线时高亮并显示输入序号 */
@@ -60,8 +44,8 @@ export const Edges = memo(function Edges() {
   const multi = sel.size > 1;
   // 收在堆叠里的节点不单独显示：连到它们的线改连到堆叠上（TapNow），同一对端点只画一条
   const owner = stackOwners(doc.nodes);
-  /** to → 该节点的输入边（按输入顺序）：整层只算一遍，不再每条边各调一次 inputsOf */
-  const inputs = inputsIndex(doc);
+  /** to → 该节点的输入序号表与条数：整层只算一遍，与 inputsOf 共用 model 里缓存的排序 */
+  const inputsInfo = inputInfoCache(doc);
   const live = new Set(running ? running.split(",") : []);
   const parsingSet = new Set(parsingIds ? parsingIds.split(",") : []);
   const byId = new Map(doc.nodes.filter((n) => !owner.has(n.id)).map((n) => [n.id, n]));
@@ -100,8 +84,8 @@ export const Edges = memo(function Edges() {
       );
     }
     if (viaStack) continue;
-    const ins = inputs.get(b.id); const ord = ins ? ins.indexOf(e.id) : -1;
-    if ((ins?.length || 0) > 1 || lineSel || touch) items.push(<g key={"b" + e.id} className={"badge" + (edge === e.id || sel.has(b.id) ? " sel" : "")} data-edge-badge={e.id} transform={`translate(${p2.x - 14},${p2.y})`}><circle r="8" /><text>{ord + 1}</text></g>);
+    const info = inputsInfo(b.id); const ord = info.ordinals.get(e.id);
+    if (info.count > 1 || lineSel || touch) items.push(<g key={"b" + e.id} className={"badge" + (edge === e.id || sel.has(b.id) ? " sel" : "")} data-edge-badge={e.id} transform={`translate(${p2.x - 14},${p2.y})`}><circle r="8" /><text>{(typeof ord === "number" ? ord : -1) + 1}</text></g>);
   }
   if (conn) {
     const c = conn;
