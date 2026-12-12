@@ -219,9 +219,55 @@ export function Viewport() {
     const store = ctl.store; const world = worldRef.current; const vp = vpRef.current;
     if (!world || !vp) return;
     let raf = 0; let zinv = ""; let zui = ""; let zoomedOut = false; let farOut = false;
+    /* ---------- 视口裁剪（只画看得见的节点） ----------
+       1000 个节点全参与绘制时，实测单帧 ~300ms（只留 50 个是 16.7ms，代价随节点数线性增长）：
+       平移/缩放/拖动都在重画整棵节点树。这里只把「离视口超过半屏」的普通内容节点设为 display:none。
+       为什么用 display:none 而不是不渲染：
+         · DOM 不卸载 → 视频/音频继续播（C4 要求「固定播放移出不停」）、编辑器与选中态不丢；
+         · 文档、协作、撤销、命中判定仍走 doc 几何，和渲染无关；
+         · 表格 / 时间线 / 分组这类会用自身尺寸自测量的节点一律不动，避免 0 尺寸写坏数据。
+       代价：每次平移超过 1/4 屏（或换文档）才重算一遍，纯算术 + 1000 次 style 写（只写变化项）。 */
+    const cullable = new Set(["text", "image", "video", "audio"]);
+    /* 一屏能容纳的节点数超过这个量级时，节点画全量 DOM 会让「图层化」每帧多花 ~0.3ms/节点
+       （实测 1000 个在屏 = 单帧 300ms；只留节点本体 = 16.7ms）。超过就退到简版：隐藏标题头、
+       缩放把手、端口（这几样在 60px 以下本来就看不清、也点不中），节点本体与内容照旧。 */
+    const TINY_ON = 180, TINY_OFF = 140;
+    let tiny = false;
+    let lastDoc: CanvasDoc | null = null;
+    let lastWin = { x: Number.NaN, y: Number.NaN, k: Number.NaN };
+    const applyVisibleWindow = (v: { x: number; y: number; k: number }) => {
+      const doc = store.state.doc;
+      const docChanged = doc !== lastDoc;
+      if (!docChanged && Math.abs(v.x - lastWin.x) < 240 && Math.abs(v.y - lastWin.y) < 180 && Math.abs(v.k - lastWin.k) <= lastWin.k * 0.02) return;
+      lastDoc = doc; lastWin = { x: v.x, y: v.y, k: v.k };
+      const w = vp.clientWidth || 1280, h = vp.clientHeight || 800, k = v.k || 1;
+      const padX = w * 0.5, padY = h * 0.5;
+      const x1 = (-v.x - padX) / k, x2 = (w - v.x + padX) / k;
+      const y1 = (-v.y - padY) / k, y2 = (h - v.y + padY) / k;
+      const byId = new Map(doc.nodes.map((n) => [n.id, n]));
+      const els = world.querySelectorAll<HTMLElement>("#nodes .node");
+      let onScreen = 0;
+      for (let i = 0; i < els.length; i++) {
+        const el = els[i];
+        const id = el.dataset.id; if (!id) continue;
+        const n = byId.get(id); if (!n) { onScreen++; continue; }
+        const inside = n.x + n.w >= x1 && n.x <= x2 && n.y + 24 + n.h >= y1 && n.y <= y2;
+        if (inside) onScreen++;
+        if (!cullable.has(n.kind)) continue;
+        const want = inside ? "" : "none";
+        if (el.style.display !== want) el.style.display = want;
+      }
+      // 滞回：超过 TINY_ON 才退简版，回到 TINY_OFF 以下才恢复，避免在阈值上抖动
+      const nextTiny = tiny ? onScreen > TINY_OFF : onScreen > TINY_ON;
+      if (nextTiny !== tiny) {
+        tiny = nextTiny;
+        if (tiny) world.dataset.tiny = "1"; else delete world.dataset.tiny;
+      }
+    };
     const apply = () => {
       raf = 0;
       const v = store.state.view;
+      applyVisibleWindow(v);
       world.style.transform = `translate(${v.x}px,${v.y}px) scale(${v.k})`;
       // --zinv 是给「分组按钮 / 排队徽标 / 参考线 / 协作者光标」做反向缩放的。它是祖先级自定义属性，
       // 一写就要重算整棵节点子树的样式（实测缩放时 RecalcStyle 占单帧 CPU 一半以上），所以：

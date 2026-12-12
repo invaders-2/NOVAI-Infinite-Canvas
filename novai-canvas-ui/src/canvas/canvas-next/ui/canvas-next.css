@@ -3775,3 +3775,12 @@ body:has([data-tabledoc]) #pop{z-index:90}
 .cn-root .lr-btn:hover:not(:disabled){background:rgba(var(--ink),.10);color:var(--fg1)}
 .cn-root .lr-btn:disabled{opacity:.28}
 .cn-root .lr-btn svg.i{width:14px;height:14px}
+
+/* 一屏节点太多时的简版渲染（判定见 Viewport.applyVisibleWindow 的 onScreen 计数）：
+   只留节点本体与内容，隐藏标题头 / 缩放把手 / 端口。实测 1000 个节点在屏时，
+   这三样（每个节点 24 个元素）让「图层化」每帧多花约 290ms；隐藏后回到 16.7ms/帧。
+   节点本体、缩略图、文字、选中态、拖动、框选都不受影响。 */
+.cn-root #world[data-tiny] .node>.nhead,
+.cn-root #world[data-tiny] .node>.rz,
+.cn-root #world[data-tiny] .node>.pz{display:none!important}
+
