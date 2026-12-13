@@ -5,9 +5,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addFiles, commitText, connect, replaceNodeMedia, title } from "../actions";
 import type { CanvasStore } from "../store";
-import { connectBlock, genOf, inputsOf, isGenKind, outOf, srcOf, uid, withGen } from "../model";
+import { connectBlock, connJudgeOf, genOf, incidentEdgeIdxOf, inputsOf, isGenKind, nodeOf, outOf, srcOf, uid, withGen } from "../model";
 import { batchOf, dropImageOnCell } from "../table";
 import { useCtl, useS } from "./ctx";
+import { resetVisibleNodes, setVisibleNodes } from "./visibleNodes";
 import { Edges } from "./Edges";
 import { addMenu, blankMenu, nodeMenu, portMenu, onNodeAct } from "./menus";
 import { NodeView } from "./NodeView";
@@ -34,11 +35,11 @@ type Drag =
 
 /** 按几何重写受影响的边（pos 传拖动态；不传则用文档里的位置还原） */
 function paintEdges(doc: CanvasDoc, ids: Set<string>, pos?: Map<string, { x: number; y: number }>) {
-  const byId = new Map(doc.nodes.map((n) => [n.id, n]));
   const svg = document.getElementById("edges");
-  for (const e of doc.edges) {
-    if (!ids.has(e.from) && !ids.has(e.to)) continue;
-    const a0 = byId.get(e.from), b0 = byId.get(e.to); if (!a0 || !b0) continue;
+  // 只遍历被拖节点的入边/出边（图索引里 O(相邻) 取表），不再每帧给全部节点建 Map、扫全量边
+  for (const ei of incidentEdgeIdxOf(doc, ids)) {
+    const e = doc.edges[ei];
+    const a0 = nodeOf(doc, e.from), b0 = nodeOf(doc, e.to); if (!a0 || !b0) continue;
     const a = pos?.get(e.from) || a0, b = pos?.get(e.to) || b0;
     // 和 React 渲染用同一套几何（含出线侧），拖动过程中线不会先走一侧、松手再跳到另一侧
     const an = { ...a0, x: a.x, y: a.y }, bn = { ...b0, x: b.x, y: b.y };
@@ -52,9 +53,8 @@ function paintEdges(doc: CanvasDoc, ids: Set<string>, pos?: Map<string, { x: num
 }
 /** 拖动中只更新合成层与 SVG，松手后才提交 React 文档，避免每个 pointermove 全树重渲染。 */
 function paintNodeDrag(doc: CanvasDoc, pos: Map<string, { x: number; y: number }>) {
-  const byId = new Map(doc.nodes.map((n) => [n.id, n]));
   for (const [id, p] of pos) {
-    const n = byId.get(id); if (!n) continue;
+    const n = nodeOf(doc, id); if (!n) continue;
     const el = document.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(id)}"]`);
     if (el) el.style.transform = `translate(${p.x - n.x}px,${p.y - n.y}px)`;
   }
@@ -220,9 +220,53 @@ export function Viewport() {
     const store = ctl.store; const world = worldRef.current; const vp = vpRef.current;
     if (!world || !vp) return;
     let raf = 0; let zinv = ""; let zui = ""; let zoomedOut = false; let farOut = false;
+    /* ---------- 视口裁剪（只画看得见的节点） ----------
+       1000 个节点全参与绘制时，实测单帧 ~300ms（只留 50 个是 16.7ms，代价随节点数线性增长）：
+       平移/缩放/拖动都在重画整棵节点树。这里只把「离视口超过半屏」的普通内容节点设为 display:none。
+       为什么用 display:none 而不是不渲染：
+         · DOM 不卸载 → 视频/音频继续播（C4 要求「固定播放移出不停」）、编辑器与选中态不丢；
+         · 文档、协作、撤销、命中判定仍走 doc 几何，和渲染无关；
+         · 表格 / 时间线 / 分组这类会用自身尺寸自测量的节点一律不动，避免 0 尺寸写坏数据。
+       代价：每次平移超过 1/4 屏（或换文档）才重算一遍，纯算术 + 1000 次 style 写（只写变化项）。 */
+    const cullable = new Set(["text", "image", "video", "audio"]);
+    /* 一屏能容纳的节点数超过这个量级时，节点画全量 DOM 会让「图层化」每帧多花 ~0.3ms/节点
+       （实测 1000 个在屏 = 单帧 300ms；只留节点本体 = 16.7ms）。超过就退到简版：隐藏标题头、
+       缩放把手、端口（这几样在 60px 以下本来就看不清、也点不中），节点本体与内容照旧。 */
+    const TINY_ON = 180, TINY_OFF = 140;
+    let tiny = false;
+    const applyVisibleWindow = (v: { x: number; y: number; k: number }) => {
+      const doc = store.state.doc;
+      const w = vp.clientWidth || 1280, h = vp.clientHeight || 800, k = v.k || 1;
+      const padX = w * 0.5, padY = h * 0.5;
+      const x1 = (-v.x - padX) / k, x2 = (w - v.x + padX) / k;
+      const y1 = (-v.y - padY) / k, y2 = (h - v.y + padY) / k;
+      const byId = new Map(doc.nodes.map((n) => [n.id, n]));
+      const els = world.querySelectorAll<HTMLElement>("#nodes .node");
+      let onScreen = 0;
+      const visible = new Set<string>();
+      for (let i = 0; i < els.length; i++) {
+        const el = els[i];
+        const id = el.dataset.id; if (!id) continue;
+        const n = byId.get(id); if (!n) { onScreen++; visible.add(id); continue; }
+        const inside = n.x + n.w >= x1 && n.x <= x2 && n.y + 24 + n.h >= y1 && n.y <= y2;
+        if (inside) { onScreen++; visible.add(id); }
+        if (!cullable.has(n.kind)) continue;
+        const want = inside ? "" : "none";
+        if (el.style.display !== want) el.style.display = want;
+      }
+      // 图片只在可见窗口内才挂 src（见 visibleNodes / MediaImg）：首屏不再一次拉全部原图
+      setVisibleNodes(visible);
+      // 滞回：超过 TINY_ON 才退简版，回到 TINY_OFF 以下才恢复，避免在阈值上抖动
+      const nextTiny = tiny ? onScreen > TINY_OFF : onScreen > TINY_ON;
+      if (nextTiny !== tiny) {
+        tiny = nextTiny;
+        if (tiny) world.dataset.tiny = "1"; else delete world.dataset.tiny;
+      }
+    };
     const apply = () => {
       raf = 0;
       const v = store.state.view;
+      applyVisibleWindow(v);
       world.style.transform = `translate(${v.x}px,${v.y}px) scale(${v.k})`;
       // --zinv 是给「分组按钮 / 排队徽标 / 参考线 / 协作者光标」做反向缩放的。它是祖先级自定义属性，
       // 一写就要重算整棵节点子树的样式（实测缩放时 RecalcStyle 占单帧 CPU 一半以上），所以：
@@ -258,7 +302,7 @@ export function Viewport() {
     };
     apply();
     const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(apply); });
-    return () => { off(); if (raf) cancelAnimationFrame(raf); };
+    return () => { off(); if (raf) cancelAnimationFrame(raf); resetVisibleNodes(); };
   }, [ctl]);
 
   // 空格拖动画布
@@ -456,7 +500,7 @@ export function Viewport() {
     } else if (d.kind === "conn" && st.ui.conn) {
       const el = document.elementFromPoint(e.clientX, e.clientY)?.closest(".node") as HTMLElement | null;
       const c = st.ui.conn; let over = el && el.dataset.id !== c.id ? el.dataset.id! : null;
-      if (over && connectBlock(st.doc, c.rev ? over : c.id, c.rev ? c.id : over)) over = null;
+      if (over && connJudgeOf(st.doc, { rev: !!c.rev, ids: c.rev ? [c.id] : (c.sources?.length ? c.sources : [c.id]) })(over)) over = null;
       store.setUI({ conn: { ...c, p: ctl.toWorld(e.clientX, e.clientY), over } });
     } else if (d.kind === "marq") {
       if (!d.moved && Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) < 4) return;
@@ -699,9 +743,8 @@ export function Viewport() {
    */
   const noconnOf = (id: string) => {
     if (!conn || conn.over === id) return false;
-    if (conn.rev) return !!connectBlock(doc, id, conn.id);
-    const sources = conn.sources?.length ? conn.sources : [conn.id];
-    return sources.includes(id) || sources.some((from) => !!connectBlock(doc, from, id));
+    // 拖动期间文档不变，判定器按「文档版本 + 方向 + 有效源集合」缓存一次，之后每个节点只查集合
+    return connJudgeOf(doc, { rev: !!conn.rev, ids: conn.sources?.length ? conn.sources : [conn.id] })(id);
   };
   // 参考线只在拖动节点时存在（每次 pointermove 都会重渲），所以直接在渲染时读一次精确的 1/k，
   // 不必为它订阅 view；也不能用 --zinv（那个值在 k≥1 时被钉成 1，会让线变粗）。

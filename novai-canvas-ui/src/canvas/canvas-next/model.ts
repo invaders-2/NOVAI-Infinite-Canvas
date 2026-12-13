@@ -1142,15 +1142,181 @@ export function newNode(kind: GenKind, x: number, y: number, extra: Partial<GenD
 
 /* ---------- 图关系 ---------- */
 export type InputRef = { edge: CanvasEdge; node: CanvasNode; order: number };
-/** 节点的输入，按 data.gen.order 排序；order 里没有的边排在后面（按边在文档里的顺序） */
-export function inputsOf(doc: CanvasDoc, id: string): InputRef[] {
-  const n = doc.nodes.find((x) => x.id === id); if (!n) return [];
-  const order = genOf(n).order;
-  const edges = doc.edges.filter((e) => e.to === id);
-  const rank = (e: CanvasEdge) => { const i = order.indexOf(e.id); return i < 0 ? 1e6 + edges.indexOf(e) : i; };
-  return edges.slice().sort((a, b) => rank(a) - rank(b)).map((edge, i) => ({ edge, node: doc.nodes.find((x) => x.id === edge.from)!, order: i })).filter((x) => x.node);
+/**
+ * 图索引的滚动统计。默认关闭：只有测试调 setGraphStats(true) 后才计数，
+ * 生产路径只多一次布尔判断，不付扫描计数的代价。
+ */
+export const graphStats = { on: false, builds: 0, inputsCalls: 0, nodesScanned: 0, edgesScanned: 0, sorts: 0, judges: 0, judgeWalks: 0 };
+export function setGraphStats(on: boolean): void { graphStats.on = on; }
+export function resetGraphStats(): void { graphStats.builds = 0; graphStats.inputsCalls = 0; graphStats.nodesScanned = 0; graphStats.edgesScanned = 0; graphStats.sorts = 0; graphStats.judges = 0; graphStats.judgeWalks = 0; }
+
+/**
+ * 一份文档的图索引（按 doc 对象缓存，所有改动都换新 doc 对象，缓存自然失效，不存在脏读）。
+ * 为什么要有：原来 inputsOf 每次都 filter 全量边 + 排序比较器里再 edges.indexOf（O(E)）+ 每条边各
+ * 做一次 nodes.find（O(V)），整层重画是 O(V×E)；连线预览对每个候选节点各遍历一遍出边。
+ * 索引把"一次遍历节点和边"的成本摊到整个文档版本上：按 id 查节点、按目标查入边、按源查出边都是 O(1)
+ * 取表；输入排序按目标懒算，缓存的是边下标（不是 InputRef 对象），内存只跟边数走。
+ * 缓存只留最近 GRAPH_CACHE_MAX 份文档版本：撤销栈里几十份历史快照不会被索引撑大。
+ */
+type DocGraph = {
+  /** 建索引时用的两个数组：数组换了对象或长度变了就重建（防止有人原地改文档数组导致脏读） */
+  nodesRef: CanvasNode[];
+  edgesRef: CanvasEdge[];
+  nodeLen: number;
+  edgeLen: number;
+  /** 节点 id → 下标（重复 id 取第一个，与原 nodes.find 一致） */
+  index: Map<string, number>;
+  /** 目标 → 入边下标（文档顺序） */
+  inEdges: Map<string, number[]>;
+  /** 目标 → 有序入边下标（懒算；含"源节点不存在"的行，序号按含这些行计算，与原实现一致） */
+  sorted: Map<string, number[]>;
+  /** 目标 → 有效输入条数（源节点存在的行数） */
+  counts: Map<string, number>;
+  /** 目标 → 边 id → 输入序号：只有连线层要序号时才建 */
+  ordinals: Map<string, Map<string, number>>;
+  /** 目标 → 「序号表 + 条数」：连线层一次取走，少一次缓存查找 */
+  infos: Map<string, InputInfo>;
+  /** 连线判定器（方向 + 源集合 → 判定闭包） */
+  judges: Map<string, ConnJudge>;
+  /** 源 → 目标 id：只有连环节点遍历需要时才建 */
+  out?: Map<string, string[]>;
+  /** "from\u0000to" 已连端点：只有 connectBlock 需要时才建 */
+  pairs?: Set<string>;
+  /** 源 → 出边下标：只有 outputsOf / 直连集合需要时才建 */
+  outEdges?: Map<string, number[]>;
+};
+const GRAPH_CACHE_MAX = 8;
+/** 强引用 + 上限：历史快照被挤出后内存立即可回收，热文档（当前版本）始终命中 */
+const graphCache = new Map<CanvasDoc, DocGraph>();
+function graphOf(doc: CanvasDoc): DocGraph {
+  const hit = graphCache.get(doc);
+  if (hit && hit.nodesRef === doc.nodes && hit.edgesRef === doc.edges && hit.nodeLen === doc.nodes.length && hit.edgeLen === doc.edges.length) return hit;
+  const index = new Map<string, number>();
+  for (let i = 0; i < doc.nodes.length; i++) { const id = doc.nodes[i].id; if (!index.has(id)) index.set(id, i); }
+  const inEdges = new Map<string, number[]>();
+  for (let i = 0; i < doc.edges.length; i++) { const to = doc.edges[i].to; const a = inEdges.get(to); if (a) a.push(i); else inEdges.set(to, [i]); }
+  const graph: DocGraph = {
+    nodesRef: doc.nodes, edgesRef: doc.edges, nodeLen: doc.nodes.length, edgeLen: doc.edges.length,
+    index, inEdges, sorted: new Map(), counts: new Map(), ordinals: new Map(), infos: new Map(), judges: new Map(),
+  };
+  graphCache.set(doc, graph);
+  if (graphCache.size > GRAPH_CACHE_MAX) { const oldest = graphCache.keys().next(); if (!oldest.done) graphCache.delete(oldest.value); }
+  if (graphStats.on) { graphStats.builds++; graphStats.nodesScanned += doc.nodes.length; graphStats.edgesScanned += doc.edges.length; }
+  return graph;
 }
-export const outputsOf = (doc: CanvasDoc, id: string) => doc.edges.filter((e) => e.from === id).map((e) => doc.nodes.find((n) => n.id === e.to)).filter((n): n is CanvasNode => !!n);
+function edgeOutMapOf(graph: DocGraph): Map<string, string[]> {
+  if (graph.out) return graph.out;
+  const out = new Map<string, string[]>();
+  for (const e of graph.edgesRef) { const arr = out.get(e.from); if (arr) arr.push(e.to); else out.set(e.from, [e.to]); }
+  graph.out = out;
+  return out;
+}
+function pairsOf(graph: DocGraph): Set<string> {
+  if (graph.pairs) return graph.pairs;
+  const pairs = new Set<string>();
+  for (const e of graph.edgesRef) pairs.add(e.from + "\u0000" + e.to);
+  graph.pairs = pairs;
+  return pairs;
+}
+function outEdgesOf(graph: DocGraph): Map<string, number[]> {
+  if (graph.outEdges) return graph.outEdges;
+  const outEdges = new Map<string, number[]>();
+  for (let i = 0; i < graph.edgesRef.length; i++) { const from = graph.edgesRef[i].from; const a = outEdges.get(from); if (a) a.push(i); else outEdges.set(from, [i]); }
+  graph.outEdges = outEdges;
+  return outEdges;
+}
+/**
+ * 目标的有序入边下标（缓存值，调用方不得改）。顺序与原实现一致：gen.order 里有的按它排（重复项取首次），
+ * 没列出的按边在文档里的顺序排在后面；源节点不存在的边先参与排序再被剔除，所以序号可能留空位。
+ */
+function sortedInputs(graph: DocGraph, doc: CanvasDoc, id: string): number[] {
+  const cached = graph.sorted.get(id); if (cached) return cached;
+  const at = graph.index.get(id);
+  const edgeIdx = at === undefined ? undefined : graph.inEdges.get(id);
+  const rows: number[] = [];
+  let count = 0;
+  if (at !== undefined && edgeIdx && edgeIdx.length) {
+    const order = genOf(doc.nodes[at]).order;
+    const rankOf = new Map<string, number>();
+    for (let i = 0; i < order.length; i++) { const eid = order[i]; if (!rankOf.has(eid)) rankOf.set(eid, i); }
+    const ranked: Array<{ ei: number; rank: number }> = [];
+    for (let k = 0; k < edgeIdx.length; k++) {
+      const ei = edgeIdx[k]; const listed = rankOf.get(doc.edges[ei].id);
+      ranked.push({ ei, rank: listed === undefined ? 1e6 + k : listed });
+    }
+    ranked.sort((a, b) => a.rank - b.rank);
+    for (const row of ranked) { rows.push(row.ei); if (graph.index.has(doc.edges[row.ei].from)) count++; }
+    if (graphStats.on) { graphStats.sorts++; graphStats.edgesScanned += edgeIdx.length; }
+  }
+  graph.sorted.set(id, rows); graph.counts.set(id, count);
+  return rows;
+}
+/** 节点的输入，按 data.gen.order 排序；order 里没有的边排在后面（按边在文档里的顺序）。返回新数组，调用方可随意改。 */
+export function inputsOf(doc: CanvasDoc, id: string): InputRef[] {
+  if (graphStats.on) graphStats.inputsCalls++;
+  const graph = graphOf(doc);
+  const rows = sortedInputs(graph, doc, id);
+  const out: InputRef[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const edge = doc.edges[rows[i]];
+    const src = graph.index.get(edge.from);
+    if (src === undefined) continue;
+    out.push({ edge, node: doc.nodes[src], order: i });
+  }
+  return out;
+}
+/** 连线层要的两样东西：边 id → 输入序号、以及有效输入条数 */
+export type InputInfo = { readonly ordinals: ReadonlyMap<string, number>; readonly count: number };
+/**
+ * 连线层用：目标节点的「边 id → 输入序号」与条数（未列出的边 = 被剔除的悬空源，取不到就跳过）。
+ * 序号与 inputsOf 的结果完全一致，但不必每条边各做一次 indexOf；两个值一次取走，少一次缓存查找。
+ */
+export function inputInfoOf(doc: CanvasDoc, id: string): InputInfo {
+  const graph = graphOf(doc);
+  const cached = graph.infos.get(id); if (cached) return cached;
+  const rows = sortedInputs(graph, doc, id);
+  const ordinals = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) { const edge = doc.edges[rows[i]]; if (graph.index.has(edge.from)) ordinals.set(edge.id, i); }
+  const info: InputInfo = { ordinals, count: graph.counts.get(id) || 0 };
+  graph.infos.set(id, info); graph.ordinals.set(id, ordinals);
+  return info;
+}
+export function inputOrdinalsOf(doc: CanvasDoc, id: string): ReadonlyMap<string, number> {
+  return inputInfoOf(doc, id).ordinals;
+}
+/** 有效输入条数（与 inputsOf(...).length 相同，但不再复制整个数组） */
+export function inputCountOf(doc: CanvasDoc, id: string): number {
+  return inputInfoOf(doc, id).count;
+}
+/** 按 id 取节点（走图索引，O(1)）：拖动/重画这类每帧路径别再各建一份 Map */
+export function nodeOf(doc: CanvasDoc, id: string): CanvasNode | undefined {
+  const at = graphOf(doc).index.get(id);
+  return at === undefined ? undefined : doc.nodes[at];
+}
+/**
+ * 与给定节点集合相邻（入边或出边）的边下标，按文档顺序去重。
+ * 拖动节点时只有这些边的几何会变，不必每条边都做 ids.has 判断扫全量边。
+ */
+export function incidentEdgeIdxOf(doc: CanvasDoc, ids: Iterable<string>): number[] {
+  const graph = graphOf(doc);
+  const outIdx = outEdgesOf(graph);
+  const seen = new Set<number>();
+  for (const id of ids) {
+    const incoming = graph.inEdges.get(id);
+    if (incoming) for (const ei of incoming) seen.add(ei);
+    const outgoing = outIdx.get(id);
+    if (outgoing) for (const ei of outgoing) seen.add(ei);
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+export const outputsOf = (doc: CanvasDoc, id: string): CanvasNode[] => {
+  const graph = graphOf(doc);
+  const idx = outEdgesOf(graph).get(id);
+  const out: CanvasNode[] = [];
+  if (!idx) return out;
+  for (const ei of idx) { const to = graph.index.get(doc.edges[ei].to); if (to !== undefined) out.push(doc.nodes[to]); }
+  return out;
+};
 /** 分组作为生成输入时展开成组内节点；普通分组按画布位置排序，堆叠保持叠内顺序。 */
 export function expandGroupInputs(doc: CanvasDoc, inputs: InputRef[]): InputRef[] {
   const byId = new Map(doc.nodes.map((n) => [n.id, n]));
@@ -1171,42 +1337,109 @@ export function expandGroupInputs(doc: CanvasDoc, inputs: InputRef[]): InputRef[
   });
   return expanded.map((x, order) => ({ ...x, order }));
 }
-/**
- * 出边邻接表 + 已连端点集合，按 doc 对象缓存。
- * 连线拖动时 Viewport 会对每个节点各算一次 connectBlock，而 wouldCycle 里原实现对每个弹出的节点
- * 都 doc.edges.filter 一遍（O(V×E)）；98 条边 + 100 节点时一次 pointermove 要做上万次比较。
- * 缓存键就是 doc 本身：所有改动都换新 doc 对象，缓存自然失效，不存在脏读。
- */
-type DocGraph = { out: Map<string, string[]>; pairs: Set<string> };
-const graphCache = new WeakMap<CanvasDoc, DocGraph>();
-function graphOf(doc: CanvasDoc): DocGraph {
-  const hit = graphCache.get(doc); if (hit) return hit;
-  const out = new Map<string, string[]>(); const pairs = new Set<string>();
-  for (const e of doc.edges) {
-    pairs.add(e.from + "\u0000" + e.to);
-    const arr = out.get(e.from); if (arr) arr.push(e.to); else out.set(e.from, [e.to]);
-  }
-  const graph: DocGraph = { out, pairs }; graphCache.set(doc, graph); return graph;
-}
 export function wouldCycle(doc: CanvasDoc, from: string, to: string): boolean {
-  const { out } = graphOf(doc);
+  const out = edgeOutMapOf(graphOf(doc));
   const seen = new Set<string>(); const stack = [to];
   while (stack.length) { const x = stack.pop()!; if (x === from) return true; if (seen.has(x)) continue; seen.add(x); for (const next of out.get(x) || []) stack.push(next); }
   return false;
 }
-/** 能不能从 from 连到 to；不能时返回原因 */
+/** 能不能从 from 连到 to；不能时返回原因。单次提交校验的唯一入口，返回顺序与原来一致 */
 export function connectBlock(doc: CanvasDoc, from: string, to: string): string | null {
   if (from === to) return "不能连到自己";
-  if (graphOf(doc).pairs.has(from + "\u0000" + to)) return "这两个节点已经连着";
+  const graph = graphOf(doc);
+  if (pairsOf(graph).has(from + "\u0000" + to)) return "这两个节点已经连着";
   if (wouldCycle(doc, from, to)) return "不能连成环：下游节点不能再作为上游的输入";
-  const a = doc.nodes.find((n) => n.id === from), b = doc.nodes.find((n) => n.id === to);
-  if (!a || !b) return "节点不存在";
+  const ai = graph.index.get(from), bi = graph.index.get(to);
+  if (ai === undefined || bi === undefined) return "节点不存在";
+  const a = doc.nodes[ai], b = doc.nodes[bi];
   if (b.kind === "image" && a.kind === "audio") return "图片节点不接收音频输入";
   if (b.kind === "group") return "分组不接收输入";
   if (a.kind === "group" && !isGenKind(b.kind)) return "分组只能连到生成节点：组内素材会按顺序作为输入";
   return null;
 }
 
+/** 拖线预览判定：true = 不能连。只看"能不能连"，不产生提示文案（松手仍走 connectBlock 逐次校验） */
+export type ConnJudge = (targetId: string) => boolean;
+/**
+ * 一次拖线的判定器：键是当前文档版本 + 方向 + 有效源集合（不含鼠标位置），
+ * 同一手势里对每个候选节点只做一次集合查询，不再对每个候选各遍历一遍全图。
+ * 正向（选一组源往目标拉）：所有能到达任一源的节点（沿入边逆向）+ 源自身 + 已有直连目标 + 类型不符 → 不能连。
+ * 反向（从目标往源拉）：目标沿出边能到达的节点 + 目标自身 + 已有入边源 + 类型不符 → 不能连。
+ * 与 connectBlock 的判定逐候选一致，测试里用旧实现穷举对照（tests/test_canvas_graph_equivalence.js）。
+ */
+export function connJudgeOf(doc: CanvasDoc, opts: { rev?: boolean; ids: readonly string[] }): ConnJudge {
+  const rev = !!opts.rev;
+  const ids = [...new Set(opts.ids.filter((x): x is string => typeof x === "string" && !!x))];
+  const key = (rev ? "r:" : "f:") + ids.join("\u0000");
+  const graph = graphOf(doc);
+  const hit = graph.judges.get(key); if (hit) return hit;
+  if (graph.judges.size > 32) graph.judges.clear();
+  if (graphStats.on) graphStats.judges++;
+  const judge = rev ? reverseJudge(graph, doc, ids) : forwardJudge(graph, doc, ids);
+  graph.judges.set(key, judge);
+  return judge;
+}
+function forwardJudge(graph: DocGraph, doc: CanvasDoc, ids: string[]): ConnJudge {
+  if (!ids.length) return () => true;
+  // 任一源节点不存在时 connectBlock 返回「节点不存在」→ 一律不能连
+  if (ids.some((id) => !graph.index.has(id))) return () => true;
+  const sources = new Set(ids);
+  let hasAudio = false, hasGroup = false;
+  for (const id of ids) { const kind = doc.nodes[graph.index.get(id)!].kind; if (kind === "audio") hasAudio = true; else if (kind === "group") hasGroup = true; }
+  const direct = new Set<string>();
+  for (const id of ids) for (const ei of outEdgesOf(graph).get(id) || []) direct.add(graph.edgesRef[ei].to);
+  const ancestors = new Set<string>();
+  const stack = ids.slice();
+  if (graphStats.on) graphStats.judgeWalks++;
+  while (stack.length) {
+    const x = stack.pop()!;
+    if (ancestors.has(x)) continue;
+    ancestors.add(x);
+    for (const ei of graph.inEdges.get(x) || []) stack.push(doc.edges[ei].from);
+  }
+  return (targetId: string) => {
+    if (!targetId || sources.has(targetId)) return true;
+    const ti = graph.index.get(targetId);
+    if (ti === undefined) return true;
+    if (direct.has(targetId) || ancestors.has(targetId)) return true;
+    const kind = doc.nodes[ti].kind;
+    if (kind === "group") return true;
+    if (kind === "image" && hasAudio) return true;
+    return hasGroup && !isGenKind(kind);
+  };
+}
+function reverseJudge(graph: DocGraph, doc: CanvasDoc, ids: string[]): ConnJudge {
+  if (!ids.length) return () => true;
+  if (ids.some((id) => !graph.index.has(id))) return () => true;
+  const targets = new Set(ids);
+  let targetGroup = false, targetImage = false, targetGen = false;
+  for (const id of ids) {
+    const kind = doc.nodes[graph.index.get(id)!].kind;
+    if (kind === "group") targetGroup = true; else if (kind === "image") targetImage = true;
+    if (isGenKind(kind)) targetGen = true;
+  }
+  const hasSource = new Set<string>();
+  for (const id of ids) for (const ei of graph.inEdges.get(id) || []) hasSource.add(doc.edges[ei].from);
+  const reach = new Set<string>();
+  const out = edgeOutMapOf(graph);
+  const stack = ids.slice();
+  if (graphStats.on) graphStats.judgeWalks++;
+  while (stack.length) {
+    const x = stack.pop()!;
+    if (reach.has(x)) continue;
+    reach.add(x);
+    for (const next of out.get(x) || []) stack.push(next);
+  }
+  return (candidateId: string) => {
+    if (!candidateId || targets.has(candidateId)) return true;
+    const ci = graph.index.get(candidateId);
+    if (ci === undefined) return true;
+    if (targetGroup || hasSource.has(candidateId) || reach.has(candidateId)) return true;
+    const kind = doc.nodes[ci].kind;
+    if (targetImage && kind === "audio") return true;
+    return kind === "group" && !targetGen;
+  };
+}
 /** 有效输入里各类素材的条数（视频方式的选择只看这些） */
 export type VideoInputCounts = { images: number; videos: number; audios: number };
 
