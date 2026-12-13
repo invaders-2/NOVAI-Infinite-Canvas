@@ -80,6 +80,42 @@ def _stroke_rows(width, height, rows):
     return image
 
 
+def _gradient_title(width=816, height=107, columns=12, rows=3):
+    """合成渐变墨色标题：细笔画字形 + 横向饱和渐变。
+
+    对应真机样本 synthetic/渐变墨色标题.png（photo_likeness 0.929、被判图片层）：
+    彩色平滑渐变把饱和度/颜色熵顶满，但字形碎片、细笔画、RGB 一条渐变线是文字的指纹。
+    """
+    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    left, bar_w = 18, 44
+    gap = (width - 2 * left - columns * bar_w) // max(1, columns - 1)
+    for column in range(columns):
+        x0 = left + column * (bar_w + gap)
+        for row in range(rows):
+            y0 = 12 + row * 31
+            draw.rectangle((x0, y0, x0 + bar_w - 1, y0 + 11), fill=(255, 255, 255, 255))
+    pixels = np.asarray(image).copy()
+    mask = pixels[..., 3] > pipeline_cloud.OCR_INK_ALPHA
+    ramp = np.broadcast_to(np.linspace(0.0, 1.0, width, dtype=np.float32), (height, width))
+    for channel, (start, end) in enumerate(((250, 45), (80, 89), (44, 252))):
+        pixels[..., channel][mask] = (start + (end - start) * ramp)[mask]
+    return Image.fromarray(pixels, "RGBA")
+
+
+def _person_layer(width=300, height=360, seed=13):
+    """人像剪影：头 + 身体一整块，内部是照片纹理（对应衣服上印字的真机人物层）。"""
+    texture = np.asarray(_photo_texture(width, height, seed=seed)).copy()
+    yy, xx = np.mgrid[0:height, 0:width]
+    head = (xx - width * 0.5) ** 2 + (yy - height * 0.22) ** 2 <= (min(width, height) * 0.16) ** 2
+    body = (((xx - width * 0.5) / (width * 0.24)) ** 2
+            + ((yy - height * 0.62) / (height * 0.30)) ** 2) <= 1.0
+    mask = head | body
+    texture[..., 3] = np.where(mask, 255, 0).astype(np.uint8)
+    texture[~mask, :3] = 0
+    return Image.fromarray(texture, "RGBA")
+
+
 def test_person_layer_with_small_text_is_still_image(monkeypatch):
     """a) 人物层 + 衣服上印的 0°C：OCR 认得出字，但框只盖住一小块 → 必须还是图片层。"""
     image = _photo_texture(300, 280)
@@ -228,3 +264,61 @@ def test_coverage_boundary_rejects_at_thirty_nine_percent(monkeypatch):
 
     _run_ocr(monkeypatch, [layer], {"index": 1, "text": "差一点", "boxes": boxes})
     assert layer.kind == "image" and layer.text is None
+
+
+def test_gradient_title_overrides_photo_veto(monkeypatch, caplog):
+    """i) 渐变墨色标题：photo_likeness 仍高（0.9+），但文字结构证据要把它放回文字层。"""
+    image = _gradient_title()
+    layer = _layer(image, (20, 40, image.width, image.height), role="prop")
+    boxes = [[0.0, 0.0, 1.0, 1.0]]
+
+    score, detail = pipeline_cloud.photo_likeness(np.asarray(image))
+    assert score >= pipeline_cloud.PHOTO_LIKENESS_MAX, (score, detail)
+    structure, structural = pipeline_cloud.text_structure_score(np.asarray(image))
+    assert structure >= pipeline_cloud.TEXT_STRUCTURE_MIN, (structure, structural)
+    assert pipeline_cloud._ocr_candidates([layer], *CANVAS) == [layer]
+
+    with caplog.at_level(logging.INFO, logger="novai.split"):
+        failed = _run_ocr(monkeypatch, [layer], {"index": 1, "text": "渐变标题", "boxes": boxes})
+    assert layer.kind == "text" and layer.role == "text"
+    assert layer.text == "渐变标题"
+    assert layer.style and layer.style["fontSize"] > 0
+    assert failed == []
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "按文字层" in messages, messages
+
+
+def test_person_layer_with_full_boxes_is_still_image(monkeypatch):
+    """j) 人像层 + 模型把框盖满整层（最坏情况）：照片/结构否决仍要保住图片层。"""
+    image = _person_layer()
+    layer = _layer(image, (250, 120, image.width, image.height))
+    boxes = [[0.0, 0.0, 1.0, 1.0]]
+
+    assert pipeline_cloud.text_coverage(
+        layer, pipeline_cloud._ocr_boxes({"boxes": boxes}, layer)) >= pipeline_cloud.TEXT_MIN_COVERAGE
+    score, detail = pipeline_cloud.photo_likeness(np.asarray(image))
+    assert score >= pipeline_cloud.PHOTO_LIKENESS_MAX, (score, detail)
+    structure, structural = pipeline_cloud.text_structure_score(np.asarray(image))
+    assert structure < pipeline_cloud.TEXT_STRUCTURE_MIN, (structure, structural)
+
+    failed = _run_ocr(monkeypatch, [layer], {"index": 1, "text": "0°C", "boxes": boxes})
+    assert layer.kind == "image", "人像层不能因为模型框盖满就变成文字层"
+    assert layer.text is None and layer.style is None
+    assert failed == []
+
+
+def test_solid_ink_title_still_text(monkeypatch):
+    """k) 纯色墨（黑字）标题：photo_likeness 本来就低，结构门槛不能误伤它。"""
+    image = _stroke_rows(400, 120, [(10, 10, 389, 38), (10, 50, 299, 78), (10, 90, 199, 116)])
+    pixels = np.asarray(image).copy()
+    mask = pixels[..., 3] > pipeline_cloud.OCR_INK_ALPHA
+    pixels[..., :3][mask] = (24, 24, 24)
+    solid = Image.fromarray(pixels, "RGBA")
+    layer = _layer(solid, (60, 40, 400, 120), role="prop")
+    boxes = [[0.0, 0.0, 1.0, 1.0]]
+
+    assert pipeline_cloud.photo_likeness(np.asarray(solid))[0] < pipeline_cloud.PHOTO_LIKENESS_MAX
+    structure, structural = pipeline_cloud.text_structure_score(np.asarray(solid))
+    assert structure > 0 and structural["colorLinearity"] == 1.0, structural
+    _run_ocr(monkeypatch, [layer], {"index": 1, "text": "纯色标题", "boxes": boxes})
+    assert layer.kind == "text" and layer.text == "纯色标题"
