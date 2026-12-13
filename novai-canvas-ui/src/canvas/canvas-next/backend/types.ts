@@ -63,7 +63,7 @@ export class GenError extends Error {
 /** 图片编辑（局部重绘 / 擦除 / 标注 / 多角度 / 重打光 / 扩图 / 增强 / 抠图） */
 export type EditOp = "redraw" | "erase" | "annotate" | "angle" | "relight" | "outpaint" | "enhance" | "cutout" | "whitemodel";
 
-/** 本地抠图模型（RMBG）状态：NOVAI 后端有这套接口，NOVAI 桌面版没有 */
+/** 本地抠图模型（BiRefNet 1024，约 928MB，按需下载）状态 */
 export type MattingModelStatus = {
   downloaded: boolean;
   downloading?: boolean;
@@ -80,9 +80,13 @@ export type MattingModelStatus = {
   hint?: string;
   cancelled?: boolean;
   error?: string;
+  /** 推理组件 onnxruntime / cv2 / numpy 是否装了（false = 光下模型也跑不了） */
+  runtime_ready?: boolean;
+  /** 模型在 + 组件在 + 没记过加载错误 */
+  available?: boolean;
   load_error?: string;
 };
-/** 本地深度模型（Depth Anything V2 small，约 26MB）状态：形状与 MattingModelStatus 一致 */
+/** 本地深度模型（Depth Anything V2 small，约 26MB）状态 */
 export type DepthModelStatus = {
   downloaded: boolean;
   downloading?: boolean;
@@ -287,7 +291,7 @@ export interface CanvasBackend {
   importRemote?(canvasId: string, url: string, name: string): Promise<string>;
   /** novai-asset:… → 可显示的地址 */
   resolveAsset(ref: string): Promise<string | null>;
-  /** 抠图用的本地模型（RMBG）：查状态 / 开始下载 / 取消下载。没实现这套接口的后端，抠图直接走 editImage */
+  /** 本地抠图模型（约 928MB，按需下载）：查状态 / 开始下载 / 取消下载。没实现的后端不显示本地抠图入口 */
   mattingModelStatus?(): Promise<MattingModelStatus>;
   mattingModelDownload?(): Promise<{ ok: boolean; downloaded?: boolean; error?: string }>;
   mattingModelCancel?(): Promise<{ ok: boolean }>;

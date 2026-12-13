@@ -19,8 +19,8 @@ export const TYPE_ICON = { image: "image", video: "video", text: "text", audio: 
 
 /* ---------- 参数 ---------- */
 export type CameraParams = { on: boolean; body: number; lens: number; focal: number; aperture: number };
-/** Midjourney 专属参数（只在模型规格带 mj 时出现）：version 为空 = 交给上游默认；"niji 7" 这种带 niji 前缀 */
-export type MjParams = { version?: string; speed?: string; hd?: boolean; stylize?: number };
+/** Midjourney 专属参数（只在模型规格带 mj 时出现）：version 为空 = 交给上游默认；"niji 8" 这种带 niji 前缀 */
+export type MjParams = { version?: string; speed?: string; hd?: boolean; draft?: boolean; stylize?: number; quality?: number; raw?: boolean };
 /**
  * Midjourney 图生视频能力位（后端 caps.mj_video；图片模型 midjourney 的 mj.video 同一形状）。
  * 只装后端确证下发的键，缺字段 = 这一项没有能力，前端不猜取值、不补默认档位。
@@ -205,8 +205,11 @@ export type ModelSpec = {
   genModes?: string[];
   /** 极速模式（TapNow 的 turbo）：只有规格声明时才出现 */
   turbo?: boolean;
-  /** Midjourney：可选版本 / 速度 / 支持 HD 的版本（服务商规格声明时才有） */
-  mj?: { versions: string[]; speeds: string[]; hd: string[] };
+  /**
+   * Midjourney：可选版本 / 速度 / 支持 HD 的版本 / 支持 draft 的版本 / 质量档 / 支持 raw 的版本。
+   * 全部来自后端 caps.mj，前端不写死任何一项；缺字段 = 这一项没有能力。
+   */
+  mj?: { versions: string[]; speeds: string[]; hd: string[]; draft: string[]; qualities: number[]; rawVersions: string[] };
   // text
   vision?: boolean;
   /** 模型强度档位键（后端 /api/config 的 provider.model_caps[model].think）；空 = 不支持，面板不给入口 */
@@ -463,7 +466,7 @@ export const CAMERAS = {
 const camIndex = (v: unknown, len: number) => Math.max(0, Math.min(len - 1, Math.trunc(Number(v) || 0)));
 /** 默认组合（TapNow 实测：Sony Venice + Zeiss Ultra Prime + 24mm + ƒ/4）；on=false 表示还没选过 */
 export const DEFAULT_CAMERA: CameraParams = { on: false, body: 0, lens: 0, focal: 2, aperture: 1 };
-/** 需求摘要（浮层列标签 / 请求预览用）：机身 · 24mm · ƒ/4 · 镜头 */
+/** 需求摘要（摄影机胶囊的文案）：机身 · 24mm · ƒ/4 · 镜头 */
 export function cameraSummary(c: CameraParams | undefined | null): string {
   if (!c || !c.on) return "";
   return CAMERAS.body[camIndex(c.body, CAMERAS.body.length)] + " · " + CAMERAS.focal[camIndex(c.focal, CAMERAS.focal.length)] + "mm · " + CAMERAS.aperture[camIndex(c.aperture, CAMERAS.aperture.length)] + " · " + CAMERAS.lens[camIndex(c.lens, CAMERAS.lens.length)];
@@ -777,13 +780,22 @@ function fromProvider(kind: GenKind, ui?: Record<string, unknown> | null): Parti
  */
 /** 面板上的速度名 */
 export const MJ_SPEED_LABEL: Record<string, string> = { relax: "慢速", fast: "快速", turbo: "极速" };
-/** 底部参数行的 Midjourney 摘要：「v8.1 · 快速 · HD · S250」（S = 风格化 --s）；全默认时显示「默认版本 · 快速」 */
+/** 底部参数行的 Midjourney 摘要：「v8.1 · 快速 · HD · S250 · Q2 · draft · raw」；全默认时显示「默认版本 · 快速」 */
 export function mjSummary(p?: MjParams): string {
   const v = p?.version ? (/^niji/i.test(p.version) ? p.version.replace(/^niji\s*/i, "Niji ") : "v" + p.version) : "默认版本";
-  return [v, MJ_SPEED_LABEL[p?.speed || "fast"] || "快速", p?.hd ? "HD" : "", typeof p?.stylize === "number" ? "S" + p.stylize : ""].filter(Boolean).join(" · ");
+  return [
+    v, MJ_SPEED_LABEL[p?.speed || "fast"] || "快速", p?.hd ? "HD" : "",
+    typeof p?.stylize === "number" ? "S" + p.stylize : "",
+    typeof p?.quality === "number" ? "Q" + p.quality : "",
+    p?.draft ? "draft" : "", p?.raw ? "raw" : "",
+  ].filter(Boolean).join(" · ");
 }
 /** 这个版本能不能开 HD（版本留空 = 上游默认会补 8.1，也可以开） */
 export function mjHdAllowed(spec: ModelSpec["mj"], version?: string): boolean { return !!spec && (!version || spec.hd.includes(version)); }
+/** 这个版本能不能开 draft（版本留空 = 上游默认 8.1，也可以开）；与 HD 互斥 */
+export function mjDraftAllowed(spec: ModelSpec["mj"], version?: string): boolean { return !!spec && (!version || (spec.draft || []).includes(version)); }
+/** raw 只对 caps.raw_versions 里的版本成立（目前只有 v8.2），且是可选开关、默认关 */
+export function mjRawAllowed(spec: ModelSpec["mj"], version?: string): boolean { return !!spec && !!version && (spec.rawVersions || []).includes(version); }
 
 export function specFor(row: { configId: string; label: string; vendor?: string; kind: GenKind; local?: boolean; vision?: boolean; search?: boolean; ui?: Record<string, unknown> | null; specSource?: string; /** 后端 model_caps[model].think 的档位键 */ think?: unknown }): ModelSpec {
   const prov = fromProvider(row.kind, row.ui);
@@ -919,6 +931,12 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
       if (mj.version && !m.mj.versions.includes(mj.version)) delete mj.version;
       if (mj.speed && !m.mj.speeds.includes(mj.speed)) delete mj.speed;
       if (mj.hd && !mjHdAllowed(m.mj, mj.version)) mj.hd = false;
+      // draft 与 HD 互斥、且只在 caps.draft 声明的版本可用；本地先收敛，不把非法组合发上去撞 400
+      if (mj.draft && !mjDraftAllowed(m.mj, mj.version)) mj.draft = false;
+      if (mj.hd && mj.draft) mj.draft = false;
+      if (typeof mj.quality === "number" && !(m.mj.qualities || []).includes(mj.quality)) delete mj.quality;
+      // raw 是可选开关：默认不发，只保留 caps 声明版本上的合法 true，其它版本清掉（不再自动置 true）
+      if (mj.raw && !mjRawAllowed(m.mj, mj.version)) mj.raw = false;
       if (Object.keys(mj).length) q.mj = mj; else delete q.mj;
     } else delete q.mj;
     // 质量档 / 先思考同样按能力收敛：新模型没有就清掉，档位不在新列表里就收到第一档

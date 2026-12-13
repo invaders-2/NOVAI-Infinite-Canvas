@@ -70,8 +70,8 @@ const ffRoutes = readText('server/routes/ffbin.py');
 ok(ffRoutes.indexOf('@router.get("/ffmpeg")') >= 0 && ffRoutes.indexOf('@router.post("/ffmpeg/install")') >= 0, 'ffmpeg 状态/安装接口');
 const mainPy = readText('main.py');
 ok(mainPy.indexOf('server.routes.ffbin') >= 0, 'main.py 挂载 ffmpeg 按需下载路由');
-// 2026-12-09 拆分改走云端模型：大依赖不再按需下载，pydeps 路由不再挂载（文件保留）
-ok(mainPy.indexOf('server.routes.pydeps') < 0, 'main.py 不再挂载拆分大依赖路由');
+// 2026-12-13 本地抠图恢复：组件按需安装路由重新挂载，安装时跳过随包已有的 numpy/scipy
+ok(mainPy.indexOf('server.routes.pydeps') >= 0, 'main.py 挂载本地组件按需安装路由');
 
 console.log('[3] 构建：prepare-backend 接线');
 const prep = readText('desktop/scripts/prepare-backend.js');

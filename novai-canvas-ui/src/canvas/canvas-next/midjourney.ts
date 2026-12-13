@@ -6,8 +6,9 @@
  * upstream code=9 upstream submit failure，尾部残留 "-ar 16:9 -v 6.0"；同段文字去掉就成功）。
  * 所以这里做「规范化 + 映射」而不是全删：
  *   - 所有 -flag / --flag 写回合法的 --flag；
- *   - ar / v / s 画布 body 里已有等价字段（body 优先），从提示词摘掉避免打架；
- *   - --no / --iw / --cref / --sref / --weird / --chaos / --tile / --repeat / --raw / --stop
+ *   - ar / v / s / q / hd / draft / niji / raw 画布 body 里已有等价字段（body 优先），从提示词摘掉；
+ *   - 摘出来的值先做语法校验，非法值（--v foo、--q 3、--ar 16x9）连 token 一起丢掉，不发上游；
+ *   - --no / --iw / --cref / --sref / --weird / --chaos / --tile / --repeat / --stop
  *     面板没有对应控件，规范化后原样保留，交给上游 MJ 自己解析（不静默丢用户能力）；
  *   - 只认已知参数名，正文里的普通连字符（black slip dress / e-commerce）永远不动。
  */
@@ -22,11 +23,18 @@ const BODY_PARAMS: Record<string, string> = {
   ar: "aspect", aspect: "aspect",
   v: "version", version: "version",
   s: "stylize", stylize: "stylize",
+  q: "quality", quality: "quality",
+  hd: "hd", draft: "draft", niji: "niji", raw: "raw",
 };
+// 开关型参数：空值 / true / 1 视为开；false / 0 视为关；其它值整条丢掉
+const FLAG_PARAMS = new Set(["hd", "draft", "raw"]);
+const FLAG_TRUE = new Set(["", "true", "1", "yes", "on"]);
+const FLAG_FALSE = new Set(["false", "0", "no", "off"]);
 const VALUE_OK: Record<string, RegExp> = {
   aspect: /^\d{1,2}:\d{1,2}$/,
   version: /^\d{1,2}(?:\.\d)?$/,
   stylize: /^\d{1,4}$/,
+  quality: /^\d{1,3}(?:\.\d{1,2})?$/,
 };
 
 const RULES: Array<[RegExp, string]> = [
@@ -47,16 +55,33 @@ const RULES: Array<[RegExp, string]> = [
 
 const PARAM_RE = new RegExp("(^|\\s)(-{1,2})(" + PARAM_NAMES + ")(?![a-zA-Z])(?:[ \\t]*[=:]?[ \\t]*(" + PARAM_VALUE + "))?", "gi");
 
-export type MjPromptParams = { aspect?: string; version?: string; stylize?: string };
+export type MjPromptParams = {
+  aspect?: string; version?: string; stylize?: string;
+  quality?: string; hd?: string; draft?: string; niji?: string; raw?: string;
+};
 
-function bodyParamKey(name: string, value: string): string | null {
+/** 映射到 body 的参数：[字段, 规范化值]；值是 null = 这条 token 连内容一起丢掉。 */
+function bodyParam(name: string, value: string): [string, string | null] | null {
   const key = BODY_PARAMS[String(name || "").toLowerCase()];
   if (!key) return null;
+  const text = String(value || "").trim();
+  const lowered = text.toLowerCase();
+  if (FLAG_PARAMS.has(key)) {
+    if (FLAG_TRUE.has(lowered)) return [key, "true"];
+    if (FLAG_FALSE.has(lowered)) return [key, "false"];
+    return [key, null];
+  }
+  if (key === "niji") {
+    if (FLAG_TRUE.has(lowered)) return [key, "true"];
+    if (/^\d{1,2}(?:\.\d)?$/.test(lowered)) return [key, lowered];
+    return [key, null];
+  }
   const ok = VALUE_OK[key];
-  return ok && ok.test(String(value || "").trim()) ? key : null;
+  if (!ok || !ok.test(text)) return [key, null];
+  return [key, text];
 }
 
-/** 清洗 + 拆出可映射到 body 的 MJ 参数（aspect / version / stylize）。 */
+/** 清洗 + 拆出可映射到 body 的 MJ 参数（aspect / version / stylize / quality / hd / draft / niji / raw）。 */
 export function midjourneyPromptParams(prompt: string, limit = MJ_PROMPT_LIMIT): { text: string; params: MjPromptParams } {
   let text = String(prompt || "");
   for (const [re, to] of RULES) text = text.replace(re, to);
@@ -64,9 +89,12 @@ export function midjourneyPromptParams(prompt: string, limit = MJ_PROMPT_LIMIT):
   text = text.replace(PARAM_RE, (_match, prefix: string, _dashes: string, name: string, rawValue: string) => {
     const value = String(rawValue || "").trim();
     const suffix = value ? " " + value : "";
-    const key = bodyParamKey(name, value);
-    if (key) {
-      if (params[key as keyof MjPromptParams] === undefined) params[key as keyof MjPromptParams] = value;
+    const mapped = bodyParam(name, value);
+    if (mapped) {
+      const [key, normalized] = mapped;
+      if (normalized !== null && normalized !== "false" && params[key as keyof MjPromptParams] === undefined) {
+        params[key as keyof MjPromptParams] = normalized;
+      }
       return prefix || "";
     }
     return (prefix || "") + "--" + name + suffix;

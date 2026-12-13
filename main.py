@@ -2281,7 +2281,8 @@ VIDEO_POLL_TIMEOUT = float(os.getenv("VIDEO_POLL_TIMEOUT", "1800"))
 # 视频轮询退避上限（秒）：上游刚出片最多晚这么久被发现。原来退避到 12 秒，等于凭空多等十几秒。
 VIDEO_POLL_MAX_INTERVAL = max(1.0, float(os.getenv("VIDEO_POLL_MAX_INTERVAL", "4")))
 ONLINE_IMAGE_PROMPT_MAX_LENGTH = int(os.getenv("ONLINE_IMAGE_PROMPT_MAX_LENGTH", "20000"))
-VIDEO_PROMPT_MAX_LENGTH = int(os.getenv("VIDEO_PROMPT_MAX_LENGTH", "4000"))
+# 保留一道纯技术安全线（防超长 body 拖垮进程）：正常视频提示词远到不了 20 万字符，等同于不限制。
+VIDEO_PROMPT_MAX_LENGTH = int(os.getenv("VIDEO_PROMPT_MAX_LENGTH", "200000"))
 LLM_MESSAGE_MAX_LENGTH = int(os.getenv("LLM_MESSAGE_MAX_LENGTH", "20000"))
 CHAT_ATTACHMENT_MAX = int(os.getenv("CHAT_ATTACHMENT_MAX", "20"))
 ONLINE_IMAGE_REFERENCE_MAX = int(os.getenv("ONLINE_IMAGE_REFERENCE_MAX", "20"))
@@ -3041,6 +3042,11 @@ def normalize_model_caps_overrides(value) -> Dict[str, Dict[str, Any]]:
         if _protocol_updates.is_stale_midjourney_image_caps(model, kind, caps):
             # 旧更新包 v2 写进用户数据的 midjourney 覆盖（batch=[4] / 只有 fast）：丢掉、回落到代码表。
             # 更新包只做字段级合并、删不掉 batch，不清的话已应用过 v2 的安装永远是旧面板。
+            continue
+        # v10 以及更早的更新包把 mj 整块写死（没有 2026-12 的 draft / qualities / raw_versions）：
+        # 删掉 mj 让代码表生效，否则老安装升级后仍然看不到 Niji 8 / draft / quality / raw。
+        caps = _protocol_updates.strip_stale_midjourney_mj_caps(model, kind, caps)
+        if not caps:
             continue
         out[model.lower()] = {"model": model, "kind": kind, "caps": caps}
     return out
@@ -5871,6 +5877,12 @@ class OnlineImageRequest(BaseModel):
     # 画布面板显示的是 fast（后端能力表 speeds 只有 fast），不下发就等于默认 relax → 上游一直 9。
     midjourney_speed: str = ""
     midjourney_stylize: int = 0
+    # Midjourney draft / 质量档（文档 2026-12）：draft 与 HD 互斥、只在这些版本可用；
+    # quality 只认 0.25 / 0.5 / 1 / 2，非法值后端本地 400（不拿去撞上游）。
+    midjourney_draft: bool = False
+    midjourney_quality: str = ""
+    # raw 是可选项（文档只有 v8.2 支持）：false = 不发，跟随上游默认；只有显式 true 才在 v8.2 下发
+    midjourney_raw: bool = False
     # 思考模式（仅 APIMart 的 wan2.7-image / wan2.7-image-pro 文档确证支持，布尔两态）：
     # None = 不发、跟随上游默认 true；true/false 才显式下发。其它模型/供应商忽略。
     thinking_mode: Optional[bool] = None
@@ -12169,6 +12181,8 @@ async def media_preview(url: str, w: int = 512):
 
     # 缩略图按路径+尺寸落盘且内容不可变，可放心长缓存（URL 不变即内容不变）
     cache_headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+    if os.path.splitext(path)[1].lower() == ".svg":
+        return FileResponse(path, media_type="image/svg+xml", headers=cache_headers)
     if os.path.exists(webp_path):
         return FileResponse(webp_path, media_type="image/webp", headers=cache_headers)
     if os.path.exists(png_path):
@@ -18454,8 +18468,14 @@ APIMART_IMAGE_MODEL_CAPS = {
         # batch_size 1|2|4（默认 1，按 N 倍计费）、video_type 480p/720p × 基础/首尾帧 4 个值、
         # end_url 设了会自动升级成 start_end_*。计费 id：midjourney@video / @video-720p。
         # 速度三档全部声明（fast 放第一 = 面板默认高亮；relax 慢但便宜、turbo 极速档，pricing 已有 turbo）
-        "mj": {"versions": ["8.2", "8.1", "7", "6.1", "5.2", "5.1"],
-               "speeds": ["fast", "turbo", "relax"], "hd": ["8.2", "8.1"],
+        # 版本 / HD / draft / quality / raw 与 main.py 的 MIDJOURNEY_* 常量同一套（tests 里核对）：
+        #   Niji 8 用 version="niji 8"（等价 niji:true + version:"8"）；raw 只有 v8.2 支持、默认不发。
+        "mj": {"versions": ["8.2", "8.1", "7", "6.1", "5.2", "5.1", "niji 8"],
+               "speeds": ["fast", "turbo", "relax"],
+               "hd": ["8.2", "8.1", "niji 8"],
+               "draft": ["7", "8.1", "8.2", "niji 8"],
+               "qualities": [0.25, 0.5, 1, 2],
+               "raw_versions": ["8.2"],
                "video": APIMART_MJ_VIDEO_CAPS},
     },
 }
@@ -21007,11 +21027,11 @@ async def generate_runninghub_video(payload, provider):
         local_urls = await save_videos_concurrently(urls, prefix="rh_video_")
         return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
 
-async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None):
+async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False):
     async with provider_slot(get_api_provider(provider_id)):
-        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images, resolution, disconnect_check)
+        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images, resolution, disconnect_check, midjourney_draft, midjourney_quality, midjourney_raw)
 
-async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None):
+async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False):
     provider = get_api_provider(provider_id)
     if reference_images:
         # 私网素材（对方电脑 / 旧克隆漏网的局域网地址）先落本机，绝不把 http://192.168.x.x 发给上游
@@ -21064,7 +21084,8 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
         # 否则它们会继续按上游默认 relax 跑；provider 层保持「传空就不发」，老画布显式传的 relax 不受影响。
         return await generate_apimart_midjourney_provider_image(
             prompt, size, image_refs, provider, midjourney_version, midjourney_hd,
-            midjourney_speed or "fast", midjourney_stylize, n)
+            midjourney_speed or "fast", midjourney_stylize, n, midjourney_draft, midjourney_quality,
+            midjourney_raw)
     image_request_mode = effective_image_request_mode(provider, model)
     # P2-10：APIMart 平台被误配成 openai-video-proxy 时，提交也不能走 /v1/videos；
     # 否则任务会提交到错误端点、后续轮询用 APIMart 的 /tasks/{id} 也接不上。日志留痕后强制回 APIMart 分支。
@@ -23833,7 +23854,7 @@ async def video_segments(payload: VideoSegmentsRequest):
 
 class ImageMattingRequest(BaseModel):
     url: str = ""            # 本地图片 URL（/assets/ 或 /output/ 开头）
-    # api=生图API绿幕抠图（默认）；local=本机遗留的 BiRefNet 模型推理（2026-12-09 起不再提供下载入口）
+    # api=云端透明背景抠图（默认，按张计费）；local=本机 BiRefNet 推理（免费，首次需下载模型/组件）
     mode: str = "api"
 
 
@@ -23842,10 +23863,14 @@ class ImageUpscaleRequest(BaseModel):
     target: str              # 必填：2k=长边2048；4k=长边4096（给默认值会让漏传的请求白跑一次超分）
 
 
-# 本地抠图模型（BiRefNet）已下线（2026-12-09）：拆分 / 抠图 / 补背景改由云端第三方模型完成，
-# 这里不再提供下载地址与校验和。老用户盘上已有的模型仍可走 /api/image/matting 的 local 模式，
-# 模型文件大小只用来识别那份遗留文件（见 _matting_model_paths）。
+# 本地抠图模型（BiRefNet 1024，MIT）：用户首次选「本地抠图」时按需下载到数据目录，不随安装包分发。
+# 下载写 .part、支持 Range 续传，下完校验大小与 SHA256 再改名；进度由 /api/matting/model/status 提供。
+_MATTING_MODEL_NAME = "birefnet_1024.onnx"
+_MATTING_MODEL_URL = "https://huggingface.co/onnx-community/BiRefNet-ONNX/resolve/main/onnx/model.onnx"
 _MATTING_MODEL_SIZE = 972666916  # 约 928MB：BiRefNet 的公开 ONNX 导出（1024 输入）
+_MATTING_MODEL_SHA256 = "58f621f00f5d756097615970a88a791584600dcf7c45b18a0a6267535a1ebd3c"  # HF LFS 的 sha256
+_MATTING_MODEL_SIZE_MB = round(_MATTING_MODEL_SIZE / 1024 / 1024)
+_MATTING_MODEL_TASK_ID = "matting_model_download"
 # 许可证：RMBG-2.0 是 CC BY-NC 4.0（非商用），早前已换成 BiRefNet（MIT）。
 # 老用户盘上残留的 RMBG 模型在会话建立后清理（见 _cleanup_old_matting_model）。
 _LEGACY_MATTING_MODEL_NAMES = ("rmbg_1.4.onnx", "rmbg_2.0.onnx", "rmbg_2.0_fp16.onnx")
@@ -23853,8 +23878,9 @@ _MATTING_SESSION = None
 _MATTING_SESSION_LOCK = Lock()
 _MATTING_ACTIVE = {"provider": "", "model": "", "threads": 0}
 # CoreML 在部分 macOS/ORT 组合下会卡死在 C++ 里（实测 int8/fp32 模型 >150s 无输出、0% CPU；
-# ORT 1.32 + CoreML + fp16 同样卡死）。Python 的 signal alarm 打不断阻塞的 C 调用，
-# 所以用子线程 join 超时兜底：超时就永久关掉 CoreML 回 CPU，宁可慢也不能把请求卡死。
+# ORT 1.32 + CoreML + fp16 同样卡死；2026-12 实测 macOS 26 + ORT 1.22 + BiRefNet fp32 301s 无输出，
+# 因此默认已改纯 CPU）。Python 的 signal alarm 打不断阻塞的 C 调用，所以用子线程 join 超时兜底：
+# 超时就永久关掉 CoreML 回 CPU；这套兜底只服务显式 NOVAI_MATTING_PROVIDER=coreml 的路径。
 _MATTING_COREML_TIMEOUT = 90.0
 _MATTING_COREML_DISABLED = {"flag": False}
 # 最多 3 张同时推理：InferenceSession.run 本身线程安全，但 CoreML/CPU 一起跑 4 张以上
@@ -23871,13 +23897,24 @@ def _matting_unavailable_reason() -> str:
     return _MATTING_LOAD_ERROR.get("msg") or "本地抠图模型加载失败"
 
 
-def _matting_runtime_ready() -> bool:
-    """本地推理组件是否装了（只查 import，不加载 349MB 模型：状态接口要快）。"""
+_MATTING_COMPONENTS = ("numpy", "cv2", "onnxruntime")
+# 缺模型 / 缺组件是两条不同的用户动作（下模型 vs 装组件），文案必须分开。
+_MATTING_MODEL_MISSING_DETAIL = "本地抠图模型未下载，请先下载模型（约 928 MB）或改用云端抠图"
+_MATTING_COMPONENTS_MISSING_DETAIL = "本地抠图组件未安装（约 120 MB），请先安装或改用云端抠图"
+
+
+def _matting_missing_components():
+    """缺哪些推理组件（只查 import，不加载模型：状态接口要快）。"""
     try:
         import importlib.util
-        return importlib.util.find_spec("onnxruntime") is not None
+        return [name for name in _MATTING_COMPONENTS if importlib.util.find_spec(name) is None]
     except Exception:
-        return False
+        return list(_MATTING_COMPONENTS)
+
+
+def _matting_runtime_ready() -> bool:
+    """本地推理组件是否齐（numpy + cv2 + onnxruntime）：三者缺一，本地模式都跑不起来。"""
+    return not _matting_missing_components()
 
 def _matting_runtime_missing_message() -> str:
     """onnxruntime 缺失时的用户文案：开发态指路 venv/pip，安装包才提示更新包。"""
@@ -23905,12 +23942,11 @@ def _cleanup_old_matting_model():
 
 
 def _matting_prefer_coreml() -> bool:
-    """是否优先 CoreML：默认 macOS 走 CoreML（MLProgram），其它平台纯 CPU。
-    NOVAI_MATTING_PROVIDER=cpu/coreml 可强制；auto 等同默认。"""
-    forced = (os.environ.get("NOVAI_MATTING_PROVIDER") or "").strip().lower()
-    if forced in ("cpu", "coreml"):
-        return forced == "coreml"
-    return sys.platform == "darwin"
+    """是否用 CoreML：默认纯 CPU（macOS 也是），只有 NOVAI_MATTING_PROVIDER=coreml 才显式开启。
+
+    实测 macOS 26 + onnxruntime 1.22 + BiRefNet fp32：CoreML 建会话/推理 301 秒仍无输出（被 watchdog
+    杀掉），同机 CPU 20–30 秒正常。默认走 CoreML 只会让首次本地抠图白等 90 秒再回落 CPU。"""
+    return (os.environ.get("NOVAI_MATTING_PROVIDER") or "").strip().lower() == "coreml"
 
 
 def _matting_provider_choice() -> str:
@@ -23933,9 +23969,9 @@ def _matting_thread_count() -> int:
 def _matting_model_paths():
     """可用模型文件（只返回真实存在且大小合理的）。
 
-    本地抠图已下线（2026-12-09）：只认老用户盘上遗留的 BiRefNet 1024 ONNX 变体，不再下载；
-    宿主机自己导出的 HR 2048 版也不参与这里的抠图接口（云端拆分走 server/split_engine）。"""
-    path = _models_path("birefnet_1024.onnx")
+    本地抠图只认按需下载的 BiRefNet 1024 ONNX（见 _matting_download_spec）；
+    宿主机自己导出的 HR 2048 版不参与这里的抠图接口（云端拆分走 server/split_engine）。"""
+    path = _models_path(_MATTING_MODEL_NAME)
     if os.path.isfile(path) and os.path.getsize(path) >= _MATTING_MODEL_SIZE - 1024:
         return [("birefnet", path)]
     return []
@@ -23951,8 +23987,9 @@ def _matting_session_options(onnxruntime, threads: int):
 def _matting_plan(onnxruntime):
     """算一次会话方案：{"provider", "providers", "model_path", "threads", "label"}；没有模型返回 None。
 
-    BiRefNet 是 fp32 全精度 ONNX：macOS 上 CoreML 可用就走 CoreML（MLProgram 走 GPU/ANE），
-    卡死由 _create_matting_session 的超时兜底永久回落 CPU；Windows/Linux 走 CPU。
+    BiRefNet 是 fp32 全精度 ONNX：默认纯 CPU（macOS 也是，实测 CoreML 301s 无输出）；
+    只有 NOVAI_MATTING_PROVIDER=coreml 才在 CoreML 可用时尝试 MLProgram（GPU/ANE），
+    卡死由 _create_matting_session 的超时兜底永久回落 CPU。
     线程数默认交给 onnxruntime 自己定（NOVAI_MATTING_THREADS 可覆盖）。"""
     variants = _matting_model_paths()
     if not variants:
@@ -24039,7 +24076,7 @@ def _matting_infer(sess, arr):
 def _matting_session():
     """BiRefNet 抠图推理会话（单例缓存）。模型未下载时返回 None，由接口层决定报 400。
 
-    首次建会话要几秒（CoreML 编译/加载模型），所以只允许在 to_thread 里调用；建会话加锁，
+    首次建会话要几秒（加载 928MB 模型；显式开 CoreML 还要编译），所以只允许在 to_thread 里调用；建会话加锁，
     建完的 InferenceSession.run 本身线程安全，可直接 2-3 张并发。"""
     global _MATTING_SESSION
     if _MATTING_SESSION is not None:
@@ -24115,12 +24152,13 @@ def _matting_model_downloaded() -> bool:
 
 
 def _matting_preflight_error() -> str:
-    """不建会话的快速自检：推理组件能导入 + 模型文件在。建会话要来几十秒（CoreML 编译），
-    只能在线程里做，接口层在事件循环里绝不能同步建会话。"""
+    """不建会话的快速自检：模型文件 + 推理组件（numpy/cv2/onnxruntime）都在。
+    建会话要来几十秒（加载模型；显式 CoreML 还要编译），只能在线程里做，接口层在事件循环里绝不能同步建会话。
+    缺模型和缺组件返回不同文案：前者引导下载模型，后者引导安装组件。"""
     if not _matting_model_downloaded():
-        return "本地抠图模型未下载"
+        return _MATTING_MODEL_MISSING_DETAIL
     if not _matting_runtime_ready():
-        return _matting_runtime_missing_message()
+        return _MATTING_COMPONENTS_MISSING_DETAIL
     return ""
 
 
@@ -24137,6 +24175,194 @@ def _friendly_download_error(exc, need_mb: int = 350) -> str:
         return f"磁盘空间不足，模型需要约 {need_mb}MB 空间"
     return text[:200] or "未知错误"
 
+
+def _matting_download_spec():
+    """按需下载的本地抠图模型（BiRefNet，MIT，1024 输入，约 928MB）：本地模式唯一的默认模型。
+
+    同一份 fp32 模型默认 CPU 推理；显式 NOVAI_MATTING_PROVIDER=coreml 才走 CoreML（卡死由会话超时
+    兜底回落 CPU），不再分平台下两份。"""
+    # 写入点固定 _MODELS_DIR（一定可写）；读取仍走 _models_path，老安装目录里的遗留模型照样认。
+    return {"variant": "birefnet", "url": _MATTING_MODEL_URL, "size": _MATTING_MODEL_SIZE,
+            "sha256": _MATTING_MODEL_SHA256,
+            "path": os.path.join(_MODELS_DIR, _MATTING_MODEL_NAME)}
+
+
+def _download_matting_model(task_id: str):
+    """后台下载 BiRefNet：写 .part，支持断点续传（Range），失败自动重试（指数退避），
+    下完校验大小与 SHA256 再改名；进度/速度/剩余时间写入 _MODEL_DOWNLOAD_TASKS。"""
+    task = _MODEL_DOWNLOAD_TASKS[task_id]
+    spec = _matting_download_spec()
+    target_path, url, sha256 = spec["path"], spec["url"], spec["sha256"]
+    part = target_path + ".part"
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    for legacy in (target_path + ".tmp",):
+        try:
+            if os.path.exists(legacy):
+                os.remove(legacy)
+        except OSError:
+            pass
+    total = spec["size"]
+    task["total"] = total
+    max_attempts = 8
+    last_exc = None
+    for attempt in range(1, max_attempts + 1):
+        if task.get("cancel"):
+            break
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have > total:
+            os.remove(part)
+            have = 0
+        if have == total:
+            break
+        task["attempt"] = attempt
+        headers = {"Range": f"bytes={have}-"} if have else {}
+        try:
+            with requests.get(url, stream=True, timeout=(20, 60), headers=headers) as resp:
+                if resp.status_code == 416:
+                    break
+                resp.raise_for_status()
+                append = bool(have) and resp.status_code == 206
+                if not append:
+                    have = 0
+                length = int(resp.headers.get("Content-Length") or 0)
+                if length:
+                    total = have + length
+                    task["total"] = total
+                done = have
+                last_t, last_b = time.time(), done
+                with open(part, "ab" if append else "wb") as fh:
+                    for chunk in resp.iter_content(chunk_size=256 * 1024):
+                        if task.get("cancel"):
+                            break
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        done += len(chunk)
+                        now = time.time()
+                        if now - last_t >= 0.5:
+                            speed = (done - last_b) / (now - last_t)
+                            task["speed"] = speed if not task.get("speed") else task["speed"] * 0.6 + speed * 0.4
+                            last_t, last_b = now, done
+                        task["downloaded"] = done
+                        task["progress"] = min(99, int(done * 100 / max(1, total)))
+            task["error"] = ""
+            if task.get("cancel"):
+                break
+            if os.path.getsize(part) >= total:
+                break
+        except Exception as exc:
+            last_exc = exc
+            task["error_hint"] = _friendly_download_error(exc, _MATTING_MODEL_SIZE_MB)
+            print(f"[Matting] 模型下载中断（第 {attempt}/{max_attempts} 次）: {exc}")
+            wait = min(20, 2 ** attempt)
+            for _ in range(wait * 2):
+                if task.get("cancel"):
+                    break
+                time.sleep(0.5)
+    if task.get("cancel"):
+        task.update({"downloading": False, "cancelled": True, "speed": 0, "error": ""})
+        print("[Matting] 用户取消了模型下载（已下载部分保留，下次接着下）")
+        return
+    try:
+        size = os.path.getsize(part) if os.path.exists(part) else 0
+        if size < total:
+            raise RuntimeError(task.get("error_hint") or _friendly_download_error(last_exc) if last_exc else "下载未完成")
+        task["verifying"] = True
+        if total == spec["size"]:
+            h = hashlib.sha256()
+            with open(part, "rb") as fh:
+                for blk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
+                    h.update(blk)
+            if h.hexdigest() != sha256:
+                os.remove(part)
+                raise RuntimeError("模型文件校验失败（下载内容损坏），已清除，请重试")
+        os.replace(part, target_path)
+        global _MATTING_SESSION
+        _MATTING_SESSION = None
+        _cleanup_old_matting_model()
+        task.update({"downloading": False, "verifying": False, "progress": 100, "done": True, "error": "", "speed": 0})
+        print(f"[Matting] 本地抠图模型下载完成并通过校验：{target_path}（{spec['variant']}）")
+    except Exception as exc:
+        task.update({"downloading": False, "verifying": False, "speed": 0, "error": str(exc)[:200]})
+        print(f"[Matting] 模型下载失败: {exc}")
+
+
+@app.get("/api/matting/model/status")
+async def matting_model_status():
+    """本地抠图模型状态：是否已下载、下载进度 / 速度 / 剩余时间、可读错误。"""
+    task = _MODEL_DOWNLOAD_TASKS.get(_MATTING_MODEL_TASK_ID) or {}
+    downloaded = _matting_model_downloaded()
+    spec = _matting_download_spec()
+    part = spec["path"] + ".part"
+    got = int(task.get("downloaded") or (os.path.getsize(part) if os.path.exists(part) else 0))
+    total = int(task.get("total") or spec["size"])
+    speed = float(task.get("speed") or 0)
+    # 已下载完时进度按「满」算：以前 downloaded_mb 会显示 0 让人以为没下
+    shown = total if downloaded else got
+    eta = int((total - shown) / speed) if speed > 1024 and task.get("downloading") else 0
+    size_mb = round(spec["size"] / 1024 / 1024)
+    runtime_ready = _matting_runtime_ready()
+    load_error = _MATTING_LOAD_ERROR.get("msg") or ("" if runtime_ready or not downloaded else
+                                                    _MATTING_COMPONENTS_MISSING_DETAIL)
+    available = bool(downloaded and runtime_ready and not _MATTING_LOAD_ERROR.get("msg"))
+    return {
+        "downloaded": downloaded,
+        "variant": spec["variant"],
+        # 真正生效的执行器/模型（首次抠图后才填），便于用户和排障确认 CoreML 有没有真的用上
+        "executor": _MATTING_ACTIVE.get("provider") or "",
+        "active_model": _MATTING_ACTIVE.get("model") or "",
+        "model_size": f"{size_mb} MB",
+        "model_size_mb": size_mb,
+        "downloading": bool(task.get("downloading")),
+        "verifying": bool(task.get("verifying")),
+        "progress": 100 if downloaded else int(task.get("progress") or (shown * 100 // max(1, total))),
+        "downloaded_mb": round(shown / 1024 / 1024, 1),
+        "total_mb": round(total / 1024 / 1024, 1),
+        "speed_mbps": round(speed / 1024 / 1024, 2),
+        "eta": eta,
+        "eta_seconds": eta,
+        "attempt": int(task.get("attempt") or 0),
+        "retrying": bool(task.get("downloading") and task.get("error_hint")),
+        "hint": task.get("error_hint") or "",
+        "cancelled": bool(task.get("cancelled")),
+        "error": task.get("error") or "",
+        # 本地抠图到底能不能用：只看「模型在 + 推理组件在 + 没记过加载错误」，
+        # 不在这里加载模型（928MB，状态接口要快）；真正的加载错误在第一次抠图后也会落到 load_error
+        "runtime_ready": runtime_ready,
+        "available": available,
+        "load_error": load_error,
+    }
+
+
+@app.post("/api/matting/model/download")
+async def matting_model_download():
+    """下载本地抠图模型（BiRefNet，约 928MB）。已在下载/已下载时直接返回；中断过的会接着下。"""
+    task_id = _MATTING_MODEL_TASK_ID
+    task = _MODEL_DOWNLOAD_TASKS.get(task_id)
+    if task and task.get("downloading"):
+        # 重复点下载：不重新起线程（避免两路同时在写同一个 .part）
+        return {"ok": True, "task_id": task_id, "already": True,
+                "progress": int(task.get("progress") or 0)}
+    spec = _matting_download_spec()
+    if _matting_model_downloaded():
+        return {"ok": True, "downloaded": True, "variant": spec["variant"],
+                "model_size_mb": round(spec["size"] / 1024 / 1024)}
+    part = spec["path"] + ".part"
+    resumed_from = os.path.getsize(part) if os.path.exists(part) else 0
+    _MODEL_DOWNLOAD_TASKS[task_id] = {"downloading": True, "progress": 0, "error": "", "done": False,
+                                      "cancel": False, "downloaded": resumed_from,
+                                      "total": int(spec["size"])}
+    Thread(target=_download_matting_model, args=(task_id,), daemon=True).start()
+    return {"ok": True, "task_id": task_id, "resumed_from_mb": round(resumed_from / 1024 / 1024, 1)}
+
+
+@app.post("/api/matting/model/cancel")
+async def matting_model_cancel():
+    """取消下载（已下载部分保留，下次接着下）。"""
+    task = _MODEL_DOWNLOAD_TASKS.get(_MATTING_MODEL_TASK_ID)
+    if task and task.get("downloading"):
+        task["cancel"] = True
+    return {"ok": True}
 
 # ---------------------------------------------------------------------------
 # 本地深度模型（Depth Anything V2 small，约 26MB）：和 RMBG 抠图同一套「按需下载」策略。
@@ -24414,36 +24640,107 @@ async def video_depth_model_cancel():
     return {"ok": True}
 
 
-_MATTING_EDIT_PROMPT = (
-    "图像抠图任务：请把图片的背景完整替换为纯绿色背景（#00FF00，RGB 0,255,0），"
-    "图片主体（{subject}）必须保持完全不变——外观、颜色、材质、纹理、细节与原始图片完全一致，"
-    "不要添加任何新元素，不要改变主体形状。只改背景，主体不能有任何变化。"
+_MATTING_CLOUD_MODEL = "gemini-nano-banana-3"
+# 云端抠图：透明背景生图 → 取生成图 alpha → 缩到原图尺寸 → 原图像素精修合成。
+_MATTING_CLOUD_PROMPT = (
+    "抠图任务：完整保留原图主体（外观、颜色、材质、纹理、形状与位置都不变），"
+    "背景全部变成完全透明（输出带 alpha 通道的 PNG）。不重画主体、不新增任何元素，"
+    "不要画任何底色、阴影、倒影或棋盘格。"
 )
-_MATTING_EDIT_PROMPT_NO_SUBJECT = (
-    "图像抠图任务：请把图片的背景完整替换为纯绿色背景（#00FF00，RGB 0,255,0），"
-    "图片中的主体对象必须保持完全不变——外观、颜色、材质、纹理、细节与原始图片完全一致，"
-    "不要添加任何新元素，不要改变主体形状。只改背景，主体不能有任何变化。"
-)
+_MATTING_ALPHA_MIN_PEAK = 0.02          # alpha 峰值低于它 = 上游压根没给主体
+_MATTING_ALPHA_MAX_CLEAR_RATIO = 0.995  # 几乎整张透明 = 主体没抠出来
 
 
-def chroma_key_to_transparent(img_bytes: bytes, orig_path: str = "") -> bytes:
-    """AI 绿幕图 → 透明 PNG（server/matting_refine.py）：
-    色度距离抠绿（背景色自动取样）→ 生成图和原图对得上时用原图像素（主体不被重画）→ 原图引导修边 → 去绿边/前景色去污染。"""
-    from PIL import Image
-    import numpy as np
-    from server import matting_refine as _mr
-    gen = np.array(Image.open(io.BytesIO(img_bytes)).convert("RGB"))
-    orig = None
-    if orig_path and os.path.isfile(orig_path):
-        try:
-            orig = np.array(ImageOps.exif_transpose(Image.open(orig_path)).convert("RGB"))
-        except Exception:
-            orig = None
-    rgba, used_original = _mr.greenscreen_to_rgba(gen, orig)
-    print(f"[Matting] 绿幕转透明完成（{'原图像素' if used_original else '生成图像素'}）")
-    out = io.BytesIO()
-    Image.fromarray(rgba, "RGBA").save(out, "PNG")
-    return out.getvalue()
+def _matting_local_enabled() -> bool:
+    """本地抠图默认开；NOVAI_MATTING_LOCAL=0 可硬关（排障时强制走云端）。"""
+    return (os.environ.get("NOVAI_MATTING_LOCAL") or "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _matting_cloud_model(provider) -> str:
+    """优先 gemini-nano-banana-3；没有就取第一个能原生输出透明背景的模型。"""
+    models = [str(m or "").strip() for m in (provider.get("image_models") or []) if str(m or "").strip()]
+    if _MATTING_CLOUD_MODEL in models:
+        return _MATTING_CLOUD_MODEL
+    for model in models:
+        if apimart_image_caps_for(provider, model).get("native_background"):
+            return model
+    if cloud_account.is_credits_mode():
+        # 积分模式用户端没有「API 设置」，别指路到不存在的入口。
+        detail = "云端的抠图模型暂时不可用，请稍后重试或联系管理员"
+    else:
+        detail = "抠图需要能输出透明背景的模型（gemini-nano-banana-3）：请在「设置 → API 设置」里给该平台配置后再试。"
+    raise HTTPException(status_code=400, detail=detail)
+
+
+def _refine_deps_available() -> bool:
+    """精修依赖是否齐（cv2 + numpy）：安装包没有 cv2，云端抠图必须能走纯 PIL 兜底。"""
+    try:
+        import importlib.util
+        return (importlib.util.find_spec("cv2") is not None
+                and importlib.util.find_spec("numpy") is not None)
+    except Exception:
+        return False
+
+
+def _matting_smoothstep_lut(e0: float = 0.15, e1: float = 0.85):
+    """0~255 alpha 的 smoothstep 查找表：把模型给的软边再拉一下对比。"""
+    lut = []
+    for value in range(256):
+        t = min(1.0, max(0.0, (value / 255.0 - e0) / (e1 - e0)))
+        lut.append(int(round((t * t * (3.0 - 2.0 * t)) * 255.0)))
+    return lut
+
+
+def _compose_cloud_matting_pil(gen_rgba: Image.Image, orig_rgb: Image.Image) -> Image.Image:
+    """没有 cv2/numpy 时的云端合成：alpha 缩放 → 轻微模糊 → smoothstep → 原图 RGB 合成。"""
+    from PIL import ImageFilter
+    alpha = gen_rgba.getchannel("A").resize(orig_rgb.size, Image.LANCZOS)
+    alpha = alpha.filter(ImageFilter.GaussianBlur(0.6))
+    alpha = alpha.point(_matting_smoothstep_lut())
+    out = orig_rgb.copy()
+    out.putalpha(alpha)
+    return out
+
+
+def _compose_cloud_matting(gen_bytes: bytes, orig_path: str):
+    """生成图 alpha → 原图尺寸 → 原图像素合成 RGBA。返回 (rgba, 原因)：失败时 rgba 为 None。
+
+    有 cv2 + numpy 时走 matting_refine 全量精修；没有（安装包）时用 PIL 兜底。
+    两条路都保证结果是「原图像素 + 模型给的轮廓」，不会退回生成图。
+    """
+    with Image.open(io.BytesIO(gen_bytes)) as gen_im:
+        has_alpha = image_has_alpha(gen_im)
+        gen_rgba = gen_im.convert("RGBA")
+        gen_rgba.load()
+    if not has_alpha:
+        return None, "上游没返回透明背景（图片没有 alpha 通道），请换模型或重试"
+    alpha = gen_rgba.getchannel("A")
+    hist = alpha.histogram()
+    total = max(1, sum(hist))
+    if alpha.getextrema()[1] / 255.0 < _MATTING_ALPHA_MIN_PEAK:
+        return None, "上游没把主体抠出来（整张图都是透明的），请换模型或重试"
+    clear_ratio = (hist[0] + hist[1]) / total
+    if clear_ratio > _MATTING_ALPHA_MAX_CLEAR_RATIO:
+        return None, "上游没把主体抠出来（画面几乎全透明），请换图或重试"
+    if clear_ratio == 0.0 or (hist[254] + hist[255]) / total > 0.999:
+        # 上游把原图原样画回来：没有透明像素就不是抠图，不能静默返回不透明图。
+        return None, "上游没把背景去掉（整张图仍是不透明的），请重试或换模型"
+    with Image.open(orig_path) as orig_im:
+        orig_rgb = ImageOps.exif_transpose(orig_im).convert("RGB")
+        orig_rgb.load()
+    if _refine_deps_available():
+        import numpy as np
+        from server import matting_refine as _mr
+        return _mr.alpha_png_to_rgba(np.array(gen_rgba), np.array(orig_rgb)), ""
+    return _compose_cloud_matting_pil(gen_rgba, orig_rgb), ""
+
+
+def _save_rgba_png(rgba, out_path: str):
+    if isinstance(rgba, Image.Image):
+        image = rgba if rgba.mode == "RGBA" else rgba.convert("RGBA")
+    else:
+        image = Image.fromarray(rgba, "RGBA")
+    image.save(out_path, "PNG")
 
 
 async def analyze_image_subject(raw_url: str):
@@ -24499,55 +24796,58 @@ async def analyze_image_subject(raw_url: str):
         return None
 
 
-async def _api_matting(raw_url: str, subject: str):
-    """API 抠图：复用生图编辑链路（Modelscope Qwen-Image-Edit），动态不写死。"""
-    src_path = output_file_from_url(raw_url)
-    from PIL import Image as PILImage
+async def _cloud_matting(raw_url: str, src_path: str):
+    """云端抠图：透明背景出图 → 取 alpha 缩到原图尺寸 → 原图像素精修 → 落盘透明 PNG（按输出档位计费）。"""
+    provider_id = member_provider("apimart")
+    provider = get_api_provider(provider_id)
+    model = _matting_cloud_model(provider)
     try:
-        with PILImage.open(src_path) as im:
-            w, h = im.size
-    except Exception:
-        w, h = 1024, 1024
-    # 尺寸：按原图比例选标准尺寸（上限 1536 内）
-    ratio = w / max(h, 1)
-    if ratio > 1.4:
-        size = "1536x1024"
-    elif ratio < 0.72:
-        size = "1024x1536"
-    else:
-        size = "1024x1024"
-    prompt = _MATTING_EDIT_PROMPT.format(subject=subject) if subject else _MATTING_EDIT_PROMPT_NO_SUBJECT
-    # 不写死具体型号：用用户在 ModelScope 配置的生图模型，优先图像编辑模型（名字带 edit）
+        with Image.open(src_path) as im:
+            width, height = im.size
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"读取原图失败：{str(exc)[:120]}")
+    resolution = "2K" if max(width, height) >= 1500 else "1K"
+    prompt = _MATTING_CLOUD_PROMPT
+    # 按输出档位估价：带上原图 width/height 会被当成 4K 卖，这里只给 resolution + 1 张。
+    charge = credits_charge_start("image", model, {"resolution": resolution, "rows": 1, "prompt": prompt},
+                                  provider=provider_id)
     try:
-        _ms_prov = get_api_provider("modelscope")
-    except HTTPException:
-        _ms_prov = None
-    _ms_models = [str(m or "").strip() for m in ((_ms_prov or {}).get("image_models") or []) if str(m or "").strip()]
-    _edit_models = [m for m in _ms_models if "edit" in m.lower()]
-    candidates = [("modelscope", m) for m in (_edit_models[:1] or _ms_models[:1])]
-    last_err = ""
-    for pid, mdl in candidates:
-        prov = get_api_provider(pid)
-        if not prov or not (prov.get("image_models") or []):
-            continue
+        result = await build_online_image_result(OnlineImageRequest(
+            prompt=prompt,
+            provider_id=provider_id,
+            model=model,
+            size="auto",
+            ratio="auto",
+            resolution=resolution,
+            background="transparent",
+            n=1,
+            reference_images=[{"url": raw_url, "name": "原图"}],
+        ))
+        images = [str(url or "").strip() for url in (result.get("images") or []) if str(url or "").strip()]
+        gen_path = output_file_from_url(images[0]) if images else ""
+        if not gen_path or not os.path.isfile(gen_path):
+            raise HTTPException(status_code=502, detail="上游没有返回抠图结果，请重试")
+        with open(gen_path, "rb") as fh:
+            gen_bytes = fh.read()
         try:
-            result = await build_online_image_result(OnlineImageRequest(
-                prompt=prompt,
-                provider_id=pid,
-                model=mdl,
-                size=size,
-                quality="high",
-                n=1,
-                reference_images=[{"url": raw_url}],
-            ))
-            urls = _agent_result_media_urls(result)
-            if urls:
-                return urls[0], pid
+            rgba, reason = await asyncio.to_thread(_compose_cloud_matting, gen_bytes, src_path)
         except Exception as exc:
-            last_err = str(getattr(exc, "detail", exc))[:200]
-            print(f"[Matting] {pid}/{mdl} 抠图失败: {last_err}")
-            continue
-    raise HTTPException(status_code=502, detail=f"抠图失败（所有可用平台均失败）：{last_err or '无可用生图平台'}")
+            raise HTTPException(status_code=502, detail=f"抠图结果处理失败：{str(exc)[:120]}")
+        if reason:
+            raise HTTPException(status_code=502, detail=reason)
+        out_filename = f"matting_{uuid.uuid4().hex}.png"
+        out_path = output_path_for(out_filename, "output")
+        await asyncio.to_thread(_save_rgba_png, rgba, out_path)
+    except Exception:
+        credits_charge_refund(charge, "matting_failed")
+        raise
+    credits = credits_charge_settle(charge, result=result)
+    return credits_attach({
+        "url": output_url_for(out_filename, "output"),
+        "name": f"抠图_{uuid.uuid4().hex[:6]}.png",
+        "kind": "image",
+        "mime": "image/png",
+    }, credits)
 
 
 @app.post("/api/image/matting/analyze")
@@ -24565,7 +24865,8 @@ async def image_matting_analyze(payload: ImageMattingRequest):
 
 @app.post("/api/image/matting")
 async def image_matting(payload: ImageMattingRequest):
-    """图片抠图（透明 PNG）。mode=api（默认）：AI 分析主体 → 生图 API 绿幕 → 转透明；mode=local：本地 BiRefNet 推理。"""
+    """图片抠图（透明 PNG）。mode=api（默认）：云端透明背景出图 + 原图像素精修；
+    mode=local：本机 BiRefNet 推理（模型与组件就绪即用，NOVAI_MATTING_LOCAL=0 可硬关）。"""
     raw_url = (payload.url or "").strip()
     if not raw_url:
         raise HTTPException(status_code=400, detail="缺少图片 URL")
@@ -24578,11 +24879,11 @@ async def image_matting(payload: ImageMattingRequest):
     if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
         raise HTTPException(status_code=400, detail="仅支持 png/jpg/webp 图片抠图")
     if payload.mode == "local":
-        if not _matting_model_downloaded():
-            raise HTTPException(status_code=400, detail="本地抠图模型未下载")
+        if not _matting_local_enabled():
+            raise HTTPException(status_code=400, detail="本地抠图已关闭（NOVAI_MATTING_LOCAL=0），请改用云端抠图")
         preflight = _matting_preflight_error()
-        if preflight and preflight != "本地抠图模型未下载":
-            raise HTTPException(status_code=500, detail=preflight)
+        if preflight:
+            raise HTTPException(status_code=400, detail=preflight)
         out_filename = f"matting_{uuid.uuid4().hex}.png"
         out_path = output_path_for(out_filename, "output")
         try:
@@ -24595,44 +24896,7 @@ async def image_matting(payload: ImageMattingRequest):
             "kind": "image",
             "mime": "image/png",
         }
-    # 第一步：主体分析（失败不影响）
-    subject = ""
-    try:
-        info = await analyze_image_subject(raw_url)
-        if info and info.get("subject"):
-            subject = info["subject"]
-    except Exception:
-        subject = ""
-    # 第二步：API 抠图（绿幕 → 本地转透明）
-    result_url, used_provider = await _api_matting(raw_url, subject)
-    # 结果下载 → 绿幕转透明 → 存 output/
-    try:
-        if str(result_url).startswith(("/output/", "/assets/")):
-            result_path = output_file_from_url(result_url)
-            with open(result_path, "rb") as f:
-                img_bytes = f.read()
-        else:
-            async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(None), timeout=httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0)) as client:
-                resp = await client.get(result_url)
-                resp.raise_for_status()
-                img_bytes = resp.content
-        transparent_bytes = await asyncio.to_thread(chroma_key_to_transparent, img_bytes, src_path)
-        out_filename = f"matting_{uuid.uuid4().hex}.png"
-        out_path = output_path_for(out_filename, "output")
-        with open(out_path, "wb") as f:
-            f.write(transparent_bytes)
-        result_url = output_url_for(out_filename, "output")
-    except Exception as exc:
-        print(f"[Matting] 绿幕转透明失败: {exc}")
-        raise HTTPException(status_code=502, detail=f"抠图结果处理失败：{str(exc)[:120]}")
-    return {
-        "url": result_url,
-        "name": f"抠图_{uuid.uuid4().hex[:6]}.png",
-        "kind": "image",
-        "mime": "image/png",
-        "subject": subject,
-        "provider": used_provider,
-    }
+    return await _cloud_matting(raw_url, src_path)
 
 
 class ImageSelectRegionRequest(BaseModel):
@@ -27523,6 +27787,22 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
             "speeds": _caps_list(mj.get("speeds")),
             "hd": _caps_list(mj.get("hd")),
         }
+        # draft / raw 是按版本声明的白名单（不是布尔），qualities 是数字档（0.25/0.5/1/2）：
+        # 面板据此给控件与禁用关系，前端不写死任何一项。
+        for key in ("draft", "raw_versions"):
+            values = _caps_list(mj.get(key))
+            if values:
+                payload["mj"][key] = values
+        qualities = []
+        for value in (mj.get("qualities") or ()):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if number > 0 and number not in qualities:
+                qualities.append(int(number) if float(number).is_integer() else number)
+        if qualities:
+            payload["mj"]["qualities"] = qualities
         mj_video_payload = _caps_mj_video_payload(mj.get("video"))
         if mj_video_payload:
             # 以前这里只传 versions/speeds/hd，mj.video 被整段丢掉 → 编辑器根本看不到 MJ 视频能力
@@ -29968,7 +30248,9 @@ async def build_online_image_result(payload: OnlineImageRequest, disconnect_chec
             payload.frame_count, payload.frame_duration_ms, payload.svg_model,
             getattr(payload, "midjourney_speed", ""), getattr(payload, "midjourney_stylize", 0),
             getattr(payload, "skill", ""), getattr(payload, "length", ""),
-            getattr(payload, "series_images", 0), getattr(payload, "resolution", None), disconnect_check)
+            getattr(payload, "series_images", 0), getattr(payload, "resolution", None), disconnect_check,
+            getattr(payload, "midjourney_draft", False), getattr(payload, "midjourney_quality", ""),
+            getattr(payload, "midjourney_raw", False))
         try:
             image_items = extract_images(raw_item) if isinstance(raw_item, dict) else [image_data]
         except HTTPException:
@@ -41122,7 +41404,16 @@ async def answer_storage_install_offer(data: dict):
 
 APIMART_MIDJOURNEY_API_ROOT = "https://api.apimart.ai"
 
-MIDJOURNEY_ACTION_PATHS = {
+# APIMart Midjourney 文档（2026-12，docs.apimart.ai/cn/api-reference/images/midjourney/*）里的全部生成入口。
+# 编辑器当前只暴露 imagine / blend / edits / upscale / variation / low-variation / high-variation /
+# reroll / zoom / pan / inpaint / remix-* 这一批动作；describe / modal / video 由各自的专用入口调用
+# （/api/midjourney/modal、midjourney-video 模型、describe 预留），所以不放进可执行动作表，
+# 但路径常量必须与文档一致，避免以后接 UI 时再写一份字面量。
+MIDJOURNEY_GENERATION_PATHS = {
+    "imagine": "/v1/midjourney/generations",
+    "blend": "/v1/midjourney/generations/blend",
+    "describe": "/v1/midjourney/generations/describe",
+    "edits": "/v1/midjourney/generations/edits",
     "upscale": "/v1/midjourney/generations/upscale",
     "variation": "/v1/midjourney/generations/variation",
     "low_variation": "/v1/midjourney/generations/low-variation",
@@ -41131,11 +41422,32 @@ MIDJOURNEY_ACTION_PATHS = {
     "zoom": "/v1/midjourney/generations/zoom",
     "pan": "/v1/midjourney/generations/pan",
     "inpaint": "/v1/midjourney/generations/inpaint",
+    "modal": "/v1/midjourney/generations/modal",
     "remix_subtle": "/v1/midjourney/generations/remix-subtle",
     "remix_strong": "/v1/midjourney/generations/remix-strong",
+    "video": "/v1/midjourney/generations/video",
 }
 
+# /api/midjourney/actions 能构造完整请求体的动作（其余入口走自己的专用请求模型）
+MIDJOURNEY_ACTION_PATHS = {
+    key: MIDJOURNEY_GENERATION_PATHS[key]
+    for key in ("upscale", "variation", "low_variation", "high_variation", "reroll", "zoom", "pan", "inpaint",
+                "remix_subtle", "remix_strong")
+}
+
+# 任务查询推荐 GET /v1/tasks/{task_id}；旧版 /v1/midjourney/{task_id} 仍兼容。
+# 前者 404 / 405 / 501（网关还没接这条路由）时按顺序回退，不影响轮询与状态判定。
+MIDJOURNEY_TASK_PATHS = ("/v1/tasks/{task_id}", "/v1/midjourney/{task_id}")
+MIDJOURNEY_TASK_FALLBACK_STATUSES = {404, 405, 501}
+
 MIDJOURNEY_SPEEDS = {"relax", "fast", "turbo"}
+# 文档参数白名单：版本（Niji 8 也可写成 version:"niji 8" 或 niji:true + version:"8"）、质量、HD、draft、raw。
+MIDJOURNEY_VERSIONS = {"8.2", "8.1", "7", "6.1", "5.2", "5.1"}
+MIDJOURNEY_NIJI_VERSIONS = {"8"}
+MIDJOURNEY_QUALITIES = (0.25, 0.5, 1, 2)
+MIDJOURNEY_HD_VERSIONS = {"8.2", "8.1", "niji 8"}
+MIDJOURNEY_DRAFT_VERSIONS = {"7", "8.1", "8.2", "niji 8"}
+MIDJOURNEY_RAW_VERSIONS = {"8.2"}
 
 # APIMart 官方最佳实践：可重试失败按 1s / 4s / 16s 指数退避；实测 apib.ai 的 MJ 提交通道会整片抖动
 # 十几秒（三次不同 FAST 通道连续被拒），5 秒窗口吃不掉，所以补 8s 档、最多 5 次尝试（首提 + 4 次重试），
@@ -41194,8 +41506,17 @@ class MidjourneySubmitRequest(BaseModel):
     provider_id: str = ""
     prompt: str = Field(default="", max_length=ONLINE_IMAGE_PROMPT_MAX_LENGTH)
     size: str = "1:1"
-    version: str = "6.1"
+    # 空 = 交给上游默认版本；Niji 8 写 "niji 8"（也接受 niji=true 的等价写法）
+    version: str = ""
+    niji: bool = False
     speed: str = "relax"
+    hd: bool = False
+    draft: bool = False
+    # 质量档：0.25 / 0.5 / 1 / 2；空 = 不发
+    quality: str = ""
+    # raw 是可选项（只有 v8.2 支持）：false = 不发，跟随上游默认
+    raw: bool = False
+    stylize: int = 0
     reference_images: List[AIReference] = []
     mode: str = "imagine"
 
@@ -42343,11 +42664,24 @@ async def midjourney_result(provider, task_id: str, download_images=True):
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,240}", safe_task_id):
         raise HTTPException(status_code=400, detail="Midjourney 任务 ID 不合法。")
     timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)
+    # 任务查询首走文档推荐的 GET /v1/tasks/{task_id}；网关还没接这条路由（404 / 405 / 501）
+    # 或网络层不可用时回退到兼容的 /v1/midjourney/{task_id}，轮询与状态判定完全不变。
+    response = None
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        response = await client.get(
-            f"{apimart_api_base(provider)}/v1/midjourney/{urllib.parse.quote(safe_task_id, safe='')}",
-            headers=api_headers(provider=provider),
-        )
+        for index, template in enumerate(MIDJOURNEY_TASK_PATHS):
+            last = index + 1 == len(MIDJOURNEY_TASK_PATHS)
+            url = f"{apimart_api_base(provider)}{template.format(task_id=urllib.parse.quote(safe_task_id, safe=''))}"
+            try:
+                response = await client.get(url, headers=api_headers(provider=provider))
+            except httpx.TransportError as exc:
+                if last:
+                    raise HTTPException(status_code=502, detail=f"查询 Midjourney 任务失败：{http_error_detail(exc)}") from exc
+                continue
+            if not last and response.status_code in MIDJOURNEY_TASK_FALLBACK_STATUSES:
+                continue
+            break
+    if response is None:
+        raise HTTPException(status_code=502, detail="查询 Midjourney 任务失败：没有拿到上游响应。")
     try:
         raw = response.json()
     except ValueError:
@@ -42383,15 +42717,15 @@ async def midjourney_result(provider, task_id: str, download_images=True):
     }
 
 MIDJOURNEY_PROMPT_LIMIT = 2000
-MIDJOURNEY_VERSIONS = {"8.2", "8.1", "7", "6.1", "5.2", "5.1"}
 # 与前端 novai-canvas-ui/src/canvas/canvas-next/midjourney.ts 同一套规则（node 测试对拍两边输出）。
 # MJ 把提示词里的 "-xxx" 当参数解析：单横杠这种非法 token 会被直接拒单
 # （真机失败样本：upstream code=9 upstream submit failure，提示词尾部残留 "-ar 16:9 -v 6.0"，
 #  同一段文字把这两个 token 去掉就一次成功）。
 # 所以这里做「规范化 + 映射」而不是全删：
 #   * 所有 -flag / --flag 一律写回合法的 --flag；
-#   * ar / v / s 画布 body 里已有等价字段（body 优先），从提示词摘掉避免打架；
-#   * --no / --iw / --cref / --sref / --weird / --chaos / --tile / --repeat / --raw / --stop / --cw / --sw
+#   * ar / v / s / q / hd / draft / niji / raw 在 body 里有等价字段（body 优先），从提示词摘出来；
+#   * 摘出来的参数值先做语法校验，非法值（--v foo、--q 3、--ar 16x9）整条丢掉，绝不发给上游；
+#   * --no / --iw / --cref / --sref / --weird / --chaos / --tile / --repeat / --stop / --cw / --sw
 #     面板没有对应控件，原样保留（规范化后交给上游 MJ 自己解析），不静默丢用户能力；
 #   * 只认下面这些已知参数名，正文里的普通连字符（black slip dress / e-commerce）永远不动。
 _MIDJOURNEY_PARAM_NAMES = (
@@ -42405,11 +42739,18 @@ _MIDJOURNEY_BODY_PARAMS = {
     "ar": "aspect", "aspect": "aspect",
     "v": "version", "version": "version",
     "s": "stylize", "stylize": "stylize",
+    "q": "quality", "quality": "quality",
+    "hd": "hd", "draft": "draft", "niji": "niji", "raw": "raw",
 }
+# 开关型参数：空值 / true / 1 视为开；false / 0 视为关；其它值整条丢掉
+_MIDJOURNEY_FLAG_PARAMS = {"hd", "draft", "raw"}
+_MIDJOURNEY_FLAG_TRUE = {"", "true", "1", "yes", "on"}
+_MIDJOURNEY_FLAG_FALSE = {"false", "0", "no", "off"}
 _MIDJOURNEY_PARAM_VALUE_OK = {
     "aspect": re.compile(r"^\d{1,2}:\d{1,2}$"),
     "version": re.compile(r"^\d{1,2}(?:\.\d)?$"),
     "stylize": re.compile(r"^\d{1,4}$"),
+    "quality": re.compile(r"^\d{1,3}(?:\.\d{1,2})?$"),
 }
 # (^|空白) + 横杠 + 已知参数名 + 可选值；横杠先收下来，替换时按「映射 / 保留」决定怎么写回
 _MIDJOURNEY_PARAM_RE = re.compile(
@@ -42433,20 +42774,38 @@ _MIDJOURNEY_PROMPT_RULES = (
 )
 
 def _midjourney_body_param(name, value):
-    """这个 token 是不是「body 里有等价字段」的参数；值得像样才算，否则保留给上游判定。"""
+    """映射到 body 的参数：返回 (字段, 规范化值)；None = 不映射。
+
+    开关型参数空值 / 1 / true 视为开，0 / false 视为关；语法不合法的值返回 (字段, None)，
+    由调用方把整条 token 丢掉——非法值既不能留在提示词里发给上游，也不能当成 body 字段。
+    """
     key = _MIDJOURNEY_BODY_PARAMS.get(str(name or "").lower())
     if not key:
         return None
+    text = str(value or "").strip()
+    lowered = text.lower()
+    if key in _MIDJOURNEY_FLAG_PARAMS:
+        if lowered in _MIDJOURNEY_FLAG_TRUE:
+            return key, "true"
+        if lowered in _MIDJOURNEY_FLAG_FALSE:
+            return key, "false"
+        return key, None
+    if key == "niji":
+        if lowered in _MIDJOURNEY_FLAG_TRUE:
+            return key, "true"
+        if re.fullmatch(r"\d{1,2}(?:\.\d)?", lowered):
+            return key, lowered
+        return key, None
     pattern = _MIDJOURNEY_PARAM_VALUE_OK.get(key)
-    if not pattern or not pattern.match(str(value or "").strip()):
-        return None
-    return key
+    if not pattern or not pattern.match(text):
+        return key, None
+    return key, text
 
 def midjourney_prompt_params(prompt, limit=MIDJOURNEY_PROMPT_LIMIT):
     """把提示词清成一行并拆出可映射到 body 的 MJ 参数。
 
-    返回 (清洗后的提示词, {"aspect"/"version"/"stylize": 原始值})。
-    ar / v / s 摘掉交给 body（body 优先），其余参数规范成 --flag 后原样留在提示词里。
+    返回 (清洗后的提示词, {"aspect"/"version"/"stylize"/"quality"/"hd"/"draft"/"niji"/"raw": 原始值})。
+    body 有等价字段的参数摘掉（body 优先）；非法的值连 token 一起丢掉，不发上游。
     """
     text = str(prompt or "")
     for pattern, replacement in _MIDJOURNEY_PROMPT_RULES:
@@ -42457,9 +42816,11 @@ def midjourney_prompt_params(prompt, limit=MIDJOURNEY_PROMPT_LIMIT):
         prefix, _dashes, name, value = match.group(1), match.group(2), match.group(3), match.group(4)
         value = str(value or "").strip()
         suffix = (" " + value) if value else ""
-        key = _midjourney_body_param(name, value)
-        if key:
-            params.setdefault(key, value)
+        mapped = _midjourney_body_param(name, value)
+        if mapped:
+            key, normalized = mapped
+            if normalized is not None and normalized != "false":
+                params.setdefault(key, normalized)
             return prefix or ""
         return "%s--%s%s" % (prefix or "", name, suffix)
 
@@ -42471,7 +42832,8 @@ def midjourney_prompt_params(prompt, limit=MIDJOURNEY_PROMPT_LIMIT):
 
 def midjourney_prompt_text(prompt, limit=MIDJOURNEY_PROMPT_LIMIT):
     """Midjourney 只收一行纯文本：清掉 markdown 记号、压成一行、规范化 MJ 参数 token。
-    ar / v / s 这类 body 有等价字段的参数会被摘掉（见 midjourney_prompt_params）。"""
+    ar / v / s / q / hd / draft / niji / raw 这类 body 有等价字段的参数会被摘掉
+    （见 midjourney_prompt_params）。"""
     return midjourney_prompt_params(prompt, limit)[0]
 
 def midjourney_explicit_size(size):
@@ -42479,7 +42841,155 @@ def midjourney_explicit_size(size):
     text = str(size or "").strip()
     return bool(re.fullmatch(r"\d+\s*[x×]\s*\d+", text) or re.fullmatch(r"\d{1,2}:\d{1,2}", text))
 
-async def generate_apimart_midjourney_provider_image(prompt, size, reference_images, provider, version="", hd=False, speed="", stylize=0, count=1):
+def _midjourney_flag(value):
+    """提示词里的开关参数值（"true"/"false"）→ 布尔；缺省 / None 一律 False。"""
+    text = str(value if value is not None else "").strip().lower()
+    return bool(text) and text in _MIDJOURNEY_FLAG_TRUE
+
+def midjourney_normalize_version(version="", niji=False):
+    """版本归一：返回 (版本号, 是否 Niji)；非法返回 None。
+
+    文档写法都收：version="niji 8"、niji=True + version="8"、niji=True 不带版本。
+    不带版本的 Niji 交给上游默认 Niji 7（不往 body 塞 version）。
+    """
+    text = str(version or "").strip().lower()
+    if text.startswith("niji"):
+        niji = True
+        text = text[len("niji"):].strip()
+    if niji:
+        if text and text not in MIDJOURNEY_NIJI_VERSIONS:
+            return None
+        return text, True
+    if not text:
+        return "", False
+    if text not in MIDJOURNEY_VERSIONS:
+        return None
+    return text, False
+
+def midjourney_version_key(version, niji):
+    """HD / draft / raw 白名单比对用的键：Niji 是 "niji 8"（不带版本按默认 Niji 7）。"""
+    if niji:
+        return "niji " + (version or "7")
+    return version or ""
+
+def midjourney_quality_value(quality):
+    """质量档只认 0.25 / 0.5 / 1 / 2；空值返回 0（= 不传），其它值 400。"""
+    text = str(quality or "").strip().lower()
+    if not text or text == "auto":
+        return 0
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value not in MIDJOURNEY_QUALITIES:
+        raise HTTPException(status_code=400, detail="Midjourney 质量档仅支持 0.25、0.5、1 或 2。")
+    return int(value) if float(value).is_integer() else value
+
+def midjourney_prompt_options(params):
+    """提示词里摘出的 MJ 参数 → 已校验的 body 字段。
+
+    提示词是用户正文：非法项静默丢掉（不拿它去撞上游 400）；显式请求字段的校验见
+    midjourney_request_fields。hd / draft 在这里不做互斥判定，交给统一的那一处报可读错误。
+    """
+    params = params if isinstance(params, dict) else {}
+    raw_version = str(params.get("version") or "").strip()
+    niji_raw = str(params.get("niji") or "").strip().lower()
+    niji = bool(niji_raw) or raw_version.lower().startswith("niji")
+    if niji and niji_raw not in ("", "true"):
+        raw_version = niji_raw
+    normalized = midjourney_normalize_version(raw_version, niji)
+    options = {}
+    if normalized is not None:
+        version, is_niji = normalized
+        if is_niji:
+            options["niji"] = True
+        if version:
+            options["version"] = version
+    plain_version, plain_niji = normalized or ("", False)
+    key = midjourney_version_key(plain_version, plain_niji)
+    if _midjourney_flag(params.get("hd")) and (not key or key in MIDJOURNEY_HD_VERSIONS):
+        options["hd"] = True
+    if _midjourney_flag(params.get("draft")) and (not key or key in MIDJOURNEY_DRAFT_VERSIONS):
+        options["draft"] = True
+    quality = str(params.get("quality") or "").strip()
+    if quality:
+        try:
+            options["quality"] = midjourney_quality_value(quality)
+        except HTTPException:
+            pass
+    stylize = midjourney_stylize_value(params.get("stylize"))
+    if stylize:
+        options["stylize"] = stylize
+    return options
+
+def midjourney_prompt_raw(params, version="", niji=False):
+    """提示词里的 --raw 是宽松项：实际生效版本支持 raw 才带上，不支持就静默丢掉（不 400）。"""
+    params = params if isinstance(params, dict) else {}
+    if not _midjourney_flag(params.get("raw")):
+        return False
+    normalized = midjourney_normalize_version(version, niji)
+    if normalized is None:
+        return False
+    return midjourney_version_key(*normalized) in MIDJOURNEY_RAW_VERSIONS
+
+def midjourney_request_fields(version="", niji=False, hd=False, draft=False, quality="", stylize=0, speed="", raw=False):
+    """按 APIMart 文档拼 MJ body 的可选字段（显式请求：非法值一律 400，不拿去撞上游）。
+
+    version：8.2 / 8.1 / 7 / 6.1 / 5.2 / 5.1；Niji 8 用 version="niji 8" 或 niji=True + version="8"；
+    hd：v8.1 / v8.2 / Niji 8；draft：v7 / v8.1 / v8.2 / Niji 8；两者互斥；
+    quality：0.25 / 0.5 / 1 / 2；raw：可选项，只有调用方显式 raw=True 且版本为 v8.2 才下发
+    （不传 / raw=False = 不发，跟随上游默认；其它版本显式要 raw 本地 400）。
+    """
+    fields = {}
+    normalized = midjourney_normalize_version(version, niji)
+    if normalized is None:
+        raise HTTPException(
+            status_code=400,
+            detail="不支持的 Midjourney 版本：%s（可选 8.2 / 8.1 / 7 / 6.1 / 5.2 / 5.1，Niji 8 写 niji 8）" % version,
+        )
+    version_value, niji_flag = normalized
+    if niji_flag:
+        fields["niji"] = True
+    if version_value:
+        fields["version"] = version_value
+    key = midjourney_version_key(version_value, niji_flag)
+    if hd and draft:
+        raise HTTPException(
+            status_code=400,
+            detail="Midjourney 的 HD 与 draft 不能同时开启：HD 支持 v8.1 / v8.2 / Niji 8，"
+                   "draft 支持 v7 / v8.1 / v8.2 / Niji 8，请二选一。",
+        )
+    if hd:
+        if key and key not in MIDJOURNEY_HD_VERSIONS:
+            raise HTTPException(status_code=400, detail="Midjourney HD 仅支持 v8.1、v8.2 或 Niji 8（当前版本 %s）。" % key)
+        fields["hd"] = True
+    if draft:
+        if key and key not in MIDJOURNEY_DRAFT_VERSIONS:
+            raise HTTPException(status_code=400, detail="Midjourney draft 仅支持 v7、v8.1、v8.2 或 Niji 8（当前版本 %s）。" % key)
+        fields["draft"] = True
+    quality_value = midjourney_quality_value(quality)
+    if quality_value:
+        fields["quality"] = quality_value
+    # raw 是 v8.2 的可选项：只有显式开启才下发，默认不发（跟随上游默认）；
+    # 显式要 raw 但版本不支持（含未指定版本）时本地 400，不拿去撞上游。
+    if raw:
+        if key not in MIDJOURNEY_RAW_VERSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail="Midjourney raw 仅支持 v8.2（当前版本 %s）。" % (key or "未指定"),
+            )
+        fields["raw"] = True
+    stylize_value = midjourney_stylize_value(stylize)
+    if stylize_value:
+        fields["stylize"] = stylize_value
+    # 无效速度沿用旧行为：静默不发（/api/midjourney/submit 入口另有 400 校验），
+    # 不因为一个脏值把整次生成打死。
+    speed_value = str(speed or "").strip().lower()
+    if speed_value in MIDJOURNEY_SPEEDS:
+        fields["speed"] = speed_value
+    return fields
+
+async def generate_apimart_midjourney_provider_image(prompt, size, reference_images, provider, version="", hd=False, speed="", stylize=0, count=1, draft=False, quality="", raw=False):
     ratio, _resolution = apimart_size_resolution(size)
     cleaned_prompt, prompt_params = midjourney_prompt_params(prompt)
     if not cleaned_prompt:
@@ -42488,32 +42998,26 @@ async def generate_apimart_midjourney_provider_image(prompt, size, reference_ima
     if prompt_params.get("aspect") and not midjourney_explicit_size(size):
         ratio = str(prompt_params["aspect"])
     body = {"prompt": cleaned_prompt, "size": ratio, "metadata": {"source": "infinite-canvas"}}
-    version = str(version or "").strip()
-    # --v 同理：body 没传版本时才用提示词里那个（且必须是接口白名单内的版本，别拿非法值去撞 400）
-    if not version and str(prompt_params.get("version") or "").strip() in MIDJOURNEY_VERSIONS:
-        version = str(prompt_params["version"]).strip()
-    if version:
-        if version not in MIDJOURNEY_VERSIONS:
-            raise HTTPException(status_code=400, detail=f"不支持的 Midjourney 版本：{version}")
-        body["version"] = version
-    if hd:
-        if version and version not in {"8.2", "8.1"}:
-            raise HTTPException(status_code=400, detail="Midjourney HD 仅支持 v8.1 或 v8.2。")
-        body["hd"] = True
-    # 速度 / 风格化走 body 字段：提示词里的 -- 会被 midjourney_prompt_text 压成 -，
-    # 不显式下发 speed 就等于上游默认 relax，任务会一直卡在 RELAX 通道提交失败（code=9）。
-    speed = str(speed or "").strip().lower()
-    if speed in MIDJOURNEY_SPEEDS:
-        body["speed"] = speed
-    stylize = midjourney_stylize_value(stylize) or midjourney_stylize_value(prompt_params.get("stylize"))
-    if stylize:
-        body["stylize"] = stylize
+    # 提示词里的 --v / --niji / --hd / --draft / --q 先按「宽松」校验：非法项丢掉，不撞上游；
+    # 显式请求字段（面板）按「严格」校验：非法值 400 并给可读中文。
+    prompt_options = midjourney_prompt_options(prompt_params)
+    explicit_version = str(version or "").strip()
+    version_text = explicit_version or str(prompt_options.get("version") or "")
+    niji = bool(prompt_options.get("niji")) and not explicit_version
+    hd = bool(hd) or prompt_options.get("hd") is True
+    draft = bool(draft) or prompt_options.get("draft") is True
+    quality_text = str(quality or "").strip() or str(prompt_options.get("quality") or "")
+    stylize = stylize or prompt_options.get("stylize") or 0
+    raw = bool(raw) or midjourney_prompt_raw(prompt_params, version_text, niji)
+    body.update(midjourney_request_fields(
+        version=version_text, niji=niji, hd=hd, draft=draft,
+        quality=quality_text, stylize=stylize, speed=speed, raw=raw))
     image_urls = await midjourney_reference_urls(reference_images)
     if image_urls:
         body["image_urls"] = image_urls
     deadline = time.monotonic() + APIMART_IMAGE_TASK_TIMEOUT
     attempts = 1
-    _raw, task_id = await apimart_midjourney_request(provider, "/v1/midjourney/generations", body)
+    _raw, task_id = await apimart_midjourney_request(provider, MIDJOURNEY_GENERATION_PATHS["imagine"], body)
     initial_delay = APIMART_IMAGE_INITIAL_POLL_DELAY
     while time.monotonic() < deadline:
         if initial_delay:
@@ -42529,7 +43033,7 @@ async def generate_apimart_midjourney_provider_image(prompt, size, reference_ima
                 print(f"[midjourney] 任务失败（第 {attempts} 次，task_id={task_id}）：{failure}，退避后重新提交")
                 await asyncio.sleep(midjourney_retry_backoff(attempts))
                 attempts += 1
-                _raw, task_id = await apimart_midjourney_request(provider, "/v1/midjourney/generations", body)
+                _raw, task_id = await apimart_midjourney_request(provider, MIDJOURNEY_GENERATION_PATHS["imagine"], body)
                 initial_delay = APIMART_IMAGE_INITIAL_POLL_DELAY
                 continue
             raise HTTPException(status_code=502, detail=f"Midjourney 任务失败：{midjourney_error_message(failure, attempts=attempts - 1)}")
@@ -42566,26 +43070,41 @@ async def submit_midjourney(payload: MidjourneySubmitRequest):
     if mode not in {"imagine", "blend", "edit"}:
         raise HTTPException(status_code=400, detail="不支持的 Midjourney 节点模式。")
     image_urls = await midjourney_reference_urls([ref.dict() for ref in payload.reference_images if ref.url])
-    prompt = midjourney_prompt_text(str(payload.prompt or "").strip())
+    cleaned_prompt, prompt_params = midjourney_prompt_params(str(payload.prompt or "").strip())
     if mode == "blend":
         if not 2 <= len(image_urls) <= 4:
             raise HTTPException(status_code=400, detail="Midjourney 多图融合需要连接 2 到 4 张图片。")
         body = {"image_urls": image_urls, "size": size, "speed": speed, "metadata": {"source": "infinite-canvas"}}
-        path = "/v1/midjourney/generations/blend"
+        path = MIDJOURNEY_GENERATION_PATHS["blend"]
     elif mode == "edit":
-        if not prompt:
+        if not cleaned_prompt:
             raise HTTPException(status_code=400, detail="Midjourney 图片编辑需要提示词。")
         if not image_urls:
             raise HTTPException(status_code=400, detail="Midjourney 图片编辑需要连接至少一张图片。")
-        body = {"prompt": prompt, "image_urls": image_urls, "size": size, "speed": speed, "metadata": {"source": "infinite-canvas"}}
-        path = "/v1/midjourney/generations/edits"
+        body = {"prompt": cleaned_prompt, "image_urls": image_urls, "size": size, "speed": speed, "metadata": {"source": "infinite-canvas"}}
+        path = MIDJOURNEY_GENERATION_PATHS["edits"]
     else:
-        if not prompt:
+        if not cleaned_prompt:
             raise HTTPException(status_code=400, detail="Midjourney 文生图需要提示词。")
-        body = {"prompt": prompt, "size": size, "version": str(payload.version or "6.1").strip()[:24], "speed": speed, "metadata": {"source": "infinite-canvas"}}
+        prompt_options = midjourney_prompt_options(prompt_params)
+        explicit_version = str(payload.version or "").strip()
+        version_text = explicit_version or str(prompt_options.get("version") or "")
+        niji = bool(payload.niji) or (bool(prompt_options.get("niji")) and not explicit_version)
+        raw = bool(payload.raw) or midjourney_prompt_raw(prompt_params, version_text, niji)
+        body = {"prompt": cleaned_prompt, "size": size, "metadata": {"source": "infinite-canvas"}}
+        body.update(midjourney_request_fields(
+            version=version_text,
+            niji=niji,
+            hd=bool(payload.hd) or prompt_options.get("hd") is True,
+            draft=bool(payload.draft) or prompt_options.get("draft") is True,
+            quality=str(payload.quality or "").strip() or str(prompt_options.get("quality") or ""),
+            stylize=payload.stylize or prompt_options.get("stylize") or 0,
+            speed=speed,
+            raw=raw,
+        ))
         if image_urls:
             body["image_urls"] = image_urls
-        path = "/v1/midjourney/generations"
+        path = MIDJOURNEY_GENERATION_PATHS["imagine"]
     raw, task_id = await apimart_midjourney_request(provider, path, body)
     return {"task_id": task_id, "status": midjourney_task_status(raw) or "queued", "provider_id": provider["id"], "mode": mode, "raw": raw}
 
@@ -42648,7 +43167,7 @@ async def submit_midjourney_modal(payload: MidjourneyModalRequest):
         "speed": speed,
         "metadata": {"source": "infinite-canvas"},
     }
-    raw, submitted_task_id = await apimart_midjourney_request(provider, "/v1/midjourney/generations/modal", body)
+    raw, submitted_task_id = await apimart_midjourney_request(provider, MIDJOURNEY_GENERATION_PATHS["modal"], body)
     return {"task_id": submitted_task_id, "status": midjourney_task_status(raw) or "submitted", "provider_id": provider["id"], "raw": raw}
 
 @app.get("/api/midjourney/tasks/{task_id}")
@@ -56247,7 +56766,7 @@ async def _canvas_action_local(args):
                 except Exception as exc:
                     failure = f"抠图失败：{exc}"
         else:
-            failure = "本地抠图模型未下载"
+            failure = _MATTING_MODEL_MISSING_DETAIL
         if failure and wants_new_scene:
             raise _canvas_action_cutout_no_model(failure)
         if failure:
@@ -56544,7 +57063,7 @@ async def _canvas_action_cutout_batch(args):
         raise AgentToolError("本地抠图模型还没下载：打开图片节点「更多 → 抠图」下载（约 170MB，免费离线）后再试；"
                              + _CUTOUT_MODEL_NEXT_STEPS, code="tool_unavailable")
     preflight = _matting_preflight_error()
-    if preflight and preflight != "本地抠图模型未下载":
+    if preflight:
         raise AgentToolError(preflight, code="tool_unavailable")
 
     provider_hint = str(_MATTING_ACTIVE.get("provider") or _matting_provider_choice())
@@ -71918,8 +72437,10 @@ _auth_service.set_asset_hooks(purge=purge_user_asset_data, impact=asset_account_
 from server.routes.split_layers import router as _split_layers_router
 app.include_router(_split_layers_router)
 
-# 拆分图层大依赖按需下载（/api/split/deps*，server/routes/pydeps.py）已停用：拆分改走云端模型，
-# 客户端不再下载 onnxruntime / cv2 / scipy / numpy，路由也不挂载（文件保留供回滚）。
+# 本地抠图 / 拆分的大依赖按需下载（/api/split/deps*）：numpy/scipy 随包已有，
+# 安装时只下缺的 cv2/onnxruntime（见 server/pydeps.py）；import 时把 <数据目录>/pydeps 注入 sys.path。
+from server.routes.pydeps import router as _split_deps_router  # noqa: E402
+app.include_router(_split_deps_router)
 
 # macOS/Linux 的 ffmpeg 按需下载：/api/media/ffmpeg*
 from server.routes.ffbin import router as _ffbin_router  # noqa: E402

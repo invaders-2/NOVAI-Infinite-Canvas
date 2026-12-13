@@ -167,6 +167,21 @@ def normalize_caps(value: Any) -> Dict[str, Any]:
             "speeds": _clean_strings(mj.get("speeds")),
             "hd": _clean_strings(mj.get("hd")),
         }
+        # 2026-12 文档契约：draft / raw_versions 是按版本声明的白名单，qualities 是数字档
+        for field in ("draft", "raw_versions"):
+            values = _clean_strings(mj.get(field))
+            if values:
+                out["mj"][field] = values
+        qualities: List[Any] = []
+        for item in (mj.get("qualities") if isinstance(mj.get("qualities"), list) else []):
+            try:
+                number = float(item)
+            except (TypeError, ValueError):
+                continue
+            if number > 0 and number not in qualities:
+                qualities.append(int(number) if float(number).is_integer() else number)
+        if qualities:
+            out["mj"]["qualities"] = qualities
         mj_video = _normalize_mj_video(mj.get("video"))
         if mj_video:
             out["mj"]["video"] = mj_video
@@ -230,6 +245,32 @@ def is_stale_midjourney_image_caps(model: Any, kind: Any, caps: Any) -> bool:
     mj = caps.get("mj") if isinstance(caps.get("mj"), dict) else {}
     return (list(caps.get("batch") or []) == STALE_MIDJOURNEY_CAPS["batch"]
             and list(mj.get("speeds") or []) == STALE_MIDJOURNEY_CAPS["speeds"])
+
+
+# 2026-12 文档补进 mj 的新契约字段。v10 及更早的更新包把 mj 整块写死、没有这些键，
+# 字段级合并会把 mj 整块覆盖回旧值 → 运行时丢掉 mj，让代码表（含 Niji 8 / draft / quality / raw）生效。
+MIDJOURNEY_MJ_CONTRACT_FIELDS = ("draft", "qualities", "raw_versions")
+
+
+def strip_stale_midjourney_mj_caps(model: Any, kind: Any, caps: Any) -> Any:
+    """旧更新包写死的 midjourney mj（缺 2026-12 契约字段）→ 删掉 mj，回落到代码能力表。
+
+    只认 midjourney 图片：其它模型 / 用户自己补齐了新字段的覆盖一律不动。
+    """
+    if str(model or "").strip().lower() != "midjourney":
+        return caps
+    if str(kind or "image").strip().lower() != "image":
+        return caps
+    if not isinstance(caps, dict):
+        return caps
+    mj = caps.get("mj")
+    if not isinstance(mj, dict):
+        return caps
+    if any(field in mj for field in MIDJOURNEY_MJ_CONTRACT_FIELDS):
+        return caps
+    trimmed = dict(caps)
+    trimmed.pop("mj", None)
+    return trimmed
 
 
 def normalize_parameter_changes(value: Any) -> List[dict]:

@@ -398,7 +398,11 @@ def settle_charge(charge_id: int, actual_price: float, actual_cost_usd: float, a
                   profit_usd: float, actual: bool = False, note: str = "",
                   matched_spec: str = "", pricing_source: str = "",
                   overdraft_limit=None, cost_source: str = "") -> Dict[str, Any]:
-    """按实际结算：多退少补；同一 charge 幂等（非 pending 直接返回现状）。"""
+    """按实际结算：多退少补；同一 charge 幂等（非 pending 直接返回现状）。
+
+    matched_spec / pricing_source / cost_source 传空 = 保留建单时的原值（结算方不传这些参数
+    不代表要把已算好的价目档位清掉），传了才覆盖。
+    """
     conn = connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -432,13 +436,15 @@ def settle_charge(charge_id: int, actual_price: float, actual_cost_usd: float, a
             final_note = (final_note + "；" if final_note else "") + "overdrawn_over_limit=1"
         conn.execute(
             "UPDATE credit_charges SET charged = ?, cost_usd = ?, price_usd = ?, profit_usd = ?, "
-            "status = 'settled', settled_at = ?, actual = ?, matched_spec = ?, note = ?, "
+            "status = 'settled', settled_at = ?, actual = ?, note = ?, "
+            "matched_spec = CASE WHEN ? != '' THEN ? ELSE matched_spec END, "
             "pricing_source = CASE WHEN ? != '' THEN ? ELSE pricing_source END, "
             "overdrawn_over_limit = ?, "
             "cost_source = CASE WHEN ? != '' THEN ? ELSE cost_source END WHERE id = ?",
             (_credit_amount(target_charge), _clean_amount(actual_cost_usd), _clean_amount(actual_price_usd),
-             _clean_amount(profit_usd), settled_at, 1 if actual else 0, str(matched_spec or ""),
-             final_note, str(pricing_source or ""), str(pricing_source or ""), over_limit,
+             _clean_amount(profit_usd), settled_at, 1 if actual else 0,
+             final_note, str(matched_spec or ""), str(matched_spec or ""),
+             str(pricing_source or ""), str(pricing_source or ""), over_limit,
              str(cost_source or ""), str(cost_source or ""), int(charge_id)),
         )
         if abs(delta) > _EPSILON:

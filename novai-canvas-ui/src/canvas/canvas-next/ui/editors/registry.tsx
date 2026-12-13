@@ -8,7 +8,7 @@ import { isAssetRef } from "../../../canvasAssetRefs";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CanvasNode } from "../../../react-canvas/reactCanvasStore";
 import { relit } from "../../backend/mockEdit";
-import { GenError, type EditOp, type MattingModelStatus, type UpscaleRuntimeStatus } from "../../backend/types";
+import { GenError, type EditOp, type UpscaleRuntimeStatus } from "../../backend/types";
 import { maskedStructureScore } from "../../whitemodelScore.js";
 import { clamp, clampTrim, genOf, outOf, uid, withGen, type GenOutput, type ModelSpec, type VideoTrim } from "../../model";
 import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, markLayerWriteback, takeLayerWriteback } from "../../layerGroup";
@@ -21,6 +21,7 @@ import { closeModal, ModalHead, openModal, openPop } from "../overlay";
 import { useAssetUrl } from "../useAsset";
 import { openColorAdjust } from "./ColorAdjust";
 import { openLosslessEdit } from "./LosslessEdit";
+import { openLocalMatting } from "./localMatting";
 import { OutpaintFrame } from "./OutpaintFrame";
 import { Markup } from "./Markup";
 import { barAbove, useEdBar } from "./barPos";
@@ -55,8 +56,7 @@ function enhancePrompt(n: CanvasNode) {
   const o = outOf(n); const long = Math.max(Number(o?.w) || 0, Number(o?.h) || 0);
   return `把这张图做高清增强：清晰度提升到 2 倍分辨率${long ? `（原图长边 ${long}px，目标长边约 ${Math.round(long * 2)}px）` : ""}，锐化边缘与纹理、去除噪点与压缩痕迹；内容、构图、颜色完全不变。`;
 }
-/** 遮罩类编辑：说清「第几张参考图是什么」，并写明改完不要留标注笔迹 */
-const MASK_NOTE = "参考图说明：第一张是原图；第二张是涂抹遮罩（透明底上的笔迹标出要处理的部分，未标记区域请保持一模一样）。";
+/** 标注类编辑：说清「第几张参考图是什么」，并写明改完不要留标注笔迹（遮罩的说明由后端按实际发的遮罩图补，见 maskComposite） */
 const ANNOT_NOTE = "参考图说明：第一张是要改的原图；第二张是标注图层（透明底上只有红色笔迹，红色是标出要改的位置，不是要画进图里的内容）。";
 type EdState = { type: "crop" | "mask" | "outpaint" | "markup" | "whitemodel"; id: string; mode?: "redraw" | "erase" | "annot" } | null;
 let ed: EdState = null; const ls = new Set<() => void>();
@@ -281,67 +281,6 @@ async function transformImage(store: CanvasStore, id: string, op: "cw" | "ccw" |
 }
 
 /**
- * 人台档的输入预处理：本地 RMBG 把人物抠出来贴到纯白，再交给模型。
- * 原图里的椅子、包、道具会跟着进结果（真图实测：光靠提示词说「背景换成无缝纯白」保不住，模型照样留着），
- * 抠图是本地跑的、不花钱；抠不出来（没下模型 / 老后端）就返回空串，调用方照旧用原图，不影响出图。
- */
-async function subjectOnWhite(store: CanvasStore, req: { canvasId: string; nodeId: string; model?: ModelSpec; sourceUrl: string }, signal: AbortSignal) {
-  let cut: GenOutput | null = null;
-  try {
-    cut = await store.backend.editImage({ canvasId: req.canvasId, nodeId: req.nodeId, op: "cutout", model: req.model, sourceUrl: req.sourceUrl }, () => {}, signal);
-  } catch { return ""; }
-  if (!cut?.url) return "";
-  const im = await loadImg(await srcData(store, cut.url)).catch(() => null);
-  if (!im) return "";
-  const c = cv(im.naturalWidth, im.naturalHeight); const g = c.getContext("2d")!;
-  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0);
-  return c.toDataURL("image/png");
-}
-
-/**
- * 白模档的收边：模型经常把商品重画变形（鞋头被捏掉、整体缩小 / 挪位），
- * 生成完按原商品的抠图轮廓裁一遍 —— 轮廓、比例、位置强制跟原图一致，只留下模型做的石膏质感。
- * 轮廓先向外扩一点（长边 0.4% 画幅），避免把模型的柔和投影和边缘高光切掉。
- */
-async function clipToSilhouette(store: CanvasStore, resultUrl: string, sourceUrl: string, signal: AbortSignal) {
-  let cut: GenOutput | null = null;
-  try {
-    cut = await store.backend.editImage({ canvasId: store.state.canvasId, nodeId: "", op: "cutout", sourceUrl }, () => {}, signal);
-  } catch { return ""; }
-  if (!cut?.url) return "";
-  const [im, mask] = await Promise.all([loadImg(await srcData(store, resultUrl)).catch(() => null), loadImg(await srcData(store, cut.url)).catch(() => null)]);
-  if (!im || !mask) return "";
-  const W = im.naturalWidth, H = im.naturalHeight;
-  // 轮廓膨胀在 240px 缩略图上做（便宜），再放大当遮罩用
-  const s = 240 / Math.max(W, H);
-  const sw = Math.max(1, Math.round(W * s)), sh2 = Math.max(1, Math.round(H * s));
-  const small = cv(sw, sh2); const sg = small.getContext("2d")!;
-  sg.fillStyle = "#000"; sg.fillRect(0, 0, sw, sh2); sg.drawImage(mask, 0, 0, sw, sh2);
-  const sd = sg.getImageData(0, 0, sw, sh2); const a = new Float32Array(sw * sh2);
-  for (let i = 0, p = 0; i < sd.data.length; i += 4, p++) a[p] = sd.data[i];
-  const rad = Math.max(1, Math.round(Math.max(sw, sh2) * 0.004)); // ≈ 长边的 0.4%，只把边线放宽一点点
-  const dil = new Float32Array(a.length);
-  for (let y = 0; y < sh2; y++) for (let x = 0; x < sw; x++) {
-    let m = 0;
-    for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
-      const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= sw || yy >= sh2) continue;
-      const v = a[yy * sw + xx]; if (v > m) m = v;
-    }
-    dil[y * sw + x] = m;
-  }
-  const mcanvas = cv(sw, sh2); const mg = mcanvas.getContext("2d")!; const mi = mg.createImageData(sw, sh2);
-  for (let i = 0, p = 0; p < dil.length; i += 4, p++) { mi.data[i] = mi.data[i + 1] = mi.data[i + 2] = 255; mi.data[i + 3] = dil[p]; }
-  mg.putImageData(mi, 0, 0);
-  const maskFull = cv(W, H); const mfg = maskFull.getContext("2d")!;
-  mfg.imageSmoothingQuality = "high"; mfg.drawImage(mcanvas, 0, 0, W, H);
-  const out = cv(W, H); const g = out.getContext("2d")!;
-  g.drawImage(im, 0, 0);
-  g.globalCompositeOperation = "destination-in"; g.drawImage(maskFull, 0, 0);
-  g.globalCompositeOperation = "destination-over"; g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
-  return out.toDataURL("image/png");
-}
-
-/**
  * 走模型的编辑：目标节点进入生成态（同一套加载动效），可停止。
  * 用哪个模型？统一跟节点当前选中的生图模型（节点底栏那颗模型按钮），编辑不再自己挑模型。
  */
@@ -361,16 +300,7 @@ async function runEdit(store: CanvasStore, id: string, op: EditOp, label: string
     const wantTier = (rest.params as { tier?: string } | undefined)?.tier;
     const whiteTier: WhiteTier | null = op !== "whitemodel" ? null
       : wantTier === "clear" ? "clear" : wantTier === "blockout" ? "blockout" : "mannequin";
-    let req = { canvasId: store.state.canvasId, nodeId: tid, op, model, sourceUrl, ...rest };
-    // 本地预处理（只有带本地抠图的后端才做，模型没下载 / 老后端一律跳过、照旧走模型）：
-    //   人台 → 先把人物抠到纯白再送模型（原图里的椅子、包、道具会跟着进结果，提示词挡不住）；
-    //   白模 → 送原图（模型看原图才能做出石膏的明暗体块），生成完再按原轮廓收边（见 clipToSilhouette）。
-    const canMatte = typeof store.backend.mattingModelStatus === "function"
-      && !!(await store.backend.mattingModelStatus().catch(() => null))?.downloaded;
-    if (whiteTier === "mannequin" && canMatte) {
-      const prepped = await subjectOnWhite(store, req, abort.signal).catch(() => "");
-      if (prepped) req = { ...req, sourceUrl: prepped };
-    }
+    const req = { canvasId: store.state.canvasId, nodeId: tid, op, model, sourceUrl, ...rest };
     const onEvent = (e: { type: string; progress?: number }) => { if (e.type === "progress") store.patchRun(tid, { progress: clamp(Number(e.progress) || .02, .02, 1) }); };
     let out = await store.backend.editImage(req, onEvent, abort.signal);
     if (op === "whitemodel") {
@@ -388,11 +318,6 @@ async function runEdit(store: CanvasStore, id: string, op: EditOp, label: string
         return { ...o, url: flat || fixed };
       };
       out = await balanceOut(out);
-      // 白模档收边：模型容易把商品重画变形，用原图轮廓裁一遍，形状 / 位置 / 比例锁定在原商品上
-      if (tier === "blockout" && canMatte && out.url) {
-        const clipped = await clipToSilhouette(store, out.url, sourceUrl, abort.signal).catch(() => "");
-        if (clipped) out = { ...out, url: clipped };
-      }
       let verdict: { block?: string; warn?: string } = out.url
         ? await whiteModelIssue(await srcData(store, out.url), tier, before).catch(() => ({} as { block?: string; warn?: string }))
         : { block: "模型没有返回图片，换一个更强的图片模型再试一次" };
@@ -428,101 +353,24 @@ async function runEdit(store: CanvasStore, id: string, op: EditOp, label: string
   }
 }
 
-/* ---------- 抠图：走本地 RMBG，没下载模型就先引导下载（下载完自动继续抠图） ---------- */
+/* ---------- 抠图：云端（计费、开箱即用）/ 本地（免费、首次装组件与模型）由用户选 ---------- */
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-function etaText(sec: number) {
-  if (!(sec > 0)) return "";
-  return sec < 60 ? `剩余约 ${Math.round(sec)} 秒` : `剩余约 ${Math.ceil(sec / 60)} 分钟`;
-}
 
-/** 抠图入口：先查本地模型状态 —— 已下载直接抠，没下载弹窗；后端没有这套接口时退回原来的抠图 */
-async function startCutout(ctl: Ctl, id: string) {
-  const store = ctl.store; const be = store.backend;
-  if (!be.mattingModelStatus || !be.mattingModelDownload) { void runCutout(ctl, id); return; }
-  const st = await be.mattingModelStatus().catch(() => undefined);
-  if (!st) { void runCutout(ctl, id); return; }
-  if (st.downloaded) { void runCutout(ctl, id); return; }
-  openModal((close) => <MattingModelModal ctl={ctl} id={id} initial={st} close={close} />, "mm");
+/** 云端抠图入口：在线透明背景出图，按张计费，行为和以前一致 */
+function startCutoutCloud(ctl: Ctl, id: string) {
+  void runCutout(ctl, id, "cloud");
 }
-function runCutout(ctl: Ctl, id: string) {
+/** 本地抠图入口：先装组件、再下模型（见 localMatting），都齐了自动按本地跑；任一步都能改用云端 */
+function startCutoutLocal(ctl: Ctl, id: string) {
+  openLocalMatting(ctl, {
+    run: () => void runCutout(ctl, id, "local"),
+    cloud: () => void runCutout(ctl, id, "cloud"),
+  });
+}
+function runCutout(ctl: Ctl, id: string, mode: "cloud" | "local") {
   // 重新抠图换的是轮廓：结果按自己的尺寸和 alpha 落位，不能按旧 alpha 裁
   markLayerWriteback(id, "reshape");
-  return runEdit(ctl.store, id, "cutout", "抠图", {}, undefined, (err) => ctl.store.toast(err.message));
-}
-
-function MattingModelModal({ ctl, id, initial, close }: { ctl: Ctl; id: string; initial: MattingModelStatus; close: () => void }) {
-  const store = ctl.store;
-  const [st, setSt] = useState<MattingModelStatus>(initial);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  const alive = useRef(true); const polling = useRef(false);
-  useEffect(() => {
-    alive.current = true;
-    if (initial.downloading) void poll();
-    return () => { alive.current = false; };
-  }, []);
-  const sizeMb = Math.round(Number(st.model_size_mb || st.total_mb) || 349);
-  const gotMb = Math.round(Number(st.downloaded_mb) || 0);
-  const pct = Math.max(0, Math.min(100, Math.round(Number(st.progress) || 0)));
-  const resume = gotMb > 1 && gotMb < sizeMb;
-  const downloading = !!st.downloading || !!st.verifying;
-  const beginCutout = () => { close(); store.toast("本地抠图模型已就绪，开始抠图"); void runCutout(ctl, id); };
-  /** 下载中每秒轮询一次：进度 / 速度 / 剩余时间；完成就自动接着抠图，中断则留在弹窗里说原因 */
-  async function poll() {
-    if (polling.current) return;
-    polling.current = true;
-    while (alive.current) {
-      await wait(1000);
-      if (!alive.current) break;
-      const next = await store.backend.mattingModelStatus!().catch(() => null);
-      if (!alive.current) break;
-      if (!next) continue;
-      setSt(next);
-      if (next.downloaded) { polling.current = false; beginCutout(); return; }
-      if (!next.downloading && !next.verifying) {
-        setErr(next.cancelled ? "" : next.error || "下载中断，已下载的部分会保留，点重试接着下");
-        polling.current = false;
-        return;
-      }
-    }
-    polling.current = false;
-  }
-  const start = async () => {
-    setBusy(true); setErr("");
-    try {
-      const r = await store.backend.mattingModelDownload!();
-      if (!r.ok) { setErr(r.error || "下载启动失败，稍后重试"); return; }
-      if (r.downloaded) { beginCutout(); return; }
-      setSt((s) => ({ ...s, downloading: true, progress: Number(s.progress) || 0 }));
-      void poll();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "下载启动失败，稍后重试");
-    } finally { setBusy(false); }
-  };
-  const stop = async () => {
-    if (!st.verifying) { await store.backend.mattingModelCancel?.().catch(() => undefined); store.toast("已取消下载，下次会接着下"); }
-    close();
-  };
-  return <><ModalHead title="本地抠图模型" /><div className="mbd">
-    {downloading ? <>
-      <div className="mm-bar"><i style={{ width: pct + "%" }} /></div>
-      <div className="mm-meta">
-        <span>{st.verifying ? "正在校验文件…" : `${pct}% · 已下载 ${gotMb} / ${sizeMb} MB`}</span>
-        <span>{st.verifying ? "" : [st.speed_mbps ? `${Number(st.speed_mbps).toFixed(1)} MB/s` : "", etaText(Number(st.eta_seconds) || 0)].filter(Boolean).join(" · ")}</span>
-      </div>
-      {st.retrying && st.hint ? <p className="mm-hint">{st.hint}（第 {Number(st.attempt) || 1} 次尝试）</p> : null}
-      <div className="mm-acts"><button className="btn" onClick={() => void stop()}>{st.verifying ? "后台继续" : "取消下载"}</button></div>
-    </> : <>
-      <p className="mm-text">本地抠图模型 约 {sizeMb} MB，只下这一次；下完离线可用，发丝和半透明边缘更干净。</p>
-      {resume ? <p className="mm-text">上次已下载 {gotMb} MB，这次会接着下。</p> : null}
-      {st.load_error ? <p className="mm-err"><Icon name="alert" size="s" />{st.load_error}</p> : null}
-      {err ? <p className="mm-err"><Icon name="alert" size="s" />{err}</p> : null}
-      <div className="mm-acts">
-        <button className="btn" onClick={close}>取消</button>
-        <button className="btn solid" disabled={busy} data-k="matting-download" onClick={() => void start()}><Icon name="download" size="s" />{busy ? "正在开始…" : err ? "重试下载" : resume ? "继续下载并抠图" : "下载并抠图"}</button>
-      </div>
-    </>}
-  </div></>;
+  return runEdit(ctl.store, id, "cutout", mode === "local" ? "本地抠图" : "抠图", { params: { mattingMode: mode } }, undefined, (err) => ctl.store.toast(err.message));
 }
 
 /* ---------- 增强：本地超分（免费、离线），没实现这套接口的后端退回在线 AI 增强 ---------- */
@@ -633,8 +481,8 @@ export function openPointEdit(id: string) { setEd({ type: "mask", id, mode: "ann
 export function openEditor(ctl: Ctl, kind: string, id: string, anchor?: Element) {
   const store = ctl.store; const n = store.node(id); if (!n) return;
   if (kind === "crop") return setEd({ type: "crop", id });
-  // 抠图：精修编辑器里的「抠图 / 重新抠图」按层下发，复用「更多」里同一条抠图流程
-  if (kind === "cutout") return void startCutout(ctl, id);
+  // 抠图编辑器的旧入口保持可用，固定走云端；二选一在「更多 → 抠图」里
+  if (kind === "cutout") return void startCutoutCloud(ctl, id);
   if (kind === "markup") return setEd({ type: "markup", id });
   if (kind === "rotate") return void transformImage(store, id, "cw");
   if (kind === "mask") return setEd({ type: "mask", id, mode: "redraw" });
@@ -655,7 +503,7 @@ export function openEditor(ctl: Ctl, kind: string, id: string, anchor?: Element)
 }
 
 /* ---------- 「更多」菜单里的子浮层（旋转 / 快速切分 / 增强共用） ---------- */
-type FlyKey = "rotate" | "split" | "enhance";
+type FlyKey = "rotate" | "split" | "enhance" | "cutout";
 
 /**
  * 子浮层的开合与定位（旋转 / 快速切分 / 增强共用，避免两份 measure）：
@@ -744,7 +592,14 @@ function MoreMenu({ ctl, id, n, close }: { ctl: Ctl; id: string; n: CanvasNode; 
       <Icon name="right" size="s" className="chev" />
     </div>
     <button className="mi" onClick={() => { close(); openModal(() => <ResizeModal ctl={ctl} id={id} />); }}><Icon name="resize" size="s" />调整像素</button>
-    <button className="mi" data-k="cutout" onClick={() => { close(); void startCutout(ctl, id); }}><Icon name="scissors" size="s" />抠图</button>
+    <div className={"mi cutout-menu" + (fly.key === "cutout" ? " on" : "")} role="button" tabIndex={0} data-k="cutout-menu" aria-expanded={fly.key === "cutout"}
+      onPointerEnter={(e) => fly.open("cutout", e.currentTarget)} onPointerLeave={fly.hideSoon}
+      onFocus={(e) => fly.open("cutout", e.currentTarget)} onClick={(e) => fly.open("cutout", e.currentTarget)}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fly.open("cutout", e.currentTarget); } }}>
+      {/* 旧的 data-k="cutout" 留着：现有脚本 / 测试还按它找抠图入口，点它冒泡到这一行照样开子浮层 */}
+      <span data-k="cutout"><Icon name="scissors" size="s" /></span>抠图
+      <Icon name="right" size="s" className="chev" />
+    </div>
     <div className={"mi rotate-menu" + (fly.key === "rotate" ? " on" : "")} role="button" tabIndex={0} data-k="rotate-menu" aria-expanded={fly.key === "rotate"}
       onPointerEnter={(e) => fly.open("rotate", e.currentTarget)} onPointerLeave={fly.hideSoon}
       onFocus={(e) => fly.open("rotate", e.currentTarget)} onClick={(e) => fly.open("rotate", e.currentTarget)}
@@ -768,6 +623,11 @@ function MoreMenu({ ctl, id, n, close }: { ctl: Ctl; id: string; n: CanvasNode; 
     {fly.key === "split" ? <div ref={fly.flyEl} className="split-flyout" data-k="split-grid" data-testid="split-flyout"
       onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
       <SplitGrid ctl={ctl} id={id} close={close} />
+    </div> : null}
+    {fly.key === "cutout" ? <div ref={fly.flyEl} className="cutout-flyout" data-k="cutout-flyout"
+      onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
+      <button className="mi" data-k="cutout-cloud" onClick={() => { close(); void startCutoutCloud(ctl, id); }}>云端抠图<span className="k">在线 · 按张计费</span></button>
+      <button className="mi" data-k="cutout-local" onClick={() => { close(); startCutoutLocal(ctl, id); }}>本地抠图<span className="k">免费 · 首次下载模型</span></button>
     </div> : null}
     {fly.key === "enhance" ? <div ref={fly.flyEl} className="rotate-flyout" data-k="enhance-flyout"
       onPointerEnter={fly.clearHide} onPointerLeave={fly.hideSoon} style={flyStyle}>
@@ -920,7 +780,7 @@ function Mask({ ctl, n, rect, mode }: { ctl: Ctl; n: CanvasNode; rect: Rect; mod
     setEd(null);
     await runEdit(ctl.store, n.id, mode === "annot" ? "annotate" : mode, ref && mode === "redraw" ? "换品" : title, {
       maskDataUrl: mask.toDataURL("image/png"),
-      prompt: `${body}。${mode === "annot" ? ANNOT_NOTE : MASK_NOTE}`,
+      prompt: mode === "annot" ? `${body}。${ANNOT_NOTE}` : body,
       ...(ref && mode === "redraw" ? { refUrl: ref!.url } : {}),
     });
   };
@@ -1317,7 +1177,7 @@ export async function runAgentImageAction(store: CanvasStore, id: string, action
       : `按说明重绘遮罩标记的区域：${note || "换成参考图里的新品"}`;
     if (ref && op === "redraw") runLabel = "换品";
     // 源图走节点当前结果（占位 = 原图），遮罩按原图尺寸画
-    extra = { maskDataUrl: mask, prompt: `${body}。${MASK_NOTE}`, ...(ref && op === "redraw" ? { refUrl: ref } : {}) };
+    extra = { maskDataUrl: mask, prompt: body, ...(ref && op === "redraw" ? { refUrl: ref } : {}) };
   }
   await runEdit(store, id, op as EditOp, runLabel, extra as Parameters<typeof runEdit>[4], id, (e) => { err = e.message; });
   const after = store.node(id);

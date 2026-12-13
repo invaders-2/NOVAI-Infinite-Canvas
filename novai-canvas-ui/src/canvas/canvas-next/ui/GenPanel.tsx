@@ -1,6 +1,6 @@
 /**
  * 选中单个节点时：节点上方工具条 + 节点下方生成面板。
- * 生成面板：输入（可拖动排序）→ 提示词（@ 引用上游分段）→ 提示 → 请求预览 → 底栏（模型 / 参数 / 张数 / 发送）。
+ * 生成面板：输入（可拖动排序）→ 提示词（@ 引用上游分段）→ 提示 → 全屏预览 → 底栏（模型 / 参数 / 张数 / 发送）。
  * 上游连着多维表格时，面板中间出现「生成输入」逐行列表与批量设置。
  */
 import { hostRoot } from "../../../novaiBridgeRoot";
@@ -12,8 +12,8 @@ import { mentionable, mentionedIds, parseMentions, remapMention, unmentionedInpu
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
 import { stopGate } from "../restore";
-import { mjHdAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
-import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
+import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
+import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -341,7 +341,7 @@ async function splitWithFirstRun(store: CanvasStore, id: string, run: () => void
 
 function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; running: boolean; progress: number; style: React.CSSProperties; refEl: React.RefObject<HTMLDivElement | null> }) {
   const ctl = useCtl(); const store = ctl.store; const out = isGenKind(node.kind) ? outOf(node) : null; const g = isGenKind(node.kind) ? genOf(node) : null;
-  // 云端的报价：图片节点的「拆分图层」按它显示「拆分 · 约 N 积分」，不可用时置灰（悬停说原因）
+  // 云端的报价：图片节点的「拆分图层」只按它判可用性（余额不足置灰、悬停说原因），不再显示价格
   const splitQuote = useSplitQuote(node.kind === "image" ? { ...(assetPathOf(outOf(node)?.url || "") ? { assetRef: assetPathOf(outOf(node)?.url || "") } : {}), mode: "auto", text: true } : null);
   const splitOK = splitAvailable(splitQuote);
   // 这张源图正在拆：占位节点在右边跑，工具条上只留「拆分中」+ 停止（运行中不显示积分；选中留在源图上，不用跳过去）
@@ -894,7 +894,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     }
     if (seriesOption.length) gline.push(gdot("cseries"), seg("series", <>{seriesOn ? `系列 ${seriesCount} 张` : "系列模式"}</>, seriesOn));
     if (gifOn) gline.push(gdot("cgif"), seg("gifframes", <>{gifFrameCountFor(ip.frameCount, m)} 帧 · {gifFrameDurationFor(ip.frameDuration, m)}ms</>));
-    if (m?.mj) gline.push(gdot("cmj"), seg("mj", <>{mjSummary(ip.mj)}</>, !!(ip.mj && (ip.mj.version || ip.mj.hd || typeof ip.mj.stylize === "number" || (ip.mj.speed && ip.mj.speed !== "fast")))));
+    if (m?.mj) gline.push(gdot("cmj"), seg("mj", <>{mjSummary(ip.mj)}</>, !!(ip.mj && (ip.mj.version || ip.mj.hd || ip.mj.draft || ip.mj.raw || typeof ip.mj.stylize === "number" || typeof ip.mj.quality === "number" || (ip.mj.speed && ip.mj.speed !== "fast")))));
     // 风格 / 摄影机按「模型真的会转发」才渲染（没有能力就不给入口，不置灰）
     if (!proxy && m?.style) gline.push(gdot("c2"), <button key="chip-style" ref={styleRef} type="button" data-p="style" data-chip="style"
       className={"gp-chip style" + (ip.style !== "无" ? " on" : "")} title="风格仅基于图片生效" onClick={() => setStyleOpen(true)}>
@@ -938,7 +938,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <button className={"linkbtn" + (preview ? " on" : "")} data-p="preview" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="xs" />请求预览</button>
       {peekView}
     </div>
-    <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? () => slashMenu(document.getElementById("gpPrompt") as HTMLElement) : undefined} />
+    <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} />
     {tables.length ? <BatchPanel node={node} /> : null}
     {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
     {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
@@ -1638,8 +1638,9 @@ function RatioPop({ node, model, disabled = false }: { node: CanvasNode; model?:
   const ratios = [...new Set((m.ratios || []).map((r) => String(r || "").trim()).filter(Boolean))];
   const formats = outputFormatOptions(m);
   const format = outputFormatForRequest(p.outputFormat);
-  // 透明背景和 GIF / SVG 互斥（透明只能出 PNG）：开着透明背景时不显示输出格式区块
+  // 透明背景和 GIF / SVG 互斥（透明只能出 PNG）：区块照常露出并置灰，免得用户以为选了却被打回静态图
   const transparent = p.background === "transparent";
+  const animatedFormats = formats.filter((f) => f.value === "gif" || f.value === "svg");
   // openai-video-proxy：后端只按 size 反推 aspect_ratio，分辨率档位 / 背景 / 输出格式 / 联网都不会生效
   const proxy = m.imageRequestMode === "openai-video-proxy";
   const tierNote = imageTierNote(m, p.size || p.resolution);
@@ -1673,11 +1674,12 @@ function RatioPop({ node, model, disabled = false }: { node: CanvasNode; model?:
       return { key: r, label: ratioDisplayLabel(r), shape: shape(r), on: sameVideoRatio(p.ratio, r), disabled: disabled || needSource, title: needSource ? "需要有参考图或节点已有图" : undefined, pick: () => chooseRatio(r) };
     })} />
     {!proxy && m.search ? <><div className="mh">联网搜索</div><div className="seg"><button className={p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: true })}>开</button><button className={!p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: false })}>关</button></div></> : null}
-    {!proxy && !transparent && formats.length ? <>
+    {!proxy && formats.length && (!transparent || animatedFormats.length) ? <>
       <div className="mh">输出格式</div>
       <div className="seg" data-p="output-format">
-        {formats.map((f) => <button key={f.value || "static"} className={format === f.value ? "on" : ""} disabled={disabled} title={OUTPUT_FORMAT_TIP[f.value]} onClick={() => f.value ? set({ outputFormat: f.value, background: undefined, ...(f.value === "svg" ? { count: 1 } : {}) }) : set({ outputFormat: undefined })}>{f.label}</button>)}
+        {formats.map((f) => <button key={f.value || "static"} className={format === f.value ? "on" : ""} disabled={disabled || transparent} title={OUTPUT_FORMAT_TIP[f.value]} onClick={() => f.value ? set({ outputFormat: f.value, background: undefined, ...(f.value === "svg" ? { count: 1 } : {}) }) : set({ outputFormat: undefined })}>{f.label}</button>)}
       </div>
+      {transparent && animatedFormats.length ? <div className="gp-note" data-output-format-transparent><Icon name="alert" size="s" /><span>透明背景只输出 PNG，GIF / SVG 需切回默认背景</span></div> : null}
     </> : null}
     {format === "gif" ? <GifFrameRows model={m} params={p} disabled={disabled} onPatch={set} /> : null}
   </>;
@@ -1690,10 +1692,21 @@ function MjPop({ node, model, disabled = false }: { node: CanvasNode; model?: Mo
   const set = (patch: Partial<MjParams>) => store.patchGen(node.id, (g) => {
     const prev = (g.params as ImageParams).mj || {}; const next: MjParams = { ...prev, ...patch };
     if (next.hd && !mjHdAllowed(spec, next.version)) next.hd = false; // 换到不支持 HD 的版本就自动关掉
+    if (next.draft && !mjDraftAllowed(spec, next.version)) next.draft = false;
+    // HD 与 draft 互斥：开一个自动关另一个（后端本地也会 400，这里先挡在 UI 上）
+    if (next.hd && next.draft) { if (patch.draft) next.hd = false; else next.draft = false; }
+    // raw 是可选开关：只清掉不支持版本上的脏值，切版本不自动打开
+    if (next.raw && !mjRawAllowed(spec, next.version)) next.raw = false;
     return { params: { ...(g.params as ImageParams), mj: next } };
   });
   if (!spec) return null;
   const hdOk = mjHdAllowed(spec, cur.version);
+  const draftOk = mjDraftAllowed(spec, cur.version);
+  const rawOk = mjRawAllowed(spec, cur.version);
+  const draftVersions = spec.draft || [];
+  const rawVersions = spec.rawVersions || [];
+  const qualities = spec.qualities || [];
+  const draftTitle = !draftOk ? "当前版本不支持 draft" : cur.hd ? "与 HD 互斥：先关掉 HD" : "先出低清草稿，满意后再出成片";
   return <div className="mjpop" data-mjpop>
     {spec.versions.length ? <><div className="mh">版本</div><div className="seg wrap">
       <button className={!cur.version ? "on" : ""} disabled={disabled} onClick={() => set({ version: undefined })}>默认</button>
@@ -1701,13 +1714,27 @@ function MjPop({ node, model, disabled = false }: { node: CanvasNode; model?: Mo
     </div></> : null}
     {spec.speeds.length ? <><div className="mh">速度</div><div className="seg">{spec.speeds.map((v) => <button key={v} data-mjs={v} className={(cur.speed || "fast") === v ? "on" : ""} disabled={disabled} onClick={() => set({ speed: v })}>{MJ_SPEED_LABEL[v] || v}</button>)}</div></> : null}
     {spec.hd.length ? <><div className="mh">高清 HD</div><div className="seg">
-      <button data-mjhd="on" className={cur.hd ? "on" : ""} disabled={disabled || !hdOk} onClick={() => set({ hd: true })}>开</button>
+      <button data-mjhd="on" className={cur.hd ? "on" : ""} disabled={disabled || !hdOk || !!cur.draft} title={!hdOk ? "当前版本不支持 HD" : cur.draft ? "与 draft 互斥：先关掉 draft" : undefined} onClick={() => set({ hd: true, draft: false })}>开</button>
       <button className={!cur.hd ? "on" : ""} disabled={disabled} onClick={() => set({ hd: false })}>关</button>
     </div></> : null}
+    {draftVersions.length ? <><div className="mh">草稿 draft</div><div className="seg">
+      <button data-mjdraft="on" className={cur.draft ? "on" : ""} disabled={disabled || !draftOk || !!cur.hd} title={draftTitle} onClick={() => set({ draft: true, hd: false })}>开</button>
+      <button data-mjdraft="off" className={!cur.draft ? "on" : ""} disabled={disabled} onClick={() => set({ draft: false })}>关</button>
+    </div></> : null}
+    {spec.hd.length && draftVersions.length ? <div className="mj-note" data-mj-mutex>HD 与 draft 互斥：开一个自动关另一个；切到不支持的版本会自动关闭。</div> : null}
     <div className="mh">风格化</div><div className="seg wrap">
       <button className={typeof cur.stylize !== "number" ? "on" : ""} disabled={disabled} onClick={() => set({ stylize: undefined })}>默认</button>
       {MJ_STYLIZE.map((v) => <button key={v} className={cur.stylize === v ? "on" : ""} disabled={disabled} onClick={() => set({ stylize: v })}>{v}</button>)}
     </div>
+    {qualities.length ? <><div className="mh">质量 quality</div><div className="seg wrap">
+      <button className={typeof cur.quality !== "number" ? "on" : ""} disabled={disabled} onClick={() => set({ quality: undefined })}>默认</button>
+      {qualities.map((v) => <button key={v} data-mjq={v} className={cur.quality === v ? "on" : ""} disabled={disabled} onClick={() => set({ quality: v })}>{v}</button>)}
+    </div></> : null}
+    {rawVersions.length ? <><div className="mh">raw</div><div className="seg">
+      <button data-mjraw="on" className={cur.raw ? "on" : ""} disabled={disabled || !rawOk} title={rawOk ? "原始风格：更贴近提示词，少自动美化" : "当前版本不支持 raw（仅 v8.2）"} onClick={() => set({ raw: true })}>开</button>
+      <button data-mjraw="off" className={!cur.raw ? "on" : ""} disabled={disabled} title={cur.raw ? "关闭后按上游默认风格出图" : undefined} onClick={() => set({ raw: false })}>关</button>
+    </div>
+    <div className="mj-note" data-mj-raw-note>{rawOk ? "raw 默认关闭：开启后按原始风格出图（不自动美化）" : "raw 只在 v8.2 生效，其它版本不发这个字段"}</div></> : null}
   </div>;
 }
 function SegPop({ node, groups }: { node: CanvasNode; groups: Array<[string, "ratio" | "res", string[]]> }) {

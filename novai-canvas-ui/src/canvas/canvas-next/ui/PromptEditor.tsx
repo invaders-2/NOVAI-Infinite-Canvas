@@ -38,11 +38,13 @@ type AtMark = { text: Text; at: number };
 
 export type PromptEditorProps = {
   node: CanvasNode; value: string; placeholder: string; className?: string;
+  /** 编辑器 DOM 的 id：面板里默认 gpPrompt；全屏弹窗用 pvPrompt，避免两个编辑器同时挂载时 id 撞车 */
+  id?: string;
   onChange: (v: string, opts?: { mention?: boolean }) => void;
   onCommit: (v: string) => void;
   onSend: () => void; onEscape: () => void;
-  /** 光标前刚输入了「/」（图片节点的快捷指令） */
-  onSlash?: () => void;
+  /** 光标前刚输入了「/」（图片节点的快捷指令）：把编辑器元素交给调用方去锚浮层 */
+  onSlash?: (el: HTMLElement) => void;
 };
 
 /** 缩略图 / 输入菜单直接操作编辑器里的引用胶囊（复用编辑器自己的 DOM 与光标逻辑） */
@@ -415,7 +417,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
     emit();
     const mk = atBeforeCaret(); if (mk) openMenu(mk); else if (menu) setMenu(null);
     const q = getSelection(); const t = q && q.rangeCount ? q.getRangeAt(0).startContainer : null;
-    if (t && t.nodeType === 3 && /(^|\s)\/$/.test((t.nodeValue || "").slice(0, q!.getRangeAt(0).startOffset)) && propsRef.current.onSlash) propsRef.current.onSlash();
+    if (t && t.nodeType === 3 && /(^|\s)\/$/.test((t.nodeValue || "").slice(0, q!.getRangeAt(0).startOffset)) && propsRef.current.onSlash) propsRef.current.onSlash(el);
     if (el.querySelector("div,p")) { const sel = saveCaret(el); paint(serialize(el)); if (sel) restoreCaret(el, sel); }
   };
   const onPaste = (e: React.ClipboardEvent) => {
@@ -483,7 +485,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
   useEffect(() => () => cancelLeave(), []);
 
   return <>
-    <div id="gpPrompt" ref={ref} className={"pm-ed " + (className || "")} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true"
+    <div id={props.id || "gpPrompt"} ref={ref} className={"pm-ed " + (className || "")} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true"
       data-placeholder={placeholder} spellCheck={false}
       onInput={onInput} onKeyDown={onKeyDown}
       onCompositionStart={() => { composing.current = { active: true, data: "" }; }}

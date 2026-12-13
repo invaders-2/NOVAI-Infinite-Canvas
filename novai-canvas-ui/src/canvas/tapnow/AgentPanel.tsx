@@ -3691,7 +3691,8 @@ function debugCapModels(): ModelSpec[] {
   return [
     { ...base, id: "debug::图片全能力", name: "图片全能力", kind: "image", ratios: ["1:1", "3:4", "16:9"], sizes: ["1K", "2K", "4K"], batch: [1, 2, 4], maxRefs: 4, i2i: true,
       qualities: ["auto", "low", "medium", "high"], thinkingMode: true, outputFormats: ["gif", "svg"], nativeBackground: true,
-      search: true, style: true, camera: true, mj: { versions: ["7", "6.1", "niji 6"], speeds: ["relax", "fast"], hd: ["7"] } },
+      search: true, style: true, camera: true,
+      mj: { versions: ["7", "6.1", "niji 6"], speeds: ["relax", "fast"], hd: ["7"], draft: ["7", "6.1"], qualities: [0.25, 0.5, 1, 2], rawVersions: ["7"] } },
     { ...base, id: "debug::图片基础", name: "图片基础", kind: "image", ratios: ["1:1", "3:4"], sizes: ["1K", "2K"], batch: [1], maxRefs: 0, i2i: false },
     { ...base, id: "debug::视频全能力", name: "视频全能力", kind: "video", modes: ["文生视频", "首帧", "首尾帧"],
       ratios: ["16:9", "9:16", "1:1"], res: ["480p", "720p", "1080p"], durs: [4, 6, 8], audio: true, times: [1, 2, 4],

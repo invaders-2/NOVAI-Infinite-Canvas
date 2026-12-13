@@ -64,7 +64,7 @@ export type ModelCapsItem = {
   /** 内容审核开关的能力位：后端用一个布尔字段下发（字段名见 _caps_payload），缺字段 = 没有这个入口 */
   nsfw?: unknown;
   nsfw_check?: unknown;
-  /** Midjourney 专属参数：{ versions, speeds, hd }（后端只给这几个数组） */
+  /** Midjourney 专属参数：{ versions, speeds, hd, draft, qualities, raw_versions }（后端 caps.mj） */
   mj?: unknown;
   /** Midjourney 图生视频能力位（只有视频模型 midjourney-video 带；缺字段 = 没有这项能力） */
   mj_video?: unknown;
@@ -177,11 +177,24 @@ export function normalizeGifFrames(value: unknown): GifFrameSpec {
   };
 }
 
-/** Midjourney 规格：{ versions, speeds, hd }；缺哪个就空着，前端不猜取值 */
-export function normalizeMjSpec(value: unknown): { versions: string[]; speeds: string[]; hd: string[] } | null {
+/**
+ * Midjourney 规格：{ versions, speeds, hd, draft, qualities, raw_versions }。
+ * draft / raw 是按版本声明的白名单；qualities 是数字档（0.25/0.5/1/2）。缺哪个就空着，前端不猜取值。
+ */
+export function normalizeMjSpec(value: unknown): { versions: string[]; speeds: string[]; hd: string[]; draft: string[]; qualities: number[]; rawVersions: string[] } | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
-  const spec = { versions: strings(row.versions), speeds: strings(row.speeds), hd: strings(row.hd) };
+  const qualities = Array.isArray(row.qualities)
+    ? [...new Set(row.qualities.map(Number).filter((item) => Number.isFinite(item) && item > 0))]
+    : [];
+  const spec = {
+    versions: strings(row.versions),
+    speeds: strings(row.speeds),
+    hd: strings(row.hd),
+    draft: strings(row.draft),
+    qualities,
+    rawVersions: strings(row.raw_versions),
+  };
   return spec.versions.length || spec.speeds.length || spec.hd.length ? spec : null;
 }
 

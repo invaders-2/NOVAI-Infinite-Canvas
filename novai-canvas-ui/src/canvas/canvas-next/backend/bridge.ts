@@ -19,6 +19,7 @@ import { hostRoot } from "../../../novaiBridgeRoot";
 import { isAssetRef } from "../../canvasAssetRefs";
 import { watchDelay } from "./watchCadence";
 import { lastSeqOf, parseSseFrames, projectRunEvent, type RunSnapshot } from "./agentStream";
+import { compositeMaskedImage, MASK_SENTENCE, maskPatternDataUrl } from "./maskComposite";
 import { buildCanvasModelLabelIndex, canvasModelBaseName } from "../../canvasModelLabels";
 import { loadDoc as loadDocLegacy, saveDoc as saveDocLegacy, serverDocToDoc } from "../../react-canvas/persistence";
 import type { CanvasDoc } from "../../react-canvas/reactCanvasStore";
@@ -481,30 +482,13 @@ export function createBridgeBackend(): CanvasBackend {
     g.putImageData(px, 0, 0); return { url: c.toDataURL("image/png") };
   }
   /** 纯遮罩：不透明黑底，涂抹处透明（GPT Image 的 mask 写法），尺寸和发出去的原图一致 */
-  async function maskOnly(mask: string, w: number, h: number): Promise<string> {
-    const mk = await loadImage(mask); const c = canvasOf(w, h); const g = c.getContext("2d")!;
-    g.fillStyle = "#000"; g.fillRect(0, 0, w, h);
-    g.globalCompositeOperation = "destination-out"; g.drawImage(mk, 0, 0, w, h);
-    return c.toDataURL("image/png");
-  }
+  async function maskOnly(mask: string, w: number, h: number): Promise<string> { return maskPatternDataUrl(mask, w, h); }
   /**
    * 局部重绘 / 擦除结果贴回原图：遮罩外一律用原图像素，遮罩内用模型结果，边缘羽化过渡。
    * GPT Image 等模型把遮罩当参考，常常连遮罩外也改掉；贴回后保证没涂的地方原样不动。
-   * 结果和原图比例差太多（模型改了画幅）时不合成，原样返回 null。
+   * 结果比例和原图不一致时按 cover 对齐后照样合成（见 maskComposite），不再整图替换。
    */
-  async function pasteBack(source: string, mask: string, result: string): Promise<string | null> {
-    const im = await loadImage(source); const rs = await loadImage(result); const mk = await loadImage(mask);
-    const W = im.naturalWidth, H = im.naturalHeight;
-    if (Math.abs(Math.log((rs.naturalWidth / rs.naturalHeight) / (W / H))) > 0.03) return null;
-    const feather = Math.max(2, Math.round(Math.max(W, H) / 160));
-    // 羽化遮罩：先略微外扩（模糊后阈值不变的区域会向内收），再模糊出软边
-    const m = canvasOf(W, H); const mg = m.getContext("2d")!; mg.filter = `blur(${feather}px)`;
-    for (let i = 0; i < 2; i++) mg.drawImage(mk, 0, 0, W, H);
-    const layer = canvasOf(W, H); const lg = layer.getContext("2d")!;
-    lg.drawImage(rs, 0, 0, W, H); lg.globalCompositeOperation = "destination-in"; lg.drawImage(m, 0, 0);
-    const out = canvasOf(W, H); const og = out.getContext("2d")!; og.drawImage(im, 0, 0, W, H); og.drawImage(layer, 0, 0);
-    return out.toDataURL("image/png");
-  }
+  async function pasteBack(source: string, mask: string, result: string): Promise<string | null> { return compositeMaskedImage({ source, mask, result }); }
   /** 标注：把笔迹画在原图上 */
   async function annotated(source: string, mask: string): Promise<string> {
     const im = await loadImage(source); const mk = await loadImage(mask); const c = canvasOf(im.naturalWidth, im.naturalHeight); const g = c.getContext("2d")!;
@@ -516,6 +500,11 @@ export function createBridgeBackend(): CanvasBackend {
     const c = canvasOf(W * 1.5 * s, H * 1.5 * s); c.getContext("2d")!.drawImage(im, W * .25 * s, H * .25 * s, W * s, H * s); return c.toDataURL("image/png");
   }
   const dirText = (x: number, y: number) => `${y < .34 ? "上" : y > .66 ? "下" : ""}${x < .34 ? "左" : x > .66 ? "右" : ""}` || "正面";
+  /** 遮罩说明（和 NOVAI 适配器 novaiBackend.ts 逐字一致）：发的是黑底透明洞遮罩，说明必须同款 */
+  const maskNote = (text: string) => {
+    const body = text.replace(/[。.]+$/, "");
+    return (body ? body + "。" : "") + MASK_SENTENCE;
+  };
   async function buildEdit(req: EditRequest, source: string): Promise<{ mode: string; prompt: string; source: string; inputs: string[] }> {
     const p = (req.params || {}) as Record<string, any>; const extra = req.prompt ? "。补充要求：" + req.prompt : "";
     switch (req.op) {
@@ -524,11 +513,11 @@ export function createBridgeBackend(): CanvasBackend {
         // 遮罩内换品：只重绘遮罩内，参考图单独作为第二张附件发（源图仍是挖成透明的 holeOf）
         if (req.refUrl) {
           const ref = isAssetRef(req.refUrl) ? await toDataUrl(req.refUrl) : req.refUrl;
-          return { mode: "redraw", prompt: "参考图说明：第一张是原图；第二张是涂抹遮罩（透明底上的笔迹标出要处理的部分）。把遮罩区域里的商品替换成第三张参考图里的新品：新品的形状、比例、配色、材质、细节和 logo 100% 以参考图为准；新品在原画面里的位置、朝向、倾斜角度和前后遮挡关系必须与原来那只商品完全一致，不要重新构图、不要移动画面里的其它东西；遮罩区域里如果有多件商品，每一件都必须替换，不能只换其中一件；每件仍然保持各自的位置、朝向、倾斜角度和前后遮挡关系。遮罩以外的区域一模一样，不要改动。" + extra, source: await holeOf(source, req.maskDataUrl), inputs: [ref] };
+          return { mode: "redraw", prompt: "参考图说明：第一张是原图；" + MASK_SENTENCE + "。把遮罩区域里的商品替换成第三张参考图里的新品：新品的形状、比例、配色、材质、细节和 logo 100% 以参考图为准；新品在原画面里的位置、朝向、倾斜角度和前后遮挡关系必须与原来那只商品完全一致，不要重新构图、不要移动画面里的其它东西；遮罩区域里如果有多件商品，每一件都必须替换，不能只换其中一件；每件仍然保持各自的位置、朝向、倾斜角度和前后遮挡关系。遮罩以外的区域一模一样，不要改动。" + extra, source: await holeOf(source, req.maskDataUrl), inputs: [ref] };
         }
-        return { mode: "redraw", prompt: req.prompt || "自然地重绘这块区域", source: await holeOf(source, req.maskDataUrl), inputs: [] };
+        return { mode: "redraw", prompt: maskNote(req.prompt || "自然地重绘这块区域"), source: await holeOf(source, req.maskDataUrl), inputs: [] };
       }
-      case "erase": if (!req.maskDataUrl) throw new GenError("INVALID_INPUT", "先涂抹需要擦除的区域"); return { mode: "erase", prompt: req.prompt || "", source: await holeOf(source, req.maskDataUrl), inputs: [] };
+      case "erase": if (!req.maskDataUrl) throw new GenError("INVALID_INPUT", "先涂抹需要擦除的区域"); return { mode: "erase", prompt: maskNote(req.prompt || ""), source: await holeOf(source, req.maskDataUrl), inputs: [] };
       case "outpaint": return { mode: "outpaint", prompt: req.prompt || "", source: needsOutpaintPadding(p) ? await padded(source) : source, inputs: [] };
       case "annotate": if (!req.maskDataUrl) throw new GenError("INVALID_INPUT", "先在图上画出要改的位置"); return { mode: "prompt", prompt: `按图中红色标注的位置修改这张图：${req.prompt || "按标注处理"}。输出修改后的完整图片，不要保留红色标注笔迹，其余部分保持不变。`, source: await annotated(source, req.maskDataUrl), inputs: [] };
       case "angle": return { mode: "prompt", prompt: `保持同一个主体、材质、颜色和场景，把镜头换到新的视角：水平旋转 ${Math.round(Number(p.yaw) || 0)}°（正数向右绕），俯仰 ${Math.round(Number(p.pitch) || 0)}°（正数从上往下看），画面缩放 ${(Number(p.zoom) || 1).toFixed(1)} 倍${p.wide ? "，广角镜头" : ""}。输出一张新视角的照片${extra}`, source, inputs: [] };

@@ -41,8 +41,9 @@ assert(/w: Math\.max\(1, Math\.round\(srcW \* scale\)\), h: Math\.max\(1, Math\.
 assert(reshapeFn.includes('layerGroup: { ...groupMeta, srcW, srcH }'), 'layerGroup 的 srcW / srcH 一起更新');
 assert(reshapeFn.includes('store.snapshot();') && (reshapeFn.match(/store\.snapshot\(\)/g) || []).length === 1, 'reshape 只 snapshot 一次');
 assert((reshapeFn.match(/store\.toast\(/g) || []).length === 1, 'reshape 只 toast 一次');
-assert(reshapeFn.includes('hasTransparentPixel(img) ? url : (await cutoutAlphaUrl(store, url)) || url'), '结果带 alpha 直接用，不透明先走现有抠图拿带 alpha 的图');
-assert(shapeSection.includes('store.backend.editImage({ canvasId: store.state.canvasId, nodeId: "", op: "cutout", sourceUrl: url }'), '抠图复用 registry.startCutout 同一个后端流程（不新开接口）');
+assert(reshapeFn.includes('const placed = url;'), '结果原样使用，不再额外调一次计费抠图');
+assert(!shapeSection.includes('cutoutAlphaUrl') && !shapeSection.includes('hasTransparentPixel'), '不再按有没有透明像素决定要不要抠图');
+assert(!shapeSection.includes('op: "cutout"'), 'reshape 写回不再调 editImage(cutout)');
 assert(!shapeSection.includes('fetch('), 'layerGroup 里没有新 fetch 接口');
 assert(reshapeFn.includes('withLayerMeta(resized, { bbox: nextBBox, png: placed, alphaUrl: placed })'), '该层往后的「保留 alpha」改成新轮廓');
 
@@ -286,7 +287,7 @@ async function test(name, fn) {
 (async () => {
     console.log('[2] 行为级：reshape / keep 落位');
     await test('1200×800 的 reshape 结果 → 新 bbox 1200×800、节点 600×400、中心不动、各一次快照 / toast', async () => {
-        pixelAlpha = 0; // 结果自带透明像素 → 直接用自己的 alpha，不再抠图
+        pixelAlpha = 0; // 假 DOM：结果图尺寸由 SIZE 表提供
         const { store, stats, state } = makeStore(fixture('data:image/png;base64,RESULT'));
         const before = state.doc.nodes.find((n) => n.id === 'L1');
         const cx = before.x + before.w / 2, cy = before.y + before.h / 2;
@@ -307,14 +308,15 @@ async function test(name, fn) {
         assert.strictEqual(layer.data.layerMeta.alphaUrl, 'data:image/png;base64,RESULT', '该层往后的 alpha 用新轮廓');
     });
 
-    await test('不透明的 1200×800 结果 → 先走一次现有抠图，再用抠图结果落位', async () => {
+    await test('不透明的 1200×800 结果 → 原样落位，不再额外调一次抠图', async () => {
         pixelAlpha = 255; // 整张不透明（JPEG / 无 alpha 的 PNG）
         const { store, stats, state } = makeStore(fixture('data:image/png;base64,RESULT'));
         await layerOps.applyLayerReshapeResult(store, 'L1', { w: 1200, h: 800 });
         const layer = state.doc.nodes.find((n) => n.id === 'L1');
-        assert.strictEqual(stats.cutouts, 1, '只抠一次图');
-        assert.strictEqual(layer.data.gen.hist[0].url, 'asset-CUTOUT', '写回的是带 alpha 的抠图结果（先落资源库再写回）');
-        assert.deepStrictEqual(layer.data.layerMeta.bbox, { x: 0, y: 0, w: 1200, h: 800 }, '抠图后仍按结果尺寸落位');
+        assert.strictEqual(stats.cutouts, 0, '不透明结果不再调抠图（云端抠图计费，不能静默多跑一次）');
+        assert.strictEqual(layer.data.gen.hist[0].url, 'data:image/png;base64,RESULT', '写回的就是结果图本身');
+        assert.deepStrictEqual(layer.data.layerMeta.bbox, { x: 0, y: 0, w: 1200, h: 800 }, '仍按结果尺寸落位');
+        assert.strictEqual(layer.data.layerMeta.alphaUrl, 'data:image/png;base64,RESULT', 'alpha 用结果自己的像素');
     });
 
     await test('300×300 的 keep 结果 → 仍按旧 alpha 裁回 330×330（旧行为不变）', async () => {

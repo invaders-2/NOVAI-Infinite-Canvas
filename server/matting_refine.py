@@ -141,6 +141,16 @@ def mask_to_rgba(rgb_u8, coarse_alpha):
     return compose_rgba(rgb_u8, alpha)
 
 
+def alpha_png_to_rgba(gen_rgba_u8, orig_rgb_u8):
+    """云端透明背景图 → 原图尺寸透明 PNG：取生成图的 alpha，缩放到原图尺寸，
+    用原图引导修边，主体像素仍用原图。"""
+    gen_alpha = gen_rgba_u8[:, :, 3].astype(np.float32) / 255.0
+    oh, ow = orig_rgb_u8.shape[:2]
+    alpha = cv2.resize(gen_alpha, (ow, oh), interpolation=cv2.INTER_LINEAR)
+    alpha = refine_alpha(orig_rgb_u8, np.clip(alpha, 0.0, 1.0), mask_res=max(gen_rgba_u8.shape[:2]))
+    return compose_rgba(orig_rgb_u8, alpha)
+
+
 # ───────────────── 绿幕 ─────────────────
 def _key_color(rgb_u8):
     h, w = rgb_u8.shape[:2]

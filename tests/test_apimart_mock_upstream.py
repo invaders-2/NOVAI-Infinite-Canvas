@@ -601,7 +601,7 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assert_local_output(local_url)
         with self.assertRaises(main.HTTPException) as caught:
             self.generate_image("midjourney", refs=[], midjourney_version="7", midjourney_hd=True)
-        self.assertIn("仅支持 v8.1 或 v8.2", caught.exception.detail)
+        self.assertIn("仅支持 v8.1、v8.2 或 Niji 8", caught.exception.detail)
 
     def test_grok_ext_uses_quality_resolution_and_rejects_references(self):
         _image_data, local_url = self.generate_image("grok-imagine-2.0-ext", refs=[])

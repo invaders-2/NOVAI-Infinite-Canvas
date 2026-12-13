@@ -7,6 +7,7 @@ import { queueLocalMirror } from "./canvas/canvas-next/localMirror";
 import { clampImageSize, clampMaiSize, indexModelCaps, mergeCapsReferenceCapability, modelCapsKey, modelCapsUi, type ModelCapsItem } from "./canvas/canvas-next/modelCaps";
 import { midjourneyPrompt } from "./canvas/canvas-next/midjourney";
 import { readExtraModels } from "./canvas/canvas-next/modelExtras";
+import { compositeMaskedImage, MASK_SENTENCE, maskPatternDataUrl } from "./canvas/canvas-next/backend/maskComposite";
 
 type Row = Record<string, any>;
 type CanvasMeta = { title: string; icon: string; viewport: Row; logs: Row[]; updatedAt: number };
@@ -403,6 +404,11 @@ async function createImageTask(req: GenRequest | EditRequest, prompt: string, pa
   const mjSpeed = isMidjourneyModel ? String(params.mj?.speed || "fast") : "";
   // 0 = 未指定，不发；只有面板上真选过数字才下发
   const mjStylize = isMidjourneyModel && typeof params.mj?.stylize === "number" ? params.mj.stylize : 0;
+  // draft / 质量档（文档 2026-12）：draft 与 HD 互斥，面板已禁用；quality 只认 0.25/0.5/1/2
+  const mjDraft = isMidjourneyModel && params.mj?.draft === true;
+  const mjQuality = isMidjourneyModel && typeof params.mj?.quality === "number" ? String(params.mj.quality) : "";
+  // raw 是可选开关：只有面板真开时才下发（默认不发，跟随上游默认）
+  const mjRaw = isMidjourneyModel && params.mj?.raw === true;
   // SVG 上游强制 n=1；openai-video-proxy 一次只回一张 —— 请求里也按 1 发，别让面板 / 后端对不上
   const svgOutput = !transparent && outputFormatForRequest(params.outputFormat) === "svg";
   const proxyMode = req.model?.imageRequestMode === "openai-video-proxy";
@@ -431,8 +437,11 @@ async function createImageTask(req: GenRequest | EditRequest, prompt: string, pa
     ...gifFrameFields,
     ...(mjVersion ? { midjourney_version: mjVersion } : {}),
     ...(mjHd ? { midjourney_hd: true } : {}),
+    ...(mjDraft ? { midjourney_draft: true } : {}),
     ...(mjSpeed ? { midjourney_speed: mjSpeed } : {}),
     ...(mjStylize ? { midjourney_stylize: mjStylize } : {}),
+    ...(mjQuality ? { midjourney_quality: mjQuality } : {}),
+    ...(mjRaw ? { midjourney_raw: true } : {}),
     // 任务和画布节点绑定：离开画布回来按 node_id 接上（后端存进任务记录）
     ...(req.canvasId ? { canvas_id: req.canvasId } : {}),
     ...(req.nodeId ? { node_id: req.nodeId } : {}),
@@ -770,17 +779,54 @@ export function createNovaiBackend(): CanvasBackend {
     throw new GenError("MATTING_SOURCE_UNAVAILABLE", `这张图还没有可${verb}的文件，等它生成完成再试`);
   };
 
-  /** 后端报错 → 用户能看懂的文案（未下载 / 加载失败 / 图片太大） */
-  const mattingError = (error: unknown): Error => {
-    const err = error instanceof GenError ? error : new GenError("MATTING_FAILED", error instanceof Error ? error.message : "本地抠图失败");
+  /**
+   * 合成只能读同源的图：外站结果地址先在浏览器里读成 data URL，避免 canvas 被污染（读了也画不出来）。
+   * 同源 / data URL 原样返回。
+   */
+  const loadableUrl = async (url: string): Promise<string> => {
+    if (!/^https?:\/\//i.test(url)) return url;
+    if (typeof location === "undefined" || new URL(url).origin === location.origin) return url;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("读取模型结果失败（HTTP " + response.status + "）");
+    const blob = await response.blob();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("模型结果读取失败"));
+      reader.readAsDataURL(blob);
+    });
+  };
+
+  /** 局部重绘 / 擦除发给上游的遮罩：黑底 + 透明洞（透明处才是要改的部分），尺寸按发出去的原图；生成失败退回原遮罩，别把编辑卡住 */
+  const maskForModel = async (maskDataUrl: string, size: { w: number; h: number } | null): Promise<string> => {
+    if (!size) return maskDataUrl;
+    try {
+      return await maskPatternDataUrl(maskDataUrl, size.w, size.h);
+    } catch (error) {
+      console.warn("[canvas] 遮罩图生成失败，按原遮罩发送", error);
+      return maskDataUrl;
+    }
+  };
+
+  /** 抠图后端报错 → 用户能看懂的文案（积分不足 / 缺模型缺组件 / 图片太大 / 上游失败）；本地模式的失败都指向「改用云端」 */
+  const mattingError = (error: unknown, mode: "cloud" | "local" = "cloud"): Error => {
+    const err = error instanceof GenError ? error : new GenError("MATTING_FAILED", error instanceof Error ? error.message : "抠图失败");
     const status = /^HTTP_(\d+)$/.exec(err.code)?.[1] || "";
     const detail = err.message || "";
+    if (mode === "local" && status === "400" && /未下载/.test(detail)) return new GenError("MATTING_MODEL_MISSING", detail || "本地抠图模型未下载（约 928 MB）：在「更多 → 抠图 → 本地抠图」里下载，或改用云端抠图");
+    if (mode === "local" && status === "400" && /onnxruntime|cv2|numpy|组件|未安装|不支持本地/i.test(detail)) return new GenError("MATTING_RUNTIME_MISSING", detail || "本地抠图组件不可用：在「更多 → 抠图 → 本地抠图」里按提示安装，或改用云端抠图");
+    if (mode === "local" && status === "400") {
+      const msg = detail || "本地抠图没跑起来";
+      return new GenError("MATTING_LOCAL_UNAVAILABLE", /改用云端/.test(msg) ? msg : msg + "；可以改用云端抠图");
+    }
+    if (mode === "local" && status === "404") return new GenError("MATTING_LOCAL_UNSUPPORTED", "当前后端没有本地抠图，改用云端抠图");
+    if (mode === "local" && status === "500") return new GenError("MATTING_LOAD_FAILED", detail || "本机跑不了本地抠图（组件加载失败），改用云端抠图");
+    if (status === "402") return new GenError("MATTING_NO_CREDITS", "积分不足，充值后再抠图");
     if (status === "413" || /100MB/.test(detail)) return new GenError("MATTING_IMAGE_TOO_LARGE", "图片太大（超过 100MB），先压缩再抠图");
-    if (status === "400" && /未下载/.test(detail)) return new GenError("MATTING_MODEL_MISSING", "本地抠图模型未下载：在抠图弹窗里下载模型后再试");
-    if (status === "400") return new GenError("MATTING_SOURCE_UNAVAILABLE", detail || "这张图不支持本地抠图（支持 png / jpg / webp）");
-    if (status === "404") return new GenError("MATTING_UNSUPPORTED", "当前后端没有本地抠图接口");
-    if (status === "500") return new GenError("MATTING_LOAD_FAILED", detail || "本地抠图模型加载失败");
-    return new GenError("MATTING_FAILED", detail || "本地抠图失败");
+    if (status === "404") return new GenError("MATTING_UNSUPPORTED", "当前后端没有抠图接口");
+    if (status === "400") return new GenError("MATTING_SOURCE_UNAVAILABLE", detail || "这张图不支持抠图（支持 png / jpg / webp）");
+    if (status === "500" || status === "502") return new GenError("MATTING_FAILED", detail || "抠图失败，请稍后重试");
+    return new GenError("MATTING_FAILED", detail || "抠图失败");
   };
 
   /** 深度动作捕捉报错 → 用户能照着做的文案（模型没下 / 推理组件缺失 / 视频不支持） */
@@ -812,7 +858,22 @@ export function createNovaiBackend(): CanvasBackend {
     return new GenError("UPSCALE_FAILED", detail || "本地超分失败");
   };
 
-  /** 本地 RMBG 抠图：返回透明 PNG（走已有的新版本写回路径） */
+  /** 云端抠图（计费）：返回透明 PNG（走已有的新版本写回路径）；请求不带 mode，后端默认走在线模型 */
+  const cutoutCloud = async (req: EditRequest, signal: AbortSignal): Promise<GenOutput> => {
+    const path = await localMediaPath(req.sourceUrl);
+    let data: Row;
+    try {
+      data = await request("/api/image/matting", { ...jsonBody({ url: path }), signal });
+    } catch (error) {
+      if (signal.aborted) throw new GenError("STOPPED", "已停止");
+      throw mattingError(error);
+    }
+    const url = urlOf(data);
+    if (!url) throw new GenError("NO_OUTPUT", "抠图结果缺少图片地址");
+    return { url, meta: { model: "云端抠图", at: Date.now() } };
+  };
+
+  /** 本地抠图（免费、离线）：模型和组件都在本机跑，不花 API 额度；请求带 mode:'local' */
   const cutoutLocal = async (req: EditRequest, signal: AbortSignal): Promise<GenOutput> => {
     const path = await localMediaPath(req.sourceUrl);
     let data: Row;
@@ -820,7 +881,7 @@ export function createNovaiBackend(): CanvasBackend {
       data = await request("/api/image/matting", { ...jsonBody({ url: path, mode: "local" }), signal });
     } catch (error) {
       if (signal.aborted) throw new GenError("STOPPED", "已停止");
-      throw mattingError(error);
+      throw mattingError(error, "local");
     }
     const url = urlOf(data);
     if (!url) throw new GenError("NO_OUTPUT", "抠图结果缺少图片地址");
@@ -1346,10 +1407,12 @@ export function createNovaiBackend(): CanvasBackend {
         jsonBody(deletedNode ? { reason: "node_deleted", node_snapshot: deletedNode } : {}));
     },
     async editImage(req, onEvent, signal) {
-      // 抠图改成本地 RMBG，不走生图模型；接口不存在的旧后端退回原来的在线抠图
+      // 抠图两种模式由用户选：云端（在线模型、按张计费，不带 mode）与本地（免费离线，mode=local）；
+      // 没有这条路由的旧后端退回原来的 prompt 编辑
       if (req.op === "cutout") {
+        const local = (req.params as { mattingMode?: string } | undefined)?.mattingMode === "local";
         try {
-          return await cutoutLocal(req, signal);
+          return local ? await cutoutLocal(req, signal) : await cutoutCloud(req, signal);
         } catch (error) {
           if (!(error instanceof GenError) || error.code !== "MATTING_UNSUPPORTED") throw error;
         }
@@ -1381,19 +1444,44 @@ export function createNovaiBackend(): CanvasBackend {
       const params = { ...defaultParams("image", model), count: 1 } as ImageParams;
       // 编辑请求按源图真实比例要尺寸（不再固定方图）；扩图的源图是「原图 + 透明扩展」的合成图，天然是目标比例
       const sizing = await editSizing(req, model).catch(() => null);
-      const references = [{ url: await uploadAsset(req.sourceUrl, "编辑原图"), name: "编辑原图", kind: "image" }];
-      if (req.maskDataUrl) references.push({ url: await uploadAsset(req.maskDataUrl, "编辑遮罩"), name: "编辑遮罩", kind: "image" });
+      const sourceRef = await uploadAsset(req.sourceUrl, "编辑原图");
+      const references = [{ url: sourceRef, name: "编辑原图", kind: "image" }];
+      // 局部重绘 / 擦除：上游认不出「透明底浅白笔迹」，改发黑底 + 透明洞（透明处 = 要改的部分），尺寸按发出去的原图
+      const masked = (req.op === "redraw" || req.op === "erase") && !!req.maskDataUrl;
+      const sourceSize = masked ? await loadImageSize(sourceRef) : null;
+      if (req.maskDataUrl) references.push({ url: await uploadAsset(await maskForModel(req.maskDataUrl, sourceSize), "编辑遮罩"), name: "编辑遮罩", kind: "image" });
       // 遮罩内换品：新品参考排在原图 / 遮罩之后（第三张），提示词里按这个顺序说
       if (req.op === "redraw" && req.refUrl) references.push({ url: await uploadAsset(req.refUrl, "新品参考"), name: "新品参考", kind: "image" });
       const size = await requestImageSize(model, sizing?.size || imageSize(params));
-      const swapPrompt = "参考图说明：第一张是原图；第二张是涂抹遮罩（透明底上的笔迹标出要处理的部分）。把遮罩区域里的商品替换成第三张参考图里的新品：新品的形状、比例、配色、材质、细节和 logo 100% 以参考图为准；新品在原画面里的位置、朝向、倾斜角度和前后遮挡关系必须与原来那只商品完全一致，不要重新构图、不要移动画面里的其它东西；遮罩区域里如果有多件商品，每一件都必须替换，不能只换其中一件；每件仍然保持各自的位置、朝向、倾斜角度和前后遮挡关系。遮罩以外的区域一模一样，不要改动。";
+      const swapPrompt = "参考图说明：第一张是原图；" + MASK_SENTENCE + "。把遮罩区域里的商品替换成第三张参考图里的新品：新品的形状、比例、配色、材质、细节和 logo 100% 以参考图为准；新品在原画面里的位置、朝向、倾斜角度和前后遮挡关系必须与原来那只商品完全一致，不要重新构图、不要移动画面里的其它东西；遮罩区域里如果有多件商品，每一件都必须替换，不能只换其中一件；每件仍然保持各自的位置、朝向、倾斜角度和前后遮挡关系。遮罩以外的区域一模一样，不要改动。";
+      // 局部重绘 / 擦除的第二张参考图是黑底透明洞遮罩，提示词必须按这个格式说（和桌面 bridge 逐字一致）
+      const maskNote = (text: string) => {
+        const body = text.replace(/[。.]+$/, "");
+        return (body ? body + "。" : "") + MASK_SENTENCE;
+      };
+      const basePrompt = `${prompts[req.op] || "编辑图片"}。${req.prompt || ""}`;
       const editPrompt = req.op === "redraw" && req.refUrl
         ? swapPrompt + (req.prompt ? "。" + req.prompt : "")
-        : `${prompts[req.op] || "编辑图片"}。${req.prompt || ""}`;
+        : masked ? maskNote(basePrompt) : basePrompt;
       const outputs = await createImageTask({ ...req, model }, promptForModel(model, editPrompt), params, references, signal, onEvent, size);
       const out = outputs[0];
-      if (!out || !sizing?.note) return out;
-      return { ...out, meta: { ...(out.meta || {}), sizeNote: sizing.note } as GenOutput["meta"] & { sizeNote?: string } };
+      if (!out) return out;
+      // 上游几乎不守遮罩（整张图被重画）：结果按原图分辨率贴回去，遮罩外逐像素回到原图
+      let pastedUrl = "";
+      const maskDataUrl = req.maskDataUrl || "";
+      if (masked && maskDataUrl && out.url) {
+        try {
+          const merged = await compositeMaskedImage({ source: await loadableUrl(sourceRef), mask: maskDataUrl, result: await loadableUrl(out.url) });
+          if (merged) pastedUrl = await uploadAsset(merged, req.op === "erase" ? "擦除结果" : "局部重绘结果");
+          else console.warn("[canvas] 局部重绘没有合成：保留模型原始结果", out.url);
+        } catch (error) {
+          console.warn("[canvas] 局部重绘合成失败，保留模型原始结果", error);
+        }
+      }
+      const pasted = !!pastedUrl;
+      if (!pasted && !masked && !sizing?.note) return out;
+      const meta = { ...(out.meta || {}), ...(masked ? { pasted, ...(pasted ? { modelOut: out.url } : {}) } : {}), ...(sizing?.note ? { sizeNote: sizing.note } : {}) } as GenOutput["meta"] & { sizeNote?: string };
+      return { ...out, ...(pasted && sourceSize ? { url: pastedUrl, w: sourceSize.w, h: sourceSize.h } : {}), meta };
     },
     chat,
     async runAgentTask(req) {
@@ -1482,6 +1570,8 @@ export function createNovaiBackend(): CanvasBackend {
         hint: String(data?.hint || ""),
         cancelled: data?.cancelled === true,
         error: String(data?.error || ""),
+        runtime_ready: data?.runtime_ready !== false,
+        available: data?.available === true,
         load_error: String(data?.load_error || ""),
       };
     },
