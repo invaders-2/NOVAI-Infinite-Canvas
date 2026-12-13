@@ -52,9 +52,9 @@ _CAPABILITY_HINTS = (
 )
 # 这些是「不是模型的错」，先排除，避免把 429/5xx 里的 not supported 误判成能力问题。
 _NON_CAPABILITY_HINTS = (
-    "rate limit", "too many requests", "429", "timeout", "timed out", "超时",
-    "insufficient", "quota", "余额", "欠费", "overdue", "402", "insufficient_quota",
-    "unauthorized", "401", "forbidden", "403", "502", "503", "504", "500",
+    "rate limit", "too many requests", "timeout", "timed out", "超时",
+    "insufficient", "quota", "余额", "欠费", "overdue", "insufficient_quota",
+    "unauthorized", "forbidden",
     "econnreset", "connection", "network", "用户中断", "cancelled", "canceled", "aborted",
 )
 # 两种「发出去的文字太多」根因完全不同，话术要分开（客户端的数字不写死：网关上限会变）：
@@ -92,10 +92,29 @@ _MODEL_OUTPUT_HINTS = (
     "json 解析失败", "不是合法 json", "返回的不是 json", "方案解析不了",
 )
 _PLATFORM_HINTS = (
-    "402", "403", "欠费", "overdue", "quota", "余额", "insufficient", "forbidden",
+    "欠费", "overdue", "quota", "余额", "insufficient", "forbidden",
 )
-_MODEL_LEVEL_HINTS = ("401", "unauthorized", "model not found", "model_not_found",
+_MODEL_LEVEL_HINTS = ("unauthorized", "model not found", "model_not_found",
                       "no such model", "unknown model", "不存在的模型", "模型不存在")
+
+# 状态码只认传进来的 status，或报文里成词的状态码（HTTP 403 / status 403 / "code":500）。
+# 不许再拿裸子串 "403" / "402" / "500" 去撞：上游 request id 里就常带这些数字。
+_WORD_STATUS_CODE_RE = re.compile(r"(?<![0-9a-z_.\-/])(40[123]|5\d{2})(?![0-9a-z_])")
+
+# 上游报文里的 request id / 长串编号：判类前先剥掉，别让 id 里的数字冒充状态码。
+_REQUEST_ID_PAREN_RE = re.compile(r"[（(]\s*request[-_ ]?id\s*[:=][^)）]*[)）]", re.IGNORECASE)
+_REQUEST_ID_LABEL_RE = re.compile(
+    r"\b(?:x[-_])?request[-_ ]?id\b[\"']?\s*[:：=]\s*[\"']?[-0-9a-z._:]{4,}[\"']?", re.IGNORECASE)
+_LONG_ID_TOKEN_RE = re.compile(r"(?<![0-9a-z_-])[0-9a-z_-]{16,}(?![0-9a-z_-])", re.IGNORECASE)
+
+# NOVAI 自己发出去的请求参数被上游挡回（metadata 没开 store 就带、novai_user_text）：
+# 既不是平台欠费、也不是模型能力问题，更不叫用户换 key。
+_NOVAI_REQUEST_PARAM_RES = (
+    re.compile(r"param\s*[=:]\s*[\"']?metadata\b"),
+    re.compile(r"[\"']?metadata[\"']?\s+parameter\b"),
+    re.compile(r"[\"']?store[\"']?\s+is\s+enabled"),
+    re.compile(r"novai_user_text"),
+)
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -131,11 +150,44 @@ def path() -> str:
     return os.path.join(data_dir(), FILE_NAME)
 
 
+def _status_code(value: Any) -> int:
+    try:
+        return int(str(value or "").strip())
+    except (TypeError, ValueError):
+        return 0
+
+
+def _strip_request_ids(text: str) -> str:
+    """把 request id / 长串编号换成空格：判类只看真正的原因。
+
+    上游报错常带「(request id: 2026121323574034448276yMFBeFw4)」，其中 403 / 402 / 500
+    只是 id 的片段，不是 HTTP 状态码（2026-12-13 GPT 失败被说成「平台拒绝、换 key」的根因）。
+    """
+    cleaned = _REQUEST_ID_PAREN_RE.sub(" ", text)
+    cleaned = _REQUEST_ID_LABEL_RE.sub(" ", cleaned)
+
+    def _drop(match):
+        token = match.group(0)
+        return " " if sum(ch.isdigit() for ch in token) >= 6 else token
+
+    cleaned = _LONG_ID_TOKEN_RE.sub(_drop, cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _word_status_codes(text: str) -> set:
+    """报文里成词的状态码（HTTP 403 / status 403 / "code":500）；id 里的数字不算。"""
+    return {int(code) for code in _WORD_STATUS_CODE_RE.findall(text)}
+
+
+def _is_novai_request_param(low: str) -> bool:
+    return any(pattern.search(low) for pattern in _NOVAI_REQUEST_PARAM_RES)
+
+
 def classify_failure(status: Any, message: Any) -> str:
     """一次失败属于哪一类。
 
     取值："" / "capability" / "platform" / "model" / "session" / "local_proxy" /
-    "model_output" / "gateway_prompt_too_long" / "context_too_long"。
+    "model_output" / "novai_request" / "gateway_prompt_too_long" / "context_too_long"。
 
     · capability：上游说这个模型不支持工具 / 不支持某参数 / 模型不存在 —— 只有这类才写健康标记；
     · platform：平台欠费 / 额度不足 / 402 / 403 —— 不是模型的锅，不写标记（换 key 就好）；
@@ -146,6 +198,8 @@ def classify_failure(status: Any, message: Any) -> str:
       气泡话术是「检查代理设置 / 清理 NO_PROXY」，也不是「网络或上游不太稳定」；
     · model_output：模型这次返回的决策 JSON 坏了（截断 / 缺逗号 / 不是 JSON）—— 也不是网络，
       气泡话术是「格式不完整，重试一次通常就好」；不写标记（修好 JSON 就行，不是能力问题）；
+    · novai_request：NOVAI 自己发出去的请求参数被上游挡回（metadata 没开 store 就带、
+      novai_user_text）—— 不归平台、不写健康标记，气泡说「NOVAI 这边请求参数有误」，不叫用户换 key；
     · gateway_prompt_too_long：这一轮要送出去的文字（本条指令 + 工具返回）超过云网关的送审字数上限
       —— 确定性失败，一轮就停，话术让用户把这次要发的内容拆短 / 新建对话；
     · context_too_long：这段对话超过模型自己的上下文窗口 —— 同样确定性、一轮就停，
@@ -153,15 +207,15 @@ def classify_failure(status: Any, message: Any) -> str:
     · ""：网络、超时、429、5xx、用户中断 —— 不记。
 
     参数 message 可以是上游报错正文，也可以是整段事件 JSON 里的任意文本。
+    判类前先剥掉 request id / 长串编号；状态码只认传进来的 status，或报文里成词的状态码。
     """
     text = str(message or "").strip()
     if not text:
         return ""
+    # 判类前先剥掉 request id / 长串编号：id 里的 403 / 500 不能冒充状态码
+    text = _strip_request_ids(text)
     low = text.lower()
-    try:
-        code = int(str(status or "").strip())
-    except (TypeError, ValueError):
-        code = 0
+    code = _status_code(status)
     # 网关送审超限 / 模型上下文超限：不是网络、不是能力，但两者根因与动作不同，分开归
     if any(hint in low for hint in _GATEWAY_PROMPT_LONG_HINTS):
         return "gateway_prompt_too_long"
@@ -177,20 +231,26 @@ def classify_failure(status: Any, message: Any) -> str:
     # 模型输出自己坏了：不是网络、不是能力，重试一次通常就好
     if any(hint in low for hint in _MODEL_OUTPUT_HINTS):
         return "model_output"
-    # 用户中断 / 网络 / 限流：先排除（这些文本里也可能出现 not supported）
-    if any(hint in low for hint in _NON_CAPABILITY_HINTS):
+    # NOVAI 自己的请求参数问题：不归平台、不写标记，也不叫用户换 key
+    if _is_novai_request_param(low):
+        return "novai_request"
+    codes = _word_status_codes(text)
+    if code:
+        codes.add(code)
+    # 用户中断 / 网络 / 限流 / 额度 / 权限：先排除（这些文本里也可能出现 not supported）
+    if (any(hint in low for hint in _NON_CAPABILITY_HINTS)
+            or any(item in codes for item in (401, 402, 403, 429))
+            or any(500 <= item <= 599 for item in codes)):
         # 例外：401/403/402 明确是账号/额度问题，归到 platform / model，不写标记
-        if any(hint in low for hint in _PLATFORM_HINTS):
+        if any(hint in low for hint in _PLATFORM_HINTS) or any(item in codes for item in (402, 403)):
             return "platform"
-        if any(hint in low for hint in _MODEL_LEVEL_HINTS):
+        if 401 in codes or any(hint in low for hint in _MODEL_LEVEL_HINTS):
             return "model"
         return ""
-    if code in (402, 403):
-        return "platform"
     if any(pattern.search(low) for pattern in _MODEL_NAME_RE):
         return "capability"
     if any(hint in low for hint in _CAPABILITY_HINTS):
-        if code and code >= 500:
+        if any(item >= 500 for item in codes):
             return ""
         return "capability"
     return ""
@@ -485,6 +545,8 @@ def failure_sentence(kind: Any, model: Any = "") -> str:
         return "这次运行已经结束了（或助手会话被回收），重新发一次就好；不用改模型或 key。"
     if value == "platform":
         return "这一轮没跑通：平台那边拒绝了（额度或权限问题），换一把 key 或稍后再试。"
+    if value == "novai_request":
+        return "NOVAI 这边请求参数有误，已记录，请稍后重试或先换个模型。"
     if value == "model":
         return "这一轮没跑通：%s 没有权限（可能是这把 key 的权限配置）。" % label
     if value == "local_proxy":
