@@ -25,8 +25,8 @@
     "dist:win": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --win",
     "dist:linux": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
-    "test": "node --test __tests__/test_update_state.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js",
-    "test:update": "node --test __tests__/test_update_state.js",
+    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js",
+    "test:update": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js",
     "test:codex": "node --test __tests__/test_codex_component.js",
     "test:codex-bundling": "node --test __tests__/test_codex_bundling.js"
   },

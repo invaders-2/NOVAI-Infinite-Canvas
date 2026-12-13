@@ -4973,6 +4973,22 @@ function nextUntriedFeed(order, attemptedSources) {
   return null;
 }
 
+// 当前源判定「没有新版」时切到下一个没试过的源并重新检查。
+// 切换本身失败（setFeedURL 抛错）也继续试后面的源；全部试过返回 false，不会死循环。
+function retryNextUpdateFeed(order, attemptedSources, applyNext, onError) {
+  for (;;) {
+    const next = nextUntriedFeed(order, attemptedSources);
+    if (!next) return false;
+    attemptedSources.add(next.source);
+    try {
+      applyNext(next);
+      return true;
+    } catch (err) {
+      if (typeof onError === 'function') onError(err, next);
+    }
+  }
+}
+
 function applyUpdateFeed(feed) {
   autoUpdater.setFeedURL(feed.config);
   const url = updateFeedUrl(feed);
@@ -5015,9 +5031,26 @@ function setupAutoUpdate() {
   }
   autoUpdater.on('checking-for-update', () => { updateStage = 'checking'; });
   autoUpdater.on('update-not-available', () => {
+    // 一个源说「没有新版」只代表它自己的 manifest 不比本地新：魔搭曾长期停在 2.0.31，
+    // 2.0.32 的 mac 包没同步上去，直接收尾会让国内 mac 永远收不到后续更新。
+    // 还有没试过的源就继续检查；全部源都确认没有新版，才算真的最新。
+    const previousFeed = currentFeed;
+    const switched = retryNextUpdateFeed(feedOrder, attemptedSources, (next) => {
+      applyUpdateFeed(next);
+      currentFeed = next;
+    }, (err, next) => {
+      clog('updater', '切换到更新源 ' + next.label + ' 失败: ' + (err && err.message || err));
+    });
+    if (switched) {
+      updateStage = 'checking';
+      clog('updater', '更新源 ' + previousFeed.label + ' 没有新版，切换到 ' + currentFeed.label + ' 继续检查（已尝试 ' + attemptedSources.size + '/' + feedOrder.length + ' 个）');
+      const task = autoUpdater.checkForUpdates();
+      if (task && typeof task.catch === 'function') task.catch(() => {});
+      return;
+    }
     updateStage = 'idle';
     stopDownloadProgressTicker();
-    // 远端已经没有待装版本（下架/回滚）→ 清掉本地 pending，避免每次启动/退出都重试。
+    // 所有源都确认没有待装版本（下架/回滚）→ 清掉本地 pending，避免每次启动/退出都重试。
     const stalePending = String(updatePersist.pendingVersion || '');
     if (pendingReinstallWanted) {
       pendingReinstallWanted = false;
