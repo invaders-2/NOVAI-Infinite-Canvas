@@ -51,7 +51,7 @@ python3 tools/check_version_consistency.py        # 核对四处版本一致
 - 核对三方各自的 `latest.yml` / `latest-mac.yml` / `latest-linux.yml`：
   - GitHub Release 附件；
   - 魔搭（ModelScope）镜像；
-  - 自建更新网关 `https://api.novai.club/updates`。
+  - 自建更新网关 `https://api.novai.site/updates`（2.0.32 起的新域名；旧 `api.novai.club` 仅保留给 ≤2.0.31 老客户端，不再作为校验基准）。
   三处版本一致，且每个清单引用的安装包都能正常下载。
 - 用已安装的旧客户端确认设置里能发现新版本；有条件时跑一次安装与重启。
 - 注意：旧客户端收到「旧版本清单」会显示「已是最新」，所以 GitHub 附件齐全后仍必须验更新网关。

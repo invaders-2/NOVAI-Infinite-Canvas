@@ -342,7 +342,7 @@ const goodSha = crypto.createHash('sha512').update(fs.readFileSync(hashFile)).di
     ok(/verifySha512\(zipPath, expectedSha\)/.test(prepFn) && /大小校验失败/.test(prepFn), '下载后校验 sha512 / size');
     const mainSrc = read('desktop/main.js');
     ok(/MODELSCOPE_MIRROR_URL = 'https:\/\/modelscope\.cn\/models\/bllack\/NOVAI-releases\/resolve\/master\/electron-release'/.test(mainSrc), '魔搭镜像地址已定义');
-    ok(/GATEWAY_MIRROR_URL = 'https:\/\/api\.novai\.club\/updates'/.test(mainSrc), '自建网关镜像地址已定义');
+    ok(/GATEWAY_MIRROR_URL = 'https:\/\/api\.novai\.site\/updates'/.test(mainSrc), '自建网关镜像地址已定义');
     ok(/mirrorManifestUrl\(base\)/.test(mainSrc), '镜像 manifest 地址由 mirrorManifestUrl 拼出');
 
     console.log('');

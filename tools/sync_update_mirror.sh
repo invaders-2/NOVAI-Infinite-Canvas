@@ -12,7 +12,8 @@ VERSION="${TAG#v}"
 REPO="invaders-2/NOVAI-Infinite-Canvas"
 HOST="${NOVAI_DEPLOY_HOST:-ubuntu@43.160.235.8}"
 KEY="${NOVAI_DEPLOY_KEY:-$HOME/Downloads/novai.pem}"
-BASE="https://api.novai.club/updates"
+# 校验基准用新域名；旧 api.novai.club 仅保留给 ≤2.0.31 老客户端，不再作为校验基准。
+BASE="https://api.novai.site/updates"
 ASSETS_URL="https://github.com/$REPO/releases/expanded_assets/$TAG"
 
 assets() {
