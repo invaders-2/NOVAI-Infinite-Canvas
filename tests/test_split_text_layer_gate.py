@@ -318,5 +318,7 @@ def test_solid_ink_title_still_text(monkeypatch):
     boxes = [[0.0, 0.0, 1.0, 1.0]]
 
     assert pipeline_cloud.photo_likeness(np.asarray(solid))[0] < pipeline_cloud.PHOTO_LIKENESS_MAX
+    structure, structural = pipeline_cloud.text_structure_score(np.asarray(solid))
+    assert structure > 0 and structural["colorLinearity"] == 1.0, structural
     _run_ocr(monkeypatch, [layer], {"index": 1, "text": "纯色标题", "boxes": boxes})
     assert layer.kind == "text" and layer.text == "纯色标题"
