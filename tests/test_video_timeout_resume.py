@@ -597,5 +597,119 @@ class SeamIntegrationTest(unittest.TestCase):
         self.assertEqual(leftovers_after - leftovers_before, set())
 
 
+class DownloadProgressPersistenceTest(unittest.TestCase):
+    """9MB 真分段下载：进度只更新内存，落盘只发生在首写直链 / 到 100（1213）。"""
+
+    def test_segmented_download_does_not_save_every_percent(self):
+        payload_bytes = _seam_video_bytes()
+        task_id = _new_video_task(prompt="落盘次数")
+        notify = main._task_download_stage(task_id)
+        output_dir, _subdir = main.output_storage("output")
+        os.makedirs(output_dir, exist_ok=True)
+        before = set(os.listdir(output_dir))
+        transport = httpx.MockTransport(_seam_range_handler(payload_bytes, []))
+        download_client = httpx.AsyncClient(transport=transport, timeout=30.0)
+        saves = {"count": 0}
+        real_task_save = main.task_save
+
+        def counting_task_save(task):
+            saves["count"] += 1
+            return real_task_save(task)
+
+        async def run():
+            token = main._media_stage_set(notify)
+            try:
+                notify("downloading", preview_url="https://up.test/v.mp4", expires_at=1999999999)
+                return await main.save_videos_concurrently(["https://up.test/v.mp4"])
+            finally:
+                main._media_stage_reset(token)
+                await download_client.aclose()
+
+        with patch.object(main, "media_download_client", lambda: download_client), \
+                patch.object(main, "task_save", counting_task_save):
+            urls = asyncio.run(run())
+
+        try:
+            self.assertEqual(len(urls), 1)
+            self.assertTrue(urls[0].startswith(("/assets/", "/output/")), urls)
+            path = main.output_file_from_url(urls[0])
+            self.assertTrue(path and os.path.isfile(path), path)
+            with open(path, "rb") as handle:
+                saved_bytes = handle.read()
+            task = main.task_get(task_id)
+            print("\n[test] 9MB 分段下载期间 task_save 实际落盘次数 = %d" % saves["count"])
+            self.assertEqual(task["download_progress"], 100)
+            self.assertEqual(task["status"], "downloading")
+            self.assertEqual(hashlib.sha256(saved_bytes).hexdigest(),
+                             hashlib.sha256(payload_bytes).hexdigest())
+            self.assertLessEqual(saves["count"], 5,
+                                 "9MB 分段下载只允许少量落盘，实际 %d 次" % saves["count"])
+        finally:
+            for name in set(os.listdir(output_dir)) - before:
+                try:
+                    os.remove(os.path.join(output_dir, name))
+                except OSError:
+                    pass
+
+
+class RestartDuringDownloadTest(unittest.TestCase):
+    """正常路径下载中被杀重启：首写直链时就标 resumable，重启后走既有续取链路（1213）。"""
+
+    def test_downloading_task_survives_restart_and_resumes(self):
+        task_id = _new_video_task(prompt="下载中重启")
+        token = main._media_stage_set(main._task_download_stage(task_id))
+        try:
+            main._notify_media_stage("downloading", preview_url="https://up.test/restart.mp4",
+                                     expires_at=1999999999, provider_task_id="up-xx")
+        finally:
+            main._media_stage_reset(token)
+
+        task = main.task_get(task_id)
+        self.assertEqual(task["status"], "downloading")
+        self.assertTrue(task["resumable"])
+        self.assertEqual(task["provider_task_id"], "up-xx")
+        self.assertEqual(task["preview_url"], "https://up.test/restart.mp4")
+
+        # 模拟重启：从分片重载，可续取字段必须已经落盘
+        main.task_load_all()
+        reloaded = main.task_get(task_id)
+        self.assertEqual(reloaded["status"], "downloading")
+        self.assertTrue(reloaded["resumable"])
+        self.assertEqual(reloaded["provider_task_id"], "up-xx")
+        self.assertEqual(reloaded["preview_url"], "https://up.test/restart.mp4")
+
+        resumed = []
+
+        async def fake_worker_loop():
+            await asyncio.Event().wait()
+
+        with patch.object(main, "video_resume_start",
+                          lambda tid: resumed.append(tid) or True), \
+                patch.object(main, "task_worker_loop", fake_worker_loop):
+            asyncio.run(main.task_engine_start())
+
+        after_restart = main.task_get(task_id)
+        self.assertEqual(after_restart["status"], "downloading")
+        self.assertNotIn("failed", [step["to"] for step in after_restart["transitions"]])
+        self.assertIn(task_id, resumed)
+
+        async def fake_save(urls, prefix="video_", category="output", raise_on_error=False):
+            self.assertEqual(list(urls), ["https://up.test/restart.mp4"])
+            self.assertTrue(raise_on_error)
+            return ["/assets/output/restart_resumed.mp4"]
+
+        with patch.object(main, "save_videos_concurrently", fake_save), \
+                patch.object(main, "_agent_writeback_and_broadcast", _noop_async):
+            asyncio.run(main._video_resume_loop(task_id))
+
+        final = main.task_get(task_id)
+        flow = [step["to"] for step in final["transitions"]]
+        self.assertEqual(final["status"], "succeeded")
+        self.assertEqual(final["result"]["videos"], ["/assets/output/restart_resumed.mp4"])
+        self.assertLess(flow.index("downloading"), flow.index("succeeded"))
+        self.assertIn("download_started", final["timing"])
+        self.assertIn("download_completed", final["timing"])
+
+
 if __name__ == "__main__":
     unittest.main()

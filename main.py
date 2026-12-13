@@ -6842,34 +6842,79 @@ def _task_download_stage(task_id: str):
 
     状态机 provider_processing → downloading → saving 是原生合法转换；并发下载只推一次
     （task_set_status 对同状态幂等，重复调用只刷新时间戳）。
-    下载进度与上游直链一并写进任务：前端拿到直链就能先上画布，本地落盘只决定最终地址。"""
+    下载进度只更新内存里的任务记录（GET /api/tasks/{id} 读内存，前端 800ms 轮询照常拿得到）：
+    进度回调一条视频有上百次，每次都 task_save 会同步读整个当天分片再 indent=2 重写，
+    只剩三种情况真正落盘——首次写 preview_url、进度到 100、状态切换（仍由 task_set_status 负责）。
+    正常路径首次写 preview_url 时顺带标 resumable + 上游任务号：下载中被杀重启后由既有续取链路接住，
+    不会把网关已扣费的任务判成「服务重启，任务中断」。图片任务不标可续取，避免重启时按视频重下逻辑处理图片。"""
     reported = {"progress": -1}
     started = {"marked": False}
+    preview_seen = {"url": ""}
 
-    def notify(stage, progress=None, preview_url=None, expires_at=None):
+    def _memory_apply(extra: dict) -> str:
+        with TASK_STORE_LOCK:
+            task = TASK_STORE.get(task_id)
+            if task is None:
+                return ""
+            task.update(extra)
+            task["updated_at"] = time.time()
+            return task.get("status") or ""
+
+    def notify(stage, progress=None, preview_url=None, expires_at=None, provider_task_id=None):
+        stage = str(stage)
         extra = {}
+        percent = None
+        persist_progress = False
         if progress is not None:
             try:
                 percent = max(0, min(100, int(round(float(progress)))))
             except (TypeError, ValueError):
                 percent = None
-            # 分段下载按块回进度：每变 1% 以上才写一次任务分片，别把磁盘写穿
-            if percent is not None and (percent >= reported["progress"] + 1 or percent >= 100):
+            # 保留原有进度去重：涨 1% 以上（或到 100）才更新；重复的 100 不再多写一次
+            if percent is not None and percent != reported["progress"] and (
+                    percent >= reported["progress"] + 1 or percent >= 100):
                 reported["progress"] = percent
                 extra["download_progress"] = percent
-        if preview_url:
-            extra["preview_url"] = str(preview_url)
+                persist_progress = percent >= 100
+        preview_value = str(preview_url or "")
+        first_preview = bool(preview_value) and preview_value != preview_seen["url"]
+        if first_preview:
+            preview_seen["url"] = preview_value
+            extra["preview_url"] = preview_value
             extra["preview_expires_at"] = _preview_expires_at(expires_at)
-        if str(stage) == "downloading":
-            task_set_status(task_id, "downloading", extra=extra or None)
-            if not started["marked"]:
+        with TASK_STORE_LOCK:
+            task = TASK_STORE.get(task_id) or {}
+            current = task.get("status") or ""
+            is_video = str(task.get("kind") or task.get("type") or "") == "video"
+        if first_preview and stage == "downloading" and is_video:
+            extra["resumable"] = True
+            provider_value = str(provider_task_id or "").strip()
+            if provider_value:
+                extra["provider_task_id"] = provider_value
+        if stage == "downloading":
+            if current != "downloading":
+                # 状态切换由状态机落盘；download_started 合并进同一次写入，不再额外 task_save
+                with TASK_STORE_LOCK:
+                    task = TASK_STORE.get(task_id)
+                    if task is not None and not started["marked"]:
+                        timing = task.get("timing") if isinstance(task.get("timing"), dict) else {}
+                        timing["download_started"] = time.time()
+                        task["timing"] = timing
+                        task["updated_at"] = time.time()
                 started["marked"] = True
-                _task_timing_set(task_id, download_started=time.time())
+                task_set_status(task_id, "downloading", extra=extra or None)
+                return
+            if not extra:
+                return
+            _memory_apply(extra)
+            if first_preview or persist_progress:
+                task_set_status(task_id, "downloading", extra=extra)
             return
-        if extra:
-            current = (task_get(task_id) or {}).get("status") or ""
-            if current:
-                task_set_status(task_id, current, extra=extra)
+        if not extra:
+            return
+        _memory_apply(extra)
+        if current:
+            task_set_status(task_id, current, extra=extra)
 
     return notify
 
@@ -17242,12 +17287,17 @@ def _media_stage_reset(token: Optional[contextvars.Token]) -> None:
             pass
 
 
-def _notify_media_stage(stage, progress=None, preview_url=None, expires_at=None) -> None:
+def _notify_media_stage(stage, progress=None, preview_url=None, expires_at=None, provider_task_id=None) -> None:
     notify = _MEDIA_STAGE_NOTIFIER.get()
     if not callable(notify):
         return
+    kwargs = {"progress": progress, "preview_url": preview_url, "expires_at": expires_at}
+    provider_value = str(provider_task_id or "").strip()
+    if provider_value:
+        # 旧回调签名没有 provider_task_id：只有拿得到上游任务号时才传，别无条件多传一个 None 触发降级
+        kwargs["provider_task_id"] = provider_value
     try:
-        notify(stage, progress=progress, preview_url=preview_url, expires_at=expires_at)
+        notify(stage, **kwargs)
         return
     except TypeError:
         pass
@@ -34090,8 +34140,13 @@ def video_resume_pending_body(task_id: str, message: str) -> dict:
 
 
 def _video_task_resumable(task: dict) -> bool:
-    """云端视频超时后的任务：已登记可续取，且还有上游任务号（或在等本地落盘的直链）。"""
+    """云端视频超时后的任务：已登记可续取，且还有上游任务号（或在等本地落盘的直链）。
+
+    只有视频任务能走续取：图片任务写 preview_url 时不能被打上可续取标，
+    否则重启时会被当成「下载中断的视频」拿视频重下逻辑处理。"""
     if not isinstance(task, dict) or not task.get("resumable"):
+        return False
+    if str(task.get("kind") or task.get("type") or "").strip() != "video":
         return False
     if task.get("status") == "downloading":
         return bool(task.get("preview_url"))
@@ -35319,7 +35374,8 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             if not urls:
                 raise HTTPException(status_code=502, detail=f"视频生成成功但没有返回视频：{result}")
             # 上游已出片：先把远程直链给前端上画布；本地落盘只决定最终地址（落盘失败也不判死）
-            _notify_media_stage("downloading", preview_url=urls[0], expires_at=video_output_expiry(result))
+            _notify_media_stage("downloading", preview_url=urls[0], expires_at=video_output_expiry(result),
+                               provider_task_id=task_id)
             local_urls = await save_videos_concurrently(urls)
             return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
     except httpx.HTTPStatusError as exc:
