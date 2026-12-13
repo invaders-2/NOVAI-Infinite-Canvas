@@ -6,7 +6,8 @@ import { plainPrompt } from "../mentions";
 import { createElementFrom, elementRefsOf } from "./Elements";
 import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addFiles, alignSelection, connect, copySelection, deleteSelection, duplicate, extractCurrentVersion, hasClip, paste, spreadHistory, title } from "../actions";
-import { runChain, runNode } from "../engine";
+import { retryLocalSave, runChain, runNode } from "../engine";
+import { isRemoteOnlyNode, REMOTE_ONLY_HINT } from "../remoteOnly";
 import { cloneParams, genOf, inputsOf, isGenKind, outOf, trimIsFull, trimLabel, TYPE_ICON, uid, withGen, type GenKind, NODE_DEFAULT_SIZE } from "../model";
 import { fitSourceBox, refitNodeBox } from "../mediaFit";
 import { emptyTable, withTable } from "../table";
@@ -143,6 +144,8 @@ function PhotoshopItems({ ctl, node }: { ctl: Ctl; node: CanvasNode }) {
 export function nodeMenu(ctl: Ctl, at: { x: number; y: number }) {
   const store = ctl.store; const sel = [...store.state.ui.sel]; const n = store.node(sel[0]); if (!n) return; const multi = sel.length > 1;
   const gen = isGenKind(n.kind); const g = gen ? genOf(n) : null; const out = gen ? outOf(n) : null;
+  const remoteOnly = !!out && isRemoteOnlyNode(n);
+  const remoteSelected = sel.some((x) => { const node = store.node(x); return !!node && isRemoteOnlyNode(node); });
   openPop(at, (close) => {
     const act = (f: () => void) => () => { close(); f(); };
     return <>
@@ -150,8 +153,8 @@ export function nodeMenu(ctl: Ctl, at: { x: number; y: number }) {
       <button className="mi" data-k="lib" disabled={!((n.kind === "image" || n.kind === "video") && out)} onClick={act(() => { store.patchGen(n.id, { fav: true }); store.toast(`「${title(n)}」已收藏（提示词编辑器里可以从「收藏」@ 引用）`); })}><Icon name="star" size="s" />收藏</button>
       <button className="mi" data-k="element" disabled={!elementRefsOf(ctl, sel.map((x) => store.node(x)).filter((x): x is CanvasNode => !!x)).length} onClick={act(() => createElementFrom(ctl, sel.map((x) => store.node(x)).filter((x): x is CanvasNode => !!x)))}><Icon name="user" size="s" />存为元素<span className="k">@ 引用</span></button>
       <button className="mi" data-k="assetlib" disabled={!gen || !(out?.url || out?.text)} onClick={act(() => void saveNodeToLibrary(ctl, n, at))}><Icon name="libadd" size="s" />存入资产库<span className="k">个人 / 团队</span></button>
-      {multi || isStack(n) ? <button className="mi" data-k="dl" onClick={act(() => void downloadMany(sel.map((x) => store.node(x)).filter((x): x is CanvasNode => !!x), store))}><Icon name="download" size="s" />全部下载<span className="k">zip</span></button>
-        : <button className="mi" data-k="dl" disabled={!out} onClick={act(() => void download(n, store))}><Icon name="download" size="s" />下载</button>}
+      {multi || isStack(n) ? <button className="mi" data-k="dl" disabled={remoteSelected} title={remoteSelected ? REMOTE_ONLY_HINT : undefined} onClick={act(() => void downloadMany(sel.map((x) => store.node(x)).filter((x): x is CanvasNode => !!x), store))}><Icon name="download" size="s" />全部下载<span className="k">zip</span></button>
+        : <button className="mi" data-k="dl" disabled={!out || remoteOnly} title={remoteOnly ? REMOTE_ONLY_HINT : undefined} onClick={act(() => void download(n, store))}><Icon name="download" size="s" />下载</button>}
       <div className="msep" />
       <button className="mi" data-k="extractver" disabled={!g || g.hist.length < 2} onClick={act(() => extractCurrentVersion(store, n.id))}><Icon name="copy" size="s" />提取当前版本<span className="k">{g && g.hist.length > 1 ? "第 " + (g.hi + 1) + " 版" : ""}</span></button>
       <button className="mi" data-k="allhist" disabled={!g || g.hist.length < 2} onClick={act(() => spreadHistory(store, n.id))}><Icon name="layers" size="s" />应用所有历史<span className="k">{g && g.hist.length > 1 ? g.hist.length + " 个版本" : ""}</span></button>
@@ -229,6 +232,8 @@ export function onNodeAct(ctl: Ctl, n: CanvasNode, act: string, e: React.Synthet
   if (act === "erretry") { if (isSplitPlaceholder(n)) { retryAutoSplit(store, n.id); return; } store.patchGen(n.id, { err: undefined, errCode: undefined }); void runNode(store, n.id); return; }
   // 部分失败小提示：只重试没拆出来的步骤（先 quote，拿不到就至少把提示文案显示对）
   if (act === "lpartial") { void retryPartialSplit(store, n.id); return; }
+  // 本地落盘失败：重试保存（节点上那条提示条点进来）
+  if (act === "resave") { void retryLocalSave(store, n.id); return; }
   if (act === "fav") { const fav = !genOf(n).fav; store.patchGen(n.id, { fav }); store.toast(fav ? `已收藏「${title(n)}」到素材库` : "已取消收藏"); return; }
   if (act === "replace") {
     // hover 的「替换」：只换媒体，节点本身（位置/尺寸/连线/提示词/参数）都不动
@@ -442,6 +447,7 @@ export async function downloadMany(nodes: CanvasNode[], store: CanvasStore, zipN
   const doc = store.state.doc;
   const list = expandDownloadNodes(nodes, doc);
   const withOut = list.filter((n) => isGenKind(n.kind) && outOf(n));
+  if (withOut.some(isRemoteOnlyNode)) { store.toast(REMOTE_ONLY_HINT, 4200); return; }
   const skipped = list.length - withOut.length;
   if (!withOut.length) { store.toast("选中的节点还没有可下载的结果"); return; }
   if (withOut.length === 1) { await download(withOut[0], store); return; }
@@ -519,6 +525,8 @@ export async function downloadMany(nodes: CanvasNode[], store: CanvasStore, zipN
 /** 下载节点结果：能直连后端的一律走流式原生下载（大视频不进内存），其余才取字节保存 */
 export async function download(n: CanvasNode, store?: CanvasStore) {
   const o = outOf(n); if (!o) return;
+  // 只有远程直链（本地还没落盘 / 落盘失败）：先别导出一个可能取不全的文件
+  if (isRemoteOnlyNode(n)) { store?.toast(REMOTE_ONLY_HINT, 4200); return; }
   const rawUrl = String(o.url || o.frame || "");
   const direct = !!rawUrl && !isAssetRef(rawUrl) && /^(?:\/output\/|\/assets\/|https?:\/\/)/i.test(rawUrl);
   try {

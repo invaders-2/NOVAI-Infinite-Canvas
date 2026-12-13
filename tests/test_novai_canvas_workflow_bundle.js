@@ -261,7 +261,7 @@ function makeDeflatedZip(files) {
     assert(chrome.includes('className="btn" data-wf="export-json"'), '「导出 JSON」是次要按钮（btn）');
     assert(chrome.includes('className="btn solid" data-wf="export-assets"'), '「导出并包含资源」是主按钮（btn solid 白色胶囊）');
     assert(!chrome.includes('工作流已导出（'), '导出成功 toast 不再重复「工作流已导出（已导出 …）」');
-    assert(chrome.includes('disabled={busy !== "" || !slice.nodeCount} onClick={exportJson}') && chrome.includes('disabled={busy !== "" || !slice.nodeCount} onClick={() => void exportAssets()}'), '打包/导入进行中两个导出按钮都 disabled');
+    assert(chrome.includes('disabled={busy !== "" || !slice.nodeCount} onClick={exportJson}') && chrome.includes('disabled={busy !== "" || !slice.nodeCount || remoteOnly}') && chrome.includes('onClick={() => void exportAssets()}') && chrome.includes('isGenKind(n.kind) && isRemoteOnlyNode(n)'), '打包/导入进行中两个导出按钮都 disabled；选中里有「本次生成任务本地未就绪」的节点（isRemoteOnlyNode：落盘失败 / 有 runId 的远程产物）时「导出并包含资源」再 disabled，素材库外链引用不拦');
     assert(chrome.includes('data-wf="import-drop"'), '面板要有拖拽导入区');
     assert(chrome.includes('拖入 JSON / ZIP 工作流') && chrome.includes('或点击选择文件'), '拖拽区文案');
     assert(chrome.includes('使用当前选中的节点和它们之间的连线生成工作流。'), '导出说明');

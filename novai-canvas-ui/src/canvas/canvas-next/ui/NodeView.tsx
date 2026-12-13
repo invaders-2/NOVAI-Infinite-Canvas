@@ -187,6 +187,8 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         onPointerEnter={node.kind === "image" || node.kind === "video" ? () => setHoverNode(true) : undefined}
         onPointerLeave={node.kind === "image" || node.kind === "video" ? () => setHoverNode(false) : undefined}>
         <Body {...p} out={out} running={running} parsing={parsing} hover={hoverNode} />
+        {running && node.kind === "video" && run?.previewUrl ? <span className="nstage tnum" data-stage>{run.label || "已生成，正在下载"}{typeof run.stageProgress === "number" ? " " + Math.round(run.stageProgress) + "%" : "…"}</span> : null}
+        {out?.meta?.localSaveFailed && !running ? <button className="nlocal" data-act="resave" title={out?.meta?.localSaveError || "本地文件还没保存好，点此重试"} onPointerDown={(e) => { e.stopPropagation(); p.onAct(node, "resave", e); }}>本地保存失败，点此重试</button> : null}
         {g.hist.length > 1 && !running ? <div className="vstrip tnum"><button data-act="vprev" onPointerDown={(e) => p.onAct(node, "vprev", e)}><Icon name="left" size="xs" /></button><button className="vnum" data-act="vmenu" title="版本操作" onPointerDown={(e) => p.onAct(node, "vmenu", e)}>{g.hi + 1}/{g.hist.length}</button><button data-act="vnext" onPointerDown={(e) => p.onAct(node, "vnext", e)}><Icon name="right" size="xs" /></button></div> : null}
         {(node.kind === "image" || node.kind === "video") && out && !running ? <button className={"favstar" + (g.fav ? " on" : "")} data-act="fav" title={g.fav ? "取消收藏" : "收藏到素材库（收藏后可在提示词编辑器里 @ 引用）"} onPointerDown={(e) => p.onAct(node, "fav", e)}><Icon name="star" size="s" /></button> : null}
         {(node.kind === "image" || node.kind === "video" || node.kind === "audio") && out && !running ? <button className="node-replace" data-act="replace" title="替换素材（位置 / 尺寸 / 连线 / 提示词保留）" style={{ height: 24, padding: "0 9px", borderRadius: 7, background: "rgba(0,0,0,.62)", color: "#fff", fontSize: 11, gap: 3, zIndex: 3, whiteSpace: "nowrap", alignItems: "center" }} onPointerDown={(e) => { e.stopPropagation(); p.onAct(node, "replace", e); }}><Icon name="upload" size="xs" />替换</button> : null}
@@ -238,7 +240,11 @@ function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; pars
   const { node, out, running, parsing } = p; const g = genOf(node);
   // 文本节点生成中 / 「解析」取画面期间：同 TapNow 用骨架线（解析没有流式内容，一直是骨架）
   if ((running || parsing) && node.kind === "text") return p.run?.stream ? <div className="ntext md-wrap streaming"><Markdown streaming text={p.run.stream} /></div> : <TextSkeleton />;
-  if (running) return <><Loading /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : p.run?.label || "生成中"}</span></>;
+  if (running) {
+    // 上游已出片、本地还在下载：先把远程直链播起来（contain 铺满正文），别让节点干等下载
+    if (node.kind === "video" && p.run?.previewUrl) return <VideoBody node={node} out={{ url: p.run.previewUrl }} res={resTierLabel(out?.w, out?.h) || (genOf(node).params as VideoParams).res} hover={true} fit="contain" />;
+    return <><Loading /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : p.run?.label || "生成中"}</span></>;
+  }
   if (node.kind === "image") {
     // 图层组里的层：只按原 bbox 的比例装图（contain），不裁切；隐藏层淡出但仍可选中
     const lm = layerMetaOf(node);
@@ -333,7 +339,7 @@ function Loading() {
  * N 次元数据请求 + N 次流式地址解析，逼近 Chromium 单渲染进程的媒体元素上限（约 75），
  * 也等于用户没在看的视频全在解码。
  */
-function VideoBody({ node, out, res, hover }: { node: CanvasNode; out: GenOutput; res?: string; hover: boolean }) {
+function VideoBody({ node, out, res, hover, fit = "cover" }: { node: CanvasNode; out: GenOutput; res?: string; hover: boolean; fit?: "cover" | "contain" }) {
   const ctl = useCtl(); const store = ctl.store;
   // 封面：结果自带的帧；没有时让后端抽（previewThumbUrl 只对 /assets、/output 这类后端能读的本地素材生效，
   // 其它地址会原样返回，那种引用塞进 <img> 只会裂图，所以只认它真的改写成了 /api/media-preview 的情况）
@@ -459,7 +465,7 @@ function VideoBody({ node, out, res, hover }: { node: CanvasNode; out: GenOutput
       onError={() => media.onError()}
       onPointerMove={wakeBar}
       onClick={(e) => { e.stopPropagation(); onSurface(); }}
-      style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+      style={{ width: "100%", height: "100%", objectFit: fit }} />
       : cover && !coverBroken ? <img src={cover} alt="" draggable={false} decoding="async" onLoad={(e) => fitToMedia(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} onError={() => setCoverBroken(true)} onClick={(e) => { e.stopPropagation(); if (out.url) setPinned(true); }} />
         : node.source === "nas" ? <div className="ph" data-nas-offline><Icon name="video" /><span>网盘视频封面暂时取不到，稍后重试</span></div>
         : null}
