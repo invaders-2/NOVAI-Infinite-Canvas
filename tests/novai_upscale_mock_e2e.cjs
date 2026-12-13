@@ -258,6 +258,10 @@ async function scenarioMatting(c, mockFiles) {
         canvasId = await H.createCanvas(api, 'VERIFY-MOCK-CUTOUT-' + Date.now());
         browser = await H.launchBrowser();
         const { page } = await H.openCanvasPage(browser, canvasId);
+        // 本地抠图入口先查按需组件：这里模拟「组件齐」，直接进模型那步
+        await page.route('**/api/split/deps', (route) => json(route, {
+            ok: true, missing: [], installed: ['numpy', 'cv2', 'onnxruntime'], total_mb: 0, sources_ready: true, source: 'pypi',
+        }));
         await page.route('**/api/matting/model/status', (route) => json(route, {
             downloaded: true, model_size: '349 MB', model_size_mb: 349, downloading: false, verifying: false,
             progress: 100, downloaded_mb: 349.1, total_mb: 349.1, speed_mbps: 0, eta_seconds: 0,
@@ -278,6 +282,7 @@ async function scenarioMatting(c, mockFiles) {
         await page.waitForTimeout(400);
         await H.openMoreMenu(page, localId);
         await page.locator('[data-k="cutout"]').click();
+        await page.locator('[data-k="cutout-local"]').click();
         const localAfter = await H.waitNodeHist(page, localId, 2, 30000);
         const body1 = state.mattingBodies[0] || {};
         c.check('D1 本地文件：POST /api/image/matting {url:"/output/verify_src.png", mode:"local"}', body1.url === '/output/verify_src.png' && body1.mode === 'local', body1);
@@ -303,6 +308,7 @@ async function scenarioMatting(c, mockFiles) {
         const uploadsBefore = state.uploads;
         await H.openMoreMenu(page, dataId);
         await page.locator('[data-k="cutout"]').click();
+        await page.locator('[data-k="cutout-local"]').click();
         const dataAfter = await H.waitNodeHist(page, dataId, 2, 30000);
         const body2 = state.mattingBodies[1] || {};
         c.check('D6 dataURL：先走 /api/ai/upload-base64 归一成资源库地址', state.uploads === uploadsBefore + 1, { uploads: state.uploads });
@@ -316,6 +322,7 @@ async function scenarioMatting(c, mockFiles) {
         const mattingBefore = state.mattingBodies.length;
         await H.openMoreMenu(page, extId);
         await page.locator('[data-k="cutout"]').click();
+        await page.locator('[data-k="cutout-local"]').click();
         const extToast = await H.waitToast(page, '就能本地抠图', 15000).catch(() => '');
         c.check('D9 外链读不到时提示仍是「先把图片下载到本地再拖进画布，就能本地抠图」', extToast.indexOf('这张图在外部服务器上、浏览器读不到') >= 0 && extToast.indexOf('就能本地抠图') >= 0, extToast);
         const extAfter = await H.nodeGen(page, extId);

@@ -223,6 +223,137 @@ def test_passthrough_stream_error_becomes_failed_event(upstream):
     assert "429" in events[-1]["data"]["response"]["error"]["message"]
 
 
+# ── D3：store 没开时不许带 metadata（APIMart 会整单 400）─────────────────
+# 实测 gpt-6.2-sol + store:false + metadata 被上游拒：metadata 只允许在 store 开启时出现，
+# 而 Codex 常自带 metadata，透传前必须按 store 状态丢掉。
+
+def _store_payload(metadata, store):
+    payload = _gpt6_payload()
+    payload["metadata"] = metadata
+    payload["store"] = store
+    return payload
+
+
+def _passthrough_call(upstream, payload):
+    upstream["provider"] = {"id": PROVIDER_ID, "protocol": "apimart"}
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    result = call_create(payload)
+    assert result.status_code == 200
+    call = upstream["calls"][0]
+    assert call["url"] == UPSTREAM_URL + "/responses"
+    return call["body"]
+
+
+def test_passthrough_drops_metadata_when_store_off(upstream):
+    payload = _store_payload({"session": "abc"}, False)
+    body = _passthrough_call(upstream, payload)
+    assert "metadata" not in body
+    # 其它透传字段原样，别为了 metadata 顺手改了别的
+    assert body["store"] is False
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert body["input"][1]["encrypted_content"] == "enc-old"
+    assert body["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert body["max_output_tokens"] == 512
+    assert "messages" not in body
+    assert payload["metadata"] == {"session": "abc"}, "上游请求体是副本，不能改动调用方 payload"
+
+
+def test_passthrough_keeps_metadata_when_store_on(upstream):
+    payload = _store_payload({"session": "abc"}, True)
+    body = _passthrough_call(upstream, payload)
+    assert body["metadata"] == {"session": "abc"}
+    assert body["store"] is True
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert body["input"][1]["encrypted_content"] == "enc-old"
+    assert body["max_output_tokens"] == 512
+
+
+def test_passthrough_drops_null_metadata_when_store_off(upstream):
+    payload = _store_payload(None, False)
+    body = _passthrough_call(upstream, payload)
+    assert "metadata" not in body
+    assert body["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert payload["metadata"] is None, "原 payload 的 metadata:null 也不能被改掉"
+
+
+# 平台 × 模型矩阵：responses_passthrough_for 命中的组合都经过 build_request 的同一道守卫
+# （平台声明 responses_api 时全量透传；没声明时只有 APIMart + gpt-6 族）。矩阵按用户真实
+# 配置（custom-api：apimart + gpt-6.2-sol / gemini-4-neon / glm-5.3）取组合，防止以后
+# 新增模型或平台声明时绕过守卫。
+
+PASSTHROUGH_MATRIX = [
+    ("apimart-gpt-6.2-sol", {"id": PROVIDER_ID, "protocol": "apimart"}, "gpt-6.2-sol"),
+    ("apimart-gpt-6.2-astra", {"id": PROVIDER_ID, "protocol": "apimart"}, "gpt-6.2-astra"),
+    ("apimart-gpt-6.1-sol", {"id": PROVIDER_ID, "protocol": "apimart"}, "gpt-6.1-sol"),
+    ("declared-responses-api-claude",
+     {"id": PROVIDER_ID, "protocol_fields": {"responses_api": "1"}}, "claude-fable-5.2"),
+]
+
+
+@pytest.mark.parametrize("provider,model", [(provider, model) for _, provider, model
+                                           in PASSTHROUGH_MATRIX],
+                         ids=[name for name, _, _ in PASSTHROUGH_MATRIX])
+def test_passthrough_matrix_drops_metadata_when_store_off(upstream, provider, model):
+    upstream["provider"] = dict(provider)
+    upstream["post"] = [_json_response({"id": "resp_up", "object": "response",
+                                        "status": "completed", "output": []})]
+    payload = _gpt6_payload()
+    payload["model"] = "test-provider/" + model
+    payload["metadata"] = {"session": "smoke"}
+    payload["store"] = False
+    payload["max_output_tokens"] = 64
+    result = call_create(payload)
+    assert result.status_code == 200
+    call = upstream["calls"][0]
+    assert call["url"] == UPSTREAM_URL + "/responses", model
+    body = call["body"]
+    assert "metadata" not in body, "%s 透传时仍带 metadata" % model
+    assert body["store"] is False
+    assert body["model"] == model
+    assert body["instructions"] == "你是助手"
+    assert body["input"][1]["encrypted_content"] == "enc-old"
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert body["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert body["max_output_tokens"] == 64
+    assert "messages" not in body
+    assert payload["metadata"] == {"session": "smoke"}, "原 payload 不能被改写"
+
+
+# chat 转换层是白名单构造，本来就不带 metadata / store；矩阵里前两条就是用户配置里
+# 没走透传的 gemini-4-neon / glm-5.3（apimart 但不在 gpt-6 族）。
+
+CHAT_MATRIX = [
+    ("apimart-gemini-4-neon", {"id": PROVIDER_ID, "protocol": "apimart"}, "gemini-4-neon"),
+    ("apimart-glm-5.3", {"id": PROVIDER_ID, "protocol": "apimart"}, "glm-5.3"),
+    ("openai-gpt-5.3-codex", {"id": PROVIDER_ID, "protocol": "openai"}, "gpt-5.3-codex"),
+]
+
+
+@pytest.mark.parametrize("provider,model", [(provider, model) for _, provider, model
+                                           in CHAT_MATRIX],
+                         ids=[name for name, _, _ in CHAT_MATRIX])
+def test_chat_conversion_matrix_never_sends_metadata_or_store(upstream, provider, model):
+    upstream["provider"] = dict(provider)
+    upstream["post"] = [_json_response({"choices": [{"message": {"content": "ok"},
+                                                     "finish_reason": "stop"}], "usage": {}})]
+    payload = _responses_payload()
+    payload["model"] = "test-provider/" + model
+    payload["metadata"] = {"session": "smoke"}
+    payload["store"] = False
+    result = call_create(payload)
+    assert result["status"] == "completed"
+    call = upstream["calls"][0]
+    assert call["url"] == UPSTREAM_URL + "/chat/completions", model
+    body = call["body"]
+    assert "metadata" not in body
+    assert "store" not in body
+    assert body["model"] == model
+    assert body["messages"][0] == {"role": "system", "content": "你是助手"}
+    assert body["max_tokens"] == 512
+
+
 # ── D3 补充：没声明 responses_api 时只放「平台 + 模型族」（2026-12-02 直连实测）──
 # APIMart / gpt-6.2-astra：/v1/responses + function tools + reasoning.effort=low 返回 200；
 # 同一组合在 /v1/chat/completions 被 400 拒（上游让改用 /v1/responses 或把 effort 设为 none）。

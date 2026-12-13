@@ -1,20 +1,17 @@
 # -*- coding: utf-8 -*-
-"""【已下线 2026-12-09】按需安装「拆分图层」需要的大依赖。
+"""按需安装「本地抠图 / 拆分图层」需要的大依赖：onnxruntime / opencv-python-headless / scipy / numpy。
 
-拆分改走云端模型后，本模块不再被 main.py 挂载（server/routes/pydeps.py 同步停用），
-安装包与更新清单里也不再包含这些依赖的下载来源。文件保留仅为回滚参考。
-
-以下为下线前的行为说明：
-按需安装「拆分图层」需要的大依赖：onnxruntime / opencv-python-headless / scipy / numpy。
-
-安装包只带 Python 解释器 + 核心依赖（fastapi/uvicorn/httpx/...），这四个大库不随包。
-用户第一次点「拆分图层」时前端先问一次，确认后由本模块把 wheel 下载到
-<NOVAI_DATA_DIR>/pydeps，再用 sys.path 注入；已装好的直接跳过。
+安装包只带 Python 解释器 + 核心依赖（fastapi/uvicorn/httpx/...，含 numpy/scipy），
+opencv / onnxruntime 等大库不随包。用户第一次用本地能力时前端先问一次，确认后由本模块把
+还缺的 wheel 下载到 <NOVAI_DATA_DIR>/pydeps，再用 sys.path 注入。
 
 约束：
 - 只认构建时生成的 config/pydeps_manifest.json（文件名 + 版本 + sha256 + 大小），
   不接受任意 URL；下载地址优先 NOVAI_PYDEPS_BASE_URL（静态托管），没有才回退 PyPI 直连。
-- 失败只影响拆分图层，不阻塞后端其它功能；所有报错都转成中文可读提示。
+- 安装时跳过已装模块的 wheel（随包已带 numpy/scipy，别再下）；依赖 wheel
+  （protobuf / flatbuffers / packaging 等）照常装。判断依据是 importlib.util.find_spec
+  + MODULES 的 module→package 映射，下载总量与进度按实际要下的算。
+- 失败只影响本地抠图 / 拆分，不阻塞后端其它功能；所有报错都转成中文可读提示。
 - 安装状态保存在进程内，前端轮询 /api/split/deps/status。
 """
 
@@ -134,15 +131,22 @@ def _sources() -> dict:
             "source": "mirror" if base else ("pypi" if allow_pypi else "none")}
 
 
-def _total_bytes(manifest: dict) -> int:
-    return sum(int(item.get("size") or 0) for item in manifest.get("wheels") or [])
+def _needed_wheels(manifest: dict) -> list:
+    """实际要下的 wheel：已能 import 的模块（随包已带的 numpy/scipy）整个包跳过。"""
+    skip = {item["package"] for item in MODULES if _module_available(item["module"])}
+    return [item for item in manifest.get("wheels") or [] if str(item.get("package") or "") not in skip]
+
+
+def _total_bytes(wheels) -> int:
+    return sum(int(item.get("size") or 0) for item in wheels or [])
 
 
 def status() -> dict:
     manifest = load_manifest()
     state = module_state()
     sources = _sources()
-    total = _total_bytes(manifest)
+    wheels = _needed_wheels(manifest)
+    total = _total_bytes(wheels)
     with _lock:
         process_state = dict(_state)
     return {
@@ -162,7 +166,7 @@ def status() -> dict:
                 "version": item.get("version"),
                 "size": item.get("size"),
             }
-            for item in manifest.get("wheels") or []
+            for item in wheels
         ],
         "extra_dir": extra_dir(),
         "install": process_state,
@@ -360,11 +364,11 @@ def _verify_imports(target_dir: str, modules) -> dict:
         raise RuntimeError("依赖自检没跑起来：%s" % " / ".join(tail))
 
 
-def _install_worker(manifest: dict, sources: dict) -> None:
+def _install_worker(manifest: dict, sources: dict, wheels) -> None:
     global _state
     target = extra_dir()
     download_dir = os.path.join(target, "_downloads")
-    total = _total_bytes(manifest)
+    total = _total_bytes(wheels)
     try:
         os.makedirs(download_dir, exist_ok=True)
         done = {"bytes": 0}
@@ -374,20 +378,20 @@ def _install_worker(manifest: dict, sources: dict) -> None:
             percent = int(min(94, done["bytes"] * 94 / total)) if total else 0
             _set_state(downloadedBytes=min(done["bytes"], total), totalBytes=total, percent=percent)
 
-        wheels = []
-        for index, item in enumerate(manifest.get("wheels") or [], start=1):
+        wheel_paths = []
+        for index, item in enumerate(wheels, start=1):
             _set_state(
                 state="downloading",
                 current="%s（%d/%d）" % (item.get("package") or item.get("filename"), index,
-                                        len(manifest.get("wheels") or [])),
+                                        len(wheels)),
                 message="正在下载 %s %s" % (item.get("package"), item.get("version")),
             )
-            wheels.append(_download(item, download_dir, sources, progress))
+            wheel_paths.append(_download(item, download_dir, sources, progress))
         if _frozen():
             # 二进制里没有 pip：四个库都是普通 wheel，直接解压到 --target 等价位置。
             _set_state(state="installing", percent=95, message="正在安装 AI 组件…", current="解压组件")
             try:
-                _extract_wheels(wheels, target)
+                _extract_wheels(wheel_paths, target)
                 add_to_sys_path()
                 bad = _verify_imports_inprocess([item["module"] for item in MODULES])
             except Exception:
@@ -400,7 +404,7 @@ def _install_worker(manifest: dict, sources: dict) -> None:
             env["PIP_NO_INPUT"] = "1"
             result = subprocess.run(
                 [sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--upgrade",
-                 "--disable-pip-version-check", "--no-warn-script-location", "--target", target] + wheels,
+                 "--disable-pip-version-check", "--no-warn-script-location", "--target", target] + wheel_paths,
                 capture_output=True, text=True, timeout=1800, env=env,
             )
             if result.returncode != 0:
@@ -449,7 +453,13 @@ def start_install() -> dict:
         message = "没有配置组件下载源（NOVAI_PYDEPS_BASE_URL），且已禁止从 PyPI 下载"
         _set_state(state="error", error=message, message=message, finishedAt=time.time())
         return {"ok": False, "state": "error", "message": message, "install": install_state()}
-    total = _total_bytes(manifest)
+    wheels = _needed_wheels(manifest)
+    if not wheels:
+        message = ("组件清单里没有可安装的组件（安装包构建不完整），暂时不能下载；"
+                   "请重新安装或联系开发者")
+        _set_state(state="error", error=message, message=message, finishedAt=time.time(), percent=0)
+        return {"ok": False, "state": "error", "message": message, "install": install_state()}
+    total = _total_bytes(wheels)
     free = shutil.disk_usage(_data_dir() if os.path.isdir(_data_dir()) else os.path.dirname(extra_dir())).free
     need = max(total * 2, MIN_FREE_BYTES)
     if free < need:
@@ -460,7 +470,7 @@ def start_install() -> dict:
 
     _set_state(state="downloading", percent=0, downloadedBytes=0, totalBytes=total, current="",
                message="准备下载", error="", startedAt=time.time(), finishedAt=0)
-    _install_thread = threading.Thread(target=_install_worker, args=(manifest, sources),
+    _install_thread = threading.Thread(target=_install_worker, args=(manifest, sources, wheels),
                                        name="novai-pydeps-install", daemon=True)
     _install_thread.start()
     return {"ok": True, "state": "downloading", "install": install_state(), **module_state()}

@@ -29,17 +29,30 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGES = ["onnxruntime", "opencv-python-headless", "scipy", "numpy"]
+# 按需组件必须钉死版本：不钉会下到最新版（onnxruntime 新版要求 macOS 14+、cv2 5.x 要求 macOS 15+），
+# 本地抠图在多数用户机器上装好也跑不起来；numpy 2.x 与 onnxruntime 1.22 也不兼容。
+# 只在下载时加 == 约束，PACKAGES 保持裸包名 —— manifest 与安装端都按裸包名匹配。
+PACKAGE_PINS = {
+    "onnxruntime": "1.22.0",
+    "opencv-python-headless": "4.10.0.84",
+    "scipy": "1.13.1",
+    "numpy": "1.26.4",
+}
 MODULE_MAP = {
     "onnxruntime": ["onnxruntime"],
     "opencv-python-headless": ["cv2"],
     "scipy": ["scipy"],
     "numpy": ["numpy"],
 }
+# 每个平台可以给多个 wheel 标签（pip download 支持重复 --platform，互不覆盖）：
+#   - macOS：onnxruntime 1.22 只有 macosx_13_0_universal2（最低 macOS 13），标签低于 13 跨平台下载找不到轮子。
+#   - Linux：onnxruntime 1.22 的 wheel 是 manylinux_2_27/2_28，cv2/numpy/scipy 还是 manylinux2014（2_17）；
+#     pip 的 --platform 不做跨 glibc 版本兼容，必须两组标签都给，否则四件套凑不齐。
 WHEEL_PLATFORM = {
-    "darwin-arm64": "macosx_11_0_arm64",
-    "darwin-x64": "macosx_10_9_x86_64",
-    "win32-x64": "win_amd64",
-    "linux-x64": "manylinux2014_x86_64",
+    "darwin-arm64": ("macosx_13_0_arm64",),
+    "darwin-x64": ("macosx_13_0_x86_64",),
+    "win32-x64": ("win_amd64",),
+    "linux-x64": ("manylinux2014_x86_64", "manylinux_2_28_x86_64"),
 }
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -94,19 +107,20 @@ def download_wheels(variant: str, python_version: str, dest: Path, index_url: st
     target_abi = "cp" + python_version.replace(".", "")
     runtime_version = "%d.%d" % sys.version_info[:2]
     if variant != host_variant():
-        platform_tag = WHEEL_PLATFORM.get(variant)
-        if not platform_tag:
+        platform_tags = WHEEL_PLATFORM.get(variant)
+        if not platform_tags:
             fail("未知目标平台：" + variant)
         warn("跨平台下载 %s 的轮子（在 %s 上）；最稳的做法是在目标平台/CI 矩阵里构建" % (variant, host_variant()))
-        cmd += ["--platform", platform_tag, "--python-version", python_version,
-                "--implementation", "cp", "--abi", target_abi]
+        for platform_tag in platform_tags:
+            cmd += ["--platform", platform_tag]
+        cmd += ["--python-version", python_version, "--implementation", "cp", "--abi", target_abi]
     elif python_version and python_version != runtime_version:
         # 构建 Python 与后端二进制不是同一版本时（例如本机 python3 是 3.12、NOVAI_BUILD_PYTHON 是
         # 3.11），不指定 --python-version 会下载错 ABI 的 wheel；平台仍用本机。
         warn("构建机 Python %s 与目标后端 Python %s 不同：按 cp%s 下载轮子" % (
             runtime_version, python_version, python_version.replace(".", "")))
         cmd += ["--python-version", python_version, "--implementation", "cp", "--abi", target_abi]
-    cmd += PACKAGES
+    cmd += [pkg + ("==" + PACKAGE_PINS[pkg] if pkg in PACKAGE_PINS else "") for pkg in PACKAGES]
     info("下载轮子：" + " ".join(cmd))
     started = time.time()
     result = subprocess.run(cmd, capture_output=True, text=True)

@@ -82,11 +82,10 @@ assert(/std < \(tier === "clear" \? 1\.5 : 6\)/.test(registry), '清场档空白
 assert(registry.includes('structureScore') && registry.includes('STRUCT_MIN') && /score < STRUCT_MIN/.test(registry), '人台 / 白模档做结构一致性检查');
 assert(/const STRUCT_MIN = 0\.45/.test(registry), '结构阈值 0.45（新比对法下真图正例 0.64 / 0.70，只在明显对不上时提示）');
 assert(registry.includes('maskedStructureScore'), '结构分数用剔除「结果被抹白背景」的 maskedStructureScore');
-assert(registry.includes('async function subjectOnWhite'), '人台档先把人物抠到纯白再送模型（原图里的椅子包道具会跟着进结果）');
-assert(registry.includes('async function clipToSilhouette'), '白模档生成后按原图轮廓收边（模型会把商品重画变形）');
-assert(/const canMatte = typeof store\.backend\.mattingModelStatus === "function"/.test(registry), '抠图预处理 / 收边只在有本地抠图的后端跑');
-assert(/if \(tier === "blockout" && canMatte && out\.url\)/.test(registry), '白模结果用原图轮廓裁一遍，形状锁在原商品上');
-assert(registry.includes('.downloaded'), '本地抠图模型没下载就跳过预处理，不挡出图');
+assert(!registry.includes('subjectOnWhite') && !registry.includes('clipToSilhouette'), '白模不再借本地抠图做预处理 / 收边（云端抠图计费，不能静默多跑一次）');
+assert(!registry.includes('mattingModelStatus') && !registry.includes('MattingModelStatus'), '白模链路不查询本地抠图模型状态');
+assert(novai.includes('mattingModelStatus') && novai.includes('/api/matting/model/status') && novai.includes('/api/matting/model/download') && novai.includes('/api/matting/model/cancel'), '适配器已恢复本地抠图模型状态 / 下载 / 取消接口');
+assert(novai.includes('/api/image/matting') && !registry.includes('mode: "local"'), '抠图走后端 /api/image/matting；模型状态 / local 请求只在抠图入口里，白模不碰');
 assert(registry.includes('async function pureWhite'), '白模有本地白平衡兜底');
 assert(registry.includes('if ((tier !== "blockout" && tier !== "mannequin") || !o.url) return o'), '白平衡对产品 + 人物两档生效');
 assert(registry.includes('tier === "mannequin" ? 252 : 250'), '人物档白平衡目标 252、产品档 250');

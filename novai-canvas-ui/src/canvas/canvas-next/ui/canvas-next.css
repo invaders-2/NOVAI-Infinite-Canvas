@@ -364,8 +364,6 @@
 .cn-root .gp-note{margin:0 12px 6px;padding:7px 10px;border-radius:10px;background:var(--s0);color:var(--fg2);font-size:12px;display:flex;gap:8px;align-items:flex-start}
 .cn-root .gp-note svg{margin-top:1px;flex:none}
 .cn-root .gp-note span{flex:1;min-width:0}
-.cn-root .gp-prev{margin:0 12px 8px;border-radius:10px;background:var(--s0);max-height:220px;overflow:auto}
-.cn-root .gp-prev pre{margin:0;padding:10px 12px;font:11px/1.55 var(--mono);color:var(--fgd);white-space:pre-wrap;word-break:break-all}
 .cn-root .gp-foot{display:flex;align-items:center;gap:6px;padding:6px 10px 10px;flex-wrap:nowrap}
 .cn-root #gp .gp-foot{align-items:center}
 .cn-root .gp-opts{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:2px;row-gap:2px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;padding-right:0;scrollbar-width:none}
@@ -488,6 +486,7 @@
 .cn-root .nbody .vdur{position:absolute;left:10px;bottom:10px;z-index:2;padding:1px 6px;border-radius:6px;font-size:11px;background:#0000008c;color:#fff}
 .cn-root .nbody .vres{position:absolute;right:10px;top:8px;bottom:auto;z-index:2;padding:1px 6px;border-radius:6px;font-size:11px;background:#0000008c;color:#fff}
 .cn-root .nbody .vdur{display:none}
+.cn-root .nbody .gifbadge{position:absolute;left:10px;bottom:10px;z-index:2;padding:1px 6px;border-radius:6px;font-size:11px;letter-spacing:.04em;background:#0000008c;color:#fff;pointer-events:none}
 .cn-root .send{width:32px;height:32px;border-radius:50%;background:var(--solid);color:var(--on-solid);display:grid;place-items:center}
 .cn-root .send svg{stroke-width:2.2}
 .cn-root .send.stop span{width:10px;height:10px;border-radius:2px;background:var(--on-solid)}
@@ -1305,6 +1304,7 @@
 .cn-root #pop.param-pop > .mh:first-child{padding-top:0}
 .cn-root #pop.param-pop .mh{padding:8px 0 6px}
 .cn-root #pop.param-pop .seg{padding:0 0 8px}
+.cn-root .mjpop .mj-note{padding:0 10px 8px;font-size:11px;line-height:1.5;color:var(--fg3)}
 .cn-root #pop.param-pop .opt-grid{padding:0 0 8px}
 .cn-root #pop.param-pop .mi{padding:8px 0}
 .cn-root #pop.param-pop .msep{margin:4px 0}
@@ -2253,8 +2253,8 @@
 .cn-root .model-providers::-webkit-scrollbar-track{background:transparent}
 .cn-root .model-providers::-webkit-scrollbar-thumb{background:rgba(var(--ink),.2);border-radius:99px;border:3px solid transparent;background-clip:content-box}
 .cn-root .model-providers:hover::-webkit-scrollbar-thumb{background:rgba(var(--ink),.32);background-clip:content-box}
-.cn-root #pop,.cn-root #ctx,.cn-root #modal,.cn-root .model-flyout,.cn-root .tpl-lib-grid,.cn-root .tpl-lib-nav,.cn-root .tpl-body,.cn-root .tpl-dt-steps,.cn-root .mention-results,.cn-root .folder-files,.cn-root .capture-sources,.cn-root .style-list,.cn-root .pinlist,.cn-root .cthread,.cn-root .pm-body,.cn-root .lg-src,.cn-root .memlist,.cn-root .gp-prev,.cn-root .skill-install-docs,.cn-root .skill-install-scripts ul,.cn-root .cset-body{scrollbar-width:none;-ms-overflow-style:none}
-.cn-root #pop::-webkit-scrollbar,.cn-root #ctx::-webkit-scrollbar,.cn-root #modal::-webkit-scrollbar,.cn-root .model-flyout::-webkit-scrollbar,.cn-root .tpl-lib-grid::-webkit-scrollbar,.cn-root .tpl-lib-nav::-webkit-scrollbar,.cn-root .tpl-body::-webkit-scrollbar,.cn-root .tpl-dt-steps::-webkit-scrollbar,.cn-root .mention-results::-webkit-scrollbar,.cn-root .folder-files::-webkit-scrollbar,.cn-root .capture-sources::-webkit-scrollbar,.cn-root .style-list::-webkit-scrollbar,.cn-root .pinlist::-webkit-scrollbar,.cn-root .cthread::-webkit-scrollbar,.cn-root .pm-body::-webkit-scrollbar,.cn-root .lg-src::-webkit-scrollbar,.cn-root .memlist::-webkit-scrollbar,.cn-root .gp-prev::-webkit-scrollbar,.cn-root .skill-install-docs::-webkit-scrollbar,.cn-root .skill-install-scripts ul::-webkit-scrollbar,.cn-root .cset-body::-webkit-scrollbar{display:none;width:0;height:0}
+.cn-root #pop,.cn-root #ctx,.cn-root #modal,.cn-root .model-flyout,.cn-root .tpl-lib-grid,.cn-root .tpl-lib-nav,.cn-root .tpl-body,.cn-root .tpl-dt-steps,.cn-root .mention-results,.cn-root .folder-files,.cn-root .capture-sources,.cn-root .style-list,.cn-root .pinlist,.cn-root .cthread,.cn-root .pm-body,.cn-root .lg-src,.cn-root .memlist,.cn-root .skill-install-docs,.cn-root .skill-install-scripts ul,.cn-root .cset-body{scrollbar-width:none;-ms-overflow-style:none}
+.cn-root #pop::-webkit-scrollbar,.cn-root #ctx::-webkit-scrollbar,.cn-root #modal::-webkit-scrollbar,.cn-root .model-flyout::-webkit-scrollbar,.cn-root .tpl-lib-grid::-webkit-scrollbar,.cn-root .tpl-lib-nav::-webkit-scrollbar,.cn-root .tpl-body::-webkit-scrollbar,.cn-root .tpl-dt-steps::-webkit-scrollbar,.cn-root .mention-results::-webkit-scrollbar,.cn-root .folder-files::-webkit-scrollbar,.cn-root .capture-sources::-webkit-scrollbar,.cn-root .style-list::-webkit-scrollbar,.cn-root .pinlist::-webkit-scrollbar,.cn-root .cthread::-webkit-scrollbar,.cn-root .pm-body::-webkit-scrollbar,.cn-root .lg-src::-webkit-scrollbar,.cn-root .memlist::-webkit-scrollbar,.cn-root .skill-install-docs::-webkit-scrollbar,.cn-root .skill-install-scripts ul::-webkit-scrollbar,.cn-root .cset-body::-webkit-scrollbar{display:none;width:0;height:0}
 .cn-root #pop,.cn-root #ctx,.cn-root .modal:not(.tpl-panel),.cn-root .modal.search,.cn-root .drawer,.cn-root .plan,.cn-root .model-flyout,.cn-root .tpl,.cn-root .tpl-lib-box,.cn-root .tpl-lib-side,.cn-root .campop .cam-card,.cn-root .style-dlg,.cn-root .style-peek,.cn-root .textdoc .td-panel,.cn-root .aprev,.cn-root .pm-menu,.cn-root .pm-prev.card,.cn-root #batchruns .br-item{background:linear-gradient(var(--glass-tint),var(--glass-tint)),var(--glass-bg);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);border:0;box-shadow:var(--glass-shadow)}
 .cn-root #agent{background:linear-gradient(color-mix(in srgb,var(--glass-tint) 18%,transparent),transparent),var(--glass-bg);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);border:0;box-shadow:-18px 0 48px #0003}
 .cn-root[data-theme=light] #agent{box-shadow:-18px 0 48px #00000014}
@@ -3489,11 +3489,14 @@ html.tle-scrubbing,html.tle-scrubbing *{cursor:ew-resize!important;user-select:n
 .cn-root .tgrid thead th .hmeta .trole{max-width:calc(100% - 48px)}
 
 /* 选区工具条（贴在选区上/下方，磨砂玻璃） */
-.cn-root .tai-tb{position:absolute;z-index:8;display:flex;align-items:center;gap:6px;padding:6px 8px;border:0;border-radius:12px;background:color-mix(in srgb,var(--panel) 96%,transparent);-webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);box-shadow:0 16px 40px rgba(0,0,0,.34),0 4px 12px rgba(0,0,0,.2);animation:taiIn var(--d-quick) var(--e-std)}
+/* 选区工具条贴在表格文字上：底色必须加厚到几乎不透明，否则表格文字会从条子底下透出来（踩过）。
+   按项目规范仍保留磨砂：深色 rgba(24,24,24,.95) / 浅色 rgba(255,255,255,.96)，模糊失效时文字也可读。 */
+.cn-root .tai-tb{position:absolute;z-index:30;display:flex;align-items:center;gap:6px;padding:6px 8px;border:0;border-radius:12px;background:rgba(24,24,24,.95);-webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);box-shadow:0 16px 40px rgba(0,0,0,.34),0 4px 12px rgba(0,0,0,.2);animation:taiIn var(--d-quick) var(--e-std)}
+.cn-root[data-theme=light] .tai-tb{background:rgba(255,255,255,.96)}
 .cn-root .tai-tb-count{flex:none;font-size:11.5px;color:var(--fg2);white-space:nowrap;padding:0 2px}
-.cn-root .tai-tb-input{flex:1;min-width:120px;max-width:260px;height:26px;padding:0 8px;border:0;border-radius:8px;background:rgba(var(--ink),.08);color:var(--fg);font-size:12px;outline:none;transition:background-color var(--d-feedback) var(--e-std)}
+.cn-root .tai-tb-input{flex:1;min-width:120px;max-width:260px;height:26px;padding:0 8px;border:0;border-radius:8px;background:rgba(var(--ink),.14);color:var(--fg);font-size:12px;outline:none;transition:background-color var(--d-feedback) var(--e-std)}
 .cn-root .tai-tb-input::placeholder{color:var(--fg3)}
-.cn-root .tai-tb-input:focus{background:rgba(var(--ink),.13)}
+.cn-root .tai-tb-input:focus{background:rgba(var(--ink),.2)}
 .cn-root .tai-hint{flex:none;font-size:11px;color:var(--warn-fg);white-space:nowrap}
 
 /* 通用小按钮（工具条 / 弹层共用） */
@@ -3775,3 +3778,12 @@ body:has([data-tabledoc]) #pop{z-index:90}
 .cn-root .lr-btn:hover:not(:disabled){background:rgba(var(--ink),.10);color:var(--fg1)}
 .cn-root .lr-btn:disabled{opacity:.28}
 .cn-root .lr-btn svg.i{width:14px;height:14px}
+
+/* 画布页面统一去掉原生滚动条：Windows 会画实心滑块，macOS 的覆盖式细条也一并隐藏。
+   只做减法，overflow 与滚动逻辑一律不动（滚轮、触摸板、方向键、代码里的 scrollTop 照常）。
+   系统滚动条没法用 display:none 关，所以 scrollbar-width 与 ::-webkit-scrollbar 两条都写；
+   两处 !important 用来压过各处遗留的 scrollbar-width:thin 和 6~10px 的可见滑块
+   （.canvas-switch / .combo-scroll / .model-providers / 助手消息区等）。
+   scrollbar-gutter:stable 会替已经隐藏的滚动条继续留一条空白，这里一并归零。 */
+*{scrollbar-width:none !important;-ms-overflow-style:none !important;scrollbar-gutter:auto !important}
+*::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important}

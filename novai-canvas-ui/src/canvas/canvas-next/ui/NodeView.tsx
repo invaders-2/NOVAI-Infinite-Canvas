@@ -295,8 +295,11 @@ function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, layer, failText 
   const shown = gif && play ? full : still;
   if (failed && !gif) return <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
   if (!shown) return gif ? null : <div className="ph" data-img-failed><Icon name="image" /><span>{failText}</span></div>;
-  return <img src={shown} className={(alpha ? "alpha " : "") + (layer ? "layer " : "") + (fresh ? "fresh" : "")} alt="" draggable={false} decoding="async"
-    onError={() => { if (gif) { if (!play) setThumbBroken(true); return; } if (!fallback && url !== src) setFallback(true); else setFailed(true); }} />;
+  return <>
+    <img src={shown} className={(alpha ? "alpha " : "") + (layer ? "layer " : "") + (fresh ? "fresh" : "")} alt="" draggable={false} decoding="async"
+      onError={() => { if (gif) { if (!play) setThumbBroken(true); return; } if (!fallback && url !== src) setFallback(true); else setFailed(true); }} />
+    {gif && !play ? <span className="gifbadge" data-gif-badge>GIF</span> : null}
+  </>;
 }
 
 function Loading() {

@@ -1088,36 +1088,6 @@ async function resultPixels(store: CanvasStore, url: string, hint: { w?: number;
   return { img, w, h };
 }
 
-/** 结果图自带透明像素 = 已经有 alpha，直接用；整张不透明（JPEG / 无 alpha 的 PNG）返回 false */
-function hasTransparentPixel(img: HTMLImageElement | null): boolean {
-  if (!img || !canDecodePixels()) return true;
-  const w = img.naturalWidth, h = img.naturalHeight;
-  if (!w || !h) return true;
-  // 缩到 1024 以内扫 alpha 通道，够判断「有没有透明区」，不用把 4K 结果整张读进内存
-  const k = Math.min(1, 1024 / Math.max(w, h));
-  const cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
-  try {
-    const c = document.createElement("canvas");
-    c.width = cw; c.height = ch;
-    const ctx = c.getContext("2d");
-    if (!ctx) return true;
-    ctx.drawImage(img, 0, 0, cw, ch);
-    const data = ctx.getImageData(0, 0, cw, ch).data;
-    for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return true;
-  } catch { return true; }
-  return false;
-}
-
-/** 结果不透明：先走画布现有的本地抠图（和 registry.startCutout 同一个后端流程），拿到带 alpha 的版本 */
-async function cutoutAlphaUrl(store: CanvasStore, url: string): Promise<string> {
-  try {
-    const cut = await store.backend.editImage({ canvasId: store.state.canvasId, nodeId: "", op: "cutout", sourceUrl: url }, () => {}, new AbortController().signal);
-    const next = cut?.url || "";
-    if (!next || next === url) return "";
-    return next.startsWith("data:") ? (await store.backend.importAsset(store.state.canvasId, next, "抠图结果.png")) || next : next;
-  } catch { return ""; }
-}
-
 /**
  * 扩图 / 重新抠图 / 替换的写回：结果像素尺寸就是该层新的 bbox（不往旧尺寸拉伸），
  * 以原层中心为锚点重算 x / y（视觉位置不跳），组框跟着长大、允许超出（往左 / 上超出时整体平移回来）。
@@ -1129,9 +1099,10 @@ export async function applyLayerReshapeResult(store: CanvasStore, layerId: strin
   if (!start || !startMeta || startMeta.type !== "image") return;
   const url = outOf(start)?.url || "";
   if (!url) return;
-  const { img, w, h } = await resultPixels(store, url, size);
+  const { w, h } = await resultPixels(store, url, size);
   if (w <= 0 || h <= 0) return;
-  const placed = hasTransparentPixel(img) ? url : (await cutoutAlphaUrl(store, url)) || url;
+  // 不透明结果保持原样：云端抠图要计费，不能在这里静默多跑一次
+  const placed = url;
   // 量像素 / 抠图期间节点或组被删、被撤销：结果无处可落
   const node = store.node(layerId);
   const lm = layerMetaOf(node);

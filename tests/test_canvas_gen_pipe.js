@@ -2,7 +2,7 @@
 /*
  * 生成链路回归（问题 1 + 问题 2）：
  *   1) 请求组装：四类下游（文本 / 图片 / 视频 / 音频）读上游；refMode 残留不再静默丢输入；
- *      表格行节点（data.frozen + rowText）用当前提示词重建请求（请求预览与实际发送同一个函数）。
+ *      表格行节点（data.frozen + rowText）用当前提示词重建请求（直接构建与实际发送同一个函数）。
  *   2) 失败信息：未知码（含 FAILED）主行透出后端可读 message，原始码留在 errCode。
  *   3) 尺寸钳制：GPT-Image 家族 4K 16:9 的 4096x2304 必须缩到上限内（与 main.py 同一套口径）；
  *      caps 声明了分辨率档的模型改发 resolution（档位直发，不在这里换算像素）。
@@ -136,7 +136,7 @@ const d7 = doc([t1, rowNode], [edge('e1', 't1', 'row1')]);
 const store7 = makeStore(d7);
 const pre = JSON.parse(JSON.stringify(engine.requestForNode(store7, d7.nodes[1])));
 const sent = engine.requestForNode(store7, d7.nodes[1]);
-assert.strictEqual(sent.resolvedPrompt, pre.resolvedPrompt, '请求预览与实际发送必须是同一个函数的结果');
+assert.strictEqual(sent.resolvedPrompt, pre.resolvedPrompt, '直接构建与实际发送必须是同一个函数的结果');
 assert(sent.resolvedPrompt.includes('新提示词：一只猫'), '行节点改了提示词，不能再发旧请求');
 assert(sent.resolvedPrompt.includes('这一行自己的文案'), '行绑定的表格文案要保留');
 assert(sent.resolvedPrompt.includes('这一行的表格文本'), '行输入里的上游文本要保留');
@@ -436,8 +436,63 @@ assert(/tierMode \? capsTier : undefined/.test(backendSrc), '档位走 resolutio
 assert(/promptForModel\(req\.model, req\.resolvedPrompt\)/.test(backendSrc), '图片请求组装要经过 MJ 提示词清洗');
 assert(/clampImageSize\(size, \{ maxLongEdge/.test(backendSrc), '尺寸钳制读 /api/model-caps 的像素上限');
 const panelSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx'), 'utf8');
-assert(panelSrc.includes('requestForNode(store, node, rows[0])'), '请求预览与实际发送共用 requestForNode');
-assert(panelSrc.includes('vp-pick tipB" + (preview ? " on" : "")} data-p="preview"'), '视频节点也有请求预览入口');
+const previewSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/PromptPreview.tsx'), 'utf8');
+const previewCss = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/prompt-preview.css'), 'utf8');
+const iconSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/PromptPreviewIcon.tsx'), 'utf8');
+const previewBtns = panelSrc.match(/<button[^>]*data-p="preview"[^>]*>.*?<\/button>/g) || [];
+assert.strictEqual(previewBtns.length, 2, '图片 / 文本面板与视频面板都有提示词全屏预览入口');
+for (const btn of previewBtns) {
+    assert(btn.includes('<PromptFullscreenIcon'), '入口用 Boss 给的全屏图标组件：' + btn);
+    assert(btn.includes('className="pv-open tipT"') || btn.includes('className="pv-open tipB"'), '入口是可换 tooltip 方向的无框图标按钮：' + btn);
+    assert(btn.includes('aria-label="全屏预览提示词"') && btn.includes('data-tip="全屏预览提示词"'), '图标按钮带无障碍标签与 tooltip：' + btn);
+    assert(btn.includes('onClick={openPreview}'), '图标打开全屏提示词弹窗：' + btn);
+    assert(!/\b(sq|vp-pick)\b/.test(btn), '入口不再沿用带底色的 .sq / .vp-pick 方框样式：' + btn);
+}
+assert(!/请求预览/.test(previewBtns.join('')), '入口不再带「请求预览」文字');
+// 面板侧接线：弹窗关闭时把最终文本写回草稿 + 节点（commitPrompt 的 patchGen，可撤销）
+assert(/const openPreview = \(\) => openPromptPreview\(\{/.test(panelSrc), '面板用一个 openPreview 统一两个入口');
+assert(panelSrc.includes('prompt: draft') && panelSrc.includes('onChange: previewEdit'),
+    '弹窗以面板草稿为初值，@ 引用插入时和面板同一口径（切引用模式）');
+assert(panelSrc.includes('onSlash: kind === "image" ? (el, current, apply) => slashMenu(el, current, apply)'),
+    '图片节点的「/」快捷指令透传进弹窗，并把结果写回弹窗文本');
+assert(panelSrc.includes('onDone: (v) => { setDraft(v); commitPrompt(v); }'), '关闭弹窗时既更新面板草稿、也写回节点提示词（可撤销）');
+// 弹窗侧：复用编辑器、关闭即保存、焦点进出
+assert(previewSrc.includes('<PromptEditor node={node}') && previewSrc.includes('className="pv-ed"'), '弹窗复用面板同一个 PromptEditor（用 .pv-ed 作用域避免和面板编辑器撞车）');
+assert(previewSrc.includes('document.querySelector<HTMLElement>("#modal .pv-ed")') && previewSrc.includes('caretToEnd'), '打开后焦点进编辑器、光标落在末尾');
+assert(previewSrc.includes('useState(prompt)') && previewSrc.includes('const apply = (v: string)'), '弹窗自己承接文本（关闭时才写回，不逐键打 store）');
+assert(previewSrc.includes('doneRef.current(latest.current)'), '卸载时（Esc / 遮罩 / × / Cmd+Enter）统一把最终文本交给 onDone');
+assert(previewSrc.includes('onSlash={onSlash ? () => { const el = editorEl(); if (el) onSlash(el, latest.current, apply); } : undefined}'), '「/」快捷指令透传进弹窗（把编辑器、当前文本和写回函数一起交给面板）');
+assert(/role="dialog"[^>]*aria-modal="true"[^>]*aria-label="提示词"/.test(previewSrc), '弹窗声明 role=dialog + aria-modal + aria-label（标题「提示词」）');
+assert(previewSrc.includes('back.isConnected'), '卸载时把焦点还给打开它的图标按钮（四条关闭路径共用）');
+// 只读渲染那套已经整体下线
+assert(!previewSrc.includes('splitTextMentions') && !previewSrc.includes('relinkMentions') && !previewSrc.includes('pv-txt') && !previewSrc.includes('pv-empty'),
+    '只读渲染（splitTextMentions / pv-txt / pv-empty）已删除，改为真编辑器');
+// 请求相关仍然是 0
+assert(!panelSrc.includes('gp-prev') && !panelSrc.includes('ui.preview') && !panelSrc.includes('previewOf('),
+    '旧的请求预览 toggle 与内联 JSON 面板已移除（改为弹窗）');
+assert(!previewSrc.includes('requestForNode') && !previewSrc.includes('发给后端的请求') && !previewSrc.includes('req-json') && !previewSrc.includes('previewOf('),
+    '全屏提示词弹窗里没有任何请求 UI（谁把请求塞回来会立刻失败）');
+const engineSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/engine.ts'), 'utf8');
+assert(/const req = requestForNode\(store, node, undefined, \{/.test(engineSrc), '真实发送路径仍由 requestForNode 生成（这次只改了弹窗，请求组装没动）');
+// 无框入口 + 层级：按钮透明、无焦点框、@ 菜单抬到弹窗之上
+assert(/\.cn-root \.pv-open\{[^}]*background:transparent/.test(previewCss), '入口按钮常态透明底（无方框）');
+assert(/\.cn-root \.pv-open:hover\{[^}]*background:transparent[^}]*color:var\(--hi\)/.test(previewCss), 'hover 只提亮图标颜色、不铺底');
+assert(/\.cn-root \.pv-open:focus-visible\{outline:none\}/.test(previewCss), '入口聚焦不出焦点框');
+assert(/\.cn-root:has\(#modal\) \.pm-menu\{z-index:96\}/.test(previewCss), '弹窗打开时 @ 候选菜单层级抬到弹窗之上');
+// 弹窗里的 @ 胶囊高度对齐正文一行（26.25px）：只覆盖 .pv 作用域，不动编辑器全局 .pm-chip
+assert(/\.cn-root \.pv \.pm-ed \.pm-chip\{[^}]*height:26px[^}]*margin:-2px[^}]*vertical-align:middle/.test(previewCss), '弹窗胶囊高度 = 正文行高（负 margin 不把行撑高）');
+assert(/\.cn-root \.pv \.pm-ed \.pm-chip \.pm-th\{width:20px;height:20px/.test(previewCss), '弹窗胶囊缩略图缩到 20px');
+assert(/\.cn-root \.pv \.pm-ed \.pm-chip \.pm-t\{[^}]*font-size:13px/.test(previewCss), '弹窗胶囊名字 13px');
+// 图片 / 文本面板的入口贴右上角：只作用于 .gp-in 里那一颗，不用 transform，视频面板那排不受影响
+assert(/\.cn-root \.gp-in \.pv-open\{align-self:flex-start;margin:[^}]*\}/.test(previewCss), '图片 / 文本面板的全屏入口贴右上角（8px 内边距）');
+assert(!/\.cn-root \.pv-open\{[^}]*margin/.test(previewCss), '基础 .pv-open 不带 margin：视频面板那排等距按钮不受影响');
+assert(!/\.cn-root \.gp-in \.pv-open\{[^}]*transform/.test(previewCss), '贴角不用 transform（不跟 hover / active 的 transform 冲突）');
+// 图标：Boss 给的路径 + currentColor（不写死他给的深色）
+assert(iconSrc.includes('viewBox="0 0 1024 1024"') && iconSrc.includes('fill="currentColor"'), '全屏图标用给定 viewBox + currentColor');
+assert(iconSrc.includes('M256 170.666667'), '全屏图标用的是 Boss 给的路径');
+assert(!iconSrc.includes('fill="#') && iconSrc.includes('fill="currentColor"'), '图标不写死深色，跟随主题');
+const storeSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/store.ts'), 'utf8');
+assert(!storeSrc.includes('preview: boolean') && !storeSrc.includes('preview: false'), 'store.ui.preview 已删除（唯一使用者已改成弹窗）');
 const editorSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/PromptEditor.tsx'), 'utf8');
 assert(editorSrc.includes('selfRefOf(node)'), '@ 面板用 selfRefOf 判断本节点能不能 @ 自己');
 assert(editorSrc.includes('本节点 · '), '@ 列表里给出「本节点」条目');

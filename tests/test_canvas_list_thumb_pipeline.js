@@ -34,7 +34,7 @@ ok(/media_preview_cache_paths\(path, width\)/.test(main), 'media-preview 用 sha
 ok(/format="WEBP"/.test(main) && /img\.thumbnail\(/.test(main), 'media-preview 用 Pillow 缩放并输出 webp');
 const previewBlock = main.slice(main.indexOf('@app.get("/api/media-preview")'), main.indexOf('@app.get("/api/image-jpeg")'));
 ok(/Cache-Control": "public, max-age=31536000, immutable"/.test(previewBlock), 'media-preview 带 immutable 长缓存头');
-ok((previewBlock.match(/FileResponse\([^)]*headers=cache_headers\)/g) || []).length === 3, 'webp/png/首次生成三条返回路径都带缓存头');
+ok((previewBlock.match(/FileResponse\([^)]*headers=cache_headers\)/g) || []).length === 4, 'svg 直出 / webp / png / 首次生成四条返回路径都带缓存头');
 
 console.log('[2] 新列表页卡片接入缩略图代理');
 ok(/import \{ assetPreviewUrl \} from '\.\.\/assets\/lib\/util\.js'/.test(vue), '复用素材库的 assetPreviewUrl()');

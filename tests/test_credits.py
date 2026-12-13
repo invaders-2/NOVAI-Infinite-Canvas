@@ -617,6 +617,34 @@ class ChargeLifecycleTests(unittest.TestCase):
         self.assertAlmostEqual(detail["charged"], charge["charged"], places=4)
         self.assertAlmostEqual(detail["cost_usd"], 0.04504, places=6)
 
+    def test_settlement_keeps_matched_spec_when_caller_omits_it(self):
+        """裸结算（网关不传 matched_spec）不能把建单时算好的价目档位清成空串。"""
+        uid = create_named_user(5.0)[0]
+        charge = store.create_charge(
+            uid, estimate=1.0, kind="image", model="midjourney",
+            params={"rows": 4}, estimate_cost=0.04504, cost_usd=0.04504,
+            price_usd=1.0, profit_usd=0.1, provider="apimart", matched_spec="imagine-v8.2-turbo",
+        )
+        self.assertEqual(charge["matched_spec"], "imagine-v8.2-turbo")
+        settled = store.settle_charge(
+            charge["id"], actual_price=1.0, actual_cost_usd=0.04504,
+            actual_price_usd=0.1, profit_usd=0.05,
+        )
+        self.assertEqual(settled["matched_spec"], "imagine-v8.2-turbo")
+        self.assertEqual(store.get_charge(charge["id"])["matched_spec"], "imagine-v8.2-turbo")
+
+        # 调用方显式传了新档位才覆盖
+        charge2 = store.create_charge(
+            uid, estimate=1.0, kind="image", model="midjourney",
+            params={"rows": 4}, estimate_cost=0.04504, cost_usd=0.04504,
+            price_usd=1.0, profit_usd=0.1, provider="apimart", matched_spec="imagine-v8.2-fast",
+        )
+        settled2 = store.settle_charge(
+            charge2["id"], actual_price=1.0, actual_cost_usd=0.04504,
+            actual_price_usd=0.1, profit_usd=0.05, matched_spec="imagine-v8.2-turbo",
+        )
+        self.assertEqual(settled2["matched_spec"], "imagine-v8.2-turbo")
+
     def test_task_delete_does_not_deadlock(self):
         """task_delete 在 TASK_STORE_LOCK 内不能回读 task（不可重入）；有/无扣费单都要能删。"""
         # 无扣费单：旧实现 task_delete -> _task_credit_refund -> task_get 会自锁死

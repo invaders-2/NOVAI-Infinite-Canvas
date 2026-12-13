@@ -51,10 +51,15 @@ function addView(ctl: ViewCtl, type: TableView) {
 /* ---------- 节点：标题右侧的视图下拉 ---------- */
 export function ViewMenuButton({ ctl }: { ctl: ViewCtl }) {
   const { views, view } = ctl;
+  // 节点标题这个下拉过去只列已有视图：还没建过「创意视图」时点开只有一个标题、看着像空弹层（踩过）。
+  // 现在固定附上两种「新建视图」入口，弹层永远有内容，也不用先全屏再建视图。
   const open = (anchor: Element) => openPop(anchor, (close) => <>
     <div className="mh">视图</div>
     {views.map((v) => <button key={v.id} className={"mi" + (v.id === view.id ? " on" : "")} data-pick-view={v.id} onClick={() => { close(); if (v.id !== view.id) ctl.saveViews((vs) => ({ views: vs, active: v.id })); }}>
       <Icon name={viewIcon(v.type)} size="s" /><span style={{ flex: 1 }}>{v.name}</span></button>)}
+    <div className="msep" />
+    <button className="mi" data-newview="grid" onClick={() => { close(); addView(ctl, "grid"); }}><Icon name="grid" size="s" /><span style={{ flex: 1, display: "flex", flexDirection: "column" }}>新建表格视图<span className="d">字段 / 筛选 / 分组 / 排序</span></span></button>
+    <button className="mi" data-newview="card" onClick={() => { close(); addView(ctl, "card"); }}><Icon name="layoutgrid" size="s" /><span style={{ flex: 1, display: "flex", flexDirection: "column" }}>新建创意视图<span className="d">卡片墙，首帧做封面</span></span></button>
   </>, "down", "right");
   return <button className="tview-btn" data-tview data-view={view.type} title="切换视图" onPointerDown={stop} onClick={(e) => { e.stopPropagation(); open(e.currentTarget); }}>
     <Icon name={viewIcon(view.type)} size="xs" /><span>{view.name}</span><Icon name="down" size="xs" />

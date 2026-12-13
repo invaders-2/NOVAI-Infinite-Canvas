@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import os
 import sys
 import tempfile
@@ -70,7 +71,11 @@ def auth_env():
 
 
 def fresh_client() -> TestClient:
-    return TestClient(main.app, client=("127.0.0.1", 50000), follow_redirects=False)
+    # 旧 starlette 的 TestClient 没有 client= 参数（0.41 实测），有才传，行为不变。
+    kwargs = {"follow_redirects": False}
+    if "client" in inspect.signature(TestClient.__init__).parameters:
+        kwargs["client"] = ("127.0.0.1", 50000)
+    return TestClient(main.app, **kwargs)
 
 
 def seed_source_png() -> str:
@@ -86,6 +91,15 @@ def seed_source_png() -> str:
 def write_png(path: str) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     Image.new("RGB", (8, 8), (200, 30, 30)).save(path, "PNG")
+
+
+def seed_image(image, prefix: str) -> str:
+    """把一张真图写进素材目录，返回可被 output_file_from_url 反解的 URL。"""
+    folder = os.path.join(main.ASSETS_DIR, "input")
+    os.makedirs(folder, exist_ok=True)
+    name = "%s-%s.png" % (prefix, uuid.uuid4().hex[:10])
+    image.save(os.path.join(folder, name), "PNG")
+    return "/assets/input/" + name
 
 
 def login_user() -> tuple:
@@ -153,7 +167,8 @@ def test_matting_local_lands_in_bound_tenant_dir(monkeypatch, auth_env):
     src_url = seed_source_png()
     written = {}
 
-    monkeypatch.setattr(main, "_matting_model_downloaded", lambda: True)
+    # 本地抠图默认可用（2026-12-13 恢复）：模型/组件就绪即走，不再需要 NOVAI_MATTING_LOCAL=1
+    monkeypatch.setattr(main, "_matting_preflight_error", lambda: "")
     monkeypatch.setattr(main, "_matting_session", lambda: object())
 
     def fake_matting(src_path, out_path):
@@ -174,23 +189,29 @@ def test_matting_local_lands_in_bound_tenant_dir(monkeypatch, auth_env):
 
 
 def test_matting_api_branch_lands_in_bound_tenant_dir(monkeypatch, auth_env):
-    """API 绿幕转透明分支（默认 mode=api）写盘同一条规则。"""
+    """云端抠图分支（默认 mode=api）写盘同一条规则。"""
     auth_env(True)
     ratelimit.reset()
     service.bootstrap_admin()
     client, uid = login_user()
-    src_url = seed_source_png()
-    green_url = seed_source_png()
+    src_url = seed_image(Image.new("RGB", (32, 24), (180, 40, 40)), "cloud-src")
+    generated = Image.new("RGBA", (64, 64), (20, 200, 90, 255))
+    generated.paste(Image.new("RGBA", (32, 32), (0, 0, 0, 0)), (0, 0))
+    gen_url = seed_image(generated, "cloud-gen")
 
-    async def fake_analyze(raw_url):
-        return None
+    provider = {"id": "apimart", "name": "APIMart", "enabled": True,
+                "image_models": ["gemini-nano-banana-3"]}
 
-    async def fake_api_matting(raw_url, subject):
-        return green_url, "stub-provider"
+    async def fake_build(payload):
+        return {"images": [gen_url], "provider_id": "apimart", "model": "gemini-nano-banana-3"}
 
-    monkeypatch.setattr(main, "analyze_image_subject", fake_analyze)
-    monkeypatch.setattr(main, "_api_matting", fake_api_matting)
-    monkeypatch.setattr(main, "chroma_key_to_transparent", lambda data, orig_path="": PNG_1PX)
+    monkeypatch.setattr(main, "member_provider", lambda provider="", default="apimart": "apimart")
+    monkeypatch.setattr(main, "get_api_provider", lambda provider_id="apimart": provider)
+    monkeypatch.setattr(main, "build_online_image_result", fake_build)
+    monkeypatch.setattr(main, "credits_charge_start", lambda *args, **kwargs: {"id": 1})
+    monkeypatch.setattr(main, "credits_charge_settle", lambda charge, result=None: {"balance_after": 0})
+    monkeypatch.setattr(main, "credits_charge_refund", lambda charge, reason="": None)
+    monkeypatch.setattr(main, "credits_attach", lambda result, credits: result)
 
     response = client.post("/api/image/matting", json={"url": src_url, "mode": "api"})
     assert response.status_code == 200, response.text

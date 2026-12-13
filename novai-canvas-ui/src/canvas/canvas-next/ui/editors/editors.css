@@ -140,27 +140,30 @@
    按 AGENTS.md 的「弹层底色例外」给实底（不靠磨砂）；面板不画 border / 发丝线，层级只靠底色、
    圆角和柔和投影；格子本身是「表示画幅的图形」，允许描边，高亮色的明暗两套主题都由 --fg 经
    color-mix 推出来。 */
-.cn-root .mi.split-menu,.cn-root .mi.rotate-menu,.cn-root .mi.enhance-menu{gap:8px;cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none;}
-.cn-root .mi.split-menu .chev,.cn-root .mi.rotate-menu .chev,.cn-root .mi.enhance-menu .chev{flex:none;margin-left:auto;color:var(--fg3);transition:color var(--d-feedback) var(--e-std);}
-.cn-root .mi.split-menu:hover .chev,.cn-root .mi.rotate-menu:hover .chev,.cn-root .mi.enhance-menu:hover .chev{color:var(--fg2);}
+.cn-root .mi.split-menu,.cn-root .mi.rotate-menu,.cn-root .mi.enhance-menu,.cn-root .mi.cutout-menu{gap:8px;cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none;}
+.cn-root .mi.split-menu .chev,.cn-root .mi.rotate-menu .chev,.cn-root .mi.enhance-menu .chev,.cn-root .mi.cutout-menu .chev{flex:none;margin-left:auto;color:var(--fg3);transition:color var(--d-feedback) var(--e-std);}
+.cn-root .mi.split-menu:hover .chev,.cn-root .mi.rotate-menu:hover .chev,.cn-root .mi.enhance-menu:hover .chev,.cn-root .mi.cutout-menu:hover .chev{color:var(--fg2);}
 /* 展开时整行软底 + 文字提亮（不描边）；.mi.on 自带的勾选标记在这几行不适用，停掉 */
-.cn-root #pop.split-menu-pop .mi.split-menu.on,.cn-root #pop.split-menu-pop .mi.rotate-menu.on,.cn-root #pop.split-menu-pop .mi.enhance-menu.on{background:color-mix(in srgb,var(--fg) 10%,transparent);color:var(--fg);}
-.cn-root #pop.split-menu-pop .mi.split-menu.on:after,.cn-root #pop.split-menu-pop .mi.rotate-menu.on:after,.cn-root #pop.split-menu-pop .mi.enhance-menu.on:after{content:none;}
-.cn-root .mi.split-menu.on .chev,.cn-root .mi.rotate-menu.on .chev,.cn-root .mi.enhance-menu.on .chev{color:var(--fg);}
+.cn-root #pop.split-menu-pop .mi.split-menu.on,.cn-root #pop.split-menu-pop .mi.rotate-menu.on,.cn-root #pop.split-menu-pop .mi.enhance-menu.on,.cn-root #pop.split-menu-pop .mi.cutout-menu.on{background:color-mix(in srgb,var(--fg) 10%,transparent);color:var(--fg);}
+.cn-root #pop.split-menu-pop .mi.split-menu.on:after,.cn-root #pop.split-menu-pop .mi.rotate-menu.on:after,.cn-root #pop.split-menu-pop .mi.enhance-menu.on:after,.cn-root #pop.split-menu-pop .mi.cutout-menu.on:after{content:none;}
+.cn-root .mi.split-menu.on .chev,.cn-root .mi.rotate-menu.on .chev,.cn-root .mi.enhance-menu.on .chev,.cn-root .mi.cutout-menu.on .chev{color:var(--fg);}
 /* 子浮层要能溢出菜单盒子，否则会被 #pop 的 overflow 裁掉 */
 .cn-root #pop.split-menu-pop{overflow:visible;}
 
 /* 浮层外壳（旋转 / 快速切分 / 增强共用）：近实底 + 圆角 + 柔和投影 */
-.cn-root .split-flyout,.cn-root .rotate-flyout{position:absolute;z-index:2;max-width:calc(100vw - 24px);
+.cn-root .split-flyout,.cn-root .rotate-flyout,.cn-root .cutout-flyout{position:absolute;z-index:2;max-width:calc(100vw - 24px);
   border-radius:16px;background:rgba(24,24,24,.95);
   -webkit-backdrop-filter:none;backdrop-filter:none;
   box-shadow:0 24px 60px rgba(0,0,0,.38),0 8px 20px rgba(0,0,0,.24);
   animation:popIn var(--d-quick) var(--e-std);}
-.cn-root[data-theme="light"] .split-flyout,.cn-root[data-theme="light"] .rotate-flyout{background:rgba(255,255,255,.96);
+.cn-root[data-theme="light"] .split-flyout,.cn-root[data-theme="light"] .rotate-flyout,.cn-root[data-theme="light"] .cutout-flyout{background:rgba(255,255,255,.96);
   box-shadow:0 24px 60px rgba(0,0,0,.16),0 8px 20px rgba(0,0,0,.1);}
 .cn-root .split-flyout{width:max-content;padding:16px;}
 /* 旋转 / 增强子菜单：一列 .mi 行，宽 168–190，内边距跟 #pop 一样是 6 */
 .cn-root .rotate-flyout{width:max-content;min-width:168px;max-width:190px;padding:6px;}
+/* 抠图子菜单带着「在线 · 按张计费 / 免费 · 首次下载模型」的说明，比旋转那列宽一档 */
+.cn-root .cutout-flyout{width:max-content;min-width:196px;max-width:268px;padding:6px;}
+.cn-root .cutout-flyout .mi{white-space:nowrap;}
 .cn-root .split-flyout .sg-cells{display:grid;grid-template-columns:repeat(8,22px);gap:9px;}
 .cn-root .split-flyout .sg-c{width:22px;height:22px;border-radius:6px;background:rgba(var(--ink),.07);
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--fg) 14%,transparent);

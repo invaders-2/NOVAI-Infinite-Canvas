@@ -51,6 +51,9 @@ def build_request(payload: Any, model: str, native_web_search: bool = False) -> 
     """上游 Responses 请求体：原样复制 + 换 model（+ 可选的原生搜索工具映射）。"""
     body = copy.deepcopy(payload) if isinstance(payload, dict) else {}
     body["model"] = model
+    # 上游规定 metadata 只能随 store 一起用，store 关着还带会把整单 400 掉（Codex 常带）。
+    if not body.get("store"):
+        body.pop("metadata", None)
     if native_web_search and isinstance(body.get("tools"), list):
         body["tools"] = map_native_web_search(body["tools"])
     return body

@@ -1394,7 +1394,7 @@
       "name": "APIMart",
       "version": 10,
       "released_at": "2026-11-27",
-      "summary": "纠正 magi-2 参考上限：文档 L40786/L40796–L40806 为图 10/视频 5/音频 5，v8 曾按上传队列写 9/3/3，现已改为按能力表声明下发；另补回 midjourney 图片模型 mj.video（v2 覆盖整块替换 mj 时丢失，versions/speeds/hd 与代码表同值）。",
+      "summary": "纠正 magi-2 参考上限：文档 L40786/L40796–L40806 为图 10/视频 5/音频 5，v8 曾按上传队列写 9/3/3，现已改为按能力表声明下发；另补回 midjourney 图片模型 mj.video（v2 覆盖整块替换 mj 时丢失，versions/speeds/hd 与代码表同值）；2026-12 文档对齐再补 Niji 8（version 写 niji 8）与 draft / qualities / raw_versions 契约。",
       "docs_url": "https://docs.apimart.ai/en/api-reference/videos/magi-2/generation",
       "new_models": {
         "chat": [],
@@ -1431,7 +1431,8 @@
                 "7",
                 "6.1",
                 "5.2",
-                "5.1"
+                "5.1",
+                "niji 8"
               ],
               "speeds": [
                 "fast",
@@ -1440,7 +1441,23 @@
               ],
               "hd": [
                 "8.2",
-                "8.1"
+                "8.1",
+                "niji 8"
+              ],
+              "draft": [
+                "7",
+                "8.1",
+                "8.2",
+                "niji 8"
+              ],
+              "qualities": [
+                0.25,
+                0.5,
+                1,
+                2
+              ],
+              "raw_versions": [
+                "8.2"
               ],
               "video": {
                 "endpoint": "/v1/midjourney/generations/video",

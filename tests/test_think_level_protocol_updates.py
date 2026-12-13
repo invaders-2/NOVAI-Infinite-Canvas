@@ -1178,9 +1178,13 @@ class ModelCapsAndAudioTests(unittest.TestCase):
         self.assertEqual(mj["n_max"], 4)
         self.assertNotIn("batch", mj)
         self.assertEqual(mj["qualities"], [])
-        self.assertEqual(mj["mj"]["versions"], ["8.2", "8.1", "7", "6.1", "5.2", "5.1"])
+        # 2026-12 文档对齐：补 Niji 8（version="niji 8"）与 draft / quality / raw 契约
+        self.assertEqual(mj["mj"]["versions"], ["8.2", "8.1", "7", "6.1", "5.2", "5.1", "niji 8"])
         self.assertEqual(mj["mj"]["speeds"], ["fast", "turbo", "relax"])
-        self.assertEqual(mj["mj"]["hd"], ["8.2", "8.1"])
+        self.assertEqual(mj["mj"]["hd"], ["8.2", "8.1", "niji 8"])
+        self.assertEqual(mj["mj"]["draft"], ["7", "8.1", "8.2", "niji 8"])
+        self.assertEqual(mj["mj"]["qualities"], [0.25, 0.5, 1, 2])
+        self.assertEqual(mj["mj"]["raw_versions"], ["8.2"])
         muse_image = items["muse-image-ext"]
         self.assertEqual(muse_image["ratios"],
                          ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
@@ -1338,7 +1342,12 @@ class ModelCapsOverrideTests(unittest.TestCase):
         self.assertEqual(mj["n_max"], 4)
         self.assertNotIn("batch", mj)
         self.assertEqual(mj["mj"]["speeds"], ["fast", "turbo", "relax"])
-        self.assertEqual(mj["mj"]["hd"], ["8.2", "8.1"])
+        # 2026-12 文档对齐：Niji 8 + draft / quality / raw 契约
+        self.assertEqual(mj["mj"]["versions"][-1], "niji 8")
+        self.assertIn("niji 8", mj["mj"]["hd"])
+        self.assertEqual(mj["mj"]["draft"], ["7", "8.1", "8.2", "niji 8"])
+        self.assertEqual(mj["mj"]["qualities"], [0.25, 0.5, 1, 2])
+        self.assertEqual(mj["mj"]["raw_versions"], ["8.2"])
         # v10 补回 v2 整块替换 mj 时丢掉的 video 能力位
         self.assertEqual(mj["mj"]["video"]["video_types"][0], "vid_1.1_i2v_480")
         self.assertIs(overrides["minimax-h3-context-ir"]["caps"]["prompt_only"], True)

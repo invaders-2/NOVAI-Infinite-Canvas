@@ -3,7 +3,8 @@
 
 2026-12-09 换模型：RMBG-2.0（CC BY-NC 4.0，非商用）从默认下载里拿掉，改 BiRefNet（MIT，
 1024 输入，约 928MB，公开 ONNX 导出）。原来「CoreML 只认 fp16 变体」的分支随之删除——
-BiRefNet 只有一份 fp32 ONNX，CoreML 能建会话就走 CoreML，卡死由超时兜底永久回落 CPU。
+BiRefNet 只有一份 fp32 ONNX：默认纯 CPU；显式 NOVAI_MATTING_PROVIDER=coreml 才走 CoreML，
+卡死由超时兜底永久回落 CPU。
 不加载真模型、不跑真推理。
 """
 import sys
@@ -41,8 +42,16 @@ def make_model(root, name, size):
 
 
 class TestProviderChoice:
-    def test_darwin_prefers_coreml(self, monkeypatch):
+    def test_darwin_defaults_to_cpu(self, monkeypatch):
+        # 2026-12 实测 macOS 26 + ORT 1.22 + BiRefNet fp32：CoreML 301s 无输出，默认改 CPU
         monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.delenv("NOVAI_MATTING_PROVIDER", raising=False)
+        assert main._matting_prefer_coreml() is False
+        assert main._matting_provider_choice() == "cpu"
+
+    def test_env_coreml_enables_explicitly(self, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "coreml")
         assert main._matting_prefer_coreml() is True
         assert main._matting_provider_choice() == "coreml"
 
@@ -59,7 +68,7 @@ class TestProviderChoice:
     def test_env_unknown_value_keeps_default(self, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
         monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "gpu")
-        assert main._matting_prefer_coreml() is True
+        assert main._matting_prefer_coreml() is False
 
 
 class TestThreadCount:
@@ -98,10 +107,12 @@ class TestModelVariant:
         assert main._matting_model_paths() == []
         assert main._matting_model_downloaded() is False
 
-    def test_download_spec_removed_with_local_matting(self, models_dir, monkeypatch):
-        # 2026-12-09 本地抠图下线：下载入口与 spec 一起删除，只保留「盘上已有模型仍可推理」
-        assert not hasattr(main, "_matting_download_spec")
-        assert not hasattr(main, "_download_matting_model")
+    def test_download_spec_restored_with_local_matting(self, models_dir, monkeypatch):
+        # 2026-12-13 本地抠图恢复：下载入口与 spec 一起回来，模型仍是同一个 BiRefNet
+        assert hasattr(main, "_download_matting_model")
+        spec = main._matting_download_spec()
+        assert spec["variant"] == "birefnet"
+        assert spec["path"].endswith(MODEL_NAME)
 
     def test_cleanup_removes_legacy_rmbg_files(self, models_dir, monkeypatch):
         legacy = [make_model(models_dir, name, 4096) for name in main._LEGACY_MATTING_MODEL_NAMES]
@@ -136,6 +147,7 @@ def fake_ort(calls, coreml_available=True, fail_coreml=False):
 class TestPlan:
     def test_coreml_plan_when_provider_available(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "coreml")
         make_model(models_dir, MODEL_NAME, 4096)
         plan = main._matting_plan(fake_ort([]))
         assert plan["provider"] == "coreml" and plan["model"] == "birefnet"
@@ -145,6 +157,7 @@ class TestPlan:
 
     def test_coreml_disabled_flag_forces_cpu(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "coreml")
         make_model(models_dir, MODEL_NAME, 4096)
         monkeypatch.setattr(main, "_MATTING_COREML_DISABLED", {"flag": True})
         plan = main._matting_plan(fake_ort([]))
@@ -153,9 +166,17 @@ class TestPlan:
 
     def test_no_coreml_provider_available_falls_to_cpu(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "coreml")
         make_model(models_dir, MODEL_NAME, 4096)
         plan = main._matting_plan(fake_ort([], coreml_available=False))
         assert plan["provider"] == "cpu"
+
+    def test_darwin_default_plan_is_cpu(self, models_dir, monkeypatch):
+        monkeypatch.setattr(main.sys, "platform", "darwin")
+        make_model(models_dir, MODEL_NAME, 4096)
+        plan = main._matting_plan(fake_ort([]))
+        assert plan["provider"] == "cpu"
+        assert plan["providers"] == ["CPUExecutionProvider"]
 
     def test_no_model_returns_none(self, models_dir):
         assert main._matting_plan(fake_ort([])) is None
@@ -164,6 +185,7 @@ class TestPlan:
 class TestSessionBuild:
     def test_coreml_session_and_active_record(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "coreml")
         make_model(models_dir, MODEL_NAME, 4096)
         calls = []
         monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort(calls))
@@ -176,6 +198,7 @@ class TestSessionBuild:
 
     def test_coreml_creation_failure_falls_back_to_cpu(self, models_dir, monkeypatch):
         monkeypatch.setattr(main.sys, "platform", "darwin")
+        monkeypatch.setenv("NOVAI_MATTING_PROVIDER", "coreml")
         make_model(models_dir, MODEL_NAME, 4096)
         calls = []
         module = fake_ort(calls, fail_coreml=True)
@@ -287,12 +310,12 @@ class TestConcurrency:
 
 class TestPreflight:
     def test_missing_model_message(self, models_dir):
-        assert main._matting_preflight_error() == "本地抠图模型未下载"
+        assert main._matting_preflight_error() == main._MATTING_MODEL_MISSING_DETAIL
 
     def test_missing_runtime_message(self, models_dir, monkeypatch):
         make_model(models_dir, MODEL_NAME, 4096)
         monkeypatch.setattr(main, "_matting_runtime_ready", lambda: False)
-        assert "onnxruntime" in main._matting_preflight_error()
+        assert main._matting_preflight_error() == main._MATTING_COMPONENTS_MISSING_DETAIL
 
     def test_ready_when_model_and_runtime_present(self, models_dir, monkeypatch):
         make_model(models_dir, MODEL_NAME, 4096)
