@@ -67,6 +67,14 @@ PHOTO_VAL_ENTROPY_MIN = 0.75    # 明度直方图熵（归一化）：灰度照�
 PHOTO_COLOR_COUNT_MIN = 500     # 量化颜色种类：文字 ≤272，照片 ≥844
 PHOTO_EDGE_MIN = 3.0            # Sobel 平均梯度：只当佐证，不单独否决（细笔画文字反而更高）
 PHOTO_LIKENESS_MAX = 0.45       # 像照片分数 ≥ 它 → 保持图片层
+# 渐变标题兜底：photo_likeness 只看颜色/纹理，彩色平滑渐变（实测 0.929）会被当成照片。
+# 文字结构证据：字形碎片多（最大连通块占比低）、笔画细（平均半笔宽/短边小）、
+# 墨色落在一条颜色渐变线上（RGB 一维）。三项同时成立才允许推翻照片否决。
+# 标定：真机渐变标题 0.774 / 合成渐变标题 0.776；人像/照片层 0.000，阈值取中间 0.45。
+TEXT_STRUCTURE_MIN = 0.45
+TEXT_STROKE_RADIUS_MAX = 0.15
+TEXT_COLOR_LINEARITY_MIN = 0.97
+TEXT_COLOR_LINEARITY_SPAN = 0.03
 OCR_BOX_KEYS = ("boxes", "box", "rects")
 # 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
 TEXT_GROUP_MAX_AREA = 0.12
@@ -448,6 +456,8 @@ OCR_SYSTEM = (
 OCR_REPLY = ('{"items":[{"index":1,"text":"原文\\n第二行","graphic":false,'
              '"boxes":[[0.08,0.12,0.60,0.20],[0.08,0.36,0.44,0.18]]},'
              '{"index":2,"text":"","graphic":true,"boxes":[]}]}')
+OCR_SIMPLE_REPLY = ('{"items":[{"index":1,"text":"原文","graphic":false,'
+                    '"boxes":[[0.0,0.0,1.0,0.2]]}]}')
 OCR_KEYS = ("items", "layers", "results", "texts")
 # 识别前把层合成到高对比底色：白字标题合到白底等于隐形，模型认不出字就只能编文案
 # （真机实测：同一张标题层白底读成「山系多层 抓绒外套」，深底读成「山野入冬，羽绒刚好」）。
@@ -535,22 +545,37 @@ def ocr_layers(
     model: str,
     bundle_id: str = "",
     gateway: Optional[bool] = None,
+    simple: bool = False,
 ) -> Dict[int, Dict[str, Any]]:
-    """一次 chat 调用判断哪些层是文字，拿到文字/字号/字重/对齐（颜色由像素算，更准）。"""
+    """一次 chat 调用判断哪些层是文字，拿到文字/字号/字重/对齐（颜色由像素算，更准）。
+
+    simple=True 是空批兜底用的更短问法：不要逐行框、只要一个整体文字框。
+    boxes 仍必须给（覆盖率门槛要用），只是从「每行一个」降成「整层一个」。
+    """
     if not candidates or not model:
         return {}
     items = []
     for index, layer in enumerate(candidates, start=1):
         items.append({"type": "text", "text": "元素 %d：%dx%d 像素" % (index, layer.image.width, layer.image.height)})
         items.append({"type": "image_url", "image_url": {"url": _crop_data_uri(layer)}})
-    instruction = (
-        "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按对比底色合成：亮字给深底、暗字给白底）。"
-        "逐个判断是不是可读文字：是 → text 填原文（保留换行用 \\n，没文字就填空串），"
-        "graphic 填 true 表示这一层除了文字还带图形/图案（比如带图形的 logo）、否则 false；"
-        "boxes 填这一层每段文字（或每一行）的大致外框，坐标按这一层宽高的 0~1 比例，"
-        "形如 [[x,y,w,h],...]，没有文字就给空数组；"
-        "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
-    )
+    if simple:
+        instruction = (
+            "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（带透明通道，已按对比底色合成）。"
+            "只回答四件事：有没有可读文字、原文是什么、整体外框、是否带图形/图案。"
+            "有文字 → text 填原文（保留换行用 \\n）；boxes 只给一个能盖住这层全部文字的整体外框，"
+            "坐标按这一层宽高的 0~1 比例，形如 [[x,y,w,h]]；没文字 → text 空串、boxes 空数组。"
+            "graphic 填 true 表示这层除了文字还带图形/图案、否则 false；"
+            "只回 JSON，不要解释：%s" % (len(candidates), OCR_SIMPLE_REPLY)
+        )
+    else:
+        instruction = (
+            "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按对比底色合成：亮字给深底、暗字给白底）。"
+            "逐个判断是不是可读文字：是 → text 填原文（保留换行用 \\n，没文字就填空串），"
+            "graphic 填 true 表示这一层除了文字还带图形/图案（比如带图形的 logo）、否则 false；"
+            "boxes 填这一层每段文字（或每一行）的大致外框，坐标按这一层宽高的 0~1 比例，"
+            "形如 [[x,y,w,h],...]，没有文字就给空数组；"
+            "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
+        )
     messages = [
         {"role": "system", "content": OCR_SYSTEM},
         {"role": "user", "content": items + [{"type": "text", "text": instruction}]},
@@ -1090,38 +1115,78 @@ def _foreground_layers_from_source(ctx: Context, images: Images, failed: List[st
     return layers
 
 
-def _ocr_once(candidates: List[Layer], ctx: Context) -> Dict[int, Dict[str, Any]]:
+def _ocr_once(candidates: List[Layer], ctx: Context,
+              simple: bool = False) -> Dict[int, Dict[str, Any]]:
     return ocr_layers(
         candidates,
         model=ctx.vision_model,
         bundle_id=ctx.bundle_id,
         gateway=ctx.gateway if ctx.mode == "credits" else False,
+        simple=simple,
     )
 
 
-def _ocr_with_retry(candidates: List[Layer], ctx: Context) -> Optional[Dict[int, Dict[str, Any]]]:
-    """一批识别失败就重试一次；还失败就拆成单张再问（推理模型一次看多张常返回空）。"""
-    for _ in range(2):
+def _ocr_try(candidates: List[Layer], ctx: Context,
+             simple: bool = False) -> Dict[int, Dict[str, Any]]:
+    """调用一次识别；抛异常时重试一次（跟旧行为一致），仍失败返回空。
+
+    空回包不在这里重试：空是「模型返回了空 content」，换小批/简问法才有用。
+    """
+    for attempt in range(2):
         try:
-            return _ocr_once(candidates, ctx)
-        except Exception:  # noqa: BLE001 - 重试 / 拆分后仍失败才算这批失败
-            time.sleep(0.4)
+            return _ocr_once(candidates, ctx, simple=simple) or {}
+        except Exception:  # noqa: BLE001 - 空批兜底会继续拆单张 / 换简问法
+            logger.info("文字识别调用失败（%d 张，simple=%s，第 %d 次）",
+                        len(candidates), simple, attempt + 1, exc_info=True)
+            time.sleep(0.3 if simple else 0.4)
+    return {}
+
+
+def _ocr_usable(item: Any) -> bool:
+    """这条回包算不算「有效回答」。
+
+    有文字 → 有效；明确说「没字」的（带 graphic 或 boxes 字段）也算，不能当空批反复重问。
+    只有 index、text 也空、其它字段全缺的，是模型返回残缺，按空批继续降级。
+    """
+    if not isinstance(item, dict):
+        return False
+    if str(item.get("text") or "").strip():
+        return True
+    return "graphic" in item or any(key in item for key in OCR_BOX_KEYS)
+
+
+def _ocr_covers(got: Dict[int, Dict[str, Any]], count: int) -> bool:
+    return all(_ocr_usable(got.get(index)) for index in range(count))
+
+
+def _ocr_single_with_fallback(layer: Layer, ctx: Context) -> Dict[int, Dict[str, Any]]:
+    """单张识别：正常问法返回空/残缺 → 换更简问法再问一次。"""
+    got = _ocr_try([layer], ctx)
+    if _ocr_usable(got.get(0)):
+        return got
+    simple = _ocr_try([layer], ctx, simple=True)
+    return simple if _ocr_usable(simple.get(0)) else {}
+
+
+def _ocr_with_retry(candidates: List[Layer], ctx: Context) -> Dict[int, Dict[str, Any]]:
+    """识别空批兜底：空/缺项先拆单张，单张还空再换更简问法；避免整批文字静默丢失。"""
+    got = _ocr_try(candidates, ctx)
+    if _ocr_covers(got, len(candidates)):
+        return got
     if len(candidates) <= 1:
-        return None
-    merged: Dict[int, Dict[str, Any]] = {}
+        if not _ocr_usable(got.get(0)):
+            simple = _ocr_try(candidates, ctx, simple=True)
+            if _ocr_usable(simple.get(0)):
+                got = dict(got)
+                got.update(simple)
+        return {index: item for index, item in got.items() if _ocr_usable(item)}
+    merged = {index: item for index, item in got.items() if _ocr_usable(item)}
     for index, layer in enumerate(candidates):
-        got = None
-        for _ in range(2):
-            try:
-                got = _ocr_once([layer], ctx)
-                break
-            except Exception:  # noqa: BLE001
-                time.sleep(0.3)
-        if not got:
+        if index in merged:
             continue
-        item = got.get(0)
-        if isinstance(item, dict):
-            merged[index] = item
+        one = _ocr_single_with_fallback(layer, ctx)
+        if _ocr_usable(one.get(0)):
+            merged[index] = one[0]
     return merged
 
 
@@ -1428,6 +1493,50 @@ def _edge_stats(luma: np.ndarray, opaque: np.ndarray) -> Tuple[float, float]:
     return float(values.mean()), float((values > 60).mean())
 
 
+def text_structure_score(rgba: Any) -> Tuple[float, Dict[str, Any]]:
+    """这一层「像文字」的结构证据（0~1）与明细。
+
+    photo_likeness 只看颜色/纹理：彩色平滑渐变（实测 0.929）会被当成照片，
+    但渐变标题的字形结构和照片完全不同。这里只用与颜色无关的形状证据：
+      - 字形碎片：最大连通块占墨水的比例低（照片/人物通常是一整块）；
+      - 笔画细：平均半笔宽 / 层短边小（文字笔画 1~10px，人物/物件层几十上百 px）；
+      - 颜色渐变线：墨水 RGB 的第一主成分占比高（渐变/纯色文字是一条线，照片是多维）。
+    三项连乘；只有三项都成立才可能推翻照片否决。
+    """
+    pixels = np.asarray(rgba, dtype=np.uint8)
+    if pixels.ndim != 3 or pixels.shape[2] < 4:
+        return 0.0, {"reason": "not_rgba"}
+    ink = pixels[..., 3] > OCR_INK_ALPHA
+    total = int(ink.sum())
+    if total <= 0:
+        return 0.0, {"ink": 0}
+    height, width = ink.shape
+    labels, count = ndimage.label(ink, structure=np.ones((3, 3), dtype=bool))
+    if count:
+        sizes = ndimage.sum(ink, labels, range(1, count + 1))
+        largest = float(np.max(sizes)) / float(total)
+    else:
+        largest = 1.0
+    radius = float(ndimage.distance_transform_edt(ink)[ink].mean()) / float(max(1, min(height, width)))
+    rgb = pixels[..., :3][ink].astype(np.float32)
+    if total < 4:
+        linearity = 1.0
+    else:
+        eigenvalues = np.linalg.eigvalsh(np.cov(rgb - rgb.mean(axis=0), rowvar=False))[::-1]
+        spread = float(eigenvalues.sum())
+        linearity = float(eigenvalues[0]) / spread if spread > 1e-4 else 1.0
+    strokes = (1.0 - min(1.0, largest)) * max(0.0, min(1.0, 1.0 - radius / TEXT_STROKE_RADIUS_MAX))
+    ramp = max(0.0, min(1.0, (linearity - TEXT_COLOR_LINEARITY_MIN) / TEXT_COLOR_LINEARITY_SPAN))
+    detail = {
+        "largestComponent": round(largest, 3),
+        "strokeRadius": round(radius, 3),
+        "colorLinearity": round(linearity, 4),
+        "strokes": round(strokes, 3),
+        "ramp": round(ramp, 3),
+    }
+    return round(strokes * ramp, 3), detail
+
+
 def photo_likeness(rgba: Any) -> Tuple[float, Dict[str, Any]]:
     """这一层「像照片」的程度（0~1）与明细，只看不透明像素（alpha > OCR_INK_ALPHA）。
 
@@ -1562,22 +1671,23 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     if not candidates:
         return
     info: Dict[int, Dict[str, Any]] = {}
-    bad = 0
+    missing = 0
     for start in range(0, len(candidates), OCR_BATCH):
         batch = candidates[start:start + OCR_BATCH]
         got = _ocr_with_retry(batch, ctx)
-        # 识别服务没配/识别模型下线/整批返回空，都不能静默：用户只会看到「道具」、永远没有擦字按钮。
-        if not got:
-            bad += 1
-            logger.warning("文字识别没成功（第 %d 批，%d 张，返回空）",
-                           start // OCR_BATCH + 1, len(batch))
-            ctx.warnings.append("文字没认出来，只保留了图片层")
-            continue
+        lost = [rel for rel in range(len(batch)) if rel not in got]
+        if lost:
+            # 识别服务没配/模型下线/返回空，都不能静默：用户只会看到「道具」、永远没有擦字按钮。
+            # 这里已经试过拆单张 + 更简问法，仍然缺的才记失败。
+            missing += len(lost)
+            logger.warning("文字识别没成功（第 %d 批，%d 张，缺 %d 张）",
+                           start // OCR_BATCH + 1, len(batch), len(lost))
         for rel, item in got.items():
             if isinstance(item, dict):
                 info[start + int(rel)] = item
-    if bad:
+    if missing:
         failed.append("text")
+        ctx.warnings.append("文字没认出来（%d 层，已自动拆批/简问重试仍失败），只保留了图片层" % missing)
     if not info:
         return
     texts = 0
@@ -1601,12 +1711,20 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
                         layer.id or layer.name or "?", coverage * 100.0, TEXT_MIN_COVERAGE * 100.0,
                         len(boxes), len(content))
             continue
-        score, detail = photo_likeness(np.asarray(layer.image.convert("RGBA")))
+        rgba = np.asarray(layer.image.convert("RGBA"))
+        score, detail = photo_likeness(rgba)
         if score >= PHOTO_LIKENESS_MAX:
-            # graphic 标志靠不住：整层颜色/纹理都像照片就不当文字（模型也可能误标）
-            logger.info("层 %s 保持图片层：像照片 %.2f ≥ %.2f（%s）",
-                        layer.id or layer.name or "?", score, PHOTO_LIKENESS_MAX, detail)
-            continue
+            # graphic 标志靠不住：整层颜色/纹理都像照片就不当文字（模型也可能误标）。
+            # 但渐变标题的彩色渐变也会把 photo_likeness 顶到 0.9+，不能一刀切：
+            # 字形碎片 + 细笔画 + 颜色渐变线三项同时成立，才按文字层放行。
+            structure, structural = text_structure_score(rgba)
+            if structure < TEXT_STRUCTURE_MIN:
+                logger.info("层 %s 保持图片层：像照片 %.2f ≥ %.2f、文字结构 %.2f < %.2f（%s / %s）",
+                            layer.id or layer.name or "?", score, PHOTO_LIKENESS_MAX,
+                            structure, TEXT_STRUCTURE_MIN, detail, structural)
+                continue
+            logger.info("层 %s 像照片 %.2f 但具备文字结构 %.2f ≥ %.2f，按文字层（%s）",
+                        layer.id or layer.name or "?", score, structure, TEXT_STRUCTURE_MIN, structural)
         layer.kind = "text"
         layer.role = semantics.ROLE_TEXT
         layer.text = content[:200]
