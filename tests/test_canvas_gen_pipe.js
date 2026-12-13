@@ -440,15 +440,24 @@ const previewSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/c
 const previewCss = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/prompt-preview.css'), 'utf8');
 const iconSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/PromptPreviewIcon.tsx'), 'utf8');
 const previewBtns = panelSrc.match(/<button[^>]*data-p="preview"[^>]*>.*?<\/button>/g) || [];
-assert.strictEqual(previewBtns.length, 2, '图片 / 文本面板与视频面板都有提示词全屏预览入口');
-for (const btn of previewBtns) {
+const fullPreviewBtns = previewBtns.filter((btn) => btn.includes('<PromptFullscreenIcon'));
+const reqPreviewBtns = previewBtns.filter((btn) => !btn.includes('<PromptFullscreenIcon'));
+assert.strictEqual(fullPreviewBtns.length, 2, '图片 / 文本面板与视频面板都有提示词全屏预览入口');
+for (const btn of fullPreviewBtns) {
     assert(btn.includes('<PromptFullscreenIcon'), '入口用 Boss 给的全屏图标组件：' + btn);
     assert(btn.includes('className="pv-open tipT"') || btn.includes('className="pv-open tipB"'), '入口是可换 tooltip 方向的无框图标按钮：' + btn);
     assert(btn.includes('aria-label="全屏预览提示词"') && btn.includes('data-tip="全屏预览提示词"'), '图标按钮带无障碍标签与 tooltip：' + btn);
     assert(btn.includes('onClick={openPreview}'), '图标打开全屏提示词弹窗：' + btn);
-    assert(!/\b(sq|vp-pick)\b/.test(btn), '入口不再沿用带底色的 .sq / .vp-pick 方框样式：' + btn);
+    assert(!/\b(sq|vp-pick)\b/.test(btn), '全屏入口不再沿用带底色的 .sq / .vp-pick 方框样式：' + btn);
 }
-assert(!/请求预览/.test(previewBtns.join('')), '入口不再带「请求预览」文字');
+// 请求预览是 v2.0.32 线上既有功能，与全屏预览并存：视频面板是图标按钮，图片 / 文本面板是文字按钮
+assert.strictEqual(reqPreviewBtns.length, 2, '两个面板都保留请求预览入口（与全屏预览并存）');
+const reqBtnVideo = reqPreviewBtns.find((btn) => btn.includes('vp-pick'));
+const reqBtnPanel = reqPreviewBtns.find((btn) => btn.includes('linkbtn') && btn.includes('请求预览'));
+assert(!!reqBtnVideo && reqBtnVideo.includes('data-tip="请求预览：看看这次会发给后端什么"') && reqBtnVideo.includes('store.setUI({ preview: !preview })'),
+    '视频面板请求预览：图标按钮 toggle 内联 JSON：' + reqBtnVideo);
+assert(!!reqBtnPanel && reqBtnPanel.includes('store.setUI({ preview: !preview })'),
+    '图片 / 文本面板「请求预览」文字按钮 toggle 内联 JSON：' + reqBtnPanel);
 // 面板侧接线：弹窗关闭时把最终文本写回草稿 + 节点（commitPrompt 的 patchGen，可撤销）
 assert(/const openPreview = \(\) => openPromptPreview\(\{/.test(panelSrc), '面板用一个 openPreview 统一两个入口');
 assert(panelSrc.includes('prompt: draft') && panelSrc.includes('onChange: previewEdit'),
@@ -467,9 +476,14 @@ assert(previewSrc.includes('back.isConnected'), '卸载时把焦点还给打开�
 // 只读渲染那套已经整体下线
 assert(!previewSrc.includes('splitTextMentions') && !previewSrc.includes('relinkMentions') && !previewSrc.includes('pv-txt') && !previewSrc.includes('pv-empty'),
     '只读渲染（splitTextMentions / pv-txt / pv-empty）已删除，改为真编辑器');
-// 请求相关仍然是 0
-assert(!panelSrc.includes('gp-prev') && !panelSrc.includes('ui.preview') && !panelSrc.includes('previewOf('),
-    '旧的请求预览 toggle 与内联 JSON 面板已移除（改为弹窗）');
+// 请求预览（2.0.32 既有功能）与全屏预览并存：toggle 状态、previewOf、两个面板的内联 JSON 都在
+assert(panelSrc.includes('const preview = useS((s) => s.ui.preview);'), '请求预览的 toggle 状态来自 store.ui.preview');
+assert(panelSrc.includes('function previewOf(') && panelSrc.includes('requestForNode(store, node, rows[0])'),
+    'previewOf 仍用 requestForNode 生成「这次会发给后端什么」');
+assert.strictEqual(panelSrc.split('gp-prev').length - 1, 2,
+    '视频 / 图片·文本两个面板展开时都渲染内联 JSON 请求预览');
+const canvasCssSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/canvas-next.css'), 'utf8');
+assert(/\.cn-root \.gp-prev\{[^}]*max-height:220px/.test(canvasCssSrc), '请求预览的内联 JSON 面板样式（高度上限 / 滚动）仍在');
 assert(!previewSrc.includes('requestForNode') && !previewSrc.includes('发给后端的请求') && !previewSrc.includes('req-json') && !previewSrc.includes('previewOf('),
     '全屏提示词弹窗里没有任何请求 UI（谁把请求塞回来会立刻失败）');
 const engineSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/engine.ts'), 'utf8');
@@ -492,7 +506,7 @@ assert(iconSrc.includes('viewBox="0 0 1024 1024"') && iconSrc.includes('fill="cu
 assert(iconSrc.includes('M256 170.666667'), '全屏图标用的是 Boss 给的路径');
 assert(!iconSrc.includes('fill="#') && iconSrc.includes('fill="currentColor"'), '图标不写死深色，跟随主题');
 const storeSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/store.ts'), 'utf8');
-assert(!storeSrc.includes('preview: boolean') && !storeSrc.includes('preview: false'), 'store.ui.preview 已删除（唯一使用者已改成弹窗）');
+assert(storeSrc.includes('preview: boolean') && storeSrc.includes('preview: false'), 'store.ui.preview 状态保留（请求预览 toggle 用）');
 const editorSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/PromptEditor.tsx'), 'utf8');
 assert(editorSrc.includes('selfRefOf(node)'), '@ 面板用 selfRefOf 判断本节点能不能 @ 自己');
 assert(editorSrc.includes('本节点 · '), '@ 列表里给出「本节点」条目');

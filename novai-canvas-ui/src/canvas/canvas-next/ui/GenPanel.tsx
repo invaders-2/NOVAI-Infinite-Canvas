@@ -10,7 +10,7 @@ import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addMention, afterInputsChanged, connect, title } from "../actions";
 import { mentionable, mentionedIds, parseMentions, remapMention, unmentionedInputs } from "../mentions";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
-import { regenAsNew, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
+import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
 import { stopGate } from "../restore";
 import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
 import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
@@ -527,7 +527,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   // 拆分占位节点没有生成入口：不渲染提示词条 / 发送键，只留节点上的重试 / 关闭
   if (splitPlaceholderOf(node)) return null;
   const ctl = useCtl(); const store = ctl.store;
-  const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
+  const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const preview = useS((s) => s.ui.preview); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
   /** 停止能不能点（10 秒内 + 未提交上游）：三处入口共用同一份判定，置灰时 hover / 点击都给原因 */
   const stop = stopGate(run);
   useStopClock(!!run);
@@ -789,6 +789,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         <button className="vp-add tipB" data-p="addin" data-tip="添加参考图" onClick={(e) => addMenu(e.currentTarget)}><Icon name="plus" size="s" /></button>
         {peekView}
         <button className="pv-open tipB" data-p="preview" data-tip="全屏预览提示词" aria-label="全屏预览提示词" onClick={openPreview}><PromptFullscreenIcon size={16} /></button>
+        <button className={"vp-pick tipB" + (preview ? " on" : "")} data-p="preview" data-tip="请求预览：看看这次会发给后端什么" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="s" /></button>
         {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
       </div>
       <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} />
@@ -805,6 +806,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
       {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
     {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
+      {preview ? <div className="gp-prev"><pre>{JSON.stringify(previewOf(ctl, node), null, 2)}</pre></div> : null}
       <div className="vp-foot">
         <button className="vp-model" data-p="model" onClick={(e) => paramPop(ctl, node, "model", e.currentTarget)} title={m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}>{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}</button>
         <span className="vp-between" />
@@ -932,6 +934,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       </>)}><Icon name="plus" size="s" /></button>
       <span className="grow" />
       <button className="pv-open tipT" data-p="preview" data-tip="全屏预览提示词" aria-label="全屏预览提示词" onClick={openPreview}><PromptFullscreenIcon size={16} /></button>
+      <button className={"linkbtn" + (preview ? " on" : "")} data-p="preview" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="xs" />请求预览</button>
       {peekView}
     </div>
     <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} />
@@ -939,6 +942,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
     {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
     {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
+    {preview ? <div className="gp-prev"><pre>{JSON.stringify(previewOf(ctl, node), null, 2)}</pre></div> : null}
     <div className="gp-foot">
       {kind === "image" || kind === "text" ? <div className="gp-line" data-gline>{gline}</div> : null}
       {foot.length ? <div className={"gp-opts" + (fit ? " fit" : "")} ref={optsRef}>{foot}</div> : null}
@@ -1187,6 +1191,14 @@ function UnrefWarn({ node, ids, onAdd }: { node: CanvasNode; ids: string[]; onAd
 
 // 输入/风格胶囊里的 28px 小图：只值一张缩略图
 function ChipImg({ src }: { src: string }) { return <ThumbImg src={src} width={28} fallback={<Icon name="image" size="s" />} />; }
+
+/** 请求预览：生成节点给出发给后端的请求；连着表格时给出第一行的请求和总行数 */
+function previewOf(ctl: ReturnType<typeof useCtl>, node: CanvasNode) {
+  const store = ctl.store; const rows = batchRows(store.state.doc, node.id, fillTargetOf(store.state.doc, node.id, batchOf(node).settings));
+  const req = requestForNode(store, node, rows[0]); if (!req) return { error: "没有可用模型" };
+  const { model, ...rest } = req;
+  return { ...rest, model: { configId: model.id, name: model.name }, ...(rows.length ? { batch: { rows: rowsToRun(rows, batchOf(node).settings).length, previewRow: rows[0]?.row } } : {}) };
+}
 
 /* ---------------- 批量（上游连着多维表格） ---------------- */
 function BatchPanel({ node }: { node: CanvasNode }) {

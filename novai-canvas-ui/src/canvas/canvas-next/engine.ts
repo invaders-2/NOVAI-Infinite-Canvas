@@ -4,7 +4,7 @@
  *   runNode       单节点生成（首次原地写回；已有结果时先找自己的结果节点覆盖，没有就新建一个后覆盖它）
  *   runChain      运行到此（含上游）/ 从此运行下游
  *   stopNode      停止
- *   buildRequest  实际发送用它，看到的就是发给后端的
+ *   buildRequest  请求预览也用它，看到的就是发给后端的
  *   文本节点「输出：多维表格 / 分镜表」→ runTextToTable
  *   上游连着表格的生成节点 → runTableBatch（逐行批量）
  */
@@ -206,7 +206,7 @@ export function buildRequest(store: CanvasStore, node: CanvasNode, row?: BatchRo
     }
   }
   const vm = node.kind === "video" ? (eff as VideoParams).mode : undefined;
-  // 草稿模式：按模型最低清晰度出片（发出去的就是这个清晰度）
+  // 草稿模式：按模型最低清晰度出片（请求预览里看到的就是实际发出的清晰度）
   const params = node.kind === "video" && draftActive(eff as VideoParams, m) ? { ...(eff as VideoParams), res: draftRes(eff as VideoParams, m) } : eff;
   // 表格行：按**最终真的发送的 inputs 顺序**（含生成节点自身连的图 / 元素图）编号，
   // 不能从行素材第 1 张开始数，否则模型按「图 N」会拿错图。
@@ -238,7 +238,7 @@ export function selfInputRole(kind: GenKind, eff: unknown, m: ModelSpec, imageCo
 const frozenOf = (node: CanvasNode) => (node.data as { frozen?: GenRequest } | undefined)?.frozen;
 
 /**
- * 节点这次真正要发的请求（实际发送用它）。
+ * 节点这次真正要发的请求（请求预览也用它，看到的就是发给后端的）。
  * 行节点带 frozen 时只沿用它的**输入快照**（这一行的表格素材行），提示词 / 参数 / 模型一律取节点当前值——
  * 否则用户改了提示词再点生成，发出去的还是上一次的旧请求。
  */
