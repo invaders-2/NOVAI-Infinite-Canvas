@@ -883,7 +883,7 @@ onBeforeUnmount(() => {
             <div class="mp-bar">
                 <nav class="mp-tabs" aria-label="我的作品">
                     <button v-for="entry in TABS" v-show="!readonly || entry.id === 'published'" :key="entry.id" type="button" :class="{ on: tab === entry.id }" :aria-pressed="tab === entry.id" @click="switchTab(entry.id)">
-                        {{ entry.label }}<em class="mono">{{ entry.count }}</em>
+                        <span class="mp-tabtx">{{ entry.label }}<em class="mono">{{ entry.count }}</em></span>
                     </button>
                 </nav>
                 <span class="sp"></span>
@@ -1120,7 +1120,8 @@ onBeforeUnmount(() => {
 /* 工具行 */
 .mp-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mp-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
-.mp-tabs button { height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: transparent; color: var(--ink-3); font: 600 14px/1 var(--font-sans); display: inline-flex; align-items: baseline; gap: 5px; cursor: pointer; }
+.mp-tabs button { height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: transparent; color: var(--ink-3); font: 600 14px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.mp-tabtx { display: inline-flex; align-items: baseline; gap: 5px; }
 .mp-tabs button:hover { color: var(--ink); }
 .mp-tabs button.on { background: var(--fill-1); color: var(--ink); }
 .mp-tabs em { font-style: normal; font: 400 11px/1 var(--font-mono); color: var(--ink-4); }
