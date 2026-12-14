@@ -11,7 +11,7 @@
  * 素材：出站先把本机地址换成 collab-media:<id>，入站先换回 /media/{id}/fetch 给的本机地址再 apply（避免 404）。
  * 助手隔离见 collabScope.ts（op / 快照两个方向都过 scrub）。
  */
-import { sanitizeDoc, sanitizeOp, type CanvasDoc, type CanvasOp } from "./reactCanvasStore";
+import { emptyDoc, sanitizeDoc, sanitizeOp, type CanvasDoc, type CanvasOp } from "./reactCanvasStore";
 import { serverDocToDoc } from "./persistence";
 import type { Collab, CollabHandlers, PeerCursor } from "./reactCanvasCollab";
 import { scrubDocForSync, scrubOpForSync } from "../canvas-next/collabScope";
@@ -150,9 +150,14 @@ const CLOSE_ROOM_FULL = 4409;
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => !!value && typeof value === "object" && !Array.isArray(value);
 
-/** 快照可能是本机画布 JSON（nodes + edges），也可能是后端建房的旧口径（nodes + connections） */
+/**
+ * 快照可能是本机画布 JSON（nodes + edges），也可能是后端建房的旧口径（nodes + connections）。
+ * 网关还没有快照时本机后端返回 {doc: {}, seq: 0}，按空文档处理。
+ */
 function parseSnapshotDoc(raw: unknown): CanvasDoc | null {
+  if (raw === undefined || raw === null) return emptyDoc();
   if (!isRow(raw)) return null;
+  if (!Array.isArray(raw.nodes)) return Object.keys(raw).length ? null : emptyDoc();
   if (Array.isArray(raw.edges)) return sanitizeDoc(raw);
   const converted = serverDocToDoc(raw);
   return converted.doc;
@@ -397,7 +402,8 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
   let lastSeq = 0;
   let appliedSnapshotSeq = 0;
   let opCounter = readCloudOpId(storage, canvasId);
-  const pending: Array<{ opId: number; op: CanvasOp }> = [];
+  // op = 已换成 collab-media 的线上格式（重发用）；local = 本机格式（补齐重放后重新压回本地，防远端旧 op 覆盖未确认编辑）
+  const pending: Array<{ opId: number; op: CanvasOp; local: CanvasOp }> = [];
   const outbox: CanvasOp[] = [];
   let sending = false;
   let applyChain: Promise<void> = Promise.resolve();
@@ -480,7 +486,7 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
     const code = Number(event && event.code) || 0;
     const reason = lastErrorCode || String((event && event.reason) || "");
     if (reason === "removed") return "你已被移出协作";
-    if (reason === "room_closed") return "协作已结束";
+    if (reason === "room_closed") return "对方已结束协作";
     if (reason === "not_member" || reason === "room_not_found") return "你已不在这个协作房间";
     if (reason === "unauthorized") return "登录状态已过期，请重新登录";
     if (reason === "room_full") return "房间已满（最多 10 人）";
@@ -667,11 +673,20 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
     if (seq <= 0 || seq === uploadedSeq) return;
     let doc: CanvasDoc;
     try { doc = scrubDocForSync(handlers.getDoc()); } catch { return; }
+    // 同时给 edges / connections：本机后端建房首份快照用 connections，加入方两种都能落本机画布
+    const snapshot = {
+      title: roomName || "协作画布",
+      nodes: doc.nodes,
+      connections: doc.edges,
+      edges: doc.edges,
+      comments: doc.comments,
+      ...(doc.settings ? { settings: doc.settings } : {}),
+    };
     try {
       const response = await fetchImpl(roomBase + "/snapshot?seq=" + seq, {
         method: "PUT",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(doc),
+        body: JSON.stringify(snapshot),
       });
       if (response && (response.ok === true || response.status === 409)) uploadedSeq = seq;
     } catch { /* 下个周期再试 */ }
@@ -686,7 +701,7 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
         let wire = op;
         try { wire = await prepareOutgoing(op); } catch { wire = op; }
         const opId = nextOpId();
-        pending.push({ opId, op: wire });
+        pending.push({ opId, op: wire, local: op });
         if (pending.length > CLOUD_QUEUE_MAX) pending.splice(0, pending.length - CLOUD_QUEUE_MAX);
         if (!send({ type: "op", clientId, opId, op: wire })) return;
         opsSinceSnapshot += 1;
@@ -843,6 +858,9 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
             enqueueApply(() => applyRemoteOp(item.seq, item.op));
           }
         }
+        // 历史重放可能是相对本地未确认编辑的旧值：等重放按序应用完，再按 opId 顺序把还没 ack 的本地编辑
+        // 重新压回去，随后按原 opId 重发；服务端会把它排在那些历史 op 之后（与本地结果一致）。
+        enqueueApply(async () => { for (const item of pending) handlers.onOp(item.local); });
         flushPending();
         void pump();
         break;

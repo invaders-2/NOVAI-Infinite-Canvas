@@ -322,6 +322,23 @@ async function test(name, fn) {
         env.transport.close();
     });
 
+    console.log('[4b] 云端通道：没有快照（{doc:{},seq:0}）按空文档处理');
+    await test('snapshot_missing 不报错，按空文档 adopt 并从 0 hello', async () => {
+        const fetchImpl = makeFetch({
+            'GET /api/cloud/collab/rooms/room-1/snapshot': () => ({ body: { doc: {}, seq: 0 } }),
+        });
+        const env = setup({ fetchImpl });
+        const socket = env.WebSocketImpl.instances[0];
+        socket.open();
+        env.transport.requestSnapshot();
+        welcome(socket);
+        await settle(6);
+        assert.equal(env.snapshots.length, 1, '空快照也要走合并回调（空文档）');
+        assert.deepEqual(env.snapshots[0].nodes, []);
+        assert.equal(frames(socket, 'hello').slice(-1)[0].since_seq, 0, '空快照从 0 开始 hello');
+        env.transport.close();
+    });
+
     console.log('[5] 云端通道：opId / seq 去重');
     await test('自己的回声与重复 seq 都不应用', async () => {
         const env = setup();
@@ -472,6 +489,7 @@ async function test(name, fn) {
         assert.ok(put, 'PUT 快照');
         assert.equal(put.body.nodes[0].data.agentRun, undefined, '上传前必须 scrub');
         assert.equal(put.body.nodes[0].data.gen.taskId, undefined);
+        assert.ok(Array.isArray(put.body.edges) && Array.isArray(put.body.connections), 'edges / connections 都给，兼容旧快照口径');
         env.timers.advance(30000);
         await settle(6);
         assert.equal(putCount, 1, 'seq 没变 / 409 后不重复上传');
