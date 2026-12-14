@@ -7,6 +7,7 @@
  */
 import { applyOp, type CanvasDoc, type CanvasEdge, type CanvasNode, type CanvasOp } from "../react-canvas/reactCanvasStore";
 import { createCollab, type Collab, type CollabHandlers, type PeerCursor } from "../react-canvas/reactCanvasCollab";
+import { scrubDocForSync } from "./collabScope";
 import type { CanvasStore } from "./store";
 
 export type Peer = { id: string; cursor: PeerCursor | null; seenAt: number; name?: string };
@@ -16,6 +17,7 @@ const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.s
 
 /** 两份文档的差异 → op 列表 */
 export function diffDoc(prev: CanvasDoc, next: CanvasDoc, clientId: string): CanvasOp[] {
+  prev = scrubDocForSync(prev); next = scrubDocForSync(next); // 助手标记只留在本机：op 里绝不能带出去
   const ops: CanvasOp[] = []; const ts = Date.now();
   const pn = new Map(prev.nodes.map((n) => [n.id, n])); const nn = new Map(next.nodes.map((n) => [n.id, n]));
   const removed = prev.nodes.filter((n) => !nn.has(n.id)).map((n) => n.id);

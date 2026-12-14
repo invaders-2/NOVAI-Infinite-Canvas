@@ -353,11 +353,13 @@ export function sanitizeOp(raw: unknown): CanvasOp | null {
       return typeof r.id === "string" ? { type: "remove-comment", id: r.id.slice(0, 64) } : null;
     }
     case "update-settings": {
+      // diffDoc 发的是 { type, patch }；老消息把字段平铺在根上，两种都认（否则远端设置改动全被丢成 null）
+      const source = r.patch && typeof r.patch === "object" ? (r.patch as Record<string, unknown>) : r;
       const patch: Partial<CanvasSettings> = {};
-      if (typeof r.gridSnap === "boolean") patch.gridSnap = r.gridSnap;
-      if (typeof r.hideEdges === "boolean") patch.hideEdges = r.hideEdges;
-      if (r.batchMode === "stack" || r.batchMode === "variants" || r.batchMode === "spread") patch.batchMode = r.batchMode;
-      if (typeof r.voiceEnabled === "boolean") patch.voiceEnabled = r.voiceEnabled;
+      if (typeof source.gridSnap === "boolean") patch.gridSnap = source.gridSnap;
+      if (typeof source.hideEdges === "boolean") patch.hideEdges = source.hideEdges;
+      if (source.batchMode === "stack" || source.batchMode === "variants" || source.batchMode === "spread") patch.batchMode = source.batchMode;
+      if (typeof source.voiceEnabled === "boolean") patch.voiceEnabled = source.voiceEnabled;
       return Object.keys(patch).length ? { type: "update-settings", patch } : null;
     }
     case "replace": {

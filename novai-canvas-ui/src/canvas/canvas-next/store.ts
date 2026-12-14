@@ -9,6 +9,7 @@
 import { readMigratedKey, removeMigratedKey } from "../../novaiStorage";
 import { useSyncExternalStore } from "react";
 import type { CanvasDoc, CanvasEdge, CanvasNode } from "../react-canvas/reactCanvasStore";
+import type { CollabMissingAsset, CollabMember, CollabRole, CollabStatus } from "../react-canvas/reactCanvasCloud";
 import type { CanvasBackend } from "./backend/types";
 import { resolveModelForParams } from "./agent/modelResolve";
 import { changedCount, mergeDocByNode } from "./docMerge";
@@ -105,8 +106,22 @@ export type CanvasState = {
   toasts: Toast[];
   undo: CanvasDoc[];
   redo: CanvasDoc[];
-  /** 多人协作：本端 id、通道（host 宿主 / local 同机窗口 / lan 局域网）、在线的其他人 */
-  collab: { clientId: string | null; transport: string | null; peers: Array<{ id: string; cursor: { x: number; y: number } | null; seenAt: number; name?: string }> };
+  /**
+   * 多人协作：本端 id、通道（host 宿主 / local 同机窗口 / lan 局域网 / cloud 云端，可能叠加成 local+cloud）、
+   * 在线的其他人；status / members / role 是云端通道给 UI 的状态（本地 / 宿主通道不填也是 idle）。
+   */
+  collab: {
+    clientId: string | null;
+    transport: string | null;
+    peers: Array<{ id: string; cursor: { x: number; y: number } | null; seenAt: number; name?: string }>;
+    status: CollabStatus;
+    role: CollabRole | null;
+    roomId: string | null;
+    roomName: string | null;
+    members: CollabMember[];
+    closedReason: string | null;
+    missingAssets: CollabMissingAsset[];
+  };
 };
 
 type Listener = () => void;
@@ -193,7 +208,7 @@ export class CanvasStore {
       view: { x: 0, y: 0, k: 1 },
       ui: { sel: new Set(), edge: null, drawer: null, filesOpen: false, agentOpen: typeof innerWidth === "number" ? innerWidth > 760 : true, agentFull: false, mini: null, hideEdges: false, snap: false, guides: true, cmtMode: false, pick: null, replace: null, agentPick: false, conn: null, editText: null, editCell: null, hlEdge: null, hlNode: null, preview: false, batchMode: "stack", dragging: false, marquee: false, theme: "dark", themePref: pref, leftDrag, parsing: new Set<string>() },
       runtime: {}, batches: {}, runs: [], models: [], toasts: [], undo: [], redo: [],
-      collab: { clientId: null, transport: null, peers: [] },
+      collab: { clientId: null, transport: null, peers: [], status: "idle", role: null, roomId: null, roomName: null, members: [], closedReason: null, missingAssets: [] },
     };
     try { const r = localStorage.getItem("canvas-next:runs:" + canvasId); if (r) this.state.runs = JSON.parse(r); } catch { /* 忽略 */ }
     // 不开协作也要有默认合并：保存冲突时按节点合并，而不是把本端改动当成「只能强刷丢掉」
