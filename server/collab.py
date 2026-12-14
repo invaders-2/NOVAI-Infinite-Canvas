@@ -14,6 +14,7 @@ import asyncio
 import itertools
 import json
 import math
+import threading
 import time
 from collections import deque
 from typing import Any, Callable, Dict, List, Optional
@@ -35,6 +36,7 @@ COLORS = (
 )
 
 _rooms: Dict[str, "Room"] = {}
+_rooms_lock = threading.RLock()
 _ids = itertools.count(1)
 
 
@@ -89,23 +91,51 @@ class Room:
     def __init__(self, canvas_id: str) -> None:
         self.canvas_id = canvas_id
         self.clients: Dict[str, Client] = {}
+        # TestClient 每个 websocket 会话一个线程 / loop；广播 / 进出房可能同时来自不同线程，
+        # 取快照和增删都要在同一把锁下，不能一边 list(clients.values()) 一边被别人改。
+        self._lock = threading.RLock()
         self.patches: deque = deque(maxlen=PATCH_HISTORY)
         self.revision = 0
 
+    def add_client(self, client: Client) -> None:
+        with self._lock:
+            self.clients[client.client_id] = client
+
+    def remove_client(self, client_id: str) -> None:
+        with self._lock:
+            self.clients.pop(client_id, None)
+
+    def client_count(self) -> int:
+        with self._lock:
+            return len(self.clients)
+
+    def clients_snapshot(self) -> List[Client]:
+        with self._lock:
+            return list(self.clients.values())
+
     def users(self) -> List[Dict[str, Any]]:
-        return [client.public() for client in self.clients.values()]
+        return [client.public() for client in self.clients_snapshot()]
 
 
 def get_room(canvas_id: str) -> Room:
-    room = _rooms.get(canvas_id)
-    if room is None:
-        room = Room(canvas_id)
-        _rooms[canvas_id] = room
-    return room
+    with _rooms_lock:
+        room = _rooms.get(canvas_id)
+        if room is None:
+            room = Room(canvas_id)
+            _rooms[canvas_id] = room
+        return room
 
 
 def active_rooms() -> Dict[str, int]:
-    return {cid: len(room.clients) for cid, room in _rooms.items() if room.clients}
+    with _rooms_lock:
+        rooms = list(_rooms.items())
+    return {cid: room.client_count() for cid, room in rooms if room.client_count()}
+
+
+def _drop_room_if_empty(canvas_id: str, room: Room) -> None:
+    with _rooms_lock:
+        if _rooms.get(canvas_id) is room and room.client_count() == 0:
+            _rooms.pop(canvas_id, None)
 
 
 async def _safe_send(client: Client, payload: Dict[str, Any]) -> bool:
@@ -122,14 +152,14 @@ async def _safe_send(client: Client, payload: Dict[str, Any]) -> bool:
 
 async def _broadcast(room: Room, payload: Dict[str, Any], exclude: Optional[Client] = None) -> None:
     dead = []
-    for client in list(room.clients.values()):
+    for client in room.clients_snapshot():
         if exclude is not None and client is exclude:
             continue
         if not await _safe_send(client, payload):
             dead.append(client)
     if dead:
         for client in dead:
-            room.clients.pop(client.client_id, None)
+            room.remove_client(client.client_id)
         await _broadcast(room, {"type": "presence", "users": room.users()})
 
 
@@ -219,13 +249,13 @@ async def serve(websocket: WebSocket, canvas_id: str, load_canvas: Callable[[str
         return
 
     room = get_room(canvas_id)
-    if len(room.clients) >= ROOM_CAPACITY:
+    if room.client_count() >= ROOM_CAPACITY:
         await _send_error(websocket, "ROOM_FULL", "房间已满（最多 %d 人）" % ROOM_CAPACITY)
         await websocket.close(code=4409)
         return
 
     client = Client(websocket, user_id, user.get("username") or "", role)
-    room.clients[client.client_id] = client
+    room.add_client(client)
     try:
         # 新加入者：先 snapshot（磁盘文档），再 hello（含在线列表），再补发历史 patch，最后广播 presence
         await websocket.send_json({"type": "snapshot", "doc": canvas, "revision": room.revision})
@@ -268,13 +298,12 @@ async def serve(websocket: WebSocket, canvas_id: str, load_canvas: Callable[[str
     except Exception as exc:  # noqa: BLE001 - 连接内异常不能带崩整个服务
         print("[collab] 连接异常：%s" % exc)
     finally:
-        room.clients.pop(client.client_id, None)
+        room.remove_client(client.client_id)
         try:
             await _broadcast(room, {"type": "presence", "users": room.users()})
         except Exception:
             pass
-        if not room.clients:
-            _rooms.pop(canvas_id, None)
+        _drop_room_if_empty(canvas_id, room)
 
 
 async def _handle_message(room: Room, client: Client, message: Dict[str, Any], load_canvas) -> None:
