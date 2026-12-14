@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
@@ -42,6 +43,9 @@ class CodexDefaultModelsTest(unittest.TestCase):
 
     def test_image_defaults(self) -> None:
         self.assertEqual(main.CODEX_DEFAULT_IMAGE_MODELS, ["gpt-image-2"])
+
+    def test_image_fallback_model(self) -> None:
+        self.assertEqual(main.CODEX_IMAGE_FALLBACK_MODEL, "gpt-6.3-astra")
 
 
 class JimengDefaultModelsTest(unittest.TestCase):
@@ -124,11 +128,12 @@ class CodexImageModelForSkillTest(unittest.TestCase):
                 self.assertEqual(main.codex_image_model_for_skill({"chat_models": ["gpt-5.5"]}), "gpt-6.3-astra")
                 self.assertEqual(main.codex_image_model_for_skill(None), "gpt-6.3-astra")
 
-    def test_no_model_anywhere(self) -> None:
+    def test_fallback_when_nothing_configured(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             with patch.dict(os.environ, {"CODEX_HOME": home}):
-                self.assertEqual(main.codex_image_model_for_skill(None), "")
-                self.assertEqual(main.codex_image_model_for_skill({"chat_models": []}), "")
+                self.assertEqual(main.codex_image_model_for_skill({"chat_models": ["auto"]}), "gpt-6.3-astra")
+                self.assertEqual(main.codex_image_model_for_skill({"chat_models": []}), "gpt-6.3-astra")
+                self.assertEqual(main.codex_image_model_for_skill(None), "gpt-6.3-astra")
 
 
 class GptImage2SkillSizeArgTest(unittest.TestCase):
@@ -141,6 +146,161 @@ class GptImage2SkillSizeArgTest(unittest.TestCase):
         text = main.gpt_image_2_skill_prompt_arg("猫", "1024x1024", "codex")
         self.assertIn("1K", text)
         self.assertNotIn("auto", text)
+
+
+class CodexSkillRetryPredicateTest(unittest.TestCase):
+    def test_catalog_error_retries_with_other_model(self) -> None:
+        self.assertTrue(main.codex_skill_should_retry_with_fallback("Error: model_not_in_accessible_catalog", "gpt-5.5"))
+        self.assertTrue(main.codex_skill_should_retry_with_fallback('{"code": "model_not_found"}', "gpt-5.5"))
+
+    def test_fallback_model_does_not_retry(self) -> None:
+        message = "Error: model_not_in_accessible_catalog"
+        self.assertFalse(main.codex_skill_should_retry_with_fallback(message, main.CODEX_IMAGE_FALLBACK_MODEL))
+
+    def test_other_errors_do_not_retry(self) -> None:
+        self.assertFalse(main.codex_skill_should_retry_with_fallback("request timed out", "gpt-5.5"))
+        self.assertFalse(main.codex_skill_should_retry_with_fallback('{"error": {"code": "invalid_request"}}', "gpt-5.5"))
+
+    def test_human_readable_phrase_retries(self) -> None:
+        message = "The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account"
+        self.assertTrue(main.codex_skill_should_retry_with_fallback(message, "gpt-5.5"))
+
+
+CATALOG_ERROR = '{"error": {"code": "model_not_in_accessible_catalog", "message": "not in catalog"}}'
+# 真实输出形态：事件行在 stderr，最终错误 JSON 在 stdout
+REAL_EVENTS = '{"type": "request.started"}\n{"type": "progress", "pct": 10}'
+REAL_ERROR_JSON = (
+    '{"error": {"code": "http_error", "detail": "HTTP 400: '
+    '{\"code\":\"model_not_found\",\"subreason\":\"model_not_in_accessible_catalog\"}", '
+    '"message": "HTTP 400"}, "ok": false}'
+)
+REAL_HUMAN_ERROR_JSON = (
+    "{\"error\": {\"message\": \"The 'gpt-5.5' model is not supported when using Codex "
+    "with a ChatGPT account\"}, \"ok\": false}"
+)
+
+
+class CodexSkillRetryTest(unittest.TestCase):
+    def _run(self, fake, provider, codex_home):
+        with patch.dict(os.environ, {"CODEX_HOME": codex_home}):
+            with patch.object(main, "gpt_image_2_skill_executable", return_value="gpt-image-2-skill"):
+                with patch.object(main, "gpt_image_2_skill_provider_args", return_value=(["--provider", "codex"], "codex")):
+                    with patch.object(main, "run_gpt_image_2_skill_command", fake):
+                        return asyncio.run(main.generate_codex_provider_image_via_gpt_image_2_skill(
+                            "猫", "1024x1024", "gpt-image-2", None, provider))
+
+    def test_retry_then_success_uses_fallback_model(self) -> None:
+        calls = []
+
+        async def fake(args, timeout=None):
+            calls.append(args)
+            if len(calls) == 1:
+                return 1, "", CATALOG_ERROR
+            main.Image.new("RGB", (16, 16), "red").save(args[args.index("--out") + 1])
+            return 0, "", ""
+
+        with tempfile.TemporaryDirectory() as home:
+            with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as handle:
+                handle.write('model = "gpt-5.5"\n')
+            result = self._run(fake, {"chat_models": ["auto"]}, home)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][calls[0].index("--model") + 1], "gpt-5.5")
+        self.assertEqual(calls[1][calls[1].index("--model") + 1], main.CODEX_IMAGE_FALLBACK_MODEL)
+        self.assertIsNotNone(result)
+
+    def test_no_config_model_uses_fallback_directly(self) -> None:
+        calls = []
+
+        async def fake(args, timeout=None):
+            calls.append(args)
+            main.Image.new("RGB", (16, 16), "blue").save(args[args.index("--out") + 1])
+            return 0, "", ""
+
+        with tempfile.TemporaryDirectory() as home:
+            with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as handle:
+                handle.write('model_provider = "openai"\n')
+            result = self._run(fake, {"chat_models": ["auto"]}, home)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][calls[0].index("--model") + 1], main.CODEX_IMAGE_FALLBACK_MODEL)
+        self.assertIsNotNone(result)
+
+    def test_retry_detects_code_in_stdout_json(self) -> None:
+        calls = []
+
+        async def fake(args, timeout=None):
+            calls.append(args)
+            if len(calls) == 1:
+                return 1, REAL_ERROR_JSON, REAL_EVENTS
+            main.Image.new("RGB", (16, 16), "green").save(args[args.index("--out") + 1])
+            return 0, "", ""
+
+        with tempfile.TemporaryDirectory() as home:
+            with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as handle:
+                handle.write('model = "gpt-5.5"\n')
+            result = self._run(fake, {"chat_models": ["auto"]}, home)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][calls[1].index("--model") + 1], main.CODEX_IMAGE_FALLBACK_MODEL)
+        self.assertIsNotNone(result)
+
+    def test_retry_detects_human_readable_stdout(self) -> None:
+        calls = []
+
+        async def fake(args, timeout=None):
+            calls.append(args)
+            if len(calls) == 1:
+                return 1, REAL_HUMAN_ERROR_JSON, REAL_EVENTS
+            main.Image.new("RGB", (16, 16), "yellow").save(args[args.index("--out") + 1])
+            return 0, "", ""
+
+        with tempfile.TemporaryDirectory() as home:
+            with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as handle:
+                handle.write('model = "gpt-5.5"\n')
+            result = self._run(fake, {"chat_models": ["auto"]}, home)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNotNone(result)
+
+    def test_retry_still_unavailable_raises_friendly_400(self) -> None:
+        calls = []
+
+        async def always_fail(args, timeout=None):
+            calls.append(args)
+            return 1, REAL_ERROR_JSON, REAL_EVENTS
+
+        with tempfile.TemporaryDirectory() as home:
+            with self.assertRaises(main.HTTPException) as ctx:
+                self._run(always_fail, {"chat_models": ["gpt-5.5"]}, home)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.detail, "GPT CLI 当前账号用不了所选模型，请在 GPT CLI 里切换到可用模型后重试")
+        self.assertNotIn("model_not_", ctx.exception.detail)
+
+    def test_real_shape_non_model_error_keeps_502(self) -> None:
+        calls = []
+
+        async def fake(args, timeout=None):
+            calls.append(args)
+            return 1, '{"error": {"code": "invalid_request"}, "ok": false}', REAL_EVENTS
+
+        with tempfile.TemporaryDirectory() as home:
+            with self.assertRaises(main.HTTPException) as ctx:
+                self._run(fake, {"chat_models": ["gpt-5.5"]}, home)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("request.started", ctx.exception.detail)
+
+    def test_other_error_keeps_502_without_retry(self) -> None:
+        calls = []
+
+        async def fake(args, timeout=None):
+            calls.append(args)
+            return 1, "", "connect timeout"
+
+        with tempfile.TemporaryDirectory() as home:
+            with self.assertRaises(main.HTTPException) as ctx:
+                self._run(fake, {"chat_models": ["gpt-5.5"]}, home)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("connect timeout", ctx.exception.detail)
 
 
 if __name__ == "__main__":

@@ -1938,6 +1938,8 @@ JIMENG_DEFAULT_VIDEO_MODELS = [
 ]
 CODEX_DEFAULT_IMAGE_MODELS = ["gpt-image-2"]
 CODEX_DEFAULT_CHAT_MODELS = ["auto"]
+# codex 账号上的旧聊天模型会下架；兜底用 CLI 当前默认模型，随 codex 默认模型升级时更新
+CODEX_IMAGE_FALLBACK_MODEL = "gpt-6.3-astra"
 GEMINI_CLI_DEFAULT_IMAGE_MODELS = ["auto"]
 GEMINI_CLI_DEFAULT_CHAT_MODELS = ["auto"]
 try:
@@ -10029,7 +10031,20 @@ def codex_image_model_for_skill(provider=None):
         if not value or low == "auto" or low.startswith("$imagegen") or low.startswith("gpt-image"):
             continue
         return value
-    return ""
+    return CODEX_IMAGE_FALLBACK_MODEL
+
+def codex_skill_model_unavailable(message):
+    text = str(message or "").lower()
+    return (
+        "model_not_in_accessible_catalog" in text
+        or "model_not_found" in text
+        or "not supported when using codex" in text
+    )
+
+def codex_skill_should_retry_with_fallback(message, used_model=""):
+    if str(used_model or "").strip() == CODEX_IMAGE_FALLBACK_MODEL:
+        return False
+    return codex_skill_model_unavailable(message)
 
 def gpt_image_2_skill_model_arg(model=""):
     value = str(model or "").strip()
@@ -10176,6 +10191,27 @@ def codex_postprocess_image_to_requested_size(path="", requested_size="", provid
         print(f"{label} 图片尺寸后处理失败：{exc}")
         return ""
 
+async def run_gpt_image_2_skill_command(args, timeout=None):
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=BASE_DIR,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout or codex_timeout())
+    except asyncio.TimeoutError as exc:
+        try:
+            proc.kill()
+            await proc.wait()
+        except Exception:
+            pass
+        raise HTTPException(status_code=504, detail="GPT Image 2 Skill 执行超时。可设置 CODEX_CLI_TIMEOUT 增大等待时间。") from exc
+    except FileNotFoundError:
+        return None
+    out_text, err_text = codex_decode_output(stdout, stderr)
+    return proc.returncode, out_text, err_text
+
 async def generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, model, ref_paths=None, provider=None):
     exe = gpt_image_2_skill_executable()
     if not exe:
@@ -10205,34 +10241,36 @@ async def generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, mode
         "--quality",
         "high",
     ])
-    skill_model = codex_image_model_for_skill(provider) if tool_provider == "codex" else gpt_image_2_skill_model_arg(model)
-    if skill_model:
-        args.extend(["--model", skill_model])
     for path in ref_paths:
         args.extend(["--ref-image", path])
     if ref_paths and tool_provider == "openai":
         args.extend(["--input-fidelity", "high"])
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            cwd=BASE_DIR,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=codex_timeout())
-    except asyncio.TimeoutError as exc:
-        try:
-            proc.kill()
-            await proc.wait()
-        except Exception:
-            pass
-        raise HTTPException(status_code=504, detail="GPT Image 2 Skill 执行超时。可设置 CODEX_CLI_TIMEOUT 增大等待时间。") from exc
-    except FileNotFoundError:
+    skill_model = codex_image_model_for_skill(provider) if tool_provider == "codex" else gpt_image_2_skill_model_arg(model)
+
+    def with_model(model_value):
+        return args + (["--model", model_value] if model_value else [])
+
+    result = await run_gpt_image_2_skill_command(with_model(skill_model))
+    if result is None:
         return None
-    out_text, err_text = codex_decode_output(stdout, stderr)
-    if proc.returncode != 0:
-        message = err_text or out_text or f"exit={proc.returncode}"
-        raise HTTPException(status_code=502, detail=f"GPT Image 2 Skill 调用失败：{message[:1200]}")
+    returncode, out_text, err_text = result
+    if returncode != 0:
+        # --json-events 的事件行在 stderr、最终错误 JSON 在 stdout，判定必须看合并文本
+        message = err_text or out_text or f"exit={returncode}"
+        combined = f"{err_text}\n{out_text}"
+        if tool_provider == "codex" and codex_skill_should_retry_with_fallback(combined, skill_model):
+            skill_model = CODEX_IMAGE_FALLBACK_MODEL
+            result = await run_gpt_image_2_skill_command(with_model(skill_model))
+            if result is None:
+                return None
+            returncode, out_text, err_text = result
+            if returncode != 0:
+                message = err_text or out_text or f"exit={returncode}"
+                combined = f"{err_text}\n{out_text}"
+        if returncode != 0:
+            if tool_provider == "codex" and codex_skill_model_unavailable(combined):
+                raise HTTPException(status_code=400, detail="GPT CLI 当前账号用不了所选模型，请在 GPT CLI 里切换到可用模型后重试")
+            raise HTTPException(status_code=502, detail=f"GPT Image 2 Skill 调用失败：{message[:1200]}")
     parsed, reported_paths = parse_gpt_image_2_skill_output(out_text, err_text)
     candidate_paths = []
     if os.path.isfile(out_path):
