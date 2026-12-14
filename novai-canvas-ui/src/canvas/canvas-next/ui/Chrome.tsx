@@ -5,6 +5,8 @@
 import { readMigratedKey, readMigratedSessionKey } from "../../../novaiStorage";
 import { SharePanels } from "./SharePanels";
 import { ShareLinkHost, shareMenu } from "./ShareSheet";
+import { collabRoleLabel, collabViewOf } from "./CollabInvitePanel";
+import { CollabStatus } from "./CollabStatus";
 import { LanAvatarFace, LanChatHost, LanIdentity, LanNoticeHost, LanRequestHost, LanUnread, openChatEntry, openFriendList, openMyProfile } from "./LanChat";
 import { LibrarySection } from "./Library";
 import { VendorLogo } from "./VendorLogo";
@@ -59,7 +61,8 @@ import "./workflow-dialog.css";
 
 export function Chrome() {
   const ctl = useCtl(); const store = ctl.store;
-  const ui = useS((s) => s.ui); const name = useS((s) => s.name); const runs = useS((s) => s.runs); const saving = useS((s) => s.saving); const peers = useS((s) => s.collab.peers);
+  const ui = useS((s) => s.ui); const name = useS((s) => s.name); const runs = useS((s) => s.runs); const saving = useS((s) => s.saving); const peers = useS((s) => s.collab.peers); const collabRaw = useS((s) => s.collab);
+  const collab = useMemo(() => collabViewOf(collabRaw), [collabRaw]);
   // 这层只用节点数量判断「空画布提示」出不出（适配画布直接读 store）：订阅整个 nodes 数组会让每次
   // 文档改动（拖节点、改参数、助手写正文）都把整片浮层重渲一遍。
   const hasNodes = useS((s) => s.doc.nodes.length > 0);
@@ -80,6 +83,7 @@ export function Chrome() {
         : <span className="ttl" id="ttl" title="点击重命名" onClick={() => setRenaming(true)}>{name}</span>}
       <button className="ib tipB" style={{ width: 28, height: 28 }} id="canvasMenu" data-tip="切换画布 · 设置" onClick={(e) => canvasMenu(ctl, e.currentTarget, () => setRenaming(true))}><Icon name="down" size="s" /></button>
       <SaveStatus saving={saving} />
+      <CollabStatus />
       {ctl.host.badge ? <span className="badge-preview">{ctl.host.badge}</span> : null}
     </div>
     <div id="tr" className="float">
@@ -90,7 +94,10 @@ export function Chrome() {
       </>, "down", "right")}><Icon name="plug" /></button>
       {ctl.host.features?.organization === false ? null : <button id="orgBtn" className="ib tipB" data-tip="社区 · 组织治理" aria-label="社区" onClick={() => { if (ctl.host.openApp) ctl.host.openApp("organization"); else store.toast("社区 / 组织治理要在桌面版里打开"); }}><Icon name="share" /></button>}
       <CreditBar onToast={(msg) => store.toast(msg)} />
-      {peers.length ? <div className="peers tipB" data-tip={`${peers.length + 1} 人在线`}>{peers.slice(0, 3).map((p, i) => <span key={p.id} className="pav">{(p.name || "协")[0]}{i === 2 && peers.length > 3 ? "+" : ""}</span>)}<span className="pav me">{ctl.host.user?.initial || "我"}</span></div> : null}
+      {collab.members.length ? <div className="peers tipB" data-collab-members data-tip={`${collab.members.filter((m) => m.online).length || collab.members.length} 人在协作`}>
+        {collab.members.slice(0, 4).map((m) => <span key={m.userId || m.name} className={"pav" + (m.self ? " me" : "")} style={m.color ? { background: m.color } : undefined} title={(m.name || "协作者") + " · " + collabRoleLabel(m.role)}>{m.avatarUrl ? <img src={m.avatarUrl} alt="" /> : (m.name || "协")[0]}</span>)}
+        {collab.members.length > 4 ? <span className="pav">+{collab.members.length - 4}</span> : null}
+      </div> : peers.length ? <div className="peers tipB" data-tip={`${peers.length + 1} 人在线`}>{peers.slice(0, 3).map((p, i) => <span key={p.id} className="pav">{(p.name || "协")[0]}{i === 2 && peers.length > 3 ? "+" : ""}</span>)}<span className="pav me">{ctl.host.user?.initial || "我"}</span></div> : null}
       {ctl.host.features?.share === false ? null : <AnimateIcon asChild><button id="shareBtn" className="ib tipB" data-tip="分享画布" onClick={(e) => ctl.host.openShare ? ctl.host.openShare() : shareMenu(ctl, e.currentTarget)}><Icon name="share" /></button></AnimateIcon>}
       <button id="themeBtn" className="ib tipB" data-tip={ui.theme === "light" ? "深色模式" : "浅色模式"} aria-label="切换深浅色" onClick={() => toggleCanvasTheme(ctl)}><Icon name={ui.theme === "light" ? "sun" : "moon"} /></button>
       <button id="settingsBtn" className="ib tipB" data-tip="设置" aria-label="设置" onClick={() => { let sent = false; try { if (window.parent && window.parent !== window) { window.parent.postMessage({ type: "open-settings", tab: "general" }, location.origin); sent = true; } } catch { /* 跨域父窗时退回提示 */ } if (!sent) store.toast("设置要在桌面版 / 外壳里打开"); }}><Icon name="settings" /></button>

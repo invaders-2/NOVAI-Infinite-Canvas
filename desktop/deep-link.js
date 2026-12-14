@@ -1,4 +1,4 @@
-// NOVAI 自定义协议：novai://share/<32 位 hex token>
+// NOVAI 自定义协议：novai://share/<32 位 hex token>、novai://collab/<10 位邀请码>
 //
 // 主进程与脚本级测试共用的小模块（不依赖 electron），负责：
 //   · 解析协议链接（合法/非法都不抛，非法返回 null）
@@ -8,9 +8,11 @@
 
 const PROTOCOL = 'novai';
 const TOKEN_PATTERN = /^[0-9a-f]{32}$/i;
+// 协作邀请码是 10 位易读字符（不带 0/O/1/I 这类易混字符，但解析时宽松接受再统一大写）
+const COLLAB_CODE_PATTERN = /^[0-9A-Za-z]{10}$/;
 const MAX_URL_LENGTH = 2048;
 
-/** 解析 novai://share/<32hex>（也容忍 novai:share/<32hex>、末尾 / 和 query/hash）；非法返回 null。 */
+/** 解析 novai://share/<32hex> 或 novai://collab/<10 位邀请码>（也容忍 novai:share/... 写法、末尾 / 和 query/hash）；非法返回 null。 */
 function parseDeepLink(raw) {
     if (typeof raw !== 'string') return null;
     const value = raw.trim();
@@ -24,16 +26,24 @@ function parseDeepLink(raw) {
     if (parsed.protocol !== PROTOCOL + ':') return null;
     const host = String(parsed.hostname || '').toLowerCase();
     const segments = String(parsed.pathname || '').split('/').filter(Boolean);
-    let token = '';
-    if (host === 'share') {
-        token = segments[0] || '';
-    } else if (!host && segments.length >= 2 && segments[0].toLowerCase() === 'share') {
-        token = segments[1] || '';
-    } else {
+    const kindOf = (target) => {
+        if (host === target) return segments[0] || '';
+        if (!host && segments.length >= 2 && segments[0].toLowerCase() === target) return segments[1] || '';
         return null;
+    };
+    const share = kindOf('share');
+    if (share !== null) {
+        if (!TOKEN_PATTERN.test(share)) return null;
+        return { type: 'share', token: share.toLowerCase() };
     }
-    if (!TOKEN_PATTERN.test(token)) return null;
-    return { type: 'share', token: token.toLowerCase() };
+    const collab = kindOf('collab');
+    if (collab !== null) {
+        if (!COLLAB_CODE_PATTERN.test(collab)) return null;
+        const code = collab.toUpperCase();
+        // token 同时带上：控制器只用 token 做去重与日志，渲染端用 type + code
+        return { type: 'collab', token: code, code: code };
+    }
+    return null;
 }
 
 /** 从 argv 里找第一个合法的 novai:// 链接，返回原始字符串；没有返回空串。 */
@@ -76,6 +86,7 @@ function createDeepLinkController(options) {
                 id: ++seq,
                 type: intent.type,
                 token: intent.token,
+                code: intent.code,
                 at: Date.now(),
                 source: source,
             };
@@ -108,6 +119,7 @@ function createDeepLinkController(options) {
 module.exports = {
     PROTOCOL,
     TOKEN_PATTERN,
+    COLLAB_CODE_PATTERN,
     parseDeepLink,
     findDeepLinkArg,
     createDeepLinkController,

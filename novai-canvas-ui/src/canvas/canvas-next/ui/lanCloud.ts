@@ -187,7 +187,8 @@ function normalizeMessage(raw: any): LanMessage {
   let kind: LanMessageKind = "text";
   if (rawKind === "share") {
     kind = mediaUrl ? cloudMediaKind({ name: mediaName, content_type: "" }) : "canvas";
-  } else if (rawKind === "canvas" || rawKind === "image" || rawKind === "video" || rawKind === "file") {
+  } else if (rawKind === "canvas" || rawKind === "image" || rawKind === "video" || rawKind === "file" || rawKind === "collab_invite") {
+    // collab_invite 必须原样放行：吞成 text 就只剩一段没人能点的文字
     kind = rawKind;
   }
   const created = num(raw?.created_at);
@@ -198,6 +199,9 @@ function normalizeMessage(raw: any): LanMessage {
     text: text(raw?.text),
     share_url: text(raw?.share_url),
     canvas_title: text(raw?.canvas_title),
+    invite_code: text(raw?.invite_code ?? raw?.code),
+    invite_role: text(raw?.invite_role ?? raw?.role),
+    room_id: text(raw?.room_id ?? raw?.roomId),
     media_url: mediaUrl,
     media_name: mediaName,
     media_size: num(raw?.media_size),

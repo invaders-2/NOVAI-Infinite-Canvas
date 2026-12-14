@@ -19,7 +19,7 @@ import { permissionLabel, previewDocOf, shareErrorMessage } from "./shareDoc";
 import { localizeDocMedia, mediaStatsText, type MediaStats } from "./shareMedia";
 import { AvatarCrop } from "./AvatarCrop";
 import {
-  absolutizeSnapshot, avatarText, daySeparator, friendStatusLabel, isDataAvatar, lanErrorMessage, mergeLanMessages,
+  absolutizeSnapshot, avatarText, collabInviteCodeOf, collabInviteRoleLabel, daySeparator, friendStatusLabel, isDataAvatar, lanErrorMessage, mergeLanMessages,
   messageDeliveryLabel, messageTimeLabel, newMessageId, onlineCount, parseFriendCode, requestPeer, requestPreview, shareTokenOf,
   unreadTotal, type LanFriend, type LanFriendRequest, type LanMe, type LanMessage, type LanMessageKind, type LanView,
 } from "./lanDoc";
@@ -677,6 +677,8 @@ export function LanChatHost() {
   const [uploading, setUploading] = useState<{ name: string; percent: number; phase: "compress" | "upload" } | null>(null);
   /** 列表顶部请求行正在同意 / 拒绝的 request.id */
   const [requestBusy, setRequestBusy] = useState("");
+  /** 正在加入的协作邀请消息 id（防连点） */
+  const [joiningInvite, setJoiningInvite] = useState("");
   /** 本次会话内上传过的原图；确认裁切后才留，用于「重新裁切」 */
   const [avatarSource, setAvatarSource] = useState<{ image: HTMLImageElement; url: string } | null>(null);
   /** 裁切中：fresh 表示这次新选的文件，取消时要把它的 objectURL 一起丢掉 */
@@ -862,6 +864,40 @@ export function LanChatHost() {
 
   const markBroken = (messageId: string) => {
     setBrokenMedia((prev) => (prev[messageId] ? prev : { ...prev, [messageId]: true }));
+  };
+
+  /** 聊天里的协作邀请：好友邀请带 room_id，链接邀请只有邀请码；先按成员加入，失败再按码加入 */
+  const joinCollabMessage = async (message: LanMessage) => {
+    if (joiningInvite) return;
+    const code = collabInviteCodeOf(message);
+    const roomId = String(message.room_id || "");
+    if (!code && !roomId) { notify("这条协作邀请已经失效"); return; }
+    setJoiningInvite(message.id);
+    try {
+      let result = roomId
+        ? await api("/api/cloud/collab/rooms/" + encodeURIComponent(roomId) + "/join", { method: "POST", body: JSON.stringify({}) })
+        : await api("/api/cloud/collab/join", { method: "POST", body: JSON.stringify({ code }) });
+      if (!result.ok && code && (result.status === 403 || result.status === 404 || result.status === 409)) {
+        result = await api("/api/cloud/collab/join", { method: "POST", body: JSON.stringify({ code }) });
+      }
+      if (!result.ok) {
+        const code = String(result.data?.code || "");
+        notify(code === "room_closed" ? "对方已结束协作"
+          : code === "not_member" || result.status === 403 ? "你已被移出协作"
+            : result.status === 401 ? "请先登录 NOVAI 账号"
+              : result.status === 404 || result.status === 410 || /invite_/.test(code) ? "邀请已过期或被撤销"
+                : result.status === 409 ? "对方已结束协作"
+                  : result.error || "加入协作失败，请稍后重试");
+        return;
+      }
+      const canvasId = String(result.data?.canvas_id || result.data?.canvasId || "");
+      if (!canvasId) { notify("已加入协作，但没拿到画布，请到画布列表看看"); return; }
+      notify("已加入协作，正在打开画布");
+      if (ctl.host.openCanvas) ctl.host.openCanvas(canvasId);
+      else location.href = "/static/canvas.html?id=" + encodeURIComponent(canvasId);
+    } finally {
+      setJoiningInvite("");
+    }
   };
 
   const formatBytes = (value: number) => {
@@ -1289,7 +1325,16 @@ export function LanChatHost() {
                         <div className="lan-sys" data-lan-msg={message.id} data-dir="sys">{message.text}</div>
                       ) : (
                       <div className={"lan-msg" + (message.dir === "out" ? " me" : "")} data-lan-msg={message.id} data-dir={message.dir}>
-                        {message.kind === "canvas" ? (
+                        {message.kind === "collab_invite" ? (
+                          <div className="lan-card lan-collab" data-lan-card data-collab-card data-collab-room-id={message.room_id || undefined} data-collab-code={collabInviteCodeOf(message) || undefined}>
+                            <span className="lan-card-ic"><Icon name="users" size="s" /></span>
+                            <span className="lan-card-txt">
+                              <b>协作邀请 · {message.canvas_title || "一张画布"}</b>
+                              <small>{collabInviteRoleLabel(message.invite_role)} · 点「加入」进入协作</small>
+                            </span>
+                            <button type="button" className="lan-btn pri lan-collab-join" data-collab-join disabled={!!joiningInvite} onClick={() => void joinCollabMessage(message)}>{joiningInvite === message.id ? "加入中…" : "加入"}</button>
+                          </div>
+                        ) : message.kind === "canvas" ? (
                           <button className="lan-card" data-lan-card disabled={!shareTokenOf(message.share_url)}
                             onClick={() => {
                               if (!shareTokenOf(message.share_url)) { setLan({ error: "这条画布消息的链接已经失效" }); return; }

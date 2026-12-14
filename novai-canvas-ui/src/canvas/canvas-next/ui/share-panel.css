@@ -53,3 +53,42 @@
 .cn-root .nshare-pub .mi{padding-top:6px;padding-bottom:6px;min-height:32px}
 .cn-root .nshare-pub .mi .ic{width:26px;height:26px;border-radius:7px}
 
+
+/* ── 云端协作邀请面板：文字为主，行间靠留白分隔，不画线框 ── */
+.cn-root .nshare-collab{min-width:310px;max-width:360px}
+.cn-root .nshare-sec{padding:0 0 2px}
+.cn-root .nshare-sechead{padding:8px 10px 2px;font-size:11px;font-weight:500;color:var(--fg2)}
+.cn-root .nshare-friends{max-height:196px;overflow-y:auto;overscroll-behavior:contain;padding:0 10px}
+.cn-root .nshare-friend{display:flex;align-items:center;gap:6px;border-radius:9px;padding:2px 0;transition:background-color var(--d-feedback) var(--e-std)}
+.cn-root .nshare-friend.on{background:var(--sunken)}
+.cn-root .nshare-friend-main{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:9px;color:var(--fg);text-align:left}
+.cn-root .nshare-friend-main:hover{background:var(--hover)}
+.cn-root .nshare-av{flex:none;display:grid;place-items:center;border-radius:50%;background:var(--s4);color:var(--fg);font-size:11px;font-weight:600;overflow:hidden}
+.cn-root .nshare-av img{width:100%;height:100%;object-fit:cover;display:block}
+.cn-root .nshare-friend .nm{flex:1;min-width:0;display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .nshare-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.cn-root .nshare-dot.off{background:var(--fg3);opacity:.45}
+.cn-root .nshare-ck{flex:none;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;background:var(--sunken);color:var(--fg3);transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std)}
+.cn-root .nshare-ck.on{background:var(--solid);color:var(--on-solid)}
+.cn-root .nshare-rolebtn{flex:none;height:24px;padding:0 8px;border-radius:7px;background:var(--sunken);color:var(--fg2);font-size:11px;transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std)}
+.cn-root .nshare-rolebtn:hover{background:var(--hover);color:var(--fg)}
+.cn-root .nshare-invite-foot{padding-top:4px;align-items:center;justify-content:space-between}
+.cn-root .nshare-count{font-size:11px;color:var(--fg3)}
+.cn-root .nshare-members{padding:0 10px}
+.cn-root .nshare-member{display:flex;align-items:center;gap:8px;padding:5px 0;min-height:36px}
+.cn-root .nshare-member .nm{flex:1;min-width:0;display:flex;align-items:center;gap:5px;font-size:12px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .nshare-tag{flex:none;font-style:normal;font-size:10.5px;color:var(--fg3);background:var(--sunken);padding:1px 5px;border-radius:5px}
+.cn-root .nshare-tag.role{color:var(--fg2)}
+.cn-root .nshare-rm{flex:none;height:24px;padding:0 8px;border-radius:7px;color:var(--fg3);font-size:11px;transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std)}
+.cn-root .nshare-rm:hover:not(:disabled){background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}
+.cn-root .nshare-rm:disabled{opacity:.4}
+.cn-root .nshare-linkline{display:flex;align-items:center;gap:6px;padding:2px 10px 6px}
+.cn-root .nshare-linkline .url{flex:1;min-width:0;font-family:var(--mono);font-size:11px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:all}
+.cn-root .nshare-sec .nshare-row{padding-left:10px;padding-right:10px}
+.cn-root .nshare-sec .nshare-hint{padding-left:10px;padding-right:10px}
+.cn-root .nshare-sec .nshare-foot{padding-left:10px;padding-right:10px}
+.cn-root .nshare-sec .nshare-err{padding-left:10px;padding-right:10px}
+
+.cn-root .nshare-inline{display:inline;height:auto;padding:0 2px;background:none;color:var(--fg);font-size:11px;font-weight:500;text-decoration:underline;text-underline-offset:2px}
+.cn-root .nshare-inline:hover{color:var(--hi)}
+

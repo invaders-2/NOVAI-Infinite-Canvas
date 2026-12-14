@@ -795,7 +795,7 @@ function PeerCursors() {
   // 只让这一小块订阅缩放：光标数量是个位数，每帧重渲几个 div 可以忽略；Viewport 主体不订阅。
   const k = useS((s) => s.view.k);
   const inv = 1 / k;
-  return <>{peers.filter((p) => p.cursor).map((p, i) => <div key={p.id} className="peer-cur" style={{ transform: `translate(${p.cursor!.x}px,${p.cursor!.y}px) scale(${inv})` }}>
+  return <>{peers.filter((p) => p.cursor).map((p, i) => <div key={p.id} className="peer-cur" data-collab-cursor data-user-id={p.id} style={{ transform: `translate(${p.cursor!.x}px,${p.cursor!.y}px) scale(${inv})` }}>
     <svg width="16" height="18" viewBox="0 0 16 18"><path d="M1 1l13 7-6 1.6L5 16z" /></svg><span>{p.name || "协作者 " + (i + 1)}</span></div>)}</>;
 }
 
