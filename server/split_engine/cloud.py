@@ -642,7 +642,7 @@ def redraw_region(
         own = providers.find_own_key(model)
         if not own.get("available"):
             raise SplitCloudError(400, "ERASE_NOT_AVAILABLE",
-                                  str(own.get("reason") or "没有可用的 APIMart Key"))
+                                  str(own.get("reason") or "没有可用的生成服务 Key"))
         model = str(own.get("model") or model)
         base = str(own.get("base_url") or "")
         key = str(own.get("api_key") or "")

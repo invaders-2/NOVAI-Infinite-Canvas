@@ -106,10 +106,10 @@ MODEL_RULES = (
     # gpt-5.6 家族（gpt-5.6 / -sol / -luna / -terra …）：APIMart 实测函数工具 + reasoning_effort
     # 直接 HTTP 400，长任务还会流式中断；不剔除，只排在已知强档后面。
     (r"(?:^|[-_.:/])gpt-5\.6(?:$|[-_.:/])", TIER_UNKNOWN,
-     "APIMart 实测函数工具与 reasoning_effort 不兼容，可以选，但可能这轮跑不通", 0),
+     "生成服务实测函数工具与 reasoning_effort 不兼容，可以选，但可能这轮跑不通", 0),
     # gpt-6 家族（gpt-6 / -astra / -luna / 6.1-sol / 6.2-astra …）：同一 API 口径，gpt-6-luna 已实测 400。
     (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", TIER_UNKNOWN,
-     "APIMart 实测函数工具与 reasoning_effort 不兼容，可以选，但可能这轮跑不通", 0),
+     "生成服务实测函数工具与 reasoning_effort 不兼容，可以选，但可能这轮跑不通", 0),
 ) + _LIGHT_RULES + (
     # ── 弱词但家族不在白名单：unknown（不当轻档，只做强档候选）──────────────
     (_WEAK_WORD, TIER_UNKNOWN, "名字像轻量模型但家族不在白名单，按未知模型处理", 0),

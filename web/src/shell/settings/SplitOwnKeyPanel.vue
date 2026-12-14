@@ -56,7 +56,7 @@ const keyHint = computed(() => {
     return `已保存 ${info.keyPreview || 'sk-…'}；换 Key（或改地址 / 模型）时重新输入一次完整 Key。`;
 });
 const statusDesc = computed(() => {
-    if (!info.configured) return '填好 Key 后，拆分图层用你自己的 Key 计费（APIMart 或你的中转站），不再扣 NOVAI 积分。';
+    if (!info.configured) return '填好 Key 后，拆分图层用你自己的 Key 计费（生成服务或你的中转站），不再扣 NOVAI 积分。';
     const at = fmtTime(info.updatedAt);
     return [at ? `最近更新 ${at}` : '', info.reason].filter(Boolean).join(' · ');
 });
@@ -181,24 +181,24 @@ onBeforeUnmount(() => clearTimeout(clearTimer));
 
 <template>
     <div class="sok nv-root">
-        <SetCard title="自带 Key · 拆分图层" desc="只要你的 Key 能调 gemini-nano-banana-3 就行——APIMart 官方，或兼容 OpenAI 图片接口的中转站都可以；OpenAI、火山、即梦这类没有这个模型，拆不了。拆分约 $0.17–0.28 一单，费用由你的账户支付；文字识别也用这把 Key。">
+        <SetCard title="自带 Key · 拆分图层" desc="只要你的 Key 能调 gemini-nano-banana-3 就行——生成服务，或兼容 OpenAI 图片接口的中转站都可以；调不到这个模型的服务拆不了。拆分约 $0.17–0.28 一单，费用由你的账户支付；文字识别也用这把 Key。">
             <SetRow label="当前状态" :desc="statusDesc">
                 <span class="stt" :class="{ on: info.configured && info.available, warn: info.configured && !info.available, miss: !info.configured }"><i></i>{{ statusText }}</span>
             </SetRow>
-            <SetRow label="服务地址" desc="可填 APIMart（https://api.apimart.ai）或你自己的中转站地址，带不带 /v1 都行；保存时去掉末尾斜杠。" stack>
+            <SetRow label="服务地址" desc="可填生成服务地址或你自己的中转站地址，带不带 /v1 都行；保存时去掉末尾斜杠。" stack>
                 <span class="nv-field sok-field">
                     <NvIcon name="globe2" />
-                    <input v-model="form.baseUrl" type="text" placeholder="https://api.apimart.ai" autocomplete="off" spellcheck="false" aria-label="服务地址（APIMart 或中转站）">
+                    <input v-model="form.baseUrl" type="text" placeholder="https://api.apimart.ai" autocomplete="off" spellcheck="false" aria-label="服务地址（生成服务或中转站）">
                 </span>
                 <p v-if="customBase" class="sok-guide sok-custom">图片和 Key 会直接发到你填的这个地址，我们不经手。</p>
             </SetRow>
             <SetRow label="API Key" :desc="keyHint" stack>
                 <span class="nv-field sok-field">
                     <NvIcon name="key" />
-                    <input v-model="form.apiKey" :type="revealKey ? 'text' : 'password'" :placeholder="info.configured && info.keyPreview ? '已保存 ' + info.keyPreview + ' · 输入新 Key 可替换' : 'sk-…'" autocomplete="new-password" spellcheck="false" aria-label="APIMart API Key">
+                    <input v-model="form.apiKey" :type="revealKey ? 'text' : 'password'" :placeholder="info.configured && info.keyPreview ? '已保存 ' + info.keyPreview + ' · 输入新 Key 可替换' : 'sk-…'" autocomplete="new-password" spellcheck="false" aria-label="生成服务 API Key">
                     <button type="button" class="sok-eye" :title="revealKey ? '隐藏 Key' : '显示 Key'" :aria-label="revealKey ? '隐藏 Key' : '显示 Key'" :disabled="!hasKeyInput" @click="revealKey = !revealKey"><NvIcon :name="revealKey ? 'eyeoff' : 'eye'" /></button>
                 </span>
-                <p v-if="!info.configured" class="sok-guide">还没有 Key：可以到 <a href="https://apimart.ai" target="_blank" rel="noopener noreferrer">apimart.ai</a> 注册充值后建一个，或用自己的中转站 Key；本机只存 Key，不上传。</p>
+                <p v-if="!info.configured" class="sok-guide">还没有 Key：可以到 <a href="https://apimart.ai" target="_blank" rel="noopener noreferrer">生成服务</a> 注册充值后建一个，或用自己的中转站 Key；本机只存 Key，不上传。</p>
             </SetRow>
             <SetRow label="识别模型" desc="文字识别用这个模型，需要支持 chat 调用；默认 gemini-3.7-flash。" stack>
                 <span class="nv-field sok-field">

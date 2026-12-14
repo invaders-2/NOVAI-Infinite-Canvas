@@ -104,7 +104,6 @@ watch(() => S.focusName, () => nextTick(() => { if (nameEl.value) nameEl.value.f
                 <input v-model="S.form.base" class="inp mono" type="text" :placeholder="EXAMPLE_BASE_URL">
             </label>
             <div v-if="apimartHint" class="hints">
-                <span>国内请求地址：<code>https://apib.ai</code></span>
                 <div class="bases">
                     <button type="button" class="basebtn" @click="applyApimartBase(APIMART_BASE_CN)">用国内地址</button>
                     <button type="button" class="basebtn" @click="applyApimartBase(APIMART_BASE_OFFICIAL)">用官方地址</button>

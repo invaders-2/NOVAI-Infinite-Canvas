@@ -264,7 +264,7 @@ class PromptContractTests(unittest.TestCase):
                        "不要以「还没生成」为由"):
             self.assertIn(needle, text)
         self.assertIn("把这 N 张收成一组", text)
-        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-12-03-1")
+        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-12-14-1")
 
     def test_skill_platform_options_are_five_and_spelled_out(self):
         """技能问答卡的平台选项固定五个，并写明各平台提示词写法的差异。"""
@@ -274,7 +274,7 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("目标平台固定给这五个", text)
         self.assertIn("不要只给两个", text)                 # 技能正文的旧两选一不能照抄
         self.assertIn("用户已经点名过平台", text)             # 用户已给平台时不重复问
-        self.assertIn("即梦：中文自然语言提示词", text)
+        self.assertIn("NOVAI：中文自然语言提示词", text)
         self.assertIn("Midjourney：英文提示词 + MJ 参数", text)
         self.assertIn("不要写 `--ar` / `--no` 这类 MJ 参数", text)
         self.assertIn("Nano Banana Pro 支持画面内文字", text)

@@ -45,12 +45,12 @@ export const BRAND_NAMES = {
     "claude": "Claude",
     "gemini": "Gemini",
     "google": "Google",
-    "volcengine": "火山引擎",
+    "volcengine": "NOVAI",
     "doubao": "豆包",
     "bytedance": "字节跳动",
     "modelscope": "ModelScope",
     "kling": "可灵",
-    "jimeng": "即梦",
+    "jimeng": "NOVAI",
     "flux": "FLUX",
     "comfyui": "ComfyUI",
     "qwen": "通义千问",
@@ -67,7 +67,7 @@ export const BRAND_NAMES = {
     "zhipu": "智谱",
     "moonshot": "Kimi",
     "agnesai": "Agnes AI",
-    "lovart": "Lovart"
+    "lovart": "NOVAI"
 };
 
 /** 黑色 logo 在深色主题下要用文字色，否则看不见 */

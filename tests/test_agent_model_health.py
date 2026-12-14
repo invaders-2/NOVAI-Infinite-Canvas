@@ -476,7 +476,7 @@ class FailureEventPayloadTests(unittest.TestCase):
     def test_platform_failure_has_no_model_health(self):
         data = self._fit(self._bus(), message="403 欠费，余额不足")
         self.assertNotIn("model_health", data)
-        self.assertIn("平台", data.get("message") or "")
+        self.assertIn("生成服务", data.get("message") or "")
         self.assertNotIn("403", data.get("message") or "")
         self.assertIn("403", data.get("error_detail") or "")
         self.assertEqual(model_health.snapshot(), {}, "非能力类不写标记")

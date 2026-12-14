@@ -2021,7 +2021,7 @@ async def register_asset_library_avatar(item_id: str, payload: AssetAvatarRegist
     platform = deps.avatar_platform_for_provider(provider)
     if platform not in deps.AVATAR_SUPPORTED_PLATFORMS:
         name = (provider or {}).get("name") or (provider or {}).get("id") or "该平台"
-        raise HTTPException(status_code=400, detail=f"「{name}」暂不支持数字人/真人认证（目前仅 APIMart 可用，火山等平台待接入官方资产 API）。")
+        raise HTTPException(status_code=400, detail=f"「{name}」暂不支持数字人/真人认证（目前仅生成服务可用，其它平台待接入官方资产 API）。")
     kind = str(target_item.get("kind") or "image").lower()
     if kind not in ("image", "video", "audio"):
         kind = "image"
@@ -2031,7 +2031,7 @@ async def register_asset_library_avatar(item_id: str, payload: AssetAvatarRegist
             public_url = await deps.upload_media_for_apimart(client, provider, target_item.get("url") or "", kind)
         if not deps.valid_apimart_video_image_input(public_url):
             reason = public_url[4:] if isinstance(public_url, str) and public_url.startswith("ERR:") else "无法获取公网可访问地址"
-            raise HTTPException(status_code=400, detail=f"素材无法提交到 APIMart：{reason}\n请配置 PUBLIC_BASE_URL，或确认本地文件存在。")
+            raise HTTPException(status_code=400, detail=f"素材无法提交到生成服务：{reason}\n请配置 PUBLIC_BASE_URL，或确认本地文件存在。")
         task_id = await deps.submit_apimart_avatar_asset(
             provider, public_url, target_item.get("name") or "asset", kind,
             project_name=project_name, group_name=payload.group_name,

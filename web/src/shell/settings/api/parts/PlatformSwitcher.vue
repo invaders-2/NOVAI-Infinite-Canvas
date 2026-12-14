@@ -112,8 +112,8 @@ onMounted(() => { if (!props.inline) setTimeout(() => searchEl.value && searchEl
             <Transition name="menu">
                 <div v-if="addOpen" class="addmenu nv-menu" role="menu">
                     <button type="button" class="opt" role="menuitem" @click="choose('openai')"><AIcon name="bolt" /><span><b>OpenAI 兼容</b><em>大多数中转站与官方 API</em></span></button>
-                    <button type="button" class="opt" role="menuitem" @click="choose('apimart')"><AIcon name="clock" /><span><b>异步任务协议</b><em>提交任务后轮询结果，如 APIMart</em></span></button>
-                    <button type="button" class="opt" role="menuitem" @click="choose('cli')"><AIcon name="terminal" /><span><b>本机 CLI</b><em>即梦 / GPT / Antigravity，使用本机登录态</em></span></button>
+                    <button type="button" class="opt" role="menuitem" @click="choose('apimart')"><AIcon name="clock" /><span><b>异步任务协议</b><em>提交任务后轮询结果</em></span></button>
+                    <button type="button" class="opt" role="menuitem" @click="choose('cli')"><AIcon name="terminal" /><span><b>本机 CLI</b><em>NOVAI / GPT / Antigravity，使用本机登录态</em></span></button>
                 </div>
             </Transition>
         </div>
@@ -121,7 +121,7 @@ onMounted(() => { if (!props.inline) setTimeout(() => searchEl.value && searchEl
         <div ref="cliEl" class="grp" :class="{ flash }">
             <div class="plabel">{{ t('api.cliSettings', 'CLI 设置') }}</div>
             <div class="qrow">
-                <button type="button" class="qbtn" @click="store.addCliProvider('jimeng')"><AIcon name="image" />即梦 CLI</button>
+                <button type="button" class="qbtn" @click="store.addCliProvider('jimeng')"><AIcon name="image" />NOVAI CLI</button>
                 <button type="button" class="qbtn" @click="store.addCliProvider('codex')"><AIcon name="terminal" />GPT CLI</button>
                 <button type="button" class="qbtn" @click="store.addCliProvider('gemini-cli')"><AIcon name="sparkles" />Antigravity CLI</button>
             </div>

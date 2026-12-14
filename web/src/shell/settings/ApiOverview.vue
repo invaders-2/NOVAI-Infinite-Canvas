@@ -96,8 +96,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
                 <NvIcon name="chevr" class="chev" />
             </button>
         </SetCard>
-        <SetCard title="更多" desc="即梦 / GPT / Antigravity 走本机登录态，不需要 Key。">
-            <button type="button" class="row" @click="openView('cli')"><span class="lead"><NvIcon name="terminal" /></span><span class="tx"><b>CLI 设置</b><small>即梦 / GPT / Antigravity，使用本机登录态</small></span><NvIcon name="chevr" class="chev" /></button>
+        <SetCard title="更多" desc="NOVAI / GPT / Antigravity 走本机登录态，不需要 Key。">
+            <button type="button" class="row" @click="openView('cli')"><span class="lead"><NvIcon name="terminal" /></span><span class="tx"><b>CLI 设置</b><small>NOVAI / GPT / Antigravity，使用本机登录态</small></span><NvIcon name="chevr" class="chev" /></button>
             <button type="button" class="row" @click="openView('storage')"><span class="lead"><NvIcon name="folder" /></span><span class="tx"><b>生成文件目录</b><small>生成的图片、视频保存在哪里，修改后需重启生效</small></span><NvIcon name="chevr" class="chev" /></button>
         </SetCard>
 

@@ -544,7 +544,7 @@ def failure_sentence(kind: Any, model: Any = "") -> str:
     if value == "session":
         return "这次运行已经结束了（或助手会话被回收），重新发一次就好；不用改模型或 key。"
     if value == "platform":
-        return "这一轮没跑通：平台那边拒绝了（额度或权限问题），换一把 key 或稍后再试。"
+        return "这一轮没跑通：生成服务那边拒绝了这次请求，稍后再试；一直不行就把这条提示发给我们。"
     if value == "novai_request":
         return "NOVAI 这边请求参数有误，已记录，请稍后重试或先换个模型。"
     if value == "model":

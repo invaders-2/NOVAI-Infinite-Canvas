@@ -350,7 +350,7 @@ class SkillPlatformNoteTests(unittest.TestCase):
             result = asyncio.run(go())
             self.assertTrue(result["ok"], result)
             note = result["result"]["platform_note"]
-            for platform in ("即梦", "Midjourney", "GPT（图像）", "Gemini（图像）", "Nano Banana Pro"):
+            for platform in ("NOVAI", "Midjourney", "GPT（图像）", "Gemini（图像）", "Nano Banana Pro"):
                 self.assertIn(platform, note)
             self.assertIn("优先于技能正文", note)
             self.assertIn("不要只给两个", note)
