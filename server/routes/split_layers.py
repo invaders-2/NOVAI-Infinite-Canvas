@@ -862,7 +862,7 @@ def _own_key_body(modules: Dict[str, Any]) -> Dict[str, Any]:
         "ok": True,
         "configured": configured,
         "available": available,
-        "baseUrl": str(stored.get("base_url") or config.split_api_base()),
+        "baseUrl": str(stored.get("base_url") or ""),
         "keyPreview": _key_preview(stored.get("api_key")),
         "chatModel": str(stored.get("chat_model") or config.OWN_KEY_CHAT_MODEL),
         "splitModel": str(stored.get("split_model") or config.own_key_split_model("")),

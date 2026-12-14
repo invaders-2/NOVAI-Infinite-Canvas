@@ -158,7 +158,7 @@ const LOVART_DEFAULT_VIDEO_MODELS = [
 const CLI_PROTOCOLS = new Set(['jimeng', 'codex', 'gemini-cli']);
 const API_PROTOCOLS = ['openai', 'apimart', 'gemini', 'volcengine', 'runninghub', 'jimeng', 'codex', 'gemini-cli', 'lovart'];
 const CLI_PROVIDER_PRESETS = {
-    jimeng:{id:'jimeng', name:'图像 CLI', protocol:'jimeng'},
+    jimeng:{id:'jimeng', name:'本机生成 CLI', protocol:'jimeng'},
     codex:{id:'codex', name:'GPT CLI', protocol:'codex'},
     'gemini-cli':{id:'gemini-cli', name:'Antigravity CLI', protocol:'gemini-cli'}
 };
@@ -4846,7 +4846,7 @@ function recordConnResult(id, result){
     connResults[id] = {...result, at:Date.now()};
     renderConnTile();
 }
-const PROTOCOL_LABELS = {openai:'OpenAI 直连', apimart:'异步协议', gemini:'Gemini', volcengine:'异步任务协议', runninghub:'工作流服务', jimeng:'图像 CLI', codex:'Codex CLI', 'gemini-cli':'Antigravity CLI', lovart:'设计代理'};
+const PROTOCOL_LABELS = {openai:'OpenAI 直连', apimart:'异步协议', gemini:'Gemini', volcengine:'异步任务协议', runninghub:'工作流服务', jimeng:'本机生成 CLI', codex:'Codex CLI', 'gemini-cli':'Antigravity CLI', lovart:'设计代理'};
 const IMAGE_MODE_LABELS = {'openai':'OpenAI 标准', 'openai-json':'OpenAI JSON', 'openai-video-proxy':'OpenAI 中转', 'openai-responses':'OpenAI RS'};
 const CONCURRENCY_STEPS = [0, 1, 2, 3, 4, 6, 8];
 function providerGroupName(item){

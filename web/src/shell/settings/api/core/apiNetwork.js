@@ -112,7 +112,7 @@ export function installNetwork(api) {
                 recordConn(it.id, { state: 'ok', ms, count: data.model_count || 0, protocol: String(data.protocol || f.protocol || '') });
                 const extra = ` · 图片接口：${imageRequestModeLabel(f.imageMode || it.image_request_mode)}`;
                 const blocks = [{ tone: 'ok', text: `已连通 · 找到 ${data.model_count} 个模型${extra} · ${ms}ms` }];
-                if (isJimeng) blocks.push({ tone: 'note', text: 'NOVAI CLI 已可用，可在画布里选择“NOVAI CLI”生成。' });
+                if (isJimeng) blocks.push({ tone: 'note', text: '本机生成 CLI 已可用，可在画布里选择“本机生成 CLI”生成。' });
                 if (currentProtocol === 'codex') blocks.push({ tone: 'note', text: 'GPT CLI 已可用，可在画布里选择“GPT CLI”聊天或生成图片。' });
                 if (currentProtocol === 'gemini-cli') blocks.push({ tone: 'note', text: 'Antigravity CLI 已可用，可在画布里选择“Antigravity CLI”聊天或测试生图。' });
                 S.verify = { state: 'ok', blocks, raw: null };

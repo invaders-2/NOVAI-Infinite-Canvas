@@ -21,7 +21,7 @@ provide('apiInline', true);
 const open = ref(false);
 const list = computed(() => store.sortedProviders());
 const GROUP = { builtin: '内置', custom: '自定义', cli: '本机 CLI' };
-const PROTO = { openai: 'OpenAI 兼容', apimart: '异步任务协议', jimeng: '本机 CLI', codex: '本机 CLI', 'gemini-cli': '本机 CLI' };
+const PROTO = { openai: 'OpenAI 兼容', apimart: '异步任务协议', jimeng: '本机生成 CLI', codex: '本机 CLI', 'gemini-cli': '本机 CLI' };
 function protoLabel(p) { return PROTO[String(p.protocol || '').toLowerCase()] || GROUP[providerGroupOf(p)] || 'OpenAI 兼容'; }
 function models(p) {
     const parts = [['图片', p.image_models], ['视频', p.video_models], ['对话', p.chat_models], ['音频', p.audio_models]]
@@ -96,8 +96,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
                 <NvIcon name="chevr" class="chev" />
             </button>
         </SetCard>
-        <SetCard title="更多" desc="NOVAI / GPT / Antigravity 走本机登录态，不需要 Key。">
-            <button type="button" class="row" @click="openView('cli')"><span class="lead"><NvIcon name="terminal" /></span><span class="tx"><b>CLI 设置</b><small>NOVAI / GPT / Antigravity，使用本机登录态</small></span><NvIcon name="chevr" class="chev" /></button>
+        <SetCard title="更多" desc="本机生成 / GPT / Antigravity 走本机登录态，不需要 Key。">
+            <button type="button" class="row" @click="openView('cli')"><span class="lead"><NvIcon name="terminal" /></span><span class="tx"><b>CLI 设置</b><small>本机生成 / GPT / Antigravity，使用本机登录态</small></span><NvIcon name="chevr" class="chev" /></button>
             <button type="button" class="row" @click="openView('storage')"><span class="lead"><NvIcon name="folder" /></span><span class="tx"><b>生成文件目录</b><small>生成的图片、视频保存在哪里，修改后需重启生效</small></span><NvIcon name="chevr" class="chev" /></button>
         </SetCard>
 

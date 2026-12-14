@@ -9,12 +9,10 @@ import NvIcon from '../../components/NvIcon.vue';
 import { toast } from '../../lib/store.js';
 
 const API = '/api/canvas/split/own-key';
-const DEFAULT_BASE = 'https://api.apimart.ai';
 const DEFAULT_CHAT_MODEL = 'gemini-3.7-flash';
 const DEFAULT_SPLIT_MODEL = 'gemini-nano-banana-3';
-const APIMART_BASE_RE = /^https?:\/\/([a-z0-9-]+\.)*apimart\.ai(\/|$)/i;
 
-const form = reactive({ baseUrl: DEFAULT_BASE, apiKey: '', chatModel: DEFAULT_CHAT_MODEL, splitModel: DEFAULT_SPLIT_MODEL });
+const form = reactive({ baseUrl: '', apiKey: '', chatModel: DEFAULT_CHAT_MODEL, splitModel: DEFAULT_SPLIT_MODEL });
 const info = reactive({ configured: false, available: false, baseUrl: '', keyPreview: '', chatModel: '', splitModel: '', updatedAt: 0, reason: '' });
 const loadFailed = ref(false);
 const busy = ref('');
@@ -29,10 +27,7 @@ const canTest = computed(() => !busy.value && (hasKeyInput.value || info.configu
 const canSave = computed(() => !busy.value && hasKeyInput.value);
 const statusText = computed(() => (info.configured ? (info.available ? '已配置' : '已配置 · 暂不可用') : '未配置'));
 const splitModelName = computed(() => form.splitModel.trim() || DEFAULT_SPLIT_MODEL);
-const customBase = computed(() => {
-    const value = normalizeBase(form.baseUrl);
-    return !!value && !APIMART_BASE_RE.test(value);
-});
+const customBase = computed(() => !!normalizeBase(form.baseUrl));
 const probeState = computed(() => {
     if (!probe.done) return '';
     if (!probe.modelsAvailable) return 'precheck';
@@ -85,7 +80,7 @@ function applyInfo(d, keepSplitModel) {
     info.splitModel = String(row.splitModel || row.split_model || '');
     info.updatedAt = Number(row.updatedAt) || 0;
     info.reason = String(row.reason || '');
-    form.baseUrl = info.baseUrl || DEFAULT_BASE;
+    form.baseUrl = info.baseUrl || '';
     form.chatModel = info.chatModel || DEFAULT_CHAT_MODEL;
     form.splitModel = info.splitModel || keepSplitModel || DEFAULT_SPLIT_MODEL;
 }
@@ -188,7 +183,7 @@ onBeforeUnmount(() => clearTimeout(clearTimer));
             <SetRow label="服务地址" desc="可填生成服务地址或你自己的中转站地址，带不带 /v1 都行；保存时去掉末尾斜杠。" stack>
                 <span class="nv-field sok-field">
                     <NvIcon name="globe2" />
-                    <input v-model="form.baseUrl" type="text" placeholder="https://api.apimart.ai" autocomplete="off" spellcheck="false" aria-label="服务地址（生成服务或中转站）">
+                    <input v-model="form.baseUrl" type="text" placeholder="https://your-api-host/v1" autocomplete="off" spellcheck="false" aria-label="服务地址（生成服务或中转站）">
                 </span>
                 <p v-if="customBase" class="sok-guide sok-custom">图片和 Key 会直接发到你填的这个地址，我们不经手。</p>
             </SetRow>
@@ -198,7 +193,7 @@ onBeforeUnmount(() => clearTimeout(clearTimer));
                     <input v-model="form.apiKey" :type="revealKey ? 'text' : 'password'" :placeholder="info.configured && info.keyPreview ? '已保存 ' + info.keyPreview + ' · 输入新 Key 可替换' : 'sk-…'" autocomplete="new-password" spellcheck="false" aria-label="生成服务 API Key">
                     <button type="button" class="sok-eye" :title="revealKey ? '隐藏 Key' : '显示 Key'" :aria-label="revealKey ? '隐藏 Key' : '显示 Key'" :disabled="!hasKeyInput" @click="revealKey = !revealKey"><NvIcon :name="revealKey ? 'eyeoff' : 'eye'" /></button>
                 </span>
-                <p v-if="!info.configured" class="sok-guide">还没有 Key：可以到 <a href="https://apimart.ai" target="_blank" rel="noopener noreferrer">生成服务</a> 注册充值后建一个，或用自己的中转站 Key；本机只存 Key，不上传。</p>
+                <p v-if="!info.configured" class="sok-guide">还没有 Key：到你的生成服务控制台注册充值后建一个，或用自己的中转站 Key；本机只存 Key，不上传。</p>
             </SetRow>
             <SetRow label="识别模型" desc="文字识别用这个模型，需要支持 chat 调用；默认 gemini-3.7-flash。" stack>
                 <span class="nv-field sok-field">
@@ -246,8 +241,6 @@ onBeforeUnmount(() => clearTimeout(clearTimer));
 .sok-field:focus-within { background: var(--solid); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
 .sok-field input { min-height: 32px; }
 .sok-guide { margin: 6px 0 0; font: 400 11.5px/17px var(--font-sans); color: var(--ink-3); }
-.sok-guide a { color: var(--ink); font-weight: 500; text-decoration: none; }
-.sok-guide a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .sok-custom { color: var(--ink-2); }
 .sok-adv { display: inline-flex; align-items: center; gap: 5px; height: 30px; margin: 6px 0 0; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-3); font: 500 12px/1 var(--font-sans); cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
 .sok-adv:hover { background: var(--fill-2); color: var(--ink); }

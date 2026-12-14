@@ -11,7 +11,7 @@ export const GEMINI_CLI_DEFAULT_CHAT_MODELS = ['auto'];
 export const CLI_PROTOCOLS = new Set(['jimeng', 'codex', 'gemini-cli']);
 export const API_PROTOCOLS = ['openai', 'apimart', 'gemini', 'jimeng', 'codex', 'gemini-cli'];
 export const CLI_PROVIDER_PRESETS = {
-    jimeng: { id: 'jimeng', name: 'NOVAI CLI', protocol: 'jimeng' },
+    jimeng: { id: 'jimeng', name: '本机生成 CLI', protocol: 'jimeng' },
     codex: { id: 'codex', name: 'GPT CLI', protocol: 'codex' },
     'gemini-cli': { id: 'gemini-cli', name: 'Antigravity CLI', protocol: 'gemini-cli' },
 };
@@ -19,7 +19,7 @@ export const CLI_PROVIDER_PRESETS = {
 export const FIXED_PROTOCOL_PROVIDER_IDS = new Set(['jimeng']);
 export const BUILTIN_IDS = new Set(['comfly', 'jimeng']);
 
-export const PROTOCOL_LABELS = { openai: 'OpenAI 直连', apimart: '异步协议', gemini: 'Gemini', jimeng: 'NOVAI CLI', codex: 'GPT CLI', 'gemini-cli': 'Antigravity CLI' };
+export const PROTOCOL_LABELS = { openai: 'OpenAI 直连', apimart: '异步协议', gemini: 'Gemini', jimeng: '本机生成 CLI', codex: 'GPT CLI', 'gemini-cli': 'Antigravity CLI' };
 export const IMAGE_MODE_LABELS = { openai: 'OpenAI 标准', 'openai-json': 'OpenAI JSON', 'openai-video-proxy': 'OpenAI 中转', 'openai-responses': 'OpenAI RS' };
 export const PROXY_LABELS = { auto: '跟随全局', on: '走代理', off: '直连' };
 export const CONCURRENCY_STEPS = [0, 1, 2, 3, 4, 6, 8];

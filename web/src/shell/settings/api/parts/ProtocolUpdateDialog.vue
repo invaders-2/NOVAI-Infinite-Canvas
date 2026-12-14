@@ -1,5 +1,5 @@
 <script setup>
-// 「配置/协议可更新」弹窗：列新增模型（对话/图像/视频/音频）、参数更新（按模型列改动字段）、协议变更、版本与官方文档，
+// 「配置/协议可更新」弹窗：列新增模型（对话/图像/视频/音频）、参数更新（按模型列改动字段）、协议变更与版本，
 // 一键 POST /api/providers/protocol-update/apply，成功后自动用已保存的 Key 跑一次连接验证并展示结果。
 import { computed, inject, reactive, ref, watch } from 'vue';
 import NvIcon from '../../../../components/NvIcon.vue';
@@ -174,9 +174,6 @@ async function start() {
                 </section>
 
                 <p v-if="snap && snap.summary" class="pu-sum">{{ snap.summary }}</p>
-                <div v-if="snap && snap.docs_url" class="pu-doc">
-                    <a :href="snap.docs_url" target="_blank" rel="noopener noreferrer">查看官方文档<NvIcon name="ext" /></a>
-                </div>
             </div>
 
             <footer class="pu-f">
@@ -232,9 +229,6 @@ async function start() {
 .pu-arrow { font: 400 11.5px/16px var(--font-mono); color: var(--ink); }
 .pu-chg em { flex-basis: 100%; font: normal 400 11.5px/17px var(--font-sans); color: var(--ink-3); }
 .pu-sum { margin: 0; font: 400 12.5px/19px var(--font-sans); color: var(--ink-2); overflow-wrap: anywhere; }
-.pu-doc a { display: inline-flex; align-items: center; gap: 5px; font: 400 12px/18px var(--font-sans); color: var(--ink); text-decoration: none; }
-.pu-doc a:hover { text-decoration: underline; }
-.pu-doc .nv-i { width: 12px; height: 12px; color: var(--ink-3); }
 .pu-f { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 22px 18px; }
 .pu-note { font: 400 11px/16px var(--font-sans); color: var(--ink-3); }
 .pu-acts { display: flex; justify-content: flex-end; gap: 8px; }

@@ -155,7 +155,11 @@ async function main() {
     assert.ok(panel.includes('modelsAvailable') && panel.includes('无法预检模型列表') && panel.includes('保存后可以直接试拆一张'), '测试连接区分「无法预检」并提示保存后可试拆');
     assert.ok(panel.includes("probeState === 'missing'") && panel.includes('这把 Key 调不到 '), '测试连接区分「调不到这个模型」');
     assert.ok(panel.includes("probeState === 'ready'") && panel.includes('可以拆'), '测试连接在模型列表命中时显示「可以拆」');
-    assert.ok(panel.includes('apimart.ai') && panel.includes('本机只存 Key，不上传'), 'API Key 旁有获取指引与本地存储说明');
+    assert.ok(panel.includes('还没有 Key：到你的生成服务控制台注册充值后建一个') && panel.includes('本机只存 Key，不上传'), 'API Key 旁有获取指引与本地存储说明');
+    assert.ok(panel.includes("placeholder=\"https://your-api-host/v1\""), '服务地址 placeholder 用中性示例，不写上游品牌');
+    assert.ok(!panel.includes('apimart.ai') && !panel.includes('apib.ai'), '面板不再出现上游品牌地址');
+    assert.ok(!/const\s+DEFAULT_BASE\s*=\s*'https?:/.test(panel), '不再默认填上游地址');
+    assert.ok(/baseUrl: ''/.test(panel) && /form\.baseUrl = info\.baseUrl \|\| ''/.test(panel), '新建 / 未配置时地址输入框空白，已保存地址照原样回填');
     assert.ok(panel.includes('v-if="!info.configured" class="sok-guide"'), '获取指引只在未配置时出现（已配置不再自相矛盾）');
     assert.ok(panel.includes('中转站上模型名不一样就改成实际的名字'), '模型名字段说明中转站模型名不一样时改名');
     assert.ok(modal.includes('-webkit-app-region: no-drag'), '设置弹层声明 no-drag（Electron 顶部 52px 拖动区不吃点击）');

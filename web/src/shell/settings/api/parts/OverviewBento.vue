@@ -35,21 +35,12 @@ function step(dir) {
     store.setMaxConc(CONCURRENCY_STEPS[idx]);
 }
 
-const APIMART_BASE_CN = 'https://apib.ai';
-const APIMART_BASE_OFFICIAL = 'https://api.apimart.ai';
-function applyApimartBase(base) { S.form.base = base; }
-
 const idPreview = computed(() => {
     const p = it.value; if (!p) return '—';
     return BUILTIN_IDS.has(p.id) ? p.id : deriveIdFromName(S.form.name, p.id, S.providers);
 });
 const showMode = computed(() => !fl.value.imageModeLocked);
 const showProxy = computed(() => !fl.value.isCli);
-const isApimart = computed(() => {
-    const base = String(S.form.base || (it.value && it.value.base_url) || '').toLowerCase();
-    return base.includes('apimart.ai') || base.includes('apib.ai');
-});
-const apimartHint = computed(() => isApimart.value && !!((it.value && it.value.has_key) || S.form.key.trim()));
 /* 平台专属面板（同事负责的组件）：显示条件与旧 renderEditor 一致 */
 const cliKind = computed(() => fl.value.isJimeng ? 'jimeng' : fl.value.isCodex ? 'codex' : fl.value.isGeminiCli ? 'gemini' : '');
 const showExtra = computed(() => !!cliKind.value);
@@ -103,12 +94,6 @@ watch(() => S.focusName, () => nextTick(() => { if (nameEl.value) nameEl.value.f
             <label v-if="!fl.isCli" class="fld"><span>{{ t('api.baseUrl', '请求地址') }}</span>
                 <input v-model="S.form.base" class="inp mono" type="text" :placeholder="EXAMPLE_BASE_URL">
             </label>
-            <div v-if="apimartHint" class="hints">
-                <div class="bases">
-                    <button type="button" class="basebtn" @click="applyApimartBase(APIMART_BASE_CN)">用国内地址</button>
-                    <button type="button" class="basebtn" @click="applyApimartBase(APIMART_BASE_OFFICIAL)">用官方地址</button>
-                </div>
-            </div>
             <div class="idl">{{ t('api.platformIdShown', '平台 ID') }}：<code>{{ idPreview }}</code></div>
         </div>
 

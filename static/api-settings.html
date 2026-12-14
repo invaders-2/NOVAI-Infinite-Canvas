@@ -1308,7 +1308,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                     <div class="cli-quick-group">
                         <div class="side-section-title" data-i18n="api.cliSettings">CLI 设置</div>
                         <div class="cli-quick-list">
-                            <button class="cli-quick-btn" type="button" onclick="addCliProvider('jimeng')"><i data-lucide="image" class="w-3.5 h-3.5"></i><span>图像 CLI</span></button>
+                            <button class="cli-quick-btn" type="button" onclick="addCliProvider('jimeng')"><i data-lucide="image" class="w-3.5 h-3.5"></i><span>本机生成 CLI</span></button>
                             <button class="cli-quick-btn" type="button" onclick="addCliProvider('codex')"><i data-lucide="terminal" class="w-3.5 h-3.5"></i><span>GPT CLI</span></button>
                             <button class="cli-quick-btn" type="button" onclick="addCliProvider('gemini-cli')"><i data-lucide="sparkles" class="w-3.5 h-3.5"></i><span>Antigravity CLI</span></button>
                             <div class="cli-quick-note">需要先安装 CLI文件夹中的依赖。</div>
@@ -1459,7 +1459,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                                         <option value="gemini" data-i18n="api.protocolGemini">Gemini 协议</option>
                                         <option value="volcengine">异步任务协议</option>
                                         <option value="runninghub">工作流 OpenAPI</option>
-                                        <option value="jimeng">图像 CLI</option>
+                                        <option value="jimeng">本机生成 CLI</option>
                                         <option value="codex">OpenAI Codex CLI</option>
                                         <option value="gemini-cli">Antigravity CLI</option>
                                         <option value="lovart">设计代理</option>
@@ -1517,7 +1517,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                             <div id="jimengCliPanel" class="jimeng-cli-panel" hidden>
                                 <div class="jimeng-cli-head">
                                     <div>
-                                        <div class="rh-key-title">图像 CLI 账户</div>
+                                        <div class="rh-key-title">本机生成 CLI 账户</div>
                                         <div class="rh-key-desc">使用本机登录态，无需 API Key。</div>
                                     </div>
                                     <div id="jimengCliStatus" class="jimeng-status-pill">未检测</div>
@@ -1840,7 +1840,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
         <div class="picker-modal jimeng-help-modal">
             <div class="picker-head">
                 <div>
-                    <div class="picker-title">图像 CLI 帮助</div>
+                    <div class="picker-title">本机生成 CLI 帮助</div>
                     <div class="picker-count">查看 CLI 官方命令帮助输出</div>
                 </div>
                 <div class="picker-close" onclick="closeJimengHelp()"><i data-lucide="x" class="w-4 h-4"></i></div>
@@ -1957,7 +1957,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
         </div>
     </div>
 
-    <script src="/static/js/api-settings.js?v=2.0.33.1797230065"></script>
+    <script src="/static/js/api-settings.js?v=2.0.33.1797231836"></script>
     <script>
         // 保存类按钮多为动态渲染（推荐卡片/新手引导/RH 编辑器），渲染后需要重扫
         (function () {

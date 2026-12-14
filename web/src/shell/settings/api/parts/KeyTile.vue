@@ -11,7 +11,7 @@ const fl = store.flags;
 
 const placeholder = computed(() => {
     const p = it.value; if (!p) return '';
-    if (fl.value.isJimeng) return 'NOVAI CLI 使用本机登录态，无需 API Key';
+    if (fl.value.isJimeng) return '本机生成 CLI 使用本机登录态，无需 API Key';
     if (fl.value.isCodex) return 'GPT CLI 使用本机登录态，无需 API Key';
     if (fl.value.isGeminiCli) return 'Antigravity CLI 使用本机 agy 登录态，无需 API Key';
     return p.has_key ? `${t('api.keepCurrentKey', '保持当前 Key')} ${p.key_preview || ''}` : t('api.enterKey', '输入 API Key');
