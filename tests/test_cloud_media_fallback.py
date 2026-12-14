@@ -333,9 +333,11 @@ class CloudMediaFallbackTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 502)
         detail = str(caught.exception.detail)
         self.assertIn("云端上传失败", detail)
-        self.assertIn("uguu", detail)
-        self.assertIn("litterbox", detail)
-        self.assertIn("temp.sh", detail)
+        # 面向用户的文案只报「第几个临时图床」，不暴露图床品牌
+        for index in (1, 2, 3):
+            self.assertIn("临时图床%d: " % index, detail)
+        for brand in ("uguu: ", "litterbox: ", "temp.sh: "):
+            self.assertNotIn(brand, detail, "通道前缀不许带图床品牌名")
 
     # ── APIMart 参考音视频回退 ──
     def test_apimart_audio_upload_404_falls_back_to_cloud_upload(self):

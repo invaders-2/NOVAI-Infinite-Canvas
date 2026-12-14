@@ -8862,11 +8862,11 @@ def resolve_chat_provider(provider: str, model: str, ms_model: str, require_mode
     if provider == "modelscope":
         clean_token = modelscope_api_key()
         if not clean_token:
-            raise HTTPException(status_code=400, detail="未配置 ModelScope API Key，请在 API 设置中填写。")
+            raise HTTPException(status_code=400, detail="未配置生成服务 API Key，请在 API 设置中填写。")
         base = modelscope_api_root()
         hdrs = {"Authorization": bearer_auth_value(clean_token), "Content-Type": "application/json"}
         if not (ms_model or model) and not MODELSCOPE_CHAT_MODELS:
-            raise HTTPException(status_code=400, detail="ModelScope 未配置聊天模型：请在「API 设置」里拉取模型并保存。")
+            raise HTTPException(status_code=400, detail="生成服务未配置聊天模型：请在「API 设置」里拉取模型并保存。")
         mdl = selected_model(ms_model or model, MODELSCOPE_CHAT_MODELS[0] if MODELSCOPE_CHAT_MODELS else "")
         return base, hdrs, mdl
     api_provider = get_api_provider(provider or "")
@@ -9113,7 +9113,7 @@ def modelscope_size(value, fallback="1024x1024", model=""):
     constrained = modelscope_constrain_size(size, model)
     if constrained:
         return constrained
-    raise HTTPException(status_code=400, detail=f"ModelScope size 格式不正确：{value or fallback}，应为 WxH，例如 1024x1024")
+    raise HTTPException(status_code=400, detail=f"生成服务 size 格式不正确：{value or fallback}，应为 WxH，例如 1024x1024")
 
 def unwrap_apimart_response(raw):
     """APIMart 将标准 OpenAI 响应包在 {"code":200,"data":{...}} 里；如果检测到就解包。"""
@@ -10856,7 +10856,7 @@ def jimeng_extract_json(text):
 async def run_jimeng_cli(args, timeout=120, raw_text=False):
     exe = jimeng_cli_executable()
     if not exe:
-        raise HTTPException(status_code=400, detail="未找到 dreamina CLI。请先安装：curl -fsSL https://jimeng.jianying.com/cli | bash，并完成 dreamina login。")
+        raise HTTPException(status_code=400, detail="未找到本机生成 CLI，请先安装并完成登录。")
     clean_args = [str(arg) for arg in args if str(arg) != ""]
     command = jimeng_command(clean_args, exe)
     try:
@@ -17346,7 +17346,7 @@ async def upload_cloud_media_verified(label: str, uploader, path: str, source_ur
     print(f"云端上传 {label}：{uploaded.get('url')} → GET {check['status']} {check['content_type'] or '空'} {check['bytes']} 字节"
           + ("" if check["ok"] else f"，校验失败：{check['reason']}"))
     if not check["ok"]:
-        raise HTTPException(status_code=502, detail=f"{label} 上传后 GET 直读校验失败：{check['reason']}（{uploaded.get('url')}）")
+        raise HTTPException(status_code=502, detail=f"临时图床上传后 GET 直读校验失败：{check['reason']}（{uploaded.get('url')}）")
     return uploaded
 
 async def upload_local_video_to_cloud(ref_url: str, service: str = "auto", path_override: str = "") -> Dict[str, str]:
@@ -17374,11 +17374,12 @@ async def upload_local_video_to_cloud(ref_url: str, service: str = "auto", path_
         channels.append(("litterbox", upload_video_to_litterbox, "Litterbox"))
     channels.append(("temp.sh", upload_video_to_temp_sh, "Temp.sh"))
     errors = []
-    for name, func, label in channels:
+    for index, (_channel, func, label) in enumerate(channels, 1):
         try:
             return await upload_cloud_media_verified(label, func, path, ref_url)
         except HTTPException as exc:
-            errors.append(f"{name}: {exc.detail}")
+            # 用户只需要知道「每个临时图床都失败了」，具体是哪家有 label 打日志
+            errors.append(f"临时图床{index}: {exc.detail}")
     raise HTTPException(status_code=502, detail="云端上传失败：" + "；".join(errors))
 
 async def upload_local_video_to_temp_sh(ref_url: str) -> Dict[str, str]:
@@ -19251,7 +19252,7 @@ def friendly_chat_error_detail(text, model="", provider=None):
 async def generate_modelscope_provider_image(prompt, size, model, reference_images=None, provider=None):
     clean_token = modelscope_api_key()
     if not clean_token:
-        raise HTTPException(status_code=400, detail="未配置 ModelScope API Key，请在 API 设置中填写。")
+        raise HTTPException(status_code=400, detail="未配置生成服务 API Key，请在 API 设置中填写。")
     resolved_model = selected_model(model, "Tongyi-MAI/Z-Image-Turbo")
     size = modelscope_constrain_size(size, resolved_model) or size
     width, height = parse_size_pair(size)
@@ -19287,7 +19288,7 @@ async def generate_modelscope_provider_image(prompt, size, model, reference_imag
             try:
                 return extract_image(raw), raw
             except HTTPException:
-                raise HTTPException(status_code=502, detail=f"ModelScope 未返回 task_id：{raw}")
+                raise HTTPException(status_code=502, detail=f"生成服务未返回 task_id：{raw}")
 
         deadline = time.monotonic() + AI_REQUEST_TIMEOUT
         last_payload = raw
@@ -19304,12 +19305,12 @@ async def generate_modelscope_provider_image(prompt, size, model, reference_imag
             if status == "SUCCEED":
                 images = data.get("output_images") or []
                 if not images:
-                    raise HTTPException(status_code=502, detail=f"ModelScope 成功但没有返回图片：{data}")
+                    raise HTTPException(status_code=502, detail=f"生成服务成功但没有返回图片：{data}")
                 return {"type": "url", "value": images[0]}, data
             if status in {"FAILED", "FAIL", "ERROR", "CANCELED", "CANCELLED", "TIMEOUT", "REVOKED"}:
                 detail = data.get("error_info") or data.get("message") or data.get("detail") or str(data)
-                raise HTTPException(status_code=502, detail=f"ModelScope 任务失败：{detail}")
-        raise HTTPException(status_code=504, detail=f"ModelScope 生图任务超时：{last_payload}")
+                raise HTTPException(status_code=502, detail=f"生成服务任务失败：{detail}")
+        raise HTTPException(status_code=504, detail=f"生成服务生图任务超时：{last_payload}")
 
 def gemini_model_name(model):
     value = selected_model(model, "gemini-3-pro-image-preview").strip()
@@ -21321,7 +21322,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
     if str(model or "").strip().lower().startswith("pixverse-image"):
         # 拍我AI 的图片模版生成要 template_id + 参考图 id（专属接口 /openapi/v2/image/template/generate），
         # 画布没有模版选择项，列在模型里也跑不了，直接说清楚而不是发出去撞运气。
-        raise HTTPException(status_code=400, detail="pixverse 图片模版生成需要模版 ID 和参考图 id（专属接口 /openapi/v2/image/template/generate），画布没有模版选项，先别选它。")
+        raise HTTPException(status_code=400, detail="生成服务图片模版生成需要模版 ID 和参考图 id（专属接口 /openapi/v2/image/template/generate），画布没有模版选项，先别选它。")
     background = normalize_image_background(background)
     # 原生透明只在真会下发 background 参数的 OpenAI /images/* 分支成立；keep 档上游没有对应参数，一律走提示词。
     native_background = background == "transparent" and image_supports_native_transparent_background(provider, model)
@@ -27591,7 +27592,7 @@ async def gemini_cli_help(payload: GeminiCliHelpRequest):
 async def jimeng_status():
     exe = jimeng_cli_executable()
     if not exe:
-        return {"installed": False, "logged_in": False, "message": "未找到 dreamina CLI"}
+        return {"installed": False, "logged_in": False, "message": "未找到本机生成 CLI"}
     version, version_text = await jimeng_cli_version()
     version_str = ".".join(str(part) for part in version) if version else None
     version_ok = version >= JIMENG_MIN_CLI_VERSION if version else None
@@ -27636,7 +27637,7 @@ async def jimeng_login_start():
             pass
     exe = jimeng_cli_executable()
     if not exe:
-        raise HTTPException(status_code=400, detail="未找到 dreamina CLI")
+        raise HTTPException(status_code=400, detail="未找到本机生成 CLI")
     JIMENG_LOGIN_SESSION.update({"proc": None, "stdout": "", "stderr": "", "started_at": time.time(), "device_code": ""})
     args = ["login", "--headless"]
     command = jimeng_command(args, exe)
@@ -33467,7 +33468,7 @@ async def wait_for_agnes_video_task(client, provider, video_id, model):
         if raw is None:
             if last_error:
                 raise last_error
-            raise HTTPException(status_code=502, detail=f"Agnes 视频任务查询失败：{video_id}")
+            raise HTTPException(status_code=502, detail=f"生成服务视频任务查询失败：{video_id}")
         last_payload = raw
         task_data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
         status = str(task_data.get("status") or raw.get("status") or "").upper()
@@ -33478,7 +33479,7 @@ async def wait_for_agnes_video_task(client, provider, video_id, model):
             reason = task_data.get("message") or error.get("message") or raw.get("error") or raw.get("message") or str(raw)
             raise HTTPException(status_code=502, detail=humanize_video_task_failure(reason))
         delay = min(delay * 1.35, 12)
-    raise HTTPException(status_code=504, detail=f"Agnes 视频生成任务超时：{last_payload or video_id}")
+    raise HTTPException(status_code=504, detail=f"生成服务视频生成任务超时：{last_payload or video_id}")
 
 def agnes_video_uses_openai_protocol(model):
     """Agnes Video 2.5 系列改用 OpenAI Videos 兼容协议：
@@ -33636,21 +33637,21 @@ def agnes_video_error_detail(body, provider, model):
     no_quota = (code == "insufficient_user_quota"
                 or "pre-consume quota" in lowered
                 or "insufficient quota" in lowered)
-    provider_name = str((provider or {}).get("name") or (provider or {}).get("id") or "Agnes")
+    provider_name = str((provider or {}).get("name") or (provider or {}).get("id") or "生成服务")
     if unavailable:
         alternatives = "、".join(item for item in AGNES_DEFAULT_VIDEO_MODELS if item != model)
         return (
-            f"Agnes 视频接口错误：供应商「{provider_name}」当前分组下没有模型 {model} 的可用通道。"
+            f"生成服务视频接口错误：供应商「{provider_name}」当前分组下没有模型 {model} 的可用通道。"
             "请在供应商后台为该分组开通这个视频模型"
             + (f"，或在画布上改选 {alternatives}" if alternatives else "")
             + f"。上游原始信息：{message}"
         )
     if no_quota:
         return (
-            f"Agnes 视频接口错误：供应商「{provider_name}」账户余额不足，本次生成无法扣费。"
+            f"生成服务视频接口错误：供应商「{provider_name}」账户余额不足，本次生成无法扣费。"
             f"请先到供应商后台充值再生成。上游原始信息：{message}"
         )
-    return f"Agnes 视频接口错误：{message}"
+    return f"生成服务视频接口错误：{message}"
 
 async def generate_agnes_video(client, payload, provider, base_url, requested_model):
     model = agnes_upstream_video_model(provider, selected_model(requested_model, "agnes-video-2.5"))
@@ -33699,7 +33700,7 @@ async def generate_agnes_video(client, payload, provider, base_url, requested_mo
         result = await wait_for_video_task(client, provider, task_id, submit_url)
     urls = video_output_urls(result)
     if not urls:
-        raise HTTPException(status_code=502, detail=f"Agnes 视频生成成功但没有返回视频：{result}")
+        raise HTTPException(status_code=502, detail=f"生成服务视频生成成功但没有返回视频：{result}")
     local_urls = await save_videos_concurrently(urls)
     return {"videos": local_urls, "task_id": task_id or video_id, "video_id": video_id or None, "raw": result}
 
@@ -33794,7 +33795,7 @@ async def generate_yuli_openai_video(client, payload, provider, base_url, reques
         raw = response.json()
     except Exception as exc:
         resp_text = (response.text or "")[:500]
-        raise HTTPException(status_code=502, detail=f"玉玉API 视频接口返回非 JSON 响应（状态 {response.status_code}）：{resp_text}") from exc
+        raise HTTPException(status_code=502, detail=f"生成服务视频接口返回非 JSON 响应（状态 {response.status_code}）：{resp_text}") from exc
     task_id = raw.get("id") or extract_task_id(raw) or raw.get("task_id")
     result = raw
     if task_id and not video_output_urls(raw):
@@ -34004,7 +34005,7 @@ def _pixverse_local_or_public_media(value):
     path = output_file_from_url(value)
     if path:
         if os.path.getsize(path) > 100 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="PixVerse 媒体文件不能超过 100MB")
+            raise HTTPException(status_code=400, detail="生成服务媒体文件不能超过 100MB")
         return path, ""
     if value.startswith(("http://", "https://")):
         return "", value
@@ -34069,7 +34070,7 @@ async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
     if not direct_audio and not payload.voice_consent:
         raise HTTPException(status_code=400, detail="克隆或复用自定义声音前，请确认你拥有该声音的使用授权")
     if not direct_audio and len(str(payload.prompt or "").strip()) > 200:
-        raise HTTPException(status_code=400, detail="PixVerse 新台词不能超过 200 个字符")
+        raise HTTPException(status_code=400, detail="生成服务新台词不能超过 200 个字符")
     base_url = str(os.getenv("PIXVERSE_BASE_URL") or provider.get("base_url") or pixverse.DEFAULT_BASE_URL).rstrip("/")
     api_key = provider_env_key_value(provider["id"])
     auth_mode = "bearer" if str(provider.get("id") or "") == "apimart" else "api-key"
@@ -34112,7 +34113,7 @@ async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
             shutil.rmtree(voice_folder, ignore_errors=True)
     result_url = str(pixverse._resp(result).get("url") or "").strip()
     if not result_url:
-        raise HTTPException(status_code=502, detail="PixVerse 未返回可下载的视频地址")
+        raise HTTPException(status_code=502, detail="生成服务未返回可下载的视频地址")
     local_url = await save_remote_video_to_output(result_url, prefix="lipsync_")
     return {**{"videos": [local_url], "task_id": video_id, "speaker_id": speaker_id, "raw": result},
             **build_canvas_meta([local_url], payload, "video")}
@@ -34178,7 +34179,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             if not (is_pixverse_provider(provider) or str(payload.model or "").strip().lower() == "pixverse-lipsync"):
                 raise HTTPException(
                     status_code=400,
-                    detail="数字人（口型同步）只在 PixVerse 口播通道可用：请选 PixVerse 平台的 pixverse-lipsync",
+                    detail="数字人（口型同步）只在生成服务口播通道可用：请选对应平台的 pixverse-lipsync",
                 )
             return await generate_pixverse_lipsync(payload, provider)
         if explicit_mode in ("video_edit", "video_extend") and video_count:
@@ -34233,7 +34234,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             raise HTTPException(status_code=exc.response.status_code, detail=agnes_video_error_detail(text, provider, requested_model)) from exc
         except httpx.HTTPError as exc:
             log_net_error(f"视频(Agnes) 网络/TLS错误 model={requested_model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求 Agnes 视频接口失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"请求生成服务视频接口失败：{exc}") from exc
     # 玉玉API veo3.1 走 OpenAI multipart 格式（支持 seconds 时长）；其余模型（doubao 等）
     # 沿用下方原生 /v1/video/create JSON 流程。
     if is_yuli and yuli_is_veo_openai_model(requested_model):
@@ -39620,7 +39621,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
     if not clean_token:
-        raise HTTPException(status_code=400, detail="未提供 ModelScope API Key")
+        raise HTTPException(status_code=400, detail="未提供生成服务 API Key")
 
     headers = {
         "Authorization": f"Bearer {clean_token}",
@@ -39668,7 +39669,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
                 elif status in {"FAILED", "FAIL", "ERROR", "CANCELED", "CANCELLED", "TIMEOUT", "REVOKED"}:
                     if req.client_id:
                         await manager.send_personal_message({"type": "cloud_status", "status": "FAILED", "task_id": task_id}, req.client_id)
-                    raise HTTPException(status_code=502, detail=f"ModelScope task failed: {data}")
+                    raise HTTPException(status_code=502, detail=f"生成服务 task failed: {data}")
 
                 if i % 5 == 0 and req.client_id:
                     await manager.send_personal_message({
@@ -39691,7 +39692,7 @@ async def generate_angle_cloud(req: CloudGenRequest):
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
     if not clean_token:
-        raise HTTPException(status_code=400, detail="未提供 ModelScope API Key")
+        raise HTTPException(status_code=400, detail="未提供生成服务 API Key")
 
     headers = {
         "Authorization": f"Bearer {clean_token}",
@@ -39760,7 +39761,7 @@ async def generate_angle_cloud(req: CloudGenRequest):
                 elif status in {"FAILED", "FAIL", "ERROR", "CANCELED", "CANCELLED", "TIMEOUT", "REVOKED"}:
                     if req.client_id:
                         await manager.send_personal_message({"type": "cloud_status", "status": "FAILED", "task_id": task_id}, req.client_id)
-                    raise HTTPException(status_code=502, detail=f"ModelScope task failed: {data}")
+                    raise HTTPException(status_code=502, detail=f"生成服务 task failed: {data}")
 
                 if i % 5 == 0 and req.client_id:
                     await manager.send_personal_message({
@@ -39785,7 +39786,7 @@ async def generate_cloud(req: CloudGenRequest):
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
     if not clean_token:
-        raise HTTPException(status_code=400, detail="未提供 ModelScope API Key")
+        raise HTTPException(status_code=400, detail="未提供生成服务 API Key")
 
     headers = {
         "Authorization": f"Bearer {clean_token}",
@@ -39857,7 +39858,7 @@ async def generate_cloud(req: CloudGenRequest):
                     return {"url": local_path}
 
                 elif status in {"FAILED", "FAIL", "ERROR", "CANCELED", "CANCELLED", "TIMEOUT", "REVOKED"}:
-                    raise HTTPException(status_code=502, detail=f"ModelScope task failed: {data}")
+                    raise HTTPException(status_code=502, detail=f"生成服务 task failed: {data}")
 
             raise Exception("Cloud generation timeout")
 
@@ -39875,7 +39876,7 @@ async def ms_generate(req: MsGenerateRequest):
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
     if not clean_token:
-        raise HTTPException(status_code=400, detail="未配置 ModelScope API Key，请在 API 设置中填写，或重新保存 ModelScope Token。")
+        raise HTTPException(status_code=400, detail="未配置生成服务 API Key，请在 API 设置中填写，或重新保存生成服务 Token。")
 
     headers = {
         "Authorization": f"Bearer {clean_token}",

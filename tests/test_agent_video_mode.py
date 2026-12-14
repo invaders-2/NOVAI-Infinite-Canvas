@@ -119,7 +119,8 @@ class VideoModeAssemblyTests(unittest.TestCase):
         with self.assertRaises(main.HTTPException) as caught:
             self.run_video(payload)
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("PixVerse", str(caught.exception.detail))
+        self.assertIn("pixverse-lipsync", str(caught.exception.detail))
+        self.assertNotIn("PixVerse", str(caught.exception.detail))
 
     def test_start_end_needs_two_images(self):
         payload = main.CanvasVideoRequest(prompt="首尾帧", provider_id="apimart", model="seedance-2-0",
