@@ -978,7 +978,7 @@ def client_phase(env, checks):
                   "ack=%s" % (ack_c,), "client")
         doc = {"nodes": [{"id": "snap_%s" % RUN_ID, "kind": "note", "text": "快照", "x": 0, "y": 0,
                            "w": 120, "h": 80}], "edges": [], "settings": {}}
-        put_seq = last_b_seq + 10
+        put_seq = int((ack_c or {}).get("seq") or 0)
         status, put, _head, _raw = http("PUT", env.a_base + "/api/cloud/collab/rooms/%s/snapshot?seq=%d"
                                         % (room_id, put_seq),
                                         raw=json.dumps(doc, ensure_ascii=False).encode("utf-8"))
@@ -988,11 +988,21 @@ def client_phase(env, checks):
         except AttributeError:
             parsed = None
         parsed = parsed if isinstance(parsed, dict) else {}
+        put_ret_seq = put.get("seq") if isinstance(put, dict) else None
+        get_seq = got.get("seq") if isinstance(got, dict) else None
         checks.ok("C04e 快照经本机代理上传/读取一致",
                   status == 200 and status_get == 200
+                  and put_ret_seq == put_seq and get_seq == put_seq
                   and parsed.get("nodes") == doc.get("nodes") and parsed.get("edges") == doc.get("edges"),
-                  "put=%s get=%s seq=%s keys=%s" % (status, status_get, (got or {}).get("seq"),
-                                                    sorted(parsed.keys())), "client")
+                  "put=%s get=%s put_seq=%s put_ret_seq=%s get_seq=%s keys=%s"
+                  % (status, status_get, put_seq, put_ret_seq, get_seq, sorted(parsed.keys())), "client")
+        ahead_seq = put_seq + 1
+        status_ahead, ahead, _head, _raw = http("PUT", env.a_base + "/api/cloud/collab/rooms/%s/snapshot?seq=%d"
+                                                % (room_id, ahead_seq),
+                                                raw=json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+        checks.ok("C04f 快照 seq 超前（当前 seq+1）被拒 409 snapshot_seq_ahead",
+                  status_ahead == 409 and isinstance(ahead, dict) and ahead.get("code") == "snapshot_seq_ahead",
+                  "status=%s seq=%s payload=%s" % (status_ahead, ahead_seq, str(ahead)[:160]), "client")
     except Exception as exc:  # noqa: BLE001
         checks.fail("C04 本机 WS 代理互通", "%s: %s" % (type(exc).__name__, exc), "client")
     finally:
