@@ -45,9 +45,8 @@ async function loadModels() {
         if (!(data && data.parsed) || !list.length) return;
         parsed.value = true;
         models.value = list;
-        const next = {};
-        list.forEach(m => { if (!joined.value.has(m.id)) next[m.id] = true; });
-        picked.value = next;
+        // 默认全部不勾选：一次读回 19 个模型，全选后点加入会塞满列表，由用户自己挑
+        picked.value = {};
     } catch (e) {
         if (my !== seq) return;
         error.value = (e && e.message) || '读取可用模型失败';

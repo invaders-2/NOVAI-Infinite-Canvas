@@ -1928,15 +1928,15 @@ JIMENG_DEFAULT_IMAGE_MODELS = [
     "3.0",
 ]
 JIMENG_DEFAULT_VIDEO_MODELS = [
-    "seedance2.5",
     "seedance2.0_vip",
+    "seedance2.5",
     "seedance2.0fast_vip",
     "seedance2.0",
     "seedance2.0fast",
     "seedance2.0mini",
     "seedance1.5pro",
 ]
-CODEX_DEFAULT_IMAGE_MODELS = ["gpt-image-2", "gpt-image-2.6-sunburst"]
+CODEX_DEFAULT_IMAGE_MODELS = ["gpt-image-2"]
 CODEX_DEFAULT_CHAT_MODELS = ["auto"]
 GEMINI_CLI_DEFAULT_IMAGE_MODELS = ["auto"]
 GEMINI_CLI_DEFAULT_CHAT_MODELS = ["auto"]
@@ -10006,15 +10006,34 @@ def gpt_image_2_skill_provider_args(auth_file=""):
         return ["--provider", "openai", "--api-key", api_key], "openai"
     return (["--provider", "codex", "--auth-file", auth_file] if auth_file else ["--provider", "codex"]), "codex"
 
-def gpt_image_2_skill_model_arg(model="", provider="openai"):
-    value = str(model or "").strip()
-    low = value.lower()
-    provider = str(provider or "").strip().lower()
-    if provider == "codex":
-        if not value or low.startswith("$imagegen") or low.startswith("gpt-image"):
-            return ""
+def codex_config_model():
+    directory = str(os.getenv("CODEX_HOME") or "").strip() or os.path.join(os.path.expanduser("~"), ".codex")
+    try:
+        with open(os.path.join(directory, "config.toml"), "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return ""
+    match = re.search(r"""^\s*model\s*=\s*['"]([^'"]+)['"]""", text, re.MULTILINE)
+    return match.group(1).strip() if match else ""
+
+def codex_image_model_for_skill(provider=None):
+    # codex 通道的 --model 要的是 codex 聊天模型；平台里保存的旧聊天模型常已下架，
+    # 只有 CLI 自己配的模型可靠，所以 config 优先、平台 chat_models 只作兜底
+    configured = codex_config_model()
+    if configured:
+        return configured
+    chat_models = provider.get("chat_models") if isinstance(provider, dict) else []
+    for raw in chat_models or []:
+        value = str(raw or "").strip()
+        low = value.lower()
+        if not value or low == "auto" or low.startswith("$imagegen") or low.startswith("gpt-image"):
+            continue
         return value
-    if not value or low.startswith("$imagegen"):
+    return ""
+
+def gpt_image_2_skill_model_arg(model=""):
+    value = str(model or "").strip()
+    if not value or value.lower().startswith("$imagegen"):
         return "gpt-image-2"
     return value
 
@@ -10022,15 +10041,16 @@ def gpt_image_2_skill_size_arg(size="", model="", prompt="", provider="openai"):
     text = " ".join([str(size or ""), str(model or ""), str(prompt or "")]).lower()
     size_text = str(size or "").strip()
     if str(provider or "").strip().lower() == "codex":
+        # helper 只认 auto/2K/4K/宽x高；1K 档交给 auto，具体尺寸已由 prompt 指令带着
         if "1k" in text or "1024" in text:
-            return "1K"
+            return "auto"
         if "2k" in text or "2048" in text:
             return "2K"
         if "4k" in text or "3840" in text:
             return "4K"
         width, height = parse_size_pair(size_text)
         if 0 < max(width, height) < 1800:
-            return "1K"
+            return "auto"
         if 1800 <= max(width, height) < 3000:
             return "2K"
         return "4K"
@@ -10060,7 +10080,10 @@ def gpt_image_2_skill_prompt_arg(prompt="", size="", provider="openai"):
     prompt_text = str(prompt or "").strip()
     if str(provider or "").strip().lower() != "codex":
         return prompt_text
+    # --size 走 auto 时 prompt 仍要写明目标画质档位，否则指令会变成「输出 auto 高分辨率图片」
     size_arg = gpt_image_2_skill_size_arg(size, "", prompt, provider)
+    if size_arg == "auto":
+        size_arg = "1K"
     size_text = str(size or "").strip()
     width, height = parse_size_pair(size_text)
     ratio_text = ""
@@ -10153,7 +10176,7 @@ def codex_postprocess_image_to_requested_size(path="", requested_size="", provid
         print(f"{label} 图片尺寸后处理失败：{exc}")
         return ""
 
-async def generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, model, ref_paths=None):
+async def generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, model, ref_paths=None, provider=None):
     exe = gpt_image_2_skill_executable()
     if not exe:
         return None
@@ -10182,7 +10205,7 @@ async def generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, mode
         "--quality",
         "high",
     ])
-    skill_model = gpt_image_2_skill_model_arg(model, tool_provider)
+    skill_model = codex_image_model_for_skill(provider) if tool_provider == "codex" else gpt_image_2_skill_model_arg(model)
     if skill_model:
         args.extend(["--model", skill_model])
     for path in ref_paths:
@@ -10316,7 +10339,7 @@ def codex_models_payload(raw=None):
 async def generate_codex_provider_image(prompt, size, model, reference_images=None, provider=None):
     ref_paths, temp_paths = await codex_reference_paths(reference_images)
     try:
-        skill_result = await generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, model, ref_paths)
+        skill_result = await generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, model, ref_paths, provider)
         if skill_result:
             return skill_result
         raise HTTPException(status_code=400, detail="未找到 GPT Image 2 helper，OpenAI CLI 生图已禁用 $imagegen 回退。请先安装 gpt-image-2-skill 后再生成图片。")
@@ -11173,12 +11196,12 @@ def jimeng_image_resolution(model, size, mode="text2image"):
     # 4.x/5.0 只支持 2k/4k
     return "4k" if desired == "4k" else "2k"
 
-# 当前 dreamina CLI 接受小写分辨率值；只有 seedance2.0_vip 支持 1080p/4k，
-# 其余视频模型最高 720p。CLI 省略该参数时可能提交非法 video_resolution_type，
-# 因此"自动"模式显式使用 720p。
-JIMENG_VIDEO_HIGH_RES_MODELS = {"seedance2.0_vip"}
+# 当前 dreamina CLI 接受小写分辨率值：seedance2.0_vip 支持 1080p/4k，seedance2.5 支持
+# 480p/720p/1080p（不支持 4k），其余视频模型最高 720p。CLI 省略该参数时可能提交非法
+# video_resolution_type，因此"自动"模式显式使用 720p。
+JIMENG_VIDEO_HIGH_RES_MODELS = {"seedance2.0_vip", "seedance2.5"}
 JIMENG_VIDEO_MODEL_VERSIONS = {
-    "seedance1.0fast", "seedance1.5pro", "seedance2.0", "seedance2.0fast",
+    "seedance2.5", "seedance1.0fast", "seedance1.5pro", "seedance2.0", "seedance2.0fast",
     "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini",
 }
 
@@ -11193,20 +11216,26 @@ def jimeng_video_resolution(model, resolution):
         requested = "1080p"
     elif requested in {"720P", "720"}:
         requested = "720p"
+    elif requested in {"480P", "480"}:
+        requested = "480p"
     else:
         text = str(model or "").lower()
         requested = "1080p" if "1080" in text else "720p"
+    if version == "seedance2.5":
+        return requested if requested in {"480p", "720p", "1080p"} else "1080p"
     if version not in JIMENG_VIDEO_HIGH_RES_MODELS:
         return "720p"
     return requested if requested in {"720p", "1080p", "4k"} else "720p"
 
-# 各模型支持的时长区间（秒）：3.0 系列 3-10，3.5pro 4-12，seedance 4-15
+# 各模型支持的时长区间（秒）：3.0 系列 3-10，3.5pro 4-12，seedance2.5 4-30，其余 seedance 4-15
 def jimeng_video_duration_range(model):
     version = jimeng_video_model_version(model)
     if version in ("3.0", "3.0fast", "3.0pro"):
         return 3, 10
     if version == "3.5pro":
         return 4, 12
+    if version == "seedance2.5":
+        return 4, 30
     return 4, 15
 
 def jimeng_video_duration(duration, model=None):
@@ -11231,6 +11260,7 @@ def jimeng_video_model_version(model):
     value = str(model or "").strip()
     low = value.lower()
     aliases = {
+        "seedance2.5": "seedance2.5",
         "seedance1.0fast": "seedance1.0fast",
         "seedance1.5pro": "seedance1.5pro",
         "seedance2.0fast_vip": "seedance2.0fast_vip",
@@ -41515,10 +41545,10 @@ STORAGE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
 JIMENG_UPSCALE_RESOLUTIONS = {"2k", "4k", "8k"}
 
 JIMENG_VIDEO_MODELS_BY_COMMAND = {
-    "text2video": {"seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
-    "image2video": {"seedance1.0fast", "seedance1.5pro", "seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
-    "multimodal2video": {"seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
-    "frames2video": {"seedance1.5pro", "seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
+    "text2video": {"seedance2.5", "seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
+    "image2video": {"seedance2.5", "seedance1.0fast", "seedance1.5pro", "seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
+    "multimodal2video": {"seedance2.5", "seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
+    "frames2video": {"seedance2.5", "seedance1.5pro", "seedance2.0", "seedance2.0fast", "seedance2.0_vip", "seedance2.0fast_vip", "seedance2.0mini"},
 }
 
 TUDOU_GROK_IMAGE_ASPECT_SIZES = {
