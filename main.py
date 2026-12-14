@@ -3263,7 +3263,7 @@ async def _provider_not_allowed_handler(request, exc: ProviderNotAllowed):
     return JSONResponse(
         status_code=403,
         content={
-            "detail": "当前账号只允许使用 APIMart 平台",
+            "detail": "当前账号只允许使用 NOVAI 平台",
             "code": "provider_not_allowed",
             "provider": exc.provider,
         },
@@ -3327,12 +3327,12 @@ def member_apimart_provider(providers=None) -> Dict[str, Any]:
     if not provider:
         raise HTTPException(
             status_code=503,
-            detail="未配置 APIMart 平台：当前账号只能使用 APIMart，请管理员在 API 设置里添加并启用 APIMart 平台。",
+            detail="未配置 NOVAI 平台：当前账号只能使用 NOVAI，请管理员在 API 设置里添加并启用 NOVAI 平台。",
         )
     if provider.get("enabled") is False:
         raise HTTPException(
             status_code=503,
-            detail="APIMart 平台已被禁用：当前账号只能使用 APIMart，请管理员在 API 设置里启用后再试。",
+            detail="NOVAI 平台已被禁用：当前账号只能使用 NOVAI，请管理员在 API 设置里启用后再试。",
         )
     return provider
 
@@ -6717,7 +6717,7 @@ async def task_retry(task_id: str) -> dict:
         raise HTTPException(status_code=404, detail="任务不存在")
     status = task.get("status")
     if status not in ("failed", "cancelled", "jimeng_pending"):
-        raise HTTPException(status_code=400, detail=f"仅失败/已取消/即梦挂起的任务可重试（当前状态：{status}）")
+        raise HTTPException(status_code=400, detail=f"仅失败/已取消/挂起的任务可重试（当前状态：{status}）")
     was_submitted = bool(task.get("submitted_to_provider"))
     with TASK_STORE_LOCK:
         raw = TASK_STORE.get(task_id)
@@ -10868,15 +10868,15 @@ async def run_jimeng_cli(args, timeout=120, raw_text=False):
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail=f"即梦 CLI 执行超时：{' '.join(command[:3])}") from exc
+        raise HTTPException(status_code=504, detail=f"NOVAI CLI 执行超时：{' '.join(command[:3])}") from exc
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=f"未找到即梦 CLI：{exe}") from exc
+        raise HTTPException(status_code=400, detail=f"未找到 NOVAI CLI：{exe}") from exc
     out_text, clean_err_text = jimeng_decode_cli_output(stdout, stderr)
     if proc.returncode != 0:
         message = clean_err_text or out_text or f"exit={proc.returncode}"
         if not message.strip() or message == f"exit={proc.returncode}":
-            message = "CLI 无响应（可能未登录、会员不含 CLI 权限、或 CLI 版本不兼容）。请在 API 设置中检查即梦账户状态，或尝试开启 WSL 模式。"
-        raise HTTPException(status_code=502, detail=f"即梦 CLI 调用失败：{message[:1000]}")
+            message = "CLI 无响应（可能未登录、会员不含 CLI 权限、或 CLI 版本不兼容）。请在 API 设置中检查 CLI 账户状态，或尝试开启 WSL 模式。"
+        raise HTTPException(status_code=502, detail=f"NOVAI CLI 调用失败：{message[:1000]}")
     # 帮助等纯文本输出不应被 JSON 提取吞掉（如 [0.5, 8] 会被误判为结果）
     if raw_text:
         return {"_stdout": out_text, "_stderr": clean_err_text}
@@ -11024,9 +11024,9 @@ def jimeng_pending_payload(exc: "JimengPendingError"):
     idx = qi.get("queue_idx")
     length = qi.get("queue_length")
     if idx is not None and length is not None:
-        msg = f"即梦云端排队中（第 {idx}/{length} 位），任务未丢失，可继续等待或手动查询。submit_id={exc.submit_id}"
+        msg = f"云端排队中（第 {idx}/{length} 位），任务未丢失，可继续等待或手动查询。submit_id={exc.submit_id}"
     else:
-        msg = f"即梦任务仍在生成中，任务未丢失。submit_id={exc.submit_id}"
+        msg = f"生成任务仍在生成中，任务未丢失。submit_id={exc.submit_id}"
     return {
         "jimeng_pending": True,
         "submit_id": exc.submit_id,
@@ -11323,7 +11323,7 @@ async def jimeng_query_result(submit_id, kind="image"):
 async def jimeng_store_outputs(raw, kind="image", allow_query=True):
     failure = jimeng_failure_reason(raw)
     if failure:
-        raise HTTPException(status_code=502, detail=f"即梦生成失败：{failure}")
+        raise HTTPException(status_code=502, detail=f"生成失败：{failure}")
     values = jimeng_output_values(raw)
     urls = []
     for value in values:
@@ -11340,12 +11340,12 @@ async def jimeng_store_outputs(raw, kind="image", allow_query=True):
         except HTTPException as exc:
             if getattr(exc, "status_code", None) == 502:
                 status_text = json.dumps(queried, ensure_ascii=False)[:800] if isinstance(queried, (dict, list)) else str(queried)[:800]
-                raise HTTPException(status_code=502, detail=f"即梦任务已返回但没有下载到媒体：{status_text}") from exc
+                raise HTTPException(status_code=502, detail=f"生成任务已返回但没有下载到媒体：{status_text}") from exc
             raise
     status_text = json.dumps(raw, ensure_ascii=False)[:800] if isinstance(raw, (dict, list)) else str(raw)[:800]
     if submit_id:
         raise JimengPendingError(submit_id, kind, jimeng_queue_info(raw), raw)
-    raise HTTPException(status_code=502, detail=f"即梦 CLI 未返回可用媒体结果：{status_text}")
+    raise HTTPException(status_code=502, detail=f"NOVAI CLI 未返回可用媒体结果：{status_text}")
 
 async def jimeng_prepare_local_media(ref_url, kind="image"):
     text = str(ref_url or "").strip()
@@ -11355,7 +11355,7 @@ async def jimeng_prepare_local_media(ref_url, kind="image"):
         path = output_file_from_url(text)
         if path:
             return path, []
-        raise HTTPException(status_code=404, detail=f"即梦参考素材不存在：{text}")
+        raise HTTPException(status_code=404, detail=f"参考素材不存在：{text}")
     if text.startswith("file://"):
         path = urllib.parse.unquote(urllib.parse.urlparse(text).path)
         if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path):
@@ -11368,7 +11368,7 @@ async def jimeng_prepare_local_media(ref_url, kind="image"):
     temp_paths = []
     if text.startswith("data:"):
         if ";base64," not in text:
-            raise HTTPException(status_code=400, detail="即梦参考素材 data URL 缺少 base64 数据")
+            raise HTTPException(status_code=400, detail="参考素材 data URL 缺少 base64 数据")
         header, encoded = text.split(";base64,", 1)
         mime = header.split(":", 1)[1].split(";", 1)[0] if ":" in header else ""
         suffix = mimetypes.guess_extension(mime) or suffix
@@ -11388,7 +11388,7 @@ async def jimeng_prepare_local_media(ref_url, kind="image"):
                 f.write(response.content)
             temp_paths.append(path)
             return path, temp_paths
-    raise HTTPException(status_code=400, detail=f"即梦 CLI 只支持本地文件参考素材，无法读取：{text[:120]}")
+    raise HTTPException(status_code=400, detail=f"NOVAI CLI 只支持本地文件参考素材，无法读取：{text[:120]}")
 
 async def generate_jimeng_provider_image(prompt, size, model, reference_images=None, provider=None):
     refs = [ref for ref in (reference_images or []) if ref.get("url")]
@@ -11598,6 +11598,15 @@ def image_task_fail_reason(payload):
 # 上游把「余额不足 / 额度用尽 / 限流 / 内容审核 / 参数不合法 / 鉴权失败」混在 4xx/5xx 和
 # 200 的任务失败体里，统一在这里翻成中文文案 + 合理状态码；认不出时保留调用方原兜底。
 _GENERATION_CLIENT_DISCONNECT = contextvars.ContextVar("novai_generation_client_disconnect", default=None)
+# 本次真正提交给上游的参考图顺序元数据（name + 原始宽高），只在「提交 + 轮询」期间有值：
+# 参数类报错（image_urls[N]）要靠它说出「第几张、叫什么、原来多大」，而不是干巴巴的 400。
+_APIMART_ERROR_REFS = contextvars.ContextVar("novai_apimart_error_refs", default=None)
+# 额度类只认这些明确信号：上游退款文案里也带 quota（quota has been refunded），
+# 裸子串会把「参考图尺寸不合规」误判成额度不足，用户看到 403 却不知道该改图。
+APIMART_QUOTA_SIGNALS = (
+    "insufficient_quota", "insufficient_user_quota", "exceeded your current quota",
+    "billing_hard_limit", "预扣费", "额度不足",
+)
 
 def _apimart_error_body_text(body) -> str:
     if body is None:
@@ -11612,7 +11621,8 @@ def _apimart_error_body_text(body) -> str:
         return str(text)[:2000]
     return str(body)[:2000]
 
-def _apimart_error_message(body) -> str:
+def _apimart_error_payload(body):
+    """错误体统一成 dict：调用方可能传 httpx.Response，也可能传已解析好的 payload。"""
     payload = body
     if not isinstance(payload, (dict, list)):
         raw = getattr(body, "json", None)
@@ -11621,24 +11631,143 @@ def _apimart_error_message(body) -> str:
                 payload = raw()
             except Exception:
                 payload = None
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict):
-            for key in ("message", "detail", "code"):
-                value = str(error.get(key) or "").strip()
-                if value:
-                    return value
-        for key in ("message", "detail", "fail_reason", "msg", "error"):
-            value = payload.get(key)
+    return payload if isinstance(payload, dict) else None
+
+def _apimart_error_message(body) -> str:
+    """错误原文，优先序：data.error.message > error.message > data.message > 顶层 message/detail/fail_reason/msg。
+    只回原文，绝不拿 code 充数——上游 code 是机器码（task_failed / 400），当文案给用户看等于没说。"""
+    payload = _apimart_error_payload(body)
+    if not payload:
+        return ""
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    nodes = (
+        data.get("error") if isinstance(data.get("error"), dict) else {},
+        payload.get("error") if isinstance(payload.get("error"), dict) else {},
+        data,
+        payload,
+    )
+    for node in nodes:
+        for key in ("message", "detail", "fail_reason", "msg"):
+            value = node.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
+    for key in ("error", "message"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     return ""
 
-def classify_apimart_error(status, body):
-    """把 APIMart 上游错误归一成 (HTTP 状态码, 中文文案)；无法归类返回 None。
+def _apimart_error_text(value) -> str:
+    if not value or isinstance(value, bool):
+        return ""
+    return str(value).strip() if isinstance(value, (str, int, float)) else ""
 
-    覆盖审计要求的 6 类：401 鉴权、402 余额、403 额度、429 限流、内容审核、invalid_request。
-    调用方拿不到明确类别时保留原有兜底文案，不要一律改 502。"""
+def _apimart_error_fields(body) -> Dict[str, Any]:
+    """错误体里的结构化字段：轮询失败体在 data.error，提交失败体在顶层 error。
+
+    参数类错误必须靠这些字段认（reason=invalid_parameter / InvalidParameter* / param），
+    不能去猜散文里出现了哪个词：`quota has been refunded` 就是被裸子串「quota」误判成额度不足的。"""
+    payload = _apimart_error_payload(body)
+    fields: Dict[str, Any] = {"reason": "", "code": "", "param": "", "upstream_code": "",
+                              "message": "", "status": ""}
+    if not payload:
+        return fields
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    data_error = data.get("error") if isinstance(data.get("error"), dict) else {}
+    top_error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+    fields["status"] = _apimart_error_text(data.get("status") or payload.get("status"))
+    # data.error → 顶层 error → data → 顶层：越靠前越具体，先命中就用
+    for source in (data_error, top_error, data, payload):
+        for name in ("reason", "code", "param"):
+            if not fields[name]:
+                fields[name] = _apimart_error_text(source.get(name))
+    upstream = {}
+    for source in (data_error.get("upstream"), top_error.get("upstream")):
+        if isinstance(source, dict):
+            upstream = {**source, **upstream}
+    fields["upstream_code"] = _apimart_error_text(upstream.get("code"))
+    fields["message"] = _apimart_error_message(body)
+    return fields
+
+def _apimart_content_moderation_hit(lower: str) -> bool:
+    return any(token in lower for token in (
+        "nsfw_content_detected", "content moderation", "content_moderation", "moderation_blocked",
+        "moderation_flag", "安全策略", "内容审核"))
+
+def _apimart_structured_param_error(fields) -> bool:
+    """上游明确说「这是参数问题」的结构化信号；命中就不许再落到额度/余额分支。"""
+    if str(fields.get("reason") or "").strip().lower() == "invalid_parameter":
+        return True
+    for key in ("code", "upstream_code"):
+        value = str(fields.get(key) or "").strip().lower().replace("_", "")
+        if value.startswith("invalidparameter"):
+            return True
+    return bool(str(fields.get("param") or "").strip())
+
+def _apimart_param_ref_index(param):
+    """image_urls[5] / image_with_roles[5] → 0 基下标 5（上游的序号是 0 基）。"""
+    match = re.search(r"(?:image_urls|image_with_roles)\s*\[\s*(\d+)\s*\]", str(param or ""))
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except (TypeError, ValueError):
+        return None
+
+def _apimart_message_side_bounds(message):
+    """上游原文里的边长区间（Height/Width must be between 300px and 6000px）；认不出用默认值。"""
+    match = re.search(r"(?:height|width)\s+must be between\s+(\d+)\s*px?\s+and\s+(\d+)\s*px",
+                      str(message or ""), re.IGNORECASE)
+    if match:
+        try:
+            low, high = int(match.group(1)), int(match.group(2))
+        except (TypeError, ValueError):
+            low, high = 0, 0
+        if 0 < low < high:
+            return low, high
+    return 300, 6000
+
+def _apimart_credits_refunded_note() -> str:
+    """网关在积分模式会把这次预扣的积分退回去；自有 Key 模式本来没扣，写了反而误导。"""
+    try:
+        return "，已退回积分" if cloud_account.is_credits_mode() else ""
+    except Exception:
+        return ""
+
+def _apimart_param_error_text(fields, message) -> str:
+    param = str(fields.get("param") or "").strip()
+    index = _apimart_param_ref_index(param)
+    if index is None:
+        # param 是 image_urls / image_with_roles 之外的字段（prompt、duration、size）时
+        # 不能说「参考图不符合要求」，否则用户会去翻一张根本没问题的图
+        if param and "image" in param.lower():
+            return f"参考图不符合要求（{param}）：请检查尺寸/数量/格式后重试。"
+        if param:
+            return f"请求参数不符合要求（{param}）：请检查尺寸/分辨率/时长/数量后重试。"
+        return "参考图不符合要求：请检查尺寸/数量/格式后重试。"
+    ref = None
+    refs = _APIMART_ERROR_REFS.get()
+    if isinstance(refs, (list, tuple)) and 0 <= index < len(refs) and isinstance(refs[index], dict):
+        ref = refs[index]
+    name = str((ref or {}).get("name") or "").strip()
+    ordinal = f"第 {index + 1} 张参考图" + (f"「{name}」" if name else "")
+    low, high = _apimart_message_side_bounds(message)
+    refunded = _apimart_credits_refunded_note()
+    try:
+        width = int((ref or {}).get("width") or 0)
+        height = int((ref or {}).get("height") or 0)
+    except (TypeError, ValueError):
+        width, height = 0, 0
+    if width > 0 and height > 0:
+        return f"{ordinal}尺寸 {width}×{height} 不符合要求（边长需在 {low}~{high}px）{refunded}。"
+    return f"{ordinal}尺寸不符合要求（边长需在 {low}~{high}px）{refunded}。"
+
+def classify_apimart_error(status, body):
+    """把上游错误归一成 (HTTP 状态码, 中文文案)；无法归类返回 None。
+
+    覆盖审计要求的 6 类：401 鉴权、402 余额、403 额度、429 限流、内容审核、参数错误。
+    调用方拿不到明确类别时保留原有兜底文案，不要一律改 502。
+    文案只出现 NOVAI，不出现上游品牌名；每类都带上游原文，用户和我们都方便核对。"""
     try:
         code = int(status) if status is not None else 0
     except (TypeError, ValueError):
@@ -11647,37 +11776,38 @@ def classify_apimart_error(status, body):
     # 交给调用方保留原有 5xx 兜底（轮询层已经把 5xx 当可重试的查询失败处理）。
     if 500 <= code < 600:
         return None
-    text = _apimart_error_body_text(body)
-    lower = text.lower()
-    message = _apimart_error_message(body)
+    lower = _apimart_error_body_text(body).lower()
+    fields = _apimart_error_fields(body)
+    message = str(fields.get("message") or "")
     original = f"上游原文：{message[:200]}" if message else ""
 
+    def wrap(detail: str) -> str:
+        if detail.endswith(("。", "！", "？")):
+            return f"{detail}{original}"
+        return f"{detail} {original}".strip()
+
+    if _apimart_content_moderation_hit(lower):
+        detail = ("NOVAI 生成服务的内容审核未通过：提示词或参考素材触发了内容安全策略，"
+                  "请调整提示词、去掉敏感或真人素材后重试。")
+        return 400, wrap(detail)
+    # 结构化参数错误优先于额度/余额：上游失败原文里就带着「quota has been refunded」，
+    # 裸子串判类曾把「参考图尺寸不合规」错报成 403 额度不足，用户根本不知道该改哪张图。
+    if _apimart_structured_param_error(fields):
+        return 400, wrap(_apimart_param_error_text(fields, message))
     if code == 401 or any(token in lower for token in (
             "invalid api key", "invalid_api_key", "incorrect api key", "unauthorized")):
-        detail = "APIMart 鉴权失败（401）：API Key 无效、已过期或没有该模型的权限，请到 API 设置里更新后再试。"
-        return 401, f"{detail} {original}".strip()
+        return 401, wrap("NOVAI 生成服务鉴权失败（401）：登录状态或访问凭据已失效，请重新登录后再试。")
     if code == 402 or any(token in lower for token in (
             "insufficient balance", "insufficient_balance", "insufficient funds", "balance is not enough",
             "insufficient_user_quota", "余额不足")):
-        detail = "APIMart 账户余额不足（402）：请到 APIMart 控制台充值后重试。"
-        return 402, f"{detail} {original}".strip()
-    if any(token in lower for token in (
-            "nsfw_content_detected", "content moderation", "content_moderation", "moderation_blocked",
-            "moderation_flag", "安全策略", "内容审核")):
-        detail = ("APIMart 内容审核未通过：提示词或参考素材触发了上游内容审核（nsfw_content_detected / "
-                  "content moderation）。请调整提示词、去掉敏感或真人素材后重试。")
-        return 400, f"{detail} {original}".strip()
+        return 402, wrap("NOVAI 账户余额不足（402）：请到 NOVAI 充值后重试。")
     if code == 429 or any(token in lower for token in ("rate limit", "rate_limit", "too many requests")):
-        detail = "APIMart 请求过于频繁（429）：已按指数退避重试仍未恢复，请稍后再试。"
-        return 429, f"{detail} {original}".strip()
-    if code == 403 or any(token in lower for token in (
-            "insufficient_quota", "exceeded your current quota", "billing_hard_limit", "quota", "额度")):
-        detail = "APIMart 账号额度不足或无权使用该模型（403 quota）：请到控制台确认余额/额度，或换一个已开通的模型。"
-        return 403, f"{detail} {original}".strip()
+        return 429, wrap("NOVAI 生成服务请求过于频繁（429）：已按指数退避重试仍未恢复，请稍后再试。")
+    if code == 403 or any(token in lower for token in APIMART_QUOTA_SIGNALS):
+        return 403, wrap("NOVAI 账号额度不足或无权使用该模型（403）：请确认账户余额/额度，或换一个已开通的模型。")
     if code == 400 or any(token in lower for token in (
             "invalid_request", "invalid request", "invalid_request_error", "参数不合法", "参数错误")):
-        detail = "APIMart 请求参数不合法（invalid_request）：请检查提示词、尺寸/分辨率、时长或参考素材后重试。"
-        return 400, f"{detail} {original}".strip()
+        return 400, wrap("NOVAI 生成服务的请求参数不合法（invalid_request）：请检查提示词、尺寸/分辨率、时长或参考素材后重试。")
     return None
 
 # ── 统一轮询 GET（P1-1）───────────────────────────────────────────────────────
@@ -15343,16 +15473,16 @@ def apimart_video_reference_error(value: str) -> str:
         if not output_file_from_url(text):
             return "这是本地画布文件路径，但后端没有找到对应文件，请重新上传视频后再试。"
         return (
-            "这是本地画布文件，APIMart 无法访问 127.0.0.1/局域网路径；"
+            "这是本地画布文件，生成服务无法访问 127.0.0.1/局域网路径；"
             "请在 API/.env 配置 PUBLIC_MEDIA_BASE_URL 或 PUBLIC_BASE_URL 为可公网访问的媒体地址（例如内网穿透 HTTPS 地址），"
             "或改用公网 http/https 视频 URL、审核后的 asset:// 地址。"
         )
     if text.startswith("data:") or text.startswith("blob:") or text.startswith("file:"):
         return (
-            "APIMart 的 video_urls 不支持 data/blob/file 地址；"
+            "生成服务的 video_urls 不支持 data/blob/file 地址；"
             "请改用公网 http/https 视频 URL，或审核后的 asset:// 地址。"
         )
-    return "APIMart 的 video_urls 只支持公网 http/https URL 或 asset:// 私域素材 URL。"
+    return "生成服务的 video_urls 只支持公网 http/https URL 或 asset:// 私域素材 URL。"
 
 def apimart_video_duration(duration, model="") -> int:
     # 官方区间：Seedance 2.0 4-15、seedance-1.0-pro(doubao) 2-12、Kling 3-15；
@@ -15603,13 +15733,13 @@ async def apimart_upload_with_shrink(client, upload_url, headers, variants):
 def apimart_upload_shrink_reason(attempts) -> str:
     """所有档位都被 413 拒绝时的错误文案：列出试过的档位、最后一档实际字节数和上游状态码。"""
     if not attempts:
-        return "APIMart 上传失败(413)：没有可用的图片档位"
+        return "NOVAI 上传失败(413)：没有可用的图片档位"
     last = attempts[-1]
     tried = "；".join(f"{item['tier']}({item['bytes']} 字节) → {item['status']}" for item in attempts)
-    return (f"APIMart 上传失败({last['status']})：已按档位自动压缩重试，"
+    return (f"NOVAI 上传失败({last['status']})：已按档位自动压缩重试，"
             f"最后一档 {last['bytes']} 字节（{last['tier']}）仍被网关拒绝。尝试记录：{tried}")
 
-APIMART_QUOTA_ERROR_MARK = "APIMart 图片上传额度已用尽"
+APIMART_QUOTA_ERROR_MARK = "NOVAI 图片上传额度已用尽"
 
 def apimart_upload_quota_exhausted(resp) -> bool:
     """429 或响应体里带 quota/rate_limit 才算额度用尽，普通限流不算。"""
@@ -15662,7 +15792,7 @@ def apimart_upload_quota_reason(resp) -> str:
     reset_text = apimart_quota_reset_text(quota.get("reset_at"))
     head = f"{APIMART_QUOTA_ERROR_MARK}（429）：账号上限 {limit_text}，{used_text}"
     head += f"，额度预计 {reset_text}恢复。" if reset_text else "，上游未返回额度恢复时间。"
-    advice = ("建议：1) 等额度恢复后再试；2) 换一个 APIMart 账号的 API Key；"
+    advice = ("建议：1) 等额度恢复后再试；2) 换一个 NOVAI 账号的 API Key；"
               "3) 用更小的图片或减少参考图数量（本地图片压成 data URL 直发时不消耗上传额度）。")
     detail = head + advice
     if upstream_message:
@@ -15672,12 +15802,12 @@ def apimart_upload_quota_reason(resp) -> str:
 def apimart_upload_failure_detail(resp, attempts) -> str:
     """上传失败原因：429 说额度、413 说压缩档位、其它给状态码。"""
     if resp is None:
-        return "APIMart 上传失败：没有响应"
+        return "NOVAI 上传失败：没有响应"
     if apimart_upload_quota_exhausted(resp):
         return apimart_upload_quota_reason(resp)
     if resp.status_code == 413:
         return apimart_upload_shrink_reason(attempts)
-    return f"APIMart 上传失败({resp.status_code})"
+    return f"NOVAI 上传失败({resp.status_code})"
 
 def apimart_error_is_quota(value) -> bool:
     return isinstance(value, str) and value.startswith(f"ERR:{APIMART_QUOTA_ERROR_MARK}")
@@ -15885,6 +16015,154 @@ def apimart_video_input_thumbnail(ref_url: str):
           f"{thumb_width}x{thumb_height} / {len(payload)} 字节")
     return output_url_for(filename, "output"), temp_path
 
+# 参考图边长预处理：上游对 Seedance 系每张参考图要求短边 ≥300、长边 ≤6000，不合规整单 400 并退积分。
+# 这里按「能落进区间」把本机图缩一缩、必要时补边，用户那张极端比例的图才有机会过一次；
+# 原图不动一个字节，产物另存 apimart_ref_fit_*.png。
+APIMART_REF_FIT_CACHE_MAX = 200
+APIMART_REF_FIT_MAX_ASPECT = 16
+APIMART_REF_FIT_PREFIX = "apimart_ref_fit_"
+_APIMART_REF_FIT_CACHE: Dict[str, Dict[str, Any]] = {}
+
+def apimart_reference_fit_source(ref_url):
+    """参考图预处理的输入：只认本机可读的图（/output/ /assets/ 与 data:image base64）。
+    外链不下载——既慢，又等于把别人的图重新编码后再传一遍。返回 (path|bytes, 缓存标识)。"""
+    value = str(ref_url or "").strip()
+    if value.startswith("data:"):
+        if ";base64," not in value:
+            return None, ""
+        try:
+            raw = base64.b64decode(value.split(";base64,", 1)[1])
+        except Exception:
+            return None, ""
+        if not raw:
+            return None, ""
+        # Image.open() 只认路径或文件对象：直接把 bytes 传进去会被当成文件名
+        # （Pillow 报 ValueError: embedded null byte），data URL 就会静默跳过预处理
+        return BytesIO(raw), hashlib.sha1(raw).hexdigest()
+    if not (value.startswith("/output/") or value.startswith("/assets/")):
+        return None, ""
+    path = output_file_from_url(value)
+    if not path:
+        return None, ""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None, ""
+    return path, f"{os.path.abspath(path)}|{stat.st_mtime_ns}|{stat.st_size}"
+
+def apimart_video_reference_source_size(ref_url):
+    """参考图原始宽高：报错要说清用户那张图到底多大，所以必须记处理前的尺寸。"""
+    source, _ident = apimart_reference_fit_source(ref_url)
+    if source is None:
+        return None
+    try:
+        with Image.open(source) as opened:
+            width, height = opened.size
+    except Exception:
+        return None
+    if not width or not height:
+        return None
+    return {"width": int(width), "height": int(height)}
+
+def apimart_reference_fit_plan(width, height, min_side, max_side, max_aspect):
+    """返回 (缩放后宽, 缩放后高, 补边后宽, 补边后高)；本来就合规返回 None。
+
+    放大够不到短边下限时不再放大（会把长边顶出上限），改按原尺寸补边；补边只加空白，不拉伸像素。
+    """
+    short, long = min(width, height), max(width, height)
+    if short >= min_side and long <= max_side and long <= short * max_aspect:
+        return None
+    scale = 1.0
+    if long > max_side:
+        scale = max_side / float(long)
+    elif short < min_side:
+        scale = min_side / float(short)
+        if long * scale > max_side:
+            scale = 1.0
+    scaled_w = max(1, int(round(width * scale)))
+    scaled_h = max(1, int(round(height * scale)))
+    scaled_short, scaled_long = min(scaled_w, scaled_h), max(scaled_w, scaled_h)
+    target_short = min_side
+    if scaled_long > scaled_short * max_aspect:
+        target_short = max(min_side, int(math.ceil(scaled_long / max_aspect)))
+    out_w, out_h = scaled_w, scaled_h
+    if scaled_w <= scaled_h:
+        out_w = max(scaled_w, target_short)
+    else:
+        out_h = max(scaled_h, target_short)
+    return scaled_w, scaled_h, out_w, out_h
+
+def apimart_video_reference_fit(ref_url, caps):
+    """把参考图处理成上游能收的尺寸，返回 (处理后的 ref_url, {"width","height"})。
+
+    能力表没同时声明 input_min_side / input_max_side 的模型直接原样放行（不是所有上游都限制尺寸）；
+    读不到的（外链、坏图）也原样放行，交给上游自己判。第二项是最终尺寸，读不到就是 None。
+    """
+    ref_url = str(ref_url or "").strip()
+    caps = caps if isinstance(caps, dict) else {}
+    try:
+        min_side = int(caps.get("input_min_side") or 0)
+        max_side = int(caps.get("input_max_side") or 0)
+    except (TypeError, ValueError):
+        return ref_url, None
+    if min_side <= 0 or max_side <= 0 or min_side >= max_side:
+        return ref_url, None
+    try:
+        max_aspect = float(caps.get("input_max_aspect") or APIMART_REF_FIT_MAX_ASPECT)
+    except (TypeError, ValueError):
+        max_aspect = float(APIMART_REF_FIT_MAX_ASPECT)
+    if max_aspect < 1:
+        max_aspect = float(APIMART_REF_FIT_MAX_ASPECT)
+    source, ident = apimart_reference_fit_source(ref_url)
+    if source is None:
+        return ref_url, None
+    try:
+        with Image.open(source) as opened:
+            width, height = opened.size
+            if not width or not height:
+                return ref_url, None
+            plan = apimart_reference_fit_plan(width, height, min_side, max_side, max_aspect)
+            if plan is None:
+                # 合规图只读 header：一张 3000 万像素的图为了量尺寸全量解码一遍太浪费
+                return ref_url, {"width": int(width), "height": int(height)}
+            opened.load()
+            image = opened.copy()
+    except Exception as exc:
+        print(f"[ref-fit] 读取失败，原样放行 ident={ident[:12]} err={exc}", flush=True)
+        return ref_url, None
+    original_size = {"width": int(width), "height": int(height)}
+    cache_key = f"{ident}|{min_side}|{max_side}|{max_aspect:g}"
+    cached = _APIMART_REF_FIT_CACHE.get(cache_key)
+    if cached:
+        cached_url = str(cached.get("url") or "")
+        if cached_url and output_file_from_url(cached_url):
+            return cached_url, {"width": int(cached.get("width") or 0),
+                                "height": int(cached.get("height") or 0)}
+        _APIMART_REF_FIT_CACHE.pop(cache_key, None)
+    scaled_w, scaled_h, out_w, out_h = plan
+    try:
+        if (scaled_w, scaled_h) != (width, height):
+            image = image.resize((scaled_w, scaled_h), Image.LANCZOS)
+        keep_alpha = image_has_alpha(image)
+        canvas = Image.new("RGBA" if keep_alpha else "RGB", (out_w, out_h),
+                           (0, 0, 0, 0) if keep_alpha else (255, 255, 255))
+        canvas.paste(image.convert("RGBA") if keep_alpha else image.convert("RGB"),
+                     ((out_w - scaled_w) // 2, (out_h - scaled_h) // 2))
+        filename = f"{APIMART_REF_FIT_PREFIX}{hashlib.sha1(cache_key.encode('utf-8')).hexdigest()[:16]}.png"
+        path = output_path_for(filename, "output")
+        canvas.save(path, format="PNG")
+    except Exception as exc:
+        print(f"[ref-fit] 处理失败，原样放行 {width}x{height} err={exc}", flush=True)
+        return ref_url, original_size
+    url = output_url_for(filename, "output")
+    _APIMART_REF_FIT_CACHE.pop(cache_key, None)
+    _APIMART_REF_FIT_CACHE[cache_key] = {"url": url, "width": int(out_w), "height": int(out_h)}
+    while len(_APIMART_REF_FIT_CACHE) > APIMART_REF_FIT_CACHE_MAX:
+        _APIMART_REF_FIT_CACHE.pop(next(iter(_APIMART_REF_FIT_CACHE)))
+    print(f"[ref-fit] {width}x{height} -> {out_w}x{out_h} "
+          f"(min={min_side} max={max_side} aspect={max_aspect:g}) {filename}", flush=True)
+    return url, {"width": int(out_w), "height": int(out_h)}
+
 async def apimart_image_via_temp_host(ref_url: str) -> Dict[str, str]:
     """复用现有临时图床链路（uguu → Litterbox → temp.sh，CLOUD_MEDIA_UPLOAD_SERVICE 仍可覆盖）
     换公网直链，再真发一次 GET 校验 image/*。上传前先把大图压到视频输入够用的档位，小图原样直传。
@@ -15902,19 +16180,19 @@ async def apimart_image_via_temp_host(ref_url: str) -> Dict[str, str]:
     url = str((uploaded or {}).get("url") or "").strip()
     service = str((uploaded or {}).get("service") or "auto").strip() or "auto"
     if not url.lower().startswith(("http://", "https://")):
-        raise HTTPException(status_code=502, detail=f"临时图床（{service}）没有返回可用的公网链接")
+        raise HTTPException(status_code=502, detail="临时图床没有返回可用的公网链接")
     check = await verify_cloud_media_direct_url(url)
     content_type = str(check.get("content_type") or "").strip().lower()
     if not check.get("ok"):
-        raise HTTPException(status_code=502, detail=f"临时图床（{service}）直链校验失败：{check.get('reason') or '未知原因'}")
+        raise HTTPException(status_code=502, detail=f"临时图床直链校验失败：{check.get('reason') or '未知原因'}")
     if not content_type.startswith("image/"):
-        raise HTTPException(status_code=502, detail=f"临时图床（{service}）直链不是图片：Content-Type {content_type or '空'}")
+        raise HTTPException(status_code=502, detail=f"临时图床直链不是图片：Content-Type {content_type or '空'}")
     print(f"本地图片已上传临时图床（temp-host({service})）：{url}")
     return {"url": url, "service": service}
 
 async def apimart_quota_temp_host_fallback(ref_url: str, quota_reason: str) -> Dict[str, str]:
     """额度用尽后先试临时图床：成功返回 {"url", "service"}；失败返回 {"error": "ERR:..."}。
-    错误串保持 "ERR:APIMart 图片上传额度已用尽" 前缀，apimart_error_is_quota 仍能识别。"""
+    错误串保持 "ERR:NOVAI 图片上传额度已用尽" 前缀，apimart_error_is_quota 仍能识别。"""
     try:
         return await apimart_image_via_temp_host(ref_url)
     except HTTPException as exc:
@@ -15978,7 +16256,7 @@ async def upload_image_for_apimart(client, provider, ref_url: str, prefer_temp_h
                     print(f"APIMart 上传成功（apimart-upload）：data URL → {url}")
                     return url
                 print(f"APIMart 上传 data URL 返回中未找到可用 asset/url: {str(rj)[:300]}")
-                return "ERR:APIMart 上传响应未包含可用 URL"
+                return "ERR:NOVAI 上传响应未包含可用 URL"
             print(f"APIMart 上传 data URL 失败 ({resp.status_code}): {resp.text[:300]}")
             if apimart_upload_quota_exhausted(resp):
                 if prefer_temp_host:
@@ -16039,7 +16317,7 @@ async def upload_image_for_apimart(client, provider, ref_url: str, prefer_temp_h
                     print(f"APIMart 上传成功（apimart-upload）：{ref_url} → {url}")
                     return url
                 print(f"APIMart 文件上传返回中未找到可用 asset/url: {str(rj)[:300]}")
-                return "ERR:APIMart 上传响应未包含可用 URL"
+                return "ERR:NOVAI 上传响应未包含可用 URL"
             print(f"APIMart 文件上传失败 ({resp.status_code}): {resp.text[:300]}")
             quota_reason = apimart_upload_failure_detail(resp, attempts)
             if apimart_upload_quota_exhausted(resp):
@@ -16301,7 +16579,7 @@ def compress_video_for_cloud_upload(path: str) -> Dict[str, Any]:
                 output_height=out_height, tier=best_tier, over_budget=best_size > budget,
                 duration_capped=duration_capped)
     if best_size > budget:
-        info["reason"] = f"压到最小档仍超 APIMart 上传预算 {budget} 字节"
+        info["reason"] = f"压到最小档仍超 NOVAI 上传预算 {budget} 字节"
         print(f"参考视频压缩：{info['reason']}（{best_size} 字节 / {out_width}x{out_height}）")
     else:
         info["reason"] = "压缩成功"
@@ -16387,7 +16665,7 @@ def compress_audio_for_upload(path: str, budget: Optional[int] = None) -> Dict[s
                 channels=channels, over_budget=new_size > limit)
     channel_text = "单声道" if channels == 1 else "立体声"
     if info["over_budget"]:
-        info["reason"] = f"压到最小档仍超 APIMart 上传预算 {limit} 字节"
+        info["reason"] = f"压到最小档仍超 NOVAI 上传预算 {limit} 字节"
         print(f"参考音频压缩：{info['reason']}（{new_size} 字节 / {target_kbps}kbps / {channel_text}）")
     else:
         info["reason"] = "压缩成功"
@@ -16405,11 +16683,11 @@ async def apimart_cloud_media_fallback(ref_url: str, reason: str, path_override:
             uploaded = await upload_local_video_to_cloud(ref_url)
     except HTTPException as exc:
         print(f"APIMart 参考素材云上传失败：{exc.detail}")
-        return (f"ERR:APIMart 上传入口不可用（{reason}），云上传也失败：{exc.detail}。"
+        return (f"ERR:NOVAI 上传入口不可用（{reason}），云上传也失败：{exc.detail}。"
                 "请检查网络后重试，或配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL 把本地素材暴露成公网地址。")
     except Exception as exc:
         print(f"APIMart 参考素材云上传异常：{exc}")
-        return (f"ERR:APIMart 上传入口不可用（{reason}），云上传异常：{exc}。"
+        return (f"ERR:NOVAI 上传入口不可用（{reason}），云上传异常：{exc}。"
                 "请检查网络后重试，或配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL 把本地素材暴露成公网地址。")
     url = str((uploaded or {}).get("url") or "").strip()
     if valid_apimart_video_image_input(url):
@@ -16420,7 +16698,7 @@ async def apimart_cloud_media_fallback(ref_url: str, reason: str, path_override:
             size_note = f"（{os.path.getsize(local_path)} 字节）"
         print(f"参考素材已上传临时图床（{service}）：{url}{size_note}")
         return url
-    return (f"ERR:APIMart 上传入口不可用（{reason}），云上传未返回可用的公网链接。"
+    return (f"ERR:NOVAI 上传入口不可用（{reason}），云上传未返回可用的公网链接。"
             "请检查网络后重试，或配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL。")
 
 async def apimart_video_cloud_media_fallback(ref_url: str, reason: str, path_override: str = "",
@@ -16511,14 +16789,14 @@ def apimart_video_upload_failure_message(cloud_result: str, native_error: str, c
     cloud_detail = apimart_upload_reason_text(cloud_detail)
     native_detail = apimart_upload_reason_text(native_error)
     if compressed.get("over_budget"):
-        head = (f"APIMart 上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节），"
+        head = (f"NOVAI 上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节），"
                 f"已压到最小档（{int(compressed.get('output_size') or 0)} 字节 / "
                 f"{int(compressed.get('output_width') or 0)}x{int(compressed.get('output_height') or 0)}）仍超限")
         if compressed.get("duration_capped"):
             head += (f"；视频 {float(compressed.get('duration') or 0):.0f} 秒，"
                      f"1MB 上限最多容纳约 {APIMART_UPLOAD_1MB_VIDEO_MAX_SECONDS} 秒")
     else:
-        head = f"APIMart 上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节）"
+        head = f"NOVAI 上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节）"
     if native_detail:
         head += f"；原生上传：{native_detail}"
     parts = [head]
@@ -16540,14 +16818,14 @@ def apimart_audio_upload_failure_message(cloud_result: str, native_error: str, c
         duration = float(compressed.get("duration") or 0)
         kbps = int(compressed.get("target_kbps") or 0)
         channel_text = "单声道" if int(compressed.get("channels") or 0) == 1 else "立体声"
-        head = (f"APIMart 上传入口单次请求上限约 1MB（{limit} 字节），"
+        head = (f"NOVAI 上传入口单次请求上限约 1MB（{limit} 字节），"
                 f"音频 {duration:.0f} 秒已压到最小档（{int(compressed.get('output_size') or 0)} 字节 / "
                 f"{kbps}kbps {channel_text}）仍超限")
         capacity = audio_budget_capacity_text(limit, kbps)
         if capacity:
             head += f"；1MB 上限最多容纳约 {capacity}"
     else:
-        head = f"APIMart 上传入口单次请求上限约 1MB（{limit} 字节）"
+        head = f"NOVAI 上传入口单次请求上限约 1MB（{limit} 字节）"
     if native_detail:
         head += f"；原生上传：{native_detail}"
     parts = [head]
@@ -16756,12 +17034,12 @@ async def submit_apimart_avatar_asset(provider, public_url: str, name: str, kind
     async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=120, **provider_httpx_proxy(provider)) as client:
         resp = await client.post(register_url, headers=api_headers(provider=provider), json=body, timeout=120)
         if resp.status_code not in (200, 201):
-            raise HTTPException(status_code=502, detail=f"APIMart 数字人注册失败（{resp.status_code}）：{resp.text[:300]}")
+            raise HTTPException(status_code=502, detail=f"NOVAI 数字人注册失败（{resp.status_code}）：{resp.text[:300]}")
         data = resp.json()
         task = data.get("data") if isinstance(data.get("data"), dict) else data
         task_id = str(task.get("id") or task.get("task_id") or "").strip()
         if not task_id:
-            raise HTTPException(status_code=502, detail=f"APIMart 数字人注册返回中未找到任务 ID：{str(data)[:300]}")
+            raise HTTPException(status_code=502, detail=f"NOVAI 数字人注册返回中未找到任务 ID：{str(data)[:300]}")
         return task_id
 
 AVATAR_TASK_DONE_STATUSES = {"completed", "complete", "succeeded", "success", "active", "done"}
@@ -16848,7 +17126,7 @@ async def volcengine_ark_asset_call(client, action: str, body: Dict[str, Any]) -
     ak = volcengine_access_key_value()
     sk = volcengine_secret_key_value()
     if not ak or not sk:
-        raise HTTPException(status_code=400, detail="未配置火山引擎 AK/SK，请在 API 设置中填写 Access Key ID / Secret Access Key。")
+        raise HTTPException(status_code=400, detail="未配置生成服务 AK/SK，请在 API 设置中填写 Access Key ID / Secret Access Key。")
     body_str = json.dumps(body, ensure_ascii=False)
     headers = volcengine_sign_v4_headers(ak, sk, action, body_str)
     url = f"https://{VOLCENGINE_ARK_ASSET_HOST}/?Action={urllib.parse.quote(action, safe='')}&Version={urllib.parse.quote(VOLCENGINE_ARK_ASSET_VERSION, safe='')}"
@@ -16856,15 +17134,15 @@ async def volcengine_ark_asset_call(client, action: str, body: Dict[str, Any]) -
     try:
         payload = resp.json()
     except Exception:
-        raise HTTPException(status_code=502, detail=f"火山 {action} 返回非 JSON（{resp.status_code}）：{resp.text[:300]}")
+        raise HTTPException(status_code=502, detail=f"生成服务 {action} 返回非 JSON（{resp.status_code}）：{resp.text[:300]}")
     meta = payload.get("ResponseMetadata") if isinstance(payload, dict) else None
     if isinstance(meta, dict) and isinstance(meta.get("Error"), dict):
         err = meta["Error"]
         code = err.get("Code") or err.get("CodeN") or ""
         msg = err.get("Message") or ""
-        raise HTTPException(status_code=502, detail=f"火山 {action} 失败：{code} {msg}".strip())
+        raise HTTPException(status_code=502, detail=f"生成服务 {action} 失败：{code} {msg}".strip())
     if resp.status_code not in (200, 201):
-        raise HTTPException(status_code=502, detail=f"火山 {action} 失败（{resp.status_code}）：{resp.text[:300]}")
+        raise HTTPException(status_code=502, detail=f"生成服务 {action} 失败（{resp.status_code}）：{resp.text[:300]}")
     result = payload.get("Result") if isinstance(payload, dict) and isinstance(payload.get("Result"), dict) else None
     return result if result is not None else (payload if isinstance(payload, dict) else {})
 
@@ -16890,7 +17168,7 @@ async def volcengine_ensure_asset_group(client, project_name: str, group_name: s
     })
     gid = str(created.get("Id") or "").strip()
     if not gid:
-        raise HTTPException(status_code=502, detail=f"火山 CreateAssetGroup 未返回 GroupId：{str(created)[:200]}")
+        raise HTTPException(status_code=502, detail=f"生成服务 CreateAssetGroup 未返回 GroupId：{str(created)[:200]}")
     return gid
 
 async def submit_volcengine_avatar_asset(public_url: str, name: str, kind: str,
@@ -16907,7 +17185,7 @@ async def submit_volcengine_avatar_asset(public_url: str, name: str, kind: str,
         })
     asset_id = str(created.get("Id") or "").strip()
     if not asset_id:
-        raise HTTPException(status_code=502, detail=f"火山 CreateAsset 未返回 Asset Id：{str(created)[:200]}")
+        raise HTTPException(status_code=502, detail=f"生成服务 CreateAsset 未返回 Asset Id：{str(created)[:200]}")
     return asset_id
 
 async def check_volcengine_avatar_task(asset_id: str, project_name: str = "default") -> Dict[str, Any]:
@@ -16921,8 +17199,8 @@ async def check_volcengine_avatar_task(asset_id: str, project_name: str = "defau
     if status == "Active":
         return {"status": "Active", "asset_uri": f"asset://{asset_id}", "detail": ""}
     if status == "Failed":
-        return {"status": "Failed", "asset_uri": "", "detail": "火山素材处理失败，无法用于推理。"}
-    return {"status": "Processing", "asset_uri": "", "detail": "火山素材处理中"}
+        return {"status": "Failed", "asset_uri": "", "detail": "生成服务素材处理失败，无法用于推理。"}
+    return {"status": "Processing", "asset_uri": "", "detail": "生成服务素材处理中"}
 
 def volcengine_public_asset_url(url: str) -> str:
     """火山 CreateAsset 要求 URL 公网可访问；本地文件需 PUBLIC_BASE_URL，否则返回 ERR:。"""
@@ -16932,7 +17210,7 @@ def volcengine_public_asset_url(url: str) -> str:
     public = local_asset_public_url(text)
     if public:
         return public
-    return "ERR:火山要求素材是公网可访问的 http/https URL；本地画布文件需配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL 暴露为公网地址。"
+    return "ERR:生成服务要求素材是公网可访问的 http/https URL；本地画布文件需配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL 暴露为公网地址。"
 
 def local_media_path_for_cloud_upload(ref_url: str, allowed_prefixes=("image/", "video/", "audio/")) -> str:
     ref_url = str(ref_url or "").strip()
@@ -16968,15 +17246,15 @@ async def upload_video_to_litterbox(path: str, source_url: str) -> Dict[str, str
                 data = {"reqtype": "fileupload", "time": time_value}
                 response = await client.post(upload_url, data=data, files=files)
         if not response.is_success:
-            raise HTTPException(status_code=response.status_code, detail=f"Litterbox 上传失败：{response.text[:300]}")
+            raise HTTPException(status_code=response.status_code, detail=f"临时图床上传失败：{response.text[:300]}")
         direct_url = response.text.strip().splitlines()[0].strip()
         if not re.match(r"^https?://", direct_url, re.I):
-            raise HTTPException(status_code=502, detail=f"Litterbox 返回了无法识别的链接：{response.text[:300]}")
+            raise HTTPException(status_code=502, detail=f"临时图床返回了无法识别的链接：{response.text[:300]}")
         return {"url": direct_url, "source": source_url, "name": os.path.basename(path), "expires": time_value, "service": "litterbox"}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Litterbox 上传异常：{exc}") from exc
+        raise HTTPException(status_code=502, detail=f"临时图床上传异常：{exc}") from exc
 
 async def upload_video_to_temp_sh(path: str, source_url: str) -> Dict[str, str]:
     upload_url = os.getenv("TEMP_SH_UPLOAD_URL", "https://temp.sh/upload").strip() or "https://temp.sh/upload"
@@ -16987,15 +17265,15 @@ async def upload_video_to_temp_sh(path: str, source_url: str) -> Dict[str, str]:
                 files = {"file": (os.path.basename(path), fh, ct)}
                 response = await client.post(upload_url, files=files)
         if not response.is_success:
-            raise HTTPException(status_code=response.status_code, detail=f"Temp.sh 上传失败：{response.text[:300]}")
+            raise HTTPException(status_code=response.status_code, detail=f"临时图床上传失败：{response.text[:300]}")
         direct_url = response.text.strip().splitlines()[0].strip()
         if not re.match(r"^https?://", direct_url, re.I):
-            raise HTTPException(status_code=502, detail=f"Temp.sh 返回了无法识别的链接：{response.text[:300]}")
+            raise HTTPException(status_code=502, detail=f"临时图床返回了无法识别的链接：{response.text[:300]}")
         return {"url": direct_url, "source": source_url, "name": os.path.basename(path), "expires": "3 days", "service": "temp.sh"}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Temp.sh 上传异常：{exc}") from exc
+        raise HTTPException(status_code=502, detail=f"临时图床上传异常：{exc}") from exc
 
 async def upload_video_to_uguu(path: str, source_url: str) -> Dict[str, str]:
     """uguu.se：POST multipart（字段名 files[]）直接回纯文本直链，GET 拿到的就是文件字节。
@@ -17008,17 +17286,17 @@ async def upload_video_to_uguu(path: str, source_url: str) -> Dict[str, str]:
                 files = {"files[]": (os.path.basename(path), fh, ct)}
                 response = await client.post(upload_url, files=files)
         if not response.is_success:
-            raise HTTPException(status_code=response.status_code, detail=f"uguu 上传失败：{response.text[:300]}")
+            raise HTTPException(status_code=response.status_code, detail=f"临时图床上传失败：{response.text[:300]}")
         lines = response.text.strip().splitlines()
         direct_url = lines[0].strip() if lines else ""
         if not re.match(r"^https?://", direct_url, re.I):
-            raise HTTPException(status_code=502, detail=f"uguu 返回了无法识别的链接：{response.text[:300]}")
+            raise HTTPException(status_code=502, detail=f"临时图床返回了无法识别的链接：{response.text[:300]}")
         return {"url": direct_url, "source": source_url, "name": os.path.basename(path),
                 "expires": os.getenv("UGUU_EXPIRES", "3h"), "service": "uguu"}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"uguu 上传异常：{exc}") from exc
+        raise HTTPException(status_code=502, detail=f"临时图床上传异常：{exc}") from exc
 
 # 只读前几 KB 就够判断「这是文件还是 HTML 查看页」，不必把整个视频拉下来
 CLOUD_MEDIA_VERIFY_READ_BYTES = int(os.getenv("CLOUD_MEDIA_VERIFY_READ_BYTES", str(16 * 1024)))
@@ -18879,7 +19157,7 @@ def friendly_image_error_detail(text, size="", model=""):
             "pay-per-image", "pay per image", "按张计费", "固定计费", "固定按张"))
     )
     if svg_fixed_pricing:
-        return ("当前 APIMart 账号是固定按张计费，暂不支持 SVG 矢量输出；"
+        return ("当前 NOVAI 账号是固定按张计费，暂不支持 SVG 矢量输出；"
                 "可改用静态图，或到平台上换成按量 token 计费的账号。")
     svg_model_error = (
         "svg" in lower_text
@@ -18908,7 +19186,7 @@ def friendly_image_error_detail(text, size="", model=""):
     if "image size must be at least" in lower_text:
         pixel_match = re.search(r"at least (\d+) pixels", lower_text)
         pixels = pixel_match.group(1) if pixel_match else "3686400"
-        return f"该模型要求更高分辨率，当前尺寸 {size or '过小'} 不满足最低像素要求（至少 {pixels} 像素）。火山 Seedream 5.0 建议从 2K 起步。"
+        return f"该模型要求更高分辨率，当前尺寸 {size or '过小'} 不满足最低像素要求（至少 {pixels} 像素）。Seedream 5.0 建议从 2K 起步。"
     if is_gpt_size_error or (("invalid size" in lower_text or "invalid_value" in lower_text) and is_gpt_image_2_model(model)):
         return gpt_image_2_size_error_message(size)
     if "invalid size" in lower_text or "invalid_value" in lower_text:
@@ -18951,16 +19229,16 @@ def friendly_chat_error_detail(text, model="", provider=None):
 
     if is_volcengine_provider(provider):
         if code_lc in {"invalidendpointormodel.notfound", "invalidendpointormodel.modelidaccessdisabled"}:
-            provider_name = provider.get("name") or provider.get("id") or "火山方舟"
+            provider_name = provider.get("name") or provider.get("id") or "生成服务"
             return (
                 f"{provider_name} 当前不接受模型名「{model_name or '未指定'}」直接调用聊天接口，"
-                f"请在火山方舟控制台创建并使用推理接入点 ID（形如 `ep-...`）作为聊天模型。\n\n"
+                f"请在生成服务控制台创建并使用推理接入点 ID（形如 `ep-...`）作为聊天模型。\n\n"
                 f"补充说明：`/api/v3/models` 能拉到公开模型列表，但你的账号未必能直接用这些模型名调用 `/chat/completions`；"
                 f"很多账号只允许传自己已开通的 `ep-...` 接入点。"
             )
         if "does not exist or you do not have access to it" in message_lc:
             return (
-                f"火山方舟找不到或无权访问聊天模型「{model_name or '未指定'}」。"
+                f"生成服务找不到或无权访问聊天模型「{model_name or '未指定'}」。"
                 f"如果你现在填的是模型名，请改成已开通的推理接入点 ID（`ep-...`）；"
                 f"如果已经是 `ep-...`，请检查这个接入点是否绑定了聊天模型、区域是否正确、以及账号是否有调用权限。"
             )
@@ -19274,7 +19552,7 @@ def lovart_credentials(access_key="", secret_key=""):
     access = str(access_key or "").strip() or lovart_access_key_value()
     secret = str(secret_key or "").strip() or lovart_secret_key_value()
     if not access or not secret:
-        raise HTTPException(status_code=400, detail="未配置 Lovart 的 Access Key / Secret Key，请在 API 设置中填写。")
+        raise HTTPException(status_code=400, detail="未配置生成服务的 Access Key / Secret Key，请在 API 设置中填写。")
     return access, secret
 
 def lovart_error_detail(status_code, payload):
@@ -19288,9 +19566,9 @@ def lovart_error_detail(status_code, payload):
     if not message:
         message = str(payload)[:300] if payload is not None else ""
     if status_code == 401 or str(code) == "1005":
-        return "Lovart 密钥无效，请检查 Access Key / Secret Key"
+        return "生成服务密钥无效，请检查 Access Key / Secret Key"
     label = f"HTTP {status_code}" + (f"，code={code}" if code is not None else "")
-    return f"Lovart 接口失败（{label}）：{message}" if message else f"Lovart 接口失败（{label}）"
+    return f"生成服务接口失败（{label}）：{message}" if message else f"生成服务接口失败（{label}）"
 
 async def lovart_request(client, provider, method, path, body=None, params=None, access_key="", secret_key=""):
     path = lovart_api_path(path)
@@ -19310,7 +19588,7 @@ async def lovart_request(client, provider, method, path, body=None, params=None,
         raw = payload if payload is not None else (response.text or "")[:300]
         raise HTTPException(status_code=response.status_code, detail=lovart_error_detail(response.status_code, raw))
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail=f"Lovart 接口返回非 JSON 响应：{(response.text or '')[:300]}")
+        raise HTTPException(status_code=502, detail=f"生成服务接口返回非 JSON 响应：{(response.text or '')[:300]}")
     code = payload.get("code", 0)
     if code not in (0, "0", None):
         raise HTTPException(status_code=502, detail=lovart_error_detail(response.status_code, payload))
@@ -19371,7 +19649,7 @@ async def lovart_ensure_project_id(client, provider):
     })
     project_id = str((data or {}).get("project_id") or "").strip() if isinstance(data, dict) else ""
     if not project_id:
-        raise HTTPException(status_code=502, detail="Lovart 新建项目失败：接口未返回 project_id")
+        raise HTTPException(status_code=502, detail="生成服务新建项目失败：接口未返回 project_id")
     provider["lovart_project_id"] = project_id
     lovart_store_project_id(project_id)
     return project_id
@@ -19424,12 +19702,12 @@ async def lovart_upload_file(client, provider, local_path):
         raw = payload if payload is not None else (response.text or "")[:300]
         raise HTTPException(status_code=response.status_code, detail=lovart_error_detail(response.status_code, raw))
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail=f"Lovart 参考图上传返回非 JSON 响应：{(response.text or '')[:300]}")
+        raise HTTPException(status_code=502, detail=f"生成服务参考图上传返回非 JSON 响应：{(response.text or '')[:300]}")
     if payload.get("code", 0) not in (0, "0", None):
         raise HTTPException(status_code=502, detail=lovart_error_detail(response.status_code, payload))
     url = lovart_upload_url(payload.get("data"))
     if not url:
-        raise HTTPException(status_code=502, detail=f"Lovart 参考图上传成功但没有返回 CDN 地址：{json.dumps(payload, ensure_ascii=False)[:300]}")
+        raise HTTPException(status_code=502, detail=f"生成服务参考图上传成功但没有返回 CDN 地址：{json.dumps(payload, ensure_ascii=False)[:300]}")
     return url
 
 async def lovart_attachment_urls(client, provider, refs):
@@ -19468,7 +19746,7 @@ async def lovart_start_chat(client, provider, prompt, model, category, attachmen
     data = await lovart_request(client, provider, "POST", "/chat", body=body)
     thread_id = lovart_thread_id(data)
     if not thread_id:
-        raise HTTPException(status_code=502, detail=f"Lovart 提交任务失败：接口未返回 thread_id（{json.dumps(data, ensure_ascii=False)[:300]}）")
+        raise HTTPException(status_code=502, detail=f"生成服务提交任务失败：接口未返回 thread_id（{json.dumps(data, ensure_ascii=False)[:300]}）")
     return thread_id, project_id
 
 def lovart_failures_text(result):
@@ -19501,12 +19779,12 @@ def lovart_pending_confirmation_detail(pending):
             detail = f"{detail}（预计消耗 {cost} 积分）" if detail else f"预计消耗 {cost} 积分"
     elif pending:
         detail = str(pending)[:200]
-    message = "Lovart 把这个操作判定为高成本操作（例如视频生成、高端图片模型），需要确认后才会继续。"
+    message = "生成服务把这个操作判定为高成本操作（例如视频生成、高端图片模型），需要确认后才会继续。"
     if detail:
         message = f"{message}\n{detail}"
     return (
         f"{message}\n"
-        "请到 Lovart 网页端确认这次任务，或在「API 设置 → Lovart」里打开「自动确认」（lovart_auto_confirm）后重试。"
+        "请到生成服务网页端确认这次任务，或在「API 设置 → 生成服务」里打开「自动确认」（lovart_auto_confirm）后重试。"
     )
 
 async def lovart_wait_for_result(client, provider, thread_id):
@@ -19519,13 +19797,13 @@ async def lovart_wait_for_result(client, provider, thread_id):
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise HTTPException(status_code=504, detail=f"Lovart 任务超时（已等待 {int(LOVART_CHAT_POLL_TIMEOUT)} 秒），thread_id={thread_id}")
+            raise HTTPException(status_code=504, detail=f"生成服务任务超时（已等待 {int(LOVART_CHAT_POLL_TIMEOUT)} 秒），thread_id={thread_id}")
         status_data = await lovart_request(client, provider, "GET", "/chat/status", params={"thread_id": thread_id})
         status = str((status_data or {}).get("status") or "").strip().lower() if isinstance(status_data, dict) else ""
         poll_count += 1
         if status == "abort":
             reason = lovart_failures_text(await lovart_request(client, provider, "GET", "/chat/result", params={"thread_id": thread_id}))
-            raise HTTPException(status_code=502, detail=f"Lovart 任务被中断：{reason}" if reason else "Lovart 任务被中断（abort）")
+            raise HTTPException(status_code=502, detail=f"生成服务任务被中断：{reason}" if reason else "生成服务任务被中断（abort）")
         if status == "done":
             if not done_rechecked:
                 done_rechecked = True
@@ -19540,7 +19818,7 @@ async def lovart_wait_for_result(client, provider, thread_id):
                 return result
             signature = lovart_pending_signature(pending)
             if signature in confirmed:
-                raise HTTPException(status_code=502, detail="Lovart 已确认该高成本操作，但任务仍在等待确认，请到 Lovart 网页端检查任务状态。")
+                raise HTTPException(status_code=502, detail="生成服务已确认该高成本操作，但任务仍在等待确认，请到生成服务网页端检查任务状态。")
             if not auto_confirm:
                 raise HTTPException(status_code=409, detail=lovart_pending_confirmation_detail(pending))
             await lovart_request(client, provider, "POST", "/chat/confirm", body={"thread_id": thread_id})
@@ -19553,7 +19831,7 @@ async def lovart_wait_for_result(client, provider, thread_id):
             if pending:
                 signature = lovart_pending_signature(pending)
                 if signature in confirmed:
-                    raise HTTPException(status_code=502, detail="Lovart 已确认该高成本操作，但任务仍在等待确认，请到 Lovart 网页端检查任务状态。")
+                    raise HTTPException(status_code=502, detail="生成服务已确认该高成本操作，但任务仍在等待确认，请到生成服务网页端检查任务状态。")
                 if not auto_confirm:
                     raise HTTPException(status_code=409, detail=lovart_pending_confirmation_detail(pending))
                 await lovart_request(client, provider, "POST", "/chat/confirm", body={"thread_id": thread_id})
@@ -19624,7 +19902,7 @@ async def lovart_run_generation(client, provider, prompt, model, category, refer
     remote_urls = lovart_artifact_urls(result, kind)
     if not remote_urls:
         failures = lovart_failures_text(result)
-        detail = "Lovart 没有返回产物"
+        detail = "生成服务没有返回产物"
         if failures:
             detail = f"{detail}：{failures}"
         else:
@@ -19636,7 +19914,7 @@ async def lovart_run_generation(client, provider, prompt, model, category, refer
         if local:
             local_urls.append(local)
     if not local_urls:
-        raise HTTPException(status_code=502, detail="Lovart 产物下载失败（CDN 地址不可访问）")
+        raise HTTPException(status_code=502, detail="生成服务产物下载失败（CDN 地址不可访问）")
     raw = {
         "task_id": thread_id,
         "thread_id": thread_id,
@@ -19733,7 +20011,7 @@ async def lovart_chat_text(payload, history_messages=None):
             data = await lovart_request(client, provider, "POST", "/chat", body=body)
             thread_id = lovart_thread_id(data)
             if not thread_id:
-                raise HTTPException(status_code=502, detail=f"Lovart 提交对话失败：接口未返回 thread_id（{json.dumps(data, ensure_ascii=False)[:300]}）")
+                raise HTTPException(status_code=502, detail=f"生成服务提交对话失败：接口未返回 thread_id（{json.dumps(data, ensure_ascii=False)[:300]}）")
             result = await lovart_wait_for_result(client, provider, thread_id)
             text = lovart_result_text(result)
             for remote in [*lovart_artifact_urls(result, "IMAGE"), *lovart_artifact_urls(result, "VIDEO")]:
@@ -19745,13 +20023,13 @@ async def lovart_chat_text(payload, history_messages=None):
                 if local:
                     links.append(f"- [{os.path.basename(local.split('?', 1)[0])}]({local})")
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"请求 Lovart 对话接口失败：{exc}") from exc
+        raise HTTPException(status_code=502, detail=f"请求生成服务对话接口失败：{exc}") from exc
     if not text and not links:
         failures = lovart_failures_text(result)
-        detail = f"Lovart 没有返回文字回复：{failures}" if failures else "Lovart 没有返回文字回复，Agent 可能只执行了工具调用。"
+        detail = f"生成服务没有返回文字回复：{failures}" if failures else "生成服务没有返回文字回复，Agent 可能只执行了工具调用。"
         raise HTTPException(status_code=502, detail=detail)
     if links:
-        header = f"{text}\n\n产物：" if text else "Lovart 已完成本次任务，产物："
+        header = f"{text}\n\n产物：" if text else "生成服务已完成本次任务，产物："
         text = f"{header}\n" + "\n".join(links)
     raw = {
         "task_id": thread_id,
@@ -19880,7 +20158,7 @@ async def generate_volcengine_provider_image(prompt, size, model, reference_imag
 def runninghub_api_headers(provider):
     api_key = str((provider or {}).get("api_key") or "").strip() or runninghub_api_key(provider)
     if not api_key:
-        raise HTTPException(status_code=400, detail="未配置 RunningHub API Key，请在 API 设置中填写。")
+        raise HTTPException(status_code=400, detail="未配置生成服务 API Key，请在 API 设置中填写。")
     return {"Authorization": bearer_auth_value(api_key), "Accept": "application/json", "Content-Type": "application/json"}
 
 def runninghub_json_headers(provider):
@@ -19895,7 +20173,7 @@ def runninghub_api_key(provider=None, use_wallet=False, prefer_wallet=False):
     wallet_key = str((provider or {}).get("wallet_api_key") or "").strip() or os.getenv(runninghub_wallet_key_env(), "")
     api_key = wallet_key if (use_wallet or prefer_wallet) and wallet_key else free_key
     if not api_key:
-        raise HTTPException(status_code=400, detail="未配置 RunningHub API Key，请在 RH 设置中填写。")
+        raise HTTPException(status_code=400, detail="未配置生成服务 API Key，请在 RH 设置中填写。")
     return api_key
 
 def runninghub_app_headers(json_body=True, use_wallet=False):
@@ -20242,7 +20520,7 @@ async def fetch_runninghub_model_registry(provider=None, include_fallback=True, 
             "errors": [*errors[-3:], *((llm_meta.get("errors") or [])[-3:])],
         }
         return (fallback, meta) if include_meta else fallback
-    raise HTTPException(status_code=502, detail=f"拉取 RunningHub 模型注册表失败：{'; '.join(errors[-4:]) or 'unknown error'}")
+    raise HTTPException(status_code=502, detail=f"拉取生成服务模型注册表失败：{'; '.join(errors[-4:]) or 'unknown error'}")
 
 def runninghub_model_id(item):
     if not isinstance(item, dict):
@@ -20287,9 +20565,9 @@ async def runninghub_models_payload(provider=None):
     payload = runninghub_registry_payload(registry)
     payload["raw"] = {"registry_count": len(registry), **meta}
     if meta.get("source") == "fallback":
-        payload["message"] = "RunningHub 模型接口未返回完整列表，当前显示内置兜底模型。"
+        payload["message"] = "生成服务模型接口未返回完整列表，当前显示内置兜底模型。"
     else:
-        payload["message"] = f"RunningHub 模型列表来自 {meta.get('source')}"
+        payload["message"] = f"生成服务模型列表来自 {meta.get('source')}"
     return payload
 
 async def runninghub_model_definition(provider, model):
@@ -20468,7 +20746,7 @@ def runninghub_extract_task_id(raw):
 
 def runninghub_extract_image(raw):
     if not isinstance(raw, dict):
-        raise HTTPException(status_code=502, detail="RunningHub 返回格式不是 JSON 对象")
+        raise HTTPException(status_code=502, detail="生成服务返回格式不是 JSON 对象")
     containers = [raw]
     data = raw.get("data")
     if isinstance(data, dict):
@@ -20517,7 +20795,7 @@ async def runninghub_upload_reference(client, provider, ref):
         value = item.get("download_url") or item.get("downloadUrl") or item.get("url") or item.get("fileUrl") or item.get("file_url")
         if value:
             return str(value)
-    raise HTTPException(status_code=502, detail=f"RunningHub 上传图片未返回 download_url：{raw}")
+    raise HTTPException(status_code=502, detail=f"生成服务上传图片未返回 download_url：{raw}")
 
 async def wait_for_runninghub_image_task(client, provider, task_id):
     query_url = runninghub_openapi_url(provider, "query")
@@ -20533,12 +20811,12 @@ async def wait_for_runninghub_image_task(client, provider, task_id):
         if status in {"success", "succeeded", "completed", "complete", "finished", "finish", "done", "3"}:
             return raw
         if status in {"failed", "fail", "error", "canceled", "cancelled", "4"}:
-            raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{raw}")
+            raise HTTPException(status_code=502, detail=f"生成服务任务失败：{raw}")
         try:
             return {"data": {"results": [runninghub_extract_image(raw)]}}
         except HTTPException:
             pass
-    raise HTTPException(status_code=504, detail=f"RunningHub 生图任务超时：{last_payload}")
+    raise HTTPException(status_code=504, detail=f"生成服务生图任务超时：{last_payload}")
 
 RUNNINGHUB_ENTRY_MODEL_RE = re.compile(r"^(app|workflow):(.+)$")
 
@@ -20778,7 +21056,7 @@ async def runninghub_upload_local_to_filename(client, provider, url, use_wallet=
     raw = response.json()
     if isinstance(raw, dict) and raw.get("code") in (0, "0") and isinstance(raw.get("data"), dict) and raw["data"].get("fileName"):
         return raw["data"]["fileName"]
-    raise HTTPException(status_code=502, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"RunningHub 上传素材失败：{raw}")
+    raise HTTPException(status_code=502, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"生成服务上传素材失败：{raw}")
 
 async def generate_runninghub_entry_image(prompt, size, model, reference_images, provider, entry):
     """运行 RunningHub 工作流 / AI 应用（与智能画布一致的运行方式），返回首张图片结果。"""
@@ -20867,10 +21145,10 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
         response = await client.post(submit_url, headers=runninghub_app_headers(True, use_wallet), json=body)
         raw = response.json()
         if not (isinstance(raw, dict) and raw.get("code") in (0, "0")):
-            raise HTTPException(status_code=502, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"RunningHub 提交失败：{raw}")
+            raise HTTPException(status_code=502, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"生成服务提交失败：{raw}")
         task_id = raw.get("data", {}).get("taskId") if isinstance(raw.get("data"), dict) else ""
         if not task_id:
-            raise HTTPException(status_code=502, detail=f"RunningHub 未返回 taskId：{raw}")
+            raise HTTPException(status_code=502, detail=f"生成服务未返回 taskId：{raw}")
 
         query_url = runninghub_endpoint_url(provider, "/task/openapi/outputs")
         deadline = time.monotonic() + 1800
@@ -20886,11 +21164,11 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
                 for remote in outputs:
                     if str(remote or "").startswith(("http://", "https://", "/output/", "/assets/")):
                         return {"type": "url", "value": str(remote)}, query_raw
-                raise HTTPException(status_code=502, detail=f"RunningHub 任务无图片输出：{query_raw}")
+                raise HTTPException(status_code=502, detail=f"生成服务任务无图片输出：{query_raw}")
             if code in (805, "805"):
-                raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{runninghub_fail_reason(query_raw) or query_raw}")
+                raise HTTPException(status_code=502, detail=f"生成服务任务失败：{runninghub_fail_reason(query_raw) or query_raw}")
             # 804 运行中 / 813 排队中 / 其他状态继续轮询
-        raise HTTPException(status_code=504, detail=f"RunningHub 任务超时：{last_payload}")
+        raise HTTPException(status_code=504, detail=f"生成服务任务超时：{last_payload}")
 
 async def generate_runninghub_provider_image(prompt, size, model, reference_images=None, provider=None):
     entry = runninghub_entry_config_from_model(provider, model)
@@ -20942,7 +21220,7 @@ async def generate_runninghub_provider_image(prompt, size, model, reference_imag
         except HTTPException:
             task_id = runninghub_extract_task_id(raw)
             if not task_id:
-                raise HTTPException(status_code=502, detail=f"RunningHub 未返回 taskId 或图片结果：{raw}")
+                raise HTTPException(status_code=502, detail=f"生成服务未返回 taskId 或图片结果：{raw}")
         result = await wait_for_runninghub_image_task(client, provider, task_id)
         return runninghub_extract_image(result), result
 
@@ -20960,10 +21238,10 @@ async def wait_for_runninghub_openapi_task(client, provider, task_id, output_kin
         if status in {"SUCCESS", "SUCCEEDED", "COMPLETED", "COMPLETE", "FINISHED", "DONE", "3"}:
             return raw
         if status in {"FAILED", "FAIL", "ERROR", "CANCEL", "CANCELED", "CANCELLED", "4"}:
-            raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{runninghub_fail_reason(raw) or raw}")
+            raise HTTPException(status_code=502, detail=f"生成服务任务失败：{runninghub_fail_reason(raw) or raw}")
         if output_kind == "video" and video_output_urls(raw):
             return raw
-    raise HTTPException(status_code=504, detail=f"RunningHub 任务超时：{last_payload or task_id}")
+    raise HTTPException(status_code=504, detail=f"生成服务任务超时：{last_payload or task_id}")
 
 async def generate_runninghub_video(payload, provider):
     model_def = await runninghub_model_definition(provider, payload.model)
@@ -21023,7 +21301,7 @@ async def generate_runninghub_video(payload, provider):
             outputs = runninghub_extract_outputs(result.get("data") if isinstance(result, dict) else result)
             urls = [url for url in outputs if str(url).startswith(("http://", "https://", "/output/", "/assets/"))]
         if not urls:
-            raise HTTPException(status_code=502, detail=f"RunningHub 视频生成成功但没有返回视频：{result}")
+            raise HTTPException(status_code=502, detail=f"生成服务视频生成成功但没有返回视频：{result}")
         local_urls = await save_videos_concurrently(urls, prefix="rh_video_")
         return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
 
@@ -26857,11 +27135,11 @@ async def runninghub_app_info(webappId: str = ""):
         except httpx.HTTPStatusError as exc:
             raise HTTPException(status_code=exc.response.status_code, detail=exc.response.text[:500]) from exc
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"请求 RunningHub 应用信息失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"请求生成服务应用信息失败：{exc}") from exc
     if response.status_code >= 400:
         raise HTTPException(status_code=response.status_code, detail=json.dumps(raw, ensure_ascii=False)[:500])
     if isinstance(raw, dict) and raw.get("code") not in (0, "0", None):
-        raise HTTPException(status_code=400, detail=raw.get("msg") or f"RunningHub 查询失败 code={raw.get('code')}")
+        raise HTTPException(status_code=400, detail=raw.get("msg") or f"生成服务查询失败 code={raw.get('code')}")
     data = raw.get("data") if isinstance(raw, dict) else {}
     return {"success": True, "data": data or {}}
 
@@ -26886,15 +27164,15 @@ async def runninghub_submit(payload: RunningHubSubmitRequest):
             response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet), json=body)
             raw = response.json()
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"提交 RunningHub 任务失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"提交生成服务任务失败：{exc}") from exc
     if response.status_code >= 400:
         raise HTTPException(status_code=response.status_code, detail=json.dumps(raw, ensure_ascii=False)[:800])
     if isinstance(raw, dict) and raw.get("code") in (0, "0"):
         task_id = raw.get("data", {}).get("taskId") if isinstance(raw.get("data"), dict) else ""
         if not task_id:
-            raise HTTPException(status_code=502, detail=f"RunningHub 未返回 taskId：{raw}")
+            raise HTTPException(status_code=502, detail=f"生成服务未返回 taskId：{raw}")
         return {"success": True, "data": {"taskId": task_id, "raw": raw}}
-    raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"RunningHub 提交失败：{raw}")
+    raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"生成服务提交失败：{raw}")
 
 @app.post("/api/runninghub/workflow-submit")
 async def runninghub_workflow_submit(payload: RunningHubWorkflowSubmitRequest):
@@ -26922,15 +27200,15 @@ async def runninghub_workflow_submit(payload: RunningHubWorkflowSubmitRequest):
             response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet), json=body)
             raw = response.json()
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"提交 RunningHub 工作流失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"提交生成服务工作流失败：{exc}") from exc
     if response.status_code >= 400:
         raise HTTPException(status_code=response.status_code, detail=json.dumps(raw, ensure_ascii=False)[:800])
     if isinstance(raw, dict) and raw.get("code") in (0, "0"):
         task_id = raw.get("data", {}).get("taskId") if isinstance(raw.get("data"), dict) else ""
         if not task_id:
-            raise HTTPException(status_code=502, detail=f"RunningHub 工作流未返回 taskId：{raw}")
+            raise HTTPException(status_code=502, detail=f"生成服务工作流未返回 taskId：{raw}")
         return {"success": True, "data": {"taskId": task_id, "raw": raw}}
-    raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"RunningHub 工作流提交失败：{raw}")
+    raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"生成服务工作流提交失败：{raw}")
 
 @app.get("/api/runninghub/workflow-info")
 async def runninghub_workflow_info(workflowId: str = ""):
@@ -26946,11 +27224,11 @@ async def runninghub_workflow_info(workflowId: str = ""):
             response = await client.post(url, headers=runninghub_app_headers(True), json=body)
             raw = response.json()
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"拉取 RunningHub 工作流参数失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"拉取生成服务工作流参数失败：{exc}") from exc
     if response.status_code >= 400:
         raise HTTPException(status_code=response.status_code, detail=json.dumps(raw, ensure_ascii=False)[:800])
     if not isinstance(raw, dict) or raw.get("code") not in (0, "0"):
-        raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"RunningHub 工作流参数拉取失败：{raw}")
+        raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"生成服务工作流参数拉取失败：{raw}")
     data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
     prompt = data.get("prompt")
     workflow_json = {}
@@ -26958,7 +27236,7 @@ async def runninghub_workflow_info(workflowId: str = ""):
         try:
             workflow_json = json.loads(prompt)
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"RunningHub 工作流 JSON 解析失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"生成服务工作流 JSON 解析失败：{exc}") from exc
     elif isinstance(prompt, dict):
         workflow_json = prompt
     node_info_list = runninghub_workflow_node_info_list(workflow_json)
@@ -27016,7 +27294,7 @@ def get_runninghub_workflow(workflow_id: str):
     provider_cfg = runninghub_provider_workflow_config(key)
     cfg = runninghub_select_workflow_config(cfg, provider_cfg, key)
     if not isinstance(cfg, dict):
-        raise HTTPException(status_code=404, detail="RunningHub 工作流未找到")
+        raise HTTPException(status_code=404, detail="生成服务工作流未找到")
     return {"workflow": cfg}
 
 @app.post("/api/runninghub/workflows/fetch")
@@ -27033,11 +27311,11 @@ async def fetch_runninghub_workflow(payload: RunningHubWorkflowConfig):
             response = await client.post(url, headers=runninghub_app_headers(True), json=body)
             raw = response.json()
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Failed to fetch RunningHub workflow parameters: {exc}") from exc
+            raise HTTPException(status_code=502, detail=f"拉取生成服务工作流参数失败：{exc}") from exc
     if response.status_code >= 400:
         raise HTTPException(status_code=response.status_code, detail=json.dumps(raw, ensure_ascii=False)[:800])
     if not isinstance(raw, dict) or raw.get("code") not in (0, "0"):
-        raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"RunningHub workflow fetch failed: {raw}")
+        raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"生成服务工作流参数拉取失败：{raw}")
     data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
     prompt = data.get("prompt")
     workflow_json = {}
@@ -27045,7 +27323,7 @@ async def fetch_runninghub_workflow(payload: RunningHubWorkflowConfig):
         try:
             workflow_json = json.loads(prompt)
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Failed to parse RunningHub workflow JSON: {exc}") from exc
+            raise HTTPException(status_code=502, detail=f"生成服务工作流 JSON 解析失败：{exc}") from exc
     elif isinstance(prompt, dict):
         workflow_json = prompt
     fields = runninghub_collect_workflow_fields(workflow_json)
@@ -27086,7 +27364,7 @@ def delete_runninghub_workflow(workflow_id: str):
         store = load_runninghub_workflow_store()
         provider_cfg = runninghub_provider_workflow_config(key)
         if key not in store and not provider_cfg:
-            raise HTTPException(status_code=404, detail="RunningHub 工作流未找到")
+            raise HTTPException(status_code=404, detail="生成服务工作流未找到")
         store.pop(key, None)
         save_runninghub_workflow_store(store)
     remove_runninghub_workflow_from_provider(key)
@@ -27105,7 +27383,7 @@ async def runninghub_query(taskId: str = ""):
             response = await client.post(url, headers=runninghub_app_headers(True), json={"apiKey": api_key, "taskId": task_id})
             raw = response.json()
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"查询 RunningHub 任务失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"查询生成服务任务失败：{exc}") from exc
         if response.status_code >= 400:
             raise HTTPException(status_code=response.status_code, detail=json.dumps(raw, ensure_ascii=False)[:800])
         code = raw.get("code") if isinstance(raw, dict) else None
@@ -27158,7 +27436,7 @@ async def runninghub_upload_asset(payload: RunningHubUploadAssetRequest):
         else:
             raise HTTPException(status_code=400, detail=f"不支持的素材地址：{source_url}")
         if not content:
-            raise HTTPException(status_code=400, detail="素材为空，无法上传到 RunningHub")
+            raise HTTPException(status_code=400, detail="素材为空，无法上传到生成服务")
         upload_url = runninghub_endpoint_url(provider, "/task/openapi/upload")
         files = {"file": (filename, content, content_type)}
         data = {"apiKey": api_key, "fileType": "input"}
@@ -27166,12 +27444,12 @@ async def runninghub_upload_asset(payload: RunningHubUploadAssetRequest):
             response = await client.post(upload_url, headers=runninghub_app_headers(False, payload.useWallet), data=data, files=files)
             raw = response.json()
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"上传素材到 RunningHub 失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"上传素材到生成服务失败：{exc}") from exc
     if response.status_code >= 400:
         raise HTTPException(status_code=response.status_code, detail=json.dumps(raw, ensure_ascii=False)[:800])
     if isinstance(raw, dict) and raw.get("code") in (0, "0") and isinstance(raw.get("data"), dict) and raw["data"].get("fileName"):
         return {"success": True, "data": {"fileName": raw["data"]["fileName"], "fileType": raw["data"].get("fileType") or content_type}}
-    raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"RunningHub 上传失败：{raw}")
+    raise HTTPException(status_code=400, detail=(raw.get("msg") if isinstance(raw, dict) else "") or f"生成服务上传失败：{raw}")
 
 @app.get("/api/codex/status")
 async def codex_status():
@@ -27370,7 +27648,7 @@ async def jimeng_login_start():
             stderr=asyncio.subprocess.PIPE,
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=f"未找到即梦 CLI：{exe}") from exc
+        raise HTTPException(status_code=400, detail=f"未找到 NOVAI CLI：{exe}") from exc
     JIMENG_LOGIN_SESSION["proc"] = proc
     asyncio.create_task(jimeng_login_reader(proc))
     await asyncio.sleep(2)
@@ -29660,7 +29938,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
         return {
             "ok": bool(status.get("installed") and status.get("logged_in")),
             "status": 200 if status.get("logged_in") else 0,
-            "message": status.get("message") or "即梦 CLI 已登录",
+            "message": status.get("message") or "NOVAI CLI 已登录",
             "model_count": len(JIMENG_DEFAULT_IMAGE_MODELS) + len(JIMENG_DEFAULT_VIDEO_MODELS),
             "image_models": JIMENG_DEFAULT_IMAGE_MODELS,
             "chat_models": [],
@@ -29674,7 +29952,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
         return {
             "ok": True,
             "status": 200,
-            "message": "RunningHub OpenAPI 可用，已拉取官方直连模型注册表。",
+            "message": "生成服务 OpenAPI 可用，已拉取官方直连模型注册表。",
             "model_count": payload_models["total"],
             "image_models": payload_models["image_models"],
             "chat_models": payload_models["chat_models"],
@@ -29694,7 +29972,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
                 )
         except httpx.HTTPError as e:
             reason = str(e) or type(e).__name__
-            return {"ok": False, "status": 0, "protocol": "lovart", "message": f"Lovart 连通性测试失败：{reason[:300]}"}
+            return {"ok": False, "status": 0, "protocol": "lovart", "message": f"生成服务连通性测试失败：{reason[:300]}"}
         data = data if isinstance(data, dict) else {}
         details = []
         for key in ("mode", "current_mode"):
@@ -29709,7 +29987,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
             if value not in (None, ""):
                 details.append(f"额度：{value}")
                 break
-        message = "Lovart 密钥有效，签名鉴权通过"
+        message = "生成服务密钥有效，签名鉴权通过"
         if details:
             message = f"{message}（{'，'.join(str(item) for item in details)}）"
         return {
@@ -29872,7 +30150,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
                     err_msg = str(err).lower()
             # 400 + "invalid task id" → 端点存在，Key 有效
             if sc == 400 and "invalid task id" in err_msg:
-                return {"ok": True, "protocol": "apimart", "status_code": sc, "message": "APIMart 异步任务端点可用，API Key 已通过认证", "raw": body}
+                return {"ok": True, "protocol": "apimart", "status_code": sc, "message": "NOVAI 异步任务端点可用，API Key 已通过认证", "raw": body}
 
             async_probe = {"status": sc, "message": "", "raw": body}
             if sc in (301, 302, 303, 307, 308):
@@ -29883,7 +30161,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
             elif sc in (401, 403):
                 async_probe["message"] = "/v1/tasks/ 返回鉴权失败"
             elif sc == 404:
-                async_probe["message"] = "平台不支持 /v1/tasks/ 端点，可能不是 APIMart 异步协议"
+                async_probe["message"] = "平台不支持 /v1/tasks/ 端点，可能不是 NOVAI 异步协议"
             elif 400 <= sc < 500:
                 async_probe["message"] = f"/v1/tasks/ 返回 {sc}"
             elif sc < 300:
@@ -29972,7 +30250,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
             "chat_models": LOVART_DEFAULT_CHAT_MODELS,
             "video_models": LOVART_DEFAULT_VIDEO_MODELS,
             "all": [*LOVART_DEFAULT_IMAGE_MODELS, *LOVART_DEFAULT_CHAT_MODELS, *LOVART_DEFAULT_VIDEO_MODELS],
-            "message": "Lovart OpenAPI 使用平台内置模型清单。",
+            "message": "生成服务 OpenAPI 使用平台内置模型清单。",
             "raw": {},
         }
     base_url = (base_url or "").strip().rstrip("/")
@@ -30138,7 +30416,7 @@ async def set_lovart_mode(payload: LovartModePayload):
             await lovart_request(client, provider, "POST", "/mode/set", body={"unlimited": unlimited}, access_key=access_key, secret_key=secret_key)
             data = await lovart_request(client, provider, "POST", "/mode/query", body={}, access_key=access_key, secret_key=secret_key)
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"请求 Lovart 接口失败：{exc}") from exc
+        raise HTTPException(status_code=502, detail=f"请求生成服务接口失败：{exc}") from exc
     data = data if isinstance(data, dict) else {}
     mode = ""
     for key in ("mode", "current_mode"):
@@ -30159,7 +30437,7 @@ async def set_lovart_mode(payload: LovartModePayload):
     effective = unlimited if data.get("unlimited") is None else bool(data.get("unlimited"))
     lovart_store_unlimited(effective)
     label = "排队模式（不消耗积分）" if effective else "快速模式（消耗积分）"
-    message = f"Lovart 已切换为{label}"
+    message = f"生成服务已切换为{label}"
     if mode:
         message = f"{message}，当前模式：{mode}"
     if credits is not None:
@@ -30455,14 +30733,14 @@ async def query_image_task(payload: ImageTaskQueryRequest):
                     "task_id": task_id,
                     "provider_id": provider["id"],
                     "provider_name": provider.get("name") or provider["id"],
-                    "message": "RunningHub 任务仍在生成中",
+                    "message": "生成服务任务仍在生成中",
                     "raw": raw,
                 }
         except httpx.HTTPStatusError as exc:
             text = exc.response.text or ""
-            raise HTTPException(status_code=exc.response.status_code, detail=f"查询 RunningHub 任务失败：{text[:300]}") from exc
+            raise HTTPException(status_code=exc.response.status_code, detail=f"查询生成服务任务失败：{text[:300]}") from exc
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"查询 RunningHub 任务失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"查询生成服务任务失败：{exc}") from exc
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     try:
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
@@ -31043,7 +31321,7 @@ async def save_remote_audio_to_output(url, prefix="audio_"):
 async def generate_canvas_audio(payload: CanvasAudioRequest):
     provider = get_api_provider(payload.provider_id)
     if not is_apimart_provider(provider):
-        raise HTTPException(status_code=400, detail="音频节点目前只支持 APIMart 协议的平台，请在 API 设置里把平台协议改成 APIMart。")
+        raise HTTPException(status_code=400, detail="音频节点目前只支持 NOVAI 协议的平台，请在 API 设置里把平台协议改成 NOVAI。")
     base_url = str(provider.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -31135,7 +31413,7 @@ def apimart_tts_duration_seconds(content, fmt=""):
 async def generate_canvas_tts(payload: CanvasTTSRequest):
     provider = get_api_provider(payload.provider_id)
     if not is_apimart_provider(provider):
-        raise HTTPException(status_code=400, detail="语音合成只支持 APIMart 协议的平台，请在 API 设置里把平台协议改成 APIMart。")
+        raise HTTPException(status_code=400, detail="语音合成只支持 NOVAI 协议的平台，请在 API 设置里把平台协议改成 NOVAI。")
     base_url = str(provider.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -31760,7 +32038,7 @@ def build_image_param_fields(engine: str, provider: dict, model: str):
     if engine == "runninghub":
         # RunningHub 参数按 app/工作流动态，需先选工作流再用 /api/runninghub/workflow-info 拉字段。
         return [{"key": "_rh_notice", "type": "notice",
-                 "label": "RunningHub 工作流参数将按所选工作流动态加载（开发中）。"}]
+                 "label": "生成服务工作流参数将按所选工作流动态加载（开发中）。"}]
 
     fields = [size_field]
     if engine in ("api", "volcengine"):
@@ -32078,6 +32356,7 @@ APIMART_VIDEO_MODEL_CAPS = {
     },
     "seedance-2-0": {
         "duration": (4, 15), "ratio_key": "size",
+        "input_min_side": 300, "input_max_side": 6000,
         "ratios": ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"),
         "resolution_key": "resolution", "resolutions": ("480p", "720p", "1080p", "4k"),
         "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
@@ -32086,6 +32365,7 @@ APIMART_VIDEO_MODEL_CAPS = {
     },
     "seedance-1-5-pro": {
         "duration": (4, 12), "ratio_key": "aspect_ratio",
+        "input_min_side": 300, "input_max_side": 6000,
         "ratios": ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9"),
         "resolution_key": "resolution", "resolutions": ("480p", "720p", "1080p"),
         # 文档：支持音频生成，参数名是 audio（默认 true）→ 默认带声音，关要显式发 false
@@ -32095,6 +32375,7 @@ APIMART_VIDEO_MODEL_CAPS = {
     },
     "seedance-1-0-pro": {
         "duration": (2, 12), "ratio_key": "aspect_ratio",
+        "input_min_side": 300, "input_max_side": 6000,
         "ratios": ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9"),
         "resolution_key": "resolution", "resolutions": ("480p", "720p", "1080p"),
         "generate_audio": False, "watermark": False, "seed": True,
@@ -32116,6 +32397,7 @@ APIMART_VIDEO_MODEL_CAPS = {
         "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
         "watermark": True, "seed": True,
         "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "input_min_side": 300, "input_max_side": 6000,
         "ref_max": 30, "video_ref_max": 10, "audio_ref_max": 10,
         "draft": True, "draft_resolution": APIMART_DRAFT_RESOLUTION,
         "draft_final_resolutions": APIMART_DRAFT_FINAL_RESOLUTIONS,
@@ -32134,6 +32416,7 @@ APIMART_VIDEO_MODEL_CAPS = {
         "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
         "watermark": True, "seed": True,
         "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "input_min_side": 300, "input_max_side": 6000,
         "omni_task_type": True, "ref_max": 10, "video_ref_max": 5, "audio_ref_max": 5,
         "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
                   "video_edit", "video_extend"),
@@ -32979,7 +33262,7 @@ def apimart_mj_video_price_quote(billing_id, params):
     if quote.get("pricing_fallback") or cost_usd <= 0 or price <= 0:
         raise HTTPException(
             status_code=500,
-            detail=f"APIMart 价目缺少 {billing_id} 档位（480p / 720p 各一条，费用 = 单价 × batch_size）："
+            detail=f"NOVAI 价目缺少 {billing_id} 档位（480p / 720p 各一条，费用 = 单价 × batch_size）："
                    "按 0 计费等于白送，先更新 server/credits/apimart_pricing.json 再重试。",
         )
     return quote
@@ -33050,7 +33333,7 @@ async def _apimart_mj_video_frame_url(client, provider, ref, label):
         reason = uploaded[4:] if isinstance(uploaded, str) and uploaded.startswith("ERR:") else "未知错误"
         raise HTTPException(
             status_code=400,
-            detail=f"Midjourney 视频{label}无法转换为 APIMart 可访问的地址：{invalid_video_image_preview(ref_url)}"
+            detail=f"Midjourney 视频{label}无法转换为 NOVAI 可访问的地址：{invalid_video_image_preview(ref_url)}"
                    f"\n原因：{reason}",
         )
     return uploaded
@@ -33061,7 +33344,7 @@ async def generate_apimart_midjourney_video(payload, provider, caps=None):
     if not is_apimart_provider(provider):
         raise HTTPException(
             status_code=400,
-            detail="Midjourney 图生视频是 APIMart 渠道能力：请把视频模型切到 APIMart 平台的 midjourney-video。",
+            detail="Midjourney 图生视频是 NOVAI 渠道能力：请把视频模型切到 NOVAI 平台的 midjourney-video。",
         )
     plan = apimart_mj_video_plan(payload)
     if not plan:
@@ -33664,7 +33947,7 @@ async def canvas_video(payload: CanvasVideoRequest, request: Request, async_mode
         if charge_provider is not None and not is_apimart_provider(charge_provider):
             raise HTTPException(
                 status_code=400,
-                detail="Midjourney 图生视频是 APIMart 渠道能力：请把视频模型切到 APIMart 平台的 midjourney-video。",
+                detail="Midjourney 图生视频是 NOVAI 渠道能力：请把视频模型切到 NOVAI 平台的 midjourney-video。",
             )
         charge_model, charge_params, charge_estimate = apimart_mj_video_charge(payload)
     else:
@@ -33733,7 +34016,7 @@ async def _pixverse_prepare_upload_video(path):
         return "", path
     ffmpeg = ffmpeg_binary()
     if not ffmpeg:
-        raise HTTPException(status_code=400, detail="上传副本超过 APIMart 网关限制，需要 FFmpeg 压缩后再上传")
+        raise HTTPException(status_code=400, detail="上传副本超过 NOVAI 网关限制，需要 FFmpeg 压缩后再上传")
     folder = tempfile.mkdtemp(prefix="novai-pixverse-upload-")
     output = os.path.join(folder, "upload.mp4")
     proc = await asyncio.to_thread(subprocess.run, [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
@@ -33746,7 +34029,7 @@ async def _pixverse_prepare_upload_video(path):
         raise HTTPException(status_code=400, detail="无法压缩上传副本，请缩短视频或手动压缩后重试")
     if os.path.getsize(output) > 950_000:
         shutil.rmtree(folder, ignore_errors=True)
-        raise HTTPException(status_code=400, detail="压缩后仍超过 APIMart 网关限制，请缩短视频后重试")
+        raise HTTPException(status_code=400, detail="压缩后仍超过 NOVAI 网关限制，请缩短视频后重试")
     return folder, output
 
 
@@ -33837,6 +34120,10 @@ async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
 
 async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
     provider = get_api_provider(payload.provider_id)
+    # 判类上下文：真正提交给上游的参考图顺序元数据（参数错误的「第 N 张」靠它点名），
+    # 只在「提交 + 轮询」这段有值，退出必须 reset，否则错误上下文会污染同进程的其它请求。
+    apimart_submitted_refs: List[Dict[str, Any]] = []
+    apimart_refs_token = None
     # 视频的参考帧 / 参考视频同样可能是对方电脑的局域网地址：先落本机再走上游
     if payload.images:
         localized_images = await _localize_private_reference_urls([ref.dict() for ref in payload.images])
@@ -33906,19 +34193,19 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             return await generate_runninghub_video(payload, provider)
         except httpx.HTTPStatusError as exc:
             text = exc.response.text
-            raise HTTPException(status_code=exc.response.status_code, detail=f"RunningHub 视频接口错误：{text}") from exc
+            raise HTTPException(status_code=exc.response.status_code, detail=f"生成服务视频接口错误：{text}") from exc
         except httpx.HTTPError as exc:
             log_net_error(f"视频(RunningHub) 网络/TLS错误 model={payload.model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求 RunningHub 视频接口失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"请求生成服务视频接口失败：{exc}") from exc
     if is_lovart_provider(provider):
         try:
             return await generate_lovart_video(payload, provider)
         except httpx.HTTPStatusError as exc:
             text = exc.response.text
-            raise HTTPException(status_code=exc.response.status_code, detail=f"Lovart 视频接口错误：{text[:300]}") from exc
+            raise HTTPException(status_code=exc.response.status_code, detail=f"生成服务视频接口错误：{text[:300]}") from exc
         except httpx.HTTPError as exc:
             log_net_error(f"视频(Lovart) 网络/TLS错误 model={payload.model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求 Lovart 视频接口失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=f"请求生成服务视频接口失败：{exc}") from exc
     base_url = video_api_root(provider)
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -34014,7 +34301,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     sample = invalid_video_image_preview(first_url)
                     raise HTTPException(
                         status_code=400,
-                        detail=f"输入视频无法转换为 APIMart 支持的格式：{sample}\n原因：{first_reason}"
+                        detail=f"输入视频无法转换为 NOVAI 支持的格式：{sample}\n原因：{first_reason}"
                     )
                 apimart_model = apimart_veo31_model(requested_model) if is_veo31 else ""
                 if apimart_model == "veo3.1-lite" and payload.images:
@@ -34031,6 +34318,24 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     }
                     if apimart_model != "veo3.1-lite":
                         veo31_body["official_fallback"] = False
+                # 参考图边长不合规上游直接 400 并退积分，提交前先把本机图处理成能收的尺寸；
+                # 元数据记处理前的原始宽高（报错要说明用户那张图多大），按 ref 对象对齐，
+                # 不用原始下标硬套——上传失败的图会被跳过，真正下发的顺序会顺移。
+                apimart_ref_meta: Dict[int, Dict[str, Any]] = {}
+                if (apimart_video_caps or {}).get("input_min_side") and (apimart_video_caps or {}).get("input_max_side"):
+                    for ref in payload.images[:image_limit]:
+                        if not str(getattr(ref, "url", "") or "").strip():
+                            continue
+                        source_size = apimart_video_reference_source_size(ref.url)
+                        fitted_url, fitted_size = apimart_video_reference_fit(ref.url, apimart_video_caps)
+                        if fitted_url != ref.url:
+                            ref.url = fitted_url
+                        meta_size = source_size or fitted_size or {}
+                        apimart_ref_meta[id(ref)] = {
+                            "name": str(getattr(ref, "name", "") or ""),
+                            "width": int(meta_size.get("width") or 0),
+                            "height": int(meta_size.get("height") or 0),
+                        }
                 for ref in payload.images[:image_limit]:
                     if not ref.url:
                         continue
@@ -34040,6 +34345,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                         up_url = await upload_video_image_for_apimart(client, provider, ref.url)
                         if valid_apimart_video_image_input(up_url):
                             image_with_roles.append({"url": up_url, "role": role})
+                            apimart_submitted_refs.append(apimart_ref_meta.get(id(ref)) or {})
                         else:
                             reason = up_url[4:] if isinstance(up_url, str) and up_url.startswith("ERR:") else "未知错误"
                             invalid_images.append((ref.url, reason))
@@ -34058,6 +34364,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                             up_url = await upload_video_image_for_apimart(client, provider, ref.url)
                             if valid_apimart_video_image_input(up_url):
                                 image_payload.append(up_url)
+                                apimart_submitted_refs.append(apimart_ref_meta.get(id(ref)) or {})
                             else:
                                 reason = up_url[4:] if isinstance(up_url, str) and up_url.startswith("ERR:") else "未知错误"
                                 invalid_images.append((ref.url, reason))
@@ -34080,7 +34387,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                 if payload.images and not image_with_roles and not image_payload:
                     first_url, first_reason = invalid_images[0] if invalid_images else ("", "未知错误")
                     sample = invalid_video_image_preview(first_url)
-                    raise HTTPException(status_code=400, detail=f"输入图片无法转换为视频接口支持的格式：{sample}\n原因：{first_reason}\n本地图片会自动压缩后上传；仍失败请换一张更小的图。VEO3.1 需要图片是 APIMart 可访问的 http/https / asset:// / data URL。")
+                    raise HTTPException(status_code=400, detail=f"输入图片无法转换为视频接口支持的格式：{sample}\n原因：{first_reason}\n本地图片会自动压缩后上传；仍失败请换一张更小的图。VEO3.1 需要图片是 NOVAI 可访问的 http/https / asset:// / data URL。")
                 # --- APIMart 请求体 ---
                 if apimart_draft_body is not None:
                     body = apimart_draft_body
@@ -34127,7 +34434,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     # Seedance 系上游不认「角色化图片 + 参考视频」同时出现；新统一入口（omni_task_type）
                     # 文档明确支持 image_with_roles + video_urls 一起做参考生成，所以只对老模型拦。
                     if image_with_roles and video_payload and not (apimart_video_caps or {}).get("omni_task_type"):
-                        raise HTTPException(status_code=400, detail="APIMart Seedance 的 image_with_roles 不能和 video_urls 同时使用，请只保留图片首尾帧或参考视频其中一种。")
+                        raise HTTPException(status_code=400, detail="NOVAI Seedance 的 image_with_roles 不能和 video_urls 同时使用，请只保留图片首尾帧或参考视频其中一种。")
                     body.update(apimart_omni_image_fields(
                         apimart_video_caps, image_with_roles, image_payload, apimart_reference_mode))
                     if video_payload:
@@ -34157,7 +34464,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                             invalid_audios.append((ref_url, reason))
                     if invalid_audios:
                         first_url, first_reason = invalid_audios[0]
-                        raise HTTPException(status_code=400, detail=f"参考音频无法转换为 APIMart 支持的地址：{invalid_video_image_preview(first_url)}\n原因：{first_reason}")
+                        raise HTTPException(status_code=400, detail=f"参考音频无法转换为 NOVAI 支持的地址：{invalid_video_image_preview(first_url)}\n原因：{first_reason}")
                     if audio_payload:
                         body["audio_urls"] = audio_payload
                     if payload.trusted_asset:
@@ -34301,7 +34608,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                             else:
                                 raise HTTPException(
                                     status_code=400,
-                                    detail=f"视频时长 {video_duration:.1f}s 超过火山引擎限制（≤15.2s），且自动截取失败，请手动截取前 15 秒后重试。当前视频: {text_url[:80]}"
+                                    detail=f"视频时长 {video_duration:.1f}s 超过生成服务限制（≤15.2s），且自动截取失败，请手动截取前 15 秒后重试。当前视频: {text_url[:80]}"
                                 )
                         # 火山输出音频版权检测：参考视频带背景音乐会报 copyright restrictions，
                         # 自动静音（去音轨）后提交，画面/动作参考不受影响。
@@ -34332,7 +34639,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                             else:
                                 raise HTTPException(
                                     status_code=400,
-                                    detail=f"视频必须可通过公网 URL 访问（火山引擎限制）。请确保视频可被云上传服务处理。当前视频: {text_url[:80]}"
+                                    detail=f"视频必须可通过公网 URL 访问（生成服务限制）。请确保视频可被云上传服务处理。当前视频: {text_url[:80]}"
                                 )
                         # 视频编辑/局部替换：目标视频 role 用 reference_video（火山要求），
                         # 编辑目标判定已在上方时长校验处提前算好（时长截取也在公网化前完成）。
@@ -34440,6 +34747,9 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     if payload.generate_audio:
                         body["generate_audio"] = True
             # --- 发起视频生成请求 ---
+            # 提交顺序就是上游 image_urls / image_with_roles 的下标顺序，判类时按它取名字和尺寸
+            if is_apimart and apimart_submitted_refs:
+                apimart_refs_token = _APIMART_ERROR_REFS.set(list(apimart_submitted_refs))
             raw = None
             html_response = None
             last_response = None
@@ -34577,7 +34887,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
         if "inputimagesensitivecontentdetected" in text.lower() or "privacyinformation" in text.lower() or "may contain real person" in text.lower():
             hint = (
                 f"上游「{provider_name}」拦截了输入参考图，原因是图片里可能包含真人身份/隐私信息。\n\n"
-                f"这不是代码协议错误，而是火山视频模型的内容安全策略。\n\n"
+                f"这不是代码协议错误，而是生成服务的内容安全策略。\n\n"
                 f"建议你这样处理：\n"
                 f"  1. 改用非真人参考图，例如插画、AI 头像、商品图、场景图；\n"
                 f"  2. 先把真人脸做模糊、遮挡、裁掉，或转成明显的二次元/插画风；\n"
@@ -34590,6 +34900,9 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
     except httpx.HTTPError as exc:
         log_net_error(f"视频 网络/TLS错误 provider={provider.get('id')} model={payload.model}", exc)
         raise HTTPException(status_code=502, detail=f"请求上游视频接口失败：{exc}") from exc
+    finally:
+        if apimart_refs_token is not None:
+            _APIMART_ERROR_REFS.reset(apimart_refs_token)
 
 # --- Canvas LLM ---
 
@@ -42118,7 +42431,7 @@ def jimeng_video_submit_poll_seconds():
 def jimeng_friendly_error_detail(detail):
     text = str(detail or "").strip()
     if "aigccomplianceconfirmationrequired" in text.lower():
-        return "即梦要求先完成内容安全授权。请在 Dreamina 网页端按提示确认授权后，再返回此处重试。"
+        return "本地生成 CLI 要求先完成内容安全授权。请在其网页端按提示确认授权后，再返回此处重试。"
     return text
 
 def jimeng_multiframe_transition_prompts(prompt, segments):
@@ -42138,7 +42451,7 @@ def jimeng_video_model_for_command(model, command):
     if version in allowed:
         return version
     supported = "、".join(sorted(allowed))
-    raise HTTPException(status_code=400, detail=f"即梦 {command} 不支持模型「{model}」。可用模型：{supported}。")
+    raise HTTPException(status_code=400, detail=f"{command} 不支持模型「{model}」。可用模型：{supported}。")
 
 def jimeng_video_ratio(aspect_ratio, default="16:9"):
     value = str(aspect_ratio or "").strip()
@@ -42146,7 +42459,7 @@ def jimeng_video_ratio(aspect_ratio, default="16:9"):
         return default
     ratio = jimeng_video_ratio_arg(value)
     if not ratio:
-        raise HTTPException(status_code=400, detail="即梦视频比例仅支持 1:1、3:4、16:9、4:3、9:16、21:9。")
+        raise HTTPException(status_code=400, detail="视频比例仅支持 1:1、3:4、16:9、4:3、9:16、21:9。")
     return ratio
 
 def jimeng_multiframe_resolution(resolution):
@@ -42157,7 +42470,7 @@ def jimeng_multiframe_resolution(resolution):
         return "720p"
     if value in {"1080", "1080p"}:
         return "1080p"
-    raise HTTPException(status_code=400, detail="即梦多帧视频只支持 720p 或 1080p。")
+    raise HTTPException(status_code=400, detail="多帧视频只支持 720p 或 1080p。")
 
 def jimeng_normalize_upscale_resolution(value):
     resolution = str(value or "").strip().lower()
@@ -42262,7 +42575,7 @@ def snap_size_to_multiple(size, multiple=16):
     return f"{snapped_w}x{snapped_h}"
 
 def runninghub_error_detail(message, raw=None, **extra):
-    detail = {"message": str(message or "RunningHub 请求失败")}
+    detail = {"message": str(message or "生成服务请求失败")}
     detail.update({k: v for k, v in extra.items() if v not in (None, "")})
     if raw is not None:
         detail["raw"] = raw
@@ -42386,7 +42699,7 @@ async def export_minimax_timeline(payload: MiniMaxTimelineExportRequest):
 def apimart_midjourney_provider(provider_id: str):
     provider = get_api_provider_exact(provider_id)
     if not is_apimart_provider(provider):
-        raise HTTPException(status_code=400, detail="Midjourney 节点仅支持已配置为 APIMart 协议的平台。")
+        raise HTTPException(status_code=400, detail="Midjourney 节点仅支持已配置为 NOVAI 协议的平台。")
     # This also validates the configured key.
     api_headers(provider=provider)
     return provider

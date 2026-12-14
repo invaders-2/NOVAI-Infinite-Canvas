@@ -312,7 +312,7 @@ def test_oversize_original_is_compressed_before_upload(monkeypatch, tmp_path):
 
     result = _run_upload()
 
-    assert result.startswith("ERR:APIMart 上传入口不可用"), result
+    assert result.startswith("ERR:NOVAI 上传入口不可用"), result
     assert "超过云端上传大小限制" in result
     assert ffmpeg.run_calls == 1, "压缩产物同时给图床和原生上传用，一次链路只压一次"
     assert uploads[0]["path_override"] and uploads[0]["size"] == 512

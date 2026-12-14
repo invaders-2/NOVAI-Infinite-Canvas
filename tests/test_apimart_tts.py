@@ -393,7 +393,7 @@ class ApimartTtsUpstreamTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             self.generate(provider_id=self.openai_provider_id)
         self.assertEqual(ctx.exception.status_code, 400)
-        self.assertIn("APIMart", ctx.exception.detail)
+        self.assertIn("NOVAI", ctx.exception.detail)
         self.assertFalse([item for item in self.requests() if item["path"] == "/v1/audio/speech"], self.requests())
 
 

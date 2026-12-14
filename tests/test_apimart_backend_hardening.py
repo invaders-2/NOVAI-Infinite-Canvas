@@ -17,6 +17,25 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
 
+# 用户实测的网关轮询失败体（原样）：参考图高度不够，上游却用「quota has been refunded」收尾——
+# 旧判类就靠裸子串 quota/额度 把它错报成 403 额度不足。
+UPSTREAM_PARAM_ERROR_PAYLOAD = {
+    "code": 200,
+    "data": {
+        "task_id": "t",
+        "status": "failed",
+        "error": {
+            "code": "task_failed",
+            "message": ("Reference image #6 does not meet the input requirements: "
+                        "Height must be between 300px and 6000px. "
+                        "Any deducted quota has been refunded automatically."),
+            "param": "image_urls[5]",
+            "reason": "invalid_parameter",
+            "upstream": {"code": "InvalidParameter.HeightTooSmall"},
+        },
+    },
+}
+
 
 class _QueueClient:
     """按顺序回放响应/异常的假 httpx client；记录实际调用次数。"""
@@ -114,10 +133,118 @@ class ClassifyApimartErrorTests(unittest.TestCase):
                 classified = main.classify_apimart_error(status, body)
                 self.assertIsNotNone(classified, body)
                 self.assertEqual(classified[0], expected, body)
-                self.assertIn("APIMart", classified[1])
+                self.assertIn("NOVAI", classified[1])
+                self.assertNotIn("APIMart", classified[1])
 
     def test_unknown_error_keeps_caller_fallback(self):
         self.assertIsNone(main.classify_apimart_error(502, "<html>bad gateway</html>"))
+
+    def test_every_category_ends_with_upstream_original_text(self):
+        cases = [
+            (401, {"error": {"message": "invalid api key"}}, 401),
+            (402, {"error": {"message": "Insufficient balance"}}, 402),
+            (403, {"error": {"message": "insufficient_quota"}}, 403),
+            (429, {"error": {"message": "too many requests"}}, 429),
+            (None, {"error": {"message": "content moderation blocked"}}, 400),
+            (400, {"error": {"message": "invalid_request: bad size"}}, 400),
+            (None, UPSTREAM_PARAM_ERROR_PAYLOAD, 400),
+        ]
+        for status, body, expected in cases:
+            with self.subTest(body=body):
+                detail = main.classify_apimart_error(status, body)[1]
+                self.assertIn("上游原文：", detail, detail)
+                self.assertEqual(main.classify_apimart_error(status, body)[0], expected)
+
+
+class ApimartParameterErrorTests(unittest.TestCase):
+    """参考图尺寸不合规必须判参数错误（400），不许被上游退款文案里的 quota 带进额度分支。"""
+
+    def setUp(self):
+        self._token = main._APIMART_ERROR_REFS.set(None)
+
+    def tearDown(self):
+        main._APIMART_ERROR_REFS.reset(self._token)
+
+    def test_polling_body_is_parameter_error_not_quota(self):
+        classified = main.classify_apimart_error(None, UPSTREAM_PARAM_ERROR_PAYLOAD)
+        self.assertIsNotNone(classified)
+        status, detail = classified
+        self.assertEqual(status, 400)
+        self.assertIn("第 6 张参考图", detail)
+        self.assertIn("上游原文：", detail)
+        self.assertIn("Height must be between 300px and 6000px", detail)
+        self.assertNotIn("额度", detail)
+        self.assertNotIn("APIMart", detail)
+
+    def test_error_message_reads_nested_data_error(self):
+        message = main._apimart_error_message(UPSTREAM_PARAM_ERROR_PAYLOAD)
+        self.assertTrue(message.startswith("Reference image #6"), message)
+        # code 是机器码，不许当文案返回
+        self.assertEqual(main._apimart_error_message({"data": {"error": {"code": "task_failed"}}}), "")
+
+    def test_context_refs_give_name_and_original_size(self):
+        refs = [{"name": "ref%d" % i, "width": 1024, "height": 1024} for i in range(8)]
+        refs[5] = {"name": "logo", "width": 3196, "height": 232}
+        token = main._APIMART_ERROR_REFS.set(refs)
+        try:
+            with mock.patch.object(main.cloud_account, "is_credits_mode", return_value=True):
+                status, detail = main.classify_apimart_error(None, UPSTREAM_PARAM_ERROR_PAYLOAD)
+        finally:
+            main._APIMART_ERROR_REFS.reset(token)
+        self.assertEqual(status, 400)
+        self.assertIn("第 6 张参考图", detail)
+        self.assertIn("logo", detail)
+        self.assertIn("3196×232", detail)
+        self.assertIn("已退回积分", detail)
+        self.assertIn("上游原文：", detail)
+
+    def test_own_key_mode_has_no_refund_note(self):
+        refs = [{"name": "logo", "width": 3196, "height": 232}]
+        token = main._APIMART_ERROR_REFS.set(refs)
+        try:
+            with mock.patch.object(main.cloud_account, "is_credits_mode", return_value=False):
+                status, detail = main.classify_apimart_error(
+                    400, {"error": {"reason": "invalid_parameter", "param": "image_urls[0]"}})
+        finally:
+            main._APIMART_ERROR_REFS.reset(token)
+        self.assertEqual(status, 400)
+        self.assertIn("3196×232", detail)
+        self.assertNotIn("已退回积分", detail)
+
+    def test_reference_roles_param_is_accepted(self):
+        body = {"data": {"error": {"reason": "invalid_parameter", "param": "image_with_roles[2]",
+                                      "message": "Width must be between 300px and 6000px."}}}
+        status, detail = main.classify_apimart_error(None, body)
+        self.assertEqual(status, 400)
+        self.assertIn("第 3 张参考图", detail)
+        self.assertIn("边长需在 300~6000px", detail)
+
+    def test_non_image_param_does_not_blame_reference_image(self):
+        status, detail = main.classify_apimart_error(
+            None, {"error": {"param": "duration", "message": "bad duration"}})
+        self.assertEqual(status, 400)
+        self.assertIn("请求参数不符合要求（duration）", detail)
+        self.assertNotIn("参考图", detail)
+
+    def test_real_quota_errors_still_classified(self):
+        cases = [
+            (402, {"error": {"message": "insufficient_user_quota"}}, 402),
+            (403, {"error": {"message": "预扣费额度失败"}}, 403),
+            (403, {"error": {"message": "insufficient_quota"}}, 403),
+        ]
+        for status, body, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(main.classify_apimart_error(status, body)[0], expected)
+
+    def test_refund_wording_never_becomes_quota_403(self):
+        bodies = (
+            {"error": {"message": "Any deducted quota has been refunded automatically."}},
+            {"error": {"message": "已退回额度"}},
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                classified = main.classify_apimart_error(None, body)
+                self.assertNotEqual(classified[0] if classified else None, 403, body)
 
 
 class ImageTaskPollingFailureTests(unittest.TestCase):
@@ -174,7 +301,7 @@ class MemberGateTests(unittest.TestCase):
             with self.assertRaises(main.HTTPException) as ctx:
                 main.get_api_provider("apimart")
         self.assertEqual(ctx.exception.status_code, 503)
-        self.assertIn("未配置 APIMart 平台", ctx.exception.detail)
+        self.assertIn("未配置 NOVAI 平台", ctx.exception.detail)
 
     def test_member_disabled_apimart_is_503(self):
         providers = [{"id": "apimart", "name": "APIMart", "enabled": False}]

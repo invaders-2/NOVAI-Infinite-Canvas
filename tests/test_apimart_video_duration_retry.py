@@ -184,7 +184,7 @@ def test_non_duration_400_is_not_retried(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         asyncio.run(main._canvas_video_run_unlimited(payload))
     # P2-1/2/3：APIMart 400 invalid_request 统一走中文分类文案
-    assert "APIMart 请求参数不合法" in str(exc_info.value.detail)
+    assert "请求参数不合法" in str(exc_info.value.detail)
     assert len(client.posts) == 1, "非时长类 400 不许重试"
     assert len(uploads) == 1
 
