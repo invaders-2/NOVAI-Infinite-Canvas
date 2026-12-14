@@ -350,6 +350,12 @@ footer .fdot { color: #5a6070; }
 @media (max-width: 640px) {
   footer { padding-left: 16px; padding-right: 16px; }
   footer .frow { row-gap: 6px; }
+  nav { padding: 0 12px; }
+  .nav-links { gap: 12px; }
+}
+
+@media (max-width: 360px) {
+  .nav-links a.btn-subtle { display: none; }
 }
 
 @media (max-width: 768px) {
@@ -381,6 +387,7 @@ footer .fdot { color: #5a6070; }
       <span class="logo-text">NOVAI</span>
     </span>
     <div class="nav-links">
+      <a href="community.html">社区</a>
       <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn btn-subtle">GitHub</a>
       <a href="#download" class="btn btn-white">Download</a>
     </div>
