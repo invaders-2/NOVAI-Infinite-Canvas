@@ -306,9 +306,217 @@ def _record_collab(canvas: Dict[str, Any], room_id: str, role: str, owner: bool,
     }
 
 
+NODE_KINDS = frozenset((
+    "image", "video", "audio", "model3d", "timeline", "scene3d", "table",
+    "smart-batch", "smart-loop", "text", "note", "group",
+))
+NODE_DEFAULT_SIZE = {
+    "image": (320, 320), "video": (568, 320), "audio": (568, 320), "model3d": (420, 260),
+    "table": (650, 360), "smart-batch": (320, 160), "smart-loop": (320, 160),
+    "timeline": (560, 280), "scene3d": (640, 400), "text": (320, 320),
+    "note": (220, 168), "group": (320, 240),
+}
+# 与前端 novaiBackend.legacyKind 同一张映射表：老画布只有 type，没有 kind
+LEGACY_KIND_BY_TYPE = {
+    "image": "image", "video": "video", "audio": "audio",
+    "generator": "image", "midjourney": "image", "comfy": "image", "rh": "image",
+    "prompt": "text", "llm": "text",
+    "group": "group", "promptGroup": "group", "smart-group": "group",
+    "table": "table", "smart-table": "table",
+    "smart-batch": "smart-batch", "smart-loop": "smart-loop", "timeline": "timeline",
+    "scene3d": "scene3d", "model3d": "model3d", "smart-model3d": "model3d",
+    "smart-image": "image", "smart-video": "video", "smart-audio": "audio",
+    "smart-text": "text", "smart-prompt": "text", "smart-label": "note",
+}
+EDGE_SIDES = ("left", "right")
+
+
+def _legacy_kind(raw: Dict[str, Any]) -> str:
+    kind = str(raw.get("kind") or "")
+    if kind in NODE_KINDS:
+        return kind
+    node_type = str(raw.get("type") or "")
+    if node_type == "image":
+        media_kind = str(raw.get("mediaKind") or "")
+        return media_kind if media_kind in ("video", "audio") else "image"
+    if node_type == "output":
+        images = raw.get("images") if isinstance(raw.get("images"), list) else []
+        first = images[0] if images and isinstance(images[0], dict) else {}
+        media_kind = str(first.get("kind") or first.get("mediaKind") or "")
+        return media_kind if media_kind in ("video", "audio") else "image"
+    return LEGACY_KIND_BY_TYPE.get(node_type, "note")
+
+
+def _first_media_url(raw: Dict[str, Any]) -> str:
+    for key in ("url", "originalUrl"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for key in ("images", "generatedOutputs"):
+        rows = raw.get(key)
+        if not isinstance(rows, list):
+            continue
+        for item in rows:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+            if isinstance(item, dict):
+                for field in ("url", "src", "thumb"):
+                    value = item.get(field)
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
+    variants = raw.get("variants")
+    if isinstance(variants, list):
+        for item in variants:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    return ""
+
+
+def _canvas_next_node(item: Any, index: int) -> Optional[Dict[str, Any]]:
+    """本机 classic 节点 → canvas-next CanvasNode（前端 sanitizeDoc 只认 kind/edges）。
+
+    已有 kind 的节点（NOVAI 画布正常保存的）原样透传，只补齐 kind / x / y / w / h / text；
+    老画布只有 type 时按 novaiBackend.legacyKind 映射，并把首张媒体图补成 url。
+    """
+    if not isinstance(item, dict):
+        return None
+    raw = dict(item)
+    node_id = str(raw.get("id") or "legacy_%d" % index)[:64]
+    kind = _legacy_kind(raw)
+    default_w, default_h = NODE_DEFAULT_SIZE.get(kind, (320, 320))
+    def _number(*keys: str, fallback: float = 0.0) -> float:
+        for key in keys:
+            value = raw.get(key)
+            if isinstance(value, bool) or value is None:
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if number == number and abs(number) != float("inf"):
+                return number
+        return fallback
+    text = ""
+    for key in ("text", "outputText", "content", "title", "name"):
+        value = raw.get(key)
+        if isinstance(value, str) and value:
+            text = value
+            break
+    node = dict(raw)
+    node["id"] = node_id
+    node["kind"] = kind
+    node["x"] = _number("x")
+    node["y"] = _number("y")
+    node["w"] = _number("w", "width", fallback=default_w) or default_w
+    node["h"] = _number("h", "height", fallback=default_h) or default_h
+    node["text"] = text
+    if not isinstance(node.get("url"), str) or not str(node.get("url")).strip():
+        media_url = _first_media_url(raw)
+        if media_url:
+            node["url"] = media_url
+    if kind == "group":
+        children = raw.get("children") if isinstance(raw.get("children"), list) else raw.get("items")
+        node["children"] = [str(child) for child in children] if isinstance(children, list) else []
+    if not isinstance(raw.get("data"), dict):
+        # 与前端 convertNode 同口径：迁移出来的老节点把原始字段留在 data.legacy
+        if "kind" not in item:
+            node["data"] = {"legacy": raw}
+    return node
+
+
+def _canvas_next_nodes(items: Any) -> List[Dict[str, Any]]:
+    rows = items if isinstance(items, list) else []
+    out: List[Dict[str, Any]] = []
+    for index, item in enumerate(rows):
+        node = _canvas_next_node(item, index)
+        if node is not None:
+            out.append(node)
+    return out
+
+
+def _canvas_edges(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """画布连线 → canvas-next edges（connections 与 edges 两种都接受）。
+
+    口径照前端 serverDocToDoc：id / from / to 必有，fromSide 只在 left/right 时带；
+    端点不存在或自连的边丢掉（与 sanitizeDoc 一致）。
+    """
+    if isinstance(data.get("edges"), list):
+        source = data.get("edges")
+    elif isinstance(data.get("connections"), list):
+        source = data.get("connections")
+    else:
+        source = []
+    node_ids = set()
+    for node in data.get("nodes") if isinstance(data.get("nodes"), list) else []:
+        if isinstance(node, dict) and str(node.get("id") or ""):
+            node_ids.add(str(node.get("id")))
+    edges: List[Dict[str, Any]] = []
+    for index, item in enumerate(source):
+        if not isinstance(item, dict):
+            continue
+        edge_id = str(item.get("id") or "legacy_edge_%d" % index)[:64]
+        source_id = str(item.get("from") or item.get("fromId") or "")
+        target_id = str(item.get("to") or item.get("toId") or "")
+        if not edge_id or not source_id or not target_id or source_id == target_id:
+            continue
+        if node_ids and (source_id not in node_ids or target_id not in node_ids):
+            continue
+        edge: Dict[str, Any] = {"id": edge_id, "from": source_id, "to": target_id}
+        side = item.get("fromSide")
+        if side in EDGE_SIDES:
+            edge["fromSide"] = side
+        edges.append(edge)
+    return edges
+
+
+def _canvas_next_doc(data: Dict[str, Any], viewport: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """统一成前端 canvas-next 文档形状：{title, icon, nodes, edges, comments, settings, viewport}。"""
+    source = data if isinstance(data, dict) else {}
+    nodes = _canvas_next_nodes(source.get("nodes"))
+    doc: Dict[str, Any] = {
+        "title": str(source.get("title") or "")[:80],
+        "icon": str(source.get("icon") or "")[:32],
+        "nodes": nodes,
+        "edges": _canvas_edges({"nodes": nodes,
+                                 "edges": source.get("edges"),
+                                 "connections": source.get("connections")}),
+        "comments": source.get("comments") if isinstance(source.get("comments"), list) else [],
+        "settings": source.get("settings") if isinstance(source.get("settings"), dict) else {},
+        "viewport": (viewport if isinstance(viewport, dict)
+                     else source.get("viewport") if isinstance(source.get("viewport"), dict)
+                     else {"x": 0, "y": 0, "scale": 1}),
+    }
+    return doc
+
+
 def _canvas_doc(canvas: Dict[str, Any]) -> Dict[str, Any]:
-    """快照用的画布 JSON：沿用本机画布结构（title/icon/nodes/connections/settings）。"""
-    return lan_share.canvas_snapshot(canvas)
+    """建房首份快照：本机 classic 画布 → 前端 canvas-next 文档（nodes + edges），
+    与 transport 之后 maybeUploadSnapshot 上传的格式一致。"""
+    snapshot = lan_share.canvas_snapshot(canvas)
+    viewport = canvas.get("viewport") if isinstance(canvas.get("viewport"), dict) else None
+    snapshot = dict(snapshot)
+    if viewport is not None:
+        snapshot["viewport"] = viewport
+    return _canvas_next_doc(snapshot)
+
+
+def _snapshot_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """GET 快照返回给前端前统一形状：classic connections 自动转 edges，其余字段原样保留。
+
+    nodes 不重建（前端上传的 canvas-next 节点原样喂给 adoptSnapshot；旧 classic 节点里的
+    kind / url 已由 _canvas_next_node 在写入时补齐）。"""
+    source = raw if isinstance(raw, dict) else {}
+    viewport = source.get("viewport") if isinstance(source.get("viewport"), dict) else {
+        "x": 0, "y": 0, "scale": 1}
+    return {
+        "title": str(source.get("title") or "")[:80],
+        "icon": str(source.get("icon") or "")[:32],
+        "nodes": source.get("nodes") if isinstance(source.get("nodes"), list) else [],
+        "edges": _canvas_edges(source),
+        "comments": source.get("comments") if isinstance(source.get("comments"), list) else [],
+        "settings": source.get("settings") if isinstance(source.get("settings"), dict) else {},
+        "viewport": viewport,
+    }
 
 
 def _canvas_content(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -641,7 +849,7 @@ async def cloud_collab_snapshot_get(room_id: str):
     try:
         rid = _room_id(room_id)
         doc, seq = await _fetch_snapshot(token, rid)
-        return {"doc": doc, "seq": int(seq or 0)}
+        return {"doc": _snapshot_view(doc), "seq": int(seq or 0)}
     except CloudError as error:
         if error.status_code == 401:
             await drop_session("collab_snapshot_get")

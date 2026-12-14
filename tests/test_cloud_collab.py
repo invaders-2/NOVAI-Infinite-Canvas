@@ -336,7 +336,11 @@ def test_create_room_uploads_seq0_snapshot_and_marks_canvas(api, logged_in):
     assert logged_in.snapshot_puts[0]["seq"] == 0
     snapshot = json.loads(logged_in.snapshot_puts[0]["raw"].decode("utf-8"))
     assert snapshot["title"] == "协作画布"
+    # 首份快照必须是前端 canvas-next 形状（nodes + edges），classic 的 connections 不能漏出去
+    assert isinstance(snapshot["nodes"], list) and isinstance(snapshot["edges"], list)
+    assert "connections" not in snapshot
     assert snapshot["nodes"][0]["id"] == "n1"
+    assert snapshot["nodes"][0]["kind"] == "image"
     # 本机画布记录：collab 白名单字段 + 内容不变
     canvas = read_canvas("c-create")
     assert canvas["collab"]["room_id"] == ROOM_ID
@@ -368,6 +372,38 @@ def test_create_room_snapshot_rejected_still_returns_room(api, logged_in):
     assert body["snapshot_uploaded"] is False
     assert body["warning"]
     assert read_canvas("c-degraded")["collab"]["room_id"] == ROOM_ID
+
+
+def test_create_room_snapshot_is_canvas_doc(api, logged_in):
+    """建房首份快照 = 前端 canvas-next 文档：classic 节点转 kind，connections 转 edges。"""
+    canvas = seed_canvas("c-shape", "画布形状", {
+        "nodes": [
+            {"id": "n1", "type": "image", "x": 10, "y": 20, "w": 320, "h": 240,
+             "images": [{"url": "/assets/a.png"}], "text": "图片"},
+            {"id": "n2", "type": "prompt", "x": 400, "y": 20, "text": "提示词"},
+        ],
+        "connections": [
+            {"id": "e1", "from": "n1", "to": "n2", "fromSide": "right"},
+            {"id": "e2", "from": "n2", "to": "n1", "fromSide": "top"},
+            {"id": "e3", "from": "n1", "to": "n1"},
+        ],
+        "viewport": {"x": 12, "y": 34, "scale": 0.5},
+    })
+    assert canvas["nodes"][0]["images"][0]["url"] == "/assets/a.png"
+    response = api.post(COLLAB + "/rooms", json={"canvas_id": "c-shape"})
+    assert response.status_code == 200, response.text
+    doc = json.loads(logged_in.snapshot_puts[-1]["raw"].decode("utf-8"))
+    assert set(["title", "nodes", "edges", "comments", "settings", "viewport"]) <= set(doc)
+    assert "connections" not in doc
+    assert doc["viewport"] == {"x": 12, "y": 34, "scale": 0.5}
+    kinds = {node["id"]: node["kind"] for node in doc["nodes"]}
+    assert kinds == {"n1": "image", "n2": "text"}
+    assert doc["nodes"][0]["url"] == "/assets/a.png"
+    # fromSide 只在 left/right 时带（top 丢掉）；自连边丢掉
+    assert doc["edges"] == [
+        {"id": "e1", "from": "n1", "to": "n2", "fromSide": "right"},
+        {"id": "e2", "from": "n2", "to": "n1"},
+    ]
 
 
 def test_rooms_mine_marks_local_exists(api, logged_in):
@@ -453,6 +489,25 @@ def test_join_by_code_creates_local_collab_canvas(api, logged_in):
     assert record["collab"]["room_id"] == ROOM_ID
 
 
+def test_join_accepts_canvas_next_snapshot_with_edges(api, logged_in):
+    """云端快照已是 canvas-next 文档（nodes + edges）时，本机画布要落成 connections。"""
+    logged_in.snapshots[ROOM_ID] = (json.dumps({
+        "nodes": [{"id": "n1", "kind": "image", "x": 0, "y": 0, "w": 320, "h": 320,
+                   "text": "", "url": "/assets/a.png"},
+                  {"id": "n2", "kind": "note", "x": 400, "y": 0, "w": 220, "h": 168,
+                   "text": "便签"}],
+        "edges": [{"id": "e1", "from": "n1", "to": "n2", "fromSide": "right"}],
+        "comments": [],
+        "settings": {"gridSnap": False},
+    }).encode("utf-8"), 5)
+    response = api.post(COLLAB + "/join", json={"code": "ABCDEFGHJK"})
+    assert response.status_code == 200, response.text
+    canvas = read_canvas(response.json()["canvas_id"])
+    assert [node["id"] for node in canvas["nodes"]] == ["n1", "n2"]
+    assert canvas["nodes"][0]["kind"] == "image"
+    assert canvas["connections"] == [{"id": "e1", "from": "n1", "to": "n2", "fromSide": "right"}]
+
+
 def test_join_by_room_id_reuses_existing_local_canvas(api, logged_in):
     seed_canvas("c-existing", "已有协作画布", {"collab": {
         "room_id": ROOM_ID, "role": "viewer", "owner": False,
@@ -474,16 +529,37 @@ def test_join_by_room_id_reuses_existing_local_canvas(api, logged_in):
 
 
 def test_snapshot_get_returns_doc_and_seq(api, logged_in):
-    logged_in.snapshots[ROOM_ID] = (b'{"nodes": [{"id": "n1"}]}', 12)
+    """GET 快照统一成 canvas-next 文档：老的 connections 自动转 edges。"""
+    logged_in.snapshots[ROOM_ID] = (json.dumps({
+        "title": "云端画布",
+        "nodes": [{"id": "n1"}, {"id": "n2"}],
+        "connections": [{"id": "e1", "from": "n1", "to": "n2", "fromSide": "left"}],
+        "comments": [{"id": "c1", "text": "批注"}],
+        "settings": {"gridSnap": True},
+        "viewport": {"x": 1, "y": 2, "scale": 0.8},
+    }).encode("utf-8"), 12)
     response = api.get(COLLAB + "/rooms/%s/snapshot" % ROOM_ID)
     assert response.status_code == 200, response.text
-    assert response.json() == {"doc": {"nodes": [{"id": "n1"}]}, "seq": 12}
+    body = response.json()
+    assert body["seq"] == 12
+    doc = body["doc"]
+    assert doc["title"] == "云端画布"
+    assert doc["nodes"] == [{"id": "n1"}, {"id": "n2"}]
+    assert doc["edges"] == [{"id": "e1", "from": "n1", "to": "n2", "fromSide": "left"}]
+    assert "connections" not in doc
+    assert doc["comments"] == [{"id": "c1", "text": "批注"}]
+    assert doc["settings"] == {"gridSnap": True}
+    assert doc["viewport"] == {"x": 1, "y": 2, "scale": 0.8}
 
 
 def test_snapshot_get_missing_returns_empty_doc(api, logged_in):
     response = api.get(COLLAB + "/rooms/%s/snapshot" % ROOM_ID)
     assert response.status_code == 200, response.text
-    assert response.json() == {"doc": {}, "seq": 0}
+    body = response.json()
+    assert body["seq"] == 0
+    assert body["doc"]["nodes"] == []
+    assert body["doc"]["edges"] == []
+    assert body["doc"]["viewport"] == {"x": 0, "y": 0, "scale": 1}
 
 
 def test_snapshot_put_forwards_raw_json_and_keeps_409(api, logged_in):

@@ -66,7 +66,7 @@
 {"canvas_id": "c123", "title": "可选，覆盖画布标题"}
 ```
 
-行为：读本机画布（需要管理权限）→ 网关建房 → 上传 `seq=0` 快照（本机画布 JSON）→ 本机画布写 `collab`。
+行为：读本机画布（需要管理权限）→ 网关建房 → 上传 `seq=0` 快照（**canvas-next 文档**，见第 6 节）→ 本机画布写 `collab`。
 每人最多 5 个 open 房间（网关管）。
 
 响应 `200`：
@@ -254,19 +254,24 @@
 
 ### 快照文档结构（transport 上传时用）
 
-`POST /rooms` 建房时本机上传的是现有画布 JSON 的快照：
+统一用**前端 canvas-next 文档形状**（与 `maybeUploadSnapshot` 上传的一致）：
 
 ```json
 {"title": "我的画布", "icon": "🧩",
- "nodes": [ …CanvasNode… ],
- "connections": [ …画布连线… ],
- "settings": { …画布设置… }
+ "nodes": [ …CanvasNode（必须有 kind）… ],
+ "edges": [ {"id": "e1", "from": "n1", "to": "n2", "fromSide": "right"} ],
+ "comments": [ …CanvasComment… ],
+ "settings": { "gridSnap": false, "hideEdges": false, "batchMode": "variants", "voiceEnabled": false },
+ "viewport": {"x": 0, "y": 0, "scale": 1}
 }
 ```
 
-`PUT` 接受任意 JSON 对象（原样中转），但为了让「加入的人」能正确落到本机画布，请按上面结构传：
-节点进 `nodes`、连线进 `connections`（前端如果是 `edges`，建议同时给 `connections`，或只给 `edges`——
-本机加入时会自动把 `edges` 映射成 `connections`）、设置进 `settings`；评论放 `comments`（可选，加入时保留）。
+- `POST /rooms` 建房首份快照由本机把 classic 画布（`nodes` + `connections`）转换后上传：
+  节点 `type` → `kind`（照 `novaiBackend.legacyKind` 映射）、首张媒体图补 `url`、老节点原字段放 `data.legacy`；
+  `connections` → `edges`（`id/from/to` 必有，`fromSide` 只在 `left`/`right` 时带，自连与悬空边丢弃）。
+- `PUT` 接受任意 JSON 对象（原样中转，不重新解析）；transport 直接传自己的 `{nodes, edges, comments, settings}` 即可。
+- `GET` 返回给前端前统一成上面的形状：网关里若是旧的 classic `{nodes, connections}` 快照，会自动转成 `edges`。
+- 加入的人：`edges` 会映射回本机画布的 `connections`（本机画布格式），节点原样落盘；`comments` 一并保留。
 
 ## 7. 素材
 
