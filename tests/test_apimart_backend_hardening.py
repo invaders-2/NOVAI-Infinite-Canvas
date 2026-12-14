@@ -133,11 +133,78 @@ class ClassifyApimartErrorTests(unittest.TestCase):
                 classified = main.classify_apimart_error(status, body)
                 self.assertIsNotNone(classified, body)
                 self.assertEqual(classified[0], expected, body)
-                self.assertIn("NOVAI", classified[1])
+                self.assertTrue(classified[1].strip(), body)
+                # 文案不出现上游品牌名；「NOVAI」只留给真正指我们自己积分/账号的类别
                 self.assertNotIn("APIMart", classified[1])
 
     def test_unknown_error_keeps_caller_fallback(self):
         self.assertIsNone(main.classify_apimart_error(502, "<html>bad gateway</html>"))
+
+
+class ClassifyApimartWordingTests(unittest.TestCase):
+    """文案按「积分模式 / 自带 Key 模式」分两套（2026-12-14 用户定）。
+
+    显式 provider 决定口径；调用方没给 provider 时回退全局积分模式。
+    """
+
+    CREDITS = {"id": "novai-cloud"}
+    OWN_KEY = {"id": "custom-api"}
+
+    def _detail(self, status, body, provider=None):
+        classified = main.classify_apimart_error(status, body, provider)
+        self.assertIsNotNone(classified)
+        return classified[1]
+
+    def test_credits_mode_wording(self):
+        cases = [
+            (401, {"error": {"message": "invalid api key"}}, "登录已失效（401）"),
+            (402, {"error": {"message": "Insufficient balance"}}, "NOVAI 积分不足（402）"),
+            (403, {"error": {"message": "insufficient_quota"}}, "NOVAI 积分不足或无权使用该模型（403）"),
+        ]
+        for status, body, token in cases:
+            with self.subTest(status=status):
+                detail = self._detail(status, body, self.CREDITS)
+                self.assertIn(token, detail)
+                self.assertIn("上游原文：", detail)
+
+    def test_own_key_mode_wording(self):
+        cases = [
+            (401, {"error": {"message": "invalid api key"}}, "API Key 无效或无权使用该模型（401）"),
+            (402, {"error": {"message": "Insufficient balance"}}, "该 API Key 所在账户余额不足（402）"),
+            (403, {"error": {"message": "insufficient_quota"}}, "该 API Key 无权使用该模型"),
+        ]
+        for status, body, token in cases:
+            with self.subTest(status=status):
+                detail = self._detail(status, body, self.OWN_KEY)
+                self.assertIn(token, detail)
+                self.assertIn("上游原文：", detail)
+                # 自带 Key 模式没有积分可退，也没登录态可失效
+                self.assertNotIn("已退回积分", detail)
+
+    def test_generic_wording_does_not_name_novai(self):
+        """429/内容审核/invalid_request 是上游/生成服务的通用错误，不许写成我们自己的账号问题。"""
+        cases = [
+            (429, {"error": {"message": "too many requests"}}),
+            (None, {"error": {"message": "content moderation blocked"}}),
+            (400, {"error": {"message": "invalid_request: bad size"}}),
+        ]
+        for status, body in cases:
+            for provider in (self.CREDITS, self.OWN_KEY, None):
+                with self.subTest(status=status, provider=provider):
+                    with mock.patch.object(main.cloud_account, "is_credits_mode", return_value=False):
+                        detail = self._detail(status, body, provider)
+                    self.assertNotIn("NOVAI", detail)
+                    self.assertIn("生成服务", detail)
+
+    def test_no_provider_falls_back_to_credits_mode_flag(self):
+        for credits in (True, False):
+            with self.subTest(credits=credits):
+                with mock.patch.object(main.cloud_account, "is_credits_mode", return_value=credits):
+                    detail = self._detail(402, {"error": {"message": "Insufficient balance"}})
+                if credits:
+                    self.assertIn("NOVAI 积分不足", detail)
+                else:
+                    self.assertIn("该 API Key 所在账户余额不足", detail)
 
     def test_every_category_ends_with_upstream_original_text(self):
         cases = [
@@ -210,6 +277,27 @@ class ApimartParameterErrorTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("3196×232", detail)
         self.assertNotIn("已退回积分", detail)
+
+    def test_parameter_error_refund_note_follows_provider(self):
+        """退款后缀按「这次走的是谁」判断：网关（积分）才加，自带 Key 不加。"""
+        refs = [{"name": "ref%d" % i, "width": 1024, "height": 1024} for i in range(8)]
+        refs[5] = {"name": "logo", "width": 3196, "height": 232}
+        token = main._APIMART_ERROR_REFS.set(refs)
+        try:
+            credits_status, credits_detail = main.classify_apimart_error(
+                None, UPSTREAM_PARAM_ERROR_PAYLOAD, {"id": "novai-cloud"})
+            own_status, own_detail = main.classify_apimart_error(
+                None, UPSTREAM_PARAM_ERROR_PAYLOAD, {"id": "custom-api"})
+        finally:
+            main._APIMART_ERROR_REFS.reset(token)
+        self.assertEqual((credits_status, own_status), (400, 400))
+        for detail in (credits_detail, own_detail):
+            self.assertIn("第 6 张参考图", detail)
+            self.assertIn("上游原文：", detail)
+            self.assertIn("Height must be between 300px and 6000px", detail)
+            self.assertNotIn("额度", detail)
+        self.assertIn("已退回积分", credits_detail)
+        self.assertNotIn("已退回积分", own_detail)
 
     def test_reference_roles_param_is_accepted(self):
         body = {"data": {"error": {"reason": "invalid_parameter", "param": "image_with_roles[2]",

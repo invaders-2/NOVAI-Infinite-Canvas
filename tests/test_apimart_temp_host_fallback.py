@@ -167,7 +167,7 @@ def test_temp_host_rejects_html_viewer(monkeypatch, tmp_path):
 
     result = asyncio.run(main.upload_image_for_apimart(object(), _provider(), "/assets/output/quota_html.jpg"))
 
-    assert result.startswith("ERR:NOVAI 图片上传额度已用尽"), result
+    assert result.startswith("ERR:生成服务图片上传额度已用尽"), result
     assert "临时图床兜底失败" in result and "HTML" in result, result
     assert main._APIMART_UPLOAD_CACHE == {}, "校验不过的链接不能进缓存"
 
@@ -217,7 +217,7 @@ def test_429_temp_host_and_data_url_both_fail_reports_three_segments(monkeypatch
 
     detail = caught.value.detail
     assert caught.value.status_code == 400
-    quota_at = detail.index("NOVAI 图片上传额度已用尽")
+    quota_at = detail.index("生成服务图片上传额度已用尽")
     host_at = detail.index(TEMP_HOST_FAIL)
     data_at = detail.index("压缩 data URL 兜底也放不下")
     assert quota_at < host_at < data_at, detail
@@ -238,7 +238,7 @@ def test_non_429_does_not_touch_temp_host(monkeypatch, tmp_path, status):
     result = asyncio.run(main.upload_image_for_apimart(
         object(), _provider(), "/assets/output/status_%d.jpg" % status))
 
-    assert result == "ERR:NOVAI 上传失败(%d)" % status, result
+    assert result == "ERR:生成服务上传失败(%d)" % status, result
     assert temp_calls == []
     assert main._APIMART_UPLOAD_CACHE == {}
 
@@ -304,7 +304,7 @@ def test_data_url_input_429_temp_host_failure_returns_quota_error(monkeypatch, t
 
     result = asyncio.run(main.upload_image_for_apimart(object(), _provider(), data_url))
 
-    assert result.startswith("ERR:NOVAI 图片上传额度已用尽"), result
+    assert result.startswith("ERR:生成服务图片上传额度已用尽"), result
     assert "临时图床兜底失败" in result and TEMP_HOST_FAIL in result, result
     assert not list(tmp_path.glob("apimart_tmp_*")), "图床失败也要删掉临时文件"
     assert main._APIMART_UPLOAD_CACHE == {}

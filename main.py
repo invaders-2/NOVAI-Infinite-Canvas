@@ -3586,11 +3586,42 @@ def get_primary_provider_id(providers=None):
     # 只剩被隐藏的内置平台（老用户配置）：不改写数据，按磁盘顺序挑第一个
     return providers[0]["id"] if providers else "modelscope"
 
+def _direct_own_key_provider(target: str):
+    """积分模式下显式指定的自带 Key 平台直连（2026-12-14 用户定：不再改道网关、不扣积分）。
+
+    只在权限口径没被放宽时生效：本地模式（auth 关闭）与管理员照旧，非管理员成员与局域网
+    来访者一律回落原逻辑——否则等于让他们拿宿主的平台 Key 白嫖。
+    """
+    if not target or target == cloud_account.CLOUD_PROVIDER_ID:
+        return None
+    try:
+        if not _is_admin_actor():
+            return None
+    except Exception:
+        return None
+    if is_remote_caller():
+        return None
+    # 用 raw 清单：load_api_providers() 会注入 novai-cloud，这里要的是用户自己配的平台
+    provider = next(
+        (p for p in load_api_providers_raw()
+         if str((p or {}).get("id") or "").strip().lower() == target),
+        None,
+    )
+    if not provider or not provider.get("enabled", True):
+        return None
+    if not provider_has_usable_key(provider):
+        return None
+    return provider
+
 def get_api_provider(provider_id="comfly"):
     target = (provider_id or "").strip().lower()
-    # 积分模式：生成/对话/助手的模型调用全部走网关（本机 CLI 协议用自己的登录态，不强行改道）。
-    # 网关用的是宿主云令牌，非本机调用者一律拒绝（2026-12 审查：常规生成入口同样要隔离）。
+    # 积分模式：生成/对话/助手的模型调用默认走网关（本机 CLI 协议用自己的登录态，不强行改道）；
+    # 显式指定的自带 Key 平台直连，其余照旧改道。网关用的是宿主云令牌，非本机调用者一律拒绝
+    # （2026-12 审查：常规生成入口同样要隔离）。
     if cloud_account.is_credits_mode() and target not in ("codex", "gemini-cli"):
+        direct = _direct_own_key_provider(target)
+        if direct is not None:
+            return direct
         _block_host_cloud_credentials()
         return novai_cloud_provider()
     if target == cloud_account.CLOUD_PROVIDER_ID:
@@ -6070,6 +6101,20 @@ def _task_truncate_payload(payload: dict) -> dict:
     return out
 
 
+def _effective_task_provider_id(kind: str, provider_id: str) -> str:
+    """任务上记「实际生效」的平台：积分模式会把请求平台改道成网关，只记请求值会误导排查。
+
+    comfy 走本地执行器、根本不经过 API 平台；解析失败一律回落请求值——任务创建不许因此报错。
+    """
+    requested = str(provider_id or "").strip()
+    if kind == "comfy":
+        return requested
+    try:
+        resolved = get_api_provider(requested)
+    except Exception:
+        return requested
+    return str((resolved or {}).get("id") or "") or requested
+
 def task_create(kind: str, payload, runner_name: str, provider_id: str = "", model_id: str = "",
                 extra: dict = None) -> dict:
     """创建任务（状态 queued）并持久化。"""
@@ -6086,7 +6131,8 @@ def task_create(kind: str, payload, runner_name: str, provider_id: str = "", mod
         "updated_at": now,
         "timing": {"created": now, "started": None, "provider_submitted": None, "completed": None},
         "transitions": [{"from": None, "to": "queued", "at": now}],
-        "provider_id": provider_id or "",
+        "provider_id": _effective_task_provider_id(kind, provider_id),
+        "requested_provider_id": str(provider_id or ""),   # 请求值：与生效值不同就说明被改道了
         "model_id": model_id or "",
         "model": model_id or "",               # 兼容旧字段
         "provider_task_id": "",
@@ -10868,15 +10914,15 @@ async def run_jimeng_cli(args, timeout=120, raw_text=False):
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail=f"NOVAI CLI 执行超时：{' '.join(command[:3])}") from exc
+        raise HTTPException(status_code=504, detail=f"本机生成 CLI 执行超时：{' '.join(command[:3])}") from exc
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=f"未找到 NOVAI CLI：{exe}") from exc
+        raise HTTPException(status_code=400, detail=f"未找到本机生成 CLI：{exe}") from exc
     out_text, clean_err_text = jimeng_decode_cli_output(stdout, stderr)
     if proc.returncode != 0:
         message = clean_err_text or out_text or f"exit={proc.returncode}"
         if not message.strip() or message == f"exit={proc.returncode}":
             message = "CLI 无响应（可能未登录、会员不含 CLI 权限、或 CLI 版本不兼容）。请在 API 设置中检查 CLI 账户状态，或尝试开启 WSL 模式。"
-        raise HTTPException(status_code=502, detail=f"NOVAI CLI 调用失败：{message[:1000]}")
+        raise HTTPException(status_code=502, detail=f"本机生成 CLI 调用失败：{message[:1000]}")
     # 帮助等纯文本输出不应被 JSON 提取吞掉（如 [0.5, 8] 会被误判为结果）
     if raw_text:
         return {"_stdout": out_text, "_stderr": clean_err_text}
@@ -11345,7 +11391,7 @@ async def jimeng_store_outputs(raw, kind="image", allow_query=True):
     status_text = json.dumps(raw, ensure_ascii=False)[:800] if isinstance(raw, (dict, list)) else str(raw)[:800]
     if submit_id:
         raise JimengPendingError(submit_id, kind, jimeng_queue_info(raw), raw)
-    raise HTTPException(status_code=502, detail=f"NOVAI CLI 未返回可用媒体结果：{status_text}")
+    raise HTTPException(status_code=502, detail=f"本机生成 CLI 未返回可用媒体结果：{status_text}")
 
 async def jimeng_prepare_local_media(ref_url, kind="image"):
     text = str(ref_url or "").strip()
@@ -11388,7 +11434,7 @@ async def jimeng_prepare_local_media(ref_url, kind="image"):
                 f.write(response.content)
             temp_paths.append(path)
             return path, temp_paths
-    raise HTTPException(status_code=400, detail=f"NOVAI CLI 只支持本地文件参考素材，无法读取：{text[:120]}")
+    raise HTTPException(status_code=400, detail=f"本机生成 CLI 只支持本地文件参考素材，无法读取：{text[:120]}")
 
 async def generate_jimeng_provider_image(prompt, size, model, reference_images=None, provider=None):
     refs = [ref for ref in (reference_images or []) if ref.get("url")]
@@ -11727,14 +11773,28 @@ def _apimart_message_side_bounds(message):
             return low, high
     return 300, 6000
 
-def _apimart_credits_refunded_note() -> str:
+def _apimart_credits_route(provider=None) -> bool:
+    """这次调用是否真走 NOVAI 网关（积分模式）。
+
+    显式给了平台就是「自带 Key 直连」，退款说明和文案都得按自带 Key 写；
+    只有内置的 novai-cloud 或调用方没给平台时才看全局积分模式。
+    """
+    pid = str((provider or {}).get("id") or "").strip().lower() if isinstance(provider, dict) else ""
+    if pid:
+        return pid == cloud_account.CLOUD_PROVIDER_ID
+    try:
+        return bool(cloud_account.is_credits_mode())
+    except Exception:
+        return False
+
+def _apimart_credits_refunded_note(provider=None) -> str:
     """网关在积分模式会把这次预扣的积分退回去；自有 Key 模式本来没扣，写了反而误导。"""
     try:
-        return "，已退回积分" if cloud_account.is_credits_mode() else ""
+        return "，已退回积分" if _apimart_credits_route(provider) else ""
     except Exception:
         return ""
 
-def _apimart_param_error_text(fields, message) -> str:
+def _apimart_param_error_text(fields, message, provider=None) -> str:
     param = str(fields.get("param") or "").strip()
     index = _apimart_param_ref_index(param)
     if index is None:
@@ -11752,7 +11812,7 @@ def _apimart_param_error_text(fields, message) -> str:
     name = str((ref or {}).get("name") or "").strip()
     ordinal = f"第 {index + 1} 张参考图" + (f"「{name}」" if name else "")
     low, high = _apimart_message_side_bounds(message)
-    refunded = _apimart_credits_refunded_note()
+    refunded = _apimart_credits_refunded_note(provider)
     try:
         width = int((ref or {}).get("width") or 0)
         height = int((ref or {}).get("height") or 0)
@@ -11762,12 +11822,13 @@ def _apimart_param_error_text(fields, message) -> str:
         return f"{ordinal}尺寸 {width}×{height} 不符合要求（边长需在 {low}~{high}px）{refunded}。"
     return f"{ordinal}尺寸不符合要求（边长需在 {low}~{high}px）{refunded}。"
 
-def classify_apimart_error(status, body):
+def classify_apimart_error(status, body, provider=None):
     """把上游错误归一成 (HTTP 状态码, 中文文案)；无法归类返回 None。
 
     覆盖审计要求的 6 类：401 鉴权、402 余额、403 额度、429 限流、内容审核、参数错误。
     调用方拿不到明确类别时保留原有兜底文案，不要一律改 502。
-    文案只出现 NOVAI，不出现上游品牌名；每类都带上游原文，用户和我们都方便核对。"""
+    provider 决定口径：走网关（积分模式）说积分，自带 Key 说这把 Key；文案不出现上游品牌名。
+    每类都带上游原文，用户和我们都方便核对。"""
     try:
         code = int(status) if status is not None else 0
     except (TypeError, ValueError):
@@ -11786,28 +11847,35 @@ def classify_apimart_error(status, body):
             return f"{detail}{original}"
         return f"{detail} {original}".strip()
 
+    credits = _apimart_credits_route(provider)
     if _apimart_content_moderation_hit(lower):
-        detail = ("NOVAI 生成服务的内容审核未通过：提示词或参考素材触发了内容安全策略，"
+        detail = ("生成服务的内容审核未通过：提示词或参考素材触发了内容安全策略，"
                   "请调整提示词、去掉敏感或真人素材后重试。")
         return 400, wrap(detail)
     # 结构化参数错误优先于额度/余额：上游失败原文里就带着「quota has been refunded」，
     # 裸子串判类曾把「参考图尺寸不合规」错报成 403 额度不足，用户根本不知道该改哪张图。
     if _apimart_structured_param_error(fields):
-        return 400, wrap(_apimart_param_error_text(fields, message))
+        return 400, wrap(_apimart_param_error_text(fields, message, provider))
     if code == 401 or any(token in lower for token in (
             "invalid api key", "invalid_api_key", "incorrect api key", "unauthorized")):
-        return 401, wrap("NOVAI 生成服务鉴权失败（401）：登录状态或访问凭据已失效，请重新登录后再试。")
+        if credits:
+            return 401, wrap("登录已失效（401）：请重新登录后重试。")
+        return 401, wrap("API Key 无效或无权使用该模型（401）：请到 API 设置检查后重试。")
     if code == 402 or any(token in lower for token in (
             "insufficient balance", "insufficient_balance", "insufficient funds", "balance is not enough",
             "insufficient_user_quota", "余额不足")):
-        return 402, wrap("NOVAI 账户余额不足（402）：请到 NOVAI 充值后重试。")
+        if credits:
+            return 402, wrap("NOVAI 积分不足（402）：请充值后重试。")
+        return 402, wrap("该 API Key 所在账户余额不足（402）：请充值或更换 API Key 后重试。")
     if code == 429 or any(token in lower for token in ("rate limit", "rate_limit", "too many requests")):
-        return 429, wrap("NOVAI 生成服务请求过于频繁（429）：已按指数退避重试仍未恢复，请稍后再试。")
+        return 429, wrap("生成服务请求过于频繁（429）：已按指数退避重试仍未恢复，请稍后再试。")
     if code == 403 or any(token in lower for token in APIMART_QUOTA_SIGNALS):
-        return 403, wrap("NOVAI 账号额度不足或无权使用该模型（403）：请确认账户余额/额度，或换一个已开通的模型。")
+        if credits:
+            return 403, wrap("NOVAI 积分不足或无权使用该模型（403）：请充值或换一个已开通的模型。")
+        return 403, wrap("该 API Key 无权使用该模型，或额度已用尽（403）：请检查账户权限，或更换 API Key。")
     if code == 400 or any(token in lower for token in (
             "invalid_request", "invalid request", "invalid_request_error", "参数不合法", "参数错误")):
-        return 400, wrap("NOVAI 生成服务的请求参数不合法（invalid_request）：请检查提示词、尺寸/分辨率、时长或参考素材后重试。")
+        return 400, wrap("生成服务的请求参数不合法（invalid_request）：请检查提示词、尺寸/分辨率、时长或参考素材后重试。")
     return None
 
 # ── 统一轮询 GET（P1-1）───────────────────────────────────────────────────────
@@ -11951,7 +12019,7 @@ def poll_error_exception(exc, context="任务", provider=None):
                     f"请稍后重试。任务可能仍在上游进行。"))
     if exc.kind == "invalid_json":
         return HTTPException(status_code=502, detail=f"查询{context}失败：上游返回了非 JSON 内容（{exc.detail}）。")
-    classified = classify_apimart_error(exc.status, exc.detail) if provider is not None else None
+    classified = classify_apimart_error(exc.status, exc.detail, provider) if provider is not None else None
     if classified:
         return HTTPException(status_code=classified[0], detail=f"{classified[1]}（{context}）")
     status_code = exc.status if exc.status and 400 <= exc.status < 500 else 502
@@ -12111,7 +12179,7 @@ async def wait_for_image_task(client, task_id, provider=None, disconnect_check=N
             return last_payload
         if status in IMAGE_TASK_FAILED_STATUSES:
             reason = image_task_fail_reason(last_payload)
-            classified = classify_apimart_error(None, last_payload) if is_apimart else None
+            classified = classify_apimart_error(None, last_payload, provider) if is_apimart else None
             if classified:
                 raise HTTPException(status_code=classified[0], detail=classified[1])
             raise HTTPException(status_code=502, detail=f"生图任务失败：{reason}")
@@ -15733,13 +15801,13 @@ async def apimart_upload_with_shrink(client, upload_url, headers, variants):
 def apimart_upload_shrink_reason(attempts) -> str:
     """所有档位都被 413 拒绝时的错误文案：列出试过的档位、最后一档实际字节数和上游状态码。"""
     if not attempts:
-        return "NOVAI 上传失败(413)：没有可用的图片档位"
+        return "生成服务上传失败(413)：没有可用的图片档位"
     last = attempts[-1]
     tried = "；".join(f"{item['tier']}({item['bytes']} 字节) → {item['status']}" for item in attempts)
-    return (f"NOVAI 上传失败({last['status']})：已按档位自动压缩重试，"
+    return (f"生成服务上传失败({last['status']})：已按档位自动压缩重试，"
             f"最后一档 {last['bytes']} 字节（{last['tier']}）仍被网关拒绝。尝试记录：{tried}")
 
-APIMART_QUOTA_ERROR_MARK = "NOVAI 图片上传额度已用尽"
+APIMART_QUOTA_ERROR_MARK = "生成服务图片上传额度已用尽"
 
 def apimart_upload_quota_exhausted(resp) -> bool:
     """429 或响应体里带 quota/rate_limit 才算额度用尽，普通限流不算。"""
@@ -15792,7 +15860,7 @@ def apimart_upload_quota_reason(resp) -> str:
     reset_text = apimart_quota_reset_text(quota.get("reset_at"))
     head = f"{APIMART_QUOTA_ERROR_MARK}（429）：账号上限 {limit_text}，{used_text}"
     head += f"，额度预计 {reset_text}恢复。" if reset_text else "，上游未返回额度恢复时间。"
-    advice = ("建议：1) 等额度恢复后再试；2) 换一个 NOVAI 账号的 API Key；"
+    advice = ("建议：1) 等额度恢复后再试；2) 换一个 API Key；"
               "3) 用更小的图片或减少参考图数量（本地图片压成 data URL 直发时不消耗上传额度）。")
     detail = head + advice
     if upstream_message:
@@ -15802,12 +15870,12 @@ def apimart_upload_quota_reason(resp) -> str:
 def apimart_upload_failure_detail(resp, attempts) -> str:
     """上传失败原因：429 说额度、413 说压缩档位、其它给状态码。"""
     if resp is None:
-        return "NOVAI 上传失败：没有响应"
+        return "生成服务上传失败：没有响应"
     if apimart_upload_quota_exhausted(resp):
         return apimart_upload_quota_reason(resp)
     if resp.status_code == 413:
         return apimart_upload_shrink_reason(attempts)
-    return f"NOVAI 上传失败({resp.status_code})"
+    return f"生成服务上传失败({resp.status_code})"
 
 def apimart_error_is_quota(value) -> bool:
     return isinstance(value, str) and value.startswith(f"ERR:{APIMART_QUOTA_ERROR_MARK}")
@@ -16192,7 +16260,7 @@ async def apimart_image_via_temp_host(ref_url: str) -> Dict[str, str]:
 
 async def apimart_quota_temp_host_fallback(ref_url: str, quota_reason: str) -> Dict[str, str]:
     """额度用尽后先试临时图床：成功返回 {"url", "service"}；失败返回 {"error": "ERR:..."}。
-    错误串保持 "ERR:NOVAI 图片上传额度已用尽" 前缀，apimart_error_is_quota 仍能识别。"""
+    错误串保持 "ERR:生成服务图片上传额度已用尽" 前缀，apimart_error_is_quota 仍能识别。"""
     try:
         return await apimart_image_via_temp_host(ref_url)
     except HTTPException as exc:
@@ -16256,7 +16324,7 @@ async def upload_image_for_apimart(client, provider, ref_url: str, prefer_temp_h
                     print(f"APIMart 上传成功（apimart-upload）：data URL → {url}")
                     return url
                 print(f"APIMart 上传 data URL 返回中未找到可用 asset/url: {str(rj)[:300]}")
-                return "ERR:NOVAI 上传响应未包含可用 URL"
+                return "ERR:生成服务上传响应未包含可用 URL"
             print(f"APIMart 上传 data URL 失败 ({resp.status_code}): {resp.text[:300]}")
             if apimart_upload_quota_exhausted(resp):
                 if prefer_temp_host:
@@ -16317,7 +16385,7 @@ async def upload_image_for_apimart(client, provider, ref_url: str, prefer_temp_h
                     print(f"APIMart 上传成功（apimart-upload）：{ref_url} → {url}")
                     return url
                 print(f"APIMart 文件上传返回中未找到可用 asset/url: {str(rj)[:300]}")
-                return "ERR:NOVAI 上传响应未包含可用 URL"
+                return "ERR:生成服务上传响应未包含可用 URL"
             print(f"APIMart 文件上传失败 ({resp.status_code}): {resp.text[:300]}")
             quota_reason = apimart_upload_failure_detail(resp, attempts)
             if apimart_upload_quota_exhausted(resp):
@@ -16579,7 +16647,7 @@ def compress_video_for_cloud_upload(path: str) -> Dict[str, Any]:
                 output_height=out_height, tier=best_tier, over_budget=best_size > budget,
                 duration_capped=duration_capped)
     if best_size > budget:
-        info["reason"] = f"压到最小档仍超 NOVAI 上传预算 {budget} 字节"
+        info["reason"] = f"压到最小档仍超生成服务上传预算 {budget} 字节"
         print(f"参考视频压缩：{info['reason']}（{best_size} 字节 / {out_width}x{out_height}）")
     else:
         info["reason"] = "压缩成功"
@@ -16665,7 +16733,7 @@ def compress_audio_for_upload(path: str, budget: Optional[int] = None) -> Dict[s
                 channels=channels, over_budget=new_size > limit)
     channel_text = "单声道" if channels == 1 else "立体声"
     if info["over_budget"]:
-        info["reason"] = f"压到最小档仍超 NOVAI 上传预算 {limit} 字节"
+        info["reason"] = f"压到最小档仍超生成服务上传预算 {limit} 字节"
         print(f"参考音频压缩：{info['reason']}（{new_size} 字节 / {target_kbps}kbps / {channel_text}）")
     else:
         info["reason"] = "压缩成功"
@@ -16683,11 +16751,11 @@ async def apimart_cloud_media_fallback(ref_url: str, reason: str, path_override:
             uploaded = await upload_local_video_to_cloud(ref_url)
     except HTTPException as exc:
         print(f"APIMart 参考素材云上传失败：{exc.detail}")
-        return (f"ERR:NOVAI 上传入口不可用（{reason}），云上传也失败：{exc.detail}。"
+        return (f"ERR:生成服务上传入口不可用（{reason}），云上传也失败：{exc.detail}。"
                 "请检查网络后重试，或配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL 把本地素材暴露成公网地址。")
     except Exception as exc:
         print(f"APIMart 参考素材云上传异常：{exc}")
-        return (f"ERR:NOVAI 上传入口不可用（{reason}），云上传异常：{exc}。"
+        return (f"ERR:生成服务上传入口不可用（{reason}），云上传异常：{exc}。"
                 "请检查网络后重试，或配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL 把本地素材暴露成公网地址。")
     url = str((uploaded or {}).get("url") or "").strip()
     if valid_apimart_video_image_input(url):
@@ -16698,7 +16766,7 @@ async def apimart_cloud_media_fallback(ref_url: str, reason: str, path_override:
             size_note = f"（{os.path.getsize(local_path)} 字节）"
         print(f"参考素材已上传临时图床（{service}）：{url}{size_note}")
         return url
-    return (f"ERR:NOVAI 上传入口不可用（{reason}），云上传未返回可用的公网链接。"
+    return (f"ERR:生成服务上传入口不可用（{reason}），云上传未返回可用的公网链接。"
             "请检查网络后重试，或配置 PUBLIC_BASE_URL/PUBLIC_MEDIA_BASE_URL。")
 
 async def apimart_video_cloud_media_fallback(ref_url: str, reason: str, path_override: str = "",
@@ -16789,14 +16857,14 @@ def apimart_video_upload_failure_message(cloud_result: str, native_error: str, c
     cloud_detail = apimart_upload_reason_text(cloud_detail)
     native_detail = apimart_upload_reason_text(native_error)
     if compressed.get("over_budget"):
-        head = (f"NOVAI 上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节），"
+        head = (f"生成服务上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节），"
                 f"已压到最小档（{int(compressed.get('output_size') or 0)} 字节 / "
                 f"{int(compressed.get('output_width') or 0)}x{int(compressed.get('output_height') or 0)}）仍超限")
         if compressed.get("duration_capped"):
             head += (f"；视频 {float(compressed.get('duration') or 0):.0f} 秒，"
                      f"1MB 上限最多容纳约 {APIMART_UPLOAD_1MB_VIDEO_MAX_SECONDS} 秒")
     else:
-        head = f"NOVAI 上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节）"
+        head = f"生成服务上传入口单次请求上限约 1MB（{APIMART_UPLOAD_BODY_LIMIT_BYTES} 字节）"
     if native_detail:
         head += f"；原生上传：{native_detail}"
     parts = [head]
@@ -16818,14 +16886,14 @@ def apimart_audio_upload_failure_message(cloud_result: str, native_error: str, c
         duration = float(compressed.get("duration") or 0)
         kbps = int(compressed.get("target_kbps") or 0)
         channel_text = "单声道" if int(compressed.get("channels") or 0) == 1 else "立体声"
-        head = (f"NOVAI 上传入口单次请求上限约 1MB（{limit} 字节），"
+        head = (f"生成服务上传入口单次请求上限约 1MB（{limit} 字节），"
                 f"音频 {duration:.0f} 秒已压到最小档（{int(compressed.get('output_size') or 0)} 字节 / "
                 f"{kbps}kbps {channel_text}）仍超限")
         capacity = audio_budget_capacity_text(limit, kbps)
         if capacity:
             head += f"；1MB 上限最多容纳约 {capacity}"
     else:
-        head = f"NOVAI 上传入口单次请求上限约 1MB（{limit} 字节）"
+        head = f"生成服务上传入口单次请求上限约 1MB（{limit} 字节）"
     if native_detail:
         head += f"；原生上传：{native_detail}"
     parts = [head]
@@ -19158,7 +19226,7 @@ def friendly_image_error_detail(text, size="", model=""):
             "pay-per-image", "pay per image", "按张计费", "固定计费", "固定按张"))
     )
     if svg_fixed_pricing:
-        return ("当前 NOVAI 账号是固定按张计费，暂不支持 SVG 矢量输出；"
+        return ("当前生成服务按张计费，暂不支持 SVG 矢量输出；"
                 "可改用静态图，或到平台上换成按量 token 计费的账号。")
     svg_model_error = (
         "svg" in lower_text
@@ -27649,7 +27717,7 @@ async def jimeng_login_start():
             stderr=asyncio.subprocess.PIPE,
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=f"未找到 NOVAI CLI：{exe}") from exc
+        raise HTTPException(status_code=400, detail=f"未找到本机生成 CLI：{exe}") from exc
     JIMENG_LOGIN_SESSION["proc"] = proc
     asyncio.create_task(jimeng_login_reader(proc))
     await asyncio.sleep(2)
@@ -29939,7 +30007,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
         return {
             "ok": bool(status.get("installed") and status.get("logged_in")),
             "status": 200 if status.get("logged_in") else 0,
-            "message": status.get("message") or "NOVAI CLI 已登录",
+            "message": status.get("message") or "本机生成 CLI 已登录",
             "model_count": len(JIMENG_DEFAULT_IMAGE_MODELS) + len(JIMENG_DEFAULT_VIDEO_MODELS),
             "image_models": JIMENG_DEFAULT_IMAGE_MODELS,
             "chat_models": [],
@@ -31242,7 +31310,7 @@ async def apimart_wait_music_task(client, provider, base_url, task_id, disconnec
         if status in APIMART_MUSIC_SUCCESS_STATUSES:
             return raw
         if status in APIMART_MUSIC_FAILED_STATUSES:
-            classified = classify_apimart_error(None, raw)
+            classified = classify_apimart_error(None, raw, provider)
             if classified:
                 raise HTTPException(status_code=classified[0], detail=classified[1])
             raise HTTPException(status_code=502, detail=f"音频任务失败：{apimart_music_fail_reason(raw)}")
@@ -31337,7 +31405,7 @@ async def generate_canvas_audio(payload: CanvasAudioRequest):
                 context=f"音频提交 provider={provider.get('id')} model={model}",
             )
             if response.status_code >= 400:
-                classified = classify_apimart_error(response.status_code, response)
+                classified = classify_apimart_error(response.status_code, response, provider)
                 if classified:
                     raise HTTPException(status_code=classified[0], detail=classified[1])
                 raise HTTPException(status_code=response.status_code, detail=f"音频提交失败：{apimart_audio_error_text(response)}")
@@ -31428,7 +31496,7 @@ async def generate_canvas_tts(payload: CanvasTTSRequest):
                 context=f"语音合成 provider={provider.get('id')} model={body.get('model')}",
             )
             if upstream.status_code >= 400:
-                classified = classify_apimart_error(upstream.status_code, upstream)
+                classified = classify_apimart_error(upstream.status_code, upstream, provider)
                 if classified:
                     raise HTTPException(status_code=classified[0], detail=classified[1])
                 raise HTTPException(status_code=upstream.status_code, detail=f"语音合成失败：{apimart_audio_error_text(upstream)}")
@@ -31586,6 +31654,20 @@ def audio_split_resolve_provider(providers, provider_id="", model=""):
     return provider, chosen
 
 
+def audio_split_provider_candidates(provider_id=""):
+    """交给 audio_split_resolve_provider 的平台候选。
+
+    积分模式下 load_api_providers() 里没有 novai-cloud，纯函数会挑到磁盘上的原 apimart
+    从而绕过网关；先按生成链路的口径解析出实际生效的平台，再让它参与挑模型。
+    """
+    try:
+        if cloud_account.is_credits_mode():
+            return [get_api_provider(provider_id)]
+    except Exception:
+        pass
+    return load_api_providers()
+
+
 def audio_split_system_prompt(mode, duration, max_segments, text=""):
     """硬约束系统提示词：只让模型吐 JSON，把边界/最短/排序/不重叠/段数全部写死。"""
     total = float(duration)
@@ -31729,7 +31811,8 @@ async def generate_canvas_audio_split(payload: CanvasAudioSplitRequest):
     duration = audio_split_duration(payload.duration_sec)
     limit = audio_split_max_segments(payload.max_segments)
     mode = audio_split_mode(payload.mode)
-    provider, model = audio_split_resolve_provider(load_api_providers(), payload.provider_id, payload.model)
+    provider, model = audio_split_resolve_provider(
+        audio_split_provider_candidates(payload.provider_id), payload.provider_id, payload.model)
     url = audio_split_chat_url(provider.get("base_url") or "")
     if not url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -31781,7 +31864,8 @@ async def canvas_audio_split(payload: CanvasAudioSplitRequest):
     payload.provider_id = member_provider(payload.provider_id)
     # 切分本质是一次文本 LLM 调用：按对话模型 token 价计费（上游 usage 返回时按实际 token 结算）
     try:
-        _provider, split_model = audio_split_resolve_provider(load_api_providers(), payload.provider_id, payload.model)
+        _provider, split_model = audio_split_resolve_provider(
+            audio_split_provider_candidates(payload.provider_id), payload.provider_id, payload.model)
     except HTTPException:
         split_model = str(payload.model or "")
     split_params = {"text": str(payload.text or ""), "duration": float(payload.duration_sec or 0),
@@ -32290,7 +32374,7 @@ async def wait_for_video_task(client, provider, task_id, submit_url="", disconne
         if status in VIDEO_TASK_FAILURE_STATUSES:
             error = task_data.get("error") if isinstance(task_data.get("error"), dict) else {}
             reason = task_data.get("fail_reason") or task_data.get("message") or error.get("message") or raw.get("error") or raw.get("message") or str(raw)
-            classified = classify_apimart_error(None, raw) if is_apimart_provider(provider) else None
+            classified = classify_apimart_error(None, raw, provider) if is_apimart_provider(provider) else None
             if classified:
                 raise HTTPException(status_code=classified[0], detail=classified[1])
             raise HTTPException(status_code=502, detail=humanize_video_task_failure(reason))
@@ -34435,7 +34519,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     # Seedance 系上游不认「角色化图片 + 参考视频」同时出现；新统一入口（omni_task_type）
                     # 文档明确支持 image_with_roles + video_urls 一起做参考生成，所以只对老模型拦。
                     if image_with_roles and video_payload and not (apimart_video_caps or {}).get("omni_task_type"):
-                        raise HTTPException(status_code=400, detail="NOVAI Seedance 的 image_with_roles 不能和 video_urls 同时使用，请只保留图片首尾帧或参考视频其中一种。")
+                        raise HTTPException(status_code=400, detail="Seedance 的 image_with_roles 不能和 video_urls 同时使用，请只保留图片首尾帧或参考视频其中一种。")
                     body.update(apimart_omni_image_fields(
                         apimart_video_caps, image_with_roles, image_payload, apimart_reference_mode))
                     if video_payload:
@@ -34842,7 +34926,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             _apimart_submit = bool(is_apimart)
         except NameError:
             _apimart_submit = False
-        classified = classify_apimart_error(exc.response.status_code, exc.response) if _apimart_submit else None
+        classified = classify_apimart_error(exc.response.status_code, exc.response, provider) if _apimart_submit else None
         # 鉴权 / 余额 / 额度 / 限流 / 内容审核这几类先给准确文案；参数类错误留给下面更具体的模型提示
         if classified and (classified[0] in (401, 402, 403, 429) or "内容审核" in classified[1]):
             raise HTTPException(status_code=classified[0], detail=classified[1]) from exc
@@ -42698,7 +42782,10 @@ async def export_minimax_timeline(payload: MiniMaxTimelineExportRequest):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 def apimart_midjourney_provider(provider_id: str):
-    provider = get_api_provider_exact(provider_id)
+    # 这里真会发起生成：积分模式必须和 get_api_provider 同一口径（成员/局域网来访者走网关），
+    # 用 get_api_provider_exact 会绕过网关直接花宿主自己的平台 Key。
+    provider = (get_api_provider(provider_id) if cloud_account.is_credits_mode()
+                else get_api_provider_exact(provider_id))
     if not is_apimart_provider(provider):
         raise HTTPException(status_code=400, detail="Midjourney 节点仅支持已配置为 NOVAI 协议的平台。")
     # This also validates the configured key.

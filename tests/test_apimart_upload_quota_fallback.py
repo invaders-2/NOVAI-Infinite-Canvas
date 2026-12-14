@@ -269,7 +269,7 @@ def test_429_with_no_budget_reports_quota_reset_and_advice(monkeypatch, tmp_path
     detail = caught.value.detail
     assert caught.value.status_code == 400
     for token in ("2000", "72 小时", "已用 2000 个", "剩余 0 个", "（本地时间）", "恢复",
-                  "建议", "换一个 NOVAI 账号", "减少参考图", "upload limit reached"):
+                  "建议", "换一个 API Key", "减少参考图", "upload limit reached"):
         assert token in detail, token + " 不在额度文案里：" + detail[:300]
 
 
@@ -298,7 +298,7 @@ def test_veo31_429_with_no_budget_raises_quota_detail(monkeypatch, tmp_path):
                  "/assets/output/veo_quota_over.jpg", quota_err, budget=200)
     detail = caught.value.detail
     assert caught.value.status_code == 400
-    for token in ("2000", "72 小时", "已用 2000 个", "恢复", "建议", "换一个 NOVAI 账号"):
+    for token in ("2000", "72 小时", "已用 2000 个", "恢复", "建议", "换一个 API Key"):
         assert token in detail, token + " 不在额度文案里：" + detail[:300]
 
 
@@ -312,7 +312,7 @@ def test_upload_image_429_returns_quota_reason(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "apimart_upload_post", fake_post)
     result = asyncio.run(main.upload_image_for_apimart(
         object(), _provider(), "/assets/output/online_quota_direct.jpg"))
-    assert result.startswith("ERR:NOVAI 图片上传额度已用尽")
+    assert result.startswith("ERR:生成服务图片上传额度已用尽")
     assert "2000" in result and "（本地时间）" in result and "建议" in result
     assert main._APIMART_UPLOAD_CACHE == {}, "额度失败不能进缓存"
 

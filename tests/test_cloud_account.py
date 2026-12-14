@@ -25,6 +25,8 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
@@ -38,13 +40,24 @@ os.environ.setdefault("NOVAI_ADMIN_PASSWORD", "test-pass-123")
 import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from server import local_host  # noqa: E402
 from server.auth import service as auth_service  # noqa: E402
 from server.cloud import account as cloud_account  # noqa: E402
+from server.cloud import isolation as cloud_isolation  # noqa: E402
 
 ADMIN_USER = os.environ["NOVAI_ADMIN_USER"]
 ADMIN_PASS = os.environ["NOVAI_ADMIN_PASSWORD"]
 TOKEN = "tok-stub-0123456789"
 EMAIL = "tester@novai.test"
+
+# 积分模式下的「自带 Key」平台：显式指定它就该直连，不再改道网关
+CUSTOM_PROVIDER = {
+    "id": "custom-api",
+    "name": "我的平台",
+    "base_url": "https://api.example.com/v1",
+    "protocol": "apimart",
+    "enabled": True,
+}
 
 _PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -328,14 +341,83 @@ class CloudAccountTests(unittest.TestCase):
         self.assertEqual(provider["base_url"], GATEWAY.base_url)
 
     def test_credits_mode_redirects_other_providers_to_gateway(self):
+        """磁盘上没有这个平台（也就没有可用 Key）→ 照旧改道网关。"""
         reset_session()
-        provider = main.get_api_provider("apimart")
+        with mock.patch.object(main, "load_api_providers_raw", return_value=[]):
+            provider = main.get_api_provider("apimart")
         self.assertEqual(provider["id"], cloud_account.CLOUD_PROVIDER_ID)
         self.assertEqual(main.provider_env_key_value("novai-cloud"), TOKEN)
         headers = main.api_headers(provider=provider)
         self.assertEqual(headers.get("Authorization"), "Bearer " + TOKEN)
         self.assertEqual(main.load_api_providers()[0]["id"], cloud_account.CLOUD_PROVIDER_ID)
         self.assertIsNone(main.credits_charge_start("image", "gpt-image-2", {}))
+
+    # ── 积分模式下「自带 Key 直连」（2026-12-14 用户定：不再改道网关、不扣积分）──────
+    def _own_key_patches(self, admin=True):
+        """一个配好可用 Key 的自有平台（apimart 协议）+ 指定调用者身份，积分模式下应当直连。"""
+        return (
+            mock.patch.object(main, "load_api_providers_raw", return_value=[dict(CUSTOM_PROVIDER)]),
+            mock.patch.dict(os.environ, {main.provider_key_env(CUSTOM_PROVIDER["id"]): "sk-own-key"}),
+            mock.patch.object(main, "_is_admin_actor", return_value=admin),
+        )
+
+    def test_credits_mode_uses_explicit_own_key_provider_directly(self):
+        reset_session()
+        raw, env, admin = self._own_key_patches()
+        with raw, env, admin:
+            provider = main.get_api_provider(CUSTOM_PROVIDER["id"])
+            headers = main.api_headers(provider=provider)
+        self.assertEqual(provider["id"], CUSTOM_PROVIDER["id"])
+        self.assertNotEqual(provider["id"], cloud_account.CLOUD_PROVIDER_ID)
+        # 用的是用户自己的 Key，不是宿主云令牌
+        self.assertEqual(headers.get("Authorization"), "Bearer sk-own-key")
+        self.assertNotIn(TOKEN, str(headers.get("Authorization")))
+
+    def test_credits_mode_empty_provider_id_still_uses_gateway(self):
+        reset_session()
+        raw, env, admin = self._own_key_patches()
+        with raw, env, admin:
+            provider = main.get_api_provider("")
+        self.assertEqual(provider["id"], cloud_account.CLOUD_PROVIDER_ID)
+
+    def test_credits_mode_non_admin_member_never_gets_own_key_direct(self):
+        """auth 开启时成员仍只走网关：新分支不许绕过成员门禁。"""
+        reset_session()
+        raw, env, admin = self._own_key_patches(admin=False)
+        with raw, env, admin:
+            provider = main.get_api_provider(CUSTOM_PROVIDER["id"])
+        self.assertEqual(provider["id"], cloud_account.CLOUD_PROVIDER_ID)
+
+    def test_credits_mode_lan_caller_cannot_use_host_own_key(self):
+        """局域网来访者不许借宿主的平台 Key 直连生成（宿主凭据隔离对自有平台同样成立）。"""
+        reset_session()
+        token = local_host.bind_request(SimpleNamespace(client=SimpleNamespace(host="192.168.1.50")))
+        try:
+            raw, env, admin = self._own_key_patches()
+            with raw, env, admin:
+                with self.assertRaises(cloud_isolation.HostCredentialsDenied) as caught:
+                    main.get_api_provider(CUSTOM_PROVIDER["id"])
+        finally:
+            local_host.reset_request(token)
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(caught.exception.code, "host_only")
+
+    def test_task_create_records_effective_provider(self):
+        """task.provider_id 记实际生效的平台，requested_provider_id 留请求值。"""
+        reset_session()
+        raw, env, admin = self._own_key_patches()
+        with raw, env, admin:
+            direct = main.task_create(
+                kind="video", payload={"prompt": "a cat", "provider_id": CUSTOM_PROVIDER["id"]},
+                runner_name="run_canvas_video_task", provider_id=CUSTOM_PROVIDER["id"], model_id="video-1")
+        self.assertEqual(direct["provider_id"], CUSTOM_PROVIDER["id"])
+        self.assertEqual(direct["requested_provider_id"], CUSTOM_PROVIDER["id"])
+
+        redirected = main.task_create(
+            kind="video", payload={"prompt": "a cat"}, runner_name="run_canvas_video_task",
+            provider_id="", model_id="video-1")
+        self.assertEqual(redirected["provider_id"], cloud_account.CLOUD_PROVIDER_ID)
+        self.assertEqual(redirected["requested_provider_id"], "")
 
     # ── own_key 模式不受影响 ───────────────────────────────────────────────
     def test_own_key_mode_keeps_original_providers(self):
