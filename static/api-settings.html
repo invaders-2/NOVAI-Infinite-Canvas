@@ -1300,15 +1300,15 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                     <button id="addProviderBtn" class="add-btn" type="button" onclick="toggleAddProviderMenu()" aria-expanded="false" aria-controls="addProviderMenu"><i data-lucide="plus" class="w-4 h-4"></i><span data-i18n="api.addProvider">新增平台</span></button>
                     <div id="addProviderMenu" class="add-provider-menu" hidden>
                         <button type="button" class="add-provider-option" onclick="chooseAddProvider('openai')"><i data-lucide="zap" class="w-4 h-4"></i><span><b>OpenAI 兼容</b><em>大多数中转站与官方 API</em></span></button>
-                        <button type="button" class="add-provider-option" onclick="chooseAddProvider('apimart')"><i data-lucide="timer" class="w-4 h-4"></i><span><b>异步任务协议</b><em>提交任务后轮询结果，如 APIMart</em></span></button>
-                        <button type="button" class="add-provider-option" onclick="chooseAddProvider('cli')"><i data-lucide="terminal" class="w-4 h-4"></i><span><b>本机 CLI</b><em>即梦 / GPT / Antigravity，使用本机登录态</em></span></button>
+                        <button type="button" class="add-provider-option" onclick="chooseAddProvider('apimart')"><i data-lucide="timer" class="w-4 h-4"></i><span><b>异步任务协议</b><em>提交任务后轮询结果，如 NOVAI</em></span></button>
+                        <button type="button" class="add-provider-option" onclick="chooseAddProvider('cli')"><i data-lucide="terminal" class="w-4 h-4"></i><span><b>本机 CLI</b><em>图像 / GPT / Antigravity，使用本机登录态</em></span></button>
                         <button type="button" class="add-provider-option" onclick="chooseAddProvider('recommend')"><i data-lucide="sparkles" class="w-4 h-4"></i><span><b>从推荐 API 选择</b><em>一键套用已验证的平台配置</em></span></button>
                     </div>
                     <button class="api-link-btn" type="button" onclick="openRecommendApi();closePlatformSwitcher()"><i data-lucide="sparkles" class="w-4 h-4"></i><span data-i18n="api.recommendApi">推荐API</span></button>
                     <div class="cli-quick-group">
                         <div class="side-section-title" data-i18n="api.cliSettings">CLI 设置</div>
                         <div class="cli-quick-list">
-                            <button class="cli-quick-btn" type="button" onclick="addCliProvider('jimeng')"><i data-lucide="image" class="w-3.5 h-3.5"></i><span>即梦 CLI</span></button>
+                            <button class="cli-quick-btn" type="button" onclick="addCliProvider('jimeng')"><i data-lucide="image" class="w-3.5 h-3.5"></i><span>图像 CLI</span></button>
                             <button class="cli-quick-btn" type="button" onclick="addCliProvider('codex')"><i data-lucide="terminal" class="w-3.5 h-3.5"></i><span>GPT CLI</span></button>
                             <button class="cli-quick-btn" type="button" onclick="addCliProvider('gemini-cli')"><i data-lucide="sparkles" class="w-3.5 h-3.5"></i><span>Antigravity CLI</span></button>
                             <div class="cli-quick-note">需要先安装 CLI文件夹中的依赖。</div>
@@ -1372,8 +1372,8 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                                     <div class="rh-key-item">
                                         <div class="rh-key-head">
                                             <div>
-                                                <div class="rh-key-title" data-i18n="api.rhCoinApiKeyRequired">RH币 API Key · 必填</div>
-                                                <div class="rh-key-desc" data-i18n="api.rhCoinKeyDesc">使用 RH币 接口时填写</div>
+                                                <div class="rh-key-title" data-i18n="api.rhCoinApiKeyRequired">工作流币 API Key · 必填</div>
+                                                <div class="rh-key-desc" data-i18n="api.rhCoinKeyDesc">使用工作流币接口时填写</div>
                                             </div>
                                             <div class="rh-key-links">
                                                 <span data-i18n="api.get">获取</span>
@@ -1384,8 +1384,8 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                                         <div class="key-input-line">
                                             <div class="field-frame"><input id="rhFreeKeyInput" type="password"></div>
                                             <div class="key-actions">
-                                                <button class="key-btn" type="button" data-morph onclick="saveRhKeyOnly('free')" title="保存 RH币 Key" data-i18n-title="api.saveRhCoinKeyTitle"><i data-lucide="check" class="w-4 h-4"></i></button>
-                                                <button class="key-btn key-clear" type="button" onclick="clearRhKeyOnly('free')" title="清除 RH币 Key" data-i18n-title="api.clearRhCoinKeyTitle"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                                                <button class="key-btn" type="button" data-morph onclick="saveRhKeyOnly('free')" title="保存工作流币 Key" data-i18n-title="api.saveRhCoinKeyTitle"><i data-lucide="check" class="w-4 h-4"></i></button>
+                                                <button class="key-btn key-clear" type="button" onclick="clearRhKeyOnly('free')" title="清除工作流币 Key" data-i18n-title="api.clearRhCoinKeyTitle"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                                             </div>
                                         </div>
                                         <span id="rhFreeKeyHint" class="hint"></span>
@@ -1457,12 +1457,12 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                                         <option value="openai" data-i18n="api.protocolOpenAI">OpenAI 直连</option>
                                         <option value="apimart" data-i18n="api.protocolApimart">异步协议</option>
                                         <option value="gemini" data-i18n="api.protocolGemini">Gemini 协议</option>
-                                        <option value="volcengine">方舟/Ark 任务协议</option>
-                                        <option value="runninghub">RunningHub OpenAPI</option>
-                                        <option value="jimeng">即梦 CLI</option>
+                                        <option value="volcengine">异步任务协议</option>
+                                        <option value="runninghub">工作流 OpenAPI</option>
+                                        <option value="jimeng">图像 CLI</option>
                                         <option value="codex">OpenAI Codex CLI</option>
                                         <option value="gemini-cli">Antigravity CLI</option>
-                                        <option value="lovart">Lovart 设计代理</option>
+                                        <option value="lovart">设计代理</option>
                                     </select>
                             </div>
                         </div>
@@ -1517,8 +1517,8 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                             <div id="jimengCliPanel" class="jimeng-cli-panel" hidden>
                                 <div class="jimeng-cli-head">
                                     <div>
-                                        <div class="rh-key-title">即梦 CLI 账户</div>
-                                        <div class="rh-key-desc">使用本机 dreamina 登录态，无需 API Key。</div>
+                                        <div class="rh-key-title">图像 CLI 账户</div>
+                                        <div class="rh-key-desc">使用本机登录态，无需 API Key。</div>
                                     </div>
                                     <div id="jimengCliStatus" class="jimeng-status-pill">未检测</div>
                                 </div>
@@ -1567,8 +1567,8 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                             <div id="lovartPanel" class="jimeng-cli-panel" hidden>
                                 <div class="jimeng-cli-head">
                                     <div>
-                                        <div class="rh-key-title">Lovart 设计代理账户</div>
-                                        <div class="rh-key-desc">到 lovart.ai 登录后点头像 → Settings，复制 access_key 和 secret_key。<a href="https://lovart.notion.site/Lovart-OpenClaw-User-Guide-33da46b16a0f80f6a7fff8e4896b9fca" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:3px;color:var(--text);font-weight:800;text-decoration:underline;text-underline-offset:3px;"><i data-lucide="external-link" class="w-3 h-3"></i>查看官方文档</a></div>
+                                        <div class="rh-key-title">设计代理账户</div>
+                                        <div class="rh-key-desc">到设计代理官网登录后点头像 → Settings，复制 access_key 和 secret_key。<a href="https://lovart.notion.site/Lovart-OpenClaw-User-Guide-33da46b16a0f80f6a7fff8e4896b9fca" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:3px;color:var(--text);font-weight:800;text-decoration:underline;text-underline-offset:3px;"><i data-lucide="external-link" class="w-3 h-3"></i>查看官方文档</a></div>
                                     </div>
                                     <div class="jimeng-actions">
                                         <button class="action-btn" type="button" onclick="clearLovartKeys()"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>清除已保存密钥</span></button>
@@ -1589,7 +1589,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                                     <input type="checkbox" id="lovartAutoConfirmInput" style="accent-color:var(--accent);">
                                     <span style="font-size:13px;color:var(--text-secondary);">高成本操作（视频等）自动确认</span>
                                 </label>
-                                <div class="hint">勾选后 Lovart 遇到高成本操作会自动确认并继续执行，会自动消耗账户额度。</div>
+                                <div class="hint">勾选后设计代理遇到高成本操作会自动确认并继续执行，会自动消耗账户额度。</div>
                                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                                     <input type="checkbox" id="lovartUnlimitedInput" style="accent-color:var(--accent);">
                                     <span style="font-size:13px;color:var(--text-secondary);">排队模式（不消耗积分，出图更慢）</span>
@@ -1715,7 +1715,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                             <div class="block-head">
                                 <div>
                                     <div class="block-title" data-i18n="api.loraManager">LoRA 管理</div>
-                                    <div class="block-desc" data-i18n="api.loraManagerDesc">为 ModelScope 生图模型绑定可用 LoRA。无限画布 MS 节点会按当前模型自动筛选。</div>
+                                    <div class="block-desc" data-i18n="api.loraManagerDesc">为模型服务生图模型绑定可用 LoRA。无限画布模型节点会按当前模型自动筛选。</div>
                                     <div class="ms-hint">
                                         <span class="ms-line"><span data-i18n="api.msCnModels">中文模型库：</span><a href="https://www.modelscope.cn/aigc/models" target="_blank">https://www.modelscope.cn/aigc/models</a></span>
                                         <span class="ms-line"><span data-i18n="api.msEnModels">英文模型库：</span><a href="https://www.modelscope.ai/civision/models" target="_blank">https://www.modelscope.ai/civision/models</a></span>
@@ -1840,14 +1840,14 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
         <div class="picker-modal jimeng-help-modal">
             <div class="picker-head">
                 <div>
-                    <div class="picker-title">即梦 CLI 帮助</div>
-                    <div class="picker-count">查看 dreamina 官方命令帮助输出</div>
+                    <div class="picker-title">图像 CLI 帮助</div>
+                    <div class="picker-count">查看 CLI 官方命令帮助输出</div>
                 </div>
                 <div class="picker-close" onclick="closeJimengHelp()"><i data-lucide="x" class="w-4 h-4"></i></div>
             </div>
             <div class="jimeng-help-toolbar">
                 <select id="jimengHelpCommand">
-                    <option value="">dreamina</option>
+                    <option value="">默认命令</option>
                     <option value="login">login</option>
                     <option value="logout">logout</option>
                     <option value="user_credit">user_credit</option>
@@ -1920,7 +1920,7 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
         <div class="rh-workflow-editor-modal">
             <div class="rh-workflow-editor-head">
                 <div class="rh-workflow-editor-title-wrap">
-                    <div id="rhWorkflowEditorTitle" class="rh-workflow-editor-title">RunningHub 工作流</div>
+                    <div id="rhWorkflowEditorTitle" class="rh-workflow-editor-title">工作流</div>
                     <div id="rhWorkflowEditorSub" class="rh-workflow-editor-sub">选择要暴露到画布的输入参数</div>
                 </div>
                 <div class="rh-workflow-editor-actions">

@@ -4415,7 +4415,7 @@ function imageProviders(){
 function volcengineProvider(){
     return (apiProviders || []).find(p => p.id === 'volcengine' && p.enabled !== false) || {
         id:'volcengine',
-        name:'火山引擎',
+        name:'异步服务',
         image_models:[],
         video_models:DEFAULT_VIDEO_MODELS,
         enabled:true
@@ -5297,7 +5297,7 @@ function unifiedPlatformEntries(){
     const engineName = value => (engineSelect?.querySelector(`option[value="${value}"]`)?.textContent?.trim() || value).replace(/\s*生成$/, '');
     const api = apiList.map(p => ({engine:'api', id:p.id, name:p.name || p.id}));
     const others = (isVideo ? ['volcengine'] : ['volcengine', 'modelscope', 'comfy', 'runninghub'])
-        .map(value => ({engine:value, id:'', name:value === 'modelscope' ? 'ModelScope' : engineName(value)}));
+        .map(value => ({engine:value, id:'', name:value === 'modelscope' ? '模型服务' : engineName(value)}));
     return {api, others, isVideo};
 }
 function currentUnifiedPlatformLabel(){
@@ -5306,7 +5306,7 @@ function currentUnifiedPlatformLabel(){
         const provider = (settings.apiKind === 'video' ? videoProviderById(id) : apiProviderById(id));
         return provider?.name || id || tr('smart.platform');
     }
-    if(settings.engine === 'modelscope') return 'ModelScope';
+    if(settings.engine === 'modelscope') return '模型服务';
     return (engineSelect?.querySelector(`option[value="${settings.engine}"]`)?.textContent?.trim() || settings.engine).replace(/\s*生成$/, '');
 }
 function renderUnifiedPlatformControl(){
@@ -6115,7 +6115,7 @@ function msModelLabel(key){
 }
 function renderMsFunctionControl(){
     return `<div class="smart-control provider-control">
-        <button class="smart-pill" type="button"><i data-lucide="sparkles"></i><span class="sub">${escapeHtml(msModelLabel(settings.msgenModel) || 'Modelscope')}</span></button>
+        <button class="smart-pill" type="button"><i data-lucide="sparkles"></i><span class="sub">${escapeHtml(msModelLabel(settings.msgenModel) || '模型服务')}</span></button>
         <div class="smart-popover compact-popover">
             <div class="smart-popover-title">${escapeHtml(tr('smart.msFunction'))}</div>
             <div class="model-list">
@@ -6743,7 +6743,7 @@ async function setCurrentSmartManualVideoUrl(){
     const linkedUrls = currentSmartMediaLinks(node);
     const currentLinks = linkedUrls.length ? linkedUrls : (firstAny ? [tempShUploadedUrlFor(mediaRefSourceUrl(firstAny))] : []);
     const value = await openAssetNameDialog({
-        title:refs.length > 1 ? `输入 ${refs.length} 个媒体网址 / 火山素材 URI` : '输入媒体网址 / 火山素材 URI',
+        title:refs.length > 1 ? `输入 ${refs.length} 个媒体网址 / 素材 URI` : '输入媒体网址 / 素材 URI',
         value:currentLinks.filter(isRemoteVideoReferenceUrl).join('\n'),
         placeholder:refs.length > 1 ? '每行一个链接，按图1/图2顺序对应' : 'https://example.com/media 或 asset://asset-xxx',
         cancelValue:null,
@@ -6761,7 +6761,7 @@ async function setCurrentSmartManualVideoUrl(){
     }
     const invalid = urls.find(url => !isRemoteVideoReferenceUrl(url));
     if(invalid){
-        toast('请输入 http/https 媒体网址或 asset:// 火山素材 URI');
+        toast('请输入 http/https 媒体网址或 asset:// 素材 URI');
         return '';
     }
     clearManualSmartVideoUrl();
@@ -6841,7 +6841,7 @@ async function rhBuildWorkflowRequestExtras(media, nodeInfoList, sourceSettings=
         const key = rhParamKey(field.nodeId, field.fieldName);
         const idx = indexes[key] || 0;
         const hasInput = Boolean(media.image?.[idx]?.url);
-        if(field.required === true && !hasInput) throw new Error(`RunningHub 工作流缺少必选图片：${rhRequiredLabel(field)}`);
+        if(field.required === true && !hasInput) throw new Error(`工作流缺少必选图片：${rhRequiredLabel(field)}`);
         if(field.required !== true && !hasInput) missingOptional.push(field);
     }
     if(!missingOptional.length) return {};
@@ -15430,7 +15430,7 @@ function smartRunTaskLabel(run){
         return labels[s.comfyMode || 'text'] || 'ComfyUI';
     }
     if(s.engine === 'modelscope'){
-        return s.msgenModel === 'custom' ? (s.msCustomModel || 'Modelscope') : (MS_GEN_MODELS[s.msgenModel]?.label || s.msgenModel || 'Modelscope');
+        return s.msgenModel === 'custom' ? (s.msCustomModel || '模型服务') : (MS_GEN_MODELS[s.msgenModel]?.label || s.msgenModel || '模型服务');
     }
     return s.model || 'API Image';
 }
@@ -15567,7 +15567,7 @@ function downloadSmartGroupImages(group){
 function smartRunPlatformLabel(run){
     const s = run?.settings || {};
     if(s.engine === 'comfy') return 'ComfyUI';
-    if(s.engine === 'modelscope') return 'Modelscope';
+    if(s.engine === 'modelscope') return '模型服务';
     if(run?.kind === 'video') return videoProviderById(s.videoProvider || '')?.name || s.videoProvider || 'Video';
     if(run?.kind === 'audio') return audioProviderById(s.audioProvider || '')?.name || s.audioProvider || 'Audio';
     return apiProviderById(s.provider_id || '')?.name || s.provider_id || 'API';
@@ -35076,7 +35076,7 @@ function smartPendingTasks(node){
 class JimengPendingSignal extends Error {
     constructor(info){
         const data = info || {};
-        super(data.message || '即梦任务排队中，可继续等待或手动查询');
+        super(data.message || '云端任务排队中，可继续等待或手动查询');
         this.jimengPending = true;
         this.submitId = data.submitId || data.submit_id || '';
         this.taskId = data.taskId || data.task_id || '';
@@ -35106,8 +35106,8 @@ function jimengQueueText(queueInfo){
     const qi = queueInfo || {};
     const idx = qi.queue_idx;
     const len = qi.queue_length;
-    if(idx != null && len != null) return `即梦云端排队中（第 ${idx}/${len} 位）`;
-    return '即梦云端生成中';
+    if(idx != null && len != null) return `云端排队中（第 ${idx}/${len} 位）`;
+    return '云端生成中';
 }
 function setNodeJimengPending(node, signal){
     if(!node || !signal || !signal.submitId) return;
@@ -35170,7 +35170,7 @@ function applyJimengQueryResult(node, data){
         delete node.jimengPending;
         node.running = false;
         node.pending = 0;
-        toast((data.error || '即梦任务失败').slice(0, 160));
+        toast((data.error || '生成任务失败').slice(0, 160));
         render();
         scheduleSave();
         return true;

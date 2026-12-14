@@ -194,7 +194,7 @@ button.generate { background: var(--text) !important; color: var(--bg) !importan
                                 <div id="modeCloud" class="mode-btn flex items-center justify-center gap-1.5"
                                     onclick="switchEngine('cloud')">
                                     <i data-lucide="cloud" class="w-3 h-3"></i>
-                                    <span>ModelScope</span>
+                                    <span>模型服务</span>
                                 </div>
                                 <div id="glider" class="mode-glider"></div>
                             </div>
@@ -373,7 +373,7 @@ button.generate { background: var(--text) !important; color: var(--bg) !importan
             const btn = document.getElementById('mainGenBtn');
             setLoading(true);
 
-            const placeholder = createPlaceholder("ModelScope Rendering");
+            const placeholder = createPlaceholder("云端渲染中");
             document.getElementById('masonry').prepend(placeholder);
 
             try {

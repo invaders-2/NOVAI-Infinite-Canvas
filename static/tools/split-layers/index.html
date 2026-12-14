@@ -1064,7 +1064,7 @@ html #refine .align-guides .guide.h{left:0;right:0;height:1px;border:0;backgroun
 <!-- ================= api settings ================= -->
 <div class="popover" id="api-pop" data-testid="sl-api-popover">
   <div class="pop-title">云端连接</div>
-  <div class="pop-desc">拆分在 NOVAI 云端完成：登录账号按积分计费，或在设置里配置 APIMart Key；默认用当前 NOVAI 服务（同源）。</div>
+  <div class="pop-desc">拆分在 NOVAI 云端完成：登录账号按积分计费，或在设置里配置生成服务 Key；默认用当前 NOVAI 服务（同源）。</div>
   <div class="pop-row">
     <label class="field"><input id="api-base" data-testid="sl-api-base" spellcheck="false" placeholder="留空即同源（默认）"></label>
   </div>
@@ -1499,7 +1499,7 @@ function apiFetch(path,opts,timeout){
 /* ---------- 云端拆分报价 ----------
    积分模式显示「约 N 积分」，自带 Key 只显示按钮本身，不可用（unavailable）时置灰 + 悬停说原因；
    报价拿不到（引擎还没上线）按「积分未知」放行，不拦用户。 */
-var SPLIT_NEED_CREDITS='拆分图层需要积分模式，或能调用 gemini-nano-banana-3 的 APIMart Key';
+var SPLIT_NEED_CREDITS='拆分图层需要积分模式，或能调用 gemini-nano-banana-3 的生成服务 Key';
 function quoteAvailable(q){ return !q || q.available!==false; }
 function quoteReason(q){
   if(quoteAvailable(q)) return '';
@@ -1550,7 +1550,7 @@ function checkHealth(){
     state.backend.state='offline';
     state.backend.checkedAt=Date.now();
     setStatus('offline','未连接');
-    $('#api-state').textContent='未连接 · 自动拆分需要登录 NOVAI 账号，或配置可用的 APIMart Key';
+    $('#api-state').textContent='未连接 · 自动拆分需要登录 NOVAI 账号，或配置可用的生成服务 Key';
     return false;
   });
 }
@@ -5060,7 +5060,7 @@ function wireEvents(){
     if(!v){ toast('请填写 API Base','err'); return; }
     state.backend.base=v.replace(/\/+$/,'');
     try{ localStorage.setItem('sl-api-base',state.backend.base); }catch(e){}
-    checkHealth().then(function(ok){ toast(ok?'云端已连接':'连接失败，自动拆分需要登录 NOVAI 账号，或配置可用的 APIMart Key',ok?'':'warn'); });
+    checkHealth().then(function(ok){ toast(ok?'云端已连接':'连接失败，自动拆分需要登录 NOVAI 账号，或配置可用的生成服务 Key',ok?'':'warn'); });
   });
   $('#api-save').addEventListener('click',function(){
     var v=($('#api-base').value||'').trim();

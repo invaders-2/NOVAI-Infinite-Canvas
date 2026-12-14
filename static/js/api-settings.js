@@ -158,7 +158,7 @@ const LOVART_DEFAULT_VIDEO_MODELS = [
 const CLI_PROTOCOLS = new Set(['jimeng', 'codex', 'gemini-cli']);
 const API_PROTOCOLS = ['openai', 'apimart', 'gemini', 'volcengine', 'runninghub', 'jimeng', 'codex', 'gemini-cli', 'lovart'];
 const CLI_PROVIDER_PRESETS = {
-    jimeng:{id:'jimeng', name:'即梦 CLI', protocol:'jimeng'},
+    jimeng:{id:'jimeng', name:'图像 CLI', protocol:'jimeng'},
     codex:{id:'codex', name:'GPT CLI', protocol:'codex'},
     'gemini-cli':{id:'gemini-cli', name:'Antigravity CLI', protocol:'gemini-cli'}
 };
@@ -276,7 +276,7 @@ const RECOMMENDED_APIS = [
     },
     {
         id:'runninghub',
-        name:'RunningHub',
+        name:'工作流服务',
         category:'allround',
         base_url:RH_DEFAULT_BASE_URL,
         protocol:'runninghub',
@@ -286,10 +286,10 @@ const RECOMMENDED_APIS = [
         tagKeys:['api.tagImageModels','api.tagVideoModels','api.tagLlmModels','api.tagSeedance'],
         icons:['IMG','VID','LLM'],
         summaryKey:'api.recommendRunninghubSummary',
-        advantages:['覆盖图像、视频和 LLM', 'RunningHub OpenAPI 工作流', 'Seedance 视频模型可用']
+        advantages:['覆盖图像、视频和 LLM', 'OpenAPI 工作流', 'Seedance 视频模型可用']
     },
     {
-        name:'APIMART',
+        name:'NOVAI',
         category:'allround',
         base_url:'https://api.apimart.ai',
         protocol:'apimart',
@@ -302,7 +302,7 @@ const RECOMMENDED_APIS = [
     },
     {
         id:'modelscope',
-        name:'ModelScope',
+        name:'模型服务',
         category:'free',
         base_url:MS_DEFAULT_BASE_URL,
         protocol:'openai',
@@ -318,7 +318,7 @@ const RECOMMENDED_APIS = [
     },
     {
         id:'agnes-ai',
-        name:'Agnes AI',
+        name:'图像服务',
         category:'free',
         base_url:'https://apihub.agnes-ai.com',
         protocol:'openai',
@@ -330,7 +330,7 @@ const RECOMMENDED_APIS = [
         summaryKey:'api.recommendAgnesSummary',
         perkKey:'api.recommendAgnesFree',
         perkClass:'recommend-free-tag',
-        advantages:['免费额度可用', '支持 Agnes 图像与视频接口', 'OpenAI 兼容地址配置简单'],
+        advantages:['免费额度可用', '支持图像与视频接口', 'OpenAI 兼容地址配置简单'],
         image_models:['agnes-image-2.5-flash', 'agnes-image-2.1-flash', 'agnes-image-2.0-flash'],
         chat_models:['agnes-3.0-flash', 'agnes-2.5-pro', 'agnes-2.5-pro-beta', 'agnes-2.5-flash', 'agnes-2.0-flash'],
         video_models:['agnes-video-2.5', 'agnes-video-2.5-flash'],
@@ -749,7 +749,7 @@ function rhWalletKeyHintText(item){
     return item?.has_wallet_key ? `${tr('api.rhWalletKeySaved')}${item.wallet_key_env || 'API/.env'} ${item.wallet_key_preview || ''}` : tr('api.rhNoWalletKey');
 }
 function volcengineArkKeyHintText(item){
-    return item?.has_key ? `方舟 API Key 已保存：${item.key_env || 'API/.env'} ${item.key_preview || ''}` : '还没有保存方舟 API Key。';
+    return item?.has_key ? `视频 API Key 已保存：${item.key_env || 'API/.env'} ${item.key_preview || ''}` : '还没有保存视频 API Key。';
 }
 function volcengineAssetKeyHintText(item){
     const ak = item?.has_volcengine_access_key ? `AK 已保存：${item.volcengine_access_key_env || 'API/.env'} ${item.volcengine_access_key_preview || ''}` : 'AK 未保存';
@@ -1050,7 +1050,7 @@ function isLovartContext(item, protocol=''){
 }
 function handleRhPasteInput(value){
     const parsed = parseRunningHubRunRef(value);
-    if(parsed) setStatus('已识别 RunningHub 路径，点击右侧创建卡片');
+    if(parsed) setStatus('已识别工作流路径，点击右侧创建卡片');
 }
 async function createRhEntryFromPaste(){
     const item = provider();
@@ -1080,10 +1080,10 @@ async function createRhEntryFromPaste(){
     }
     if(rhPasteInput) rhPasteInput.value = '';
     renderRunningHubCards();
-    setStatus(exists ? '这个 RunningHub 项目已经存在' : '已创建 RunningHub 卡片，正在保存...');
+    setStatus(exists ? '这个工作流项目已经存在' : '已创建工作流卡片，正在保存...');
     if(!exists){
         const ok = await saveProviders();
-        setStatus(ok ? '已创建并保存 RunningHub 卡片' : '已创建 RunningHub 卡片，但自动保存失败');
+        setStatus(ok ? '已创建并保存工作流卡片' : '已创建工作流卡片，但自动保存失败');
     }
 }
 function updateRhEntry(kind, index, prop, value){
@@ -1224,7 +1224,7 @@ function closeRhWorkflowEditor(){
     rhWorkflowEditorState.open = false;
 }
 function renderRhWorkflowEditorLoading(text){
-    if(rhWorkflowEditorTitle) rhWorkflowEditorTitle.textContent = rhWorkflowEditorState.entry?.title || (rhEditorMode === 'app' ? 'RunningHub AI 应用' : 'RunningHub 工作流');
+    if(rhWorkflowEditorTitle) rhWorkflowEditorTitle.textContent = rhWorkflowEditorState.entry?.title || (rhEditorMode === 'app' ? '工作流 AI 应用' : '工作流');
     if(rhWorkflowEditName) rhWorkflowEditName.value = rhWorkflowEditorState.entry?.title || '';
     if(rhWorkflowEditNote) rhWorkflowEditNote.value = rhWorkflowEditorState.entry?.note || '';
     if(rhWorkflowEditorSub) rhWorkflowEditorSub.textContent = rhEditorMode === 'app'
@@ -1614,7 +1614,7 @@ async function saveRhWorkflowEditor(){
 function renderRhWorkflowEditor(){
     const config = rhWorkflowEditorState.config;
     if(!config){ renderRhWorkflowEditorLoading(rhEditorMode === 'app' ? '应用参数未加载' : '工作流未加载'); return; }
-    if(rhWorkflowEditorTitle) rhWorkflowEditorTitle.textContent = config.title || (rhEditorMode === 'app' ? 'RunningHub AI 应用' : 'RunningHub 工作流');
+    if(rhWorkflowEditorTitle) rhWorkflowEditorTitle.textContent = config.title || (rhEditorMode === 'app' ? '工作流 AI 应用' : '工作流');
     if(rhWorkflowEditorSub) rhWorkflowEditorSub.textContent = rhEditorMode === 'app' ? `/run/ai-app/${config.appId}` : `/run/workflow/${config.workflowId}`;
     if(rhWorkflowEditName) rhWorkflowEditName.value = config.title || '';
     if(rhWorkflowEditNote) rhWorkflowEditNote.value = config.description || '';
@@ -1632,7 +1632,7 @@ function renderRhMappedPreview(){
 }
 function renderRhMappedPreviewHtml(config){
     const enabledFields = rhEditorSortedFields((config.fields || []).filter(field => field.enabled === true));
-    const title = config.title || (rhEditorMode === 'app' ? 'RunningHub AI 应用' : 'RunningHub 工作流');
+    const title = config.title || (rhEditorMode === 'app' ? '工作流 AI 应用' : '工作流');
     const mediaCounts = enabledFields.reduce((acc, field) => {
         const kind = rhWorkflowFieldKind(field);
         if(kind === 'IMAGE') acc.image += 1;
@@ -1818,7 +1818,7 @@ async function rhPreviewUploadValueIfNeeded(value){
         body:JSON.stringify({url:text})
     });
     const data = await res.json();
-    if(!res.ok || data.success === false) throw new Error(data.detail || data.error || 'RunningHub 素材上传失败');
+    if(!res.ok || data.success === false) throw new Error(data.detail || data.error || '工作流素材上传失败');
     return data.data?.fileName || text;
 }
 async function buildRhPreviewNodeInfoList(){
@@ -1885,7 +1885,7 @@ async function testRhMappedPreview(){
     const config = rhWorkflowEditorState.config;
     if(!config || rhWorkflowEditorState.previewRunning) return;
     rhWorkflowEditorState.previewRunning = true;
-    rhWorkflowEditorState.previewStatus = '正在提交 RunningHub 任务...';
+    rhWorkflowEditorState.previewStatus = '正在提交工作流任务...';
     rhWorkflowEditorState.previewOutputs = [];
     renderRhMappedPreview();
     try {
@@ -1903,11 +1903,11 @@ async function testRhMappedPreview(){
             body:JSON.stringify(body)
         }).then(async r => {
             const data = await r.json();
-            if(!r.ok || data.success === false) throw new Error(data.detail || data.error || 'RunningHub 提交失败');
+            if(!r.ok || data.success === false) throw new Error(data.detail || data.error || '工作流提交失败');
             return data.data || data;
         });
         const taskId = submit.taskId;
-        if(!taskId) throw new Error('RunningHub 没有返回 taskId');
+        if(!taskId) throw new Error('工作流没有返回 taskId');
         rhWorkflowEditorState.previewStatus = `任务已提交：${taskId}`;
         renderRhMappedPreview();
         let result = null;
@@ -1915,23 +1915,23 @@ async function testRhMappedPreview(){
             await new Promise(resolve => setTimeout(resolve, 2500));
             const data = await fetch(`/api/runninghub/query?taskId=${encodeURIComponent(taskId)}`).then(async r => {
                 const json = await r.json();
-                if(!r.ok || json.success === false) throw new Error(json.detail || json.error || 'RunningHub 查询失败');
+                if(!r.ok || json.success === false) throw new Error(json.detail || json.error || '工作流查询失败');
                 return json.data || json;
             });
             if(data.status === 'SUCCESS'){
                 result = data;
                 break;
             }
-            if(data.status === 'FAILED') throw new Error(data.failReason || 'RunningHub 任务失败');
+            if(data.status === 'FAILED') throw new Error(data.failReason || '工作流任务失败');
             rhWorkflowEditorState.previewStatus = data.status === 'QUEUED' ? '排队中...' : '运行中...';
             renderRhMappedPreview();
         }
-        if(!result) throw new Error('RunningHub 任务超时');
+        if(!result) throw new Error('工作流任务超时');
         const outputs = result.urls || [];
-        if(!outputs.length) throw new Error('RunningHub 没有返回产物');
+        if(!outputs.length) throw new Error('工作流没有返回产物');
         rhWorkflowEditorState.previewOutputs = outputs;
         rhWorkflowEditorState.previewStatus = '测试完成';
-        setStatus('RunningHub 测试完成');
+        setStatus('工作流测试完成');
     } catch(err) {
         rhWorkflowEditorState.previewStatus = err.message || String(err);
         setStatus(rhWorkflowEditorState.previewStatus);
@@ -2592,15 +2592,15 @@ function providerRowHtml(item){
         const active = item.id === selectedId ? 'active' : '';
         const itemProtocol = String(item.protocol || 'openai').toLowerCase();
         const stateClass = item.enabled === false ? 'is-disabled' : (item.has_key || item.has_wallet_key || CLI_PROTOCOLS.has(itemProtocol) ? 'has-key' : 'missing-key');
-        const protocolLabel = item.id === 'runninghub' ? 'RH' : String(item.protocol || 'openai').toUpperCase();
+        const protocolLabel = item.id === 'runninghub' ? 'WF' : (String(item.protocol || 'openai').toLowerCase() === 'apimart' ? 'NOVAI' : String(item.protocol || 'openai').toUpperCase());
         if(item.id === 'modelscope'){
             return `
                 <button class="provider-card provider-card-banner ${active} ${stateClass}" type="button" data-pid="${escapeAttr(item.id)}" onclick="selectProvider('${escapeHtml(item.id)}')">
                     <span class="provider-banner-inner">
                         <span class="provider-logo-wrap">
-                            <img src="/static/images/modelscope.gif" alt="ModelScope" class="ms-icon-light">
-                            <img src="/static/images/modelscope-1.gif" alt="ModelScope" class="ms-icon-dark">
-                            <span class="provider-logo-fallback">ModelScope</span>
+                            <img src="/static/images/modelscope.gif" alt="NOVAI" class="ms-icon-light">
+                            <img src="/static/images/modelscope-1.gif" alt="NOVAI" class="ms-icon-dark">
+                            <span class="provider-logo-fallback">NOVAI</span>
                         </span>
                         <span class="provider-side-meta">
                             <span class="provider-status-dot provider-banner-dot" title="${escapeHtml(providerStatusText(item))}"></span>
@@ -2615,13 +2615,13 @@ function providerRowHtml(item){
                 <button class="provider-card provider-card-banner ${active} ${stateClass}" type="button" data-pid="${escapeAttr(item.id)}" onclick="selectProvider('${escapeHtml(item.id)}')">
                     <span class="provider-banner-inner">
                         <span class="provider-logo-wrap">
-                            <img src="/static/images/RunningHub-B.png" alt="RunningHub" class="runninghub-icon ms-icon-light">
-                            <img src="/static/images/RunningHub-W.png" alt="RunningHub" class="runninghub-icon ms-icon-dark">
-                            <span class="provider-logo-fallback">RunningHub</span>
+                            <img src="/static/images/RunningHub-B.png" alt="NOVAI" class="runninghub-icon ms-icon-light">
+                            <img src="/static/images/RunningHub-W.png" alt="NOVAI" class="runninghub-icon ms-icon-dark">
+                            <span class="provider-logo-fallback">NOVAI</span>
                         </span>
                         <span class="provider-side-meta">
                             <span class="provider-status-dot provider-banner-dot" title="${escapeHtml(providerStatusText(item))}"></span>
-                            <span class="provider-protocol-pill">RH</span>
+                            <span class="provider-protocol-pill">WF</span>
                         </span>
                     </span>
                 </button>
@@ -2632,13 +2632,13 @@ function providerRowHtml(item){
                 <button class="provider-card provider-card-banner ${active} ${stateClass}" type="button" data-pid="${escapeAttr(item.id)}" onclick="selectProvider('${escapeHtml(item.id)}')">
                     <span class="provider-banner-inner">
                         <span class="provider-logo-wrap">
-                            <img src="/static/images/volcengine-theme-light.svg" alt="火山引擎" class="volcengine-icon ms-icon-light">
-                            <img src="/static/images/volcengine-theme-dark.svg" alt="火山引擎" class="volcengine-icon ms-icon-dark">
-                            <span class="provider-logo-fallback">火山引擎</span>
+                            <img src="/static/images/volcengine-theme-light.svg" alt="NOVAI" class="volcengine-icon ms-icon-light">
+                            <img src="/static/images/volcengine-theme-dark.svg" alt="NOVAI" class="volcengine-icon ms-icon-dark">
+                            <span class="provider-logo-fallback">NOVAI</span>
                         </span>
                         <span class="provider-side-meta">
                             <span class="provider-status-dot provider-banner-dot" title="${escapeHtml(providerStatusText(item))}"></span>
-                            <span class="provider-protocol-pill">Ark</span>
+                            <span class="provider-protocol-pill">Async</span>
                         </span>
                     </span>
                 </button>
@@ -2730,12 +2730,12 @@ function renderEditor(){
     const apiKeyField = document.querySelector('.api-key-field');
     if(apiKeyField) apiKeyField.style.display = isLovart ? 'none' : '';
     baseInput.disabled = isLovart;
-    baseInput.title = isLovart ? 'Lovart 使用固定网关地址' : '';
+    baseInput.title = isLovart ? '设计代理使用固定网关地址' : '';
     const fetchModelsBtn = document.getElementById('fetchModelsBtn');
     if(fetchModelsBtn){
         fetchModelsBtn.disabled = isLovart;
         fetchModelsBtn.style.opacity = isLovart ? '.5' : '';
-        fetchModelsBtn.title = isLovart ? 'Lovart 使用内置工具清单，不支持拉取模型' : '';
+        fetchModelsBtn.title = isLovart ? '设计代理使用内置工具清单，不支持拉取模型' : '';
     }
     const probeAsyncBtn = document.getElementById('probeAsyncBtn');
     if(probeAsyncBtn){
@@ -2775,7 +2775,7 @@ function renderEditor(){
         item.protocol = 'volcengine';
         item.volcengine_project_name = item.volcengine_project_name || VOLCENGINE_DEFAULT_PROJECT_NAME;
         item.volcengine_region = item.volcengine_region || VOLCENGINE_DEFAULT_REGION;
-        keyInput.placeholder = item.has_key ? `保持当前方舟 API Key ${item.key_preview || ''}` : '输入方舟 API Key';
+        keyInput.placeholder = item.has_key ? `保持当前视频 API Key ${item.key_preview || ''}` : '输入视频 API Key';
         keyHint.textContent = volcengineArkKeyHintText(item);
         keyHint.classList.remove('key-saved-tag');
         if(volcArkKeyHint) volcArkKeyHint.textContent = volcengineArkKeyHintText(item);
@@ -2796,8 +2796,8 @@ function renderEditor(){
         item.protocol = 'jimeng';
         item.image_models = unique([...(item.image_models || []).filter(model => !JIMENG_LEGACY_IMAGE_MODELS.has(String(model || '').trim())), ...JIMENG_DEFAULT_IMAGE_MODELS]);
         item.video_models = unique([...(item.video_models || []).filter(model => !JIMENG_LEGACY_VIDEO_MODELS.has(String(model || '').trim())), ...JIMENG_DEFAULT_VIDEO_MODELS]);
-        keyInput.placeholder = '即梦 CLI 使用本机 dreamina login，无需 API Key';
-        keyHint.textContent = '请先在终端安装 dreamina CLI，并执行 dreamina login';
+        keyInput.placeholder = '本机 CLI 使用本机登录态，无需 API Key';
+        keyHint.textContent = '请先在终端安装并登录本机 CLI';
         keyHint.classList.remove('key-saved-tag');
     }
     if(isCodex){
@@ -2915,7 +2915,7 @@ function renderJimengLoginBox(data){
     const text = data?.text || '';
     const qrUrl = data?.qr_url || '';
     const qrHtml = qrUrl && qrUrl.startsWith('http')
-        ? `<img class="jimeng-qr-img" src="${escapeHtml(qrUrl)}" alt="即梦登录二维码">`
+        ? `<img class="jimeng-qr-img" src="${escapeHtml(qrUrl)}" alt="登录二维码">`
         : '';
     jimengLoginBox.hidden = false;
     jimengLoginBox.innerHTML = `${qrHtml}<pre>${escapeHtml(text || '等待 CLI 输出登录二维码...')}</pre>`;
@@ -2928,7 +2928,7 @@ async function refreshJimengStatus(showCredit=true){
         const data = await fetch('/api/jimeng/status').then(r => r.json());
         setJimengStatus(data.logged_in ? '已登录' : (data.installed ? '未登录' : '未安装'), data.logged_in === true);
         if(data.installed && data.version_ok === false && jimengCredit){
-            jimengCredit.textContent = `⚠ 检测到 dreamina CLI 版本 ${data.cli_version || '未知'}，低于推荐的 ${data.min_version || '1.4.2'}。旧版本任务状态可能无法更新，请升级 CLI。`;
+            jimengCredit.textContent = `⚠ 检测到本机 CLI 版本 ${data.cli_version || '未知'}，低于推荐的 ${data.min_version || '1.4.2'}。旧版本任务状态可能无法更新，请升级 CLI。`;
         } else if(showCredit && data.raw && jimengCredit){
             jimengCredit.textContent = jimengCreditText(data.raw);
         }
@@ -2992,7 +2992,7 @@ async function refreshJimengCredit(){
     }
 }
 async function logoutJimeng(){
-    if(!confirm('确认退出即梦 CLI 登录？')) return;
+    if(!confirm('确认退出本机 CLI 登录？')) return;
     try {
         const data = await fetch('/api/jimeng/logout', {method:'POST'}).then(async r => {
             const json = await r.json();
@@ -3265,7 +3265,7 @@ async function probeAsync(opts = {}){
             setFetchedModelState(data);
             const openBtn = document.getElementById('openPickerBtn');
             if(openBtn){ openBtn.disabled = false; openBtn.style.opacity = '1'; }
-            showVerifyResult(`<span style="color:#15803d;font-size:11px;font-weight:800">✓ RunningHub OpenAPI 验证通过 · 找到 ${data.model_count || data.total || 0} 个模型${runninghubModelSourceNote(data)}</span>`);
+            showVerifyResult(`<span style="color:#15803d;font-size:11px;font-weight:800">✓ 工作流 OpenAPI 验证通过 · 找到 ${data.model_count || data.total || 0} 个模型${runninghubModelSourceNote(data)}</span>`);
             return;
         }
         const data = await fetch('/api/providers/probe-async', {
@@ -3299,7 +3299,7 @@ async function probeAsync(opts = {}){
         const proto = detectedProtocol === 'volcengine'
             ? '方舟/Ark 任务协议'
             : isAsync
-                ? 'APIMart 异步'
+                ? 'NOVAI 异步'
                 : detectedProtocol === 'openai'
                     ? 'OpenAI 兼容'
                     : keepManualProtocol
@@ -3373,21 +3373,21 @@ async function testConnection(opts = {}){
             const isRunningHubNow = runninghubContext || detectedProtocol === 'runninghub';
             const isVolcengineNow = !isRunningHubNow && (detectedProtocol === 'volcengine' || isVolcengineProvider(item));
             const volcengineNote = isVolcengineNow
-                ? `<div style="margin-top:6px;color:#92400e;font-size:11px;font-weight:700">${detectedProtocol === 'volcengine' ? '已自动识别为方舟/Ark 任务协议。' : ''}火山协议提示：模型列表只代表可见模型，聊天模型建议填写你在方舟控制台创建的 <code>ep-...</code> 推理接入点。</div>`
+                ? `<div style="margin-top:6px;color:#92400e;font-size:11px;font-weight:700">${detectedProtocol === 'volcengine' ? '已自动识别为异步任务协议。' : ''}异步协议提示：模型列表只代表可见模型，聊天模型建议填写你在控制台创建的 <code>ep-...</code> 推理接入点。</div>`
                 : '';
-            const jimengNote = isJimeng ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">即梦 CLI 已可用，可在画布里选择“即梦 CLI”生成。</div>` : '';
+            const jimengNote = isJimeng ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">本机 CLI 已可用，可在画布里选择“本机 CLI”生成。</div>` : '';
             const codexNote = currentProtocol === 'codex' ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">OpenAI Codex CLI 已可用，可在画布里选择“OpenAI CLI”聊天或生成图片。</div>` : '';
             const geminiCliNote = currentProtocol === 'gemini-cli' ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">Antigravity CLI 已可用，可在画布里选择“Antigravity CLI”聊天或测试生图。</div>` : '';
             const imageModeNote = ` · 图片接口：${imageRequestModeLabel(imageRequestModeInput?.value || item.image_request_mode)}`;
             const runninghubNote = isRunningHubNow
-                ? ` · RunningHub OpenAPI${runninghubModelSourceNote(data)}`
+                ? ` · 工作流 OpenAPI${runninghubModelSourceNote(data)}`
                 : imageModeNote;
             const lovartNote = isLovart ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">Lovart 密钥可用，可在画布里选择 Lovart 设计代理出图或出视频。</div>` : '';
             const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
             const elapsedNote = ` · ${elapsedMs}ms`;
             recordConnResult(item.id, {state:'ok', ms:elapsedMs, count:isLovart ? null : (data.model_count || 0), protocol:String(data.protocol || protocolInput?.value || '')});
             const verifySummary = isLovart
-                ? `✓ Lovart 签名密钥验证通过${elapsedNote}`
+                ? `✓ 设计代理签名密钥验证通过${elapsedNote}`
                 : `✓ 已连通 · 找到 ${data.model_count} 个模型${runninghubNote}${elapsedNote}`;
             showVerifyResult(`<span style="color:#15803d;font-size:11px;font-weight:800">${verifySummary}</span>${volcengineNote}${jimengNote}${codexNote}${geminiCliNote}${lovartNote}`);
             return true;
@@ -3606,7 +3606,7 @@ function runningHubReadableModelName(model, item){
     }
     if(lower.includes('bytedance') || lower.includes('jimeng')){
         const version = (normalized.match(/jimeng\s*(\d+(?:\.\d+)?)/i) || [])[1];
-        return `字节 · 即梦${version ? ' ' + version : ''}${action ? ' · ' + action : ''}`;
+        return `视频生成${version ? ' ' + version : ''}${action ? ' · ' + action : ''}`;
     }
     if(lower.includes('seedance')){
         const version = (normalized.match(/seedance\s*(\d+(?:\.\d+)?)/i) || [])[1];
@@ -3621,7 +3621,7 @@ function runningHubReadableModelName(model, item){
     if(lower.includes('nano-banana-pro')) return `全能图片Pro${action ? ' · ' + action : ''}`;
     if(lower.includes('nano-banana')) return `全能图片${action ? ' · ' + action : ''}`;
     if(lower.includes('qwen-image')) return `通义千问图像${lower.includes('pro') ? ' Pro' : ''}${action ? ' · ' + action : ''}`;
-    if(lower.includes('seedream')) return `即梦 Seedream${action ? ' · ' + action : ''}`;
+    if(lower.includes('seedream')) return `Seedream${action ? ' · ' + action : ''}`;
     return raw;
 }
 function modelDisplayName(model, item){
@@ -3681,8 +3681,8 @@ async function fetchModels(){
         const openBtn = document.getElementById('openPickerBtn');
         if(openBtn){ openBtn.disabled = false; openBtn.style.opacity = '1'; }
         const extra = (runninghubContext || detectedProtocol === 'runninghub' || item.id === 'runninghub')
-            ? ` · RunningHub OpenAPI${runninghubModelSourceNote(data)}`
-            : (detectedProtocol === 'volcengine' || isVolcengineProvider(item)) ? ' · 已识别方舟协议，火山聊天建议改填 ep-... 接入点' : '';
+            ? ` · 工作流 OpenAPI${runninghubModelSourceNote(data)}`
+            : (detectedProtocol === 'volcengine' || isVolcengineProvider(item)) ? ' · 已识别异步协议，聊天建议改填 ep-... 接入点' : '';
         const imageModeExtra = normalizeImageRequestMode(imageRequestModeInput?.value || item.image_request_mode) === 'openai-json' ? ' · 图片接口已设为 OpenAI JSON' : '';
         setStatus(`已拉取 ${data.total} 个模型 · 点「选择模型」勾选要导入的${extra}${imageModeExtra}`);
         setModelsFetchHint('ok', `已从上游拉取 ${data.total} 个模型（图像 ${data.image_models?.length ?? 0} / 对话 ${data.chat_models?.length ?? 0} / 视频 ${data.video_models?.length ?? 0} / 音频 ${data.audio_models?.length ?? 0}），点「选择模型」勾选后应用。`);
@@ -4165,7 +4165,7 @@ async function saveVolcengineAssetKeys(){
     if(!item || item.id !== 'volcengine') return;
     const ak = volcAkInput?.value.trim() || '';
     const sk = volcSkInput?.value.trim() || '';
-    if(!ak && !sk){ alert('请输入火山素材库 AK 或 SK'); return; }
+    if(!ak && !sk){ alert('请输入素材库 AK 或 SK'); return; }
     syncEditor();
     const ok = await saveProviders();
     if(ok){
@@ -4176,7 +4176,7 @@ async function saveVolcengineAssetKeys(){
 async function clearVolcengineAssetKeys(){
     const item = provider();
     if(!item || item.id !== 'volcengine') return;
-    if(!confirm('确认清除火山素材库 AK/SK？')) return;
+    if(!confirm('确认清除素材库 AK/SK？')) return;
     item._clearVolcengineAccessKey = true;
     item._clearVolcengineSecretKey = true;
     const ok = await saveProviders();
@@ -4188,7 +4188,7 @@ async function clearVolcengineAssetKeys(){
 async function clearLovartKeys(){
     const item = provider();
     if(!item || !isLovartContext(item)) return;
-    if(!confirm('确认清除已保存的 Lovart Access Key / Secret Key？')) return;
+    if(!confirm('确认清除已保存的设计代理 Access Key / Secret Key？')) return;
     item._clearLovartAccessKey = true;
     item._clearLovartSecretKey = true;
     const ok = await saveProviders();
@@ -4846,7 +4846,7 @@ function recordConnResult(id, result){
     connResults[id] = {...result, at:Date.now()};
     renderConnTile();
 }
-const PROTOCOL_LABELS = {openai:'OpenAI 直连', apimart:'异步协议', gemini:'Gemini', volcengine:'方舟 / Ark', runninghub:'RunningHub', jimeng:'即梦 CLI', codex:'Codex CLI', 'gemini-cli':'Antigravity CLI', lovart:'Lovart 设计代理'};
+const PROTOCOL_LABELS = {openai:'OpenAI 直连', apimart:'异步协议', gemini:'Gemini', volcengine:'异步任务协议', runninghub:'工作流服务', jimeng:'图像 CLI', codex:'Codex CLI', 'gemini-cli':'Antigravity CLI', lovart:'设计代理'};
 const IMAGE_MODE_LABELS = {'openai':'OpenAI 标准', 'openai-json':'OpenAI JSON', 'openai-video-proxy':'OpenAI 中转', 'openai-responses':'OpenAI RS'};
 const CONCURRENCY_STEPS = [0, 1, 2, 3, 4, 6, 8];
 function providerGroupName(item){
