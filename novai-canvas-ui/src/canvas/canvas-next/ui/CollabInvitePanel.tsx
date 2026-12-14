@@ -5,6 +5,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openShellLogin } from "../cloudState";
+import { collabMemberLabel } from "../collabNames";
+import { missingMediaNotice, rescueRoomMedia, residualCollabMediaIds } from "../collabRescue";
 import { useCtl, useS, type Ctl } from "./ctx";
 import { Icon } from "./Icon";
 import "./share-panel.css";
@@ -57,11 +59,11 @@ export function collabRoleLabel(role: unknown): string {
   return value === "owner" ? "房主" : value === "viewer" ? "只读" : "可编辑";
 }
 
-function normalizeMember(value: unknown): CollabMember {
+function normalizeMember(value: unknown, index = 0): CollabMember {
   const raw = asRecord(value);
   return {
     userId: text(raw.userId ?? raw.user_id ?? raw.id),
-    name: text(raw.name ?? raw.nickname ?? raw.username) || "NOVAI 用户",
+    name: collabMemberLabel(text(raw.name ?? raw.nickname ?? raw.username), index),
     avatarUrl: text(raw.avatarUrl ?? raw.avatar_url ?? raw.avatar),
     color: text(raw.color),
     role: collabRoleOf(raw.role, "editor"),
@@ -200,7 +202,7 @@ function announceRoom(room: RoomInfo): { handled: boolean } {
 }
 
 function Avatar({ member, size = 26 }: { member: { name: string; avatarUrl?: string; color?: string; online?: boolean }; size?: number }) {
-  const initial = Array.from(member.name || "NOVAI")[0] || "N";
+  const initial = Array.from(member.name || "协")[0] || "协";
   return (
     <span className="nshare-av" style={{ width: size, height: size, background: member.color || undefined }} aria-hidden="true">
       {initial}
@@ -490,16 +492,31 @@ export function CollabInvitePanel({ ctl, close, back }: { ctl: Ctl; close: () =>
     ctl.store.toast("已移除 " + member.name);
   };
 
+  /** 结束 / 退出前把还缺的素材再拉一次：close / DELETE 之后就不是成员，想补也补不了了 */
+  const rescueMissingBeforeEnd = async (): Promise<number> => {
+    if (!roomId) return 0;
+    const current = ctl.store.state.collab;
+    const ids = (Array.isArray(current.missingAssets) ? current.missingAssets : []).map((item) => String(item && item.mediaId || "")).filter(Boolean);
+    try {
+      const outcome = await rescueRoomMedia({ store: ctl.store, collab: ctl.collab }, roomId, { ids });
+      return outcome.missing.length;
+    } catch {
+      return new Set([...ids, ...residualCollabMediaIds(ctl.store.state.doc)]).size;
+    }
+  };
+
   const endCollab = async () => {
     if (!roomId || busy) return;
     setBusy("end");
     setError("");
+    const stillMissing = await rescueMissingBeforeEnd();
     const result = await collabApi("/rooms/" + encodeURIComponent(roomId) + "/close", { method: "POST", body: JSON.stringify({}) });
     setBusy("");
     if (!result.ok) { setError(result.error); return; }
     setEnded(true);
     setEnding(false);
     ctl.store.toast("已结束协作，画布已保存在本机");
+    if (stillMissing > 0) ctl.store.toast(missingMediaNotice(stillMissing), 4200);
     try { window.dispatchEvent(new CustomEvent("novai:collab-closed", { detail: { roomId } })); } catch { /* ignore */ }
   };
 
@@ -509,11 +526,13 @@ export function CollabInvitePanel({ ctl, close, back }: { ctl: Ctl; close: () =>
     if (!selfId) { setError("还在同步成员，稍后再试"); return; }
     setBusy("leave");
     setError("");
+    const stillMissing = await rescueMissingBeforeEnd();
     const result = await collabApi("/rooms/" + encodeURIComponent(roomId) + "/members/" + encodeURIComponent(selfId), { method: "DELETE" });
     setBusy("");
     if (!result.ok) { setError(result.error); return; }
     setLeft(true);
     ctl.store.toast("已退出协作，这份画布留在本机");
+    if (stillMissing > 0) ctl.store.toast(missingMediaNotice(stillMissing), 4200);
     try { window.dispatchEvent(new CustomEvent("novai:collab-left", { detail: { roomId } })); } catch { /* ignore */ }
   };
 
@@ -534,10 +553,13 @@ export function CollabInvitePanel({ ctl, close, back }: { ctl: Ctl; close: () =>
     </div>;
   }
 
+  const missingNotice = live.missingAssets.length ? missingMediaNotice(live.missingAssets.length) : "";
+
   if (left) {
     return <div className="nshare nshare-collab" data-collab-panel data-collab-state="left">
       {head}
       <div className="nshare-hint">已退出协作，这份画布留在本机，可以照常编辑。</div>
+      {missingNotice ? <div className="nshare-hint" data-collab-missing>{missingNotice}</div> : null}
       <div className="nshare-foot"><button className="nshare-btn" onClick={close}>关闭</button></div>
     </div>;
   }
@@ -546,6 +568,7 @@ export function CollabInvitePanel({ ctl, close, back }: { ctl: Ctl; close: () =>
     return <div className="nshare nshare-collab" data-collab-panel data-collab-state="closed">
       {head}
       <div className="nshare-hint">协作已结束，这份画布已保存在本机。</div>
+      {missingNotice ? <div className="nshare-hint" data-collab-missing>{missingNotice}</div> : null}
       <div className="nshare-foot"><button className="nshare-btn" onClick={close}>关闭</button></div>
     </div>;
   }

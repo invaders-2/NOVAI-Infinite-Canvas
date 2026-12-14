@@ -70,8 +70,16 @@ export function attachCollab(store: CanvasStore, opts: { forceLocal?: boolean } 
       if (store.state.doc.nodes.length || !remote.nodes.length) return;
       applying = true; try { store.applyRemote(() => remote); } finally { applying = false; } last = store.state.doc;
     },
-    onPresence: (id, cursor) => { peers.set(id, { id, cursor, seenAt: Date.now() }); publishPeers(); },
-    onJoin: (id) => { peers.set(id, { id, cursor: null, seenAt: Date.now() }); publishPeers(); },
+    onPresence: (id, cursor, name) => {
+      const label = (name || "").trim() || peers.get(id)?.name;
+      peers.set(id, { id, cursor, seenAt: Date.now(), ...(label ? { name: label } : {}) });
+      publishPeers();
+    },
+    onJoin: (id, name) => {
+      const label = (name || "").trim() || peers.get(id)?.name;
+      peers.set(id, { id, cursor: null, seenAt: Date.now(), ...(label ? { name: label } : {}) });
+      publishPeers();
+    },
   });
   const addTransport = (c: Collab) => { transports.push(c); store.setCollab({ clientId: transports[0].clientId, transport: transports.map((t) => t.transport).join("+") }); c.requestSnapshot(); c.sendPresence(null); };
   try { addTransport(createCollab(store.state.canvasId, handlers(), { forceLocal: !!opts.forceLocal })); } catch { /* 没有可用通道：单机使用 */ }

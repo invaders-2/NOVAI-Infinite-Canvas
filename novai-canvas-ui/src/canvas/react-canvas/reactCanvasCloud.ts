@@ -522,14 +522,14 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
     emit({ members: list });
     for (const member of list) {
       if (member.self || !member.clientId) continue;
-      handlers.onJoin?.(member.clientId);
-      handlers.onPresence(member.clientId, peerCursors.get(member.clientId) ?? null);
+      handlers.onJoin?.(member.clientId, member.name || undefined);
+      handlers.onPresence(member.clientId, peerCursors.get(member.clientId) ?? null, member.name || undefined);
     }
   };
   const refreshPeers = () => {
     for (const member of members) {
       if (member.self || !member.clientId) continue;
-      handlers.onPresence(member.clientId, peerCursors.get(member.clientId) ?? null);
+      handlers.onPresence(member.clientId, peerCursors.get(member.clientId) ?? null, member.name || undefined);
     }
   };
 
@@ -934,8 +934,9 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
         const cursor = parseCursor(message);
         if (!cid || cid === selfClient || !cursor) return;
         peerCursors.set(cid, cursor);
-        if (!members.some((item) => item.clientId === cid)) handlers.onJoin?.(cid);
-        handlers.onPresence(cid, cursor);
+        const member = members.find((item) => item.clientId === cid);
+        if (!member) handlers.onJoin?.(cid);
+        handlers.onPresence(cid, cursor, member?.name || undefined);
         break;
       }
       case "presence": {

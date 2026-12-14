@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addFiles, commitText, connect, replaceNodeMedia, title } from "../actions";
 import type { CanvasStore } from "../store";
+import { collabMemberLabel } from "../collabNames";
 import { connectBlock, connJudgeOf, genOf, incidentEdgeIdxOf, inputsOf, isGenKind, nodeOf, outOf, srcOf, uid, withGen } from "../model";
 import { batchOf, dropImageOnCell } from "../table";
 import { useCtl, useS } from "./ctx";
@@ -796,7 +797,7 @@ function PeerCursors() {
   const k = useS((s) => s.view.k);
   const inv = 1 / k;
   return <>{peers.filter((p) => p.cursor).map((p, i) => <div key={p.id} className="peer-cur" data-collab-cursor data-user-id={p.id} style={{ transform: `translate(${p.cursor!.x}px,${p.cursor!.y}px) scale(${inv})` }}>
-    <svg width="16" height="18" viewBox="0 0 16 18"><path d="M1 1l13 7-6 1.6L5 16z" /></svg><span>{p.name || "协作者 " + (i + 1)}</span></div>)}</>;
+    <svg width="16" height="18" viewBox="0 0 16 18"><path d="M1 1l13 7-6 1.6L5 16z" /></svg><span>{collabMemberLabel(p.name, i)}</span></div>)}</>;
 }
 
 export function isTyping() { const a = document.activeElement as HTMLElement | null; return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable) && !(a as HTMLInputElement).readOnly; }

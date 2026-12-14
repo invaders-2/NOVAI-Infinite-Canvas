@@ -16,8 +16,9 @@ export type CollabHandlers = {
   getDoc: () => CanvasDoc;
   onOp: (op: CanvasOp) => void;
   onSnapshot: (doc: CanvasDoc) => void;
-  onPresence: (clientId: string, cursor: PeerCursor | null) => void;
-  onJoin?: (clientId: string) => void;
+  /** name 只有云端通道知道（在线成员带昵称）；本地通道不传，保留上一次的名字 */
+  onPresence: (clientId: string, cursor: PeerCursor | null, name?: string) => void;
+  onJoin?: (clientId: string, name?: string) => void;
 };
 
 export type CollabOptions = {

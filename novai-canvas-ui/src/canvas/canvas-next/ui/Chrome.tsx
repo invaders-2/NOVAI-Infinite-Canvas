@@ -6,6 +6,7 @@ import { readMigratedKey, readMigratedSessionKey } from "../../../novaiStorage";
 import { SharePanels } from "./SharePanels";
 import { ShareLinkHost, shareMenu } from "./ShareSheet";
 import { collabRoleLabel, collabViewOf } from "./CollabInvitePanel";
+import { collabMemberLabel } from "../collabNames";
 import { CollabStatus } from "./CollabStatus";
 import { LanAvatarFace, LanChatHost, LanIdentity, LanNoticeHost, LanRequestHost, LanUnread, openChatEntry, openFriendList, openMyProfile } from "./LanChat";
 import { LibrarySection } from "./Library";
@@ -95,9 +96,9 @@ export function Chrome() {
       {ctl.host.features?.organization === false ? null : <button id="orgBtn" className="ib tipB" data-tip="社区 · 组织治理" aria-label="社区" onClick={() => { if (ctl.host.openApp) ctl.host.openApp("organization"); else store.toast("社区 / 组织治理要在桌面版里打开"); }}><Icon name="share" /></button>}
       <CreditBar onToast={(msg) => store.toast(msg)} />
       {collab.members.length ? <div className="peers tipB" data-collab-members data-tip={`${collab.members.filter((m) => m.online).length || collab.members.length} 人在协作`}>
-        {collab.members.slice(0, 4).map((m) => <span key={m.userId || m.name} className={"pav" + (m.self ? " me" : "")} style={m.color ? { background: m.color } : undefined} title={(m.name || "协作者") + " · " + collabRoleLabel(m.role)}>{(m.name || "协")[0]}{m.avatarUrl ? <img src={m.avatarUrl} alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} /> : null}</span>)}
+        {collab.members.slice(0, 4).map((m, i) => { const label = collabMemberLabel(m.name, i); return <span key={m.userId || m.name} className={"pav" + (m.self ? " me" : "")} style={m.color ? { background: m.color } : undefined} title={label + " · " + collabRoleLabel(m.role)}>{label[0]}{m.avatarUrl ? <img src={m.avatarUrl} alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} /> : null}</span>; })}
         {collab.members.length > 4 ? <span className="pav">+{collab.members.length - 4}</span> : null}
-      </div> : peers.length ? <div className="peers tipB" data-tip={`${peers.length + 1} 人在线`}>{peers.slice(0, 3).map((p, i) => <span key={p.id} className="pav">{(p.name || "协")[0]}{i === 2 && peers.length > 3 ? "+" : ""}</span>)}<span className="pav me">{ctl.host.user?.initial || "我"}</span></div> : null}
+      </div> : peers.length ? <div className="peers tipB" data-tip={`${peers.length + 1} 人在线`}>{peers.slice(0, 3).map((p, i) => { const label = collabMemberLabel(p.name, i); return <span key={p.id} className="pav" title={label}>{label[0]}{i === 2 && peers.length > 3 ? "+" : ""}</span>; })}<span className="pav me">{ctl.host.user?.initial || "我"}</span></div> : null}
       {ctl.host.features?.share === false ? null : <AnimateIcon asChild><button id="shareBtn" className="ib tipB" data-tip="分享画布" onClick={(e) => ctl.host.openShare ? ctl.host.openShare() : shareMenu(ctl, e.currentTarget)}><Icon name="share" /></button></AnimateIcon>}
       <button id="themeBtn" className="ib tipB" data-tip={ui.theme === "light" ? "深色模式" : "浅色模式"} aria-label="切换深浅色" onClick={() => toggleCanvasTheme(ctl)}><Icon name={ui.theme === "light" ? "sun" : "moon"} /></button>
       <button id="settingsBtn" className="ib tipB" data-tip="设置" aria-label="设置" onClick={() => { let sent = false; try { if (window.parent && window.parent !== window) { window.parent.postMessage({ type: "open-settings", tab: "general" }, location.origin); sent = true; } } catch { /* 跨域父窗时退回提示 */ } if (!sent) store.toast("设置要在桌面版 / 外壳里打开"); }}><Icon name="settings" /></button>

@@ -24,6 +24,7 @@ import { applyTheme, watchSystemTheme } from "./ui/theme";
 import { isTyping, Viewport } from "./ui/Viewport";
 import "./ui/canvas-next.css";
 import { attachCollab, diffDoc } from "./collab";
+import { missingMediaNotice, rescueRoomMedia } from "./collabRescue";
 import { createCloudCollab, readCloudRoomRecord, type CloudRoomRecord } from "../react-canvas/reactCanvasCloud";
 import { StackFocusHost } from "./ui/StackNode";
 import { runAgentQueued } from "./agent/autorun";
@@ -110,6 +111,16 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
     const w = ctl.rect().width; if (w && w < 1240 && store.state.ui.agentOpen) store.setUI({ agentOpen: false });
     let hub: ReturnType<typeof attachCollab> | null = null; let dead = false;
     let cloudRoomId = ""; let pendingRoom: CloudRoomRecord | null = null; let reconnectHook: (() => void) | null = null;
+    const rescuingRooms = new Set<string>();
+    /** 已结束协作的画布重新打开 / 对方刚结束：扫描残留的 collab-media 自动补下（关房后 24h 内网关仍放行） */
+    const rescueClosedRoom = (roomId: string): void => {
+      if (!hub || dead || !roomId || rescuingRooms.has(roomId)) return;
+      rescuingRooms.add(roomId);
+      void rescueRoomMedia({ store, collab: hub }, roomId)
+        .then((outcome) => { if (!dead && outcome.missing.length) store.toast(missingMediaNotice(outcome.missing.length), 4200); })
+        .catch(() => { /* 素材补不下去不影响打开这张本机画布 */ })
+        .finally(() => { rescuingRooms.delete(roomId); });
+    };
     // 本机画布记录带 collab.room_id（后端 canvas_record）→ 在本地 / 宿主通道之外再挂一条云端通道。
     // 邀请面板刚建好房间时会派发 novai:collab-room（不刷新页面），两条路径共用这个挂载函数。
     // 关窗统一由 hub.detach() close 所有 transport，这里不单独 close，避免重复。
@@ -120,6 +131,7 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
       // 已结束 / 被移除的房间：不重连，只把状态交给 UI（这份画布已经保存在本机）
       if (room.status === "closed") {
         store.setCollab({ roomId: room.roomId, roomName: room.roomName, role: room.role, status: "closed", closedReason: "协作已结束，这份已保存在本机" });
+        rescueClosedRoom(room.roomId);
         return true;
       }
       store.setCollab({ roomId: room.roomId, roomName: room.roomName, role: room.role, status: "connecting" });
@@ -136,7 +148,11 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
             const handlers = active.handlers();
             for (const op of diffDoc(current, merged, store.state.collab.clientId || "cloud")) handlers.onOp(op);
           },
-          onState: (patch) => store.setCollab(patch),
+          onState: (patch) => {
+            store.setCollab(patch);
+            // 对方结束协作：成员本地画布记录可能还是 open，等到 WS 被拒/断开才知道——同样补一次
+            if (patch.status === "closed" && patch.closedReason === "对方已结束协作" && room.role !== "owner") rescueClosedRoom(room.roomId);
+          },
           onError: (message) => store.toast(message, 4200),
         });
         hub.addTransport(cloud);

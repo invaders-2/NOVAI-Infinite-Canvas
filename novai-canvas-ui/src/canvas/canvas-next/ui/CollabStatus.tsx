@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import { useS } from "./ctx";
 import { collabRoleLabel, collabViewOf } from "./CollabInvitePanel";
+import { missingMediaNotice } from "../collabRescue";
 
 function reconnectNow() {
   const host = window as unknown as { __novaiCollabReconnect__?: () => void; __novaiCollabReconnect?: () => void };
@@ -26,7 +27,7 @@ export function CollabStatus() {
   const missing = view.missingAssets.length;
 
   if (view.status === "closed" || view.closedReason) {
-    return <span className="savest collab closed" data-collab-status="closed">协作已结束，这份已保存在本机</span>;
+    return <span className="savest collab closed" data-collab-status="closed" data-collab-missing={missing || undefined}>{missing ? "协作已结束，这份已保存在本机 · " + missingMediaNotice(missing) : "协作已结束，这份已保存在本机"}</span>;
   }
   if (view.status === "offline") {
     return <button type="button" className="savest collab offline" data-collab-status="offline" title="网络断开，点击重新连接" onClick={reconnectNow}>已断开，点此重连</button>;
