@@ -4245,10 +4245,10 @@ function updateMirrorSources(platform) {
   const mirrors = platform === 'win32'
     ? [
       { source: 'gateway', label: '自建网关', base: GATEWAY_MIRROR_URL },
-      { source: 'modelscope', label: '魔搭', base: MODELSCOPE_MIRROR_URL },
+      { source: 'modelscope', label: '国内镜像', base: MODELSCOPE_MIRROR_URL },
     ]
     : [
-      { source: 'modelscope', label: '魔搭', base: MODELSCOPE_MIRROR_URL },
+      { source: 'modelscope', label: '国内镜像', base: MODELSCOPE_MIRROR_URL },
       { source: 'gateway', label: '自建网关', base: GATEWAY_MIRROR_URL },
     ];
   if (UPDATE_MIRROR_OVERRIDE) {

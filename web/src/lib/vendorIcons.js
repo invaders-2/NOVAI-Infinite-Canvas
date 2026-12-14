@@ -48,7 +48,7 @@ export const BRAND_NAMES = {
     "volcengine": "NOVAI",
     "doubao": "豆包",
     "bytedance": "字节跳动",
-    "modelscope": "ModelScope",
+    "modelscope": "NOVAI",
     "kling": "可灵",
     "jimeng": "NOVAI",
     "flux": "FLUX",
@@ -66,7 +66,7 @@ export const BRAND_NAMES = {
     "deepseek": "DeepSeek",
     "zhipu": "智谱",
     "moonshot": "Kimi",
-    "agnesai": "Agnes AI",
+    "agnesai": "NOVAI",
     "lovart": "NOVAI"
 };
 

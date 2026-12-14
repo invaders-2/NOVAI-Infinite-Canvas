@@ -21,7 +21,7 @@ class PixverseError(RuntimeError):
 
 def _headers(api_key: str, auth_mode: str = "api-key", json_body: bool = False) -> Dict[str, str]:
     if not str(api_key or "").strip():
-        raise PixverseError("未配置 PixVerse API Key，请在 API 设置中填写。", 400)
+        raise PixverseError("未配置生成服务 API Key，请在 API 设置中填写。", 400)
     auth_header = "Authorization" if auth_mode == "bearer" else "API-KEY"
     auth_value = "Bearer " + str(api_key).strip() if auth_mode == "bearer" else str(api_key).strip()
     headers = {auth_header: auth_value, "Ai-Trace-Id": uuid.uuid4().hex, "Accept": "application/json"}
@@ -32,13 +32,13 @@ def _headers(api_key: str, auth_mode: str = "api-key", json_body: bool = False) 
 
 def _payload(response: httpx.Response) -> Dict[str, Any]:
     if response.status_code >= 400:
-        raise PixverseError(f"PixVerse 接口返回 HTTP {response.status_code}：{response.text[:500]}", response.status_code)
+        raise PixverseError(f"生成服务接口返回 HTTP {response.status_code}：{response.text[:500]}", response.status_code)
     try:
         data = response.json()
     except ValueError as exc:
-        raise PixverseError("PixVerse 接口返回了非 JSON 响应") from exc
+        raise PixverseError("生成服务接口返回了非 JSON 响应") from exc
     if int(data.get("ErrCode") or 0) != 0:
-        raise PixverseError(f"PixVerse 接口错误：{data.get('ErrMsg') or data}", 502)
+        raise PixverseError(f"生成服务接口错误：{data.get('ErrMsg') or data}", 502)
     return data
 
 
@@ -74,7 +74,7 @@ async def upload_media(client: httpx.AsyncClient, base_url: str, api_key: str, a
     data = _payload(response)
     resp = _resp(data)
     if not resp.get("media_id"):
-        raise PixverseError("PixVerse 媒体上传未返回 media_id")
+        raise PixverseError("生成服务媒体上传未返回 media_id")
     return resp
 
 
@@ -85,7 +85,7 @@ async def create_custom_voice(client: httpx.AsyncClient, base_url: str, api_key:
                                  json={"name": str(name or "NOVAI Voice")[:80], "audio_media_id": int(audio_media_id)})
     speaker_id = str(_resp(_payload(response)).get("speaker_id") or "").strip()
     if not speaker_id:
-        raise PixverseError("PixVerse 未返回自定义声音 speaker_id")
+        raise PixverseError("生成服务未返回自定义声音 speaker_id")
     return speaker_id
 
 
@@ -111,7 +111,7 @@ async def generate_lipsync(client: httpx.AsyncClient, base_url: str, api_key: st
                                  headers=_headers(api_key, auth_mode, json_body=True), json=body)
     data = _payload(response)
     if not _resp(data).get("video_id"):
-        raise PixverseError("PixVerse LipSync 未返回 video_id")
+        raise PixverseError("生成服务 LipSync 未返回 video_id")
     return data
 
 
@@ -128,8 +128,8 @@ async def wait_for_video(client: httpx.AsyncClient, base_url: str, api_key: str,
         if status == 1 and resp.get("url"):
             return data
         if status == 7:
-            raise PixverseError("PixVerse 内容审核未通过", 400)
+            raise PixverseError("生成服务内容审核未通过", 400)
         if status == 8:
-            raise PixverseError("PixVerse LipSync 生成失败", 502)
+            raise PixverseError("生成服务 LipSync 生成失败", 502)
         await asyncio.sleep(interval)
-    raise PixverseError("PixVerse LipSync 生成超时", 504)
+    raise PixverseError("生成服务 LipSync 生成超时", 504)

@@ -96,7 +96,7 @@ class RepairHelpersTests(unittest.TestCase):
         report = engine_component.installed_report(root)
         self.assertTrue(report["installed"])
         self.assertEqual(report["version"], engine_component.CODEX_COMPONENT_VERSION)
-        self.assertEqual(report["source_label"], "ModelScope")
+        self.assertEqual(report["source_label"], "国内镜像")
         self.assertNotIn("http", json.dumps(report, ensure_ascii=False))
 
     def test_missing_summary_is_human_and_safe(self):
@@ -214,7 +214,7 @@ class StatusPayloadTests(ComponentCase):
         data = main.codex_component_status()
         self.assertTrue(data["component"]["installed"])
         self.assertEqual(data["component"]["version"], engine_component.CODEX_COMPONENT_VERSION)
-        self.assertEqual(data["component"]["source_label"], "ModelScope")
+        self.assertEqual(data["component"]["source_label"], "国内镜像")
         self.assertEqual(data["resolved"]["source"], "component")
         self.assertTrue(data["engine"]["available"])
         text = json.dumps(data, ensure_ascii=False)
