@@ -1390,9 +1390,6 @@ html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24
     .cl-search { order: 10; flex: 1 1 100%; width: 100%; }
     .cl-h1, .cl-crumb { font-size: 24px; line-height: 30px; }
 }
-@media (max-width: 640px) {
-    .cl-in { width: calc(100% - 32px); }
-}
 @media (prefers-reduced-motion: reduce) { .cl-card { animation: none; } }
 </style>
 

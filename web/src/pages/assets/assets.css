@@ -395,8 +395,3 @@
 @media (prefers-reduced-motion: reduce) { .am-hact, .am-tr .am-caret { transition: none; } }
 
 @media (prefers-reduced-motion: reduce) { .am-card .am-cm { transition: none; } .am-card:hover .am-cm { transform: none; } }
-
-@media (max-width: 640px) {
-    .am { padding: calc(var(--tbh, 0px) + 26px) 16px 30px; }
-    .am-rail { left: 16px; }
-}

@@ -1657,7 +1657,6 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 .hp-bfx i:nth-child(4) { background: linear-gradient(to top, var(--tb-tint), transparent 85%); }
 
 @media (max-width: 640px) {
-    .hp-inner { width: calc(100% - 32px); }
     .hp-quick, .hp-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .hp-pop { left: 0 !important; width: calc(100vw - 48px) !important; }
     /* 模型菜单是 fixed 的 teleport 容器，不吃上面那条宽度/左对齐 */

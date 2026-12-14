@@ -1078,9 +1078,9 @@ onBeforeUnmount(() => {
 .mp-stat span { font: 400 11px/15px var(--font-sans); color: var(--ink-3); }
 .mp-stat b { font: 600 18px/22px var(--font-mono); font-variant-numeric: tabular-nums; }
 .mp-frwrap { position: relative; }
-.mp-frbtn { flex-direction: row; align-items: baseline; gap: 6px; cursor: pointer; }
+.mp-frbtn { align-items: flex-start; position: relative; cursor: pointer; }
 .mp-frbtn.open { background: var(--fill-2); }
-.mp-frbtn .mp-frchev { width: 12px; height: 12px; color: var(--ink-3); align-self: center; }
+.mp-frbtn .mp-frchev { position: absolute; right: 12px; bottom: 15px; width: 12px; height: 12px; color: var(--ink-3); }
 .mp-friends { position: absolute; left: 0; bottom: calc(100% + 8px); top: auto; z-index: 7; width: 372px; max-height: min(560px, calc(100vh - 140px)); overflow-y: auto; padding: 12px; border-radius: 16px; background: color-mix(in srgb, var(--solid) 88%, transparent); backdrop-filter: blur(44px) saturate(190%); -webkit-backdrop-filter: blur(44px) saturate(190%); box-shadow: var(--shadow-pop); }
 .mp-fh { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 8px; font: 600 13px/18px var(--font-sans); }
 .mp-fhacts { display: flex; align-items: center; gap: 6px; }
@@ -1241,7 +1241,6 @@ onBeforeUnmount(() => {
     .mp-grid, .mp-skel { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 860px) {
-    .mp-in { width: calc(100% - 32px); }
     .mp-grid, .mp-skel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .mp-cover { height: 190px; }
     .mp-av { width: 88px; height: 88px; margin-top: -44px; }

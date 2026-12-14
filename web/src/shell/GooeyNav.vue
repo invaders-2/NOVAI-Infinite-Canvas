@@ -142,6 +142,7 @@ watch(() => props.items, () => nextTick(onLayout));
         <button v-for="it in items" :key="it.id" type="button" class="tb-nav-item"
                 :class="{ on: active === it.id }"
                 :aria-current="active === it.id ? 'page' : null"
+                :aria-label="it.label" :title="it.label"
                 @click="emit('select', it.id)">
             <NvIcon :name="it.icon" /><span>{{ it.label }}</span>
         </button>
@@ -169,4 +170,9 @@ watch(() => props.items, () => nextTick(onLayout));
 /* 选中不铺底：靠文字色 + 那块玻璃 */
 .tb-nav-item.on { color: var(--ink); }
 @media (max-width: 760px) { .tb-nav-item span { display: none; } .tb-nav-item { padding: 0 10px; } }
+/* 窄屏把导航夹在品牌与右侧按钮之间居中：393 宽下也不会和 .tb-right 叠上 */
+@media (max-width: 640px) {
+    .tb-nav { left: 44px; right: 116px; transform: translateY(-50%); justify-content: center; gap: 0; }
+    .tb-nav-item { padding: 0 4px; }
+}
 </style>

@@ -526,7 +526,6 @@ onBeforeUnmount(() => {
     .cm-skills, .cm-prompts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 860px) {
-    .cm-in { width: calc(100% - 32px); }
     .cm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .cm-skills, .cm-prompts { grid-template-columns: minmax(0, 1fr); }
     .cm-search { width: 100%; order: 3; }

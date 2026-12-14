@@ -450,7 +450,7 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
   .rail { left: 22px; right: auto; bottom: 18px; }
 }
 @media (max-width: 720px) {
-  .mk-in { width: calc(100% - 32px); padding-top: calc(var(--tbh, 0px) + 20px); }
+  .mk-in { padding-top: calc(var(--tbh, 0px) + 20px); }
   .mk-search { width: 100%; order: 3; }
   .sk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; }
   .hero { aspect-ratio: 1.15; border-radius: 18px; }

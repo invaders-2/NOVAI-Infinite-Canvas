@@ -1,6 +1,8 @@
 @import "../../../static/css/nv-icons.css";
 /* 各页统一横向留白（左右各 56px）：首页 / 画布 / 素材库 / 应用市场 / 社区 / 我的共用，改一处全站生效 */
 :root { --page-gutter: 56px; }
+/* 窄屏留白统一收口到 640：原来各页 640 / 720 / 860 三套宽度规则都归到这里 */
+@media (max-width: 640px) { :root { --page-gutter: 16px; } }
 /* 外壳级样式：整窗布局 */
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 #app { height: 100%; }
