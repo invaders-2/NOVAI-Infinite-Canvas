@@ -411,6 +411,9 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
   let catchingUp = false;
   let snapshotRequested = false;
   let snapshotFailures = 0;
+  // 同一连接上 snapshot_stale 的 need_snapshot 只允许拉一次快照；再次收到就停手，等用户重连
+  let staleSnapshotAttempts = 0;
+  let staleBlocked = false;
   const incomingBuffer: Array<{ seq: number; op: CanvasOp }> = [];
   let status: CollabStatus = "idle";
   let role: CollabRole = normalizeRole(options.role) || "editor";
@@ -664,11 +667,12 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
   };
 
   const flushPending = () => {
+    if (staleBlocked) return;
     for (const item of pending) send({ type: "op", clientId, opId: item.opId, op: item.op });
   };
 
   const maybeUploadSnapshot = async () => {
-    if (closed || !joined || waitingSnapshot || readOnly()) return;
+    if (closed || !joined || waitingSnapshot || staleBlocked || readOnly()) return;
     const seq = lastSeq;
     if (seq <= 0 || seq === uploadedSeq) return;
     let doc: CanvasDoc;
@@ -696,7 +700,7 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
     if (sending) return;
     sending = true;
     try {
-      while (!closed && joined && !waitingSnapshot && outbox.length) {
+      while (!closed && joined && !waitingSnapshot && !staleBlocked && outbox.length) {
         const op = outbox.shift()!;
         let wire = op;
         try { wire = await prepareOutgoing(op); } catch { wire = op; }
@@ -710,7 +714,7 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
     } finally {
       sending = false;
     }
-    if (!closed && joined && !waitingSnapshot && outbox.length) void pump();
+    if (!closed && joined && !waitingSnapshot && !staleBlocked && outbox.length) void pump();
   };
 
   const noteIncomingOp = () => {
@@ -733,10 +737,10 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
     }
   };
 
-  const sendHello = () => { send({ type: "hello", since_seq: lastSeq }); };
+  const sendHello = () => { if (staleBlocked) return; send({ type: "hello", since_seq: lastSeq }); };
 
   const adoptSnapshot = async () => {
-    if (closed || !joined || waitingSnapshot) return;
+    if (closed || !joined || waitingSnapshot || staleBlocked) return;
     waitingSnapshot = true;
     stopSnapshotRetry();
     try {
@@ -747,6 +751,7 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
       if (!doc) throw new Error("SNAPSHOT_INVALID");
       const resolved = await resolveDocMedia(scrubDocForSync(doc));
       waitingSnapshot = false;
+      if (staleBlocked) return;
       snapshotFailures = 0;
       appliedSnapshotSeq = seq;
       // 快照覆盖 seq 及以前的全部 op：从快照 seq 起 hello，历史里还有的按序补，补齐后不进 lastSeq 的坑
@@ -760,6 +765,7 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
       incomingBuffer.push(...buffered);
     } catch {
       waitingSnapshot = false;
+      if (staleBlocked) return;
       snapshotFailures += 1;
       // 后端还没建过快照（新房间）时别死等：先 hello，让网关按历史补 / 回 need_snapshot
       if (snapshotFailures === 1 && lastSeq === 0) sendHello();
@@ -823,6 +829,9 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
         joined = true;
         attempt = 0;
         everOnline = true;
+        // 新连接（含用户点重连后的新 socket）：snapshot_stale 计数清零，允许再试一次
+        staleSnapshotAttempts = 0;
+        staleBlocked = false;
         lastErrorCode = "";
         lastErrorMessage = "";
         const self = isRow(message.self) ? message.self : null;
@@ -866,6 +875,21 @@ export function createCloudCollab(options: CloudCollabOptions): Collab {
         break;
       }
       case "need_snapshot": {
+        const stale = message.snapshot_stale === true;
+        if (stale) {
+          if (staleBlocked) break;
+          if (staleSnapshotAttempts >= 1) {
+            // 同一连接已经为 stale 快照试过一次：再拉也是同样的旧快照，停手等用户重连（新连接会清零计数）
+            staleBlocked = true;
+            waitingSnapshot = false;
+            catchingUp = false;
+            stopSnapshotRetry();
+            setStatus("offline");
+            options.onError?.("协作历史太旧，请让在线成员更新快照后重连");
+            break;
+          }
+          staleSnapshotAttempts += 1;
+        }
         void adoptSnapshot();
         break;
       }

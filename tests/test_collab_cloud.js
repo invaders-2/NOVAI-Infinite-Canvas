@@ -135,8 +135,12 @@ function setup(overrides = {}) {
     const storage = overrides.storage || memoryStorage();
     const fetchImpl = overrides.fetchImpl || makeFetch({});
     const state = [];
+    const errors = [];
     const received = [];
     const snapshots = [];
+    const optionOverrides = { ...(overrides.options || {}) };
+    const customOnError = optionOverrides.onError;
+    delete optionOverrides.onError;
     let doc = emptyDoc();
     const transport = cloud.createCloudCollab({
         canvasId: 'canvas-1',
@@ -150,6 +154,7 @@ function setup(overrides = {}) {
         },
         mergeSnapshot: (remote) => { snapshots.push(remote); doc = remote; },
         onState: (patch) => state.push(patch),
+        onError: (message) => { errors.push(message); if (typeof customOnError === 'function') customOnError(message); },
         fetchImpl,
         WebSocketImpl,
         storage,
@@ -159,9 +164,9 @@ function setup(overrides = {}) {
         retryMaxMs: 100,
         heartbeatMs: 1000,
         snapshotIntervalMs: 30000,
-        ...overrides.options,
+        ...optionOverrides,
     });
-    return { transport, timers, WebSocketImpl, storage, fetchImpl, state, received, snapshots, getDoc: () => doc, setDoc: (next) => { doc = next; } };
+    return { transport, timers, WebSocketImpl, storage, fetchImpl, state, errors, received, snapshots, getDoc: () => doc, setDoc: (next) => { doc = next; } };
 }
 
 function welcome(socket, users = [], self = {}) {
@@ -336,6 +341,81 @@ async function test(name, fn) {
         assert.equal(env.snapshots.length, 1, '空快照也要走合并回调（空文档）');
         assert.deepEqual(env.snapshots[0].nodes, []);
         assert.equal(frames(socket, 'hello').slice(-1)[0].since_seq, 0, '空快照从 0 开始 hello');
+        env.transport.close();
+    });
+
+    console.log('[4c] 云端通道：snapshot_stale 防死循环');
+    await test('同一连接第二次 snapshot_stale 停止拉快照、置 offline 并给可读错误；重连后可再试一次', async () => {
+        let snapshotFetches = 0;
+        const fetchImpl = makeFetch({
+            'GET /api/cloud/collab/rooms/room-1/snapshot': () => { snapshotFetches += 1; return { body: { doc: { nodes: [node('snap')], edges: [], comments: [] }, seq: 2 } }; },
+        });
+        const env = setup({ fetchImpl });
+        const socket = env.WebSocketImpl.instances[0];
+        socket.open();
+        welcome(socket);
+        const hellosBefore = frames(socket, 'hello').length;
+        socket.message({ type: 'need_snapshot', seq: 9, earliest_seq: 8, snapshot_seq: 2, reason: 'history_too_old', snapshot_stale: true });
+        await settle(6);
+        assert.equal(snapshotFetches, 1, '第一次 stale 可以拉一次快照');
+        assert.equal(frames(socket, 'hello').length, hellosBefore + 1, '拉完快照从快照 seq hello');
+        const hellosAfterFirst = frames(socket, 'hello').length;
+        socket.message({ type: 'need_snapshot', seq: 9, earliest_seq: 8, snapshot_seq: 2, reason: 'history_too_old', snapshot_stale: true });
+        await settle(6);
+        assert.equal(snapshotFetches, 1, '第二次 stale 不能再拉快照（防死循环）');
+        assert.equal(frames(socket, 'hello').length, hellosAfterFirst, '不能再自动 hello 循环');
+        assert.ok(env.state.some((p) => p.status === 'offline'), '状态要置 offline');
+        assert.ok(env.errors.some((m) => m.includes('协作历史太旧') && m.includes('更新快照后重连')), '给出可读错误：' + JSON.stringify(env.errors));
+
+        // 用户点重连：新连接计数清零，允许再试一次
+        env.transport.reconnect();
+        env.timers.advance(50);
+        const second = env.WebSocketImpl.instances[1];
+        assert.ok(second, '重连产生新 socket');
+        second.open();
+        welcome(second);
+        assert.equal(frames(second, 'hello').slice(-1)[0].since_seq, 2, '重连后从上次快照 seq 继续 hello');
+        second.message({ type: 'need_snapshot', seq: 9, earliest_seq: 8, snapshot_seq: 2, reason: 'history_too_old', snapshot_stale: true });
+        await settle(6);
+        assert.equal(snapshotFetches, 2, '重连后的新连接可以再拉一次快照');
+        env.transport.close();
+    });
+
+    console.log('[4d] 云端通道：seq_regressed 回退 lastSeq 后按序补齐');
+    await test('seq_regressed → 拉快照合并 → lastSeq 回退到快照 seq 4 → hello{4} → 按序 replay 5、6 恢复', async () => {
+        let snapshotFetches = 0;
+        const fetchImpl = makeFetch({
+            'GET /api/cloud/collab/rooms/room-1/snapshot': () => { snapshotFetches += 1; return { body: { doc: { nodes: [node('base')], edges: [], comments: [] }, seq: 4 } }; },
+        });
+        const env = setup({ fetchImpl });
+        const first = env.WebSocketImpl.instances[0];
+        first.open();
+        welcome(first);
+        first.message({ type: 'hello_ack', seq: 0, replayed: 0 });
+        await settle();
+        first.message({ type: 'op', seq: 10, opId: 5, from: { user_id: 2, clientId: 'cc-other' }, op: { type: 'add-node', node: node('old') } });
+        await settle();
+        assert.equal(env.getDoc().nodes.length, 1);
+
+        first.serverClose(1006, '');
+        env.timers.advance(50);
+        const second = env.WebSocketImpl.instances[1];
+        second.open();
+        welcome(second);
+        assert.equal(frames(second, 'hello').slice(-1)[0].since_seq, 10, '重连先按本地 lastSeq=10 发 hello');
+        second.message({ type: 'need_snapshot', seq: 6, earliest_seq: 1, snapshot_seq: 4, reason: 'seq_regressed', snapshot_stale: true });
+        await settle(6);
+        assert.equal(snapshotFetches, 1, 'seq_regressed 拉一次 HTTP 快照');
+        assert.equal(frames(second, 'hello').slice(-1)[0].since_seq, 4, 'lastSeq 必须回退到快照 seq 4');
+        second.message({ type: 'op', seq: 5, opId: 6, from: { user_id: 2, clientId: 'cc-other' }, op: { type: 'add-node', node: node('five') } });
+        second.message({ type: 'op', seq: 6, opId: 7, from: { user_id: 2, clientId: 'cc-other' }, op: { type: 'add-node', node: node('six') } });
+        second.message({ type: 'hello_ack', seq: 6, replayed: 2 });
+        await settle(8);
+        assert.deepEqual(env.getDoc().nodes.map((n) => n.id), ['base', 'five', 'six'], '快照 + 按序 replay 都应用');
+        assert.equal(env.errors.length, 0, 'seq_regressed 恢复路径不应报历史太旧');
+        second.message({ type: 'op', seq: 7, opId: 8, from: { user_id: 2, clientId: 'cc-other' }, op: { type: 'add-node', node: node('seven') } });
+        await settle();
+        assert.ok(env.getDoc().nodes.some((n) => n.id === 'seven'), '恢复后继续接收新 op');
         env.transport.close();
     });
 
