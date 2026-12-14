@@ -63,8 +63,8 @@
 .cn-root .nshare-friend.on{background:var(--sunken)}
 .cn-root .nshare-friend-main{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:9px;color:var(--fg);text-align:left}
 .cn-root .nshare-friend-main:hover{background:var(--hover)}
-.cn-root .nshare-av{flex:none;display:grid;place-items:center;border-radius:50%;background:var(--s4);color:var(--fg);font-size:11px;font-weight:600;overflow:hidden}
-.cn-root .nshare-av img{width:100%;height:100%;object-fit:cover;display:block}
+.cn-root .nshare-av{position:relative;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--s4);color:var(--fg);font-size:11px;font-weight:600;overflow:hidden}
+.cn-root .nshare-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .cn-root .nshare-friend .nm{flex:1;min-width:0;display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cn-root .nshare-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--ok)}
 .cn-root .nshare-dot.off{background:var(--fg3);opacity:.45}

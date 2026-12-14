@@ -203,7 +203,8 @@ function Avatar({ member, size = 26 }: { member: { name: string; avatarUrl?: str
   const initial = Array.from(member.name || "NOVAI")[0] || "N";
   return (
     <span className="nshare-av" style={{ width: size, height: size, background: member.color || undefined }} aria-hidden="true">
-      {member.avatarUrl ? <img src={member.avatarUrl} alt="" /> : initial}
+      {initial}
+      {member.avatarUrl ? <img src={member.avatarUrl} alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} /> : null}
     </span>
   );
 }

@@ -3806,6 +3806,7 @@ body:has([data-tabledoc]) #pop{z-index:90}
 .cn-root .savest.collab.closed{color:var(--fg3)}
 .cn-root .savest.collab.offline{color:var(--warn-fg);cursor:pointer}
 .cn-root .savest.collab.offline:hover{background:var(--hover)}
-.cn-root #tr .pav img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.cn-root #tr .pav{position:relative}
+.cn-root #tr .pav img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
 .cn-root #tr .peers .pav[title]{cursor:default}
 @media (prefers-reduced-motion: reduce){.cn-root .savest.collab.waiting .dot{animation:none}}
