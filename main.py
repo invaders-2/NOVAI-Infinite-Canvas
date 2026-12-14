@@ -1928,6 +1928,7 @@ JIMENG_DEFAULT_IMAGE_MODELS = [
     "3.0",
 ]
 JIMENG_DEFAULT_VIDEO_MODELS = [
+    "seedance2.5",
     "seedance2.0_vip",
     "seedance2.0fast_vip",
     "seedance2.0",
@@ -1935,8 +1936,8 @@ JIMENG_DEFAULT_VIDEO_MODELS = [
     "seedance2.0mini",
     "seedance1.5pro",
 ]
-CODEX_DEFAULT_IMAGE_MODELS = ["gpt-image-2"]
-CODEX_DEFAULT_CHAT_MODELS = ["gpt-5.5"]
+CODEX_DEFAULT_IMAGE_MODELS = ["gpt-image-2", "gpt-image-2.6-sunburst"]
+CODEX_DEFAULT_CHAT_MODELS = ["auto"]
 GEMINI_CLI_DEFAULT_IMAGE_MODELS = ["auto"]
 GEMINI_CLI_DEFAULT_CHAT_MODELS = ["auto"]
 try:
@@ -9838,7 +9839,8 @@ def codex_timeout(default=CODEX_DEFAULT_TIMEOUT):
 def codex_model_for_exec(model="", fallback=""):
     value = str(model or fallback or "").strip()
     low = value.lower()
-    if not value or low.startswith("$imagegen") or low.startswith("gpt-image"):
+    # auto 表示跟随 GPT CLI 自身默认模型，不能追加 --model
+    if not value or low == "auto" or low.startswith("$imagegen") or low.startswith("gpt-image"):
         return ""
     return value
 
@@ -10010,7 +10012,7 @@ def gpt_image_2_skill_model_arg(model="", provider="openai"):
     provider = str(provider or "").strip().lower()
     if provider == "codex":
         if not value or low.startswith("$imagegen") or low.startswith("gpt-image"):
-            return "gpt-5.4"
+            return ""
         return value
     if not value or low.startswith("$imagegen"):
         return "gpt-image-2"
@@ -10173,8 +10175,6 @@ async def generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, mode
         gpt_image_2_skill_prompt_arg(prompt, size, tool_provider),
         "--out",
         out_path,
-        "--model",
-        gpt_image_2_skill_model_arg(model, tool_provider),
         "--format",
         "png",
         "--size",
@@ -10182,6 +10182,9 @@ async def generate_codex_provider_image_via_gpt_image_2_skill(prompt, size, mode
         "--quality",
         "high",
     ])
+    skill_model = gpt_image_2_skill_model_arg(model, tool_provider)
+    if skill_model:
+        args.extend(["--model", skill_model])
     for path in ref_paths:
         args.extend(["--ref-image", path])
     if ref_paths and tool_provider == "openai":
@@ -10887,9 +10890,9 @@ async def run_jimeng_cli(args, timeout=120, raw_text=False):
             raw.setdefault("_stderr", clean_err_text)
     return raw
 
-# 旧版 dreamina CLI 将 submit_id 用 16 位 hex，v1.4.2 起升级为 UUID，
-# 与当前轮询逻辑不兼容。这里做尽力而为的版本探测，失败不阻断主流程。
-JIMENG_MIN_CLI_VERSION = (1, 4, 2)
+# v1.4.2 是把 submit_id 从 16 位 hex 改成 UUID 的界线（旧版与当前轮询逻辑不兼容）；
+# seedance2.5 从 v1.4.22 起才支持。版本探测失败不阻断主流程。
+JIMENG_MIN_CLI_VERSION = (1, 4, 22)
 
 def jimeng_parse_version(text):
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(text or ""))
@@ -27308,6 +27311,50 @@ async def gemini_cli_help(payload: GeminiCliHelpRequest):
     if proc.returncode != 0:
         raise HTTPException(status_code=502, detail=(err_text or out_text or f"exit={proc.returncode}")[:1000])
     return {"text": out_text or err_text, "raw": {"stdout": out_text, "stderr": err_text}}
+
+def parse_antigravity_models(text):
+    models = []
+    for line in str(text or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        model_id = parts[0].strip()
+        if not model_id or " " in model_id:
+            continue
+        models.append({"id": model_id, "label": parts[1].strip() or model_id})
+    return models
+
+@app.get("/api/gemini-cli/models")
+async def gemini_cli_models():
+    exe = gemini_cli_executable()
+    if not exe:
+        raise HTTPException(status_code=400, detail="未找到 Antigravity CLI。")
+    if not is_antigravity_cli(exe):
+        # 老 gemini CLI 没有 models 子命令，按「无可用模型」返回，不报错
+        return {"ok": True, "models": [], "ids": [], "text": "", "parsed": False}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            exe,
+            "models",
+            cwd=BASE_DIR,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="读取 Antigravity 模型列表超时。") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail="未找到 Antigravity CLI。") from exc
+    out_text, err_text = codex_decode_output(stdout, stderr)
+    text = out_text or err_text
+    models = parse_antigravity_models(text)
+    return {
+        "ok": True,
+        "models": models,
+        "ids": [item["id"] for item in models],
+        "text": text,
+        "parsed": bool(models),
+    }
 
 @app.get("/api/jimeng/status")
 async def jimeng_status():

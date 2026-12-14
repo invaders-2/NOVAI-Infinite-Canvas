@@ -123,12 +123,12 @@ const LOVART_DEFAULT_BASE_URL = 'https://lgw.lovart.ai';
 const VIP_GPT_DEFAULT_BASE_URL = 'https://www.vip-gpt.net';
 const VIP_GPT_REGISTER_URL = 'https://www.vip-gpt.net/vip-gpt/register?aff=YGMS7BDKNY5Y';
 const EXAMPLE_BASE_URL = 'https://api.example.com/v1';
-const JIMENG_DEFAULT_IMAGE_MODELS = ['5.0', '4.6', '4.5', '4.1', '4.0', '3.1', '3.0'];
-const JIMENG_DEFAULT_VIDEO_MODELS = ['seedance2.0fast_vip', 'seedance2.0_vip'];
+const JIMENG_DEFAULT_IMAGE_MODELS = ['5.0Pro', '5.0', '4.7', '4.6', '4.5', '4.1', '4.0', '3.1', '3.0'];
+const JIMENG_DEFAULT_VIDEO_MODELS = ['seedance2.5', 'seedance2.0_vip', 'seedance2.0fast_vip', 'seedance2.0', 'seedance2.0fast', 'seedance2.0mini', 'seedance1.5pro'];
 const JIMENG_LEGACY_IMAGE_MODELS = new Set(['jimeng-image-2k', 'jimeng-image-4k']);
 const JIMENG_LEGACY_VIDEO_MODELS = new Set(['jimeng-video-720p', 'jimeng-video-1080p']);
-const CODEX_DEFAULT_IMAGE_MODELS = ['gpt-image-2'];
-const CODEX_DEFAULT_CHAT_MODELS = ['gpt-5.5'];
+const CODEX_DEFAULT_IMAGE_MODELS = ['gpt-image-2', 'gpt-image-2.6-sunburst'];
+const CODEX_DEFAULT_CHAT_MODELS = ['auto'];
 const GEMINI_CLI_DEFAULT_IMAGE_MODELS = ['auto'];
 const GEMINI_CLI_DEFAULT_CHAT_MODELS = ['auto'];
 const LOVART_DEFAULT_CHAT_MODELS = ['lovart-agent'];
@@ -2928,7 +2928,7 @@ async function refreshJimengStatus(showCredit=true){
         const data = await fetch('/api/jimeng/status').then(r => r.json());
         setJimengStatus(data.logged_in ? '已登录' : (data.installed ? '未登录' : '未安装'), data.logged_in === true);
         if(data.installed && data.version_ok === false && jimengCredit){
-            jimengCredit.textContent = `⚠ 检测到 dreamina CLI 版本 ${data.cli_version || '未知'}，低于推荐的 ${data.min_version || '1.4.2'}。旧版本任务状态可能无法更新，请升级 CLI。`;
+            jimengCredit.textContent = `⚠ 检测到 dreamina CLI 版本 ${data.cli_version || '未知'}，低于新视频模型 seedance2.5 需要的 ${data.min_version || '1.4.22'}。旧版本可能用不了 seedance2.5，任务最新状态也可能拿不到，请升级 CLI。`;
         } else if(showCredit && data.raw && jimengCredit){
             jimengCredit.textContent = jimengCreditText(data.raw);
         }

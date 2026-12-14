@@ -12,6 +12,10 @@ find_agy() {
         command -v agy
         return 0
     fi
+    if [ -x "$HOME/.local/bin/agy" ]; then
+        echo "$HOME/.local/bin/agy"
+        return 0
+    fi
     find /Applications "$HOME/Applications" -maxdepth 5 -type f -name agy 2>/dev/null | head -n 1
 }
 
@@ -33,15 +37,30 @@ write_env_value() {
     echo ""
 
     AGY_BIN="$(find_agy || true)"
+    if [ -z "$AGY_BIN" ]; then
+        echo "Antigravity CLI not found. Trying the official installer..."
+        if curl -fsSL https://antigravity.google/cli/install.sh | bash; then
+            echo "Official installer finished."
+        else
+            echo "Official installer failed. Continuing without it."
+        fi
+        AGY_BIN="$(find_agy || true)"
+    fi
+
     if [ -z "$AGY_BIN" ] && command -v brew >/dev/null 2>&1; then
         echo "Trying Homebrew cask install..."
-        brew install --cask google-antigravity || brew install --cask antigravity || true
+        if brew install --cask antigravity-cli; then
+            echo "Homebrew cask install finished."
+        else
+            echo "Homebrew cask install failed. Continuing without it."
+        fi
         AGY_BIN="$(find_agy || true)"
     fi
 
     if [ -z "$AGY_BIN" ]; then
         echo "Antigravity CLI was not found."
-        echo "Please install Google Antigravity from https://antigravity.google, then open a new Terminal and run:"
+        echo "Tried the official installer and 'brew install --cask antigravity-cli'."
+        echo "Install it manually, then open a new Terminal and run:"
         echo "  agy --version"
         echo ""
         echo "After agy is available, rerun this script."

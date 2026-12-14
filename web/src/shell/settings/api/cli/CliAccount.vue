@@ -4,6 +4,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import ExtIcon from '../kit/ExtIcon.vue';
 import CliHelpDialog from './CliHelpDialog.vue';
 import CliStatus from './CliStatus.vue';
+import AntigravityModels from './AntigravityModels.vue';
 
 const props = defineProps({ kind: { type: String, default: 'codex' } });   // 'codex' | 'gemini'
 const CONF = {
@@ -60,6 +61,7 @@ watch(() => props.kind, () => { info.value = ''; refresh(false); });
             <button type="button" class="nv-btn sm primary" :disabled="checking" @click="refresh(true)"><span v-if="checking" class="spin sm"></span><ExtIcon v-else name="radar" />检测 CLI</button>
             <button type="button" class="nv-btn sm" @click="helpOpen = true"><ExtIcon name="terminal" />帮助</button>
         </div>
+        <AntigravityModels v-if="kind === 'gemini'" />
         <Transition name="ca-f"><div v-if="info" class="ca-info">{{ info }}</div></Transition>
         <CliHelpDialog :open="helpOpen" :title="c.helpTitle" :sub="c.helpSub" :endpoint="c.help" :root="c.root" :commands="c.commands" @close="helpOpen = false" />
     </div>

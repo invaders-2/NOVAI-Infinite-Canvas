@@ -1,11 +1,11 @@
 // API 设置：常量（与旧 static/js/api-settings.js 一一对应，值不要改）
 export const EXAMPLE_BASE_URL = 'https://api.example.com/v1';
-export const JIMENG_DEFAULT_IMAGE_MODELS = ['5.0', '4.6', '4.5', '4.1', '4.0', '3.1', '3.0'];
-export const JIMENG_DEFAULT_VIDEO_MODELS = ['seedance2.0fast_vip', 'seedance2.0_vip'];
+export const JIMENG_DEFAULT_IMAGE_MODELS = ['5.0Pro', '5.0', '4.7', '4.6', '4.5', '4.1', '4.0', '3.1', '3.0'];
+export const JIMENG_DEFAULT_VIDEO_MODELS = ['seedance2.5', 'seedance2.0_vip', 'seedance2.0fast_vip', 'seedance2.0', 'seedance2.0fast', 'seedance2.0mini', 'seedance1.5pro'];
 export const JIMENG_LEGACY_IMAGE_MODELS = new Set(['jimeng-image-2k', 'jimeng-image-4k']);
 export const JIMENG_LEGACY_VIDEO_MODELS = new Set(['jimeng-video-720p', 'jimeng-video-1080p']);
-export const CODEX_DEFAULT_IMAGE_MODELS = ['gpt-image-2'];
-export const CODEX_DEFAULT_CHAT_MODELS = ['gpt-5.5'];
+export const CODEX_DEFAULT_IMAGE_MODELS = ['gpt-image-2', 'gpt-image-2.6-sunburst'];
+export const CODEX_DEFAULT_CHAT_MODELS = ['auto'];
 export const GEMINI_CLI_DEFAULT_IMAGE_MODELS = ['auto'];
 export const GEMINI_CLI_DEFAULT_CHAT_MODELS = ['auto'];
 export const CLI_PROTOCOLS = new Set(['jimeng', 'codex', 'gemini-cli']);
