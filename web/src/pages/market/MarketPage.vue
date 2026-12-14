@@ -317,7 +317,7 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
 
 <style scoped>
 .mk { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; color: var(--ink); }
-.mk-in { width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding: calc(var(--tbh, 0px) + 28px) 0 96px; }
+.mk-in { width: calc(100% - var(--page-gutter) * 2); margin: 0 auto; padding: calc(var(--tbh, 0px) + 28px) 0 96px; }
 .mk-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .mk-head h1 { margin: 0; font: 600 22px/30px var(--font-sans); letter-spacing: -.015em; }
 .sp { flex: 1; }

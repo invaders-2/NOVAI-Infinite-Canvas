@@ -1050,8 +1050,8 @@ onBeforeUnmount(() => {
 .mp-pop-enter-active, .mp-pop-leave-active { transition: opacity .14s ease, transform .14s ease; }
 .mp-pop-enter-from, .mp-pop-leave-to { opacity: 0; transform: translateY(4px); }
 
-/* 内容区 1240 */
-.mp-in { position: relative; width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding-bottom: 96px; }
+/* 内容区：左右留白走 --page-gutter */
+.mp-in { position: relative; width: calc(100% - var(--page-gutter) * 2); margin: 0 auto; padding-bottom: 96px; }
 /* 头像压在背景下沿：封面是定位元素，会在普通流内容之上绘制，这里把头像行提到同一层。
    这行整宽横跨封面下沿，指针事件只给头像和按钮，别挡住「更换背景」。 */
 .mp-head { position: relative; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: -56px; pointer-events: none; }
