@@ -866,8 +866,10 @@ def create_canvas_with_node(base, title):
     canvas_id = str(((created or {}).get("canvas") or {}).get("id") or "")
     if not canvas_id:
         raise SetupError("建本机画布失败：status=%s payload=%s" % (status, str(created)[:200]))
-    nodes = [{"id": "n_%s" % RUN_ID, "type": "image", "x": 120, "y": 80, "w": 320, "h": 240,
-              "images": [], "text": "协作 E2E"}]
+    # 真实画布由 canvas-next 保存（docToServerDoc）：节点带合法 kind + smart-* 的 type。
+    # 只给旧格式的 type / images 会触发前端「来自旧版本」迁移提示，测试不能拿旧数据当真实画布。
+    nodes = [{"id": "n_%s" % RUN_ID, "type": "smart-image", "kind": "image", "x": 120, "y": 80,
+              "w": 320, "h": 240, "text": "协作 E2E"}]
     http("PUT", base + "/api/canvases/" + canvas_id,
          {"title": title, "icon": "sparkles", "nodes": nodes, "connections": [],
           "viewport": {"x": 0, "y": 0, "scale": 1}, "logs": [], "settings": {}})
@@ -1202,11 +1204,24 @@ async function openCanvas(context, base, canvasId) {
         Wrapped.CLOSED = Orig.CLOSED;
         window.WebSocket = Wrapped;
     });
+    // 旧版本迁移提示一旦弹过就记下来（toast 2.6 秒会消失，不能等 1.8 秒后再看 DOM 还在不在）。
+    await context.addInitScript(() => {
+        window.__legacyToastSeen = false;
+        const scan = () => {
+            try { if (/这张画布来自旧版本/.test(document.body ? document.body.innerText : '')) window.__legacyToastSeen = true; } catch (error) {}
+        };
+        document.addEventListener('DOMContentLoaded', () => {
+            scan();
+            try { new MutationObserver(scan).observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true }); } catch (error) {}
+        });
+    });
     const page = await context.newPage();
     page.on('pageerror', (error) => report.errors.push('pageerror: ' + String(error)));
     await page.goto(base + '/static/canvas.html?id=' + encodeURIComponent(canvasId), { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.cn-root', { timeout: 30000 }).catch(() => {});
     await wait(1800);
+    report.legacyToast = report.legacyToast || {};
+    report.legacyToast[canvasId] = await page.evaluate(() => window.__legacyToastSeen === true);
     return page;
 }
 (async () => {
@@ -1242,6 +1257,9 @@ async function openCanvas(context, base, canvasId) {
     } catch (error) { report.gaps.push('01/02: ' + String(error)); }
     const ctxB = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
     const pageB = await openCanvas(ctxB, cfg.bBase, cfg.canvasB);
+    const legacyToast = report.legacyToast || {};
+    const legacyHit = Object.keys(legacyToast).filter((id) => legacyToast[id]);
+    step('08 真实画布打开无旧版本提示', legacyHit.length === 0, 'legacyToast=' + JSON.stringify(legacyToast));
     const genHits = [];
     pageB.on('request', (request) => {
         const url = request.url();
@@ -1511,6 +1529,12 @@ def ui_phase(env, checks):
         else:
             checks.blocked("C08 远端生成节点不触发 B 生成请求",
                            "浏览器断言未通过：%s" % (c08 or "截图脚本没有返回 07 步"), "client")
+        c09 = by_name.get("08 真实画布打开无旧版本提示")
+        if c09 and c09.get("ok"):
+            checks.ok("C09 真实画布建房 / 加入后没有「旧版本」迁移提示", True, c09.get("detail") or "", "client")
+        else:
+            checks.fail("C09 真实画布建房 / 加入后没有「旧版本」迁移提示",
+                        "打开真实形状画布不应弹旧版本迁移提示：%s" % (c09 or "截图脚本没有返回 08 步"), "client")
         for gap in payload.get("gaps") or []:
             emit("[ui][gap] " + str(gap))
         for error in payload.get("errors") or []:

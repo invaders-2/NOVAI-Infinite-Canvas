@@ -406,6 +406,57 @@ def test_create_room_snapshot_is_canvas_doc(api, logged_in):
     ]
 
 
+REAL_CANVAS_NODES = [
+    {"id": "n_img", "type": "smart-image", "kind": "image", "x": 10, "y": 20, "w": 320, "h": 320,
+     "text": "图片", "url": "/assets/a.png",
+     "data": {"gen": {"title": "t", "prompt": "p", "params": {}, "hist": [{"url": "/assets/a.png"}]}}},
+    {"id": "n_note", "type": "smart-label", "kind": "note", "x": 400, "y": 20, "w": 220, "h": 168,
+     "text": "便签"},
+]
+
+
+def test_real_canvas_create_keeps_valid_kinds(api, logged_in):
+    """真实 canvas-next 保存的画布（每个节点带合法 kind）建房：快照仍全带 kind。
+
+    前端 serverDocToDoc 的 migrated 判据 = 有节点缺 kind（novaiBackend: !NODE_KINDS.has(node.kind)）；
+    这里任何一个节点丢 kind 都会让真实画布弹「来自旧版本」。
+    """
+    seed_canvas("c-real-create", "真实画布", {"nodes": REAL_CANVAS_NODES})
+    before = read_canvas("c-real-create")
+    assert all(node.get("kind") in cloud_collab.NODE_KINDS for node in before["nodes"])
+    response = api.post(COLLAB + "/rooms", json={"canvas_id": "c-real-create"})
+    assert response.status_code == 200, response.text
+    snapshot = json.loads(logged_in.snapshot_puts[-1]["raw"].decode("utf-8"))
+    assert [node["id"] for node in snapshot["nodes"]] == ["n_img", "n_note"]
+    assert [node["kind"] for node in snapshot["nodes"]] == ["image", "note"]
+    assert all(node.get("kind") in cloud_collab.NODE_KINDS for node in snapshot["nodes"])
+    assert snapshot["nodes"][0]["data"]["gen"]["prompt"] == "p"
+    # 建房不改画布内容：本机记录里的节点仍是真实形状（重新打开不迁移）
+    after = read_canvas("c-real-create")
+    assert [node["kind"] for node in after["nodes"]] == ["image", "note"]
+
+
+def test_real_canvas_join_keeps_valid_kinds(api, logged_in):
+    """用真实形状的快照加入：本机新建的协作画布节点全带合法 kind（重新打开不弹旧版本提示）。"""
+    snapshot = {
+        "title": "真实画布",
+        "icon": "🧩",
+        "nodes": REAL_CANVAS_NODES,
+        "edges": [{"id": "e1", "from": "n_img", "to": "n_note"}],
+        "comments": [],
+        "settings": {},
+    }
+    logged_in.snapshots[ROOM_ID] = (json.dumps(snapshot, ensure_ascii=False).encode("utf-8"), 3)
+    response = api.post(COLLAB + "/join", json={"code": "ABCDEFGHJK"})
+    assert response.status_code == 200, response.text
+    canvas = read_canvas(response.json()["canvas_id"])
+    assert [node["id"] for node in canvas["nodes"]] == ["n_img", "n_note"]
+    assert [node["kind"] for node in canvas["nodes"]] == ["image", "note"]
+    assert all(node.get("kind") in cloud_collab.NODE_KINDS for node in canvas["nodes"])
+    assert canvas["nodes"][0]["data"]["gen"]["prompt"] == "p"
+    assert canvas["connections"] == [{"id": "e1", "from": "n_img", "to": "n_note"}]
+
+
 def test_rooms_mine_marks_local_exists(api, logged_in):
     logged_in.rooms[ROOM_ID] = _room("owner")
     logged_in.rooms[ROOM_ID_2] = _room("viewer", rid=ROOM_ID_2)
