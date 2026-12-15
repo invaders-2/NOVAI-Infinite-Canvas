@@ -107,9 +107,11 @@ let pointerBound = false;
 let settleBound = false;
 const reducedMotion = hasWindow ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
 
+let lastPointerAt = -1e9;
 const trackPointer = (event: PointerEvent) => {
   pointerX = event.clientX;
   pointerY = event.clientY;
+  lastPointerAt = performance.now();
 };
 
 const blinkShape = (p: number) =>
@@ -131,17 +133,21 @@ const frame = (time: number) => {
   frameHandle = requestAnimationFrame(frame);
   if (reducedMotion?.matches) return;
   targets.forEach((target) => {
-    const rect = target.root.getBoundingClientRect();
-    if (!rect.width) return;
-    const dx = pointerX - (rect.left + rect.width / 2);
-    const dy = pointerY - (rect.top + rect.height / 2);
-    const distance = Math.hypot(dx, dy) || 1;
-    const range = rect.width * 0.075 * 0.88;
-    const lerp = target.root.dataset.state === "focus" ? 0.24 : 0.15;
-    const force = Math.min(1, distance / 420);
-    target.ox += (dx / distance * range * force - target.ox) * lerp;
-    target.oy += (dy / distance * range * force - target.oy) * lerp;
-    target.eyes.style.transform = "translate(" + (target.ox / rect.width * 100).toFixed(2) + "%," + (target.oy / rect.height * 100).toFixed(2) + "%)";
+    // 眼睛跟随只在指针活动后 600ms 内做：这段时间 lerp 已收敛；之后再做 getBoundingClientRect 会强制布局，
+    // 缩放动画期间每帧一次（trace: QH 54 次 143ms）纯属浪费。眨眼不依赖几何，继续每帧。
+    if (time - lastPointerAt < 600) {
+      const rect = target.root.getBoundingClientRect();
+      if (!rect.width) return;
+      const dx = pointerX - (rect.left + rect.width / 2);
+      const dy = pointerY - (rect.top + rect.height / 2);
+      const distance = Math.hypot(dx, dy) || 1;
+      const range = rect.width * 0.075 * 0.88;
+      const lerp = target.root.dataset.state === "focus" ? 0.24 : 0.15;
+      const force = Math.min(1, distance / 420);
+      target.ox += (dx / distance * range * force - target.ox) * lerp;
+      target.oy += (dy / distance * range * force - target.oy) * lerp;
+      target.eyes.style.transform = "translate(" + (target.ox / rect.width * 100).toFixed(2) + "%," + (target.oy / rect.height * 100).toFixed(2) + "%)";
+    }
 
     const window_ = BLINK_WINDOW[target.root.dataset.state || ""];
     if (window_ && time > target.nextBlink) {
