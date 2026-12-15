@@ -39,6 +39,9 @@ type Drag =
 /** 框选拖动（左键 / 右键共用同一条 marq 路径） */
 type Marq = Extract<Drag, { kind: "marq" }>;
 
+/** 参考线最多 6 条（3 个 x + 3 个 y），预建一池避免拖动中增删 DOM 触发全树样式重算 */
+const GUIDE_POOL = 12;
+
 /** 按几何重写受影响的边（pos 传拖动态；不传则用文档里的位置还原） */
 function paintEdges(doc: CanvasDoc, ids: Set<string>, pos?: Map<string, { x: number; y: number }>) {
   const svg = document.getElementById("edges");
@@ -133,8 +136,30 @@ export function Viewport() {
   /** 右键框选松手的时间：Windows 上 contextmenu 在 mouseup 之后才发，靠它避免菜单弹第二次 */
   const rightUpAt = useRef(0);
   /** 拖动节点时的对齐参考线（世界坐标） */
-  const [guides, setGuidesState] = useState<Guide[]>([]); const guidesRef = useRef(0);
-  const setGuides = (g: Guide[]) => { if (!g.length && !guidesRef.current) return; guidesRef.current = g.length; setGuidesState(g); };
+  // 参考线直接写 DOM：guides 进 React state 会让 Viewport（1000 个节点的 map）整棵重渲 + 全页样式重算。
+  // 线槽在 mount 时一次性预建（增删 DOM 节点本身会触发 ~25ms 样式重算，只改 style 是 0.3ms）。
+  const guideHostRef = useRef<HTMLDivElement>(null); const guideCountRef = useRef(0);
+  useEffect(() => {
+    const host = guideHostRef.current; if (!host) return;
+    for (let i = host.children.length; i < GUIDE_POOL; i++) {
+      const d = document.createElement("div"); d.className = "snapguide x"; d.style.display = "none"; host.appendChild(d);
+    }
+  }, []);
+  const setGuides = (g: Guide[]) => {
+    const host = guideHostRef.current; if (!host) return;
+    const prev = guideCountRef.current;
+    if (!g.length && !prev) return;
+    const width = 1 / store.state.view.k;
+    for (let i = 0; i < Math.max(g.length, prev); i++) {
+      const el = host.children[i] as HTMLDivElement | undefined; if (!el) break;
+      if (i < g.length) {
+        const q = g[i]; el.className = "snapguide " + q.axis; el.style.display = "block";
+        if (q.axis === "x") { el.style.left = q.at + "px"; el.style.top = q.from + "px"; el.style.height = (q.to - q.from) + "px"; el.style.width = width + "px"; }
+        else { el.style.top = q.at + "px"; el.style.left = q.from + "px"; el.style.width = (q.to - q.from) + "px"; el.style.height = width + "px"; }
+      } else el.style.display = "none";
+    }
+    guideCountRef.current = g.length;
+  };
   /** 拖动节点经过的堆叠（松开就放进去） */
   const [dropStack, setDropStack] = useState<string | null>(null); const dropRef = useRef<string | null>(null);
   /** 拖网盘素材悬停画布：给一层磨砂提示，别让用户不知道松手会落成引用节点 */
@@ -874,9 +899,6 @@ export function Viewport() {
     // 拖动期间文档不变，判定器按「文档版本 + 方向 + 有效源集合」缓存一次，之后每个节点只查集合
     return connJudgeOf(doc, { rev: !!conn.rev, ids: conn.sources?.length ? conn.sources : [conn.id] })(id);
   };
-  // 参考线只在拖动节点时存在（每次 pointermove 都会重渲），所以直接在渲染时读一次精确的 1/k，
-  // 不必为它订阅 view；也不能用 --zinv（那个值在 k≥1 时被钉成 1，会让线变粗）。
-  const zinvExact = 1 / store.state.view.k;
   // 多选灰框：正好盖住选中节点并集（含标题 24px、不留边），画在 #nodes 之前 → 灰只从节点空隙里透出来
   const multi = ui.sel.size > 1;
   const selBox = (() => {
@@ -898,7 +920,7 @@ export function Viewport() {
       <div id="world" ref={worldRef}>
         <Edges />
         {selBox ? <div className="selbox" style={selBox} /> : null}
-        {guides.map((g, i) => <div key={i} className={"snapguide " + g.axis} style={g.axis === "x" ? { left: g.at, top: g.from, height: g.to - g.from, width: zinvExact } : { top: g.at, left: g.from, width: g.to - g.from, height: zinvExact }} />)}
+        <div ref={guideHostRef} style={{ position: "absolute", left: 0, top: 0 }} />
         <div id="nodes">
           {(() => { const hidden = hiddenIds(doc.nodes); return doc.nodes.filter((n) => !hidden.has(n.id)); })().sort((a, b) => (a.kind === "group" && !isStack(a) ? 0 : 1) - (b.kind === "group" && !isStack(b) ? 0 : 1)).map((n) => {
             const run = runtime[n.id];

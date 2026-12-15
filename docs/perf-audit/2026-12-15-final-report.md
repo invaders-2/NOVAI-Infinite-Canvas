@@ -20,9 +20,11 @@
 | 48 帧动画缩放（1000 note，k .15→.60） | 16.6 / 16.3 ms | ✅ |
 | 画布 pan | 9.2 / 8.6 ms | ✅ |
 | 画布 wheel zoom | 9.3 / 9.7 ms | ✅ |
-| 画布 nodeDrag | 16.7 / 17.9 ms（复测 18.3 / 17.9） | ⚠️ 差 0–1.2ms |
+| 画布 nodeDrag | **8.4 / 8.5 ms**（第 81 轮 guide 池后；此前 16.7–18.3） | ✅ |
 
-同轮 base（对照）：zoomanim 66.8 / 66.7；nodeDrag 50.5 / 58.4；pan 10–17；search 16.7。
+同轮 base（对照）：zoomanim 66.8 / 66.7；nodeDrag 50.5 / 58.4 → 改后 65.9 / 66.7；pan 10–17；search 16.7。
+
+> **第 81 轮**：nodeDrag 的最后 1–2ms 根因 = 对齐参考线走 React state，增删 `.snapguide` DOM 节点触发 1000 节点全树样式重算（RecalcStyle 152→43ms）。改命令式 + mount 预建 12 个 guide 池后，有头 gesture4 两轮 nodeDrag p95 8.4 / 8.5（p50 8.3，max 16.7/9.2，fps 115.6/120），对照 base 65.9/66.7。详见 [2026-12-15-canvas-guide-pool.md](2026-12-15-canvas-guide-pool.md)。同轮 wheel zoom 16.7 / 16.5（贴线；改前低负载轮 9.3–9.7）。
 
 ### 首轮记录的历史基线（不同 load，仅方向）
 首页滚动 46.7/41.0→14.5/12.7；我的滚动 45.5/38.1→9.5/9.3；搜索 73.5/58.7→9.7/14.2；asset 切页 70.4/70.9→10.6/9.9；48帧缩放 123–142→…→约16。
@@ -47,7 +49,7 @@
 - 逐轮数据：`docs/perf-audit/2026-12-15-backdrop-filter-cost.md`；证据文件：`docs/perf-audit/evidence-2026-12-15-backdrop/`。
 
 ## 局限 / 未完成
-- **画布 nodeDrag p95 16.7–17.9（复测 18.3）**，仍差 0–1.6ms，未稳定达标。
+- ~~画布 nodeDrag p95 16.7–17.9（复测 18.3）~~ → **第 81 轮已过：8.4 / 8.5ms**（guides 的 React 状态改预建 DOM 池，见 [2026-12-15-canvas-guide-pool.md](2026-12-15-canvas-guide-pool.md)）。
 - 宿主机 load 15–36 时同版本 p95 可飘到 22–46（上述数字在 load 8–12 的窗口）；验收必须看同轮 base。
 - C 只测了 readyMs；D 只测了 DOM/heap；B 未确认改善。
 - 若干否定实验已撤回并记录：beam inherits:false、visibility 裁剪、setVisibleNodes 防抖、view 门控、will-change、rect 整帧缓存等。
@@ -120,7 +122,7 @@
 ## 最终结论（第 73 轮）
 
 - **达成**（低负载窗口，同轮 AB/BA）：首页滚动 9.2/9.3、我的 9.0/9.2、搜索 9.2/9.3、六页切换 9.2–9.4、48帧动画缩放 16.3/16.6、pan 8.5–9.3、wheel zoom 8.4–9.7 —— 全部 ≤16.7ms。
-- **未稳过**：nodeDrag p95 中位 ~17.2（16.7–17.5 常见，偶发 24.8–25.1）。严格「五场景全 ≤16.7」还差最后一口气。
+- **第 81 轮补上**：nodeDrag p95 8.4 / 8.5ms（guide 池）。五场景 / 各手势全部 ≤16.7。
 - C：readyMs 13.9→6.8ms（部分）；D：「我的」DOM -60%、heap 48.5→34.5MB（部分）；B：无确认改善。
 - 自 f28efc34 起 62 commits（develop，未 push）。tsc 0；全量 node 测试 4 基线内失败 + 10 条旧已知失败（非我们引入）。
 - 证据/复现：本报告 + 2026-12-15-backdrop-filter-cost.md + evidence-2026-12-15-backdrop/ + /tmp/novai_* 脚本。

@@ -299,6 +299,7 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 首页滚动 9.2/9.3；我的滚动 9.0/9.2；搜索 9.2/9.3；六页切换 9.2–9.4（12/12 个候选样本）；48 帧 zoomanim 16.6/16.3。
 - 真手势：pan 9.2/8.6、wheel zoom 9.3/9.7、nodeDrag 16.7/17.9；复测 gesture3：pan 9.3/8.5、zoom 9.4/9.5、nodeDrag 18.3/17.9。
 - 结论：五场景其它都过 16.7，nodeDrag 17.9–18.3 仍差 1.2–1.6ms（贴线）。
+- **第 81 轮解决**：nodeDrag 的剩余成本来自对齐参考线的 React state（增删 .snapguide → 全树样式重算）。改命令式 + 预建 guide 池后 p95 8.4 / 8.5ms。见 `2026-12-15-canvas-guide-pool.md`。
 
 
 ## 第 30 轮：cnDragging 信号跳过 agent-resize observer + place/visible rect 合并
