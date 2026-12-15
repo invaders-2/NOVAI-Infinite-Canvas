@@ -30,10 +30,16 @@ export class Ctl {
   constructor(public store: CanvasStore, public host: HostActions) {}
   /** 画布可用区域。画布底板（#vp）会延伸到助手面板下面（面板四周和磨砂背后透出画布），
    *  但居中 / 适配 / 新建落点仍按面板左缘截断：可用宽度取 #stage 的右边界（= 面板那一列的起点） */
+  private _rectCache: DOMRect | null = null; private _rectQueued = false;
   rect() {
-    const r = this.vp?.getBoundingClientRect() || new DOMRect(0, 0, innerWidth, innerHeight);
+    if (this._rectCache) return this._rectCache;
+    let r = this.vp?.getBoundingClientRect() || new DOMRect(0, 0, innerWidth, innerHeight);
     const stage = typeof document !== "undefined" ? document.getElementById("stage")?.getBoundingClientRect() : null;
-    if (stage && stage.right > r.left && stage.right < r.right - 1) return new DOMRect(r.left, r.top, stage.right - r.left, r.height);
+    if (stage && stage.right > r.left && stage.right < r.right - 1) r = new DOMRect(r.left, r.top, stage.right - r.left, r.height);
+    // 同一个 JS task 内只读一次几何：拖拽一步会 toWorld/toScreen 几百次，每次都 getBoundingClientRect 会强制同步布局
+    // （trace: 20 步 8278 次 GBR + ForcedStyleAndLayout 185ms）。微任务后自动失效，不会跨帧 stale。
+    this._rectCache = r;
+    if (!this._rectQueued) { this._rectQueued = true; queueMicrotask(() => { this._rectCache = null; this._rectQueued = false; }); }
     return r;
   }
   toWorld = (sx: number, sy: number) => { const r = this.rect(); const v = this.store.state.view; return { x: (sx - r.left - v.x) / v.k, y: (sy - r.top - v.y) / v.k }; };
