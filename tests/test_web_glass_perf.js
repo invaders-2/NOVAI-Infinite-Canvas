@@ -65,5 +65,7 @@ const DS = read('web/src/styles/ds.css'); const ACSS = read('web/src/pages/asset
 ok(!/\.nv-badge\.on-image \{[^}]*backdrop-filter/.test(DS), '画布列表智能画布角标不能再带 backdrop-filter');
 ok(!/\.am-cm \.kb \{[^}]*backdrop-filter/.test(ACSS) && !/\.am-dm \.zm \{[^}]*backdrop-filter/.test(ACSS), '素材库缩略图角标不能再带 backdrop-filter');
 
+ok(/@keyframes card-in \{ from \{ opacity: 0; transform: translateY\(8px\); \} \}/.test(CANVAS), 'card-in 入场动画不再逐帧 filter: blur(3px)（保留 opacity+transform）');
+
 console.log('玻璃/渐隐性能回归：' + pass + ' 项通过');
 console.log('全部通过');

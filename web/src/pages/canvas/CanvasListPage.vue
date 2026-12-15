@@ -1410,7 +1410,7 @@ html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24
 .cl-mbar { position: relative; z-index: 9; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 14px; background: var(--fill-1); }
 .cl-mbar .gt { font: 500 12px/1 var(--font-sans); color: var(--ink-2); }
 .cl-mbar .hint { font: 400 11.5px/1 var(--font-sans); color: var(--ink-4); }
-@keyframes card-in { from { opacity: 0; transform: translateY(8px); filter: blur(3px); } }
+@keyframes card-in { from { opacity: 0; transform: translateY(8px); } }
 .cl-prev { position: relative; aspect-ratio: 16 / 10; border: 0; padding: 0; cursor: pointer; border-radius: var(--radius-lg); overflow: hidden; background: var(--fill-1); display: grid; gap: 2px;
     transition: box-shadow var(--duration-base) var(--ease-out), transform var(--duration-base) var(--ease-out); }
 .cl-prev[data-n="2"] { grid-template-columns: 1fr 1fr; }

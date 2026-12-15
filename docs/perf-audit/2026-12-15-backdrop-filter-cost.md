@@ -165,3 +165,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 落地：CanvasListPage `noCardAnimAfterShow`（watch visible 的 old===false 时置 true，永久）；`cl-no-card-anim` class 条件加上它。首次进入保留入场动画，之后切回不再重播。
 - 实测：实现后 canvas 切回 19.6/18.1（复测；注入 `.cl-card` none 是 14.7）——**仍未稳定过线**。旧版（删角标后）23.5/18.5。
 - 另试：`visible` 时跳过 loadAll 只把 19.9→18.4，已撤回。
+
+
+## 第 6 轮：card-in 去 filter blur
+
+- 查 card-in keyframes：`filter: blur(3px)`（24 张卡 480ms 逐帧模糊）。注入用同名 keyframes 去 filter → canvas 切回 cand p95 14.4（样本 7，有外侧尖峰）。
+- 落地：`@keyframes card-in` 去掉 filter，保留 opacity+transform。之后 canvas 切回 16.3（一轮）与 16.8（复测），asset 10.3/10.7；**仍贴线不稳**。
