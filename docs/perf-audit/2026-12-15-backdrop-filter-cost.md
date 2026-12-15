@@ -142,3 +142,10 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - home 切回：`[data-beam="hp"]{animation:none}` 后 p95 25.5/28.7 → 16.0/14.1ms；只停 spin 保留 fade → 16.6/17.0ms（刚过线）。
 - 试着把 `--beam-angle-hp`/`--beam-opacity-hp` 的 `inherits` 改 false，把 spin/fade 动画分别挂到 ::before / ::after / bloom（验证 getComputedStyle(::after).animationName 生效、容器 angle 0deg 而伪元素 123deg）。结果 normal p95 25.7/28.2，与改前 25.5/28.7 无差别 → **无效，已 git checkout 撤回 HomePage 改动并重建**。
 - 结论：即使不再继承，动画自定义属性仍触发同量级成本；需要 transform 化的光束实现（未做）。
+
+
+## 追加：用 nv-motion-busy 暂停 beam 动画（第 4 轮）
+
+- 受控对照（同页内 rAF、点击→就绪+350ms、DPR2）：normal p95 28.4/28.7 → 监听 nv-motion-busy 后给 composer 加 data-paused 的组 12.2/12.4ms；p50 18.2→7.5，fps 54→116。
+- 落地：HomePage `composerEl` ref + onMotionBusy 监听：收到 nv-motion-busy 立即设 `data-paused`（CSS `animation-play-state:paused`），detail.ms 后恢复；onBeforeUnmount 移除监听并 clearTimeout。这是沿用 NvVeilBg 的同一条约定。
+- 落地后单测 home 切回 normal 16.4/16.1ms；六页 switch2 复测因 load 16–19 波动：asset 14.3/22.3、community 10.4/21.1、me 9.9/10.3、home 17.3/18.5、canvas 36/26.6、store 65/56（仍不能宣称全过）。

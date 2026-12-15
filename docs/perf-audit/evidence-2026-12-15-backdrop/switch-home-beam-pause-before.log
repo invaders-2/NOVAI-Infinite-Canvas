@@ -1,0 +1,7 @@
+(node:73481) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"r":0,"name":"normal","id":"home","readyMs":10,"samples":20,"p50":18.2,"p95":28.4,"p99":28.4,"max":42.1,"fps":54.2,"top":[{"f":42.1,"i":5},{"f":28.4,"i":7},{"f":27.3,"i":4},{"f":24.6,"i":16},{"f":23.1,"i":10}]}
+{"r":0,"name":"busy","id":"home","readyMs":6.8,"samples":42,"p50":7.5,"p95":12.2,"p99":26.1,"max":27.4,"fps":116.1,"top":[{"f":27.4,"i":5},{"f":26.1,"i":4},{"f":12.8,"i":8},{"f":12.2,"i":16},{"f":12.2,"i":24}]}
+{"r":1,"name":"busy","id":"home","readyMs":9.8,"samples":43,"p50":7.7,"p95":12.4,"p99":14.5,"max":25.3,"fps":117.5,"top":[{"f":25.3,"i":5},{"f":14.5,"i":10},{"f":12.5,"i":7},{"f":12.4,"i":12},{"f":12.3,"i":3}]}
+{"r":1,"name":"normal","id":"home","readyMs":6,"samples":21,"p50":17.9,"p95":28.7,"p99":28.7,"max":29.6,"fps":58.7,"top":[{"f":29.6,"i":8},{"f":28.7,"i":6},{"f":24.5,"i":11},{"f":23.2,"i":12},{"f":22.3,"i":14}]}
+DONE

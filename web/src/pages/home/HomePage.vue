@@ -139,6 +139,18 @@ const busy = ref(false);
 const drag = ref(false);
 const shaking = ref(false);
 const inputEl = ref(null);
+const composerEl = ref(null);
+let beamPauseTimer = 0;
+/* 导航切换时 GooeyNav 会广播 nv-motion-busy（光幕同一条约定）。暂停 composer 的流光边框：
+   @property --beam-angle-hp 每帧动画会让整棵 composer 子树重算样式，切回首页实测 p95 25–29ms。
+   收到事件先 data-paused（CSS 里有 animation-play-state:paused），ms 后恢复。 */
+function onMotionBusy(e) {
+    const ms = Math.min(2000, Number(e && e.detail && e.detail.ms) || 500);
+    if (!composerEl.value) return;
+    composerEl.value.dataset.paused = "";
+    clearTimeout(beamPauseTimer);
+    beamPauseTimer = window.setTimeout(() => { if (composerEl.value) delete composerEl.value.dataset.paused; }, ms);
+}
 const fileEl = ref(null);
 const uploading = computed(() => refs.value.some(r => r.loading));
 const canSend = computed(() => !busy.value && !uploading.value && (text.value.trim().length > 0 || refs.value.length > 0 || !!skill.value));
@@ -991,6 +1003,7 @@ onMounted(() => {
     loadDefaultModel();
     loadCommunity();
     window.addEventListener('novai-page-focus', onPageFocus);
+    window.addEventListener('nv-motion-busy', onMotionBusy);
     window.addEventListener('novai-canvas-focus', loadRecent);
     window.addEventListener('scroll', onModelViewportChange, true);
     window.addEventListener('resize', onModelViewportChange);
@@ -999,6 +1012,8 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
     clearTimeout(ttTimer);
+    clearTimeout(beamPauseTimer);
+    window.removeEventListener('nv-motion-busy', onMotionBusy);
     document.removeEventListener('mousedown', onDocDown, true);
     document.removeEventListener('keydown', onEsc);
     window.removeEventListener('novai-page-focus', onPageFocus);
@@ -1016,7 +1031,7 @@ onBeforeUnmount(() => {
                 <h1 class="hp-title" aria-label="今天想创作点什么？"><span aria-hidden="true">{{ typed }}</span><span class="hp-caret" :class="{ typing }" aria-hidden="true"></span></h1>
 
                 <!-- 输入框 -->
-                <div class="hp-composer" data-beam="hp" data-active="" :class="{ drag, shaking }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop"
+                <div ref="composerEl" class="hp-composer" data-beam="hp" data-active="" :class="{ drag, shaking }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop"
                      @pointerenter="veilHold = true" @pointerleave="onComposerLeave" @focusin="veilHold = true" @focusout="onComposerLeave">
                     <div v-if="refs.length" class="hp-attached">
                         <span v-for="r in refs" :key="r.id" class="hp-att" :class="{ loading: r.loading }">
