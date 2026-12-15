@@ -34,6 +34,8 @@
 - 首页初始 viewport 的 backdrop-filter 元素 **58 个**（44px composer ×1、24px tile ×4、18px 卡片底遮罩 ×10、16px 叠放封面片 ×20、12px 角标 ×14、6 层 top/bottom 渐隐等）。
 - CSS 消融（同一 2.2s 滚动窗口，GPU 忙时）：base 1865 → no-bf 358；no-sheet（20 个 cover-sheet）1334（−531）；no-after 1592（−273）；no-mini 1626（−239）；no-edges 1566（−299）；no-composer 1727（−138）；no-tiles 1764（−101）。各项合计 ≈ 回到 no-bf：**没有只砍一层就能解决的核心**，必须整体重做。
 - 顶部/底部的 backdrop-filter: blur(2/8/20px) + mask 三层叠加是这个 1865ms 里最大单组；但只留一层 20/12/8px 仍然 p95 ~24–29ms。全去后才到 p95 9.3ms。因此把全页玻璃换成 **静态底色 + 渐变 + 阴影**。
+
+> **第 94 轮追补（用户反馈「顶部的渐变磨砂玻璃要保留」）**：上面「只留一层也 24–29ms」是在首页还有 58 个 backdrop-filter 时测的。其它全部清完后重新注入对照：顶/底 6 层全恢复，首页滚动 p95 仍 9.0–9.1、fps 120。已把 `web/src/App.vue` 的 `.tb-fx` / `.bt-fx` 原样恢复，见 `2026-12-15-top-glass-restore.md`。
 - 「我的」还有结构问题：300 张卡 × 3 个 backdrop-filter、9303 DOM 节点、一次全渲染；nobf+batch30 后 p95 38→8.8ms（CSS 注入对照）。故落地为「删卡片滤镜 + 首屏 30 张 + 继续加载」。
 
 ## 改动

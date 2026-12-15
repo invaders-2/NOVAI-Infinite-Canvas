@@ -1,0 +1,62 @@
+[
+  {
+    "r": 0,
+    "name": "base",
+    "id": "canvas-search",
+    "before": {
+      "cards": 24
+    },
+    "cards": 1,
+    "samples": 82,
+    "p50": 8.3,
+    "p95": 16.7,
+    "p99": 17.6,
+    "max": 41.1,
+    "fps": 103.6
+  },
+  {
+    "r": 0,
+    "name": "cand",
+    "id": "canvas-search",
+    "before": {
+      "cards": 24
+    },
+    "cards": 1,
+    "samples": 96,
+    "p50": 8.3,
+    "p95": 9.2,
+    "p99": 9.3,
+    "max": 9.4,
+    "fps": 120.1
+  },
+  {
+    "r": 1,
+    "name": "cand",
+    "id": "canvas-search",
+    "before": {
+      "cards": 24
+    },
+    "cards": 1,
+    "samples": 95,
+    "p50": 8.3,
+    "p95": 8.5,
+    "p99": 9,
+    "max": 9.4,
+    "fps": 120
+  },
+  {
+    "r": 1,
+    "name": "base",
+    "id": "canvas-search",
+    "before": {
+      "cards": 24
+    },
+    "cards": 1,
+    "samples": 83,
+    "p50": 8.3,
+    "p95": 16.7,
+    "p99": 17.6,
+    "max": 24.1,
+    "fps": 105
+  }
+]

@@ -1,0 +1,70 @@
+{
+  "dpr": 2,
+  "rounds": 2,
+  "rows": [
+    {
+      "r": 0,
+      "name": "base",
+      "dpr": 2,
+      "bfcount": 949,
+      "scrollH": 35964,
+      "clientH": 900,
+      "cards": 300,
+      "dom": 9303,
+      "samples": 193,
+      "p50": 8.4,
+      "p95": 16.7,
+      "p99": 17.5,
+      "max": 24.1,
+      "fps": 88
+    },
+    {
+      "r": 0,
+      "name": "cand",
+      "dpr": 2,
+      "bfcount": 8,
+      "scrollH": 4498,
+      "clientH": 900,
+      "cards": 30,
+      "dom": 1441,
+      "samples": 263,
+      "p50": 8.3,
+      "p95": 9.2,
+      "p99": 9.3,
+      "max": 9.4,
+      "fps": 120
+    },
+    {
+      "r": 1,
+      "name": "cand",
+      "dpr": 2,
+      "bfcount": 8,
+      "scrollH": 4498,
+      "clientH": 900,
+      "cards": 30,
+      "dom": 1441,
+      "samples": 264,
+      "p50": 8.3,
+      "p95": 9.2,
+      "p99": 9.3,
+      "max": 9.4,
+      "fps": 120
+    },
+    {
+      "r": 1,
+      "name": "base",
+      "dpr": 2,
+      "bfcount": 949,
+      "scrollH": 35964,
+      "clientH": 900,
+      "cards": 300,
+      "dom": 9303,
+      "samples": 200,
+      "p50": 8.4,
+      "p95": 16.7,
+      "p99": 17.3,
+      "max": 17.5,
+      "fps": 91.3
+    }
+  ]
+}

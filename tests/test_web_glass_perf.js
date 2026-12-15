@@ -24,16 +24,20 @@ const MARKET = read('web/src/pages/market/MarketPage.vue');
 const COMMUNITY = read('web/src/pages/community/CommunityPage.vue');
 const CANVAS = read('web/src/pages/canvas/CanvasListPage.vue');
 
-for (const [name, src] of [['App.vue', APP], ['MarketPage.vue', MARKET], ['CommunityPage.vue', COMMUNITY], ['CanvasListPage.vue', CANVAS]]) {
+for (const [name, src] of [['MarketPage.vue', MARKET], ['CommunityPage.vue', COMMUNITY], ['CanvasListPage.vue', CANVAS]]) {
     ok(!noComments(src).includes('backdrop-filter:'), name + ' 不应再有 backdrop-filter 声明（它会逐层建 GPU RenderPass）');
 }
+// 顶部/底部的渐变磨砂是用户 2026-12 明确要求保留的（全页其它 backdrop-filter 清理后实测仍 ≤16.7ms）。
+ok((noComments(APP).match(/(?<!-webkit-)backdrop-filter:/g)||[]).length === 6, 'App.vue 只保留顶/底渐变磨砂的 6 条 backdrop-filter 声明');
+ok(/class="tb-fx"[^>]*><i><\/i><i><\/i><i><\/i><i><\/i><\/div>/.test(APP), '顶栏渐变磨砂 = 三层模糊 + 一层底色渐变（4 个 <i>）');
+ok(/class="bt-fx"[^>]*><i><\/i><i><\/i><i><\/i><i><\/i><\/div>/.test(APP), '底栏渐变磨砂 = 三层模糊 + 一层底色渐变（4 个 <i>）');
+ok(APP.includes('backdrop-filter: blur(2px)') && APP.includes('backdrop-filter: blur(8px)') && APP.includes('backdrop-filter: blur(20px) saturate(160%)'), '顶栏三层模糊 2/8/20px 及饱和度都在');
+ok(APP.includes('-webkit-mask: linear-gradient(#000 25%, transparent 62%)') && APP.includes('-webkit-mask: linear-gradient(to top, #000 15%, transparent 55%)'), '顶/底三层模糊的渐隐遮罩仍在（没有硬边）');
+ok(APP.includes('background: linear-gradient(var(--tb-tint), transparent)') && APP.includes('background: linear-gradient(to top, var(--tb-tint), transparent 85%)'), '顶/底渐隐仍保留原来的底色渐变');
 // 首页只剩两级模型菜单 .hp-mpanel（弹层，不在滚动/切换路径上）的磨砂例外；用户已要求保留原设计。
 ok((noComments(HOME).match(/backdrop-filter:/g)||[]).length === 2, '首页只保留 .hp-mpanel 的两条 backdrop-filter（弹层例外）');
 ok(/\.hp-mpanel \{[\s\S]*?backdrop-filter: blur\(42px\) saturate\(180%\)/.test(HOME), '首页模型菜单仍保留原 42px 磨砂');
 ok(!HOME.includes('hp-bfx'), '首页没有模板引用的 .hp-bfx 死样式应已删除');
-ok(/class="tb-fx"[^>]*><i><\/i><\/div>/.test(APP), '顶栏渐隐只应保留一个色罩 <i>');
-ok(/class="bt-fx"[^>]*><i><\/i><\/div>/.test(APP), '底栏渐隐只应保留一个色罩 <i>');
-ok(APP.includes('background: linear-gradient(var(--tb-tint), transparent)') && APP.includes('background: linear-gradient(to top, var(--tb-tint), transparent 85%)'), '顶/底渐隐仍保留原来的底色渐变');
 
 // 「我的」：卡片上的三个 backdrop-filter 已删（弹层/封面按钮另计，不在滚动路径）
 for (const [sel, label] of [['.mp-cv .kind', 'kind 角标'], ['.mp-morebtn', '更多按钮']]) {

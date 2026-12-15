@@ -7,6 +7,8 @@
 - 优先级 A 流畅度 > C 端到端等待 > D 资源占用 > B 启动/首屏；视觉等效、契约兼容。
 - 改动只在 `_wt-client` 的 `develop`；3000 正式实例不碰（候选 3941 / 基线 3942）。
 
+> **第 94 轮追补（用户反馈）**：顶部渐变磨砂玻璃不能去掉 → App 顶/底的 3 层 backdrop-filter + mask 已原样恢复（第 1 轮删掉的那部分）。全页其它 backdrop-filter 清完后，顶/底 6 层不再超线：恢复后首页 9.1/9.2、我的 9.2/9.2、搜索 9.2/8.5、六页切换 8.6–9.3ms。详见 [2026-12-15-top-glass-restore.md](2026-12-15-top-glass-restore.md)。
+
 ## 最终验证（load 8.4→9.2，同一轮 AB/BA）
 
 | 场景 | 候选 p95 | 判定 |
@@ -31,7 +33,7 @@
 - B：首页 tHp 476→411（r0）/352→344（r1），噪声级，**没有确认改善**。
 
 ## 主要改动（commit 均在 develop）
-- 首轮 7b5c9af3：去 backdrop-filter（App 渐隐/Home 12 处/Me 卡片/市场/社区/画布列表）；Me 300→30 张分批；视觉 MAE 0.04–0.46/255。
+- 首轮 7b5c9af3：去 backdrop-filter（App 渐隐/Home 12 处/Me 卡片/市场/社区/画布列表）；Me 300→30 张分批；视觉 MAE 0.04–0.46/255。**其中 App 顶/底渐变磨砂已在第 94 轮按用户要求原样恢复**（见文首追补）。
 - eb38a704：缩放 `--zinv/--zui` 140ms 防抖；91ef56b4：搜索关 card-in；5146e8f1：切页 nv-motion-busy 暂停 beam；acc2b9b5：清 145 个角标 bf；38c92cca/978f8e71：canvas 切回不重播 card-in / 去 filter blur。
 - ea2abad4：BeatAvatar 仅在指针活动 600ms 内读几何；1286a8e6/f0124de9/994d7b4c：视口裁剪缓存、Minimap/MultiBar/BackToNodes/Comments 节流。
 - **e8f76de3：note 便签加入 cullable**（之前漏 → 1000 节点常驻绘制）；**0344b4f2：cullRows 预计算**。
