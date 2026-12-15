@@ -56,3 +56,10 @@
 - 之后又加了 markAssetDrop 投放区守卫、overAgentPanel 坐标短路；nodeDrag 复测：16.6/16.8（load~9）、18.3/16.6、18.7/16.9（load 7.9）。
 - 即 load 更低时 nodeDrag 仍在 16.9–18.7 → 最后 1–2ms 不全是噪声，确有残余（拖拽时 React DS 58/192、kS 31/20、UpdateStyleAndLayout 165ms）。
 - 因此「画布拖拽/缩放」仍不能稳定宣称 ≤16.7；其余场景/手势在低负载下均已 ≤16.7。
+
+
+## 后记（第 41–42 轮，恢复 goal 后）
+
+- 后台（无窗口）验证：`tsc --noEmit` exit 0；`node tests/run-all.js --ci-baseline` 首次 11 新增失败 → 发现我们第 30 轮在 `stopEdgePan();` 与 `ui.marquee` 断言行之间插了 `delete cnDragging`，破坏 `test_canvas_edge_pan` 的字符串断言。
+- 修：把这行挪到 marquee 兜底之后（`df51207a`）；`test_canvas_edge_pan` 93 断言通过；全量重跑回到 4 基线内 + 10 条旧已知失败。
+- headless 验证不可用于 16.7：rAF 锁 60Hz（候选/基线全 16.7）；headless CPU profile 未能形成有效拖拽（探测点 y=23，未验 dragging-node）。
