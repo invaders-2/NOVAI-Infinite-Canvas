@@ -275,3 +275,12 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - 六页切换 readyMs（点击导航→目标页就绪），低负载两轮 12 个样本：base 均值 13.9（中位 11.8，max 21）→ 候选 6.8（中位 6.7，max 10.2）；高负载那轮 base 22.0 → 10.4。
 - 全量 node 测试：4 条基线内失败 + 10 条旧已知新增失败（同 round14 之前），无新增由本轮改动引入的失败；home_canvas_scroll_perf 已恢复通过。
+
+
+## 第 27 轮：D 资源占用（逐页 DOM / JS heap）
+
+- 同夹具、1440×900 DPR2、逐页 700ms 后测（CDP Performance.getMetrics）：
+  - 我的：DOM 13051→5183（-60%）、JS heap 48.5→34.5MB、CDP Nodes 21997→9397。
+  - asset heap 28.6→26.3MB；community 30.4→28.1；store 32.7→30.4；canvas 11.8→10.8；home 8.8→9.0 基本持平。
+  - DOM：home 455→449、canvas 940→934、asset 3338→3332、community 3972→3966、store 4203→4197。
+- 说明：除「我的」外，其余页资源变化不大（原改动主要是 GPU/帧时间）。
