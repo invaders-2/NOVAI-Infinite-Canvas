@@ -178,3 +178,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - trace 的 QH 是 BeatAvatar 的 rAF 眼睛跟随，每帧 getBoundingClientRect()；缩放样式脏时强制布局（54 次 143ms）。
 - 改：`lastPointerAt` 记录 pointermove；`frame` 只在 time-lastPointerAt<600ms 时读几何/做眼睛 lerp，眨眼照旧。
 - 48 帧动画缩放 A/B 改后：p95 41.1/96.5（改前 47.5/61.9），p50 23.8/36.2（改前 28.6）—— 噪声下无确定收益，但避免空闲时强制布局的逻辑成立。
+
+
+## 第 8 轮：视口裁剪索引缓存
+
+- apply 每次 new Map(doc.nodes) + querySelectorAll 1000 项（3.9ms/次），doc 不变可复用。改：cullDoc/cullById/cullEls 缓存。
+- 48 帧缩放 p95 104.5/69.1、p50 28.4/24.9（噪声大，无确定收益）；保持该改动。
