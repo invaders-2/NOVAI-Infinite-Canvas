@@ -75,6 +75,7 @@ export type UIState = {
   editCell: string | null;
   hlEdge: string | null;
   hlNode: string | null;
+  preview: boolean;
   batchMode: "stack" | "spread";
   dragging: boolean;
   /**
@@ -210,7 +211,7 @@ export class CanvasStore {
     this.state = {
       canvasId, name, doc: { nodes: [], edges: [], comments: [] }, version: null, saving: "idle", loaded: false,
       view: { x: 0, y: 0, k: 1 },
-      ui: { sel: new Set(), edge: null, drawer: null, filesOpen: false, agentOpen: typeof innerWidth === "number" ? innerWidth > 760 : true, agentFull: false, mini: null, hideEdges: false, snap: false, guides: true, cmtMode: false, pick: null, replace: null, agentPick: false, conn: null, editText: null, editCell: null, hlEdge: null, hlNode: null, batchMode: "stack", dragging: false, marquee: false, theme: "dark", themePref: pref, leftDrag, parsing: new Set<string>() },
+      ui: { sel: new Set(), edge: null, drawer: null, filesOpen: false, agentOpen: typeof innerWidth === "number" ? innerWidth > 760 : true, agentFull: false, mini: null, hideEdges: false, snap: false, guides: true, cmtMode: false, pick: null, replace: null, agentPick: false, conn: null, editText: null, editCell: null, hlEdge: null, hlNode: null, preview: false, batchMode: "stack", dragging: false, marquee: false, theme: "dark", themePref: pref, leftDrag, parsing: new Set<string>() },
       runtime: {}, batches: {}, runs: [], models: [], toasts: [], undo: [], redo: [],
       collab: { clientId: null, transport: null, peers: [], status: "idle", role: null, roomId: null, roomName: null, members: [], closedReason: null, missingAssets: [] },
     };
