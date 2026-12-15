@@ -224,3 +224,8 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - 给 EdgeBadge（无选中边时）与 EditorLayer（无编辑态时）的 useS(s=>s.view) 增加条件：无 edge/editor 时 selector 返回 null。
 - 两轮 48 帧缩放 p95 46.6/33.2、39.6/46，p50 15.7–22.6，均比 cullRows 的 25.7/22.0（p50 14.8–15.9）差（同期 base 也从 133→177，负载升高）。无收益 → git checkout 撤回并重建。
+
+
+## 第 18 轮：visibility:hidden 代替 display:none（已撤）
+
+- 试把视口裁剪的 display:none 改 visibility:hidden（保留布局）。48 帧缩放 p95 29.9/32.9、p50 19.9–20.2，比 display:none 的 25.7/22.0 更差 → git checkout 撤回并重建。
