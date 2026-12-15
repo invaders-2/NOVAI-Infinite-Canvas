@@ -87,6 +87,8 @@ interface FollowTarget {
   blinkAt: number;
   double: boolean;
   nextBlink: number;
+  rect: DOMRect | null;
+  rectAt: number;
 }
 
 const BLINK_WINDOW: Record<string, { min: number; max: number; double?: boolean }> = {
@@ -136,7 +138,10 @@ const frame = (time: number) => {
     // 眼睛跟随只在指针活动后 600ms 内做：这段时间 lerp 已收敛；之后再做 getBoundingClientRect 会强制布局，
     // 缩放动画期间每帧一次（trace: QH 54 次 143ms）纯属浪费。眨眼不依赖几何，继续每帧。
     if (time - lastPointerAt < 600) {
-      const rect = target.root.getBoundingClientRect();
+      // 跟随的 rect 每 150ms 更新一次即可：拖拽时 pointermove 持续把 lastPointerAt 刷新，
+      // 每帧 getBoundingClientRect 会强制布局（trace: ZH 65 次 80ms）。
+      if (!target.rect || time - target.rectAt > 150) { target.rect = target.root.getBoundingClientRect(); target.rectAt = time; }
+      const rect = target.rect;
       if (!rect.width) return;
       const dx = pointerX - (rect.left + rect.width / 2);
       const dy = pointerY - (rect.top + rect.height / 2);
@@ -199,6 +204,8 @@ const registerFollow = (root: HTMLElement, eyes: HTMLElement) => {
     blinkAt: -1e9,
     double: false,
     nextBlink: performance.now() + 1600 + Math.random() * 3000,
+    rect: null,
+    rectAt: -1e9,
   };
   targets.add(target);
   syncLoop();
