@@ -1028,14 +1028,14 @@ class ModelCapsAndAudioTests(unittest.TestCase):
     def test_gpt_image_26_ext_caps_only_allow_1k_and_n1(self) -> None:
         caps = main.apimart_image_model_caps("gpt-image-2.6-ext")
         self.assertIsNotNone(caps)
-        self.assertEqual(caps["resolutions"], ("1K",))
+        # 2026-12-06 文档：ext 的 resolution 已 1k / 2k / 4k 全开（按档位逐张计价）；n 仍只能 1
+        self.assertEqual(caps["resolutions"], ("1K", "2K", "4K"))
         self.assertEqual(caps["n_max"], 1)
         self.assertEqual(len(caps["ratios"]), 11)   # auto + 10 个比例
         self.assertEqual(caps["ratios"][0], "auto")
         self.assertIn("21:9", caps["ratios"])
-        # 4K/2K 请求必须被收敛到 1K（上游 2k/4k 会 403 model_price_not_configured）
-        self.assertEqual(main.apimart_image_resolution_for_model("gpt-image-2.6-ext", "4K"), "1K")
-        self.assertEqual(main.apimart_image_resolution_for_model("gpt-image-2.6-ext", "2K"), "1K")
+        self.assertEqual(main.apimart_image_resolution_for_model("gpt-image-2.6-ext", "4K"), "4K")
+        self.assertEqual(main.apimart_image_resolution_for_model("gpt-image-2.6-ext", "2K"), "2K")
         # n_max=1：单次请求的 n 被收到 1（上游 n 只支持 1）；用户要 4 张时由画布拆成 4 次单张请求，不合并成 n=4。
         self.assertEqual(main.model_caps_for(self.provider, "gpt-image-2.6-ext", "image")["n_max"], 1)
         self.assertEqual(min(4, caps["n_max"]), 1)
@@ -1064,9 +1064,10 @@ class ModelCapsAndAudioTests(unittest.TestCase):
                       main.APIMART_IMAGE_MODEL_CAPS["gpt-image-2-6-sunburst"])
 
     def test_ext_size_assembly_clamps_pixel_request_to_1k(self) -> None:
+        # 2026-12-06 文档后 ext 已支持 2K；2048x2048 合法，原样保留（不再被收敛到 1K）
         size, notice = main.direct_image_size_caps(self.provider, "gpt-image-2.6-ext", "2048x2048")
-        self.assertEqual(size, "1024x1024")     # 2K 被收敛到该模型唯一档位 1K
-        self.assertTrue(notice)
+        self.assertEqual(size, "2048x2048")
+        self.assertEqual(notice, "")
 
     def test_muse_image_caps_exist_and_do_not_send_resolution(self) -> None:
         caps = main.apimart_image_model_caps("muse-image-ext")
@@ -1081,7 +1082,7 @@ class ModelCapsAndAudioTests(unittest.TestCase):
         items = {item["model"]: item for item in fresh_client().get("/api/model-caps").json()["items"]}
         ext = items["gpt-image-2.6-ext"]
         self.assertEqual(ext["kind"], "image")
-        self.assertEqual(ext["resolutions"], ["1K"])
+        self.assertEqual(ext["resolutions"], ["1K", "2K", "4K"])
         self.assertEqual(ext["n_max"], 1)
         self.assertEqual(items["gpt-image-2.6-flare"]["resolutions"], ["1K", "2K", "4K"])
         self.assertEqual(len(items["gpt-image-2.6-flare"]["ratios"]), 16)
@@ -1112,7 +1113,9 @@ class ModelCapsAndAudioTests(unittest.TestCase):
                                                        "kling-v4-image", "kling-v4-long-image",
                                                        "mai-image-2.7", "mai-image-2.7-flash",
                                                        # v11（2026-12-09）新增 Nano Banana 3
-                                                       "gemini-nano-banana-3"])
+                                                       "gemini-nano-banana-3",
+                                                       # v12（2026-12-15）新增 Nano Banana 3 Ext
+                                                       "nano-banana-3-ext"])
         self.assertEqual(item["new_models"]["video"], ["muse-video-ext", "apimart-zoe", "kling-v4",
                                                       "kling-v4-flash", "gemini-omni-1.2-flash",
                                                       "gemini-omni-1.2-flash-ext", "veo3.1-fast",
@@ -1121,7 +1124,10 @@ class ModelCapsAndAudioTests(unittest.TestCase):
                                                       # v7（2026-11-25 第三轮）新增的 MJ 视频虚拟模型
                                                       "midjourney-video",
                                                       # v8（2026-11-26）新增的 MAGI-2
-                                                      "magi-2"])
+                                                      "magi-2",
+                                                      # v12（2026-12-15）新增
+                                                      "happywan", "happywan-prime",
+                                                      "kling-v4.5-preview", "pixverse-v7"])
         # v5（2026-11-18）起文本侧也有增量：文档在 SVG 作者模型表/集成页模型表里给出的新 ID
         self.assertEqual(item["new_models"]["chat"], ["gpt-5.2", "gpt-5.3-codex", "gpt-5.4",
                                                       "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol",
@@ -1307,7 +1313,9 @@ class ModelCapsOverrideTests(unittest.TestCase):
                                           "seedance-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
                                           "minimax-h3-context-ir", "midjourney", "seedream-5-5",
                                           "midjourney-video", "magi-2", "apimart-zoe",
-                                          "gemini-nano-banana-3"})
+                                          "gemini-nano-banana-3",
+                                          "nano-banana-3-ext", "happywan",
+                                          "kling-v4.5-preview", "pixverse-v7"})
         self.assertEqual(len(overrides["gpt-image-2.6-ext"]["caps"]["ratios"]), 11)
         flare = overrides["gpt-image-2.6-flare"]["caps"]
         self.assertEqual(len(flare["ratios"]), 16)
@@ -1354,10 +1362,18 @@ class ModelCapsOverrideTests(unittest.TestCase):
         # v3 给 seedream-5-5 声明了原生透明背景（文档确证 background=transparent，必须 PNG）
         self.assertIs(overrides["seedream-5-5"]["caps"]["native_background"], True)
         # v7 追加 seedance-2.5 的草稿能力位、midjourney-video；v8 追加 magi-2；v9 追加
-        # seedance-2.5 的纠正覆盖与 apimart-zoe 的参考上限；v10 追加 magi-2 纠正与 midjourney mj；
-        # v11 追加 gemini-nano-banana-3 → 19 条
-        self.assertEqual(len(body["applied"]["model_caps"]), 19)
+        # seedance-2.5 的纠正覆盖；v10 追加 magi-2 纠正与 midjourney mj；
+        # v11 追加 gemini-nano-banana-3；v12 追加 seedream-5-5 的 4K 档与 4 个新模型 → 24 条
+        self.assertEqual(len(body["applied"]["model_caps"]), 24)
         self.assertTrue(body["applied"]["parameter_changes"])
+        # v12：Seedream 5.5 的 4K 档与精确像素开关；新视频模型的能力位也进 override
+        seedream_v12 = overrides["seedream-5-5"]["caps"]
+        self.assertIn("4K", seedream_v12["resolutions"])
+        self.assertIs(seedream_v12["exact_size"], True)
+        self.assertIs(seedream_v12["exact_size_omit_resolution"], True)
+        self.assertIs(overrides["happywan"]["caps"]["reference_requires_generation_type"], True)
+        self.assertIs(overrides["pixverse-v7"]["caps"]["reference_media_fields"], True)
+        self.assertEqual(overrides["nano-banana-3-ext"]["caps"]["size_field"], "aspect_ratio")
 
     def test_data_source_midjourney_caps_use_new_contract(self) -> None:
         """更新包数据源本身就得是新契约，否则新装机会被 v2 写成旧面板。"""
@@ -1500,18 +1516,19 @@ class ModelCapsOverrideTests(unittest.TestCase):
     def test_view_exposes_model_caps_and_parameter_changes(self) -> None:
         item = fresh_client().get("/api/providers/protocol-updates").json()["items"][0]
         self.assertEqual(item["latest_version"], main._protocol_updates.latest_version("apimart"))
-        self.assertEqual(len(item["model_caps"]), 15)
+        self.assertEqual(len(item["model_caps"]), 19)
         models = {cap["model"] for cap in item["model_caps"]}
         self.assertEqual(models, {"gpt-image-2.6-ext", "gpt-image-2.6-flare",
                                   "gpt-image-2.6-sunburst", "muse-image-ext", "muse-video-ext",
                                   "seedance-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
                                   "minimax-h3-context-ir", "midjourney", "seedream-5-5",
                                   "midjourney-video", "magi-2", "apimart-zoe",
-                                  "gemini-nano-banana-3"})
+                                  "gemini-nano-banana-3", "nano-banana-3-ext", "happywan",
+                                  "kling-v4.5-preview", "pixverse-v7"})
         self.assertTrue(item["parameter_changes"])
         # v2 没有新模型时，v1 的新模型/协议变更仍要聚合展示；v3 加 seedream-5-5，v4 加 minimax-h3-image 两档，
-        # v6 再加 4 个图像模型，v11 加 gemini-nano-banana-3 → 累计 12
-        self.assertEqual(len(item["new_models"]["image"]), 12)
+        # v6 再加 4 个图像模型，v11 加 gemini-nano-banana-3，v12 加 nano-banana-3-ext → 累计 13
+        self.assertEqual(len(item["new_models"]["image"]), 13)
         self.assertTrue(item["protocol_changes"])
 
 
@@ -1520,13 +1537,13 @@ class DraftV7UpdateTests(unittest.TestCase):
 
     def test_v11_is_latest_and_pending_from_v6(self) -> None:
         versions = [item["version"] for item in protocol_updates.updates_for("apimart")]
-        self.assertEqual(versions, list(range(1, 12)))
+        self.assertEqual(versions, list(range(1, 13)))
         latest = protocol_updates.latest_update("apimart")
-        self.assertEqual(latest["version"], 11)
-        self.assertEqual(latest["released_at"], "2026-12-09")
+        self.assertEqual(latest["version"], 12)
+        self.assertEqual(latest["released_at"], "2026-12-15")
         self.assertEqual([item["version"] for item in protocol_updates.pending_updates("apimart", 6)],
-                         [7, 8, 9, 10, 11])
-        self.assertEqual(protocol_updates.latest_version("apimart"), 11)
+                         [7, 8, 9, 10, 11, 12])
+        self.assertEqual(protocol_updates.latest_version("apimart"), 12)
 
     def test_v7_contents(self) -> None:
         # 最新已经是 v8，这里按版本号取 v7 本身
@@ -1578,7 +1595,7 @@ class DraftV7UpdateTests(unittest.TestCase):
                     "image_models": [], "video_models": [], "protocol_version": 6}
         merged, applied = protocol_updates.apply_updates(
             provider, protocol_updates.pending_updates("apimart", 6))
-        self.assertEqual(merged["protocol_version"], 11)
+        self.assertEqual(merged["protocol_version"], 12)
         for model in ("gemini-4-carbon", "gpt-6.2-astra", "claude-fable-5.2", "qwen4-max"):
             self.assertIn(model, merged["chat_models"])
         self.assertEqual(applied["added_models"]["chat"][0], "gemini-4-carbon")
@@ -1591,7 +1608,7 @@ class DraftV7UpdateTests(unittest.TestCase):
         self.assertEqual(merged_caps["resolutions"], ["480p", "720p", "1080p", "4k"])
         self.assertEqual(applied["model_caps"][0]["model"], "seedance-2.5")
         self.assertIn("draft_final_resolutions", applied["model_caps"][0]["fields"])
-        self.assertEqual(applied["model_caps"][-1]["model"], "gemini-nano-banana-3")
+        self.assertEqual(applied["model_caps"][-1]["model"], "pixverse-v7")
         self.assertIn("midjourney", [item["model"] for item in applied["model_caps"]])
         # /api/model-caps 用同一份覆盖：seedance-2.5 带草稿能力位、4k 与 30/10/10
         provider = {"id": "apimart", "protocol": "apimart",
@@ -1724,7 +1741,7 @@ class CapsCorrectionV9V10Tests(unittest.TestCase):
                 }
                 merged, _applied = protocol_updates.apply_updates(
                     provider, protocol_updates.pending_updates("apimart", 5))
-                self.assertEqual(merged["protocol_version"], 11)
+                self.assertEqual(merged["protocol_version"], 12)
                 seedance = merged["model_caps_overrides"]["seedance-2.5"]["caps"]
                 self.assertEqual(seedance["resolutions"], ["480p", "720p", "1080p", "4k"])
                 self.assertEqual((seedance["ref_max"], seedance["video_ref_max"],

@@ -58,7 +58,10 @@ CAPS_BOOL_FIELDS = ("exact_size", "mask_url", "base64_refs", "official_fallback"
                     "thinking_mode", "prompt_only", "native_background", "send_size", "exact_size_pair",
                     "draft", "audio_default_on", "ratio_follows_first_frame", "nsfw_check",
                     # v11 起：gemini-nano-banana-3 的接口原生拆层开关（一次出背景 + 多张透明前景）
-                    "layer_decomposition")
+                    "layer_decomposition",
+                    # v12 起：seedream-5-5 的 4K 必须精确像素且不带 resolution；happywan 参考图
+                    # 要额外 generation_type=reference；pixverse-v7 参考用 *_references 专用字段
+                    "exact_size_omit_resolution", "reference_requires_generation_type", "reference_media_fields")
 CAPS_STR_FIELDS = ("fixed_resolution", "size_field", "response_version", "draft_resolution")
 CAPS_FIELDS = CAPS_LIST_FIELDS + CAPS_INT_FIELDS + CAPS_BOOL_FIELDS + CAPS_STR_FIELDS
 CAPS_KINDS = ("image", "video", "chat")

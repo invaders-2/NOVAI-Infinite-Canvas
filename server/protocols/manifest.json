@@ -131,6 +131,11 @@
       "id": "gemini-nano-banana-3",
       "kind": "model",
       "version": 1
+    },
+    {
+      "id": "nano-banana-3-ext",
+      "kind": "model",
+      "version": 1
     }
   ]
 }

@@ -9,10 +9,10 @@
   "note": "构建期解析产物，运行时不联网；价格单位 USD/计费单位，credits = usd / 0.1。2026-11-18 增量条目（seedance-2-5-flash、midjourney@video、midjourney@video-720p、gpt-5.6-sol 与 seedance-2.5 的 4K 档）的 source 标为 api:pricing/model@2026-11-18，数值取自文档的 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（kling-v4-image、kling-v4-long-image、mai-image-2.7、mai-image-2.7-flash、veo3.1-quality-ext、veo3.1-lite-ext）的 source 标为 api:pricing/model@2026-11-25，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（gpt-audio-mini、gpt-4o-mini-tts、whisper-1）的 source 标为 api:pricing/model@2026-11-26（2026-11-26 实测），whisper-1 是 per_minute 单位、接口只给 price_per_minute=0.006 单档（gold=official）；增量条目（magi-2, apimart-zoe, kling-v4-flash, gpt-image-2.6-ext, gpt-image-2.6-flare, gpt-image-2.6-sunburst, minimax-h3-image, minimax-h3-image-highspeed, muse-video-ext, gemini-omni-1.2-flash, gemini-omni-1.2-flash-ext, claude-fable-5.2, gemini-3-pro-preview-nothinking, gemini-4-carbon, gemini-4-hydrogen, gemini-4-neon, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, qwen4-max）的 source 标为 api:pricing/model@2026-11-26，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；结构不支持的缺口（未落价）：muse-image-ext；claude-haiku-4-5 / claude-sonnet-4-5 / claude-opus-4-5 三个基础 ID 用 alias_map 指到日期版（GET /api/pricing/model 的 resolved_from 实测分别指向 claude-*-4-5-2025xxxx、rates/effective_rates 与已有条目逐档一致，故不新增 models 行）；2026-11-27 别名收口：veo3.1-fast-ext 自映射 -> veo3.1-fast-ext（veo3.1-fast）；veo3.1-quality-ext 删自映射（已有 models 行，直查命中）；veo3.1-lite-ext 删自映射（已有 models 行，直查命中）；清掉指向 7 个已下线 ID 的别名键 17 个：seedance-1-5-pro, seedance15pro, deepseek-r1-250528, deepseekr1250528, deepseek-v3-0324, deepseekv30324, deepseek-v3.2-exp, deepseekv32exp, gemini-2.5-flash-lite, gemini25flashlite, gpt-5-chat-latest, gpt5chatlatest, gpt-5.2-codex, gpt52codex, deepseekv3.2exp, gemini2.5flashlite, gpt5.2codex。models 行保持不动（历史价档），只是不再被任何存活别名指向；2026-12-06 增量：新增 MiniMax-H3-Lite（480P/768P 按秒，取 Model Pricing API 实测 resolution_prices：480P=0.025、768P=0.04，gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；文档写明「参考视频与输出同价」，故 480P-input/768P-input 按同价逐档落行；前 5 张参考图免费、超出 $0.02/张 不进价目，报价侧不建模）；7 个文档已下线 ID（gpt-5.2-codex、gpt-image-1-official、gpt-image-1.5-official、imagen-4.0-apimart、seedance-1-5-pro、seedance-2.0-face、seedance-2.0-fast-face）标 status=removed（价档保留、不自动下架，下架需人工确认）"
  },
  "coverage": {
-  "models_total": 373,
+  "models_total": 378,
   "by_category": {
-   "image": 61,
-   "video": 66,
+   "image": 62,
+   "video": 70,
    "chat": 200,
    "audio": 46
   },
@@ -11506,20 +11506,20 @@
      "unit": "per_image",
      "raw_unit": "张",
      "gold": {
-      "usd": 0.02275,
-      "credits": 0.2275
+      "usd": 0.028,
+      "credits": 0.28
      },
      "platinum": {
-      "usd": 0.0216125,
-      "credits": 0.216125
+      "usd": 0.0266,
+      "credits": 0.266
      },
      "diamond": {
-      "usd": 0.020475,
-      "credits": 0.20475
+      "usd": 0.0252,
+      "credits": 0.252
      },
      "official": {
-      "usd": 0.035,
-      "credits": 0.35
+      "usd": 0.028,
+      "credits": 0.28
      },
      "source": "page:fixed_prices"
     },
@@ -11528,20 +11528,20 @@
      "unit": "per_image",
      "raw_unit": "张",
      "gold": {
-      "usd": 0.013,
-      "credits": 0.13
+      "usd": 0.016,
+      "credits": 0.16
      },
      "platinum": {
-      "usd": 0.01235,
-      "credits": 0.1235
+      "usd": 0.0152,
+      "credits": 0.152
      },
      "diamond": {
-      "usd": 0.0117,
-      "credits": 0.117
+      "usd": 0.0144,
+      "credits": 0.144
      },
      "official": {
-      "usd": 0.02,
-      "credits": 0.2
+      "usd": 0.016,
+      "credits": 0.16
      },
      "source": "page:fixed_prices"
     },
@@ -11550,20 +11550,20 @@
      "unit": "per_image",
      "raw_unit": "张",
      "gold": {
-      "usd": 0.013,
-      "credits": 0.13
+      "usd": 0.016,
+      "credits": 0.16
      },
      "platinum": {
-      "usd": 0.01235,
-      "credits": 0.1235
+      "usd": 0.0152,
+      "credits": 0.152
      },
      "diamond": {
-      "usd": 0.0117,
-      "credits": 0.117
+      "usd": 0.0144,
+      "credits": 0.144
      },
      "official": {
-      "usd": 0.02,
-      "credits": 0.2
+      "usd": 0.016,
+      "credits": 0.16
      },
      "source": "page:fixed_prices"
     },
@@ -11572,20 +11572,20 @@
      "unit": "per_image",
      "raw_unit": "张",
      "gold": {
-      "usd": 0.02275,
-      "credits": 0.2275
+      "usd": 0.028,
+      "credits": 0.28
      },
      "platinum": {
-      "usd": 0.0216125,
-      "credits": 0.216125
+      "usd": 0.0266,
+      "credits": 0.266
      },
      "diamond": {
-      "usd": 0.020475,
-      "credits": 0.20475
+      "usd": 0.0252,
+      "credits": 0.252
      },
      "official": {
-      "usd": 0.035,
-      "credits": 0.35
+      "usd": 0.028,
+      "credits": 0.28
      },
      "source": "page:fixed_prices"
     },
@@ -11594,20 +11594,42 @@
      "unit": "per_image",
      "raw_unit": "张",
      "gold": {
-      "usd": 0.02275,
-      "credits": 0.2275
+      "usd": 0.028,
+      "credits": 0.28
      },
      "platinum": {
-      "usd": 0.0216125,
-      "credits": 0.216125
+      "usd": 0.0266,
+      "credits": 0.266
      },
      "diamond": {
-      "usd": 0.020475,
-      "credits": 0.20475
+      "usd": 0.0252,
+      "credits": 0.252
      },
      "official": {
-      "usd": 0.035,
-      "credits": 0.35
+      "usd": 0.028,
+      "credits": 0.28
+     },
+     "source": "page:fixed_prices"
+    },
+    {
+     "spec": "4K",
+     "unit": "per_image",
+     "raw_unit": "张",
+     "gold": {
+      "usd": 0.0632,
+      "credits": 0.632
+     },
+     "platinum": {
+      "usd": 0.06004,
+      "credits": 0.6004
+     },
+     "diamond": {
+      "usd": 0.05688,
+      "credits": 0.5688
+     },
+     "official": {
+      "usd": 0.0632,
+      "credits": 0.632
      },
      "source": "page:fixed_prices"
     }
@@ -44096,6 +44118,635 @@
      }
     }
    }
+  },
+  "happywan": {
+   "id": "happywan",
+   "name": "happywan",
+   "category": "video",
+   "billing": "per_second",
+   "spec_dimension": "resolution_duration",
+   "aliases": [],
+   "tiers": [
+    {
+     "spec": "480P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0428568,
+      "credits": 0.428568
+     },
+     "platinum": {
+      "usd": 0.04071396,
+      "credits": 0.4071396
+     },
+     "diamond": {
+      "usd": 0.03857112,
+      "credits": 0.3857112
+     },
+     "official": {
+      "usd": 0.05,
+      "credits": 0.5
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "480P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0428568,
+      "credits": 0.428568
+     },
+     "platinum": {
+      "usd": 0.04071396,
+      "credits": 0.4071396
+     },
+     "diamond": {
+      "usd": 0.03857112,
+      "credits": 0.3857112
+     },
+     "official": {
+      "usd": 0.05,
+      "credits": 0.5
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "720P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0857144,
+      "credits": 0.857144
+     },
+     "platinum": {
+      "usd": 0.08142868,
+      "credits": 0.8142868
+     },
+     "diamond": {
+      "usd": 0.07714296,
+      "credits": 0.7714296
+     },
+     "official": {
+      "usd": 0.1,
+      "credits": 1.0
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "720P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0857144,
+      "credits": 0.857144
+     },
+     "platinum": {
+      "usd": 0.08142868,
+      "credits": 0.8142868
+     },
+     "diamond": {
+      "usd": 0.07714296,
+      "credits": 0.7714296
+     },
+     "official": {
+      "usd": 0.1,
+      "credits": 1.0
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.1714288,
+      "credits": 1.714288
+     },
+     "platinum": {
+      "usd": 0.16285736,
+      "credits": 1.6285736
+     },
+     "diamond": {
+      "usd": 0.15428592,
+      "credits": 1.5428592
+     },
+     "official": {
+      "usd": 0.2,
+      "credits": 2.0
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.1714288,
+      "credits": 1.714288
+     },
+     "platinum": {
+      "usd": 0.16285736,
+      "credits": 1.6285736
+     },
+     "diamond": {
+      "usd": 0.15428592,
+      "credits": 1.5428592
+     },
+     "official": {
+      "usd": 0.2,
+      "credits": 2.0
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    }
+   ],
+   "token_rates": {}
+  },
+  "happywan-prime": {
+   "id": "happywan-prime",
+   "name": "happywan-prime",
+   "category": "video",
+   "billing": "per_second",
+   "spec_dimension": "resolution_duration",
+   "aliases": [],
+   "tiers": [
+    {
+     "spec": "480P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0642856,
+      "credits": 0.642856
+     },
+     "platinum": {
+      "usd": 0.06107132,
+      "credits": 0.6107132
+     },
+     "diamond": {
+      "usd": 0.05785704,
+      "credits": 0.5785704
+     },
+     "official": {
+      "usd": 0.068,
+      "credits": 0.68
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "480P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0385712,
+      "credits": 0.385712
+     },
+     "platinum": {
+      "usd": 0.03664264,
+      "credits": 0.3664264
+     },
+     "diamond": {
+      "usd": 0.03471408,
+      "credits": 0.3471408
+     },
+     "official": {
+      "usd": 0.0408,
+      "credits": 0.408
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "720P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.1285712,
+      "credits": 1.285712
+     },
+     "platinum": {
+      "usd": 0.12214264,
+      "credits": 1.2214264
+     },
+     "diamond": {
+      "usd": 0.11571408,
+      "credits": 1.1571408
+     },
+     "official": {
+      "usd": 0.14,
+      "credits": 1.4
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "720P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0771432,
+      "credits": 0.771432
+     },
+     "platinum": {
+      "usd": 0.07328604,
+      "credits": 0.7328604
+     },
+     "diamond": {
+      "usd": 0.06942888,
+      "credits": 0.6942888
+     },
+     "official": {
+      "usd": 0.084,
+      "credits": 0.84
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.2571432,
+      "credits": 2.571432
+     },
+     "platinum": {
+      "usd": 0.24428604,
+      "credits": 2.4428604
+     },
+     "diamond": {
+      "usd": 0.23142888,
+      "credits": 2.3142888
+     },
+     "official": {
+      "usd": 0.28,
+      "credits": 2.8
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.1542856,
+      "credits": 1.542856
+     },
+     "platinum": {
+      "usd": 0.14657132,
+      "credits": 1.4657132
+     },
+     "diamond": {
+      "usd": 0.13885704,
+      "credits": 1.3885704
+     },
+     "official": {
+      "usd": 0.168,
+      "credits": 1.68
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    }
+   ],
+   "token_rates": {}
+  },
+  "kling-v4.5-preview": {
+   "id": "kling-v4.5-preview",
+   "name": "kling-v4.5-preview",
+   "category": "video",
+   "billing": "per_second",
+   "spec_dimension": "resolution_duration",
+   "aliases": [],
+   "tiers": [
+    {
+     "spec": "480P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0529416,
+      "credits": 0.529416
+     },
+     "platinum": {
+      "usd": 0.05029452,
+      "credits": 0.5029452
+     },
+     "diamond": {
+      "usd": 0.04764744,
+      "credits": 0.4764744
+     },
+     "official": {
+      "usd": 0.058824,
+      "credits": 0.58824
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.1985296,
+      "credits": 1.985296
+     },
+     "platinum": {
+      "usd": 0.18860312,
+      "credits": 1.8860312
+     },
+     "diamond": {
+      "usd": 0.17867664,
+      "credits": 1.7867664
+     },
+     "official": {
+      "usd": 0.220588,
+      "credits": 2.20588
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    }
+   ],
+   "token_rates": {}
+  },
+  "pixverse-v7": {
+   "id": "pixverse-v7",
+   "name": "pixverse-v7",
+   "category": "video",
+   "billing": "per_second",
+   "spec_dimension": "resolution_duration",
+   "aliases": [],
+   "tiers": [
+    {
+     "spec": "480P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0288,
+      "credits": 0.288
+     },
+     "platinum": {
+      "usd": 0.02736,
+      "credits": 0.2736
+     },
+     "diamond": {
+      "usd": 0.02592,
+      "credits": 0.2592
+     },
+     "official": {
+      "usd": 0.036,
+      "credits": 0.36
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "720P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.0568,
+      "credits": 0.568
+     },
+     "platinum": {
+      "usd": 0.05396,
+      "credits": 0.5396
+     },
+     "diamond": {
+      "usd": 0.05112,
+      "credits": 0.5112
+     },
+     "official": {
+      "usd": 0.071,
+      "credits": 0.71
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.1136,
+      "credits": 1.136
+     },
+     "platinum": {
+      "usd": 0.10792,
+      "credits": 1.0792
+     },
+     "diamond": {
+      "usd": 0.10224,
+      "credits": 1.0224
+     },
+     "official": {
+      "usd": 0.142,
+      "credits": 1.42
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "2K",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.2136,
+      "credits": 2.136
+     },
+     "platinum": {
+      "usd": 0.20292,
+      "credits": 2.0292
+     },
+     "diamond": {
+      "usd": 0.19224,
+      "credits": 1.9224
+     },
+     "official": {
+      "usd": 0.267,
+      "credits": 2.67
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    }
+   ],
+   "token_rates": {}
+  },
+  "nano-banana-3-ext": {
+   "id": "nano-banana-3-ext",
+   "name": "nano-banana-3-ext",
+   "category": "image",
+   "billing": "per_image",
+   "spec_dimension": "resolution",
+   "aliases": [
+    "gemini-nano-banana-3-ext"
+   ],
+   "tiers": [
+    {
+     "spec": "1K",
+     "unit": "per_image",
+     "raw_unit": "张",
+     "gold": {
+      "usd": 0.012,
+      "credits": 0.12
+     },
+     "platinum": {
+      "usd": 0.0114,
+      "credits": 0.114
+     },
+     "diamond": {
+      "usd": 0.0108,
+      "credits": 0.108
+     },
+     "official": {
+      "usd": 0.015,
+      "credits": 0.15
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "2K",
+     "unit": "per_image",
+     "raw_unit": "张",
+     "gold": {
+      "usd": 0.014,
+      "credits": 0.14
+     },
+     "platinum": {
+      "usd": 0.0133,
+      "credits": 0.133
+     },
+     "diamond": {
+      "usd": 0.0126,
+      "credits": 0.126
+     },
+     "official": {
+      "usd": 0.0175,
+      "credits": 0.175
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "4K",
+     "unit": "per_image",
+     "raw_unit": "张",
+     "gold": {
+      "usd": 0.018,
+      "credits": 0.18
+     },
+     "platinum": {
+      "usd": 0.0171,
+      "credits": 0.171
+     },
+     "diamond": {
+      "usd": 0.0162,
+      "credits": 0.162
+     },
+     "official": {
+      "usd": 0.0225,
+      "credits": 0.225
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "8K",
+     "unit": "per_image",
+     "raw_unit": "张",
+     "gold": {
+      "usd": 0.02,
+      "credits": 0.2
+     },
+     "platinum": {
+      "usd": 0.019,
+      "credits": 0.19
+     },
+     "diamond": {
+      "usd": 0.018,
+      "credits": 0.18
+     },
+     "official": {
+      "usd": 0.025,
+      "credits": 0.25
+     },
+     "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    }
+   ],
+   "token_rates": {}
   }
  },
  "alias_map": {
@@ -44952,7 +45603,8 @@
   "claude-sonnet-4-5": "claude-sonnet-4-5-20250929",
   "claudesonnet45": "claude-sonnet-4-5-20250929",
   "claude-opus-4-5": "claude-opus-4-5-20251101",
-  "claudeopus45": "claude-opus-4-5-20251101"
+  "claudeopus45": "claude-opus-4-5-20251101",
+  "gemini-nano-banana-3-ext": "nano-banana-3-ext"
  },
  "fallback": {
   "image": "gemini-nano-banana-2.1",

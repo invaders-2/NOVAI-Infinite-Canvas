@@ -121,7 +121,8 @@ class VideoBranchWiringTests(unittest.TestCase):
         source = Path(main.__file__).read_text(encoding="utf-8")
         self.assertIn("apimart_reference_mode = apimart_omni_reference_mode(", source)
         self.assertIn("body.update(apimart_omni_image_fields(", source)
-        self.assertIn("elif apimart_reference_mode:", source)
+        # v12：PixVerse V7 的 reference_media_fields 用 *_references，不走 omni_reference_task_type
+        self.assertIn("elif apimart_reference_mode and not (apimart_video_caps or {}).get(\"reference_media_fields\"):", source)
         self.assertIn('body["omni_reference_task_type"] = "reference"', source)
         # 参考模式不打角色标签，图片全部进 image_urls（与 image_with_roles 二选一）
         self.assertIn("not is_veo31 and not apimart_reference_mode and role in", source)

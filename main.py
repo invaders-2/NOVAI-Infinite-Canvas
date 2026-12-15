@@ -15817,6 +15817,8 @@ def apimart_veo31_model(model: str) -> str:
         "veo3.1": "veo3.1-fast",
         "veo3.1-pro": "veo3.1-quality",
         "veo3.1-preview": "veo3.1-fast",
+        # 文档 2026-12-10：veo3.1-lite 的兼容别名（不认就会落到默认 veo3.1-fast）
+        "veo3.1-lite-ext": "veo3.1-lite",
     }
     value = aliases.get(value, value or "veo3.1-fast")
     allowed = {"veo3.1-fast", "veo3.1-quality", "veo3.1-lite"}
@@ -18831,6 +18833,26 @@ def apimart_exact_size_value(size, caps):
                                         caps.get("size_step"))
     return str(size or "").strip()
 
+def apimart_exact_size_tier_value(caps, tier, size):
+    """分辨率档位 → 精确像素（Seedream 5.5 的 4K）：按比例取文档推荐值。
+
+    上游文档写得很死：4K 不是 resolution 的合法档位（传 "4K" 直接 400），要在 size 里写
+    3840x2160 这类精确像素并省略 resolution。编辑器仍按普通档位展示 "4K"，由这里换像素；
+    size 已是像素（原图比例自动算出来的）就按最接近的合法比例取推荐值，比例收敛同模型表。
+    返回空串 = 该模型没有这个档位的像素表（调用方按普通档位走）。
+    """
+    caps = caps if isinstance(caps, dict) else {}
+    table = (caps.get("exact_size_tier_pixels") or {}).get(str(tier or "").strip().upper()) or {}
+    if not table:
+        return ""
+    width, height = parse_size_pair(size)
+    if width and height:
+        ratio = apimart_closest_aspect_ratio(width, height)
+    else:
+        ratio = str(size or "").strip()
+    ratio = apimart_clamp_ratio(ratio, caps.get("ratios"))
+    return str(table.get(ratio) or table.get("1:1") or "")
+
 def gpt_image_2_size_error_message(size):
     width, height = parse_size_pair(size)
     display_size = size or "未指定"
@@ -19084,6 +19106,14 @@ APIMART_SPECIAL_RESOLUTION_PIXELS = {
 def apimart_image_resolution_from_size_for_model(size, model, caps=None):
     _ratio, resolution = apimart_size_resolution(size)
     caps = caps if isinstance(caps, dict) else (apimart_image_model_caps(model) or {})
+    # Seedream 5.5 的 4K 精确像素（旧画布只发 size 不带 resolution）：反推回它自己的 4K 档，
+    # 不能按像素阈值/1.5K 的 log 距离就近落到 2K（那样旧画布 4K 会出错误提示）。
+    tier_pixels = caps.get("exact_size_tier_pixels") or {}
+    if tier_pixels:
+        target = str(size or "").strip().lower()
+        for tier, table in tier_pixels.items():
+            if isinstance(table, dict) and target in {str(v).strip().lower() for v in table.values()}:
+                return str(tier).strip().upper()
     allowed = caps.get("resolutions") or ()
     if "1.5K" not in allowed and "768SQ" not in allowed:
         return resolution
@@ -19160,6 +19190,14 @@ APIMART_MJ_VIDEO_CAPS = {
     "index_min": 0, "index_max": 3,
     "billing": ("midjourney@video", "midjourney@video-720p"),
     "billing_by_tier": {"480p": "midjourney@video", "720p": "midjourney@video-720p"},
+}
+# Seedream 5.5 4K 输出（APIMart 文档 2026-12-05「4K 输出」节）：4K 不是 resolution 的合法档位
+# （传 "4K" 上游直接 400），必须把精确像素写进 size 并省略 resolution。下表是文档给的推荐尺寸；
+# 键是 apimart_clamp_ratio 归一后的比例字符串（编辑器选档位时带的就是这个比例）。
+APIMART_SEEDREAM_55_4K_PIXELS = {
+    "16:9": "3840x2160", "9:16": "2160x3840", "1:1": "2880x2880",
+    "4:3": "3264x2448", "3:4": "2448x3264", "3:2": "3504x2336",
+    "2:3": "2336x3504", "21:9": "4368x1872", "2:1": "4064x2032", "1:2": "2032x4064",
 }
 APIMART_IMAGE_MODEL_CAPS = {
     # GPT-Image-2 家族共用上游文档的像素上限（长边 3840 / 总像素约 829 万 / 最低 655360）：
@@ -19343,16 +19381,21 @@ APIMART_IMAGE_MODEL_CAPS = {
         "ratios": ("auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "2:1", "1:2", "21:9"),
         "resolutions": ("2K", "3K", "4K"), "n_max": 15, "mask_url": False, "base64_refs": True, "official_fallback": False,
     },
-    # Seedream 5.5（APIMart 文档 2026-11-11 确证）：size 支持 auto + 10 个比例，resolution 只有 1K/1.5K/2K，
+    # Seedream 5.5（APIMart 文档 2026-12-05 更新）：size 支持 auto + 10 个比例，resolution 1K/1.5K/2K，
     # n 只能 1，参考图 0–10 张（公网 URL 或 data:image base64），output_format 为 png（默认）/jpeg。
-    # 不声明 exact_size：精确像素分支仍会带 resolution 下发，与 seedream-5-0-pro 的成熟请求路径不一致。
+    # 2026-12-05 起普通图片生成还支持精确像素 4K：size 写 3840x2160 这类像素并省略 resolution；
+    # resolution 传 "4K" 会 400。编辑器的 "4K" 档因此由 exact_size_tier_pixels 按比例换成推荐像素
+    # （exact_size_omit_resolution = 精确像素模式下不发 resolution）——图层拆分最高 2K，不走这条。
     # 透明背景文档确证支持（background=transparent，文生图/图生图都行），但上游要求必须配 output_format=png，
     # 所以原生透明时生成侧会把输出格式强制改成 png（见 _generate_ai_image_unlimited 的 APIMart 分支）。
     # 文档另有 layer_decomposition(图层拆分+OCR) / watermark，编辑器没有入口，只在协议更新包里留档。
     "seedream-5-5": {
         "ratios": ("auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "2:1", "1:2", "21:9"),
-        "resolutions": ("1K", "1.5K", "2K"), "n_max": 1, "mask_url": False, "base64_refs": True,
+        "resolutions": ("1K", "1.5K", "2K", "4K"), "n_max": 1, "mask_url": False, "base64_refs": True,
         "ref_max": 10, "output_formats": ("png", "jpeg"), "native_background": True, "official_fallback": False,
+        "exact_size": True, "exact_size_omit_resolution": True,
+        "exact_size_tier_pixels": {"4K": APIMART_SEEDREAM_55_4K_PIXELS},
+        "min_pixels": 921600, "max_pixels": 8294400,
     },
     # MiniMax-H3-Image（APIMart 文档 2026-11-13 确证，minimax-h3-image / -highspeed 共用同一套参数）：
     # size 收 auto / 任意整数比例（1:3~3:1）/ 精确像素；resolution 1K 约 1MP、2K 约 4.2MP、4K 约 16MP，
@@ -19381,6 +19424,17 @@ APIMART_IMAGE_MODEL_CAPS = {
         "base64_refs": True, "ref_max": 14, "native_background": True,
         "layer_decomposition": True, "nsfw_check": True, "official_fallback": False,
         "compatibility_note": "8K 一次只能出 1 张（n=1）",
+    },
+    # Gemini Nano Banana 3 Ext（2026-12-14 文档新增的独立模型，别名 gemini-nano-banana-3-ext）：
+    # 同官方版 1K/2K/4K/8K、14 比例、≤14 参考图、layer_decomposition、原生透明；但比例字段叫
+    # aspect_ratio（不是 size），另有 generation_type=upscale|svg_layering（批量超分 / 可编辑分层 SVG，
+    # 编辑器暂无入口）。图片数：文档只在超分/分层/SVG 写 n 只能 1，普通生成可省略 n；按官方家族 n 1–4。
+    "nano-banana-3-ext": {
+        "ratios": ("auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"),
+        "resolutions": ("1K", "2K", "4K", "8K"), "n_max": 4, "mask_url": False,
+        "base64_refs": True, "ref_max": 14, "native_background": True,
+        "layer_decomposition": True, "nsfw_check": True, "official_fallback": False,
+        "output_formats": ("png", "jpeg"), "size_field": "aspect_ratio",
     },
     "flux-3-image": {
         "ratios": ("auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"),
@@ -19471,6 +19525,7 @@ APIMART_IMAGE_MODEL_CAPS = {
 #   * nano-banana-2-lite / -2-lite-ext 是 gemini-3.1-flash-lite-image 的别名（L4029）。
 # 旧 key "nano-banana-lite" 不是任何上游 id 的子串（真别名是 nano-banana-2-lite），永远命不中，
 # 2026-11-26 删掉；最长 key 命中保证 -2-lite 先于 -2、-2 先于 nano-banana。
+APIMART_IMAGE_MODEL_CAPS["gemini-nano-banana-3-ext"] = APIMART_IMAGE_MODEL_CAPS["nano-banana-3-ext"]
 APIMART_IMAGE_MODEL_CAPS["nano-banana-2"] = APIMART_IMAGE_MODEL_CAPS["gemini-3-1-flash-image-preview"]
 APIMART_IMAGE_MODEL_CAPS["nano-banana-2-lite"] = APIMART_IMAGE_MODEL_CAPS["gemini-3-1-flash-lite-image"]
 
@@ -22214,6 +22269,15 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             else:
                 apimart_size = apimart_clamp_ratio(apimart_size, apimart_caps.get("ratios"))
             resolution = apimart_image_resolution_for_model(model, resolution, caps=apimart_caps)
+            # 4K 这类「没有 resolution 合法值」的档位：按比例换成文档推荐的精确像素并记下要省掉 resolution。
+            apimart_ratio_for_notice = apimart_size
+            apimart_exact_tier_used = False
+            if (not gif_selected and (requested_resolution_tier or not (exact_width and exact_height))
+                    and str(resolution).upper() in (apimart_caps.get("exact_size_tier_pixels") or {})):
+                tier_size = apimart_exact_size_tier_value(apimart_caps, resolution, apimart_size)
+                if tier_size:
+                    apimart_size = tier_size
+                    apimart_exact_tier_used = True
             if size_notice_out is not None:
                 if gif_selected:
                     gif_notices = [part for part in (size_notice_out.get("size_notice"), gif_size_notice) if part]
@@ -22221,7 +22285,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
                         size_notice_out["size_notice"] = "；".join(gif_notices)
                 else:
                     apimart_notice = apimart_size_notice(
-                        apimart_requested_ratio, apimart_size, apimart_requested_resolution, resolution)
+                        apimart_requested_ratio, apimart_ratio_for_notice, apimart_requested_resolution, resolution)
                     if apimart_notice:
                         size_notice_out["size_notice"] = apimart_notice
             apimart_official = is_apimart_official_image_model(model)
@@ -22236,7 +22300,12 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             elif apimart_caps.get("send_size", True):
                 # kling-v4-long-image 不收 size/aspect_ratio（传了连 null 都 400）→ send_size=False
                 body[apimart_caps.get("size_field") or "size"] = apimart_size
-            if apimart_caps.get("send_resolution", True) and not gif_selected and not exact_pair[0]:
+            # Seedream 5.5 的精确像素（4K 档位或用户直接给 WxH）必须省略 resolution，同传上游 400。
+            apimart_exact_pixels = bool(
+                apimart_exact_tier_used
+                or (exact_width and exact_height and apimart_caps.get("exact_size") and not exact_pair[0]))
+            if (apimart_caps.get("send_resolution", True) and not gif_selected and not exact_pair[0]
+                    and not (apimart_exact_pixels and apimart_caps.get("exact_size_omit_resolution"))):
                 body["resolution"] = resolution
             # 系列模式（kling-v4-image）：sequential_image_generation=auto + max_images 2–4，
             # 此时上游要求 n 省略或为 1（n>1 直接 400），张数由 max_images 决定
@@ -29073,10 +29142,18 @@ def model_caps_for(provider, model, kind):
                                     send_size=table.get("send_size"),
                                     exact_size_pair=bool(table.get("exact_size_pair")),
                                     min_side=table.get("min_side"),
-                                    size_step=table.get("size_step"))
+                                    size_step=table.get("size_step"),
+                                    nsfw_check=bool(table.get("nsfw_check")),
+                                    layer_decomposition=bool(table.get("layer_decomposition")))
             # exact_size 等内部字段不参与 _caps_payload 的常规拼装，但覆盖里显式给了就下发给编辑器
             if "exact_size" in override:
                 payload["exact_size"] = bool(override.get("exact_size"))
+            elif table.get("exact_size"):
+                payload["exact_size"] = True
+            if table.get("exact_size_omit_resolution"):
+                payload["exact_size_omit_resolution"] = True
+            if table.get("size_field"):
+                payload["size_field"] = str(table.get("size_field"))
             return payload
         if protocol == "volcengine":
             if not is_volcengine_seedream_model(name):
@@ -29308,6 +29385,7 @@ APIMART_BUILTIN_MODEL_IDS = {
         "gemini-3-1-flash-lite-image": ("gemini-3.1-flash-lite-image",),
         "gemini-nano-banana-2-1": ("gemini-nano-banana-2.1",),
         "gemini-nano-banana-3": ("gemini-nano-banana-3",),
+        "nano-banana-3-ext": ("nano-banana-3-ext", "gemini-nano-banana-3-ext"),
         "gemini-nano-banana-2-1-ext": ("gemini-nano-banana-2.1-ext",),
         "imagen-4-0-apimart": ("imagen-4.0-apimart",),
         "mai-image-2-6": ("mai-image-2.6",),
@@ -29372,6 +29450,9 @@ APIMART_BUILTIN_MODEL_IDS = {
         "viduq3-pro": ("viduq3-pro",),
         "viduq4-preview": ("viduq4-preview",),
         "pixverse-v6": ("pixverse-v6",),
+        "pixverse-v7": ("pixverse-v7",),
+        "happywan": ("happywan", "happywan-prime"),
+        "kling-v4-5-preview": ("kling-v4.5-preview",),
         "flux-3-video": ("flux-3-video",),
         "happyhorse-1-0": ("happyhorse-1.0",),
         "happyhorse-1-1": ("happyhorse-1.1",),
@@ -29386,7 +29467,7 @@ APIMART_BUILTIN_MODEL_IDS = {
         "apimart-zoe": ("apimart-zoe",),
         "magi-2": ("magi-2",),
         "veo3-1": ("veo3.1-fast", "veo3.1-quality"),
-        "veo3-1-lite": ("veo3.1-lite",),
+        "veo3-1-lite": ("veo3.1-lite", "veo3.1-lite-ext"),
         "omni-flash-ext": ("Omni-Flash-Ext",),
     },
     "audio": {
@@ -33735,6 +33816,50 @@ APIMART_VIDEO_MODEL_CAPS = {
         "image_with_roles": False, "video_urls": False, "audio_urls": False,
         "refs_none": True, "modes": ("text_to_video",),
     },
+    # HappyWan（APIMart 文档 2026-12-08 新增）：happywan 与 happywan-prime 参数完全一致（Prime 更快更贵）。
+    # 统一视频入口；480P/720P/1080P、2–45 秒或 -1、6 个比例 + adaptive（编辑/延长只收 adaptive）；
+    # audio 默认 true；参考素材上限 50 图 / 10 视频 / 10 音频；nsfw_check 可开。
+    # image_urls 作参考时必须同时 generation_type=reference（只发 omni_reference_task_type 会 400
+    # needs reference inputs）→ 用 reference_requires_generation_type 标记在提交分支补上。
+    "happywan": {
+        "durations": (-1,) + tuple(range(2, 46)), "ratio_key": "aspect_ratio",
+        "ratios": ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"),
+        "resolution_key": "resolution", "resolutions": ("480P", "720P", "1080P"),
+        "generate_audio": True, "audio_field": "audio", "audio_default_on": True,
+        "watermark": True, "seed": False, "nsfw_check": True,
+        "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "omni_task_type": True, "reference_requires_generation_type": True,
+        "ref_max": 50, "video_ref_max": 10, "audio_ref_max": 10,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
+                  "video_edit", "video_extend", "reference_video_to_video"),
+    },
+    # Kling V4.5 Preview（APIMart 文档 2026-12-15）：480p/1080p 两档、3–45 秒、6 个比例。
+    # aspect_ratio 仅文生视频可传（图生视频/首尾帧跟随首帧 → ratio_follows_first_frame）；
+    # image_urls 最多 2 张（首帧 / 首尾帧），始终带音轨（没有 audio 开关）；nsfw_check 可开。
+    "kling-v4-5-preview": {
+        "durations": tuple(range(3, 46)), "ratio_key": "aspect_ratio",
+        "ratios": ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"),
+        "resolution_key": "resolution", "resolutions": ("480p", "1080p"),
+        "generate_audio": False, "watermark": False, "seed": False, "nsfw_check": True,
+        "image_with_roles": True, "video_urls": False, "audio_urls": False,
+        "ratio_follows_first_frame": True, "ref_max": 2,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video"),
+    },
+    # PixVerse V7（APIMart 文档 2026-12-15）：3–60 秒、480p/720p/1080p/2k、8 个固定比例 + auto
+    # （auto 仅 Fusion）；audio 默认 false，nsfw_check 可开。参考生视频（Fusion）走专用字段
+    # image_references≤30 / video_references≤5 / audio_references≤5（不是 image_urls）；
+    # 单图首帧才用 image_urls 且只能 1 张。不支持首尾帧/编辑/延长/seed/watermark。
+    "pixverse-v7": {
+        "durations": tuple(range(3, 61)), "ratio_key": "aspect_ratio",
+        "ratios": ("16:9", "4:3", "3:2", "21:9", "1:1", "9:16", "3:4", "2:3", "auto"),
+        "resolution_key": "resolution", "resolutions": ("480p", "720p", "1080p", "2k"),
+        "generate_audio": True, "audio_field": "audio", "audio_default_on": False,
+        "watermark": False, "seed": False, "nsfw_check": True,
+        "image_with_roles": False, "video_urls": True, "audio_urls": True,
+        "reference_media_fields": True, "ratio_follows_first_frame": True,
+        "ref_max": 30, "video_ref_max": 5, "audio_ref_max": 5,
+        "modes": ("text_to_video", "image_to_video", "reference_to_video", "reference_video_to_video"),
+    },
 }
 
 # 真机 /v1/models 里该模型的 id 是文档目录名 Omni-Flash-Ext（不是文档示例的 gemini-omni-1.1-flash-ext），
@@ -35610,6 +35735,11 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     len([item for item in (payload.videos or [])
                          if str(item.get("url") if isinstance(item, dict) else item or "").strip()]),
                 )
+                # PixVerse V7 的 Fusion 没有 omni_reference_task_type（靠 *_references 字段自动路由），
+                # 显式选「参考生视频」时也要按参考模式走 *_references，而不是单张首帧 image_urls。
+                if ((apimart_video_caps or {}).get("reference_media_fields")
+                        and explicit_mode in ("reference_to_video", "reference_video_to_video")):
+                    apimart_reference_mode = True
                 apimart_draft_body = apimart_video_draft_body(
                     payload, apimart_seedance_model, apimart_video_caps)
                 if apimart_draft_body is not None:
@@ -35641,6 +35771,9 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                 if apimart_model == "veo3.1-lite" and payload.images:
                     raise HTTPException(status_code=400, detail="veo3.1-lite 不支持图片输入，请改用 veo3.1-fast 或 veo3.1-quality。")
                 image_limit = 0 if apimart_model == "veo3.1-lite" else (3 if is_veo31 else caps_ref_max)
+                # PixVerse V7：单图首帧的 image_urls 只能 1 张；多图参考必须显式选参考生视频走 *_references。
+                if (apimart_video_caps or {}).get("reference_media_fields") and not apimart_reference_mode:
+                    image_limit = min(image_limit, 1)
                 veo31_body = None
                 if is_veo31:
                     veo31_body = {
@@ -35675,7 +35808,8 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                         continue
                     role = str(ref.role or "").strip()
                     # 参考模式：图片全部作参考图集走 image_urls（与 image_with_roles 二选一），不打角色标签
-                    if not is_veo31 and not apimart_reference_mode and role in {"first_frame", "last_frame", "reference_image"}:
+                    if (not is_veo31 and not apimart_reference_mode and role in {"first_frame", "last_frame", "reference_image"}
+                            and not (apimart_video_caps or {}).get("reference_media_fields")):
                         up_url = await upload_video_image_for_apimart(client, provider, ref.url)
                         if valid_apimart_video_image_input(up_url):
                             image_with_roles.append({"url": up_url, "role": role})
@@ -35763,21 +35897,38 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                                          "video_edit": "edit", "video_extend": "extend"}.get(explicit_mode or "")
                     if apimart_omni_task and (apimart_video_caps or {}).get("omni_task_type"):
                         body["omni_reference_task_type"] = apimart_omni_task
-                    elif apimart_reference_mode:
+                    elif apimart_reference_mode and not (apimart_video_caps or {}).get("reference_media_fields"):
                         body["omni_reference_task_type"] = "reference"
                     # Seedance 系上游不认「角色化图片 + 参考视频」同时出现；新统一入口（omni_task_type）
                     # 文档明确支持 image_with_roles + video_urls 一起做参考生成，所以只对老模型拦。
                     if image_with_roles and video_payload and not (apimart_video_caps or {}).get("omni_task_type"):
                         raise HTTPException(status_code=400, detail="Seedance 的 image_with_roles 不能和 video_urls 同时使用，请只保留图片首尾帧或参考视频其中一种。")
-                    body.update(apimart_omni_image_fields(
-                        apimart_video_caps, image_with_roles, image_payload, apimart_reference_mode))
-                    if video_payload:
-                        if int(payload.duration or 0) == -1:
-                            body["duration"] = -1
-                        if (str(payload.aspect_ratio or "").strip().lower() == "adaptive"
-                                and video_params.get("ratio_key") and not apimart_omit_ratio):
-                            body[video_params["ratio_key"]] = "adaptive"
-                        body["video_urls"] = video_payload
+                    apimart_reference_fields = bool(
+                        (apimart_video_caps or {}).get("reference_media_fields") and apimart_reference_mode)
+                    if apimart_reference_fields:
+                        # PixVerse V7 Fusion：参考素材走 *_references（{"url": ...} 对象数组），
+                        # 不能发 image_urls（那里的 1 张会被当成首帧）。
+                        if image_payload:
+                            body["image_references"] = [{"url": url} for url in image_payload[:caps_ref_max]]
+                        if video_payload:
+                            body["video_references"] = [{"url": url} for url in video_payload[:caps_video_ref_max]]
+                            if int(payload.duration or 0) == -1:
+                                body["duration"] = -1
+                    else:
+                        body.update(apimart_omni_image_fields(
+                            apimart_video_caps, image_with_roles, image_payload, apimart_reference_mode))
+                        if video_payload:
+                            if int(payload.duration or 0) == -1:
+                                body["duration"] = -1
+                            if (str(payload.aspect_ratio or "").strip().lower() == "adaptive"
+                                    and video_params.get("ratio_key") and not apimart_omit_ratio):
+                                body[video_params["ratio_key"]] = "adaptive"
+                            body["video_urls"] = video_payload
+                    # HappyWan：用 image_urls 作参考图时必须同时 generation_type=reference，
+                    # 只发 omni_reference_task_type=reference 上游会 400 needs reference inputs。
+                    if ((apimart_video_caps or {}).get("reference_requires_generation_type")
+                            and apimart_reference_mode and (image_payload or image_with_roles)):
+                        body["generation_type"] = "reference"
                     # 首尾帧输出跟随首帧比例。能力表未登记 adaptive 时，body_params 会先吸附成 1:1，
                     # 这里按上游 first_frame/last_frame 契约恢复 adaptive，不能再改成固定画幅。
                     if (str(payload.aspect_ratio or "").strip().lower() == "adaptive" and video_params.get("ratio_key")
@@ -35800,7 +35951,10 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                         first_url, first_reason = invalid_audios[0]
                         raise HTTPException(status_code=400, detail=f"参考音频无法转换为 NOVAI 支持的地址：{invalid_video_image_preview(first_url)}\n原因：{first_reason}")
                     if audio_payload:
-                        body["audio_urls"] = audio_payload
+                        if apimart_reference_fields:
+                            body["audio_references"] = [{"url": url} for url in audio_payload[:caps_audio_ref_max]]
+                        else:
+                            body["audio_urls"] = audio_payload
                     if payload.trusted_asset:
                         img_count = len(body.get("image_urls") or []) or len(image_with_roles)
                         body["prompt"] = apply_trusted_asset_prompt_index(

@@ -607,9 +607,9 @@ const MODEL_CAPABILITIES = [
     { match: 'seedream-5.0-lite', resLevels: ['2k', '3k', '4k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-lite' },
     { match: 'seedream-5-0-lite', resLevels: ['2k', '3k', '4k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-lite' },
     { match: 'seedream_v5_lite', resLevels: ['2k', '3k', '4k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-lite' },
-    { match: 'seedream-5.5', resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-pro', background: true },
-    { match: 'seedream-5-5', resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-pro', background: true },
-    { match: 'seedream_v5_5', resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-pro', background: true },
+    { match: 'seedream-5.5', resLevels: ['1k', '1.5k', '2k', '4k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.5', background: true },
+    { match: 'seedream-5-5', resLevels: ['1k', '1.5k', '2k', '4k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.5', background: true },
+    { match: 'seedream_v5_5', resLevels: ['1k', '1.5k', '2k', '4k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.5', background: true },
     { match: 'seedream-5.0', resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-pro' },
     { match: 'seedream-5-0', resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-pro' },
     { match: 'seedream_v5', resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_RATIO_KEYS, preset: 'seedream-5.0-pro' },
@@ -648,6 +648,15 @@ const MODEL_TIER_PIXELS = {
         square: {'3k': '3072x3072'}, portrait43: {'3k': '2592x3456'}, landscape43: {'3k': '3456x2592'},
         wide: {'3k': '3936x2208'}, story: {'3k': '2208x3936'}, portrait: {'3k': '2496x3744'},
         landscape: {'3k': '3744x2496'}, ultrawide: {'3k': '4704x2016'}
+    },
+    // Seedream 5.5 的 4K（APIMart 文档 2026-12-05「4K 输出」表）：4K 不是 resolution 档位，
+    // 要用精确像素 size 并省略 resolution。用逐模型像素表覆盖 SIZE_MAP 的 gpt-image 4K 映射，
+    // 否则 4:3 / 3:2 / 21:9 等会送出与 Seedream 5.5 文档推荐不一致的像素。
+    'seedream-5.5': {
+        square: {'1.5k': '1536x1536', '4k': '2880x2880'}, landscape43: {'1.5k': '1792x1344', '4k': '3264x2448'},
+        portrait43: {'1.5k': '1344x1792', '4k': '2448x3264'}, wide: {'1.5k': '2048x1152', '4k': '3840x2160'},
+        story: {'1.5k': '1152x2048', '4k': '2160x3840'}, landscape: {'1.5k': '1872x1248', '4k': '3504x2336'},
+        portrait: {'1.5k': '1248x1872', '4k': '2336x3504'}, ultrawide: {'1.5k': '2352x1008', '4k': '4368x1872'}
     }
 };
 function modelCapabilityFor(model, field){
@@ -4998,6 +5007,13 @@ function apiImageSize(ratioValue, resolutionValue, customRatioValue='', customSi
     }
     const ratioKey = ratioValue && SIZE_MAP[ratioValue] ? ratioValue : 'square';
     const ratioCells = SIZE_MAP[ratioKey] || SIZE_MAP.square;
+    // Seedream 5.5 的 4K 像素（2026-12-05 文档）与 SIZE_MAP 的 gpt-image 4K 不同；表保持 gpt 官方值不动，
+    // 只对这个模型的 4K 档按比例换它自己的推荐像素（与后端 exact_size_tier_pixels 同源）。
+    if(resolutionKey === '4k' && /seedream[-_.]5[-_.]5/i.test(String(model || ''))){
+        const sd55_4k = { square:'2880x2880', landscape43:'3264x2448', portrait43:'2448x3264', wide:'3840x2160',
+                          story:'2160x3840', landscape:'3504x2336', portrait:'2336x3504', ultrawide:'4368x1872' };
+        if(sd55_4k[ratioKey]) return NovaSizePolicy.constrain(sd55_4k[ratioKey], model);
+    }
     // 预置像素表只覆盖 1k/2k/4k（APIMart gpt-image-2 官方映射）。0.5k/1.5k/3k 是 Gemini / 火山 /
     // Agnes 的官方档位：优先取 MODEL_TIER_PIXELS 里逐模型的官方参考像素（与 web 在线生图同源），
     // 表里没有才按该档位官方长边与这一比例等比换算，避免档位被静默吞成 1k。

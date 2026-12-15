@@ -56,18 +56,32 @@ class ApimartImageCapsTableTests(unittest.TestCase):
                          ("1:1", "4:3", "3:4", "16:9", "9:16"))
 
     def test_seedream_5_5_caps_match_docs(self):
-        # 文档：size 支持 auto + 10 个比例（无 9:21），resolution 只有 1K/1.5K/2K，n 只能 1，
-        # 参考图 0–10 张且 URL/data:image base64 都收，output_format 为 png（默认）/jpeg。
+        # 文档 2026-12-05：size 支持 auto + 10 个比例（无 9:21），resolution 1K/1.5K/2K，
+        # 另支持精确像素 4K（size=3840x2160 这类，省略 resolution；resolution="4K" 会 400），
+        # n 只能 1，参考图 0–10 张且 URL/data:image base64 都收，output_format 为 png（默认）/jpeg。
         caps = main.APIMART_IMAGE_MODEL_CAPS["seedream-5-5"]
         self.assertEqual(caps["ratios"],
                          ("auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "2:1", "1:2", "21:9"))
         self.assertEqual(len(caps["ratios"]), 11)
-        self.assertEqual(caps["resolutions"], ("1K", "1.5K", "2K"))
+        self.assertEqual(caps["resolutions"], ("1K", "1.5K", "2K", "4K"))
         self.assertEqual(caps["n_max"], 1)
         self.assertEqual(caps["ref_max"], 10)
         self.assertIs(caps["base64_refs"], True)
         self.assertIs(caps["mask_url"], False)
         self.assertEqual(caps["output_formats"], ("png", "jpeg"))
+        # 4K 逐比例的文档推荐精确像素（表见生成文档「4K 输出」节）
+        self.assertIs(caps.get("exact_size"), True)
+        self.assertIs(caps.get("exact_size_omit_resolution"), True)
+        self.assertEqual(main.APIMART_SEEDREAM_55_4K_PIXELS["16:9"], "3840x2160")
+        self.assertEqual(main.APIMART_SEEDREAM_55_4K_PIXELS["1:1"], "2880x2880")
+        self.assertEqual(main.APIMART_SEEDREAM_55_4K_PIXELS["21:9"], "4368x1872")
+        self.assertEqual(main.apimart_exact_size_tier_value(caps, "4K", "3:4"), "2448x3264")
+        self.assertEqual(main.apimart_exact_size_tier_value(caps, "4K", "1536x2048"), "2448x3264")
+        self.assertEqual(main.apimart_exact_size_tier_value(caps, "4K", "auto"), "2880x2880")
+        self.assertEqual(main.apimart_exact_size_tier_value(caps, "2K", "3:4"), "")
+        # 旧画布只发精确像素 size（不带 resolution）时也要反推回 4K 档，不掉 2K
+        self.assertEqual(main.apimart_image_resolution_from_size_for_model("3840x2160", "seedream-5-5"), "4K")
+        self.assertEqual(main.apimart_image_resolution_from_size_for_model("3264x2448", "seedream-5-5"), "4K")
 
     def test_minimax_h3_image_caps_match_docs(self):
         # 文档：1K/2K/4K（不传默认 4K）、n 1–10、参考图 ≤16 张、输出 jpeg/png/webp、
@@ -270,8 +284,9 @@ class ApimartImageResolutionClampTests(unittest.TestCase):
         self.assertEqual(main.apimart_image_resolution_for_model("flux-3-image-klein", "1.5K"), "1.5K")
         self.assertEqual(main.apimart_image_resolution_for_model("grok-imagine-2.0-ext", "4K"), "quality")
 
-    def test_seedream_5_5_clamps_4k_to_2k(self):
-        self.assertEqual(main.apimart_image_resolution_for_model("seedream-5-5", "4K"), "2K")
+    def test_seedream_5_5_accepts_4k_tier(self):
+        # 文档 2026-12-05 起 4K 可用（但真正下发时是精确像素 size，不能带 resolution）
+        self.assertEqual(main.apimart_image_resolution_for_model("seedream-5-5", "4K"), "4K")
         # 点号写法由 apimart_image_caps_key 归一成同一个 key，1.5K 档位原样保留
         self.assertEqual(main.apimart_image_resolution_for_model("seedream-5.5", "1.5K"), "1.5K")
 

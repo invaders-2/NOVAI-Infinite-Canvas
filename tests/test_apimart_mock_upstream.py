@@ -1268,5 +1268,153 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertEqual(len(body["image_urls"]), 3, body)
 
 
+    def test_seedream_5_5_4k_maps_ratio_to_exact_pixels_without_resolution(self):
+        # 文档 2026-12-05「4K 输出」：4K 只能写精确像素并省略 resolution（传 resolution=4K 会 400）
+        table = {
+            "16:9": "3840x2160", "9:16": "2160x3840", "1:1": "2880x2880",
+            "4:3": "3264x2448", "3:4": "2448x3264", "3:2": "3504x2336",
+            "2:3": "2336x3504", "21:9": "4368x1872", "2:1": "4064x2032", "1:2": "2032x4064",
+        }
+        for ratio, pixels in table.items():
+            self.generate_image("seedream-5-5", refs=[], size=ratio, resolution="4K")
+            body = self.image_body("seedream-5-5")
+            self.assertEqual(body.get("size"), pixels, ratio)
+            self.assertNotIn("resolution", body, ratio)
+        # 2K 仍是原来的 size + resolution 口径，未被 4K 改动影响
+        self.generate_image("seedream-5-5", refs=[], size="16:9", resolution="2K")
+        body = self.image_body("seedream-5-5")
+        self.assertEqual(body.get("size"), "16:9")
+        self.assertEqual(body.get("resolution"), "2K")
+
+    def test_seedream_5_5_exact_pixel_size_omits_resolution(self):
+        self.generate_image("seedream-5-5", refs=[], size="3840x2160")
+        body = self.image_body("seedream-5-5")
+        self.assertEqual(body.get("size"), "3840x2160")
+        self.assertNotIn("resolution", body)
+        # 4K + 原图比例算出的像素（3:4 且长边约 1536）也按比例表换成 4K 推荐值
+        self.generate_image("seedream-5-5", refs=[], size="1536x2048", resolution="4K")
+        body = self.image_body("seedream-5-5")
+        self.assertEqual(body.get("size"), "2448x3264")
+        self.assertNotIn("resolution", body)
+        # 老画布只发精确像素 size（没有 resolution）：原样下发并省略 resolution
+        self.generate_image("seedream-5-5", refs=[], size="3264x2448")
+        body = self.image_body("seedream-5-5")
+        self.assertEqual(body.get("size"), "3264x2448")
+        self.assertNotIn("resolution", body)
+
+
+    def _video_run(self, model, **kw):
+        payload = main.CanvasVideoRequest(prompt="mock video", provider_id=self.provider_id, model=model, **kw)
+        return main._canvas_video_run_unlimited(payload)
+
+    def _last_video_body(self):
+        posts = [item for item in self.requests()
+                 if item["method"] == "POST" and item["path"] == "/v1/videos/generations"]
+        self.assertEqual(len(posts), 1, self.requests())
+        return posts[0]["body"]
+
+    def _clear(self):
+        with self.server.log_lock:
+            self.server.requests.clear()
+
+    def test_happywan_video_params_and_reference_generation_type(self):
+        # 2026-12-08 新模型：480P/720P/1080P、2–45 秒或 -1、6 比例 + adaptive、audio 默认 true、
+        # 参考图要 generation_type=reference（只发 omni_reference_task_type 上游会 400）。
+        asyncio.run(self._video_run("happywan", duration=10, aspect_ratio="16:9", resolution="720P"))
+        body = self._last_video_body()
+        self.assertEqual(body["model"], "happywan")
+        self.assertEqual(body["duration"], 10)
+        self.assertEqual(body["resolution"], "720P")
+        self.assertEqual(body["aspect_ratio"], "16:9")
+        self.assertIs(body.get("audio"), False, "audio 默认 true，没开声音要显式发 false")
+        self.assertNotIn("omni_reference_task_type", body)
+        self._clear()
+
+        imagess = [{"url": "/assets/output/ref.png", "role": "reference_image"} for _ in range(3)]
+        asyncio.run(self._video_run("happywan", mode="reference_to_video", images=imagess,
+                                    ratio="16:9", resolution="720P", duration=5))
+        body = self._last_video_body()
+        self.assertEqual(body.get("omni_reference_task_type"), "reference")
+        self.assertEqual(body.get("generation_type"), "reference")
+        self.assertEqual(len(body.get("image_urls") or []), 3)
+        self.assertNotIn("image_with_roles", body)
+        self._clear()
+
+        asyncio.run(self._video_run("happywan-prime", duration=5, aspect_ratio="16:9", resolution="720P"))
+        self.assertEqual(self._last_video_body()["model"], "happywan-prime")
+        self._clear()
+
+    def test_kling_v4_5_preview_video_params(self):
+        asyncio.run(self._video_run("kling-v4.5-preview", duration=10,
+                                    aspect_ratio="16:9", resolution="1080p"))
+        body = self._last_video_body()
+        self.assertEqual(body["model"], "kling-v4.5-preview")
+        self.assertEqual(body["duration"], 10)
+        self.assertEqual(body["resolution"], "1080p")
+        self.assertEqual(body["aspect_ratio"], "16:9")
+        self._clear()
+
+        # 图生视频：aspect_ratio 是文生视频专用，首帧方式不能带（否则 400）
+        asyncio.run(self._video_run("kling-v4.5-preview", mode="image_to_video",
+                                    images=[{"url": "/assets/output/ref.png", "role": "first_frame"}],
+                                    duration=5, aspect_ratio="16:9", resolution="1080p"))
+        body = self._last_video_body()
+        self.assertNotIn("aspect_ratio", body)
+        self.assertEqual(len(body.get("image_with_roles") or []), 1)
+        self._clear()
+
+    def test_pixverse_v7_reference_fields_and_first_frame(self):
+        asyncio.run(self._video_run("pixverse-v7", duration=10, aspect_ratio="16:9", resolution="720p"))
+        body = self._last_video_body()
+        self.assertEqual(body["model"], "pixverse-v7")
+        self.assertEqual(body["duration"], 10)
+        self.assertEqual(body["resolution"], "720p")
+        self.assertEqual(body["aspect_ratio"], "16:9")
+        self.assertNotIn("audio", body, "audio 默认 false：没开就不发字段")
+        self._clear()
+
+        # 单图首帧：image_urls 只能 1 张，且首帧方式不发 aspect_ratio
+        asyncio.run(self._video_run("pixverse-v7", mode="image_to_video",
+                                    images=[{"url": "/assets/output/ref.png", "role": "first_frame"}],
+                                    duration=5, aspect_ratio="16:9", resolution="720p"))
+        body = self._last_video_body()
+        self.assertEqual(len(body.get("image_urls") or []), 1)
+        self.assertNotIn("image_with_roles", body)
+        self.assertNotIn("aspect_ratio", body)
+        self._clear()
+
+        # 参考生视频（Fusion）：走 *_references 对象数组，不是 image_urls；也不发 omni_reference_task_type
+        imagess = [{"url": "/assets/output/ref.png", "role": "reference_image"} for _ in range(3)]
+        asyncio.run(self._video_run("pixverse-v7", mode="reference_to_video", images=imagess,
+                                    duration=10, aspect_ratio="16:9", resolution="2k"))
+        body = self._last_video_body()
+        self.assertEqual(len(body.get("image_references") or []), 3)
+        self.assertTrue(all(set(item) == {"url"} for item in body["image_references"]))
+        self.assertNotIn("image_urls", body)
+        self.assertNotIn("omni_reference_task_type", body)
+        self.assertEqual(body.get("aspect_ratio"), "16:9")
+        self.assertEqual(body.get("resolution"), "2k")
+        self._clear()
+
+        asyncio.run(self._video_run("pixverse-v7", duration=5, aspect_ratio="16:9",
+                                    resolution="720p", generate_audio=True))
+        self.assertIs(self._last_video_body().get("audio"), True)
+        self._clear()
+
+
+    def test_nano_banana_3_ext_uses_aspect_ratio_field(self):
+        # 2026-12-14 Ext 文档：比例字段叫 aspect_ratio（不是官方版的 size）
+        self.generate_image("nano-banana-3-ext", refs=[], size="16:9", resolution="2K")
+        body = self.image_body("nano-banana-3-ext")
+        self.assertEqual(body.get("aspect_ratio"), "16:9")
+        self.assertNotIn("size", body)
+        self.assertEqual(body.get("resolution"), "2K")
+        self.assertEqual(body.get("n"), 1)
+        # 别名 gemini-nano-banana-3-ext 走同一条能力（最长 key 命中 ext，不落到官方版）
+        self.generate_image("gemini-nano-banana-3-ext", refs=[], size="1:1", resolution="1K")
+        body = self.image_body("gemini-nano-banana-3-ext")
+        self.assertEqual(body.get("aspect_ratio"), "1:1")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -49,7 +49,7 @@ const OFFICIAL_IMAGE = {
     'seedream-5.0-pro': { resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_8, preset: 'seedream-5.0-pro' },
     'seedream-5.0-flash': { resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_8, preset: 'seedream-5.0-pro' },
     'seedream-5.0-lite': { resLevels: ['2k', '3k', '4k'], ratios: SEEDREAM_8, preset: 'seedream-5.0-lite' },
-    'seedream-5-5': { resLevels: ['1k', '1.5k', '2k'], ratios: SEEDREAM_8, preset: 'seedream-5.0-pro' },
+    'seedream-5-5': { resLevels: ['1k', '1.5k', '2k', '4k'], ratios: SEEDREAM_8, preset: 'seedream-5.5' },
     'seedream-4.5': { resLevels: ['2k', '4k'], ratios: SEEDREAM_8 },
     'seedream-4.0': { resLevels: ['1k', '2k', '4k'], ratios: SEEDREAM_8 },
     'agnes-image-25-flash': { resLevels: ['1k', '2k', '3k', '4k'], ratios: SEEDREAM_8, preset: 'agnes-image' },
@@ -238,6 +238,10 @@ async function main(){
      ['seedream-5.0-flash', 'wide', '1.5k', '2048x1152'],
      ['generate_image_seedream_v5_pro', 'square', '1.5k', '1536x1536'],
      ['seedream-5-5', 'wide', '1.5k', '2048x1152'],
+     // 2026-12-05 文档：4K 走Seedream 5.5 自己的精确像素推荐表（不是 gpt-image 的 SIZE_MAP 4k）
+     ['seedream-5-5', 'wide', '4k', '3840x2160'],
+     ['seedream-5-5', 'landscape43', '4k', '3264x2448'],
+     ['seedream-5-5', 'ultrawide', '4k', '4368x1872'],
      ['seedream-5.0-lite', 'square', '3k', '3072x3072'],
      ['agnes-image-25-flash', 'wide', '3k', '3936x2208'],
      // 8K 只有 1:1 是文档原值（2048/4096/8192），其它比例按 8K 长边等比换算
