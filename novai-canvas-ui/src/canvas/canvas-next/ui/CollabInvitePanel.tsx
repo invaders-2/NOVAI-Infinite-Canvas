@@ -61,10 +61,13 @@ export function collabRoleLabel(role: unknown): string {
 
 function normalizeMember(value: unknown, index = 0): CollabMember {
   const raw = asRecord(value);
+  // `??` 遇到空串会停下：gateway 没昵称时 nickname 是 ""，要接着看 username / 其它别名。
+  const name = text(raw.name) || text(raw.nickname) || text(raw.username);
+  const avatarUrl = text(raw.avatarUrl) || text(raw.avatar_url) || text(raw.avatar);
   return {
     userId: text(raw.userId ?? raw.user_id ?? raw.id),
-    name: collabMemberLabel(text(raw.name ?? raw.nickname ?? raw.username), index),
-    avatarUrl: text(raw.avatarUrl ?? raw.avatar_url ?? raw.avatar),
+    name: collabMemberLabel(name, index),
+    avatarUrl,
     color: text(raw.color),
     role: collabRoleOf(raw.role, "editor"),
     online: raw.online === true,
@@ -567,7 +570,7 @@ export function CollabInvitePanel({ ctl, close, back }: { ctl: Ctl; close: () =>
   if (ended || live.status === "closed" || live.closedReason) {
     return <div className="nshare nshare-collab" data-collab-panel data-collab-state="closed">
       {head}
-      <div className="nshare-hint">协作已结束，这份画布已保存在本机。</div>
+      <div className="nshare-hint">{live.closedReason ? live.closedReason + "，这份画布已保存在本机。" : "协作已结束，这份画布已保存在本机。"}</div>
       {missingNotice ? <div className="nshare-hint" data-collab-missing>{missingNotice}</div> : null}
       <div className="nshare-foot"><button className="nshare-btn" onClick={close}>关闭</button></div>
     </div>;

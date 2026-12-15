@@ -27,7 +27,9 @@ export function CollabStatus() {
   const missing = view.missingAssets.length;
 
   if (view.status === "closed" || view.closedReason) {
-    return <span className="savest collab closed" data-collab-status="closed" data-collab-missing={missing || undefined}>{missing ? "协作已结束，这份已保存在本机 · " + missingMediaNotice(missing) : "协作已结束，这份已保存在本机"}</span>;
+    const ended = view.closedReason || "协作已结束";
+    const line = ended.includes("本机") ? ended : ended + "，这份已保存在本机";
+    return <span className="savest collab closed" data-collab-status="closed" data-collab-missing={missing || undefined}>{missing ? line + " · " + missingMediaNotice(missing) : line}</span>;
   }
   if (view.status === "offline") {
     return <button type="button" className="savest collab offline" data-collab-status="offline" title="网络断开，点击重新连接" onClick={reconnectNow}>已断开，点此重连</button>;

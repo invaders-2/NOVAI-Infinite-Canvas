@@ -203,6 +203,8 @@ async function test(name, fn) {
         assert.ok(invite.includes('data-collab-missing'), '关闭 / 已退出面板显示缺失数量');
         const status = read('novai-canvas-ui/src/canvas/canvas-next/ui/CollabStatus.tsx');
         assert.ok(status.includes('missingMediaNotice(missing)'), '状态行关闭态带缺失数量');
+        assert.ok(status.includes('view.closedReason || "协作已结束"'), '状态行关闭态要显示被移出 / 对方结束的具体原因');
+        assert.ok(invite.includes('live.closedReason ? live.closedReason'), '邀请面板关闭态也要显示具体原因');
         const app = read('novai-canvas-ui/src/canvas/canvas-next/CanvasApp.tsx');
         assert.ok(app.includes('rescueRoomMedia({ store, collab: hub }, roomId)'), 'CanvasApp 用同一套补下函数');
         const closedBranch = app.slice(app.indexOf('if (room.status === "closed")'), app.indexOf('if (room.status === "closed")') + 700);

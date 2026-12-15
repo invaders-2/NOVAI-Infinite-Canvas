@@ -175,6 +175,19 @@ async function test(name, fn) {
         assert.ok(!view.members.some((m) => m.name === 'NOVAI 用户'), '缺昵称不能再用「NOVAI 用户」');
     });
 
+    await test('空串 nickname 不会挡住 username；空 avatarUrl 不会挡住 avatar 字段', () => {
+        const view = panel.collabViewOf({
+            status: 'online', roomId: 'r1', role: 'owner',
+            members: [
+                { user_id: 1, client_id: 'a', nickname: '', username: 'ue7068a8615', avatarUrl: '', avatar_url: '', avatar: '🦊', role: 'owner', online: true, self: true },
+                { user_id: 2, client_id: 'b', nickname: '', username: '', avatarUrl: '', role: 'editor', online: true },
+            ],
+        });
+        assert.equal(view.members[0].name, 'ue7068a8615');
+        assert.equal(view.members[0].avatarUrl, '🦊');
+        assert.equal(view.members[1].name, '协作者 2');
+    });
+
     console.log('[5] 三个显示位都走同一个名字函数');
     await test('Viewport / Chrome / CollabInvitePanel 源码用 collabMemberLabel，不再各自写兜底', () => {
         const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
@@ -184,7 +197,9 @@ async function test(name, fn) {
         assert.ok(chrome.includes('collabMemberLabel(m.name, i)'), '顶部成员用 collabMemberLabel');
         assert.ok(chrome.includes('collabMemberLabel(p.name, i)'), '顶部 peers 兜底也用 collabMemberLabel');
         const invite = read('novai-canvas-ui/src/canvas/canvas-next/ui/CollabInvitePanel.tsx');
-        assert.ok(invite.includes('name: collabMemberLabel(text(raw.name ?? raw.nickname ?? raw.username), index)'), '成员归一化走 collabMemberLabel');
+        assert.ok(invite.includes('name: collabMemberLabel(name, index)'), '成员归一化走 collabMemberLabel');
+        assert.ok(invite.includes('text(raw.nickname) || text(raw.username)'), '空 nickname 不能挡住 username 兜底');
+        assert.ok(invite.includes('text(raw.avatarUrl) || text(raw.avatar_url) || text(raw.avatar)'), '空 avatarUrl 不能挡住 avatar_url / avatar 兜底');
         const memberBlock = invite.slice(invite.indexOf('function normalizeMember'), invite.indexOf('/** store.state.collab'));
         assert.ok(!memberBlock.includes('NOVAI 用户'), '成员归一化里不能再用「NOVAI 用户」');
     });
