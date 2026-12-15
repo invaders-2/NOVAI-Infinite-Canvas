@@ -63,3 +63,13 @@
 - 后台（无窗口）验证：`tsc --noEmit` exit 0；`node tests/run-all.js --ci-baseline` 首次 11 新增失败 → 发现我们第 30 轮在 `stopEdgePan();` 与 `ui.marquee` 断言行之间插了 `delete cnDragging`，破坏 `test_canvas_edge_pan` 的字符串断言。
 - 修：把这行挪到 marquee 兜底之后（`df51207a`）；`test_canvas_edge_pan` 93 断言通过；全量重跑回到 4 基线内 + 10 条旧已知失败。
 - headless 验证不可用于 16.7：rAF 锁 60Hz（候选/基线全 16.7）；headless CPU profile 未能形成有效拖拽（探测点 y=23，未验 dragging-node）。
+
+
+## 第 49 轮：headless 的相对验证（CDP Performance.getMetrics）
+
+- headless Chrome 的 rAF 被锁 60Hz，帧 p95 不能当 16.7 验收；但 CDP Performance.getMetrics 的累计量可以相对比较。
+- headless 48 帧 zoomanim（DPR2，两轮）：
+  - base TaskDuration 2282/2856ms、RecalcStyle 1772/2137ms、Script 134/184、Layout 72/94 → 帧 p95 83–100。
+  - cand TaskDuration 268/303ms、RecalcStyle 54/62ms、Script 84/95、Layout 24/27 → 帧 p95 16.7（被 60Hz 截断）。
+  - 主线程工作量约降 8.5–9.4 倍。
+- 该验证不弹窗、不抢焦点。
