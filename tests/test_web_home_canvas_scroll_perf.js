@@ -27,7 +27,7 @@ ok(!/watch\(\[query, sort, canvases, activeFolderId\]/.test(list), '数据刷新
 ok(/const skipListAnim = ref\(false\)/.test(list) && /:name="skipListAnim \? 'card-skip' : 'card'"/.test(list), '筛选切换时跳过逐张退场动效，正常列表动效保留');
 ok(/const thumbsCache = new WeakMap\(\)/.test(list) && /const timeTextCache = new Map\(\)/.test(list), '缩略图与时间文案在重渲染间复用');
 ok(/import \{ assetPreviewUrl, zhCompare \} from '\.\.\/assets\/lib\/util\.js';/.test(list) && /if \(mode === 'name'\) return zhCompare\(a\.title, b\.title\);/.test(list), '按名称排序复用共享中文 Collator');
-ok(/const RES_SCALE = 0\.25;/.test(veil) && /const FRAME_MS = 1000 \/ 12;/.test(veil), '光幕降到 0.25 分辨率 / 12fps，仍有完整画面与交互');
+ok(/const RES_SCALE = 0\.35;/.test(veil) && /const FRAME_MS = 1000 \/ 24;/.test(veil), '按用户“不能失去视觉效果”要求，光幕恢复原 0.35 分辨率 / 24fps');
 ok(/preserveDrawingBuffer: true/.test(veil) && /prefers-reduced-motion/.test(veil) && /IntersectionObserver/.test(veil), '光幕的旧正确性保护（首帧不黑、低动态偏好、隐藏暂停）都保留');
 
 console.log('首页与画布列表滚动回归：' + pass + ' 项通过');
