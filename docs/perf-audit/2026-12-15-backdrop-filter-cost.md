@@ -118,3 +118,12 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 宿主机 load 15–41（DeepSeek Harness、NOVAI 正式版、Antigravity 等占 CPU/GPU）；60fps 硬线在负载波动下 p95 噪声很大，需要低干扰测量窗口或空载机确认。已向用户询问能否放空；用户未回答前按任务继续做「同轮 A/B」。
 - Windows 真机复核未做。
 - 被删 backdrop-filter 的玻璃质感以静态色 + 阴影保留；按用户选定的「B：并排肉眼看不出区别」验收；若要求逐像素一致会不通过。
+
+
+## 追加：画布缩放的 --zinv / --zui 防抖（第 2 轮）
+
+- 补记测量：**48 帧连续 setView 动画缩放**（k 0.15→0.60，DPR2，AB/BA 两轮）：base p95 133.8/111.9 → 候选 **47.5/61.9ms**，p50 68.9→28.6ms，fps 12.8→31.5。仍不过 16.7ms。
+- 机制：`--zinv`/`--zui` 是两个从 #world 继承的 CSS 自定义属性；每步 view 变化写一次，会让 1000 节点全子树 RecalcStyle（原 trace 626ms/1.5s）。注入实验：同时不写这两个变量，缩放 p95 77–103→30–34.5ms。
+- 落地：`Viewport.tsx` 的 apply 中把两步写入收敛到 `syncZoomVars()`；连续变化 clearTimeout 并重置 140ms 计时，停手后写一次；首次应用立即写。
+- 仍剩：候选每帧 29–40ms 的 trace 里 v8.callFunction 925ms（own tick 337 / React 305 / QH 眼睛 rAF 143 / apply 102）与 GPU 2256ms；下一步看 Minimap、Edges 的 view 订阅与 QH rAF。
+- 相关：`/tmp/novai-canvas-zoom-exp2.json`（变量屏蔽对照）、`novai-canvas-zoomanim2.log`（48 帧 A/B）。

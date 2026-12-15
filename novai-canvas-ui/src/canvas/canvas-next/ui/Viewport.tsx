@@ -332,6 +332,15 @@ export function Viewport() {
         if (tiny) world.dataset.tiny = "1"; else delete world.dataset.tiny;
       }
     };
+    let zoomVarsTimer = 0;
+    const syncZoomVars = (v: { k: number }) => {
+      const raw = 1 / v.k;
+      const z = raw <= 1 ? "1" : (Math.round(raw * 24) / 24).toFixed(3);
+      if (z !== zinv) { zinv = z; world.style.setProperty("--zinv", z); }
+      // 界面级浮层（分组 / 堆叠工具条）用精确 1/k：不受名字那套 max(1,…) 钳制影响。
+      const zu = raw.toFixed(5);
+      if (zu !== zui) { zui = zu; world.style.setProperty("--zui", zu); }
+    };
     const apply = () => {
       raf = 0;
       const v = store.state.view;
@@ -343,11 +352,16 @@ export function Viewport() {
       //   · k < 1 时按 1/24 量化（24px 的小按钮每档差不到 1px，看不出来），重算次数降到 1/8 左右。
       const raw = 1 / v.k;
       const z = raw <= 1 ? "1" : (Math.round(raw * 24) / 24).toFixed(3);
-      if (z !== zinv) { zinv = z; world.style.setProperty("--zinv", z); }
-      // 界面级浮层（分组 / 堆叠工具条）用精确 1/k：不受名字那套 max(1,…) 钳制影响。
-      // 和 --zinv 同一次 rAF 写入，不额外触发 React 渲染。
       const zu = raw.toFixed(5);
-      if (zu !== zui) { zui = zu; world.style.setProperty("--zui", zu); }
+      if (z !== zinv || zu !== zui) {
+        // 连续滚轮/动画缩放时，每一步都改两个继承变量 → 整个 #world 子树每步 RecalcStyle（1000 节点 × 8 步实测 ~626ms）。
+        // 真正的防抖：连续变化一直重置 140ms 计时，停手后才写一次；初次应用立即写，不会让首屏反向缩放值缺席。
+        if (!zinv && !zui) syncZoomVars(v);
+        else {
+          window.clearTimeout(zoomVarsTimer);
+          zoomVarsTimer = window.setTimeout(() => { zoomVarsTimer = 0; syncZoomVars(store.state.view); }, 140);
+        }
+      }
       // 只有缩小态才给分组 / 堆叠名字加「压过相邻节点 + 按节点屏幕宽度截断」两条规则（跨过 k=1 切一次，
       // 不是每帧写）：k≥1 时分组 / 堆叠的标题和改动前逐像素一致。
       const isZoomedOut = z !== "1";
@@ -371,7 +385,7 @@ export function Viewport() {
     };
     apply();
     const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(apply); });
-    return () => { off(); if (raf) cancelAnimationFrame(raf); resetVisibleNodes(); };
+    return () => { off(); if (raf) cancelAnimationFrame(raf); clearTimeout(zoomVarsTimer); resetVisibleNodes(); };
   }, [ctl]);
 
   // 空格拖动画布

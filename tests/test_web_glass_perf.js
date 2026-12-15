@@ -51,5 +51,10 @@ ok(ME.includes('watch([q, kindFilter, sort, statusFilter, tab], () => { workLimi
 ok(ME.includes('watch(visibleList, list => { workLimit.value = Math.min(Math.max(workLimit.value, WORK_FIRST_BATCH), Math.max(WORK_FIRST_BATCH, list.length)); });'), '数据刷新只收拢 workLimit，不回卷已展开的批次');
 ok(ME.includes('<button type="button" class="nv-btn sm" @click="renderMoreWorks"><NvIcon name="chev" />继续加载（还有 {{ restWorks }} 个）</button>'), '继续加载按钮文案/图标与列表一致');
 
+const VIEWPORT = read('novai-canvas-ui/src/canvas/canvas-next/ui/Viewport.tsx');
+ok(VIEWPORT.includes('let zoomVarsTimer = 0;') && VIEWPORT.includes('const syncZoomVars = (v: { k: number }) => {'), '缩放反向缩放变量写到 syncZoomVars 统一入口');
+ok(VIEWPORT.includes('clearTimeout(zoomVarsTimer)') && VIEWPORT.includes('syncZoomVars(store.state.view); }, 140)'), '连续缩放时防抖 140ms 合并全树样式重算，并在卸载时清理定时器');
+ok(VIEWPORT.includes('if (!zinv && !zui) syncZoomVars(v);'), '首次应用仍立即写反向缩放变量');
+
 console.log('玻璃/渐隐性能回归：' + pass + ' 项通过');
 console.log('全部通过');
