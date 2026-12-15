@@ -81,11 +81,12 @@ check('空文件夹 / 空列表文案在', /这个文件夹还是空的/.test(tp
 
 // [2] 文件夹卡与画布卡共用网格，文件夹在前
 console.log('[2] .cl-grid：FolderCard 与 .cl-card 同网格，文件夹在前');
-const gridStart = tpl.indexOf('<TransitionGroup v-else tag="div" name="card" class="cl-grid"');
+const gridStart = tpl.indexOf('<TransitionGroup v-else tag="div" :name="skipListAnim ? \'card-skip\' : \'card\'" class="cl-grid"');
 const gridEnd = tpl.indexOf('</TransitionGroup>', gridStart);
 const folderIdx = tpl.indexOf('<FolderCard');
 const cardIdx = tpl.indexOf('class="cl-card"', gridStart);
 check('存在 .cl-grid 的 TransitionGroup', gridStart > 0 && gridEnd > gridStart);
+check('正常新增/删除卡片仍用 card 动效，筛选切换临时换 card-skip', /:name="skipListAnim \? 'card-skip' : 'card'"/.test(tpl));
 check('FolderCard 在 .cl-grid 内', folderIdx > gridStart && folderIdx < gridEnd);
 check('画布卡片在 .cl-grid 内', cardIdx > gridStart && cardIdx < gridEnd);
 check('文件夹排在画布前', folderIdx > 0 && cardIdx > folderIdx);

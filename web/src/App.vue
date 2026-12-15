@@ -122,7 +122,7 @@ onBeforeUnmount(() => {
         <div class="body">
             <main class="stage">
                 <HomePage v-if="state.visited.home" v-show="isHome" class="stage-page home-page" />
-                <CanvasListPage v-show="state.active === 'canvas' && !state.canvasOpen" />
+                <CanvasListPage v-if="state.visited.canvas" v-show="state.active === 'canvas' && !state.canvasOpen" />
                 <AssetsPage v-if="state.visited['asset-manager']" v-show="state.active === 'asset-manager'" class="stage-page" />
                 <MarketPage v-if="state.visited.store" v-show="state.active === 'store'" class="stage-page" />
                 <CommunityPage v-if="state.visited.community" v-show="state.active === 'community'" class="stage-page" />

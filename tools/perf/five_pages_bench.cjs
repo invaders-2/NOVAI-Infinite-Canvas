@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// 五页面性能对照：同一脚本、同一套合成规模和同一 Chrome，输出可比较的 CPU/长任务/帧时间。
+// 六页面性能对照（首页 / 画布列表 / 应用市场 / 素材库 / 社区 / 我的）：同一脚本、同一套合成规模和同一 Chrome。
+// 先在各页默认状态量滚动帧时间（不做搜索筛选），再测切回与交互。
 // 只读性能验收，不改业务数据；后端必须由调用方在独立端口/临时数据目录启动。
-// 用法：node tools/perf/five_pages_bench.cjs --base http://127.0.0.1:3941 --out /tmp/five-pages.json
+// 用法：node tools/perf/five_pages_bench.cjs --base http://127.0.0.1:3941 --out /tmp/six-pages.json
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -142,9 +143,9 @@ function installRoutes(context, fx) {
   });
 }
 
-const ROOTS = { home: '.hp', store: '.mk', 'asset-manager': '.am', community: '.cm', me: '.mp' };
-const READY = { home: '.hp', store: '.mk .mk-head', 'asset-manager': '.am .am-cols', community: '.cm .cm-head', me: '.mp .mp-head' };
-const NAVL = { home: '首页', store: '应用市场', 'asset-manager': '素材库', community: '社区', me: '我的' };
+const ROOTS = { home: '.hp', canvas: '.cl', store: '.mk', 'asset-manager': '.am', community: '.cm', me: '.mp' };
+const READY = { home: '.hp', canvas: '.cl-in', store: '.mk .mk-head', 'asset-manager': '.am .am-cols', community: '.cm .cm-head', me: '.mp .mp-head' };
+const NAVL = { home: '首页', canvas: '画布', store: '应用市场', 'asset-manager': '素材库', community: '社区', me: '我的' };
 
 async function cdpMetrics(session) { const { metrics } = await session.send('Performance.getMetrics'); const o = {}; for (const m of metrics) o[m.name] = m.value; return o; }
 function metricDelta(a, b) {
@@ -254,20 +255,23 @@ async function main() {
     console.log('SCROLL AFTER', await page.evaluate(() => ({ cls: document.documentElement.className, events: window.__scrollEvents, bf: getComputedStyle(document.querySelector('.hp-composer')).backdropFilter, topbar: getComputedStyle(document.querySelector('.tb-fx i')).backdropFilter })));
     await browser.close(); return;
   }
+  if (process.env.JUST_HOME_IDLE === '1') {
+    await idleFrames('just:home-idle', 3000);
+    console.log('JUST HOME IDLE', JSON.stringify(results[results.length - 1]));
+    await scrollFrames('just:home-scroll', '.hp-scroll');
+    console.log('JUST HOME SCROLL', JSON.stringify(results[results.length - 1]));
+    fs.writeFileSync('/tmp/novai-just-home-frame.json', JSON.stringify(results.slice(-2)));
+    await browser.close(); return;
+  }
   if (process.env.DIAG_HOME === '1') {
     const noBlur = '{ backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }';
     const conds = [
-      ['cover', '.hp-cover-sheet' + noBlur],
-      ['composer', '.hp-composer' + noBlur],
-      ['recent', '.hp-new, .hp-pj, .hp-tpl-search' + noBlur],
-      ['tags', '.hp-card::after, .hp-card .tag, .hp-card .use' + noBlur],
-      ['topbars', '.tb-fx i, .bt-fx i' + noBlur],
-      ['allhome', '.hp *' + noBlur],
       ['no-veil', '.nv-veil { display: none !important; }'],
-      ['contain-cover', '.hp-cover { contain: paint; }'],
-      ['contain-card', '.hp-card { contain: paint; }'],
-      ['contain-both', '.hp-cover, .hp-card { contain: paint; }'],
-      ['isolate-both', '.hp-cover, .hp-card { isolation: isolate; }'],
+      ['allhome', '.hp *' + noBlur],
+      ['cv-card', '.hp-card { content-visibility: auto; }'],
+      ['cv-card-intr', '.hp-card { content-visibility: auto; contain-intrinsic-block-size: auto 300px; }'],
+      ['cv-sections', '.hp-tpl, .hp-com { content-visibility: auto; contain-intrinsic-block-size: auto 1000px; }'],
+      ['cv-all', '.hp-card, .hp-tpl, .hp-com { content-visibility: auto; }'],
     ];
     await page.evaluate(() => { const st = document.createElement('style'); st.id = 'diag-style'; document.head.appendChild(st); });
     for (let round = 0; round < 2; round++) {
@@ -301,12 +305,25 @@ async function main() {
     console.log('CPU PROFILE TOP', JSON.stringify(top, null, 2));
     await browser.close(); return;
   }
-  for (const id of ['store', 'asset-manager', 'community', 'me']) await measureFirst(id);
-  for (let r = 0; r < ROUNDS; r++) { for (const id of ['home', 'store', 'asset-manager', 'community', 'me']) await measureRevisit(id); }
+  for (const id of ['canvas', 'store', 'asset-manager', 'community', 'me']) await measureFirst(id);
+
+  // 先在各页默认状态（没有搜索筛选）量滚动，再切回与交互；搜索会把列表缩小，不能拿它当滚动基線。
+  await nav('home'); await page.waitForTimeout(250);
+  if (process.env.PROFILE_HOME === '1') {
+    await session.send('Profiler.enable'); await session.send('Profiler.setSamplingInterval', { interval: 1000 }); await session.send('Profiler.start');
+    await idleFrames('home:idle-frames', 3000);
+    const prof = await session.send('Profiler.stop'); console.log('HOME IDLE CPU PROFILE TOP', JSON.stringify(topCpuProfile(prof.profile, '/tmp/novai-home-idle.cpuprofile'), null, 2));
+  } else { await idleFrames('home:idle-frames', 3000); }
+  for (const [id, sel] of [['home', '.hp-scroll'], ['canvas', '.cl'], ['store', '.mk'], ['asset-manager', '.am-scroll'], ['community', '.cm'], ['me', '.mp']]) { await nav(id); await page.waitForTimeout(300); await scrollFrames('scroll:' + id, sel); }
+
+  for (let r = 0; r < ROUNDS; r++) { for (const id of ['home', 'canvas', 'store', 'asset-manager', 'community', 'me']) await measureRevisit(id); }
 
   // 页面内交互：切换标签 / 搜索 / 打开面板。
+  await nav('canvas'); await page.waitForTimeout(300);
+  let snap = await snapshot('canvas:search'); await page.locator('.cl-search input').fill('画布 0999'); await page.waitForTimeout(300); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await finish(snap);
+
   await nav('store'); await page.waitForTimeout(250);
-  let snap = await snapshot('store:tab-skill'); await page.locator('.mk-tabs button', { hasText: '技能' }).first().click(); await page.waitForTimeout(300); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await finish(snap);
+  snap = await snapshot('store:tab-skill'); await page.locator('.mk-tabs button', { hasText: '技能' }).first().click(); await page.waitForTimeout(300); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await finish(snap);
   snap = await snapshot('store:search'); await page.locator('.mk-search input').fill('合成技能 12'); await page.waitForTimeout(300); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await finish(snap);
 
   await nav('community'); await page.waitForTimeout(300);
@@ -329,17 +346,8 @@ async function main() {
   await page.locator('.am-src .am-tr').filter({ hasText: '画布里的' }).first().click().catch(() => {}); await page.waitForTimeout(300);
   snap = await snapshot('asset:search'); await page.locator('.am-main input[type=search]').fill('画布素材 49'); await page.waitForTimeout(350); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await finish(snap);
 
-  // 空载帧时间：首页打字机 / 光幕 + 各页自动轮播；随后连续滚动帧时间。
-  await nav('home'); await page.waitForTimeout(250);
-  if (process.env.PROFILE_HOME === '1') {
-    await session.send('Profiler.enable'); await session.send('Profiler.setSamplingInterval', { interval: 1000 }); await session.send('Profiler.start');
-    await idleFrames('home:idle-frames', 3000);
-    const prof = await session.send('Profiler.stop'); console.log('HOME IDLE CPU PROFILE TOP', JSON.stringify(topCpuProfile(prof.profile, '/tmp/novai-home-idle.cpuprofile'), null, 2));
-  } else { await idleFrames('home:idle-frames', 3000); }
-  for (const [id, sel] of [['home', '.hp-scroll'], ['store', '.mk'], ['community', '.cm'], ['me', '.mp'], ['asset-manager', '.am-scroll']]) { await nav(id); await page.waitForTimeout(200); await scrollFrames('scroll:' + id, sel); }
-
   await page.evaluate(() => { if (window.__perfProbe) window.__perfProbe.frameGen = (window.__perfProbe.frameGen || 0) + 1; });
-  const out = { label: LABEL, base: BASE, time: new Date().toISOString(), viewport: '1440x900@1', rounds: ROUNDS, fixture: { canvases: 1000, community: 300, assetItems: 5000, assetLibraries: 4, canvasAssets: 5000, canvasAssetsCanvases: 1000, localAssets: 2000, prompts: 1700, storeItems: 250, mcpServers: 30 }, nav: navEntry, pageErrors, results };
+  const out = { label: LABEL, base: BASE, time: new Date().toISOString(), viewport: '1440x900@1', rounds: ROUNDS, fixture: { canvases: 1000, canvasList: 1000, community: 300, assetItems: 5000, assetLibraries: 4, canvasAssets: 5000, canvasAssetsCanvases: 1000, localAssets: 2000, prompts: 1700, storeItems: 250, mcpServers: 30 }, nav: navEntry, pageErrors, results };
   fs.mkdirSync(path.dirname(OUT), { recursive: true }); fs.writeFileSync(OUT, JSON.stringify(out, null, 2));
   console.log(JSON.stringify({ out: OUT, label: LABEL, rows: results.length, pageErrors: pageErrors.length }, null, 2));
   for (const r of results) { if (r.frames) console.log(r.name, 'task', r.taskMs, 'script', r.scriptMs, 'frames', JSON.stringify(r.frames)); else if (r.taskMs != null) console.log(r.name, 'task', r.taskMs, 'script', r.scriptMs, 'long', r.longTasks, 'ready', r.readyMs, 'api', r.apiRequests); }

@@ -18,7 +18,7 @@ import {
     uploadCanvasToCloud,
 } from '../../lib/cloud.js';
 import { openCanvasUrl } from '../../lib/bridge.js';
-import { assetPreviewUrl } from '../assets/lib/util.js';
+import { assetPreviewUrl, zhCompare } from '../assets/lib/util.js';
 
 const SORT_KEY = 'novai_canvas_list_sort';
 const THUMB_W = 480;          // 卡片缩略图长边；原图只在打开画布/大图预览时用
@@ -56,16 +56,24 @@ async function getJSON(url, opts) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
 }
+function sameJson(a, b) {
+    try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; }
+}
 async function loadCanvases() {
-    try { const d = await getJSON('/api/canvases', { cache: 'no-store' }); canvases.value = d.canvases || []; } catch (e) { /* 服务没起来时保留旧数据 */ }
+    try {
+        const d = await getJSON('/api/canvases', { cache: 'no-store' });
+        const next = d.canvases || [];
+        if (!sameJson(next, canvases.value)) canvases.value = next;
+    } catch (e) { /* 服务没起来时保留旧数据 */ }
 }
 // 文件夹接口没上线 / 读失败时按「没有文件夹」处理：列表退化成原来的平铺画布，不会白屏
 async function loadFolders() {
     try {
         const d = await getJSON('/api/canvas-folders', { cache: 'no-store' });
-        folders.value = Array.isArray(d.folders) ? d.folders : [];
+        const next = Array.isArray(d.folders) ? d.folders : [];
+        if (!sameJson(next, folders.value)) folders.value = next;
     } catch (e) {
-        folders.value = [];
+        if (folders.value.length) folders.value = [];
     }
     if (activeFolderId.value && !folders.value.some(f => f.id === activeFolderId.value)) activeFolderId.value = '';
 }
@@ -75,7 +83,11 @@ async function loadAll() {
     loadTrash();
 }
 async function loadTrash() {
-    try { const d = await getJSON('/api/canvases/trash'); trash.value = d.canvases || []; } catch (e) {}
+    try {
+        const d = await getJSON('/api/canvases/trash');
+        const next = d.canvases || [];
+        if (!sameJson(next, trash.value)) trash.value = next;
+    } catch (e) {}
 }
 
 const folderById = computed(() => new Map(folders.value.map(f => [f.id, f])));
@@ -96,7 +108,7 @@ const shownFolders = computed(() => (activeFolder.value ? [] : folders.value.fil
 const shown = computed(() => {
     const mode = sort.value;
     return viewCanvases.value.filter(c => matchText(c.title)).slice().sort((a, b) => {
-        if (mode === 'name') return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN', { numeric: true });
+        if (mode === 'name') return zhCompare(a.title, b.title);
         if (mode === 'created') return (b.created_at || 0) - (a.created_at || 0);
         return (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0);
     });
@@ -105,7 +117,19 @@ const renderLimit = ref(FIRST_BATCH);
 const renderList = computed(() => shown.value.slice(0, renderLimit.value));
 const restCount = computed(() => Math.max(0, shown.value.length - renderLimit.value));
 function renderMore() { renderLimit.value = Math.min(shown.value.length, renderLimit.value + BATCH); }
-watch([query, sort, canvases, activeFolderId], () => { renderLimit.value = FIRST_BATCH; });
+// 搜索 / 排序 / 换文件夹才回到首批；数据刷新（例如从别的页面切回来）不应把用户已展开的批次打回 12 张。
+// 筛选切换可能一次移除上百张卡：此时暂停逐张退场动效，否则每个退场元素都要量过渡，布局会拖到近 1 秒。
+const skipListAnim = ref(false);
+let skipListAnimTimer = 0;
+watch([query, sort, activeFolderId], () => {
+    skipListAnim.value = true;
+    renderLimit.value = FIRST_BATCH;
+    clearTimeout(skipListAnimTimer);
+    skipListAnimTimer = setTimeout(() => { skipListAnim.value = false; }, 80);
+});
+watch(canvases, () => {
+    renderLimit.value = Math.min(Math.max(renderLimit.value, FIRST_BATCH), Math.max(FIRST_BATCH, shown.value.length));
+});
 
 const label = computed(() => {
     if (query.value.trim()) return `找到 ${shownFolders.value.length + shown.value.length} 个`;
@@ -121,14 +145,27 @@ function pickSort(id) {
 function folderThumbs(f) {
     return (f.thumbnails || []).filter(Boolean).slice(0, 3).map(u => thumbSrc(u));
 }
+const timeTextCache = new Map();
 function formatTime(value) {
     if (!value) return '--';
     const raw = Number(value);
+    if (timeTextCache.has(raw)) return timeTextCache.get(raw);
     const d = new Date(raw < 1e10 ? raw * 1000 : raw);
-    if (Number.isNaN(d.getTime())) return '--';
-    return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    let out = '--';
+    if (!Number.isNaN(d.getTime())) out = d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    if (timeTextCache.size > 2048) timeTextCache.clear();
+    timeTextCache.set(raw, out);
+    return out;
 }
-function thumbsOf(c) { return (c.thumbnails || []).filter(Boolean).slice(0, 4); }
+const thumbsCache = new WeakMap();
+function thumbsOf(c) {
+    const source = c.thumbnails;
+    const hit = thumbsCache.get(c);
+    if (hit && hit.source === source) return hit.value;
+    const value = (source || []).filter(Boolean).slice(0, 4);
+    thumbsCache.set(c, { source, value });
+    return value;
+}
 const failedPreview = ref(new Set());   // 缩略图接口失败的图回落原图；原图也失败才移除
 function thumbSrc(u) { return failedPreview.value.has(u) ? u : assetPreviewUrl(u, THUMB_W); }
 function onThumbError(c, u) {
@@ -957,7 +994,8 @@ async function runConfirm() {
 
 /* ───────── 生命周期 ───────── */
 const visible = computed(() => state.active === 'canvas' && !state.canvasOpen);
-watch(visible, v => { if (v) { loadAll(); refreshCloudTransfers(); } });
+// immediate：App 用 v-if="state.visited.canvas" 后，首次进入才挂载；挂载时 visible 已经为 true。
+watch(visible, v => { if (v) { loadAll(); refreshCloudTransfers(); } }, { immediate: true });
 // 登录 / 退出：列表范围跟着变（登录=自己的+共享的；未登录=本机全量），共享入口同步显示/隐藏
 watch(() => auth.loggedIn, () => { probeAuth(); loadAll(); });
 // 云账号登录 / 退出：待恢复提示条跟着刷新（新电脑登录后这里会出现「有 N 份云端画布待恢复」）
@@ -997,7 +1035,7 @@ async function onOpenId(e) {
     try { const d = await getJSON('/api/canvases/' + encodeURIComponent(id)); if (d.canvas) open(d.canvas); } catch (err) {}
 }
 onMounted(() => {
-    loadAll();
+    // 不再在隐藏状态下 loadAll：首次进入由 visible 的 immediate watch 负责，避免启动时白拉 1,000 张画布和重复请求。
     probeAuth();
     syncCloud();
     if (typeof IntersectionObserver === 'function') {
@@ -1012,6 +1050,7 @@ onMounted(() => {
     window.addEventListener('novai-canvas-focus', loadAll);
 });
 onBeforeUnmount(() => {
+    clearTimeout(skipListAnimTimer);
     if (moreIO) { moreIO.disconnect(); moreIO = null; }
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('click', onDocClick);
@@ -1120,7 +1159,7 @@ onBeforeUnmount(() => {
                 <h2 class="t2">没有匹配的画布</h2>
                 <p class="p">换个关键词试试</p>
             </div>
-            <TransitionGroup v-else tag="div" name="card" class="cl-grid" :class="{ 'has-folders': !activeFolder && folders.length }">
+            <TransitionGroup v-else tag="div" :name="skipListAnim ? 'card-skip' : 'card'" class="cl-grid" :class="{ 'has-folders': !activeFolder && folders.length }">
                 <FolderCard v-for="(f, i) in shownFolders" :key="'folder-' + f.id"
                             :folder="f" :thumbs="folderThumbs(f)" :time-text="formatTime(f.updated_at || f.created_at)"
                             :manage="manage" :picked="manage && picked.has(folderKey(f.id))" :drop-target="dropFolderId === f.id" :data-folder-id="f.id" :menu-open="folderMenuFor === f.id"
