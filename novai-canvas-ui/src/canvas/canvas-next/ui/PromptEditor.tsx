@@ -38,13 +38,15 @@ type AtMark = { text: Text; at: number };
 
 export type PromptEditorProps = {
   node: CanvasNode; value: string; placeholder: string; className?: string;
-  /** 编辑器 DOM 的 id：面板里默认 gpPrompt；全屏弹窗用 pvPrompt，避免两个编辑器同时挂载时 id 撞车 */
+  /** 编辑器 DOM 的 id：面板与展开弹层默认都用 gpPrompt（展开时原面板不再渲染编辑器） */
   id?: string;
   onChange: (v: string, opts?: { mention?: boolean }) => void;
   onCommit: (v: string) => void;
   onSend: () => void; onEscape: () => void;
   /** 光标前刚输入了「/」（图片节点的快捷指令）：把编辑器元素交给调用方去锚浮层 */
   onSlash?: (el: HTMLElement) => void;
+  /** 双击 @ 引用胶囊：调用方接管定位（展开态先收起弹层再定位）；不传时默认 ctl.focusNode(id) */
+  onLocate?: (id: string) => void;
 };
 
 /** 缩略图 / 输入菜单直接操作编辑器里的引用胶囊（复用编辑器自己的 DOM 与光标逻辑） */
@@ -471,7 +473,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
     }
     c.classList.remove("pick"); void c.offsetWidth; c.classList.add("pick");
   };
-  const onDbl = (e: React.MouseEvent) => { const c = chipOf(e.target); if (c && store.node(c.dataset.ref!)) { e.preventDefault(); ctl.focusNode(c.dataset.ref!); } };
+  const onDbl = (e: React.MouseEvent) => { const c = chipOf(e.target); if (c && store.node(c.dataset.ref!)) { e.preventDefault(); if (propsRef.current.onLocate) propsRef.current.onLocate(c.dataset.ref!); else ctl.focusNode(c.dataset.ref!); } };
   useEffect(() => () => store.setUI({ hlEdge: null, hlNode: null }), [store]);
   // pin 住之后：Esc 或点卡片外部（capture 阶段，别误伤编辑器）关掉
   useEffect(() => {

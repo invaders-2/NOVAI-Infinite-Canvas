@@ -1,34 +1,19 @@
 /**
- * 提示词全屏弹窗：复用面板同一个 PromptEditor（@ 引用胶囊、输入法、拖词、/ 快捷指令都照常），
- * 关掉即保存（Esc / 点遮罩 / 点 × / Cmd+Enter 四条路径都走卸载 cleanup 的 onDone，写回走 commitPrompt 可撤销）。
- *   · 文本是受控的：面板的 draft 就是唯一数据源，所以弹窗里的 / 快捷指令、@ 插入和面板完全一致；
- *   · 标题行只有「提示词」+ 节点 · 模型，没有完成按钮；
- *   · @ 候选菜单 / 胶囊预览由编辑器自己 portal 到 .cn-root，弹窗打开时用 CSS 把它们的层级抬到弹窗之上。
- * 尺寸 / 磨砂底：磨砂沿用 canvas-next.css 的 .modal 玻璃配方，这里只覆盖几何（全屏左右留白 + 内容区独立滚动）。
+ * 节点编辑器展开弹层：GenPanel 在 expanded 时把同一份 UI 经 portal 挂到这里，
+ * 顶部 / 底部固定、中间滚动；点空白遮罩、右上角收起、Esc（仅在二级浮层都没开时）关闭。
+ * 不占用 overlay 的全局唯一弹窗槽位 —— 那样会被预设提示词 / 模型目录弹窗顶掉。
  */
-import { useEffect, useRef, useState } from "react";
-import { title } from "../actions";
-import { useCtl, useS } from "./ctx";
-import { ModalHead, openModal } from "./overlay";
-import { PromptEditor } from "./PromptEditor";
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { modalOpen, popOpen } from "./overlay";
 import "./prompt-preview.css";
 
-export type PromptPreviewOpts = {
-  nodeId: string;
-  /** 打开时的提示词（面板草稿）；弹窗内部自己承接编辑，关闭时用 onDone 写回 */
-  prompt: string;
-  placeholder: string;
-  /** 只有插入 @ 引用这类需要立刻落到节点上的改动才回调（面板据此切引用模式）；纯打字不进 store */
-  onChange?: (v: string, opts?: { mention?: boolean }) => void;
-  /** 关闭时统一写回：面板草稿 + 节点提示词（走 commitPrompt 的 patchGen，可撤销） */
-  onDone: (v: string) => void;
-  /** 图片节点：编辑器里敲「/」的快捷指令菜单；current 是弹窗里的当前文本，apply 把结果写回弹窗 */
-  onSlash?: (el: HTMLElement, current: string, apply: (v: string) => void) => void;
+export type PromptExpandShellProps = {
+  children: ReactNode;
+  video?: boolean;
+  camOpen?: boolean;
+  styleOpen?: boolean;
+  onClose: () => void;
 };
-
-export function openPromptPreview(opts: PromptPreviewOpts) {
-  openModal((close) => <PromptPreview {...opts} close={close} />, "prompt-preview-modal");
-}
 
 function caretToEnd(el: HTMLElement) {
   const r = document.createRange(); r.selectNodeContents(el); r.collapse(false);
@@ -38,46 +23,68 @@ function caretToEnd(el: HTMLElement) {
   s.removeAllRanges(); s.addRange(r);
 }
 
-/** 弹窗里的编辑器：PromptEditor 根节点 id 是固定的 gpPrompt（面板那个也还在页面上），只能按弹窗作用域找 */
-const editorEl = () => document.querySelector<HTMLElement>("#modal .pv-ed");
+export function PromptExpandShell({ children, video = false, camOpen = false, styleOpen = false, onClose }: PromptExpandShellProps) {
+  const bgRef = useRef<HTMLDivElement>(null);
+  /** 按下遮罩那一刻二级浮层还开着：click 时哪怕 overlay 已把它关掉，也不连展开层一起收 */
+  const skipClickRef = useRef(false);
+  const latest = useRef({ camOpen, styleOpen, onClose });
+  latest.current = { camOpen, styleOpen, onClose };
 
-function PromptPreview({ nodeId, prompt, placeholder, onChange, onDone, onSlash, close }: PromptPreviewOpts & { close: () => void }) {
-  const ctl = useCtl(); const store = ctl.store;
-  const doc = useS((s) => s.doc);
-  const node = doc.nodes.find((n) => n.id === nodeId);
-  // 文本由弹窗自己承接（初值 = 面板草稿）：openModal 只渲染一次，外部 props 不会再变，所以不能拿面板的 draft 当受控值。
-  // latest 给卸载 cleanup 用（关闭时才写回），apply 同时刷新 ref 和 state（「/」快捷指令也走它）。
-  const [text, setText] = useState(prompt);
-  const latest = useRef(prompt);
-  const apply = (v: string) => { latest.current = v; setText(v); };
-  const doneRef = useRef(onDone); doneRef.current = onDone;
-  // 打开它的图标按钮：Esc / 遮罩 / × 最后都走 openModal 自己的卸载，所以焦点在卸载时还回去最稳
-  const returnEl = useRef<HTMLElement | null>(typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null));
+  const layerOpen = () => {
+    const s = latest.current;
+    return popOpen() || modalOpen() || !!s.camOpen || !!s.styleOpen
+      || !!document.querySelector(".cn-root .pm-menu") || !!document.querySelector(".cn-root .pm-prev.open");
+  };
+  const tryEscape = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (layerOpen()) return;
+    e.preventDefault(); e.stopPropagation();
+    latest.current.onClose();
+  };
+
   useEffect(() => {
-    // 焦点进编辑器、光标落末尾（preventScroll：开场动画期间页面不跳）
     const raf = requestAnimationFrame(() => {
-      const el = editorEl();
+      const el = document.getElementById("gpPrompt");
       if (!el) return;
       el.focus({ preventScroll: true });
       caretToEnd(el);
     });
-    const back = returnEl.current;
-    return () => {
-      cancelAnimationFrame(raf);
-      doneRef.current(latest.current);
-      if (back && back.isConnected) back.focus({ preventScroll: true });
-    };
+    return () => cancelAnimationFrame(raf);
   }, []);
 
-  const sub = node ? [title(node), store.modelOf(node)?.name || "未配置模型"].join(" · ") : "节点已删除";
-  return <div className="pv" role="dialog" aria-modal="true" aria-label="提示词" data-pv="dialog">
-    <ModalHead title={<div className="pv-ttl"><div>提示词</div><small>{sub}</small></div>} />
-    <div className="pv-body" data-pv="body">
-      {node
-        ? <PromptEditor node={node} value={text} placeholder={placeholder} className="pv-ed"
-          onChange={(v, o) => { apply(v); onChange?.(v, o); }} onCommit={() => undefined} onSend={close} onEscape={close}
-          onSlash={onSlash ? () => { const el = editorEl(); if (el) onSlash(el, latest.current, apply); } : undefined} />
-        : <div className="pv-missing">节点已删除</div>}
+  useEffect(() => {
+    // 必须挂载时就登记（早于之后打开的 popover 自己的 capture 监听），才能拿到『按下前』的开启状态
+    const onDown = (e: PointerEvent) => {
+      if (e.target !== bgRef.current) { skipClickRef.current = false; return; }
+      skipClickRef.current = layerOpen();
+    };
+    // 焦点离开编辑区（例如点了面板空白处）后 Esc 仍要能收起；二级浮层在 capture 阶段已 stopPropagation 的不会走到这里
+    const onKey = (e: KeyboardEvent) => {
+      if (bgRef.current && e.target instanceof Node && bgRef.current.contains(e.target)) return;
+      tryEscape(e);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("pointerdown", onDown, true); document.removeEventListener("keydown", onKey); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (layerOpen()) return;
+    e.preventDefault(); e.stopPropagation();
+    onClose();
+  };
+
+  const onClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (skipClickRef.current) { skipClickRef.current = false; return; }
+    if (layerOpen()) return;
+    onClose();
+  };
+
+  return <div ref={bgRef} className="gp-exp-bg" data-gp-expanded="1" onKeyDown={onKeyDown} onClick={onClick}>
+    <div className={"gp-exp-panel" + (video ? " gp-video" : "")} role="dialog" aria-modal="true" aria-label="展开节点编辑器">
+      {children}
     </div>
   </div>;
 }

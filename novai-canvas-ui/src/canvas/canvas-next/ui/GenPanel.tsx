@@ -8,12 +8,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addMention, afterInputsChanged, connect, title } from "../actions";
-import { mentionable, mentionedIds, parseMentions, remapMention, unmentionedInputs } from "../mentions";
+import { mentionable, mentionedIds, parseMentions, plainPrompt, remapMention, unmentionedInputs } from "../mentions";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
-import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
-import { stopGate } from "../restore";
+import { regenAsNew, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
 import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
-import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
+import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -28,9 +27,9 @@ import { AnimatedSendIcon } from "./AnimatedSendIcon";
 import { ITEMS, download } from "./menus";
 import { saveNodeToLibrary } from "./Library";
 import { VendorLogo } from "./VendorLogo";
-import { ModalHead, openModal, openPop } from "./overlay";
-import { openPromptPreview } from "./PromptPreview";
-import { PromptFullscreenIcon } from "./PromptPreviewIcon";
+import { ModalHead, openModal, openPop, closePop } from "./overlay";
+import { PromptExpandShell } from "./PromptPreview";
+import { PromptCollapseIcon, PromptFullscreenIcon } from "./PromptPreviewIcon";
 import { openModelCatalog } from "./ModelCatalog";
 import { togglePromptPresets } from "./PromptPresets";
 import { AiContentGeneratorIcon } from "./HugeAnimatedIcons";
@@ -40,33 +39,18 @@ import { displaySrc } from "../stack";
 import { splitPlaceholderOf } from "../layerGroup";
 import { OptCards, normRatio, ratioShape } from "./OptCards";
 import { OptimizeButton } from "./OptimizeButton";
-import { cloudGenerationBlockReason, getCloudAccount, refreshCloudAccount, useCloudAccount } from "../cloudState";
+import { cloudGenerationBlockReason, useCloudAccount } from "../cloudState";
 import { DurationSlider } from "./DurationSlider";
 import { EffortSlider } from "./EffortSlider";
 import { useEditorState } from "./editors/registry";
 import { startAutoSplit } from "./editors/autoSplit";
-import { openSplitFirstRun } from "./SplitFirstRun";
-import { shouldShowSplitFirstRun, splitFirstRunSeen } from "../splitFirstRun";
-import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud";
+import { assetPathOf, splitAvailable, splitReason, useSplitQuote } from "../splitCloud";
 import { draftToFinal, draftToFinalTask, smartClip, trimToNode } from "../videoTools";
 import { videoAiMenu } from "./VideoTools";
 import { sourceVideoOf } from "./TableViews";
 import { getParseSettings, parseMedia, parseMediaFrame, PARSE_TEMPLATES, setParseSettings, type ParseTemplate } from "./parseMedia";
 import { createSegRetake, replaceSourceWithTake, segRetakeOf, segRetakeReady, SegRetakeStrip, SEG_RETAKE_PH } from "./SegRetake";
 import type { CanvasStore } from "../store";
-
-/**
- * 停止窗口（10 秒）是按时间走的：生成中每秒重算一次按钮状态。
- * 不能只靠进度事件刷新——任务卡在上游、没有进度回调时，按钮会一直停在「可点」。
- */
-function useStopClock(active: boolean) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [active]);
-}
 
 /** 能作为「源」的节点：分组 / 堆叠、多维表格、生成类（拆分窗口除外）；分组 / 堆叠的成员由引擎展开 */
 function canSource(n: CanvasNode) { return n.kind === "group" || n.kind === "table" || (isGenKind(n.kind) && !isSplitNode(n)); }
@@ -301,8 +285,7 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
       const nodeEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.(".node") as HTMLElement | null;
       const hit = nodeEl?.dataset.id;
       const doc = store.state.doc;
-      // 一次手势算一份判定器（同方向 + 同有效源集合），每个候选节点只查集合，不再逐源遍历全图
-      const over = hit && !ids.includes(hit) && !connJudgeOf(doc, { rev: false, ids: effIds })(hit) ? hit : null;
+      const over = hit && !ids.includes(hit) && effIds.every((from) => !connectBlock(doc, from, hit)) ? hit : null;
       // 预览线仍只从加号拖到指针；压暗按有效源算
       store.setUI({ conn: { id: effIds[0], rev: false, a: anchor, p: ctl.toWorld(ev.clientX, ev.clientY), sx, sy, over, sources: effIds } });
     };
@@ -331,14 +314,6 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
     style={{ left: atRef.current!.left, top: atRef.current!.top, scale: 1 }} onPointerDown={onPointerDown}><Icon name="plus" animateOnHover={false} /></button>;
 }
 
-/** 第一次拆分：只有未登录用户先看一次说明卡；已登录直接开拆（积分不够交给工具条置灰 + 报价原因） */
-async function splitWithFirstRun(store: CanvasStore, id: string, run: () => void) {
-  const account = getCloudAccount();
-  const loggedIn = account.loaded ? account.loggedIn : !!(await refreshCloudAccount().catch(() => null))?.loggedIn;
-  if (shouldShowSplitFirstRun(loggedIn, splitFirstRunSeen())) { openSplitFirstRun(); return; }
-  run();
-}
-
 function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; running: boolean; progress: number; style: React.CSSProperties; refEl: React.RefObject<HTMLDivElement | null> }) {
   const ctl = useCtl(); const store = ctl.store; const out = isGenKind(node.kind) ? outOf(node) : null; const g = isGenKind(node.kind) ? genOf(node) : null;
   // 云端的报价：图片节点的「拆分图层」只按它判可用性（余额不足置灰、悬停说原因），不再显示价格
@@ -349,9 +324,6 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     const ph = s.doc.nodes.find((n) => splitPlaceholderOf(n)?.sourceId === node.id);
     return ph && s.runtime[ph.id] ? ph.id + "\u0000" + (s.runtime[ph.id]?.label || "") : "";
   });
-  // 工具条上的停止键和面板里同一个判定（10 秒内 + 未提交上游才可点）；生成中每秒重算一次
-  useStopClock(running);
-  const stop = stopGate(store.state.runtime[node.id]);
   // 拆分结果节点自己就是编辑器：不挂普通图片工具条（关闭键在节点标题栏里）
   if (isSplitNode(node)) return null;
   // 这张源图正在拆：只留「拆分中」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
@@ -438,22 +410,19 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   const draftFinals = draftFinalResolutions(draftModel);
   const finalRunning = running && !!(g?.params as VideoParams | undefined)?.draftTaskId;
   let items: React.ReactElement[] = [];
-  /** 停止键：超出 10 秒 / 已提交上游时置灰（data-stop-locked），仍可点——点了用 toast 说明为什么不退款 */
-  const stopTip = stop.allowed ? "停止生成" : stop.reason;
-  const stopBtn = <FloatMenuButton key="stop" icon="x" label="停止" title={stopTip} data={{ "data-tb": "stop", "data-tip": stopTip, ...(stop.allowed ? {} : { "data-stop-locked": "1", "aria-disabled": "true" }) }} onClick={() => stopNode(store, node.id)} />;
   // 生成中：视频节点参数条全禁用，工具条里只有「截帧」还能用（对齐 TapNow）；其它类型保持只有「停止」
   if (running) items = node.kind === "video"
-    ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, stopBtn]
-    : [<span key="e" className="est" data-running="1">{finalRunning ? "成片生成中" : "生成中"}</span>, stopBtn];
+    ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))]
+    : [<span key="e" className="est" data-running="1">{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))];
   // 图片工具条：局部重绘 / 调色 / 无损改图 / 拆分图层 + 更多；裁剪 / 旋转、涂鸦（文字 / 马赛克）、多角度、重打光、白膜、
   // 快速切分、扩图 / 擦除 / 标注 / 抠图 / 旋转 / 增强 / 调整像素都在「更多」里（registry.tsx MoreMenu，
   // 和条上按钮走同一套 openEditor / setEd 路由；2.0.08 收窄时漏过裁剪、涂鸦，已补回）。
   // 拆分图层提到第一层：点了直接自动拆（startAutoSplit）；「更多」里只剩「自定义拆分」，自动拆分不再有第二个入口。
   else if (node.kind === "image") items = [B("mask", "brush", "局部重绘"), B("adjust", "palette", "调色"), B("lossless", "edit", "无损改图"),
-    // 「拆分图层」：积分模式显示「拆分 · 约 N 积分」，自带 Key 只显示「拆分」；quote 不可用时置灰、悬停说原因
-    <FloatMenuButton key="layersplit" icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}
-      disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote), "data-price": splitPriceLabel(splitQuote) }}
-      onClick={() => { if (!splitOK) return; void splitWithFirstRun(store, node.id, () => startAutoSplit(store, node.id)); }} />,
+    // 「拆分图层」：按钮只写「拆分」；quote 不可用时置灰、悬停说原因，可用时只说「拆分图层」
+    <FloatMenuButton key="layersplit" icon="layers" label="拆分" title={splitOK ? "拆分图层" : splitReason(splitQuote)}
+      disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? "拆分图层" : splitReason(splitQuote) }}
+      onClick={() => { if (!splitOK) return; startAutoSplit(store, node.id); }} />,
     B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
   else if (node.kind === "text") items = [bgBtn(), tagBtn(), <span key="s" className="vsep" />, B("copy", "copy", "复制全部", "", async () => { try { await navigator.clipboard.writeText(textOf(node)); store.toast("已复制全部内容"); } catch { store.toast("剪贴板不可用"); } }), B("lib", "libadd", "保存到素材库", "", (el) => { const r = el.getBoundingClientRect(); void saveNodeToLibrary(ctl, node, { x: r.left, y: r.bottom + 6 }); }), B("full", "expand", "全屏编辑", "", () => window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: node.id })))];
   else if (node.kind === "video" && out) items = [
@@ -528,10 +497,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   // 拆分占位节点没有生成入口：不渲染提示词条 / 发送键，只留节点上的重试 / 关闭
   if (splitPlaceholderOf(node)) return null;
   const ctl = useCtl(); const store = ctl.store;
-  const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const preview = useS((s) => s.ui.preview); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
-  /** 停止能不能点（10 秒内 + 未提交上游）：三处入口共用同一份判定，置灰时 hover / 点击都给原因 */
-  const stop = stopGate(run);
-  useStopClock(!!run);
+  const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
   const kind = node.kind as GenKind; const g = genOf(node); const m = store.modelOf(node); const p = g.params;
   const allIns = inputsOf(doc, node.id); const unm = unmentionedInputs(node, allIns);
   const ins = allIns.filter((x) => x.node.kind !== "table"); const tables = allIns.filter((x) => x.node.kind === "table");
@@ -551,6 +517,11 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const optsRef = useRef<HTMLDivElement>(null); const [fit, setFit] = useState(true);
   useLayoutEffect(() => { const o = optsRef.current; if (o) setFit(o.scrollWidth <= o.clientWidth + 1); });
   const [draft, setDraft] = useState(g.prompt); const lastId = useRef(node.id);
+  /** 节点编辑器展开：同一份 UI 经 portal 进 .cn-root 的 PromptExpandShell，原 #gp 不再渲染表单 */
+  const [expanded, setExpanded] = useState(false);
+  const expandBtnRef = useRef<HTMLButtonElement>(null);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const copiedTimer = useRef(0);
   /** 缩略图直接操作提示词里的引用胶囊 */
   const edRef = useRef<PromptEditorHandle>(null);
   /** 每个上游在 draft 里被整节点 @ 了几次（@{id#段落} 不算）；只用于提示文案，不参与插入判断 */
@@ -595,9 +566,49 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, [kind, node.id, store]);
-  const commitPrompt = (v: string) => { if (v !== genOf(store.node(node.id)!).prompt) store.patchGen(node.id, { prompt: v }); };
+  const commitPrompt = (v: string) => { const live = store.node(node.id); if (!live) return; if (v !== genOf(live).prompt) store.patchGen(node.id, { prompt: v }); };
   /** 编辑器每次改动：插入 @ 引用时立刻写回并切到引用模式（其余改动失焦时写回） */
   const onPrompt = (v: string, o?: { mention?: boolean }) => { setDraft(v); if (o?.mention) store.patchGen(node.id, { prompt: v, refMode: "mention" }); };
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+  /** 展开态右上角「复制」：把 @ 引用还原成可读的 @节点名再写剪贴板，1.5s 内切勾 */
+  const copyPrompt = async () => {
+    if (!draft.trim()) { store.toast("提示词为空，暂无可复制内容"); return; }
+    try {
+      await navigator.clipboard.writeText(plainPrompt(draft, doc));
+      store.toast("已复制提示词");
+      setCopiedPrompt(true);
+      window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => setCopiedPrompt(false), 1500);
+    } catch { store.toast("剪贴板不可用"); }
+  };
+  /** 收起展开弹层：写回草稿、关掉二级浮层、回到原面板，并把焦点还给展开按钮 */
+  const closeExpanded = () => {
+    commitPrompt(draft);
+    closePop();
+    setCamOpen(false);
+    setStyleOpen(false);
+    setExpanded(false);
+    requestAnimationFrame(() => {
+      const btn = expandBtnRef.current;
+      if (btn && btn.isConnected) btn.focus({ preventScroll: true });
+    });
+  };
+  // 切换选中节点 / 节点被删除：自动退出展开态（不抢焦点）
+  useEffect(() => { setExpanded(false); }, [node.id]);
+  useEffect(() => {
+    if (!expanded || doc.nodes.some((n) => n.id === node.id)) return;
+    setExpanded(false);
+  }, [doc, expanded, node.id]);
+  /** 展开态把同一份 UI 经独立 portal 挂进 .cn-root；未展开留在原 #gp 里 */
+  const wrapPanel = (ui: React.ReactNode, video: boolean) => {
+    if (!expanded) return ui;
+    const host = typeof document !== "undefined" ? document.querySelector(".cn-root") || document.body : null;
+    if (!host) return null;
+    return createPortal(
+      <PromptExpandShell video={video} camOpen={camOpen} styleOpen={styleOpen} onClose={closeExpanded}>{ui}</PromptExpandShell>,
+      host,
+    );
+  };
 
   const warns: string[] = [];
   if (!m) warns.push(`还没有可用的${TYPE_LABEL[kind]}模型，请在 设置 › 模型 里添加。`);
@@ -649,7 +660,12 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     // 视频只连图、没有提示词：后端 422，前端先说清楚（表格批量有自己的行提示词，不拦）
     if (kind === "video" && !draft.trim() && !tables.length && !promptOnlyModel(m)) { store.toast("视频需要一句提示词"); return; }
     if (cloudBlockReason) { store.toast(cloudBlockReason); return; }
-    commitPrompt(draft); if (beforeSend && !beforeSend()) return; if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return; runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); }); };
+    commitPrompt(draft);
+    if (beforeSend && !beforeSend()) return;
+    if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return;
+    if (expanded) closeExpanded();
+    runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); });
+  };
 
   // 输入芯片拖动排序
   const chipDrag = useRef<{ moved: boolean } | null>(null);
@@ -675,7 +691,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <button className="mi" disabled={i === 0} onClick={() => { close(); move(-1); }}><Icon name="up" size="s" />前移一位</button>
       <button className="mi" disabled={i === allIns.length - 1} onClick={() => { close(); move(1); }}><Icon name="down" size="s" />后移一位</button>
       {mentionable(src) ? <button className="mi" data-k="mention" onClick={() => { close(); edRef.current?.insertMention(src.id); }}><Icon name="link" size="s" />在提示词里 @ 引用</button> : null}
-      <button className="mi" onClick={() => { close(); ctl.focusNode(src.id); }}><Icon name="search" size="s" />在画布中定位</button>
+      <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); ctl.focusNode(src.id); }}><Icon name="search" size="s" />在画布中定位</button>
       <button className="mi danger" onClick={() => { close(); store.removeEdge(edgeId); afterInputsChanged(store, node.id); }}><Icon name="x" size="s" />移除这个输入</button>
     </>);
   };
@@ -685,7 +701,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     const hasRef = ins.some((x) => x.node.kind === "image");
     const put = (sc: PromptShortcut) => {
       // 面板里直接改草稿；全屏弹窗里由它自己承接文本（apply），两边都写回节点
-      const v = current.replace(/\/\s*$/, "") + sc.prompt; if (apply) apply(v); else { setDraft(v); commitPrompt(v); }
+      const v = current.replace(/\/\s*$/, "") + sc.prompt; if (apply) apply(v); else setDraft(v); commitPrompt(v);
       if (sc.ratio && (!m?.ratios?.length || m.ratios.includes(sc.ratio))) set({ ratio: sc.ratio } as Partial<ImageParams>);
       if (sc.needRef && !hasRef) store.toast("这个指令要先连一张参考图");
       setTimeout(() => ta.focus(), 0);
@@ -693,22 +709,6 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     openPop(ta, (close) => <SlashList onPick={(sc) => { close(); put(sc); }} onClose={() => { close(); ta.focus(); }} />);
   };
   const ph = segRetakeOf(node) ? SEG_RETAKE_PH : kind === "text" ? (g.manual ? "这是手写文本节点。写一条指令可以让模型改写它，或双击节点直接编辑" : (p as TextParams).output === "table" ? "描述要拆成哪些行、每行包含什么，上游文字和素材会一起发送" : (p as TextParams).output === "storyboard" ? "描述这条片子的内容，会拆成逐镜头的分镜表" : "写给模型的指令，输入 @ 引用上游节点") : kind === "video" ? "描述镜头运动、主体动作和氛围，输入 @ 引用上游节点" : kind === "audio" ? "描述想要的音乐或声音，输入 @ 引用上游节点" : "描述任何你想要生成的内容，输入 @ 引用上游节点";
-  /**
-   * 全屏提示词编辑器：value 就是面板草稿（受控），所以弹窗里的 @ / 「/」快捷指令和面板共用同一套逻辑；
-   * 关闭时（Esc / 点遮罩 / 点 × / Cmd+Enter）统一走 onDone → 写回草稿 + 节点，commitPrompt 的 patchGen 可撤销。
-   */
-  /** 弹窗里插入 @ 引用时和面板同一口径（切引用模式）；纯打字不进 store，关闭时统一提交 */
-  const previewEdit = (v: string, o?: { mention?: boolean }) => {
-    if (o?.mention) store.patchGen(node.id, { prompt: v, refMode: "mention" });
-  };
-  const openPreview = () => openPromptPreview({
-    nodeId: node.id,
-    prompt: draft,
-    placeholder: ph,
-    onChange: previewEdit,
-    onDone: (v) => { setDraft(v); commitPrompt(v); },
-    onSlash: kind === "image" ? (el, current, apply) => slashMenu(el, current, apply) : undefined,
-  });
   // 视频编辑器：TapNow 排法 —— 顶部参考缩略图（首帧/尾帧）+ 交换 + 「+」，下面提示词；
   // 底部一行左边「模型 · 生成方式 · 比例 · 清晰度 · 时长」文字值，右边 次数 + 圆形发送；音频收成行首图标。
   if (kind === "video") {
@@ -734,25 +734,25 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     /** 视频「其它输入」：左键点缩略图 = 插入 / 重复插入 @ 引用，原来的定位 / 移除改到右键菜单 */
     const inputMenu = (x: InputRef, anchor: Element) => openPop(anchor, (close) => <>
       <div className="mh">{title(x.node)}</div>
-      <button className="mi" onClick={() => { close(); ctl.focusNode(x.node.id); }}><Icon name="search" size="s" />在画布中定位</button>
+      <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); ctl.focusNode(x.node.id); }}><Icon name="search" size="s" />在画布中定位</button>
       <button className="mi danger" onClick={() => { close(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="s" />移除这个输入</button>
     </>, "down", "left");
     const addMenu = (anchor: Element) => openPop(anchor, (close) => <>
-      <button className="mi" onClick={() => { close(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
+      <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
       <button className="mi" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:upload", { detail: { at: { x: node.x - 360, y: node.y + 120 }, linkTo: node.id } })); }}><Icon name="upload" size="s" />上传图片</button>
-      <button className="mi" onClick={() => { close(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
+      <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
     </>, "down", "left");
     const slot = (key: "first" | "last", label: string, x?: (typeof imgs)[number]) => (
       <button key={key} className={"vp-thumb" + (x ? " has" : "")} data-fram={key} data-empty={x ? undefined : "1"} disabled={busy}
         title={x ? title(x.node) : `从画布选一张图作为${label}`}
         onClick={(e) => {
           if (busy) return;
-          if (!x) { store.setUI({ pick: node.id }); store.toast(`点画布上的图片节点，把它连成「${label}」`); return; }
+          if (!x) { if (expanded) closeExpanded(); store.setUI({ pick: node.id }); store.toast(`点画布上的图片节点，把它连成「${label}」`); return; }
           openPop(e.currentTarget, (close) => <>
             <div className="mh">{label} · {title(x.node)}</div>
-            <button className="mi" onClick={() => { close(); ctl.focusNode(x.node.id); }}><Icon name="search" size="s" />在画布中定位</button>
+            <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); ctl.focusNode(x.node.id); }}><Icon name="search" size="s" />在画布中定位</button>
             <button className="mi" data-k="mention" onClick={() => { close(); edRef.current?.insertMention(x.node.id); }}><Icon name="link" size="s" />在提示词里 @ 引用</button>
-            <button className="mi" onClick={() => { close(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库换一张</button>
+            <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库换一张</button>
             <button className="mi danger" onClick={() => { close(); dropRef(x); }}><Icon name="x" size="s" />移除这张</button>
           </>, "down", "left");
         }}>
@@ -770,9 +770,9 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       afterInputsChanged(store, node.id);
       store.toast("已交换首帧 / 尾帧");
     };
-    return <>
+    return wrapPanel(<>
       <div className="vp-top">
-        <button className={"vp-pick tipB" + (pick === node.id ? " on" : "")} data-p="vpick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
+        <button className={"vp-pick tipB" + (pick === node.id ? " on" : "")} data-p="vpick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; if (expanded) closeExpanded(); store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
         {slot("first", "首帧", first)}
         {hasLast ? <><button className="vp-swap tipB" data-p="vswap" data-fram-swap data-tip="交换首尾帧" disabled={busy || !first || !last} onClick={swap}><Icon name="branch" size="xs" /></button>{slot("last", "尾帧", last)}</> : null}
         {/* 连进来的图片 / 视频：在首尾帧旁边以缩略图列出（视频带播放角标）。左键点一下插入 / 重复插入 @ 引用，定位和移除在右键菜单 */}
@@ -789,25 +789,32 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           </button>); })}
         <button className="vp-add tipB" data-p="addin" data-tip="添加参考图" onClick={(e) => addMenu(e.currentTarget)}><Icon name="plus" size="s" /></button>
         {peekView}
-        <button className="pv-open tipB" data-p="preview" data-tip="全屏预览提示词" aria-label="全屏预览提示词" onClick={openPreview}><PromptFullscreenIcon size={16} /></button>
-        <button className={"vp-pick tipB" + (preview ? " on" : "")} data-p="preview" data-tip="请求预览：看看这次会发给后端什么" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="s" /></button>
+        {expanded ? (
+          <div className="gp-exp-tools">
+            <button className="pv-open tipB" data-p="copy-prompt" data-tip="复制提示词" aria-label="复制提示词" onClick={() => void copyPrompt()}>{copiedPrompt ? <Icon name="check" size="s" /> : <Icon name="copy" size="s" />}</button>
+            <button ref={expandBtnRef} className="pv-open tipB" data-p="preview" data-tip="收起节点编辑器" title="收起节点编辑器" aria-label="收起节点编辑器" onClick={closeExpanded}><PromptCollapseIcon size={16} /></button>
+          </div>
+        ) : (
+          <button ref={expandBtnRef} className="pv-open tipB" data-p="preview" data-tip="展开节点编辑器" title="展开节点编辑器" aria-label="展开节点编辑器" onClick={() => setExpanded(true)}><PromptFullscreenIcon size={16} /></button>
+        )}
         {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
       </div>
-      <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} />
-      {promptOnly ? <div className="gp-note" data-prompt-only role="note"><Icon name="brain" size="s" /><span>该模型只返回提示词，不产视频：需再把结果喂给 MiniMax-H3 生成视频。</span></div> : null}
-      {mjVideo ? <div className="gp-note" data-mj-video-note role="note"><Icon name="image" size="s" /><span>{[
-        "Midjourney 图生视频：首帧图必填（不支持文生视频），只收 1 张",
-        mjVideo.supportsEndFrame ? "连一张「尾帧」会自动切到首尾帧模式（视频规格升到首尾帧档）" : "",
-        mjVideo.durationFixed ? "时长固定约 " + (Number(mjVideo.durationSeconds) || 5) + " 秒" : "",
-        "复用 MJ 出图任务图（task_id + 第 0–3 张）待后续：现在只支持直接传首帧图",
-      ].filter(Boolean).join("；")}</span></div> : null}
-      {!promptOnly && vp.draftTaskId ? <div className="gp-note" data-draft-final-note role="note"><Icon name="video" size="s" /><span>成片步：只发草稿任务 id + {videoResLabel(vp.res)}；提示词 / 参考素材 / 时长 / 比例 / seed 都沿用草稿，不会重发</span></div> : null}
-      {tables.length ? <BatchPanel node={node} /> : null}
-      {draftActive(vp, m) ? <div className="gp-note" data-draft-note role="note"><Icon name="video" size="s" /><span>{["草稿 " + draftResolution(m) + " · 成片可选 " + (draftFinalResolutions(m).join(" 或 ") || "（未声明）") + (draftExpiresDays(m) ? " · 草稿 " + draftExpiresDays(m) + " 天有效" : " · 草稿有效期以服务端为准") + "；草稿出片后在节点上点「出成片」选档位", "其它分辨率已禁用（草稿阶段固定该档）"].join("；")}</span></div> : null}
-      {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
-      {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
-    {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
-      {preview ? <div className="gp-prev"><pre>{JSON.stringify(previewOf(ctl, node), null, 2)}</pre></div> : null}
+      <div className="gp-mid">
+        <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
+        {promptOnly ? <div className="gp-note" data-prompt-only role="note"><Icon name="brain" size="s" /><span>该模型只返回提示词，不产视频：需再把结果喂给 MiniMax-H3 生成视频。</span></div> : null}
+        {mjVideo ? <div className="gp-note" data-mj-video-note role="note"><Icon name="image" size="s" /><span>{[
+          "Midjourney 图生视频：首帧图必填（不支持文生视频），只收 1 张",
+          mjVideo.supportsEndFrame ? "连一张「尾帧」会自动切到首尾帧模式（视频规格升到首尾帧档）" : "",
+          mjVideo.durationFixed ? "时长固定约 " + (Number(mjVideo.durationSeconds) || 5) + " 秒" : "",
+          "复用 MJ 出图任务图（task_id + 第 0–3 张）待后续：现在只支持直接传首帧图",
+        ].filter(Boolean).join("；")}</span></div> : null}
+        {!promptOnly && vp.draftTaskId ? <div className="gp-note" data-draft-final-note role="note"><Icon name="video" size="s" /><span>成片步：只发草稿任务 id + {videoResLabel(vp.res)}；提示词 / 参考素材 / 时长 / 比例 / seed 都沿用草稿，不会重发</span></div> : null}
+        {tables.length ? <BatchPanel node={node} /> : null}
+        {draftActive(vp, m) ? <div className="gp-note" data-draft-note role="note"><Icon name="video" size="s" /><span>{["草稿 " + draftResolution(m) + " · 成片可选 " + (draftFinalResolutions(m).join(" 或 ") || "（未声明）") + (draftExpiresDays(m) ? " · 草稿 " + draftExpiresDays(m) + " 天有效" : " · 草稿有效期以服务端为准") + "；草稿出片后在节点上点「出成片」选档位", "其它分辨率已禁用（草稿阶段固定该档）"].join("；")}</span></div> : null}
+        {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
+        {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
+        {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
+      </div>
       <div className="vp-foot">
         <button className="vp-model" data-p="model" onClick={(e) => paramPop(ctl, node, "model", e.currentTarget)} title={m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}>{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}</button>
         <span className="vp-between" />
@@ -823,14 +830,14 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         </button>}
         <span className="grow" />
         {promptOnly ? null : <button className={"vp-audio tipT" + (vp.sound ? " on" : "")} data-p="vaudio" data-tip={vp.sound ? "音频：开" : "音频：关"} disabled={busy || !m?.audio} onClick={() => set({ sound: !vp.sound })}><Icon name="audio" size="s" /></button>}
-        <button className="vp-audio" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => togglePromptPresets(ctl, node.id, e.currentTarget)}><AiContentGeneratorIcon size={14} /></button>
+        <button className="vp-audio" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => { commitPrompt(draft); togglePromptPresets(ctl, node.id, e.currentTarget); }}><AiContentGeneratorIcon size={expanded ? 16 : 14} /></button>
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="vp-audio opt" />
         {!promptOnly && timesChoices.length ? <button className="vp-times tnum" data-p="vtimes" title={`一次生成 ${videoTimesLabel(vp.times)}：按次数循环发请求，每条约 ${m?.secs || 0}s`} disabled={busy} onClick={(e) => paramPop(ctl, node, "vtimes", e.currentTarget)}>{videoTimesLabel(vp.times)}</button> : null}
         {run
-          ? <button className={"vp-send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
-          : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={16} /></button>}
+          ? <button className="vp-send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
+          : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
       </div>
-    </>;
+    </>, true);
   }
   const pill = (k: string, content: React.ReactNode, on = false, extraCls = "") => <button key={"p-" + k} className={"pill" + (on ? " on" : "") + (extraCls ? " " + extraCls : "")} data-p={k} onClick={(e) => paramPop(ctl, node, k, e.currentTarget)}>{content}</button>;
   const vline = (k: string) => <span key={k} className="vline" />;
@@ -917,9 +924,9 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     gline.push(<span key="gp-bar1" className="gp-bar" />, seg("output", OUTPUT_MODES.find((o) => o[0] === (tp.output || "text"))![1], tp.output === "table" || tp.output === "storyboard"));
     if (!m || m.search) gline.push(gdot("c2"), <button key="gp-net" className={"gp-seg" + (tp.search ? " on" : "") + (!m ? " muted" : "")} data-seg="tsearch" disabled={!m} onClick={() => set({ search: !tp.search })}>联网{tp.search ? " 开" : ""}</button>);
   }
-  return <>
+  return wrapPanel(<>
     <div className="gp-in">
-      <button className={"sq tipT" + (pick === node.id ? " on" : "")} data-p="pick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
+      <button className={"sq tipT" + (pick === node.id ? " on" : "")} data-p="pick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; if (expanded) closeExpanded(); store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
       {ins.map((x) => { const src = srcOf(x.node); const cnt = refCounts.get(x.node.id) || 0; const runTip = unm.has(x.edge.id) ? " · 这次不会发送" : ""; return (
         <button key={x.edge.id} className={"sq chip-in" + " tipT" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (ignored.has(x.edge.id) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id}
           data-tip={cnt ? `已引用 ${cnt} 次 · 再点插入一个` : "点一下，在提示词里 @ 引用（可重复）" + runTip} aria-label={unm.has(x.edge.id) ? `「${title(x.node)}」没有在提示词里 @ 引用，这次不会发送` : title(x.node)} draggable={false}
@@ -929,35 +936,42 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           <span className="x" data-rm={x.edge.id} onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
         </button>); })}
       <button className="sq tipT" data-p="addin" data-tip="添加输入" onClick={(e) => openPop(e.currentTarget, (close) => <>
-        <button className="mi" onClick={() => { close(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
+        <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
         <button className="mi" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:upload", { detail: { at: { x: node.x - 360, y: node.y + 120 }, linkTo: node.id } })); }}><Icon name="upload" size="s" />上传图片</button>
-        <button className="mi" onClick={() => { close(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
+        <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
       </>)}><Icon name="plus" size="s" /></button>
       <span className="grow" />
-      <button className="pv-open tipT" data-p="preview" data-tip="全屏预览提示词" aria-label="全屏预览提示词" onClick={openPreview}><PromptFullscreenIcon size={16} /></button>
-      <button className={"linkbtn" + (preview ? " on" : "")} data-p="preview" onClick={() => store.setUI({ preview: !preview })}><Icon name="text" size="xs" />请求预览</button>
+      {expanded ? (
+        <div className="gp-exp-tools">
+          <button className="pv-open tipB" data-p="copy-prompt" data-tip="复制提示词" aria-label="复制提示词" onClick={() => void copyPrompt()}>{copiedPrompt ? <Icon name="check" size="s" /> : <Icon name="copy" size="s" />}</button>
+          <button ref={expandBtnRef} className="pv-open tipB" data-p="preview" data-tip="收起节点编辑器" title="收起节点编辑器" aria-label="收起节点编辑器" onClick={closeExpanded}><PromptCollapseIcon size={16} /></button>
+        </div>
+      ) : (
+        <button ref={expandBtnRef} className="pv-open tipT" data-p="preview" data-tip="展开节点编辑器" title="展开节点编辑器" aria-label="展开节点编辑器" onClick={() => setExpanded(true)}><PromptFullscreenIcon size={16} /></button>
+      )}
       {peekView}
     </div>
-    <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={() => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} />
-    {tables.length ? <BatchPanel node={node} /> : null}
-    {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
-    {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
-    {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
-    {preview ? <div className="gp-prev"><pre>{JSON.stringify(previewOf(ctl, node), null, 2)}</pre></div> : null}
+    <div className="gp-mid">
+      <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
+      {tables.length ? <BatchPanel node={node} /> : null}
+      {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
+      {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
+      {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
+    </div>
     <div className="gp-foot">
       {kind === "image" || kind === "text" ? <div className="gp-line" data-gline>{gline}</div> : null}
       {foot.length ? <div className={"gp-opts" + (fit ? " fit" : "")} ref={optsRef}>{foot}</div> : null}
       {/* 动作区四个独立元素（不再用一个药丸包住耗时+发送）：同一中线、间距 8、发送不压药丸 */}
       <div className="gp-act">
-        <button className="mic" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => togglePromptPresets(ctl, node.id, e.currentTarget)}><AiContentGeneratorIcon size={14} /></button>
+        <button className="mic" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => { commitPrompt(draft); togglePromptPresets(ctl, node.id, e.currentTarget); }}><AiContentGeneratorIcon size={expanded ? 16 : 14} /></button>
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="mic opt" />
-        {run ? <button className={"send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
-          : <button className="send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={16} /></button>}
+        {run ? <button className="send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
+          : <button className="send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
       </div>
     </div>
     {kind === "image" && camOpen ? <CamLayer node={node} anchor={camRef.current} onClose={() => setCamOpen(false)} /> : null}
     {kind === "image" && styleOpen ? <StyleLayer node={node} onClose={() => setStyleOpen(false)} /> : null}
-  </>;
+  </>, false);
 }
 
 /**
@@ -1192,14 +1206,6 @@ function UnrefWarn({ node, ids, onAdd }: { node: CanvasNode; ids: string[]; onAd
 
 // 输入/风格胶囊里的 28px 小图：只值一张缩略图
 function ChipImg({ src }: { src: string }) { return <ThumbImg src={src} width={28} fallback={<Icon name="image" size="s" />} />; }
-
-/** 请求预览：生成节点给出发给后端的请求；连着表格时给出第一行的请求和总行数 */
-function previewOf(ctl: ReturnType<typeof useCtl>, node: CanvasNode) {
-  const store = ctl.store; const rows = batchRows(store.state.doc, node.id, fillTargetOf(store.state.doc, node.id, batchOf(node).settings));
-  const req = requestForNode(store, node, rows[0]); if (!req) return { error: "没有可用模型" };
-  const { model, ...rest } = req;
-  return { ...rest, model: { configId: model.id, name: model.name }, ...(rows.length ? { batch: { rows: rowsToRun(rows, batchOf(node).settings).length, previewRow: rows[0]?.row } } : {}) };
-}
 
 /* ---------------- 批量（上游连着多维表格） ---------------- */
 function BatchPanel({ node }: { node: CanvasNode }) {

@@ -440,77 +440,133 @@ const previewSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/c
 const previewCss = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/prompt-preview.css'), 'utf8');
 const iconSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/PromptPreviewIcon.tsx'), 'utf8');
 const previewBtns = panelSrc.match(/<button[^>]*data-p="preview"[^>]*>.*?<\/button>/g) || [];
-const fullPreviewBtns = previewBtns.filter((btn) => btn.includes('<PromptFullscreenIcon'));
-const reqPreviewBtns = previewBtns.filter((btn) => !btn.includes('<PromptFullscreenIcon'));
-assert.strictEqual(fullPreviewBtns.length, 2, '图片 / 文本面板与视频面板都有提示词全屏预览入口');
-for (const btn of fullPreviewBtns) {
-    assert(btn.includes('<PromptFullscreenIcon'), '入口用 Boss 给的全屏图标组件：' + btn);
+assert.strictEqual(previewBtns.length, 4, '图片 / 文本面板与视频面板各有展开 / 收起两颗入口按钮');
+const collapsedBtns = previewBtns.filter((b) => b.includes('aria-label="展开节点编辑器"'));
+const collapsedBtns2 = previewBtns.filter((b) => b.includes('aria-label="收起节点编辑器"'));
+assert.strictEqual(collapsedBtns.length, 2, '两条分支的收起态入口 aria-label=展开节点编辑器');
+assert.strictEqual(collapsedBtns2.length, 2, '两条分支的展开态入口 aria-label=收起节点编辑器');
+for (const btn of collapsedBtns) {
+    assert(btn.includes('ref={expandBtnRef}'), '展开入口带 ref，收起后把焦点还给它：' + btn);
+    assert(btn.includes('<PromptFullscreenIcon size={16} />') && !btn.includes('<PromptCollapseIcon'), '收起态入口只用全屏图标：' + btn);
     assert(btn.includes('className="pv-open tipT"') || btn.includes('className="pv-open tipB"'), '入口是可换 tooltip 方向的无框图标按钮：' + btn);
-    assert(btn.includes('aria-label="全屏预览提示词"') && btn.includes('data-tip="全屏预览提示词"'), '图标按钮带无障碍标签与 tooltip：' + btn);
-    assert(btn.includes('onClick={openPreview}'), '图标打开全屏提示词弹窗：' + btn);
-    assert(!/\b(sq|vp-pick)\b/.test(btn), '全屏入口不再沿用带底色的 .sq / .vp-pick 方框样式：' + btn);
+    assert(btn.includes('data-tip="展开节点编辑器"') && btn.includes('title="展开节点编辑器"'), '收起态入口带无障碍标签 / tooltip / title：' + btn);
+    assert(btn.includes('onClick={() => setExpanded(true)}'), '点击展开态入口打开弹层：' + btn);
+    assert(!/\b(sq|vp-pick)\b/.test(btn), '入口不再沿用带底色的 .sq / .vp-pick 方框样式：' + btn);
 }
-// 请求预览是 v2.0.32 线上既有功能，与全屏预览并存：视频面板是图标按钮，图片 / 文本面板是文字按钮
-assert.strictEqual(reqPreviewBtns.length, 2, '两个面板都保留请求预览入口（与全屏预览并存）');
-const reqBtnVideo = reqPreviewBtns.find((btn) => btn.includes('vp-pick'));
-const reqBtnPanel = reqPreviewBtns.find((btn) => btn.includes('linkbtn') && btn.includes('请求预览'));
-assert(!!reqBtnVideo && reqBtnVideo.includes('data-tip="请求预览：看看这次会发给后端什么"') && reqBtnVideo.includes('store.setUI({ preview: !preview })'),
-    '视频面板请求预览：图标按钮 toggle 内联 JSON：' + reqBtnVideo);
-assert(!!reqBtnPanel && reqBtnPanel.includes('store.setUI({ preview: !preview })'),
-    '图片 / 文本面板「请求预览」文字按钮 toggle 内联 JSON：' + reqBtnPanel);
-// 面板侧接线：弹窗关闭时把最终文本写回草稿 + 节点（commitPrompt 的 patchGen，可撤销）
-assert(/const openPreview = \(\) => openPromptPreview\(\{/.test(panelSrc), '面板用一个 openPreview 统一两个入口');
-assert(panelSrc.includes('prompt: draft') && panelSrc.includes('onChange: previewEdit'),
-    '弹窗以面板草稿为初值，@ 引用插入时和面板同一口径（切引用模式）');
-assert(panelSrc.includes('onSlash: kind === "image" ? (el, current, apply) => slashMenu(el, current, apply)'),
-    '图片节点的「/」快捷指令透传进弹窗，并把结果写回弹窗文本');
-assert(panelSrc.includes('onDone: (v) => { setDraft(v); commitPrompt(v); }'), '关闭弹窗时既更新面板草稿、也写回节点提示词（可撤销）');
-// 弹窗侧：复用编辑器、关闭即保存、焦点进出
-assert(previewSrc.includes('<PromptEditor node={node}') && previewSrc.includes('className="pv-ed"'), '弹窗复用面板同一个 PromptEditor（用 .pv-ed 作用域避免和面板编辑器撞车）');
-assert(previewSrc.includes('document.querySelector<HTMLElement>("#modal .pv-ed")') && previewSrc.includes('caretToEnd'), '打开后焦点进编辑器、光标落在末尾');
-assert(previewSrc.includes('useState(prompt)') && previewSrc.includes('const apply = (v: string)'), '弹窗自己承接文本（关闭时才写回，不逐键打 store）');
-assert(previewSrc.includes('doneRef.current(latest.current)'), '卸载时（Esc / 遮罩 / × / Cmd+Enter）统一把最终文本交给 onDone');
-assert(previewSrc.includes('onSlash={onSlash ? () => { const el = editorEl(); if (el) onSlash(el, latest.current, apply); } : undefined}'), '「/」快捷指令透传进弹窗（把编辑器、当前文本和写回函数一起交给面板）');
-assert(/role="dialog"[^>]*aria-modal="true"[^>]*aria-label="提示词"/.test(previewSrc), '弹窗声明 role=dialog + aria-modal + aria-label（标题「提示词」）');
-assert(previewSrc.includes('back.isConnected'), '卸载时把焦点还给打开它的图标按钮（四条关闭路径共用）');
-// 只读渲染那套已经整体下线
-assert(!previewSrc.includes('splitTextMentions') && !previewSrc.includes('relinkMentions') && !previewSrc.includes('pv-txt') && !previewSrc.includes('pv-empty'),
-    '只读渲染（splitTextMentions / pv-txt / pv-empty）已删除，改为真编辑器');
-// 请求预览（2.0.32 既有功能）与全屏预览并存：toggle 状态、previewOf、两个面板的内联 JSON 都在
-assert(panelSrc.includes('const preview = useS((s) => s.ui.preview);'), '请求预览的 toggle 状态来自 store.ui.preview');
-assert(panelSrc.includes('function previewOf(') && panelSrc.includes('requestForNode(store, node, rows[0])'),
-    'previewOf 仍用 requestForNode 生成「这次会发给后端什么」');
-assert.strictEqual(panelSrc.split('gp-prev').length - 1, 2,
-    '视频 / 图片·文本两个面板展开时都渲染内联 JSON 请求预览');
-const canvasCssSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/canvas-next.css'), 'utf8');
-assert(/\.cn-root \.gp-prev\{[^}]*max-height:220px/.test(canvasCssSrc), '请求预览的内联 JSON 面板样式（高度上限 / 滚动）仍在');
+for (const btn of collapsedBtns2) {
+    assert(btn.includes('ref={expandBtnRef}'), '收起入口带 ref：' + btn);
+    assert(btn.includes('<PromptCollapseIcon size={16} />') && !btn.includes('<PromptFullscreenIcon'), '展开态入口换成向内收起的收起图标：' + btn);
+    assert(btn.includes('onClick={closeExpanded}'), '展开态入口点击走 closeExpanded：' + btn);
+    assert(btn.includes('aria-label="收起节点编辑器"'), '展开态入口 aria-label=收起节点编辑器：' + btn);
+}
+assert(!/请求预览/.test(previewBtns.join('')), '入口不再带「请求预览」文字');
+// 面板侧接线：expanded 状态在 GenPanel；同一份 UI 经 createPortal 进 .cn-root 的 PromptExpandShell，不再走全局 openModal
+assert(panelSrc.includes('const [expanded, setExpanded] = useState(false)'), 'GenPanel 内部维护 expanded 状态（不在 PromptPreview 重抄四类节点 UI）');
+assert(panelSrc.includes('import { createPortal } from "react-dom"') && /return createPortal\(\s*<PromptExpandShell/.test(panelSrc) && panelSrc.includes('document.querySelector(".cn-root")'), '展开时 GenPanel 自己用 createPortal 把同一份 UI 挂到 .cn-root 的 PromptExpandShell 里');
+assert(panelSrc.includes('if (!expanded) return ui;') && panelSrc.includes('onClose={closeExpanded}'), '未展开仍留在原 #gp；展开态的收起走 closeExpanded');
+assert(!panelSrc.includes('openPromptPreview') && !previewSrc.includes('openPromptPreview') && !previewSrc.includes('openModal') && !previewSrc.includes('ModalHead'), '旧的 openPromptPreview / openModal 预览入口已整体删除');
+assert(!previewSrc.includes('PromptEditor'), 'PromptPreview 不再自己渲染编辑器 / 四类节点 UI（复用 GenPanel 同一份）');
+// 展开壳：portal 内的遮罩 / 面板 / 键盘与点击优先级
+assert(previewSrc.includes('export function PromptExpandShell'), 'PromptPreview.tsx 导出 PromptExpandShell');
+assert(previewSrc.includes('className="gp-exp-bg"') && previewSrc.includes('data-gp-expanded="1"'), '外层 .gp-exp-bg[data-gp-expanded=1]');
+assert(previewSrc.includes('"gp-exp-panel" + (video ? " gp-video" : "")') && /role="dialog" aria-modal="true" aria-label="展开节点编辑器"/.test(previewSrc), '内层 .gp-exp-panel（video 追加 gp-video）+ dialog 无障碍声明');
+assert(!previewSrc.includes('pvPrompt') && !previewSrc.includes('pv-ttl') && !previewSrc.includes('pv-body'), '旧「提示词 / 节点·模型 / ×」标题栏与 pvPrompt 实现已删除');
+assert(previewSrc.includes('onKeyDown={onKeyDown}') && previewSrc.includes('onClick={onClick}'), 'PromptExpandShell 在 div.gp-exp-bg 上挂 React onKeyDown / onClick');
+assert(previewSrc.includes('if (e.key !== "Escape" || e.defaultPrevented) return;'), 'Esc 先检查 defaultPrevented');
+assert(previewSrc.includes('if (layerOpen()) return;') && previewSrc.includes('.cn-root .pm-prev.open'), '二级浮层开着时 Esc / 遮罩走统一 layerOpen()，只认钉住的 .pm-prev.open（普通悬停预览不误拦）');
+assert(!previewSrc.includes('.cn-root .pm-prev")'), 'PromptPreview 不再裸查 .pm-prev');
+assert(previewSrc.includes('document.addEventListener("pointerdown", onDown, true)') && previewSrc.includes('skipClickRef.current = layerOpen()'), 'mount 时就登记 document pointerdown capture，按下遮罩时快照二级浮层状态');
+assert(previewSrc.includes('if (e.target !== e.currentTarget) return;') && previewSrc.includes('if (skipClickRef.current) { skipClickRef.current = false; return; }'), '点空白遮罩：只在 target 是 bg 且按下时没有二级浮层时才收起');
+assert(previewSrc.includes('document.getElementById("gpPrompt")') && previewSrc.includes('el.focus({ preventScroll: true })') && previewSrc.includes('caretToEnd(el)'), '展开后下一帧聚焦 #gpPrompt 并把光标落末尾');
+const closeStart = panelSrc.indexOf('const closeExpanded = () => {');
+const closeEnd = panelSrc.indexOf('};', closeStart);
+const closeSrc = panelSrc.slice(closeStart, closeEnd + 2);
+const closeSteps = ['commitPrompt(draft)', 'closePop()', 'setCamOpen(false)', 'setStyleOpen(false)', 'setExpanded(false)'];
+let closePrev = -1, closeOrdered = closeStart >= 0;
+for (const step of closeSteps) { const at = closeSrc.indexOf(step); if (at < 0 || at <= closePrev) closeOrdered = false; closePrev = at; }
+assert(closeOrdered, 'closeExpanded 按顺序 commitPrompt(draft) → closePop() → 关 cam/style → setExpanded(false)：' + closeSrc);
+assert(closeSrc.includes('requestAnimationFrame') && closeSrc.includes('expandBtnRef.current') && closeSrc.includes('btn.focus({ preventScroll: true })'), '主动收起后用 rAF 把焦点还给未展开态的展开按钮');
+assert(/useEffect\(\(\) => \{ setExpanded\(false\); \}, \[node\.id\]\)/.test(panelSrc), '切换选中节点时自动退出展开态');
+assert(panelSrc.includes('if (!expanded || doc.nodes.some((n) => n.id === node.id)) return;'), 'doc 里不再有该节点时显式退出展开态');
+// send：保留全部校验；通过后自动收起再 runNode
+const sendStart = panelSrc.indexOf('const send = () => {');
+const runAt = panelSrc.indexOf('runNode(store, node.id, runOpts)', sendStart);
+const sendCloseAt = panelSrc.indexOf('if (expanded) closeExpanded();', sendStart);
+assert(sendStart >= 0 && sendCloseAt > sendStart && sendCloseAt < runAt, 'send 校验通过后自动 closeExpanded，再 runNode');
+const sendSrc = panelSrc.slice(sendStart, runAt);
+assert(sendSrc.includes('beforeSend && !beforeSend()') && sendSrc.includes('segRetakeOf(node) && !segRetakeReady(store, node.id)') && sendSrc.includes('视频需要一句提示词') && sendSrc.includes('cloudBlockReason'), 'send 保留全部前置校验，被拦截时不收起');
+// 需要看画布 / 侧栏的动作先 closeExpanded 再执行原动作
+assert((panelSrc.match(/if \(expanded\) closeExpanded\(\);/g) || []).length >= 12, '需要画布 / 素材库 / 定位 / 选图的入口都先收起展开层');
+assert((panelSrc.match(/onLocate=\{expanded \? \(id\) => \{ closeExpanded\(\); ctl\.focusNode\(id\); \} : undefined\}/g) || []).length === 2, '图片 / 文本 / 音频与视频编辑器展开态都透传 onLocate（先收再定位）');
+assert((panelSrc.match(/onEscape=\{expanded \? closeExpanded : \(\) => store\.setUI\(\{ sel: new Set\(\), pick: null \}\)\}/g) || []).length === 2, '展开态编辑器 Esc 走 closeExpanded，不沿用未展开清选区语义');
+assert(panelSrc.includes('onSlash={kind === "image" ? (el) => slashMenu(el) : undefined}'), '展开态「/」快捷指令复用同一个 slashMenu(el)（current 默认 draft）');
+const uploadLines = panelSrc.split('\n').filter((line) => line.includes('上传图片') && line.includes('cn:upload'));
+assert.strictEqual(uploadLines.length, 2, '图片 / 文本面板与视频面板都有上传图片菜单项');
+assert(uploadLines.every((line) => !line.includes('closeExpanded')), '「上传图片」菜单项保持展开，不得 closeExpanded');
+assert.strictEqual((panelSrc.match(/commitPrompt\(draft\); togglePromptPresets\(ctl, node\.id, e\.currentTarget\);/g) || []).length, 2, '图片/文本 .mic 与视频 .vp-audio 点预设前都先 commitPrompt(draft)');
+// 请求相关仍然是 0（原断言保留）
+assert(!panelSrc.includes('gp-prev') && !panelSrc.includes('ui.preview') && !panelSrc.includes('previewOf('),
+    '旧的请求预览 toggle 与内联 JSON 面板已移除（改为弹窗）');
 assert(!previewSrc.includes('requestForNode') && !previewSrc.includes('发给后端的请求') && !previewSrc.includes('req-json') && !previewSrc.includes('previewOf('),
-    '全屏提示词弹窗里没有任何请求 UI（谁把请求塞回来会立刻失败）');
+    '展开壳里没有任何请求 UI（谁把请求塞回来会立刻失败）');
 const engineSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/engine.ts'), 'utf8');
-assert(/const req = requestForNode\(store, node, undefined, \{/.test(engineSrc), '真实发送路径仍由 requestForNode 生成（这次只改了弹窗，请求组装没动）');
-// 无框入口 + 层级：按钮透明、无焦点框、@ 菜单抬到弹窗之上
+assert(/const req = requestForNode\(store, node, undefined, \{/.test(engineSrc), '真实发送路径仍由 requestForNode 生成（这次只改了弹层，请求组装没动）');
+// 展开遮罩 / 面板视觉与层级阶梯
+assert(/\.cn-root \.gp-exp-bg\{[^}]*position:fixed;inset:0;z-index:66;background:#00000080;display:grid;place-items:center[^}]*animation:fadeIn var\(--d-std\) var\(--e-std\)/.test(previewCss), '展开遮罩 fixed / z-index 66 / grid 居中 / fadeIn');
+assert(previewCss.includes('.cn-root[data-theme=light] .gp-exp-bg{background:#00000040}'), '浅色遮罩 #00000040');
+assert(previewCss.includes('-webkit-app-region:no-drag'), '遮罩 / 面板声明 no-drag');
+assert(/\.cn-root \.gp-exp-panel\{[^}]*width:min\(1120px,calc\(100vw - 48px\)\);height:min\(80vh,880px\);max-height:calc\(100vh - 48px\)[^}]*border:0;border-radius:20px;background:linear-gradient\(var\(--glass-tint\),var\(--glass-tint\)\),color-mix\(in srgb,var\(--panel\) 88%,transparent\);-(?:webkit-)?backdrop-filter:var\(--glass-blur\);backdrop-filter:var\(--glass-blur\);box-shadow:var\(--glass-shadow\);display:flex;flex-direction:column;overflow:hidden;animation:dlgIn var\(--d-std\) var\(--e-std\)/.test(previewCss), '展开面板几何 1120×880 + #gp 同款 88% 磨砂 + 无边框 + dlgIn');
+assert(previewCss.includes('.cn-root .gp-exp-panel.gp-video{padding:0}'), '视频展开面板 padding:0（取消 10px，四类节点同一套网格）');
+assert(/@media \(max-width:720px\)\{[\s\S]*?\.cn-root \.gp-exp-panel\{[^}]*width:calc\(100vw - 20px\);height:calc\(100vh - 24px\);max-height:calc\(100vh - 24px\)\}/.test(previewCss), '窄屏面板宽高');
+assert(previewCss.includes('--exp-px:24px;--exp-py:20px') && previewCss.includes('--exp-px:16px;--exp-py:16px'), '展开态网格 24px / 20px，窄屏 16px / 16px');
+assert(previewCss.includes('.cn-root .gp-exp-panel>.gp-in,.cn-root .gp-exp-panel>.vp-top{position:relative;z-index:2;gap:8px;padding:var(--exp-py) 108px 14px var(--exp-px)}'), '顶栏 gp-in / vp-top 统一左 24 / 上 20 / 右 108 留工具组 + z-index 2');
+assert(previewCss.includes('.cn-root .gp-exp-panel .pm-ed{flex:1 0 auto;min-height:0;padding:4px var(--exp-px) 16px;') && previewCss.includes('.cn-root .gp-exp-panel #gpPrompt.pm-ed{flex:1 0 auto;min-height:0;padding:4px var(--exp-px) 16px;'), '中段编辑器 padding 4px var(--exp-px) 16px');
+assert(previewCss.includes('.cn-root .gp-exp-panel .gp-mid>.gp-batch{margin-left:var(--exp-px);margin-right:var(--exp-px)}'), 'gp-note / gp-warn / gp-batch 同一条 24px 对齐线');
+assert(previewCss.includes('.cn-root .gp-exp-panel>.gp-foot,.cn-root .gp-exp-panel>.vp-foot{padding:12px var(--exp-px) var(--exp-py)}'), '底栏 padding 12px var(--exp-px) var(--exp-py)');
+assert(!previewCss.includes('.closing') && !previewCss.includes('fadeOut'), '死 .closing 规则与 fadeOut 已删');
+assert(/\.cn-root:has\(\.gp-exp-bg\) #gp \{ visibility: hidden; pointer-events: none; \}/.test(previewCss), '展开时原 #gp 幽灵壳隐藏且不拦截事件');
+assert(previewCss.includes('.cn-root:has(.gp-exp-bg) #pop{z-index:68}') && previewCss.includes('.cn-root:has(.gp-exp-bg) .pm-menu{z-index:68}') && previewCss.includes('.cn-root:has(.gp-exp-bg) .model-flyout.model-flyout-portal{z-index:69}') && previewCss.includes('.cn-root:has(.gp-exp-bg) .pm-prev{z-index:69}'), '层级阶梯 66 < 68 < 69 < 70');
+assert(!previewCss.includes(':has(#modal)') && !/z-index:(96|97)/.test(previewCss), '上一版 :has(#modal) 96/97 抬层规则已删除');
+assert(previewCss.includes('.cn-root #gp>.gp-mid{display:contents}'), '未展开 .gp-mid display:contents 保持原 flex 布局');
+assert(previewCss.includes('.cn-root .gp-exp-panel>.gp-mid{display:block;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}'), '展开态 .gp-mid 独立纵向滚动');
+assert(previewCss.includes('.cn-root .gp-exp-panel .gp-foot{align-items:center}'), '展开态 portal 内补回 gp-foot 中线对齐');
+assert(/\.cn-root \.gp-exp-panel \.pm-ed\{[^}]*flex:1 0 auto[^}]*font-size:15px;line-height:1\.75;overflow:visible;max-height:none/.test(previewCss), '展开态编辑器阅读排版沿用 15px / 1.75 / max-height:none');
+assert(/\.cn-root \.gp-exp-panel #gpPrompt\.pm-ed\{[^}]*max-height:none/.test(previewCss), '更高优先级覆盖 #gpPrompt.pm-ed 的 180px 限高');
+assert(/\.cn-root \.gp-exp-panel \.pm-ed \.pm-chip\{[^}]*height:26px[^}]*margin:-2px[^}]*vertical-align:middle/.test(previewCss), '展开态胶囊高度 = 正文行高');
+assert(/\.cn-root \.gp-exp-panel \.pm-ed \.pm-chip \.pm-th\{width:20px;height:20px/.test(previewCss), '展开态胶囊缩略图 20px');
+assert(/\.cn-root \.gp-exp-panel \.pm-ed \.pm-chip \.pm-t\{[^}]*font-size:13px/.test(previewCss), '展开态胶囊名字 13px');
+assert(previewCss.includes('.cn-root .gp-exp-bg .pm-ed.empty:focus:before') && previewCss.includes('content:attr(data-placeholder)'), '展开态空内容聚焦仍显示 placeholder');
+assert(!/\.pv(?![-\w])/.test(previewCss) && !previewCss.includes('pvPrompt') && !previewCss.includes('prompt-preview-modal') && !previewCss.includes('pv-ttl') && !previewCss.includes('pv-body') && !previewCss.includes('pv-ed') && !previewCss.includes('pv-missing'), '旧 .pv / pvPrompt 弹窗样式已删除');
+assert(!previewCss.includes('@keyframes'), '不动全局 keyframes：fadeIn / dlgIn 直接复用 canvas-next.css');
+assert(previewCss.includes('.cn-root .gp-exp-tools{position:absolute;top:var(--exp-py);right:var(--exp-px);display:flex;align-items:center;gap:8px}') && previewCss.includes('.cn-root .gp-exp-tools .pv-open[data-tip]:after{left:auto;right:0;transform:none}'), '展开态右上角 .gp-exp-tools 工具组固定右上 + tooltip 靠右，不被缩略图 / 对象替换挤压');
+assert((panelSrc.match(/data-p="copy-prompt"/g) || []).length === 2 && (panelSrc.match(/expanded \? \(\s*<div className="gp-exp-tools">/g) || []).length === 2, '展开态两条分支右上角复制按钮 data-p=copy-prompt（未展开不渲染）');
+assert(panelSrc.includes('navigator.clipboard.writeText(plainPrompt(draft, doc))') && panelSrc.includes('if (!draft.trim()) { store.toast("提示词为空，暂无可复制内容"); return; }') && panelSrc.includes('store.toast("已复制提示词")') && panelSrc.includes('catch { store.toast("剪贴板不可用"); }'), '复制走 plainPrompt(draft, doc)，空提示词 / 成功 / 剪贴板异常 toast 齐全');
+assert(panelSrc.includes('window.setTimeout(() => setCopiedPrompt(false), 1500)') && (panelSrc.match(/\{copiedPrompt \? <Icon name="check" size="s" \/> : <Icon name="copy" size="s" \/>\}/g) || []).length === 2, '复制成功 1.5s 内切 check 图标后自动复原');
+assert(previewCss.includes('.cn-root .gp-exp-panel .gp-act .mic svg{width:16px;height:16px}') && previewCss.includes('.cn-root .gp-exp-panel .gp-act .send{width:36px;height:36px;min-width:36px;min-height:36px}'), '展开态操作区 36×36 圆钮 + 图标 16px');
+assert(previewCss.includes('.cn-root .gp-exp-panel .gp-opts .pill{height:34px;padding:0 10px;font-size:13.5px;gap:6px;border-radius:9px}') && previewCss.includes('.cn-root .gp-exp-panel .vp-model{font-size:13.5px;max-width:260px}'), '音频 pill 34px / 视频 vp-model 260px 最大宽度');
+assert((panelSrc.match(/<AiContentGeneratorIcon size=\{expanded \? 16 : 14\} \/>/g) || []).length === 2 && (panelSrc.match(/<AnimatedSendIcon size=\{expanded \? 17 : 16\} \/>/g) || []).length === 2, '展开态图标随按钮同步放大（16 / 17）');
+// 无框入口 + 层级：按钮透明、无焦点框
 assert(/\.cn-root \.pv-open\{[^}]*background:transparent/.test(previewCss), '入口按钮常态透明底（无方框）');
 assert(/\.cn-root \.pv-open:hover\{[^}]*background:transparent[^}]*color:var\(--hi\)/.test(previewCss), 'hover 只提亮图标颜色、不铺底');
 assert(/\.cn-root \.pv-open:focus-visible\{outline:none\}/.test(previewCss), '入口聚焦不出焦点框');
-assert(/\.cn-root:has\(#modal\) \.pm-menu\{z-index:96\}/.test(previewCss), '弹窗打开时 @ 候选菜单层级抬到弹窗之上');
-// 弹窗里的 @ 胶囊高度对齐正文一行（26.25px）：只覆盖 .pv 作用域，不动编辑器全局 .pm-chip
-assert(/\.cn-root \.pv \.pm-ed \.pm-chip\{[^}]*height:26px[^}]*margin:-2px[^}]*vertical-align:middle/.test(previewCss), '弹窗胶囊高度 = 正文行高（负 margin 不把行撑高）');
-assert(/\.cn-root \.pv \.pm-ed \.pm-chip \.pm-th\{width:20px;height:20px/.test(previewCss), '弹窗胶囊缩略图缩到 20px');
-assert(/\.cn-root \.pv \.pm-ed \.pm-chip \.pm-t\{[^}]*font-size:13px/.test(previewCss), '弹窗胶囊名字 13px');
-// 图片 / 文本面板的入口贴右上角：只作用于 .gp-in 里那一颗，不用 transform，视频面板那排不受影响
-assert(/\.cn-root \.gp-in \.pv-open\{align-self:flex-start;margin:[^}]*\}/.test(previewCss), '图片 / 文本面板的全屏入口贴右上角（8px 内边距）');
+// 图片 / 文本面板的入口贴右上角：只作用于 .gp-in 里那一颗，不用 transform
+assert(/\.cn-root \.gp-in \.pv-open\{align-self:flex-start;margin:[^}]*\}/.test(previewCss), '图片 / 文本面板未展开的入口仍贴右上角');
 assert(!/\.cn-root \.pv-open\{[^}]*margin/.test(previewCss), '基础 .pv-open 不带 margin：视频面板那排等距按钮不受影响');
 assert(!/\.cn-root \.gp-in \.pv-open\{[^}]*transform/.test(previewCss), '贴角不用 transform（不跟 hover / active 的 transform 冲突）');
-// 图标：Boss 给的路径 + currentColor（不写死他给的深色）
+// 图标：Boss 给的全屏路径 + 新收起图标，都用 currentColor
 assert(iconSrc.includes('viewBox="0 0 1024 1024"') && iconSrc.includes('fill="currentColor"'), '全屏图标用给定 viewBox + currentColor');
 assert(iconSrc.includes('M256 170.666667'), '全屏图标用的是 Boss 给的路径');
 assert(!iconSrc.includes('fill="#') && iconSrc.includes('fill="currentColor"'), '图标不写死深色，跟随主题');
+assert(/export function PromptCollapseIcon\(\{ size = 16 \}/.test(iconSrc) && /PromptCollapseIcon[\s\S]*currentColor/.test(iconSrc), '新增 PromptCollapseIcon：size=16、currentColor、向内收起箭头');
 const storeSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/store.ts'), 'utf8');
-assert(storeSrc.includes('preview: boolean') && storeSrc.includes('preview: false'), 'store.ui.preview 状态保留（请求预览 toggle 用）');
+assert(!storeSrc.includes('preview: boolean') && !storeSrc.includes('preview: false'), 'store.ui.preview 已删除（唯一使用者已改成弹窗）');
 const editorSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/PromptEditor.tsx'), 'utf8');
 assert(editorSrc.includes('selfRefOf(node)'), '@ 面板用 selfRefOf 判断本节点能不能 @ 自己');
 assert(editorSrc.includes('本节点 · '), '@ 列表里给出「本节点」条目');
 assert(!/connect\(store, id, node\.id/.test(editorSrc.split('id === node.id')[0].slice(-400)), '自引用胶囊不能去连一条自己到自己的边');
+assert(!editorSrc.includes('pvPrompt'), 'PromptEditor 不再引用旧 pvPrompt');
+assert(editorSrc.includes('onLocate?: (id: string) => void'), 'PromptEditor 新增可选 onLocate prop');
+assert(editorSrc.includes('if (propsRef.current.onLocate) propsRef.current.onLocate(c.dataset.ref!); else ctl.focusNode(c.dataset.ref!);'), '双击 @ 引用时 onLocate 优先，默认仍走 ctl.focusNode');
 
 const mjParityPrompts = [dirty, 'masterpiece --ar 16:9 --v 6.0', 'masterpiece -ar 16:9 -v 6.0',
     'poster -iw 1.2 -tile -weird 500 --chaos 10 -style raw', 'poster --no ugly, blurry',
@@ -555,5 +611,15 @@ if (!backendProbe) {
             '前端与后端 main.py 的 MJ 清洗规则一致：' + JSON.stringify(prompt) + '（' + backendProbe.bin + '）');
     }
 }
+
+
+// 第三轮：展开态顶栏气泡方向防裁切
+const r3tools = panelSrc.match(/<div className="gp-exp-tools">[\s\S]*?<\/div>/g) || [];
+assert(r3tools.length === 2 && r3tools.every((b) => !b.includes('tipT') && (b.match(/tipB/g) || []).length >= 2), '展开态两块 .gp-exp-tools 的复制 / 收起按钮都是 tipB');
+assert((panelSrc.match(/className="pv-open tipB" data-p="copy-prompt"/g) || []).length === 2, '两条分支复制按钮都是 tipB');
+assert((panelSrc.match(/className="pv-open tipB" data-p="preview"/g) || []).length === 3 && (panelSrc.match(/className="pv-open tipT" data-p="preview"/g) || []).length === 1, '三颗展开态收起按钮 tipB；未展开的 tipT 展开按钮保留');
+assert(previewCss.includes('z-index:2;gap:8px;padding:var(--exp-py) 108px 14px var(--exp-px)'), '展开态顶栏 z-index:2');
+assert(previewCss.includes('.cn-root .gp-exp-panel>.gp-in .tipT[data-tip]:after{top:calc(100% + 8px);bottom:auto}'), '展开态 gp-in 内 tipT 气泡统一向下');
+assert(previewCss.includes('.cn-root .gp-exp-panel>.gp-in>[data-p="pick"][data-tip]:after,') && previewCss.includes('.cn-root .gp-exp-panel>.vp-top>[data-p="vpick"][data-tip]:after{left:0;transform:none}'), '展开态最左吸管 pick / vpick 气泡左对齐');
 
 console.log('[gen-pipe] 全部通过' + (backendProbe ? '（含 main.py 对拍：' + backendProbe.bin + '）' : ''));

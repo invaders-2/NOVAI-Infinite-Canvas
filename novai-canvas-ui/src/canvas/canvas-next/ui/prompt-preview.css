@@ -1,38 +1,83 @@
-/* 提示词全屏弹窗（可编辑）：几何 + 弹窗内编辑器排版 + 无框入口图标。
-   磨砂底 / 无描边 / 柔和投影 / 18px 圆角沿用 canvas-next.css 的 .modal 玻璃配方 */
-/* #modal 那条 .modal 规则带 id，权重压过普通类：底色只能按 id 这一级覆盖，才换成生成面板（#gp）那套 88% 磨砂 */
-.cn-root #modal .modal.prompt-preview-modal{width:min(1120px,calc(100vw - 48px));height:min(80vh,880px);max-height:calc(100vh - 48px);overflow:hidden;display:flex;flex-direction:column;background:linear-gradient(var(--glass-tint),var(--glass-tint)),color-mix(in srgb,var(--panel) 88%,transparent);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);box-shadow:var(--glass-shadow)}
-.cn-root .pv{flex:1;min-height:0;display:flex;flex-direction:column}
-.cn-root .pv-ttl{display:flex;flex-direction:column;gap:2px;min-width:0}
-.cn-root .pv-ttl small{font-size:12px;font-weight:400;line-height:1.4;color:var(--fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 底部 20px 渐隐表示「还能往下滚」：滚动容器底部留 28px padding，滚到底时最后一行落在遮罩上方 8px，不会发灰 */
-.cn-root .pv-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;padding:0 0 28px;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent)}
-/* 弹窗里复用编辑器的 .pm-ed：只在本作用域放大字号 / 缩略图，不动编辑器全局样式 */
-/* 只许长高、不许被压缩（flex-shrink:0）：内容超过可视高度时由 .pv-body 滚动，别让文字溢进底部 padding 被渐隐吃掉 */
-.cn-root .pv .pv-ed{flex:1 0 auto;min-height:0;padding:10px 22px 0;font-size:15px;line-height:1.75;overflow:visible;max-height:none;outline:none}
-/* @ 胶囊：高度对齐弹窗正文的一行（15px / 1.75 → 26.25px，胶囊 25px 不会把行撑高），缩略图 20px、名字 13px。
-   结构 / 交互（hover 出 ×、插入、删除、候选菜单）仍用 .pm-chip 那套，只在弹窗作用域改尺寸 */
-.cn-root .pv .pm-ed .pm-chip{height:26px;min-height:0;margin:-2px .1em;gap:5px;max-width:16em;padding:0 8px 0 2px;border-radius:8px;font-size:13px;line-height:1;vertical-align:middle}
-.cn-root .pv .pm-ed .pm-chip .pm-th{width:20px;height:20px;border-radius:5px}
-.cn-root .pv .pm-ed .pm-chip .pm-t{max-width:10em;font-size:13px}
-.cn-root .pv .pm-ed .pm-chip .pm-n{font-size:10.5px}
-/* 空内容时也保留 placeholder：编辑器默认一聚焦就藏，全屏打开即焦点，藏了就什么都不显示 */
-.cn-root .pv .pm-ed.empty:focus:before,.cn-root .pv .pm-ed.empty:focus-within:before{content:attr(data-placeholder);color:var(--fg3);opacity:.9}
-.cn-root .pv-missing{padding:24px 22px;font-size:14px;color:var(--fg3)}
-/* 全屏入口：无框图标按钮（常态透明、无描边、不铺底；hover 只提亮图标，按压轻微回弹） */
+/* 节点编辑器展开弹层：几何 / 磨砂玻璃 / 层级 / 展开态编辑器排版。
+   磨砂沿用 #gp 同款 88% 玻璃配方；无 border / 无发丝线，层级只靠遮罩、软底与柔和投影。 */
+.cn-root .gp-exp-bg{position:fixed;inset:0;z-index:66;background:#00000080;display:grid;place-items:center;-webkit-app-region:no-drag;animation:fadeIn var(--d-std) var(--e-std)}
+.cn-root[data-theme=light] .gp-exp-bg{background:#00000040}
+.cn-root .gp-exp-panel{--exp-px:24px;--exp-py:20px;width:min(1120px,calc(100vw - 48px));height:min(80vh,880px);max-height:calc(100vh - 48px);box-sizing:border-box;border:0;border-radius:20px;background:linear-gradient(var(--glass-tint),var(--glass-tint)),color-mix(in srgb,var(--panel) 88%,transparent);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);box-shadow:var(--glass-shadow);display:flex;flex-direction:column;overflow:hidden;animation:dlgIn var(--d-std) var(--e-std);-webkit-app-region:no-drag}
+.cn-root .gp-exp-panel.gp-video{padding:0}
+/* 展开时原 #gp（连同 gp-video 的内边距 / 投影）整个不可见，只留 portal 里这一个编辑器 */
+.cn-root:has(.gp-exp-bg) #gp { visibility: hidden; pointer-events: none; }
+/* 二级浮层始终在展开遮罩之上、全局 #modal(70) 之下：66 < #pop/.pm-menu 68 < .pm-prev/.model-flyout-portal 69 < #modal 70 */
+.cn-root:has(.gp-exp-bg) #pop{z-index:68}
+.cn-root:has(.gp-exp-bg) .pm-menu{z-index:68}
+.cn-root:has(.gp-exp-bg) .model-flyout.model-flyout-portal{z-index:69}
+.cn-root:has(.gp-exp-bg) .pm-prev{z-index:69}
+/* 未展开：.gp-mid 不产生盒子，里面的编辑器 / 批量 / 警告仍是 #gp 原来的 flex 子项 */
+.cn-root #gp>.gp-mid{display:contents}
+/* 展开：顶部固定、中间独立滚动、底部固定 */
+.cn-root .gp-exp-panel>.gp-in,.cn-root .gp-exp-panel>.vp-top,.cn-root .gp-exp-panel>.gp-foot,.cn-root .gp-exp-panel>.vp-foot{flex:0 0 auto}
+.cn-root .gp-exp-panel>.gp-mid{display:block;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.cn-root .gp-exp-panel>.gp-mid{padding-bottom:6px}
+.cn-root .gp-exp-panel .gp-foot{align-items:center}
+/* 展开态编辑器：沿用旧全屏预览调好的阅读字号 / 行高；更高优先级的 #gpPrompt 覆盖全局 64/180 限高 */
+.cn-root .gp-exp-panel .pm-ed{flex:1 0 auto;min-height:0;padding:4px var(--exp-px) 16px;font-size:15px;line-height:1.75;overflow:visible;max-height:none;outline:none}
+.cn-root .gp-exp-panel #gpPrompt.pm-ed{flex:1 0 auto;min-height:0;padding:4px var(--exp-px) 16px;font-size:15px;line-height:1.75;overflow:visible;max-height:none;outline:none;resize:none}
+/* @ 胶囊：高度对齐正文一行（15px / 1.75 → 26.25px），缩略图 20px、名字 13px。结构与交互仍用 .pm-chip */
+.cn-root .gp-exp-panel .pm-ed .pm-chip{height:26px;min-height:0;margin:-2px .1em;gap:5px;max-width:16em;padding:0 8px 0 2px;border-radius:8px;font-size:13px;line-height:1;vertical-align:middle}
+.cn-root .gp-exp-panel .pm-ed .pm-chip .pm-th{width:20px;height:20px;border-radius:5px}
+.cn-root .gp-exp-panel .pm-ed .pm-chip .pm-t{max-width:10em;font-size:13px}
+.cn-root .gp-exp-panel .pm-ed .pm-chip .pm-n{font-size:10.5px}
+/* 展开即聚焦编辑器，空内容时仍显示 placeholder（覆盖全局「聚焦即隐藏」） */
+.cn-root .gp-exp-bg .pm-ed.empty:focus:before,.cn-root .gp-exp-bg .pm-ed.empty:focus-within:before{content:attr(data-placeholder);color:var(--fg3);opacity:.9}
+/* 展开态统一网格：顶栏 / 正文 / 底栏共用 24px 竖线；右侧留出「复制 + 收起」工具组的 108px */
+.cn-root .gp-exp-panel>.gp-in,.cn-root .gp-exp-panel>.vp-top{position:relative;z-index:2;gap:8px;padding:var(--exp-py) 108px 14px var(--exp-px)}
+.cn-root .gp-exp-panel>.vp-top{flex-wrap:wrap}
+.cn-root .gp-exp-tools{position:absolute;top:var(--exp-py);right:var(--exp-px);display:flex;align-items:center;gap:8px}
+.cn-root .gp-exp-panel .gp-exp-tools .pv-open{margin:0;align-self:auto;flex:0 0 auto}
+/* 右上角两颗按钮的提示气泡都靠右对齐，别把不可见的 tooltip 伪元素撑出横向滚动 */
+.cn-root .gp-exp-tools .pv-open[data-tip]:after{left:auto;right:0;transform:none}
+/* 展开态 gp-in 顶栏按钮距面板上沿仅 20px，tipT 向上会被 overflow:hidden 裁掉 → 统一向下 */
+.cn-root .gp-exp-panel>.gp-in .tipT[data-tip]:after{top:calc(100% + 8px);bottom:auto}
+/* 最左吸管按钮的气泡左对齐，避免向左越出面板 */
+.cn-root .gp-exp-panel>.gp-in>[data-p="pick"][data-tip]:after,
+.cn-root .gp-exp-panel>.vp-top>[data-p="vpick"][data-tip]:after{left:0;transform:none}
+/* 展开 / 收起入口：无框图标按钮（常态透明、无描边、不铺底；hover 只提亮图标，按压轻微回弹） */
 .cn-root .pv-open{width:32px;height:32px;min-width:28px;min-height:28px;border-radius:8px;display:grid;place-items:center;background:transparent;color:var(--fg2);transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std),transform var(--d-feedback) var(--e-std)}
 .cn-root .pv-open:hover{background:transparent;color:var(--hi)}
 .cn-root .pv-open:active{transform:scale(.96)}
 .cn-root .pv-open:focus-visible{outline:none}
 .cn-root .pv-open svg{display:block}
-/* 图片 / 文本面板：这颗全屏入口贴右上角（离面板 8px）。只作用于 .gp-in 里这一颗，视频面板那排等距按钮不动；
-   不用 transform（会和 hover/active 的 transform 冲突），用 align-self + 负 margin + margin-left:auto 保证换行后仍靠右 */
+/* 图片 / 文本面板：未展开时这颗展开入口贴右上角（离面板 8px），不用 transform（会和 hover/active 的 transform 冲突） */
 .cn-root .gp-in .pv-open{align-self:flex-start;margin:-4px -4px 0 auto}
-/* 弹窗打开时，编辑器 portal 出来的 @ 候选 / 胶囊预览 / 「/」快捷指令浮层要浮在弹窗（z-index 70）之上 */
-.cn-root:has(#modal) .pm-menu{z-index:96}
-.cn-root:has(#modal) .pm-prev{z-index:97}
-.cn-root:has(#modal) #pop{z-index:96}
+/* 提示 / 警告 / 批量卡与正文同一条 24px 竖线；只作用于 .gp-mid 的直接子卡，不动 BatchPanel 内层小警告 */
+.cn-root .gp-exp-panel .gp-mid>.gp-note,
+.cn-root .gp-exp-panel .gp-mid>.gp-warn,
+.cn-root .gp-exp-panel .gp-mid>.gp-batch{margin-left:var(--exp-px);margin-right:var(--exp-px)}
+/* 展开态底栏：只在 .gp-exp-panel 放大，不动未展开 #gp 的 640px 小面板 */
+.cn-root .gp-exp-panel .gp-line{font-size:13.5px;gap:4px}
+.cn-root .gp-exp-panel .gp-seg{font-size:13.5px;padding:4px 6px;border-radius:7px}
+.cn-root .gp-exp-panel .gp-seg.model{padding-left:0;font-weight:500}
+.cn-root .gp-exp-panel .gp-bar{height:14px;margin:0 8px}
+.cn-root .gp-exp-panel .gp-dot{margin:0 3px}
+.cn-root .gp-exp-panel .gp-chip{height:28px;padding:0 10px;font-size:13px}
+.cn-root .gp-exp-panel .gp-act{gap:10px;margin-left:12px}
+.cn-root .gp-exp-panel .gp-act .mic,
+.cn-root .gp-exp-panel .gp-act .send{width:36px;height:36px;min-width:36px;min-height:36px}
+.cn-root .gp-exp-panel .gp-act .mic svg{width:16px;height:16px}
+.cn-root .gp-exp-panel .gp-opts .pill{height:34px;padding:0 10px;font-size:13.5px;gap:6px;border-radius:9px}
+.cn-root .gp-exp-panel .vline{height:16px;margin:0 4px}
+.cn-root .gp-exp-panel .vp-foot{gap:10px}
+.cn-root .gp-exp-panel .vp-model{font-size:13.5px;max-width:260px}
+.cn-root .gp-exp-panel .vp-between{height:14px;margin:0 4px}
+.cn-root .gp-exp-panel .vp-vals{font-size:13.5px;gap:5px;padding:4px 6px;border-radius:7px}
+.cn-root .gp-exp-panel .vp-times{font-size:13.5px;padding:4px 8px;border-radius:7px}
+.cn-root .gp-exp-panel .vp-audio,
+.cn-root .gp-exp-panel .vp-send{width:36px;height:36px;min-width:36px;min-height:36px}
+.cn-root .gp-exp-panel .vp-audio>svg{width:16px;height:16px}
+.cn-root .gp-exp-panel>.gp-foot,.cn-root .gp-exp-panel>.vp-foot{padding:12px var(--exp-px) var(--exp-py)}
 @media (max-width:720px){
-  .cn-root #modal .modal.prompt-preview-modal{width:calc(100vw - 20px);height:calc(100vh - 24px);max-height:calc(100vh - 24px)}
-  .cn-root .pv .pv-ed{padding:8px 16px 0;font-size:14.5px}
+  .cn-root .gp-exp-panel{--exp-px:16px;--exp-py:16px;width:calc(100vw - 20px);height:calc(100vh - 24px);max-height:calc(100vh - 24px)}
+  .cn-root .gp-exp-panel .pm-ed,.cn-root .gp-exp-panel #gpPrompt.pm-ed{font-size:14.5px}
+}
+@media (prefers-reduced-motion:reduce){
+  .cn-root .gp-exp-bg,.cn-root .gp-exp-panel{animation:none}
 }
