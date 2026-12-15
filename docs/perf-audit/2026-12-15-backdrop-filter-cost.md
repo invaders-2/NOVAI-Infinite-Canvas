@@ -318,3 +318,8 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - pointermove 每步调 overAgentPanel → getElementById("agent").getBoundingClientRect()。agent 最大宽 720 在右侧 → x ≤ innerWidth−720 直接 false。
 - 结果：nodeDrag 18.3/16.6（上一轮 16.6/16.8），噪声内；逻辑正确保留。
+
+
+## 第 37 轮：临时去掉 setUI({dragging:true}) 的实验（已还原）
+
+- nodeDrag 16.6/17.2（与保留时一样）→ 它不是 React 192 次调用的来源。已 git checkout 还原并重建。
