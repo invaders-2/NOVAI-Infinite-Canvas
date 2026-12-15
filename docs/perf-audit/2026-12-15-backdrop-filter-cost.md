@@ -207,3 +207,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - NodeKind 含 note，但 Viewport `cullable` 只有 text/image/video/audio → 1000 个 note 节点在 60% 缩放后仍全量绘制，GPU 2053ms 的主因之一。
 - 把 note 加入 cullable：48 帧动画缩放 p95 42–53 → 32.6/37.3ms，p50 22.6–23.2，fps 41–44（base 123–127）。仍不过 16.7。
+
+
+## 第 15 轮：视口裁剪 cullRows 预计算
+
+- doc 变化时预计算 [{el,n,id,cull}]；apply 每帧不再做 1000 次 el.dataset.id / Map.get / cullable.has。
+- 48 帧缩放 p95 25.7/22.0（前 32.6/37.3），p50 14.8–15.9，fps 58–62。p50 已进线内，p95 仍差 5–9ms。
