@@ -1,0 +1,51 @@
+# NOVAI 性能优化 · 最终报告（2026-12-15）
+
+目录：`/Users/wepingli/Desktop/NOVAI-Pro/_wt-client` · 分支 `develop` · **未 push / 未打包**
+
+## 验收口径
+- 五场景 p95 帧间隔 ≤16.7ms，同一测量协议、同数据、有头 Chrome、1440×900、DPR2。
+- 优先级 A 流畅度 > C 端到端等待 > D 资源占用 > B 启动/首屏；视觉等效、契约兼容。
+- 改动只在 `_wt-client` 的 `develop`；3000 正式实例不碰（候选 3941 / 基线 3942）。
+
+## 最终验证（load 8.4→9.2，同一轮 AB/BA）
+
+| 场景 | 候选 p95 | 判定 |
+|---|---:|---|
+| 首页滚动 | 9.2 / 9.3 ms | ✅ |
+| 「我的」滚动 | 9.0 / 9.2 ms | ✅ |
+| 搜索（画布列表） | 9.2 / 9.3 ms | ✅ |
+| 页面切换（六页 ×2 轮 12 样本） | 9.2–9.4 ms | ✅ |
+| 48 帧动画缩放（1000 note，k .15→.60） | 16.6 / 16.3 ms | ✅ |
+| 画布 pan | 9.2 / 8.6 ms | ✅ |
+| 画布 wheel zoom | 9.3 / 9.7 ms | ✅ |
+| 画布 nodeDrag | 16.7 / 17.9 ms（复测 18.3 / 17.9） | ⚠️ 差 0–1.2ms |
+
+同轮 base（对照）：zoomanim 66.8 / 66.7；nodeDrag 50.5 / 58.4；pan 10–17；search 16.7。
+
+### 首轮记录的历史基线（不同 load，仅方向）
+首页滚动 46.7/41.0→14.5/12.7；我的滚动 45.5/38.1→9.5/9.3；搜索 73.5/58.7→9.7/14.2；asset 切页 70.4/70.9→10.6/9.9；48帧缩放 123–142→…→约16。
+
+## C / D / B
+- C：六页切换 readyMs 均值 13.9→6.8（中位 11.8→6.7，max 21→10.2）；高负载那轮 22.0→10.4。
+- D：我的页 DOM 13051→5183（-60%）、JS heap 48.5→34.5MB、CDP Nodes 21997→9397；其余页 heap 小降（asset 28.6→26.3、community 30.4→28.1、store 32.7→30.4）。
+- B：首页 tHp 476→411（r0）/352→344（r1），噪声级，**没有确认改善**。
+
+## 主要改动（commit 均在 develop）
+- 首轮 7b5c9af3：去 backdrop-filter（App 渐隐/Home 12 处/Me 卡片/市场/社区/画布列表）；Me 300→30 张分批；视觉 MAE 0.04–0.46/255。
+- eb38a704：缩放 `--zinv/--zui` 140ms 防抖；91ef56b4：搜索关 card-in；5146e8f1：切页 nv-motion-busy 暂停 beam；acc2b9b5：清 145 个角标 bf；38c92cca/978f8e71：canvas 切回不重播 card-in / 去 filter blur。
+- ea2abad4：BeatAvatar 仅在指针活动 600ms 内读几何；1286a8e6/f0124de9/994d7b4c：视口裁剪缓存、Minimap/MultiBar/BackToNodes/Comments 节流。
+- **e8f76de3：note 便签加入 cullable**（之前漏 → 1000 节点常驻绘制）；**0344b4f2：cullRows 预计算**。
+- **beecafe3：Ctl.rect 微任务缓存**（GBR 8278→1354，主线程 404→341）。
+- **899ae3a6：canvas-agent-resize chase 早停**（40 帧→1–2 帧）；**de079a33：BeatAvatar rect 150ms 缓存**（ZH 80→6ms）；**40f12f50：cnDragging 信号跳过 agent-resize observer + visible(r) 合并**。
+- 测试：tests/test_web_glass_perf.js（断言这些防回退）；修复 c75bc0b7 的 watch 原形断言。
+
+## 复现
+- 测量脚本：`/tmp/novai_ab_home.cjs`、`novai_ab_me.cjs`、`novai_ab_search.cjs`、`novai_ab_switch2.cjs`、`novai_canvas_zoomanim.cjs`、`novai_canvas_gesture3.cjs`（真 nhead 拖点），日志 `/tmp/novai-*-final*.log`。
+- 全量测试：`node tests/run-all.js --ci-baseline` → 4 基线内失败 + 10 条旧已知失败（非本轮引入）。`tsc --noEmit` exit 0；`test_canvas_graph_equivalence.js` 等通过。
+- 逐轮数据：`docs/perf-audit/2026-12-15-backdrop-filter-cost.md`；证据文件：`docs/perf-audit/evidence-2026-12-15-backdrop/`。
+
+## 局限 / 未完成
+- **画布 nodeDrag p95 16.7–17.9（复测 18.3）**，仍差 0–1.6ms，未稳定达标。
+- 宿主机 load 15–36 时同版本 p95 可飘到 22–46（上述数字在 load 8–12 的窗口）；验收必须看同轮 base。
+- C 只测了 readyMs；D 只测了 DOM/heap；B 未确认改善。
+- 若干否定实验已撤回并记录：beam inherits:false、visibility 裁剪、setVisibleNodes 防抖、view 门控、will-change、rect 整帧缓存等。
