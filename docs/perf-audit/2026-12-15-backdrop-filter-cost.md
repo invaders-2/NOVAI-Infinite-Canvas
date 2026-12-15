@@ -312,3 +312,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - trace: 20 步 20 次 elementFromPoint 来自 markAssetDrop（每步无条件调用）。
 - 改：先 document.querySelector("#drawer .lib-shell, [data-nas-drop-target]")，没有直接 return（clearNasDrop/clearAssetDrop）。
 - 结果：nodeDrag 16.6/16.8（上一轮 16.6/17.5），pan 9.4、zoom 10。
+
+
+## 第 34 轮：overAgentPanel 坐标短路
+
+- pointermove 每步调 overAgentPanel → getElementById("agent").getBoundingClientRect()。agent 最大宽 720 在右侧 → x ≤ innerWidth−720 直接 false。
+- 结果：nodeDrag 18.3/16.6（上一轮 16.6/16.8），噪声内；逻辑正确保留。
