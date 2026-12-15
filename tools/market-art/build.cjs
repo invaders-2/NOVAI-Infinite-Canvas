@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// 应用市场「最新上线」封面：真实素材（官方模型示例图 + 我们自己生成的示例图）
+// 应用市场「最新上线」封面：官方模型示例图（统一 1920×1080）
 //
 //   node tools/market-art/build.cjs
 //
-// 每张图固定输出 static/images/market/showcase-<id>.jpg，1600×900，JPG 质量 90。
-// 流程：取源（仓库里的本地素材 / curl 下载官方示例图）
-//      → 按 crop 裁 16:9 → 等比放大到覆盖 1600×900 → 居中裁到 1600×900 → 存 JPG。
+// 每张图固定输出 static/images/market/showcase-<id>.jpg，1920×1080，JPG 质量 90。
+// 流程：取源（curl 下载官方示例图）
+//      → 按 crop 裁 16:9 → 等比放大到覆盖 1920×1080 → 居中裁到 1920×1080 → 存 JPG。
+// 带官方视频的模型（Nano Banana 3 / HappyWan / Seedance 2.5 / MAGI-2）由 videos.sh 出封面帧。
 // 来源与授权说明见 static/images/market/SOURCES.md。
+// 历史：MiniMax H3-Image / Kling 4.0 / Gemini Omni 1.2 Flash 已在网关下架，旧封面留作来源记录，不再进轮播。
 'use strict';
 
 const fs = require('fs');
@@ -16,16 +18,16 @@ const { execFileSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..', '..');
 const OUT = path.join(ROOT, 'static', 'images', 'market');
 const TMP = path.join(ROOT, '_tmp', 'market-art', 'src');
-const W = 1600, H = 900, Q = 90;
+const W = 1920, H = 1080, Q = 90;
 
 // crop = [x, y, w, h]（源图像素）；null 表示不裁、整张用
-// Seedance / Kling / Gemini Omni 有官方视频：由 tools/market-art/videos.sh 出 mp4 + 封面帧
+// 带官方视频的 4 个模型（Nano Banana 3 / HappyWan / Seedance 2.5 / MAGI-2）由 tools/market-art/videos.sh 出 mp4 + 封面帧
 const SHOTS = [
     {
         id: 'gpt26',
-        source: { kind: 'local', file: 'tools/market-art/sources/gpt-image-2.6.png' },
-        crop: [0, 40, 1024, 576],
-        note: 'GPT Image 2.6：OpenAI 官网未提供可下载示例图，用我们经 APIMart gpt-image-2.6 生成的玻璃蜂鸟',
+        source: { kind: 'url', file: 'gpt-image-2.6-whale.png', url: 'https://images.ctfassets.net/kftzwdyauwt9/5g2ztPz3EqktNQwQWa7Al8/d42c517c10fcbcb3c0da00bd5fe6b26e/picsart-glass-whale.png' },
+        crop: null,
+        note: 'GPT Image 2.6 官方发布页示例图（OpenAI，PicsArt 创作）：暮色群山上的玻璃鲸鱼 + 石砌小教堂',
     },
     {
         id: 'seedream',
@@ -34,16 +36,10 @@ const SHOTS = [
         note: 'Seedream 5.5 官网示例图（字节 Seed）：夜晚酒吧吧台上的白猫',
     },
     {
-        id: 'minimax',
-        source: { kind: 'url', file: 'minimax_h3img.jpg', url: 'https://file.cdn.minimax.io/public/h3-image-cover-1794323228475.jpg' },
-        crop: [155, 0, 969, 545],
-        note: 'MiniMax H3-Image 官网发布头图：水母 + 品牌字',
-    },
-    {
-        id: 'nanobanana',
-        source: { kind: 'url', file: 'nanobanana.jpg', url: 'https://lh3.googleusercontent.com/IQrKmeotvku7oU92ImkQ4h74TbS7A695HU4Zq633YsuNW0hvjZlndcmzyhh5-CqxFntzW6K9J1pgaTUayRTYgK93laVGdPBp2uDAdJASSm4CZprKE3Q=w1920-h1080-n-nu' },
+        id: 'klingimage4',
+        source: { kind: 'url', file: 'kling-image4-official.png', url: 'https://p2-kling.klingai.com/bs2/upload-ylab-stunt/kling-userdoc/file/b428f85315ad3f74325f60e3cd2a97bbe68a85fa2d88a16d10aa4e8decd2f66e.png' },
         crop: null,
-        note: 'Nano Banana 官网示例图（Google DeepMind Gemini Image 页）：黄昏草地人像',
+        note: 'Kling Image 4.0 官方发布页示例图（可灵）：暮色城市街头，倒悬楼群',
     },
 ];
 
