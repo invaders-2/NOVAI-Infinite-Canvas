@@ -190,3 +190,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - 新增 Chrome.tsx `useThrottledView(store, 120)`：store.subscribe -> 120ms 合并 setState；Minimap 的 view 由 useS 换成该 hook（原来每次 view 变化重画 1000 个 rect）。
 - 48 帧缩放 p95 50.7/42、p50 23.8/24.3（改前 41–104 波动）；有下降趋势，仍远未到 16.7。
+
+
+## 第 10 轮：其余 view 订阅者节流
+
+- Chrome.tsx：MultiBar / BackToNodes / Comments 从 useS(s=>s.view) 改为 useThrottledView；Viewport PeerCursors 改为 s.collab.peers.some(p=>p.cursor) ? s.view.k : 1。
+- 48 帧缩放 p95 53.1/53.4、p50 25/26.5（与上一轮 42–51 噪声重叠）。无确定改善但逻辑低风险。
