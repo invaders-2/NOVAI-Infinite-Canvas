@@ -367,7 +367,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .cm { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; color: var(--ink); }
-.cm-in { width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding: calc(var(--tbh, 0px) + 26px) 0 96px; }
+.cm-in { width: calc(100% - var(--page-gutter) * 2); margin: 0 auto; padding: calc(var(--tbh, 0px) + 26px) 0 96px; }
 .cm-head { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .cm-head .ttl h1 { margin: 0; font: 600 22px/30px var(--font-sans); letter-spacing: -.015em; }
 .cm-head .ttl p { margin: 3px 0 0; font: 400 12px/17px var(--font-sans); color: var(--ink-3); }
@@ -526,7 +526,6 @@ onBeforeUnmount(() => {
     .cm-skills, .cm-prompts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 860px) {
-    .cm-in { width: calc(100% - 32px); }
     .cm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .cm-skills, .cm-prompts { grid-template-columns: minmax(0, 1fr); }
     .cm-search { width: 100%; order: 3; }

@@ -1158,7 +1158,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .hp { position: absolute; inset: 0; background: var(--shell-bg); color: var(--ink); --hp-panel: rgba(255,255,255,.82); --hp-card: rgba(0,0,0,.04); --hp-card-h: rgba(0,0,0,.07); --hp-pop: #fff; --hp-ill: #c7c7cc; --hp-ill-2: #e5e5ea; --hp-ill-n: #fff; --hp-glass: rgba(255,255,255,.55); --hp-glass-h: rgba(255,255,255,.72); --hp-plate: rgba(255,255,255,.72); --hp-plate-h: rgba(255,255,255,.86); }
 .hp-scroll { position: absolute; inset: 0; overflow: auto; }
-.hp-inner { width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding: calc(var(--tbh) + 36px) 0 96px; display: flex; flex-direction: column; align-items: center; }
+.hp-inner { width: calc(100% - var(--page-gutter) * 2); margin: 0 auto; padding: calc(var(--tbh) + 36px) 0 96px; display: flex; flex-direction: column; align-items: center; }
 
 /* 标题打字机 */
 .hp-title { margin: 20px 0 22px; min-height: 1.4em; font: 600 26px/1.3 var(--font-sans); letter-spacing: -.01em; display: flex; align-items: center; justify-content: center; text-align: center; }
@@ -1657,7 +1657,6 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 .hp-bfx i:nth-child(4) { background: linear-gradient(to top, var(--tb-tint), transparent 85%); }
 
 @media (max-width: 640px) {
-    .hp-inner { width: calc(100% - 32px); }
     .hp-quick, .hp-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .hp-pop { left: 0 !important; width: calc(100vw - 48px) !important; }
     /* 模型菜单是 fixed 的 teleport 容器，不吃上面那条宽度/左对齐 */

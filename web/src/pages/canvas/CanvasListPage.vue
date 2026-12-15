@@ -1213,7 +1213,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .cl { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; }
-.cl-in { width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding: calc(var(--tbh, 0px) + 40px) 0 96px; display: flex; flex-direction: column; gap: 24px; }
+.cl-in { width: calc(100% - var(--page-gutter) * 2); margin: 0 auto; padding: calc(var(--tbh, 0px) + 40px) 0 96px; display: flex; flex-direction: column; gap: 24px; }
 .grow { flex: 1; }
 
 /* 顶部：标题 / 面包屑 + 操作 */

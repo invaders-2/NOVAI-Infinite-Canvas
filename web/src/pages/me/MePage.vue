@@ -883,7 +883,7 @@ onBeforeUnmount(() => {
             <div class="mp-bar">
                 <nav class="mp-tabs" aria-label="我的作品">
                     <button v-for="entry in TABS" v-show="!readonly || entry.id === 'published'" :key="entry.id" type="button" :class="{ on: tab === entry.id }" :aria-pressed="tab === entry.id" @click="switchTab(entry.id)">
-                        {{ entry.label }}<em class="mono">{{ entry.count }}</em>
+                        <span class="mp-tabtx">{{ entry.label }}<em class="mono">{{ entry.count }}</em></span>
                     </button>
                 </nav>
                 <span class="sp"></span>
@@ -1050,8 +1050,8 @@ onBeforeUnmount(() => {
 .mp-pop-enter-active, .mp-pop-leave-active { transition: opacity .14s ease, transform .14s ease; }
 .mp-pop-enter-from, .mp-pop-leave-to { opacity: 0; transform: translateY(4px); }
 
-/* 内容区 1240 */
-.mp-in { position: relative; width: min(1240px, calc(100% - 96px)); margin: 0 auto; padding-bottom: 96px; }
+/* 内容区：左右留白走 --page-gutter */
+.mp-in { position: relative; width: calc(100% - var(--page-gutter) * 2); margin: 0 auto; padding-bottom: 96px; }
 /* 头像压在背景下沿：封面是定位元素，会在普通流内容之上绘制，这里把头像行提到同一层。
    这行整宽横跨封面下沿，指针事件只给头像和按钮，别挡住「更换背景」。 */
 .mp-head { position: relative; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: -56px; pointer-events: none; }
@@ -1078,9 +1078,9 @@ onBeforeUnmount(() => {
 .mp-stat span { font: 400 11px/15px var(--font-sans); color: var(--ink-3); }
 .mp-stat b { font: 600 18px/22px var(--font-mono); font-variant-numeric: tabular-nums; }
 .mp-frwrap { position: relative; }
-.mp-frbtn { flex-direction: row; align-items: baseline; gap: 6px; cursor: pointer; }
+.mp-frbtn { align-items: flex-start; position: relative; cursor: pointer; }
 .mp-frbtn.open { background: var(--fill-2); }
-.mp-frbtn .mp-frchev { width: 12px; height: 12px; color: var(--ink-3); align-self: center; }
+.mp-frbtn .mp-frchev { position: absolute; right: 12px; bottom: 15px; width: 12px; height: 12px; color: var(--ink-3); }
 .mp-friends { position: absolute; left: 0; bottom: calc(100% + 8px); top: auto; z-index: 7; width: 372px; max-height: min(560px, calc(100vh - 140px)); overflow-y: auto; padding: 12px; border-radius: 16px; background: color-mix(in srgb, var(--solid) 88%, transparent); backdrop-filter: blur(44px) saturate(190%); -webkit-backdrop-filter: blur(44px) saturate(190%); box-shadow: var(--shadow-pop); }
 .mp-fh { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 8px; font: 600 13px/18px var(--font-sans); }
 .mp-fhacts { display: flex; align-items: center; gap: 6px; }
@@ -1120,7 +1120,8 @@ onBeforeUnmount(() => {
 /* 工具行 */
 .mp-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mp-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
-.mp-tabs button { height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: transparent; color: var(--ink-3); font: 600 14px/1 var(--font-sans); display: inline-flex; align-items: baseline; gap: 5px; cursor: pointer; }
+.mp-tabs button { height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: transparent; color: var(--ink-3); font: 600 14px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.mp-tabtx { display: inline-flex; align-items: baseline; gap: 5px; }
 .mp-tabs button:hover { color: var(--ink); }
 .mp-tabs button.on { background: var(--fill-1); color: var(--ink); }
 .mp-tabs em { font-style: normal; font: 400 11px/1 var(--font-mono); color: var(--ink-4); }
@@ -1241,7 +1242,6 @@ onBeforeUnmount(() => {
     .mp-grid, .mp-skel { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 860px) {
-    .mp-in { width: calc(100% - 32px); }
     .mp-grid, .mp-skel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .mp-cover { height: 190px; }
     .mp-av { width: 88px; height: 88px; margin-top: -44px; }
