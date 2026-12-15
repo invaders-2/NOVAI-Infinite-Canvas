@@ -995,7 +995,10 @@ async function runConfirm() {
 /* ───────── 生命周期 ───────── */
 const visible = computed(() => state.active === 'canvas' && !state.canvasOpen);
 // immediate：App 用 v-if="state.visited.canvas" 后，首次进入才挂载；挂载时 visible 已经为 true。
-watch(visible, v => { if (v) { loadAll(); refreshCloudTransfers(); } }, { immediate: true });
+/* 切回画布列表时 v-show 会把 display 从 none 变回 block，24 张卡的 card-in 动画会重新开始（GPU 成本，p95 20→10 当禁动画）。
+   第一次切回后永久挂 cl-no-card-anim：首屏入场动画保留，以后切回不再重播（不能只挂 600ms，否则时间到 class 去掉动画又会重新开始）。 */
+const noCardAnimAfterShow = ref(false);
+watch(visible, (v, old) => { if (v) { if (old === false) noCardAnimAfterShow.value = true; loadAll(); refreshCloudTransfers(); } }, { immediate: true });
 // 登录 / 退出：列表范围跟着变（登录=自己的+共享的；未登录=本机全量），共享入口同步显示/隐藏
 watch(() => auth.loggedIn, () => { probeAuth(); loadAll(); });
 // 云账号登录 / 退出：待恢复提示条跟着刷新（新电脑登录后这里会出现「有 N 份云端画布待恢复」）
@@ -1159,7 +1162,7 @@ onBeforeUnmount(() => {
                 <h2 class="t2">没有匹配的画布</h2>
                 <p class="p">换个关键词试试</p>
             </div>
-            <TransitionGroup v-else tag="div" :name="skipListAnim ? 'card-skip' : 'card'" class="cl-grid" :class="{ 'has-folders': !activeFolder && folders.length, 'cl-no-card-anim': skipListAnim || !!query.trim() }">
+            <TransitionGroup v-else tag="div" :name="skipListAnim ? 'card-skip' : 'card'" class="cl-grid" :class="{ 'has-folders': !activeFolder && folders.length, 'cl-no-card-anim': skipListAnim || !!query.trim() || noCardAnimAfterShow }">
                 <FolderCard v-for="(f, i) in shownFolders" :key="'folder-' + f.id"
                             :folder="f" :thumbs="folderThumbs(f)" :time-text="formatTime(f.updated_at || f.created_at)"
                             :manage="manage" :picked="manage && picked.has(folderKey(f.id))" :drop-target="dropFolderId === f.id" :data-folder-id="f.id" :menu-open="folderMenuFor === f.id"

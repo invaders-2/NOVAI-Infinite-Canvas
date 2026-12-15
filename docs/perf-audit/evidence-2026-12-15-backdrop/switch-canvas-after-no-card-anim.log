@@ -1,0 +1,11 @@
+(node:78316) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"r":0,"name":"base","id":"canvas","readyMs":21.7,"samples":15,"p50":22.8,"p95":44.6,"p99":44.6,"max":52.5,"fps":39.4,"top":[{"f":52.5,"i":9},{"f":44.6,"i":14},{"f":27.7,"i":11},{"f":27.4,"i":2},{"f":26.2,"i":5}]}
+{"r":0,"name":"base","id":"asset-manager","readyMs":61.7,"samples":12,"p50":13.1,"p95":62,"p99":62,"max":136.7,"fps":28.7,"top":[{"f":136.7,"i":3},{"f":62,"i":2},{"f":61.7,"i":0},{"f":50.6,"i":1},{"f":23.7,"i":4}]}
+{"r":0,"name":"cand","id":"canvas","readyMs":19.6,"samples":32,"p50":10.6,"p95":19.6,"p99":23.4,"max":44,"fps":84,"top":[{"f":44,"i":9},{"f":23.4,"i":14},{"f":19.6,"i":0},{"f":16.4,"i":25},{"f":16.2,"i":31}]}
+{"r":0,"name":"cand","id":"asset-manager","readyMs":4,"samples":46,"p50":7.2,"p95":10.8,"p99":13.8,"max":20.9,"fps":129.9,"top":[{"f":20.9,"i":1},{"f":13.8,"i":7},{"f":11.1,"i":16},{"f":10.8,"i":14},{"f":10.7,"i":45}]}
+{"r":1,"name":"cand","id":"canvas","readyMs":16.8,"samples":31,"p50":11.1,"p95":18.1,"p99":22.6,"max":37.8,"fps":82.1,"top":[{"f":37.8,"i":8},{"f":22.6,"i":2},{"f":18.1,"i":24},{"f":17.5,"i":26},{"f":17.1,"i":21}]}
+{"r":1,"name":"cand","id":"asset-manager","readyMs":5.5,"samples":44,"p50":7.6,"p95":11.3,"p99":16.2,"max":28.7,"fps":121.1,"top":[{"f":28.7,"i":16},{"f":16.2,"i":1},{"f":11.3,"i":28},{"f":11.3,"i":43},{"f":10.8,"i":7}]}
+{"r":1,"name":"base","id":"canvas","readyMs":36.7,"samples":15,"p50":26.9,"p95":40.5,"p99":40.5,"max":49.1,"fps":35.4,"top":[{"f":49.1,"i":7},{"f":40.5,"i":13},{"f":39.3,"i":14},{"f":36.7,"i":0},{"f":33.2,"i":12}]}
+{"r":1,"name":"base","id":"asset-manager","readyMs":34.7,"samples":14,"p50":17.3,"p95":63.9,"p99":63.9,"max":66.9,"fps":36.3,"top":[{"f":66.9,"i":3},{"f":63.9,"i":1},{"f":55.5,"i":2},{"f":35.4,"i":4},{"f":34.7,"i":0}]}
+DONE

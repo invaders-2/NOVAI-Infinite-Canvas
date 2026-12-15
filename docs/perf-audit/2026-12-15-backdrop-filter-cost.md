@@ -157,3 +157,11 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 删 `web/src/styles/ds.css` 的 `.nv-badge.on-image` 和 `web/src/pages/assets/assets.css` 的 `.am-cm .kb`/`.am-dm .zm` backdrop-filter。
 - mini 切页 AB/BA：asset-manager 70.4/70.9 → 10.6/9.9ms（过线）；canvas 46.3/50.2 → 23.5/18.5ms（另复核一轮 19.9ms）——仍未过 16.7。
 - 当前 canvas 切回 trace：主线程 158ms（UpdateLayoutTree 39），GPU 820ms。下一轮查 `watch(visible)` 的 loadAll 刷新是否把 1000 画布数组重读一遍。
+
+
+## 第 5 轮（续）：canvas 切回时 card-in 动画重启
+
+- 全局停动画后 canvas 切回 p95 10.7（过线）；只禁 `.cl-card{animation:none}` → 14.7（过线），确认是 v-show 回来时 24 张卡的 card-in 动画重新开始。
+- 落地：CanvasListPage `noCardAnimAfterShow`（watch visible 的 old===false 时置 true，永久）；`cl-no-card-anim` class 条件加上它。首次进入保留入场动画，之后切回不再重播。
+- 实测：实现后 canvas 切回 19.6/18.1（复测；注入 `.cl-card` none 是 14.7）——**仍未稳定过线**。旧版（删角标后）23.5/18.5。
+- 另试：`visible` 时跳过 loadAll 只把 19.9→18.4，已撤回。

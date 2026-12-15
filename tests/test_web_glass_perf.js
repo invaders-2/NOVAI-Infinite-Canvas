@@ -55,6 +55,7 @@ ok(CANVAS.includes("'cl-no-card-anim': skipListAnim || !!query.trim()"), '搜索
 ok(CANVAS.includes('.cl-grid.cl-no-card-anim .cl-card { animation: none; }'), '搜索/筛选时关闭 .cl-card 的 480ms card-in 入场动画');
 ok(HOME.includes('const composerEl = ref(null);') && HOME.includes('function onMotionBusy(e)') && HOME.includes("window.addEventListener('nv-motion-busy', onMotionBusy)") && HOME.includes('composerEl.value.dataset.paused = ""'), '切页 nv-motion-busy 要暂停 composer 的 beam 动画并在卸载时移除监听');
 ok(HOME.includes('ref="composerEl" class="hp-composer"'), 'composer 模板要挂 composerEl ref');
+ok(CANVAS.includes('const noCardAnimAfterShow = ref(false);') && CANVAS.includes('if (old === false) noCardAnimAfterShow.value = true;') && CANVAS.includes('|| noCardAnimAfterShow }'), 'canvas 切回后不再重播 card-in（首屏保留）');
 const VIEWPORT = read('novai-canvas-ui/src/canvas/canvas-next/ui/Viewport.tsx');
 ok(VIEWPORT.includes('let zoomVarsTimer = 0;') && VIEWPORT.includes('const syncZoomVars = (v: { k: number }) => {'), '缩放反向缩放变量写到 syncZoomVars 统一入口');
 ok(VIEWPORT.includes('clearTimeout(zoomVarsTimer)') && VIEWPORT.includes('syncZoomVars(store.state.view); }, 140)'), '连续缩放时防抖 140ms 合并全树样式重算，并在卸载时清理定时器');
