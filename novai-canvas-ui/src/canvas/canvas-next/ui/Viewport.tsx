@@ -634,8 +634,8 @@ export function Viewport() {
     // 松手 / pointercancel：框选态一律复位 —— 放在 drag 早退之前，任何松手路径都不能把它卡住，
     // 否则选中态（工具条 / 面板 / 选中描边 / 加号 / 多选条）会一直不出来
     stopEdgePan();
-    delete document.documentElement.dataset.cnDragging;
     if (store.state.ui.marquee) store.setUI({ marquee: false });
+    delete document.documentElement.dataset.cnDragging;
     const d = drag.current; if (!d) return; drag.current = null; setPanning(false); const st = store.state;
     const nasDrop = nasOverRef.current;
     clearNasDrop();
