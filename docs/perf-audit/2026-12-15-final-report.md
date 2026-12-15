@@ -81,3 +81,10 @@
   - TaskDuration（每次 switch 的 CDP Performance 累计量）：base 均值 63ms（中位 60，max 93）→ 候选均值 45ms（中位 39，max 92），约 -29%。
   - 帧 p95 两边都 17.x（headless 60Hz 节拍，无区分度）。
 - 结论：headless 的 CPU 累计量能为「轻场景」提供相对验证（不像帧 p95 被截断）。
+
+
+## 第 52 轮：headless TaskDuration 不适用于 home 滚动（不是有效验证）
+
+- headless home 滚动（DPR2 两轮）：TaskDuration base 258/285ms → cand 435/435ms（cand 更高），帧 p95 两边 16.7–16.8（60Hz 截断）。
+- 解释：home 的改善在 GPU/compositing（去 backdrop-filter）；base GPU 占满帧，主线程 TaskDuration 反而低。TaskDuration 不含 GPU 工作 → 不能用于 GPU-bound 场景，不采用。
+- 今后 headless TaskDuration 只用于 zoomanim（8.5–9.4x）与 switch（-29%）这类 main-thread 主导的场景。
