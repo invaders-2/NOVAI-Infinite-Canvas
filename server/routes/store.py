@@ -410,15 +410,29 @@ def _short_line(value: Any, limit: int = MARKETING_LINE_MAX_CHARS) -> str:
     return text[:limit].rstrip() + "…"
 
 
+def _builtin_cover_file_url(filename: str) -> str:
+    """封面 / 封面视频的本地 URL；带文件 mtime 的 ?v=，换图后老用户不会继续吃浏览器缓存。
+
+    图片/视频不受 no_cache_static_middleware 的 no-cache 覆盖，Chromium 会按
+    (now - Last-Modified) 的 10% 启发式缓存几天；2026-12-15 整批重生成 31 张封面 + 5 个视频后
+    必须换 URL 才能让已打开过应用市场的用户看到新图。
+    """
+    path = os.path.join(_repo_root(), "static", "store", "covers", filename)
+    if not os.path.isfile(path):
+        return ""
+    try:
+        version = int(os.path.getmtime(path))
+    except OSError:
+        version = 0
+    return "/static/store/covers/%s?v=%d" % (filename, version)
+
+
 def builtin_cover_url(skill_id: str) -> str:
     """内置技能的封面：tools/gen_store_covers.py 生成过就用它，没生成过留空（前端退回图标）。"""
     clean = str(skill_id or "").strip()
     if not clean or not all(ch.isalnum() or ch in "._-" for ch in clean):
         return ""
-    filename = "gen-%s.webp" % clean
-    if os.path.isfile(os.path.join(_repo_root(), "static", "store", "covers", filename)):
-        return "/static/store/covers/" + filename
-    return ""
+    return _builtin_cover_file_url("gen-%s.webp" % clean)
 
 
 def builtin_cover_video_url(skill_id: str) -> str:
@@ -426,10 +440,7 @@ def builtin_cover_video_url(skill_id: str) -> str:
     clean = str(skill_id or "").strip()
     if not clean or not all(ch.isalnum() or ch in "._-" for ch in clean):
         return ""
-    filename = "gen-%s.mp4" % clean
-    if os.path.isfile(os.path.join(_repo_root(), "static", "store", "covers", filename)):
-        return "/static/store/covers/" + filename
-    return ""
+    return _builtin_cover_file_url("gen-%s.mp4" % clean)
 
 
 def builtin_installed(skill: Dict[str, Any], installed: List[str], gate_initialized: bool) -> bool:
