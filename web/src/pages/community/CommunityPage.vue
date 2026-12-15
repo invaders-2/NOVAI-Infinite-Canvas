@@ -71,8 +71,11 @@ function nodeOffline(item) {
 
 function countOf(kind) { return (counts.value && counts.value[kind]) || 0; }
 
+let loadSeq = 0;
 async function load() {
-    loading.value = true;
+    const seq = ++loadSeq;
+    // 已经有内容时静默刷新：不把整个网格换回骨架屏，否则每次切回/筛选都会销毁重建全部卡片。
+    if (!items.value.length) loading.value = true;
     failed.value = '';
     needLogin.value = false;
     try {
@@ -81,17 +84,22 @@ async function load() {
         if (kind) params.set('kind', kind);
         if (sort.value) params.set('sort', sort.value);
         if (q.value.trim()) params.set('q', q.value.trim());
-        const [feed, hot] = await Promise.all([
-            communityApi('/feed?' + params.toString()),
-            communityApi('/featured').catch(() => ({ items: [] })),
-        ]);
+        // 精选轮播只在「发现」无搜索时显示；别的视图不必顺带拉它。切回发现时会重新拉。
+        const wantsFeatured = tab.value === 'discover' && !q.value.trim();
+        const requests = [communityApi('/feed?' + params.toString())];
+        if (wantsFeatured) requests.push(communityApi('/featured').catch(() => ({ items: [] })));
+        const [feed, hot = { items: [] }] = await Promise.all(requests);
+        if (seq !== loadSeq) return; // 搜索 / 切标签的旧响应不能覆盖新结果
         items.value = Array.isArray(feed.items) ? feed.items : [];
         nodes.value = Array.isArray(feed.nodes) ? feed.nodes.filter(Boolean) : [];
         counts.value = feed.counts || counts.value;
         creators.value = Number(feed.creators_online) || 0;
-        featured.value = Array.isArray(hot.items) ? hot.items : [];
-        if (!featured.value.length) featured.value = items.value.slice(0, 5);
+        if (wantsFeatured) {
+            featured.value = Array.isArray(hot.items) ? hot.items : [];
+            if (!featured.value.length) featured.value = items.value.slice(0, 5);
+        }
     } catch (e) {
+        if (seq !== loadSeq) return;
         if (needsCloudLogin(e)) {
             needLogin.value = true;
             failed.value = '';
@@ -101,7 +109,7 @@ async function load() {
         items.value = [];
         nodes.value = [];
     } finally {
-        loading.value = false;
+        if (seq === loadSeq) loading.value = false;
     }
 }
 

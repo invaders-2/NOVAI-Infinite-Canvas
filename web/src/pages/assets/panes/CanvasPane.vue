@@ -21,6 +21,18 @@ const flat = computed(() => groups.value.length === 1 && !groups.value[0].title)
 const total = computed(() => K.uniqueItems().length);
 const detail = computed(() => K.selectedItem(items.value));
 const models = computed(() => K.modelOptions());
+// 侧栏画布可能上千个：一次铺 1,000 个按钮会拖慢首次进入；按批展示，全部画布仍可点到。
+const CANVAS_BATCH = 120;
+const activeCatId = computed(() => K.activeCat().id);
+const activeCanvases = computed(() => K.canvasesFor(activeCatId.value));
+const canvasLimit = ref(CANVAS_BATCH);
+const shownCanvases = computed(() => activeCanvases.value.slice(0, canvasLimit.value));
+const remainingCanvases = computed(() => Math.max(0, activeCanvases.value.length - shownCanvases.value.length));
+watch([activeCatId, () => C.canvasId], () => {
+    canvasLimit.value = CANVAS_BATCH;
+    const i = activeCanvases.value.findIndex(cv => cv.id === C.canvasId);
+    if (i >= CANVAS_BATCH) canvasLimit.value = Math.ceil((i + 1) / CANVAS_BATCH) * CANVAS_BATCH;
+});
 const modelOpts = computed(() => [{ value: '', label: '全部模型' }, ...models.value.map(([m, n]) => ({ value: m, label: `${m}（${n}）` })), { value: '__none__', label: '非生成素材（上传 / 导入）', sep: true }]);
 const key = () => [K.activeCat().id, C.canvasId, C.query, C.sort, C.model, C.date, S.kind].join('|');
 const ktabs = computed(() => K.kindTabs());
@@ -62,11 +74,14 @@ const modelValue = computed(() => (C.model && C.model !== '__none__' && !models.
                 <button type="button" class="am-tr par" :class="{ 'is-on': cat.id === K.activeCat().id && !K.activeCanvas() }" @click="K.selectCat(cat.id)">
                     <NvIcon :name="cat.id === 'smart' ? 'sparkles' : 'grid9'" /><b>{{ cat.name || '画布' }}</b><span class="n">{{ Number(cat.count || 0) }}</span>
                 </button>
-                <template v-if="cat.id === K.activeCat().id">
-                    <button v-for="cv in K.canvasesFor(cat.id)" :key="cv.id" type="button" class="am-tr sub" :class="{ 'is-on': cv.id === C.canvasId }" :title="cv.title || '未命名画布'" @click="K.selectCanvas(cat.id, cv.id)">
+                <template v-if="cat.id === activeCatId">
+                    <button v-for="cv in shownCanvases" :key="cv.id" type="button" class="am-tr sub" :class="{ 'is-on': cv.id === C.canvasId }" :title="cv.title || '未命名画布'" @click="K.selectCanvas(cat.id, cv.id)">
                         <NvIcon :name="cv.kind === 'smart' ? 'sparkles' : 'image'" /><b>{{ cv.title || '未命名画布' }}</b><span class="n">{{ K.countForCanvas(cv.id) }}</span>
                     </button>
-                    <div v-if="!K.canvasesFor(cat.id).length" class="am-temp">暂无画布</div>
+                    <button v-if="remainingCanvases" type="button" class="am-tr sub am-more-canvases" @click="canvasLimit += CANVAS_BATCH">
+                        <NvIcon name="chevr" /><b>显示更多画布（还有 {{ remainingCanvases }} 个）</b>
+                    </button>
+                    <div v-if="!activeCanvases.length" class="am-temp">暂无画布</div>
                 </template>
             </template>
             <div class="am-hint">共 {{ (S.canvasData.canvases || []).length }} 个画布，{{ total }} 个可下载资产。</div>
@@ -128,4 +143,6 @@ const modelValue = computed(() => (C.model && C.model !== '__none__' && !models.
 <style scoped>
 .am-groups { display: flex; flex-direction: column; gap: 26px; }
 .am-ct :deep(.am-sel) { height: 30px; flex: none; }
+.am-more-canvases { color: var(--ink-3); font-size: 12px; }
+.am-more-canvases b { font-weight: 400; }
 </style>

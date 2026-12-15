@@ -1,6 +1,6 @@
 // 「画布里的」区域：智能画布 / 旧版智能画布分类 → 各画布，排序（画布名称时按画布分组）、时间 / 模型筛选、
 // 批量下载、生成信息、在画布中定位、用在 N 个画布
-import { reactive } from 'vue';
+import { computed, reactive } from 'vue';
 import { S, setStatus, fail, setCanvasData, openPreview } from './state.js';
 import { apiJson, assetKind, canvasAssetKindLabel, canvasKindLabel, formatDate, downloadUrl, downloadZip, zhCompare, countKinds, buildKindTabs, matchesKind } from './util.js';
 import { openCanvasUrl } from '../../../lib/bridge.js';
@@ -20,7 +20,7 @@ export const SORTS = [
 const SORT_LABELS = { canvas_asc: '画布名称', updated_desc: '最近更新', updated_asc: '最早更新', name_asc: '名称 A-Z', kind: '类型' };
 export const DATES = [['', '全部时间'], ['1', '今天'], ['7', '近 7 天'], ['30', '近 30 天']];
 
-export function uniqueItems(items = S.canvasData.items) {
+function indexUniqueItems(items) {
     const seen = new Set();
     const out = [];
     (items || []).forEach(item => {
@@ -31,14 +31,21 @@ export function uniqueItems(items = S.canvasData.items) {
     });
     return out;
 }
-export function categories() {
+// 数据快照不变就不重扫。模板每调用一次 uniqueItems() 都重扫全量，在 5,000 素材 + 1,000 画布时
+// 仅侧栏计数就是 O(画布 × 素材)；这里让 Vue 按实际读到的响应式数据自动失效，所有读取点共享结果。
+const uniqueItemsMemo = computed(() => indexUniqueItems(S.canvasData.items));
+export function uniqueItems(items) {
+    return items === undefined ? uniqueItemsMemo.value : indexUniqueItems(items);
+}
+const categoriesMemo = computed(() => {
     const d = S.canvasData;
     if (Array.isArray(d.categories) && d.categories.length) return d.categories.filter(c => ['smart', 'classic'].includes(c.id));
     return [
         { id: 'smart', name: '旧版智能画布', count: (d.items || []).filter(i => i.canvas_kind === 'smart').length, canvas_count: (d.canvases || []).filter(i => i.kind === 'smart').length },
         { id: 'classic', name: '智能画布', count: (d.items || []).filter(i => i.canvas_kind !== 'smart').length, canvas_count: (d.canvases || []).filter(i => i.kind !== 'smart').length },
     ];
-}
+});
+export function categories() { return categoriesMemo.value; }
 // 默认分类：优先「真的有资产」的分类；两个分类都有资产时优先智能画布（classic），
 // 不能默认落到空的旧版分类，否则用户会觉得智能画布生成的图在素材库里消失了。
 function defaultCat() {
@@ -52,14 +59,30 @@ function defaultCat() {
     const classicCanvas = withCanvases.find(c => c.id === 'classic');
     return (classicCanvas || withCanvases[0] || cats[0] || { id: 'classic' }).id;
 }
-export function activeCat() {
-    const cats = categories();
+const activeCatMemo = computed(() => {
+    const cats = categoriesMemo.value;
     return cats.find(c => c.id === C.cat) || cats.find(c => c.id === defaultCat()) || { id: 'classic', name: '智能画布', count: 0, canvas_count: 0 };
-}
-export function canvasesFor(catId) {
-    return (S.canvasData.canvases || []).filter(c => (c.kind || 'classic') === catId).sort((a, b) => zhCompare(a.title, b.title));
-}
-export function countForCanvas(id) { return uniqueItems().filter(i => i.canvas_id === id).length; }
+});
+export function activeCat() { return activeCatMemo.value; }
+const canvasesByCatMemo = computed(() => {
+    const out = new Map();
+    for (const c of S.canvasData.canvases || []) {
+        const id = c.kind || 'classic';
+        if (!out.has(id)) out.set(id, []);
+        out.get(id).push(c);
+    }
+    for (const list of out.values()) list.sort((a, b) => zhCompare(a.title, b.title));
+    return out;
+});
+export function canvasesFor(catId) { return canvasesByCatMemo.value.get(catId) || []; }
+const canvasCountMemo = computed(() => {
+    const counts = new Map();
+    for (const item of uniqueItemsMemo.value) {
+        if (item.canvas_id) counts.set(item.canvas_id, (counts.get(item.canvas_id) || 0) + 1);
+    }
+    return counts;
+});
+export function countForCanvas(id) { return canvasCountMemo.value.get(id) || 0; }
 export function activeCanvas() {
     if (!C.canvasId) return null;
     const c = (S.canvasData.canvases || []).find(x => x.id === C.canvasId) || null;
@@ -73,19 +96,22 @@ export function viewSubtitle(n) {
     return `${Number(activeCat().canvas_count || 0)} 个画布 / ${n} 个资产 / ${sortLabel()}`;
 }
 export function findItem(id) { return (S.canvasData.items || []).find(i => i.id === id) || null; }
-export function modelOptions() {
+const modelOptionsMemo = computed(() => {
     const counts = new Map();
-    const cat = activeCat().id;
-    uniqueItems().forEach(i => { if ((i.canvas_kind || 'classic') === cat && i.gen_model) counts.set(i.gen_model, (counts.get(i.gen_model) || 0) + 1); });
+    const cat = activeCatMemo.value.id;
+    for (const i of uniqueItemsMemo.value) {
+        if ((i.canvas_kind || 'classic') === cat && i.gen_model) counts.set(i.gen_model, (counts.get(i.gen_model) || 0) + 1);
+    }
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-}
+});
+export function modelOptions() { return modelOptionsMemo.value; }
 // 当前画布分类 / 画布 / 搜索 / 时间 / 模型过滤后的完整集合（不含类型筛选），类型计数和类型筛选都以它为基础
-export function baseItems() {
+const baseItemsMemo = computed(() => {
     const q = String(C.query || '').trim().toLowerCase();
-    const cat = activeCat().id;
+    const cat = activeCatMemo.value.id;
     const canvasId = activeCanvas() ? C.canvasId : '';
-    const model = C.model && C.model !== '__none__' && !modelOptions().some(([m]) => m === C.model) ? '' : C.model;
-    let list = uniqueItems().filter(item => {
+    const model = C.model && C.model !== '__none__' && !modelOptionsMemo.value.some(([m]) => m === C.model) ? '' : C.model;
+    let list = uniqueItemsMemo.value.filter(item => {
         if ((item.canvas_kind || 'classic') !== cat) return false;
         if (canvasId && item.canvas_id !== canvasId) return false;
         if (model && (model === '__none__' ? item.gen_model : item.gen_model !== model)) return false;
@@ -106,17 +132,20 @@ export function baseItems() {
     else if (C.sort === 'kind') list.sort((a, b) => canvasAssetKindLabel(a).localeCompare(canvasAssetKindLabel(b), 'zh-Hans-CN') || byTime(b) - byTime(a));
     else list.sort((a, b) => byTime(b) - byTime(a));
     return list;
-}
-export function currentItems() { return baseItems().filter(item => matchesKind(item, S.kind)); }
+});
+export function baseItems() { return baseItemsMemo.value; }
+const currentItemsMemo = computed(() => baseItemsMemo.value.filter(item => matchesKind(item, S.kind)));
+export function currentItems() { return currentItemsMemo.value; }
 // 当前分类 / 画布范围内的全部资产（不含搜索 / 时间 / 模型 / 类型筛选）
-export function scopeItems() {
-    const cat = activeCat().id;
+const scopeItemsMemo = computed(() => {
+    const cat = activeCatMemo.value.id;
     const canvasId = activeCanvas() ? C.canvasId : '';
-    return uniqueItems().filter(item => (item.canvas_kind || 'classic') === cat && (!canvasId || item.canvas_id === canvasId));
-}
+    return uniqueItemsMemo.value.filter(item => (item.canvas_kind || 'classic') === cat && (!canvasId || item.canvas_id === canvasId));
+});
+export function scopeItems() { return scopeItemsMemo.value; }
 // 类型页签的数量跟列表同一口径：选中某个画布时只算这个画布的资产，没选画布时才算整个分类，
 // 否则会出现「画布只有 100 张图，页签却写着 872 / 视频 5，点视频还是一片空」的错觉。
-export function kindTotals() { return countKinds(scopeItems()); }
+export function kindTotals() { return countKinds(scopeItemsMemo.value); }
 // 搜索 / 时间 / 模型筛掉了多少个当前类型下本应能看到的素材（空状态文案里点名用）
 export function filteredOutCount() { return Math.max(0, scopeItems().filter(item => matchesKind(item, S.kind)).length - currentItems().length); }
 export function kindTabs() { return buildKindTabs(kindTotals(), S.kind); }

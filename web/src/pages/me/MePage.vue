@@ -647,17 +647,22 @@ function onProfileSaved(next) {
     loadProfile();
     broadcast({ type: 'novai:profile' });
 }
+let worksSeq = 0;
 async function loadWorks() {
-    loading.value = true;
+    const seq = ++worksSeq;
+    // 刷新已有列表时保持内容显示，避免每次切回页面都先换骨架再重建全部卡片。
+    if (!works.value.length) loading.value = true;
     failed.value = '';
     try {
         const data = await communityApi('/mine');
+        if (seq !== worksSeq) return;
         works.value = (Array.isArray(data.items) ? data.items : []).map(item => ({ ...item, mineItem: true }));
     } catch (e) {
+        if (seq !== worksSeq) return;
         failed.value = e.message || '';
         works.value = [];
     } finally {
-        loading.value = false;
+        if (seq === worksSeq) loading.value = false;
     }
 }
 async function loadTabList(id) {
@@ -676,7 +681,7 @@ function switchTab(id) { tab.value = id; loadTabList(id); }
 
 async function loadAuthor() {
     const key = String(state.communityAuthor || '');
-    loading.value = true;
+    if (!author.value) loading.value = true;
     failed.value = '';
     try {
         const data = key.startsWith('account:')

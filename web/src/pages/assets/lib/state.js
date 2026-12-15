@@ -115,29 +115,46 @@ export function openPreview(url, kind, name) {
 }
 
 /* ───────── 加载 ───────── */
+// 切回页面就会静默刷新；接口原样返回同一份数据时不要换对象，否则派生缓存与重渲染全部白跑。
+// 数据确有任何变化（增删改、顺序变化）时 JSON 字符串必然不同，照常更新。
+function sameJson(a, b) {
+    try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; }
+}
 export async function loadProviders() {
-    try { const d = await apiJson('/api/providers'); S.providers = Array.isArray(d.providers) ? d.providers : []; } catch (e) { /* 保留旧数据 */ }
+    try {
+        const d = await apiJson('/api/providers');
+        const next = Array.isArray(d.providers) ? d.providers : [];
+        if (!sameJson(next, S.providers)) S.providers = next;
+    } catch (e) { /* 保留旧数据 */ }
     normalizeCaption();
 }
 export function setCanvasData(d) {
-    S.canvasData = {
+    const next = {
         categories: Array.isArray(d?.categories) ? d.categories : [],
         canvases: Array.isArray(d?.canvases) ? d.canvases : [],
         items: Array.isArray(d?.items) ? d.items : [],
     };
+    if (sameJson(next, S.canvasData)) return false;
+    S.canvasData = next;
+    return true;
 }
 export async function loadLocalAssets() {
+    let nextItems = [];
+    let nextTree = { id: '__root__', path: '', name: '全部上传', count: 0, items: [], children: [] };
     try {
         const data = await apiJson('/api/local-assets');
-        S.localAssets = Array.isArray(data.items) ? data.items : [];
-        S.localTree = data.tree || { id: '__root__', path: '', name: '全部上传', count: S.localAssets.length, items: [], children: [] };
-    } catch (err) {
-        S.localAssets = [];
-        S.localTree = { id: '__root__', path: '', name: '全部上传', count: 0, items: [], children: [] };
+        nextItems = Array.isArray(data.items) ? data.items : [];
+        nextTree = data.tree || { id: '__root__', path: '', name: '全部上传', count: nextItems.length, items: [], children: [] };
+    } catch (err) { /* 下面统一成空数据，与旧版一致 */ }
+    const changed = !sameJson(nextItems, S.localAssets) || !sameJson(nextTree, S.localTree);
+    if (changed) {
+        S.localAssets = nextItems;
+        S.localTree = nextTree;
+        window.dispatchEvent(new CustomEvent('am-local-loaded'));
     }
-    window.dispatchEvent(new CustomEvent('am-local-loaded'));
     return S.localAssets;
 }
+
 // 刷新：与旧版 loadAll 一致——四份数据并行拉，资产库回到「默认资产库」，清空多选
 export async function loadAll() {
     setStatus('加载中...');
@@ -148,9 +165,12 @@ export async function loadAll() {
         apiJson('/api/canvas-assets').catch(() => ({ categories: [], canvases: [], items: [] })),
         loadLocalAssets(),
     ]);
-    S.assetLibrary = assetData.library || { libraries: [], categories: [] };
-    S.promptLibrary = promptData.library || { libraries: [] };
-    S.providers = Array.isArray(providerData.providers) ? providerData.providers : [];
+    const nextAsset = assetData.library || { libraries: [], categories: [] };
+    const nextPrompt = promptData.library || { libraries: [] };
+    const nextProviders = Array.isArray(providerData.providers) ? providerData.providers : [];
+    if (!sameJson(nextAsset, S.assetLibrary)) S.assetLibrary = nextAsset;
+    if (!sameJson(nextPrompt, S.promptLibrary)) S.promptLibrary = nextPrompt;
+    if (!sameJson(nextProviders, S.providers)) S.providers = nextProviders;
     setCanvasData(canvasData);
     normalizeCaption();
     S.loaded = true;
@@ -161,10 +181,10 @@ export async function loadAll() {
 export async function softReload(parts = ['assets', 'canvas', 'local']) {
     try {
         const jobs = [];
-        if (parts.includes('assets')) jobs.push(apiJson('/api/asset-library').then(d => { if (d.library) S.assetLibrary = d.library; }));
+        if (parts.includes('assets')) jobs.push(apiJson('/api/asset-library').then(d => { if (d.library && !sameJson(d.library, S.assetLibrary)) S.assetLibrary = d.library; }));
         if (parts.includes('canvas')) jobs.push(apiJson('/api/canvas-assets').then(setCanvasData));
         if (parts.includes('local')) jobs.push(loadLocalAssets());
-        if (parts.includes('prompts')) jobs.push(apiJson('/api/prompt-libraries').then(d => { if (d.library) S.promptLibrary = d.library; }));
+        if (parts.includes('prompts')) jobs.push(apiJson('/api/prompt-libraries').then(d => { if (d.library && !sameJson(d.library, S.promptLibrary)) S.promptLibrary = d.library; }));
         await Promise.all(jobs.map(j => j.catch(() => {})));
     } catch (e) {}
 }

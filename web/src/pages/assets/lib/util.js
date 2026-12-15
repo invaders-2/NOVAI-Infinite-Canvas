@@ -12,10 +12,15 @@ export function jsonBody(method, body) {
     return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
+// 列表会成批调用这两个函数；复用 Intl 实例，避免每次 localeCompare / toLocaleString 都重新建格式器。
+// 选项与原调用逐项一致（中文数字序、简体拼音序、24 小时制）。
+const ZH_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+const FULL_DATE_FMT = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false });
 export function formatDate(value) {
     const num = Number(value || 0);
     if (!num) return '未知';
-    try { return new Date(num).toLocaleString('zh-CN', { hour12: false }); } catch (e) { return '未知'; }
+    const d = new Date(num);
+    try { return FULL_DATE_FMT.format(d); } catch (e) { return d.toLocaleString('zh-CN', { hour12: false }); }
 }
 // 卡片上用的短时间（09/30 14:12），详情里仍用 formatDate
 export function shortDate(value) {
@@ -184,5 +189,5 @@ export function writeCanvasInbox(list) {
 }
 
 export function zhCompare(a, b) {
-    return String(a || '').localeCompare(String(b || ''), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+    return ZH_COLLATOR.compare(String(a || ''), String(b || ''));
 }
