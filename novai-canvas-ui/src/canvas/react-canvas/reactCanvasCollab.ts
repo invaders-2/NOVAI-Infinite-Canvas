@@ -10,14 +10,15 @@ import { canvasBridge, serverDocToDoc, type CanvasCommandBridge } from "./persis
 
 export type PeerCursor = { x: number; y: number };
 export type PeerState = { cursor: PeerCursor | null; seenAt: number };
-export type CollabTransport = "host" | "local" | "lan";
+export type CollabTransport = "host" | "local" | "lan" | "cloud";
 
 export type CollabHandlers = {
   getDoc: () => CanvasDoc;
   onOp: (op: CanvasOp) => void;
   onSnapshot: (doc: CanvasDoc) => void;
-  onPresence: (clientId: string, cursor: PeerCursor | null) => void;
-  onJoin?: (clientId: string) => void;
+  /** name 只有云端通道知道（在线成员带昵称）；本地通道不传，保留上一次的名字 */
+  onPresence: (clientId: string, cursor: PeerCursor | null, name?: string) => void;
+  onJoin?: (clientId: string, name?: string) => void;
 };
 
 export type CollabOptions = {
@@ -34,6 +35,8 @@ export type Collab = {
   sendPresence: (cursor: PeerCursor | null) => void;
   requestSnapshot: () => void;
   close: () => void;
+  /** 云端通道：立刻重连（跳过退避计时）；其它通道不实现 */
+  reconnect?: () => void;
 };
 
 type Msg =

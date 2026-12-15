@@ -3772,6 +3772,9 @@ app.include_router(_cloud_friends.router)
 # 云端画布分享：/api/cloud/share/*
 from server.cloud import share as _cloud_share  # noqa: E402
 app.include_router(_cloud_share.router)
+# 云端画布协作：/api/cloud/collab/*（HTTP；WS 代理由下面的 collab.install 挂）
+from server.cloud import collab as _cloud_collab  # noqa: E402
+app.include_router(_cloud_collab.router)
 
 
 @app.exception_handler(cloud_client.CloudError)
@@ -8175,6 +8178,7 @@ def canvas_thumbnails(data, max_count=4):
     return urls
 
 def canvas_record(data):
+    collab = data.get("collab") if isinstance(data.get("collab"), dict) else None
     return {
         "id": data.get("id"),
         "owner_id": _canvas_owner_id(data),
@@ -8194,6 +8198,14 @@ def canvas_record(data):
         "node_count": len(data.get("nodes", [])),
         "thumbnail": canvas_thumbnail(data),
         "thumbnails": canvas_thumbnails(data),
+        # 云端协作的本地标记：只吐白名单子键，房间 / 角色 / 是否房主 / 标题 / 状态
+        "collab": ({
+            "room_id": str(collab.get("room_id") or ""),
+            "role": str(collab.get("role") or ""),
+            "owner": bool(collab.get("owner")),
+            "canvas_title": str(collab.get("canvas_title") or ""),
+            "status": str(collab.get("status") or "open"),
+        } if collab and collab.get("room_id") else None),
     }
 
 # 画布列表缓存：key=文件名，(mtime_ns,size) 没变就复用上次解析出来的列表元信息。
@@ -23298,6 +23310,8 @@ def _canvas_transfer_local_exists(canvas_id: str, owner_id: Optional[int] = None
 from server.cloud import canvas as _cloud_canvas  # noqa: E402
 _cloud_canvas.install(app, build_bundle=_canvas_transfer_build, restore_bundle=_canvas_transfer_restore,
                       canvas_exists=_canvas_transfer_local_exists, owner_of=current_canvas_owner_id)
+# 云端画布协作的 WebSocket 代理（HTTP 路由在 include_router 区已挂）：/api/cloud/collab/rooms/{id}/ws
+_cloud_collab.install(app)
 
 
 @app.post("/api/backup/import/apply")

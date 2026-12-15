@@ -78,11 +78,18 @@ function onOpenCloudShare(e) {
     if (!/^[0-9a-f]{32}$/.test(token)) return;
     openCanvasUrl('/static/canvas.html?share=' + encodeURIComponent(token) + '&cloud=1');
 }
+// 深链 / 加入协作成功后，后端已经建好本机画布：直接打开它
+function onOpenCollabInvite(e) {
+    const id = String(e?.detail?.canvasId || e?.detail?.canvas_id || '').trim();
+    if (!id) return;
+    openCanvasUrl('/static/canvas.html?id=' + encodeURIComponent(id));
+}
 onMounted(() => {
     document.documentElement.classList.remove('studio-route-booting');
     if (standalone) return;
     initUpdates();
     window.addEventListener('novai:open-cloud-share', onOpenCloudShare);
+    window.addEventListener('novai:open-collab-invite', onOpenCollabInvite);
     initDeepLink();
     loadAuth();
     window.addEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
@@ -98,6 +105,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
     window.removeEventListener('novai:open-cloud-share', onOpenCloudShare);
+    window.removeEventListener('novai:open-collab-invite', onOpenCollabInvite);
     window.removeEventListener('novai:cloud-external-updated', onExternalCloudUpdated);
     window.removeEventListener('novai-page-focus', onPageFocus);
     window.removeEventListener('novai:download-done', onDownloadDone);

@@ -57,8 +57,23 @@ def tearDownModule():
     set_auth(False)
 
 
+class _LoopbackScope:
+    """把 scope 的来源改成回环地址：兼容没有 TestClient(client=...) 参数的 starlette（同 test_cloud_collab._RemoteScope）。"""
+
+    def __init__(self, app, host: str = "127.0.0.1", port: int = 50000) -> None:
+        self.app = app
+        self.host = host
+        self.port = port
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            scope = dict(scope)
+            scope["client"] = (self.host, self.port)
+        await self.app(scope, receive, send)
+
+
 def fresh_client() -> TestClient:
-    return TestClient(main.app, client=("127.0.0.1", 50000), follow_redirects=False)
+    return TestClient(_LoopbackScope(main.app), follow_redirects=False)
 
 
 def login(client: TestClient, username: str, password: str):

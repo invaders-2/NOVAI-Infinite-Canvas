@@ -150,6 +150,47 @@ function canvasUrl(c) {
 }
 function open(c) { closeMenus(); openCanvasUrl(canvasUrl(c)); }
 
+/* ───────── 加入协作（粘贴邀请码） ───────── */
+const joinOpen = ref(false);
+const joinCode = ref('');
+const joinBusy = ref(false);
+const joinError = ref('');
+function openJoin() { closeMenus(); joinCode.value = ''; joinError.value = ''; joinOpen.value = true; }
+function closeJoin() { if (!joinBusy.value) joinOpen.value = false; }
+async function submitJoin() {
+    const raw = joinCode.value.trim();
+    const deep = /novai:(?:\/\/)?collab\/([0-9A-Za-z]{10})/i.exec(raw);
+    const code = (deep ? deep[1] : raw).toUpperCase();
+    if (!/^[0-9A-Za-z]{10}$/.test(code)) {
+        joinError.value = '邀请码是 10 位字符，请粘贴完整邀请链接或邀请码';
+        return;
+    }
+    joinBusy.value = true;
+    joinError.value = '';
+    try {
+        const d = await getJSON('/api/cloud/collab/join', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code }),
+        });
+        const id = String(d?.canvas_id || d?.canvasId || '');
+        if (!id) throw new Error('HTTP 200');
+        joinOpen.value = false;
+        toast('已加入协作，正在打开画布');
+        openCanvasUrl('/static/canvas.html?id=' + encodeURIComponent(id));
+    } catch (e) {
+        const status = Number(String(e && e.message || '').replace('HTTP ', '')) || 0;
+        if (status === 401) openCloudLogin();
+        joinError.value = status === 401 ? '请先登录 NOVAI 账号'
+            : status === 404 || status === 410 ? '邀请已过期或被撤销'
+                : status === 403 ? '你已被移出协作'
+                    : status === 409 ? '对方已结束协作'
+                        : '加入协作失败，请检查网络后重试';
+    } finally {
+        joinBusy.value = false;
+    }
+}
+
 /* ───────── 文件夹（只做一层：根目录 → 文件夹 → 画布） ───────── */
 function openFolder(f) {
     closeMenus();
@@ -1024,6 +1065,7 @@ onBeforeUnmount(() => {
                                 </div>
                             </Transition>
                         </div>
+                        <button type="button" class="nv-btn" data-collab-join @click="openJoin"><NvIcon name="users" />加入协作</button>
                         <button type="button" class="nv-btn" :class="{ primary: manage }" :aria-pressed="manage" @click="toggleManage"><NvIcon name="list" />{{ manage ? '完成' : '批量管理' }}</button>
                         <button v-if="!activeFolder" type="button" class="nv-icon-btn cl-newfolder" aria-label="新建文件夹" title="新建文件夹" :disabled="creatingFolder" @click="createFolderAndRename"><NvIcon name="folderplus" /></button>
                         <button type="button" class="nv-btn primary" :disabled="!!creating" @click="create()"><NvIcon name="plus" />新建画布</button>
@@ -1086,12 +1128,15 @@ onBeforeUnmount(() => {
                             :delay="Math.min(i, 12) * 24"
                             @tap="tapFolder(f)" @open="openFolder(f)" @rename="startFolderRename(f)" @remove="askRemoveFolder(f)"
                             @menu="toggleFolderMenu(f.id)" @rename-input="onRenameInput" @commit-rename="commitRename" @cancel-rename="rename = null" />
-                <article v-for="(c, i) in renderList" :key="c.id" class="cl-card" :class="{ 'menu-open': menuFor === c.id, managing: manage, picked: manage && picked.has(canvasKey(c.id)), dragging: draggingId === c.id }" :style="{ '--d': Math.min(shownFolders.length + i, 12) * 24 + 'ms' }" @pointerdown="onCardPointerDown($event, c)">
+                <article v-for="(c, i) in renderList" :key="c.id" class="cl-card" :class="{ 'menu-open': menuFor === c.id, managing: manage, picked: manage && picked.has(canvasKey(c.id)), dragging: draggingId === c.id }" :style="{ '--d': Math.min(shownFolders.length + i, 12) * 24 + 'ms' }" :data-collab-card="c.collab ? '1' : undefined" @pointerdown="onCardPointerDown($event, c)">
                     <button type="button" class="cl-prev" :data-n="thumbsOf(c).length" :aria-label="manage ? (picked.has(canvasKey(c.id)) ? '取消选择 ' : '选择 ') + (c.title || '未命名画布') : '打开 ' + (c.title || '未命名画布')" @click="tapCard(c)">
                         <span v-if="manage" class="cl-ck" :class="{ on: picked.has(canvasKey(c.id)) }" aria-hidden="true"><NvIcon v-if="picked.has(canvasKey(c.id))" name="check" /></span>
                         <img v-for="(u, k) in thumbsOf(c)" :key="k" :src="thumbSrc(u)" alt="" loading="lazy" decoding="async" fetchpriority="low" width="480" height="300" draggable="false" @error="onThumbError(c, u)">
                         <span v-if="!thumbsOf(c).length" class="cl-blank"><NvIcon name="grid9" :size="22" /></span>
-                        <span v-if="!manage" class="nv-badge" :class="c.kind === 'smart' ? 'strong' : 'on-image'">{{ c.kind === 'smart' ? '旧版' : '智能画布' }}</span>
+                        <span v-if="!manage" class="cl-badges">
+                            <span class="nv-badge" :class="c.kind === 'smart' ? 'strong' : 'on-image'">{{ c.kind === 'smart' ? '旧版' : '智能画布' }}</span>
+                            <span v-if="c.collab" class="nv-badge collab" data-collab-badge><i v-if="c.collab.status !== 'closed'" class="live"></i>{{ c.collab.status === 'closed' ? '协作已结束' : '协作中' }}</span>
+                        </span>
                         <span v-if="uploadBusy === c.id" class="nv-badge cl-busy">上传中…</span>
                     </button>
                     <div v-if="!manage" class="cl-more-wrap" @pointerdown.stop>
@@ -1187,6 +1232,27 @@ onBeforeUnmount(() => {
                     <div class="nv-dialog-actions">
                         <button type="button" class="nv-btn ghost" :disabled="confirmBusy" @click="confirm = null">取消</button>
                         <button type="button" class="nv-btn danger" :disabled="confirmBusy" @click="runConfirm"><span v-if="confirmBusy" class="spin"></span>{{ confirm.ok }}</button>
+                    </div>
+                </div>
+            </div>
+        </Transition>
+
+        <!-- 加入协作：粘贴邀请码或整条深链 -->
+        <Transition name="sheet">
+            <div v-if="joinOpen" class="nv-scrim cl-scrim" @click.self="closeJoin">
+                <div class="cl-modal" role="dialog" aria-modal="true" aria-label="加入协作">
+                    <div class="cl-mhead">
+                        <h3>加入协作</h3><span class="grow"></span>
+                        <button type="button" class="nv-icon-btn sm" aria-label="关闭" @click="closeJoin"><NvIcon name="x" /></button>
+                    </div>
+                    <div class="cl-mbody">
+                        <p class="cl-join-hint">粘贴好友发来的邀请码，或整条 <span class="mono">novai://collab/…</span> 链接。加入后会在本机新建一份画布。</p>
+                        <label class="nv-field cl-join-field"><NvIcon name="users" /><input v-model="joinCode" type="text" data-collab-join-input placeholder="邀请码，例如 K7M2Q9X4BP" autocomplete="off" spellcheck="false" maxlength="120" @keydown.enter.prevent="submitJoin"></label>
+                        <p v-if="joinError" class="cl-join-err" role="alert">{{ joinError }}</p>
+                    </div>
+                    <div class="cl-join-foot">
+                        <button type="button" class="nv-btn ghost" :disabled="joinBusy" @click="closeJoin">取消</button>
+                        <button type="button" class="nv-btn primary" data-collab-join-submit :disabled="joinBusy || !joinCode.trim()" @click="submitJoin">{{ joinBusy ? '加入中…' : '加入' }}</button>
                     </div>
                 </div>
             </div>
@@ -1312,7 +1378,9 @@ html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24
 .cl-card:hover .cl-prev img { transform: scale(1.03); }
 .cl-prev:active { transform: scale(.99) !important; }
 .cl-blank { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink-4); }
-.cl-prev .nv-badge { position: absolute; left: 10px; top: 10px; }
+.cl-prev .cl-badges { position: absolute; left: 10px; top: 10px; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none; }
+.cl-prev .cl-badges .nv-badge { position: static; }
+.cl-prev .nv-badge.collab { background: rgba(10, 10, 10, 0.42); color: #ffffff; backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); }
 .cl-more-wrap { position: absolute; right: 8px; top: 8px; z-index: 2; }
 .cl-more { width: 28px; height: 28px; border: 0; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #fff; background: rgba(10,10,10,.36);
     backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); opacity: 0; transform: scale(.92); transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-base) var(--ease-out), background var(--duration-fast); }
@@ -1361,6 +1429,12 @@ html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24
 .cl-mhead .grow + .nv-btn { margin-right: 2px; }
 .cl-mhead h3 + .grow { display: none; }
 .cl-mbody { padding: 0 24px 20px; }
+.cl-join-hint { margin: 0 0 12px; font: 400 12.5px/19px var(--font-sans); color: var(--ink-3); }
+.cl-join-hint .mono { font-family: var(--font-mono); font-size: 12px; }
+.cl-join-field { width: 100%; }
+.cl-join-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font: 400 13px/18px var(--font-sans); }
+.cl-join-err { margin: 10px 0 0; font: 400 12px/18px var(--font-sans); color: var(--danger); }
+.cl-join-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 4px 24px 20px; }
 .cl-note { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--fill-1); font: 400 12px/16px var(--font-sans); color: var(--ink-3); }
 .cl-note .nv-i { width: 14px; height: 14px; }
 .cl-tempty { padding: 40px 0 24px; text-align: center; font: 400 13px/20px var(--font-sans); color: var(--ink-3); }

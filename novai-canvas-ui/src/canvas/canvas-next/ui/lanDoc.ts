@@ -30,7 +30,7 @@ export type LanFriend = {
   added_by: string;
 };
 
-export type LanMessageKind = "text" | "canvas" | "image" | "video" | "file";
+export type LanMessageKind = "text" | "canvas" | "image" | "video" | "file" | "collab_invite";
 /** pending = 没送出去，已落库，等对方上线由后端自动补发 */
 export type LanMessageStatus = "sent" | "failed" | "pending" | "received";
 export type LanMessage = {
@@ -39,6 +39,10 @@ export type LanMessage = {
   text: string;
   share_url: string;
   canvas_title: string;
+  /** 协作邀请（kind=collab_invite）带：邀请码 / 权限 / 房间号；旧字段可能只出现在 share_url 里 */
+  invite_code?: string;
+  invite_role?: string;
+  room_id?: string;
   /** 图片 / 视频消息才有：本机 /api/lan/media/<id> 的绝对地址 */
   media_id?: string;
   media_url?: string;
@@ -71,6 +75,23 @@ export type LanFriendRequest = {
   to?: LanFriendRequestPeer;
   error?: string;
 };
+
+/** 协作邀请的 10 位易读邀请码（也接受整条 novai://collab/<code>）；读不到返回空串。 */
+export function collabInviteCodeOf(message: { invite_code?: string; share_url?: string; text?: string }): string {
+  const direct = String(message.invite_code || "").trim();
+  if (/^[0-9A-Za-z]{10}$/.test(direct)) return direct.toUpperCase();
+  const source = [message.share_url, message.text].map((item) => String(item || "")).join(" ");
+  const deep = /novai:(?:\/\/)?collab\/([0-9A-Za-z]{10})/i.exec(source);
+  if (deep) return deep[1].toUpperCase();
+  return "";
+}
+
+export function collabInviteRoleLabel(role: unknown): string {
+  const raw = String(role || "").toLowerCase();
+  if (raw === "viewer" || raw === "view" || raw === "read" || raw === "readonly") return "只读";
+  if (raw === "owner" || raw === "host") return "房主";
+  return "可编辑";
+}
 
 /** 旧好友码：NOVAI-<局域网IP>:<端口>-<32+ 位口令>（与后端 parse_friend_code 同一套规则） */
 const FRIEND_CODE = /^NOVAI-((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})-([A-Za-z0-9_-]{32,})$/;

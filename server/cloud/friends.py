@@ -326,6 +326,10 @@ class SendMessageRequest(BaseModel):
     media_url: str = ""
     media_name: str = ""
     media_size: Optional[int] = None
+    # 协作邀请卡（kind=collab_invite）：网关只认 room_id + role，invite_* 两个字段是前端叫法
+    room_id: str = ""
+    invite_code: str = ""
+    invite_role: str = ""
 
 
 @router.post("/friends/{friend_id}/send")
@@ -333,12 +337,16 @@ async def cloud_friend_send(friend_id: str, payload: SendMessageRequest):
     try:
         uid = _int_id(friend_id, "好友")
         body: Dict[str, Any] = {"kind": payload.kind or "text"}
-        for key in ("text", "share_url", "canvas_title", "media_id", "media_url", "media_name"):
+        for key in ("text", "share_url", "canvas_title", "media_id", "media_url", "media_name",
+                    "room_id", "invite_code"):
             value = getattr(payload, key, "")
             if value not in ("", None):
                 body[key] = str(value)
         if payload.media_size is not None:
             body["media_size"] = int(payload.media_size)
+        # 聊天邀请卡：网关的 collab_invite 校验读 room_id + role，前端字段叫 invite_role
+        if str(getattr(payload, "invite_role", "") or "").strip():
+            body["role"] = str(payload.invite_role).strip()
         return await _relay("POST", "/%d/send" % uid, body=body, reason="friends_send")
     except CloudError as error:
         return _fail(error)

@@ -1266,3 +1266,252 @@ async def community_put_file(url: str, headers: Any, file_path: str) -> int:
                 detail = "%s：%s" % (detail, text[:200])
         raise CloudError(502, "community_storage_upload_failed", detail)
     return response.status_code
+
+
+# ===== 云端画布协作（/v1/collab，见 server/cloud/collab.py 与 docs/collab-client-api.md） =====
+COLLAB_PREFIX = "/v1/collab"
+COLLAB_WS_PATH = "/v1/collab/rooms/%s/ws"
+COLLAB_CODE_MESSAGES = {
+    "room_not_found": "协作房间不存在",
+    "not_member": "你已不在这个协作房间里",
+    "read_only": "你是只读成员，不能修改画布",
+    "not_owner": "只有房主可以操作",
+    "too_many_rooms": "最多同时开 5 个协作房间，请先结束一个",
+    "room_closed": "协作已结束",
+    "room_full": "房间已满（最多 10 人）",
+    "not_friends": "只能邀请自己的好友",
+    "invalid_role": "权限只能是可编辑或只读",
+    "invalid_title": "画布标题不能为空",
+    "invalid_user_ids": "请选择要邀请的好友",
+    "invalid_user_id": "好友编号不合法",
+    "too_many_invitees": "一次最多邀请 50 人",
+    "invalid_expires": "有效期只能是 1-30 天",
+    "invite_code_unavailable": "邀请码生成失败，请稍后重试",
+    "invalid_invite_code": "邀请码格式不对",
+    "invite_not_found": "邀请码不存在",
+    "invite_revoked": "邀请已撤销",
+    "invite_expired": "邀请已过期",
+    "owner_cannot_leave": "房主不能退出，请结束协作",
+    "member_not_found": "该用户不在房间里",
+    "snapshot_seq_stale": "已有更新的快照，这次上传被忽略",
+    "snapshot_missing": "云端还没有快照",
+    "invalid_seq": "快照序号不合法",
+    "invalid_json": "快照不是合法 JSON",
+    "invalid_room_id": "协作房间编号无效",
+    "invalid_media_id": "协作素材编号无效",
+    "payload_too_large": "文件超过上限，无法同步",
+    "invalid_name": "文件名不合法",
+    "invalid_content_type": "这种文件类型暂时不能同步",
+    "invalid_size": "文件大小不合法",
+    "invalid_sha256": "文件校验信息不合法，请重试",
+    "media_missing": "文件还没上传完成，请重试",
+    "media_mismatch": "文件与上传记录不一致，请重新上传",
+    "media_size_mismatch": "文件大小校验失败，请重新上传",
+    "sha256_mismatch": "文件校验失败，请重新上传",
+    "media_expired": "素材已过期，请对方上线后重新同步",
+    "not_uploader": "只有上传者可以确认这个素材",
+    "not_found": "素材不存在或已过期",
+    "room_quota_exceeded": "这个房间的云端素材合计已到上限，请稍后重试",
+    "use_cos_upload": "当前部署要求对象存储直传，请升级客户端后重试",
+    "storage_unavailable": "云端存储暂时不可用，请稍后重试",
+    "insufficient_storage": "服务器存储空间不足，请稍后重试",
+    "storage_write_failed": "云端存储写入失败，请稍后重试",
+    "storage_read_failed": "云端存储读取失败，请稍后重试",
+}
+
+
+def collab_error(status_code: int, payload: Any, headers: Any = None) -> CloudError:
+    """协作接口的状态码 → 中文；已知业务码查表，未知 4xx 用网关原文，其余沿用通用映射。"""
+    status = int(status_code or 0)
+    data = payload if isinstance(payload, dict) else {}
+    code = str(data.get("code") or "").strip()
+    if status == 401:
+        return map_status(status, payload, headers)
+    if code in COLLAB_CODE_MESSAGES:
+        return CloudError(status or 400, code, COLLAB_CODE_MESSAGES[code])
+    text = _error_text(data)
+    if 400 <= status < 500 and text:
+        return CloudError(status, code or "collab_error", text)
+    return map_status(status, payload, headers)
+
+
+async def collab_call(method: str, path: str, token: str,
+                      body: Optional[Dict[str, Any]] = None,
+                      params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return await _request(method, path, body=body, params=params, token=token,
+                          prefix=COLLAB_PREFIX, error_mapper=collab_error)
+
+
+def _collab_room_id(value: Any) -> str:
+    clean = str(value or "").strip().lower()
+    if not re.match(r"^[0-9a-f]{32}$", clean):
+        raise CloudError(400, "invalid_room_id", "协作房间编号无效")
+    return clean
+
+
+def _collab_media_id(value: Any) -> str:
+    clean = str(value or "").strip().lower()
+    if not re.match(r"^[0-9a-f]{32}$", clean):
+        raise CloudError(400, "invalid_media_id", "协作素材编号无效")
+    return clean
+
+
+def _collab_headers(token: str, accept: str = "application/json",
+                    content_type: str = "") -> Dict[str, str]:
+    headers = {"Accept": accept, "Authorization": "Bearer " + str(token or "").strip()}
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
+
+async def collab_snapshot_get(token: str, room_id: str) -> Tuple[bytes, int]:
+    """拉最新快照：网关返回原始 JSON 字节 + 响应头 X-Collab-Seq。"""
+    url = _base() + COLLAB_PREFIX + "/rooms/" + _collab_room_id(room_id) + "/snapshot"
+    try:
+        http = await get_client()
+        response = await http.get(url, headers=_collab_headers(token), timeout=TRANSFER_TIMEOUT)
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    if response.status_code >= 400:
+        raise collab_error(response.status_code, _json_or_text(response), response.headers)
+    seq = 0
+    try:
+        seq = int(str(response.headers.get("x-collab-seq") or "0").strip() or 0)
+    except (TypeError, ValueError):
+        seq = 0
+    return response.content, seq
+
+
+async def collab_snapshot_put(token: str, room_id: str, seq: int, raw: bytes) -> Dict[str, Any]:
+    """上传整份画布 JSON（≤20MB）。seq 小于云端已存值 → 网关 409（原样上抛）。"""
+    url = _base() + COLLAB_PREFIX + "/rooms/" + _collab_room_id(room_id) + "/snapshot"
+    try:
+        http = await get_client()
+        response = await http.put(url, params={"seq": int(seq)}, content=bytes(raw or b""),
+                                  headers=_collab_headers(token, content_type="application/json"),
+                                  timeout=TRANSFER_TIMEOUT)
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    payload = _json_or_text(response)
+    if response.status_code >= 400:
+        raise collab_error(response.status_code, payload, response.headers)
+    return payload if isinstance(payload, dict) else {"data": payload}
+
+
+async def collab_media_ticket(token: str, room_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await collab_call("POST", "/rooms/" + _collab_room_id(room_id) + "/media/ticket",
+                             token, body=dict(body or {}))
+
+
+async def collab_media_complete(token: str, room_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return await collab_call("POST", "/rooms/" + _collab_room_id(room_id) + "/media/complete",
+                             token, body=dict(body or {}))
+
+
+async def collab_media_put(token: str, url: str, headers: Any, file_path: str) -> int:
+    """按票据流式 PUT：COS 预签名绝对地址直传；本地模式是网关相对地址，要带 Bearer。"""
+    text = str(url or "").strip()
+    parsed = urlsplit(text)
+    if text.startswith("/"):
+        target = _base() + text
+        need_auth = True
+    elif parsed.scheme in ("http", "https") and parsed.netloc:
+        target = text
+        need_auth = False
+    else:
+        raise CloudError(502, "collab_bad_upload_url", "云端返回了无效上传地址，请稍后重试")
+    try:
+        size = os.path.getsize(file_path)
+    except OSError as exc:
+        raise CloudError(500, "collab_media_missing", "素材读不出来，请重试") from exc
+    safe_headers: Dict[str, str] = {str(key): str(value) for key, value in (headers or {}).items()}
+    safe_headers["Content-Length"] = str(size)
+    if need_auth:
+        safe_headers["Authorization"] = "Bearer " + str(token or "").strip()
+    try:
+        http = await get_client()
+        response = await http.put(target, content=_file_chunks(file_path), headers=safe_headers,
+                                  timeout=TRANSFER_TIMEOUT)
+    except httpx.HTTPError as exc:
+        raise CloudError(503, "collab_media_unreachable",
+                         "连不上云端文件存储，请检查网络后重试（%s）" % type(exc).__name__) from exc
+    if response.status_code < 200 or response.status_code >= 300:
+        data = _json_or_text(response)
+        if response.status_code >= 400:
+            raise collab_error(response.status_code, data, response.headers)
+        raise CloudError(502, "collab_media_upload_failed", "素材上传失败，请重试")
+    return response.status_code
+
+
+async def collab_media_download(token: str, room_id: str, media_id: str, dest_path: str,
+                                max_bytes: int = 0) -> Any:
+    """下载协作素材：手动跟随 302（COS 第二跳不带令牌），返回 (content_type, filename)。"""
+    url = (_base() + COLLAB_PREFIX + "/rooms/" + _collab_room_id(room_id)
+           + "/media/" + _collab_media_id(media_id))
+    tmp = dest_path + ".part"
+    content_type = "application/octet-stream"
+    filename = ""
+    written = 0
+    try:
+        http = await get_client()
+        request = http.build_request("GET", url, headers=_collab_headers(token, "*/*"),
+                                     timeout=TRANSFER_TIMEOUT)
+        response = await http.send(request, stream=True)
+        hops = 0
+        try:
+            while response.is_redirect:
+                location = response.headers.get("location")
+                await response.aclose()
+                if hops >= 3:
+                    raise CloudError(502, "collab_bad_redirect", "云端素材跳转次数过多，请稍后重试")
+                response = await http.send(
+                    http.build_request("GET", _safe_redirect_url(location),
+                                       headers={"Accept": "*/*"}, timeout=TRANSFER_TIMEOUT),
+                    stream=True)
+                hops += 1
+            if response.status_code >= 400:
+                await response.aread()
+                raise collab_error(response.status_code, _json_or_text(response), response.headers)
+            content_type = str(response.headers.get("content-type") or content_type)
+            filename = _disposition_filename(response.headers.get("content-disposition"))
+            with open(tmp, "wb") as out:
+                async for chunk in response.aiter_bytes(TRANSFER_CHUNK):
+                    written += len(chunk)
+                    if max_bytes and written > int(max_bytes):
+                        raise CloudError(413, "payload_too_large", "素材超过大小上限，无法同步")
+                    out.write(chunk)
+        finally:
+            await response.aclose()
+        os.replace(tmp, dest_path)
+    except httpx.HTTPError as exc:
+        raise _unreachable(exc) from exc
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return content_type, filename
+
+
+async def collab_media_received(token: str, room_id: str, media_id: str) -> Dict[str, Any]:
+    return await collab_call("POST", "/rooms/" + _collab_room_id(room_id)
+                             + "/media/" + _collab_media_id(media_id) + "/received", token, body={})
+
+
+async def collab_media_request(token: str, room_id: str, media_id: str) -> Dict[str, Any]:
+    return await collab_call("POST", "/rooms/" + _collab_room_id(room_id)
+                             + "/media/" + _collab_media_id(media_id) + "/request", token, body={})
+
+
+def collab_ws_url(room_id: str) -> str:
+    """本机代连网关 WS 的地址（http→ws / https→wss）。"""
+    base = _base()
+    if base.startswith("https://"):
+        scheme, rest = "wss://", base[len("https://"):]
+    elif base.startswith("http://"):
+        scheme, rest = "ws://", base[len("http://"):]
+    else:
+        raise CloudError(503, "cloud_not_configured", MSG_NOT_CONFIGURED)
+    return scheme + rest.rstrip("/") + (COLLAB_WS_PATH % _collab_room_id(room_id))
+

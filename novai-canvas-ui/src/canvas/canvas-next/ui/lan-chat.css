@@ -282,3 +282,9 @@
 @media (prefers-reduced-motion:reduce){
   .cn-root .lan-req{animation:none}
 }
+
+/* 协作邀请卡：和画布分享卡同一套行式布局，右侧一颗「加入」 */
+.cn-root .lan-collab{max-width:86%;cursor:default}
+.cn-root .lan-collab .lan-card-txt{flex:1}
+.cn-root .lan-collab-join{flex:none;height:28px;padding:0 12px;border-radius:9px}
+.cn-root .lan-collab-join:disabled{opacity:.5}

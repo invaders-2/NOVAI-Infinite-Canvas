@@ -23,6 +23,8 @@ import {
 } from "./sharePending";
 import { mediaStatsText, type MediaStats } from "./shareMedia";
 import { ShareView } from "./ShareView";
+import { CollabInvitePanel } from "./CollabInvitePanel";
+import { openShellLogin } from "../cloudState";
 import "./share-panel.css";
 
 const EXPIRES: Array<{ value: number; label: string }> = [
@@ -120,15 +122,30 @@ function usePublished(canvasId: string) {
   return { item, loading, reload: load };
 }
 
+/** 分享菜单打开时查一次登录态：未登录时第一项显示「登录后邀请协作」。 */
+function useCloudLogin(): boolean | null {
+  const [logged, setLogged] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/cloud/me", { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => { if (alive) setLogged(!!data && data.logged_in === true); })
+      .catch(() => { if (alive) setLogged(false); });
+    return () => { alive = false; };
+  }, []);
+  return logged;
+}
+
 export function shareMenu(ctl: Ctl, anchor: Element) {
   openPop(anchor, (close) => <ShareMenuBody ctl={ctl} close={close} />, "down", "right");
 }
 
 function ShareMenuBody({ ctl, close }: { ctl: Ctl; close: () => void }) {
-  const [view, setView] = useState<"menu" | "share" | "open" | "published">("menu");
+  const [view, setView] = useState<"menu" | "share" | "open" | "published" | "collab">("menu");
   const canvasId = useS((s) => s.canvasId);
   const canvasName = useS((s) => s.name);
   const published = usePublished(canvasId);
+  const logged = useCloudLogin();
 
   const openPublish = (itemId?: string) => {
     const sent = tellHost({
@@ -164,10 +181,23 @@ function ShareMenuBody({ ctl, close }: { ctl: Ctl; close: () => void }) {
   }
   if (view === "open") return <OpenByLink ctl={ctl} close={close} back={() => setView("menu")} />;
   if (view === "share") return <ShareSettings ctl={ctl} close={close} back={() => setView("menu")} />;
+  if (view === "collab") return <CollabInvitePanel ctl={ctl} close={close} back={() => setView("menu")} />;
 
   const item = published.item;
+  const openCollab = () => {
+    if (logged === false) {
+      ctl.store.toast("请先登录 NOVAI 账号");
+      openShellLogin();
+      return;
+    }
+    setView("collab");
+  };
   return <>
     <div className="mh">分享这张画布</div>
+    <button className="mi" data-collab-entry data-share-entry="collab" data-collab-entry-state={logged === false ? "logged-out" : "ready"} onClick={openCollab}>
+      <span className="ic"><Icon name="users" size="s" /></span>
+      <span>{logged === false ? "登录后邀请协作" : "邀请协作"}<span className="d">和朋友一起编辑这张画布</span></span>
+    </button>
     <button className="mi" data-share-entry="link" onClick={() => setView("share")}>
       <span className="ic"><Icon name="link" size="s" /></span>
       <span>分享链接<span className="d">生成链接，发给好友或用另一台设备打开</span></span>

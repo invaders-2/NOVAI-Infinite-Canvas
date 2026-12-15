@@ -7,6 +7,7 @@
  */
 import { applyOp, type CanvasDoc, type CanvasEdge, type CanvasNode, type CanvasOp } from "../react-canvas/reactCanvasStore";
 import { createCollab, type Collab, type CollabHandlers, type PeerCursor } from "../react-canvas/reactCanvasCollab";
+import { scrubDocForSync } from "./collabScope";
 import type { CanvasStore } from "./store";
 
 export type Peer = { id: string; cursor: PeerCursor | null; seenAt: number; name?: string };
@@ -16,6 +17,7 @@ const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.s
 
 /** 两份文档的差异 → op 列表 */
 export function diffDoc(prev: CanvasDoc, next: CanvasDoc, clientId: string): CanvasOp[] {
+  prev = scrubDocForSync(prev); next = scrubDocForSync(next); // 助手标记只留在本机：op 里绝不能带出去
   const ops: CanvasOp[] = []; const ts = Date.now();
   const pn = new Map(prev.nodes.map((n) => [n.id, n])); const nn = new Map(next.nodes.map((n) => [n.id, n]));
   const removed = prev.nodes.filter((n) => !nn.has(n.id)).map((n) => n.id);
@@ -68,8 +70,16 @@ export function attachCollab(store: CanvasStore, opts: { forceLocal?: boolean } 
       if (store.state.doc.nodes.length || !remote.nodes.length) return;
       applying = true; try { store.applyRemote(() => remote); } finally { applying = false; } last = store.state.doc;
     },
-    onPresence: (id, cursor) => { peers.set(id, { id, cursor, seenAt: Date.now() }); publishPeers(); },
-    onJoin: (id) => { peers.set(id, { id, cursor: null, seenAt: Date.now() }); publishPeers(); },
+    onPresence: (id, cursor, name) => {
+      const label = (name || "").trim() || peers.get(id)?.name;
+      peers.set(id, { id, cursor, seenAt: Date.now(), ...(label ? { name: label } : {}) });
+      publishPeers();
+    },
+    onJoin: (id, name) => {
+      const label = (name || "").trim() || peers.get(id)?.name;
+      peers.set(id, { id, cursor: null, seenAt: Date.now(), ...(label ? { name: label } : {}) });
+      publishPeers();
+    },
   });
   const addTransport = (c: Collab) => { transports.push(c); store.setCollab({ clientId: transports[0].clientId, transport: transports.map((t) => t.transport).join("+") }); c.requestSnapshot(); c.sendPresence(null); };
   try { addTransport(createCollab(store.state.canvasId, handlers(), { forceLocal: !!opts.forceLocal })); } catch { /* 没有可用通道：单机使用 */ }

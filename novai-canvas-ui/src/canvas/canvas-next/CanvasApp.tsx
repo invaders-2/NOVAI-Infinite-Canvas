@@ -23,7 +23,9 @@ import { dispatchShortcut } from "./ui/shortcuts";
 import { applyTheme, watchSystemTheme } from "./ui/theme";
 import { isTyping, Viewport } from "./ui/Viewport";
 import "./ui/canvas-next.css";
-import { attachCollab } from "./collab";
+import { attachCollab, diffDoc } from "./collab";
+import { missingMediaNotice, rescueRoomMedia } from "./collabRescue";
+import { createCloudCollab, readCloudRoomRecord, type CloudRoomRecord } from "../react-canvas/reactCanvasCloud";
 import { StackFocusHost } from "./ui/StackNode";
 import { runAgentQueued } from "./agent/autorun";
 import { buildDebugBatchRatio } from "./agent/debugBatchRatio";
@@ -108,8 +110,81 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
     // Agent 默认展开与否看画布自己的宽度（窗口里可能很窄），不是整块屏幕
     const w = ctl.rect().width; if (w && w < 1240 && store.state.ui.agentOpen) store.setUI({ agentOpen: false });
     let hub: ReturnType<typeof attachCollab> | null = null; let dead = false;
+    let cloudRoomId = ""; let pendingRoom: CloudRoomRecord | null = null; let reconnectHook: (() => void) | null = null;
+    const rescuingRooms = new Set<string>();
+    /** 已结束协作的画布重新打开 / 对方刚结束：扫描残留的 collab-media 自动补下（关房后 24h 内网关仍放行） */
+    const rescueClosedRoom = (roomId: string): void => {
+      if (!hub || dead || !roomId || rescuingRooms.has(roomId)) return;
+      rescuingRooms.add(roomId);
+      void rescueRoomMedia({ store, collab: hub }, roomId)
+        .then((outcome) => { if (!dead && outcome.missing.length) store.toast(missingMediaNotice(outcome.missing.length), 4200); })
+        .catch(() => { /* 素材补不下去不影响打开这张本机画布 */ })
+        .finally(() => { rescuingRooms.delete(roomId); });
+    };
+    // 本机画布记录带 collab.room_id（后端 canvas_record）→ 在本地 / 宿主通道之外再挂一条云端通道。
+    // 邀请面板刚建好房间时会派发 novai:collab-room（不刷新页面），两条路径共用这个挂载函数。
+    // 关窗统一由 hub.detach() close 所有 transport，这里不单独 close，避免重复。
+    const attachCloudRoom = (room: CloudRoomRecord): boolean => {
+      if (backend.kind !== "bridge" || !hub || dead) return false;
+      if (cloudRoomId === room.roomId) return true;
+      cloudRoomId = room.roomId;
+      // 已结束 / 被移除的房间：不重连，只把状态交给 UI（这份画布已经保存在本机）
+      if (room.status === "closed") {
+        store.setCollab({ roomId: room.roomId, roomName: room.roomName, role: room.role, status: "closed", closedReason: "协作已结束，这份已保存在本机" });
+        rescueClosedRoom(room.roomId);
+        return true;
+      }
+      store.setCollab({ roomId: room.roomId, roomName: room.roomName, role: room.role, status: "connecting" });
+      try {
+        const cloud = createCloudCollab({
+          canvasId, roomId: room.roomId, roomName: room.roomName, role: room.role,
+          handlers: hub.handlers(),
+          // 快照不是「覆盖本机」，而是拿当前文档和快照做三方合并，再把差异按 op 套进来（不进撤销栈、不回发）
+          mergeSnapshot: (remote) => {
+            const active = hub; if (!active) return;
+            const current = store.state.doc;
+            const merged = store.rebase ? store.rebase(current, remote) : remote;
+            if (merged === current) return;
+            const handlers = active.handlers();
+            for (const op of diffDoc(current, merged, store.state.collab.clientId || "cloud")) handlers.onOp(op);
+          },
+          onState: (patch) => {
+            store.setCollab(patch);
+            // 对方结束协作：成员本地画布记录可能还是 open，等到 WS 被拒/断开才知道——同样补一次
+            if (patch.status === "closed" && patch.closedReason === "对方已结束协作" && room.role !== "owner") rescueClosedRoom(room.roomId);
+          },
+          onError: (message) => store.toast(message, 4200),
+        });
+        hub.addTransport(cloud);
+        reconnectHook = () => cloud.reconnect?.();
+        (window as unknown as { __novaiCollabReconnect__?: () => void }).__novaiCollabReconnect__ = reconnectHook;
+        return true;
+      } catch {
+        cloudRoomId = "";
+        store.setCollab({ roomId: null, roomName: null, role: null, status: "idle" });
+        return false;
+      }
+    };
+    const onCollabRoom = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { roomId?: unknown; roomName?: unknown; role?: unknown; handled?: boolean } | null;
+      if (!detail || typeof detail !== "object") return;
+      const roomId = String(detail.roomId || "").trim();
+      if (!roomId) return;
+      const role = detail.role === "owner" || detail.role === "viewer" ? detail.role : "editor";
+      const room: CloudRoomRecord = { roomId, role, roomName: String(detail.roomName || ""), owner: role === "owner", status: "open" };
+      pendingRoom = room;
+      if (attachCloudRoom(room)) { detail.handled = true; pendingRoom = null; }
+    };
+    addEventListener("novai:collab-room", onCollabRoom as EventListener);
     void store.load().then(() => {
-      if (!dead) { hub = attachCollab(store, { forceLocal: backend.kind !== "bridge" }); ctl.collab = hub; } const n = store.state.doc.nodes; if (n.length) ctl.fitTo(n, 70, 1, false); else { const r = ctl.rect(); store.setView({ x: r.width / 2, y: r.height / 2, k: 1 }); } // 验收口：?debugBatchRatio=1 —— 画布文档载入完成后、用产品 API 建批量原图比例验证数据（不在助手 effect 里做，避免被文档载入覆盖）
+      if (!dead) {
+        hub = attachCollab(store, { forceLocal: backend.kind !== "bridge" }); ctl.collab = hub;
+        const room = pendingRoom;
+        if (room) { if (attachCloudRoom(room)) pendingRoom = null; }
+        else if (backend.kind === "bridge") {
+          void readCloudRoomRecord(canvasId).then((record) => { if (!dead && record && !cloudRoomId) attachCloudRoom(record); });
+        }
+      } const n = store.state.doc.nodes; if (n.length) ctl.fitTo(n, 70, 1, false); else { const r = ctl.rect(); store.setView({ x: r.width / 2, y: r.height / 2, k: 1 }); } // 验收口：?debugBatchRatio=1 —— 画布文档载入完成后、用产品 API 建批量原图比例验证数据（不在助手 effect 里做，避免被文档载入覆盖）
         if (!dead && new URLSearchParams(location.search).get("debugBatchRatio") === "1" && !store.state.doc.nodes.length) buildDebugBatchRatio(store);
         readyRef.current?.(store);
         // 老画布：助手以前建的参考图节点固定 240×240（外链参考图也量不到像素），会把图片裁掉一截；
@@ -132,7 +207,14 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
         }
       });
     const flush = () => { void store.saveNow(); }; addEventListener("beforeunload", flush);
-    return () => { dead = true; hub?.detach(); ctl.collab = null; off(); removeEventListener("beforeunload", flush); void store.dispose(); };
+    return () => {
+      dead = true;
+      removeEventListener("novai:collab-room", onCollabRoom as EventListener);
+      const globalHooks = window as unknown as { __novaiCollabReconnect__?: () => void };
+      if (reconnectHook && globalHooks.__novaiCollabReconnect__ === reconnectHook) delete globalHooks.__novaiCollabReconnect__;
+      reconnectHook = null;
+      hub?.detach(); ctl.collab = null; off(); removeEventListener("beforeunload", flush); void store.dispose();
+    };
   }, [store, ctl]);
 
   // 上传入口（菜单 / 工具条 / 面板都发这个事件）
