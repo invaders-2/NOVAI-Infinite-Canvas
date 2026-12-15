@@ -565,6 +565,7 @@ export function Viewport() {
       const p = ctl.toWorld(e.clientX, e.clientY); const dx = p.x - d.start.x, dy = p.y - d.start.y;
       if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3 / st.view.k) return;
       if (!d.moved) { store.snapshot(); d.moved = true; store.setUI({ dragging: true }); }
+      document.documentElement.dataset.cnDragging = "1";
       // 画布内拖动保持干净的拖影；只有指针进助手面板才出缩略图（同时冻结节点回原位）
       const overPanel = overAgentPanel(e.clientX, e.clientY);
       if (overPanel !== !!d.frozen) {
@@ -630,6 +631,7 @@ export function Viewport() {
     // 松手 / pointercancel：框选态一律复位 —— 放在 drag 早退之前，任何松手路径都不能把它卡住，
     // 否则选中态（工具条 / 面板 / 选中描边 / 加号 / 多选条）会一直不出来
     stopEdgePan();
+    delete document.documentElement.dataset.cnDragging;
     if (store.state.ui.marquee) store.setUI({ marquee: false });
     const d = drag.current; if (!d) return; drag.current = null; setPanning(false); const st = store.state;
     const nasDrop = nasOverRef.current;

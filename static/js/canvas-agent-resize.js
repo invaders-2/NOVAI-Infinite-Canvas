@@ -8,11 +8,11 @@
   function root(){ return document.querySelector('.cn-root'); }
   function apply(w){ width=clamp(w); var r=root(); if(r) r.style.setProperty('--agent-w', width+'px'); }
   function saved(){ try{ return clamp(parseInt(localStorage.getItem(KEY)||'',10)||DEFAULT); }catch(e){ return DEFAULT; } }
-  function visible(){
+  function visible(r){
     if(!agent) return false;
     if(agent.classList.contains('full')||agent.classList.contains('closed')) return false;
     if(root() && root().dataset.w==='narrow') return false;
-    var r=agent.getBoundingClientRect();
+    if(!r) r=agent.getBoundingClientRect();
     /* 展开动画中途面板还在窗口外：等完全进来再显示把手，避免贴在右缘闪一下 */
     return r.width>0 && r.height>0 && r.left>0 && r.right<=innerWidth+1;
   }
@@ -22,11 +22,12 @@
     handle.style.left=(r.left-5)+'px';
     handle.style.top=r.top+'px';
     handle.style.height=r.height+'px';
-    handle.classList.toggle('is-on', visible());
+    handle.classList.toggle('is-on', visible(r));
   }
-  function schedulePlace(){ if(raf) return; raf=requestAnimationFrame(function(){ raf=0; place(); }); }
+  function schedulePlace(){ if(document.documentElement && document.documentElement.dataset.cnDragging) return; if(raf) return; raf=requestAnimationFrame(function(){ raf=0; place(); }); }
   /* 展开/收起是 margin 过渡，宽高不变，ResizeObserver 不会触发：跟着动画追几帧 */
   function chase(){
+    if(document.documentElement && document.documentElement.dataset.cnDragging) return;
     var left=40;
     (function step(){
       var b=handle?handle.className+'|'+handle.style.cssText:'';
@@ -86,6 +87,7 @@
     if(r){
       new MutationObserver(function(){ chase(); }).observe(r, { attributes:true, attributeFilter:['data-w','class','style'] });
       new MutationObserver(function(){
+        if(document.documentElement && document.documentElement.dataset.cnDragging) return;
         var next=document.getElementById('agent');
         if(next!==agent){ agent=next; observe(); chase(); return; }
         schedulePlace();
