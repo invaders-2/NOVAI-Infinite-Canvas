@@ -136,12 +136,12 @@ function useCloudLogin(): boolean | null {
   return logged;
 }
 
-export function shareMenu(ctl: Ctl, anchor: Element) {
-  openPop(anchor, (close) => <ShareMenuBody ctl={ctl} close={close} />, "down", "right");
+export function shareMenu(ctl: Ctl, anchor: Element, initialView: "menu" | "collab" = "menu") {
+  openPop(anchor, (close) => <ShareMenuBody ctl={ctl} close={close} initialView={initialView} />, "down", "right");
 }
 
-function ShareMenuBody({ ctl, close }: { ctl: Ctl; close: () => void }) {
-  const [view, setView] = useState<"menu" | "share" | "open" | "published" | "collab">("menu");
+function ShareMenuBody({ ctl, close, initialView = "menu" }: { ctl: Ctl; close: () => void; initialView?: "menu" | "collab" }) {
+  const [view, setView] = useState<"menu" | "share" | "open" | "published" | "collab">(initialView);
   const canvasId = useS((s) => s.canvasId);
   const canvasName = useS((s) => s.name);
   const published = usePublished(canvasId);

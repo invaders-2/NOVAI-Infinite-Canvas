@@ -204,8 +204,21 @@ async function test(name, fn) {
         assert.ok(!memberBlock.includes('NOVAI 用户'), '成员归一化里不能再用「NOVAI 用户」');
     });
 
+    console.log('[6] 顶部在线成员头像可点击 → 直接弹出协作面板');
+    await test('Chrome 的成员区绑定 shareMenu(..., "collab")；ShareSheet 支持 initialView', () => {
+        const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+        const chromeSrc = read('novai-canvas-ui/src/canvas/canvas-next/ui/Chrome.tsx');
+        assert.ok(chromeSrc.includes('data-collab-open'), '顶部成员区带可点标识');
+        assert.ok(chromeSrc.includes('shareMenu(ctl, e.currentTarget, "collab")'), '点成员头像直接打开协作面板');
+        assert.ok(chromeSrc.includes('onKeyDown='), '成员区键盘也能打开（Enter / 空格）');
+        const sheetSrc = read('novai-canvas-ui/src/canvas/canvas-next/ui/ShareSheet.tsx');
+        assert.ok(sheetSrc.includes('initialView: "menu" | "collab" = "menu"'), 'shareMenu 支持指定初始视图');
+        assert.ok(sheetSrc.includes('useState<"menu" | "share" | "open" | "published" | "collab">(initialView)'), '协作面板直接作为初始视图');
+        const css = read('novai-canvas-ui/src/canvas/canvas-next/ui/canvas-next.css');
+        assert.ok(css.includes('#tr .peers{display:flex;align-items:center;padding:0 6px;gap:0;cursor:pointer}'), '成员区有可点光标');
+    });
+
     if (failures.length) {
-        console.error('\n' + failures.length + ' 个用例失败');
         process.exit(1);
     }
     console.log('\n[collab-names] 全部用例通过');

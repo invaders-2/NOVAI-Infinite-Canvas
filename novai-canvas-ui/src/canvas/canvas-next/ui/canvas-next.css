@@ -1435,7 +1435,8 @@
 .cn-root .lg-vec{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--fg2)}
 .cn-root .lg-vec span{width:30px}
 .cn-root .lg-vec input{width:56px;padding:2px 4px;border-radius:6px;background:var(--raised);border:0;color:var(--fg);font-size:11px}
-.cn-root #tr .peers{display:flex;align-items:center;padding:0 6px;gap:0}
+.cn-root #tr .peers{display:flex;align-items:center;padding:0 6px;gap:0;cursor:pointer}
+.cn-root #tr .peers[data-collab-open]:focus-visible{outline:2px solid var(--accent,#4e79a7);outline-offset:2px;border-radius:8px}
 .cn-root #tr .pav{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:600;background:var(--s4);color:var(--fg);box-shadow:0 0 0 2px var(--raised);margin-left:-6px}
 .cn-root #tr .pav:first-child{margin-left:0}
 .cn-root #tr .pav.me{background:var(--solid);color:var(--on-solid)}
@@ -3813,5 +3814,5 @@ body:has([data-tabledoc]) #pop{z-index:90}
 .cn-root .savest.collab.offline:hover{background:var(--hover)}
 .cn-root #tr .pav{position:relative}
 .cn-root #tr .pav img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
-.cn-root #tr .peers .pav[title]{cursor:default}
+.cn-root #tr .peers .pav[title]{cursor:pointer}
 @media (prefers-reduced-motion: reduce){.cn-root .savest.collab.waiting .dot{animation:none}}
