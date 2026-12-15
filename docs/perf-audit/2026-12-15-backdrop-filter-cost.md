@@ -241,3 +241,11 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - **纠正**：此前 gesture 的 nodeDrag 用 box.y=top+20，落点是 textarea 内 `data-act` → pointerdown 直接 return，**并没有拖动**。改探测 nhead 点（fy 0.05–0.12）后确认：pointerdown 后 .cn-root 有 dragging-node，node.x 3600→3740。真拖拽 p95 25.1/25.4。
 - 真拖拽 trace：主线程 404ms，UpdateStyleAndLayout 199 / ForcedStyleAndLayout 185 / UpdateLayoutTree 179；JS React DS 83(192次)/kS 68(20)/ZH 46(57)。每次 pointermove 都强制同步 layout。
 - 试了拖拽时 .node pointer-events:none（dragging-node）：真拖拽无改善（25.1）且有破坏 stackUnder/cellUnder elementFromPoint 的风险 → 已撤回。
+
+
+## 第 23 轮（继续）：Ctl.rect 微任务缓存
+
+- 真 nodeDrag trace：20 步 getBoundingClientRect 8278 次→ 全是 ctl.rect()→toWorld/toScreen。
+- 加 Ctl.rect 微任务级缓存（同 task 只读一次，queueMicrotask 后失效）：GBR 8278→1354 (-84%)，主线程 404→341ms，ForcedStyleAndLayout 185→144。nodeDrag p95 仍 24.5–25（pan 9.2 / zoom 8.8 有一轮过线）。
+- 剩余 GBR 来自多 task：toWorld、BeatAvatar QH 的 rAF、React gNe、canvas-agent-resize place/visible。
+- commit beecafe3。
