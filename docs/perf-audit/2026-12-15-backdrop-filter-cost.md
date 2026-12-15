@@ -171,3 +171,10 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - 查 card-in keyframes：`filter: blur(3px)`（24 张卡 480ms 逐帧模糊）。注入用同名 keyframes 去 filter → canvas 切回 cand p95 14.4（样本 7，有外侧尖峰）。
 - 落地：`@keyframes card-in` 去掉 filter，保留 opacity+transform。之后 canvas 切回 16.3（一轮）与 16.8（复测），asset 10.3/10.7；**仍贴线不稳**。
+
+
+## 第 7 轮：BeatAvatar 指针空闲时不再每帧 getBoundingClientRect
+
+- trace 的 QH 是 BeatAvatar 的 rAF 眼睛跟随，每帧 getBoundingClientRect()；缩放样式脏时强制布局（54 次 143ms）。
+- 改：`lastPointerAt` 记录 pointermove；`frame` 只在 time-lastPointerAt<600ms 时读几何/做眼睛 lerp，眨眼照旧。
+- 48 帧动画缩放 A/B 改后：p95 41.1/96.5（改前 47.5/61.9），p50 23.8/36.2（改前 28.6）—— 噪声下无确定收益，但避免空闲时强制布局的逻辑成立。
