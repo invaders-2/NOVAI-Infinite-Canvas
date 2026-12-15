@@ -106,3 +106,10 @@
 - 目的：此前守卫只省 chase 调用；observer 回调本身 16ms/21 次仍在。
 - 构建/测试通过（edge_pan 93 断言、glass）；headless 功能 sanity：拖拽中 cnDragging=1、松手 null、无 pageerror。
 - 有头性能效果待 idle 验证。
+
+
+## 第 64 轮：disconnect observers 后的有头验证
+
+- gesture4（bringToFront）+ disconnect observers：候选 nodeDrag 16.8/16.8、17.5/16.7；pan 8.5–9.3；zoom 8.9–16.7。
+- 对比 disconnect 前 bringToFront 的六个数（16.9,17.5,17.2,16.7,17.5,16.7，均值 17.08）→ 之后四个（16.8,16.8,17.5,16.7，均值 ~16.95）：略好、略稳。
+- 严格 ≤16.7 仍未稳定达成（16.7–17.5，差 0–0.8ms）。
