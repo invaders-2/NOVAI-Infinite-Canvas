@@ -284,3 +284,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
   - asset heap 28.6→26.3MB；community 30.4→28.1；store 32.7→30.4；canvas 11.8→10.8；home 8.8→9.0 基本持平。
   - DOM：home 455→449、canvas 940→934、asset 3338→3332、community 3972→3966、store 4203→4197。
 - 说明：除「我的」外，其余页资源变化不大（原改动主要是 GPU/帧时间）。
+
+
+## 第 28 轮：B 首屏（首页 .hp 可见）测量
+
+- 新 context 冷起，两轮：tHp base 476 → cand 411；r1 base 352 → cand 344。DCL 316→294 / 271→268；load 397→311。
+- 差异小且在噪声内，不能声明 B 有确认改善；未做 B 的代码改动。
