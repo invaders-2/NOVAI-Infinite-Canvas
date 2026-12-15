@@ -229,3 +229,15 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 ## 第 18 轮：visibility:hidden 代替 display:none（已撤）
 
 - 试把视口裁剪的 display:none 改 visibility:hidden（保留布局）。48 帧缩放 p95 29.9/32.9、p50 19.9–20.2，比 display:none 的 25.7/22.0 更差 → git checkout 撤回并重建。
+
+
+## 第 22 轮（用户说继续后）：load 12.8 的低负载复测 —— 大部分场景过线
+
+- 17:34 load 12.8：
+  - 48 帧动画缩放 p95 **13.6/12.9**（p50 7.7–7.9, fps 114–120; base 98.9/87.6）→ **过线**。
+  - 六页切换两轮：canvas 7.4/8.8、store 8.7/9.0、asset 8.1/8.8、community 8.5/8.3、me 9.1/8.5、home 9.1/8.8 → **全过**。
+  - 首页滚动 9.0/9.2、我的滚动 9.0/9.1、搜索 9.0/9.1 → 过。
+  - 真实画布手势：pan 16.1/17.3、wheel zoom 17.0/15.2（一轮贴线）、nodeDrag 25.1/25.4。
+- **纠正**：此前 gesture 的 nodeDrag 用 box.y=top+20，落点是 textarea 内 `data-act` → pointerdown 直接 return，**并没有拖动**。改探测 nhead 点（fy 0.05–0.12）后确认：pointerdown 后 .cn-root 有 dragging-node，node.x 3600→3740。真拖拽 p95 25.1/25.4。
+- 真拖拽 trace：主线程 404ms，UpdateStyleAndLayout 199 / ForcedStyleAndLayout 185 / UpdateLayoutTree 179；JS React DS 83(192次)/kS 68(20)/ZH 46(57)。每次 pointermove 都强制同步 layout。
+- 试了拖拽时 .node pointer-events:none（dragging-node）：真拖拽无改善（25.1）且有破坏 stackUnder/cellUnder elementFromPoint 的风险 → 已撤回。

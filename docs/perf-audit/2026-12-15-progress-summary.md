@@ -42,3 +42,9 @@ D 的 DOM 观测：我的页 300 卡 9303 DOM → 30 卡 1435 DOM，滤镜 949�
 ## 复现脚本（/tmp，测量用）
 - `/tmp/novai_ab_home.cjs`、`novai_ab_me.cjs`、`novai_ab_search.cjs`、`novai_ab_switch2.cjs`、`novai_ab_switch_mini.cjs`、`novai_canvas_zoomanim.cjs`。
 - 全量回归：`node tests/run-all.js --ci-baseline`（当前 4 基线失败 + 10 旧已知新增失败；非本轮引入）。
+
+
+## 第 22 轮低负载复测（load 12.8，17:34）
+
+- 首页滚动 9.0/9.2 ❌旧数字已过时；我的滚动 9.0/9.1；搜索 9.0/9.1；六页切换 7.4–9.1（全过）；48 帧动画缩放 13.6/12.9。
+- 真实手势：pan 16.1/17.3、wheel zoom 17.0/15.2、nodeDrag 25.1/25.4（此前 nodeDrag 数字无效：按在 textarea 上并未拖动；改正为 nhead 探测点）。
