@@ -51,6 +51,8 @@ ok(ME.includes('watch([q, kindFilter, sort, statusFilter, tab], () => { workLimi
 ok(ME.includes('watch(visibleList, list => { workLimit.value = Math.min(Math.max(workLimit.value, WORK_FIRST_BATCH), Math.max(WORK_FIRST_BATCH, list.length)); });'), '数据刷新只收拢 workLimit，不回卷已展开的批次');
 ok(ME.includes('<button type="button" class="nv-btn sm" @click="renderMoreWorks"><NvIcon name="chev" />继续加载（还有 {{ restWorks }} 个）</button>'), '继续加载按钮文案/图标与列表一致');
 
+ok(CANVAS.includes("'cl-no-card-anim': skipListAnim || !!query.trim()"), '搜索/筛选时 .cl-grid 要挂 cl-no-card-anim');
+ok(CANVAS.includes('.cl-grid.cl-no-card-anim .cl-card { animation: none; }'), '搜索/筛选时关闭 .cl-card 的 480ms card-in 入场动画');
 const VIEWPORT = read('novai-canvas-ui/src/canvas/canvas-next/ui/Viewport.tsx');
 ok(VIEWPORT.includes('let zoomVarsTimer = 0;') && VIEWPORT.includes('const syncZoomVars = (v: { k: number }) => {'), '缩放反向缩放变量写到 syncZoomVars 统一入口');
 ok(VIEWPORT.includes('clearTimeout(zoomVarsTimer)') && VIEWPORT.includes('syncZoomVars(store.state.view); }, 140)'), '连续缩放时防抖 140ms 合并全树样式重算，并在卸载时清理定时器');

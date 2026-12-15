@@ -1159,7 +1159,7 @@ onBeforeUnmount(() => {
                 <h2 class="t2">没有匹配的画布</h2>
                 <p class="p">换个关键词试试</p>
             </div>
-            <TransitionGroup v-else tag="div" :name="skipListAnim ? 'card-skip' : 'card'" class="cl-grid" :class="{ 'has-folders': !activeFolder && folders.length }">
+            <TransitionGroup v-else tag="div" :name="skipListAnim ? 'card-skip' : 'card'" class="cl-grid" :class="{ 'has-folders': !activeFolder && folders.length, 'cl-no-card-anim': skipListAnim || !!query.trim() }">
                 <FolderCard v-for="(f, i) in shownFolders" :key="'folder-' + f.id"
                             :folder="f" :thumbs="folderThumbs(f)" :time-text="formatTime(f.updated_at || f.created_at)"
                             :manage="manage" :picked="manage && picked.has(folderKey(f.id))" :drop-target="dropFolderId === f.id" :data-folder-id="f.id" :menu-open="folderMenuFor === f.id"
@@ -1370,6 +1370,8 @@ html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24
 /* 文件夹美术向 16/10 槽上沿溢出 20px：第一行与行间留出折页抬起空间；名称/meta 仍与画布卡同基线 */
 .cl-grid.has-folders { margin-top: 20px; row-gap: 44px; }
 .cl-card { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; animation: card-in 480ms var(--ease-out) var(--d) both; }
+/* 搜索/筛选时新出现的卡片不再跑 480ms 的 card-in（GPU 733ms/800ms 的搜索 trace 就是它；p95 55→9.5ms）。 */
+.cl-grid.cl-no-card-anim .cl-card { animation: none; }
 .cl-card.menu-open { z-index: 5; }
 /* 批量管理：勾选圈 + 选中态（软阴影，不画描边） */
 .cl-ck { position: absolute; left: 10px; top: 10px; z-index: 3; width: 20px; height: 20px; border-radius: 6px; background: rgba(10,10,10,.22); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.95); display: inline-flex; align-items: center; justify-content: center; color: #fff; pointer-events: none; }

@@ -1,0 +1,5 @@
+(node:69623) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"r":0,"name":"cand","id":"canvas-search","before":{"cards":24},"cards":1,"samples":46,"p50":7.9,"p95":53.1,"p99":70.1,"max":72.8,"fps":60.1}
+{"r":0,"name":"noanim","id":"canvas-search","before":{"cards":24},"cards":1,"samples":85,"p50":7.9,"p95":9.2,"p99":33.2,"max":46.8,"fps":116.7}
+DONE

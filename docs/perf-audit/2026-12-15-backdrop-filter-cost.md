@@ -127,3 +127,11 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 落地：`Viewport.tsx` 的 apply 中把两步写入收敛到 `syncZoomVars()`；连续变化 clearTimeout 并重置 140ms 计时，停手后写一次；首次应用立即写。
 - 仍剩：候选每帧 29–40ms 的 trace 里 v8.callFunction 925ms（own tick 337 / React 305 / QH 眼睛 rAF 143 / apply 102）与 GPU 2256ms；下一步看 Minimap、Edges 的 view 订阅与 QH rAF。
 - 相关：`/tmp/novai-canvas-zoom-exp2.json`（变量屏蔽对照）、`novai-canvas-zoomanim2.log`（48 帧 A/B）。
+
+
+## 追加：搜索场景（画布列表搜索）—— 关闭 card-in 入场动画（第 2 轮）
+
+- 测量：输入「画布 0999」（24 张→1 张）；DPR2 交替两轮。base p95 73.5/58.7 → 候选 **9.7/14.2ms**（fps 32/50 → 115/105）。现在搜索场景过线。
+- 根因：搜索交互 trace 主线程仅 102ms，GPU 733ms/800ms；注入禁用全部 animation/transition 后 p95 53→9.2；仅禁用 `.cl-card` 的 `card-in` 480ms 也降 55→9.5 → 是新卡入场动画触发的 GPU 栅格。
+- 改动：`.cl-grid` 在 `skipListAnim || !!query.trim()` 时挂 `cl-no-card-anim`；CSS `.cl-grid.cl-no-card-anim .cl-card { animation: none; }`。不改排序/筛选语义与结果。
+- 证据：evidence-2026-12-15-backdrop/search-*.json、canvas-trace-search.json 的摘要见本文件。
