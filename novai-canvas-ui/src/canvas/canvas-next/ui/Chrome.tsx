@@ -1606,8 +1606,18 @@ function BatchRuns() {
   </div>;
 }
 
+/** 缩放动画期间把 Minimap 的 view 更新合并到 120ms（原来每次 view 变化就重画 1000 个 rect）。 */
+function useThrottledView(store: any, ms = 120) {
+  const [v, setV] = useState(store.state.view);
+  useEffect(() => {
+    let t = 0;
+    const off = store.subscribe(() => { if (t) return; t = window.setTimeout(() => { t = 0; setV(store.state.view); }, ms); });
+    return () => { off(); clearTimeout(t); };
+  }, [store, ms]);
+  return v;
+}
 function Minimap() {
-  const ctl = useCtl(); const doc = useS((s) => s.doc); const view = useS((s) => s.view); const sel = useS((s) => s.ui.sel); const theme = useS((s) => s.ui.theme);
+  const ctl = useCtl(); const doc = useS((s) => s.doc); const view = useThrottledView(ctl.store); const sel = useS((s) => s.ui.sel); const theme = useS((s) => s.ui.theme);
   // 只关心「哪些节点在生成」：原来订阅整份 runtime，流式生成每个 token 都要重画一遍小地图
   const running = useS((s) => Object.keys(s.runtime).join(","));
   const ref = useRef<HTMLCanvasElement>(null); const geo = useRef<{ ox: number; oy: number; s: number } | null>(null);
