@@ -331,28 +331,69 @@ function capsImageTierValue(caps: ModelCapsItem | undefined, tier: string): stri
 }
 
 /** 这些真实阶段之后，上游已经开始干活：停止不会退款（按钮置灰的依据） */
-const TASK_SUBMITTED_STAGES = new Set(["provider_processing", "downloading", "saving", "succeeded"]);
+const TASK_SUBMITTED_STAGES = new Set(["provider_processing", "upstream_pending", "jimeng_pending", "downloading", "saving", "succeeded"]);
+/** 上游还在生成、任务可以续取的排队态：进度不再按时间瞎涨，文案告诉用户会自动取回 */
+const TASK_WAITING_STAGES = new Set(["upstream_pending", "jimeng_pending"]);
+const DOWNLOAD_STAGE_LABEL = "已生成，正在下载";
+const UPSTREAM_WAITING_LABEL = "上游排队较久，仍在生成，完成后自动取回";
 
 async function pollTask(taskId: string, path: "image" | "video", signal: AbortSignal, onEvent: (event: GenEvent) => void, estimate: number): Promise<Row> {
   const started = Date.now();
-  // 视频（seedance 等）常常要 10 分钟以上：只要后端任务还在处理就继续等，视频最多 40 分钟
-  const limitMs = (path === "image" ? 10 : 40) * 60 * 1000;
+  // 视频（seedance 等）常常要 10 分钟以上，上游排队时更久；40 分钟上限会把「只是慢、还没失败」的任务误判超时。
+  // 视频只在后端明确 failed / cancelled 时停，24 小时只做兜底；图片上限仍是 10 分钟。
+  const limitMs = (path === "image" ? 10 : 24 * 60) * 60 * 1000;
+  let previewUrl = "";
+  let stageKey = "";
   while (Date.now() - started < limitMs) {
     // 中止只代表本端不再等：用户点停止由调用方显式取消（stopRun），页面卸载 / 切画布不取消，
     // 任务留在后端继续跑，回来按节点上记着的 taskId 接上
     if (signal.aborted) throw new GenError("STOPPED", "已停止");
     const data = await request(path === "image" ? `/api/canvas-image-tasks/${encodeURIComponent(taskId)}` : `/api/tasks/${encodeURIComponent(taskId)}`);
-    // 上游已经出图/出片、只在下载产物时，进度直接顶到 0.92，别让用户以为上游还在生成
     const stage = String(data?.raw_status || data?.status || "");
     // 提交上游 = 冻结退回窗口关闭：界面据此把「停止」置灰（点它只会本机不再等，上游照跑照扣）
     if (TASK_SUBMITTED_STAGES.has(stage)) onEvent({ type: "provider", submitted: true });
-    const progress = Math.min(.95, (Date.now() - started) / (estimate * 1000));
-    onEvent({ type: "progress", progress: stage === "downloading" ? Math.max(.92, progress) : progress });
-    if (data.status === "succeeded") return data.result || {};
+    const downloading = stage === "downloading";
+    const waiting = TASK_WAITING_STAGES.has(stage);
+    // 上游出片即有直链：先让节点播起来，不干等 192 秒的本地下载
+    const preview = String(data?.preview_url || "").trim();
+    if (downloading && preview && preview !== previewUrl) {
+      previewUrl = preview;
+      const expires = Number(data?.preview_expires_at);
+      onEvent({ type: "preview", url: preview, ...(Number.isFinite(expires) && expires > 0 ? { expiresAt: expires } : {}) });
+    }
+    const timeProgress = Math.min(.95, (Date.now() - started) / (estimate * 1000));
+    // 后端给了真实下载进度就按它算（0-100 → 0.92~0.99），界面的阶段百分比另走 stage 事件
+    const rawDownload = Number(data?.download_progress);
+    const downloadPercent = Number.isFinite(rawDownload) && data?.download_progress !== null
+      ? Math.round(Math.min(100, Math.max(0, rawDownload))) : null;
+    onEvent({
+      type: "progress",
+      progress: downloading
+        ? (downloadPercent === null ? Math.max(.92, timeProgress) : .92 + downloadPercent / 100 * .07)
+        : waiting ? Math.min(timeProgress, .89) : timeProgress,
+    });
+    const nextStage = downloading ? DOWNLOAD_STAGE_LABEL + "|" + (downloadPercent ?? "") : waiting ? UPSTREAM_WAITING_LABEL : "";
+    // 只在阶段文案 / 百分比真的变了才推：节点每 800ms 全量重渲染没必要
+    if (nextStage && nextStage !== stageKey) {
+      stageKey = nextStage;
+      onEvent({
+        type: "stage",
+        label: downloading ? DOWNLOAD_STAGE_LABEL : UPSTREAM_WAITING_LABEL,
+        ...(downloading && downloadPercent !== null ? { progress: downloadPercent } : {}),
+      });
+    }
+    if (data.status === "succeeded") {
+      const result = data.result && typeof data.result === "object" ? data.result : {};
+      // 落盘失败不是任务失败：result.videos 是远程直链，照样返回让节点能播，界面另给「重试保存」
+      return data.local_save_failed === true
+        ? { ...result, local_save_failed: true, local_save_error: String(data.local_save_error || "") }
+        : result;
+    }
     if (data.status === "failed" || data.status === "cancelled") throw new GenError(data.status === "cancelled" ? "STOPPED" : "FAILED", String(data.error || "生成失败"));
-    await sleep(800);
+    // 排队 / 上游等待阶段可能持续很久，5 秒看一次即可；下载与出片阶段仍 800ms，进度跟得上
+    await sleep(waiting ? 5000 : 800);
   }
-  throw new GenError("TIMEOUT", `生成超时（${Math.round(limitMs / 60000)} 分钟）`);
+  throw new GenError("TIMEOUT", path === "image" ? "生成超时（10 分钟）" : "生成超时（24 小时没有结果）");
 }
 
 /** 后端任务结果 → 画布版本。首次生成和回到画布续跑共用这一套字段映射（两边口径必须一致） */
@@ -365,7 +406,8 @@ export function outputsFromTaskResult(kind: "image" | "video", taskId: string, r
     return rows.map((row: any) => ({ url: urlOf(row), w: Number(row?.width) || undefined, h: Number(row?.height) || undefined, meta: { model: meta.model || "", ratio: meta.ratio, size: meta.size, at, runId: taskId, ...(notice ? { notice } : {}) } })).filter((output: GenOutput) => output.url);
   }
   const rows = Array.isArray(result?.videos) ? result.videos : [];
-  return rows.map((row: any) => ({ url: urlOf(row), frame: row?.poster || row?.thumbnail || undefined, dur: Number(row?.duration) || meta.dur, res: meta.res, meta: { model: meta.model || "", at, runId: taskId } })).filter((output: GenOutput) => output.url);
+  const saveFailed = result?.local_save_failed === true;
+  return rows.map((row: any) => ({ url: urlOf(row), frame: row?.poster || row?.thumbnail || undefined, dur: Number(row?.duration) || meta.dur, res: meta.res, meta: { model: meta.model || "", at, runId: taskId, ...(saveFailed ? { localSaveFailed: true, localSaveError: String(result?.local_save_error || "") } : {}) } })).filter((output: GenOutput) => output.url);
 }
 
 async function createImageTask(req: GenRequest | EditRequest, prompt: string, params: ImageParams, references: Row[], signal: AbortSignal, onEvent: (event: GenEvent) => void, sizeOverride?: string, countOverride?: number, caps?: ModelCapsItem, resolution?: string): Promise<GenOutput[]> {
@@ -1359,6 +1401,8 @@ export function createNovaiBackend(): CanvasBackend {
         createdAt: Number(row?.created_at) || 0,
         updatedAt: Number(row?.updated_at) || 0,
         submitted: TASK_SUBMITTED_STAGES.has(String(row?.raw_status || "")),
+        localSaveFailed: row?.local_save_failed === true,
+        ...(row?.local_save_failed === true ? { localSaveError: String(row?.local_save_error || "") } : {}),
       })).filter((task: CanvasTask) => task.taskId);
     },
     async listRestores(canvasId: string): Promise<CanvasRestore[]> {
@@ -1392,7 +1436,10 @@ export function createNovaiBackend(): CanvasBackend {
       if (!task.taskId) throw new GenError("NO_TASK", "生成任务没有任务 ID");
       const kind = task.kind === "video" ? "video" : "image";
       // 已经跑完的任务别再等（结果就在列表里），还在跑的接着轮询同一个任务
-      const result = task.status === "succeeded" ? (task.result || {}) : await pollTask(task.taskId, kind, signal, onEvent, kind === "image" ? 30 : 120);
+      const done = task.status === "succeeded" ? (task.result || {}) : null;
+      const result = done
+        ? (task.localSaveFailed ? { ...done, local_save_failed: true, local_save_error: task.localSaveError || "" } : done)
+        : await pollTask(task.taskId, kind, signal, onEvent, kind === "image" ? 30 : 120);
       const outputs = outputsFromTaskResult(kind, task.taskId, result, { model: task.model });
       if (!outputs.length) {
         // 只出提示词的视频模型（如 Context-IR）：把提示词带回去，别让节点卡在「生成中」
@@ -1400,6 +1447,22 @@ export function createNovaiBackend(): CanvasBackend {
         throw new GenError("NO_OUTPUT", promptText ? "该模型只返回提示词，不会出视频：" + promptText.slice(0, 600) : "生成结果缺少地址");
       }
       return outputs;
+    },
+    async resaveTask(taskId: string) {
+      await request(`/api/tasks/${encodeURIComponent(taskId)}/resave`, jsonBody({}));
+      // 后端重试是异步的：1.5 秒看一次，最多等 2 分钟（落盘失败与否以任务体的 local_save_failed 为准）
+      const started = Date.now();
+      let lastError = "";
+      while (Date.now() - started < 2 * 60 * 1000) {
+        const data = await request(`/api/tasks/${encodeURIComponent(taskId)}`);
+        if (data?.local_save_failed !== true) {
+          return { localSaveFailed: false, localSaveError: "", result: data?.result && typeof data.result === "object" ? data.result : null };
+        }
+        lastError = String(data?.local_save_error || data?.error || "").trim();
+        if (data?.status === "failed" || data?.status === "cancelled") break;
+        await sleep(1500);
+      }
+      return { localSaveFailed: true, localSaveError: lastError || "本地保存还没完成，稍后可再试一次", result: null };
     },
     async cancelTask(taskId: string, deletedNode?: unknown) {
       // deletedNode = 节点已经被删掉：后端在上游真出片时按这个快照把节点放回画布

@@ -71,6 +71,8 @@ export type LayerGroupMeta = {
   /** 画布上是否铺开层节点：默认收起成一个节点（组框里画合成预览），双击 / 工具条「展开」才铺开 */
   expanded?: boolean;
   warnings?: string[];
+  /** 云端拆分部分失败：组框标题旁的小提示（重试成功后清掉） */
+  partial?: LayerPartial;
   createdAt: number;
 };
 

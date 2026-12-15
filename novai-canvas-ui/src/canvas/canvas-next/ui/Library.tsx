@@ -9,6 +9,7 @@ import { replaceNodeMedia } from "../actions";
 import { filterLibraryItems, libraryNodeBox } from "../libraryAssets";
 import { buildFolderTree, categoryOwners, matchFixedFolders, rowKeyIntent, type FolderNode } from "../libraryTree";
 import { genOf, outOf, uid, type AssetRef, type GenKind } from "../model";
+import { isRemoteOnlyNode, isRemoteOnlyUrl, REMOTE_ONLY_HINT } from "../remoteOnly";
 import { openCharacterLibrary } from "./CharacterLibrary";
 import { useCtl, type Ctl } from "./ctx";
 import { NasLibrary } from "./NasLibrary";
@@ -427,6 +428,8 @@ async function saveOne(cmd: Cmd, store: Ctl["store"], lib: Lib, n: CanvasNode, f
     return x && x.ok ? null : String(x?.detail || x?.error || "存入提示词失败");
   }
   if (!o?.url) return "还没有结果";
+  // 本地还没落盘（只有上游直链 / 落盘失败）：素材库要读本机字节，先别存一份取不全的引用
+  if (isRemoteOnlyNode(n)) return REMOTE_ONLY_HINT;
   const prep = await normalizeAssetUrl(store, o.url);
   if (prep.error || (!prep.url && !prep.dataUrl)) return prep.error || "读取素材失败";
   const isData = !!prep.dataUrl;
@@ -543,10 +546,7 @@ function remoteLibraryUrl(raw: string): boolean {
     value = decodeURIComponent(inner);
   }
   if (!value) return false;
-  if (value.startsWith("data:") || value.startsWith("blob:")) return false;
-  if (/^\/(assets|output)\//i.test(value)) return false;
-  if (/^(novai-asset:|openarc-asset:|openarc-resource:|resource:\/\/)/i.test(value)) return false;
-  return true;
+  return isRemoteOnlyUrl(value);
 }
 
 export async function saveNodeToLibraryDrop(ctl: Ctl, id: string, folderName?: string | null, folderId?: string | null) {
@@ -577,6 +577,7 @@ export async function saveNodeToLibrary(ctl: Ctl, n: CanvasNode, _anchor: { x: n
   const cmd = cmdOf(); const store = ctl.store; if (!cmd) return store.toast("资产库只在桌面版里可用");
   const o = outOf(n);
   if (!o?.url && !o?.text) { store.toast("这个节点还没有结果"); return; }
+  if (isRemoteOnlyNode(n)) { store.toast(REMOTE_ONLY_HINT, 4200); return; }
   openModal((close) => <SaveLibraryDialog ctl={ctl} nodes={[n]} onClose={close} />, "save-lib-modal");
 }
 
@@ -585,6 +586,7 @@ export async function saveNodesToLibrary(ctl: Ctl, nodes: CanvasNode[], _anchor:
   const cmd = cmdOf(); const store = ctl.store; if (!cmd) return store.toast("资产库只在桌面版里可用");
   const list = nodes.filter((n) => outOf(n)?.url || outOf(n)?.text);
   if (!list.length) return store.toast("选中的节点还没有结果");
+  if (list.some(isRemoteOnlyNode)) return store.toast(REMOTE_ONLY_HINT, 4200);
   // 和单个节点一样先选文件夹：以前不让选，图片全落到第一个图片分类（默认「角色」）
   openModal((close) => <SaveLibraryDialog ctl={ctl} nodes={list} onClose={close} />, "save-lib-modal");
 }

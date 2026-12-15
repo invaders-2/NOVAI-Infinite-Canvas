@@ -22,6 +22,7 @@ import { runNode, stopGroup } from "../engine";
 import { minimapVisible } from "./minimap";
 import { setPerfPref, usePerf } from "../perf";
 import { download, downloadMany } from "./menus";
+import { isRemoteOnlyNode, REMOTE_ONLY_HINT } from "../remoteOnly";
 import { novaiName, novaiZipName } from "./downloadName";
 import { stackOf, stackSelection } from "../stack";
 import { groupSelection } from "./LegacyNodes";
@@ -349,6 +350,8 @@ function WorkflowPanel({ ctl, close }: { ctl: Ctl; close: () => void }) {
   const [note, setNote] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const slice = useMemo(() => sliceWorkflowDoc(doc, sel), [doc, sel]);
+  // 导出并包含资源要读本机字节：选中里还有「只有远程直链」的节点就先按住，别导出半套
+  const remoteOnly = useMemo(() => slice.doc.nodes.some((n) => isGenKind(n.kind) && isRemoteOnlyNode(n)), [slice]);
   const fail = (error: unknown) => {
     const message = error instanceof Error ? error.message : "未知错误";
     setNote("失败：" + message);
@@ -414,7 +417,7 @@ function WorkflowPanel({ ctl, close }: { ctl: Ctl; close: () => void }) {
       <p className="wf2-status" data-wf="status" aria-live="polite">{status}</p>
       <div className="wf2-acts">
         <button type="button" className="btn" data-wf="export-json" disabled={busy !== "" || !slice.nodeCount} onClick={exportJson}>导出 JSON</button>
-        <button type="button" className="btn solid" data-wf="export-assets" aria-busy={busy === "assets"} disabled={busy !== "" || !slice.nodeCount} onClick={() => void exportAssets()}>{busy === "assets" ? "正在打包…" : "导出并包含资源"}</button>
+        <button type="button" className="btn solid" data-wf="export-assets" aria-busy={busy === "assets"} disabled={busy !== "" || !slice.nodeCount || remoteOnly} title={remoteOnly ? REMOTE_ONLY_HINT : undefined} onClick={() => void exportAssets()}>{busy === "assets" ? "正在打包…" : "导出并包含资源"}</button>
       </div>
     </section>
     <section className="wf2-card" data-wf="import-card">

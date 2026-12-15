@@ -5950,7 +5950,8 @@ class ImageTaskQueryRequest(BaseModel):
 # 说明：
 #   * 状态机：queued → running → provider_processing → downloading → saving → succeeded
 #             失败 → failed；网络层错误（未提交上游）→ retry → queued（自动重试 ≤2 次）
-#             取消 → cancel_requested → cancelled；兼容状态 jimeng_pending（即梦云端排队）
+#             取消 → cancel_requested → cancelled；兼容状态 jimeng_pending（即梦云端排队）、
+#             upstream_pending（云端视频超过前台等待上限、上游仍在生成：不判失败，后台续取）
 #     ⚠️ 对外兼容：前端轮询沿用代码库既有终态名 "succeeded"（即规范里的 success），
 #        legacy 端点（/api/canvas-image-tasks、/api/canvas-comfy-tasks）透出兼容状态，
 #        /api/tasks 新 API 原样透出完整状态机。
@@ -5986,13 +5987,15 @@ TASK_TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
 TASK_STATUS_FLOW = {
     # 状态机：状态 -> 可达状态集合（非法转换直接拒绝并记录）
     "queued": {"running", "cancel_requested", "cancelled", "failed", "retry"},
-    "running": {"provider_processing", "downloading", "saving", "succeeded", "failed", "cancel_requested", "retry", "cancelled", "jimeng_pending"},
-    "provider_processing": {"downloading", "saving", "succeeded", "failed", "cancel_requested", "retry", "cancelled", "jimeng_pending"},
+    "running": {"provider_processing", "downloading", "saving", "succeeded", "failed", "cancel_requested", "retry", "cancelled", "jimeng_pending", "upstream_pending"},
+    "provider_processing": {"downloading", "saving", "succeeded", "failed", "cancel_requested", "retry", "cancelled", "jimeng_pending", "upstream_pending"},
     "downloading": {"saving", "succeeded", "failed", "cancel_requested", "retry", "cancelled"},
     "saving": {"succeeded", "failed", "cancel_requested", "retry", "cancelled"},
     "retry": {"queued", "failed", "cancelled"},
     "cancel_requested": {"cancelled", "failed"},
     "jimeng_pending": {"running", "provider_processing", "succeeded", "failed", "cancel_requested", "retry", "cancelled", "queued"},
+    # 云端视频超过前台等待上限但上游还在生成：不判失败、不退款，等后台续取（出片/失败/取消才能离开）
+    "upstream_pending": {"downloading", "saving", "succeeded", "failed", "cancel_requested", "cancelled", "retry"},
     "succeeded": {"queued"},   # 手动重试（重新排队）
     "failed": {"queued"},      # 手动重试（重新排队）
     "cancelled": {"queued"},   # 手动重试（重新排队）
@@ -6193,7 +6196,7 @@ def task_set_status(task_id: str, status: str, error: str = None, status_code: i
             task_save(task)
             return True
         # 取消拦截：已受理取消的任务不再推进中间态；成功/失败统一收敛为 cancelled
-        if task.get("cancel_requested") and status in ("running", "provider_processing", "downloading", "saving", "succeeded", "failed"):
+        if task.get("cancel_requested") and status in ("running", "provider_processing", "upstream_pending", "downloading", "saving", "succeeded", "failed"):
             if status in ("succeeded", "failed"):
                 status = "cancelled"
             else:
@@ -6852,26 +6855,119 @@ def task_list(status: str = "", task_type: str = "", ts_from: float = 0, ts_to: 
 def _task_legacy_status(task: dict) -> str:
     """legacy 端点（canvas-image-tasks / canvas-comfy-tasks / canvas-tasks）只认
     queued/running/succeeded/failed/jimeng_pending：新状态向下兼容映射。
-    中间态（provider_processing / downloading / saving）一律并到 running —— 画布续跑只认四种状态，
-    真实阶段由调用方另带 raw_status 透出。"""
+    中间态（provider_processing / upstream_pending / downloading / saving）一律并到 running ——
+    画布续跑只认四种状态，真实阶段由调用方另带 raw_status 透出。"""
     s = task.get("status") or "queued"
     if s == "retry":
         return "queued"
     if s == "cancelled":
         return "failed"
-    if s in ("provider_processing", "downloading", "saving"):
+    if s in ("provider_processing", "downloading", "saving", "upstream_pending"):
         return "running"
     return s
+
+
+def _task_timing_set(task_id: str, **values):
+    """任务 timing 打点：只写给定的键，别的阶段时间戳保持原样（任务已删除就静默跳过）。"""
+    fields = {key: value for key, value in values.items() if value is not None}
+    if not fields:
+        return
+    with TASK_STORE_LOCK:
+        task = TASK_STORE.get(task_id)
+        if not task:
+            return
+        timing = task.get("timing") if isinstance(task.get("timing"), dict) else {}
+        timing.update(fields)
+        task["timing"] = timing
+        task["updated_at"] = time.time()
+        task_save(task)
+
+
+def _preview_expires_at(value) -> int:
+    """直链过期时刻统一成 epoch 秒（上游给毫秒 / ISO 文本也认；认不出就 0）。"""
+    epoch = _epoch_seconds(value)
+    return int(epoch) if epoch else 0
 
 
 def _task_download_stage(task_id: str):
     """runner 的 on_stage 回调：上游产物开始下载时把任务推进到 downloading。
 
     状态机 provider_processing → downloading → saving 是原生合法转换；并发下载只推一次
-    （task_set_status 对同状态幂等，重复调用只刷新时间戳）。"""
-    def notify(stage):
-        if str(stage) == "downloading":
-            task_set_status(task_id, "downloading")
+    （task_set_status 对同状态幂等，重复调用只刷新时间戳）。
+    下载进度只更新内存里的任务记录（GET /api/tasks/{id} 读内存，前端 800ms 轮询照常拿得到）：
+    进度回调一条视频有上百次，每次都 task_save 会同步读整个当天分片再 indent=2 重写，
+    只剩三种情况真正落盘——首次写 preview_url、进度到 100、状态切换（仍由 task_set_status 负责）。
+    正常路径首次写 preview_url 时顺带标 resumable + 上游任务号：下载中被杀重启后由既有续取链路接住，
+    不会把网关已扣费的任务判成「服务重启，任务中断」。图片任务不标可续取，避免重启时按视频重下逻辑处理图片。"""
+    reported = {"progress": -1}
+    started = {"marked": False}
+    preview_seen = {"url": ""}
+
+    def _memory_apply(extra: dict) -> str:
+        with TASK_STORE_LOCK:
+            task = TASK_STORE.get(task_id)
+            if task is None:
+                return ""
+            task.update(extra)
+            task["updated_at"] = time.time()
+            return task.get("status") or ""
+
+    def notify(stage, progress=None, preview_url=None, expires_at=None, provider_task_id=None):
+        stage = str(stage)
+        extra = {}
+        percent = None
+        persist_progress = False
+        if progress is not None:
+            try:
+                percent = max(0, min(100, int(round(float(progress)))))
+            except (TypeError, ValueError):
+                percent = None
+            # 保留原有进度去重：涨 1% 以上（或到 100）才更新；重复的 100 不再多写一次
+            if percent is not None and percent != reported["progress"] and (
+                    percent >= reported["progress"] + 1 or percent >= 100):
+                reported["progress"] = percent
+                extra["download_progress"] = percent
+                persist_progress = percent >= 100
+        preview_value = str(preview_url or "")
+        first_preview = bool(preview_value) and preview_value != preview_seen["url"]
+        if first_preview:
+            preview_seen["url"] = preview_value
+            extra["preview_url"] = preview_value
+            extra["preview_expires_at"] = _preview_expires_at(expires_at)
+        with TASK_STORE_LOCK:
+            task = TASK_STORE.get(task_id) or {}
+            current = task.get("status") or ""
+            is_video = str(task.get("kind") or task.get("type") or "") == "video"
+        if first_preview and stage == "downloading" and is_video:
+            extra["resumable"] = True
+            provider_value = str(provider_task_id or "").strip()
+            if provider_value:
+                extra["provider_task_id"] = provider_value
+        if stage == "downloading":
+            if current != "downloading":
+                # 状态切换由状态机落盘；download_started 合并进同一次写入，不再额外 task_save
+                with TASK_STORE_LOCK:
+                    task = TASK_STORE.get(task_id)
+                    if task is not None and not started["marked"]:
+                        timing = task.get("timing") if isinstance(task.get("timing"), dict) else {}
+                        timing["download_started"] = time.time()
+                        task["timing"] = timing
+                        task["updated_at"] = time.time()
+                started["marked"] = True
+                task_set_status(task_id, "downloading", extra=extra or None)
+                return
+            if not extra:
+                return
+            _memory_apply(extra)
+            if first_preview or persist_progress:
+                task_set_status(task_id, "downloading", extra=extra)
+            return
+        if not extra:
+            return
+        _memory_apply(extra)
+        if current:
+            task_set_status(task_id, current, extra=extra)
+
     return notify
 
 
@@ -6885,12 +6981,17 @@ async def task_engine_start():
     task_load_all()
     requeued = 0
     interrupted = 0
+    resumed = 0
     for tid in list(TASK_STORE.keys()):
         s = (TASK_STORE.get(tid) or {}).get("status") or ""
         if s == "queued":
             requeued += 1
         elif s == "cancel_requested":
             task_set_status(tid, "cancelled", error="服务重启，取消请求未完成")
+        elif s in ("upstream_pending", "downloading") and _video_task_resumable(TASK_STORE.get(tid) or {}):
+            # 云端视频超时后在上游排队 / 本地正落盘：重启不判失败，重新拉起续取（能查就查、有直链就重下）
+            resumed += 1
+            video_resume_start(tid)
         elif s not in TASK_TERMINAL_STATUSES:
             interrupted += 1
             task_set_status(tid, "failed", error="服务重启，任务中断", status_code=500)
@@ -6899,7 +7000,8 @@ async def task_engine_start():
     for tid in list(TASK_STORE.keys()):
         if (TASK_STORE.get(tid) or {}).get("status") == "queued":
             await TASK_QUEUE.put(tid)
-    print(f"[TaskEngine] 启动完成：workers={TASK_WORKER_COUNT} 重新排队={requeued} 中断标记失败={interrupted}")
+    print(f"[TaskEngine] 启动完成：workers={TASK_WORKER_COUNT} 重新排队={requeued} "
+          f"中断标记失败={interrupted} 续取恢复={resumed}")
 
 class CanvasVideoRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=VIDEO_PROMPT_MAX_LENGTH)
@@ -17546,6 +17648,16 @@ _MEDIA_IMAGE_CHUNK_SIZE = 64 * 1024
 _MEDIA_VIDEO_CHUNK_SIZE = 256 * 1024
 _MEDIA_AUDIO_CHUNK_SIZE = 128 * 1024
 _MEDIA_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=20.0, read=VIDEO_POLL_TIMEOUT, write=60.0, pool=20.0)
+# 大视频按 Range 分段并发：实测 15s 1080p 成片单连接直链要 193s，瓶颈是单条连接被限速。
+_MEDIA_SEGMENT_MIN_BYTES = 8 * 1024 * 1024
+_MEDIA_SEGMENT_TARGET_BYTES = 2 * 1024 * 1024
+_MEDIA_SEGMENT_COUNT = 4
+_MEDIA_SEGMENT_RETRY_DELAYS = (0.5, 1.5)
+# 单段只是整包的一小部分，沿用整包 1800s 的 read 超时会让卡死的一段拖满整个轮询预算；
+# 2 分钟没数据就重试，重试两次仍失败再回退整包。
+_MEDIA_SEGMENT_TIMEOUT = httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=20.0)
+_MEDIA_PROGRESS_MIN_INTERVAL = 0.2
+_MEDIA_PROGRESS_MIN_PERCENT = 1.0
 _MEDIA_STAGE_NOTIFIER: contextvars.ContextVar = contextvars.ContextVar(
     "novai_media_stage_notifier", default=None)
 
@@ -17605,14 +17717,28 @@ def _media_stage_reset(token: Optional[contextvars.Token]) -> None:
             pass
 
 
-def _notify_media_stage(stage: str) -> None:
+def _notify_media_stage(stage, progress=None, preview_url=None, expires_at=None, provider_task_id=None) -> None:
     notify = _MEDIA_STAGE_NOTIFIER.get()
     if not callable(notify):
         return
+    kwargs = {"progress": progress, "preview_url": preview_url, "expires_at": expires_at}
+    provider_value = str(provider_task_id or "").strip()
+    if provider_value:
+        # 旧回调签名没有 provider_task_id：只有拿得到上游任务号时才传，别无条件多传一个 None 触发降级
+        kwargs["provider_task_id"] = provider_value
+    try:
+        notify(stage, **kwargs)
+        return
+    except TypeError:
+        pass
+    except Exception as exc:
+        # 阶段提示失败绝不能影响产物落盘
+        print(f"媒体阶段回调失败（忽略）: {stage} {exc}")
+        return
+    # 旧回调只认一个位置参数（含测试里的简单 lambda），签名不匹配时退回裸阶段名
     try:
         notify(stage)
     except Exception as exc:
-        # 阶段提示失败绝不能影响产物落盘
         print(f"媒体阶段回调失败（忽略）: {stage} {exc}")
 
 
@@ -17977,7 +18103,7 @@ def image_output_meta(url, source_item=None):
             pass
     return meta
 
-async def save_remote_video_to_output(url, prefix="video_", category="output"):
+async def save_remote_video_to_output(url, prefix="video_", category="output", raise_on_error=False):
     if not url:
         return ""
     if url.startswith("/output/") or url.startswith("/assets/"):
@@ -17990,40 +18116,226 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
     stem = f"{prefix}{uuid.uuid4().hex[:10]}"
     filename = f"{stem}{clean_ext if clean_ext in video_exts else '.mp4'}"
     path = output_path_for(filename, category)
+    headers = {
+        "User-Agent": "ComfyUI-API-Modelscope/1.0",
+        "Accept": "video/*,application/octet-stream,*/*;q=0.8",
+    }
+    timeout = httpx.Timeout(connect=20.0, read=VIDEO_POLL_TIMEOUT, write=60.0, pool=20.0)
+    progress = {"reported": -1.0, "at": 0.0}
+
+    def _report_progress(received, total_bytes):
+        if not total_bytes or total_bytes <= 0:
+            return
+        percent = min(100.0, float(received) * 100.0 / float(total_bytes))
+        if percent <= progress["reported"]:
+            return
+        now = time.monotonic()
+        if (percent < 100.0
+                and percent - progress["reported"] < _MEDIA_PROGRESS_MIN_PERCENT
+                and now - progress["at"] < _MEDIA_PROGRESS_MIN_INTERVAL):
+            return
+        progress["reported"] = percent
+        progress["at"] = now
+        _notify_media_stage("downloading", progress=int(percent))
+
+    def _resolve_target(content_type):
+        nonlocal filename, path
+        if clean_ext in video_exts:
+            filename = f"{stem}{clean_ext}"
+        elif "webm" in content_type:
+            filename = f"{stem}.webm"
+        elif "quicktime" in content_type or "mov" in content_type:
+            filename = f"{stem}.mov"
+        elif "x-matroska" in content_type or "mkv" in content_type:
+            filename = f"{stem}.mkv"
+        elif "x-flv" in content_type or "flv" in content_type:
+            filename = f"{stem}.flv"
+        path = output_path_for(filename, category)
+
+    def _check_response(response):
+        response.raise_for_status()
+        content_type = (response.headers.get("Content-Type") or "").lower()
+        if "text/html" in content_type or "application/json" in content_type:
+            raise RuntimeError(f"unexpected video content type: {content_type}")
+        _resolve_target(content_type)
+        try:
+            total = int(response.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        return content_type, total if total > 0 else 0
+
+    async def _write_stream(response, total_bytes):
+        written = 0
+        with open(path, "wb") as handle:
+            async for chunk in response.aiter_bytes(_MEDIA_VIDEO_CHUNK_SIZE):
+                if chunk:
+                    handle.write(chunk)
+                    written += len(chunk)
+                    _report_progress(written, total_bytes)
+
+    async def _save_single(client):
+        async with client.stream("GET", url, headers=headers, timeout=timeout) as response:
+            _content_type, total_bytes = _check_response(response)
+            await _write_stream(response, total_bytes)
+
+    async def _probe_range_support(client):
+        probe_headers = dict(headers)
+        probe_headers["Range"] = "bytes=0-0"
+        probe_headers["Accept-Encoding"] = "identity"
+        try:
+            async with client.stream("GET", url, headers=probe_headers,
+                                     timeout=_MEDIA_SEGMENT_TIMEOUT) as response:
+                return response.status_code == 206
+        except Exception as exc:
+            print(f"视频分段探测失败，按单连接处理: {exc}")
+            return False
+
+    def _part_path(index):
+        return f"{path}.part{index}"
+
+    def _content_range_ok(value, start, end, total_bytes):
+        match = re.fullmatch(r"\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*", str(value or ""), re.IGNORECASE)
+        if not match:
+            return False
+        try:
+            if int(match.group(1)) != start or int(match.group(2)) != end:
+                return False
+            total = match.group(3)
+            return total == "*" or int(total) == total_bytes
+        except ValueError:
+            return False
+
+    async def _save_segmented(client, total_bytes):
+        class _RangeIgnored(Exception):
+            """分段请求被回 200 整包：服务端忽略 Range，直接回退整包下载。"""
+
+        count = _MEDIA_SEGMENT_COUNT
+        while count > 2 and total_bytes / count < _MEDIA_SEGMENT_TARGET_BYTES:
+            count -= 1
+        bounds = [(total_bytes * index // count, total_bytes * (index + 1) // count - 1)
+                  for index in range(count)]
+        parts = [_part_path(index) for index in range(count)]
+        received = {index: 0 for index in range(count)}
+        abort = asyncio.Event()
+
+        def _cleanup():
+            for part in parts:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+
+        async def _fetch(index, start, end):
+            expected = end - start + 1
+            for attempt in range(len(_MEDIA_SEGMENT_RETRY_DELAYS) + 1):
+                if attempt:
+                    await asyncio.sleep(_MEDIA_SEGMENT_RETRY_DELAYS[attempt - 1])
+                received[index] = 0
+                segment_headers = dict(headers)
+                segment_headers["Range"] = f"bytes={start}-{end}"
+                # 压缩后的长度和 Range 偏移不是一回事，分段必须拿未压缩字节
+                segment_headers["Accept-Encoding"] = "identity"
+                got = 0
+                try:
+                    async with client.stream("GET", url, headers=segment_headers,
+                                             timeout=_MEDIA_SEGMENT_TIMEOUT) as response:
+                        if response.status_code == 200:
+                            raise _RangeIgnored()
+                        response.raise_for_status()
+                        if response.status_code != 206:
+                            raise RuntimeError(f"unexpected segment status {response.status_code}")
+                        if not _content_range_ok(response.headers.get("Content-Range"), start, end, total_bytes):
+                            raise RuntimeError(
+                                f"unexpected content-range {response.headers.get('Content-Range')!r} "
+                                f"for bytes={start}-{end}/{total_bytes}")
+                        with open(parts[index], "wb") as handle:
+                            async for chunk in response.aiter_bytes(_MEDIA_VIDEO_CHUNK_SIZE):
+                                if abort.is_set():
+                                    raise RuntimeError("segmented download aborted")
+                                if not chunk:
+                                    continue
+                                handle.write(chunk)
+                                got += len(chunk)
+                                received[index] = got
+                                _report_progress(sum(received.values()), total_bytes)
+                    if got != expected:
+                        raise RuntimeError(f"segment {index} size {got} != {expected}")
+                    return
+                except _RangeIgnored:
+                    abort.set()
+                    raise
+                except Exception as exc:
+                    if abort.is_set():
+                        raise
+                    if attempt >= len(_MEDIA_SEGMENT_RETRY_DELAYS):
+                        abort.set()
+                        raise
+                    print(f"视频分段 {index} 第 {attempt + 1} 次失败，重试: {exc}")
+            raise RuntimeError("segment download failed")
+
+        results = await asyncio.gather(
+            *(_fetch(index, start, end) for index, (start, end) in enumerate(bounds)),
+            return_exceptions=True,
+        )
+        failed = [result for result in results if isinstance(result, BaseException)]
+        if failed:
+            _cleanup()
+            if not isinstance(failed[0], _RangeIgnored):
+                print(f"视频分段下载失败，回退整包: {failed[0]}")
+            return False
+
+        def _concat():
+            written = 0
+            with open(path, "wb") as target:
+                for part in parts:
+                    with open(part, "rb") as source:
+                        while True:
+                            chunk = source.read(_MEDIA_VIDEO_CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            target.write(chunk)
+                            written += len(chunk)
+            return written
+
+        try:
+            written = await asyncio.to_thread(_concat)
+        except Exception as exc:
+            print(f"视频分片拼接失败，回退整包: {exc}")
+            written = -1
+        _cleanup()
+        if written != total_bytes:
+            print(f"视频分段长度不符（{written}/{total_bytes}），回退整包")
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return False
+        return True
+
     try:
-        timeout = httpx.Timeout(connect=20.0, read=VIDEO_POLL_TIMEOUT, write=60.0, pool=20.0)
-        headers = {
-            "User-Agent": "ComfyUI-API-Modelscope/1.0",
-            "Accept": "video/*,application/octet-stream,*/*;q=0.8",
-        }
-        async with media_download_client().stream("GET", url, headers=headers, timeout=timeout) as response:
-            response.raise_for_status()
-            content_type = (response.headers.get("Content-Type") or "").lower()
-            if "text/html" in content_type or "application/json" in content_type:
-                raise RuntimeError(f"unexpected video content type: {content_type}")
-            ext = clean_ext
-            if ext in video_exts:
-                filename = f"{stem}{ext}"
-                path = output_path_for(filename, category)
-            elif "webm" in content_type:
-                filename = f"{stem}.webm"
-                path = output_path_for(filename, category)
-            elif "quicktime" in content_type or "mov" in content_type:
-                filename = f"{stem}.mov"
-                path = output_path_for(filename, category)
-            elif "x-matroska" in content_type or "mkv" in content_type:
-                filename = f"{stem}.mkv"
-                path = output_path_for(filename, category)
-            elif "x-flv" in content_type or "flv" in content_type:
-                filename = f"{stem}.flv"
-                path = output_path_for(filename, category)
-            with open(path, "wb") as f:
-                async for chunk in response.aiter_bytes(_MEDIA_VIDEO_CHUNK_SIZE):
-                    if chunk:
-                        f.write(chunk)
-            if os.path.getsize(path) <= 0:
-                raise RuntimeError("empty video response")
-            return output_url_for(filename, category)
+        client = media_download_client()
+        segment_total = 0
+        async with client.stream("GET", url, headers=headers, timeout=timeout) as response:
+            content_type, total_bytes = _check_response(response)
+            video_target = clean_ext in video_exts or "video/" in content_type
+            if video_target and total_bytes >= _MEDIA_SEGMENT_MIN_BYTES:
+                range_supported = "bytes" in (response.headers.get("Accept-Ranges") or "").lower()
+                if not range_supported:
+                    range_supported = await _probe_range_support(client)
+                if range_supported:
+                    segment_total = total_bytes
+                else:
+                    await _write_stream(response, total_bytes)
+            else:
+                await _write_stream(response, total_bytes)
+        if segment_total:
+            if not await _save_segmented(client, segment_total):
+                await _save_single(client)
+        size = os.path.getsize(path)
+        if size <= 0:
+            raise RuntimeError("empty video response")
+        _report_progress(size, size)
+        return output_url_for(filename, category)
     except Exception as e:
         print(f"保存上游视频失败: {e}")
         try:
@@ -18031,19 +18343,30 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
                 os.remove(path)
         except Exception:
             pass
+        if raise_on_error:
+            raise
         return url
 
 
-async def save_videos_concurrently(urls, prefix="video_", category="output"):
-    """多产物并发落盘：输出顺序与入参一致；单个失败仍回退原 URL（与串行版语义相同）。"""
+async def save_videos_concurrently(urls, prefix="video_", category="output", raise_on_error=False):
+    """多产物并发落盘：输出顺序与入参一致；单个失败仍回退原 URL（与串行版语义相同）。
+    raise_on_error=True 时任一失败抛出第一条异常，由调用方决定任务失败。"""
     items = [url for url in (urls or [])]
     if not items:
         return []
     _notify_media_stage("downloading")
+    save_kwargs = {"prefix": prefix, "category": category}
+    if raise_on_error:
+        save_kwargs["raise_on_error"] = True
     results = await asyncio.gather(
-        *(save_remote_video_to_output(url, prefix=prefix, category=category) for url in items),
+        *(save_remote_video_to_output(url, **save_kwargs) for url in items),
         return_exceptions=True,
     )
+    if raise_on_error:
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return [result for result in results]
     # 串行版靠 save 函数内部兜底返回原 URL；并发时把意外异常也压成原 URL，别让一个坏地址拖垮整批
     return [items[index] if isinstance(result, BaseException) else result
             for index, result in enumerate(results)]
@@ -32131,6 +32454,11 @@ async def delete_task(task_id: str):
         raise HTTPException(status_code=404, detail="任务不存在")
     return {"success": True, "task_id": task_id}
 
+@app.post("/api/tasks/{task_id}/resave")
+async def resave_task_videos(task_id: str):
+    """视频本地保存失败后的补存：用上游直链重新存到本地（任务已成功，不重复计费）。"""
+    return await task_resave_videos(task_id)
+
 
 def _task_canvas_ref(task: dict) -> dict:
     """任务的画布归属：新任务写在顶层，老任务只有 payload 里有。"""
@@ -32367,6 +32695,101 @@ def video_output_urls(raw):
             deduped.append(url)
     return deduped
 
+# 上游视频体里可能出现直链过期时间 / 完成时间的字段（各家中转写法不一，按常见名兜一遍）
+VIDEO_URL_EXPIRY_KEYS = (
+    "expires_at", "expiresAt", "expire_at", "expireAt", "expired_at", "expiredAt",
+    "valid_until", "validUntil", "expire_time", "expireTime",
+)
+VIDEO_COMPLETED_AT_KEYS = (
+    "completed_at", "completedAt", "complete_at", "finished_at", "finishedAt", "end_time", "endTime",
+)
+VIDEO_SUBMITTED_AT_KEYS = ("created_at", "createdAt", "created", "submit_time", "submitted_at")
+VIDEO_ELAPSED_KEYS = ("duration", "elapsed", "cost_time", "time_cost", "duration_seconds")
+
+
+def _epoch_seconds(value) -> float:
+    """上游时间字段 → epoch 秒（秒/毫秒时间戳、ISO 文本都认；认不出就 0）。"""
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if number >= 1e12:      # 毫秒时间戳
+            number /= 1000.0
+        return number if number >= 1e9 else 0.0
+    text = str(value).strip()
+    if not text:
+        return 0.0
+    try:
+        return _epoch_seconds(float(text))
+    except (TypeError, ValueError):
+        pass
+    try:
+        parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
+def _seconds_value(value) -> float:
+    """耗时字段 → 秒（纯秒数；一天以上或不是数字就当没有，认不出就 0）。"""
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if 0 < number < 86400 else 0.0
+
+
+def _video_payload_nodes(raw) -> list:
+    """任务体里可能挂状态/直链的几层 dict（与 video_output_urls 的遍历口径一致）。"""
+    nodes = []
+    if not isinstance(raw, dict):
+        return nodes
+    pending = [raw]
+    while pending and len(nodes) < 24:
+        node = pending.pop(0)
+        if not isinstance(node, dict):
+            continue
+        nodes.append(node)
+        for key in ("data", "detail", "content", "result", "metadata", "task_result"):
+            value = node.get(key)
+            if isinstance(value, dict):
+                pending.append(value)
+            elif isinstance(value, list):
+                pending.extend(item for item in value if isinstance(item, dict))
+    return nodes
+
+
+def video_output_expiry(raw) -> float:
+    """上游视频直链的过期时刻（epoch 秒）；体里没给就 0。"""
+    for node in _video_payload_nodes(raw):
+        for key in VIDEO_URL_EXPIRY_KEYS:
+            epoch = _epoch_seconds(node.get(key))
+            if epoch:
+                return epoch
+    return 0.0
+
+
+def video_output_completed_epoch(raw) -> float:
+    """上游任务的完成时刻（epoch 秒）：完成时间字段优先，其次「提交时间 + 耗时」，都没有就 0。"""
+    nodes = _video_payload_nodes(raw)
+    for node in nodes:
+        for key in VIDEO_COMPLETED_AT_KEYS:
+            epoch = _epoch_seconds(node.get(key))
+            if epoch:
+                return epoch
+    for node in nodes:
+        created = next((_epoch_seconds(node.get(key)) for key in VIDEO_SUBMITTED_AT_KEYS
+                        if _epoch_seconds(node.get(key))), 0.0)
+        elapsed = next((_seconds_value(node.get(key)) for key in VIDEO_ELAPSED_KEYS
+                        if _seconds_value(node.get(key))), 0.0)
+        if created and elapsed:
+            return created + elapsed
+    return 0.0
+
 def video_api_root(provider):
     base_url = (provider.get("base_url") or AI_BASE_URL).rstrip("/")
     if is_volcengine_provider(provider):
@@ -32456,6 +32879,47 @@ def humanize_video_task_failure(reason) -> str:
         )
     return f"视频生成任务失败：{text}"
 
+def _is_cloud_video_provider(provider) -> bool:
+    """内置积分平台（novai-cloud）：视频超时不判失败、转后台续取；自带 Key 模式行为不变。"""
+    return str((provider or {}).get("id") or "").strip().lower() == cloud_account.CLOUD_PROVIDER_ID
+
+class CloudVideoStillRunning(HTTPException):
+    """云端视频超过前台等待上限、但上游其实还在生成：不判失败、不退款，交给后台续取。
+
+    自带 Key 模式不走这里（仍按 VIDEO_POLL_TIMEOUT 抛 504 → 原失败路径）。
+    上游 9~15 分钟才出片，客户端 30 分钟一到就判失败会让用户「钱花了、片没拿到」。"""
+
+    def __init__(self, provider, task_id, submit_url="", last_payload=None, message=""):
+        provider = provider or {}
+        payload = last_payload if isinstance(last_payload, dict) else {}
+        urls = video_output_urls(payload)
+        self.provider_id = str(provider.get("id") or "")
+        self.base_url = str(provider.get("base_url") or "")
+        self.protocol = str(provider.get("protocol") or "")
+        self.provider_task_id = str(task_id or "")
+        self.submit_url = str(submit_url or "")
+        self.last_payload = payload
+        self.preview_url = urls[0] if urls else ""
+        self.preview_expires_at = int(video_output_expiry(payload) or 0)
+        super().__init__(
+            status_code=504,
+            detail=message or "上游排队较久，视频仍在生成中，完成后会自动取回到画布",
+        )
+
+    def task_extra(self) -> dict:
+        """任务落到可续取态时要写的字段（GET /api/tasks/{id} 顶层直接透出）。"""
+        return {
+            "provider_task_id": self.provider_task_id,
+            "provider_id": self.provider_id,
+            "provider_base_url": self.base_url,
+            "provider_protocol": self.protocol,
+            "submit_url": self.submit_url,
+            "resumable": True,
+            "message": str(self.detail),
+            "preview_url": self.preview_url,
+            "preview_expires_at": self.preview_expires_at,
+        }
+
 async def wait_for_video_task(client, provider, task_id, submit_url="", disconnect_check=None):
     base_url = video_api_root(provider)
     if not base_url:
@@ -32509,6 +32973,9 @@ async def wait_for_video_task(client, provider, task_id, submit_url="", disconne
             raise HTTPException(status_code=502, detail=humanize_video_task_failure(reason))
         # 退避上限压到 VIDEO_POLL_MAX_INTERVAL（默认 4 秒）：上游刚出片最多晚 4 秒被发现，不再白等 12 秒
         delay = min(delay * 1.4, max(1.0, VIDEO_POLL_MAX_INTERVAL))
+    if _is_cloud_video_provider(provider):
+        # 云端视频：30 分钟只是前台等待上限，上游还在排队/生成 —— 不判失败、不退款，转后台续取
+        raise CloudVideoStillRunning(provider, task_id, submit_url, last_payload)
     raise HTTPException(status_code=504, detail=f"视频生成任务超时：{last_payload or task_id}")
 
 def apimart_video_size(size):
@@ -34099,6 +34566,13 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
     task_set_status(task_id, "provider_processing", extra={"submitted_to_provider": True})
     try:
         result = await canvas_video_run(payload, on_stage=_task_download_stage(task_id))
+    except CloudVideoStillRunning as exc:
+        # 云端视频超时：上游还在生成（9~15 分钟才出片很常见）→ 不判失败、不退款，落可续取态交给后台续取
+        if await video_resume_begin(task_id, exc):
+            return video_resume_pending_body(task_id, str(exc.detail))
+        current = task_get(task_id) or {}
+        return {"task_id": task_id, "status": current.get("status") or "failed",
+                "message": str(exc.detail)}
     except Exception as exc:
         detail = getattr(exc, "detail", None) or str(exc)
         task_set_status(task_id, "failed", error=str(detail)[:2000], status_code=getattr(exc, "status_code", 500))
@@ -34120,6 +34594,7 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
         raw = result.get("raw")
         upstream = str(extract_task_id(raw) or "") if isinstance(raw, dict) else str(result.get("task_id") or "")
         request_id = str(raw.get("id") or "") if isinstance(raw, dict) else ""
+    save_error = _video_local_save_error(result)
     task_set_status(task_id, "saving")
     result = await _auto_attach_reference_audio(payload, result)
     result = _attach_upstream_cost(result, result.get("raw") if isinstance(result, dict) else None)
@@ -34131,12 +34606,395 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
         "provider_task_id": upstream,
         "request_id": request_id,
         "credits": credits,
+        "local_save_failed": bool(save_error),
+        "local_save_error": save_error,
     })
+    _video_task_timing_after_download(task_id, result)
     # Agent 发起的生成：任务完成后把视频写回画布节点（加锁、追加不覆盖、写完广播）
     await _agent_writeback_and_broadcast(task_id, "video", _agent_result_video_urls(result))
     return result
 
 TASK_RUNNERS["run_canvas_video_task"] = run_canvas_video_task
+
+
+# ---------------------------------------------------------------- 云端视频超时续取
+# 云端（novai-cloud / APIMart 上游）视频实测 9~15 分钟才出片，前台等待上限（VIDEO_POLL_TIMEOUT）
+# 一到不能让用户「钱花了、片没拿到」：任务转 upstream_pending、不退款，后台接着查上游，出片后落盘回填。
+VIDEO_RESUME_TASKS: Dict[str, Any] = {}       # task_id -> 续取协程（同一任务只跑一个）
+VIDEO_RESUME_INTERVAL = 45.0                  # 查上游间隔（45s + 8s 内抖动），别把网关打爆
+VIDEO_RESUME_INTERVAL_JITTER = 8.0
+VIDEO_RESUME_MAX_BACKOFF = 300.0
+VIDEO_RESUME_ERROR_BUDGET = 30 * 60.0         # 连续查不通超过 30 分钟才算续取失败（网络抖动不判死）
+# 等这么久之后只是把查询放慢，绝不按时间判失败：上游出片前钱和 hold 都还挂在网关，
+# 按时间判失败等于「退了又扣、片还没拿到」——时间不是失败条件，只有上游 completed/failed、直链过期、连续查询失败才算。
+VIDEO_RESUME_MAX_SECONDS = 3 * 3600.0
+VIDEO_RESUME_SLOW_MESSAGE = "上游排队较久，仍在生成，完成后自动取回"
+
+
+def video_resume_pending_body(task_id: str, message: str) -> dict:
+    """同步模式下的返回体：任务已转后台续取，前端照 task_id 轮询即可。"""
+    return {"task_id": task_id, "status": "upstream_pending", "pending": True, "message": message}
+
+
+def _video_task_resumable(task: dict) -> bool:
+    """云端视频超时后的任务：已登记可续取，且还有上游任务号（或在等本地落盘的直链）。
+
+    只有视频任务能走续取：图片任务写 preview_url 时不能被打上可续取标，
+    否则重启时会被当成「下载中断的视频」拿视频重下逻辑处理。"""
+    if not isinstance(task, dict) or not task.get("resumable"):
+        return False
+    if str(task.get("kind") or task.get("type") or "").strip() != "video":
+        return False
+    if task.get("status") == "downloading":
+        return bool(task.get("preview_url"))
+    return bool(task.get("provider_task_id"))
+
+
+def video_resume_start(task_id: str) -> bool:
+    """登记并启动后台续取协程（同一任务只跑一个；没有运行中的事件循环时返回 False）。"""
+    current = VIDEO_RESUME_TASKS.get(task_id)
+    if current is not None and not current.done():
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        print(f"[VideoResume] {task_id} 没有运行中的事件循环，无法登记续取")
+        return False
+    job = loop.create_task(_video_resume_loop(task_id), name=f"video-resume-{task_id[-6:]}")
+    VIDEO_RESUME_TASKS[task_id] = job
+    job.add_done_callback(lambda _job: VIDEO_RESUME_TASKS.pop(task_id, None))
+    return True
+
+
+async def video_resume_begin(task_id: str, exc: CloudVideoStillRunning) -> bool:
+    """把云端视频任务落到可续取态（不退款、不判失败）并拉起后台续取；落不下来就按失败语义收尾。"""
+    task = task_get(task_id) or {}
+    if task.get("cancel_requested") or task.get("status") in ("cancel_requested", "cancelled"):
+        task_set_status(task_id, "cancelled", error="任务已取消")
+        return False
+    if not task_set_status(task_id, "upstream_pending", extra=exc.task_extra()):
+        # 状态机意外拒绝（正常不会发生）：宁可回到原来的失败语义，也不能把任务挂在中间态
+        print(f"[VideoResume] {task_id} 状态无法落到 upstream_pending（当前 {task.get('status')}），按失败处理")
+        task_set_status(task_id, "failed", error=str(exc.detail)[:2000], status_code=504)
+        await _agent_writeback_and_broadcast(task_id, "video", [], str(exc.detail)[:300])
+        return False
+    _task_timing_set(task_id, provider_deadline_hit=time.time())
+    video_resume_start(task_id)
+    return True
+
+
+def _video_remote_urls(urls) -> list:
+    """这批产物里还挂在远程的地址（本地落盘成功的都是 /assets 或 /output 开头）。"""
+    remote = []
+    for url in (urls or []):
+        value = str(url.get("url") if isinstance(url, dict) else url or "").strip()
+        if value.startswith(("http://", "https://")) and value not in remote:
+            remote.append(value)
+    return remote
+
+
+def _video_local_save_error(result) -> str:
+    """上游已出片但没落到本地：返回给用户看的一句话；都落好了就是空串。"""
+    if not isinstance(result, dict):
+        return ""
+    remote = _video_remote_urls(result.get("videos") or [])
+    if not remote:
+        return ""
+    return ("视频已生成，但有 %d 个视频没能保存到本机（当前用的是上游临时地址，过期后会失效）。"
+            "可以点「重新保存」再试一次。" % len(remote))
+
+
+def _video_downloaded_bytes(result) -> int:
+    total = 0
+    rows = (result.get("videos") or []) if isinstance(result, dict) else []
+    for url in rows:
+        path = output_file_from_url(url)
+        if path and os.path.isfile(path):
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                pass
+    return total
+
+
+def _video_task_timing_after_download(task_id: str, result, provider_completed=None):
+    """落盘后的 timing 打点：上游完成时刻 / 下载完成时刻 / 真正落到本机的字节数。"""
+    timing = (task_get(task_id) or {}).get("timing") or {}
+    raw = result.get("raw") if isinstance(result, dict) else None
+    completed_at = (provider_completed or video_output_completed_epoch(raw)
+                    or timing.get("download_started") or time.time())
+    _task_timing_set(
+        task_id,
+        provider_completed=float(completed_at),
+        download_completed=time.time(),
+        download_bytes=_video_downloaded_bytes(result),
+    )
+
+
+def _video_resume_stopped(task_id: str) -> bool:
+    """续取检查点：取消受理 / 已到终态就别再动这个任务。"""
+    task = task_get(task_id) or {}
+    return bool(task.get("cancel_requested")) or (
+        task.get("status") in ("cancel_requested", "cancelled", "failed", "succeeded"))
+
+
+def _video_resume_provider(task: dict) -> dict:
+    """续取要用的平台：优先按当前登录态重新解析，解析不出来就用任务里存的地址兜底。"""
+    provider_id = str(task.get("provider_id") or "").strip()
+    try:
+        provider = get_api_provider(provider_id or cloud_account.CLOUD_PROVIDER_ID)
+    except Exception as exc:  # noqa: BLE001 - 网关没配好也不能把续取直接判死
+        print(f"[VideoResume] 解析平台失败，改用任务里保存的地址: {exc}")
+        provider = {}
+    if provider and str(provider.get("base_url") or "").strip():
+        return provider
+    base_url = str(task.get("provider_base_url") or "").strip()
+    if not base_url:
+        raise RuntimeError("平台地址缺失，无法继续查询上游任务")
+    return {
+        "id": provider_id or cloud_account.CLOUD_PROVIDER_ID,
+        "name": provider_id or cloud_account.CLOUD_PROVIDER_NAME,
+        "protocol": str(task.get("provider_protocol") or cloud_account.CLOUD_PROTOCOL),
+        "base_url": base_url,
+        "enabled": True,
+    }
+
+
+def _video_resume_not_disconnected() -> bool:
+    """后台续取不属于任何请求：不跟「客户端断开就停止轮询」的上下文走。"""
+    return False
+
+
+async def _video_resume_poll(client, provider, task: dict) -> dict:
+    """查一次上游视频任务：completed / failed / running + 直链与过期时间。"""
+    upstream_id = str(task.get("provider_task_id") or task.get("upstream_task_id") or "")
+    if not upstream_id:
+        raise RuntimeError("任务缺少上游任务号")
+    base_url = video_api_root(provider)
+    if not base_url:
+        raise RuntimeError("平台地址缺失")
+    raw = None
+    last_error = None
+    for url in video_task_url_candidates(provider, base_url, upstream_id, str(task.get("submit_url") or "")):
+        try:
+            # 续取是独立后台任务，与发起请求的客户端是否断开无关
+            raw = await poll_get_json(client, url, headers=api_headers(provider=provider),
+                                      context=f"视频任务 {upstream_id}",
+                                      disconnect_check=_video_resume_not_disconnected)
+            break
+        except PollClientDisconnected as exc:
+            raise RuntimeError("续取轮询被误判为客户端断开") from exc
+        except PollError as exc:
+            last_error = exc
+            continue
+    if raw is None:
+        raise last_error or RuntimeError(f"视频任务查询失败：{upstream_id}")
+    task_data = (raw.get("data") if isinstance(raw.get("data"), dict)
+                 else raw.get("detail") if isinstance(raw.get("detail"), dict) else raw)
+    status = str(task_data.get("status") or task_data.get("task_status")
+                 or raw.get("status") or raw.get("task_status") or "").upper()
+    urls = video_output_urls(raw)
+    if status in VIDEO_TASK_FAILURE_STATUSES:
+        error = task_data.get("error") if isinstance(task_data.get("error"), dict) else {}
+        reason = (task_data.get("fail_reason") or task_data.get("message") or error.get("message")
+                  or raw.get("error") or raw.get("message") or str(raw))
+        return {"state": "failed", "raw": raw, "urls": urls, "reason": reason}
+    # 状态字不标准（有些中转站 status 为空/乱写）但已经给了直链：照样按完成处理
+    if urls and (status in VIDEO_TASK_SUCCESS_STATUSES or status not in VIDEO_TASK_FAILURE_STATUSES):
+        return {"state": "completed", "raw": raw, "urls": urls,
+                "expires_at": video_output_expiry(raw)}
+    if status in VIDEO_TASK_SUCCESS_STATUSES:
+        # 上游说完成但还没给直链：再等一轮（有的平台状态和产物不是同一秒就绪）
+        return {"state": "running", "raw": raw, "urls": urls}
+    return {"state": "running", "raw": raw, "urls": urls}
+
+
+async def _video_resume_fail(task_id: str, message: str, status_code: int = 502):
+    """续取判定失败：走现有失败语义（失败 + 退款 + 写回），已取消的任务不再动。"""
+    task = task_get(task_id) or {}
+    if task.get("status") in TASK_TERMINAL_STATUSES:
+        return
+    task_set_status(task_id, "failed", error=str(message)[:2000], status_code=status_code)
+    _task_credit_refund(task_id, reason="video_resume_failed")
+    await _agent_writeback_and_broadcast(task_id, "video", [], str(message)[:300])
+
+
+async def _video_resume_deliver(task_id: str, task: dict, urls, expires_at, raw):
+    """上游出片：先写 preview_url 让前端立刻上画布，再落盘；落盘失败也不把整单判死。"""
+    urls = [str(url) for url in (urls or []) if url]
+    if not urls:
+        return
+    expires_at = int(expires_at or 0)
+    if expires_at and expires_at <= time.time():
+        await _video_resume_fail(task_id, "上游视频直链已经过期，没能及时取回视频，请重新生成。")
+        return
+    if _video_resume_stopped(task_id):
+        return
+    task_set_status(task_id, "downloading", extra={
+        "preview_url": urls[0], "preview_expires_at": expires_at, "download_progress": 0,
+    })
+    _task_timing_set(task_id, provider_completed=video_output_completed_epoch(raw) or time.time(),
+                     download_started=time.time())
+    payload = _task_restore_payload(task)
+    save_error = ""
+    local_urls = []
+    token = _media_stage_set(_task_download_stage(task_id))
+    try:
+        local_urls = await save_videos_concurrently(urls, raise_on_error=True)
+    except Exception as exc:  # noqa: BLE001 - 上游已经扣过费，落盘失败只记「本地保存失败」，不判死
+        save_error = "视频已生成，但保存到本机失败：%s" % (str(exc)[:200] or "未知原因")
+        local_urls = []
+    finally:
+        _media_stage_reset(token)
+    if not local_urls or _video_remote_urls(local_urls):
+        final_urls = list(urls)
+        save_error = save_error or _video_local_save_error({"videos": final_urls})
+    else:
+        final_urls = local_urls
+    result = {"videos": final_urls, "task_id": str(task.get("provider_task_id") or ""), "raw": raw or {}}
+    try:
+        result.update(build_canvas_meta(final_urls, payload, "video"))
+    except Exception as exc:  # noqa: BLE001 - 画布落位只是附加信息
+        print(f"[VideoResume] {task_id} 画布落位信息失败（忽略）: {exc}")
+    result = await _auto_attach_reference_audio(payload, result)
+    result = _attach_upstream_cost(result, raw if isinstance(raw, dict) else None)
+    credits = _task_credit_settle(task_id, result=result)
+    _task_note_deleted_result(task_id, "video", result)
+    task_set_status(task_id, "succeeded", extra={
+        "result": result,
+        "provider_task_id": str(task.get("provider_task_id") or ""),
+        "request_id": str(raw.get("id") or "") if isinstance(raw, dict) else "",
+        "credits": credits,
+        "preview_url": urls[0],
+        "preview_expires_at": expires_at,
+        "download_progress": 100,
+        "local_save_failed": bool(save_error),
+        "local_save_error": save_error,
+    })
+    _video_task_timing_after_download(task_id, result)
+    await _agent_writeback_and_broadcast(task_id, "video", _agent_result_video_urls(result))
+
+
+async def _video_resume_loop(task_id: str):
+    """后台续取：先每 45±8 秒查一次上游，等太久后放慢到 300 秒继续查；自身异常绝不外抛。"""
+    started_at = time.time()
+    failures = 0
+    failing_since = 0.0
+    client = None
+    slowed = {"announced": False}
+    try:
+        while True:
+            task = task_get(task_id) or {}
+            if not task or task.get("status") in TASK_TERMINAL_STATUSES:
+                return
+            if task.get("cancel_requested") or task.get("status") in ("cancel_requested", "cancelled"):
+                if task.get("status") == "cancel_requested":
+                    # 取消已受理：按现有取消语义收敛为 cancelled（计费仍走终态统一判定，不新增退款规则）
+                    task_set_status(task_id, "cancelled", error="任务已取消")
+                print(f"[VideoResume] {task_id} 已受理取消，停止续取（不下载、不推 succeeded）")
+                return
+            if task.get("status") not in ("upstream_pending", "downloading"):
+                return
+            # 等久了只放慢查询，不判失败：上游可能这时才出片，判失败会变成「钱花了、片没拿到」
+            slow = time.time() - started_at > VIDEO_RESUME_MAX_SECONDS
+            if slow and not slowed["announced"]:
+                slowed["announced"] = True
+                print(f"[VideoResume] {task_id} 已等 {VIDEO_RESUME_MAX_SECONDS:.0f}s 仍未出片，"
+                      f"查询放慢到 {VIDEO_RESUME_MAX_BACKOFF:.0f}s（不判失败）")
+                if task.get("status") == "upstream_pending":
+                    task_set_status(task_id, "upstream_pending", extra={"message": VIDEO_RESUME_SLOW_MESSAGE})
+            try:
+                provider = _video_resume_provider(task)
+                if client is None or client.is_closed:
+                    client = httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT,
+                                               **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT)
+                if task.get("status") == "downloading" and task.get("preview_url"):
+                    # 重启前本地正落盘：上游直链还在就直接重下一遍，不必再查上游
+                    await _video_resume_deliver(task_id, task, [str(task["preview_url"])],
+                                                task.get("preview_expires_at"), None)
+                    return
+                polled = await _video_resume_poll(client, provider, task)
+            except Exception as exc:  # noqa: BLE001 - 单次查询/平台配置失败按退避重试，不一次判死
+                failures += 1
+                failing_since = failing_since or time.time()
+                if time.time() - failing_since > VIDEO_RESUME_ERROR_BUDGET:
+                    await _video_resume_fail(task_id, "上游任务连续查询失败，暂时取不回视频：%s" % exc)
+                    return
+                delay = min(VIDEO_RESUME_INTERVAL * (2 ** min(failures - 1, 3)), VIDEO_RESUME_MAX_BACKOFF)
+                print(f"[VideoResume] {task_id} 查询失败 {failures} 次（{exc}），{delay:.0f}s 后重试")
+                await asyncio.sleep(delay)
+                continue
+            failures = 0
+            failing_since = 0.0
+            if polled.get("state") == "failed":
+                await _video_resume_fail(task_id, humanize_video_task_failure(polled.get("reason")))
+                return
+            if polled.get("state") == "completed":
+                await _video_resume_deliver(task_id, task, polled.get("urls"),
+                                            polled.get("expires_at"), polled.get("raw"))
+                return
+            await asyncio.sleep(VIDEO_RESUME_MAX_BACKOFF if slow
+                               else VIDEO_RESUME_INTERVAL + random.uniform(0, VIDEO_RESUME_INTERVAL_JITTER))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 续取是后台兜底，兜住自身异常，绝不能带崩进程
+        print(f"[VideoResume] {task_id} 续取异常退出: {type(exc).__name__}: {exc}")
+    finally:
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+        VIDEO_RESUME_TASKS.pop(task_id, None)
+
+
+def _task_remote_video_urls(task: dict) -> list:
+    """任务里还没落到本机的视频直链（结果里的 + 续取时存的 preview_url）。"""
+    urls = []
+    result = task.get("result") if isinstance(task.get("result"), dict) else {}
+    rows = result.get("video_items") or result.get("videos") or []
+    for row in rows:
+        value = str(row.get("url") if isinstance(row, dict) else row or "").strip()
+        if value.startswith(("http://", "https://")) and value not in urls:
+            urls.append(value)
+    preview = str(task.get("preview_url") or "").strip()
+    if preview.startswith(("http://", "https://")) and preview not in urls:
+        urls.insert(0, preview)
+    return urls
+
+
+async def task_resave_videos(task_id: str) -> dict:
+    """本地保存失败后的补存：用上游直链重新存到本地，任务保持 succeeded（不重复计费）。"""
+    task = task_get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if (task.get("status") or "") != "succeeded":
+        raise HTTPException(status_code=400, detail="只有已成功的视频任务可以重新保存")
+    urls = _task_remote_video_urls(task)
+    if not urls:
+        raise HTTPException(status_code=400, detail="这单没有可补存的上游直链")
+    expires_at = int(task.get("preview_expires_at") or 0)
+    if expires_at and expires_at <= time.time():
+        raise HTTPException(status_code=400, detail="上游视频直链已经过期，无法重新保存")
+    try:
+        local_urls = await save_videos_concurrently(urls, raise_on_error=True)
+    except Exception as exc:
+        message = "重新保存视频失败：%s" % (str(exc)[:300] or "未知原因")
+        task_set_status(task_id, "succeeded", extra={"local_save_failed": True, "local_save_error": message})
+        raise HTTPException(status_code=502, detail=message) from exc
+    result = dict(task.get("result") or {})
+    items = result.get("video_items")
+    if isinstance(items, list) and len(items) == len(local_urls):
+        for index, item in enumerate(items):
+            if isinstance(item, dict):
+                item["url"] = local_urls[index]
+    result["videos"] = local_urls
+    task_set_status(task_id, "succeeded", extra={
+        "result": result, "local_save_failed": False, "local_save_error": "",
+    })
+    _video_task_timing_after_download(task_id, result)
+    await _agent_writeback_and_broadcast(task_id, "video", _agent_result_video_urls(result))
+    return {"task_id": task_id, "status": "succeeded", "videos": local_urls}
 
 @app.post("/api/canvas-video")
 async def canvas_video(payload: CanvasVideoRequest, request: Request, async_mode: bool = Query(False, alias="async")):
@@ -35039,6 +35897,9 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
             urls = video_output_urls(result)
             if not urls:
                 raise HTTPException(status_code=502, detail=f"视频生成成功但没有返回视频：{result}")
+            # 上游已出片：先把远程直链给前端上画布；本地落盘只决定最终地址（落盘失败也不判死）
+            _notify_media_stage("downloading", preview_url=urls[0], expires_at=video_output_expiry(result),
+                               provider_task_id=task_id)
             local_urls = await save_videos_concurrently(urls)
             return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
     except httpx.HTTPStatusError as exc:
@@ -44258,6 +45119,7 @@ _STORYBOARD_SCENE_STATUS_MAP = {
     "downloading": "running",
     "saving": "running",
     "jimeng_pending": "running",
+    "upstream_pending": "running",  # 云端视频超时后仍在生成：对用户就是「还在跑」
     "cancel_requested": "failed",   # 已受理取消 → 展示为失败（可重新渲染）
     "succeeded": "success",
     "failed": "failed",

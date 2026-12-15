@@ -30,6 +30,11 @@ export type RunState = {
   submitted?: boolean;
   /** 离开画布后回来接上的任务：冻结退回窗口已经过去，停止按钮直接置灰 */
   resumed?: boolean;
+  /** 上游已出片、本地还在下载：先播这个远程直链（落盘完成换成本地地址后清空） */
+  previewUrl?: string;
+  previewExpiresAt?: number;
+  /** 阶段内百分比（0-100，例如下载进度）；运行态，不进文档 */
+  stageProgress?: number;
 };
 /** 一键运行（分组 / 多选）：进度。key = 分组 id，多选时为 "sel:" + 节点 id */
 export type BatchRunState = { key: string; label: string; total: number; done: number; failed: number; queued: string[]; stopped: boolean; startedAt: number };

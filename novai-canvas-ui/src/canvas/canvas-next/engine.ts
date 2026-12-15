@@ -437,6 +437,8 @@ async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, la
         // 点停止时任务 id 还没回来（刚发出请求）：拿到 id 立刻补一次取消，别让已经在排队的任务白扣钱
         if (e.runId && abort.signal.aborted) void store.backend.cancelTask?.(e.runId).catch(() => undefined);
       } else if (e.type === "text") store.patchRun(id, { stream: e.text });
+      else if (e.type === "preview") store.patchRun(id, { previewUrl: e.url, previewExpiresAt: e.expiresAt });
+      else if (e.type === "stage") store.patchRun(id, { label: e.label, ...(typeof e.progress === "number" ? { stageProgress: e.progress } : {}) });
     }, abort.signal);
     // 生成期间节点被删除 / 撤销掉：结果无处可写，按「已停止」记录，不当成报错
     if (!store.node(id)) throw new GenError("STOPPED", "节点已被删除或撤销，生成结果未写回");
@@ -676,6 +678,40 @@ export function stopNode(store: CanvasStore, id: string) {
   store.toast(splitStopToast(node) || "已停止生成");
 }
 
+/** 同一节点的「重试本地保存」同时只跑一份（连点不会重复 POST） */
+const retryingLocalSave = new Set<string>();
+
+/**
+ * 本地落盘失败的重试：POST /resave → 轮询任务体 → 把这一版的地址换成结果里的本地地址。
+ * 失败时文案不变，只把后端给的人话原因 toast 出来。
+ */
+export async function retryLocalSave(store: CanvasStore, id: string): Promise<void> {
+  if (retryingLocalSave.has(id)) { store.toast("正在重试保存，稍等…", 2200); return; }
+  const node = store.node(id); const out = node ? outOf(node) : null;
+  const taskId = String(out?.meta?.runId || "").trim();
+  if (!out || !taskId) { store.toast("找不到这次生成的任务：重新生成一次就会保存到本地", 4200); return; }
+  if (!store.backend.resaveTask) { store.toast("当前 NOVAI 不支持重试本地保存", 4200); return; }
+  retryingLocalSave.add(id);
+  store.toast("正在重试保存到本地…", 2200);
+  try {
+    const res = await store.backend.resaveTask(taskId);
+    if (res.localSaveFailed) { store.toast("还是没能保存到本地：" + (res.localSaveError || "稍后再点一次重试"), 6000); return; }
+    const row = Array.isArray(res.result?.videos) ? res.result.videos[0] : null;
+    const url = String((row && typeof row === "object" ? row.url || row.dataUrl || row.value : row) || "").trim();
+    const frame = row?.poster || row?.thumbnail || undefined;
+    store.patchGen(id, (g) => ({
+      hist: g.hist.map((v, i) => (i === g.hi
+        ? { ...v, ...(url ? { url, ...(frame ? { frame } : {}) } : {}), meta: { ...v.meta, localSaveFailed: undefined, localSaveError: undefined } }
+        : v)),
+    }));
+    store.toast("已保存到本地", 2600);
+  } catch (error) {
+    store.toast("重试保存失败：" + (error instanceof Error ? error.message : "未知错误"), 6000);
+  } finally {
+    retryingLocalSave.delete(id);
+  }
+}
+
 /* ---------- 离开画布后回来续跑 ---------- */
 /**
  * 回到画布后接上没写完的任务（store.load 完成后调）：还在跑就继续轮询，已经跑完就直接写回。
@@ -733,6 +769,8 @@ async function resumeRun(store: CanvasStore, node: CanvasNode, task: CanvasTask)
   try {
     const outputs = await backend.resumeTask(task, (e) => {
       if (e.type === "progress") store.patchRun(id, { progress: clamp(e.progress, .02, .99) });
+      else if (e.type === "preview") store.patchRun(id, { previewUrl: e.url, previewExpiresAt: e.expiresAt });
+      else if (e.type === "stage") store.patchRun(id, { label: e.label, ...(typeof e.progress === "number" ? { stageProgress: e.progress } : {}) });
     }, abort.signal);
     const cur = store.node(id); if (!cur) throw new GenError("STOPPED", "节点已被删除或撤销，生成结果未写回");
     const nowParams = genOf(cur).params as VideoParams;
@@ -1139,6 +1177,8 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     try {
       const outputs = await resumeTask(task, (e) => {
         if (e.type === "progress") store.patchRun(target.id, { progress: clamp(e.progress, .02, .99) });
+        else if (e.type === "preview") store.patchRun(target.id, { previewUrl: e.url, previewExpiresAt: e.expiresAt });
+        else if (e.type === "stage") store.patchRun(target.id, { label: e.label, ...(typeof e.progress === "number" ? { stageProgress: e.progress } : {}) });
       }, rowAbort.signal);
       const cur = store.node(target.id); if (!cur) return "这一行的结果节点已被删除";
       const draft = cur.kind === "video" && draftActive(genOf(cur).params as VideoParams, store.modelOf(cur));

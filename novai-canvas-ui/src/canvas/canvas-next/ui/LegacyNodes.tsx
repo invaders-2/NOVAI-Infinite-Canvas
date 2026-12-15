@@ -243,11 +243,11 @@ function LayerPanel({ store, gid, close }: { store: ReturnType<typeof useCtl>["s
         <span className="layer-ic"><Icon name={lm.type === "text" ? "text" : "image"} size="s" /></span>
         <span className="layer-name" title={lm.name}>{lm.name}</span>
         <button className="lr-btn" data-layer-eye={n.id} title={lm.hidden ? "显示这一层" : "隐藏这一层（不参与合成 / 导出）"} aria-label={lm.hidden ? "显示这一层" : "隐藏这一层"}
-          onClick={(e) => { stop(e); toggleLayerHidden(store, n.id); }}><Icon name={lm.hidden ? "eye-off" : "eye"} size="s" /></button>
+          onClick={(e) => { stop(e); toggleLayerHidden(store, n.id); }}><Icon name={lm.hidden ? "eyeoff" : "eye"} size="s" /></button>
         <button className="lr-btn" data-layer-up={n.id} title="上移一层" aria-label="上移一层" disabled={top}
-          onClick={(e) => { stop(e); moveLayerOrder(store, n.id, 1); }}><Icon name="chevron-up" size="s" /></button>
+          onClick={(e) => { stop(e); moveLayerOrder(store, n.id, 1); }}><Icon name="up" size="s" /></button>
         <button className="lr-btn" data-layer-down={n.id} title="下移一层" aria-label="下移一层" disabled={bottom}
-          onClick={(e) => { stop(e); moveLayerOrder(store, n.id, -1); }}><Icon name="chevron-down" size="s" /></button>
+          onClick={(e) => { stop(e); moveLayerOrder(store, n.id, -1); }}><Icon name="down" size="s" /></button>
       </div>;
     })}
     <div className="msep" />

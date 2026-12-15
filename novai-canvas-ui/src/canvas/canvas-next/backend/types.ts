@@ -50,7 +50,11 @@ export type GenEvent =
   /** 任务已提交到上游（provider_processing 起）：此后停止不会退款，停止按钮据此置灰 */
   | { type: "provider"; submitted: boolean }
   /** 文本流式增量（整段累计文本） */
-  | { type: "text"; text: string };
+  | { type: "text"; text: string }
+  /** 上游已出片、本地还在下载：远程直链先给节点播放（出片即有，不必等下载完） */
+  | { type: "preview"; url: string; expiresAt?: number }
+  /** 阶段文案 + 阶段内百分比（0-100）：下载进度等不能用总进度的场景 */
+  | { type: "stage"; label: string; progress?: number };
 
 export type GenResult = { outputs: GenOutput[]; runId?: string };
 export type VideoSegment = { inSec: number; outSec: number };
@@ -133,7 +137,13 @@ export type CanvasTask = {
   updatedAt?: number;
   /** 已提交上游（超出「可退款窗口」）：回来续跑的任务按已提交处理，停止按钮直接置灰 */
   submitted?: boolean;
+  /** 上游出了片、本地落盘失败：结果里是远程直链，节点仍可播放，但要给「重试保存」入口 */
+  localSaveFailed?: boolean;
+  localSaveError?: string;
 };
+
+/** 重试本地落盘的结果：localSaveFailed 变 false 就带回任务结果（result.videos 已是本地地址） */
+export type ResaveResult = { localSaveFailed: boolean; localSaveError: string; result: Record<string, any> | null };
 
 /** 生成中删掉的节点、上游最终还是出了片：一条待放回画布的结果（认领后就作废，不重复补回） */
 export type CanvasRestore = {
@@ -254,6 +264,8 @@ export interface CanvasBackend {
   listCanvasTasks?(canvasId: string): Promise<CanvasTask[]>;
   /** 接着已有任务等结果（不新建任务；已完成的直接返回结果） */
   resumeTask?(task: CanvasTask, onEvent: (e: GenEvent) => void, signal: AbortSignal): Promise<GenOutput[]>;
+  /** 视频已出片但本地落盘失败：重试落盘并等到结果（最长约 2 分钟） */
+  resaveTask?(taskId: string): Promise<ResaveResult>;
   /**
    * 用户主动停止生成：真正取消后端任务（页面卸载 / 切画布不调，留给回来续跑）。
    * deletedNode = 这次取消是因为节点被删了：把快照带给后端，上游真出片时按它把节点放回画布。
