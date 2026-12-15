@@ -196,7 +196,7 @@ function onRefundClick() {
     if (refundUrl.value) {
         openExternal(refundUrl.value);
     } else {
-        toast('积分售出后不支持退款；重复扣款或未到账请联系 support@novai.club');
+        toast('积分售出后不支持退款；重复扣款或未到账请联系 support@novai.site');
     }
 }
 
@@ -613,10 +613,10 @@ onBeforeUnmount(() => {
                     <div class="rc-contact">
                         <div class="rc-cleft">
                             <span class="rc-clbl">联系支持</span>
-                            <span class="rc-cmail">support@novai.club</span>
+                            <span class="rc-cmail">support@novai.site</span>
                         </div>
                         <div class="rc-cright">
-                            <button type="button" class="rc-copy-btn" @click="copyText('support@novai.club', '已复制邮箱')">
+                            <button type="button" class="rc-copy-btn" @click="copyText('support@novai.site', '已复制邮箱')">
                                 <NvIcon name="copy" /><span>复制</span>
                             </button>
                             <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
@@ -640,7 +640,7 @@ onBeforeUnmount(() => {
                 <div v-if="helpShown" class="rc-flow-help">
                     <span>订单号 <b class="mono">{{ activeOrder.orderId || '—' }}</b></span>
                     <button v-if="activeOrder.orderId" type="button" class="rc-inline-link" @click="copyText(activeOrder.orderId, '已复制订单号')">复制</button>
-                    <p>3 分钟仍未到账请把订单号发到 support@novai.club</p>
+                    <p>3 分钟仍未到账请把订单号发到 support@novai.site</p>
                 </div>
                 <button type="button" class="rc-flow-back" @click="exitFlow">返回档位</button>
             </div>

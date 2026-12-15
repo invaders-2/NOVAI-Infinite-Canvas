@@ -1,3 +1,209 @@
+<script>
+// 发布包里的画布节点沿用画布结构：堆叠 = kind:'group' + data.stack，成员 id 在 children 里。
+export function isStackNode(n) {
+    return !!n && String(n.kind || '') === 'group' && !!(n.data && typeof n.data === 'object' && n.data.stack);
+}
+
+export function groupChildIds(n) {
+    return n && Array.isArray(n.children) ? n.children.map(id => String(id)) : [];
+}
+
+export function groupMemberCount(n, byId) {
+    if (!byId) return n && Array.isArray(n.children) ? n.children.length : 0;
+    return groupMemberNodes(n, byId).length;
+}
+
+export function groupMemberNodes(n, byId) {
+    return groupChildIds(n)
+        .map(id => (byId instanceof Map ? byId.get(id) : (byId && byId[id])))
+        .filter(Boolean);
+}
+
+// 堆叠卡片：同画布 stackCover 的口径，children 顺序取前 3 个存在的成员（第 1 张在最前）。
+export function previewStackMembers(g, byId) {
+    return groupMemberNodes(g, byId).slice(0, 3);
+}
+
+// 堆叠卡面：同画布 CardFace / cardOf —— 图片取结果图；视频取封面帧，没帧退回当前结果视频；文本取正文；其余占位。
+export function previewStackFace(n) {
+    if (!n) return { kind: 'ph', src: '', text: '' };
+    const kind = String(n.kind || '');
+    const gen = (n.data && n.data.gen) || {};
+    const hist = Array.isArray(gen.hist) ? gen.hist : [];
+    const index = Number.isFinite(Number(gen.hi)) ? Number(gen.hi) : hist.length - 1;
+    const out = hist[index] || hist[hist.length - 1] || {};
+    const direct = typeof n.url === 'string' && n.url ? n.url : '';
+    const result = typeof out.url === 'string' && out.url ? out.url : '';
+    if (kind === 'video') {
+        const frame = typeof out.frame === 'string' && out.frame ? out.frame : '';
+        if (frame) return { kind: 'image', src: frame, text: '' };
+        const video = direct || result;
+        if (video) return { kind: 'video', src: video, text: '' };
+        return { kind: 'ph', src: '', text: '' };
+    }
+    if (kind === 'text') {
+        const text = String(n.text || out.text || '').slice(0, 160);
+        if (text) return { kind: 'text', src: '', text };
+        return { kind: 'ph', src: '', text: '' };
+    }
+    if (kind === 'image') {
+        const image = direct || result;
+        if (image) return { kind: 'image', src: image, text: '' };
+    }
+    return { kind: 'ph', src: '', text: '' };
+}
+
+export function previewTitleOf(n) {
+    if (!n) return '节点';
+    const gen = (n.data && n.data.gen) || {};
+    const raw = String((gen && gen.title) || n.title || n.text || '').trim();
+    const kind = String(n.kind || '');
+    if (kind === 'table') {
+        const table = n.data && typeof n.data === 'object' ? n.data.table : null;
+        const tableTitle = table && typeof table === 'object' ? String(table.title == null ? '' : table.title).trim() : '';
+        return tableTitle || raw || '多维表格';
+    }
+    if (raw) return raw;
+    if (kind === 'group') return isStackNode(n) ? '堆叠' : '分组';
+    return kind || '节点';
+}
+
+// 多维表格只读预览：取前几列 / 前几行，单元格压成单行并截断；数据缺了、脏了都退回空表。
+export const TABLE_PREVIEW = { columns: 4, rows: 4, cell: 30 };
+
+export function previewTableOf(n) {
+    const data = n && n.data && typeof n.data === 'object' ? n.data : null;
+    const table = data ? data.table : null;
+    return table && typeof table === 'object' && !Array.isArray(table) ? table : null;
+}
+
+export function previewCellText(value, max) {
+    const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : TABLE_PREVIEW.cell;
+    let text = '';
+    if (typeof value === 'string') text = value;
+    else if (value == null) text = '';
+    else if (typeof value === 'object') {
+        try { text = JSON.stringify(value); } catch (e) { text = String(value); }
+    } else text = String(value);
+    const flat = text.replace(/\s+/g, ' ').trim();
+    const chars = Array.from(flat);
+    return chars.length > limit ? chars.slice(0, limit).join('') + '…' : flat;
+}
+
+export function previewTable(n) {
+    const table = previewTableOf(n);
+    const rawColumns = table && Array.isArray(table.columns) ? table.columns : [];
+    const rawRows = table && Array.isArray(table.rows) ? table.rows : [];
+    const shownColumns = rawColumns.slice(0, TABLE_PREVIEW.columns);
+    const columns = shownColumns.map((c, i) => previewCellText(c) || ('列 ' + (i + 1)));
+    const rows = rawRows.slice(0, TABLE_PREVIEW.rows).map(row => {
+        const cells = Array.isArray(row)
+            ? row
+            : row && typeof row === 'object'
+                ? shownColumns.map(col => row[String(col)])
+                : [row];
+        return columns.map((_, i) => previewCellText(cells[i]));
+    });
+    const hiddenColumns = Math.max(0, rawColumns.length - columns.length);
+    const hiddenRows = Math.max(0, rawRows.length - rows.length);
+    const more = hiddenColumns && hiddenRows
+        ? '仅预览前 ' + columns.length + ' 列 · ' + rows.length + ' 行'
+        : hiddenColumns ? '仅预览前 ' + columns.length + ' 列'
+            : hiddenRows ? '仅预览前 ' + rows.length + ' 行' : '';
+    return {
+        title: previewCellText(previewTitleOf(n), 40),
+        columns,
+        rows,
+        columnCount: rawColumns.length,
+        rowCount: rawRows.length,
+        hiddenColumns,
+        hiddenRows,
+        more,
+    };
+}
+
+export function previewTableNote(n) {
+    const t = previewTable(n);
+    return t.columnCount + ' 列 × ' + t.rowCount + ' 行';
+}
+
+export function previewLayout(nodes) {
+    const list = Array.isArray(nodes) ? nodes.filter(n => n && n.id) : [];
+    const byId = new Map(list.map(n => [String(n.id), n]));
+    const allGroups = list.filter(n => String(n.kind || '') === 'group');
+    const allStacks = allGroups.filter(isStackNode);
+    // 从堆叠的 children 递归往下能走到的全部后代：悬空 id 跳过，环不会死循环。
+    const reachCache = new Map();
+    const descendantsOf = stack => {
+        const key = String(stack.id);
+        if (reachCache.has(key)) return reachCache.get(key);
+        const out = new Set();
+        const todo = groupChildIds(stack);
+        while (todo.length) {
+            const id = String(todo.pop());
+            if (out.has(id)) continue;
+            const node = byId.get(id);
+            if (!node) continue;
+            out.add(id);
+            for (const child of groupChildIds(node)) todo.push(child);
+        }
+        reachCache.set(key, out);
+        return out;
+    };
+    // 堆叠只有被「本身可见的堆叠」包含才隐藏；互相包含成环且没有可见外层时，按文档顺序留第一个。
+    const candidates = [];
+    for (const stack of allStacks) {
+        if (candidates.some(kept => descendantsOf(kept).has(String(stack.id)))) continue;
+        candidates.push(stack);
+    }
+    const visibleStacks = candidates.filter(stack => !candidates.some(other => other !== stack && descendantsOf(other).has(String(stack.id))));
+    const visibleStackIds = new Set(visibleStacks.map(stack => String(stack.id)));
+    const hiddenIds = new Set();
+    for (const stack of visibleStacks) {
+        for (const id of descendantsOf(stack)) if (!visibleStackIds.has(id)) hiddenIds.add(id);
+    }
+    // 被收起节点 → 最外层可见堆叠（嵌套时内层堆叠本身也收起，成员最终落到外层）。
+    const ownerByChild = new Map();
+    for (const stack of visibleStacks) {
+        const seen = new Set();
+        const todo = groupChildIds(stack);
+        while (todo.length) {
+            const id = String(todo.pop());
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const node = byId.get(id);
+            if (!node || visibleStackIds.has(id) || !hiddenIds.has(id)) continue;
+            if (!ownerByChild.has(id)) ownerByChild.set(id, String(stack.id));
+            for (const child of groupChildIds(node)) todo.push(child);
+        }
+    }
+    const groups = allGroups.filter(n => !hiddenIds.has(String(n.id)));
+    const plainGroups = groups.filter(n => !isStackNode(n));
+    const stackNodes = groups.filter(isStackNode);
+    const drawNodes = list.filter(n => String(n.kind || '') !== 'group' && !hiddenIds.has(String(n.id)));
+    return { list, byId, allGroups, groups, plainGroups, stacks: stackNodes, hiddenIds, ownerByChild, drawNodes };
+}
+
+// 连线也不指向被收进堆叠的成员：端点落到成员所属的可见堆叠上；两端同属一叠的连线没有意义，跳过；同一对端点只画一条。
+export function previewEdges(connections, layout) {
+    const byId = layout && layout.byId ? layout.byId : new Map();
+    const ownerByChild = layout && layout.ownerByChild ? layout.ownerByChild : new Map();
+    const resolve = n => (n && ownerByChild.has(String(n.id)) ? byId.get(ownerByChild.get(String(n.id))) || n : n);
+    const seen = new Set();
+    return (Array.isArray(connections) ? connections : [])
+        .map(edge => {
+            const from = resolve(byId.get(String(edge && (edge.from || edge.source) || '')));
+            const to = resolve(byId.get(String(edge && (edge.to || edge.target) || '')));
+            if (!from || !to || String(from.id) === String(to.id)) return null;
+            const key = String(from.id) + '>' + String(to.id);
+            if (seen.has(key)) return null;
+            seen.add(key);
+            return { from, to };
+        })
+        .filter(Boolean);
+}
+</script>
+
 <script setup>
 // 社区作品详情左侧的只读预览：按真实节点坐标铺开，可平移 / 缩放 / 点选；
 // 选中节点弹出上游、提示词与参数，视频和音频能播，图片能放大看。只读，不写回任何东西。
@@ -24,16 +230,23 @@ const byId = computed(() => {
     nodes.value.forEach(n => { map[n.id] = n; });
     return map;
 });
-const edges = computed(() => connections.value
-    .map(edge => {
-        const from = byId.value[edge && (edge.from || edge.source)];
-        const to = byId.value[edge && (edge.to || edge.target)];
-        return from && to ? { from, to } : null;
-    })
-    .filter(Boolean));
-// 分组只是个区域：单独画一枚标签，避免一整块底盖住组里的节点
-const drawNodes = computed(() => nodes.value.filter(n => String(n.kind || '') !== 'group'));
-const groupNodes = computed(() => nodes.value.filter(n => String(n.kind || '') === 'group'));
+const layout = computed(() => previewLayout(nodes.value));
+const hiddenIds = computed(() => layout.value.hiddenIds);
+// 堆叠成员收进叠里不再平铺；普通分组的成员仍按原位置显示在分组区域上层。
+const drawNodes = computed(() => layout.value.drawNodes);
+const plainGroupNodes = computed(() => layout.value.plainGroups);
+const stackNodes = computed(() => layout.value.stacks);
+const fitNodes = computed(() => nodes.value.filter(n => !hiddenIds.value.has(String(n.id))));
+const edges = computed(() => previewEdges(connections.value, layout.value));
+// 表格内容只在渲染前归一化一次：列 / 行截断、单元格压平都在 previewTable 里完成
+const tableInfo = computed(() => {
+    const map = new Map();
+    for (const n of drawNodes.value) {
+        if (String(n.kind || '') === 'table') map.set(n.id, previewTable(n));
+    }
+    return map;
+});
+const tableOfNode = id => tableInfo.value.get(id);
 
 function num(n, key, fallback) { const v = Number(n && n[key]); return Number.isFinite(v) ? v : fallback; }
 const rectOf = n => ({ x: num(n, 'x', 0), y: num(n, 'y', 0), w: num(n, 'w', 260), h: num(n, 'h', 200) });
@@ -105,10 +318,25 @@ const mediaReason = n => (mediaOf(n)
     ? '素材加载失败，作者可能没打包，或文件已经不在了'
     : '作者发布时没打包这个素材');
 
-const titleOf = n => {
-    const gen = (n && n.data && n.data.gen) || {};
-    return String((gen && gen.title) || (n && n.title) || (n && n.text) || (n && n.kind) || '节点');
+const titleOf = n => previewTitleOf(n);
+const membersOf = g => groupMemberNodes(g, byId.value);
+const memberCountOf = g => groupMemberCount(g, byId.value);
+// 堆叠卡面过一遍实际媒体状态：加载失败自动重试一次，仍失败退回占位；视频帧/结果按画布口径补 #t 取首帧
+const stackFaceOf = m => {
+    const face = previewStackFace(m);
+    if (face.kind === 'text') return face;
+    if (face.kind === 'ph' || !m || !m.id) return face;
+    if (mediaBroken.value.has(m.id)) return { kind: 'ph', src: '', text: '' };
+    const base = mediaUrl(face.src);
+    if (!base) return { kind: 'ph', src: '', text: '' };
+    const src = mediaRetried.value.has(m.id) ? base + (base.includes('?') ? '&' : '?') + 'r=1' : base;
+    if (face.kind === 'video') return { kind: 'video', src: src.includes('#') ? src : src + '#t=0.1', text: '' };
+    return { kind: face.kind, src, text: face.text };
 };
+// DOM 倒序渲染（b2、b1、b0）：后画的 b0 在最上面，和画布 StackNode 的 cover.slice().reverse() 一致
+const stackCardsOf = g => previewStackMembers(g, byId.value)
+    .map((m, i) => ({ id: m.id, node: m, i, face: stackFaceOf(m) }))
+    .reverse();
 const textOf = n => String((n && n.text) || '');
 const promptOf = n => String(((n && n.data && n.data.gen && n.data.gen.prompt) || '') || '');
 const kindIcon = n => {
@@ -117,13 +345,13 @@ const kindIcon = n => {
     if (kind === 'video') return 'video';
     if (kind === 'audio') return 'music';
     if (kind === 'timeline') return 'film';
-    if (kind === 'group') return 'group';
+    if (kind === 'group') return isStackNode(n) ? 'layers' : 'group';
     if (kind === 'table') return 'table';
     if (kind === 'image') return 'image';
     return 'box';
 };
 const KIND_LABEL = { text: '文本', image: '图片', video: '视频', audio: '音频', group: '分组', timeline: '时间线', table: '表格' };
-const kindLabel = n => KIND_LABEL[String((n && n.kind) || '')] || (n && n.kind ? String(n.kind) : '节点');
+const kindLabel = n => (isStackNode(n) ? '堆叠' : (KIND_LABEL[String((n && n.kind) || '')] || (n && n.kind ? String(n.kind) : '节点')));
 
 function clipTotal(n) {
     const clips = Array.isArray(n && n.clips) ? n.clips : [];
@@ -131,13 +359,14 @@ function clipTotal(n) {
 }
 function noteOf(n) {
     const kind = String((n && n.kind) || '');
-    if (kind === 'group') return ((n.children || []).length) + ' 个素材';
+    if (kind === 'group') return groupMemberCount(n, byId.value) + ' 个素材';
     if (kind === 'timeline') {
         const clips = Array.isArray(n.clips) ? n.clips : [];
         const total = clipTotal(n);
         return clips.length + ' 段剪辑' + (total ? ' · ' + total.toFixed(1) + 's' : '');
     }
     if (kind === 'audio') return '音频';
+    if (kind === 'table') return previewTableNote(n);
     if (kind === 'text') return '文本';
     return '';
 }
@@ -149,6 +378,10 @@ function fileNameOf(n) {
 /* ───────── 选中与浮层 ───────── */
 const selId = ref('');
 const sel = computed(() => byId.value[selId.value] || null);
+const selMembers = computed(() => {
+    const n = sel.value;
+    return n && String(n.kind || '') === 'group' ? groupMemberNodes(n, byId.value) : [];
+});
 const upstream = computed(() => (selId.value ? edges.value.filter(e => e.to.id === selId.value).map(e => e.from) : []));
 
 // 浮层优先贴节点下方，下方放不下就翻到上方：两边都给节点让位，也不压左下缩放条
@@ -187,8 +420,8 @@ const selDesc = computed(() => {
     const n = sel.value;
     if (!n) return '';
     const kind = String(n.kind || '');
-    if (kind === 'group' || kind === 'timeline' || kind === 'audio') return noteOf(n);
-    if (['text', 'image', 'video', 'table'].includes(kind) || mediaKindOf(n)) return '';
+    if (kind === 'group' || kind === 'timeline' || kind === 'audio' || kind === 'table') return noteOf(n);
+    if (['text', 'image', 'video'].includes(kind) || mediaKindOf(n)) return '';
     return kind ? '这种节点暂时只显示标题' : '';
 });
 const selParams = computed(() => {
@@ -320,7 +553,7 @@ const adur = computed(() => (astate.dur ? astate.dur.toFixed(1) + 's' : ''));
 const apct = computed(() => (astate.dur ? Math.min(100, Math.max(0, astate.cur / astate.dur * 100)) : 0));
 
 /* ───────── 大图查看 ───────── */
-const mediaNodes = computed(() => nodes.value.filter(isViewable));
+const mediaNodes = computed(() => drawNodes.value.filter(isViewable));
 const lbIndex = ref(-1);
 const lbOpen = computed(() => lbIndex.value >= 0 && lbIndex.value < mediaNodes.value.length);
 const lbNode = computed(() => (lbOpen.value ? mediaNodes.value[lbIndex.value] : null));
@@ -368,8 +601,8 @@ function fit() {
     const el = stage.value;
     if (!el) return;
     const box = el.getBoundingClientRect();
-    if (!nodes.value.length) { view.z = 1; view.x = box.width / 2; view.y = box.height / 2; return; }
-    const rects = nodes.value.map(rectOf);
+    if (!fitNodes.value.length) { view.z = 1; view.x = box.width / 2; view.y = box.height / 2; return; }
+    const rects = fitNodes.value.map(rectOf);
     const minX = Math.min(...rects.map(r => r.x));
     const maxX = Math.max(...rects.map(r => r.x + r.w));
     const minY = Math.min(...rects.map(r => r.y));
@@ -476,9 +709,32 @@ watch(() => props.payload, () => {
                 <path v-for="(edge, i) in edges" :key="i" :d="edgePath(edge)" />
             </svg>
 
-            <div v-for="g in groupNodes" :key="g.id" class="cpr-gtag" :class="{ on: g.id === selId }" :data-nid="g.id"
-                 :style="{ left: rectOf(g).x + 'px', top: rectOf(g).y + 'px' }">
-                <NvIcon name="group" />{{ titleOf(g) }}<em>{{ (g.children || []).length }} 个素材</em>
+            <div v-for="g in plainGroupNodes" :key="'g-' + g.id" class="cpr-group" :class="{ on: g.id === selId }" :style="rectStyle(g)" :data-nid="g.id">
+                <div class="cpr-group-bg"></div>
+                <div class="cpr-cap cpr-group-hd">
+                    <NvIcon name="group" /><b>{{ titleOf(g) }}</b>
+                    <span v-if="titleOf(g) !== '分组'" class="kind">分组</span>
+                    <em>{{ memberCountOf(g) }} 个素材</em>
+                </div>
+            </div>
+
+            <div v-for="g in stackNodes" :key="'s-' + g.id" class="cpr-stack" :class="{ on: g.id === selId }" :style="rectStyle(g)" :data-nid="g.id">
+                <div v-for="c in stackCardsOf(g)" :key="c.id"
+                     :class="['cpr-stack-card', 'b' + c.i, { front: c.i === 0, 'is-text': c.face.kind === 'text', 'is-ph': c.face.kind === 'ph' }]"
+                     :style="c.i && c.node.w && c.node.h ? { aspectRatio: c.node.w + ' / ' + c.node.h } : undefined">
+                    <img v-if="c.face.kind === 'image'" :src="c.face.src" alt="" draggable="false" loading="lazy" @error="mediaError(c.node)" />
+                    <video v-else-if="c.face.kind === 'video'" :src="c.face.src" muted playsinline preload="metadata" @error="mediaError(c.node)"></video>
+                    <div v-else-if="c.face.kind === 'text'" class="cpr-stack-text">{{ c.face.text }}</div>
+                    <div v-else class="cpr-stack-ph">
+                        <NvIcon :name="kindIcon(c.node)" />
+                        <span>{{ titleOf(c.node) }}</span>
+                    </div>
+                </div>
+                <div class="cpr-cap cpr-stack-hd">
+                    <NvIcon name="layers" /><b>{{ titleOf(g) }}</b>
+                    <span v-if="titleOf(g) !== '堆叠'" class="kind">堆叠</span>
+                    <em>{{ memberCountOf(g) }} 个素材</em>
+                </div>
             </div>
 
             <div v-for="n in drawNodes" :key="n.id" class="cpr-node" :class="['k-' + (n.kind || 'image'), { on: n.id === selId }]" :style="rectStyle(n)" :data-nid="n.id">
@@ -494,6 +750,36 @@ watch(() => props.payload, () => {
                         <b>{{ titleOf(n) }}</b>
                         <span>{{ noteOf(n) }}</span>
                         <div class="bars"><i v-for="(clip, ci) in (n.clips || [])" :key="clip.id || ci"></i></div>
+                    </div>
+                </template>
+
+                <template v-else-if="n.kind === 'table'">
+                    <div class="im tb">
+                        <div class="tb-hd">
+                            <span class="tb-ic"><NvIcon name="table" /></span>
+                            <b>{{ tableOfNode(n.id).title }}</b>
+                            <em>{{ noteOf(n) }}</em>
+                        </div>
+                        <table v-if="tableOfNode(n.id).columns.length" class="tb-grid">
+                            <thead>
+                                <tr>
+                                    <th v-for="(col, ci) in tableOfNode(n.id).columns" :key="ci">{{ col }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(row, ri) in tableOfNode(n.id).rows" :key="ri">
+                                    <td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td>
+                                </tr>
+                                <tr v-if="!tableOfNode(n.id).rows.length">
+                                    <td class="tb-none" :colspan="tableOfNode(n.id).columns.length">暂无数据</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <div v-else class="tb-empty">
+                            <NvIcon name="table" />
+                            <span>暂无表格数据</span>
+                        </div>
+                        <span v-if="tableOfNode(n.id).more" class="tb-more">{{ tableOfNode(n.id).more }}</span>
                     </div>
                 </template>
 
@@ -585,9 +871,14 @@ watch(() => props.payload, () => {
                 <span v-if="!upstream.length" class="ref muted">没有上游输入</span>
             </div>
 
+            <div v-if="selMembers.length" class="members">
+                <span class="mh">成员 {{ selMembers.length }}</span>
+                <span v-for="m in selMembers" :key="m.id" class="ref"><NvIcon :name="kindIcon(m)" />{{ titleOf(m) }}</span>
+            </div>
+
             <template v-if="showPromptBlock">
                 <p v-if="selBody" class="prompt" :class="{ long: selIsText }">{{ selBody }}</p>
-                <p v-else class="prompt muted">{{ PROMPT_EMPTY }}</p>
+                <p v-else-if="sel.kind !== 'table'" class="prompt muted">{{ PROMPT_EMPTY }}</p>
             </template>
 
             <p v-if="sel.kind === 'audio'" class="file mono">{{ fileNameOf(sel) }}</p>
@@ -628,10 +919,10 @@ watch(() => props.payload, () => {
 .cpr { position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--canvas); cursor: grab; touch-action: none; }
 .cpr:active { cursor: grabbing; }
 .cpr-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-.cpr-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.cpr-edges { position: absolute; left: 0; top: 0; z-index: 1; overflow: visible; pointer-events: none; }
 .cpr-edges path { fill: none; stroke: var(--ink-4); stroke-width: 1.6; }
 
-.cpr-node { position: absolute; border-radius: 14px; background: var(--solid); box-shadow: var(--shadow-float); cursor: pointer; }
+.cpr-node { position: absolute; z-index: 2; border-radius: 14px; background: var(--solid); box-shadow: var(--shadow-float); cursor: pointer; }
 .cpr-node.on { box-shadow: 0 0 0 1.5px var(--ink), var(--shadow-lift); }
 .cpr-node .al { position: absolute; left: 2px; top: -19px; z-index: 2; display: flex; align-items: center; gap: 4px; max-width: 100%; font: 500 11px/1 var(--font-sans); color: var(--ink-2); pointer-events: none; }
 .cpr-node .al .nv-i { width: 12px; height: 12px; flex: none; }
@@ -642,6 +933,25 @@ watch(() => props.payload, () => {
 .cpr-node .ph { height: 100%; padding: 14px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; color: var(--ink-3); }
 .cpr-node .ph .nv-i { width: 18px; height: 18px; flex: none; }
 .cpr-node .ph span { font: 400 11.5px/1.6 var(--font-sans); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; }
+/* 多维表格预览：磨砂底 + 圆角，用柔和填充区分表头 / 行，不画 1px 线框 */
+.cpr-node .im.tb { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px 10px; background: color-mix(in srgb, var(--solid) 86%, transparent); backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%); }
+.cpr-node .tb-hd { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cpr-node .tb-hd .tb-ic { width: 22px; height: 22px; flex: none; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--ink-2); background: var(--fill-2); }
+.cpr-node .tb-hd .tb-ic .nv-i { width: 13px; height: 13px; }
+.cpr-node .tb-hd b { min-width: 0; font: 600 12px/1.4 var(--font-sans); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpr-node .tb-hd em { flex: none; margin-left: auto; height: 20px; padding: 0 7px; border-radius: 10px; display: inline-flex; align-items: center; background: var(--fill-2); color: var(--ink-3); font: 500 10px/1 var(--font-sans); font-style: normal; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cpr-node .tb-grid { width: 100%; flex: none; border-collapse: separate; border-spacing: 0 2px; table-layout: fixed; }
+.cpr-node .tb-grid th { padding: 4px 6px; text-align: left; font: 600 10.5px/1.35 var(--font-sans); color: var(--ink-2); background: var(--fill-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpr-node .tb-grid th:first-child { border-radius: 7px 0 0 7px; }
+.cpr-node .tb-grid th:last-child { border-radius: 0 7px 7px 0; }
+.cpr-node .tb-grid td { padding: 4px 6px; text-align: left; font: 400 10.5px/1.35 var(--font-sans); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpr-node .tb-grid tbody tr:nth-child(odd) td { background: var(--fill-1); }
+.cpr-node .tb-grid tbody td:first-child { border-radius: 7px 0 0 7px; }
+.cpr-node .tb-grid tbody td:last-child { border-radius: 0 7px 7px 0; }
+.cpr-node .tb-grid tbody td.tb-none { border-radius: 7px; background: var(--fill-1); color: var(--ink-3); text-align: center; }
+.cpr-node .tb-empty { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border-radius: 10px; background: var(--fill-1); color: var(--ink-3); font: 400 11.5px/1.5 var(--font-sans); }
+.cpr-node .tb-empty .nv-i { width: 18px; height: 18px; color: var(--ink-4); }
+.cpr-node .tb-more { flex: none; font: 400 10px/1.2 var(--font-sans); color: var(--ink-3); }
 /* 素材缺失占位：加厚磨砂小卡 + 柔和投影，不用描边，文案说清是没打包还是加载失败 */
 .cpr-node .im.miss { display: flex; align-items: center; justify-content: center; padding: 12px; }
 .cpr-node .miss-in { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; max-width: 100%; padding: 14px 16px; border-radius: 12px; text-align: center; color: var(--ink-3);
@@ -658,10 +968,42 @@ watch(() => props.payload, () => {
 .cpr-node .tl .bars { margin-top: auto; display: flex; align-items: stretch; gap: 4px; height: 26px; }
 .cpr-node .tl .bars i { flex: 1; border-radius: 4px; background: var(--fill-2); }
 
-.cpr-gtag { position: absolute; z-index: 1; height: 26px; padding: 0 10px; border-radius: 13px; display: inline-flex; align-items: center; gap: 5px; background: var(--glass-strong); backdrop-filter: var(--material-regular); -webkit-backdrop-filter: var(--material-regular); box-shadow: var(--shadow-float); font: 500 11.5px/1 var(--font-sans); color: var(--ink-2); white-space: nowrap; cursor: pointer; }
-.cpr-gtag .nv-i { width: 12px; height: 12px; }
-.cpr-gtag em { font: 400 11px/1 var(--font-sans); font-style: normal; color: var(--ink-3); }
-.cpr-gtag.on { background: var(--fill-2); color: var(--ink); }
+.cpr-group { position: absolute; border-radius: 22px; cursor: pointer; }
+.cpr-group-bg { position: absolute; inset: 0; border-radius: 22px; background: color-mix(in srgb, var(--solid) 78%, transparent); backdrop-filter: var(--material-regular); -webkit-backdrop-filter: var(--material-regular); box-shadow: 0 16px 38px -24px rgba(0, 0, 0, .2); transition: background .16s var(--ease-out), box-shadow .16s var(--ease-out); }
+.cpr-group.on .cpr-group-bg { background: color-mix(in srgb, var(--solid) 86%, var(--fill-2)); box-shadow: 0 22px 46px -22px rgba(0, 0, 0, .26); }
+
+.cpr-cap { position: absolute; left: 0; top: -27px; z-index: 3; height: 26px; padding: 0 10px 0 8px; border-radius: 13px; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; background: var(--glass-strong); backdrop-filter: var(--material-regular); -webkit-backdrop-filter: var(--material-regular); box-shadow: var(--shadow-float); font: 500 11.5px/1 var(--font-sans); color: var(--ink-2); white-space: nowrap; cursor: pointer; transition: background .16s var(--ease-out), color .16s var(--ease-out), box-shadow .16s var(--ease-out); }
+.cpr-cap .nv-i { width: 12px; height: 12px; flex: none; }
+.cpr-cap b { font: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cpr-cap .kind { flex: none; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--fill-1); color: var(--ink-3); font: 400 10px/16px var(--font-sans); }
+.cpr-cap em { flex: none; font-style: normal; font-weight: 400; font-size: 11px; color: var(--ink-3); }
+.cpr-group.on > .cpr-cap, .cpr-stack.on > .cpr-cap { background: var(--glass-strong); box-shadow: var(--shadow-lift); color: var(--ink); font-weight: 600; }
+.cpr-group.on > .cpr-cap::before, .cpr-stack.on > .cpr-cap::before { content: ''; width: 6px; height: 6px; flex: none; border-radius: 3px; background: var(--ink); }
+
+/* 堆叠与画布 StackBody 同形：children 前 3 张真实卡叠放，b0 最前、b1 右、b2 左，悬停扇开 */
+.cpr-stack { position: absolute; z-index: 2; cursor: pointer; }
+.cpr-stack-card { position: absolute; left: 0; top: 50%; width: 100%; height: 100%; border-radius: 12px; overflow: hidden; background: var(--solid); box-shadow: 0 4px 14px rgba(0, 0, 0, .22); transform-origin: 50% 50%; translate: 0 -50%; transition: transform .22s var(--ease-out), box-shadow .16s var(--ease-out); }
+.cpr-stack-card.b1, .cpr-stack-card.b2 { height: auto; max-height: 100%; transform-origin: 50% 100%; }
+.cpr-stack-card.b1 { transform: translate(14%) scale(.86); }
+.cpr-stack-card.b2 { transform: translate(-14%) scale(.86); }
+.cpr-stack-card img, .cpr-stack-card video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.cpr-stack-card.is-text, .cpr-stack-card.is-ph { aspect-ratio: auto; }
+.cpr-stack-text { width: 100%; height: 100%; padding: 12px; overflow: hidden; background: var(--solid); color: var(--ink); font: 600 12px/1.5 var(--font-sans); text-align: left; white-space: pre-wrap; }
+.cpr-stack-card.b1 .cpr-stack-text, .cpr-stack-card.b2 .cpr-stack-text { min-height: 100%; }
+.cpr-stack-ph { width: 100%; height: 100%; padding: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--ink-3); background: var(--fill-1); text-align: center; }
+.cpr-stack-ph .nv-i { width: 22px; height: 22px; flex: none; color: var(--ink-4); }
+.cpr-stack-ph span { max-width: 100%; font: 500 12px/1.5 var(--font-sans); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.cpr-stack.on .cpr-stack-card.front { box-shadow: var(--shadow-lift); }
+
+@media (hover: hover) and (pointer: fine) {
+    .cpr-group:hover .cpr-group-bg { background: color-mix(in srgb, var(--solid) 82%, transparent); }
+    .cpr-stack:hover .cpr-stack-card.front { box-shadow: var(--shadow-lift); }
+    .cpr-stack:hover .cpr-stack-card.b1 { transform: translate(24%) rotate(7deg) scale(.88); }
+    .cpr-stack:hover .cpr-stack-card.b2 { transform: translate(-24%) rotate(-7deg) scale(.88); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .cpr-stack-card { transition: none; }
+}
 
 .cpr-vbar { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; pointer-events: none; }
 .cpr-play { width: 30px; height: 30px; flex: none; padding: 0; border: 0; border-radius: 15px; background: rgba(0, 0, 0, .44); backdrop-filter: blur(14px) saturate(160%); -webkit-backdrop-filter: blur(14px) saturate(160%); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; pointer-events: auto; }
@@ -706,6 +1048,8 @@ watch(() => props.payload, () => {
 .cpr-panel .ref { height: 24px; padding: 0 9px; border-radius: 12px; background: var(--fill-1); color: var(--ink-2); font: 400 11.5px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cpr-panel .ref .nv-i { width: 12px; height: 12px; flex: none; }
 .cpr-panel .ref.muted { color: var(--ink-4); }
+.cpr-panel .members { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.cpr-panel .members .mh { margin-right: 2px; font: 500 11px/1 var(--font-sans); color: var(--ink-3); }
 .cpr-panel .prompt { margin: 0; font: 400 12.5px/1.65 var(--font-sans); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 148px; overflow: auto; }
 .cpr-panel .prompt.long { max-height: 240px; }
 .cpr-panel .prompt.muted { color: var(--ink-3); }

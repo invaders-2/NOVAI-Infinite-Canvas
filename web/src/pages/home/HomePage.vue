@@ -1,3 +1,97 @@
+<script>
+// TplDoc 首页补丁（纯函数，可单独测试）：参考图写入 ref 槽位、输入框文字覆盖 brief 文本、断链清理。
+const DOC_MENTION_RE = /@\{([A-Za-z0-9_-]+)(?:#[^}\n]{1,40})?\}/g;
+
+function cloneDocValue(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
+function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+
+function applyDocRefImage(node, url) {
+    node.asset = url;
+    node.cover = url;
+    const data = isPlainObject(node.data) ? node.data : {};
+    const gen = isPlainObject(data.gen) ? data.gen : {};
+    node.data = { ...data, gen: { ...gen, hist: [{ url }], hi: 0 } };
+}
+
+function stripRemovedDocMentions(node, removed) {
+    const fix = (value) => typeof value === 'string' && value.indexOf('@{') >= 0
+        ? value.replace(DOC_MENTION_RE, (raw, id) => { if (!removed.has(id)) return raw; const title = removed.get(id); return title ? '@' + title : ''; })
+        : value;
+    if (typeof node.prompt === 'string') node.prompt = fix(node.prompt);
+    if (typeof node.text === 'string') node.text = fix(node.text);
+    if (isPlainObject(node.data) && isPlainObject(node.data.gen) && typeof node.data.gen.prompt === 'string') node.data.gen.prompt = fix(node.data.gen.prompt);
+}
+
+export function patchTemplateDoc(tpl, rs, tx) {
+    const doc = cloneDocValue((tpl && tpl.doc) || { nodes: [], edges: [] });
+    const nodes = Array.isArray(doc.nodes) ? doc.nodes : (doc.nodes = []);
+    const edges = Array.isArray(doc.edges) ? doc.edges : (doc.edges = []);
+    const refs = (Array.isArray(rs) ? rs : []).filter(r => r && r.url);
+    const brief = typeof tx === 'string' ? tx.trim() : '';
+    if (refs.length) {
+        const ids = new Set(nodes.map(n => n.id));
+        const makeId = (base) => { let id = base, i = 2; while (ids.has(id)) id = base + '_' + (i++); ids.add(id); return id; };
+        const removed = new Map();
+        const groups = nodes.filter(n => n && n.kind === 'group' && isPlainObject(n.data) && n.data.slot === 'ref');
+        for (const group of groups) {
+            const byId = new Map(nodes.map(n => [n.id, n]));
+            const oldChildren = Array.isArray(group.children) ? group.children.slice() : [];
+            const oldImages = oldChildren.map(id => byId.get(id)).filter(n => n && n.kind === 'image');
+            const nextChildren = [];
+            let imageIndex = 0;
+            for (const id of oldChildren) {
+                const child = byId.get(id);
+                if (!child) continue;
+                if (child.kind !== 'image') { nextChildren.push(id); continue; }
+                if (imageIndex < refs.length) { applyDocRefImage(child, refs[imageIndex++].url); nextChildren.push(id); }
+                else removed.set(id, child.title || '参考图');
+            }
+            const base = oldImages[0] || null;
+            while (imageIndex < refs.length) {
+                const ref = refs[imageIndex];
+                const n = imageIndex++;
+                const id = makeId(group.id + '_ref_' + (n + 1));
+                const gx = Number.isFinite(Number(group.x)) ? Number(group.x) : 0;
+                const gy = Number.isFinite(Number(group.y)) ? Number(group.y) : 0;
+                const ox = base && Number.isFinite(Number(base.x)) ? Number(base.x) : gx + 24;
+                const oy = base && Number.isFinite(Number(base.y)) ? Number(base.y) : gy + 24;
+                const w = (base && Number(base.w)) || Math.max(120, Math.round((Number(group.w) || 240) * 0.66));
+                const h = (base && Number(base.h)) || Math.max(120, Math.round((Number(group.h) || 240) * 0.66));
+                const node = { id, kind: 'image', x: ox + n * 24, y: oy + n * 24, w, h, title: ref.name || ('参考图 ' + (n + 1)), text: '', prompt: '', asset: ref.url, cover: ref.url, data: { gen: { hist: [{ url: ref.url }], hi: 0 } } };
+                nodes.push(node);
+                nextChildren.push(id);
+            }
+            group.children = nextChildren;
+        }
+        const first = refs[0];
+        for (const node of nodes) {
+            if (!node || node.kind !== 'image' || !isPlainObject(node.data) || node.data.slot !== 'ref') continue;
+            if (node.id && groups.some(g => Array.isArray(g.children) && g.children.includes(node.id))) continue;
+            applyDocRefImage(node, first.url);
+        }
+        if (removed.size) {
+            doc.nodes = nodes.filter(n => !removed.has(n.id));
+            for (const n of doc.nodes) {
+                if (Array.isArray(n.children)) n.children = n.children.filter(id => !removed.has(id) && doc.nodes.some(x => x.id === id));
+                stripRemovedDocMentions(n, removed);
+            }
+            doc.edges = edges.filter(e => { const from = e && (e.from || e.source); const to = e && (e.to || e.target); return !removed.has(from) && !removed.has(to); });
+        }
+    }
+    if (brief) {
+        for (const node of doc.nodes) {
+            if (!node || node.kind !== 'text' || !isPlainObject(node.data) || node.data.slot !== 'brief') continue;
+            node.text = brief;
+            const data = isPlainObject(node.data) ? node.data : {};
+            const gen = isPlainObject(data.gen) ? data.gen : {};
+            node.data = { ...data, gen: { ...gen, hist: [{ text: brief }], hi: 0 } };
+        }
+    }
+    return doc;
+}
+
+</script>
+
 <script setup>
 // 首页（2026-11 重做）：标题打字机 → 输入框（参考素材 / 技能 / 插件 / 素材库）→ 快速开始 → 模板库（点卡片先预览）。
 // 建画布与种子协议沿用旧 home.html：POST /api/canvases 建空白画布，再把种子写进 localStorage
@@ -18,7 +112,7 @@ import TemplatePreview from './TemplatePreview.vue';
 import { ICONS } from '../../lib/icons.js';
 
 /* ───────── 标题：逐字打出 → 停顿 → 逐字删除 → 下一句 ───────── */
-const LINES = ['今天想创作点什么？', '给新品做一套电商主图？', '把一句剧情变成分镜？', '让产品图动起来？', '给角色做一套三视图？'];
+const LINES = ['今天想创作点什么？', '做一套时装大片 Lookbook？', '拍一组杂志感静物大片？', '把一个造型剪成秀场短片？', '让同一套造型换三种光影？'];
 const typed = ref(LINES[0]);
 const typing = ref(false);
 let ttTimer = null;
@@ -161,6 +255,15 @@ async function launch(title, seed, opts) {
 function seedFromTemplate(t, opts = {}) {
     const rs = readyRefs();
     const tx = text.value.trim();
+    if (t.doc && Array.isArray(t.doc.nodes)) {
+        const seed = { v: 2, doc: patchTemplateDoc(t, rs, tx), toast: t.toast };
+        if (opts.agent) {
+            seed.agent = t.agent + (tx ? '\n\n补充要求：' + tx : '');
+            seed.autoSend = true;
+            seed.toast = '';
+        }
+        return seed;
+    }
     const nodes = t.nodes.map(n => {
         const copy = JSON.parse(JSON.stringify(n));
         if (copy.ref && rs.length) copy.images = rs;
@@ -1089,9 +1192,15 @@ onBeforeUnmount(() => {
                     <p v-if="!templates.length" class="hp-tpl-empty">没有找到「{{ tplQ }}」相关的模板</p>
                     <div class="hp-grid" :class="{ 'is-search': isTplSearch }">
                         <button v-for="(t, i) in templates" :key="t.id" type="button" class="hp-card" :class="bentoClass(i)" :title="t.desc" @pointerenter="cardVideoIn" @pointerleave="cardVideoOut" @click="openPreview(t)">
-                            <img :src="t.media" alt="" loading="lazy" />
-                            <video v-if="t.video" :src="t.video" muted loop playsinline preload="none" aria-hidden="true"></video>
-                            <span class="tag">{{ t.cat }}</span>
+                            <template v-if="t.media">
+                                <img :src="t.media" alt="" loading="lazy" />
+                                <video v-if="t.video" :src="t.video" muted loop playsinline preload="none" aria-hidden="true"></video>
+                                <span class="tag">{{ t.cat }}</span>
+                            </template>
+                            <span v-else class="hp-cover" data-tpl-cover-fallback :data-tpl-id="t.id">
+                                <i class="hp-cover-sheet a" aria-hidden="true"></i>
+                                <i class="hp-cover-sheet b" aria-hidden="true"></i>
+                            </span>
                             <span class="use" title="直接用这个模板新建画布" @click.stop="useTemplate(t.id)"><NvIcon name="plus" />用这个模板</span>
                             <span class="t"><b>{{ t.title }}</b><small>{{ t.desc }}</small></span>
                         </button>
@@ -1615,6 +1724,19 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 .hp-card .use .nv-i { width: 12px; height: 12px; }
 .hp-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .hp-card:hover .use, .hp-card:focus-visible .use { opacity: 1; transform: none; }
+
+/* 无实拍封面时的画册感排版封面（黑白灰 / 柔和磨砂层次 / 无描边） */
+/* 无实拍封面时：极简深色磨砂底面 + 无文字图形层次（文字只留卡片底部标题 / 副标题） */
+.hp-cover { position: absolute; inset: 0; overflow: hidden; container-type: size;
+    background: radial-gradient(120% 110% at 82% 6%, #3a3a37 0%, #1d1d1b 44%, #0e0e0d 100%); }
+.hp-cover-sheet { position: absolute; display: block; height: 62cqh; aspect-ratio: 3 / 4; border-radius: 14px; pointer-events: none;
+    background: linear-gradient(150deg, rgba(255,255,255,.16), rgba(255,255,255,.045) 58%, rgba(255,255,255,.015));
+    box-shadow: 0 18px 40px rgba(0,0,0,.36); backdrop-filter: blur(16px) saturate(130%); -webkit-backdrop-filter: blur(16px) saturate(130%); }
+.hp-cover-sheet.a { right: 6%; top: 16%; transform: rotate(9deg); }
+.hp-cover-sheet.b { right: 18%; top: 24%; transform: rotate(-6deg); background: linear-gradient(145deg, rgba(255,255,255,.24), rgba(255,255,255,.05) 62%, rgba(255,255,255,.02)); }
+@container (max-width: 230px) {
+    .hp-cover-sheet.b { right: 14%; }
+}
 
 /* ── 社区精选（局域网版）：模板库下方，同宽 4:3 四张卡 ── */
 .hp-com { width: 100%; margin-top: 48px; }

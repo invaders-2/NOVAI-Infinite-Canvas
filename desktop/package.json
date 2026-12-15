@@ -3,7 +3,7 @@
   "version": "2.0.33",
   "description": "NOVAI 无限画布 AI 创作平台 — 桌面客户端 (Electron)",
   "main": "main.js",
-  "homepage": "https://www.novai.club",
+  "homepage": "https://www.novai.site",
   "author": {
     "name": "NOVAI",
     "email": "271007236+invaders-2@users.noreply.github.com"
@@ -25,7 +25,7 @@
     "dist:win": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --win",
     "dist:linux": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
-    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js",
+    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js __tests__/test_window_corners.js",
     "test:update": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js",
     "test:codex": "node --test __tests__/test_codex_component.js",
     "test:codex-bundling": "node --test __tests__/test_codex_bundling.js"
@@ -50,6 +50,7 @@
       "deep-link.js",
       "source-drag-preload.js",
       "update-state.js",
+      "window-corners.js",
       "splash.html",
       "package.json"
     ],

@@ -6,8 +6,10 @@ ffmpeg 时，前端弹窗询问，确认后下载合法授权（LGPL）的静态
 <NOVAI_DATA_DIR>/bin/ffmpeg，并注入 FFMPEG_PATH/FFPROBE_PATH 给后端各处的 ffmpeg 调用。
 
 清单 config/ffmpeg_manifest.json 由构建脚本生成（文件名 + sha256 + 大小 + 版本 + 许可证）。
-下载地址默认走官方组件目录 https://updates.novai.club/ffmpeg（可被 NOVAI_FFMPEG_BASE_URL 覆盖），
-按“base + '/' + 清单里的文件名”拼接（ffmpeg-<variant>.tar.gz 三平台混放不冲突），不接受任意 URL。
+下载地址默认走 GitHub Release 专用 tag ffmpeg-lgpl-v1 的资产目录
+https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1
+（可被 NOVAI_FFMPEG_BASE_URL 覆盖），按“base + '/' + 清单里的文件名”拼接
+（ffmpeg-<variant>.tar.gz 平铺不冲突），不接受任意 URL。
 """
 
 from __future__ import annotations
@@ -27,10 +29,10 @@ import urllib.parse
 import urllib.request
 
 MANIFEST_REL = os.path.join("config", "ffmpeg_manifest.json")
-# 正式件上传根目录（三平台混放：ffmpeg-darwin-arm64.tar.gz / ffmpeg-win32-x64.tar.gz ...）。
-# 部署时把 build/ffmpeg-upload/<variant>/ffmpeg-<variant>.tar.gz 传到这个目录即可；
+# GitHub Release 专用 tag ffmpeg-lgpl-v1 的资产目录（平铺，不带尾斜杠；如 ffmpeg-darwin-arm64.tar.gz / ffmpeg-linux-x64.tar.gz）。
+# 发布时把 build/ffmpeg-upload/<variant>/ffmpeg-<variant>.tar.gz 传到该 Release 即可；
 # 清单本身随安装包走（config/ffmpeg_manifest.json），不依赖远端清单文件名。
-DEFAULT_BASE_URL = "https://updates.novai.club/ffmpeg"
+DEFAULT_BASE_URL = "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1"
 DOWNLOAD_CHUNK = 1024 * 1024
 
 _lock = threading.Lock()

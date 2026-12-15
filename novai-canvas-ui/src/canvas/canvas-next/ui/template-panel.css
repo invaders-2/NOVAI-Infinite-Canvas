@@ -66,9 +66,77 @@
 .cn-root .tplpv-tbl{height:100%;padding:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;border-radius:16px}
 .cn-root .tplpv-tbl i{border-radius:4px;background:var(--sunken)}
 .cn-root .tplpv-tbl i:nth-child(-n+3){background:var(--hover)}
+/* ── 只读预览里的真实多维表格：真实表头 + 前几行 + 行列数；软底 / 留白分层，不画线 ── */
+.cn-root .tplpv-dt{position:absolute;inset:0;display:flex;flex-direction:column;gap:6px;padding:10px 12px 8px;border-radius:16px;overflow:hidden}
+.cn-root .tplpv-dt-scroll{flex:1;min-height:0;overflow:hidden;padding:2px 3px;border-radius:10px;background:var(--sunken)}
+.cn-root .tplpv-dt table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0 2px}
+.cn-root .tplpv-dt th{padding:5px 8px;background:var(--hover);color:var(--fg2);font-size:10.5px;font-weight:600;line-height:1.3;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .tplpv-dt th:first-child{border-radius:8px 0 0 8px}
+.cn-root .tplpv-dt th:last-child{border-radius:0 8px 8px 0}
+.cn-root .tplpv-dt td{padding:4px 8px;background:var(--card);color:var(--fg2);font-size:11px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .tplpv-dt td:first-child{border-radius:8px 0 0 8px}
+.cn-root .tplpv-dt td:last-child{border-radius:0 8px 8px 0}
+.cn-root .tplpv-dt tbody tr:nth-child(even) td{background:var(--card-hi)}
+.cn-root .tplpv-dt-dim{color:var(--fg3)}
+.cn-root .tplpv-dt-none td{background:var(--card);text-align:center;color:var(--fg3);font-size:11px}
+.cn-root .tplpv-dt-empty{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;border-radius:10px;background:var(--sunken);color:var(--fg3);font-size:11.5px;text-align:center}
+.cn-root .tplpv-dt-foot{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px;min-height:15px;color:var(--fg3);font-size:10.5px;line-height:1.4;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+.cn-root .tplpv-dt-foot span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cn-root .tplpv-port{position:absolute;top:50%;width:18px;height:18px;margin-top:-9px;border-radius:50%;background:var(--solid);display:grid;place-items:center;color:var(--fg3);opacity:0;transition:opacity .14s var(--ease)}
 .cn-root .tplpv-nd:hover .tplpv-port,.cn-root .tplpv-nd.on .tplpv-port{opacity:1}
 .cn-root .tplpv-port.l{left:-9px}.cn-root .tplpv-port.r{right:-9px}
+/* ── 只读预览里的真实画布结构：普通分组（容器铺底） / 堆叠（成员收起的一叠） ── */
+.cn-root .tplpv-count{flex:0 0 auto;height:17px;padding:0 6px;border-radius:8.5px;background:var(--sunken);display:inline-flex;align-items:center;font-size:10.5px;font-weight:500;color:var(--fg3)}
+.cn-root .tplpv-nd.t-docgroup{
+  border-radius:18px;
+  background:color-mix(in srgb,var(--card) 72%,transparent);
+  backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);
+  box-shadow:0 12px 32px rgba(0,0,0,.16);
+  transition:background-color .16s var(--ease),box-shadow .16s var(--ease)
+}
+.cn-root .tplpv-nd.t-docgroup:hover{box-shadow:0 16px 38px rgba(0,0,0,.22)}
+.cn-root .tplpv-nd.t-docgroup.on{
+  background:color-mix(in srgb,var(--card) 86%,transparent);
+  box-shadow:0 16px 40px rgba(0,0,0,.24)
+}
+.cn-root .tplpv-nd.t-docgroup .tplpv-al{transition:color .16s var(--ease)}
+.cn-root .tplpv-nd.t-docgroup.on .tplpv-al{color:var(--fg);font-weight:600}
+.cn-root .tplpv-nd.t-docgroup.on .tplpv-count{color:var(--fg2)}
+.cn-root[data-theme=light] .tplpv-nd.t-docgroup{box-shadow:0 12px 32px rgba(15,23,42,.1)}
+.cn-root[data-theme=light] .tplpv-nd.t-docgroup:hover{box-shadow:0 16px 38px rgba(15,23,42,.14)}
+.cn-root[data-theme=light] .tplpv-nd.t-docgroup.on{box-shadow:0 16px 40px rgba(15,23,42,.16)}
+
+/* ── 堆叠：和画布 .stack-card 同一套表象 —— 最多 3 张真实成员卡，front 完整在最上，
+      b1 缩小露右边、b2 露左边，悬停向两边扇开；不再用伪元素假卡顶替 ── */
+.cn-root .tplpv-nd.t-stack{
+  border-radius:12px;isolation:isolate;
+  background:transparent;
+}
+.cn-root .tplpv-nd.t-stack:hover,
+.cn-root .tplpv-nd.t-stack.on{box-shadow:none}
+.cn-root .tplpv-nd.t-stack .tplpv-al{transition:color .16s var(--ease)}
+.cn-root .tplpv-nd.t-stack.on .tplpv-al{color:var(--fg);font-weight:600}
+.cn-root .tplpv-nd.t-stack.on .tplpv-count{color:var(--fg2)}
+.cn-root .tplpv-stack{position:absolute;inset:0}
+.cn-root .tplpv-stack-card{position:absolute;left:0;top:50%;width:100%;height:100%;border-radius:12px;overflow:hidden;background:var(--card);box-shadow:0 4px 14px #00000038;transform-origin:50% 50%;translate:0 -50%;transition:transform var(--d-spatial) var(--e-std),box-shadow var(--d-quick) var(--e-std);pointer-events:none}
+.cn-root .tplpv-stack-card.b1,.cn-root .tplpv-stack-card.b2{height:auto;max-height:100%;transform-origin:50% 100%}
+.cn-root .tplpv-stack-card.b1{transform:translate(14%) scale(.86)}
+.cn-root .tplpv-stack-card.b2{transform:translate(-14%) scale(.86)}
+@media (hover:hover) and (pointer:fine){
+  .cn-root .tplpv-nd.t-stack:hover .tplpv-stack-card.b1{transform:translate(24%) rotate(7deg) scale(.88)}
+  .cn-root .tplpv-nd.t-stack:hover .tplpv-stack-card.b2{transform:translate(-24%) rotate(-7deg) scale(.88)}
+}
+.cn-root .tplpv-nd.t-stack.on .tplpv-stack-card.front{box-shadow:0 0 0 1.5px var(--hi),0 4px 14px #00000038}
+.cn-root .tplpv-stack-card img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.cn-root .tplpv-stack-card.is-text,.cn-root .tplpv-stack-card.is-ph{aspect-ratio:auto}
+.cn-root .tplpv-stack-txt{width:100%;height:100%;padding:12px;font-size:12px;line-height:1.5;color:var(--fg1);font-weight:600;overflow:hidden;background:var(--card);text-align:left;white-space:pre-wrap}
+.cn-root .tplpv-stack-card.b1 .tplpv-stack-txt,.cn-root .tplpv-stack-card.b2 .tplpv-stack-txt{min-height:100%}
+.cn-root .tplpv-stack-ph{width:100%;height:100%;display:grid;place-items:center;color:var(--fg3);background:var(--s2)}
+.cn-root .tplpv-stack-empty{position:absolute;inset:0;border-radius:12px;background:var(--card-hi);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:0 16px;color:var(--fg3);font-size:11.5px;text-align:center}
+@media (prefers-reduced-motion:reduce){
+  .cn-root .tplpv-stack-card{transition:none}
+}
+
 
 .cn-root .tplpv-panel{position:absolute;z-index:5;border-radius:18px;background:var(--card);box-shadow:0 18px 44px rgba(0,0,0,.34);padding:12px 14px;cursor:default}
 .cn-root .tplpv-refs{display:flex;flex-wrap:wrap;gap:6px}

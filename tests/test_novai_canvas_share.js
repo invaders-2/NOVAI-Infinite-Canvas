@@ -144,7 +144,8 @@ function testShareDoc() {
     assert.equal(byId.get('d').table.title, '需求表');
     assert.equal(byId.get('e').kind, 'text');
     assert.equal(byId.get('e').text, '便签内容');
-    assert.equal(byId.get('f').kind, 'text');
+    assert.equal(byId.get('f').kind, 'group');
+    assert.deepEqual(byId.get('f').children, ['a']);
     assert.equal(preview.edges.length, 1);
     assert.deepEqual(preview.edges[0], { id: 'e1', from: 'c', to: 'a' });
 

@@ -25,14 +25,19 @@ import { addToTimeline, clipable } from "../playlist";
 import { growGroupFrames, growOwnerFrames, memberIdsDeep, minGroupSize, reconcileGroups } from "../groupFit";
 import { bodyBox, snapToGuides, unionBox, type Box, type Guide } from "../snapGuides";
 import { edgePathD, edgeSideOf, inPoint, outPoint } from "../edgeGeometry";
+import { EDGE_PAN_SPEED, EDGE_PAN_ZONE, edgePanVelocity } from "../edgePan";
+import { edgePanUpdateLocked, edgePanZone, type EdgeZone } from "../edgePan";
 
 type Drag =
   | { kind: "pan"; sx: number; sy: number; vx: number; vy: number; moved: boolean }
   | { kind: "node"; start: { x: number; y: number }; moved: boolean; orig: Array<{ id: string; x: number; y: number }>; pos?: Map<string, { x: number; y: number }>; /** 指针进了助手面板：节点冻结回原位，只留跟随指针的 ghost */ frozen?: boolean; /** ⌥ / Alt 拖动：松手把副本落到拖到的位置，原节点不动 */ copy?: "plain" | "edges" }
   | { kind: "resize"; id: string; sx: number; sy: number; w: number; h: number; ar: number; keepRatio: boolean; /** 拖动时允许的最小宽高（普通分组 = 成员包围盒 + GROUP_PAD） */ minW: number; minH: number }
   | { kind: "conn" }
-  | { kind: "marq"; sx: number; sy: number; base: Set<string>; moved: boolean; /** 上一次的命中集合签名（节点顺序稳定，拼串即可）：没变就不再写 store */ hitKey?: string }
+  | { kind: "marq"; sx: number; sy: number; base: Set<string>; moved: boolean; /** 上一次的命中集合签名（节点顺序稳定，拼串即可）：没变就不再写 store */ hitKey?: string; /** 起点锚定的世界坐标 + 指针最后的 client 位置：画布自动平移后靠这两个值重算矩形 */ anchor: { x: number; y: number }; cx: number; cy: number; /** 2 = 右键按住拖动框选（按下没动就松手仍然弹空白右键菜单） */ btn?: number; /** 按下时落在哪几条边缘带内；locked 是本次拖拽里仍禁止平移的方向（初始 = startZone，离开过该带后永久放开） */ startZone: EdgeZone; locked: EdgeZone }
   | { kind: "asset"; id: string; sx: number; sy: number; orig: { x: number; y: number }; moved: boolean };
+
+/** 框选拖动（左键 / 右键共用同一条 marq 路径） */
+type Marq = Extract<Drag, { kind: "marq" }>;
 
 /** 按几何重写受影响的边（pos 传拖动态；不传则用文档里的位置还原） */
 function paintEdges(doc: CanvasDoc, ids: Set<string>, pos?: Map<string, { x: number; y: number }>) {
@@ -121,8 +126,12 @@ export function Viewport() {
     return map;
   }, [doc, models, store]);
   const vpRef = useRef<HTMLDivElement>(null); const worldRef = useRef<HTMLDivElement>(null); const drag = useRef<Drag | null>(null); const space = useRef(false);
-  const [marq, setMarq] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [panning, setPanning] = useState(false);
+  const marqueeRef = useRef<HTMLDivElement | null>(null);
+  /** 边缘自动平移的 rAF：左右键框选共用；last 是上一帧时间戳，按 dt 积分保证与帧率无关 */
+  const edgePan = useRef({ raf: 0, last: 0 });
+  /** 右键框选松手的时间：Windows 上 contextmenu 在 mouseup 之后才发，靠它避免菜单弹第二次 */
+  const rightUpAt = useRef(0);
   /** 拖动节点时的对齐参考线（世界坐标） */
   const [guides, setGuidesState] = useState<Guide[]>([]); const guidesRef = useRef(0);
   const setGuides = (g: Guide[]) => { if (!g.length && !guidesRef.current) return; guidesRef.current = g.length; setGuidesState(g); };
@@ -214,6 +223,65 @@ export function Viewport() {
     return null;
   };
   useEffect(() => { ctl.vp = vpRef.current; }, [ctl]);
+
+  const stopEdgePan = () => { const s = edgePan.current; if (s.raf) cancelAnimationFrame(s.raf); s.raf = 0; s.last = 0; };
+  const hideMarquee = () => { const el = marqueeRef.current; if (el) el.style.display = "none"; };
+  /** 起点锚在世界坐标：自动平移后锚点的屏幕位置跟着走，矩形才会一直往拖的方向延伸（而不是钉在屏幕上不动） */
+  const refreshMarquee = (d: Marq) => {
+    const vp = vpRef.current; if (!vp) return;
+    const r = vp.getBoundingClientRect(); const v = store.state.view;
+    const ax = r.left + v.x + d.anchor.x * v.k, ay = r.top + v.y + d.anchor.y * v.k;
+    const el = marqueeRef.current;
+    if (el) {
+      el.style.display = "block";
+      el.style.left = Math.min(d.cx, ax) - r.left + "px"; el.style.top = Math.min(d.cy, ay) - r.top + "px";
+      el.style.width = Math.abs(d.cx - ax) + "px"; el.style.height = Math.abs(d.cy - ay) + "px";
+    }
+    const a = ctl.toWorld(Math.min(d.cx, ax), Math.min(d.cy, ay)), b = ctl.toWorld(Math.max(d.cx, ax), Math.max(d.cy, ay));
+    const hidden = hiddenIds(store.state.doc.nodes);
+    // 分组框只有被完整框住才选中（框住组里几个节点时不把整个组拖着走）
+    const hit = store.state.doc.nodes.filter((n) => !hidden.has(n.id) && (n.kind === "group" && !isStack(n) ? n.x >= a.x && n.x + n.w <= b.x && n.y >= a.y && n.y + n.h + 24 <= b.y : n.x < b.x && n.x + n.w > a.x && n.y < b.y && n.y + n.h + 24 > a.y)).map((n) => n.id);
+    // 命中集合没变就别写 store：框选时指针每动一下都会走到这里，而 sel 一变，
+    // 工具条 / 生成面板 / 连线层 / 每个节点全要重渲一次（选区其实一像素都没变）。
+    const key = hit.join("\u0000");
+    if (key !== d.hitKey) { d.hitKey = key; store.setUI({ sel: new Set([...d.base, ...hit]), edge: null }); }
+  };
+  /** pointermove 与 rAF 共用：先按当前指针更新方向锁（解禁后本次拖拽一直有效），再算这帧速度 */
+  const syncEdgePan = (d: Marq, rect: DOMRect) => {
+    d.locked = edgePanUpdateLocked(d.locked, rect, { x: d.cx, y: d.cy }, EDGE_PAN_ZONE);
+    return edgePanVelocity(rect, { x: d.cx, y: d.cy }, EDGE_PAN_ZONE, EDGE_PAN_SPEED, d.locked);
+  };
+  /** 指针停在边缘不动也要继续平移：rAF 里按 dt 积分，不依赖 pointermove */
+  const edgePanFrame = (now: number) => {
+    const s = edgePan.current; const d = drag.current; const vp = vpRef.current;
+    if (!d || d.kind !== "marq" || !d.moved || !vp) { s.raf = 0; s.last = 0; return; }
+    const v = syncEdgePan(d, vp.getBoundingClientRect());
+    // 夹一下单帧时长：正常 60fps 下 dt ≈ 0.0167，偶发长任务（首次框选要挂载面板）也要按真实时间补上，
+    // 否则一帧卡 200ms 就少走 120px、看起来像「变速」；0.5s 上限只用于挡住标签页挂起后的巨型回跳
+    const dt = s.last ? Math.min(.5, (now - s.last) / 1000) : 0;
+    s.last = now;
+    if (!v.vx && !v.vy) { s.raf = 0; s.last = 0; return; }
+    if (dt > 0) { const view = store.state.view; store.setView({ ...view, x: view.x + v.vx * dt, y: view.y + v.vy * dt }); }
+    refreshMarquee(d);
+    s.raf = requestAnimationFrame(edgePanFrame);
+  };
+  const startEdgePan = () => {
+    const s = edgePan.current; const d = drag.current; const vp = vpRef.current;
+    if (s.raf || !d || d.kind !== "marq" || !d.moved || !vp) return;
+    const v = syncEdgePan(d, vp.getBoundingClientRect());
+    if (!v.vx && !v.vy) return;
+    s.last = 0; s.raf = requestAnimationFrame(edgePanFrame);
+  };
+  // 组件卸载 / 窗口失焦：停 rAF，框选态也一起收掉，别让画布自己一直走
+  useEffect(() => {
+    const halt = () => {
+      stopEdgePan();
+      if (drag.current?.kind === "marq") { drag.current = null; hideMarquee(); if (store.state.ui.marquee) store.setUI({ marquee: false }); }
+    };
+    addEventListener("blur", halt);
+    return () => { removeEventListener("blur", halt); stopEdgePan(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store]);
 
   // 视图变换命令式落地：store 里的 view 照旧更新（ctl.toWorld / 小地图 / 连线端点都读它），
   // 但只有这里写 DOM——平移到不写 --zinv，缩放时 --zinv 变化才写一次；每帧最多一次（rAF 合并）。
@@ -364,8 +432,20 @@ export function Viewport() {
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     closePop();
     const vp = vpRef.current!; const st = store.state; const t = e.target as HTMLElement;
-    // 右键只出菜单：平移已改成中键 / 空格，右键若继续走下面的分支会误拖节点或清掉选择
-    if (e.button === 2) return;
+    stopEdgePan();
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    // 右键：按在节点上保持现状（只出节点菜单，不框选 / 不拖节点）；按在空白处先记下起点，
+    // 移动超过 4px 才真正进框选，没动就松手仍然弹原来那个空白菜单（菜单在 pointerup 里弹）
+    if (e.button === 2) {
+      // 新的一次右键：清掉上一次松手的抑制窗口，否则很快再右键节点会弹不出节点菜单
+      rightUpAt.current = 0;
+      const nodeEl = t.closest(".node") as HTMLElement | null;
+      if (nodeEl || st.ui.pick || st.ui.replace || st.ui.cmtMode) return;
+      // 先不抓 pointer capture：素材库 chip / 输入框这些自带右键菜单的子元素要先拿到 contextmenu
+      const startZone = edgePanZone(vp.getBoundingClientRect(), { x: e.clientX, y: e.clientY }, EDGE_PAN_ZONE);
+      drag.current = { kind: "marq", sx: e.clientX, sy: e.clientY, base: additive ? new Set(st.ui.sel) : new Set(), moved: false, anchor: ctl.toWorld(e.clientX, e.clientY), cx: e.clientX, cy: e.clientY, btn: 2, startZone, locked: { ...startZone } };
+      return;
+    }
     if (e.button === 1 || space.current) { e.preventDefault(); drag.current = { kind: "pan", sx: e.clientX, sy: e.clientY, vx: st.view.x, vy: st.view.y, moved: true }; setPanning(true); vp.setPointerCapture(e.pointerId); return; }
     if (t.closest(".nhead .t.rename")) return;
     const nodeEl = t.closest(".node") as HTMLElement | null;
@@ -438,9 +518,9 @@ export function Viewport() {
     if (st.ui.pick) { store.setUI({ pick: null }); return; }
     if (st.ui.replace) { store.setUI({ replace: null }); return; }
     // 左键拖空白：默认框选（TapNow），触屏和「平移」偏好下拖动平移；Shift / ⌘ 框选时在原选择上追加
-    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
     if (additive || (st.ui.leftDrag === "select" && e.pointerType !== "touch")) {
-      drag.current = { kind: "marq", sx: e.clientX, sy: e.clientY, base: additive ? new Set(st.ui.sel) : new Set(), moved: false };
+      const startZone = edgePanZone(vp.getBoundingClientRect(), { x: e.clientX, y: e.clientY }, EDGE_PAN_ZONE);
+      drag.current = { kind: "marq", sx: e.clientX, sy: e.clientY, base: additive ? new Set(st.ui.sel) : new Set(), moved: false, anchor: ctl.toWorld(e.clientX, e.clientY), cx: e.clientX, cy: e.clientY, startZone, locked: { ...startZone } };
       // 框选拖动期间先不亮选中态：选中描边 / 工具条 / 生成面板 / 加号 / 多选条都等松手
       store.setUI({ marquee: true });
       if (st.ui.editText) (document.getElementById("txtEdit") as HTMLTextAreaElement | null)?.blur();
@@ -504,24 +584,27 @@ export function Viewport() {
       if (over && connJudgeOf(st.doc, { rev: !!c.rev, ids: c.rev ? [c.id] : (c.sources?.length ? c.sources : [c.id]) })(over)) over = null;
       store.setUI({ conn: { ...c, p: ctl.toWorld(e.clientX, e.clientY), over } });
     } else if (d.kind === "marq") {
+      d.cx = e.clientX; d.cy = e.clientY;
+      const rect = vpRef.current?.getBoundingClientRect(); if (rect) syncEdgePan(d, rect);
       if (!d.moved && Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) < 4) return;
-      d.moved = true;
-      const r = vpRef.current!.getBoundingClientRect();
-      setMarq({ x: Math.min(e.clientX, d.sx) - r.left, y: Math.min(e.clientY, d.sy) - r.top, w: Math.abs(e.clientX - d.sx), h: Math.abs(e.clientY - d.sy) });
-      const a = ctl.toWorld(Math.min(e.clientX, d.sx), Math.min(e.clientY, d.sy)), b = ctl.toWorld(Math.max(e.clientX, d.sx), Math.max(e.clientY, d.sy));
-      const hidden = hiddenIds(st.doc.nodes);
-      // 分组框只有被完整框住才选中（框住组里几个节点时不把整个组拖着走）
-      const hit = st.doc.nodes.filter((n) => !hidden.has(n.id) && (n.kind === "group" && !isStack(n) ? n.x >= a.x && n.x + n.w <= b.x && n.y >= a.y && n.y + n.h + 24 <= b.y : n.x < b.x && n.x + n.w > a.x && n.y < b.y && n.y + n.h + 24 > a.y)).map((n) => n.id);
-      // 命中集合没变就别写 store：框选时指针每动一下都会走到这里，而 sel 一变，
-      // 工具条 / 生成面板 / 连线层 / 每个节点全要重渲一次（选区其实一像素都没变）。
-      const key = hit.join("\u0000");
-      if (key !== d.hitKey) { d.hitKey = key; store.setUI({ sel: new Set([...d.base, ...hit]), edge: null }); }
+      if (!d.moved) {
+        d.moved = true;
+        if (d.btn === 2) {
+          // 越过 4px 才接管手势：关掉子元素可能已弹出的右键菜单、抓指针（按下时不抢 capture）
+          closePop();
+          vpRef.current?.setPointerCapture(e.pointerId);
+          store.setUI({ marquee: true });
+        }
+      }
+      refreshMarquee(d);
+      startEdgePan();
     }
   }, [store, ctl]);
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
     // 松手 / pointercancel：框选态一律复位 —— 放在 drag 早退之前，任何松手路径都不能把它卡住，
     // 否则选中态（工具条 / 面板 / 选中描边 / 加号 / 多选条）会一直不出来
+    stopEdgePan();
     if (store.state.ui.marquee) store.setUI({ marquee: false });
     const d = drag.current; if (!d) return; drag.current = null; setPanning(false); const st = store.state;
     const nasDrop = nasOverRef.current;
@@ -535,8 +618,11 @@ export function Viewport() {
       return;
     }
     if (d.kind === "pan" && !d.moved) { if (st.ui.editText) (document.getElementById("txtEdit") as HTMLTextAreaElement | null)?.blur(); store.setUI({ sel: new Set(), edge: null, editCell: null }); }
-    // 单击画布空白处（没拖动）= 收起左侧素材库 / 生成历史抽屉；拖动平移、框选不收
-    if ((d.kind === "pan" || d.kind === "marq") && !d.moved && (st.ui.drawer === "assets" || st.ui.drawer === "history")) store.setUI({ drawer: null });
+    // 单击画布空白处（没拖动）= 收起左侧素材库 / 生成历史抽屉；拖动平移、框选不收。
+    // 右键没拖动的松手是右键菜单，不算「单击空白」——不再顺手收一次抽屉
+    if (!(d.kind === "marq" && d.btn === 2)) {
+      if ((d.kind === "pan" || d.kind === "marq") && !d.moved && (st.ui.drawer === "assets" || st.ui.drawer === "history")) store.setUI({ drawer: null });
+    }
     // 调整组内节点大小后，只把所属普通分组扩到包住它（只扩不缩、x/y 不变）；移动组员仍走 reconcileGroups
     if (d.kind === "resize") {
       const next = growOwnerFrames(store.state.doc, [d.id]);
@@ -596,7 +682,15 @@ export function Viewport() {
       // 普通分组：拖进框里就加入，拖出框就移出，框扩大包住组员（与拖动同一步撤销）
       else { const next = reconcileGroups(store.state.doc, [...dragged]); if (next !== store.state.doc) store.mutate(() => next, { history: false }); }
     }
-    if (d.kind === "marq") { setMarq(null); if (!d.moved) store.setUI({ sel: d.base, edge: null, editCell: null }); }
+    if (d.kind === "marq") {
+      hideMarquee();
+      if (d.btn === 2) {
+        // 右键拖动过 = 框选完，不再弹菜单；按下没动就松手 = 原来的空白右键菜单
+        rightUpAt.current = performance.now();
+        // pointercancel 不是用户松手，不弹菜单
+        if (!d.moved && e.type !== "pointercancel") blankMenu(ctl, { x: e.clientX, y: e.clientY }, ctl.toWorld(e.clientX, e.clientY));
+      } else if (!d.moved) store.setUI({ sel: d.base, edge: null, editCell: null });
+    }
     if (d.kind === "conn") {
       vpRef.current?.closest(".cn-root")?.classList.remove("connecting"); const c = st.ui.conn; store.setUI({ conn: null }); if (!c) return;
       if (!c.over && Math.hypot(e.clientX - c.sx, e.clientY - c.sy) < 5) { portMenu(ctl, store.node(c.id)!, c.rev ? "in" : "out", { x: e.clientX + 14, y: e.clientY - 20 }); return; }
@@ -728,7 +822,9 @@ export function Viewport() {
 
   const onContext = (e: React.MouseEvent) => {
     e.preventDefault();
-    // 右键菜单只在这里出：右键按下不再开始拖动，不会和 pointerup 各弹一次
+    // 右键空白处可能正在憋框选：菜单等 pointerup 再决定弹不弹；pointerup 已经弹过的
+    // （Windows 上 contextmenu 在 mouseup 之后才发）也别再弹一次
+    if ((drag.current?.kind === "marq" && drag.current.btn === 2) || performance.now() - rightUpAt.current < 400) return;
     const nodeEl = (e.target as HTMLElement).closest(".node") as HTMLElement | null;
     if (nodeEl) { const id = nodeEl.dataset.id!; if (!store.state.ui.sel.has(id)) store.setUI({ sel: new Set([id]), edge: null }); nodeMenu(ctl, { x: e.clientX, y: e.clientY }); }
     else blankMenu(ctl, { x: e.clientX, y: e.clientY }, ctl.toWorld(e.clientX, e.clientY));
@@ -785,7 +881,7 @@ export function Viewport() {
         <PeerCursors />
       </div>
       {nasHint ? <div className="nas-drop-hint" aria-hidden="true"><Icon name="folder" /><span>松手放入网盘素材</span><em>引用模式 · 只记网盘路径，不占画布空间</em></div> : null}
-      {marq ? <div id="marquee" style={{ display: "block", left: marq.x, top: marq.y, width: marq.w, height: marq.h }} /> : null}
+      <div id="marquee" ref={marqueeRef} style={{ display: "none" }} />
     </div>
   );
 }

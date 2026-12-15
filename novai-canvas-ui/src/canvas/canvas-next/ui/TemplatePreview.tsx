@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { MENTION_RE } from "../mentions";
+import { collapsedOwnerOf, isStackPreviewNode, previewTableOf, visiblePreviewNodes } from "./shareDoc";
 import "./template-panel.css";
 
 /* ---------- 首页模板（web/src/pages/home/templates.js）的读取与适配 ---------- */
@@ -12,13 +13,62 @@ export type HomeNode = {
 export type HomeTemplate = {
   id: string; title: string; cat?: string; media?: string; video?: string; desc?: string; agent?: string; nodes: HomeNode[];
 };
-/** 与 Chrome 的 TplEntry 结构兼容；home 字段承载首页模板原始定义 */
+export type PreviewDoc = { nodes: PreviewDocNode[]; edges: Array<{ id: string; from: string; to: string }> };
+/** 与 Chrome 的 TplEntry 结构兼容；新模板带 doc，旧首页模板才带 home */
 export type HomeEntry = {
   id: string; name: string; summary: string; tags: string[]; chips: string[]; category: string;
-  steps: Array<{ title: string; detail: string }>; nodes: number; edges: number; publishedAt: number; home: HomeTemplate;
+  steps: Array<{ title: string; detail: string }>; nodes: number; edges: number; publishedAt: number;
+  home?: HomeTemplate; doc?: PreviewDoc; cover?: string; agent?: string;
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
+const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
+const firstText = (...values: unknown[]): string => {
+  for (const value of values) if (typeof value === "string" && value.trim()) return value;
+  return "";
+};
+
+/** 真实画布把标题 / 提示词 / 参数 / 正文 / 表格放在 data.gen.* 与 data.table：预览读取前做一层同口径兜底 */
+export function normalizePreviewDocNode(raw: unknown): PreviewDocNode {
+  const node = asRecord(raw) || {};
+  const kind = typeof node.kind === "string" ? node.kind : "";
+  const data = asRecord(node.data);
+  const gen = data ? asRecord(data.gen) : null;
+  const table = asRecord(node.table) || (data ? asRecord(data.table) : null);
+  const hist = gen && Array.isArray(gen.hist) ? gen.hist : [];
+  let hi = 0;
+  if (gen) {
+    const n = Number(gen.hi);
+    if (Number.isFinite(n) && n >= 0) hi = Math.min(Math.trunc(n), Math.max(0, hist.length - 1));
+  }
+  const chosen = hist.length ? asRecord(hist[hi]) || asRecord(hist[hist.length - 1]) : null;
+
+  const out: Record<string, unknown> = { ...node };
+  let title = firstText(node.title, gen?.title);
+  if (!title && kind === "table") title = firstText(table?.title);
+  if (!title && kind === "group") title = firstText(node.text);
+  out.title = title;
+  out.prompt = firstText(node.prompt, gen?.prompt);
+  let text = str(node.text);
+  if (kind === "text") { const histText = chosen ? str(chosen.text) : ""; if (histText.trim()) text = histText; }
+  out.text = text;
+  const params = asRecord(node.params) || (gen ? asRecord(gen.params) : null);
+  if (params) out.params = params as PreviewDocNode["params"];
+  if (table) out.table = table as PreviewDocNode["table"];
+  return out as unknown as PreviewDocNode;
+}
+
+/** doc 校验：必须是对象且带非空 nodes 数组；空 nodes / 非数组都不算合法 doc */
+export function toPreviewDoc(raw: unknown): PreviewDoc | null {
+  if (!raw || typeof raw !== "object") return null;
+  const doc = raw as { nodes?: unknown; edges?: unknown };
+  if (!Array.isArray(doc.nodes) || doc.nodes.length === 0) return null;
+  return {
+    ...(raw as Record<string, unknown>),
+    nodes: doc.nodes.map((node) => normalizePreviewDocNode(node)),
+    edges: (Array.isArray(doc.edges) ? doc.edges : []) as PreviewDoc["edges"],
+  };
+}
 function toHomeTemplate(raw: unknown): HomeTemplate | null {
   if (!raw || typeof raw !== "object") return null;
   const t = raw as Record<string, unknown>;
@@ -51,11 +101,30 @@ export async function loadHomeEntries(): Promise<{ entries: HomeEntry[]; cats: R
     // @ts-ignore 首页模板是 JS 数据模块（同源、无 .d.ts）
     const mod = (await import("../../../../../web/src/pages/home/templates.js")) as { TEMPLATES?: unknown; CATS?: unknown };
     const list = Array.isArray(mod.TEMPLATES) ? mod.TEMPLATES : [];
-    const templates = list.flatMap((x) => { const t = toHomeTemplate(x); return t ? [t] : []; });
+    const templates: HomeEntry[] = [];
+    for (const x of list) {
+      if (!x || typeof x !== "object") continue;
+      const t = x as Partial<HomeTemplate> & { doc?: unknown };
+      const id = str(t.id), title = str(t.title);
+      if (!id || !title) continue;
+      if (t.doc !== undefined && t.doc !== null) {
+        const doc = toPreviewDoc(t.doc);
+        if (!doc) continue;
+        const cat = t.cat || "";
+        templates.push({
+          id, name: title, summary: t.desc || "", tags: cat ? [cat] : [], chips: cat ? [cat] : [],
+          category: cat, steps: [], nodes: doc.nodes.length, edges: doc.edges?.length || 0, publishedAt: 0,
+          doc, cover: t.media || "", agent: t.agent || "",
+        });
+        continue;
+      }
+      const home = toHomeTemplate(t);
+      if (home) templates.push(entryOf(home));
+    }
     if (!templates.length) console.warn("[template] 首页模板数据为空，公共模板暂用空列表");
     const cats: Record<string, string> = {};
     for (const c of Array.isArray(mod.CATS) ? mod.CATS : []) { const name = str(c); if (name && name !== "全部") cats[name] = name; }
-    return { entries: templates.map(entryOf), cats, error: "" };
+    return { entries: templates, cats, error: "" };
   } catch (err) {
     console.warn("[template] 读取首页模板失败，公共模板暂用空列表", err);
     return { entries: [], cats: {}, error: "" };
@@ -72,6 +141,10 @@ export type PreviewDocNode = {
   table?: { title?: string; columns?: string[]; rows?: string[][] } | null;
   /** doc 里节点上带的结果图（我的模板封面/预览） */
   cover?: string;
+  /** 分组 / 堆叠里的成员 id（保留原顺序） */
+  children?: string[];
+  /** 画布节点原数据（只读）：data.stack 标堆叠，data.color 是分组底色等 */
+  data?: Record<string, unknown>;
 };
 const CANVAS_RATIO: Record<string, string> = { square: "1:1", portrait43: "3:4", "3:4": "3:4", "4:3": "4:3", wide: "16:9", "16:9": "16:9", "9:16": "9:16", ultrawide: "16:9" };
 export function homeToDoc(home: HomeTemplate): { nodes: PreviewDocNode[]; edges: Array<{ id: string; from: string; to: string }> } {
@@ -108,13 +181,16 @@ export function homeToDoc(home: HomeTemplate): { nodes: PreviewDocNode[]; edges:
 type GNode = {
   id: string; idx: number; key?: string; type: string; title: string; node: HomeNode | PreviewDocNode;
   x: number; y: number; w: number; h: number; prompt?: string; text?: string; ratio?: string; video?: boolean; example?: boolean; cover?: string; asset?: string;
+  children?: string[]; data?: Record<string, unknown>; stack?: boolean; memberCount?: number;
+  /** 堆叠露出的前 3 个真实成员卡片（按 children 顺序，第 1 张在最前） */
+  stackCards?: PreviewStackCard[];
 };
 type GEdge = { from: GNode; to: GNode };
 const RATIO_SIZE: Record<string, [number, number]> = {
   square: [260, 260], portrait43: [240, 320], "3:4": [240, 320], "4:3": [300, 225],
   wide: [320, 180], "16:9": [320, 180], "9:16": [200, 356], ultrawide: [320, 140],
 };
-const KIND_LABEL: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频", table: "表格" };
+const KIND_LABEL: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频", table: "表格", group: "分组" };
 const RATIO_LABEL: Record<string, string> = { square: "1:1", portrait43: "3:4", wide: "16:9", ultrawide: "16:9", "16:9": "16:9", "9:16": "9:16", "3:4": "3:4", "4:3": "4:3" };
 const ratioLabel = (r?: string) => (r ? RATIO_LABEL[r] || r : "自动比例");
 function homeSize(n: HomeNode): [number, number] {
@@ -163,21 +239,69 @@ function homeGraph(home: HomeTemplate): { nodes: GNode[]; edges: GEdge[]; width:
   const height = Math.max(...nodes.map((n) => n.y + n.h), 0) + PAD * 2;
   return { nodes, edges, width, height };
 }
-function docGraph(doc: { nodes: PreviewDocNode[]; edges: Array<{ id: string; from: string; to: string }> } | null | undefined): { nodes: GNode[]; edges: GEdge[]; width: number; height: number } {
-  const nodes: GNode[] = [];
-  (doc?.nodes || []).forEach((raw, i) => {
-    if (!raw || !raw.id || !raw.kind) return;
-    nodes.push({
-      id: raw.id, idx: i, key: raw.id, type: raw.kind, title: raw.title || KIND_LABEL[raw.kind] || "节点", node: raw,
-      x: raw.x, y: raw.y, w: raw.w, h: raw.h, prompt: raw.prompt, text: raw.text, cover: raw.cover, asset: raw.asset,
+export type PreviewStackCard = {
+  id: string; kind: string; title: string; src: string; text: string; w: number; h: number;
+};
+const STACK_CARD_COUNT = 3;
+const STACK_TEXT_MAX = 160;
+const VIDEO_FILE_RE = /\.(mp4|webm|mov|m4v)(\?|#|$)/i;
+
+/** 一张成员卡片的画面：图片取预览封面 / 素材，视频只取封面帧（本地视频由后端抽帧），文本取正文摘录；缺图返回空串由界面给占位 */
+function stackCardSrc(n: PreviewDocNode): string {
+  if (n.kind === "image") return n.cover || n.asset || "";
+  if (n.kind !== "video") return "";
+  const raw = n.cover || "";
+  if (!raw) return "";
+  if (!VIDEO_FILE_RE.test(raw)) return raw;
+  return /^\/(?:assets|output)\//i.test(raw) ? "/api/media-preview?w=768&url=" + encodeURIComponent(raw) : "";
+}
+
+/** 与画布 stackCover 同口径：按 children 顺序取前 3 个真实成员（悬空 id 跳过；嵌套分组只占一张占位卡） */
+export function stackCards(raw: PreviewDocNode, byId: Map<string, PreviewDocNode>): PreviewStackCard[] {
+  const children = Array.isArray(raw.children) ? raw.children : [];
+  return children.map((id) => byId.get(id)).filter((n): n is PreviewDocNode => !!n).slice(0, STACK_CARD_COUNT).map((n) => ({
+    id: n.id, kind: n.kind, title: n.title || KIND_LABEL[n.kind] || n.kind,
+    src: stackCardSrc(n),
+    text: n.kind === "text" ? (n.text || "").slice(0, STACK_TEXT_MAX) : "",
+    w: n.w, h: n.h,
+  }));
+}
+export function docGraph(doc: { nodes: PreviewDocNode[]; edges: Array<{ id: string; from: string; to: string }> } | null | undefined): { nodes: GNode[]; edges: GEdge[]; width: number; height: number } {
+  const indexById = new Map<string, number>();
+  (doc?.nodes || []).forEach((raw, i) => { if (raw && raw.id && !indexById.has(raw.id)) indexById.set(raw.id, i); });
+  const all = (doc?.nodes || []).filter((raw): raw is PreviewDocNode => !!raw && !!raw.id && !!raw.kind);
+  const docById = new Map<string, PreviewDocNode>();
+  for (const raw of all) if (!docById.has(raw.id)) docById.set(raw.id, raw);
+  const nodes: GNode[] = visiblePreviewNodes(all).map((raw) => {
+    const stack = isStackPreviewNode(raw);
+    const group = raw.kind === "group";
+    return {
+      id: raw.id, idx: indexById.get(raw.id) ?? 0, key: raw.id, type: raw.kind,
+      title: raw.title || raw.text || (stack ? "堆叠" : KIND_LABEL[raw.kind] || "节点"), node: raw,
+      x: raw.x, y: raw.y, w: raw.w, h: raw.h, prompt: raw.prompt, text: raw.text,
+      cover: raw.cover, asset: raw.asset,
       video: raw.kind === "video", ratio: raw.params?.ratio,
-    });
+      children: raw.children, data: raw.data, stack,
+      memberCount: group ? (Array.isArray(raw.children) ? raw.children : []).filter((id) => docById.has(id)).length : undefined,
+      stackCards: stack ? stackCards(raw, docById) : undefined,
+    };
   });
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const edges: GEdge[] = (doc?.edges || []).flatMap((e) => {
-    const from = byId.get(e.from); const to = byId.get(e.to);
-    return from && to ? [{ from, to }] : [];
-  });
+  // 普通分组是容器，铺在成员节点下面（和真实画布一致）；堆叠是一张卡，保持原顺序
+  nodes.sort((a, b) => Number(b.type === "group" && !b.stack) - Number(a.type === "group" && !a.stack));
+  const visibleById = new Map(nodes.map((n) => [n.id, n]));
+  // 收进堆叠的成员不单独显示：端点改连到所属可见堆叠；两端落到同一个节点跳过，同一对端点只画一条
+  const owner = collapsedOwnerOf(all);
+  const pairs = new Set<string>();
+  const edges: GEdge[] = [];
+  for (const e of doc?.edges || []) {
+    const from = visibleById.get(e.from) || visibleById.get(owner.get(e.from) || "");
+    const to = visibleById.get(e.to) || visibleById.get(owner.get(e.to) || "");
+    if (!from || !to || from.id === to.id) continue;
+    const pair = from.id + ">" + to.id;
+    if (pairs.has(pair)) continue;
+    pairs.add(pair);
+    edges.push({ from, to });
+  }
   if (!nodes.length) return { nodes, edges, width: 0, height: 0 };
   const minX = Math.min(...nodes.map((n) => n.x)); const minY = Math.min(...nodes.map((n) => n.y));
   nodes.forEach((n) => { n.x = n.x - minX + PAD; n.y = n.y - minY + PAD; });
@@ -187,8 +311,24 @@ function docGraph(doc: { nodes: PreviewDocNode[]; edges: Array<{ id: string; fro
 }
 
 /* ---------- 组件 ---------- */
+/** 选中节点在（已按堆叠重定向的）预览图里的上游输入，详情面板与测试共用。 */
+export function previewUpstream(graph: { edges: GEdge[] }, id: string | null): GNode[] {
+  return id ? graph.edges.filter((e) => e.to.id === id).map((e) => e.from) : [];
+}
+/** 预览里把 @{节点id} 换成可读的 @节点标题（带 #段落 时保留段落）；悬空引用返回空串 */
+export function readablePrompt(text: string | null | undefined, nodes: ReadonlyArray<{ id: string; title?: string }> | null | undefined): string {
+  const src = text || "";
+  if (!src || src.indexOf("@{") < 0) return src;
+  const list = Array.isArray(nodes) ? nodes : [];
+  return src.replace(new RegExp(MENTION_RE.source, "g"), (_raw, id: string, section?: string) => {
+    const n = list.find((x) => x && x.id === id);
+    const title = n && typeof n.title === "string" ? n.title : "";
+    if (!title) return "";
+    return "@" + title + (section ? "#" + section : "");
+  });
+}
 export type TemplatePreviewProps = {
-  entry: { id: string; name: string; personal?: boolean; home?: HomeTemplate; doc?: { nodes: PreviewDocNode[]; edges: Array<{ id: string; from: string; to: string }> } | null };
+  entry: { id: string; name: string; personal?: boolean; category?: string; cover?: string; agent?: string; home?: HomeTemplate; doc?: PreviewDoc | null };
   onClose: () => void;
   onApply?: () => void;
   /** 仅个人模板传入：确认删除并返回错误文案（空串=成功）；确认弹层在预览组件内 */
@@ -226,7 +366,11 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
     setView({ k, x: (r.width - graph.width * k) / 2, y: (r.height - graph.height * k) / 2 });
   }, [graph]);
 
-  useEffect(() => { setSel(null); const t = requestAnimationFrame(fit); return () => cancelAnimationFrame(t); }, [fit]);
+  useEffect(() => {
+    setSel((cur) => (cur && graph.nodes.some((n) => n.id === cur) ? cur : null));
+    const t = requestAnimationFrame(fit);
+    return () => cancelAnimationFrame(t);
+  }, [fit, graph]);
   useEffect(() => { const t = setTimeout(() => setTip(false), 3600); return () => clearTimeout(t); }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key !== "Escape") return; e.preventDefault(); e.stopImmediatePropagation(); onClose(); };
@@ -250,7 +394,8 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
     return { left: left + "px", top: top + "px", width: w + "px" };
   })();
   const selected = selNode && selNode.type !== "label" ? selNode : null;
-  const upstream = selected ? graph.edges.filter((e) => e.to.id === selected.id).map((e) => e.from) : [];
+  const selectedGroup = selected && !entry.home && selected.type === "group" ? selected : null;
+  const upstream = previewUpstream(graph, selected ? selected.id : null);
   const isGen = (n: GNode) => (entry.home ? n.type === "gen" : n.type === "image" || n.type === "video" || n.type === "audio");
 
   return <>
@@ -258,7 +403,7 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
     <div className="tplpv" role="dialog" aria-modal="true" aria-label={entry.name + " 模板预览"}>
       <div className="tplpv-h">
         <h3>{entry.name}</h3>
-        {entry.home?.cat ? <span className="tplpv-chip">{entry.home.cat}</span> : null}
+        {(entry.category || entry.home?.cat) ? <span className="tplpv-chip">{entry.category || entry.home?.cat}</span> : null}
         <span className="tplpv-sp" />
         <span className="tplpv-note">{note || "只读预览 · 拖动空白平移 · 滚轮缩放 · 点节点看详情"}</span>
         {actions ? actions : <>
@@ -298,8 +443,11 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
             const raw = n.node as HomeNode;
             const kind = entry.home ? n.type : n.type;
             const video = entry.home ? (n.example && !!entry.home.video) : false;
-            return <div key={n.id} className={"tplpv-nd t-" + kind + (n.type === "label" ? "" : "") + (sel === n.id ? " on" : "")}
-              data-tplpv-node={n.id} data-tplpv-kind={kind} style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
+            const docGroup = !entry.home && n.type === "group";
+            const stacked = docGroup && !!n.stack;
+            const cards = stacked && n.stackCards ? n.stackCards : [];
+            return <div key={n.id} className={"tplpv-nd t-" + kind + (docGroup ? " t-docgroup" : "") + (stacked ? " t-stack" : "") + (sel === n.id ? " on" : "")}
+              data-tplpv-node={n.id} data-tplpv-kind={kind} data-tplpv-stack={stacked ? "1" : undefined} style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => { e.stopPropagation(); const media = (e.target as Element).closest?.("[data-tplpv-play]"); setSel((cur) => (media ? n.id : cur === n.id ? null : n.id)); }}
             >
@@ -308,6 +456,7 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
                   <Icon name={ICONS[entry.home ? n.type : n.type] || (n.type === "gen" ? "image" : "image")} size="xs" />
                   <span>[{n.idx + 1}] {n.title}</span>
                   {n.example ? <span className="ex">示例效果</span> : null}
+                  {docGroup ? <span className="tplpv-count">{n.memberCount ?? 0} 个成员</span> : null}
                 </div>
                 {entry.home && n.type === "gen" ? (n.example && entry.home.media ? <div className="tplpv-im">
                   {video ? <video src={entry.home.video} poster={entry.home.media} muted loop autoPlay playsInline /> : <img src={entry.home.media} alt="" draggable={false} />}
@@ -320,8 +469,27 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
                     : n.type === "image" ? ((n.asset || n.cover)
                       ? <div className="tplpv-im"><img src={(n.asset || n.cover)!} alt="" draggable={false} /></div>
                       : <div className="tplpv-drop"><Icon name="upload" size="s" /><span>{raw.ref ? "首页上传的参考图会放在这里" : "把图片拖进来"}</span></div>)
-                  : n.type === "group" ? <div className="tplpv-drop"><Icon name="layers" size="s" /><span>把多张图片一起拖进来</span></div>
-                      : n.type === "table" ? <div className="tplpv-tbl">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}</div>
+                  : n.type === "group" ? (docGroup
+                      ? (stacked
+                        ? (cards.length
+                          ? <div className="tplpv-stack">
+                              {cards.map((card, i) => ({ card, i })).reverse().map(({ card, i }) => (
+                                <div key={card.id} data-tplpv-card={card.id} className={"tplpv-stack-card b" + i + (i ? "" : " front") + (card.src ? "" : card.text ? " is-text" : " is-ph")}
+                                  style={i && cards[0] && card.w && card.h ? { aspectRatio: card.w + " / " + card.h } : undefined}>
+                                  {card.src
+                                    ? <img src={card.src} alt="" draggable={false} />
+                                    : card.text
+                                      ? <div className="tplpv-stack-txt">{card.text}</div>
+                                      : <div className="tplpv-stack-ph"><Icon name={ICONS[card.kind] || "layers"} size="s" /></div>}
+                                </div>
+                              ))}
+                            </div>
+                          : <div className="tplpv-stack-empty"><Icon name="layers" size="s" /><span>{n.memberCount ?? 0} 个成员收成一叠</span></div>)
+                        : null)
+                      : <div className="tplpv-drop"><Icon name="layers" size="s" /><span>把多张图片一起拖进来</span></div>)
+                      : n.type === "table" ? (entry.home
+                        ? <div className="tplpv-tbl">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}</div>
+                        : <DocTablePreview table={(n.node as PreviewDocNode).table} />)
                         : n.type === "batch" ? <div className="tplpv-drop"><Icon name="layers" size="s" /><span>表格每一行生成一张</span></div>
                           : entry.home ? <div className="tplpv-drop"><Icon name="video" size="s" /><span>视频提示词</span></div>
                             : <div className="tplpv-txt">{(n.node as PreviewDocNode).text || n.prompt || ""}</div>}
@@ -344,12 +512,23 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
           <div className="tplpv-refs">
             {upstream.length ? upstream.map((u) => <span key={u.id} className="tplpv-ref"><Icon name={ICONS[entry.home ? u.type : u.type] || "image"} size="xs" />{u.title}</span>) : <span className="tplpv-ref muted">没有上游输入</span>}
           </div>
-          <p className="tplpv-prompt">{(() => { const nodes = entry.doc?.nodes || []; const t = selected.prompt || selected.text || ""; return t.replace(new RegExp(MENTION_RE.source, "g"), (_r, id: string) => { const n = nodes.find((x) => x.id === id); return n ? "@" + n.title : ""; }) || (isGen(selected) ? "（运行时按上游输入生成）" : "（无提示词）"); })()}</p>
+          <p className="tplpv-prompt">{selectedGroup
+            ? (selectedGroup.stack
+              ? `堆叠「${selectedGroup.title}」· ${selectedGroup.memberCount ?? 0} 个成员（成员在预览里已收起）`
+              : `分组「${selectedGroup.title}」· ${selectedGroup.memberCount ?? 0} 个成员`)
+            : (() => { const t = selected.prompt || selected.text || ""; return readablePrompt(t, entry.doc?.nodes) || (isGen(selected) ? "（运行时按上游输入生成）" : "（无提示词）"); })()}</p>
           <div className="tplpv-bar">
-            <Icon name={selected.video ? "video" : "image"} size="s" />
-            <b>{isGen(selected) ? (selected.video ? "视频" : "图片") : selected.title}</b>
-            <span>·</span>
-            <span>{ratioLabel(selected.ratio)}</span>
+            {selectedGroup ? <>
+              <Icon name="layers" size="s" />
+              <b>{selectedGroup.title}</b>
+              <span>·</span>
+              <span>{selectedGroup.stack ? "堆叠" : "分组"} · {selectedGroup.memberCount ?? 0} 个成员</span>
+            </> : <>
+              <Icon name={selected.video ? "video" : "image"} size="s" />
+              <b>{isGen(selected) ? (selected.video ? "视频" : "图片") : selected.title}</b>
+              <span>·</span>
+              <span>{ratioLabel(selected.ratio)}</span>
+            </>}
           </div>
         </div> : null}
         <div className="tplpv-zoom" onPointerDown={(e) => e.stopPropagation()}>
@@ -370,6 +549,30 @@ export function TemplatePreview({ entry, onClose, onApply, onDeleteConfirm, onAg
       </div> : null}
     </div>
   </>;
+}
+
+/** 只读预览里的真实多维表格：展示真实表头与前几行 + 行列总数；空数据给明确空态（首页模板的 12 格占位不走这里） */
+function DocTablePreview({ table }: { table?: PreviewDocNode["table"] }) {
+  const t = previewTableOf(table);
+  const truncated = t.truncatedColumns || t.truncatedRows;
+  return <div className="tplpv-dt" data-tplpv-doc-table>
+    {t.totalColumns === 0
+      ? <div className="tplpv-dt-empty"><Icon name="grid" size="s" /><span>暂无表格数据</span></div>
+      : <div className="tplpv-dt-scroll">
+          <table>
+            <thead><tr>{t.columns.map((name, i) => <th key={i} scope="col">{name}</th>)}</tr></thead>
+            <tbody>
+              {t.rows.length === 0
+                ? <tr className="tplpv-dt-none"><td colSpan={t.columns.length}>还没有内容行</td></tr>
+                : t.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell || <span className="tplpv-dt-dim">—</span>}</td>)}</tr>)}
+            </tbody>
+          </table>
+        </div>}
+    <div className="tplpv-dt-foot">
+      <span>{t.totalColumns} 列 × {t.totalRows} 行</span>
+      {truncated ? <span>仅预览前 {t.columns.length} 列 · 前 {t.rows.length} 行</span> : null}
+    </div>
+  </div>;
 }
 
 const isVideoSrc = (s: string) => /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(s);

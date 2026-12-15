@@ -79,7 +79,7 @@ async function main() {
         assert.ok(timeoutPayload, '应触发 onTimeout');
         assert.strictEqual(timeoutPayload.orderId, 'ord_20261204_timeout');
         assert.ok(
-            timeoutPayload.message.includes('3 分钟仍未到账请把订单号发到 support@novai.club'),
+            timeoutPayload.message.includes('3 分钟仍未到账请把订单号发到 support@novai.site'),
             '超时文案必须包含定稿原文'
         );
         assert.ok(
@@ -274,21 +274,21 @@ async function main() {
         );
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: -20, paused: true, disputeDebtCredits: 0 }),
-            '账户欠费 20 积分，已暂停生成，请联系 support@novai.club'
+            '账户欠费 20 积分，已暂停生成，请联系 support@novai.site'
         );
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: 100, paused: true, disputeDebtCredits: 0 }),
-            '账户已暂停生成，请联系 support@novai.club'
+            '账户已暂停生成，请联系 support@novai.site'
         );
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: 100, paused: false, disputeDebtCredits: 0 }),
             ''
         );
-        const segs = helpers.splitPauseHighlight('账户欠费 20 积分，已暂停生成，请联系 support@novai.club');
+        const segs = helpers.splitPauseHighlight('账户欠费 20 积分，已暂停生成，请联系 support@novai.site');
         assert.deepStrictEqual(segs, [
             { text: '账户欠费 20 积分，', paused: false },
             { text: '已暂停生成', paused: true },
-            { text: '，请联系 support@novai.club', paused: false },
+            { text: '，请联系 support@novai.site', paused: false },
         ]);
         const disputeSegs = helpers.splitPauseHighlight('账户有拒付，请联系 NOVAI');
         assert.deepStrictEqual(disputeSegs, [

@@ -84,18 +84,29 @@ ok(/function openProject\(c\) \{ openCanvasUrl\(canvasUrl\(c\)\); \}/.test(home)
 ok(!/function openProject\(c\) \{ openCanvasUrl\(canvasUrl\(c, \{ ctx: 'beat' \}\)\)/.test(home), '不再强制把历史 smart 画布塞进 canvas.html');
 
 /* ───────── [2] 种子规格这一轮不变 ───────── */
-console.log('[2] 种子规格未改（templates.js 字段 + submit / seedFromTemplate 形状）');
+console.log('[2] 种子规格（TplDoc 数据源 + submit / seedFromTemplate 形状）');
 const tpl = read('web/src/pages/home/templates.js');
+const publicTemplates = JSON.parse(read('web/src/pages/home/publicTemplates.json'));
+const tplIds = publicTemplates.templates.map((t) => t.id);
+ok(publicTemplates.version === 2 && Array.isArray(publicTemplates.cats) && publicTemplates.cats.length === 6, 'publicTemplates.json version===2 且有 6 个分类');
+ok(tplIds.length === 10 && ['lookbook-suite', 'editorial-shoe-swap', 'contact-sheet', 'editorial-lighting', 'magazine-spread', 'studio-archive', 'still-life-campaign', 'lookbook-film', 'fashion-reel-relay', 'season-matrix'].every((id) => tplIds.includes(id)), 'publicTemplates.json 有 10 套正确模板 id');
+ok(/export const CATS = publicTemplates\.cats;/.test(tpl) && /export const TEMPLATES = publicTemplates\.templates;/.test(tpl), 'templates.js 从 publicTemplates.json 导出 CATS / TEMPLATES');
+ok(/TEMPLATES\.forEach\(t => \{ TEMPLATE_MAP\[t\.id\] = t; \}\)/.test(tpl), 'TEMPLATE_MAP 按模板 id 建立');
+ok(/TEMPLATE_MAP\['batch'\] = TEMPLATE_MAP\['season-matrix'\];/.test(tpl), "TEMPLATE_MAP['batch'] 是 season-matrix 别名");
 ok(/export const SEED_PREFIX = 'novai_canvas_seed:';/.test(tpl), "templates.js 的 SEED_PREFIX = 'novai_canvas_seed:'");
-for (const field of ['key', 'type', 'title', 'text', 'prompt', 'ratio', 'video', 'inputs', 'col']) {
-    ok(new RegExp('\\b' + field + ':').test(tpl), '模板 node 字段 ' + field + ' 仍在');
-}
+ok(publicTemplates.templates.every((t) => t.doc && Array.isArray(t.doc.nodes) && t.doc.nodes.length > 0 && Array.isArray(t.doc.edges)), '10 套模板都带非空 nodes / edges 的 doc 结构');
+ok(publicTemplates.templates.every((t) => t.doc.nodes.every((n) => typeof n.id === 'string' && typeof n.kind === 'string' && ['x', 'y', 'w', 'h'].every((k) => typeof n[k] === 'number'))), '每套 doc 的节点都有 id/kind/数值坐标');
+ok(publicTemplates.templates.every((t) => t.media === '' && t.video === '' && t.hasRealAssets === false), '公共模板当前无真实素材（media/video 空、hasRealAssets false）');
+ok(publicTemplates.templates.every((t) => typeof t.agent === 'string' && t.agent.length > 0), '每套模板都有 agent');
+ok(publicTemplates.templates.every((t) => ['id', 'title', 'cat', 'desc', 'agent', 'toast'].every((k) => typeof t[k] === 'string' && t[k].length > 0)), '每套模板必填文本字段齐全且非空');
+const publicLook = publicTemplates.templates.find((t) => t.id === 'lookbook-suite');
+const publicStack = publicLook.doc.nodes.find((n) => n.id === 'outfit_stack');
+ok(publicStack && publicStack.kind === 'group' && publicStack.data && publicStack.data.stack === true && Array.isArray(publicStack.children) && publicStack.children.length === 2, 'lookbook-suite 的 outfit_stack 保留 group + data.stack + 2 children');
+const publicSeason = publicTemplates.templates.find((t) => t.id === 'season-matrix');
+const publicTable = publicSeason.doc.nodes.find((n) => n.kind === 'table');
+ok(publicTable && publicTable.table && publicTable.table.columns.length === 4 && publicTable.table.rows.length === 4, 'season-matrix 的 table 有 4 列 × 4 行');
 // images 不是模板里写死的，由首页把上传素材填进 ref 节点（种子里仍是 images:[{url,name,kind}]）
 ok(/images: rs, col: 0/.test(home), '种子里 ref 节点仍写 images: rs（上传素材进种子）');
-const typesInTpl = ['image', 'gen', 'text', 'label', 'group', 'table', 'batch'].filter((t) => new RegExp("type: '" + t + "'").test(tpl));
-ok(typesInTpl.length === 7, '模板里 7 种节点类型都还在（实际 ' + typesInTpl.join(',') + '）');
-ok(/function labelNode\(text, color\)/.test(tpl) && /function refNode\(title\)/.test(tpl) && /function briefNode\(\)/.test(tpl), '模板构造函数 ref/brief/label 未改');
-ok(/export const TEMPLATE_MAP = \{\}/.test(tpl) && /export \{ CATS \}/.test(tpl), 'TEMPLATE_MAP / CATS 导出未改');
 
 const seedFromTpl = sliceBetween(home, 'function seedFromTemplate', 'function useTemplate');
 ok(/const seed = \{ v: 1, nodes, toast: t\.toast \}/.test(seedFromTpl), 'seedFromTemplate 仍是 { v:1, nodes, toast }');
@@ -103,6 +114,10 @@ ok(/if \(opts\.agent\) \{/.test(seedFromTpl) && /seed\.autoSend = true/.test(see
 ok(/if \(copy\.ref && rs\.length\) copy\.images = rs/.test(seedFromTpl), 'ref 节点仍由首页素材填 images');
 ok(/if \(copy\.brief && tx\) copy\.text = tx/.test(seedFromTpl), 'brief 节点仍由输入框文字填 text（tx 非空才填）');
 ok(!/if \(copy\.brief\) copy\.text = tx/.test(seedFromTpl), '输入框为空（tx 为空）时不覆盖 brief 节点的原引导文案');
+const docBranch = sliceBetween(seedFromTpl, 'if (t.doc && Array.isArray(t.doc.nodes)) {', 'const nodes = t.nodes.map');
+ok(/const seed = \{ v: 2, doc: patchTemplateDoc\(t, rs, tx\), toast: t\.toast \}/.test(docBranch), 'seedFromTemplate doc 分支产出 { v:2, doc: patchTemplateDoc(t, rs, tx), toast }');
+ok(/if \(opts\.agent\) \{[\s\S]*?seed\.agent = t\.agent[\s\S]*?seed\.autoSend = true[\s\S]*?seed\.toast = ''/.test(docBranch), 'seedFromTemplate doc 分支同样只有 opts.agent 才 autoSend');
+ok(/return seed;/.test(docBranch), 'seedFromTemplate doc 分支返回 seed');
 
 /* ───────── [3] homeSeed.ts：六类节点翻译 ───────── */
 console.log('[3] novai-canvas-ui homeSeed.ts 读-删-铺-连-居中-交草稿');

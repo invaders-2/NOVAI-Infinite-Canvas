@@ -102,9 +102,9 @@ def test_ffmpeg_default_source(monkeypatch):
     monkeypatch.setenv("NOVAI_DATA_DIR", "/tmp/novai-ffbin-test")
     status = ffbin.status()
     assert status["source"] == "mirror"
-    assert status["base_url"] == "https://updates.novai.club/ffmpeg"
+    assert status["base_url"] == "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1"
     assert status["using_default"] is True
-    assert status["default_base_url"] == "https://updates.novai.club/ffmpeg"
+    assert status["default_base_url"] == "https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1"
     monkeypatch.setenv("NOVAI_FFMPEG_BASE_URL", "http://127.0.0.1:9/custom/")
     status = ffbin.status()
     assert status["base_url"] == "http://127.0.0.1:9/custom"

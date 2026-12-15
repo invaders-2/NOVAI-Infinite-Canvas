@@ -148,8 +148,8 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
     viewState === "dispute"
       ? "账户有拒付，请联系 NOVAI"
       : account.balance < 0
-        ? `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@novai.club`
-        : "账户已暂停生成，请联系 support@novai.club";
+        ? `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@novai.site`
+        : "账户已暂停生成，请联系 support@novai.site";
 
   const popover = (
     <div

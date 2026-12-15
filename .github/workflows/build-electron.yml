@@ -21,6 +21,11 @@ on:
         required: false
         default: ''
         type: string
+      ffmpeg_rebuild:
+        description: '仅换 ffmpeg 版本时勾选：现场编译 LGPL ffmpeg 并生成新清单；默认用仓库固定清单，不编译'
+        required: false
+        default: false
+        type: boolean
   push:
     # 发布候选分支推送触发等价三平台构建（只上传 artifact，不发布；默认分支没有该 workflow，故用精确分支名）
     branches:
@@ -50,6 +55,9 @@ jobs:
         include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && github.event.inputs.platforms) || '[{"platform":"macos-latest","builder":"--mac"},{"platform":"windows-latest","builder":"--win"},{"platform":"ubuntu-latest","builder":"--linux"}]') }}
 
     runs-on: ${{ matrix.platform }}
+    env:
+      # 默认用仓库固定清单；只有 workflow_dispatch 手动勾选 ffmpeg_rebuild 才现场编 ffmpeg 并生成新清单。
+      NOVAI_FFMPEG_REBUILD: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ffmpeg_rebuild == 'true' && '1' || '0' }}
 
     steps:
       - name: Checkout
@@ -154,17 +162,18 @@ jobs:
           python-version: '3.11'
 
       # macOS / Linux 的 ffmpeg 不随包（避开 GPL 分发），改为 LGPL 静态构建 + 客户端按需下载。
-      # 现场从源码编，版本/源码 sha256 钉在 .github/scripts/build-ffmpeg-lgpl.sh。
-      # 编译约 10-20 分钟，prefix 用 actions/cache 缓存；脚本命中缓存时只做 LGPL 校验、跳过编译。
+      # 默认用仓库固定清单（config/ffmpeg/ffmpeg-manifest-<platform>.json），不编译也不上传 ffmpeg；
+      # 只有要发新的 ffmpeg tag 时，手动触发并勾选 ffmpeg_rebuild（NOVAI_FFMPEG_REBUILD=1）才现场从源码编，
+      # 版本/源码 sha256 钉在 .github/scripts/build-ffmpeg-lgpl.sh。prefix 用 actions/cache 缓存。
       - name: Cache LGPL ffmpeg build (macOS/Linux)
-        if: matrix.platform != 'windows-latest'
+        if: matrix.platform != 'windows-latest' && env.NOVAI_FFMPEG_REBUILD == '1'
         uses: actions/cache@v4
         with:
           path: build/ffmpeg-prefix
           key: ffmpeg-lgpl-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/build-ffmpeg-lgpl.sh', '.github/scripts/verify-ffmpeg-lgpl.sh') }}
 
       - name: Build LGPL ffmpeg (macOS/Linux)
-        if: matrix.platform != 'windows-latest'
+        if: matrix.platform != 'windows-latest' && env.NOVAI_FFMPEG_REBUILD == '1'
         timeout-minutes: 60
         run: bash .github/scripts/build-ffmpeg-lgpl.sh
 
@@ -222,7 +231,8 @@ jobs:
       #   PyInstaller 二进制（NOVAI / NOVAI.exe，onedir，--contents-directory .）
       #   + static/config/workflows 与 server 的非 .py 数据文件
       #   + 拆分图层大依赖只出 wheel 汇总清单（NOVAI_PYDEPS_WHEELS=1，不随包）
-      #   + macOS/Linux 的 ffmpeg 清单（NOVAI_FFMPEG_SRC，由上一步写进 GITHUB_ENV；Windows 跳过）
+      #   + macOS/Linux 的 ffmpeg 清单：默认直接拷仓库固定清单 config/ffmpeg/ffmpeg-manifest-<platform>.json
+      #     （Windows 跳过）；仅 NOVAI_FFMPEG_REBUILD=1 时才现场编译并生成新清单
       # 安装包不再带 Python 源码或随包解释器；用户机器也不需要装 Python。
       - name: Build backend binary (PyInstaller)
         working-directory: desktop
@@ -273,10 +283,18 @@ jobs:
             exit 1
           fi
           if [ "$RUNNER_OS" != "Windows" ] && [ ! -f "$backend/config/ffmpeg_manifest.json" ]; then
-            echo "::error::缺少 $backend/config/ffmpeg_manifest.json（NOVAI_FFMPEG_SRC 没生效？）"
+            echo "::error::缺少 $backend/config/ffmpeg_manifest.json（仓库固定清单没拷进安装包？）"
             exit 1
           fi
           du -sh "$backend"
+
+      # 默认打包用仓库固定清单：安装包里的清单必须等于仓库固定清单（sha/文件名/大小与 Release 资产一致）；
+      # 不一致或当前平台没有固定清单（脚本报「该平台不支持自动下载 ffmpeg」并非零退出）都会让构建失败。
+      # 重建模式（NOVAI_FFMPEG_REBUILD=1）产出的新清单不等于固定 v1，跳过此步；需人工确认后更新 config/ffmpeg 固定清单与 Release。
+      - name: Verify pinned ffmpeg manifest
+        if: matrix.platform != 'windows-latest' && env.NOVAI_FFMPEG_REBUILD != '1'
+        shell: bash
+        run: python3 tools/verify_ffmpeg_manifest.py
 
       # 直接跑一遍「真正会进安装包的那一份」后端二进制，确认能起来，再收尾。
       # 收尾必须分平台、且每一步都有时限：
@@ -406,18 +424,27 @@ jobs:
             desktop/release/latest*.yml
           if-no-files-found: warn
 
-      # LGPL ffmpeg 下载包 / 拆分依赖 wheel 是「按需下载」的发布物，跟安装包分开上传，
-      # 供手工同步到 updates.novai.club/ffmpeg 与 NOVAI_PYDEPS_BASE_URL。Windows 没有 ffmpeg 包。
-      - name: Upload on-demand assets (ffmpeg / pydeps)
+      # 拆分依赖 wheel 是「按需下载」的发布物，跟安装包分开上传，供手工同步到 NOVAI_PYDEPS_BASE_URL。
+      - name: Upload pydeps on-demand assets
         uses: actions/upload-artifact@v4
         with:
           name: NOVAI-on-demand-${{ matrix.platform }}
           path: |
-            build/ffmpeg-upload/*/*.tar.gz
-            build/ffmpeg-upload/*/ffmpeg-manifest.json
             build/pydeps-upload/*/*.whl
             build/pydeps-upload/*/pydeps-manifest.json
           if-no-files-found: warn
+
+      # 默认不产出、不上传 ffmpeg；只有手动勾选 ffmpeg_rebuild（NOVAI_FFMPEG_REBUILD=1）才现场编译并
+      # 生成待发布的新清单。上传为独立 artifact，由人工核对后发到新的 ffmpeg 专用 Release tag。Windows 没有 ffmpeg 包。
+      - name: Upload rebuilt ffmpeg assets
+        if: matrix.platform != 'windows-latest' && env.NOVAI_FFMPEG_REBUILD == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVAI-ffmpeg-rebuild-${{ matrix.platform }}
+          path: |
+            build/ffmpeg-upload/*/*.tar.gz
+            build/ffmpeg-upload/*/ffmpeg-manifest.json
+          if-no-files-found: error
 
       # 后端已是 PyInstaller 二进制（没有可读源码），这个步骤本身不再影响源码泄露；
       # 仍保持「只在手动传 release_tag 时发 Release」的发版流程不变。

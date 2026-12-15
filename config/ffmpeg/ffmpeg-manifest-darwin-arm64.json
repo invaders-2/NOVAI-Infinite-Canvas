@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "variant": "darwin-arm64",
+  "platform": "darwin-arm64",
+  "version": "8.1.4",
+  "license": "LGPL",
+  "release_tag": "ffmpeg-lgpl-v1",
+  "generatedAt": "2026-12-13T14:49:37+00:00",
+  "asset": {
+    "filename": "ffmpeg-darwin-arm64.tar.gz",
+    "sha256": "081d28c853bd9938d915f2c525405204d725cf986837e3274bb8bd2557bae6d2",
+    "size": 21072477,
+    "archive": "tar.gz"
+  },
+  "binaries": [
+    "ffmpeg",
+    "ffprobe"
+  ]
+}

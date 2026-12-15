@@ -54,13 +54,22 @@ export async function loadPersonalTemplates(): Promise<{ items: PersonalTemplate
 export function templateDocument(doc: CanvasDoc): CanvasDoc {
   const nodes = doc.nodes.flatMap((node): CanvasNode[] => {
     if (node.kind === "table") {
-      const data = node.data && typeof node.data === "object" ? node.data as { table?: { title?: string; columns?: string[]; rows?: string[][] } } : {};
-      const table = data.table || { title: node.text || "多维表格", columns: ["字段 1"], rows: [["", ""]] };
-      const tableTitle = table.title || node.text || "多维表格";
-      return [{ ...node, title: (node as { title?: string }).title || tableTitle, text: tableTitle, data: { table: { title: tableTitle, columns: Array.isArray(table.columns) ? table.columns : [], rows: Array.isArray(table.rows) ? table.rows : [] } } } as unknown as CanvasNode];
+      const rawData = node.data && typeof node.data === "object" && !Array.isArray(node.data) ? node.data as Record<string, unknown> : {};
+      const rawTable = rawData.table && typeof rawData.table === "object" && !Array.isArray(rawData.table) ? rawData.table as Record<string, unknown> : null;
+      const fallback = { title: node.text || "多维表格", columns: ["字段 1"], rows: [["", ""]] };
+      const table = cloneParams((rawTable || fallback) as unknown as AnyParams) as unknown as Record<string, unknown>;
+      const tableTitle = typeof table.title === "string" && table.title ? table.title : node.text || "多维表格";
+      // 模板换了 id：sourceId 由套用时的上游文本节点重新算，旧画布的 id 不能留
+      delete table.sourceId;
+      table.title = tableTitle;
+      if (!Array.isArray(table.columns)) table.columns = [];
+      if (!Array.isArray(table.rows)) table.rows = [];
+      const data = cloneParams(rawData as unknown as AnyParams) as unknown as Record<string, unknown>;
+      data.table = table;
+      return [{ ...node, title: (node as { title?: string }).title || tableTitle, text: tableTitle, data } as unknown as CanvasNode];
     }
     // 分组节点也要带上：提示词里可能 @ 了「堆叠」这个分组，丢了它套用后就会显示已删除
-    if (node.kind === "group") return [{ ...node } as unknown as CanvasNode];
+    if (node.kind === "group") return [{ ...node, title: (node as { title?: string }).title || node.text || "" } as unknown as CanvasNode];
     if (!["text", "image", "video", "audio"].includes(node.kind)) return [];
     const data = node.data && typeof node.data === "object" ? node.data as { gen?: { title?: string; prompt?: string; params?: AnyParams; hist?: Array<{ text?: string; url?: string; frame?: string }>; hi?: number } } : {};
     const gen = data.gen || {};

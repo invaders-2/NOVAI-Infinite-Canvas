@@ -177,9 +177,9 @@ export function cloudGenerationBlockReason(
   }
   if (account.paused) {
     if (account.balance < 0) {
-      return `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@novai.club`;
+      return `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@novai.site`;
     }
-    return "账户已暂停生成，请联系 support@novai.club";
+    return "账户已暂停生成，请联系 support@novai.site";
   }
   return "";
 }

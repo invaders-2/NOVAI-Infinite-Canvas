@@ -27,7 +27,7 @@ const MASK_ON = 32;
 export const MASK_SENTENCE = "第二张是遮罩图：黑色区域保持不变，透明洞里的内容按说明修改";
 
 export function defaultFeather(width: number, height: number): number {
-    return Math.max(2, Math.round(Math.max(width, height) / 160));
+    return Math.min(6, Math.max(2, Math.round(Math.max(width, height) / 160)));
 }
 
 /** cover：模型结果等比放大铺满原图再居中裁切，返回原图像素 → 结果图坐标的换算 */

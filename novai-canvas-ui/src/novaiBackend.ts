@@ -45,6 +45,13 @@ function officialImageUi(name: string): Record<string, unknown> | null {
 }
 const urlOf = (row: any): string => String((row && typeof row === "object" ? row.url || row.dataUrl || row.value || row.sourceUrl : row) || "");
 
+/** 局部合成失败时的用户提示（编辑结果走 applyVariant 写回，不经过 engine 的 meta.notice 提示，直接调已有 store.toast） */
+export const PASTE_BACK_FAILED_NOTICE = "局部修改没能贴回原图，这次结果可能改动了遮罩外的区域";
+export function notifyPasteBackFailed(): void {
+  const cn = (globalThis as unknown as { __cn?: { toast?: (text: string, ms?: number) => void } }).__cn;
+  if (cn && typeof cn.toast === "function") cn.toast(PASTE_BACK_FAILED_NOTICE, 6000);
+}
+
 /** 图片真实像素（只读宽高，不需要 CORS：Image 元素读 naturalWidth 不受跨域限制） */
 const loadImageSize = (src: string) => new Promise<{ w: number; h: number } | null>((resolve) => {
   if (!src) return resolve(null);
@@ -1531,16 +1538,19 @@ export function createNovaiBackend(): CanvasBackend {
       if (!out) return out;
       // 上游几乎不守遮罩（整张图被重画）：结果按原图分辨率贴回去，遮罩外逐像素回到原图
       let pastedUrl = "";
+      let pasteBackFailed = false;
       const maskDataUrl = req.maskDataUrl || "";
       if (masked && maskDataUrl && out.url) {
         try {
           const merged = await compositeMaskedImage({ source: await loadableUrl(sourceRef), mask: maskDataUrl, result: await loadableUrl(out.url) });
           if (merged) pastedUrl = await uploadAsset(merged, req.op === "erase" ? "擦除结果" : "局部重绘结果");
-          else console.warn("[canvas] 局部重绘没有合成：保留模型原始结果", out.url);
+          else { console.warn("[canvas] 局部重绘没有合成：保留模型原始结果", out.url); pasteBackFailed = true; }
         } catch (error) {
           console.warn("[canvas] 局部重绘合成失败，保留模型原始结果", error);
+          pasteBackFailed = true;
         }
       }
+      if (pasteBackFailed) notifyPasteBackFailed();
       const pasted = !!pastedUrl;
       if (!pasted && !masked && !sizing?.note) return out;
       const meta = { ...(out.meta || {}), ...(masked ? { pasted, ...(pasted ? { modelOut: out.url } : {}) } : {}), ...(sizing?.note ? { sizeNote: sizing.note } : {}) } as GenOutput["meta"] & { sizeNote?: string };

@@ -14,11 +14,16 @@
 
 三平台（macOS arm64/x64、Linux x64）需要在对应平台/CI 上各跑一次；没有对应平台的
 二进制时如实跳过（不许拿别的平台的包冒充）。
+
+打包结果可复现：tar 成员的 mtime/uid/gid/uname/gname 与权限固定，gzip 头 mtime=0
+且不写文件名。只有要发新 ffmpeg 版本/新 Release tag 时才手动跑（--release-tag 写入清单）。
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -70,6 +75,7 @@ def main(argv=None):
     parser.add_argument("--version", default="", help="版本号（默认从二进制读）")
     parser.add_argument("--license", default="LGPL", help="许可证标注（默认 LGPL；GPL 构建不要用于发布）")
     parser.add_argument("--upload-dir", default="", help="上传目录（默认 build/ffmpeg-upload/<variant>）")
+    parser.add_argument("--release-tag", default="", help="发布清单对应的 GitHub Release tag（可选，写进清单顶层 release_tag）")
     args = parser.parse_args(argv)
 
     variant = args.variant or platform_key()
@@ -102,9 +108,20 @@ def main(argv=None):
         shutil.copy2(ffmpeg, tmp_path / ffmpeg.name)
         if ffprobe:
             shutil.copy2(ffprobe, tmp_path / ffprobe.name)
-        with tarfile.open(archive, "w:gz") as tar:
+        tar_buffer = io.BytesIO()
+        with tarfile.open(fileobj=tar_buffer, mode="w") as tar:
             for child in sorted(tmp_path.iterdir()):
-                tar.add(child, arcname=child.name)
+                member = tar.gettarinfo(str(child), arcname=child.name)
+                member.mtime = 0
+                member.uid = 0
+                member.gid = 0
+                member.uname = ""
+                member.gname = ""
+                member.mode = 0o755
+                member.pax_headers = {}
+                with open(child, "rb") as handle:
+                    tar.addfile(member, handle)
+        archive.write_bytes(gzip.compress(tar_buffer.getvalue(), mtime=0))
 
     size = archive.stat().st_size
     digest = sha256_file(archive)
@@ -123,6 +140,8 @@ def main(argv=None):
         },
         "binaries": ["ffmpeg"] + (["ffprobe"] if ffprobe else []),
     }
+    if args.release_tag.strip():
+        manifest["release_tag"] = args.release_tag.strip()
     text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     (upload / "ffmpeg-manifest.json").write_text(text, encoding="utf-8")
     config_dir = backend / "config"

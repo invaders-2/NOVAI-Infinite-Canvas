@@ -18,6 +18,8 @@ const { trayIconCandidates, firstExistingTrayIcon } = require('./tray-icon');
 const updateState = require('./update-state');
 const { applyBundledCodexEnv } = require('./codex-bundled');
 const deepLink = require('./deep-link');
+const os = require('os');
+const { WINDOW_CORNER_RADIUS, applyWindowShape, shouldRoundCorners } = require('./window-corners');
 
 // 单测会用到的常量：导出函数被单独 require 时也要能取到（放在出口之前，避免 TDZ）。
 const SAVE_FILE_KINDS = [
@@ -5310,6 +5312,29 @@ function installApplicationMenuWithoutZoom() {
   }
 }
 
+// Windows 10 无边框窗口没有系统圆角：Windows 的圆角只画给带系统边框的窗口，而主窗口是自绘标题栏
+//（Electron 在 Windows 上把 titleBarStyle:'hidden' 当成 frame:false）。只能把窗口裁成圆角矩形，
+// 最大化 / 全屏时恢复整块矩形，否则四角会把屏幕边切掉。Win11 保留系统圆角和投影，不套形状。
+// resize 立即套用（不防抖），拖动过程中新露出的区域不会被旧形状裁掉。
+function installWindowCorners(win) {
+  if (!shouldRoundCorners(process.platform, os.release())) return;
+  if (!win || win.isDestroyed()) return;
+  const apply = (reason) => {
+    if (win.isDestroyed()) return;
+    if (!applyWindowShape(win, WINDOW_CORNER_RADIUS)) {
+      clog('win', '窗口圆角设置失败（忽略，保持系统形状）: ' + reason);
+    }
+  };
+  win.on('resize', () => apply('resize'));
+  win.on('restore', () => apply('restore'));
+  win.on('maximize', () => apply('maximize'));
+  win.on('unmaximize', () => apply('unmaximize'));
+  win.on('enter-full-screen', () => apply('enter-full-screen'));
+  win.on('leave-full-screen', () => apply('leave-full-screen'));
+  win.on('show', () => apply('show'));
+  apply('initial');
+}
+
 // 主窗口底色：跟上次界面的 --bg 走（theme.js 每次切主题都会报给主进程，这里落盘），
 // 首次安装还没有记录时按界面默认的浅色主题。原来写死深色 #0f1115：浅色界面（含全新安装的默认主题）
 // 在窗口亮出、页面还没盖满的那几帧会先闪一下黑底，窗口拉大时新露出的边缘也会闪黑。
@@ -5479,6 +5504,7 @@ function createWindow(url) {
   });
 
   createTray();
+  installWindowCorners(mainWindow);
   injectIframeShims(mainWindow.webContents);
 }
 

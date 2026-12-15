@@ -10,9 +10,10 @@ import { connect } from "./actions";
 import { fitSourceBox } from "./mediaFit";
 import { frameOf } from "./groupFit";
 import { defaultParams, uid, type ImageParams, type VideoParams } from "./model";
+import { MENTION_RE, mentionToken } from "./mentions";
 import type { CanvasStore } from "./store";
 import { normalizeSkillRef } from "./agent/skillRef";
-import { emptyTable, withTable } from "./table";
+import { emptyTable, withTable, type TableData } from "./table";
 
 export const HOME_SEED_PREFIX = "novai_canvas_seed:";
 
@@ -35,7 +36,27 @@ type SeedNode = {
     ref?: boolean;
     brief?: boolean;
 };
-export type HomeSeed = { v?: number; nodes?: SeedNode[]; agent?: string; autoSend?: boolean; skillRef?: string; toast?: string; renderer?: string };
+export type TplDocNodeKind = "text" | "image" | "video" | "audio" | "table" | "group";
+export type TplDocNode = {
+    id: string;
+    kind: TplDocNodeKind;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    title?: string;
+    text?: string;
+    prompt?: string;
+    params?: Record<string, unknown>;
+    data?: Record<string, unknown>;
+    children?: string[];
+    table?: unknown;
+    cover?: string;
+    asset?: string;
+};
+export type TplDocEdge = { id?: string; from?: string; to?: string; source?: string; target?: string };
+export type TplDoc = { nodes: TplDocNode[]; edges?: TplDocEdge[] };
+export type HomeSeed = { v?: number; nodes?: SeedNode[]; doc?: TplDoc; agent?: string; autoSend?: boolean; skillRef?: string; toast?: string; renderer?: string };
 
 const IMAGE_W = 240;
 const FALLBACK_H = 180;
@@ -238,8 +259,147 @@ function pickSelection(rows: Array<{ spec: SeedNode; built: BuiltSpec }>): strin
     return first ? [first.id] : [];
 }
 
+function cloneDocValue<T>(value: T): T {
+    if (value == null) return value;
+    try { return JSON.parse(JSON.stringify(value)) as T; } catch { return value; }
+}
+
+function remapDocPrompt(prompt: string, idOf: Map<string, string>): string {
+    return String(prompt || "").replace(new RegExp(MENTION_RE.source, "g"), (_raw: string, id: string, sec?: string) => {
+        const nid = idOf.get(id);
+        return nid ? mentionToken(nid, sec) : "";
+    });
+}
+
+function docTableShape(value: unknown): Record<string, unknown> | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const t = value as Record<string, unknown>;
+    return Array.isArray(t.columns) && Array.isArray(t.rows) ? t : null;
+}
+
+/** 与 Chrome.createFromTemplate 同口径：视频按上游图片张数与模型支持的生成方式推断 mode */
+export function videoModeForDoc(images: number, modes?: unknown): string | null {
+    if (!images || images < 1) return null;
+    const list = Array.isArray(modes) ? modes.map((m) => String(m)) : [];
+    if (images >= 2) {
+        if (list.includes("首尾帧")) return "首尾帧";
+        if (list.includes("首帧")) return "首帧";
+        return null;
+    }
+    return list.includes("首帧") ? "首帧" : null;
+}
+
+/** 按 TplDoc 一次铺全量节点与连线：id 全量重映射，@ 引用、children、edges 同步换新 id */
+export function placeDocSeed(store: CanvasStore, doc: TplDoc): CanvasNode[] {
+    const docNodes = (Array.isArray(doc?.nodes) ? doc.nodes : []).filter((n) => n && typeof n === "object" && typeof n.id === "string") as TplDocNode[];
+    if (!docNodes.length) return [];
+    const idOf = new Map<string, string>();
+    for (const n of docNodes) idOf.set(n.id, uid("n"));
+    const byOld = new Map(docNodes.map((n) => [n.id, n]));
+    const rawEdges = (Array.isArray(doc?.edges) ? doc.edges : []).filter((e) => e && typeof e === "object") as TplDocEdge[];
+    const ends = rawEdges.map((e) => ({
+        from: String((e as TplDocEdge).from ?? (e as TplDocEdge).source ?? ""),
+        to: String((e as TplDocEdge).to ?? (e as TplDocEdge).target ?? ""),
+    }));
+    const num = (v: unknown, fallback: number) => { const x = Number(v); return Number.isFinite(x) ? x : fallback; };
+    const made: CanvasNode[] = [];
+    const built: Array<{ node: CanvasNode; src: TplDocNode }> = [];
+    for (const n of docNodes) {
+        const id = idOf.get(n.id)!;
+        const x = num(n.x, 0), y = num(n.y, 0), w = Math.max(40, num(n.w, 240)), h = Math.max(40, num(n.h, 180));
+        if (n.kind === "group") {
+            const data = n.data && typeof n.data === "object" && !Array.isArray(n.data) ? cloneDocValue(n.data) : undefined;
+            const children = (Array.isArray(n.children) ? n.children : []).map((c) => idOf.get(String(c))).filter((c): c is string => !!c);
+            const node = { id, type: "smart-group", kind: "group", x, y, w, h, text: n.title || n.text || "分组", children, ...(data ? { data } : {}) } as unknown as CanvasNode;
+            made.push(node); built.push({ node, src: n });
+            continue;
+        }
+        const dataObj = n.data && typeof n.data === "object" && !Array.isArray(n.data) ? cloneDocValue(n.data) as Record<string, unknown> : {};
+        const genData = dataObj.gen && typeof dataObj.gen === "object" && !Array.isArray(dataObj.gen) ? dataObj.gen as Record<string, any> : null;
+        if (n.kind === "table") {
+            const up = ends.find(({ from, to }) => to === n.id && from && byOld.get(from)?.kind === "text");
+            const src = docTableShape(n.table) || docTableShape(dataObj.table);
+            const copied = src ? cloneDocValue(src) as Partial<TableData> : {};
+            const title = (typeof copied.title === "string" && copied.title) || n.title || "多维表格";
+            const base = emptyTable();
+            const t: TableData = {
+                ...base, ...copied,
+                title,
+                columns: Array.isArray(copied.columns) && copied.columns.length ? copied.columns : base.columns,
+                rows: Array.isArray(copied.rows) && copied.rows.length ? copied.rows : base.rows,
+                ...(up ? { sourceId: idOf.get(up.from)! } : {}),
+            };
+            if (!up) delete t.sourceId;
+            const extra = Object.keys(dataObj).length ? dataObj : null;
+            const node = withTable({ id, kind: "table", x, y, w, h, text: title, ...(extra ? { data: extra } : {}) } as CanvasNode, t);
+            made.push(node); built.push({ node, src: n });
+            continue;
+        }
+        const cur = genData && Array.isArray(genData.hist) ? genData.hist[Number(genData.hi) || 0] || genData.hist[genData.hist.length - 1] : null;
+        const rawPrompt = (typeof n.prompt === "string" && n.prompt) || (genData && typeof genData.prompt === "string" ? genData.prompt : "");
+        const prompt = remapDocPrompt(rawPrompt, idOf);
+        const extraData: Record<string, unknown> = {};
+        for (const key of Object.keys(dataObj)) if (key !== "gen" && key !== "table") extraData[key] = dataObj[key];
+        const hasExtra = Object.keys(extraData).length > 0;
+        if (n.kind === "text") {
+            const textVal = typeof n.text === "string" ? n.text : (cur && typeof cur.text === "string" ? cur.text : (genData && typeof genData.prompt === "string" ? genData.prompt : ""));
+            const title = n.title || (genData && typeof genData.title === "string" ? genData.title : "") || "文本";
+            const params = cloneDocValue({ ...defaultParams("text", store.defaultModel("text")), ...(genData?.params || {}), ...(n.params || {}) });
+            const node = store.newNode("text", x, y, { id, title, w, h, prompt, params, manual: true, hist: [{ text: textVal }], hi: 0 });
+            if (hasExtra) node.data = { ...((node.data && typeof node.data === "object" ? node.data : {}) as Record<string, unknown>), ...extraData };
+            made.push(node); built.push({ node, src: n });
+            continue;
+        }
+        if (n.kind === "image" || n.kind === "video" || n.kind === "audio") {
+            const mediaUrl = (typeof n.asset === "string" && n.asset) || (cur && typeof cur.url === "string" ? cur.url : "") || "";
+            const cover = (typeof n.cover === "string" && n.cover) || (cur && typeof cur.frame === "string" ? cur.frame : "") || "";
+            const hist = mediaUrl
+                ? [{ url: mediaUrl, ...(cover && cover !== mediaUrl ? { frame: cover } : {}), ...(cur?.w ? { w: cur.w } : {}), ...(cur?.h ? { h: cur.h } : {}) }]
+                : cover ? [{ url: cover }] : [];
+            const params = cloneDocValue({ ...defaultParams(n.kind, store.defaultModel(n.kind)), ...(genData?.params || {}), ...(n.params || {}) });
+            const title = n.title || (genData && typeof genData.title === "string" ? genData.title : "");
+            const node = store.newNode(n.kind, x, y, {
+                id, w, h, prompt, params,
+                ...(title ? { title } : {}),
+                ...(hist.length ? { hist, hi: 0 } : {}),
+                ...(hist.length && !prompt ? { manual: true } : {}),
+            });
+            if (hasExtra) node.data = { ...((node.data && typeof node.data === "object" ? node.data : {}) as Record<string, unknown>), ...extraData };
+            made.push(node); built.push({ node, src: n });
+            continue;
+        }
+        const node = { id, kind: n.kind, x, y, w, h, text: n.text || n.title || "" } as unknown as CanvasNode;
+        made.push(node); built.push({ node, src: n });
+    }
+    for (const { node, src } of built) {
+        if (node.kind !== "video") continue;
+        const own = src.params && typeof src.params === "object" ? (src.params as Record<string, unknown>).mode : undefined;
+        const inherited = src.data && typeof src.data === "object" ? ((src.data as Record<string, any>).gen?.params?.mode) : undefined;
+        const explicit = typeof own === "string" && own ? own : (typeof inherited === "string" && inherited ? inherited : "");
+        const model = store.modelOf(node) || store.defaultModel("video");
+        const modes: string[] = Array.isArray(model?.modes) ? model.modes.map(String) : [];
+        // 未配置模型 / modes 为空时无从判断能力，保留模板声明；已配置且不支持显式 mode 时才按图片数回退推断
+        if (explicit && (modes.length === 0 || modes.includes(explicit))) continue;
+        const images = ends.filter(({ from, to }) => to === src.id && byOld.get(from)?.kind === "image").length;
+        const mode = videoModeForDoc(images, modes);
+        const gen = (node.data && typeof node.data === "object" ? (node.data as Record<string, any>).gen : null);
+        if (mode && gen && gen.params && typeof gen.params === "object") gen.params.mode = mode;
+    }
+    const edges = ends.flatMap(({ from, to }) => {
+        const f = idOf.get(from), t = idOf.get(to);
+        return f && t && f !== t ? [{ id: uid("e"), from: f, to: t }] : [];
+    });
+    store.addNodes(made, edges, { select: false });
+    const genNode = made.find((n) => (n.kind === "image" || n.kind === "video" || n.kind === "audio") && String(((n.data && typeof n.data === "object" ? (n.data as Record<string, any>).gen?.prompt : "") || "")).trim());
+    const chosen = genNode || made.find((n) => n.kind === "table") || made[0];
+    store.setUI({ sel: new Set(chosen ? [chosen.id] : []), edge: null });
+    centerView(store, made);
+    return made;
+}
+
 /** 把种子的节点规格铺成 BEAT 节点，返回铺出来的节点（空数组 = 没铺） */
 async function placeSeed(store: CanvasStore, seed: HomeSeed): Promise<CanvasNode[]> {
+    if (seed.doc && Array.isArray(seed.doc.nodes) && seed.doc.nodes.length) return placeDocSeed(store, seed.doc);
     const specs = (Array.isArray(seed.nodes) ? seed.nodes : []).filter((spec) => !!spec && typeof spec === "object").slice(0, 24);
     if (!specs.length) return [];
     const rows: Array<{ spec: SeedNode; built: BuiltSpec }> = [];

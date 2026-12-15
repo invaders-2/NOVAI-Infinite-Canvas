@@ -13,6 +13,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
@@ -79,8 +80,77 @@ ok(/build_backend_binary\.py/.test(prep), '默认构建会打 PyInstaller 二进
 ok(/prepare_bundled_python\.py/.test(prep), 'pyarmor 旧流程仍可准备随包 Python');
 ok(/prepare_pydeps_wheels\.py/.test(prep), '构建会汇总拆分大依赖 wheel');
 ok(/NOVAI_PYDEPS_WHEELS/.test(prep), '有跳过 wheel 汇总的开关');
-ok(/NOVAI_FFMPEG_SRC/.test(prep), 'ffmpeg 清单需要 NOVAI_FFMPEG_SRC');
-ok(/NOVAI_FFMPEG_SRC/.test(prep) && /没设 NOVAI_FFMPEG_SRC/.test(prep), '没配 ffmpeg 源时告警而不是假装成功');
+// ffmpeg 清单固定：默认按本机 variant 拷贝仓库里的 v1 清单；只有 NOVAI_FFMPEG_REBUILD 为真才现场生成
+const pinnedFfmpeg = {
+    'darwin-arm64': { sha256: '081d28c853bd9938d915f2c525405204d725cf986837e3274bb8bd2557bae6d2', size: 21072477, filename: 'ffmpeg-darwin-arm64.tar.gz' },
+    'linux-x64': { sha256: 'b96819d9014eebe6197411b2507c6e5855bb297741acef82a4b4ea4414aa5e5b', size: 29473692, filename: 'ffmpeg-linux-x64.tar.gz' },
+};
+for (const variant of Object.keys(pinnedFfmpeg)) {
+    const rel = 'config/ffmpeg/ffmpeg-manifest-' + variant + '.json';
+    ok(exists(rel), '仓库固定清单存在：' + rel);
+    let manifest = null;
+    try { manifest = JSON.parse(readText(rel)); } catch (_) {}
+    const expect = pinnedFfmpeg[variant];
+    ok(!!manifest && manifest.release_tag === 'ffmpeg-lgpl-v1'
+        && manifest.variant === variant && manifest.platform === variant
+        && manifest.version === '8.1.4' && manifest.license === 'LGPL'
+        && manifest.asset && manifest.asset.sha256 === expect.sha256
+        && manifest.asset.size === expect.size && manifest.asset.filename === expect.filename
+        && Array.isArray(manifest.binaries) && manifest.binaries.join(',') === 'ffmpeg,ffprobe',
+        '固定清单与 Release ffmpeg-lgpl-v1 一致：' + variant);
+}
+ok(prep.indexOf("config', 'ffmpeg'") >= 0 && /copyFileSync/.test(prep)
+    && /copyPinnedFfmpegManifest\(variant, outDir, repoRoot\)/.test(prep),
+    'prepare-backend 默认从 config/ffmpeg 拷贝固定清单');
+ok(/!truthy\(process\.env\.NOVAI_FFMPEG_REBUILD,\s*false\)/.test(prep),
+    '默认（NOVAI_FFMPEG_REBUILD 不为真）走固定清单拷贝');
+ok(prep.indexOf('NOVAI_FFMPEG_REBUILD') >= 0, '现场生成 ffmpeg 清单需要 NOVAI_FFMPEG_REBUILD=1');
+ok(prep.indexOf('NOVAI_FFMPEG_SRC') >= 0, 'NOVAI_FFMPEG_REBUILD=1 现场生成仍需要 NOVAI_FFMPEG_SRC');
+ok(prep.indexOf('该平台不支持自动下载 ffmpeg') >= 0, '缺固定清单时明确报「该平台不支持自动下载 ffmpeg」');
+ok(prep.indexOf('NOVAI_FFMPEG_REBUILD=1 但没设 NOVAI_FFMPEG_SRC') >= 0,
+    'NOVAI_FFMPEG_REBUILD=1 没配源时直接报错而不是静默跳过');
+ok(exists('tools/verify_ffmpeg_manifest.py'), '存在安装包 ffmpeg 清单校验脚本');
+
+// 纯逻辑：variant 映射 + 固定清单拷贝 / 缺清单报错
+const prepApi = require(path.join(root, 'desktop/scripts/prepare-backend.js'));
+const variantCases = [
+    ['darwin', 'arm64', 'darwin-arm64'],
+    ['darwin', 'x64', 'darwin-x64'],
+    ['linux', 'x64', 'linux-x64'],
+    ['win32', 'x64', ''],
+    ['linux', 'arm64', ''],
+    ['darwin', 'ia32', ''],
+];
+for (const [platform, arch, expected] of variantCases) {
+    ok(prepApi.ffmpegVariantFor(platform, arch) === expected,
+        'ffmpeg variant 映射：' + platform + '/' + arch + ' → ' + (expected || '无'));
+}
+const ffmpegTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'novai-ffmpeg-pin-'));
+try {
+    const copied = prepApi.copyPinnedFfmpegManifest('darwin-arm64', ffmpegTmp, root);
+    const dest = path.join(ffmpegTmp, 'config', 'ffmpeg_manifest.json');
+    ok(copied.dest === dest && fs.existsSync(dest), '默认拷贝写到 <outDir>/config/ffmpeg_manifest.json');
+    ok(fs.readFileSync(dest, 'utf8') === readText('config/ffmpeg/ffmpeg-manifest-darwin-arm64.json'),
+        '拷贝内容与固定清单逐字节一致');
+    let unsupported = '';
+    try {
+        prepApi.copyPinnedFfmpegManifest('darwin-x64', ffmpegTmp, root);
+    } catch (err) {
+        unsupported = String((err && err.message) || err);
+    }
+    ok(unsupported.indexOf('该平台不支持自动下载 ffmpeg') >= 0,
+        '缺 darwin-x64 固定清单时抛错并说明不支持');
+} finally {
+    fs.rmSync(ffmpegTmp, { recursive: true, force: true });
+}
+
+// workflow 由另一个执行岗改；已接入就断言，未接入时明确提示而不假装通过
+const buildWorkflow = readText('.github/workflows/build-electron.yml');
+if (buildWorkflow.indexOf('verify_ffmpeg_manifest.py') >= 0) {
+    ok(true, 'CI workflow 引用 verify_ffmpeg_manifest.py 校验安装包清单');
+} else {
+    console.log('  ⚠️ CI workflow 尚未引用 verify_ffmpeg_manifest.py（等 workflow 执行岗接入）');
+}
 
 console.log('[4] main.js：二进制优先 + 旧流程 Python 回退');
 const mainJs = readText('desktop/main.js');

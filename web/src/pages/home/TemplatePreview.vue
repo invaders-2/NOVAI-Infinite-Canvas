@@ -1,3 +1,73 @@
+<script>
+// 模板预览的纯逻辑（普通 <script> 命名导出，便于单独编译测试）
+import { previewLayout, previewEdges, previewStackMembers, previewStackFace, previewTable, previewTitleOf } from '../community/CommunityCanvasPreview.vue';
+
+const DOC_MENTION_DISPLAY_RE = /@\{([A-Za-z0-9_-]+)(?:#([^}\n]{1,40}))?\}/g;
+
+/** 把提示词 / 文本里的 @{节点id} 解析成可读的 @节点标题（未知 id 也不露出原始记号） */
+export function mentionReadable(text, titles) {
+    const raw = String(text == null ? '' : text);
+    if (!raw) return '';
+    return raw.replace(DOC_MENTION_DISPLAY_RE, (_raw, id, section) => {
+        let title = '';
+        if (titles instanceof Map) { const hit = titles.get(id); title = typeof hit === 'string' ? hit : (hit && (hit.title || hit.text)) || ''; }
+        else if (typeof titles === 'function') title = String(titles(id) || '');
+        else if (titles && typeof titles === 'object') { const hit = titles[id]; title = typeof hit === 'string' ? hit : (hit && (hit.title || hit.text)) || ''; }
+        const label = String(title || '节点').trim() || '节点';
+        return '@' + label + (section ? ' · ' + section : '');
+    });
+}
+
+function docNum(value, fallback) { const n = Number(value); return Number.isFinite(n) ? n : fallback; }
+function isDocPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+
+/** 把 TplDoc 节点归一成社区预览 helper 认得的形状：真实 x/y/w/h，cover/asset 折进 data.gen.hist，table 折进 data.table */
+export function normalizePreviewDocNode(raw) {
+    const n = { ...raw, id: String(raw.id), kind: String(raw.kind || 'image') };
+    n.x = docNum(raw.x, 0); n.y = docNum(raw.y, 0); n.w = docNum(raw.w, 260); n.h = docNum(raw.h, 200);
+    if (typeof n.title !== 'string') n.title = raw.title == null ? '' : String(raw.title);
+    if (typeof n.text !== 'string') n.text = raw.text == null ? '' : String(raw.text);
+    if (typeof n.prompt !== 'string') n.prompt = raw.prompt == null ? '' : String(raw.prompt);
+    const data = isDocPlainObject(raw.data) ? { ...raw.data } : {};
+    const gen = isDocPlainObject(data.gen) ? { ...data.gen } : {};
+    const hist = Array.isArray(gen.hist) ? gen.hist.slice() : [];
+    if (!hist.length) {
+        if (n.kind === 'image') {
+            const url = raw.asset || raw.cover || raw.url || '';
+            if (url) hist.push({ url });
+        } else if (n.kind === 'video') {
+            const url = raw.asset || raw.url || '';
+            const frame = raw.cover || '';
+            if (url || frame) hist.push({ ...(url ? { url } : {}), ...(frame ? { frame } : {}) });
+        } else if (n.kind === 'text' && n.text) {
+            hist.push({ text: n.text });
+        }
+    }
+    if (hist.length || Object.keys(gen).length) {
+        data.gen = { ...gen, hist, hi: Number.isFinite(Number(gen.hi)) ? Number(gen.hi) : 0 };
+    }
+    if (n.kind === 'table' && isDocPlainObject(raw.table) && !isDocPlainObject(data.table)) data.table = raw.table;
+    if (Object.keys(data).length) n.data = data;
+    return n;
+}
+
+/** 只读 doc 画布图：真实坐标 + 堆叠折叠后的可见节点 / 重定向去重后的连线 */
+export function previewDocGraph(doc) {
+    const nodes = (Array.isArray(doc && doc.nodes) ? doc.nodes : []).filter(n => n && typeof n === 'object' && n.id != null).map(normalizePreviewDocNode);
+    const layout = previewLayout(nodes);
+    const edges = previewEdges(Array.isArray(doc && doc.edges) ? doc.edges : [], layout);
+    return { nodes, layout, edges };
+}
+
+/** 堆叠卡的 DOM 顺序：b2 → b1 → front（front 最后绘制，在最上层） */
+export function previewStackCards(node, byId) {
+    return previewStackMembers(node, byId).map((m, i) => ({ id: m.id, node: m, i, face: previewStackFace(m) })).reverse();
+}
+
+export function previewDocTable(node) { return previewTable(node); }
+export { previewTitleOf };
+</script>
+
 <script setup>
 // 模板预览：居中弹窗里的只读画布。节点按模板定义（templates.js 的 nodes：col 列号 + inputs 上游）真实铺开，
 // 可平移 / 缩放 / 点选；选中生成节点时下方显示它的提示词与参数（只读，「用这个模板」新建画布后才能运行）。
@@ -22,7 +92,9 @@ function sizeOf(n) {
     return RATIO[n.ratio] || RATIO[''];
 }
 const COL_W = 360, GAP = 54;
-const graph = computed(() => {
+const isDoc = computed(() => !!(props.template && props.template.doc && Array.isArray(props.template.doc.nodes) && props.template.doc.nodes.length));
+const docInfo = computed(() => (isDoc.value ? previewDocGraph(props.template.doc) : null));
+function legacyView() {
     const t = props.template;
     const cols = {};
     let firstGen = null;
@@ -47,7 +119,27 @@ const graph = computed(() => {
     const edges = [];
     nodes.forEach(n => (n.inputs || []).forEach(k => { if (byKey[k]) edges.push([byKey[k], n]); }));
     return { nodes, edges };
-});
+}
+function docView(info) {
+    const ordered = [...info.layout.plainGroups, ...info.layout.stacks, ...info.layout.drawNodes];
+    const nodes = ordered.map((n, i) => {
+        const out = { ...n, idx: i };
+        if (n.kind === 'group') {
+            out.isStack = !!(n.data && n.data.stack);
+            out.type = out.isStack ? 'stack' : 'docgroup';
+            out.memberCount = (Array.isArray(n.children) ? n.children : []).filter(id => info.layout.byId.has(String(id))).length;
+            if (out.isStack) out.cards = previewStackCards(n, info.layout.byId);
+        } else {
+            out.type = n.kind;
+        }
+        if (n.kind === 'table') out.table = previewDocTable(n);
+        return out;
+    });
+    const byId = new Map(nodes.map(n => [String(n.id), n]));
+    const edges = info.edges.map(e => [byId.get(String(e.from.id)), byId.get(String(e.to.id))]).filter(([a, b]) => a && b && a.idx !== b.idx);
+    return { nodes, edges };
+}
+const graph = computed(() => (isDoc.value ? docView(docInfo.value) : legacyView()));
 const numbered = computed(() => {
     let i = 0;
     const map = {};
@@ -55,6 +147,11 @@ const numbered = computed(() => {
     return map;
 });
 function titleOf(n) {
+    if (!n) return '节点';
+    if (isDoc.value) {
+        const raw = String(previewTitleOf(n) || '节点').trim() || '节点';
+        return raw.length > 40 ? raw.slice(0, 40) + '…' : raw;
+    }
     if (n.type === 'text') return n.brief ? '你的需求' : (n.title || '说明');
     if (n.type === 'image') return n.title || (n.ref ? '参考图' : '素材');
     if (n.type === 'group') return n.title || '素材组';
@@ -62,8 +159,74 @@ function titleOf(n) {
     if (n.type === 'batch') return n.title || '批量生成';
     return n.title || (n.video ? '视频' : '图片');
 }
-function iconOf(n) { return n.type === 'text' ? 'type' : n.type === 'table' ? 'table' : n.type === 'batch' ? 'layers' : n.type === 'group' ? 'group' : n.video ? 'video' : 'image'; }
+function iconOf(n) {
+    const kind = String((n && (n.kind || n.type)) || '');
+    if (kind === 'text' || kind === 'label') return 'type';
+    if (kind === 'table') return 'table';
+    if (kind === 'stack') return 'layers';
+    if (kind === 'group') return 'group';
+    if (kind === 'audio') return 'music';
+    if (kind === 'video') return 'video';
+    if (kind === 'batch') return 'layers';
+    if (kind === 'gen') return n.video ? 'video' : 'image';
+    if (kind === 'image') return 'image';
+    return n && n.video ? 'video' : 'layers';
+}
 function edgePath(a, b) { const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2, dx = Math.max(40, (x2 - x1) / 2); return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`; }
+
+function docImageSrc(n) {
+    if (!n) return '';
+    const gen = n.data && n.data.gen;
+    const hist = gen && Array.isArray(gen.hist) ? gen.hist : [];
+    const hi = gen && Number.isFinite(Number(gen.hi)) ? Number(gen.hi) : hist.length - 1;
+    const cur = hist[hi] || hist[hist.length - 1] || {};
+    return n.cover || n.asset || n.url || cur.url || '';
+}
+function docVideoInfo(n) {
+    if (!n) return { src: '', poster: '' };
+    const gen = n.data && n.data.gen;
+    const hist = gen && Array.isArray(gen.hist) ? gen.hist : [];
+    const hi = gen && Number.isFinite(Number(gen.hi)) ? Number(gen.hi) : hist.length - 1;
+    const cur = hist[hi] || hist[hist.length - 1] || {};
+    return { src: n.asset || n.url || cur.url || '', poster: n.cover || cur.frame || '' };
+}
+function docKindLabel(n) {
+    const kind = String((n && n.kind) || '');
+    if (kind === 'group') return n && n.data && n.data.stack ? '堆叠' : '分组';
+    return { text: '文本', image: '图片', video: '视频', audio: '音频', table: '表格' }[kind] || kind || '节点';
+}
+function docParamText(n) {
+    if (!n) return '';
+    const params = (n.params && typeof n.params === 'object' ? n.params : (n.data && n.data.gen && n.data.gen.params)) || {};
+    const out = [];
+    const ratio = params.ratio || n.ratio;
+    if (ratio) out.push(String(ratio));
+    if (params.mode) out.push(String(params.mode));
+    return out.join(' · ');
+}
+const docTitleMap = computed(() => {
+    const map = new Map();
+    const info = docInfo.value;
+    if (info) for (const n of info.nodes) map.set(String(n.id), String(n.title || previewTitleOf(n) || '节点'));
+    return map;
+});
+const docPanelText = computed(() => {
+    const n = sel.value;
+    if (!n || !isDoc.value) return '';
+    const raw = n.kind === 'text' ? (n.text || n.prompt || '') : (n.prompt || (n.data && n.data.gen && n.data.gen.prompt) || '');
+    const text = mentionReadable(raw, docTitleMap.value);
+    if (text.trim()) return text;
+    if (n.kind === 'group') return docKindLabel(n) + ' · ' + (n.memberCount || 0) + ' 个素材';
+    return '（运行时按上游输入生成）';
+});
+const docVideos = new Map();
+const docPlaying = reactive({});
+function setDocVideo(id, el) { if (el) docVideos.set(id, el); else docVideos.delete(id); }
+function toggleDocVideo(id, event) {
+    const target = event && event.currentTarget && event.currentTarget.tagName === 'VIDEO' ? event.currentTarget : docVideos.get(id);
+    if (!target) return;
+    if (target.paused) { const p = target.play(); if (p && p.catch) p.catch(() => {}); } else target.pause();
+}
 
 /* ───────── 视口：平移 / 缩放 ───────── */
 const view = reactive({ x: 0, y: 0, z: 1 });
@@ -78,13 +241,14 @@ function fit() {
     const N = graph.value.nodes;
     if (!N.length) return;
     const minX = Math.min(...N.map(n => n.x)), maxX = Math.max(...N.map(n => n.x + n.w)), minY = Math.min(...N.map(n => n.y)) - 26, maxY = Math.max(...N.map(n => n.y + n.h));
-    const aw = r.width - 100, ah = r.height - (sel.value && sel.value.type === 'gen' ? 230 : 110);
-    const z = Math.min(1.1, Math.max(0.3, Math.min(aw / (maxX - minX), ah / (maxY - minY))));
+    const hasPanel = sel.value && (isDoc.value || sel.value.type === 'gen');
+    const aw = r.width - 100, ah = r.height - (hasPanel ? 230 : 110);
+    const z = Math.min(1.1, Math.max(0.3, Math.min(aw / Math.max(1, maxX - minX), ah / Math.max(1, maxY - minY))));
     view.z = z; view.x = 50 + (aw - (maxX - minX) * z) / 2 - minX * z; view.y = 40 + (ah - (maxY - minY) * z) / 2 - minY * z;
 }
 let pan = null;
 function onDown(e) {
-    if (e.button !== 0 || e.target.closest('.tp-panel, .tp-zoom, .tp-vbar')) return;
+    if (e.button !== 0 || e.target.closest('.tp-panel, .tp-zoom, .tp-vbar, .doc-video')) return;
     pan = { sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y, moved: false, node: e.target.closest('[data-idx]') };
     stage.value.setPointerCapture(e.pointerId);
 }
@@ -112,18 +276,24 @@ const pct = computed(() => Math.round(view.z * 100));
 const hot = n => n.idx === selIdx.value;
 const edgeHot = (a, b) => a.idx === selIdx.value || b.idx === selIdx.value;
 
-/* 选中生成节点：下方弹出它的提示词与参数（位置跟着节点走） */
+/* 选中节点：下方弹出提示词与参数（位置跟着节点走） */
 const panelStyle = computed(() => {
     const n = sel.value; const el = stage.value;
-    if (!n || n.type !== 'gen' || !el) return null;
+    if (!n || !el) return null;
+    if (!isDoc.value && n.type !== 'gen') return null;
     const r = el.getBoundingClientRect();
     const w = Math.min(520, r.width - 32);
     let left = view.x + (n.x + n.w / 2) * view.z - w / 2;
     left = Math.max(16, Math.min(r.width - w - 16, left));
-    const top = Math.min(r.height - 176, view.y + (n.y + n.h) * view.z + 14);
+    const top = Math.max(8, Math.min(r.height - 176, view.y + (n.y + n.h) * view.z + 14));
     return { left: left + 'px', top: top + 'px', width: w + 'px' };
 });
-const upstream = computed(() => graph.value.edges.filter(([, b]) => b.idx === selIdx.value).map(([a]) => a));
+const upstream = computed(() => {
+    const id = selIdx.value;
+    if (id < 0) return [];
+    const seen = new Set();
+    return graph.value.edges.filter(([, b]) => b.idx === id).map(([a]) => a).filter(a => { if (seen.has(a.idx)) return false; seen.add(a.idx); return true; });
+});
 
 /* 示例视频 */
 const vid = ref(null);
@@ -159,26 +329,64 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
                     <svg class="tp-edges" width="1" height="1"><path v-for="(e, i) in graph.edges" :key="i" :class="{ hot: edgeHot(e[0], e[1]) }" :d="edgePath(e[0], e[1])" /></svg>
                     <div v-for="n in graph.nodes" :key="n.idx" class="tp-nd" :class="['t-' + n.type, { on: hot(n) }]" :data-idx="n.idx"
                          :style="{ left: n.x + 'px', top: n.y + 'px', width: n.w + 'px', height: n.h + 'px' }">
-                        <template v-if="n.type === 'label'"><span class="lbl">{{ n.text }}</span></template>
+                        <template v-if="!isDoc && n.type === 'label'"><span class="lbl">{{ n.text }}</span></template>
                         <template v-else>
-                            <div class="al"><NvIcon :name="iconOf(n)" />[{{ numbered[n.idx] }}] {{ titleOf(n) }}<span v-if="n.example" class="ex">示例效果</span></div>
-                            <!-- 生成节点：第一个放模板的示例效果，其它显示提示词草稿 -->
-                            <template v-if="n.type === 'gen'">
-                                <div v-if="n.example" class="im">
-                                    <video v-if="template.video" ref="vid" :src="template.video" :poster="exampleSrc" muted loop playsinline preload="metadata" @loadedmetadata="onTime" @timeupdate="onTime"></video>
-                                    <img v-else :src="exampleSrc" alt="" draggable="false" />
-                                    <div v-if="template.video" class="tp-vbar" @pointerdown.stop>
-                                        <button type="button" :aria-label="playing ? '暂停' : '播放'" @click="togglePlay"><NvIcon :name="playing ? 'pause' : 'play'" /></button>
-                                        <span>{{ vt.cur.toFixed(1) }}s</span><span class="trk"><i :style="{ width: (vt.dur ? vt.cur / vt.dur * 100 : 0) + '%' }"></i></span><span>{{ vt.dur ? vt.dur.toFixed(1) + 's' : '' }}</span>
+                            <div class="al"><NvIcon :name="iconOf(n)" />[{{ numbered[n.idx] }}] {{ titleOf(n) }}<span v-if="n.example" class="ex">示例效果</span><span v-if="isDoc && n.kind === 'group'" class="ex">{{ n.memberCount }} 个素材</span></div>
+                            <template v-if="isDoc">
+                                <div v-if="n.type === 'stack'" class="tp-stack">
+                                    <div v-for="c in n.cards" :key="c.id" class="tp-stack-card" :class="['b' + c.i, { front: c.i === 0, 'is-text': c.face.kind === 'text', 'is-ph': c.face.kind === 'ph' }]">
+                                        <img v-if="c.face.kind === 'image'" :src="c.face.src" alt="" draggable="false" loading="lazy" />
+                                        <video v-else-if="c.face.kind === 'video'" :src="c.face.src" muted playsinline preload="metadata"></video>
+                                        <div v-else-if="c.face.kind === 'text'" class="tp-stack-txt">{{ c.face.text }}</div>
+                                        <div v-else class="tp-stack-ph"><NvIcon :name="iconOf(c.node)" /><span>{{ titleOf(c.node) }}</span></div>
                                     </div>
                                 </div>
-                                <div v-else class="draft"><NvIcon :name="n.video ? 'video' : 'image'" /><p>{{ n.prompt }}</p><span>{{ RATIO_TEXT[n.ratio] || '自动比例' }}</span></div>
+                                <div v-else-if="n.kind === 'group'" class="doc-group"><NvIcon name="group" /><span>{{ n.memberCount }} 个素材</span></div>
+                                <div v-else-if="n.kind === 'table'" class="doc-tb">
+                                    <table v-if="n.table && n.table.columns.length">
+                                        <thead><tr><th v-for="(col, ci) in n.table.columns" :key="ci">{{ col }}</th></tr></thead>
+                                        <tbody>
+                                            <tr v-for="(row, ri) in n.table.rows" :key="ri"><td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td></tr>
+                                        </tbody>
+                                    </table>
+                                    <div v-else class="drop"><NvIcon name="table" /><span>暂无表格数据</span></div>
+                                    <span v-if="n.table && n.table.more" class="doc-tb-more">{{ n.table.more }}</span>
+                                </div>
+                                <div v-else-if="n.kind === 'text'" class="txt">{{ n.text }}</div>
+                                <template v-else-if="n.kind === 'image'">
+                                    <div v-if="docImageSrc(n)" class="im"><img :src="docImageSrc(n)" alt="" draggable="false" loading="lazy" /></div>
+                                    <div v-else class="drop"><NvIcon name="image" /><span>暂无图片</span></div>
+                                </template>
+                                <template v-else-if="n.kind === 'video'">
+                                    <div v-if="docVideoInfo(n).src" class="im doc-video" @pointerdown.stop>
+                                        <video :ref="el => setDocVideo(n.id, el)" :src="docVideoInfo(n).src" :poster="docVideoInfo(n).poster || undefined" playsinline preload="metadata"
+                                               @click.stop="toggleDocVideo(n.id, $event)" @play="docPlaying[n.id] = true" @pause="docPlaying[n.id] = false"></video>
+                                        <button type="button" class="doc-play" :aria-label="docPlaying[n.id] ? '暂停' : '播放'" @click.stop="toggleDocVideo(n.id)"><NvIcon :name="docPlaying[n.id] ? 'pause' : 'play'" /></button>
+                                    </div>
+                                    <div v-else class="drop"><NvIcon name="video" /><span>暂无视频</span></div>
+                                </template>
+                                <div v-else-if="n.kind === 'audio'" class="drop"><NvIcon name="music" /><span>{{ titleOf(n) }}</span></div>
+                                <div v-else class="drop"><NvIcon :name="iconOf(n)" /><span>{{ titleOf(n) }}</span></div>
                             </template>
-                            <div v-else-if="n.type === 'text'" class="txt">{{ n.brief ? '在首页输入框里写的需求会放在这里，例如卖点、风格、使用场景。' : n.text }}</div>
-                            <div v-else-if="n.type === 'image'" class="drop"><NvIcon name="upload" /><span>{{ n.ref ? '首页上传的参考图会放在这里' : '把图片拖进来' }}</span></div>
-                            <div v-else-if="n.type === 'group'" class="drop"><NvIcon name="group" /><span>把多张图片一起拖进来</span></div>
-                            <div v-else-if="n.type === 'table'" class="tbl"><i v-for="k in 12" :key="k"></i></div>
-                            <div v-else class="drop"><NvIcon name="layers" /><span>表格每一行生成一张</span></div>
+                            <template v-else>
+                                <!-- 生成节点：第一个放模板的示例效果，其它显示提示词草稿 -->
+                                <template v-if="n.type === 'gen'">
+                                    <div v-if="n.example" class="im">
+                                        <video v-if="template.video" ref="vid" :src="template.video" :poster="exampleSrc" muted loop playsinline preload="metadata" @loadedmetadata="onTime" @timeupdate="onTime"></video>
+                                        <img v-else :src="exampleSrc" alt="" draggable="false" />
+                                        <div v-if="template.video" class="tp-vbar" @pointerdown.stop>
+                                            <button type="button" :aria-label="playing ? '暂停' : '播放'" @click="togglePlay"><NvIcon :name="playing ? 'pause' : 'play'" /></button>
+                                            <span>{{ vt.cur.toFixed(1) }}s</span><span class="trk"><i :style="{ width: (vt.dur ? vt.cur / vt.dur * 100 : 0) + '%' }"></i></span><span>{{ vt.dur ? vt.dur.toFixed(1) + 's' : '' }}</span>
+                                        </div>
+                                    </div>
+                                    <div v-else class="draft"><NvIcon :name="n.video ? 'video' : 'image'" /><p>{{ n.prompt }}</p><span>{{ RATIO_TEXT[n.ratio] || '自动比例' }}</span></div>
+                                </template>
+                                <div v-else-if="n.type === 'text'" class="txt">{{ n.brief ? '在首页输入框里写的需求会放在这里，例如卖点、风格、使用场景。' : n.text }}</div>
+                                <div v-else-if="n.type === 'image'" class="drop"><NvIcon name="upload" /><span>{{ n.ref ? '首页上传的参考图会放在这里' : '把图片拖进来' }}</span></div>
+                                <div v-else-if="n.type === 'group'" class="drop"><NvIcon name="group" /><span>把多张图片一起拖进来</span></div>
+                                <div v-else-if="n.type === 'table'" class="tbl"><i v-for="k in 12" :key="k"></i></div>
+                                <div v-else class="drop"><NvIcon name="layers" /><span>表格每一行生成一张</span></div>
+                            </template>
                             <span class="pt l"><NvIcon name="plus" /></span><span class="pt r"><NvIcon name="plus" /></span>
                         </template>
                     </div>
@@ -191,13 +399,24 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
                         <span v-for="u in upstream" :key="u.idx" class="ref"><NvIcon :name="iconOf(u)" />{{ titleOf(u) }}</span>
                         <span v-if="!upstream.length" class="ref muted">没有上游输入</span>
                     </div>
-                    <p class="prompt">{{ sel.prompt || '（运行时按上游输入生成）' }}</p>
-                    <div class="bar">
-                        <span class="mdl"><NvIcon :name="sel.video ? 'video' : 'image'" />自动</span>
-                        <span class="prm">{{ sel.video ? '视频' : '图片' }} · {{ RATIO_TEXT[sel.ratio] || '自动比例' }}</span>
-                        <span class="sp"></span>
-                        <button type="button" class="run" disabled title="只读预览：用这个模板新建画布后才能运行"><NvIcon name="up" /></button>
-                    </div>
+                    <template v-if="isDoc">
+                        <p class="prompt">{{ docPanelText }}</p>
+                        <div class="bar">
+                            <span class="mdl"><NvIcon :name="iconOf(sel)" />{{ docKindLabel(sel) }}</span>
+                            <span v-if="docParamText(sel)" class="prm">{{ docParamText(sel) }}</span>
+                            <span class="sp"></span>
+                            <button type="button" class="run" disabled title="只读预览：用这个模板新建画布后才能运行"><NvIcon name="up" /></button>
+                        </div>
+                    </template>
+                    <template v-else>
+                        <p class="prompt">{{ sel.prompt || '（运行时按上游输入生成）' }}</p>
+                        <div class="bar">
+                            <span class="mdl"><NvIcon :name="sel.video ? 'video' : 'image'" />自动</span>
+                            <span class="prm">{{ sel.video ? '视频' : '图片' }} · {{ RATIO_TEXT[sel.ratio] || '自动比例' }}</span>
+                            <span class="sp"></span>
+                            <button type="button" class="run" disabled title="只读预览：用这个模板新建画布后才能运行"><NvIcon name="up" /></button>
+                        </div>
+                    </template>
                 </div>
 
                 <div class="tp-zoom" @pointerdown.stop>
@@ -286,5 +505,32 @@ html.theme-dark .tp { --shell-bg: #0c0c0c; --tp-node: #1c1c1e; }
 .tp-zoom button:hover { background: var(--fill-1); color: var(--ink); }
 .tp-zoom .nv-i { width: 15px; height: 15px; }
 .tp-zoom input { width: 96px; accent-color: var(--ink); }
+/* ── doc 模式：真实素材 / 真实表格 / 分组与堆叠卡（无 1px 描边，柔和投影） ── */
+.tp-nd.t-stack { background: transparent; box-shadow: none; border-radius: 14px; }
+.tp-stack { position: absolute; inset: 0; }
+.tp-stack-card { position: absolute; inset: 0; border-radius: 14px; overflow: hidden; background: var(--tp-card, #ececec); box-shadow: 0 8px 22px rgba(0,0,0,.18); transform-origin: 50% 100%; display: flex; align-items: center; justify-content: center; }
+.tp-stack-card.b1 { transform: translate(10%, 2%) rotate(3.5deg) scale(.9); filter: brightness(.94); z-index: 2; }
+.tp-stack-card.b2 { transform: translate(-10%, 4%) rotate(-3.5deg) scale(.86); filter: brightness(.86); z-index: 1; }
+.tp-stack-card.front { z-index: 3; }
+.tp-stack-card img, .tp-stack-card video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.tp-stack-txt { width: 100%; height: 100%; padding: 12px 14px; overflow: hidden; font-size: 12px; line-height: 1.65; color: var(--ink-2); background: var(--tp-node); white-space: pre-wrap; }
+.tp-stack-ph { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px; color: var(--ink-3); font-size: 11px; text-align: center; background: var(--tp-node); }
+.tp-stack-ph .nv-i { width: 18px; height: 18px; }
+.tp-nd.t-docgroup { background: color-mix(in srgb, var(--tp-node) 58%, transparent); box-shadow: 0 8px 26px rgba(0,0,0,.12); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.tp-nd .doc-group { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--ink-3); font-size: 11.5px; }
+.tp-nd .doc-group .nv-i { width: 18px; height: 18px; }
+.tp-nd .doc-tb { position: relative; height: 100%; padding: 12px 12px 10px; overflow: hidden; }
+.tp-nd .doc-tb table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10.5px; line-height: 1.35; }
+.tp-nd .doc-tb th, .tp-nd .doc-tb td { padding: 5px 6px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-nd .doc-tb th { font-weight: 600; color: var(--ink); background: var(--fill-2); }
+.tp-nd .doc-tb th:first-child { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }
+.tp-nd .doc-tb th:last-child { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }
+.tp-nd .doc-tb td { color: var(--ink-2); }
+.tp-nd .doc-tb tbody tr:nth-child(even) td { background: var(--fill-1); }
+.tp-nd .doc-tb-more { position: absolute; right: 14px; bottom: 8px; font-size: 9.5px; color: var(--ink-4); background: var(--tp-node); padding: 0 4px; border-radius: 4px; }
+.tp-nd .doc-video { cursor: pointer; }
+.tp-nd .doc-video video { cursor: pointer; }
+.tp-nd .doc-play { position: absolute; left: 50%; top: 50%; width: 38px; height: 38px; margin: -19px 0 0 -19px; border: 0; border-radius: 50%; background: rgba(18,18,18,.44); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.24); }
+.tp-nd .doc-play .nv-i { width: 16px; height: 16px; }
 @media (max-width: 720px) { .tp { width: calc(100vw - 16px); height: calc(100vh - 32px); border-radius: 16px; } .tp-h .ro { display: none; } .tp-zoom input { display: none; } }
 </style>

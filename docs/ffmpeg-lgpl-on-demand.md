@@ -3,10 +3,16 @@
 面向：构建机 / CI / 运维。目标是从合法授权的 LGPL 静态构建产出可下载包，供客户端首次使用视频压缩/导出时按需安装。
 
 机制回顾：
-- 构建时 tools/prepare_ffmpeg_manifest.py 把 ffmpeg + ffprobe 打成 ffmpeg-<variant>.tar.gz，并写清单（文件名 + sha256 + 大小 + 版本 + 许可证）；
-- 清单进安装包 config/ffmpeg_manifest.json，包上传到静态目录；
+- 仓库固定清单：config/ffmpeg/ffmpeg-manifest-darwin-arm64.json、config/ffmpeg/ffmpeg-manifest-linux-x64.json，
+  内容即 Release tag ffmpeg-lgpl-v1 上对应资产的清单（文件名 + sha256 + 大小 + 版本 + 许可证），并带 "release_tag": "ffmpeg-lgpl-v1"；
+- 默认打包：desktop/scripts/prepare-backend.js 按平台把固定清单直接拷成 desktop/resources/backend/config/ffmpeg_manifest.json，
+  **不编译 ffmpeg、不生成清单、不上传 ffmpeg 包**；
+- 改 ffmpeg 版本时：手动触发 workflow 并勾选 ffmpeg_rebuild（NOVAI_FFMPEG_REBUILD=1），才现场编译 LGPL ffmpeg，
+  由 tools/prepare_ffmpeg_manifest.py 打成 ffmpeg-<variant>.tar.gz 并生成新清单（build/ffmpeg-upload/<variant>/）；
 - 运行时 server/ffbin.py 按 NOVAI_FFMPEG_BASE_URL + "/" + 文件名 下载 → 校验 sha256 → 解压到 <数据目录>/bin/ffmpeg/ → 注入 FFMPEG_PATH / FFPROBE_PATH；
-- 打包入口：desktop/scripts/prepare-backend.js，构建时读 NOVAI_FFMPEG_SRC / NOVAI_FFPROBE_SRC 调上面的脚本（Windows 跳过）。
+- CI 校验：非 Windows 任务在「Verify backend binary staging」之后跑 python3 tools/verify_ffmpeg_manifest.py，
+  按本机平台找固定清单并与安装包内清单比对 sha，不一致即构建失败；缺平台清单时报「该平台不支持自动下载 ffmpeg」并非零退出；
+- 固定清单里的 asset.sha256 必须等于 Release 上真实资产的 sha256（ffmpeg-lgpl-v1 的 SHA256SUMS.txt 可核对），不能只改安装包里的清单。
 
 硬约束（发布闸门，两条都要过）
 1. ffmpeg -version 的 configuration: 行不得含 --enable-gpl / --enable-nonfree / --enable-version3；
@@ -16,15 +22,13 @@
 
 ## 1. 产物目录约定
 
-每个平台一个目录（build/ 已被 .gitignore 忽略，不进仓库）：
+每个平台一个目录（build/ 已被 .gitignore 忽略，不进仓库）。只有勾选 ffmpeg_rebuild（NOVAI_FFMPEG_REBUILD=1）现场编译时才会产出；
+默认打包直接用仓库固定清单，不读写这里。当前只有 darwin-arm64 与 linux-x64 两份，darwin-x64 不提供（见第 3 节）：
 
 ```
 novai-client/build/ffmpeg-upload/
 ├── darwin-arm64/
 │   ├── ffmpeg-darwin-arm64.tar.gz
-│   └── ffmpeg-manifest.json
-├── darwin-x64/
-│   ├── ffmpeg-darwin-x64.tar.gz
 │   └── ffmpeg-manifest.json
 └── linux-x64/
     ├── ffmpeg-linux-x64.tar.gz
@@ -50,71 +54,29 @@ export MACOSX_DEPLOYMENT_TARGET=11.0
 make -j12 && make install
 ```
 
-- 已放好：build/ffmpeg-upload/darwin-arm64/ffmpeg-darwin-arm64.tar.gz（sha256 1bb06e2d2384befe0332a39e59281eeee7a0b4d5c0f980dded27a4fe8e4189f2，20,822,091 B）+ ffmpeg-manifest.json
+- Release 资产 ffmpeg-darwin-arm64.tar.gz：sha256 081d28c853bd9938d915f2c525405204d725cf986837e3274bb8bd2557bae6d2，21,072,477 B；
+  仓库固定清单 config/ffmpeg/ffmpeg-manifest-darwin-arm64.json 的 asset.sha256 / asset.size 与它一致。
 
 ---
 
-## 3. darwin-x64（不要求本机构建，二选一）
+## 3. darwin-x64（Intel Mac，目前不支持）
 
-### 方式 A（推荐）：GitHub Actions macos-15-intel runner
+当前 macOS 安装包**只有 arm64（Apple Silicon）**，没有 Intel x64 包，也不提供 darwin-x64 的 ffmpeg 下载包与固定清单。依据：
 
-Intel macOS runner（GitHub 目前唯一还在 GA 的 x64 macOS 镜像，官方称可用到 2027-08；macos-13 已退役）。
+- workflow 的 macOS 矩阵只有 `macos-latest`（当前是 arm64 runner），electron-builder 没有指定 `--x64` / `--arm64`，产物架构跟随 runner；
+- GitHub Release 上 macOS 资产只有 `NOVAI-<版本>-arm64.dmg` / `NOVAI-<版本>-arm64-mac.zip`；
+- Release tag `ffmpeg-lgpl-v1` 只有 `ffmpeg-darwin-arm64.tar.gz` 与 `ffmpeg-linux-x64.tar.gz`，仓库固定清单也只有 darwin-arm64 和 linux-x64。
 
-```yaml
-jobs:
-  ffmpeg-macos-x64:
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-      - name: build
-        run: |
-          set -euo pipefail
-          curl -LO https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
-          tar xf ffmpeg-8.1.4.tar.xz
-          curl -LO https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz
-          tar xf lame-3.100.tar.gz
-          ( cd lame-3.100 && ./configure --prefix="$GITHUB_WORKSPACE/prefix" \
-              --disable-shared --enable-static --disable-frontend \
-            && make -j"$(sysctl -n hw.ncpu)" && make install )
-          cd ffmpeg-8.1.4
-          ./configure --prefix="$GITHUB_WORKSPACE/prefix" --disable-gpl --disable-nonfree --disable-autodetect \
-            --disable-doc --disable-debug --disable-ffplay --disable-shared --enable-static \
-            --enable-videotoolbox --enable-audiotoolbox --enable-avfoundation --enable-zlib \
-            --enable-libmp3lame --extra-cflags="-I$GITHUB_WORKSPACE/prefix/include -mmacosx-version-min=11.0" \
-            --extra-ldflags="-L$GITHUB_WORKSPACE/prefix/lib -mmacosx-version-min=11.0" --pkg-config-flags=--static
-          make -j"$(sysctl -n hw.ncpu)" && make install
-      - name: manifest
-        run: |
-          python3 tools/prepare_ffmpeg_manifest.py \
-            --backend-dir desktop/resources/backend \
-            --ffmpeg "$GITHUB_WORKSPACE/prefix/bin/ffmpeg" --ffprobe "$GITHUB_WORKSPACE/prefix/bin/ffprobe" \
-            --version 8.1.4 --license LGPL
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ffmpeg-upload-darwin-x64
-          path: build/ffmpeg-upload/darwin-x64/
-```
+所以 Intel Mac 目前不支持自动下载：CI 在 darwin-x64 找不到固定清单，`tools/verify_ffmpeg_manifest.py` 会报
+「该平台不支持自动下载 ffmpeg」并非零退出。
 
-### 方式 B：本机交叉编译（只能出二进制，出不了清单）
+以后若要支持 Intel，需要一起补齐：
 
-在 arm64 Mac 上（本机已实测成功，Rosetta 下跑通 h264_videotoolbox 编码）：
-
-```bash
-./configure --target-os=darwin --arch=x86_64 --enable-cross-compile \
-  --cc="clang -arch x86_64" --disable-x86asm \
-  --disable-gpl --disable-nonfree --disable-autodetect --disable-doc --disable-ffplay \
-  --disable-shared --enable-static --enable-videotoolbox --enable-audiotoolbox \
-  --enable-avfoundation --enable-zlib \
-  --extra-cflags="-arch x86_64 -mmacosx-version-min=11.0" \
-  --extra-ldflags="-arch x86_64 -mmacosx-version-min=11.0"
-make -j12 && make install
-file bin/ffmpeg   # 必须 Mach-O 64-bit executable x86_64
-```
-
-注意：
-- 本机没装 nasm 时 configure 会直接失败（nasm not found or too old），要么 brew install nasm，要么 --disable-x86asm（能用但没有 x86 汇编优化）；
-- 交叉编译时 LAME 也要按 x86_64 编（或干脆不带 libmp3lame）；
-- 清单必须拿到 Intel 机器上生成：prepare_ffmpeg_manifest.py 有 variant != 本机平台 就拒绝 的硬校验（防冒充）。
+1. workflow 增加 `macos-15-intel` runner 的构建矩阵项（`builder: --mac`），产出 x64 的 dmg/zip（以及对应的更新元数据）；
+2. 在该平台生成 `ffmpeg-darwin-x64.tar.gz`（LGPL 静态构建，macOS configure 参数同 darwin-arm64）并通过 `.github/scripts/verify-ffmpeg-lgpl.sh`；
+3. 新增固定清单 `config/ffmpeg/ffmpeg-manifest-darwin-x64.json`，其 asset.sha256 / asset.size 必须与 Release 上该包一致；
+4. 新建 ffmpeg 专用 Release tag（例如 `ffmpeg-lgpl-v2`，不要改动 v1 已发布资产），上传所需的包与清单，
+   并把固定清单的 `release_tag` 指向包含这些资产的新 tag（共用新 tag 的平台清单一并更新）；之后默认构建才能通过 verify。
 
 ---
 
@@ -166,44 +128,63 @@ BtbN ffmpeg-n8.1.4-win64-lgpl-8.1.zip（sha256 d81f1df9a5a09e246d64e8b92e9f674bb
 
 ---
 
-## 6. 清单生成（三平台通用）
+## 6. 固定清单（默认）与换版本（NOVAI_FFMPEG_REBUILD=1）
+
+### 默认：直接用仓库固定清单，不生成清单
+
+固定清单在仓库 `config/ffmpeg/`，当前两份：
+
+| 文件 | 平台 | 版本 / 许可 | asset | sha256 | size | release_tag |
+|---|---|---|---|---|---|---|
+| `ffmpeg-manifest-darwin-arm64.json` | darwin-arm64 | 8.1.4 / LGPL | `ffmpeg-darwin-arm64.tar.gz` | `081d28c853bd9938d915f2c525405204d725cf986837e3274bb8bd2557bae6d2` | 21,072,477 | `ffmpeg-lgpl-v1` |
+| `ffmpeg-manifest-linux-x64.json` | linux-x64 | 8.1.4 / LGPL | `ffmpeg-linux-x64.tar.gz` | `b96819d9014eebe6197411b2507c6e5855bb297741acef82a4b4ea4414aa5e5b` | 29,473,692 | `ffmpeg-lgpl-v1` |
+
+- 默认打包：`desktop/scripts/prepare-backend.js` 按平台把对应固定清单直接拷成 `desktop/resources/backend/config/ffmpeg_manifest.json`（Windows 跳过）；不调用 `prepare_ffmpeg_manifest.py`、不编译、不上传 ffmpeg；
+- CI 校验：非 Windows 任务在「Verify backend binary staging」之后跑 `python3 tools/verify_ffmpeg_manifest.py`（无参数，自动按本机 platform 找固定清单），与安装包内清单对比 sha；
+  清单不一致即构建失败；平台没有固定清单（如 darwin-x64）时报「该平台不支持自动下载 ffmpeg」并非零退出；
+- 重建模式（NOVAI_FFMPEG_REBUILD=1）产出的新清单不等于固定 v1，该 verify step 会跳过；需人工确认新包/新清单后更新仓库固定清单 `config/ffmpeg/ffmpeg-manifest-<variant>.json` 与对应 Release（新 tag），默认路径再由 verify 兜底；
+- 约束：固定清单里的 asset.sha256 / asset.size / filename 必须与 Release 上真实资产一致（用例：`ffmpeg-lgpl-v1` 的 `SHA256SUMS.txt`），不能只改安装包里的清单。
+- 换 ffmpeg 版本（仍在同一个 Release tag 下发新资产）也必须先更新仓库固定清单并提交；否则 verify 会拦截。要发全新版本就新建专用 tag，并更新清单的 `release_tag`。
+
+### 换版本：勾选 ffmpeg_rebuild 现场生成新包与新清单
+
+只有手动触发 workflow 并勾选 `ffmpeg_rebuild`（job 级 env `NOVAI_FFMPEG_REBUILD=1`），或者本地显式设 `NOVAI_FFMPEG_REBUILD=1` 时，才现场编译并生成：
+
+- workflow 中 `Cache LGPL ffmpeg build` / `Build LGPL ffmpeg` 两个 step 的条件是 `matrix.platform != 'windows-latest' && env.NOVAI_FFMPEG_REBUILD == '1'`；push / tag / 未勾选的 workflow_dispatch 该 env 为 `0`，直接跳过；
+- `build-ffmpeg-lgpl.sh` 成功后把 `NOVAI_FFMPEG_SRC` / `NOVAI_FFPROBE_SRC` 写进 `GITHUB_ENV`，`prepare-backend.js` 在 `NOVAI_FFMPEG_REBUILD=1` 时调用 `tools/prepare_ffmpeg_manifest.py` 打包并生成新清单；生成的那份会进安装包；
+- 此时上传的 ffmpeg artifact 叫 `NOVAI-ffmpeg-rebuild-<platform>`（仅含 tar.gz 与 ffmpeg-manifest.json），由人工核对后发到新的 ffmpeg 专用 Release tag，并把仓库固定清单更新为同一份 sha/size/release_tag；默认构建不产出、不上传 ffmpeg；
+- 手动直接生成清单（同样只在换版本时用）：
 
 ```bash
 cd novai-client
-NOVAI_FFMPEG_SRC=/path/to/ffmpeg \
-NOVAI_FFPROBE_SRC=/path/to/ffprobe \
 python3 tools/prepare_ffmpeg_manifest.py \
   --backend-dir desktop/resources/backend \
-  --ffmpeg "$NOVAI_FFMPEG_SRC" --ffprobe "$NOVAI_FFPROBE_SRC" \
+  --ffmpeg /path/to/ffmpeg --ffprobe /path/to/ffprobe \
   --version 8.1.4 --license LGPL
 ```
 
 - 必须在目标平台本机跑（脚本拒绝跨平台冒充）；
 - --version 建议显式传，否则自动探测会得到 n8.1.4（多一个 n）；
 - 产物：build/ffmpeg-upload/<variant>/（包 + 清单）；
-- 打包时 prepare-backend.js 会把清单写进 desktop/resources/backend/config/ffmpeg_manifest.json（安装包内），包留在 upload 目录供上传；
 - 版本号变了（例如升到 8.1.5）要重新生成包和清单，不能只换文件名。
 
 ---
 
 ## 7. 上传与客户端对齐
 
-包文件名已含平台，客户端只用清单里的文件名，因此有两种放法，推荐第一种：
+客户端只用清单里的文件名（包文件名已含平台）。`ffmpeg-lgpl-v1` 是 GitHub Release 专用 tag（prerelease，make_latest=false，不会被客户端自动更新当成新版本），资产平铺：
 
 ```
-A) 按平台分目录（推荐）
-   https://updates.novai.club/ffmpeg/darwin-arm64/ffmpeg-darwin-arm64.tar.gz
-   https://updates.novai.club/ffmpeg/darwin-x64/ffmpeg-darwin-x64.tar.gz
-   https://updates.novai.club/ffmpeg/linux-x64/ffmpeg-linux-x64.tar.gz
-   对应 NOVAI_FFMPEG_BASE_URL：
-     darwin-arm64 -> https://updates.novai.club/ffmpeg/darwin-arm64
-     darwin-x64   -> https://updates.novai.club/ffmpeg/darwin-x64
-     linux-x64    -> https://updates.novai.club/ffmpeg/linux-x64
-
-B) 三平台混一个目录（也可用，文件名不冲突；清单文件同名，按需分开放）
-   https://updates.novai.club/ffmpeg/ffmpeg-darwin-arm64.tar.gz ...
-   对应 NOVAI_FFMPEG_BASE_URL：https://updates.novai.club/ffmpeg
+https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1/ffmpeg-darwin-arm64.tar.gz
+https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1/ffmpeg-linux-x64.tar.gz
+对应 NOVAI_FFMPEG_BASE_URL（不带尾斜杠）：
+  https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1
 ```
+
+- 当前 v1 只有 darwin-arm64 与 linux-x64 两份包（没有 darwin-x64）；CI 默认不产出 ffmpeg，只有勾选 `ffmpeg_rebuild` 才产出并上传到 `NOVAI-ffmpeg-rebuild-<platform>` artifact；
+  发新版本时人工把 `build/ffmpeg-upload/<variant>/ffmpeg-<variant>.tar.gz` 与新清单传到新的专用 tag，并同步更新仓库固定清单；
+- 清单随安装包走（`desktop/resources/backend/config/ffmpeg_manifest.json`，来自仓库固定清单 `config/ffmpeg/ffmpeg-manifest-<variant>.json`，含 `release_tag`）；客户端不下载远端清单（v1 Release 上附带的 `ffmpeg-manifest-*.json` / `SHA256SUMS.txt` 仅作人工核对）；
+- 固定清单必须与 Release 资产对得上：改包不改清单（或反过来）会被 CI 的 `Verify pinned ffmpeg manifest` 拦住。
 
 - NOVAI_FFMPEG_BASE_URL 不要带结尾斜杠（ffbin 自己拼 "/" + filename），必须是 HTTPS（客户端不接受任意 URL）；
 - 该环境变量目前没有任何 desktop 代码设置（只在 server/ffbin.py 读取），发布前要在主进程/打包时按平台注入，否则 ffbin.status() 永远 source: "none"；

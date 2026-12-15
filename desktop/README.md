@@ -152,19 +152,26 @@ Windows 安装包自带 **ffmpeg / ffprobe**（[BtbN FFmpeg-Builds](https://gith
    解压 wheel 并做 import 自检（源码模式仍走 pip --target）。下载地址用 `NOVAI_PYDEPS_BASE_URL`
    指向上传目录；没配时回退 PyPI 直连（同样按清单校验 sha256，风险见下）。
 4. macOS / Linux 的 ffmpeg —— Windows 仍随包内置；mac/Linux 改为按需下载（避开 GPL 分发）：
-   - 默认下载源是 **https://updates.novai.club/ffmpeg**（可用 `NOVAI_FFMPEG_BASE_URL` 覆盖）；
-     客户端按清单里的文件名拼 `<base>/<filename>`，所以三平台可以混放：
-     `ffmpeg-darwin-arm64.tar.gz` / `ffmpeg-darwin-x64.tar.gz` / `ffmpeg-win32-x64.tar.gz` /
-     `ffmpeg-linux-x64.tar.gz`。部署时把 `build/ffmpeg-upload/<variant>/` 里的 tar.gz 传到该目录即可；
-     每组里的 `ffmpeg-manifest.json` 随安装包走（`config/ffmpeg_manifest.json`），远端不依赖它，
-     混放时也不会互相覆盖。
+   - 默认用仓库固定清单：`config/ffmpeg/ffmpeg-manifest-darwin-arm64.json` /
+     `config/ffmpeg/ffmpeg-manifest-linux-x64.json`（内含 `release_tag: ffmpeg-lgpl-v1`，sha/size 与 Release 资产一致）。
+     打包时 `prepare-backend.js` 按平台把对应固定清单直接拷贝为 `config/ffmpeg_manifest.json`，不编译 ffmpeg；
+     CI 的 `Verify pinned ffmpeg manifest` 步骤会跑 `python3 tools/verify_ffmpeg_manifest.py`，与安装包内清单比对 sha，不一致即失败。
+   - 只有 `NOVAI_FFMPEG_REBUILD=1`（手动触发 workflow 勾选 `ffmpeg_rebuild`）才现场编译 LGPL ffmpeg、生成新包与新清单，
+     上传为 `NOVAI-ffmpeg-rebuild-<platform>` artifact，人工发到新的 ffmpeg 专用 Release tag 并同步仓库固定清单；默认不编译、不上传 ffmpeg。
+   - 默认下载源是 GitHub Release 专用 tag `ffmpeg-lgpl-v1` 的资产目录
+     **https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/ffmpeg-lgpl-v1**
+     （可用 `NOVAI_FFMPEG_BASE_URL` 覆盖）；客户端按清单里的文件名拼 `<base>/<filename>`，当前资产平铺为
+     `ffmpeg-darwin-arm64.tar.gz` / `ffmpeg-linux-x64.tar.gz`。
+   - macOS 安装包目前只有 **arm64（Apple Silicon）**，没有 Intel x64 包；Intel Mac 暂不支持
+     （CI 在 darwin-x64 找不到固定清单会报「该平台不支持自动下载 ffmpeg」）。以后支持 Intel 需同时补 `macos-15-intel` 构建、
+     `ffmpeg-darwin-x64` 包、对应固定清单和新 tag。
    - 只放合法授权的 **LGPL 静态构建**（mac/Linux）；Windows 继续随包 GPL ffmpeg（含 libx264）。
 
 随包 Codex（`vendor/novai-agent`）已从安装包移除（2026-12）；打包脚本不再调用
 `prepare-codex.js`，`afterPack` 在产物里没有随包引擎时会跳过校验。
 
 打包机依赖：Python 3.11、`pip install -r requirements-core.txt pyinstaller`、可访问 PyPI /
-内网镜像（大依赖 wheel）；mac/Linux 的 ffmpeg 清单由 CI 现场编 LGPL 构建生成。开发态
+内网镜像（大依赖 wheel）；mac/Linux 的 ffmpeg 默认直接拷贝仓库固定清单（不编译），只有 `NOVAI_FFMPEG_REBUILD=1` 时才现场编 LGPL 构建并生成新清单。开发态
 `npm start` / `electron .` 不经过这些步骤，仍直接用仓库源码和系统 Python。
 
 > 二进制后端规则：`resources/backend` 里只放二进制 + 数据文件，严禁把 `.py` 放进去——

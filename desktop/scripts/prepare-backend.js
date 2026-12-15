@@ -14,8 +14,10 @@
    两种流程都会继续准备「按需组件」（不随包）：
    · 拆分图层大依赖 onnxruntime/opencv/scipy/numpy：build/pydeps-upload + config/pydeps_manifest.json
      （NOVAI_PYDEPS_WHEELS=0 可跳过，但发布包必须有清单）
-   · macOS/Linux 的 LGPL ffmpeg：需要 NOVAI_FFMPEG_SRC（可加 NOVAI_FFPROBE_SRC），
-     生成 build/ffmpeg-upload + config/ffmpeg_manifest.json；Windows 仍随包 GPL 版，跳过。
+   · macOS/Linux 的 LGPL ffmpeg：默认按本机平台把仓库固定清单
+     config/ffmpeg/ffmpeg-manifest-<variant>.json 拷贝成 config/ffmpeg_manifest.json；
+     只有 NOVAI_FFMPEG_REBUILD=1 时才用 NOVAI_FFMPEG_SRC（可加 NOVAI_FFPROBE_SRC）现场生成
+     build/ffmpeg-upload + 清单。当前平台没有固定清单时直接报错退出。Windows 仍随包 GPL 版，跳过。
 
    NOVAI_BUILD_PYTHON：跑 PyInstaller / PyArmor / 组件脚本的解释器（默认 python3 / python）。
      跑 PyInstaller 时该解释器必须已 pip install requirements-core.txt + pyinstaller。
@@ -300,17 +302,59 @@ function preparePydepsWheels(python, pythonVersion) {
     runStep('汇总拆分图层大依赖 wheel', python, wheelsArgs);
 }
 
+const FFMPEG_UNSUPPORTED_MESSAGE = '该平台不支持自动下载 ffmpeg';
+
+function ffmpegVariantFor(platform, arch) {
+    if (platform === 'darwin' && arch === 'arm64') return 'darwin-arm64';
+    if (platform === 'darwin' && arch === 'x64') return 'darwin-x64';
+    if (platform === 'linux' && arch === 'x64') return 'linux-x64';
+    return '';
+}
+
+function pinnedFfmpegManifestPath(variant, root) {
+    return path.join(root || repoRoot, 'config', 'ffmpeg', 'ffmpeg-manifest-' + variant + '.json');
+}
+
+function copyPinnedFfmpegManifest(variant, destDir, root) {
+    const source = pinnedFfmpegManifestPath(variant, root);
+    if (!variant || !fs.existsSync(source)) {
+        throw new Error('variant=' + (variant || '(无)') + ' 缺少固定清单 ' + source
+            + '：' + FFMPEG_UNSUPPORTED_MESSAGE);
+    }
+    const dest = path.join(destDir, 'config', 'ffmpeg_manifest.json');
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(source, dest);
+    return { source: source, dest: dest };
+}
+
 function prepareFfmpegManifest(python) {
-    // macOS/Linux 的 ffmpeg 按需下载：构建时给 LGPL 静态构建生成清单；Windows 仍随包内置。
-    // 需要提供 NOVAI_FFMPEG_SRC（以及可选的 NOVAI_FFPROBE_SRC）；没有就如实告警，不假装成功。
+    // macOS/Linux 的 ffmpeg 按需下载；Windows 仍随包内置。
     if (process.platform === 'win32') {
         console.log('[prepare-backend] Windows：ffmpeg 仍随包内置，跳过按需下载清单');
         return;
     }
-    if (!String(process.env.NOVAI_FFMPEG_SRC || '').trim()) {
-        console.warn('[prepare-backend] ⚠️ 没设 NOVAI_FFMPEG_SRC：macOS/Linux 包不会带 ffmpeg 清单，'
-            + '用户用视频压缩/导出时只能看到「安装包构建不完整」。发布前必须提供 LGPL 构建。');
+    if (!truthy(process.env.NOVAI_FFMPEG_REBUILD, false)) {
+        const variant = ffmpegVariantFor(process.platform, process.arch);
+        if (!variant) {
+            const label = process.platform + '-' + process.arch;
+            console.error('[prepare-backend] variant=' + label + ' 缺少固定清单 '
+                + pinnedFfmpegManifestPath(label, repoRoot) + '：' + FFMPEG_UNSUPPORTED_MESSAGE);
+            process.exit(1);
+        }
+        try {
+            const copied = copyPinnedFfmpegManifest(variant, outDir, repoRoot);
+            console.log('[prepare-backend] 默认拷贝固定 ffmpeg 清单（variant=' + variant + '）：'
+                + copied.source + ' -> ' + copied.dest);
+        } catch (err) {
+            console.error('[prepare-backend] ' + ((err && err.message) || err));
+            process.exit(1);
+        }
         return;
+    }
+    // 只有要发新 ffmpeg Release 时才现场生成。需要提供 NOVAI_FFMPEG_SRC（以及可选的 NOVAI_FFPROBE_SRC）。
+    if (!String(process.env.NOVAI_FFMPEG_SRC || '').trim()) {
+        console.error('[prepare-backend] NOVAI_FFMPEG_REBUILD=1 但没设 NOVAI_FFMPEG_SRC：无法现场生成 ffmpeg 清单');
+        process.exit(1);
     }
     const ffmpegTool = path.join(repoRoot, 'tools', 'prepare_ffmpeg_manifest.py');
     const ffmpegArgs = [ffmpegTool, '--backend-dir', outDir,
@@ -324,116 +368,128 @@ function prepareFfmpegManifest(python) {
     runStep('生成 ffmpeg 组件清单', python, ffmpegArgs);
 }
 
-// 单独跑 PSD 组件校验（不启动 electron / PyInstaller）：
-//   node desktop/scripts/prepare-backend.js --verify-only <outDir>
-const verifyOnlyIndex = process.argv.indexOf('--verify-only');
-if (verifyOnlyIndex >= 0) {
-    const target = process.argv[verifyOnlyIndex + 1];
-    if (!target || target.charAt(0) === '-') {
-        console.error('用法：node desktop/scripts/prepare-backend.js --verify-only <outDir>');
-        process.exit(1);
+function main() {
+    // 单独跑 PSD 组件校验（不启动 electron / PyInstaller）：
+    //   node desktop/scripts/prepare-backend.js --verify-only <outDir>
+    const verifyOnlyIndex = process.argv.indexOf('--verify-only');
+    if (verifyOnlyIndex >= 0) {
+        const target = process.argv[verifyOnlyIndex + 1];
+        if (!target || target.charAt(0) === '-') {
+            console.error('用法：node desktop/scripts/prepare-backend.js --verify-only <outDir>');
+            process.exit(1);
+        }
+        const targetDir = path.resolve(target);
+        const result = verifyPsdExportComponents(targetDir);
+        if (!result.ok) {
+            reportPsdErrors(result.errors);
+            process.exit(1);
+        }
+        console.log('[prepare-backend] --verify-only 通过：' + targetDir + '（' + PSD_VENDOR_REL + ' '
+            + result.vendorSize + ' 字节，chunk=' + result.chunkFile + '）');
+        process.exit(0);
     }
-    const targetDir = path.resolve(target);
-    const result = verifyPsdExportComponents(targetDir);
-    if (!result.ok) {
-        reportPsdErrors(result.errors);
-        process.exit(1);
-    }
-    console.log('[prepare-backend] --verify-only 通过：' + targetDir + '（' + PSD_VENDOR_REL + ' '
-        + result.vendorSize + ' 字节，chunk=' + result.chunkFile + '）');
-    process.exit(0);
-}
 
-const mode = resolveBackendMode();
-const python = pythonBinary();
+    const mode = resolveBackendMode();
+    const python = pythonBinary();
 
-if (mode === 'pyinstaller') {
-    const builder = path.join(repoRoot, 'tools', 'build_backend_binary.py');
-    const args = [builder, '--backend-dir', outDir];
-    if (String(process.env.NOVAI_BUILD_PYTHON || '').trim()) {
-        args.push('--python', String(process.env.NOVAI_BUILD_PYTHON).trim());
+    if (mode === 'pyinstaller') {
+        const builder = path.join(repoRoot, 'tools', 'build_backend_binary.py');
+        const args = [builder, '--backend-dir', outDir];
+        if (String(process.env.NOVAI_BUILD_PYTHON || '').trim()) {
+            args.push('--python', String(process.env.NOVAI_BUILD_PYTHON).trim());
+        }
+        if (String(process.env.NOVAI_PYINSTALLER_MODE || '').trim()) {
+            args.push('--mode', String(process.env.NOVAI_PYINSTALLER_MODE).trim());
+        }
+        runStep('PyInstaller 打后端二进制', python, args);
+        const info = assertBuildInfo('binary');
+        const staging = assertBinaryStaging(info);
+        const version = assertVersionMatchesRoot();
+        assertNoPlaintextPython(outDir);
+        preparePydepsWheels(python, String((info.python || {}).required || ''));
+        prepareFfmpegManifest(python);
+        // 组件清单是后写进去的，再跑一次自检（防止被组件脚本塞进 .py）。
+        assertNoPlaintextPython(outDir);
+        assertPsdExportComponents(outDir);
+        const counts = info.counts || {};
+        console.log('[prepare-backend] 就绪：' + outDir + '（mode=binary，' + staging.binary
+            + '，PyInstaller ' + String((info.binary || {}).pyinstaller || '?')
+            + ' / Python ' + String((info.python || {}).build || '?')
+            + '，资源 ' + (counts.assets || '?') + ' 个，VERSION ' + version + '，不含 Python 源码）');
+        process.exit(0);
     }
-    if (String(process.env.NOVAI_PYINSTALLER_MODE || '').trim()) {
-        args.push('--mode', String(process.env.NOVAI_PYINSTALLER_MODE).trim());
+
+    // ── 旧流程：PyArmor 加密（pyarmor）或明文（plain） ──
+    const encrypt = mode === 'pyarmor';
+    const script = path.join(repoRoot, 'tools', 'encrypt_backend.py');
+    const args = [script, '--out', outDir];
+    if (!encrypt) args.push('--plain');
+    if (String(process.env.NOVAI_PYARMOR_PYTHON || '').trim()) {
+        args.push('--python', String(process.env.NOVAI_PYARMOR_PYTHON).trim());
     }
-    runStep('PyInstaller 打后端二进制', python, args);
-    const info = assertBuildInfo('binary');
-    const staging = assertBinaryStaging(info);
-    const version = assertVersionMatchesRoot();
-    assertNoPlaintextPython(outDir);
-    preparePydepsWheels(python, String((info.python || {}).required || ''));
+    console.log('[prepare-backend] ' + (encrypt ? 'PyArmor 加密模式' : '明文模式（仅内部测试/开源构建）')
+        + '：' + python + ' ' + args.join(' '));
+    if (!encrypt) {
+        console.warn('[prepare-backend] ⚠️ mode=plain：安装包将包含明文 Python 源码，禁止用于商业发布');
+    }
+    runStep('组装后端（' + mode + '）', python, args);
+    const info = assertBuildInfo(encrypt ? 'encrypted' : 'plain');
+    if (encrypt) assertNoPlaintextPython(outDir);
+
+    // 随包 Python：加密/商业包默认带，安装包不再依赖用户机器上的 Python（也保证 CPython 次版本
+    // 与 PyArmor 运行时一致）。明文/内部构建默认不带，可用 NOVAI_BUNDLE_PYTHON=1 手动打开。
+    const bundlePython = truthy(process.env.NOVAI_BUNDLE_PYTHON, encrypt);
+    let bundleInfo = null;
+    if (bundlePython) {
+        const bundler = path.join(repoRoot, 'tools', 'prepare_bundled_python.py');
+        const bundleArgs = [bundler, '--backend-dir', outDir];
+        if (String(process.env.NOVAI_PYTHON_BUNDLE_VERSION || '').trim()) {
+            bundleArgs.push('--version', String(process.env.NOVAI_PYTHON_BUNDLE_VERSION).trim());
+        }
+        if (String(process.env.NOVAI_PYTHON_CACHE || '').trim()) {
+            bundleArgs.push('--cache-dir', String(process.env.NOVAI_PYTHON_CACHE).trim());
+        }
+        if (truthy(process.env.NOVAI_PYTHON_OFFLINE, false)) bundleArgs.push('--offline');
+        console.log('[prepare-backend] 随包 Python：' + python + ' ' + bundleArgs.join(' '));
+        const bundleResult = spawnSync(python, bundleArgs, { stdio: 'inherit', cwd: repoRoot });
+        if (bundleResult.error) {
+            console.error('[prepare-backend] 准备随包 Python 失败（' + python + '）：' + bundleResult.error.message);
+            process.exit(1);
+        }
+        if (bundleResult.status !== 0) process.exit(bundleResult.status === null ? 1 : bundleResult.status);
+        const bundledExe = pythonExecutableIn(outDir);
+        if (!fs.existsSync(bundledExe)) {
+            console.error('[prepare-backend] 随包 Python 声称成功但找不到解释器：' + bundledExe);
+            process.exit(1);
+        }
+        try {
+            bundleInfo = JSON.parse(fs.readFileSync(path.join(outDir, 'python-bundle.json'), 'utf8'));
+        } catch (err) {
+            console.error('[prepare-backend] 缺少 python-bundle.json：' + ((err && err.message) || err));
+            process.exit(1);
+        }
+        if (!bundleInfo.withDependencies) {
+            console.error('[prepare-backend] 随包 Python 没装依赖（withDependencies=false），打包会起不来后端；去掉 --no-deps 重跑');
+            process.exit(1);
+        }
+    }
+
+    preparePydepsWheels(python, bundleInfo ? String(bundleInfo.pythonVersion || '').split('.').slice(0, 2).join('.') : '');
     prepareFfmpegManifest(python);
-    // 组件清单是后写进去的，再跑一次自检（防止被组件脚本塞进 .py）。
-    assertNoPlaintextPython(outDir);
     assertPsdExportComponents(outDir);
-    const counts = info.counts || {};
-    console.log('[prepare-backend] 就绪：' + outDir + '（mode=binary，' + staging.binary
-        + '，PyInstaller ' + String((info.binary || {}).pyinstaller || '?')
-        + ' / Python ' + String((info.python || {}).build || '?')
-        + '，资源 ' + (counts.assets || '?') + ' 个，VERSION ' + version + '，不含 Python 源码）');
-    process.exit(0);
+
+    console.log('[prepare-backend] 就绪：' + outDir + '（mode=' + info.mode
+        + (encrypt ? '，PyArmor ' + ((info.pyarmor || {}).version || '?') + '，Python ' + ((info.python || {}).required || '?') : '')
+        + (bundleInfo ? '，随包 Python ' + bundleInfo.pythonVersion + ' / 依赖 ' + Object.keys(bundleInfo.dependencies || {}).length + ' 个' : '，不带随包 Python')
+        + '，脚本 ' + ((info.counts || {}).python || '?') + ' 个）');
 }
 
-// ── 旧流程：PyArmor 加密（pyarmor）或明文（plain） ──
-const encrypt = mode === 'pyarmor';
-const script = path.join(repoRoot, 'tools', 'encrypt_backend.py');
-const args = [script, '--out', outDir];
-if (!encrypt) args.push('--plain');
-if (String(process.env.NOVAI_PYARMOR_PYTHON || '').trim()) {
-    args.push('--python', String(process.env.NOVAI_PYARMOR_PYTHON).trim());
-}
-console.log('[prepare-backend] ' + (encrypt ? 'PyArmor 加密模式' : '明文模式（仅内部测试/开源构建）')
-    + '：' + python + ' ' + args.join(' '));
-if (!encrypt) {
-    console.warn('[prepare-backend] ⚠️ mode=plain：安装包将包含明文 Python 源码，禁止用于商业发布');
-}
-runStep('组装后端（' + mode + '）', python, args);
-const info = assertBuildInfo(encrypt ? 'encrypted' : 'plain');
-if (encrypt) assertNoPlaintextPython(outDir);
+if (require.main === module) main();
 
-// 随包 Python：加密/商业包默认带，安装包不再依赖用户机器上的 Python（也保证 CPython 次版本
-// 与 PyArmor 运行时一致）。明文/内部构建默认不带，可用 NOVAI_BUNDLE_PYTHON=1 手动打开。
-const bundlePython = truthy(process.env.NOVAI_BUNDLE_PYTHON, encrypt);
-let bundleInfo = null;
-if (bundlePython) {
-    const bundler = path.join(repoRoot, 'tools', 'prepare_bundled_python.py');
-    const bundleArgs = [bundler, '--backend-dir', outDir];
-    if (String(process.env.NOVAI_PYTHON_BUNDLE_VERSION || '').trim()) {
-        bundleArgs.push('--version', String(process.env.NOVAI_PYTHON_BUNDLE_VERSION).trim());
-    }
-    if (String(process.env.NOVAI_PYTHON_CACHE || '').trim()) {
-        bundleArgs.push('--cache-dir', String(process.env.NOVAI_PYTHON_CACHE).trim());
-    }
-    if (truthy(process.env.NOVAI_PYTHON_OFFLINE, false)) bundleArgs.push('--offline');
-    console.log('[prepare-backend] 随包 Python：' + python + ' ' + bundleArgs.join(' '));
-    const bundleResult = spawnSync(python, bundleArgs, { stdio: 'inherit', cwd: repoRoot });
-    if (bundleResult.error) {
-        console.error('[prepare-backend] 准备随包 Python 失败（' + python + '）：' + bundleResult.error.message);
-        process.exit(1);
-    }
-    if (bundleResult.status !== 0) process.exit(bundleResult.status === null ? 1 : bundleResult.status);
-    const bundledExe = pythonExecutableIn(outDir);
-    if (!fs.existsSync(bundledExe)) {
-        console.error('[prepare-backend] 随包 Python 声称成功但找不到解释器：' + bundledExe);
-        process.exit(1);
-    }
-    try {
-        bundleInfo = JSON.parse(fs.readFileSync(path.join(outDir, 'python-bundle.json'), 'utf8'));
-    } catch (err) {
-        console.error('[prepare-backend] 缺少 python-bundle.json：' + ((err && err.message) || err));
-        process.exit(1);
-    }
-    if (!bundleInfo.withDependencies) {
-        console.error('[prepare-backend] 随包 Python 没装依赖（withDependencies=false），打包会起不来后端；去掉 --no-deps 重跑');
-        process.exit(1);
-    }
-}
+module.exports = {
+    ffmpegVariantFor,
+    pinnedFfmpegManifestPath,
+    copyPinnedFfmpegManifest,
+    FFMPEG_UNSUPPORTED_MESSAGE,
+};
 
-preparePydepsWheels(python, bundleInfo ? String(bundleInfo.pythonVersion || '').split('.').slice(0, 2).join('.') : '');
-prepareFfmpegManifest(python);
-assertPsdExportComponents(outDir);
-
-console.log('[prepare-backend] 就绪：' + outDir + '（mode=' + info.mode
-    + (encrypt ? '，PyArmor ' + ((info.pyarmor || {}).version || '?') + '，Python ' + ((info.python || {}).required || '?') : '')
-    + (bundleInfo ? '，随包 Python ' + bundleInfo.pythonVersion + ' / 依赖 ' + Object.keys(bundleInfo.dependencies || {}).length + ' 个' : '，不带随包 Python')
-    + '，脚本 ' + ((info.counts || {}).python || '?') + ' 个）');

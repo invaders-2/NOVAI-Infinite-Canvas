@@ -289,7 +289,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "dblBlank", group: "pointer", mac: ["双击"], win: ["双击"], label: "空白处双击 = 快速添加节点" },
   { id: "dblMedia", group: "pointer", mac: ["双击"], win: ["双击"], label: "图片 / 视频双击 = 全屏查看" },
   { id: "dblTitle", group: "pointer", mac: ["双击"], win: ["双击"], label: "双击节点标题 = 重命名" },
-  { id: "ctxNode", group: "pointer", mac: ["右键"], win: ["右键"], label: "节点右键 = 节点菜单（复制 / 分组 / 对齐 / 删除）" },
+  { id: "ctxNode", group: "pointer", mac: ["右键"], win: ["右键"], label: "节点右键 = 节点菜单（复制 / 分组 / 对齐 / 删除）；空白处右键按住拖动 = 框选" },
   { id: "dragToLib", group: "pointer", mac: ["拖动"], win: ["拖动"], label: "把节点拖到左侧素材库 = 存入素材库" },
 ];
 

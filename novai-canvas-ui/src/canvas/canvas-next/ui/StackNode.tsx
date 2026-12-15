@@ -13,6 +13,7 @@ import { title } from "../actions";
 import { planGroup, runGroup, type GroupPlan } from "../engine";
 import { estimateRunPrice, type RunEstimate } from "../runEstimate";
 import { isGenKind, outOf, TYPE_ICON, TYPE_LABEL, type GenKind } from "../model";
+import { memberIdsDeep } from "../groupFit";
 import { cardOf, groupLabel, isStack, stackCover, stackCoverKey, stackItems, takeFromStack, takeStackFlyIn, unstack, type StackCard } from "../stack";
 import { useCtl, useS, type Ctl } from "./ctx";
 import { Icon } from "./Icon";
@@ -374,10 +375,11 @@ export function runNodes(ctl: Ctl, nodes: CanvasNode[]) {
 }
 
 /* ---------- 分组 / 选中节点「存为我的模板」（TapNow Create Template） ---------- */
-/** 分组 / 堆叠展开成员，取出子画布（只保留两端都在里面的连线） */
+/** 选中的分组 / 堆叠与全部子孙（含嵌套）保留容器本身；非分组节点不自动带祖先，只保留两端都在结果里的连线 */
 export function subDoc(store: Ctl["store"], nodes: CanvasNode[]): CanvasDoc {
-  const doc = store.state.doc; const ids = new Set<string>();
-  for (const n of nodes) { if (n.kind === "group") (n.children || []).forEach((c) => { if (store.node(c)) ids.add(c); }); else ids.add(n.id); }
+  const doc = store.state.doc; const ids = new Set<string>(); const groups: string[] = [];
+  for (const n of nodes) { ids.add(n.id); if (n.kind === "group") groups.push(n.id); }
+  for (const id of memberIdsDeep(doc, groups)) ids.add(id);
   return { nodes: doc.nodes.filter((n) => ids.has(n.id)), edges: doc.edges.filter((e) => ids.has(e.from) && ids.has(e.to)), comments: [] };
 }
 export function saveAsTemplate(ctl: Ctl, nodes: CanvasNode[], name: string) {

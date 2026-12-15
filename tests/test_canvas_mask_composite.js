@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const esbuild = require('../novai-canvas-ui/node_modules/esbuild');
+const Module = require('node:module');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/backend/maskComposite.ts');
@@ -168,6 +169,69 @@ const allMatch = (out, w, h, pred, cmp) => {
         return tail(adapters.novai) !== '' && tail(adapters.novai) === tail(adapters.bridge);
     })());
     check('画布 UI 不再自带旧遮罩说明（由后端按实发遮罩补）', !/MASK_NOTE|透明底上的笔迹/.test(registry));
+}
+
+
+// ---- 8) 4K 细笔触：默认羽化封顶 6px，20px 宽的笔触中心必须取模型结果 ----
+{
+    const w = 3840, h = 2160, stroke = 20;
+    check('4K（3840×2160 / 4096×2160）默认羽化封顶 6px', defaultFeather(3840, 2160) === 6 && defaultFeather(4096, 2160) === 6, defaultFeather(3840, 2160) + '/' + defaultFeather(4096, 2160));
+    const source = new Uint8ClampedArray(w * h * 4);
+    const result = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+        const p = i * 4;
+        source[p] = 30; source[p + 1] = 60; source[p + 2] = 90; source[p + 3] = 255;
+        result[p] = 220; result[p + 1] = 20; result[p + 2] = 200; result[p + 3] = 255;
+    }
+    const cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+    const y0 = cy - stroke / 2, x0 = 1024, x1 = 2816;
+    const mask = new Uint8ClampedArray(w * h * 4);
+    for (let y = y0; y < y0 + stroke; y++) for (let x = x0; x < x1; x++) {
+        const p = (y * w + x) * 4;
+        mask[p] = 255; mask[p + 1] = 255; mask[p + 2] = 255; mask[p + 3] = 140;
+    }
+    // 不传 feather：走新的 defaultFeather
+    const out = compositeMasked({ source, sourceWidth: w, sourceHeight: h, mask, maskWidth: w, maskHeight: h, result, resultWidth: w, resultHeight: h });
+    check('4K 20px 细笔触中心（默认羽化，不显式传 feather）取模型结果', !!out && same(px(out, w, cx, cy), px(result, w, cx, cy)), out ? JSON.stringify(px(out, w, cx, cy)) : 'null');
+    check('4K 细笔触外仍逐字节等于原图', !!out && same(px(out, w, cx, y0 - 1), px(source, w, cx, y0 - 1)) && same(px(out, w, x0 - 1, cy), px(source, w, x0 - 1, cy)), out ? JSON.stringify(px(out, w, cx, y0 - 1)) : 'null');
+    // 旧公式在 3840×2160 上算出的默认值就是 24：先腐蚀 12px，再软化 12px，20px 笔触被整条腐蚀掉
+    const oldFeather = Math.max(2, Math.round(Math.max(w, h) / 160));
+    check('旧默认羽化在此 4K 尺寸上是 24px（对照用例）', oldFeather === 24, String(oldFeather));
+    const old = compositeMasked({ source, sourceWidth: w, sourceHeight: h, mask, maskWidth: w, maskHeight: h, result, resultWidth: w, resultHeight: h, feather: oldFeather });
+    check('对照：旧代码 feather=24 会把 20px 笔触中心整条丢掉（仍是原图，复现缺陷）', !!old && same(px(old, w, cx, cy), px(source, w, cx, cy)) && !same(px(old, w, cx, cy), px(result, w, cx, cy)), old ? JSON.stringify(px(old, w, cx, cy)) : 'null');
+}
+
+// ---- 9) 局部合成失败提示：走已有 store.toast（window.__cn），一次、原文、不吞原结果 ----
+{
+    const backendFile = 'novai-canvas-ui/src/novaiBackend.ts';
+    const backendSrc = fs.readFileSync(path.join(ROOT, backendFile), 'utf8');
+    const bundle = esbuild.buildSync({ entryPoints: [path.join(ROOT, backendFile)], bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'silent' });
+    const loaded = new Module(path.join(ROOT, backendFile));
+    loaded.paths = Module._nodeModulePaths(ROOT);
+    loaded._compile(bundle.outputFiles[0].text, path.join(ROOT, backendFile + '.cjs'));
+    const backend = loaded.exports;
+    const expected = '局部修改没能贴回原图，这次结果可能改动了遮罩外的区域';
+    check('合成失败 toast 文案逐字一致', backend.PASTE_BACK_FAILED_NOTICE === expected, String(backend.PASTE_BACK_FAILED_NOTICE));
+    const prev = globalThis.__cn;
+    const calls = [];
+    const cn = { toast(text, ms) { this.received = (this.received || []).concat([[text, ms]]); calls.push([text, ms]); } };
+    globalThis.__cn = cn;
+    try {
+        backend.notifyPasteBackFailed();
+    } finally {
+        globalThis.__cn = prev;
+    }
+    check('合成失败走已有 store.toast（保留 this），只提示一次且带展示时长', calls.length === 1 && calls[0][0] === expected && calls[0][1] > 0 && (cn.received || []).length === 1, JSON.stringify(calls));
+    let threw = false;
+    try { backend.notifyPasteBackFailed(); } catch { threw = true; }
+    check('没有 __cn 时提示不抛异常（原结果兜底不受影响）', !threw);
+    check('novaiBackend 的合成失败两分支（null 返回 / 抛异常）都标记提示', (backendSrc.match(/pasteBackFailed = true;/g) || []).length === 2);
+    const failToastAt = backendSrc.indexOf('if (pasteBackFailed) notifyPasteBackFailed();');
+    const pastedAt = backendSrc.indexOf('const pasted = !!pastedUrl;');
+    check('两处失败后统一调用一次 toast，且仍走原结果返回兜底（pasted=false 不换 url）', failToastAt > 0 && pastedAt > failToastAt && /\.\.\.\(pasted && sourceSize \? \{ url: pastedUrl, w: sourceSize\.w, h: sourceSize\.h \} : \{\}\)/.test(backendSrc));
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/main.tsx'), 'utf8');
+    const chromeSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/Chrome.tsx'), 'utf8');
+    check('window.__cn 是 main.tsx onReady 时挂上的真实 store，toasts 由 Chrome 渲染', /\(window as any\)\.__cn = store;/.test(mainSrc) && /toasts\.map\(/.test(chromeSrc));
 }
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

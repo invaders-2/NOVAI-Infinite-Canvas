@@ -167,7 +167,7 @@ const KIND_LABEL: Record<string, string> = {
   "smart-batch": "批量", "smart-loop": "循环",
 };
 const PREVIEW_KIND: Record<string, PreviewDocNode["kind"]> = {
-  image: "image", video: "video", audio: "audio", table: "table", text: "text",
+  image: "image", video: "video", audio: "audio", table: "table", text: "text", group: "group",
 };
 const TITLE_MAX = 40;
 
@@ -197,6 +197,7 @@ function titleOf(node: CanvasNode): string {
   if (gen.title) return gen.title;
   if (node.kind === "text" || node.kind === "note") return firstLine(node.text) || KIND_LABEL[node.kind] || "文本";
   if (node.kind === "table") return tableOf(node)?.title || firstLine(node.text) || "多维表格";
+  if (node.kind === "group") return firstLine(node.text) || (isRecord(node.data) && !!node.data.stack ? "堆叠" : "分组");
   return firstLine(node.text) || KIND_LABEL[node.kind] || "节点";
 }
 
@@ -210,9 +211,156 @@ function coverOf(node: CanvasNode): string {
   return "";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/** 只读预览里的「堆叠」：和真实画布 isStack 同口径（kind=group 且 data.stack 为真）。 */
+export function isStackPreviewNode(node: Pick<PreviewDocNode, "kind" | "data"> | null | undefined): boolean {
+  return !!node && node.kind === "group" && isRecord(node.data) && !!node.data.stack;
+}
+
+export type PreviewStackNode = Pick<PreviewDocNode, "id" | "kind" | "children" | "data">;
+
+type StackCollapse = { hidden: Set<string>; visibleStacks: PreviewStackNode[] };
+
+/**
+ * 只读预览里的堆叠收起分析（折叠与连线重定向共用同一套）：
+ * - 被收起的节点 = 可见堆叠的成员 + 递归全部后代（普通分组成员照常显示）；悬空 id 跳过。
+ * - 一个堆叠只有被「本身可见的堆叠」包含时才隐藏；互相包含成环且没有可见外层时，
+ *   按文档顺序保留第一个，其余收进它，避免全部消失。
+ */
+function analyzeStackCollapse(nodes: readonly PreviewStackNode[]): StackCollapse {
+  const byId = new Map<string, PreviewStackNode>();
+  for (const node of nodes) {
+    if (node && node.id && !byId.has(node.id)) byId.set(node.id, node);
+  }
+  const childrenOf = (node: PreviewStackNode): string[] =>
+    (Array.isArray(node.children) ? node.children : []).filter((id): id is string => typeof id === "string");
+  const reachCache = new Map<string, Set<string>>();
+  const descendantsOf = (stackId: string): Set<string> => {
+    const cached = reachCache.get(stackId);
+    if (cached) return cached;
+    const out = new Set<string>();
+    const todo = [...childrenOf(byId.get(stackId) as PreviewStackNode)];
+    while (todo.length) {
+      const id = todo.pop()!;
+      if (out.has(id)) continue;
+      const node = byId.get(id);
+      if (!node) continue;
+      out.add(id);
+      for (const childId of childrenOf(node)) todo.push(childId);
+    }
+    reachCache.set(stackId, out);
+    return out;
+  };
+  const stacks: PreviewStackNode[] = [];
+  for (const node of byId.values()) if (isStackPreviewNode(node)) stacks.push(node);
+  const candidates: PreviewStackNode[] = [];
+  for (const stack of stacks) {
+    if (candidates.some((kept) => descendantsOf(kept.id).has(stack.id))) continue;
+    candidates.push(stack);
+  }
+  const visibleStacks = candidates.filter((stack) => !candidates.some((other) => other !== stack && descendantsOf(other.id).has(stack.id)));
+  const visibleIds = new Set(visibleStacks.map((stack) => stack.id));
+  const hidden = new Set<string>();
+  for (const stack of visibleStacks) {
+    for (const id of descendantsOf(stack.id)) if (!visibleIds.has(id)) hidden.add(id);
+  }
+  return { hidden, visibleStacks };
+}
+
+/** 只读预览里被收起的节点 id：堆叠成员及其递归后代（嵌套分组 / 嵌套堆叠）。 */
+export function collapsedStackIds(nodes: readonly PreviewStackNode[]): Set<string> {
+  return analyzeStackCollapse(nodes).hidden;
+}
+
+/**
+ * 被收起的节点 id → 所属的可见堆叠 id：沿父链往上第一个可见堆叠（嵌套时落到最外层可见的那个）。
+ * 与 collapsedStackIds 共用同一套递归与防环逻辑；不存在或未收起的节点没有条目。
+ */
+export function collapsedOwnerOf(nodes: readonly PreviewStackNode[]): Map<string, string> {
+  const { hidden, visibleStacks } = analyzeStackCollapse(nodes);
+  const byId = new Map<string, PreviewStackNode>();
+  for (const node of nodes) {
+    if (node && node.id && !byId.has(node.id)) byId.set(node.id, node);
+  }
+  const visibleIds = new Set(visibleStacks.map((stack) => stack.id));
+  const owner = new Map<string, string>();
+  for (const stack of visibleStacks) {
+    const seen = new Set<string>();
+    const todo = (Array.isArray(stack.children) ? stack.children : []).filter((id): id is string => typeof id === "string");
+    while (todo.length) {
+      const id = todo.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = byId.get(id);
+      if (!node || visibleIds.has(id) || !hidden.has(id)) continue;
+      if (!owner.has(id)) owner.set(id, stack.id);
+      for (const childId of Array.isArray(node.children) ? node.children : []) {
+        if (typeof childId === "string") todo.push(childId);
+      }
+    }
+  }
+  return owner;
+}
+
+/** 只读预览里真正要显示的节点：堆叠成员（含嵌套后代）收起，其余保持原顺序。 */
+export function visiblePreviewNodes<T extends PreviewStackNode>(nodes: readonly T[]): T[] {
+  const hidden = collapsedStackIds(nodes);
+  return nodes.filter((node) => !!node && !!node.id && !hidden.has(node.id));
+}
+
+export type PreviewTableModel = {
+  /** 要展示的表头（已按预览上限截列并截字；空表头补「字段 N」） */
+  columns: string[];
+  /** 要展示的前几行（与展示列对齐；单元格已折叠空白并截字） */
+  rows: string[][];
+  /** 真实数据的行列总数（不是截出来的数量） */
+  totalColumns: number;
+  totalRows: number;
+  truncatedColumns: boolean;
+  truncatedRows: boolean;
+};
+
+export const PREVIEW_TABLE_LIMITS = { columns: 4, rows: 4, columnChars: 16, cellChars: 24 } as const;
+
+function clipPreviewText(value: unknown, maxChars: number): string {
+  const text = typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
+  const flat = text.replace(/\s+/g, " ").trim();
+  const chars = Array.from(flat);
+  return chars.length > maxChars ? chars.slice(0, maxChars).join("") + "…" : flat;
+}
+
+/**
+ * 只读预览里的真实多维表格：取真实 columns / rows，最多展示 4 列 × 4 行并截字。
+ * 脏数据（非数组 / 非字符串 / 行列不齐）在这里收口；没有列也没有行时返回空模型，由界面显示空态。
+ */
+export function previewTableOf(table: unknown): PreviewTableModel {
+  const box: Record<string, unknown> = isRecord(table) ? table : {};
+  const rawColumns: unknown[] = Array.isArray(box.columns) ? box.columns : [];
+  const rawRows: unknown[] = Array.isArray(box.rows) ? box.rows : [];
+  const rowArrays = rawRows.map((row) => (Array.isArray(row) ? row : []));
+  const widestRow = rowArrays.reduce((n, row) => Math.max(n, row.length), 0);
+  const totalColumns = Math.max(rawColumns.length, widestRow);
+  const totalRows = rawRows.length;
+  const columns = Array.from({ length: Math.min(totalColumns, PREVIEW_TABLE_LIMITS.columns) }, (_, i) => {
+    const label = clipPreviewText(rawColumns[i], PREVIEW_TABLE_LIMITS.columnChars);
+    return label || `字段 ${i + 1}`;
+  });
+  const rows = rowArrays.slice(0, PREVIEW_TABLE_LIMITS.rows).map((row) =>
+    columns.map((_, i) => clipPreviewText(row[i], PREVIEW_TABLE_LIMITS.cellChars))
+  );
+  return {
+    columns, rows, totalColumns, totalRows,
+    truncatedColumns: totalColumns > columns.length,
+    truncatedRows: totalRows > rows.length,
+  };
+}
+
 /**
  * 画布 doc → 只读预览图：保留坐标与尺寸（TemplatePreview 的 docGraph 会把整体平移进视口），
- * 生成类节点带封面 + 提示词，文本节点带正文，表格节点带表头；其余类型降级成文本卡。
+ * 生成类节点带封面 + 提示词，文本节点带正文，表格节点带真实表头与行；分组保留 children / data（堆叠靠 data.stack 识别）。
  */
 export function previewDocOf(doc: CanvasDoc | null | undefined): { nodes: PreviewDocNode[]; edges: Array<{ id: string; from: string; to: string }> } {
   const nodes: PreviewDocNode[] = [];
@@ -225,6 +373,10 @@ export function previewDocOf(doc: CanvasDoc | null | undefined): { nodes: Previe
     const cover = coverOf(node);
     const ratio = gen.params?.ratio;
     const table = tableOf(node);
+    const data = isRecord(node.data) ? node.data : null;
+    const children = Array.isArray(node.children)
+      ? node.children.filter((child): child is string => typeof child === "string")
+      : null;
     const text = node.kind === "text" || node.kind === "note"
       ? (current?.text || node.text || "")
       : (node.text || "");
@@ -241,6 +393,8 @@ export function previewDocOf(doc: CanvasDoc | null | undefined): { nodes: Previe
       params: ratio || kind === "image" || kind === "video" ? { ratio: ratio || "", ...(kind === "video" ? { mode: "视频" } : {}) } : undefined,
       table: kind === "table" ? (table || { title: titleOf(node), columns: ["字段 1"], rows: [[""]] }) : null,
       ...(cover ? { cover } : {}),
+      ...(children ? { children } : {}),
+      ...(data ? { data: { ...data } } : {}),
     });
     ids.add(String(node.id));
   }

@@ -147,10 +147,10 @@ export function debtLineMessage(account) {
     const hasBalance = account.balance !== null && account.balance !== undefined && Number.isFinite(Number(account.balance));
     const bal = hasBalance ? Number(account.balance) : null;
     if (bal !== null && bal < 0) {
-        return '账户欠费 ' + formatCredits(Math.abs(bal)) + ' 积分，已暂停生成，请联系 support@novai.club';
+        return '账户欠费 ' + formatCredits(Math.abs(bal)) + ' 积分，已暂停生成，请联系 support@novai.site';
     }
     if (account.paused) {
-        return '账户已暂停生成，请联系 support@novai.club';
+        return '账户已暂停生成，请联系 support@novai.site';
     }
     return '';
 }
@@ -179,7 +179,7 @@ export function isOrderPaid(order) {
 
 export function pollingTimeoutMessage(orderId) {
     const id = String(orderId || '').trim();
-    const base = '3 分钟仍未到账请把订单号发到 support@novai.club';
+    const base = '3 分钟仍未到账请把订单号发到 support@novai.site';
     return id ? base + '（订单号：' + id + '）' : base;
 }
 

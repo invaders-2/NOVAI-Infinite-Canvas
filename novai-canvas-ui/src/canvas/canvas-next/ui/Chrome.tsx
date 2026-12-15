@@ -29,7 +29,7 @@ import { groupSelection } from "./LegacyNodes";
 import { groupName, groupsOf, membersOf, searchNodes, type SearchKind, type SearchScope } from "../search";
 import { runKeyOf, runnableIds, runNodes, saveAsTemplate } from "./StackNode";
 import { bounds, cloneParams, defaultParams, expandGroupInputs, genOf, NODE_TAG, inputsOf, isGenKind, outOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, type AnyParams, type GenKind, type TextParams, type VideoMode, type VideoParams } from "../model";
-import { emptyTable, withTable } from "../table";
+import { emptyTable, withTable, type TableData } from "../table";
 import { ThumbImg } from "./thumb";
 import { MENTION_RE, mentionToken, plainPrompt } from "../mentions";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -131,7 +131,7 @@ export function Chrome() {
     <PinBar />
     <BatchRuns />
     {/* Agent 展开后画布区变窄，提示会压到左下工具栏上：此时不显示 */}
-    {ui.agentOpen ? null : <div id="hint" className="float">{"中键 / 空格拖动平移 · 触控板双指平移 · 鼠标滚轮 / 捏合缩放 · " + (ui.leftDrag === "select" ? "拖动空白框选" : "拖动空白平移 · Shift 拖动框选") + " · 双击空白添加节点"}</div>}
+    {ui.agentOpen ? null : <div id="hint" className="float">{"中键 / 空格拖动平移 · 触控板双指平移 · 鼠标滚轮 / 捏合缩放 · " + (ui.leftDrag === "select" ? "拖动空白框选" : "拖动空白平移 · Shift 拖动框选") + " · 右键按住拖动框选 · 双击空白添加节点"}</div>}
     <BackToNodes />
     {!hasNodes ? <div id="empty" className="float">
       <div className="l1"><span className="kbd"><Icon name="cursor" size="s" />双击</span>画布自由生成，或从下面开始一条工作流</div>
@@ -709,15 +709,15 @@ type TplNode = {
   x: number; y: number; w: number; h: number;
   title: string; text: string; prompt: string;
   params?: { output?: TextParams["output"]; ratio?: string; count?: number; dur?: number; mode?: VideoMode };
-  table?: { title?: string; columns?: string[]; rows?: string[][] } | null;
+  table?: Partial<TableData> | null;
   /** 模板里已生成结果的封面（读取时从 doc 推导/保存时带上） */
   cover?: string;
   /** 真实媒体地址（个人模板保存的已生成结果；视频/音频不能只用封面） */
   asset?: string;
   /** 分组节点包含的成员 id */
   children?: string[];
-  /** 个人模板原样带过来的节点数据（历史结果 / 参数） */
-  data?: { gen?: { title?: string; prompt?: string; params?: AnyParams; hist?: Array<{ text?: string; url?: string; frame?: string; w?: number; h?: number }>; hi?: number } };
+  /** 个人模板原样带过来的节点数据（历史结果 / 参数 / 分组的 stack、颜色等） */
+  data?: { gen?: { title?: string; prompt?: string; params?: AnyParams; hist?: Array<{ text?: string; url?: string; frame?: string; w?: number; h?: number }>; hi?: number }; stack?: boolean; [key: string]: unknown };
 };
 type TplDoc = { nodes: TplNode[]; edges: Array<{ id: string; from: string; to: string }> };
 type TplEntry = {
@@ -739,6 +739,8 @@ type TplEntry = {
   doc?: TplDoc | null;
   prompt?: string; nodeTitle?: string; kind?: string;
   personal?: boolean; cover?: string;
+  /** 公共模板替用户预填给画布助手的话 */
+  agent?: string;
   /** 公共模板来自首页（web/src/pages/home/templates.js）：保留原始定义给预览/应用用 */
   home?: HomeTemplate;
 };
@@ -755,9 +757,10 @@ const TPL_TAG_NOISE = new Set(["模板"]);
 /** 缩略图只渲染一次（按主题分开缓存）：面板反复打开不重画 */
 const TPL_THUMBS = new Map<string, string>();
 const tplNum = (v: unknown, fallback: number) => { const n = Number(v); return Number.isFinite(n) ? n : fallback; };
+const tableShape = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** doc 来自 IPC，形状自己再验一遍：坏条目跳过，不让异常冒进 React */
-function asTplDoc(value: unknown): TplDoc | null {
+export function asTplDoc(value: unknown): TplDoc | null {
   const box = value && typeof value === "object" ? (value as Record<string, unknown>) : null;
   if (!box || !Array.isArray(box.nodes)) return null;
   const nodes: TplNode[] = [];
@@ -776,7 +779,7 @@ function asTplDoc(value: unknown): TplDoc | null {
       text: typeof n.text === "string" ? n.text : "",
       prompt: typeof n.prompt === "string" && n.prompt ? n.prompt : genPrompt,
       params: n.params && typeof n.params === "object" ? (n.params as TplNode["params"]) : (data?.gen?.params as TplNode["params"] | undefined),
-      table: n.table && typeof n.table === "object" ? (n.table as TplNode["table"]) : null,
+      table: tableShape(n.table) ? (n.table as TplNode["table"]) : tableShape(data?.table) ? (data!.table as TplNode["table"]) : null,
       ...(typeof n.cover === "string" && n.cover ? { cover: n.cover } : {}),
       ...(typeof n.asset === "string" && n.asset ? { asset: n.asset } : {}),
       ...(n.data && typeof n.data === "object" ? { data: n.data as TplNode["data"] } : {}),
@@ -831,31 +834,47 @@ function toTplEntry(raw: unknown): TplEntry[] {
 /** 公共模板与首页同源：直接读 web/src/pages/home/templates.js（该文件读失败时返回空列表，不拖垮画布） */
 async function loadMarketTemplates(): Promise<{ list: TplEntry[]; cats: Record<string, string>; error: string }> {
   const home = await loadHomeEntries();
-  return { list: home.entries, cats: home.cats, error: home.error };
+  // 公共模板数据与画布 TplEntry 的节点类型声明来自两处（运行时字段兼容；doc 已在 loadHomeEntries 校验）
+  return { list: home.entries as unknown as TplEntry[], cats: home.cats, error: home.error };
 }
 
 /** 按 doc 一次建全部节点与连线：尺寸/相对位置取自 doc，整体居中到当前视口 */
-function createFromTemplate(ctl: Ctl, tpl: TplEntry): { nodes: number; edges: number } {
+export function createFromTemplate(ctl: Ctl, tpl: TplEntry): { nodes: number; edges: number } {
   const store = ctl.store; const doc = tpl.doc!;
   const minX = Math.min(...doc.nodes.map((n) => n.x)), maxX = Math.max(...doc.nodes.map((n) => n.x + n.w));
   const minY = Math.min(...doc.nodes.map((n) => n.y)), maxY = Math.max(...doc.nodes.map((n) => n.y + n.h));
   const c = ctl.center(); const ox = Math.round(c.x - (minX + maxX) / 2), oy = Math.round(c.y - (minY + maxY) / 2);
   const idOf = new Map<string, string>();
   for (const n of doc.nodes) idOf.set(n.id, uid("n"));
+  const declaredModes = new Map<string, VideoMode>();
   const made: CanvasNode[] = [];
   for (const n of doc.nodes) {
     const id = idOf.get(n.id)!; const x = n.x + ox, y = n.y + oy; const title = n.title || tpl.nodeTitle || tpl.name;
+    if (n.kind === "video" && n.params?.mode) declaredModes.set(id, n.params.mode);
     if (n.kind === "group") {
       const children = (n.children || []).map((c) => idOf.get(c)).filter((c): c is string => !!c);
-      made.push({ id, type: "smart-group", kind: "group", x, y, w: n.w, h: n.h, text: n.title || n.text || "分组", children } as unknown as CanvasNode);
+      // 反复套用同一模板不能共享引用：stack / 颜色等分组数据要深拷贝
+      const data = n.data ? (cloneParams(n.data as unknown as AnyParams) as unknown as TplNode["data"]) : undefined;
+      made.push({ id, type: "smart-group", kind: "group", x, y, w: n.w, h: n.h, text: n.title || n.text || "分组", children, ...(data ? { data } : {}) } as unknown as CanvasNode);
       continue;
     }
     if (n.kind === "table") {
       // 上游文本节点：重新出表时更新同一张表（见 table.ts 的 sourceId）
       const up = doc.edges.filter((e) => e.to === n.id).map((e) => n.kind && doc.nodes.find((src) => src.id === e.from)).find((src) => src && src.kind === "text");
       const base = emptyTable();
-      const t = { ...base, title: (n.table && n.table.title) || title, columns: n.table && n.table.columns && n.table.columns.length ? n.table.columns : base.columns, rows: n.table && n.table.rows && n.table.rows.length ? n.table.rows : base.rows, ...(up ? { sourceId: idOf.get(up.id)! } : {}) };
-      made.push(withTable({ id, kind: "table", x, y, w: n.w, h: n.h, text: t.title }, t));
+      const src = tableShape(n.table) ? n.table : tableShape(n.data?.table) ? n.data.table : null;
+      // 完整 TableData 深拷贝（视图 / 输入模式 / 智能列等字段不丢），只在缺失时用 emptyTable 兜底
+      const copied = src ? cloneParams(src as AnyParams) as Partial<TableData> : {};
+      const t: TableData = {
+        ...base, ...copied,
+        title: (typeof copied.title === "string" && copied.title) || title,
+        columns: Array.isArray(copied.columns) && copied.columns.length ? copied.columns : base.columns,
+        rows: Array.isArray(copied.rows) && copied.rows.length ? copied.rows : base.rows,
+        ...(up ? { sourceId: idOf.get(up.id)! } : {}),
+      };
+      if (!up) delete t.sourceId;
+      const extra = n.data && typeof n.data === "object" && !Array.isArray(n.data) ? cloneParams(n.data as AnyParams) as Record<string, unknown> : null;
+      made.push(withTable({ id, kind: "table", x, y, w: n.w, h: n.h, text: t.title, ...(extra ? { data: extra } : {}) }, t));
       continue;
     }
     const genData = n.data?.gen;
@@ -875,16 +894,35 @@ function createFromTemplate(ctl: Ctl, tpl: TplEntry): { nodes: number; edges: nu
     const base = defaultParams(n.kind, store.defaultModel(n.kind));
     // 模板里的 params 可能被反复套用：这里先深拷贝，camera / mj 等嵌套对象不和模板源共用
     const params: AnyParams = cloneParams({ ...base, ...(genData?.params || {}), ...(n.params || {}) } as AnyParams);
-    made.push(store.newNode(n.kind, x, y, {
+    const madeNode = store.newNode(n.kind, x, y, {
       id, title, w: n.w, h: n.h, prompt, params,
       ...(hist.length ? { hist, hi: 0 } : {}),
       ...(hist.length && !prompt ? { manual: true } : {}),
-    }));
+    });
+    // 首页槽位（data.slot）等非 gen/table 的扩展字段与 homeSeed 同口径保留，供再一次打包后继续认槽位
+    if (n.data) {
+      const extra: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(n.data)) if (key !== "gen" && key !== "table") extra[key] = cloneParams(value as AnyParams);
+      if (Object.keys(extra).length) madeNode.data = { ...(madeNode.data || {}), ...extra };
+    }
+    made.push(madeNode);
   }
   const edges = doc.edges.flatMap((e) => { const from = idOf.get(e.from), to = idOf.get(e.to); return from && to ? [{ id: uid("e"), from, to }] : []; });
   store.addNodes(made, edges, { select: false });
-  // 视频节点按真实输入选生成方式（与 startFlow 同一口径）
-  made.forEach((n) => { if (n.kind === "video") { const m = store.modelOf(store.node(n.id)!); const mode = m ? (inputsOf(store.state.doc, n.id).some((x) => x.node.kind === "image") ? "首帧" : null) : null; if (mode && m?.modes?.includes(mode)) store.patchGen(n.id, (g) => ({ params: { ...(g.params as VideoParams), mode } })); } });
+  // 视频节点按真实输入选生成方式（与 startFlow 同一口径）；模板显式指定的 mode 优先保留，不按输入覆盖
+  made.forEach((n) => {
+    if (n.kind !== "video") return;
+    const cur = store.node(n.id); if (!cur) return;
+    const m = store.modelOf(cur);
+    const modes = m?.modes || [];
+    const declared = declaredModes.get(n.id);
+    // 未配置模型 / modes 为空时无从判断能力，保留模板声明；已配置且不支持时才按上游图片数回退推断
+    if (declared && (modes.length === 0 || modes.includes(declared))) return;
+    const images = inputsOf(store.state.doc, n.id).filter((x) => x.node.kind === "image").length;
+    const mode: VideoMode | null = images >= 2 ? (modes.includes("首尾帧") ? "首尾帧" : modes.includes("首帧") ? "首帧" : null)
+      : images === 1 ? (modes.includes("首帧") ? "首帧" : null) : null;
+    if (mode) store.patchGen(n.id, (g) => ({ params: { ...(g.params as VideoParams), mode } }));
+  });
   store.setUI({ sel: new Set([made[made.length - 1].id]) });
   ctl.fitTo(store.state.doc.nodes.filter((n) => made.some((m) => m.id === n.id)), 120, 1);
   return { nodes: made.length, edges: edges.length };
@@ -927,8 +965,6 @@ export function openTemplates(ctl: Ctl, anchor?: Element | null) {
   openModal((close) => <TemplatesPanel ctl={ctl} close={close} anchor={btn instanceof Element ? btn : null} />, "tpl-panel");
 }
 
-/** 成品封面按模板 id 约定路径（public/market-previews/<id>.webp）；加载失败该卡回退结构预览，其余卡不受影响 */
-const tplCoverUrl = (id: string) => "./market-previews/" + id + ".webp";
 const TPL_PAGE = 10;
 const TPL_STRIPS = new Map<string, string[]>();
 /** 日期：我们只有 publishedAt（毫秒），按 SPEC 的 ISO 截到日 */
@@ -1159,7 +1195,7 @@ function TemplatesPanel({ ctl, close, anchor }: { ctl: Ctl; close: () => void; a
     if (TPL_THUMBS.get(key) || thumbs[key]) return;
     void tplThumb(t, skin, 480).then((url) => { if (url && alive.current) setThumbs((p) => (p[key] ? p : { ...p, [key]: url })); });
   };
-  const coverOf = (t: TplEntry) => t.home ? (t.home.media || "") : t.personal || t.flow ? (t.cover || thumbs[thumbKey(t)] || "") : (coverBad[t.id] ? thumbs[thumbKey(t)] || "" : tplCoverUrl(t.id));
+  const coverOf = (t: TplEntry) => (t.cover && !coverBad[t.id] ? t.cover : t.home?.media && !coverBad[t.id] ? t.home.media : thumbs[thumbKey(t)] || "");
   useEffect(() => { list.forEach(ensureThumb); }, [list, skin]);
   const onCoverError = (t: TplEntry) => {
     setCoverBad((p) => (p[t.id] ? p : { ...p, [t.id]: true }));
@@ -1301,7 +1337,7 @@ function TemplatesPanel({ ctl, close, anchor }: { ctl: Ctl; close: () => void; a
         try { localStorage.setItem("novai:template-recent", JSON.stringify(recent)); } catch { /* 无存储时仍可使用模板 */ }
         setDetail(null); setGallery(false); close();
         // 只预填 + 聚焦，发不发由用户决定（AgentPanel 的 autoSend 默认 false）
-        ctl.agentDraft?.("按这个模板帮我搭画布：" + t.name);
+        ctl.agentDraft?.(t.agent || ("按这个模板帮我搭画布：" + t.name));
       }}
       onDeleteConfirm={preview.personal ? () => deletePreviewTemplate(preview) : undefined}
       agentDisabled={!ctl.agentDraft} /> : null}

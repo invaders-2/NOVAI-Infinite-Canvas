@@ -830,7 +830,7 @@ function OpenByLink({ ctl, close, back }: { ctl: Ctl; close: () => void; back: (
       <button className="ib" style={{ width: 22, height: 22 }} aria-label="返回" onClick={back}><Icon name="back" size="s" /></button>
       打开分享链接
     </div>
-    <input className="nshare-input" data-share-input autoFocus value={value} placeholder="粘贴分享链接，例如 https://api.novai.club/s/… 或 novai://share/…" onChange={(e) => { setValue(e.target.value); setError(""); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") open(); }} />
+    <input className="nshare-input" data-share-input autoFocus value={value} placeholder="粘贴分享链接，例如 https://api.novai.site/s/… 或 novai://share/…" onChange={(e) => { setValue(e.target.value); setError(""); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") open(); }} />
     {error ? <div className="nshare-err" role="alert">{error}</div> : null}
     <div className="nshare-hint">只读预览，不会改动对方的画布；有克隆权限时可把节点放进当前画布。</div>
     <div className="nshare-foot">

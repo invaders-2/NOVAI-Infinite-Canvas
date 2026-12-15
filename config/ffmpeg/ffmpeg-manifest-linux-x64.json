@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "variant": "linux-x64",
+  "platform": "linux-x64",
+  "version": "8.1.4",
+  "license": "LGPL",
+  "release_tag": "ffmpeg-lgpl-v1",
+  "generatedAt": "2026-12-13T14:47:10+00:00",
+  "asset": {
+    "filename": "ffmpeg-linux-x64.tar.gz",
+    "sha256": "b96819d9014eebe6197411b2507c6e5855bb297741acef82a4b4ea4414aa5e5b",
+    "size": 29473692,
+    "archive": "tar.gz"
+  },
+  "binaries": [
+    "ffmpeg",
+    "ffprobe"
+  ]
+}
