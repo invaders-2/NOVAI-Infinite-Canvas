@@ -135,3 +135,10 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 根因：搜索交互 trace 主线程仅 102ms，GPU 733ms/800ms；注入禁用全部 animation/transition 后 p95 53→9.2；仅禁用 `.cl-card` 的 `card-in` 480ms 也降 55→9.5 → 是新卡入场动画触发的 GPU 栅格。
 - 改动：`.cl-grid` 在 `skipListAnim || !!query.trim()` 时挂 `cl-no-card-anim`；CSS `.cl-grid.cl-no-card-anim .cl-card { animation: none; }`。不改排序/筛选语义与结果。
 - 证据：evidence-2026-12-15-backdrop/search-*.json、canvas-trace-search.json 的摘要见本文件。
+
+
+## 第 3 轮试验：beam 自定义属性动画（已撤回）
+
+- home 切回：`[data-beam="hp"]{animation:none}` 后 p95 25.5/28.7 → 16.0/14.1ms；只停 spin 保留 fade → 16.6/17.0ms（刚过线）。
+- 试着把 `--beam-angle-hp`/`--beam-opacity-hp` 的 `inherits` 改 false，把 spin/fade 动画分别挂到 ::before / ::after / bloom（验证 getComputedStyle(::after).animationName 生效、容器 angle 0deg 而伪元素 123deg）。结果 normal p95 25.7/28.2，与改前 25.5/28.7 无差别 → **无效，已 git checkout 撤回 HomePage 改动并重建**。
+- 结论：即使不再继承，动画自定义属性仍触发同量级成本；需要 transform 化的光束实现（未做）。
