@@ -998,7 +998,8 @@ const visible = computed(() => state.active === 'canvas' && !state.canvasOpen);
 /* 切回画布列表时 v-show 会把 display 从 none 变回 block，24 张卡的 card-in 动画会重新开始（GPU 成本，p95 20→10 当禁动画）。
    第一次切回后永久挂 cl-no-card-anim：首屏入场动画保留，以后切回不再重播（不能只挂 600ms，否则时间到 class 去掉动画又会重新开始）。 */
 const noCardAnimAfterShow = ref(false);
-watch(visible, (v, old) => { if (v) { if (old === false) noCardAnimAfterShow.value = true; loadAll(); refreshCloudTransfers(); } }, { immediate: true });
+watch(visible, (v, old) => { if (old === false) noCardAnimAfterShow.value = true; });
+watch(visible, v => { if (v) { loadAll(); refreshCloudTransfers(); } }, { immediate: true });
 // 登录 / 退出：列表范围跟着变（登录=自己的+共享的；未登录=本机全量），共享入口同步显示/隐藏
 watch(() => auth.loggedIn, () => { probeAuth(); loadAll(); });
 // 云账号登录 / 退出：待恢复提示条跟着刷新（新电脑登录后这里会出现「有 N 份云端画布待恢复」）
