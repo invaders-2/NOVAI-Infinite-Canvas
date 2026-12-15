@@ -232,8 +232,11 @@ const noResponse = () => Promise.resolve({ ok: false, status: 404, json: async (
     const applyFn = topLevelFunction(main, 'applyUpdateNow');
     ok(/await stopBackendForUpdate\(\)/.test(applyFn), '安装前先停后端');
     ok(applyFn.indexOf('stopBackendForUpdate') < applyFn.indexOf('quitAndInstall'), '先 stopBackendForUpdate 再 quitAndInstall');
-    ok(/if \(process\.platform === 'win32'\) autoUpdater\.quitAndInstall\(true, true\);/.test(applyFn), 'Windows 静默安装参数仍是 quitAndInstall(true, true)');
-    ok(/else autoUpdater\.quitAndInstall\(\);/.test(applyFn), '其它平台保持 quitAndInstall()');
+    ok(/startHelperForWindowsUpdate\(version\)/.test(applyFn), 'Windows 先走独立更新窗口 helper（helper 站稳后 app.quit，不再直接 quitAndInstall）');
+    ok(applyFn.indexOf('stopBackendForUpdate') < applyFn.indexOf('startHelperForWindowsUpdate'), '先 stopBackendForUpdate 再启动更新 helper');
+    ok(/updateHelperHost\.isPidAlive\(helper\.pid\)/.test(applyFn), 'helper 站稳 400ms 才退出，起不来时回退 old flow');
+    ok(/autoUpdater\.quitAndInstall\(true, true\);/.test(applyFn), 'Windows helper 失败回退仍用静默 quitAndInstall(true, true)');
+    ok(/autoUpdater\.quitAndInstall\(\);/.test(applyFn), '其它平台保持 quitAndInstall()');
     ok(/stopDownloadProgressTicker\(\)/.test(applyFn) && /stage: 'installing'/.test(applyFn), '真正安装前先发 installing，再静默退出');
 
     const setupFn = topLevelFunction(main, 'setupAutoUpdate');

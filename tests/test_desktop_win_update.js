@@ -36,11 +36,14 @@ function loadApplyUpdateNow(options) {
     const opts = options || {};
     const order = [];
     const sandbox = {
-        app: { isPackaged: true, getVersion: () => '2.0.6' },
+        app: { isPackaged: true, getVersion: () => '2.0.6', quit: () => { order.push(['app.quit']); } },
         process: { platform: opts.platform || 'win32' },
         autoUpdater: {
             quitAndInstall: (silent, force) => { order.push(['quitAndInstall', silent, force]); },
         },
+        updateHelperHost: { isPidAlive: () => opts.helperAlive !== false },
+        startHelperForWindowsUpdate: async (version) => { order.push(['startHelperForWindowsUpdate', version]); return opts.helperResult || { ok: true, pid: 4321 }; },
+        setTimeout: (fn) => { fn(); return 0; },
         macPreparedUpdate: opts.macPreparedUpdate || null,
         pendingUpdateInfo: { version: '2.0.7' },
         pendingNotes: null,
@@ -216,13 +219,26 @@ function loadFreeBackendPort(options) {
     const winApply = loadApplyUpdateNow({ platform: 'win32' });
     const winResult = await winApply.run();
     const stopAt = winApply.order.findIndex((item) => item[0] === 'stopBackendForUpdate');
-    const quitAt = winApply.order.findIndex((item) => item[0] === 'quitAndInstall');
-    ok(stopAt >= 0 && quitAt > stopAt, '安装前先 stopBackendForUpdate 再 quitAndInstall');
-    const quitCall = winApply.order[quitAt];
-    ok(quitCall && quitCall[1] === true && quitCall[2] === true, 'Windows 静默安装 quitAndInstall(true, true)');
+    const helperAt = winApply.order.findIndex((item) => item[0] === 'startHelperForWindowsUpdate');
+    const quitAt = winApply.order.findIndex((item) => item[0] === 'app.quit');
+    ok(stopAt >= 0 && helperAt > stopAt, '安装前先 stopBackendForUpdate 再启动独立更新窗口 helper');
+    ok(helperAt >= 0 && quitAt > helperAt, 'Windows 先启动 helper，helper 站稳 400ms 才 app.quit');
+    ok(winApply.order.some((item) => item[0] === 'startHelperForWindowsUpdate' && item[1] === '2.0.7'), 'helper 带上目标版本 2.0.7');
+    ok(!winApply.order.some((item) => item[0] === 'quitAndInstall'), 'helper 成功时不再直接 quitAndInstall（避免安装器拉起两次）');
+    ok(winApply.sandbox.autoUpdater.autoInstallOnAppQuit === false, '交给 helper 后关闭退出自动安装，避免抢文件');
     ok(winResult && winResult.ok === true && winResult.phase === 'install', 'restartNow 安装受理返回 {ok:true, phase:"install"}');
     const installStageAt = winApply.order.findIndex((item) => item[0] === 'sendUpdateStage' && item[1].stage === 'installing');
-    ok(installStageAt >= 0 && installStageAt < quitAt, '真正安装前先发 installing（前端 watchdog 不会空等）');
+    ok(installStageAt >= 0 && installStageAt < helperAt, '真正安装前先发 installing（前端 watchdog 不会空等）');
+
+    const winFallback = loadApplyUpdateNow({ platform: 'win32', helperResult: { ok: false, error: 'spawn failed' } });
+    const winFallbackResult = await winFallback.run();
+    const fallbackAt = winFallback.order.findIndex((item) => item[0] === 'quitAndInstall');
+    ok(fallbackAt >= 0 && winFallback.order[fallbackAt][1] === true && winFallback.order[fallbackAt][2] === true,
+        'Windows helper 起不来时回退静默 quitAndInstall(true, true)');
+    ok(winFallbackResult && winFallbackResult.ok === true && winFallbackResult.phase === 'install', '回退路径也返回安装受理');
+    const winDead = loadApplyUpdateNow({ platform: 'win32', helperAlive: false });
+    await winDead.run();
+    ok(winDead.order.some((item) => item[0] === 'quitAndInstall'), 'helper 400ms 内退出时回退 electron-updater 安装');
 
     const macApply = loadApplyUpdateNow({ platform: 'darwin', macPreparedUpdate: { version: '2.0.7', zipPath: '/tmp/a.zip' } });
     const macResult = await macApply.run();

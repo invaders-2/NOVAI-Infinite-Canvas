@@ -56,7 +56,6 @@ const midjourneySnippet = extractFn(canvasSrc, 'midjourneyApiProviders');
 
 // ---- 静态断言：每处判定都要同时命中 apimart.ai 与 apib.ai ----
 const SITES = [
-    ['OverviewBento.vue isApimart', extractComputed(overviewSrc, 'isApimart'), false],
     ['assets/avatar.js providerPlatform', extractFn(avatarSrc, 'providerPlatform'), true],
     ['api-settings.js isApimartProviderContext', extractFn(settingsSrc, 'isApimartProviderContext'), false],
     ['smart-canvas.js videoProviderPlatform', extractFn(smartSrc, 'videoProviderPlatform'), true],
@@ -97,17 +96,13 @@ settings.setBase('https://api.apib.ai');
 eq(settings.check({}), true, 'settings 认输入框里的 apib.ai');
 settings.setBase(null);
 
-// ---- 国内 / 海外地址一键切换入口 ----
+// ---- 12-14「自带 Key 地址不再默认上游」已去掉 Vue 概览的 APIMart 一键国内/官方地址入口；这里锁住它不再回来 ----
 const APIMART_BASE_CN = 'https://apib.ai';
 const APIMART_BASE_OFFICIAL = 'https://api.apimart.ai';
-ok(overviewSrc.includes('用国内地址') && overviewSrc.includes('applyApimartBase(APIMART_BASE_CN)'),
-    'Vue 概览有「用国内地址」入口');
-ok(overviewSrc.includes('用官方地址') && overviewSrc.includes('applyApimartBase(APIMART_BASE_OFFICIAL)'),
-    'Vue 概览有「用官方地址」入口');
-ok(overviewSrc.includes("const APIMART_BASE_CN = '" + APIMART_BASE_CN + "'")
-    && overviewSrc.includes("const APIMART_BASE_OFFICIAL = '" + APIMART_BASE_OFFICIAL + "'"),
-    'Vue 两个切换地址常量正确');
-ok(overviewSrc.includes('S.form.base = base'), 'Vue 切换只写表单 base');
+ok(!overviewSrc.includes('isApimart') && !overviewSrc.includes('applyApimartBase')
+    && !overviewSrc.includes('用国内地址') && !overviewSrc.includes('用官方地址')
+    && !overviewSrc.includes('APIMART_BASE_CN') && !overviewSrc.includes('APIMART_BASE_OFFICIAL'),
+    'Vue 概览：自带 Key 不再默认 APIMart 上游地址，一键国内/官方地址入口已移除');
 
 ok(settingsHtmlSrc.includes('onclick="applyApimartBase(\'' + APIMART_BASE_CN + '\')"'),
     'legacy 设置页有「用国内地址」入口');

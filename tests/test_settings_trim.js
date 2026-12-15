@@ -66,7 +66,7 @@ if (jsSrc) {
     ['推荐API', '从推荐 API 选择', 'ModelScope 新手引导', 'RunningHub 新手引导', 'Lovart 设计代理'].forEach(s => {
         ok(!js.includes(s), '构建 JS 不含已删界面的专属文案「' + s + '」');
     });
-    ok(js.includes('ModelScope 下载源'), '构建 JS 仍保留「ModelScope 下载源」这类在用文案（没有误删）');
+    ok(js.includes('国内镜像'), '构建 JS 仍保留「国内镜像」这类在用文案（去上游品牌名后没有误删）');
 }
 
 console.log('');
