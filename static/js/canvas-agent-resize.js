@@ -29,7 +29,10 @@
   function chase(){
     var left=40;
     (function step(){
+      var b=handle?handle.className+'|'+handle.style.cssText:'';
       place();
+      var a=handle?handle.className+'|'+handle.style.cssText:'';
+      if(a===b) return;
       if(left-->0) requestAnimationFrame(step);
     })();
   }
