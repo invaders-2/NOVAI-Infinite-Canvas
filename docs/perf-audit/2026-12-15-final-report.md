@@ -98,3 +98,11 @@
   - bringToFront 后两轮：nodeDrag 16.9/17.5；再一轮：17.2/16.7。慢轮 25 消失，base pan 也从 16–17 降到 8.5–9.3。
   - 四读数 16.7–17.5（均值 ~17.1）→ 稳定但多数仍超 0.2–0.8ms。
 - 结论：先前 25ms 慢轮很可能是窗口焦点/帧节拍状态；bringToFront 后可稳定测量，但离 ≤16.7 还差一点点。
+
+
+## 第 60–61 轮：拖拽期 disconnect agent-resize observers
+
+- cn:drag-start 时 disconnect canvas-agent-resize 的 3 个 MutationObserver，cn:drag-end 时 re-observe + schedulePlace；Viewport 在首次 moved 发 start、pointerup 发 end。
+- 目的：此前守卫只省 chase 调用；observer 回调本身 16ms/21 次仍在。
+- 构建/测试通过（edge_pan 93 断言、glass）；headless 功能 sanity：拖拽中 cnDragging=1、松手 null、无 pageerror。
+- 有头性能效果待 idle 验证。
