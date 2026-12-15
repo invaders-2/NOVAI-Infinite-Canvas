@@ -115,8 +115,8 @@ onBeforeUnmount(() => {
 <template>
     <AuthDialog v-if="standalone" page :initial="standalone" />
     <div v-else class="shell" :class="['desk-' + (state.desktop || 'web'), { 'route-canvas': isCanvas, 'route-home': isHome, 'route-full': isFull, 'no-bar': !showBar }]">
-        <!-- 标题栏的渐变磨砂：三层模糊由强到弱向下淡出 + 一层底色渐变；首页 / 画布列表 / 素材库 / 应用市场 / 我的都有（内容会从标题栏下面滚过） -->
-        <div v-if="showBar && isFull" class="tb-fx" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <!-- 标题栏渐隐：一层底色渐变；原三层 backdrop-filter 滚动时占满 GPU（docs/perf-audit 有实测），2026-12 移除 -->
+        <div v-if="showBar && isFull" class="tb-fx" aria-hidden="true"><i></i></div>
         <Titlebar v-if="showBar" />
         <CanvasChrome v-if="showChrome" />
         <div class="body">
@@ -130,7 +130,7 @@ onBeforeUnmount(() => {
                 <LegacyStage />
             </main>
         </div>
-        <div v-if="isFull" class="bt-fx" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div v-if="isFull" class="bt-fx" aria-hidden="true"><i></i></div>
         <!-- 发布到社区：画布分享菜单 / 技能管理 / 提示词库 / 社区页 / 我的页都复用这一个弹窗 -->
         <PublishDialog v-if="state.communityPublish" :request="state.communityPublish" @close="closeCommunityPublish" @done="onPublished" />
         <CommunityDetail v-if="state.communityItem" :item-id="state.communityItem" @close="closeCommunityDetail" />
@@ -168,21 +168,13 @@ onBeforeUnmount(() => {
 .route-canvas .body { padding: var(--tbh) 0 0; }
 .route-canvas .stage { border-radius: 0; box-shadow: none; }
 
-/* 渐变磨砂（参照 Apple Music 顶栏）：三层模糊由强到弱向下淡出 + 一层底色渐变，没有硬边，越往下越清楚。
+/* 顶部渐隐：只保留底色渐变，没有硬边，越往下越清楚。原三层 backdrop-filter 的滚动 GPU 代价见 docs/perf-audit/2026-12-15-backdrop-filter-cost.md。
    首页 / 画布列表 / 素材库 / 应用市场 / 社区 / 我的共用。 */
 .tb-fx { position: absolute; left: 0; right: 0; top: 0; height: calc(var(--tbh) + 36px); z-index: 59; pointer-events: none; }
-.tb-fx i { position: absolute; inset: 0; display: block; }
-.tb-fx i:nth-child(1) { backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); -webkit-mask: linear-gradient(#000 55%, transparent); mask: linear-gradient(#000 55%, transparent); }
-.tb-fx i:nth-child(2) { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); -webkit-mask: linear-gradient(#000 40%, transparent 80%); mask: linear-gradient(#000 40%, transparent 80%); }
-.tb-fx i:nth-child(3) { backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); -webkit-mask: linear-gradient(#000 25%, transparent 62%); mask: linear-gradient(#000 25%, transparent 62%); }
-.tb-fx i:nth-child(4) { background: linear-gradient(var(--tb-tint), transparent); }
+.tb-fx i { position: absolute; inset: 0; display: block; background: linear-gradient(var(--tb-tint), transparent); }
 /* 底部同款，方向反过来 */
 .bt-fx { position: absolute; left: 0; right: 0; bottom: 0; height: 72px; z-index: 59; pointer-events: none; }
-.bt-fx i { position: absolute; inset: 0; display: block; }
-.bt-fx i:nth-child(1) { backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); -webkit-mask: linear-gradient(to top, #000 45%, transparent); mask: linear-gradient(to top, #000 45%, transparent); }
-.bt-fx i:nth-child(2) { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); -webkit-mask: linear-gradient(to top, #000 30%, transparent 75%); mask: linear-gradient(to top, #000 30%, transparent 75%); }
-.bt-fx i:nth-child(3) { backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); -webkit-mask: linear-gradient(to top, #000 15%, transparent 55%); mask: linear-gradient(to top, #000 15%, transparent 55%); }
-.bt-fx i:nth-child(4) { background: linear-gradient(to top, var(--tb-tint), transparent 85%); }
+.bt-fx i { position: absolute; inset: 0; display: block; background: linear-gradient(to top, var(--tb-tint), transparent 85%); }
 </style>
 
 <style>

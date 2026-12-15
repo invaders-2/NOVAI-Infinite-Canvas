@@ -21,9 +21,9 @@ import { openCanvasUrl } from '../../lib/bridge.js';
 import { assetPreviewUrl, zhCompare } from '../assets/lib/util.js';
 
 const SORT_KEY = 'novai_canvas_list_sort';
-const THUMB_W = 480;          // 卡片缩略图长边；原图只在打开画布/大图预览时用
-const FIRST_BATCH = 12;       // 首屏渲染卡片数
-const BATCH = 12;             // 每次「继续加载」追加数
+const THUMB_W = 480;         // 卡片缩略图长边；原图只在打开画布/大图预览时用
+const FIRST_BATCH = 12;      // 首屏渲染卡片数
+const BATCH = 12;            // 每次「继续加载」追加数
 const SORTS = [
     { id: 'updated', label: '最近更新' },
     { id: 'created', label: '最近创建' },
@@ -32,21 +32,21 @@ const SORTS = [
 
 const canvases = ref([]);
 const folders = ref([]);
-const activeFolderId = ref('');          // '' = 根目录；否则只看这个文件夹里的画布
+const activeFolderId = ref('');         // '' = 根目录；否则只看这个文件夹里的画布
 const trash = ref([]);
 const loaded = ref(false);
 const query = ref('');
 const sort = ref((() => { try { const v = localStorage.getItem(SORT_KEY); return SORTS.some(s => s.id === v) ? v : 'updated'; } catch (e) { return 'updated'; } })());
 const sortOpen = ref(false);
-const menuFor = ref('');          // 哪张画布卡片的「更多」菜单开着
-const folderMenuFor = ref('');    // 哪个文件夹卡片的「更多」菜单开着
-const menuView = ref('');         // '' = 一级菜单，'move' = 移动到文件夹的二级列表
+const menuFor = ref('');         // 哪张画布卡片的「更多」菜单开着
+const folderMenuFor = ref('');   // 哪个文件夹卡片的「更多」菜单开着
+const menuView = ref('');        // '' = 一级菜单，'move' = 移动到文件夹的二级列表
 const trashOpen = ref(false);
-const confirm = ref(null);        // { title, desc, ok, run }
+const confirm = ref(null);       // { title, desc, ok, run }
 const confirmBusy = ref(false);
-const rename = ref(null);         // { id, value }
+const rename = ref(null);        // { id, value }
 const renameEl = ref(null);
-const undo = ref(null);           // { text, run, key, timer }
+const undo = ref(null);          // { text, run, key, timer }
 const creating = ref('');
 const creatingFolder = ref(false);
 
@@ -166,7 +166,7 @@ function thumbsOf(c) {
     thumbsCache.set(c, { source, value });
     return value;
 }
-const failedPreview = ref(new Set());   // 缩略图接口失败的图回落原图；原图也失败才移除
+const failedPreview = ref(new Set());  // 缩略图接口失败的图回落原图；原图也失败才移除
 function thumbSrc(u) { return failedPreview.value.has(u) ? u : assetPreviewUrl(u, THUMB_W); }
 function onThumbError(c, u) {
     const proxied = assetPreviewUrl(u, THUMB_W) !== u;
@@ -238,7 +238,7 @@ function exitFolder() {
     closeMenus();
     query.value = '';
     activeFolderId.value = '';
-    loadFolders();     // 返回根目录时重拉一次：计数 / 缩略图保持新鲜
+    loadFolders();    // 返回根目录时重拉一次：计数 / 缩略图保持新鲜
 }
 async function createFolder(title) {
     if (creatingFolder.value) return null;
@@ -313,7 +313,7 @@ async function createFolderAndMove(c) {
     const f = await createFolder('');
     if (!f) return;
     await moveTo(c, f.id);
-    startFolderRename(f);   // 建完直接改名，省一次菜单操作
+    startFolderRename(f);  // 建完直接改名，省一次菜单操作
 }
 
 /* ───────── 批量管理 ───────── */
@@ -703,7 +703,7 @@ async function openPerms(c) {
    · 云账号登录态读 lib/cloud.js 的 cloud（/api/cloud/me），令牌只在本机后端；
    · 上传 = 本机打包画布+素材→网关；恢复 = 下载→校验→导入，成功后网关副本自动删除；
    · 冲突规则在后端：同 id / 同名保留两份，新画布名追加「(恢复 MM-DD)」。 */
-const pendingTransfers = ref([]);     // 云端副本（含本机已有的）
+const pendingTransfers = ref([]);    // 云端副本（含本机已有的）
 // 本机已有这张画布（local_exists）的不提示恢复，只留「删除云端副本」入口；画布被删掉后会自动重新提示。
 const pendingNew = computed(() => pendingTransfers.value.filter(item => !item.localExists));
 const cloudNames = computed(() => {
@@ -711,10 +711,10 @@ const cloudNames = computed(() => {
     if (!names.length) return '';
     return names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : '');
 });
-const uploadBusy = ref('');           // 正在上传的画布 id
-const restoreBusy = ref(false);       // 正在批量恢复
-const deleteCloudBusy = ref(false);   // 正在批量删云端副本
-const restoreText = ref('');          // 「正在恢复（1/3）…」
+const uploadBusy = ref('');          // 正在上传的画布 id
+const restoreBusy = ref(false);      // 正在批量恢复
+const deleteCloudBusy = ref(false);  // 正在批量删云端副本
+const restoreText = ref('');         // 「正在恢复（1/3）…」
 
 async function ensureCloudLogin() {
     if (!cloud.loaded) { try { await loadCloud(); } catch (e) { /* 读不到按未登录处理 */ } }
@@ -890,7 +890,7 @@ async function remove(c) {
         await getJSON(`/api/canvases/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
         showUndo(c);
         loadTrash();
-        loadFolders();     // 文件夹卡片上的「N 个画布」和缩略图跟着更新
+        loadFolders();    // 文件夹卡片上的「N 个画布」和缩略图跟着更新
     } catch (e) {
         toast('删除失败', { danger: true, icon: 'alert' });
         loadAll();
@@ -1019,7 +1019,7 @@ function onKey(e) {
     if (batchMoveOpen.value) { batchMoveOpen.value = false; return; }
     if (menuView.value) { menuView.value = ''; return; }     // 移动列表 → 先回一级菜单
     if (menuFor.value || folderMenuFor.value || sortOpen.value) { closeMenus(); return; }
-    if (activeFolder.value) exitFolder();                    // 最后才退出文件夹
+    if (activeFolder.value) exitFolder();                   // 最后才退出文件夹
 }
 function onDocClick(e) {
     // 菜单里切换二级视图（移动到文件夹）时，被点的菜单项会立刻从 DOM 移走；
@@ -1385,12 +1385,12 @@ html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24
 .cl-card.dragging .cl-prev { transform: scale(0.97); box-shadow: none; }
 .cl-card.dragging .cl-more-wrap { opacity: 0; }
 .cl-drag-ghost { position: fixed; left: 0; top: 0; z-index: 60; width: 184px; pointer-events: none; will-change: transform; }
-.cl-drag-ghost-card { border-radius: 16px; overflow: hidden; background: color-mix(in srgb, var(--panel) 88%, transparent); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.12); backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%); }
+.cl-drag-ghost-card { border-radius: 16px; overflow: hidden; background: color-mix(in srgb, var(--panel) 88%, transparent); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.12); }
 .cl-drag-ghost-card img, .cl-drag-ghost-blank { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
 .cl-drag-ghost-blank { display: flex; align-items: center; justify-content: center; background: var(--fill-1); color: var(--ink-4); }
 .cl-drag-ghost-title { padding: 8px 10px 9px; font: 500 12.5px/17px var(--font-sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cl-batchmove { position: relative; flex: none; }
-.cl-drag-ghost-batch { border-radius: 16px; padding: 8px 8px 0; background: color-mix(in srgb, var(--panel) 88%, transparent); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.12); backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%); }
+.cl-drag-ghost-batch { border-radius: 16px; padding: 8px 8px 0; background: color-mix(in srgb, var(--panel) 88%, transparent); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.12); }
 .cl-drag-ghost-stack { position: relative; width: 168px; aspect-ratio: 16 / 10; }
 .cl-drag-ghost-layer { position: absolute; inset: 0; border-radius: 10px; overflow: hidden; background: var(--fill-1); box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.4); }
 .cl-drag-ghost-layer:nth-child(1) { transform: translate(-7px, -7px) rotate(-2deg); }
@@ -1419,10 +1419,10 @@ html.theme-dark .cl-pop, [data-theme=dark] .cl-pop { background: rgba(24, 24, 24
 .cl-blank { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink-4); }
 .cl-prev .cl-badges { position: absolute; left: 10px; top: 10px; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none; }
 .cl-prev .cl-badges .nv-badge { position: static; }
-.cl-prev .nv-badge.collab { background: rgba(10, 10, 10, 0.42); color: #ffffff; backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); }
+.cl-prev .nv-badge.collab { background: rgba(10, 10, 10, 0.42); color: #ffffff; }
 .cl-more-wrap { position: absolute; right: 8px; top: 8px; z-index: 2; }
 .cl-more { width: 28px; height: 28px; border: 0; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #fff; background: rgba(10,10,10,.36);
-    backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); opacity: 0; transform: scale(.92); transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-base) var(--ease-out), background var(--duration-fast); }
+  opacity: 0; transform: scale(.92); transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-base) var(--ease-out), background var(--duration-fast); }
 .cl-more .nv-i { width: 16px; height: 16px; }
 .cl-card:hover .cl-more, .cl-card.menu-open .cl-more, .cl-more:focus-visible { opacity: 1; transform: none; }
 .cl-more:hover { background: rgba(10,10,10,.55); }

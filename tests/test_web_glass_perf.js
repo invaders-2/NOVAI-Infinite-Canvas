@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * 玻璃/渐隐性能回归（2026-12-15）：
+ * 背景与实测见 docs/perf-audit/2026-12-15-backdrop-filter-cost.md。
+ * 首页滚动 / 我的滚动 / 页面切换的 GPU 热点是 backdrop-filter（每层一个 RenderPass，整页几十~几百层）。
+ * 现已改为静态底色玻璃 + 阴影（并排截图肉眼等价），这里锁住两条底线：
+ *   1) 首页/外壳/市场/社区/画布列表/我的卡片不得再带回 backdrop-filter；
+ *   2) 我的作品首屏只渲染 30 张（其余「继续加载」），筛选切换回到首批，数据刷新不回卷。
+ * 运行：node tests/test_web_glass_perf.js
+ */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ROOT = path.join(__dirname, '..');
+const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+function noComments(s) { return s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, ''); }
+let pass = 0; const ok = (c, label) => { assert.ok(c, label); pass += 1; };
+
+const APP = read('web/src/App.vue');
+const HOME = read('web/src/pages/home/HomePage.vue');
+const ME = read('web/src/pages/me/MePage.vue');
+const MARKET = read('web/src/pages/market/MarketPage.vue');
+const COMMUNITY = read('web/src/pages/community/CommunityPage.vue');
+const CANVAS = read('web/src/pages/canvas/CanvasListPage.vue');
+
+for (const [name, src] of [['App.vue', APP], ['MarketPage.vue', MARKET], ['CommunityPage.vue', COMMUNITY], ['CanvasListPage.vue', CANVAS]]) {
+    ok(!noComments(src).includes('backdrop-filter:'), name + ' 不应再有 backdrop-filter 声明（它会逐层建 GPU RenderPass）');
+}
+// 首页只剩两级模型菜单 .hp-mpanel（弹层，不在滚动/切换路径上）的磨砂例外；用户已要求保留原设计。
+ok((noComments(HOME).match(/backdrop-filter:/g)||[]).length === 2, '首页只保留 .hp-mpanel 的两条 backdrop-filter（弹层例外）');
+ok(/\.hp-mpanel \{[\s\S]*?backdrop-filter: blur\(42px\) saturate\(180%\)/.test(HOME), '首页模型菜单仍保留原 42px 磨砂');
+ok(!HOME.includes('hp-bfx'), '首页没有模板引用的 .hp-bfx 死样式应已删除');
+ok(/class="tb-fx"[^>]*><i><\/i><\/div>/.test(APP), '顶栏渐隐只应保留一个色罩 <i>');
+ok(/class="bt-fx"[^>]*><i><\/i><\/div>/.test(APP), '底栏渐隐只应保留一个色罩 <i>');
+ok(APP.includes('background: linear-gradient(var(--tb-tint), transparent)') && APP.includes('background: linear-gradient(to top, var(--tb-tint), transparent 85%)'), '顶/底渐隐仍保留原来的底色渐变');
+
+// 「我的」：卡片上的三个 backdrop-filter 已删（弹层/封面按钮另计，不在滚动路径）
+for (const [sel, label] of [['.mp-cv .kind', 'kind 角标'], ['.mp-morebtn', '更多按钮']]) {
+    const re = new RegExp(sel.replace('.', '\\.') + '\\s*\\{[^}]*backdrop-filter');
+    ok(!re.test(ME), '我的卡片 ' + label + ' 不应带 backdrop-filter');
+}
+ok(!/\.mp-cv \.bd \.ok, \.mp-cv \.bd \.offs, \.mp-cv \.bd \.rep \{[^}]*backdrop-filter/.test(ME), '我的卡片状态角标不应带 backdrop-filter');
+
+// 「我的」30 张一批 + 继续加载
+ok(ME.includes('const WORK_FIRST_BATCH = 30;') && ME.includes('const WORK_BATCH = 30;'), '我的作品首批=30、每次追加=30');
+ok(ME.includes('const renderList = computed(() => visibleList.value.slice(0, workLimit.value));') && ME.includes('v-for="item in renderList"'), '模板应按 renderList（受 workLimit 限制）渲染');
+ok(ME.includes('const restWorks = computed(') && ME.includes('function renderMoreWorks()'), '存在 restWorks 与 renderMoreWorks');
+ok(ME.includes('@click="renderMoreWorks"') && ME.includes('v-if="restWorks > 0"'), '超过首批时有继续加载按钮');
+ok(ME.includes('watch([q, kindFilter, sort, statusFilter, tab], () => { workLimit.value = WORK_FIRST_BATCH; });'), '搜索/筛选/排序/换 Tab 要回到首批');
+ok(ME.includes('watch(visibleList, list => { workLimit.value = Math.min(Math.max(workLimit.value, WORK_FIRST_BATCH), Math.max(WORK_FIRST_BATCH, list.length)); });'), '数据刷新只收拢 workLimit，不回卷已展开的批次');
+ok(ME.includes('<button type="button" class="nv-btn sm" @click="renderMoreWorks"><NvIcon name="chev" />继续加载（还有 {{ restWorks }} 个）</button>'), '继续加载按钮文案/图标与列表一致');
+
+console.log('玻璃/渐隐性能回归：' + pass + ' 项通过');
+console.log('全部通过');

@@ -30,7 +30,7 @@ const catalog = ref({ items: [], categories: [], featured: [] });
 const web = ref(null);
 const mcp = ref([]);
 const mcpBusy = ref('');
-const detail = ref(null);   // { source: 'store' | 'builtin', item }
+const detail = ref(null);  // { source: 'store' | 'builtin', item }
 
 // 推荐插件（目录里的 Photoshop 精修）：状态 / 轮询在 composable 里，卡片和联网搜索同构
 const {
@@ -360,14 +360,14 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
 .hero::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
   background: linear-gradient(90deg, rgba(0,0,0,.64) 0%, rgba(0,0,0,.28) 40%, transparent 64%), linear-gradient(0deg, rgba(0,0,0,.5) 0%, transparent 42%); }
 .hero-tx { position: absolute; left: 40px; bottom: 38px; z-index: 2; max-width: 44%; color: #fff; animation: hero-in .6s cubic-bezier(.2,.8,.2,1) both; }
-.hero-tx .tag { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; border-radius: 12px; background: rgba(255,255,255,.16); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); font: 500 11px/1 var(--font-sans); }
+.hero-tx .tag { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; border-radius: 12px; background: rgba(255,255,255,.16); font: 500 11px/1 var(--font-sans); }
 .hero-tx .tag .nv-i { width: 12px; height: 12px; }
 .hero-tx h3 { margin: 14px 0 6px; font: 600 34px/40px var(--font-sans); letter-spacing: -.02em; }
 .hero-tx p { margin: 0; font: 400 14px/21px var(--font-sans); opacity: .84; }
 .hero-tx .go { margin-top: 18px; height: 36px; padding: 0 14px 0 18px; border: 0; border-radius: 18px; background: #fff; color: #111; font: 600 13px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; transition: transform .2s; }
 .hero-tx .go:hover { transform: translateX(2px); }
 .hero-tx .go .nv-i { width: 14px; height: 14px; }
-.rail { position: absolute; right: 22px; bottom: 22px; z-index: 2; display: flex; gap: 6px; padding: 6px; border-radius: 16px; background: rgba(18,18,20,.34); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.rail { position: absolute; right: 22px; bottom: 22px; z-index: 2; display: flex; gap: 6px; padding: 6px; border-radius: 16px; background: rgba(18,18,20,.34); }
 .rail button { position: relative; width: 64px; height: 40px; padding: 0; border: 0; border-radius: 10px; overflow: hidden; cursor: pointer; background: #222; opacity: .5; transition: opacity .25s, transform .25s; }
 .rail button:hover { opacity: .85; }
 .rail button.on { opacity: 1; transform: translateY(-2px); }
@@ -376,7 +376,7 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
 .hero.paused .bar { animation-play-state: paused; }
 @keyframes hero-bar { from { transform: scaleX(0); } }
 @keyframes hero-in { from { opacity: 0; transform: translateY(10px); } }
-.soon { position: absolute; left: 12px; top: 12px; z-index: 1; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.45); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: #fff; font: 400 11px/22px var(--font-sans); }
+.soon { position: absolute; left: 12px; top: 12px; z-index: 1; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.45); color: #fff; font: 400 11px/22px var(--font-sans); }
 .sk .ico video, .app .acv video { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 /* 技能：封面卡片 */
@@ -390,7 +390,7 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
 .sk .tx { min-width: 0; padding: 0 2px; }
 .sk b { display: block; font: 600 14px/19px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sk small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 400 12px/17px var(--font-sans); color: var(--ink-3); margin-top: 4px; }
-.sk .st { position: absolute; left: 10px; top: 10px; z-index: 1; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.42); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: #fff; font: 500 11px/22px var(--font-sans); white-space: nowrap; }
+.sk .st { position: absolute; left: 10px; top: 10px; z-index: 1; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.42); color: #fff; font: 500 11px/22px var(--font-sans); white-space: nowrap; }
 
 /* 插件卡 */
 .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }

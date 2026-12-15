@@ -170,6 +170,20 @@ const visibleList = computed(() => {
     });
     return list;
 });
+
+/*
+ * 300 张作品一次铺完会建 9,300 个节点、900 个 backdrop-filter；滚动 p95 37.9ms。
+ * 首屏只渲染 30 张，其余用「继续加载」分批出现（与画布列表同套路）；
+ * 筛选 / 搜索 / 排序 / 换 Tab 回到首批，数据刷新不回卷已展开的批次。
+ */
+const WORK_FIRST_BATCH = 30;
+const WORK_BATCH = 30;
+const workLimit = ref(WORK_FIRST_BATCH);
+const renderList = computed(() => visibleList.value.slice(0, workLimit.value));
+const restWorks = computed(() => Math.max(0, visibleList.value.length - workLimit.value));
+function renderMoreWorks() { workLimit.value = Math.min(visibleList.value.length, workLimit.value + WORK_BATCH); }
+watch([q, kindFilter, sort, statusFilter, tab], () => { workLimit.value = WORK_FIRST_BATCH; });
+watch(visibleList, list => { workLimit.value = Math.min(Math.max(workLimit.value, WORK_FIRST_BATCH), Math.max(WORK_FIRST_BATCH, list.length)); });
 const emptyText = computed(() => {
     if (q.value.trim()) return '没有找到「' + q.value.trim() + '」';
     if (tab.value === 'likes') return '还没有点赞过作品';
@@ -919,7 +933,7 @@ onBeforeUnmount(() => {
                 <button v-if="!readonly" type="button" class="nv-btn primary sm" @click="openPublish">发布作品</button>
             </div>
             <div v-else class="mp-grid">
-                <div v-for="item in visibleList" :key="item.id" class="mp-card">
+                <div v-for="item in renderList" :key="item.id" class="mp-card">
                     <button type="button" class="mp-cv" :class="{ off: item.status === 'unlisted' }" @click="openDetail(item)">
                         <img v-if="itemCover(item)" :src="itemCover(item)" alt="" loading="lazy" decoding="async" />
                         <span v-else class="ph"><NvIcon :name="kindMeta(item.kind).icon" /></span>
@@ -946,6 +960,9 @@ onBeforeUnmount(() => {
                     </span>
                     <span v-if="!readonly && tab === 'published' && cloudMode && item.status === 'rejected' && item.reject_reason" class="mp-reject">驳回原因：{{ item.reject_reason }}</span>
                 </div>
+            </div>
+            <div v-if="restWorks > 0" class="mp-more-row">
+                <button type="button" class="nv-btn sm" @click="renderMoreWorks"><NvIcon name="chev" />继续加载（还有 {{ restWorks }} 个）</button>
             </div>
         </div>
 
@@ -1146,6 +1163,7 @@ onBeforeUnmount(() => {
 
 /* 作品网格：4 列 4:5 */
 .mp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 26px 18px; margin-top: 18px; }
+.mp-more-row { display: flex; justify-content: center; padding: 4px 0 0; }
 .mp-card { position: relative; min-width: 0; }
 .mp-cv { position: relative; display: block; width: 100%; aspect-ratio: 4 / 5; border: 0; padding: 0; border-radius: 14px; overflow: hidden; background: var(--fill-1); cursor: pointer; transition: transform var(--duration-base) var(--ease-out), box-shadow var(--duration-base) var(--ease-out); }
 .mp-cv img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 600ms var(--ease-out); }
@@ -1154,10 +1172,10 @@ onBeforeUnmount(() => {
 .mp-card:hover .mp-cv { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .mp-card:hover .mp-cv img { transform: scale(1.03); }
 .mp-cv.off img, .mp-cv.off .ph { filter: grayscale(1); opacity: .5; }
-.mp-cv .kind { position: absolute; left: 10px; top: 10px; z-index: 2; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.36); backdrop-filter: blur(12px); color: #fff; font: 400 11px/22px var(--font-sans); display: inline-flex; align-items: center; gap: 4px; }
+.mp-cv .kind { position: absolute; left: 10px; top: 10px; z-index: 2; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.36); color: #fff; font: 400 11px/22px var(--font-sans); display: inline-flex; align-items: center; gap: 4px; }
 .mp-cv .kind .nv-i { width: 11px; height: 11px; }
 .mp-cv .bd { position: absolute; left: 10px; bottom: 10px; z-index: 2; display: flex; gap: 5px; }
-.mp-cv .bd .ok, .mp-cv .bd .offs, .mp-cv .bd .rep { height: 20px; padding: 0 8px; border-radius: 10px; font: 400 10.5px/20px var(--font-sans); display: inline-flex; align-items: center; gap: 3px; background: rgba(0,0,0,.36); backdrop-filter: blur(10px); color: #fff; }
+.mp-cv .bd .ok, .mp-cv .bd .offs, .mp-cv .bd .rep { height: 20px; padding: 0 8px; border-radius: 10px; font: 400 10.5px/20px var(--font-sans); display: inline-flex; align-items: center; gap: 3px; background: rgba(0,0,0,.36); color: #fff; }
 .mp-cv .bd .offs { background: rgba(0,0,0,.5); color: rgba(255,255,255,.82); }
 .mp-cv .bd .rep { background: rgba(180,35,24,.86); }
 .mp-cv .bd .wait { background: rgba(0,0,0,.36); color: rgba(255,255,255,.9); }
@@ -1165,7 +1183,7 @@ onBeforeUnmount(() => {
 .mp-reject + .mp-title { margin-top: 2px; }
 .mp-cv .bd .rep .nv-i { width: 10px; height: 10px; }
 .mp-more { position: absolute; right: 8px; top: 8px; z-index: 3; }
-.mp-morebtn { width: 26px; height: 26px; border: 0; border-radius: 13px; background: rgba(0,0,0,.32); backdrop-filter: blur(12px); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; transition: opacity .16s; }
+.mp-morebtn { width: 26px; height: 26px; border: 0; border-radius: 13px; background: rgba(0,0,0,.32); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; transition: opacity .16s; }
 .mp-card:hover .mp-morebtn, .mp-morebtn:focus-visible { opacity: 1; }
 .mp-morebtn .nv-i { width: 14px; height: 14px; }
 .mp-moremenu { position: absolute; right: 0; top: calc(100% + 6px); }

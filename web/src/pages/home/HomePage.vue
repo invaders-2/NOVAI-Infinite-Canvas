@@ -1277,7 +1277,7 @@ onBeforeUnmount(() => {
 @keyframes hpBlink { 50% { opacity: 0; } }
 
 /* 输入框：画布助手 composer 放大版，磨砂浮卡 */
-.hp-composer { position: relative; z-index: 10; width: 100%; max-width: 780px; border-radius: 20px; background: var(--hp-panel); backdrop-filter: var(--material-thick); -webkit-backdrop-filter: var(--material-thick);
+.hp-composer { position: relative; z-index: 10; width: 100%; max-width: 780px; border-radius: 20px; background: var(--hp-panel);
     box-shadow: var(--shadow-lift); padding: 14px 14px 12px; transition: box-shadow var(--duration-fast) var(--ease-out); }
 .hp-composer.drag { box-shadow: var(--shadow-lift), 0 0 0 2px var(--ink-4); }
 .hp-composer.shaking { animation: hpShake .4s; }
@@ -1638,7 +1638,7 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 
 /* 最新项目 */
 .hp-recent { width: 100%; max-width: 780px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 28px; }
-.hp-new, .hp-pj { min-width: 0; border: 0; border-radius: 18px; background: var(--hp-glass); backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%); color: var(--ink); cursor: pointer; font-family: var(--font-sans); text-align: left; transition: background var(--duration-fast), transform var(--duration-base) var(--ease-out); }
+.hp-new, .hp-pj { min-width: 0; border: 0; border-radius: 18px; background: var(--hp-glass); color: var(--ink); cursor: pointer; font-family: var(--font-sans); text-align: left; transition: background var(--duration-fast), transform var(--duration-base) var(--ease-out); }
 .hp-new:hover, .hp-pj:hover { background: var(--hp-glass-h); transform: translateY(-2px); }
 .hp-new { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 196px; font: 500 13px/1 var(--font-sans); }
 .hp-new .nv-i { width: 22px; height: 22px; color: var(--ink-2); }
@@ -1675,7 +1675,7 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 .hp-tabs { display: flex; gap: 2px; flex-wrap: wrap; }
 /* 模板库右上角搜索（磨砂玻璃；点进去无描边/阴影/上浮） */
 .hp-tpl-search { margin-left: auto; width: 220px; max-width: 100%; height: 32px; border-radius: 16px; padding: 0 6px 0 12px; display: flex; align-items: center; gap: 6px; color: var(--ink-4);
-    background: var(--hp-glass); backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%); transition: background var(--duration-fast); }
+    background: var(--hp-glass); transition: background var(--duration-fast); }
 .hp-tpl-search:focus-within { background: var(--hp-glass-h); }
 .hp-tpl-search .nv-i { width: 13px; height: 13px; flex: none; }
 .hp-tpl-search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; box-shadow: none; background: transparent; color: var(--ink); font: 400 12px/1 var(--font-sans); -webkit-appearance: none; appearance: none; }
@@ -1714,12 +1714,12 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 .hp-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .hp-card video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; pointer-events: none; transition: opacity var(--duration-fast); }
 .hp-card:hover video, .hp-card:focus-visible video { opacity: 1; }
-.hp-card::after { content: ''; position: absolute; inset: 68% 0 0; background: linear-gradient(180deg, transparent 0%, rgba(0,0,0,.22) 40%, rgba(0,0,0,.66) 100%); -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 50%); mask-image: linear-gradient(180deg, transparent 0%, #000 50%); pointer-events: none; }
+.hp-card::after { content: ''; position: absolute; inset: 68% 0 0; background: linear-gradient(180deg, transparent 0%, rgba(0,0,0,.22) 40%, rgba(0,0,0,.66) 100%); -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 50%); mask-image: linear-gradient(180deg, transparent 0%, #000 50%); pointer-events: none; }
 .hp-card .t { position: absolute; left: 14px; right: 14px; bottom: 12px; z-index: 1; color: #fff; }
 .hp-card .t b { display: block; font: 600 13px/1.3 var(--font-sans); }
 .hp-card .t small { display: block; font-size: 11px; opacity: .8; margin-top: 3px; }
-.hp-card .tag { position: absolute; top: 10px; left: 10px; z-index: 1; height: 22px; padding: 0 8px; border-radius: 11px; font-size: 11px; color: #fff; background: rgba(0,0,0,.32); backdrop-filter: blur(12px); display: flex; align-items: center; }
-.hp-card .use { position: absolute; right: 10px; top: 10px; z-index: 1; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(0,0,0,.32); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 4px 14px rgba(0,0,0,.18); color: #fff; font: 500 11px/1 var(--font-sans); display: flex; align-items: center; gap: 4px;
+.hp-card .tag { position: absolute; top: 10px; left: 10px; z-index: 1; height: 22px; padding: 0 8px; border-radius: 11px; font-size: 11px; color: #fff; background: rgba(0,0,0,.32); display: flex; align-items: center; }
+.hp-card .use { position: absolute; right: 10px; top: 10px; z-index: 1; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(0,0,0,.32); box-shadow: 0 4px 14px rgba(0,0,0,.18); color: #fff; font: 500 11px/1 var(--font-sans); display: flex; align-items: center; gap: 4px;
     opacity: 0; transform: translateY(-3px); transition: opacity .16s, transform .16s; }
 .hp-card .use .nv-i { width: 12px; height: 12px; }
 .hp-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
@@ -1731,7 +1731,7 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
     background: radial-gradient(120% 110% at 82% 6%, #3a3a37 0%, #1d1d1b 44%, #0e0e0d 100%); }
 .hp-cover-sheet { position: absolute; display: block; height: 62cqh; aspect-ratio: 3 / 4; border-radius: 14px; pointer-events: none;
     background: linear-gradient(150deg, rgba(255,255,255,.16), rgba(255,255,255,.045) 58%, rgba(255,255,255,.015));
-    box-shadow: 0 18px 40px rgba(0,0,0,.36); backdrop-filter: blur(16px) saturate(130%); -webkit-backdrop-filter: blur(16px) saturate(130%); }
+    box-shadow: 0 18px 40px rgba(0,0,0,.36); }
 .hp-cover-sheet.a { right: 6%; top: 16%; transform: rotate(9deg); }
 .hp-cover-sheet.b { right: 18%; top: 24%; transform: rotate(-6deg); background: linear-gradient(145deg, rgba(255,255,255,.24), rgba(255,255,255,.05) 62%, rgba(255,255,255,.02)); }
 @container (max-width: 230px) {
@@ -1745,7 +1745,7 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 .hp-com-head .lan { display: inline-flex; align-items: center; gap: 5px; font: 400 11.5px/1 var(--font-sans); color: var(--ink-3); }
 .hp-com-head .lan .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--success); }
 .hp-com-head .sp { flex: 1; }
-.hp-com-more { height: 28px; padding: 0 10px 0 12px; border: 0; border-radius: 14px; background: var(--hp-glass); backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%); color: var(--ink-2); font: 500 12px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 2px; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
+.hp-com-more { height: 28px; padding: 0 10px 0 12px; border: 0; border-radius: 14px; background: var(--hp-glass); color: var(--ink-2); font: 500 12px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 2px; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast); }
 .hp-com-more:hover { background: var(--hp-glass-h); color: var(--ink); }
 .hp-com-more .nv-i { width: 13px; height: 13px; }
 .hp-com-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 16px; }
@@ -1756,7 +1756,7 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 .cm-card .cv .ph .nv-i { width: 26px; height: 26px; }
 .cm-card:hover .cv { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .cm-card:hover .cv img { transform: scale(1.03); }
-.cm-card .cv .tag { position: absolute; left: 10px; top: 10px; z-index: 1; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.34); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: #fff; font: 400 11px/22px var(--font-sans); display: inline-flex; align-items: center; gap: 4px; }
+.cm-card .cv .tag { position: absolute; left: 10px; top: 10px; z-index: 1; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.34); color: #fff; font: 400 11px/22px var(--font-sans); display: inline-flex; align-items: center; gap: 4px; }
 .cm-card .cv .tag .nv-i { width: 11px; height: 11px; }
 .cm-card b { display: block; margin-top: 9px; font: 500 13px/18px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cm-card .meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 5px; }
@@ -1770,13 +1770,6 @@ html.theme-dark .hp-mpanel { box-shadow: 0 18px 40px rgba(0, 0, 0, .36), 0 4px 1
 @media (max-width: 1100px) { .hp-com-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .hp-com-grid { grid-template-columns: minmax(0, 1fr); } }
 
-/* 底部渐变磨砂（与标题栏同款，方向相反） */
-.hp-bfx { position: absolute; left: 0; right: 0; bottom: 0; height: 72px; z-index: 5; pointer-events: none; }
-.hp-bfx i { position: absolute; inset: 0; display: block; }
-.hp-bfx i:nth-child(1) { backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); -webkit-mask: linear-gradient(to top, #000 45%, transparent); mask: linear-gradient(to top, #000 45%, transparent); }
-.hp-bfx i:nth-child(2) { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); -webkit-mask: linear-gradient(to top, #000 30%, transparent 75%); mask: linear-gradient(to top, #000 30%, transparent 75%); }
-.hp-bfx i:nth-child(3) { backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); -webkit-mask: linear-gradient(to top, #000 15%, transparent 55%); mask: linear-gradient(to top, #000 15%, transparent 55%); }
-.hp-bfx i:nth-child(4) { background: linear-gradient(to top, var(--tb-tint), transparent 85%); }
 
 @media (max-width: 640px) {
     .hp-quick, .hp-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }

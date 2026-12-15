@@ -1,0 +1,41 @@
+{
+  "protocol": "base=3942(HEAD f28efc34) vs cand=3941; Chrome headed 1440x900@2; same fixture; animations dispatched nv-motion-busy; scroll=top",
+  "rows": [
+    {
+      "page": "home",
+      "meanAbs": 0.46,
+      "gt8pct": 0.9,
+      "gt30pct": 0.1
+    },
+    {
+      "page": "canvas",
+      "meanAbs": 0.19,
+      "gt8pct": 0.5,
+      "gt30pct": 0.1
+    },
+    {
+      "page": "store",
+      "meanAbs": 0.12,
+      "gt8pct": 0.3,
+      "gt30pct": 0
+    },
+    {
+      "page": "asset-manager",
+      "meanAbs": 0.1,
+      "gt8pct": 0.1,
+      "gt30pct": 0
+    },
+    {
+      "page": "community",
+      "meanAbs": 0.04,
+      "gt8pct": 0,
+      "gt30pct": 0
+    },
+    {
+      "page": "me",
+      "meanAbs": 0.05,
+      "gt8pct": 0,
+      "gt30pct": 0
+    }
+  ]
+}

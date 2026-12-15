@@ -25,7 +25,7 @@ const q = ref('');
 const loading = ref(true);
 const failed = ref('');
 const items = ref([]);
-const nodes = ref([]);          // /feed 的 nodes：发现到的机器（可能有人 online:false）
+const nodes = ref([]);         // /feed 的 nodes：发现到的机器（可能有人 online:false）
 const counts = ref({ all: 0, canvas: 0, skill: 0, prompt: 0 });
 const creators = ref(0);
 const featured = ref([]);
@@ -391,7 +391,7 @@ onBeforeUnmount(() => {
 
 /* 未登录云账号的登录引导：一小条磨砂卡片，不抢作品流的位置 */
 .cm-login { display: flex; align-items: center; gap: 12px; margin-top: 18px; padding: 12px 14px; border-radius: 14px;
-    background: color-mix(in srgb, var(--solid) 92%, transparent); backdrop-filter: blur(44px) saturate(190%); -webkit-backdrop-filter: blur(44px) saturate(190%);
+    background: color-mix(in srgb, var(--solid) 92%, transparent);
     box-shadow: var(--shadow-float); }
 .cm-login .tx { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .cm-login .ic { width: 30px; height: 30px; flex: none; border-radius: 15px; background: var(--fill-1); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; }
@@ -411,7 +411,7 @@ onBeforeUnmount(() => {
 .cf-card .cf-ph .nv-i { width: 34px; height: 34px; }
 .cf-card::after { content: ""; position: absolute; inset: 30% 0 0; background: linear-gradient(transparent, rgba(0,0,0,.74)); pointer-events: none; }
 .cf-card .t { position: absolute; left: 18px; right: 108px; bottom: 16px; z-index: 1; color: #fff; }
-.cf-card .t .k { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-bottom: 7px; border-radius: 10px; background: rgba(255,255,255,.18); backdrop-filter: blur(12px); font: 400 10.5px/1 var(--font-sans); }
+.cf-card .t .k { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-bottom: 7px; border-radius: 10px; background: rgba(255,255,255,.18); font: 400 10.5px/1 var(--font-sans); }
 .cf-card .t b { display: block; font: 600 16px/22px var(--font-sans); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cf-card .t small { display: block; margin-top: 4px; font: 400 11.5px/16px var(--font-sans); opacity: .82; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cf-card .t .au { display: flex; align-items: center; gap: 6px; margin-top: 9px; font: 400 11.5px/1 var(--font-sans); opacity: .94; }
@@ -460,9 +460,9 @@ onBeforeUnmount(() => {
 .tile .cv .ph .nv-i { width: 30px; height: 30px; }
 .tile:hover .cv { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .tile:hover .cv img { transform: scale(1.03); }
-.tile .kind { position: absolute; left: 10px; top: 10px; z-index: 2; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.38); backdrop-filter: blur(12px); color: #fff; font: 400 11px/22px var(--font-sans); display: inline-flex; align-items: center; gap: 4px; }
+.tile .kind { position: absolute; left: 10px; top: 10px; z-index: 2; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.38); color: #fff; font: 400 11px/22px var(--font-sans); display: inline-flex; align-items: center; gap: 4px; }
 .tile .kind .nv-i { width: 11px; height: 11px; }
-.tile .offb { position: absolute; right: 10px; top: 10px; z-index: 2; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.5); backdrop-filter: blur(10px); color: #fff; font: 400 11px/22px var(--font-sans); }
+.tile .offb { position: absolute; right: 10px; top: 10px; z-index: 2; height: 22px; padding: 0 9px; border-radius: 11px; background: rgba(0,0,0,.5); color: #fff; font: 400 11px/22px var(--font-sans); }
 .tile .hov { position: absolute; right: 10px; bottom: 10px; z-index: 2; height: 28px; padding: 0 11px; border-radius: 14px; background: rgba(255,255,255,.92); color: #0a0a0a; font: 500 11.5px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 4px; opacity: 0; transform: translateY(4px); transition: opacity .16s, transform .16s; }
 .tile .hov .nv-i { width: 12px; height: 12px; }
 .tile:hover .hov { opacity: 1; transform: none; }
