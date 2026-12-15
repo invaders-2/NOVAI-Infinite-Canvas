@@ -196,3 +196,8 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - Chrome.tsx：MultiBar / BackToNodes / Comments 从 useS(s=>s.view) 改为 useThrottledView；Viewport PeerCursors 改为 s.collab.peers.some(p=>p.cursor) ? s.view.k : 1。
 - 48 帧缩放 p95 53.1/53.4、p50 25/26.5（与上一轮 42–51 噪声重叠）。无确定改善但逻辑低风险。
+
+
+## 第 12 轮：will-change 注入试验（无效）
+
+- 当前 load 17.7 无法低负载复测切页。试注入 `#world{will-change:transform}`：48 帧缩放 p95 89/117.9、p50 30.6–30.8，比未注入（42–53、p50 25）更差 → 不用。
