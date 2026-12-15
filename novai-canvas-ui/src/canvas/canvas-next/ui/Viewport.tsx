@@ -179,6 +179,8 @@ export function Viewport() {
     el.style.left = (x + 14) + "px"; el.style.top = (y + 14) + "px";
   };
   const markAssetDrop = (id: string, x: number, y: number) => {
+    // 没有素材抽屉 / 网盘投放区时就别 elementFromPoint：拖拽每步调一次会强制同步布局（20 步 20 次 efp）。
+    if (!document.querySelector("#drawer .lib-shell, [data-nas-drop-target]")) { clearNasDrop(); clearAssetDrop(); return; }
     const hit = document.elementFromPoint(x, y) as HTMLElement | null;
     const nasPanel = hit?.closest("[data-nas-drop-target]") as HTMLElement | null;
     if (nasPanel) {
