@@ -18302,6 +18302,7 @@ async def save_remote_video_to_output(url, prefix="video_", category="output", r
             trace.end("passthrough")
         return url
     clean_ext = os.path.splitext(parsed.path)[1].lower()
+    video_exts = _VIDEO_EXTENSIONS
     stem = f"{prefix}{uuid.uuid4().hex[:10]}"
     filename = f"{stem}{_video_extension_for(clean_ext, '')}"
     path = output_path_for(filename, category)
