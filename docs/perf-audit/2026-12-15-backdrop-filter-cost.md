@@ -184,3 +184,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - apply 每次 new Map(doc.nodes) + querySelectorAll 1000 项（3.9ms/次），doc 不变可复用。改：cullDoc/cullById/cullEls 缓存。
 - 48 帧缩放 p95 104.5/69.1、p50 28.4/24.9（噪声大，无确定收益）；保持该改动。
+
+
+## 第 9 轮：Minimap view 订阅节流
+
+- 新增 Chrome.tsx `useThrottledView(store, 120)`：store.subscribe -> 120ms 合并 setState；Minimap 的 view 由 useS 换成该 hook（原来每次 view 变化重画 1000 个 rect）。
+- 48 帧缩放 p95 50.7/42、p50 23.8/24.3（改前 41–104 波动）；有下降趋势，仍远未到 16.7。
