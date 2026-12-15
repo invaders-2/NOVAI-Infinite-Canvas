@@ -256,3 +256,10 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - static/js/canvas-agent-resize.js 的 MutationObserver 每次变化调 chase() → 40 帧 rAF，每帧 place()+getBoundingClientRect。拖拽过程 20 步看到 753 次 step。
 - 改：step 比较 place() 前后 handle 的 class+style，若一样就停（transitionend 还有 schedulePlace 兜底）。
 - 真手势：nodeDrag 17.0/19.3（第一次），25.1/19.2（复测）；改前 24.5–25.4。部分改善仍不稳。
+
+
+## 第 24 轮（续）：BeatAvatar rect 150ms 缓存
+
+- chase 早停后 trace：主线程 435ms，ZH 80ms/65 次（BeatAvatar 眼睛跟随的 rAF 每次 getBoundingClientRect）。
+- 加 target.rect/rectAt，150ms 更新一次。GBR 242→132，插桩 p95 8。
+- 复测：nodeDrag 17.5/16.6，pan 8.7–9.0，zoom 16.7/9.4 → 基本压线。
