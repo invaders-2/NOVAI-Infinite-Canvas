@@ -73,3 +73,11 @@
   - cand TaskDuration 268/303ms、RecalcStyle 54/62ms、Script 84/95、Layout 24/27 → 帧 p95 16.7（被 60Hz 截断）。
   - 主线程工作量约降 8.5–9.4 倍。
 - 该验证不弹窗、不抢焦点。
+
+
+## 第 51 轮：headless 六页切换 CDP TaskDuration 相对验证
+
+- 同一 headless 六页 switch（DPR2，2 轮，12 个样本/边）：
+  - TaskDuration（每次 switch 的 CDP Performance 累计量）：base 均值 63ms（中位 60，max 93）→ 候选均值 45ms（中位 39，max 92），约 -29%。
+  - 帧 p95 两边都 17.x（headless 60Hz 节拍，无区分度）。
+- 结论：headless 的 CPU 累计量能为「轻场景」提供相对验证（不像帧 p95 被截断）。
