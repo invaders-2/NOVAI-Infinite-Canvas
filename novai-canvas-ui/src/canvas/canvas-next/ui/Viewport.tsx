@@ -412,7 +412,8 @@ export function Viewport() {
 
   /** 节点拖到助手面板 / 输入区：进面板就冻结节点只留 ghost，在输入区松手才落成引用胶囊 */
   const inRect = (r: DOMRect | null, x: number, y: number) => !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-  const overAgentPanel = (x: number, y: number) => inRect(document.getElementById("agent")?.getBoundingClientRect() ?? null, x, y);
+  // agent 面板在右侧，宽度最大 720（canvas-agent-resize 的 maxW）；更左边不可能命中，省一次 getBoundingClientRect 强制布局。
+  const overAgentPanel = (x: number, y: number) => x > innerWidth - 720 && inRect(document.getElementById("agent")?.getBoundingClientRect() ?? null, x, y);
   const overComposer = (x: number, y: number) => inRect(document.getElementById("aiBox")?.getBoundingClientRect() ?? null, x, y);
   /** 悬停高亮：切 class 只会改底色，不动布局 */
   const markComposerDrop = (el: HTMLElement | null) => {
