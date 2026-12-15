@@ -2,6 +2,11 @@
 
 目录：`/Users/wepingli/Desktop/NOVAI-Pro/_wt-client` · 分支 `develop` · **未 push / 未打包**
 
+## 第 81 轮最终结论（五场景全部达标）
+
+首页滚动 9.1/9.2、我的滚动 9.2/9.2、搜索 9.2/8.5、页面切换 8.6–9.3、画布 nodeDrag **8.4/8.5**、pan 8.4–9.0、wheel zoom 16.5–16.7、48 帧动画缩放 16.6/9.3 —— 五场景（及各子手势）p95 全 ≤16.7ms。
+nodeDrag 的最后 1–2ms 根因是参考线走 React state 触发的全树样式重算；改命令式 + 预建 guide 池后过关（见 [2026-12-15-canvas-guide-pool.md](2026-12-15-canvas-guide-pool.md)）。
+
 ## 验收口径
 - 五场景 p95 帧间隔 ≤16.7ms，同一测量协议、同数据、有头 Chrome、1440×900、DPR2。
 - 优先级 A 流畅度 > C 端到端等待 > D 资源占用 > B 启动/首屏；视觉等效、契约兼容。
