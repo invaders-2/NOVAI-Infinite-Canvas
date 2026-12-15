@@ -10,9 +10,10 @@ import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { addMention, afterInputsChanged, connect, title } from "../actions";
 import { mentionable, mentionedIds, parseMentions, plainPrompt, remapMention, unmentionedInputs } from "../mentions";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
-import { regenAsNew, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
+import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
+import { stopGate } from "../restore";
 import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
-import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
+import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -39,18 +40,33 @@ import { displaySrc } from "../stack";
 import { splitPlaceholderOf } from "../layerGroup";
 import { OptCards, normRatio, ratioShape } from "./OptCards";
 import { OptimizeButton } from "./OptimizeButton";
-import { cloudGenerationBlockReason, useCloudAccount } from "../cloudState";
+import { cloudGenerationBlockReason, getCloudAccount, refreshCloudAccount, useCloudAccount } from "../cloudState";
 import { DurationSlider } from "./DurationSlider";
 import { EffortSlider } from "./EffortSlider";
 import { useEditorState } from "./editors/registry";
 import { startAutoSplit } from "./editors/autoSplit";
-import { assetPathOf, splitAvailable, splitReason, useSplitQuote } from "../splitCloud";
+import { openSplitFirstRun } from "./SplitFirstRun";
+import { shouldShowSplitFirstRun, splitFirstRunSeen } from "../splitFirstRun";
+import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud";
 import { draftToFinal, draftToFinalTask, smartClip, trimToNode } from "../videoTools";
 import { videoAiMenu } from "./VideoTools";
 import { sourceVideoOf } from "./TableViews";
 import { getParseSettings, parseMedia, parseMediaFrame, PARSE_TEMPLATES, setParseSettings, type ParseTemplate } from "./parseMedia";
 import { createSegRetake, replaceSourceWithTake, segRetakeOf, segRetakeReady, SegRetakeStrip, SEG_RETAKE_PH } from "./SegRetake";
 import type { CanvasStore } from "../store";
+
+/**
+ * 停止窗口（10 秒）是按时间走的：生成中每秒重算一次按钮状态。
+ * 不能只靠进度事件刷新——任务卡在上游、没有进度回调时，按钮会一直停在「可点」。
+ */
+function useStopClock(active: boolean) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+}
 
 /** 能作为「源」的节点：分组 / 堆叠、多维表格、生成类（拆分窗口除外）；分组 / 堆叠的成员由引擎展开 */
 function canSource(n: CanvasNode) { return n.kind === "group" || n.kind === "table" || (isGenKind(n.kind) && !isSplitNode(n)); }
@@ -285,7 +301,8 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
       const nodeEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.(".node") as HTMLElement | null;
       const hit = nodeEl?.dataset.id;
       const doc = store.state.doc;
-      const over = hit && !ids.includes(hit) && effIds.every((from) => !connectBlock(doc, from, hit)) ? hit : null;
+      // 一次手势算一份判定器（同方向 + 同有效源集合），每个候选节点只查集合，不再逐源遍历全图
+      const over = hit && !ids.includes(hit) && !connJudgeOf(doc, { rev: false, ids: effIds })(hit) ? hit : null;
       // 预览线仍只从加号拖到指针；压暗按有效源算
       store.setUI({ conn: { id: effIds[0], rev: false, a: anchor, p: ctl.toWorld(ev.clientX, ev.clientY), sx, sy, over, sources: effIds } });
     };
@@ -314,6 +331,14 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
     style={{ left: atRef.current!.left, top: atRef.current!.top, scale: 1 }} onPointerDown={onPointerDown}><Icon name="plus" animateOnHover={false} /></button>;
 }
 
+/** 第一次拆分：只有未登录用户先看一次说明卡；已登录直接开拆（积分不够交给工具条置灰 + 报价原因） */
+async function splitWithFirstRun(store: CanvasStore, id: string, run: () => void) {
+  const account = getCloudAccount();
+  const loggedIn = account.loaded ? account.loggedIn : !!(await refreshCloudAccount().catch(() => null))?.loggedIn;
+  if (shouldShowSplitFirstRun(loggedIn, splitFirstRunSeen())) { openSplitFirstRun(); return; }
+  run();
+}
+
 function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; running: boolean; progress: number; style: React.CSSProperties; refEl: React.RefObject<HTMLDivElement | null> }) {
   const ctl = useCtl(); const store = ctl.store; const out = isGenKind(node.kind) ? outOf(node) : null; const g = isGenKind(node.kind) ? genOf(node) : null;
   // 云端的报价：图片节点的「拆分图层」只按它判可用性（余额不足置灰、悬停说原因），不再显示价格
@@ -324,6 +349,9 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     const ph = s.doc.nodes.find((n) => splitPlaceholderOf(n)?.sourceId === node.id);
     return ph && s.runtime[ph.id] ? ph.id + "\u0000" + (s.runtime[ph.id]?.label || "") : "";
   });
+  // 工具条上的停止键和面板里同一个判定（10 秒内 + 未提交上游才可点）；生成中每秒重算一次
+  useStopClock(running);
+  const stop = stopGate(store.state.runtime[node.id]);
   // 拆分结果节点自己就是编辑器：不挂普通图片工具条（关闭键在节点标题栏里）
   if (isSplitNode(node)) return null;
   // 这张源图正在拆：只留「拆分中」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
@@ -410,19 +438,22 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   const draftFinals = draftFinalResolutions(draftModel);
   const finalRunning = running && !!(g?.params as VideoParams | undefined)?.draftTaskId;
   let items: React.ReactElement[] = [];
+  /** 停止键：超出 10 秒 / 已提交上游时置灰（data-stop-locked），仍可点——点了用 toast 说明为什么不退款 */
+  const stopTip = stop.allowed ? "停止生成" : stop.reason;
+  const stopBtn = <FloatMenuButton key="stop" icon="x" label="停止" title={stopTip} data={{ "data-tb": "stop", "data-tip": stopTip, ...(stop.allowed ? {} : { "data-stop-locked": "1", "aria-disabled": "true" }) }} onClick={() => stopNode(store, node.id)} />;
   // 生成中：视频节点参数条全禁用，工具条里只有「截帧」还能用（对齐 TapNow）；其它类型保持只有「停止」
   if (running) items = node.kind === "video"
-    ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))]
-    : [<span key="e" className="est" data-running="1">{finalRunning ? "成片生成中" : "生成中"}</span>, B("stop", "x", "停止生成", "", () => stopNode(store, node.id))];
+    ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, stopBtn]
+    : [<span key="e" className="est" data-running="1">{finalRunning ? "成片生成中" : "生成中"}</span>, stopBtn];
   // 图片工具条：局部重绘 / 调色 / 无损改图 / 拆分图层 + 更多；裁剪 / 旋转、涂鸦（文字 / 马赛克）、多角度、重打光、白膜、
   // 快速切分、扩图 / 擦除 / 标注 / 抠图 / 旋转 / 增强 / 调整像素都在「更多」里（registry.tsx MoreMenu，
   // 和条上按钮走同一套 openEditor / setEd 路由；2.0.08 收窄时漏过裁剪、涂鸦，已补回）。
   // 拆分图层提到第一层：点了直接自动拆（startAutoSplit）；「更多」里只剩「自定义拆分」，自动拆分不再有第二个入口。
   else if (node.kind === "image") items = [B("mask", "brush", "局部重绘"), B("adjust", "palette", "调色"), B("lossless", "edit", "无损改图"),
-    // 「拆分图层」：按钮只写「拆分」；quote 不可用时置灰、悬停说原因，可用时只说「拆分图层」
-    <FloatMenuButton key="layersplit" icon="layers" label="拆分" title={splitOK ? "拆分图层" : splitReason(splitQuote)}
-      disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? "拆分图层" : splitReason(splitQuote) }}
-      onClick={() => { if (!splitOK) return; startAutoSplit(store, node.id); }} />,
+    // 「拆分图层」：积分模式显示「拆分 · 约 N 积分」，自带 Key 只显示「拆分」；quote 不可用时置灰、悬停说原因
+    <FloatMenuButton key="layersplit" icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}
+      disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote), "data-price": splitPriceLabel(splitQuote) }}
+      onClick={() => { if (!splitOK) return; void splitWithFirstRun(store, node.id, () => startAutoSplit(store, node.id)); }} />,
     B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
   else if (node.kind === "text") items = [bgBtn(), tagBtn(), <span key="s" className="vsep" />, B("copy", "copy", "复制全部", "", async () => { try { await navigator.clipboard.writeText(textOf(node)); store.toast("已复制全部内容"); } catch { store.toast("剪贴板不可用"); } }), B("lib", "libadd", "保存到素材库", "", (el) => { const r = el.getBoundingClientRect(); void saveNodeToLibrary(ctl, node, { x: r.left, y: r.bottom + 6 }); }), B("full", "expand", "全屏编辑", "", () => window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: node.id })))];
   else if (node.kind === "video" && out) items = [
@@ -498,6 +529,9 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   if (splitPlaceholderOf(node)) return null;
   const ctl = useCtl(); const store = ctl.store;
   const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
+  /** 停止能不能点（10 秒内 + 未提交上游）：三处入口共用同一份判定，置灰时 hover / 点击都给原因 */
+  const stop = stopGate(run);
+  useStopClock(!!run);
   const kind = node.kind as GenKind; const g = genOf(node); const m = store.modelOf(node); const p = g.params;
   const allIns = inputsOf(doc, node.id); const unm = unmentionedInputs(node, allIns);
   const ins = allIns.filter((x) => x.node.kind !== "table"); const tables = allIns.filter((x) => x.node.kind === "table");
@@ -701,7 +735,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     const hasRef = ins.some((x) => x.node.kind === "image");
     const put = (sc: PromptShortcut) => {
       // 面板里直接改草稿；全屏弹窗里由它自己承接文本（apply），两边都写回节点
-      const v = current.replace(/\/\s*$/, "") + sc.prompt; if (apply) apply(v); else setDraft(v); commitPrompt(v);
+      const v = current.replace(/\/\s*$/, "") + sc.prompt; if (apply) apply(v); else { setDraft(v); commitPrompt(v); }
       if (sc.ratio && (!m?.ratios?.length || m.ratios.includes(sc.ratio))) set({ ratio: sc.ratio } as Partial<ImageParams>);
       if (sc.needRef && !hasRef) store.toast("这个指令要先连一张参考图");
       setTimeout(() => ta.focus(), 0);
@@ -834,7 +868,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="vp-audio opt" />
         {!promptOnly && timesChoices.length ? <button className="vp-times tnum" data-p="vtimes" title={`一次生成 ${videoTimesLabel(vp.times)}：按次数循环发请求，每条约 ${m?.secs || 0}s`} disabled={busy} onClick={(e) => paramPop(ctl, node, "vtimes", e.currentTarget)}>{videoTimesLabel(vp.times)}</button> : null}
         {run
-          ? <button className="vp-send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
+          ? <button className={"vp-send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
           : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
       </div>
     </>, true);
@@ -965,7 +999,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <div className="gp-act">
         <button className="mic" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => { commitPrompt(draft); togglePromptPresets(ctl, node.id, e.currentTarget); }}><AiContentGeneratorIcon size={expanded ? 16 : 14} /></button>
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="mic opt" />
-        {run ? <button className="send busy" data-p="stop" title="停止生成" onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
+        {run ? <button className={"send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
           : <button className="send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
       </div>
     </div>
