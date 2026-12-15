@@ -2,7 +2,7 @@
 (function(){
   'use strict';
   var KEY='novai.agent.width', DEFAULT=380, MIN=380;
-  var agent=null, handle=null, width=DEFAULT, drag=null, raf=0, ro=null;
+  var agent=null, handle=null, width=DEFAULT, drag=null, raf=0, ro=null, mos=[];
   function maxW(){ return Math.max(MIN, Math.min(720, innerWidth-160)); }
   function clamp(v){ return Math.max(MIN, Math.min(maxW(), Math.round(Number(v)||DEFAULT))); }
   function root(){ return document.querySelector('.cn-root'); }
@@ -71,6 +71,8 @@
   }
   /* 面板开合只改 class、窗口变窄只改 .cn-root[data-w]，都不会改尺寸：这些都要盯 */
   function observe(){
+    for(var mi=0;mi<mos.length;mi++){ try{ mos[mi].o.disconnect(); }catch(_){} }
+    mos=[];
     if(ro){ try{ ro.disconnect(); }catch(_){} ro=null; }
     if(!agent) return;
     if(typeof ResizeObserver==='function'){
@@ -78,20 +80,20 @@
       ro.observe(agent);
     }
     agent.addEventListener('transitionend', schedulePlace);
-    new MutationObserver(function(){
+    var mo1=new MutationObserver(function(){
       var next=document.getElementById('agent');
       if(next!==agent){ agent=next; observe(); }
       chase();
-    }).observe(agent, { attributes:true, attributeFilter:['class','style'] });
+    }); mo1.observe(agent, { attributes:true, attributeFilter:['class','style'] }); mos.push({o:mo1,t:agent,c:{ attributes:true, attributeFilter:['class','style'] }});
     var r=root();
     if(r){
-      new MutationObserver(function(){ chase(); }).observe(r, { attributes:true, attributeFilter:['data-w','class','style'] });
-      new MutationObserver(function(){
+      var mo2=new MutationObserver(function(){ chase(); }); mo2.observe(r, { attributes:true, attributeFilter:['data-w','class','style'] }); mos.push({o:mo2,t:r,c:{ attributes:true, attributeFilter:['data-w','class','style'] }});
+      var mo3=new MutationObserver(function(){
         if(document.documentElement && document.documentElement.dataset.cnDragging) return;
         var next=document.getElementById('agent');
         if(next!==agent){ agent=next; observe(); chase(); return; }
         schedulePlace();
-      }).observe(r, { childList:true, subtree:true });
+      }); mo3.observe(r, { childList:true, subtree:true }); mos.push({o:mo3,t:r,c:{ childList:true, subtree:true }});
     }
   }
   function tick(){
@@ -108,4 +110,6 @@
     }, true);
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', tick); else tick();
+  addEventListener('cn:drag-start', function(){ for(var i=0;i<mos.length;i++){ try{ mos[i].o.disconnect(); }catch(_){} } });
+  addEventListener('cn:drag-end', function(){ for(var i=0;i<mos.length;i++){ try{ mos[i].o.observe(mos[i].t, mos[i].c); }catch(_){} } schedulePlace(); });
 })();

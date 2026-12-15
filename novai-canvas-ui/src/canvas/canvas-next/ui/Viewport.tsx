@@ -567,7 +567,7 @@ export function Viewport() {
     } else if (d.kind === "node") {
       const p = ctl.toWorld(e.clientX, e.clientY); const dx = p.x - d.start.x, dy = p.y - d.start.y;
       if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3 / st.view.k) return;
-      if (!d.moved) { store.snapshot(); d.moved = true; store.setUI({ dragging: true }); }
+      if (!d.moved) { store.snapshot(); d.moved = true; store.setUI({ dragging: true }); window.dispatchEvent(new Event("cn:drag-start")); }
       document.documentElement.dataset.cnDragging = "1";
       // 画布内拖动保持干净的拖影；只有指针进助手面板才出缩略图（同时冻结节点回原位）
       const overPanel = overAgentPanel(e.clientX, e.clientY);
@@ -636,6 +636,7 @@ export function Viewport() {
     stopEdgePan();
     if (store.state.ui.marquee) store.setUI({ marquee: false });
     delete document.documentElement.dataset.cnDragging;
+    window.dispatchEvent(new Event("cn:drag-end"));
     const d = drag.current; if (!d) return; drag.current = null; setPanning(false); const st = store.state;
     const nasDrop = nasOverRef.current;
     clearNasDrop();
