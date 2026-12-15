@@ -213,3 +213,8 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - doc 变化时预计算 [{el,n,id,cull}]；apply 每帧不再做 1000 次 el.dataset.id / Map.get / cullable.has。
 - 48 帧缩放 p95 25.7/22.0（前 32.6/37.3），p50 14.8–15.9，fps 58–62。p50 已进线内，p95 仍差 5–9ms。
+
+
+## 第 16 轮：setVisibleNodes 防抖（无效已撤）
+
+- 试将 setVisibleNodes(visible) 同 zinv 一样 140ms 防抖；结果 p95 29.6/30.2、p50 17.1，比 cullRows 的 25.7/22.0 更差（攒到一次的通知正好被 p95 抓到）。已 git checkout 撤回，恢复 cullRows 版本。
