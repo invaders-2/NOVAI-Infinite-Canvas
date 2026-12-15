@@ -88,3 +88,13 @@
 - headless home 滚动（DPR2 两轮）：TaskDuration base 258/285ms → cand 435/435ms（cand 更高），帧 p95 两边 16.7–16.8（60Hz 截断）。
 - 解释：home 的改善在 GPU/compositing（去 backdrop-filter）；base GPU 占满帧，主线程 TaskDuration 反而低。TaskDuration 不含 GPU 工作 → 不能用于 GPU-bound 场景，不采用。
 - 今后 headless TaskDuration 只用于 zoomanim（8.5–9.4x）与 switch（-29%）这类 main-thread 主导的场景。
+
+
+## 第 53–56 轮：nodeDrag 的 16.6↔25 二值波动 → 疑似窗口焦点/帧节拍
+
+- 有头 gesture3 多次：nodeDrag 16.6、24.9、25.1、17.2 交替；慢轮 p99=25、max=26 → 均匀 25ms = 40Hz，且 nodeBox 同为 perf-463 同一点。
+- 电源：lowpowermode 0、AC、无 thermal warning → 非热节流。
+- 改 gesture4：加载后 `page.bringToFront()` 并记录 visibility：4 次均 visible focus=true。
+  - bringToFront 后两轮：nodeDrag 16.9/17.5；再一轮：17.2/16.7。慢轮 25 消失，base pan 也从 16–17 降到 8.5–9.3。
+  - 四读数 16.7–17.5（均值 ~17.1）→ 稳定但多数仍超 0.2–0.8ms。
+- 结论：先前 25ms 慢轮很可能是窗口焦点/帧节拍状态；bringToFront 后可稳定测量，但离 ≤16.7 还差一点点。
