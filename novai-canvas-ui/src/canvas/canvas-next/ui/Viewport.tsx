@@ -303,28 +303,36 @@ export function Viewport() {
        缩放把手、端口（这几样在 60px 以下本来就看不清、也点不中），节点本体与内容照旧。 */
     const TINY_ON = 180, TINY_OFF = 140;
     let tiny = false;
-    let cullDoc: unknown = null; let cullById = new Map<string, any>(); let cullEls: NodeListOf<HTMLElement> | null = null;
+    let cullDoc: unknown = null;
+    let cullRows: Array<{ el: HTMLElement; n: any; id: string; cull: boolean }> = [];
     const applyVisibleWindow = (v: { x: number; y: number; k: number }) => {
       const doc = store.state.doc;
       const w = vp.clientWidth || 1280, h = vp.clientHeight || 800, k = v.k || 1;
       const padX = w * 0.5, padY = h * 0.5;
       const x1 = (-v.x - padX) / k, x2 = (w - v.x + padX) / k;
       const y1 = (-v.y - padY) / k, y2 = (h - v.y + padY) / k;
-      // doc 没变就复用 id→node 和节点元素列表（缩放的每次 view 变化都重建 1000 项 Map + querySelectorAll 是 3.9ms/次）
-      if (doc !== cullDoc || !cullEls) { cullDoc = doc; cullById = new Map(doc.nodes.map((n) => [n.id, n])); cullEls = world.querySelectorAll<HTMLElement>("#nodes .node"); }
-      const byId = cullById;
-      const els = cullEls;
+      // doc 没变就复用 id→node、元素、是否可裁剪的预计算（每帧省 1000 次 dataset 读 + Map.get + Set.has）
+      if (doc !== cullDoc) {
+        cullDoc = doc;
+        const byId = new Map(doc.nodes.map((n) => [n.id, n]));
+        const els = world.querySelectorAll<HTMLElement>("#nodes .node");
+        cullRows = [];
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i]; const id = el.dataset.id; if (!id) continue;
+          const n = byId.get(id);
+          cullRows.push({ el, n, id, cull: !!n && cullable.has(n.kind) });
+        }
+      }
       let onScreen = 0;
       const visible = new Set<string>();
-      for (let i = 0; i < els.length; i++) {
-        const el = els[i];
-        const id = el.dataset.id; if (!id) continue;
-        const n = byId.get(id); if (!n) { onScreen++; visible.add(id); continue; }
+      for (let i = 0; i < cullRows.length; i++) {
+        const row = cullRows[i]; const n = row.n;
+        if (!n) { onScreen++; visible.add(row.id); continue; }
         const inside = n.x + n.w >= x1 && n.x <= x2 && n.y + 24 + n.h >= y1 && n.y <= y2;
-        if (inside) { onScreen++; visible.add(id); }
-        if (!cullable.has(n.kind)) continue;
+        if (inside) { onScreen++; visible.add(row.id); }
+        if (!row.cull) continue;
         const want = inside ? "" : "none";
-        if (el.style.display !== want) el.style.display = want;
+        if (row.el.style.display !== want) row.el.style.display = want;
       }
       // 图片只在可见窗口内才挂 src（见 visibleNodes / MediaImg）：首屏不再一次拉全部原图
       setVisibleNodes(visible);
