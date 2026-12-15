@@ -263,3 +263,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - chase 早停后 trace：主线程 435ms，ZH 80ms/65 次（BeatAvatar 眼睛跟随的 rAF 每次 getBoundingClientRect）。
 - 加 target.rect/rectAt，150ms 更新一次。GBR 242→132，插桩 p95 8。
 - 复测：nodeDrag 17.5/16.6，pan 8.7–9.0，zoom 16.7/9.4 → 基本压线。
+
+
+## 第 25 轮：rect 缓存扩到整帧（无效已撤）
+
+- 用 requestAnimationFrame 失效代替 queueMicrotask。真手势 nodeDrag 22.5/26、pan 16.4–21.3、zoom 12.9–16.1，同期 base 也涨（75/83）→ 无收益且有 stale 风险，git checkout 撤回。
+- 本轮另测（load 9–11）：nodeDrag 17.5/16.6、pan 8.7–9.0、zoom 16.7/9.4；load 11–14：nodeDrag 20.9–21.3、pan 18.6–21 → 结果强依赖 load。
