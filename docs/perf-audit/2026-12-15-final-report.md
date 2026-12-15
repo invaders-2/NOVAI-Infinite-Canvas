@@ -49,3 +49,10 @@
 - 宿主机 load 15–36 时同版本 p95 可飘到 22–46（上述数字在 load 8–12 的窗口）；验收必须看同轮 base。
 - C 只测了 readyMs；D 只测了 DOM/heap；B 未确认改善。
 - 若干否定实验已撤回并记录：beam inherits:false、visibility 裁剪、setVisibleNodes 防抖、view 门控、will-change、rect 整帧缓存等。
+
+
+## 附录：后续复测（第 33–35 轮）
+
+- 之后又加了 markAssetDrop 投放区守卫、overAgentPanel 坐标短路；nodeDrag 复测：16.6/16.8（load~9）、18.3/16.6、18.7/16.9（load 7.9）。
+- 即 load 更低时 nodeDrag 仍在 16.9–18.7 → 最后 1–2ms 不全是噪声，确有残余（拖拽时 React DS 58/192、kS 31/20、UpdateStyleAndLayout 165ms）。
+- 因此「画布拖拽/缩放」仍不能稳定宣称 ≤16.7；其余场景/手势在低负载下均已 ≤16.7。
