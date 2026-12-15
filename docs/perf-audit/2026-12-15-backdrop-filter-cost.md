@@ -201,3 +201,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 ## 第 12 轮：will-change 注入试验（无效）
 
 - 当前 load 17.7 无法低负载复测切页。试注入 `#world{will-change:transform}`：48 帧缩放 p95 89/117.9、p50 30.6–30.8，比未注入（42–53、p50 25）更差 → 不用。
+
+
+## 第 13 轮：便签 note 漏出视口裁剪
+
+- NodeKind 含 note，但 Viewport `cullable` 只有 text/image/video/audio → 1000 个 note 节点在 60% 缩放后仍全量绘制，GPU 2053ms 的主因之一。
+- 把 note 加入 cullable：48 帧动画缩放 p95 42–53 → 32.6/37.3ms，p50 22.6–23.2，fps 41–44（base 123–127）。仍不过 16.7。
