@@ -53,7 +53,7 @@ async function refreshStatus(showCredit = true) {
         if (!alive) return;
         setStatus(data.logged_in ? '已登录' : (data.installed ? '未登录' : '未安装'), data.logged_in === true);
         if (data.installed && data.version_ok === false) {
-            warn.value = `检测到 dreamina CLI 版本 ${data.cli_version || '未知'}，低于推荐的 ${data.min_version || '1.4.2'}。旧版本任务状态可能无法更新，请升级 CLI。`;
+            warn.value = `检测到 dreamina CLI 版本 ${data.cli_version || '未知'}，低于新视频模型 seedance2.5 需要的 ${data.min_version || '1.4.22'}。旧版本可能用不了 seedance2.5，任务最新状态也可能拿不到，请升级 CLI。`;
         } else {
             warn.value = '';
             if (showCredit && data.raw) credit.value = creditText(data.raw);
