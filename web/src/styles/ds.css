@@ -106,7 +106,7 @@ html.theme-dark,[data-theme=dark]{--bg:#0a0a0a;--canvas:#0e0e0e;--canvas-grid:rg
 .nv-badge { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 6px; border-radius: var(--radius-xs); font: 400 10px/1 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; background: var(--fill-2); color: var(--ink-2); white-space: nowrap; }
 .nv-badge.strong { background: var(--accent); color: var(--on-accent); }
 .nv-badge.danger { background: var(--danger-fill); color: var(--danger); }
-.nv-badge.on-image { background: rgba(10,10,10,0.42); color: #ffffff; backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); }
+.nv-badge.on-image { background: rgba(10,10,10,0.42); color: #ffffff; }
 .nv-badge .live { width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: nv-breathe 1.6s var(--ease-in-out) infinite; }
 @keyframes nv-breathe { 50% { opacity: .25; } }
 

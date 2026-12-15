@@ -149,3 +149,11 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 受控对照（同页内 rAF、点击→就绪+350ms、DPR2）：normal p95 28.4/28.7 → 监听 nv-motion-busy 后给 composer 加 data-paused 的组 12.2/12.4ms；p50 18.2→7.5，fps 54→116。
 - 落地：HomePage `composerEl` ref + onMotionBusy 监听：收到 nv-motion-busy 立即设 `data-paused`（CSS `animation-play-state:paused`），detail.ms 后恢复；onBeforeUnmount 移除监听并 clearTimeout。这是沿用 NvVeilBg 的同一条约定。
 - 落地后单测 home 切回 normal 16.4/16.1ms；六页 switch2 复测因 load 16–19 波动：asset 14.3/22.3、community 10.4/21.1、me 9.9/10.3、home 17.3/18.5、canvas 36/26.6、store 65/56（仍不能宣称全过）。
+
+
+## 第 5 轮：最后漏网的角标 backdrop-filter
+
+- 用 computedStyle 逐页点名：asset-manager 有 121 个 `.am-cm .kb`（blur 8px）、canvas 列表有 24 个 `.nv-badge.on-image`（blur 10px）、me 剩 1 个 cover 按钮；store/community 为 0。
+- 删 `web/src/styles/ds.css` 的 `.nv-badge.on-image` 和 `web/src/pages/assets/assets.css` 的 `.am-cm .kb`/`.am-dm .zm` backdrop-filter。
+- mini 切页 AB/BA：asset-manager 70.4/70.9 → 10.6/9.9ms（过线）；canvas 46.3/50.2 → 23.5/18.5ms（另复核一轮 19.9ms）——仍未过 16.7。
+- 当前 canvas 切回 trace：主线程 158ms（UpdateLayoutTree 39），GPU 820ms。下一轮查 `watch(visible)` 的 loadAll 刷新是否把 1000 画布数组重读一遍。

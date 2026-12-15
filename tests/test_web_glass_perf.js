@@ -60,5 +60,9 @@ ok(VIEWPORT.includes('let zoomVarsTimer = 0;') && VIEWPORT.includes('const syncZ
 ok(VIEWPORT.includes('clearTimeout(zoomVarsTimer)') && VIEWPORT.includes('syncZoomVars(store.state.view); }, 140)'), '连续缩放时防抖 140ms 合并全树样式重算，并在卸载时清理定时器');
 ok(VIEWPORT.includes('if (!zinv && !zui) syncZoomVars(v);'), '首次应用仍立即写反向缩放变量');
 
+const DS = read('web/src/styles/ds.css'); const ACSS = read('web/src/pages/assets/assets.css');
+ok(!/\.nv-badge\.on-image \{[^}]*backdrop-filter/.test(DS), '画布列表智能画布角标不能再带 backdrop-filter');
+ok(!/\.am-cm \.kb \{[^}]*backdrop-filter/.test(ACSS) && !/\.am-dm \.zm \{[^}]*backdrop-filter/.test(ACSS), '素材库缩略图角标不能再带 backdrop-filter');
+
 console.log('玻璃/渐隐性能回归：' + pass + ' 项通过');
 console.log('全部通过');

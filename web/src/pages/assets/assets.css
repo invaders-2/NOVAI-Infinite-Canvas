@@ -169,7 +169,7 @@
 .am-ck .nv-i { width: 12px; height: 12px; }
 .am-cm { position: relative; aspect-ratio: 1; border-radius: 12px; background: var(--fill-1); overflow: hidden; }
 .am-cm > img, .am-cm > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-.am-cm .kb { position: absolute; right: 8px; bottom: 8px; width: 22px; height: 22px; border-radius: 7px; background: rgba(10,10,10,.42); color: #fff; display: inline-flex; align-items: center; justify-content: center; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.am-cm .kb { position: absolute; right: 8px; bottom: 8px; width: 22px; height: 22px; border-radius: 7px; background: rgba(10,10,10,.42); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
 .am-cm .kb .nv-i { width: 12px; height: 12px; }
 .am-cm .fi { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--ink-3); font: 400 11px/1 var(--font-sans); }
 .am-cm .fi .nv-i { width: 24px; height: 24px; }
@@ -193,7 +193,7 @@
 .am-dm.static { cursor: default; }
 .am-dm > img, .am-dm > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .am-dm .fi { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--ink-3); font: 400 11px/1 var(--font-sans); }
-.am-dm .zm { position: absolute; right: 8px; bottom: 8px; width: 28px; height: 28px; border-radius: 99px; background: rgba(10,10,10,.42); color: #fff; display: inline-flex; align-items: center; justify-content: center; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.am-dm .zm { position: absolute; right: 8px; bottom: 8px; width: 28px; height: 28px; border-radius: 99px; background: rgba(10,10,10,.42); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
 .am-dm .zm .nv-i { width: 13px; height: 13px; }
 .am-dn { display: flex; align-items: center; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; outline: 0; background: var(--fill-1); color: var(--ink); font: 500 13.5px/1 var(--font-sans); transition: box-shadow var(--duration-fast), background var(--duration-fast); }
 .am-dn:focus { background: var(--fill-2); box-shadow: none; }
