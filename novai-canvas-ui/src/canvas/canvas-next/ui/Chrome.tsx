@@ -1505,7 +1505,7 @@ export function startFlow(ctl: Ctl, kind: string) {
 /* ---------- 小地图 / 回到节点 ---------- */
 /** 多选工具条：浮在选区上方（FloatMenu，和组工具条同一套 Expandable Action Bar）；单个分组用组框上方的 GroupTools */
 function MultiBar() {
-  const ctl = useCtl(); const store = ctl.store; const ui = useS((s) => s.ui); const doc = useS((s) => s.doc); const batches = useS((s) => s.batches); const view = useS((s) => s.view);
+  const ctl = useCtl(); const store = ctl.store; const ui = useS((s) => s.ui); const doc = useS((s) => s.doc); const batches = useS((s) => s.batches); const view = useThrottledView(store);
   const nodes = [...ui.sel].map((id) => doc.nodes.find((n) => n.id === id)).filter((n): n is CanvasNode => !!n);
   // 工具条跟着选区浮在包围盒上方（不再是屏幕底部固定条）：view 变一次就重算一次
   const barRef = useRef<HTMLDivElement>(null);
@@ -1640,7 +1640,7 @@ function Minimap() {
   return <div id="mini" className="float cap"><canvas ref={ref} width={440} height={280} onClick={(e) => { const gg = geo.current; if (!gg) return; const c = e.currentTarget; const rr = c.getBoundingClientRect(); const mx = ((e.clientX - rr.left) / rr.width) * c.width, my = ((e.clientY - rr.top) / rr.height) * c.height; const wx = (mx - gg.ox) / gg.s, wy = (my - gg.oy) / gg.s; const r = ctl.rect(); const v = ctl.store.state.view; ctl.store.setView({ ...v, x: r.width / 2 - wx * v.k, y: r.height / 2 - wy * v.k }); }} /></div>;
 }
 function BackToNodes() {
-  const ctl = useCtl(); const doc = useS((s) => s.doc); const view = useS((s) => s.view); void view;
+  const ctl = useCtl(); const doc = useS((s) => s.doc); const view = useThrottledView(ctl.store); void view;
   if (!doc.nodes.length) return null; const r = ctl.rect();
   const visible = doc.nodes.some((n) => { const a = ctl.toScreen(n.x, n.y), c = ctl.toScreen(n.x + n.w, n.y + n.h + 24); return c.x > r.left && a.x < r.right && c.y > r.top && a.y < r.bottom; });
   if (visible) return null;
@@ -1665,7 +1665,7 @@ function CmtInput({ init = "", placeholder, onSend, onCancel, send = "发送" }:
   </div>;
 }
 function Comments() {
-  const ctl = useCtl(); const store = ctl.store; const comments = useS((s) => s.doc.comments); useS((s) => s.view);
+  const ctl = useCtl(); const store = ctl.store; const comments = useS((s) => s.doc.comments); const view = useThrottledView(store); void view;
   const [open, setOpen] = useState<string | null>(null); const [draft, setDraft] = useState<{ x: number; y: number } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   useEffect(() => { const on = (e: Event) => { setDraft((e as CustomEvent).detail); setOpen(null); setEditing(null); }; addEventListener("cn:place-comment", on); return () => removeEventListener("cn:place-comment", on); }, []);
