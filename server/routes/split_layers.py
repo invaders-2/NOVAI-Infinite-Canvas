@@ -835,7 +835,7 @@ def split_quote(
         "mode": "own_key",
         "credits": None,
         "reserve": None,
-        "reason": str(own.get("reason") or "拆分图层需要积分模式，或能调用 %s 的 APIMart Key" % model),
+        "reason": str(own.get("reason") or "拆分图层需要积分模式，或一把能调用 %s 的生成服务 Key" % model),
     })
     return body
 
@@ -862,13 +862,13 @@ def _own_key_body(modules: Dict[str, Any]) -> Dict[str, Any]:
         "ok": True,
         "configured": configured,
         "available": available,
-        "baseUrl": str(stored.get("base_url") or config.split_api_base()),
+        "baseUrl": str(stored.get("base_url") or ""),
         "keyPreview": _key_preview(stored.get("api_key")),
         "chatModel": str(stored.get("chat_model") or config.OWN_KEY_CHAT_MODEL),
         "splitModel": str(stored.get("split_model") or config.own_key_split_model("")),
         "updatedAt": int(stored.get("updated_at") or 0),
         "reason": "" if available else str(own.get("reason")
-                                          or "拆分图层需要 NOVAI 积分，或一把能调 APIMart 的自带 Key"),
+                                          or "拆分图层需要 NOVAI 积分，或一把能调该模型的生成服务 Key"),
     }
 
 
@@ -999,7 +999,7 @@ def _do_erase(modules: Dict[str, Any], payload: EraseRequest, request_base: str)
         own = modules["providers"].find_own_key(model)
         if not own.get("available"):
             raise split_error("ERASE_NOT_AVAILABLE",
-                              str(own.get("reason") or "没有可用的 APIMart Key"), 503)
+                              str(own.get("reason") or "没有可用的生成服务 Key"), 503)
     if payload.layer is None:
         raise split_error("INVALID_ARGS", "缺少 layer（要擦的那一层）", 400)
     texts = [item for item in (payload.texts or []) if item is not None]
@@ -1080,7 +1080,7 @@ def erase_quote(mode: str = "", resolution: str = ""):
         "mode": "own_key",
         "credits": None,
         "reason": "" if available else str(own.get("reason")
-                                           or "自带 Key 需要能调用 %s 的 APIMart Key" % model),
+                                           or "自带 Key 需要能调用 %s 的生成服务 Key" % model),
     }
 
 

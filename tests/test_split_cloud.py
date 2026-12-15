@@ -726,7 +726,7 @@ def test_quote_available_false_when_own_key_is_not_apimart(monkeypatch, api_clie
     assert body["available"] is False
     assert body["mode"] == "own_key"
     assert body["credits"] is None
-    assert "APIMart" in body["reason"], body
+    assert "生成服务" in body["reason"], body
 
 
 def test_quote_own_key_available_with_apimart_and_model(monkeypatch, api_client):
@@ -1129,7 +1129,7 @@ def test_own_key_not_apimart_refuses_instead_of_falling_back_local(monkeypatch, 
     body = response.json()
     assert body["ok"] is False
     assert body["error"]["code"] == "SPLIT_NOT_AVAILABLE"
-    assert "APIMart" in body["error"]["message"]
+    assert "生成服务" in body["error"]["message"]
 
 
 def test_layers_are_copied_into_asset_library(own_key, api_client, monkeypatch):
@@ -1313,7 +1313,7 @@ def test_erase_quote_without_key_is_unavailable(monkeypatch, api_client):
     body = api_client.get("/api/canvas/split/erase/quote",
                           params={"mode": "own_key"}).json()
     assert body["available"] is False and body["mode"] == "own_key"
-    assert "APIMart" in body["reason"], body
+    assert "生成服务" in body["reason"], body
 
 
 def test_erase_endpoint_credits_uses_one_normal_generation(credits, api_client):
@@ -1399,7 +1399,7 @@ def test_erase_endpoint_requires_a_key(monkeypatch, api_client):
     assert response.status_code == 503, response.text
     body = response.json()
     assert body["error"]["code"] == "ERASE_NOT_AVAILABLE"
-    assert "APIMart" in body["error"]["message"]
+    assert "生成服务" in body["error"]["message"]
 
 
 def test_erase_endpoint_rejects_layer_without_text_overlap(credits, api_client):

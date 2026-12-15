@@ -94,7 +94,7 @@ async function main() {
     assert.strictEqual(copy.footer, '只提示这一次', '底部小字「只提示这一次」');
     assert.ok(copy.intro.includes('$0.17–0.28'), '说明卡写清一张约 $0.17–0.28');
     assert.ok(copy.creditsTitle.includes('NOVAI 积分') && copy.ownKeyTitle.includes('自己的 Key'), '两种付法都写出来');
-    assert.ok(copy.ownKeyDesc.includes('中转站') && copy.ownKeyDesc.includes('设置 → 通用 → 自带 Key'), '说明卡写清 APIMart / 中转站以及新设置路径');
+    assert.ok(copy.ownKeyDesc.includes('中转站') && copy.ownKeyDesc.includes('设置 → 通用 → 自带 Key'), '说明卡写清生成服务 / 中转站以及新设置路径');
 
     /* ---------- 工具条接上登录判定 + 首次提示 ---------- */
     const gen = read('novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx');
@@ -149,13 +149,17 @@ async function main() {
     }
     assert.ok(panel.includes('title="自带 Key · 拆分图层"'), '通用页里这一段的标题是「自带 Key · 拆分图层」');
     assert.ok(panel.includes('只要你的 Key 能调 gemini-nano-banana-3 就行'), '说明区写清「能调这个模型就行」（APIMart 或兼容 OpenAI 图片接口的中转站）');
-    assert.ok(panel.includes('OpenAI、火山、即梦这类没有这个模型，拆不了'), '说明区列出拆不了的平台');
-    assert.ok(panel.includes('可填 APIMart（https://api.apimart.ai）或你自己的中转站地址'), '服务地址可填 APIMart 或中转站');
+    assert.ok(panel.includes('调不到这个模型的服务拆不了'), '说明区列出拆不了的平台');
+    assert.ok(panel.includes('可填生成服务地址或你自己的中转站地址'), '服务地址可填生成服务或中转站');
     assert.ok(panel.includes('图片和 Key 会直接发到你填的这个地址，我们不经手'), '填自定义地址时讲明图片和 Key 直发中转站');
     assert.ok(panel.includes('modelsAvailable') && panel.includes('无法预检模型列表') && panel.includes('保存后可以直接试拆一张'), '测试连接区分「无法预检」并提示保存后可试拆');
     assert.ok(panel.includes("probeState === 'missing'") && panel.includes('这把 Key 调不到 '), '测试连接区分「调不到这个模型」');
     assert.ok(panel.includes("probeState === 'ready'") && panel.includes('可以拆'), '测试连接在模型列表命中时显示「可以拆」');
-    assert.ok(panel.includes('apimart.ai') && panel.includes('本机只存 Key，不上传'), 'API Key 旁有获取指引与本地存储说明');
+    assert.ok(panel.includes('还没有 Key：到你的生成服务控制台注册充值后建一个') && panel.includes('本机只存 Key，不上传'), 'API Key 旁有获取指引与本地存储说明');
+    assert.ok(panel.includes("placeholder=\"https://your-api-host/v1\""), '服务地址 placeholder 用中性示例，不写上游品牌');
+    assert.ok(!panel.includes('apimart.ai') && !panel.includes('apib.ai'), '面板不再出现上游品牌地址');
+    assert.ok(!/const\s+DEFAULT_BASE\s*=\s*'https?:/.test(panel), '不再默认填上游地址');
+    assert.ok(/baseUrl: ''/.test(panel) && /form\.baseUrl = info\.baseUrl \|\| ''/.test(panel), '新建 / 未配置时地址输入框空白，已保存地址照原样回填');
     assert.ok(panel.includes('v-if="!info.configured" class="sok-guide"'), '获取指引只在未配置时出现（已配置不再自相矛盾）');
     assert.ok(panel.includes('中转站上模型名不一样就改成实际的名字'), '模型名字段说明中转站模型名不一样时改名');
     assert.ok(modal.includes('-webkit-app-region: no-drag'), '设置弹层声明 no-drag（Electron 顶部 52px 拖动区不吃点击）');

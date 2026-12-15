@@ -229,6 +229,77 @@ class HealthStoreTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(model_health.classify_failure(None, text), want)
 
+    def test_2026_12_13_gpt_metadata_error_is_not_platform(self):
+        """两张截图的原文：request id 里的 403 不能让 metadata 400 归成 platform。
+
+        原文取自本机 agent_run_states/run_313e7111b7c34c45.json（含 57403）与
+        run_0cd8dc642ea74397.json（不含 403/402/500）。
+        """
+        platform_shaped = (
+            "模型连续两轮不可用，已停止：上游模型接口错误 "
+            '{"error":{"message":"The \'metadata\' parameter is only allowed when '
+            '\'store\' is enabled. (request id: 2026121323574034448276yMFBeFw4)",'
+            '"type":"invalid_request_error","param":"metadata","code":null}}')
+        param_shaped = (
+            "模型连续两轮不可用，已停止：上游模型接口错误 "
+            '{"error":{"message":"The \'metadata\' parameter is only allowed when '
+            '\'store\' is enabled. (request id: 202612132355293827773180MmLpWLO)",'
+            '"type":"invalid_request_error","param":"metadata","code":null}}')
+        for text in (platform_shaped, param_shaped):
+            for status in (None, 400):
+                with self.subTest(status=status, text=text[-36:]):
+                    kind = model_health.classify_failure(status, text)
+                    self.assertNotEqual(kind, "platform", "request id 里的 403 不是状态码")
+                    self.assertNotEqual(kind, "capability", "这是 NOVAI 自己的请求参数问题")
+                    self.assertEqual(kind, "novai_request")
+
+    def test_request_id_digits_are_not_status_codes(self):
+        """报文里的长串 id 不许再当状态码撞（裸子串 403 / 402 / 500 的老问题）。"""
+        texts = (
+            "上游模型接口错误 400 bad request (request id: 2026121323574034448276yMFBeFw4)",
+            "request id: 2026121323574034448276",
+            "request_id: 2026121323574034448276",
+            "上游模型接口错误 400 bad request 2026121323574034448276yMFBeFw4",
+            "request_id: 202612140015226059352478268d9d6",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertNotEqual(model_health.classify_failure(None, text), "platform")
+                self.assertNotEqual(model_health.classify_failure(400, text), "platform")
+
+    def test_real_403_and_402_are_still_platform(self):
+        """真 403 / 402（传进来或成词）仍然归 platform，别为了修 id 把真故障放过。"""
+        cases = (
+            (403, "denied"),
+            (402, "Payment Required"),
+            (None, "上游模型接口错误 HTTP 403 Forbidden"),
+            (None, "status 403"),
+            (None, "status_code: 402"),
+            (None, "403 欠费，余额不足"),
+            (403, "denied (request id: 2026121323574034448276yMFBeFw4)"),
+            (None, '"status_code": 403'),
+        )
+        for status, text in cases:
+            with self.subTest(status=status, text=text):
+                self.assertEqual(model_health.classify_failure(status, text), "platform")
+
+    def test_novai_request_bubble_does_not_tell_user_to_change_key(self):
+        """metadata / store 这类是 NOVAI 自己的请求参数问题：不叫用户换 key。"""
+        texts = (
+            "NOVAI 运行失败：上游模型接口错误 "
+            '{"error":{"message":"The \'metadata\' parameter is only allowed when '
+            '\'store\' is enabled.","param":"metadata"}}',
+            "400 invalid_request_error param=metadata",
+        )
+        for text in texts:
+            with self.subTest(text=text[-40:]):
+                self.assertEqual(model_health.classify_failure(400, text), "novai_request")
+        sentence = model_health.failure_sentence(
+            model_health.classify_failure(400, texts[0]), "apimart::gpt-6.2-sol")
+        self.assertEqual(sentence, "NOVAI 这边请求参数有误，已记录，请稍后重试或先换个模型。")
+        for banned in ("换 key", "换一把 key", "权限", "额度", "余额", "网络"):
+            self.assertNotIn(banned, sentence)
+
     # ── 记录 / 清 / 过期 ────────────────────────────────────────────────
     def test_record_and_snapshot(self):
         now = 1_000_000.0
@@ -405,10 +476,26 @@ class FailureEventPayloadTests(unittest.TestCase):
     def test_platform_failure_has_no_model_health(self):
         data = self._fit(self._bus(), message="403 欠费，余额不足")
         self.assertNotIn("model_health", data)
-        self.assertIn("平台", data.get("message") or "")
+        self.assertIn("生成服务", data.get("message") or "")
         self.assertNotIn("403", data.get("message") or "")
         self.assertIn("403", data.get("error_detail") or "")
         self.assertEqual(model_health.snapshot(), {}, "非能力类不写标记")
+
+    def test_novai_metadata_error_bubble_and_no_marker(self):
+        """GPT metadata 400：气泡说 NOVAI 请求参数有误，不写健康标记、不叫用户换 key。"""
+        message = (
+            "模型连续两轮不可用，已停止：上游模型接口错误 "
+            '{"error":{"message":"The \'metadata\' parameter is only allowed when '
+            '\'store\' is enabled. (request id: 2026121323574034448276yMFBeFw4)",'
+            '"type":"invalid_request_error","param":"metadata","code":null}}')
+        data = self._fit(self._bus(), message=message, status_code=400)
+        self.assertNotIn("model_health", data, "不是平台、也不是模型能力，不写健康标记")
+        text = str(data.get("message") or "")
+        self.assertIn("NOVAI 这边请求参数有误", text)
+        self.assertNotIn("换一把 key", text)
+        self.assertNotIn("平台", text)
+        self.assertIn("metadata", str(data.get("error_detail") or ""))
+        self.assertEqual(model_health.snapshot(), {}, "不写健康标记")
 
     def test_network_failure_has_no_model_health(self):
         data = self._fit(self._bus(), message="timeout after 60s")

@@ -732,7 +732,7 @@ function resolveMidjourneyProviderId(id){
 function midjourneyProviderOptions(selectedId){
     const selected = resolveMidjourneyProviderId(selectedId);
     const providers = midjourneyApiProviders();
-    if(!providers.length) return '<option value="" disabled selected>请先配置 APIMart 平台</option>';
+    if(!providers.length) return '<option value="" disabled selected>请先配置 NOVAI 平台</option>';
     return providers.map(provider => `<option value="${escapeHtml(provider.id)}" ${provider.id === selected ? 'selected' : ''}>${escapeHtml(provider.name || provider.id)}</option>`).join('');
 }
 function providerById(id){
@@ -3971,7 +3971,7 @@ async function setCanvasManualVideoUrl(nodeId){
     const firstLocal = refs.find(ref => ref?.url && !isRemoteVideoReferenceUrl(ref.url));
     const firstAny = firstLocal || refs[0] || null;
     const current = manualVideoUrlForNode(node) || currentCanvasMediaLinks(node)[0] || (firstAny ? tempShUploadedUrlForNode(node, firstAny.url) : '');
-    const value = prompt('输入媒体网址 / 火山素材 URI', isRemoteVideoReferenceUrl(current) ? current : '');
+    const value = prompt('输入媒体网址 / 素材 URI', isRemoteVideoReferenceUrl(current) ? current : '');
     if(value === null) return '';
     const url = String(value || '').trim();
     if(!url){
@@ -3982,7 +3982,7 @@ async function setCanvasManualVideoUrl(nodeId){
         return '';
     }
     if(!isRemoteVideoReferenceUrl(url)){
-        showErrorModal('请输入 http/https 媒体网址或 asset:// 火山素材 URI', '输入网址');
+        showErrorModal('请输入 http/https 媒体网址或 asset:// 素材 URI', '输入网址');
         return '';
     }
     applyManualVideoUrlToCanvasRef(node, firstAny, url);
@@ -6332,7 +6332,7 @@ function renderNode(node){
         if(node.type === 'output') openOutputNodeMenu(node.id, e.clientX, e.clientY);
         else openGeneratorNodeMenu(node.id, e.clientX, e.clientY);
     };
-    const title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? 'Prompt' : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'output' ? 'Output' : node.type === 'llm' ? 'LLM' : node.type === 'table' ? tr('canvas.tableNode') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'rh' ? 'RunningHub' : node.type === 'midjourney' ? 'Midjourney' : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
+    const title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? 'Prompt' : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'output' ? 'Output' : node.type === 'llm' ? 'LLM' : node.type === 'table' ? tr('canvas.tableNode') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'rh' ? '工作流' : node.type === 'midjourney' ? 'Midjourney' : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
     const displayTitle = node.type === 'image' && node.url ? nodeTitleForMedia(node) : (node.type === 'group' ? (node.title || title) : title);
     // 失败徽章只在一键运行模式中显示，单节点失败已通过 alert 提示
     const showStatus = ['generator','midjourney','comfy','llm','video','rh','group'].includes(node.type) && node.runStatus
@@ -9531,7 +9531,7 @@ function rhEntryOptions(selected){
     const models = runningHubEntries('model');
     const apps = runningHubEntries('app');
     const workflows = runningHubEntries('workflow');
-    if(!models.length && !apps.length && !workflows.length) return `<option value="">请先在 API 设置里添加 RunningHub 配置</option>`;
+    if(!models.length && !apps.length && !workflows.length) return `<option value="">请先在 API 设置里添加工作流配置</option>`;
     const group = (kind, entries, label) => entries.length ? `
         <optgroup label="${label}">
             ${entries.map(entry => {
@@ -9711,7 +9711,7 @@ async function rhBuildWorkflowRequestExtras(node, media, nodeInfoList){
         const idx = indexes[key] || 0;
         const hasInput = Boolean(media.image?.[idx]?.url);
         if(field.required === true && !hasInput){
-            throw new Error(`RunningHub 工作流缺少必选图片：${rhRequiredLabel(field)}`);
+            throw new Error(`工作流缺少必选图片：${rhRequiredLabel(field)}`);
         }
         if(field.required !== true && !hasInput){
             missingOptional.push(field);
@@ -10196,19 +10196,19 @@ async function runRhNode(nodeId, opts={}){
     if(mode === 'app' && !String(node.webappId || '').trim()){ alert(tr('canvas.rhNeedWebappId')); return; }
     const selectedEntry = rhCurrentEntry(node);
     if(!selectedEntry){
-        alert(mode === 'workflow' ? '请先在 API 设置里添加 RunningHub 工作流' : '请先在 API 设置里添加 RunningHub 应用');
+        alert(mode === 'workflow' ? '请先在 API 设置里添加工作流' : '请先在 API 设置里添加应用');
         return;
     }
     if(mode === 'workflow') await ensureRunningHubWorkflowConfigForNode(node);
     if(!rhActiveFields(node).length){
-        alert(mode === 'workflow' ? '请先在 API 设置里编辑并保存这个 RunningHub 工作流参数' : '请先在 API 设置里编辑并保存这个 RunningHub 应用参数');
+        alert(mode === 'workflow' ? '请先在 API 设置里编辑并保存这个工作流参数' : '请先在 API 设置里编辑并保存这个应用参数');
         return;
     }
     const media = rhMediaSources(node);
     let out = outputForNode(node, 500);
     const pendingId = uid('p');
-    const run = runSnapshot(node, media.prompt || 'RunningHub', media.refs);
-    run.taskLabel = 'RunningHub';
+    const run = runSnapshot(node, media.prompt || '工作流', media.refs);
+    run.taskLabel = '工作流';
     if(out) out._pending = [...(out._pending || []), makePendingForRun(pendingId, run, node, {refs:media.refs, cascadeTargetId})];
     if(!opts.cascade) node.running = true;
     refreshRunNodes(node, out);
@@ -10282,7 +10282,7 @@ async function runRhModelNode(node, opts={}){
     const selectedRef = rhSelectedEntryRef(node);
     const model = selectedRef?.id || node.rhModel || node.model || '';
     if(!model){
-        alert('请先在 API 设置里添加 RunningHub 模型 API');
+        alert('请先在 API 设置里添加工作流模型 API');
         return;
     }
     node.rhModel = model;
@@ -10295,7 +10295,7 @@ async function runRhModelNode(node, opts={}){
     const count = Math.max(1, Math.min(8, Number(node.count || 1)));
     let out = outputForNode(node, 500);
     const run = runSnapshot(node, prompt || 'Edit the reference images.', refs);
-    run.taskLabel = 'RunningHub';
+    run.taskLabel = '工作流';
     const payload = {
         prompt:prompt || 'Edit the reference images.',
         provider_id:'runninghub',
@@ -10883,7 +10883,7 @@ async function runMidjourneyNode(nodeId, opts={}){
     const node = nodes.find(item => item.id === nodeId);
     if(!node || (node.running && !opts.cascade)) return;
     const providerId = resolveMidjourneyProviderId(node.apiProvider || '');
-    if(!providerId){ showErrorModal('请先在 API 设置中添加 APIMart 平台。', 'Midjourney'); return; }
+    if(!providerId){ showErrorModal('请先在 API 设置中添加 NOVAI 平台。', 'Midjourney'); return; }
     const sources = orderedSources(node, generatorSources(node));
     const prompt = sources.map(source => source.prompt).filter(Boolean).join('\n\n').trim();
     const refs = imageRefsOnly(sources.flatMap(source => source.refs || []));
@@ -10930,7 +10930,7 @@ async function runMidjourneyAction(nodeId, action, index=0, extra={}){
     const node = nodes.find(item => item.id === nodeId);
     if(!node?.lastTaskId || node.running) return;
     const providerId = resolveMidjourneyProviderId(node.apiProvider || '');
-    if(!providerId){ showErrorModal('请先在 API 设置中添加 APIMart 平台。', 'Midjourney'); return; }
+    if(!providerId){ showErrorModal('请先在 API 设置中添加 NOVAI 平台。', 'Midjourney'); return; }
     const out = outputForNode(node, 460);
     const run = runSnapshot(node, '', []);
     const actionLabels = {upscale:`U${index}`, variation:`V${index}`, low_variation:'弱变体', high_variation:'强变体', remix_subtle:`轻微重塑 ${index}`, remix_strong:`强烈重塑 ${index}`, zoom:`扩图 ${extra.zoomRatio || 2}x`, pan:`平移 ${extra.direction || ''}`, inpaint:'局部重绘', reroll:'Reroll'};
@@ -10974,7 +10974,7 @@ async function runMidjourneyModal(nodeId, maskRef){
     const node = nodes.find(item => item.id === nodeId);
     if(!node?.mjModalTaskId || !maskRef?.url || node.running) return;
     const providerId = resolveMidjourneyProviderId(node.apiProvider || '');
-    if(!providerId){ showErrorModal('请先在 API 设置中添加 APIMart 平台。', 'Midjourney'); return; }
+    if(!providerId){ showErrorModal('请先在 API 设置中添加 NOVAI 平台。', 'Midjourney'); return; }
     const out = outputForNode(node, 460);
     const prompt = String(node.mjModalPrompt || node.lastPrompt || '').trim();
     const run = runSnapshot(node, prompt, [maskRef]);

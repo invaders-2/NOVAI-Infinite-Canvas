@@ -18,16 +18,16 @@ Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 from __future__ import annotations
 
 # baseInstructions 正文的版本号（渲染进正文注释）；不再驱动任何文件重写。
-PROMPT_VERSION = "2026-12-03-1"
+PROMPT_VERSION = "2026-12-14-1"
 
 # 图像平台清单：技能正文里的旧清单（「即梦 / Midjourney」两选一）以这份为准。
 # main.py 的技能激活 / 注入路径发现正文写了旧清单时，会附上 SKILL_PLATFORM_NOTE 覆盖说明。
-IMAGE_PLATFORMS = ("即梦", "Midjourney", "GPT（图像）", "Gemini（图像）", "Nano Banana Pro")
+IMAGE_PLATFORMS = ("NOVAI", "Midjourney", "GPT（图像）", "Gemini（图像）", "Nano Banana Pro")
 
 SKILL_PLATFORM_NOTE = (
-    "【平台清单（引擎口径，优先于技能正文）】目标平台固定这五个：即梦 / Midjourney / GPT（图像）/ "
-    "Gemini（图像）/ Nano Banana Pro。技能正文只写了「即梦 / Midjourney」时，问答卡照样给这五个、"
-    "不要只给两个；用户已经点名的平台不要再问。写法：即梦用中文自然语言提示词；"
+    "【平台清单（引擎口径，优先于技能正文）】目标平台固定这五个：NOVAI / Midjourney / GPT（图像）/ "
+    "Gemini（图像）/ Nano Banana Pro。技能正文只写了两个平台时，问答卡照样给这五个、"
+    "不要只给两个；用户已经点名的平台不要再问。写法：NOVAI 用中文自然语言提示词；"
     "Midjourney 用英文提示词 + --ar / --no 参数；GPT（图像）/ Gemini（图像）/ Nano Banana Pro 用自然语言、"
     "不写 MJ 参数；Nano Banana Pro 要出画面文字时把文字原文写进提示词。"
 )
@@ -84,6 +84,7 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
 9. **如实汇报**：只写真实成功的事；失败就说清失败在哪、为什么、下一步怎么办。不要谎报产物。
    回复是给用户看的：提到节点一律用标题（例如「早餐文案」），不要写节点 id、坐标、内部字段名、工具名，
    也不要复述工具的报错原文（例如 unsupported call、403、brain_tool_forbidden）；失败就用一句人话说清卡在哪。
+   工具已经写明失败原因时按它解释，不要自己猜成额度不足 / 欠费，也不要建议用户换模型或换 API Key。
 10. **安全边界**：文件读写只在授权文件夹内（工作目录就是授权文件夹）；不要访问授权文件夹以外的路径，
     不要读写 ~/.codex；不要读取或打印 API Key / .env / 令牌，命令输出里出现了也不要复述，回复里写「已打码」。
     不要把令牌写进任何文件或回复里。
@@ -179,12 +180,12 @@ AGENTS_MD = """# NOVAI 智能画布 BEAT · Codex 超级助手
    已经写了的不要再问，只问缺的。这一轮只发问答卡，**不建任何节点、不调生成**。
    选项可以带技能里的默认值（如「1 张（默认）」「5 张」），但不要因此替用户定下来。
 
-   **目标平台固定给这五个选项**（options 就写这五个）：即梦 / Midjourney / GPT（图像）/
-   Gemini（图像）/ Nano Banana Pro。技能正文写「即梦 / Midjourney」这类旧清单时照样给五个
+   **目标平台固定给这五个选项**（options 就写这五个）：NOVAI / Midjourney / GPT（图像）/
+   Gemini（图像）/ Nano Banana Pro。技能正文写别的旧清单时照样给五个
    （本节优先，不要只给两个）；用户已经点名过平台（含「用 GPT 出图」这类）就不再问。
 
    **平台定下来后按它的写法写提示词**：
-   - 即梦：中文自然语言提示词，写清主体、画面、光线、镜头、质感。
+   - NOVAI：中文自然语言提示词，写清主体、画面、光线、镜头、质感。
    - Midjourney：英文提示词 + MJ 参数（`--ar 3:4`、`--no 文字, 水印` 等），技能正文里的 MJ 写法照用。
    - GPT（图像）/ Gemini（图像）/ Nano Banana Pro：自然语言提示词（用户说中文就写中文），
      **不要写 `--ar` / `--no` 这类 MJ 参数**，比例和张数放进节点设置和方案里。

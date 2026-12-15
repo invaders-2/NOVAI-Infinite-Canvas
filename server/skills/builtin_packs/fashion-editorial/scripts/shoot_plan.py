@@ -472,7 +472,7 @@ def mode_plan(args, config):
         "shots": shots,
         "recommended_params": {
             "size_default": "832x1472",
-            "notes": "一致性关键：生成时必须把 reference_images 中的 look 图与空镜图全部作为参考图输入（需支持多参考图的模型，如火山方舟 Seedream 4.0、即梦、Gemini、GPT-4o）；同一镜头多张时固定 seed 逐张迭代。出图模型按用户要求配置，见 references/api-guide.md。",
+            "notes": "一致性关键：生成时必须把 reference_images 中的 look 图与空镜图全部作为参考图输入（需支持多参考图输入的模型）；同一镜头多张时固定 seed 逐张迭代。出图模型按用户要求配置，见 references/api-guide.md。",
         },
     }
     out_path = args.out or os.path.join(os.getcwd(), "outputs", "shotplan.json")

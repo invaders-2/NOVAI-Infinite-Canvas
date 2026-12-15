@@ -151,7 +151,7 @@ def test_non_413_is_not_retried(monkeypatch, big_png_bytes):
 
     monkeypatch.setattr(main, "apimart_upload_post", fake_post)
     result = asyncio.run(main.upload_image_for_apimart(object(), _provider(), _data_url(big_png_bytes)))
-    assert result == "ERR:APIMart 上传失败(401)"
+    assert result == "ERR:生成服务上传失败(401)"
     assert len(calls) == 1
 
 

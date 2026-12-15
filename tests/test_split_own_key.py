@@ -298,6 +298,7 @@ def test_missing_or_broken_file_is_treated_as_unconfigured(api_client, workdir):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["configured"] is False and body["available"] is False
+    assert body["baseUrl"] == "", "没保存过地址就不回填默认上游地址"
     quote = api_client.get("/api/canvas/split/quote").json()
     assert quote["available"] is False
     assert "设置 → 自带 Key" in quote["reason"], quote

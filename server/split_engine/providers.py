@@ -96,7 +96,7 @@ def find_own_key(model: str = "") -> Dict[str, Any]:
     providers = [item for item in _load_providers() if item.get("enabled") is not False]
     if not providers:
         return {"available": False, "model": model,
-                "reason": "还没有配置 APIMart 平台：自带 Key 模式需要 APIMart 的 Key；" + SETTINGS_HINT}
+                "reason": "还没有配置生成服务平台：自带 Key 模式需要一把能调拆分模型的 Key；" + SETTINGS_HINT}
 
     foreign: List[str] = []
     missing_key: List[str] = []
@@ -127,7 +127,7 @@ def find_own_key(model: str = "") -> Dict[str, Any]:
     elif missing_key:
         reason = "%s 没有填 API Key" % "、".join(missing_key)
     else:
-        reason = "自带 Key 只支持 APIMart 平台（当前只有 %s）" % "、".join(foreign or ["未配置平台"])
+        reason = "自带 Key 只支持生成服务平台（当前只有 %s）" % "、".join(foreign or ["未配置平台"])
     return {"available": False, "model": model, "reason": reason + "；" + SETTINGS_HINT}
 
 

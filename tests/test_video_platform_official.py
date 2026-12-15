@@ -425,7 +425,7 @@ class AgnesVideoErrorDetailTests(unittest.TestCase):
 
     def test_plain_text_body_survives(self):
         text = main.agnes_video_error_detail("upstream gateway timeout", self.PROVIDER, "agnes-video-2.5")
-        self.assertEqual(text, "Agnes 视频接口错误：upstream gateway timeout")
+        self.assertEqual(text, "生成服务视频接口错误：upstream gateway timeout")
 
 
 class VideoDispatchSourceTests(unittest.TestCase):

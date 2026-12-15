@@ -53,7 +53,7 @@ async function refreshStatus(showCredit = true) {
         if (!alive) return;
         setStatus(data.logged_in ? '已登录' : (data.installed ? '未登录' : '未安装'), data.logged_in === true);
         if (data.installed && data.version_ok === false) {
-            warn.value = `检测到 dreamina CLI 版本 ${data.cli_version || '未知'}，低于新视频模型 seedance2.5 需要的 ${data.min_version || '1.4.22'}。旧版本可能用不了 seedance2.5，任务最新状态也可能拿不到，请升级 CLI。`;
+            warn.value = `检测到本机生成 CLI 版本 ${data.cli_version || '未知'}，低于新视频模型 seedance2.5 需要的 ${data.min_version || '1.4.22'}。旧版本可能用不了 seedance2.5，任务最新状态也可能拿不到，请升级 CLI。`;
         } else {
             warn.value = '';
             if (showCredit && data.raw) credit.value = creditText(data.raw);
@@ -109,7 +109,7 @@ async function refreshCredit() {
     } finally { busy.value = ''; }
 }
 async function logout() {
-    if (!(await confirm.ask({ title: '确认退出即梦 CLI 登录？', desc: '退出后需要重新扫码登录才能使用即梦生成。', ok: '退出登录' }))) return;
+    if (!(await confirm.ask({ title: '确认退出本机生成 CLI 登录？', desc: '退出后需要重新扫码登录才能使用本机生成 CLI。', ok: '退出登录' }))) return;
     busy.value = 'logout';
     try {
         const data = await fetchJson('/api/jimeng/logout', { method: 'POST' }, '退出登录失败');
@@ -147,7 +147,7 @@ onBeforeUnmount(() => { alive = false; stopPoll(); });
 <template>
     <div class="jm">
         <div class="jm-h">
-            <div class="jm-t"><b>即梦 CLI 账户</b><span>使用本机 dreamina 登录态，无需 API Key。</span></div>
+            <div class="jm-t"><b>本机生成 CLI 账户</b><span>使用本机登录态，无需 API Key。</span></div>
             <CliStatus :text="status.text" :ok="status.ok" />
         </div>
         <div class="jm-acts">
@@ -161,13 +161,13 @@ onBeforeUnmount(() => { alive = false; stopPoll(); });
         </button>
         <Transition name="jm-f">
             <div v-if="login" class="jm-login">
-                <div v-if="login.qr" class="jm-qr"><img :src="login.qr" alt="即梦登录二维码"></div>
+                <div v-if="login.qr" class="jm-qr"><img :src="login.qr" alt="NOVAI 登录二维码"></div>
                 <pre class="jm-pre">{{ login.text }}</pre>
             </div>
         </Transition>
         <Transition name="jm-f"><div v-if="credit" class="jm-credit"><ExtIcon name="wallet" /><span>{{ credit }}</span></div></Transition>
         <Transition name="jm-f"><div v-if="warn" class="jm-warn" role="alert"><NvIcon name="alert" /><span>{{ warn }}</span></div></Transition>
-        <CliHelpDialog :open="helpOpen" title="即梦 CLI 帮助" sub="查看 dreamina 官方命令帮助输出" endpoint="/api/jimeng/help" root="dreamina" :commands="COMMANDS" @close="helpOpen = false" />
+        <CliHelpDialog :open="helpOpen" title="本机生成 CLI 帮助" sub="查看本机 CLI 官方命令帮助输出" endpoint="/api/jimeng/help" root="dreamina" :commands="COMMANDS" @close="helpOpen = false" />
         <ApiConfirm :state="confirm.st.value" @done="confirm.done" />
     </div>
 </template>

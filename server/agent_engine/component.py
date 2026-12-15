@@ -1134,7 +1134,7 @@ def _installed_source_label(source: Any) -> str:
     if not text:
         return ""
     if "modelscope" in text:
-        return "ModelScope"
+        return "国内镜像"
     if "github" in text:
         return "GitHub"
     if "gitee" in text:

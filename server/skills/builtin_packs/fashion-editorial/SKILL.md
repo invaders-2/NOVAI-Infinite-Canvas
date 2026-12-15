@@ -1,6 +1,6 @@
 ---
 name: fashion-editorial
-description: 胶片暗房放大风格服装场景大片合成（Fashion Editorial Composite）—— 用户提供模特白底服装 look 图（单人或双人）+ 空镜画面（无人场景），批量合成指定数量的胶片暗房放大风格服装场景大片：每张人物动作不同、景别不同，人物/服装/场景跨张一致（身份锁 + 每条 prompt 自含一致性块 + 参考图随图输入三层保障）。风格档案 v1.1（profiles/film-darkroom-cn.json，画面零文字 + 油润色彩质感）默认加载；后续可用 --mode lock 继续迭代。出图模型不预设，按用户要求配置（OpenAI 兼容 / 火山方舟 Seedream / dashscope，支持运行时 --model 切换）。触发词：服装大片、场景大片、look图合成、空镜合成、模特置入场景、批量出图、多动作多景别、lookbook、campaign、胶片风格、暗房放大。
+description: 胶片暗房放大风格服装场景大片合成（Fashion Editorial Composite）—— 用户提供模特白底服装 look 图（单人或双人）+ 空镜画面（无人场景），批量合成指定数量的胶片暗房放大风格服装场景大片：每张人物动作不同、景别不同，人物/服装/场景跨张一致（身份锁 + 每条 prompt 自含一致性块 + 参考图随图输入三层保障）。风格档案 v1.1（profiles/film-darkroom-cn.json，画面零文字 + 油润色彩质感）默认加载；后续可用 --mode lock 继续迭代。出图模型不预设，按用户要求配置（任意 OpenAI 兼容的出图服务，支持运行时 --model 切换）。触发词：服装大片、场景大片、look图合成、空镜合成、模特置入场景、批量出图、多动作多景别、lookbook、campaign、胶片风格、暗房放大。
 ---
 
 # Fashion Editorial — 胶片暗房放大风格服装场景大片合成

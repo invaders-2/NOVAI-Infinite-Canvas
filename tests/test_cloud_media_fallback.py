@@ -333,9 +333,11 @@ class CloudMediaFallbackTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 502)
         detail = str(caught.exception.detail)
         self.assertIn("云端上传失败", detail)
-        self.assertIn("uguu", detail)
-        self.assertIn("litterbox", detail)
-        self.assertIn("temp.sh", detail)
+        # 面向用户的文案只报「第几个临时图床」，不暴露图床品牌
+        for index in (1, 2, 3):
+            self.assertIn("临时图床%d: " % index, detail)
+        for brand in ("uguu: ", "litterbox: ", "temp.sh: "):
+            self.assertNotIn(brand, detail, "通道前缀不许带图床品牌名")
 
     # ── APIMart 参考音视频回退 ──
     def test_apimart_audio_upload_404_falls_back_to_cloud_upload(self):
@@ -395,7 +397,7 @@ class CloudMediaFallbackTests(unittest.TestCase):
             self._run_video(videos=["/assets/output/ref.mp4"])
         detail = str(caught.exception.detail)
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("输入视频无法转换为 APIMart 支持的格式", detail)
+        self.assertIn("输入视频无法转换为 NOVAI 支持的格式", detail)
         self.assertIn("参考视频上传失败", detail)
         self.assertIn("1MB", detail)
         self.assertIn("PUBLIC_BASE_URL", detail)
@@ -437,7 +439,7 @@ class CloudMediaFallbackTests(unittest.TestCase):
             self._run_video(videos=["/assets/output/ref.mp4"])
         detail = str(caught.exception.detail)
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("输入视频无法转换为 APIMart 支持的格式", detail)
+        self.assertIn("输入视频无法转换为 NOVAI 支持的格式", detail)
         self.assertFalse(self.posts("/v1/uploads/"), "APIMART_TRY_VIDEO_UPLOAD=0 时不应请求上传端点")
 
     def test_apimart_video_cloud_failure_returns_friendly_error(self):
@@ -449,7 +451,7 @@ class CloudMediaFallbackTests(unittest.TestCase):
             self._run_video(videos=["/assets/output/ref.mp4"])
         detail = str(caught.exception.detail)
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("输入视频无法转换为 APIMart 支持的格式", detail)
+        self.assertIn("输入视频无法转换为 NOVAI 支持的格式", detail)
         self.assertIn("PUBLIC_BASE_URL", detail)
         self.assertIn("检查网络", detail)
         self.assertEqual(self.posts("/v1/videos/generations"), [], "失败时不应提交生成请求")
@@ -461,7 +463,7 @@ class CloudMediaFallbackTests(unittest.TestCase):
             self._run_video(audios=["/assets/output/ref.mp3"])
         detail = str(caught.exception.detail)
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("参考音频无法转换为 APIMart 支持的地址", detail)
+        self.assertIn("参考音频无法转换为 NOVAI 支持的地址", detail)
         self.assertIn("PUBLIC_BASE_URL", detail)
         self.assertIn("检查网络", detail)
         self.assertEqual(self.posts("/v1/videos/generations"), [])

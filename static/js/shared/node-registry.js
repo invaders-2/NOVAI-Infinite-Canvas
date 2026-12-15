@@ -32,7 +32,7 @@
         spec('midjourney', {label:'Midjourney', runnable:true, inputTypes:['text', 'image'], outputTypes:['image'], supportsImage:true, capabilities:['generate']}),
         spec('comfy', {label:'ComfyUI', runnable:true, inputTypes:['text', 'image'], outputTypes:['image'], supportsImage:true, capabilities:['generate']}),
         spec('video', {label:'视频', runnable:true, inputTypes:['text', 'image', 'video'], outputTypes:['video'], supportsVideo:true, capabilities:['generate']}),
-        spec('rh', {label:'RunningHub', runnable:true, inputTypes:['text', 'image'], outputTypes:['image', 'video'], supportsImage:true, supportsVideo:true, capabilities:['generate']}),
+        spec('rh', {label:'工作流', runnable:true, inputTypes:['text', 'image'], outputTypes:['image', 'video'], supportsImage:true, supportsVideo:true, capabilities:['generate']}),
         spec('output', {label:'输出', inputTypes:['image', 'video', 'text'], outputTypes:['image', 'video', 'text'], supportsImage:true, supportsVideo:true, supportsText:true})
     ];
 

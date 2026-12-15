@@ -8,7 +8,7 @@
   },
   "image_backend": {
     "type": "openai",
-    "base_url": "出图模型按用户要求填（如火山方舟 https://ark.cn-beijing.volces.com/api/v3）",
+    "base_url": "出图服务地址按你的模型服务商填写（OpenAI 兼容地址即可）",
     "api_key": "填入你的 API Key",
     "model": "出图模型按用户要求填（需支持多参考图输入以保证一致性，如 Seedream 4.0 接入点；也可运行时用 --model 覆盖）",
     "default_size": "832x1472",

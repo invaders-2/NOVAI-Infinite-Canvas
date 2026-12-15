@@ -48,7 +48,7 @@ const provFor = r => V.providerIdForPlatform(r.platform, r.provider_id || '');
 
         <div class="am-av">
             <div class="am-avh"><NvIcon name="user" />{{ providers.length ? '注册到平台' : '注册为真人/数字人' }}</div>
-            <div v-if="!providers.length" class="am-avt">未检测到可用平台。请先在「API 平台管理」中添加并启用 API 平台（如 APIMart）并填写 Key。</div>
+            <div v-if="!providers.length" class="am-avt">未检测到可用平台。请先在「API 平台管理」中添加并启用 API 平台并填写 Key。</div>
             <template v-else-if="!supported">
                 <div class="am-avt">认证是跨平台功能，但「{{ selPlatform ? V.platformLabel(selPlatform) : (selected && (selected.name || selected.id)) || '该平台' }}」的资产认证 API 尚未接入（待接入）。请选择已支持的平台，或继续使用官方控制台认证。</div>
                 <MenuSelect :model-value="selected ? selected.id : ''" :options="options" variant="block" @update:model-value="v => (L.avatarProvider = v)" />

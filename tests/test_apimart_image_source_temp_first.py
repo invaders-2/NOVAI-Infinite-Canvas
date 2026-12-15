@@ -189,7 +189,7 @@ def test_temp_host_failure_then_apimart_429_returns_quota_reason(monkeypatch, tm
 
     result = _run(ref)
 
-    assert result.startswith("ERR:APIMart 图片上传额度已用尽"), result
+    assert result.startswith("ERR:生成服务图片上传额度已用尽"), result
     assert "临时图床兜底失败" in result and TEMP_HOST_FAIL in result, result
     assert "2000" in result and "建议" in result
     assert len(upload_calls) == 1

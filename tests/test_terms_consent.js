@@ -26,12 +26,12 @@ const { pathToFileURL } = require('url');
     const split = mod.TERMS.terms.sections.find(section => section[0] === 'AI 处理与图层拆分');
     assert.ok(split, '服务条款要有「AI 处理与图层拆分」一节');
     const splitText = split[1];
-    for (const word of ['Google', 'APIMart', '云端', '积分', '自带 Key', '不保证']) {
+    for (const word of ['Google', '生成服务', '云端', '积分', '自带 Key', '不保证']) {
         assert.ok(splitText.includes(word), 'AI 处理与图层拆分缺关键词：' + word);
     }
 
     const privacyText = mod.TERMS.privacy.sections.map(section => section.join('')).join('\n');
-    for (const word of ['72 小时', '3 天', '不经过 NOVAI 服务器', 'Google', 'APIMart']) {
+    for (const word of ['72 小时', '3 天', '不经过 NOVAI 服务器', 'Google', '生成服务']) {
         assert.ok(privacyText.includes(word), '隐私政策缺关键词：' + word);
     }
 

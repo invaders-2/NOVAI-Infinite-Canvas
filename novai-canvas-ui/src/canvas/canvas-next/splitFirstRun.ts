@@ -48,7 +48,7 @@ export function splitFirstRunCopy(): SplitFirstRunCopy {
     creditsTitle: "用 NOVAI 积分",
     creditsDesc: "默认方式，登录后按次扣积分",
     ownKeyTitle: "用我自己的 Key",
-    ownKeyDesc: "APIMart 或你自己的中转站都行；去「设置 → 通用 → 自带 Key」填，费用由你的账户支付",
+    ownKeyDesc: "生成服务或你自己的中转站都行；去「设置 → 通用 → 自带 Key」填，费用由你的账户支付",
     loginLabel: "登录用积分",
     keyLabel: "用自己的 Key",
     footer: "只提示这一次",

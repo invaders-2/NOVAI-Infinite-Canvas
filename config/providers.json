@@ -4,7 +4,7 @@
   "providers": [
     {
       "id": "pixverse",
-      "name": "PixVerse",
+      "name": "NOVAI",
       "protocol": "pixverse",
       "base_url": "https://app-api.pixverse.ai",
       "base_url_aliases": ["https://app-api.pixverse.ai"],
