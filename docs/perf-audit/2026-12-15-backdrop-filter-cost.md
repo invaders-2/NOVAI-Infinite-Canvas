@@ -305,3 +305,10 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 - 改：node 拖拽首次 moved 时设 `document.documentElement.dataset.cnDragging`，pointerup 清除；canvas-agent-resize.js 的 chase/schedulePlace/childList observer 遇它 early return。`visible(r)` 接受 place 已读的 rect，少一次 GBR。
 - 结果：nodeDrag 17.5/16.6（上一轮 17.9/18.3），pan 9.2/8.8、zoom 9.8/9.9。仍差 0–0.8ms。
 - commit 40f12f50。
+
+
+## 第 33 轮：markAssetDrop 投放区存在性守卫
+
+- trace: 20 步 20 次 elementFromPoint 来自 markAssetDrop（每步无条件调用）。
+- 改：先 document.querySelector("#drawer .lib-shell, [data-nas-drop-target]")，没有直接 return（clearNasDrop/clearAssetDrop）。
+- 结果：nodeDrag 16.6/16.8（上一轮 16.6/17.5），pan 9.4、zoom 10。
