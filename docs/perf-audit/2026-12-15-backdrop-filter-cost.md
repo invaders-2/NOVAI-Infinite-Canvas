@@ -218,3 +218,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 ## 第 16 轮：setVisibleNodes 防抖（无效已撤）
 
 - 试将 setVisibleNodes(visible) 同 zinv 一样 140ms 防抖；结果 p95 29.6/30.2、p50 17.1，比 cullRows 的 25.7/22.0 更差（攒到一次的通知正好被 p95 抓到）。已 git checkout 撤回，恢复 cullRows 版本。
+
+
+## 第 17 轮：EdgeBadge / EditorLayer view 订阅门控（已撤）
+
+- 给 EdgeBadge（无选中边时）与 EditorLayer（无编辑态时）的 useS(s=>s.view) 增加条件：无 edge/editor 时 selector 返回 null。
+- 两轮 48 帧缩放 p95 46.6/33.2、39.6/46，p50 15.7–22.6，均比 cullRows 的 25.7/22.0（p50 14.8–15.9）差（同期 base 也从 133→177，负载升高）。无收益 → git checkout 撤回并重建。
