@@ -269,3 +269,9 @@ pair 图在 evidence 目录：pair-home.png … pair-me.png。
 
 - 用 requestAnimationFrame 失效代替 queueMicrotask。真手势 nodeDrag 22.5/26、pan 16.4–21.3、zoom 12.9–16.1，同期 base 也涨（75/83）→ 无收益且有 stale 风险，git checkout 撤回。
 - 本轮另测（load 9–11）：nodeDrag 17.5/16.6、pan 8.7–9.0、zoom 16.7/9.4；load 11–14：nodeDrag 20.9–21.3、pan 18.6–21 → 结果强依赖 load。
+
+
+## 第 26 轮：C 端到端等待（readyMs）与全量回归
+
+- 六页切换 readyMs（点击导航→目标页就绪），低负载两轮 12 个样本：base 均值 13.9（中位 11.8，max 21）→ 候选 6.8（中位 6.7，max 10.2）；高负载那轮 base 22.0 → 10.4。
+- 全量 node 测试：4 条基线内失败 + 10 条旧已知新增失败（同 round14 之前），无新增由本轮改动引入的失败；home_canvas_scroll_perf 已恢复通过。
