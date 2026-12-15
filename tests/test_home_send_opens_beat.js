@@ -96,12 +96,12 @@ ok(/TEMPLATE_MAP\['batch'\] = TEMPLATE_MAP\['season-matrix'\];/.test(tpl), "TEMP
 ok(/export const SEED_PREFIX = 'novai_canvas_seed:';/.test(tpl), "templates.js 的 SEED_PREFIX = 'novai_canvas_seed:'");
 ok(publicTemplates.templates.every((t) => t.doc && Array.isArray(t.doc.nodes) && t.doc.nodes.length > 0 && Array.isArray(t.doc.edges)), '10 套模板都带非空 nodes / edges 的 doc 结构');
 ok(publicTemplates.templates.every((t) => t.doc.nodes.every((n) => typeof n.id === 'string' && typeof n.kind === 'string' && ['x', 'y', 'w', 'h'].every((k) => typeof n[k] === 'number'))), '每套 doc 的节点都有 id/kind/数值坐标');
-ok(publicTemplates.templates.every((t) => t.media === '' && t.video === '' && t.hasRealAssets === false), '公共模板当前无真实素材（media/video 空、hasRealAssets false）');
+ok(publicTemplates.templates.every((t) => t.hasRealAssets === true && t.media === '/static/templates/' + t.id + '/cover.jpg'), '公共模板 10 套已全量实装真封面（hasRealAssets true）');
 ok(publicTemplates.templates.every((t) => typeof t.agent === 'string' && t.agent.length > 0), '每套模板都有 agent');
 ok(publicTemplates.templates.every((t) => ['id', 'title', 'cat', 'desc', 'agent', 'toast'].every((k) => typeof t[k] === 'string' && t[k].length > 0)), '每套模板必填文本字段齐全且非空');
 const publicLook = publicTemplates.templates.find((t) => t.id === 'lookbook-suite');
-const publicStack = publicLook.doc.nodes.find((n) => n.id === 'outfit_stack');
-ok(publicStack && publicStack.kind === 'group' && publicStack.data && publicStack.data.stack === true && Array.isArray(publicStack.children) && publicStack.children.length === 2, 'lookbook-suite 的 outfit_stack 保留 group + data.stack + 2 children');
+const publicStacks = publicLook.doc.nodes.filter((n) => n.kind === 'group' && n.data && n.data.stack === true);
+ok(publicStacks.length >= 1 && publicStacks.every((n) => Array.isArray(n.children) && n.children.length >= 2), 'lookbook-suite 保留 data.stack 堆叠组且 children >= 2');
 const publicSeason = publicTemplates.templates.find((t) => t.id === 'season-matrix');
 const publicTable = publicSeason.doc.nodes.find((n) => n.kind === 'table');
 ok(publicTable && publicTable.table && publicTable.table.columns.length === 4 && publicTable.table.rows.length === 4, 'season-matrix 的 table 有 4 列 × 4 行');

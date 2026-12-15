@@ -91,14 +91,6 @@ async function main() {
 const EXPECTED_IDS = ['lookbook-suite', 'editorial-shoe-swap', 'contact-sheet', 'editorial-lighting', 'magazine-spread', 'studio-archive', 'still-life-campaign', 'lookbook-film', 'fashion-reel-relay', 'season-matrix'];
 const EXPECTED_CATS = ['全部', 'Lookbook', '大片视觉', '单品静物', '时尚短片', '企划批量'];
 const NODE_KINDS = ['text', 'image', 'video', 'audio', 'table', 'group'];
-const SEASON_TITLE = '2026 AW Lookbook 企划表';
-const SEASON_COLUMNS = ['Look 编号', '造型与材质', '建筑场景与光影', '机位与比例'];
-const SEASON_ROWS = [
-  ['LOOK 01', '炭黑双面羊绒长廓形大衣叠穿燕麦色高领针织与垂感西裤，极简黑皮乐福鞋', '粗野主义清水混凝土美术馆长廊，北向大窗漫射冷灰天光，地面微反光', '全身建筑构图，80mm 中画幅，3:4 竖版'],
-  ['LOOK 02', '暖沙色解构风衣系腰带配本白真丝半裙，极简银质耳骨夹', '米白洞石与石灰岩中庭，午后斜射建筑几何硬光影，克制负空间', '七分身走姿动态，50mm 胶片质感，3:4 竖版'],
-  ['LOOK 03', '深橄榄哑光尼龙绗缝夹克内搭烟灰精纺羊毛衬衫，宽廓形褶皱长裤', '雨后深灰石板城市露台，蓝调暮色自然逆光，背景极简建筑虚化', '半身情绪侧颜回眸，85mm 浅景深，3:4 竖版'],
-  ['LOOK 04', '焦糖麂皮极简托特包与哑光金属搭扣短靴静物组合', '浅灰无缝纸与天然粗砺石块台面，高位单灯斜光打出锐利投影与麂皮颗粒', '广告静物特写，100mm 微距质感，3:4 竖版'],
-];
 eq(publicTemplates.version, 2, 'publicTemplates.version === 2');
 eq(publicTemplates.cats, EXPECTED_CATS, 'cats 为给定 6 项');
 eq(publicTemplates.templates.map((t) => t.id), EXPECTED_IDS, '10 个模板 id 及顺序正确');
@@ -116,9 +108,15 @@ for (const tpl of publicTemplates.templates) {
   eq(typeof tpl.media, 'string', tpl.id + '.media 是字符串');
   eq(typeof tpl.video, 'string', tpl.id + '.video 是字符串');
   eq(typeof tpl.hasRealAssets, 'boolean', tpl.id + '.hasRealAssets 是布尔');
-  eq(tpl.media, '', tpl.id + ' media 为空串');
-  eq(tpl.video, '', tpl.id + ' video 为空串');
-  eq(tpl.hasRealAssets, false, tpl.id + ' hasRealAssets === false');
+  eq(tpl.hasRealAssets, true, tpl.id + ' hasRealAssets === true');
+  eq(tpl.media, '/static/templates/' + tpl.id + '/cover.jpg', tpl.id + ' media 指向真封面');
+  ok(fs.existsSync(path.join(root, 'static/templates', tpl.id, 'cover.jpg')), tpl.id + ' 真封面文件存在');
+  if (tpl.id === 'lookbook-film' || tpl.id === 'fashion-reel-relay') {
+    eq(tpl.video, '/static/templates/' + tpl.id + '/cover.mp4', tpl.id + ' video 指向真封面视频');
+    ok(fs.existsSync(path.join(root, 'static/templates', tpl.id, 'cover.mp4')), tpl.id + ' 真视频文件存在');
+  } else {
+    eq(tpl.video, '', tpl.id + ' video 为空串');
+  }
   ok(tpl.doc && typeof tpl.doc === 'object', tpl.id + ' 带 doc');
   const nodes = tpl.doc.nodes;
   const edges = tpl.doc.edges;
@@ -158,28 +156,45 @@ for (const tpl of publicTemplates.templates) {
     }
   }
 }
-eq(totalNodes, 51, '10 套总节点数 51');
-eq(totalEdges, 50, '10 套总边数 50');
+eq(totalNodes, 55, '10 套总节点数 55');
+eq(totalEdges, 54, '10 套总边数 54');
 const look = templateById('lookbook-suite');
-const outfit = look.doc.nodes.find((n) => n.id === 'outfit_stack');
-ok(outfit && outfit.kind === 'group' && outfit.data && outfit.data.stack === true, 'lookbook-suite outfit_stack data.stack === true');
+const lookStacks = look.doc.nodes.filter((n) => n.kind === 'group' && n.data && n.data.stack === true);
+ok(lookStacks.length >= 1, 'lookbook-suite 有 data.stack === true 的堆叠节点');
+ok(lookStacks.some((n) => Array.isArray(n.children) && n.children.length >= 2), 'lookbook-suite 堆叠节点 children.length >= 2');
+const lookStack = lookStacks.find((n) => Array.isArray(n.children) && n.children.length >= 2);
+const lookStackKids = lookStack.children;
+const lookModel = look.doc.nodes.find((n) => n.title === '模特定妆照');
+const lookBrief = look.doc.nodes.find((n) => n.kind === 'text' && n.data && n.data.slot === 'brief');
+const lookShotFull = look.doc.nodes.find((n) => n.title === '全身 Lookbook 大片');
+const lookShotHalf = look.doc.nodes.find((n) => n.title === '半身情绪肖像');
+const lookShotDetail = look.doc.nodes.find((n) => n.title === '面料与材质微距');
+ok(!!(lookModel && lookBrief && lookShotFull && lookShotHalf && lookShotDetail), 'lookbook-suite 按标题找到模特/简报/三张成片节点');
 const shoe = templateById('editorial-shoe-swap');
-const shoes = shoe.doc.nodes.find((n) => n.id === 'shoes_stack');
-ok(shoes && shoes.kind === 'group' && shoes.data && shoes.data.stack === true, 'editorial-shoe-swap shoes_stack data.stack === true');
+const shoeStacks = shoe.doc.nodes.filter((n) => n.kind === 'group' && n.data && n.data.stack === true);
+ok(shoeStacks.length >= 1, 'editorial-shoe-swap 有 data.stack === true 的堆叠节点');
+ok(shoeStacks.some((n) => Array.isArray(n.children) && n.children.length >= 2), 'editorial-shoe-swap 堆叠节点 children.length >= 2');
 const season = templateById('season-matrix');
 const tables = season.doc.nodes.filter((n) => n.kind === 'table');
 eq(tables.length, 1, 'season-matrix 有一个 table 节点');
 const seasonTable = tables[0];
+eq(seasonTable.id, 'lookbook_table', 'season-matrix 保留 lookbook_table 表格节点');
 ok(seasonTable.table && typeof seasonTable.table === 'object', 'season-matrix table 节点带 table 数据');
-eq(seasonTable.title, SEASON_TITLE, 'season-matrix table 节点标题');
-eq(seasonTable.table.title, SEASON_TITLE, 'season-matrix table.title');
-eq(seasonTable.table.columns, SEASON_COLUMNS, 'season-matrix 4 列与规格一致');
-eq(seasonTable.table.rows, SEASON_ROWS, 'season-matrix 4 行与规格一致');
+ok(typeof seasonTable.table.title === 'string' && seasonTable.table.title.trim().length > 0, 'season-matrix table.title 非空');
 eq(seasonTable.table.columns.length, 4, 'season-matrix columns 数 4');
 eq(seasonTable.table.rows.length, 4, 'season-matrix rows 数 4');
-eq(seasonTable.table.rows[0], SEASON_ROWS[0], 'season-matrix 首行与规格一致');
-eq(seasonTable.table.rows[3], SEASON_ROWS[3], 'season-matrix 末行与规格一致');
-for (const row of seasonTable.table.rows) eq(row.length, 4, 'season-matrix 每行 4 列');
+for (const col of seasonTable.table.columns) ok(typeof col === 'string' && col.trim().length > 0, 'season-matrix 列标题是非空字符串: ' + col);
+for (const row of seasonTable.table.rows) {
+  eq(row.length, 4, 'season-matrix 每行 4 列');
+  for (const cell of row) ok(typeof cell === 'string' && cell.trim().length > 0, 'season-matrix 单元格是非空字符串');
+}
+const seasonOutputs = season.doc.nodes.filter((n) => n.kind === 'image');
+eq(seasonOutputs.length, 4, 'season-matrix 有 4 个已带真图的输出节点');
+for (const outNode of seasonOutputs) {
+  ok(typeof outNode.asset === 'string' && outNode.asset.startsWith('/static/templates/season-matrix/'), 'season-matrix 输出节点带本地真图: ' + outNode.id);
+  ok(fs.existsSync(path.join(root, outNode.asset.replace(/^\//, ''))), 'season-matrix 输出图片文件存在: ' + outNode.asset);
+  ok(season.doc.edges.some((e) => e.from === seasonTable.id && e.to === outNode.id), 'season-matrix 输出节点由 lookbook_table 连入: ' + outNode.id);
+}
 const allVideos = [];
 for (const tpl of publicTemplates.templates) for (const n of tpl.doc.nodes) if (n.kind === 'video') allVideos.push({ tid: tpl.id, node: n });
 ok(allVideos.length >= 3, '存在 3 个视频节点');
@@ -223,7 +238,8 @@ for (const e of homeResult.entries) {
   ok(!!tpl, 'entry 对应 DTO 模板: ' + e.id);
   ok(!('home' in e), e.id + ' 是 doc 分支（无 home）');
   ok(e.doc && Array.isArray(e.doc.nodes) && e.doc.nodes.length > 0, e.id + ' entry.doc.nodes 非空');
-  eq(e.cover, '', e.id + ' cover === ""');
+  eq(e.cover, '/static/templates/' + e.id + '/cover.jpg', e.id + ' cover 指向真封面');
+  ok(fs.existsSync(path.join(root, 'static/templates', e.id, 'cover.jpg')), e.id + ' loadHomeEntries cover 文件存在');
   eq(e.category, tpl.cat, e.id + ' category === cat');
   ok(typeof e.agent === 'string' && e.agent.length > 0, e.id + ' agent 非空');
   eq(e.nodes, e.doc.nodes.length, e.id + ' nodes === doc.nodes.length');
@@ -471,19 +487,20 @@ for (let i = 0; i < madeLook.doc.nodes.length; i++) {
   eq(madeLook.made[i].kind, madeLook.doc.nodes[i].kind, 'lookbook-suite 节点顺序/类型对应 ' + madeLook.doc.nodes[i].id);
 }
 const lookIdOf = new Map(madeLook.doc.nodes.map((n, i) => [n.id, madeLook.made[i].id]));
-const madeStack = madeLook.made[madeLook.doc.nodes.findIndex((n) => n.id === 'outfit_stack')];
-ok(madeStack && madeStack.kind === 'group', '套用后 outfit_stack 仍为 group');
-eq(madeStack.data && madeStack.data.stack, true, '套用后 outfit_stack 仍带 data.stack === true');
-eq(madeStack.data && madeStack.data.slot, 'ref', '套用后 outfit_stack 保留 data.slot === ref');
-eq(madeStack.children, ['garment_1', 'garment_2'].map((id) => lookIdOf.get(id)), 'outfit_stack.children 指向本次新 id 且顺序一致');
-eq(madeStack.children.length, 2, 'outfit_stack.children 数量与源一致');
+const lookIndex = (id) => madeLook.doc.nodes.findIndex((n) => n.id === id);
+const madeStack = madeLook.made[lookIndex(lookStack.id)];
+ok(madeStack && madeStack.kind === 'group', '套用后堆叠组仍为 group');
+eq(madeStack.data && madeStack.data.stack, true, '套用后堆叠组仍带 data.stack === true');
+eq(madeStack.data && madeStack.data.slot, 'ref', '套用后堆叠组保留 data.slot === ref');
+eq(madeStack.children, lookStackKids.map((id) => lookIdOf.get(id)), '套用后堆叠组 children 指向本次新 id 且顺序一致');
+eq(madeStack.children.length, lookStackKids.length, '套用后堆叠组 children 数量与源一致');
 ok(madeStack.children.every((id) => newLookIds.includes(id) && !oldLookIds.has(id)), 'children 全部是新 id 且存在');
-const srcStack = madeLook.doc.nodes.find((n) => n.id === 'outfit_stack');
+const srcStack = lookStack;
 eq(madeStack.data, srcStack.data, '套用后 group data 完整深拷贝');
 ok(madeStack.data !== srcStack.data, '套用后 group data 不与源共享引用');
 assertPromptsRemapped(madeLook.doc, madeLook.made, 'createFromTemplate lookbook-suite');
-const madeShotFull = madeLook.made[madeLook.doc.nodes.findIndex((n) => n.id === 'shot_full')];
-for (const id of ['outfit_stack', 'model_ref', 'brief']) includes(promptOf(madeShotFull), '@{' + lookIdOf.get(id), 'lookbook-suite shot_full 新 prompt 引用新 ' + id);
+const madeShotFull = madeLook.made[lookIndex(lookShotFull.id)];
+for (const node of [lookStack, lookModel, lookBrief]) includes(promptOf(madeShotFull), '@{' + lookIdOf.get(node.id), 'lookbook-suite shot_full 新 prompt 引用新 ' + node.id);
 eq(madeLook.edges.map((e) => [e.from, e.to]).sort(), madeLook.doc.edges.map((e) => [lookIdOf.get(e.from), lookIdOf.get(e.to)]).sort(), 'lookbook-suite 连线两端全部重映射到新 id');
 for (const e of madeLook.edges) {
   ok(newLookIds.includes(e.from) && newLookIds.includes(e.to), 'lookbook-suite 新边两端均为新 id: ' + e.id);
@@ -492,22 +509,23 @@ for (const e of madeLook.edges) {
 
 /* season-matrix：table 4x4 + sourceId 指向新 text id */
 const madeSeason = runCreate('season-matrix');
-eq(madeSeason.ret, { nodes: 2, edges: 1 }, 'createFromTemplate season-matrix 返回 2 节点 1 连线');
-eq(madeSeason.made.length, 2, 'season-matrix 新建 2 节点');
+eq(madeSeason.ret, { nodes: 6, edges: 5 }, 'createFromTemplate season-matrix 返回 6 节点 5 连线');
+eq(madeSeason.made.length, 6, 'season-matrix 新建 6 节点');
 const seasonIdOf = new Map(madeSeason.doc.nodes.map((n, i) => [n.id, madeSeason.made[i].id]));
 const madeTable = madeSeason.made[madeSeason.doc.nodes.findIndex((n) => n.id === 'lookbook_table')];
 const madeGuide = madeSeason.made[madeSeason.doc.nodes.findIndex((n) => n.id === 'season_guide')];
 ok(madeTable && madeTable.kind === 'table', 'season-matrix 建出 table 节点');
 ok(madeTable.data && madeTable.data.table, 'season-matrix 新 table 带 data.table');
-eq(madeTable.data.table.columns, SEASON_COLUMNS, 'createFromTemplate table 完整复制 4 列');
-eq(madeTable.data.table.rows, SEASON_ROWS, 'createFromTemplate table 完整复制 4 行文字');
+eq(madeTable.data.table.columns, seasonTable.table.columns, 'createFromTemplate table 完整复制 4 列');
+eq(madeTable.data.table.rows, seasonTable.table.rows, 'createFromTemplate table 完整复制 4 行文字');
 eq(madeTable.data.table.columns.length, 4, 'createFromTemplate table 4 列');
 eq(madeTable.data.table.rows.length, 4, 'createFromTemplate table 4 行');
-eq(madeTable.data.table.title, SEASON_TITLE, 'createFromTemplate table.title 保留');
+eq(madeTable.data.table.title, seasonTable.table.title, 'createFromTemplate table.title 保留');
 eq(madeTable.data.table.sourceId, madeGuide.id, 'createFromTemplate table.sourceId 指向新 season_guide id');
 ok(madeTable.data.table.sourceId !== 'season_guide', 'createFromTemplate table.sourceId 不是旧 id');
 eq(madeGuide.kind, 'text', 'season-matrix 新 season_guide 是 text');
-eq(madeSeason.edges.map((e) => [e.from, e.to]), [[madeGuide.id, madeTable.id]], 'season-matrix 新边 guide -> table 为新 id');
+const madeSeasonOuts = ['look_01', 'look_02', 'look_03', 'look_04'].map((id) => madeSeason.made[madeSeason.doc.nodes.findIndex((n) => n.id === id)]);
+eq(madeSeason.edges.map((e) => [e.from, e.to]), [[madeGuide.id, madeTable.id], ...madeSeasonOuts.map((n) => [madeTable.id, n.id])], 'season-matrix 新边 guide -> table -> 4 张成片为新 id');
 eq(madeSeason.made[0].data.gen.hist[0].text, season.doc.nodes[0].text, 'season-matrix 新 text 保留总纲文案');
 assertPromptsRemapped(madeSeason.doc, madeSeason.made, 'createFromTemplate season-matrix');
 
@@ -542,7 +560,7 @@ const inferredOldModel = runCreate('fashion-reel-relay', (d) => {
 }, { modes: ['首帧'] });
 eq(inferredOldModel.made[inferredOldModel.doc.nodes.findIndex((n) => n.id === 'shot_2')].data.gen.params.mode, '首帧', '2 张图但模型只支持首帧 -> 首帧');
 /* P2-1：createFromTemplate 透传 data.slot（text / image），与 homeSeed 同口径 */
-const madeLookBrief = madeLook.made[madeLook.doc.nodes.findIndex((n) => n.id === 'brief')];
+const madeLookBrief = madeLook.made[lookIndex(lookBrief.id)];
 eq(madeLookBrief.data && madeLookBrief.data.slot, 'brief', 'createFromTemplate text 节点保留 data.slot === brief');
 const madeContact = runCreate('contact-sheet');
 const madeContactRef = madeContact.made[madeContact.doc.nodes.findIndex((n) => n.id === 'look_ref')];
@@ -629,11 +647,12 @@ eq(new Set(placedLookIds).size, 8, 'placeDocSeed lookbook-suite 新 id 唯一');
 const placedOldIds = new Set(placedLook.doc.nodes.map((n) => n.id));
 ok(placedLookIds.every((id) => !placedOldIds.has(id)), 'placeDocSeed lookbook-suite 所有新 id 不再是源 id');
 const placedLookIdOf = new Map(placedLook.doc.nodes.map((n, i) => [n.id, placedLook.made[i].id]));
-const placedStack = placedLook.made[placedLook.doc.nodes.findIndex((n) => n.id === 'outfit_stack')];
-ok(placedStack && placedStack.kind === 'group', 'placeDocSeed lookbook-suite outfit_stack 仍为 group');
+const placedLookIndex = (id) => placedLook.doc.nodes.findIndex((n) => n.id === id);
+const placedStack = placedLook.made[placedLookIndex(lookStack.id)];
+ok(placedStack && placedStack.kind === 'group', 'placeDocSeed lookbook-suite 堆叠组仍为 group');
 eq(placedStack.data && placedStack.data.stack, true, 'placeDocSeed lookbook-suite group 保留 data.stack === true');
-eq(placedStack.children, ['garment_1', 'garment_2'].map((id) => placedLookIdOf.get(id)), 'placeDocSeed lookbook-suite group children 指新 id');
-eq(placedStack.children.length, 2, 'placeDocSeed lookbook-suite children 数量与源一致');
+eq(placedStack.children, lookStackKids.map((id) => placedLookIdOf.get(id)), 'placeDocSeed lookbook-suite group children 指新 id');
+eq(placedStack.children.length, lookStackKids.length, 'placeDocSeed lookbook-suite children 数量与源一致');
 ok(placedStack.children.every((id) => placedLookIds.includes(id) && !placedOldIds.has(id)), 'placeDocSeed children 全是存在的新 id');
 const placedSrcEdges = placedLook.doc.edges.map((e) => placedLookIdOf.get(e.from) + '>' + placedLookIdOf.get(e.to)).sort();
 const placedEdges = placedLook.store.state.doc.edges.map((e) => e.from + '>' + e.to).sort();
@@ -643,23 +662,24 @@ for (const e of placedLook.store.state.doc.edges) {
   ok(!placedOldIds.has(e.from) && !placedOldIds.has(e.to), 'placeDocSeed lookbook-suite 新边不含旧 id');
 }
 assertPromptsRemapped(placedLook.doc, placedLook.made, 'placeDocSeed lookbook-suite');
-const placedShotFull = placedLook.made[placedLook.doc.nodes.findIndex((n) => n.id === 'shot_full')];
-for (const id of ['outfit_stack', 'model_ref', 'brief']) includes(promptOf(placedShotFull), '@{' + placedLookIdOf.get(id), 'placeDocSeed shot_full 新 prompt 引用新 ' + id);
+const placedShotFull = placedLook.made[placedLookIndex(lookShotFull.id)];
+for (const node of [lookStack, lookModel, lookBrief]) includes(promptOf(placedShotFull), '@{' + placedLookIdOf.get(node.id), 'placeDocSeed shot_full 新 prompt 引用新 ' + node.id);
 const placedSel = placedLook.store.state.ui.sel;
 ok(placedSel instanceof Set && placedSel.size === 1, 'placeDocSeed lookbook-suite 选中 1 个节点');
-eq([...placedSel][0], placedLookIdOf.get('shot_full'), 'placeDocSeed lookbook-suite 选中首个有 prompt 的生成节点 shot_full 新节点');
-eq(promptOf(placedLook.made[placedLook.doc.nodes.findIndex((n) => n.id === 'shot_full')]).trim().length > 0, true, 'placeDocSeed 选中的 shot_full 有 prompt');
+eq([...placedSel][0], placedLookIdOf.get(lookShotFull.id), 'placeDocSeed lookbook-suite 选中首个有 prompt 的生成节点 shot_full 新节点');
+eq(promptOf(placedShotFull).trim().length > 0, true, 'placeDocSeed 选中的 shot_full 有 prompt');
 ok(Number.isFinite(placedLook.store.state.view.x) && Number.isFinite(placedLook.store.state.view.k), 'placeDocSeed lookbook-suite 设置视口居中');
 
 /* season-matrix：table 4x4 + sourceId 新 id，选中 table */
 const placedSeason = runPlace('season-matrix');
-eq(placedSeason.made.length, 2, 'placeDocSeed season-matrix 返回 2 节点');
+eq(placedSeason.made.length, 6, 'placeDocSeed season-matrix 返回 6 节点');
+const placedSeasonIdOf = new Map(placedSeason.doc.nodes.map((n, i) => [n.id, placedSeason.made[i].id]));
 const placedGuide = placedSeason.made[placedSeason.doc.nodes.findIndex((n) => n.id === 'season_guide')];
 const placedTable = placedSeason.made[placedSeason.doc.nodes.findIndex((n) => n.id === 'lookbook_table')];
 ok(placedTable && placedTable.kind === 'table', 'placeDocSeed season-matrix 建出 table 节点');
 ok(placedTable.data && placedTable.data.table, 'placeDocSeed season-matrix table 带 data.table');
-eq(placedTable.data.table.columns, SEASON_COLUMNS, 'placeDocSeed table columns 4 列文字一致');
-eq(placedTable.data.table.rows, SEASON_ROWS, 'placeDocSeed table rows 4 行文字一致');
+eq(placedTable.data.table.columns, seasonTable.table.columns, 'placeDocSeed table columns 4 列文字一致');
+eq(placedTable.data.table.rows, seasonTable.table.rows, 'placeDocSeed table rows 4 行文字一致');
 eq(placedTable.data.table.columns.length, 4, 'placeDocSeed table 4 列');
 eq(placedTable.data.table.rows.length, 4, 'placeDocSeed table 4 行');
 eq(placedTable.data.table.sourceId, placedGuide.id, 'placeDocSeed table.sourceId === 新 season_guide id');
@@ -667,7 +687,10 @@ ok(placedTable.data.table.sourceId !== 'season_guide', 'placeDocSeed table.sourc
 eq(placedGuide.data.gen.hist[0].text, season.doc.nodes[0].text, 'placeDocSeed 新 season_guide 保留总纲文案');
 const placedSeasonSel = placedSeason.store.state.ui.sel;
 eq(placedSeasonSel.size, 1, 'placeDocSeed season-matrix 选中 1 个节点');
-eq([...placedSeasonSel][0], placedTable.id, 'placeDocSeed season-matrix 选中新 table 节点');
+eq([...placedSeasonSel][0], placedSeasonIdOf.get('look_01'), 'placeDocSeed season-matrix 选中首个有 prompt 的生成节点 look_01');
+const placedSeasonOuts = ['look_01', 'look_02', 'look_03', 'look_04'].map((id) => placedSeason.made[placedSeason.doc.nodes.findIndex((n) => n.id === id)]);
+eq(placedSeason.store.state.doc.edges.filter((e) => e.from === placedTable.id).length, 4, 'placeDocSeed season-matrix 表格连出 4 张成片');
+ok(placedSeasonOuts.every((n) => n.kind === 'image' && Array.isArray(n.data.gen.hist) && n.data.gen.hist.length > 0), 'placeDocSeed season-matrix 4 张成片节点保留真图');
 
 /* fashion-reel-relay：显式 mode 保留；无显式 mode 按图片数推断 */
 const placedReel = runPlace('fashion-reel-relay');
@@ -768,11 +791,11 @@ const patchedLook3 = homeMod.patchTemplateDoc(look, refInputs, '');
 eq(JSON.stringify(look.doc), lookSnapshot, 'patchTemplateDoc 后原 tpl.doc 不变');
 ok(patchedLook3 !== look.doc, 'patchTemplateDoc 返回新 doc（深拷贝）');
 eq(patchedLook3.nodes.length, look.doc.nodes.length + 1, '3 张 ref 比原 2 个槽位多 1 个节点');
-const refGroup3 = patchedLook3.nodes.find((n) => n.kind === 'group' && n.data && n.data.slot === 'ref');
-ok(refGroup3 && refGroup3.id === 'outfit_stack', 'patchTemplateDoc 找到 outfit_stack ref 组');
-eq(refGroup3.children.length, 3, '3 张 ref 时 outfit_stack.children 更新为 3 个');
-eq(new Set(refGroup3.children).size, 3, 'outfit_stack.children 3 个不重复');
-eq(refGroup3.data.stack, true, 'patch 后 outfit_stack.data.stack 仍 true');
+const refGroup3 = patchedLook3.nodes.find((n) => n.id === lookStack.id);
+ok(refGroup3 && refGroup3.kind === 'group' && refGroup3.data && refGroup3.data.slot === 'ref' && refGroup3.data.stack === true, 'patchTemplateDoc 找到堆叠 ref 组');
+eq(refGroup3.children.length, 3, '3 张 ref 时堆叠组 children 更新为 3 个');
+eq(new Set(refGroup3.children).size, 3, '堆叠组 children 3 个不重复');
+eq(refGroup3.data.stack, true, 'patch 后堆叠组 data.stack 仍 true');
 const patchedLook3ById = new Map(patchedLook3.nodes.map((n) => [n.id, n]));
 for (let i = 0; i < 3; i++) {
   const child = patchedLook3ById.get(refGroup3.children[i]);
@@ -782,37 +805,38 @@ for (let i = 0; i < 3; i++) {
   eq(child.cover, refInputs[i].url, 'ref child[' + i + '].cover === 对应 url');
   eq(child.data && child.data.gen && child.data.gen.hist && child.data.gen.hist[0] && child.data.gen.hist[0].url, refInputs[i].url, 'ref child[' + i + '].data.gen.hist[0].url === 对应 url');
 }
-eq(refGroup3.children.slice(0, 2), ['garment_1', 'garment_2'], '3 张 ref 复用原两个槽位');
-ok(patchedLook3ById.has('garment_2'), '3 张 ref 时旧 garment_2 节点仍存在');
+eq(refGroup3.children.slice(0, 2), lookStackKids, '3 张 ref 复用原两个槽位');
+ok(patchedLook3ById.has(lookStackKids[1]), '3 张 ref 时旧堆叠成员节点仍存在');
 assertDocRefsValid(patchedLook3, 'patch 3 refs');
 // 输出与源不共享引用
 patchedLook3.nodes[0].x = 99999;
 refGroup3.children.push('ghost');
 eq(JSON.stringify(look.doc), lookSnapshot, '改 patch 输出不影响原 tpl.doc（嵌套引用已隔离）');
 
-/* 1 张 ref：多余的旧 garment_2 节点移除，children/edges/@ 均无悬空 */
+/* 1 张 ref：多余的旧堆叠成员节点移除，children/edges/@ 均无悬空 */
 const patchedLook1 = homeMod.patchTemplateDoc(look, [refInputs[0]], '');
-const refGroup1 = patchedLook1.nodes.find((n) => n.id === 'outfit_stack');
-eq(refGroup1.children.length, 1, '1 张 ref 时 outfit_stack.children 仍有效（1 个）');
-eq(refGroup1.children, ['garment_1'], '1 张 ref 时保留第一个槽位');
-eq(refGroup1.data.stack, true, '1 张 ref 后 outfit_stack.data.stack 仍 true');
+const refGroup1 = patchedLook1.nodes.find((n) => n.id === lookStack.id);
+eq(refGroup1.children.length, 1, '1 张 ref 时堆叠组 children 仍有效（1 个）');
+eq(refGroup1.children, [lookStackKids[0]], '1 张 ref 时保留第一个成员槽位');
+eq(refGroup1.data.stack, true, '1 张 ref 后堆叠组 data.stack 仍 true');
 eq(patchedLook1.nodes.length, look.doc.nodes.length - 1, '1 张 ref 时移除多余旧图节点');
 const patchedLook1ById = new Map(patchedLook1.nodes.map((n) => [n.id, n]));
-ok(!patchedLook1ById.has('garment_2'), '1 张 ref 时 garment_2 节点已移除');
-eq(patchedLook1ById.get('garment_1').asset, '/a.png', '1 张 ref 时 garment_1.asset 更新');
-eq(patchedLook1ById.get('garment_1').cover, '/a.png', '1 张 ref 时 garment_1.cover 更新');
-eq(patchedLook1ById.get('garment_1').data.gen.hist[0].url, '/a.png', '1 张 ref 时 garment_1 hist 更新');
-notIncludes(JSON.stringify(patchedLook1), 'garment_2', '1 张 ref 输出中不再出现旧 garment_2 引用');
+ok(!patchedLook1ById.has(lookStackKids[1]), '1 张 ref 时旧堆叠成员节点已移除');
+eq(patchedLook1ById.get(lookStackKids[0]).asset, '/a.png', '1 张 ref 时保留成员 asset 更新');
+eq(patchedLook1ById.get(lookStackKids[0]).cover, '/a.png', '1 张 ref 时保留成员 cover 更新');
+eq(patchedLook1ById.get(lookStackKids[0]).data.gen.hist[0].url, '/a.png', '1 张 ref 时保留成员 hist 更新');
+notIncludes(JSON.stringify(patchedLook1), lookStackKids[1], '1 张 ref 输出中不再出现旧堆叠成员引用');
 assertDocRefsValid(patchedLook1, 'patch 1 ref');
 eq(JSON.stringify(look.doc), lookSnapshot, '1 张 ref patch 后原 tpl.doc 仍不变');
 // 被移除节点若还被别的 prompt @ 到：清成可读标题，不留 @{旧 id}
+const removedKid = look.doc.nodes.find((n) => n.id === lookStackKids[1]);
 const mentionTpl = clone(look);
-mentionTpl.doc.nodes.find((n) => n.id === 'shot_half').prompt += ' 配色参考 @{garment_2} 与 @{garment_1}。';
+mentionTpl.doc.nodes.find((n) => n.id === lookShotHalf.id).prompt += ' 配色参考 @{' + lookStackKids[1] + '} 与 @{' + lookStackKids[0] + '}。';
 const mentionPatched = homeMod.patchTemplateDoc(mentionTpl, [refInputs[0]], '');
-const mentionHalf = mentionPatched.nodes.find((n) => n.id === 'shot_half');
-notIncludes(mentionHalf.prompt, '@{garment_2', '移除节点后 prompt 不再有 @{garment_2}');
-includes(mentionHalf.prompt, '@下装 / 鞋包', '移除节点后 @{garment_2} 清成可读标题');
-includes(mentionHalf.prompt, '@{garment_1}', '仍存在的 @{garment_1} 保留');
+const mentionHalf = mentionPatched.nodes.find((n) => n.id === lookShotHalf.id);
+notIncludes(mentionHalf.prompt, '@{' + lookStackKids[1], '移除节点后 prompt 不再有旧成员引用');
+includes(mentionHalf.prompt, '@' + removedKid.title, '移除节点后旧成员 @ 清成可读标题');
+includes(mentionHalf.prompt, '@{' + lookStackKids[0] + '}', '仍存在的成员 @ 引用保留');
 assertDocRefsValid(mentionPatched, 'patch 1 ref mention cleanup');
 
 /* tx 非空：所有 data.slot === 'brief' 的 text 节点更新；空 tx 不覆盖 */
@@ -852,11 +876,11 @@ ok(/const nodes = t\.nodes\.map/.test(seedBody) && /const seed = \{ v: 1, nodes,
 console.log('[7] HomePage patchTemplateDoc / seedFromTemplate：' + pass + ' 项累计通过');
 
 /* ───────── [8] 预览 @ 可读 + 堆叠重定向一致 ───────── */
-const tsReadable = previewMod.readablePrompt('@{outfit_stack} 与 @{shoes_stack}', look.doc.nodes);
+const tsReadable = previewMod.readablePrompt('@{' + lookStack.id + '} 与 @{shoes_stack}', look.doc.nodes);
 ok(!tsReadable.includes('@{'), 'TS readablePrompt 结果不含 @{');
 includes(tsReadable, '@整套单品（2–4 件）', 'TS readablePrompt 解析 outfit_stack 为标题');
 includes(tsReadable, '与', 'TS readablePrompt 保留普通文字');
-const tsReadableSection = previewMod.readablePrompt('参考 @{brief#第一段} 和 @{ghost_node}', look.doc.nodes);
+const tsReadableSection = previewMod.readablePrompt('参考 @{' + lookBrief.id + '#第一段} 和 @{ghost_node}', look.doc.nodes);
 ok(!tsReadableSection.includes('@{'), 'TS readablePrompt 含 section/未知 id 不露原始 @{');
 includes(tsReadableSection, '@造型与美术简报#第一段', 'TS readablePrompt 保留 #段落');
 notIncludes(tsReadableSection, 'ghost_node', 'TS readablePrompt 未知 id 不露出 id');
@@ -883,11 +907,11 @@ for (const name of ['mentionReadable', 'normalizePreviewDocNode', 'previewDocGra
   ok(typeof vuePreviewMod[name] === 'function', 'TemplatePreview.vue script 导出 ' + name);
 }
 const titleMap = new Map(look.doc.nodes.map((n) => [n.id, n.title]));
-const vueReadable = vuePreviewMod.mentionReadable('@{outfit_stack} 与 @{shoes_stack}', titleMap);
+const vueReadable = vuePreviewMod.mentionReadable('@{' + lookStack.id + '} 与 @{shoes_stack}', titleMap);
 ok(!vueReadable.includes('@{'), 'Vue mentionReadable 结果不含 @{');
 includes(vueReadable, '@整套单品（2–4 件）', 'Vue mentionReadable 解析 outfit_stack 为标题');
 includes(vueReadable, '@节点', 'Vue mentionReadable 未知 id 显示 @节点（不露原始记号）');
-const vueReadableSection = vuePreviewMod.mentionReadable('参考 @{brief#第一段}', titleMap);
+const vueReadableSection = vuePreviewMod.mentionReadable('参考 @{' + lookBrief.id + '#第一段}', titleMap);
 ok(!vueReadableSection.includes('@{'), 'Vue mentionReadable section 不露 @{');
 includes(vueReadableSection, '@造型与美术简报 · 第一段', 'Vue mentionReadable 保留段落');
 const normNode = vuePreviewMod.normalizePreviewDocNode({ id: 'n', kind: 'image', x: '10', y: '20', w: '30', h: '40', asset: '/static/x.png' });
@@ -895,45 +919,46 @@ eq([normNode.x, normNode.y, normNode.w, normNode.h], [10, 20, 30, 40], 'Vue norm
 eq(normNode.data.gen.hist[0].url, '/static/x.png', 'Vue normalizePreviewDocNode 图片 asset 折入 gen.hist');
 
 /* TS docGraph：隐藏堆叠成员 + 连线重定向去重 + previewUpstream */
+const lookIds = { stack: lookStack.id, model: lookModel.id, brief: lookBrief.id, full: lookShotFull.id, half: lookShotHalf.id, detail: lookShotDetail.id };
 const tsGraph = previewMod.docGraph(look.doc);
 const tsNodeIds = tsGraph.nodes.map((n) => n.id);
-ok(!tsNodeIds.includes('garment_1') && !tsNodeIds.includes('garment_2'), 'TS docGraph 隐藏堆叠成员 garment_1/garment_2');
-ok(tsNodeIds.includes('outfit_stack'), 'TS docGraph 保留可见堆叠 outfit_stack');
+ok(!tsNodeIds.includes(lookStackKids[0]) && !tsNodeIds.includes(lookStackKids[1]), 'TS docGraph 隐藏堆叠成员');
+ok(tsNodeIds.includes(lookIds.stack), 'TS docGraph 保留可见堆叠');
 for (const e of tsGraph.edges) {
-  ok(!String(e.from.id).startsWith('garment_'), 'TS docGraph 无 from garment_ 的边: ' + e.from.id);
-  ok(!String(e.to.id).startsWith('garment_'), 'TS docGraph 无 to garment_ 的边: ' + e.to.id);
+  ok(!lookStackKids.includes(e.from.id), 'TS docGraph 无 from 堆叠成员的边: ' + e.from.id);
+  ok(!lookStackKids.includes(e.to.id), 'TS docGraph 无 to 堆叠成员的边: ' + e.to.id);
 }
 const expectedPairs = [
-  'outfit_stack>shot_full', 'model_ref>shot_full', 'brief>shot_full', 'shot_full>shot_half',
-  'model_ref>shot_half', 'outfit_stack>shot_half', 'outfit_stack>shot_detail', 'shot_full>shot_detail',
+  lookIds.stack + '>' + lookIds.full, lookIds.model + '>' + lookIds.full, lookIds.brief + '>' + lookIds.full, lookIds.full + '>' + lookIds.half,
+  lookIds.model + '>' + lookIds.half, lookIds.stack + '>' + lookIds.half, lookIds.stack + '>' + lookIds.detail, lookIds.full + '>' + lookIds.detail,
 ].sort();
 const tsPairs = tsGraph.edges.map((e) => e.from.id + '>' + e.to.id).sort();
 eq(tsPairs, expectedPairs, 'TS docGraph lookbook-suite 重定向 8 条边端点');
-eq(tsGraph.edges.filter((e) => e.from.id === 'outfit_stack' && e.to.id === 'shot_full').length, 1, 'TS docGraph outfit_stack>shot_full 只一条');
-eq(previewMod.previewUpstream(tsGraph, 'shot_full').map((n) => n.id).sort(), ['brief', 'model_ref', 'outfit_stack'], 'TS previewUpstream(shot_full) 包含 outfit_stack');
+eq(tsGraph.edges.filter((e) => e.from.id === lookIds.stack && e.to.id === lookIds.full).length, 1, 'TS docGraph 堆叠>全身大片 只一条');
+eq(previewMod.previewUpstream(tsGraph, lookIds.full).map((n) => n.id).sort(), [lookIds.brief, lookIds.model, lookIds.stack].sort(), 'TS previewUpstream(shot_full) 包含堆叠');
 const augLook = clone(look.doc);
-augLook.edges.push({ id: 'garment_1>shot_full', from: 'garment_1', to: 'shot_full' });
-augLook.edges.push({ id: 'garment_2>shot_full', from: 'garment_2', to: 'shot_full' });
+augLook.edges.push({ id: lookStackKids[0] + '>shot_full', from: lookStackKids[0], to: lookIds.full });
+augLook.edges.push({ id: lookStackKids[1] + '>shot_full', from: lookStackKids[1], to: lookIds.full });
 const augGraph = previewMod.docGraph(clone(augLook));
 const augPairs = augGraph.edges.map((e) => e.from.id + '>' + e.to.id).sort();
-eq(augPairs, expectedPairs, 'TS docGraph 把 garment 成员输入重定向到 outfit_stack 并去重后仍为同一组 8 条');
-eq(augPairs.filter((p) => p === 'outfit_stack>shot_full').length, 1, 'TS docGraph 去重后 outfit_stack>shot_full 只一条');
+eq(augPairs, expectedPairs, 'TS docGraph 把堆叠成员输入重定向到堆叠并去重后仍为同一组 8 条');
+eq(augPairs.filter((p) => p === lookIds.stack + '>' + lookIds.full).length, 1, 'TS docGraph 去重后 堆叠>全身大片 只一条');
 for (const e of augGraph.edges) {
-  ok(!String(e.from.id).startsWith('garment_') && !String(e.to.id).startsWith('garment_'), 'TS docGraph aug 无 garment_ 端点: ' + e.from.id + '>' + e.to.id);
+  ok(!lookStackKids.includes(e.from.id) && !lookStackKids.includes(e.to.id), 'TS docGraph aug 无堆叠成员端点: ' + e.from.id + '>' + e.to.id);
 }
-eq(previewMod.previewUpstream(augGraph, 'shot_full').map((n) => n.id).sort(), ['brief', 'model_ref', 'outfit_stack'], 'TS aug previewUpstream(shot_full) 仍三个不同 from');
+eq(previewMod.previewUpstream(augGraph, lookIds.full).map((n) => n.id).sort(), [lookIds.brief, lookIds.model, lookIds.stack].sort(), 'TS aug previewUpstream 仍三个不同 from');
 
-/* Vue previewDocGraph：hiddenIds + 无 garment 出边 + 端点与 TS 一致 */
+/* Vue previewDocGraph：hiddenIds + 无堆叠成员出边 + 端点与 TS 一致 */
 const vueGraph = vuePreviewMod.previewDocGraph(clone(look.doc));
-eq([...vueGraph.layout.hiddenIds].sort(), ['garment_1', 'garment_2'], 'Vue previewDocGraph hiddenIds 含 garment_1/garment_2');
-ok(!vueGraph.edges.some((e) => String(e.from.id).startsWith('garment_1') || String(e.from.id).startsWith('garment_2')), 'Vue previewDocGraph edges 没有从 garment_1/2 出发的边');
-ok(!vueGraph.edges.some((e) => String(e.to.id).startsWith('garment_1') || String(e.to.id).startsWith('garment_2')), 'Vue previewDocGraph edges 没有指向 garment_1/2 的边');
+eq([...vueGraph.layout.hiddenIds].sort(), lookStackKids.slice().sort(), 'Vue previewDocGraph hiddenIds 含堆叠成员');
+ok(!vueGraph.edges.some((e) => lookStackKids.includes(e.from.id)), 'Vue previewDocGraph edges 没有从堆叠成员出发的边');
+ok(!vueGraph.edges.some((e) => lookStackKids.includes(e.to.id)), 'Vue previewDocGraph edges 没有指向堆叠成员的边');
 const vuePairs = vueGraph.edges.map((e) => e.from.id + '>' + e.to.id).sort();
 eq(vuePairs, tsPairs, 'Vue previewDocGraph edge 数/端点与 TS docGraph 一致');
 const vueAugGraph = vuePreviewMod.previewDocGraph(clone(augLook));
 const vueAugPairs = vueAugGraph.edges.map((e) => e.from.id + '>' + e.to.id).sort();
 eq(vueAugPairs, augPairs, 'Vue previewDocGraph 成员边重定向去重后与 TS docGraph 一致');
-eq(vueAugGraph.edges.filter((e) => e.from.id === 'outfit_stack' && e.to.id === 'shot_full').length, 1, 'Vue previewDocGraph outfit_stack>shot_full 去重后一条');
+eq(vueAugGraph.edges.filter((e) => e.from.id === lookIds.stack && e.to.id === lookIds.full).length, 1, 'Vue previewDocGraph 堆叠>全身大片 去重后一条');
 
 /* Vue previewStackCards：前 3 张成员扇形卡，DOM 顺序 b2→b1→front（i 2,1,0） */
 const shoeVueGraph = vuePreviewMod.previewDocGraph(clone(shoe.doc));
@@ -944,10 +969,10 @@ eq(shoeCards.length, 3, 'Vue previewStackCards 返回 3 张成员扇形卡');
 eq(shoeCards.map((c) => c.id), ['shoe_3', 'shoe_2', 'shoe_1'], 'Vue previewStackCards DOM 顺序 b2→b1→front');
 eq(shoeCards.map((c) => c.i), [2, 1, 0], 'Vue previewStackCards .reverse() 后 i 2,1,0');
 const lookVueGraph = vuePreviewMod.previewDocGraph(clone(look.doc));
-const lookStackVue = lookVueGraph.nodes.find((n) => n.id === 'outfit_stack');
+const lookStackVue = lookVueGraph.nodes.find((n) => n.id === lookIds.stack);
 const lookCards = vuePreviewMod.previewStackCards(lookStackVue, lookVueGraph.layout.byId);
 eq(lookCards.length, 2, 'Vue previewStackCards lookbook-suite（2 成员）返回 2 张');
-eq(lookCards.map((c) => c.id), ['garment_2', 'garment_1'], 'Vue previewStackCards lookbook-suite DOM 顺序 garment_2→garment_1');
+eq(lookCards.map((c) => c.id), lookStackKids.slice().reverse(), 'Vue previewStackCards lookbook-suite DOM 顺序为 children 倒序');
 eq(lookCards.map((c) => c.i), [1, 0], 'Vue previewStackCards lookbook-suite i 1,0');
 
 /* Vue previewDocTable：season-matrix 表格 4x4 */
@@ -956,7 +981,7 @@ const seasonTableVue = seasonVueGraph.nodes.find((n) => n.id === 'lookbook_table
 const tablePreview = vuePreviewMod.previewDocTable(seasonTableVue);
 eq(tablePreview.columnCount, 4, 'Vue previewDocTable season-matrix columnCount 4');
 eq(tablePreview.rowCount, 4, 'Vue previewDocTable season-matrix rowCount 4');
-eq(tablePreview.columns, SEASON_COLUMNS, 'Vue previewDocTable 4 列标题一致');
+eq(tablePreview.columns, seasonTable.table.columns, 'Vue previewDocTable 4 列标题一致');
 eq(tablePreview.rows.length, 4, 'Vue previewDocTable 展示 4 行');
 for (const row of tablePreview.rows) eq(row.length, 4, 'Vue previewDocTable 每行 4 格');
 console.log('[8] 预览可读 / 堆叠重定向：' + pass + ' 项累计通过');

@@ -349,7 +349,7 @@ def test_verify_rejects_inconsistent_real_assets_flag(tmp_path: Path) -> None:
 
 def test_verify_rejects_missing_media_file(tmp_path: Path) -> None:
     data = json.loads(REAL_TEMPLATES.read_text(encoding="utf-8"))
-    data["templates"][0]["media"] = "/static/templates/lookbook-suite/cover.jpg"
+    data["templates"][0]["media"] = "/static/templates/lookbook-suite/nonexistent-cover.jpg"
     bad = tmp_path / "bad-missing-cover.json"
     bad.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     proc = _verify(bad, ROOT)
