@@ -375,11 +375,26 @@ export function runNodes(ctl: Ctl, nodes: CanvasNode[]) {
 }
 
 /* ---------- 分组 / 选中节点「存为我的模板」（TapNow Create Template） ---------- */
-/** 选中的分组 / 堆叠与全部子孙（含嵌套）保留容器本身；非分组节点不自动带祖先，只保留两端都在结果里的连线 */
+/**
+ * 选区 → 模板子文档：选中的节点 + 它所属的分组 / 堆叠（整组，含嵌套）+ 全部子孙。
+ * 只选中组员（没点中组框，比如框选只框住了组员）也要把整组带进模板：
+ * 套用模板 / 别人克隆后要和原画布长得一样，不能只剩散节点。
+ * 只保留两端都在结果里的连线。
+ */
 export function subDoc(store: Ctl["store"], nodes: CanvasNode[]): CanvasDoc {
-  const doc = store.state.doc; const ids = new Set<string>(); const groups: string[] = [];
-  for (const n of nodes) { ids.add(n.id); if (n.kind === "group") groups.push(n.id); }
-  for (const id of memberIdsDeep(doc, groups)) ids.add(id);
+  const doc = store.state.doc; const known = new Set(doc.nodes.map((n) => n.id)); const ids = new Set<string>();
+  for (const n of nodes) if (known.has(n.id)) ids.add(n.id);
+  // 补全祖先分组：选区里有组员（或嵌套组）时，把所属分组 / 堆叠整个带上；加进来后继续找它的子孙，
+  // 直到没有新节点为止。ids 只增不减，循环次数受文档内分组层数限制，不会死循环。
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const n of doc.nodes) {
+      if (n.kind !== "group" || ids.has(n.id)) continue;
+      if ((n.children || []).some((c) => ids.has(c))) { ids.add(n.id); changed = true; }
+    }
+    for (const id of memberIdsDeep(doc, ids)) if (!ids.has(id)) { ids.add(id); changed = true; }
+  }
   return { nodes: doc.nodes.filter((n) => ids.has(n.id)), edges: doc.edges.filter((e) => ids.has(e.from) && ids.has(e.to)), comments: [] };
 }
 export function saveAsTemplate(ctl: Ctl, nodes: CanvasNode[], name: string) {

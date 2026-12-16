@@ -72,6 +72,9 @@ def canvas_payload(item_id, allow_media=True):
     ]
     if not allow_media:
         nodes = [{"id": "n2", "kind": "text", "x": 0, "y": 0, "w": 200, "h": 80, "text": "只有文字"}]
+    else:
+        nodes.append({"id": "g1", "kind": "group", "x": -20, "y": -20, "w": 740, "h": 360,
+                      "text": "主图分组", "children": ["n1", "n2"], "data": {"color": "blue"}})
     return {"title": "莫卡辛详情页", "icon": "layers", "nodes": nodes,
             "connections": [{"id": "e1", "from": "n2", "to": "n1"}], "settings": {}}
 
@@ -237,7 +240,12 @@ def main() -> int:
     check("克隆得到新画布", bool(target_id) and target_id in canvases)
     saved = canvases.get(target_id) or {}
     check("克隆标题带（克隆）", str(saved.get("title") or "").endswith("（克隆）"), str(saved.get("title")))
-    check("克隆画布节点数一致", len(saved.get("nodes") or []) == 2)
+    check("克隆画布节点数一致", len(saved.get("nodes") or []) == 3)
+    clone_by_id = {n.get("id"): n for n in (saved.get("nodes") or [])}
+    clone_group = clone_by_id.get("g1") or {}
+    check("克隆保留分组节点（不是散节点）", clone_group.get("kind") == "group", str(clone_group.get("kind")))
+    check("克隆保留分组 children 和顺序", clone_group.get("children") == ["n1", "n2"], str(clone_group.get("children")))
+    check("克隆保留分组 data", clone_group.get("data") == {"color": "blue"}, str(clone_group.get("data")))
     check("克隆画布归属当前用户", int(saved.get("owner_id") or 0) == 42, str(saved.get("owner_id")))
     check("克隆写了来源信息",
           (saved.get("source") or {}).get("item_id") == CANVAS_ID and (saved.get("source") or {}).get("version") == 2)

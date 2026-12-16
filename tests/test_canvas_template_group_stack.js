@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* 个人模板保存/套用：分组与堆叠(Stack) 的容器、children、data 不能丢。
-   1) StackNode.subDoc：选中分组/堆叠保留容器本身 + 全部子孙（含嵌套、去重、防环），非分组不自动补祖先；
+   1) StackNode.subDoc：选中分组/堆叠保留容器本身 + 全部子孙（含嵌套、去重、防环）；只选组员/堆叠成员时自动补上整组（含外层分组），克隆出来和原画布一样；
    2) personalTemplates.templateDocument：group 原样保留 children/data；
    3) Chrome.asTplDoc / createFromTemplate：data 透传、深拷贝、children 重映射到新 id，kind 仍为 group。
    直接 transpile TS/TSX 后执行真实函数；只对无关依赖做 stub。跑法：node tests/test_canvas_template_group_stack.js */
@@ -109,25 +109,39 @@ const fakeStore = (doc) => ({ state: { doc }, node: (id) => doc.nodes.find((n) =
     ];
     const doc = { nodes, edges, comments: [] };
     const sub = stackNode.subDoc(fakeStore(doc), [nodes.find((n) => n.id === 'outer')]);
-    sameSet(idsOf(sub), ['outer', 'a', 'inner', 'b', 'c'], '选中普通组：含 group 本身 + 全部子孙（含嵌套组）+ 坏 child 不报错');
+    sameSet(idsOf(sub), ['super', 'outer', 'a', 'inner', 'b', 'c'], '选中普通组：含 group 本身 + 全部子孙（含嵌套组）+ 外层分组 + 坏 child 不报错');
     ok(!idsOf(sub).has('missing'), '坏 children 引用不存在节点时不产生幽灵节点');
-    ok(!idsOf(sub).has('super'), '非分组节点不自动带祖先');
+    ok(idsOf(sub).has('super'), '选中的分组本身也在外层组里：把外层整组一起带上');
     ok(!idsOf(sub).has('outside') && !idsOf(sub).has('z'), '未选中的外部节点不进来');
     const kept = sub.nodes.find((n) => n.id === 'outer');
     deep(kept.children, ['a', 'inner', 'missing'], 'group 的 children 顺序原样保留');
-    sameSet(sub.edges.map((e) => e.id), ['a>b', 'b>c', 'c>a', 'outer>a'], '只保留两端都在结果里的连线');
+    sameSet(sub.edges.map((e) => e.id), ['a>b', 'b>c', 'c>a', 'outer>a', 'super>a'], '只保留两端都在结果里的连线');
     ok(sub.comments.length === 0, 'comments 清空（保持原行为）');
     // 输出按 doc.nodes 原顺序过滤
     deep(sub.nodes.map((n) => n.id), nodes.filter((n) => idsOf(sub).has(n.id)).map((n) => n.id), '节点保持文档顺序');
 }
 
-// ---- 2. 非分组选区保持原行为：不自动补祖先 ----
+// ---- 2. 只选组员：自动补上所属分组（整个分组 + 容器），套用后和原画布一样 ----
 {
     const nodes = [leaf('a'), leaf('b'), group('outer', ['a', 'b'])];
     const doc = { nodes, edges: [edge('a', 'b'), edge('a', 'outer')], comments: [] };
     const sub = stackNode.subDoc(fakeStore(doc), [nodes[0]]);
-    deep([...idsOf(sub)], ['a'], '只选普通节点：只存自己，不自动加祖先分组');
-    deep(sub.edges, [], '普通节点单选：两端不全在的边丢掉');
+    sameSet(idsOf(sub), ['a', 'b', 'outer'], '只选分组里的一个组员：整组带进模板（含没被选中的 b 和容器 outer）');
+    sameSet(sub.edges.map((e) => e.id), ['a>b', 'a>outer'], '补全后两端都在的连线都保留');
+    deep(sub.nodes.find((n) => n.id === 'outer').children, ['a', 'b'], '补进来的分组 children 原样保留');
+    // 嵌套：只选内层组员 → 内层 + 外层整组，一直到没有新的分组为止
+    const nested = [leaf('a'), leaf('b'), leaf('c'), group('inner', ['b', 'c']), group('outer', ['a', 'inner'])];
+    const got = stackNode.subDoc(fakeStore({ nodes: nested, edges: [], comments: [] }), [nested[1]]);
+    sameSet(idsOf(got), ['a', 'b', 'c', 'inner', 'outer'], '只选嵌套组员：内层 + 外层整组都补上');
+}
+
+// ---- 2b. 完全在分组外的普通节点：仍然只存自己（不受影响） ----
+{
+    const nodes = [leaf('a'), leaf('outside'), group('outer', ['a'])];
+    const doc = { nodes, edges: [edge('outside', 'a')], comments: [] };
+    const sub = stackNode.subDoc(fakeStore(doc), [nodes[1]]);
+    sameSet(idsOf(sub), ['outside'], '选分组外的自由节点：不会误带无关分组');
+    deep(sub.edges, [], '只有一端在结果里的连线丢掉');
 }
 
 // ---- 3. 混合选中：分组带子孙 + 普通节点；嵌套成员不双份 ----
@@ -138,8 +152,8 @@ const fakeStore = (doc) => ({ state: { doc }, node: (id) => doc.nodes.find((n) =
     ];
     const doc = { nodes, edges: [edge('a', 'b'), edge('a', 'outside'), edge('outer', 'b')], comments: [] };
     const sub = stackNode.subDoc(fakeStore(doc), [nodes.find((n) => n.id === 'inner'), nodes.find((n) => n.id === 'outside'), nodes.find((n) => n.id === 'c')]);
-    sameSet(idsOf(sub), ['inner', 'b', 'c', 'outside'], '混合选中：inner 分组 + 成员 c + 外部节点去重，不自动带 outer');
-    deep(sub.nodes.length, 4, '混合选中无重复节点');
+    sameSet(idsOf(sub), ['inner', 'b', 'c', 'outside', 'outer', 'a'], '混合选中：inner 分组 + 成员 c + 外部节点 → 自动补外层 outer 整组（a 也带上）');
+    deep(sub.nodes.length, 6, '混合选中无重复节点');
 }
 
 // ---- 4. 堆叠：保留 data.stack 的 group + 全部成员 + children 顺序 ----
@@ -150,6 +164,9 @@ const fakeStore = (doc) => ({ state: { doc }, node: (id) => doc.nodes.find((n) =
     const doc = { nodes: [a, b, c, s, outside], edges: [edge('a', 'b'), edge('b', 'c'), edge('b', 'outside')], comments: [] };
     const sub = stackNode.subDoc(fakeStore(doc), [s]);
     sameSet(idsOf(sub), ['stack1', 'a', 'b', 'c'], '堆叠：容器 group + 全部成员');
+    const subMember = stackNode.subDoc(fakeStore(doc), [a]);
+    sameSet(idsOf(subMember), ['stack1', 'a', 'b', 'c'], '只选堆叠里一个成员：整个堆叠（data.stack 容器）一起带进模板');
+    ok(subMember.nodes.find((n) => n.id === 'stack1').data.stack === true, '补进来的堆叠 data.stack 仍在');
     const got = sub.nodes.find((n) => n.id === 'stack1');
     ok(got.kind === 'group', '堆叠容器在子文档里 kind 仍为 group');
     ok(got.data && got.data.stack === true, '子文档保留 data.stack === true');
@@ -305,6 +322,45 @@ function makeCtl() {
     ok(stack2.data.meta.palette.accent === '#f00' && stack2.data.stack === true, '改第一次套用的 data 不影响第二次');
     const parsedAgain = chrome.asTplDoc(JSON.parse(snapshot));
     ok(parsedAgain.nodes.find((n) => n.id === 'stack1').data.meta.palette.accent === '#f00', '改套用结果不影响模板源 data');
+}
+
+// ---- 9. 克隆到当前画布（分享预览 / 社区作品共用 cloneWorkflowForImport）：分组重映射、data 保留 ----
+{
+    let seq = 0;
+    const a9 = leaf('a9'), b9 = leaf('b9');
+    const g9 = group('g9', ['b9', 'a9'], { text: '我的分组', data: { stack: true, color: '#3388ff' } });
+    const src = { nodes: [a9, b9, g9, leaf('out9')], edges: [edge('a9', 'b9'), edge('b9', 'out9')], comments: [] };
+    const made = personal.cloneWorkflowForImport(src, { x: 1000, y: 600 }, (p) => p + '_' + (++seq));
+    const byNew = new Map(made.nodes.map((n) => [n.id, n]));
+    const ng = made.nodes.find((n) => n.kind === 'group');
+    ok(!!ng, '克隆到当前画布后有 group 节点');
+    ok(ng.id !== 'g9', '克隆后 group 换新 id');
+    ok(ng.data && ng.data.stack === true && ng.data.color === '#3388ff', '克隆后 group 的 data / stack 原样保留');
+    deep(ng.children.map((id) => byNew.get(id).text), ['b9', 'a9'], '克隆后 children 重映射到新节点，顺序保留');
+    ok(ng.children.every((id) => !['a9', 'b9'].includes(id)), 'children 不再指向旧 id');
+    ok(made.edges.every((e) => byNew.has(e.from) && byNew.has(e.to)), '克隆后连线都指向新节点');
+    ok(made.nodes.some((n) => n.text === 'out9'), '不在分组里的节点也一起克隆');
+}
+
+// ---- 10. 端到端：只选组员 → subDoc 自动补组 → templateDocument → asTplDoc → createFromTemplate ----
+{
+    const a10 = leaf('a10'), b10 = leaf('b10');
+    const g10 = group('g10', ['a10', 'b10'], { text: '整组', data: { color: '#abc' } });
+    const src10 = { nodes: [a10, b10, g10, leaf('x10')], edges: [edge('a10', 'b10')], comments: [] };
+    const sub10 = stackNode.subDoc(fakeStore(src10), [a10]);
+    ok(sub10.nodes.some((n) => n.id === 'g10'), '端到端：只选组员时 subDoc 已经带上分组');
+    ok(!sub10.nodes.some((n) => n.id === 'x10'), '端到端：不带选区外的自由节点');
+    const saved10 = personal.templateDocument(sub10);
+    const parsed10 = chrome.asTplDoc(JSON.parse(JSON.stringify(saved10)));
+    const tpl10 = { id: 'tpl10', name: '补组模板', summary: '', tags: [], chips: [], category: '', steps: [], publishedAt: 0,
+        nodes: parsed10.nodes.length, edges: parsed10.edges.length, doc: parsed10 };
+    const made10 = makeCtl();
+    chrome.createFromTemplate(made10.ctl, tpl10);
+    const out10 = made10.apps[0].nodes;
+    const og = out10.find((n) => n.kind === 'group');
+    ok(!!og && og.data && og.data.color === '#abc' && og.text === '整组', '端到端：套用模板后分组容器 / data / 名字都在');
+    ok(og.children.length === 2 && og.children.every((id) => out10.some((n) => n.id === id)), '端到端：套用后 children 指向新节点');
+    ok(out10.length === 3, '端到端：套用出来的节点数 = 分组 + 2 个组员');
 }
 
 console.log('');

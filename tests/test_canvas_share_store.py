@@ -98,6 +98,8 @@ def main() -> int:
                                  "hist": [{"url": os.path.join(data_dir, "output", "shot.png")}], "hi": 0}},
             },
             {"id": "n2", "kind": "text", "x": 400, "y": 0, "w": 320, "h": 160, "text": "卖点：轻"},
+            {"id": "g1", "kind": "group", "x": -20, "y": -20, "w": 740, "h": 360, "text": "主图分组",
+             "children": ["n1", "n2"], "data": {"color": "blue"}},
         ],
         "connections": [{"id": "e1", "from": "n2", "to": "n1"}],
         "viewport": {"x": 0, "y": 0, "scale": 1},
@@ -206,7 +208,13 @@ def main() -> int:
     check("克隆是新画布", bool(clone_body.get("canvas_id")) and clone_body.get("canvas_id") != "canvas-source")
     check("克隆标题是『副本』", str(clone_body.get("title") or "").endswith(" 副本"), str(clone_body.get("title")))
     saved_clone = canvases.get(str(clone_body.get("canvas_id"))) or {}
-    check("克隆画布节点数一致", len(saved_clone.get("nodes") or []) == 2, str(len(saved_clone.get("nodes") or [])))
+    check("克隆画布节点数一致", len(saved_clone.get("nodes") or []) == 3, str(len(saved_clone.get("nodes") or [])))
+    clone_nodes = {n.get("id"): n for n in (saved_clone.get("nodes") or [])}
+    clone_group = clone_nodes.get("g1") or {}
+    check("克隆保留分组节点（不是散节点）", clone_group.get("kind") == "group", str(clone_group.get("kind")))
+    check("克隆保留分组 children 和顺序", clone_group.get("children") == ["n1", "n2"], str(clone_group.get("children")))
+    check("克隆保留分组 data", clone_group.get("data") == {"color": "blue"}, str(clone_group.get("data")))
+    check("克隆仍保留原节点", "n1" in clone_nodes and "n2" in clone_nodes)
 
     promoted2 = client.post("/api/canvas-share", json={"canvas_id": "canvas-source", "permission": "template", "expires_in_days": 7})
     promoted2_link = promoted2.json().get("share") or {}
