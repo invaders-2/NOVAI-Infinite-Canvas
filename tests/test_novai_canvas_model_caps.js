@@ -498,7 +498,14 @@ function loadBackendModule() {
     }
 }
 
-const BODY_CAPS_ITEMS = [klingImageCaps, longImageCaps, maiImageCaps, plainImageCaps];
+const seedream55BodyCaps = {
+    provider: 'apimart', model: 'seedream-5-5', kind: 'image',
+    ratios: ['auto', '1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3', '2:1', '1:2', '21:9'],
+    resolutions: ['1K', '1.5K', '2K', '4K'], n_max: 1, ref_max: 10, base64_refs: true,
+    output_formats: ['png', 'jpeg'], native_background: true, exact_size: true,
+    min_pixels: 921600, max_pixels: 8294400, exact_size_omit_resolution: true,
+};
+const BODY_CAPS_ITEMS = [klingImageCaps, longImageCaps, maiImageCaps, plainImageCaps, seedream55BodyCaps];
 const bodySpecFor = (name) => model.specFor({
     configId: 'apimart::' + name, label: name, vendor: 'APIMART', kind: 'image',
     ui: caps.modelCapsUi('image', BODY_CAPS_ITEMS.find((item) => item.model === name)), specSource: 'spec',
@@ -571,7 +578,17 @@ async function imageRequestBody(backendMod, name, patch) {
     assert.strictEqual('series_images' in otherBody, false, '不属于新模型的 series_images 不发');
     assert.strictEqual('background' in otherBody, false, '没有 background 枚举的模型不发 background');
 
+    // Seedream 5.5 1K 3:4：exact_size 让前端改发精确像素；768x1024 低于模型下限 921600 会被上游 400，
+    // 必须经 min_pixels 放大（以前 clampImageSize 在上限内提前 return 跳过了 minPixels）。
+    const sd55Body = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: '3:4', size: '1K' });
+    assert.strictEqual(sd55Body.size, '832x1120', 'Seedream 5.5 1K 3:4 的 768x1024 要放大到 832x1120');
+    assert.strictEqual(sd55Body.size.split('x').reduce((a, b) => a * Number(b), 1) >= 921600, true, '总像素不得低于 921600');
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(sd55Body, 'resolution'), false, '精确像素模式不发 resolution');
+    const sd55Valid = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: '1:1', size: '1K' });
+    assert.strictEqual(sd55Valid.size, '1024x1024', '已经够 921600 的 1K 方图原样发送');
+
     console.log('[PASS] 2026-11-25 新字段请求体：series_images / skill / length / background / mai 原图比例发 auto');
+    console.log('[PASS] Seedream 5.5 精确像素下限：1K 3:4 的 768x1024 → 832x1120，1K 1:1 不动');
     // 草稿两段式的请求体依赖上一个 fetch 桩收尾，串行跑（两个桩同时接管 globalThis.fetch 会互相踩）
     await runDraftBodyTests();
 })().catch((error) => {

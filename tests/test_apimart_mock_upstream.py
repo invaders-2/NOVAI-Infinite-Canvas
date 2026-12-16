@@ -1302,6 +1302,24 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertEqual(body.get("size"), "3264x2448")
         self.assertNotIn("resolution", body)
 
+    def test_seedream_5_5_exact_pixel_below_min_is_grown(self):
+        # 1K 3:4 → 768x1024=786432 低于文档 921600 总像素下限；同一套 caps 必须等比放大到范围内。
+        self.generate_image("seedream-5-5", refs=[], size="768x1024")
+        body = self.image_body("seedream-5-5")
+        self.assertEqual(body.get("size"), "832x1120")
+        self.assertNotIn("resolution", body)
+        # 1K 16:9 → 1024x576=589824 同样低于下限，放大到 1280x720
+        self.generate_image("seedream-5-5", refs=[], size="1024x576")
+        self.assertEqual(self.image_body("seedream-5-5").get("size"), "1280x720")
+        # 已经满足下限方图不动
+        self.generate_image("seedream-5-5", refs=[], size="1024x1024")
+        self.assertEqual(self.image_body("seedream-5-5").get("size"), "1024x1024")
+        # 4K 按比例推荐像素的映射不受影响
+        self.generate_image("seedream-5-5", refs=[], size="3:4", resolution="4K")
+        body = self.image_body("seedream-5-5")
+        self.assertEqual(body.get("size"), "2448x3264")
+        self.assertNotIn("resolution", body)
+
 
     def _video_run(self, model, **kw):
         payload = main.CanvasVideoRequest(prompt="mock video", provider_id=self.provider_id, model=model, **kw)

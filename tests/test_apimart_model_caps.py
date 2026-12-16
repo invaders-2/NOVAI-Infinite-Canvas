@@ -290,6 +290,27 @@ class ApimartImageResolutionClampTests(unittest.TestCase):
         # 点号写法由 apimart_image_caps_key 归一成同一个 key，1.5K 档位原样保留
         self.assertEqual(main.apimart_image_resolution_for_model("seedream-5.5", "1.5K"), "1.5K")
 
+    def test_seedream_5_5_exact_pixel_clamps_into_pixel_range(self):
+        # 文档：精确像素总像素须在 921600–8294400。1K 3:4 的 768x1024=786432 低于下限，
+        # 必须按 caps.min_pixels 等比放大（同一套 caps 也用于前端 requestImageSize）。
+        provider = {"id": "apimart", "protocol": "apimart", "base_url": "https://api.apimart.ai"}
+        fixed, notice = main.direct_image_size_caps(provider, "seedream-5-5", "768x1024")
+        self.assertEqual(fixed, "832x1120")
+        width, height = (int(part) for part in fixed.split("x"))
+        self.assertGreaterEqual(width * height, 921600)
+        self.assertLessEqual(width * height, 8294400)
+        self.assertEqual(width % 16, 0)
+        self.assertEqual(height % 16, 0)
+        self.assertIn("768x1024", notice)
+        self.assertIn("按该模型的像素范围", notice)
+        # 已在范围内的不动；超过上限的仍等比缩小（4K 其他比例）
+        self.assertEqual(main.direct_image_size_caps(provider, "seedream-5-5", "1024x1024"),
+                         ("1024x1024", ""))
+        capped, _notice = main.direct_image_size_caps(provider, "seedream-5-5", "3072x4096")
+        cap_w, cap_h = (int(part) for part in capped.split("x"))
+        self.assertLessEqual(cap_w * cap_h, 8294400)
+        self.assertGreaterEqual(cap_w * cap_h, 921600)
+
     def test_special_resolution_levels_survive_pixel_mapping(self):
         self.assertEqual(main.apimart_image_resolution_from_size_for_model("768x768", "flux-3-image-klein"), "768SQ")
         self.assertEqual(main.apimart_image_resolution_from_size_for_model("1536x1536", "flux-3-image-klein"), "1.5K")

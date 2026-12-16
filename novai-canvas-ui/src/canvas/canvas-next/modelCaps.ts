@@ -95,10 +95,11 @@ export type ModelCapsItem = {
 export type SizeLimits = { maxLongEdge?: number; maxPixels?: number; minPixels?: number };
 
 /**
- * 把 WxH 等比缩进模型的像素上限（GPT-Image 家族：长边 ≤3840、总像素 ≤829 万、最低 655360、
- * 两边 16 的倍数、比例 1:3~3:1）。与后端 main.py normalize_gpt_image_2_size 同一套口径
- * （tests/test_canvas_gen_pipe.js 拿两边数值对拍），保证前端发出去的尺寸上游能接。
- * 上限之内 / 认不出 WxH（auto、档位）时原样返回，交给后端按档位换算。
+ * 把 WxH 等比缩进模型的像素范围（GPT-Image 家族：长边 ≤3840、总像素 ≤829 万、最低 655360、
+ * 两边 16 的倍数、比例 1:3~3:1；Seedream 5.5 精确像素：总像素 921600~8294400）。
+ * 与后端 main.py normalize_gpt_image_2_size 同一套口径（tests/test_canvas_gen_pipe.js 拿两边数值对拍），
+ * 保证前端发出去的尺寸上游能接。上限内但不足 minPixels 也要等比放大——之前提前 return 把那一步跳过了。
+ * 范围内 / 认不出 WxH（auto、档位）时原样返回，交给后端按档位换算。
  */
 export function clampImageSize(size: string, limits: SizeLimits): { size: string; clamped: boolean } {
   const text = String(size || "").trim();
@@ -106,10 +107,11 @@ export function clampImageSize(size: string, limits: SizeLimits): { size: string
   const maxEdge = Math.floor(Number(limits.maxLongEdge)) || 0;
   const maxPixels = Math.floor(Number(limits.maxPixels)) || 0;
   const minPixels = Math.floor(Number(limits.minPixels)) || 0;
-  if (!m || (!maxEdge && !maxPixels)) return { size: text, clamped: false };
+  if (!m || (!maxEdge && !maxPixels && !minPixels)) return { size: text, clamped: false };
   let w = Number(m[1]); let h = Number(m[2]);
   if (!(w > 0) || !(h > 0)) return { size: text, clamped: false };
-  if ((!maxEdge || Math.max(w, h) <= maxEdge) && (!maxPixels || w * h <= maxPixels)) return { size: text, clamped: false };
+  const withinMax = (!maxEdge || Math.max(w, h) <= maxEdge) && (!maxPixels || w * h <= maxPixels);
+  if (withinMax && (!minPixels || w * h >= minPixels)) return { size: text, clamped: false };
   if (w > h * 3) w = h * 3; else if (h > w * 3) h = w * 3;
   const scale = Math.min(1, maxEdge ? maxEdge / Math.max(w, h) : 1, maxPixels ? Math.sqrt(maxPixels / Math.max(1, w * h)) : 1);
   const floor16 = (v: number) => Math.max(16, Math.floor(v / 16) * 16);

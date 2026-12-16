@@ -18825,13 +18825,59 @@ def normalize_mai_image_size(size, min_side=None, max_pixels=None, step=None):
         height = max(min_side, int((height * scale) // step) * step)
     return f"{width}x{height}"
 
+def normalize_apimart_exact_size_pixels(size, caps):
+    """精确像素 WxH 按 caps 的 max_long_edge / max_pixels / min_pixels 等比收进范围。
+
+    与前端 canvas-next modelCaps.clampImageSize 同一套口径（16 对齐、长宽比夹到 3:1、
+    先收上限，不足 min_pixels 再等比放大）。范围外才动，范围内原样返回。
+    """
+    raw = str(size or "").strip()
+    width, height = parse_size_pair(raw)
+    if not width or not height:
+        return raw
+    caps = caps if isinstance(caps, dict) else {}
+    max_edge = int(caps.get("max_long_edge") or 0)
+    max_pixels = int(caps.get("max_pixels") or 0)
+    min_pixels = int(caps.get("min_pixels") or 0)
+    if not (max_edge or max_pixels or min_pixels):
+        return raw
+    within_max = ((not max_edge or max(width, height) <= max_edge)
+                  and (not max_pixels or width * height <= max_pixels))
+    if within_max and (not min_pixels or width * height >= min_pixels):
+        return raw
+    if width > height * 3:
+        width = height * 3
+    elif height > width * 3:
+        height = width * 3
+    scale = 1.0
+    if max_edge:
+        scale = min(scale, max_edge / float(max(width, height)))
+    if max_pixels:
+        scale = min(scale, math.sqrt(max_pixels / float(max(1, width * height))))
+    def floor16(value):
+        return max(16, int(value // 16) * 16)
+    width = floor16(width * scale)
+    height = floor16(height * scale)
+    if width > height * 3:
+        width = floor16(height * 3)
+    if width * 3 < height:
+        height = floor16(width * 3)
+    if min_pixels and width * height < min_pixels:
+        grow = math.sqrt(min_pixels / float(max(1, width * height)))
+        width = int(math.ceil(width * grow / 16.0)) * 16
+        height = int(math.ceil(height * grow / 16.0)) * 16
+    return "%dx%d" % (width, height)
+
+
 def apimart_exact_size_value(size, caps):
-    """精确像素机型最终下发的尺寸：有 min_side/size_step 的（MAI）按 MAI 口径，其余原样。"""
+    """精确像素机型最终下发的尺寸：有 min_side/size_step 的（MAI）按 MAI 口径；
+    其余按 caps 的 max_long_edge / max_pixels / min_pixels 收起范围（如 Seedream 5.5 的
+    921600~8294400 总像素），范围外才等比缩放；没有像素声明的原样返回。"""
     caps = caps if isinstance(caps, dict) else {}
     if caps.get("min_side") or caps.get("size_step"):
         return normalize_mai_image_size(size, caps.get("min_side"), caps.get("max_pixels"),
                                         caps.get("size_step"))
-    return str(size or "").strip()
+    return normalize_apimart_exact_size_pixels(size, caps)
 
 def apimart_exact_size_tier_value(caps, tier, size):
     """分辨率档位 → 精确像素（Seedream 5.5 的 4K）：按比例取文档推荐值。
@@ -29313,7 +29359,7 @@ def direct_image_size_caps(provider, model, size):
         # 4K 16:9 的 4096x2304 超限，原样发出去必然被 400 拒，这里等比缩到上限内并说明原因。
         fixed = normalize_gpt_image_2_size(size) if is_gpt_image_2_model(model) else apimart_exact_size_value(size, table)
         if fixed and fixed != str(size or "").strip():
-            return fixed, f"尺寸 {str(size or '').strip() or '未填'} → {fixed}（超过该模型的像素上限，已等比缩小）"
+            return fixed, f"尺寸 {str(size or '').strip() or '未填'} → {fixed}（按该模型的像素范围等比调整）"
         return size, ""
     requested = str(size or "").strip()
     width, height = parse_size_pair(requested)

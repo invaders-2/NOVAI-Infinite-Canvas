@@ -172,6 +172,19 @@ assert.strictEqual(caps.clampImageSize('2048x1152', GPT_LIMITS).clamped, false);
 assert.strictEqual(caps.clampImageSize('4096x2304', {}).size, '4096x2304', '模型没声明上限时原样发送');
 assert.strictEqual(caps.clampImageSize('auto', GPT_LIMITS).size, 'auto', '档位 / auto 不在这里换算');
 
+// Seedream 5.5 精确像素最低总像素 921600：1K 3:4 的 768x1024 在上限内但低于下限，必须等比放大。
+const SD55_LIMITS = { maxLongEdge: 0, maxPixels: 8294400, minPixels: 921600 };
+const sd55Grow = caps.clampImageSize('768x1024', SD55_LIMITS);
+assert.strictEqual(sd55Grow.size, '832x1120', '768x1024 不足 921600 → 832x1120');
+assert.strictEqual(sd55Grow.clamped, true, '低于 minPixels 要标 clamped');
+assert.strictEqual(caps.clampImageSize('1024x1024', SD55_LIMITS).clamped, false, '已够最低像素的尺寸不动');
+for (const input of ['768x1024', '1024x768', '1024x576', '576x1024', '1024x683', '683x1024', '1024x512', '512x1024', '1024x439', '439x1024']) {
+    const out = caps.clampImageSize(input, SD55_LIMITS);
+    const [w, h] = out.size.split('x').map(Number);
+    assert.ok(w * h >= 921600 && w * h <= 8294400, input + ' → ' + out.size + ' 总像素须在 [921600, 8294400]');
+    assert.ok(w % 16 === 0 && h % 16 === 0, input + ' → ' + out.size + ' 两边要 16 对齐');
+}
+
 // ── 6. Midjourney 提示词清洗 ────────────────────────────────────────────────
 const mjSource = IMAGE_SPEC;
 const dirty = '根据「' + UPSTREAM_TEXT + '」生成一张国潮海报 --v 6.1 ---\n第二行';
