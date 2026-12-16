@@ -3,9 +3,10 @@
 
 背景：画布端（novai-canvas-ui 的 MEDIA_UPLOAD_LIMIT）承诺 200MB，后端只有图片 200MB、
 其它 50MB，于是 50~200MB 的视频必然 413，又被前端静默吞掉 —— 用户看到的是「拖进画布毫无反应」。
-现在：图片 / 视频 / 音频 200MB，其它（文档等）50MB；超限 413 带文件名 / 实际大小 / 上限 / 怎么处理。
+现在：图片 / 视频 / 音频 500MB（2026-12-16 用户实测 238.8MB 视频被 200MB 拦下后放宽），
+其它（文档等）50MB；超限 413 带文件名 / 实际大小 / 上限 / 怎么处理。
 
-不造 200MB 大对象：上限判定抽成纯函数，端点测试把常量 patch 小。
+不造 500MB 大对象：上限判定抽成纯函数，端点测试把常量 patch 小。
 跑法：NOVAI_DATA_DIR=/tmp/novai-test-upload-limits python3 -m unittest tests.test_upload_media_limits -v
 """
 import asyncio
@@ -39,24 +40,26 @@ class LimitByKindTests(unittest.TestCase):
     """upload_limit_for_kind / upload_over_limit_detail 的纯逻辑。"""
 
     def test_limits_by_kind(self):
-        self.assertEqual(main.upload_limit_for_kind("image"), 200 * MB)
-        self.assertEqual(main.upload_limit_for_kind("video"), 200 * MB)
-        self.assertEqual(main.upload_limit_for_kind("audio"), 200 * MB)
+        self.assertEqual(main.upload_limit_for_kind("image"), 500 * MB)
+        self.assertEqual(main.upload_limit_for_kind("video"), 500 * MB)
+        self.assertEqual(main.upload_limit_for_kind("audio"), 500 * MB)
         self.assertEqual(main.upload_limit_for_kind("file"), 50 * MB)
         self.assertEqual(main.upload_limit_for_kind(""), 50 * MB, "未知类型按文档档处理")
+        # 2026-12-16 截图里的 238.8MB 视频：200MB 时被拦，500MB 后应放行
+        self.assertLess(int(238.8 * MB), main.upload_limit_for_kind("video"))
 
     def test_limits_follow_patched_constants(self):
         with patch.object(main, "UPLOAD_MEDIA_MAX_BYTES", 7 * MB):
             self.assertEqual(main.upload_limit_for_kind("video"), 7 * MB)
-            self.assertEqual(main.upload_limit_for_kind("image"), 200 * MB)
+            self.assertEqual(main.upload_limit_for_kind("image"), 500 * MB)
         with patch.object(main, "UPLOAD_IMAGE_HARD_MAX_BYTES", 9 * MB):
             self.assertEqual(main.upload_limit_for_kind("image"), 9 * MB)
 
     def test_video_detail_has_name_size_limit_and_advice(self):
-        detail = main.upload_over_limit_detail("clip.mp4", 225 * MB, "video")
+        detail = main.upload_over_limit_detail("clip.mp4", 525 * MB, "video")
         self.assertIn("clip.mp4", detail)
-        self.assertIn("225.0MB", detail)
-        self.assertIn("200.0MB", detail)
+        self.assertIn("525.0MB", detail)
+        self.assertIn("500.0MB", detail)
         self.assertIn("超过视频单文件", detail)
         self.assertIn("压缩", detail)
         self.assertIn("裁短", detail)
@@ -67,7 +70,7 @@ class LimitByKindTests(unittest.TestCase):
         self.assertIn("song.wav", audio)
         self.assertIn("超过音频单文件", audio)
         self.assertIn("转成 mp3", audio)
-        image = main.upload_over_limit_detail("big.png", 260 * MB, "image")
+        image = main.upload_over_limit_detail("big.png", 560 * MB, "image")
         self.assertIn("超过图片单文件", image)
         self.assertIn("长边不超过 6144 像素", image)
         doc = main.upload_over_limit_detail("a.zip", 60 * MB, "file")
@@ -116,7 +119,7 @@ class UploadEndpointLimitTests(unittest.TestCase):
             self.assertIn(needle, detail)
         return detail
 
-    def test_video_200mb_matches_ui_promise(self):
+    def test_video_500mb_matches_ui_promise(self):
         # 3.5MB 的「视频」在 3MB 上限下必须 413；文案带文件名 / 实际大小 / 上限 / 改法
         with patch.object(main, "UPLOAD_MEDIA_MAX_BYTES", 3 * MB):
             detail = self.assert413(
@@ -126,8 +129,8 @@ class UploadEndpointLimitTests(unittest.TestCase):
         self.assertIn("压缩", detail)
 
     def test_video_under_the_raised_limit_is_stored(self):
-        # 同一份 4MB 视频，默认的 200MB 档下必须落盘并返回 /assets 地址（旧代码这里是 50MB 硬顶）
-        with patch.object(main, "UPLOAD_MEDIA_MAX_BYTES", 200 * MB):
+        # 同一份 4MB 视频，默认的 500MB 档下必须落盘并返回 /assets 地址（旧代码这里是 50MB 硬顶）
+        with patch.object(main, "UPLOAD_MEDIA_MAX_BYTES", 500 * MB):
             result = self.upload([FakeUpload(b"\x00" * (4 * MB), "clip.mp4", "video/mp4")])
         row = result["files"][0]
         self.assertEqual(row["kind"], "video")

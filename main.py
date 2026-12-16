@@ -23186,11 +23186,12 @@ async def upload_image(files: List[UploadFile] = File(...)):
 
     return {"files": uploaded_files}
 
-UPLOAD_IMAGE_HARD_MAX_BYTES = 200 * 1024 * 1024
+# 2026-12-16：画布拖入 238.8MB 视频被 200MB 拦下，用户要求放宽 —— 图片 / 视频 / 音频统一提到 500MB。
+UPLOAD_IMAGE_HARD_MAX_BYTES = 500 * 1024 * 1024
 UPLOAD_OTHER_MAX_BYTES = 50 * 1024 * 1024
-# 视频 / 音频单文件上限：画布端界面承诺的是 200MB（novai-canvas-ui 的 MEDIA_UPLOAD_LIMIT），
+# 视频 / 音频单文件上限：画布端界面承诺的是 500MB（novai-canvas-ui 的 MEDIA_UPLOAD_LIMIT），
 # 后端只给 50MB 就会出现「拖进画布毫无反应」（前端只能拿到静默的 413）。
-UPLOAD_MEDIA_MAX_BYTES = 200 * 1024 * 1024
+UPLOAD_MEDIA_MAX_BYTES = 500 * 1024 * 1024
 # 超过这个体积的图片先压小再存：画布无损改图会把整张合成图传上来，直接卡 50MB 用户只会看到「图片出不来」
 UPLOAD_IMAGE_COMPRESS_TARGET_BYTES = 50 * 1024 * 1024
 UPLOAD_IMAGE_SHRINK_SIDES = (8192, 6144, 4096, 2048)
@@ -23203,9 +23204,9 @@ def upload_size_mb(size_bytes) -> str:
     return f"{float(size_bytes) / 1024.0 / 1024.0:.1f}MB"
 
 def upload_limit_for_kind(kind: str) -> int:
-    """按上传类型给单文件上限（纯函数，测试不必造 200MB 对象，直接 monkeypatch 常量即可）。
+    """按上传类型给单文件上限（纯函数，测试不必造 500MB 对象，直接 monkeypatch 常量即可）。
 
-    图片 / 视频 / 音频对齐画布端承诺的 200MB；其它（文档等）保持 50MB。
+    图片 / 视频 / 音频对齐画布端承诺的 500MB；其它（文档等）保持 50MB。
     读模块级常量而不是默认参数，测试 patch 后立即生效。
     """
     if kind == "image":
@@ -23326,7 +23327,7 @@ async def upload_ai_reference(files: List[UploadFile] = File(...)):
             if not ext:
                 ext = ".bin"
         display_name = file.filename or "文件"
-        # 上限按类型分档：图片 / 视频 / 音频 200MB（画布端承诺），其它（文档等）50MB；超限文案带实际大小与改法
+        # 上限按类型分档：图片 / 视频 / 音频 500MB（画布端承诺），其它（文档等）50MB；超限文案带实际大小与改法
         if len(content) > upload_limit_for_kind(kind):
             raise HTTPException(status_code=413, detail=upload_over_limit_detail(display_name, len(content), kind))
         if kind == "image" and len(content) > UPLOAD_IMAGE_COMPRESS_TARGET_BYTES:

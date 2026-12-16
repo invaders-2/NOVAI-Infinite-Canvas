@@ -2,7 +2,7 @@
 'use strict';
 /**
  * 画布拖入大文件：>8MB 走 multipart 原始字节（POST /api/ai/upload），≤8MB 仍走 data URL；
- * 逐文件 toast 失败原因（413 / 网络），不中断同批其它文件；>200MB 明确提示；
+ * 逐文件 toast 失败原因（413 / 网络），不中断同批其它文件；>500MB 明确提示；
  * replace / target / linkTo 两条上传路径都要能走通。
  * 断言 = 源码接线（含构建产物）+ 真实 addFiles 逻辑（store 用桩 backend，浏览器 API 用最小桩）。
  */
@@ -95,7 +95,8 @@ ok(actionsSrc.includes('importAsset(store.state.canvasId, dataUrl, uploadName)')
 ok(actionsSrc.includes('URL.createObjectURL(uploadBlob)') && actionsSrc.includes('URL.revokeObjectURL(probeUrl)'), '尺寸 / 时长改用 objectURL 读并释放');
 ok(!/readAsDataURL\(f\)[^]*?const url = await store\.backend\.importAsset/.test(actionsSrc), '大文件路径不再先整段读 base64');
 ok(actionsSrc.includes('export function uploadFailureText'), '413 / 网络失败有统一文案函数');
-ok(actionsSrc.includes('export const tooLargeText'), '>200MB 有统一文案（文件名 / 大小 / 上限 / 怎么办）');
+ok(actionsSrc.includes('export const tooLargeText'), '>500MB 有统一文案（文件名 / 大小 / 上限 / 怎么办）');
+ok(actions.MEDIA_UPLOAD_LIMIT === 500 * MB, '画布上传上限已提到 500MB');
 ok(actionsSrc.indexOf('try {') < actionsSrc.indexOf('const kind: GenKind | null') && actionsSrc.includes('处理失败：'), '每个文件单独 try/catch，不中断同批其它文件');
 ok(actionsSrc.includes('INLINE_FALLBACK_MAX'), 'INLINE_FALLBACK guard 保留（bridge 失败不写大段 data URL）');
 ok(actionsSrc.includes('dataUrlToBlob(png.dataUrl)'), 'convert 档转好 PNG 后按 Blob 走 multipart');
@@ -110,7 +111,7 @@ ok(backendSrc.includes('throw new GenError(`HTTP_${response.status}`'), '上传�
 ok(backendSrc.includes('async importAssetFile(_canvasId, file, name) { return uploadAssetFile(file, name); }'), 'NOVAI 适配器实现 importAssetFile');
 
 ok(tableSrc.includes('MULTIPART_UPLOAD_MIN') && tableSrc.includes('importAssetFile!'), '表格单元格大图也走 multipart');
-ok(tableSrc.includes('uploadFailureText(f, error)') && tableSrc.includes('tooLargeText(f)'), '表格单元格也有 200MB 守卫与失败 toast');
+ok(tableSrc.includes('uploadFailureText(f, error)') && tableSrc.includes('tooLargeText(f)'), '表格单元格也有 500MB 守卫与失败 toast');
 ok(/void addFiles\([^)]*\)\.catch\(/.test(viewportSrc), 'Viewport 的 void addFiles 补了兜底 catch（不再静默）');
 
 /* ---------- [2] 运行时：≤8MB → data URL；>8MB → 原始字节 ---------- */
@@ -190,7 +191,7 @@ const toastsSince = (store, n) => store.state.toasts.slice(n).map((t) => t.html)
     calls.importAsset = []; calls.importAssetFile = [];
     store = freshStore();
     let n = 0;
-    const flaky = { importAssetFile: async () => { n += 1; if (n === 1) throw new GenError('HTTP_413', 'clip.mp4 有 210.0MB，超过视频单文件 200.0MB 上限，无法上传。请先压缩 / 裁短 / 转码后重试。'); return '/assets/input/ok.png'; } };
+    const flaky = { importAssetFile: async () => { n += 1; if (n === 1) throw new GenError('HTTP_413', 'clip.mp4 有 510.0MB，超过视频单文件 500.0MB 上限，无法上传。请先压缩 / 裁短 / 转码后重试。'); return '/assets/input/ok.png'; } };
     store = freshStore(flaky);
     const beforeToasts = store.state.toasts.length;
     await actions.addFiles(store, [
@@ -200,24 +201,34 @@ const toastsSince = (store, n) => store.state.toasts.slice(n).map((t) => t.html)
     const failToast = toastsSince(store, beforeToasts);
     ok(failToast.includes('clip.mp4'), '失败 toast 带文件名（实际：' + failToast + '）');
     ok(failToast.includes('9.0MB'), '失败 toast 带实际大小（实际：' + failToast + '）');
-    ok(failToast.includes('200.0MB') && failToast.includes('裁短'), '失败 toast 带上限与改法');
+    ok(failToast.includes('500.0MB') && failToast.includes('裁短'), '失败 toast 带上限与改法');
     ok(failToast.includes('未上传'), '413 映射成人话「未上传」');
     eq(store.state.doc.nodes.length, 1, '同批第二个文件照常建节点（不被中断）');
     eq(model.genOf(store.state.doc.nodes[0]).hist[0].url, '/assets/input/ok.png', '第二个文件上传成功');
 
-    // 2.5 >200MB：不调任何上传接口，明确 toast
+    // 2.5 >500MB：不调任何上传接口，明确 toast
     calls.importAsset = []; calls.importAssetFile = [];
     store = freshStore();
     const tooBig = new File([new Uint8Array(32)], 'huge.mp4', { type: 'video/mp4' });
-    Object.defineProperty(tooBig, 'size', { value: 225 * MB });
+    Object.defineProperty(tooBig, 'size', { value: 525 * MB });
     const bigToastAt = store.state.toasts.length;
     await actions.addFiles(store, [tooBig], { x: 0, y: 0 });
     const bigToast = toastsSince(store, bigToastAt);
-    ok(bigToast.includes('huge.mp4'), '>200MB toast 带文件名');
-    ok(bigToast.includes('225.0MB'), '>200MB toast 带实际大小（实际：' + bigToast + '）');
-    ok(bigToast.includes('200.0MB') && bigToast.includes('压缩'), '>200MB toast 带上限与改法');
-    eq(calls.importAsset.length + calls.importAssetFile.length, 0, '>200MB 一个上传请求都没发');
-    eq(store.state.doc.nodes.length, 0, '>200MB 不建节点');
+    ok(bigToast.includes('huge.mp4'), '>500MB toast 带文件名');
+    ok(bigToast.includes('525.0MB'), '>500MB toast 带实际大小（实际：' + bigToast + '）');
+    ok(bigToast.includes('500.0MB') && bigToast.includes('压缩'), '>500MB toast 带上限与改法');
+    eq(calls.importAsset.length + calls.importAssetFile.length, 0, '>500MB 一个上传请求都没发');
+    eq(store.state.doc.nodes.length, 0, '>500MB 不建节点');
+
+    // 2.5b 截图里的 238.8MB 视频：上限提到 500MB 后应直接走 importAssetFile（不再本地拦截）
+    calls.importAsset = []; calls.importAssetFile = [];
+    store = freshStore();
+    const reported = new File([new Uint8Array(32)], '12月16日.mp4', { type: 'video/mp4' });
+    Object.defineProperty(reported, 'size', { value: Math.round(238.8 * MB) });
+    await actions.addFiles(store, [reported], { x: 0, y: 0 });
+    eq(calls.importAssetFile.length, 1, '238.8MB 视频可上传（不再被 200MB 拦）');
+    eq(calls.importAssetFile[0].name, '12月16日.mp4', '文件名原样带上');
+    eq(store.state.doc.nodes.length, 1, '238.8MB 视频建出节点');
 
     // 2.6 replace 分支：大文件也能替换当前版本
     calls.importAssetFile = [];
@@ -254,9 +265,9 @@ const toastsSince = (store, n) => store.state.toasts.slice(n).map((t) => t.html)
     /* ---------- [3] 构建产物里有新路径（预览跑的是构建产物） ---------- */
     const built = read('static/novai-canvas/canvas.js');
     ok(built.includes('/api/ai/upload'), '构建产物里有多媒体上传接口');
-    ok(built.includes('超过单文件'), '构建产物里有 200MB 上限文案');
+    ok(built.includes('超过单文件'), '构建产物里有 500MB 上限文案');
     ok(built.includes('未上传'), '构建产物里有 413 人话文案');
     ok(!built.includes('超过 50MB，无法上传'), '构建产物里不再有旧的「超过 50MB，无法上传」');
 
-    console.log('[PASS] 画布大文件上传：>8MB 走 multipart 原始字节、≤8MB 保持 data URL、失败逐文件 toast、>200MB 明确拒绝、replace / target / linkTo 两条路径都能走、构建产物已更新');
+    console.log('[PASS] 画布大文件上传：>8MB 走 multipart 原始字节、≤8MB 保持 data URL、失败逐文件 toast、>500MB 明确拒绝、500MB 内（含 238.8MB）可传、replace / target / linkTo 两条路径都能走、构建产物已更新');
 })().catch((error) => { console.error(error); process.exit(1); });

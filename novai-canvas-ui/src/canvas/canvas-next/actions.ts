@@ -159,7 +159,7 @@ function mediaMeta(src: string, kind: "video" | "audio"): Promise<{ dur: number;
 
 /** 资源库导入失败时允许内嵌进文档的上限（字符数，约 1.5MB 文件） */
 const INLINE_FALLBACK_MAX = 2 * 1024 * 1024;
-export const MEDIA_UPLOAD_LIMIT = 200 * 1024 * 1024;
+export const MEDIA_UPLOAD_LIMIT = 500 * 1024 * 1024;
 
 /** 上传媒体：新建节点，或填进指定节点，或作为某节点的输入 */
 /** 文档上传（TapNow：文档作为文本输入）：纯文本类直接读，docx / xlsx 交给桌面端抽文本 */
@@ -200,7 +200,7 @@ export const MULTIPART_UPLOAD_MIN = 8 * 1024 * 1024;
 
 const sizeLabel = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)}MB`;
 
-/** 超过单文件上限的统一文案：文件名 / 实际大小 / 上限 / 怎么办 */
+/** 超过单文件上限（500MB）的统一文案：文件名 / 实际大小 / 上限 / 怎么办 */
 export const tooLargeText = (f: { name: string; size: number }) => `${f.name}（${sizeLabel(f.size)}）超过单文件 ${sizeLabel(MEDIA_UPLOAD_LIMIT)} 上限，未添加：请先压缩 / 裁短 / 转码到 ${sizeLabel(MEDIA_UPLOAD_LIMIT)} 以内再拖进来`;
 
 /** 上传失败 → 用户能照着做的文案：413 / 415 / 404 按 HTTP 状态给原因，其它带上服务端 detail（不静默吞） */
