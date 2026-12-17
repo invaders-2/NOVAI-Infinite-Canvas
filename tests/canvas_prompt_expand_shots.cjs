@@ -763,8 +763,16 @@ async function sectionR5() {
             return { ...m, addVis: ar.right <= gr.right + 1 && ar.left >= sr.right, prevVis: pr.right <= gr.right + 1 };
         });
         ok(m0.full === 10 && m0.half === 1 && m0.vis[10] === 20, '图片节点未展开：10 张全图 + 第 11 张 20px 半张', m0.vis);
-        ok(m0.clientW === 460 && m0.scrollW > m0.clientW && m0.cls.includes('is-fade-right'), 'gp-in 的 .vp-strip 460 上限，可横向滚动且右缘渐隐', { cw: m0.clientW, sw: m0.scrollW, cls: m0.cls });
+        ok(m0.clientW === 465 && m0.scrollW > m0.clientW && m0.cls.includes('is-fade-right'), 'gp-in 的 .vp-strip 465 上限（5px 左 padding 后可见仍 460），可横向滚动且右缘渐隐', { cw: m0.clientW, sw: m0.scrollW, cls: m0.cls });
         ok(m0.addVis && m0.prevVis, '+ / 全屏按钮仍在 gp-in 缩略图条滚动区外', m0);
+        const ord0 = await page.evaluate(() => {
+            const st = document.querySelector('#gp .gp-in .vp-strip'); const o = st.querySelector('.chip-in .ord');
+            if (!o) return null;
+            const sr = st.getBoundingClientRect(); const r = o.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return { top: Math.round(r.top), left: Math.round(r.left), inTop: r.top >= sr.top - 0.5, inLeft: r.left >= sr.left - 0.5, hit: !!hit && hit.closest('.ord') === o };
+        });
+        ok(!!ord0 && ord0.inTop && ord0.inLeft && ord0.hit, '第 1 张左上角的圆圈+数字角标完整显示，不被 vp-strip 的 overflow 裁切', ord0);
         await page.locator('#gp .gp-in [data-p="preview"]').click();
         await page.waitForSelector('.gp-exp-bg', { timeout: 5000 }); await sleep(350);
         const me = await page.evaluate(() => {
@@ -774,7 +782,7 @@ async function sectionR5() {
             return { ...m, addCopyGap: Math.round(cp.left - ar.right) };
         });
         ok(me.full === 18 && me.half === 1 && me.vis[18] === 20, '图片节点展开态：18 张全图 + 第 19 张 20px 半张（不再限 10 张）', me.vis.slice(0, 22));
-        ok(me.clientW === 884 && me.scrollW > me.clientW && me.cls.includes('is-fade-right'), '展开态 gp-in 放宽到 884px（同视频的复制 icon 前边界），可横向滚动', { cw: me.clientW, sw: me.scrollW });
+        ok(me.clientW === 889 && me.scrollW > me.clientW && me.cls.includes('is-fade-right'), '展开态 gp-in 放宽到 889px（扣 5px 左 padding 后可见 884），可横向滚动', { cw: me.clientW, sw: me.scrollW });
         ok(me.addCopyGap >= 0 && me.addCopyGap <= 24, 'gp-in 的 + 按钮右缘贴到「复制」icon 左侧（间距 ' + me.addCopyGap + 'px）', me.addCopyGap);
         await page.evaluate(() => { const st = document.querySelector('.gp-exp-panel .gp-in .vp-strip'); st.scrollLeft = st.scrollWidth; });
         await sleep(250);

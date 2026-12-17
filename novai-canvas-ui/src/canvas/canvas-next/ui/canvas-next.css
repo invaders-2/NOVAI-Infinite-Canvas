@@ -419,8 +419,8 @@
 .cn-root #gp.gp-video{width:min(640px,calc(100% - 16px));max-height:calc(100% - 16px);padding:10px}
 .cn-root .vp-top{display:flex;align-items:center;gap:6px;padding:2px 0 8px}
 /* 视频顶栏缩略图条：最多完整显示 10 张 + 第 11 张半张（最后 20px 渐隐），其余横向滑动；+ / 全屏按钮留在滚动区外 */
-.cn-root .vp-strip{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:460px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-.cn-root .vp-strip.has-swap{max-width:488px}
+.cn-root .vp-strip{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:465px;padding:5px 5px 0;margin:-5px 0 0 -5px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;-webkit-overflow-scrolling:touch} /* padding+负 margin：给 chip 的圆圈数字（top/left:-5）与 hover × 留出 5px，不被滚动容器裁掉 */
+.cn-root .vp-strip.has-swap{max-width:493px}
 .cn-root .vp-strip::-webkit-scrollbar{display:none}
 .cn-root .vp-strip.is-fade-right{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent)}
 .cn-root .vp-strip.is-fade-left{-webkit-mask-image:linear-gradient(to right,transparent,#000 20px);mask-image:linear-gradient(to right,transparent,#000 20px)}
