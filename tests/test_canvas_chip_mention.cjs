@@ -417,6 +417,10 @@ async function chipKindsCase(browser, url) {
         await page.locator(chip).click();
         await sleep(320);
         const one = await readPrompt(page, info.dst);
+        const afterMention = await page.evaluate((sel) => { const b = document.querySelector(sel); return b ? { cls: b.className, opacity: getComputedStyle(b).opacity } : null; }, chip);
+        if (kindName === 'group' || kindName === 'stack') {
+            check(kindName + ' 已 @ 之后缩略图是亮的（无 ignored / unref、opacity=1）', !!afterMention && !/\bignored\b|\bunref\b/.test(afterMention.cls) && Number(afterMention.opacity) === 1, afterMention);
+        }
         await page.locator(chip).click();
         await sleep(320);
         const two = await readPrompt(page, info.dst);

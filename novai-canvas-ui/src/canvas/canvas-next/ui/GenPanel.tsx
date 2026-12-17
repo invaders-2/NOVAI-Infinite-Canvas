@@ -13,7 +13,7 @@ import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
 import { stopGate } from "../restore";
 import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
-import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
+import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, expandGroupInputs, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -536,6 +536,23 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const allIns = inputsOf(doc, node.id); const unm = unmentionedInputs(node, allIns);
   const ins = allIns.filter((x) => x.node.kind !== "table"); const tables = allIns.filter((x) => x.node.kind === "table");
   const { roles, ignored } = rolesFor(kind, p, m, ins);
+  /**
+   * 分组 / 堆叠真正发送前会被 expandGroupInputs 展开成成员；顶层 rolesFor 只认图片等 kind，
+   * 会把它一律算 ignored。显示上按展开后的成员重算：只要还有一个成员能发，
+   * 已 @ 的分组 / 堆叠缩略图就不能被画暗（.ignored 的 opacity 在深浅色主题下一样）。
+   */
+  const groupedIgnored = (() => {
+    if (!ins.some((x) => x.node.kind === "group")) return null;
+    const exp = expandGroupInputs(doc, ins);
+    const expIgnored = rolesFor(kind, p, m, exp).ignored;
+    const byEdge = new Map<string, boolean>();
+    for (const x of ins) if (x.node.kind === "group") {
+      const ids = exp.filter((e) => e.edge.id.startsWith(x.edge.id + ":")).map((e) => e.edge.id);
+      byEdge.set(x.edge.id, ids.length === 0 || ids.every((id) => expIgnored.has(id)));
+    }
+    return byEdge;
+  })();
+  const displayIgnored = (x: InputRef) => (x.node.kind === "group" && groupedIgnored ? groupedIgnored.get(x.edge.id) === true : ignored.has(x.edge.id));
   const imgIns = ins.filter((x) => x.node.kind === "image");
   const originalSource = useSourceBox(node, kind);
   // 原图比例：量到源图尺寸就记进 params.sourceSize（图片是请求要发的显式 WxH，视频只当比例备忘），
@@ -833,7 +850,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           {slot("first", "首帧", first)}
           {hasLast ? <><button className="vp-swap tipB" data-p="vswap" data-fram-swap data-tip="交换首尾帧" disabled={busy || !first || !last} onClick={swap}><Icon name="branch" size="xs" /></button>{slot("last", "尾帧", last)}</> : null}
           {/* 连进来的图片 / 视频：在首尾帧旁边以缩略图列出（视频带播放角标）。左键点一下插入 / 重复插入 @ 引用，定位和移除在右键菜单 */}
-          {others.map((x) => { const src = srcOf(x.node); const dropped = ignored.has(x.edge.id); const cnt = refCounts.get(x.node.id) || 0; return (
+          {others.map((x) => { const src = srcOf(x.node); const dropped = displayIgnored(x); const cnt = refCounts.get(x.node.id) || 0; return (
             <button key={x.edge.id} className={"vp-thumb has vp-in" + (dropped ? " ignored" : "")} data-in={x.edge.id} data-dropped={dropped ? "1" : undefined}
               aria-label={(dropped ? "超出当前方式的参考上限，这次不会发送；" : "") + (cnt ? `已引用 ${cnt} 次，点一下再插入一个：` : "点一下，在提示词里 @ 引用（可重复）：") + title(x.node)}
               title={cnt ? "已引用 " + cnt + " 次 · 再点插入一个" : "点一下，在提示词里 @ 引用（可重复）" + (dropped ? " · 这次不会发送" : "")} disabled={busy}
@@ -987,7 +1004,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
       <button className={"sq tipT" + (pick === node.id ? " on" : "")} data-p="pick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; if (expanded) closeExpanded(); store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
       <div className={"vp-strip" + (stripFade.left ? " is-fade-left" : "") + (stripFade.right ? " is-fade-right" : "")} ref={stripRef} onScroll={syncStripFade} role="group" aria-label="输入缩略图，可横向滑动查看更多">
         {ins.map((x) => { const src = srcOf(x.node); const cnt = refCounts.get(x.node.id) || 0; const runTip = unm.has(x.edge.id) ? " · 这次不会发送" : ""; return (
-          <button key={x.edge.id} className={"sq chip-in" + " tipT" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (ignored.has(x.edge.id) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id}
+          <button key={x.edge.id} className={"sq chip-in" + " tipT" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (displayIgnored(x) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id}
             data-tip={cnt ? `已引用 ${cnt} 次 · 再点插入一个` : "点一下，在提示词里 @ 引用（可重复）" + runTip} aria-label={unm.has(x.edge.id) ? `「${title(x.node)}」没有在提示词里 @ 引用，这次不会发送` : title(x.node)} draggable={false}
             onPointerDown={(e) => { peekOff(); onChipDown(e, x.edge.id, x.node.id); }} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); peekOff(); chipMenu(x.edge.id, e.currentTarget); }} onPointerEnter={(e) => { store.setUI({ hlEdge: x.edge.id, hlNode: x.node.id }); peekOn(x.node.id, e.currentTarget); }} onPointerLeave={() => { store.setUI({ hlEdge: null, hlNode: null }); peekOff(); }}>
             {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
