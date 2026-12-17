@@ -822,6 +822,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
             <span className="x" data-rm onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
           </button>); })}
         <button className="vp-add tipB" data-p="addin" data-tip="添加参考图" onClick={(e) => addMenu(e.currentTarget)}><Icon name="plus" size="s" /></button>
+        {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
         {peekView}
         {expanded ? (
           <div className="gp-exp-tools">
@@ -831,7 +832,6 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         ) : (
           <button ref={expandBtnRef} className="pv-open tipB" data-p="preview" data-tip="展开节点编辑器" title="展开节点编辑器" aria-label="展开节点编辑器" onClick={() => setExpanded(true)}><PromptFullscreenIcon size={16} /></button>
         )}
-        {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
       </div>
       <div className="gp-mid">
         <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />

@@ -96,6 +96,7 @@ const PROVIDER = [{
 const REQUIRED_SHOTS = [
     '01-image-expanded.png', '02-text-expanded.png', '03-video-expanded.png', '04-audio-expanded.png',
     '05-image-popover-and-preset-modal.png', '06-image-expanded-light.png', '07-image-expanded-dark.png',
+    '09-video-collapsed.png',
 ];
 
 /* ───────── 起服务 / 收尾 ───────── */
@@ -465,6 +466,24 @@ async function sectionR2() {
                 });
             } catch (e) { window.__r2ClipErr = String(e); }
         });
+
+        /* 回归：视频未展开时「展开节点编辑器」按钮要在 #gp 顶栏右上角，不能跟在 + 号后面 */
+        await page.evaluate((id) => window.__cn.setUI({ sel: new Set([id]), pick: null }), ids.VID);
+        await page.waitForSelector('#gp .vp-top [data-p="preview"]', { timeout: 8000 });
+        const vCollapsed = await page.evaluate(() => {
+            const gp = document.querySelector('#gp'); const btn = gp.querySelector('.vp-top [data-p="preview"]');
+            const add = gp.querySelector('.vp-top [data-p="addin"]'); const swap = gp.querySelector('.vp-top [data-p="vswap"]');
+            const gr = gp.getBoundingClientRect(); const r = btn.getBoundingClientRect(); const ar = add.getBoundingClientRect(); const sr = swap.getBoundingClientRect();
+            return { rightGap: gr.right - r.right, topGap: r.top - gr.top, w: r.width, h: r.height,
+                afterAdd: r.left >= ar.right, afterSwap: r.left >= sr.right,
+                rightmost: !Array.from(btn.parentElement.children).some((el) => el !== btn && el.getBoundingClientRect().right > r.right + 0.5) };
+        });
+        ok(vCollapsed.afterAdd && vCollapsed.afterSwap && vCollapsed.rightmost, '视频未展开：展开按钮在整排输入之后、是 .vp-top 最右元素（不再跟在 + 号后面）', vCollapsed);
+        ok(vCollapsed.rightGap >= 0 && vCollapsed.rightGap <= 12, '视频未展开：展开按钮右缘贴 #gp 右缘（≤12px）', { gap: vCollapsed.rightGap });
+        ok(vCollapsed.topGap >= 0 && vCollapsed.topGap <= 16, '视频未展开：展开按钮贴 #gp 顶缘（≤16px）', { gap: vCollapsed.topGap });
+        ok(Math.abs(vCollapsed.w - 32) <= 1 && Math.abs(vCollapsed.h - 32) <= 1, '视频未展开：展开按钮仍为 32×32', { w: vCollapsed.w, h: vCollapsed.h });
+        say('    [视频未展开按钮实测] rightGap=' + vCollapsed.rightGap.toFixed(2) + ' topGap=' + vCollapsed.topGap.toFixed(2) + ' 宽=' + vCollapsed.w + ' 高=' + vCollapsed.h);
+        await shot(page, '09-video-collapsed.png');
 
         const kinds = [['image', ids.IMG, '图片'], ['text', ids.TXT, '文本'], ['video', ids.VID, '视频'], ['audio', ids.AUD, '音频']];
         for (const [kind, id, name] of kinds) {

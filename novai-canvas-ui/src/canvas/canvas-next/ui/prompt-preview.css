@@ -48,6 +48,8 @@
 .cn-root .pv-open svg{display:block}
 /* 图片 / 文本面板：未展开时这颗展开入口贴右上角（离面板 8px），不用 transform（会和 hover/active 的 transform 冲突） */
 .cn-root .gp-in .pv-open{align-self:flex-start;margin:-4px -4px 0 auto}
+/* 视频面板：未展开时「展开节点编辑器」也贴顶栏右上角（缩略图再多也推到最右，不再跟在 + 号后面） */
+.cn-root .vp-top>.pv-open{align-self:flex-start;margin:-4px -4px 0 auto;flex:0 0 auto}
 /* 提示 / 警告 / 批量卡与正文同一条 24px 竖线；只作用于 .gp-mid 的直接子卡，不动 BatchPanel 内层小警告 */
 .cn-root .gp-exp-panel .gp-mid>.gp-note,
 .cn-root .gp-exp-panel .gp-mid>.gp-warn,

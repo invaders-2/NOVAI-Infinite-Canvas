@@ -196,4 +196,12 @@ ok(css.includes('.cn-root .gp-exp-panel>.gp-in,.cn-root .gp-exp-panel>.vp-top{po
 ok(css.includes('.cn-root .gp-exp-panel>.gp-in .tipT[data-tip]:after{top:calc(100% + 8px);bottom:auto}'), '展开态 .gp-in 内所有 tipT 气泡统一向下（top calc(100%+8px) / bottom auto）');
 ok(css.includes('.cn-root .gp-exp-panel>.gp-in>[data-p="pick"][data-tip]:after,') && css.includes('.cn-root .gp-exp-panel>.vp-top>[data-p="vpick"][data-tip]:after{left:0;transform:none}'), '展开态最左吸管 pick / vpick 气泡 left:0 / transform:none 左对齐，不向左溢出面板');
 
+section('12. 视频未展开态「展开节点编辑器」固定顶栏右上角');
+ok(css.includes('.cn-root .vp-top>.pv-open{align-self:flex-start;margin:-4px -4px 0 auto;flex:0 0 auto}'), '视频未展开态的 .vp-top>.pv-open 用 margin-left:auto 贴右上角（复用 -4px 贴角）');
+ok(!css.includes('.cn-root .vp-top .pv-open{'), '不用后代选择器：只作用于 .vp-top 的直接子按钮，不误伤展开态 .gp-exp-tools 里的复制 / 收起');
+const vidBranch = panel.slice(panel.indexOf('if (kind === "video") {'), panel.indexOf('const pill = (k: string'));
+const vTop = vidBranch.slice(vidBranch.indexOf('<div className="vp-top">'), vidBranch.indexOf('<div className="gp-mid">'));
+ok(vTop.indexOf('data-p="object-replace"') >= 0 && vTop.indexOf('data-p="object-replace"') < vTop.indexOf('{peekView}') && vTop.indexOf('{peekView}') < vTop.indexOf('{expanded ? ('), '视频顶栏顺序：+ 号 → 对象替换 → peek → expanded 条件（展开按钮在行末）');
+ok(/\)\}\s*<\/div>\s*$/.test(vTop), '视频顶栏以 expanded 条件收尾：展开按钮之后不再有流内按钮，固定在最右');
+
 console.log('\n[test_canvas_prompt_expand] 通过 ' + n + ' 项；全部通过 ✓');
