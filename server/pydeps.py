@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import site
+import ssl
 import subprocess
 import sys
 import threading
@@ -194,6 +195,20 @@ def _human_size(value: int) -> str:
     return "%.0f MB" % (value / 1048576.0)
 
 
+def _ssl_context():
+    """HTTPS 证书上下文：优先用随包的 certifi CA。
+
+    macOS 安装版（PyInstaller）里 OpenSSL 的默认证书路径不存在，urllib 的默认上下文会报
+    CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate。requests 走的就是
+    certifi，这里保持一致；没有 certifi 的开发环境仍回退系统默认证书。
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:  # noqa: BLE001 - 证书文件缺失时退回系统证书，错误仍是可读的 SSL 报错
+        return ssl.create_default_context()
+
+
 def _wheel_url(item: dict, sources: dict) -> str:
     if sources["base_url"]:
         return sources["base_url"] + "/" + urllib.parse.quote(item["filename"])
@@ -203,7 +218,7 @@ def _wheel_url(item: dict, sources: dict) -> str:
     version = urllib.parse.quote(str(item.get("version") or ""))
     url = "%s/%s/%s/json" % (sources["index_base"], package, version)
     try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
+        with urllib.request.urlopen(url, timeout=30, context=_ssl_context()) as resp:
             payload = json.loads(resp.read().decode("utf-8", "replace"))
     except (urllib.error.URLError, OSError, ValueError) as err:
         raise RuntimeError("连接下载源失败（%s）：%s" % (url, err)) from err
@@ -229,7 +244,7 @@ def _download(item: dict, dest_dir: str, sources: dict, progress) -> str:
     part = dest + ".part"
     try:
         request = urllib.request.Request(url, headers={"User-Agent": "NOVAI-pydeps/1.0"})
-        with urllib.request.urlopen(request, timeout=60) as resp, open(part, "wb") as handle:
+        with urllib.request.urlopen(request, timeout=60, context=_ssl_context()) as resp, open(part, "wb") as handle:
             while True:
                 chunk = resp.read(DOWNLOAD_CHUNK)
                 if not chunk:

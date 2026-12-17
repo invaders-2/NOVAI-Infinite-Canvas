@@ -310,6 +310,76 @@ class SplitDepsRouteTests(unittest.TestCase):
         self.assertEqual(downloaded, ["opencv-python-headless", "onnxruntime", "protobuf"])
         self.assertEqual(pydeps.install_state()["state"], "done")
 
+    def test_ssl_context_uses_certifi_ca(self):
+        import certifi
+        seen = {}
+
+        def fake_context(**kwargs):
+            seen.update(kwargs)
+            return "ctx"
+
+        with unittest.mock.patch.object(pydeps.ssl, "create_default_context", side_effect=fake_context):
+            self.assertEqual(pydeps._ssl_context(), "ctx")
+        self.assertEqual(seen.get("cafile"), certifi.where())
+
+    def test_wheel_lookup_passes_ssl_context(self):
+        import json
+        payload = json.dumps({"urls": [{"filename": "coloredlogs-15.0.1-py3-none-any.whl",
+                                         "url": "https://files.pythonhosted.org/packages/x.whl"}]}).encode()
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return payload
+
+        context = object()
+        item = {"filename": "coloredlogs-15.0.1-py3-none-any.whl",
+                "package": "coloredlogs", "version": "15.0.1"}
+        sources = {"base_url": "", "index_base": "https://pypi.org/pypi",
+                   "allow_pypi": True, "source": "pypi"}
+        with unittest.mock.patch.object(pydeps, "_ssl_context", return_value=context), \
+                unittest.mock.patch.object(pydeps.urllib.request, "urlopen",
+                                           return_value=Response()) as called:
+            url = pydeps._wheel_url(item, sources)
+        self.assertEqual(url, "https://files.pythonhosted.org/packages/x.whl")
+        self.assertIs(called.call_args.kwargs.get("context"), context)
+
+    def test_wheel_download_passes_ssl_context(self):
+        body = b"wheel-test-bytes"
+
+        class Response:
+            def __init__(self):
+                self.chunks = [body, b""]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, size=-1):
+                return self.chunks.pop(0) if self.chunks else b""
+
+        context = object()
+        item = {"filename": "x-1.0-py3-none-any.whl", "package": "x", "version": "1.0",
+                "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        sources = {"base_url": "https://mirror.invalid/wheels", "index_base": "",
+                   "allow_pypi": True, "source": "mirror"}
+        target = tempfile.mkdtemp(prefix="novai-pydeps-ssl-test-")
+        with unittest.mock.patch.object(pydeps, "_ssl_context", return_value=context), \
+                unittest.mock.patch.object(pydeps.urllib.request, "urlopen",
+                                           return_value=Response()) as called:
+            path = pydeps._download(item, target, sources, lambda n: None)
+        self.assertEqual(path, os.path.join(target, item["filename"]))
+        self.assertIs(called.call_args.kwargs.get("context"), context)
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), body)
+
 
 class _CloudMattingBase(unittest.TestCase):
     provider = {"id": "apimart", "name": "APIMart", "enabled": True,
