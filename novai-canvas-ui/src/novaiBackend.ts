@@ -773,7 +773,7 @@ export function createNovaiBackend(): CanvasBackend {
     return url;
   };
 
-  /** 大文件走 multipart 原始字节（后端 /api/ai/upload 按类型分档 500MB，图片 50~500MB 会自动压缩） */
+  /** 大文件走 multipart 原始字节（后端 /api/ai/upload 按类型分档 1GB，图片 50MB~1GB 会自动压缩） */
   const uploadAssetFile = async (file: Blob, name: string): Promise<string> => {
     const form = new FormData();
     form.append("files", file, name);
