@@ -143,6 +143,9 @@ for (const token of ['pvPrompt', 'pv-ttl', 'pv-body']) {
 }
 ok(/export function PromptCollapseIcon\(\{ size = 16 \}/.test(icon) && /PromptCollapseIcon[\s\S]*currentColor/.test(icon), 'PromptCollapseIcon 存在，默认 size=16，用 currentColor');
 ok((panel.match(/<PromptCollapseIcon size=\{16\} \/>/g) || []).length === 2, '两条分支展开态都显示 PromptCollapseIcon');
+ok(icon.includes('M469.333333 853.333333v-256') && icon.includes('554.666667 170.666667z') && (icon.match(/<path /g) || []).length === 2, '收起图标已换成用户 2026-12-17 给的新 SVG path（viewBox 1024，单 path）');
+ok(!icon.includes('M200 200L440 440') && !icon.includes('strokeWidth="84"'), '旧的两支箭头路径已移除');
+ok(builtJs.includes('M469.333333 853.333333v-256'), '打包产物 canvas.js 已含新收起图标 path');
 ok((panel.match(/aria-label="收起节点编辑器"/g) || []).length === 2 && (panel.match(/aria-label="展开节点编辑器"/g) || []).length === 2, '展开态按钮 aria-label=收起节点编辑器、未展开=展开节点编辑器');
 ok(editor.includes('onLocate?: (id: string) => void'), 'PromptEditor 暴露 onLocate');
 ok(builtJs.includes('gp-exp-bg') && builtJs.includes('PromptExpandShell'.slice(0, 4)) && builtJs.includes('gp-exp-panel'), '打包产物 canvas.js 已是最新（含 gp-exp-bg / gp-exp-panel）');
