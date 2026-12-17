@@ -726,11 +726,11 @@ async function sectionR4() {
             const cp = p.querySelector('.gp-exp-tools [data-p="copy-prompt"]').getBoundingClientRect();
             return { ...m, stripRight: Math.round(sr.right), addRight: Math.round(ar.right), copyLeft: Math.round(cp.left), addCopyGap: Math.round(cp.left - ar.right) };
         });
-        ok(me30.full > 10, '展开态放宽后能完整显示超过 10 张（实测 ' + me30.full + ' 张）', me30.vis.slice(0, 22));
+        ok(me30.full === 18 && me30.half === 1 && me30.vis[18] === 20, '展开态放宽后完整显示 18 张，第 19 张只露半张（20px）', me30.vis.slice(0, 22));
         ok(me30.clientW >= 850, '展开态缩略图条宽度撑到复制按钮前（clientW ' + me30.clientW + '，未展开上限 488）', me30.clientW);
         ok(me30.addCopyGap >= 0 && me30.addCopyGap <= 24, '缩略图条后的 + 按钮右缘贴到「复制」icon 左侧（间距 ' + me30.addCopyGap + 'px）', me30);
         ok(me30.scrollW > me30.clientW && me30.cls.includes('is-fade-right'), '放不下的缩略图继续横向滑动并在右缘渐隐', me30.cls);
-        say('    [R4 全屏放宽实测] clientW=' + me30.clientW + ' 可见全图=' + me30.full + ' add→copy 间距=' + me30.addCopyGap);
+        say('    [R4 全屏放宽实测] clientW=' + me30.clientW + ' 可见全图=' + me30.full + ' 第19张=' + me30.vis[18] + 'px add→copy 间距=' + me30.addCopyGap);
     });
 }
 
