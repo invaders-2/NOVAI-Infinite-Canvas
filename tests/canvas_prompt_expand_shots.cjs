@@ -688,9 +688,8 @@ async function sectionR4() {
         await page.evaluate(() => { const st = document.querySelector('.gp-exp-panel .vp-strip'); st.scrollLeft = 0; });
         await sleep(200);
         const me = await page.evaluate(() => window.__r4measure('.gp-exp-panel .vp-strip'));
-        ok(me.full === 10 && me.half === 1 && me.vis[10] === 20 && me.vis[11] === 0, '全屏展开态同样只完整显示 10 张，第 11 张半张（20px）', me.vis);
-        ok(me.clientW === 532, '展开态缩略图条 clientWidth=532（gap 8 下也是 10 张 + swap + 半张）', me.clientW);
-        ok(me.cls.includes('is-fade-right') && /linear-gradient/.test(me.mask), '展开态第 11 张半张也有渐隐遮罩', me.cls);
+        ok(me.full === 12 && me.half === 0, '全屏展开后不再受 10 张上限：12 张全部完整显示', me.vis);
+        ok(me.scrollW === me.clientW && !me.cls.includes('is-fade-right'), '12 张在展开态不溢出、不出渐隐', { sw: me.scrollW, cw: me.clientW, cls: me.cls });
         await collapseByButton(page);
 
         await page.evaluate(({ urls }) => {
@@ -705,6 +704,33 @@ async function sectionR4() {
         const m10 = await page.evaluate(() => window.__r4measure('#gp .vp-strip'));
         ok(m10.full === 10 && m10.half === 0, '10 张输入：10 张全部完整显示', m10.vis);
         ok(m10.scrollW === m10.clientW && !m10.cls.includes('is-fade-right'), '10 张时不溢出、不出渐隐', { sw: m10.scrollW, cw: m10.clientW, cls: m10.cls });
+
+        // 全屏展开：缩略图条放宽到右上角「复制」icon 之前（不再受未展开 10 张上限）
+        await page.evaluate(({ urls }) => {
+            const s = window.__cn;
+            const imgs = Array.from({ length: 30 }, (_, i) => s.newNode('image', -900 + (i % 10) * 90, 500 + Math.floor(i / 10) * 90, { title: '满屏图 ' + (i + 1), uploaded: true, hist: [{ url: urls[i % urls.length] }], w: 80, h: 70 }));
+            const v = s.newNode('video', 500, 500, { title: '缩略图条 · 30 张', prompt: '测试三十张。', w: 260, h: 150 });
+            s.addNodes([...imgs, v], imgs.map((im, i) => ({ id: 'e_r4c_' + i, from: im.id, to: v.id })));
+            s.patchGen(v.id, (gg) => ({ params: { ...gg.params, mode: '首尾帧' } }));
+            s.setUI({ sel: new Set([v.id]), pick: null });
+        }, { urls });
+        await sleep(400);
+        await page.locator('#gp [data-p="preview"]').click();
+        await page.waitForSelector('.gp-exp-bg', { timeout: 5000 }); await sleep(350);
+        await page.evaluate(() => { const st = document.querySelector('.gp-exp-panel .vp-strip'); st.scrollLeft = 0; });
+        await sleep(200);
+        const me30 = await page.evaluate(() => {
+            const p = document.querySelector('.gp-exp-panel'); const st = p.querySelector('.vp-strip');
+            const m = window.__r4measure('.gp-exp-panel .vp-strip');
+            const sr = st.getBoundingClientRect(); const ar = p.querySelector('.vp-top [data-p="addin"]').getBoundingClientRect();
+            const cp = p.querySelector('.gp-exp-tools [data-p="copy-prompt"]').getBoundingClientRect();
+            return { ...m, stripRight: Math.round(sr.right), addRight: Math.round(ar.right), copyLeft: Math.round(cp.left), addCopyGap: Math.round(cp.left - ar.right) };
+        });
+        ok(me30.full > 10, '展开态放宽后能完整显示超过 10 张（实测 ' + me30.full + ' 张）', me30.vis.slice(0, 22));
+        ok(me30.clientW >= 850, '展开态缩略图条宽度撑到复制按钮前（clientW ' + me30.clientW + '，未展开上限 488）', me30.clientW);
+        ok(me30.addCopyGap >= 0 && me30.addCopyGap <= 24, '缩略图条后的 + 按钮右缘贴到「复制」icon 左侧（间距 ' + me30.addCopyGap + 'px）', me30);
+        ok(me30.scrollW > me30.clientW && me30.cls.includes('is-fade-right'), '放不下的缩略图继续横向滑动并在右缘渐隐', me30.cls);
+        say('    [R4 全屏放宽实测] clientW=' + me30.clientW + ' 可见全图=' + me30.full + ' add→copy 间距=' + me30.addCopyGap);
     });
 }
 

@@ -30,10 +30,9 @@
 .cn-root .gp-exp-bg .pm-ed.empty:focus:before,.cn-root .gp-exp-bg .pm-ed.empty:focus-within:before{content:attr(data-placeholder);color:var(--fg3);opacity:.9}
 /* 展开态统一网格：顶栏 / 正文 / 底栏共用 24px 竖线；右侧留出「复制 + 收起」工具组的 108px */
 .cn-root .gp-exp-panel>.gp-in,.cn-root .gp-exp-panel>.vp-top{position:relative;z-index:2;gap:8px;padding:var(--exp-py) 108px 14px var(--exp-px)}
-.cn-root .gp-exp-panel>.vp-top{flex-wrap:wrap}
-/* 展开态视频缩略图条：同样 10 张全图 + 第 11 张半张（列间距 8） */
-.cn-root .gp-exp-panel>.vp-top>.vp-strip{gap:8px;max-width:500px}
-.cn-root .gp-exp-panel>.vp-top>.vp-strip.has-swap{max-width:532px}
+.cn-root .gp-exp-panel>.vp-top{flex-wrap:nowrap} /* 缩略图条改为内部滚动后不再整行换行 */
+/* 展开态：缩略图条放宽到右上角「复制」按钮之前（不再吃未展开 10 张的上限，放不下才滑动） */
+.cn-root .gp-exp-panel>.vp-top>.vp-strip{gap:8px;max-width:none}
 .cn-root .gp-exp-tools{position:absolute;top:var(--exp-py);right:var(--exp-px);display:flex;align-items:center;gap:8px}
 .cn-root .gp-exp-panel .gp-exp-tools .pv-open{margin:0;align-self:auto;flex:0 0 auto}
 /* 右上角两颗按钮的提示气泡都靠右对齐，别把不可见的 tooltip 伪元素撑出横向滚动 */

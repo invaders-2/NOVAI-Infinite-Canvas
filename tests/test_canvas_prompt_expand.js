@@ -211,7 +211,8 @@ ok(panel.includes('el.addEventListener("wheel", onWheel, { passive: false })') &
 ok(baseCss.includes('.cn-root .vp-strip{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:460px;overflow-x:auto;') && baseCss.includes('.cn-root .vp-strip.has-swap{max-width:488px}'), '未展开缩略图条 max-width 460 / 488（10 张全图 + 20px 半张，gap 4）');
 ok(baseCss.includes('.cn-root .vp-strip::-webkit-scrollbar{display:none}') && baseCss.includes('scrollbar-width:none'), '缩略图条隐藏滚动条，横向可滚动');
 ok(baseCss.includes('.cn-root .vp-strip.is-fade-right{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent)}'), '右侧 20px 渐隐遮罩（第 11 张半张）');
-ok(css.includes('.cn-root .gp-exp-panel>.vp-top>.vp-strip{gap:8px;max-width:500px}') && css.includes('.cn-root .gp-exp-panel>.vp-top>.vp-strip.has-swap{max-width:532px}'), '展开态缩略图条 gap 8 时上限 500 / 532（同样 10 全张 + 半张）');
+ok(css.includes('.cn-root .gp-exp-panel>.vp-top>.vp-strip{gap:8px;max-width:none}') && !css.includes('max-width:532px'), '展开态缩略图条放宽到右上角复制按钮前：max-width:none（不再吃 10 张上限）');
+ok(css.includes('.cn-root .gp-exp-panel>.vp-top{flex-wrap:nowrap}'), '展开态顶栏不换行，溢出交给缩略图条内部滚动');
 const stripAt = vTop.indexOf('<div className={"vp-strip"');
 ok(stripAt > 0 && vTop.indexOf('data-p="vpick"') < stripAt && stripAt < vTop.indexOf('className="vp-add tipB"'), 'vp-strip 位于取图按钮与 + 之间，+ / 全屏按钮在滚动区外');
 
