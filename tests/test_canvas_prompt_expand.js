@@ -204,4 +204,15 @@ const vTop = vidBranch.slice(vidBranch.indexOf('<div className="vp-top">'), vidB
 ok(vTop.indexOf('data-p="object-replace"') >= 0 && vTop.indexOf('data-p="object-replace"') < vTop.indexOf('{peekView}') && vTop.indexOf('{peekView}') < vTop.indexOf('{expanded ? ('), '视频顶栏顺序：+ 号 → 对象替换 → peek → expanded 条件（展开按钮在行末）');
 ok(/\)\}\s*<\/div>\s*$/.test(vTop), '视频顶栏以 expanded 条件收尾：展开按钮之后不再有流内按钮，固定在最右');
 
+section('13. 视频顶栏缩略图条：10 张全图 + 第 11 张半张渐隐 + 横向滚动');
+ok(panel.includes('className={"vp-strip" + (hasLast ? " has-swap" : "") + (stripFade.left ? " is-fade-left" : "") + (stripFade.right ? " is-fade-right" : "")}') && panel.includes('ref={stripRef}') && panel.includes('onScroll={syncStripFade}'), '视频缩略图条 .vp-strip 带左右渐隐 class、ref、onScroll');
+ok(panel.includes('const syncStripFade = () => {') && panel.includes('el.scrollWidth - el.clientWidth - el.scrollLeft > 1') && panel.includes('const left = el.scrollLeft > 1;'), 'syncStripFade 按实际可滚动方向切左右渐隐');
+ok(panel.includes('el.addEventListener("wheel", onWheel, { passive: false })') && panel.includes('el.scrollLeft += e.deltaY'), '鼠标纵向滚轮转成缩略图条横向滑动');
+ok(baseCss.includes('.cn-root .vp-strip{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:460px;overflow-x:auto;') && baseCss.includes('.cn-root .vp-strip.has-swap{max-width:488px}'), '未展开缩略图条 max-width 460 / 488（10 张全图 + 20px 半张，gap 4）');
+ok(baseCss.includes('.cn-root .vp-strip::-webkit-scrollbar{display:none}') && baseCss.includes('scrollbar-width:none'), '缩略图条隐藏滚动条，横向可滚动');
+ok(baseCss.includes('.cn-root .vp-strip.is-fade-right{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent)}'), '右侧 20px 渐隐遮罩（第 11 张半张）');
+ok(css.includes('.cn-root .gp-exp-panel>.vp-top>.vp-strip{gap:8px;max-width:500px}') && css.includes('.cn-root .gp-exp-panel>.vp-top>.vp-strip.has-swap{max-width:532px}'), '展开态缩略图条 gap 8 时上限 500 / 532（同样 10 全张 + 半张）');
+const stripAt = vTop.indexOf('<div className={"vp-strip"');
+ok(stripAt > 0 && vTop.indexOf('data-p="vpick"') < stripAt && stripAt < vTop.indexOf('className="vp-add tipB"'), 'vp-strip 位于取图按钮与 + 之间，+ / 全屏按钮在滚动区外');
+
 console.log('\n[test_canvas_prompt_expand] 通过 ' + n + ' 项；全部通过 ✓');

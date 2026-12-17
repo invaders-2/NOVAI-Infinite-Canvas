@@ -418,6 +418,13 @@
 .cn-root .mb-btn.icon-only{width:26px;height:26px;padding:0;justify-content:center}
 .cn-root #gp.gp-video{width:min(640px,calc(100% - 16px));max-height:calc(100% - 16px);padding:10px}
 .cn-root .vp-top{display:flex;align-items:center;gap:6px;padding:2px 0 8px}
+/* 视频顶栏缩略图条：最多完整显示 10 张 + 第 11 张半张（最后 20px 渐隐），其余横向滑动；+ / 全屏按钮留在滚动区外 */
+.cn-root .vp-strip{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:460px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.cn-root .vp-strip.has-swap{max-width:488px}
+.cn-root .vp-strip::-webkit-scrollbar{display:none}
+.cn-root .vp-strip.is-fade-right{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent)}
+.cn-root .vp-strip.is-fade-left{-webkit-mask-image:linear-gradient(to right,transparent,#000 20px);mask-image:linear-gradient(to right,transparent,#000 20px)}
+.cn-root .vp-strip.is-fade-left.is-fade-right{-webkit-mask-image:linear-gradient(to right,transparent,#000 20px,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to right,transparent,#000 20px,#000 calc(100% - 20px),transparent)}
 .cn-root .vp-pick{flex:none;width:40px;height:40px;border-radius:9px;display:grid;place-items:center;background:var(--sunken);color:var(--fg2)}
 .cn-root .vp-pick:hover,.cn-root .vp-pick.on{background:var(--hover);color:var(--hi)}
 .cn-root .vp-thumb{position:relative;flex:none;width:40px;height:40px;aspect-ratio:1;border-radius:9px;border:1px dashed rgba(var(--ink),.22);background:var(--sunken);color:var(--fg3);display:grid;place-items:center;overflow:hidden}

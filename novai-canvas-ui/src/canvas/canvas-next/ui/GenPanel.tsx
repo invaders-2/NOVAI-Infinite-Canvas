@@ -558,6 +558,28 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const copiedTimer = useRef(0);
   /** 缩略图直接操作提示词里的引用胶囊 */
   const edRef = useRef<PromptEditorHandle>(null);
+  /** 视频顶栏缩略图条：超过 10 张只露 10 张全图 + 第 11 张半张，其余靠横向滑动 */
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [stripFade, setStripFade] = useState({ left: false, right: false });
+  const syncStripFade = () => {
+    const el = stripRef.current; if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
+    setStripFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  };
+  useLayoutEffect(() => { syncStripFade(); });
+  useEffect(() => {
+    const el = stripRef.current; if (!el) return;
+    const ro = new ResizeObserver(syncStripFade); ro.observe(el);
+    // 鼠标纵向滚轮也换算成横向滑动（触控板左右滑走原生滚动）
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY) || el.scrollWidth <= el.clientWidth) return;
+      if (!e.deltaY) return;
+      e.preventDefault(); el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => { ro.disconnect(); el.removeEventListener("wheel", onWheel); };
+  }, [kind, expanded]); // 展开态换 portal 后缩略图条会重建，滚动监听 / RO 要跟着挂到新元素上
   /** 每个上游在 draft 里被整节点 @ 了几次（@{id#段落} 不算）；只用于提示文案，不参与插入判断 */
   const refCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -807,20 +829,22 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     return wrapPanel(<>
       <div className="vp-top">
         <button className={"vp-pick tipB" + (pick === node.id ? " on" : "")} data-p="vpick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; if (expanded) closeExpanded(); store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
-        {slot("first", "首帧", first)}
-        {hasLast ? <><button className="vp-swap tipB" data-p="vswap" data-fram-swap data-tip="交换首尾帧" disabled={busy || !first || !last} onClick={swap}><Icon name="branch" size="xs" /></button>{slot("last", "尾帧", last)}</> : null}
-        {/* 连进来的图片 / 视频：在首尾帧旁边以缩略图列出（视频带播放角标）。左键点一下插入 / 重复插入 @ 引用，定位和移除在右键菜单 */}
-        {others.map((x) => { const src = srcOf(x.node); const dropped = ignored.has(x.edge.id); const cnt = refCounts.get(x.node.id) || 0; return (
-          <button key={x.edge.id} className={"vp-thumb has vp-in" + (dropped ? " ignored" : "")} data-in={x.edge.id} data-dropped={dropped ? "1" : undefined}
-            aria-label={(dropped ? "超出当前方式的参考上限，这次不会发送；" : "") + (cnt ? `已引用 ${cnt} 次，点一下再插入一个：` : "点一下，在提示词里 @ 引用（可重复）：") + title(x.node)}
-            title={cnt ? "已引用 " + cnt + " 次 · 再点插入一个" : "点一下，在提示词里 @ 引用（可重复）" + (dropped ? " · 这次不会发送" : "")} disabled={busy}
-            onPointerDown={(e) => { if (e.button !== 0) { e.stopPropagation(); return; } e.preventDefault(); }}
-            onPointerUp={(e) => { if (e.button !== 0 || (e.target as HTMLElement).closest("[data-rm]")) return; e.stopPropagation(); peekOff(); if (mentionable(x.node)) edRef.current?.insertMention(x.node.id); }}
-            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); peekOff(); inputMenu(x, e.currentTarget); }}
-            onPointerEnter={(e) => peekOn(x.node.id, e.currentTarget)} onPointerLeave={peekOff}>
-            {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
-            <span className="x" data-rm onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
-          </button>); })}
+        <div className={"vp-strip" + (hasLast ? " has-swap" : "") + (stripFade.left ? " is-fade-left" : "") + (stripFade.right ? " is-fade-right" : "")} ref={stripRef} onScroll={syncStripFade} role="group" aria-label="输入缩略图，可横向滑动查看更多">
+          {slot("first", "首帧", first)}
+          {hasLast ? <><button className="vp-swap tipB" data-p="vswap" data-fram-swap data-tip="交换首尾帧" disabled={busy || !first || !last} onClick={swap}><Icon name="branch" size="xs" /></button>{slot("last", "尾帧", last)}</> : null}
+          {/* 连进来的图片 / 视频：在首尾帧旁边以缩略图列出（视频带播放角标）。左键点一下插入 / 重复插入 @ 引用，定位和移除在右键菜单 */}
+          {others.map((x) => { const src = srcOf(x.node); const dropped = ignored.has(x.edge.id); const cnt = refCounts.get(x.node.id) || 0; return (
+            <button key={x.edge.id} className={"vp-thumb has vp-in" + (dropped ? " ignored" : "")} data-in={x.edge.id} data-dropped={dropped ? "1" : undefined}
+              aria-label={(dropped ? "超出当前方式的参考上限，这次不会发送；" : "") + (cnt ? `已引用 ${cnt} 次，点一下再插入一个：` : "点一下，在提示词里 @ 引用（可重复）：") + title(x.node)}
+              title={cnt ? "已引用 " + cnt + " 次 · 再点插入一个" : "点一下，在提示词里 @ 引用（可重复）" + (dropped ? " · 这次不会发送" : "")} disabled={busy}
+              onPointerDown={(e) => { if (e.button !== 0) { e.stopPropagation(); return; } e.preventDefault(); }}
+              onPointerUp={(e) => { if (e.button !== 0 || (e.target as HTMLElement).closest("[data-rm]")) return; e.stopPropagation(); peekOff(); if (mentionable(x.node)) edRef.current?.insertMention(x.node.id); }}
+              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); peekOff(); inputMenu(x, e.currentTarget); }}
+              onPointerEnter={(e) => peekOn(x.node.id, e.currentTarget)} onPointerLeave={peekOff}>
+              {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
+              <span className="x" data-rm onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
+            </button>); })}
+        </div>
         <button className="vp-add tipB" data-p="addin" data-tip="添加参考图" onClick={(e) => addMenu(e.currentTarget)}><Icon name="plus" size="s" /></button>
         {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
         {peekView}

@@ -629,6 +629,85 @@ async function sectionR3() {
     });
 }
 
+/* ───────── R4. 视频顶栏缩略图条：10 张全图 + 第 11 张半张渐隐 + 滑动 ───────── */
+async function sectionR4() {
+    section('R4. 视频顶栏缩略图条：10 张全图 + 第 11 张半张渐变 + 横向滑动，+/全屏留在滚动区外');
+    await withPage('节点编辑器展开验收 · 缩略图条 10+半张', async (page) => {
+        const urls = Array.from({ length: 12 }, (_, i) => svgUrl(i % 2 ? '#f6a15b' : '#5578c8', i % 2 ? '#c9365a' : '#2a3f73', 'T' + (i + 1)));
+        await page.evaluate(({ urls }) => {
+            window.__r4measure = (sel) => {
+                const st = document.querySelector(sel);
+                if (!st) return { missing: true };
+                const sr = st.getBoundingClientRect();
+                const vis = [...st.querySelectorAll('.vp-thumb')].map((t) => { const r = t.getBoundingClientRect(); return Math.round(Math.max(0, Math.min(r.right, sr.right) - Math.max(r.left, sr.left))); });
+                const cs = getComputedStyle(st);
+                return { cls: st.className, clientW: st.clientWidth, scrollW: st.scrollWidth, scrollLeft: st.scrollLeft, vis,
+                    full: vis.filter((v) => v >= 39).length, half: vis.filter((v) => v > 1 && v < 39).length,
+                    mask: cs.maskImage || cs.webkitMaskImage || '' };
+            };
+            const s = window.__cn;
+            const imgs = urls.map((url, i) => s.newNode('image', -900 + i * 90, -300, { title: '容量图 ' + (i + 1), uploaded: true, hist: [{ url }], w: 80, h: 70 }));
+            const v = s.newNode('video', 500, -300, { title: '缩略图条 · 12 张', prompt: '测试缩略图条。', w: 260, h: 150 });
+            s.addNodes([...imgs, v], imgs.map((im, i) => ({ id: 'e_r4_' + i, from: im.id, to: v.id })));
+            s.patchGen(v.id, (gg) => ({ params: { ...gg.params, mode: '首尾帧' } }));
+            s.setUI({ sel: new Set([v.id]), pick: null });
+        }, { urls });
+        await sleep(400);
+        const m0 = await page.evaluate(() => {
+            const m = window.__r4measure('#gp .vp-strip');
+            const gp = document.querySelector('#gp'); const st = gp.querySelector('.vp-strip'); const sr = st.getBoundingClientRect(); const gr = gp.getBoundingClientRect();
+            const ar = gp.querySelector('.vp-top [data-p="addin"]').getBoundingClientRect(); const pr = gp.querySelector('.vp-top [data-p="preview"]').getBoundingClientRect();
+            return { ...m, addVis: ar.right <= gr.right + 1 && ar.left >= sr.right, prevVis: pr.right <= gr.right + 1, prevAfterAdd: pr.left >= ar.right };
+        });
+        ok(!m0.missing, '视频顶栏存在 .vp-strip 缩略图条容器', m0);
+        ok(m0.full === 10, '12 张输入：缩略图条只完整显示 10 张', m0.vis);
+        ok(m0.half === 1 && m0.vis[10] === 20 && m0.vis[11] === 0, '第 11 张只露半张（20px），第 12 张完全在可视区外', m0.vis);
+        ok(m0.scrollW > m0.clientW && m0.scrollLeft === 0, '缩略图条可横向滚动（scrollWidth ' + m0.scrollW + ' > clientWidth ' + m0.clientW + '）', m0);
+        ok(m0.cls.includes('is-fade-right') && /linear-gradient/.test(m0.mask), '第 11 张半张带 linear-gradient 渐隐遮罩', { cls: m0.cls, mask: m0.mask.slice(0, 120) });
+        ok(m0.addVis && m0.prevVis && m0.prevAfterAdd, '+ 和全屏按钮仍在缩略图条右侧且都可见（不随缩略图滚动）', m0);
+        say('    [R4 初始实测] full=' + m0.full + ' half=' + m0.half + ' 第11张宽=' + m0.vis[10] + ' clientW=' + m0.clientW + ' scrollW=' + m0.scrollW);
+
+        await page.evaluate(() => { const st = document.querySelector('#gp .vp-strip'); st.scrollLeft = st.scrollWidth; });
+        await sleep(300);
+        const m1 = await page.evaluate(() => window.__r4measure('#gp .vp-strip'));
+        ok(m1.scrollLeft > 0, '设 scrollLeft 后缩略图条确实滚动了（scrollLeft=' + m1.scrollLeft + '）', m1.scrollLeft);
+        ok(m1.cls.includes('is-fade-left') && !m1.cls.includes('is-fade-right'), '滚到最右：左边出现渐隐、右边渐隐撤掉', m1.cls);
+        ok(m1.vis[m1.vis.length - 1] === 40, '滚到最右后最后一张完整露出', m1.vis);
+
+        await page.evaluate(() => { document.querySelector('#gp .vp-strip').scrollLeft = 0; });
+        await sleep(200);
+        const box = await page.locator('#gp .vp-strip').boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, 120);
+        await sleep(350);
+        const ws = await page.evaluate(() => document.querySelector('#gp .vp-strip').scrollLeft);
+        ok(ws > 0, '鼠标滚轮在缩略图条上纵向滚动 → 横向滚动（scrollLeft=' + ws + '）', ws);
+
+        await page.locator('#gp [data-p="preview"]').click();
+        await page.waitForSelector('.gp-exp-bg', { timeout: 5000 }); await sleep(350);
+        await page.evaluate(() => { const st = document.querySelector('.gp-exp-panel .vp-strip'); st.scrollLeft = 0; });
+        await sleep(200);
+        const me = await page.evaluate(() => window.__r4measure('.gp-exp-panel .vp-strip'));
+        ok(me.full === 10 && me.half === 1 && me.vis[10] === 20 && me.vis[11] === 0, '全屏展开态同样只完整显示 10 张，第 11 张半张（20px）', me.vis);
+        ok(me.clientW === 532, '展开态缩略图条 clientWidth=532（gap 8 下也是 10 张 + swap + 半张）', me.clientW);
+        ok(me.cls.includes('is-fade-right') && /linear-gradient/.test(me.mask), '展开态第 11 张半张也有渐隐遮罩', me.cls);
+        await collapseByButton(page);
+
+        await page.evaluate(({ urls }) => {
+            const s = window.__cn;
+            const imgs = urls.map((url, i) => s.newNode('image', -900 + i * 90, 100, { title: '十张图 ' + (i + 1), uploaded: true, hist: [{ url }], w: 80, h: 70 }));
+            const v = s.newNode('video', 500, 100, { title: '缩略图条 · 10 张', prompt: '测试十张。', w: 260, h: 150 });
+            s.addNodes([...imgs, v], imgs.map((im, i) => ({ id: 'e_r4b_' + i, from: im.id, to: v.id })));
+            s.patchGen(v.id, (gg) => ({ params: { ...gg.params, mode: '首尾帧' } }));
+            s.setUI({ sel: new Set([v.id]), pick: null });
+        }, { urls: urls.slice(0, 10) });
+        await sleep(400);
+        const m10 = await page.evaluate(() => window.__r4measure('#gp .vp-strip'));
+        ok(m10.full === 10 && m10.half === 0, '10 张输入：10 张全部完整显示', m10.vis);
+        ok(m10.scrollW === m10.clientW && !m10.cls.includes('is-fade-right'), '10 张时不溢出、不出渐隐', { sw: m10.scrollW, cw: m10.clientW, cls: m10.cls });
+    });
+}
+
 /* ───────── B. z-index + 05 预设弹窗 ───────── */
 async function sectionB() {
     section('B. z-index 阶梯 / #pop 盖在展开面板上 / 05 预设面板 + 添加预设 #modal');
@@ -1121,6 +1200,7 @@ async function sectionM() {
         await sectionA();
         await sectionR2();
         await sectionR3();
+        await sectionR4();
         await sectionB();
         await sectionC();
         await sectionD();
