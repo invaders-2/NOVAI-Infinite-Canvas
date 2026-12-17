@@ -985,14 +985,16 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   return wrapPanel(<>
     <div className="gp-in">
       <button className={"sq tipT" + (pick === node.id ? " on" : "")} data-p="pick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; if (expanded) closeExpanded(); store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
-      {ins.map((x) => { const src = srcOf(x.node); const cnt = refCounts.get(x.node.id) || 0; const runTip = unm.has(x.edge.id) ? " · 这次不会发送" : ""; return (
-        <button key={x.edge.id} className={"sq chip-in" + " tipT" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (ignored.has(x.edge.id) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id}
-          data-tip={cnt ? `已引用 ${cnt} 次 · 再点插入一个` : "点一下，在提示词里 @ 引用（可重复）" + runTip} aria-label={unm.has(x.edge.id) ? `「${title(x.node)}」没有在提示词里 @ 引用，这次不会发送` : title(x.node)} draggable={false}
-          onPointerDown={(e) => { peekOff(); onChipDown(e, x.edge.id, x.node.id); }} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); peekOff(); chipMenu(x.edge.id, e.currentTarget); }} onPointerEnter={(e) => { store.setUI({ hlEdge: x.edge.id, hlNode: x.node.id }); peekOn(x.node.id, e.currentTarget); }} onPointerLeave={() => { store.setUI({ hlEdge: null, hlNode: null }); peekOff(); }}>
-          {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
-          <span className="ord">{x.order + 1}</span>
-          <span className="x" data-rm={x.edge.id} onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
-        </button>); })}
+      <div className={"vp-strip" + (stripFade.left ? " is-fade-left" : "") + (stripFade.right ? " is-fade-right" : "")} ref={stripRef} onScroll={syncStripFade} role="group" aria-label="输入缩略图，可横向滑动查看更多">
+        {ins.map((x) => { const src = srcOf(x.node); const cnt = refCounts.get(x.node.id) || 0; const runTip = unm.has(x.edge.id) ? " · 这次不会发送" : ""; return (
+          <button key={x.edge.id} className={"sq chip-in" + " tipT" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (ignored.has(x.edge.id) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id}
+            data-tip={cnt ? `已引用 ${cnt} 次 · 再点插入一个` : "点一下，在提示词里 @ 引用（可重复）" + runTip} aria-label={unm.has(x.edge.id) ? `「${title(x.node)}」没有在提示词里 @ 引用，这次不会发送` : title(x.node)} draggable={false}
+            onPointerDown={(e) => { peekOff(); onChipDown(e, x.edge.id, x.node.id); }} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); peekOff(); chipMenu(x.edge.id, e.currentTarget); }} onPointerEnter={(e) => { store.setUI({ hlEdge: x.edge.id, hlNode: x.node.id }); peekOn(x.node.id, e.currentTarget); }} onPointerLeave={() => { store.setUI({ hlEdge: null, hlNode: null }); peekOff(); }}>
+            {x.node.kind === "group" || x.node.kind === "video" ? <InputChipFace node={x.node} nodes={doc.nodes} /> : src ? <ChipImg src={src} /> : <Icon name={x.node.kind === "table" ? "grid" : TYPE_ICON[x.node.kind as GenKind] || "layers"} size="s" />}
+            <span className="ord">{x.order + 1}</span>
+            <span className="x" data-rm={x.edge.id} onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
+          </button>); })}
+      </div>
       <button className="sq tipT" data-p="addin" data-tip="添加输入" onClick={(e) => openPop(e.currentTarget, (close) => <>
         <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
         <button className="mi" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:upload", { detail: { at: { x: node.x - 360, y: node.y + 120 }, linkTo: node.id } })); }}><Icon name="upload" size="s" />上传图片</button>

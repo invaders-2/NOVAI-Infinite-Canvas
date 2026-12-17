@@ -219,4 +219,12 @@ ok(css.includes('.cn-root .gp-exp-panel>.vp-top{flex-wrap:nowrap}'), '展开态�
 const stripAt = vTop.indexOf('<div className={"vp-strip"');
 ok(stripAt > 0 && vTop.indexOf('data-p="vpick"') < stripAt && stripAt < vTop.indexOf('className="vp-add tipB"'), 'vp-strip 位于取图按钮与 + 之间，+ / 全屏按钮在滚动区外');
 
+section('14. 图片 / 文本 / 音频（gp-in）也共用 vp-strip 缩略图条');
+ok((panel.match(/vp-strip/g) || []).length === 2 && (panel.match(/onScroll=\{syncStripFade\}/g) || []).length === 2, '视频 vp-top 与图片 / 文本 / 音频 gp-in 两条分支各有一个 vp-strip + onScroll');
+const gpInStart = panel.indexOf('<div className="gp-in">');
+const gpInBlock = panel.slice(gpInStart, panel.indexOf('<div className="gp-mid">', gpInStart));
+ok(gpInBlock.includes('className={"vp-strip"') && gpInBlock.indexOf('data-p="pick"') < gpInBlock.indexOf('className={"vp-strip"') && gpInBlock.indexOf('className={"vp-strip"') < gpInBlock.indexOf('data-p="addin"'), 'gp-in 的 vp-strip 位于取图按钮与 + 之间，包住所有输入 chip-in');
+ok(css.includes('.cn-root .gp-exp-panel>.gp-in{flex-wrap:nowrap}') && css.includes('.cn-root .gp-exp-panel>.gp-in>.vp-strip{gap:8px;max-width:none}'), '展开态 gp-in 顶栏不换行、缩略图条放宽到复制 icon 前（gap 8 → 18 全张 + 第 19 张半张）');
+ok((panel.match(/<div className="gp-in">/g) || []).length === 1, 'gp-in 是图片 / 文本 / 音频共用的唯一顶栏分支');
+
 console.log('\n[test_canvas_prompt_expand] 通过 ' + n + ' 项；全部通过 ✓');

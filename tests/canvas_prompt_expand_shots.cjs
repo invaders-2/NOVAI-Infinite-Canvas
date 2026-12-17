@@ -734,6 +734,56 @@ async function sectionR4() {
     });
 }
 
+/* ───────── R5. 图片 / 文本 / 音频（gp-in）同样共用缩略图条 ───────── */
+async function sectionR5() {
+    section('R5. 图片 / 文本 / 音频共用 gp-in 缩略图条：未展开 10 + 第 11 张半张，展开放宽到复制 icon 前');
+    await withPage('节点编辑器展开验收 · gp-in 缩略图条', async (page) => {
+        const urls = Array.from({ length: 30 }, (_, i) => svgUrl(i % 2 ? '#f6a15b' : '#5578c8', i % 2 ? '#c9365a' : '#2a3f73', 'G' + (i + 1)));
+        await page.evaluate(({ urls }) => {
+            window.__r5measure = (sel) => {
+                const st = document.querySelector(sel);
+                if (!st) return { missing: true };
+                const sr = st.getBoundingClientRect();
+                const vis = [...st.querySelectorAll('.chip-in')].map((t) => { const r = t.getBoundingClientRect(); return Math.round(Math.max(0, Math.min(r.right, sr.right) - Math.max(r.left, sr.left))); });
+                const cs = getComputedStyle(st);
+                return { cls: st.className, clientW: st.clientWidth, scrollW: st.scrollWidth, scrollLeft: st.scrollLeft, vis,
+                    full: vis.filter((v) => v >= 39).length, half: vis.filter((v) => v > 1 && v < 39).length, mask: cs.maskImage || '' };
+            };
+            const s = window.__cn;
+            const imgs = urls.map((url, i) => s.newNode('image', -900 + (i % 10) * 90, 500 + Math.floor(i / 10) * 90, { title: '图 ' + (i + 1), uploaded: true, hist: [{ url }], w: 80, h: 70 }));
+            const v = s.newNode('image', 500, 500, { title: '图片节点 · 30 张输入', prompt: '测试图片节点缩略图条。', w: 260, h: 340 });
+            s.addNodes([...imgs, v], imgs.map((im, i) => ({ id: 'e_r5_' + i, from: im.id, to: v.id })));
+            s.setUI({ sel: new Set([v.id]), pick: null });
+        }, { urls });
+        await sleep(400);
+        const m0 = await page.evaluate(() => {
+            const m = window.__r5measure('#gp .gp-in .vp-strip');
+            const gp = document.querySelector('#gp'); const st = gp.querySelector('.gp-in .vp-strip'); const sr = st.getBoundingClientRect(); const gr = gp.getBoundingClientRect();
+            const ar = gp.querySelector('.gp-in [data-p="addin"]').getBoundingClientRect(); const pr = gp.querySelector('.gp-in [data-p="preview"]').getBoundingClientRect();
+            return { ...m, addVis: ar.right <= gr.right + 1 && ar.left >= sr.right, prevVis: pr.right <= gr.right + 1 };
+        });
+        ok(m0.full === 10 && m0.half === 1 && m0.vis[10] === 20, '图片节点未展开：10 张全图 + 第 11 张 20px 半张', m0.vis);
+        ok(m0.clientW === 460 && m0.scrollW > m0.clientW && m0.cls.includes('is-fade-right'), 'gp-in 的 .vp-strip 460 上限，可横向滚动且右缘渐隐', { cw: m0.clientW, sw: m0.scrollW, cls: m0.cls });
+        ok(m0.addVis && m0.prevVis, '+ / 全屏按钮仍在 gp-in 缩略图条滚动区外', m0);
+        await page.locator('#gp .gp-in [data-p="preview"]').click();
+        await page.waitForSelector('.gp-exp-bg', { timeout: 5000 }); await sleep(350);
+        const me = await page.evaluate(() => {
+            const p = document.querySelector('.gp-exp-panel'); const st = p.querySelector('.gp-in .vp-strip');
+            const m = window.__r5measure('.gp-exp-panel .gp-in .vp-strip');
+            const ar = p.querySelector('.gp-in [data-p="addin"]').getBoundingClientRect(); const cp = p.querySelector('.gp-exp-tools [data-p="copy-prompt"]').getBoundingClientRect();
+            return { ...m, addCopyGap: Math.round(cp.left - ar.right) };
+        });
+        ok(me.full === 18 && me.half === 1 && me.vis[18] === 20, '图片节点展开态：18 张全图 + 第 19 张 20px 半张（不再限 10 张）', me.vis.slice(0, 22));
+        ok(me.clientW === 884 && me.scrollW > me.clientW && me.cls.includes('is-fade-right'), '展开态 gp-in 放宽到 884px（同视频的复制 icon 前边界），可横向滚动', { cw: me.clientW, sw: me.scrollW });
+        ok(me.addCopyGap >= 0 && me.addCopyGap <= 24, 'gp-in 的 + 按钮右缘贴到「复制」icon 左侧（间距 ' + me.addCopyGap + 'px）', me.addCopyGap);
+        await page.evaluate(() => { const st = document.querySelector('.gp-exp-panel .gp-in .vp-strip'); st.scrollLeft = st.scrollWidth; });
+        await sleep(250);
+        const me2 = await page.evaluate(() => window.__r5measure('.gp-exp-panel .gp-in .vp-strip'));
+        ok(me2.scrollLeft > 0 && me2.cls.includes('is-fade-left'), 'gp-in 展开态缩略图条可滑到最右，左缘渐隐', me2.cls);
+        say('    [R5 gp-in 实测] 未展开 full=' + m0.full + ' half=' + m0.half + ' | 展开 full=' + me.full + ' half=' + me.half + ' clientW=' + me.clientW + ' add→copy=' + me.addCopyGap);
+    });
+}
+
 /* ───────── B. z-index + 05 预设弹窗 ───────── */
 async function sectionB() {
     section('B. z-index 阶梯 / #pop 盖在展开面板上 / 05 预设面板 + 添加预设 #modal');
@@ -1227,6 +1277,7 @@ async function sectionM() {
         await sectionR2();
         await sectionR3();
         await sectionR4();
+        await sectionR5();
         await sectionB();
         await sectionC();
         await sectionD();
