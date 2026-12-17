@@ -1,5 +1,15 @@
 import sys
 
+# 安装版里 OpenSSL 的编译默认证书路径在用户机器上不存在：把标准库的默认 HTTPS 信任库
+# （urllib / websockets / ssl.create_default_context）统一指向随包 certifi CA。
+# 必须在任何 create_default_context() / urlopen 之前执行；--mcp 模式也走这里（不能有 stdout 输出）。
+try:
+    from server.ssl_trust import bootstrap as _bootstrap_ssl_trust
+
+    _bootstrap_ssl_trust()
+except Exception:
+    pass
+
 # --mcp：主程序自己充当 MCP stdio 服务（安装版没打包 novai_mcp_server.py，客户端只能 spawn 本程序）。
 # 必须待在所有重 import 与任何启动日志之前：stdout 是协议通道，混进一行 print 客户端就解析失败。
 if "--mcp" in sys.argv:
