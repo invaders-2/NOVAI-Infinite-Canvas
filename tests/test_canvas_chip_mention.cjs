@@ -435,6 +435,35 @@ async function chipKindsCase(browser, url) {
     return { case: 'chip-kinds', kinds: out };
 }
 
+async function groupTargetsCase(browser, url) {
+    for (const targetKind of ['image', 'text', 'video']) {
+        const { page, ctx, pageErrors } = await openHarness(browser, url);
+        const info = await page.evaluate((kind) => {
+            const s = window.__cn;
+            const a = s.newNode('image', 100, 100, { title: '组员A', uploaded: true, hist: [{ url: 'https://x.invalid/a.png' }], w: 160, h: 160 });
+            const b = s.newNode('image', 100, 300, { title: '组员B', uploaded: true, hist: [{ url: 'https://x.invalid/b.png' }], w: 160, h: 160 });
+            const dst = s.newNode(kind, 620, 120, { title: '目标' + kind, prompt: '' });
+            const up = { id: 'g-t-' + kind, kind: 'group', x: 60, y: 60, w: 260, h: 460, text: '鞋子', children: [a.id, b.id] };
+            s.addNodes([a, b, up, dst], [{ id: 'e-gt-' + kind, from: up.id, to: dst.id }]);
+            if (kind === 'video') s.patchGen(dst.id, (g) => ({ ...g, params: { ...g.params, mode: '参考生视频' } }));
+            s.setView({ x: 0, y: 0, k: 1 });
+            s.setUI({ sel: new Set([dst.id]) });
+            return { up: up.id, dst: dst.id };
+        }, targetKind);
+        await page.waitForSelector('#gpPrompt', { timeout: 10000 });
+        await sleep(350);
+        const chipSel = targetKind === 'video' ? '.vp-thumb.vp-in[data-in="e-gt-' + targetKind + '"]' : '.chip-in[data-chip="e-gt-' + targetKind + '"]';
+        await page.locator(chipSel).click();
+        await sleep(320);
+        const st = await page.evaluate((sel) => { const b = document.querySelector(sel); return b ? { cls: b.className, opacity: getComputedStyle(b).opacity } : null; }, chipSel);
+        console.log('   [group-target ' + targetKind + '] ' + JSON.stringify(st));
+        check(targetKind + ' 节点：@ 分组后缩略图亮起（无 ignored / unref、opacity=1）', !!st && !/\bignored\b|\bunref\b/.test(st.cls) && Number(st.opacity) === 1, st);
+        check(targetKind + ' 节点：@ 分组无页面异常', pageErrors.length === 0, pageErrors);
+        await ctx.close();
+    }
+    return { case: 'group-targets' };
+}
+
 async function videoCase(browser, url) {
     const { page, ctx, pageErrors } = await openHarness(browser, url);
     const ids = await page.evaluate(() => {
@@ -515,7 +544,7 @@ async function main() {
     let browser = null;
     try {
         browser = await chromium.launch({ executablePath: chromiumExecutable(), headless: true });
-        for (const run of [chipRepeatCase, chipCaretCase, chipDragCase, chipKindsCase, videoCase]) {
+        for (const run of [chipRepeatCase, chipCaretCase, chipDragCase, chipKindsCase, groupTargetsCase, videoCase]) {
             const result = await run(browser, url);
             evidence.cases[result.case] = result;
         }
