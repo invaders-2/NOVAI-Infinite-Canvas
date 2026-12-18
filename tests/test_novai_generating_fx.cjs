@@ -399,6 +399,8 @@ async function testFallback(browser, url) {
         });
         const got = await page.waitForFunction(() => !!document.querySelector('.genfx-fallback'), null, { timeout: 8000 }).then(() => true).catch(() => false);
         check('WebGL2 不可用 → 自动出现视频降级层', got);
+        // 静态帧解码时间不定，等两张 jpg 都拿到尺寸再断言（内存紧张时刚挂上还没解码完）。
+        await page.waitForFunction(() => { const f = document.querySelector('.genfx-fallback'); if (!f) return false; const imgs = [...f.querySelectorAll('.genfx-still')]; return imgs.length === 2 && imgs.every((i) => i.naturalWidth > 0); }, null, { timeout: 5000 }).catch(() => {});
         const shape = await page.evaluate(() => {
             const f = document.querySelector('.genfx-fallback'); const nb = f.closest('.nbody'); const a = f.getBoundingClientRect(); const b = nb.getBoundingClientRect();
             const imgs = [...f.querySelectorAll('.genfx-still')];
