@@ -9,7 +9,7 @@
  * 28px 胶囊软底 + 流体渐变填充 + 白色胶囊拇指，零边框零发丝线。
  */
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
-import { durationSliderLevels, durationTiers, genOf, type ModelSpec, type VideoParams } from "../model";
+import { durationSliderLevels, durationTiers, genOf, type AudioParams, type ModelSpec, type VideoParams } from "../model";
 import { EffortSlider } from "./EffortSlider";
 import { useCtl, useS } from "./ctx";
 
@@ -42,5 +42,38 @@ export function DurationSlider({ node, model, disabled = false }: Props) {
         leftLabel={tiers.auto ? "自动" : positive[0] + "s"}
         rightLabel={positive[positive.length - 1] + "s"}
         onChange={(level) => store.patchGen(node.id, (g) => ({ params: { ...(g.params as VideoParams), dur: Number(level) } }))}
+    />;
+}
+
+/**
+ * 音频时长：原先把 caps.durations（suno 是 10…360 秒的 351 个档）摊成一列按钮，根本点不过来；
+ * 改成连续滑条：档位/单位仍来自后端 caps（ModelSpec.adurs），不写死上下限。
+ * 351 个档位不画圆点，只留轨道 + 拇指，拖动 / 键盘 ←→ Home End 同视频时长滑块。
+ */
+export function AudioDurationSlider({ node, model, disabled = false }: Props) {
+    const store = useCtl().store;
+    const live = useS((s) => s.doc.nodes.find((x) => x.id === node.id)) || node;
+    const params = genOf(live).params as AudioParams;
+    const levels = Array.from(new Set((model.adurs || []).map((item) => String(item).trim()).filter(Boolean)));
+    if (!levels.length) return <div className="ds-note" data-dur-note="auto"><span>生成时长</span><em>由模型决定</em></div>;
+    if (levels.length === 1) return <div className="ds-note" data-dur-note="fixed"><span>生成时长</span><b>{levels[0]}</b><em>该模型只有这一档</em></div>;
+    const value = levels.includes(String(params.dur)) ? String(params.dur) : levels[0];
+    const labels = Object.fromEntries(levels.map((item) => [item, item + "s"]));
+    return <EffortSlider
+        usage="duration"
+        size="sm"
+        tone="blue"
+        disabled={disabled}
+        label="生成时长"
+        levels={levels}
+        labels={labels}
+        value={value}
+        recommended={null}
+        showRestore={false}
+        hideDots
+        hint="拖动选择，越右越长（秒）"
+        leftLabel={levels[0] + "s"}
+        rightLabel={levels[levels.length - 1] + "s"}
+        onChange={(level) => store.patchGen(node.id, (g) => ({ params: { ...(g.params as AudioParams), dur: String(level) } }))}
     />;
 }

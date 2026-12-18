@@ -28884,7 +28884,7 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
                    audio_default_on=False, ratio_follows_first_frame=False, nsfw_check=False,
                    layer_decomposition=False,
                    seed=False, watermark=False, times=None, kinds=None, voices=None,
-                   versions=None):
+                   versions=None, suno_controls=False):
     """caps 条目：n_max / modes 用「字段缺失 = 后端不掌握」的表达，不再下发 null/空占位。
     max_long_edge / max_pixels / min_pixels 只给「精确像素生成」的模型（目前是 GPT-Image 家族）：
     前端据此在组装请求时就把尺寸钳进上游上限。"""
@@ -29047,6 +29047,8 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
         payload["voices"] = _caps_list(voices)
     if versions is not None:
         payload["versions"] = _caps_list(versions)
+    if suno_controls:
+        payload["suno_controls"] = True
     return payload
 
 
@@ -29310,7 +29312,8 @@ def model_caps_for(provider, model, kind):
                              kinds=table.get("kinds"),
                              durations=table.get("durations"),
                              voices=table.get("voices"),
-                             versions=table.get("versions"))
+                             versions=table.get("versions"),
+                             suno_controls=bool(table.get("suno_controls")))
     return None
 
 
@@ -31861,7 +31864,7 @@ APIMART_TTS_FORMATS = ("wav", "opus", "aac", "flac", "pcm")
 # 音效（sounds）在现有模型里没有独立 model ID，不硬造条目。
 APIMART_AUDIO_MODEL_CAPS = {
     "suno": {"kinds": ("音乐",), "durations": tuple(range(10, 361)),
-             "versions": APIMART_SUNO_VERSIONS},
+             "versions": APIMART_SUNO_VERSIONS, "suno_controls": True},
     "flowmusic": {"kinds": ("音乐",), "versions": APIMART_FLOWMUSIC_VERSIONS},
     "gpt-4o-mini-tts": {"kinds": ("配音",), "voices": APIMART_TTS_VOICES},
 }

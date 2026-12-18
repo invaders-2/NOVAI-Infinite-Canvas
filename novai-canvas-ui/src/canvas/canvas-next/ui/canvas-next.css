@@ -1351,6 +1351,22 @@
 .cn-root .vset-model{display:flex;align-items:baseline;gap:6px;padding:2px 2px 4px}
 .cn-root .vset-model .n{font-size:13px;font-weight:600;color:var(--fg)}
 .cn-root .vset-model .d{font-size:11px;color:var(--fg3)}
+/* Suno 高级参数（AudioSunoPanel）：复用 .seg/.mh/.draft-mode，只补权重滑条与文本输入 */
+.cn-root #pop.param-pop.suno-pop{width:calc(272px + 28px)}
+.cn-root .suno-adv{width:272px}
+.cn-root .suno-weight{padding:0 0 10px}
+.cn-root .suno-weight-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--fg)}
+.cn-root .suno-weight-head .tnum{font-size:11px;color:var(--fg3)}
+.cn-root .suno-range{display:block;width:100%;height:22px;margin:0;accent-color:var(--solid)}
+.cn-root .suno-weight-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--fg3)}
+.cn-root .suno-weight-foot button{border:0;background:none;color:var(--fg3);font-size:10.5px;cursor:pointer;padding:0}
+.cn-root .suno-weight-foot button:disabled{opacity:.4}
+.cn-root .suno-field{display:flex;flex-direction:column;gap:4px;padding:0 0 8px}
+.cn-root .suno-field .t{font-size:12px;color:var(--fg2)}
+.cn-root .suno-field .d{font-size:10.5px;line-height:1.35;color:var(--fg3)}
+.cn-root .suno-input{width:100%;box-sizing:border-box;border:0;border-radius:10px;background:var(--sunken);color:var(--fg);font:12px/1 var(--font);padding:8px 10px;outline:none}
+.cn-root .suno-input::placeholder{color:var(--fg3)}
+.cn-root .suno-input:disabled{opacity:.5}
 .cn-root .seg.wrap{flex-wrap:wrap}
 .cn-root .seg.wrap button{flex:0 0 auto;min-width:44px}
 .cn-root .mtags{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}

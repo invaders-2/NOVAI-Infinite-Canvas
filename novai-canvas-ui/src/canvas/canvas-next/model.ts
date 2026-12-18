@@ -70,7 +70,10 @@ export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: 
   /** 内容审核开关（只有 caps 带该布尔位的模型才有）：只在打开时发 nsfw_check，默认不带 */
   nsfw?: boolean; };
 export type TextParams = { model: string; search: boolean; /** 输出：文本 / 多维表格 / 分镜表 */ output?: "text" | "table" | "storyboard"; /** 模型强度档位（后端 model_caps.think 里的一档）；不填 = 不传 = 模型默认 */ think?: string };
-export type AudioParams = { model: string; kind: string; dur: string; /** TTS 音色（caps 的 voices）：空 = 用模型默认 / 后端兜底 */ voice?: string; /** 音乐版本（caps 的 versions）：v6.1 / lyria-4…；空 = 不带 */ version?: string };
+export type AudioParams = { model: string; kind: string; dur: string; /** TTS 音色（caps 的 voices）：空 = 用模型默认 / 后端兜底 */ voice?: string; /** 音乐版本（caps 的 versions）：v6.1 / lyria-4…；空 = 不带 */ version?: string;
+  /** Suno 高级参数（caps.suno_controls）：只有显式设了才发 */
+  maxMode?: boolean; variety?: string; vocalGender?: string; styleWeight?: number; weirdnessConstraint?: number; audioWeight?: number;
+  negativeTags?: string; autoLyrics?: boolean; personaId?: string; customModelId?: string; };
 export type ParamsOf<K extends GenKind> = K extends "image" ? ImageParams : K extends "video" ? VideoParams : K extends "text" ? TextParams : AudioParams;
 export type AnyParams = ImageParams | VideoParams | TextParams | AudioParams;
 
@@ -218,6 +221,7 @@ export type ModelSpec = {
   kinds?: string[]; adurs?: string[];
   /** TTS 音色（后端 audio caps 的 voices）：空数组 = 后端没声明，面板不给音色入口 */ voices?: string[];
   /** 音乐版本（后端 audio caps 的 versions）：空数组 = 后端没声明，面板不给版本入口 */ aversions?: string[];
+  /** Suno 专属高级参数入口（后端 audio caps 的 suno_controls） */ sunoControls?: boolean;
   /** 平台当前生图模式（/api/config 的 provider.image_request_mode）：openai-video-proxy 时很多参数被后端忽略 */ imageRequestMode?: string;
   /** caps 这次没拿到（超时 / 请求失败）：面板把参数标成「能力未校验」，后台重试拿到后会重载 */ capsUnverified?: boolean;
   /** 参考图上限不是 caps 声明的，而是按名字猜的：面板标「参考图上限未验证」 */ refsInferred?: boolean;
@@ -758,7 +762,7 @@ const DEFAULTS: Record<GenKind, Partial<ModelSpec>> = {
 };
 /** 后端模型行 → 前端能力表。kind 由 capabilities 决定，能力细节按名字套预设。 */
 /** 服务商适配器给的面板规格（canvas/models 的 uiSpec）里，前端认的字段 */
-const UI_KEYS = ["ratios", "sizes", "batch", "batchUnknown", "maxRefs", "refNote", "i2i", "res", "durs", "modes", "audio", "times", "seed", "watermark", "kinds", "adurs", "voices", "refsInferred", "capsUnverified", "search", "style", "camera", "multiShot", "genModes", "turbo", "mj", "qualities", "thinkingMode", "promptOnly", "outputFormats", "gifFrames", "nativeBackground", "series", "skill", "length", "backgroundAllowed", "sendSize", "exactSizePair", "minSide", "sizeStep", "draft", "draftRes", "draftFinals", "draftExpiresDays", "mjVideo", "audioDefaultOn", "imageRefMax", "videoRefMax", "audioRefMax", "nsfw", "ratioFollowsFirstFrame"] as const;
+const UI_KEYS = ["ratios", "sizes", "batch", "batchUnknown", "maxRefs", "refNote", "i2i", "res", "durs", "modes", "audio", "times", "seed", "watermark", "kinds", "adurs", "voices", "aversions", "sunoControls", "refsInferred", "capsUnverified", "search", "style", "camera", "multiShot", "genModes", "turbo", "mj", "qualities", "thinkingMode", "promptOnly", "outputFormats", "gifFrames", "nativeBackground", "series", "skill", "length", "backgroundAllowed", "sendSize", "exactSizePair", "minSide", "sizeStep", "draft", "draftRes", "draftFinals", "draftExpiresDays", "mjVideo", "audioDefaultOn", "imageRefMax", "videoRefMax", "audioRefMax", "nsfw", "ratioFollowsFirstFrame"] as const;
 function fromProvider(kind: GenKind, ui?: Record<string, unknown> | null): Partial<ModelSpec> {
   if (!ui || typeof ui !== "object" || (ui.kind && ui.kind !== kind)) return {};
   const out: Record<string, unknown> = {};

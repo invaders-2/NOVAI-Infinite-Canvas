@@ -58,6 +58,8 @@ export type EffortSliderProps = {
   size?: "md" | "sm";
   /** 配色：blue = 只走纯蓝（不带高档的靛蓝 / 紫）；默认 effort 那套 */
   tone?: "default" | "blue";
+  /** 档位很多（如音频 10–360 秒）时不画档位圆点，只留轨道 + 拇指 */
+  hideDots?: boolean;
 };
 
 /** 填充层：WebGL 可用就挂 canvas，否则回退同色系 CSS 渐变（卸载时销毁上下文）
@@ -114,7 +116,7 @@ export function EffortSlider({
   labels = EFFORT_LABEL, hint = "越高越慢，推理越深",
   leftLabel = "更快", rightLabel = "更强", showRestore = true,
   usage = "effort", disabled = false, emptyLabel = "默认",
-  size = "md", tone = "default",
+  size = "md", tone = "default", hideDots = false,
 }: EffortSliderProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -245,11 +247,11 @@ export function EffortSlider({
         onKeyDown={onKeyDown}
       >
         <span className="ev-fill-wrap"><EffortFill level={level} tone={tone} /></span>
-        <span className="ev-dots" aria-hidden="true">
+        {hideDots ? null : <span className="ev-dots" aria-hidden="true">
           {levels.map((item, position) => (
             <span key={item} className="ev-dot" data-think={item} data-on={position <= index ? "" : undefined} data-pop={position === index && dragging ? "" : undefined} />
           ))}
-        </span>
+        </span>}
         <span className="ev-thumb" aria-hidden="true" />
       </div>
       {rec >= 0 ? <div className="ev-rec" aria-hidden="true"><span>推荐</span></div> : null}

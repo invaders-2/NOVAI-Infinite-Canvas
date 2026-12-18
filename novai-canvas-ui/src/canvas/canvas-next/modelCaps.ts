@@ -37,6 +37,8 @@ export type ModelCapsItem = {
   voices?: unknown;
   /** 音乐版本（后端 audio caps：versions） */
   versions?: unknown;
+  /** Suno 专属高级参数入口（后端 audio caps：suno_controls） */
+  suno_controls?: unknown;
   /** 质量档（后端能力表声明的接口值，如 low / medium / high）；没声明 = 不下发 */
   qualities?: unknown;
   /** 先思考开关（目前只有 wan2.7-image 族会声明 true）；没声明 = 不支持 */
@@ -380,6 +382,7 @@ export function modelCapsUi(kind: "image" | "video" | "audio", item: ModelCapsIt
     if (Array.isArray(item.durations)) ui.adurs = [...new Set(strings(item.durations))];
     if (Array.isArray(item.voices)) ui.voices = [...new Set(strings(item.voices))];
     if (Array.isArray(item.versions)) ui.aversions = [...new Set(strings(item.versions))];
+    if (item.suno_controls === true) ui.sunoControls = true;
     if (item.audio === true) ui.audio = true;
   } else {
     if (Array.isArray(item.resolutions)) ui.res = resolutions(item.resolutions, kind);
