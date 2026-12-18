@@ -1352,8 +1352,8 @@
 .cn-root .vset-model .n{font-size:13px;font-weight:600;color:var(--fg)}
 .cn-root .vset-model .d{font-size:11px;color:var(--fg3)}
 /* Suno 高级参数（AudioSunoPanel）：按参考图改分组行式布局；交互/动效仍是 NOVAI param-pop */
-.cn-root #pop.param-pop.suno-pop{width:calc(400px + 28px);max-width:calc(400px + 28px)}
-.cn-root .suno-adv{width:400px}
+.cn-root #pop.param-pop.suno-pop{width:calc(300px + 28px);max-width:calc(300px + 28px)}
+.cn-root .suno-adv{width:300px}
 .cn-root .suno-head{display:flex;align-items:baseline;gap:6px;padding:2px 2px 4px}
 .cn-root .suno-head .n{font-size:13px;font-weight:600;color:var(--fg)}
 .cn-root .suno-head .d{font-size:11px;color:var(--fg3)}
