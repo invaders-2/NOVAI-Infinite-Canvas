@@ -2,8 +2,8 @@
  * 拆分图层（浮层）：工具条「拆分图层」→ 自定义拆分；图层组工具条「编辑」→ 带着现有图层进编辑器。
  * 自动拆分不再开编辑器：点「更多 → 拆分图层 ▸ → 自动拆分」直接在源图右边落图层组（见 autoSplit.tsx）。
  *
- * 壳：ie-scrim + 铺满画布区域的磨砂面板，iframe 填满。不再记忆窗口尺寸（原来可拖右下角改大小的
- * 1100×800 小窗已去掉），Esc / ✕ 关闭不保存。
+ * 壳：ie-scrim + 居中限宽限高的磨砂面板（1280×800，顶部避开画布 chrome 与红绿灯），iframe 填满。
+ * 拆分与精修同一套壳；不再记忆窗口尺寸（原来可拖右下角改大小的 1100×800 小窗已去掉），Esc / ✕ 关闭不保存。
  *
  * 协议：iframe ready → init（源图 / 尺寸 / 模式 / 后端地址；精修再多带 mode:"refine" + layers）；
  *      save → 精修写回打开时那个图层组，其余照旧上传合成图建节点；split-result → 源图右边落图层组；
@@ -471,8 +471,8 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
 
   if (!docNode) return null;
 
-  return <div className={"ie-scrim" + (refine ? " full" : "")} data-split-editor="1" onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !saving) setSe(null); }}>
-    <div className={"ie-dialog split" + (refine ? " full" : "")} role="dialog" aria-modal="true" aria-label={refine ? "编辑" : "拆分图层"}>
+  return <div className="ie-scrim" data-split-editor="1" onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !saving) setSe(null); }}>
+    <div className="ie-dialog split" role="dialog" aria-modal="true" aria-label={refine ? "编辑" : "拆分图层"}>
       {!refine ? <div className="ie-head">
         <button className="ib" data-split="close" data-tip="关闭" aria-label="关闭" onClick={() => { if (!saving) setSe(null); }}><Icon name="x" /></button>
         <span className="ie-title">拆分图层</span>
@@ -482,7 +482,7 @@ function SplitEditor({ id, mode }: { id: string; mode: SplitMode }) {
       <div className="ie-body">
         <iframe ref={frameRef} className="ie-frame" title={refine ? "编辑" : "拆分图层"} src={page}
           allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="same-origin" />
-        {!ready ? <div className={"ie-load" + (refine ? " full" : "")}><Icon name={stalled ? "alert" : "layers"} size="s" /><span>{stalled ? (refine ? "编辑器加载失败，请关闭后重试" : "拆分工具加载失败，请关闭后重试") : (refine ? "编辑器加载中…" : "拆分工具加载中…")}</span></div> : null}
+        {!ready ? <div className="ie-load"><Icon name={stalled ? "alert" : "layers"} size="s" /><span>{stalled ? (refine ? "编辑器加载失败，请关闭后重试" : "拆分工具加载失败，请关闭后重试") : (refine ? "编辑器加载中…" : "拆分工具加载中…")}</span></div> : null}
       </div>
     </div>
   </div>;

@@ -59,26 +59,25 @@
 .cn-root .mm-err{display:flex;align-items:center;gap:6px;margin:10px 0 0;color:var(--bad);font-size:12px;line-height:1.6;}
 .cn-root .mm-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;}
 
-/* ---------- 编辑对话框外壳：无损改图 / 调色共用 ----------
-   铺满屏幕（四周 16）：图片区用宿主 --bg、右侧面板贴边用 --raised，靠底色差分隔；圆角 18、柔和投影。
+/* ---------- 编辑对话框外壳：无损改图 / 调色 / 拆分图层共用 ----------
+   不贴窗口边：顶部给画布 chrome 的安全区让位（--cn-chrome-top 是画布顶栏距窗口顶的值，
+   mac 红绿灯 12 / 其它 16；再加 40 的顶栏高和 8 的缝），左右 32、下 28。
+   对话框本体限宽 1280 / 限高 800，窗口再大也不铺满 —— 不会压到红绿灯和窗口控件。
+   图片区用宿主 --bg、右侧面板贴边用 --raised，靠底色差分隔；圆角 18、柔和投影。
    层级只用间距/底色和投影表达，不画 border / 发丝线。
    深色下 --bg 是纯黑、和 50% 黑遮罩糊在一起，所以对话框壳在深色退回 --panel（图片区仍是 --bg，由 .ie-frame 决定）。 */
-.cn-root .ie-scrim{position:fixed;inset:0;z-index:74;display:flex;align-items:center;justify-content:center;padding:16px;
+.cn-root .ie-scrim{position:fixed;inset:0;z-index:74;display:flex;align-items:center;justify-content:center;
+  padding:calc(var(--cn-chrome-top,16px) + 48px + env(safe-area-inset-top,0px)) 32px calc(28px + env(safe-area-inset-bottom,0px));
   background:rgba(0,0,0,.5);animation:fadeIn var(--d-std) var(--e-std);}
 .cn-root .ie-dialog{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;
   border-radius:18px;background:var(--panel);
   box-shadow:0 32px 90px rgba(0,0,0,.5),0 8px 28px rgba(0,0,0,.35);animation:popIn var(--d-std) var(--e-std);}
 .cn-root[data-theme=light] .ie-dialog{background:var(--bg);}
-/* 三个工具都铺满画布区域：四周 16（= 100vw/vh - 32）。
-   拆分 / 精修是同一个壳：三栏布局在工具页里，宿主只给满屏面板 + 圆角 + 投影，
+/* 三个工具同一个壳、同一档尺寸（拆分与精修也一样）；三栏布局在工具页里按 iframe 宽度自己响应。
    不再记窗口尺寸、也没有右下角的拖拽把手。 */
-.cn-root .ie-dialog.le{width:calc(100vw - 32px);height:calc(100vh - 32px);}
-.cn-root .ie-dialog.ca{width:calc(100vw - 32px);height:calc(100vh - 32px);}
-.cn-root .ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px);}
-/* 精修（refine）整屏：工具页自己就是完整编辑器，宿主只给遮罩 + 满屏 iframe，不再套灰边/圆角/第二根标题栏 */
-.cn-root .ie-scrim.full{padding:0;background:transparent;}
-.cn-root .ie-dialog.split.full{width:100vw;height:100vh;border-radius:0;box-shadow:none;background:var(--bg);}
-.cn-root .ie-load.full{background:#fff;color:#6b6b6b;}
+.cn-root .ie-dialog.le,
+.cn-root .ie-dialog.ca,
+.cn-root .ie-dialog.split{width:min(1280px,100%);height:min(800px,100%);}
 .cn-root .ie-head{display:flex;align-items:center;gap:10px;padding:10px 12px;flex:0 0 auto;}
 .cn-root .ie-title{font-size:14px;font-weight:600;color:var(--fg);}
 .cn-root .ie-hint{font-size:12px;color:var(--fg3);}

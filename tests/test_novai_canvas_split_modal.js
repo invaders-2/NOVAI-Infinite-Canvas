@@ -87,7 +87,8 @@ assert(se.includes('"/static/tools/split-layers/index.html"'), 'iframe 指向内
 assert(se.includes('?embed=1&inline=1&theme='), 'iframe 带 embed / inline / theme 参数');
 assert(se.includes('encodeURIComponent'), 'theme 进 iframe 前编码');
 assert(se.includes('"novai-split-editor"') && se.includes('"novai-split-host"'), '双向 postMessage 的 source 常量');
-assert(se.includes('className={"ie-scrim" + (refine ? " full" : "")}') && se.includes('className={"ie-dialog split" + (refine ? " full" : "")}'), 'ie-scrim + 面板；refine 追加整屏类');
+assert(se.includes('className="ie-scrim" data-split-editor="1"') && se.includes('className="ie-dialog split" role="dialog"'), 'ie-scrim + 面板：拆分与 refine 共用同一套壳，不再有整屏类');
+assert(!se.includes('" full"'), 'refine 不再追加 full 整屏类');
 assert(se.includes('{!refine ? <div className="ie-head">'), 'refine 不渲染宿主自己的标题栏（拆分模式保留）');
 assert(!se.includes('改完点编辑器里的'), '删掉「改完点编辑器里的保存」这类宿主提示');
 assert(se.includes('if (d.type === "close") { close(); return; }') && se.includes('e.key === "Escape"'), '工具页返回箭头（close 消息）/ Esc 仍能关闭');
@@ -97,9 +98,8 @@ assert(se.includes('className="ie-frame"'), 'iframe 填满浮层');
 assert(!se.includes('SIZE_KEY') && !se.includes('DEFAULT_SIZE') && !se.includes('MIN_SIZE'), '删掉 SIZE_KEY 那套窗口尺寸记忆');
 assert(!se.includes('startResize') && !se.includes('ie-resize'), '删掉右下角拖拽改尺寸');
 assert(!se.includes('localStorage'), '不再往 localStorage 写窗口尺寸');
-assert(css.includes('.cn-root .ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px);}'), '拆分模式仍是铺满画布区域');
-assert(css.includes('.cn-root .ie-scrim.full{padding:0;background:transparent;}') && css.includes('.cn-root .ie-dialog.split.full{width:100vw;height:100vh;border-radius:0;box-shadow:none;background:var(--bg);}'), 'refine 整屏：无外边距 / 无圆角 / 无灰底露出');
-assert(css.includes('.cn-root .ie-load.full{background:#fff;color:#6b6b6b;}'), 'refine 加载层是干净白底');
+assert(/\.cn-root \.ie-dialog\.split\{[^}]*width:min\(1280px,100%\);height:min\(800px,100%\)/.test(css), '拆分 / refine 与调色同一档限宽限高（1280×800）');
+assert(!css.includes('.ie-scrim.full') && !css.includes('.ie-dialog.split.full') && !css.includes('.ie-load.full'), 'refine 不再单独整屏，和拆分共用同一套限宽限高外壳');
 assert(!css.includes('1100px') && !css.includes('.ie-resize'), '旧的 1100×800 小窗与尺寸把手样式已删除');
 assert(se.includes('e.key === "Escape"') && se.includes('setSe(null)'), 'Esc / ✕ 关闭不保存');
 assert(se.includes('apiPath: API_PATH') && se.includes('/api/canvas/split'), '接口走 /api/canvas/split');
@@ -405,8 +405,8 @@ assert(built.includes('层压着文字，可在编辑里擦掉'), '构建产物�
 assert(built.includes('eraseTextLayer') || built.includes('擦字失败'), '构建产物包含 eraseTextLayer 的调用与失败文案');
 assert(builtCss.includes('.gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}'), '构建产物 CSS 带组框 12px 圆角');
 assert(builtCss.includes('.cn-root .cn-fm-label{max-width:0') && builtCss.includes('.cn-fm-btn.is-open .cn-fm-label{margin-left:6px'), '构建产物 CSS 也是「默认收图标、悬停长标签」那一套');
-assert(builtCss.includes('.ie-dialog.split{width:calc(100vw - 32px);height:calc(100vh - 32px)'), '构建产物 CSS 带铺满的拆分浮层');
-assert(builtCss.includes('.ie-dialog.split.full{width:100vw;height:100vh;border-radius:0;box-shadow:none'), '构建产物 CSS 带 refine 整屏规则');
+assert(/\.ie-dialog\.split\{[^}]*width:min\(1280px,100%\);height:min\(800px,100%\)/.test(builtCss), '构建产物 CSS 带限宽限高的拆分浮层');
+assert(!builtCss.includes('.ie-dialog.split.full'), '构建产物 CSS 不再有 refine 整屏规则');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 
 console.log('[PASS] 收口六条：多选每层选框 / 顶栏撤销重做按钮 / 本地 ag-psd vendor（无 CDN）/ 文字缩略图 contain / 拖动对齐辅助线（6px 吸附、1 设备像素、中性色、Alt·⌘ 关闭）/ 浅色纯白底；拆分图层改走云端：入口只留图片工具条「拆分图层」（只写「拆分」、不可用置灰 + 悬停原因）/ 运行态只有「拆分中」（不显示积分）+ 停止 / 拆完默认一个节点（组标题「图层组 · N 层」+ 合成预览、双击才铺开层节点、再双击或工具条收起）/ 拆完的组工具条没有「拆分图层」入口，每颗默认图标、悬停才长标签（和其它节点同一套 FloatMenu）/ 「精修」全部改叫「编辑」/ 部分失败提示点开只重试该步 / 组框 12px 圆角 / 编辑器按设计稿 editor.html：透明顶栏（返回 + 编辑 + 文档名 + 导出 PSD / 合成新图 / 保存）、左栏计数 + 分类筛选 + 添加 + 列表 + 重新拆分、右栏按类型切面板、中间文字工具 + 居中缩放条（百分比在胶囊右侧）、没有主题切换 / 底栏四颗工具 / 任何价格积分 / 编辑铺满浮层 + refine 协议 / 图片层 style 写回 / 再次拆分只留一个组 / 构建产物');

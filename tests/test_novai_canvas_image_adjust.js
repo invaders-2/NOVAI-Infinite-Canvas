@@ -16,7 +16,8 @@ const ui = 'novai-canvas-ui/src/canvas/canvas-next/ui';
 
 /* ---------- 工具条入口：局部重绘 → 调色 → 无损改图 → 更多（重打光收进「更多」） ---------- */
 const gen = read(ui + '/GenPanel.tsx');
-const imgRow = gen.split('\n').find((l) => l.includes('B("mask"') && l.includes('B("more"'));
+const imgStart = gen.indexOf('else if (node.kind === "image") items = [');
+const imgRow = imgStart >= 0 ? gen.slice(imgStart, gen.indexOf('else if (node.kind === "text")', imgStart)) : '';
 assert(imgRow, '找到图片节点工具条那一行');
 assert(imgRow.includes('B("adjust", "palette", "调色")'), '工具条有「调色」按钮（palette 线性图标）');
 assert(!imgRow.includes('"relight"'), '重打光不在条上（已收进「更多」菜单）');
@@ -163,10 +164,9 @@ assert(read(ui + '/editors/LosslessEdit.tsx').includes('from "./largeUpload"'), 
 
 /* ---------- 样式：调色 860 宽，与无损改图共用外壳 ---------- */
 const css = read(ui + '/editors/editors.css');
-const caDialog = (css.match(/\.cn-root \.ie-dialog\.ca\{[^}]*\}/) || [''])[0];
+const caDialog = (css.match(/\.cn-root \.ie-dialog\.ca,[\s\S]*?\{[^}]*\}/) || [''])[0];
 assert(caDialog, 'editors.css 有 .ie-dialog.ca');
-assert(/width:calc\(100vw - 32px\)/.test(caDialog), '调色对话框铺满：宽 calc(100vw - 32px)（四周 16）');
-assert(/height:calc\(100vh - 32px\)/.test(caDialog), '调色对话框铺满：高 calc(100vh - 32px)');
+assert(/width:min\(1280px,100%\)/.test(caDialog) && /height:min\(800px,100%\)/.test(caDialog), '调色对话框与无损改图共用 1280×800 上限（不再 100vw 铺满）');
 assert(!/border:|inset 0 0 0 1px/.test((css.match(/\.cn-root \.ie-dialog\{[^}]*\}/) || [''])[0]), '对话框不用 border / 发丝线');
 assert(/background:var\(--panel\)/.test((css.match(/\.cn-root \.ie-dialog\{[^}]*\}/) || [''])[0]), '对话框用 var(--panel) 实底（头部不透出画布）');
 const frameRule = (css.match(/\.cn-root \.ie-frame\{[^}]*\}/) || [''])[0];
@@ -193,7 +193,7 @@ const builtCss = read('static/novai-canvas/canvas.css');
 assert(builtCss.includes('.ie-dialog.ca'), '构建产物 CSS 带调色对话框尺寸');
 const builtFrame = (builtCss.match(/\.ie-frame\{[^}]*\}/) || [''])[0];
 assert(/background:var\(--bg\)/.test(builtFrame), '构建产物 CSS 的 .ie-frame 有 --bg');
-assert(/width:calc\(100vw - 32px\)/.test(builtCss), '构建产物 CSS 里对话框已是铺满尺寸');
+assert(/\.ie-dialog\.ca,[^}]*width:min\(1280px,100%\)/.test(builtCss) && /\.ie-dialog\.ca,[^}]*height:min\(800px,100%\)/.test(builtCss), '构建产物 CSS 里对话框是 1280×800 上限');
 assert(/\.ie-apply\{[^}]*right:16px/.test(builtCss) && /\.ie-apply\{[^}]*width:368px/.test(builtCss), '构建产物 CSS 里主按钮已是面板内 368×40 / 右 16 下 16');
 
 /* ---------- 入口版本号（两处一致，防浏览器拿旧缓存） ---------- */

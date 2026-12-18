@@ -16,7 +16,8 @@ const ui = 'novai-canvas-ui/src/canvas/canvas-next/ui';
 
 /* ---------- 工具条入口 ---------- */
 const gen = read(ui + '/GenPanel.tsx');
-const imgRow = gen.split('\n').find((l) => l.includes('B("mask"') && l.includes('B("more"'));
+const imgStart = gen.indexOf('else if (node.kind === "image") items = [');
+const imgRow = imgStart >= 0 ? gen.slice(imgStart, gen.indexOf('else if (node.kind === "text")', imgStart)) : '';
 assert(imgRow, '找到图片节点工具条那一行');
 assert(imgRow.includes('B("lossless", "edit", "无损改图")'), '工具条有「无损改图」按钮（edit / square-pen 线性图标，放在调色旁边）');
 assert(!imgRow.includes('B("split"'), '「拆分图层」不在条上（已收进「更多」菜单）');
@@ -164,10 +165,9 @@ assert(!/border:|inset 0 0 0 1px/.test(dialogRule), '对话框不用 border / �
 assert(/background:var\(--panel\)/.test(dialogRule), '对话框用 var(--panel) 实底（头部不透出画布）');
 assert(!/background:var\(--modal\)/.test(dialogRule), '不再用 70% 玻璃的 --modal（头部会透底）');
 assert(/border-radius:18px/.test(dialogRule) && /box-shadow:/.test(dialogRule), '圆角 18 + 柔和投影');
-const leDialog = (css.match(/\.cn-root \.ie-dialog\.le\{[^}]*\}/) || [''])[0];
+const leDialog = (css.match(/\.cn-root \.ie-dialog\.le,[\s\S]*?\{[^}]*\}/) || [''])[0];
 assert(leDialog, '无损改图有 .ie-dialog.le 尺寸');
-assert(/width:calc\(100vw - 32px\)/.test(leDialog), '铺满：宽 calc(100vw - 32px)（四周 16）');
-assert(/height:calc\(100vh - 32px\)/.test(leDialog), '铺满：高 calc(100vh - 32px)');
+assert(/width:min\(1280px,100%\)/.test(leDialog) && /height:min\(800px,100%\)/.test(leDialog), '三个编辑器共用限宽限高 1280×800 的对话框（不再 100vw 铺满）');
 assert(/\.cn-root \.le-pick-panel\{[^}]*background:var\(--glass-bg\)/.test(css) && /\.le-pick-panel\{[^}]*backdrop-filter:var\(--glass-blur\)/.test(css), '选择器用磨砂玻璃');
 assert(css.includes('.cn-root .ie-dialog:focus,.cn-root .le-pick-panel:focus{outline:none;'), '程序化聚焦的容器不出焦点描边');
 
