@@ -323,6 +323,25 @@ async function testTableParse(browser, url) {
         await sleep(250);
         check('解析图层跟随浅色主题', (await page.evaluate(() => document.querySelector('.tparse novai-generating').getAttribute('theme'))) === 'light');
         await shot(page, '04-table-parse-light.png');
+        for (const width of [650, 481, 360, 280]) {
+            await page.evaluate(w => window.__cn.updateNode('n_tbl_test', n => ({ ...n, w }), { history: false }), width);
+            await page.waitForFunction(w => document.querySelector('[data-id="n_tbl_test"] .tparse')?.clientWidth === w, width, { timeout: 3000 });
+            const layout = await page.evaluate(() => {
+                const node = document.querySelector('.node[data-id="n_tbl_test"]');
+                const caption = node.querySelector('.tp-caption');
+                const stop = caption.querySelector('[data-parse-stop]');
+                const b = stop.getBoundingClientRect();
+                const steps = [...caption.querySelectorAll('.tp-step')];
+                return {
+                    noTools: !node.querySelector('.tfoot,.tview-btn,.nhead [data-parse-stop]'),
+                    fits: caption.scrollWidth <= caption.clientWidth && steps.every(el => el.offsetWidth > 0),
+                    active: caption.querySelectorAll('[aria-current="step"]').length,
+                    accessible: stop.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)),
+                };
+            });
+            check('分镜解析 ' + width + 'px：进度无溢出，停止可点击，编辑工具暂时收起', layout.noTools && layout.fits && layout.active === 1 && layout.accessible, layout);
+        }
+        await page.evaluate(() => window.__cn.updateNode('n_tbl_test', n => ({ ...n, w: 650 }), { history: false }));
         await page.evaluate(() => window.__cn.setUI({ theme: 'dark' }));
 
         // 解析中断（相当于中途取消）：层消失，出现「解析中断 · 重新解析」入口
@@ -344,6 +363,10 @@ async function testTableParse(browser, url) {
         await sleep(250);
         const done = await page.evaluate(() => { const node = document.querySelector('.node[data-id="n_tbl_test"]'); return { tparse: !!node.querySelector('.tparse'), gen: node.querySelectorAll('novai-generating').length, hidden: node.querySelector('.tgrid') && node.querySelector('.tgrid').hidden, hasText: node.textContent.includes('第一镜') }; });
         check('解析完成 → 图层移除，分镜表正常显示', !done.tparse && done.gen === 0 && done.hidden === false && done.hasText, done);
+        check('解析完成后恢复编辑工具和视图菜单', await page.evaluate(() => {
+            const node = document.querySelector('.node[data-id="n_tbl_test"]');
+            return !!node.querySelector('.tfoot') && !!node.querySelector('.tview-btn');
+        }));
         await shot(page, '05-table-done.png');
         check('分镜表页面无 JS 异常', errors.length === 0, errors.slice(0, 3));
     } finally {

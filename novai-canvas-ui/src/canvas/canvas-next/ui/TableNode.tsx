@@ -26,7 +26,6 @@ import { reparseTable, stopTableParse, tableParseJob, tableParseStopped } from "
 import type { ParseTemplate } from "../storyboardTable";
 import { CardWall, DetailDrawer, makeViewCtl, sourceVideoOf, ViewMenuButton, ViewTabs, ViewTools } from "./TableViews";
 
-/** 解析中的进度：转圈 + 已用秒数（视频解析一般 1–3 分钟，给个盼头，不靠长时间挂着的 toast） */
 /** 起点来自表格 data.parseJob.startedAt：切视图 / 重渲 / 重开页面都不会把计时清零 */
 function useParseSeconds(startedAt: number): number {
   const [sec, setSec] = useState(() => parseElapsedSeconds(startedAt));
@@ -38,31 +37,49 @@ function useParseSeconds(startedAt: number): number {
   }, [startedAt]);
   return sec;
 }
-function ParseStatus({ startedAt }: { startedAt: number }) {
-  const sec = useParseSeconds(startedAt);
-  return <span className="st tnum" data-parse-status style={{ color: "var(--fg2)", fontSize: 11 }}>解析中 · {sec}s<span style={{ color: "var(--fg3)", marginLeft: 4 }}>约 1–3 分钟</span></span>;
+function ParseStop({ nodeId }: { nodeId: string }) {
+  const ctl = useCtl();
+  return <button className="tparse-stop" data-parse-stop title="停止这次解析（表格保留，可以再解析）" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); stopTableParse(ctl.store, nodeId); }}>停止</button>;
 }
-/** 标题旁的状态：解析中（进度 + 停止）/ 已停止 / 中断（原表重新解析）。只对带 parseJob 的视频解析表出现 */
+
+function ParseTime({ sec }: { sec: number }) {
+  const clock = [Math.floor(sec / 60), sec % 60].map((n) => String(n).padStart(2, "0")).join(":");
+  return <span className="tp-time tnum"><span>{clock}</span><span className="tp-estimate">约 1–3 分钟</span></span>;
+}
+
+function FullParseStatus({ startedAt }: { startedAt: number }) {
+  const sec = useParseSeconds(startedAt);
+  return <span className="st" data-parse-status>解析中 <ParseTime sec={sec} /></span>;
+}
+
+/** 全屏保留标题旁的操作，节点内运行时由 ParseProgress 提供控制。 */
 function ParseActions({ nodeId, job, state }: { nodeId: string; job: ParseJob<ParseTemplate> | null; state: ParseJobState }) {
   const ctl = useCtl();
-  if (state === "running" && job) return <>
-    <ParseStatus startedAt={job.startedAt} />
-    <button className="tparse-stop" data-parse-stop title="停止这次解析（表格保留，可以再解析）" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); stopTableParse(ctl.store, nodeId); }}>停止</button>
-  </>;
+  if (state === "running" && job) return <><FullParseStatus startedAt={job.startedAt} /><ParseStop nodeId={nodeId} /></>;
   if (state === "stopped" || state === "interrupted") return <button className="tparse-retry" data-parse-retry={state} title="按同一模板重新解析这段视频" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); void reparseTable(ctl, nodeId); }}>{state === "stopped" ? "解析已停止 · 重新解析" : "解析中断 · 重新解析"}</button>;
   return null;
 }
-/**
- * 解析中：四步进度条（抽帧 → 切镜 → 识别镜头 → 写表）压在统一的 CanvasGeneratingFx 点阵流光上。
- * 后端是一次请求，前两步按经验时长推进，「识别镜头」一直亮到结果回来；不给假百分比，当前步只做呼吸。
- */
+// 后端只有一次请求，前两步沿用原有的时间估计，不显示虚构的完成百分比。
 const PARSE_STEPS = ["抽帧", "切镜", "识别镜头", "写表"];
-function ParseProgress({ startedAt }: { startedAt: number }) {
+function ParseProgress({ startedAt, nodeId }: { startedAt: number; nodeId: string }) {
   const sec = useParseSeconds(startedAt);
   const cur = sec < 2 ? 0 : sec < 5 ? 1 : 2;
   return <div className="tparse" data-parse-progress>
     <CanvasGeneratingFx />
-    <div className="tp-steps">{PARSE_STEPS.map((s, i) => <div key={s} className={"tp-step" + (i < cur ? " done" : i === cur ? " cur" : "")}><span>{s}</span><span className="tp-bar"><i /></span></div>)}</div>
+    <div className="tp-caption">
+      <div className="tp-summary" data-parse-status>
+        <strong role="status">分镜解析中</strong>
+        <ParseTime sec={sec} />
+      </div>
+      <div className="tp-steps" aria-label="解析步骤" role="list">
+        {PARSE_STEPS.map((label, i) => (
+          <span key={label} role="listitem" aria-current={i === cur ? "step" : undefined} className={"tp-step" + (i < cur ? " done" : i === cur ? " cur" : "")}>
+            <i aria-hidden="true">{i < cur ? <Icon name="check" size="xs" /> : null}</i>{label}
+          </span>
+        ))}
+      </div>
+      <ParseStop nodeId={nodeId} />
+    </div>
   </div>;
 }
 
@@ -195,11 +212,12 @@ export function TableNodeBody({ node, sel, full = false }: { node: CanvasNode; s
   const roles = rolesOf(t);
   const setCell = (r: number, c: number, v: string, history = false) => save((x) => ({ ...x, rows: x.rows.map((rr, i) => (i === r ? rr.map((y, j) => (j === c ? (isMediaRef(v) ? v : v.slice(0, TABLE_LIMITS.cell)) : y)) : rr)) }), history);
   const hasFirst = roles.some((r) => r.role === "first");
-  // 视频「解析」正在给这张表出分镜：纯界面态（同文本节点的 ui.parsing），标题旁显示转圈和已用时间
+  // 视频「解析」正在给这张表出分镜：纯界面态（同文本节点的 ui.parsing）
   const parsing = useS((s) => s.ui.parsing.has(node.id));
   // 残留的 parseJob + 这次会话没在跑 = 上次解析中断；刚点过停止的另算一种状态
   const parseJob = tableParseJob(node);
   const parseState = parseJobState(parseJob, parsing, tableParseStopped(node.id));
+  const previewJob = parsing && !full ? parseJob : null;
   // 解析结果落表的那一下：卡片 / 行从下方 8px 依次淡入、首帧由模糊变清晰（原型 v3），2.4s 后撤掉动效类
   const wasParsing = useRef(parsing); const [reveal, setReveal] = useState(false);
   useEffect(() => {
@@ -218,13 +236,19 @@ export function TableNodeBody({ node, sel, full = false }: { node: CanvasNode; s
   useEffect(() => { if (detail !== null && detail >= t.rows.length) setDetail(null); }, [detail, t.rows.length]);
   return (
     <>
-      {full ? null : <div className="nhead"><span className="nhead-in">{parsing ? <i className="runsig" role="status" aria-label="解析中" /> : <Icon name="grid" size="xs" />}<span className="t">{t.title}</span>{parseState === "idle" ? <span className="tnum" style={{ color: "var(--fg3)", fontSize: 11 }}>{t.rows.length} × {t.columns.length}{channels.length ? ` · ${channels.length} 个输入` : ""}</span> : <ParseActions nodeId={node.id} job={parseJob} state={parseState} />}<ViewMenuButton ctl={viewCtl} /></span></div>}
+      {full ? null : <div className="nhead"><span className="nhead-in">
+        <Icon name="grid" size="xs" /><span className="t">{t.title}</span>
+        {previewJob ? null : <>
+          {parseState === "idle" ? <span className="tnum" style={{ color: "var(--fg3)", fontSize: 11 }}>{t.rows.length} × {t.columns.length}{channels.length ? ` · ${channels.length} 个输入` : ""}</span> : <ParseActions nodeId={node.id} job={parseJob} state={parseState} />}
+          <ViewMenuButton ctl={viewCtl} />
+        </>}
+      </span></div>}
       <div className={full ? "td-table" : "nbody"} style={full ? undefined : { height: node.h }} ref={rootRef}>
         <div className="tnode">
           {full ? <div className="tv-bar"><ViewTabs ctl={viewCtl} /><ViewTools ctl={viewCtl} shown={shown} total={t.rows.length} hint={view.type === "card" ? "点卡片看详情" : "点行尾 ⤢ 看详情 · ↑↓ 切换镜头"} /></div> : null}
-          {parsing && !full && parseJob ? <ParseProgress startedAt={parseJob.startedAt} /> : null}
-          {parsing && !full ? null : view.type === "card" ? <CardWall reveal={reveal} t={t} roles={roles} cols={cols} groups={groups} groupCol={view.group} sel={sel} full={full} active={detail} onRow={setDetail} onOpenFull={() => window.dispatchEvent(new CustomEvent("cn:tabledoc", { detail: node.id }))} /> : null}
-          <div className={"tgrid" + (reveal ? " reveal" : "")} ref={gridRef} hidden={view.type === "card" || (parsing && !full)} onWheel={(e) => { if (sel || editCell) e.stopPropagation(); }}>
+          {previewJob ? <ParseProgress startedAt={previewJob.startedAt} nodeId={node.id} /> : null}
+          {previewJob ? null : view.type === "card" ? <CardWall reveal={reveal} t={t} roles={roles} cols={cols} groups={groups} groupCol={view.group} sel={sel} full={full} active={detail} onRow={setDetail} onOpenFull={() => window.dispatchEvent(new CustomEvent("cn:tabledoc", { detail: node.id }))} /> : null}
+          <div className={"tgrid" + (reveal ? " reveal" : "")} ref={gridRef} hidden={view.type === "card" || !!previewJob} onWheel={(e) => { if (sel || editCell) e.stopPropagation(); }}>
             <table style={{ width: channels.length * TABLE_INPUT_COL_W + cols.length * 132 + 30 }}>
               <colgroup>{channels.map((ch) => <col key={ch.id} style={{ width: TABLE_INPUT_COL_W }} />)}{cols.map((i) => <col key={i} style={{ width: 132 }} />)}<col style={{ width: 30 }} /></colgroup>
               <thead><tr>
@@ -290,24 +314,26 @@ export function TableNodeBody({ node, sel, full = false }: { node: CanvasNode; s
               </tbody>
             </table>
           </div>
-          {cellSel ? <TableAiToolbar store={store} nodeId={node.id} table={t} sel={cellSel} rootRef={rootRef} gridRef={gridRef} busy={batchBusy} onClear={() => setCellSel(null)} /> : null}
-          {warns.length ? <div className="trefwarn" data-warn="table-input">
-            {warns.map((w) => <div className="tw" key={w}><Icon name="alert" size="xs" /><span>{w}</span></div>)}
-          </div> : null}
-          <div className="tfoot" style={{ flexWrap: "wrap", rowGap: 4 }}>
-            <button onPointerDown={(e) => { e.stopPropagation(); addRow(); }}><Icon name="plus" size="xs" />行</button>
-            <button onPointerDown={(e) => { e.stopPropagation(); addCol(); }}><Icon name="plus" size="xs" />列</button>
-            {/* 复制 / 导入在节点上是顶部浮条的事；全屏页里浮条被弹层盖住，这里留一份入口 */}
-            {full ? <>
-              <button data-act="table-csv-copy" title="把整张表（不含输入通道列）复制成 CSV，第一行是列名" style={{ whiteSpace: "nowrap" }} onPointerDown={(e) => e.stopPropagation()} onClick={copyCsv}><Icon name="copy" size="xs" />复制 CSV</button>
-              <button data-act="table-csv-import" title="粘贴 CSV / TSV 替换整张表（保留标题、输入通道模式和列用途）" style={{ whiteSpace: "nowrap" }} onPointerDown={(e) => e.stopPropagation()} onClick={importCsv}><Icon name="upload" size="xs" />导入 CSV</button>
-            </> : null}
-            {/* 动作按卡片规范放右侧：「+行/+列」留在左侧作工具，分镜出片 / 审查靠右 */}
-            <span className="sp" />
-            {full ? null : <span className="meta">{view.type === "card" ? "双击卡片全屏查看" : "双击单元格编辑"}</span>}
-            <button title={hasFirst ? "接出「首帧图」和「分镜视频」两个节点：先逐行出首帧并填回表格，再逐行出视频" : "补上首帧 / 尾帧两列，并接出「首帧图」和「分镜视频」两个节点"} data-act="storyboard-flow" onPointerDown={(e) => { e.stopPropagation(); storyboardPipeline(store, node.id); }}><Icon name="video" size="xs" />分镜出片</button>
-            <button data-act="table-review" title="审查这张表：通道 / 模式 / 行数 / 输入编号 / 空行 / 下游模型参考图上限 / 批量失败行（只读检查，不发请求）" onPointerDown={(e) => e.stopPropagation()} onClick={openReview}><Icon name="fit" size="xs" />审查</button>
-          </div>
+          {previewJob ? null : <>
+            {cellSel ? <TableAiToolbar store={store} nodeId={node.id} table={t} sel={cellSel} rootRef={rootRef} gridRef={gridRef} busy={batchBusy} onClear={() => setCellSel(null)} /> : null}
+            {warns.length ? <div className="trefwarn" data-warn="table-input">
+              {warns.map((w) => <div className="tw" key={w}><Icon name="alert" size="xs" /><span>{w}</span></div>)}
+            </div> : null}
+            <div className="tfoot" style={{ flexWrap: "wrap", rowGap: 4 }}>
+              <button onPointerDown={(e) => { e.stopPropagation(); addRow(); }}><Icon name="plus" size="xs" />行</button>
+              <button onPointerDown={(e) => { e.stopPropagation(); addCol(); }}><Icon name="plus" size="xs" />列</button>
+              {/* 复制 / 导入在节点上是顶部浮条的事；全屏页里浮条被弹层盖住，这里留一份入口 */}
+              {full ? <>
+                <button data-act="table-csv-copy" title="把整张表（不含输入通道列）复制成 CSV，第一行是列名" style={{ whiteSpace: "nowrap" }} onPointerDown={(e) => e.stopPropagation()} onClick={copyCsv}><Icon name="copy" size="xs" />复制 CSV</button>
+                <button data-act="table-csv-import" title="粘贴 CSV / TSV 替换整张表（保留标题、输入通道模式和列用途）" style={{ whiteSpace: "nowrap" }} onPointerDown={(e) => e.stopPropagation()} onClick={importCsv}><Icon name="upload" size="xs" />导入 CSV</button>
+              </> : null}
+              {/* 动作按卡片规范放右侧：「+行/+列」留在左侧作工具，分镜出片 / 审查靠右 */}
+              <span className="sp" />
+              {full ? null : <span className="meta">{view.type === "card" ? "双击卡片全屏查看" : "双击单元格编辑"}</span>}
+              <button title={hasFirst ? "接出「首帧图」和「分镜视频」两个节点：先逐行出首帧并填回表格，再逐行出视频" : "补上首帧 / 尾帧两列，并接出「首帧图」和「分镜视频」两个节点"} data-act="storyboard-flow" onPointerDown={(e) => { e.stopPropagation(); storyboardPipeline(store, node.id); }}><Icon name="video" size="xs" />分镜出片</button>
+              <button data-act="table-review" title="审查这张表：通道 / 模式 / 行数 / 输入编号 / 空行 / 下游模型参考图上限 / 批量失败行（只读检查，不发请求）" onPointerDown={(e) => e.stopPropagation()} onClick={openReview}><Icon name="fit" size="xs" />审查</button>
+            </div>
+          </>}
         </div>
       </div>
       {full && detail !== null ? <DetailDrawer ctl={ctl} nodeId={node.id} row={detail} order={order} onMove={setDetail} onClose={() => setDetail(null)} /> : null}
