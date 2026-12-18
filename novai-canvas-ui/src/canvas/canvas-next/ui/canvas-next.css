@@ -131,20 +131,20 @@
 .cn-root .ntext textarea{width:100%;height:100%;resize:none;font-size:12px;line-height:1.6}
 /* 连接端口（⊕）：单独一层 #ports，跟着 #world 一起平移，但用 --pz-inv=1/k 反缩放 ——
    任意缩放级别都和节点工具条 #ntb 一样保持 30px 的加号、80px 的命中区（不随画布缩小）。
-   白底圆形和 2px 描边已去掉，只剩线性加号；hover 才给一层软底。悬停 / 单选 / 拖线目标的
-   显隐由 PortLayer.tsx 统一算，这里只管外观与命中。 */
+   只去掉原来的白底填充，2px 圆形描边保留（用户 2026-12-18 纠正：描边还是要有）；
+   hover 给一层软底并提亮描边。悬停 / 单选 / 拖线目标的显隐由 PortLayer.tsx 统一算，这里只管外观与命中。 */
 .cn-root #ports{position:absolute;left:0;top:0;width:0;height:0;z-index:8;pointer-events:none}
 .cn-root #ports .pz{position:absolute;width:80px;height:80px;margin:-40px 0 0 -40px;border-radius:50%;cursor:crosshair;pointer-events:auto;transform-origin:50% 50%}
 .cn-root #ports .pz.in{transform:scale(var(--pz-inv,1)) translateX(-20px)}
 .cn-root #ports .pz.out{transform:scale(var(--pz-inv,1)) translateX(20px)}
 .cn-root #ports .pf{position:absolute;left:25px;top:25px;width:30px;height:30px;pointer-events:none;transition:transform .16s cubic-bezier(.16,1,.3,1);will-change:transform}
-.cn-root #ports .port{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:rgba(var(--ink),.62);background:none;border:0;filter:drop-shadow(0 0 2px var(--bg)) drop-shadow(0 0 4px color-mix(in srgb,var(--bg) 92%,transparent));transition:color var(--d-feedback) var(--e-std),background-color var(--d-feedback) var(--e-std),scale var(--d-feedback) var(--e-std);animation:portIn .3s cubic-bezier(.34,1.56,.64,1) backwards}
+.cn-root #ports .port{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:rgba(var(--ink),.62);background:none;border:2px solid rgba(var(--ink),.28);filter:drop-shadow(0 0 2px var(--bg)) drop-shadow(0 0 4px color-mix(in srgb,var(--bg) 92%,transparent));transition:color var(--d-feedback) var(--e-std),background-color var(--d-feedback) var(--e-std),border-color var(--d-feedback) var(--e-std),scale var(--d-feedback) var(--e-std);animation:portIn .3s cubic-bezier(.34,1.56,.64,1) backwards}
 .cn-root #ports .port svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.6}
 @keyframes portIn{from{opacity:0;translate:var(--port-from) 0}to{opacity:1;translate:0 0}}
 .cn-root #ports .pz.in .port{--port-from:24px}
 .cn-root #ports .pz.out .port{--port-from:-24px}
-.cn-root #ports .pz:hover .port{color:var(--hi);background:var(--hover);scale:1.06}
-.cn-root #ports .pz.drop .port{color:var(--hi);scale:1.12}
+.cn-root #ports .pz:hover .port{color:var(--hi);border-color:rgba(var(--ink),.85);background:var(--hover);scale:1.06}
+.cn-root #ports .pz.drop .port{color:var(--hi);border-color:var(--hi);scale:1.12}
 .cn-root #ports .pz.noconn{opacity:.4}
 .cn-root #ports .pz.blocked{pointer-events:none}
 .cn-root #ports[data-conn] .pz{pointer-events:none}

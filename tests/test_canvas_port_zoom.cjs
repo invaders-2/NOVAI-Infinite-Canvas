@@ -4,7 +4,8 @@
  * 节点端口（⊕）屏幕定尺 + 无白底：画布缩放到 30% 仍和节点工具条一样保持 30px 加号 / 80px 命中区。
  *
  * 复现：端口以前在 .node 里，随 #world 的 k 一起缩 —— 缩小画布后只剩几个像素，难连；
- * 还带白底圆形 + 2px 描边。现在端口是 #ports 单独一层（同在世界坐标里平移），--pz-inv=1/k 反缩放。
+ * 旧版还带白底圆形 + 2px 描边。现在只去掉白底、2px 圆形描边保留（用户 2026-12-18 纠正）。
+ * 端口是 #ports 单独一层（同在世界坐标里平移），--pz-inv=1/k 反缩放。
  *
  * 跑法（不碰 3000、不需要 main.py；自己起 vite dev + 无头 Chromium，用完自己收）：
  *   node tests/test_canvas_port_zoom.cjs
@@ -74,7 +75,7 @@ async function measure(page, id) {
         const nb = node.getBoundingClientRect();
         const ports = [...document.querySelectorAll('#ports .pz')].map((el) => {
             const r = el.getBoundingClientRect(); const p = el.querySelector('.port'); const pr = p.getBoundingClientRect(); const cs = getComputedStyle(p);
-            return { node: el.dataset.node, side: el.dataset.port, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2, pw: pr.width, ph: pr.height, bg: cs.backgroundColor, border: cs.borderTopWidth };
+            return { node: el.dataset.node, side: el.dataset.port, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2, pw: pr.width, ph: pr.height, bg: cs.backgroundColor, border: cs.borderTopWidth, borderColor: cs.borderTopColor };
         });
         return { node: { left: nb.left, right: nb.right, top: nb.top, bottom: nb.bottom }, ports };
     }, id);
@@ -106,7 +107,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         });
         await sleep(500);
 
-        // 1) k=1：悬停节点，两个端口出来；加号 30px，命中 80px，中心在节点左右边缘外 20px；没有白底 / 描边
+        // 1) k=1：悬停节点，两个端口出来；加号 30px，命中 80px，中心在节点左右边缘外 20px；没有白底、保留 2px 圆形描边
         let m0 = await measure(page, ids.a);
         const a0 = await page.locator('#nodes .node[data-id="' + ids.a + '"]').boundingBox();
         await page.mouse.move(a0.x + a0.width / 2, a0.y + a0.height / 2);
@@ -117,7 +118,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         check('k=1 悬停弹出左右两个端口', !!in0 && !!out0, m0.ports);
         check('k=1 加号 30×30、命中 80×80', !!in0 && near(in0.pw, 30) && near(in0.ph, 30) && near(in0.w, 80) && near(in0.h, 80), in0);
         check('k=1 端口中心贴在节点左右边缘外 20px', !!in0 && !!out0 && near(in0.cx, m0.node.left - 20) && near(out0.cx, m0.node.right + 20) && near(in0.cy, out0.cy), { in0, out0, node: m0.node });
-        check('端口无白色底、无描边', !!in0 && (in0.bg === 'rgba(0, 0, 0, 0)' || in0.bg === 'transparent') && parseFloat(in0.border) === 0, in0);
+        check('端口无白色底、保留 2px 圆形描边', !!in0 && (in0.bg === 'rgba(0, 0, 0, 0)' || in0.bg === 'transparent') && parseFloat(in0.border) === 2 && /0\.28/.test(in0.borderColor), in0);
 
         // 2) 指针移开：悬停端口消失
         await page.mouse.move(1380, 880);
