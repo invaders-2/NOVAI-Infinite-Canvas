@@ -16943,10 +16943,10 @@ function mountSmartTableNodes(){
     });
 }
 
-/* 单图生成中的占位：卡片里一层磨砂玻璃 + 整片宽扫光，全在 CSS 里，无边框、无内嵌面板。
-   扫光只有一层 .gen-beam —— render() 逐字节比较 node.__renderKey，这条字符串不能塞几百个元素。 */
+/* 单图生成中的占位：随包 novai-generating（RGB 点阵流光）铺满卡片内容区，主题 / 圆角由 novai-genfx.js 按实际尺寸同步。 */
 function genStageHtml(){
-    return '<div class="gen-stage" aria-hidden="true"><span class="gen-beam"></span></div>'
+    /* 生成中统一视觉：随包 novai-generating（RGB 点阵流光）；主题 / 圆角由 novai-genfx.js 按实际尺寸同步。 */
+    return '<div class="gen-stage" aria-hidden="true"><novai-generating></novai-generating></div>'
         + `<span class="gen-stage__status">${escapeHtml(tr('smart.hintPending'))}</span>`;
 }
 /* 这一轮的节点体是不是「单图生成中」那层玻璃：直接拿 genStageHtml() 自己的产物比，
@@ -19035,7 +19035,7 @@ function nodeBodyHtml(node, layout){
         const kinds = batchPendingSlotKinds(node, count);
         const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(count))));
         const rows = Math.ceil(count / cols);
-        const cells = Array.from({length:kinds.running}).map(() => `<div class="loading-cell"></div>`).join('')
+        const cells = Array.from({length:kinds.running}).map(() => `<div class="loading-cell"><novai-generating></novai-generating></div>`).join('')
             + Array.from({length:kinds.queued}).map(() => `<div class="loading-cell is-queued" title="排队中"></div>`).join('');
         return `<div class="loading-skeleton" style="grid-template-columns:repeat(${cols}, 1fr);grid-template-rows:repeat(${rows}, 1fr);width:${layout.width}px;height:${layout.height}px;padding:8px;box-sizing:border-box">${cells}</div>`;
     }
@@ -19090,7 +19090,7 @@ function thumbGridHtml(node, imgs, layout, pendingSlots = 0, failedSlots = 0){
     const pendingAspect = pendingCellAspect(node);
     const thumbs = imgs.map((img, i) => `<div class="thumb-item has-outside-image-name ${selectedImage.nodeId === node.id && selectedImage.index === i ? 'image-selected' : ''}" style="--thumb-aspect:${mediaCellAspect(img)}" data-image-index="${i}" data-media-signature="${escapeAttr(`${mediaKindForItem(img)}:${img?.url || ''}`)}">${thumbMediaHtml(img)}${imageNameBadgeHtml(img, {outside:true})}${imageResolutionBadgeHtml(img)}<button class="mini-x image-delete" type="button" data-image-index="${i}" title="${escapeHtml(tr('smart.deleteImage'))}"><i data-lucide="trash-2"></i></button></div>`).join('');
     const kinds = batchPendingSlotKinds(node, pendingSlots);
-    const slots = Array.from({length:kinds.running}).map(() => `<div class="loading-cell pending-thumb" data-pending-slot="1" title="${escapeHtml(tr('smart.hintPending'))}" style="width:${thumb}px;aspect-ratio:${pendingAspect}"></div>`).join('')
+    const slots = Array.from({length:kinds.running}).map(() => `<div class="loading-cell pending-thumb" data-pending-slot="1" title="${escapeHtml(tr('smart.hintPending'))}" style="width:${thumb}px;aspect-ratio:${pendingAspect}"><novai-generating></novai-generating></div>`).join('')
         + Array.from({length:kinds.queued}).map(() => `<div class="loading-cell pending-thumb is-queued" data-pending-queued="1" title="排队中" style="width:${thumb}px;aspect-ratio:${pendingAspect}"></div>`).join('')
         + Array.from({length:Math.max(0, failedSlots)}).map(() => `<div class="loading-cell pending-thumb is-failed" data-pending-failed="1" title="这一行生成失败" style="width:${thumb}px;aspect-ratio:${pendingAspect}"></div>`).join('');
     const gapX = Number.isFinite(Number(layout.gapX)) ? Number(layout.gapX) : 8;
@@ -19102,8 +19102,8 @@ function jimengPendingBodyHtml(node, layout){
     const querying = Boolean(jp.querying);
     const queueText = jimengQueueText(jp.queueInfo);
     return `<div class="jimeng-pending-cell loading-cell single" style="width:${layout.width}px;height:${layout.height}px">
+        <novai-generating></novai-generating>
         <div class="jimeng-pending-overlay">
-            <div class="jimeng-pending-spinner"><i data-lucide="loader-2"></i></div>
             <div class="jimeng-pending-text">${escapeHtml(queueText)}</div>
             <div class="jimeng-pending-sub">任务未丢失，可继续等待或手动查询</div>
             <button class="jimeng-pending-query" type="button" data-jimeng-query="${escapeAttr(node.id)}" ${querying ? 'disabled' : ''}><i data-lucide="${querying ? 'loader-2' : 'refresh-cw'}"></i><span>${querying ? '查询中…' : '查询结果'}</span></button>
@@ -19119,8 +19119,8 @@ function imageTaskRecoverBodyHtml(node, task, layout){
     const title = querying ? '查询中' : '任务未丢失';
     const sub = failedCount > 1 ? `还有 ${failedCount} 个任务可查询` : `任务 ID：${task.recoverTaskId || ''}`;
     return `<div class="jimeng-pending-cell loading-cell single" style="width:${layout.width}px;height:${layout.height}px">
+        <novai-generating></novai-generating>
         <div class="jimeng-pending-overlay">
-            <div class="jimeng-pending-spinner"><i data-lucide="${querying ? 'loader-2' : 'refresh-cw'}"></i></div>
             <div class="jimeng-pending-text">${escapeHtml(title)}</div>
             <div class="jimeng-pending-sub">${escapeHtml(sub)}</div>
             <button class="jimeng-pending-query" type="button" data-image-task-query="${escapeAttr(node.id)}" data-task-id="${escapeAttr(task.taskId)}" ${querying ? 'disabled' : ''}><i data-lucide="${querying ? 'loader-2' : 'refresh-cw'}"></i><span>${querying ? '查询中…' : '查询结果'}</span></button>
@@ -39695,7 +39695,7 @@ function batchRowSlotHtml(state, thumb, aspect){
     const ratio = Number(aspect) > 0 ? Number(aspect) : 1;
     const size = 'width:' + thumb + 'px;aspect-ratio:' + ratio + ';';
     if(state === 'running'){
-        return '<div class="loading-cell pending-thumb" data-pending-slot="1" title="' + escapeHtml(tr('smart.hintPending')) + '" style="' + size + '"></div>';
+        return '<div class="loading-cell pending-thumb" data-pending-slot="1" title="' + escapeHtml(tr('smart.hintPending')) + '" style="' + size + '"><novai-generating></novai-generating></div>';
     }
     if(state === 'failed'){
         return '<div class="loading-cell pending-thumb is-failed" data-pending-failed="1" title="这一行生成失败" style="' + size + '"></div>';

@@ -473,7 +473,4 @@ function bindImagePreview() {
   }, true);
 }
 
-/** 生成中的文本节点：TapNow 用三条灰色骨架线（满 / 6 成 / 3 成） */
-export function TextSkeleton() {
-  return <div className="tsk"><i style={{ width: "100%" }} /><i style={{ width: "62%" }} /><i style={{ width: "30%" }} /></div>;
-}
+

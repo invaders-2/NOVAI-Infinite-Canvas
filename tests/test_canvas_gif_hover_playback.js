@@ -22,7 +22,7 @@ let pass = 0;
 const fails = [];
 const ok = (cond, label) => { if (cond) pass += 1; else fails.push(label); };
 
-const mediaImg = nodeView.slice(nodeView.indexOf('function MediaImg('), nodeView.indexOf('function Loading('));
+const mediaImg = nodeView.slice(nodeView.indexOf('function MediaImg('), nodeView.indexOf('function VideoBody('));
 const bodyFn = nodeView.slice(nodeView.indexOf('function Body('), nodeView.indexOf('function MediaImg('));
 
 console.log('[1] GIF 判定基于解析后的原图地址');

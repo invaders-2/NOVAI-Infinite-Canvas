@@ -1320,7 +1320,8 @@ body.svc-fullscreen-active { overflow:hidden; }
     max-width:calc(100% - 48px);
 }
 .loading-skeleton { display:grid; gap:8px; }
-.loading-cell { border-radius:var(--radius-md); background:linear-gradient(90deg, var(--soft) 0%, var(--card) 50%, var(--soft) 100%); background-size:200% 100%; animation:shimmer 1.5s infinite linear; border:0; }
+.loading-cell { position:relative; overflow:hidden; border-radius:var(--radius-md); background:var(--soft); border:0; }
+.loading-cell > novai-generating { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; border-radius:inherit; }
 .loading-cell.single { width:260px; height:180px; }
 /* 批量生成里「这一行失败了」的占位格：不再闪光，改成虚线红框 + 斜纹，一眼能看出是失败不是还在转 */
 .pending-thumb.is-failed {
@@ -1358,12 +1359,8 @@ body.svc-fullscreen-active { overflow:hidden; }
    底色接近不透明：用户的运行环境里 backdrop-filter 不生效（实测背后的画布点阵直接透出来），
    模糊只当锦上添花，兜底靠 95% 的底色。
    无边框，要求 border-width 恒为 0。 */
-.gen-stage { position:absolute; top:30px; right:0; bottom:0; left:0; z-index:1; border:0; border-radius:var(--radius-md); background:rgba(250,250,250,.95); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); box-shadow:none; overflow:hidden; pointer-events:none; }
-.theme-dark .gen-stage { background:rgba(26,26,28,.95); }
-/* 扫光：一条占卡宽 50% 的光带，从卡外左侧扫到卡外右侧，每趟都完整穿过整张卡；位移是纯 CSS transform */
-.gen-beam { position:absolute; top:0; left:0; width:50%; height:100%; pointer-events:none; background-image:linear-gradient(90deg, transparent, rgba(0,0,0,.07), transparent); animation:genBeamSweep 1.6s linear infinite; }
-.theme-dark .gen-beam { background-image:linear-gradient(90deg, transparent, rgba(255,255,255,.14), transparent); }
-@keyframes genBeamSweep { from { transform:translateX(-100%); } to { transform:translateX(200%); } }
+.gen-stage { position:absolute; top:30px; right:0; bottom:0; left:0; z-index:1; border:0; border-radius:var(--radius-md); background:var(--card); box-shadow:none; overflow:hidden; pointer-events:none; }
+.gen-stage > novai-generating { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; border-radius:inherit; }
 .gen-stage__status { position:absolute; left:50%; bottom:9px; z-index:6; transform:translateX(-50%); color:#8a8a8a; font-size:11px; font-weight:500; line-height:1.4; white-space:nowrap; pointer-events:none; }
 /* 图落地那一帧：玻璃层留在原位淡出（500ms），图片在它上面从模糊里浮现（650ms，只由 JS 加一次 is-fresh）。
    留着这层是防闪白：图片 is-fresh 首帧 opacity:0，没有它就透出节点底色，比生成中亮一截。 */
@@ -1373,12 +1370,11 @@ body.svc-fullscreen-active { overflow:hidden; }
 .image-wrap > .node-img.is-fresh { animation:genImageIn .65s cubic-bezier(.22,1,.36,1) both; }
 @keyframes genImageIn { from { opacity:0; filter:blur(14px); transform:scale(1.04); } to { opacity:1; filter:blur(0); transform:scale(1); } }
 @media (prefers-reduced-motion: reduce) {
-    .gen-beam { animation:none; transform:translateX(50%); }
     .gen-stage.is-out { animation:none; opacity:0; }
     .image-wrap > .node-img.is-fresh { animation:none; }
 }
 .jimeng-pending-cell { position:relative; display:flex; align-items:center; justify-content:center; }
-.jimeng-pending-overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:14px; box-sizing:border-box; text-align:center; }
+.jimeng-pending-overlay { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:14px; box-sizing:border-box; text-align:center; }
 .jimeng-pending-spinner i { width:26px; height:26px; color:var(--text); animation:spin 1s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
 .jimeng-pending-text { font-size:13px; font-weight:600; color:var(--text, var(--text)); line-height:1.3; }
@@ -7891,11 +7887,9 @@ body.smart-low-perf .media-file-card {
 }
 body.smart-low-perf .connection-layer .conn-pending,
 body.smart-low-perf .connection-layer .conn-cascade-active { animation: none; }
-body.smart-low-perf .gen-beam,
 body.smart-low-perf .thought-line__glyph,
 body.smart-low-perf .thought-line__breath,
 body.smart-low-perf .chat-welcome-icon,
-body.smart-reduce-motion .gen-beam,
 body.smart-reduce-motion .thought-line__breath { animation: none !important; }
 /* 注：试过手势期间给 .world 加 will-change:transform（想让它变纯合成），实测反而更慢
    （6x 降速平移帧均值 33.5ms vs 28.1ms）：world 是 6000×4000 的大层，提升后整层重新栅格化。

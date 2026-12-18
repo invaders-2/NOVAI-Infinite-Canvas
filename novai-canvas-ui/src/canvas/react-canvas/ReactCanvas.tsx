@@ -1,5 +1,6 @@
 import { readMigratedKey } from "../../novaiStorage";
 import { hostRoot } from "../../novaiBridgeRoot";
+import { GeneratingFx } from "../canvas-next/ui/GeneratingFx";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Scene3D } from "./Scene3D";
@@ -1138,7 +1139,7 @@ export const ReactCanvas = forwardRef<ReactCanvasHandle, Props>(function ReactCa
           {kindGlyph(node.kind)}
           {NODE_KIND_LABEL[node.kind]}
         </span>
-        {props.generation[node.id]?.status === "pending" ? <div className="rc-node-shimmer" data-testid="node-shimmer" aria-label="生成中"><span className="rc-shimmer-dots" /></div> : null}
+        {props.generation[node.id]?.status === "pending" ? <div className="rc-node-shimmer" data-testid="node-shimmer" aria-label="生成中"><GeneratingFx theme="dark" /></div> : null}
         {node.kind === "image" && node.variants && node.variants.length ? (
           <button
             className="rc-node-variants-badge"

@@ -4038,9 +4038,8 @@ button.rc-gen-chip {
 .rc-model-menu-empty { padding: 10px; color: #7a7a7a; font-size: 11px; }
 .rc-agent-pop-item .rc-model-option-text { align-items: flex-start; }
 
-.rc-node-shimmer { position: absolute; inset: 0; z-index: 6; border-radius: inherit; background: linear-gradient(110deg, rgba(255,255,255,.04) 8%, rgba(255,255,255,.12) 18%, rgba(255,255,255,.04) 33%); background-size: 220% 100%; animation: rc-shimmer 1.6s linear infinite; }
-.rc-shimmer-dots { position: absolute; inset: 0; background-image: radial-gradient(rgba(255,255,255,.22) 1px, transparent 1px); background-size: 10px 10px; opacity: .6; }
-@keyframes rc-shimmer { to { background-position: -120% 0; } }
+/* 生成中节点：旧版的扫光 + 点阵换成和 canvas-next 同一个 RGB 点阵流光层（GeneratingFx）。 */
+.rc-node-shimmer { position: absolute; inset: 0; z-index: 6; border-radius: inherit; overflow: hidden; pointer-events: none; }
 .rc-gen-spinner { width: 14px; height: 14px; border: 2px solid rgba(0,0,0,.25); border-top-color: #111; border-radius: 50%; animation: rc-spin .8s linear infinite; }
 @keyframes rc-spin { to { transform: rotate(360deg); } }
 .rc-edge.is-selected path { stroke: #fff; stroke-width: 2; }
@@ -4052,10 +4051,6 @@ button.rc-gen-chip {
 .rc-node { outline: 1px solid rgba(255,255,255,.2) !important; outline-offset: 0; transition: outline-color .15s ease, outline-width .15s ease; }
 .rc-node:hover { outline: 1px solid rgba(255,255,255,.45) !important; }
 .rc-node.is-selected { outline: 2px solid #7a7a7a !important; }
-.rc-node-shimmer { background: linear-gradient(90deg, transparent, rgba(255,255,255,.78), transparent) 0 0 / 220% 100% !important; animation: timelineShimmer 1.2s linear infinite !important; }
-.rc-shimmer-dots { animation: shimmerPulse 2s ease-in-out infinite; }
-@keyframes timelineShimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
-@keyframes shimmerPulse { 0%,100% { opacity: 1; } 50% { opacity: .5; } }
 .rc-gen-spinner { animation: spin .8s linear infinite !important; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .rc-add-menu, .rc-panel, .rc-canvas-switch-menu, .rc-agent-pop, .rc-gen-model-menu { animation: menuEnter 160ms cubic-bezier(.2,0,0,1); }

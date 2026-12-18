@@ -672,8 +672,8 @@ input[type=range].canvas-range::-webkit-slider-runnable-track { height:3px; bord
 .output-grid img:active { cursor:grabbing; }
 .output-grid video { display:block; width:100%; height:100%; object-fit:contain; border-radius:var(--radius-lg); border:0; background:var(--text); cursor:pointer; }
 .output-video-badge { position:absolute; left:7px; bottom:7px; height:22px; padding:0 8px; border-radius:var(--radius-full); display:flex; align-items:center; gap:4px; background:rgba(28, 28, 28, .78); color:var(--text-on-accent); font-size:10px; font-weight:800; pointer-events:none; }
-.output-img-wrap.loading-wrap { width:100%; aspect-ratio:1; border-radius:var(--radius-lg); border:0; background:var(--surface-2); display:flex; align-items:center; justify-content:center; min-height:80px; }
-.output-spinner { width:28px; height:28px; border:3px solid var(--border-2); border-top-color:#848484; border-radius:var(--radius-full); animation:spin .8s linear infinite; }
+.output-img-wrap.loading-wrap { width:100%; aspect-ratio:1; border-radius:var(--radius-lg); border:0; background:var(--surface-2); display:flex; align-items:center; justify-content:center; min-height:80px; overflow:hidden; }
+.output-img-wrap.loading-wrap > novai-generating { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; border-radius:inherit; }
 .output-time-pill { position:absolute; top:7px; right:7px; min-width:38px; height:22px; padding:0 8px; border-radius:var(--radius-full); display:flex; align-items:center; justify-content:center; background:rgba(18,18,18,.86); color:var(--text-on-accent); font-size:10px; font-weight:900; z-index:3; pointer-events:none; box-shadow:var(--shadow-md); }
 .output-time-pill.running { background:rgba(37,99,235,.9); }
 .output-time-pill.failed { background:rgba(88, 88, 88, .92); }
@@ -1237,7 +1237,6 @@ body.theme-dark .output-img-wrap.loading-wrap { background:var(--surface-2); col
 .theme-dark .llm-output-copy { background:rgba(28, 28, 28, .86); }
 /* 转圈靠的是「顶边一段亮色」跟底圈的对比：两边同色就只剩一个静止的圆环，
    深色下看起来就是「旋转动效没了」。底圈留淡、亮段用 --text。 */
-.theme-dark .output-spinner { border-color:var(--border-2); border-top-color:var(--text); }
 .theme-dark .log-item.failed { background:rgba(127,29,29,.18); }
 .theme-dark .log-error { color:var(--danger-text); }
 .theme-dark .image-edit-panel { background:color-mix(in srgb, var(--panel) 70%, transparent); }

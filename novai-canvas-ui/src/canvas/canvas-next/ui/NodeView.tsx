@@ -2,7 +2,8 @@
  * 节点渲染。生成类节点（文本 / 图片 / 视频 / 音频）、多维表格、旧版节点（只读占位）。
  * 生成中用 TapNow 的 node-loading 图层栈；失败用「提示」遮罩；结果 180ms 淡入。
  */
-import { Markdown, TextSkeleton } from "./markdown";
+import { Markdown } from "./markdown";
+import { CanvasGeneratingFx } from "./GeneratingFx";
 import { GroupBody, GroupTools, Model3DBody, NoteBody, Scene3DBody, TimelineBody } from "./LegacyNodes";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
@@ -228,12 +229,16 @@ function useFlyOut(id: string, x: number, y: number, w: number, h: number) {
 
 function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; parsing: boolean; hover: boolean }) {
   const { node, out, running, parsing } = p; const g = genOf(node);
-  // 文本节点生成中 / 「解析」取画面期间：同 TapNow 用骨架线（解析没有流式内容，一直是骨架）
-  if ((running || parsing) && node.kind === "text") return p.run?.stream ? <div className="ntext md-wrap streaming"><Markdown streaming text={p.run.stream} /></div> : <TextSkeleton />;
+  // 文本节点生成中 / 「解析」取画面期间：和所有节点共用同一套生成中图层（没有流式正文时才铺）
+  if ((running || parsing) && node.kind === "text") {
+    if (p.run?.stream) return <div className="ntext md-wrap streaming"><Markdown streaming text={p.run.stream} /></div>;
+    // 等正文 / 等模型时不再铺三条骨架线：铺满同一套生成中共享图层，状态文案有才写。
+    return <><CanvasGeneratingFx />{p.run?.batch || p.run?.label ? <span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : p.run?.label}</span> : null}</>;
+  }
   if (running) {
     // 上游已出片、本地还在下载：先把远程直链播起来（contain 铺满正文），别让节点干等下载
     if (node.kind === "video" && p.run?.previewUrl) return <VideoBody node={node} out={{ url: p.run.previewUrl }} res={resTierLabel(out?.w, out?.h) || (genOf(node).params as VideoParams).res} hover={true} fit="contain" />;
-    return <><Loading /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : p.run?.label || "生成中"}</span></>;
+    return <><CanvasGeneratingFx /><span className="nl-lab tnum">{p.run?.batch ? `逐行生成 ${p.run.batch.done}/${p.run.batch.total}` : p.run?.label || "生成中"}</span></>;
   }
   if (node.kind === "image") {
     // 图层组里的层：只按原 bbox 的比例装图（contain），不裁切；隐藏层淡出但仍可选中
@@ -308,16 +313,6 @@ function MediaImg({ src, alpha, px, play, nodeId, nodeW, nodeH, layer, failText 
       onError={() => { if (gif) { if (!play) setThumbBroken(true); return; } if (!fallback && url !== src) setFallback(true); else setFailed(true); }} />
     {gif && !play ? <span className="gifbadge" data-gif-badge>GIF</span> : null}
   </>;
-}
-
-function Loading() {
-  // 生成中不铺上游旧图做底（用户明确不要拿旧素材当背景）：只留干净的卡片底 + 扫光
-  return (
-    <div className="nl empty">
-      <div className="nl-shadow" />
-      <div className="nl-lite" />
-    </div>
-  );
 }
 
 /**

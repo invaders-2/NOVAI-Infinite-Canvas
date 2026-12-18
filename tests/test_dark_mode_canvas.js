@@ -33,15 +33,9 @@ css.split('\n').forEach((raw, i) => {
 ok(!bad.length, '深色规则里没有「背景与文字同为近白 token」的写法'
     + (bad.length ? '：' + bad.map(b => label + ':' + b.line + ' ' + b.text.slice(0, 80)).join(' | ') : ''));
 
-// 旋转动效：底圈和亮段必须不同色，否则只是一个静止的圆环
-const spinner = /\.theme-dark \.output-spinner[^{]*\{([^}]*)\}/.exec(css);
-ok(Boolean(spinner), '找到深色下的 .output-spinner 规则');
-if(spinner){
-    const top = /border-top-color\s*:\s*([^;]+)/.exec(spinner[1]);
-    const ring = /border-color\s*:\s*([^;]+)/.exec(spinner[1]);
-    ok(Boolean(top), '.output-spinner 指定 border-top-color（转圈要有对比段）');
-    ok(!top || !ring || top[1].trim() !== ring[1].trim(), '底圈与亮段不同色（同色 = 旋转看不见）');
-}
+// 生成中统一用共享 novai-generating 点阵流光：旧 spinner 要清掉，loading 卡里要有图层
+ok(!/\.output-spinner\s*\{/.test(css), '旧 output-spinner 规则已移除');
+ok(/\.output-img-wrap\.loading-wrap > novai-generating/.test(css), 'loading-wrap 铺共享生成中图层');
 
 // 生成中的占位卡不能是白块
 const loading = /\.theme-dark \.output-img-wrap\.loading-wrap[^{]*\{([^}]*)\}/.exec(css);

@@ -21,6 +21,7 @@ import { NODE_TAG, uid } from "../model";
 import { useCtl, useS } from "./ctx";
 import { stopGroup } from "../engine";
 import { Icon } from "./Icon";
+import { CanvasGeneratingFx } from "./GeneratingFx";
 import { useAssetUrl } from "./useAsset";
 import { ThumbImg } from "./thumb";
 import { useThumbnailUrl } from "./useThumbnail";
@@ -373,7 +374,7 @@ export function Model3DBody({ node }: { node: CanvasNode }) {
   };
   const pick = () => { const fi = document.createElement("input"); fi.type = "file"; fi.accept = "image/*"; fi.onchange = () => { const f = fi.files?.[0]; if (!f) return; const rd = new FileReader(); rd.onload = () => setRef(String(rd.result || "")); rd.readAsDataURL(f); }; fi.click(); };
   return <div className="lg-3d" data-act="model3d" onPointerDown={stop} onWheel={stop}>
-    {url ? <div className="lg-3dview"><Model3DViewer url={url} /></div> : <div className="lg-3dempty"><Icon name="cube" /><span>{busy ? "生成中，通常 1～3 分钟" : "描述一个物体，或用一张图生成 3D 模型"}</span></div>}
+    {url ? <div className="lg-3dview"><Model3DViewer url={url} /></div> : <div className={"lg-3dempty" + (busy ? " is-busy" : "")}>{busy ? <CanvasGeneratingFx /> : null}<Icon name="cube" /><span>{busy ? "生成中，通常 1～3 分钟" : "描述一个物体，或用一张图生成 3D 模型"}</span></div>}
     <div className="lg-row"><div className="seg"><button className={mode === "text" ? "on" : ""} onClick={() => setMode("text")}>文生 3D</button><button className={mode === "image" ? "on" : ""} onClick={() => setMode("image")}>图生 3D</button></div>
       <span className="grow" />{models3d.length ? <select className="lg-model" value={model3d} title="3D 模型" onKeyDown={stop} onChange={(e) => { setModel3d(e.target.value); try { localStorage.setItem("canvas-next:model3d", e.target.value); } catch { /* 忽略 */ } }}>{models3d.map((m) => <option key={m.id} value={m.id}>{m.name}{m.vendor ? " · " + m.vendor : ""}</option>)}</select> : <span className="lg-dim">未配置 3D 模型</span>}
       {mode === "image" ? <button className="pill" onClick={pick}>{ref ? <ThumbImg src={ref} width={18} className="lg-ref" fallback={<Icon name="upload" size="xs" />} /> : <Icon name="upload" size="xs" />}{ref ? "换一张" : "选参考图"}</button> : null}</div>

@@ -194,7 +194,8 @@ assert(/store\.setUI\(\{ parsing: new Set\(\[\.\.\.store\.state\.ui\.parsing\]\.
 assert(!/patchGen\([^)]*parsing|withGen\([^)]*parsing/.test(media), '解析态不写进 gen / 文档');
 assert(!/parsing/.test(backendSrc), '文档序列化（novaiBackend）里没有解析态字段');
 assert(/const parsing = useS\(\(s\) => s\.ui\.parsing\.has\(node\.id\)\);/.test(nodeView), 'NodeView 按 ui.parsing 读当前节点是否在解析');
-assert(/\(running \|\| parsing\) && node\.kind === "text"\) return p\.run\?\.stream \? .*: <TextSkeleton \/>;/.test(nodeView), '解析期间正文用现成的 TextSkeleton');
+assert(/\(running \|\| parsing\) && node\.kind === "text"\)/.test(nodeView) && /<CanvasGeneratingFx \/>/.test(nodeView), '解析期间正文改铺共享的生成中图层');
+assert(!/TextSkeleton/.test(nodeView), '不再用旧的三条文本骨架');
 assert(/aria-label="解析中"/.test(nodeView) && /className="runsig"/.test(nodeView), '标题栏脉冲点 aria-label 改「解析中」');
 assert(/<Body \{\.\.\.p\} out=\{out\} running=\{running\} parsing=\{parsing\} hover=\{hoverNode\} \/>/.test(nodeView), 'parsing 传进 Body');
 

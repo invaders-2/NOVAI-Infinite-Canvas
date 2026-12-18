@@ -967,12 +967,10 @@
 .cn-root .node.sel.chrome .rz{opacity:1}
 /* 分组选中时把手柄提到组内成员之上：节点不建层叠上下文，z-index 直接比；只影响分组手柄，普通节点保持原样 */
 .cn-root .gnode.sel.chrome .rz{z-index:31}
-.cn-root .nl{position:absolute;inset:0;overflow:hidden;border-radius:inherit;z-index:1;pointer-events:none;background:var(--card)}
-.cn-root .nl-still{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.16}
-.cn-root .nl-shadow{position:absolute;inset:0;background:rgba(var(--ink),.04)}
-.cn-root .nl.empty{background:var(--card)}
-.cn-root .nl-lite{position:absolute;top:0;bottom:0;left:-65%;width:55%;background:linear-gradient(90deg,transparent,rgba(var(--ink),.1),transparent);animation:nlLite 1.6s var(--e-std) infinite}
-@keyframes nlLite{to{transform:translate(300%)}}
+/* 生成中共享图层：随包 novai-generating 铺满节点内容区，裁到原有圆角里，不接指针。 */
+.cn-root .genfx{position:absolute;inset:0;z-index:1;overflow:hidden;border-radius:inherit;pointer-events:none}
+.cn-root .genfx>novai-generating{position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border-radius:inherit}
+.cn-root .genfx>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
 @keyframes nlEnter{
   0%{opacity:0}
   to{opacity:1}
@@ -1309,14 +1307,6 @@
 .md-lb-x:hover{background:rgba(255,255,255,.24)}
 .md-lb-x svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
 @media(max-width:720px),(max-height:560px){.md-lb{padding:16px}.md-lb img{max-height:calc(100vh - 32px)}}
-.cn-root .tsk{position:absolute;left:12px;right:12px;top:12px;display:flex;flex-direction:column;gap:10px}
-.cn-root .tsk i{display:block;height:10px;border-radius:5px;background:rgba(var(--ink),.22);animation:tskPulse 1.4s ease-in-out infinite}
-.cn-root .tsk i:nth-child(2){animation-delay:.15s}
-.cn-root .tsk i:nth-child(3){animation-delay:.3s}
-@keyframes tskPulse{
-  0%,to{opacity:.55}
-  50%{opacity:1}
-}
 .cn-root .pill.sq-pill{padding:0;width:28px;justify-content:center}
 /* ---------- 参数弹层内边距 ----------
    原来三层缩进各不相同（分组标题 16px / 选项卡片 12px / 模型名 8px），底部又只有 10px，看着上宽下窄。
@@ -1478,6 +1468,8 @@
 .cn-root .lg-3dview,.cn-root .lg-sceneview{flex:1;min-height:120px;border-radius:10px;overflow:hidden;background:#111;position:relative}
 .cn-root .lg-3dview>*,.cn-root .lg-sceneview>*{position:absolute;inset:0}
 .cn-root .lg-3dempty{flex:1;min-height:120px;border-radius:10px;background:var(--sunken);display:grid;place-items:center;align-content:center;gap:6px;color:var(--fg3);font-size:12px;text-align:center;padding:0 16px}
+.cn-root .lg-3dempty.is-busy{position:relative;overflow:hidden}
+.cn-root .lg-3dempty.is-busy>*:not(.genfx){position:relative;z-index:2}
 .cn-root .lg-prompt{min-height:54px;resize:none;padding:8px 10px;border-radius:10px;background:var(--sunken);border:0;color:var(--fg);font-size:12px;line-height:1.5;outline:none}
 .cn-root .lg-ref{width:18px;height:18px;border-radius:4px;object-fit:cover}
 .cn-root .lg-3d .seg{padding:0}
