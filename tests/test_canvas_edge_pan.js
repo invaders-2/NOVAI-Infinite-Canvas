@@ -31,7 +31,7 @@ ok(vp.includes('d.anchor.x * v.k') && vp.includes('d.anchor.y * v.k'), '框选�
 ok(vp.includes('if (key !== d.hitKey)') && vp.includes('store.setUI({ sel: new Set([...d.base, ...hit])'), '命中集合沿用 hitKey 去重');
 ok(vp.includes('btn: 2') && vp.includes('e.button === 2'), '右键按住拖动复用 marq 路径');
 ok(vp.includes('if (!d.moved && e.type !== "pointercancel") blankMenu'), '右键没动松手才弹空白菜单');
-ok(vp.includes('if (nodeEl || st.ui.pick || st.ui.replace || st.ui.cmtMode) return;'), '右键按在节点上保持现状（不框选）');
+ok(vp.includes('if (nodeIdAt(t) || st.ui.pick || st.ui.replace || st.ui.cmtMode) return;'), '右键按在节点上保持现状（不框选）'); // nodeIdAt 同时认 .node 与端口层的 [data-port]
 ok(vp.includes('addEventListener("blur", halt)') && vp.includes('removeEventListener("blur", halt); stopEdgePan()'), '卸载 / blur 停 rAF 并清理');
 ok(vp.includes('stopEdgePan();\n    if (store.state.ui.marquee) store.setUI({ marquee: false });'), 'onPointerUp 里保留 ui.marquee 兜底复位');
 ok(vp.includes('startEdgePan();') && (vp.match(/startEdgePan\(\);/g) || []).length === 1, '左右键共用同一个 startEdgePan（marq 分支只有一处）');

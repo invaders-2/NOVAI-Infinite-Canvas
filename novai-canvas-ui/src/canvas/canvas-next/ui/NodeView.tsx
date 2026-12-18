@@ -113,14 +113,12 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
   if (node.kind === "table") return (
     <div ref={ref} className={cls + " tnode-wrap"} data-id={node.id} style={style}>
       <TableNodeBody node={node} sel={p.sel} />
-      <Ports h={node.h} />
     </div>
   );
   if (isStack(node)) return (
     <div className={cls + " snode" + (node.text && node.text !== "堆叠" ? " named" : "")} data-id={node.id} style={style}>
       <div className="nhead"><span className="nhead-in"><Icon name="layers" size="xs" /><span className="t">{node.text && node.text !== "堆叠" ? node.text : "堆叠"}</span><span className="st tnum" data-stack-count>{(node.children || []).length}</span></span></div>
       <div className="nbody sbody" style={{ height: node.h }}><StackBody node={node} /></div>
-      <Ports h={node.h} only="out" />
     </div>
   );
   if (node.kind === "group") {
@@ -141,7 +139,6 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         {/* 图层组选中：跟组框一圈 12px 圆角的软环（半透明底 + 柔和投影，不是 1px 描边），选中时 120ms 淡入 */}
         {isLayerGroup(node) ? <span className="lgrace" aria-hidden="true" /> : null}
         <div className="rz" data-rz title="拖动调整大小" />
-        <Ports h={node.h} only="out" />
       </div>
     );
   }
@@ -153,7 +150,6 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         <div className="nhead"><span className="nhead-in"><Icon name={node.kind === "model3d" || node.kind === "scene3d" ? "cube" : node.kind === "timeline" ? "video" : node.kind === "note" ? "pencil" : "layers"} size="xs" /><span className="t">{legacyLabel[node.kind] || node.kind}</span></span></div>
         <div className="nbody" style={{ height: node.h }}>{body}</div>
         <div className="rz" data-rz title="拖动调整大小" />
-        {node.kind === "model3d" || node.kind === "timeline" ? <Ports h={node.h} /> : null}
       </div>
     );
   }
@@ -210,7 +206,6 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
         })() : null}
       </div>
       <div className="rz" data-rz title="拖动调整大小" />
-      <Ports h={node.h} />
     </div>
   );
 });
@@ -229,11 +224,6 @@ function useFlyOut(id: string, x: number, y: number, w: number, h: number) {
     el.classList.remove("enter");
     el.animate([{ transform: `translate(${dx}px,${dy}px) scale(${s})`, opacity: .4 }, { transform: "none", opacity: 1 }], { duration: 340, easing: "cubic-bezier(.2,0,0,1)" });
   };
-}
-
-/** 连线端口；分组 / 堆叠只有输出端（连到文本节点按组出表） */
-function Ports({ h, only }: { h: number; only?: "out" }) {
-  return <>{(only ? [only] : ["in", "out"] as const).map((s) => <div key={s} className={"pz " + s} data-port={s} style={{ top: 24 + h / 2 }}><div className="pf"><div className="port"><Icon name="plus" /></div></div></div>)}</>;
 }
 
 function Body(p: NodeViewProps & { out: GenOutput | null; running: boolean; parsing: boolean; hover: boolean }) {

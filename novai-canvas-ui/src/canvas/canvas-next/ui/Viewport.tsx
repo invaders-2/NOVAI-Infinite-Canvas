@@ -13,6 +13,7 @@ import { resetVisibleNodes, setVisibleNodes } from "./visibleNodes";
 import { Edges } from "./Edges";
 import { addMenu, blankMenu, nodeMenu, portMenu, onNodeAct } from "./menus";
 import { NodeView } from "./NodeView";
+import { PortLayer } from "./PortLayer";
 import { isSplitNode } from "./SplitNode";
 import { Icon, ICON_PATHS } from "./Icon";
 import { placeItem, saveNodeToLibraryDrop } from "./Library";
@@ -113,6 +114,15 @@ function duplicateDrag(store: CanvasStore, orig: Array<{ id: string; x: number; 
   // 拖动开始时已经存过撤销快照（onPointerMove 里），这里不再多存一步
   store.addNodes(fixed, edges, { select: true, history: false });
   store.toast(keepInputs ? `已复制 ${fixed.length} 个节点（保留输入连线）` : `已复制 ${fixed.length} 个节点`);
+}
+
+/** 指针命中的节点 id：端口层在 #nodes 之外（屏幕定尺），所以还要认 [data-port] 上的 data-node。 */
+function nodeIdAt(target: Element | null | undefined): string | null {
+  if (!target) return null;
+  const node = target.closest(".node") as HTMLElement | null;
+  if (node) return node.dataset.id || null;
+  const port = target.closest("[data-port]") as HTMLElement | null;
+  return port?.dataset.node || null;
 }
 
 export function Viewport() {
@@ -492,8 +502,7 @@ export function Viewport() {
     if (e.button === 2) {
       // 新的一次右键：清掉上一次松手的抑制窗口，否则很快再右键节点会弹不出节点菜单
       rightUpAt.current = 0;
-      const nodeEl = t.closest(".node") as HTMLElement | null;
-      if (nodeEl || st.ui.pick || st.ui.replace || st.ui.cmtMode) return;
+      if (nodeIdAt(t) || st.ui.pick || st.ui.replace || st.ui.cmtMode) return;
       // 先不抓 pointer capture：素材库 chip / 输入框这些自带右键菜单的子元素要先拿到 contextmenu
       const startZone = edgePanZone(vp.getBoundingClientRect(), { x: e.clientX, y: e.clientY }, EDGE_PAN_ZONE);
       drag.current = { kind: "marq", sx: e.clientX, sy: e.clientY, base: additive ? new Set(st.ui.sel) : new Set(), moved: false, anchor: ctl.toWorld(e.clientX, e.clientY), cx: e.clientX, cy: e.clientY, btn: 2, startZone, locked: { ...startZone } };
@@ -502,17 +511,19 @@ export function Viewport() {
     if (e.button === 1 || space.current) { e.preventDefault(); drag.current = { kind: "pan", sx: e.clientX, sy: e.clientY, vx: st.view.x, vy: st.view.y, moved: true }; setPanning(true); vp.setPointerCapture(e.pointerId); return; }
     if (t.closest(".nhead .t.rename")) return;
     const nodeEl = t.closest(".node") as HTMLElement | null;
+    const portEl = t.closest("[data-port]") as HTMLElement | null;
+    const hitId = nodeEl?.dataset.id || portEl?.dataset.node || "";
     // Agent 选择上下文 / 选择输入
-    if (nodeEl && st.ui.agentPick) { const id = nodeEl.dataset.id!; window.dispatchEvent(new CustomEvent("cn:agent-pick", { detail: id })); return; }
+    if (hitId && st.ui.agentPick) { window.dispatchEvent(new CustomEvent("cn:agent-pick", { detail: hitId })); return; }
     // 「替换」模式：点另一个节点，用它的当前版本替换目标节点的当前版本
-    if (nodeEl && st.ui.replace) {
-      const target = st.ui.replace; const src = store.node(nodeEl.dataset.id!); const o = src ? outOf(src) : null;
+    if (hitId && st.ui.replace) {
+      const target = st.ui.replace; const src = store.node(hitId); const o = src ? outOf(src) : null;
       // 把源节点的媒体类型一起传进去：图片节点不会被视频替换坏（守卫在 replaceNodeMedia 里）
       if (src && o?.url) { const ok = replaceNodeMedia(store, target, { url: o.url, frame: o.frame, w: o.w, h: o.h }, isGenKind(src.kind) ? src.kind : undefined); store.setUI(ok ? { replace: null, sel: new Set([target]) } : { replace: null }); }
       else store.toast("这个节点还没有可替换的结果");
       return;
     }
-    if (nodeEl && st.ui.pick) { const target = st.ui.pick; const id = nodeEl.dataset.id!; if (id !== target) connect(store, id, target); store.setUI({ pick: target, sel: new Set([target]) }); return; }
+    if (hitId && st.ui.pick) { const target = st.ui.pick; if (hitId !== target) connect(store, hitId, target); store.setUI({ pick: target, sel: new Set([target]) }); return; }
     const rz = t.closest("[data-rz]");
     if (rz && nodeEl) {
       const n = store.node(nodeEl.dataset.id)!; store.snapshot();
@@ -531,10 +542,9 @@ export function Viewport() {
       drag.current = { kind: "resize", id: n.id, sx: e.clientX, sy: e.clientY, w, h, ar: h / Math.max(1, w), keepRatio: !split && (n.kind === "image" || n.kind === "video"), minW, minH };
       vp.setPointerCapture(e.pointerId); return;
     }
-    const port = t.closest("[data-port]") as HTMLElement | null;
     if (st.ui.editText && !(nodeEl && nodeEl.dataset.id === st.ui.editText)) (document.getElementById("txtEdit") as HTMLTextAreaElement | null)?.blur();
-    if (port && nodeEl) {
-      const n = store.node(nodeEl.dataset.id)!; const out = port.dataset.port === "out";
+    if (portEl && hitId) {
+      const n = store.node(hitId)!; const out = portEl.dataset.port === "out";
       store.setUI({ conn: { id: n.id, rev: !out, a: portPos(n, out ? "out" : "in"), p: ctl.toWorld(e.clientX, e.clientY), sx: e.clientX, sy: e.clientY, over: null } });
       vp.closest(".cn-root")?.classList.add("connecting"); vp.setPointerCapture(e.pointerId); drag.current = { kind: "conn" }; return;
     }
@@ -633,8 +643,8 @@ export function Viewport() {
       if (d.keepRatio && h < minH) { h = minH; w = Math.round(h / d.ar); }
       store.updateNode(d.id, (n) => ({ ...n, w, h }));
     } else if (d.kind === "conn" && st.ui.conn) {
-      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest(".node") as HTMLElement | null;
-      const c = st.ui.conn; let over = el && el.dataset.id !== c.id ? el.dataset.id! : null;
+      const hit = nodeIdAt(document.elementFromPoint(e.clientX, e.clientY));
+      const c = st.ui.conn; let over = hit && hit !== c.id ? hit : null;
       if (over && connJudgeOf(st.doc, { rev: !!c.rev, ids: c.rev ? [c.id] : (c.sources?.length ? c.sources : [c.id]) })(over)) over = null;
       store.setUI({ conn: { ...c, p: ctl.toWorld(e.clientX, e.clientY), over } });
     } else if (d.kind === "marq") {
@@ -765,8 +775,8 @@ export function Viewport() {
     const files = [...(e.dataTransfer?.files || [])];
     // 拖到图层节点上 = 替换这一层（按原 bbox 等比装进去）；拖到空白 / 其它节点仍按普通上传
     if (files.length && files.some((f) => f.type.startsWith("image/"))) {
-      const under = document.elementFromPoint(e.clientX, e.clientY)?.closest(".node") as HTMLElement | null;
-      const target = under ? store.node(under.dataset.id || "") : undefined;
+      const under = nodeIdAt(document.elementFromPoint(e.clientX, e.clientY));
+      const target = under ? store.node(under) : undefined;
       if (target && layerMetaOf(target)?.type === "image") {
         void addFiles(store, files, at, { replace: target.id }).catch((error) => store.toast(`${files.map((f) => f.name).join("、")} 上传失败：${error instanceof Error ? error.message : "未知错误"}`, 9000));
         return;
@@ -845,13 +855,15 @@ export function Viewport() {
     if (drag.current) return; const z = (e.target as HTMLElement).closest?.(".pz") as HTMLElement | null;
     if (pzCur.current && pzCur.current !== z) { const f = pzCur.current.querySelector(".pf") as HTMLElement | null; if (f) f.style.transform = ""; }
     pzCur.current = z; if (!z) return;
-    const r = z.getBoundingClientRect(); const k = store.state.view.k; const R = 26;
-    let tx = ((e.clientX - (r.left + r.width / 2)) / k) * .5, ty = ((e.clientY - (r.top + r.height / 2)) / k) * .9; const dd = Math.hypot(tx, ty); if (dd > R) { tx *= R / dd; ty *= R / dd; }
+    // 端口层现在是屏幕定尺（--pz-inv=1/k）：像素偏移不再除以 k，感应半径 R=26 也是屏幕像素
+    const r = z.getBoundingClientRect(); const R = 26;
+    let tx = (e.clientX - (r.left + r.width / 2)) * .5, ty = (e.clientY - (r.top + r.height / 2)) * .9; const dd = Math.hypot(tx, ty); if (dd > R) { tx *= R / dd; ty *= R / dd; }
     (z.querySelector(".pf") as HTMLElement).style.transform = `translate(${tx.toFixed(1)}px,${ty.toFixed(1)}px)`;
   };
 
   const onDouble = (e: React.MouseEvent) => {
     const tg = (document.elementFromPoint(e.clientX, e.clientY) || e.target) as HTMLElement;
+    if (tg.closest("[data-port]")) return;
     const nodeEl = tg.closest(".node") as HTMLElement | null;
     const tt = tg.closest(".nhead .t") as HTMLElement | null;
     if (tt && nodeEl) { renameInline(nodeEl.dataset.id!, tt); return; }
@@ -881,8 +893,8 @@ export function Viewport() {
     // 右键空白处可能正在憋框选：菜单等 pointerup 再决定弹不弹；pointerup 已经弹过的
     // （Windows 上 contextmenu 在 mouseup 之后才发）也别再弹一次
     if ((drag.current?.kind === "marq" && drag.current.btn === 2) || performance.now() - rightUpAt.current < 400) return;
-    const nodeEl = (e.target as HTMLElement).closest(".node") as HTMLElement | null;
-    if (nodeEl) { const id = nodeEl.dataset.id!; if (!store.state.ui.sel.has(id)) store.setUI({ sel: new Set([id]), edge: null }); nodeMenu(ctl, { x: e.clientX, y: e.clientY }); }
+    const contextId = nodeIdAt(e.target as Element);
+    if (contextId) { if (!store.state.ui.sel.has(contextId)) store.setUI({ sel: new Set([contextId]), edge: null }); nodeMenu(ctl, { x: e.clientX, y: e.clientY }); }
     else blankMenu(ctl, { x: e.clientX, y: e.clientY }, ctl.toWorld(e.clientX, e.clientY));
   };
 
@@ -931,6 +943,7 @@ export function Viewport() {
               onAct={handleAct} onTextCommit={handleTextCommit} />;
           })}
         </div>
+        <PortLayer />
         <PeerCursors />
       </div>
       {nasHint ? <div className="nas-drop-hint" aria-hidden="true"><Icon name="folder" /><span>松手放入网盘素材</span><em>引用模式 · 只记网盘路径，不占画布空间</em></div> : null}

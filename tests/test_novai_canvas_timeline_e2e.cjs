@@ -71,8 +71,13 @@ function stopVite(child) {
 
 /** 从节点输出口拖一条线到时间线节点 */
 async function connectToTimeline(page, fromId, toId) {
-    const port = await page.locator('[data-id="' + fromId + '"] .pz.out').first().boundingBox();
-    const target = await page.locator('[data-id="' + toId + '"] .nbody').first().boundingBox();
+    // 端口现在只在悬停 / 单选时渲染在屏幕定尺的 #ports 层：先悬停源节点把它叫出来，再量端口中心
+    const srcBox = await page.locator('#nodes .node[data-id="' + fromId + '"]').boundingBox();
+    if (!srcBox) throw new Error('连线源不可见：' + fromId);
+    await page.mouse.move(srcBox.x + srcBox.width / 2, srcBox.y + srcBox.height / 2);
+    await sleep(150);
+    const port = await page.locator('#ports .pz.out[data-node="' + fromId + '"]').first().boundingBox();
+    const target = await page.locator('#nodes .node[data-id="' + toId + '"] .nbody').first().boundingBox();
     if (!port || !target) throw new Error('连线目标不可见：' + fromId);
     // 落点夹在视口里：时间线节点可能有一部分在屏幕外
     const tx = Math.min(1260, Math.max(20, target.x + target.width / 2));
