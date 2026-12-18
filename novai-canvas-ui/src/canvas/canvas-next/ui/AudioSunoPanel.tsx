@@ -1,6 +1,7 @@
 /**
- * Suno 高级参数面板（caps.suno_controls 才显示）。按参考图重做：分组标题 + 行式控件；
- * 权重滑块按参考图带上 0–1、数值输入框和 × 清除；交互/动效仍用 NOVAI 的 param-pop。
+ * Suno 高级参数面板（caps.suno_controls 才显示）。按参考图：分组标题 + 中文标签；
+ * 权重滑块一行（标签 0 — 滑条 — 1 [数字] ×）；参数多时才用「更多」折叠。
+ * 弹窗位置/动效仍走 NOVAI 的 param-pop，不自己定位。
  */
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { genOf, type AudioParams, type ModelSpec } from "../model";
@@ -12,7 +13,6 @@ const VARIETY: Array<[string, string]> = [
     ["off", "关闭"], ["normal", "普通"], ["high", "高"], ["extra", "更高"], ["max", "最高"],
 ];
 const GENDERS: Array<[string, string]> = [["Male", "男声"], ["Female", "女声"]];
-const LYRIC: Array<[string, string]> = [["auto", "自适应"], ["custom", "自定义"], ["instrumental", "纯音乐"]];
 
 function WeightRow({ label, hint, value, onChange, disabled }: {
     label: string; hint: string; value?: number; disabled?: boolean;
@@ -20,7 +20,7 @@ function WeightRow({ label, hint, value, onChange, disabled }: {
 }) {
     const n = typeof value === "number" ? value : 0.5;
     return <div className="suno-wrow" data-suno-weight>
-        <div className="suno-wlabel"><span>{label}</span><span className="d">{hint}</span></div>
+        <span className="suno-wlabel" title={hint}>{label}</span>
         <div className="suno-wline">
             <span className="suno-wbound">0</span>
             <input type="range" className="suno-range" min={0} max={1} step={0.05} value={n} disabled={disabled}
@@ -43,12 +43,6 @@ export function AudioSunoPanel({ node, model, disabled = false }: Props) {
     const set = (patch: Partial<AudioParams>) => store.patchGen(node.id, (g) => ({ params: { ...(g.params as AudioParams), ...patch } }));
     return <div className="suno-adv" data-suno-panel>
         <div className="suno-head"><span className="n">Suno 参数</span><span className="d">{model.name} · 留空走默认</span></div>
-
-        <div className="suno-h">歌词</div>
-        <div className="seg" data-suno-lyrics>
-            {LYRIC.map(([value, label]) => <button key={value} type="button" className={(p.lyricMode || "auto") === value ? "on" : ""} disabled={disabled}
-                onClick={() => set({ lyricMode: value as AudioParams["lyricMode"] })}>{label}</button>)}
-        </div>
 
         <div className="draft-mode" data-p="smax" data-on={p.maxMode ? "" : undefined}
             onClick={() => { if (!disabled) set({ maxMode: p.maxMode !== true }); }}>
@@ -74,24 +68,23 @@ export function AudioSunoPanel({ node, model, disabled = false }: Props) {
         <WeightRow label="创意度" hint="越高越实验" value={p.weirdnessConstraint} disabled={disabled} onChange={(value) => set({ weirdnessConstraint: value })} />
         <WeightRow label="音频权重" hint="越高越贴参考音频" value={p.audioWeight} disabled={disabled} onChange={(value) => set({ audioWeight: value })} />
 
-        <div className="suno-h">自动改写歌词</div>
-        <div className="seg" data-suno-autolyrics>
-            {([[undefined, "默认"], [true, "开"], [false, "关"]] as Array<[boolean | undefined, string]>).map(([value, label]) =>
-                <button key={String(value)} type="button" className={p.autoLyrics === value ? "on" : ""} disabled={disabled}
-                    onClick={() => set({ autoLyrics: value })}>{label}</button>)}
-        </div>
-
         <details className="suno-more"><summary>更多</summary>
-        <div className="suno-field"><span className="t">负面风格</span>
-            <input className="suno-input" type="text" value={p.negativeTags || ""} disabled={disabled} placeholder="例如 metal, screaming" aria-label="负面风格"
-                onChange={(e) => set({ negativeTags: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></div>
-        <div className="suno-field"><span className="t">人设 ID</span>
-            <input className="suno-input" type="text" value={p.personaId || ""} disabled={disabled} placeholder="可选，仅自定义歌词生效" aria-label="人设 ID"
-                onChange={(e) => set({ personaId: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></div>
-        <div className="suno-field"><span className="t">自定义模型 ID</span>
-            <input className="suno-input" type="text" value={p.customModelId || ""} disabled={disabled} placeholder="UUID，填了就不再发 version" aria-label="自定义模型 ID"
-                onChange={(e) => set({ customModelId: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
-            <span className="d">与「版本」二选一：填了 custom_model_id，请求里不会带 version。</span></div>
+            <div className="suno-h">自动改写歌词</div>
+            <div className="seg" data-suno-autolyrics>
+                {([[undefined, "默认"], [true, "开"], [false, "关"]] as Array<[boolean | undefined, string]>).map(([value, label]) =>
+                    <button key={String(value)} type="button" className={p.autoLyrics === value ? "on" : ""} disabled={disabled}
+                        onClick={() => set({ autoLyrics: value })}>{label}</button>)}
+            </div>
+            <div className="suno-field"><span className="t">负面风格</span>
+                <input className="suno-input" type="text" value={p.negativeTags || ""} disabled={disabled} placeholder="例如 metal, screaming" aria-label="负面风格"
+                    onChange={(e) => set({ negativeTags: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></div>
+            <div className="suno-field"><span className="t">人设 ID</span>
+                <input className="suno-input" type="text" value={p.personaId || ""} disabled={disabled} placeholder="可选，仅自定义歌词生效" aria-label="人设 ID"
+                    onChange={(e) => set({ personaId: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></div>
+            <div className="suno-field"><span className="t">自定义模型 ID</span>
+                <input className="suno-input" type="text" value={p.customModelId || ""} disabled={disabled} placeholder="UUID，填了就不再发 version" aria-label="自定义模型 ID"
+                    onChange={(e) => set({ customModelId: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
+                <span className="d">与「版本」二选一：填了 custom_model_id，请求里不会带 version。</span></div>
         </details>
     </div>;
 }

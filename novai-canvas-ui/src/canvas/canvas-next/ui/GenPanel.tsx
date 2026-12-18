@@ -1441,7 +1441,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   const mm = m || placeholderSpec(kind);
   // 参数弹层统一挂 param-pop：走「小弹层加厚底」那套磨砂玻璃（和模型菜单 / 生成态浮层一致），
   // 不挂的话会退回大面积用的 70% 薄玻璃，画布内容透上来深浅不匀
-  const pop = (render: (close: () => void) => React.ReactNode, cls?: string) => openPop(anchor, (close) => <>
+  const pop = (render: (close: () => void) => React.ReactNode, cls?: string, capHeight?: number) => openPop(anchor, (close) => <>
     {dis ? <>
       <div className="mh">{TYPE_LABEL[kind]}参数</div>
       <div className="gp-nomodel" data-nomodel><Icon name="alert" size="s" /><span>还没有可用的{TYPE_LABEL[kind]}模型：下面是可调档位（灰显），添加模型后即可修改。</span></div>
@@ -1450,7 +1450,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
     </> : null}
     {!dis && mm.capsUnverified ? <div className="gp-nomodel" data-caps-unverified><Icon name="alert" size="s" /><span>能力未校验：能力表（/api/model-caps）这次没拿到，下面的参数是按模型名兜底的；后台拿到真数据后会自动重载。</span></div> : null}
     {render(close)}
-  </>, "up", "left", cls ? "param-pop " + cls : "param-pop");
+  </>, "up", "left", cls ? "param-pop " + cls : "param-pop", capHeight);
   if (k === "think") return pop((close) => {
     const levels = thinkLevelsFor(store.modelOf(node));
     const curThink = String((cur().g.params as TextParams).think || "");
@@ -1619,7 +1619,8 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   if (k === "adur") return pop(() => <AudioDurationSlider node={node} model={mm} disabled={dis} />, "adur-pop");
   if (k === "avoice") return pop((close) => <><div className="mh">音色</div>{(mm.voices || []).map((x) => <button key={x} className={"mi" + (((cur().g.params as AudioParams).voice || (mm.voices || [])[0]) === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ voice: x }); }}>{x}</button>)}</>);
   if (k === "aversion") return pop((close) => <><div className="mh">版本</div>{(mm.aversions || []).map((x) => <button key={x} className={"mi" + (((cur().g.params as AudioParams).version || (mm.aversions || [])[0]) === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ version: x }); }}>{x}</button>)}</>);
-  if (k === "asunoset") return pop(() => <AudioSunoPanel node={node} model={mm} disabled={dis} />, "suno-pop");
+  if (k === "asunoset") return pop(() => <AudioSunoPanel node={node} model={mm} disabled={dis} />, "suno-pop",
+    Math.max(240, (anchor instanceof Element ? anchor.getBoundingClientRect().top : innerHeight) - 72));
   if (k === "alyric") return pop((close) => <>
     <div className="mh">歌词</div>
     {([[ "auto", "自适应", "描述灵感，由模型写歌词" ], [ "custom", "自定义", "prompt 当歌词使用" ], [ "instrumental", "纯音乐", "不要歌词" ]] as Array<[AudioParams["lyricMode"], string, string]>).map(([value, label, desc]) =>
