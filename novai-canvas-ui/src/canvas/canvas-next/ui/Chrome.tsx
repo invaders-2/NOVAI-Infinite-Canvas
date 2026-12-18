@@ -1634,7 +1634,13 @@ function Minimap() {
     const live = new Set(running ? running.split(",") : []);
     const idle = `rgba(${ink},.38)`;
     doc.nodes.forEach((n) => { g.fillStyle = sel.has(n.id) ? solid : live.has(n.id) ? "#8e8e93" : idle; g.fillRect(ox + n.x * s, oy + n.y * s, Math.max(2, n.w * s), Math.max(2, (n.h + 24) * s)); });
-    g.strokeStyle = `rgba(${ink},.8)`; g.lineWidth = 2; g.strokeRect(ox + vw.x * s, oy + vw.y * s, vw.w * s, vw.h * s);
+    const vx = ox + vw.x * s, vy = oy + vw.y * s, vww = vw.w * s, vhh = vw.h * s;
+    const vr = Math.max(0, Math.min(12, vww / 2, vhh / 2));
+    g.beginPath();
+    if (typeof g.roundRect === "function") g.roundRect(vx, vy, vww, vhh, vr);
+    else { g.moveTo(vx + vr, vy); g.arcTo(vx + vww, vy, vx + vww, vy + vhh, vr); g.arcTo(vx + vww, vy + vhh, vx, vy + vhh, vr); g.arcTo(vx, vy + vhh, vx, vy, vr); g.arcTo(vx, vy, vx + vww, vy, vr); g.closePath(); }
+    g.fillStyle = `rgba(${ink},.05)`; g.fill();
+    g.strokeStyle = `rgba(${ink},.8)`; g.lineWidth = 2; g.stroke();
     // theme 只为触发重画：颜色全取自 CSS 变量，主题变了要重新取
   }, [doc, view, sel, running, theme, ctl]);
   return <div id="mini" className="float cap"><canvas ref={ref} width={440} height={280} onClick={(e) => { const gg = geo.current; if (!gg) return; const c = e.currentTarget; const rr = c.getBoundingClientRect(); const mx = ((e.clientX - rr.left) / rr.width) * c.width, my = ((e.clientY - rr.top) / rr.height) * c.height; const wx = (mx - gg.ox) / gg.s, wy = (my - gg.oy) / gg.s; const r = ctl.rect(); const v = ctl.store.state.view; ctl.store.setView({ ...v, x: r.width / 2 - wx * v.k, y: r.height / 2 - wy * v.k }); }} /></div>;

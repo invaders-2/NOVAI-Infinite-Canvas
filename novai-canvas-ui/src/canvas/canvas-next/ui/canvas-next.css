@@ -303,13 +303,13 @@
 .cn-root #lb .div{width:20px;height:1px;background:var(--line);margin:2px 0}
 .cn-root #lb .av{width:34px;height:34px;border-radius:50%;background:#3a3a3c;display:grid;place-items:center;font-weight:600;font-size:13px}
 .cn-root #zb{left:max(16px,env(safe-area-inset-left,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;align-items:center}
-.cn-root #zb .cap{height:40px;display:flex;align-items:center;gap:2px;padding:0 6px}
+.cn-root #zb .cap{height:40px;display:flex;align-items:center;gap:2px;padding:0 6px;background:var(--glass);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);box-shadow:var(--glass-shadow)}
 .cn-root #zb .ib{width:30px;height:30px;border-radius:8px}
 .cn-root #zb .ib svg{width:18px;height:18px}
 .cn-root #zoomR{width:96px;accent-color:var(--solid);height:4px;margin:0 6px}
 .cn-root #zoomV{width:40px;text-align:right;color:var(--fg2);font-size:12px;padding-right:4px}
 .cn-root #help{width:40px;height:40px;border-radius:50%}
-.cn-root #mini{left:max(16px,env(safe-area-inset-left,0px));bottom:calc(66px + env(safe-area-inset-bottom,0px));width:220px;height:140px;border-radius:12px;overflow:hidden;cursor:pointer}
+.cn-root #mini{left:max(16px,env(safe-area-inset-left,0px));bottom:calc(66px + env(safe-area-inset-bottom,0px));width:220px;height:140px;border-radius:12px;overflow:hidden;cursor:pointer;background:var(--glass);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);box-shadow:var(--glass-shadow)}
 .cn-root #mini canvas{width:100%;height:100%;display:block}
 .cn-root #hint{left:50%;bottom:calc(22px + env(safe-area-inset-bottom,0px));transform:translate(-50%);font-size:12px;color:var(--fg3);white-space:nowrap;pointer-events:none}
 .cn-root [hidden]{display:none!important}
