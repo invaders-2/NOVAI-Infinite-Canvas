@@ -46225,11 +46225,55 @@ def _agent_ratio_setting(kind, value):
     raise AgentToolError(f"图片比例 {value} 不支持，可选：{'/'.join(_AGENT_SMART_RATIO_KEYS)}", code="invalid_args")
 
 
+def _agent_smart_size_for_tier(ratio, tier):
+    """比例档（SIZE_MAP 的键）× 图片分辨率档 → 像素尺寸。
+    1k/2k/4k 有预置格；0.5k/1.5k/3k/8k 等按该档长边与 1k 格等比换算（16 对齐），与前端 apiImageSize 同口径。"""
+    cells = _AGENT_SMART_SIZE_MAP.get(str(ratio or "")) or _AGENT_SMART_SIZE_MAP["square"]
+    key = str(tier or "1k").strip().lower()
+    if key in cells:
+        return cells[key]
+    long_side = _AGENT_IMAGE_TIER_LONG_SIDE.get(key.upper())
+    width, height = parse_size_pair(cells.get("1k") or "")
+    if not long_side or not width or not height:
+        return cells.get("1k") or "1024x1024"
+    ratio_value = width / height
+    raw_w = long_side if ratio_value >= 1 else long_side * ratio_value
+    raw_h = long_side / ratio_value if ratio_value >= 1 else long_side
+    return "%dx%d" % (max(64, int(raw_w // 16) * 16), max(64, int(raw_h // 16) * 16))
+
+
+def _agent_chat_ratio_tier_size(ratio, tier):
+    """冒号比例（16:9 这种）× 图片分辨率档 → 像素尺寸（1k/2k/4k 走 CHAT_RATIO_SIZE_OPTIONS 预置；8k 等按长边换算）。"""
+    options = CHAT_RATIO_SIZE_OPTIONS.get(str(ratio or "").strip())
+    if not options:
+        return ""
+    tier = str(tier or "").strip().upper()
+    index = {"1K": 0, "2K": 1, "4K": 2}.get(tier)
+    if index is not None:
+        return options[index] if len(options) > index else ""
+    long_side = _AGENT_IMAGE_TIER_LONG_SIDE.get(tier)
+    width, height = parse_size_pair(options[0] if options else "")
+    if not long_side or not width or not height:
+        return ""
+    ratio_value = width / height
+    raw_w = long_side if ratio_value >= 1 else long_side * ratio_value
+    raw_h = long_side / ratio_value if ratio_value >= 1 else long_side
+    return "%dx%d" % (max(64, int(raw_w // 16) * 16), max(64, int(raw_h // 16) * 16))
+
+
 # 助手能改的生成参数：与 canvas-next/model.ts 的参数类型逐项对齐（图片 ImageParams / 视频 VideoParams /
 # 文本 TextParams / 音频 AudioParams），键名就是画布节点 data.gen.params 里的字段名。
 _AGENT_IMAGE_SETTING_KEYS = ("provider", "model", "ratio", "resolution", "count", "quality",
                              "thinking", "outputFormat", "frameCount", "frameDuration",
                              "background", "search", "style", "camera", "mj")
+# 图片分辨率档位以能力表为准（与前端 IMAGE_RESOLUTION_TIERS 同一组）：助手校验不能只认 1k/2k/4k，
+# 8K 等是 kling-v4-image / gemini-nano-banana-3 的正式档位；模型不支持的档由生成链路的 caps 收敛。
+_AGENT_IMAGE_RESOLUTION_TIERS = tuple(sorted(MODEL_CAPS_TIER_RANK, key=MODEL_CAPS_TIER_RANK.get))
+_AGENT_IMAGE_RESOLUTION_OPTIONS = tuple(item.lower() for item in _AGENT_IMAGE_RESOLUTION_TIERS)
+_AGENT_IMAGE_RESOLUTION_TEXT = "/".join(_AGENT_IMAGE_RESOLUTION_OPTIONS)
+# 没有预置像素格的档位按长边换算（与前端 smart-canvas.js 的 RES_LONG_SIDE 同一口径）
+_AGENT_IMAGE_TIER_LONG_SIDE = {"0.5K": 768, "768SQ": 768, "1K": 1536, "1.5K": 1920,
+                               "2K": 2048, "3K": 3072, "4K": 3840, "8K": 8192}
 _AGENT_VIDEO_SETTING_KEYS = ("provider", "model", "ratio", "duration", "resolution", "count", "audio", "mode",
                              "times", "genMode", "turbo", "draft", "multiShot")
 _AGENT_TEXT_SETTING_KEYS = ("provider", "model", "output", "think", "search")
@@ -46266,6 +46310,8 @@ _AGENT_SETTING_FIELD_KEYS = {"image": "image", "video": "video", "text": "text",
 def _agent_setting_key(kind, key):
     """外部传进来的键 → 规范键名；不认识的返回空串。"""
     text = _AGENT_SETTING_ALIASES.get(str(key or "").strip().lower(), str(key or "").strip().lower())
+    if kind == "image" and text == "size":
+        text = "resolution"  # BEAT 节点内部字段叫 size；对外统一写 resolution，旧写法也接住
     return _AGENT_SETTING_KEY_TABLES.get(kind, {}).get(re.sub(r"[^a-z0-9]", "", text), "")
 _AGENT_IMAGE_SETTING_FIELDS = {"provider": "provider_id", "model": "model", "ratio": "ratio",
                                "resolution": "resolution", "count": "count", "quality": "quality"}
@@ -46832,12 +46878,17 @@ def _agent_beat_ratio(ratio, size=""):
 
 def _agent_beat_size_tier(size="", resolution=""):
     tier = str(resolution or "").strip().upper()
-    if tier in ("1K", "2K", "3K", "4K"):
+    if tier in MODEL_CAPS_TIER_RANK:
         return tier
+    tier = str(size or "").strip().upper()
+    if tier in MODEL_CAPS_TIER_RANK:
+        return tier  # generate_image 的 size 直接写了档位（"8K"）时也认
     m = re.match(r"^(\d+)\s*[x×*]\s*(\d+)$", str(size or "").strip())
     if m:
         long_side = max(int(m.group(1)), int(m.group(2)))
         # 助手默认给的像素尺寸偏保守（1K）；BEAT 画布的默认档是 2K，低于 2K 一律按 2K 出图
+        if long_side >= 7000:
+            return "8K"
         return "4K" if long_side >= 3000 else "2K"
     return "2K"
 
@@ -48928,8 +48979,13 @@ def _agent_validate_settings(raw, kind):
             if is_video:
                 if not re.fullmatch(r"\d{3,4}p", text):
                     raise AgentToolError(f"视频分辨率 {value} 不合法，例：480p/720p/1080p", code="invalid_args")
-            elif text not in ("1k", "2k", "4k"):
-                raise AgentToolError(f"图片分辨率 {value} 不支持，可选：1k/2k/4k", code="invalid_args")
+            else:
+                # 也接受直接给像素尺寸（如 8192x8192）：按长边认档位，别把 WxH 当 resolution 发下去
+                if text not in _AGENT_IMAGE_RESOLUTION_OPTIONS and parse_size_pair(str(value or ""))[0]:
+                    text = str(_caps_tier_from_size(value) or "").lower()
+                if text not in _AGENT_IMAGE_RESOLUTION_OPTIONS:
+                    raise AgentToolError(
+                        f"图片分辨率 {value} 不支持，可选：{_AGENT_IMAGE_RESOLUTION_TEXT}", code="invalid_args")
             out["resolution"] = text
         elif name in ("count", "duration"):
             try:
@@ -50100,13 +50156,7 @@ def _agent_tool_run_generation_validate_classic(args):
     size_hint = args.get("size")
     if not size_hint and settings.get("resolution") and settings_kind == "image":
         # settings 里的分辨率是档位（2k）；换算成该比例对应的像素尺寸，别把 "2K" 当尺寸发下去
-        tier = str(settings["resolution"]).strip().upper()
-        options = CHAT_RATIO_SIZE_OPTIONS.get(ratio or "")
-        tier_index = {"1K": 0, "2K": 1, "4K": 2}.get(tier)
-        if options and tier_index is not None and len(options) > tier_index:
-            size_hint = options[tier_index]
-        else:
-            size_hint = ""
+        size_hint = _agent_chat_ratio_tier_size(ratio, str(settings["resolution"]).strip().upper())
     norm = {"canvas_id": canvas_id, "node_id": node_id,
             "provider": provider,
             "model": model,
@@ -50222,7 +50272,8 @@ def _agent_tool_run_generation_preview_classic(args, canvas):
 # ---------------------------------------------------------------------------
 
 _AGENT_AUTO_RATIOS = ("", "auto", "自适应", "自动", "adaptive", "keep_ratio", "source", "context")
-_AGENT_SOURCE_LONG_SIDE = {"0.5K": 512, "768SQ": 768, "1K": 1536, "1.5K": 1792, "2K": 2048, "3K": 3072, "4K": 3840}
+_AGENT_SOURCE_LONG_SIDE = {"0.5K": 512, "768SQ": 768, "1K": 1536, "1.5K": 1792, "2K": 2048, "3K": 3072, "4K": 3840,
+                           "8K": 8192}
 
 
 def _agent_auto_ratio(value):
@@ -50309,6 +50360,12 @@ def _agent_tool_generate_image_validate(args):
             norm_refs.append({"url": str(ref["url"]).strip()})
     size = str(args.get("size") or "").strip()
     ratio = str(args.get("ratio") or "").strip().lower()
+    resolution_arg = str(args.get("resolution") or "").strip().lower()
+    if resolution_arg and resolution_arg not in _AGENT_IMAGE_RESOLUTION_OPTIONS:
+        raise AgentToolError(f"图片分辨率 {args.get('resolution')} 不支持，可选：{_AGENT_IMAGE_RESOLUTION_TEXT}",
+                             code="invalid_args")
+    if resolution_arg and not size and not _agent_auto_ratio(ratio):
+        size = _agent_smart_size_for_tier(_agent_ratio_setting("image", ratio) or "square", resolution_arg)
     provider, model, model_note = _agent_resolve_media_target(args, "image_models", _agent_pick_image_provider)
     if model_note:
         print(f"[Agent] generate_image 换模型：{model_note}", flush=True)
@@ -50317,7 +50374,8 @@ def _agent_tool_generate_image_validate(args):
     # 不再一律落 1024x1024 方图；没有参考图才退回方图，并把原因写进 caps_notes（工具结果里能看到）
     if _agent_auto_ratio(ratio):
         if norm_refs:
-            source_size, source_ratio, source_note = _agent_auto_ratio_image_size(provider, model, norm_refs)
+            source_size, source_ratio, source_note = _agent_auto_ratio_image_size(
+                provider, model, norm_refs, resolution_arg.upper() if resolution_arg else "")
             if source_size:
                 size = source_size
                 if source_ratio:
@@ -50328,6 +50386,8 @@ def _agent_tool_generate_image_validate(args):
                 notes.append("参考图尺寸读不到（远程或非本地素材），暂按方图尺寸生成")
         else:
             notes.append("没有参考图，按方图尺寸生成")
+        if resolution_arg and not size:
+            size = _agent_smart_size_for_tier("square", resolution_arg)
     norm = {
         "canvas_id": canvas_id,
         "prompt": prompt,
@@ -50339,6 +50399,8 @@ def _agent_tool_generate_image_validate(args):
         "title": str(args.get("title") or "")[:120],
         "count": _agent_clamp_count(args.get("count"), 8),
     }
+    if resolution_arg:
+        norm["resolution"] = resolution_arg
     # 模型有权威规格时先收敛（比例 / 分辨率），张数不在这里吞：请求几张就保留几张，
     # 模型单次上限只用 max_batch 如实告诉调用方 / 模型（执行端与前端据此分批）。
     requested_count = norm["count"]
@@ -51069,7 +51131,7 @@ def _agent_tool_generate_video_preview(args, canvas):
 def _agent_source_size_from_refs(refs, resolution="1k"):
     """来源素材（参考图）的固有比例 → 与前端适配比例同一算法的像素尺寸（档位只定长边）。
     读不到像素（远程/非本地素材）返回空串，调用方保持原兜底。"""
-    long_side = {"1k": 1536, "2k": 2048, "4k": 3840}.get(str(resolution or "1k").lower(), 1536)
+    long_side = _AGENT_SOURCE_LONG_SIDE.get(str(resolution or "1k").strip().upper(), 1536)
     for ref in (refs or []):
         item = ref if isinstance(ref, dict) else {"url": str(ref or "")}
         # 先认节点文档里记的像素（远程素材也有），读不到再去啃本地文件
@@ -51109,8 +51171,7 @@ def _agent_image_size_from_settings(eff, provider, model, size_override="", refs
         if not size:
             ratio = ratio or "square"
             res = str(eff.get("resolution") or "1k").lower()
-            res = res if res in ("1k", "2k", "4k") else "1k"
-            size = (_AGENT_SMART_SIZE_MAP.get(ratio) or _AGENT_SMART_SIZE_MAP["square"]).get(res) or "1024x1024"
+            size = _agent_smart_size_for_tier(ratio, res)
     return agent_image_size(provider, model, size, "")
 
 
@@ -51137,6 +51198,10 @@ async def _agent_start_node_generation(canvas_id, node_id, extra_refs=None, size
             f"节点 {node_id} 没有提示词：自身提示词为空，上游也没有连提示词节点。先用 update_node 写 prompt，"
             "或用 create_node 建提示词节点并连过来", code="empty_prompt")
     eff = _agent_effective_run_settings(canvas, node)
+    if kind == "image" and str(size_override or "").strip().lower() in _AGENT_IMAGE_RESOLUTION_OPTIONS:
+        # size_override 直接写档位（如 "8K"）时按分辨率档处理：先换成该比例下的像素尺寸，别把 "8K" 当 size 发
+        eff = {**eff, "resolution": str(size_override).strip().lower()}
+        size_override = ""
     engine = str(eff.get("engine") or "api")
     if engine not in ("api", "volcengine"):
         raise AgentToolError(
@@ -51193,6 +51258,10 @@ async def _agent_start_node_generation(canvas_id, node_id, extra_refs=None, size
             "quality": str(eff.get("quality") or "auto"), "n": 1,
             "reference_images": [{"url": r["url"]} for r in refs if r["kind"] == "image"],
         }
+        # 显式传档位（8K 等新档按像素反推会只认到 4K）：后端按模型 caps 再收敛
+        resolution_tier = str(eff.get("resolution") or "").strip().lower()
+        if resolution_tier in _AGENT_IMAGE_RESOLUTION_OPTIONS:
+            payload["resolution"] = resolution_tier
         task_kind, runner = "online-image", "run_canvas_image_task"
     media_kind = "video" if kind == "video" else "image"
     record = _agent_generation_request_record(
@@ -51737,6 +51806,8 @@ async def _agent_generate_smart(args, kind):
     elif str(args.get("ratio") or "").strip():
         # 显式选了「原图比例」：把节点上可能残留的旧比例清空，否则旧值会把方图带回来
         settings["ratio"] = ""
+    if kind == "image" and args.get("resolution"):
+        settings["resolution"] = args.get("resolution")
     node_args = {"canvas_id": canvas_id, "type": kind, "smart": True, "title": base_title, "prompt": "",
                  "x": None, "y": None, "settings": {}, "inputs": [prompt_res["node_id"]]}
     node_res = _agent_tool_create_node_run(node_args)
@@ -56560,7 +56631,7 @@ AGENT_TOOLS = {
             "url": {"type": "string", "description": "type=image / video 且素材已经存在时填它：例如 analyze_video 返回的 frames[].url、first_frame_url、last_frame_url、clip_url——直接把这段素材建成画布节点，不发起生成。也接受写在 params.url"},
             "prompt": {"type": "string", "description": "提示词（prompt/text 节点是正文；image/video 节点是节点自身的提示词）"},
             "inputs": {"type": "array", "items": {"type": "string"}, "description": "上游节点 ID（提示词节点、参考图节点），会自动连线"},
-            "settings": {"type": "object", "description": "image：provider/model/ratio(1:1、3:4、16:9…)/resolution(1k/2k/4k)/count/quality；"
+            "settings": {"type": "object", "description": "image：provider/model/ratio(1:1、3:4、16:9…)/resolution(按模型能力：0.5k/768sq/1k/1.5k/2k/3k/4k/8k)/count/quality；"
                                                            "video：provider/model/ratio(16:9、9:16、adaptive…)/duration(秒)/resolution(720p…)/count/audio"},
             "x": {"type": "number"}, "y": {"type": "number"}},
             "required": ["canvas_id", "type"]},
@@ -56657,6 +56728,7 @@ AGENT_TOOLS = {
             "ratio": {"type": "string", "default": "1:1", "enum": list(CHAT_RATIO_SIZE_OPTIONS),
                       "description": "画面比例（默认 1:1）"},
             "size": {"type": "string", "description": "直接指定尺寸，如 1024x1024（优先于 ratio）"},
+            "resolution": {"type": "string", "description": "图片分辨率档位：按模型能力可选 0.5k/768sq/1k/1.5k/2k/3k/4k/8k（与 settings.resolution 同口径）"},
             "count": {"type": "integer", "default": 1, "description": "张数（默认 1，用户没要求不要多出）"},
             "title": {"type": "string", "description": "节点标题（可选）"},
             "inputs": {"type": "array", "items": {"type": "string"},
@@ -61642,15 +61714,24 @@ def _agent_run_media_platforms_text(selected_provider=""):
         images = [item for item in dict.fromkeys(images) if item]
         parts = []
         if images:
-            # 如实告诉模型「这个模型一次最多几张」，它就不会把 4 张写成 1 张；
-            # 没有声明规格的模型保持原样（不加提示）。
+            # 如实告诉模型「这个模型一次最多几张 / 支持哪些分辨率档位」，它就不会把 4 张写成 1 张、
+            # 也不会把 8K 写到不支持的模型上；没有声明规格的模型保持原样（不加提示）。
             annotated = []
             for name in images:
                 try:
-                    n_max = int((model_caps_for(pid, name, "image") or {}).get("n_max") or 0)
+                    caps = model_caps_for(pid, name, "image") or {}
+                    n_max = int(caps.get("n_max") or 0)
+                    raw_resolutions = caps.get("resolutions")
+                    resolutions = ([str(item).strip() for item in raw_resolutions if str(item).strip()]
+                                   if isinstance(raw_resolutions, (list, tuple)) else [])
                 except Exception:
-                    n_max = 0
-                annotated.append("%s（一次最多 %d 张）" % (name, n_max) if n_max else name)
+                    n_max, resolutions = 0, []
+                notes = []
+                if n_max:
+                    notes.append("一次最多 %d 张" % n_max)
+                if resolutions:
+                    notes.append("分辨率 " + "/".join(resolutions))
+                annotated.append("%s（%s）" % (name, "，".join(notes)) if notes else name)
             parts.append("生图模型：" + "、".join(annotated))
         if videos:
             parts.append("生视频模型：" + "、".join(videos))
@@ -64315,7 +64396,7 @@ def _agent_beat_gen_settings(node):
     if kind == "image":
         out = {"ratio": str(params.get("ratio") or "1:1")}
         tier = str(params.get("size") or "").strip().lower()
-        if tier in ("1k", "2k", "4k"):
+        if tier in _AGENT_IMAGE_RESOLUTION_OPTIONS:
             out["resolution"] = tier
         if params.get("count"):
             out["count"] = int(params.get("count") or 1)
