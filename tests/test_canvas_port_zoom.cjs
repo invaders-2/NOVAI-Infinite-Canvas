@@ -209,9 +209,39 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         check('k=2 端口保持 20×20（不被放大）', !!in2 && near(in2.pw, 20) && near(in2.ph, 20), in2);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'port-zoom-200.png') });
 
+        // 6b) k=2 时磁吸感应范围随放大放宽（26→52），不缩回固定 26
+        const in2box = await page.locator('#ports .pz.in[data-node="' + ids.a + '"]').boundingBox();
+        if (in2box) await page.mouse.move(in2box.x + in2box.width / 2, in2box.y + in2box.height / 2 + 30);
+        await sleep(80);
+        const magnet = await page.evaluate((id) => {
+            const pf = document.querySelector('#ports .pz.in[data-node="' + id + '"] .pf');
+            return pf ? pf.style.transform : '';
+        }, ids.a);
+        const mn = (magnet.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/) || []).slice(1).map(Number);
+        check('k=2 磁吸感应范围放大（指针偏 30 时位移 27，不钳成 26）', near(mn[1], 27, 0.6) && near(mn[0], 0, 0.2), magnet);
+
         // 7) 节点太多进入 tiny 简版时端口整层隐藏（原规则 .node>.pz 的替代）
         const tinyDisplay = await page.evaluate(() => { const w = document.getElementById('world'); w.dataset.tiny = '1'; const d = getComputedStyle(document.getElementById('ports')).display; delete w.dataset.tiny; return d; });
         check('tiny 简版下整个端口层隐藏', tinyDisplay === 'none', tinyDisplay);
+
+        // 8) 拖动节点时（未松手）端口要跟着节点走：同一次拖动的位移要补到 #ports 上
+        await page.evaluate((a) => { const s = window.__cn; s.set({ view: { x: 100, y: 100, k: 1 } }); s.updateNode(a, (n) => ({ ...n, x: 200, y: 200 })); s.setUI({ sel: new Set([a]), edge: null }); }, ids.a);
+        await sleep(300);
+        const preDrag = await measure(page, ids.a);
+        const nd = await page.locator('#nodes .node[data-id="' + ids.a + '"]').boundingBox();
+        await page.mouse.move(nd.x + nd.width / 2, nd.y + nd.height / 2);
+        await sleep(120);
+        await page.mouse.down();
+        await page.mouse.move(nd.x + nd.width / 2 + 120, nd.y + nd.height / 2 + 80, { steps: 8 });
+        await sleep(150);
+        const during = await measure(page, ids.a);
+        const din = during.ports.find((p) => p.node === ids.a && p.side === 'in');
+        check('拖动节点中端口跟着节点走（不固定原地）', !!din && near(din.cx, during.node.left - 20) && near(din.cy, (during.node.top + during.node.bottom + 24) / 2), { din, node: during.node, pre: preDrag.node });
+        await page.mouse.up();
+        await sleep(300);
+        const afterDrag = await measure(page, ids.a);
+        const ain = afterDrag.ports.find((p) => p.node === ids.a && p.side === 'in');
+        check('松手后端口仍在节点旁不跳回', !!ain && near(ain.cx, afterDrag.node.left - 20) && near(ain.cy, (afterDrag.node.top + afterDrag.node.bottom + 24) / 2), { ain, node: afterDrag.node });
 
         check('页面没有 JS 异常', pageErrors.length === 0, pageErrors.slice(0, 3));
         if (SHOTS) console.log('截图目录：' + SHOTS);

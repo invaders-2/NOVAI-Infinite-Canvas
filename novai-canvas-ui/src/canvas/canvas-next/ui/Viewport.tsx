@@ -65,8 +65,13 @@ function paintEdges(doc: CanvasDoc, ids: Set<string>, pos?: Map<string, { x: num
 function paintNodeDrag(doc: CanvasDoc, pos: Map<string, { x: number; y: number }>) {
   for (const [id, p] of pos) {
     const n = nodeOf(doc, id); if (!n) continue;
+    const dx = p.x - n.x, dy = p.y - n.y;
     const el = document.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(id)}"]`);
-    if (el) el.style.transform = `translate(${p.x - n.x}px,${p.y - n.y}px)`;
+    if (el) el.style.transform = `translate(${dx}px,${dy}px)`;
+    /* 端口层在 #nodes 之外，吃不到节点上的内联 transform：把同一段位移补到端口的 --pz-dx/--pz-dy */
+    document.querySelectorAll<HTMLElement>(`#ports .pz[data-node="${CSS.escape(id)}"]`).forEach((pe) => {
+      pe.style.setProperty("--pz-dx", dx + "px"); pe.style.setProperty("--pz-dy", dy + "px");
+    });
   }
   paintEdges(doc, new Set(pos.keys()), pos);
 }
@@ -85,7 +90,10 @@ function paintSelBox(doc: CanvasDoc, sel: Set<string>, pos: Map<string, { x: num
 }
 /** 节点回原位时边也要一起还原，否则冻结/落库后线还停在拖到的位置 */
 function clearNodeDrag(doc: CanvasDoc, pos: Map<string, { x: number; y: number }>) {
-  for (const id of pos.keys()) { const el = document.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(id)}"]`); if (el) el.style.transform = ""; }
+  for (const id of pos.keys()) {
+    const el = document.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(id)}"]`); if (el) el.style.transform = "";
+    document.querySelectorAll<HTMLElement>(`#ports .pz[data-node="${CSS.escape(id)}"]`).forEach((pe) => { pe.style.removeProperty("--pz-dx"); pe.style.removeProperty("--pz-dy"); });
+  }
   const box = document.querySelector<HTMLElement>(".selbox"); if (box) box.style.transform = "";
   paintEdges(doc, new Set(pos.keys()));
 }
@@ -855,8 +863,9 @@ export function Viewport() {
     if (drag.current) return; const z = (e.target as HTMLElement).closest?.(".pz") as HTMLElement | null;
     if (pzCur.current && pzCur.current !== z) { const f = pzCur.current.querySelector(".pf") as HTMLElement | null; if (f) f.style.transform = ""; }
     pzCur.current = z; if (!z) return;
-    // 端口层现在是屏幕定尺（--pz-inv=1/k）：像素偏移不再除以 k，感应半径 R=26 也是屏幕像素
-    const r = z.getBoundingClientRect(); const R = 26;
+    // 端口层是屏幕定尺，但磁吸感应范围仍按放大前的口径：k≥1 时随放大同比例放宽（26→52@2x），
+    // 否则画布放大后感应区只剩 26px，手一偏就吸不住了；k<1 不缩，保持 26px 方便连。
+    const r = z.getBoundingClientRect(); const R = 26 * Math.max(1, store.state.view.k);
     let tx = (e.clientX - (r.left + r.width / 2)) * .5, ty = (e.clientY - (r.top + r.height / 2)) * .9; const dd = Math.hypot(tx, ty); if (dd > R) { tx *= R / dd; ty *= R / dd; }
     (z.querySelector(".pf") as HTMLElement).style.transform = `translate(${tx.toFixed(1)}px,${ty.toFixed(1)}px)`;
   };
