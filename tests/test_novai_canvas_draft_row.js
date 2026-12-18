@@ -108,7 +108,7 @@ console.log('[PASS] Seedance 草稿两段式 UI：caps 门槛（flash 无入口�
 
 // ---- 6. 参数弹层统一走「小弹层加厚底」的磨砂玻璃（param-pop）----
 assert.ok(panel.includes('cls ? "param-pop " + cls : "param-pop"'), '参数弹层默认挂 param-pop（和模型菜单同一套磨砂底）');
-assert.ok(panel.includes('const pop = (render: (close: () => void) => React.ReactNode, cls?: string)'), 'pop 辅助函数仍是单一出口');
+assert.ok(panel.includes('const pop = (render: (close: () => void) => React.ReactNode, cls?: string'), 'pop 辅助函数仍是单一出口（2026-12-18 音频面板加了可选 capHeight 参数）');
 assert.ok(/\.cn-root #pop\.param-pop\{padding:12px 14px 14px\}/.test(css), '参数弹层外层四边距 12/14/14');
 assert.ok(/\.cn-root #pop\.param-pop \.mh\{padding:8px 0 6px\}/.test(css), '分组标题不再自带左右缩进');
 assert.ok(/\.cn-root #pop\.param-pop \.seg\{padding:0 0 8px\}/.test(css) && /\.cn-root #pop\.param-pop \.opt-grid\{padding:0 0 8px\}/.test(css), '选项区（seg / opt-grid）不再二次缩进');

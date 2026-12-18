@@ -1333,6 +1333,8 @@ export function createNovaiBackend(): CanvasBackend {
           // 内容审核（magi-2 这类声明了 caps 布尔位的模型）：只有用户显式打开才发，
           // 默认 / 其它模型 / 关闭时一个字段都不带（上游 false/省略 = 不审核、不产生审核成本）
           ...(req.model.nsfw === true && params.nsfw === true ? { nsfw_check: true } : {}),
+          // 动态范围（happywan-prime）：caps 声明 + 选中 hdr + 4K 才发；标准档不发（上游默认 sdr）
+          ...(req.model.dynamicRange?.includes("hdr") && params.dynamicRange === "hdr" && String(params.res || "").toUpperCase() === "4K" ? { dynamic_range: "hdr" } : {}),
           // 草稿步：正常请求 + draft:true（resolution 固定草稿档，别的模型不带这个字段）
           ...(draftStage ? { draft: true } : {}),
           // 任务和画布节点绑定：离开画布回来按 node_id 接上

@@ -6,13 +6,13 @@
   "captured_html_sha256": "47aeca884b6c57893655e397e07d4f80ec214ef753591c7da55cc7bcc43789e4",
   "parsed_at": "2026-10-24T01:36:46+0800",
   "credit_usd": 0.1,
-  "note": "构建期解析产物，运行时不联网；价格单位 USD/计费单位，credits = usd / 0.1。2026-11-18 增量条目（seedance-2-5-flash、midjourney@video、midjourney@video-720p、gpt-5.6-sol 与 seedance-2.5 的 4K 档）的 source 标为 api:pricing/model@2026-11-18，数值取自文档的 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（kling-v4-image、kling-v4-long-image、mai-image-2.7、mai-image-2.7-flash、veo3.1-quality-ext、veo3.1-lite-ext）的 source 标为 api:pricing/model@2026-11-25，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（gpt-audio-mini、gpt-4o-mini-tts、whisper-1）的 source 标为 api:pricing/model@2026-11-26（2026-11-26 实测），whisper-1 是 per_minute 单位、接口只给 price_per_minute=0.006 单档（gold=official）；增量条目（magi-2, apimart-zoe, kling-v4-flash, gpt-image-2.6-ext, gpt-image-2.6-flare, gpt-image-2.6-sunburst, minimax-h3-image, minimax-h3-image-highspeed, muse-video-ext, gemini-omni-1.2-flash, gemini-omni-1.2-flash-ext, claude-fable-5.2, gemini-3-pro-preview-nothinking, gemini-4-carbon, gemini-4-hydrogen, gemini-4-neon, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, qwen4-max）的 source 标为 api:pricing/model@2026-11-26，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；结构不支持的缺口（未落价）：muse-image-ext；claude-haiku-4-5 / claude-sonnet-4-5 / claude-opus-4-5 三个基础 ID 用 alias_map 指到日期版（GET /api/pricing/model 的 resolved_from 实测分别指向 claude-*-4-5-2025xxxx、rates/effective_rates 与已有条目逐档一致，故不新增 models 行）；2026-11-27 别名收口：veo3.1-fast-ext 自映射 -> veo3.1-fast-ext（veo3.1-fast）；veo3.1-quality-ext 删自映射（已有 models 行，直查命中）；veo3.1-lite-ext 删自映射（已有 models 行，直查命中）；清掉指向 7 个已下线 ID 的别名键 17 个：seedance-1-5-pro, seedance15pro, deepseek-r1-250528, deepseekr1250528, deepseek-v3-0324, deepseekv30324, deepseek-v3.2-exp, deepseekv32exp, gemini-2.5-flash-lite, gemini25flashlite, gpt-5-chat-latest, gpt5chatlatest, gpt-5.2-codex, gpt52codex, deepseekv3.2exp, gemini2.5flashlite, gpt5.2codex。models 行保持不动（历史价档），只是不再被任何存活别名指向；2026-12-06 增量：新增 MiniMax-H3-Lite（480P/768P 按秒，取 Model Pricing API 实测 resolution_prices：480P=0.025、768P=0.04，gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；文档写明「参考视频与输出同价」，故 480P-input/768P-input 按同价逐档落行；前 5 张参考图免费、超出 $0.02/张 不进价目，报价侧不建模）；7 个文档已下线 ID（gpt-5.2-codex、gpt-image-1-official、gpt-image-1.5-official、imagen-4.0-apimart、seedance-1-5-pro、seedance-2.0-face、seedance-2.0-fast-face）标 status=removed（价档保留、不自动下架，下架需人工确认）; 2026-12-18 按 APIMart 当前文档 + 公开价目接口补：suno v6.1/v6.1-wild（含 ·Max）同 v6 价档、flowmusic lyria-4 档，alias ai-music→suno@music"
+  "note": "构建期解析产物，运行时不联网；价格单位 USD/计费单位，credits = usd / 0.1。2026-11-18 增量条目（seedance-2-5-flash、midjourney@video、midjourney@video-720p、gpt-5.6-sol 与 seedance-2.5 的 4K 档）的 source 标为 api:pricing/model@2026-11-18，数值取自文档的 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（kling-v4-image、kling-v4-long-image、mai-image-2.7、mai-image-2.7-flash、veo3.1-quality-ext、veo3.1-lite-ext）的 source 标为 api:pricing/model@2026-11-25，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；增量条目（gpt-audio-mini、gpt-4o-mini-tts、whisper-1）的 source 标为 api:pricing/model@2026-11-26（2026-11-26 实测），whisper-1 是 per_minute 单位、接口只给 price_per_minute=0.006 单档（gold=official）；增量条目（magi-2, apimart-zoe, kling-v4-flash, gpt-image-2.6-ext, gpt-image-2.6-flare, gpt-image-2.6-sunburst, minimax-h3-image, minimax-h3-image-highspeed, muse-video-ext, gemini-omni-1.2-flash, gemini-omni-1.2-flash-ext, claude-fable-5.2, gemini-3-pro-preview-nothinking, gemini-4-carbon, gemini-4-hydrogen, gemini-4-neon, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, qwen4-max）的 source 标为 api:pricing/model@2026-11-26，数值取自 Model Pricing API（GET /api/pricing/model，免鉴权实测），gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；结构不支持的缺口（未落价）：muse-image-ext；claude-haiku-4-5 / claude-sonnet-4-5 / claude-opus-4-5 三个基础 ID 用 alias_map 指到日期版（GET /api/pricing/model 的 resolved_from 实测分别指向 claude-*-4-5-2025xxxx、rates/effective_rates 与已有条目逐档一致，故不新增 models 行）；2026-11-27 别名收口：veo3.1-fast-ext 自映射 -> veo3.1-fast-ext（veo3.1-fast）；veo3.1-quality-ext 删自映射（已有 models 行，直查命中）；veo3.1-lite-ext 删自映射（已有 models 行，直查命中）；清掉指向 7 个已下线 ID 的别名键 17 个：seedance-1-5-pro, seedance15pro, deepseek-r1-250528, deepseekr1250528, deepseek-v3-0324, deepseekv30324, deepseek-v3.2-exp, deepseekv32exp, gemini-2.5-flash-lite, gemini25flashlite, gpt-5-chat-latest, gpt5chatlatest, gpt-5.2-codex, gpt52codex, deepseekv3.2exp, gemini2.5flashlite, gpt5.2codex。models 行保持不动（历史价档），只是不再被任何存活别名指向；2026-12-06 增量：新增 MiniMax-H3-Lite（480P/768P 按秒，取 Model Pricing API 实测 resolution_prices：480P=0.025、768P=0.04，gold=会员实付价、official=标价、platinum/diamond 按 0.95/0.9 推导；文档写明「参考视频与输出同价」，故 480P-input/768P-input 按同价逐档落行；前 5 张参考图免费、超出 $0.02/张 不进价目，报价侧不建模）；7 个文档已下线 ID（gpt-5.2-codex、gpt-image-1-official、gpt-image-1.5-official、imagen-4.0-apimart、seedance-1-5-pro、seedance-2.0-face、seedance-2.0-fast-face）标 status=removed（价档保留、不自动下架，下架需人工确认）; 2026-12-18 按 APIMart 当前文档 + 公开价目接口补：suno v6.1/v6.1-wild（含 ·Max）同 v6 价档、flowmusic lyria-4 档，alias ai-music→suno@music；2026-12-19 文档：新增 seedance-2-6（含 6 个 per_second 档）；happywan-prime 补 4K / 4K-input 与 4K-HDR / 4K-HDR-input（HDR 只有实付价，official 同值兜底）"
  },
  "coverage": {
-  "models_total": 378,
+  "models_total": 379,
   "by_category": {
    "image": 62,
-   "video": 70,
+   "video": 71,
    "chat": 200,
    "audio": 46
   },
@@ -45637,6 +45637,110 @@
       "diamond",
       "platinum"
      ]
+    },
+    {
+     "spec": "4K",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.4852944,
+      "credits": 4.852944
+     },
+     "platinum": {
+      "usd": 0.46102968,
+      "credits": 4.610297
+     },
+     "diamond": {
+      "usd": 0.43676496,
+      "credits": 4.36765
+     },
+     "official": {
+      "usd": 0.485294,
+      "credits": 4.85294
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "4K-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.2911768,
+      "credits": 2.911768
+     },
+     "platinum": {
+      "usd": 0.27661796,
+      "credits": 2.76618
+     },
+     "diamond": {
+      "usd": 0.26205912,
+      "credits": 2.620591
+     },
+     "official": {
+      "usd": 0.291176,
+      "credits": 2.91176
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "4K-HDR",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.5588232,
+      "credits": 5.588232
+     },
+     "platinum": {
+      "usd": 0.53088204,
+      "credits": 5.30882
+     },
+     "diamond": {
+      "usd": 0.50294088,
+      "credits": 5.029409
+     },
+     "official": {
+      "usd": 0.5588232,
+      "credits": 5.588232
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "4K-HDR-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.2911768,
+      "credits": 2.911768
+     },
+     "platinum": {
+      "usd": 0.27661796,
+      "credits": 2.76618
+     },
+     "diamond": {
+      "usd": 0.26205912,
+      "credits": 2.620591
+     },
+     "official": {
+      "usd": 0.2911768,
+      "credits": 2.911768
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
     }
    ],
    "token_rates": {}
@@ -45928,6 +46032,175 @@
       "credits": 0.25
      },
      "source": "api:pricing/model@2026-12-15",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    }
+   ],
+   "token_rates": {}
+  },
+  "seedance-2-6": {
+   "id": "seedance-2-6",
+   "name": "seedance-2-6",
+   "category": "video",
+   "billing": "per_second",
+   "spec_dimension": "resolution_duration",
+   "aliases": [
+    "doubao-seedance-2-6"
+   ],
+   "tiers": [
+    {
+     "spec": "720P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.25272,
+      "credits": 2.5272
+     },
+     "platinum": {
+      "usd": 0.240084,
+      "credits": 2.40084
+     },
+     "diamond": {
+      "usd": 0.227448,
+      "credits": 2.27448
+     },
+     "official": {
+      "usd": 0.25272,
+      "credits": 2.5272
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.62208,
+      "credits": 6.2208
+     },
+     "platinum": {
+      "usd": 0.590976,
+      "credits": 5.90976
+     },
+     "diamond": {
+      "usd": 0.559872,
+      "credits": 5.59872
+     },
+     "official": {
+      "usd": 0.62208,
+      "credits": 6.2208
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "1080P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.37424,
+      "credits": 3.7424
+     },
+     "platinum": {
+      "usd": 0.355528,
+      "credits": 3.55528
+     },
+     "diamond": {
+      "usd": 0.336816,
+      "credits": 3.36816
+     },
+     "official": {
+      "usd": 0.37424,
+      "credits": 3.7424
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "4K",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 1.01088,
+      "credits": 10.1088
+     },
+     "platinum": {
+      "usd": 0.960336,
+      "credits": 9.60336
+     },
+     "diamond": {
+      "usd": 0.909792,
+      "credits": 9.09792
+     },
+     "official": {
+      "usd": 1.01088,
+      "credits": 10.1088
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "4K-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.62208,
+      "credits": 6.2208
+     },
+     "platinum": {
+      "usd": 0.590976,
+      "credits": 5.90976
+     },
+     "diamond": {
+      "usd": 0.559872,
+      "credits": 5.59872
+     },
+     "official": {
+      "usd": 0.62208,
+      "credits": 6.2208
+     },
+     "source": "api:pricing/model@2026-12-19",
+     "derived": [
+      "diamond",
+      "platinum"
+     ]
+    },
+    {
+     "spec": "720P-input",
+     "unit": "per_second",
+     "raw_unit": "秒",
+     "gold": {
+      "usd": 0.1512,
+      "credits": 1.512
+     },
+     "platinum": {
+      "usd": 0.14364,
+      "credits": 1.4364
+     },
+     "diamond": {
+      "usd": 0.13608,
+      "credits": 1.3608
+     },
+     "official": {
+      "usd": 0.1512,
+      "credits": 1.512
+     },
+     "source": "api:pricing/model@2026-12-19",
      "derived": [
       "diamond",
       "platinum"
@@ -46793,7 +47066,11 @@
   "claude-opus-4-5": "claude-opus-4-5-20251101",
   "claudeopus45": "claude-opus-4-5-20251101",
   "gemini-nano-banana-3-ext": "nano-banana-3-ext",
-  "ai-music": "suno@music"
+  "ai-music": "suno@music",
+  "seedance-2-6": "seedance-2-6",
+  "seedance26": "seedance-2-6",
+  "doubao-seedance-2-6": "seedance-2-6",
+  "doubao-seedance-2.6": "seedance-2-6"
  },
  "fallback": {
   "image": "gemini-nano-banana-2.1",

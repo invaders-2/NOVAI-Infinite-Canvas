@@ -50,7 +50,7 @@ PROVIDER_OVERRIDABLE_FIELDS = (
 # 更新包可以附带「模型参数覆盖」：落到 provider.model_caps_overrides，/api/model-caps 合并后编辑器即用新参数。
 # 字段白名单与 /api/model-caps 的 caps 结构同源，未知字段直接丢掉（不制造前端不认识的键）。
 CAPS_LIST_FIELDS = ("ratios", "resolutions", "qualities", "modes", "output_formats", "sizes",
-                    "skill", "length", "background", "draft_final_resolutions")
+                    "skill", "length", "background", "draft_final_resolutions", "dynamic_range")
 CAPS_INT_LIST_FIELDS = ("durations", "batch")
 CAPS_INT_FIELDS = ("n_max", "max_long_edge", "max_pixels", "min_pixels", "ref_max",
                    "video_ref_max", "audio_ref_max", "min_side", "size_step", "draft_expires_days")

@@ -7062,6 +7062,8 @@ class CanvasVideoRequest(BaseModel):
     generate_audio: bool = False
     # 内容审核开关（magi-2 文档 L40741–L40746）：默认关；只有显式开启且模型能力表声明才会发 nsfw_check:true
     nsfw_check: bool = False
+    # 动态范围（happywan-prime 文档 12-17）：空 = 不传（上游默认 sdr）；只有能力表声明才发
+    dynamic_range: str = ""
     multimodal: bool = False
     trusted_asset: bool = False
     # 任务归属的画布节点（同 OnlineImageRequest）：离开画布回来按 node_id 续跑
@@ -19593,6 +19595,8 @@ APIMART_IMAGE_MODEL_CAPS = {
 APIMART_IMAGE_MODEL_CAPS["gemini-nano-banana-3-ext"] = APIMART_IMAGE_MODEL_CAPS["nano-banana-3-ext"]
 APIMART_IMAGE_MODEL_CAPS["nano-banana-2"] = APIMART_IMAGE_MODEL_CAPS["gemini-3-1-flash-image-preview"]
 APIMART_IMAGE_MODEL_CAPS["nano-banana-2-lite"] = APIMART_IMAGE_MODEL_CAPS["gemini-3-1-flash-lite-image"]
+# 2026-12-18 Muse Image 2.0 Ext 文档改名：正式 ID muse-image-2-ext，旧 muse-image-ext 兼容同参数
+APIMART_IMAGE_MODEL_CAPS["muse-image-2-ext"] = APIMART_IMAGE_MODEL_CAPS["muse-image-ext"]
 
 def apimart_image_caps_key(model=""):
     return re.sub(r"[^a-z0-9]+", "-", str(model or "").strip().lower()).strip("-")
@@ -28893,7 +28897,7 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
                    audio_default_on=False, ratio_follows_first_frame=False, nsfw_check=False,
                    layer_decomposition=False,
                    seed=False, watermark=False, times=None, kinds=None, voices=None,
-                   versions=None, suno_controls=False):
+                   versions=None, suno_controls=False, dynamic_range=None):
     """caps 条目：n_max / modes 用「字段缺失 = 后端不掌握」的表达，不再下发 null/空占位。
     max_long_edge / max_pixels / min_pixels 只给「精确像素生成」的模型（目前是 GPT-Image 家族）：
     前端据此在组装请求时就把尺寸钳进上游上限。"""
@@ -29039,6 +29043,11 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
     if nsfw_check:
         # 布尔能力标记：上游收 nsfw_check（内容审核开关，默认关；只有文档确证、请求体能拼的模型才声明）
         payload["nsfw_check"] = True
+    if dynamic_range is not None:
+        # 视频动态范围取值（happywan-prime：sdr / hdr；hdr 必须配 4K）——前端给「动态范围」控件
+        values = _caps_list(dynamic_range)
+        if values:
+            payload["dynamic_range"] = values
     if layer_decomposition:
         # 布尔能力标记：模型能一次任务拆出「背景 + 透明前景」图层（拆分图层用，Nano Banana 3）
         payload["layer_decomposition"] = True
@@ -29274,6 +29283,7 @@ def model_caps_for(provider, model, kind):
                                     ratio_follows_first_frame=bool(table.get("ratio_follows_first_frame")),
                                     nsfw_check=bool(table.get("nsfw_check")),
                                     layer_decomposition=bool(table.get("layer_decomposition")),
+                                    dynamic_range=table.get("dynamic_range"),
                                     draft=bool(table.get("draft")),
                                     draft_resolution=table.get("draft_resolution"),
                                     draft_final_resolutions=table.get("draft_final_resolutions"),
@@ -29450,7 +29460,7 @@ APIMART_BUILTIN_MODEL_IDS = {
         "gpt-image-2-6-ext": ("gpt-image-2.6-ext",),
         "gpt-image-2-6-flare": ("gpt-image-2.6-flare",),
         "gpt-image-2-6-sunburst": ("gpt-image-2.6-sunburst",),
-        "muse-image-ext": ("muse-image-ext",),
+        "muse-image-2-ext": ("muse-image-2-ext", "muse-image-ext"),
         "gemini-2-5-flash-image-preview": ("gemini-2.5-flash-image-preview",),
         "nano-banana": ("nano-banana",),
         "gemini-3-pro-image-preview": ("gemini-3-pro-image-preview",),
@@ -29494,11 +29504,12 @@ APIMART_BUILTIN_MODEL_IDS = {
         # 虚拟视频模型：上游没有这个 model id（提交走 MJ video 端点、不带 model），
         # include_builtin=1 时下发给编辑器，用户不必手工把它写进平台视频清单。
         "midjourney-video": ("midjourney-video",),
-        "muse-video-ext": ("muse-video-ext",),
+        "muse-video-2-ext": ("muse-video-2-ext", "muse-video-ext"),
         "seedance-2-0": ("seedance-2.0",),
         "seedance-1-0-pro": ("seedance-1-0-pro-quality", "seedance-1-0-pro-fast"),
         "seedance-2-5": ("seedance-2.5",),
         "seedance-2-5-flash": ("seedance-2-5-flash",),
+        "seedance-2-6": ("seedance-2-6", "doubao-seedance-2-6"),
         "kling-v2-6": ("kling-v2-6",),
         "kling-v3": ("kling-v3",),
         "kling-v3-omni": ("kling-v3-omni",),
@@ -33557,6 +33568,25 @@ APIMART_VIDEO_MODEL_CAPS = {
         "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
                   "video_edit", "video_extend"),
     },
+    # Seedance 2.6（APIMart 文档 2026-12-18 新页）：只有 720p/1080p/4k，没有 480p；
+    # 时长 4–30 或 -1；6 个比例 + adaptive（首尾帧/编辑/延长只能 adaptive）；
+    # 图 ≤30（image_urls 与 image_with_roles 合计）、视频 ≤10、音频 ≤10（各 2–30 秒、合计 ≤30 秒）；
+    # generate_audio 默认 true、watermark 默认 false、支持 seed / nsfw_check；
+    # 别名 doubao-seedance-2-6，点号写法 seedance-2.6 不支持；不支持 draft（传了直接 400）。
+    # 统一入口 omni_reference_task_type：auto / reference / edit / extend（支持视频编辑与延长）。
+    "seedance-2-6": {
+        "durations": (-1,) + tuple(range(4, 31)), "ratio_key": "size",
+        "ratios": ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"),
+        "resolution_key": "resolution", "resolutions": ("720p", "1080p", "4k"),
+        "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
+        "watermark": True, "seed": True,
+        "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "input_min_side": 300, "input_max_side": 6000,
+        "omni_task_type": True, "nsfw_check": True, "ref_max": 30,
+        "video_ref_max": 10, "audio_ref_max": 10,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
+                  "video_edit", "video_extend", "reference_video_to_video"),
+    },
     "kling-v3-omni": {
         "duration": (3, 15), "ratio_key": "aspect_ratio", "ratios": ("16:9", "1:1", "9:16"),
         "resolution_key": "mode", "resolutions": ("std", "pro", "4k"),
@@ -33928,7 +33958,8 @@ APIMART_VIDEO_MODEL_CAPS = {
         "image_with_roles": False, "video_urls": False, "audio_urls": False,
         "refs_none": True, "modes": ("text_to_video",),
     },
-    # HappyWan（APIMart 文档 2026-12-08 新增）：happywan 与 happywan-prime 参数完全一致（Prime 更快更贵）。
+    # HappyWan（APIMart 文档 2026-12-08 新增；12-17 文档补 4K）：happywan 与 happywan-prime
+    # 参数基本一致，Prime 更快更贵，且只有 Prime 支持 4K 与 4K HDR。
     # 统一视频入口；480P/720P/1080P、2–45 秒或 -1、6 个比例 + adaptive（编辑/延长只收 adaptive）；
     # audio 默认 true；参考素材上限 50 图 / 10 视频 / 10 音频；nsfw_check 可开。
     # image_urls 作参考时必须同时 generation_type=reference（只发 omni_reference_task_type 会 400
@@ -33937,6 +33968,22 @@ APIMART_VIDEO_MODEL_CAPS = {
         "durations": (-1,) + tuple(range(2, 46)), "ratio_key": "aspect_ratio",
         "ratios": ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"),
         "resolution_key": "resolution", "resolutions": ("480P", "720P", "1080P"),
+        "generate_audio": True, "audio_field": "audio", "audio_default_on": True,
+        "watermark": True, "seed": False, "nsfw_check": True,
+        "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "omni_task_type": True, "reference_requires_generation_type": True,
+        "ref_max": 50, "video_ref_max": 10, "audio_ref_max": 10,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
+                  "video_edit", "video_extend", "reference_video_to_video"),
+    },
+    # happywan-prime（文档 12-17）：参数同 happywan，另支持 resolution=4K 与 dynamic_range=sdr|hdr；
+    # hdr 必须配 4K；4K 还能用 aspect_ratio 的 UHD / DCI（选首尾帧时不行，这俩比例未进编辑器白名单）。
+    # 注意按最长 key 命中：这个更长的 key 会先于 "happywan" 命中。
+    "happywan-prime": {
+        "durations": (-1,) + tuple(range(2, 46)), "ratio_key": "aspect_ratio",
+        "ratios": ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"),
+        "resolution_key": "resolution", "resolutions": ("480P", "720P", "1080P", "4K"),
+        "dynamic_range": ("sdr", "hdr"),
         "generate_audio": True, "audio_field": "audio", "audio_default_on": True,
         "watermark": True, "seed": False, "nsfw_check": True,
         "image_with_roles": True, "video_urls": True, "audio_urls": True,
@@ -33977,6 +34024,8 @@ APIMART_VIDEO_MODEL_CAPS = {
 # 真机 /v1/models 里该模型的 id 是文档目录名 Omni-Flash-Ext（不是文档示例的 gemini-omni-1.1-flash-ext），
 # 两个 id 都指向同一套文档参数
 APIMART_VIDEO_MODEL_CAPS["omni-flash-ext"] = APIMART_VIDEO_MODEL_CAPS["gemini-omni-1-1-flash-ext"]
+# 2026-12-18 Muse Video 2.0 Ext 文档改名：正式 ID muse-video-2-ext，旧 muse-video-ext 兼容同参数
+APIMART_VIDEO_MODEL_CAPS["muse-video-2-ext"] = APIMART_VIDEO_MODEL_CAPS["muse-video-ext"]
 
 APIMART_VIDEO_RESOLUTION_RANK = {
     "360p": 360, "480p": 480, "512p": 512, "540p": 540, "720p": 720, "768p": 768,
@@ -36096,6 +36145,14 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     # nsfw_check 只有用户显式开启、且模型能力表声明支持时才发（默认不发 = 不上审核、无审核成本）
                     if payload.nsfw_check and (apimart_video_caps or {}).get("nsfw_check"):
                         body["nsfw_check"] = True
+                    # 动态范围（happywan-prime）：只发能力表声明过的取值（sdr/hdr）；hdr 必须配 4K
+                    dynamic_range = str(getattr(payload, "dynamic_range", "") or "").strip().lower()
+                    dynamic_range_values = tuple((apimart_video_caps or {}).get("dynamic_range") or ())
+                    if dynamic_range and dynamic_range in dynamic_range_values:
+                        if dynamic_range == "hdr" and str(body.get("resolution") or "").strip().upper() != "4K":
+                            raise HTTPException(status_code=400, detail="HDR 需要把分辨率选为 4K")
+                        if dynamic_range != "sdr":
+                            body["dynamic_range"] = dynamic_range
                     if bool(getattr(payload, "draft", False)):
                         # 草稿：正常请求 + draft:true，resolution 强制 480p（省略也不能落 720p，上游 400）
                         body["draft"] = True

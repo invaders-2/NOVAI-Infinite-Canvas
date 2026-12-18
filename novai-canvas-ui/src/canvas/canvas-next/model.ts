@@ -68,7 +68,9 @@ export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: 
   /** animate_mode：manual / auto（auto 必须 mjTaskId + 显式 mjIndex） */
   animateMode?: string;
   /** 内容审核开关（只有 caps 带该布尔位的模型才有）：只在打开时发 nsfw_check，默认不带 */
-  nsfw?: boolean; };
+  nsfw?: boolean;
+  /** 动态范围（只有 caps.dynamic_range 的模型才有）：hdr 必须配 4K，其它值=不发（上游默认 sdr） */
+  dynamicRange?: string; };
 export type TextParams = { model: string; search: boolean; /** 输出：文本 / 多维表格 / 分镜表 */ output?: "text" | "table" | "storyboard"; /** 模型强度档位（后端 model_caps.think 里的一档）；不填 = 不传 = 模型默认 */ think?: string };
 export type AudioParams = { model: string; kind: string; dur: string; /** TTS 音色（caps 的 voices）：空 = 用模型默认 / 后端兜底 */ voice?: string; /** 音乐版本（caps 的 versions）：v6.1 / lyria-4…；空 = 不带 */ version?: string;
   /** Suno 高级参数（caps.suno_controls）：只有显式设了才发 */
@@ -194,6 +196,8 @@ export type ModelSpec = {
   audioRefMax?: number;
   /** 内容审核开关（后端 caps 的布尔能力位）；缺省 = 面板不给这个入口 */
   nsfw?: boolean;
+  /** 动态范围取值（后端 caps.dynamic_range，如 sdr / hdr）；缺省 = 没有入口 */
+  dynamicRange?: string[];
   /** 首帧方式画幅跟随首帧（后端 caps.ratio_follows_first_frame）：比例列表丢 21:9 并提示 */
   ratioFollowsFirstFrame?: boolean;
   /** Seedance 草稿两段式（后端 caps.draft 声明才有；缺省 = 该模型不支持草稿） */
@@ -764,7 +768,7 @@ const DEFAULTS: Record<GenKind, Partial<ModelSpec>> = {
 };
 /** 后端模型行 → 前端能力表。kind 由 capabilities 决定，能力细节按名字套预设。 */
 /** 服务商适配器给的面板规格（canvas/models 的 uiSpec）里，前端认的字段 */
-const UI_KEYS = ["ratios", "sizes", "batch", "batchUnknown", "maxRefs", "refNote", "i2i", "res", "durs", "modes", "audio", "times", "seed", "watermark", "kinds", "adurs", "voices", "aversions", "sunoControls", "refsInferred", "capsUnverified", "search", "style", "camera", "multiShot", "genModes", "turbo", "mj", "qualities", "thinkingMode", "promptOnly", "outputFormats", "gifFrames", "nativeBackground", "series", "skill", "length", "backgroundAllowed", "sendSize", "exactSizePair", "minSide", "sizeStep", "draft", "draftRes", "draftFinals", "draftExpiresDays", "mjVideo", "audioDefaultOn", "imageRefMax", "videoRefMax", "audioRefMax", "nsfw", "ratioFollowsFirstFrame"] as const;
+const UI_KEYS = ["ratios", "sizes", "batch", "batchUnknown", "maxRefs", "refNote", "i2i", "res", "durs", "modes", "audio", "times", "seed", "watermark", "kinds", "adurs", "voices", "aversions", "sunoControls", "refsInferred", "capsUnverified", "search", "style", "camera", "multiShot", "genModes", "turbo", "mj", "qualities", "thinkingMode", "promptOnly", "outputFormats", "gifFrames", "nativeBackground", "series", "skill", "length", "backgroundAllowed", "sendSize", "exactSizePair", "minSide", "sizeStep", "draft", "draftRes", "draftFinals", "draftExpiresDays", "mjVideo", "audioDefaultOn", "imageRefMax", "videoRefMax", "audioRefMax", "nsfw", "ratioFollowsFirstFrame", "dynamicRange"] as const;
 function fromProvider(kind: GenKind, ui?: Record<string, unknown> | null): Partial<ModelSpec> {
   if (!ui || typeof ui !== "object" || (ui.kind && ui.kind !== kind)) return {};
   const out: Record<string, unknown> = {};
@@ -1022,6 +1026,10 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
     if (!m.audio) q.sound = false;
     // 内容审核开关只属于声明该能力位的模型：别家模型上残留的真值一律清掉（请求里不带）
     if (!m.nsfw) delete q.nsfw; else q.nsfw = q.nsfw === true;
+    // 动态范围只属于声明该能力位的模型；hdr 必须配 4K，其它档位下清除
+    if (!m.dynamicRange || !m.dynamicRange.length) delete q.dynamicRange;
+    else if (!m.dynamicRange.includes(String(q.dynamicRange || ""))) delete q.dynamicRange;
+    if (q.dynamicRange === "hdr" && String(q.res || "").toLowerCase() !== "4k") delete q.dynamicRange;
     if (!m.multiShot) q.multiShot = false;
     // 草稿两段式只属于声明 draft 的模型：换到别的模型时两个字段都清掉（请求里永远不带）；
     // 成片步与 draft 互斥，目标档位收敛进 caps 的成片档

@@ -239,6 +239,48 @@ class ApimartVideoBranchSourceTests(unittest.TestCase):
         self.assertIn('apimart_video_caps is None or apimart_video_caps.get("seed")', source)
         self.assertIn('apimart_video_caps is None or apimart_video_caps.get("generate_audio")', source)
 
+class ApimartVideoSync1219Tests(unittest.TestCase):
+    provider = {"id": "apimart", "protocol": "apimart"}
+
+    def test_seedance_2_6_caps_and_builtin_alias(self) -> None:
+        caps = main.model_caps_for(self.provider, "seedance-2-6", "video")
+        self.assertEqual(caps["resolutions"], ["720p", "1080p", "4k"])
+        self.assertEqual(caps["durations"][0], -1)
+        self.assertEqual(caps["durations"][1:], list(range(4, 31)))
+        self.assertIn("adaptive", caps["ratios"])
+        self.assertIn("video_edit", caps["modes"])
+        self.assertIn("video_extend", caps["modes"])
+        self.assertEqual((caps["ref_max"], caps["video_ref_max"], caps["audio_ref_max"]),
+                         (30, 10, 10))
+        self.assertIs(caps.get("audio_default_on"), True)
+        self.assertIs(caps.get("nsfw_check"), True)
+        self.assertNotIn("draft", caps, "Seedance 2.6 不支持 draft")
+        # 官方兼容别名与正式名共用同一份 caps
+        self.assertIs(main.apimart_video_model_caps("doubao-seedance-2-6"),
+                      main.APIMART_VIDEO_MODEL_CAPS["seedance-2-6"])
+        self.assertEqual(main.APIMART_BUILTIN_MODEL_IDS["video"]["seedance-2-6"],
+                         ("seedance-2-6", "doubao-seedance-2-6"))
+
+    def test_happywan_prime_4k_and_dynamic_range_caps(self) -> None:
+        prime = main.model_caps_for(self.provider, "happywan-prime", "video")
+        plain = main.model_caps_for(self.provider, "happywan", "video")
+        self.assertEqual(prime["resolutions"], ["480P", "720P", "1080P", "4K"])
+        self.assertEqual(prime["dynamic_range"], ["sdr", "hdr"])
+        self.assertNotIn("4K", plain["resolutions"])
+        self.assertNotIn("dynamic_range", plain)
+
+    def test_muse_2_ext_ids_alias_same_caps(self) -> None:
+        for new, old in (("muse-image-2-ext", "muse-image-ext"),
+                         ("muse-video-2-ext", "muse-video-ext")):
+            self.assertIs(main.apimart_image_model_caps(new) if "image" in new else
+                          main.apimart_video_model_caps(new),
+                          main.apimart_image_model_caps(old) if "image" in old else
+                          main.apimart_video_model_caps(old), new)
+        self.assertEqual(main.APIMART_BUILTIN_MODEL_IDS["image"].get("muse-image-2-ext"),
+                         ("muse-image-2-ext", "muse-image-ext"))
+        self.assertEqual(main.APIMART_BUILTIN_MODEL_IDS["video"].get("muse-video-2-ext"),
+                         ("muse-video-2-ext", "muse-video-ext"))
+
 
 if __name__ == "__main__":
     unittest.main()

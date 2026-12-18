@@ -1608,7 +1608,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   if (k === "vset") return pop(() => <VideoSetPop node={node} m={mm} disabled={dis} />, "vset-pop");
   if (k === "vres") { const vp0 = cur().g.params as VideoParams; const list = mm.res || []; const draftOn = draftActive(vp0, mm); const fixed = draftResolution(mm); return pop((close) => <>
     <div className="mh">分辨率{draftOn ? "（草稿阶段固定 " + fixed + "）" : ""}</div>
-    <OptCards cols={list.length} items={list.map((r) => ({ key: r, label: r, on: draftOn ? r === fixed : vp0.res === r, disabled: dis || (draftOn && r !== fixed), pick: () => { close(); set({ res: r }); } }))} />
+    <OptCards cols={list.length} items={list.map((r) => ({ key: r, label: r, on: draftOn ? r === fixed : vp0.res === r, disabled: dis || (draftOn && r !== fixed), pick: () => { close(); set(String(r).toLowerCase() === "4k" ? { res: r } : { res: r, dynamicRange: undefined }); } }))} />
     {draftSupported(mm) ? <DraftRow on={draftOn} disabled={dis} res={fixed} finals={draftFinalResolutions(mm)} expiresDays={draftExpiresDays(mm)} onToggle={() => { close(); set({ draft: !vp0.draft }); }} /> : null}
   </>); }
   if (k === "dur") return pop(() => <DurPop node={node} m={mm} disabled={dis} />);
@@ -1869,7 +1869,7 @@ function VideoSetPop({ node, m, disabled = false }: { node: CanvasNode; m: Model
     {(m.res || []).length ? <>
       {resChoices.length ? <>
         <div className="mh">{(m.mjVideo ? "视频规格" : "分辨率") + (draftOn ? "（草稿阶段固定 " + fixedDraftRes + "）" : "")}</div>
-        <OptCards cols={resChoices.length} items={resChoices.map((r) => ({ key: r, label: r, on: draftOn ? r === fixedDraftRes : p.res === r, disabled: disabled || (draftOn && r !== fixedDraftRes), attrs: { "data-vopt": "res:" + r }, pick: () => set({ res: r }) }))} />
+        <OptCards cols={resChoices.length} items={resChoices.map((r) => ({ key: r, label: r, on: draftOn ? r === fixedDraftRes : p.res === r, disabled: disabled || (draftOn && r !== fixedDraftRes), attrs: { "data-vopt": "res:" + r }, pick: () => set(String(r).toLowerCase() === "4k" ? { res: r } : { res: r, dynamicRange: undefined }) }))} />
       </> : null}
       {draftSupported(m) ? <DraftRow on={draftOn} disabled={disabled} res={fixedDraftRes} finals={draftFinalResolutions(m)} expiresDays={draftExpiresDays(m)} onToggle={() => set({ draft: !p.draft })} /> : null}
     </> : null}
@@ -1883,6 +1883,11 @@ function VideoSetPop({ node, m, disabled = false }: { node: CanvasNode; m: Model
     </div>
     {m.mjVideo ? <MjVideoRows node={node} m={m} p={p} disabled={disabled} /> : null}
     {m.audio ? <><div className="mh">生成音频</div><div className="seg"><button data-vopt="sound:on" className={p.sound ? "on" : ""} disabled={disabled} onClick={() => set({ sound: true })}>开启</button><button data-vopt="sound:off" className={!p.sound ? "on" : ""} disabled={disabled} onClick={() => set({ sound: false })}>关闭</button></div></> : null}
+    {/* 动态范围：只有 caps.dynamic_range 的模型才出现；hdr 必须配 4K（其它档禁用） */}
+    {m.dynamicRange?.length ? <><div className="mh">动态范围</div><div className="seg">
+      <button data-vopt="dyn:sdr" className={p.dynamicRange !== "hdr" ? "on" : ""} disabled={disabled} onClick={() => set({ dynamicRange: undefined })}>标准</button>
+      <button data-vopt="dyn:hdr" className={p.dynamicRange === "hdr" ? "on" : ""} disabled={disabled || String(p.res || "").toLowerCase() !== "4k"} title={String(p.res || "").toLowerCase() === "4k" ? "4K 高动态范围（HDR）" : "HDR 需要把分辨率选为 4K"} onClick={() => set({ dynamicRange: "hdr" })}>HDR</button>
+    </div></> : null}
     {/* 固定种子：只有 caps.seed 的模型才出现；留空 = 随机（不带 seed 字段） */}
     {m.seed ? <div className="draft-mode vseed" data-p="vseed" data-seed={p.seed ?? ""}>
       <span className="tx">

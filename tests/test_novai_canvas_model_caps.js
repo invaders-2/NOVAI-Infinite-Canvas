@@ -89,6 +89,23 @@ assert.deepStrictEqual(videoSpec.res, ['720p', '1080p']);
 assert.deepStrictEqual(videoSpec.durs, [5, 10]);
 assert.deepStrictEqual(videoSpec.modes, ['文生视频', '首帧']);
 
+// ---- 2v13. 2026-12-19 happywan-prime：caps.dynamic_range → 面板 dynamicRange（hdr 必须 4K） ----
+const hwPrimeUi = caps.modelCapsUi('video', {
+    provider: 'apimart', model: 'happywan-prime', kind: 'video',
+    ratios: ['16:9'], resolutions: ['480P', '720P', '1080P', '4K'],
+    durations: [5], dynamic_range: ['sdr', 'hdr'],
+});
+assert.deepStrictEqual(hwPrimeUi.dynamicRange, ['sdr', 'hdr'], 'caps.dynamic_range 原样映射到 ui.dynamicRange');
+const hwPrimeSpec = model.specFor({ configId: 'apimart::happywan-prime', label: 'happywan-prime', vendor: 'APIMART', kind: 'video', ui: hwPrimeUi, specSource: 'spec' });
+assert.deepStrictEqual(hwPrimeSpec.dynamicRange, ['sdr', 'hdr'], 'specFor 透传 dynamicRange');
+let hwParams = { ...model.defaultParams('video', hwPrimeSpec), res: '4K', dynamicRange: 'hdr' };
+hwParams = model.clampParams('video', hwParams, hwPrimeSpec);
+assert.strictEqual(hwParams.dynamicRange, 'hdr', '4K 下 hdr 合法');
+hwParams = model.clampParams('video', { ...hwParams, res: '1080P' }, hwPrimeSpec);
+assert.strictEqual('dynamicRange' in hwParams, false, '切到非 4K 自动清掉 hdr');
+const hwPlain = caps.modelCapsUi('video', { provider: 'apimart', model: 'happywan', kind: 'video', ratios: ['16:9'], resolutions: ['720P'], durations: [5] });
+assert.strictEqual('dynamicRange' in hwPlain, false, '没声明 dynamic_range 的模型不给控件');
+
 // ---- 2a. 2026-11-13 文档新增模型：/api/model-caps 的真实条目 → 编辑器面板选项 ----
 // 条目内容与后端实测一致（GET /api/model-caps，provider=apimart）
 const klingV4 = caps.modelCapsUi('video', {

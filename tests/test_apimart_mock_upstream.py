@@ -1420,6 +1420,66 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self._clear()
 
 
+    def test_seedance_2_6_video_params(self):
+        # 2026-12-18 新模型：720p/1080p/4k（无 480p），4–30 秒或 -1，generate_audio 默认 true，无 draft
+        asyncio.run(self._video_run("seedance-2-6", duration=8, aspect_ratio="16:9",
+                                    resolution="720p"))
+        body = self._last_video_body()
+        self.assertEqual(body["model"], "seedance-2-6")
+        self.assertEqual(body["duration"], 8)
+        self.assertEqual(body["resolution"], "720p")
+        self.assertEqual(body["size"], "16:9")
+        self.assertIs(body.get("generate_audio"), False)
+        self.assertNotIn("draft", body)
+        self._clear()
+
+        # 别名 doubao-seedance-2-6 与正式名走同一份 caps
+        asyncio.run(self._video_run("doubao-seedance-2-6", duration=5, aspect_ratio="16:9",
+                                    resolution="1080p"))
+        self.assertEqual(self._last_video_body()["model"], "doubao-seedance-2-6")
+        self._clear()
+
+        # 参考模式：omni_reference_task_type=reference，图片走 image_urls（最多 30）
+        imgs = [{"url": "/assets/output/ref.png", "role": "reference_image"} for _ in range(3)]
+        asyncio.run(self._video_run("seedance-2-6", mode="reference_to_video", images=imgs,
+                                    aspect_ratio="16:9", resolution="720p", duration=5))
+        body = self._last_video_body()
+        self.assertEqual(body.get("omni_reference_task_type"), "reference")
+        self.assertEqual(len(body.get("image_urls") or []), 3)
+        self.assertNotIn("image_with_roles", body)
+        self._clear()
+
+        # 视频编辑走 edit；4K 仍支持
+        asyncio.run(self._video_run("seedance-2-6", mode="video_edit",
+                                    videos=["https://example.com/ref.mp4"],
+                                    aspect_ratio="adaptive", resolution="4k", duration=5))
+        body = self._last_video_body()
+        self.assertEqual(body.get("omni_reference_task_type"), "edit")
+        self.assertEqual(body.get("resolution"), "4k")
+        self.assertEqual(body.get("size"), "adaptive")
+        self._clear()
+
+    def test_happywan_prime_dynamic_range(self):
+        asyncio.run(self._video_run("happywan-prime", duration=5, aspect_ratio="16:9",
+                                    resolution="4K", dynamic_range="hdr"))
+        body = self._last_video_body()
+        self.assertEqual(body.get("dynamic_range"), "hdr")
+        self.assertEqual(body.get("resolution"), "4K")
+        self._clear()
+
+        # hdr 必须配 4K：非 4K 在本地就报 400（不能发给上游）
+        with self.assertRaises(main.HTTPException) as caught:
+            asyncio.run(self._video_run("happywan-prime", duration=5, aspect_ratio="16:9",
+                                        resolution="720P", dynamic_range="hdr"))
+        self.assertEqual(caught.exception.status_code, 400)
+        self._clear()
+
+        # 普通版 happywan 没有 dynamic_range 能力位，不声明也不发
+        asyncio.run(self._video_run("happywan", duration=5, aspect_ratio="16:9",
+                                    resolution="720P", dynamic_range="hdr"))
+        self.assertNotIn("dynamic_range", self._last_video_body())
+        self._clear()
+
     def test_nano_banana_3_ext_uses_aspect_ratio_field(self):
         # 2026-12-14 Ext 文档：比例字段叫 aspect_ratio（不是官方版的 size）
         self.generate_image("nano-banana-3-ext", refs=[], size="16:9", resolution="2K")

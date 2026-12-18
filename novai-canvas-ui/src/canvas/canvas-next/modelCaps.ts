@@ -68,6 +68,8 @@ export type ModelCapsItem = {
   /** 内容审核开关的能力位：后端用一个布尔字段下发（字段名见 _caps_payload），缺字段 = 没有这个入口 */
   nsfw?: unknown;
   nsfw_check?: unknown;
+  /** 动态范围取值（happywan-prime：sdr | hdr）；缺字段 = 该模型没有动态范围入口 */
+  dynamic_range?: unknown;
   /** Midjourney 专属参数：{ versions, speeds, hd, draft, qualities, raw_versions }（后端 caps.mj） */
   mj?: unknown;
   /** Midjourney 图生视频能力位（只有视频模型 midjourney-video 带；缺字段 = 没有这项能力） */
@@ -403,6 +405,8 @@ export function modelCapsUi(kind: "image" | "video" | "audio", item: ModelCapsIt
     if (item.audio === true) ui.audio = true;
     // 声音默认开：只有后端明确声明默认开才落进 ui（缺字段 = 沿用现有的「默认关」）
     if (item.audio_default_on === true) ui.audioDefaultOn = true;
+    // 动态范围（happywan-prime）：只有后端声明了取值才给控件；hdr 还需配 4K（前端按 res 禁用）
+    if (Array.isArray(item.dynamic_range)) ui.dynamicRange = strings(item.dynamic_range);
     // 参考素材上限：图片走上面的 maxRefs，视频 / 音频各有自己的上限（面板按 caps 提示，不按模型名猜）
     // imageRefMax 只存 caps 明确声明的图片上限（maxRefs 会被通用预设回填，不能拿来当权威值）
     const imageRefMax = Math.floor(Number(item.ref_max));
