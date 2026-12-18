@@ -75,7 +75,7 @@ async function measure(page, id) {
         const nb = node.getBoundingClientRect();
         const ports = [...document.querySelectorAll('#ports .pz')].map((el) => {
             const r = el.getBoundingClientRect(); const p = el.querySelector('.port'); const pr = p.getBoundingClientRect(); const cs = getComputedStyle(p);
-            return { node: el.dataset.node, side: el.dataset.port, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2, pw: pr.width, ph: pr.height, bg: cs.backgroundColor, border: cs.borderTopWidth, borderColor: cs.borderTopColor, backdrop: cs.backdropFilter || cs.webkitBackdropFilter, filter: cs.filter, shadow: cs.boxShadow };
+            return { node: el.dataset.node, side: el.dataset.port, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2, pw: pr.width, ph: pr.height, bg: cs.backgroundColor, border: cs.borderTopWidth, borderColor: cs.borderTopColor, backdrop: cs.backdropFilter || cs.webkitBackdropFilter, bgImage: cs.backgroundImage, filter: cs.filter, shadow: cs.boxShadow };
         });
         return { node: { left: nb.left, right: nb.right, top: nb.top, bottom: nb.bottom }, ports };
     }, id);
@@ -116,9 +116,20 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         const in0 = m0.ports.find((p) => p.node === ids.a && p.side === 'in');
         const out0 = m0.ports.find((p) => p.node === ids.a && p.side === 'out');
         check('k=1 悬停弹出左右两个端口', !!in0 && !!out0, m0.ports);
-        check('k=1 加号 24×24、命中 80×80', !!in0 && near(in0.pw, 24) && near(in0.ph, 24) && near(in0.w, 80) && near(in0.h, 80), in0);
+        check('k=1 加号 20×20、命中 80×80', !!in0 && near(in0.pw, 20) && near(in0.ph, 20) && near(in0.w, 80) && near(in0.h, 80), in0);
         check('k=1 端口中心贴在节点左右边缘外 20px', !!in0 && !!out0 && near(in0.cx, m0.node.left - 20) && near(out0.cx, m0.node.right + 20) && near(in0.cy, out0.cy), { in0, out0, node: m0.node });
-        check('端口是磨砂玻璃底（半透明 + backdrop blur）、保留 1.5px 描边、无柔光', !!in0 && in0.bg !== 'rgba(0, 0, 0, 0)' && in0.bg !== 'transparent' && String(in0.backdrop).includes('blur') && parseFloat(in0.border) >= 1 && parseFloat(in0.border) <= 1.5 && /0\.28/.test(in0.borderColor) && in0.filter === 'none' && in0.shadow !== 'none', in0);
+        check('端口是强磨砂玻璃底（白雾 + backdrop blur30 saturate210）、保留 1.5px 描边、无柔光', !!in0 && in0.bg !== 'rgba(0, 0, 0, 0)' && in0.bg !== 'transparent' && String(in0.backdrop).includes('blur(30px)') && String(in0.backdrop).includes('saturate(2.1)') && String(in0.bgImage).includes('linear-gradient') && parseFloat(in0.border) >= 1 && parseFloat(in0.border) <= 1.5 && /0\.28/.test(in0.borderColor) && in0.filter === 'none' && in0.shadow !== 'none', in0);
+
+        // 1b) 深色主题（用户截图那套）：玻璃底 + 白雾照常，额外留一张截图
+        const prevTheme = await page.evaluate(() => document.querySelector('.cn-root').dataset.theme || '');
+        await page.evaluate(() => { document.querySelector('.cn-root').dataset.theme = 'dark'; });
+        await sleep(150);
+        const mdark = await measure(page, ids.a);
+        const ind = mdark.ports.find((p) => p.node === ids.a && p.side === 'in');
+        check('深色主题端口同样是磨砂玻璃底', !!ind && String(ind.backdrop).includes('blur(30px)') && String(ind.bgImage).includes('linear-gradient'), ind);
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'port-zoom-dark-100.png') });
+        await page.evaluate((t) => { const r = document.querySelector('.cn-root'); if (t) r.dataset.theme = t; else delete r.dataset.theme; }, prevTheme);
+        await sleep(100);
 
         // 2) 指针移开：悬停端口消失
         await page.mouse.move(1380, 880);
@@ -138,7 +149,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         const in03 = m03.ports.find((p) => p.node === ids.a && p.side === 'in');
         const out03 = m03.ports.find((p) => p.node === ids.a && p.side === 'out');
         check('k=0.3 悬停仍有左右两个端口', !!in03 && !!out03, m03.ports);
-        check('k=0.3 加号仍是 24×24、命中 80×80', !!in03 && near(in03.pw, 24) && near(in03.ph, 24) && near(in03.w, 80) && near(in03.h, 80), in03);
+        check('k=0.3 加号仍是 20×20、命中 80×80', !!in03 && near(in03.pw, 20) && near(in03.ph, 20) && near(in03.w, 80) && near(in03.h, 80), in03);
         check('k=0.3 端口中心仍贴节点屏幕边缘外 20px', !!in03 && !!out03 && near(in03.cx, m03.node.left - 20) && near(out03.cx, m03.node.right + 20), { in03, out03, node: m03.node });
 
         if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, 'port-zoom-30.png') }); }
@@ -168,7 +179,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         const msel = await measure(page, ids.a);
         const selSides = msel.ports.filter((p) => p.node === ids.a).map((p) => p.side).sort().join(',');
         check('单选节点在 k=0.3 常显两个端口', selSides === 'in,out', selSides);
-        check('单选端口也是 24px 加号', msel.ports.filter((p) => p.node === ids.a).every((p) => near(p.pw, 24) && near(p.ph, 24)), msel.ports.filter((p) => p.node === ids.a));
+        check('单选端口也是 20px 加号', msel.ports.filter((p) => p.node === ids.a).every((p) => near(p.pw, 20) && near(p.ph, 20)), msel.ports.filter((p) => p.node === ids.a));
 
         // 4b) 点一下出端口（没拖动）仍然弹出「继续生成」菜单
         const osel = await page.locator('#ports .pz.out[data-node="' + ids.a + '"]').boundingBox();
@@ -195,7 +206,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         await sleep(500);
         const m2 = await measure(page, ids.a);
         const in2 = m2.ports.find((p) => p.node === ids.a && p.side === 'in');
-        check('k=2 端口保持 24×24（不被放大）', !!in2 && near(in2.pw, 24) && near(in2.ph, 24), in2);
+        check('k=2 端口保持 20×20（不被放大）', !!in2 && near(in2.pw, 20) && near(in2.ph, 20), in2);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'port-zoom-200.png') });
 
         // 7) 节点太多进入 tiny 简版时端口整层隐藏（原规则 .node>.pz 的替代）

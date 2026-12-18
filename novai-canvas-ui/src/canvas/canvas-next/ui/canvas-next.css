@@ -130,20 +130,22 @@
 .cn-root .ntext.edit{background:var(--s0)}
 .cn-root .ntext textarea{width:100%;height:100%;resize:none;font-size:12px;line-height:1.6}
 /* 连接端口（⊕）：单独一层 #ports，跟着 #world 一起平移，但用 --pz-inv=1/k 反缩放 ——
-   任意缩放级别都和节点工具条 #ntb 一样保持 24px 的加号、80px 的命中区（不随画布缩小）。
-   圆形描边保留；底改成磨砂玻璃（半透明底 + backdrop-filter + 柔和投影），不再用 drop-shadow 柔光。
+   任意缩放级别都和节点工具条 #ntb 一样保持 20px 的加号、80px 的命中区（不随画布缩小）。
+   圆形描边保留；底改磨砂玻璃（节点工具条同款玻璃底 + 白雾 + backdrop-filter 30px + 柔和投影），
+   不再用 drop-shadow 柔光。用户 2026-12-18 再反馈「再小一点，磨砂玻璃强度高一点」。
    悬停 / 单选 / 拖线目标的显隐由 PortLayer.tsx 统一算，这里只管外观与命中。 */
 .cn-root #ports{position:absolute;left:0;top:0;width:0;height:0;z-index:8;pointer-events:none}
 .cn-root #ports .pz{position:absolute;width:80px;height:80px;margin:-40px 0 0 -40px;border-radius:50%;cursor:crosshair;pointer-events:auto;transform-origin:50% 50%}
 .cn-root #ports .pz.in{transform:scale(var(--pz-inv,1)) translateX(-20px)}
 .cn-root #ports .pz.out{transform:scale(var(--pz-inv,1)) translateX(20px)}
-.cn-root #ports .pf{position:absolute;left:28px;top:28px;width:24px;height:24px;pointer-events:none;transition:transform .16s cubic-bezier(.16,1,.3,1);will-change:transform}
-.cn-root #ports .port{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:rgba(var(--ink),.62);background:color-mix(in srgb,var(--panel) 80%,transparent);-webkit-backdrop-filter:blur(18px) saturate(180%);backdrop-filter:blur(18px) saturate(180%);border:1.5px solid rgba(var(--ink),.28);box-shadow:0 4px 14px rgba(0,0,0,.18),0 2px 4px rgba(0,0,0,.10);transition:color var(--d-feedback) var(--e-std),background-color var(--d-feedback) var(--e-std),border-color var(--d-feedback) var(--e-std),scale var(--d-feedback) var(--e-std);animation:portIn .3s cubic-bezier(.34,1.56,.64,1) backwards}
-.cn-root #ports .port svg{width:12px;height:12px;stroke:currentColor;stroke-width:1.7}
+.cn-root #ports .pf{position:absolute;left:30px;top:30px;width:20px;height:20px;pointer-events:none;transition:transform .16s cubic-bezier(.16,1,.3,1);will-change:transform}
+.cn-root #ports .port{--port-base:#1c1c1e;--port-fog:rgba(255,255,255,.08);width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:rgba(var(--ink),.62);background:linear-gradient(var(--port-fog),var(--port-fog)),color-mix(in srgb,var(--port-base) 80%,transparent);-webkit-backdrop-filter:blur(30px) saturate(210%);backdrop-filter:blur(30px) saturate(210%);border:1.5px solid rgba(var(--ink),.28);box-shadow:0 5px 16px rgba(0,0,0,.22),0 2px 5px rgba(0,0,0,.14);transition:color var(--d-feedback) var(--e-std),background-color var(--d-feedback) var(--e-std),border-color var(--d-feedback) var(--e-std),scale var(--d-feedback) var(--e-std);animation:portIn .3s cubic-bezier(.34,1.56,.64,1) backwards}
+.cn-root[data-theme=light] #ports .port{--port-base:#fff;--port-fog:rgba(255,255,255,.2)}
+.cn-root #ports .port svg{width:11px;height:11px;stroke:currentColor;stroke-width:1.7}
 @keyframes portIn{from{opacity:0;translate:var(--port-from) 0}to{opacity:1;translate:0 0}}
-.cn-root #ports .pz.in .port{--port-from:20px}
-.cn-root #ports .pz.out .port{--port-from:-20px}
-.cn-root #ports .pz:hover .port{color:var(--hi);border-color:rgba(var(--ink),.85);background:color-mix(in srgb,var(--panel) 92%,transparent);scale:1.06}
+.cn-root #ports .pz.in .port{--port-from:16px}
+.cn-root #ports .pz.out .port{--port-from:-16px}
+.cn-root #ports .pz:hover .port{color:var(--hi);border-color:rgba(var(--ink),.85);scale:1.06}
 .cn-root #ports .pz.drop .port{color:var(--hi);border-color:var(--hi);scale:1.12}
 .cn-root #ports .pz.noconn{opacity:.4}
 .cn-root #ports .pz.blocked{pointer-events:none}
