@@ -17,6 +17,7 @@ import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, conne
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
+import { connSnapTarget } from "../connTarget";
 import { isSplitNode } from "./SplitNode";
 import { keyHint } from "./shortcuts";
 import { ratioDisplayLabel, sourceBoxForNode, sourceSizeForTier, type RatioParams, type SourceBox } from "../originalRatio";
@@ -302,7 +303,10 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
       const hit = nodeEl?.dataset.id;
       const doc = store.state.doc;
       // 一次手势算一份判定器（同方向 + 同有效源集合），每个候选节点只查集合，不再逐源遍历全图
-      const over = hit && !ids.includes(hit) && !connJudgeOf(doc, { rev: false, ids: effIds })(hit) ? hit : null;
+      const judge = connJudgeOf(doc, { rev: false, ids: effIds });
+      let over = hit && !ids.includes(hit) && !judge(hit) ? hit : null;
+      // 和单端口一样：没直接命中节点时，屏幕 24px 吸附带里找最近的合法目标
+      if (!over && !hit) { const w = ctl.toWorld(ev.clientX, ev.clientY); over = connSnapTarget(doc, judge, store.state.view.k, w.x, w.y, new Set(effIds)); }
       // 预览线仍只从加号拖到指针；压暗按有效源算
       store.setUI({ conn: { id: effIds[0], rev: false, a: anchor, p: ctl.toWorld(ev.clientX, ev.clientY), sx, sy, over, sources: effIds } });
     };

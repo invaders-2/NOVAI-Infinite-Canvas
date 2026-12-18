@@ -14,6 +14,7 @@ import { Edges } from "./Edges";
 import { addMenu, blankMenu, nodeMenu, portMenu, onNodeAct } from "./menus";
 import { NodeView } from "./NodeView";
 import { PortLayer } from "./PortLayer";
+import { connSnapTarget } from "../connTarget";
 import { isSplitNode } from "./SplitNode";
 import { Icon, ICON_PATHS } from "./Icon";
 import { placeItem, saveNodeToLibraryDrop } from "./Library";
@@ -653,8 +654,12 @@ export function Viewport() {
     } else if (d.kind === "conn" && st.ui.conn) {
       const hit = nodeIdAt(document.elementFromPoint(e.clientX, e.clientY));
       const c = st.ui.conn; let over = hit && hit !== c.id ? hit : null;
-      if (over && connJudgeOf(st.doc, { rev: !!c.rev, ids: c.rev ? [c.id] : (c.sources?.length ? c.sources : [c.id]) })(over)) over = null;
-      store.setUI({ conn: { ...c, p: ctl.toWorld(e.clientX, e.clientY), over } });
+      const judge = connJudgeOf(st.doc, { rev: !!c.rev, ids: c.rev ? [c.id] : (c.sources?.length ? c.sources : [c.id]) });
+      if (over && judge(over)) over = null;
+      const p = ctl.toWorld(e.clientX, e.clientY);
+      // 没直接命中任何节点：在屏幕 24px 的吸附带里找最近的合法目标（缩小画布后节点很小，不然点不中）
+      if (!over && !hit) over = connSnapTarget(st.doc, judge, st.view.k, p.x, p.y, new Set([c.id, ...(c.sources || [])]));
+      store.setUI({ conn: { ...c, p, over } });
     } else if (d.kind === "marq") {
       d.cx = e.clientX; d.cy = e.clientY;
       const rect = vpRef.current?.getBoundingClientRect(); if (rect) syncEdgePan(d, rect);

@@ -243,6 +243,44 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         const ain = afterDrag.ports.find((p) => p.node === ids.a && p.side === 'in');
         check('松手后端口仍在节点旁不跳回', !!ain && near(ain.cx, afterDrag.node.left - 20) && near(ain.cy, (afterDrag.node.top + afterDrag.node.bottom + 24) / 2), { ain, node: afterDrag.node });
 
+        // 9) 缩到 15% 再拖节点（用户截图那一档）：端口的位移也要按世界坐标缩放，不能错位
+        await page.evaluate(() => window.__cn.set({ view: { x: 50, y: 50, k: 0.15 } }));
+        await sleep(300);
+        const tb = await page.locator('#nodes .node[data-id="' + ids.a + '"]').boundingBox();
+        await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
+        await sleep(150);
+        await page.mouse.down();
+        await page.mouse.move(tb.x + tb.width / 2 + 30, tb.y + tb.height / 2 + 20, { steps: 5 });
+        await sleep(150);
+        const td = await measure(page, ids.a);
+        const tdin = td.ports.find((p) => p.node === ids.a && p.side === 'in');
+        check('k=0.15 拖动节点中端口不错位', !!tdin && near(tdin.cx, td.node.left - 20) && near(tdin.cy, (td.node.top + td.node.bottom + 24 * 0.15) / 2), { tdin, node: td.node });
+        await page.mouse.up();
+        await sleep(250);
+
+        // 10) 缩到 15% 拖线：没直接命中节点、但在屏幕 24px 吸附带内，也要吸到最近的合法目标
+        const cId = await page.evaluate(() => { const s = window.__cn; const c = s.newNode('text', 1200, 800, { title: '吸附目标', manual: true, hist: [{ text: 'y' }] }); s.addNodes([c], [], { select: false }); return c.id; });
+        await sleep(250);
+        const ob2 = await page.locator('#ports .pz.out[data-node="' + ids.a + '"]').boundingBox();
+        await page.mouse.move(ob2.x + ob2.width / 2, ob2.y + ob2.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(ob2.x + ob2.width / 2 + 6, ob2.y + ob2.height / 2 + 2, { steps: 3 });
+        await sleep(100);
+        const cb = await page.locator('#nodes .node[data-id="' + cId + '"]').boundingBox();
+        const tx = cb.x + cb.width + 12, ty = cb.y + cb.height / 2;
+        await page.mouse.move(tx, ty, { steps: 5 });
+        await sleep(150);
+        const snapInfo = await page.evaluate(({ tx, ty }) => {
+            const el = document.elementFromPoint(tx, ty);
+            const c = window.__cn.state.ui.conn;
+            return { over: c ? c.over : null, isPort: !!(el && el.closest && el.closest('[data-port]')), isNode: !!(el && el.closest && el.closest('.node')), hit: el ? String(el.className || el.tagName) : '' };
+        }, { tx, ty });
+        check('k=0.15 拖线到节点外 12px 仍被 24px 吸附带吸住', snapInfo.over === cId && snapInfo.isPort === false && snapInfo.isNode === false, snapInfo);
+        await page.mouse.up();
+        await sleep(300);
+        const snappedLinked = await page.evaluate(({ a, c }) => window.__cn.state.doc.edges.some((e) => e.from === a && e.to === c), { a: ids.a, c: cId });
+        check('吸附带松手后能把节点连上', snappedLinked === true, snappedLinked);
+
         check('页面没有 JS 异常', pageErrors.length === 0, pageErrors.slice(0, 3));
         if (SHOTS) console.log('截图目录：' + SHOTS);
     } finally {

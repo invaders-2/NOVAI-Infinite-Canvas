@@ -136,8 +136,10 @@
    悬停 / 单选 / 拖线目标的显隐由 PortLayer.tsx 统一算，这里只管外观与命中。 */
 .cn-root #ports{position:absolute;left:0;top:0;width:0;height:0;z-index:8;pointer-events:none}
 .cn-root #ports .pz{position:absolute;width:80px;height:80px;margin:-40px 0 0 -40px;border-radius:50%;cursor:crosshair;pointer-events:auto;transform-origin:50% 50%}
-.cn-root #ports .pz.in{transform:scale(var(--pz-inv,1)) translateX(-20px) translate(var(--pz-dx,0px),var(--pz-dy,0px))}
-.cn-root #ports .pz.out{transform:scale(var(--pz-inv,1)) translateX(20px) translate(var(--pz-dx,0px),var(--pz-dy,0px))}
+/* 拖动位移 --pz-dx/--pz-dy 必须写在最前面：它们是世界坐标（跟 .node 的 translate 一样），
+   后面的 scale(1/k) 才会把位移按 k 缩放；放末尾会变成屏幕位移，缩小后端口就错位了。 */
+.cn-root #ports .pz.in{transform:translate(var(--pz-dx,0px),var(--pz-dy,0px)) scale(var(--pz-inv,1)) translateX(-20px)}
+.cn-root #ports .pz.out{transform:translate(var(--pz-dx,0px),var(--pz-dy,0px)) scale(var(--pz-inv,1)) translateX(20px)}
 .cn-root #ports .pf{position:absolute;left:30px;top:30px;width:20px;height:20px;pointer-events:none;transition:transform .16s cubic-bezier(.16,1,.3,1);will-change:transform}
 .cn-root #ports .port{--port-base:#1c1c1e;--port-fog:rgba(255,255,255,.08);width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:rgba(var(--ink),.62);background:linear-gradient(var(--port-fog),var(--port-fog)),color-mix(in srgb,var(--port-base) 80%,transparent);-webkit-backdrop-filter:blur(30px) saturate(210%);backdrop-filter:blur(30px) saturate(210%);border:1.5px solid rgba(var(--ink),.28);box-shadow:0 5px 16px rgba(0,0,0,.22),0 2px 5px rgba(0,0,0,.14);transition:color var(--d-feedback) var(--e-std),background-color var(--d-feedback) var(--e-std),border-color var(--d-feedback) var(--e-std),scale var(--d-feedback) var(--e-std);animation:portIn .3s cubic-bezier(.34,1.56,.64,1) backwards}
 .cn-root[data-theme=light] #ports .port{--port-base:#fff;--port-fog:rgba(255,255,255,.2)}
