@@ -117,7 +117,7 @@ function staticAssertions() {
     check('novai-generating: contextlost 会 fail', /webglcontextlost[^\n]*fail\(/.test(ng));
     check('novai-generating: render 抛错会 fail', ng.includes('catch(e) { fail(e); }'));
     check('novai-generating: 第一帧前隐藏 canvas；改尺寸延到同帧重绘（防黑闪）', ng.includes("this.canvas.style.visibility='hidden'") && ng.includes("n.canvas.style.visibility='visible'") && !ng.includes('n.canvas.width=Math.round(r.width*scale)'));
-    check('NodeView: text/running 均调用 CanvasGeneratingFx，未回退 TextSkeleton', (nv.split('CanvasGeneratingFx').length - 1) >= 3 && !nv.includes('TextSkeleton'));
+    check('NodeView: 非文本运行态用 CanvasGeneratingFx；文本生成用回 TextSkeleton', nv.includes('<TextSkeleton />') && /&& node\.kind === "text"\) return p\.run\?\.stream/.test(nv) && (nv.split('CanvasGeneratingFx').length - 1) >= 2);
     check('3D: 有 URL 的 lg-3dview 也能挂 CanvasGeneratingFx', /lg-3dview[\s\S]{0,200}CanvasGeneratingFx/.test(ls));
     check('ParseProgress: 统一用 CanvasGeneratingFx', pp.includes('<CanvasGeneratingFx'));
     check('ParseProgress: 旧骨架/扫光元素已删', !/tp-shim|tp-fill|tp-skel/.test(tn) && !/\.tp-shim|\.tp-fill|\.tp-skel/.test(css));

@@ -1310,6 +1310,14 @@
 .md-lb-x:hover{background:rgba(255,255,255,.24)}
 .md-lb-x svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
 @media(max-width:720px),(max-height:560px){.md-lb{padding:16px}.md-lb img{max-height:calc(100vh - 32px)}}
+.cn-root .tsk{position:absolute;left:12px;right:12px;top:12px;display:flex;flex-direction:column;gap:10px}
+.cn-root .tsk i{display:block;height:10px;border-radius:5px;background:rgba(var(--ink),.22);animation:tskPulse 1.4s ease-in-out infinite}
+.cn-root .tsk i:nth-child(2){animation-delay:.15s}
+.cn-root .tsk i:nth-child(3){animation-delay:.3s}
+@keyframes tskPulse{
+  0%,to{opacity:.55}
+  50%{opacity:1}
+}
 .cn-root .pill.sq-pill{padding:0;width:28px;justify-content:center}
 /* ---------- 参数弹层内边距 ----------
    原来三层缩进各不相同（分组标题 16px / 选项卡片 12px / 模型名 8px），底部又只有 10px，看着上宽下窄。
