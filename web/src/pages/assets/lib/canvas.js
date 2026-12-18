@@ -211,7 +211,7 @@ export function preview(id) { const it = findItem(id); if (it) openPreview(it.ur
 export function canvasFocusUrl(canvasId, kind, nodeId) {
     const id = encodeURIComponent(canvasId || '');
     const focus = nodeId ? `&focus=${encodeURIComponent(nodeId)}` : '';
-    return kind === 'smart' ? `/static/smart-canvas.html?id=${id}${focus}&t=${Date.now()}` : `/static/canvas.html?id=${id}&t=${Date.now()}`;
+    return `/static/canvas.html?id=${id}${focus}&t=${Date.now()}`;
 }
 export function openCanvasAtNode(canvasId, kind, nodeId) {
     if (!canvasId) return;

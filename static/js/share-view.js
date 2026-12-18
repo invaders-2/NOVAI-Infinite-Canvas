@@ -528,7 +528,7 @@
             cloneBtn.disabled = false;
             cloneBtn.textContent = '克隆到我的画布';
             if (result.status === 201 && result.body && result.body.canvas_id) {
-                location.href = '/static/smart-canvas.html?id=' + encodeURIComponent(result.body.canvas_id);
+                location.href = '/static/canvas.html?id=' + encodeURIComponent(result.body.canvas_id);
                 return;
             }
             if (result.status === 401) { goLogin(); return; }

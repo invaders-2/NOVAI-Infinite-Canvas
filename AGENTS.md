@@ -34,19 +34,17 @@ AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山
   这条口径同时写在 `server/agent_engine/prompt.py` 的 AGENTS_MD（新增「整理 / 排版 / 改节点只用画布工具」一节）与
   `main.py` 里 `arrange_canvas` / `update_node` 的工具描述中，三处要一起改。
 - `main.py` 是**单体后端**（约 2.2 万行），绝大多数路由都在里面；`server/` 下另有一层模块化代码（`server/routes/`、`server/schemas/`、`server/appRegistry.py`、`server/capabilities.py`）。找路由时两处都要看。
-- 默认传统画布入口 `static/canvas.html` 已替换为 NOVAI `canvas-next` 无限画布，对外名称为「智能画布BEAT」：源码与 NOVAI REST 适配器在 `novai-canvas-ui/`，`cd novai-canvas-ui && npm install && npm run build` 输出到 `static/novai-canvas/`（构建产物要一起提交）。`novaiBackend.ts` 负责文档/生成，`novaiBridge.ts` 负责素材库、提示词、工作流、技能与记忆；协作、共享、团队库、元素同步和桌面专用入口在 NOVAI 宿主中隐藏。`static/legacy-canvas.html` + `static/js/canvas.js` 保留传统实现作回退；`static/js/smart-canvas.js` 仍是独立智能画布，三套实现不要假设可以同步改动。
-- **两个画布别搞混（命名坑）**：智能画布BEAT = `/static/canvas.html` → `novai-canvas-ui`（原 `openarc-canvas-ui`，构建到 `static/novai-canvas/`）；旧智能画布 = `/static/smart-canvas.html` → `canvas-ui`（构建到 `static/canvas-assistant/`）。改画布相关 UI 一律先确认在哪一个 app。
-- 传统回退页的缩放/平移由 `viewport` 对象（x, y, scale）驱动，改动需同步 `applyViewport()` 与 `renderLinks()`；NOVAI 画布使用自己的 `view`（x, y, k）与 store。
-- 旧前端页面是原生 HTML/JS，无构建步骤；`index.html` 用 iframe 加载子页面，页面切换靠 `switchUI()`，跨页面通信用 `postMessage`。`web/`、`canvas-ui/` 与 `novai-canvas-ui/` 三个微应用分别有构建流程。
+- 画布只有一个编辑器，入口为 `static/canvas.html`。源码与 REST 适配器在 `novai-canvas-ui/`，`cd novai-canvas-ui && npm run build` 输出到 `static/novai-canvas/`。历史项目保留原 kind 和文档兼容层，旧链接由 main.py 重定向到唯一入口。react-canvas 目录剩余模块由 canvas-next 复用，包括文档、3D、协作和导出。
+- 旧前端页面是原生 HTML/JS，无构建步骤；`index.html` 用 iframe 加载子页面，页面切换靠 `switchUI()`，跨页面通信用 `postMessage`。`web/` 与 `novai-canvas-ui/` 两个微应用分别有构建流程。
 - **NOVAI 2.0 新前端（逐页替换中）**：源码在 `web/`（Vue 3 + Vite），`cd web && npm install && npm run build` 输出到 `static/v2/`（构建产物要一起提交，桌面包不跑 Node）；后端默认入口 `/` 返回它（`/v2` 同样可用；新版未构建时 `/` 自动回退旧外壳），旧外壳保留在 `/legacy` 作为回退（设置 → 关于 →「旧版界面」可切换）。
-  - 已用 Vue 重写：外壳（侧栏 / 标题栏 / 设置弹窗全部 6 页：通用、API 设置、工作流设置、数据备份、外观、关于 / 更新弹窗 / 欢迎页）、画布列表（`web/src/pages/canvas/CanvasListPage.vue`）、素材库（`pages/assets/`）。首页仍保留旧 `static/home.html`；传统画布由 `novai-canvas-ui` 提供，智能画布仍用 `smart-canvas.html`。
+  - 已用 Vue 重写：外壳（侧栏 / 标题栏 / 设置弹窗全部 6 页：通用、API 设置、工作流设置、数据备份、外观、关于 / 更新弹窗 / 欢迎页）、画布列表（`web/src/pages/canvas/CanvasListPage.vue`）、素材库（`pages/assets/`）。首页仍保留旧 `static/home.html`；画布由 `novai-canvas-ui` 提供。
   - 用户要求：首页继续用旧 `static/home.html`（iframe），左侧导航保持旧外壳的样式与交互（`web/src/shell/Sidebar.vue` 是旧 index.html 侧栏的移植）。进度与约定见 `web/REWRITE.md`。
   - 画布页是 native + frame：没打开画布时显示 Vue 列表；`openCanvasUrl()` 把 `frame-canvas` 指到旧编辑器，编辑器点「返回画布列表」会把 iframe 指回 `canvas-list.html`，LegacyStage 在 load 时识别到就调 `closeCanvas()` 切回 Vue 列表（旧 canvas-list.html 仍保留给旧外壳 `/` 用）。其余页面仍是旧 HTML，新外壳用 `frame-<id>` iframe 承载，消息协议与旧 `index.html` 完全一致（见 `web/src/lib/bridge.js` 顶部注释）。
   - 页面注册表在 `web/src/lib/store.js` 的 `PAGES`：重写完一页就把它的 `legacy` 换成 `native` 组件。
   - 设计系统 tokens / 组件样式在 `web/src/styles/ds.css`（与画布效果图同源），图标在 `web/src/lib/icons.js`（线性 1.5）。
 - 缩进 4 空格；JS 用 IIFE 隔离模块；CSS 走 CSS 变量 + Tailwind CDN（另有 `vendor/` 本地资源）。
 - **全屏浮层 / 独立页的交互控件要显式写 `-webkit-app-region: no-drag`**：`Titlebar.vue` 的 `.tb` 是固定在窗口顶部 52px 的 drag 区（画布是 `CanvasChrome.vue` 的 12px `.cc-drag`），Electron 按矩形合并/扣减算拖动区，**不会因为上面盖了一层全屏浮层就把点击让出来**。所以任何 z-index 更高的页面/弹层，只要按钮、输入框这类要点的控件落在顶部 52px（画布 12px）这条带子里，必须自己声明 `no-drag`，否则点击被当成拖窗口吃掉；这种失效**只在 Electron 里出现，浏览器与 CDP 合成事件都测不出来**（踩过：充值页「返回软件」点不动，2026-12）。
-- **重建静态资源后要刷新缓存号**：`npm run build`（web / canvas-ui / novai-canvas-ui）会改产物 mtime，`static/*.html` 里的 `?v=` 仍是旧值，同版本号下老用户会继续吃缓存。跑 `python3 tools/refresh_static_versions.py --write`（默认 dry-run，幂等，只改 `?v=`），再确认 dry-run 为 0 处。发版时 `tools/bump_version.py --write` 会自动做这一步。
+- **重建静态资源后要刷新缓存号**：`npm run build`（web / novai-canvas-ui）会改产物 mtime，`static/*.html` 里的 `?v=` 仍是旧值，同版本号下老用户会继续吃缓存。跑 `python3 tools/refresh_static_versions.py --write`（默认 dry-run，幂等，只改 `?v=`），再确认 dry-run 为 0 处。发版时 `tools/bump_version.py --write` 会自动做这一步。
 
 ## 设计约束（UI，硬规则）
 
@@ -54,7 +52,7 @@ AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山
 - **层级靠别的表达**：分隔用间距/留白；容器靠磨砂玻璃底 + 柔和投影；选中态用「半透明软底 + 文字色提亮 + 字重变化」（本项目的滑块高亮 `.nv-glide-pill` / `--nv-glide-bg` 就是这套），必要时加一颗小圆点，不要描边。
 - **背景框一律不用透明，默认就是磨砂玻璃质感**（用户 2026-11 明确，硬规则，优先级最高）：任何背景容器 / 卡片 / 面板 / 弹层 / 工具面板都不许用裸 `transparent`，也不许靠低透明度让背后的图片或文字透出来；默认形态 = 半透明底 + `backdrop-filter` 模糊 + 柔和投影，且底色要保证模糊不生效、或背后是高对比图片时文字依然可读。
 - **磨砂玻璃配方**（弹层/浮层的标准写法，照抄 `.smart-popover` / `.smart-node-floating-menu`）：`border:0` + `background:color-mix(in srgb, var(--panel) 78%, transparent)`（深色 70%）+ `backdrop-filter:blur(44px) saturate(190%)`（含 `-webkit-`）+ 两层柔和投影。底色要保证 `backdrop-filter` 失效时文字仍可读。
-  - **小弹层 / 下拉 / 工具面板例外**（2026-09 起）：它们常盖在图片或文字上，且嵌在编辑栏、节点这些 backdrop root 里时模糊采样不到后面的内容，78% 会透字、被图片染色。统一用加厚底（浅 `rgba(255,255,255,.96)`、深 `rgba(24,24,24,.95)`）+ **仍然保留 `backdrop-filter` 模糊和柔和投影**，不是纯实色平涂（按 2026-11「默认磨砂玻璃」要求），规则集中在 `smart-canvas.css` 末尾「弹层底色加厚」一段；大面积的编辑栏用标准 78% 磨砂。
+  - **小弹层 / 下拉 / 工具面板例外**（2026-09 起）：它们常盖在图片或文字上，且嵌在编辑栏、节点这些 backdrop root 里时模糊采样不到后面的内容，78% 会透字、被图片染色。统一用加厚底（浅 `rgba(255,255,255,.96)`、深 `rgba(24,24,24,.95)`）+ **仍然保留 `backdrop-filter` 模糊和柔和投影**，不是纯实色平涂（按 2026-11「默认磨砂玻璃」要求）；大面积的编辑栏用标准 78% 磨砂。
 - 例外只有「本身是图形/图标」的描边，例如比例格子里表示画幅的小方框。
 - **图标一律保持线性（描边）风格**：下拉三角、比例/画幅图标、播放三角、缩放把手、端口 ⊕、对勾、spinner 这些是「图形/图标」，用描边（border / currentColor 笔画 / lucide 线性图标）画，**不要**改成实心填充、也不要去掉它们的笔画。改 UI 时这部分原样保留。
   图标动效由三端共用的 static/css/nv-icons.css 提供（vite 构建用 @import 引入），图标数据由 tools/icons/gen.mjs 从 lucide 生成到 web/src/lib/icons.js 与 tools/icons/canonical.json，改图标先改生成器再重跑，别手改产物；React 画布端对应 novai-canvas-ui/src/canvas/canvas-next/ui/iconData.ts（改了 nv-icons.css 要通知重建 static/novai-canvas）。

@@ -6,7 +6,7 @@
  * 覆盖真实行为点：
  *   1. HomePage.vue 的四个入口（输入框发送 submit / 快速开始 quickStart / 模板 useTemplate / 最近项目 openProject）
  *      全部传 ctx:'beat'：建 kind:'classic' + icon:'🧩' 的画布、种子带 renderer:'beat'、打开 /static/canvas.html；
- *      老 kind:'smart' 的画布从最近项目点开仍按 kind 走 /static/smart-canvas.html（历史画布可打开）；
+ *      历史项目也打开同一编辑器。
  *   2. 种子规格这一轮不变：templates.js 的 key/type/title/ratio/inputs/col 字段、submit 的 {v,nodes,agent,autoSend,renderer}、
  *      seedFromTemplate 的 {v,nodes,toast}（只有 opts.agent 才 autoSend，非 agent 模板不自动发送）；
  *   3. BEAT 侧 homeSeed.ts 把种子翻译成节点：image / text / label(便签) / gen(图+视频+比例) / table / group(空组降级图片槽位) /
@@ -48,9 +48,7 @@ ok(/icon:\s*'🧩'/.test(createBody), "createCanvas 一律 icon: '🧩'");
 ok(!/const beat = /.test(createBody), 'createCanvas 不再按 opts.ctx 分 smart / classic');
 
 const urlBody = sliceBetween(home, 'function canvasUrl', 'function timeTitle');
-ok(/beat\s*\?\s*'\/static\/canvas\.html'\s*:\s*'\/static\/smart-canvas\.html'/.test(urlBody),
-    "canvasUrl: beat ? '/static/canvas.html' : '/static/smart-canvas.html'（smart 分支只剩兜底，入口都传 ctx:'beat'）");
-ok(/const beat = opts\.ctx === 'beat' \|\| c\.kind !== 'smart'/.test(urlBody), 'canvasUrl 按 ctx 或画布 kind 选页面');
+ok(urlBody.includes("return '/static/canvas.html' + '?id='") && !urlBody.includes('smart-canvas.html'), '首页只打开新版画布');
 
 const launchBody = sliceBetween(home, 'async function launch', '// 把模板变成种子');
 ok(/localStorage\.setItem\(SEED_PREFIX \+ c\.id,\s*JSON\.stringify\(seed\)\)/.test(launchBody), 'launch 把种子写进 localStorage[SEED_PREFIX + 画布 id]');
@@ -80,8 +78,7 @@ ok(useTemplateBody.includes("ctx: 'beat'"), "useTemplate() 带 ctx: 'beat'（模
 ok(/launch\(timeTitle\(t\.title\), seedFromTemplate\(t, opts\), \{ ctx: 'beat' \}\)/.test(useTemplateBody), 'useTemplate 调 launch(..., { ctx: \'beat\' })');
 
 ok(/function openProject\(c\) \{ openCanvasUrl\(canvasUrl\(c\)\); \}/.test(home),
-    '最近项目 openProject 按画布 kind 路由（历史 smart 画布仍打开 smart-canvas.html）');
-ok(!/function openProject\(c\) \{ openCanvasUrl\(canvasUrl\(c, \{ ctx: 'beat' \}\)\)/.test(home), '不再强制把历史 smart 画布塞进 canvas.html');
+    '最近项目使用统一入口');
 
 /* ───────── [2] 种子规格这一轮不变 ───────── */
 console.log('[2] 种子规格（TplDoc 数据源 + submit / seedFromTemplate 形状）');

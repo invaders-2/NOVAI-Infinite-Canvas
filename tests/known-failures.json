@@ -10,13 +10,6 @@
       "since": "2.0.06"
     },
     {
-      "file": "test_canvas_assistant_glass_addmenu.js",
-      "reason": "canvas-ui 构建产物 bridge 缓存版本未跟随 assistant-ui.js mtime（写死旧版本 1.0.137）；需重建 canvas-ui，非本任务 scope",
-      "owner": "canvas-ui（旧智能画布）构建",
-      "category": "build-stale",
-      "since": "2.0.06"
-    },
-    {
       "file": "test_novai_canvas_lightbox_compare.js",
       "reason": "novai-canvas-ui 源码里找不到对比模式左上返回钮 .lb-back / data-lb=back；属并行画布改动，需画布 owner 确认是回归还是改名",
       "owner": "novai-canvas-ui（BEAT 画布源码）",

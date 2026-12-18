@@ -87,24 +87,8 @@ function bridgeUsages(src) {
 /* 已知误报：这些名字不是"桌面桥方法"，逐个注明原因；出现死条目（代码里已经没有了）会报错提醒删掉。
    注意：guest_* / get_guest_* 绝不允许进白名单——它们正是本事故要守住的桥方法。 */
 const WHITELIST = new Map([
-    ['static/js/smart-canvas.js::api.PILL_CLASS', 'window.NovaGlide 滑块组件的样式类名，不是桥'],
-    ['static/js/smart-canvas.js::api.attach', 'window.NovaGlide.attach：给弹层接线滑块，不是桥'],
-    ['static/js/smart-canvas.js::api.workMs', 'window.NovaiAgentSession.workMs：会话计时，不是桥'],
-    ['static/js/smart-canvas.js::api.applyEvent', 'window.NovaiAgentSession.applyEvent：思考流状态机，不是桥'],
-    ['static/js/smart-canvas.js::api.mergeThinking', 'window.NovaiAgentSession.mergeThinking：同上，不是桥'],
-    ['static/js/smart-canvas.js::api.isTerminal', 'window.NovaiAgentSession.isTerminal：会话状态判断，不是桥'],
-    ['static/js/smart-canvas.js::api.isWaiting', 'window.NovaiAgentSession.isWaiting：会话状态判断，不是桥'],
-    ['static/js/smart-canvas.js::api.map', '「我的 API 平台」下拉渲染里的局部数组 helper，不是桥'],
-    ['static/js/smart-canvas.js::api.generatorUpstreamTables', '表格批处理模块（ensureTableApi）的方法，不是桥'],
-    ['static/js/smart-canvas.js::api.llmMediaGroups', '表格/媒体分组渲染 helper，不是桥'],
-    ['static/js/smart-canvas.js::api.materializeLlmTable', '表格批处理模块的方法，不是桥'],
-    ['static/js/smart-canvas.js::api.paintTableBatchPanel', '表格批处理模块的面板重绘，不是桥'],
-    ['static/js/smart-canvas.js::api.renderTableBatchPanel', '表格批处理模块的面板渲染，不是桥'],
-    ['static/js/smart-canvas.js::api.renderTableBody', '表格批处理模块的表格渲染，不是桥'],
-    ['static/js/smart-canvas.js::api.runTableBatch', '表格批处理模块的开跑入口，不是桥'],
     ['static/js/source-browser.js::api.source_nav', '旧桥名的兼容探测（typeof 守卫），现桥只有 source_go_back/forward'],
     ['static/js/source-browser.js::api.set_source_nav', '旧桥名的兼容探测（typeof 守卫），现桥只有 source_go_back/forward'],
-    ['static/js/canvas-rail.js::api.navigate', '外壳路由桥：preload 未实现，调用前有 typeof 守卫，postMessage 是兜底'],
 ]);
 
 function scanRepo() {

@@ -124,7 +124,7 @@ function NovaiCanvas() {
       const response = await fetch("/api/canvases");
       if (!response.ok) return [];
       const data = await response.json();
-      return (data.canvases || []).filter((canvas: any) => (canvas.kind || "classic") === "classic").map((canvas: any) => ({ id: String(canvas.id), name: String(canvas.title || "未命名画布"), nodes: Number(canvas.node_count) || undefined }));
+      return (data.canvases || []).filter((canvas: any) => !canvas.kind || canvas.kind === "classic" || canvas.kind === "smart").map((canvas: any) => ({ id: String(canvas.id), name: String(canvas.title || "未命名画布"), nodes: Number(canvas.node_count) || undefined }));
     },
     user: { name: nickname, initial: "我" },
     badge: "",

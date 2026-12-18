@@ -97,7 +97,7 @@ export function patchTemplateDoc(tpl, rs, tx) {
 // 建画布与种子协议沿用旧 home.html：POST /api/canvases 建空白画布，再把种子写进 localStorage
 // （novai_canvas_seed:<画布 id>），画布侧读一次即删。改种子字段要同步智能画布的种子翻译（canvas-next）。
 // 首页所有入口（输入框发送 / 快速开始 / 模板 / 最近项目）都进「智能画布」（kind=classic → /static/canvas.html）：
-// 种子规格两边一致，由画布侧翻译成节点；旧智能画布（/static/smart-canvas.html）只剩历史画布与外链在用。
+// 种子规格两边一致，由画布侧翻译成节点；历史项目也由同一编辑器读取。
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
 import AnimatedSendIcon from '../../components/AnimatedSendIcon.vue';
@@ -231,8 +231,7 @@ function shake() {
 function canvasUrl(c, opts = {}) {
     const enc = encodeURIComponent(c.id);
     const project = encodeURIComponent(c.project || 'default');
-    const beat = opts.ctx === 'beat' || c.kind !== 'smart';
-    return (beat ? '/static/canvas.html' : '/static/smart-canvas.html') + '?id=' + enc + '&project=' + project;
+    return '/static/canvas.html' + '?id=' + enc + '&project=' + project;
 }
 function timeTitle(prefix) { return prefix + ' ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }); }
 async function createCanvas(title) {

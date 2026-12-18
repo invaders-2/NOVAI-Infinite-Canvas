@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /* 产品收敛（只保留智能画布 / 去掉 BEAT 命名 / 下线旧智能画布新建）静态回归：
    N1. 画布列表：没有二选一选择器，新建直接 classic，标题 / 大标题「智能画布」，badge classic「智能画布」/ smart「旧版」；
-   N2. 首页（V2 与旧外壳）：createCanvas 一律 classic + 🧩，打开历史 smart 仍按 kind 路由；
+   N2. 首页（V2 与旧外壳）：createCanvas 一律 classic + 🧩，历史 smart 也进同一个编辑器；
    N3. 素材库：classic「智能画布」/ smart「旧版智能画布」，默认分类优先 classic；
    N4. 后端分类名同步；静态页 / i18n / 旧版回退壳都没有用户可见的 BEAT 命名；
-   N5. 历史画布相关文件（smart-canvas.html / smart-canvas.js）仍在，没有被删。
+   N5. 历史文档使用统一编辑器，旧页面和脚本已移除。
   跑法：node tests/test_canvas_convergence_naming.js */
 'use strict';
 const fs = require('fs');
@@ -26,14 +26,14 @@ ok(/async function create\(\)/.test(listPage) && /kind: 'classic'/.test(listPage
 ok(/const title = '智能画布 ' \+ new Date\(\)\.toLocaleTimeString/.test(listPage), '新建标题「智能画布 HH:MM」');
 ok(/<h1[^>]*class="display[^"]*cl-h1[^"]*"[^>]*>项目<\/h1>/.test(listPage), '页面大标题「项目」');
 ok(/c\.kind === 'smart' \? '旧版' : '智能画布'/.test(listPage), 'badge：smart「旧版」/ classic「智能画布」');
-ok(/c\.kind === 'smart' \? '\/static\/smart-canvas\.html' : '\/static\/canvas\.html'/.test(listPage), 'open() 仍按 kind 打开历史 smart 画布');
+ok(listPage.includes("return '/static/canvas.html' + '?id='") && !listPage.includes('smart-canvas.html'), '所有历史项目统一打开 canvas.html');
 
 console.log('[N2] 首页');
 const home = read('web/src/pages/home/HomePage.vue');
 const createBody = home.slice(home.indexOf('async function createCanvas'), home.indexOf('async function launch'));
 ok(/kind: 'classic'/.test(createBody) && /icon: '🧩'/.test(createBody), 'V2 createCanvas 一律 classic + 🧩');
 ok(!/beat\s*\?\s*'classic'/.test(createBody), 'V2 createCanvas 不再按 ctx 分 smart / classic');
-ok(/function openProject\(c\) \{ openCanvasUrl\(canvasUrl\(c\)\); \}/.test(home), 'openProject 按 kind 路由（历史 smart 仍可打开）');
+ok(/function openProject\(c\) \{ openCanvasUrl\(canvasUrl\(c\)\); \}/.test(home), 'openProject 统一路由（历史 smart 仍可打开）');
 const legacyHome = read('static/home.html');
 const legacyCreate = legacyHome.slice(legacyHome.indexOf('function createCanvas'), legacyHome.indexOf('function launch'));
 ok(/kind: 'classic'/.test(legacyCreate) && /icon: '🧩'/.test(legacyCreate) && !/kind: 'smart'/.test(legacyCreate), '旧外壳首页也新建 classic + 🧩');
@@ -72,9 +72,9 @@ const v2Dir = path.join(root, 'static/v2/assets');
 const v2Js = fs.readdirSync(v2Dir).filter((name) => /^index-.*\.js$/.test(name)).map((name) => fs.readFileSync(path.join(v2Dir, name), 'utf8'));
 ok(v2Js.length > 0 && v2Js.every((src) => !src.includes('智能画布BEAT')), 'web 构建产物里「智能画布BEAT」计数为 0（' + v2Js.length + ' 个入口 JS）');
 
-console.log('[N5] 历史 smart 画布仍在');
-ok(exists('static/smart-canvas.html'), 'static/smart-canvas.html 保留');
-ok(exists('static/js/smart-canvas.js'), 'static/js/smart-canvas.js 保留');
+console.log('[N5] 旧画布只保留链接兼容');
+ok(!exists('static/smart-canvas.html') && !exists('static/legacy-canvas.html'), '旧画布页面已移除');
+ok(!exists('static/js/smart-canvas.js') && !exists('static/js/canvas.js'), '旧画布脚本已移除');
 
 console.log('');
 if (fails.length) {

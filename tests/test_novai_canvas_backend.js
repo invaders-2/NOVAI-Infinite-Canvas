@@ -61,7 +61,9 @@ const entry = fs.readFileSync(path.join(root, 'static/canvas.html'), 'utf8');
 assert.match(entry, /\/static\/novai-canvas\/canvas\.js/);
 assert.match(entry, /\/static\/novai-canvas\/canvas\.css/);
 assert.doesNotMatch(entry, /\/static\/js\/canvas\.js/);
-assert.ok(fs.existsSync(path.join(root, 'static/legacy-canvas.html')));
+for (const retired of ['legacy-canvas.html', 'smart-canvas.html', 'openarc-canvas/index.html', 'js/canvas.js', 'js/smart-canvas.js']) {
+  assert.ok(!fs.existsSync(path.join(root, 'static', retired)), retired + ' 应已移除');
+}
 
 const nodeViewSource = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/ui/NodeView.tsx'), 'utf8');
 assert.match(nodeViewSource, /<div className="rz" data-rz title="拖动调整大小" \/>/);

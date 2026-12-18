@@ -50,7 +50,7 @@ class LanAuthPureFunctionTests(unittest.TestCase):
 
     def test_public_paths(self):
         # 只有静态外壳放行
-        for path in ("/", "/index.html", "/static/index.html", "/static/js/smart-canvas.js", "/static/css/smart-canvas.css"):
+        for path in ("/", "/index.html", "/static/index.html", "/static/novai-canvas/canvas.js", "/static/novai-canvas/canvas.css"):
             self.assertTrue(main.lan_path_public_for_unauthenticated(path, "GET"), path)
             self.assertTrue(main.lan_path_public_for_unauthenticated(path, "HEAD"), path)
         # 用户数据挂载点 / 应用资源 / API / 写接口都不放行
@@ -58,6 +58,21 @@ class LanAuthPureFunctionTests(unittest.TestCase):
             self.assertFalse(main.lan_path_public_for_unauthenticated(path, "GET"), path)
         self.assertFalse(main.lan_path_public_for_unauthenticated("/", "POST"), "POST / 不该放行")
         self.assertFalse(main.lan_path_public_for_unauthenticated("/static/index.html", "POST"), "POST 静态资源不该放行")
+
+
+class CanvasEntryTests(unittest.TestCase):
+    def test_retired_entries_redirect_with_project_and_focus(self):
+        from fastapi.testclient import TestClient
+
+        client = TestClient(main.app)
+        self.addCleanup(client.close)
+        query = "?id=project-1&project=%E7%94%BB%20A&focus=b"
+        for name in ("legacy-canvas.html", "smart-canvas.html", "openarc-canvas/index.html"):
+            for method in ("GET", "HEAD"):
+                with self.subTest(name=name, method=method):
+                    response = client.request(method, "/static/" + name + query, follow_redirects=False)
+                    self.assertEqual(response.status_code, 307)
+                    self.assertEqual(response.headers["location"], "/static/canvas.html" + query)
 
 
 class LanTokenStorageTests(unittest.TestCase):

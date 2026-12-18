@@ -94,7 +94,7 @@ let localUploadManageMode = false;
 let localUploadClipboard = null;
 let lightboxPanState = null;
 let canvasAssetsData = {categories:[], canvases:[], items:[]};
-let activeCanvasAssetCategory = 'smart';
+let activeCanvasAssetCategory = 'classic';
 let activeCanvasAssetCanvasId = '';
 let selectedCanvasAssetId = '';
 let selectedCanvasAssetIds = new Set();
@@ -513,17 +513,18 @@ function canvasAssetCategories(){
     const cats = Array.isArray(canvasAssetsData.categories) && canvasAssetsData.categories.length
         ? canvasAssetsData.categories.filter(cat => ['smart','classic'].includes(cat.id))
         : [
-            {id:'smart', name:'智能画布', count:(canvasAssetsData.items || []).filter(item => item.canvas_kind === 'smart').length, canvas_count:(canvasAssetsData.canvases || []).filter(item => item.kind === 'smart').length},
-            {id:'classic', name:'普通画布', count:(canvasAssetsData.items || []).filter(item => item.canvas_kind !== 'smart').length, canvas_count:(canvasAssetsData.canvases || []).filter(item => item.kind !== 'smart').length}
+            {id:'smart', name:'旧版智能画布', count:(canvasAssetsData.items || []).filter(item => item.canvas_kind === 'smart').length, canvas_count:(canvasAssetsData.canvases || []).filter(item => item.kind === 'smart').length},
+            {id:'classic', name:'智能画布', count:(canvasAssetsData.items || []).filter(item => item.canvas_kind !== 'smart').length, canvas_count:(canvasAssetsData.canvases || []).filter(item => item.kind !== 'smart').length}
         ];
     return cats;
 }
 function activeCanvasAssetCategoryInfo(){
-    return canvasAssetCategories().find(cat => cat.id === activeCanvasAssetCategory) || canvasAssetCategories()[0] || {id:'smart', name:'智能画布', count:0, canvas_count:0};
+    return canvasAssetCategories().find(cat => cat.id === activeCanvasAssetCategory) || canvasAssetCategories()[0] || {id:'classic', name:'智能画布', count:0, canvas_count:0};
 }
 function defaultCanvasAssetCategory(){
     const cats = canvasAssetCategories();
-    return cats.find(cat => Number(cat.canvas_count || 0) > 0)?.id || cats[0]?.id || 'smart';
+    return cats.find(cat => cat.id === 'classic' && Number(cat.canvas_count) > 0)?.id
+        || cats.find(cat => Number(cat.canvas_count) > 0)?.id || 'classic';
 }
 function uniqueCanvasAssets(items){
     const seen = new Set();
@@ -547,7 +548,7 @@ function canvasAssetsForCategory(categoryId=activeCanvasAssetCategory){
 function canvasAssetOpenUrl(canvas){
     if(!canvas?.id) return '';
     const id = encodeURIComponent(canvas.id);
-    return canvas.kind === 'smart' ? `/static/smart-canvas.html?id=${id}` : `/static/canvas.html?id=${id}`;
+    return `/static/canvas.html?id=${id}`;
 }
 function activeCanvasAssetCanvas(){
     if(!activeCanvasAssetCanvasId) return null;
@@ -570,7 +571,7 @@ function canvasAssetKindLabel(item){
     return '图片';
 }
 function canvasKindLabel(kind){
-    return kind === 'smart' ? '智能画布' : '普通画布';
+    return kind === 'smart' ? '旧版智能画布' : '智能画布';
 }
 function canvasAssetSortLabel(){
     const map = {canvas_asc:'画布名称', updated_desc:'最近更新', updated_asc:'最早更新', name_asc:'名称 A-Z', kind:'类型'};
@@ -4627,7 +4628,7 @@ function renderCanvasAssetFilterBar(){
 function canvasAssetFocusUrl(canvasId, kind, nodeId){
     const id = encodeURIComponent(canvasId || '');
     const focus = nodeId ? `&focus=${encodeURIComponent(nodeId)}` : '';
-    return kind === 'smart' ? `/static/smart-canvas.html?id=${id}${focus}&t=${Date.now()}` : `/static/canvas.html?id=${id}&t=${Date.now()}`;
+    return `/static/canvas.html?id=${id}${focus}&t=${Date.now()}`;
 }
 /* 在外壳里：切到「画布」页并让那个 iframe 直接打开目标画布；单独打开素材页时新开标签 */
 function openCanvasAtNode(canvasId, kind, nodeId){

@@ -3,7 +3,7 @@
  * 产品收敛验收（手动跑，需真实后端 + Playwright + Chrome）：
  *   ① 首页新建直接开 /static/canvas.html（kind=classic / icon 🧩 / 标题「智能画布 HH:MM」）；
  *   ② 画布列表大标题「智能画布」，新建不再弹二选一；
- *   ③ 列表 badge：classic「智能画布」/ smart「旧版」，历史 smart 仍打开 /static/smart-canvas.html；
+ *   ③ 列表 badge：classic「智能画布」/ smart「旧版」，历史 smart 仍打开 /static/canvas.html；
  *   ④ 素材库分类「智能画布」/「旧版智能画布」；首页 / 列表 / 素材库都没有 BEAT 字样；
  *   ⑤ 旧版回退壳 /static/canvas-list.html 点「开始创作」也直接建 classic 并跳 canvas.html。
  *
@@ -77,8 +77,8 @@ const waitCanvasFrame = async (page, file) => page.waitForFunction((f) => {
     const badge = await smartCard.locator('.nv-badge').first().textContent();
     ok(String(badge || '').trim() === '旧版', '历史 smart 画布 badge 是「旧版」', badge);
     await smartCard.locator('.cl-prev').first().click();
-    await waitCanvasFrame(list, '/static/smart-canvas.html');
-    ok(true, '历史 smart 画布仍能打开 /static/smart-canvas.html');
+    await waitCanvasFrame(list, '/static/canvas.html');
+    ok(true, '历史 smart 画布仍能打开 /static/canvas.html');
     await list.screenshot({ path: SHOT + '/canvas-list-smart-opened.png' });
 
     console.log('[C] 新建画布：直接建 classic');

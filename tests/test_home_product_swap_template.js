@@ -23,11 +23,7 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const homePath = path.join(root, 'static/home.html');
-const canvasPath = path.join(root, 'static/js/smart-canvas.js');
 const home = fs.readFileSync(homePath, 'utf8');
-const canvas = fs.readFileSync(canvasPath, 'utf8');
-const cssPath = path.join(root, 'static/css/smart-canvas.css');
-const css = fs.readFileSync(cssPath, 'utf8');
 
 let pass = 0;
 const fails = [];
@@ -143,35 +139,6 @@ const skillIds = (skillsBlock.match(/id: '[a-z-]+'/g) || []).map(s => s.slice(5,
 ok(skillIds.length === 8, 'SKILLS 仍是 8 个入口（实 ' + skillIds.length + '）');
 ok(skillIds.join(',') === 'ecom-set,poster,storyboard,char-three,retouch,multi-angle,video-relay,batch', 'SKILLS 入口顺序未变');
 ok(!/(^|[{, ])type: 'group', ref|type: 'group', brief/.test(home) && !/key: 'shoes', type: 'group', ref/.test(home), '鞋子分组没有混进 ref/brief 标记');
-
-console.log('[8] smart-canvas 认识 type:group 的种子节点');
-const seedStart = canvas.indexOf('function buildHomeSeedNode(');
-const seedEnd = canvas.indexOf('function applyHomeCanvasSeed(');
-ok(seedStart >= 0 && seedEnd > seedStart, 'buildHomeSeedNode 可定位');
-const seedBody = seedStart >= 0 && seedEnd > seedStart ? canvas.slice(seedStart, seedEnd) : '';
-ok(/if\(type === 'group'\)\{/.test(seedBody), "buildHomeSeedNode 里有 type === 'group' 分支");
-ok(/type:'smart-group'/.test(seedBody), '该分支产出 smart-group 节点');
-ok(/SMART_GROUP_DEFAULT_WIDTH/.test(seedBody) && /SMART_GROUP_DEFAULT_HEIGHT/.test(seedBody), '分组用默认宽高落位');
-ok(/items:\[\]/.test(seedBody), '分组初始 items 为空数组（成员靠拖入）');
-ok(/ensureSmartImageAssetId/.test(seedBody), '分组可选初始图片同样走 ensureSmartImageAssetId');
-
-console.log('[9] 显示名 chip：种子字段 + 渲染分支 + 样式');
-ok(/spec\.titleChip && String\(spec\.title \|\| ''\)\.trim\(\)/.test(seedBody), 'buildHomeSeedNode 只在 spec.titleChip 且 title 非空时写 templateTitle');
-ok(/node\.templateTitle = String\(spec\.title\)\.trim\(\)/.test(seedBody), 'templateTitle 取自 spec.title（去掉首尾空白）');
-const chipSpanAt = canvas.indexOf('${node.templateTitle ? `<span class="node-template-title">');
-ok(chipSpanAt >= 0, 'render() 根节点模板里插入 .node-template-title 的 span');
-const chipRender = chipSpanAt >= 0 ? canvas.slice(chipSpanAt, chipSpanAt + 160) : '';
-ok(/escapeHtml\(node\.templateTitle\)/.test(chipRender), 'chip 文本走 escapeHtml（节点名不裸拼进 innerHTML）');
-ok(canvas.indexOf("node.templateTitle ? 'has-template-title'") >= 0, 'rootClass 带 has-template-title 标记');
-const chipCss = (css.match(/\.node-template-title \{[^}]*\}/) || [''])[0];
-ok(chipCss.length > 0, 'CSS 里有 .node-template-title 规则');
-ok(/position:absolute/.test(chipCss) && /right:0/.test(chipCss) && /top:-19px/.test(chipCss), 'chip 绝对定位在卡片右上（right:0 / top:-19px）');
-ok(/background:var\(--soft\)/.test(chipCss), 'chip 底是实色 var(--soft)');
-ok(/color:color-mix\(in srgb, var\(--text\) 72%, transparent\)/.test(chipCss), 'chip 文字用 72% 的 --text（提高对比度）');
-ok(!/opacity:/.test(chipCss), 'chip 不用整体 opacity（否则 soft 底会被一起带透）');
-ok(/\.image-node\.selected > \.node-template-title \{ color:var\(--text\); \}/.test(css), '选中时 chip 文字回到实色 --text');
-ok(!/border(?!-radius)/.test(chipCss) && !/box-shadow/.test(chipCss) && !/inset/.test(chipCss), 'chip 不描边、不加投影（设计硬规则）');
-ok(/\.image-node\.dragging > \.node-template-title \{ opacity:0; \}/.test(css), '拖动时 chip 淡出（和 .node-alias 一致）');
 
 console.log('产品换图模板回归：' + pass + ' 项通过' + (fails.length ? '，' + fails.length + ' 项失败' : ''));
 if (fails.length) { fails.forEach(f => console.error('  \u2717 ' + f)); process.exit(1); }

@@ -8,7 +8,7 @@
 import { TextDocLayer } from "./ui/TextDoc";
 import { TableDocLayer } from "./ui/TableNode";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { addFiles, DOC_ACCEPT, pasteFromSystem } from "./actions";
+import { addFiles, DOC_ACCEPT, pasteAssetInbox, pasteFromSystem } from "./actions";
 import { repairAgentRefBoxes, repairSkewedMediaBoxes } from "./mediaBoxRepair";
 import { AgentPanel } from "../tapnow/AgentPanel";
 import type { CanvasBackend } from "./backend/types";
@@ -184,7 +184,15 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
         else if (backend.kind === "bridge") {
           void readCloudRoomRecord(canvasId).then((record) => { if (!dead && record && !cloudRoomId) attachCloudRoom(record); });
         }
-      } const n = store.state.doc.nodes; if (n.length) ctl.fitTo(n, 70, 1, false); else { const r = ctl.rect(); store.setView({ x: r.width / 2, y: r.height / 2, k: 1 }); } // 验收口：?debugBatchRatio=1 —— 画布文档载入完成后、用产品 API 建批量原图比例验证数据（不在助手 effect 里做，避免被文档载入覆盖）
+      }
+      const n = store.state.doc.nodes;
+      const focusId = new URLSearchParams(location.search).get("focus");
+      const target = focusId && store.node(focusId);
+      if (target) {
+        store.setUI({ sel: new Set([target.id]), edge: null });
+        ctl.fitTo([target], 160, 1, false);
+      } else if (n.length) ctl.fitTo(n, 70, 1, false);
+      else { const r = ctl.rect(); store.setView({ x: r.width / 2, y: r.height / 2, k: 1 }); } // 验收口：?debugBatchRatio=1 —— 画布文档载入完成后、用产品 API 建批量原图比例验证数据（不在助手 effect 里做，避免被文档载入覆盖）
         if (!dead && new URLSearchParams(location.search).get("debugBatchRatio") === "1" && !store.state.doc.nodes.length) buildDebugBatchRatio(store);
         readyRef.current?.(store);
         // 老画布：助手以前建的参考图节点固定 240×240（外链参考图也量不到像素），会把图片裁掉一截；
@@ -228,9 +236,21 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
     };
     addEventListener("cn:upload", on); return () => removeEventListener("cn:upload", on);
   }, []);
-  // 粘贴图片
+  // 文件优先，其次为素材库跨页复制，再处理节点和文本。
   useEffect(() => {
-    const on = (e: ClipboardEvent) => { if (isTyping()) return; const files = [...(e.clipboardData?.files || [])]; if (files.length) { e.preventDefault(); void addFiles(store, files, ctl.center()); } else if (!isTyping()) pasteFromSystem(store, e.clipboardData?.getData("text/plain") || "", ctl.center()); };
+    const on = (e: ClipboardEvent) => {
+      if (isTyping() || e.defaultPrevented) return;
+      const files = [...(e.clipboardData?.files || [])];
+      const at = ctl.center();
+      if (files.length) {
+        e.preventDefault();
+        void addFiles(store, files, at);
+      } else if (pasteAssetInbox(store, at)) {
+        e.preventDefault();
+      } else {
+        pasteFromSystem(store, e.clipboardData?.getData("text/plain") || "", at);
+      }
+    };
     addEventListener("paste", on); return () => removeEventListener("paste", on);
   }, [store, ctl]);
 

@@ -91,6 +91,7 @@ export const hasClip = () => !!clip;
 const CLIP_MARK = "novai-canvas-nodes:";
 /** 升级前写进系统剪贴板的标记：老剪贴板内容还能按「粘贴节点」处理，不影响新粘贴 */
 const LEGACY_CLIP_MARK = "openarc-canvas-nodes:";
+const ASSET_INBOX = "smart_canvas_asset_inbox"; // 与素材库跨页剪贴板共用，兼容已打开的窗口
 let clipMarkSynced = false;
 export function copySelection(store: CanvasStore, quiet = false, toSystem = true) {
   if (!store.state.ui.sel.size) return;
@@ -98,6 +99,7 @@ export function copySelection(store: CanvasStore, quiet = false, toSystem = true
   const nodes = store.state.doc.nodes.filter((n) => sel.has(n.id)); const edges = store.state.doc.edges.filter((e) => sel.has(e.from) && sel.has(e.to));
   clip = JSON.parse(JSON.stringify({ nodes, edges }));
   if (toSystem) {
+    try { localStorage.removeItem(ASSET_INBOX); } catch { /* 存储不可用时仍允许复制节点 */ }
     clipMarkSynced = false;
     try { void navigator.clipboard?.writeText(CLIP_MARK + uid("c")).then(() => { clipMarkSynced = true; }, () => undefined); } catch { /* 无剪贴板权限：退回旧行为 */ }
   }
@@ -120,6 +122,44 @@ export function copiedNodeIds(store: CanvasStore): string[] {
   }
   return out;
 }
+/** 素材库「复制到画布」在半小时内生效一次，整批粘贴可一次撤销。 */
+export function pasteAssetInbox(store: CanvasStore, at: { x: number; y: number }): boolean {
+  let items: Record<string, unknown>[];
+  try {
+    const inbox = JSON.parse(localStorage.getItem(ASSET_INBOX) || "null");
+    if (!Array.isArray(inbox?.items) || !Number.isFinite(inbox.ts) || Date.now() - inbox.ts > 30 * 60_000) return false;
+    items = inbox.items;
+  } catch { return false; }
+
+  const nodes: CanvasNode[] = [];
+  for (const item of items) {
+    const url = typeof item?.url === "string" ? item.url.trim() : "";
+    if (!url || (/^[a-z][\w+.-]*:/i.test(url) && !/^https?:\/\//i.test(url))) continue;
+    const type = String(item.kind || "").toLowerCase();
+    const kind = type.includes("video") || /\.(mp4|webm|mov|m4v)([?#]|$)/i.test(url) ? "video"
+      : type.includes("audio") || /\.(mp3|wav|flac|ogg|m4a|aac)([?#]|$)/i.test(url) ? "audio" : "image";
+    const w = Number(item.natural_w || item.width || item.w || item.layout_w);
+    const h = Number(item.natural_h || item.height || item.h || item.layout_h);
+    const box = kind === "audio" ? null : fitSourceBox(w, h, { baseW: kind === "video" ? 320 : 240 });
+    nodes.push(store.newNode(kind, 0, 0, {
+      title: String(item.name || "素材"), uploaded: true, hist: [{ url, ...(box ? { w, h } : {}) }],
+      ...(box ?? NODE_DEFAULT_SIZE[kind]),
+    }));
+  }
+  if (!nodes.length) return false;
+  const { positions } = computeGridLayout(nodes, []);
+  const cx = Math.max(...positions.map((p, i) => p.x + nodes[i].w)) / 2;
+  const cy = Math.max(...positions.map((p, i) => p.y + nodes[i].h)) / 2;
+  nodes.forEach((node, i) => {
+    node.x = at.x + positions[i].x - cx;
+    node.y = at.y + positions[i].y - cy;
+  });
+  store.addNodes(nodes, [], { select: true });
+  try { localStorage.removeItem(ASSET_INBOX); } catch { /* 已粘贴 */ }
+  store.toast(`已粘贴 ${nodes.length} 个素材到画布`);
+  return true;
+}
+
 /** 系统粘贴事件（无文件时）：判断该贴节点还是把外部文字贴成文本节点 */
 export function pasteFromSystem(store: CanvasStore, text: string, at: { x: number; y: number }) {
   const t = text.trim();

@@ -183,7 +183,7 @@ function onThumbError(c, u) {
 function canvasUrl(c) {
     const enc = encodeURIComponent(c.id);
     const project = encodeURIComponent(c.project || 'default');
-    return (c.kind === 'smart' ? '/static/smart-canvas.html' : '/static/canvas.html') + '?id=' + enc + '&project=' + project;
+    return '/static/canvas.html' + '?id=' + enc + '&project=' + project;
 }
 function open(c) { closeMenus(); openCanvasUrl(canvasUrl(c)); }
 
@@ -861,7 +861,7 @@ async function duplicate(c) {
         const src = (await getJSON(`/api/canvases/${encodeURIComponent(c.id)}`)).canvas || c;
         const made = (await getJSON('/api/canvases', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title: (c.title || '画布') + ' 副本', icon: src.icon || c.icon || '🧩', kind: src.kind || c.kind || 'classic', project: c.project || 'default', board_x: 40, board_y: 40 }),
+            body: JSON.stringify({ title: (c.title || '画布') + ' 副本', icon: src.icon || c.icon || '🧩', kind: 'classic', project: c.project || 'default', board_x: 40, board_y: 40 }),
         })).canvas;
         if (!made) throw new Error('no canvas');
         if (Array.isArray(src.nodes) && src.nodes.length) {

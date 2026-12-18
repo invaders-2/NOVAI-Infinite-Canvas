@@ -81,18 +81,6 @@ class ApimartOfficialSizeResolutionTests(unittest.TestCase):
     }
 
     @staticmethod
-    def _frontend_size_map(filename):
-        """从 static/js/<filename> 抠出 SIZE_MAP（比例档 × 分辨率档 → 像素尺寸）。"""
-        root = Path(main.__file__).resolve().parent
-        source = (root / "static" / "js" / filename).read_text(encoding="utf-8")
-        block = re.search(r"const SIZE_MAP = \{[\s\S]*?\n\};", source)
-        assert block, filename + " 缺少 SIZE_MAP"
-        result = {}
-        for key, body in re.findall(r"(\w+)\s*:\s*\{([^}]*)\}", block.group(0)):
-            result[key] = dict(re.findall(r"'([^']+)'\s*:\s*'([^']+)'", body))
-        return result
-
-    @staticmethod
     def _official_aligned_cell(ratio, level):
         """官方同档位可能给多组像素；取第一个 16 对齐的那组（前端 SIZE_MAP 的取值口径）。
 
@@ -106,23 +94,12 @@ class ApimartOfficialSizeResolutionTests(unittest.TestCase):
                 return (width, height)
         raise AssertionError("官方表 %s@%s 没有 16 对齐像素" % (ratio, level))
 
-    def test_frontend_size_map_matches_official_cells(self):
-        # 阶段 B 收尾：两套画布 SIZE_MAP 的每个预置比例 × 档位都必须精确等于官方映射值
-        # （同格多组像素时取第一个 16 对齐的官方组），并由后端还原成同一 (比例, 档位)。
-        # 依据：canvas.js 9 个预置比例；smart-canvas.js 15 个（批 6a 补 landscape31 / portrait13）。
-        seen = 0
-        for filename in ("canvas.js", "smart-canvas.js"):
-            for key, tiers in self._frontend_size_map(filename).items():
-                ratio = self.KEY_TO_RATIO[key]
-                for level in main.APIMART_RESOLUTION_LEVELS:
-                    size = tiers[level]
-                    self.assertEqual(main.apimart_size_resolution(size), (ratio, level),
-                                     "%s %s@%s = %s" % (filename, key, level, size))
-                    width, height = (int(part) for part in size.split("x"))
-                    self.assertEqual((width, height), self._official_aligned_cell(ratio, level),
-                                     "%s %s@%s = %s 必须是官方 16 对齐像素" % (filename, key, level, size))
-                    seen += 1
-        self.assertEqual(seen, (9 + 15) * 3)
+    def test_agent_size_map_matches_official_cells(self):
+        for key, ratio in self.KEY_TO_RATIO.items():
+            for level in main.APIMART_RESOLUTION_LEVELS:
+                size = main._AGENT_SMART_SIZE_MAP[key][level]
+                self.assertEqual(main.apimart_size_resolution(size), (ratio, level))
+                self.assertEqual(tuple(map(int, size.split("x"))), self._official_aligned_cell(ratio, level))
 
     def test_aligned_presets_no_longer_fall_into_wrong_cell(self):
         # 2:1 / 1:2 的 2K 不再落 1K 单元格；5:4 / 4:5 的 1K 与官方一致，不再被旧阈值算成 2K。

@@ -73,7 +73,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, Response, StreamingResponse, JSONResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
@@ -3744,6 +3744,15 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 os.makedirs(WORKFLOW_DIR, exist_ok=True)
 os.makedirs(CONVERSATION_DIR, exist_ok=True)
 os.makedirs(CANVAS_DIR, exist_ok=True)
+
+# 已发布的书签仍携带项目、分享或节点定位参数。旧编辑器已移除，在静态挂载前转入唯一入口。
+@app.api_route("/static/smart-canvas.html", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/static/legacy-canvas.html", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/static/openarc-canvas/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+async def retired_canvas_entry(request: Request):
+    query = request.url.query
+    return RedirectResponse("/static/canvas.html" + ("?" + query if query else ""), status_code=307)
+
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.mount("/output", StaticFiles(directory=OUTPUT_DIR), name="output")

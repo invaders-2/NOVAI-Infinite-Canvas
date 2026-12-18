@@ -43,21 +43,6 @@ if (orig) {
     ok(orig.includes('object-fit:contain'), '原图层保持 contain，不拉伸变形');
 }
 
-console.log('[2] 两个编辑器给 #cropImage 的基准 fit 上限保持不变（修复只针对对比原图层）');
-['static/css/smart-canvas.css', 'static/css/canvas.css'].forEach(p => {
-    const base = ruleBody(read(p), '.crop-canvas img');
-    ok(Boolean(base), p + ' 仍保留 .crop-canvas img 基准规则');
-    if (base) {
-        ok(base.includes('max-width:min('), p + ' 基准 max-width 仍是原有的 fit 上限');
-        ok(base.includes('max-height:min('), p + ' 基准 max-height 仍是原有的 fit 上限');
-    }
-});
-
-console.log('[3] 缩放只改 #cropImage；对比沿用同一层原图，靠切结果画布可见性');
-const zoomLine = 'img.style.width=Math.round(imageEditBaseW*imageEditZoom)+\'px\'';
-['static/js/smart-canvas.js', 'static/js/canvas.js'].forEach(p => {
-    ok(compact(read(p)).includes(zoomLine), p + ' 的缩放仍只改 #cropImage 像素宽（applyImageEditZoom 行为未变）');
-});
 const editor = read('static/js/image-adjust-editor.js');
 ok(editor.includes("orig.id = 'iajOrigImg'"), '原图层仍是同一层 #iajOrigImg（未新增图层）');
 ok(editor.includes("S.cv.style.visibility = S.cmpOrig ? 'hidden' : ''"), '对比改成切结果画布可见性（原图层不动，仍按 holder 铺满）');

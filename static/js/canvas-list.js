@@ -504,9 +504,7 @@ function openCanvas(c){
     const project = encodeURIComponent(c.project || currentProjectId || 'default');
     rememberProjectId(c.project || currentProjectId || 'default');
     const t = Date.now();
-    window.location.href = (c.kind === 'smart')
-        ? `/static/smart-canvas.html?id=${enc}&project=${project}&t=${t}`
-        : `/static/canvas.html?id=${enc}&project=${project}&t=${t}`;
+    window.location.href = `/static/canvas.html?id=${enc}&project=${project}&t=${t}`;
 }
 
 /* ===== Card create flow ===== */
@@ -531,7 +529,7 @@ function openCreateCard(worldPt){
     el.addEventListener('mousedown', e => e.stopPropagation());
     const input = el.querySelector('.ws-create-input');
     input.focus();
-    const confirm = () => createCanvasOnBoard(input.value.trim(), 'classic', worldPt);
+    const confirm = () => createCanvasOnBoard(input.value.trim(), worldPt);
     el.querySelector('.ws-create-confirm').onclick = confirm;
     el.querySelector('.ws-create-cancel').onclick = closeCreateCard;
     input.onkeydown = e => {
@@ -541,9 +539,8 @@ function openCreateCard(worldPt){
     };
 }
 
-async function createCanvasOnBoard(title, kind, worldPt){
-    const isSmart = kind === 'smart';
-    const base = isSmart ? L('旧版智能画布','Legacy smart canvas') : L('智能画布','Smart canvas');
+async function createCanvasOnBoard(title, worldPt){
+    const base = L('智能画布','Smart canvas');
     const name = title || `${base} ${new Date().toLocaleTimeString(langIsEn() ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
     closeCreateCard();
     try {
@@ -552,8 +549,8 @@ async function createCanvasOnBoard(title, kind, worldPt){
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 title: name,
-                icon: isSmart ? 'sparkles' : '🧩',
-                kind: isSmart ? 'smart' : 'classic',
+                icon: '🧩',
+                kind: 'classic',
                 project: currentProjectId,
                 board_x: Math.round(worldPt.x),
                 board_y: Math.round(worldPt.y)

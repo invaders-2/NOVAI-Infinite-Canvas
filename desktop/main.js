@@ -2594,13 +2594,13 @@ function waitForSourceViewLoaded(timeoutMs) {
 function sourceBrowserUiProbe() {
   return `(async function(){
     try {
-      const btn = document.getElementById('sourceBrowserToggle');
+      const browser = window.__novaSourceBrowser;
       const panel = document.getElementById('sourceBrowserPanel');
       const tabsEl = document.getElementById('sourceBrowserTabs');
       const bridgeApi = window.pywebview && window.pywebview.api;
       const bridge = !!(bridgeApi && (typeof bridgeApi.open_source_view === 'function' || typeof bridgeApi.open_source_browser === 'function'));
       const rows = tabsEl ? tabsEl.querySelectorAll('[data-source-key]').length : 0;
-      btn.click();
+      browser.toggle();
       const opened = panel.classList.contains('open');
       // morphing tabs：选中态是 .source-browser-tab 的 aria-selected="true"（glide 滑块只是视觉）
       const huabanTab = tabsEl ? tabsEl.querySelector('[data-source-key="huaban"]') : null;
@@ -2609,15 +2609,15 @@ function sourceBrowserUiProbe() {
       const tabActive = huabanTab.getAttribute('aria-selected') === 'true';
 
       // 拖放落节点证据：用站内真实可下载文件，避免"先落地本地"逻辑把假 URL 判失败
-      const shell = document.getElementById('shell') || document.querySelector('.shell') || document.body;
+      const shell = document.getElementById('vp') || document.body;
       const imageUrl = window.location.origin + '/static/images/logo.png';
-      const nodesBefore = document.querySelectorAll('.image-node').length;
+      const nodesBefore = document.querySelectorAll('.cn-root .node[data-id]').length;
       const imageTransfer = new DataTransfer();
       imageTransfer.setData('text/uri-list', imageUrl);
       imageTransfer.setData('text/html', '<img src="' + imageUrl + '">');
       shell.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: imageTransfer, clientX: 520, clientY: 360 }));
       await new Promise(function(r){ setTimeout(r, 800); });
-      const nodesAfter = document.querySelectorAll('.image-node').length;
+      const nodesAfter = document.querySelectorAll('.cn-root .node[data-id]').length;
 
       const videoUrl = window.location.origin + '/static/images/templates/product-video.mp4';
       const videoTransfer = new DataTransfer();
@@ -2626,8 +2626,8 @@ function sourceBrowserUiProbe() {
       shell.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: videoTransfer, clientX: 560, clientY: 400 }));
       await new Promise(function(r){ setTimeout(r, 800); });
       // 视频落点不做过度断言：节点数继续增加，或节点里出现 video 元素，都算成功
-      const videoNodesAfter = document.querySelectorAll('.image-node').length;
-      const videoNodeAdded = videoNodesAfter > nodesAfter || !!document.querySelector('.image-node video');
+      const videoNodesAfter = document.querySelectorAll('.cn-root .node[data-id]').length;
+      const videoNodeAdded = videoNodesAfter > nodesAfter || !!document.querySelector('.cn-root .node[data-id] video');
 
       // 预取通道回归点：主进程已备好字节时，drop 必须秒出节点且不碰网络。
       // 桥名再写错一次（本次 Pinterest 事故），这里拿不到 dataUrl，drop 只能走网络，判失败。
@@ -2642,7 +2642,7 @@ function sourceBrowserUiProbe() {
         } catch (e) {}
         return probeLog.apply(console, arguments);
       };
-      const nodesBeforePrefetch = document.querySelectorAll('.image-node').length;
+      const nodesBeforePrefetch = document.querySelectorAll('.cn-root .node[data-id]').length;
       const pinUrl = 'https://i.pinimg.com/originals/d8/b7/52/d8b7528ce0b1b78e177d6314c7248321.jpg';
       const pinTransfer = new DataTransfer();
       pinTransfer.setData('text/uri-list', pinUrl);
@@ -2650,7 +2650,7 @@ function sourceBrowserUiProbe() {
       shell.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: pinTransfer, clientX: 900, clientY: 620 }));
       await new Promise(function(r){ setTimeout(r, 1500); });
       console.log = probeLog;
-      const prefetchNodesAfter = document.querySelectorAll('.image-node').length;
+      const prefetchNodesAfter = document.querySelectorAll('.cn-root .node[data-id]').length;
       const dropText = dropLogs.join('\\n');
       const prefetchResult = {
         hit: /medium hit bytes=/.test(dropText),
@@ -2701,8 +2701,7 @@ function sourceBrowserUiProbe() {
                 const doc = frame.contentDocument;
                 const api = inner.pywebview && inner.pywebview.api;
                 const frameBridge = !!(api && (typeof api.open_source_view === 'function' || typeof api.open_source_browser === 'function'));
-                const frameToggle = doc.getElementById('sourceBrowserToggle');
-                frameToggle.click();
+                inner.__novaSourceBrowser.toggle();
                 const framePanel = doc.getElementById('sourceBrowserPanel');
                 const frameOpened = framePanel.classList.contains('open');
                 const frameTabsEl = doc.getElementById('sourceBrowserTabs');
@@ -2724,7 +2723,7 @@ function sourceBrowserUiProbe() {
               }
             }, 1500);
           };
-          frame.src = '/static/smart-canvas.html';
+          frame.src = '/static/canvas.html?id=smoke-frame-' + Date.now();
           document.body.appendChild(frame);
         });
       } catch (err) {
@@ -2788,7 +2787,7 @@ async function runSourceBrowserUiCheck() {
         clearTimeout(timer);
         resolve();
       });
-      const navigation = win.loadURL(origin + '/static/smart-canvas.html');
+      const navigation = win.loadURL(origin + '/static/canvas.html?id=smoke-source-' + Date.now());
       if (navigation && typeof navigation.catch === 'function') navigation.catch(() => {});
     });
     const result = await win.webContents.executeJavaScript(sourceBrowserUiProbe(), true);

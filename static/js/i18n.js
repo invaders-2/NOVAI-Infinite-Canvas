@@ -1,12 +1,11 @@
 (function(){
-    const VERSION = '2026.11.18.video-upscale.2';
+    const VERSION = '2026.12.19.canvas';
     const scripts = [
         '/static/js/i18n-core.js',
         '/static/js/i18n/common.js',
         '/static/js/i18n/studio.js',
         '/static/js/i18n/api-settings.js',
         '/static/js/i18n/canvas.js',
-        '/static/js/i18n/smart-canvas.js',
         '/static/js/i18n/comfyui-settings.js',
     ];
     // 并行下载、按序执行：async=false 允许浏览器同时下载所有脚本，

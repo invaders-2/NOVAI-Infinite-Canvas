@@ -48,23 +48,15 @@ function extractBlock(src, startMarker, endMarker){
 const overviewSrc = read('web/src/shell/settings/api/parts/OverviewBento.vue');
 const avatarSrc = read('web/src/pages/assets/lib/avatar.js');
 const settingsSrc = read('static/js/api-settings.js');
-const smartSrc = read('static/js/smart-canvas.js');
 const assetSrc = read('static/js/asset-manager.js');
-const canvasSrc = read('static/js/canvas.js');
 const settingsHtmlSrc = read('static/api-settings.html');
-const midjourneySnippet = extractFn(canvasSrc, 'midjourneyApiProviders');
 
 // ---- 静态断言：每处判定都要同时命中 apimart.ai 与 apib.ai ----
 const SITES = [
     ['assets/avatar.js providerPlatform', extractFn(avatarSrc, 'providerPlatform'), true],
     ['api-settings.js isApimartProviderContext', extractFn(settingsSrc, 'isApimartProviderContext'), false],
-    ['smart-canvas.js videoProviderPlatform', extractFn(smartSrc, 'videoProviderPlatform'), true],
     ['asset-manager.js providerAvatarPlatform', extractFn(assetSrc, 'providerAvatarPlatform'), true],
 ];
-ok(midjourneySnippet.includes('apimart') && midjourneySnippet.includes('apib'),
-    'canvas.js midjourneyApiProviders 正则同时命中 apimart / apib');
-ok(midjourneySnippet.includes('(?:\\/|$)') && midjourneySnippet.includes('/i.test('),
-    'canvas.js midjourneyApiProviders 保留域名边界与大小写不敏感');
 for(const [label, snippet, checkProtocol] of SITES){
     ok(snippet.includes('apimart.ai'), label + ' 命中 apimart.ai');
     ok(snippet.includes('apib.ai'), label + ' 命中 apib.ai');
@@ -139,43 +131,6 @@ eq(asset.platform({base_url: 'https://api.apib.ai'}), 'apimart', 'asset 认 apib
 eq(asset.platform({base_url: 'https://api.apimart.ai'}), 'apimart', 'asset 认 apimart.ai');
 eq(asset.platform({protocol: 'apimart', base_url: ''}), 'apimart', 'asset 认显式 apimart 协议');
 eq(asset.platform({base_url: 'https://api.openai.com'}), '', 'asset 不误判 openai');
-
-// smart-canvas.js：画布节点的认证平台键
-const smartOut = runSandbox([
-    'let apiProviders = [];',
-    extractFn(smartSrc, 'videoProviderPlatform'),
-    'globalThis.__c = {',
-    '    set(list){ apiProviders = list; },',
-    '    platform(id){ return videoProviderPlatform(id); }',
-    '};'
-], 'static/js/smart-canvas.js');
-const smart = smartOut.__c;
-smart.set([{id: 'a', base_url: 'https://api.apib.ai'}, {id: 'b', base_url: 'https://api.apimart.ai'}]);
-eq(smart.platform('a'), 'apimart', 'smart 认 apib.ai');
-eq(smart.platform('b'), 'apimart', 'smart 认 apimart.ai');
-smart.set([{id: 'c', base_url: 'https://api.openai.com'}]);
-eq(smart.platform('c'), '', 'smart 不误判 openai');
-
-// canvas.js：Midjourney 节点可选的平台（域名正则）
-const midjourneyOut = runSandbox([
-    'let apiProviders = [];',
-    extractFn(canvasSrc, 'midjourneyApiProviders'),
-    'globalThis.__m = {',
-    '    set(list){ apiProviders = list; },',
-    '    ids(){ return midjourneyApiProviders().map(p => p.id); }',
-    '};'
-], 'static/js/canvas.js');
-const midjourney = midjourneyOut.__m;
-const provider = (id, extra) => Object.assign({id, enabled: true, has_key: true}, extra);
-midjourney.set([
-    provider('a', {base_url: 'https://api.apib.ai'}),
-    provider('b', {base_url: 'https://api.apimart.ai'}),
-    provider('c', {base_url: 'https://api.apib.ai/v1'}),
-    provider('d', {protocol: 'apimart', base_url: ''}),
-    provider('e', {base_url: 'https://api.openai.com'}),
-    provider('f', {base_url: 'https://notapib.ai.example.com'}),
-]);
-eq(midjourney.ids().join(','), 'a,b,c,d', 'canvas midjourney 认 apib.ai / apimart.ai / 显式协议，不误判 openai 与 notapib.ai');
 
 console.log('通过 ' + pass + '/' + (pass + fails.length));
 if(fails.length){ console.log('失败:'); fails.forEach(f => console.log('  - ' + f)); process.exit(1); }

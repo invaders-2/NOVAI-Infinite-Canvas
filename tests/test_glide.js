@@ -225,7 +225,7 @@ const G = require('../static/js/shared/glide.js');
     ok(!fs.existsSync(path.join(root, 'static/glide-verify.html')),
         'static/ 里没有开发用验证页（glide-verify.html 只允许待在 tests/artifacts/verify-scripts/）');
 
-    ['static/legacy-canvas.html', 'static/smart-canvas.html'].forEach(page => {
+    ['static/canvas.html'].forEach(page => {
         const html = read(page);
         const cssTag = /<link rel="stylesheet" href="\/static\/css\/glide\.css\?v=([0-9.]+)"/.exec(html);
         /* 允许 <script> 与 src 之间有属性（defer / async / crossorigin 等都要能用），
@@ -241,12 +241,6 @@ const G = require('../static/js/shared/glide.js');
            开发中改了文件但没重启服务时，页面里的串落后于 mtime 属于正常，不该在测试里假红。 */
         ok(!!cssTag && versionTagOk(cssTag[1]), page + ' glide.css 的 ?v= 是「VERSION.mtime」形式（main.py 按 mtime 重写，别去统一）');
         ok(!!jsTag && versionTagOk(jsTag[1]), page + ' glide.js 的 ?v= 是「VERSION.mtime」形式（与 css 不同属正常）');
-        /* glide.css 必须是本页最后一个样式表：同权重时靠的就是「后引入」，顺序写错会静默失效 */
-        const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)];
-        const last = links[links.length - 1][1];
-        ok(last.indexOf('/static/css/glide.css') >= 0, page + ' glide.css 排在其它样式表之后（实际最后一个是 ' + last + '）');
-        const utilsAt = html.indexOf('/static/js/shared/utils.js');
-        ok(utilsAt >= 0 && html.indexOf('/static/js/shared/glide.js') > utilsAt, page + ' glide.js 在 shared/utils.js 之后加载');
     });
 }
 

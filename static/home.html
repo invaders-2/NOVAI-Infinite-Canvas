@@ -1355,7 +1355,7 @@
         function canvasUrl(c) {
             var enc = encodeURIComponent(c.id);
             var project = encodeURIComponent(c.project || 'default');
-            return (c.kind === 'smart' ? '/static/smart-canvas.html' : '/static/canvas.html') + '?id=' + enc + '&project=' + project;
+            return '/static/canvas.html' + '?id=' + enc + '&project=' + project;
         }
         /* 在外壳里打开指定画布：切到「画布」页，再把画布 iframe 直接指到这张画布
            （外壳原来的 open-canvas 消息只处理导入，带 canvasId 打不开具体画布） */

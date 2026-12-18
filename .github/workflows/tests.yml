@@ -50,14 +50,9 @@ jobs:
 
       - name: Syntax check key JS files
         run: |
-          node --check static/js/canvas.js
-          node --check static/js/smart-canvas.js
-          node --check static/js/shared/table-node.js
+          node --input-type=module --check < static/novai-canvas/canvas.js
+          node --check static/js/canvas-list.js
           node --check static/js/shared/table-model.js
-
-      - name: Install canvas assistant test deps
-        working-directory: canvas-ui
-        run: npm install --no-audit --no-fund
 
       - name: Install NOVAI canvas test deps
         working-directory: novai-canvas-ui
