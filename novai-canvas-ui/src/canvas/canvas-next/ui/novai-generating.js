@@ -120,7 +120,10 @@
         gpu.drawArrays(gpu.TRIANGLES,0,3);
         last=key;
       }
+      if(n.canvas.width!==w) n.canvas.width=w;
+      if(n.canvas.height!==h) n.canvas.height=h;
       n.ctx.drawImage(surface,0,surface.height-h,w,h,0,0,w,h);
+      if(n.canvas.style.visibility!=='visible') n.canvas.style.visibility='visible';
       n.dirty=false;
       active ||= running;
     }
@@ -139,8 +142,9 @@
     for(const {target:n,contentRect:r} of entries) {
       const scale=Math.min(devicePixelRatio||1,2.5,1440/Math.max(1,r.width,r.height));
       n.cssW=r.width; n.cssH=r.height;
-      n.w=n.canvas.width=Math.round(r.width*scale);
-      n.h=n.canvas.height=Math.round(r.height*scale);
+      // 不在这里改 canvas.width（那会立刻清成黑底）；等 render 里要 drawImage 的同一帧再改。
+      n.w=Math.round(r.width*scale);
+      n.h=Math.round(r.height*scale);
       n.dirty=true;
     }
     request();
@@ -156,6 +160,9 @@
       canvas{position:absolute;inset:0;width:100%;height:100%}
       </style><canvas aria-hidden="true"></canvas>`;
       this.canvas=this.shadowRoot.querySelector('canvas');
+      // 第一帧画出来之前先别露出 2d canvas（alpha:false 的默认底色是纯黑，挂载/改尺寸时
+      // 会在第一帧 rAF 前闪一帧黑块）：画过第一帧就 visible。
+      this.canvas.style.visibility='hidden';
       this.ctx=this.canvas.getContext('2d',{alpha:false});
       this.base=0; this.start=performance.now(); this.rate=1; this.stopped=false;
     }

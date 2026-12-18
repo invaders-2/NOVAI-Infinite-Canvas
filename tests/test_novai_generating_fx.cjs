@@ -116,6 +116,7 @@ function staticAssertions() {
     check('novai-generating: 共享渲染失败会派发 novai-generating-unavailable', ng.includes('novai-generating-unavailable') && ng.includes('function fail('));
     check('novai-generating: contextlost 会 fail', /webglcontextlost[^\n]*fail\(/.test(ng));
     check('novai-generating: render 抛错会 fail', ng.includes('catch(e) { fail(e); }'));
+    check('novai-generating: 第一帧前隐藏 canvas；改尺寸延到同帧重绘（防黑闪）', ng.includes("this.canvas.style.visibility='hidden'") && ng.includes("n.canvas.style.visibility='visible'") && !ng.includes('n.canvas.width=Math.round(r.width*scale)'));
     check('NodeView: text/running 均调用 CanvasGeneratingFx，未回退 TextSkeleton', (nv.split('CanvasGeneratingFx').length - 1) >= 3 && !nv.includes('TextSkeleton'));
     check('3D: 有 URL 的 lg-3dview 也能挂 CanvasGeneratingFx', /lg-3dview[\s\S]{0,200}CanvasGeneratingFx/.test(ls));
     check('ParseProgress: 统一用 CanvasGeneratingFx', pp.includes('<CanvasGeneratingFx'));
@@ -157,6 +158,10 @@ async function testLayerAndTheme(browser, url) {
                 radius: el && el.getAttribute('radius'), theme: el && el.getAttribute('theme'), overflow: el && getComputedStyle(el.parentElement).overflow };
         });
         check('共享层铺满节点内容区（rect 相等）+ overflow hidden', geo.n === 1 && geo.same && geo.overflow === 'hidden', geo);
+        // 无头 Chrome 空闲时会停 rAF；先主动要两帧，等第一帧画完再看 canvas 是否已显示。
+        await page.evaluate(() => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))));
+        const cv = await page.evaluate(() => { const el = document.querySelector('novai-generating'); const c = el.shadowRoot.querySelector('canvas'); return { vis: getComputedStyle(c).visibility, w: c.width, h: c.height }; });
+        check('首帧后 canvas 可见（不是未绘制的隐藏态）', cv.vis === 'visible' && cv.w > 0 && cv.h > 0, cv);
         check('radius = 内容区圆角 px ÷ 短边', Math.abs(Number(geo.radius) - 14 / Math.min(geo.w, geo.h)) < 0.001, geo);
         await shot(page, '01-layer-dark.png');
 
@@ -170,7 +175,8 @@ async function testLayerAndTheme(browser, url) {
         check('2.5s 切浅色：同一实例，theme=light，进度不归零', after.same && after.theme === 'light' && after.t >= before && after.t - before < 1.5, { t0, before, after });
         await sleep(300);
         const after2 = await page.evaluate(() => window.__fxEl.currentTime);
-        check('切主题后动画继续推进', after2 > after.t, { after2 });
+        const advanced = (after2 - after.t + 5) % 5; // currentTime 是 5s 循环，可能跨过 0 点
+        check('切主题后动画继续推进', advanced > 0.01 && advanced < 4.5, { after2, advanced });
         await shot(page, '02-layer-light.png');
         await page.evaluate(() => window.__cn.setUI({ theme: 'dark' }));
         await sleep(100);
