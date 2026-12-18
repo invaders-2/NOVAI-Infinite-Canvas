@@ -59,21 +59,31 @@ export function AudioDurationSlider({ node, model, disabled = false }: Props) {
     if (levels.length === 1) return <div className="ds-note" data-dur-note="fixed"><span>生成时长</span><b>{levels[0]}</b><em>该模型只有这一档</em></div>;
     const value = levels.includes(String(params.dur)) ? String(params.dur) : levels[0];
     const labels = Object.fromEntries(levels.map((item) => [item, item + "s"]));
-    return <EffortSlider
-        usage="duration"
-        size="sm"
-        tone="blue"
-        disabled={disabled}
-        label="生成时长"
-        levels={levels}
-        labels={labels}
-        value={value}
-        recommended={null}
-        showRestore={false}
-        hideDots
-        hint="拖动选择，越右越长（秒）"
-        leftLabel={levels[0] + "s"}
-        rightLabel={levels[levels.length - 1] + "s"}
-        onChange={(level) => store.patchGen(node.id, (g) => ({ params: { ...(g.params as AudioParams), dur: String(level) } }))}
-    />;
+    const quick = [30, 60, 120].filter((n) => levels.includes(String(n)));
+    const pick = (next: string) => store.patchGen(node.id, (g) => ({ params: { ...(g.params as AudioParams), dur: String(next) } }));
+    return <div className="adur-pop" data-audio-duration>
+        <div className="mh">音乐时长</div>
+        {quick.length ? <div className="seg adur-quick" data-adur-quick>
+            {quick.map((n) => <button key={n} type="button" className={value === String(n) ? "on" : ""} disabled={disabled} onClick={() => pick(String(n))}>{n}s</button>)}
+            <button type="button" className={!quick.includes(Number(value)) ? "on" : ""} disabled={disabled}
+                onClick={() => { const el = document.querySelector('[data-dur-slider] [role="slider"]'); if (el instanceof HTMLElement) el.focus(); }}>自定义</button>
+        </div> : null}
+        <EffortSlider
+            usage="duration"
+            size="sm"
+            tone="blue"
+            disabled={disabled}
+            label="自定义时长"
+            levels={levels}
+            labels={labels}
+            value={value}
+            recommended={null}
+            showRestore={false}
+            hideDots
+            hint="拖动选择，越右越长（秒）"
+            leftLabel={levels[0] + "s"}
+            rightLabel={levels[levels.length - 1] + "s"}
+            onChange={(level) => pick(String(level))}
+        />
+    </div>;
 }

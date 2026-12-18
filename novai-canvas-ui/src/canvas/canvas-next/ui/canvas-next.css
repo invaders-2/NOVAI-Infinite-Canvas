@@ -1351,22 +1351,43 @@
 .cn-root .vset-model{display:flex;align-items:baseline;gap:6px;padding:2px 2px 4px}
 .cn-root .vset-model .n{font-size:13px;font-weight:600;color:var(--fg)}
 .cn-root .vset-model .d{font-size:11px;color:var(--fg3)}
-/* Suno 高级参数（AudioSunoPanel）：复用 .seg/.mh/.draft-mode，只补权重滑条与文本输入 */
-.cn-root #pop.param-pop.suno-pop{width:calc(272px + 28px)}
-.cn-root .suno-adv{width:272px}
-.cn-root .suno-weight{padding:0 0 10px}
-.cn-root .suno-weight-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--fg)}
-.cn-root .suno-weight-head .tnum{font-size:11px;color:var(--fg3)}
-.cn-root .suno-range{display:block;width:100%;height:22px;margin:0;accent-color:var(--solid)}
-.cn-root .suno-weight-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--fg3)}
-.cn-root .suno-weight-foot button{border:0;background:none;color:var(--fg3);font-size:10.5px;cursor:pointer;padding:0}
-.cn-root .suno-weight-foot button:disabled{opacity:.4}
+/* Suno 高级参数（AudioSunoPanel）：按参考图改分组行式布局；交互/动效仍是 NOVAI param-pop */
+.cn-root #pop.param-pop.suno-pop{width:calc(400px + 28px);max-width:calc(400px + 28px)}
+.cn-root .suno-adv{width:400px}
+.cn-root .suno-head{display:flex;align-items:baseline;gap:6px;padding:2px 2px 4px}
+.cn-root .suno-head .n{font-size:13px;font-weight:600;color:var(--fg)}
+.cn-root .suno-head .d{font-size:11px;color:var(--fg3)}
+.cn-root .suno-h{font-size:12px;font-weight:600;color:var(--fg);padding:10px 0 6px}
+.cn-root .suno-adv .seg{padding:0 0 4px}
+.cn-root .suno-wrow{padding:0 0 10px}
+.cn-root .suno-wlabel{display:flex;align-items:baseline;gap:6px;padding:0 2px 4px}
+.cn-root .suno-wlabel > span:first-child{font-size:12px;color:var(--fg)}
+.cn-root .suno-wlabel .d{font-size:11px;color:var(--fg3)}
+.cn-root .suno-wline{display:flex;align-items:center;gap:6px}
+.cn-root .suno-wbound{width:10px;flex:none;text-align:center;font-size:10.5px;color:var(--fg3);font-variant-numeric:tabular-nums}
+.cn-root .suno-range{flex:1;min-width:0;height:22px;margin:0;accent-color:var(--solid)}
+.cn-root .suno-wnum{flex:none;width:52px;height:26px;padding:0 6px;border:0;border-radius:8px;background:var(--sunken);color:var(--fg);font:12px/1 var(--font);font-variant-numeric:tabular-nums;text-align:center;outline:none}
+.cn-root .suno-wnum::placeholder{color:var(--fg3)}
+.cn-root .suno-wnum:disabled{opacity:.5}
+.cn-root .suno-wclear{flex:none;width:20px;height:24px;border:0;padding:0;border-radius:6px;background:none;color:var(--fg3);font-size:15px;line-height:1;cursor:pointer}
+.cn-root .suno-wclear:disabled{opacity:.25;cursor:default}
+.cn-root .suno-more summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--fg);padding:10px 0 6px;list-style:none;display:flex;align-items:center;justify-content:space-between}
+.cn-root .suno-more summary::-webkit-details-marker{display:none}
+.cn-root .suno-more summary::after{content:"＋";font-weight:400;color:var(--fg3)}
+.cn-root .suno-more[open] summary::after{content:"－"}
+.cn-root .suno-more .suno-field{padding-top:2px}
 .cn-root .suno-field{display:flex;flex-direction:column;gap:4px;padding:0 0 8px}
 .cn-root .suno-field .t{font-size:12px;color:var(--fg2)}
 .cn-root .suno-field .d{font-size:10.5px;line-height:1.35;color:var(--fg3)}
 .cn-root .suno-input{width:100%;box-sizing:border-box;border:0;border-radius:10px;background:var(--sunken);color:var(--fg);font:12px/1 var(--font);padding:8px 10px;outline:none}
 .cn-root .suno-input::placeholder{color:var(--fg3)}
 .cn-root .suno-input:disabled{opacity:.5}
+/* 音频时长弹层：参考「音乐时长」——预设 30/60/120s + 自定义滑块 */
+.cn-root #pop.param-pop.adur-pop{width:calc(300px + 28px)}
+.cn-root .adur-pop{width:300px}
+.cn-root #pop.param-pop.adur-pop .mh{padding:0 0 6px}
+.cn-root .adur-quick{padding:0 0 6px}
+.cn-root .adur-quick button{flex:1;min-width:0}
 .cn-root .seg.wrap{flex-wrap:wrap}
 .cn-root .seg.wrap button{flex:0 0 auto;min-width:44px}
 .cn-root .mtags{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}

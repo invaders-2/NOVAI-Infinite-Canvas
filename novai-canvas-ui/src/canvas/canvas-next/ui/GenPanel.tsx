@@ -929,8 +929,10 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     foot.push(pill("model", <><Icon name="sparkle" size="s" />{m?.name || (store.modelsOf(kind).length ? "选择模型" : "未配置模型")}<Icon name="down" size="xs" /></>));
     // 类型 / 时长 / 音色都只渲染 caps 真的声明过的项（没有就不留死控件）
     if ((m?.kinds || []).length) foot.push(vline("v1"), pill("akind", <><Icon name="audio" size="s" />{ap.kind || (m!.kinds![0])}</>));
+    // 歌词模式入口（Suno）：自适应 / 自定义 / 纯音乐；只在 suno_controls 模型出现
+    if (m?.sunoControls) foot.push(vline("v1b"), pill("alyric", <>{ap.lyricMode === "custom" ? "自定义歌词" : ap.lyricMode === "instrumental" ? "纯音乐" : "自适应歌词"}</>));
     // 时长只渲染 caps 声明过的档位；没声明就交给模型决定（不显示一个 5s 之类的假值）
-    if (durs.length) foot.push(vline("v2"), pill("adur", <>{ap.dur}</>));
+    if (durs.length) foot.push(vline("v2"), pill("adur", <>{ap.dur ? ap.dur + "s" : "时长"}</>));
     // 音色只渲染 caps 声明的 voices（TTS 不再写死 alloy）
     if (voices.length) foot.push(vline("v3"), pill("avoice", <><Icon name="audio" size="s" />{ap.voice || voices[0]}</>));
     // 音乐版本只渲染 caps 声明的 versions（老后端没有这个字段就不显示）
@@ -1618,6 +1620,12 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   if (k === "avoice") return pop((close) => <><div className="mh">音色</div>{(mm.voices || []).map((x) => <button key={x} className={"mi" + (((cur().g.params as AudioParams).voice || (mm.voices || [])[0]) === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ voice: x }); }}>{x}</button>)}</>);
   if (k === "aversion") return pop((close) => <><div className="mh">版本</div>{(mm.aversions || []).map((x) => <button key={x} className={"mi" + (((cur().g.params as AudioParams).version || (mm.aversions || [])[0]) === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ version: x }); }}>{x}</button>)}</>);
   if (k === "asunoset") return pop(() => <AudioSunoPanel node={node} model={mm} disabled={dis} />, "suno-pop");
+  if (k === "alyric") return pop((close) => <>
+    <div className="mh">歌词</div>
+    {([[ "auto", "自适应", "描述灵感，由模型写歌词" ], [ "custom", "自定义", "prompt 当歌词使用" ], [ "instrumental", "纯音乐", "不要歌词" ]] as Array<[AudioParams["lyricMode"], string, string]>).map(([value, label, desc]) =>
+      <button key={value} className={"mi" + (String((cur().g.params as AudioParams).lyricMode || "auto") === value ? " on" : "")} disabled={dis} data-lyric-mode={value}
+        onClick={() => { close(); set({ lyricMode: value }); }}><span style={{ flex: 1 }}>{label}<span className="d">{desc}</span></span></button>)}
+  </>);
   if (k === "output") return pop((close) => <><div className="mh">输出</div>{OUTPUT_MODES.map(([v, l, d]) => <button key={v} className={"mi" + (((cur().g.params as TextParams).output || "text") === v ? " on" : "")} disabled={dis} onClick={() => { close(); set({ output: v }); }}><span className="ic"><Icon name={v === "text" ? "text" : "grid"} size="s" /></span><span>{l}<span className="d">{d}</span></span></button>)}</>);
 }
 

@@ -73,7 +73,9 @@ export type TextParams = { model: string; search: boolean; /** 输出：文本 /
 export type AudioParams = { model: string; kind: string; dur: string; /** TTS 音色（caps 的 voices）：空 = 用模型默认 / 后端兜底 */ voice?: string; /** 音乐版本（caps 的 versions）：v6.1 / lyria-4…；空 = 不带 */ version?: string;
   /** Suno 高级参数（caps.suno_controls）：只有显式设了才发 */
   maxMode?: boolean; variety?: string; vocalGender?: string; styleWeight?: number; weirdnessConstraint?: number; audioWeight?: number;
-  negativeTags?: string; autoLyrics?: boolean; personaId?: string; customModelId?: string; };
+  negativeTags?: string; autoLyrics?: boolean; personaId?: string; customModelId?: string;
+  /** 歌词模式：自适应 = 描述灵感（custom=false）/ 自定义 = prompt 当歌词（custom=true）/ 纯音乐（instrumental=true） */
+  lyricMode?: "auto" | "custom" | "instrumental"; };
 export type ParamsOf<K extends GenKind> = K extends "image" ? ImageParams : K extends "video" ? VideoParams : K extends "text" ? TextParams : AudioParams;
 export type AnyParams = ImageParams | VideoParams | TextParams | AudioParams;
 
@@ -907,7 +909,7 @@ export function defaultParams(kind: GenKind, m?: ModelSpec): AnyParams {
   }
   if (kind === "text") return { model, search: false, output: "text" };
   // 有 caps 但没声明类型 / 时长的音频模型：不补「音乐 / 自适应」这种按名字猜的值，空着由后端决定
-  return { model, kind: m?.kinds?.[0] || "", dur: m?.adurs?.[0] || "", ...(m?.voices?.length ? { voice: m.voices[0] } : {}), ...(m?.aversions?.length ? { version: m.aversions[0] } : {}) };
+  return { model, kind: m?.kinds?.[0] || "", dur: m?.adurs?.[0] || "", ...(m?.voices?.length ? { voice: m.voices[0] } : {}), ...(m?.aversions?.length ? { version: m.aversions[0] } : {}), ...(m?.sunoControls ? { lyricMode: "auto" as const } : {}) };
 }
 
 /** 档位按数值取最接近（1080p 切到只有 480p/720p 的模型 → 720p，而不是第一个） */
@@ -1065,6 +1067,7 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
   const aversions = m.aversions || [];
   if (!aversions.length) delete q.version;
   else if (!aversions.includes(String(q.version || ""))) q.version = aversions[0];
+  if (m.sunoControls && !["auto", "custom", "instrumental"].includes(String(q.lyricMode || ""))) q.lyricMode = "auto";
   return q;
 }
 

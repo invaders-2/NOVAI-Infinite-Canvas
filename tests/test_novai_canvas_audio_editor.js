@@ -25,6 +25,7 @@ assert.strictEqual(spec.sunoControls, true);
 const fresh = model.defaultParams('audio', spec);
 assert.strictEqual(fresh.version, 'v6.1', '默认取 caps 第一个版本');
 assert.strictEqual(fresh.dur, '10', '默认取 caps 第一个时长');
+assert.strictEqual(fresh.lyricMode, 'auto', '默认歌词模式 = 自适应（custom=false）');
 assert.strictEqual(model.clampParams('audio', { ...fresh, version: 'gone' }, spec).version, 'v6.1', '换模型 / 非法版本收回第一档');
 assert.strictEqual('version' in model.clampParams('audio', fresh, { ...spec, aversions: [] }), false, '没声明 versions 就不带 version');
 
@@ -34,6 +35,7 @@ assert.ok(gen.includes('AudioSunoPanel'), 'Suno 高级参数面板已接');
 const dur = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/ui/DurationSlider.tsx'), 'utf8');
 assert.ok(dur.includes('export function AudioDurationSlider') && dur.includes('hideDots'), '音频时长滑块存在且隐藏 351 个圆点');
 const backend = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/novaiBackend.ts'), 'utf8');
+assert.ok(backend.includes('lyricMode') && backend.includes('const custom =') && backend.includes('const instrumental ='), '歌词模式接 custom / instrumental');
 for (const field of ['max_mode', 'variety', 'vocal_gender', 'style_weight', 'weirdness_constraint', 'audio_weight', 'negative_tags', 'auto_lyrics', 'persona_id', 'custom_model_id']) {
     assert.ok(backend.includes(field), '音频请求体带新字段 ' + field);
 }
