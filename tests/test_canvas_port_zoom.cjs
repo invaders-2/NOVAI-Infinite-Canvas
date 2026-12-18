@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * 节点端口（⊕）屏幕定尺 + 无白底：画布缩放到 30% 仍和节点工具条一样保持 30px 加号 / 80px 命中区。
+ * 节点端口（⊕）屏幕定尺：画布缩放到 30% / 15% 仍是 20px 加号 / 40px 命中区（不随缩放变小），且小缩放能点中节点。
  *
  * 复现：端口以前在 .node 里，随 #world 的 k 一起缩 —— 缩小画布后只剩几个像素，难连；
  * 旧版还带白底圆形 + 2px 描边。现在只去掉白底、2px 圆形描边保留（用户 2026-12-18 纠正）。
@@ -107,7 +107,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         });
         await sleep(500);
 
-        // 1) k=1：悬停节点，两个端口出来；加号 30px，命中 80px，中心在节点左右边缘外 20px；没有白底、保留 2px 圆形描边
+        // 1) k=1：悬停节点，两个端口出来；加号 20px，命中 40px，中心在节点左右边缘外 20px
         let m0 = await measure(page, ids.a);
         const a0 = await page.locator('#nodes .node[data-id="' + ids.a + '"]').boundingBox();
         await page.mouse.move(a0.x + a0.width / 2, a0.y + a0.height / 2);
@@ -116,7 +116,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         const in0 = m0.ports.find((p) => p.node === ids.a && p.side === 'in');
         const out0 = m0.ports.find((p) => p.node === ids.a && p.side === 'out');
         check('k=1 悬停弹出左右两个端口', !!in0 && !!out0, m0.ports);
-        check('k=1 加号 20×20、命中 80×80', !!in0 && near(in0.pw, 20) && near(in0.ph, 20) && near(in0.w, 80) && near(in0.h, 80), in0);
+        check('k=1 加号 20×20、命中 40×40', !!in0 && near(in0.pw, 20) && near(in0.ph, 20) && near(in0.w, 40) && near(in0.h, 40), in0);
         check('k=1 端口中心贴在节点左右边缘外 20px', !!in0 && !!out0 && near(in0.cx, m0.node.left - 20) && near(out0.cx, m0.node.right + 20) && near(in0.cy, out0.cy), { in0, out0, node: m0.node });
         check('端口是强磨砂玻璃底（白雾 + backdrop blur30 saturate210）、保留 1.5px 描边、无柔光', !!in0 && in0.bg !== 'rgba(0, 0, 0, 0)' && in0.bg !== 'transparent' && String(in0.backdrop).includes('blur(30px)') && String(in0.backdrop).includes('saturate(2.1)') && String(in0.bgImage).includes('linear-gradient') && parseFloat(in0.border) >= 1 && parseFloat(in0.border) <= 1.5 && /0\.28/.test(in0.borderColor) && in0.filter === 'none' && in0.shadow !== 'none', in0);
 
@@ -139,7 +139,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         const attrGone = await page.evaluate((id) => !document.querySelector('#nodes .node[data-id="' + id + '"]').hasAttribute('data-pz-hover'), ids.a);
         check('移开后 data-pz-hover 补偿属性清掉', attrGone);
 
-        // 3) 缩到 30%：悬停还是 30px 的加号、80px 命中区，中心离节点屏幕边缘仍是 20px
+        // 3) 缩到 30%：悬停还是 20px 的加号、40px 命中区，中心离节点屏幕边缘仍是 20px
         await page.evaluate(() => window.__cn.set({ view: { x: 100, y: 100, k: 0.3 } }));
         await sleep(300);
         const a03 = await page.locator('#nodes .node[data-id="' + ids.a + '"]').boundingBox();
@@ -149,7 +149,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         const in03 = m03.ports.find((p) => p.node === ids.a && p.side === 'in');
         const out03 = m03.ports.find((p) => p.node === ids.a && p.side === 'out');
         check('k=0.3 悬停仍有左右两个端口', !!in03 && !!out03, m03.ports);
-        check('k=0.3 加号仍是 20×20、命中 80×80', !!in03 && near(in03.pw, 20) && near(in03.ph, 20) && near(in03.w, 80) && near(in03.h, 80), in03);
+        check('k=0.3 加号仍是 20×20、命中 40×40', !!in03 && near(in03.pw, 20) && near(in03.ph, 20) && near(in03.w, 40) && near(in03.h, 40), in03);
         check('k=0.3 端口中心仍贴节点屏幕边缘外 20px', !!in03 && !!out03 && near(in03.cx, m03.node.left - 20) && near(out03.cx, m03.node.right + 20), { in03, out03, node: m03.node });
 
         if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, 'port-zoom-30.png') }); }
@@ -209,16 +209,16 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         check('k=2 端口保持 20×20（不被放大）', !!in2 && near(in2.pw, 20) && near(in2.ph, 20), in2);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'port-zoom-200.png') });
 
-        // 6b) k=2 时磁吸感应范围随放大放宽（26→52），不缩回固定 26
+        // 6b) 命中框缩到 40 后，磁吸仍按 .9 纵向系数生效（指针在框内偏 10 → 位移 9）
         const in2box = await page.locator('#ports .pz.in[data-node="' + ids.a + '"]').boundingBox();
-        if (in2box) await page.mouse.move(in2box.x + in2box.width / 2, in2box.y + in2box.height / 2 + 30);
+        if (in2box) await page.mouse.move(in2box.x + in2box.width / 2, in2box.y + in2box.height / 2 + 10);
         await sleep(80);
         const magnet = await page.evaluate((id) => {
             const pf = document.querySelector('#ports .pz.in[data-node="' + id + '"] .pf');
             return pf ? pf.style.transform : '';
         }, ids.a);
         const mn = (magnet.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/) || []).slice(1).map(Number);
-        check('k=2 磁吸感应范围放大（指针偏 30 时位移 27，不钳成 26）', near(mn[1], 27, 0.6) && near(mn[0], 0, 0.2), magnet);
+        check('k=2 磁吸在 40px 命中框内仍生效（偏 10 → 位移 9）', near(mn[1], 9, 0.6) && near(mn[0], 0, 0.2), magnet);
 
         // 7) 节点太多进入 tiny 简版时端口整层隐藏（原规则 .node>.pz 的替代）
         const tinyDisplay = await page.evaluate(() => { const w = document.getElementById('world'); w.dataset.tiny = '1'; const d = getComputedStyle(document.getElementById('ports')).display; delete w.dataset.tiny; return d; });
@@ -258,7 +258,7 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
         await page.mouse.up();
         await sleep(250);
 
-        // 10) 缩到 15% 拖线：没直接命中节点、但在屏幕 24px 吸附带内，也要吸到最近的合法目标
+        // 10) 缩到 15% 拖线：没直接命中节点、但在屏幕 16px 吸附带内，也要吸到最近的合法目标
         const cId = await page.evaluate(() => { const s = window.__cn; const c = s.newNode('text', 1200, 800, { title: '吸附目标', manual: true, hist: [{ text: 'y' }] }); s.addNodes([c], [], { select: false }); return c.id; });
         await sleep(250);
         const ob2 = await page.locator('#ports .pz.out[data-node="' + ids.a + '"]').boundingBox();
@@ -275,11 +275,39 @@ const near = (a, b, eps = 1.5) => Math.abs(a - b) <= eps;
             const c = window.__cn.state.ui.conn;
             return { over: c ? c.over : null, isPort: !!(el && el.closest && el.closest('[data-port]')), isNode: !!(el && el.closest && el.closest('.node')), hit: el ? String(el.className || el.tagName) : '' };
         }, { tx, ty });
-        check('k=0.15 拖线到节点外 12px 仍被 24px 吸附带吸住', snapInfo.over === cId && snapInfo.isPort === false && snapInfo.isNode === false, snapInfo);
+        check('k=0.15 拖线到节点外 12px 仍被 16px 吸附带吸住', snapInfo.over === cId && snapInfo.isPort === false && snapInfo.isNode === false, snapInfo);
         await page.mouse.up();
         await sleep(300);
         const snappedLinked = await page.evaluate(({ a, c }) => window.__cn.state.doc.edges.some((e) => e.from === a && e.to === c), { a: ids.a, c: cId });
         check('吸附带松手后能把节点连上', snappedLinked === true, snappedLinked);
+
+        // 11) k=0.15：240 宽节点只有 36px —— 以前 80px 命中框盖住节点，悬停后点中心弹「继续生成」而不是选中。
+        //     现在命中框 40px + 节点优先：点节点中心应选中节点；邻居被命中框盖住时单击也能选中邻居。
+        const clickIds = await page.evaluate(() => {
+            const s = window.__cn;
+            const d = s.newNode('text', 1000, 500, { title: '低缩放D', manual: true, hist: [{ text: 'd' }], w: 240, h: 160 });
+            const e = s.newNode('text', 1270, 500, { title: '低缩放E', manual: true, hist: [{ text: 'e' }], w: 240, h: 160 });
+            s.addNodes([d, e], [], { select: false });
+            s.setUI({ sel: new Set(), edge: null });
+            return { d: d.id, e: e.id };
+        });
+        await sleep(250);
+        const db = await page.locator('#nodes .node[data-id="' + clickIds.d + '"]').boundingBox();
+        const dcx = db.x + db.width / 2, dcy = db.y + db.height / 2;
+        await page.mouse.move(dcx, dcy); await sleep(200);
+        const hitD = await page.evaluate(({ x, y }) => { const el = document.elementFromPoint(x, y); return { isPort: !!(el && el.closest && el.closest('[data-port]')), isNode: !!(el && el.closest && el.closest('.node')) }; }, { x: dcx, y: dcy });
+        check('k=0.15 240 宽节点中心悬停后仍是节点（40px 命中框不再盖住中心）', hitD.isNode && !hitD.isPort, hitD);
+        await page.mouse.down(); await page.mouse.up(); await sleep(200);
+        const selD = await page.evaluate((id) => window.__cn.state.ui.sel.size === 1 && window.__cn.state.ui.sel.has(id) && !window.__cn.state.ui.conn && !document.querySelector('#pop'), clickIds.d);
+        check('k=0.15 点节点中心选中节点，不弹端口菜单', selD === true, selD);
+
+        const eb = await page.locator('#nodes .node[data-id="' + clickIds.e + '"]').boundingBox();
+        const ecx = eb.x + eb.width / 2, ecy = eb.y + eb.height / 2;
+        await page.mouse.move(ecx, ecy); await sleep(200);
+        const hitE = await page.evaluate(({ x, y }) => { const el = document.elementFromPoint(x, y); return { isPort: !!(el && el.closest && el.closest('[data-port]')), over: window.__cn.state.ui.conn ? window.__cn.state.ui.conn.over : null }; }, { x: ecx, y: ecy });
+        await page.mouse.down(); await page.mouse.up(); await sleep(200);
+        const selE = await page.evaluate((id) => window.__cn.state.ui.sel.size === 1 && window.__cn.state.ui.sel.has(id) && !window.__cn.state.ui.conn && !document.querySelector('#pop'), clickIds.e);
+        check('相邻节点被端口命中框盖住时，单击仍选中邻居节点', selE === true && hitE.isPort === true, { hitE, selE });
 
         check('页面没有 JS 异常', pageErrors.length === 0, pageErrors.slice(0, 3));
         if (SHOTS) console.log('截图目录：' + SHOTS);

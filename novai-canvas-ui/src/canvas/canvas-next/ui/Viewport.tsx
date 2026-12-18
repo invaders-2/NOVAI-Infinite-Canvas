@@ -134,6 +134,15 @@ function nodeIdAt(target: Element | null | undefined): string | null {
   return port?.dataset.node || null;
 }
 
+/** 穿透端口层后指针下面最近的 .node：15% 缩小时端口的命中框会盖住相邻节点，用它还原用户真正点到的节点。 */
+function nodeElementUnder(x: number, y: number): HTMLElement | null {
+  for (const el of document.elementsFromPoint(x, y)) {
+    const node = (el as HTMLElement).closest?.(".node") as HTMLElement | null;
+    if (node) return node;
+  }
+  return null;
+}
+
 export function Viewport() {
   const ctl = useCtl(); const store = ctl.store;
   // 刻意不订阅 view：平移/缩放只改 #world 的 transform 与网格背景（命令式，见下面的 viewBridge），
@@ -519,9 +528,19 @@ export function Viewport() {
     }
     if (e.button === 1 || space.current) { e.preventDefault(); drag.current = { kind: "pan", sx: e.clientX, sy: e.clientY, vx: st.view.x, vy: st.view.y, moved: true }; setPanning(true); vp.setPointerCapture(e.pointerId); return; }
     if (t.closest(".nhead .t.rename")) return;
-    const nodeEl = t.closest(".node") as HTMLElement | null;
-    const portEl = t.closest("[data-port]") as HTMLElement | null;
-    const hitId = nodeEl?.dataset.id || portEl?.dataset.node || "";
+    let nodeEl = t.closest(".node") as HTMLElement | null;
+    let portEl = t.closest("[data-port]") as HTMLElement | null;
+    let hitId = nodeEl?.dataset.id || portEl?.dataset.node || "";
+    // 15% 缩小时 40px 的端口命中框仍可能盖住相邻节点：指针不在可见的 ⊕ 圆（20×20，四角半径 14.2）里、
+    // 而是落在节点上 → 节点优先，否则点不中节点。只有瞄准加号圆才进入连线。
+    if (portEl) {
+      const pr = portEl.getBoundingClientRect();
+      const d = Math.hypot(e.clientX - (pr.left + pr.width / 2), e.clientY - (pr.top + pr.height / 2));
+      if (d > 15) {
+        const under = nodeElementUnder(e.clientX, e.clientY);
+        if (under) { nodeEl = under; portEl = null; hitId = under.dataset.id || ""; }
+      }
+    }
     // Agent 选择上下文 / 选择输入
     if (hitId && st.ui.agentPick) { window.dispatchEvent(new CustomEvent("cn:agent-pick", { detail: hitId })); return; }
     // 「替换」模式：点另一个节点，用它的当前版本替换目标节点的当前版本
@@ -772,7 +791,13 @@ export function Viewport() {
     }
     if (d.kind === "conn") {
       vpRef.current?.closest(".cn-root")?.classList.remove("connecting"); const c = st.ui.conn; store.setUI({ conn: null }); if (!c) return;
-      if (!c.over && Math.hypot(e.clientX - c.sx, e.clientY - c.sy) < 5) { portMenu(ctl, store.node(c.id)!, c.rev ? "in" : "out", { x: e.clientX + 14, y: e.clientY - 20 }); return; }
+      if (!c.over && Math.hypot(e.clientX - c.sx, e.clientY - c.sy) < 5) {
+        // 15% 缩小时端口的命中框可能盖在节点上：只是点了一下（没拖动）→ 按用户真正点到的那颗节点选中，不弹端口菜单。
+        // 要连线就按住加号拖出（>5px 进 c.over / addMenu 路径）；要弹端口菜单点到没有节点盖着的地方。
+        const under = nodeElementUnder(e.clientX, e.clientY);
+        if (under) { store.setUI({ sel: new Set([under.dataset.id!]), edge: null }); return; }
+        portMenu(ctl, store.node(c.id)!, c.rev ? "in" : "out", { x: e.clientX + 14, y: e.clientY - 20 }); return;
+      }
       if (c.over) connect(store, c.rev ? c.over : c.id, c.rev ? c.id : c.over);
       else if (!c.rev) { const p = ctl.toWorld(e.clientX, e.clientY); addMenu(ctl, { x: e.clientX + 6, y: e.clientY + 6 }, { x: p.x + 140, y: p.y }, c.id); }
     }

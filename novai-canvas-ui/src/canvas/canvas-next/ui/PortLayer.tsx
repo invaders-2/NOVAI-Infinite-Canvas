@@ -46,15 +46,25 @@ export function PortLayer() {
     // 端口层不再在 .node 里，所以也认 [data-port] 上的 data-node（指针移到加号上时 hover 不能断）。
     useEffect(() => {
         let last: string | null = null;
-        const nodeOf = (target: EventTarget | null) => {
+        const nodeOf = (ev: PointerEvent) => {
+            const target = ev.target;
             if (!(target instanceof Element)) return null;
             const node = target.closest(".node") as HTMLElement | null;
             if (node) return node.dataset.id || null;
             const port = target.closest("[data-port]") as HTMLElement | null;
-            return port?.dataset.node || null;
+            if (!port) return null;
+            // 指针不在可见的 ⊕ 圆里（在大命中框的留白上）并且下面有节点 → 算下面那个节点（15% 缩小时节点优先）
+            const r = port.getBoundingClientRect();
+            if (Math.hypot(ev.clientX - (r.left + r.width / 2), ev.clientY - (r.top + r.height / 2)) > 15) {
+                for (const el of document.elementsFromPoint(ev.clientX, ev.clientY)) {
+                    const under = (el as HTMLElement).closest?.(".node") as HTMLElement | null;
+                    if (under) return under.dataset.id || null;
+                }
+            }
+            return port.dataset.node || null;
         };
         const onOver = (e: PointerEvent) => {
-            const next = nodeOf(e.target);
+            const next = nodeOf(e);
             if (next !== last) { last = next; setHover(next); }
         };
         const clear = () => { last = null; setHover(null); };
