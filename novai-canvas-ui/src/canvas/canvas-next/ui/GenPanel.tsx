@@ -932,6 +932,9 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     if (durs.length) foot.push(vline("v2"), pill("adur", <>{ap.dur}</>));
     // 音色只渲染 caps 声明的 voices（TTS 不再写死 alloy）
     if (voices.length) foot.push(vline("v3"), pill("avoice", <><Icon name="audio" size="s" />{ap.voice || voices[0]}</>));
+    // 音乐版本只渲染 caps 声明的 versions（老后端没有这个字段就不显示）
+    const aversions = m?.aversions || [];
+    if (aversions.length) foot.push(vline("v4"), pill("aversion", <><Icon name="sparkle" size="s" />{ap.version || aversions[0]}</>));
   }
   // 图片 / 文本：TapNow 式单行文本（模型 ｜ 比例 · 尺寸 · 次数 · 风格 · 摄影机），点哪段开哪段弹层，能力不丢
   // 没模型时节段灰显（仍可点开看有哪些档位，弹层里的控件是禁用的）
@@ -1611,6 +1614,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   if (k === "akind") return pop((close) => <><div className="mh">类型</div>{(mm.kinds || []).map((x) => <button key={x} className={"mi" + ((cur().g.params as AudioParams).kind === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ kind: x }); }}>{x}</button>)}</>);
   if (k === "adur") return pop((close) => <><div className="mh">时长</div>{(mm.adurs || []).map((x) => <button key={x} className={"mi" + ((cur().g.params as AudioParams).dur === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ dur: x }); }}>{x}</button>)}{!(mm.adurs || []).length ? <div className="mh">该模型没有声明时长档：由模型决定，请求里不带时长</div> : null}</>);
   if (k === "avoice") return pop((close) => <><div className="mh">音色</div>{(mm.voices || []).map((x) => <button key={x} className={"mi" + (((cur().g.params as AudioParams).voice || (mm.voices || [])[0]) === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ voice: x }); }}>{x}</button>)}</>);
+  if (k === "aversion") return pop((close) => <><div className="mh">版本</div>{(mm.aversions || []).map((x) => <button key={x} className={"mi" + (((cur().g.params as AudioParams).version || (mm.aversions || [])[0]) === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ version: x }); }}>{x}</button>)}</>);
   if (k === "output") return pop((close) => <><div className="mh">输出</div>{OUTPUT_MODES.map(([v, l, d]) => <button key={v} className={"mi" + (((cur().g.params as TextParams).output || "text") === v ? " on" : "")} disabled={dis} onClick={() => { close(); set({ output: v }); }}><span className="ic"><Icon name={v === "text" ? "text" : "grid"} size="s" /></span><span>{l}<span className="d">{d}</span></span></button>)}</>);
 }
 

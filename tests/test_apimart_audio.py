@@ -42,6 +42,31 @@ class ApimartAudioSubmitBodyTests(unittest.TestCase):
         body = main.apimart_audio_submit_body("some-music-model", payload(prompt="hello", title="T"))
         self.assertEqual(body, {"model": "some-music-model", "prompt": "hello", "title": "T"})
 
+    def test_suno_new_protocol_fields_pass_through(self):
+        body = main.apimart_audio_submit_body("suno", payload(
+            prompt="x", custom=True, version="v6.1-wild", max_mode=True, variety="high",
+            negative_tags="metal", vocal_gender="Female", style_weight=0.6,
+            weirdness_constraint=0.3, audio_weight=0, auto_lyrics=False, persona_id="p1"))
+        self.assertEqual(body["version"], "v6.1-wild")
+        self.assertIs(body["max_mode"], True)
+        self.assertEqual(body["variety"], "high")
+        self.assertEqual(body["negative_tags"], "metal")
+        self.assertEqual(body["vocal_gender"], "Female")
+        self.assertEqual(body["style_weight"], 0.6)
+        self.assertEqual(body["weirdness_constraint"], 0.3)
+        self.assertEqual(body["audio_weight"], 0.0)  # 0 是合法权重，不能当空值丢
+        self.assertIs(body["auto_lyrics"], False)
+        self.assertEqual(body["persona_id"], "p1")
+
+    def test_suno_custom_model_id_excludes_version(self):
+        body = main.apimart_audio_submit_body("suno", payload(prompt="x", custom_model_id="cm-123", version="v6.1"))
+        self.assertEqual(body["custom_model_id"], "cm-123")
+        self.assertNotIn("version", body)
+
+    def test_flowmusic_version_passes_through(self):
+        body = main.apimart_audio_submit_body("flowmusic", payload(prompt="x", version="lyria-4"))
+        self.assertEqual(body["version"], "lyria-4")
+
 
 class ProviderAudioModelsTests(unittest.TestCase):
 

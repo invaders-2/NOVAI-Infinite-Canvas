@@ -70,7 +70,7 @@ export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: 
   /** 内容审核开关（只有 caps 带该布尔位的模型才有）：只在打开时发 nsfw_check，默认不带 */
   nsfw?: boolean; };
 export type TextParams = { model: string; search: boolean; /** 输出：文本 / 多维表格 / 分镜表 */ output?: "text" | "table" | "storyboard"; /** 模型强度档位（后端 model_caps.think 里的一档）；不填 = 不传 = 模型默认 */ think?: string };
-export type AudioParams = { model: string; kind: string; dur: string; /** TTS 音色（caps 的 voices）：空 = 用模型默认 / 后端兜底 */ voice?: string };
+export type AudioParams = { model: string; kind: string; dur: string; /** TTS 音色（caps 的 voices）：空 = 用模型默认 / 后端兜底 */ voice?: string; /** 音乐版本（caps 的 versions）：v6.1 / lyria-4…；空 = 不带 */ version?: string };
 export type ParamsOf<K extends GenKind> = K extends "image" ? ImageParams : K extends "video" ? VideoParams : K extends "text" ? TextParams : AudioParams;
 export type AnyParams = ImageParams | VideoParams | TextParams | AudioParams;
 
@@ -217,6 +217,7 @@ export type ModelSpec = {
   // audio
   kinds?: string[]; adurs?: string[];
   /** TTS 音色（后端 audio caps 的 voices）：空数组 = 后端没声明，面板不给音色入口 */ voices?: string[];
+  /** 音乐版本（后端 audio caps 的 versions）：空数组 = 后端没声明，面板不给版本入口 */ aversions?: string[];
   /** 平台当前生图模式（/api/config 的 provider.image_request_mode）：openai-video-proxy 时很多参数被后端忽略 */ imageRequestMode?: string;
   /** caps 这次没拿到（超时 / 请求失败）：面板把参数标成「能力未校验」，后台重试拿到后会重载 */ capsUnverified?: boolean;
   /** 参考图上限不是 caps 声明的，而是按名字猜的：面板标「参考图上限未验证」 */ refsInferred?: boolean;
@@ -902,7 +903,7 @@ export function defaultParams(kind: GenKind, m?: ModelSpec): AnyParams {
   }
   if (kind === "text") return { model, search: false, output: "text" };
   // 有 caps 但没声明类型 / 时长的音频模型：不补「音乐 / 自适应」这种按名字猜的值，空着由后端决定
-  return { model, kind: m?.kinds?.[0] || "", dur: m?.adurs?.[0] || "", ...(m?.voices?.length ? { voice: m.voices[0] } : {}) };
+  return { model, kind: m?.kinds?.[0] || "", dur: m?.adurs?.[0] || "", ...(m?.voices?.length ? { voice: m.voices[0] } : {}), ...(m?.aversions?.length ? { version: m.aversions[0] } : {}) };
 }
 
 /** 档位按数值取最接近（1080p 切到只有 480p/720p 的模型 → 720p，而不是第一个） */
@@ -1056,6 +1057,10 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
   const voices = m.voices || [];
   if (!voices.length) delete q.voice;
   else if (!voices.includes(String(q.voice || ""))) q.voice = voices[0];
+  // 音乐版本：只有 caps 声明了 versions 才留；换模型后非法值收到第一档
+  const aversions = m.aversions || [];
+  if (!aversions.length) delete q.version;
+  else if (!aversions.includes(String(q.version || ""))) q.version = aversions[0];
   return q;
 }
 

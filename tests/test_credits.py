@@ -407,6 +407,29 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(quote["cost"], 0.5)  # 0.05 USD / 0.1
         self.assertGreater(quote["price"], quote["cost"])
 
+    def test_audio_version_and_max_mode_pick_their_own_tiers(self):
+        legacy = pricing.estimate("audio", "suno", {"rows": 1})
+        v61 = pricing.estimate("audio", "suno", {"rows": 1, "version": "v6.1"})
+        self.assertEqual(v61["matched_spec"], "v6.1")
+        self.assertAlmostEqual(v61["cost_usd"], legacy["cost_usd"], places=6)  # 6.1 同 v6 价
+
+        v61_wild = pricing.estimate("audio", "suno", {"rows": 1, "version": "v6.1-wild"})
+        self.assertEqual(v61_wild["matched_spec"], "v6.1-wild")
+        self.assertAlmostEqual(v61_wild["cost_usd"], legacy["cost_usd"], places=6)
+
+        maxed = pricing.estimate("audio", "suno", {"rows": 1, "version": "v6.1", "max_mode": True})
+        self.assertEqual(maxed["matched_spec"], "v6.1 · Max")
+        self.assertAlmostEqual(maxed["cost_usd"], v61["cost_usd"] * 2, places=6)
+
+        # 不给 version 仍走原默认 v6，不能因此把老请求涨价
+        self.assertEqual(legacy["matched_spec"], "v6")
+
+        lyria4 = pricing.estimate("audio", "flowmusic", {"rows": 1, "version": "lyria-4"})
+        self.assertEqual(lyria4["matched_spec"], "lyria-4")
+        lyria3 = pricing.estimate("audio", "flowmusic", {"rows": 1})
+        self.assertEqual(lyria3["matched_spec"], "lyria-3-pro")
+        self.assertAlmostEqual(lyria4["cost_usd"], lyria3["cost_usd"], places=6)
+
     def test_midjourney_per_call_split_across_candidates(self):
         """Midjourney imagine：一次提交回 4 张候选、上游只收一次钱 → 画布按张卖就把这次的钱摊到 4 张上。
         回归点：修之前 rows=4 按「单次价 × 4」收 0.18016 USD（把一次的钱收四遍）。"""

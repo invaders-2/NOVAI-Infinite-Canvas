@@ -1388,7 +1388,7 @@ export function createNovaiBackend(): CanvasBackend {
       const flowMusic = /flowmusic/i.test(selected.model);
       const payload = tts
         ? { input: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, ...(voice ? { voice } : {}), response_format: "wav" }
-        : { prompt: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, custom: params.kind === "音乐", instrumental: false, ...(seconds ? (flowMusic ? { length: seconds } : { duration: seconds }) : {}) };
+        : { prompt: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, custom: params.kind === "音乐", instrumental: false, ...(String(params.version || "").trim() ? { version: String(params.version).trim() } : {}), ...(seconds ? (flowMusic ? { length: seconds } : { duration: seconds }) : {}) };
       const result = await request(endpoint, { ...jsonBody(payload), signal });
       const outputs = (Array.isArray(result.audios) ? result.audios : []).map((row: any) => ({ url: urlOf(row), dur: Number(row?.duration) || undefined, meta: { model: req.model.name, at: Date.now() } })).filter((output: GenOutput) => output.url);
       if (!outputs.length) throw new GenError("NO_OUTPUT", "生成结果缺少音频地址");

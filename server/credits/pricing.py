@@ -285,12 +285,36 @@ def pick_video_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = N
     return ranked[0][1] if ranked else candidates[0]
 
 
+def _audio_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _audio_spec_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
 def pick_audio_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     # per_minute 是 whisper-1 这类转写模型的上游单位（2026-11-26 定价接口 billing_type=per_minute）
     tiers = [tier for tier in record.get("tiers") or []
              if tier.get("unit") in ("per_call", "per_second", "per_minute")]
     if not tiers:
         return None
+    params = params or {}
+    version = _audio_spec_key(params.get("version"))
+    max_mode = _audio_flag(params.get("max_mode"))
+    if version or max_mode:
+        # APIMart 音频按 version + max_mode 分档（v6 / v6.1-wild / v6.1 · Max / lyria-4）。
+        # 只取第一档会把 6.1 与 Max（2×）都按 v6 标准价卖；没给 version 时用默认档当基准。
+        base = version or _audio_spec_key(tiers[0].get("spec"))
+        if max_mode:
+            base += "max"
+        for tier in tiers:
+            if _audio_spec_key(tier.get("spec")) == base:
+                return tier
     defaults = [tier for tier in tiers if _spec_norm(tier.get("spec")) in ("default", "默认")]
     return defaults[0] if defaults else tiers[0]
 

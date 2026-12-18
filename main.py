@@ -28883,7 +28883,8 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
                    draft=False, draft_resolution=None, draft_final_resolutions=None, draft_expires_days=None,
                    audio_default_on=False, ratio_follows_first_frame=False, nsfw_check=False,
                    layer_decomposition=False,
-                   seed=False, watermark=False, times=None, kinds=None, voices=None):
+                   seed=False, watermark=False, times=None, kinds=None, voices=None,
+                   versions=None):
     """caps 条目：n_max / modes 用「字段缺失 = 后端不掌握」的表达，不再下发 null/空占位。
     max_long_edge / max_pixels / min_pixels 只给「精确像素生成」的模型（目前是 GPT-Image 家族）：
     前端据此在组装请求时就把尺寸钳进上游上限。"""
@@ -29044,6 +29045,8 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
         payload["kinds"] = _caps_list(kinds)
     if voices is not None:
         payload["voices"] = _caps_list(voices)
+    if versions is not None:
+        payload["versions"] = _caps_list(versions)
     return payload
 
 
@@ -29306,7 +29309,8 @@ def model_caps_for(provider, model, kind):
         return _caps_payload([], [], n_max=1,
                              kinds=table.get("kinds"),
                              durations=table.get("durations"),
-                             voices=table.get("voices"))
+                             voices=table.get("voices"),
+                             versions=table.get("versions"))
     return None
 
 
@@ -31814,6 +31818,18 @@ class CanvasAudioRequest(BaseModel):
     bpm: Optional[int] = None
     length: Optional[int] = None
     audio_format: str = ""
+    # APIMart 2026-12-15 音乐生成页同步：v6.1 版本与各生成参数（旧字段保持兼容）
+    version: str = ""
+    custom_model_id: str = ""
+    max_mode: bool = False
+    variety: str = ""
+    negative_tags: str = ""
+    auto_lyrics: Optional[bool] = None
+    persona_id: str = ""
+    vocal_gender: str = ""
+    style_weight: Optional[float] = None
+    weirdness_constraint: Optional[float] = None
+    audio_weight: Optional[float] = None
 
 
 class CanvasTTSRequest(BaseModel):
@@ -31825,7 +31841,9 @@ class CanvasTTSRequest(BaseModel):
     speed: float = 1.0
 
 
-APIMART_SUNO_VERSION = "v6"
+APIMART_SUNO_VERSION = "v6.1"
+APIMART_SUNO_VERSIONS = ("v6.1", "v6.1-wild", "v6", "v6-wild", "v6-mini")
+APIMART_FLOWMUSIC_VERSIONS = ("lyria-3-pro", "lyria-3.5", "lyria-4")
 APIMART_MUSIC_FIRST_DELAY = 3.0
 APIMART_MUSIC_POLL_INTERVAL = 5.0
 APIMART_MUSIC_TIMEOUT = 900.0
@@ -31842,8 +31860,9 @@ APIMART_TTS_FORMATS = ("wav", "opus", "aac", "flac", "pcm")
 #   gpt-4o-mini-tts —— 配音，音色取 /v1/audio/speech 的 6 个预置值
 # 音效（sounds）在现有模型里没有独立 model ID，不硬造条目。
 APIMART_AUDIO_MODEL_CAPS = {
-    "suno": {"kinds": ("音乐",), "durations": tuple(range(10, 361))},
-    "flowmusic": {"kinds": ("音乐",)},
+    "suno": {"kinds": ("音乐",), "durations": tuple(range(10, 361)),
+             "versions": APIMART_SUNO_VERSIONS},
+    "flowmusic": {"kinds": ("音乐",), "versions": APIMART_FLOWMUSIC_VERSIONS},
     "gpt-4o-mini-tts": {"kinds": ("配音",), "voices": APIMART_TTS_VOICES},
 }
 APIMART_TTS_FORMAT_EXTS = {"wav": ".wav", "opus": ".opus", "aac": ".aac", "flac": ".flac", "pcm": ".pcm"}
@@ -31859,7 +31878,14 @@ def apimart_audio_submit_body(model, payload):
     style = str(getattr(payload, "style", "") or "").strip()
     audio_format = str(getattr(payload, "audio_format", "") or "").strip()
     if "suno" in name:
-        body = {"model": "suno", "version": APIMART_SUNO_VERSION, "custom": bool(getattr(payload, "custom", False))}
+        custom = bool(getattr(payload, "custom", False))
+        body = {"model": "suno", "custom": custom}
+        custom_model_id = str(getattr(payload, "custom_model_id", "") or "").strip()
+        if custom_model_id:
+            # 文档：version 与 custom_model_id 互斥、二选一
+            body["custom_model_id"] = custom_model_id
+        else:
+            body["version"] = str(getattr(payload, "version", "") or "").strip() or APIMART_SUNO_VERSION
         if prompt:
             body["prompt"] = prompt
         if title:
@@ -31870,13 +31896,29 @@ def apimart_audio_submit_body(model, payload):
             body["instrumental"] = True
         # P2-13：文档口径 duration 只在 custom=true（自定义歌词/结构）时下发；
         # 非自定义模式带上会被 suno 当成非法参数，保持默认时长即可。
-        if bool(getattr(payload, "custom", False)) and getattr(payload, "duration", None):
+        if custom and getattr(payload, "duration", None):
             body["duration"] = int(payload.duration)
         if audio_format:
             body["audio_format"] = audio_format
+        # APIMart 2026-12-15 新增的可选生成参数：空值不发（0 是合法权重，不能按真假判断）
+        for field in ("variety", "negative_tags", "persona_id", "vocal_gender"):
+            value = str(getattr(payload, field, "") or "").strip()
+            if value:
+                body[field] = value
+        for field in ("style_weight", "weirdness_constraint", "audio_weight"):
+            value = getattr(payload, field, None)
+            if value is not None:
+                body[field] = float(value)
+        if getattr(payload, "auto_lyrics", None) is not None:
+            body["auto_lyrics"] = bool(payload.auto_lyrics)
+        if getattr(payload, "max_mode", False):
+            body["max_mode"] = True
         return body
     if "flowmusic" in name:
         body = {"model": "flowmusic", "sound_prompt": prompt}
+        version = str(getattr(payload, "version", "") or "").strip()
+        if version:
+            body["version"] = version
         if title:
             body["title"] = title
         if getattr(payload, "bpm", None):
