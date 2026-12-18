@@ -42,7 +42,7 @@ export function AudioSunoPanel({ node, model, disabled = false }: Props) {
     const p = genOf(live).params as AudioParams;
     const set = (patch: Partial<AudioParams>) => store.patchGen(node.id, (g) => ({ params: { ...(g.params as AudioParams), ...patch } }));
     return <div className="suno-adv" data-suno-panel>
-        <div className="suno-head"><span className="n">Suno 参数</span><span className="d">{model.name} · 留空走默认</span></div>
+        <div className="suno-head"><span className="n">Suno 参数</span></div>
 
         <div className="draft-mode" data-p="smax" data-on={p.maxMode ? "" : undefined}
             onClick={() => { if (!disabled) set({ maxMode: p.maxMode !== true }); }}>
