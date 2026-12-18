@@ -115,11 +115,9 @@
 .cn-root .ph[data-short]{gap:0;padding:10px}
 .cn-root .ph[data-short] span{display:none}
 .cn-root .ph[data-short] svg.i{width:26px;height:26px}
-.cn-root .shimmer{position:absolute;inset:0;background:linear-gradient(110deg,var(--card) 30%,var(--s2) 50%,var(--card) 70%);background-size:220% 100%;animation:sh 1.4s linear infinite}
 /* 全局 styles.css:674 有一条给程序坞运行点用的 .running{background:var(--text)}，
    会把生成中的节点整块刷成 --text 色（浅色近白/深色近黑）。画布节点不承担"运行点"语义，这里重置。 */
 /* 生成中的状态点：只表示「还在跑」，不给假百分比 */
-@keyframes sh{to{background-position:-220% 0}}
 .cn-root .prog{position:absolute;left:12px;right:12px;bottom:12px;display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--fg2)}
 .cn-root .prog .bar{height:3px;border-radius:2px;background:rgba(var(--ink),.12);overflow:hidden}
 .cn-root .prog .bar i{display:block;height:100%;background:var(--solid);transition:width .3s linear}
@@ -970,7 +968,14 @@
 /* 生成中共享图层：随包 novai-generating 铺满节点内容区，裁到原有圆角里，不接指针。 */
 .cn-root .genfx{position:absolute;inset:0;z-index:1;overflow:hidden;border-radius:inherit;pointer-events:none}
 .cn-root .genfx>novai-generating{position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border-radius:inherit}
-.cn-root .genfx>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+/* 无 WebGL2 的降级层：深浅两条视频常驻、按 theme 切显示；下面永远垫同主题静态帧，没出帧 / 解码失败也不空白 */
+.cn-root .genfx-fallback{position:absolute;inset:0;background:#161616}
+.cn-root .genfx-fallback[data-theme=light]{background:#f5f6f9}
+.cn-root .genfx-fallback-layer{position:absolute;inset:0;opacity:0;visibility:hidden}
+.cn-root .genfx-fallback-layer.on{opacity:1;visibility:visible}
+.cn-root .genfx-still,.cn-root .genfx-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.cn-root .genfx-video{opacity:0;transition:opacity .16s linear}
+.cn-root .genfx-video.is-ready{opacity:1}
 @keyframes nlEnter{
   0%{opacity:0}
   to{opacity:1}
@@ -999,8 +1004,6 @@
 .cn-root .nerr button.ghost{background:#ffffff24;color:#fff}
 .cn-root .nerr button.ghost:hover{background:#ffffff38}
 .cn-root .nerr button:disabled{opacity:.45}
-.cn-root .genlab{position:absolute;left:12px;bottom:10px;font-size:11px;color:rgba(var(--ink),.55);z-index:1}
-.cn-root .genlab b{font-weight:500;color:rgba(var(--ink),.8)}
 .cn-root .send.busy{background:transparent;color:var(--hi);position:relative}
 .cn-root .send.busy .ring{position:absolute;inset:0;display:grid;place-items:center;transition:opacity var(--d-feedback)}
 .cn-root .send.busy .ring svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;animation:spin .9s linear infinite}
@@ -1470,6 +1473,9 @@
 .cn-root .lg-3dempty{flex:1;min-height:120px;border-radius:10px;background:var(--sunken);display:grid;place-items:center;align-content:center;gap:6px;color:var(--fg3);font-size:12px;text-align:center;padding:0 16px}
 .cn-root .lg-3dempty.is-busy{position:relative;overflow:hidden}
 .cn-root .lg-3dempty.is-busy>*:not(.genfx){position:relative;z-index:2}
+/* 已有模型时重新生成：动效盖在 3D 预览区上（原 Model3DViewer 不卸载），状态文字压在图层之上 */
+.cn-root .lg-3dview.is-busy{position:relative;overflow:hidden}
+.cn-root .lg-3dview>.lg-3dbusy{position:absolute;inset:auto;left:50%;bottom:10px;transform:translateX(-50%);z-index:2;padding:2px 8px;border-radius:7px;background:#000000a8;color:#fff;font-size:11px;line-height:1.4;white-space:nowrap;pointer-events:none}
 .cn-root .lg-prompt{min-height:54px;resize:none;padding:8px 10px;border-radius:10px;background:var(--sunken);border:0;color:var(--fg);font-size:12px;line-height:1.5;outline:none}
 .cn-root .lg-ref{width:18px;height:18px;border-radius:4px;object-fit:cover}
 .cn-root .lg-3d .seg{padding:0}
@@ -3716,8 +3722,9 @@ html.tle-scrubbing,html.tle-scrubbing *{cursor:ew-resize!important;user-select:n
 body:has([data-tabledoc]) #pop{z-index:90}
 
 /* 解析中（原型 v3）：四步进度（3px 轨道 + --solid 填充，当前步呼吸，不给假百分比）+ 骨架卡片；落表时卡片 / 行依次淡入、首帧去模糊 */
-.cn-root .tparse{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-.cn-root .tp-steps{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:16px 14px 4px}
+.cn-root .tparse{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;border-radius:14px}
+.cn-root .tparse>.genfx{border-radius:inherit}
+.cn-root .tp-steps{position:relative;z-index:2;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:16px 14px 4px}
 .cn-root .tp-step{display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--fg3);transition:color .22s var(--e-std)}
 .cn-root .tp-bar{height:3px;border-radius:2px;background:rgba(var(--ink),.12);overflow:hidden}
 .cn-root .tp-bar i{display:block;height:100%;width:0;background:var(--solid);transition:width .3s linear}
@@ -3725,16 +3732,11 @@ body:has([data-tabledoc]) #pop{z-index:90}
 .cn-root .tp-step.done .tp-bar i{width:100%}
 .cn-root .tp-step.cur{color:var(--fg)}
 .cn-root .tp-step.cur .tp-bar i{width:100%;animation:runPulse 1.1s ease-in-out infinite alternate}
-.cn-root .tcards.tp-skel{flex:1;pointer-events:none}
-.cn-root .tp-shim{position:relative;overflow:hidden}
-.cn-root .tp-shim::after,.cn-root .tp-fill{background:linear-gradient(110deg,var(--sunken) 30%,rgba(var(--ink),.12) 50%,var(--sunken) 70%);background-size:220% 100%;animation:sh 1.4s linear infinite}
-.cn-root .tp-shim::after{content:"";position:absolute;inset:0}
-.cn-root .tp-fill{display:block;height:12px;border-radius:6px}
 .cn-root .tcards.reveal .tcard,.cn-root .tgrid.reveal tbody tr{animation:tpRowIn .45s var(--e-std) both;animation-delay:calc(min(var(--i,0),12) * 90ms)}
 .cn-root .tcards.reveal .tc-cover img,.cn-root .tgrid.reveal tbody tr img{animation:tpUnblur .7s var(--e-std) both;animation-delay:calc(min(var(--i,0),12) * 90ms)}
 @keyframes tpRowIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes tpUnblur{from{filter:blur(8px)}to{filter:none}}
-@media (prefers-reduced-motion:reduce){.cn-root .tp-step.cur .tp-bar i,.cn-root .tp-shim::after,.cn-root .tp-fill,.cn-root .tcards.reveal .tcard,.cn-root .tgrid.reveal tbody tr,.cn-root .tcards.reveal .tc-cover img,.cn-root .tgrid.reveal tbody tr img{animation:none}}
+@media (prefers-reduced-motion:reduce){.cn-root .tp-step.cur .tp-bar i,.cn-root .tcards.reveal .tcard,.cn-root .tgrid.reveal tbody tr,.cn-root .tcards.reveal .tc-cover img,.cn-root .tgrid.reveal tbody tr img{animation:none}}
 /* 解析任务可停：标题旁的「停止 / 已停止 · 重新解析」（软底，不画描边） */
 .cn-root .tparse-stop,.cn-root .tparse-retry{height:20px;padding:0 8px;border-radius:6px;background:rgba(var(--ink),.10);color:var(--fg2);font-size:11px;line-height:20px;flex:none;transition:background-color var(--d-feedback) var(--e-std),color var(--d-feedback) var(--e-std)}
 .cn-root .tparse-stop:hover,.cn-root .tparse-retry:hover{background:rgba(var(--ink),.16);color:var(--hi)}

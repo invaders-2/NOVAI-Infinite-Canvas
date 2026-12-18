@@ -17,6 +17,7 @@ import { MEDIA_UPLOAD_LIMIT, MULTIPART_UPLOAD_MIN, tooLargeText, uploadFailureTe
 import type { CanvasStore } from "../store";
 import { openModal, openPop } from "./overlay";
 import { useCtl, useS } from "./ctx";
+import { CanvasGeneratingFx } from "./GeneratingFx";
 import { Icon } from "./Icon";
 import { PreviewImg } from "./thumb";
 import { colTypeOf, COL_TYPE_LABEL } from "../table";
@@ -52,7 +53,7 @@ function ParseActions({ nodeId, job, state }: { nodeId: string; job: ParseJob<Pa
   return null;
 }
 /**
- * 解析中（原型 v3）：四步进度条（抽帧 → 切镜 → 识别镜头 → 写表）+ 两张骨架卡片。
+ * 解析中：四步进度条（抽帧 → 切镜 → 识别镜头 → 写表）压在统一的 CanvasGeneratingFx 点阵流光上。
  * 后端是一次请求，前两步按经验时长推进，「识别镜头」一直亮到结果回来；不给假百分比，当前步只做呼吸。
  */
 const PARSE_STEPS = ["抽帧", "切镜", "识别镜头", "写表"];
@@ -60,8 +61,8 @@ function ParseProgress({ startedAt }: { startedAt: number }) {
   const sec = useParseSeconds(startedAt);
   const cur = sec < 2 ? 0 : sec < 5 ? 1 : 2;
   return <div className="tparse" data-parse-progress>
+    <CanvasGeneratingFx />
     <div className="tp-steps">{PARSE_STEPS.map((s, i) => <div key={s} className={"tp-step" + (i < cur ? " done" : i === cur ? " cur" : "")}><span>{s}</span><span className="tp-bar"><i /></span></div>)}</div>
-    <div className="tcards tp-skel" aria-hidden>{[0, 1].map((i) => <div className="tcard" key={i}><div className="tc-cover tp-shim" /><div className="tc-body"><span className="tp-fill" style={{ width: "80%" }} /><span className="tp-fill" style={{ width: "46%" }} /></div></div>)}</div>
   </div>;
 }
 
