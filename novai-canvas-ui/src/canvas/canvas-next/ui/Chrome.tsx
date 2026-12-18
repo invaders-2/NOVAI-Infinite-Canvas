@@ -1621,12 +1621,18 @@ function Minimap() {
   // 只关心「哪些节点在生成」：原来订阅整份 runtime，流式生成每个 token 都要重画一遍小地图
   const running = useS((s) => Object.keys(s.runtime).join(","));
   const ref = useRef<HTMLCanvasElement>(null); const geo = useRef<{ ox: number; oy: number; s: number } | null>(null);
+  const [, setResizeTick] = useState(0);
+  useEffect(() => { const f = () => setResizeTick((n) => n + 1); window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); }, []);
+  // 小地图画布跟当前舞台的宽高比一致，视窗框四边才留得下同样 10px 的边距（窗口改大小要跟着变）。
+  const stageRect = ctl.rect();
+  const miniH = Math.max(96, Math.min(220, Math.round(220 * stageRect.height / Math.max(1, stageRect.width))));
   useEffect(() => {
     const c = ref.current; if (!c) return; const g = c.getContext("2d")!; g.clearRect(0, 0, c.width, c.height);
     const bb = bounds(doc.nodes); if (!bb) return; const r = ctl.rect();
     const vw = { x: -view.x / view.k, y: -view.y / view.k, w: r.width / view.k, h: r.height / view.k };
-    const all = { x: Math.min(bb.x, vw.x), y: Math.min(bb.y, vw.y), w: 0, h: 0 }; all.w = Math.max(bb.x + bb.w, vw.x + vw.w) - all.x; all.h = Math.max(bb.y + bb.h, vw.y + vw.h) - all.y;
-    const s = Math.min((c.width - 20) / all.w, (c.height - 20) / all.h); const ox = 10 - all.x * s + ((c.width - 20) - all.w * s) / 2, oy = 10 - all.y * s + ((c.height - 20) - all.h * s) / 2; geo.current = { ox, oy, s };
+    // 按当前视窗定比例并居中：视窗框四边留白一致（以前用 视窗∪节点 算，框会偏到一边）。
+    const s = Math.min((c.width - 20) / vw.w, (c.height - 20) / vw.h);
+    const ox = 10 - vw.x * s + ((c.width - 20) - vw.w * s) / 2, oy = 10 - vw.y * s + ((c.height - 20) - vw.h * s) / 2; geo.current = { ox, oy, s };
     // 取色只取一次：原来在 forEach 里对每个节点各调两次 getComputedStyle（100 节点 = 200 次强制样式解析/帧）
     const cs = getComputedStyle(document.querySelector(".cn-root") || document.documentElement);
     const ink = cs.getPropertyValue("--ink").trim() || "128,128,128";
@@ -1642,8 +1648,8 @@ function Minimap() {
     g.fillStyle = `rgba(${ink},.05)`; g.fill();
     g.strokeStyle = `rgba(${ink},.8)`; g.lineWidth = 2; g.stroke();
     // theme 只为触发重画：颜色全取自 CSS 变量，主题变了要重新取
-  }, [doc, view, sel, running, theme, ctl]);
-  return <div id="mini" className="float cap"><canvas ref={ref} width={440} height={280} onClick={(e) => { const gg = geo.current; if (!gg) return; const c = e.currentTarget; const rr = c.getBoundingClientRect(); const mx = ((e.clientX - rr.left) / rr.width) * c.width, my = ((e.clientY - rr.top) / rr.height) * c.height; const wx = (mx - gg.ox) / gg.s, wy = (my - gg.oy) / gg.s; const r = ctl.rect(); const v = ctl.store.state.view; ctl.store.setView({ ...v, x: r.width / 2 - wx * v.k, y: r.height / 2 - wy * v.k }); }} /></div>;
+  }, [doc, view, sel, running, theme, ctl, miniH]);
+  return <div id="mini" className="float cap" style={{ height: miniH }}><canvas ref={ref} width={440} height={miniH * 2} onClick={(e) => { const gg = geo.current; if (!gg) return; const c = e.currentTarget; const rr = c.getBoundingClientRect(); const mx = ((e.clientX - rr.left) / rr.width) * c.width, my = ((e.clientY - rr.top) / rr.height) * c.height; const wx = (mx - gg.ox) / gg.s, wy = (my - gg.oy) / gg.s; const r = ctl.rect(); const v = ctl.store.state.view; ctl.store.setView({ ...v, x: r.width / 2 - wx * v.k, y: r.height / 2 - wy * v.k }); }} /></div>;
 }
 function BackToNodes() {
   const ctl = useCtl(); const doc = useS((s) => s.doc); const view = useThrottledView(ctl.store); void view;
