@@ -587,7 +587,7 @@ class PricingMappingTests(unittest.TestCase):
         # diamond 下 _best_tier 返回 None，会抛 AttributeError 再被兜成 503 缺价。
         from server.credits import quote
         with mock.patch.dict(os.environ, {"APIMART_TIER": "diamond"}):
-            quoted = quote.estimate("audio", "seed-audio-1.5", {"duration": 30, "text": "hi"},
+            quoted = quote.estimate("audio", "unknown-audio-model-for-test", {"duration": 30, "text": "hi"},
                                     provider="apimart")
         self.assertTrue(quoted.get("conservative"))
         self.assertGreater(float(quoted.get("cost_usd") or 0), 0.0)
