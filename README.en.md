@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.06" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.36" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://www.novai.club/docs.html">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
@@ -63,7 +63,7 @@
 
 ## Introduction
 
-NOVAI is a workbench that puts AI generation onto one infinite canvas. Images, videos, text and groups are all nodes: drag them, resize them, connect them. Generations land on the canvas as nodes, and upstream results flow straight downstream. Posters, batch image runs, storyboards and clip edits all happen on the same canvas.
+NOVAI is a workbench that puts AI generation onto one infinite canvas. Images, videos, audio, text and groups are all nodes: drag them, resize them, connect them. Generations land on the canvas as nodes, and upstream results flow straight downstream. Posters, batch image runs, storyboards and clip edits all happen on the same canvas.
 
 In 2.0 the canvas assistant is a real acting agent. State a goal and it plans across multiple turns, hands you a plan card, waits for confirmation, then creates nodes, wires them, runs generations and checks tasks on its own — every step visible on the canvas, the whole run rollbackable. Image and web-search results open in an image-studio layout for per-image review, problem locating and regeneration.
 
@@ -98,6 +98,7 @@ Models are covered by a built-in ModelScope free tier that works out of the box,
 - **Effort and quality sliders** — the home page, the canvas agent and node parameters share one "faster ↔ stronger" slider with a recommended setting and one-tap reset; the quality setting is a slider too.
 - **Frosted-glass model menu** — a two-level flyout whose second panel opens to the left of the provider list and switches as you hover, identical in light and dark.
 - **Only configured providers appear** — a provider without a key never shows up in generation nodes and is never treated as the default.
+- **Audio node** — generate speech, music and sound effects from text with Suno, FlowMusic and Seed Audio 1.5; use reference media for stem separation and video dubbing, priced per minute.
 
 ### Editing & Local Tools
 
@@ -270,31 +271,27 @@ expression follow the original motion. No subtitles, no watermark.
 
 ## Recent Updates
 
-### v2.0.06 · November 9, 2026
+### v2.0.36 · December 19, 2026
 
-- **Skill install** — the canvas agent accepts any HTTPS SKILL.md link and RedSkill identifiers (`redskill:<name>`), fetches and verifies the bundle (sha256), inlines references, and tolerates extra front-matter fields such as `version`/`author`.
-- **Marketplace** — official skills must be added before use; four RedSkill entries with Chinese names and photo covers; skill detail uses the portrait poster; "use in a new canvas" now opens the BEAT canvas.
-- **Canvas agent** — skill thumbnails in the `/` palette, My Skills and Manage Skills; deleting the `/` closes the palette; legacy smart nodes no longer degrade to sticky notes in BEAT.
-- **Updater** — Windows frees the backend port (including externally started processes) before installing, installs silently and relaunches, and shows download progress; macOS/Windows prefer the mirror and fall back to GitHub; fixed the stuck progress in Settings.
-- **Media upload** — local images/videos go to a temporary host first to avoid APIMart's upload quota; large images are capped at 2048px/900KB and videos at 720p with fallback to the original file.
-- **Bundled FFmpeg on Windows** — the installer ships FFmpeg (GPL static, with libx264) and FFprobe, so video compression, timeline editing and clipping work without system dependencies; license and source notes are included.
+- **Seed Audio 1.5** — audio nodes now support text-to-audio, stem separation and video dubbing, with reference audio, image or video; transparent per-minute pricing.
+- **Top-up** — the waiting window grows from 3 to 30 minutes without countdowns or red warnings; a timed-out payment can reopen the checkout page, and declined Alipay payments get guidance.
+- **Top-up packs** — show a CNY reference price and accepted payment methods, load in parallel with skeletons, and no longer hard-code "most popular".
+- **Fixes** — some unknown models in the diamond tier no longer report the HTTP 503 "no available price" error; new Creem customers no longer use internal usernames as their checkout full name.
 
-### v2.0.05 · November 8, 2026
+### v2.0.35 · December 19, 2026
 
-- **GIF output** — image generation can produce animated GIFs with 2–16 frames and a per-frame duration; each frame is scaled down to fit the provider's sheet limits and the actual size is shown after generation.
-- **SVG output** — the required upstream text model is filled in automatically, producing a static .svg with no scripts and no external links.
-- **Voice input** — dictate into canvas node prompts and the canvas agent; Settings → General now has a "Speech transcription" card where you pick the provider and model (falls back to the canvas agent model when unset).
-- **Marketplace** — official skills are no longer enabled by default and must be added in the marketplace (removing one only disables it); four new RedSkill entries with covers.
-- **Home navigation** — the selected block is now liquid glass that follows the pointer instead of a solid pill; portrait marketplace covers are no longer squeezed into narrow strips.
+- **Unified smart canvas** — new, recent and shared copies all open in one smart canvas; the asset library can jump to a node and paste multiple assets in one go.
+- **Audio node upgrade** — Suno advanced parameters (version, Max mode, style weight, weirdness, vocal gender, negative tags and more), duration slider and lyric modes; new Suno v6.1 / v6.1-wild and FlowMusic Lyria 4 versions.
+- **New models** — Seedance 2.6 video; HappyWan Prime 4K / 4K HDR; Muse image / video renamed.
+- **Polishing** — RGB dot-matrix generation effects, scrollable reference thumbnails, frosted-glass zoom bar and minimap.
 
-### v2.0.04 · November 8, 2026
+### v2.0.34 · December 15, 2026
 
-- **Model effort slider** — the home page, the canvas agent and node parameters share one "faster ↔ stronger" slider with a recommended setting and one-tap reset; the quality setting is the same slider.
-- **Image studio in the canvas agent** — generations and web-search results now use a studio layout, so review can inspect each image, locate it on the canvas and regenerate it; references can be filtered by source and multi-selected into the canvas.
-- **Send queue** — up to five instructions queue up while the agent is busy, each editable or pushed to the front.
-- **One-click regeneration** — when review finds problems the agent asks "regenerate?" and can redo every flawed image in one go.
-- **Seven web image sources** — Huaban, Duitang, Bing, 360, Bing Global, Pinterest and ArtStation, with optional system-proxy support.
-- **Frosted-glass model menu** — a two-level flyout whose second panel opens beside the provider list and switches on hover, in both light and dark themes.
+- **Cloud collaboration** — invite friends or share a link into the same canvas, see live edits and cursors, and sync media.
+- **Full-screen prompt editor** — open a node editor full screen, copy the prompt in one click, and still edit model and parameters.
+- **Public templates** — ten new fashion Lookbook sets; Seedream 5.5 4K, HappyWan, Kling 4.5 Preview, PixVerse V7 and more.
+
+Updates from 2.0.07 to 2.0.33 are on [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases).
 
 Full history, installers and checksums are on [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases).
 
