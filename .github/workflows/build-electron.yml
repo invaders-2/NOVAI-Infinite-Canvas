@@ -40,6 +40,7 @@ on:
       - 'release-2.0.33-final'
       - 'release-2.0.34-final'
       - 'release-2.0.35-final'
+      - 'release-2.0.36-final'
     tags:
       - 'v*'
 
