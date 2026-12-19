@@ -6487,7 +6487,17 @@ def _credits_audio_params(payload) -> dict:
         duration = float(duration or 0)
     except (TypeError, ValueError):
         duration = 0.0
-    return {"rows": 1, "duration": duration, "text": str(getattr(payload, "prompt", "") or "")}
+    params = {"rows": 1, "duration": duration, "text": str(getattr(payload, "prompt", "") or "")}
+    if apimart_is_seed_audio(getattr(payload, "model", "")):
+        from server.credits import pricing as _credits_pricing
+        for key in ("task_type", "audio_urls", "image_urls", "video_urls"):
+            value = getattr(payload, key, None)
+            if value:
+                params[key] = value
+        params["audio_spec"] = _credits_pricing.seed_audio_spec(params)
+        if not params.get("duration"):
+            params["duration"] = _credits_pricing.seed_audio_precommit_seconds(params["audio_spec"])
+    return params
 
 
 def _credits_llm_params(payload) -> dict:
@@ -31853,6 +31863,17 @@ class CanvasAudioRequest(BaseModel):
     style_weight: Optional[float] = None
     weirdness_constraint: Optional[float] = None
     audio_weight: Optional[float] = None
+    # Seed Audio 1.5 的独立音频接口（/v1/audios/generations）：task_type=generate / separate / dubbing。
+    # 其它音频模型忽略这些字段（它们走 /v1/music/generations）。
+    task_type: str = ""
+    audio_urls: List[str] = []
+    image_urls: List[str] = []
+    video_urls: List[str] = []
+    output_format: str = ""
+    include: List[str] = []
+    watermark: Optional[bool] = None
+    audio_config: Optional[Dict[str, Any]] = None
+    dubbing_config: Optional[Dict[str, Any]] = None
 
 
 class CanvasTTSRequest(BaseModel):
@@ -31887,6 +31908,10 @@ APIMART_AUDIO_MODEL_CAPS = {
              "versions": APIMART_SUNO_VERSIONS, "suno_controls": True},
     "flowmusic": {"kinds": ("音乐",), "versions": APIMART_FLOWMUSIC_VERSIONS},
     "gpt-4o-mini-tts": {"kinds": ("配音",), "voices": APIMART_TTS_VOICES},
+    # Seed Audio 1.5（APIMart /v1/audios/generations）：文字/参考素材生成音频。
+    # kinds 刻意不写「配音」——前端的 TTS 判定按 kinds 里的子串走 /api/canvas-tts，
+    # 而这个模型的接口是独立的 audio 任务接口（/api/canvas-audio 分支）。
+    "seed-audio-1.5": {"kinds": ("音频生成", "音频分轨", "视频翻配")},
 }
 APIMART_TTS_FORMAT_EXTS = {"wav": ".wav", "opus": ".opus", "aac": ".aac", "flac": ".flac", "pcm": ".pcm"}
 APIMART_TTS_SPEED_MIN = 0.25
@@ -31958,6 +31983,62 @@ def apimart_audio_submit_body(model, payload):
     return body
 
 
+APIMART_SEED_AUDIO_MODEL = "seed-audio-1.5"
+APIMART_SEED_AUDIO_TASK_TYPES = ("generate", "separate", "dubbing")
+APIMART_SEED_AUDIO_OUTPUT_FORMATS = ("mp3", "wav", "pcm", "ogg_opus")
+
+
+def apimart_is_seed_audio(model) -> bool:
+    return str(model or "").strip().lower() == APIMART_SEED_AUDIO_MODEL
+
+
+def apimart_seed_audio_task_type(payload) -> str:
+    value = str(getattr(payload, "task_type", "") or "").strip().lower() or "generate"
+    if value not in APIMART_SEED_AUDIO_TASK_TYPES:
+        raise HTTPException(status_code=400, detail=
+                            "task_type 只能是 generate / separate / dubbing")
+    return value
+
+
+def apimart_seed_audio_submit_body(payload) -> dict:
+    """Seed Audio 1.5 提交体（POST /v1/audios/generations）。
+
+    文档：generate / separate 的 prompt 必填；dubbing 的 prompt 必须省略。
+    generate 可带 audio_urls / image_urls / video_urls；separate 只认 audio_urls；
+    dubbing 必填 video_urls + dubbing_config.target_language。"""
+    task_type = apimart_seed_audio_task_type(payload)
+    prompt = str(getattr(payload, "prompt", "") or "").strip()
+    body: Dict[str, Any] = {"model": APIMART_SEED_AUDIO_MODEL, "task_type": task_type}
+    if task_type != "dubbing" and prompt:
+        body["prompt"] = prompt
+    for key in ("audio_urls", "image_urls", "video_urls"):
+        values = [str(item or "").strip() for item in (getattr(payload, key, None) or [])]
+        values = [item for item in values if item]
+        if values:
+            body[key] = values
+    fmt = str(getattr(payload, "output_format", "") or "").strip().lower()
+    if fmt:
+        if fmt not in APIMART_SEED_AUDIO_OUTPUT_FORMATS:
+            raise HTTPException(status_code=400, detail=
+                                "output_format 只能是 mp3 / wav / pcm / ogg_opus")
+        body["output_format"] = fmt
+    include = [str(item or "").strip() for item in (getattr(payload, "include", None) or [])]
+    include = [item for item in include if item]
+    if include:
+        body["include"] = include
+    if getattr(payload, "watermark", None):
+        body["watermark"] = True
+    for key in ("audio_config", "dubbing_config"):
+        value = getattr(payload, key, None)
+        if isinstance(value, dict) and value:
+            body[key] = value
+    if task_type == "dubbing":
+        dubbing = body.get("dubbing_config") or {}
+        if not str((dubbing or {}).get("target_language") or "").strip():
+            raise HTTPException(status_code=400, detail="视频翻配必须传 dubbing_config.target_language（如 zh）")
+    return body
+
+
 def apimart_music_url(base_url, path):
     base = str(base_url or "").strip().rstrip("/")
     return f"{base}{path}" if base.endswith("/v1") else f"{base}/v1{path}"
@@ -31966,6 +32047,12 @@ def apimart_music_url(base_url, path):
 def apimart_music_task_url(base_url, task_id):
     quoted = urllib.parse.quote(str(task_id or "").strip(), safe="")
     return f"{apimart_music_url(base_url, '/music/tasks/' + quoted)}?language=zh"
+
+
+def apimart_seed_audio_task_url(base_url, task_id):
+    """Seed Audio 1.5 走通用的 /v1/tasks/{id}（不是音乐那族的 /v1/music/tasks/）。"""
+    quoted = urllib.parse.quote(str(task_id or "").strip(), safe="")
+    return f"{apimart_music_url(base_url, '/tasks/' + quoted)}?language=zh"
 
 
 def apimart_music_data(raw):
@@ -32004,6 +32091,49 @@ def apimart_music_audio_urls(raw):
             if any(str(c or "").strip().startswith(("http://", "https://")) for c in candidates):
                 break
     return urls
+
+
+def apimart_seed_audio_urls(raw):
+    """Seed Audio 1.5 结果 → 音频 URL 列表（data.result.audios[0].url / .items）。
+    文档里 audios[0].url 是「音频 URL 列表」；分轨还会有 items（speaker/sfx/bgm/composite）。"""
+    data = apimart_music_data(raw)
+    result = data.get("result") if isinstance(data.get("result"), dict) else {}
+    urls: List[str] = []
+
+    def add(value):
+        if isinstance(value, str):
+            text = value.strip()
+            if text.startswith(("http://", "https://")) and text not in urls:
+                urls.append(text)
+        elif isinstance(value, list):
+            for item in value:
+                add(item)
+        elif isinstance(value, dict):
+            add(value.get("url"))
+
+    audios = result.get("audios")
+    if isinstance(audios, list):
+        for entry in audios:
+            if isinstance(entry, dict):
+                add(entry.get("url"))
+                for item in (entry.get("items") or []):
+                    if isinstance(item, dict):
+                        add(item.get("url"))
+            else:
+                add(entry)
+    if not urls:
+        add(result.get("audio_url"))
+        add(result.get("audio_urls"))
+    return urls
+
+
+def apimart_seed_audio_duration_seconds(raw):
+    """data.duration_ms 是计费时长（分轨为各轨之和）：返回秒数，无值返回 0。"""
+    data = apimart_music_data(raw)
+    try:
+        return round(float(data.get("duration_ms") or 0) / 1000.0, 3)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 APIMART_MUSIC_PLACEHOLDER_TITLES = {"untitled", "untitled track", "audio"}
@@ -32173,8 +32303,8 @@ def save_tts_audio_to_output(content, ext=".wav", prefix="tts_"):
     return output_url_for(filename)
 
 
-async def apimart_wait_music_task(client, provider, base_url, task_id, disconnect_check=None):
-    url = apimart_music_task_url(base_url, task_id)
+async def apimart_wait_music_task(client, provider, base_url, task_id, disconnect_check=None, task_url=None):
+    url = task_url or apimart_music_task_url(base_url, task_id)
     deadline = time.monotonic() + APIMART_MUSIC_TIMEOUT
     delay = APIMART_MUSIC_FIRST_DELAY
     last_payload = {}
@@ -32313,8 +32443,9 @@ async def generate_canvas_audio(payload: CanvasAudioRequest):
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
     model = str(payload.model or "").strip() or "suno"
-    body = apimart_audio_submit_body(model, payload)
-    submit_url = apimart_music_url(base_url, "/music/generations")
+    seed_audio = apimart_is_seed_audio(model)
+    body = apimart_seed_audio_submit_body(payload) if seed_audio else apimart_audio_submit_body(model, payload)
+    submit_url = apimart_music_url(base_url, "/audios/generations" if seed_audio else "/music/generations")
     timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=20.0)
     try:
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=timeout, follow_redirects=True) as client:
@@ -32335,16 +32466,21 @@ async def generate_canvas_audio(payload: CanvasAudioRequest):
             if not task_id:
                 preview = json.dumps(raw, ensure_ascii=False)[:300] if isinstance(raw, (dict, list)) else str(raw)[:300]
                 raise HTTPException(status_code=502, detail=f"音频接口没有返回任务 ID：{preview}")
-            result = await apimart_wait_music_task(client, provider, base_url, task_id)
+            if seed_audio:
+                result = await apimart_wait_music_task(
+                    client, provider, base_url, task_id,
+                    task_url=apimart_seed_audio_task_url(base_url, task_id))
+            else:
+                result = await apimart_wait_music_task(client, provider, base_url, task_id)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=exc.response.status_code, detail=f"音频接口错误：{apimart_audio_error_text(exc.response)}") from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"请求音频接口失败：{type(exc).__name__}: {exc}") from exc
-    urls = apimart_music_audio_urls(result)
+    urls = apimart_seed_audio_urls(result) if seed_audio else apimart_music_audio_urls(result)
     if not urls:
         preview = json.dumps(result, ensure_ascii=False)[:300] if isinstance(result, (dict, list)) else str(result)[:300]
         raise HTTPException(status_code=502, detail=f"音频任务完成但没有返回音频地址：{preview}")
-    audios = [await save_remote_audio_to_output(url) for url in urls[:4]]
+    audios = [await save_remote_audio_to_output(url) for url in urls[:8 if seed_audio else 4]]
     title = apimart_music_title(result, payload)
     cost = apimart_music_cost(result)
     first = audios[0]

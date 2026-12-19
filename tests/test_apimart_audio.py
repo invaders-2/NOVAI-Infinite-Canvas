@@ -1,5 +1,6 @@
 """画布音频节点（POST /api/canvas-audio）：提交体映射 / 任务 URL / 结果解析（纯函数）。"""
 from types import SimpleNamespace
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -129,6 +130,67 @@ class ApimartAudioUrlTests(unittest.TestCase):
         self.assertEqual(main.apimart_music_cost(raw), {"cost": 0.0123, "credits_cost": 0.123})
         self.assertEqual(main.apimart_music_cost({"data": {"status": "completed"}}), {})
         self.assertEqual(main.apimart_music_cost({}), {})
+
+
+class SeedAudio15Tests(unittest.TestCase):
+
+    def test_submit_body_generate_passes_all_supported_fields(self):
+        body = main.apimart_seed_audio_submit_body(payload(
+            model="seed-audio-1.5", prompt="发一段音效", task_type="generate",
+            audio_urls=["https://x/a.wav"], output_format="ogg_opus", include=["subtitles.srt"],
+            watermark=True, audio_config={"speech_rate": 10}))
+        self.assertEqual(body["model"], "seed-audio-1.5")
+        self.assertEqual(body["task_type"], "generate")
+        self.assertEqual(body["prompt"], "发一段音效")
+        self.assertEqual(body["audio_urls"], ["https://x/a.wav"])
+        self.assertEqual(body["output_format"], "ogg_opus")
+        self.assertEqual(body["include"], ["subtitles.srt"])
+        self.assertIs(body["watermark"], True)
+        self.assertEqual(body["audio_config"], {"speech_rate": 10})
+
+    def test_submit_body_separate_keeps_prompt_and_audio(self):
+        body = main.apimart_seed_audio_submit_body(payload(
+            model="seed-audio-1.5", prompt="拆成人声和伴奏", task_type="separate",
+            audio_urls=["https://x/mix.wav"]))
+        self.assertEqual(body["task_type"], "separate")
+        self.assertEqual(body["prompt"], "拆成人声和伴奏")
+
+    def test_submit_body_dubbing_omits_prompt_and_needs_target_language(self):
+        body = main.apimart_seed_audio_submit_body(payload(
+            model="seed-audio-1.5", prompt="不该发出去", task_type="dubbing",
+            video_urls=["https://x/talk.mp4"], dubbing_config={"target_language": "en"}))
+        self.assertEqual(body["task_type"], "dubbing")
+        self.assertNotIn("prompt", body)
+        self.assertEqual(body["dubbing_config"], {"target_language": "en"})
+        with self.assertRaises(main.HTTPException):
+            main.apimart_seed_audio_submit_body(payload(task_type="dubbing", video_urls=["https://x/talk.mp4"]))
+
+    def test_invalid_task_type_and_format_are_400(self):
+        with self.assertRaises(main.HTTPException):
+            main.apimart_seed_audio_submit_body(payload(task_type="nope"))
+        with self.assertRaises(main.HTTPException):
+            main.apimart_seed_audio_submit_body(payload(output_format="exe"))
+
+    def test_task_url_uses_generic_tasks_path(self):
+        self.assertEqual(main.apimart_seed_audio_task_url("https://api.apib.ai/v1", "task_sa"),
+                         "https://api.apib.ai/v1/tasks/task_sa?language=zh")
+
+    def test_result_urls_from_audios_url_list_and_items(self):
+        raw = {"code": 200, "data": {"status": "completed", "duration_ms": 12345, "result": {
+            "audios": [{"url": ["https://x/a.mp3", "https://x/b.mp3"],
+                         "items": [{"url": "https://x/c.mp3", "type": "speaker"}]}],
+            "dubbed_video": {"url": "https://x/v.mp4"}}}}
+        self.assertEqual(main.apimart_seed_audio_urls(raw),
+                         ["https://x/a.mp3", "https://x/b.mp3", "https://x/c.mp3"])
+        self.assertEqual(main.apimart_seed_audio_duration_seconds(raw), 12.345)
+
+    def test_caps_kinds_do_not_look_like_tts(self):
+        kinds = main.APIMART_AUDIO_MODEL_CAPS["seed-audio-1.5"]["kinds"]
+        self.assertIn("音频生成", kinds)
+        self.assertIn("音频分轨", kinds)
+        self.assertIn("视频翻配", kinds)
+        for kind in kinds:
+            self.assertIsNone(re.search(r"tts|speech|配音|voice", kind, re.I))
 
 
 class ApimartAudioSourceTests(unittest.TestCase):

@@ -297,6 +297,45 @@ def _audio_spec_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
 
 
+SEED_AUDIO_MODEL = "seed-audio-1.5"
+
+
+def seed_audio_spec(params: Optional[Dict[str, Any]] = None) -> str:
+    """Seed Audio 1.5 计费档：按 task_type 与参考素材类型选档。
+
+    APIMart 定价接口 billing_tiers：text / reference / reference-video /
+    separate / dubbing。generate 带参考视频最贵（0.9 USD/min），不能按默认
+    text 档（0.15）卖；分轨 / 翻配也各有自己的分钟价。
+    """
+    data = params or {}
+    explicit = _audio_spec_key(data.get("audio_spec"))
+    if explicit in ("text", "reference", "referencevideo", "separate", "dubbing"):
+        return "reference-video" if explicit == "referencevideo" else explicit
+    task_type = str(data.get("task_type") or "generate").strip().lower()
+    if task_type == "separate":
+        return "separate"
+    if task_type == "dubbing":
+        return "dubbing"
+    if data.get("video_urls"):
+        return "reference-video"
+    if data.get("audio_urls") or data.get("image_urls"):
+        return "reference"
+    return "text"
+
+
+# 官方模型页：单次最长 6 分钟；分轨单轨 ≤6 分钟、多轨累计 ≤36 分钟。
+# APIMart 文档写明「提交时按任务上限预扣，完成后按实际音频时长结算」，没给 duration
+# 时按这个上限估，免得只按 1 分钟预扣、实际 6 分钟把账户扣穿。
+SEED_AUDIO_PRECOMMIT_SECONDS = {
+    "text": 360, "reference": 360, "reference-video": 360, "dubbing": 360,
+    "separate": 2160,
+}
+
+
+def seed_audio_precommit_seconds(spec: str) -> float:
+    return float(SEED_AUDIO_PRECOMMIT_SECONDS.get(str(spec or "").strip().lower(), 360))
+
+
 def pick_audio_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     # per_minute 是 whisper-1 这类转写模型的上游单位（2026-11-26 定价接口 billing_type=per_minute）
     tiers = [tier for tier in record.get("tiers") or []
@@ -304,6 +343,11 @@ def pick_audio_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = N
     if not tiers:
         return None
     params = params or {}
+    if str(record.get("id") or "").strip().lower() == SEED_AUDIO_MODEL:
+        want = _audio_spec_key(seed_audio_spec(params))
+        for tier in tiers:
+            if _audio_spec_key(tier.get("spec")) == want:
+                return tier
     version = _audio_spec_key(params.get("version"))
     max_mode = _audio_flag(params.get("max_mode"))
     if version or max_mode:

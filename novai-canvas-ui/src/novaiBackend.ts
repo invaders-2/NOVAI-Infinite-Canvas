@@ -1380,6 +1380,9 @@ export function createNovaiBackend(): CanvasBackend {
       const selected = splitModel(req.model.id);
       const params = req.params as any;
       const tts = /tts|speech|voice|gpt-audio|audio-preview/i.test(selected.model) || (req.model.kinds || []).some((item) => /tts|speech|配音|voice/i.test(String(item || "")));
+      // Seed Audio 1.5 是独立的 /v1/audios/generations 协议（不是 TTS，也不是 /v1/music/generations）
+      const seedAudio = /^seed-audio-1\.5$/i.test(selected.model);
+      const seedTaskType = seedAudio ? (params.kind === "音频分轨" ? "separate" : params.kind === "视频翻配" ? "dubbing" : "generate") : "";
       const endpoint = tts ? "/api/canvas-tts" : "/api/canvas-audio";
       // 音色：caps 的 voices 第一项作默认（不再写死 alloy）；模型没声明时交给后端默认
       const voices = (req.model.voices || []).map((item) => String(item || "").trim()).filter(Boolean);
@@ -1406,8 +1409,30 @@ export function createNovaiBackend(): CanvasBackend {
       const lyricMode = String(params.lyricMode || (params.kind === "音乐" ? "custom" : "auto"));
       const custom = lyricMode !== "auto";
       const instrumental = lyricMode === "instrumental";
+      // Seed Audio 1.5 的输入素材：@ 引用的节点已经在上面的 refs 里上传过。
+      // 文档：generate 的参考图不能和 audio/video 同用；audio 最多 6 项，image/video 各 1 项。
+      const seedRefs = seedAudio ? (
+        refs.some((r) => r.kind === "image")
+          ? { image_urls: refs.filter((r) => r.kind === "image").map((r) => r.url).slice(0, 1) }
+          : {
+              audio_urls: refs.filter((r) => r.kind === "audio").map((r) => r.url).slice(0, 6),
+              ...(refs.some((r) => r.kind === "video")
+                ? { video_urls: refs.filter((r) => r.kind === "video").map((r) => r.url).slice(0, 1) }
+                : {}),
+            }
+      ) : {};
+      const seedPayload = seedAudio ? {
+        ...(seedTaskType === "dubbing" ? {} : { prompt: req.resolvedPrompt }),
+        provider_id: selected.provider,
+        model: selected.model,
+        task_type: seedTaskType,
+        ...seedRefs,
+        ...(seedTaskType === "dubbing" ? { dubbing_config: { target_language: "zh" } } : {}),
+      } : null;
       const payload = tts
         ? { input: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, ...(voice ? { voice } : {}), response_format: "wav" }
+        : seedPayload
+        ? seedPayload
         : { prompt: req.resolvedPrompt, provider_id: selected.provider, model: selected.model, custom, instrumental, ...advanced, ...(seconds ? (flowMusic ? { length: seconds } : { duration: seconds }) : {}) };
       const result = await request(endpoint, { ...jsonBody(payload), signal });
       const outputs = (Array.isArray(result.audios) ? result.audios : []).map((row: any) => ({ url: urlOf(row), dur: Number(row?.duration) || undefined, meta: { model: req.model.name, at: Date.now() } })).filter((output: GenOutput) => output.url);
