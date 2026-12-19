@@ -375,6 +375,7 @@ async function main() {
         assert.ok(!rechargeVue.includes('3 分钟'), '充值页不得残留 3 分钟文案');
         assert.ok(rechargeVue.includes('付款后 5 分钟仍未到账，把订单号发到 support@novai.site'), '等待页帮助区应是 5 分钟中性文案');
         assert.ok(rechargeVue.includes('支持支付宝、Visa、Mastercard 付款 · 美元结算，由 Creem 安全收款'), '档位页应有支付方式说明');
+        assert.strictEqual((rechargeVue.match(/由 Creem 安全收款/g) || []).length, 1, '由 Creem 安全收款只应出现一次，不能与下方说明重复');
         assert.ok(rechargeVue.includes('formatCnyReference(pack.amountUsd)'), '每张卡应取人民币参考价');
         assert.ok(rechargeVue.includes('支付宝提示"被银行拒绝"怎么办？'), 'FAQ 应有支付宝被拒问题');
         assert.ok(rechargeVue.includes('支付宝付海外商户时会从绑定的银行卡扣款，部分银行卡不支持境外交易。在支付宝付款页换一张支持境外交易的银行卡或信用卡再付即可，已失败的那次不会扣钱。'), 'FAQ 应有支付宝被拒定稿答案');

@@ -537,7 +537,7 @@ onBeforeUnmount(() => {
                     <span>支持支付宝、Visa、Mastercard 付款 · 美元结算，由 Creem 安全收款</span>
                 </p>
                 <div class="rc-note-row">
-                    <span>支付后自动到账，由 Creem 安全收款。</span>
+                    <span>支付后自动到账。</span>
                     <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
                 </div>
             </div>
