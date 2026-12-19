@@ -582,6 +582,17 @@ class PricingMappingTests(unittest.TestCase):
         self.assertEqual(quoted.get("pricing_source"), "conservative")
         self.assertTrue(quoted.get("conservative_reason"))
 
+    def test_unknown_audio_conservative_fallback_works_under_diamond_tier(self):
+        # 网关线上用 APIMART_TIER=diamond。conservative 记录如果只有 gold 档，
+        # diamond 下 _best_tier 返回 None，会抛 AttributeError 再被兜成 503 缺价。
+        from server.credits import quote
+        with mock.patch.dict(os.environ, {"APIMART_TIER": "diamond"}):
+            quoted = quote.estimate("audio", "seed-audio-1.5", {"duration": 30, "text": "hi"},
+                                    provider="apimart")
+        self.assertTrue(quoted.get("conservative"))
+        self.assertGreater(float(quoted.get("cost_usd") or 0), 0.0)
+        self.assertGreater(float(quoted.get("price_usd") or 0), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

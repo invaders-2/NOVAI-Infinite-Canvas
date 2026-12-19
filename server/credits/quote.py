@@ -54,24 +54,32 @@ def _conservative_record(category: str) -> Dict[str, Any]:
     if category == "chat":
         input_usd = float(values.get("input_usd") or 0.0)
         output_usd = float(values.get("output_usd") or input_usd)
+        input_tier = {"spec": "input", "unit": "per_1m_tokens"}
+        output_tier = {"spec": "output", "unit": "per_1m_tokens"}
+        for name in config.VALID_TIERS:
+            input_tier[name] = {"usd": input_usd}
+            output_tier[name] = {"usd": output_usd}
         return {
             "id": "conservative:chat",
             "category": "chat",
             "billing": "per_1m_tokens",
-            "tiers": [
-                {"spec": "input", "unit": "per_1m_tokens", "gold": {"usd": input_usd}},
-                {"spec": "output", "unit": "per_1m_tokens", "gold": {"usd": output_usd}},
-            ],
+            "tiers": [input_tier, output_tier],
             "token_rates": {},
         }
     usd = float(values.get("usd") or 0.0)
     unit = str(values.get("unit") or ("per_call" if category == "audio" else "per_second" if category == "video" else "per_image"))
     spec = str(values.get("source_spec") or "conservative")
+    # 保守价是「该类型最高价」，不随 APIMART_TIER 打折；四个档位都要有一份。
+    # 只写 gold 的话，云网关默认的 APIMART_TIER=diamond 下 _tier_usd 取不到值 →
+    # _best_tier 返回 None → 下面 tier.get(...) 抛 AttributeError → 未知模型全被兜成 503 缺价。
+    tier = {"spec": "conservative:%s" % spec, "unit": unit}
+    for name in config.VALID_TIERS:
+        tier[name] = {"usd": usd}
     return {
         "id": "conservative:%s" % category,
         "category": category,
         "billing": unit,
-        "tiers": [{"spec": "conservative:%s" % spec, "unit": unit, "gold": {"usd": usd}}],
+        "tiers": [tier],
         "token_rates": {},
     }
 
