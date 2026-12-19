@@ -18,7 +18,7 @@ import {
     POLL_MAX_MS,
     createOrderPoller,
     debtLineMessage,
-    formatCountdown,
+    formatCnyReference,
     formatCredits,
     formatPackUsd,
     isOrderPaid,
@@ -57,7 +57,6 @@ const buyBusy = ref(false);
 const buyError = ref('');
 const activeOrder = ref({ orderId: '', checkoutUrl: '', credits: 0, amountUsd: 0 });
 const helpShown = ref(false);
-const remainingMs = ref(POLL_MAX_MS);
 const paidCredits = ref(0);
 const timeoutMsg = ref('');
 
@@ -78,11 +77,15 @@ const FAQS = [
     },
     {
         q: '充值后多久到账？',
-        a: 'Creem 支付成功后通常几秒钟自动到账，不需要刷新页面。超过 3 分钟仍未到账，把订单号发给支持邮箱处理。',
+        a: 'Creem 支付成功后通常几秒钟自动到账，不需要刷新页面。付款后 5 分钟仍未到账，把订单号发到 support@novai.site 处理。',
     },
     {
         q: '支持哪些支付方式？',
-        a: '由 Creem 托管收银台，支持常见信用卡与借记卡，具体方式以收银台页面为准。',
+        a: '由 Creem 托管收银台，支持支付宝、Visa、Mastercard 等，具体方式以收银台页面为准。',
+    },
+    {
+        q: '支付宝提示"被银行拒绝"怎么办？',
+        a: '支付宝付海外商户时会从绑定的银行卡扣款，部分银行卡不支持境外交易。在支付宝付款页换一张支持境外交易的银行卡或信用卡再付即可，已失败的那次不会扣钱。',
     },
     {
         q: '可以退款吗？',
@@ -100,7 +103,6 @@ const balanceText = computed(() => (cloud.balance === null ? '—' : formatCredi
 const monthUsedText = computed(() => formatCredits(cloud.monthUsedCredits));
 const debtLine = computed(() => debtLineMessage(cloud));
 const refundUrl = computed(() => (baseUrl.value ? baseUrl.value + '/refund' : ''));
-const countdownText = computed(() => formatCountdown(remainingMs.value));
 
 function monthKeyFromTs(ts) {
     const n = Number(ts);
@@ -243,11 +245,7 @@ async function loadPacks() {
 }
 
 async function loadBilling() {
-    if (!cloud.loggedIn) {
-        orders.value = [];
-        charges.value = [];
-        return;
-    }
+    // 与 loadCloud 并行发出；未登录或 401 时下面两个请求各自兜底为空数组。
     ordersLoading.value = true;
     chargesLoading.value = true;
     try {
@@ -270,7 +268,6 @@ async function loadBilling() {
 
 function startOrderPolling(order) {
     stopPolling();
-    remainingMs.value = POLL_MAX_MS;
     poller = createOrderPoller({
         orderId: order.orderId,
         intervalMs: POLL_INTERVAL_MS,
@@ -295,7 +292,6 @@ function startOrderPolling(order) {
             }
             return { paid: false };
         },
-        onTick: (left) => { remainingMs.value = left; },
         onPaid: async (res) => {
             paidCredits.value = Number(res && res.credits) || Number(order.credits) || 0;
             flowState.value = 'paid';
@@ -397,8 +393,7 @@ onMounted(async () => {
     selectedMonth.value = currentMonthKey();
     window.addEventListener('keydown', onKeydown, true);
     applySection(state.rechargeSection, state.rechargeSection !== 'packs');
-    await loadCloud({ force: true });
-    await Promise.allSettled([loadPacks(), loadBilling()]);
+    await Promise.allSettled([loadCloud({ force: true }), loadPacks(), loadBilling()]);
 });
 
 onBeforeUnmount(() => {
@@ -443,7 +438,27 @@ onBeforeUnmount(() => {
                 <button type="button" class="rc-inline-link" @click="loadPacks">重试</button>
             </p>
             <p v-else-if="!packsConfigured && packs.length" class="rc-info-banner">充值暂未开放，可以先使用「自带 Key」继续创作。</p>
-            <p v-else-if="packsLoading && !packs.length" class="rc-info-banner">正在读取充值档位…</p>
+            <p v-if="packsLoading && !packs.length" class="rc-sr-only" role="status">正在读取充值档位…</p>
+
+            <!-- 档位未回来时：4 张与真实卡同尺寸的磨砂骨架占位卡 -->
+            <div v-if="packsLoading && !packs.length" class="rc-packs rc-skeleton-packs" aria-hidden="true">
+                <article v-for="n in 4" :key="'sk-' + n" class="rc-card rc-skeleton-card">
+                    <div class="rc-cprice"><div class="rc-sk rc-sk-price"></div></div>
+                    <div class="rc-cny"><div class="rc-sk rc-sk-cny"></div></div>
+                    <div class="rc-csub"><div class="rc-sk rc-sk-sub"></div></div>
+                    <div class="rc-cest">
+                        <div class="rc-sk rc-sk-est-line"></div>
+                        <div class="rc-sk rc-sk-est-line rc-sk-est-short"></div>
+                    </div>
+                    <ul class="rc-cul rc-skeleton-cul">
+                        <li v-for="line in 3" :key="line">
+                            <div class="rc-sk rc-sk-dot"></div>
+                            <div class="rc-sk rc-sk-line"></div>
+                        </li>
+                    </ul>
+                    <div class="rc-sk rc-sk-btn"></div>
+                </article>
+            </div>
 
             <!-- 前四档 -->
             <div v-if="primaryPacks.length" class="rc-packs">
@@ -455,6 +470,7 @@ onBeforeUnmount(() => {
                     :aria-disabled="!packAvailable(pack) ? 'true' : undefined">
                     <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
                     <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
+                    <div class="rc-cny">{{ formatCnyReference(pack.amountUsd) }}</div>
                     <div class="rc-csub">到账 {{ formatCredits(pack.credits) }} 积分</div>
                     <div v-if="packHasEstimate(pack)" class="rc-cest">
                         <span v-if="pack.estImages !== null">约 {{ formatCredits(pack.estImages) }} 张图</span>
@@ -486,6 +502,7 @@ onBeforeUnmount(() => {
                                 :aria-disabled="!packAvailable(pack) ? 'true' : undefined">
                                 <span v-if="packBadge(pack)" class="rc-badge">{{ packBadge(pack) }}</span>
                                 <div class="rc-cprice"><span class="cur">$</span>{{ formatPackUsd(pack.amountUsd) }}</div>
+                                <div class="rc-cny">{{ formatCnyReference(pack.amountUsd) }}</div>
                                 <div class="rc-csub">到账 {{ formatCredits(pack.credits) }} 积分</div>
                                 <div v-if="packHasEstimate(pack)" class="rc-cest">
                                     <span v-if="pack.estImages !== null">约 {{ formatCredits(pack.estImages) }} 张图</span>
@@ -515,6 +532,10 @@ onBeforeUnmount(() => {
 
             <div class="rc-notes">
                 <p v-if="hasAnyPackEstimate" class="rc-est-note">按 Seedream 5.5 图片与 Seedance 2.5 的 5 秒视频实价估算，积分全部模型通用，实际以所选模型和分辨率为准。</p>
+                <p class="rc-pay-note">
+                    <NvIcon name="wallet" />
+                    <span>支持支付宝、Visa、Mastercard 付款 · 美元结算，由 Creem 安全收款</span>
+                </p>
                 <div class="rc-note-row">
                     <span>支付后自动到账，由 Creem 安全收款。</span>
                     <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
@@ -630,9 +651,8 @@ onBeforeUnmount(() => {
         <section v-if="flowState" class="rc-flow" role="status" aria-live="polite">
             <div v-if="flowState === 'waiting'" class="rc-flow-card">
                 <div class="rc-spinner" aria-hidden="true"></div>
-                <h2>已打开 Creem 收银台</h2>
-                <p>支付完成后积分自动到账</p>
-                <div class="rc-timer mono">{{ countdownText }}</div>
+                <h2>在浏览器里完成付款</h2>
+                <p>付完会自动到账，用手机支付宝扫码也可以，不用着急。</p>
                 <div class="rc-flow-acts">
                     <button type="button" class="rc-btn-pill" @click="openExternal(activeOrder.checkoutUrl)">重新打开支付页</button>
                     <button type="button" class="rc-btn-ghost" @click="helpShown = !helpShown">支付遇到问题</button>
@@ -640,7 +660,8 @@ onBeforeUnmount(() => {
                 <div v-if="helpShown" class="rc-flow-help">
                     <span>订单号 <b class="mono">{{ activeOrder.orderId || '—' }}</b></span>
                     <button v-if="activeOrder.orderId" type="button" class="rc-inline-link" @click="copyText(activeOrder.orderId, '已复制订单号')">复制</button>
-                    <p>3 分钟仍未到账请把订单号发到 support@novai.site</p>
+                    <p>付款后 5 分钟仍未到账，把订单号发到 support@novai.site</p>
+                    <p class="rc-flow-tip">支付宝被拒：付海外商户时会从绑定的银行卡扣款，部分银行卡不支持境外交易。在支付宝付款页换一张支持境外交易的银行卡或信用卡再付即可，已失败的那次不会扣钱。</p>
                 </div>
                 <button type="button" class="rc-flow-back" @click="exitFlow">返回档位</button>
             </div>
@@ -655,8 +676,9 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-else-if="flowState === 'timeout'" class="rc-flow-card">
-                <div class="rc-warn-icon"><NvIcon name="alert" /></div>
-                <h2>暂未查询到到账</h2>
+                <div class="rc-timeout-icon"><NvIcon name="clock" /></div>
+                <h2>还没有收到付款</h2>
+                <p>如果已经付了，点「继续查询」；还没付可以重新打开支付页。</p>
                 <p class="rc-timeout-msg">{{ timeoutMsg || pollingTimeoutMessage(activeOrder.orderId) }}</p>
                 <div v-if="activeOrder.orderId" class="rc-order-box">
                     <span>订单号 <b class="mono">{{ activeOrder.orderId }}</b></span>
@@ -664,6 +686,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="rc-flow-acts">
                     <button type="button" class="rc-btn-pill" @click="retryPolling">继续查询</button>
+                    <button type="button" class="rc-btn-ghost" @click="openExternal(activeOrder.checkoutUrl)">重新打开支付页</button>
                     <button type="button" class="rc-btn-ghost" @click="exitFlow">返回档位</button>
                 </div>
             </div>
@@ -756,6 +779,7 @@ onBeforeUnmount(() => {
 }
 .rc-cprice .cur { font-size: 20px; font-weight: 500; color: var(--ink-3); }
 .rc-csub { font: 400 13px/1.4 var(--font-mono); color: var(--ink-2); }
+.rc-cny { margin: -1px 0 6px; font: 400 12px/1.4 var(--font-sans); color: var(--ink-3); }
 .rc-cest {
     margin-top: 14px; padding-top: 12px;
     display: flex; flex-direction: column; gap: 4px;
@@ -778,6 +802,27 @@ onBeforeUnmount(() => {
 .rc-buy:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--shadow-lift); opacity: 0.92; }
 .rc-buy:active:not(:disabled) { transform: scale(0.985); }
 .rc-buy:disabled { background: var(--fill-2); color: var(--ink-4); opacity: 1; cursor: default; transform: none; box-shadow: none; }
+
+/* 档位加载骨架：与真实卡同尺寸，磨砂底、无描边 */
+.rc-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.rc-skeleton-card {
+    background: var(--glass);
+    backdrop-filter: blur(44px) saturate(190%); -webkit-backdrop-filter: blur(44px) saturate(190%);
+    box-shadow: var(--shadow-float);
+    pointer-events: none;
+}
+.rc-skeleton-card:hover { transform: none; box-shadow: var(--shadow-float); }
+.rc-sk { border-radius: 999px; background: var(--fill-2); animation: rc-skeleton-pulse 1.3s ease-in-out infinite; }
+.rc-sk-price { width: 86px; height: 38px; border-radius: 10px; }
+.rc-sk-cny { width: 58px; height: 16.8px; }
+.rc-sk-sub { width: 118px; height: 18.19px; }
+.rc-sk-est-line { width: 82%; height: 16.8px; }
+.rc-sk-est-short { width: 46%; }
+.rc-skeleton-cul li { height: 18px; }
+.rc-sk-dot { width: 13px; height: 13px; border-radius: 50%; flex: none; }
+.rc-sk-line { width: 68%; height: 12px; }
+.rc-sk-btn { width: 100%; height: 42px; }
+@keyframes rc-skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
 /* 更多档位折叠 */
 .rc-more {
@@ -810,6 +855,11 @@ onBeforeUnmount(() => {
 .rc-est-note {
     margin: 0; font: 400 12px/1.6 var(--font-sans); color: var(--ink-3);
 }
+.rc-pay-note {
+    margin: 0; display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;
+    font: 400 12px/1.6 var(--font-sans); color: var(--ink-3);
+}
+.rc-pay-note :deep(.nv-i) { width: 15px; height: 15px; color: #1677ff; flex: none; }
 .rc-note-row {
     display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
 }
@@ -960,18 +1010,18 @@ onBeforeUnmount(() => {
     margin-bottom: 20px;
 }
 .rc-check-lg :deep(.nv-i) { width: 22px; height: 22px; }
-.rc-warn-icon {
+.rc-timeout-icon {
     width: 48px; height: 48px; border-radius: 50%;
-    background: var(--danger-fill); color: var(--danger);
+    background: var(--fill-2); color: var(--ink-2);
     display: flex; align-items: center; justify-content: center;
     margin-bottom: 20px;
 }
-.rc-warn-icon :deep(.nv-i) { width: 22px; height: 22px; }
+.rc-timeout-icon :deep(.nv-i) { width: 22px; height: 22px; }
 
 .rc-flow-card h2 { margin: 0; font: 600 24px/1.25 var(--font-sans); letter-spacing: -0.02em; }
 .rc-flow-card p { margin: 8px 0 0; font: 400 14px/1.6 var(--font-sans); color: var(--ink-3); }
-.rc-timeout-msg { color: var(--danger); }
-.rc-timer { margin-top: 16px; font: 500 20px/1 var(--font-mono); color: var(--ink-2); }
+.rc-flow-card .rc-timeout-msg { font-size: 12px; color: var(--ink-3); }
+.rc-flow-tip { max-width: 100%; }
 
 .rc-flow-acts { margin-top: 28px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; }
 .rc-btn-pill {
@@ -1015,5 +1065,6 @@ onBeforeUnmount(() => {
 }
 @media (prefers-reduced-motion: reduce) {
     .rc-card, .rc-more, .rc-rdet, .rc-faq-a { transition: none; }
+    .rc-sk { animation: none; }
 }
 </style>

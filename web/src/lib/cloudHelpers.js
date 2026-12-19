@@ -2,7 +2,7 @@
 // 零 Vue/DOM 硬依赖，可直接被 Node 单元测试与 Web 前端共同导入。
 
 export const POLL_INTERVAL_MS = 5000;
-export const POLL_MAX_MS = 3 * 60 * 1000;
+export const POLL_MAX_MS = 30 * 60 * 1000;
 export const BYOK_GATE_KEY = 'novai_cloud_byok_gate_dismissed';
 
 const PAID_ORDER_STATUSES = new Set(['paid', 'completed', 'succeeded', 'credited']);
@@ -41,12 +41,13 @@ export function normalizeCloudMe(raw) {
     };
 }
 
-export const DEFAULT_POPULAR_AMOUNT_USD = 20;
 export const PRIMARY_PACK_LIMIT = 4;
+// 只用于档位页展示人民币参考价，不参与结算。
+export const USD_CNY_REFERENCE = 7.2;
 
 /** 归一化单个充值档位：
  *  - 老网关不返回 est_images / est_videos 时一律保留 null；
- *  - 网关未返回 popular / recommended 时保留 null，由 prepareRechargePacks 决定默认高亮。 */
+ *  - 网关未返回 popular / recommended 时保留 null；prepareRechargePacks 不擅自高亮任何档位。 */
 export function normalizeRechargePack(raw) {
     const item = raw && typeof raw === 'object' ? raw : {};
     const hasPopularField =
@@ -69,7 +70,7 @@ export function normalizeRechargePack(raw) {
 /** 整理网关下发的充值档位列表（客户端不写死任何档位，网关给几档就保留几档）：
  *  1. 过滤缺少 code 的项，保留 available=false 项（置灰不隐藏）；
  *  2. 按 amount_usd 从小到大稳定排序；
- *  3. 网关任意档位显式给了 popular/recommended 时以网关为准；否则把 amount_usd=20 标为 popular。 */
+ *  3. 只认网关显式给的 popular/recommended；没给时全部 popular=false，客户端不写死默认高亮。 */
 export function prepareRechargePacks(rawList) {
     const list = Array.isArray(rawList) ? rawList : [];
     const normalized = list
@@ -82,19 +83,10 @@ export function prepareRechargePacks(rawList) {
         return a.idx - b.idx;
     });
 
-    const gatewaySpecifiedPopular = normalized.some(entry => typeof entry.pack.popular === 'boolean');
-    let fallbackAssigned = false;
-
-    return normalized.map(({ pack }) => {
-        let popular = false;
-        if (gatewaySpecifiedPopular) {
-            popular = pack.popular === true;
-        } else if (!fallbackAssigned && Math.abs(pack.amountUsd - DEFAULT_POPULAR_AMOUNT_USD) < 0.005) {
-            popular = true;
-            fallbackAssigned = true;
-        }
-        return { ...pack, popular };
-    });
+    return normalized.map(({ pack }) => ({
+        ...pack,
+        popular: pack.popular === true,
+    }));
 }
 
 /** 分组为前 4 档（直接展示）与其余档位（展开展示），不丢弃任何档位。 */
@@ -131,6 +123,15 @@ export function formatPackUsd(value) {
     const num = Number(value);
     if (!Number.isFinite(num)) return '0';
     return Math.abs(num % 1) < 0.005 ? String(Math.round(num)) : num.toFixed(2);
+}
+
+/** 美元金额 → 带 "≈" 的人民币参考价；非法输入返回空串。 */
+export function formatCnyReference(amountUsd) {
+    if (amountUsd === null || amountUsd === undefined || amountUsd === '') return '';
+    const num = Number(amountUsd);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    const cny = Math.round(num * USD_CNY_REFERENCE);
+    return '≈ ¥' + cny.toLocaleString('en-US');
 }
 
 export function isRefundedCharge(item) {
@@ -179,18 +180,11 @@ export function isOrderPaid(order) {
 
 export function pollingTimeoutMessage(orderId) {
     const id = String(orderId || '').trim();
-    const base = '3 分钟仍未到账请把订单号发到 support@novai.site';
+    const base = '付款后 5 分钟仍未到账，把订单号发到 support@novai.site';
     return id ? base + '（订单号：' + id + '）' : base;
 }
 
-export function formatCountdown(remainingMs) {
-    const secs = Math.max(0, Math.ceil(Number(remainingMs || 0) / 1000));
-    const m = Math.floor(secs / 60);
-    const s = secs % 60;
-    return m + ':' + String(s).padStart(2, '0');
-}
-
-/** 可测试的充值到账轮询器：每 5 秒查一次，最多 3 分钟。 */
+/** 可测试的充值到账轮询器：每 5 秒查一次，最多 30 分钟。 */
 export function createOrderPoller({
     orderId,
     checkOrder,

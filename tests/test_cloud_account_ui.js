@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* NOVAI 客户端积分 / 登录 / 充值 / 画布右上角 UI 回归测试（不联网、零浏览器依赖）：
- *   1. 充值到账轮询器：5 秒间隔、最多 3 分钟、到账即停、401 通知、超时精确文案含订单号；
+ *   1. 充值到账轮询器：5 秒间隔、最多 30 分钟、到账即停、401 通知、中性超时文案含订单号；
  *   2. 老网关字段兼容：me 缺少 paused/dispute_debt_credits/month_used_credits 回落 false/0/0；
  *      packs 缺少或为 null 的 est_images/est_videos 保留 null；
  *   3. 欠费 / 拒付 / 暂停一行文案逐字匹配定稿；
@@ -34,13 +34,13 @@ async function check(name, fn) {
 async function main() {
     const helpers = await import(pathToFileURL(path.join(root, 'web/src/lib/cloudHelpers.js')).href);
 
-    console.log('[1] 充值轮询器：间隔、到账停止、401 中断、3 分钟超时文案');
-    await check('轮询常量为 5 秒间隔、3 分钟上限', () => {
+    console.log('[1] 充值轮询器：间隔、到账停止、401 中断、30 分钟中性超时文案');
+    await check('轮询常量为 5 秒间隔、30 分钟上限', () => {
         assert.strictEqual(helpers.POLL_INTERVAL_MS, 5000);
-        assert.strictEqual(helpers.POLL_MAX_MS, 180000);
+        assert.strictEqual(helpers.POLL_MAX_MS, 30 * 60 * 1000);
     });
 
-    await check('轮询在 3 分钟超时时输出精确文案并带订单号', async () => {
+    await check('轮询在 30 分钟超时时输出中性文案并带订单号', async () => {
         let nowMs = 1_000_000;
         const intervals = [];
         let cleared = 0;
@@ -72,16 +72,21 @@ async function main() {
         assert.strictEqual(timeoutPayload, null);
         assert.strictEqual(checks, 1);
 
-        // 推进满 3 分钟
-        nowMs += 180000;
+        // 未到 30 分钟仍不超时
+        nowMs += 1799999;
+        assert.strictEqual(await poller.pollOnce(), 'waiting');
+
+        // 推进满 30 分钟
+        nowMs += 1;
         const r2 = await poller.pollOnce();
         assert.strictEqual(r2, 'timeout');
         assert.ok(timeoutPayload, '应触发 onTimeout');
         assert.strictEqual(timeoutPayload.orderId, 'ord_20261204_timeout');
         assert.ok(
-            timeoutPayload.message.includes('3 分钟仍未到账请把订单号发到 support@novai.site'),
-            '超时文案必须包含定稿原文'
+            timeoutPayload.message.includes('付款后 5 分钟仍未到账，把订单号发到 support@novai.site'),
+            '超时文案应为中性定稿'
         );
+        assert.ok(!timeoutPayload.message.includes('3 分钟'), '超时文案不得再出现 3 分钟');
         assert.ok(
             timeoutPayload.message.includes('ord_20261204_timeout'),
             '超时文案必须带上订单号'
@@ -226,14 +231,13 @@ async function main() {
         assert.strictEqual(splitSeven.extra[2].code, 'pack_50000');
     });
 
-    await check('网关未给 popular 时默认将 $20 标「最多人选」；网关给了 popular 时以网关为准', () => {
+    await check('网关未给 popular 时全部 popular === false；网关给了时以网关为准', () => {
         const defaultMarked = helpers.prepareRechargePacks(REAL_SIX_PACKS);
-        const defaultPopular = defaultMarked.filter(p => p.popular).map(p => p.code);
-        assert.deepStrictEqual(defaultPopular, ['pack_1882']);
-        assert.strictEqual(helpers.rechargePackBadge(defaultMarked[2]), '最多人选');
-        assert.strictEqual(helpers.rechargePackBadge(defaultMarked[0]), '');
+        assert.ok(defaultMarked.every(p => p.popular === false), '无网关标记时任何档位都不应为 popular');
+        assert.deepStrictEqual(defaultMarked.filter(p => p.popular), []);
+        assert.ok(defaultMarked.every(p => helpers.rechargePackBadge(p) === ''), '无网关标记时不能出现「最多人选」');
 
-        // 网关指定 $50 为 popular：不再默认标 $20
+        // 网关指定 $50 为 popular：以网关为准
         const gatewayMarked = helpers.prepareRechargePacks(
             REAL_SIX_PACKS.map(p => (p.code === 'pack_4765' ? { ...p, popular: true } : p))
         );
@@ -241,11 +245,27 @@ async function main() {
         assert.strictEqual(helpers.rechargePackBadge(gatewayMarked.find(p => p.code === 'pack_4765')), '最多人选');
         assert.strictEqual(helpers.rechargePackBadge(gatewayMarked.find(p => p.code === 'pack_1882')), '');
 
-        // 网关显式全部 popular: false：客户端不擅自给 $20 打标
+        // 网关用 recommended 指定 $100 也照常显示
+        const gatewayRecommended = helpers.prepareRechargePacks(
+            REAL_SIX_PACKS.map(p => (p.code === 'pack_9570' ? { ...p, recommended: true } : p))
+        );
+        assert.deepStrictEqual(gatewayRecommended.filter(p => p.popular).map(p => p.code), ['pack_9570']);
+
+        // 网关显式全部 popular: false：客户端不擅自打标
         const gatewayNone = helpers.prepareRechargePacks(
             REAL_SIX_PACKS.map(p => ({ ...p, popular: false }))
         );
         assert.deepStrictEqual(gatewayNone.filter(p => p.popular), []);
+    });
+
+    await check('人民币参考价格式化：$5 → ≈ ¥36，$200 → ≈ ¥1,440，非法输入返回空串', () => {
+        assert.strictEqual(helpers.USD_CNY_REFERENCE, 7.2);
+        assert.strictEqual(helpers.formatCnyReference(5), '≈ ¥36');
+        assert.strictEqual(helpers.formatCnyReference(200), '≈ ¥1,440');
+        assert.strictEqual(helpers.formatCnyReference(20), '≈ ¥144');
+        for (const bad of [null, undefined, '', 0, -5, 'abc', NaN, Infinity, {}]) {
+            assert.strictEqual(helpers.formatCnyReference(bad), '', '非法输入应返回空串: ' + String(bad));
+        }
     });
 
     await check('available=false 档位保留不隐藏、判定为不可购并在充值页置灰禁用', () => {
@@ -346,6 +366,28 @@ async function main() {
         assert.ok(/v-if="hasAnyPackEstimate"/.test(rechargeVue), '无预计产出时隐藏估算说明行');
         assert.ok(loginGateVue.includes('先用自带 Key 继续'), '登录门应有「先用自带 Key 继续」');
         assert.ok(meCreditsVue.includes('本月已用'), '我的页积分块应显示「本月已用」');
+    });
+
+    await check('充值页定稿：等待/超时文案、支付宝 FAQ、支付方式、 CNY 参考价、骨架与并行加载', () => {
+        assert.ok(rechargeVue.includes('在浏览器里完成付款'), '等待页标题应为「在浏览器里完成付款」');
+        assert.ok(rechargeVue.includes('付完会自动到账，用手机支付宝扫码也可以，不用着急。'), '等待页说明应为定稿');
+        assert.ok(!rechargeVue.includes('rc-timer') && !rechargeVue.includes('countdownText'), '等待页不再显示倒计时数字');
+        assert.ok(!rechargeVue.includes('3 分钟'), '充值页不得残留 3 分钟文案');
+        assert.ok(rechargeVue.includes('付款后 5 分钟仍未到账，把订单号发到 support@novai.site'), '等待页帮助区应是 5 分钟中性文案');
+        assert.ok(rechargeVue.includes('支持支付宝、Visa、Mastercard 付款 · 美元结算，由 Creem 安全收款'), '档位页应有支付方式说明');
+        assert.ok(rechargeVue.includes('formatCnyReference(pack.amountUsd)'), '每张卡应取人民币参考价');
+        assert.ok(rechargeVue.includes('支付宝提示"被银行拒绝"怎么办？'), 'FAQ 应有支付宝被拒问题');
+        assert.ok(rechargeVue.includes('支付宝付海外商户时会从绑定的银行卡扣款，部分银行卡不支持境外交易。在支付宝付款页换一张支持境外交易的银行卡或信用卡再付即可，已失败的那次不会扣钱。'), 'FAQ 应有支付宝被拒定稿答案');
+        assert.ok(rechargeVue.includes('<h2>还没有收到付款</h2>'), '超时页标题应为中性语气');
+        assert.ok(rechargeVue.includes('如果已经付了，点「继续查询」；还没付可以重新打开支付页。'), '超时页说明应为定稿');
+        assert.ok(!rechargeVue.includes('rc-warn-icon') && rechargeVue.includes('rc-timeout-icon'), '超时页应改为中性图标');
+        assert.ok(rechargeVue.includes('name="clock"'), '超时页应使用线性时钟图标');
+        assert.ok((rechargeVue.match(/>重新打开支付页</g) || []).length >= 2, '等待页与超时页都应有重新打开支付页');
+        assert.ok(rechargeVue.includes('rc-skeleton-packs') && /v-for="n in 4"/.test(rechargeVue), '加载中应显示 4 张骨架占位卡');
+        assert.ok(rechargeVue.includes('rc-skeleton-card'), '骨架应有同尺寸卡片容器');
+        assert.ok(/Promise\.allSettled\(\[loadCloud\(\{ force: true \}\), loadPacks\(\), loadBilling\(\)\]\)/.test(rechargeVue), 'loadCloud / loadPacks / loadBilling 应并行');
+        assert.ok(!/await loadCloud\(\{ force: true \}\);\s*await Promise\.allSettled\(\[loadPacks\(\), loadBilling\(\)\]\)/.test(rechargeVue), '不得等 loadCloud 完成才 loadPacks');
+        assert.ok(!rechargeVue.includes('正在读取充值档位…</p>\n\n            <!-- 前四档 -->'), '不要只显示一行纯文字提示');
     });
 
     await check('静态构建产物已存在且无 Codex / APIMart 面向用户文案泄漏', () => {
