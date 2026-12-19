@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片、视频、音频与文本，用节点串联工作流；AI 画布助手一句话就能自己规划、动手，把整条创作流程跑完。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.28" alt="release: v2.0.28" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.36" alt="release: v2.0.36" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://www.novai.club/docs.html">帮助文档</a></p>
 
@@ -17,7 +17,7 @@
 
 </div>
 
-**NOVAI 2.0.28** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
+**NOVAI 2.0.36** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
 
 ---
 
@@ -25,17 +25,17 @@
 
 | 首页 | 无限画布 · 节点工作流 |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png?v=2.0.28" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.28" width="440" alt="无限画布 · 节点工作流" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.36" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.36" width="440" alt="无限画布 · 节点工作流" /> |
 | 一句话开干，最近画布与精选模板 | 参考图、生图与视频节点连成一条流水线 |
 
 | AI 画布助手 | 素材库与网盘 |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png?v=2.0.28" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.28" width="440" alt="素材库与网盘" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.36" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.36" width="440" alt="素材库与网盘" /> |
 | 自己规划、逐步执行，每一步都在画布上可见 | 个人素材、分类筛选与 WebDAV / NAS 网盘 |
 
 | 应用市场 | 暗色主题 |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png?v=2.0.28" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.28" width="440" alt="暗色主题" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.36" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.36" width="440" alt="暗色主题" /> |
 | 创作技能与 Photoshop 联动，一键加到助手 | 深色磨砂玻璃下的同一张画布 |
 
 ---
@@ -56,6 +56,7 @@ NOVAI 把 AI 生成能力收进同一张无限画布。图片、视频、音频�
 
 - **无限画布**：图片、视频、音频、文本、3D 与群组节点自由摆放，缩放平移不限边界，不用在多个工具之间导文件。
 - **节点工作流**：把节点连成流水线，上游结果直接喂给下游，重复的多步操作配一次、反复复用。
+- **音频节点**：支持文字生成音乐 / 配音 / 音效等音频（Suno、FlowMusic、Seed Audio 1.5），可带参考素材做音频分轨和视频翻配，按分钟透明计价。
 - **生成落画布与 @ 引用**：生成结果自动成为节点；输入框里 @ 一下（内联胶囊，也支持把节点、群组、堆叠直接拖进输入区）就能当作参考素材。
 - **精选模板库**：电商套图、活动海报、社交媒体封面、人像写真、模特试穿、分镜与角色三视图，一键套用。
 - **多维表格批量生成**：一张表驱动批量出图 / 出视频，逐行素材与提示词、逐行真实进度、可随时停止，还能开启镜头串联。
@@ -87,6 +88,7 @@ NOVAI 把 AI 生成能力收进同一张无限画布。图片、视频、音频�
 - **云端社区**：浏览全站公开的画布、技能与提示词，喜欢就一键克隆成自己的版本。
 - **云端画布搬运与恢复**：画布上传云端，换电脑登录同一账号即可一键拉回。
 - **云端好友与分享链接**：好友码加好友、聊天发画布卡片；分享链接支持仅查看、可克隆、可存模板等多档权限与有效期。
+- **云端协作**：邀请好友或用链接加入同一个画布，实时看到彼此的改动和光标，素材也能同步。
 
 ### 桌面客户端
 
@@ -122,13 +124,23 @@ NOVAI 把 AI 生成能力收进同一张无限画布。图片、视频、音频�
 
 ## 最近更新
 
-**v2.0.28**
+**v2.0.36**
 
-- 右上角账号弹窗新增「账号设置」与「退出登录」两个快捷入口，主界面和画布内都能直接进入设置或退出账号；「设置 → 用户」支持自助注销账号，可查看审核进度并随时撤回。
-- 升级后自动刷新一次本地缓存并同步云端最新的模型能力，新上架模型的分辨率、比例、时长、参考图上限与草稿能力立即生效，登录状态不受影响。
-- 修复助手提问卡片在中文输入法下的输入问题：拼音上屏前不再变回英文字母，选词回车也不会被误当成答案提交。
-- 修复打开助手侧栏后账号弹窗偏移到窗口角落的问题，现在始终紧贴图标展开。
-- 节点编辑器底栏更清爽，去掉多余标签、发送键更醒目；画布助手默认关闭多 Agent 并行，回复更快。
+- **Seed Audio 1.5**：音频节点新增文字生成音频、音频分轨、视频翻配，可按类型使用参考音频、图片或视频；按分钟透明计价。
+- **充值体验**：到账等待从 3 分钟延长到 30 分钟，去掉倒计时和红色警示；超时能重新打开支付页，支付宝被拒有处理指引。
+- **充值档位**：显示人民币参考价与支持的付款方式，并行加载并显示骨架，不再写死「最多人选」。
+- **修复**：部分未知模型在 diamond 档估价误报「该模型暂时没有可用价格 · HTTP 503」；新建 Creem 充值客户不再把内部用户名当收银台全名。
+
+**v2.0.35**
+
+- **统一智能画布**：新建项目、历史项目和分享副本都从同一个智能画布打开；素材库可以直接定位原节点，也支持一次粘贴多份素材。
+- **音频节点升级**：Suno 高级参数、时长滑块与歌词模式；新增 Suno v6.1 / v6.1-wild 与 FlowMusic Lyria 4 版本。
+- **新模型**：Seedance 2.6 视频模型；HappyWan Prime 4K / 4K HDR；Muse 图片 / 视频模型改名。
+
+**v2.0.34**
+
+- **云端协作**：邀请好友或用链接加入同一个画布，实时看到彼此的改动和光标，素材也能同步。
+- **节点编辑器全屏展开**；**公共模板** 新增 10 套 Lookbook；新增 Seedream 5.5 4K、HappyWan、Kling 4.5 Preview、PixVerse V7 等模型。
 
 每个版本的改动、安装包与校验值见 [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases)。
 

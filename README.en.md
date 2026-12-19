@@ -9,7 +9,7 @@
 
 <p>Generate images, video, audio and text on an infinite canvas, wire them into node workflows, and let the AI canvas assistant plan the work and carry it out on its own.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.28" alt="release: v2.0.28" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.36" alt="release: v2.0.36" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://www.novai.club/docs.html">Docs</a></p>
 
@@ -17,7 +17,7 @@
 
 </div>
 
-**NOVAI 2.0.28** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the assistant is the operator, and images, video, audio and text mix freely.
+**NOVAI 2.0.36** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the assistant is the operator, and images, video, audio and text mix freely.
 
 ---
 
@@ -25,17 +25,17 @@
 
 | Home | Infinite Canvas · Node Workflow |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png?v=2.0.28" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png?v=2.0.28" width="440" alt="Infinite Canvas · Node Workflow" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.36" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png?v=2.0.36" width="440" alt="Infinite Canvas · Node Workflow" /> |
 | One sentence to start, recent canvases and handpicked templates | Reference, generated image and video nodes wired into one pipeline |
 
 | AI Canvas Assistant | Assets & Network Drives |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png?v=2.0.28" width="440" alt="AI Canvas Assistant" /> | <img src="static/images/screenshots/assets.png?v=2.0.28" width="440" alt="Assets & Network Drives" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.36" width="440" alt="AI Canvas Assistant" /> | <img src="static/images/screenshots/assets.png?v=2.0.36" width="440" alt="Assets & Network Drives" /> |
 | Plans the steps itself, every step visible on the canvas | Personal assets, category filters and WebDAV / NAS drives |
 
 | App Market | Dark Theme |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png?v=2.0.28" width="440" alt="App Market" /> | <img src="static/images/screenshots/dark.png?v=2.0.28" width="440" alt="Dark Theme" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.36" width="440" alt="App Market" /> | <img src="static/images/screenshots/dark.png?v=2.0.36" width="440" alt="Dark Theme" /> |
 | Creative skills and Photoshop integration, added in one click | The same canvas in dark frosted glass |
 
 ---
@@ -56,6 +56,7 @@ The desktop build wraps everything in Electron with its own bundled runtime for 
 
 - **Infinite canvas** — image, video, audio, text, 3D and group nodes placed freely; zoom and pan without limits, and stop shuttling files between tools.
 - **Node workflows** — chain nodes into a pipeline where upstream results feed downstream, so a repetitive multi-step job is configured once and reused.
+- **Audio node** — generate speech, music and sound effects from text with Suno, FlowMusic and Seed Audio 1.5; use reference media for stem separation and video dubbing, priced per minute.
 - **Results land on canvas, @ brings them back** — generations become nodes automatically; type @ in the input (an inline chip, and you can drag nodes, groups or stacks straight into the input) to use any node as reference material.
 - **Template library** — e-commerce sets, posters, social covers, portraits, try-on, storyboards and character sheets, applied in one click.
 - **Table-driven batch production** — one table drives batch image or video generation with per-row assets, prompts and real progress, stoppable at any time, with shot chaining across rows.
@@ -87,6 +88,7 @@ The desktop build wraps everything in Electron with its own bundled runtime for 
 - **Cloud community** — browse public canvases, skills and prompts from everyone, and clone what you like into your own version.
 - **Cloud canvas transfer and restore** — upload a canvas and pull it back on another computer after signing in to the same account.
 - **Cloud friends and share links** — add friends by code and send canvas cards in chat; share links offer view-only, cloneable and save-as-template permissions with their own expiry.
+- **Cloud collaboration** — invite friends or share a link into the same canvas to see live edits and cursors, with synced media.
 
 ### Desktop Client
 
@@ -122,13 +124,23 @@ The full illustrated and video tutorial is in the [docs](https://www.novai.club/
 
 ## Updates
 
-**v2.0.28**
+**v2.0.36**
 
-- The account popover in the top-right corner gains "Account settings" and "Sign out" shortcuts, reachable from both the main window and the canvas; Settings → User now supports self-service account deletion, with review progress and a withdraw option.
-- After an upgrade the local cache is refreshed once and the latest cloud model capabilities are synced, so resolutions, ratios, durations, reference limits and draft support of newly listed models apply immediately without signing you out.
-- Fixed a Chinese input method problem in the assistant's question card: pinyin no longer turns back into Latin letters before it is committed, and pressing Enter to pick a candidate is no longer submitted as the answer.
-- Fixed the account popover drifting into a corner of the window after opening the assistant sidebar; it now always opens next to its icon.
-- The node editor's bottom bar is cleaner with redundant labels removed and a more prominent send button; the canvas assistant now defaults to no multi-agent parallelism, so replies are faster.
+- **Seed Audio 1.5** — audio nodes now support text-to-audio, stem separation and video dubbing with reference audio, image or video; transparent per-minute pricing.
+- **Top-up** — waiting time grows from 3 to 30 minutes without countdowns or red warnings; a timed-out payment can reopen the checkout page, and declined Alipay payments get guidance.
+- **Top-up packs** — show a CNY reference price and accepted payment methods, load in parallel with skeletons, and no longer hard-code "most popular".
+- **Fixes** — some unknown models in the diamond tier no longer report the HTTP 503 "no available price" error; new Creem customers no longer use internal usernames as their checkout full name.
+
+**v2.0.35**
+
+- **Unified smart canvas** — new, recent and shared copies all open in one smart canvas; the asset library can jump to a node and paste multiple assets in one go.
+- **Audio node upgrade** — Suno advanced parameters, a duration slider and lyric modes; new Suno v6.1 / v6.1-wild and FlowMusic Lyria 4 versions.
+- **New models** — Seedance 2.6 video; HappyWan Prime 4K / 4K HDR; Muse image / video renamed.
+
+**v2.0.34**
+
+- **Cloud collaboration** — invite friends or share a link into the same canvas to see live edits and cursors, with synced media.
+- **Full-screen prompt editor**; **public templates** add ten Lookbook sets; Seedream 5.5 4K, HappyWan, Kling 4.5 Preview, PixVerse V7 and more.
 
 Release notes, installers and checksums for every version are on [Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases).
 
