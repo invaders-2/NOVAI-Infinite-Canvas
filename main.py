@@ -31911,7 +31911,8 @@ APIMART_AUDIO_MODEL_CAPS = {
     # Seed Audio 1.5（APIMart /v1/audios/generations）：文字/参考素材生成音频。
     # kinds 刻意不写「配音」——前端的 TTS 判定按 kinds 里的子串走 /api/canvas-tts，
     # 而这个模型的接口是独立的 audio 任务接口（/api/canvas-audio 分支）。
-    "seed-audio-1.5": {"kinds": ("音频生成", "音频分轨", "视频翻配")},
+    # 注意：查找前会把模型名里的点归一成横线（seed-audio-1.5 → seed-audio-1-5）。
+    "seed-audio-1-5": {"kinds": ("音频生成", "音频分轨", "视频翻配")},
 }
 APIMART_TTS_FORMAT_EXTS = {"wav": ".wav", "opus": ".opus", "aac": ".aac", "flac": ".flac", "pcm": ".pcm"}
 APIMART_TTS_SPEED_MIN = 0.25

@@ -184,8 +184,11 @@ class SeedAudio15Tests(unittest.TestCase):
                          ["https://x/a.mp3", "https://x/b.mp3", "https://x/c.mp3"])
         self.assertEqual(main.apimart_seed_audio_duration_seconds(raw), 12.345)
 
-    def test_caps_kinds_do_not_look_like_tts(self):
-        kinds = main.APIMART_AUDIO_MODEL_CAPS["seed-audio-1.5"]["kinds"]
+    def test_caps_lookup_uses_normalized_model_name_and_kinds_do_not_look_like_tts(self):
+        provider = {"id": "novai-cloud", "protocol": "apimart", "base_url": "https://api.novai.site"}
+        caps = main.apimart_audio_model_caps(provider, "seed-audio-1.5")
+        self.assertIsNotNone(caps)
+        kinds = caps["kinds"]
         self.assertIn("音频生成", kinds)
         self.assertIn("音频分轨", kinds)
         self.assertIn("视频翻配", kinds)
