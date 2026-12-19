@@ -72,6 +72,7 @@ AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山
 - **改完更新链路必须跑**：`cd desktop && npm run test:update`，以及 `node --test tests/test_desktop_{update_bridge,win_update,mac_updater}.js`。这三个回归测试断言的就是新流程，产品行为改了要同步改断言，**不许删断言换绿灯**。
 - 设计依据与验收记录见 `_verification-update-flow/evidence.md`；这条链路还没做过真机安装包升级实测（2026-11 当时的遗留项），发版前必须补一次真机升级验证。
 - **发版固定流程**（升版 → 推送分支 + 云端三端打包 → 正式 v 标签发布 → 更新网关同步收尾，含本次 2.0.24 的经验）只维护在 [`docs/RELEASE_CLIENT.md`](docs/RELEASE_CLIENT.md)，本文件不重复。推送、发版、生产同步分别需要 Boss 授权。
+- **每次升版 / 推送，README 也要同步更新**：GitHub main、Gitee main、ModelScope master 三处，中英文 + 徽章 + 最近更新；详细步骤见 [docs/RELEASE_CLIENT.md](docs/RELEASE_CLIENT.md) 第 6 节。只改 develop README 不会改 GitHub 首页。
 
 ## 文档（按需读，不要预先全读）
 

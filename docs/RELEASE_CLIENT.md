@@ -24,6 +24,7 @@ python3 tools/check_version_consistency.py        # 核对四处版本一致
 - 核对版本一致性：根 `VERSION`、`desktop/package.json`、`update-notes.json`、静态页版本戳。
 - 跑相关回归（node 测试、`cd desktop && npm test`、相关 pytest）；独立全量测试失败时查原始日志并对比基线，报告「已有失败」和「新增失败」。
 - 只暂存本次确认的文件：不夹带本地构建目录、测试用 FFmpeg、`.env`、密钥或其他分支的改动。
+- 每次升版都要同步公开 README（见第 6 节）：只改 `develop` 的 README 不会改变 GitHub 首页。
 
 ## 2. 推送与云端打包（用户只授权「推送 / 升版 / 云端打包」时）
 
@@ -61,6 +62,13 @@ python3 tools/check_version_consistency.py        # 核对四处版本一致
 
 - 把当次 `docs/待推送清单.md` 备份为 `docs/待推送清单-<日期>-v<版本号>.md`（例：`docs/待推送清单-2026-12-16-v2.0.34.md`），再从主清单删掉已推送的条目。
 - 下一批待推送重新新建一份带日期和版本号的清单，不往旧清单里续写。（2026-12-18 用户定）
+
+## 6. 公开 README 同步（每次升版都做）
+
+- 三处都要同步：GitHub `main`（默认分支，GitHub 首页就是它）、Gitee `main`、ModelScope `master`。只改 `develop` 的 README 不会让 GitHub 首页变化。
+- GitHub `main` 的 README 是精简公开版，和 develop 的完整版不是同一份；要在当时 GitHub `main` 的当前内容上改，不要拿 develop 的 README 整份覆盖。Gitee main、ModelScope master 用同一份 GitHub main README。
+- 同步 `README.md`、`README.en.md`、`static/images/badges/release.svg`（徽章 alt / title / 文本）和带 `?v=<版本>` 的图片缓存号；「最近更新 / Recent Updates」补本版要点；补齐镜像缺的截图（如 market.png）。
+- 三处提交后用公开 URL 再验证一遍：README 的版本号 / 新文案、徽章、引用的图片可访问。Gitee 新图的 raw 可能短暂 404，稍等重试。README 是 tag 之后的文档提交，不需要改已发 tag。
 
 ## 服务器侧（不变）
 
