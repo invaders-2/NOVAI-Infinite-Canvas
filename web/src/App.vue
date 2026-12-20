@@ -43,8 +43,12 @@ const isFull = computed(() => !isCanvas.value && FULL.includes(state.active));
 // 离开画布时清掉素材面板标记，避免再次进入时残留状态
 watch(isCanvas, on => { if (!on) state.sourcePanelOpen = false; });
 
-// 不再自动弹欢迎页；intro 只承载「设置 → 关于 → 快速上手」打开的弹窗
-const intro = ref('');
+// 第一次打开自动弹一次「快速上手」（novai-visited 标记）；之后可在「设置 → 关于 → 快速上手」再次打开。
+const intro = ref((() => { try { return localStorage.getItem('novai-visited') ? '' : 'quickstart'; } catch (e) { return ''; } })());
+function closeIntro() {
+    try { localStorage.setItem('novai-visited', '1'); } catch (e) {}
+    intro.value = '';
+}
 // 发布成功：关弹窗 + 通知社区页 / 我的页重拉 + 让画布 iframe 的分享菜单重读发布状态
 function onPublished() {
     closeCommunityPublish();
@@ -141,7 +145,7 @@ onBeforeUnmount(() => {
         <UpdateReminder />
         <!-- 老用户首次启动问一次「要不要把数据迁到安装目录」 -->
         <StorageMigrationPrompt />
-        <Welcome v-if="intro" :mode="intro" @close="intro = ''" />
+        <Welcome v-if="intro" :mode="intro" @close="closeIntro" />
         <RechargePage v-if="state.rechargeOpen" />
         <CloudLoginGate v-if="state.cloudLoginOpen" />
         <!-- 条款版本升级后：登录态就绪时比对网关留痕版本，旧了就弹一次重新勾选留痕 -->
