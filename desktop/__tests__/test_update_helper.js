@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const core = require('../update-helper/core');
 const host = require('../update-helper-host');
@@ -631,3 +632,65 @@ test('isPidAlive：不存在的 pid 返回 false，自己返回 true', () => {
     assert.equal(host.isPidAlive(process.pid), true);
     assert.equal(host.isPidAlive(999999999), false);
 });
+
+/* 回归 2.0.35 / 2.0.36：两次真机升级都报「没有 helper 可执行文件」。
+   原因：后台预准备成功后，第二次调用（点「立即重启」）的缓存分支只返回 { ok: true, cached: true }，
+   丢了 runtimeExe。这里把 main.js 的 helper 运行时准备整段放进 vm 真跑，复现真实调用顺序。 */
+function loadHelperRuntimeGate(ensureHelperRuntime) {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const start = source.indexOf('let helperRuntimeReady');
+    const end = source.indexOf('function resolveUpdateHelperTheme', start);
+    assert.ok(start > 0 && end > start, 'main.js 里应能定位 helper 运行时准备段');
+    const sandbox = {
+        app: { getPath: () => '/tmp/novai-helper-test-userdata', getVersion: () => '2.0.37' },
+        process: {
+            platform: 'darwin',
+            execPath: '/Applications/NOVAI.app/Contents/MacOS/NOVAI',
+            resourcesPath: '/Applications/NOVAI.app/Contents/Resources',
+        },
+        clog: () => {},
+        updateHelperHost: { ensureHelperRuntime },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(
+        source.slice(start, end) + '\nglobalThis.__prepareHelperRuntimeInBackground = prepareHelperRuntimeInBackground;',
+        sandbox,
+    );
+    return sandbox.__prepareHelperRuntimeInBackground;
+}
+
+test('helper 运行时准备：后台已就绪后，点重启的再次调用仍要带上 runtimeExe', async () => {
+    const runtimeExe = '/tmp/novai-helper-test/NOVAI-Updater.app/Contents/MacOS/NOVAI';
+    let ensureCalls = 0;
+    const prepare = loadHelperRuntimeGate(async () => {
+        ensureCalls += 1;
+        return { ok: true, strategy: 'reused', runtimeExe, durationMs: 1 };
+    });
+
+    const first = await prepare('package-ready');
+    assert.equal(first.ok, true);
+    assert.equal(first.runtimeExe, runtimeExe);
+
+    // 真实顺序：下载完成先 package-ready，用户点「立即重启」再 mac-apply-now。
+    const second = await prepare('mac-apply-now');
+    assert.equal(second.ok, true, '缓存分支要返回 ok:true');
+    assert.equal(second.runtimeExe, runtimeExe, '缓存命中时不能丢 runtimeExe（否则 spawnHelper 报「没有 helper 可执行文件」）');
+    assert.equal(ensureCalls, 1, '缓存命中不该重复准备运行时');
+});
+
+test('helper 运行时准备：上次失败后下一次会重试，不会卡在失败缓存', async () => {
+    let ensureCalls = 0;
+    const prepare = loadHelperRuntimeGate(async () => {
+        ensureCalls += 1;
+        if (ensureCalls === 1) return { ok: false, error: '模拟失败' };
+        return { ok: true, strategy: 'copy', runtimeExe: '/tmp/novai-helper-test/runtime/NOVAI-Updater' };
+    });
+
+    const first = await prepare('package-ready');
+    assert.equal(first.ok, false);
+    const second = await prepare('mac-apply-now');
+    assert.equal(second.ok, true);
+    assert.equal(second.runtimeExe, '/tmp/novai-helper-test/runtime/NOVAI-Updater');
+    assert.equal(ensureCalls, 2);
+});
+

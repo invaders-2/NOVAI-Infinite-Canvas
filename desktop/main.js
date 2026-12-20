@@ -4038,11 +4038,13 @@ async function onUpdatePackageReady(version, info) {
 // NSIS 静默安装的 taskkill 打不到它），里面 resources/app 就是 desktop/update-helper。
 // 主应用只写 helper-state.json 并把它拉起来，安装、校验、失败回滚展示都由 helper 自己完成。
 let helperRuntimeReady = false;
+// 缓存「完整的成功结果」：点立即重启时会再调一次，不能只给 ok 丢掉 runtimeExe。
+let helperRuntimeResult = null;
 let helperRuntimePreparing = null;
 
 // 在后台准备便携运行时副本；失败不抛错、不阻塞更新（点重启时还会同步再准备一次）。
 function prepareHelperRuntimeInBackground(reason) {
-  if (helperRuntimeReady) return Promise.resolve({ ok: true, cached: true });
+  if (helperRuntimeReady && helperRuntimeResult) return Promise.resolve(helperRuntimeResult);
   if (helperRuntimePreparing) return helperRuntimePreparing;
   let userData = '';
   try { userData = app.getPath('userData'); } catch (_) {}
@@ -4059,6 +4061,7 @@ function prepareHelperRuntimeInBackground(reason) {
     }))
     .then((result) => {
       helperRuntimeReady = !!result.ok;
+      helperRuntimeResult = result.ok ? result : null;
       if (result.ok) {
         clog('helper', '运行时已就绪（' + result.strategy + '，' + (result.durationMs || (Date.now() - startedAt)) + 'ms，触发=' + reason + '）: ' + result.runtimeExe);
       } else {
