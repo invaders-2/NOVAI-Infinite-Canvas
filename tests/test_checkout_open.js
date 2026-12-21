@@ -40,6 +40,7 @@ function setup() {
     };
     const state = {
         URL, Set,
+        ref: v => ({ value: v }),
         shell, appBaseUrl,
         mainWindow: { webContents: sender },
         ipcMain,
@@ -48,6 +49,14 @@ function setup() {
         setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id; },
         clearTimeout: (id) => { timers.delete(id); },
         event,
+        flowState: { value: 'waiting' },
+        helpShown: { value: false },
+        stopPollingCalls: 0,
+        stopPolling: () => { state.stopPollingCalls += 1; },
+        loadCloud: async () => {},
+        loadBilling: async () => {},
+        closeRechargePage: () => {},
+        onBeforeUnmount: fn => { state.unmount = fn; },
     };
     vm.runInNewContext(mainHelpers, state);
     vm.runInNewContext(mainHandler, state);
@@ -55,21 +64,34 @@ function setup() {
         open_checkout: (url, attempt) => handle(event, url, attempt),
         checkout_diag: (attempt, result) => onDiag(event, { attempt, result }),
     };
-    state.window = { pywebview: { api } };
+    state.window = { pywebview: { api }, removeEventListener: () => {} };
     state.navigator = {};
     state.activeOrder = { value: { checkoutUrl } };
     state.checkoutHint = { value: '' };
     state.showCheckoutLink = { value: false };
+    state.checkoutOpening = { value: false };
     vm.runInNewContext(vueLogic, state);
+    vm.runInNewContext(vue.slice(vue.indexOf('function exitFlow()'), vue.indexOf('function backToApp()')), state);
+    state.onKeydown = () => {};
+    vm.runInNewContext(vue.slice(vue.indexOf('onBeforeUnmount(() => {'), vue.indexOf('</script>')), state);
+    state.checkoutOpeningRef = state.checkoutOpening;
     state.api = api;
     state.opened = opened;
     state.logs = logs;
+    state.timerCount = () => timers.size;
+    state.vm = expr => vm.runInNewContext(expr, state);
     state.fireTimeout = () => {
         const pending = Array.from(timers.values());
         timers.clear();
         pending.forEach(fn => fn());
     };
     return state;
+}
+
+function deferred() {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
 }
 
 test('首次打开和重试都交给系统浏览器，固定结果码区分 first / retry', async () => {
@@ -185,6 +207,179 @@ test('重试只打开原订单链接，不重新下单也不停轮询', () => {
     assert.ok(!openSrc.includes('checkout_url'), '重试不得换链接');
 });
 
+
+test('连点重试被进行中状态拦住（系统调用 1 次，不算尝试）；超时后可重试，迟到结果不改提示', async () => {
+    const s = setup();
+    const first = deferred();
+    let calls = 0;
+    s.shell.openExternal = () => { calls += 1; return first.promise; };
+
+    const p1 = s.openCheckout();
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    assert.equal(s.checkoutOpeningRef.value, true, '首次自动打开应进入进行中状态');
+    assert.equal(s.timerCount(), 1);
+
+    await Promise.all([s.openCheckout(), s.openCheckout()]);
+    assert.equal(calls, 1, '进行中的重试点击不得再次调用系统打开');
+    assert.equal(s.logs.filter(line => line.endsWith('result=start')).length, 1, '被拦下的点击不计为尝试');
+
+    s.fireTimeout();
+    await p1;
+    assert.equal(s.checkoutOpeningRef.value, false, '8 秒超时后应恢复可重试');
+    assert.match(s.checkoutHint.value, /没有响应/);
+
+    s.shell.openExternal = async () => { calls += 1; };
+    await s.openCheckout();
+    assert.equal(calls, 2);
+    assert.match(s.checkoutHint.value, /已请求系统浏览器打开/);
+    assert.ok(s.logs.includes('checkout attempt=retry result=accepted'));
+
+    first.resolve();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    assert.match(s.checkoutHint.value, /已请求系统浏览器打开/, '第一次迟到的结果不得覆盖重试成功提示');
+    assert.equal(s.checkoutOpeningRef.value, false);
+    assert.ok(s.logs.includes('checkout attempt=first result=timeout'));
+});
+
+test('打开中复制成功：成功/失败/超时结果都不覆盖复制提示，复制不提前解锁，结果后锁释放', async () => {
+    for (const outcome of ['success', 'failure', 'timeout']) {
+        const s = setup();
+        const d = deferred();
+        s.shell.openExternal = () => d.promise;
+        s.navigator.clipboard = { writeText: async () => {} };
+
+        const p = s.openCheckout();
+        await Promise.resolve();
+        assert.equal(s.checkoutOpeningRef.value, true);
+
+        await s.copyCheckout();
+        assert.match(s.checkoutHint.value, /支付链接已复制/);
+        assert.equal(s.checkoutOpeningRef.value, true, '复制不得提前解锁打开按钮（' + outcome + '）');
+
+        if (outcome === 'success') d.resolve();
+        else if (outcome === 'failure') d.reject(new Error('denied'));
+        else s.fireTimeout();
+        await p;
+
+        assert.match(s.checkoutHint.value, /支付链接已复制/, outcome + ' 结果不得覆盖复制提示');
+        assert.equal(s.checkoutOpeningRef.value, false, outcome + ' 后应恢复重试');
+        assert.equal(s.timerCount(), 0);
+    }
+});
+
+test('打开中剪贴板失败：手动复制框与说明保留，随后打开结果不改写', async () => {
+    const s = setup();
+    const d = deferred();
+    s.shell.openExternal = () => d.promise;
+    s.navigator.clipboard = { writeText: async () => { throw new Error('denied'); } };
+    const p = s.openCheckout();
+    await Promise.resolve();
+    await s.copyCheckout();
+    assert.equal(s.showCheckoutLink.value, true);
+    assert.match(s.checkoutHint.value, /手动复制/);
+    d.resolve();
+    await p;
+    assert.equal(s.showCheckoutLink.value, true);
+    assert.match(s.checkoutHint.value, /手动复制/);
+    assert.equal(s.checkoutOpeningRef.value, false);
+});
+
+test('复制还没完成就发起新的打开：迟到的复制结果不覆盖新提示', async () => {
+    const s = setup();
+    const cd = deferred();
+    s.navigator.clipboard = { writeText: () => cd.promise };
+    const cp = s.copyCheckout();
+    await s.openCheckout();
+    assert.match(s.checkoutHint.value, /已请求系统浏览器打开/);
+    cd.resolve();
+    await cp;
+    assert.match(s.checkoutHint.value, /已请求系统浏览器打开/);
+
+    const s2 = setup();
+    const cd2 = deferred();
+    s2.navigator.clipboard = { writeText: () => cd2.promise };
+    const cp2 = s2.copyCheckout();
+    await s2.openCheckout();
+    cd2.reject(new Error('denied'));
+    await cp2;
+    assert.match(s2.checkoutHint.value, /已请求系统浏览器打开/);
+    assert.equal(s2.showCheckoutLink.value, false);
+});
+
+test('退出后新的订单可立即打开，旧操作过期、旧定时器被清理', async () => {
+    const s = setup();
+    const dA = deferred();
+    const urls = [];
+    s.shell.openExternal = url => { urls.push(url); return dA.promise; };
+    const pA = s.openCheckout();
+    await Promise.resolve();
+    assert.equal(s.checkoutOpeningRef.value, true);
+    assert.equal(s.timerCount(), 1);
+
+    s.exitFlow();
+    assert.equal(s.checkoutOpeningRef.value, false);
+    assert.equal(s.timerCount(), 0, '退出应清理超时定时器');
+    assert.equal(s.flowState.value, '');
+
+    s.activeOrder.value = { checkoutUrl: 'https://creem.example/pay?id=2' };
+    s.shell.openExternal = async url => { urls.push(url); };
+    await s.openCheckout();
+    assert.equal(urls.length, 2);
+    assert.equal(urls[1], 'https://creem.example/pay?id=2');
+    assert.match(s.checkoutHint.value, /已请求系统浏览器打开/);
+
+    dA.resolve();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    assert.match(s.checkoutHint.value, /已请求系统浏览器打开/, '订单 A 的迟到结果不得影响订单 B 的提示');
+    assert.equal(s.checkoutOpeningRef.value, false);
+});
+
+test('组件卸载让旧操作失效并清理定时器', async () => {
+    const s = setup();
+    const d = deferred();
+    s.shell.openExternal = () => d.promise;
+    const p = s.openCheckout();
+    await Promise.resolve();
+    assert.equal(s.checkoutOpeningRef.value, true);
+    assert.equal(s.timerCount(), 1);
+    assert.equal(typeof s.unmount, 'function', '应捕获 onBeforeUnmount 钩子');
+    s.unmount();
+    assert.equal(s.checkoutOpeningRef.value, false);
+    assert.equal(s.timerCount(), 0);
+    d.resolve();
+    await p;
+    assert.equal(s.checkoutHint.value, '');
+});
+
+test('系统返回 false、IPC 抛错、成功或超时后都可以再次重试', async () => {
+    for (const mode of ['false', 'throw', 'success', 'timeout']) {
+        const s = setup();
+        let calls = 0;
+        if (mode === 'false') {
+            s.api.open_checkout = async () => { calls += 1; return false; };
+        } else if (mode === 'throw') {
+            s.api.open_checkout = async () => { calls += 1; throw new Error('ipc down'); };
+        } else if (mode === 'success') {
+            s.api.open_checkout = async () => { calls += 1; return true; };
+        } else {
+            s.shell.openExternal = () => { calls += 1; return new Promise(() => {}); };
+        }
+        const first = s.openCheckout();
+        if (mode === 'timeout') { await Promise.resolve(); s.fireTimeout(); }
+        await first;
+        assert.equal(s.checkoutOpeningRef.value, false, mode + ' 后应恢复可重试');
+        assert.equal(calls, 1);
+
+        let retryCalls = 0;
+        s.api.open_checkout = async () => { retryCalls += 1; return true; };
+        await s.openCheckout();
+        assert.equal(retryCalls, 1, mode + ' 后重试应再次调用');
+        assert.match(s.checkoutHint.value, /已请求系统浏览器打开/);
+        assert.equal(s.checkoutOpeningRef.value, false);
+    }
+});
+
 test('等待页和超时页都能复制当前订单的完整链接，剪贴板不可用时给可选中输入框', () => {
     assert.ok(vue.includes("v-if=\"flowState === 'waiting' || flowState === 'timeout'\""));
     assert.ok(vue.includes('@click="copyCheckout"'));
@@ -192,4 +387,13 @@ test('等待页和超时页都能复制当前订单的完整链接，剪贴板�
     assert.ok(vue.includes('readonly aria-label="支付链接"'));
     assert.ok(vue.includes('@focus="$event.target.select()"'));
     assert.equal((vue.match(/@click="openCheckout"/g) || []).length, 2);
+});
+
+test('进行中：两个重试按钮都绑定 disabled 并显示正在打开，复制/继续查询/返回档位不被禁用', () => {
+    assert.equal((vue.match(/:disabled="checkoutOpening" @click="openCheckout"/g) || []).length, 2);
+    assert.ok(vue.includes("checkoutOpening ? '正在打开…' : '重新打开支付页'"));
+    const copyLine = vue.split('\n').find(line => line.includes('@click="copyCheckout"'));
+    assert.ok(copyLine && !copyLine.includes('disabled'), '复制支付链接按钮不应在打开中被禁用');
+    assert.ok(!vue.includes(':disabled="checkoutOpening" @click="retryPolling"'), '继续查询不受打开中影响');
+    assert.ok(!vue.includes(':disabled="checkoutOpening" @click="exitFlow"'), '返回档位不受打开中影响');
 });

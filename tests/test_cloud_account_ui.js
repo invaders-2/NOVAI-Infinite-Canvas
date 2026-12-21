@@ -383,7 +383,8 @@ async function main() {
         assert.ok(rechargeVue.includes('如果已经付了，点「继续查询」；还没付可以重新打开支付页。'), '超时页说明应为定稿');
         assert.ok(!rechargeVue.includes('rc-warn-icon') && rechargeVue.includes('rc-timeout-icon'), '超时页应改为中性图标');
         assert.ok(rechargeVue.includes('name="clock"'), '超时页应使用线性时钟图标');
-        assert.ok((rechargeVue.match(/>重新打开支付页</g) || []).length >= 2, '等待页与超时页都应有重新打开支付页');
+        assert.strictEqual((rechargeVue.match(/:disabled="checkoutOpening" @click="openCheckout"/g) || []).length, 2, '等待页与超时页都应有带进行中禁用的重新打开支付页按钮');
+        assert.ok(rechargeVue.includes("checkoutOpening ? '正在打开…' : '重新打开支付页'"), '进行中按钮应显示「正在打开…」');
         assert.ok(rechargeVue.includes('rc-skeleton-packs') && /v-for="n in 4"/.test(rechargeVue), '加载中应显示 4 张骨架占位卡');
         assert.ok(rechargeVue.includes('rc-skeleton-card'), '骨架应有同尺寸卡片容器');
         assert.ok(/Promise\.allSettled\(\[loadCloud\(\{ force: true \}\), loadPacks\(\), loadBilling\(\)\]\)/.test(rechargeVue), 'loadCloud / loadPacks / loadBilling 应并行');

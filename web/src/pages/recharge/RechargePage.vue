@@ -57,6 +57,7 @@ const buyBusy = ref(false);
 const buyError = ref('');
 const checkoutHint = ref('');
 const showCheckoutLink = ref(false);
+const checkoutOpening = ref(false);
 const activeOrder = ref({ orderId: '', checkoutUrl: '', credits: 0, amountUsd: 0 });
 const helpShown = ref(false);
 const paidCredits = ref(0);
@@ -198,6 +199,9 @@ function openExternal(url) {
 
 const CHECKOUT_OPEN_TIMEOUT_MS = 8000;
 let checkoutAttempts = 0;
+let checkoutOpSeq = 0;
+let checkoutOpenOwner = 0;
+let checkoutOpenWait = null;
 
 function isCheckoutUrlUsable(url) {
     try {
@@ -217,44 +221,80 @@ function reportCheckoutDiag(attempt, result) {
     try { console.info('[checkout] attempt=' + attempt + ' result=' + result); } catch (e) {}
 }
 
+function releaseCheckoutOpen(op) {
+    if (checkoutOpenOwner !== op) return;
+    checkoutOpenOwner = 0;
+    checkoutOpening.value = false;
+}
+
+function invalidateCheckoutOps() {
+    checkoutOpSeq += 1;
+    checkoutOpenOwner = 0;
+    checkoutOpening.value = false;
+    const wait = checkoutOpenWait;
+    checkoutOpenWait = null;
+    if (!wait) return;
+    if (wait.timer) { clearTimeout(wait.timer); wait.timer = 0; }
+    if (wait.cancel) { const cancel = wait.cancel; wait.cancel = null; cancel('stale'); }
+}
+
 async function openCheckout() {
+    if (checkoutOpening.value) return;
     const order = activeOrder.value;
     const attempt = checkoutAttempts > 0 ? 'retry' : 'first';
     checkoutAttempts += 1;
+    const op = ++checkoutOpSeq;
+    checkoutOpenOwner = op;
+    checkoutOpening.value = true;
     checkoutHint.value = '';
     reportCheckoutDiag(attempt, 'start');
+    const canWriteHint = () => order === activeOrder.value && op === checkoutOpSeq;
+
     if (!isCheckoutUrlUsable(order.checkoutUrl)) {
         reportCheckoutDiag(attempt, 'invalid_url');
-        if (order === activeOrder.value) checkoutHint.value = '支付页地址无效，请返回档位重新下单。';
+        if (canWriteHint()) checkoutHint.value = '支付页地址无效，请返回档位重新下单。';
+        releaseCheckoutOpen(op);
         return;
     }
+
     const api = window.pywebview?.api;
     if (api?.open_checkout) {
-        let timer = 0;
+        const wait = { op, timer: 0, cancel: null };
+        checkoutOpenWait = wait;
         let outcome;
         try {
             outcome = await Promise.race([
                 api.open_checkout(order.checkoutUrl, attempt),
-                new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), CHECKOUT_OPEN_TIMEOUT_MS); }),
+                new Promise((resolve) => {
+                    wait.timer = setTimeout(() => { wait.timer = 0; resolve('timeout'); }, CHECKOUT_OPEN_TIMEOUT_MS);
+                }),
+                new Promise((resolve) => { wait.cancel = resolve; }),
             ]);
         } catch (e) {
             reportCheckoutDiag(attempt, 'ipc_error');
-            if (order === activeOrder.value) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+            if (canWriteHint()) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+            releaseCheckoutOpen(op);
             return;
         } finally {
-            clearTimeout(timer);
+            if (checkoutOpenWait === wait) checkoutOpenWait = null;
+            if (wait.timer) { clearTimeout(wait.timer); wait.timer = 0; }
+            wait.cancel = null;
         }
+        if (outcome === 'stale') return;
         if (outcome === 'timeout') {
             reportCheckoutDiag(attempt, 'timeout');
-            if (order === activeOrder.value) checkoutHint.value = '系统打开浏览器没有响应，请复制支付链接到浏览器打开。';
+            if (canWriteHint()) checkoutHint.value = '系统打开浏览器没有响应，请复制支付链接到浏览器打开。';
+            releaseCheckoutOpen(op);
             return;
         }
         if (outcome !== true) {
-            if (order === activeOrder.value) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+            if (canWriteHint()) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+            releaseCheckoutOpen(op);
             return;
         }
         // 系统只确认受理，不代表浏览器真的弹出来了；提示复制链接的退路。
-        if (order === activeOrder.value) checkoutHint.value = '已请求系统浏览器打开。如果没看到支付页，请复制支付链接到浏览器打开。';
+        if (canWriteHint()) checkoutHint.value = '已请求系统浏览器打开。如果没看到支付页，请复制支付链接到浏览器打开。';
+        releaseCheckoutOpen(op);
         return;
     }
     try {
@@ -262,7 +302,7 @@ async function openCheckout() {
             // 旧桌面壳会拦截新窗口并交给系统，无法通过返回值判断成功。
             reportCheckoutDiag(attempt, 'bridge_missing');
             window.open(order.checkoutUrl, '_blank', 'noopener');
-            if (order === activeOrder.value) checkoutHint.value = '已请求打开浏览器。如果没看到支付页，请复制支付链接到浏览器打开。';
+            if (canWriteHint()) checkoutHint.value = '已请求打开浏览器。如果没看到支付页，请复制支付链接到浏览器打开。';
         } else {
             // 直接使用 noopener 时成功也会返回 null。先隔离空白页再导航。
             const tab = window.open('about:blank', '_blank');
@@ -271,17 +311,20 @@ async function openCheckout() {
             tab.location.replace(order.checkoutUrl);
         }
     } catch {
-        if (order === activeOrder.value) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+        if (canWriteHint()) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+    } finally {
+        releaseCheckoutOpen(op);
     }
 }
 
 async function copyCheckout() {
     const order = activeOrder.value;
+    const op = ++checkoutOpSeq;
     try {
         await navigator.clipboard.writeText(order.checkoutUrl);
-        if (order === activeOrder.value) checkoutHint.value = '支付链接已复制，请粘贴到浏览器地址栏打开。';
+        if (order === activeOrder.value && op === checkoutOpSeq) checkoutHint.value = '支付链接已复制，请粘贴到浏览器地址栏打开。';
     } catch {
-        if (order !== activeOrder.value) return;
+        if (order !== activeOrder.value || op !== checkoutOpSeq) return;
         showCheckoutLink.value = true;
         checkoutHint.value = '请手动复制下方链接到浏览器打开。';
     }
@@ -424,6 +467,7 @@ async function buyPack(pack) {
         }
         showCheckoutLink.value = false;
         checkoutAttempts = 0;
+        invalidateCheckoutOps();
         activeOrder.value = order;
         pollBaseline = cloud.balance;
         flowState.value = 'waiting';
@@ -451,6 +495,7 @@ function retryPolling() {
 }
 
 function exitFlow() {
+    invalidateCheckoutOps();
     stopPolling();
     flowState.value = '';
     helpShown.value = false;
@@ -459,6 +504,7 @@ function exitFlow() {
 }
 
 function backToApp() {
+    invalidateCheckoutOps();
     stopPolling();
     closeRechargePage();
 }
@@ -499,6 +545,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+    invalidateCheckoutOps();
     window.removeEventListener('keydown', onKeydown, true);
     stopPolling();
 });
@@ -756,7 +803,7 @@ onBeforeUnmount(() => {
                 <h2>在浏览器里完成付款</h2>
                 <p>付完会自动到账，用手机支付宝扫码也可以，不用着急。</p>
                 <div class="rc-flow-acts">
-                    <button type="button" class="rc-btn-pill" @click="openCheckout">重新打开支付页</button>
+                    <button type="button" class="rc-btn-pill" :disabled="checkoutOpening" @click="openCheckout">{{ checkoutOpening ? '正在打开…' : '重新打开支付页' }}</button>
                     <button type="button" class="rc-btn-ghost" @click="helpShown = !helpShown">支付遇到问题</button>
                 </div>
                 <div v-if="helpShown" class="rc-flow-help">
@@ -788,7 +835,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="rc-flow-acts">
                     <button type="button" class="rc-btn-pill" @click="retryPolling">继续查询</button>
-                    <button type="button" class="rc-btn-ghost" @click="openCheckout">重新打开支付页</button>
+                    <button type="button" class="rc-btn-ghost" :disabled="checkoutOpening" @click="openCheckout">{{ checkoutOpening ? '正在打开…' : '重新打开支付页' }}</button>
                     <button type="button" class="rc-btn-ghost" @click="exitFlow">返回档位</button>
                 </div>
             </div>
@@ -1152,6 +1199,9 @@ onBeforeUnmount(() => {
 }
 .rc-btn-ghost:hover { background: var(--fill-2); }
 .rc-btn-ghost:active { transform: scale(0.97); }
+.rc-btn-pill:disabled, .rc-btn-ghost:disabled { opacity: 0.5; cursor: default; transform: none; }
+.rc-btn-pill:disabled:hover { opacity: 0.5; }
+.rc-btn-ghost:disabled:hover { background: var(--fill-1); }
 
 .rc-flow-help, .rc-order-box {
     margin-top: 20px; padding: 14px 16px; border-radius: 14px;
