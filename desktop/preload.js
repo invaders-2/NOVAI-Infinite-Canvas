@@ -25,6 +25,8 @@ const api = {
   get_screen_sources: () => ipcRenderer.invoke('novai:recording-sources'),
   select_screen_source: (sourceId) => ipcRenderer.invoke('novai:recording-select-source', { sourceId }),
 
+  open_checkout: (url) => ipcRenderer.invoke('novai:open-checkout', url),
+
   // 数据目录 / 系统
   get_data_dir: () => ipcRenderer.invoke('novai:get-data-dir'),
   open_data_dir: () => ipcRenderer.invoke('novai:open-data-dir'),

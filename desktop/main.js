@@ -3503,6 +3503,21 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle('novai:open-checkout', async (event, url) => {
+    try {
+      if (!mainWindow || event.sender !== mainWindow.webContents ||
+          event.senderFrame !== event.sender.mainFrame ||
+          new URL(event.senderFrame.url).origin !== new URL(appBaseUrl).origin) return false;
+      const target = new URL(url);
+      if (target.protocol !== 'https:' || target.username || target.password) return false;
+      await shell.openExternal(target.href);
+      return true;
+    } catch {
+      // 不记录含订单凭据的支付链接。
+      return false;
+    }
+  });
+
   ipcMain.handle('novai:get-data-dir', () => dataDir);
   ipcMain.handle('novai:open-data-dir', () => {
     if (dataDir && fs.existsSync(dataDir)) shell.openPath(dataDir);

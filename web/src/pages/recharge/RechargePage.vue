@@ -55,6 +55,8 @@ const openRowKey = ref('');
 const flowState = ref('');
 const buyBusy = ref(false);
 const buyError = ref('');
+const checkoutHint = ref('');
+const showCheckoutLink = ref(false);
 const activeOrder = ref({ orderId: '', checkoutUrl: '', credits: 0, amountUsd: 0 });
 const helpShown = ref(false);
 const paidCredits = ref(0);
@@ -194,6 +196,40 @@ function openExternal(url) {
     try { window.open(target, '_blank', 'noopener'); } catch (e) {}
 }
 
+async function openCheckout() {
+    const order = activeOrder.value;
+    checkoutHint.value = '';
+    try {
+        const api = window.pywebview?.api;
+        if (api?.open_checkout) {
+            if (!await api.open_checkout(order.checkoutUrl)) throw new Error();
+        } else if (api) {
+            // 旧桌面壳会拦截新窗口并交给系统，无法通过返回值判断成功。
+            window.open(order.checkoutUrl, '_blank', 'noopener');
+        } else {
+            // 直接使用 noopener 时成功也会返回 null。先隔离空白页再导航。
+            const tab = window.open('about:blank', '_blank');
+            if (!tab) throw new Error();
+            tab.opener = null;
+            tab.location.replace(order.checkoutUrl);
+        }
+    } catch {
+        if (order === activeOrder.value) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+    }
+}
+
+async function copyCheckout() {
+    const order = activeOrder.value;
+    try {
+        await navigator.clipboard.writeText(order.checkoutUrl);
+        if (order === activeOrder.value) checkoutHint.value = '支付链接已复制，请粘贴到浏览器地址栏打开。';
+    } catch {
+        if (order !== activeOrder.value) return;
+        showCheckoutLink.value = true;
+        checkoutHint.value = '请手动复制下方链接到浏览器打开。';
+    }
+}
+
 function onRefundClick() {
     if (refundUrl.value) {
         openExternal(refundUrl.value);
@@ -322,10 +358,16 @@ async function buyPack(pack) {
     try {
         const order = await createRecharge({ pack_code: pack.code });
         if (!order.checkoutUrl) throw new Error('没拿到支付页地址，请稍后重试');
+        let target;
+        try { target = new URL(order.checkoutUrl); } catch {}
+        if (target?.protocol !== 'https:' || target.username || target.password) {
+            throw new Error('支付页地址无效，请稍后重试');
+        }
+        showCheckoutLink.value = false;
         activeOrder.value = order;
         pollBaseline = cloud.balance;
         flowState.value = 'waiting';
-        openExternal(order.checkoutUrl);
+        void openCheckout();
         startOrderPolling(order);
     } catch (e) {
         if (e && e.status === 401) {
@@ -654,7 +696,7 @@ onBeforeUnmount(() => {
                 <h2>在浏览器里完成付款</h2>
                 <p>付完会自动到账，用手机支付宝扫码也可以，不用着急。</p>
                 <div class="rc-flow-acts">
-                    <button type="button" class="rc-btn-pill" @click="openExternal(activeOrder.checkoutUrl)">重新打开支付页</button>
+                    <button type="button" class="rc-btn-pill" @click="openCheckout">重新打开支付页</button>
                     <button type="button" class="rc-btn-ghost" @click="helpShown = !helpShown">支付遇到问题</button>
                 </div>
                 <div v-if="helpShown" class="rc-flow-help">
@@ -686,9 +728,14 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="rc-flow-acts">
                     <button type="button" class="rc-btn-pill" @click="retryPolling">继续查询</button>
-                    <button type="button" class="rc-btn-ghost" @click="openExternal(activeOrder.checkoutUrl)">重新打开支付页</button>
+                    <button type="button" class="rc-btn-ghost" @click="openCheckout">重新打开支付页</button>
                     <button type="button" class="rc-btn-ghost" @click="exitFlow">返回档位</button>
                 </div>
+            </div>
+            <div v-if="flowState === 'waiting' || flowState === 'timeout'" class="rc-flow-card rc-checkout-link">
+                <button type="button" class="rc-inline-link" @click="copyCheckout">复制支付链接</button>
+                <p v-if="checkoutHint">{{ checkoutHint }}</p>
+                <input v-if="showCheckoutLink" readonly aria-label="支付链接" :value="activeOrder.checkoutUrl" @focus="$event.target.select()" />
             </div>
         </section>
     </div>
@@ -989,12 +1036,17 @@ onBeforeUnmount(() => {
 /* 支付等待 / 成功 / 超时流程 */
 .rc-flow {
     min-height: calc(100vh - 52px);
-    display: flex; align-items: center; justify-content: center;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
     padding: 40px 24px 80px;
 }
 .rc-flow-card {
     width: 100%; max-width: 420px;
     display: flex; flex-direction: column; align-items: center; text-align: center;
+}
+.rc-checkout-link { margin-top: 16px; }
+.rc-checkout-link input {
+    width: 100%; margin-top: 8px; padding: 10px; border: 0; border-radius: 10px;
+    background: var(--fill-1); color: var(--ink);
 }
 .rc-spinner {
     width: 34px; height: 34px; border-radius: 50%;
