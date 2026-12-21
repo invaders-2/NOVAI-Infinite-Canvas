@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.36" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.37" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://novai.site/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
@@ -270,6 +270,12 @@ expression follow the original motion. No subtitles, no watermark.
 ---
 
 ## Recent Updates
+
+### v2.0.37 · December 21, 2026
+
+- **Top-up page** — when the payment page fails to open or takes over 8 seconds, show a hint and let you copy the original checkout link into your browser; the button shows "Opening…" and repeated clicks are ignored.
+- **Fixes** — late order results after leaving the top-up page no longer open the payment page or enter the waiting screen; double clicks no longer send duplicate requests.
+- **Update & onboarding** — fix the standalone update window sometimes not showing; restore the first-run quick start guide; change the username placeholder to neutral wording.
 
 ### v2.0.36 · December 19, 2026
 

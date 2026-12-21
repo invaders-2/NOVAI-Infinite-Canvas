@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.36" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.37" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://novai.site/docs">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
 
@@ -349,6 +349,12 @@ NOVAI 的视频编辑基于火山引擎 Seedance 2.0。平台对**未经授权�
 ---
 
 ## 最近更新
+
+### v2.0.37 · 2026-12-21
+
+- **充值支付页**：打开支付页失败或 8 秒无响应时给出提示，可复制原订单支付链接到浏览器继续付款；打开中显示「正在打开…」并避免重复点击。
+- **修复**：退出充值页后迟到的下单结果不再打开支付页或进入等待页；连续点击不会重复发出打开请求。
+- **更新与引导**：修复独立更新窗口可能不显示的问题；首次启动恢复「快速上手」引导；用户名输入提示改为中性的「请输入用户名」。
 
 ### v2.0.36 · 2026-12-19
 
